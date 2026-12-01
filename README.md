@@ -14,6 +14,7 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
+| [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Prometheus + Grafana,LDAP 登入;節點只跑一個容器) |
 
 之後會加入 VPN 等其他設定。
 

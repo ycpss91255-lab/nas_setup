@@ -1,0 +1,11 @@
+# 每 15 秒去抓 targets/ 裡列的機器。
+# 加減機器只要改 targets/*.yml,Prometheus 會自己重新讀，不用重新啟動。
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: node          # 每台機器的 node_exporter(client/install-node-exporter.sh)
+    file_sd_configs:
+      - files: [/etc/monitor/prometheus/targets/nodes*.yml]
+  - job_name: etcd          # k3s control plane 的 etcd(k3s 設定 etcd-expose-metrics: true)
+    file_sd_configs:
+      - files: [/etc/monitor/prometheus/targets/etcd*.yml]

@@ -1,0 +1,45 @@
+# 監控 server:Prometheus(收集)+ Grafana(網頁),跑在 NAS 的 Container Station。
+# 先用 File Station 把 conf/ 裡面的東西上傳到 Container/monitor,再貼到 Container Station → 建立 → 應用程式。
+services:
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    container_name: monitor-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/monitor/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d   # 資料保留天數
+    volumes:
+      - /share/Container/monitor/prometheus:/etc/monitor/prometheus:ro
+      - prometheus-data:/prometheus
+    # 只給 Grafana 用，不對外開埠(Prometheus 沒有登入保護)
+    logging: &log
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  grafana:
+    image: grafana/grafana:13.2.7
+    container_name: monitor-grafana
+    restart: unless-stopped
+    depends_on: [prometheus]
+    ports:
+      - "3000:3000"   # 網頁:http://<NAS_IP>:3000
+    volumes:
+      - /share/Container/monitor/grafana/provisioning:/etc/grafana/provisioning:ro
+      - /share/Container/monitor/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - /share/Container/monitor/grafana/ldap:/etc/monitor/ldap:ro
+      - grafana-data:/var/lib/grafana
+    environment:
+      # 用 NAS 的 LDAP 帳號登入(conf/grafana/ldap/ldap.toml)
+      GF_AUTH_LDAP_ENABLED: "true"
+      GF_AUTH_LDAP_CONFIG_FILE: /etc/monitor/ldap/ldap.toml
+      GF_AUTH_LDAP_ALLOW_SIGN_UP: "true"   # 第一次登入自動建立帳號
+      LDAP_HOST: "192.168.1.10"          # 改成 NAS 的 IP
+      LDAP_BASE_DN: "dc=example,dc=com"  # 改成你的 LDAP base DN
+      LDAP_BIND_USER: "scan_group"       # 查詢用的 LDAP 帳號
+      LDAP_BIND_PW: ""                   # ← 填 scan_group 的密碼
+      ADMIN_GROUP: "cluster-admins"      # 這個群組 = Grafana 管理員
+      VIEWER_GROUP: "cluster-users"      # 這個群組 = 只能看
+    logging: *log
+volumes:
+  prometheus-data:
+  grafana-data:
