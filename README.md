@@ -39,10 +39,10 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
    ```
    - 開頭一次問完密碼:`scan_group`、每台的本機帳號、`--ldap-admin` 的帳號。之後全部自動。
    - 多台機器:`--host a@IP1,a@IP2`。
-   - 中途失敗，修好後加 `--from 2`、`--from 3` 或 `--from 4` 接著跑。
-4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`;NAS 的 Syslog 檢視器看得到這台的紀錄。
+   - 中途失敗，修好後加 `--from 2` ~ `--from 5` 接著跑。
+4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `monitor/prometheus/targets/nodes.yml` 後，監控網頁看得到它。
 
-`install-all.sh` 依序做四步:
+`install-all.sh` 依序做五步:
 
 | 步驟 | 腳本 | 做什麼 |
 |---|---|---|
@@ -50,6 +50,7 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
 | 2 | `ldap/fix-local-uid.sh` | 本機帳號改號，之後新增的本機帳號從 5000 起 |
 | 3 | `ldap/install-nas-folders.sh` | `~/nas-home`、`~/nas-share` |
 | 4 | `syslog/install-syslog.sh` | 重要紀錄送到 NAS、時區設成 Asia/Taipei(`--no-syslog` 跳過,`--timezone` 改時區) |
+| 5 | `monitor/client/install-node-exporter.sh` | 資源監控的 docker 容器(機器要已有 docker;`--no-monitor` 跳過) |
 
 常用的值(NAS IP、網域、機器等)可以填在每支腳本最上面的「預設值」區塊，之後就不用每次輸入。
 
@@ -58,6 +59,7 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
 - LDAP 帳號的新增、刪除，節點移除：[ldap/WORKFLOW.md](ldap/WORKFLOW.md)
 - LDAP 腳本細節：[ldap/README.md](ldap/README.md)
 - syslog 細節、移除、看紀錄：[syslog/README.md](syslog/README.md)
+- 資源監控(NAS 部署、加機器、權限):[monitor/README.md](monitor/README.md)
 - NAS 安全設定：[security/README.md](security/README.md)
 - Wi-Fi 帳號登入：[radius/README.md](radius/README.md)
 

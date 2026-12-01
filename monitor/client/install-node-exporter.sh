@@ -7,7 +7,9 @@
 #
 # 主要用法:在你自己的電腦上執行,可以一次多台。
 #   bash install-node-exporter.sh --host [SSH_USER@]IP[,[SSH_USER@]IP...]
-#   每台會用 SSH 登入(需要時輸入密碼或 sudo 密碼)。
+#   能用 SSH key 登入就直接用;不行才問密碼(sudo 也用同一個密碼)。
+#   逐台檢查(SSH、docker),顯示摘要,輸入 y 後全部自動完成;確認之前不會改任何機器。
+#   ldap/install-all.sh 的第 5 步就是呼叫這支。
 #
 # 在目標機器上直接執行:
 #   bash install-node-exporter.sh here     # 安裝或更新這一台
@@ -18,23 +20,51 @@
 # 參數(沒給的先用下面「預設值」區塊的值)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
 #   --port N               node_exporter 的埠,預設 9100
+#   --yes, -y              跳過最後的確認
 #   -h, --help             顯示這份說明
 set -euo pipefail
 
 # ===== 預設值(可以直接改)=================================================
 CFG_HOSTS=""   # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_PORT=9100  # --port
+CFG_YES=0      # 1 = 最後的確認自動回答 y
 # =========================================================================
 
 IMAGE="prom/node-exporter:v1.13.1"
 NAME="nas-node-exporter"
-# 用 bash -c 帶到遠端執行時沒有檔案路徑,SELF 只在本機用到
-SELF="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null || true)"
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+
+WORK=""
+T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=()
+SO=(); REASON=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
+warn() { echo "警告:$*" >&2; }
 log()  { echo "==> $*"; }
 usage() { sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'; exit "${1:-1}"; }
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
+[ -t 1 ] && printf '\e[?1004l'
+flush_stdin() {
+    [ -t 0 ] || return 0
+    local _t; while read -r -t 0.05 -n 4096 _t 2>/dev/null; do :; done; return 0
+}
+read_secret() {
+    local _v
+    flush_stdin
+    read -rsp "$2" _v; echo
+    _v="${_v//$'\e[I'/}"; _v="${_v//$'\e[O'/}"
+    printf -v "$1" '%s' "$_v"
+}
+# preset_secret NAME VAR:install-all.sh 先問好的密碼;沒有回傳 1
+preset_secret() {
+    local f="${INSTALL_ALL_SECRETS:-}/$1"
+    [ -n "${INSTALL_ALL_SECRETS:-}" ] && [ -r "$f" ] || return 1
+    printf -v "$2" '%s' "$(head -n1 "$f")"
+}
+ssh_resolve() { ssh -G "$1" 2>/dev/null | awk -v f="$2" '$1==f {print $2; exit}'; }
+
+# --- 在目標機器上 -------------------------------------------------------------
 # 能直接用 docker 就直接用,不行再用 sudo
 pick_docker() {
     command -v docker >/dev/null 2>&1 || die "$(hostname) 沒有 docker,請先安裝 docker"
@@ -44,9 +74,8 @@ pick_docker() {
 }
 
 install_here() {
-    local port="$1"
+    local port="$1" cur out _
     pick_docker
-    local cur
     cur="$("${DOCKER[@]}" inspect -f '{{.Config.Image}} {{join .Args " "}}' "$NAME" 2>/dev/null || true)"
     if [ "$cur" = "$IMAGE --path.rootfs=/host --web.listen-address=:$port" ] \
        && [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
@@ -60,10 +89,9 @@ install_here() {
             --log-opt max-size=10m --log-opt max-file=3 \
             "$IMAGE" --path.rootfs=/host --web.listen-address=":$port" >/dev/null
     fi
-    local _
     for _ in 1 2 3 4 5; do
         # 先存成變數再比對(直接接 grep -q 會讓 wget 收到 SIGPIPE,pipefail 判成失敗)
-        local out; out="$("${DOCKER[@]}" exec "$NAME" wget -qO- "http://127.0.0.1:$port/metrics" 2>/dev/null || true)"
+        out="$("${DOCKER[@]}" exec "$NAME" wget -qO- "http://127.0.0.1:$port/metrics" 2>/dev/null || true)"
         if grep -q '^node_load1 ' <<<"$out"; then
             log "$(hostname):正常,Prometheus 可以抓 http://<這台的 IP>:$port/metrics"
             return 0
@@ -83,19 +111,135 @@ check_here() {
     fi
 }
 
-# 把這支腳本整個帶到遠端執行(用參數傳,保留 tty,sudo 才能問密碼)
-run_remote() {
-    local target="$1"; shift
-    local b64; b64="$(base64 -w0 "$SELF")"
-    ssh -t "$target" "bash -c \"\$(echo $b64 | base64 -d)\" install-node-exporter.sh $*"
+# --- 從你的電腦(SSH key,不行就用密碼)----------------------------------------
+cleanup() {
+    local s
+    [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
+    for s in "$WORK"/cm-*; do
+        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+    done
+    rm -rf "$WORK"
 }
 
-MODE=remote; PORT=""; HOSTS=()
+set_so() {
+    SO=(-o "ControlPath=${WORK}/cm-$1" -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new)
+    [ -z "${T_USER[$1]}" ] || SO+=(-o "User=${T_USER[$1]}")
+}
+r_ssh()    { local i="$1"; shift; set_so "$i"; ssh -n "${SO[@]}" -o ControlMaster=no -o BatchMode=yes "${T_HOST[$i]}" "$@"; }
+r_ssh_in() { local i="$1"; shift; set_so "$i"; ssh    "${SO[@]}" -o ControlMaster=no -o BatchMode=yes "${T_HOST[$i]}" "$@"; }
+r_scp()    { local i="$1" dest="$2"; shift 2; set_so "$i"; scp -q "${SO[@]}" -o ControlMaster=no -o BatchMode=yes "$@" "${T_HOST[$i]}:${dest}/"; }
+
+# 先試 SSH key;不行再用密碼(install-all.sh 給的,或現在問)
+r_open() {
+    local i="$1"
+    set_so "$i"
+    if ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>/dev/null; then
+        T_KEY[i]=1; return 0
+    fi
+    get_pw "$i" || return 1
+    set_so "$i"
+    SSH_ASKPASS="${WORK}/askpass" SSH_ASKPASS_REQUIRE=force PW_FILE="${WORK}/pw.$i" \
+        ssh "${SO[@]}" -o "PreferredAuthentications=password,keyboard-interactive" -o NumberOfPasswordPrompts=1 \
+            -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null
+}
+get_pw() {
+    local i="$1"
+    [ -s "${WORK}/pw.$i" ] && return 0
+    preset_secret "host-${T_HOST[$i]}" pw || read_secret pw "${T_SHOW[$i]} 的密碼:"
+    [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
+    ( umask 077; printf '%s\n' "$pw" > "${WORK}/pw.$i" )
+}
+
+add_host() {
+    local arg h u="" rh ru
+    arg="$(echo "$1" | xargs)"
+    if [[ "$arg" == *@* ]]; then u="${arg%@*}"; h="${arg##*@}"; else h="$arg"; fi
+    [[ "$h" =~ ^[A-Za-z0-9._-]+$ ]] || die "位址不正確:$h"
+    [ -z "$u" ] || valid_name "$u" || die "使用者名稱不正確:$u"
+    rh="$(ssh_resolve "$h" hostname || true)"; rh="${rh:-$h}"
+    ru="${u:-$(ssh_resolve "$h" user || true)}"; ru="${ru:-$(id -un)}"
+    T_HOST+=("$h"); T_USER+=("$u"); T_SHOW+=("${ru}@${rh}"); T_KEY+=(0); T_SUDO+=(none)
+}
+
+# T_SUDO:none = 直接用 docker;nopw = sudo 不用密碼;pw = sudo 要密碼
+precheck() {
+    local i="$1"
+    REASON=""
+    r_open "$i" || { REASON="SSH 登入失敗"; return 1; }
+    r_ssh "$i" 'command -v docker' >/dev/null 2>&1 || { REASON="沒有 docker"; return 1; }
+    if r_ssh "$i" 'docker info' >/dev/null 2>&1; then T_SUDO[i]=none
+    elif r_ssh "$i" 'sudo -n docker info' >/dev/null 2>&1; then T_SUDO[i]=nopw
+    else
+        get_pw "$i" || { REASON="沒有密碼"; return 1; }
+        r_ssh_in "$i" "sudo -S -p '' docker info" < "${WORK}/pw.$i" >/dev/null 2>&1 \
+            || { REASON="${T_SHOW[$i]%@*} 無法使用 docker(不在 docker 群組,sudo 也失敗)"; return 1; }
+        T_SUDO[i]=pw
+    fi
+}
+
+run_on() {
+    local i="$1" rdir rc=0 cmd
+    rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-node-exporter.XXXXXX')" || return 1
+    r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
+    cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here --port $(printf '%q' "$PORT")"
+    case "${T_SUDO[$i]}" in
+        none) r_ssh "$i" "$cmd" || rc=$? ;;
+        nopw) r_ssh "$i" "sudo -n $cmd" || rc=$? ;;
+        pw)   r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$? ;;
+    esac
+    r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
+    return "$rc"
+}
+
+remote_main() {
+    local h i a ok=() bad=() results=() names=()
+    command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
+    WORK="$(mktemp -d /tmp/nas-node-exporter-deploy.XXXXXX)"; chmod 700 "$WORK"
+    trap cleanup EXIT
+    printf '#!/bin/sh\nexec cat "$PW_FILE"\n' > "${WORK}/askpass"; chmod 700 "${WORK}/askpass"
+
+    for h in "${HOSTS[@]}"; do add_host "$h"; done
+    echo
+    for i in "${!T_HOST[@]}"; do
+        log "檢查 ${T_SHOW[$i]}"
+        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+    done
+    echo
+    for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
+    for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
+
+    for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
+    cat <<EOF
+
+================ 摘要 ================
+ 目標機器 :${names[*]}
+ 會建立   :docker 容器 ${NAME}(${IMAGE},開機自動啟動),埠 ${PORT}
+ 不會修改 :套件、系統設定、檔案
+======================================
+EOF
+    if [ "$ASSUME_YES" -eq 0 ]; then
+        read -rp "確定套用?[y/N] " a
+        [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
+    fi
+    for i in "${ok[@]}"; do
+        echo; log "========== ${T_SHOW[$i]} =========="
+        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
+    done
+    echo; log "結果"
+    for i in "${results[@]}"; do echo "  $i"; done
+    for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    echo "記得把這些機器加進 NAS 的 Container/monitor/prometheus/targets/nodes.yml"
+    for i in "${results[@]}" "${bad[@]}"; do [[ "$i" == 完成* ]] || return 1; done
+}
+
+MODE=remote; PORT=""; HOSTS=(); ASSUME_YES=0
 while [ $# -gt 0 ]; do
     case "$1" in
         here|check) MODE="$1" ;;
         --host) [ $# -ge 2 ] || die "--host 要給值"; IFS=, read -ra h <<<"$2"; HOSTS+=("${h[@]}"); shift ;;
         --port) [ $# -ge 2 ] || die "--port 要給值"; PORT="$2"; shift ;;
+        --yes|-y) ASSUME_YES=1 ;;
         -h|--help) usage 0 ;;
         *) die "不認得的參數:$1(-h 看說明)" ;;
     esac
@@ -103,6 +247,7 @@ while [ $# -gt 0 ]; do
 done
 PORT="${PORT:-$CFG_PORT}"
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then die "埠不對:$PORT"; fi
+[ "$CFG_YES" != "1" ] || ASSUME_YES=1
 
 case "$MODE" in
     here)  install_here "$PORT" ;;
@@ -110,12 +255,6 @@ case "$MODE" in
     remote)
         if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=, read -ra HOSTS <<<"$CFG_HOSTS"; fi
         [ ${#HOSTS[@]} -gt 0 ] || usage 1
-        fail=()
-        for t in "${HOSTS[@]}"; do
-            log "連線 $t"
-            run_remote "$t" here --port "$PORT" || fail+=("$t")
-        done
-        [ ${#fail[@]} -eq 0 ] || die "失敗:${fail[*]}"
-        log "全部完成。記得把這些機器加進 NAS 的 targets/nodes.yml"
+        remote_main
         ;;
 esac

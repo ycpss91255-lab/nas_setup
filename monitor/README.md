@@ -45,16 +45,24 @@
 
 ## 2. client(你的電腦)
 
+新節點用 `ldap/install-all.sh` 的話，第 5 步就會裝好，不用另外跑。已經設定好的機器單獨裝:
+
 ```sh
 bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ```
 
-- 目標機器要有 docker;登入帳號要能用 docker(docker 群組,或能 sudo,會問 sudo 密碼)。
+- 能用 SSH key 登入就直接用，不行才問密碼;sudo 用同一個密碼。
+- 目標機器要有 docker;登入帳號要能用 docker(docker 群組,或能 sudo)。
+- 確認之前不會改任何機器(加 `-y` 跳過確認)。
 - 重跑不會重複安裝;換版本後重跑會換掉舊容器。
 - 9100 會開在這台的所有網卡上(內容只有效能數字，沒有登入保護),只在內網使用。
 - 裝完到 NAS 的 `targets/nodes.yml` 加上這台。
 
 在機器上直接執行:`bash install-node-exporter.sh here`;只看狀態:`bash install-node-exporter.sh check`。
+
+## 給兩個(以上)server 看
+
+client 不用改。Prometheus 是主動去抓的，同一台的 `:9100` 可以同時被很多個 Prometheus 抓:另一個 server 照第 1 節再架一份，在它的 `targets/nodes.yml` 也列上這些機器就好。條件是每個 server 都連得到這些機器的 9100。
 
 ## 畫面
 
