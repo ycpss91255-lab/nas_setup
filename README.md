@@ -8,11 +8,24 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
 
 ## 目錄
 
+- [架構圖](#架構圖)
 - [內容](#內容)
 - [NAS 第一次設定(整套只做一次，在 NAS 網頁)](#nas-第一次設定整套只做一次在-nas-網頁)
 - [新增節點(完整流程)](#新增節點完整流程)
 - [其他操作](#其他操作)
 - [授權](#授權)
+
+## 架構圖
+
+整體:NAS 提供 LDAP、NFS、Syslog 與 Container Station 裡的服務,底下一排叢集節點。
+
+![整體架構](doc/architecture.drawio.svg)
+
+LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
+
+![LDAP](doc/ldap.drawio.svg)
+
+兩張都是 draw.io 檔(`.drawio.svg`),用 draw.io 直接開就能編輯。
 
 ## 內容
 
@@ -22,6 +35,7 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
+| [`doc/`](doc/) | 架構圖(draw.io) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Prometheus + Grafana,LDAP 登入;節點只跑一個容器) |
 
 之後會加入 VPN 等其他設定。
