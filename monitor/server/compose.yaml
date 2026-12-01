@@ -1,18 +1,26 @@
-# 監控 server:Prometheus(收集)+ Grafana(網頁),跑在 NAS 的 Container Station。
-# 先用 File Station 把 conf/ 裡面的東西上傳到 Container/monitor,再貼到 Container Station → 建立 → 應用程式。
+# 監控 server:Prometheus(收集、保存)+ Grafana(網頁),跑在 NAS 的 Container Station。
+# 先做 monitor/README.md 第 1 節的前兩步(共用資料夾、上傳設定),再貼到 Container Station → 建立 → 應用程式。
+#
+# 路徑:
+#   /share/Container/monitor   設定(File Station 上傳 conf/ 的內容),唯讀掛進容器
+#   /share/monitor-data        資料(Prometheus 的監控數據、Grafana 的帳號與設定),共用資料夾 monitor-data
 services:
   prometheus:
     image: prom/prometheus:v3.16.0
     container_name: monitor-prometheus
     restart: unless-stopped
+    # 用 root 寫資料:共用資料夾的權限由 NAS 管(ACL),容器內預設的 nobody 可能寫不進去
+    user: "0:0"
     command:
       - --config.file=/etc/monitor/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=30d   # 資料保留天數
+      # 保留規則:超過天數或超過大小,先到先刪最舊的。大小要比共用資料夾的配額小
+      - --storage.tsdb.retention.time=90d
+      - --storage.tsdb.retention.size=15GB
     volumes:
       - /share/Container/monitor/prometheus:/etc/monitor/prometheus:ro
-      - prometheus-data:/prometheus
-    # 只給 Grafana 用，不對外開埠(Prometheus 沒有登入保護)
+      - /share/monitor-data/prometheus:/prometheus
+    # 只給 Grafana 用,不對外開埠(Prometheus 沒有登入保護)
     logging: &log
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
@@ -20,6 +28,7 @@ services:
     image: grafana/grafana:13.2.7
     container_name: monitor-grafana
     restart: unless-stopped
+    user: "0:0"   # 同上
     depends_on: [prometheus]
     ports:
       - "3000:3000"   # 網頁:http://<NAS_IP>:3000
@@ -27,7 +36,7 @@ services:
       - /share/Container/monitor/grafana/provisioning:/etc/grafana/provisioning:ro
       - /share/Container/monitor/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - /share/Container/monitor/grafana/ldap:/etc/monitor/ldap:ro
-      - grafana-data:/var/lib/grafana
+      - /share/monitor-data/grafana:/var/lib/grafana
     environment:
       # 用 NAS 的 LDAP 帳號登入(conf/grafana/ldap/ldap.toml)
       GF_AUTH_LDAP_ENABLED: "true"
@@ -36,10 +45,7 @@ services:
       LDAP_HOST: "192.168.1.10"          # 改成 NAS 的 IP
       LDAP_BASE_DN: "dc=example,dc=com"  # 改成你的 LDAP base DN
       LDAP_BIND_USER: "scan_group"       # 查詢用的 LDAP 帳號
-      LDAP_BIND_PW: ""                   # ← 填 scan_group 的密碼
-      ADMIN_GROUP: "cluster-admins"      # 這個群組 = Grafana 管理員
-      VIEWER_GROUP: "cluster-users"      # 這個群組 = 只能看
+      LDAP_BIND_PW: ""                   # ← 填查詢帳號的密碼
+      ADMIN_GROUP: ""                    # ← 填 LDAP 群組名稱:成員 = Grafana 管理員
+      VIEWER_GROUP: ""                   # ← 填 LDAP 群組名稱:成員 = 只能看
     logging: *log
-volumes:
-  prometheus-data:
-  grafana-data:
