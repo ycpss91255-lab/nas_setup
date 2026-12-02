@@ -848,7 +848,7 @@ main() {
     case "$cmd" in
         -h|--help|help)   usage 0 ;;
         ""|deploy)        deploy_tool "$@" ;;
-        --*)              deploy_tool "$cmd" "$@" ;;
+        -*)               deploy_tool "$cmd" "$@" ;;
         install)          require_root install "$@"; install_tool "$@" ;;
         check)            require_root check "$@";   check_tool "$@" ;;
         remove|uninstall) die "移除請用 remove-sssd-ldap.sh" ;;
