@@ -79,6 +79,13 @@ remove_here() {
 
     log "停用 sssd"
     systemctl disable --now sssd >/dev/null 2>&1 || true
+    local u
+    if [ -f "$STATE_FILE" ]; then
+        while read -r u; do
+            log "恢復 $u(當初是安裝腳本停用的)"
+            systemctl unmask "$u" >/dev/null 2>&1 || true
+        done < <(sed -n 's/^masked_by_us=//p' "$STATE_FILE")
+    fi
 
     log "刪除 $SUDOERS_FILE"
     rm -f "$SUDOERS_FILE"

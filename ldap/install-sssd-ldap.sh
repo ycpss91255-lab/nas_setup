@@ -533,6 +533,22 @@ EOF
     [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
 }
 
+# Newer sssd packages also ship sssd-nss.socket / sssd-pam.socket. With
+# "services = nss, pam" in sssd.conf the responders are started by sssd
+# itself, so those sockets fail on every sssd (re)start and log errors
+# (err severity -> NAS mail). Mask them; remove-sssd-ldap.sh unmasks.
+mask_sssd_sockets() {
+    local u
+    for u in sssd-nss.socket sssd-pam.socket; do
+        systemctl cat "$u" >/dev/null 2>&1 || continue      # not shipped
+        [ "$(systemctl is-enabled "$u" 2>/dev/null)" = masked ] && continue
+        log "停用 $u(sssd.conf 已由 sssd 自己提供 nss、pam)"
+        systemctl stop "$u" >/dev/null 2>&1 || true
+        systemctl mask "$u" >/dev/null 2>&1 || { warn "無法停用 $u"; continue; }
+        echo "masked_by_us=$u" >> "$STATE_FILE"
+    done
+}
+
 install_tool() {
     parse_opts "$@"
     command -v apt-get >/dev/null || die "只支援 Debian/Ubuntu(apt)"
@@ -570,6 +586,7 @@ install_tool() {
     patch_nsswitch
     enable_mkhomedir
     write_sudoers
+    mask_sssd_sockets
 
     log "重新啟動 sssd"
     systemctl enable sssd >/dev/null 2>&1 || true
