@@ -109,14 +109,19 @@ valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 render_conf() {
     cat <<EOF
 $MARK
-# 送到 NAS:auth/authpriv 全部,其他(含 kern)warning 以上。NAS 連不上時暫存在 $SPOOL。
-if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$syslogseverity <= 4) then {
+# 送到 NAS:auth/authpriv 全部,其他(含 kern)warning 以上。NAS 連不上時暫存在 $SPOOL,連回後補送。
+# 連不上時 rsyslog 每次重試都記一筆 Err(間隔固定,不會拉長),這些只留在本機,不送 NAS;
+# 只送「暫停送出(suspended)」與「恢復(resumed)」各一筆,NAS 才看得出斷線多久,又不會補送上千筆、觸發寄信。
+if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$syslogseverity <= 4
+        or (\$programname == "rsyslogd" and \$msg contains "omfwd' resumed"))
+   and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
+        or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection")) then {
     action(type="omfwd" target="$1" port="$2" protocol="tcp"
            template="RSYSLOG_ForwardFormat"
            queue.type="LinkedList" queue.filename="$QUEUE_NAME"
            queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
            queue.saveOnShutdown="on"
-           action.resumeRetryCount="-1" action.resumeInterval="30")
+           action.resumeRetryCount="-1" action.resumeInterval="60")
 }
 EOF
 }
