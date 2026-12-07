@@ -14,6 +14,8 @@
 
 - 用 TCP 傳送。
 - NAS 連不上時，先暫存在節點的 `/var/spool/rsyslog`(最多 200 MB),連回來後自動補送。
+- 斷線期間每 60 秒重試一次。每次重試失敗的錯誤(`cannot connect to ...`)只記在節點本機，不送 NAS;NAS 只會收到「暫停送出(suspended,Warning)」和「恢復(resumed)」各一筆，看得出斷了多久，也不會在連回來時補送上千筆 Err、觸發寄信。
+  - rsyslog 文件說重試間隔會越拉越長(`resumeIntervalMax`),但實測 v8.2512 搭配暫存佇列時間隔固定不變，所以改成不轉送這些錯誤。
 - 同時把節點時區設成 `Asia/Taipei`(`--timezone` 可改,`none` = 不改),紀錄時間才會一致。
 
 ## 目錄
