@@ -49,4 +49,7 @@ services:
       LDAP_BIND_PW: ""                   # ← 填查詢帳號的密碼
       ADMIN_GROUP: ""                    # ← 填 LDAP 群組名稱:成員 = Grafana 管理員
       VIEWER_GROUP: ""                   # ← 填 LDAP 群組名稱:成員 = 只能看
+      CYC_GROUP: ""
+      GPU_GROUP: ""
+      JETSON_GROUP: ""
     logging: *log
