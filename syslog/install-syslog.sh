@@ -115,7 +115,8 @@ $MARK
 if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$syslogseverity <= 4
         or (\$programname == "rsyslogd" and \$msg contains "omfwd' resumed"))
    and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
-        or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection")) then {
+        or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection"))
+   and not (\$programname == "dhcpd" and \$msg contains "no free leases") then {
     action(type="omfwd" target="$1" port="$2" protocol="tcp"
            template="RSYSLOG_ForwardFormat"
            queue.type="LinkedList" queue.filename="$QUEUE_NAME"
