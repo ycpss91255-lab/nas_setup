@@ -29,6 +29,7 @@ member_of = "dn"
 [[servers.group_mappings]]
 group_dn = "cn=$__env{ADMIN_GROUP},ou=group,$__env{LDAP_BASE_DN}"
 org_role = "Admin"
+grafana_admin = true
 
 [[servers.group_mappings]]
 group_dn = "cn=$__env{VIEWER_GROUP},ou=group,$__env{LDAP_BASE_DN}"
