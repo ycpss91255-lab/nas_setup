@@ -13,6 +13,7 @@
   - [執行前必須先做](#執行前必須先做)
   - [群組建議](#群組建議)
   - [帶參數(跳過對應的問題,密碼一律當下輸入,沒有密碼參數)](#帶參數跳過對應的問題密碼一律當下輸入沒有密碼參數)
+  - [同名的本機帳號](#同名的本機帳號)
   - [其他用法(在目標機器上直接執行)](#其他用法在目標機器上直接執行)
   - [移除](#移除)
   - [清除已刪除的 LDAP 使用者](#清除已刪除的-ldap-使用者)
@@ -23,6 +24,7 @@
   - [目標機器上做了什麼](#目標機器上做了什麼)
   - [移除](#移除-1)
 - [fix-local-uid](#fix-local-uid)
+  - [併入 LDAP(`--merge-to-ldap`)](#併入-ldap--merge-to-ldap)
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
 
@@ -67,7 +69,25 @@ bash install-sssd-ldap.sh
 1. **在 NAS 建 `scan_group`**(LDAP 伺服器 → 使用者 → 新增),**不要勾任何群組**。
 2. **目標機器自己要連得到 NAS:636**,而且之後每次有人登入都要連。
 3. 目標機器的 sshd 要允許密碼登入(腳本不改 sshd)。腳本本身就是用密碼 SSH 登入目標機器,不允許的話檢查階段就會失敗並跳過。
-4. 目標機器**不要有和 LDAP 使用者同名的本機帳號**(本機帳號優先,LDAP 的會被蓋掉)。腳本檢查階段會列出可登入群組成員中,哪些在目標機器有同名本機帳號(只警告,不跳過)。
+4. 目標機器**不要有和 LDAP 使用者同名的本機帳號**。檢查階段發現就中止,不修改任何機器;處理方式見[同名的本機帳號](#同名的本機帳號)。
+
+## 同名的本機帳號
+
+節點的 nsswitch 是 `passwd: files systemd sss`,PAM 是 `pam_unix` 再 `pam_sss`,所以目標機器的 `/etc/passwd` 有和 LDAP 使用者同名的本機帳號時:
+
+- 登入後一律是本機帳號(本機 uid、本機家目錄),不是 LDAP 帳號
+- 本機密碼和 LDAP 密碼都能登入
+- NAS 上停用這個 LDAP 帳號擋不住他登入節點
+- NFS 用的是本機 uid,和 NAS 上的 LDAP uid 對不上
+
+所以 `install-sssd-ldap.sh` 檢查階段會拿目標機器的 `/etc/passwd` 和**全部 LDAP 使用者**(`ou=people` 的 `posixAccount`,不只可登入群組的成員)比對,不分大小寫;有同名就中止,不修改任何機器。依情況擇一處理後重跑:
+
+| 情況 | 處理 |
+|---|---|
+| 同一個人 | 加 `--merge-to-ldap <NAME>[,<NAME>]`:第 1 步放行這些帳號,第 2 步 `fix-local-uid.sh` 把本機帳號[併入 LDAP](#併入-ldap--merge-to-ldap) |
+| 不同人 | 改名其中一邊(本機帳號用 `usermod -l`,或在 NAS 改 LDAP 帳號)|
+
+`--merge-to-ldap` 不能包含 `install-all.sh` 的 `--ldap-admin`(第 2 步要用它登入,登入後會是本機帳號,不能併入自己);這種情況改用另一個有 sudo 的 LDAP 帳號當 `--ldap-admin`。
 
 ## 群組建議
 
@@ -95,6 +115,7 @@ bash install-sssd-ldap.sh --nas <SCAN_USER>@<NAS_IP> --domain <LDAP_DOMAIN> \
 | `--host [SSH_USER@]IP` | 目標機器,可重複或用逗號分隔。IP 可用 `~/.ssh/config` 的名稱;沒寫 SSH_USER 時用 ssh 設定的 `User`,再沒有就是你的使用者名稱 |
 | `--allow-groups LIST` | 可登入群組,跳過選單 |
 | `--sudo-groups LIST` | sudo 群組(`""` = 不給),跳過選單 |
+| `--merge-to-ldap LIST` | 這些同名本機帳號不中止(逗號分隔),之後要用 `fix-local-uid.sh --merge-to-ldap` 併入 LDAP;名稱不是 LDAP 使用者就中止 |
 
 NAS 位址與網域**沒有寫死在腳本裡**,沒給參數就會詢問。
 
@@ -230,6 +251,27 @@ bash fix-local-uid.sh check                            # 唯讀,只列出撞號�
 - 之後新增的本機帳號也從 5000 起、不加入群組 100:`/etc/login.defs` 的 `UID_MIN`、`GID_MIN`(`useradd` 用),`/etc/adduser.conf` 的 `FIRST_UID`、`FIRST_GID`、`USERS_GID=-1`(`adduser` 用,兩個都要改)。原檔第一次修改前備份成 `<檔名>.bak-fix-local-uid`;已經設好或設得更大就不動
 - **登入用的帳號不能是要改號的帳號**(例如不能用本機管理員改它自己),請用另一個有 sudo 的帳號,例如有 sudo 的 LDAP 帳號
 
+## 併入 LDAP(`--merge-to-ldap`)
+
+本機帳號和同名的 LDAP 帳號是同一個人時,把本機帳號併入 LDAP,之後登入就是 LDAP 帳號。這台要先裝好 LDAP(`install-sssd-ldap.sh`)。
+
+```sh
+bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP> --merge-to-ldap <NAME>[,<NAME>]
+sudo bash fix-local-uid.sh here --merge-to-ldap <NAME>       # 或在目標機器上直接執行
+bash install-all.sh ... --merge-to-ldap <NAME>               # 或整套流程,第 1、2 步都會收到
+```
+
+每個列出的帳號:
+
+- 檢查(都在修改之前):本機 `/etc/passwd` 有這個帳號(不分大小寫;這台沒有就跳過)、`getent -s sss passwd` 查得到 LDAP 帳號、不是登入用的帳號、本機家目錄和 LDAP 的 `homeDirectory` 不同時 LDAP 的路徑還不存在。不通過的機器跳過,不修改
+- 結束它所有的登入與程式(先 TERM,再 KILL)
+- `userdel`(**不加 `-r`**,家目錄、mail spool 保留);本機的同名主要群組沒有其他成員就刪除
+- 本地可寫磁碟上屬於舊 uid 的檔案改成 LDAP 的 uid;舊主要群組是它自己的同名群組而且已刪除時,舊 gid 的檔案改成 LDAP 的主要群組。舊主要群組是 `users` 等共用群組時,檔案群組不動
+- 家目錄路徑和 LDAP 的不同就搬過去
+- linger 設定保留
+
+併入在改號之前做,被併入的帳號不會先被改號。之後他用 LDAP 密碼登入,本機密碼失效;sudo 權限改由 LDAP 群組決定(本機的 `sudo` 等群組成員資格隨 `userdel` 消失)。
+
 ## 新節點的順序
 
 先在 NAS 網頁把新節點的 IP 加進 `homes`、`share` 的 NFS 主機存取,然後一次跑完:
@@ -242,7 +284,7 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 `install-all.sh` 依序執行下面五支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過)。密碼在開頭一次問完(查詢帳號 `scan_group`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
-2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己)
+2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP,這步失敗就停止
 3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared share:nas-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
