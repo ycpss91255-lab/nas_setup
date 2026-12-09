@@ -20,6 +20,18 @@
   - 已確認的情況:Jetson 開著 USB 裝置模式時，會在 USB 網路上跑 dhcpd,且只配一個位址。另一台機器用 USB 線接上後會看到兩張網卡(RNDIS、CDC NCM),RNDIS 拿走唯一的位址後，NetworkManager 會讓 NCM 那張每隔幾秒要一次位址，每次都記一筆 Err,轉送到 NAS 就是每筆一封信。
   - 根本處理在接 USB 的那台機器:讓 NetworkManager 不管理 NCM 那張網卡(`/etc/NetworkManager/conf.d/` 的 `[keyfile]` `unmanaged-devices=mac:<NCM 的 MAC>`)。
   - NAS 的寄信條件維持 Err,不因此放寬。
+- 桌面環境、音訊的 Warning 雜訊只記在節點本機，不送 NAS。比對「程式名稱 + 訊息片段」,而且只對 Warning 以下生效;同一支程式的其他訊息、同樣訊息但等級是 Err 以上的，照常送。
+
+  | 程式名稱 | 訊息含 | 原因 |
+  |---|---|---|
+  | `systemd-xdg-autostart-generator` | `Assignment outside of section`、`is marked executable` | 系統附的 autostart 檔格式不標準，每次登入桌面都產生，數量最多 |
+  | `pipewire`、`pipewire-media-session` | `mod.rt`、`RTKit` | 音訊服務拿不到即時優先權，不影響使用 |
+  | `pulseaudio` | `cookie` | 沒有 pulse cookie 檔的帳號登入時產生 |
+  | `systemd` | `xdg-document-portal.service: Failed to kill control group`、`snap.snapd-desktop-integration`、`spice-vdagent.service`、`Unknown key 'StandardError'`、`ubuntu-insights-collect.service`、`Unknown key name 'RestartMode'` | 使用者 session 的桌面服務、套件附的 unit 檔語法和 systemd 版本不合，每次登入或開機都產生 |
+  | `kernel` | `kauditd_printk_skb` | audit 訊息過多被省略的提示 |
+
+  - 依據：統計一天內 NAS 收到的 Warning,上面這些佔絕大多數(1959 筆中的 1946 筆),都是重複出現、不需要處理的訊息。
+  - sshd、sudo、kernel 的其他訊息不擋;Err 以上一律照常送。
 - 同時把節點時區設成 `Asia/Taipei`(`--timezone` 可改,`none` = 不改),紀錄時間才會一致。
 
 ## 目錄
