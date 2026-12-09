@@ -116,7 +116,16 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
         or (\$programname == "rsyslogd" and \$msg contains "omfwd' resumed"))
    and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
         or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection"))
-   and not (\$programname == "dhcpd" and \$msg contains "no free leases") then {
+   and not (\$programname == "dhcpd" and \$msg contains "no free leases")
+   and not (\$syslogseverity >= 4 and (
+        (\$programname == "systemd-xdg-autostart-generator" and (\$msg contains "Assignment outside of section" or \$msg contains "is marked executable"))
+        or ((\$programname == "pipewire" or \$programname == "pipewire-media-session") and (\$msg contains "mod.rt" or \$msg contains "RTKit"))
+        or (\$programname == "pulseaudio" and \$msg contains "cookie")
+        or (\$programname == "systemd" and (\$msg contains "xdg-document-portal.service: Failed to kill control group"
+            or \$msg contains "snap.snapd-desktop-integration" or \$msg contains "spice-vdagent.service"
+            or \$msg contains "Unknown key 'StandardError'" or \$msg contains "ubuntu-insights-collect.service"
+            or \$msg contains "Unknown key name 'RestartMode'"))
+        or (\$programname == "kernel" and \$msg contains "kauditd_printk_skb"))) then {
     action(type="omfwd" target="$1" port="$2" protocol="tcp"
            template="RSYSLOG_ForwardFormat"
            queue.type="LinkedList" queue.filename="$QUEUE_NAME"
