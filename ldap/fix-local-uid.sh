@@ -21,11 +21,14 @@
 # 每個要改的帳號會:
 #   - 結束它所有的登入與程式(先 TERM,再 KILL)
 #   - usermod -u <新編號>(家目錄裡的檔案會一起改)
-#   - 全機本地磁碟上其他屬於舊編號的檔案改成新編號
+#   - 全機本地磁碟上其他屬於舊編號的檔案改成新編號(略過清單裡的目錄不動)
 #   - linger 設定保留
 # 群組 100(users)的所有成員都會被移出這個群組;主要群組(id -g)是 100 或 0
 # 的帳號,主要群組改成自己的同名群組(沒有就建立)。
 # 帳號名稱、密碼、sudo 等其他設定都不變。
+# 略過清單(CFG_SKIP_DIRS,預設 /var/lib/docker、/var/lib/containerd):改號與併入
+# LDAP 掃描全機檔案時不進入這些目錄,也略過掛在它們底下的掛載點;那裡的檔案屬於
+# 容器裡的使用者(映像層、volume),不屬於主機上的本機帳號。
 # 之後新增的本機帳號也從新編號開始、不加入群組 100:
 #   /etc/login.defs   UID_MIN、GID_MIN(useradd 用)
 #   /etc/adduser.conf FIRST_UID、FIRST_GID、USERS_GID=-1(adduser 用)
@@ -60,6 +63,7 @@ set -euo pipefail
 CFG_HOSTS=""          # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_UID=5000          # --uid,改號從這個編號開始
 CFG_YES=0             # 1 = 所有確認自動回答 y
+CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd"  # 掃描全機檔案時略過的目錄,逗號分隔
 # =========================================================================
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -68,6 +72,13 @@ CONFLICT_MIN=1000        # NAS local accounts start here
 CONFLICT_MAX=4999
 NEW_UID_START="$CFG_UID"
 NAS_GID=100              # NAS "everyone" == Ubuntu "users"
+SKIP_DIRS=()
+IFS=',' read -ra _sd <<< "$CFG_SKIP_DIRS"
+for _d in "${_sd[@]}"; do
+    _d="$(echo "$_d" | xargs)"; _d="${_d%/}"
+    [[ "$_d" == /?* ]] && SKIP_DIRS+=("$_d")
+done
+unset _sd _d
 
 ASSUME_YES=0
 ARG_HOSTS=()
@@ -195,7 +206,29 @@ fix_primary_gid() {
 
 # writable local filesystems (no network / virtual / read-only mounts)
 local_mounts() {
-    findmnt -rn -o TARGET,FSTYPE,OPTIONS | awk '$3 !~ /^ro(,|$)/ && $2 !~ /^(nfs|nfs4|cifs|smb3|fuse\..*|autofs|proc|sysfs|devtmpfs|devpts|tmpfs|cgroup2?|securityfs|pstore|bpf|debugfs|tracefs|configfs|fusectl|mqueue|hugetlbfs|efivarfs|binfmt_misc|overlay|squashfs|nsfs|ramfs|rpc_pipefs)$/ {print $1}' | sort -u
+    local m
+    findmnt -rn -o TARGET,FSTYPE,OPTIONS | awk '$3 !~ /^ro(,|$)/ && $2 !~ /^(nfs|nfs4|cifs|smb3|fuse\..*|autofs|proc|sysfs|devtmpfs|devpts|tmpfs|cgroup2?|securityfs|pstore|bpf|debugfs|tracefs|configfs|fusectl|mqueue|hugetlbfs|efivarfs|binfmt_misc|overlay|squashfs|nsfs|ramfs|rpc_pipefs)$/ {print $1}' | sort -u \
+        | while IFS= read -r m; do skipped_dir "$m" || printf '%s\n' "$m"; done
+}
+
+skipped_dir() {
+    local d
+    for d in "${SKIP_DIRS[@]}"; do
+        case "${1%/}/" in "$d"/*) return 0 ;; esac
+    done
+    return 1
+}
+
+owned_files() {
+    local m d pr=()
+    for d in "${SKIP_DIRS[@]}"; do pr+=(${pr[0]+-o} -path "$d"); done
+    while IFS= read -r m; do
+        if [ ${#pr[@]} -gt 0 ]; then
+            find "$m" -xdev \( "${pr[@]}" \) -prune -o "$1" "$2" -print0 2>/dev/null
+        else
+            find "$m" -xdev "$1" "$2" -print0 2>/dev/null
+        fi
+    done < <(local_mounts)
 }
 
 stop_user() {
@@ -217,11 +250,9 @@ fix_user() {
     stop_user "$u" "$old" || die "$u 還有程式在執行,沒有改號"
     usermod -u "$new" "$u"
     n=0; bad=0
-    while IFS= read -r m; do
-        while IFS= read -r -d '' f; do
-            if chown -h "$new" "$f" 2>/dev/null; then n=$((n+1)); else bad=$((bad+1)); warn "改不了擁有者:$f"; fi
-        done < <(find "$m" -xdev -uid "$old" -print0 2>/dev/null)
-    done < <(local_mounts)
+    while IFS= read -r -d '' f; do
+        if chown -h "$new" "$f" 2>/dev/null; then n=$((n+1)); else bad=$((bad+1)); warn "改不了擁有者:$f"; fi
+    done < <(owned_files -uid "$old")
     [ "$n" -eq 0 ] || log "$u:家目錄以外另外改了 $n 個檔案的擁有者"
     [ "$bad" -eq 0 ] || warn "$u:有 $bad 個檔案改不了,請手動檢查(find / -uid $old)"
     [ "$linger" -eq 0 ] || loginctl enable-linger "$u" 2>/dev/null || true
@@ -242,13 +273,11 @@ merge_check() {
 }
 
 reown() {
-    local test="$1" old="$2" cmd="$3" new="$4" m f
+    local test="$1" old="$2" cmd="$3" new="$4" f
     REOWN_N=0; REOWN_BAD=0
-    while IFS= read -r m; do
-        while IFS= read -r -d '' f; do
-            if "$cmd" -h "$new" "$f" 2>/dev/null; then REOWN_N=$((REOWN_N+1)); else REOWN_BAD=$((REOWN_BAD+1)); warn "改不了:$f"; fi
-        done < <(find "$m" -xdev "$test" "$old" -print0 2>/dev/null)
-    done < <(local_mounts)
+    while IFS= read -r -d '' f; do
+        if "$cmd" -h "$new" "$f" 2>/dev/null; then REOWN_N=$((REOWN_N+1)); else REOWN_BAD=$((REOWN_BAD+1)); warn "改不了:$f"; fi
+    done < <(owned_files "$test" "$old")
 }
 
 merge_user() {
