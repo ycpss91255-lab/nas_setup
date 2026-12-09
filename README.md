@@ -3,7 +3,7 @@
 NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian / Ubuntu 節點。
 
 - 腳本都在**你自己的電腦**上執行，透過 SSH 設定目標機器。
-- 密碼在執行時輸入，不會存下來。
+- 密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。
 - NAS 的設定只能在 NAS 網頁上手動做，所以寫成文件，不寫成腳本。
 
 **一般使用者**(登入節點、資料夾、docker、監控網頁、改密碼)看 [USAGE.md](USAGE.md)。
