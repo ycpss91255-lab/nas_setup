@@ -28,9 +28,9 @@ NAS 加入你的 Tailscale 網路(tailnet),當**子網路由器**:在外面的�
 ## 1. NAS 端(網頁)
 
 1. Container Station → 應用程式 → 建立，名稱 `tailscale`。
-2. 「上傳」選 [`compose.yaml`](compose.yaml),改 `TS_ROUTES`:
-   - 填要從外面連到的網段，多個用逗號分隔，例如 `192.168.10.0/24,192.168.20.0/24`。
-   - 只要連 NAS 本身，就改成空字串 `""`。
+2. 「上傳」選 [`compose.yaml`](compose.yaml),設定 `TS_ROUTES`:
+   - 填要從外面連到的網段(CIDR),多個用逗號分隔，例如 `<伺服器網段>/24,<Wi-Fi 網段>/24`。
+   - 只要連 NAS 本身，就維持空字串 `""`。
 3. 建立後，看容器的紀錄，裡面有一行 `To authenticate, visit: https://login.tailscale.com/...`。用瀏覽器打開，登入你的 Tailscale 帳號核准。
 
 `/share/Container/tailscale` 會自動建立，存登入狀態。刪掉它就要重新登入。
