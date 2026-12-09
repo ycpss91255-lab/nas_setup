@@ -62,12 +62,12 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
    ```
    - 開頭一次問完密碼:`scan_group`、每台的本機帳號、`--ldap-admin` 的帳號。之後全部自動。
    - 多台機器:`--host a@IP1,a@IP2`。
-   - 中途失敗，修好後加 `--from 2` ~ `--from 5` 接著跑。
+   - 中途失敗，修好後加 `--from 2` ~ `--from 6` 接著跑。
    - 節點有和 LDAP 使用者同名的本機帳號時，第 1 步中止、不修改任何機器(本機帳號會蓋掉 LDAP 帳號)。同一個人 → 加 `--merge-to-ldap <NAME>`,第 2 步把本機帳號併入 LDAP(家目錄保留、檔案改成 LDAP 的 uid/gid);不同人 → 改名其中一邊。詳見 [ldap/README.md「同名的本機帳號」](ldap/README.md#同名的本機帳號)。
    - 不用終端機(自動化、批次):加 `--password-stdin -y`,密碼從標準輸入逐行給，順序同上(本機管理員空行 = 跟上一台一樣);這時 `--allow-groups`、`--sudo-groups` 也要用參數給。
-4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `monitor/prometheus/targets/nodes.yml` 後，監控網頁看得到它。
+4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`,`docker ps` 不用 sudo;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `monitor/prometheus/targets/nodes.yml` 後，監控網頁看得到它。
 
-`install-all.sh` 依序做五步:
+`install-all.sh` 依序做六步:
 
 | 步驟 | 腳本 | 做什麼 |
 |---|---|---|
@@ -76,6 +76,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | 3 | `ldap/install-nas-folders.sh` | `~/nas-home`、`~/nas-share` |
 | 4 | `syslog/install-syslog.sh` | 重要紀錄送到 NAS、時區設成 Asia/Taipei(`--no-syslog` 跳過,`--timezone` 改時區) |
 | 5 | `monitor/client/install-node-exporter.sh` | 資源監控的 docker 容器(機器要已有 docker;`--no-monitor` 跳過) |
+| 6 | `ldap/install-docker-access.sh` | 所有 LDAP 帳號直接用 docker,等同這台的 root 權限(機器要已有 docker;`--no-docker-access` 跳過) |
 
 常用的值(NAS IP、網域、機器等)可以填在每支腳本最上面的「預設值」區塊，之後就不用每次輸入。
 

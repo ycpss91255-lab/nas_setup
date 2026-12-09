@@ -68,11 +68,12 @@
    - `--ldap-admin`:在節點上能 sudo 的 LDAP 帳號，不一定要是 NAS 管理員。
    - 不加 `-y` 的話，每一步會先顯示摘要再問。
    - 多台機器:`--host a@IP1,a@IP2`。
-   - 中途失敗，修好後加 `--from 2` ~ `--from 5` 接著跑。
+   - 中途失敗，修好後加 `--from 2` ~ `--from 6` 接著跑。
    - 第 5 步需要機器已經有 docker(見 [monitor/README.md](../monitor/README.md));不需要就加 `--no-monitor`。
+   - 第 6 步需要機器已經有 docker,讓所有 LDAP 帳號直接用 docker(等同 root 權限，見 [README.md](README.md#install-docker-access));不需要就加 `--no-docker-access`。
    - 第 4 步需要 NAS 的 Syslog 伺服器已啟用(見 [syslog/README.md](../syslog/README.md));不需要就加 `--no-syslog`。
 
-`install-all.sh` 依序做五步:
+`install-all.sh` 依序做六步:
 
 | 步驟 | 腳本 | 登入帳號 | 做什麼 |
 |---|---|---|---|
@@ -81,6 +82,7 @@
 | 3 | `install-nas-folders.sh` | 同上 | `~/nas-home`、`~/nas-share` |
 | 4 | `../syslog/install-syslog.sh` | 同上 | 重要紀錄送到 NAS、時區 Asia/Taipei |
 | 5 | `../monitor/client/install-node-exporter.sh` | 同上 | 資源監控的 docker 容器 `nas-node-exporter` |
+| 6 | `install-docker-access.sh` | 同上 | 所有 LDAP 帳號(`Domain Users`)直接用 docker |
 
 ---
 

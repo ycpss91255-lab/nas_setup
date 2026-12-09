@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # 新節點一次設定完:LDAP 登入 -> 本機帳號改號 -> NAS 資料夾(~/nas-home、~/nas-share)
-# -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)。依序執行下面五支腳本,參數由這裡轉過去:
+# -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)-> LDAP 帳號直接用 docker。
+# 依序執行下面六支腳本,參數由這裡轉過去:
 #   1. install-sssd-ldap.sh           用本機管理員登入(這時還沒有 LDAP)
 #   2. fix-local-uid.sh               用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號自己改自己)
 #   3. install-nas-folders.sh         用同一個 LDAP 帳號登入
 #   4. ../syslog/install-syslog.sh    用同一個 LDAP 帳號登入(--no-syslog 跳過)
 #   5. ../monitor/client/install-node-exporter.sh  用同一個 LDAP 帳號登入(--no-monitor 跳過;機器要已有 docker)
+#   6. install-docker-access.sh       用同一個 LDAP 帳號登入(--no-docker-access 跳過;機器要已有 docker)
+#                                     所有 LDAP 帳號(Domain Users)能直接用 docker,等同這台的 root 權限
 # 密碼在一開始一次問完(查詢帳號、每台的本機管理員、LDAP 帳號),放在只有你能讀
 # 的暫存資料夾給各腳本使用,結束時(含中途失敗)刪除;不寫進命令列、不留在電腦上。
 # 每支腳本在自己的確認之前都不會修改機器;加 --yes 則所有確認都自動回答 y。
@@ -39,7 +42,8 @@
 #   --no-syslog            不做第 4 步(syslog 與時區)
 #   --timezone ZONE        第 4 步設定的時區,預設 Asia/Taipei;none = 不改
 #   --no-monitor           不做第 5 步(資源監控)
-#   --from N               從第 N 步開始(1-5),例如第 1 步做過了就 --from 2
+#   --no-docker-access     不做第 6 步(LDAP 帳號直接用 docker)
+#   --from N               從第 N 步開始(1-6),例如第 1 步做過了就 --from 2
 #   -y, --yes              所有確認都自動回答 y(這支開頭的確認也一樣)
 #   --password-stdin       密碼從標準輸入逐行讀，不用終端機(要搭配 -y),順序同互動:
 #                          查詢帳號、每台機器(空行 = 跟上一台一樣)、LDAP 帳號;
@@ -66,6 +70,7 @@ CFG_SHARED="share:nas-share"  # --shared,多個用逗號
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
 CFG_TIMEZONE="Asia/Taipei"    # --timezone,第 4 步設定的時區;none = 不改
 CFG_MONITOR=1                 # 1 = 做第 5 步(資源監控);0 = 不做(同 --no-monitor)
+CFG_DOCKER_ACCESS=1           # 1 = 做第 6 步(LDAP 帳號直接用 docker);0 = 不做(同 --no-docker-access)
 CFG_YES=0                     # 1 = 所有確認自動回答 y(同 -y)
 # =========================================================================
 
@@ -76,7 +81,7 @@ NAS=""; SCAN_USER=""; DOMAIN=""; LDAP_ADMIN=""
 WORK=""
 HOSTS=(); PERSONAL=(); SHARED=()
 ALLOW_GROUPS=""; SUDO_GROUPS=""; SUDO_SET=0
-FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""; PW_STDIN=0
+FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""; DOCKER_ACCESS=""; PW_STDIN=0
 MERGE=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
@@ -120,6 +125,7 @@ while [ $# -gt 0 ]; do
         --shared)       SHARED+=("${2:?}"); shift 2 ;;
         --no-syslog)    SYSLOG=0; shift ;;
         --no-monitor)   MONITOR=0; shift ;;
+        --no-docker-access) DOCKER_ACCESS=0; shift ;;
         --timezone)     TZONE="${2:?}"; shift 2 ;;
         --from)         FROM="${2:?}"; shift 2 ;;
         --yes|-y)       YES=(--yes); shift ;;
@@ -149,7 +155,9 @@ fi
 SYSLOG_SH="$(readlink -f "$DIR/../syslog/install-syslog.sh" 2>/dev/null || true)"
 [ -n "$MONITOR" ] || MONITOR="$CFG_MONITOR"
 MONITOR_SH="$(readlink -f "$DIR/../monitor/client/install-node-exporter.sh" 2>/dev/null || true)"
+[ -n "$DOCKER_ACCESS" ] || DOCKER_ACCESS="$CFG_DOCKER_ACCESS"
 
+[[ "$FROM" =~ ^[1-6]$ ]] || die "--from 只能是 1、2、3、4、5、6"
 if [ "$PW_STDIN" = "1" ]; then
     [ ${#YES[@]} -gt 0 ] || die "--password-stdin 要搭配 -y"
     [ "$FROM" -gt 1 ] || { [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_SET" -eq 1 ]; } || die "--password-stdin 時 --allow-groups、--sudo-groups 要用參數給"
@@ -165,9 +173,12 @@ fi
 if [ "$MONITOR" = "1" ]; then
     [ -n "$MONITOR_SH" ] && [ -f "$MONITOR_SH" ] || die "找不到 ../monitor/client/install-node-exporter.sh(不需要監控就加 --no-monitor)"
 fi
-[[ "$FROM" =~ ^[1-5]$ ]] || die "--from 只能是 1、2、3、4、5"
+if [ "$DOCKER_ACCESS" = "1" ]; then
+    [ -f "$DIR/install-docker-access.sh" ] || die "同目錄找不到 install-docker-access.sh(不需要就加 --no-docker-access)"
+fi
 [ "$FROM" -ne 4 ] || [ "$SYSLOG" = "1" ] || die "--from 4 是 syslog,但加了 --no-syslog"
 [ "$FROM" -ne 5 ] || [ "$MONITOR" = "1" ] || die "--from 5 是資源監控,但加了 --no-monitor"
+[ "$FROM" -ne 6 ] || [ "$DOCKER_ACCESS" = "1" ] || die "--from 6 是 LDAP 帳號直接用 docker,但加了 --no-docker-access"
 
 ask() { local v; [ "$PW_STDIN" != "1" ] || die "--password-stdin 時 $2 要用參數給"; read -rp "$1" v; [ -n "$v" ] || die "$2 不能空白"; printf '%s' "$v"; }
 [ -n "$NAS" ]        || NAS="$(ask "NAS IP:" "NAS")"
@@ -205,7 +216,8 @@ cat <<EOF
  第 2 步      :fix-local-uid.sh         用 ${LDAP_ADMIN} 登入$([ "$FROM" -gt 2 ] && echo "(跳過)")
  第 3 步      :install-nas-folders.sh   用 ${LDAP_ADMIN} 登入$([ "$FROM" -gt 3 ] && echo "(跳過)")
  第 4 步      :install-syslog.sh        $([ "$SYSLOG" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,時區 ${TZONE}" || echo "(不做)")$([ "$SYSLOG" = "1" ] && [ "$FROM" -gt 4 ] && echo "(跳過)")
- 第 5 步      :install-node-exporter.sh $([ "$MONITOR" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,docker 容器 nas-node-exporter" || echo "(不做)")
+ 第 5 步      :install-node-exporter.sh $([ "$MONITOR" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,docker 容器 nas-node-exporter" || echo "(不做)")$([ "$MONITOR" = "1" ] && [ "$FROM" -gt 5 ] && echo "(跳過)")
+ 第 6 步      :install-docker-access.sh $([ "$DOCKER_ACCESS" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,所有 LDAP 帳號(Domain Users)直接用 docker,等同 root 權限" || echo "(不做)")
  併入 LDAP    :${MERGE:-<無>}
  對應         :$(for p in "${PERSONAL[@]}"; do printf '%s(每人一個) ' "$p"; done)$(for p in "${SHARED[@]}"; do printf '%s(大家共用) ' "$p"; done)
  NAS 要先做   :這些機器的 IP 已加進 homes、share 的 NFS 主機存取$([ "$SYSLOG" = "1" ] && echo ";Syslog 伺服器已啟用 TCP")
@@ -274,10 +286,16 @@ if [ "$SYSLOG" = "1" ] && [ "$FROM" -le 4 ]; then
         || die "第 4 步失敗。修好後用 --from 4 重跑"
 fi
 
-if [ "$MONITOR" = "1" ]; then
+if [ "$MONITOR" = "1" ] && [ "$FROM" -le 5 ]; then
     echo; log "【第 5 步】資源監控(install-node-exporter.sh),用 ${LDAP_ADMIN} 登入"
     INSTALL_ALL_SECRETS="$S23" bash "$MONITOR_SH" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
         || die "第 5 步失敗(機器有沒有 docker?)。修好後用 --from 5 重跑"
+fi
+
+if [ "$DOCKER_ACCESS" = "1" ]; then
+    echo; log "【第 6 步】LDAP 帳號直接用 docker(install-docker-access.sh),用 ${LDAP_ADMIN} 登入"
+    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-docker-access.sh" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
+        || die "第 6 步失敗(機器有沒有 docker?)。修好後用 --from 6 重跑"
 fi
 
 echo; log "全部完成。"
