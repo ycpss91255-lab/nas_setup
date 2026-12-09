@@ -16,6 +16,10 @@
 - NAS 連不上時，先暫存在節點的 `/var/spool/rsyslog`(最多 200 MB),連回來後自動補送。
 - 斷線期間每 60 秒重試一次。每次重試失敗的錯誤(`cannot connect to ...`)只記在節點本機，不送 NAS;NAS 只會收到「暫停送出(suspended,Warning)」和「恢復(resumed)」各一筆，看得出斷了多久，也不會在連回來時補送上千筆 Err、觸發寄信。
   - rsyslog 文件說重試間隔會越拉越長(`resumeIntervalMax`),但實測 v8.2512 搭配暫存佇列時間隔固定不變，所以改成不轉送這些錯誤。
+- dhcpd 的「no free leases」(Err)只記在節點本機，不送 NAS;dhcpd 的其他錯誤照常送。
+  - 已確認的情況:Jetson 開著 USB 裝置模式時，會在 USB 網路上跑 dhcpd,且只配一個位址。另一台機器用 USB 線接上後會看到兩張網卡(RNDIS、CDC NCM),RNDIS 拿走唯一的位址後，NetworkManager 會讓 NCM 那張每隔幾秒要一次位址，每次都記一筆 Err,轉送到 NAS 就是每筆一封信。
+  - 根本處理在接 USB 的那台機器:讓 NetworkManager 不管理 NCM 那張網卡(`/etc/NetworkManager/conf.d/` 的 `[keyfile]` `unmanaged-devices=mac:<NCM 的 MAC>`)。
+  - NAS 的寄信條件維持 Err,不因此放寬。
 - 同時把節點時區設成 `Asia/Taipei`(`--timezone` 可改,`none` = 不改),紀錄時間才會一致。
 
 ## 目錄
