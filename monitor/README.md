@@ -1,6 +1,6 @@
 # monitor:所有機器的資源監控(Prometheus + Grafana)
 
-一個網址就能看到每台機器的 CPU、記憶體、磁碟、網路、溫度,和 k3s etcd 的延遲。每個人用自己的 LDAP 帳號登入。
+一個網址就能看到每台機器的 CPU、記憶體、磁碟、溫度狀態,點進去看單台的趨勢(含網路),和 k3s etcd 的延遲。每個人用自己的 LDAP 帳號登入。
 
 > **狀態**:server 已部署在 NAS(Container Station);多台節點的監控與 LDAP 登入(Admin / Viewer 角色)已驗證。
 
@@ -65,7 +65,7 @@
    - 上傳後確認 `grafana/provisioning/` 裡有 `plugins/`、`alerting/` 兩個空資料夾;沒有(例如上傳時略過了 `.gitkeep`)就手動建立,否則 Grafana 啟動時會多兩行找不到資料夾的 error(不影響運作)。
 3. **列出要監控的機器**:在 `Container/monitor/prometheus/targets/` 裡:
    - 把 `nodes.yml.example` 複製成 `nodes.yml`,每台填一筆 IP 和名稱。
-   - 有 k3s 的話,把 `etcd.yml.example` 複製成 `etcd.yml`,填 k3s server 的 IP(k3s 要設 `etcd-expose-metrics: true`)。
+   - 有 k3s 的話,把 `etcd.yml.example` 複製成 `etcd.yml`,填 k3s server 的 IP(k3s 要設 `etcd-expose-metrics: true`)。`host` 要跟這台在 `nodes.yml` 的名稱一樣,單台詳細頁才對得到 etcd 資料。
    - 之後加減機器只要改這兩個檔,不用重新啟動。
 4. **建立容器**:Container Station → 應用程式 → 建立,名稱 `monitor`,貼上 [`server/compose.yaml`](server/compose.yaml),改這些值:
    - `LDAP_HOST`:NAS 的 IP。
@@ -150,8 +150,32 @@ client 不用改。Prometheus 是主動去抓的,同一台的 `:9100` 可以同�
 
 ## 畫面
 
-- **所有主機總覽**:每台一列(狀態、CPU、記憶體、磁碟、負載、溫度、開機時間)+ 各台疊在一起的曲線 + etcd fsync / commit p99。
-- 單台的詳細資料:在 Grafana 匯入社群 dashboard **1860**(Node Exporter Full):Dashboards → New → Import → 輸入 `1860` → 選 Prometheus。
+兩個 dashboard,上方有互相切換的連結(保留時間範圍)。
+
+**所有主機總覽**(`overview`):只看目前狀態。
+
+- 主表一台一列:主機、狀態(UP / DOWN)、CPU、記憶體、根目錄、溫度(該台所有感測器的最高值)。DOWN 紅底、排在最上面,其他依主機名稱排序。
+- 門檻(綠 / 黃 / 紅):CPU、記憶體、根目錄 70 / 90 %;溫度 70 / 85 °C。
+- 點主機名稱打開單台詳細頁;點 CPU、記憶體、根目錄、溫度的格子打開單台詳細頁的那張圖(帶入主機與目前的時間範圍)。
+- 下方 k3s etcd 小表:每台 etcd server 一列,WAL fsync p99 超過 10 ms、backend commit p99 超過 25 ms 變紅。沒有 k3s 時顯示「無資料」。
+- 版面以 1920×1080 為準:主表最多放約 12 台不出現捲軸,主表加 etcd 表剛好一個畫面。表格列高是固定的(Grafana 只有 sm / md / lg 三種,不會隨面板拉長),台數少時主表下方會留白;超過 12 台要調高 `overview.json` 主表的 `gridPos.h`。
+
+**單台主機詳細**(`host`):上方選主機。
+
+- 一排數字:狀態、開機時間、CPU 核心、記憶體總量、負載(1m)。
+- 趨勢圖:CPU %、記憶體 %、根目錄 %、溫度(最高)、網路收 / 送;門檻畫成虛線。
+- k3s etcd 一列:這台是 etcd server 才有資料。etcd 用 `host` label 對應主機,所以 `etcd.yml` 裡同一台機器的 `host` 要跟 `nodes.yml` 一樣。
+
+**全螢幕看板**:網址加 `?kiosk&autofitpanels`,例如 `http://<NAS_IP>:3000/d/overview?kiosk&autofitpanels`。
+
+- `kiosk`:隱藏左側選單與上方導覽列;按 `Esc` 離開。
+- `autofitpanels`:依視窗高度縮放面板,不用捲動(下方會留約 100 px)。
+- 兩個參數在 Grafana 13.2.7 實測有效(1920×1080、1366×768)。`autofitpanels` 只縮放面板的高度,表格列高不變。
+
+dashboard 檔由 provisioning 管理(`provisioning/dashboards/files.yaml`):
+
+- 改 `Container/monitor/grafana/dashboards/*.json` 後幾秒內自動重新載入,不用重新啟動(沒設 `updateIntervalSeconds` 時 Grafana 監看資料夾的變動)。
+- 沒設 `allowUiUpdates`(預設 false):在網頁上改的內容不能存回,要改 repo 的 JSON 再上傳;想自己改著玩就另存成新的 dashboard。
 
 ## 移除
 
@@ -175,5 +199,6 @@ client 不用改。Prometheus 是主動去抓的,同一台的 `:9100` 可以同�
 | `server/conf/prometheus/targets/*.yml.example` | 機器清單範本(實際的 `nodes.yml`、`etcd.yml` 只放在 NAS) |
 | `server/conf/grafana/ldap/ldap.toml` | LDAP 登入與群組對應角色 |
 | `server/conf/grafana/provisioning/` | 自動設定資料來源與 dashboard;`plugins/`、`alerting/` 是空資料夾(`.gitkeep`),避免 Grafana 啟動時報找不到資料夾 |
-| `server/conf/grafana/dashboards/overview.json` | 「所有主機總覽」 |
+| `server/conf/grafana/dashboards/overview.json` | 「所有主機總覽」:一台一列的狀態表 + k3s etcd 小表 |
+| `server/conf/grafana/dashboards/host.json` | 「單台主機詳細」:選一台看趨勢圖 |
 | `client/install-node-exporter.sh`、`remove-node-exporter.sh` | 在每台機器啟動 / 移除 node_exporter 容器 |
