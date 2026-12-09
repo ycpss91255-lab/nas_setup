@@ -25,6 +25,10 @@
 - [fix-local-uid](#fix-local-uid)
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
+- [install-docker-access](#install-docker-access)
+  - [做法](#做法)
+  - [已知限制](#已知限制-1)
+  - [移除](#移除-2)
 
 ## 用法:在你自己的電腦上執行,不帶參數
 
@@ -260,3 +264,47 @@ bash init-nas-home.sh --nas <NAS_IP> --user <帳號>     # 可重複或用逗號
 ```
 
 密碼執行時輸入。「控制台 → 使用者 → 進階設定 → 使用者家目錄」必須啟用(重新套用這個設定不會替 LDAP 帳號建家目錄,實測過)。
+
+---
+
+# install-docker-access
+
+讓所有 LDAP 帳號在節點上直接用 docker(不用 sudo)。先跑過 `install-sssd-ldap.sh`,機器上要已經有 docker。
+
+> **能連 docker socket 就等同 root 權限。** 設定後,所有能登入這台機器的 LDAP 帳號實質上都有這台的 root 權限。這是刻意的決定(見 issue #9)。
+
+```sh
+bash install-docker-access.sh --host <SSH_USER>@<HOST_IP>   # 在你的電腦執行,可重複或用逗號 a,b,c
+sudo bash install-docker-access.sh install                  # 或在目標機器上直接執行
+bash install-docker-access.sh check                         # 在目標機器上唯讀檢查
+```
+
+登入用的帳號要有 sudo(本機管理員或有 sudo 的 LDAP 帳號)。`--group <名稱>` 換成別的 LDAP 群組,預設 `Domain Users`(所有 LDAP 帳號的主要群組)。可以重複執行,結果相同。
+
+## 做法
+
+- `docker.socket` 加 drop-in `/etc/systemd/system/docker.socket.d/ldap-docker-access.conf`:socket 建立後(`ExecStartPost=`)用 `setfacl` 加一條 POSIX ACL,讓該群組可以讀寫 `/run/docker.sock`
+- socket 原本的 `root:docker 0660` 不變,本機 `docker` 群組的成員照常可用
+- 群組在安裝時換成數字 gid 寫進 drop-in(開機時 docker.socket 比 sssd 早起來,用名稱會查不到)
+- 安裝時直接對現有的 socket 加 ACL,**不重啟 docker**,容器不受影響;已登入的人不用重新登入
+- 缺 `acl` 套件就自動安裝
+- `ExecStartPost=` 失敗不會讓 docker.socket 起不來(本機使用者照常可用),用 `check` 看 ACL 有沒有加上
+
+不改 `SocketGroup=`(只能一個群組,本機 `docker` 群組成員會失去權限),也不用 `pam_group`(只對經過該 PAM auth stack 的登入有效,systemd --user 等拿不到)。
+
+## 已知限制
+
+| 項目 | 說明 |
+|---|---|
+| `id` 看不到 docker | 權限來自 socket 的 ACL,不是群組;`getfacl /run/docker.sock` 會看到 `group:Domain Users:rw-` |
+| 只支援 systemd 的 docker.socket | dockerd 要用 `-H fd://`(Ubuntu 的 docker.io、docker-ce 預設如此);dockerd 自己建 socket 時不適用 |
+| gid 改了要重跑 | LDAP 群組的 gid 寫死在 drop-in;群組 gid 變了重跑一次即可(舊 gid 的 ACL 會拿掉) |
+
+## 移除
+
+```sh
+bash install-docker-access.sh --remove --host <SSH_USER>@<HOST_IP>
+sudo bash install-docker-access.sh remove
+```
+
+刪除 drop-in、拿掉 socket 上的 ACL,同樣不重啟 docker。`acl` 套件保留。

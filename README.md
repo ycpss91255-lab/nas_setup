@@ -82,6 +82,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 
 - LDAP 帳號的新增、刪除，節點移除：[ldap/WORKFLOW.md](ldap/WORKFLOW.md)
 - LDAP 腳本細節：[ldap/README.md](ldap/README.md)
+- 讓 LDAP 帳號直接用 docker(不用 sudo):[ldap/README.md](ldap/README.md#install-docker-access)
 - syslog 細節、移除、看紀錄：[syslog/README.md](syslog/README.md)
 - 資源監控(NAS 部署、加機器、權限):[monitor/README.md](monitor/README.md)
 - NAS 安全設定：[security/README.md](security/README.md)
