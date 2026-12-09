@@ -283,7 +283,7 @@ check_nas() {
 # Typed by hand every time (no file/option form). The account is used to
 # read groups AND is written into sssd.conf on every host as the bind account.
 nas_login() {
-    [ -t 0 ] || die "需要互動式終端機(不支援自動登入)"
+    [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機(不支援自動登入)"
     printf '\n%s\n' "【查詢帳號】目標機器用它向 NAS 查詢使用者,密碼會存在每台目標機器"
     local u="${NAS_USER:-$DEFAULT_SCAN_USER}" a try rc
     for try in 1 2 3; do
@@ -776,7 +776,7 @@ deploy_tool() {
     parse_opts "$@"
     [ "$FROM_DEPLOY" -eq 0 ] || die "--from-deploy 是內部用參數"
     [ "$(id -u)" -ne 0 ] || warn "在這台電腦執行不需要 root"
-    [ -t 0 ] || die "需要互動式終端機"
+    [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機"
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"
     command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
     check_ssh_version

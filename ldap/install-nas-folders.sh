@@ -608,7 +608,7 @@ run_on() {
 deploy_tool() {
     parse_opts "$@"
     [ "$FROM_DEPLOY" -eq 0 ] || die "--from-deploy 是內部用參數"
-    [ -t 0 ] || die "需要互動式終端機"
+    [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機"
     command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
     check_ssh_version
 

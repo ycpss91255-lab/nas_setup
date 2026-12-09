@@ -33,6 +33,9 @@
 #   --no-monitor           不做第 5 步(資源監控)
 #   --from N               從第 N 步開始(1-5),例如第 1 步做過了就 --from 2
 #   -y, --yes              所有確認都自動回答 y(這支開頭的確認也一樣)
+#   --password-stdin       密碼從標準輸入逐行讀，不用終端機(要搭配 -y),順序同互動:
+#                          查詢帳號、每台機器(空行 = 跟上一台一樣)、LDAP 帳號;
+#                          --from 2 以後只讀 LDAP 帳號
 #   -h, --help             顯示這份說明
 #
 # 範例:
@@ -65,7 +68,7 @@ NAS=""; SCAN_USER=""; DOMAIN=""; LDAP_ADMIN=""
 WORK=""
 HOSTS=(); PERSONAL=(); SHARED=()
 ALLOW_GROUPS=""; SUDO_GROUPS=""; SUDO_SET=0
-FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""
+FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""; PW_STDIN=0
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
@@ -80,6 +83,10 @@ flush_stdin() {
 }
 read_secret() {
     local _v
+    if [ "${PW_STDIN:-0}" = "1" ]; then
+        IFS= read -r _v || _v=""
+        printf -v "$1" '%s' "$_v"; return 0
+    fi
     flush_stdin
     read -rsp "$2" _v; echo
     _v="${_v//$'\e[I'/}"; _v="${_v//$'\e[O'/}"
@@ -106,6 +113,7 @@ while [ $# -gt 0 ]; do
         --timezone)     TZONE="${2:?}"; shift 2 ;;
         --from)         FROM="${2:?}"; shift 2 ;;
         --yes|-y)       YES=(--yes); shift ;;
+        --password-stdin) PW_STDIN=1; shift ;;
         -h|--help)      usage 0 ;;
         *)              die "不認得的參數:$1(請看 --help)" ;;
     esac
@@ -132,7 +140,12 @@ SYSLOG_SH="$(readlink -f "$DIR/../syslog/install-syslog.sh" 2>/dev/null || true)
 [ -n "$MONITOR" ] || MONITOR="$CFG_MONITOR"
 MONITOR_SH="$(readlink -f "$DIR/../monitor/client/install-node-exporter.sh" 2>/dev/null || true)"
 
-[ -t 0 ] || die "需要互動式終端機(密碼要當下輸入)"
+if [ "$PW_STDIN" = "1" ]; then
+    [ ${#YES[@]} -gt 0 ] || die "--password-stdin 要搭配 -y"
+    [ "$FROM" -gt 1 ] || { [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_SET" -eq 1 ]; } || die "--password-stdin 時 --allow-groups、--sudo-groups 要用參數給"
+else
+    [ -t 0 ] || die "需要互動式終端機(密碼要當下輸入;或用 --password-stdin -y)"
+fi
 for s in install-sssd-ldap.sh fix-local-uid.sh install-nas-folders.sh; do
     [ -f "$DIR/$s" ] || die "同目錄找不到 $s"
 done
@@ -146,7 +159,7 @@ fi
 [ "$FROM" -ne 4 ] || [ "$SYSLOG" = "1" ] || die "--from 4 是 syslog,但加了 --no-syslog"
 [ "$FROM" -ne 5 ] || [ "$MONITOR" = "1" ] || die "--from 5 是資源監控,但加了 --no-monitor"
 
-ask() { local v; read -rp "$1" v; [ -n "$v" ] || die "$2 不能空白"; printf '%s' "$v"; }
+ask() { local v; [ "$PW_STDIN" != "1" ] || die "--password-stdin 時 $2 要用參數給"; read -rp "$1" v; [ -n "$v" ] || die "$2 不能空白"; printf '%s' "$v"; }
 [ -n "$NAS" ]        || NAS="$(ask "NAS IP:" "NAS")"
 if [ "$FROM" -le 1 ]; then
     [ -n "$DOMAIN" ] || DOMAIN="$(ask "LDAP 網域(例如 example.com):" "LDAP 網域")"
@@ -207,19 +220,20 @@ fi
 read_secret pw "LDAP 帳號 ${LDAP_ADMIN} 的密碼:"; [ -n "$pw" ] || die "密碼是空的"
 for h in "${HOSTS[@]}"; do put_secret "$S23" "host-${h##*@}" "$pw"; done
 pw=""; last=""
+SUB_IN=/dev/stdin; [ "$PW_STDIN" = "1" ] && SUB_IN=/dev/null
 
 if [ "$FROM" -le 1 ]; then
     echo; log "【第 1 步】LDAP 登入(install-sssd-ldap.sh)"
     args=(--nas "${SCAN_USER:+${SCAN_USER}@}${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
     [ -z "$ALLOW_GROUPS" ] || args+=(--allow-groups "$ALLOW_GROUPS")
     [ "$SUDO_SET" -eq 0 ] || args+=(--sudo-groups "$SUDO_GROUPS")
-    INSTALL_ALL_SECRETS="$S1" bash "$DIR/install-sssd-ldap.sh" "${args[@]}" "${YES[@]}" || die "第 1 步失敗,停止。修好後用 --from 1 重跑"
+    INSTALL_ALL_SECRETS="$S1" bash "$DIR/install-sssd-ldap.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || die "第 1 步失敗,停止。修好後用 --from 1 重跑"
 fi
 
 if [ "$FROM" -le 2 ]; then
     echo; log "【第 2 步】本機帳號改號(fix-local-uid.sh),用 ${LDAP_ADMIN} 登入"
     # a failed check is not fatal here: step 3 checks the same conflicts again
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/fix-local-uid.sh" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" \
+    INSTALL_ALL_SECRETS="$S23" bash "$DIR/fix-local-uid.sh" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
         || log "第 2 步有機器沒通過檢查,第 3 步會再檢查一次"
 fi
 
@@ -228,18 +242,18 @@ if [ "$FROM" -le 3 ]; then
     args=(--nas "$NAS" --host "$(join "${LDAP_HOSTS[@]}")")
     for p in "${PERSONAL[@]}"; do args+=(--personal "$p"); done
     for p in "${SHARED[@]}";   do args+=(--shared "$p"); done
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-nas-folders.sh" "${args[@]}" "${YES[@]}" || die "第 3 步失敗。修好後用 --from 3 重跑"
+    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-nas-folders.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || die "第 3 步失敗。修好後用 --from 3 重跑"
 fi
 
 if [ "$SYSLOG" = "1" ] && [ "$FROM" -le 4 ]; then
     echo; log "【第 4 步】系統紀錄送到 NAS、時區(install-syslog.sh),用 ${LDAP_ADMIN} 登入"
-    INSTALL_ALL_SECRETS="$S23" bash "$SYSLOG_SH" --nas "$NAS" --timezone "$TZONE" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" \
+    INSTALL_ALL_SECRETS="$S23" bash "$SYSLOG_SH" --nas "$NAS" --timezone "$TZONE" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
         || die "第 4 步失敗。修好後用 --from 4 重跑"
 fi
 
 if [ "$MONITOR" = "1" ]; then
     echo; log "【第 5 步】資源監控(install-node-exporter.sh),用 ${LDAP_ADMIN} 登入"
-    INSTALL_ALL_SECRETS="$S23" bash "$MONITOR_SH" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" \
+    INSTALL_ALL_SECRETS="$S23" bash "$MONITOR_SH" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
         || die "第 5 步失敗(機器有沒有 docker?)。修好後用 --from 5 重跑"
 fi
 

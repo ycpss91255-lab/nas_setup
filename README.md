@@ -63,6 +63,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
    - 開頭一次問完密碼:`scan_group`、每台的本機帳號、`--ldap-admin` 的帳號。之後全部自動。
    - 多台機器:`--host a@IP1,a@IP2`。
    - 中途失敗，修好後加 `--from 2` ~ `--from 5` 接著跑。
+   - 不用終端機(自動化、批次):加 `--password-stdin -y`,密碼從標準輸入逐行給，順序同上(本機管理員空行 = 跟上一台一樣);這時 `--allow-groups`、`--sudo-groups` 也要用參數給。
 4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `monitor/prometheus/targets/nodes.yml` 後，監控網頁看得到它。
 
 `install-all.sh` 依序做五步:
