@@ -14,9 +14,14 @@
 #   3. 勾選可登入的群組(複選),再勾選其中哪些可以 sudo
 #   4. 目標機器 [SSH_USER@]IP(SSH_USER 可省略,省略就用 ssh 設定;
 #      IP 也可以寫 ~/.ssh/config 的名稱),再輸入密碼,可以連續加多台
-#   5. 逐台檢查(SSH、sudo、該機連得到 NAS:636),顯示摘要,
-#      輸入 y 後全部自動完成
+#   5. 逐台檢查(SSH、sudo、該機連得到 NAS:636、沒有和 LDAP 使用者同名的
+#      本機帳號),顯示摘要,輸入 y 後全部自動完成
 # 第 5 步確認之前,任何機器都不會被修改。
+#
+# 同名帳號:目標機器的 /etc/passwd 有和任何 LDAP 使用者同名(不分大小寫)的本機
+# 帳號時,本機帳號優先,那個人登入後會是本機帳號,所以直接中止,不修改任何機器。
+#   同一個人 -> 加 --merge-to-ldap NAME,之後由 fix-local-uid.sh 併入 LDAP
+#   不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
 # 密碼只在執行時輸入,不會存在這台電腦(暫存檔結束時刪除)。
 #
 # 在單一機器上直接執行:
@@ -34,6 +39,8 @@
 #                          沒寫 SSH_USER 時用 ssh 設定的 User(再沒有就是你的使用者名稱)
 #   --allow-groups LIST    可登入的群組,逗號分隔。預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組,"" = 不給。預設用選單勾選
+#   --merge-to-ldap LIST   這些同名本機帳號不中止,逗號分隔;要再用
+#                          fix-local-uid.sh --merge-to-ldap 併入 LDAP(install-all.sh 會自動做)
 #   --tls-reqcert MODE     never|allow|try|demand。預設 allow
 #   --no-cache-credentials 關閉離線登入快取
 #   --yes                  跳過最後的確認
@@ -95,7 +102,9 @@ T_USER=()                # SSH user typed as USER@, empty = ssh config decides
 T_SHOW=()                # user@hostname as ssh resolves it, for display
 T_ROOT=()                # 1 when that user is root (no sudo needed)
 T_CONFLICT=()            # local accounts on the host that shadow LDAP users
-MEMBERS=()               # LDAP users in the allowed login groups
+T_MERGE=()
+LDAP_USERS=()
+MERGE=()
 SO=()                    # ssh options for the current host (set_so)
 
 SSSD_CONF="/etc/sssd/sssd.conf"
@@ -161,6 +170,7 @@ parse_opts() {
             --host)                 IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
             --allow-groups)         ALLOW_GROUPS="${2:?}"; shift 2 ;;
             --sudo-groups)          SUDO_GROUPS="${2:-}"; SUDO_GROUPS_SET=1; shift 2 ;;
+            --merge-to-ldap)        IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
             --tls-reqcert)          TLS_REQCERT="${2:?}"; shift 2 ;;
             --no-cache-credentials) CACHE_CREDS="false"; shift ;;
             --yes|-y)               ASSUME_YES=1; shift ;;
@@ -173,6 +183,7 @@ parse_opts() {
         esac
     done
     case "$TLS_REQCERT" in never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    local _n; for _n in "${MERGE[@]}"; do valid_name "$_n" || die "--merge-to-ldap 名稱不正確:$_n"; done
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
 }
 
@@ -523,6 +534,7 @@ confirm() {
  sssd 帳號    :${BIND_DN}(存在 ${SSSD_CONF},權限 600)
  可登入群組   :${ALLOW_GROUPS}
  sudo 群組    :${SUDO_GROUPS:-<無>}
+ 併入 LDAP    :${MERGE[*]:-<無>}(同名本機帳號放行,之後由 fix-local-uid.sh 併入)
  離線登入快取 :${CACHE_CREDS}
  會修改       :${SSSD_CONF}、/etc/nsswitch.conf、PAM mkhomedir、
                ${SUDOERS_FILE}
@@ -572,6 +584,13 @@ install_tool() {
     else
         nas_login
         choose_groups "$(hostname)"
+        fetch_ldap_users
+        split_conflicts < <(cut -d: -f1 /etc/passwd)
+        if [ -n "$SPLIT_CONFLICT" ]; then
+            echo "這台有和 LDAP 使用者同名的本機帳號:$SPLIT_CONFLICT"; conflict_help
+            die "已中止,沒有修改 sssd 設定"
+        fi
+        [ -z "$SPLIT_MERGE" ] || log "同名帳號 ${SPLIT_MERGE} 之後用 fix-local-uid.sh --merge-to-ldap 併入 LDAP"
     fi
     [ "$FROM_DEPLOY" -eq 1 ] || confirm "$(hostname)"
 
@@ -675,7 +694,7 @@ add_host() {
     preset_secret "host-$h" pw || read_secret pw "${ru}@${rh} 的密碼:"
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     i=${#T_HOST[@]}
-    T_HOST+=("$h"); T_USER+=("$u"); T_SHOW+=("${ru}@${rh}"); T_ROOT+=(0); T_CONFLICT+=("")
+    T_HOST+=("$h"); T_USER+=("$u"); T_SHOW+=("${ru}@${rh}"); T_ROOT+=(0); T_CONFLICT+=(""); T_MERGE+=("")
     ( umask 077; printf '%s\n' "$pw" > "${WORK}/pw.$i" )
 }
 
@@ -716,33 +735,58 @@ precheck() {
     fi
     r_ssh "$i" "timeout 5 bash -c '</dev/tcp/${LDAP_HOST}/${LDAP_PORT}'" >/dev/null 2>&1 \
         || { REASON="這台連不到 ${LDAP_HOST}:${LDAP_PORT}(LDAP 登入會失敗)"; return 1; }
-    check_conflicts "$i"
+    check_conflicts "$i" || return 1
     return 0
 }
 
-# LDAP users (memberUid) of the allowed login groups -> MEMBERS
-fetch_members() {
-    local g line m
-    MEMBERS=()
-    IFS=',' read -ra _ag <<< "$ALLOW_GROUPS"
-    for g in "${_ag[@]}"; do
-        g="$(echo "$g" | xargs)"
-        while IFS= read -r line; do
-            m="${line#memberUid: }"
-            [ "$m" != "$line" ] && valid_name "$m" && MEMBERS+=("$m")
-        done < <(ldap_query_as "$BIND_DN" "$BIND_PW" -b "cn=${g},${GROUP_BASE}" -s base memberUid 2>/dev/null)
+fetch_ldap_users() {
+    local line m rc=0 out
+    LDAP_USERS=()
+    out="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$USER_BASE" "(objectClass=posixAccount)" uid 2>/dev/null)" || rc=$?
+    [ "$rc" -eq 0 ] || die "查不到 LDAP 使用者清單(ldapsearch 結束碼 ${rc}),無法檢查同名帳號"
+    while IFS= read -r line; do
+        case "$line" in
+            "uid:: "*) m="$(printf '%s\n' "${line#uid:: }" | base64 -d)" ;;
+            "uid: "*)  m="${line#uid: }" ;;
+            *) continue ;;
+        esac
+        [ -n "$m" ] && LDAP_USERS+=("$m")
+    done <<< "$out"
+    [ ${#LDAP_USERS[@]} -gt 0 ] || die "LDAP 使用者清單是空的(${USER_BASE}),無法檢查同名帳號"
+    local -A have=()
+    for m in "${LDAP_USERS[@]}"; do have["${m,,}"]=1; done
+    for m in "${MERGE[@]}"; do
+        [ -n "${have[${m,,}]:-}" ] || die "--merge-to-ldap ${m} 不是 LDAP 使用者"
     done
-    [ ${#MEMBERS[@]} -gt 0 ] || return 0
-    mapfile -t MEMBERS < <(printf '%s\n' "${MEMBERS[@]}" | sort -u)
 }
 
-# local accounts in /etc/passwd with the same name as an LDAP user win
-# (nsswitch "files" comes before "sss"): that LDAP user cannot log in there
+split_conflicts() {
+    local n
+    local -A ldap=() merge=()
+    SPLIT_CONFLICT=""; SPLIT_MERGE=""
+    for n in "${LDAP_USERS[@]}"; do ldap["${n,,}"]=1; done
+    for n in "${MERGE[@]}"; do merge["${n,,}"]=1; done
+    while IFS= read -r n; do
+        [ -n "$n" ] && [ -n "${ldap[${n,,}]:-}" ] || continue
+        if [ -n "${merge[${n,,}]:-}" ]; then SPLIT_MERGE+="$n "; else SPLIT_CONFLICT+="$n "; fi
+    done
+    SPLIT_CONFLICT="${SPLIT_CONFLICT% }"; SPLIT_MERGE="${SPLIT_MERGE% }"
+    return 0
+}
+
+conflict_help() {
+    cat >&2 <<EOF
+同名的本機帳號會蓋掉 LDAP 帳號(本機帳號優先,登入後是本機 uid 與家目錄)。
+  同一個人 -> 加 --merge-to-ldap NAME[,NAME],之後由 fix-local-uid.sh 併入 LDAP
+  不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
+EOF
+}
+
 check_conflicts() {
-    local i="$1" q=""
-    [ ${#MEMBERS[@]} -gt 0 ] || return 0
-    q="$(printf '%q ' "${MEMBERS[@]}")"
-    T_CONFLICT[i]="$(r_ssh "$i" "for u in $q; do grep -q \"^\$u:\" /etc/passwd && printf '%s ' \"\$u\"; done; true" 2>/dev/null || true)"
+    local i="$1" names
+    names="$(r_ssh "$i" 'cut -d: -f1 /etc/passwd' 2>/dev/null)" || { REASON="讀不到 /etc/passwd"; return 1; }
+    split_conflicts <<< "$names"
+    T_CONFLICT[i]="$SPLIT_CONFLICT"; T_MERGE[i]="$SPLIT_MERGE"
 }
 
 # run_on INDEX: copy script + bind password, run install, clean up
@@ -791,7 +835,7 @@ deploy_tool() {
     check_nas || die "這台電腦連不到 NAS"
     nas_login
     choose_groups "目標機器"
-    fetch_members
+    fetch_ldap_users
     ( umask 077; printf '%s\n' "$BIND_PW" > "${WORK}/bindpw" )
     BIND_PW=""
 
@@ -806,14 +850,21 @@ deploy_tool() {
         if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     echo
+    local blocked=0
     for i in "${ok[@]}"; do
-        echo "  通過    ${T_SHOW[$i]}"
         if [ -n "${T_CONFLICT[$i]}" ]; then
-            echo "          注意:這台已有同名本機帳號 ${T_CONFLICT[$i]}"
-            echo "          本機帳號優先,這些 LDAP 使用者在這台登入時會變成本機帳號,不是 LDAP 帳號"
+            echo "  同名    ${T_SHOW[$i]}  和 LDAP 使用者同名的本機帳號:${T_CONFLICT[$i]}"
+            blocked=1
+        else
+            echo "  通過    ${T_SHOW[$i]}"
         fi
+        [ -z "${T_MERGE[$i]}" ] || echo "          併入 LDAP(--merge-to-ldap,fix-local-uid.sh 處理):${T_MERGE[$i]}"
     done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    if [ "$blocked" -eq 1 ]; then
+        echo; conflict_help
+        die "有同名的本機帳號,已中止,沒有修改任何機器"
+    fi
     [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
 
     local names=()

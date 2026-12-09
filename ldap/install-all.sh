@@ -10,6 +10,12 @@
 # 的暫存資料夾給各腳本使用,結束時(含中途失敗)刪除;不寫進命令列、不留在電腦上。
 # 每支腳本在自己的確認之前都不會修改機器;加 --yes 則所有確認都自動回答 y。
 #
+# 目標機器有和 LDAP 使用者同名(不分大小寫)的本機帳號時,第 1 步會中止、不修改
+# 任何機器(本機帳號優先,那個人登入後會是本機帳號)。
+#   同一個人 -> 加 --merge-to-ldap NAME,第 2 步把本機帳號併入 LDAP
+#              (userdel 保留家目錄、檔案改成 LDAP 的 uid/gid,詳見 fix-local-uid.sh --help)
+#   不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
+#
 # 執行前在 NAS 網頁先做:把新節點的 IP 加進 homes、share 的 NFS 主機存取
 # (之後若改成整個節點網段,這步就不用每台做);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
 #
@@ -26,6 +32,8 @@
 #                          只要能登入這些機器並有 sudo(屬於 --sudo-groups 的群組)
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組(交給 install-sssd-ldap.sh),預設用選單勾選
+#   --merge-to-ldap LIST   同名本機帳號併入 LDAP,逗號分隔(交給第 1、2 步);
+#                          不能包含 --ldap-admin(第 2 步要用它登入)
 #   --personal F:P         預設 homes:nas-home(交給 install-nas-folders.sh),可重複
 #   --shared F:P           預設 share:nas-share(交給 install-nas-folders.sh),可重複
 #   --no-syslog            不做第 4 步(syslog 與時區)
@@ -69,6 +77,7 @@ WORK=""
 HOSTS=(); PERSONAL=(); SHARED=()
 ALLOW_GROUPS=""; SUDO_GROUPS=""; SUDO_SET=0
 FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""; PW_STDIN=0
+MERGE=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
@@ -106,6 +115,7 @@ while [ $# -gt 0 ]; do
         --ldap-admin)   LDAP_ADMIN="${2:?}"; shift 2 ;;
         --allow-groups) ALLOW_GROUPS="${2:?}"; shift 2 ;;
         --sudo-groups)  SUDO_GROUPS="${2:-}"; SUDO_SET=1; shift 2 ;;
+        --merge-to-ldap) MERGE="${MERGE:+${MERGE},}${2:?}"; shift 2 ;;
         --personal)     PERSONAL+=("${2:?}"); shift 2 ;;
         --shared)       SHARED+=("${2:?}"); shift 2 ;;
         --no-syslog)    SYSLOG=0; shift ;;
@@ -172,6 +182,13 @@ if [ ${#HOSTS[@]} -eq 0 ]; then
 fi
 [ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2、3 步登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
 valid_name "$LDAP_ADMIN" || die "LDAP 帳號不正確:$LDAP_ADMIN"
+if [ -n "$MERGE" ]; then
+    IFS=',' read -ra _mg <<< "$MERGE"
+    for m in "${_mg[@]}"; do
+        valid_name "$m" || die "--merge-to-ldap 名稱不正確:$m"
+        [ "${m,,}" != "${LDAP_ADMIN,,}" ] || die "--merge-to-ldap 不能包含 --ldap-admin ${LDAP_ADMIN}(第 2 步要用它登入,登入後會是本機帳號);請改用另一個有 sudo 的 LDAP 帳號"
+    done
+fi
 [ ${#PERSONAL[@]} -gt 0 ] || [ ${#SHARED[@]} -gt 0 ] || die "沒有要對應的資料夾(--personal / --shared)"
 
 # same machines with the LDAP admin as SSH user (drop the local admin part)
@@ -189,6 +206,7 @@ cat <<EOF
  第 3 步      :install-nas-folders.sh   用 ${LDAP_ADMIN} 登入$([ "$FROM" -gt 3 ] && echo "(跳過)")
  第 4 步      :install-syslog.sh        $([ "$SYSLOG" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,時區 ${TZONE}" || echo "(不做)")$([ "$SYSLOG" = "1" ] && [ "$FROM" -gt 4 ] && echo "(跳過)")
  第 5 步      :install-node-exporter.sh $([ "$MONITOR" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,docker 容器 nas-node-exporter" || echo "(不做)")
+ 併入 LDAP    :${MERGE:-<無>}
  對應         :$(for p in "${PERSONAL[@]}"; do printf '%s(每人一個) ' "$p"; done)$(for p in "${SHARED[@]}"; do printf '%s(大家共用) ' "$p"; done)
  NAS 要先做   :這些機器的 IP 已加進 homes、share 的 NFS 主機存取$([ "$SYSLOG" = "1" ] && echo ";Syslog 伺服器已啟用 TCP")
 ======================================
@@ -227,14 +245,19 @@ if [ "$FROM" -le 1 ]; then
     args=(--nas "${SCAN_USER:+${SCAN_USER}@}${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
     [ -z "$ALLOW_GROUPS" ] || args+=(--allow-groups "$ALLOW_GROUPS")
     [ "$SUDO_SET" -eq 0 ] || args+=(--sudo-groups "$SUDO_GROUPS")
+    [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
     INSTALL_ALL_SECRETS="$S1" bash "$DIR/install-sssd-ldap.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || die "第 1 步失敗,停止。修好後用 --from 1 重跑"
 fi
 
 if [ "$FROM" -le 2 ]; then
     echo; log "【第 2 步】本機帳號改號(fix-local-uid.sh),用 ${LDAP_ADMIN} 登入"
     # a failed check is not fatal here: step 3 checks the same conflicts again
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/fix-local-uid.sh" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
-        || log "第 2 步有機器沒通過檢查,第 3 步會再檢查一次"
+    args=(--host "$(join "${LDAP_HOSTS[@]}")")
+    [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
+    if ! INSTALL_ALL_SECRETS="$S23" bash "$DIR/fix-local-uid.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN"; then
+        [ -z "$MERGE" ] || die "第 2 步失敗(含併入 LDAP),停止。修好後用 --from 2 重跑"
+        log "第 2 步有機器沒通過檢查,第 3 步會再檢查一次"
+    fi
 fi
 
 if [ "$FROM" -le 3 ]; then
