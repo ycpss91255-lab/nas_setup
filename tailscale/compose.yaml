@@ -1,0 +1,30 @@
+# Tailscale:從外面連回 NAS 與實驗室網段，跑在 NAS 的 Container Station。
+# Container Station → 應用程式 → 建立 → 上傳這個檔案，改好 TS_ROUTES 再建立。
+services:
+  tailscale:
+    # 官方映像檔;App Center 的 Tailscale 套件版本很舊，不用
+    image: tailscale/tailscale:stable
+    container_name: tailscale
+    hostname: nas                     # 在 tailnet 裡顯示的名稱，可改
+    # host 網路 + TUN:用核心模式，NAS 本身的服務(SSH、網頁、SMB)直接能連
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    restart: unless-stopped
+    volumes:
+      # 登入狀態存這裡，重建容器不用重新登入
+      - /share/Container/tailscale:/var/lib/tailscale
+    environment:
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "false"          # 不改 NAS 的 DNS
+      # 要從外面連到的區網，用逗號分隔;只要連 NAS 本身就留空
+      TS_ROUTES: "192.168.1.0/24"     # ← 改成你的網段
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

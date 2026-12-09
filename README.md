@@ -37,6 +37,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
 | [`doc/`](doc/) | 架構圖(draw.io) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Prometheus + Grafana,LDAP 登入;節點只跑一個容器) |
+| [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
 
 之後會加入 VPN 等其他設定。
 
@@ -84,6 +85,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 - 資源監控(NAS 部署、加機器、權限):[monitor/README.md](monitor/README.md)
 - NAS 安全設定：[security/README.md](security/README.md)
 - Wi-Fi 帳號登入：[radius/README.md](radius/README.md)
+- 從外面連回來(Tailscale):[tailscale/README.md](tailscale/README.md)
 
 ## 授權
 
