@@ -277,7 +277,7 @@ merge_user() {
         log "$l:${REOWN_N} 個檔案的群組改成 $lg"
         [ "$REOWN_BAD" -eq 0 ] || warn "$l:有 $REOWN_BAD 個檔案群組改不了,請手動檢查(find / -xdev -gid $og)"
     else
-        log "$l:舊主要群組 ${gname:-$og} 不是它自己的群組,檔案群組不動"
+        log "$l:舊主要群組 ${gname:-$og} 保留(共用群組或還有其他成員),檔案群組不動"
     fi
     if [ "$oh" != "$lh" ] && [ -d "$oh" ]; then
         mkdir -p "$(dirname "$lh")"
