@@ -158,7 +158,7 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 - `nsswitch.conf` 的 passwd/group/shadow 加 `sss`(先備份)
 - `pam-auth-update --enable mkhomedir`(第一次登入自動建 `/home/<user>`)
 - `/etc/sudoers.d/90-ldap-groups`(`visudo` 檢查過才寫入)
-- 停用(mask)`sssd-nss.socket`、`sssd-pam.socket`(有的話):`sssd.conf` 已由 sssd 自己提供 nss、pam,這兩個 socket 會在每次 sssd 啟動時報錯(Err,會觸發 NAS 寄信)
+- 停用(mask)`sssd-nss.socket`、`sssd-pam.socket`、`sssd-pam-priv.socket`(有的話):`sssd.conf` 已由 sssd 自己提供 nss、pam,這些 socket 會在每次 sssd 啟動時報錯(Err,會觸發 NAS 寄信)。`sssd-pam-priv.socket` 只有 sssd 2.6~2.9 有(Ubuntu 22.04 / 24.04、Debian 12),沒有的版本會略過
 - 狀態與備份路徑記在 `/var/lib/install-sssd-ldap/state`,`remove-sssd-ldap.sh` 依此還原
 
 ## 已知限制
