@@ -47,7 +47,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max by(host)(up{job=\"node\"})",
+     "expr": "max by(host)(up{host=~\"(HOSTS\",job=\"node\"})",
      "instant": true,
      "range": false,
      "format": "table"
@@ -58,7 +58,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "100*(1-avg by(host)(rate(node_cpu_seconds_total{mode=\"idle\"}[2m])))",
+     "expr": "100*(1-avg by(host)(rate(node_cpu_seconds_total{host=~\"(HOSTS\",mode=\"idle\"}[2m])))",
      "instant": true,
      "range": false,
      "format": "table"
@@ -69,7 +69,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "100*(1-max by(host)(node_memory_MemAvailable_bytes)/max by(host)(node_memory_MemTotal_bytes))",
+     "expr": "100*(1-max by(host)(node_memory_MemAvailable_bytes{host=~\"(HOSTS\"})/max by(host)(node_memory_MemTotal_bytes{host=~\"(HOSTS\"}))",
      "instant": true,
      "range": false,
      "format": "table"
@@ -80,7 +80,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "100*(1-max by(host)(node_filesystem_avail_bytes{mountpoint=\"/\",fstype!=\"rootfs\"})/max by(host)(node_filesystem_size_bytes{mountpoint=\"/\",fstype!=\"rootfs\"}))",
+     "expr": "100*(1-max by(host)(node_filesystem_avail_bytes{host=~\"(HOSTS\",mountpoint=\"/\",fstype!=\"rootfs\"})/max by(host)(node_filesystem_size_bytes{host=~\"(HOSTS\",mountpoint=\"/\",fstype!=\"rootfs\"}))",
      "instant": true,
      "range": false,
      "format": "table"
@@ -91,7 +91,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max by(host)(node_thermal_zone_temp or node_hwmon_temp_celsius)",
+     "expr": "max by(host)(node_thermal_zone_temp{host=~\"(HOSTS\"} or node_hwmon_temp_celsius{host=~\"(HOSTS\"})",
      "instant": true,
      "range": false,
      "format": "table"
@@ -470,7 +470,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max by(host)(up{job=\"etcd\"})",
+     "expr": "max by(host)(up{host=~\"(HOSTS\",job=\"etcd\"})",
      "instant": true,
      "range": false,
      "format": "table"
@@ -481,7 +481,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_wal_fsync_duration_seconds_bucket[5m])))",
+     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_wal_fsync_duration_seconds_bucket{host=~\"(HOSTS\"}[5m])))",
      "instant": true,
      "range": false,
      "format": "table"
@@ -492,7 +492,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_backend_commit_duration_seconds_bucket[5m])))",
+     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_backend_commit_duration_seconds_bucket{host=~\"(HOSTS\"}[5m])))",
      "instant": true,
      "range": false,
      "format": "table"

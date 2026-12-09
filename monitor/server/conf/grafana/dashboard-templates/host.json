@@ -34,10 +34,10 @@
      "type": "prometheus",
      "uid": "prom"
     },
-    "definition": "label_values(up{job=\"node\"}, host)",
+    "definition": "label_values(up{host=~\"(HOSTS\",job=\"node\"}, host)",
     "query": {
      "qryType": 1,
-     "query": "label_values(up{job=\"node\"}, host)",
+     "query": "label_values(up{host=~\"(HOSTS\",job=\"node\"}, host)",
      "refId": "PrometheusVariableQueryEditor-VariableQuery"
     },
     "refresh": 1,
@@ -72,7 +72,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max(up{job=\"node\",host=\"$host\"})"
+     "expr": "max(up{host=~\"(HOSTS\",job=\"node\",host=\"$host\"})"
     }
    ],
    "fieldConfig": {
@@ -151,7 +151,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max(time()-node_boot_time_seconds{host=\"$host\"})"
+     "expr": "max(time()-node_boot_time_seconds{host=~\"(HOSTS\",host=\"$host\"})"
     }
    ],
    "fieldConfig": {
@@ -209,7 +209,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "count(node_cpu_seconds_total{mode=\"idle\",host=\"$host\"})"
+     "expr": "count(node_cpu_seconds_total{host=~\"(HOSTS\",mode=\"idle\",host=\"$host\"})"
     }
    ],
    "fieldConfig": {
@@ -267,7 +267,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max(node_memory_MemTotal_bytes{host=\"$host\"})"
+     "expr": "max(node_memory_MemTotal_bytes{host=~\"(HOSTS\",host=\"$host\"})"
     }
    ],
    "fieldConfig": {
@@ -325,7 +325,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max(node_load1{host=\"$host\"})"
+     "expr": "max(node_load1{host=~\"(HOSTS\",host=\"$host\"})"
     }
    ],
    "fieldConfig": {
@@ -383,7 +383,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "100*(1-avg by(host)(rate(node_cpu_seconds_total{mode=\"idle\",host=\"$host\"}[2m])))",
+     "expr": "100*(1-avg by(host)(rate(node_cpu_seconds_total{host=~\"(HOSTS\",mode=\"idle\",host=\"$host\"}[2m])))",
      "legendFormat": "CPU"
     }
    ],
@@ -458,7 +458,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "100*(1-max by(host)(node_memory_MemAvailable_bytes{host=\"$host\"})/max by(host)(node_memory_MemTotal_bytes{host=\"$host\"}))",
+     "expr": "100*(1-max by(host)(node_memory_MemAvailable_bytes{host=~\"(HOSTS\",host=\"$host\"})/max by(host)(node_memory_MemTotal_bytes{host=~\"(HOSTS\",host=\"$host\"}))",
      "legendFormat": "記憶體"
     }
    ],
@@ -533,7 +533,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "100*(1-max by(host)(node_filesystem_avail_bytes{mountpoint=\"/\",fstype!=\"rootfs\",host=\"$host\"})/max by(host)(node_filesystem_size_bytes{mountpoint=\"/\",fstype!=\"rootfs\",host=\"$host\"}))",
+     "expr": "100*(1-max by(host)(node_filesystem_avail_bytes{host=~\"(HOSTS\",mountpoint=\"/\",fstype!=\"rootfs\",host=\"$host\"})/max by(host)(node_filesystem_size_bytes{host=~\"(HOSTS\",mountpoint=\"/\",fstype!=\"rootfs\",host=\"$host\"}))",
      "legendFormat": "根目錄"
     }
    ],
@@ -608,7 +608,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "max by(host)(node_thermal_zone_temp{host=\"$host\"} or node_hwmon_temp_celsius{host=\"$host\"})",
+     "expr": "max by(host)(node_thermal_zone_temp{host=~\"(HOSTS\",host=\"$host\"} or node_hwmon_temp_celsius{host=~\"(HOSTS\",host=\"$host\"})",
      "legendFormat": "溫度"
     }
    ],
@@ -681,7 +681,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "sum(rate(node_network_receive_bytes_total{device!~\"lo|veth.*|docker.*|br-.*|flannel.*|cni.*|cali.*\",host=\"$host\"}[2m]))*8",
+     "expr": "sum(rate(node_network_receive_bytes_total{host=~\"(HOSTS\",device!~\"lo|veth.*|docker.*|br-.*|flannel.*|cni.*|cali.*\",host=\"$host\"}[2m]))*8",
      "legendFormat": "接收"
     },
     {
@@ -690,7 +690,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "sum(rate(node_network_transmit_bytes_total{device!~\"lo|veth.*|docker.*|br-.*|flannel.*|cni.*|cali.*\",host=\"$host\"}[2m]))*8",
+     "expr": "sum(rate(node_network_transmit_bytes_total{host=~\"(HOSTS\",device!~\"lo|veth.*|docker.*|br-.*|flannel.*|cni.*|cali.*\",host=\"$host\"}[2m]))*8",
      "legendFormat": "傳送"
     }
    ],
@@ -753,7 +753,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_wal_fsync_duration_seconds_bucket{host=\"$host\"}[5m])))",
+     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_wal_fsync_duration_seconds_bucket{host=~\"(HOSTS\",host=\"$host\"}[5m])))",
      "legendFormat": "WAL fsync p99"
     }
    ],
@@ -823,7 +823,7 @@
       "type": "prometheus",
       "uid": "prom"
      },
-     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_backend_commit_duration_seconds_bucket{host=\"$host\"}[5m])))",
+     "expr": "histogram_quantile(0.99, sum by(host,le)(rate(etcd_disk_backend_commit_duration_seconds_bucket{host=~\"(HOSTS\",host=\"$host\"}[5m])))",
      "legendFormat": "backend commit p99"
     }
    ],
