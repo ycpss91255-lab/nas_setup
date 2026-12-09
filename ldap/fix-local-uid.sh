@@ -350,7 +350,7 @@ run_on() {
 }
 
 remote_main() {
-    [ -t 0 ] || die "需要互動式終端機"
+    [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機"
     command -v ssh >/dev/null || die "找不到 ssh"
     command -v scp >/dev/null || die "找不到 scp"
     check_ssh_version
