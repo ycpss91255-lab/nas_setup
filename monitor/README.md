@@ -2,7 +2,7 @@
 
 一個網址就能看到每台機器的 CPU、記憶體、磁碟、網路、溫度,和 k3s etcd 的延遲。每個人用自己的 LDAP 帳號登入。
 
-> **狀態**:server 與 client 已在一台 PC + Raspberry Pi 上用 docker 測過(含 LDAP 登入,用測試 LDAP);NAS 上尚未部署。
+> **狀態**:server 已部署在 NAS(Container Station);多台節點的監控與 LDAP 登入(Admin / Viewer 角色)已驗證。
 
 ## 目錄
 
@@ -55,10 +55,13 @@
 ## 1. server(NAS 網頁)
 
 1. **資料用的共用資料夾**:控制台 → 權限 → 共用資料夾 → 建立 `monitor-data`(做法同 syslog 的共用資料夾)。
-   - 放在 HDD 鏡像的儲存池,精簡配置,設配額上限(例如 20 GB,要比 compose 的 `retention.size` 大)。
-   - 權限只給管理員;不開資源回收筒;隱藏網路磁碟。
-   - File Station 在裡面建立兩個空資料夾:`prometheus`、`grafana`。
+   - 儲存池選 HDD 鏡像的池,精簡配置,設配額上限(例如 20 GB,要比 compose 的 `retention.size` 大)。
+   - 選精簡配置時會跳出「不支援快照保證空間」的確認框,選「是」。
+   - 權限只給管理員(建立精靈的預設就是只有管理員,不用改);不開資源回收筒;隱藏網路磁碟。
+   - 在裡面建立兩個空資料夾:`prometheus`、`grafana`(File Station 或 SSH 建都可以)。
+   - 不用處理資料夾的擁有者:compose 用 `user: "0:0"` 跑 Grafana 與 Prometheus,以 root 寫入。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `monitor`,把 [`server/conf/`](server/conf/) **裡面的東西**上傳進去(`prometheus/`、`grafana/`)。
+   - 上傳後確認 `grafana/provisioning/` 裡有 `plugins/`、`alerting/` 兩個空資料夾;沒有(例如上傳時略過了 `.gitkeep`)就手動建立,否則 Grafana 啟動時會多兩行找不到資料夾的 error(不影響運作)。
 3. **列出要監控的機器**:在 `Container/monitor/prometheus/targets/` 裡:
    - 把 `nodes.yml.example` 複製成 `nodes.yml`,每台填一筆 IP 和名稱。
    - 有 k3s 的話,把 `etcd.yml.example` 複製成 `etcd.yml`,填 k3s server 的 IP(k3s 要設 `etcd-expose-metrics: true`)。
@@ -68,6 +71,8 @@
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `LDAP_BIND_PW`:查詢帳號的密碼。
    - `ADMIN_GROUP`、`VIEWER_GROUP`:見[誰能看](#誰能看)。
+   - YAML 用上傳或貼上都可以(上傳在某些瀏覽器自動化環境不能用,那時就貼上)。
+   - 先按「驗證」,看到綠勾再按「建立」。第一次建立會先下載映像檔,要等一下。
 5. **第一次登入**:瀏覽器開 `http://<NAS_IP>:3000`,用 `admin` / `admin` 登入,Grafana 會要求立刻改密碼。
 6. **語言**(選用):Administration → General → Default preferences → Language 選「中文(繁體)」。只影響 Grafana 介面,dashboard 內容不會翻譯。
 
@@ -80,7 +85,7 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ```
 
 - 能用 SSH key 登入就直接用,不行才問密碼;sudo 用同一個密碼。
-- 目標機器要有 docker;登入帳號要能用 docker(docker 群組,或能 sudo)。
+- 目標機器要有 docker;登入帳號要能用 docker(docker 群組、`ldap/install-docker-access.sh` 設定過,或能 sudo)。
 - 確認之前不會改任何機器(加 `-y` 跳過確認)。
 - 重跑不會重複安裝;換版本後重跑會換掉舊容器。
 - 裝完到 NAS 的 `targets/nodes.yml` 加上這台。
@@ -154,6 +159,6 @@ client 不用改。Prometheus 是主動去抓的,同一台的 `:9100` 可以同�
 | `server/conf/prometheus/prometheus.yml` | 抓哪些東西、多久抓一次 |
 | `server/conf/prometheus/targets/*.yml.example` | 機器清單範本(實際的 `nodes.yml`、`etcd.yml` 只放在 NAS) |
 | `server/conf/grafana/ldap/ldap.toml` | LDAP 登入與群組對應角色 |
-| `server/conf/grafana/provisioning/` | 自動設定資料來源與 dashboard |
+| `server/conf/grafana/provisioning/` | 自動設定資料來源與 dashboard;`plugins/`、`alerting/` 是空資料夾(`.gitkeep`),避免 Grafana 啟動時報找不到資料夾 |
 | `server/conf/grafana/dashboards/overview.json` | 「所有主機總覽」 |
 | `client/install-node-exporter.sh`、`remove-node-exporter.sh` | 在每台機器啟動 / 移除 node_exporter 容器 |
