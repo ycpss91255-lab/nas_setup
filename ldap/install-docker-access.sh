@@ -23,7 +23,8 @@
 #   已登入的人不用重新登入。缺 acl 套件會自動安裝。
 #   權限來自 socket 的 ACL,所以 id 看不到 docker 群組;用 getfacl /run/docker.sock 看。
 #
-# 再執行一次:結果相同;換 --group 會拿掉舊群組的 ACL。
+# 再執行一次:結果相同(已設定的不再修改);換 --group 會拿掉舊群組的 ACL。
+# 有機器被跳過(例如沒有 docker)或失敗時,結束碼是 1。
 # 移除:加 --remove(刪 drop-in、拿掉 ACL,同樣不重啟 docker)。
 #
 # 在單一機器上直接執行:
@@ -204,9 +205,13 @@ install_tool() {
             log "拿掉舊群組 gid ${old} 的 ACL"
             setfacl -x "g:${old}" "$sock" || true
         fi
-        log "對 ${sock} 加上 ACL(群組 ${GROUP},gid ${gid})"
-        setfacl -m "g:${gid}:rw" "$sock"
-        getfacl -cpn "$sock" 2>/dev/null | grep -qx "group:${gid}:rw-" || die "${sock} 的 ACL 沒有加上"
+        if getfacl -cpn "$sock" 2>/dev/null | grep -qx "group:${gid}:rw-"; then
+            log "${sock} 的 ACL 已設定(群組 ${GROUP},gid ${gid})"
+        else
+            log "對 ${sock} 加上 ACL(群組 ${GROUP},gid ${gid})"
+            setfacl -m "g:${gid}:rw" "$sock"
+            getfacl -cpn "$sock" 2>/dev/null | grep -qx "group:${gid}:rw-" || die "${sock} 的 ACL 沒有加上"
+        fi
     else
         warn "${sock} 還不存在,docker.socket 下次啟動時會加上 ACL"
     fi
@@ -396,6 +401,8 @@ deploy_tool() {
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     [ "$REMOVE" -eq 1 ] || echo "用 LDAP 帳號登入目標機器後,檢查:docker ps"
+    [ ${#bad[@]} -eq 0 ] || return 1
+    for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
 require_root() {
