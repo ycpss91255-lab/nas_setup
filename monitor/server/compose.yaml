@@ -42,6 +42,7 @@ services:
       GF_AUTH_LDAP_ENABLED: "true"
       GF_AUTH_LDAP_CONFIG_FILE: /etc/monitor/ldap/ldap.toml
       GF_AUTH_LDAP_ALLOW_SIGN_UP: "true"   # 第一次登入自動建立帳號
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
       LDAP_HOST: "192.168.1.10"          # 改成 NAS 的 IP
       LDAP_BASE_DN: "dc=example,dc=com"  # 改成你的 LDAP base DN
       LDAP_BIND_USER: "scan_group"       # 查詢用的 LDAP 帳號

@@ -40,17 +40,18 @@
 
 ## 誰能看
 
-在 compose 的 `ADMIN_GROUP`、`VIEWER_GROUP` 各填一個 LDAP 群組:
+權限全部由 LDAP 群組決定。在 compose 的 `ADMIN_GROUP`、`VIEWER_GROUP` 各填一個 LDAP 群組:
 
 | LDAP 群組 | Grafana 角色 |
 |---|---|
-| `ADMIN_GROUP` 的成員 | Admin(管理、改 dashboard) |
+| `ADMIN_GROUP` 的成員 | Admin(管理、改 dashboard)+ Server Admin(管理使用者、組織、全部設定) |
 | `VIEWER_GROUP` 的成員 | Viewer(只能看) |
 | 都不在 | 不能登入 |
 
-- 第一次登入自動建立帳號;角色每次登入時依群組更新。
+- 第一次登入自動建立帳號;角色(含 Server Admin)每次登入時依群組更新,移出 `ADMIN_GROUP` 後下次登入就失去管理權限。
 - 帳號從 LDAP 刪掉或移出群組,下次登入就被擋(已登入的工作階段到期前仍可用)。
-- 兩個都沒填的話,只有內建的 `admin` 能登入。`admin` 只留給管理用。
+- 沒有本機 `admin`:新安裝不建立(compose 的 `GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION`),既有部署照[停用本機 admin](#既有部署停用本機-admin) 停用。所以 `ADMIN_GROUP` 必填。
+- 取捨:LDAP 連不上時沒有人能登入 Grafana。LDAP 與 Grafana 同在 NAS 上,NAS 有問題時兩者本來就一起不能用。
 
 ## 1. server(NAS 網頁)
 
@@ -73,8 +74,22 @@
    - `ADMIN_GROUP`、`VIEWER_GROUP`:見[誰能看](#誰能看)。
    - YAML 用上傳或貼上都可以(上傳在某些瀏覽器自動化環境不能用,那時就貼上)。
    - 先按「驗證」,看到綠勾再按「建立」。第一次建立會先下載映像檔,要等一下。
-5. **第一次登入**:瀏覽器開 `http://<NAS_IP>:3000`,用 `admin` / `admin` 登入,Grafana 會要求立刻改密碼。
+5. **第一次登入**:瀏覽器開 `http://<NAS_IP>:3000`,用 `ADMIN_GROUP` 成員的 LDAP 帳號登入。確認左側選單有 Administration → Users and access → Users(Server Admin 才看得到);沒有本機 `admin` 可以用。
 6. **語言**(選用):Administration → General → Default preferences → Language 選「中文(繁體)」。只影響 Grafana 介面,dashboard 內容不會翻譯。
+
+### 既有部署:停用本機 admin
+
+這個做法之前建立的部署,Grafana 資料裡還有本機 `admin`。`GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION` 只在 Grafana 資料是空的(第一次啟動)時有作用,對既有部署不會刪掉 `admin`,不用為了它重新建立應用程式。照下面做:
+
+1. 把 repo 的 `server/conf/grafana/ldap/ldap.toml` 上傳到 NAS 的 `Container/monitor/grafana/ldap/`,覆蓋舊檔(新版的 `ADMIN_GROUP` mapping 有 `grafana_admin = true`)。
+2. Container Station → 應用程式 `monitor` → 只重新啟動 `monitor-grafana` 容器。
+3. 用 `ADMIN_GROUP` 成員的 LDAP 帳號登入,確認是 Server Admin:Administration → Users and access → Users 看得到,或 `curl -u <LDAP帳號> http://<NAS_IP>:3000/api/user` 的 `isGrafanaAdmin` 是 `true`。
+4. **確認之後**才停用 `admin`:Administration → Users and access → Users → `admin` → Disable user。或用 API:
+   ```sh
+   curl -u <LDAP帳號> http://<NAS_IP>:3000/api/users/lookup?loginOrEmail=admin
+   curl -u <LDAP帳號> -X POST http://<NAS_IP>:3000/api/admin/users/<id>/disable
+   ```
+   停用會一併登出 `admin` 的所有工作階段。之後用 `admin` 登入會失敗。
 
 ## 2. client(你的電腦)
 
@@ -116,7 +131,7 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 | 資料來源、預載的 dashboard | `server/conf/grafana/provisioning/`、`dashboards/` | `Container/monitor/grafana/` |
 | client 的版本、埠 | `client/install-node-exporter.sh` 開頭 | 每台的 `docker inspect nas-node-exporter` |
 
-- Grafana 實際生效的全部設定:Grafana 網頁 → Administration → General → **Settings**(Admin 才看得到)。
+- Grafana 實際生效的全部設定:Grafana 網頁 → Administration → General → **Settings**(Server Admin 才看得到)。
 - 每台抓得到抓不到:Grafana → Explore → 查 `up`(1 = 抓得到,0 = 抓不到)。
 - 改了 `prometheus.yml` 或 `ldap.toml` 要重新啟動對應的容器;`targets/*.yml` 不用。
 
