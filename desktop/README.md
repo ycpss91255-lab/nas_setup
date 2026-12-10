@@ -127,7 +127,7 @@ sudo bash desktop/remove-desktop-fixes.sh here      # 移除這一台
 - **原因**:gdm 50 的 greeter 是 systemd userdb 的動態帳號(uid 60578 起，經 nss-systemd 解析，不在 `/etc/passwd`)。`common-account` 的 `pam_localuser sufficient` 不成立，落到 `pam_sss`。`pam_sss` 設了 `user_unknown=ignore`,不影響登入，但會記一筆紀錄。
 - **做法**:新增 pam-auth-update profile `greeter-dynamic-users`(Additional,Priority 129,排在 sss 的 128 之前):`sufficient pam_succeed_if.so quiet uid >= 60578 uid <= 60705`。
   - `common-account` 只多這一行，其他 `common-*` 不變。腳本套用後會驗證，結果不如預期就還原。
-  - uid 範圍依 systemd `docs/UIDS-GIDS.md` 的「60578…60705 dynamic greeter users」。LDAP 帳號(1000000 起)、本機帳號都不會落在這個範圍。
+  - uid 範圍依 systemd `docs/UIDS-GIDS.md` 的「60578…60705 dynamic greeter users」。這個範圍從 systemd v258 起才有(v257 以前標為 Unused),所以 systemd 258 以下判為不適用。LDAP 帳號(1000000 起)、本機帳號都不會落在這個範圍。
   - 不採用的做法:
     - `pam_sss quiet`:會吞掉所有未知使用者的紀錄，而且要改 `libpam-sss` 擁有的 profile。
     - 改各 service 的 PAM 檔(`gdm-launch-environment`、`systemd-user`、`login`):要改三個套件擁有的檔案。
@@ -183,5 +183,5 @@ sudo bash desktop/remove-desktop-fixes.sh here                     # 在目標�
   - snap 會自動更新到新版，所以 drop-in 維持只有 `2`,不加 143。
   - `check` 會列出 snapd-desktop-integration 的 revision。舊版機器可以等自動更新，或手動 `sudo snap refresh snapd-desktop-integration`。
 - 使用者服務的設定在下次登入時才生效，已登入的使用者要登出再登入(或重開機)。
-- `greeter` 只在 gdm3 50 實測。gdm3 50 以前的 greeter 是固定帳號，判為不適用。
+- `greeter` 只在 gdm3 50 實測。gdm3 50 以前的 greeter 是否也是動態帳號未驗證，判為不適用。
 - `fusermount`:機器沒有啟用 AppArmor 時只放檔案，不重新載入(會顯示警告)。

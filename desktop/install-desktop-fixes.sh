@@ -195,7 +195,7 @@ item_na() {
             command -v pam-auth-update >/dev/null 2>&1 || { echo "沒有 pam-auth-update"; return 0; }
             pam_module pam_succeed_if.so || { echo "沒有 pam_succeed_if.so"; return 0; }
             v="$(pkg_version gdm3)"
-            dpkg --compare-versions "${v:-0}" ge 50~ || { echo "gdm3 ${v:-未知} 的 greeter 不是動態帳號(需要 50 以上)"; return 0; }
+            dpkg --compare-versions "${v:-0}" ge 50~ || { echo "gdm3 ${v:-未知} 未驗證(需要 50 以上)"; return 0; }
             [ "$(systemd_version)" -ge 258 ] || { echo "systemd 258 以下沒有 greeter 的動態帳號範圍"; return 0; }
             grep -q 'pam_sss\.so' /etc/pam.d/common-account 2>/dev/null \
                 || { echo "common-account 沒有 pam_sss(沒有用 sssd)"; return 0; } ;;
