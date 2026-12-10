@@ -103,7 +103,7 @@
 
 - 用預設密碼登入 Admin,改成 `admin_password` 的值。之後都用 `admin_password` 登入。
 - 預設認證方式改成 LDAP,開啟 JIT provisioning。
-- 建立服務帳號 `zbx-provision`(Super admin 類型的自訂角色 `Provisioner`,API 只允許 `user.get`、`user.provision`;所在的 user group 不能登入網頁)和它的 API token,token 寫到 `secrets/provision/token`(只有 root 能讀)。
+- 建立服務帳號 `zbx-provision`(Super admin 類型的自訂角色 `Provisioner`,API 只允許 `user.get`、`user.provision`,網頁動作權限全部關閉;所在的 user group 不能登入網頁)和它的 API token,token 寫到 `secrets/provision/token`(只有 root 能讀)。
 - 內建的「Global view」儀表板改成「Nodes overview」(見[畫面](#畫面))。
 
 `zabbix-setup` 可以重跑，結果一樣(已存在的就更新)。

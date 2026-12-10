@@ -87,6 +87,13 @@ ACTIONS = [
     "change_problem_ranking",
     "edit_own_media",
 ]
+ADMIN_ACTIONS = [
+    "edit_maintenance",
+    "manage_scheduled_reports",
+    "manage_sla",
+    "select_server_for_monitoring",
+]
+SUPER_ADMIN_ACTIONS = ["edit_user_media"]
 
 
 class ApiError(Exception):
@@ -382,7 +389,16 @@ def ui_names(auth, roleid):
     return [u["name"] for u in roles[0]["rules"]["ui"]]
 
 
-def role_rules(all_ui, ui, api_access, api_methods, default_ui, actions=()):
+def role_actions(rtype):
+    names = list(ACTIONS)
+    if rtype in ("2", "3"):
+        names += ADMIN_ACTIONS
+    if rtype == "3":
+        names += SUPER_ADMIN_ACTIONS
+    return names
+
+
+def role_rules(all_ui, ui, api_access, api_methods, default_ui, actions=(), rtype="1"):
     return {
         "ui": [{"name": n, "status": "1" if n in ui else "0"} for n in all_ui],
         "ui.default_access": default_ui,
@@ -390,7 +406,7 @@ def role_rules(all_ui, ui, api_access, api_methods, default_ui, actions=()):
         "api.access": api_access,
         "api.mode": "1" if api_methods else "0",
         "api": api_methods,
-        "actions": [{"name": a, "status": "1" if a in actions else "0"} for a in ACTIONS],
+        "actions": [{"name": a, "status": "1" if a in actions else "0"} for a in role_actions(rtype)],
         "actions.default_access": "0",
     }
 
@@ -453,7 +469,7 @@ def ensure_directory(auth, mappings):
 
 def ensure_service_user(auth):
     rules = role_rules(ui_names(auth, SUPER_ADMIN_ROLE_ID), ["monitoring.dashboard"], "1",
-                       ["user.get", "user.provision"], "0")
+                       ["user.get", "user.provision"], "0", rtype="3")
     rules["modules.default_access"] = "0"
     roleid = ensure_role(auth, SERVICE_ROLE, "3", rules)
     grpid = ensure_usergroup(auth, SERVICE_GROUP, {"gui_access": "3", "users_status": "0"})
