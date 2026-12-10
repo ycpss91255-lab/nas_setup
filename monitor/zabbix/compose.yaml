@@ -1,0 +1,85 @@
+services:
+  db:
+    image: postgres:17.7-alpine
+    container_name: zabbix-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD_FILE: /run/zabbix/secrets/db_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - /share/monitor-data/zabbix/postgres:/var/lib/postgresql/data
+      - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
+    logging: &log
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  server:
+    image: zabbix/zabbix-server-pgsql:alpine-8.0.0
+    container_name: zabbix-server
+    restart: unless-stopped
+    depends_on: [db]
+    group_add: ["0"]
+    environment:
+      DB_SERVER_HOST: db
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD_FILE: /run/zabbix/secrets/db_password
+    volumes:
+      - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
+    logging: *log
+  web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-8.0.0
+    container_name: zabbix-web
+    restart: unless-stopped
+    depends_on: [server]
+    group_add: ["0"]
+    ports:
+      - "8081:8080"
+    environment:
+      ZBX_SERVER_HOST: server
+      ZBX_SERVER_NAME: Zabbix
+      DB_SERVER_HOST: db
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD_FILE: /run/zabbix/secrets/db_password
+      PHP_TZ: Asia/Taipei
+    volumes:
+      - /share/Container/monitor/zabbix/ldap.conf:/etc/openldap/ldap.conf:ro
+      - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
+    logging: *log
+  setup:
+    image: python:3.13-alpine
+    container_name: zabbix-setup
+    restart: "no"
+    depends_on: [web]
+    user: "0:0"
+    command: ["python", "-u", "/opt/zabbix/zabbix-setup.py"]
+    environment:
+      ZBX_URL: http://web:8080/api_jsonrpc.php
+      LDAP_HOST: ""
+      LDAP_PORT: "636"
+      LDAP_BASE_DN: "dc=example,dc=com"
+      LDAP_BIND_USER: "ldap-reader"
+      ZBX_HISTORY: "7d"
+      ZBX_TRENDS: "365d"
+    volumes:
+      - /share/Container/monitor/zabbix/zabbix-setup.py:/opt/zabbix/zabbix-setup.py:ro
+      - /share/Container/monitor/zabbix/access:/run/zabbix/access:ro
+      - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets
+      - /share/Container/monitor/prometheus/targets/nodes.yml:/run/zabbix/nodes.yml:ro
+    logging: *log
+  provision:
+    image: python:3.13-alpine
+    container_name: zabbix-provision
+    restart: unless-stopped
+    depends_on: [web]
+    user: "0:0"
+    command: ["python", "-u", "/opt/zabbix/zabbix-provision.py"]
+    environment:
+      ZBX_URL: http://web:8080/api_jsonrpc.php
+      PROVISION_INTERVAL: "3600"
+    volumes:
+      - /share/Container/monitor/zabbix/zabbix-provision.py:/opt/zabbix/zabbix-provision.py:ro
+      - /share/Container/monitor/zabbix/secrets/provision:/run/zabbix/provision:ro
+    logging: *log
