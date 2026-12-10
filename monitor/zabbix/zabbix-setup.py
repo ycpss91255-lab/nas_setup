@@ -358,6 +358,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
         "selectParentTemplates": ["templateid"], "selectMacros": ["hostmacroid", "macro", "value"],
     }, auth)}
     seen = set()
+    unassigned = []
     for node in nodes:
         name = node["host"]
         seen.add(name)
@@ -365,6 +366,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
                   if e["pattern"] is not None and e["pattern"].fullmatch(name)]
         if not wanted:
             wanted = [groupids[UNASSIGNED]]
+            unassigned.append(name)
         gpu_tpl = {gpu_tplids[node["gpu"]]} if node["gpu"] else set()
         gpu_note = f" (gpu: {node['gpu']})" if node["gpu"] else ""
         macros = {"{$NODE_EXPORTER_HOST}": node["addr"]}
@@ -411,6 +413,9 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     for name, host in current.items():
         if name not in seen and any(g["groupid"] in managed for g in host["hostgroups"]):
             log(f"warning: host {name} is not in nodes.yml (not deleted)")
+    if unassigned:
+        log(f"warning: {len(unassigned)} host(s) in {UNASSIGNED}, not matched by any access regex "
+            f"and not on the Nodes overview: {', '.join(unassigned)}")
 
 
 def ui_names(auth, roleid):

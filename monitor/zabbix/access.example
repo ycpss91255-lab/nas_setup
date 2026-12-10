@@ -1,4 +1,4 @@
 admins  lab-admins          super
-lab     lab-users           lab-.*
+lab     lab-users           lab-.*|node-.*
 team    lab-team            team-.*
 gpu     lab-gpu,lab-jetson  gpu-.*|cuda-01
