@@ -86,6 +86,7 @@
    - `LDAP_BIND_USER`:查詢帳號(DN 是 `uid=<這個值>,ou=people,<base DN>`)。
    - 先按「驗證」,看到綠勾再按「建立」。第一次會下載映像檔。
 6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts, ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
+   - 因為 `zabbix-setup` 是停止狀態，應用程式清單的狀態會顯示「其他」,不是錯誤。
 
 `zabbix-setup` 第一次執行時:
 
@@ -104,7 +105,7 @@
 
 ## 加減機器、改權限
 
-- 改了 `nodes.yml` 或 `access`:Container Station → 應用程式 `zabbix` → 啟動 `zabbix-setup` 容器(跑完會自己停)。
+- 改了 `nodes.yml` 或 `access`:Container Station → 容器 → `zabbix-setup` 的齒輪 → 啟動(跑完會自己停)。重新啟動整個應用程式也會重跑。
   - 新機器:建立 host、連結範本、放進符合的 host group。
   - 正規式改了：機器換 host group。
   - **從 `nodes.yml` 拿掉的機器不會自動刪除**(log 會有 `warning: host ... is not in nodes.yml`)。要刪就在網頁「資料收集 → 主機」刪除，歷史資料一起刪。
@@ -123,6 +124,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 前端的定期更新要有人開著網頁才會做。所以加了 `zabbix-provision`:每小時(`PROVISION_INTERVAL`)對所有 LDAP 使用者呼叫一次 `user.provision`,讓退出 LDAP 群組、但一直沒登入或一直開著網頁的人也會失去權限。
 
 - 已經在 `Disabled` 群組的人也會被重新整理，重新加入群組後會自動恢復。
+- LDAP 帳號被刪除的人，下一次 provision 會被移到 `Disabled`(實測)。Zabbix 裡的帳號不會自動刪，要刪就在網頁「使用者 → 使用者」刪除。
 - 呼叫失敗的使用者會印出 `provision failed: <帳號>: <原因>`。
 - token 失效時(例如被刪):重跑 `zabbix-setup` 會發一張新的。
 - 不想等就在網頁「使用者 → 使用者」勾選 → 「Provision now」。
