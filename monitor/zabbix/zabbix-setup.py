@@ -66,6 +66,7 @@ GPU_KINDS = {
     },
 }
 
+READONLY_ACTIONS = ["edit_dashboards"]
 READONLY_UI = [
     "monitoring.dashboard",
     "monitoring.problems",
@@ -381,7 +382,7 @@ def ui_names(auth, roleid):
     return [u["name"] for u in roles[0]["rules"]["ui"]]
 
 
-def role_rules(all_ui, ui, api_access, api_methods, default_ui):
+def role_rules(all_ui, ui, api_access, api_methods, default_ui, actions=()):
     return {
         "ui": [{"name": n, "status": "1" if n in ui else "0"} for n in all_ui],
         "ui.default_access": default_ui,
@@ -389,7 +390,7 @@ def role_rules(all_ui, ui, api_access, api_methods, default_ui):
         "api.access": api_access,
         "api.mode": "1" if api_methods else "0",
         "api": api_methods,
-        "actions": [{"name": a, "status": "0"} for a in ACTIONS],
+        "actions": [{"name": a, "status": "1" if a in actions else "0"} for a in ACTIONS],
         "actions.default_access": "0",
     }
 
@@ -532,6 +533,8 @@ def sync_dashboard(auth, groupids):
         "dashboardid": DASHBOARD_ID,
         "name": DASHBOARD_NAME,
         "private": "0",
+        "users": [],
+        "userGroups": [],
         "pages": [{"widgets": [
             {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
              "fields": widget_fields(groupids)},
@@ -551,7 +554,8 @@ def main():
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth))
     all_ui = ui_names(auth, USER_ROLE_ID)
-    roleid = ensure_role(auth, READONLY_ROLE, "1", role_rules(all_ui, READONLY_UI, "0", [], "0"))
+    roleid = ensure_role(auth, READONLY_ROLE, "1",
+                         role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS))
     mappings = []
     for e in entries:
         if e["pattern"] is None:
