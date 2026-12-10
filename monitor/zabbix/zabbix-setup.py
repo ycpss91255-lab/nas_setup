@@ -34,6 +34,14 @@ SUPER_ADMIN_ROLE_ID = "3"
 USER_ROLE_ID = "1"
 TEMPLATE_GROUP = "Templates"
 GPU_MASTER_KEY = "gpu.exporter.metrics"
+EXTRA_TEMPLATE = "Node extras by Prom"
+SWAP_TOTAL = "last(//system.swap.total[node_exporter])"
+SWAP_FREE = "last(//system.swap.free[node_exporter])"
+EXTRA_ITEMS = [{
+    "name": "Swap utilization", "key_": "system.swap.pused", "type": "15", "value_type": "0",
+    "units": "%", "delay": "1m",
+    "params": f"100*({SWAP_TOTAL}-{SWAP_FREE})/({SWAP_TOTAL}+({SWAP_TOTAL}=0))",
+}]
 GPU_ITEMS = [
     ("GPU utilization", "gpu.utilization", "%"),
     ("GPU memory used", "gpu.memory.used", "B"),
@@ -279,6 +287,27 @@ def ensure_gpu_templates(auth):
     return tplids
 
 
+def ensure_extra_template(auth):
+    group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
+    if not group:
+        die(f"template group {TEMPLATE_GROUP} not found")
+    found = call("template.get", {"output": ["templateid"], "filter": {"host": EXTRA_TEMPLATE}}, auth)
+    if found:
+        tplid = found[0]["templateid"]
+    else:
+        tplid = call("template.create", {
+            "host": EXTRA_TEMPLATE, "groups": [{"groupid": group[0]["groupid"]}],
+            "description": "Items calculated from Linux by Prom, managed by zabbix-setup.",
+        }, auth)["templateids"][0]
+        log(f"template created: {EXTRA_TEMPLATE}")
+    keys = {i["key_"] for i in EXTRA_ITEMS}
+    ids = sync_items(auth, tplid, EXTRA_ITEMS)
+    stale = [i for k, i in ids.items() if k not in keys]
+    if stale:
+        call("item.delete", stale, auth)
+    return tplid
+
+
 def wait_api():
     for _ in range(120):
         try:
@@ -317,11 +346,11 @@ def ensure_hostgroups(auth, names):
     return existing
 
 
-def sync_hosts(auth, entries, nodes, groupids, gpu_tplids):
+def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     tpl = call("template.get", {"output": ["templateid"], "filter": {"host": TEMPLATE}}, auth)
     if not tpl:
         die(f"template {TEMPLATE} not found")
-    tplid = tpl[0]["templateid"]
+    base = {tpl[0]["templateid"], extra_tplid}
     gpu_managed = set(gpu_tplids.values())
     managed = set(groupids.values())
     current = {h["host"]: h for h in call("host.get", {
@@ -349,7 +378,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids):
             call("host.create", {
                 "host": name,
                 "groups": [{"groupid": g} for g in wanted],
-                "templates": [{"templateid": t} for t in sorted({tplid} | gpu_tpl)],
+                "templates": [{"templateid": t} for t in sorted(base | gpu_tpl)],
                 "macros": [{"macro": k, "value": v} for k, v in macros.items()],
             }, auth)
             log(f"host created: {name}{gpu_note}")
@@ -357,7 +386,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids):
         other = [g["groupid"] for g in host["hostgroups"] if g["groupid"] not in managed]
         groups = sorted(set(wanted) | set(other))
         old_templates = {t["templateid"] for t in host["parentTemplates"]}
-        templates = (old_templates - gpu_managed) | {tplid} | gpu_tpl
+        templates = (old_templates - gpu_managed) | base | gpu_tpl
         clear = (old_templates & gpu_managed) - gpu_tpl
         old_macros = {m["macro"]: m["value"] for m in host["macros"]}
         new_macros = dict(old_macros)
@@ -518,6 +547,7 @@ def widget_fields(groupids):
     cols = [
         ("CPU %", "CPU utilization", "2", True),
         ("Memory %", "Memory utilization", "2", True),
+        ("Swap %", "Swap utilization", "2", True),
         ("Root FS %", "FS [/]: Space: Used, in %", "2", True),
         ("GPU %", "GPU utilization", "2", True),
         ("Load 1m", "Load average (1m avg)", "1", False),
@@ -568,7 +598,7 @@ def main():
     auth = admin_login()
     names = [GROUP_PREFIX + e["name"] for e in entries if e["pattern"] is not None] + [UNASSIGNED]
     groupids = ensure_hostgroups(auth, names)
-    sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth))
+    sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth), ensure_extra_template(auth))
     all_ui = ui_names(auth, USER_ROLE_ID)
     roleid = ensure_role(auth, READONLY_ROLE, "1",
                          role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS))

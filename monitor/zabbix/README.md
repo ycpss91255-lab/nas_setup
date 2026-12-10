@@ -149,13 +149,17 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 ## 畫面
 
 - **Nodes overview**(首頁的 Global view):
-  - 上方「Nodes」:Top hosts widget,一台一列,依主機名稱 A→Z 排序：主機、CPU %、Memory %、Root FS %、GPU %、Load 1m、Uptime。百分比用長條,70 / 90 變黃 / 紅。沒有 GPU 的主機 GPU % 是空的。
+  - 上方「Nodes」:Top hosts widget,一台一列,依主機名稱 A→Z 排序：主機、CPU %、Memory %、Swap %、Root FS %、GPU %、Load 1m、Uptime。百分比用長條,70 / 90 變黃 / 紅。沒有 GPU 的主機 GPU % 是空的;沒有 swap 的主機 Swap % 是 0。
   - 下方「Problems」:目前的問題(包含 node-exporter 抓不到)。
   - 兩個 widget 的 host group 選的是 `access` 裡每一個 `Nodes/<名稱>`,**不能選 `Nodes/unassigned` 或 All 之類一般使用者沒有權限的群組**,否則一般使用者看到的是空表(試做時實測)。
   - 一般使用者只會看到自己 host group 的機器。
 - **單台**:點主機名稱 → 「儀表板」→「Linux Dashboard」(範本內建:CPU、記憶體、磁碟、網路圖)。
 - 「監測 → 主機」也是一台一列。
 - HTTP agent 的主機沒有 interface,「可用性」欄是空的;抓不到 node-exporter 時看 Problems。
+
+## Node extras 範本
+
+`Linux by Prom` 只有 swap 的剩餘量(`Free swap space in %` 在沒有 swap 的主機是 0,看起來像用滿)。`zabbix-setup` 建立 `Node extras by Prom` 並套到每台主機，裡面的 calculated item `Swap utilization`(`system.swap.pused`)= 已用 / 總量 × 100,總量是 0 時為 0。
 
 ## GPU 範本
 
