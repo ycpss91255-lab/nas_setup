@@ -1,0 +1,6 @@
+Name: Systemd dynamic greeter users (UID 60578-60705) skip SSS account check
+Default: yes
+Priority: 129
+Account-Type: Additional
+Account:
+	sufficient			pam_succeed_if.so quiet uid >= 60578 uid <= 60705
