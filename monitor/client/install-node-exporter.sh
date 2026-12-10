@@ -76,8 +76,8 @@ pick_docker() {
 install_here() {
     local port="$1" cur out _
     pick_docker
-    cur="$("${DOCKER[@]}" inspect -f '{{.Config.Image}} {{join .Args " "}}' "$NAME" 2>/dev/null || true)"
-    if [ "$cur" = "$IMAGE --path.rootfs=/host --web.listen-address=:$port" ] \
+    cur="$("${DOCKER[@]}" inspect -f '{{.Config.Image}} {{join .Args " "}} uts={{.HostConfig.UTSMode}}' "$NAME" 2>/dev/null || true)"
+    if [ "$cur" = "$IMAGE --path.rootfs=/host --web.listen-address=:$port uts=host" ] \
        && [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
         log "$(hostname):已經在跑($IMAGE,埠 $port),不用改"
     else
@@ -85,7 +85,7 @@ install_here() {
         log "$(hostname):啟動 $NAME($IMAGE,埠 $port)"
         # 官方 README 的 docker 做法:用主機網路與 PID,整個根目錄唯讀掛進去
         "${DOCKER[@]}" run -d --name "$NAME" --restart unless-stopped \
-            --net host --pid host -v /:/host:ro,rslave \
+            --net host --pid host --uts=host -v /:/host:ro,rslave \
             --log-opt max-size=10m --log-opt max-file=3 \
             "$IMAGE" --path.rootfs=/host --web.listen-address=":$port" >/dev/null
     fi
