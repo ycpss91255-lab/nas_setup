@@ -31,6 +31,7 @@ DASHBOARD_ID = "1"
 DASHBOARD_NAME = "Nodes overview"
 DEFAULT_ADMIN_PASSWORD = "zabbix"
 SUPER_ADMIN_ROLE_ID = "3"
+USER_ROLE_ID = "1"
 
 READONLY_UI = [
     "monitoring.dashboard",
@@ -258,9 +259,14 @@ def sync_hosts(auth, entries, nodes, groupids):
             log(f"warning: host {name} is not in nodes.yml (not deleted)")
 
 
-def role_rules(ui, api_access, api_methods, default_ui):
+def ui_names(auth, roleid):
+    roles = call("role.get", {"output": ["roleid"], "selectRules": ["ui"], "roleids": [roleid]}, auth)
+    return [u["name"] for u in roles[0]["rules"]["ui"]]
+
+
+def role_rules(all_ui, ui, api_access, api_methods, default_ui):
     return {
-        "ui": [{"name": n, "status": "1"} for n in ui],
+        "ui": [{"name": n, "status": "1" if n in ui else "0"} for n in all_ui],
         "ui.default_access": default_ui,
         "modules.default_access": "1",
         "api.access": api_access,
@@ -328,7 +334,8 @@ def ensure_directory(auth, mappings):
 
 
 def ensure_service_user(auth):
-    rules = role_rules(["monitoring.dashboard"], "1", ["user.get", "user.provision"], "0")
+    rules = role_rules(ui_names(auth, SUPER_ADMIN_ROLE_ID), ["monitoring.dashboard"], "1",
+                       ["user.get", "user.provision"], "0")
     rules["modules.default_access"] = "0"
     roleid = ensure_role(auth, SERVICE_ROLE, "3", rules)
     grpid = ensure_usergroup(auth, SERVICE_GROUP, {"gui_access": "3", "users_status": "0"})
@@ -425,7 +432,8 @@ def main():
     names = [GROUP_PREFIX + e["name"] for e in entries if e["pattern"] is not None] + [UNASSIGNED]
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids)
-    roleid = ensure_role(auth, READONLY_ROLE, "1", role_rules(READONLY_UI, "0", [], "0"))
+    all_ui = ui_names(auth, USER_ROLE_ID)
+    roleid = ensure_role(auth, READONLY_ROLE, "1", role_rules(all_ui, READONLY_UI, "0", [], "0"))
     mappings = []
     for e in entries:
         if e["pattern"] is None:
