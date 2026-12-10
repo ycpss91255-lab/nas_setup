@@ -28,7 +28,7 @@
 #
 # 參數(沒給的先用腳本最上面「預設值」區塊的值,那裡也空白才會問)
 #   --nas IP               NAS 位址(IP 或 ssh 設定名稱)
-#   --scan-user NAME       查詢用的 LDAP 帳號,預設 scan_group(不用再問)
+#   --scan-user NAME       查詢用的 LDAP 帳號,預設 ldap-reader(不用再問)
 #   --domain DOMAIN        LDAP 網域
 #   --host [USER@]IP       目標機器與本機管理員,可重複或用逗號 a,b,c
 #   --ldap-admin NAME      第 2、3 步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
@@ -53,18 +53,18 @@
 # 範例:
 #   bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 #        --host <LOCAL_ADMIN>@<HOST_IP>,<LOCAL_ADMIN>@<HOST_IP2> --ldap-admin <LDAP_USER> \
-#        --allow-groups cluster-admins,cluster-users --sudo-groups cluster-admins
+#        --allow-groups lab-admins,lab-users --sudo-groups lab-admins
 set -euo pipefail
 
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_NAS=""                    # --nas,例如 192.168.1.10
-CFG_SCAN_USER="scan_group"    # --scan-user,查詢帳號
+CFG_SCAN_USER="ldap-reader"    # --scan-user,查詢帳號
 CFG_DOMAIN=""                 # --domain,例如 example.com
 CFG_HOSTS=""                  # --host,本機管理員@IP,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_LDAP_ADMIN=""             # --ldap-admin,第 2、3 步登入用、有 sudo 的 LDAP 帳號
-CFG_ALLOW_GROUPS=""           # --allow-groups,例如 cluster-admins,cluster-users;空白 = 選單
-CFG_SUDO_GROUPS=""            # --sudo-groups,例如 cluster-admins;none = 不給;空白 = 選單
+CFG_ALLOW_GROUPS=""           # --allow-groups,例如 lab-admins,lab-users;空白 = 選單
+CFG_SUDO_GROUPS=""            # --sudo-groups,例如 lab-admins;none = 不給;空白 = 選單
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
 CFG_SHARED="share:nas-share"  # --shared,多個用逗號
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
