@@ -2,7 +2,7 @@
 
 每個人用自己的 LDAP 帳號登入，只看得到自己有權登入的機器。網頁和 API 都依 host group 過濾，拿其他機器的 ID 硬查也查不到(評估與實測見 issue #30)。
 
-> **狀態**:部署在 NAS 的 Container Station(應用程式 `zabbix`),與 Grafana / Prometheus(應用程式 `monitor`)並存，互不影響。
+> **狀態**:部署在 NAS 的 Container Station(應用程式 `zabbix`)。各機器的 node-exporter 安裝見 [`../README.md`](../README.md)。
 
 ## 目錄
 
@@ -30,13 +30,13 @@
       zabbix-provision(常駐):每小時依 LDAP 群組重新整理每個 LDAP 使用者的權限
 ```
 
-- 資料來源是官方範本「Linux by Prom」,用 HTTP agent 抓每台既有的 node-exporter。節點不用裝 Zabbix agent,也不經過 Prometheus。
-- 機器清單直接讀 Prometheus 的 `targets/nodes.yml`,兩邊共用一份。
-- 只開一個埠：網頁 8081(NAS 上 QTS 已用 8080 / 443,Grafana 用 3000)。zabbix-server 的 10051 不對外開(沒有 agent 要連進來)。
+- 資料來源是官方範本「Linux by Prom」,用 HTTP agent 抓每台既有的 node-exporter。節點不用裝 Zabbix agent。
+- 機器清單是 NAS 上的私有檔 `Container/monitor/zabbix/nodes.yml`(見[部署](#部署)第 4 步)。
+- 只開一個埠：網頁 8081(NAS 上 QTS 已用 8080 / 443)。zabbix-server 的 10051 不對外開(沒有 agent 要連進來)。
 
 ## 誰能看
 
-權限全部由 LDAP 群組決定，跟 Grafana 的組織對應一致(monitor/README.md 的[誰能看](../README.md#誰能看))。對應寫在 NAS 上的私有檔 `access`,一行一種存取:
+權限全部由 LDAP 群組決定，看得到哪些機器跟能登入哪些機器一致。對應寫在 NAS 上的私有檔 `access`,一行一種存取:
 
 ```
 <名稱> <LDAP 群組,可多個用逗號分隔> <主機正規式 | super>
@@ -62,7 +62,11 @@
 ## 部署
 
 1. **資料夾**:在 NAS 建立(File Station 或 SSH):
-   - `monitor-data/zabbix`(資料庫)。共用資料夾 `monitor-data` 見 monitor/README.md 第 1 節。
+   - 共用資料夾 `monitor-data`(還沒有的話):控制台 → 權限 → 共用資料夾 → 建立(做法同 syslog 的共用資料夾)。
+     - 儲存池選 HDD 鏡像的池,精簡配置,設配額上限(例如 20 GB)。
+     - 選精簡配置時會跳出「不支援快照保證空間」的確認框,選「是」。
+     - 權限只給管理員(建立精靈的預設就是只有管理員,不用改);不開資源回收筒;隱藏網路磁碟。
+   - `monitor-data/zabbix`(資料庫)。
    - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
 2. **上傳**:把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`。
 3. **私有檔**(只放在 NAS,不進 repo):
@@ -79,7 +83,10 @@
      chmod 700 secrets/provision
      ```
      zabbix-server / zabbix-web 不是用 root 跑(uid 1997),compose 用 `group_add: ["0"]` 讓它們以 administrators 群組(gid 0)讀資料庫密碼。
-4. **機器清單**:`Container/monitor/prometheus/targets/nodes.yml`(Prometheus 用的那份，格式見 monitor/README.md 第 1 節)。
+4. **機器清單**:把 [`nodes.yml.example`](nodes.yml.example) 複製成 NAS 上的 `Container/monitor/zabbix/nodes.yml`(私有檔,不進 repo),每台一筆:
+   - `targets`:`<IP>:<node-exporter 的埠>`(預設 9100)。
+   - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
+   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `host`,`#` 之後當註解略過。
 5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),改 `setup` 的:
    - `LDAP_HOST`:NAS 的 IP。
    - `LDAP_BASE_DN`:LDAP 的 base DN。
@@ -154,20 +161,20 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | 程式、對應、密碼、token | `Container/monitor/zabbix` | 一直保留 |
 
 - 估算(8 台、範本預設，試做量測約每小時 5.8 MB):原始值 7 天約 1 GB、每小時統計 365 天約 0.8 GB,加上 schema 約 0.1 GB,合計約 2 GB。
-- `monitor-data` 的配額(20 GB)跟 Prometheus 共用,Prometheus 的上限是 15 GB。加機器或拉長保留前先調高配額，配額滿了兩邊都會寫不進去。
+- `monitor-data` 的配額(例如 20 GB)是最後的上限，配額滿了資料庫會寫不進去。加機器或拉長保留前先確認配額夠用。
 - 備份:NAS 快照或 Hybrid Backup Sync 把 `monitor-data/zabbix` 和 `Container/monitor/zabbix` 加進去。
 
 ## 限制
 
-- **只在 Zabbix 的網頁和 API 隔離**。各節點的 node-exporter `:9100` 沒有登入保護，在區網直接抓還是看得到(見 monitor/README.md 的[安全](../README.md#安全9100-與-prometheus-沒有登入保護))。
+- **只在 Zabbix 的網頁和 API 隔離**。各節點的 node-exporter `:9100` 沒有登入保護，在區網直接抓還是看得到(見 monitor/README.md 的[安全](../README.md#安全9100-沒有登入保護))。
 - 一般使用者用 `user.get` 看得到「跟自己在同一個 user group」的其他帳號名稱(網頁沒有這個畫面;API 對 `Read-only user` 關閉)。
 - 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
 - LDAP 連不上時，只有內建 Admin 能登入。
-- 自簽憑證：`ldap.conf` 設 `TLS_REQCERT allow`,不驗證 LDAP 伺服器憑證(跟 Grafana、節點 sssd 一樣)。
+- 自簽憑證：`ldap.conf` 設 `TLS_REQCERT allow`,不驗證 LDAP 伺服器憑證(跟節點 sssd 一樣)。
 
 ## 移除
 
-1. Container Station → 應用程式 `zabbix` → 停止 → 刪除。不會動到 `monitor`(Grafana / Prometheus)。
+1. Container Station → 應用程式 `zabbix` → 停止 → 刪除。
 2. File Station 刪除 `Container/monitor/zabbix`(含 `secrets`)。
 3. 不要資料的話刪除 `monitor-data/zabbix`。資料庫檔案的擁有者是容器裡的 postgres(uid 70),File Station 刪不掉時用 SSH `sudo rm -rf`。
 4. 映像檔:Container Station → 映像檔，刪除 `zabbix/zabbix-*`、`postgres`、`python`(沒有其他應用程式在用時)。
@@ -181,3 +188,4 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
+| `nodes.yml.example` | `nodes.yml` 的範例(實際的 `nodes.yml` 只放在 NAS) |

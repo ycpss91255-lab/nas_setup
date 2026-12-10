@@ -40,7 +40,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
 | [`doc/`](doc/) | 架構圖(draw.io) |
-| [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Prometheus + Grafana,LDAP 登入;節點只跑一個容器) |
+| [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
 
 之後會加入 VPN 等其他設定。
@@ -69,7 +69,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
    - 中途失敗，修好後加 `--from 2` ~ `--from 6` 接著跑。
    - 節點有和 LDAP 使用者同名的本機帳號時，第 1 步中止、不修改任何機器(本機帳號會蓋掉 LDAP 帳號)。同一個人 → 加 `--merge-to-ldap <NAME>`,第 2 步把本機帳號併入 LDAP(家目錄保留、檔案改成 LDAP 的 uid/gid);不同人 → 改名其中一邊。詳見 [ldap/README.md「同名的本機帳號」](ldap/README.md#同名的本機帳號)。
    - 不用終端機(自動化、批次):加 `--password-stdin -y`,密碼從標準輸入逐行給，順序同上(本機管理員空行 = 跟上一台一樣);這時 `--allow-groups`、`--sudo-groups` 也要用參數給。
-4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`,`docker ps` 不用 sudo;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `monitor/prometheus/targets/nodes.yml` 後，監控網頁看得到它。
+4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`,`docker ps` 不用 sudo;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `Container/monitor/zabbix/nodes.yml`、重跑 `zabbix-setup` 容器後，監控網頁看得到它(見 [monitor/README.md「加減機器」](monitor/README.md#加減機器))。
 
 `install-all.sh` 依序做六步:
 

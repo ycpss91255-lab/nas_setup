@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在目標機器用 docker 跑 node_exporter,讓 NAS 上的 Prometheus 來抓 CPU、記憶體、磁碟、網路、溫度。
+# 在目標機器用 docker 跑 node_exporter,讓 NAS 上的 Zabbix 來抓 CPU、記憶體、磁碟、網路、溫度。
 #
 # 只用 docker:不裝套件、不改系統設定、不留任何檔案。主機上只有一個容器
 # (nas-node-exporter,開機自動啟動)和它的映像檔。移除用同目錄的 remove-node-exporter.sh。
@@ -15,7 +15,7 @@
 #   bash install-node-exporter.sh here     # 安裝或更新這一台
 #   bash install-node-exporter.sh check    # 只看狀態
 #
-# 裝好後在 NAS 的 Container/monitor/prometheus/targets/nodes.yml 加上這台(見 monitor/README.md)。
+# 裝好後在 NAS 的 Container/monitor/zabbix/nodes.yml 加上這台,再重跑 zabbix-setup 容器(見 monitor/README.md)。
 #
 # 參數(沒給的先用下面「預設值」區塊的值)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
@@ -93,7 +93,7 @@ install_here() {
         # 先存成變數再比對(直接接 grep -q 會讓 wget 收到 SIGPIPE,pipefail 判成失敗)
         out="$("${DOCKER[@]}" exec "$NAME" wget -qO- "http://127.0.0.1:$port/metrics" 2>/dev/null || true)"
         if grep -q '^node_load1 ' <<<"$out"; then
-            log "$(hostname):正常,Prometheus 可以抓 http://<這台的 IP>:$port/metrics"
+            log "$(hostname):正常,Zabbix 可以抓 http://<這台的 IP>:$port/metrics"
             return 0
         fi
         sleep 2
@@ -229,7 +229,7 @@ EOF
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
-    echo "記得把這些機器加進 NAS 的 Container/monitor/prometheus/targets/nodes.yml"
+    echo "記得把這些機器加進 NAS 的 Container/monitor/zabbix/nodes.yml,再重跑 zabbix-setup 容器"
     for i in "${results[@]}" "${bad[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
