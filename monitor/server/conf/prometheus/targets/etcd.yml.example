@@ -1,3 +1,0 @@
-# 複製成 etcd.yml 再改。k3s server 的 IP,埠 2381;host 跟 nodes.yml 同一台的名稱一樣。沒有 k3s 就不用建。
-- targets: ['192.168.1.21:2381']
-  labels: {host: node-1}
