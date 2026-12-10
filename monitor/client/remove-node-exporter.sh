@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 移除 install-node-exporter.sh 裝的 node_exporter:刪掉容器 nas-node-exporter 和它的映像檔。
-# 主機上沒有其他東西要清。之後記得從 NAS 的 targets/nodes.yml 拿掉這台。
+# 主機上沒有其他東西要清。之後記得從 NAS 的 Container/monitor/zabbix/nodes.yml 拿掉這台,並在 Zabbix 網頁刪除這台主機。
 #
 # 在你自己的電腦上執行:
 #   bash remove-node-exporter.sh --host [SSH_USER@]IP[,[SSH_USER@]IP...]

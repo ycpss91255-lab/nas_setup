@@ -67,7 +67,7 @@ services:
       - /share/Container/monitor/zabbix/zabbix-setup.py:/opt/zabbix/zabbix-setup.py:ro
       - /share/Container/monitor/zabbix/access:/run/zabbix/access:ro
       - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets
-      - /share/Container/monitor/prometheus/targets/nodes.yml:/run/zabbix/nodes.yml:ro
+      - /share/Container/monitor/zabbix/nodes.yml:/run/zabbix/nodes.yml:ro
     logging: *log
   provision:
     image: python:3.13-alpine
