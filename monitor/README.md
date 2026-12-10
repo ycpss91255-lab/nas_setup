@@ -4,6 +4,8 @@
 
 > **狀態**:server 已部署在 NAS(Container Station);多台節點的監控與 LDAP 登入(Admin / Viewer 角色)已驗證。
 
+> **依 LDAP 群組嚴格隔離**(網頁和 API 都只看得到自己能登入的機器)用另一套 Zabbix,見 [`zabbix/README.md`](zabbix/README.md)。兩套並存，共用 `nodes.yml` 和每台的 node-exporter。
+
 ## 目錄
 
 - [架構](#架構)
@@ -258,7 +260,7 @@ repo 公開，哪個組織顯示哪些機器不能寫進 repo。所以 repo 只�
   - 只看得到自己所屬組織的 dashboard。
   - dashboard 的每個查詢都帶該組織的正規式，網址帶 `?var-host=<其他組織的機器>` 也查不到。
   - Viewer 開 Explore 會被導回首頁。
-- 要嚴格隔離，得每個組織各架一個只抓自己機器的 Prometheus,或改用 Grafana Enterprise 的資料來源權限。
+- 要嚴格隔離，得每個組織各架一個只抓自己機器的 Prometheus,或改用 Grafana Enterprise 的資料來源權限。目前用 Zabbix 做(見 [`zabbix/README.md`](zabbix/README.md))。
 
 ## 移除
 
