@@ -14,9 +14,9 @@ services:
     environment:
       LDAP_HOST: "127.0.0.1"            # NAS 自己的 LDAP(容器用 host 網路)
       LDAP_BASE_DN: "dc=example,dc=com" # 改成你的 LDAP base DN
-      LDAP_BIND_USER: "scan_group"      # 查詢用的 LDAP 帳號(跟節點 sssd 用的同一個)
-      LDAP_BIND_PW: ""                  # ← 填 scan_group 的密碼
-      WIFI_GROUP: "wifi-users"          # 只有這個 LDAP 群組的人能連 Wi-Fi
+      LDAP_BIND_USER: "ldap-reader"      # 查詢用的 LDAP 帳號(跟節點 sssd 用的同一個)
+      LDAP_BIND_PW: ""                  # ← 填 ldap-reader 的密碼
+      WIFI_GROUP: "lab-wifi"          # 只有這個 LDAP 群組的人能連 Wi-Fi
       CLIENT_IP: "192.168.1.1"          # 改成路由器的 IP
       RADIUS_SECRET: ""                 # ← 填一組長的隨機字串，路由器那邊填一樣的
     logging:

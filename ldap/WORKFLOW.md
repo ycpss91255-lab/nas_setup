@@ -33,9 +33,9 @@
    - 網域名稱會寫進所有帳號，之後要改只能重建。
    - **不要按「初始化 LDAP 資料庫」**,會刪掉所有帳號。
 2. **群組**:LDAP 伺服器 → 群組，建立:
-   - `cluster-admins`:可登入節點，可 sudo
-   - `cluster-users`:可登入節點，不能 sudo
-3. **查詢帳號**:LDAP 伺服器 → 使用者，建立 `scan_group`。
+   - `lab-admins`:可登入節點，可 sudo
+   - `lab-users`:可登入節點，不能 sudo
+3. **查詢帳號**:LDAP 伺服器 → 使用者，建立 `ldap-reader`。
    - **不要加入任何群組**:它的密碼會存在每台節點上。
 4. **讓 LDAP 帳號能用 NAS 網頁**:控制台 → 權限 → 網域安全認證 → LDAP 驗證 → 本機 NAS 上的 LDAP 伺服器。
    - LDAP 驗證選項選「僅限本機使用者」(SMB 只給本機帳號)。
@@ -62,9 +62,9 @@
    ```sh
    bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
         --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER> \
-        --allow-groups cluster-admins,cluster-users --sudo-groups cluster-admins -y
+        --allow-groups lab-admins,lab-users --sudo-groups lab-admins -y
    ```
-   - 開頭一次問完密碼，依序是 `scan_group`、每台的本機管理員、`--ldap-admin` 的帳號。之後全部自動。
+   - 開頭一次問完密碼，依序是 `ldap-reader`、每台的本機管理員、`--ldap-admin` 的帳號。之後全部自動。
    - `--ldap-admin`:在節點上能 sudo 的 LDAP 帳號，不一定要是 NAS 管理員。
    - 不加 `-y` 的話，每一步會先顯示摘要再問。
    - 多台機器:`--host a@IP1,a@IP2`。
@@ -89,8 +89,8 @@
 ## 2. add_user:新增使用者
 
 1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 建立。設定初始密碼，加入群組:
-   - 一般使用者:`cluster-users`
-   - 要 sudo 的:`cluster-admins`
+   - 一般使用者:`lab-users`
+   - 要 sudo 的:`lab-admins`
 2. **你的電腦**:用初始密碼讓 NAS 建好家目錄(多個帳號用 `a,b,c`):
    ```sh
    bash init-nas-home.sh --nas <NAS_IP> --user <帳號>

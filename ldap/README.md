@@ -9,7 +9,7 @@
 - [install-sssd-ldap](#install-sssd-ldap)
   - [用法:在你自己的電腦上執行,不帶參數](#用法在你自己的電腦上執行不帶參數)
     - [密碼怎麼處理](#密碼怎麼處理)
-  - [帳號:`scan_group`](#帳號scan_group)
+  - [帳號:`ldap-reader`](#帳號ldap-reader)
   - [執行前必須先做](#執行前必須先做)
   - [群組建議](#群組建議)
   - [帶參數(跳過對應的問題;單獨執行時密碼一律當下輸入)](#帶參數跳過對應的問題單獨執行時密碼一律當下輸入)
@@ -41,7 +41,7 @@ bash install-sssd-ldap.sh
 依序問你(**按 y 之前任何目標機器都不會被修改**):
 
 1. **NAS** `[SCAN_USER@]IP`(SCAN_USER 可省略;IP 可用 ssh 設定名稱),再輸入 **LDAP 網域**(NAS「LDAP 伺服器」頁的「完整網域名稱」)。沒有預設值。
-2. **查詢用的 LDAP 帳號**(不是登入目標機器的帳號):預設 `scan_group`,再輸入密碼。登入失敗(帳號不存在或密碼錯)可以重輸,最多 3 次。
+2. **查詢用的 LDAP 帳號**(不是登入目標機器的帳號):預設 `ldap-reader`,再輸入密碼。登入失敗(帳號不存在或密碼錯)可以重輸,最多 3 次。
 3. **勾選可登入的群組**(複選),再勾選其中哪些可以 sudo。
 4. **目標機器** `[SSH_USER@]IP`(SSH_USER 可省略;IP 可用 ssh 設定名稱),再輸入密碼;可以接著加第二台、第三台(共用同一組群組選擇)。
 5. 逐台檢查:密碼 SSH 能登入、sudo 可用、**目標機器自己連得到 NAS:636**。不通的列為 SKIP,不會被修改。
@@ -57,7 +57,7 @@ bash install-sssd-ldap.sh
 - 你電腦上的暫存目錄在結束時刪除(含中途失敗)。
 - 第一次連某台目標機器會自動接受它的 host key 並印出指紋(`accept-new`)。
 
-## 帳號:`scan_group`
+## 帳號:`ldap-reader`
 
 查群組的帳號**同時是 sssd 平常查使用者用的 bind 帳號**,密碼會存在每台目標機器的 `/etc/sssd/sssd.conf`(600,只有 root 讀得到)。NAS 的 LDAP 不允許匿名查詢,所以需要這個帳號。
 
@@ -70,7 +70,7 @@ bash install-sssd-ldap.sh
 
 ## 執行前必須先做
 
-1. **在 NAS 建 `scan_group`**(LDAP 伺服器 → 使用者 → 新增),**不要勾任何群組**。
+1. **在 NAS 建 `ldap-reader`**(LDAP 伺服器 → 使用者 → 新增),**不要勾任何群組**。
 2. **目標機器自己要連得到 NAS:636**,而且之後每次有人登入都要連。
 3. 目標機器的 sshd 要允許密碼登入(腳本不改 sshd)。腳本本身就是用密碼 SSH 登入目標機器,不允許的話檢查階段就會失敗並跳過。
 4. 目標機器**不要有和 LDAP 使用者同名的本機帳號**。檢查階段發現就中止,不修改任何機器;處理方式見[同名的本機帳號](#同名的本機帳號)。
@@ -97,10 +97,10 @@ bash install-sssd-ldap.sh
 
 | 機器類型 | 可登入 | sudo |
 |---|---|---|
-| runner 機器 | `cluster-admins` | `cluster-admins` |
-| 一般叢集節點 | `cluster-admins`, `cluster-users` | `cluster-admins` |
-| GPU 機器 | `cluster-admins`, `gpu-users` | `cluster-admins` |
-| K3s master | `cluster-admins` | `cluster-admins` |
+| runner 機器 | `lab-admins` | `lab-admins` |
+| 一般叢集節點 | `lab-admins`, `lab-users` | `lab-admins` |
+| GPU 機器 | `lab-admins`, `lab-gpu` | `lab-admins` |
+| K3s master | `lab-admins` | `lab-admins` |
 
 `Domain Users`(所有人都在裡面)和名稱有空格的群組不會列出。
 
@@ -111,12 +111,12 @@ bash install-sssd-ldap.sh
 ```sh
 bash install-sssd-ldap.sh --nas <SCAN_USER>@<NAS_IP> --domain <LDAP_DOMAIN> \
      --host <SSH_USER>@<HOST_IP>,<SSH_HOST_ALIAS> \
-     --allow-groups cluster-admins --sudo-groups cluster-admins
+     --allow-groups lab-admins --sudo-groups lab-admins
 ```
 
 | 參數 | 說明 |
 |---|---|
-| `--nas [SCAN_USER@]IP` | NAS 位址與查詢用的 LDAP 帳號。IP 可用 `~/.ssh/config` 的名稱(只取 `HostName`,**不取 ssh 的 `User`**,因為那是 NAS 本機帳號,不是 LDAP 帳號)。沒寫 SCAN_USER 會問,預設 `scan_group` |
+| `--nas [SCAN_USER@]IP` | NAS 位址與查詢用的 LDAP 帳號。IP 可用 `~/.ssh/config` 的名稱(只取 `HostName`,**不取 ssh 的 `User`**,因為那是 NAS 本機帳號,不是 LDAP 帳號)。沒寫 SCAN_USER 會問,預設 `ldap-reader` |
 | `--domain DOMAIN` | LDAP 網域(NAS「LDAP 伺服器」頁的「完整網域名稱」),base DN 由此推出 |
 | `--host [SSH_USER@]IP` | 目標機器,可重複或用逗號分隔。IP 可用 `~/.ssh/config` 的名稱;沒寫 SSH_USER 時用 ssh 設定的 `User`,再沒有就是你的使用者名稱 |
 | `--allow-groups LIST` | 可登入群組,跳過選單 |

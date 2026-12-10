@@ -2,7 +2,7 @@
 
 每個人連 Wi-Fi 時輸入自己的 LDAP 帳號密碼(WPA2-Enterprise),不再共用一組 Wi-Fi 密碼。
 
-- 帳號從 LDAP 刪掉、或移出 `wifi-users` 群組，就連不上了。
+- 帳號從 LDAP 刪掉、或移出 `lab-wifi` 群組，就連不上了。
 - 驗證由 NAS 上的 FreeRADIUS 容器處理，它去問 NAS 的 LDAP。
 
 > **狀態**:原型。帳號密碼與群組檢查已在 docker 測過(PAP);手機透過路由器的 EAP-TTLS 連線尚未實測。
@@ -57,7 +57,7 @@ bash make-certs.sh --out ~/wifi-radius-certs
 
 ### LDAP 群組
 
-NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `wifi-users`,把要用 Wi-Fi 的人加進去。
+NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi 的人加進去。
 
 ## 2. NAS 端(網頁)
 
@@ -67,7 +67,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `wifi-users`,把要用 Wi-Fi
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`。
 3. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
    - `LDAP_BASE_DN`:LDAP 的 base DN。
-   - `LDAP_BIND_PW`:`scan_group` 的密碼。
+   - `LDAP_BIND_PW`:`ldap-reader` 的密碼。
    - `CLIENT_IP`:路由器的 IP。
    - `RADIUS_SECRET`:自己產生一組長的隨機字串，例如 `openssl rand -base64 24`,路由器要填一樣的。
 4. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
@@ -105,8 +105,8 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `wifi-users`,把要用 Wi-Fi
 
 ## 日常管理
 
-- **新增人**:LDAP 網頁把他加進 `wifi-users`。
-- **停用人**:移出 `wifi-users` 或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
+- **新增人**:LDAP 網頁把他加進 `lab-wifi`。
+- **停用人**:移出 `lab-wifi` 或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:Container Station → `wifi-radius` → 紀錄。
   - 成功：`Login OK: [帳號]`。
   - 失敗:`Login incorrect` / `Invalid user`(不存在或不在群組)。
@@ -118,7 +118,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `wifi-users`,把要用 Wi-Fi
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
-4. LDAP 群組 `wifi-users` 可以留著，也可以刪掉。
+4. LDAP 群組 `lab-wifi` 可以留著，也可以刪掉。
 
 ## 檔案說明
 
@@ -129,7 +129,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `wifi-users`,把要用 Wi-Fi
 | `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動 |
 | `conf/mods/ldap` | 連 LDAP:查使用者和群組，用使用者自己的密碼驗證 |
 | `conf/mods/eap` | 只開 EAP-TTLS |
-| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `wifi-users` |
+| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `lab-wifi` |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
 | `conf/clients.conf` | 只接受路由器(`CLIENT_IP`) |
 

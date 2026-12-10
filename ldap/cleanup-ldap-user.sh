@@ -34,7 +34,7 @@ set -euo pipefail
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 # 要刪的帳號(--user)沒有預設值,每次都要指定。
 CFG_NAS=""            # --nas,NAS 位址,例如 192.168.1.10(可寫成 帳號@IP)
-CFG_SCAN_USER="scan_group"  # 查詢帳號;空白 = 每次問
+CFG_SCAN_USER="ldap-reader"  # 查詢帳號;空白 = 每次問
 CFG_DOMAIN=""         # --domain,例如 example.com
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 # =========================================================================
@@ -42,7 +42,7 @@ CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 MIN_ID="1000000"          # LDAP ids start here; never touch anything below
-DEFAULT_SCAN_USER="scan_group"
+DEFAULT_SCAN_USER="ldap-reader"
 LDAP_PORT="636"
 TLS_REQCERT="allow"
 TARGET_USER=""

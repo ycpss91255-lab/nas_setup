@@ -62,9 +62,9 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
    ```sh
    bash ldap/install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
         --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER> \
-        --allow-groups cluster-admins,cluster-users --sudo-groups cluster-admins -y
+        --allow-groups lab-admins,lab-users --sudo-groups lab-admins -y
    ```
-   - 開頭一次問完密碼:`scan_group`、每台的本機帳號、`--ldap-admin` 的帳號。之後全部自動。
+   - 開頭一次問完密碼:`ldap-reader`、每台的本機帳號、`--ldap-admin` 的帳號。之後全部自動。
    - 多台機器:`--host a@IP1,a@IP2`。
    - 中途失敗，修好後加 `--from 2` ~ `--from 6` 接著跑。
    - 節點有和 LDAP 使用者同名的本機帳號時，第 1 步中止、不修改任何機器(本機帳號會蓋掉 LDAP 帳號)。同一個人 → 加 `--merge-to-ldap <NAME>`,第 2 步把本機帳號併入 LDAP(家目錄保留、檔案改成 LDAP 的 uid/gid);不同人 → 改名其中一邊。詳見 [ldap/README.md「同名的本機帳號」](ldap/README.md#同名的本機帳號)。

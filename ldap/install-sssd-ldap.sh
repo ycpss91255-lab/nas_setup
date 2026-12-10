@@ -9,7 +9,7 @@
 #      IP 也可以寫 ~/.ssh/config 的名稱)
 #      LDAP 網域(NAS「LDAP 伺服器」頁的「完整網域名稱」,例如 example.com;
 #      只打 example 會自動補成 example.com)
-#   2. 查詢用的 LDAP 帳號(第 1 步沒寫就問,預設 scan_group)與密碼;
+#   2. 查詢用的 LDAP 帳號(第 1 步沒寫就問,預設 ldap-reader)與密碼;
 #      不是登入目標機器的帳號,登入時大家用自己的 LDAP 帳號
 #   3. 勾選可登入的群組(複選),再勾選其中哪些可以 sudo
 #   4. 目標機器 [SSH_USER@]IP(SSH_USER 可省略,省略就用 ssh 設定;
@@ -33,7 +33,7 @@
 # 沒給的參數先用腳本最上面「預設值」區塊的值,那裡也空白才會問。
 # 密碼沒有參數可以給,一律執行時輸入。
 #   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱(只取 HostName,
-#                          不取 ssh 的 User);沒寫 SCAN_USER 會問,預設 scan_group
+#                          不取 ssh 的 User);沒寫 SCAN_USER 會問,預設 ldap-reader
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
 #                          沒寫 SSH_USER 時用 ssh 設定的 User(再沒有就是你的使用者名稱)
@@ -50,17 +50,17 @@
 # 範例:
 #   bash install-sssd-ldap.sh --nas <SCAN_USER>@<NAS_IP> --domain <LDAP_DOMAIN> \
 #        --host <SSH_USER>@<HOST_IP>,<SSH_HOST_ALIAS> \
-#        --allow-groups cluster-admins --sudo-groups cluster-admins
+#        --allow-groups lab-admins --sudo-groups lab-admins
 set -euo pipefail
 
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_NAS=""            # --nas,NAS 位址,例如 192.168.1.10(可寫成 帳號@IP)
-CFG_SCAN_USER="scan_group"  # 查詢帳號;空白 = 每次問
+CFG_SCAN_USER="ldap-reader"  # 查詢帳號;空白 = 每次問
 CFG_DOMAIN=""         # --domain,例如 example.com
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
-CFG_ALLOW_GROUPS=""   # --allow-groups,例如 cluster-admins,cluster-users
-CFG_SUDO_GROUPS=""    # --sudo-groups,例如 cluster-admins;none = 不給;空白 = 選單
+CFG_ALLOW_GROUPS=""   # --allow-groups,例如 lab-admins,lab-users
+CFG_SUDO_GROUPS=""    # --sudo-groups,例如 lab-admins;none = 不給;空白 = 選單
 CFG_YES=0             # 1 = 所有確認自動回答 y
 # =========================================================================
 
@@ -85,7 +85,7 @@ FORCE=0
 # Never offered in the menus: "Domain Users" contains every LDAP account,
 # including the bind account, and names with spaces break sudoers.
 EXCLUDED_GROUPS=("Domain Users")
-DEFAULT_SCAN_USER="scan_group"
+DEFAULT_SCAN_USER="ldap-reader"
 BIND_DN=""
 BIND_PW_FILE=""          # internal (deploy -> host)
 BIND_PW=""
@@ -401,7 +401,7 @@ choose_groups() {
     [ ${#all[@]} -gt 0 ] || die "$GROUP_BASE 底下找不到任何群組"
     for g in "${all[@]}"; do is_excluded "$g" || offer+=("$g"); done
     log "NAS 上的群組:${all[*]}"
-    [ ${#offer[@]} -gt 0 ] || die "沒有可選的群組(請先在 NAS 建立,例如 cluster-admins)"
+    [ ${#offer[@]} -gt 0 ] || die "沒有可選的群組(請先在 NAS 建立,例如 lab-admins)"
 
     if [ -z "$ALLOW_GROUPS" ]; then
         printf '\n%s\n' "【群組】選哪些群組可以登入、哪些可以 sudo"
