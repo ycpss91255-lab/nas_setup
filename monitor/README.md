@@ -71,7 +71,7 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 - 在你的電腦下載檔案、比對腳本裡固定的 sha256,再傳到目標機器(目標機器不用連外網、不用 curl),目標機器上會再比對一次。
 - 需要 sudo(建立系統服務);登入方式、確認、`-y` 同 node-exporter。
 - 會建立:
-  - 系統帳號 `nas-gpu-exporter`(不能登入,服務用這個帳號跑,不是 root;Jetson 另外以 `SupplementaryGroups=jtop` 讀 jtop 的 socket,不改帳號的群組)。
+  - 系統帳號 `nas-gpu-exporter`(uid/gid 在系統範圍 100–999,不能登入、沒有密碼,服務用這個帳號跑,不是 root。裝過 LDAP 的機器 `UID_MIN` 是 5000,不指定範圍時 `useradd --system` 會配到 4999,落在 `ldap/fix-local-uid.sh` 的撞號範圍，所以腳本固定範圍;舊版裝出 ≥ 1000 的帳號，重跑安裝會重建;Jetson 另外以 `SupplementaryGroups=jtop` 讀 jtop 的 socket,不改帳號的群組)。
   - `/usr/local/lib/nas-gpu-exporter/`(執行檔或 Python 檔)。
   - systemd 服務 `nas-gpu-exporter`(開機自動啟動,唯讀檔案系統等基本限制)。
 - 不裝套件、不動驅動與 jetson-stats。Jetson 要已經裝好 jetson-stats 且 `jtop` 服務在跑。
