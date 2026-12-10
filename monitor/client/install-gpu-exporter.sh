@@ -209,9 +209,17 @@ install_here() {
     if [ -n "$src" ]; then cp -a "$src"/. "$tmp"/; fi
     fetch_for "$tmp" "$kind" "$arch"
 
+    if getent passwd "$NAME" >/dev/null && [ "$(id -u "$NAME")" -ge 1000 ]; then
+        systemctl stop "$NAME.service" 2>/dev/null || true
+        userdel "$NAME"
+        getent group "$NAME" >/dev/null && groupdel "$NAME"
+        log "$(hostname):$NAME 的 uid 不在系統範圍，重建"
+        changed=1
+    fi
     if ! getent passwd "$NAME" >/dev/null; then
-        useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group "$NAME"
-        log "$(hostname):建立系統帳號 $NAME"
+        useradd --system -K SYS_UID_MIN=100 -K SYS_UID_MAX=999 -K SYS_GID_MIN=100 -K SYS_GID_MAX=999 \
+            --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group "$NAME"
+        log "$(hostname):建立系統帳號 $NAME(uid $(id -u "$NAME"))"
     fi
     install -d -m 755 -o root -g root "$PREFIX"
     if [ "$kind" = jetson ]; then
