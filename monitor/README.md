@@ -9,6 +9,7 @@
 
 - [架構](#架構)
 - [client:每台機器的 node-exporter](#client每台機器的-node-exporter)
+- [GPU](#gpu)
 - [加減機器](#加減機器)
 - [安全:9100 沒有登入保護](#安全9100-沒有登入保護)
 - [移除](#移除)
@@ -27,9 +28,11 @@
 | 元件 | 角色 | 在哪裡 |
 |---|---|---|
 | node_exporter | 回答「這台現在的狀態」,不存資料 | 每台機器,一個容器 |
+| GPU exporter | 回答「這台 GPU 現在的狀態」,不存資料 | 有 NVIDIA GPU 的機器,一個 systemd 服務(見 [GPU](#gpu)) |
 | Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,開 8081 |
 
-- **全部用 docker**:client 只有一個容器和它的映像檔,不裝套件、不改系統設定。
+- **node-exporter 用 docker**:client 只有一個容器和它的映像檔,不裝套件、不改系統設定。
+- **GPU exporter 用 systemd**:容器要讀 GPU 得先裝 NVIDIA container toolkit(Jetson 還要掛 jtop 的 socket),所以改成固定版本的檔案加 systemd 服務,用非 root 的系統帳號跑。
 - **Zabbix 主動去抓**:用官方範本「Linux by Prom」(HTTP agent)讀 node-exporter 的數據,節點不用裝 Zabbix agent。NAS 要連得到每台機器的 9100;在 NAT 後面、NAS 連不進去的機器抓不到。
 
 ## client:每台機器的 node-exporter
@@ -49,6 +52,66 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 在機器上直接執行:`bash install-node-exporter.sh here`;只看狀態:`bash install-node-exporter.sh check`。
 
+## GPU
+
+有 NVIDIA GPU 的機器另外裝一個 GPU exporter,Zabbix 用同樣的 HTTP agent 方式抓 GPU 使用率、記憶體、溫度、功耗。
+
+| 種類(`gpu` 標籤) | 機器 | exporter | 埠 |
+|---|---|---|---|
+| `nvidia` | x86 / arm64 + NVIDIA 獨立顯卡(要有驅動) | [utkuozdemir/nvidia_gpu_exporter](https://github.com/utkuozdemir/nvidia_gpu_exporter) v2.2.0,單一執行檔,直接讀驅動的 NVML | 9835 |
+| `jetson` | NVIDIA Jetson(L4T,JetPack 6) | [pgodlews/jetson-orin-exporter](https://github.com/pgodlews/jetson-orin-exporter)(固定 commit `e87c7c8`),讀 jetson-stats 的 jtop 服務,加上 `prometheus_client` 0.26.0 | 9101 |
+
+### 安裝
+
+```sh
+bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
+```
+
+- 自動判斷種類:有 `/etc/nv_tegra_release` 是 `jetson`,否則有 NVIDIA 驅動是 `nvidia`;沒有 GPU 的機器會跳過。
+- 在你的電腦下載檔案、比對腳本裡固定的 sha256,再傳到目標機器(目標機器不用連外網、不用 curl),目標機器上會再比對一次。
+- 需要 sudo(建立系統服務);登入方式、確認、`-y` 同 node-exporter。
+- 會建立:
+  - 系統帳號 `nas-gpu-exporter`(不能登入,服務用這個帳號跑,不是 root;Jetson 另外以 `SupplementaryGroups=jtop` 讀 jtop 的 socket,不改帳號的群組)。
+  - `/usr/local/lib/nas-gpu-exporter/`(執行檔或 Python 檔)。
+  - systemd 服務 `nas-gpu-exporter`(開機自動啟動,唯讀檔案系統等基本限制)。
+- 不裝套件、不動驅動與 jetson-stats。Jetson 要已經裝好 jetson-stats 且 `jtop` 服務在跑。
+- 重跑不會重複安裝(檔案和 unit 一樣就不重啟);換版本改腳本開頭的版本與 sha256 再重跑。
+- 在機器上直接執行:`sudo bash install-gpu-exporter.sh here`(從網路下載,一樣比對 sha256);只看狀態:`bash install-gpu-exporter.sh check`。
+- 驗證:`curl http://<IP>:9835/metrics`(nvidia)或 `:9101`(jetson)。
+
+### 加進 Zabbix
+
+在 NAS 的 `nodes.yml` 那台的 `labels` 加 `gpu`,再重跑 `zabbix-setup`:
+
+```yaml
+- targets: ['<IP>:9100']
+  labels: {host: <主機名稱>, gpu: nvidia}
+```
+
+- `gpu`:`nvidia` 或 `jetson`。沒有這個標籤就不監控 GPU;拿掉標籤重跑會解除範本並刪掉 GPU 的 item 與歷史資料。
+- `gpu_port`:exporter 不在預設埠時才加,例如 `{host: <主機名稱>, gpu: nvidia, gpu_port: '9935'}`。
+- 主機會多連結一個範本:`GPU NVIDIA by Prom` 或 `GPU Jetson by Prom`(由 `zabbix-setup` 建立,見 [`zabbix/README.md`](zabbix/README.md) 的「GPU 範本」)。
+- 總覽儀表板多一欄 `GPU %`,沒有 GPU 的主機那一欄是空的。
+
+### 為什麼選這兩個
+
+- **x86**:nvidia_gpu_exporter 是單一執行檔、有在維護、release 附 checksums,2.x 起直接讀 NVML(不用 `nvidia-smi`),一般帳號就能讀(`/dev/nvidia*` 預設所有人可讀寫)。NVIDIA 官方的 DCGM exporter 要另外裝 DCGM 或 NVIDIA container toolkit,主要針對資料中心 GPU,對工作站顯卡太重。
+- **Jetson**:Jetson 沒有完整的 NVML,`nvidia-smi` 的使用率、溫度、功耗都是 `N/A`,所以要用 jtop。比較過的 exporter:
+  - pgodlews/jetson-orin-exporter:採用。單一 Python 檔、MIT、2026 年仍在更新、有功耗,只需要連 jtop 的 socket,不用 root。沒有 release,所以固定 commit 並比對檔案的 sha256。實測可配合 jetson-stats 7.2.1(上游測的是 4.3.2)。
+  - laminair/jetson_stats_node_exporter:要求 jetson-stats 4.3.2、沒有功耗、預設埠 9100 和 node-exporter 撞、範例用 root 跑。
+  - GDWR/jetson_exporter:解析 tegrastats,2025-04 之後沒有更新,release 沒有 checksum。
+- 官方 Zabbix 範本只有 `Nvidia by Zabbix agent 2`,要在每台裝 Zabbix agent 2,跟這裡「只用 HTTP agent 抓 exporter」的做法不合,所以由 `zabbix-setup` 建自訂範本。
+
+### Jetson 的數字怎麼看
+
+- **記憶體**:Jetson 的 GPU 和 CPU 共用同一塊記憶體,沒有獨立顯存。`GPU memory used / total` 是整台的 RAM 用量與總量,跟 node-exporter 的記憶體是同一塊。
+- **溫度**:`gpu` 溫區在 GPU 閒置斷電(railgate)時會消失,所以取 `gpu` 與 `tj`(晶片最高溫)兩者的最大值。
+- **功耗**:板子的總功耗(jtop 的 `tot`),不是單獨 GPU;GPU 自己沒有獨立的電源量測,各電源軌(例如 `VDD_GPU_SOC`)在 exporter 的 `jetson_power_rail_watts`。
+
+### 移除
+
+`bash client/remove-gpu-exporter.sh --host <SSH_USER>@<IP>`(會用 `ssh -t` 問 sudo 密碼):停止並刪除服務、`/usr/local/lib/nas-gpu-exporter/`、系統帳號。之後拿掉 `nodes.yml` 的 `gpu` 標籤並重跑 `zabbix-setup`。
+
 ## 加減機器
 
 機器清單是 NAS 上的 `Container/monitor/zabbix/nodes.yml`,格式見 [`zabbix/README.md`](zabbix/README.md) 的部署第 4 步。
@@ -60,7 +123,7 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ## 安全:9100 沒有登入保護
 
 - **9100 是什麼**:node_exporter 開的 HTTP 埠。Zabbix 每分鐘來 `http://<這台>:9100/metrics` 拿一份文字格式(Prometheus 格式)的數據。
-- **沒有登入保護**:node_exporter 官方預設就是這樣,靠網路限制(防火牆、內網)保護。
+- **沒有登入保護**:node_exporter 官方預設就是這樣,靠網路限制(防火牆、內網)保護。GPU exporter 的 9835 / 9101 也一樣(內容是 GPU 型號、序號、使用率等)。
   - node_exporter 本身支援 TLS 與帳號密碼(`--web.config.file`),只是預設不開。
   - 內容:CPU、記憶體、磁碟、網路的數字,還有主機名稱、掛載點、網卡名稱、核心版本。沒有密碼或檔案內容,但對想攻擊的人有參考價值。
 - **目前的做法**:只在內網使用。Zabbix 的網頁和 API 依 LDAP 群組隔離,但在區網直接抓 9100 還是看得到任何一台的數據。
@@ -69,12 +132,12 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ## 移除
 
 - client:`bash client/remove-node-exporter.sh --host <SSH_USER>@<IP>`(刪容器和映像檔),再照[加減機器](#加減機器)從 Zabbix 拿掉。
+- GPU exporter:見 [GPU](#gpu) 的「移除」。
 - server:見 [`zabbix/README.md`](zabbix/README.md) 的「移除」。
 
 ## 還沒做
 
 - NAS 本身的資源(QNAP 不適合跑 node_exporter,要用 SNMP,未查證)。
-- GPU 主機的 GPU 數據(NVIDIA DCGM exporter,需要主機已有 NVIDIA container toolkit)。
 - NAT 後面、NAS 連不進去的機器。
 - client 的 TLS + 帳號密碼(見[安全](#安全9100-沒有登入保護))。
 
@@ -83,4 +146,5 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 | 檔案 | 用途 |
 |---|---|
 | `client/install-node-exporter.sh`、`remove-node-exporter.sh` | 在每台機器啟動 / 移除 node_exporter 容器 |
+| `client/install-gpu-exporter.sh`、`remove-gpu-exporter.sh` | 在有 NVIDIA GPU 的機器安裝 / 移除 GPU exporter(systemd 服務) |
 | `zabbix/` | NAS 上的 Zabbix:compose、設定腳本、範例檔,說明見 [`zabbix/README.md`](zabbix/README.md) |

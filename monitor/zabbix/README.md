@@ -14,6 +14,7 @@
 - [權限多久更新(provision)](#權限多久更新provision)
 - [內建 Admin 帳號](#內建-admin-帳號)
 - [畫面](#畫面)
+- [GPU 範本](#gpu-範本)
 - [資料放哪裡、保留多久](#資料放哪裡保留多久)
 - [限制](#限制)
 - [移除](#移除)
@@ -31,6 +32,7 @@
 ```
 
 - 資料來源是官方範本「Linux by Prom」,用 HTTP agent 抓每台既有的 node-exporter。節點不用裝 Zabbix agent。
+- 有 GPU 的機器另外用自訂範本抓 GPU exporter(見[GPU 範本](#gpu-範本))。
 - 機器清單是 NAS 上的私有檔 `Container/monitor/zabbix/nodes.yml`(見[部署](#部署)第 4 步)。
 - 只開一個埠：網頁 8081(NAS 上 QTS 已用 8080 / 443)。zabbix-server 的 10051 不對外開(沒有 agent 要連進來)。
 
@@ -86,13 +88,14 @@
 4. **機器清單**:把 [`nodes.yml.example`](nodes.yml.example) 複製成 NAS 上的 `Container/monitor/zabbix/nodes.yml`(私有檔,不進 repo),每台一筆:
    - `targets`:`<IP>:<node-exporter 的埠>`(預設 9100)。
    - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
-   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `host`,`#` 之後當註解略過。
+   - `labels` 的 `gpu`(有 GPU 才加):`nvidia` 或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
+   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`gpu`、`gpu_port`,`#` 之後當註解略過。
 5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),改 `setup` 的:
    - `LDAP_HOST`:NAS 的 IP。
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `LDAP_BIND_USER`:查詢帳號(DN 是 `uid=<這個值>,ou=people,<base DN>`)。
    - 先按「驗證」,看到綠勾再按「建立」。第一次會下載映像檔。
-6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts, ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
+6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts (<有 GPU 的台數> with gpu), ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
    - 因為 `zabbix-setup` 是停止狀態，應用程式清單的狀態會顯示「其他」,不是錯誤。
 
 `zabbix-setup` 第一次執行時:
@@ -145,13 +148,36 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 ## 畫面
 
 - **Nodes overview**(首頁的 Global view):
-  - 上方「Nodes」:Top hosts widget,一台一列：主機、CPU %、Memory %、Root FS %、Load 1m、Uptime。百分比用長條,70 / 90 變黃 / 紅。
+  - 上方「Nodes」:Top hosts widget,一台一列,依主機名稱 A→Z 排序：主機、CPU %、Memory %、Root FS %、GPU %、Load 1m、Uptime。百分比用長條,70 / 90 變黃 / 紅。沒有 GPU 的主機 GPU % 是空的。
   - 下方「Problems」:目前的問題(包含 node-exporter 抓不到)。
   - 兩個 widget 的 host group 選的是 `access` 裡每一個 `Nodes/<名稱>`,**不能選 `Nodes/unassigned` 或 All 之類一般使用者沒有權限的群組**,否則一般使用者看到的是空表(試做時實測)。
   - 一般使用者只會看到自己 host group 的機器。
 - **單台**:點主機名稱 → 「儀表板」→「Linux Dashboard」(範本內建:CPU、記憶體、磁碟、網路圖)。
 - 「監測 → 主機」也是一台一列。
 - HTTP agent 的主機沒有 interface,「可用性」欄是空的;抓不到 node-exporter 時看 Problems。
+
+## GPU 範本
+
+官方範本只有 `Nvidia by Zabbix agent 2`(要在節點裝 Zabbix agent 2),不合這裡只用 HTTP agent 的做法,所以 `zabbix-setup` 在 `Templates` 群組建兩個自訂範本,每次執行都依 `zabbix-setup.py` 的內容更新(網頁上改了會被蓋回去):
+
+| 範本 | 給 | 抓 |
+|---|---|---|
+| `GPU NVIDIA by Prom` | `gpu: nvidia` | `http://{$NODE_EXPORTER_HOST}:{$GPU_EXPORTER_PORT}/metrics`,預設埠 9835 |
+| `GPU Jetson by Prom` | `gpu: jetson` | 同上,預設埠 9101 |
+
+- 主 item `GPU exporter: Get metrics`(HTTP agent,每分鐘,不存歷史),其他是 dependent item,用「Prometheus pattern」前處理取值:
+
+  | item | NVIDIA | Jetson |
+  |---|---|---|
+  | `GPU utilization`(%) | `nvidia_smi_utilization_gpu_ratio` 平均 ×100 | `jetson_gpu_usage_percent` |
+  | `GPU memory used` / `GPU memory total`(B) | `nvidia_smi_memory_used_bytes` / `_total_bytes` 加總 | `jetson_gpu_memory_used_bytes` / `_total_bytes`(共用記憶體,等於整台 RAM) |
+  | `GPU temperature`(°C) | `nvidia_smi_temperature_gpu` 最大值 | `jetson_temperature_celsius` 的 `gpu`、`tj` 最大值 |
+  | `GPU power`(W) | `nvidia_smi_power_draw_watts` 加總 | `jetson_power_total_watts`(整板) |
+
+  多張卡的機器:使用率取平均、記憶體與功耗加總、溫度取最高。要看單張卡就直接看 exporter 的 `/metrics`。
+- trigger `GPU exporter: no data for 5m`(Warning):5 分鐘沒有 GPU 使用率(exporter 停了或連不到)。
+- 主機依 `nodes.yml` 的 `gpu` 標籤連結範本;標籤改種類或拿掉時,舊的 GPU 範本會解除連結並清掉它的 item(歷史資料一起刪)。`gpu_port` 不是預設值時會設在主機的 `{$GPU_EXPORTER_PORT}` macro。
+- 兩個範本的 item 名稱相同,總覽的 `GPU %` 一欄用的就是 `GPU utilization`。
 
 ## 資料放哪裡、保留多久
 
@@ -185,7 +211,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 |---|---|
 | `compose.yaml` | Container Station 用:db、server、web、setup、provision |
 | `ldap.conf` | 掛進 zabbix-web:LDAP 自簽憑證不驗證 |
-| `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽儀表板 |
+| `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
 | `nodes.yml.example` | `nodes.yml` 的範例(實際的 `nodes.yml` 只放在 NAS) |
