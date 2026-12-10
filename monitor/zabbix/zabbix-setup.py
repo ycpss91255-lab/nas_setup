@@ -32,7 +32,41 @@ DASHBOARD_NAME = "Nodes overview"
 DEFAULT_ADMIN_PASSWORD = "zabbix"
 SUPER_ADMIN_ROLE_ID = "3"
 USER_ROLE_ID = "1"
+TEMPLATE_GROUP = "Templates"
+GPU_MASTER_KEY = "gpu.exporter.metrics"
+GPU_ITEMS = [
+    ("GPU utilization", "gpu.utilization", "%"),
+    ("GPU memory used", "gpu.memory.used", "B"),
+    ("GPU memory total", "gpu.memory.total", "B"),
+    ("GPU temperature", "gpu.temperature", "°C"),
+    ("GPU power", "gpu.power", "W"),
+]
+GPU_KINDS = {
+    "nvidia": {
+        "template": "GPU NVIDIA by Prom",
+        "port": "9835",
+        "metrics": {
+            "gpu.utilization": ("nvidia_smi_utilization_gpu_ratio", "avg", "100"),
+            "gpu.memory.used": ("nvidia_smi_memory_used_bytes", "sum", None),
+            "gpu.memory.total": ("nvidia_smi_memory_total_bytes", "sum", None),
+            "gpu.temperature": ("nvidia_smi_temperature_gpu", "max", None),
+            "gpu.power": ("nvidia_smi_power_draw_watts", "sum", None),
+        },
+    },
+    "jetson": {
+        "template": "GPU Jetson by Prom",
+        "port": "9101",
+        "metrics": {
+            "gpu.utilization": ("jetson_gpu_usage_percent", "max", None),
+            "gpu.memory.used": ("jetson_gpu_memory_used_bytes", "max", None),
+            "gpu.memory.total": ("jetson_gpu_memory_total_bytes", "max", None),
+            "gpu.temperature": ('jetson_temperature_celsius{zone=~"gpu|tj"}', "max", None),
+            "gpu.power": ("jetson_power_total_watts", "max", None),
+        },
+    },
+}
 
+READONLY_ACTIONS = ["edit_dashboards"]
 READONLY_UI = [
     "monitoring.dashboard",
     "monitoring.problems",
@@ -146,24 +180,96 @@ def parse_nodes():
             text = f.read()
     except (FileNotFoundError, IsADirectoryError):
         die(f"{NODES} not found")
-    nodes = []
-    target = None
+    entries = []
     for line in text.splitlines():
         line = line.split("#", 1)[0]
         m = re.search(r"targets:\s*\[\s*['\"]?([^'\",\]\s]+)", line)
         if m:
-            target = m.group(1)
+            entries.append({"target": m.group(1)})
             continue
-        m = re.search(r"host:\s*['\"]?([A-Za-z0-9_.-]+)", line)
-        if m and target:
-            addr, _, port = target.rpartition(":")
-            if not addr:
-                addr, port = target, "9100"
-            nodes.append({"host": m.group(1), "addr": addr, "port": port})
-            target = None
+        if entries:
+            for key, value in re.findall(r"\b(host|gpu|gpu_port):\s*['\"]?([A-Za-z0-9_.-]+)", line):
+                entries[-1].setdefault(key, value)
+    nodes = []
+    for e in entries:
+        if "host" not in e:
+            continue
+        addr, _, port = e["target"].rpartition(":")
+        if not addr:
+            addr, port = e["target"], "9100"
+        gpu = e.get("gpu")
+        if gpu is not None and gpu not in GPU_KINDS:
+            die(f"{NODES}: host {e['host']}: unknown gpu '{gpu}' (use {', '.join(GPU_KINDS)})")
+        gpu_port = e.get("gpu_port")
+        if gpu_port is not None and (gpu is None or not gpu_port.isdigit()):
+            die(f"{NODES}: host {e['host']}: gpu_port needs gpu and must be a number")
+        nodes.append({"host": e["host"], "addr": addr, "port": port, "gpu": gpu,
+                      "gpu_port": gpu_port or (GPU_KINDS[gpu]["port"] if gpu else None)})
     if not nodes:
         die(f"{NODES} has no node")
     return nodes
+
+
+def gpu_item_params(kind, key, name, units, masterid):
+    pattern, func, mult = GPU_KINDS[kind]["metrics"][key]
+    steps = [{"type": "22", "params": f"{pattern}\nfunction\n{func}",
+              "error_handler": "0", "error_handler_params": ""}]
+    if mult:
+        steps.append({"type": "1", "params": mult, "error_handler": "0", "error_handler_params": ""})
+    return {"name": name, "key_": key, "type": "18", "master_itemid": masterid, "value_type": "0",
+            "units": units, "preprocessing": steps}
+
+
+def sync_items(auth, tplid, wanted):
+    current = {i["key_"]: i["itemid"] for i in call("item.get", {
+        "output": ["itemid", "key_"], "templateids": [tplid], "inherited": False}, auth)}
+    for params in wanted:
+        if params["key_"] in current:
+            call("item.update", dict(params, itemid=current[params["key_"]]), auth)
+        else:
+            current[params["key_"]] = call("item.create", dict(params, hostid=tplid), auth)["itemids"][0]
+    return current
+
+
+def ensure_gpu_templates(auth):
+    group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
+    if not group:
+        die(f"template group {TEMPLATE_GROUP} not found")
+    keys = {key for _, key, _ in GPU_ITEMS}
+    tplids = {}
+    for kind, spec in GPU_KINDS.items():
+        name = spec["template"]
+        macros = [{"macro": "{$GPU_EXPORTER_PORT}", "value": spec["port"]}]
+        found = call("template.get", {"output": ["templateid"], "filter": {"host": name}}, auth)
+        if found:
+            tplid = found[0]["templateid"]
+            call("template.update", {"templateid": tplid, "macros": macros}, auth)
+        else:
+            tplid = call("template.create", {
+                "host": name, "groups": [{"groupid": group[0]["groupid"]}], "macros": macros,
+                "description": f"GPU metrics from the {kind} GPU exporter, managed by zabbix-setup.",
+            }, auth)["templateids"][0]
+            log(f"template created: {name}")
+        master = {"name": "GPU exporter: Get metrics", "key_": GPU_MASTER_KEY, "type": "19",
+                  "url": "http://{$NODE_EXPORTER_HOST}:{$GPU_EXPORTER_PORT}/metrics",
+                  "value_type": "4", "history": "0", "trends": "0", "delay": "1m", "timeout": "10s"}
+        ids = sync_items(auth, tplid, [master])
+        ids = sync_items(auth, tplid, [gpu_item_params(kind, key, label, units, ids[GPU_MASTER_KEY])
+                                       for label, key, units in GPU_ITEMS])
+        stale = [i for k, i in ids.items() if k != GPU_MASTER_KEY and k not in keys]
+        if stale:
+            call("item.delete", stale, auth)
+        desc = "GPU exporter: no data for 5m"
+        params = {"description": desc, "expression": f"nodata(/{name}/gpu.utilization,5m)=1",
+                  "priority": "2"}
+        trig = call("trigger.get", {"output": ["triggerid"], "templateids": [tplid], "inherited": False,
+                                    "filter": {"description": desc}}, auth)
+        if trig:
+            call("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
+        else:
+            call("trigger.create", params, auth)
+        tplids[kind] = tplid
+    return tplids
 
 
 def wait_api():
@@ -204,11 +310,12 @@ def ensure_hostgroups(auth, names):
     return existing
 
 
-def sync_hosts(auth, entries, nodes, groupids):
+def sync_hosts(auth, entries, nodes, groupids, gpu_tplids):
     tpl = call("template.get", {"output": ["templateid"], "filter": {"host": TEMPLATE}}, auth)
     if not tpl:
         die(f"template {TEMPLATE} not found")
     tplid = tpl[0]["templateid"]
+    gpu_managed = set(gpu_tplids.values())
     managed = set(groupids.values())
     current = {h["host"]: h for h in call("host.get", {
         "output": ["hostid", "host"], "selectHostGroups": ["groupid"],
@@ -222,38 +329,49 @@ def sync_hosts(auth, entries, nodes, groupids):
                   if e["pattern"] is not None and e["pattern"].fullmatch(name)]
         if not wanted:
             wanted = [groupids[UNASSIGNED]]
+        gpu_tpl = {gpu_tplids[node["gpu"]]} if node["gpu"] else set()
+        gpu_note = f" (gpu: {node['gpu']})" if node["gpu"] else ""
         macros = {"{$NODE_EXPORTER_HOST}": node["addr"]}
         if node["port"] != "9100":
             macros["{$NODE_EXPORTER_PORT}"] = node["port"]
+        custom_gpu_port = bool(node["gpu"]) and node["gpu_port"] != GPU_KINDS[node["gpu"]]["port"]
+        if custom_gpu_port:
+            macros["{$GPU_EXPORTER_PORT}"] = node["gpu_port"]
         host = current.get(name)
         if host is None:
             call("host.create", {
                 "host": name,
                 "groups": [{"groupid": g} for g in wanted],
-                "templates": [{"templateid": tplid}],
+                "templates": [{"templateid": t} for t in sorted({tplid} | gpu_tpl)],
                 "macros": [{"macro": k, "value": v} for k, v in macros.items()],
             }, auth)
-            log(f"host created: {name}")
+            log(f"host created: {name}{gpu_note}")
             continue
         other = [g["groupid"] for g in host["hostgroups"] if g["groupid"] not in managed]
         groups = sorted(set(wanted) | set(other))
-        templates = {t["templateid"] for t in host["parentTemplates"]} | {tplid}
+        old_templates = {t["templateid"] for t in host["parentTemplates"]}
+        templates = (old_templates - gpu_managed) | {tplid} | gpu_tpl
+        clear = (old_templates & gpu_managed) - gpu_tpl
         old_macros = {m["macro"]: m["value"] for m in host["macros"]}
         new_macros = dict(old_macros)
         new_macros.update(macros)
         if node["port"] == "9100":
             new_macros.pop("{$NODE_EXPORTER_PORT}", None)
+        if not custom_gpu_port:
+            new_macros.pop("{$GPU_EXPORTER_PORT}", None)
         old_groups = sorted(g["groupid"] for g in host["hostgroups"])
-        if old_groups == groups and new_macros == old_macros and tplid in {
-                t["templateid"] for t in host["parentTemplates"]}:
+        if old_groups == groups and new_macros == old_macros and templates == old_templates:
             continue
-        call("host.update", {
+        params = {
             "hostid": host["hostid"],
             "groups": [{"groupid": g} for g in groups],
             "templates": [{"templateid": t} for t in sorted(templates)],
             "macros": [{"macro": k, "value": v} for k, v in new_macros.items()],
-        }, auth)
-        log(f"host updated: {name}")
+        }
+        if clear:
+            params["templates_clear"] = [{"templateid": t} for t in sorted(clear)]
+        call("host.update", params, auth)
+        log(f"host updated: {name}{gpu_note}")
     for name, host in current.items():
         if name not in seen and any(g["groupid"] in managed for g in host["hostgroups"]):
             log(f"warning: host {name} is not in nodes.yml (not deleted)")
@@ -264,7 +382,7 @@ def ui_names(auth, roleid):
     return [u["name"] for u in roles[0]["rules"]["ui"]]
 
 
-def role_rules(all_ui, ui, api_access, api_methods, default_ui):
+def role_rules(all_ui, ui, api_access, api_methods, default_ui, actions=()):
     return {
         "ui": [{"name": n, "status": "1" if n in ui else "0"} for n in all_ui],
         "ui.default_access": default_ui,
@@ -272,7 +390,7 @@ def role_rules(all_ui, ui, api_access, api_methods, default_ui):
         "api.access": api_access,
         "api.mode": "1" if api_methods else "0",
         "api": api_methods,
-        "actions": [{"name": a, "status": "0"} for a in ACTIONS],
+        "actions": [{"name": a, "status": "1" if a in actions else "0"} for a in ACTIONS],
         "actions.default_access": "0",
     }
 
@@ -376,7 +494,7 @@ def widget_fields(groupids):
     fields = [
         {"type": "0", "name": "show_lines", "value": "100"},
         {"type": "0", "name": "column", "value": "0"},
-        {"type": "0", "name": "order", "value": "3"},
+        {"type": "0", "name": "order", "value": "2"},
         {"type": "0", "name": "rf_rate", "value": "60"},
         {"type": "1", "name": "columns.0.name", "value": "Host"},
         {"type": "0", "name": "columns.0.data", "value": "2"},
@@ -385,6 +503,7 @@ def widget_fields(groupids):
         ("CPU %", "CPU utilization", "2", True),
         ("Memory %", "Memory utilization", "2", True),
         ("Root FS %", "FS [/]: Space: Used, in %", "2", True),
+        ("GPU %", "GPU utilization", "2", True),
         ("Load 1m", "Load average (1m avg)", "1", False),
         ("Uptime", "System uptime", "1", False),
     ]
@@ -414,6 +533,8 @@ def sync_dashboard(auth, groupids):
         "dashboardid": DASHBOARD_ID,
         "name": DASHBOARD_NAME,
         "private": "0",
+        "users": [],
+        "userGroups": [],
         "pages": [{"widgets": [
             {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
              "fields": widget_fields(groupids)},
@@ -431,9 +552,10 @@ def main():
     auth = admin_login()
     names = [GROUP_PREFIX + e["name"] for e in entries if e["pattern"] is not None] + [UNASSIGNED]
     groupids = ensure_hostgroups(auth, names)
-    sync_hosts(auth, entries, nodes, groupids)
+    sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth))
     all_ui = ui_names(auth, USER_ROLE_ID)
-    roleid = ensure_role(auth, READONLY_ROLE, "1", role_rules(all_ui, READONLY_UI, "0", [], "0"))
+    roleid = ensure_role(auth, READONLY_ROLE, "1",
+                         role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS))
     mappings = []
     for e in entries:
         if e["pattern"] is None:
@@ -464,7 +586,7 @@ def main():
                                  "hk_trends_global": "1", "hk_trends": TRENDS}, auth)
     ensure_service_user(auth)
     sync_dashboard(auth, [groupids[GROUP_PREFIX + e["name"]] for e in entries if e["pattern"] is not None])
-    log(f"setup done: {len(nodes)} hosts, {len(entries)} access entries")
+    log(f"setup done: {len(nodes)} hosts ({sum(1 for n in nodes if n['gpu'])} with gpu), {len(entries)} access entries")
 
 
 if __name__ == "__main__":

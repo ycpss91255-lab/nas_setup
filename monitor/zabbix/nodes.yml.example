@@ -1,4 +1,6 @@
-- targets: ['192.168.1.21:9100']
+- targets: ['192.0.2.21:9100']
   labels: {host: node-1}
-- targets: ['192.168.1.22:9100']
-  labels: {host: node-2}
+- targets: ['192.0.2.22:9100']
+  labels: {host: node-2, gpu: nvidia}
+- targets: ['192.0.2.23:9100']
+  labels: {host: jetson-1, gpu: jetson}
