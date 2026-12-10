@@ -1,0 +1,3 @@
+deny capability dac_override,
+deny capability setuid,
+deny mount options=(rw, rprivate) -> /,

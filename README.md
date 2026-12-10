@@ -37,6 +37,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、從外部連入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
+| [`desktop/`](desktop/) | 只給有桌面(gdm3)的 Ubuntu 節點：從來源根治桌面服務每次登入、登出產生的 warning / DENIED / Failed 紀錄 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
 | [`doc/`](doc/) | 架構圖(draw.io) |
@@ -90,6 +91,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 - LDAP 腳本細節：[ldap/README.md](ldap/README.md)
 - 讓 LDAP 帳號直接用 docker(不用 sudo):[ldap/README.md](ldap/README.md#install-docker-access)
 - syslog 細節、移除、看紀錄：[syslog/README.md](syslog/README.md)
+- 桌面節點的紀錄雜訊修正(只有裝 gdm3 的機器需要):[desktop/README.md](desktop/README.md)
 - 資源監控(NAS 部署、加機器、權限):[monitor/README.md](monitor/README.md)
 - NAS 安全設定：[security/README.md](security/README.md)
 - Wi-Fi 帳號登入：[radius/README.md](radius/README.md)
