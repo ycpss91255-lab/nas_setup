@@ -1,0 +1,19 @@
+name: dhcp
+services:
+  dnsmasq:
+    image: lab-dhcp:2.91-r1
+    build: .
+    container_name: lab-dhcp
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    restart: unless-stopped
+    volumes:
+      - ./dnsmasq.conf:/etc/dnsmasq.conf:ro
+      - ./site:/etc/dnsmasq-site:ro
+      - ./leases:/var/lib/dnsmasq
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
