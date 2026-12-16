@@ -20,6 +20,10 @@
   - 已確認的情況:Jetson 開著 USB 裝置模式時，會在 USB 網路上跑 dhcpd,且只配一個位址。另一台機器用 USB 線接上後會看到兩張網卡(RNDIS、CDC NCM),RNDIS 拿走唯一的位址後，NetworkManager 會讓 NCM 那張每隔幾秒要一次位址，每次都記一筆 Err,轉送到 NAS 就是每筆一封信。
   - 根本處理在接 USB 的那台機器:讓 NetworkManager 不管理 NCM 那張網卡(`/etc/NetworkManager/conf.d/` 的 `[keyfile]` `unmanaged-devices=mac:<NCM 的 MAC>`)。
   - NAS 的寄信條件維持 Err,不因此放寬。
+- sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息同時含 `connect_to ` 和 `unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
+  - 已確認的情況:SSH 跳板節點替使用者轉接(`ssh -J`、`-W`)時，使用者打錯名稱、目標空白，或目標名稱在跳板上解析不到，每次都記一筆 Err,轉送到 NAS 就是每筆一封信，看起來像跳板壞了。問題在用戶端設定，但不是每個使用者都會更新，所以在節點端擋。
+  - 只擋 unknown host;轉接時連不上目標(`connect_to … failed`、`Connection refused`)照常送。
+  - NAS 的寄信條件維持 Err,不因此放寬。
 - 桌面環境、音訊的 Warning 雜訊只記在節點本機，不送 NAS。比對「程式名稱 + 訊息片段」,而且只對 Warning 以下生效;同一支程式的其他訊息、同樣訊息但等級是 Err 以上的，照常送。
 
   | 程式名稱 | 訊息含 | 原因 |
