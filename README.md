@@ -13,6 +13,7 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
 - [使用說明(一般使用者)](USAGE.md)
 - [架構圖](#架構圖)
 - [內容](#內容)
+- [NAS 上的功能：內建或容器](#nas-上的功能內建或容器)
 - [NAS 第一次設定(整套只做一次，在 NAS 網頁)](#nas-第一次設定整套只做一次在-nas-網頁)
 - [新增節點(完整流程)](#新增節點完整流程)
 - [其他操作](#其他操作)
@@ -45,6 +46,25 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
 
 之後會加入 VPN 等其他設定。
+
+## NAS 上的功能：內建或容器
+
+NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App);官方確實不支援時才用 Container Station 自建容器，並寫明原因(評估見 #74)。節點上跑的東西(node-exporter、GPU exporter、rsyslog、sssd)不在這張表。
+
+| 功能 | 做法 | NAS 上的位置 | 用容器的原因 | 目錄 |
+|---|---|---|---|---|
+| LDAP 帳號 | NAS 內建 | 控制台 → 應用服務 → LDAP 伺服器 | | [`ldap/`](ldap/) |
+| 給節點的 NFS 資料夾(`homes`、`share`) | NAS 內建 | 控制台 → 網路與檔案服務 → NFS 服務;控制台 → 權限 → 共用資料夾 | | [`ldap/`](ldap/) |
+| 快照 | NAS 內建 | 儲存與快照總管 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md) |
+| 備份(LDAP、系統設定) | NAS 內建 | LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md#備份) |
+| 節點紀錄集中(Syslog) | NAS 內建 | 控制台 → 應用服務 → Syslog 伺服器 | | [`syslog/`](syslog/) |
+| 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
+| 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |
+| 病毒防護、安全中心 | NAS 內建(QNAP 的 App) | App Center → ClamAV、Security Center;控制台 → 病毒防護 | | [`security/`](security/) |
+| DHCP | NAS 內建(導入中) | 網路與虛擬交換器 → DHCP 伺服器 | | 見 #72 |
+| Wi-Fi 帳號登入(RADIUS) | 自建容器 | Container Station 應用程式 `wifi-radius` | 內建 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳號，不認 LDAP 帳號(實測拒絕，網頁上也沒有 LDAP 選項) | [`radius/`](radius/) |
+| 從外面連回來(Tailscale) | 自建容器 | Container Station 應用程式 `tailscale` | QNAP 內建的 VPN(QVPN)要在路由器開埠,NAS 在 NAT 後面、路由器沒開埠;App Center 的 Tailscale 套件 Tailscale 官方已不再支援 | [`tailscale/`](tailscale/) |
+| 資源監控(Zabbix) | 自建容器 | Container Station 應用程式 `zabbix` | 內建的資源監視器只看 NAS 本身,Q'center 只管 QNAP NAS;都不能監控其他 Linux 機器與 GPU,也不能依 LDAP 群組限制看得到哪些機器 | [`monitor/`](monitor/) |
 
 ## NAS 第一次設定(整套只做一次，在 NAS 網頁)
 
