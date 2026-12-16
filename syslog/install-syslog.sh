@@ -117,6 +117,7 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
    and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
         or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection"))
    and not (\$programname == "dhcpd" and \$msg contains "no free leases")
+   and not ((\$programname == "sshd" or \$programname == "sshd-session") and \$msg contains "connect_to " and \$msg contains "unknown host")
    and not (\$syslogseverity >= 4 and (
         (\$programname == "systemd-xdg-autostart-generator" and (\$msg contains "Assignment outside of section" or \$msg contains "is marked executable"))
         or ((\$programname == "pipewire" or \$programname == "pipewire-media-session") and (\$msg contains "mod.rt" or \$msg contains "RTKit"))
