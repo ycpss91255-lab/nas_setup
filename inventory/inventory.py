@@ -9,7 +9,8 @@ import re
 import sys
 import tempfile
 
-SETTINGS = ("domain", "subnet", "pool")
+REQUIRED = ("domain", "subnet", "pool", "gateway", "dns")
+SETTINGS = REQUIRED + ("lease",)
 TYPES = ("nas", "gateway", "router", "node", "other")
 GPUS = ("nvidia", "jetson")
 OPTIONS = ("alias", "monitor", "gpu", "gpu_port", "nfs")
@@ -46,6 +47,7 @@ class Inventory:
         self.errors = []
         self.machines = []
         self.domain = self.subnet = self.pool = None
+        self.gateway = self.dns = self.lease = None
         settings = {}
         rows = []
         for n, line in enumerate(text.split("\n"), 1):
@@ -55,13 +57,17 @@ class Inventory:
                 self.add_setting(n, setting[1], setting[2], settings)
             elif line:
                 rows.append((n, line.split()))
-        for key in SETTINGS:
+        for key in REQUIRED:
             if key not in settings:
                 self.error(0, f"缺少設定 {key}")
         self.read_settings(settings)
         seen = {}
         for n, fields in rows:
             self.add_machine(n, fields, seen)
+        self.gateway = self.read_reference("gateway", settings)
+        self.dns = self.read_reference("dns", settings)
+        if self.gateway and self.gateway["type"] != "gateway":
+            self.error(settings["gateway"][0], f"gateway 指到 {self.gateway['name']},類型要是 gateway")
 
     def error(self, line, text):
         self.errors.append((line, text))
@@ -96,13 +102,30 @@ class Inventory:
                 first, last = (ipaddress.IPv4Address(p.strip()) for p in value.split("-"))
             except ValueError:
                 self.error(n, f"pool 格式錯誤，要像 192.0.2.200-192.0.2.249:{value}")
-                return
-            if first > last:
-                self.error(n, f"pool 的起始 IP 比結束 IP 大:{value}")
-            elif self.subnet and not (self.usable(first) and self.usable(last)):
-                self.error(n, f"pool 超出網段 {self.subnet}:{value}")
             else:
-                self.pool = (first, last)
+                if first > last:
+                    self.error(n, f"pool 的起始 IP 比結束 IP 大:{value}")
+                elif self.subnet and not (self.usable(first) and self.usable(last)):
+                    self.error(n, f"pool 超出網段 {self.subnet}:{value}")
+                else:
+                    self.pool = (first, last)
+
+        if "lease" in settings:
+            n, value = settings["lease"]
+            if re.fullmatch(r"[1-9][0-9]*[dh]", value):
+                self.lease = f"{value[:-1]} {'天' if value[-1] == 'd' else '小時'}"
+            else:
+                self.error(n, f"lease 格式錯誤，要像 30d(天)或 24h(小時):{value}")
+
+    def read_reference(self, key, settings):
+        if key not in settings:
+            return None
+        n, name = settings[key]
+        for m in self.machines:
+            if m["name"].lower() == name.lower():
+                return m
+        self.error(n, f"{key} 要寫清單裡的名稱，清單裡沒有 {name}")
+        return None
 
     def usable(self, ip):
         return self.subnet.network_address < ip < self.subnet.broadcast_address
@@ -216,6 +239,12 @@ def gen_dhcp(inventory):
         f"| 起始 IP | `{inventory.pool[0]}` |",
         f"| 結束 IP | `{inventory.pool[1]}` |",
         f"| 子網路遮罩 | `{inventory.subnet.netmask}` |",
+        f"| 租用時間 | {inventory.lease or '清單沒有寫 lease'} |",
+        f"| 預設閘道 | 選手動，填 `{inventory.gateway['ip']}` |",
+        f"| 主要 DNS | `{inventory.dns['ip']}` |",
+        "| 次要 DNS | 空白 |",
+        f"| DNS 尾碼 | `{inventory.domain}` |",
+        "", "預設閘道不能用網頁的預設選項，那是 NAS 自己的 IP。",
         "", "| 名稱 | MAC | IP |", "|---|---|---|",
     ]
     rows += [f"| {m['name']} | `{m['mac']}` | `{m['ip']}` |"

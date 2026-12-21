@@ -1,6 +1,9 @@
-domain = lab.internal
-subnet = 192.0.2.0/24
-pool   = 192.0.2.200-192.0.2.249
+domain  = lab.internal
+subnet  = 192.0.2.0/24
+pool    = 192.0.2.200-192.0.2.249
+gateway = gw
+dns     = nas
+lease   = 1d
 
 # 名稱      IP               MAC                類型     來源    選項
 gw          192.0.2.1        02:00:00:00:00:01  gateway  static
