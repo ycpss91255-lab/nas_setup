@@ -167,7 +167,8 @@ sudo bash desktop/remove-desktop-fixes.sh here                     # 在目標�
 - `malcontent`:刪除 `/etc/sysusers.d/malcontent-*.conf`、`userdel` 這三個帳號(群組一起刪)、`systemctl reload dbus`。
   - 如果 `/usr/lib/sysusers.d/` 已經有同名檔(之後裝了 `malcontent` 套件),帳號由套件管理，不刪。
 - `fusermount`:刪除 `/etc/apparmor.d/local/fusermount3`,`apparmor_parser -r` 重新載入。
-- `spice`:`systemctl --global unmask spice-vdagent.service`。
+- `spice`:`systemctl --global unmask spice-vdagent.service`。只還原這支腳本 mask 的(記在 `/var/lib/nas-desktop-fixes/spice-masked`);安裝前就已經 mask 的保留。
+  - 舊版腳本沒有留記錄，移除時會保留 mask 並顯示恢復的指令。
 - drop-in:刪除檔案，目錄空了就一併刪除。
 
 另外:

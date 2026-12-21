@@ -62,3 +62,27 @@ masked() { [ "$(readlink "$MASK")" = /dev/null ]; }
     [ "$status" -ne 0 ]
     [[ "$output" == *不是適用的桌面機* ]]
 }
+
+@test "spice:安裝時 mask 的,移除時還原" {
+    desktop_machine
+    run bash /repo/desktop/install-desktop-fixes.sh here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    masked
+    run bash /repo/desktop/remove-desktop-fixes.sh here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -L "$MASK" ]
+    [ ! -e /var/lib/nas-desktop-fixes ]
+}
+
+@test "spice:安裝前就已經 mask 的,移除時保留並說明" {
+    desktop_machine
+    ln -s /dev/null "$MASK"
+    bash /repo/desktop/install-desktop-fixes.sh here
+    run bash /repo/desktop/remove-desktop-fixes.sh here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    masked
+    [[ "$output" == *"unmask $(basename "$MASK")"* ]]
+}
