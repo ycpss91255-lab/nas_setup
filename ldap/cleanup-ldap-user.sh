@@ -149,7 +149,8 @@ clean_here() {
         log "清除 sssd 快取中的 ${u}"
         sss_cache -u "$u" 2>/dev/null || true
         # an online lookup lets sssd see the user is gone and drop the entry
-        getent passwd "$u" >/dev/null 2>&1 || true
+        ! getent passwd "$u" >/dev/null 2>&1 \
+            || die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
     fi
     log "$(hostname) 清除完成"
 }
