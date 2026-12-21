@@ -10,6 +10,9 @@ setup() {
 domain = lab.internal
 subnet = 192.0.2.0/24
 pool = 192.0.2.200-192.0.2.249
+gateway = gw
+dns = NAS
+lease = 30d
 gw 192.0.2.1 - gateway static
 nas 192.0.2.2 02:00:00:00:00:02 nas static alias=storage,files
 wifi 192.0.2.10 02:00:00:00:00:10 router dhcp
@@ -38,13 +41,20 @@ gen() {
 WANT
 }
 
-@test "dhcp:動態範圍和保留清單，不含固定 IP 的機器" {
+@test "dhcp:網頁要填的值和保留清單，不含固定 IP 的機器" {
     diff <(gen dhcp) - <<'WANT'
 | 欄位 | 值 |
 |---|---|
 | 起始 IP | `192.0.2.200` |
 | 結束 IP | `192.0.2.249` |
 | 子網路遮罩 | `255.255.255.0` |
+| 租用時間 | 30 天 |
+| 預設閘道 | 選手動，填 `192.0.2.1` |
+| 主要 DNS | `192.0.2.2` |
+| 次要 DNS | 空白 |
+| DNS 尾碼 | `lab.internal` |
+
+預設閘道不能用網頁的預設選項，那是 NAS 自己的 IP。
 
 | 名稱 | MAC | IP |
 |---|---|---|
@@ -194,4 +204,16 @@ WANT
     run gen all
     [ "$status" -ne 0 ]
     [[ "$output" == *"--out"* ]]
+}
+
+@test "dhcp:租期用小時，或沒寫時提醒" {
+    sed -i 's/^lease.*/lease = 24h/' "$F"
+    gen dhcp | grep -x '| 租用時間 | 24 小時 |'
+    sed -i '/^lease/d' "$F"
+    gen dhcp | grep -x '| 租用時間 | 清單沒有寫 lease |'
+}
+
+@test "dhcp:換閘道的 IP,預設閘道跟著變" {
+    sed -i 's/^gw 192.0.2.1 /gw 192.0.2.254 /' "$F"
+    gen dhcp | grep -F '填 `192.0.2.254`'
 }

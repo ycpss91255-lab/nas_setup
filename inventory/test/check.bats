@@ -8,6 +8,9 @@ setup() {
     HEAD='domain = lab.internal
 subnet = 192.0.2.0/24
 pool = 192.0.2.200-192.0.2.249'
+    TAIL='gateway = gw
+dns = gw
+gw 192.0.2.1 - gateway static'
     NODE='node-01 192.0.2.21 02:00:00:00:00:21 node dhcp'
 }
 
@@ -16,7 +19,7 @@ teardown() {
 }
 
 list() {
-    printf '%s\n' "$HEAD" "$@" > "$F"
+    printf '%s\n' "$HEAD" "$@" "$TAIL" > "$F"
 }
 
 rejects() {
@@ -54,7 +57,7 @@ rejects() {
 }
 
 @test "接受行尾說明、空行、CRLF、BOM、固定 IP 沒有 MAC" {
-    printf '\xef\xbb\xbf# 說明\r\ndomain = lab.internal\r\nsubnet = 192.0.2.0/24\r\npool = 192.0.2.200-192.0.2.249\r\n\r\ngw 192.0.2.1 - gateway static # 路由器\r\n' > "$F"
+    printf '\xef\xbb\xbf# 說明\r\ndomain = lab.internal\r\nsubnet = 192.0.2.0/24\r\npool = 192.0.2.200-192.0.2.249\r\ngateway = gw\r\ndns = gw\r\n\r\ngw 192.0.2.1 - gateway static # 路由器\r\n' > "$F"
     run python3 "$INV" -f "$F" check
     echo "$output"
     [ "$status" -eq 0 ]
@@ -173,7 +176,7 @@ rejects() {
     printf '%s\n' "domain = lab.internal" > "$F"
     run python3 "$INV" -f "$F" check
     [ "$status" -eq 1 ]
-    [[ "$output" == *"缺少設定 subnet"*"缺少設定 pool"* ]]
+    [[ "$output" == *"缺少設定 subnet"*"缺少設定 pool"*"缺少設定 gateway"*"缺少設定 dns"* ]]
     list "domain = other.internal"
     rejects 4 "設定 domain 重複"
     list "color = red"
@@ -198,4 +201,30 @@ subnet = 192.0.2.0/25
 pool = 192.0.2.100-192.0.2.200'
     list
     rejects 3 "pool"
+}
+
+@test "gateway 和 dns 要指到清單裡的機器，gateway 要是閘道" {
+    TAIL='gateway = none
+dns = 192.0.2.1'
+    list "$NODE"
+    rejects 5 "清單裡沒有 none"
+    rejects 6 "要寫清單裡的名稱"
+    TAIL='gateway = node-01
+dns = node-01'
+    list "$NODE"
+    rejects 5 "類型要是 gateway"
+    [[ "$output" != *"第 6 行"* ]]
+}
+
+@test "lease 可以不寫，寫了要是天數或小時" {
+    for lease in 30d 24h; do
+        list "lease = $lease" "$NODE"
+        run python3 "$INV" -f "$F" check
+        echo "$output"
+        [ "$status" -eq 0 ]
+    done
+    for lease in 30 0d 1w d; do
+        list "lease = $lease" "$NODE"
+        rejects 4 "lease 格式錯誤"
+    done
 }

@@ -27,7 +27,7 @@ unchanged() {
     run inv add node-03 --ip 192.0.2.24 --mac 02:00:00:00:00:2A --set gpu=nvidia --set alias=gpu-3 -y
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(diff "$OLD" "$F")" = "13a14
+    [ "$(diff "$OLD" "$F")" = "16a17
 > node-03     192.0.2.24       02:00:00:00:00:2a  node     dhcp    gpu=nvidia alias=gpu-3" ]
     inv check
 }
@@ -38,10 +38,10 @@ unchanged() {
     [ "$(grep -A1 '^wifi' "$F" | tail -1 | cut -d' ' -f1)" = ap-2 ]
 }
 
-@test "add:空清單、檔尾沒有換行也能加" {
-    printf 'domain = lab.internal\nsubnet = 192.0.2.0/24\npool = 192.0.2.200-192.0.2.249' > "$F"
+@test "add:沒有同類型的機器、檔尾沒有換行也能加" {
+    printf 'domain = lab.internal\nsubnet = 192.0.2.0/24\npool = 192.0.2.200-192.0.2.249\ngateway = gw\ndns = gw\ngw 192.0.2.1 - gateway static' > "$F"
     inv add node-01 --ip 192.0.2.21 --mac 02:00:00:00:00:21 -y
-    [ "$(wc -l < "$F")" -eq 4 ]
+    [ "$(wc -l < "$F")" -eq 7 ]
     inv check
 }
 
@@ -69,7 +69,7 @@ unchanged() {
 
 @test "add:後面沒有空位就從頭找，全滿就報錯" {
     printf '%s\n' 'domain = lab.internal' 'subnet = 192.0.2.0/29' 'pool = 192.0.2.5-192.0.2.6' \
-        'a 192.0.2.1 - gateway static' 'b 192.0.2.4 02:00:00:00:00:04 node dhcp' > "$F"
+        'gateway = a' 'dns = a' 'a 192.0.2.1 - gateway static' 'b 192.0.2.4 02:00:00:00:00:04 node dhcp' > "$F"
     run inv add c --mac 02:00:00:00:00:05 --dry-run
     [[ "$output" == *"建議 IP:192.0.2.2"* ]]
     printf '%s\n' 'd 192.0.2.2 - other static' 'e 192.0.2.3 - other static' >> "$F"
