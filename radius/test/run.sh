@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
+READER_PW='reader-pw-for-test'
+RADIUS_SECRET='secret-for-test'
+export WORK READER_PW RADIUS_SECRET
+dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
+cleanup() {
+    dc down -v >/dev/null 2>&1 || true
+    docker image rm nas-setup-radius-test-tools >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+FAILED=0
+check() {
+    if [ "$2" = "$3" ]; then
+        echo "ok      $1"
+    else
+        echo "not ok  $1"
+        echo "        預期:$2"
+        echo "        實際:$3"
+        FAILED=1
+    fi
+}
+
+mkdir -p "$WORK/client" "$WORK/other"
+cp -r ../conf "$WORK/conf"
+bash ../make-certs.sh --out "$WORK/certs" >/dev/null
+bash ../make-certs.sh --out "$WORK/other" >/dev/null
+mkdir "$WORK/conf/certs"
+cp "$WORK/certs/ca.pem" "$WORK/certs/server.pem" "$WORK/certs/server.key" "$WORK/conf/certs/"
+cp "$WORK/certs/ca.pem" "$WORK/client/ca.pem"
+cp "$WORK/other/ca.pem" "$WORK/client/other.pem"
+
+supplicant() {
+    cat > "$WORK/client/$1.conf" <<EOF
+network={
+    ssid="test"
+    key_mgmt=WPA-EAP
+    eap=TTLS
+    identity="$2"
+    password="$3"
+    anonymous_identity="anonymous"
+    ca_cert="/client/$4"
+    domain_match="$5"
+    phase2="auth=PAP"
+}
+EOF
+}
+supplicant member member member-pw ca.pem radius.wifi.lan
+supplicant wrong-password member nope ca.pem radius.wifi.lan
+supplicant outsider outsider outsider-pw ca.pem radius.wifi.lan
+supplicant other-ca member member-pw other.pem radius.wifi.lan
+supplicant other-name member member-pw ca.pem radius.example.com
+chmod -R a+rX "$WORK/client"
+
+dc up -d --build >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log"; exit 1; }
+for _ in $(seq 20); do
+    docker logs nas-setup-radius-test 2>&1 | grep -q 'Ready to process requests' && break
+    sleep 1
+done
+docker logs nas-setup-radius-test 2>&1 | grep -q 'Ready to process requests' \
+    || { echo "not ok  容器啟動"; docker logs nas-setup-radius-test 2>&1 | tail -5; exit 1; }
+
+wifi() { dc exec -T router sh -c "eapol_test -t 8 -c /client/$1.conf -a 192.0.2.2 -s \"\$RADIUS_SECRET\"" 2>&1 | tail -1; }
+pap() {
+    dc exec -T router sh -c 'printf "User-Name=member\nUser-Password=member-pw\nMessage-Authenticator=0x00\n" | radclient -t 3 -r 1 192.0.2.2 auth "$RADIUS_SECRET"' 2>&1 \
+        | sed -n 's/^Received \(Access-[A-Za-z]*\).*/\1/p'
+}
+udp_ports() { docker exec nas-setup-radius-test cat /proc/net/udp | awk 'NR > 1 {split($2, a, ":"); print a[2]}'; }
+
+check "EAP-TTLS:帳密正確、在群組" SUCCESS "$(wifi member)"
+check "EAP-TTLS:密碼錯誤" FAILURE "$(wifi wrong-password)"
+check "EAP-TTLS:不在群組" FAILURE "$(wifi outsider)"
+check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
+check "EAP-TTLS:伺服器名稱不對" FAILURE "$(wifi other-name)"
+check "沒有 EAP 的 PAP 請求，帳密正確也拒絕" Access-Reject "$(pap || true)"
+check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
+
+exit "$FAILED"
