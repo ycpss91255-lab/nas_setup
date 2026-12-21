@@ -73,7 +73,7 @@ ARG_SHARED=()            # --shared FOLDER:REL as given
 P_KIND=()                # parsed mappings: personal|shared
 P_FOLDER=()
 P_REL=()
-BUSY=()                  # old mounts that are still in use (write_fstab)
+BUSY=()
 RETIRED=()               # old paths inside home that a new mapping replaced
 ARG_HOSTS=()
 ASSUME_YES=0
@@ -323,7 +323,6 @@ write_fstab() {
             live_mounts | awk '{print $1}'
         } | sort -u)
     [ -f "${FSTAB}.bak-nas-folders" ] || cp -a "$FSTAB" "${FSTAB}.bak-nas-folders"
-    # same directory, then renamed: never a half written fstab
     tmp="$(mktemp "${FSTAB}.new.XXXXXX")"
     cp -a "$FSTAB" "$tmp"
     awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"
