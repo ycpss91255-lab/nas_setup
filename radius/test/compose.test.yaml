@@ -10,8 +10,6 @@ services:
     depends_on: [ldap]
     environment:
       LDAP_HOST: "192.0.2.3"
-      LDAP_BIND_PW: "${READER_PW}"
-      RADIUS_SECRET: "${RADIUS_SECRET}"
     volumes: !override
       - ${WORK}/conf:/opt/wifi:ro
   ldap:

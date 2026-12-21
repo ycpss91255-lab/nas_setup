@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
-READER_PW='reader-pw-for-test'
-RADIUS_SECRET='secret-for-test'
+READER_PW='reader "pw" \ $HOME %{User-Name} # '"'"'test'
+RADIUS_SECRET='radius-secret-for-test'
 export WORK READER_PW RADIUS_SECRET
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 cleanup() {
@@ -31,6 +31,11 @@ bash ../make-certs.sh --out "$WORK/certs" >/dev/null
 bash ../make-certs.sh --out "$WORK/other" >/dev/null
 mkdir "$WORK/conf/certs"
 cp "$WORK/certs/ca.pem" "$WORK/certs/server.pem" "$WORK/certs/server.key" "$WORK/conf/certs/"
+mkdir "$WORK/conf/secrets"
+printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
+printf '%s\r\n' "$RADIUS_SECRET" > "$WORK/conf/secrets/radius_secret"
+chmod 700 "$WORK/conf/secrets"
+chmod 600 "$WORK/conf/secrets/"*
 cp "$WORK/certs/ca.pem" "$WORK/client/ca.pem"
 cp "$WORK/other/ca.pem" "$WORK/client/other.pem"
 
@@ -78,5 +83,8 @@ check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
 check "EAP-TTLS:伺服器名稱不對" FAILURE "$(wifi other-name)"
 check "沒有 EAP 的 PAP 請求，帳密正確也拒絕" Access-Reject "$(pap || true)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
+leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes || echo no; }
+check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' nas-setup-radius-test | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
+check "容器紀錄裡看不到密碼" no "$(docker logs nas-setup-radius-test 2>&1 | leaked)"
 
 exit "$FAILED"
