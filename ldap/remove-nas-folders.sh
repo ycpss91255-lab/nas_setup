@@ -84,7 +84,6 @@ remove_here() {
         [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
 
-    # .mount first: stopping the .automount detaches a busy mount (lazy umount)
     log "卸載 ${MNT_BASE}/ 底下的資料夾"
     for m in "${mnts[@]}"; do
         nfs_mounted "$m" || continue
@@ -105,7 +104,6 @@ remove_here() {
     # links in homes that point into the mounts (only the link itself)
     if [ -f "$CONF" ]; then
         while read -r kind f r; do
-            # "retired <path>": the old path of a mapping that was changed
             case "$kind" in personal|shared) ;; retired) r="$f"; f="" ;; *) continue ;; esac
             [ -n "$r" ] || continue
             for d in /home/*/; do
