@@ -151,6 +151,16 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 
 會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取;其他地方屬於他的檔案不動。
 
+**他用 docker 建的容器不會清，也不會列出來**:docker 不記錄容器是誰建的，腳本無法可靠判斷。容器由 root 的 dockerd 執行，`restart: always` 的在刪帳號、重開機後照樣會跑。清除**之前**先在每台節點看有沒有掛載他家目錄的容器(這只找得到有掛載的，其他的要問本人或看映像檔、名稱):
+
+```sh
+sudo docker ps -aq | xargs -r sudo docker inspect \
+    -f '{{.Name}} restart={{.HostConfig.RestartPolicy.Name}} user={{.Config.User}}{{range .Mounts}} {{.Source}}{{end}}' \
+    | grep -E '/(home|homes)/<帳號>( |/|$)'
+```
+
+確認不要的用 `sudo docker rm -f <容器>` 刪掉。
+
 ## 腳本在目標機器上做了什麼
 
 - 安裝 `sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldap-utils`
