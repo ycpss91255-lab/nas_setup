@@ -10,7 +10,9 @@ lab.internal 2.0.192.in-addr.arpa {
 
 . {
     bind 192.0.2.2
-    forward . 192.0.2.1
+    forward . 192.0.2.1 {
+        max_concurrent 1000
+    }
     cache 300
     errors
 }

@@ -21,17 +21,32 @@
 | `Corefile.example` | `Corefile` | DNS 規則 | 換網段或閘道 |
 | `compose.yaml` | 不用放，建立應用程式時上傳 | 容器設定與版本 | 升級 |
 
-`Corefile` 裡兩個不明顯的設定:
+`Corefile` 裡三個不明顯的設定:
 
 - `ttl 60`:用戶端最多記住 60 秒。預設是 3600 秒，換 IP 後用戶端可能用舊 IP 一小時。
 - `rewrite … SERVFAIL NXDOMAIN`:查不存在的名稱時回「沒有這個名稱」。不加會回「伺服器故障」。
+  - 代價:`lab.hosts` 讀不到時，也會回「沒有這個名稱」。所以**所有實驗室名稱都變成 `NXDOMAIN` 時，先檢查 `lab.hosts` 的權限**。
+  - 每查一次不存在的名稱，紀錄會多一行 `[ERROR] … no next plugin found`,不是故障。
+- `max_concurrent 1000`:閘道若把查詢轉回 NAS,一個查詢會在兩邊無限來回。這個上限讓它很快停下，實驗室名稱不受影響。
 
 這裡只有範例(`192.0.2.x`)。真實的 `lab.hosts` 和 `Corefile` 放私有 repo,那份是正本。
 
 ## 限制
 
 - **每台有名稱的機器都要在 DHCP 綁定 IP**。NAS 內建的 DHCP 不會更新 DNS,IP 變了，名稱就會指錯。
-- NAS 停機時，名稱解析會一起停，包含外部網站(見 #71)。
+- NAS 停機時，名稱解析會一起停，包含外部網站(見 #71)。這時要用 IP 連線，管理員手邊要有一份 NAS、閘道和節點的 IP。
+- **閘道的上游 DNS 不能設成 NAS**,否則外部名稱全部查不到。
+- NAS 自己和 NAS 上的容器不會自動用這個 DNS。要用實驗室名稱的容器(例如監控)，在它的 `compose.yaml` 指定 NAS 的 IP:
+
+  ```yaml
+  services:
+    <服務>:
+      dns:
+        - <NAS_IP>
+  ```
+
+  `network_mode: host` 的容器也可以這樣設。這個 DNS 停掉時，那個容器會連外部名稱都查不到。
+- 反查只涵蓋一個 `/24` 網段。網段更大時，每個 `/24` 都要加一個 `….in-addr.arpa`。
 - 用戶端的次要 DNS 要留空。填了不認得實驗室名稱的 DNS,結果會時好時壞。
 - 能改 `lab.hosts` 的人，可以把名稱指到別的機器，所以資料夾只給管理員寫入。
 - 只聽 `Corefile` 裡 `bind` 的位址。QuTS hero 自己的 dnsmasq 已經用了虛擬網路的 53 埠，不能聽全部位址。
@@ -40,10 +55,10 @@
 
 先決條件:NAS 已經是固定 IP。
 
-1. File Station:在 `Container` 建立 `dns` 資料夾，權限設成管理員可讀寫、其他人唯讀。容器用一般使用者執行，**兩個檔案都要讓其他人可讀**。`lab.hosts` 讀不到時沒有任何錯誤訊息：改了不生效，重新啟動後實驗室名稱全部查不到。
+1. File Station:在 `Container` 建立 `dns` 資料夾，權限設成管理員可讀寫、其他人唯讀。容器用一般使用者(映像檔預設的 UID 65532)執行，**兩個檔案都要讓其他人可讀**。只改 `dns` 這個子資料夾，**不要放寬上層 `Container` 的權限**,裡面有其他服務的密碼和金鑰。`lab.hosts` 讀不到時沒有任何錯誤訊息：改了不生效，重新啟動後實驗室名稱全部查不到。
 2. 放入 `Corefile` 和 `lab.hosts`。用範例的話要改:
    - `bind`:NAS 的 IP。兩段都要改。
-   - `forward`:閘道的 IP。
+   - `forward`:閘道的 IP。先確認閘道的上游 DNS 不是 NAS。
    - `2.0.192.in-addr.arpa`:網段前三碼倒過來寫，例如 `192.0.2.x` 是 `2.0.192`。
 3. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。
 4. 在別台機器確認，兩個都要有 IP:
@@ -55,7 +70,7 @@
 
 5. 通過後，才在 DHCP 伺服器把主要 DNS 設成 NAS 的 IP、DNS 尾碼設成 `lab.internal`。有尾碼才能只打 `node-01`。
 
-容器一直重新啟動時，看它的紀錄。`cannot assign requested address` 表示 `bind` 的 IP 不是 NAS 的 IP,或 NAS 還沒拿到這個 IP。後者等 IP 出現，容器會自己恢復。
+容器一直重新啟動時，看它的紀錄。`cannot assign requested address` 表示 `bind` 的 IP 不是 NAS 的 IP,或 NAS 還沒拿到這個 IP。後者等 IP 出現，容器會自己恢復。`permission denied` 或 `operation not permitted` 表示容器不能用 53 埠，確認 `compose.yaml` 的 `NET_BIND_SERVICE` 還在。
 
 ## 維護
 
@@ -69,7 +84,7 @@
 
 格式錯誤的那一行會被忽略，不影響其他行，紀錄裡也不會有警告，所以改完要用 `dig` 查一次。
 
-**升級**:改 `compose.yaml` 的版本，在 Container Station 重建應用程式。版本固定，不會自動更新。
+**升級**:改 `compose.yaml` 的版本，在 Container Station 重建應用程式。版本固定，不會自動更新。`@sha256:…` 要一起換，新的值用 `docker buildx imagetools inspect coredns/coredns:<版本>` 的 `Digest`。升級前先跑 `dns/test/run.sh`。
 
 ## 還原
 
@@ -95,8 +110,27 @@
 | 混入格式錯誤的行(IP 打錯、缺名稱) | 只有那幾行無效，其他行正常 |
 | `lab.hosts` 權限改成 600 | 沿用舊內容，新的一行不生效;重新啟動後實驗室名稱全部查不到;改回 644 後恢復 |
 
+不存在的名稱，比較過的寫法(都用 CoreDNS 1.15.0 實測):
+
+| 寫法 | 正常時 | `lab.hosts` 在啟動時讀不到 |
+|---|---|---|
+| `rewrite`(採用) | 全部正確 | 實驗室名稱 `NXDOMAIN`,外部正常 |
+| `hosts` 加 `fallthrough`,再用 `template` 回 `NXDOMAIN` | **存在的名稱也變成 `NXDOMAIN`**。`template` 固定比 `hosts` 先執行，和 `Corefile` 裡的順序無關 | 同左 |
+| `hosts` 加 `fallthrough`,再用 `file` 接一個空的區域檔 | 正確，但多一個檔案要維護 | 實驗室名稱 `NXDOMAIN`,外部正常 |
+| 用 `import` 把 `lab.hosts` 併入 `Corefile` | (和 `template` 一起測，沒有單獨測) | 紀錄有明確錯誤，但**容器起不來，外部名稱也全部查不到** |
+
+轉送迴圈，閘道把查詢轉回 NAS 時查 3 個外部名稱:
+
+| 設定 | 結果 |
+|---|---|
+| 沒有上限 | 逾時或 `SERVFAIL`,閘道收到數萬個查詢，CPU 約 100%、記憶體 460 MB |
+| `max_concurrent 1000`(採用) | 立刻回 `REFUSED`,閘道收到 3000 個查詢，實驗室名稱正常 |
+| `loop` 外掛 | 容器自己結束、一直重新啟動，實驗室名稱也查不到，所以不用 |
+
+這些檢查可以重跑:`dns/test/run.sh`(需要 docker,會建立 `192.0.2.0/24` 的測試網路，結束後自動刪除)。
+
 還沒驗證:
 
-- 在 NAS 上部署，包含 `network_mode: host` 和系統的 dnsmasq 同時使用 53 埠。
+- 在 NAS 上部署，包含 `network_mode: host` 和系統的 dnsmasq 同時使用 53 埠，以及一般使用者綁定 53 埠。docker 裡已用和主機相同的埠號限制(1024 以下要權限)測過可以綁定。
 - Text Editor 存檔後的權限與是否生效。
 - NAS 的 DHCP 發出 DNS 與 DNS 尾碼。
