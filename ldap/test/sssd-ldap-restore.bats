@@ -159,3 +159,27 @@ precheck() {
     run precheck
     [[ "$output" == *"NO "*"不需要移除"* ]]
 }
+
+@test "還原後 sssd 啟動失敗,再移除一次也不能刪掉原本的設定" {
+    own_sssd; : > "$T/enabled"
+    do_install 1
+    cp "$T/bin/systemctl" "$T/bin/systemctl.ok"
+    sed -i 's/^    enable) .*/    enable) exit 1 ;;/' "$T/bin/systemctl"
+    run do_remove
+    [ "$status" -ne 0 ]
+    mv "$T/bin/systemctl.ok" "$T/bin/systemctl"
+    run do_remove
+    [ "$status" -eq 0 ]
+    grep -q other.example /etc/sssd/sssd.conf
+    [ -e "$T/enabled" ]
+    [ ! -e /var/lib/install-sssd-ldap ]
+}
+
+@test "安裝後管理員自己換掉的 sssd.conf,移除時保留" {
+    do_install 1
+    echo '# admin' > /etc/sssd/sssd.conf
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/sssd/sssd.conf)" = "# admin" ]
+    [[ "$output" == *"保留"* ]]
+}
