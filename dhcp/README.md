@@ -2,6 +2,8 @@
 
 依 owner 於 2026-12-16 的決定:NAS 有內建功能就優先使用，除非官方不支援。因此實驗室網段的 DHCP 從路由器移到 QNAP 網頁內建的 DHCP 伺服器，不用容器。
 
+**這份只適用於同網段交接**:網段不變，只把 DHCP 從路由器換到 NAS。換網段時不能照填，尤其是「DNS 指向閘道」和「DNS 尾碼空白」，要改用新網段的值，見 [#70](https://github.com/ycpss91255-lab/nas_setup/issues/70)。
+
 各節點的 IP、閘道、DNS 與 24 小時租約維持原樣。DNS 仍由路由器提供，這次不切換。真實保留清單放在私有的「實驗室資源 repo」，這裡只放公開範例:路由器 `192.0.2.1`、NAS `192.0.2.2`。
 
 相關議題:[DHCP #72](https://github.com/ycpss91255-lab/nas_setup/issues/72)、[目標架構 #70](https://github.com/ycpss91255-lab/nas_setup/issues/70)、[NAS 停機時的韌性 #71](https://github.com/ycpss91255-lab/nas_setup/issues/71)。
