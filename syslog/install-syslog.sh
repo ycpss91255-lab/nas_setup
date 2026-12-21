@@ -163,6 +163,15 @@ restart_rsyslog() {
     fi
 }
 
+# rsyslog drops root after start ($PrivDropToUser, syslog on Ubuntu) and has to
+# be able to write the disk queue
+make_spool() {
+    local u g
+    u="$(awk '$1=="$PrivDropToUser" {print $2}' /etc/rsyslog.conf 2>/dev/null || true)"
+    g="$(awk '$1=="$PrivDropToGroup" {print $2}' /etc/rsyslog.conf 2>/dev/null || true)"
+    install -d -m 700 -o "${u:-root}" -g "${g:-root}" "$SPOOL"
+}
+
 # --- install on THIS machine (root) -----------------------------------------
 install_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here --nas <NAS_IP>"
@@ -174,7 +183,7 @@ install_here() {
         apt_q update
         apt_q install rsyslog
     fi
-    install -d -m 700 "$SPOOL"
+    make_spool
 
     local tz_changed=0
     if set_timezone "$TZONE"; then tz_changed=1; fi
