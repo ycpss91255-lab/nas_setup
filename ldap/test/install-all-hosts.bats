@@ -1,0 +1,35 @@
+#!/usr/bin/env bats
+
+setup() {
+    T="$(mktemp -d)"; export T
+    mkdir -p "$T/r/ldap" "$T/r/syslog" "$T/r/monitor/client"
+    cp /repo/ldap/install-all.sh "$T/r/ldap/"
+    for s in ldap/install-sssd-ldap ldap/fix-local-uid ldap/install-nas-folders syslog/install-syslog \
+             monitor/client/install-node-exporter ldap/install-docker-access; do
+        cat > "$T/r/$s.sh" <<'SH'
+#!/bin/bash
+echo "STEP $(basename "$0" .sh) $*"
+echo "KEYS $(ls "$INSTALL_ALL_SECRETS" | tr '\n' ' ')"
+SH
+    done
+}
+teardown() { rm -rf "$T"; }
+
+all() {
+    printf 'a\nb\nc\nd\ne\n' | bash "$T/r/ldap/install-all.sh" --nas 192.0.2.10 --domain example.com \
+        --host "$1" --ldap-admin alice --allow-groups g --sudo-groups g -y --password-stdin
+}
+
+@test "--host 逗號後有空白時,密碼檔名稱和機器位址一致" {
+    run all "admin@192.0.2.21, 192.0.2.22 ,node3"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"KEYS bind host-192.0.2.21 host-192.0.2.22 host-node3 "* ]]
+    [[ "$output" == *"STEP fix-local-uid --host alice@192.0.2.21,alice@192.0.2.22,alice@node3"* ]]
+}
+
+@test "--host 只有空白的項目略過" {
+    run all "admin@192.0.2.21, "
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"STEP install-sssd-ldap"*"--host admin@192.0.2.21 "* ]]
+}
