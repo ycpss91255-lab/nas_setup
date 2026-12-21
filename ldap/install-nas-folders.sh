@@ -73,6 +73,7 @@ ARG_SHARED=()            # --shared FOLDER:REL as given
 P_KIND=()                # parsed mappings: personal|shared
 P_FOLDER=()
 P_REL=()
+BUSY=()                  # old mounts that are still in use (write_fstab)
 RETIRED=()               # old paths inside home that a new mapping replaced
 ARG_HOSTS=()
 ASSUME_YES=0
@@ -281,12 +282,46 @@ write_conf() {
     chmod 644 "$CONF"
 }
 
+# live_mounts: "TARGET SOURCE OPTIONS" of the NFS mounts under MNT_BASE. Reads
+# the mount table only: touching the path would hang on a NAS that is gone.
+live_mounts() {
+    { findmnt -rn -t nfs,nfs4 -o TARGET,SOURCE,OPTIONS 2>/dev/null || true; } \
+        | awk -v b="${MNT_BASE}/" 'index($1, b)==1'
+}
+live_source() { live_mounts | awk -v m="$1" '$1==m{s=$2} END{print s}'; }
+
+# mount_current TARGET SOURCE: the live mount is SOURCE, and still at the
+# address its name resolves to now (a name can move to another IP)
+mount_current() {
+    local addr ips
+    [ "$(live_source "$1")" = "$2" ] || return 1
+    addr="$(live_mounts | awk -v m="$1" '$1==m{o=$3} END{print o}' | tr ',' '\n' | sed -n 's/^addr=//p')"
+    ips="$({ getent ahosts "${2%%:/*}" 2>/dev/null || true; } | awk '{print $1}')"
+    [ -z "$addr" ] || [ -z "$ips" ] || grep -qxF "$addr" <<< "$ips"
+}
+
+# release_mount TARGET: unmount it if nobody uses it; 1 = in use, left as is.
+# .mount first: stopping the .automount detaches a busy mount (lazy umount).
+release_mount() {
+    local m="$1"
+    if [ -n "$(live_source "$m")" ]; then
+        timeout 60 systemctl stop "$(systemd-escape -p --suffix=mount "$m")" >/dev/null 2>&1 || true
+        [ -z "$(live_source "$m")" ] || return 1
+    fi
+    systemctl stop "$(systemd-escape -p --suffix=automount "$m")" >/dev/null 2>&1 || true
+}
+
+# mounts that are still in use are left alone and listed in BUSY
 write_fstab() {
-    local i tmp m keep old=()
+    local i tmp m keep src old=()
+    BUSY=()
     log "更新 $FSTAB(自動掛載到 ${MNT_BASE}/)"
-    while read -r _ m _; do
-        [[ "$m" == "$MNT_BASE"/* ]] && old+=("$m")
-    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
+    while read -r m; do old+=("$m"); done < <(
+        {
+            awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/ {print $2}' "$FSTAB" \
+                | awk -v b="${MNT_BASE}/" 'index($1, b)==1'
+            live_mounts | awk '{print $1}'
+        } | sort -u)
     [ -f "${FSTAB}.bak-nas-folders" ] || cp -a "$FSTAB" "${FSTAB}.bak-nas-folders"
     tmp="$(mktemp)"
     awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"
@@ -303,27 +338,35 @@ write_fstab() {
     done
     findmnt --verify --tab-file "$tmp" >/dev/null 2>&1 || warn "findmnt --verify 對新的 fstab 有意見,請檢查"
     cat "$tmp" > "$FSTAB"; rm -f "$tmp"
-    # mounts dropped from the config: stop and remove them
+    # drop mounts that are not in the config any more or point to another NAS
     for m in "${old[@]}"; do
-        keep=0
-        for i in "${!P_FOLDER[@]}"; do [ "$m" = "${MNT_BASE}/${P_FOLDER[$i]}" ] && keep=1; done
-        [ "$keep" -eq 1 ] && continue
-        log "停用不再使用的掛載:$m"
-        systemctl stop "$(systemd-escape -p --suffix=automount "$m")" "$(systemd-escape -p --suffix=mount "$m")" >/dev/null 2>&1 || true
-        findmnt -n "$m" >/dev/null 2>&1 && { umount "$m" 2>/dev/null || umount -l "$m" || true; }
-        findmnt -n "$m" >/dev/null 2>&1 || rmdir "$m" 2>/dev/null || true
+        keep=0; src="$(live_source "$m")"
+        for i in "${!P_FOLDER[@]}"; do
+            [ "$m" = "${MNT_BASE}/${P_FOLDER[$i]}" ] || continue
+            keep=1
+            [ -z "$src" ] || mount_current "$m" "${NAS_HOST}:/${P_FOLDER[$i]}" || keep=2
+        done
+        [ "$keep" -ne 1 ] || continue
+        if [ "$keep" -eq 2 ]; then log "卸載舊的 $m($src)"; else log "停用不再使用的掛載:$m"; fi
+        if ! release_mount "$m"; then
+            BUSY+=("$m")
+            warn "使用中,沒有卸載:$m 還連著 $src"
+        elif [ "$keep" -eq 0 ]; then
+            rmdir "$m" 2>/dev/null || true
+        fi
     done
     systemctl daemon-reload
     systemctl restart remote-fs.target
 }
 
-# test each mount: trigger the automount, it must become nfs4
+# test each mount: trigger the automount, it must become nfs4 from this NAS
 test_mounts() {
-    local i m ok=1
+    local i m b ok=1
     for i in "${!P_FOLDER[@]}"; do
         m="${MNT_BASE}/${P_FOLDER[$i]}"
+        for b in "${BUSY[@]}"; do [ "$b" != "$m" ] || continue 2; done
         timeout 20 stat "$m/." >/dev/null 2>&1 || true
-        if findmnt -n -t nfs4 "$m" >/dev/null 2>&1; then
+        if mount_current "$m" "${NAS_HOST}:/${P_FOLDER[$i]}"; then
             log "掛載成功:$m"
         else
             warn "掛載失敗:$m(NAS 的 NFS 主機存取有沒有開放 $(hostname)?資料夾 ${P_FOLDER[$i]} 存在嗎?)"
@@ -492,6 +535,7 @@ install_tool() {
     write_hook
     write_pam
     test_mounts || die "掛載有問題,登入設定已裝好,修好 NAS 端後重新登入即可"
+    [ ${#BUSY[@]} -eq 0 ] || die "還有使用中的舊掛載:${BUSY[*]}。設定已更新,關閉使用它們的程式後重跑,或重新開機"
     log "$(hostname) 完成。LDAP 使用者下次登入時會自動建立資料夾與連結。"
 }
 
