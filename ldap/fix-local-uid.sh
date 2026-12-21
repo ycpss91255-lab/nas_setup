@@ -26,9 +26,12 @@
 # 群組 100(users)的所有成員都會被移出這個群組;主要群組(id -g)是 100 或 0
 # 的帳號,主要群組改成自己的同名群組(沒有就建立)。
 # 帳號名稱、密碼、sudo 等其他設定都不變。
-# 略過清單(CFG_SKIP_DIRS,預設 /var/lib/docker、/var/lib/containerd):改號與併入
-# LDAP 掃描全機檔案時不進入這些目錄,也略過掛在它們底下的掛載點;那裡的檔案屬於
-# 容器裡的使用者(映像層、volume),不屬於主機上的本機帳號。
+# 容器裡的使用者編號常常也是 1000,但不屬於主機上的本機帳號,改號與併入 LDAP 都不動:
+#   - 檔案:掃描全機時不進入略過清單的目錄,也略過掛在它們底下的掛載點。清單是
+#     CFG_SKIP_DIRS(預設 docker、containerd、K3s、kubelet 的資料目錄),加上從設定
+#     讀到的 docker data-root 與 k3s data-dir
+#   - 程序:cgroup 屬於 docker、K3s 等系統容器的程序不結束(使用者自己跑的 rootless
+#     容器在 user.slice 底下,仍算他的程式)
 # 之後新增的本機帳號也從新編號開始、不加入群組 100:
 #   /etc/login.defs   UID_MIN、GID_MIN(useradd 用)
 #   /etc/adduser.conf FIRST_UID、FIRST_GID、USERS_GID=-1(adduser 用)
@@ -63,7 +66,7 @@ set -euo pipefail
 CFG_HOSTS=""          # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_UID=5000          # --uid,改號從這個編號開始
 CFG_YES=0             # 1 = 所有確認自動回答 y
-CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd"  # 掃描全機檔案時略過的目錄,逗號分隔
+CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd,/var/lib/rancher,/var/lib/kubelet"  # 掃描全機檔案時略過的目錄,逗號分隔
 # =========================================================================
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -211,6 +214,26 @@ local_mounts() {
         | while IFS= read -r m; do skipped_dir "$m" || printf '%s\n' "$m"; done
 }
 
+# container data moved elsewhere: docker data-root, k3s data-dir
+container_data_dirs() {
+    sed -nE 's/.*"data-root"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' /etc/docker/daemon.json 2>/dev/null || true
+    sed -nE "s/^[[:space:]]*[\"']?data-dir[\"']?[[:space:]]*:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\1/p" \
+        /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/*.yaml 2>/dev/null || true
+    cat /etc/systemd/system/k3s*.service /etc/systemd/system/k3s*.service.d/*.conf 2>/dev/null | tr -d "\\\\\"'" | tr '\n=' '  ' \
+        | grep -oE -- '(--data-dir|[[:space:]]-d)[[:space:]]+/[^[:space:]]+' | awk '{print $2}' || true
+}
+
+# add what container_data_dirs finds and the targets of symlinks (find and the
+# mount table use the real path)
+complete_skip_dirs() {
+    local d r
+    while IFS= read -r d; do d="${d%/}"; [[ "$d" == /?* ]] && SKIP_DIRS+=("$d"); done < <(container_data_dirs)
+    for d in "${SKIP_DIRS[@]}"; do
+        r="$(readlink -f "$d" 2>/dev/null || true)"
+        [ -z "$r" ] || [ "$r" = "$d" ] || [ "$r" = / ] || SKIP_DIRS+=("$r")
+    done
+}
+
 skipped_dir() {
     local d
     for d in "${SKIP_DIRS[@]}"; do
@@ -220,7 +243,8 @@ skipped_dir() {
 }
 
 owned_files() {
-    local m d pr=()
+    local m d pr=() SKIP_DIRS=("${SKIP_DIRS[@]}")
+    complete_skip_dirs
     for d in "${SKIP_DIRS[@]}"; do pr+=(${pr[0]+-o} -path "$d"); done
     while IFS= read -r m; do
         if [ ${#pr[@]} -gt 0 ]; then
@@ -231,15 +255,32 @@ owned_files() {
     done < <(local_mounts)
 }
 
+proc_cgroup() { cat "/proc/$1/cgroup" 2>/dev/null; }
+
+# in_container PID: runs in a container of the system (docker, K3s, ...); a
+# user's own rootless container lives under user.slice and does not count
+in_container() {
+    proc_cgroup "$1" | grep -v '/user\.slice/' \
+        | grep -qE '/(docker|kubepods|cri-containerd|containerd|k8s\.io|crio|libpod|nerdctl)[-/.]'
+}
+
+# processes with uid $1, without the ones in containers
+user_pids() {
+    local p
+    for p in $(pgrep -u "$1" || true); do in_container "$p" || echo "$p"; done
+}
+
 stop_user() {
     local u="$1" old="$2" i
     loginctl terminate-user "$u" 2>/dev/null || true
-    for i in 1 2 3 4 5; do pgrep -u "$old" >/dev/null || break; sleep 1; done
-    if pgrep -u "$old" >/dev/null; then
-        pkill -TERM -u "$old" || true; sleep 2
-        pkill -KILL -u "$old" || true; sleep 1
+    for i in 1 2 3 4 5; do [ -n "$(user_pids "$old")" ] || break; sleep 1; done
+    if [ -n "$(user_pids "$old")" ]; then
+        # shellcheck disable=SC2046
+        kill -TERM $(user_pids "$old") 2>/dev/null || true; sleep 2
+        # shellcheck disable=SC2046
+        kill -KILL $(user_pids "$old") 2>/dev/null || true; sleep 1
     fi
-    ! pgrep -u "$old" >/dev/null
+    [ -z "$(user_pids "$old")" ]
 }
 
 fix_user() {
