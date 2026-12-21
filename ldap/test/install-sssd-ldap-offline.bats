@@ -42,3 +42,10 @@ PY
     write_sssd_conf
     [ "$(conf_value domain/example.com cache_credentials)" = false ]
 }
+
+@test "每次登入都重新查群組，有執行中的程式也一樣" {
+    write_sssd_conf
+    run conf_value pam pam_initgroups_scheme
+    echo "$output"
+    [ "$output" = always ]
+}
