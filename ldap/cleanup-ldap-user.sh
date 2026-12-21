@@ -28,6 +28,7 @@
 #   --tls-reqcert MODE     never|allow|try|demand。預設 allow
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
+# 有機器被跳過或失敗時,結束碼是 1;他沒留下東西的機器不算。
 set -euo pipefail
 
 # ===== 預設值(可以直接改)=================================================
@@ -79,7 +80,8 @@ read_secret() {
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 # --- on the target (root): survey / clean ------------------------------------
-# survey USER: prints "uid=N" plus what would be removed; exit 1 = refuse
+# survey USER: prints "uid=N" plus what would be removed;
+# exit 1 = refuse, 2 = nothing left by that user
 survey_here() {
     local u="$1" home uid
     valid_name "$u" || { echo "使用者名稱不正確"; return 1; }
@@ -97,7 +99,7 @@ survey_here() {
         # no home: fall back to the sssd cache (may still know the uid)
         uid="$(getent passwd "$u" | cut -d: -f3 || true)"
     fi
-    [ -n "$uid" ] || { echo "沒有找到 ${u} 留下的東西"; return 1; }
+    [ -n "$uid" ] || { echo "沒有找到 ${u} 留下的東西"; return 2; }
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
     if getent passwd "$uid" | grep -qv "^${u}:"; then
         echo "uid ${uid} 目前屬於其他使用者 $(getent passwd "$uid" | cut -d: -f1),不處理"; return 1
@@ -320,7 +322,7 @@ run_self() {
 }
 
 precheck() {
-    local i="$1" out
+    local i="$1" out rc=0
     REASON=""
     r_open "$i" || { REASON="SSH 密碼登入失敗"; return 1; }
     if [ "$(r_ssh "$i" 'id -u' 2>/dev/null)" = "0" ]; then
@@ -328,10 +330,12 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    if out="$(run_self "$i" survey "$TARGET_USER" 2>&1)"; then
+    out="$(run_self "$i" survey "$TARGET_USER" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
         T_INFO[i]="$out"
     else
-        REASON="$(echo "$out" | tail -n1)"; return 1
+        REASON="$(echo "$out" | tail -n1)"
+        [ "$rc" -eq 2 ] && return 2 || return 1
     fi
 }
 
@@ -353,19 +357,30 @@ remote_main() {
     confirm_deleted_on_nas
     ask_hosts
 
-    local i ok=() bad=() results=()
+    local i rc ok=() bad=() fine=() results=()
     echo
     for i in "${!T_HOST[@]}"; do
         log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        rc=0; precheck "$i" || rc=$?
+        case "$rc" in
+            0) ok+=("$i") ;;
+            2) fine+=("${T_SHOW[$i]}:$REASON") ;;
+            *) bad+=("${T_SHOW[$i]}:$REASON") ;;
+        esac
     done
-    [ ${#ok[@]} -gt 0 ] || { for i in "${bad[@]}"; do echo "  跳過    $i"; done; die "沒有需要清除的機器,沒有修改任何東西"; }
+    if [ ${#ok[@]} -eq 0 ]; then
+        for i in "${fine[@]}"; do echo "  不用清  $i"; done
+        for i in "${bad[@]}"; do echo "  跳過    $i"; done
+        [ ${#bad[@]} -gt 0 ] || { log "都不需要清除"; return 0; }
+        die "沒有可以清除的機器,沒有修改任何東西"
+    fi
 
     echo; echo "================ 摘要:清除 ${TARGET_USER} ================"
     for i in "${ok[@]}"; do
         echo " ${T_SHOW[$i]}"
         echo "${T_INFO[$i]}" | grep -v -e '^uid=' -e '^[[:space:]]*$' | sed 's/^/ /'
     done
+    for i in "${fine[@]}"; do echo " 不用清 $i"; done
     for i in "${bad[@]}"; do echo " 跳過 $i"; done
     echo " 其他地方屬於 ${TARGET_USER} 的檔案不會動"
     echo "=========================================================="
@@ -386,6 +401,8 @@ remote_main() {
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    [ ${#bad[@]} -eq 0 ] || return 1
+    for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
 main() {
