@@ -76,6 +76,7 @@
    - `Container/monitor/zabbix/access`:照[誰能看](#誰能看)寫。
    - `Container/monitor/zabbix/secrets/db_password`:資料庫密碼(隨機字串)。
    - `Container/monitor/zabbix/secrets/admin_password`:內建 Admin 帳號的新密碼，至少 16 個字元(見[內建 Admin 帳號](#內建-admin-帳號))。
+     - 不能含 `admin` 或 `zabbix`(不分大小寫),Zabbix 會拒絕。被拒絕時 `zabbix-setup` 的 log 顯示 `error: user.update: ...`,Admin **仍是預設密碼**,換掉這個檔的內容後重跑 `zabbix-setup`。
    - `Container/monitor/zabbix/secrets/ldap_bind_password`:LDAP 查詢帳號的密碼。
    - 權限(SSH 到 NAS 以管理員身分執行):
      ```sh
