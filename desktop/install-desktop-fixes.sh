@@ -361,6 +361,7 @@ apply_item() {
     local it="$1" f files=()
     case "$it" in
         spice)
+            install -d -m 700 "$STATE"; touch "$STATE/spice-masked"
             systemctl --global mask --quiet "$SPICE" && log "mask 使用者服務 $SPICE(--global)" ;;
         fusermount)
             if put_item_files fusermount; then aa_reload; fi ;;
@@ -422,8 +423,13 @@ remove_item() {
     case "$it" in
         spice)
             if [ "$(readlink "/$UD/$SPICE" 2>/dev/null)" = /dev/null ]; then
-                systemctl --global unmask --quiet "$SPICE" && log "unmask 使用者服務 $SPICE(--global)"
-            fi ;;
+                if [ -e "$STATE/spice-masked" ]; then
+                    systemctl --global unmask --quiet "$SPICE" && log "unmask 使用者服務 $SPICE(--global)"
+                else
+                    warn "沒有這支腳本 mask $SPICE 的記錄(原本就 mask,或是舊版腳本裝的),保留。要恢復就執行:sudo systemctl --global unmask $SPICE"
+                fi
+            fi
+            rm -f "$STATE/spice-masked" ;;
         greeter)
             if [ -f "/usr/share/pam-configs/$PAM_NAME" ] && cmp -s "$SRC/usr/share/pam-configs/$PAM_NAME" "/usr/share/pam-configs/$PAM_NAME"; then
                 DEBIAN_FRONTEND=noninteractive pam-auth-update --remove "$PAM_NAME" || true
