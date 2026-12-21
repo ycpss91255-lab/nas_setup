@@ -163,8 +163,6 @@ restart_rsyslog() {
     fi
 }
 
-# rsyslog drops root after start ($PrivDropToUser, syslog on Ubuntu) and has to
-# be able to write the disk queue
 make_spool() {
     local u g
     u="$(awk '$1=="$PrivDropToUser" {print $2}' /etc/rsyslog.conf 2>/dev/null || true)"
