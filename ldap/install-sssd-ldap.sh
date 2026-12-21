@@ -449,6 +449,7 @@ domains = ${SSSD_DOMAIN}
 [nss]
 
 [pam]
+offline_credentials_expiration = 30
 
 [domain/${SSSD_DOMAIN}]
 id_provider = ldap
