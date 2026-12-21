@@ -1,6 +1,6 @@
 services:
   tailscale:
-    image: tailscale/tailscale:stable
+    image: tailscale/tailscale:v1.104.7
     container_name: tailscale
     hostname: nas
     network_mode: host
