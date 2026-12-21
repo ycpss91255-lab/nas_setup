@@ -45,3 +45,26 @@ leaked() { grep -rl SECRETPW /etc/sssd /var/lib/install-sssd-ldap 2>/dev/null; }
     [ "$status" -ne 0 ]
     [ "$(cat /etc/sssd/sssd.conf)" = "# original" ]
 }
+
+@test "重跑安裝不能把自己寫的 sssd.conf 當成原檔備份" {
+    do_install 1; do_install 2
+    run ls /etc/sssd
+    [ "$output" = "sssd.conf" ]
+}
+
+@test "安裝兩次再移除,不留下查詢帳號密碼" {
+    do_install 1; do_install 2
+    [ -n "$(leaked)" ]
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ -z "$(leaked)" ]
+}
+
+@test "舊版安裝留下的密碼備份,移除時也要刪掉" {
+    do_install 1
+    cp -a /etc/sssd/sssd.conf /etc/sssd/sssd.conf.bak-sssd-ldap-0
+    echo /etc/sssd/sssd.conf.bak-sssd-ldap-0 >> /var/lib/install-sssd-ldap/state
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ -z "$(leaked)" ]
+}
