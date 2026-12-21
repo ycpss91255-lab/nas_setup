@@ -214,7 +214,6 @@ local_mounts() {
         | while IFS= read -r m; do skipped_dir "$m" || printf '%s\n' "$m"; done
 }
 
-# container data moved elsewhere: docker data-root, k3s data-dir
 container_data_dirs() {
     sed -nE 's/.*"data-root"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' /etc/docker/daemon.json 2>/dev/null || true
     sed -nE "s/^[[:space:]]*[\"']?data-dir[\"']?[[:space:]]*:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\1/p" \
@@ -223,8 +222,6 @@ container_data_dirs() {
         | grep -oE -- '(--data-dir|[[:space:]]-d)[[:space:]]+/[^[:space:]]+' | awk '{print $2}' || true
 }
 
-# add what container_data_dirs finds and the targets of symlinks (find and the
-# mount table use the real path)
 complete_skip_dirs() {
     local d r
     while IFS= read -r d; do d="${d%/}"; [[ "$d" == /?* ]] && SKIP_DIRS+=("$d"); done < <(container_data_dirs)
@@ -257,14 +254,11 @@ owned_files() {
 
 proc_cgroup() { cat "/proc/$1/cgroup" 2>/dev/null; }
 
-# in_container PID: runs in a container of the system (docker, K3s, ...); a
-# user's own rootless container lives under user.slice and does not count
 in_container() {
     proc_cgroup "$1" | grep -v '/user\.slice/' \
         | grep -qE '/(docker|kubepods|cri-containerd|containerd|k8s\.io|crio|libpod|nerdctl)[-/.]'
 }
 
-# processes with uid $1, without the ones in containers
 user_pids() {
     local p
     for p in $(pgrep -u "$1" || true); do in_container "$p" || echo "$p"; done
