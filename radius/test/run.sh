@@ -29,6 +29,9 @@ mkdir -p "$WORK/client" "$WORK/other"
 cp -r ../conf "$WORK/conf"
 bash ../make-certs.sh --out "$WORK/certs" >/dev/null
 bash ../make-certs.sh --out "$WORK/other" >/dev/null
+cp "$WORK/certs/ca.pem" "$WORK/client/ca.pem"
+RENEWED="$(bash ../make-certs.sh --out "$WORK/certs" --renew)"
+check "換發沿用原本的伺服器名稱" yes "$([[ "$RENEWED" == *radius.wifi.lan* ]] && echo yes || echo no)"
 mkdir "$WORK/conf/certs"
 cp "$WORK/certs/ca.pem" "$WORK/certs/server.pem" "$WORK/certs/server.key" "$WORK/conf/certs/"
 mkdir "$WORK/conf/secrets"
@@ -36,7 +39,6 @@ printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
 printf '%s\r\n' "$RADIUS_SECRET" > "$WORK/conf/secrets/radius_secret"
 chmod 700 "$WORK/conf/secrets"
 chmod 600 "$WORK/conf/secrets/"*
-cp "$WORK/certs/ca.pem" "$WORK/client/ca.pem"
 cp "$WORK/other/ca.pem" "$WORK/client/other.pem"
 
 supplicant() {
@@ -76,7 +78,7 @@ pap() {
 }
 udp_ports() { docker exec nas-setup-radius-test cat /proc/net/udp | awk 'NR > 1 {split($2, a, ":"); print a[2]}'; }
 
-check "EAP-TTLS:帳密正確、在群組" SUCCESS "$(wifi member)"
+check "EAP-TTLS:帳密正確、在群組(伺服器憑證換發過，裝置用原本的 CA)" SUCCESS "$(wifi member)"
 check "EAP-TTLS:密碼錯誤" FAILURE "$(wifi wrong-password)"
 check "EAP-TTLS:不在群組" FAILURE "$(wifi outsider)"
 check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
