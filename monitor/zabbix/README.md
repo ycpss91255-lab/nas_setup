@@ -9,6 +9,7 @@
 - [架構](#架構)
 - [誰能看](#誰能看)
 - [部署](#部署)
+- [HTTPS(NAS 反向代理)](#httpsnas-反向代理)
 - [登入](#登入)
 - [加減機器、改權限](#加減機器改權限)
 - [權限多久更新(provision)](#權限多久更新provision)
@@ -24,7 +25,7 @@
 
 ```
 [NAS] Container Station 應用程式 zabbix
-      zabbix-web(網頁、API,:8081)── zabbix-server ── 每分鐘 HTTP 抓 ──> 每台機器的 node-exporter(:9100/metrics)
+      zabbix-web(網頁、API)── zabbix-server ── 每分鐘 HTTP 抓 ──> 每台機器的 node-exporter(:9100/metrics)
                      │                     │
                      └──── zabbix-db(PostgreSQL)
       zabbix-setup(一次性):依私有檔建立主機、群組、角色、LDAP 設定、總覽儀表板
@@ -34,7 +35,7 @@
 - 資料來源是官方範本「Linux by Prom」,用 HTTP agent 抓每台既有的 node-exporter。節點不用裝 Zabbix agent。
 - 有 GPU 的機器另外用自訂範本抓 GPU exporter(見[GPU 範本](#gpu-範本))。
 - 機器清單是 NAS 上的私有檔 `Container/monitor/zabbix/nodes.yml`(見[部署](#部署)第 4 步)。
-- 只開一個埠：網頁 8081(NAS 上 QTS 已用 8080 / 443)。zabbix-server 的 10051 不對外開(沒有 agent 要連進來)。
+- 網頁由 NAS 內建的反向代理用 HTTPS(8444)對外，見 [HTTPS](#httpsnas-反向代理)。容器只開 `127.0.0.1:8081` 給反向代理用(NAS 上 QTS 已用 8080 / 443)。zabbix-server 的 10051 不對外開(沒有 agent 要連進來)。
 
 ## 誰能看
 
@@ -99,6 +100,7 @@
    - 先按「驗證」,看到綠勾再按「建立」。第一次會下載映像檔。
 6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts (<有 GPU 的台數> with gpu), ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
    - 因為 `zabbix-setup` 是停止狀態，應用程式清單的狀態會顯示「其他」,不是錯誤。
+7. **HTTPS**:在 NAS 加反向代理規則(見 [HTTPS](#httpsnas-反向代理)),沒做之前網頁打不開。
 
 `zabbix-setup` 第一次執行時:
 
@@ -109,9 +111,73 @@
 
 `zabbix-setup` 可以重跑，結果一樣(已存在的就更新)。
 
+## HTTPS(NAS 反向代理)
+
+登入用的是 LDAP 密碼，所以網頁只能走 HTTPS:
+
+```
+瀏覽器 ── HTTPS :8444 ──> NAS 內建反向代理 ── HTTP localhost:8081 ──> zabbix-web
+```
+
+- **為什麼用 NAS 的反向代理**:NAS 有內建就用內建。[官方文件](https://docs.qnap.com/operating-system/quts-hero/5.2.x/en-us/configuring-reverse-proxy-rule-settings-0CE50167.html)(h5.2)的規則可以收 HTTPS、轉到指定主機名稱與埠的 HTTP。容器不用自己放憑證和私鑰。Zabbix 網頁沒有用 WebSocket,目的選 HTTP 就好。
+- **擋掉舊網址**:8081 只聽 NAS 自己的 `127.0.0.1`,其他機器連 `http://<NAS>:8081` 會連線失敗。沒有做自動導向:要另外留一個 HTTP 埠，而且舊的登入頁還開著時，按登入會先把密碼用 HTTP 送出去。書籤要改成新網址。
+- `compose.yaml` 裡 `web` 為此加的設定:
+
+  | 設定 | 用途 |
+  |---|---|
+  | `HTTPS: "on"` | 反向代理用 HTTP 轉過來,Zabbix 不知道外面是 HTTPS,登入 cookie 不會有 `Secure`。這個值讓它固定加上。**有它就不能再用 HTTP 登入**(瀏覽器不會存 cookie) |
+  | `WEB_REAL_IP_HEADER`、`WEB_REAL_IP_FROM` | 從反向代理加的 `X-Forwarded-For` 取使用者的 IP,稽核紀錄才不會全部是 docker 閘道的 IP。只取最後一個值(反向代理加的),使用者自己偽造的沒有用。`0.0.0.0/0` 是因為 docker 網段不固定;只有 NAS 本機和同一個應用程式的容器連得到這個埠 |
+
+- `zabbix-setup`、`zabbix-provision` 走容器網路的 `http://web:8080`,不經過反向代理。
+
+### 設定步驟
+
+已經在用舊的 HTTP 版本時照順序做，先確認 HTTPS 能用再關 HTTP:
+
+1. **備份**:Container Station → 應用程式 `zabbix` → 編輯，把現在的 YAML 整份存起來(退回時用)。
+2. **新增規則**:控制台 → 網路與檔案服務 → 網路存取 → 反向代理 → 新增:
+
+   | 欄位 | 值 |
+   |---|---|
+   | 規則名稱 | `zabbix` |
+   | 來源:通訊協定 | HTTPS |
+   | 來源:HSTS | **不要勾**(見下面) |
+   | 來源:網域名稱 | 瀏覽器要用的 NAS 名稱(`<NAS_NAME>`) |
+   | 來源:埠 | `8444`(被占用就換一個，網址跟著改) |
+   | 存取控制 | 允許所有連線，或只允許實驗室網段的設定檔 |
+   | 目的地:通訊協定 | HTTP |
+   | 目的地:主機名稱 | `localhost`(連不到就改 `127.0.0.1`) |
+   | 目的地:埠 | `8081` |
+
+   - 進階設定不用改。
+   - HSTS 會讓瀏覽器對這個 NAS 名稱的**所有埠**都強制 HTTPS,同名稱的其他 HTTP 網頁會打不開。
+3. **確認 HTTPS**:瀏覽器開 `https://<NAS_NAME>:8444`,用 LDAP 帳號登入。不行就停在這裡，舊網址還能用。
+4. **關掉 HTTP**:應用程式 `zabbix` → 編輯，把 `web` 的 `ports` 和 `environment` 改成跟 [`compose.yaml`](compose.yaml) 一樣(`setup` 的 `LDAP_*` 不要蓋掉)→ 更新。第一次部署就直接用整份 `compose.yaml`。
+5. **再確認一次**:
+   - `https://<NAS_NAME>:8444` 能登入。
+   - 從**另一台機器**執行 `curl -m 5 http://<NAS_IP>:8081/`,要連線失敗。
+   - Zabbix「報表 → 稽核記錄」最新的登入，IP 是自己電腦的，不是 `172.x.x.1` 之類的 docker 位址。
+   - 通知大家關掉舊的分頁，書籤改成新網址。
+
+### 憑證
+
+- 用的是 NAS 的伺服器憑證(控制台 → 系統 → 安全設定 → SSL 憑證與私密金鑰)。規則裡沒有選憑證的欄位。
+- **自簽憑證**:瀏覽器會警告。連線一樣有加密，但瀏覽器沒辦法確認對方真的是 NAS。第一次看到警告時，先核對憑證的指紋跟 NAS 上的一樣，再選擇繼續;之後又突然出現警告，先問管理員，不要直接輸入密碼。
+- **名稱**:憑證認的是名稱。用 IP 開、或名稱跟憑證上的不同，就算憑證受信任也會警告。NAS 之後換網段、改用實驗室名稱時，把規則的網域名稱和憑證的名稱一起換成新名稱;網址用名稱，IP 再換也不用改。
+- 之後有實驗室共用的 CA 時，在同一頁匯入 CA 簽的憑證就好,`compose.yaml` 不用改。
+
+### 退回
+
+- **第 3 步失敗**:刪掉反向代理規則就好，其他都沒動。
+- **第 4 步之後失敗**:
+  1. 應用程式 `zabbix` → 編輯，貼回第 1 步存的 YAML → 更新。資料在 `monitor-data`,不受影響。
+  2. 舊網址 `http://<NAS_IP>:8081` 恢復。登入後又跳回登入頁時，清掉這個網站的 cookie 或開無痕視窗(瀏覽器不讓 HTTP 覆蓋 HTTPS 留下的 `Secure` cookie)。
+  3. 退回期間密碼又是沒加密的，修好後重做。
+- 只改回 `ports`、留著 `HTTPS: "on"` 會登入不了，要整份貼回去。
+
 ## 登入
 
-- 網址:`http://<NAS_IP>:8081`
+- 網址:`https://<NAS_NAME>:8444`(憑證警告見[憑證](#憑證))
 - 用 LDAP 帳號和密碼登入。第一次登入自動建立帳號，角色和 user group 依 LDAP 群組決定。
 - 語言:右上角使用者 → Profile → Language(只影響自己)。
 
@@ -207,7 +273,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ## 移除
 
-1. Container Station → 應用程式 `zabbix` → 停止 → 刪除。
+1. Container Station → 應用程式 `zabbix` → 停止 → 刪除。反向代理的 `zabbix` 規則也刪掉。
 2. File Station 刪除 `Container/monitor/zabbix`(含 `secrets`)。
 3. 不要資料的話刪除 `monitor-data/zabbix`。資料庫檔案的擁有者是容器裡的 postgres(uid 70),File Station 刪不掉時用 SSH `sudo rm -rf`。
 4. 映像檔:Container Station → 映像檔，刪除 `zabbix/zabbix-*`、`postgres`、`python`(沒有其他應用程式在用時)。
