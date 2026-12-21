@@ -32,6 +32,8 @@ CFG_YES=0      # 1 = 最後的確認自動回答 y
 
 IMAGE="prom/node-exporter:v1.13.1"
 NAME="nas-node-exporter"
+# v1.13.1 的預設值加上 nfs、nfs4(這個參數是取代預設值,換版本時要對照)
+FS_EXCLUDE='^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs|nfs4?)$'
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 WORK=""
@@ -74,10 +76,11 @@ pick_docker() {
 }
 
 install_here() {
-    local port="$1" cur out _
+    local port="$1" cur out _ args
+    args=(--path.rootfs=/host "--web.listen-address=:$port" "--collector.filesystem.fs-types-exclude=$FS_EXCLUDE")
     pick_docker
     cur="$("${DOCKER[@]}" inspect -f '{{.Config.Image}} {{join .Args " "}} uts={{.HostConfig.UTSMode}}' "$NAME" 2>/dev/null || true)"
-    if [ "$cur" = "$IMAGE --path.rootfs=/host --web.listen-address=:$port uts=host" ] \
+    if [ "$cur" = "$IMAGE ${args[*]} uts=host" ] \
        && [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
         log "$(hostname):已經在跑($IMAGE,埠 $port),不用改"
     else
@@ -87,7 +90,7 @@ install_here() {
         "${DOCKER[@]}" run -d --name "$NAME" --restart unless-stopped \
             --net host --pid host --uts=host -v /:/host:ro,rslave \
             --log-opt max-size=10m --log-opt max-file=3 \
-            "$IMAGE" --path.rootfs=/host --web.listen-address=":$port" >/dev/null
+            "$IMAGE" "${args[@]}" >/dev/null
     fi
     for _ in 1 2 3 4 5; do
         # 先存成變數再比對(直接接 grep -q 會讓 wget 收到 SIGPIPE,pipefail 判成失敗)
