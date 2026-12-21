@@ -202,7 +202,7 @@ ask_hosts() {
 }
 
 precheck() {
-    local i="$1"
+    local i="$1" rc=0
     REASON=""
     r_open "$i" || { REASON="SSH 密碼登入失敗"; return 1; }
     if [ "$(r_ssh "$i" 'id -u' 2>/dev/null)" = "0" ]; then
@@ -210,8 +210,8 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    r_ssh "$i" "[ -f '$CONF' ] || [ -f '$PAM_PROFILE' ] || grep -qxF '$FSTAB_BEGIN' '$FSTAB'" >/dev/null 2>&1 \
-        || { REASON="沒有安裝過,不需要移除"; return 1; }
+    r_ssh "$i" "[ -f '$CONF' ] || [ -f '$PAM_PROFILE' ] || grep -qxF '$FSTAB_BEGIN' '$FSTAB'" >/dev/null 2>&1 || rc=$?
+    case "$rc" in 0) ;; 255) REASON="SSH 連線中斷"; return 1 ;; *) return 2 ;; esac
 }
 
 run_on() {
@@ -239,16 +239,25 @@ remote_main() {
 
     ask_hosts
 
-    local i ok=() bad=() results=() names=()
+    local i rc ok=() bad=() fine=() results=() names=() failed=0
     echo
     for i in "${!T_HOST[@]}"; do
         log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        rc=0; precheck "$i" || rc=$?
+        case "$rc" in
+            0) ok+=("$i") ;;
+            2) fine+=("${T_SHOW[$i]}") ;;
+            *) bad+=("${T_SHOW[$i]}:$REASON") ;;
+        esac
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
+    for i in "${fine[@]}"; do echo "  不用移除  $i(沒有安裝過)"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
-    [ ${#ok[@]} -gt 0 ] || die "沒有需要移除的機器,沒有修改任何東西"
+    if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#bad[@]} -eq 0 ] && { log "都不需要移除"; exit 0; }
+        die "沒有可以移除的機器,沒有修改任何東西"
+    fi
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
     cat <<EOF
@@ -266,11 +275,12 @@ EOF
 
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
-        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
+        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
     done
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
 main() {
