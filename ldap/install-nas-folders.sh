@@ -620,7 +620,7 @@ deploy_tool() {
     ask_settings
     ask_hosts
 
-    local i ok=() bad=() results=() names=()
+    local i ok=() bad=() results=() names=() failed=0
     echo
     for i in "${!T_HOST[@]}"; do
         log "檢查 ${T_SHOW[$i]}"
@@ -637,12 +637,13 @@ deploy_tool() {
 
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
-        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
+        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
     done
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "用 LDAP 使用者重新登入目標機器後,檢查:ls -l ~/<家目錄內路徑>"
+    [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
 # --- check (on this machine) -------------------------------------------------

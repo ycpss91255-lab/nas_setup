@@ -345,7 +345,7 @@ remote_main() {
     ask_nas
     ask_hosts
 
-    local i ok=() bad=() results=() names=()
+    local i ok=() bad=() results=() names=() failed=0
     echo
     for i in "${!T_HOST[@]}"; do
         log "檢查 ${T_SHOW[$i]}"
@@ -375,12 +375,13 @@ EOF
 
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
-        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
+        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
     done
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "NAS 上的紀錄:Syslog 伺服器 → Syslog 檢視器,或共用資料夾裡的 messages 檔"
+    [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
 parse_opts() {
