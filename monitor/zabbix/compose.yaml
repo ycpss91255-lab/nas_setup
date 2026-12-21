@@ -35,7 +35,7 @@ services:
     depends_on: [server]
     group_add: ["0"]
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     environment:
       ZBX_SERVER_HOST: server
       ZBX_SERVER_NAME: Zabbix
@@ -44,6 +44,9 @@ services:
       POSTGRES_DB: zabbix
       POSTGRES_PASSWORD_FILE: /run/zabbix/secrets/db_password
       PHP_TZ: Asia/Taipei
+      HTTPS: "on"
+      WEB_REAL_IP_FROM: 0.0.0.0/0
+      WEB_REAL_IP_HEADER: X-Forwarded-For
     volumes:
       - /share/Container/monitor/zabbix/ldap.conf:/etc/openldap/ldap.conf:ro
       - /share/Container/monitor/zabbix/secrets/db_password:/run/zabbix/secrets/db_password:ro

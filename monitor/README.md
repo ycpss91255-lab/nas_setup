@@ -20,7 +20,7 @@
 
 ```
 [server] NAS 的 Container Station 應用程式 zabbix
-         zabbix-web(網頁、LDAP 登入,:8081)── zabbix-server ── 每分鐘 HTTP 抓 ──┐
+         zabbix-web(網頁、LDAP 登入)── zabbix-server ── 每分鐘 HTTP 抓 ─────────┐
                                                                                  ▼
 [client] 每台機器                                              nas-node-exporter 容器(:9100/metrics)
 ```
@@ -29,7 +29,7 @@
 |---|---|---|
 | node_exporter | 回答「這台現在的狀態」,不存資料 | 每台機器,一個容器 |
 | GPU exporter | 回答「這台 GPU 現在的狀態」,不存資料 | 有 NVIDIA GPU 的機器,一個 systemd 服務(見 [GPU](#gpu)) |
-| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,開 8081 |
+| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,網頁經過 NAS 反向代理用 HTTPS 8444 |
 
 - **node-exporter 用 docker**:client 只有一個容器和它的映像檔,不裝套件、不改系統設定。
 - **GPU exporter 用 systemd**:容器要讀 GPU 得先裝 NVIDIA container toolkit(Jetson 還要掛 jtop 的 socket),所以改成固定版本的檔案加 systemd 服務,用非 root 的系統帳號跑。
