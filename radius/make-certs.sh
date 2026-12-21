@@ -9,7 +9,7 @@
 #   server.key  伺服器私鑰：上傳到 NAS
 #   server.pem  伺服器憑證：上傳到 NAS
 #
-# --renew:沿用現有 CA,只換發伺服器憑證(手機/電腦不用重新設定)。
+# --renew:沿用現有 CA 和伺服器名稱，只換發伺服器憑證(手機/電腦不用重新設定)。
 set -euo pipefail
 
 # ── 預設值(留空 = 沒給參數時詢問)──
@@ -19,7 +19,7 @@ CFG_CA_DAYS=3650             # CA 10 年
 CFG_SERVER_DAYS=825          # 伺服器憑證：Apple 上限 825 天
 IMAGE="freeradius/freeradius-server:3.2.11"
 
-OUT="$CFG_OUT"; NAME="$CFG_NAME"; RENEW=0
+OUT="$CFG_OUT"; NAME=""; RENEW=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
@@ -37,7 +37,9 @@ OUT="$(cd "$OUT" && pwd)"
 
 if [ "$RENEW" = 1 ]; then
     [ -s "$OUT/ca.key" ] && [ -s "$OUT/ca.pem" ] || { echo "--renew 需要 $OUT 裡已有 ca.key、ca.pem" >&2; exit 1; }
+    [ -s "$OUT/server.pem" ] || [ -n "$NAME" ] || { echo "$OUT 裡沒有 server.pem,不知道原本的名稱，請加 --name" >&2; exit 1; }
 else
+    NAME="${NAME:-$CFG_NAME}"
     for f in ca.key ca.pem server.key server.pem; do
         [ -e "$OUT/$f" ] && { echo "$OUT/$f 已存在。要換發伺服器憑證請加 --renew;要全部重做請先自己移走舊檔" >&2; exit 1; }
     done
@@ -70,6 +72,16 @@ trap finish EXIT
 trap "exit 1" HUP INT TERM
 
 if [ "$RENEW" = 1 ]; then
+    if [ -s server.pem ]; then
+        current="$(openssl x509 -in server.pem -noout -ext subjectAltName | sed -n "s/^ *DNS:\([^, ]*\).*/\1/p")"
+        [ -n "$current" ] || { echo "讀不到 server.pem 的伺服器名稱" >&2; exit 1; }
+        if [ "${NAME:-$current}" != "$current" ]; then
+            echo "現有憑證的名稱是 $current,和 --name $NAME 不同。換名稱後，已設定的裝置都會連不上" >&2
+            echo "確定要換:先移走 server.pem、server.key 再重跑，並通知所有人改設定" >&2
+            exit 1
+        fi
+        NAME="$current"
+    fi
     cp ca.key ca.pem "$T/"
 else
     openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$CA_DAYS" \
@@ -102,6 +114,7 @@ mv -f "$T/server.key" server.key
 mv -f "$T/server.pem" server.pem
 REPLACING=0
 
+echo "伺服器名稱:     $NAME"
 echo "伺服器憑證到期:$(openssl x509 -in server.pem -noout -enddate | cut -d= -f2)"
 echo "CA 到期:        $(openssl x509 -in ca.pem -noout -enddate | cut -d= -f2)"
 '
