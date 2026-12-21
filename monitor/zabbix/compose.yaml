@@ -49,7 +49,7 @@ services:
       - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
     logging: *log
   setup:
-    image: python:3.13-alpine
+    image: python:3.13.18-alpine
     container_name: zabbix-setup
     restart: "no"
     depends_on: [web]
@@ -70,7 +70,7 @@ services:
       - /share/Container/monitor/zabbix/nodes.yml:/run/zabbix/nodes.yml:ro
     logging: *log
   provision:
-    image: python:3.13-alpine
+    image: python:3.13.18-alpine
     container_name: zabbix-provision
     restart: unless-stopped
     depends_on: [web]
