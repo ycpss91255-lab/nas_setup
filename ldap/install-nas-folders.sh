@@ -282,16 +282,12 @@ write_conf() {
     chmod 644 "$CONF"
 }
 
-# live_mounts: "TARGET SOURCE OPTIONS" of the NFS mounts under MNT_BASE. Reads
-# the mount table only: touching the path would hang on a NAS that is gone.
 live_mounts() {
     { findmnt -rn -t nfs,nfs4 -o TARGET,SOURCE,OPTIONS 2>/dev/null || true; } \
         | awk -v b="${MNT_BASE}/" 'index($1, b)==1'
 }
 live_source() { live_mounts | awk -v m="$1" '$1==m{s=$2} END{print s}'; }
 
-# mount_current TARGET SOURCE: the live mount is SOURCE, and still at the
-# address its name resolves to now (a name can move to another IP)
 mount_current() {
     local addr ips
     [ "$(live_source "$1")" = "$2" ] || return 1
@@ -300,8 +296,6 @@ mount_current() {
     [ -z "$addr" ] || [ -z "$ips" ] || grep -qxF "$addr" <<< "$ips"
 }
 
-# release_mount TARGET: unmount it if nobody uses it; 1 = in use, left as is.
-# .mount first: stopping the .automount detaches a busy mount (lazy umount).
 release_mount() {
     local m="$1"
     if [ -n "$(live_source "$m")" ]; then
@@ -311,7 +305,6 @@ release_mount() {
     systemctl stop "$(systemd-escape -p --suffix=automount "$m")" >/dev/null 2>&1 || true
 }
 
-# mounts that are still in use are left alone and listed in BUSY
 write_fstab() {
     local i tmp m keep src old=()
     BUSY=()
