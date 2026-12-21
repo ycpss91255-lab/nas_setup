@@ -81,7 +81,6 @@ for u in "${USERS[@]}"; do
     echo
     read_secret pw "${u} 的密碼:"
     [ -n "$pw" ] || { bad+=("$u:密碼是空的"); continue; }
-    # base64 has "+", "/" and "=": curl encodes it (no trailing newline in the file)
     ( umask 077; printf '%s' "$pw" | base64 -w0 > "$WORK/pwd" )
     pw=""
     resp="$(curl -sk --max-time 20 --data "user=$u" --data-urlencode pwd@"$WORK/pwd" --data remme=0 "${BASE}/cgi-bin/authLogin.cgi" || true)"
