@@ -430,8 +430,9 @@ choose_groups() {
 backup() {
     local f="$1"
     grep -q "^${f}.bak-sssd-ldap-" "$STATE_FILE" 2>/dev/null && return 0
-    [ -e "$f" ] && cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" && echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
-    return 0
+    [ -e "$f" ] || return 0
+    cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" || die "無法備份 $f,停止(沒有修改它)"
+    echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
 }
 
 write_sssd_conf() {
