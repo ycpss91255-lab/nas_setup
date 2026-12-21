@@ -142,6 +142,9 @@ done
 [ -n "$LDAP_ADMIN" ]   || LDAP_ADMIN="$CFG_LDAP_ADMIN"
 [ -n "$ALLOW_GROUPS" ] || ALLOW_GROUPS="$CFG_ALLOW_GROUPS"
 if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
+_hosts=()
+for h in "${HOSTS[@]}"; do h="${h//[[:space:]]/}"; [ -z "$h" ] || _hosts+=("$h"); done
+HOSTS=("${_hosts[@]}")
 if [ "$SUDO_SET" -eq 0 ] && [ -n "$CFG_SUDO_GROUPS" ]; then
     SUDO_GROUPS="$CFG_SUDO_GROUPS"; [ "$SUDO_GROUPS" != "none" ] || SUDO_GROUPS=""; SUDO_SET=1
 fi
