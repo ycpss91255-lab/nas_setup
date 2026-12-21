@@ -14,10 +14,11 @@
 #
 # 會做的事:
 #   - 停用 sssd
-#   - 還原 /etc/nsswitch.conf(拿掉 sss)
+#   - 從 /etc/nsswitch.conf 拿掉安裝時加的 sss(安裝前就有的、其他行都不動)
 #   - 停用 PAM mkhomedir(只有當初是安裝腳本啟用的才停)
 #   - 刪除 /etc/sudoers.d/90-ldap-groups
-#   - 刪除 /etc/sssd/sssd.conf(裡面有查詢帳號密碼)與 sssd 快取(含離線登入用的密碼雜湊)
+#   - 刪除 /etc/sssd/sssd.conf(裡面有查詢帳號密碼)與 sssd 快取(含離線登入用的密碼雜湊);
+#     安裝前就有別的 sssd.conf 時還原它,原本有啟用 sssd 就重新啟用
 # 不會做的事:移除套件、刪除 /home 底下 LDAP 使用者的家目錄。
 #
 # 參數
@@ -73,10 +74,14 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
-    if [ ! -f "$STATE_FILE" ] && [ ! -f "$SSSD_CONF" ]; then
-        log "$(hostname) 沒有安裝紀錄,也沒有 $SSSD_CONF,不需要移除"
+    if [ ! -f "$STATE_FILE" ] && ! is_managed "$SSSD_CONF"; then
+        log "$(hostname) 沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"
         return 0
     fi
+    local orig recorded=0
+    orig="$(sed -n "s|^\(${SSSD_CONF}\.bak-sssd-ldap-.*\)|\1|p" "$STATE_FILE" 2>/dev/null | head -n1 || true)"
+    if [ ! -f "$orig" ] || is_managed "$orig"; then orig=""; fi
+    if grep -qx "recorded=1" "$STATE_FILE" 2>/dev/null; then recorded=1; fi
 
     log "停用 sssd"
     systemctl disable --now sssd >/dev/null 2>&1 || true
@@ -96,14 +101,16 @@ remove_here() {
         DEBIAN_FRONTEND=noninteractive pam-auth-update --disable mkhomedir || true
     fi
 
-    local nss_bak=""
-    [ -f "$STATE_FILE" ] && nss_bak="$(grep -m1 '^/etc/nsswitch.conf.bak-sssd-ldap-' "$STATE_FILE" || true)"
-    if [ -n "$nss_bak" ] && [ -f "$nss_bak" ]; then
-        log "還原 /etc/nsswitch.conf(來自 $nss_bak)"
-        cp -a "$nss_bak" /etc/nsswitch.conf
+    local db dbs=(passwd group shadow)
+    if [ "$recorded" -eq 1 ]; then
+        mapfile -t dbs < <(sed -n 's/^sss_added=//p' "$STATE_FILE")
+    elif [ -n "$orig" ]; then
+        dbs=()
     fi
-    # also covers a missing backup: drop sss from passwd/group/shadow
-    sed -i -E 's/^((passwd|group|shadow):.*)[[:space:]]+sss\b/\1/' /etc/nsswitch.conf
+    log "從 /etc/nsswitch.conf 拿掉安裝時加的 sss:${dbs[*]:-(沒有)}"
+    for db in "${dbs[@]}"; do
+        sed -i -E "s/^(${db}:.*)[[:space:]]+sss\b/\1/" /etc/nsswitch.conf
+    done
 
     log "刪除 $SSSD_CONF 與 sssd 快取"
     rm -f "$SSSD_CONF"
@@ -115,8 +122,19 @@ remove_here() {
         [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -delete
     done
 
+    if [ -n "$orig" ]; then
+        log "還原安裝前的 $SSSD_CONF"
+        mv "$orig" "$SSSD_CONF"
+        if grep -qx "sssd_was_enabled=1" "$STATE_FILE"; then
+            log "重新啟用 sssd(安裝前就有啟用)"
+            systemctl enable --now sssd >/dev/null 2>&1 || die "還原後 sssd 啟動失敗,請看 systemctl status sssd"
+        elif [ "$recorded" -eq 0 ]; then
+            warn "舊版的安裝紀錄沒有記 sssd 原本是否啟用;需要的話執行 systemctl enable --now sssd"
+        fi
+    fi
+
     rm -rf "$STATE_DIR"
-    log "$(hostname) 移除完成。LDAP 使用者已無法登入;本機帳號不受影響。"
+    log "$(hostname) 移除完成。這個 LDAP 的使用者已無法登入;本機帳號不受影響。"
     log "套件保留,要移除可執行:apt purge sssd sssd-ldap sssd-tools libnss-sss libpam-sss"
     log "/home 底下 LDAP 使用者的家目錄沒有刪除。"
 }
@@ -205,8 +223,12 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    r_ssh "$i" "[ -f '$STATE_FILE' ] || [ -f '$SSSD_CONF' ]" >/dev/null 2>&1 \
-        || { REASON="沒有安裝紀錄,也沒有 $SSSD_CONF,不需要移除"; return 1; }
+    local cmd="sh -c '[ -f $STATE_FILE ] || head -n1 $SSSD_CONF | grep -q \"^# Managed by install-sssd-ldap\"'"
+    if [ "${T_ROOT[$i]}" -eq 1 ]; then
+        r_ssh "$i" "$cmd" >/dev/null 2>&1
+    else
+        r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" >/dev/null 2>&1
+    fi || { REASON="沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"; return 1; }
 }
 
 run_on() {

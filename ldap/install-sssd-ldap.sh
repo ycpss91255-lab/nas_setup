@@ -441,6 +441,22 @@ backup() {
     echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
 }
 
+# init_state: what the machine looked like before the first install, recorded
+# before the packages go in (libnss-sss adds sss to nsswitch.conf by itself).
+init_state() {
+    local db managed=0
+    [ ! -f "$STATE_FILE" ] || return 0
+    if is_managed "$SSSD_CONF"; then managed=1; fi
+    {
+        echo "recorded=1"
+        for db in passwd group shadow; do
+            [ "$managed" -eq 0 ] && grep -qE "^${db}:.*\bsss\b" /etc/nsswitch.conf || echo "sss_added=$db"
+        done
+        if [ "$managed" -eq 0 ] && systemctl is-enabled sssd >/dev/null 2>&1; then echo "sssd_was_enabled=1"; fi
+    } > "${STATE_FILE}.new"
+    mv "${STATE_FILE}.new" "$STATE_FILE"
+}
+
 write_sssd_conf() {
     log "寫入 $SSSD_CONF"
     install -d -m0711 /etc/sssd
@@ -490,7 +506,6 @@ EOF
 
 patch_nsswitch() {
     log "在 /etc/nsswitch.conf 的 passwd、group、shadow 加入 sss"
-    backup /etc/nsswitch.conf
     local db
     for db in passwd group shadow; do
         if grep -qE "^${db}:" /etc/nsswitch.conf; then
@@ -603,7 +618,8 @@ install_tool() {
 
     install -d -m0700 "$STATE_DIR"
     # keep the state of an earlier install (re-run): it records what to undo
-    [ -f "$STATE_FILE" ] || : > "$STATE_FILE"
+    init_state
+    backup /etc/nsswitch.conf
     log "安裝套件:${PKGS[*]}"
     apt_q install "${PKGS[@]}"
 
