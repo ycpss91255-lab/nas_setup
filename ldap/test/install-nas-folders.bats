@@ -5,7 +5,7 @@ setup() {
     export PATH="$S/bin:$PATH"
     mkdir -p "$S/bin" "$S/etc" "$S/nas"
     : > "$S/mounts"; : > "$S/busy"; : > "$S/calls"; : > "$S/lazy"
-    printf '# base\n' > "$S/etc/fstab"
+    printf '# base\n' > "$S/etc/fstab"; : > "$S/fstab-bad"
 
     fake findmnt <<'F'
 cols=TARGET,SOURCE; path=""; verify=0
@@ -13,12 +13,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --verify) verify=1 ;;
         -o) cols="$2"; shift ;;
-        -t|--tab-file) shift ;;
+        --tab-file) tab="$2"; shift ;;
+        -t) shift ;;
         /*) path="$1" ;;
     esac
     shift
 done
-[ "$verify" = 0 ] || exit 0
+[ "$verify" = 0 ] || { ! grep -qf "$S/fstab-bad" "$tab"; exit; }
 awk -v p="$path" -v c="$cols" '
     p=="" || $1==p { v["TARGET"]=$1; v["SOURCE"]=$2; v["FSTYPE"]="nfs4"; v["OPTIONS"]=$3
         n=split(c,a,","); l=""; for(i=1;i<=n;i++) l=l (i>1?" ":"") v[a[i]]; print l; f=1 }
@@ -162,4 +163,45 @@ F
         [ ! -s "$S/lazy" ]
         grep -q "/data " "$S/mounts"
     done
+}
+
+@test "新的 fstab 檢查不過時不寫入,並停止" {
+    old_fstab homes; mounted homes 192.0.2.10:/homes
+    cp "$S/etc/fstab" "$S/before"
+    echo "192.0.2.20:/homes" > "$S/fstab-bad"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    cmp "$S/etc/fstab" "$S/before"
+    [ "$(ls "$S/etc" | grep -c fstab)" -eq 2 ]
+    grep -q "192.0.2.10:/homes" "$S/mounts"
+}
+
+@test "原本的 fstab 就有別的問題時只警告" {
+    echo "UUID=missing /data ext4 defaults 0 2" >> "$S/etc/fstab"
+    echo "UUID=missing" > "$S/fstab-bad"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*fstab* ]]
+    grep -q "^192.0.2.20:/homes " "$S/etc/fstab"
+}
+
+@test "寫入 fstab 途中失敗時,原檔保持完整" {
+    old_fstab homes
+    cp "$S/etc/fstab" "$S/before"
+    fake cat <<'F'
+[ $# -eq 0 ] || case "$1" in *fstab*|/tmp/tmp.*) exit 1 ;; esac
+exec /bin/cat "$@"
+F
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -eq 0 ] || cmp "$S/etc/fstab" "$S/before"
+}
+
+@test "更新 fstab 後權限不變" {
+    chmod 640 "$S/etc/fstab"
+    apply 192.0.2.20 homes
+    [ "$status" -eq 0 ]
+    [ "$(/usr/bin/stat -c %a "$S/etc/fstab")" = 640 ]
 }
