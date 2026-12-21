@@ -175,11 +175,21 @@ precheck() {
     [ ! -e /var/lib/install-sssd-ldap ]
 }
 
-@test "安裝後管理員自己換掉的 sssd.conf,移除時保留" {
+@test "安裝後管理員自己換掉的 sssd.conf,移除時連同服務與 nsswitch 都保留" {
     do_install 1
     echo '# admin' > /etc/sssd/sssd.conf
     run do_remove
     [ "$status" -eq 0 ]
     [ "$(cat /etc/sssd/sssd.conf)" = "# admin" ]
     [[ "$output" == *"保留"* ]]
+    [ -e "$T/enabled" ]
+    grep -q '^passwd:.*sss' /etc/nsswitch.conf
+    [ ! -e /etc/sudoers.d/90-ldap-groups ]
+}
+
+@test "移除後不留下 nsswitch 的備份檔" {
+    do_install 1
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ "$(ls /etc | grep -c 'nsswitch.conf.bak-sssd-ldap')" -eq 0 ]
 }
