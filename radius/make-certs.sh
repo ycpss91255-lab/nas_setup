@@ -43,26 +43,65 @@ else
     done
 fi
 
-docker run --rm -u "$(id -u):$(id -g)" -v "$OUT:/out" --entrypoint sh \
+docker run --rm --network none -u "$(id -u):$(id -g)" -v "$OUT:/out" --entrypoint sh \
     -e NAME="$NAME" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
     "$IMAGE" -c '
 set -eu
 cd /out
 umask 077
-if [ "$RENEW" != 1 ]; then
+T="$(mktemp -d .new.XXXXXX)"
+REPLACING=0
+finish() {
+    rc=$?
+    if [ "$REPLACING" = 1 ]; then
+        rm -f server.key server.pem
+        if [ "$RENEW" = 1 ]; then
+            for f in server.key server.pem; do
+                if [ -e "$T/old/$f" ]; then mv -f "$T/old/$f" "$f"; fi
+            done
+        else
+            rm -f ca.key ca.pem
+        fi
+    fi
+    rm -rf "$T"
+    exit "$rc"
+}
+trap finish EXIT
+trap "exit 1" HUP INT TERM
+
+if [ "$RENEW" = 1 ]; then
+    cp ca.key ca.pem "$T/"
+else
     openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$CA_DAYS" \
-        -keyout ca.key -out ca.pem -subj "/CN=Wi-Fi RADIUS CA" \
+        -keyout "$T/ca.key" -out "$T/ca.pem" -subj "/CN=Wi-Fi RADIUS CA" \
         -addext "basicConstraints=critical,CA:TRUE" \
         -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
 fi
-openssl req -newkey rsa:3072 -sha256 -nodes -keyout server.key -out server.csr \
+openssl req -newkey rsa:3072 -sha256 -nodes -keyout "$T/server.key" -out "$T/server.csr" \
     -subj "/CN=$NAME" 2>/dev/null
-printf "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n" "$NAME" > server.ext
-openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
-    -days "$SERVER_DAYS" -sha256 -extfile server.ext -out server.pem 2>/dev/null
-rm -f server.csr server.ext ca.srl
-chmod 600 ca.key server.key; chmod 644 ca.pem server.pem
-openssl verify -CAfile ca.pem server.pem
+printf "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n" "$NAME" > "$T/server.ext"
+openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
+    -days "$SERVER_DAYS" -sha256 -extfile "$T/server.ext" -out "$T/server.pem" 2>/dev/null
+
+openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_hostname "$NAME" "$T/server.pem" >/dev/null
+[ "$(openssl x509 -in "$T/server.pem" -noout -pubkey)" = "$(openssl pkey -in "$T/server.key" -pubout)" ]
+chmod 600 "$T/ca.key" "$T/server.key"; chmod 644 "$T/ca.pem" "$T/server.pem"
+
+if [ "$RENEW" = 1 ]; then
+    mkdir "$T/old"
+    for f in server.key server.pem; do
+        if [ -e "$f" ]; then cp -p "$f" "$T/old/$f"; fi
+    done
+    REPLACING=1
+else
+    REPLACING=1
+    mv -f "$T/ca.key" ca.key
+    mv -f "$T/ca.pem" ca.pem
+fi
+mv -f "$T/server.key" server.key
+mv -f "$T/server.pem" server.pem
+REPLACING=0
+
 echo "伺服器憑證到期:$(openssl x509 -in server.pem -noout -enddate | cut -d= -f2)"
 echo "CA 到期:        $(openssl x509 -in ca.pem -noout -enddate | cut -d= -f2)"
 '
