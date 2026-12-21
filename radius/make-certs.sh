@@ -17,7 +17,7 @@ CFG_OUT=""
 CFG_NAME="radius.wifi.lan"   # 手機設定「網域」時填這個
 CFG_CA_DAYS=3650             # CA 10 年
 CFG_SERVER_DAYS=825          # 伺服器憑證：Apple 上限 825 天
-IMAGE="freeradius/freeradius-server:3.2.7"
+IMAGE="freeradius/freeradius-server:3.2.11"
 
 OUT="$CFG_OUT"; NAME="$CFG_NAME"; RENEW=0
 while [ $# -gt 0 ]; do
