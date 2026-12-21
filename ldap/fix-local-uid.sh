@@ -75,7 +75,7 @@ CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd,/var/lib/rancher,/var/lib/kub
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
-STATE_DIR="/var/lib/fix-local-uid"   # unfinished changes, one file per account
+STATE_DIR="/var/lib/fix-local-uid"
 CONFLICT_MIN=1000        # NAS local accounts start here
 CONFLICT_MAX=4999
 NEW_UID_START="$CFG_UID"
@@ -393,7 +393,6 @@ merge_user_files() {
         mv "$oh" "$lh"
         log "$l:家目錄 $oh 搬到 $lh"
     fi
-    # the LDAP name can differ from the local one in case
     sss_cache -u "$ln" 2>/dev/null || true
     [ "$linger" -eq 0 ] || loginctl enable-linger "$ln" 2>/dev/null || true
     getent passwd "$ln" || warn "$ln:getent passwd 查不到,請檢查 sssd"
