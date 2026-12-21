@@ -54,3 +54,12 @@ queue_files() { ls /var/spool/rsyslog/nas_fwd* 2>/dev/null; }
     ls -la /var/spool/rsyslog
     [ -n "$(queue_files)" ]
 }
+
+@test "移除時還沒送出的紀錄不會被 rsyslog 寫回來" {
+    install_syslog
+    run bash /repo/syslog/remove-syslog.sh here
+    echo "$output"; ls -la /var/spool/rsyslog
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/rsyslog.d/90-nas-syslog.conf ]
+    [ -z "$(queue_files)" ]
+}
