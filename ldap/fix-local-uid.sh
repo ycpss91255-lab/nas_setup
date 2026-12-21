@@ -321,16 +321,16 @@ fix_user_files() {
 }
 
 merge_check() {
-    local n l ent ou og oh lu lg lh
+    local n l ent ln ou og oh lu lg lh
     for n in "$@"; do
         l="$(awk -F: -v n="$n" 'tolower($1)==tolower(n) {print $1; exit}' /etc/passwd)"
         [ -n "$l" ] || continue
         ent="$(getent -s sss passwd "$n" || getent -s sss passwd "$l")" || { echo "ERR ${l}:LDAP 查不到 ${n}(這台裝好 LDAP 了嗎?)"; continue; }
-        IFS=: read -r _ _ lu lg _ lh _ <<< "$ent"
+        IFS=: read -r ln _ lu lg _ lh _ <<< "$ent"
         IFS=: read -r _ _ ou og _ oh _ < <(awk -F: -v l="$l" '$1==l' /etc/passwd)
         [ "$ou" -ge 1000 ] || { echo "ERR ${l}:本機 uid ${ou} 是系統帳號,不併入"; continue; }
         if [ "$oh" != "$lh" ] && [ -e "$lh" ]; then echo "ERR ${l}:LDAP 的家目錄 ${lh} 已經存在,本機家目錄 ${oh} 搬不過去"; continue; fi
-        echo "OK:${l}:${ou}:${og}:${oh}:${lu}:${lg}:${lh}"
+        echo "OK:${l}:${ou}:${og}:${oh}:${lu}:${lg}:${lh}:${ln}"
     done
 }
 
@@ -358,8 +358,8 @@ merge_user() {
 }
 
 merge_user_files() {
-    local l ou og oh lu lg lh linger gname bad=0
-    IFS=: read -r l ou og oh lu lg lh linger gname <<< "$1"
+    local l ou og oh lu lg lh ln linger gname bad=0
+    IFS=: read -r l ou og oh lu lg lh ln linger gname <<< "$1"
     if [ "$gname" = "$l" ] && awk -F: -v g="$l" '$1==g {f=1} END {exit !f}' /etc/group; then
         if [ -z "$(awk -F: -v g="$l" '$1==g {print $4}' /etc/group)" ] && ! awk -F: -v g="$og" '$4==g {f=1} END {exit !f}' /etc/passwd; then
             groupdel "$l"
@@ -385,9 +385,9 @@ merge_user_files() {
         mv "$oh" "$lh"
         log "$l:家目錄 $oh 搬到 $lh"
     fi
-    sss_cache -u "$l" 2>/dev/null || true
-    [ "$linger" -eq 0 ] || loginctl enable-linger "$l" 2>/dev/null || true
-    getent passwd "$l" || warn "$l:getent passwd 查不到,請檢查 sssd"
+    sss_cache -u "$ln" 2>/dev/null || true
+    [ "$linger" -eq 0 ] || loginctl enable-linger "$ln" 2>/dev/null || true
+    getent passwd "$ln" || warn "$ln:getent passwd 查不到,請檢查 sssd"
     if [ "$bad" -eq 0 ]; then state_clear "$l"; else FAILED=1; fi
 }
 
