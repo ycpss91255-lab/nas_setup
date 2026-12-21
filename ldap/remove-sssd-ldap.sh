@@ -70,6 +70,7 @@ read_secret() {
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 # --- remove on THIS machine (root) ------------------------------------------
+is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
     if [ ! -f "$STATE_FILE" ] && [ ! -f "$SSSD_CONF" ]; then
@@ -106,7 +107,10 @@ remove_here() {
 
     log "刪除 $SSSD_CONF 與 sssd 快取"
     rm -f "$SSSD_CONF"
-    local d
+    local d f
+    for f in "$SSSD_CONF".bak-sssd-ldap-*; do
+        if is_managed "$f"; then rm -f "$f"; fi
+    done
     for d in "${SSS_CACHE_DIRS[@]}"; do
         [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -delete
     done

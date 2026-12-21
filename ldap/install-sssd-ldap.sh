@@ -427,10 +427,16 @@ choose_groups() {
 # --- install on THIS machine -------------------------------------------------
 # backup FILE: once per install. A re-run keeps the first backup (the one taken
 # before this script ever touched the file), so remove restores the original.
+# "absent=FILE" = there was no original (missing, or already written by us).
+is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
 backup() {
     local f="$1"
     grep -q "^${f}.bak-sssd-ldap-" "$STATE_FILE" 2>/dev/null && return 0
-    [ -e "$f" ] || return 0
+    grep -qxF "absent=$f" "$STATE_FILE" 2>/dev/null && return 0
+    if [ ! -e "$f" ] || is_managed "$f"; then
+        echo "absent=$f" >> "$STATE_FILE"
+        return 0
+    fi
     cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" || die "無法備份 $f,停止(沒有修改它)"
     echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
 }
