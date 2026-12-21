@@ -6,7 +6,8 @@ setup() {
     mkdir -p "$S/bin" /home/a.lin
     chown 1000001:1000000 /home/a.lin
     printf '#!/bin/sh\n[ "$1" = -s ] && { echo "$4:*:1000001:1000000:x:/home/$4:/bin/bash"; exit; }\nexec /usr/bin/getent "$@"\n' > "$S/bin/getent"
-    chmod +x "$S/bin/getent"
+    printf '#!/bin/bash\nexec /usr/bin/setpriv "${@/--init-groups/--clear-groups}"\n' > "$S/bin/setpriv"
+    chmod +x "$S/bin/getent" "$S/bin/setpriv"
     echo "shared share nas-share" > "$S/conf"
     bash -c 'source /repo/ldap/install-nas-folders.sh
         HOOK="$S/hook"; CONF="$S/conf"; MNT_BASE="$S/nas"; write_hook' >/dev/null
