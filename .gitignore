@@ -3,3 +3,16 @@
 *~
 __pycache__/
 *.pyc
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+*.mobileconfig
+secrets/
+/radius/certs/
+/dns/Corefile
+/dns/lab.hosts
+/monitor/zabbix/access
+/monitor/zabbix/nodes.yml
