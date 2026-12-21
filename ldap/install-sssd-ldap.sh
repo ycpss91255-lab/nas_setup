@@ -885,9 +885,11 @@ deploy_tool() {
 
 # --- check (on this machine) ---------------------------------------
 check_tool() {
-    local u="${1:?用法:check <LDAP 使用者>}"
+    local u="${1:?用法:check <LDAP 使用者>}" dom
+    dom="$(sed -nE 's/^domains[[:space:]]*=[[:space:]]*([^,[:space:]]+).*/\1/p' "$SSSD_CONF" 2>/dev/null | head -n1 || true)"
     echo "--- sssd 服務";   systemctl is-active sssd || true
-    echo "--- 網域狀態";  sssctl domain-status "$SSSD_DOMAIN" 2>&1 | head -20 || true
+    echo "--- 網域狀態"
+    if [ -n "$dom" ]; then sssctl domain-status "$dom" 2>&1 | head -20 || true; else echo "(沒有 $SSSD_CONF)"; fi
     echo "--- getent passwd $u"; getent passwd "$u" || echo "(找不到)"
     echo "--- id $u";           id "$u" 2>&1 || true
     echo "--- 登入限制";  grep -E "^(access_provider|simple_allow_groups|ldap_tls_reqcert|ldap_default_bind_dn)" "$SSSD_CONF" 2>/dev/null || echo "(沒有 $SSSD_CONF)"
