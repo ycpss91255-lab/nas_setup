@@ -103,6 +103,7 @@ T_SHOW=()                # user@hostname as ssh resolves it, for display
 T_ROOT=()                # 1 when that user is root (no sudo needed)
 T_CONFLICT=()            # local accounts on the host that shadow LDAP users
 T_MERGE=()
+declare -A T_RDIR=()
 LDAP_USERS=()
 MERGE=()
 SO=()                    # ssh options for the current host (set_so)
@@ -208,7 +209,7 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 # ldap_query_as DN PASSWORD ldapsearch-args...  (password via a 600 temp file)
 ldap_query_as() {
     local dn="$1" pw="$2"; shift 2
-    local pwf rc=0; pwf="$(mktemp)"; chmod 600 "$pwf"
+    local pwf rc=0; pwf="$(mktemp -p "${WORK:-${TMPDIR:-/tmp}}")"; chmod 600 "$pwf"
     printf '%s' "$pw" > "$pwf"
     LDAPTLS_REQCERT="$TLS_REQCERT" ldapsearch -x -LLL -o ldif-wrap=no \
         -H "ldaps://${LDAP_HOST}:${LDAP_PORT}" -D "$dn" -y "$pwf" "$@" || rc=$?
@@ -341,6 +342,7 @@ refuse_privileged() {
 read_bind_pw_file() {
     [ -r "$BIND_PW_FILE" ] || die "讀不到 $BIND_PW_FILE"
     BIND_PW="$(head -n1 "$BIND_PW_FILE")"
+    rm -f "$BIND_PW_FILE"
     [ -n "$BIND_PW" ] || die "sssd 帳號密碼是空的"
 }
 
@@ -563,7 +565,15 @@ mask_sssd_sockets() {
 
 install_tool() {
     parse_opts "$@"
+    if [ "$FROM_DEPLOY" -eq 1 ]; then
+        # Groups were chosen on the PC; still validate them against the NAS.
+        [ -n "$BIND_DN" ] && [ -n "$BIND_PW_FILE" ] && [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_GROUPS_SET" -eq 1 ] \
+            || die "--from-deploy 需要 --bind-dn、--bind-pw-file、--allow-groups、--sudo-groups"
+        read_bind_pw_file
+    fi
     command -v apt-get >/dev/null || die "只支援 Debian/Ubuntu(apt)"
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/sssd-install.XXXXXX")"
+    trap deploy_cleanup EXIT
 
     ask_nas
     if ! check_nas; then
@@ -576,10 +586,7 @@ install_tool() {
     apt_q install ldap-utils
 
     if [ "$FROM_DEPLOY" -eq 1 ]; then
-        # Groups were chosen on the PC; still validate them against the NAS.
-        [ -n "$BIND_DN" ] && [ -n "$BIND_PW_FILE" ] && [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_GROUPS_SET" -eq 1 ] \
-            || die "--from-deploy 需要 --bind-dn、--bind-pw-file、--allow-groups、--sudo-groups"
-        read_bind_pw_file; test_bind
+        test_bind
         choose_groups "$(hostname)"
     else
         nas_login
@@ -628,6 +635,7 @@ install_tool() {
 deploy_cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
+    for s in "${!T_RDIR[@]}"; do drop_rdir "$s"; done
     for s in "$WORK"/cm-*; do
         [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
     done
@@ -789,12 +797,19 @@ check_conflicts() {
     T_CONFLICT[i]="$SPLIT_CONFLICT"; T_MERGE[i]="$SPLIT_MERGE"
 }
 
+drop_rdir() {
+    r_ssh "$1" "rm -rf '${T_RDIR[$1]}'" \
+        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)"
+    unset "T_RDIR[$1]"
+}
+
 # run_on INDEX: copy script + bind password, run install, clean up
 run_on() {
     local i="$1" rdir cmd rc=0 base
     base="$(basename "$SELF")"
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX')" || return 1
-    r_scp "$i" "$rdir" "$SELF" "${WORK}/bindpw" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
+    T_RDIR[$i]="$rdir"
+    r_scp "$i" "$rdir" "$SELF" "${WORK}/bindpw" || { drop_rdir "$i"; return 1; }
 
     cmd="bash $(printf '%q' "$rdir/$base") install --from-deploy --yes"
     cmd+=" --nas $(printf '%q' "$LDAP_HOST")"
@@ -812,7 +827,7 @@ run_on() {
         # first stdin line = sudo password; with NOPASSWD it is simply unread
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
-    r_ssh "$i" "rm -rf '$rdir'" || warn "${T_HOST[$i]}:無法刪除 $rdir(裡面有 sssd 帳號密碼,請手動刪除!)"
+    drop_rdir "$i"
     return "$rc"
 }
 
