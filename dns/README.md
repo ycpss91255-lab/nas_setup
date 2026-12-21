@@ -23,7 +23,7 @@
 
 `Corefile` 裡三個不明顯的設定:
 
-- `ttl 60`:用戶端最多記住 60 秒。預設是 3600 秒，換 IP 後用戶端可能用舊 IP 一小時。
+- `ttl 60`:用戶端最多記住 60 秒。加上重讀檔案約 10 秒，改 IP 後最慢約 70 秒生效。預設是 3600 秒，換 IP 後用戶端可能用舊 IP 一小時。
 - `rewrite … SERVFAIL NXDOMAIN`:查不存在的名稱時回「沒有這個名稱」。不加會回「伺服器故障」。
   - 代價:`lab.hosts` 讀不到時，也會回「沒有這個名稱」。所以**所有實驗室名稱都變成 `NXDOMAIN` 時，先檢查 `lab.hosts` 的權限**。
   - 每查一次不存在的名稱，紀錄會多一行 `[ERROR] … no next plugin found`,不是故障。
@@ -33,7 +33,7 @@
 
 ## 限制
 
-- **每台有名稱的機器都要在 DHCP 綁定 IP**。NAS 內建的 DHCP 不會更新 DNS,IP 變了，名稱就會指錯。
+- **每台有名稱的機器都要用固定 IP,或在 DHCP 保留 IP**。NAS 內建的 DHCP 不會更新 DNS,IP 變了，名稱就會指錯。
 - NAS 停機時，名稱解析會一起停，包含外部網站(見 #71)。這時要用 IP 連線，管理員手邊要有一份 NAS、閘道和節點的 IP。
 - **閘道的上游 DNS 不能設成 NAS**,否則外部名稱全部查不到。
 - NAS 自己和 NAS 上的容器不會自動用這個 DNS。要用實驗室名稱的容器(例如監控)，在它的 `compose.yaml` 指定 NAS 的 IP:
@@ -61,7 +61,7 @@
    - `forward`:閘道的 IP。先確認閘道的上游 DNS 不是 NAS。
    - `2.0.192.in-addr.arpa`:網段前三碼倒過來寫，例如 `192.0.2.x` 是 `2.0.192`。
 3. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。
-4. 在別台機器確認，兩個都要有 IP:
+4. 在別台機器確認，兩個都要有 IP。第一個換成 `lab.hosts` 裡一定存在的名稱:
 
    ```sh
    dig +short @<NAS_IP> nas.lab.internal
@@ -70,17 +70,19 @@
 
 5. 通過後，才在 DHCP 伺服器把主要 DNS 設成 NAS 的 IP、DNS 尾碼設成 `lab.internal`。有尾碼才能只打 `node-01`。
 
+實驗室名稱全部查不到、外部名稱正常:先看 `lab.hosts` 的權限，其他人要可讀。改好後約 10 秒恢復。
+
 容器一直重新啟動時，看它的紀錄。`cannot assign requested address` 表示 `bind` 的 IP 不是 NAS 的 IP,或 NAS 還沒拿到這個 IP。後者等 IP 出現，容器會自己恢復。`permission denied` 或 `operation not permitted` 表示容器不能用 53 埠，確認 `compose.yaml` 的 `NET_BIND_SERVICE` 還在。
 
 ## 維護
 
 **新增機器**
 
-1. DHCP 伺服器：綁定 MAC 和 IP(見 [`dhcp/`](../dhcp/))。
+1. DHCP 伺服器：保留 IP(見 [`dhcp/`](../dhcp/))。機器自己設固定 IP 的話跳過。
 2. File Station 用 Text Editor 開 `Container/dns/lab.hosts`,加一行 `IP 名稱.lab.internal`,存檔。約 10 秒後生效，不用重啟。
 3. 把同一行補到私有 repo。
 
-移除機器時，DHCP 綁定、NAS 的 `lab.hosts`、私有 repo 三處都要刪。改 IP 或移除後，用戶端最多再記住舊的 60 秒。
+移除機器時，DHCP 保留、NAS 的 `lab.hosts`、私有 repo 三處都要刪。改 IP 或移除後，最慢約 70 秒後用戶端才會換(重讀檔案約 10 秒，加上用戶端記住的 60 秒)。
 
 格式錯誤的那一行會被忽略，不影響其他行，紀錄裡也不會有警告，所以改完要用 `dig` 查一次。
 
