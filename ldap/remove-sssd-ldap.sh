@@ -82,6 +82,8 @@ remove_here() {
     orig="$(sed -n "s|^\(${SSSD_CONF}\.bak-sssd-ldap-.*\)|\1|p" "$STATE_FILE" 2>/dev/null | head -n1 || true)"
     if [ ! -f "$orig" ] || is_managed "$orig"; then orig=""; fi
     if grep -qx "recorded=1" "$STATE_FILE" 2>/dev/null; then recorded=1; fi
+    local keep=0
+    if [ -e "$SSSD_CONF" ] && ! is_managed "$SSSD_CONF"; then keep=1; fi
 
     log "停用 sssd"
     systemctl disable --now sssd >/dev/null 2>&1 || true
@@ -104,7 +106,7 @@ remove_here() {
     local db dbs=(passwd group shadow)
     if [ "$recorded" -eq 1 ]; then
         mapfile -t dbs < <(sed -n 's/^sss_added=//p' "$STATE_FILE")
-    elif [ -n "$orig" ]; then
+    elif [ -n "$orig" ] || [ "$keep" -eq 1 ]; then
         dbs=()
     fi
     log "從 /etc/nsswitch.conf 拿掉安裝時加的 sss:${dbs[*]:-(沒有)}"
@@ -113,7 +115,11 @@ remove_here() {
     done
 
     log "刪除 $SSSD_CONF 與 sssd 快取"
-    rm -f "$SSSD_CONF"
+    if [ "$keep" -eq 1 ]; then
+        warn "$SSSD_CONF 不是 install-sssd-ldap.sh 寫的,保留"
+    else
+        rm -f "$SSSD_CONF"
+    fi
     local d f
     for f in "$SSSD_CONF".bak-sssd-ldap-*; do
         if is_managed "$f"; then rm -f "$f"; fi
@@ -122,9 +128,11 @@ remove_here() {
         [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -delete
     done
 
-    if [ -n "$orig" ]; then
+    if [ -n "$orig" ] && [ ! -e "$SSSD_CONF" ]; then
         log "還原安裝前的 $SSSD_CONF"
         mv "$orig" "$SSSD_CONF"
+    fi
+    if [ -e "$SSSD_CONF" ]; then
         if grep -qx "sssd_was_enabled=1" "$STATE_FILE"; then
             log "重新啟用 sssd(安裝前就有啟用)"
             systemctl enable --now sssd >/dev/null 2>&1 || die "還原後 sssd 啟動失敗,請看 systemctl status sssd"
