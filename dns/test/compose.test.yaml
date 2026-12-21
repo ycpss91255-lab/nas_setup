@@ -1,0 +1,33 @@
+name: nas-setup-dns-test
+services:
+  dns:
+    container_name: nas-setup-dns-test
+    network_mode: !reset null
+    networks:
+      lab:
+        ipv4_address: 192.0.2.2
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "1024"
+    volumes: !override
+      - ${WORK}/dns:/etc/coredns:ro
+  gateway:
+    image: coredns/coredns:1.15.0
+    command: ["-conf", "/etc/coredns/Corefile"]
+    networks:
+      lab:
+        ipv4_address: 192.0.2.1
+    volumes:
+      - ${WORK}/gateway:/etc/coredns:ro
+  client:
+    build: .
+    command: ["sleep", "infinity"]
+    init: true
+    networks:
+      lab:
+        ipv4_address: 192.0.2.50
+networks:
+  lab:
+    ipam:
+      config:
+        - subnet: 192.0.2.0/24
+          gateway: 192.0.2.254
