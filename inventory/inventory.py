@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
 import difflib
+import fcntl
 import ipaddress
 import os
 import re
@@ -260,12 +262,16 @@ def write_files(contents):
             target = os.path.realpath(path)
             if os.path.isdir(target):
                 raise IsADirectoryError(f"{path} 是資料夾")
-            mode = os.stat(target).st_mode & 0o777 if os.path.exists(target) else 0o644
+            old = os.stat(target) if os.path.exists(target) else None
             handle, name = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".inventory-")
             temporary[name] = target
             with open(handle, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
-            os.chmod(name, mode)
+                f.flush()
+                os.fsync(f.fileno())
+            if old and os.geteuid() == 0:
+                os.chown(name, old.st_uid, old.st_gid)
+            os.chmod(name, old.st_mode & 0o777 if old else 0o644)
         for name in list(temporary):
             os.replace(name, temporary[name])
             del temporary[name]
@@ -274,6 +280,26 @@ def write_files(contents):
     finally:
         for name in temporary:
             os.unlink(name)
+
+
+def lock(path):
+    folder, name = os.path.split(os.path.realpath(path))
+    lock_path = os.path.join(folder, f".{name}.lock")
+    try:
+        while True:
+            handle = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o666)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(os.stat(lock_path), os.fstat(handle)):
+                    return lock_path, handle
+            os.close(handle)
+    except OSError as e:
+        raise Failure(f"沒有寫入，無法鎖定清單:{e}")
+
+
+def unlock(lock_path, handle):
+    os.unlink(lock_path)
+    os.close(handle)
 
 
 def print_diff(old, new, old_name, new_name):
@@ -371,9 +397,13 @@ def save(args, old, lines):
         print("要寫入清單嗎?[y/N] ", end="", flush=True)
         if sys.stdin.readline().strip().lower() != "y":
             raise Failure("沒有寫入")
+    held = lock(args.file)
+    try:
         if read_text(args.file) != old:
-            raise Failure("清單在確認期間被改過，沒有寫入，請重新執行")
-    write_files({args.file: new})
+            raise Failure("清單在這段期間被改過，沒有寫入，請重新執行")
+        write_files({args.file: new})
+    finally:
+        unlock(*held)
     print(f"已更新 {args.file}")
     return 0
 
@@ -488,3 +518,6 @@ if __name__ == "__main__":
     except Failure as failure:
         print(failure, file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        print("\n已中斷", file=sys.stderr)
+        sys.exit(130)
