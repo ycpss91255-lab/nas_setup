@@ -1,0 +1,56 @@
+#!/usr/bin/env bats
+
+setup() {
+    S="$(mktemp -d)"; export S
+    export PATH="$S:$PATH"
+    mkdir -p /run/systemd/system
+    cat > "$S/systemctl" <<'F'
+#!/bin/bash
+case "$1" in restart|stop) ;; *) exit 0 ;; esac
+stop_rsyslog() {
+    local p; p="$(cat /run/rsyslogd.pid 2>/dev/null)" || return 0
+    kill "$p" 2>/dev/null
+    for _ in $(seq 100); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+}
+stop_rsyslog
+[ "$1" = restart ] || exit 0
+rm -f /dev/log /run/rsyslogd.pid
+rsyslogd >/dev/null 2>&1 3>&-
+for _ in $(seq 50); do [ -S /dev/log ] && break; sleep 0.1; done
+F
+    chmod +x "$S/systemctl"
+}
+
+teardown() {
+    systemctl stop rsyslog
+    rm -f /etc/rsyslog.d/90-nas-syslog.conf /var/spool/rsyslog/nas_fwd*
+    if [ -d "$S/spool-orig" ]; then rmdir /var/spool/rsyslog; mv "$S/spool-orig" /var/spool/rsyslog; fi
+    chown syslog:adm /var/spool/rsyslog
+    rm -rf "$S"
+}
+
+install_syslog() {
+    run bash /repo/syslog/install-syslog.sh here --nas 192.0.2.10 --timezone none
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for i in 1 2 3; do logger -p auth.err "message $i"; done
+    sleep 1
+}
+
+queue_files() { ls /var/spool/rsyslog/nas_fwd* 2>/dev/null; }
+
+@test "暫存目錄由腳本建立時,NAS 斷線的紀錄要能落盤" {
+    mv /var/spool/rsyslog "$S/spool-orig"
+    install_syslog
+    systemctl restart rsyslog
+    ls -la /var/spool/rsyslog
+    [ -n "$(queue_files)" ]
+}
+
+@test "暫存目錄原本是 root 的也要能落盤" {
+    chown root:root /var/spool/rsyslog
+    install_syslog
+    systemctl restart rsyslog
+    ls -la /var/spool/rsyslog
+    [ -n "$(queue_files)" ]
+}
