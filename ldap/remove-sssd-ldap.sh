@@ -92,7 +92,9 @@ remove_here() {
 
     if [ -f "$STATE_FILE" ] && grep -q "mkhomedir_enabled_by_us=1" "$STATE_FILE"; then
         log "停用 PAM mkhomedir(當初是安裝腳本啟用的)"
-        DEBIAN_FRONTEND=noninteractive pam-auth-update --disable mkhomedir || true
+        DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove mkhomedir || true
+        ! grep -q pam_mkhomedir /etc/pam.d/common-session \
+            || die "PAM mkhomedir 停用失敗,停止;修好後再執行一次"
     fi
 
     local nss_bak=""
