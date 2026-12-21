@@ -88,7 +88,7 @@ own_sssd() {
     run do_remove
     [ "$status" -eq 0 ]
     [ ! -e /etc/sssd/sssd.conf ]
-    ! grep -q sss /etc/nsswitch.conf
+    [ "$(grep -c sss /etc/nsswitch.conf)" -eq 0 ]
 }
 
 @test "安裝前就有 sssd 設定,移除後要還原並重新啟用" {
@@ -125,7 +125,7 @@ own_sssd() {
     run do_remove
     [ "$status" -eq 0 ]
     grep -q '^hosts:.*mdns4_minimal' /etc/nsswitch.conf
-    ! grep -q sss /etc/nsswitch.conf
+    [ "$(grep -c sss /etc/nsswitch.conf)" -eq 0 ]
 }
 
 @test "舊版的安裝紀錄也能移除乾淨" {
@@ -134,7 +134,7 @@ own_sssd() {
     echo /etc/nsswitch.conf.bak-sssd-ldap-0 > /var/lib/install-sssd-ldap/state
     run do_remove
     [ "$status" -eq 0 ]
-    ! grep -q sss /etc/nsswitch.conf
+    [ "$(grep -c sss /etc/nsswitch.conf)" -eq 0 ]
     [ ! -e /etc/sssd/sssd.conf ]
     [ ! -e /var/lib/install-sssd-ldap ]
 }
