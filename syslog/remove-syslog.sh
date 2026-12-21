@@ -74,12 +74,13 @@ remove_here() {
     grep -qF "$MARK" "$CONF" || die "$CONF 不是 install-syslog.sh 建立的,沒有修改"
     rm -f "$CONF"
     log "刪除 $CONF"
-    rm -f "$SPOOL/$QUEUE_NAME".* "$SPOOL/$QUEUE_NAME".qi 2>/dev/null || true
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl restart rsyslog
     else
         warn "沒有 systemd,請自行重新啟動 rsyslog"
     fi
+    # after the restart: rsyslog writes what is still in memory when it stops
+    rm -f "$SPOOL/$QUEUE_NAME".* "$SPOOL/$QUEUE_NAME".qi 2>/dev/null || true
     log "$(hostname) 移除完成。rsyslog 保留,NAS 上已收到的紀錄沒有動。"
 }
 
