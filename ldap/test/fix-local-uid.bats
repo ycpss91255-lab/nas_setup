@@ -12,6 +12,8 @@ teardown() {
     chattr -i "$S/locked" 2>/dev/null || true
     rm -rf "$S" /srv/work /var/lib/rancher /var/lib/kubelet /var/lib/docker /data /etc/docker /etc/rancher /etc/systemd/system/k3s.service
     userdel -r olduser 2>/dev/null || true
+    rm -rf /var/lib/fix-local-uid /home/olduser /home/moved
+    for f in /etc/login.defs /etc/adduser.conf; do [ ! -e "$f.bak-fix-local-uid" ] || mv "$f.bak-fix-local-uid" "$f"; done
 }
 
 in_script() {
@@ -19,6 +21,7 @@ in_script() {
         source /repo/ldap/fix-local-uid.sh
         findmnt() { echo "/ ext4 rw"; }
         loginctl() { :; }
+        SKIP_DIRS+=(/repo)
         proc_cgroup() { if grep -qx "$1" "$S/container-pids" 2>/dev/null; then echo "0::$CGROUP"; else cat "/proc/$1/cgroup"; fi; }
         eval "$1"' _ "$1"
 }
@@ -41,6 +44,8 @@ start_user_process() {
     USR=$!; PIDS+=("$USR")
     sleep 0.5
 }
+
+refute() { if "$@"; then return 1; fi; }
 
 running() { [ -d "/proc/$1" ] && ! grep -q '^State:.*Z' "/proc/$1/status"; }
 
@@ -104,4 +109,89 @@ running() { [ -d "/proc/$1" ] && ! grep -q '^State:.*Z' "/proc/$1/status"; }
     in_script 'stop_user olduser 1000'
     [ "$status" -eq 0 ]
     if running "$CTR"; then false; fi
+}
+
+run_here() {
+    in_script '
+        [ -z "${KILL_AT:-}" ] || chown() { [ "${@: -1}" != "$KILL_AT" ] || kill -9 $$; command chown "$@"; }
+        getent() {
+            [ "$1 $2" = "-s sss" ] || { command getent "$@"; return; }
+            [ "${4,,}" = olduser ] && echo "olduser:*:1000001:1000000:x:${LDAP_HOME:-/home/olduser}:/bin/bash"
+        }
+        sss_cache() { :; }
+        unset SUDO_USER
+        main here '"${1:-}"
+}
+
+@test "改號中途斷線後重跑:把剩下的檔案改完" {
+    owned /srv/work/a; owned /srv/work/b
+    export KILL_AT=/srv/work/a
+    run_here
+    [ "$status" -eq 137 ]
+    [ "$(id -u olduser)" = 5000 ]
+    [ "$(uid_of /srv/work/a)" = 1000 ]
+    unset KILL_AT
+    run_here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(uid_of /srv/work/a)" = 5000 ]
+    [ "$(uid_of /srv/work/b)" = 5000 ]
+    run_here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不需要修改* ]]
+}
+
+@test "併入 LDAP 中途斷線後重跑:家目錄與群組改完、搬到 LDAP 的路徑" {
+    owned /srv/work/a
+    export LDAP_HOME=/home/moved KILL_AT=/home/olduser
+    run_here "--merge-to-ldap olduser"
+    [ "$status" -eq 137 ]
+    refute grep -q '^olduser:' /etc/passwd
+    [ "$(uid_of /home/olduser)" = 1000 ]
+    unset KILL_AT
+    run_here "--merge-to-ldap olduser"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %u:%g /home/moved)" = 1000001:1000000 ]
+    [ "$(stat -c %u:%g /srv/work/a)" = 1000001:1000000 ]
+    [ ! -e /home/olduser ]
+}
+
+@test "從自己的電腦重跑:有沒做完的改號不能當成不需要修改" {
+    owned /srv/work/a
+    export KILL_AT=/srv/work/a
+    run_here
+    [ "$status" -eq 137 ]
+    in_script '
+        fix_newuser_defaults
+        T_HOST=(n1); T_USER=(admin); T_SHOW=(admin@n1); T_ROOT=(0); T_PLAN=("")
+        r_open() { :; }; r_ssh() { shift; bash -c "$*"; }
+        rc=0; precheck 0 || rc=$?
+        echo "rc=$rc ${T_PLAN[0]} $REASON"'
+    echo "$output"
+    [[ "$output" == *"rc=0 "* ]]
+}
+
+@test "舊編號已經給了別的帳號時不續做" {
+    owned /srv/work/a
+    export KILL_AT=/srv/work/a
+    run_here
+    unset KILL_AT
+    useradd -M -u 1000 other
+    run_here
+    echo "$output"
+    userdel other
+    [ "$status" -ne 0 ]
+    [ "$(uid_of /srv/work/a)" = 1000 ]
+}
+
+@test "有檔案改不了擁有者時算失敗,重跑會再試" {
+    owned /srv/work/a
+    in_script 'chown() { return 1; }; unset SUDO_USER; main here'
+    echo "$output"
+    [ "$status" -ne 0 ]
+    run_here
+    [ "$status" -eq 0 ]
+    [ "$(uid_of /srv/work/a)" = 5000 ]
 }
