@@ -323,7 +323,9 @@ write_fstab() {
             live_mounts | awk '{print $1}'
         } | sort -u)
     [ -f "${FSTAB}.bak-nas-folders" ] || cp -a "$FSTAB" "${FSTAB}.bak-nas-folders"
-    tmp="$(mktemp)"
+    # same directory, then renamed: never a half written fstab
+    tmp="$(mktemp "${FSTAB}.new.XXXXXX")"
+    cp -a "$FSTAB" "$tmp"
     awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"
     {
         echo "$FSTAB_BEGIN"
@@ -336,8 +338,15 @@ write_fstab() {
     for i in "${!P_FOLDER[@]}"; do
         [ -d "${MNT_BASE}/${P_FOLDER[$i]}" ] || install -d -m0755 "${MNT_BASE}/${P_FOLDER[$i]}"
     done
-    findmnt --verify --tab-file "$tmp" >/dev/null 2>&1 || warn "findmnt --verify 對新的 fstab 有意見,請檢查"
-    cat "$tmp" > "$FSTAB"; rm -f "$tmp"
+    if ! findmnt --verify --tab-file "$tmp" >/dev/null 2>&1; then
+        if findmnt --verify --tab-file "$FSTAB" >/dev/null 2>&1; then
+            findmnt --verify --tab-file "$tmp" >&2 || true
+            rm -f "$tmp"
+            die "新的 fstab 沒有通過 findmnt --verify,沒有修改 $FSTAB"
+        fi
+        warn "$FSTAB 原本就沒有通過 findmnt --verify(不是這次造成的),請檢查"
+    fi
+    mv "$tmp" "$FSTAB"
     # drop mounts that are not in the config any more or point to another NAS
     for m in "${old[@]}"; do
         keep=0; src="$(live_source "$m")"
