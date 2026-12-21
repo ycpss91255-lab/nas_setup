@@ -116,6 +116,12 @@ state() { (cd "$OUT" && sha256sum ./*); }
     [ "$before" = "$(state)" ]
 }
 
+@test "openssl 失敗時看得到錯誤訊息" {
+    FAIL_ON=-req run certs
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"openssl 故障測試"* ]]
+}
+
 @test "私鑰只有自己能讀" {
     certs
     [ "$(stat -c %a "$OUT/ca.key" "$OUT/server.key" | sort -u)" = 600 ]
