@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+import argparse
+import ipaddress
+import os
+import re
+import sys
+
+SETTINGS = ("domain", "subnet", "pool")
+TYPES = ("nas", "gateway", "router", "node", "other")
+GPUS = ("nvidia", "jetson")
+OPTIONS = ("alias", "monitor", "gpu", "gpu_port", "nfs")
+LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
+MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
+
+class Failure(Exception):
+    pass
+
+
+def is_name(text):
+    return bool(LABEL.fullmatch(text)) and not text.isdigit()
+
+
+def is_mac(text):
+    return bool(MAC.fullmatch(text)) and int(text[:2], 16) % 2 == 0 and text.strip("0:") != ""
+
+
+def is_port(text):
+    return bool(re.fullmatch(r"[1-9][0-9]{0,4}", text)) and int(text) <= 65535
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise Failure(f"讀不到清單 {path}:{e}")
+
+
+class Inventory:
+    def __init__(self, text):
+        self.errors = []
+        self.machines = []
+        self.domain = self.subnet = self.pool = None
+        settings = {}
+        rows = []
+        for n, line in enumerate(text.split("\n"), 1):
+            line = line.split("#", 1)[0].strip()
+            setting = re.fullmatch(r"([^\s=]+)\s*=\s*(.*)", line)
+            if setting:
+                self.add_setting(n, setting[1], setting[2], settings)
+            elif line:
+                rows.append((n, line.split()))
+        for key in SETTINGS:
+            if key not in settings:
+                self.error(0, f"缺少設定 {key}")
+        self.read_settings(settings)
+        seen = {}
+        for n, fields in rows:
+            self.add_machine(n, fields, seen)
+
+    def error(self, line, text):
+        self.errors.append((line, text))
+
+    def add_setting(self, n, key, value, settings):
+        if key not in SETTINGS:
+            self.error(n, f"不認得的設定 {key}(可用:{'、'.join(SETTINGS)})")
+        elif key in settings:
+            self.error(n, f"設定 {key} 重複，第 {settings[key][0]} 行已經有了")
+        else:
+            settings[key] = (n, value)
+
+    def read_settings(self, settings):
+        if "domain" in settings:
+            n, value = settings["domain"]
+            if len(value) <= 180 and all(LABEL.fullmatch(p) for p in value.split(".")):
+                self.domain = value
+            else:
+                self.error(n, f"domain 不是合法的網域名稱:{value}")
+        if "subnet" in settings:
+            n, value = settings["subnet"]
+            try:
+                subnet = ipaddress.IPv4Network(value)
+                if "/" not in value or subnet.prefixlen > 30:
+                    raise ValueError
+                self.subnet = subnet
+            except ValueError:
+                self.error(n, f"subnet 格式錯誤，要像 192.0.2.0/24:{value}")
+        if "pool" in settings:
+            n, value = settings["pool"]
+            try:
+                first, last = (ipaddress.IPv4Address(p.strip()) for p in value.split("-"))
+            except ValueError:
+                self.error(n, f"pool 格式錯誤，要像 192.0.2.200-192.0.2.249:{value}")
+                return
+            if first > last:
+                self.error(n, f"pool 的起始 IP 比結束 IP 大:{value}")
+            elif self.subnet and not (self.usable(first) and self.usable(last)):
+                self.error(n, f"pool 超出網段 {self.subnet}:{value}")
+            else:
+                self.pool = (first, last)
+
+    def usable(self, ip):
+        return self.subnet.network_address < ip < self.subnet.broadcast_address
+
+    def in_pool(self, ip):
+        return self.pool is not None and self.pool[0] <= ip <= self.pool[1]
+
+    def unique(self, n, kind, value, seen):
+        key = (kind, value.lower())
+        if key in seen:
+            self.error(n, f"{kind} {value.lower()} 重複，第 {seen[key]} 行已經有了")
+        else:
+            seen[key] = n
+
+    def add_machine(self, n, fields, seen):
+        if len(fields) < 5:
+            self.error(n, "欄位不足，要有:名稱 IP MAC 類型 來源")
+            return
+        name, ip, mac, kind, source = fields[:5]
+        mac = mac.lower()
+        options = self.read_options(n, fields[5:], kind)
+        aliases = options["alias"].split(",") if "alias" in options else []
+        for value in [name] + aliases:
+            if is_name(value):
+                self.unique(n, "名稱", value, seen)
+            else:
+                self.error(n, f"{value} 不是合法的 DNS 名稱(只能用英文字母、數字、-，不能全是數字)")
+        self.check_ip(n, ip, seen)
+        if kind not in TYPES:
+            self.error(n, f"類型 {kind} 不對，可用:{'、'.join(TYPES)}")
+        if source not in ("static", "dhcp"):
+            self.error(n, f"來源 {source} 不對，要是 static 或 dhcp")
+        if mac != "-":
+            if is_mac(mac):
+                self.unique(n, "MAC", mac, seen)
+            else:
+                self.error(n, f"MAC 格式錯誤，要像 02:00:00:00:00:21:{mac}")
+        elif source != "static":
+            self.error(n, "缺 MAC,DHCP 保留一定要有(固定 IP 的機器才能用 -)")
+        monitor = options.get("monitor", "yes" if kind == "node" else "no")
+        self.machines.append({
+            "line": n, "name": name, "ip": ip, "mac": mac, "type": kind, "source": source,
+            "aliases": aliases,
+            "monitor": {"yes": "9100", "no": None}.get(monitor, monitor),
+            "gpu": options.get("gpu"), "gpu_port": options.get("gpu_port"),
+            "nfs": options.get("nfs", "yes" if kind == "node" else "no") == "yes",
+        })
+
+    def check_ip(self, n, text, seen):
+        try:
+            ip = ipaddress.IPv4Address(text)
+        except ValueError:
+            self.error(n, f"IP 格式錯誤:{text}")
+            return
+        self.unique(n, "IP", text, seen)
+        if self.subnet and ip not in self.subnet:
+            self.error(n, f"IP {ip} 不在網段 {self.subnet}")
+        elif self.subnet and not self.usable(ip):
+            self.error(n, f"IP {ip} 是網段位址或廣播位址，不能給機器用")
+        elif self.in_pool(ip):
+            self.error(n, f"IP {ip} 落在 DHCP 動態範圍 {self.pool[0]}-{self.pool[1]}")
+
+    def read_options(self, n, fields, kind):
+        options = {}
+        for field in fields:
+            key, _, value = field.partition("=")
+            if key not in OPTIONS:
+                self.error(n, f"不認得的選項 {key}(可用:{'、'.join(OPTIONS)})")
+            elif key in options:
+                self.error(n, f"選項 {key} 重複")
+            else:
+                options[key] = value
+        monitor = options.get("monitor")
+        if monitor is not None and monitor not in ("yes", "no") and not is_port(monitor):
+            self.error(n, f"monitor 要是 yes、no 或埠號:{monitor}")
+        if "gpu" in options:
+            if options["gpu"] not in GPUS:
+                self.error(n, f"gpu 要是 {' 或 '.join(GPUS)}:{options['gpu']}")
+            if monitor == "no" or (monitor is None and kind != "node"):
+                self.error(n, "有 gpu 就要監控，不能是 monitor=no(node 以外的類型要寫 monitor=yes)")
+        if "gpu_port" in options:
+            if "gpu" not in options:
+                self.error(n, "gpu_port 要和 gpu 一起用")
+            if not is_port(options["gpu_port"]):
+                self.error(n, f"gpu_port 不是合法的埠號:{options['gpu_port']}")
+        if options.get("nfs", "no") not in ("yes", "no"):
+            self.error(n, f"nfs 要是 yes 或 no:{options['nfs']}")
+        elif options.get("nfs") == "yes" and kind not in ("node", "other"):
+            self.error(n, f"nfs=yes 只能用在 node 或 other，不能用在 {kind}")
+        return options
+
+
+def parse(text, path):
+    inventory = Inventory(text)
+    if inventory.errors:
+        raise Failure("\n".join(
+            f"{path} 第 {n} 行:{message}" if n else f"{path}:{message}"
+            for n, message in sorted(inventory.errors, key=lambda e: e[0])))
+    return inventory
+
+
+def cmd_check(args):
+    inventory = parse(read_text(args.file), args.file)
+    print(f"檢查通過:{len(inventory.machines)} 台")
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(description="機器清單:檢查、產生設定、編輯")
+    parser.add_argument("-f", "--file", default=os.environ.get("INVENTORY"),
+                        help="清單檔，預設用環境變數 INVENTORY")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="指令")
+    check = commands.add_parser("check", help="檢查清單")
+    check.set_defaults(run=cmd_check)
+    return parser
+
+
+def main():
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
+    args = build_parser().parse_args()
+    if not args.file:
+        raise Failure("沒有指定清單，用 -f <檔案> 或環境變數 INVENTORY")
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Failure as failure:
+        print(failure, file=sys.stderr)
+        sys.exit(1)

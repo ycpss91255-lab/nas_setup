@@ -1,0 +1,15 @@
+domain = lab.internal
+subnet = 192.0.2.0/24
+pool   = 192.0.2.200-192.0.2.249
+
+# 名稱      IP               MAC                類型     來源    選項
+gw          192.0.2.1        02:00:00:00:00:01  gateway  static
+nas         192.0.2.2        02:00:00:00:00:02  nas      static  alias=storage
+
+wifi        192.0.2.10       02:00:00:00:00:10  router   dhcp
+
+node-01     192.0.2.21       02:00:00:00:00:21  node     dhcp
+node-02     192.0.2.22       02:00:00:00:00:22  node     dhcp    gpu=nvidia
+jetson-01   192.0.2.23       02:00:00:00:00:23  node     dhcp    gpu=jetson gpu_port=9200
+
+printer     192.0.2.50       02:00:00:00:00:50  other    dhcp
