@@ -5,13 +5,21 @@ set -eu
 C=/opt/wifi
 R=/etc/freeradius
 
-for v in LDAP_HOST LDAP_BASE_DN LDAP_BIND_USER LDAP_BIND_PW WIFI_GROUP CLIENT_IP RADIUS_SECRET; do
+for v in LDAP_HOST LDAP_BASE_DN LDAP_BIND_USER WIFI_GROUP CLIENT_IP; do
     eval "val=\${$v:-}"
     [ -n "$val" ] || { echo "缺少環境變數 $v" >&2; exit 1; }
 done
 for f in ca.pem server.pem server.key; do
     [ -s "$C/certs/$f" ] || { echo "缺少憑證 certs/$f" >&2; exit 1; }
 done
+
+read_secret() {
+    [ -s "$C/secrets/$1" ] || { echo "缺少密碼檔 secrets/$1" >&2; exit 1; }
+    tr -d '\r\n' < "$C/secrets/$1" | sed 's/\\/\\\\/g'
+}
+LDAP_BIND_PW="$(read_secret ldap_bind_pw)"
+RADIUS_SECRET="$(read_secret radius_secret)"
+export LDAP_BIND_PW RADIUS_SECRET
 
 # 只留需要的：預設站台、EAP、範例用戶端全部換掉
 rm -f "$R"/sites-enabled/* "$R"/mods-enabled/eap
