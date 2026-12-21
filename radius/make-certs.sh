@@ -69,6 +69,9 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
+quiet() {
+    "$@" 2>"$T/error.log" || { cat "$T/error.log" >&2; exit 1; }
+}
 trap "exit 1" HUP INT TERM
 
 if [ "$RENEW" = 1 ]; then
@@ -84,16 +87,16 @@ if [ "$RENEW" = 1 ]; then
     fi
     cp ca.key ca.pem "$T/"
 else
-    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$CA_DAYS" \
+    quiet openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$CA_DAYS" \
         -keyout "$T/ca.key" -out "$T/ca.pem" -subj "/CN=Wi-Fi RADIUS CA" \
         -addext "basicConstraints=critical,CA:TRUE" \
-        -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+        -addext "keyUsage=critical,keyCertSign,cRLSign"
 fi
-openssl req -newkey rsa:3072 -sha256 -nodes -keyout "$T/server.key" -out "$T/server.csr" \
-    -subj "/CN=$NAME" 2>/dev/null
+quiet openssl req -newkey rsa:3072 -sha256 -nodes -keyout "$T/server.key" -out "$T/server.csr" \
+    -subj "/CN=$NAME"
 printf "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:%s\n" "$NAME" > "$T/server.ext"
-openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
-    -days "$SERVER_DAYS" -sha256 -extfile "$T/server.ext" -out "$T/server.pem" 2>/dev/null
+quiet openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
+    -days "$SERVER_DAYS" -sha256 -extfile "$T/server.ext" -out "$T/server.pem"
 
 openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_hostname "$NAME" "$T/server.pem" >/dev/null
 [ "$(openssl x509 -in "$T/server.pem" -noout -pubkey)" = "$(openssl pkey -in "$T/server.key" -pubout)" ]
