@@ -295,11 +295,13 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 `install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,`--no-docker-access` 跳過)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
-2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP,這步失敗就停止
+2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP
 3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared share:nas-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
 6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
+
+任何一步有機器失敗或被跳過就停止，不做後面的步驟，結束碼不是 0。修好後用 `--from N` 重跑那一步(做過的機器重跑結果相同);暫時不處理的機器就從 `--host` 拿掉。單獨執行 `install-sssd-ldap.sh`、`remove-sssd-ldap.sh`、`cleanup-ldap-user.sh` 時，有機器失敗或被跳過結束碼也是 1;本來就不用處理的機器(沒裝過、他沒留下東西)不算。
 
 不用終端機時(自動化、批次)加 `--password-stdin -y`:密碼從標準輸入逐行讀，順序同上;`--from 2` 以後只讀 LDAP 帳號。
 

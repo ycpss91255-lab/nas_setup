@@ -46,6 +46,7 @@
 #   --yes                  跳過最後的確認
 #   --force                (install)連不到 NAS 也繼續
 #   -h, --help             顯示這份說明
+# 有機器被跳過或失敗時,結束碼是 1。
 #
 # 範例:
 #   bash install-sssd-ldap.sh --nas <SCAN_USER>@<NAS_IP> --domain <LDAP_DOMAIN> \
@@ -902,6 +903,8 @@ deploy_tool() {
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "到目標機器上檢查:getent passwd <LDAP 使用者>、id <LDAP 使用者>,再試 ssh <LDAP 使用者>@<機器>"
+    [ ${#bad[@]} -eq 0 ] || return 1
+    for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
 # --- check (on this machine) ---------------------------------------

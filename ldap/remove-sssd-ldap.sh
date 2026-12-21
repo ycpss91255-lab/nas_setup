@@ -25,6 +25,7 @@
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。預設執行時詢問
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
+# 有機器被跳過或失敗時,結束碼是 1;本來就沒裝、不用移除的不算。
 set -euo pipefail
 
 # ===== 預設值(可以直接改)=================================================
@@ -241,7 +242,7 @@ precheck() {
         r_ssh "$i" "$cmd" >/dev/null 2>&1
     else
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" >/dev/null 2>&1
-    fi || { REASON="沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"; return 1; }
+    fi || { REASON="沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"; return 2; }
 }
 
 run_on() {
@@ -269,16 +270,25 @@ remote_main() {
 
     ask_hosts
 
-    local i ok=() bad=() results=() names=()
+    local i rc ok=() bad=() fine=() results=() names=()
     echo
     for i in "${!T_HOST[@]}"; do
         log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        rc=0; precheck "$i" || rc=$?
+        case "$rc" in
+            0) ok+=("$i") ;;
+            2) fine+=("${T_SHOW[$i]}:$REASON") ;;
+            *) bad+=("${T_SHOW[$i]}:$REASON") ;;
+        esac
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
+    for i in "${fine[@]}"; do echo "  不用移除  $i"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
-    [ ${#ok[@]} -gt 0 ] || die "沒有需要移除的機器,沒有修改任何東西"
+    if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#bad[@]} -gt 0 ] || { log "都不需要移除"; return 0; }
+        die "沒有可以移除的機器,沒有修改任何東西"
+    fi
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
     cat <<EOF
@@ -302,6 +312,8 @@ EOF
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    [ ${#bad[@]} -eq 0 ] || return 1
+    for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
 main() {

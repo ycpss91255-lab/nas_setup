@@ -11,6 +11,7 @@
 #                                     所有 LDAP 帳號(Domain Users)能直接用 docker,等同這台的 root 權限
 # 密碼在一開始一次問完(查詢帳號、每台的本機管理員、LDAP 帳號),放在只有你能讀
 # 的暫存資料夾給各腳本使用,結束時(含中途失敗)刪除;不寫進命令列、不留在電腦上。
+# 任何一步有機器失敗或被跳過就停止,不做後面的步驟;修好後用 --from N 重跑那一步。
 # 每支腳本在自己的確認之前都不會修改機器;加 --yes 則所有確認都自動回答 y。
 #
 # 目標機器有和 LDAP 使用者同名(不分大小寫)的本機帳號時,第 1 步會中止、不修改
@@ -180,6 +181,7 @@ fi
 [ "$FROM" -ne 5 ] || [ "$MONITOR" = "1" ] || die "--from 5 是資源監控,但加了 --no-monitor"
 [ "$FROM" -ne 6 ] || [ "$DOCKER_ACCESS" = "1" ] || die "--from 6 是 LDAP 帳號直接用 docker,但加了 --no-docker-access"
 
+stop_at() { die "第 $1 步有機器失敗或被跳過${2:-},停止,後面的步驟沒有執行。修好後用 --from $1 重跑;暫時不處理的機器就從 --host 拿掉"; }
 ask() { local v; [ "$PW_STDIN" != "1" ] || die "--password-stdin 時 $2 要用參數給"; read -rp "$1" v; [ -n "$v" ] || die "$2 不能空白"; printf '%s' "$v"; }
 [ -n "$NAS" ]        || NAS="$(ask "NAS IP:" "NAS")"
 if [ "$FROM" -le 1 ]; then
@@ -258,18 +260,14 @@ if [ "$FROM" -le 1 ]; then
     [ -z "$ALLOW_GROUPS" ] || args+=(--allow-groups "$ALLOW_GROUPS")
     [ "$SUDO_SET" -eq 0 ] || args+=(--sudo-groups "$SUDO_GROUPS")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
-    INSTALL_ALL_SECRETS="$S1" bash "$DIR/install-sssd-ldap.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || die "第 1 步失敗,停止。修好後用 --from 1 重跑"
+    INSTALL_ALL_SECRETS="$S1" bash "$DIR/install-sssd-ldap.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || stop_at 1
 fi
 
 if [ "$FROM" -le 2 ]; then
     echo; log "【第 2 步】本機帳號改號(fix-local-uid.sh),用 ${LDAP_ADMIN} 登入"
-    # a failed check is not fatal here: step 3 checks the same conflicts again
     args=(--host "$(join "${LDAP_HOSTS[@]}")")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
-    if ! INSTALL_ALL_SECRETS="$S23" bash "$DIR/fix-local-uid.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN"; then
-        [ -z "$MERGE" ] || die "第 2 步失敗(含併入 LDAP),停止。修好後用 --from 2 重跑"
-        log "第 2 步有機器沒通過檢查,第 3 步會再檢查一次"
-    fi
+    INSTALL_ALL_SECRETS="$S23" bash "$DIR/fix-local-uid.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || stop_at 2
 fi
 
 if [ "$FROM" -le 3 ]; then
@@ -277,25 +275,25 @@ if [ "$FROM" -le 3 ]; then
     args=(--nas "$NAS" --host "$(join "${LDAP_HOSTS[@]}")")
     for p in "${PERSONAL[@]}"; do args+=(--personal "$p"); done
     for p in "${SHARED[@]}";   do args+=(--shared "$p"); done
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-nas-folders.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || die "第 3 步失敗。修好後用 --from 3 重跑"
+    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-nas-folders.sh" "${args[@]}" "${YES[@]}" <"$SUB_IN" || stop_at 3
 fi
 
 if [ "$SYSLOG" = "1" ] && [ "$FROM" -le 4 ]; then
     echo; log "【第 4 步】系統紀錄送到 NAS、時區(install-syslog.sh),用 ${LDAP_ADMIN} 登入"
     INSTALL_ALL_SECRETS="$S23" bash "$SYSLOG_SH" --nas "$NAS" --timezone "$TZONE" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
-        || die "第 4 步失敗。修好後用 --from 4 重跑"
+        || stop_at 4
 fi
 
 if [ "$MONITOR" = "1" ] && [ "$FROM" -le 5 ]; then
     echo; log "【第 5 步】資源監控(install-node-exporter.sh),用 ${LDAP_ADMIN} 登入"
     INSTALL_ALL_SECRETS="$S23" bash "$MONITOR_SH" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
-        || die "第 5 步失敗(機器有沒有 docker?)。修好後用 --from 5 重跑"
+        || stop_at 5 "(機器有沒有 docker?)"
 fi
 
 if [ "$DOCKER_ACCESS" = "1" ]; then
     echo; log "【第 6 步】LDAP 帳號直接用 docker(install-docker-access.sh),用 ${LDAP_ADMIN} 登入"
     INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-docker-access.sh" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
-        || die "第 6 步失敗(機器有沒有 docker?)。修好後用 --from 6 重跑"
+        || stop_at 6 "(機器有沒有 docker?)"
 fi
 
 echo; log "全部完成。"
