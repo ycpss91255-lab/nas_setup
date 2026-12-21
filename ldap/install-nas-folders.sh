@@ -349,7 +349,7 @@ EOF
 u="${PAM_USER:-}"; [ -n "$u" ] || exit 0
 # LDAP accounts only (from sssd, not in /etc/passwd): local accounts have
 # uids (1000, ...) that collide across machines and with NAS local users.
-grep -q "^${u}:" /etc/passwd && exit 0
+cut -d: -f1 /etc/passwd | grep -qxF -- "$u" && exit 0
 ent="$(getent -s sss passwd "$u")" || exit 0
 IFS=: read -r _ _ uid gid _ home _ <<< "$ent"
 [ "$uid" -gt 0 ] 2>/dev/null || exit 0
