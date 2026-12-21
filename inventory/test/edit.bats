@@ -209,3 +209,75 @@ unchanged() {
     [[ "$output" == *"nas.lab.internal"*"192.0.2.2"* ]]
     [[ "$output" != *"node-01"* ]]
 }
+
+@test "兩個 -y 同時執行:後寫的不會蓋掉先寫的，也不會假裝成功" {
+    cat > "$TMP/slow.py" <<'PY'
+import os, runpy, sys, time
+replace = os.replace
+flag = sys.argv[1]
+os.replace = lambda a, b: (open(flag, "w").close(), time.sleep(3), replace(a, b))
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+    python3 "$TMP/slow.py" "$TMP/writing" "$INV" -f "$F" add node-03 --ip 192.0.2.24 --mac 02:00:00:00:00:24 -y &
+    until [ -e "$TMP/writing" ]; do sleep 0.1; done
+    run inv add node-04 --ip 192.0.2.25 --mac 02:00:00:00:00:25 -y
+    echo "$output"
+    wait $!
+    grep -q '^node-03' "$F"
+    if [ "$status" -eq 0 ]; then
+        grep -q '^node-04' "$F"
+    else
+        [[ "$output" == *"被改過"* ]]
+    fi
+}
+
+@test "很多個 -y 同時執行:回報成功的每一筆都在清單裡" {
+    for i in $(seq 60 75); do
+        (inv add "n$i" --ip "192.0.2.$i" --mac "02:00:00:00:01:$i" -y > /dev/null 2>&1 && touch "$TMP/ok-n$i") &
+    done
+    wait
+    [ "$(ls "$TMP" | grep -c '^ok-')" -ge 1 ]
+    diff <(ls "$TMP" | sed -n 's/^ok-//p' | sort) <(grep -oE '^n[0-9]+' "$F" | sort)
+    inv check
+    [ -z "$(ls -A "$TMP" | grep lock)" ]
+}
+
+@test "換檔前先 fsync" {
+    run python3 - "$INV" "$TMP/x" <<'PY'
+import os, runpy, sys
+calls = []
+fsync, replace = os.fsync, os.replace
+os.fsync = lambda f: (calls.append("fsync"), fsync(f))
+os.replace = lambda a, b: (calls.append("replace"), replace(a, b))
+runpy.run_path(sys.argv[1])["write_files"]({sys.argv[2]: "x"})
+print(calls)
+PY
+    echo "$output"
+    [ "$output" = "['fsync', 'replace']" ]
+}
+
+@test "root 執行時保留檔案原本的擁有者" {
+    chown 1234:2345 "$F"
+    inv remove node-02 -y
+    [ "$(stat -c %u:%g "$F")" = 1234:2345 ]
+}
+
+@test "等待確認時按 Ctrl-C:不印 Traceback,不寫入" {
+    python3 - "$INV" "$F" > "$TMP/log" 2>&1 <<'PY' || true
+import signal, subprocess, sys, time
+p = subprocess.Popen(["python3", sys.argv[1], "-f", sys.argv[2], "remove", "node-02"],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+seen = b""
+while b"[y/N]" not in seen:
+    seen += p.stdout.read1()
+p.send_signal(signal.SIGINT)
+print(p.communicate()[0].decode(), "rc", p.returncode)
+PY
+    cat "$TMP/log"
+    grep -q '已中斷' "$TMP/log"
+    grep -q 'rc 130' "$TMP/log"
+    ! grep -q Traceback "$TMP/log"
+    unchanged
+}
