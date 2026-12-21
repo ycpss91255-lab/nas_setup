@@ -43,7 +43,7 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
   - PEAP(很多裝置的預設)需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不能用。
   - 密碼在加密通道(TLS)裡傳送。
   - iPhone、iPad、Mac 要裝描述檔才能用 PAP,見 [CONNECT.md](CONNECT.md#給管理員apple-描述檔的內容)。
-- **帳號大小寫要和 LDAP 一樣**。大小寫不同會被當成不在群組而拒絕。
+- **帳號大小寫要和 LDAP 一樣**。測試用的 LDAP(OpenLDAP)會把大小寫不同的帳號當成不在群組而拒絕;NAS 的 LDAP 待確認。
 - 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
 - **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
 - 路由器(ASUS)只有**主要網路**能用 Enterprise。訪客網路和 AiMesh 模式不能用。
