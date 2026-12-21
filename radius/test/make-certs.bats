@@ -92,6 +92,21 @@ state() { (cd "$OUT" && sha256sum ./*); }
     pair_matches
 }
 
+@test "換發不加 --name 時沿用原本的自訂名稱" {
+    certs --name radius.example.com
+    certs --renew
+    [ "$(name)" = radius.example.com ]
+}
+
+@test "換發指定不同的名稱時停止，不改檔案" {
+    certs --name radius.example.com
+    before="$(state)"
+    run certs --renew --name other.example.com
+    [ "$status" -ne 0 ]
+    [[ "$output" == *radius.example.com* ]]
+    [ "$before" = "$(state)" ]
+}
+
 @test "CA 和私鑰不成對時，換發停止，不改檔案" {
     certs
     openssl genrsa -out "$OUT/ca.key" 2048
