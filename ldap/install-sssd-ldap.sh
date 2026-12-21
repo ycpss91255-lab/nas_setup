@@ -442,7 +442,6 @@ write_sssd_conf() {
     cat > "$SSSD_CONF" <<EOF
 # Managed by install-sssd-ldap.sh (${STAMP}). LDAP server: ${LDAP_HOST}.
 [sssd]
-config_file_version = 2
 services = nss, pam
 domains = ${SSSD_DOMAIN}
 
