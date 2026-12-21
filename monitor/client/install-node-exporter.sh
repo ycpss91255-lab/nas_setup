@@ -32,7 +32,6 @@ CFG_YES=0      # 1 = 最後的確認自動回答 y
 
 IMAGE="prom/node-exporter:v1.13.1"
 NAME="nas-node-exporter"
-# v1.13.1 的預設值加上 nfs、nfs4(這個參數是取代預設值,換版本時要對照)
 FS_EXCLUDE='^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs|nfs4?)$'
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
