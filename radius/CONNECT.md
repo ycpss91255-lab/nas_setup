@@ -56,7 +56,7 @@ Wi-Fi 和登入機器用的是**同一組密碼**。
 | EAP 方法 | TTLS |
 | 內部(第二階段)驗證 | PAP |
 | 帳號 | 自己的 LDAP 帳號，**大小寫要一樣，前後不能有空格** |
-| 匿名身分 | 留空 |
+| 匿名身分 | `anonymous`。不填的話，附近的人收得到你的帳號 |
 
 ## Android
 
@@ -77,7 +77,7 @@ Wi-Fi 和登入機器用的是**同一組密碼**。
    | CA 憑證 | 選剛才安裝的那張 |
    | 網域 | `radius.wifi.lan` |
    | 身分 | 自己的帳號 |
-   | 匿名身分 | 留空 |
+   | 匿名身分 | `anonymous` |
    | 密碼 | 自己的密碼 |
 
 5. 儲存，連線。
@@ -115,12 +115,14 @@ Wi-Fi 和登入機器用的是**同一組密碼**。
    | Security type | WPA2-Enterprise(或管理員說的類型) |
    | EAP method | EAP-TTLS |
    | Authentication method | Unencrypted password (PAP) |
+   | Enable identity privacy | 有這個選項就勾選，填 `anonymous` |
    | Connect to these servers | `radius.wifi.lan` |
    | Trusted Root Certification Authorities | 勾 `Wi-Fi RADIUS CA` |
    | Don't prompt user if unable to authorize server | 有這個選項就勾選 |
 
 4. 儲存，連線，輸入自己的帳號和密碼。
 
+- 第 1 步會讓目前的 Windows 使用者信任這張 CA。不再用這個 Wi-Fi 時移除:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
 - 「Unencrypted password」是指通道裡面的格式。整段連線在 TLS 加密通道裡，前提是有驗證憑證。
 - 加入之後不能在 Settings 裡改這些設定。填錯就「忘記」這個網路，再加一次。
 
@@ -150,7 +152,7 @@ sudo install -m 644 ca.pem /etc/ssl/wifi-radius-ca.pem
 |---|---|
 | 安全性 | WPA & WPA2 企業版(WPA & WPA2 Enterprise) |
 | 驗證 | 穿隧式 TLS(Tunneled TLS) |
-| 匿名識別 | 留空 |
+| 匿名識別 | `anonymous` |
 | Domain(網域) | `radius.wifi.lan` |
 | CA 憑證 | `/etc/ssl/wifi-radius-ca.pem` |
 | 不需要 CA 憑證 | **不要勾** |
@@ -167,6 +169,7 @@ nmcli connection add type wifi con-name lab-wifi ssid YOUR_SSID \
   802-1x.eap ttls \
   802-1x.phase2-auth pap \
   802-1x.identity YOUR_ACCOUNT \
+  802-1x.anonymous-identity anonymous \
   802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem \
   802-1x.domain-suffix-match radius.wifi.lan \
   802-1x.password-flags 1
@@ -213,6 +216,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 | `TTLSInnerAuthentication` | `PAP` | 預設是 `MSCHAPv2`,一定要改 |
 | `TLSTrustedServerNames` | `radius.wifi.lan` | 只信任這個名稱 |
 | `PayloadCertificateAnchorUUID` | 同一份描述檔裡 CA 憑證項目的 UUID | 只信任這張 CA |
+| `OuterIdentity` | `anonymous` | 帳號不會以明文出現在無線訊號裡 |
 | `UserName`、`UserPassword` | 不要填 | 連線時由使用者自己輸入 |
 
 - 設了 `TLSTrustedServerNames` 後，憑證不符會直接失敗，不會問使用者要不要信任。

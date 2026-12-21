@@ -47,6 +47,8 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 - 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
 - **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
 - 路由器(ASUS)只有**主要網路**能用 Enterprise。訪客網路和 AiMesh 模式不能用。
+- **沒有限制密碼錯誤次數**。每次失敗只會延遲約 1 秒回覆。依帳號鎖定的話，別人可以故意輸錯把你鎖住;依裝置的 MAC 鎖定，換一個 MAC 就繞過，所以都沒有做。密碼要夠長。
+- 只接受 EAP 的請求。用 `radtest` 直接送帳號密碼會被拒絕，測試要用 `eapol_test`。
 - NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。所以建議保留一個用一般密碼(Personal)的網路當備用。
 
 ## 1. 準備(在你的電腦)
@@ -59,12 +61,17 @@ bash make-certs.sh --out ~/wifi-radius-certs
 
 - 產生自己的 CA 和伺服器憑證。手機會用 CA 確認連到的是真的伺服器。
 - `ca.key` 只留在你的電腦，不要上傳。換發伺服器憑證要用它，請另外備份。
+- 伺服器名稱預設是 `radius.wifi.lan`。要用別的名稱，第一次產生時加 `--name <名稱>`。
 - `ca.key` 外流的話，別人可以做出裝置會相信的假 Wi-Fi。要全部重做憑證，每台裝置也要換 CA。
 - **伺服器憑證 825 天後到期**,到期後所有人都連不上。到期前換發:
   ```sh
   bash make-certs.sh --out ~/wifi-radius-certs --renew
   ```
-  再把新的 `server.pem`、`server.key` 上傳，然後重新啟動容器。CA 沒換，手機和電腦不用重新設定。
+  再把新的 `server.pem`、`server.key` 上傳，然後重新啟動容器。CA 和伺服器名稱都沒換，手機和電腦不用重新設定。
+  - 伺服器名稱會從現有的 `server.pem` 讀。`--name` 和它不同就會停下。
+  - 換發失敗時，原本的憑證和私鑰不會變。
+- CA 10 年後到期。快到期時要全部重做，每台裝置也要換 CA。
+- 沒有自動提醒，產生後把畫面上的兩個到期日記到行事曆，提早一個月換。
 
 ### LDAP 群組
 
@@ -76,16 +83,22 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
    - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`。
+   - 在 `wifi-radius` 裡建立 `secrets`,放兩個純文字檔，每個檔案只有一行密碼:
+
+     | 檔案 | 內容 |
+     |---|---|
+     | `ldap_bind_pw` | `ldap-reader` 的密碼 |
+     | `radius_secret` | 自己產生的一組長的隨機字串，例如 `openssl rand -base64 24`。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
+   - **權限**:`wifi-radius` 資料夾只給管理員讀寫，其他人都不能存取，包含裡面的檔案和子資料夾。裡面有私鑰和密碼，`start.sh` 還會用 root 執行。容器用 root 讀檔，不需要開放給其他人。
+     - 只設這個子資料夾，不要改上層 `Container`。別的服務(例如 `dns`)需要自己的資料夾可讀。
 3. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
    - `LDAP_BASE_DN`:LDAP 的 base DN。
-   - `LDAP_BIND_PW`:`ldap-reader` 的密碼。
    - `CLIENT_IP`:**NAS 看到的**路由器 IP。
      - 路由器和 NAS 在同一段網路：填路由器的 IP。
      - 路由器在另一段網路、中間有 NAT:填 NAT 轉換後的來源 IP,不是路由器自己的內部 IP。
      - 不確定時，先填路由器的 IP,用手機連一次。IP 不對的話，容器紀錄會寫 `Ignoring request … from unknown client <IP>`,改填那個 IP。
-   - `RADIUS_SECRET`:自己產生一組長的隨機字串，例如 `openssl rand -base64 24`,路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長。
 4. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
-   - 少填值或少憑證時，容器會停下，紀錄寫「缺少環境變數 …」或「缺少憑證 …」。
+   - 少填值、少憑證或少密碼時，容器會停下，紀錄寫「缺少環境變數 …」、「缺少憑證 …」或「缺少密碼檔 …」。
 
 ## 3. 路由器(ASUS)
 
@@ -96,7 +109,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | 驗證方式 | WPA2-Enterprise(或 WPA2/WPA3-Enterprise) |
 | RADIUS 伺服器 IP | NAS 的 IP |
 | 埠 | 1812 |
-| 連線密碼 | 跟 `RADIUS_SECRET` 一樣 |
+| 連線密碼 | 跟 `secrets/radius_secret` 一樣 |
 
 - 建議先改一個頻段，測好再改其他頻段。
 - 改的頻段上已經連著的裝置會斷線，要用帳號密碼重連。
@@ -112,12 +125,14 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | EAP 方法 | **TTLS** |
 | 第二階段(內部)驗證 | **PAP** |
 | 身分 | 自己的 LDAP 帳號 |
-| 匿名身分 | 留空 |
+| 匿名身分 | `anonymous` |
 | CA 憑證 | **一定要指定** `ca.pem` |
 | 網域(伺服器名稱) | **一定要填** `radius.wifi.lan`(`make-certs.sh --name` 設的名稱) |
 
 - **不可以選「不驗證憑證」或「首次使用時信任」**。Wi-Fi 和登入機器是同一組密碼，不驗證就可能把密碼交給假的 Wi-Fi。
-- 匿名身分可以填 `anonymous`,一樣能連，差別是帳號不會以明文出現在無線訊號裡。留空比較好查問題：憑證出錯時，紀錄才看得到是誰。
+- **匿名身分填 `anonymous`**。不填的話，帳號會以明文出現在無線訊號裡，附近的人都收得到。這個帳號也用來登入機器，知道帳號就能開始猜密碼。
+  - 代價是憑證出錯時，紀錄只看得到 `anonymous`。改用裝置的 MAC 找人:紀錄同一行的 `cli` 後面就是 MAC。
+  - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
 
 ## 5. 停用 MAC 白名單
@@ -148,9 +163,10 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
   - 失敗:`Login incorrect` / `Invalid user`(不存在或不在群組)。
   - 裝置不信任憑證:`Alert read:fatal:unknown CA`(CA 不對)或 `Alert read:fatal:internal error`(伺服器名稱不對，Linux 實測)。
   - `Ignoring request … from unknown client`:`CLIENT_IP` 不對。
-  - `Shared secret is incorrect`:路由器的連線密碼和 `RADIUS_SECRET` 不一樣。
+  - `Shared secret is incorrect`:路由器的連線密碼和 `secrets/radius_secret` 不一樣。
   - 完全沒有紀錄：請求沒送到 NAS。
   - 紀錄不含密碼。
+- **換路由器**:新的路由器要支援 WPA2-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
 - **改設定**:在 File Station 改 `wifi-radius` 裡的檔案，然後重新啟動容器。
 
 ## 實測結果
@@ -168,7 +184,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | CA 不對、伺服器名稱不對 | 裝置自己中斷，**密碼沒有送出** |
 | 假的伺服器(別的 CA 簽的)、裝置有驗證 | 裝置自己中斷，密碼沒有送出 |
 | 假的伺服器、裝置**不驗證** | **連上了，密碼交給假的伺服器** |
-| `RADIUS_SECRET` 錯誤 | 沒有回應，容器紀錄會寫原因 |
+| RADIUS 密碼錯誤 | 沒有回應，容器紀錄會寫原因 |
 | 來源 IP 不是 `CLIENT_IP` | 沒有回應，容器紀錄會寫來源 IP |
 | PEAP-MSCHAPv2 | 拒絕，沒有建立通道 |
 | TTLS 但內部用 MSCHAPv2 / CHAP / GTC | 拒絕，沒有拿去問 LDAP |
@@ -177,7 +193,15 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | TLS 1.2 | 通過 |
 | 裝置只用 TLS 1.3 | 目前的設定拒絕;測試時把上限改成 1.3 就通過 |
 | `--renew` 換發伺服器憑證、裝置不改設定 | 通過 |
-| 容器紀錄有沒有密碼 | 沒有(使用者密碼、`LDAP_BIND_PW`、`RADIUS_SECRET` 都沒有) |
+| 容器紀錄有沒有密碼 | 沒有(使用者密碼、`ldap-reader` 密碼、RADIUS 密碼都沒有) |
+| 沒有 EAP 的 PAP 請求，帳密正確 | 拒絕 |
+| 密碼含引號、反斜線、`$`、`%`、`#`、空白 | 通過 |
+| `docker inspect` 看得到密碼嗎 | 看不到 |
+
+主要的檢查可以重跑(需要 docker):
+
+- `radius/test/run.sh`:啟動真的 FreeRADIUS 和 OpenLDAP,會建立 `192.0.2.0/24` 的測試網路，結束後自動刪除。
+- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發。
 
 沒測的:真的路由器和無線訊號、各種手機與電腦、NAS 本身的 LDAP、NAT 環境。
 
@@ -194,7 +218,9 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | 檔案 | 用途 |
 |---|---|
 | `CONNECT.md` | 給使用者的連線步驟 |
-| `compose.yaml` | Container Station 用的容器設定 |
+| `compose.yaml` | Container Station 用的容器設定。不含密碼 |
+| `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |
+| `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
 | `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動 |
 | `conf/mods/ldap` | 連 LDAP:查使用者和群組，用使用者自己的密碼驗證 |
@@ -203,4 +229,4 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
 | `conf/clients.conf` | 只接受路由器(`CLIENT_IP`) |
 
-官方映像檔不做任何修改，換版本只要改 `compose.yaml` 的 `image`(和 `make-certs.sh` 的 `IMAGE`)。
+官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。
