@@ -450,6 +450,7 @@ domains = ${SSSD_DOMAIN}
 
 [pam]
 offline_credentials_expiration = 30
+pam_initgroups_scheme = always
 
 [domain/${SSSD_DOMAIN}]
 id_provider = ldap
