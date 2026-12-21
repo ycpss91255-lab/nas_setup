@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import argparse
+import difflib
 import ipaddress
 import os
 import re
 import sys
+import tempfile
 
 SETTINGS = ("domain", "subnet", "pool")
 TYPES = ("nas", "gateway", "router", "node", "other")
@@ -200,6 +202,126 @@ def parse(text, path):
     return inventory
 
 
+def gen_dns(inventory):
+    return "".join(
+        f"{m['ip']:<11} {' '.join(f'{name}.{inventory.domain}' for name in [m['name']] + m['aliases'])}\n"
+        for m in inventory.machines)
+
+
+def gen_dhcp(inventory):
+    rows = [
+        "| 欄位 | 值 |", "|---|---|",
+        f"| 起始 IP | `{inventory.pool[0]}` |",
+        f"| 結束 IP | `{inventory.pool[1]}` |",
+        f"| 子網路遮罩 | `{inventory.subnet.netmask}` |",
+        "", "| 名稱 | MAC | IP |", "|---|---|---|",
+    ]
+    rows += [f"| {m['name']} | `{m['mac']}` | `{m['ip']}` |"
+             for m in inventory.machines if m["source"] == "dhcp"]
+    return "\n".join(rows) + "\n"
+
+
+def gen_zabbix(inventory):
+    text = ""
+    for m in inventory.machines:
+        if m["monitor"]:
+            labels = f"host: {m['name']}"
+            if m["gpu"]:
+                labels += f", gpu: {m['gpu']}"
+            if m["gpu_port"]:
+                labels += f", gpu_port: '{m['gpu_port']}'"
+            text += f"- targets: ['{m['ip']}:{m['monitor']}']\n  labels: {{{labels}}}\n"
+    return text
+
+
+def gen_ssh(inventory):
+    return "\n".join(
+        f"Host {' '.join([m['name']] + m['aliases'])}\n    HostName {m['name']}.{inventory.domain}\n"
+        for m in inventory.machines if m["type"] in ("node", "nas"))
+
+
+def gen_nfs(inventory):
+    return "".join(f"{m['ip']}\n" for m in inventory.machines if m["nfs"])
+
+
+OUTPUTS = {
+    "dns": ("lab.hosts", gen_dns),
+    "dhcp": ("dhcp.md", gen_dhcp),
+    "zabbix": ("nodes.yml", gen_zabbix),
+    "ssh": ("ssh_config", gen_ssh),
+    "nfs": ("nfs-hosts.txt", gen_nfs),
+}
+
+
+def write_files(contents):
+    temporary = {}
+    try:
+        for path, text in contents.items():
+            target = os.path.realpath(path)
+            if os.path.isdir(target):
+                raise IsADirectoryError(f"{path} 是資料夾")
+            mode = os.stat(target).st_mode & 0o777 if os.path.exists(target) else 0o644
+            handle, name = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".inventory-")
+            temporary[name] = target
+            with open(handle, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            os.chmod(name, mode)
+        for name in list(temporary):
+            os.replace(name, temporary[name])
+            del temporary[name]
+    except OSError as e:
+        raise Failure(f"寫不進檔案:{e}")
+    finally:
+        for name in temporary:
+            os.unlink(name)
+
+
+def print_diff(old, new, old_name, new_name):
+    sys.stdout.writelines(
+        line if line.endswith("\n") else line + "\n"
+        for line in difflib.unified_diff(old.splitlines(True), new.splitlines(True), old_name, new_name))
+
+
+def cmd_gen(args):
+    if args.what == "all" and not (args.out or args.check):
+        raise Failure("gen all 要加 --out <資料夾> 或 --check <資料夾>")
+    inventory = parse(read_text(args.file), args.file)
+    kinds = OUTPUTS if args.what == "all" else [args.what]
+    contents = {OUTPUTS[k][0]: OUTPUTS[k][1](inventory) for k in kinds}
+    if args.check:
+        return check_outputs(contents, args.check, args.what == "all")
+    if not args.out:
+        sys.stdout.write("".join(contents.values()))
+        return 0
+    try:
+        os.makedirs(args.out, exist_ok=True)
+    except OSError as e:
+        raise Failure(f"寫不進資料夾 {args.out}:{e}")
+    write_files({os.path.join(args.out, name): text for name, text in contents.items()})
+    print(f"已寫入 {args.out}:{'、'.join(contents)}")
+    return 0
+
+
+def check_outputs(contents, target, many):
+    outdated = []
+    for name, text in contents.items():
+        path = os.path.join(target, name) if many or os.path.isdir(target) else target
+        try:
+            with open(path, encoding="utf-8", newline="") as f:
+                old = f.read()
+        except FileNotFoundError:
+            old = None
+        except (OSError, UnicodeDecodeError) as e:
+            raise Failure(f"讀不到 {path}:{e}")
+        if old != text:
+            outdated.append(path if old is not None else f"{path}(不存在)")
+            print_diff(old or "", text, path, "依清單產生")
+    if outdated:
+        raise Failure(f"不是最新:{'、'.join(outdated)}")
+    print("已是最新")
+    return 0
+
+
 def cmd_check(args):
     inventory = parse(read_text(args.file), args.file)
     print(f"檢查通過:{len(inventory.machines)} 台")
@@ -212,6 +334,12 @@ def build_parser():
     commands = parser.add_subparsers(dest="command", required=True, metavar="指令")
     check = commands.add_parser("check", help="檢查清單")
     check.set_defaults(run=cmd_check)
+    gen = commands.add_parser("gen", help="產生設定，預設輸出到畫面")
+    gen.add_argument("what", choices=[*OUTPUTS, "all"])
+    target = gen.add_mutually_exclusive_group()
+    target.add_argument("--out", metavar="資料夾", help="寫進資料夾")
+    target.add_argument("--check", metavar="檔案或資料夾", help="只比對是否最新，不寫入")
+    gen.set_defaults(run=cmd_gen)
     return parser
 
 
