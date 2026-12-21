@@ -8,6 +8,15 @@ services:
     network_mode: host
     restart: unless-stopped
     entrypoint: ["sh", "/opt/wifi/start.sh"]
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     volumes:
       # File Station 上傳的設定資料夾(含 certs/、secrets/)
       - /share/Container/wifi-radius:/opt/wifi:ro
