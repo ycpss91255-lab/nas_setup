@@ -83,6 +83,10 @@ check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
 check "EAP-TTLS:伺服器名稱不對" FAILURE "$(wifi other-name)"
 check "沒有 EAP 的 PAP 請求，帳密正確也拒絕" Access-Reject "$(pap || true)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
+proc() { docker exec nas-setup-radius-test awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
+check "服務用一般使用者執行" 101 "$(proc Uid)"
+check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"
+check "容器只保留啟動需要的權限" 00000000000000c3 "$(proc CapBnd)"
 leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes || echo no; }
 check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' nas-setup-radius-test | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
 check "容器紀錄裡看不到密碼" no "$(docker logs nas-setup-radius-test 2>&1 | leaked)"
