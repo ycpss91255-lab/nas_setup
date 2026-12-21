@@ -15,7 +15,8 @@
 # 會做的事:
 #   - 停用登入時建立資料夾與連結的 PAM 設定
 #   - 卸載 /mnt/nas/ 底下的資料夾,從 /etc/fstab 拿掉
-#   - 刪除 /home 底下指向 /mnt/nas/ 的連結(只刪連結本身)
+#   - 刪除 /home 底下指向 /mnt/nas/ 的連結(只刪連結本身),包括改過對應後留下的舊連結
+# 有程式正在使用 /mnt/nas/ 時停止,不強制卸載,也不改任何設定;關閉程式後重跑。
 # 不會做的事:刪除 NAS 上的任何資料、移除 nfs-common。
 #
 # 參數
@@ -67,6 +68,8 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 installed() { [ -f "$CONF" ] || [ -f "$PAM_PROFILE" ] || grep -qxF "$FSTAB_BEGIN" "$FSTAB"; }
 
+nfs_mounted() { findmnt -rn -t nfs,nfs4 -o TARGET 2>/dev/null | grep -qxF "$1"; }
+
 # --- remove on THIS machine (root) ------------------------------------------
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
@@ -74,6 +77,21 @@ remove_here() {
         log "$(hostname) 沒有安裝過,不需要移除"
         return 0
     fi
+
+    # mount points from the fstab block (also when $CONF is gone)
+    local mnts=() busy=() m tmp kind f r d t
+    while read -r _ m _; do
+        [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
+    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
+
+    # .mount first: stopping the .automount detaches a busy mount (lazy umount)
+    log "卸載 ${MNT_BASE}/ 底下的資料夾"
+    for m in "${mnts[@]}"; do
+        nfs_mounted "$m" || continue
+        timeout 60 systemctl stop "$(systemd-escape -p --suffix=mount "$m")" >/dev/null 2>&1 || true
+        ! nfs_mounted "$m" || busy+=("$m")
+    done
+    [ ${#busy[@]} -eq 0 ] || die "使用中,沒有卸載:${busy[*]}。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
 
     log "停用 PAM 登入設定"
     if [ -f "$PAM_PROFILE" ]; then
@@ -84,33 +102,26 @@ remove_here() {
         && warn "/etc/pam.d/common-session 還有 $HOOK,請手動檢查"
     rm -f "$HOOK"
 
-    # mount points from the fstab block (also when $CONF is gone)
-    local mnts=() m tmp kind f r d t
-    while read -r _ m _; do
-        [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
-    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
-
     # links in homes that point into the mounts (only the link itself)
     if [ -f "$CONF" ]; then
         while read -r kind f r; do
-            case "$kind" in personal|shared) ;; *) continue ;; esac
+            # "retired <path>": the old path of a mapping that was changed
+            case "$kind" in personal|shared) ;; retired) r="$f"; f="" ;; *) continue ;; esac
+            [ -n "$r" ] || continue
             for d in /home/*/; do
                 d="${d%/}"
                 [ -L "$d/$r" ] || continue
                 t="$(readlink "$d/$r")"
-                if [ "$t" = "$MNT_BASE/$f" ] || [[ "$t" == "$MNT_BASE/$f/"* ]]; then
+                if [ "$t" = "$MNT_BASE/$f" ] || [[ "$t" == "$MNT_BASE/${f:+$f/}"* ]]; then
                     rm -f "$d/$r" && log "刪除連結 $d/$r"
                 fi
             done
         done < <(grep -v '^#' "$CONF")
     fi
 
-    log "卸載並從 $FSTAB 拿掉"
+    log "從 $FSTAB 拿掉"
     for m in "${mnts[@]}"; do
         systemctl stop "$(systemd-escape -p --suffix=automount "$m")" >/dev/null 2>&1 || true
-        if findmnt -n "$m" >/dev/null 2>&1; then
-            umount "$m" 2>/dev/null || { warn "$m 使用中,改用 lazy umount"; umount -l "$m" || true; }
-        fi
     done
     tmp="$(mktemp)"
     awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"

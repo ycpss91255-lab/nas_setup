@@ -238,7 +238,7 @@ bash remove-nas-folders.sh --host <SSH_USER>@<HOST_IP>
 sudo bash remove-nas-folders.sh here
 ```
 
-停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結。**NAS 上的資料不動**,`nfs-common` 保留。
+停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結(包括改過對應後留下的舊連結)。有程式正在使用時會停止並列出是哪個掛載,不強制卸載、不改設定,關閉程式後重跑。**NAS 上的資料不動**,`nfs-common` 保留。
 
 ---
 
