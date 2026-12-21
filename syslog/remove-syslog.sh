@@ -167,7 +167,6 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    # 2 = nothing to remove (255 is ssh itself failing)
     r_ssh "$i" "[ -f '$CONF' ]" >/dev/null 2>&1 || rc=$?
     case "$rc" in 0) ;; 255) REASON="SSH 連線中斷"; return 1 ;; *) return 2 ;; esac
 }
