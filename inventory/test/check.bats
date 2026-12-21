@@ -116,7 +116,7 @@ rejects() {
 }
 
 @test "MAC 格式錯、群播或全零的 MAC" {
-    for mac in 02-00-00-00-00-21 02:00:00:00:21 02:00:00:00:00:0g 01:00:00:00:00:21 00:00:00:00:00:00; do
+    for mac in 02-00:00-00-00-21 02:00:00:00:21 02:00:00:00:00:0g 01:00:00:00:00:21 00:00:00:00:00:00; do
         list "node-01 192.0.2.21 $mac node dhcp"
         rejects 4 "MAC 格式錯誤"
     done
@@ -258,4 +258,13 @@ gw 192.0.2.1 - gateway static nfs=yes monitor=yes gpu=nvidia'
     rejects 4 "a 在同一行重複"
     list "$NODE alias=node-01"
     rejects 4 "node-01 在同一行重複"
+}
+
+@test "接受用 - 隔開的 MAC,和 : 的寫法算同一個" {
+    list "a 192.0.2.21 02-00-00-00-00-AA node dhcp"
+    run python3 "$INV" -f "$F" check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    list "a 192.0.2.21 02-00-00-00-00-AA node dhcp" "b 192.0.2.22 02:00:00:00:00:aa node dhcp"
+    rejects 5 "MAC 02:00:00:00:00:aa 重複"
 }

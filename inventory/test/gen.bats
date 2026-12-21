@@ -260,3 +260,8 @@ WANT
     [[ "$output" == *"nodes.yml"* ]]
     cmp "$TMP/old-nodes" "$OUT/nodes.yml"
 }
+
+@test "dhcp:用 - 隔開的 MAC 轉成標準寫法" {
+    sed -i 's/02:00:00:00:00:AA/02-00-00-00-00-AA/' "$F"
+    gen dhcp | grep -F '`02:00:00:00:00:aa`'
+}

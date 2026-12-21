@@ -18,6 +18,12 @@ inv() {
     python3 "$INV" -f "$F" "$@"
 }
 
+lacks() {
+    if grep "$@"; then
+        return 1
+    fi
+}
+
 unchanged() {
     cmp "$F" "$OLD"
     [ "$(ls -A "$TMP" | grep -c inventory)" -eq 0 ]
@@ -120,7 +126,7 @@ unchanged() {
     unchanged
     run inv add node-03 --ip 192.0.2.24 -y
     [ "$status" -eq 1 ]
-    [[ "$output" == *"缺 MAC"* ]]
+    [[ "$output" == *"請加 --mac"* ]]
     unchanged
     run inv replace node-01 --mac 02:00:00:00:00:22 -y
     [ "$status" -eq 1 ]
@@ -168,7 +174,7 @@ unchanged() {
 @test "remove:只刪那一行" {
     inv remove node-02 -y
     [ "$(diff "$OLD" "$F" | grep -c '^[<>]')" -eq 1 ]
-    ! grep -q '^node-02' "$F"
+    lacks -q '^node-02' "$F"
 }
 
 @test "replace、remove、show 找不到名稱時報錯" {
@@ -186,7 +192,7 @@ unchanged() {
     ln -s real "$F"
     inv remove node-02 -y
     [ -L "$F" ]
-    ! grep -q '^node-02' "$TMP/real"
+    lacks -q '^node-02' "$TMP/real"
     [ "$(stat -c %a "$TMP/real")" = 600 ]
 }
 
@@ -278,7 +284,7 @@ PY
     cat "$TMP/log"
     grep -q '已中斷' "$TMP/log"
     grep -q 'rc 130' "$TMP/log"
-    ! grep -q Traceback "$TMP/log"
+    lacks -q Traceback "$TMP/log"
     unchanged
 }
 
@@ -290,4 +296,31 @@ PY
         [[ "$output" == *"是 nas 的別名，請用 nas"* ]]
         unchanged
     done
+}
+
+@test "add、replace:用 - 隔開的 MAC 寫成標準寫法" {
+    inv add node-03 --ip 192.0.2.24 --mac 02-00-00-00-00-2A -y
+    grep -q '^node-03 .* 02:00:00:00:00:2a ' "$F"
+    inv replace node-03 --mac 02-00-00-00-00-2B -y
+    grep -q '^node-03 .* 02:00:00:00:00:2b ' "$F"
+}
+
+@test "add:忘了 --mac 時直接說，不先建議 IP" {
+    run inv add node-03
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"請加 --mac"* ]]
+    [[ "$output" != *"建議 IP"* ]]
+    unchanged
+}
+
+@test "--help 的說明都是中文" {
+    for command in "" check gen show add replace remove; do
+        run python3 "$INV" $command --help
+        echo "$output"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"顯示這個說明"* ]]
+        lacks -qE 'show this help|positional arguments|optional arguments|options:|^  name|FILE|MAC MAC|--ip IP ' <<< "$output"
+    done
+    run python3 "$INV" add --help
+    [[ "$output" == *"名稱"*"--mac"*"DHCP 保留一定要有"* ]]
 }
