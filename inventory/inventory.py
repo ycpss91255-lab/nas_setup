@@ -12,6 +12,7 @@ import tempfile
 REQUIRED = ("domain", "subnet", "pool", "gateway", "dns")
 SETTINGS = REQUIRED + ("lease",)
 TYPES = ("nas", "gateway", "router", "node", "other")
+NFS_TYPES = ("node", "gateway", "other")
 GPUS = ("nvidia", "jetson")
 OPTIONS = ("alias", "monitor", "gpu", "gpu_port", "nfs")
 LABEL = re.compile(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)")
@@ -135,7 +136,9 @@ class Inventory:
 
     def unique(self, n, kind, value, seen):
         key = (kind, value.lower())
-        if key in seen:
+        if seen.get(key) == n:
+            self.error(n, f"{kind} {value.lower()} 在同一行重複")
+        elif key in seen:
             self.error(n, f"{kind} {value.lower()} 重複，第 {seen[key]} 行已經有了")
         else:
             seen[key] = n
@@ -149,7 +152,9 @@ class Inventory:
         options = self.read_options(n, fields[5:], kind)
         aliases = options["alias"].split(",") if "alias" in options else []
         for value in [name] + aliases:
-            if is_name(value):
+            if not value:
+                self.error(n, "別名是空的，檢查 alias= 後面和多餘的逗號")
+            elif is_name(value):
                 self.unique(n, "名稱", value, seen)
             else:
                 self.error(n, f"{value} 不是合法的 DNS 名稱(只能用英文字母、數字、-，不能全是數字)")
@@ -158,6 +163,8 @@ class Inventory:
             self.error(n, f"類型 {kind} 不對，可用:{'、'.join(TYPES)}")
         if source not in ("static", "dhcp"):
             self.error(n, f"來源 {source} 不對，要是 static 或 dhcp")
+        elif kind == "nas" and source == "dhcp":
+            self.error(n, "nas 要用 static:DHCP 由 NAS 自己發，不能等自己發 IP")
         if mac != "-":
             if is_mac(mac):
                 self.unique(n, "MAC", mac, seen)
@@ -213,8 +220,8 @@ class Inventory:
                 self.error(n, f"gpu_port 不是合法的埠號:{options['gpu_port']}")
         if options.get("nfs", "no") not in ("yes", "no"):
             self.error(n, f"nfs 要是 yes 或 no:{options['nfs']}")
-        elif options.get("nfs") == "yes" and kind not in ("node", "other"):
-            self.error(n, f"nfs=yes 只能用在 node 或 other，不能用在 {kind}")
+        elif options.get("nfs") == "yes" and kind not in NFS_TYPES:
+            self.error(n, f"nfs=yes 只能用在 {'、'.join(NFS_TYPES)},不能用在 {kind}")
         return options
 
 
@@ -267,8 +274,9 @@ def gen_zabbix(inventory):
 
 def gen_ssh(inventory):
     return "\n".join(
-        f"Host {' '.join([m['name']] + m['aliases'])}\n    HostName {m['name']}.{inventory.domain}\n"
-        for m in inventory.machines if m["type"] in ("node", "nas"))
+        f"Host {' '.join([m['name']] + m['aliases']).lower()}\n"
+        f"    HostName {m['name'].lower()}.{inventory.domain.lower()}\n"
+        for m in inventory.machines if m["type"] in ("node", "nas", "gateway"))
 
 
 def gen_nfs(inventory):
@@ -337,11 +345,24 @@ def print_diff(old, new, old_name, new_name):
         for line in difflib.unified_diff(old.splitlines(True), new.splitlines(True), old_name, new_name))
 
 
+def skip_zabbix(args, kinds):
+    message = "沒有要監控的機器，不產生 nodes.yml(空的 nodes.yml 會讓 zabbix-setup 停止)"
+    if args.what != "all":
+        raise Failure(message)
+    stale = os.path.join(args.out or args.check, OUTPUTS["zabbix"][0])
+    if os.path.lexists(stale):
+        raise Failure(f"{message}。舊的 {stale} 還在，請先刪除")
+    print(message, file=sys.stderr)
+    return [k for k in kinds if k != "zabbix"]
+
+
 def cmd_gen(args):
     if args.what == "all" and not (args.out or args.check):
         raise Failure("gen all 要加 --out <資料夾> 或 --check <資料夾>")
     inventory = parse(read_text(args.file), args.file)
     kinds = OUTPUTS if args.what == "all" else [args.what]
+    if "zabbix" in kinds and not any(m["monitor"] for m in inventory.machines):
+        kinds = skip_zabbix(args, kinds)
     contents = {OUTPUTS[k][0]: OUTPUTS[k][1](inventory) for k in kinds}
     if args.check:
         return check_outputs(contents, args.check, args.what == "all")
@@ -383,9 +404,12 @@ def format_row(name, ip, mac, kind, source, options):
 
 def find(inventory, name, aliases=False):
     for m in inventory.machines:
-        names = [m["name"]] + (m["aliases"] if aliases else [])
-        if name.lower() in (n.lower() for n in names):
+        if name.lower() == m["name"].lower():
             return m
+        if name.lower() in (n.lower() for n in m["aliases"]):
+            if aliases:
+                return m
+            raise Failure(f"{name} 是 {m['name']} 的別名，請用 {m['name']}")
     raise Failure(f"清單裡沒有 {name}")
 
 
