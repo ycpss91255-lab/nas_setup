@@ -425,10 +425,10 @@ choose_groups() {
 }
 
 # --- install on THIS machine -------------------------------------------------
+is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
+
 # backup FILE: once per install. A re-run keeps the first backup (the one taken
 # before this script ever touched the file), so remove restores the original.
-# "absent=FILE" = there was no original (missing, or already written by us).
-is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
 backup() {
     local f="$1"
     grep -q "^${f}.bak-sssd-ldap-" "$STATE_FILE" 2>/dev/null && return 0
@@ -441,8 +441,6 @@ backup() {
     echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
 }
 
-# init_state: what the machine looked like before the first install, recorded
-# before the packages go in (libnss-sss adds sss to nsswitch.conf by itself).
 init_state() {
     local db managed=0
     [ ! -f "$STATE_FILE" ] || return 0

@@ -85,8 +85,12 @@ remove_here() {
     local keep=0
     if [ -e "$SSSD_CONF" ] && ! is_managed "$SSSD_CONF"; then keep=1; fi
 
-    log "停用 sssd"
-    systemctl disable --now sssd >/dev/null 2>&1 || true
+    if [ "$keep" -eq 1 ]; then
+        warn "$SSSD_CONF 不是 install-sssd-ldap.sh 寫的,連同 sssd 服務、快取與 nsswitch 的 sss 都保留"
+    else
+        log "停用 sssd"
+        systemctl disable --now sssd >/dev/null 2>&1 || true
+    fi
     local u
     if [ -f "$STATE_FILE" ]; then
         while read -r u; do
@@ -104,9 +108,11 @@ remove_here() {
     fi
 
     local db dbs=(passwd group shadow)
-    if [ "$recorded" -eq 1 ]; then
+    if [ "$keep" -eq 1 ]; then
+        dbs=()
+    elif [ "$recorded" -eq 1 ]; then
         mapfile -t dbs < <(sed -n 's/^sss_added=//p' "$STATE_FILE")
-    elif [ -n "$orig" ] || [ "$keep" -eq 1 ]; then
+    elif [ -n "$orig" ]; then
         dbs=()
     fi
     log "從 /etc/nsswitch.conf 拿掉安裝時加的 sss:${dbs[*]:-(沒有)}"
@@ -114,19 +120,18 @@ remove_here() {
         sed -i -E "s/^(${db}:.*)[[:space:]]+sss\b/\1/" /etc/nsswitch.conf
     done
 
-    log "刪除 $SSSD_CONF 與 sssd 快取"
-    if [ "$keep" -eq 1 ]; then
-        warn "$SSSD_CONF 不是 install-sssd-ldap.sh 寫的,保留"
-    else
-        rm -f "$SSSD_CONF"
-    fi
     local d f
     for f in "$SSSD_CONF".bak-sssd-ldap-*; do
         if is_managed "$f"; then rm -f "$f"; fi
     done
-    for d in "${SSS_CACHE_DIRS[@]}"; do
-        [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -delete
-    done
+    while IFS= read -r f; do rm -f "$f"; done < <(grep '^/etc/nsswitch\.conf\.bak-sssd-ldap-' "$STATE_FILE" 2>/dev/null)
+    if [ "$keep" -eq 0 ]; then
+        log "刪除 $SSSD_CONF 與 sssd 快取"
+        rm -f "$SSSD_CONF"
+        for d in "${SSS_CACHE_DIRS[@]}"; do
+            [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -delete
+        done
+    fi
 
     if [ -n "$orig" ] && [ ! -e "$SSSD_CONF" ]; then
         log "還原安裝前的 $SSSD_CONF"
@@ -136,7 +141,7 @@ remove_here() {
         if grep -qx "sssd_was_enabled=1" "$STATE_FILE"; then
             log "重新啟用 sssd(安裝前就有啟用)"
             systemctl enable --now sssd >/dev/null 2>&1 || die "還原後 sssd 啟動失敗,請看 systemctl status sssd"
-        elif [ "$recorded" -eq 0 ]; then
+        elif [ "$recorded" -eq 0 ] && [ "$keep" -eq 0 ]; then
             warn "舊版的安裝紀錄沒有記 sssd 原本是否啟用;需要的話執行 systemctl enable --now sssd"
         fi
     fi
