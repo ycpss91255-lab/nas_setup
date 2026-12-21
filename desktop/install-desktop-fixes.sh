@@ -276,6 +276,9 @@ check_here() {
     if [ -n "$r" ]; then
         echo "$(hostname):不是適用的桌面機 —— $r"
         echo "  這支腳本只給有桌面(gdm3)的 Ubuntu 機器用,這台不需要套用。"
+        for it in "${ITEMS[@]}"; do
+            ! item_present "$it" || printf '  %-6s %-11s %s(不是桌面機;但機器上有這項的設定)\n' "不適用" "$it" "$(item_title "$it")"
+        done
         return 2
     fi
     echo "$(hostname):Ubuntu 桌面機(gdm3 $(pkg_version gdm3)、systemd $(systemd_version))"
@@ -537,7 +540,7 @@ precheck() {
     fi
     case "$rc" in
         0) ;;
-        2) REASON="不是適用的桌面機:$(sed -n '1s/^[^—]*—— //p' <<<"$out")"; return 1 ;;
+        2) [ "$MODE" = remove ] || { REASON="不是適用的桌面機:$(sed -n '1s/^[^—]*—— //p' <<<"$out")"; return 1; } ;;
         *) REASON="check 失敗(結束碼 $rc):$(tail -n1 <<<"$out")"; return 1 ;;
     esac
     if [ "$MODE" = remove ]; then
