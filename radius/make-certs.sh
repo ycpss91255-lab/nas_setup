@@ -89,7 +89,7 @@ if [ "$RENEW" = 1 ]; then
 else
     quiet openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$CA_DAYS" \
         -keyout "$T/ca.key" -out "$T/ca.pem" -subj "/CN=Wi-Fi RADIUS CA" \
-        -addext "basicConstraints=critical,CA:TRUE" \
+        -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
         -addext "keyUsage=critical,keyCertSign,cRLSign"
 fi
 quiet openssl req -newkey rsa:3072 -sha256 -nodes -keyout "$T/server.key" -out "$T/server.csr" \
