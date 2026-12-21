@@ -1,0 +1,16 @@
+lab.internal 2.0.192.in-addr.arpa {
+    bind 192.0.2.2
+    rewrite continue rcode regex .* SERVFAIL NXDOMAIN
+    hosts /etc/coredns/lab.hosts {
+        ttl 60
+        reload 10s
+    }
+    errors
+}
+
+. {
+    bind 192.0.2.2
+    forward . 192.0.2.1
+    cache 300
+    errors
+}
