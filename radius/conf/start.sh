@@ -13,9 +13,13 @@ for f in ca.pem server.pem server.key; do
     [ -s "$C/certs/$f" ] || { echo "缺少憑證 certs/$f" >&2; exit 1; }
 done
 
+BOM="$(printf '\357\273\277')"
 read_secret() {
-    [ -s "$C/secrets/$1" ] || { echo "缺少密碼檔 secrets/$1" >&2; exit 1; }
-    tr -d '\r\n' < "$C/secrets/$1" | sed 's/\\/\\\\/g'
+    [ -e "$C/secrets/$1" ] || { echo "缺少密碼檔 secrets/$1" >&2; exit 1; }
+    secret="$(tr -d '\r\n' < "$C/secrets/$1")"
+    secret="${secret#"$BOM"}"
+    [ -n "$secret" ] || { echo "密碼檔 secrets/$1 是空的" >&2; exit 1; }
+    printf %s "$secret" | sed 's/\\/\\\\/g'
 }
 LDAP_BIND_PW="$(read_secret ldap_bind_pw)"
 RADIUS_SECRET="$(read_secret radius_secret)"
