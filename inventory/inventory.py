@@ -27,6 +27,11 @@ def is_name(text):
     return bool(LABEL.fullmatch(text)) and not text.isdigit()
 
 
+def standard_mac(text):
+    text = text.lower()
+    return text.replace("-", ":") if re.fullmatch(r"[0-9a-f]{2}(-[0-9a-f]{2}){5}", text) else text
+
+
 def is_mac(text):
     return bool(MAC.fullmatch(text)) and int(text[:2], 16) % 2 == 0 and text.strip("0:") != ""
 
@@ -148,7 +153,7 @@ class Inventory:
             self.error(n, "欄位不足，要有:名稱 IP MAC 類型 來源")
             return
         name, ip, mac, kind, source = fields[:5]
-        mac = mac.lower()
+        mac = standard_mac(mac)
         options = self.read_options(n, fields[5:], kind)
         aliases = options["alias"].split(",") if "alias" in options else []
         for value in [name] + aliases:
@@ -464,14 +469,17 @@ def save(args, old, lines):
 def cmd_add(args):
     text = read_text(args.file)
     inventory = parse(text, args.file)
+    if args.mac is None and not args.static:
+        raise Failure("沒有寫入，缺 MAC,請加 --mac(固定 IP 的機器不知道 MAC 時改加 --static)")
+    mac = standard_mac(args.mac or "-")
     ip = args.ip
     if ip is None:
         ip = suggest_ip(inventory, args.type)
         print(f"建議 IP:{ip}(清單裡沒有用到，沒有連線確認)")
         if args.yes and not args.dry_run:
             raise Failure(f"沒有寫入。確認後加上 --ip {ip} 再執行")
-    require_plain(args.name, ip, args.mac, *args.set)
-    row = format_row(args.name, ip, args.mac.lower(), args.type,
+    require_plain(args.name, ip, mac, *args.set)
+    row = format_row(args.name, ip, mac, args.type,
                      "static" if args.static else "dhcp", args.set)
     lines = text.split("\n")
     if lines[-1]:
@@ -485,11 +493,12 @@ def cmd_add(args):
 def cmd_replace(args):
     text = read_text(args.file)
     machine = find(parse(text, args.file), args.name)
-    require_plain(args.mac)
+    mac = standard_mac(args.mac)
+    require_plain(mac)
     lines = text.split("\n")
     at = machine["line"] - 1
-    if args.mac.lower() != machine["mac"]:
-        lines[at] = re.sub(r"^(\s*\S+\s+\S+\s+)\S+", lambda m: m[1] + args.mac.lower(), lines[at])
+    if mac != machine["mac"]:
+        lines[at] = re.sub(r"^(\s*\S+\s+\S+\s+)\S+", lambda m: m[1] + mac, lines[at])
     return save(args, text, lines)
 
 
@@ -522,34 +531,45 @@ def cmd_check(args):
     print(f"檢查通過:{len(inventory.machines)} 台")
 
 
+class Parser(argparse.ArgumentParser):
+    def __init__(self, **options):
+        super().__init__(add_help=False, **options)
+        self._positionals.title = "參數"
+        self._optionals.title = "選項"
+        self.add_argument("-h", "--help", action="help", help="顯示這個說明")
+
+    def format_help(self):
+        return super().format_help().replace("usage:", "用法:", 1)
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(description="機器清單:檢查、產生設定、編輯")
-    parser.add_argument("-f", "--file", default=os.environ.get("INVENTORY"),
+    parser = Parser(description="機器清單:檢查、產生設定、編輯")
+    parser.add_argument("-f", "--file", default=os.environ.get("INVENTORY"), metavar="清單",
                         help="清單檔，預設用環境變數 INVENTORY")
     commands = parser.add_subparsers(dest="command", required=True, metavar="指令")
     check = commands.add_parser("check", help="檢查清單")
     check.set_defaults(run=cmd_check)
     gen = commands.add_parser("gen", help="產生設定，預設輸出到畫面")
-    gen.add_argument("what", choices=[*OUTPUTS, "all"])
+    gen.add_argument("what", choices=[*OUTPUTS, "all"], help="要產生哪一種，all 是全部")
     target = gen.add_mutually_exclusive_group()
     target.add_argument("--out", metavar="資料夾", help="寫進資料夾")
     target.add_argument("--check", metavar="檔案或資料夾", help="只比對是否最新，不寫入")
     gen.set_defaults(run=cmd_gen)
     show = commands.add_parser("show", help="列出全部或一台")
-    show.add_argument("name", nargs="?")
+    show.add_argument("name", nargs="?", metavar="名稱", help="名稱或別名，沒給就列出全部")
     show.set_defaults(run=cmd_show)
     add = commands.add_parser("add", help="新增機器")
-    add.add_argument("--type", choices=TYPES, default="node", help="預設 node")
-    add.add_argument("--ip", help="沒給就建議下一個空的")
-    add.add_argument("--mac", default="-")
+    add.add_argument("--type", choices=TYPES, default="node", help="機器類型，預設 node")
+    add.add_argument("--ip", metavar="位址", help="沒給就建議下一個空的")
+    add.add_argument("--mac", metavar="位址", help="DHCP 保留一定要有")
     add.add_argument("--static", action="store_true", help="機器自己設固定 IP,不做 DHCP 保留")
     add.add_argument("--set", action="append", default=[], metavar="選項=值",
                      help=f"可重複，選項:{'、'.join(OPTIONS)}")
     replace = commands.add_parser("replace", help="換機器:名稱和 IP 不變，換 MAC")
-    replace.add_argument("--mac", required=True)
+    replace.add_argument("--mac", required=True, metavar="位址", help="新機器的 MAC")
     remove = commands.add_parser("remove", help="移除機器")
     for command, run in ((add, cmd_add), (replace, cmd_replace), (remove, cmd_remove)):
-        command.add_argument("name")
+        command.add_argument("name", metavar="名稱", help="機器名稱，不含網域")
         command.add_argument("--dry-run", action="store_true", help="只顯示差異")
         command.add_argument("-y", "--yes", action="store_true", help="不詢問，直接寫入")
         command.set_defaults(run=run)
