@@ -221,7 +221,6 @@ local_mounts() {
         | while IFS= read -r m; do skipped_dir "$m" || printf '%s\n' "$m"; done
 }
 
-# container data moved elsewhere: docker data-root, k3s data-dir
 container_data_dirs() {
     sed -nE 's/.*"data-root"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' /etc/docker/daemon.json 2>/dev/null || true
     sed -nE "s/^[[:space:]]*[\"']?data-dir[\"']?[[:space:]]*:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\1/p" \
@@ -230,8 +229,6 @@ container_data_dirs() {
         | grep -oE -- '(--data-dir|[[:space:]]-d)[[:space:]]+/[^[:space:]]+' | awk '{print $2}' || true
 }
 
-# add what container_data_dirs finds and the targets of symlinks (find and the
-# mount table use the real path)
 complete_skip_dirs() {
     local d r
     while IFS= read -r d; do d="${d%/}"; [[ "$d" == /?* ]] && SKIP_DIRS+=("$d"); done < <(container_data_dirs)
@@ -264,14 +261,11 @@ owned_files() {
 
 proc_cgroup() { cat "/proc/$1/cgroup" 2>/dev/null; }
 
-# in_container PID: runs in a container of the system (docker, K3s, ...); a
-# user's own rootless container lives under user.slice and does not count
 in_container() {
     proc_cgroup "$1" | grep -v '/user\.slice/' \
         | grep -qE '/(docker|kubepods|cri-containerd|containerd|k8s\.io|crio|libpod|nerdctl)[-/.]'
 }
 
-# processes with uid $1, without the ones in containers
 user_pids() {
     local p
     for p in $(pgrep -u "$1" || true); do in_container "$p" || echo "$p"; done
@@ -316,7 +310,6 @@ fix_user() {
     fix_user_files "$u" "$old" "$new" "$linger"
 }
 
-# after usermod -u; also the resume point
 fix_user_files() {
     local u="$1" old="$2" new="$3" linger="$4"
     reown -uid "$old" chown "$new"
@@ -364,7 +357,6 @@ merge_user() {
     merge_user_files "$1:$linger:$gname"
 }
 
-# after userdel; also the resume point, so every step checks what is left to do
 merge_user_files() {
     local l ou og oh lu lg lh ln linger gname bad=0
     IFS=: read -r l ou og oh lu lg lh ln linger gname <<< "$1"
@@ -399,7 +391,6 @@ merge_user_files() {
     if [ "$bad" -eq 0 ]; then state_clear "$l"; else FAILED=1; fi
 }
 
-# finish what an interrupted run left behind
 resume_pending() {
     local n kind rest u old new linger cur owner
     while IFS= read -r n; do
