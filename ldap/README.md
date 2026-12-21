@@ -185,7 +185,7 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home --shared sh
 
 | 參數 | 使用者看到的 | NAS 上 |
 |---|---|---|
-| `--personal homes:nas-home` | `~/nas-home`(只有本人能用,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
+| `--personal homes:nas-home` | `~/nas-home`(權限只給本人,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
 | `--shared share:nas-share` | `~/nas-share`(大家共用) | `share` 本身,權限由 NAS 決定 |
 
 兩種都可以重複指定,家目錄內路徑可以多層(例如 `work/nas`)。
@@ -195,7 +195,9 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home --shared sh
 - NAS 上沒有 `homes/<使用者>` 就試著用**該使用者的身分**建立(建立後設 700;root 在 NAS 端被 squash,不能代建)。NAS 的 `homes` 不讓一般使用者在最上層建立,所以實際上要等使用者先登入 NAS 網頁一次
 - 建立連結 `~/nas-home -> /mnt/nas/homes/<使用者>`;已有同名檔案或資料夾就不動
 - 資料夾擁有者不是本人時不建連結(記錄在 `journalctl -t nas-folders`)
-- 已經建好連結的人登入時不碰 NAS;NAS 連不上時跳過(2 秒),下次登入再建,不會擋住登入
+- 已經建好連結的人登入時不碰 NAS;NAS 連不上時跳過(2 秒),下次登入再建
+- NAS 接受連線但 NFS 沒有反應時,還沒建好連結的人登入最多會多等 20 秒,之後照常登入
+- 「權限只給本人」靠的是 NFS 的使用者編號(`sec=sys`):任何掛載 NAS 的機器上,有 root 權限的人都能切換成別人的編號讀寫,機密資料不要只靠這個保護
 
 **用 NAS 的 `homes`(網頁上的 home 就等於 `~/nas-home`)**:`--personal homes:nas-home`。NAS 只在帳號第一次登入 NAS 時建立 `homes/<使用者>`(節點沒有權限代建),所以建好新帳號後要跑一次 `init-nas-home.sh`(或請他登入一次 NAS 網頁),節點的 `~/nas-home` 才會出現;在那之前登入節點,`journalctl -t nas-folders` 會有提示。
 
