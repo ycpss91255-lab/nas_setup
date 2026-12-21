@@ -143,7 +143,7 @@ class Inventory:
         monitor = options.get("monitor", "yes" if kind == "node" else "no")
         self.machines.append({
             "line": n, "name": name, "ip": ip, "mac": mac, "type": kind, "source": source,
-            "aliases": aliases,
+            "aliases": aliases, "options": fields[5:],
             "monitor": {"yes": "9100", "no": None}.get(monitor, monitor),
             "gpu": options.get("gpu"), "gpu_port": options.get("gpu_port"),
             "nfs": options.get("nfs", "yes" if kind == "node" else "no") == "yes",
@@ -322,6 +322,118 @@ def check_outputs(contents, target, many):
     return 0
 
 
+def format_row(name, ip, mac, kind, source, options):
+    return f"{name:<11} {ip:<16} {mac:<18} {kind:<8} {source:<7} {' '.join(options)}".rstrip()
+
+
+def find(inventory, name, aliases=False):
+    for m in inventory.machines:
+        names = [m["name"]] + (m["aliases"] if aliases else [])
+        if name.lower() in (n.lower() for n in names):
+            return m
+    raise Failure(f"清單裡沒有 {name}")
+
+
+def suggest_ip(inventory, kind):
+    used = {ipaddress.IPv4Address(m["ip"]) for m in inventory.machines}
+    same = [ipaddress.IPv4Address(m["ip"]) for m in inventory.machines if m["type"] == kind]
+    first = inventory.subnet.network_address + 1
+    end = inventory.subnet.broadcast_address
+    start = max(same) + 1 if same else first
+    for low, high in ((start, end), (first, start)):
+        ip = low
+        while ip < high:
+            if ip not in used and not inventory.in_pool(ip):
+                return str(ip)
+            ip += 1
+    raise Failure("網段裡沒有空的 IP")
+
+
+def require_plain(*values):
+    for value in values:
+        if not value or re.search(r"[\s#]", value):
+            raise Failure(f"值不能是空的，也不能有空白或 #:{value!r}")
+
+
+def save(args, old, lines):
+    new = "\n".join(lines)
+    if new == old:
+        print("沒有變更")
+        return 0
+    try:
+        parse(new, args.file)
+    except Failure as e:
+        raise Failure(f"變更後不合格，沒有寫入:\n{e}")
+    print_diff(old, new, args.file, "變更後")
+    if args.dry_run:
+        return 0
+    if not args.yes:
+        print("要寫入清單嗎?[y/N] ", end="", flush=True)
+        if sys.stdin.readline().strip().lower() != "y":
+            raise Failure("沒有寫入")
+        if read_text(args.file) != old:
+            raise Failure("清單在確認期間被改過，沒有寫入，請重新執行")
+    write_files({args.file: new})
+    print(f"已更新 {args.file}")
+    return 0
+
+
+def cmd_add(args):
+    text = read_text(args.file)
+    inventory = parse(text, args.file)
+    ip = args.ip
+    if ip is None:
+        ip = suggest_ip(inventory, args.type)
+        print(f"建議 IP:{ip}(清單裡沒有用到，沒有連線確認)")
+        if args.yes and not args.dry_run:
+            raise Failure(f"沒有寫入。確認後加上 --ip {ip} 再執行")
+    require_plain(args.name, ip, args.mac, *args.set)
+    row = format_row(args.name, ip, args.mac.lower(), args.type,
+                     "static" if args.static else "dhcp", args.set)
+    lines = text.split("\n")
+    if lines[-1]:
+        lines.append("")
+    same = [m["line"] for m in inventory.machines if m["type"] == args.type]
+    at = max(same) if same else len(lines) - 1
+    lines.insert(at, row + ("\r" if "\r\n" in text else ""))
+    return save(args, text, lines)
+
+
+def cmd_replace(args):
+    text = read_text(args.file)
+    machine = find(parse(text, args.file), args.name)
+    require_plain(args.mac)
+    lines = text.split("\n")
+    at = machine["line"] - 1
+    if args.mac.lower() != machine["mac"]:
+        lines[at] = re.sub(r"^(\s*\S+\s+\S+\s+)\S+", lambda m: m[1] + args.mac.lower(), lines[at])
+    return save(args, text, lines)
+
+
+def cmd_remove(args):
+    text = read_text(args.file)
+    machine = find(parse(text, args.file), args.name)
+    lines = text.split("\n")
+    del lines[machine["line"] - 1]
+    return save(args, text, lines)
+
+
+def cmd_show(args):
+    inventory = parse(read_text(args.file), args.file)
+    if not args.name:
+        for m in inventory.machines:
+            print(format_row(m["name"], m["ip"], m["mac"], m["type"], m["source"], m["options"]))
+        return 0
+    m = find(inventory, args.name, aliases=True)
+    for label, value in (
+            ("名稱", f"{m['name']}.{inventory.domain}"), ("別名", "、".join(m["aliases"]) or "無"),
+            ("IP", m["ip"]), ("MAC", m["mac"]), ("類型", m["type"]), ("來源", m["source"]),
+            ("監控", f"埠 {m['monitor']}" if m["monitor"] else "無"),
+            ("GPU", m["gpu"] or "無"), ("掛載 NFS", "是" if m["nfs"] else "否")):
+        print(f"{label}:{value}")
+    return 0
+
+
 def cmd_check(args):
     inventory = parse(read_text(args.file), args.file)
     print(f"檢查通過:{len(inventory.machines)} 台")
@@ -340,6 +452,24 @@ def build_parser():
     target.add_argument("--out", metavar="資料夾", help="寫進資料夾")
     target.add_argument("--check", metavar="檔案或資料夾", help="只比對是否最新，不寫入")
     gen.set_defaults(run=cmd_gen)
+    show = commands.add_parser("show", help="列出全部或一台")
+    show.add_argument("name", nargs="?")
+    show.set_defaults(run=cmd_show)
+    add = commands.add_parser("add", help="新增機器")
+    add.add_argument("--type", choices=TYPES, default="node", help="預設 node")
+    add.add_argument("--ip", help="沒給就建議下一個空的")
+    add.add_argument("--mac", default="-")
+    add.add_argument("--static", action="store_true", help="機器自己設固定 IP,不做 DHCP 保留")
+    add.add_argument("--set", action="append", default=[], metavar="選項=值",
+                     help=f"可重複，選項:{'、'.join(OPTIONS)}")
+    replace = commands.add_parser("replace", help="換機器:名稱和 IP 不變，換 MAC")
+    replace.add_argument("--mac", required=True)
+    remove = commands.add_parser("remove", help="移除機器")
+    for command, run in ((add, cmd_add), (replace, cmd_replace), (remove, cmd_remove)):
+        command.add_argument("name")
+        command.add_argument("--dry-run", action="store_true", help="只顯示差異")
+        command.add_argument("-y", "--yes", action="store_true", help="不詢問，直接寫入")
+        command.set_defaults(run=run)
     return parser
 
 
