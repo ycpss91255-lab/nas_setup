@@ -425,13 +425,34 @@ choose_groups() {
 }
 
 # --- install on THIS machine -------------------------------------------------
+is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
+
 # backup FILE: once per install. A re-run keeps the first backup (the one taken
 # before this script ever touched the file), so remove restores the original.
 backup() {
     local f="$1"
     grep -q "^${f}.bak-sssd-ldap-" "$STATE_FILE" 2>/dev/null && return 0
-    [ -e "$f" ] && cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" && echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
-    return 0
+    grep -qxF "absent=$f" "$STATE_FILE" 2>/dev/null && return 0
+    if [ ! -e "$f" ] || is_managed "$f"; then
+        echo "absent=$f" >> "$STATE_FILE"
+        return 0
+    fi
+    cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" || die "無法備份 $f,停止(沒有修改它)"
+    echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
+}
+
+init_state() {
+    local db managed=0
+    [ ! -f "$STATE_FILE" ] || return 0
+    if is_managed "$SSSD_CONF"; then managed=1; fi
+    {
+        echo "recorded=1"
+        for db in passwd group shadow; do
+            [ "$managed" -eq 0 ] && grep -qE "^${db}:.*\bsss\b" /etc/nsswitch.conf || echo "sss_added=$db"
+        done
+        if [ "$managed" -eq 0 ] && systemctl is-enabled sssd >/dev/null 2>&1; then echo "sssd_was_enabled=1"; fi
+    } > "${STATE_FILE}.new"
+    mv "${STATE_FILE}.new" "$STATE_FILE"
 }
 
 write_sssd_conf() {
@@ -483,7 +504,6 @@ EOF
 
 patch_nsswitch() {
     log "在 /etc/nsswitch.conf 的 passwd、group、shadow 加入 sss"
-    backup /etc/nsswitch.conf
     local db
     for db in passwd group shadow; do
         if grep -qE "^${db}:" /etc/nsswitch.conf; then
@@ -596,7 +616,8 @@ install_tool() {
 
     install -d -m0700 "$STATE_DIR"
     # keep the state of an earlier install (re-run): it records what to undo
-    [ -f "$STATE_FILE" ] || : > "$STATE_FILE"
+    init_state
+    backup /etc/nsswitch.conf
     log "安裝套件:${PKGS[*]}"
     apt_q install "${PKGS[@]}"
 
