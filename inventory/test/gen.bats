@@ -81,8 +81,11 @@ WANT
 WANT
 }
 
-@test "ssh:只有節點和 NAS,HostName 用網域名稱" {
+@test "ssh:只有節點、NAS、閘道，HostName 用網域名稱" {
     diff <(gen ssh) - <<'WANT'
+Host gw
+    HostName gw.lab.internal
+
 Host nas storage files
     HostName nas.lab.internal
 
@@ -216,4 +219,44 @@ WANT
 @test "dhcp:換閘道的 IP,預設閘道跟著變" {
     sed -i 's/^gw 192.0.2.1 /gw 192.0.2.254 /' "$F"
     gen dhcp | grep -F '填 `192.0.2.254`'
+}
+
+@test "ssh:一律小寫，因為 ssh 會先把輸入的名稱轉小寫" {
+    sed -i 's/^node-1 /Node-1 /; s/alias=storage/alias=Storage/' "$F"
+    gen ssh | grep -x 'Host node-1'
+    gen ssh | grep -x 'Host nas storage files'
+    gen ssh | grep -x '    HostName node-1.lab.internal'
+}
+
+@test "閘道同時是節點:NFS 和監控都有它" {
+    sed -i 's/^gw .*/& nfs=yes monitor=yes/' "$F"
+    gen nfs | grep -x 192.0.2.1
+    gen zabbix | grep -F '192.0.2.1:9100'
+}
+
+@test "沒有要監控的機器:zabbix 不產生空檔" {
+    gen zabbix > "$TMP/old-nodes"
+    sed -i 's/^\(node\|jetson\).*/#/' "$F"
+    run gen zabbix
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"沒有要監控的機器"* ]]
+    run gen zabbix --out "$OUT"
+    [ "$status" -eq 1 ]
+    [ ! -e "$OUT/nodes.yml" ]
+    run gen all --out "$OUT"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有要監控的機器"* ]]
+    [ "$(ls -A "$OUT" | xargs)" = "dhcp.md lab.hosts nfs-hosts.txt ssh_config" ]
+    run gen all --check "$OUT"
+    [ "$status" -eq 0 ]
+    cp "$TMP/old-nodes" "$OUT/nodes.yml"
+    run gen all --check "$OUT"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"nodes.yml"* ]]
+    run gen all --out "$OUT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"nodes.yml"* ]]
+    cmp "$TMP/old-nodes" "$OUT/nodes.yml"
 }

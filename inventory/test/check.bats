@@ -228,3 +228,34 @@ dns = node-01'
         rejects 4 "lease 格式錯誤"
     done
 }
+
+@test "閘道同時是節點:可以用 nfs、monitor、gpu" {
+    TAIL='gateway = gw
+dns = gw
+gw 192.0.2.1 - gateway static nfs=yes monitor=yes gpu=nvidia'
+    list "$NODE"
+    run python3 "$INV" -f "$F" check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "node 以外的類型寫 gpu 卻沒寫 monitor=yes" {
+    list "desk 192.0.2.50 02:00:00:00:00:50 other dhcp gpu=nvidia"
+    rejects 4 "monitor=yes"
+}
+
+@test "NAS 不能用 DHCP" {
+    list "nas 192.0.2.2 02:00:00:00:00:02 nas dhcp"
+    rejects 4 "nas 要用 static"
+}
+
+@test "空的別名、同一行重複的別名" {
+    for alias in "" "a," ",a"; do
+        list "$NODE alias=$alias"
+        rejects 4 "別名是空的"
+    done
+    list "$NODE alias=a,A"
+    rejects 4 "a 在同一行重複"
+    list "$NODE alias=node-01"
+    rejects 4 "node-01 在同一行重複"
+}

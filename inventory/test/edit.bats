@@ -281,3 +281,13 @@ PY
     ! grep -q Traceback "$TMP/log"
     unchanged
 }
+
+@test "replace、remove 收到別名時不動主機器，並說出正式名稱" {
+    for args in "remove storage -y" "replace STORAGE --mac 02:00:00:00:00:99 -y"; do
+        run inv $args
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"是 nas 的別名，請用 nas"* ]]
+        unchanged
+    done
+}
