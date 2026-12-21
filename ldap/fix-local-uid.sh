@@ -75,7 +75,7 @@ CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd,/var/lib/rancher,/var/lib/kub
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
-STATE_DIR="/var/lib/fix-local-uid"   # unfinished changes, one file per account
+STATE_DIR="/var/lib/fix-local-uid"
 CONFLICT_MIN=1000        # NAS local accounts start here
 CONFLICT_MAX=4999
 NEW_UID_START="$CFG_UID"
@@ -316,7 +316,6 @@ fix_user() {
     fix_user_files "$u" "$old" "$new" "$linger"
 }
 
-# after usermod -u; also the resume point
 fix_user_files() {
     local u="$1" old="$2" new="$3" linger="$4"
     reown -uid "$old" chown "$new"
@@ -364,7 +363,6 @@ merge_user() {
     merge_user_files "$1:$linger:$gname"
 }
 
-# after userdel; also the resume point, so every step checks what is left to do
 merge_user_files() {
     local l ou og oh lu lg lh linger gname bad=0
     IFS=: read -r l ou og oh lu lg lh linger gname <<< "$1"
@@ -399,7 +397,6 @@ merge_user_files() {
     if [ "$bad" -eq 0 ]; then state_clear "$l"; else FAILED=1; fi
 }
 
-# finish what an interrupted run left behind
 resume_pending() {
     local n kind rest u old new linger cur owner
     while IFS= read -r n; do
