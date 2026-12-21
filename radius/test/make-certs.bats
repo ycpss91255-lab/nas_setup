@@ -122,6 +122,11 @@ state() { (cd "$OUT" && sha256sum ./*); }
     [[ "$output" == *"openssl 故障測試"* ]]
 }
 
+@test "CA 不能再簽發下一層 CA" {
+    certs
+    openssl x509 -in "$OUT/ca.pem" -noout -ext basicConstraints | grep -q 'pathlen:0'
+}
+
 @test "私鑰只有自己能讀" {
     certs
     [ "$(stat -c %a "$OUT/ca.key" "$OUT/server.key" | sort -u)" = 600 ]
