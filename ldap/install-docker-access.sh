@@ -419,7 +419,7 @@ main() {
         ""|deploy)      deploy_tool "$@" ;;
         -*)             deploy_tool "$cmd" "$@" ;;
         install)        require_root install "$@"; install_tool "$@" ;;
-        remove)         require_root remove "$@";  remove_tool "$@" ;;
+        remove)         require_root remove "$@";  REMOVE=1; remove_tool "$@" ;;
         check)          check_tool ;;
         *)              usage ;;
     esac
