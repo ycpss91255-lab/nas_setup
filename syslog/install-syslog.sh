@@ -11,21 +11,22 @@
 # 主要用法:在你自己的電腦上執行,不帶參數,依序回答問題。
 #   bash install-syslog.sh
 #
-#   1. NAS IP(也可以寫 ~/.ssh/config 的名稱)
+#   1. NAS 位址：建議寫 DNS 名稱(例如 nas.example),也可以寫 IP 或 ~/.ssh/config 的名稱
 #   2. 目標機器 [SSH_USER@]IP,再輸入密碼,可以連續加多台
 #   3. 逐台檢查(SSH、sudo、該機連得到 NAS 的 Syslog 埠),顯示摘要,
 #      輸入 y 後全部自動完成
 # 第 3 步確認之前,任何機器都不會被修改。
 #
 # 在目標機器上直接執行:
-#   sudo bash install-syslog.sh here --nas <NAS_IP>   # 設定這一台
+#   sudo bash install-syslog.sh here --nas <NAS_NAME> # 設定這一台
 #   bash install-syslog.sh check                      # 唯讀檢查狀態
 # 移除請用同目錄的 remove-syslog.sh。
 #
 # NAS 端要先做(網頁設定):控制台 → 應用服務 → Syslog 伺服器 → 啟用,開 TCP。
 #
 # 參數(沒給的先用腳本最上面「預設值」區塊的值,那裡也空白才會問)
-#   --nas IP               NAS 位址,可用 ssh 設定名稱(只取 HostName)
+#   --nas NAME             NAS 位址,建議用 DNS 名稱,原樣寫進設定,NAS 換 IP 不用重跑;
+#                          也可以寫 IP;寫 ssh 設定名稱時只取 HostName
 #   --port N               NAS 的 Syslog TCP 埠,預設 514
 #   --timezone ZONE        機器時區,預設 Asia/Taipei;none = 不改
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
@@ -35,7 +36,7 @@ set -euo pipefail
 
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
-CFG_NAS=""            # --nas,例如 192.168.1.10
+CFG_NAS=""            # --nas,例如 nas.example
 CFG_PORT=514          # --port
 CFG_TIMEZONE="Asia/Taipei"  # --timezone;none = 不改時區
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
@@ -165,7 +166,7 @@ restart_rsyslog() {
 
 # --- install on THIS machine (root) -----------------------------------------
 install_here() {
-    [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here --nas <NAS_IP>"
+    [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here --nas <NAS_NAME>"
     [ -n "$NAS_HOST" ] || die "需要 --nas"
     valid_port "$PORT" || die "--port 不正確:$PORT"
 
@@ -327,8 +328,8 @@ ask_nas() {
         set_nas "$NAS_ARG" || die "--nas 不正確:$NAS_ARG"
     else
         [ -t 0 ] || die "需要 --nas"
-        printf '\n%s\n' "【NAS】NAS 的 IP,也可以寫 ~/.ssh/config 的名稱"
-        until read -rp "NAS IP:" a && [ -n "$a" ] && set_nas "$a"; do :; done
+        printf '\n%s\n' "【NAS】NAS 的 DNS 名稱(建議),也可以寫 IP 或 ~/.ssh/config 的名稱"
+        until read -rp "NAS 位址:" a && [ -n "$a" ] && set_nas "$a"; do :; done
     fi
     valid_port "$PORT" || die "--port 不正確:$PORT"
 }
