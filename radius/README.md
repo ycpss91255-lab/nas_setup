@@ -200,7 +200,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 
 主要的檢查可以重跑(需要 docker):
 
-- `radius/test/run.sh`:啟動真的 FreeRADIUS 和 OpenLDAP,會建立 `192.0.2.0/24` 的測試網路，結束後自動刪除。
+- `radius/test/run.sh`:啟動真的 FreeRADIUS 和 OpenLDAP,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。
 - `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發。
 
 沒測的:真的路由器和無線訊號、各種手機與電腦、NAS 本身的 LDAP、NAT 環境。

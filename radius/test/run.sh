@@ -4,11 +4,12 @@ cd "$(dirname "$0")"
 WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
 READER_PW='reader "pw" \ $HOME %{User-Name} # '"'"'test'
 RADIUS_SECRET='radius-secret-for-test'
-export WORK READER_PW RADIUS_SECRET
+COMPOSE_PROJECT_NAME="nas-setup-radius-test-$$"
+export WORK READER_PW RADIUS_SECRET COMPOSE_PROJECT_NAME
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 cleanup() {
     dc down -v >/dev/null 2>&1 || true
-    docker image rm nas-setup-radius-test-tools >/dev/null 2>&1 || true
+    docker image rm "$COMPOSE_PROJECT_NAME-tools" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -63,20 +64,30 @@ supplicant other-ca member member-pw other.pem radius.wifi.lan
 supplicant other-name member member-pw ca.pem radius.example.com
 chmod -R a+rX "$WORK/client"
 
-dc up -d --build >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log"; exit 1; }
-for _ in $(seq 20); do
-    docker logs nas-setup-radius-test 2>&1 | grep -q 'Ready to process requests' && break
-    sleep 1
-done
-docker logs nas-setup-radius-test 2>&1 | grep -q 'Ready to process requests' \
-    || { echo "not ok  容器啟動"; docker logs nas-setup-radius-test 2>&1 | tail -5; exit 1; }
+up() { dc up -d "$@" >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log"; exit 1; }; }
+ip_of() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(dc ps -q "$1")"; }
+start_radius() {
+    up --force-recreate radius
+    RADIUS="$(dc ps -aq radius)"
+    for _ in $(seq 20); do
+        grep -q 'Ready to process requests' <<<"$(docker logs "$RADIUS" 2>&1)" && break
+        sleep 1
+    done
+    grep -q 'Ready to process requests' <<<"$(docker logs "$RADIUS" 2>&1)" \
+        || { echo "not ok  容器啟動"; docker logs "$RADIUS" 2>&1 | tail -5; exit 1; }
+    RADIUS_IP="$(ip_of radius)"
+}
+up --build ldap router
+CLIENT_IP="$(ip_of router)"
+export CLIENT_IP
+start_radius
 
-wifi() { dc exec -T router sh -c "eapol_test -t 8 -c /client/$1.conf -a 192.0.2.2 -s \"\$RADIUS_SECRET\"" 2>&1 | tail -1; }
+wifi() { dc exec -T router sh -c "eapol_test -t 8 -c /client/$1.conf -a $RADIUS_IP -s \"\$RADIUS_SECRET\"" 2>&1 | tail -1; }
 pap() {
-    dc exec -T router sh -c 'printf "User-Name=member\nUser-Password=member-pw\nMessage-Authenticator=0x00\n" | radclient -t 3 -r 1 192.0.2.2 auth "$RADIUS_SECRET"' 2>&1 \
+    dc exec -T -e RADIUS_IP="$RADIUS_IP" router sh -c 'printf "User-Name=member\nUser-Password=member-pw\nMessage-Authenticator=0x00\n" | radclient -t 3 -r 1 "$RADIUS_IP" auth "$RADIUS_SECRET"' 2>&1 \
         | sed -n 's/^Received \(Access-[A-Za-z]*\).*/\1/p'
 }
-udp_ports() { docker exec nas-setup-radius-test cat /proc/net/udp | awk 'NR > 1 {split($2, a, ":"); print a[2]}'; }
+udp_ports() { docker exec "$RADIUS" cat /proc/net/udp | awk 'NR > 1 {split($2, a, ":"); print a[2]}'; }
 
 check "EAP-TTLS:帳密正確、在群組(伺服器憑證換發過，裝置用原本的 CA)" SUCCESS "$(wifi member)"
 check "EAP-TTLS:密碼錯誤" FAILURE "$(wifi wrong-password)"
@@ -85,12 +96,12 @@ check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
 check "EAP-TTLS:伺服器名稱不對" FAILURE "$(wifi other-name)"
 check "沒有 EAP 的 PAP 請求，帳密正確也拒絕" Access-Reject "$(pap || true)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
-proc() { docker exec nas-setup-radius-test awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
+proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"
 check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"
 check "容器只保留啟動需要的權限" 00000000000000c3 "$(proc CapBnd)"
 leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes || echo no; }
-check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' nas-setup-radius-test | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
-check "容器紀錄裡看不到密碼" no "$(docker logs nas-setup-radius-test 2>&1 | leaked)"
+check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' "$RADIUS" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
+check "容器紀錄裡看不到密碼" no "$(docker logs "$RADIUS" 2>&1 | leaked)"
 
 exit "$FAILED"
