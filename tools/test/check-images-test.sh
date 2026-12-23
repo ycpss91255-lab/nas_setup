@@ -50,7 +50,7 @@ check "--nas 的值以 - 開頭時結束碼 2" 2 "$(chk --nas -x "$WORK/locks/on
 
 out="$(chk --nas other "$WORK/locks/one.lock" 2>&1)"; rc=$?
 check "SSH 連不到時結束碼 3" 3 "$rc"
-check "SSH 連不到時說明連不到 NAS" yes "$(has 連不到 NAS "$out")"
+check "SSH 連不到時說明連不到 NAS" yes "$(has "連不到 NAS" "$out")"
 
 printf '%s %s %s\n' "$R1" "$D2" "$I2" > "$WORK/locks/dup.lock"
 check "同名但 digest 不同時結束碼 2" 2 "$(chk --nas nas "$WORK/locks/one.lock" "$WORK/locks/dup.lock" >/dev/null 2>&1; echo $?)"
