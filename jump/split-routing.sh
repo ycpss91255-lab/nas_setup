@@ -398,7 +398,12 @@ cmd_load() {
     nft -f "$RUN_NFT"
 }
 
-backup_once() { [ -e "$1.bak-$STAMP" ] || cp -a "$1" "$1.bak-$STAMP"; }
+backup_once() {
+    local b="$STATE/bak${1#"$R"}.bak-$STAMP"
+    [ ! -e "$b" ] || return 0
+    install -d -m 0700 "$(dirname "$b")"
+    install -m 0600 "$1" "$b"
+}
 put() {
     local src="$1" dst="$2" mode="$3"
     if [ -e "$dst" ]; then

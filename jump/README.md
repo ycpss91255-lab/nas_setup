@@ -79,7 +79,7 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 1. 檢查上行已連線(`nmcli` 狀態 100)、上行網段沒有和公司/實驗室網段重疊、依 MAC 找到實驗室網卡。
 2. 產生所有檔案,nft 規則先過 `nft -c`。
 3. 第一次執行時備份 nft 規則、`ip rule`、路由表、`/etc/netplan` 與上行連線的原設定到 `/var/lib/lab-split/backup-<時間>`(`/var/lib/lab-split/backup` 指向它)。重跑時保留第一次的備份,不覆蓋。
-4. 安裝檔案(內容不同時原檔留 `*.bak-<日期>`)。
+4. 安裝檔案。內容不同時，原檔備份到 `/var/lib/lab-split/bak/<原路徑>.bak-<日期>`(權限 600);不放在原目錄，因為 `dnsmasq-shared.d`、`dispatcher.d` 裡的檔案會被載入或執行。
 5. 用 `systemd-run` 排 `ROLLBACK_MIN` 分鐘後自動執行 `remove`。
 6. 載入 `lab_egress`、`lab_guard`,套用 netplan,修改上行連線。
 7. 檢查預設路由經上行、fwmark 規則與 table;最多等 `DNS_WAIT` 秒,`CORP_IF` 不是預設 DNS、`UPLINK_IF` 是,而且 `CORP_IF` 仍保有 `~CORP_DOMAIN`;再載入 `lab_split`、安裝公司網域的 dnsmasq 設定、重新啟用實驗室連線。
