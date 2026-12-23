@@ -86,6 +86,7 @@
      chmod 700 secrets/provision
      ```
      zabbix-server / zabbix-web 不是用 root 跑(uid 1997),compose 用 `group_add: ["0"]` 讓它們以 administrators 群組(gid 0)讀資料庫密碼。
+   - compose 只把每個服務用得到的檔案掛進去:`db`、`server`、`web` 只有 `db_password`,`setup` 有 `admin_password`、`ldap_bind_password` 和 `provision/`,`provision` 只讀 `provision/`。所以三個密碼檔要在建立應用程式**之前**就存在。換過密碼檔後,重新啟動用到它的容器。
 4. **機器清單**:把 [`nodes.yml.example`](nodes.yml.example) 複製成 NAS 上的 `Container/monitor/zabbix/nodes.yml`(私有檔,不進 repo),每台一筆:
    - `targets`:`<IP>:<node-exporter 的埠>`(預設 9100)。
    - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
