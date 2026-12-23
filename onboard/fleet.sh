@@ -73,7 +73,10 @@ load_config() {
 
 check_args() {
     [[ "$ADMIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "要給 --admin"
-    [[ "$SUBNET" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$ ]] || die "要給 --subnet(IPv4 CIDR)"
+    [[ "$SUBNET" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}/([1-9]|[12][0-9]|3[0-2])$ ]] || die "要給 --subnet(IPv4 CIDR,例如 192.0.2.0/24)"
+    local o; IFS=. read -ra _os <<< "${SUBNET%/*}"
+    for o in "${_os[@]}"; do [ "$o" -le 255 ] || die "--subnet 不合規則:$SUBNET"; done
+    [ -z "$LOGIN" ] || [[ "$LOGIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--login 不合規則:$LOGIN"
 }
 
 ip2int() { local IFS=. a b c d; read -r a b c d <<< "$1"; echo $(( (a<<24)|(b<<16)|(c<<8)|d )); }
@@ -290,22 +293,22 @@ pass_prompt() {
 SSH=()
 fetch() {
     local t="$1" uid b64 remote
-    uid="$(ssh "${SSH[@]}" "$t" 'id -u' </dev/null)" || return 255
+    uid="$(ssh "${SSH[@]}" -- "$t" 'id -u' </dev/null)" || return 255
     if [ "$uid" = 0 ]; then
-        payload | ssh "${SSH[@]}" "$t" bash -s
+        payload | ssh "${SSH[@]}" -- "$t" bash -s
         return
     fi
     b64="$(payload | base64 -w0)"
     remote="sudo bash -c \"\$(printf %s $b64 | base64 -d)\""
     if [ -t 0 ] && [ -t 2 ]; then
         echo "==> ${t}:由目標的 sudo 詢問密碼" >&2
-        ssh -t "${SSH[@]}" "$t" "$remote" | pass_prompt
+        ssh -t "${SSH[@]}" -- "$t" "$remote" | pass_prompt
     else
-        ssh "${SSH[@]}" "$t" "$remote" </dev/null
+        ssh "${SSH[@]}" -- "$t" "$remote" </dev/null
     fi
 }
 
-declare -A V=() BAD=() HOSTCLASS=()
+declare -A V=() BAD=() HOSTCLASS=() SEENH=()
 LIST=()
 DEVS=()
 UNREACH=0
@@ -434,7 +437,9 @@ fleet() {
     for spec in "${_hs[@]}"; do
         [ -n "$spec" ] || continue
         h="${spec%%:*}"; c=""; [[ "$spec" == *:* ]] && c="${spec#*:}"
-        [[ "$h" =~ ^[A-Za-z0-9._-]+$ ]] || die "主機名稱不合規則:$h"
+        [[ "$h" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "主機名稱不合規則:$h"
+        [ -z "${SEENH[$h]:-}" ] || die "主機重複:$h"
+        SEENH["$h"]=1
         if [ -n "$c" ]; then
             [ -n "$CONFIG" ] || die "主機:類別 要搭配 --config"
             [[ "$c" =~ ^[a-z0-9]+$ ]] && [ -n "${C[CLASS_${c}_ALLOW]:-}" ] || die "設定檔沒有類別 ${c}(CLASS_${c}_ALLOW)"
@@ -444,13 +449,14 @@ fleet() {
     done
     [ ${#LIST[@]} -gt 0 ] || die "要給 --hosts"
     [ -z "$NAS" ] || NAS_SET=",$NAS,$(getent ahostsv4 "$NAS" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, -),"
-    SSH=(-o ConnectTimeout=10 "${SSH_OPTS[@]}")
+    SSH=("${SSH_OPTS[@]}")
     [ -z "$IDENT" ] || SSH+=(-i "$IDENT" -o IdentitiesOnly=yes)
+    SSH+=(-o ConnectTimeout=10)
     if [ "$DRY" -eq 1 ]; then
         for h in "${LIST[@]}"; do
             t="${LOGIN:+$LOGIN@}$h"
-            echo "(dry-run) ssh ${SSH[*]} $t id -u"
-            echo "(dry-run) root:收集腳本由 stdin 送給 ssh ${SSH[*]} $t bash -s;其他帳號:ssh ${SSH[*]} $t sudo bash -c <收集腳本>"
+            echo "(dry-run) ssh ${SSH[*]} -- $t id -u"
+            echo "(dry-run) root:收集腳本由 stdin 送給 ssh ${SSH[*]} -- $t bash -s;其他帳號:ssh ${SSH[*]} -- $t sudo bash -c <收集腳本>"
         done
         return 0
     fi
