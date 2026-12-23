@@ -118,7 +118,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者與一般使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
-| `jump` | 跳板機 | 只有管理者 | LDAP 帳號不能用 docker(不裝 rootless) | 只有個人 | 不裝 |
+| `jump` | 跳板機 | 只有管理者 | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
 
 `jump` 類別不動防火牆;腳本裡沒有任何一步會改防火牆。
 
