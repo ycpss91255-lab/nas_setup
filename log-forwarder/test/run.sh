@@ -101,7 +101,7 @@ for m in "${ALL[@]}"; do
     check "只送一次 $m" 1 "$(count_of "$m")"
 done
 check "主機名稱是容器名稱" "$PFX-db" "$(host_of MARK-PG-ERR)"
-check "程式名稱是 compose 專案" "$PFX-zabbix" "$(app_of MARK-PG-ERR)"
+check "程式名稱也是容器名稱" "$PFX-db" "$(app_of MARK-PG-ERR)"
 check "主機名稱是容器名稱(DNS)" "$PFX-dns" "$(host_of MARK-DNS-INFO)"
 check "訊息不帶結尾換行或 JSON" yes "$(line_of MARK-DNS-INFO | grep -q 'SHA512 = MARK-DNS-INFO$' && echo yes || echo no)"
 check "不在名單的專案不轉送" 0 "$(count_of MARK-EXCLUDED)"
