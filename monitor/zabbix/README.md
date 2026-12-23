@@ -194,7 +194,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 | 子命令 | 建立 / 調整 |
 |---|---|
-| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`;trigger「no answer over UDP / TCP」「wrong answer」(High) |
+| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`;trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只寄那一封) |
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只寄一封) |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
 | `mail` | media type `Lab mail`(Email,訊息範本複製內建的 `Email`)、Admin 的收件 media、action `Lab mail: Average and above`(嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時通知) |
@@ -207,6 +207,15 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - 「wrong answer」比對 `net.dns.record` 的回答裡有沒有 `LAB_DNS_EXPECT`(整個位址比對,`.2` 不會誤配 `.21`)。
 - Zabbix 不掛 docker socket(等同 root)。容器有沒有活著，看它提供的服務(DNS、網頁埠)有沒有回應。
 - `Services` host group 只有 Super admin 看得到。
+- `Lab DNS`、`NAS` 建立時加 tag `managed-by=zabbix-alert`。已經有同名主機但沒有這個 tag 時，`zabbix-alert` 停止並報錯，不會接管別人建的主機;確定要交給它管，就在那台主機加上這個 tag。
+- 接管的主機上，只同步 `zabbix-alert` 自己建的 item / trigger(不是從範本繼承的)。手動連結的範本、它們的 item / trigger,以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。
+
+### 寄信範圍與避免洗信
+
+- action 不限主機：所有主機(含 `nodes.yml` 的節點)嚴重性 >= `ALERT_MIN_SEVERITY` 且未被抑制的問題都寄信。
+- 每個問題只寄一次(一個 escalation step,不重複提醒),恢復時再寄一封。
+- 用 trigger 相依減少同一個原因的多封信:NAS 的 TCP 埠依賴 ICMP、DNS 的 no answer 依賴 checker agent unavailable。
+- 被 Zabbix 判定為 symptom 的問題、維護期間被抑制的問題不寄(`pause_symptoms`、`pause_suppressed`)。
 
 ### 設定檔 `alert.env`(私有檔，不進 repo)
 
@@ -216,8 +225,9 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 |---|---|---|
 | `LAB_DNS_SERVER` | 要查的 DNS 位址(NAS 的 IP) | 必填(`dns`) |
 | `LAB_DNS_NAME` | 要查的實驗室名稱(完整網域名稱) | 必填(`dns`) |
-| `LAB_DNS_EXPECT` | 預期的 A 記錄 | 必填(`dns`) |
+| `LAB_DNS_EXPECT` | 預期的 A 記錄(IPv4) | 必填(`dns`) |
 | `LAB_DNS_INTERVAL` / `LAB_DNS_NODATA` | 查詢間隔 / 多久沒資料算失敗 | `1m` / `3m` |
+| `LAB_DNS_AGENT_TIMEOUT` | `zabbix-agent` 多久連不上算 unavailable | `3m` |
 | `DNS_AGENT` / `DNS_AGENT_PORT` | 查 DNS 的 agent(compose 的服務名稱) | `agent` / `10050` |
 | `NAS_ADDRESS` | NAS 的 IP | 必填(`nas`) |
 | `NAS_TCP_PORTS` | 要檢查的 TCP 埠，逗號分隔 | 不檢查 |
@@ -231,25 +241,37 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `ALERT_MIN_SEVERITY` | `information`、`warning`、`average`、`high`、`disaster` | `average` |
 
 - SMTP 以 NAS 的寄信設定為準(伺服器、埠、加密方式)。NAS 若是用「透過 myQNAPcloud 登入 Gmail」(OAuth),那份授權 Zabbix 不能沿用：要在同一個 Gmail 帳號開兩步驟驗證、建立「應用程式密碼」,填進 `SMTP_USER` / `SMTP_PASSWORD`,伺服器 `smtp.gmail.com`、`465`、`ssl`。
-- NAS 要連得到 SMTP 伺服器的埠。實驗室對外有限制時，先在 NAS 測(見下面部署第 3 步)。
+- NAS 要連得到 SMTP 伺服器的埠。實驗室對外有限制時，先在 NAS 測(見下面部署第 4 步)。
 
 ### 部署
 
-1. **先**上傳 `zabbix-alert.py` 到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾),權限:
+1. **先**上傳 `zabbix-alert.py`、`zabbix-setup.py` 到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾,`zabbix-alert` 會警告 `is a directory` 並當成空設定;`secrets/admin_password` 變成資料夾時直接報錯),權限:
    ```sh
    cd /share/Container/monitor/zabbix
    chgrp administrators alert.env && chmod 640 alert.env
    ```
-2. Container Station → 應用程式 `zabbix` → 編輯，貼上新的 [`compose.yaml`](compose.yaml)(多了 `alert`、`agent` 服務)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, self, mail`。
-3. 確認:
+2. NAS 沒有外網，映像檔先從管理電腦搬過去，再檢查(見 [`../../tools/README.md`](../../tools/README.md)):
+   ```sh
+   tools/stage-image.sh --nas <SSH 目標> monitor/zabbix/images.lock
+   tools/check-images.sh --nas <SSH 目標> monitor/zabbix/images.lock
+   ```
+   `alert`、`agent` 設了 `pull_policy: never`,NAS 上沒有映像檔時直接失敗，不會去拉。
+3. Container Station → 應用程式 `zabbix` → 編輯，貼上新的 [`compose.yaml`](compose.yaml)(多了 `alert`、`agent` 服務)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, self, mail`。
+4. 確認:
    - DNS:Zabbix 網頁「監測 → 最新資料」主機 `Lab DNS`,`DNS UDP answer` / `DNS TCP answer` 是 1,`DNS A record` 有預期位址。是 0 就是 `zabbix-agent` 容器連不到 NAS 的 53 埠:SSH 到 NAS 執行 `docker exec zabbix-agent zabbix_agent2 -t 'net.dns[<NAS_IP>,<名稱>,A,2,2,tcp]'` 確認。
    - SMTP:在 NAS 上 `curl -v --connect-timeout 5 telnet://<SMTP_SERVER>:<SMTP_PORT> </dev/null`,要看到 `Connected`。
    - 寄信：網頁「告警 → 媒體類型」→ `Lab mail` → 測試，寄一封給自己。
-4. 之後改了 `alert.env`:啟動 `zabbix-alert` 容器(跑完會自己停)。只重做某一項：SSH 到 NAS,`docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py <dns|nas|self|mail>`(專案名稱以 Container Station 為準)。
+5. 之後改了 `alert.env`:啟動 `zabbix-alert` 容器(跑完會自己停)。只重做某一項：SSH 到 NAS,`docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py <dns|nas|self|mail>`(專案名稱以 Container Station 為準)。
 
 ### 測試
 
-`monitor/test/zabbix-alert.sh`(要 docker):起一套暫時的 Zabbix(含 `agent`)、CoreDNS、SMTP 收信容器(Mailpit),跑 `zabbix-alert.py` 後確認 item / trigger / media / action 都建好、item 真的有值、重跑結果不變、答案錯誤與 DNS 停掉時 trigger 觸發、收信端收到告警信，跑完刪除容器與資料。
+`monitor/test/zabbix-alert.sh`(要 docker):起一套暫時的 Zabbix(含 `agent`)、CoreDNS、SMTP 收信容器(Mailpit),跑 `zabbix-alert.py` 後確認 item / trigger / 相依 / media / action 都建好、item 真的有值、重跑結果不變(含相依、tag、macro)、答案錯誤與 DNS 停掉時 trigger 觸發、收信端收到告警信，跑完刪除容器與資料。另外測：沒有 tag 的同名主機拒絕接管、別的範本與 macro 保留、Admin 被鎖住時 `zabbix-setup` 重試成功、密碼檔 / 設定檔是資料夾、非 IPv4 的 `LAB_DNS_EXPECT`、內建 Email 不在、拿掉 SMTP 帳號後清掉帳密、`agent` 只回應 `net.dns`。
+
+```bash
+PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.sh
+```
+
+映像檔要先在本機(`pull_policy: never`),測試開頭會補拉缺少的。
 
 ## 資料放哪裡、保留多久
 
@@ -269,6 +291,8 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
 - LDAP 連不上時，只有內建 Admin 能登入。
 - 自簽憑證：`ldap.conf` 設 `TLS_REQCERT allow`,不驗證 LDAP 伺服器憑證(跟節點 sssd 一樣)。
+- `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]`)都有。
+- `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 被拒時每 35 秒重試(最多 10 次)。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
 - `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
 
 ## 移除
