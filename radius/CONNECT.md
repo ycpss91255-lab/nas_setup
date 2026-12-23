@@ -120,10 +120,10 @@ sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem
 
 | 欄位 | 值 |
 |---|---|
-| 安全性 | WPA 與 WPA2 企業版(這個選項也會用 WPA3,不用另外選) |
+| 安全性 | WPA & WPA2 企業版(或「WPA 與 WPA2 企業版」,這個選項也會用 WPA3,不用另外選) |
 | 驗證 | 穿隧式 TLS(Tunneled TLS) |
 | 匿名識別 | `anonymous` |
-| 網域 | `radius.wifi.lan` |
+| 網域(Domain) | `radius.wifi.lan` |
 | CA 憑證 | `/etc/ssl/wifi-radius-ca.pem` |
 | 不需要 CA 憑證 | **不要勾** |
 | 內部驗證 | PAP |
@@ -145,14 +145,13 @@ nmcli connection add type wifi con-name lab-wifi ssid YOUR_SSID \
 nmcli --ask connection up lab-wifi
 ```
 
-`nmcli --ask` 那行會問密碼。NetworkManager 1.24 以前沒有 `domain-match`,改用 `802-1x.domain-suffix-match radius.wifi.lan`。
+`nmcli --ask` 那行會問密碼。比 NetworkManager 1.24 舊的版本沒有 `domain-match`,改用 `802-1x.domain-suffix-match radius.wifi.lan`。
 
 ## 連不上時
 
 | 狀況 | 檢查 |
 |---|---|
-| 一直要求重新輸入密碼 | 帳號大小寫、前後空格;密碼是不是和登入機器的一樣 |
-| 沒有任何訊息，一直要你輸入帳號密碼 | 「忘記」這個網路，照上面的步驟用「新增網路」重新加入，再輸入一次帳號密碼 |
+| 一直要你輸入帳號密碼 | 先查帳號大小寫、前後空格，密碼是不是和登入機器的一樣。都對還是一直要，就「忘記」這個網路，照上面該系統的步驟重新加入(Windows 11 用「新增網路」),再輸入一次 |
 | 出現憑證錯誤 | 憑證或指紋、伺服器名稱有沒有填錯。**不要改成不驗證** |
 | 懷疑密碼輸入到假的 Wi-Fi | 立刻改 LDAP 密碼，通知管理員 |
 | 其他原因連不上(帳密確定正確還是被拒絕、完全連不上、所有人都連不上) | 如果連不上請找管理員 |
