@@ -26,7 +26,7 @@ STUB
 teardown() {
     cat "$T/sudoers.orig" > /etc/sudoers
     cat "$T/fstab.orig" > /etc/fstab
-    rm -f /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/sssd/sssd.conf /etc/rsyslog.d/90-nas-syslog.conf
+    rm -f /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/10-test.conf /etc/ssh/sshd_config.d/50-admin-user.conf /etc/sssd/sssd.conf /etc/rsyslog.d/90-nas-syslog.conf
     [ -f "$T/subuid.orig" ] && cat "$T/subuid.orig" > /etc/subuid || rm -f /etc/subuid
     [ -f "$T/subgid.orig" ] && cat "$T/subgid.orig" > /etc/subgid || rm -f /etc/subgid
     rm -rf /home/old-admin
@@ -232,7 +232,7 @@ fx() {
     grep -qx 'FLEET:sshd_in=publickey' <<< "$output"
     grep -qx 'FLEET:sshd_out=deny' <<< "$output"
     grep -q '^FLEET:sudo_nopasswd=.*90-fleet' <<< "$output"
-    grep -qx 'FLEET:sudo_missing=ghost' <<< "$output"
+    grep -qx 'FLEET:sudo_missing=%admin,ghost' <<< "$output"
     grep -qx 'FLEET:allow_groups=grp-a,grp-b' <<< "$output"
     grep -qx 'FLEET:mounts=/mnt/nas/homes' <<< "$output"
     grep -qx 'FLEET:rsyslog=active 192.0.2.10' <<< "$output"
@@ -295,4 +295,55 @@ STUB
     echo "$output"
     [ "$status" -eq 2 ]
     grep -q 'host-a.*/mnt/nas/share' <<< "$(sed -n '/偏差清單/,$p' <<< "$output")"
+}
+
+sshd_box() {
+    stub systemctl; stub chronyc; stub ss; stub findmnt
+    useradd -m -u 5000 -s /bin/bash -G sudo admin-user
+    printf 'Match User admin-user\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\nMatch User admin-user Address *,!192.0.2.0/24\n    DenyUsers admin-user\n' > /etc/ssh/sshd_config.d/50-admin-user.conf
+}
+sshd_in() {
+    printf '%s\n' "$@" > /etc/ssh/sshd_config.d/10-test.conf
+    f here --admin admin-user --subnet 192.0.2.0/24 | sed -n 's/^FLEET:sshd_in=//p'
+}
+
+@test "fleet here:AllowUsers/DenyUsers 照 sshd 的 * ? 萬用字元比對" {
+    sshd_box
+    [ "$(sshd_in 'AllowUsers adm*')" = publickey ]
+    [ "$(sshd_in 'AllowUsers admin?user')" = publickey ]
+    [ "$(sshd_in 'AllowUsers adm*@192.0.2.0/24')" = publickey ]
+    [ "$(sshd_in 'AllowUsers admin.user')" = deny ]
+    [ "$(sshd_in 'AllowUsers adm')" = deny ]
+    [ "$(sshd_in 'DenyUsers admin?user')" = deny ]
+}
+
+@test "fleet here:AllowGroups/DenyGroups 也照管理帳號的群組判斷" {
+    sshd_box
+    [ "$(sshd_in 'AllowGroups s*')" = publickey ]
+    [ "$(sshd_in 'AllowGroups nobody-group')" = deny ]
+    [ "$(sshd_in 'AllowGroups su.o')" = deny ]
+    [ "$(sshd_in 'DenyGroups sudo')" = deny ]
+}
+
+@test "fleet here:admin 群組不存在時 %admin 也算不存在的群組" {
+    sshd_box
+    ! getent group admin
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    grep -q '^FLEET:sudo_missing=.*%admin' <<< "$output"
+    groupadd admin
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    groupdel admin
+    ! grep -q '^FLEET:sudo_missing=.*%admin' <<< "$output"
+}
+
+@test "fleet here:含空白的群組名(反斜線或雙引號)不會被切斷" {
+    sshd_box
+    printf '%%lab\\ users ALL=(ALL) ALL\n"%%lab people" ALL=(ALL) ALL\n' > /etc/sudoers.d/90-fleet
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    echo "$output"
+    line="$(grep '^FLEET:sudo_missing=' <<< "$output")"
+    [[ "$line" == *"%lab users"* ]]
+    [[ "$line" == *"%lab people"* ]]
+    [[ "$line" != *'%lab\'* ]]
+    [[ "$line" != *'"'* ]]
 }
