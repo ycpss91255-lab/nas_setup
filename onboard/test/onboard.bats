@@ -129,7 +129,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 @test "onboard:遠端模式密碼不出現在 ssh 參數" {
     printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
     stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
-    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.example.org --class cluster --name node-01 --bind-pw-file "$T/bind"
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --bind-pw-file "$T/bind"
     echo "$output"
     ! calls | grep -q 's3cret-pw'
     calls | grep -q 'onboard/onboard.sh here'
@@ -139,7 +139,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
 @test "onboard:遠端模式 --dry-run 不連線" {
     stub ssh
-    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.example.org --class cluster --name node-01 --dry-run
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --dry-run
     [ "$status" -eq 0 ]
     ! calls | grep -q ssh
 }
@@ -153,4 +153,22 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 @test "onboard:腳本沒有註解行" {
     run grep -nE '^\s*#([^!]|$)' /repo/onboard/*.sh
     [ "$status" -ne 0 ]
+}
+
+@test "onboard here:--until 做到那一步為止" {
+    run h --class cluster --until admin
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh " ]
+}
+
+@test "onboard:用安裝系統的帳號登入時,只做到管理帳號,其餘改用管理帳號登入" {
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer
+    echo "$output"
+    first="$(calls | grep 'onboard/onboard.sh here' | sed -n 1p)"
+    second="$(calls | grep 'onboard/onboard.sh here' | sed -n 2p)"
+    [[ "$first" == *"installer@192.0.2.21"* ]]
+    [[ "$first" == *"--until admin"* ]]
+    [[ "$second" == *"opsadmin@192.0.2.21"* ]]
+    [[ "$second" == *"--from tailscale"* ]]
 }
