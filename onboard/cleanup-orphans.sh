@@ -52,8 +52,35 @@ exists_token() {
     esac
 }
 
+first_token() {
+    local b="$1" c i=0 n=${#1} out="" q=0
+    TOK=""
+    if [ "${b:0:1}" = '"' ]; then q=1; i=1; fi
+    while [ "$i" -lt "$n" ]; do
+        c="${b:i:1}"
+        if [ "$c" = "\\" ]; then
+            i=$((i + 1))
+            [ "$i" -lt "$n" ] || return 1
+            out+="${b:i:1}"
+        elif [ "$q" -eq 1 ] && [ "$c" = '"' ]; then
+            i=$((i + 1))
+            [ "$i" -ge "$n" ] || [[ "${b:i:1}" == [[:space:]] ]] || return 1
+            TOK="$out"
+            return 0
+        elif [ "$q" -eq 0 ] && [[ "$c" == [[:space:]] ]]; then
+            break
+        else
+            out+="$c"
+        fi
+        i=$((i + 1))
+    done
+    [ "$q" -eq 0 ] || return 1
+    [ -n "$out" ] || return 1
+    TOK="$out"
+}
+
 filter_sudoers() {
-    local in="$1" keep="$2" drop="$3" line body tok cont=0 dropping=0
+    local in="$1" keep="$2" drop="$3" line body cont=0 dropping=0
     : > "$keep"; : > "$drop"
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$cont" -eq 1 ]; then
@@ -66,8 +93,9 @@ filter_sudoers() {
         case "$body" in
             ''|\#*|@*|Defaults*|User_Alias*|Runas_Alias*|Host_Alias*|Cmnd_Alias*|Cmd_Alias*) ;;
             *)
-                tok="${body%%[[:space:]]*}"
-                exists_token "$tok" || dropping=1
+                if first_token "$body"; then
+                    exists_token "$TOK" || dropping=1
+                fi
                 ;;
         esac
         [[ "$line" == *\\ ]] && cont=1
