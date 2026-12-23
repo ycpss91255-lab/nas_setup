@@ -10,7 +10,7 @@ usage() {
 用法:[SSH="ssh <選項>"] [DOCKER=<NAS 上 docker 的路徑>] $(basename "$0") --nas <SSH 目標> <images.lock>...
 
 檢查 lock 檔列的映像檔都已在 NAS 上，且 Image ID 和 lock 相同。只讀，不改 NAS。
-有缺少或不符時回傳 1,用 stage-image.sh 搬過去。
+有缺少或不符時回傳 1,用 stage-image.sh 搬過去。參數或 lock 檔錯誤回傳 2,SSH 連不到 NAS 回傳 3。
 EOF
 }
 
@@ -22,10 +22,11 @@ while [ $# -gt 0 ]; do
         *) LOCKS+=("$1"); shift ;;
     esac
 done
-[ -n "$NAS" ] && [ "${#LOCKS[@]}" -gt 0 ] || { usage >&2; exit 2; }
-
 . "$(dirname "$0")/images-common.sh"
+check_nas_arg && [ "${#LOCKS[@]}" -gt 0 ] || { usage >&2; exit 2; }
+check_docker_arg || exit 2
 for f in "${LOCKS[@]}"; do read_lock "$f" || exit 2; done
+check_ssh || exit 3
 find_remote_docker || exit 1
 
 BAD=0

@@ -22,6 +22,8 @@ lock     依 digest 拉下映像檔，印出 lock 檔的一行:<name:tag> <diges
   --platform <平台>  預設 linux/amd64
   -y                 不詢問，直接執行
   --dry-run          只列出要搬的映像檔，不拉也不改 NAS
+
+結束碼:0 成功,1 失敗,2 參數或 lock 檔錯誤,3 SSH 連不到 NAS
 EOF
 }
 
@@ -40,6 +42,10 @@ done
 [ -n "$PLATFORM" ] && [ "${#ARGS[@]}" -gt 0 ] || { usage >&2; exit 2; }
 
 . "$(dirname "$0")/images-common.sh"
+if [ "$MODE" = lock ] && { [ -n "$NAS" ] || [ "$YES" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; }; then
+    echo "lock 不接受 --nas、-y、--dry-run" >&2
+    exit 2
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -55,7 +61,7 @@ if [ "$MODE" = lock ]; then
     for a in "${ARGS[@]}"; do
         ref="${a%@*}"
         digest="${a##*@}"
-        if [[ "$a" != *@* ]] || [[ "$ref" != *:* ]] || ! is_sha256 "$digest"; then
+        if [[ "$a" != *@* ]] || ! is_ref "$ref" || ! is_sha256 "$digest"; then
             echo "格式應為 name:tag@sha256:<digest>:$a" >&2
             exit 2
         fi
@@ -66,8 +72,10 @@ if [ "$MODE" = lock ]; then
     exit 0
 fi
 
-[ -n "$NAS" ] || { usage >&2; exit 2; }
+check_nas_arg || { usage >&2; exit 2; }
+check_docker_arg || exit 2
 for f in "${ARGS[@]}"; do read_lock "$f" || exit 2; done
+check_ssh || exit 3
 find_remote_docker || exit 1
 
 TODO=()
@@ -101,7 +109,7 @@ for i in "${TODO[@]}"; do
         echo "$ref 拉下來的 Image ID 是 $got,和 lock 的 $want 不同，不搬" >&2
         exit 1
     fi
-    "${SSH_CMD[@]}" "$NAS" "'$DOCKER' load" < "$TMP/image.tar" >/dev/null
+    remote_load < "$TMP/image.tar" >/dev/null || { echo "$ref 在 NAS 上 docker load 失敗" >&2; exit 1; }
     rm -f "$TMP/image.tar"
     got="$(remote_id "$ref")"
     if [ "$got" != "$want" ]; then

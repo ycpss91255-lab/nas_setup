@@ -40,7 +40,10 @@
 | registry digest | 在管理電腦依這個 digest 拉，registry 依內容位址保證拿到的就是這一版 |
 | image id | 搬到 NAS 前後都用它比對 |
 
-空行會略過。lock 檔不用上傳到 NAS。
+- 空行和 `#` 開頭的行會略過;Windows 換行(CRLF)的 `\r` 會自動去掉。
+- 名稱只接受 `[registry[:埠]/]路徑:tag`:路徑是小寫英數字與 `.`、`_`、`-`,tag 是英數字與 `_`、`.`、`-`(最多 128 字、不能以 `.` 或 `-` 開頭)。含引號、分號、`$`、空白等字元的一律拒絕，避免被當成 NAS 上的指令。
+- 同一個 `name:tag` 在同一個或不同 lock 檔重複出現時，digest 和 image id 要完全相同，否則停止。
+- lock 檔不用上傳到 NAS。
 
 ### compose 的寫法
 
@@ -64,6 +67,7 @@ tools/stage-image.sh lock example/app:1.2.3@sha256:<digest>
 - 在管理電腦依 digest 拉下，標成 `name:tag`,用 `docker save` 的內容算出 Image ID,印出 lock 的一行。
 - 預設平台 `linux/amd64`,和 NAS 不同時加 `--platform <平台>`。Image ID 依平台不同。
 - 可以一次給多個映像檔。
+- 只接受 `--platform`,不接受 `--nas`、`-y`、`--dry-run`。
 
 ### 搬到 NAS
 
@@ -83,9 +87,11 @@ tools/stage-image.sh --nas <SSH 目標> <功能>/images.lock
 - 執行前會列出要搬的映像檔並詢問,`-y` 不詢問,`--dry-run` 只列出、不拉也不改 NAS。
 - 可以一次給多個 lock 檔。
 - NAS 上用 Container Station 的 docker(`getcfg container-station Install_Path`)。已知路徑時可用 `DOCKER=<路徑>` 跳過查詢。
-- SSH 要帶選項時用 `SSH="ssh -o <選項>"`。
+- SSH 要帶選項時用 `SSH="ssh -o <選項>"`。開始前先用 SSH 執行 `true` 確認連得到。
+- `DOCKER` 要是絕對路徑，只能有英數字與 `.`、`_`、`-`、`/`。
 - 暫存檔放在 `mktemp -d` 的目錄，結束或失敗時刪除。
-- 管理電腦上的 `name:tag` 會被改指向 lock 的那一版。
+- 管理電腦上的 `name:tag` 會被改指向 lock 的那一版。中途失敗時，已經拉下、改過 tag 的映像檔會留在管理電腦，不會還原。
+- 結束碼:0 成功,1 失敗(拉不到、ID 不符、load 失敗、找不到 Container Station),2 參數或 lock 檔錯誤,3 SSH 連不到 NAS。
 
 ### 部署前檢查
 
@@ -95,7 +101,7 @@ tools/check-images.sh --nas <SSH 目標> <功能>/images.lock
 
 - 只讀，不改 NAS。
 - 每個映像檔顯示「正確」「缺少」或「不符」。有缺少或不符時回傳 1,並提示用 `stage-image.sh` 搬。
-- lock 檔格式錯誤或缺參數時回傳 2。
+- lock 檔格式錯誤或缺參數時回傳 2,SSH 連不到 NAS 時回傳 3。
 - 部署腳本已經查到 NAS 上 docker 的路徑時，用 `DOCKER="$DOCKER"` 傳進去，不用再查一次。
 
 ### 升級映像檔
@@ -109,6 +115,7 @@ tools/check-images.sh --nas <SSH 目標> <功能>/images.lock
 
 - NAS 的 docker 不能用 containerd 映像檔儲存。那種模式下 `.Id` 是 manifest digest,不是設定的 sha256,比對會一直不符。目前的 Container Station(儲存驅動 zfs)已確認 `.Id` 和管理電腦上的一致。
 - 管理電腦要能連到 registry,而且要有足夠空間暫存 `docker save` 的檔案。
+- 一台管理電腦同時只能為一個平台產生 lock:`name:tag` 只會指向最後拉的那個平台。要為多個平台產生時，一個平台跑完再換下一個，或分在不同電腦上做。
 - 同一個 `name:tag` 在 NAS 上只能指向一版。兩個功能要用同一個 tag 的不同版本時，要改用不同 tag。
 
 ## 測試

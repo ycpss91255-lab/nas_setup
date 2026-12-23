@@ -53,6 +53,7 @@ echo "\$*" >> "$WORK/nas.log"
 key() { printf '%s' "\$1" | tr '/:@' '___'; }
 case "\$1" in
     load)
+        [ ! -e "$WORK/nas-load-fail" ] || { echo "load error" >&2; exit 1; }
         s="\$(mktemp -d)"
         tar -C "\$s" -xf - manifest.json
         m="\$(cat "\$s/manifest.json")"
@@ -96,4 +97,4 @@ check() {
 has() { grep -qF -- "$1" <<<"$2" && echo yes || echo no; }
 count() { local n=0; [ ! -f "$2" ] || n="$(grep -cF -- "$1" "$2")"; echo "${n:-0}"; }
 nas_id() { cat "$WORK/nas/$(key "$1")" 2>/dev/null || echo none; }
-reset_nas() { rm -f "$WORK/nas/"* "$WORK/nas.log" "$WORK/local.log" "$WORK/nas-corrupt"; }
+reset_nas() { rm -f "$WORK/nas/"* "$WORK/nas.log" "$WORK/local.log" "$WORK/nas-corrupt" "$WORK/nas-load-fail"; }
