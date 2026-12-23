@@ -31,6 +31,7 @@
   - [看登入紀錄](#看登入紀錄)
 - [實測結果](#實測結果)
 - [還原(不用了)](#還原不用了)
+- [用戶端一鍵設定檔](#用戶端一鍵設定檔)
 - [檔案說明](#檔案說明)
 
 ## 為什麼不用 NAS 內建的 RADIUS
@@ -340,6 +341,80 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 群組 `lab-wifi` 可以留著，也可以刪掉。
 
+## 用戶端一鍵設定檔
+
+每個系統各有一個檔案，使用者不用自己填 EAP 欄位，執行或安裝後只要輸入自己的 LDAP 帳號密碼。
+
+SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，產生的檔案只放 NAS 共用資料夾和隨身碟:
+
+```sh
+bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <CA 的 SHA-256 指紋>
+```
+
+- 指紋和 `--expect-sha256` 不符時，不會產生任何檔案。
+- 換 CA、換 SSID 或改了範本，都要重新產生再發出去。
+
+產生的檔案:
+
+| 檔案 | 給誰 | 做什麼 |
+|---|---|---|
+| `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.local/share/lab-wifi/`,建立連線、存密碼、連線 |
+| `wifi-setup-windows.cmd` + `.ps1` | Windows 10/11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
+| `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時輸入帳號密碼 |
+| `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
+| `SHA256SUMS` | 管理員 | 複製後用 `sha256sum -c SHA256SUMS` 確認 |
+
+每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱 `radius.wifi.lan`。檔案裡沒有帳號密碼。
+
+**Linux**
+
+```sh
+bash wifi-setup-linux.sh                  # 詢問帳號密碼，建立連線並連上
+bash wifi-setup-linux.sh --ifname wlan0   # 只用這張網卡
+bash wifi-setup-linux.sh --ask-every-time # 不存密碼
+bash wifi-setup-linux.sh --remove
+```
+
+- 加密方式是 `wpa-eap`(WPA2 和 WPA3 Enterprise 都能用),PMF 設成 `optional`。
+  - 2.4G 和 5G 用 WPA2 或 WPA3。
+  - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
+- 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
+  - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
+  - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
+  - nmcli 會去掉密碼前後的空白，所以前後有空白的密碼會被擋下，改用 `--ask-every-time`。
+- 沒有桌面環境(沒有金鑰圈)的電腦，用 `--ask-every-time`。
+- 建立的連線 UUID 記在 `~/.local/share/lab-wifi/<連線名稱>.uuid`。
+  - 重跑或 `--remove` 時，只動這個腳本建立的連線。
+  - 已經有同名、但不是這個腳本建立的連線時，腳本會停下來。
+  - 自己建立的連線都移除後，才刪掉 CA。
+
+**Windows**
+
+- 點兩下 `wifi-setup-windows.cmd`。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
+- 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。
+  - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
+  - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
+- 驗證方式:
+  - Windows 11 而且網卡支援 WPA3-Enterprise:用 `WPA3ENT`。
+  - 其他情況用 `WPA2`,只能連 2.4G 和 5G。
+  - 用 `WPA3ENT` 加入失敗時，自動改用 `WPA2`。
+  - 也可以自己指定，例如 `wifi-setup-windows.ps1 -Security WPA2`。
+- 移除:`wifi-setup-windows.cmd -Remove`。
+
+**iPhone、iPad、Mac**
+
+- 用 AirDrop、郵件或網頁打開 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
+- 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
+- 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。
+
+**Android**:沒辦法用腳本或描述檔設定，照 CONNECT.md 手動填。
+
+測試只用測試用的 CA 和假的 SSID:
+
+- `test/run.sh radius/client/test/*.bats`:測產生器、Linux 腳本(用假的 `nmcli`)、描述檔內容。
+- `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML 和 CA 指紋。
+- Windows 和 Apple 還沒在真的裝置上測過。
+
 ## 檔案說明
 
 | 檔案 | 用途 |
@@ -359,5 +434,9 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
 | `conf/clients.conf` | 只接受路由器(`CLIENT_IP`),其他來源一律不回應 |
+| `client/build-kit.sh` | 產生用戶端一鍵設定檔(把 SSID 和 CA 填進範本) |
+| `client/templates/` | Linux、Windows 腳本範本 |
+| `client/make-mobileconfig.py` | 產生 Apple 描述檔 |
+| `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
 
 官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。

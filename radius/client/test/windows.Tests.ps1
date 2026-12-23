@@ -1,0 +1,106 @@
+BeforeAll {
+    $script:Dir = Join-Path $PSScriptRoot '..'
+    $script:Kit = $env:WIFI_KIT
+    $script:Ps1 = Join-Path $Kit 'wifi-setup-windows.ps1'
+    $script:Tpl = Join-Path $Dir 'templates/wifi-setup-windows.ps1'
+    $script:RepoPem = Get-Content -Raw (Join-Path $PSScriptRoot 'fixtures/test-ca.pem')
+    . $Ps1
+    $script:Cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([System.Text.Encoding]::ASCII.GetBytes($RepoPem))
+    function Get-Ns([xml]$x) {
+        $ns = [System.Xml.XmlNamespaceManager]::new($x.NameTable)
+        $ns.AddNamespace('w', 'http://www.microsoft.com/networking/WLAN/profile/v1')
+        $ns.AddNamespace('o', 'http://www.microsoft.com/networking/OneX/v1')
+        $ns.AddNamespace('h', 'http://www.microsoft.com/provisioning/EapHostConfig')
+        $ns.AddNamespace('c', 'http://www.microsoft.com/provisioning/EapCommon')
+        $ns.AddNamespace('t', 'http://www.microsoft.com/provisioning/EapTtlsConnectionPropertiesV1')
+        ,$ns
+    }
+}
+
+Describe 'wifi-setup-windows.ps1' {
+    It '範本沒有註解，也沒有寫死 SSID 或 CA' {
+        (Select-String -Path $Tpl -Pattern '^\s*#|\s#\s|<#' ) | Should -BeNullOrEmpty
+        (Select-String -Path $Tpl -Pattern 'BEGIN CERTIFICATE') | Should -BeNullOrEmpty
+        (Select-String -Path $Tpl -SimpleMatch "`$Ssid = '__WIFI_SSID__'") | Should -Not -BeNullOrEmpty
+    }
+
+    It '內嵌的 CA 是產生時給的 CA' {
+        $CaPem.Trim() | Should -Be $RepoPem.Trim()
+    }
+
+    It 'SHA-1 和 SHA-256 指紋符合內嵌的 CA' {
+        $Cert.Thumbprint | Should -Be $CaSha1
+        [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($Cert.RawData)).Replace('-', '') | Should -Be $CaSha256
+    }
+
+    It 'CA 內容不對時 Get-LabCa 停止' {
+        { Get-LabCa -Pem ($CaPem -replace '(?m)^MII', 'MIJ') } | Should -Throw
+    }
+
+    It 'Get-LabCa 回傳指紋正確的憑證' {
+        (Get-LabCa).Thumbprint | Should -Be $CaSha1
+    }
+
+    It '<Auth> 的設定檔:SSID、Enterprise、AES、802.1X、TTLS + PAP、伺服器名稱、CA、匿名身分' -ForEach @(
+        @{ Auth = 'WPA3ENT' }, @{ Auth = 'WPA2' }
+    ) {
+        [xml]$x = New-WlanProfileXml -Authentication $Auth
+        $ns = Get-Ns $x
+        $x.SelectSingleNode('/w:WLANProfile/w:name', $ns).InnerText | Should -Be 'LabWiFi'
+        $x.SelectSingleNode('//w:SSIDConfig/w:SSID/w:name', $ns).InnerText | Should -Be 'LabWiFi'
+        $x.SelectSingleNode('//w:connectionType', $ns).InnerText | Should -Be 'ESS'
+        $x.SelectSingleNode('//w:authEncryption/w:authentication', $ns).InnerText | Should -Be $Auth
+        $x.SelectSingleNode('//w:authEncryption/w:encryption', $ns).InnerText | Should -Be 'AES'
+        $x.SelectSingleNode('//w:authEncryption/w:useOneX', $ns).InnerText | Should -Be 'true'
+        $x.SelectSingleNode('//o:OneX/o:authMode', $ns).InnerText | Should -Be 'user'
+        $x.SelectSingleNode('//h:EapMethod/c:Type', $ns).InnerText | Should -Be '21'
+        $x.SelectSingleNode('//h:EapMethod/c:AuthorId', $ns).InnerText | Should -Be '311'
+        $t = $x.SelectSingleNode('//h:Config/t:EapTtls', $ns)
+        $t | Should -Not -BeNullOrEmpty
+        @($t.ChildNodes | ForEach-Object LocalName) | Should -Be @('ServerValidation', 'Phase2Authentication', 'Phase1Identity')
+        $sv = $t.SelectSingleNode('t:ServerValidation', $ns)
+        @($sv.ChildNodes | ForEach-Object LocalName) | Should -Be @('ServerNames', 'TrustedRootCAHash', 'DisablePrompt')
+        $sv.SelectSingleNode('t:ServerNames', $ns).InnerText | Should -Be 'radius.wifi.lan'
+        ($sv.SelectSingleNode('t:TrustedRootCAHash', $ns).InnerText -replace ' ', '') | Should -Be $CaSha1
+        $sv.SelectSingleNode('t:DisablePrompt', $ns).InnerText | Should -Be 'true'
+        @($t.SelectSingleNode('t:Phase2Authentication', $ns).ChildNodes | ForEach-Object LocalName) | Should -Be @('PAPAuthentication')
+        $t.SelectSingleNode('t:Phase1Identity/t:IdentityPrivacy', $ns).InnerText | Should -Be 'true'
+        $t.SelectSingleNode('t:Phase1Identity/t:AnonymousIdentity', $ns).InnerText | Should -Be 'anonymous'
+    }
+
+    It '設定檔裡沒有帳號密碼' {
+        $x = New-WlanProfileXml -Authentication WPA3ENT
+        $x | Should -Not -Match 'UserName|Password|keyMaterial'
+    }
+
+    It 'Windows 11 以上而且網卡支援 WPA3-Enterprise 時選 WPA3ENT' {
+        Select-LabAuthentication -Build 22621 -DriverText 'WPA2-Enterprise CCMP WPA3-Enterprise CCMP' | Should -Be 'WPA3ENT'
+    }
+
+    It '網卡不支援 WPA3-Enterprise 時選 WPA2' {
+        Select-LabAuthentication -Build 22621 -DriverText 'WPA2-Enterprise CCMP WPA3-Personal CCMP' | Should -Be 'WPA2'
+    }
+
+    It '只支援 WPA3-Enterprise 192 位元時選 WPA2' {
+        Select-LabAuthentication -Build 22621 -DriverText 'WPA2-Enterprise CCMP WPA3-Enterprise 192 Bits GCMP-256' | Should -Be 'WPA2'
+    }
+
+    It 'Windows 10 選 WPA2' {
+        Select-LabAuthentication -Build 19045 -DriverText 'WPA3-Enterprise CCMP' | Should -Be 'WPA2'
+    }
+}
+
+Describe 'wifi-setup-windows.cmd' {
+    It '只對這個腳本用 Bypass,並把參數傳過去' {
+        $c = Get-Content -Raw (Join-Path $Kit 'wifi-setup-windows.cmd')
+        $c | Should -Match '-ExecutionPolicy Bypass'
+        $c | Should -Match '-File "%~dp0wifi-setup-windows\.ps1" %\*'
+        $c | Should -Not -Match 'Set-ExecutionPolicy'
+    }
+
+    It '保留 PowerShell 的結束代碼' {
+        $c = Get-Content -Raw (Join-Path $Kit 'wifi-setup-windows.cmd')
+        $c | Should -Match 'set "rc=%errorlevel%"'
+        $c | Should -Match 'exit /b %rc%'
+    }
+}

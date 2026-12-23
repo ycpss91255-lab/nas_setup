@@ -1,0 +1,145 @@
+﻿param(
+    [switch]$Remove,
+    [ValidateSet('Auto', 'WPA3ENT', 'WPA2')]
+    [string]$Security = 'Auto',
+    [switch]$NoConnect
+)
+
+$Ssid = '__WIFI_SSID__'
+$ServerName = '__WIFI_SERVER_NAME__'
+$OuterId = 'anonymous'
+$CaSha1 = '__WIFI_CA_SHA1__'
+$CaSha256 = '__WIFI_CA_SHA256_DER__'
+$CaPem = @'
+__WIFI_CA_PEM__
+'@
+
+function Get-LabCa {
+    param([string]$Pem = $CaPem)
+    $b64 = ($Pem -replace '-----(BEGIN|END) CERTIFICATE-----', '') -replace '\s', ''
+    $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($b64))
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $h256 = [System.BitConverter]::ToString($sha.ComputeHash($cert.RawData)).Replace('-', '')
+    if ($cert.Thumbprint -ne $CaSha1 -or $h256 -ne $CaSha256) {
+        throw 'CA 憑證的指紋不對，腳本可能被改過，請重新下載'
+    }
+    $cert
+}
+
+function Select-LabAuthentication {
+    param([int]$Build, [string]$DriverText)
+    if ($Build -ge 22000 -and $DriverText -match 'WPA3-Enterprise\s+CCMP') { 'WPA3ENT' } else { 'WPA2' }
+}
+
+function New-WlanProfileXml {
+    param([ValidateSet('WPA3ENT', 'WPA2')][string]$Authentication)
+    $hash = ($CaSha1 -split '(..)' | Where-Object { $_ }) -join ' '
+@"
+<?xml version="1.0"?>
+<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+  <name>$Ssid</name>
+  <SSIDConfig>
+    <SSID>
+      <name>$Ssid</name>
+    </SSID>
+    <nonBroadcast>false</nonBroadcast>
+  </SSIDConfig>
+  <connectionType>ESS</connectionType>
+  <connectionMode>auto</connectionMode>
+  <MSM>
+    <security>
+      <authEncryption>
+        <authentication>$Authentication</authentication>
+        <encryption>AES</encryption>
+        <useOneX>true</useOneX>
+      </authEncryption>
+      <OneX xmlns="http://www.microsoft.com/networking/OneX/v1">
+        <cacheUserData>true</cacheUserData>
+        <authMode>user</authMode>
+        <EAPConfig>
+          <EapHostConfig xmlns="http://www.microsoft.com/provisioning/EapHostConfig">
+            <EapMethod>
+              <Type xmlns="http://www.microsoft.com/provisioning/EapCommon">21</Type>
+              <VendorId xmlns="http://www.microsoft.com/provisioning/EapCommon">0</VendorId>
+              <VendorType xmlns="http://www.microsoft.com/provisioning/EapCommon">0</VendorType>
+              <AuthorId xmlns="http://www.microsoft.com/provisioning/EapCommon">311</AuthorId>
+            </EapMethod>
+            <Config xmlns="http://www.microsoft.com/provisioning/EapHostConfig">
+              <EapTtls xmlns="http://www.microsoft.com/provisioning/EapTtlsConnectionPropertiesV1">
+                <ServerValidation>
+                  <ServerNames>$ServerName</ServerNames>
+                  <TrustedRootCAHash>$hash</TrustedRootCAHash>
+                  <DisablePrompt>true</DisablePrompt>
+                </ServerValidation>
+                <Phase2Authentication>
+                  <PAPAuthentication />
+                </Phase2Authentication>
+                <Phase1Identity>
+                  <IdentityPrivacy>true</IdentityPrivacy>
+                  <AnonymousIdentity>$OuterId</AnonymousIdentity>
+                </Phase1Identity>
+              </EapTtls>
+            </Config>
+          </EapHostConfig>
+        </EAPConfig>
+      </OneX>
+    </security>
+  </MSM>
+</WLANProfile>
+"@
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw '這個腳本只能在 Windows 執行' }
+
+$store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
+
+if ($Remove) {
+    netsh wlan delete profile name="$Ssid" | Out-Null
+    $store.Open('ReadWrite')
+    $store.Certificates | Where-Object Thumbprint -eq $CaSha1 | ForEach-Object { $store.Remove($_) }
+    $store.Close()
+    Write-Host "已刪除 $Ssid 的設定和 CA"
+    exit 0
+}
+
+$cert = Get-LabCa
+$store.Open('ReadWrite')
+if (-not ($store.Certificates | Where-Object Thumbprint -eq $CaSha1)) {
+    Write-Host '安裝 CA 憑證：跳出安全性警告時，確認指紋是 __WIFI_CA_SHA1_GROUPED__ 再按「是」'
+    $store.Add($cert)
+}
+$installed = [bool]($store.Certificates | Where-Object Thumbprint -eq $CaSha1)
+$store.Close()
+if (-not $installed) { throw '沒有安裝 CA 憑證' }
+
+$auth = $Security
+if ($auth -eq 'Auto') {
+    $auth = Select-LabAuthentication -Build ([Environment]::OSVersion.Version.Build) -DriverText (netsh wlan show drivers | Out-String)
+}
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("$Ssid-" + [guid]::NewGuid() + '.xml')
+function Add-LabProfile([string]$a) {
+    [IO.File]::WriteAllText($tmp, (New-WlanProfileXml -Authentication $a), [Text.UTF8Encoding]::new($false))
+    netsh wlan delete profile name="$Ssid" | Out-Null
+    netsh wlan add profile filename="$tmp" user=current | Out-Host
+    $LASTEXITCODE -eq 0
+}
+try {
+    $ok = Add-LabProfile $auth
+    if (-not $ok -and $auth -eq 'WPA3ENT' -and $Security -eq 'Auto') {
+        $auth = 'WPA2'
+        $ok = Add-LabProfile $auth
+    }
+} finally {
+    Remove-Item -Force -ErrorAction SilentlyContinue $tmp
+}
+if (-not $ok) { throw '加入 Wi-Fi 設定失敗' }
+Write-Host "已加入 $Ssid 的設定($auth)"
+
+if ($NoConnect) { exit 0 }
+netsh wlan connect name="$Ssid" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "連線要求失敗，請確認在 $Ssid 訊號範圍內，再從 Wi-Fi 清單點 $Ssid 連線" }
+Write-Host '跳出登入視窗時，輸入自己的 LDAP 帳號密碼'
