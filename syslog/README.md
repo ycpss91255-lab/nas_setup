@@ -60,7 +60,7 @@
 
 3. **寄信通知**(選用):同一頁「電子郵件通知」→ 啟用，嚴重性選 **Err**。節點有 Err 以上的紀錄(硬碟讀寫錯誤、服務啟動失敗等)就寄信。
    - NAS 不是收到就馬上寄，會定期批次寄出。
-   - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),所以每次改 Syslog 設定都會收到一封信，屬正常。
+   - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),但只留在節點本機，不送 NAS,所以改 Syslog 設定不會因此收到信。用舊版腳本裝的節點還會送，重跑腳本就會更新。
 
 紀錄檔到 50 MB 會改名成 `messages_日期` 另存，**舊檔不會自動刪除**。資料夾的配額滿了就要手動清掉舊檔。
 
@@ -82,7 +82,7 @@ bash install-syslog.sh --nas <NAS_IP> --host <SSH_USER>@<HOST_IP>
 bash install-syslog.sh check
 ```
 
-移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留):
+移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留)。安裝時改過的時區**不會還原**,要改回就執行 `sudo timedatectl set-timezone <原本的時區>`:
 
 ```sh
 bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
