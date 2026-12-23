@@ -17,7 +17,7 @@ services:
     volumes:
       - /share/Container/wifi-radius:/opt/wifi:ro
     tmpfs:
-      - /run/wifi-radius:size=1m,nr_inodes=2048,mode=0770,uid=0,gid=101,noexec,nosuid,nodev
+      - /run/wifi-radius:size=8m,nr_inodes=2048,mode=0770,uid=0,gid=101,noexec,nosuid,nodev
     environment:
       LDAP_HOST: "127.0.0.1"
       LDAP_BASE_DN: "dc=example,dc=com"
