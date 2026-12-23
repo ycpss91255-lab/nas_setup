@@ -106,7 +106,7 @@ teardown() { common_teardown; }
 
 @test "check:用使用者的 rootless docker 跑 --device nvidia.com/gpu=all" {
     x86_gpu; with_cdi_spec
-    stub docker 'echo "GPU 0: NVIDIA RTX 2000 Ada Generation"'
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *) echo "GPU 0: NVIDIA RTX 2000 Ada Generation" ;; esac'
     run "$SCRIPT" check --user alice
     [ "$status" -eq 0 ]
     calls | grep -q -- '--device nvidia.com/gpu=all'
@@ -116,18 +116,62 @@ teardown() { common_teardown; }
 
 @test "check:沒有 CDI spec 時回報 NG" {
     x86_gpu
-    stub docker 'exit 125'
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *) exit 125 ;; esac'
     run "$SCRIPT" check --user alice
     [ "$status" -ne 0 ]
     [[ "$output" == *"NG"* ]]
 }
 
-@test "Jetson check:使用者不在 video 群組時回報 NG 並說明原因(解法待 owner 決定，這裡只測症狀)" {
-    jetson_gpu; with_cdi_spec
-    stub docker 'exit 0'
-    FAKE_GROUPS="users" run "$SCRIPT" check --user alice
+@test "Jetson here:寫 udev 規則讓所有人都能用 GPU,不改 99-tegra-devices.rules" {
+    jetson_gpu; with_refresh_unit
+    mkdir -p "$R/etc/udev/rules.d"
+    echo 'KERNEL=="nvmap" OWNER="root" GROUP="video" MODE="0440"' > "$R/etc/udev/rules.d/99-tegra-devices.rules"
+    sha256sum "$R/etc/udev/rules.d/99-tegra-devices.rules" > "$T/tegra.sha"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    f="$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules"
+    grep -q 'KERNEL=="nvmap", MODE="0444"' "$f"
+    grep -q 'nvhost-gpu' "$f"
+    grep -q 'SUBSYSTEM=="nvidia-gpu-v2"' "$f"
+    [ -z "$(grep -E 'prof|dbg|ctxsw|nvdla|pva' "$f")" ]
+    sha256sum -c --quiet "$T/tegra.sha"
+    calls | grep -qx 'udevadm control --reload'
+    calls | grep -q '^udevadm trigger --action=change'
+}
+
+@test "x86 here 不寫 udev 規則(/dev/nvidia* 本來就是 0666)" {
+    x86_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules" ]
+    refute_calls '^udevadm'
+}
+
+@test "here 用 tmpfiles.d 讓 /run/cdi 開機就存在(rootless dockerd 啟動時沒有這個目錄就看不到 spec)" {
+    x86_gpu; with_refresh_unit
+    rmdir "$R/var/run/cdi"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    grep -qx 'd /run/cdi 0755 root root -' "$R/etc/tmpfiles.d/nas-rootless-gpu.conf"
+    [ -d "$R/var/run/cdi" ]
+}
+
+@test "check:rootless docker 看不到 nvidia.com/gpu=all 時提示重啟該使用者的 dockerd" {
+    x86_gpu; with_cdi_spec
+    stub docker 'case "$*" in *info*) echo "" ;; *) exit 125 ;; esac'
+    run "$SCRIPT" check --user alice
     [ "$status" -ne 0 ]
-    [[ "$output" == *"video"* ]]
+    [[ "$output" == *"systemctl --user restart docker"* ]]
+}
+
+@test "remove 拿掉 here 寫的 udev 規則與 tmpfiles.d" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules" ]
+    [ ! -e "$R/etc/tmpfiles.d/nas-rootless-gpu.conf" ]
 }
 
 @test "非 root 執行 here 時拒絕" {

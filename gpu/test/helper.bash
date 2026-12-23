@@ -9,6 +9,10 @@ common_setup() {
     printf 'disable-require = false\n[nvidia-container-cli]\n#no-cgroups = false\nldconfig = "@/sbin/ldconfig"\n' > "$R/etc/nvidia-container-runtime/config.toml"
     printf '{"runtimes":{"nvidia":{"args":[],"path":"nvidia-container-runtime"}}}\n' > "$R/etc/docker/daemon.json"
     stub systemctl
+    stub udevadm
+    stub systemd-tmpfiles
+    stub runuser 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"'
+    stub getent 'case "$*" in "passwd alice") echo "alice:x:5001:5001::/home/alice:/bin/bash" ;; *) exit 2 ;; esac'
     stub nvidia-ctk 'case "$*" in --version) echo "NVIDIA Container Toolkit CLI version ${FAKE_CTK_VERSION:-1.20.0}" ;; "cdi list") cat "'"$T"'/cdi-list" 2>/dev/null ;; esac'
     stub id 'case "$*" in -u) echo 0 ;; "-nG "*) echo "${FAKE_GROUPS:-users}" ;; *) /usr/bin/id "$@" ;; esac'
 }
