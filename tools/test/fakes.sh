@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin" "$WORK/nasbin" "$WORK/qpkg/bin" "$WORK/registry" "$WORK/local" "$WORK/nas" "$WORK/tmp" "$WORK/locks"
