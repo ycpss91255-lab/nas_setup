@@ -18,7 +18,10 @@ esac
 STUB
 cat > "$WORK/bin/fake-ssh" <<STUB
 #!/bin/sh
+while [ "\$1" = "-o" ]; do shift 2; done
+[ "\$1" = "nas" ] || exit 255
 shift
+[ -t 0 ] || [ ! -e "$WORK/stdin-check" ] || cat >/dev/null
 PATH="$WORK/bin:\$PATH" exec sh -c "\$*"
 STUB
 chmod +x "$WORK/bin/"* "$WORK/qpkg/bin/docker"
@@ -65,6 +68,16 @@ check "設定檔恢復成 repo 的版本" yes "$(cmp -s ../fluent-bit.yaml "$WOR
 rm -f "$WORK/running"
 deploy -y >/dev/null
 check "容器沒在跑時重新啟動(不強制重建)" "compose -f compose.yaml up -d" "$(grep '^compose' "$WORK/docker.log" | tail -n1)"
+
+rm -f "$WORK/running"
+SSH="$WORK/bin/fake-ssh -o X=Y -o Z=W" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas -y >/dev/null
+check "SSH 可帶選項" "compose -f compose.yaml up -d" "$(grep '^compose' "$WORK/docker.log" | tail -n1)"
+
+touch "$WORK/stdin-check"
+echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
+check "ssh 讀 stdin 時，詢問的回答不會被吃掉" 1 "$(echo n | deploy >/dev/null 2>&1; echo $?)"
+check "回答 n 時不上傳" no "$(cmp -s ../compose.yaml "$WORK/nas/log-forwarder/compose.yaml" && echo yes || echo no)"
+rm -f "$WORK/stdin-check"
 
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
 
