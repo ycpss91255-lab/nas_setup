@@ -218,3 +218,12 @@ untouched() {
     [[ "$output" == *"掛載點"* ]]
     untouched
 }
+
+@test "migrate:來源和目的地不在同一個檔案系統時停" {
+    stub stat 'if [ "${*: -1}" = /home/old-admin ] && [[ "$*" == *%d* ]]; then echo 4242; else exec /usr/bin/stat "$@"; fi'
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"檔案系統"* ]]
+    untouched
+}
