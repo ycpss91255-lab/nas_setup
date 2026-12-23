@@ -410,3 +410,55 @@ SH
     [ ! -e $R/etc/netplan/60-lab-split.yaml ]
     calls | grep -q 'nmcli connection modify up-con ipv4.never-default yes'
 }
+
+legacy_install() {
+    mkdir -p $R/usr/local/sbin $R/root/old-backup/netplan
+    printf 'network:\n  version: 2\n' > $R/etc/netplan/60-lab-eth0-company.yaml
+    printf 'no-resolv\n' > $R/etc/NetworkManager/dnsmasq-shared.d/company-only.conf
+    printf '#!/bin/bash\n' > $R/usr/local/sbin/lab-split-rollback
+    chmod 0755 $R/usr/local/sbin/lab-split-rollback
+    mkdir -p $R/var/lib/lab-split
+    cat > $R/root/old-backup/state.env <<TXT
+UPLINK_CON=up-con
+UPLINK_NEVER_DEFAULT=yes
+UPLINK_METRIC_OLD=-1
+UPLINK_DNS_OLD='203.0.113.9'
+UPLINK_SEARCH_OLD=''
+UPLINK_PS_OLD=0
+UPLINK_PRIO_OLD=0
+TXT
+    ln -sfn $R/root/old-backup $R/var/lib/lab-split/backup
+}
+
+@test "split-routing:有手動安裝的舊版時,沒有 --takeover 就停止,不改任何東西" {
+    dummy_ifaces; host_stubs; applied_routes; legacy_install
+    run s here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--takeover"* && "$output" == *"company-only.conf"* ]]
+    [ -e $R/etc/NetworkManager/dnsmasq-shared.d/company-only.conf ]
+    [ ! -e $R/etc/nftables.d/lab-egress.nft ]
+}
+
+@test "split-routing:--takeover --dry-run 只列出會接手的檔案" {
+    dummy_ifaces; host_stubs; applied_routes; legacy_install
+    run s here --config "$CONF" --takeover --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"60-lab-eth0-company.yaml"* ]]
+    [ -e $R/etc/netplan/60-lab-eth0-company.yaml ]
+    [ ! -e $R/etc/nftables.d/lab-egress.nft ]
+}
+
+@test "split-routing:--takeover 把舊版檔案移到狀態目錄,沿用舊的套用前狀態" {
+    dummy_ifaces; host_stubs; applied_routes; legacy_install
+    run s here --config "$CONF" --takeover
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e $R/etc/netplan/60-lab-eth0-company.yaml ]
+    [ ! -e $R/etc/NetworkManager/dnsmasq-shared.d/company-only.conf ]
+    [ ! -e $R/usr/local/sbin/lab-split-rollback ]
+    ls $R/var/lib/lab-split/legacy-*/etc/NetworkManager/dnsmasq-shared.d/company-only.conf >/dev/null
+    grep -qx 'UPLINK_DNS_OLD=203.0.113.9' $R/var/lib/lab-split/backup/state.env
+    run s remove --config "$CONF"
+    [ "$status" -eq 0 ]
+    calls | grep 'nmcli connection modify up-con ipv4.never-default yes' | grep -q 'ipv4.dns 203.0.113.9'
+}
