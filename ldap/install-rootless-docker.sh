@@ -19,7 +19,7 @@ rootful docker 只留給本機 docker 群組(管理帳號)與系統服務(nas-no
   here     設定這一台(可以重複執行)
   check    檢查設定;--user 另外檢查這個 LDAP 帳號碰不到 rootful socket、自己的 daemon 有沒有回應
   remove   拿掉系統設定;subuid/subgid 與 /var/lib/rootless-docker 的資料保留
-  subid    現在就替這個 LDAP 帳號配 subuid/subgid(平常登入時 PAM 會自動配)
+  subid    現在就替這個 LDAP 帳號配 subuid/subgid(平常 user manager 啟動時自動配)
   linger   替這個帳號開(或 --off 關,之後登入也不再自動開)linger
 
   --host LIST   目標機器,逗號分隔或重複
@@ -167,8 +167,11 @@ prepare_main() {
     fi
     in_range "$uid" || exit 0
     name="$(id -un "$uid" 2>/dev/null)" || exit 0
-    ensure_subid "$name" || logger -t rootless-docker "subuid/subgid 沒有配給 ${name}(uid ${uid}),請管理員執行 check --user ${name}" 2>/dev/null || true
-    ensure_data "$name" || true
+    if ensure_subid "$name"; then
+        ensure_data "$name" || true
+    else
+        logger -t rootless-docker "subuid/subgid 沒有配給 ${name}(uid ${uid}),請管理員執行 check --user ${name}" 2>/dev/null || true
+    fi
     auto_linger "$name" "$uid"
     exit 0
 }
@@ -342,6 +345,7 @@ here_main() {
 remove_main() {
     need_root
     local f s uid name
+    remove_old_pam
     for s in /run/user/*/docker.sock; do
         [ -S "$s" ] || continue
         uid="$(basename "$(dirname "$s")")"
@@ -366,9 +370,6 @@ remove_main() {
     done
     rmdir "$DELEGATE_DIR" 2>/dev/null || true
     [ "$(readlink "$WRAP" 2>/dev/null)" != "$SELF_DST" ] || rm -f "$WRAP"
-    if [ -f "$PAM_PROFILE" ] && command -v pam-auth-update >/dev/null; then
-        DEBIAN_FRONTEND=noninteractive pam-auth-update --remove rootless-docker && rm -f "$PAM_PROFILE"
-    fi
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     log "已移除系統設定。保留:/etc/subuid、/etc/subgid 的範圍,${DATA} 裡每個人的資料、套件、${NO_LINGER}"
     if ours "$SELF_DST" "lab-rootless-docker"; then rm -f "$SELF_DST"; fi
@@ -394,19 +395,24 @@ ldap_docker_members() {
     done
 }
 
+pam_hits() { grep -lsF "${SELF_DST} pam" /etc/pam.d/* 2>/dev/null || true; }
+
 remove_old_pam() {
-    [ -e "$PAM_PROFILE" ] || return 0
-    grep -qF "${SELF_DST} pam" "$PAM_PROFILE" || die "$PAM_PROFILE 不是這支腳本裝的,先確認它是什麼"
-    log "拿掉舊版的 PAM 設定(pam-auth-update --remove rootless-docker)"
-    command -v pam-auth-update >/dev/null || die "沒有 pam-auth-update,無法拿掉 $PAM_PROFILE"
-    DEBIAN_FRONTEND=noninteractive pam-auth-update --remove rootless-docker || die "pam-auth-update --remove 失敗,舊的 PAM 設定還在"
-    ! grep -lqs "${SELF_DST} pam" /etc/pam.d/common-session /etc/pam.d/common-session-noninteractive || die "pam-auth-update 之後 /etc/pam.d 還有 ${SELF_DST} pam"
+    local hit
+    if [ -e "$PAM_PROFILE" ] || [ -L "$PAM_PROFILE" ]; then
+        [ -f "$PAM_PROFILE" ] && [ ! -L "$PAM_PROFILE" ] && grep -qF "${SELF_DST} pam" "$PAM_PROFILE" || die "$PAM_PROFILE 不是這支腳本裝的,先確認它是什麼"
+        log "拿掉舊版的 PAM 設定(pam-auth-update --remove rootless-docker)"
+        command -v pam-auth-update >/dev/null || die "沒有 pam-auth-update,無法拿掉 $PAM_PROFILE"
+        DEBIAN_FRONTEND=noninteractive pam-auth-update --remove rootless-docker || die "pam-auth-update --remove 失敗,舊的 PAM 設定還在"
+    fi
+    hit="$(pam_hits)"
+    [ -z "$hit" ] || die "/etc/pam.d 還有呼叫 ${SELF_DST} pam 的舊行(以 root 執行):${hit//$'\n'/ },請手動刪掉那幾行再重跑"
     rm -f "$PAM_PROFILE"
 }
 
 check_pam() {
     local hit
-    hit="$(grep -ls "$SELF_DST" /etc/pam.d/* 2>/dev/null || true)"
+    hit="$(grep -lsF "$SELF_DST" /etc/pam.d/* 2>/dev/null || true)"
     [ -z "$hit" ] && r_ok "/etc/pam.d 沒有呼叫 $SELF_DST" || r_ng "/etc/pam.d 還有呼叫 ${SELF_DST}(舊版 PAM 設定,以 root 執行、會讀使用者環境):${hit//$'\n'/ },重跑 here"
 }
 
@@ -474,6 +480,19 @@ check_main() {
     return "$R_FAIL"
 }
 
+as_user() {
+    local name="$1" rt="$2" cfg out rc=0 envs; shift 2
+    cfg="$(mktemp -d /run/rootless-docker-check.XXXXXX)" || return 1
+    out="$(mktemp /run/rootless-docker-check.XXXXXX)" || { rmdir "$cfg"; return 1; }
+    chmod 0755 "$cfg"
+    envs=(PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$cfg" DOCKER_CONFIG="$cfg")
+    [ -z "$rt" ] || envs+=(XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus" DOCKER_HOST="unix://$rt/docker.sock")
+    timeout -k 5 15 setsid -w runuser -u "$name" -- env -i "${envs[@]}" "$@" </dev/null >"$out" 2>&1 || rc=$?
+    cat "$out"
+    rm -f "$out"; rm -rf "$cfg"
+    return "$rc"
+}
+
 check_user() {
     local name="$1" sock="$2" uid start rt out
     uid="$(id -u "$name" 2>/dev/null)" || { r_ng "查不到帳號 $name"; return; }
@@ -484,7 +503,7 @@ check_user() {
         || r_ng "${name} 的 subuid/subgid 不是 ${uid}:${start}:${SUB_SIZE}(還沒登入過,或有衝突:看 /etc/subuid)"
     in_docker_group "$name" && r_ng "${name} 在本機 docker 群組(等同 root)" || r_ok "${name} 不在本機 docker 群組"
     if [ -S "$sock" ]; then
-        out="$(runuser -u "$name" -- sh -c 'if [ -w "$1" ] || [ -r "$1" ]; then echo RW; else echo NONE; fi' _ "$sock" 2>&1 || true)"
+        out="$(as_user "$name" "" sh -c 'if [ -w "$1" ] || [ -r "$1" ]; then echo RW; else echo NONE; fi' _ "$sock" || true)"
         case "$out" in
             NONE) r_ok "${name} 不能讀寫 rootful socket $sock" ;;
             RW)   r_ng "${name} 可以讀寫 rootful socket $sock" ;;
@@ -496,8 +515,7 @@ check_user() {
         r_info "${name} 沒有登入也沒開 linger,沒有測 rootless daemon(用 ${name} 登入一次再跑 check --user)"
         return
     fi
-    out="$(runuser -u "$name" -- env XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus" DOCKER_HOST="unix://$rt/docker.sock" \
-        "$REAL_DOCKER" info --format '{{json .SecurityOptions}}' 2>&1)" || { r_ng "${name} 的 rootless daemon 沒有回應:$(tail -n1 <<< "$out")"; return; }
+    out="$(as_user "$name" "$rt" "$REAL_DOCKER" info --format '{{json .SecurityOptions}}')" || { r_ng "${name} 的 rootless daemon 沒有回應:$(tail -n1 <<< "${out:-逾時或沒有輸出}")"; return; }
     [[ "$out" == *rootless* ]] && r_ok "${name} 的 rootless daemon 有回應(SecurityOptions 有 rootless)" || r_ng "${name} 的 daemon 不是 rootless:$out"
 }
 
