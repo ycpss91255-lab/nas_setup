@@ -375,3 +375,65 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
         [[ "$output" == *"install-gpu-exporter.sh"* ]]
     done
 }
+
+@test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"install-node-exporter.sh"* ]]
+    [[ "$output" != *"install-gpu-exporter.sh"* ]]
+    grep 'onboard/verify.sh' <<< "$output" | grep -Eq -- '--skip [^ ]*monitor'
+}
+
+@test "onboard here:--skip 給多次時合併" {
+    run h --class cluster --skip syslog --skip docker --from folders
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/verify.sh " ]
+}
+
+@test "onboard:install-gpu-exporter.sh 沒有 MODE=remote 時停止,不 source" {
+    gpu_conf
+    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
+    printf '#!/bin/bash\ntouch %s/sourced\n' "$T" > "$R/monitor/client/install-gpu-exporter.sh"
+    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"MODE=remote"* ]]
+    [ ! -e "$T/sourced" ]
+    ! calls | grep -q 'onboard/onboard.sh here'
+}
+
+@test "onboard:電腦端 pull 改到既有的 tag 時,save 後改回原本的映像檔" {
+    sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
+    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
+    stub docker 'case "$1" in image) [ -e '"$T"'/pulled ] && echo sha256:new || echo sha256:old ;; pull) touch '"$T"'/pulled ;; save) : > "$3" ;; esac'
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "aarch64 none\n" ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
+    echo "$output"
+    calls | grep -q 'docker pull --platform linux/arm64 prom/node-exporter:v0.0.1'
+    calls | grep -q 'docker tag sha256:old prom/node-exporter:v0.0.1'
+}
+
+@test "onboard here:載入的映像檔架構不對時停止" {
+    sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
+    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
+    printf 'prom/node-exporter:v0.0.1 amd64\n' > "$T/stage/node-exporter.meta"
+    stub docker 'case "$1" in image) echo arm64 ;; esac'
+    run h --class cluster --from monitor --until monitor --stage "$T/stage"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"amd64"* ]]
+    ! grep -q install-node-exporter "$T/log/steps"
+}
+
+@test "onboard here:載入的映像檔架構正確時繼續" {
+    sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
+    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
+    printf 'prom/node-exporter:v0.0.1 amd64\n' > "$T/stage/node-exporter.meta"
+    stub docker 'case "$1" in image) echo amd64 ;; esac'
+    run h --class cluster --from monitor --until monitor --stage "$T/stage"
+    [ "$status" -eq 0 ]
+    grep -q install-node-exporter "$T/log/steps"
+}

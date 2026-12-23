@@ -202,3 +202,7 @@ ok_with() {
 @test "admin-account:AllowUsers 開頭是 ! 的樣式不會比對到" {
     ok_with 'AllowUsers !nobody'; [ "$status" -ne 0 ]
 }
+
+@test "admin-account:user@名稱 只比對位址,不比對主機名稱" {
+    ok_with 'AllowUsers opsadmin@onboard-check'; [ "$status" -ne 0 ]
+}
