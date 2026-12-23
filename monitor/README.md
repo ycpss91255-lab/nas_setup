@@ -48,6 +48,9 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 - 確認之前不會改任何機器(加 `-y` 跳過確認)。
 - 重跑不會重複安裝;換版本後重跑會換掉舊容器。
 - 容器用主機的 UTS namespace(`--uts=host`),主機改名後 Zabbix 的「System name」直接跟著變。沒有 `--uts=host` 的舊容器(`docker inspect -f '{{.HostConfig.UTSMode}}' nas-node-exporter` 是空的)hostname 停在建立當時，重跑腳本會換掉。
+- 要讀主機上的自訂指標檔(textfile collector,`*.prom`)時加 `--textfile-dir <主機上的絕對路徑>`(或環境變數 `NODE_EXPORTER_TEXTFILE_DIR`),容器以 `--collector.textfile.directory=/host<路徑>` 啟動。
+  - 重跑沒給這個參數時，沿用現有容器的 textfile 目錄，不會被拿掉。
+  - 要拿掉:`remove-node-exporter.sh` 後再裝一次。
 - 版本、埠在 `client/install-node-exporter.sh` 開頭;實際跑的版本看每台的 `docker inspect nas-node-exporter`。
 - 裝完照[加減機器](#加減機器)把這台加進 Zabbix。
 

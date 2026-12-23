@@ -20,6 +20,9 @@
 # 參數(沒給的先用下面「預設值」區塊的值)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
 #   --port N               node_exporter 的埠,預設 9100
+#   --textfile-dir DIR     開啟 textfile collector,讀主機上 DIR 裡的 *.prom(絕對路徑);
+#                          也可以用環境變數 NODE_EXPORTER_TEXTFILE_DIR。
+#                          沒給時沿用現有容器的設定(重跑不會拿掉)
 #   --yes, -y              跳過最後的確認
 #   -h, --help             顯示這份說明
 set -euo pipefail
@@ -27,6 +30,7 @@ set -euo pipefail
 # ===== 預設值(可以直接改)=================================================
 CFG_HOSTS=""   # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_PORT=9100  # --port
+CFG_TEXTFILE_DIR=""  # --textfile-dir,例如 /var/lib/node-exporter-textfile
 CFG_YES=0      # 1 = 最後的確認自動回答 y
 # =========================================================================
 
@@ -74,20 +78,26 @@ pick_docker() {
 }
 
 install_here() {
-    local port="$1" cur out _
+    local port="$1" tdir="$2" cur out _ args
     pick_docker
     cur="$("${DOCKER[@]}" inspect -f '{{.Config.Image}} {{join .Args " "}} uts={{.HostConfig.UTSMode}}' "$NAME" 2>/dev/null || true)"
-    if [ "$cur" = "$IMAGE --path.rootfs=/host --web.listen-address=:$port uts=host" ] \
+    if [ -z "$tdir" ]; then
+        tdir="$(sed -nE 's#.*--collector\.textfile\.directory=/host(/[^ ]*).*#\1#p' <<<"$cur")"
+        [ -z "$tdir" ] || log "$(hostname):沿用現有的 textfile 目錄 $tdir"
+    fi
+    args=(--path.rootfs=/host --web.listen-address=":$port")
+    [ -z "$tdir" ] || args+=("--collector.textfile.directory=/host$tdir")
+    if [ "$cur" = "$IMAGE ${args[*]} uts=host" ] \
        && [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
-        log "$(hostname):已經在跑($IMAGE,埠 $port),不用改"
+        log "$(hostname):已經在跑($IMAGE,埠 $port${tdir:+,textfile $tdir}),不用改"
     else
         [ -n "$cur" ] && { log "$(hostname):換掉舊的容器($cur)"; "${DOCKER[@]}" rm -f "$NAME" >/dev/null; }
-        log "$(hostname):啟動 $NAME($IMAGE,埠 $port)"
+        log "$(hostname):啟動 $NAME($IMAGE,埠 $port${tdir:+,textfile $tdir})"
         # 官方 README 的 docker 做法:用主機網路與 PID,整個根目錄唯讀掛進去
         "${DOCKER[@]}" run -d --name "$NAME" --restart unless-stopped \
             --net host --pid host --uts=host -v /:/host:ro,rslave \
             --log-opt max-size=10m --log-opt max-file=3 \
-            "$IMAGE" --path.rootfs=/host --web.listen-address=":$port" >/dev/null
+            "$IMAGE" "${args[@]}" >/dev/null
     fi
     for _ in 1 2 3 4 5; do
         # 先存成變數再比對(直接接 grep -q 會讓 wget 收到 SIGPIPE,pipefail 判成失敗)
@@ -182,6 +192,7 @@ run_on() {
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-node-exporter.XXXXXX')" || return 1
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here --port $(printf '%q' "$PORT")"
+    [ -z "$TEXTFILE_DIR" ] || cmd+=" --textfile-dir $(printf '%q' "$TEXTFILE_DIR")"
     case "${T_SUDO[$i]}" in
         none) r_ssh "$i" "$cmd" || rc=$? ;;
         nopw) r_ssh "$i" "sudo -n $cmd" || rc=$? ;;
@@ -214,7 +225,7 @@ remote_main() {
 
 ================ 摘要 ================
  目標機器 :${names[*]}
- 會建立   :docker 容器 ${NAME}(${IMAGE},開機自動啟動),埠 ${PORT}
+ 會建立   :docker 容器 ${NAME}(${IMAGE},開機自動啟動),埠 ${PORT}${TEXTFILE_DIR:+,textfile ${TEXTFILE_DIR}}
  不會修改 :套件、系統設定、檔案
 ======================================
 EOF
@@ -233,12 +244,13 @@ EOF
     for i in "${results[@]}" "${bad[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
-MODE=remote; PORT=""; HOSTS=(); ASSUME_YES=0
+MODE=remote; PORT=""; HOSTS=(); ASSUME_YES=0; TEXTFILE_DIR="${NODE_EXPORTER_TEXTFILE_DIR:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         here|check) MODE="$1" ;;
         --host) [ $# -ge 2 ] || die "--host 要給值"; IFS=, read -ra h <<<"$2"; HOSTS+=("${h[@]}"); shift ;;
         --port) [ $# -ge 2 ] || die "--port 要給值"; PORT="$2"; shift ;;
+        --textfile-dir) [ $# -ge 2 ] || die "--textfile-dir 要給值"; TEXTFILE_DIR="$2"; shift ;;
         --yes|-y) ASSUME_YES=1 ;;
         -h|--help) usage 0 ;;
         *) die "不認得的參數:$1(-h 看說明)" ;;
@@ -248,9 +260,13 @@ done
 PORT="${PORT:-$CFG_PORT}"
 if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then die "埠不對:$PORT"; fi
 [ "$CFG_YES" != "1" ] || ASSUME_YES=1
+TEXTFILE_DIR="${TEXTFILE_DIR:-$CFG_TEXTFILE_DIR}"
+if [ -n "$TEXTFILE_DIR" ] && ! [[ "$TEXTFILE_DIR" =~ ^/[A-Za-z0-9._/-]*$ && "$TEXTFILE_DIR" != *..* ]]; then
+    die "textfile 目錄要是絕對路徑(只能有英數字、. _ - /):$TEXTFILE_DIR"
+fi
 
 case "$MODE" in
-    here)  install_here "$PORT" ;;
+    here)  install_here "$PORT" "$TEXTFILE_DIR" ;;
     check) check_here ;;
     remote)
         if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=, read -ra HOSTS <<<"$CFG_HOSTS"; fi
