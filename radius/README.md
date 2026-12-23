@@ -99,6 +99,17 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
      - 不確定時，先填路由器的 IP,用手機連一次。IP 不對的話，容器紀錄會寫 `Ignoring request … from unknown client <IP>`,改填那個 IP。
 4. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
    - 少填值、少憑證或少密碼時，容器會停下，紀錄寫「缺少環境變數 …」、「缺少憑證 …」或「缺少密碼檔 …」。
+5. **改路由器前先測**:用一台有線電腦假裝路由器，現在的 Wi-Fi 不受影響。
+   - 暫時把 `CLIENT_IP` 改成這台電腦的 IP(NAS 看到的),重建容器。
+   - 在這台電腦執行(需要 docker、這個 repo 和 `ca.pem`):
+     ```sh
+     bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radius-certs/ca.pem
+     ```
+     - 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
+     - 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱不是 `radius.wifi.lan` 時加 `--name <名稱>`。
+     - 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
+   - 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
+   - 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
 
 ## 3. 路由器(ASUS)
 
@@ -226,6 +237,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |
 | `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
+| `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
 | `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動 |
 | `conf/mods/ldap` | 連 LDAP:查使用者和群組，用使用者自己的密碼驗證 |
 | `conf/mods/eap` | 只開 EAP-TTLS |
