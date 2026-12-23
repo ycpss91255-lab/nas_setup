@@ -115,7 +115,9 @@ k="$(printf %s "$1" | base64 -d)"; body="$(printf "%s\n" "$k" | awk "{print \$2}
 d="$HOME/.ssh"; f="$d/authorized_keys"
 mkdir -p "$d"; chmod 700 "$d"; [ -e "$f" ] || : > "$f"
 b="$f.bak-$2"; [ -e "$b" ] || cp -p "$f" "$b"
-if awk -v b="$body" "{for(i=1;i<=NF;i++) if(\$i==b) f=1} END{exit !f}" "$f"; then echo "已有新 key"; else printf "%s\n" "$k" >> "$f"; echo "加入新 key"; fi
+if awk -v b="$body" "{for(i=1;i<=NF;i++) if(\$i==b) f=1} END{exit !f}" "$f"; then echo "已有新 key"; else
+if [ -s "$f" ] && [ -n "$(tail -c1 "$f")" ]; then printf "\n" >> "$f"; fi
+printf "%s\n" "$k" >> "$f"; echo "加入新 key"; fi
 chmod 600 "$f"'
 
 R_DEL='set -e; umask 077
