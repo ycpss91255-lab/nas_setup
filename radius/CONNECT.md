@@ -17,16 +17,14 @@
 
 ## 連線前
 
-1. 把裝置的 Wi-Fi MAC 位址給管理員，加進允許名單。
-2. 在這個 Wi-Fi 的設定裡關閉隨機 MAC(各系統叫「隨機 MAC」、「私人 Wi-Fi 位址」或「隨機硬體位址」),改用裝置本身的 MAC。不關的話，MAC 會變，連不上。
-3. 向管理員拿 CA 憑證檔 `wifi-ca.pem`。不要用來路不明的連結下載。
+向管理員拿 CA 憑證檔 `wifi-ca.pem`(iPhone / iPad / Mac 改拿描述檔)。不要用來路不明的連結下載。
 
 ## 共同設定
 
 | 項目 | 值 |
 |---|---|
 | Wi-Fi 名稱 | 管理員告訴你 |
-| 安全性 | WPA2/WPA3-Enterprise(只有 WPA2-Enterprise 也可以) |
+| 安全性 | WPA2-Enterprise(有 WPA2/WPA3-Enterprise 也可以) |
 | EAP 方法 | TTLS |
 | 內部(第二階段)驗證 | PAP |
 | 匿名身分 | `anonymous` |
@@ -52,8 +50,7 @@
    | 匿名身分 | `anonymous` |
    | 密碼 | 自己的密碼 |
 
-4. 進階選項 → 隱私 → 選「使用裝置 MAC」。
-5. 連線。
+4. 連線。
 
 各廠牌選單位置不同，找不到時在設定裡搜尋「憑證」。
 
@@ -61,9 +58,10 @@
 
 要先裝描述檔，向管理員索取。不要在 Wi-Fi 畫面直接輸入帳號密碼。
 
-1. 打開描述檔，照畫面到「設定」(Mac 是「系統設定」)安裝。
-2. 點這個 Wi-Fi,關閉「私人 Wi-Fi 位址」。
-3. 連線，輸入自己的帳號和密碼。
+1. 打開描述檔，照畫面安裝。iPhone / iPad 在「設定 → 一般 → VPN 與裝置管理」,Mac 在「系統設定 → 一般 → 裝置管理」。安裝前看一下內容，應該只有 Wi-Fi 和一張憑證。
+2. 連線，輸入自己的帳號和密碼。
+
+不用了就在同一個地方刪除描述檔。
 
 ## Windows 11
 
@@ -75,21 +73,20 @@
    | 欄位 | 值 |
    |---|---|
    | 網路名稱 | Wi-Fi 名稱 |
-   | 安全性類型 | WPA2-Enterprise AES(或 WPA3-Enterprise) |
+   | 安全性類型 | WPA2-Enterprise AES |
    | EAP 方法 | EAP-TTLS |
    | 驗證方法 | 未加密的密碼(PAP) |
    | 隱私權身分識別 | `anonymous`(有這欄才填) |
-   | 受信任的伺服器憑證指紋 | `48C70EE90812DD1D78C63A028F5FA4D08ED3FE3C` |
+   | 受信任的(伺服器)憑證指紋 | `48C70EE90812DD1D78C63A028F5FA4D08ED3FE3C` |
    | 伺服器網域 | `radius.wifi.lan`(有這欄才填) |
 
 3. 儲存，連線，輸入自己的帳號和密碼。
-4. 連上後點這個 Wi-Fi 的內容，「隨機硬體位址」選「關閉」。
 
-填錯的話「忘記」這個網路，重新新增。
+沒有指紋這一欄的話，改照 [Windows 10](#windows-10) 的步驟。填錯的話「忘記」這個網路，重新新增。
 
 ## Windows 10
 
-1. 在 `wifi-ca.pem` 所在的資料夾打開 PowerShell,執行下面這行，跳出確認視窗時選「是」:
+1. 在 `wifi-ca.pem` 所在的資料夾空白處按住 Shift 再按右鍵 →「在這裡開啟 PowerShell 視窗」,執行下面這行，跳出確認視窗時選「是」:
    ```powershell
    certutil -user -addstore Root wifi-ca.pem
    ```
@@ -107,7 +104,6 @@
 
 5. 確定 → 進階設定 → 指定驗證模式，選「使用者驗證」→ 確定。
 6. 連線，輸入自己的帳號和密碼。
-7. 設定 → 網路和網際網路 → Wi-Fi → 隨機硬體位址：關閉。
 
 ## Linux
 
@@ -141,20 +137,18 @@ nmcli connection add type wifi con-name lab-wifi ssid YOUR_SSID \
   802-1x.anonymous-identity anonymous \
   802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem \
   802-1x.domain-suffix-match radius.wifi.lan \
-  802-1x.password-flags 1 \
-  802-11-wireless.cloned-mac-address permanent
+  802-1x.password-flags 1
 
 nmcli --ask connection up lab-wifi
 ```
 
-第二行會問密碼。
+`nmcli --ask` 那行會問密碼。
 
 ## 連不上時
 
 | 狀況 | 檢查 |
 |---|---|
-| 完全連不上、沒有要求輸入密碼 | MAC 給管理員了沒;隨機 MAC 關了沒 |
 | 一直要求重新輸入密碼 | 帳號大小寫、前後空格;密碼是不是和登入機器的一樣 |
-| 帳密確定正確還是被拒絕 | 請管理員確認你在 Wi-Fi 使用者群組 |
 | 出現憑證錯誤 | 憑證或指紋、伺服器名稱有沒有填錯。**不要改成不驗證** |
 | 懷疑密碼輸入到假的 Wi-Fi | 立刻改 LDAP 密碼，通知管理員 |
+| 其他原因連不上(帳密確定正確還是被拒絕、完全連不上、所有人都連不上) | 如果連不上請找管理員 |

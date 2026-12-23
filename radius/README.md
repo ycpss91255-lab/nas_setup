@@ -5,10 +5,10 @@
 - 帳號從 LDAP 刪掉、或移出 `lab-wifi` 群組，就連不上了。
 - 驗證由 NAS 上的 FreeRADIUS 容器處理，它去問 NAS 的 LDAP。
 
-> **狀態**:原型，還沒部署([#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
+> **狀態**:已上線(2026-12-23 起，見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
 > - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
-> - 還沒測：真的路由器、真的手機和電腦。
+> - 已用 Linux 筆電實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
 給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
@@ -186,6 +186,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
 - 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 CONNECT.md,換 CA 時要一起改。
+- 給使用者的說明不寫 MAC 白名單步驟，連不上就找管理員。
 - Windows 11 可以只填 SHA-1 指紋，不用匯入 CA;Windows 10 要用 `certutil` 匯入，在控制台設定。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
 
 ### Apple 描述檔
@@ -216,9 +217,9 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 
 | 系統 | 狀態 |
 |---|---|
-| Linux | 實際連線測過 |
+| Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1) |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1);刪除設定:`nmcli connection delete lab-wifi` |
 | Android、iPhone / iPad、Windows、macOS | 未實測，步驟依官方文件整理 |
 
 CONNECT.md 各系統步驟的參考:
