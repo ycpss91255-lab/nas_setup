@@ -187,12 +187,15 @@ sudo bash onboard/cleanup-orphans.sh here [--dry-run]
 - 兩份清單不一致就停下,**不刪帳號**,資料留在目的地,用清單比對哪裡不同後手動處理。
 - 一致才 `chown -R -h` 成 LDAP 帳號、`userdel`(不加 `-r`)、刪同名群組、刪 `subuid`/`subgid` 的行(以 uid 數字寫的行,只在這個數字沒有其他帳號用時才刪),並在 LDAP 帳號家目錄留 `HANDOVER-from-<舊帳號>.md`。
 - 家目錄以外屬於舊帳號的檔案、容器不處理,照 1-C 第 2 步先查。
+- `--ldap` 只用 sss 查(`getent -s sss`),`/etc/passwd` 有同名帳號或 uid 小於 1000 時停下。舊家目錄的擁有者不是舊帳號、LDAP 帳號的家目錄不在 `/home/<帳號>` 或是 symlink 時也停下。
+- 交接說明的位置已經有檔案或 symlink 時不寫,內容留在備份目錄。
+- 中途失敗時重跑會接著做:家目錄已經搬走、帳號還在時,先確認目的地和上次的清單一致才繼續;帳號已經刪了時,補做剩下的群組、subuid/subgid、交接說明。
 - 做完再跑一次會顯示已經處理過。
 
 `cleanup-orphans.sh`:
 
-- `/etc/sudoers` 和 `/etc/sudoers.d/*` 裡第一個欄位是不存在的帳號或 `%群組` 的規則行(例如 `admin` 群組不存在時,Ubuntu 預設的 `%admin`)。名稱照 sudoers 的規則解析反斜線跳脫和雙引號(例如含空白的群組名);無法解析的行、`Defaults`、別名、`#include`、帳號清單(有逗號)不動。
-- 改完跑 `visudo -c`,失敗就印出它的訊息並全部還原。sudoers.d 檔只剩註解時整檔移到備份目錄。
+- `/etc/sudoers` 和 `/etc/sudoers.d/*` 裡第一個欄位是不存在的帳號或 `%群組` 的規則行(例如 `admin` 群組不存在時,Ubuntu 預設的 `%admin`)。名稱照 sudoers 的規則解析反斜線跳脫和雙引號(例如含空白的群組名)。多個名稱的清單只拿掉不存在的名稱,全部不存在才刪整行。無法解析的行、含 `!` 的清單、`Defaults`、別名、`#include` 不動;註解不算續行。
+- 改完跑 `visudo -c`,失敗就印出它的訊息並全部還原。sudoers.d 檔只剩註解時整檔移到備份目錄(`#include`、`#includedir` 不算註解)。檔案先寫到同一個目錄的暫存檔再換上,寫入失敗時原檔不變。symlink 的檔案不檢查也不動,另外列出。
 - `/etc/subuid`、`/etc/subgid` 裡不存在帳號的行。
 - 檔名含 `.` 或結尾是 `~` 的 sudoers.d 檔 sudo 不會載入,分開列出,不動、不影響結束碼。
 - 原檔備份在 `/root/backup-<日期>/`(同一天已經有的話加上時間)。這兩支腳本的備份都不是 `*.bak-<日期>`:sudoers.d 裡的備份檔會被當成「不會載入的檔案」。

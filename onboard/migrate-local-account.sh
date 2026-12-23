@@ -12,7 +12,10 @@ usage() {
 
 遇到下列情況會停下,什麼都不改:
   舊帳號 uid < 1000(系統帳號)、LDAP 帳號查不到、舊帳號有執行中的程序、
-  crontab、linger、~/.config/systemd/user 底下有 unit、目的地已存在。
+  crontab、linger、~/.config/systemd/user 底下有 unit、目的地已存在、
+  --ldap 不是 LDAP 帳號(只查 sss)或有同名本機帳號、舊家目錄不在 /home/<帳號>、
+  擁有者不對、和其他帳號共用、是掛載點、和目的地不在同一個檔案系統。
+中途失敗時重跑會接著做(家目錄已搬走時先確認和上次的清單一致)。
 
 會做的事:
   1. 備份 passwd、shadow、group、gshadow、subuid、subgid 到 /root/backup-<日期>/
