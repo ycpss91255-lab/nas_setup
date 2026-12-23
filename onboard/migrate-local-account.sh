@@ -52,10 +52,13 @@ load() {
     [[ "$NEW" =~ $NAME_RE ]] || die "帳號名稱不合法:$NEW"
     [ "$OLD" != "$NEW" ] || die "--local 和 --ldap 相同;同名的帳號請用 fix-local-uid.sh --merge-to-ldap"
     local ent
-    ent="$(getent passwd "$NEW")" || die "查不到 LDAP 帳號 $NEW(sssd 有在跑嗎?)"
+    [ -z "$(awk -F: -v u="$NEW" '$1 == u' /etc/passwd)" ] \
+        || die "$NEW 在 /etc/passwd 有同名的本機帳號,不能當成 LDAP 帳號(同名帳號請用 fix-local-uid.sh --merge-to-ldap)"
+    ent="$(getent -s sss passwd "$NEW")" || die "LDAP 查不到帳號 $NEW(只查 sss;sssd 有在跑嗎?)"
     NEW_UID="$(cut -d: -f3 <<<"$ent")"
     NEW_GID="$(cut -d: -f4 <<<"$ent")"
     NEW_HOME="$(cut -d: -f6 <<<"$ent")"
+    [[ "$NEW_UID" =~ ^[0-9]+$ ]] && [ "$NEW_UID" -ge 1000 ] || die "LDAP 帳號 $NEW 的 uid $NEW_UID 小於 1000,不處理"
     [ -n "$NEW_HOME" ] && [ "$NEW_HOME" != / ] || die "$NEW 的家目錄不合理:$NEW_HOME"
     DEST="$NEW_HOME/from-$OLD"
     NOTE="$NEW_HOME/HANDOVER-from-$OLD.md"
