@@ -116,3 +116,14 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     [ "$status" -ne 0 ]
     [[ "$output" != *"已移除"* ]]
 }
+
+@test "docker-access:remove 不接受 --group(#242 B-M7)" {
+    bash "$S" install --group labusers --yes
+    run bash "$S" remove --group labusers --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--group"* ]]
+    acl_has labusers
+    run bash "$S" --remove --group labusers --host 192.0.2.21 --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--group"* ]]
+}

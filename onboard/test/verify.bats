@@ -241,3 +241,16 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [ "$status" -ne 0 ]
     [[ "$output" == *"vldap"* ]]
 }
+
+@test "verify:docker remove 在 getfacl 不能用時列 NG(#242 B-H2)" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    getent group docker >/dev/null || groupadd docker
+    chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
+    stub getfacl 'exit 1'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
+    rm -f /run/docker.sock
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"getfacl"* ]]
+}

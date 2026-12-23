@@ -23,6 +23,7 @@ setup() {
     cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || : > "$T/subgid.orig"
     : > /etc/subuid; : > /etc/subgid
     cp -a /etc/pam.d/common-session "$T/common-session.orig"
+    [ ! -e /etc/pam.d/common-session-noninteractive ] || cp -a /etc/pam.d/common-session-noninteractive "$T/common-session-noninteractive.orig"
     mkdir -p "$T/contrib"
     printf '#!/bin/sh\n' > "$T/contrib/dockerd-rootless.sh"; chmod 755 "$T/contrib/dockerd-rootless.sh"
     stub dockerd
@@ -37,6 +38,7 @@ setup() {
     printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\n' "$T" > /usr/bin/loginctl; chmod 755 /usr/bin/loginctl
     printf '#!/bin/sh\necho "real-docker DOCKER_HOST=${DOCKER_HOST:-} $*"\n' > /usr/bin/docker; chmod 755 /usr/bin/docker
     make_socket /run/docker.sock
+    if [ ! -e /usr/lib/systemd/user/dbus.socket ]; then mkdir -p /usr/lib/systemd/user; : > /usr/lib/systemd/user/dbus.socket; touch "$T/dbus.created"; fi
 }
 teardown() {
     rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
@@ -46,6 +48,8 @@ teardown() {
     rm -f /var/lib/systemd/linger/rlu5 /var/lib/systemd/linger/rladm /var/lib/systemd/linger/rllocal
     cp -a "$T/subuid.orig" /etc/subuid; cp -a "$T/subgid.orig" /etc/subgid
     cp -a "$T/common-session.orig" /etc/pam.d/common-session
+    if [ -e "$T/common-session-noninteractive.orig" ]; then cp -a "$T/common-session-noninteractive.orig" /etc/pam.d/common-session-noninteractive; else rm -f /etc/pam.d/common-session-noninteractive; fi
+    [ ! -e "$T/dbus.created" ] || rm -f /usr/lib/systemd/user/dbus.socket
     common_teardown
 }
 s() { bash "$S" "$@"; }
@@ -441,4 +445,106 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     run s check --user rlover
     [ "$status" -ne 0 ]
     [[ "$output" == *"NG"*"1002247"* ]]
+}
+
+@test "rootless:linger 的帳號名稱照字面比對,數字 uid 換成帳號名稱再記錄(#242 B-H5)" {
+    id r.u8 >/dev/null 2>&1 || useradd -M -u 1000008 -s /bin/bash r.u8
+    s here
+    s subid --user r.u8
+    s subid --user rlu5
+    mkdir -p /etc/rootless-docker
+    printf 'rxu8\nr.u8\n' > /etc/rootless-docker/no-linger
+    run s linger --user r.u8
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx rxu8 /etc/rootless-docker/no-linger
+    ! grep -qx 'r.u8' /etc/rootless-docker/no-linger || false
+    run s linger --off --user 1000005
+    [ "$status" -eq 0 ]
+    grep -qx rlu5 /etc/rootless-docker/no-linger
+    ! grep -qx 1000005 /etc/rootless-docker/no-linger || false
+    calls | grep -q 'loginctl disable-linger rlu5'
+    run s linger --user 1000005
+    [ "$status" -eq 0 ]
+    ! grep -qx rlu5 /etc/rootless-docker/no-linger || false
+}
+
+@test "rootless:check 不是 root 執行時停止,不會把 runuser 失敗當成 OK(#242 B-H1)" {
+    s here
+    run runuser -u rlu5 -- bash "$S" check --user rlu5
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"要用 root 執行"* ]]
+}
+
+@test "rootless:here 移除舊版的 PAM 設定(#242 B-M6)" {
+    printf 'Name: rootless docker\nSession:\n\toptional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam\n' > "$PAMP"
+    echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q '^pam-auth-update --remove rootless-docker'
+    [ ! -e "$PAMP" ]
+    ! grep -q lab-rootless-docker /etc/pam.d/common-session || false
+}
+
+@test "rootless:舊版的 PAM 設定拿不掉時 here 停止(#242 B-M6)" {
+    printf 'Name: rootless docker\nSession:\n\toptional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam\n' > "$PAMP"
+    echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session
+    stub pam-auth-update 'exit 1'
+    run s here
+    [ "$status" -ne 0 ]
+    [ -e "$PAMP" ]
+}
+
+@test "rootless:check 在 /etc/pam.d 還有呼叫這支腳本時失敗(#242 B-H3)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    echo "session optional pam_exec.so quiet /usr/local/sbin/lab-rootless-docker pam" > /etc/pam.d/common-session-noninteractive
+    run s check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"common-session-noninteractive"* ]]
+}
+
+@test "rootless:check 在 getfacl 不能用時列 NG(#242 B-H2)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    run s check
+    [ "$status" -eq 0 ]
+    stub getfacl 'exit 1'
+    run s check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"getfacl"* ]]
+}
+
+@test "rootless:check 在 dbus-user-session 沒裝時列 NG(#242 B-L3)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    run s check
+    [ "$status" -eq 0 ]
+    mv /usr/lib/systemd/user/dbus.socket "$T/dbus.socket.moved"
+    run s check
+    mv "$T/dbus.socket.moved" /usr/lib/systemd/user/dbus.socket
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"dbus-user-session"* ]]
+}
+
+@test "rootless:docker --version、--help 不啟動 daemon,沒有 XDG_RUNTIME_DIR 時補上(#242 B-L1)" {
+    s here
+    s subid --user rlu5
+    install -d -m700 -o rlu5 /run/user/1000005
+    stub systemctl 'echo "systemctl $* XDG=${XDG_RUNTIME_DIR:-}" >> '"$T"'/log/calls; perl -MIO::Socket::UNIX -e "IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1)" /run/user/1000005/docker.sock'
+    chmod 755 "$T" "$T/bin"; chmod 777 "$T/log"; touch "$T/log/calls"; chmod 666 "$T/log/calls"
+    for a in --version -v --help -h help; do
+        run runuser -u rlu5 -- env -u XDG_RUNTIME_DIR PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" docker "$a"
+        [ "$status" -eq 0 ]
+    done
+    ! calls | grep -q 'enable --now' || false
+    run runuser -u rlu5 -- env -u XDG_RUNTIME_DIR PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" docker ps
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'enable --now docker.service XDG=/run/user/1000005'
 }
