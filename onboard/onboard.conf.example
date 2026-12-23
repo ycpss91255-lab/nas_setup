@@ -24,4 +24,4 @@ CLASS_jump_ALLOW=group-admins
 CLASS_jump_SUDO=group-admins
 CLASS_jump_DOCKER=remove
 CLASS_jump_SHARED=none
-CLASS_jump_SKIP=
+CLASS_jump_SKIP=monitor,gpu-exporter
