@@ -200,3 +200,18 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh " ]
 }
+
+@test "onboard here:jump 類別的驗證帶入可登入群組與不掛共用資料夾" {
+    run h --class jump
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--allow-groups grp-a'
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-shared'
+}
+
+@test "onboard here:只有驗證沒過時,說明步驟都完成了,結束碼 2" {
+    printf '#!/bin/bash\nexit 1\n' > "$R/onboard/verify.sh"
+    run h --class cluster
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"步驟都完成"* ]]
+}
