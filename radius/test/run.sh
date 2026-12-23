@@ -129,6 +129,20 @@ forged() {
 check "syslog:帳號含換行時不會多出偽造的一行" 0 "$(forged)"
 check "syslog:帳號含無法顯示的字元時改記 <invalid>" 1 "$(syslog_count 'wifi-radius: Login incorrect: [<invalid>] (client ')"
 check "syslog:送到 NAS 的紀錄裡看不到密碼" no "$(syslog_log | leaked)"
+pri() { syslog_count "$1" >/dev/null; syslog_log | grep -F -- "$1" | cut -c1-4 | sort -u | tr '\n' ' '; }
+check "syslog:成功是 info、失敗是 notice" "<86> <85> " "$(pri 'Login OK: [member]')$(pri 'Login incorrect: [outsider]')"
+check "syslog:同一台裝置連續失敗超過 5 次，送一筆 err" "<83> " "$(pri 'repeated login failures from device: cli ')"
+for _ in 1 2 3 4 5; do wifi outsider >/dev/null || true; done
+check "syslog:同一帳號連續失敗第 6 次，送一筆 err" "<83> " "$(pri 'wifi-radius: repeated login failures: [outsider] count=6 within 10m (client ')"
+wifi outsider >/dev/null || true
+sleep 2
+check "syslog:之後的失敗不再送 err" 1 "$(syslog_log | grep -cF 'repeated login failures: [outsider]')"
+wifi member >/dev/null || true
+for _ in 1 2 3 4 5; do wifi wrong-password >/dev/null || true; done
+wifi member >/dev/null || true
+wifi wrong-password >/dev/null || true
+sleep 2
+check "syslog:成功登入後重新計算，不送 err" 0 "$(syslog_log | grep -cF 'repeated login failures: [member]' || true)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"

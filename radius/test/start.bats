@@ -12,7 +12,7 @@ setup() {
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
     echo 'auth = no' > /etc/freeradius/radiusd.conf
     getent group freerad >/dev/null || groupadd freerad
-    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\n' > "$T/bin/freeradius"
+    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW" > "$T/fail"\n' > "$T/bin/freeradius"
     chmod +x "$T/bin/freeradius"
     PATH="$T/bin:$PATH"
 }
@@ -95,5 +95,28 @@ start() { sh /opt/wifi/start.sh; }
         [ "$status" -ne 0 ]
         [[ "$output" == *SYSLOG_PORT* ]]
         [ ! -e "$T/syslog" ]
+    done
+}
+
+@test "沒有指定時，連續失敗超過 5 次、10 分鐘內就通知" {
+    unset WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW
+    start
+    [ "$(cat "$T/fail")" = 5:10 ]
+}
+
+@test "可以指定連續失敗的次數和分鐘數" {
+    WIFI_FAIL_LIMIT=3 WIFI_FAIL_WINDOW=30 start
+    [ "$(cat "$T/fail")" = 3:30 ]
+}
+
+@test "連續失敗的次數或分鐘數不是正整數時停止" {
+    for v in 0 abc -1 '5 ' 05 100001; do
+        WIFI_FAIL_LIMIT="$v" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *WIFI_FAIL_LIMIT* ]]
+        WIFI_FAIL_WINDOW="$v" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *WIFI_FAIL_WINDOW* ]]
+        [ ! -e "$T/fail" ]
     done
 }
