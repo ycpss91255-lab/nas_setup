@@ -51,7 +51,7 @@ SSHD_MAIN="$R/etc/ssh/sshd_config"
 SSHD_DIR="$R/etc/ssh/sshd_config.d"
 LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared.d/company-only.conf /usr/local/lib/lab-split/lab-split-load.sh /usr/local/lib/lab-split/lab-if.sh /usr/local/lib/lab-split/check-nft-ifaces.sh /usr/local/lib/lab-split/uplink-check.sh /usr/local/lib/lab-split/lab-split.nft.in /usr/local/sbin/lab-split-rollback /usr/local/sbin/lab-split-confirm /usr/local/sbin/lab-split-verify"
 
-KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS CORP_SSH_SRC ADMIN_USER ROLLBACK_MIN SETTLE_SEC"
+KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE CORP_ADDR SRC_TABLE SRC_PRIORITY GUARD_TCP_PORTS GUARD_UDP_PORTS CORP_SSH_SRC ADMIN_USER ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
 
 REMOVE_RC=0; TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0; TAKEOVER=0
@@ -60,7 +60,7 @@ defaults() {
     CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53; NAS_IP=none
     LAB_MAC=""; LAB_CON=""; LAB_NET=""; LAB_LEGACY_IF=""; LAB_DHCP_CONF="$DNSMASQ_DIR/lab.conf"; LAB_IF_WAIT=30
     UPLINK_IF=wlan0; UPLINK_CON=""; UPLINK_METRIC=50; UPLINK_DNS=""; UPLINK_AVOID_NETS=none; UPLINK_DNS_PRIORITY=50; CORP_DNS_PRIORITY=200; DNS_WAIT=15
-    MARK=0x10000000; TABLE=216; GUARD_TCP_PORTS=22,111,9100; GUARD_UDP_PORTS=111,123,5353; CORP_SSH_SRC=none; ADMIN_USER=none
+    MARK=0x10000000; TABLE=216; CORP_ADDR=none; SRC_TABLE=217; SRC_PRIORITY=215; GUARD_TCP_PORTS=22,111,9100; GUARD_UDP_PORTS=111,123,5353; CORP_SSH_SRC=none; ADMIN_USER=none
     ROLLBACK_MIN=10; SETTLE_SEC=3
 }
 
@@ -121,6 +121,12 @@ validate() {
     [ "${#LAB_LEGACY_IF}" -le 15 ] || LAB_LEGACY_IF=none
     [[ "$MARK" =~ ^0x[0-9a-f]{1,8}$ ]] || die "MARK 要是 0x 開頭的小寫十六進位:$MARK"
     is_int "$TABLE" && [ "$TABLE" -ge 1 ] && [ "$TABLE" -le 252 ] || die "TABLE 要是 1-252:$TABLE"
+    if ! is_none "$CORP_ADDR"; then
+        is_ip "$CORP_ADDR" || die "CORP_ADDR 要是公司側網卡的固定 IP:$CORP_ADDR"
+        is_int "$SRC_TABLE" && [ "$SRC_TABLE" -ge 1 ] && [ "$SRC_TABLE" -le 252 ] || die "SRC_TABLE 要是 1-252:$SRC_TABLE"
+        [ "$SRC_TABLE" != "$TABLE" ] || die "SRC_TABLE 不能和 TABLE 相同"
+        is_int "$SRC_PRIORITY" && [ "$SRC_PRIORITY" != "$TABLE" ] || die "SRC_PRIORITY 要是數字，而且不能和 TABLE 相同"
+    fi
     for k in UPLINK_METRIC LAB_IF_WAIT ROLLBACK_MIN SETTLE_SEC UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT; do is_int "${!k}" || die "$k 要是數字:${!k}"; done
     is_none "$GUARD_TCP_PORTS" || each is_int GUARD_TCP_PORTS
     is_none "$GUARD_UDP_PORTS" || each is_int GUARD_UDP_PORTS
@@ -278,7 +284,9 @@ render_netplan() {
     printf 'network:\n  version: 2\n  ethernets:\n    %s:\n      renderer: NetworkManager\n      nameservers:\n        search: [%s]\n      routes:\n' "$CORP_IF" "$search"
     while read -r n; do printf '        - to: %s\n          via: %s\n' "$n" "$CORP_GW"; done < <(split "$CORP_NETS")
     printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$TABLE"
+    is_none "$CORP_ADDR" || printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$SRC_TABLE"
     printf '      routing-policy:\n        - from: 0.0.0.0/0\n          mark: %s\n          table: %s\n          priority: %s\n' "$((MARK))" "$TABLE" "$TABLE"
+    is_none "$CORP_ADDR" || printf '        - from: %s\n          table: %s\n          priority: %s\n' "$CORP_ADDR" "$SRC_TABLE" "$SRC_PRIORITY"
     printf '      networkmanager:\n        passthrough:\n          ipv4.dns-priority: "%s"\n' "$CORP_DNS_PRIORITY"
 }
 
@@ -617,7 +625,7 @@ cmd_here() {
     put "$tmp/60-lab-split.yaml" "$NETPLAN_FILE" 0600
     netplan generate
     nmcli connection reload
-    nmcli connection up "$CORP_CON"
+    nmcli device reapply "$CORP_IF" || nmcli connection up "$CORP_CON"
     set -- ipv4.never-default no ipv4.route-metric "$UPLINK_METRIC" ipv4.ignore-auto-dns yes ipv4.dns "$UPLINK_DNS" ipv4.dns-search "~." ipv4.dns-priority "$UPLINK_DNS_PRIORITY"
     [ "$(nm_get connection.type)" != 802-11-wireless ] || set -- "$@" 802-11-wireless.powersave 2
     nmcli connection modify "$UPLINK_CON" "$@"
@@ -685,6 +693,10 @@ do_remove() {
     try nmcli connection up "$CORP_CON"
     try nmcli connection up "$UPLINK_CON"
     try ip rule del pref "$TABLE"
+    if ! is_none "$CORP_ADDR"; then
+        try ip rule del pref "$SRC_PRIORITY"
+        try ip route flush table "$SRC_TABLE"
+    fi
     try ip route flush table "$TABLE"
     try nmcli connection up "$LAB_CON"
     if [ "$FULL" -eq 1 ]; then
@@ -734,6 +746,9 @@ cmd_check() {
     if [ -n "$lab_ip" ] && ip route get "$dns1" from "$lab_peer" iif "$lab" 2>/dev/null | grep_q "dev $UPLINK_IF"; then ok "實驗室轉送的一般流量經 $UPLINK_IF"; else ng "實驗室轉送的一般流量沒有經 $UPLINK_IF"; fi
     ip route get "$corp_probe" 2>/dev/null | grep_q "dev $CORP_IF" && ok "公司網段($corp_probe)經 $CORP_IF" || ng "公司網段($corp_probe)沒有經 $CORP_IF"
     ip route get "$dns1" mark "$MARK" 2>/dev/null | grep_q "dev $CORP_IF" && ok "有 mark 的流量經 $CORP_IF" || ng "有 mark 的流量沒有經 $CORP_IF"
+    if ! is_none "$CORP_ADDR"; then
+        ip rule | grep_q "from $CORP_ADDR lookup $SRC_TABLE" && ok "來源 $CORP_ADDR → table $SRC_TABLE" || ng "沒有 from $CORP_ADDR lookup $SRC_TABLE"
+    fi
     ip rule | grep_q "fwmark $MARK lookup $TABLE" && ok "fwmark $MARK → table $TABLE" || ng "沒有 fwmark $MARK lookup $TABLE"
     resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" && ok "$CORP_IF 不是預設 DNS" || ng "$CORP_IF 是預設 DNS"
     resolvectl status "$UPLINK_IF" 2>/dev/null | grep_q "Default Route: yes" && ok "$UPLINK_IF 是預設 DNS" || ng "$UPLINK_IF 不是預設 DNS"

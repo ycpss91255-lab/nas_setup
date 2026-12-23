@@ -32,6 +32,7 @@
 - `corp_dyn` 的目的地在 prerouting(從 `CORP_IF`、`UPLINK_IF` 進來的不打)與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
 - DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
+- 依來源選路由:設了 `CORP_ADDR` 時，netplan 多一條 `table SRC_TABLE` 的 `default via CORP_GW`,以及 `from CORP_ADDR → SRC_TABLE`(priority `SRC_PRIORITY`)。公司那一側連到跳板機公司側位址的連線，回程會固定走公司側;沒有綁定來源的流量與實驗室轉送仍走上行，fail-closed 不變。netplan 改完用 `netplan generate`、`nmcli connection reload`、`nmcli device reapply <CORP_IF>` 套用，網卡不會斷線(`reapply` 失敗才改用 `connection up`)。
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
 - 不要 enable `nftables.service`:它的 `/etc/nftables.conf` 通常第一行是 `flush ruleset`。
 
@@ -63,6 +64,8 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `UPLINK_DNS_PRIORITY`、`CORP_DNS_PRIORITY` | 上行、公司側連線的 `ipv4.dns-priority`(數字小的拿到 `~.`,要正數) | `50`、`200` |
 | `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
+| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP**(要先在公司那一側固定下來);來源是這個位址的封包固定走公司側(回程不會被上行搶走),`none` = 不加 | `none` |
+| `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，不能和 `TABLE` 相同 | `217`、`215` |
 | `GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` | 公司側入站要擋的埠,`none` = 不擋 | `22,111,9100`、`111,123,5353` |
 | `CORP_SSH_SRC` | 公司側可以 SSH 進跳板機的來源網段(逗號分隔),`lab_guard` 放行(每分鐘 10 次、burst 20),`none` = 不放行 | `none` |
 | `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
@@ -85,7 +88,7 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 3. 第一次執行時備份 nft 規則、`ip rule`、路由表、`/etc/netplan` 與上行連線的原設定到 `/var/lib/lab-split/backup-<時間>`(`/var/lib/lab-split/backup` 指向它)。重跑時保留第一次的備份,不覆蓋。
 4. 安裝檔案。內容不同時，原檔備份到 `/var/lib/lab-split/bak/<原路徑>.bak-<日期>`(權限 600);不放在原目錄，因為 `dnsmasq-shared.d`、`dispatcher.d` 裡的檔案會被載入或執行。
 5. 用 `systemd-run` 排 `ROLLBACK_MIN` 分鐘後自動執行 `remove`。
-6. 載入 `lab_egress`、`lab_guard`,套用 netplan,修改上行連線。
+6. 載入 `lab_egress`、`lab_guard`,套用 netplan(`nmcli device reapply`),修改上行連線。
 7. 檢查預設路由經上行、fwmark 規則與 table;最多等 `DNS_WAIT` 秒,`CORP_IF` 不是預設 DNS、`UPLINK_IF` 是,而且 `CORP_IF` 仍保有 `~CORP_DOMAIN`;再載入 `lab_split`、安裝公司網域的 dnsmasq 設定、重新啟用實驗室連線。
 
 8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
