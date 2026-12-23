@@ -11,8 +11,10 @@ setup() {
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
     echo 'auth = no' > /etc/freeradius/radiusd.conf
+    mkdir -p /usr/share/zoneinfo/Asia /usr/share/zoneinfo/Europe
+    touch /usr/share/zoneinfo/Asia/Taipei /usr/share/zoneinfo/Europe/Paris
     getent group freerad >/dev/null || groupadd freerad
-    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\n' > "$T/bin/freeradius"
+    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW:$WIFI_ALERT_MAX" > "$T/fail"\n' > "$T/bin/freeradius"
     chmod +x "$T/bin/freeradius"
     PATH="$T/bin:$PATH"
 }
@@ -67,4 +69,86 @@ start() { sh /opt/wifi/start.sh; }
         [ ! -e "$T/radius_secret" ]
         mv "$T/backup" "/opt/wifi/secrets/$f"
     done
+}
+
+@test "沒有指定 syslog 時送到同一台機器的 514 埠" {
+    unset SYSLOG_HOST SYSLOG_PORT
+    start
+    [ "$(cat "$T/syslog")" = 127.0.0.1:514 ]
+}
+
+@test "可以指定 syslog 的位址和埠" {
+    SYSLOG_HOST=192.0.2.9 SYSLOG_PORT=1514 start
+    [ "$(cat "$T/syslog")" = 192.0.2.9:1514 ]
+}
+
+@test "syslog 位址含空白、引號或其他字元時停止" {
+    for host in '192.0.2.9 --udp' '192.0.2.9"' 'a;b' '-x'; do
+        SYSLOG_HOST="$host" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SYSLOG_HOST* ]]
+        [ ! -e "$T/syslog" ]
+    done
+}
+
+@test "syslog 埠不是 1-65535 的數字時停止" {
+    for port in 0 65536 abc '514 ' 0514; do
+        SYSLOG_PORT="$port" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SYSLOG_PORT* ]]
+        [ ! -e "$T/syslog" ]
+    done
+}
+
+@test "沒有指定時，連續失敗超過 5 次、10 分鐘內就通知" {
+    unset WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW WIFI_ALERT_MAX
+    start
+    [ "$(cat "$T/fail")" = 5:10:3 ]
+}
+
+@test "可以指定連續失敗的次數和分鐘數" {
+    WIFI_FAIL_LIMIT=3 WIFI_FAIL_WINDOW=30 WIFI_ALERT_MAX=7 start
+    [ "$(cat "$T/fail")" = 3:30:7 ]
+}
+
+@test "連續失敗的次數或分鐘數不是正整數時停止" {
+    for v in 0 abc -1 '5 ' 05 100001; do
+        WIFI_FAIL_LIMIT="$v" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *WIFI_FAIL_LIMIT* ]]
+        WIFI_FAIL_WINDOW="$v" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *WIFI_FAIL_WINDOW* ]]
+        WIFI_ALERT_MAX="$v" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *WIFI_ALERT_MAX* ]]
+        [ ! -e "$T/fail" ]
+    done
+}
+
+@test "沒有指定時區時用 Asia/Taipei,紀錄時間和 NAS 一致" {
+    unset TZ
+    start
+    [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/Asia/Taipei ]
+}
+
+@test "可以指定時區" {
+    TZ=Europe/Paris start
+    [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/Europe/Paris ]
+}
+
+@test "時區不存在或含奇怪的字元時停止" {
+    for tz in Nope/Zone ../../etc/passwd /etc/passwd 'Asia/Taipei x' 'Asia/Taipei;x'; do
+        TZ="$tz" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *TZ* ]]
+    done
+}
+
+@test "啟動時清掉上次留下的計數" {
+    mkdir -p /run/wifi-radius
+    touch /run/wifi-radius/a-old /run/wifi-radius/lock
+    start
+    [ -z "$(ls -A /run/wifi-radius)" ]
+    [ "$(stat -c '%U:%G %a' /run/wifi-radius)" = 'root:freerad 770' ]
 }

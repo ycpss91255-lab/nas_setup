@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# 產生 Wi-Fi 驗證用的憑證(自己的 CA + 伺服器憑證)。在你的電腦執行，openssl 在 docker 裡跑。
-#
-#   bash make-certs.sh --out <資料夾> [--name <伺服器名稱>] [--renew]
-#
-# 產生:
-#   ca.key      CA 私鑰：只留在你的電腦(之後換發伺服器憑證要用),不要上傳
-#   ca.pem      CA 憑證：上傳到 NAS,也給手機/電腦安裝或信任
-#   server.key  伺服器私鑰：上傳到 NAS
-#   server.pem  伺服器憑證：上傳到 NAS
-#
-# --renew:沿用現有 CA 和伺服器名稱，只換發伺服器憑證(手機/電腦不用重新設定)。
 set -euo pipefail
+usage() {
+    cat <<'USAGE'
+產生 Wi-Fi 驗證用的憑證(自己的 CA + 伺服器憑證)。在你的電腦執行，openssl 在 docker 裡跑。
 
-# ── 預設值(留空 = 沒給參數時詢問)──
+  bash make-certs.sh --out <資料夾> [--name <伺服器名稱>] [--renew]
+
+產生:
+  ca.key      CA 私鑰：只留在你的電腦(之後換發伺服器憑證要用),不要上傳
+  ca.pem      CA 憑證：上傳到 NAS,也給手機/電腦安裝或信任
+  server.key  伺服器私鑰：上傳到 NAS
+  server.pem  伺服器憑證：上傳到 NAS
+
+--renew:沿用現有 CA 和伺服器名稱，只換發伺服器憑證(手機/電腦不用重新設定)。
+USAGE
+}
+
 CFG_OUT=""
-CFG_NAME="radius.wifi.lan"   # 手機設定「網域」時填這個
-CFG_CA_DAYS=3650             # CA 10 年
-CFG_SERVER_DAYS=825          # 伺服器憑證：Apple 上限 825 天
+CFG_NAME="radius.wifi.lan"
+CFG_CA_DAYS=3650
+CFG_SERVER_DAYS=825
 IMAGE="freeradius/freeradius-server:3.2.11@sha256:41846934e7c38c17ac43be6a9e66413849a63d76d6457c1683822063f8392219"
 
 OUT="$CFG_OUT"; NAME=""; RENEW=0
@@ -25,7 +28,7 @@ while [ $# -gt 0 ]; do
         --out) OUT="$2"; shift 2 ;;
         --name) NAME="$2"; shift 2 ;;
         --renew) RENEW=1; shift ;;
-        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
         *) echo "不認得的參數:$1" >&2; exit 1 ;;
     esac
 done
