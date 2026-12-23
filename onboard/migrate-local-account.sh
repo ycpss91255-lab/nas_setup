@@ -59,7 +59,8 @@ load() {
     NEW_GID="$(cut -d: -f4 <<<"$ent")"
     NEW_HOME="$(cut -d: -f6 <<<"$ent")"
     [[ "$NEW_UID" =~ ^[0-9]+$ ]] && [ "$NEW_UID" -ge 1000 ] || die "LDAP 帳號 $NEW 的 uid $NEW_UID 小於 1000,不處理"
-    [ -n "$NEW_HOME" ] && [ "$NEW_HOME" != / ] || die "$NEW 的家目錄不合理:$NEW_HOME"
+    [[ "$NEW_HOME" =~ ^/home/[^/]+$ ]] || die "$NEW 的家目錄 $NEW_HOME 不在 /home/<帳號> 這一層,不處理"
+    [ ! -L "$NEW_HOME" ] || die "$NEW 的家目錄 $NEW_HOME 是 symlink,不處理"
     DEST="$NEW_HOME/from-$OLD"
     NOTE="$NEW_HOME/HANDOVER-from-$OLD.md"
     ent="$(awk -F: -v u="$OLD" '$1 == u {print; exit}' /etc/passwd)"
@@ -75,6 +76,7 @@ load() {
     [ "$OLD_UID" != "$NEW_UID" ] || die "$OLD 和 $NEW 的 uid 相同($OLD_UID)"
     [ -d "$OLD_HOME" ] && [ ! -L "$OLD_HOME" ] || die "$OLD 的家目錄不存在或是 symlink:$OLD_HOME"
     [[ "$OLD_HOME" =~ ^/home/[^/]+$ ]] || die "$OLD 的家目錄 $OLD_HOME 不在 /home/<帳號> 這一層,不處理"
+    [ "$(stat -c %u "$OLD_HOME")" = "$OLD_UID" ] || die "$OLD_HOME 的擁有者不是 $OLD(uid $OLD_UID),不處理"
     local other
     other="$(awk -F: -v u="$OLD" -v h="$OLD_HOME" '$1 != u && ($6 == h || index($6, h "/") == 1) {print $1}' /etc/passwd | paste -sd, -)"
     [ -z "$other" ] || die "$OLD 的家目錄 $OLD_HOME 和其他帳號共用:$other"
@@ -207,7 +209,7 @@ here() {
     manifest "$OLD_HOME" > "$pre"
     log "搬移前:$(tail -1 "$pre")"
     log "mv $OLD_HOME $DEST"
-    mv "$OLD_HOME" "$DEST"
+    mv -T "$OLD_HOME" "$DEST"
     manifest "$DEST" > "$post"
     log "搬移後:$(tail -1 "$post")"
     if ! cmp -s "$pre" "$post"; then
