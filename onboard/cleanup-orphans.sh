@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+找出並清掉指向不存在帳號、群組的設定(帳號刪掉後留下的孤兒)。
+
+用法(在目標機器上,用 root 執行):
+  sudo bash cleanup-orphans.sh check            有發現時結束碼非零
+  sudo bash cleanup-orphans.sh here [--dry-run]
+
+檢查的項目:
+  /etc/sudoers、/etc/sudoers.d/*  規則行的第一個欄位是不存在的帳號或 %群組
+                                  (例如 admin 群組不存在時的 %admin)
+  /etc/subuid、/etc/subgid        不存在帳號的行
+
+here 會:
+  改檔前把原檔備份到 /root/backup-<日期>/;sudoers.d 檔只剩註解時整檔移到備份目錄;
+  改完跑 visudo -c,失敗就全部還原。
+  檔名含 . 或結尾是 ~ 的 sudoers.d 檔 sudo 不會載入,只列出來,不動。
+  這台用 sss 查帳號但 sssd 沒在跑時拒絕執行(LDAP 帳號會被誤判成不存在)。
+TXT
+    exit "${1:-1}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+DRY=0
+STAMP="$(date +%Y%m%d)"
+BACKUP="/root/backup-$STAMP"
+SUDOERS=/etc/sudoers
+SUDOERS_D=/etc/sudoers.d
+WORK=""
+FOUND=0
+CHANGED=()
+
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+
+exists_token() {
+    local t="$1"
+    case "$t" in
+        %:*|%#*|\#*|+*|ALL) return 0 ;;
+        *,*) return 0 ;;
+        %*) getent group "${t#%}" >/dev/null ;;
+        *)
+            if [[ "$t" =~ ^[A-Z][A-Z0-9_]*$ ]]; then return 0; fi
+            getent passwd "$t" >/dev/null
+            ;;
+    esac
+}
+
+filter_sudoers() {
+    local in="$1" keep="$2" drop="$3" line body tok cont=0 dropping=0
+    : > "$keep"; : > "$drop"
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$cont" -eq 1 ]; then
+            if [ "$dropping" -eq 1 ]; then printf '%s\n' "$line" >> "$drop"; else printf '%s\n' "$line" >> "$keep"; fi
+            [[ "$line" == *\\ ]] || cont=0
+            continue
+        fi
+        dropping=0
+        body="${line#"${line%%[![:space:]]*}"}"
+        case "$body" in
+            ''|\#*|@*|Defaults*|User_Alias*|Runas_Alias*|Host_Alias*|Cmnd_Alias*|Cmd_Alias*) ;;
+            *)
+                tok="${body%%[[:space:]]*}"
+                exists_token "$tok" || dropping=1
+                ;;
+        esac
+        [[ "$line" == *\\ ]] && cont=1
+        if [ "$dropping" -eq 1 ]; then printf '%s\n' "$line" >> "$drop"; else printf '%s\n' "$line" >> "$keep"; fi
+    done < "$in"
+}
+
+has_rules() { grep -Eqv '^[[:space:]]*(#|$)' "$1"; }
+
+filter_sub() {
+    local in="$1" keep="$2" drop="$3" line name
+    : > "$keep"; : > "$drop"
+    while IFS= read -r line || [ -n "$line" ]; do
+        name="${line%%:*}"
+        if [ -n "$line" ] && [[ "$line" != \#* ]] && ! getent passwd "$name" >/dev/null; then
+            printf '%s\n' "$line" >> "$drop"
+        else
+            printf '%s\n' "$line" >> "$keep"
+        fi
+    done < "$in"
+}
+
+sudoers_files() {
+    printf '%s\n' "$SUDOERS"
+    local f n
+    for f in "$SUDOERS_D"/*; do
+        [ -f "$f" ] || continue
+        n="${f##*/}"
+        case "$n" in *.*|*~) continue ;; esac
+        printf '%s\n' "$f"
+    done
+}
+
+ignored_files() {
+    local f n
+    for f in "$SUDOERS_D"/*; do
+        [ -f "$f" ] || continue
+        n="${f##*/}"
+        case "$n" in *.*|*~) printf '%s\n' "$f" ;; esac
+    done
+}
+
+backup_path() {
+    local rel="${1#/etc/}" dst
+    dst="$BACKUP/$rel"
+    [ ! -e "$dst" ] || dst="$dst.$(date +%H%M%S)-$$"
+    install -d -m 0700 "$(dirname "$dst")"
+    printf '%s\n' "$dst"
+}
+
+guard_sss() {
+    if grep -Eq '^(passwd|group):.*[[:space:]]sss([[:space:]]|$)' /etc/nsswitch.conf 2>/dev/null \
+        && ! systemctl is-active --quiet sssd; then
+        die "這台用 sss 查帳號,但 sssd 沒在跑:LDAP 帳號、群組會被當成不存在。先讓 sssd 正常再跑"
+    fi
+}
+
+scan() {
+    local mode="$1" f k d b
+    WORK="$(mktemp -d)"
+    while IFS= read -r f; do
+        k="$WORK/keep"; d="$WORK/drop"
+        filter_sudoers "$f" "$k" "$d"
+        [ -s "$d" ] || continue
+        FOUND=1
+        echo "$f 指向不存在的帳號或群組:"
+        sed 's/^/    /' "$d"
+        [ "$mode" = here ] || continue
+        if [ "$DRY" -eq 1 ]; then
+            if [ "$f" != "$SUDOERS" ] && ! has_rules "$k"; then echo "  (dry-run) 整檔移到 $BACKUP"; else echo "  (dry-run) 刪掉上面的行"; fi
+            continue
+        fi
+        b="$(backup_path "$f")"
+        cp -a "$f" "$b"
+        CHANGED+=("$f" "$b")
+        if [ "$f" != "$SUDOERS" ] && ! has_rules "$k"; then
+            log "$f 只剩註解,移到 $b"
+            rm -f "$f"
+        else
+            log "$f 刪掉孤兒行(原檔備份 $b)"
+            cat "$k" > "$f"
+        fi
+    done < <(sudoers_files)
+
+    if [ "$mode" = here ] && [ "$DRY" -eq 0 ] && [ "${#CHANGED[@]}" -gt 0 ]; then
+        if ! visudo -c >/dev/null 2>&1; then
+            local i
+            for ((i = 0; i < ${#CHANGED[@]}; i += 2)); do cp -a "${CHANGED[i+1]}" "${CHANGED[i]}"; done
+            die "visudo -c 檢查失敗,已還原 sudoers 的修改"
+        fi
+        log "visudo -c 通過"
+    fi
+
+    for f in /etc/subuid /etc/subgid; do
+        [ -f "$f" ] || continue
+        k="$WORK/keep"; d="$WORK/drop"
+        filter_sub "$f" "$k" "$d"
+        [ -s "$d" ] || continue
+        FOUND=1
+        echo "$f 有不存在帳號的行:"
+        sed 's/^/    /' "$d"
+        [ "$mode" = here ] || continue
+        if [ "$DRY" -eq 1 ]; then echo "  (dry-run) 刪掉上面的行"; continue; fi
+        b="$(backup_path "$f")"
+        cp -a "$f" "$b"
+        cat "$k" > "$f"
+        log "$f 刪掉孤兒行(原檔備份 $b)"
+    done
+
+    local ign
+    ign="$(ignored_files)"
+    if [ -n "$ign" ]; then
+        echo "下列 sudoers.d 檔名含 . 或結尾是 ~,sudo 不會載入(沒有動,要不要刪請自己判斷):"
+        sed 's/^/    /' <<<"$ign"
+    fi
+}
+
+check() {
+    [ -r "$SUDOERS" ] || die "讀不到 $SUDOERS,要用 root 執行(sudo)"
+    guard_sss
+    scan check
+    if [ "$FOUND" -eq 1 ]; then echo "有孤兒設定,用 here 清掉"; return 1; fi
+    echo "沒有孤兒設定"
+}
+
+here() {
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    [ -r "$SUDOERS" ] || die "讀不到 $SUDOERS,要用 root 執行(sudo)"
+    guard_sss
+    scan here
+    if [ "$FOUND" -eq 0 ]; then echo "沒有孤兒設定"; fi
+}
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) DRY=1; shift ;;
+        -h|--help) usage 0 ;;
+        *) die "不認得的參數:$1(請看 --help)" ;;
+    esac
+done
+case "$cmd" in
+    here)  here ;;
+    check) check ;;
+    -h|--help|help) usage 0 ;;
+    *) usage ;;
+esac
