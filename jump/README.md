@@ -7,6 +7,7 @@
 - [設計](#設計)
 - [設定檔](#設定檔)
 - [使用](#使用)
+- [從手動安裝接手](#從手動安裝接手)
 - [還原](#還原)
 - [檢查](#檢查)
 - [安裝的檔案](#安裝的檔案)
@@ -99,6 +100,29 @@ sudo bash jump/split-routing.sh confirm
 - 節點查公司網域有結果,連得上;跳板機上 `nft list set inet lab_egress corp_dyn` 有這個位址。
 - 上行斷線(`nmcli connection down <上行>`)時,節點的一般上網立刻失敗,公司網段仍然可以連;測完重新連上。
 - 公司側仍然連不進實驗室與跳板機。
+
+## 從手動安裝接手
+
+跳板機如果先前是手動安裝的舊版，檔名會不同，例如:
+
+- `/etc/netplan/60-lab-eth0-company.yaml`
+- `dnsmasq-shared.d/company-only.conf`
+- `/usr/local/sbin/lab-split-rollback`
+
+完整清單在腳本的 `LEGACY`。`here` 找到這些檔案時會列出來並停止，不改任何東西。有兩種做法:
+
+- 先執行舊版自己的還原，再跑 `here`。
+- 加 `--takeover` 接手:
+  - 舊檔移到 `/var/lib/lab-split/legacy-<時間>/<原路徑>`,並去掉執行權限，然後照常套用。
+  - 舊版留下的套用前狀態(`/var/lib/lab-split/backup/state.env`,值可能有單引號)會轉成這支腳本的格式另存一份。之後 `remove` 會還原到舊版套用前的狀態。
+
+```bash
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf --takeover --dry-run
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf --takeover
+```
+
+- 同名的 unit(`lab-egress`、`lab-guard`、`lab-split`)與 dispatcher 會直接換成新版，原檔備份到狀態目錄。
+- 接手後如果套用失敗而還原，舊檔不會自動放回去;需要的話從 `legacy-<時間>` 手動搬回。
 
 ## 還原
 

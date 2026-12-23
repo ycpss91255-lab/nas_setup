@@ -7,7 +7,7 @@ usage() {
 只有公司網段與公司網域解析出的位址走公司側網卡。上行斷線時一般流量直接被拒絕,不會經過公司。
 
 用法(在跳板機上,用 root 執行):
-  sudo bash split-routing.sh here    --config 檔案 [--dry-run]
+  sudo bash split-routing.sh here    --config 檔案 [--takeover] [--dry-run]
   sudo bash split-routing.sh check   --config 檔案
   sudo bash split-routing.sh confirm [--config 檔案]
   sudo bash split-routing.sh remove  --config 檔案 [--full] [--dry-run]
@@ -23,6 +23,7 @@ usage() {
 
   --config  設定檔,格式見 split-routing.conf.example
   --dry-run 只顯示會做什麼,不修改
+  --takeover 接手手動安裝的舊版:舊檔移到 /var/lib/lab-split/legacy-<時間>
 TXT
     exit "${1:-1}"
 }
@@ -46,11 +47,12 @@ DNSMASQ_DIR="$R/etc/NetworkManager/dnsmasq-shared.d"
 DNS_FILE="$DNSMASQ_DIR/corp-dns.conf"
 DISPATCHER="$R/etc/NetworkManager/dispatcher.d/90-lab-split"
 RUN_NFT="$R/run/lab-split.nft"
+LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared.d/company-only.conf /etc/default/lab-split /usr/local/lib/lab-split/lab-split-load.sh /usr/local/lib/lab-split/lab-if.sh /usr/local/lib/lab-split/check-nft-ifaces.sh /usr/local/lib/lab-split/uplink-check.sh /usr/local/lib/lab-split/lab-split.nft.in /usr/local/sbin/lab-split-rollback /usr/local/sbin/lab-split-confirm /usr/local/sbin/lab-split-verify"
 
 KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
 
-TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0
+TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0; TAKEOVER=0
 
 defaults() {
     CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53; NAS_IP=none
@@ -139,6 +141,7 @@ parse() {
             --dry-run) DRY=1; shift ;;
             --full)    FULL=1; shift ;;
             --check)   CHECK_ONLY=1; shift ;;
+            --takeover) TAKEOVER=1; shift ;;
             -h|--help) usage 0 ;;
             *)         die "不認得的參數:$1(請看 --help)" ;;
         esac
@@ -415,9 +418,46 @@ put() {
 
 nm_get() { nmcli -g "$1" connection show "$UPLINK_CON" 2>/dev/null | tr -d '\\"'"'"'$;`' || true; }
 
+legacy_files() {
+    local f
+    for f in $LEGACY; do [ ! -e "$R$f" ] || echo "$R$f"; done
+}
+
+takeover_legacy() {
+    local dst f
+    dst="$STATE/legacy-$(date +%Y%m%d-%H%M%S)"
+    while read -r f; do
+        [ -n "$f" ] || continue
+        install -d -m 0700 "$dst$(dirname "${f#"$R"}")"
+        mv "$f" "$dst${f#"$R"}"
+        chmod a-x "$dst${f#"$R"}"
+        log "舊版檔案 $f 移到 $dst${f#"$R"}"
+    done < <(legacy_files)
+}
+
+convert_state() {
+    local old new line key val
+    old="$(readlink -f "$STATE/backup")"
+    ( defaults; read_kv "$old/state.env" "$STATE_KEYS" ) >/dev/null 2>&1 && return 0
+    new="$STATE/backup-$(date +%Y%m%d-%H%M%S)-legacy"
+    install -d -m 0700 "$new"
+    cp -a "$old/." "$new/"
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+        [[ " $STATE_KEYS " == *" $key "* ]] || continue
+        [[ "$val" =~ ^\'(.*)\'$ ]] && val="${BASH_REMATCH[1]}"
+        [[ "$val" != *[\"\'\$\;\`\\]* ]] || continue
+        printf '%s=%s\n' "$key" "$val"
+    done < "$old/state.env" > "$new/state.env"
+    ln -sfn "$new" "$STATE/backup"
+    log "舊版的套用前狀態 $old 轉成 $new"
+}
+
 save_state() {
     local bk
     if [ -e "$STATE/backup/state.env" ]; then
+        convert_state
         log "已經有套用前的狀態 $(readlink -f "$STATE/backup"),保留不覆蓋"
         return 0
     fi
@@ -479,12 +519,19 @@ cmd_here() {
         for f in lab-egress.nft lab-guard.nft lab-split.nft; do nft -c -f "$tmp/$f" || die "$f 沒有通過 nft -c"; done
     fi
     log "實驗室網卡 $lab,上行 $UPLINK_IF,公司側 $CORP_IF"
+    local legacy
+    legacy="$(legacy_files | paste -sd' ')"
+    if [ -n "$legacy" ]; then
+        [ "$TAKEOVER" -eq 1 ] || die "找到手動安裝的舊版檔案:$legacy。先執行舊版的還原,或加 --takeover 接手(舊檔移到 $STATE/legacy-<時間>)"
+        log "會接手舊版:$legacy"
+    fi
     if [ "$DRY" -eq 1 ]; then
         log "會備份目前的 nft、路由、netplan 與 $UPLINK_CON 的設定到 $STATE"
         log "會安裝 $NFT_DIR/lab-egress.nft、lab-guard.nft、systemd 服務、$DISPATCHER、$NETPLAN_FILE、$DNS_FILE"
         log "會排 ${ROLLBACK_MIN} 分鐘後自動還原,改 $UPLINK_CON 為預設路由(metric $UPLINK_METRIC)、DNS $UPLINK_DNS"
         return 0
     fi
+    [ -z "$legacy" ] || takeover_legacy
     save_state
     put "$(readlink -f "$0")" "$LIB_SCRIPT" 0755
     put "$CONFIG" "$ETC_CONF" 0600
@@ -561,6 +608,7 @@ do_remove() {
     try netplan generate
     try nmcli connection reload
     set -- ipv4.never-default "$UPLINK_NEVER_DEFAULT" ipv4.route-metric "$UPLINK_METRIC_OLD" ipv4.ignore-auto-dns "$UPLINK_IGNORE_DNS_OLD" ipv4.dns "$UPLINK_DNS_OLD" ipv4.dns-search "$UPLINK_SEARCH_OLD" ipv4.dns-priority "${UPLINK_PRIO_OLD:-0}"
+    [ -n "$UPLINK_TYPE" ] || UPLINK_TYPE="$(nm_get connection.type)"
     [ "$UPLINK_TYPE" != 802-11-wireless ] || [ -z "$UPLINK_PS_OLD" ] || set -- "$@" 802-11-wireless.powersave "$UPLINK_PS_OLD"
     try nmcli connection modify "$UPLINK_CON" "$@"
     try nmcli connection up "$CORP_CON"
