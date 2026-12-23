@@ -21,6 +21,8 @@ ACTION_NAME = "Lab mail: Average and above"
 SECURITY = {"none": "0", "starttls": "1", "ssl": "2"}
 SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
 SECTIONS = ("dns", "nas", "self", "mail")
+LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
+LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
 
@@ -101,11 +103,11 @@ def admin_login():
         password = ""
     if not password:
         die(f"{SECRETS}/admin_password is missing or empty")
-    for _ in range(60):
+    for _ in range(LOGIN_TRIES):
         try:
             return call("user.login", {"username": "Admin", "password": password})
         except ApiError:
-            time.sleep(5)
+            time.sleep(LOGIN_RETRY_DELAY)
     die("Admin login failed with admin_password (zabbix-setup has not run yet?)")
 
 
