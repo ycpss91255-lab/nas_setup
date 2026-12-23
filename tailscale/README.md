@@ -7,7 +7,7 @@ NAS 加入你的 Tailscale 網路(tailnet),當**子網路由器**:在外面的�
 ```
 
 - 不用在路由器開任何埠，也適用 NAS 在多層 NAT 後面的情況。
-- 用官方映像檔 `tailscale/tailscale:stable`。App Center 的 Tailscale 套件更新很慢(停在 1.40),不用。
+- 用官方映像檔 `tailscale/tailscale`,版本固定在 [`compose.yaml`](compose.yaml)(不用 `stable`,重建時才不會不知不覺換版)。App Center 的 Tailscale 套件更新很慢(停在 1.40),不用。
 
 ## 目錄
 
@@ -54,7 +54,11 @@ NAS 加入你的 Tailscale 網路(tailnet),當**子網路由器**:在外面的�
 
 ## 更新
 
-Container Station → 應用程式 → `tailscale` → 重新拉取映像檔並重建。登入狀態在 `/share/Container/tailscale`,不用重新登入。
+1. 看[變更記錄](https://tailscale.com/changelog)和 [Docker Hub 的版本](https://hub.docker.com/r/tailscale/tailscale/tags)。映像檔的版本會比 GitHub release 晚出，`v1.x` 的 x 是雙數才是穩定版。
+2. Container Station → 應用程式 → `tailscale` → 編輯，把 `image` 改成新版本 → 更新。repo 的 `compose.yaml` 也一起改。
+3. 登入狀態在 `/share/Container/tailscale`,不用重新登入。更新時從外面的連線會斷一下，在區網內操作比較保險。
+
+版本不會自動更新，請定期查看有沒有安全性更新。
 
 ## 還原(不用了)
 
