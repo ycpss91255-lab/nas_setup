@@ -368,7 +368,7 @@ sudo bash install-docker-access.sh remove
 
 - 先拿掉 socket 上**所有**額外的使用者、群組 ACL(rootful socket 只應該是 `root:docker 0660`),沒有 drop-in 也會檢查,再確認拿乾淨了才刪 drop-in
 - ACL 拿不掉(`setfacl` 失敗或沒有)時停止、結束碼非零,drop-in 保留,修好後重跑 `remove`
-- `remove` 不接受 `--group`(拿掉的是全部額外 ACL);`install` 不接受 `--remove`
+- `remove`(和遠端的 `--remove`)不接受 `--group`,給了就停止(拿掉的是全部額外 ACL);`install` 不接受 `--remove`
 - 讀不到 `docker.socket` 的路徑時檢查 `/run/docker.sock`;`getfacl` 失敗時停止,不刪 drop-in
 - drop-in 已刪但 systemd 還載入著(上次 `daemon-reload` 失敗)時,重跑會再 reload;reload 失敗就停
 - 同樣不重啟 docker。`acl` 套件保留
@@ -427,18 +427,20 @@ sudo bash install-rootless-docker.sh remove
   - 鎖檔放在 root 專用的 `/run/rootless-docker/`(0700),一般使用者不能先建檔卡住(#242 審查 H4)。
   - 同時建立 `/var/lib/rootless-docker/<uid>`(0700),並預設開 linger(見下節)。
 - 想事先配(例如要開 linger 的帳號)用 `subid --user`。
+- `check` 要用 root 執行(`runuser` 檢查別的帳號需要 root)。另外會確認 `/etc/pam.d` 沒有舊版留下、呼叫這支腳本的行,`getfacl` 讀得到 socket 的 ACL(讀不到列 NG,不當成沒有 ACL),有 `dbus-user-session`,`user.max_user_namespaces`、`kernel.unprivileged_userns_clone` 不是 0。
+- 舊版用 PAM 的機器重跑 `here` 時,會先 `pam-auth-update --remove rootless-docker` 並確認 `common-session`、`common-session-noninteractive` 都沒有那一行,拿不掉就停止。
 - `check` 會唯讀確認 sssd 沒開 `ldap_id_mapping`、`max_id` 沒碰到 subuid 範圍(#242 審查);uid 超過上限的帳號 `check --user` 列 NG,`prepare` 寫 syslog,不會默默略過。
 
 ## daemon 什麼時候啟動、linger
 
-- 不全域 enable,第一次執行 `docker` 時才 `systemctl --user --no-block enable --now docker`,再等 socket 最多 20 秒(unit 是 `TimeoutSec=0`,不加 `--no-block` 會一直等)。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。
+- 不全域 enable,第一次執行 `docker` 時才 `systemctl --user --no-block enable --now docker`,再等 socket 最多 20 秒(unit 是 `TimeoutSec=0`,不加 `--no-block` 會一直等)。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。`docker --version`、`-v`、`--help`、`help`、不帶參數不會啟動 daemon。`sudo -u` 之類沒有 `XDG_RUNTIME_DIR` 時,包裝程式補上 `/run/user/<uid>`。
 - Ubuntu 的 rootlesskit(2.0.2、0.14.6)早於 2.1.0,不支援 socket activation(#65),所以不用 `.socket`。
 - **linger 預設開**(#64 決定 2,owner 2026-12-23 確認:使用者多半跑長時間的工作):
   - rootless 帳號的 user manager 啟動前,`prepare` 在背景執行 `loginctl enable-linger`,不等它完成,所以不會擋登入。已經開的不再呼叫,docker 群組、本機帳號不開。自動開的帳號記在 `/etc/rootless-docker/auto-linger`,`remove` 時關掉。
   - 登出後 daemon 和容器繼續跑;開機時,用過 docker(已 enable)的人會自動啟動,沒用過的人只有 user manager。
   - 成本:#65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB,user manager 等約 24 MiB),每個容器另加約 9 MiB。30Gi 的 NUC 上 20 人約 9.7%。
-  - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。
-  - `remove` 不會關掉已開的 linger,要關的人用 `--off`。
+  - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。`--user` 給數字 uid 時,先換成帳號名稱再記錄;清單照字面比對整行。
+  - `remove` 關掉自動開的 linger(`auto-linger`),管理員用 `linger --user` 手動開的保留。
   - 推論、需在 pilot 確認:sssd 還沒起來時,開機帶起 LDAP 帳號的 user manager 是否正常(#65 未測)。
 - 沒開 linger:最後一個 session 結束時 user manager 停止,`/run/user/<uid>` 刪除,容器跟著停(#65 實測)。
 
@@ -461,7 +463,7 @@ sudo bash install-rootless-docker.sh remove
 ## 切換步驟
 
 1. 先在一台 NUC pilot(獨立審查之後):`here`,用一個測試 LDAP 帳號登入 → `docker run --rm busybox true`、`docker compose`、`--memory`,`check --user` 全部 OK。
-2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。
+2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。`monitor/client` 的 node-exporter 腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`(rootful),不會被包裝程式導到執行帳號的 rootless daemon(#242 審查 B-H4)。
 3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 暫時不能用 rootless、舊容器在 rootful 上(由管理員協助搬)。
 4. 每台執行 `here`(或 `onboard --from rootless --until docker`,onboard 先裝 rootless 再拿掉 ACL)。
 5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,已登入的 LDAP 帳號立刻不能用 rootful socket,不用重新登入;在 rootful 上的容器繼續跑,由管理帳號管理。
