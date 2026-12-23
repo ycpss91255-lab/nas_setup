@@ -35,7 +35,6 @@ STAMP="$(date +%Y%m%d)"
 DROPIN_DIR="/etc/ssh/sshd_config.d"
 CRON_DIR="/var/spool/cron/crontabs"
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
-NAMECH='A-Za-z0-9_.-'
 
 parse() {
     while [ $# -gt 0 ]; do
@@ -83,8 +82,50 @@ Match User ${TO} Address *,!${SUBNET}
 TXT
 }
 
-word_re() { echo "(^|[^${NAMECH}])${FROM}([^${NAMECH}]|\$)"; }
-has_old() { grep -Eq "$(word_re)" "$1" 2>/dev/null; }
+GRP=0
+sudo_xform() {
+    awk -v from="$FROM" -v to="$TO" -v grp="$GRP" '
+function tok(t, isgrp,   lead, trail, core, neg) {
+    match(t, /^[ \t]*/); lead = substr(t, 1, RLENGTH); t = substr(t, RLENGTH + 1)
+    match(t, /[ \t]*$/); trail = substr(t, RSTART); core = substr(t, 1, RSTART - 1)
+    neg = ""; if (substr(core, 1, 1) == "!") { neg = "!"; core = substr(core, 2) }
+    if (isgrp) { if (grp && core == from) core = to }
+    else if (core == from) core = to
+    else if (grp && core == "%" from) core = "%" to
+    return lead neg core trail
+}
+function list(s, isgrp,   n, a, i, o) {
+    n = split(s, a, ","); o = tok(a[1], isgrp)
+    for (i = 2; i <= n; i++) o = o "," tok(a[i], isgrp)
+    return o
+}
+function runas(s,   o, inner, c, pre, post) {
+    o = ""
+    while (match(s, /\([^)]*\)/)) {
+        inner = substr(s, RSTART + 1, RLENGTH - 2); pre = substr(s, 1, RSTART - 1); post = substr(s, RSTART + RLENGTH); c = index(inner, ":")
+        if (c) inner = list(substr(inner, 1, c - 1), 0) ":" list(substr(inner, c + 1), 1)
+        else inner = list(inner, 0)
+        o = o pre "(" inner ")"; s = post
+    }
+    return o s
+}
+/^[ \t]*(#|$)/ { print; next }
+/^[ \t]*(Host_Alias|Cmnd_Alias|Cmd_Alias|@include)/ { print; next }
+/^[ \t]*Defaults[:>]/ {
+    match($0, /^[ \t]*Defaults[:>]/); p = substr($0, 1, RLENGTH); r = substr($0, RLENGTH + 1)
+    match(r, /[ \t]/); k = RSTART; if (!k) k = length(r) + 1
+    u = substr(r, 1, k - 1); rest = substr(r, k); print p list(u, 0) rest; next
+}
+/^[ \t]*Defaults/ { print; next }
+/^[ \t]*(User_Alias|Runas_Alias)[ \t]/ {
+    i = index($0, "="); print substr($0, 1, i) list(substr($0, i + 1), 0); next
+}
+{
+    match($0, /^[ \t]*[^ \t]+/); k = RLENGTH
+    u = substr($0, 1, k); rest = substr($0, k + 1); u = list(u, 0); print u runas(rest)
+}' "$1"
+}
+has_old() { [ -f "$1" ] && ! cmp -s "$1" <(sudo_xform "$1"); }
 sudoers_files() {
     local f
     [ -f /etc/sudoers ] && echo /etc/sudoers
@@ -136,43 +177,58 @@ stop_procs() {
     die "UID ${uid} 的程序停不掉:$(pgrep -u "$uid" -a | head -5 | tr '\n' ';')"
 }
 
-swap_dropin() {
-    local want prev_old="" prev_new=""
+add_new_dropin() {
+    local want prev=""
     want="$(dropin_text)"
-    if [ ! -e "$OLD_DROPIN" ] && [ "$(cat "$NEW_DROPIN" 2>/dev/null)" = "$want" ]; then
-        log "$NEW_DROPIN 已經正確"; return 1
-    fi
-    if [ -e "$OLD_DROPIN" ]; then backup "$OLD_DROPIN"; prev_old="$(mktemp)"; cp -a "$OLD_DROPIN" "$prev_old"; fi
-    if [ -e "$NEW_DROPIN" ]; then backup "$NEW_DROPIN"; prev_new="$(mktemp)"; cp -a "$NEW_DROPIN" "$prev_new"; fi
+    if [ "$(cat "$NEW_DROPIN" 2>/dev/null)" = "$want" ]; then log "$NEW_DROPIN 已經正確"; return 1; fi
+    if [ -e "$NEW_DROPIN" ]; then backup "$NEW_DROPIN"; prev="$(mktemp)"; cp -a "$NEW_DROPIN" "$prev"; fi
     log "寫入 $NEW_DROPIN"
     printf '%s\n' "$want" > "$NEW_DROPIN"; chmod 0644 "$NEW_DROPIN"
-    [ -z "$prev_old" ] || { log "移除 $OLD_DROPIN"; rm -f "$OLD_DROPIN"; }
     if ! "$SSHD" -t 2>&1; then
-        if [ -n "$prev_new" ]; then cat "$prev_new" > "$NEW_DROPIN"; else rm -f "$NEW_DROPIN"; fi
-        [ -z "$prev_old" ] || cp -a "$prev_old" "$OLD_DROPIN"
-        rm -f "$prev_old" "$prev_new"
-        die "sshd -t 檢查失敗,已還原 sshd drop-in,帳號沒有改動"
+        if [ -n "$prev" ]; then cat "$prev" > "$NEW_DROPIN"; else rm -f "$NEW_DROPIN"; fi
+        rm -f "$prev"
+        die "sshd -t 檢查失敗,已還原 ${NEW_DROPIN},帳號沒有改動"
     fi
-    rm -f "$prev_old" "$prev_new"
-    return 0
+    rm -f "$prev"
 }
 
-fix_sudoers() {
-    local files=() f tmps=()
-    mapfile -t files < <(old_sudoers)
-    [ "${#files[@]}" -gt 0 ] || return 0
-    for f in "${files[@]}"; do
-        backup "$f"
-        tmps+=("$(mktemp)"); cp -a "$f" "${tmps[-1]}"
-        log "sudoers:${f} 的 ${FROM} 換成 ${TO}"
-        sed -E -i ":a;s/$(word_re)/\\1${TO}\\2/;ta" "$f"
+remove_old_dropin() {
+    [ -e "$OLD_DROPIN" ] || return 1
+    local prev; backup "$OLD_DROPIN"; prev="$(mktemp)"; cp -a "$OLD_DROPIN" "$prev"
+    log "移除 $OLD_DROPIN"
+    rm -f "$OLD_DROPIN"
+    if ! "$SSHD" -t 2>&1; then
+        cp -a "$prev" "$OLD_DROPIN"; rm -f "$prev"
+        die "移除 ${OLD_DROPIN} 後 sshd -t 失敗,已放回;帳號已經改名成 ${TO}"
+    fi
+    rm -f "$prev"
+}
+
+SUD_FILES=(); SUD_NEW=()
+prepare_sudoers() {
+    local f t
+    mapfile -t SUD_FILES < <(old_sudoers)
+    for f in "${SUD_FILES[@]}"; do
+        t="$(mktemp)"; sudo_xform "$f" > "$t"; SUD_NEW+=("$t")
+        visudo -c -f "$t" >/dev/null 2>&1 || { rm -f "${SUD_NEW[@]}"; die "${f} 換名後的內容 visudo 檢查失敗,沒有修改任何東西"; }
+    done
+}
+
+apply_sudoers() {
+    [ "${#SUD_FILES[@]}" -gt 0 ] || return 0
+    local i olds=()
+    for i in "${!SUD_FILES[@]}"; do
+        backup "${SUD_FILES[$i]}"
+        olds+=("$(mktemp)"); cp -a "${SUD_FILES[$i]}" "${olds[-1]}"
+        log "sudoers:${SUD_FILES[$i]} 的 ${FROM} 換成 ${TO}"
+        cat "${SUD_NEW[$i]}" > "${SUD_FILES[$i]}"
     done
     if ! visudo -c >/dev/null 2>&1; then
-        local i; for i in "${!files[@]}"; do cat "${tmps[$i]}" > "${files[$i]}"; done
-        rm -f "${tmps[@]}"
-        die "visudo -c 檢查失敗,已還原 sudoers"
+        for i in "${!SUD_FILES[@]}"; do cat "${olds[$i]}" > "${SUD_FILES[$i]}"; done
+        rm -f "${olds[@]}" "${SUD_NEW[@]}"
+        die "帳號已經改名成 ${TO},但 sudoers 換名後 visudo -c 失敗,已把 sudoers 還原成舊名稱;請手動修正 sudoers 後重跑"
     fi
-    rm -f "${tmps[@]}"
+    rm -f "${olds[@]}" "${SUD_NEW[@]}"
 }
 
 fix_subid() {
@@ -201,6 +257,7 @@ here() {
     local st todo=() uid sub=() sud=()
     st="$(state)"
     mapfile -t todo < <(account_todo "$st")
+    if [[ " ${todo[*]} " == *" group "* ]] || { [ "$st" = renamed ] && ! getent group "$FROM" >/dev/null; }; then GRP=1; fi
     mapfile -t sud < <(old_sudoers)
     mapfile -t sub < <(old_subid)
     if [ "$st" = rename ]; then uid="$(uid_of "$FROM")"; else uid="$(uid_of "$TO")"; fi
@@ -216,24 +273,27 @@ here() {
     fi
     "$SSHD" -t || die "目前的 sshd 設定就有錯,先修好再執行"
     if [ "${#sud[@]}" -gt 0 ]; then visudo -c >/dev/null 2>&1 || die "目前的 sudoers 就有錯,先修好再執行"; fi
+    prepare_sudoers
     local f; for f in passwd group shadow gshadow subuid subgid; do backup "/etc/$f"; done
     local reload=0
-    swap_dropin && reload=1
+    add_new_dropin && reload=1
     if [ "${#todo[@]}" -gt 0 ]; then
         stop_procs "$uid"
-        if [[ " ${todo[*]} " == *" user "* ]]; then log "usermod -l ${TO} ${FROM}"; usermod -l "$TO" "$FROM"; fi
-        if [[ " ${todo[*]} " == *" group "* ]]; then log "groupmod -n ${TO} ${FROM}"; groupmod -n "$TO" "$FROM"; fi
-        if [[ " ${todo[*]} " == *" home "* ]]; then log "家目錄搬到 /home/${TO}"; usermod -d "/home/$TO" -m "$TO"; fi
+        if [[ " ${todo[*]} " == *" user "* ]]; then log "usermod -l ${TO} ${FROM}"; usermod -l "$TO" "$FROM" || die "usermod -l 失敗,${OLD_DROPIN} 保留"; fi
+        if [[ " ${todo[*]} " == *" group "* ]]; then log "groupmod -n ${TO} ${FROM}"; groupmod -n "$TO" "$FROM" || die "groupmod -n 失敗,帳號已改名;重跑會補做"; fi
+        if [[ " ${todo[*]} " == *" home "* ]]; then log "家目錄搬到 /home/${TO}"; usermod -d "/home/$TO" -m "$TO" || die "搬家目錄失敗,帳號已改名;重跑會補做"; fi
     fi
+    apply_sudoers
     fix_subid
-    fix_sudoers
     fix_cron
+    remove_old_dropin && reload=1
     if [ "$reload" -eq 1 ]; then log "重新載入 sshd"; systemctl reload ssh 2>/dev/null || systemctl reload sshd; fi
     check || die "改名後檢查沒有通過"
 }
 
 check() {
     local bad=0 in out ia oa f
+    getent group "$FROM" >/dev/null || GRP=1
     id "$FROM" >/dev/null 2>&1 && { echo "${FROM} 還存在"; bad=1; }
     id "$TO" >/dev/null 2>&1 || { echo "沒有 ${TO} 這個帳號"; return 1; }
     [ "$(getent group "$(id -g "$TO")" | cut -d: -f1)" != "$FROM" ] || { echo "${TO} 的主要群組還叫 ${FROM}"; bad=1; }
