@@ -102,7 +102,7 @@ function enrich(tag, ts, record)
     return 1, ts, {
         log = msg,
         container = m.name,
-        project = m.project,
+        program = m.name,
         severity = severity_of(msg, m.project),
     }
 end

@@ -40,7 +40,7 @@ pipeline:
       syslog_facility_preset: 3
       syslog_severity_key: severity
       syslog_hostname_key: container
-      syslog_appname_key: project
+      syslog_appname_key: program
       syslog_message_key: log
       net.keepalive: off
       retry_limit: no_limits
