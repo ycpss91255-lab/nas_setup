@@ -1,6 +1,4 @@
 #!/bin/sh
-# 容器啟動時執行：把這個資料夾的設定放進 FreeRADIUS,再啟動。
-# 官方映像檔本身不修改，換版本或重建容器都會重新套用。
 set -eu
 C=/opt/wifi
 R=/etc/freeradius
@@ -9,6 +7,16 @@ for v in LDAP_HOST LDAP_BASE_DN LDAP_BIND_USER WIFI_GROUP CLIENT_IP; do
     eval "val=\${$v:-}"
     [ -n "$val" ] || { echo "缺少環境變數 $v" >&2; exit 1; }
 done
+SYSLOG_HOST="${SYSLOG_HOST:-127.0.0.1}"
+SYSLOG_PORT="${SYSLOG_PORT:-514}"
+case "$SYSLOG_HOST" in
+    -* | *[!A-Za-z0-9.:-]*) echo "SYSLOG_HOST 只能有英數字、點、冒號、減號:$SYSLOG_HOST" >&2; exit 1 ;;
+esac
+case "$SYSLOG_PORT" in
+    0* | *[!0-9]*) echo "SYSLOG_PORT 要是 1-65535 的數字:$SYSLOG_PORT" >&2; exit 1 ;;
+esac
+[ "${#SYSLOG_PORT}" -le 5 ] && [ "$SYSLOG_PORT" -le 65535 ] || { echo "SYSLOG_PORT 要是 1-65535 的數字:$SYSLOG_PORT" >&2; exit 1; }
+export SYSLOG_HOST SYSLOG_PORT
 for f in ca.pem server.pem server.key; do
     [ -s "$C/certs/$f" ] || { echo "缺少憑證 certs/$f" >&2; exit 1; }
 done
@@ -25,10 +33,9 @@ LDAP_BIND_PW="$(read_secret ldap_bind_pw)"
 RADIUS_SECRET="$(read_secret radius_secret)"
 export LDAP_BIND_PW RADIUS_SECRET
 
-# 只留需要的：預設站台、EAP、範例用戶端全部換掉
 rm -f "$R"/sites-enabled/* "$R"/mods-enabled/eap
 cp "$C"/sites/default "$C"/sites/inner-tunnel "$R"/sites-enabled/
-cp "$C"/mods/ldap "$C"/mods/eap "$R"/mods-enabled/
+cp "$C"/mods/ldap "$C"/mods/eap "$C"/mods/wifi_syslog "$R"/mods-enabled/
 cp "$C"/policy/wifi "$R"/policy.d/wifi
 cp "$C"/clients.conf "$R"/clients.conf
 
@@ -38,7 +45,6 @@ chown -R root:freerad "$R"/certs/wifi
 chmod 750 "$R"/certs/wifi
 chmod 640 "$R"/certs/wifi/*
 
-# 記錄每次登入成功/失敗(只有帳號，不含密碼)
 sed -i 's/^\(\s*auth\s*=\s*\)no/\1yes/' "$R"/radiusd.conf
 
 exec freeradius -f -l stdout "$@"

@@ -1,4 +1,3 @@
-# 對外：路由器送來的驗證請求(UDP 1812)。
 server default {
 	listen {
 		type = auth
@@ -12,7 +11,6 @@ server default {
 		if (!&EAP-Message) {
 			reject
 		}
-		# Wi-Fi(EAP-TTLS):交給 eap,真正的帳密在 inner-tunnel 檢查
 		eap
 	}
 
@@ -25,6 +23,7 @@ server default {
 			attr_filter.access_reject
 			eap
 			remove_reply_message_if_eap
+			wifi_syslog_outer_reject
 		}
 	}
 }

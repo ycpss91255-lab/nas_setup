@@ -118,7 +118,7 @@ syslog_count() {
     echo "$n"
 }
 check "syslog:登入成功送到 NAS(帳號、路由器、裝置 MAC)" 1 "$(syslog_count 'wifi-radius: Login OK: [member] (client ')"
-check "syslog:密碼錯誤送到 NAS" 1 "$(syslog_count 'wifi-radius: Login incorrect: [member] (client ')"
+check "syslog:密碼錯誤、空密碼、沒有 EAP 的請求各記一筆" 3 "$(syslog_count 'wifi-radius: Login incorrect: [member] (client ' 3)"
 check "syslog:不在群組只記一筆" 1 "$(syslog_count 'wifi-radius: Login incorrect: [outsider] (client ' 2)"
 check "syslog:CA 不對、伺服器名稱不對的拒絕也送到 NAS" 2 "$(syslog_count 'wifi-radius: Login incorrect: [anonymous] (client ' 2)"
 forged() {

@@ -1,4 +1,3 @@
-# TTLS 加密通道裡面：使用者的帳號密碼在這裡驗證。
 server inner-tunnel {
 	authorize {
 		filter_username
@@ -12,8 +11,10 @@ server inner-tunnel {
 	}
 
 	post-auth {
+		wifi_syslog_inner_ok
 		Post-Auth-Type REJECT {
 			attr_filter.access_reject
+			wifi_syslog_inner_reject
 		}
 	}
 }

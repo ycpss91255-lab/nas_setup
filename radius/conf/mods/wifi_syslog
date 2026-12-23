@@ -1,0 +1,6 @@
+exec wifi_syslog {
+	wait = no
+	shell_escape = no
+	timeout = 10
+	program = "/usr/bin/logger --rfc3164 --tcp --server $ENV{SYSLOG_HOST} --port $ENV{SYSLOG_PORT} --tag wifi-radius --priority %{Tmp-String-1} -- \"%{Tmp-String-0}\""
+}

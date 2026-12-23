@@ -1,4 +1,3 @@
-# 檢查：有密碼、LDAP 找得到、在允許的群組，才交給 LDAP 驗證密碼。
 wifi_ldap {
 	if (!&User-Password) {
 		reject
@@ -12,5 +11,60 @@ wifi_ldap {
 	}
 	update control {
 		&Auth-Type := LDAP
+	}
+}
+
+wifi_syslog_send {
+	if (!(&Tmp-String-2 =~ /^[[:graph:]]+$/)) {
+		update request {
+			&Tmp-String-2 := "<invalid>"
+		}
+	}
+	if (!(&Tmp-String-3 =~ /^[[:graph:]]+$/)) {
+		update request {
+			&Tmp-String-3 := "<invalid>"
+		}
+	}
+	update request {
+		&Tmp-String-0 := "%{Tmp-String-0}: [%{Tmp-String-2}] (client %{client:shortname} cli %{Tmp-String-3})"
+	}
+	redundant {
+		wifi_syslog
+		ok
+	}
+}
+
+wifi_syslog_inner_ok {
+	update request {
+		&Tmp-String-0 := "Login OK"
+		&Tmp-String-1 := "authpriv.info"
+		&Tmp-String-2 := "%{User-Name}"
+		&Tmp-String-3 := "%{outer.request:Calling-Station-Id}"
+	}
+	wifi_syslog_send
+}
+
+wifi_syslog_inner_reject {
+	update outer.control {
+		&Tmp-String-0 := "logged"
+	}
+	update request {
+		&Tmp-String-0 := "Login incorrect"
+		&Tmp-String-1 := "authpriv.notice"
+		&Tmp-String-2 := "%{User-Name}"
+		&Tmp-String-3 := "%{outer.request:Calling-Station-Id}"
+	}
+	wifi_syslog_send
+}
+
+wifi_syslog_outer_reject {
+	if (!&control:Tmp-String-0) {
+		update request {
+			&Tmp-String-0 := "Login incorrect"
+			&Tmp-String-1 := "authpriv.notice"
+			&Tmp-String-2 := "%{User-Name}"
+			&Tmp-String-3 := "%{Calling-Station-Id}"
+		}
+		wifi_syslog_send
 	}
 }
