@@ -20,14 +20,14 @@
 
 | table | 載入時機 | 做什麼 |
 |---|---|---|
-| `inet lab_egress` | 開機,NetworkManager 之前 | 只看「要從 `CORP_IF` 出去」的封包:回應方向放行;舊網段拒絕;`corp_static`(`CORP_NETS`)與 `corp_dyn` 放行;其他 TCP 回 reset,其他回 admin-prohibited。`output` 另外放行 DHCP、廣播/多播、ICMPv6。只用 `CORP_IF` 這個名稱,不依賴其他網卡 |
+| `inet lab_egress` | 開機,NetworkManager 之前 | 從 `UPLINK_IF` 進來的轉送只放行已建立的連線;其他只看「要從 `CORP_IF` 出去」的封包:回應方向放行;舊網段拒絕;`corp_static`(`CORP_NETS`)與 `corp_dyn` 放行;其他 TCP 回 reset,其他回 admin-prohibited。`output` 另外放行 DHCP、廣播/多播、ICMPv6。只用 `CORP_IF` 這個名稱,不依賴其他網卡 |
 | `inet lab_split` | `lab-split.service`、網卡換名時 | 只看從實驗室網卡進來的轉送:已建立的連線、實驗室內互轉放行;IPv6、舊網段拒絕;往 `CORP_IF` 只放行 `corp_static` 或有 `MARK` 的封包;往 `UPLINK_IF` 放行;其他拒絕 |
 | `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 擋 `GUARD_TCP_PORTS`/`GUARD_UDP_PORTS`;`UPLINK_IF` 只收已建立的連線與 DHCP 回覆;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
 
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
 - 實驗室網卡依 `LAB_MAC` 找出目前的名稱(USB 網卡會換名),網卡換名時由 NetworkManager dispatcher 重新載入 `lab_split`,同時重寫 `LAB_DHCP_CONF`(`no-dhcp-interface=` 目前名稱與舊名稱,讓 NM 的 shared 模式不在實驗室發 DHCP;內容相同時不改寫)。
 - 公司網域(`CORP_DOMAIN`)由 NM 的 dnsmasq 轉給 `CORP_DNS`,回答的 A 紀錄寫進 `lab_egress` 的 `corp_dyn`;其他名稱回 REFUSED。`corp_dyn` 放在 `lab_egress`,`lab_split` 重載不會清空它。
-- `corp_dyn` 的目的地在 prerouting 與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
+- `corp_dyn` 的目的地在 prerouting(從 `CORP_IF`、`UPLINK_IF` 進來的不打)與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
 - DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
