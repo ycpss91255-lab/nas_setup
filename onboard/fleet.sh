@@ -175,7 +175,19 @@ collect() {
     v="$(systemctl is-active sssd 2>/dev/null | head -1 || true)"; out sssd "${v:-unknown}"
     v="$(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2; exit}' /etc/sssd/sssd.conf 2>/dev/null || true)"
     out allow_groups "$(tr ',' '\n' <<< "$v" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]' | joined)"
-    out mounts "$(findmnt -n -t nfs,nfs4 -o TARGET 2>/dev/null | joined || true)"
+    local mnts=() ok=() miss=() m
+    mapfile -t mnts < <(awk '$0=="# BEGIN nas-folders"{p=1;next} $0=="# END nas-folders"{p=0} p && !/^#/ && NF>=2 {print $2}' /etc/fstab 2>/dev/null)
+    if [ ${#mnts[@]} -gt 0 ]; then
+        for m in "${mnts[@]}"; do
+            timeout 10 ls "$m" >/dev/null 2>&1 || true
+            if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok+=("$m"); else miss+=("$m"); fi
+        done
+        out mounts "$(printf '%s\n' "${ok[@]:-}" | joined)"
+        out mounts_missing "$(printf '%s\n' "${miss[@]:-}" | joined)"
+    else
+        out mounts "$(findmnt -n -t nfs,nfs4 -o TARGET 2>/dev/null | joined || true)"
+        out mounts_missing ""
+    fi
     state="$(systemctl is-active rsyslog 2>/dev/null | head -1 || true)"
     targets="$(cat /etc/rsyslog.conf /etc/rsyslog.d/*.conf 2>/dev/null | grep -v '^[[:space:]]*#' \
         | sed -nE 's/.*target="([^"]+)".*/\1/p; s/^[^#]*[[:space:]]@@?\(?[a-z]*\)?([A-Za-z0-9._-]+).*/\1/p' | joined || true)"
@@ -222,7 +234,7 @@ payload() {
 }
 
 pass_prompt() {
-    local m="FLEET:begin=1" cur="" c
+    local m="FLEET:" cur="" c
     while IFS= read -r -d '' -n1 c; do
         [ "$c" = $'\r' ] && continue
         cur+="$c"
@@ -291,6 +303,7 @@ check_host() {
         [ "$have" = "$(norm "$want")" ] || dev "$h" "可登入群組是 ${have:-<沒有設定>},應該是 $(norm "$want")"
     fi
     [ -n "$(val "$h" mounts)" ] || dev "$h" "沒有掛載 NAS 資料夾"
+    [ -z "$(val "$h" mounts_missing)" ] || dev "$h" "fstab 有但沒有掛載的 NAS 資料夾:$(val "$h" mounts_missing)"
     t="$(val "$h" rsyslog)"
     if [ "${t%% *}" != active ]; then dev "$h" "rsyslog 不是 active(${t%% *})"
     elif [ "$t" = active ]; then dev "$h" "沒有 syslog 轉送設定"
@@ -358,7 +371,7 @@ row() {
         "$(val "$h" os)" "$(val "$h" users)"
         "$( [ -n "$(val "$h" admin_uid)" ] && echo "$(val "$h" admin_uid) / $(val "$h" admin_groups)" || echo 沒有)"
         "$(val "$h" sshd_in) / $(val "$h" sshd_out)" "${sudo:-OK}"
-        "$(val "$h" sssd) $(val "$h" allow_groups)" "$(val "$h" mounts)" "$(val "$h" rsyslog)" "$(val "$h" time)"
+        "$(val "$h" sssd) $(val "$h" allow_groups)" "$(val "$h" mounts)$( [ -z "$(val "$h" mounts_missing)" ] || echo " 沒有:$(val "$h" mounts_missing)")" "$(val "$h" rsyslog)" "$(val "$h" time)"
         "$(val "$h" exporters)" "$(val "$h" failed)" "${res:-無}"
         "$( [ "${BAD[$h]:-0}" -eq 0 ] && echo 對齊 || echo "偏差 ${BAD[$h]} 項")"
     )
