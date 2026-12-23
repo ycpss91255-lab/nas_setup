@@ -171,7 +171,7 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - 容器要 `NET_ADMIN`、`SYS_ADMIN`(建 netns)與 `apparmor=unconfined`,只接在自建的 internal 網路上;repo 以唯讀掛載。
 - `split-routing.bats`:設定檢查、`render` 內容與 `nft -c`、依 MAC 找網卡與 `lab.conf`、重疊檢查、dnsmasq 公司網域寫入 `corp_dyn` 與其他名稱 REFUSED、`here`/`check`/`remove`/`confirm`(nmcli、netplan、systemctl、systemd-run、resolvectl 用替身)。
 - `forward.bats`:容器內用 netns 模擬實驗室、上行、公司三側,公司側與上行都回應同一個「外部」位址,用公司側的計數器判斷有沒有漏出去。
-- `hygiene.bats`:`jump/` 沒有註解行、只用 RFC5737 位址、shellcheck。
+- `hygiene.bats`:用 `test/hygiene.sh` 檢查 `jump/` 沒有註解行、只用 RFC5737 位址，再跑 shellcheck。`.gitignore` 裡的 `jump/` 路徑(站點設定檔)不掃，找到問題時只印檔名，不印位址。
 - 測試設定故意用和預設不同的網卡名稱、mark、table,任何寫死的值都會被抓到。
 - 測試把 `SR_ROOT` 設成暫存目錄,腳本安裝的檔案都放在 `$SR_ROOT` 底下(正式執行時不要設)。setup 完成才設旗標,teardown 沒有旗標就不做事,而且只刪 setup 建立的暫存目錄;nft table、網卡、netns 也只在旗標存在時清理。`guard.bats` 驗證 setup 走 skip 時 teardown 不會動到真實檔案。
 - dnsmasq 的設定檔放在 `/etc/NetworkManager/dnsmasq-shared.d/`:容器不受 docker 的 AppArmor 限制時,主機的 dnsmasq AppArmor 設定檔會套用,只能讀這類路徑。
