@@ -511,7 +511,7 @@ apply_failed() {
 }
 
 post_checks() {
-    ip route show default | grep_q "dev $UPLINK_IF .*metric $UPLINK_METRIC" || apply_failed "預設路由沒有經 $UPLINK_IF(metric $UPLINK_METRIC)"
+    ip route show default | grep_q -E "dev $UPLINK_IF( .*)? metric $UPLINK_METRIC( |$)" || apply_failed "預設路由沒有經 $UPLINK_IF(metric $UPLINK_METRIC)"
     ip rule | grep_q "fwmark $MARK lookup $TABLE" || apply_failed "沒有 fwmark $MARK lookup $TABLE 的規則"
     ip route show table "$TABLE" | grep_q "default via $CORP_GW dev $CORP_IF" || apply_failed "table $TABLE 沒有 default via $CORP_GW dev $CORP_IF"
     local i dns_ok=0 d
