@@ -23,6 +23,7 @@ usage() {
   --docker MODE        install = LDAP 帳號可以用 docker,remove = 不可以,skip = 不檢查
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
+  --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
   --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
 
 audit 只做安全檢查:
@@ -38,7 +39,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -61,6 +62,7 @@ parse() {
             --docker)      DOCKER="${2:?}"; shift 2 ;;
             --wifi-group)  WIFI_GROUP="${2:?}"; shift 2 ;;
             --everyone-group) EVERYONE_GROUP="${2:-}"; shift 2 ;;
+            --password-login-ok) PASSWORD_LOGIN_OK=",${2:-},"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
             -h|--help)     usage 0 ;;
             *)             die "不認得的參數:$1(請看 --help)" ;;
@@ -105,6 +107,7 @@ audit_password_ssh() {
             grep -Eq "^denyusers( .*)? ${u}( |$)" <<< "$eff" && continue
             if [ "$u" = root ] && ! grep -qx 'permitrootlogin yes' <<< "$eff"; then continue; fi
             if grep -Eqx '(passwordauthentication|kbdinteractiveauthentication) yes' <<< "$eff"; then
+                if [[ "$PASSWORD_LOGIN_OK" == *",$u,"* ]]; then ok "本機帳號 $u 可以用密碼 SSH 登入(設定為 owner 同意保留)"; break; fi
                 ng "本機帳號 $u 有密碼,SSH 從 $addr 也接受密碼登入"; found=1; break
             fi
         done
