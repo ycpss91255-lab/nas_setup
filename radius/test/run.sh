@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
 READER_PW='reader "pw" \ $HOME %{User-Name} # '"'"'test'
-RADIUS_SECRET='radius-secret-for-test'
+RADIUS_SECRET='radius "secret" \ $HOME %{User-Name} # '"'"'test'
 COMPOSE_PROJECT_NAME="nas-setup-radius-test-$$"
 export WORK READER_PW RADIUS_SECRET COMPOSE_PROJECT_NAME
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
@@ -60,6 +60,10 @@ EOF
 supplicant member member member-pw ca.pem radius.wifi.lan
 supplicant wrong-password member nope ca.pem radius.wifi.lan
 supplicant outsider outsider outsider-pw ca.pem radius.wifi.lan
+supplicant empty-password member "" ca.pem radius.wifi.lan
+supplicant wildcard 'mem*' member-pw ca.pem radius.wifi.lan
+supplicant injection 'member)(uid=member' member-pw ca.pem radius.wifi.lan
+supplicant other-case Member member-pw ca.pem radius.wifi.lan
 supplicant other-ca member member-pw other.pem radius.wifi.lan
 supplicant other-name member member-pw ca.pem radius.example.com
 chmod -R a+rX "$WORK/client"
@@ -92,6 +96,10 @@ udp_ports() { docker exec "$RADIUS" cat /proc/net/udp | awk 'NR > 1 {split($2, a
 check "EAP-TTLS:帳密正確、在群組(伺服器憑證換發過，裝置用原本的 CA)" SUCCESS "$(wifi member)"
 check "EAP-TTLS:密碼錯誤" FAILURE "$(wifi wrong-password)"
 check "EAP-TTLS:不在群組" FAILURE "$(wifi outsider)"
+check "EAP-TTLS:空密碼(LDAP 允許沒有密碼的登入時)" FAILURE "$(wifi empty-password)"
+check "EAP-TTLS:帳號用萬用字元 mem*" FAILURE "$(wifi wildcard)"
+check "EAP-TTLS:帳號夾帶 LDAP 查詢條件" FAILURE "$(wifi injection)"
+check "EAP-TTLS:帳號大小寫不同" FAILURE "$(wifi other-case)"
 check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
 check "EAP-TTLS:伺服器名稱不對" FAILURE "$(wifi other-name)"
 check "沒有 EAP 的 PAP 請求，帳密正確也拒絕" Access-Reject "$(pap || true)"
@@ -104,4 +112,13 @@ leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes
 check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' "$RADIUS" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
 check "容器紀錄裡看不到密碼" no "$(docker logs "$RADIUS" 2>&1 | leaked)"
 
+dc stop ldap >/dev/null 2>&1
+check "EAP-TTLS:LDAP 連不上" FAILURE "$(wifi member)"
+dc start ldap >/dev/null 2>&1
+printf 'wrong-reader-pw\n' > "$WORK/conf/secrets/ldap_bind_pw"
+start_radius
+check "EAP-TTLS:查詢帳號的密碼錯誤" FAILURE "$(wifi member)"
+printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
+start_radius
+check "EAP-TTLS:恢復後可以登入" SUCCESS "$(wifi member)"
 exit "$FAILED"
