@@ -144,11 +144,15 @@ ensure_new_home() {
 }
 
 drop_sub_lines() {
-    local f tmp
+    local f tmp n="$OLD_UID"
+    if getent passwd "$OLD_UID" >/dev/null; then
+        echo "uid $OLD_UID 還有其他帳號在用,subuid/subgid 裡以 $OLD_UID 開頭的行留著" >&2
+        n=""
+    fi
     for f in /etc/subuid /etc/subgid; do
         [ -e "$f" ] || continue
         tmp="$(mktemp)"
-        awk -F: -v u="$OLD" -v n="$OLD_UID" '$1 != u && $1 != n' "$f" > "$tmp"
+        awk -F: -v u="$OLD" -v n="$n" '$1 != u && (n == "" || $1 != n)' "$f" > "$tmp"
         cat "$tmp" > "$f"
         rm -f "$tmp"
     done
