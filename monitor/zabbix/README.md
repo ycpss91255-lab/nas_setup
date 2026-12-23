@@ -194,7 +194,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 | 子命令 | 建立 / 調整 |
 |---|---|
-| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`;trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只寄那一封) |
+| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`(固定每 10 秒);agent item 的 timeout 6 秒(`net.dns` 最多 2 次 x 2 秒);trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只寄那一封) |
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只寄一封) |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
 | `mail` | media type `Lab mail`(Email,訊息範本複製內建的 `Email`)、Admin 的收件 media、action `Lab mail: Average and above`(嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時通知) |
@@ -205,11 +205,12 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 節點沒有裝 Zabbix agent(只有 node-exporter);放在節點上還會跟著那台節點停機而誤報。
   - `zabbix-agent` 和 server、DNS 都在 NAS 上，只在 compose 的內部網路讓 server 被動查詢，不對外開埠、不收主動檢查(`ZBX_ACTIVE_ALLOW=false`)。
 - 「wrong answer」比對 `net.dns.record` 的回答裡有沒有 `LAB_DNS_EXPECT`(整個位址比對,`.2` 不會誤配 `.21`)。
-- `zabbix-agent` 停掉時:Zabbix server 大約 1 分鐘後判定 agent 不可用，下一次查 `zabbix[host,agent,available]`(間隔 `LAB_DNS_INTERVAL`)就觸發 checker agent unavailable。no answer 的 nodata 要在這之後才到期，相依才擋得住，所以 `LAB_DNS_NODATA` 至少要是間隔 + 2 分鐘(測試實測：預設值下只收到 checker agent unavailable 那封)。
+- `zabbix-agent` 停掉時，從最後一個 DNS 值算起，最慢是：下一次查詢(1 個 `LAB_DNS_INTERVAL`)失敗、約 52 秒後判定 agent 不可用、下一次查 `zabbix[host,agent,available]`(10 秒內),合計約間隔 + 70 秒觸發 checker agent unavailable。no answer 的 nodata 要在這之後才到期，相依才擋得住，所以 `LAB_DNS_NODATA` 至少要是間隔 + 120 秒(多留 50 秒),否則報錯。測試用預設值(間隔 1m、nodata 3m)在 agent 剛查完時停掉它：只收到 checker agent unavailable,agent 回來後也沒有 no answer 的信。
 - Zabbix 不掛 docker socket(等同 root)。容器有沒有活著，看它提供的服務(DNS、網頁埠)有沒有回應。
 - `Services` host group 只有 Super admin 看得到。
 - `Lab DNS`、`NAS` 建立時加 tag `managed-by=zabbix-alert`。已經有同名主機但沒有這個 tag 時，`zabbix-alert` 停止並報錯，不會接管別人建的主機;確定要交給它管，就在那台主機加上這個 tag。
-- 接管的主機上，只同步 `zabbix-alert` 自己建的 item / trigger(不是從範本繼承的)。手動連結的範本、它們的 item / trigger,以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。
+- `zabbix-alert` 開始前先檢查這次要管的主機(`dns` → `Lab DNS`、`nas` → `NAS`),有一台沒有 tag 就什麼都不做。
+- 有 tag 的主機由 `zabbix-alert` 全權管理：主機上不是從範本繼承的 item / trigger 都會同步成 `zabbix-alert` 的設定，**手動建在這台主機上的 item / trigger 會被刪掉**。手動連結的範本和它們的 item / trigger、其他介面，以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。要加自己的檢查，放在範本裡再連結。
 
 ### 寄信範圍與避免洗信
 
@@ -292,7 +293,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 - LDAP 連不上時，只有內建 Admin 能登入。
 - 自簽憑證：`ldap.conf` 設 `TLS_REQCERT allow`,不驗證 LDAP 伺服器憑證(跟節點 sssd 一樣)。
 - `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]`)都有。
-- `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 輪流試 `admin_password` 和預設密碼，每次之間等 35 秒(各最多 10 次):Admin 已經失敗 5 次以上時，每次失敗都會再鎖 30 秒，連著試第二個密碼一定被拒。第一次部署會因此多等 35 秒。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
+- `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 輪流試 `admin_password` 和預設密碼，每次之間等 35 秒(各最多 10 次):Admin 已經失敗 5 次以上時，每次失敗都會再鎖 30 秒，連著試第二個密碼一定被拒。第一次部署會因此多等 35 秒。`LOGIN_RETRY_DELAY` 要大於 Zabbix 的鎖定時間(「使用者 → 驗證」的 login_block,預設 30 秒),改大鎖定時間時要一起改。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
 - `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
 
 ## 移除
