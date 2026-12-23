@@ -76,17 +76,36 @@ source_container server zabbix \
     "time=2026-12-23T08:44:44Z level=error msg=MARK-KV-ERR" \
     '{"level":"error","msg":"MARK-JSON-ERR"}' \
     "level=warning msg=MARK-KV-WARN"
+source_container access zabbix \
+    '192.0.2.9 - - [23/Dec/2026:08:44:44 +0000] "GET /[EMERG]/MARK-URL-EMERG HTTP/1.1" 404 153 "-" "curl"' \
+    '192.0.2.9 - - [23/Dec/2026:08:44:44 +0000] "GET /x?level=error&m=MARK-URL-LEVEL HTTP/1.1" 200 15 "-" "curl"' \
+    '192.0.2.9 - - [23/Dec/2026:08:44:44 +0000] "GET /MARK-UA-FATAL HTTP/1.1" 200 15 "-" "FATAL: x"' \
+    'E:2026/12/23 08:44:44 [error] 25#25: *3 open() "/usr/share/nginx/html/MARK-NGX-404" failed (2: No such file or directory), client: 192.0.2.9' \
+    'E:2026/12/23 08:44:44 [error] 25#25: *4 access forbidden by rule, client: 192.0.2.9, request: "GET /MARK-NGX-FORBIDDEN HTTP/1.1"'
+source_container provision zabbix \
+    "2026-12-23 08:44:44 error: connection refused MARK-PY-ERR" \
+    "2026-12-23 08:44:44 provision failed: someone: MARK-PY-FAILED" \
+    "E:error: MARK-PY-DIE" \
+    "E:Traceback (most recent call last):" \
+    "   123:20261223:084444.000 got [ERROR] in the middle MARK-MID-ERR" \
+    "   123:20261223:084444.000 NO_ERROR: MARK-NO-ERROR"
 source_container wifi wifi "E:[ERROR] MARK-EXCLUDED"
 
 check "接收端沒開時來源容器照常啟動" "true true true true true" \
     "$(running "$PFX-dns") $(running "$PFX-db") $(running "$PFX-web") $(running "$PFX-server") $(running "$PFX-wifi")"
 check "接收端沒開時轉送容器仍在執行" true "$(running nas-setup-log-forwarder-test)"
+check "轉送容器不保留 capabilities" "[ALL]" "$(docker inspect -f '{{.HostConfig.CapDrop}}' nas-setup-log-forwarder-test)"
+check "轉送容器禁止提權" yes "$(docker inspect -f '{{.HostConfig.SecurityOpt}}' nas-setup-log-forwarder-test | grep -q 'no-new-privileges' && echo yes || echo no)"
+check "轉送容器有記憶體上限" 134217728 "$(docker inspect -f '{{.HostConfig.Memory}}' nas-setup-log-forwarder-test)"
+check "轉送容器有程序數上限" yes "$([ "$(docker inspect -f '{{.HostConfig.PidsLimit}}' nas-setup-log-forwarder-test)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 sleep 8
 
 dc up -d receiver >/dev/null 2>&1
 ALL=(MARK-DNS-INFO MARK-DNS-QUERY MARK-DNS-ERR MARK-PG-LOG MARK-PG-ERR MARK-PG-FATAL MARK-PG-WARN
      MARK-NGX-ERR MARK-NGX-WARN MARK-NGX-NOTICE MARK-FPM-NOTICE MARK-STDERR-PLAIN
-     MARK-ZBX-INFO MARK-ZBX-WORD MARK-KV-ERR MARK-JSON-ERR MARK-KV-WARN)
+     MARK-ZBX-INFO MARK-ZBX-WORD MARK-KV-ERR MARK-JSON-ERR MARK-KV-WARN
+     MARK-URL-EMERG MARK-URL-LEVEL MARK-UA-FATAL MARK-NGX-404 MARK-NGX-FORBIDDEN
+     MARK-PY-ERR MARK-PY-FAILED MARK-PY-DIE "Traceback (most recent call last):" MARK-MID-ERR MARK-NO-ERROR)
 check "接收端恢復後補送暫存的紀錄" yes "$(wait_for "${ALL[@]}" && echo yes || echo no)"
 sleep 3
 
@@ -95,6 +114,8 @@ declare -A WANT=(
     [MARK-PG-LOG]=30 [MARK-PG-ERR]=27 [MARK-PG-FATAL]=26 [MARK-PG-WARN]=28
     [MARK-NGX-ERR]=27 [MARK-NGX-WARN]=28 [MARK-NGX-NOTICE]=29 [MARK-FPM-NOTICE]=29 [MARK-STDERR-PLAIN]=30
     [MARK-ZBX-INFO]=30 [MARK-ZBX-WORD]=30 [MARK-KV-ERR]=27 [MARK-JSON-ERR]=27 [MARK-KV-WARN]=28
+    [MARK-URL-EMERG]=30 [MARK-URL-LEVEL]=30 [MARK-UA-FATAL]=30 [MARK-NGX-404]=28 [MARK-NGX-FORBIDDEN]=28
+    [MARK-PY-ERR]=27 [MARK-PY-FAILED]=27 [MARK-PY-DIE]=27 ["Traceback (most recent call last):"]=27 [MARK-MID-ERR]=30 [MARK-NO-ERROR]=30
 )
 for m in "${ALL[@]}"; do
     check "等級 $m" "${WANT[$m]}" "$(pri_of "$m")"

@@ -12,8 +12,12 @@ cat > "$WORK/qpkg/bin/docker" <<STUB
 #!/bin/sh
 echo "\$*" >> "$WORK/docker.log"
 case "\$1" in
-    inspect) cat "$WORK/running" 2>/dev/null || exit 1 ;;
-    compose) echo true > "$WORK/running" ;;
+    inspect)
+        case "\$*" in
+            *RestartCount*) n=\$(cat "$WORK/restarts" 2>/dev/null || echo 0); echo "\$n"; [ ! -e "$WORK/crashing" ] || echo \$((n + 1)) > "$WORK/restarts" ;;
+            *) cat "$WORK/running" 2>/dev/null || exit 1 ;;
+        esac ;;
+    compose) echo true > "$WORK/running"; echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log" ;;
 esac
 STUB
 cat > "$WORK/bin/fake-ssh" <<STUB
@@ -37,6 +41,7 @@ check() {
         FAILED=1
     fi
 }
+export READY_WAIT=0
 deploy() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas "$@"; }
 ups() { grep -c '^compose' "$WORK/docker.log" 2>/dev/null || true; }
 
@@ -52,8 +57,9 @@ deploy -y >/dev/null
 for f in compose.yaml fluent-bit.yaml docker-meta.lua; do
     check "上傳 $f" yes "$(cmp -s "../$f" "$WORK/nas/log-forwarder/$f" && echo yes || echo no)"
 done
-check "建立暫存目錄" yes "$([ -d "$WORK/nas/log-forwarder/state" ] && echo yes || echo no)"
+check "暫存目錄不由 SSH 帳號建立(容器以 root 建立)" no "$([ -e "$WORK/nas/log-forwarder/state" ] && echo yes || echo no)"
 check "第一次部署重建容器" "compose -f compose.yaml up -d --force-recreate" "$(grep '^compose' "$WORK/docker.log")"
+check "compose 用部署目錄" yes "$(grep -q "LOG_FORWARDER_DIR=$WORK/nas/log-forwarder" "$WORK/compose-env.log" && echo yes || echo no)"
 
 out="$(deploy -y)"
 check "重跑且沒有變更：不動容器" 1 "$(ups)"
@@ -79,6 +85,12 @@ check "ssh 讀 stdin 時，詢問的回答不會被吃掉" 1 "$(echo n | deploy 
 check "回答 n 時不上傳" no "$(cmp -s ../compose.yaml "$WORK/nas/log-forwarder/compose.yaml" && echo yes || echo no)"
 rm -f "$WORK/stdin-check"
 
+touch "$WORK/crashing"
+echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
+check "容器一直重啟時部署失敗" 1 "$(deploy -y >/dev/null 2>&1; echo $?)"
+rm -f "$WORK/crashing"
+
+check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
 
 exit "$FAILED"
