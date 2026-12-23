@@ -54,6 +54,8 @@ parse() {
     [[ "$SUBNET" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]|[12][0-9]|3[0-2])$ ]] \
         || die "--subnet 要是 IPv4 CIDR,例如 192.0.2.0/24:${SUBNET:-<空白>}"
     local o; for o in "${BASH_REMATCH[@]:1:4}"; do [ "$o" -le 255 ] || die "--subnet 不合規則:$SUBNET"; done
+    [ "${SUBNET#*/}" -gt 0 ] || die "--subnet 不能是 /0"
+    [ "$(net_addr)" = "${SUBNET%/*}" ] || die "--subnet 要寫網路位址,例如 $(net_addr)/${SUBNET#*/}"
     if [ -n "$WANT_UID" ]; then
         [[ "$WANT_UID" =~ ^[0-9]+$ ]] && [ "$WANT_UID" -ge "$UID_START" ] && [ "$WANT_UID" -lt 60000 ] \
             || die "--uid 要介於 ${UID_START} 和 59999 之間"
@@ -61,6 +63,11 @@ parse() {
     DROPIN="$DROPIN_DIR/50-${USER_NAME}.conf"
 }
 
+net_addr() {
+    local net="${SUBNET%/*}" bits="${SUBNET#*/}" mask
+    mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF ))
+    int2ip $(( $(ip2int "$net") & mask ))
+}
 ip2int() { local IFS=.; read -r a b c d <<< "$1"; echo $(( (a<<24)|(b<<16)|(c<<8)|d )); }
 int2ip() { echo "$(( ($1>>24)&255 )).$(( ($1>>16)&255 )).$(( ($1>>8)&255 )).$(( $1&255 ))"; }
 in_subnet() {
@@ -89,14 +96,39 @@ Match User ${USER_NAME} Address *,!${SUBNET}
 TXT
 }
 
+vals() { awk -v k="$1" '$1==k{for(i=2;i<=NF;i++) print $i}' <<< "$2"; }
+
+pat_match() {
+    local pat="${1%%@*}" x="$2"
+    [[ "${x,,}" == ${pat,,} ]]
+}
+
+any_match() {
+    local list="$1" p x; shift
+    while read -r p; do
+        [ -n "$p" ] || continue
+        for x in "$@"; do pat_match "$p" "$x" && return 0; done
+    done <<< "$list"
+    return 1
+}
+
 sshd_effective_ok() {
-    local in out
+    local in out groups=() l
     in="$(eff "$USER_NAME" "$(inside_ip)")"
     out="$(eff "$USER_NAME" "$(outside_ip)")"
+    if id "$USER_NAME" >/dev/null 2>&1; then read -ra groups <<< "$(id -nG "$USER_NAME")"; else groups=(sudo); fi
     grep -qx 'authenticationmethods publickey' <<< "$in" || { echo "網段內登入沒有限制只能用 key"; return 1; }
     grep -qx 'passwordauthentication no' <<< "$in" || { echo "網段內登入還接受密碼"; return 1; }
-    ! grep -Eq "^denyusers .*\b${USER_NAME}\b" <<< "$in" || { echo "網段內登入被拒絕"; return 1; }
-    grep -Eq "^denyusers .*\b${USER_NAME}\b" <<< "$out" || { echo "網段外的連線沒有被拒絕"; return 1; }
+    l="$(vals denyusers "$in")"
+    ! any_match "$l" "$USER_NAME" || { echo "網段內登入被 DenyUsers 擋掉"; return 1; }
+    l="$(vals denygroups "$in")"
+    ! any_match "$l" "${groups[@]}" || { echo "網段內登入被 DenyGroups 擋掉"; return 1; }
+    l="$(vals allowusers "$in")"
+    [ -z "$l" ] || any_match "$l" "$USER_NAME" || { echo "AllowUsers 沒有包含 ${USER_NAME},網段內也登入不了"; return 1; }
+    l="$(vals allowgroups "$in")"
+    [ -z "$l" ] || any_match "$l" "${groups[@]}" || { echo "AllowGroups 沒有包含 ${USER_NAME} 的群組,網段內也登入不了"; return 1; }
+    l="$(vals denyusers "$out")"
+    any_match "$l" "$USER_NAME" || { echo "網段外的連線沒有被拒絕"; return 1; }
 }
 
 free_id() { ! getent passwd "$1" >/dev/null && ! getent group "$1" >/dev/null; }
@@ -124,16 +156,20 @@ install_keys() {
 }
 
 write_dropin() {
-    local want bak=""
+    local want prev=""
     want="$(dropin_text)"
     if [ "$(cat "$DROPIN" 2>/dev/null)" = "$want" ]; then log "$DROPIN 已經正確"; return 0; fi
-    if [ -e "$DROPIN" ]; then bak="$DROPIN.bak-$STAMP"; [ -e "$bak" ] || cp -a "$DROPIN" "$bak"; fi
+    if [ -e "$DROPIN" ]; then
+        [ -e "$DROPIN.bak-$STAMP" ] || cp -a "$DROPIN" "$DROPIN.bak-$STAMP"
+        prev="$(mktemp)"; cp -a "$DROPIN" "$prev"
+    fi
     log "寫入 $DROPIN"
     printf '%s\n' "$want" > "$DROPIN"; chmod 0644 "$DROPIN"
     if ! "$SSHD" -t 2>&1; then
-        if [ -n "$bak" ]; then cp -a "$bak" "$DROPIN"; else rm -f "$DROPIN"; fi
-        die "sshd -t 檢查失敗,已還原 ${DROPIN},沒有重新載入 sshd"
+        if [ -n "$prev" ]; then cat "$prev" > "$DROPIN"; rm -f "$prev"; else rm -f "$DROPIN"; fi
+        die "sshd -t 檢查失敗,已把 ${DROPIN} 還原成這次執行前的內容,沒有重新載入 sshd"
     fi
+    [ -z "$prev" ] || rm -f "$prev"
     log "重新載入 sshd"
     systemctl reload ssh 2>/dev/null || systemctl reload sshd
 }
