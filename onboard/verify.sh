@@ -17,14 +17,15 @@ usage() {
   --sudo-groups LIST   可以 sudo 的 LDAP 群組,逗號分隔
   --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
   --no-shared          這台不應該有共用資料夾
+  --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --docker MODE        install = LDAP 帳號可以用 docker,remove = 不可以,skip = 不檢查
   --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
-  - sudoers(/etc/sudoers 與 /etc/sudoers.d)裡不存在或不是管理用的帳號、群組
-  - NOPASSWD
+  - sudoers(/etc/sudoers 與它 include 的檔案)裡不存在或不是管理用的帳號、群組(User_Alias 會展開)
+  - NOPASSWD、Defaults !authenticate
 TXT
     exit "${1:-1}"
 }
@@ -32,7 +33,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; SKIP=","; NO_SHARED=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; SKIP=","; NO_SHARED=0; NO_FOLDERS=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -49,6 +50,7 @@ parse() {
             --sudo-groups) SUDO_GROUPS="${2:-}"; shift 2 ;;
             --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
             --no-shared)   NO_SHARED=1; shift ;;
+            --no-folders)  NO_FOLDERS=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
@@ -66,41 +68,66 @@ ng() { echo "  NG   $*"; FAIL=$((FAIL+1)); }
 skipped() { [[ "$SKIP" == *",$1,"* ]]; }
 result() { local out rc=0; out="$("$@" 2>&1)" || rc=$?; echo "$out" | tail -1; return "$rc"; }
 
+ip2int() { local IFS=. a b c d; read -r a b c d <<< "$1"; echo $(( (a<<24)|(b<<16)|(c<<8)|d )); }
+int2ip() { echo "$(( ($1>>24)&255 )).$(( ($1>>16)&255 )).$(( ($1>>8)&255 )).$(( $1&255 ))"; }
+subnet_mask() { local bits="${SUBNET#*/}"; echo $(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF )); }
+
 inside_ip() {
-    local IFS=. a b c d bits="${SUBNET#*/}" n mask
-    read -r a b c d <<< "${SUBNET%/*}"
-    n=$(( (a<<24)|(b<<16)|(c<<8)|d ))
-    mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF ))
-    n=$(( (n & mask) + (bits >= 31 ? 0 : 1) ))
-    echo "$(( (n>>24)&255 )).$(( (n>>16)&255 )).$(( (n>>8)&255 )).$(( n&255 ))"
+    local bits="${SUBNET#*/}" n
+    n=$(( $(ip2int "${SUBNET%/*}") & $(subnet_mask) ))
+    int2ip $(( n + (bits >= 31 ? 0 : 1) ))
+}
+
+outside_ip() {
+    local c m; m="$(subnet_mask)"
+    for c in 198.51.100.1 203.0.113.1 192.0.2.1; do
+        [ $(( $(ip2int "$c") & m )) -eq $(( $(ip2int "${SUBNET%/*}") & m )) ] || { echo "$c"; return; }
+    done
 }
 
 audit_password_ssh() {
     local u hash shell eff found=0 addr
-    addr="$(inside_ip)"
     while IFS=: read -r u _ _ _ _ _ shell; do
         case "$shell" in ""|*/nologin|*/false|*/sync) continue ;; esac
         hash="$(awk -F: -v u="$u" '$1==u{print $2}' /etc/shadow 2>/dev/null)"
         case "$hash" in ""|'!'*|'*'*) continue ;; esac
-        eff="$("$SSHD" -T -C "user=$u,host=onboard-check,addr=$addr" 2>/dev/null)" || { ng "sshd -T 失敗,無法檢查 $u"; found=1; continue; }
-        grep -qx 'authenticationmethods any' <<< "$eff" || continue
-        if [ "$u" = root ] && ! grep -qx 'permitrootlogin yes' <<< "$eff"; then continue; fi
-        if grep -Eqx '(passwordauthentication|kbdinteractiveauthentication) yes' <<< "$eff"; then
-            ng "本機帳號 $u 有密碼,SSH 也接受密碼登入"; found=1
-        fi
+        for addr in "$(inside_ip)" "$(outside_ip)"; do
+            eff="$("$SSHD" -T -C "user=$u,host=onboard-check,addr=$addr" 2>/dev/null)" || { ng "sshd -T 失敗,無法檢查 $u"; found=1; break; }
+            grep -qx 'authenticationmethods any' <<< "$eff" || continue
+            grep -Eq "^denyusers( .*)? ${u}( |$)" <<< "$eff" && continue
+            if [ "$u" = root ] && ! grep -qx 'permitrootlogin yes' <<< "$eff"; then continue; fi
+            if grep -Eqx '(passwordauthentication|kbdinteractiveauthentication) yes' <<< "$eff"; then
+                ng "本機帳號 $u 有密碼,SSH 從 $addr 也接受密碼登入"; found=1; break
+            fi
+        done
     done < /etc/passwd
     [ "$found" -eq 1 ] || ok "沒有可以用密碼 SSH 登入的本機帳號"
 }
 
-sudoers_files() {
-    echo /etc/sudoers
-    local f
-    for f in /etc/sudoers.d/*; do
-        [ -f "$f" ] || continue
-        case "$(basename "$f")" in *.*|*~|README) continue ;; esac
-        echo "$f"
-    done
+SEEN=","
+sudoers_walk() {
+    local f="$1" depth="${2:-0}" line p d g
+    [ -f "$f" ] || return 0
+    [[ "$SEEN" == *",$f,"* ]] && return 0
+    [ "$depth" -lt 8 ] || return 0
+    SEEN="${SEEN}${f},"
+    echo "$f"
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^[[:space:]]*[@#]include[[:space:]]+(.+)$ ]]; then
+            p="${BASH_REMATCH[1]}"; [[ "$p" == /* ]] || p="$(dirname "$f")/$p"
+            sudoers_walk "$p" $((depth+1))
+        elif [[ "$line" =~ ^[[:space:]]*[@#]includedir[[:space:]]+(.+)$ ]]; then
+            d="${BASH_REMATCH[1]}"; [[ "$d" == /* ]] || d="$(dirname "$f")/$d"
+            for g in "$d"/*; do
+                [ -f "$g" ] || continue
+                case "$(basename "$g")" in *.*|*~|README) continue ;; esac
+                sudoers_walk "$g" $((depth+1))
+            done
+        fi
+    done < "$f"
 }
+
+sudoers_files() { SEEN=","; sudoers_walk /etc/sudoers; }
 
 sudo_group_allowed() {
     local g="${1,,}" x
@@ -110,31 +137,64 @@ sudo_group_allowed() {
     return 1
 }
 
-audit_sudoers() {
-    local f line who p g found=0
+sudoers_lines() { awk '{ if (sub(/\\$/, "")) { buf = buf $0; next } print buf $0; buf = "" }' "$1"; }
+
+declare -A UALIAS=()
+collect_aliases() {
+    local f line def name members
     while IFS= read -r f; do
         while IFS= read -r line; do
-            [[ "$line" =~ ^[[:space:]]*($|#|@include|Defaults|[A-Z_]+_Alias[[:space:]]) ]] && continue
+            [[ "$line" =~ ^[[:space:]]*User_Alias[[:space:]]+(.*)$ ]] || continue
+            IFS=':' read -ra _defs <<< "${BASH_REMATCH[1]}"
+            for def in "${_defs[@]}"; do
+                name="$(sed -E 's/^[[:space:]]*([A-Z0-9_]+)[[:space:]]*=.*/\1/' <<< "$def")"
+                members="$(sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]//g' <<< "$def")"
+                [ -n "$name" ] && UALIAS["$name"]="$members"
+            done
+        done < <(sudoers_lines "$f")
+    done < <(sudoers_files)
+}
+
+check_principal() {
+    local f="$1" p="$2" depth="${3:-0}" g m
+    p="${p#!}"
+    if [ -n "${UALIAS[$p]+x}" ] && [ "$depth" -lt 4 ]; then
+        IFS=',' read -ra _ms <<< "${UALIAS[$p]}"
+        for m in "${_ms[@]}"; do check_principal "$f" "$m" $((depth+1)) || return 1; done
+        return 0
+    fi
+    case "$p" in
+        %admin) getent group admin >/dev/null || return 0; ng "$f:%admin 不是管理用的群組"; return 1 ;;
+        %:*|%*)
+            g="${p#%}"; g="${g#:}"
+            if ! sudo_group_allowed "$g"; then ng "$f:$p 不是管理用的群組"; return 1
+            elif ! getent group "$g" >/dev/null; then ng "$f:$p 群組不存在"; return 1; fi ;;
+        root) ;;
+        "$ADMIN") id "$ADMIN" >/dev/null 2>&1 || { ng "$f:$p 帳號不存在"; return 1; } ;;
+        *)
+            if getent passwd "$p" >/dev/null; then ng "$f:$p 不是管理帳號"; else ng "$f:$p 帳號不存在"; fi
+            return 1 ;;
+    esac
+}
+
+audit_sudoers() {
+    local f line who p found=0
+    UALIAS=(); collect_aliases
+    while IFS= read -r f; do
+        while IFS= read -r line; do
+            if [[ "$line" =~ ^[[:space:]]*Defaults ]]; then
+                [[ "$line" == *'!authenticate'* ]] && { ng "$f:Defaults !authenticate(sudo 不用密碼):$line"; found=1; }
+                continue
+            fi
+            [[ "$line" =~ ^[[:space:]]*($|#|@include|[A-Z_]+_Alias[[:space:]]) ]] && continue
             [[ "$line" == *NOPASSWD* ]] && { ng "$f:NOPASSWD:$line"; found=1; }
             who="$(sed -E 's/\\ /\x01/g; s/^[[:space:]]*([^[:space:]]+).*/\1/' <<< "$line")"
             IFS=',' read -ra _ps <<< "$who"
             for p in "${_ps[@]}"; do
                 p="${p//$'\x01'/ }"
-                case "$p" in
-                    %admin) getent group admin >/dev/null || continue ; ng "$f:%admin 不是管理用的群組"; found=1 ;;
-                    %:*|%*)
-                        g="${p#%}"; g="${g#:}"
-                        if ! sudo_group_allowed "$g"; then ng "$f:$p 不是管理用的群組"; found=1
-                        elif ! getent group "$g" >/dev/null; then ng "$f:$p 群組不存在"; found=1; fi ;;
-                    root) ;;
-                    "$ADMIN") id "$ADMIN" >/dev/null 2>&1 || { ng "$f:$p 帳號不存在"; found=1; } ;;
-                    *)
-                        if getent passwd "$p" >/dev/null; then ng "$f:$p 不是管理帳號"
-                        else ng "$f:$p 帳號不存在"; fi
-                        found=1 ;;
-                esac
+                check_principal "$f" "$p" || found=1
             done
-        done < <(awk '{ if (sub(/\\$/, "")) { buf = buf $0; next } print buf $0; buf = "" }' "$f")
+        done < <(sudoers_lines "$f")
     done < <(sudoers_files)
     [ "$found" -eq 1 ] || ok "sudoers 只有 root、${ADMIN} 與管理用的群組,沒有 NOPASSWD"
 }
@@ -170,7 +230,11 @@ check_folders() {
         ls "$m" >/dev/null 2>&1 || true
         if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2}' /etc/fstab)
-    [ "$any" -eq 1 ] || ng "/etc/fstab 沒有 NAS 資料夾"
+    if [ "$NO_FOLDERS" -eq 1 ]; then
+        [ "$any" -eq 0 ] && ok "這台不掛 NAS 資料夾" || ng "這台不應該掛 NAS 資料夾,但 /etc/fstab 還有"
+    else
+        [ "$any" -eq 1 ] || ng "/etc/fstab 沒有 NAS 資料夾"
+    fi
     if [ "$NO_SHARED" -eq 1 ]; then
         if grep -q '^shared[[:space:]]' /etc/nas-folders.conf 2>/dev/null; then ng "還有共用資料夾的設定(/etc/nas-folders.conf)"
         else ok "沒有共用資料夾"; fi
