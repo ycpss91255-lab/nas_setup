@@ -1,0 +1,271 @@
+#!/usr/bin/env bats
+
+load helper
+
+S=/repo/ldap/install-rootless-docker.sh
+UNIT=/etc/systemd/user/docker.service
+PROFILE=/etc/profile.d/rootless-docker.sh
+PAMP=/usr/share/pam-configs/rootless-docker
+DELEGATE=/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf
+SELFDST=/usr/local/sbin/lab-rootless-docker
+WRAP=/usr/local/bin/docker
+
+setup() {
+    common_setup
+    getent group docker >/dev/null || groupadd docker
+    for u in rlu5:1000005 rlu6:1000006 rlmax:1035017 rlover:1035018 rladm:1000007; do
+        id "${u%:*}" >/dev/null 2>&1 || useradd -M -u "${u#*:}" -s /bin/bash "${u%:*}"
+    done
+    id rllocal >/dev/null 2>&1 || useradd -M -u 1500 -s /bin/bash rllocal
+    usermod -aG docker rladm
+    cp -a /etc/subuid "$T/subuid.orig" 2>/dev/null || : > "$T/subuid.orig"
+    cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || : > "$T/subgid.orig"
+    : > /etc/subuid; : > /etc/subgid
+    cp -a /etc/pam.d/common-session "$T/common-session.orig"
+    mkdir -p "$T/contrib"
+    printf '#!/bin/sh\n' > "$T/contrib/dockerd-rootless.sh"; chmod 755 "$T/contrib/dockerd-rootless.sh"
+    stub dockerd
+    stub dpkg 'case "$1" in -S) echo "${FAKE_PKG:-docker.io}: $2" ;; -L) echo /usr/share/doc/x; echo '"$T"'/contrib/dockerd-rootless.sh ;; esac'
+    stub dpkg-query 'for p in ${FAKE_INSTALLED:-}; do [ "${@: -1}" = "$p" ] && { echo "install ok installed"; exit 0; }; done; exit 1'
+    stub apt-get
+    stub systemctl 'case "$*" in *"-p Listen"*) echo "/run/docker.sock (Stream)" ;; esac; exit 0'
+    stub loginctl
+    stub apparmor_parser
+    stub pam-auth-update 'if [ "$2" = rootless-docker ] && [ "$1" = --enable ]; then echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session; fi; if [ "$1" = --remove ]; then sed -i "/lab-rootless-docker/d" /etc/pam.d/common-session; fi'
+    for c in rootlesskit slirp4netns newuidmap newgidmap; do stub "$c"; done
+    printf '#!/bin/sh\necho "real-docker DOCKER_HOST=${DOCKER_HOST:-} $*"\n' > /usr/bin/docker; chmod 755 /usr/bin/docker
+    make_socket /run/docker.sock
+}
+teardown() {
+    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$SELFDST" "$WRAP" /usr/bin/docker /run/docker.sock
+    rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
+    rm -rf /var/lib/rootless-docker /run/user/1000005 /etc/nvidia-container-runtime
+    cp -a "$T/subuid.orig" /etc/subuid; cp -a "$T/subgid.orig" /etc/subgid
+    cp -a "$T/common-session.orig" /etc/pam.d/common-session
+    common_teardown
+}
+s() { bash "$S" "$@"; }
+
+@test "rootless:here 在 docker.io 機器裝 Ubuntu 套件並部署 user unit、profile、PAM、cgroup 委派" {
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q '^apt-get .*install.* uidmap rootlesskit slirp4netns dbus-user-session'
+    grep -qx "ExecStart=$T/contrib/dockerd-rootless.sh --data-root /var/lib/rootless-docker/%U" "$UNIT"
+    grep -qx 'Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns' "$UNIT"
+    grep -qx "ExecCondition=$SELFDST eligible" "$UNIT"
+    grep -qx 'Type=notify' "$UNIT"
+    [ "$(stat -c %a /var/lib/rootless-docker)" = 711 ]
+    grep -qx 'Delegate=cpu cpuset io memory pids' "$DELEGATE"
+    [ "$(readlink "$WRAP")" = "$SELFDST" ]
+    cmp "$S" "$SELFDST"
+    grep -q 'Session-Interactive-Only: no' "$PAMP"
+    grep -q "$SELFDST pam" /etc/pam.d/common-session
+    grep -q DOCKER_HOST "$PROFILE"
+}
+
+@test "rootless:重跑結果相同,已有的套件不再安裝" {
+    s here
+    FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session" run s here
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'lab-rootless-docker pam' /etc/pam.d/common-session)" -eq 1 ]
+    [ "$(calls | grep -c '^apt-get .*install')" -eq 1 ]
+}
+
+@test "rootless:docker-ce 沒有 rootless-extras 也沒給 --stage 時停止,不改任何檔案" {
+    FAKE_PKG=docker-ce run s here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"docker-ce-rootless-extras"* ]]
+    [ ! -e "$UNIT" ]
+    [ ! -e "$WRAP" ]
+}
+
+@test "rootless:docker-ce 用 --stage 裡的 rootless-extras deb" {
+    mkdir -p "$T/stage"; : > "$T/stage/docker-ce-rootless-extras_29.1.3-1~ubuntu.24.04~noble_amd64.deb"
+    FAKE_PKG=docker-ce run s here --stage "$T/stage"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q "apt-get .*install.* $T/stage/docker-ce-rootless-extras_29.1.3-1~ubuntu.24.04~noble_amd64.deb"
+    ! calls | grep -q 'install.* rootlesskit'
+}
+
+@test "rootless:/usr/local/bin/docker 已經是別的檔案時停止" {
+    printf '#!/bin/sh\n' > "$WRAP"
+    run s here
+    [ "$status" -ne 0 ]
+    [ ! -L "$WRAP" ]
+    [ ! -e "$UNIT" ]
+}
+
+@test "rootless:subid 依 uid 算出固定範圍,subuid 與 subgid 相同,重跑不重複" {
+    run s subid --user rlu5
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/subuid)" = "1000005:2000327680:65536" ]
+    [ "$(cat /etc/subgid)" = "1000005:2000327680:65536" ]
+    s subid --user rlu5
+    s subid --user rlu6
+    [ "$(cat /etc/subuid)" = "$(printf '1000005:2000327680:65536\n1000006:2000393216:65536')" ]
+}
+
+@test "rootless:subid 的上限是 uid 1035017,超過就拒絕" {
+    run s subid --user rlmax
+    [ "$status" -eq 0 ]
+    grep -qx '1035017:4294874112:65536' /etc/subuid
+    run s subid --user rlover
+    [ "$status" -ne 0 ]
+    ! grep -q '^1035018:' /etc/subuid
+}
+
+@test "rootless:subid 不覆蓋同一個 uid 已有的其他範圍,也不配和別人重疊的範圍" {
+    printf 'rlu5:300000:65536\n' > /etc/subuid
+    run s subid --user rlu5
+    [ "$status" -ne 0 ]
+    [ "$(cat /etc/subuid)" = "rlu5:300000:65536" ]
+    printf 'someone:2000390000:10000\n' > /etc/subuid; : > /etc/subgid
+    run s subid --user rlu6
+    [ "$status" -ne 0 ]
+    ! grep -q '^1000006:' /etc/subuid
+}
+
+@test "rootless:本機帳號(uid 不在 LDAP 範圍)不配" {
+    run s subid --user rllocal
+    [ "$status" -ne 0 ]
+    [ ! -s /etc/subuid ]
+}
+
+@test "rootless:PAM 在 open_session 配 subid、建 0700 的 data-root;其他階段和本機帳號不動" {
+    PAM_TYPE=close_session PAM_USER=rlu5 run s pam
+    [ "$status" -eq 0 ]
+    [ ! -s /etc/subuid ]
+    PAM_TYPE=open_session PAM_USER=rllocal run s pam
+    [ "$status" -eq 0 ]
+    [ ! -s /etc/subuid ]
+    PAM_TYPE=open_session PAM_USER=rlu5 run s pam
+    [ "$status" -eq 0 ]
+    grep -qx '1000005:2000327680:65536' /etc/subuid
+    [ "$(stat -c '%a %u' /var/lib/rootless-docker/1000005)" = "700 1000005" ]
+}
+
+@test "rootless:eligible 只對 LDAP 範圍、不在 docker 群組、有 subuid 的帳號成立" {
+    s here
+    s subid --user rlu5
+    s subid --user rladm
+    runuser -u rlu5 -- bash "$SELFDST" eligible
+    ! runuser -u rlu6 -- bash "$SELFDST" eligible
+    ! runuser -u rladm -- bash "$SELFDST" eligible
+    ! runuser -u rllocal -- bash "$SELFDST" eligible
+}
+
+@test "rootless:docker 指令對 rootless 帳號指向自己的 socket,第一次用時啟動 daemon;docker 群組照舊" {
+    s here
+    s subid --user rlu5
+    s subid --user rladm
+    install -d -m700 -o rlu5 /run/user/1000005
+    stub systemctl 'echo "systemctl $*" >> '"$T"'/log/calls; perl -MIO::Socket::UNIX -e "IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1)" /run/user/1000005/docker.sock'
+    chmod 755 "$T" "$T/bin"; chmod 777 "$T/log"
+    run runuser -u rlu5 -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" docker ps
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"real-docker DOCKER_HOST=unix:///run/user/1000005/docker.sock ps"* ]]
+    calls | grep -q 'systemctl --user enable --now docker.service'
+    run runuser -u rladm -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" docker ps
+    [[ "$output" == "real-docker DOCKER_HOST= ps" ]]
+    run runuser -u rlu5 -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" DOCKER_HOST=tcp://192.0.2.5:2375 docker ps
+    [[ "$output" == "real-docker DOCKER_HOST=tcp://192.0.2.5:2375 ps" ]]
+}
+
+@test "rootless:profile.d 只對 rootless 帳號設 DOCKER_HOST" {
+    s here
+    s subid --user rlu5
+    s subid --user rladm
+    [ "$(runuser -u rlu5 -- sh -c ". $PROFILE; echo \$DOCKER_HOST")" = "unix:///run/user/1000005/docker.sock" ]
+    [ -z "$(runuser -u rladm -- sh -c ". $PROFILE; echo \$DOCKER_HOST")" ]
+}
+
+@test "rootless:GPU 機器只回報尚未支援,不改 nvidia 設定" {
+    mkdir -p /etc/nvidia-container-runtime
+    printf '[nvidia-container-cli]\n#no-cgroups = false\n' > /etc/nvidia-container-runtime/config.toml
+    cp /etc/nvidia-container-runtime/config.toml "$T/nv.orig"
+    stub nvidia-smi
+    run s here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"GPU"*"尚未支援"* ]]
+    cmp /etc/nvidia-container-runtime/config.toml "$T/nv.orig"
+    run s check
+    [[ "$output" == *"GPU"*"尚未支援"* ]]
+}
+
+@test "rootless:check 在 rootful socket 有額外 ACL 時失敗" {
+    s here
+    run s check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    setfacl -m g:1000005:rw /run/docker.sock
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"ACL"* ]]
+}
+
+@test "rootless:check --user 確認帳號碰不到 rootful socket" {
+    s here
+    s subid --user rlu5
+    run s check --user rlu5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"rlu5"*"rootful"* ]]
+    setfacl -m u:1000005:rw /run/docker.sock
+    run s check --user rlu5
+    [ "$status" -ne 0 ]
+}
+
+@test "rootless:check --user 在使用者 daemon 有回應時確認是 rootless" {
+    s here
+    s subid --user rlu5
+    install -d -m700 -o rlu5 /run/user/1000005
+    make_socket /run/user/1000005/bus
+    make_socket /run/user/1000005/docker.sock; chown rlu5 /run/user/1000005/docker.sock
+    printf '#!/bin/sh\ncase "$*" in *SecurityOptions*) echo "[\\"name=seccomp\\",\\"name=rootless\\"]" ;; esac\n' > /usr/bin/docker
+    run s check --user rlu5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"rootless daemon"* ]]
+    printf '#!/bin/sh\nexit 1\n' > /usr/bin/docker
+    run s check --user rlu5
+    [ "$status" -ne 0 ]
+}
+
+@test "rootless:check 沒有部署時失敗" {
+    run s check
+    [ "$status" -ne 0 ]
+}
+
+@test "rootless:remove 拿掉系統設定,保留 subuid 與使用者的 data-root" {
+    s here
+    PAM_TYPE=open_session PAM_USER=rlu5 s pam
+    run s remove
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$UNIT" ]; [ ! -e "$PROFILE" ]; [ ! -e "$PAMP" ]; [ ! -e "$DELEGATE" ]; [ ! -e "$WRAP" ]; [ ! -e "$SELFDST" ]
+    ! grep -q lab-rootless-docker /etc/pam.d/common-session
+    grep -q '^1000005:' /etc/subuid
+    [ -d /var/lib/rootless-docker/1000005 ]
+    [ -x /usr/bin/docker ]
+}
+
+@test "rootless:linger 只對 rootless 帳號開關" {
+    s here
+    s subid --user rlu5
+    run s linger --user rlu5
+    [ "$status" -eq 0 ]
+    calls | grep -q 'loginctl enable-linger rlu5'
+    run s linger --user rlu5 --off
+    calls | grep -q 'loginctl disable-linger rlu5'
+    run s linger --user rladm
+    [ "$status" -ne 0 ]
+    ! calls | grep -q 'enable-linger rladm'
+}
+
+@test "rootless:remote 需要 --host" {
+    run s remote
+    [ "$status" -ne 0 ]
+}
