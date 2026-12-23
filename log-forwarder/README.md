@@ -38,7 +38,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 | 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
 | 送到哪 | `127.0.0.1:514`,TCP,RFC 5424 格式，facility 是 daemon。轉送容器用 host 網路，所以 127.0.0.1 就是 NAS 自己 |
 | 主機名稱欄位 | 容器名稱(例如 `zabbix-db`) |
-| 程式名稱欄位 | compose 專案(例如 `zabbix`) |
+| 程式名稱欄位 | 也是容器名稱(Syslog 檢視器不論顯示哪一欄都看得出來源容器) |
 | 連不上時 | 暫存在 `/share/Container/log-forwarder/state/buffer`,上限 500 MB(`BUFFER_LIMIT`);每隔最多 30 秒重試，恢復後依序補送。轉送容器重啟後也會接著送，不會重送已送過的紀錄(讀到哪裡記在 `state/tail.db`) |
 | 第一次部署 | 只送部署之後的新紀錄，不補送以前的紀錄(避免一次寄出大量舊的錯誤信)。部署之後才建立的容器，會從它的第一行開始送 |
 
@@ -64,13 +64,14 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 部署
 
-在**你自己的電腦**上執行(要能用 SSH 登入 NAS、帳號在 NAS 的 administrators 群組):
+在**你自己的電腦**上執行(要能用 SSH 登入 NAS,且是能使用 Container Station docker 的 NAS 管理員帳號):
 
 ```sh
 bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --dry-run
 bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標>
 ```
 
+- SSH 要帶選項時用 `SSH` 環境變數，例如 `SSH="ssh -o <選項>" bash log-forwarder/deploy.sh --nas <目標>`。
 - 先列出要上傳的檔案和要不要重建容器，確認後才執行;`-y` 不詢問。
 - 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`,建立 `state/`,再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
 - 重跑是安全的：檔案都一樣、容器在執行就不做任何事;設定檔有改才重建容器。
@@ -80,10 +81,11 @@ bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標>
 
 1. Container Station → 容器:`log-forwarder` 在執行。
 2. NAS 網頁:Syslog 伺服器 → Syslog 檢視器，等 DNS 或 Zabbix 有新紀錄(Zabbix 幾分鐘內一定會有)。
-   - 主機名稱欄位是容器名稱(`dns`、`zabbix-server`、`zabbix-db` 等),程式名稱是 `dns` 或 `zabbix`。
+   - 主機名稱和程式名稱欄位都是容器名稱(`dns`、`zabbix-server`、`zabbix-db` 等)。
    - 時間和節點送來的紀錄一致(RFC 5424 帶時區;若差 8 小時，回報在 #215)。
    - 一般訊息是 Info;沒有 `wifi-radius`、`log-forwarder` 的紀錄從這裡重複送出。
-3. 暫存補送:Syslog 伺服器停用一分鐘再啟用，停用期間的紀錄啟用後會出現。
+3. 暫存補送(選做):Syslog 伺服器停用一分鐘再啟用，停用期間的紀錄啟用後會出現。
+   - 每台節點都會因此記一筆「remote server closed connection」(Err)並寄信，屬正常(見 [syslog/README.md](../syslog/README.md#nas-端網頁只做一次))。
 
 ## 加減要轉送的容器
 
@@ -103,7 +105,9 @@ bash log-forwarder/test/deploy-test.sh
 
 ## 限制
 
+- Zabbix server 自己的紀錄沒有等級標記(格式是 `PID:日期:時間 訊息`),一律是 Info,**不會寄信**,例如連不上資料庫。Zabbix 掛掉要靠別的方式發現，這裡只負責集中紀錄;postgres 的 `ERROR:`、`FATAL:`、網頁的 `[error]` 仍會寄信。
 - 送出的格式是 RFC 5424。NAS Syslog 檢視器對主機名稱、程式名稱、時間的解析，部署後確認(見上)。
+- 尚未在 NAS 上確認：紀錄檔是 `<容器 ID>/<容器 ID>-json.log`(docker 的標準位置，管理員帳號沒有權限列出該目錄);部署後檢視器看得到容器紀錄即確認。
 - 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
 - 暫存滿 500 MB 後，最舊的暫存會被丟掉。
 - 容器改名後，要等轉送容器重啟才會用新名稱(容器 ID 不變時名稱有快取)。
