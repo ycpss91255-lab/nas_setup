@@ -15,6 +15,7 @@
 - [內建 Admin 帳號](#內建-admin-帳號)
 - [畫面](#畫面)
 - [GPU 範本](#gpu-範本)
+- [告警與服務檢查(zabbix-alert)](#告警與服務檢查zabbix-alert)
 - [資料放哪裡、保留多久](#資料放哪裡保留多久)
 - [限制](#限制)
 - [移除](#移除)
@@ -29,6 +30,8 @@
                      └──── zabbix-db(PostgreSQL)
       zabbix-setup(一次性):依私有檔建立主機、群組、角色、LDAP 設定、總覽儀表板
       zabbix-provision(常駐):每小時依 LDAP 群組重新整理每個 LDAP 使用者的權限
+      zabbix-alert(一次性):依私有檔建立 DNS / NAS 檢查、自我監控、告警(送到 NAS Syslog)
+      zabbix-agent(常駐):只給 server 查 DNS 用，不對外開埠
 ```
 
 - 資料來源是官方範本「Linux by Prom」,用 HTTP agent 抓每台既有的 node-exporter。節點不用裝 Zabbix agent。
@@ -185,6 +188,97 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - 主機依 `nodes.yml` 的 `gpu` 標籤連結範本;標籤改種類或拿掉時,舊的 GPU 範本會解除連結並清掉它的 item(歷史資料一起刪)。`gpu_port` 不是預設值時會設在主機的 `{$GPU_EXPORTER_PORT}` macro。
 - 兩個範本的 item 名稱相同,總覽的 `GPU %` 一欄用的就是 `GPU utilization`。
 
+## 告警與服務檢查(zabbix-alert)
+
+`zabbix-alert.py` 用 API 建立服務檢查和告警設定，可以重跑(已存在的就更新)。每一項都能單獨執行：
+
+| 子命令 | 建立 / 調整 |
+|---|---|
+| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`(固定每 10 秒);agent item 的 timeout 6 秒(`net.dns` 最多 2 次 x 2 秒);trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只送那一則) |
+| `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只算一則) |
+| `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
+| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink`(主機 `Lab DNS` 或名稱含 `Lab uplink down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
+| `all` | 上面四項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
+
+- DNS 由 compose 裡的 `zabbix-agent`(Zabbix agent 2)去查，不用節點上的 agent，也不是 server 的 simple check:
+  - Zabbix server 的 simple check 沒有 `net.dns`(8.0 實測回 `Unsupported item key.`),一定要經過 agent。
+  - 節點沒有裝 Zabbix agent(只有 node-exporter);放在節點上還會跟著那台節點停機而誤報。
+  - `zabbix-agent` 和 server、DNS 都在 NAS 上，只在 compose 的內部網路讓 server 被動查詢，不對外開埠、不收主動檢查(`ZBX_ACTIVE_ALLOW=false`)。
+- 「wrong answer」比對 `net.dns.record` 的回答裡有沒有 `LAB_DNS_EXPECT`(整個位址比對,`.2` 不會誤配 `.21`)。
+- `zabbix-agent` 停掉時，從最後一個 DNS 值算起，最慢是：下一次查詢(1 個 `LAB_DNS_INTERVAL`)失敗、約 52 秒後判定 agent 不可用、下一次查 `zabbix[host,agent,available]`(10 秒內),合計約間隔 + 70 秒觸發 checker agent unavailable。no answer 的 nodata 要在這之後才到期，相依才擋得住，所以 `LAB_DNS_NODATA` 至少要是間隔 + 120 秒(多留 50 秒),否則報錯。測試用預設值(間隔 1m、nodata 3m)在 agent 剛查完時停掉它：只收到 checker agent unavailable,agent 回來後也沒有 no answer 的信。
+- Zabbix 不掛 docker socket(等同 root)。容器有沒有活著，看它提供的服務(DNS、網頁埠)有沒有回應。
+- `Services` host group 只有 Super admin 看得到。
+- `Lab DNS`、`NAS` 建立時加 tag `managed-by=zabbix-alert`。已經有同名主機但沒有這個 tag 時，`zabbix-alert` 停止並報錯，不會接管別人建的主機;確定要交給它管，就在那台主機加上這個 tag。
+- `zabbix-alert` 開始前先檢查這次要管的主機(`dns` → `Lab DNS`、`nas` → `NAS`),有一台沒有 tag 就什麼都不做。
+- 有 tag 的主機由 `zabbix-alert` 全權管理：主機上不是從範本繼承的 item / trigger 都會同步成 `zabbix-alert` 的設定，**手動建在這台主機上的 item / trigger 會被刪掉**。手動連結的範本和它們的 item / trigger、其他介面，以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。要加自己的檢查，放在範本裡再連結。
+
+### 告警怎麼送(NAS Syslog)
+
+- 不用 Gmail / SMTP,也不需要任何帳密。告警送到 NAS 內建的 Syslog 伺服器，由 NAS 既有的 Syslog 通知(Err 等級以上)寄信。
+- `zabbix-server` 執行 `zabbix-syslog.sh`,用 TCP 送一行 RFC 3164(和 log-forwarder、wifi-radius 一樣):facility `daemon`、severity `err`(PROBLEM 與 RECOVERY 都是),主機名稱 `zabbix`,tag `zabbix-alert`,內容 `PROBLEM host="<主機>" trigger="<trigger>" severity=<嚴重性> event=<event id>`。
+  - 不用 RFC 5424:NAS 的 Syslog 伺服器收到 5424 時會把訊息存成 `zabbix-alert- PROBLEM …`(多一個 `-`),收到 3164 時存成 `zabbix-alert: PROBLEM …`,和其他節點一致(實測)。
+  - RFC 3164 的時間沒有時區,NAS 當成自己的當地時間。server 容器是 UTC,所以時間用 `SYSLOG_TZ` 換算成 NAS 的當地時間(固定差距，不處理夏令時間)。
+- 一次性執行的 `zabbix-alert`(`docker compose run`)本身的輸出也會被 log-forwarder 送進 Syslog,tag 是容器名稱 `zabbix-alert-run-<亂碼>`,等級 info,不會寄信。
+- 範圍：主機 `Lab DNS`(DNS 檢查、checker agent unavailable)與 uplink down,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的問題不送。
+- 避免洗信:
+  - 每個問題只送一次(一個 escalation step),恢復時再送一則。
+  - 同一個 trigger 在 `SYSLOG_RATE_LIMIT` 秒內只送一次 PROBLEM;被略過的那次也不送 RECOVERY。紀錄放在 server 容器的 `/tmp`,容器重建後重新計算。
+  - trigger 相依:NAS 的 TCP 埠依賴 ICMP、DNS 的 no answer 依賴 checker agent unavailable。
+  - symptom、維護期間被抑制的問題不送(`pause_symptoms`、`pause_suppressed`)。
+- `SYSLOG_HOST` 要填 NAS 的區網 IP:NAS 的 Syslog 伺服器會丟掉來源是 127.0.0.1 的紀錄，填本機位址時 `zabbix-alert` 會停下。
+- 送不出去時 Zabbix 重試 3 次(間隔 10 秒),結果在網頁「報表 → 動作紀錄」。
+
+### 設定檔 `alert.env`(私有檔，不進 repo)
+
+放在 NAS 的 `Container/monitor/zabbix/alert.env`,格式 `KEY=VALUE`,範例見 [`alert.env.example`](alert.env.example)。沒有密碼，權限同其他設定檔。
+
+| KEY | 用途 | 預設 |
+|---|---|---|
+| `LAB_DNS_SERVER` | 要查的 DNS 位址(NAS 的 IP) | 必填(`dns`) |
+| `LAB_DNS_NAME` | 要查的實驗室名稱(完整網域名稱) | 必填(`dns`) |
+| `LAB_DNS_EXPECT` | 預期的 A 記錄(IPv4) | 必填(`dns`) |
+| `LAB_DNS_INTERVAL` / `LAB_DNS_NODATA` | 查詢間隔 / 多久沒資料算失敗(至少要是間隔 + 2 分鐘，否則報錯) | `1m` / `3m` |
+| `DNS_AGENT` / `DNS_AGENT_PORT` | 查 DNS 的 agent(compose 的服務名稱) | `agent` / `10050` |
+| `NAS_ADDRESS` | NAS 的 IP | 必填(`nas`) |
+| `NAS_TCP_PORTS` | 要檢查的 TCP 埠，逗號分隔 | 不檢查 |
+| `NAS_INTERVAL` | 檢查間隔 | `1m` |
+| `SYSLOG_HOST` | NAS 的區網 IP(不能是本機位址) | 必填(`syslog`) |
+| `SYSLOG_PORT` | NAS Syslog 伺服器的 TCP 埠 | `514` |
+| `SYSLOG_TZ` | NAS 的時區差距，例如 `+08:00`(RFC 3164 的時間用當地時間) | `+00:00` |
+| `SYSLOG_RATE_LIMIT` | 同一個 trigger 多久內只送一次 PROBLEM(秒) | `600` |
+| `ALERT_MIN_SEVERITY` | `information`、`warning`、`average`、`high`、`disaster` | `average` |
+
+- NAS 的 Syslog 伺服器要開 TCP(預設 514),通知要包含 Err 等級。
+
+### 部署
+
+1. **先**上傳 `zabbix-alert.py`、`zabbix-setup.py`、`alertscripts/zabbix-syslog.sh`(權限 755)到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾,`zabbix-alert` 會警告 `is a directory` 並當成空設定;`secrets/admin_password` 變成資料夾時直接報錯),權限:
+   ```sh
+   cd /share/Container/monitor/zabbix
+   chgrp administrators alert.env && chmod 640 alert.env
+   ```
+2. NAS 沒有外網，映像檔先從管理電腦搬過去，再檢查(見 [`../../tools/README.md`](../../tools/README.md)):
+   ```sh
+   tools/stage-image.sh --nas <SSH 目標> monitor/zabbix/images.lock
+   tools/check-images.sh --nas <SSH 目標> monitor/zabbix/images.lock
+   ```
+   `alert`、`agent` 設了 `pull_policy: never`,NAS 上沒有映像檔時直接失敗，不會去拉。
+3. Container Station → 應用程式 `zabbix` → 編輯，貼上新的 [`compose.yaml`](compose.yaml)(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, self, syslog`。
+4. 確認:
+   - DNS:Zabbix 網頁「監測 → 最新資料」主機 `Lab DNS`,`DNS UDP answer` / `DNS TCP answer` 是 1,`DNS A record` 有預期位址。是 0 就是 `zabbix-agent` 容器連不到 NAS 的 53 埠:SSH 到 NAS 執行 `docker exec zabbix-agent zabbix_agent2 -t 'net.dns[<NAS_IP>,<名稱>,A,2,2,tcp]'` 確認。
+   - 告警：網頁「告警 → 媒體類型」→ `Lab syslog` → 測試(主旨填 `PROBLEM`,訊息填 `host=test`、`trigger=test`、`severity=High`、`event=1`、`trigger_id=1` 各一行),NAS 的 Syslog(`/share/syslog/messages`)要多一行 `zabbix-alert: PROBLEM …`,時間是 NAS 的當地時間。
+5. 之後改了 `alert.env`:啟動 `zabbix-alert` 容器(跑完會自己停)。只重做某一項：SSH 到 NAS,`docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py <dns|nas|self|syslog>`(專案名稱以 Container Station 為準)。
+
+### 測試
+
+`monitor/test/zabbix-alert.sh`(要 docker):起一套暫時的 Zabbix(含 `agent`)、CoreDNS、TCP Syslog 接收容器,跑 `zabbix-alert.py` 後確認 item / trigger / 相依 / media / action 都建好、item 真的有值、重跑結果不變(含相依、tag、macro)、答案錯誤與 DNS 停掉時 trigger 觸發、接收端收到一行 daemon.err(欄位正確)、恢復時收到 RECOVERY、閃爍時 rate limit 有效，跑完刪除容器與資料。另外測：沒有 tag 的同名主機拒絕接管、別的範本與 macro 保留、Admin 被鎖住時 `zabbix-setup` 重試成功、密碼檔 / 設定檔是資料夾、非 IPv4 的 `LAB_DNS_EXPECT`、`SYSLOG_HOST` 是本機位址、程式與文件沒有 SMTP 帳密、`agent` 只回應 `net.dns`。
+
+```bash
+PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.sh
+```
+
+映像檔要先在本機(`pull_policy: never`),測試開頭會補拉缺少的。
+
 ## 資料放哪裡、保留多久
 
 | 資料 | 位置(NAS) | 保留 |
@@ -203,6 +297,9 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
 - LDAP 連不上時，只有內建 Admin 能登入。
 - 自簽憑證：`ldap.conf` 設 `TLS_REQCERT allow`,不驗證 LDAP 伺服器憑證(跟節點 sssd 一樣)。
+- `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]`)都有。
+- `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 輪流試 `admin_password` 和預設密碼，每次之間等 35 秒(各最多 10 次):Admin 已經失敗 5 次以上時，每次失敗都會再鎖 30 秒，連著試第二個密碼一定被拒。第一次部署會因此多等 35 秒。`LOGIN_RETRY_DELAY` 要大於 Zabbix 的鎖定時間(「使用者 → 驗證」的 login_block,預設 30 秒),改大鎖定時間時要一起改。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
+- `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
 
 ## 移除
 
@@ -215,9 +312,11 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 | 檔案 | 用途 |
 |---|---|
-| `compose.yaml` | Container Station 用:db、server、web、setup、provision |
+| `compose.yaml` | Container Station 用:db、server、web、setup、provision、alert、agent |
 | `ldap.conf` | 掛進 zabbix-web:LDAP 自簽憑證不驗證 |
 | `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
+| `zabbix-alert.py` | 一次性：依 `alert.env` 建立 DNS、NAS 檢查、自我監控與 Syslog 告警(見[告警與服務檢查](#告警與服務檢查zabbix-alert)) |
+| `alert.env.example` | `alert.env` 的範例(實際的 `alert.env` 只放在 NAS) |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
 | `nodes.yml.example` | `nodes.yml` 的範例(實際的 `nodes.yml` 只放在 NAS) |

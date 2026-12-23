@@ -30,6 +30,8 @@ DIRECTORY_NAME = "LDAP"
 DASHBOARD_ID = "1"
 DASHBOARD_NAME = "Nodes overview"
 DEFAULT_ADMIN_PASSWORD = "zabbix"
+LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "10"))
+LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "35"))
 SUPER_ADMIN_ROLE_ID = "3"
 USER_ROLE_ID = "1"
 TEMPLATE_GROUP = "Templates"
@@ -138,6 +140,9 @@ def read_secret(name, required=True):
             value = f.read().strip()
     except FileNotFoundError:
         value = ""
+    except IsADirectoryError:
+        die(f"{path} is a directory, not a file (docker creates one when the file is missing at "
+            f"container start); remove it and put the secret file there")
     if required and not value:
         die(f"{path} is missing or empty")
     return value
@@ -321,13 +326,22 @@ def admin_login():
     password = read_secret("admin_password")
     if len(password) < 16:
         die("admin_password must be at least 16 characters")
-    try:
-        return call("user.login", {"username": "Admin", "password": password})
-    except ApiError:
-        pass
-    try:
-        auth = call("user.login", {"username": "Admin", "password": DEFAULT_ADMIN_PASSWORD})
-    except ApiError:
+    auth = None
+    for attempt in range(LOGIN_TRIES * 2):
+        if attempt:
+            log(f"Admin login failed, retrying in {LOGIN_RETRY_DELAY}s (account may be temporarily blocked)")
+            time.sleep(LOGIN_RETRY_DELAY)
+        if attempt % 2 == 0:
+            try:
+                return call("user.login", {"username": "Admin", "password": password})
+            except ApiError:
+                continue
+        try:
+            auth = call("user.login", {"username": "Admin", "password": DEFAULT_ADMIN_PASSWORD})
+            break
+        except ApiError:
+            pass
+    if not auth:
         die("Admin login failed with admin_password and with the default password")
     admin = call("user.get", {"output": ["userid"], "filter": {"username": "Admin"}}, auth)[0]
     call("user.update", {"userid": admin["userid"], "current_passwd": DEFAULT_ADMIN_PASSWORD,

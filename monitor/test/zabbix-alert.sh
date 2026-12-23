@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/../.." && pwd)"
+P="${PROJECT:-zbxalert}"
+DNS_IMAGE=coredns/coredns:1.15.0
+PY=python:3.13.18-alpine
+ADMIN_PW=Quite-Long-Pw-98765
+WORK="$(realpath "${WORK:-$(mktemp -d)}")"
+Z="$WORK/share/Container/monitor/zabbix"
+FAILED=0
+
+command -v docker >/dev/null || { echo "需要 docker" >&2; exit 1; }
+[ -d "$WORK" ] && [ -z "$(ls -A "$WORK")" ] || { echo "WORK 要是空的資料夾: $WORK" >&2; exit 1; }
+
+compose() { docker compose -p "$P" -f "$WORK/compose.yaml" -f "$WORK/compose.test.yaml" "$@"; }
+
+cleanup() {
+    [ ! -f "$WORK/compose.yaml" ] || compose down -v --remove-orphans >/dev/null 2>&1 || true
+    docker run --rm -v "$WORK:/w" "$PY" sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
+    rmdir "$WORK" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+check() {
+    local name="$1"; shift
+    if "$@"; then echo "ok   - $name"; else echo "FAIL - $name"; FAILED=1; fi
+}
+
+syslog_lines() { docker exec "$P-syslog" sh -c 'cat /tmp/messages 2>/dev/null || true'; }
+syslog_clear() { docker exec "$P-syslog" sh -c ': > /tmp/messages'; }
+syslog_count() { syslog_lines | grep -cE "$1" || true; }
+wait_syslog() {
+    local i
+    for i in $(seq "$2"); do
+        [ "$(syslog_count "$1")" -ge 1 ] && return 0
+        sleep 1
+    done
+    echo "syslog 沒有收到: $1" >&2; syslog_lines | tail -5 >&2; return 1
+}
+no_syslog() {
+    local n; n="$(syslog_count "$1")"
+    [ "$n" = 0 ] || { echo "不應收到 $n 行: $1" >&2; syslog_lines | grep -E "$1" >&2; return 1; }
+}
+
+wait_log() {
+    local i
+    for i in $(seq 100); do
+        if docker logs "$1" 2>&1 | grep -q "$2"; then return 0; fi
+        [ "$(docker inspect -f '{{.State.ExitCode}}' "$1")" = 0 ] || break
+        sleep 3
+    done
+    echo "沒有等到 $1: $2" >&2
+    docker logs --tail 20 "$1" >&2 || true
+    return 1
+}
+
+alert() { compose run --rm --no-deps alert python -u /opt/zabbix/zabbix-alert.py "$@" 2>&1; }
+
+zcheck() {
+    compose run --rm --no-deps -v "$REPO/monitor/test/zabbix-alert-check.py:/check.py:ro" \
+        alert python -u /check.py "$@"
+}
+
+write_env() {
+    cat > "$Z/alert.env" <<ENV
+LAB_DNS_SERVER=$DNS_IP
+LAB_DNS_NAME=nas.lab.test
+LAB_DNS_EXPECT=$1
+LAB_DNS_INTERVAL=${DNS_INTERVAL:-10s}
+NAS_ADDRESS=$SYS_IP
+NAS_TCP_PORTS=514
+NAS_INTERVAL=10s
+SYSLOG_HOST=$SYS_IP
+SYSLOG_PORT=514
+SYSLOG_TZ=+08:00
+${2:-}
+ENV
+}
+
+mkdir -p "$Z/secrets/provision" "$WORK/share/monitor-data/zabbix" "$WORK/dns"
+cp "$REPO"/monitor/zabbix/{ldap.conf,zabbix-setup.py,zabbix-provision.py,zabbix-alert.py} "$Z/"
+mkdir -p "$Z/alertscripts" "$WORK/syslog"
+cp "$REPO"/monitor/zabbix/alertscripts/* "$Z/alertscripts/" 2>/dev/null || true
+cat > "$WORK/syslog/recv.py" <<'RECV'
+import socketserver
+
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        for line in self.rfile:
+            with open("/tmp/messages", "ab") as f:
+                f.write(line)
+
+
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer(("0.0.0.0", 514), Handler).serve_forever()
+RECV
+printf 'admins test-admins super\nlab test-users node-.*\n' > "$Z/access"
+printf -- "- targets: ['192.0.2.21:9100']\n  labels:\n    host: node-1\n" > "$Z/nodes.yml"
+printf 'test-db-password' > "$Z/secrets/db_password"
+printf '%s' "$ADMIN_PW" > "$Z/secrets/admin_password"
+printf 'test-bind-password' > "$Z/secrets/ldap_bind_password"
+chmod 644 "$Z"/secrets/*_password
+: > "$Z/alert.env"
+printf 'lab.test {\n    hosts /etc/coredns/lab.hosts\n}\n' > "$WORK/dns/Corefile"
+printf '192.0.2.10 nas.lab.test\n192.0.2.11 other.lab.test\n' > "$WORK/dns/lab.hosts"
+sed -e "s#/share/#$WORK/share/#g" -e "s#container_name: zabbix-#container_name: $P-#" \
+    -e '/8081:8080/d' -e '/^    ports:$/d' -e 's#LDAP_HOST: ""#LDAP_HOST: "192.0.2.10"#' \
+    "$REPO/monitor/zabbix/compose.yaml" > "$WORK/compose.yaml"
+cat > "$WORK/compose.test.yaml" <<YAML
+services:
+  dns:
+    image: $DNS_IMAGE
+    container_name: $P-dns
+    command: ["-conf", "/etc/coredns/Corefile"]
+    volumes:
+      - $WORK/dns:/etc/coredns:ro
+  syslog:
+    image: $PY
+    container_name: $P-syslog
+    command: ["python", "-u", "/recv/recv.py"]
+    volumes:
+      - $WORK/syslog:/recv:ro
+YAML
+
+for i in "$DNS_IMAGE" "$PY" $(awk 'NF && $1 !~ /^#/ {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
+
+compose up -d >/dev/null 2>&1
+check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
+check "設定檔是空的時只做 self、其他略過" wait_log "$P-alert" 'alert done: self (skipped dns, nas, syslog)'
+
+DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-dns")"
+SYS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-syslog")"
+write_env 192.0.2.10
+
+OUT="$(alert all || true)"; echo "$OUT" | sed 's/^/    /'
+check "zabbix-alert all 跑完四項" grep -q 'alert done: dns, nas, self, syslog$' <<<"$OUT"
+check "item / trigger / media / action 都建好" zcheck config
+BEFORE="$(zcheck snapshot)"
+alert all >/dev/null
+AFTER="$(zcheck snapshot)"
+check "重跑結果不變" test "$BEFORE" = "$AFTER"
+OUT="$(alert dns || true)"
+check "可以只跑單一項(dns)" grep -q 'alert done: dns$' <<<"$OUT"
+zcheck add-iface "Lab DNS" >/dev/null
+alert dns >/dev/null
+check "主機上別的介面保留" zcheck iface-kept "Lab DNS"
+zcheck foreign-add NAS >/dev/null
+OUT="$(alert nas || true)"
+check "NAS 連了別的範本、有別的 macro 時 nas 仍跑得完" grep -q 'alert done: nas$' <<<"$OUT"
+check "別的範本的 item 和別的 macro(含 secret)都保留" zcheck foreign-kept NAS
+zcheck untag NAS >/dev/null
+zcheck rename-group Services Services-renamed >/dev/null
+OUT="$(alert nas || true)"
+check "沒有 managed-by tag 的同名主機拒絕接管" grep -q 'error: host NAS exists but has no tag managed-by=zabbix-alert' <<<"$OUT"
+check "拒絕接管時不建立任何東西(host group)" zcheck group-absent Services
+OUT="$(alert all || true)"
+check "all 時先檢查所有主機的 tag,dns 也不動" bash -c "grep -q 'error: host NAS exists but has no tag' <<<\"\$1\" && ! grep -q 'dns: Lab DNS' <<<\"\$1\"" _ "$OUT"
+zcheck rename-group Services-renamed Services >/dev/null || true
+zcheck retag NAS >/dev/null
+check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
+    'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1' \
+    'zabbix[host,agent,available]=1'
+check "zabbix-agent 只允許 net.dns(agent.ping 被拒)" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t agent.ping 2>&1 | grep -q 'Unsupported item key'"
+check "NAS 的 item 有值(ping、TCP 都是 1)" zcheck healthy "NAS" 180 \
+    'icmpping[{$NAS_ADDRESS},3]=1' 'net.tcp.service[tcp,{$NAS_ADDRESS},514]=1'
+check "DNS 正常時 UDP trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 0 120
+check "DNS 正常時答案 trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
+check "NAS 檢查為 OK" zcheck trigger "NAS" "NAS: no ICMP reply" 0 120
+zcheck items "Lab DNS" | sed 's/^/    /'
+
+write_env 192.0.2.10 LAB_DNS_NODATA=1m
+OUT="$(alert dns || true)"
+check "LAB_DNS_NODATA 比 agent 判定不可用的時間短時報錯" grep -q 'error: LAB_DNS_NODATA (1m) must be at least' <<<"$OUT"
+write_env 2001:db8::10
+OUT="$(alert dns || true)"
+check "LAB_DNS_EXPECT 不是 IPv4 時報錯" grep -q 'error: LAB_DNS_EXPECT must be an IPv4 address' <<<"$OUT"
+write_env 192.0.2.99
+alert dns >/dev/null
+check "答案不對時 trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 1 120
+WRONG='trigger="Lab DNS: wrong answer"'
+check "觸發後 syslog 收到 PROBLEM" wait_syslog "PROBLEM .*$WRONG" 120
+EVENT="$(zcheck problem-event "Lab DNS" "Lab DNS: wrong answer")"
+LINE="$(syslog_lines | grep -E "PROBLEM .*$WRONG" || true)"; echo "    $LINE"
+check "一個 PROBLEM 只有一行" test "$(syslog_count "PROBLEM .*$WRONG")" = 1
+check "這行是 daemon.err、和其他節點一樣的 RFC 3164、主機名稱 zabbix、tag zabbix-alert:" grep -qE '^<27>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-alert: PROBLEM ' <<<"$LINE"
+HOURS="$(for d in 0 3600; do date -u -d "@$(( $(date +%s) + 28800 - d ))" +%H; done | paste -sd'|')"
+check "時間是 SYSLOG_TZ(+08:00)的當地時間" grep -qE "^<27>[A-Z][a-z]{2} [ 1-3][0-9] ($HOURS):" <<<"$LINE"
+check "這行有主機、trigger、嚴重性、event id" grep -qE "PROBLEM host=\"Lab DNS\" $WRONG severity=High event=$EVENT\$" <<<"$LINE"
+write_env 192.0.2.10
+alert dns >/dev/null
+check "答案改回後恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
+check "恢復時 syslog 收到同一個 event 的 RECOVERY" wait_syslog "RECOVERY host=\"Lab DNS\" $WRONG severity=High event=$EVENT\$" 120
+write_env 192.0.2.99
+alert dns >/dev/null
+check "短時間內再次觸發" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 1 120
+sleep 30
+write_env 192.0.2.10
+alert dns >/dev/null
+check "再次恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
+sleep 30
+check "閃爍時 rate limit 內不再送 PROBLEM" test "$(syslog_count "PROBLEM .*$WRONG")" = 1
+check "沒送 PROBLEM 的那次也不送 RECOVERY" test "$(syslog_count "RECOVERY .*$WRONG")" = 1
+check "所有送出的行都是 daemon.err" bash -c '! grep -vE "^<27>[A-Z]" <<<"$1" | grep -q .' _ "$(syslog_lines)"
+write_env 192.0.2.10 SYSLOG_TZ=8
+OUT="$(alert syslog || true)"
+check "SYSLOG_TZ 格式錯誤時報錯" grep -q 'error: SYSLOG_TZ must look like +08:00' <<<"$OUT"
+write_env 192.0.2.10 SYSLOG_HOST=127.0.0.1
+OUT="$(alert syslog || true)"
+check "SYSLOG_HOST 是本機位址時報錯" grep -q 'error: SYSLOG_HOST must be the NAS LAN address' <<<"$OUT"
+write_env 192.0.2.10
+alert syslog >/dev/null
+
+UDP_KEY='net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]'
+TCP_KEY='net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]'
+DNS_INTERVAL=1m write_env 192.0.2.10
+alert dns >/dev/null
+check "間隔 1m 時設定也正確(availability item 固定 10s)" zcheck config
+SINCE="$(date +%s)"
+check "改成預設間隔 1m 後 DNS item 有新值" zcheck healthy "Lab DNS" 240 "--since=$SINCE" "$UDP_KEY=1" "$TCP_KEY=1"
+zcheck wait-poll "Lab DNS" "$UDP_KEY" 90 || true
+syslog_clear
+STOPPED=$SECONDS
+docker stop -t 1 "$P-agent" >/dev/null
+check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'PROBLEM .*trigger="Lab DNS: checker agent unavailable"' 240
+while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
+check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'trigger="Lab DNS: no answer'
+
+RESTARTED="$(date +%s)"
+docker start "$P-agent" >/dev/null
+check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
+check "agent 回來後 DNS item 有新值(晚於重啟)" zcheck healthy "Lab DNS" 240 "--since=$RESTARTED" "$UDP_KEY=1" "$TCP_KEY=1"
+sleep 60
+check "agent 回來的過程中也不送 no answer" no_syslog 'trigger="Lab DNS: no answer'
+
+write_env 192.0.2.10
+alert dns >/dev/null
+
+docker stop -t 1 "$P-dns" >/dev/null
+check "DNS 停掉時 UDP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 1 120
+check "DNS 停掉時 TCP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over TCP" 1 120
+
+zcheck lock >/dev/null
+OUT="$(compose run --rm --no-deps setup 2>&1 || true)"; echo "$OUT" | tail -3 | sed 's/^/    /'
+check "Admin 被鎖住時 zabbix-setup 會等鎖定解除再登入" grep -q 'setup done' <<<"$OUT"
+POLICY="$(zcheck reset-admin-default | tail -1 || true)"
+zcheck lock >/dev/null
+OUT="$(compose run --rm --no-deps -e LOGIN_TRIES=6 setup 2>&1 || true)"; echo "$OUT" | tail -3 | sed 's/^/    /'
+check "Admin 還是預設密碼且已失敗 5 次以上時 zabbix-setup 仍能改密碼" grep -q 'Admin password changed from the default' <<<"$OUT"
+zcheck restore-policy "$POLICY" >/dev/null || true
+OUT="$(compose run --rm --no-deps -e SECRETS_DIR=/tmp/s alert sh -c 'mkdir -p /tmp/s/admin_password && python -u /opt/zabbix/zabbix-alert.py self' 2>&1 || true)"
+check "admin_password 是資料夾時報錯" grep -q 'error: /tmp/s/admin_password is a directory' <<<"$OUT"
+OUT="$(compose run --rm --no-deps -e SECRETS_DIR=/tmp/s setup sh -c 'mkdir -p /tmp/s/admin_password && python -u /opt/zabbix/zabbix-setup.py' 2>&1 || true)"
+check "zabbix-setup 的 admin_password 是資料夾時報錯" grep -q 'error: /tmp/s/admin_password is a directory' <<<"$OUT"
+OUT="$(compose run --rm --no-deps -e ALERT_CONFIG=/tmp alert python -u /opt/zabbix/zabbix-alert.py self 2>&1 || true)"
+check "alert.env 是資料夾時警告但繼續" bash -c "grep -q 'warning: /tmp is a directory' <<<\"\$1\" && grep -q 'alert done: self\$' <<<\"\$1\"" _ "$OUT"
+
+: > "$Z/alert.env"
+OUT="$(alert syslog || true)"
+check "單獨跑 syslog 但沒有設定時報錯" grep -q 'error: syslog: SYSLOG_HOST not set' <<<"$OUT"
+check "不需要任何帳密(程式、範例、README 都沒有 SMTP 帳密)" bash -c "! grep -rqE 'SMTP_(USER|PASSWORD)' '$REPO/monitor/zabbix'"
+check "server 掛載 alertscripts(唯讀)" bash -c "sed -n '/^  server:/,/^  [a-z]/p' '$REPO/monitor/zabbix/compose.yaml' | grep -q 'alertscripts:/usr/lib/zabbix/alertscripts:ro'"
+check "zabbix 沒有掛 docker socket" sh -c "! grep -q docker.sock '$REPO/monitor/zabbix/compose.yaml'"
+agent_conf() { sed -n '/^  agent:/,/^  [a-z]/p' "$REPO/monitor/zabbix/compose.yaml"; }
+check "zabbix-agent 拿掉所有 capability、不能提權" bash -c "$(declare -f agent_conf); REPO='$REPO'; agent_conf | grep -q 'cap_drop: \[ALL\]' && agent_conf | grep -q 'no-new-privileges:true'"
+check "alert、agent 不拉映像檔(pull_policy: never)" sh -c "for s in alert agent; do sed -n \"/^  \$s:/,/^  [a-z]/p\" '$REPO/monitor/zabbix/compose.yaml' | grep -q 'pull_policy: never' || exit 1; done"
+check "alert、agent 的映像檔都在 images.lock" sh -c "for s in alert agent; do img=\$(sed -n \"/^  \$s:/,/^  [a-z]/p\" '$REPO/monitor/zabbix/compose.yaml' | awk '/image:/ {print \$2}'); grep -q \"^\$img \" '$REPO/monitor/zabbix/images.lock' || exit 1; done"
+check "zabbix-agent 不對外開埠" sh -c "! sed -n '/^  agent:/,/^  [a-z]/p' '$REPO/monitor/zabbix/compose.yaml' | grep -q ports"
+
+[ "$FAILED" = 0 ] && echo "全部通過" || { echo "有失敗"; exit 1; }

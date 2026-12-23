@@ -1,0 +1,475 @@
+import ipaddress
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+URL = os.environ.get("ZBX_URL", "http://web:8080/api_jsonrpc.php")
+SECRETS = os.environ.get("SECRETS_DIR", "/run/zabbix/secrets")
+CONFIG = os.environ.get("ALERT_CONFIG", "/run/zabbix/alert.env")
+GROUP = "Services"
+DNS_HOST = "Lab DNS"
+NAS_HOST = "NAS"
+SELF_HOST = "Zabbix server"
+SELF_TEMPLATE = "Zabbix server health"
+SELF_UNLINK = "Linux by Zabbix agent"
+MEDIA_NAME = "Lab syslog"
+ACTION_NAME = "Lab syslog: DNS, agent, uplink"
+OLD_MEDIA_NAME = "Lab mail"
+OLD_ACTION_NAME = "Lab mail: Average and above"
+SYSLOG_SCRIPT = "zabbix-syslog.sh"
+UPLINK_EVENT = "Lab uplink down"
+SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVERITY}\n"
+                  "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}")
+SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
+SECTIONS = ("dns", "nas", "self", "syslog")
+LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
+LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
+AVAILABILITY_DELAY = 10
+AGENT_UNAVAILABLE_AFTER = 60
+NODATA_MARGIN = 50
+AGENT_ITEM_TIMEOUT = "6s"
+MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
+
+
+class ApiError(Exception):
+    pass
+
+
+class Skip(Exception):
+    pass
+
+
+def die(msg):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def call(method, params, auth=None):
+    headers = {"Content-Type": "application/json-rpc"}
+    if auth:
+        headers["Authorization"] = "Bearer " + auth
+    body = json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}).encode()
+    req = urllib.request.Request(URL, body, headers)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = json.load(resp)
+    if "error" in data:
+        err = data["error"]
+        raise ApiError(f"{method}: {err.get('message')} {err.get('data')}")
+    return data["result"]
+
+
+def read_config():
+    conf = {}
+    try:
+        with open(CONFIG) as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return conf
+    except IsADirectoryError:
+        print(f"warning: {CONFIG} is a directory, not a file (docker creates one when the file is "
+              f"missing at container start); remove it and create the file. Using an empty config",
+              file=sys.stderr, flush=True)
+        return conf
+    for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep or not re.fullmatch(r"[A-Z0-9_]+", key):
+            die(f"{CONFIG}:{n}: expected KEY=VALUE")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        conf[key] = value
+    return conf
+
+
+def need(conf, *keys):
+    missing = [k for k in keys if not conf.get(k)]
+    if missing:
+        raise Skip(f"{', '.join(missing)} not set in {CONFIG}")
+    return [conf[k] for k in keys]
+
+
+def wait_api():
+    for _ in range(120):
+        try:
+            return call("apiinfo.version", {})
+        except (urllib.error.URLError, ConnectionError, TimeoutError, ApiError, ValueError):
+            time.sleep(5)
+    die(f"{URL} not reachable")
+
+
+def admin_login():
+    path = os.path.join(SECRETS, "admin_password")
+    try:
+        with open(path) as f:
+            password = f.read().strip()
+    except FileNotFoundError:
+        password = ""
+    except IsADirectoryError:
+        die(f"{path} is a directory, not a file (docker creates one when the file is missing at "
+            f"container start); remove it and put the Admin password file there")
+    if not password:
+        die(f"{path} is missing or empty")
+    for _ in range(LOGIN_TRIES):
+        try:
+            return call("user.login", {"username": "Admin", "password": password})
+        except ApiError:
+            time.sleep(LOGIN_RETRY_DELAY)
+    die("Admin login failed with admin_password (zabbix-setup has not run yet?)")
+
+
+def ensure_group(auth):
+    found = call("hostgroup.get", {"output": ["groupid"], "filter": {"name": GROUP}}, auth)
+    if found:
+        return found[0]["groupid"]
+    log(f"host group created: {GROUP}")
+    return call("hostgroup.create", {"name": GROUP}, auth)["groupids"][0]
+
+
+def refuse_unmanaged(name, found):
+    if found and MANAGED not in [{"tag": t["tag"], "value": t["value"]} for t in found[0]["tags"]]:
+        die(f"host {name} exists but has no tag managed-by=zabbix-alert; "
+            f"rename or delete it, or add that tag to let zabbix-alert manage it")
+
+
+def check_takeover(auth, names):
+    for name in names:
+        refuse_unmanaged(name, call("host.get", {"output": ["hostid"], "selectTags": ["tag", "value"],
+                                                 "filter": {"host": name}}, auth))
+
+
+def ensure_host(auth, name, macros, description):
+    found = call("host.get", {"output": ["hostid"], "selectHostGroups": ["groupid"],
+                              "selectTags": ["tag", "value"],
+                              "selectMacros": ["hostmacroid", "macro"],
+                              "filter": {"host": name}}, auth)
+    refuse_unmanaged(name, found)
+    groupid = ensure_group(auth)
+    if not found:
+        log(f"host created: {name}")
+        return call("host.create", {
+            "host": name, "description": description, "groups": [{"groupid": groupid}],
+            "tags": [MANAGED], "macros": [{"macro": k, "value": v} for k, v in macros.items()],
+        }, auth)["hostids"][0]
+    host = found[0]
+    hostid = host["hostid"]
+    groups = {g["groupid"] for g in host["hostgroups"]} | {groupid}
+    call("host.update", {"hostid": hostid, "description": description,
+                         "groups": [{"groupid": g} for g in sorted(groups)]}, auth)
+    current = {m["macro"]: m["hostmacroid"] for m in host["macros"]}
+    for macro, value in macros.items():
+        if macro in current:
+            call("usermacro.update", {"hostmacroid": current[macro], "value": value}, auth)
+        else:
+            call("usermacro.create", {"hostid": hostid, "macro": macro, "value": value}, auth)
+    return hostid
+
+
+def own(objects):
+    return [o for o in objects if o.get("templateid", "0") == "0" and o.get("flags", "0") == "0"]
+
+
+def sync_items(auth, hostid, items):
+    current = {i["key_"]: i["itemid"] for i in own(call("item.get", {
+        "output": ["itemid", "key_", "templateid", "flags"], "hostids": [hostid],
+        "inherited": False}, auth))}
+    keys = {i["key_"] for i in items}
+    for params in items:
+        if params["key_"] in current:
+            call("item.update", dict(params, itemid=current[params["key_"]]), auth)
+        else:
+            call("item.create", dict(params, hostid=hostid), auth)
+    stale = [i for k, i in current.items() if k not in keys]
+    if stale:
+        call("item.delete", stale, auth)
+
+
+def sync_triggers(auth, hostid, triggers):
+    current = {t["description"]: t["triggerid"] for t in own(call("trigger.get", {
+        "output": ["triggerid", "description", "templateid", "flags"], "hostids": [hostid],
+        "inherited": False}, auth))}
+    names = {t["description"] for t in triggers}
+    for params in triggers:
+        if params["description"] in current:
+            call("trigger.update", dict(params, triggerid=current[params["description"]]), auth)
+        else:
+            call("trigger.create", params, auth)
+    stale = [i for d, i in current.items() if d not in names]
+    if stale:
+        call("trigger.delete", stale, auth)
+
+
+def set_dependencies(auth, hostid, mapping):
+    if not mapping:
+        return
+    ids = {t["description"]: t["triggerid"] for t in own(call("trigger.get", {
+        "output": ["triggerid", "description", "templateid", "flags"], "hostids": [hostid],
+        "inherited": False}, auth))}
+    for dependent, parent in mapping.items():
+        call("trigger.update", {"triggerid": ids[dependent],
+                                "dependencies": [{"triggerid": ids[parent]}]}, auth)
+
+
+def simple(name, key, value_type, delay, units=""):
+    return {"name": name, "key_": key, "type": "3", "value_type": value_type, "delay": delay,
+            "units": units, "history": "7d", "trends": "0" if value_type == "4" else "365d"}
+
+
+def ensure_agent_interface(auth, hostid, dns, port):
+    params = {"type": "1", "main": "1", "useip": "0", "ip": "", "dns": dns, "port": port}
+    fields = ("interfaceid", "type", "main", "useip", "ip", "dns", "port")
+    current = call("host.get", {"output": ["hostid"], "hostids": [hostid],
+                                "selectInterfaces": "extend"}, auth)[0]["interfaces"]
+    ours = [i for i in current if i["type"] == "1" and i["main"] == "1"]
+    if ours:
+        params["interfaceid"] = ours[0]["interfaceid"]
+    others = [{k: i[k] for k in fields} | ({"details": i["details"]} if i["type"] == "2" else {})
+              for i in current if i not in ours]
+    call("host.update", {"hostid": hostid, "interfaces": others + [params]}, auth)
+    current = call("host.get", {"output": ["hostid"], "hostids": [hostid],
+                                "selectInterfaces": ["interfaceid", "type", "main"]}, auth)[0]["interfaces"]
+    return [i["interfaceid"] for i in current if i["type"] == "1" and i["main"] == "1"][0]
+
+
+def seconds(value, name):
+    m = re.fullmatch(r"([0-9]+)([smhd]?)", value)
+    if not m:
+        die(f"{name} must be a number with an optional s, m, h or d suffix")
+    return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
+def section_dns(auth, conf):
+    server, name, expect = need(conf, "LAB_DNS_SERVER", "LAB_DNS_NAME", "LAB_DNS_EXPECT")
+    delay = conf.get("LAB_DNS_INTERVAL", "1m")
+    nodata = conf.get("LAB_DNS_NODATA", "3m")
+    worst = seconds(delay, "LAB_DNS_INTERVAL") + AGENT_UNAVAILABLE_AFTER + AVAILABILITY_DELAY
+    if seconds(nodata, "LAB_DNS_NODATA") < worst + NODATA_MARGIN:
+        die(f"LAB_DNS_NODATA ({nodata}) must be at least LAB_DNS_INTERVAL ({delay}) + "
+            f"{AGENT_UNAVAILABLE_AFTER + AVAILABILITY_DELAY + NODATA_MARGIN}s: checker agent unavailable "
+            f"fires up to {worst}s after the last DNS value and must come before nodata")
+    try:
+        expect = str(ipaddress.IPv4Address(expect))
+    except ValueError:
+        die("LAB_DNS_EXPECT must be an IPv4 address (the check queries an A record)")
+    expect_re = "(^|[[:space:]])" + expect.replace(".", "[.]") + "([[:space:]]|$)"
+    hostid = ensure_host(auth, DNS_HOST, {
+        "{$LAB_DNS_SERVER}": server, "{$LAB_DNS_NAME}": name,
+        "{$LAB_DNS_EXPECT_RE}": expect_re, "{$LAB_DNS_NODATA}": nodata,
+    }, "Lab DNS checked by the zabbix-agent container next to the Zabbix server, managed by zabbix-alert.")
+    ifid = ensure_agent_interface(auth, hostid, conf.get("DNS_AGENT", "agent"), conf.get("DNS_AGENT_PORT", "10050"))
+    keys = {p: f"net.dns[{{$LAB_DNS_SERVER}},{{$LAB_DNS_NAME}},A,2,2,{p}]" for p in ("udp", "tcp")}
+    record = "net.dns.record[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]"
+    available = "zabbix[host,agent,available]"
+    sync_items(auth, hostid, [dict(i, type="0", interfaceid=ifid, timeout=AGENT_ITEM_TIMEOUT) for i in (
+        simple("DNS UDP answer", keys["udp"], "3", delay),
+        simple("DNS TCP answer", keys["tcp"], "3", delay),
+        simple("DNS A record", record, "4", delay),
+    )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")])
+    h = f"/{DNS_HOST}/"
+    agent_down = "Lab DNS: checker agent unavailable"
+    triggers = [{
+        "description": f"Lab DNS: no answer over {p.upper()}",
+        "expression": f"max({h}{keys[p]},#3)=0 or nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1",
+        "priority": "4",
+    } for p in ("udp", "tcp")]
+    triggers.append({
+        "description": agent_down,
+        "expression": f"last({h}{available})=0",
+        "priority": "4",
+    })
+    triggers.append({
+        "description": "Lab DNS: wrong answer",
+        "expression": f"find({h}{record},,\"regexp\",\"{{$LAB_DNS_EXPECT_RE}}\")=0",
+        "priority": "4",
+    })
+    sync_triggers(auth, hostid, triggers)
+    set_dependencies(auth, hostid, {f"Lab DNS: no answer over {p.upper()}": agent_down for p in ("udp", "tcp")})
+    log(f"dns: {DNS_HOST} with {len(triggers)} triggers")
+
+
+def section_nas(auth, conf):
+    (addr,) = need(conf, "NAS_ADDRESS")
+    ports = [p for p in re.split(r"[,\s]+", conf.get("NAS_TCP_PORTS", "")) if p]
+    for p in ports:
+        if not p.isdigit():
+            die(f"NAS_TCP_PORTS: bad port {p}")
+    delay = conf.get("NAS_INTERVAL", "1m")
+    hostid = ensure_host(auth, NAS_HOST, {"{$NAS_ADDRESS}": addr},
+                         "NAS checked by the Zabbix server, managed by zabbix-alert.")
+    ping = "icmpping[{$NAS_ADDRESS},3]"
+    items = [simple("ICMP ping", ping, "3", delay)]
+    h = f"/{NAS_HOST}/"
+    triggers = [{"description": "NAS: no ICMP reply",
+                 "expression": f"max({h}{ping},#3)=0", "priority": "4"}]
+    for p in ports:
+        key = f"net.tcp.service[tcp,{{$NAS_ADDRESS}},{p}]"
+        items.append(simple(f"TCP {p}", key, "3", delay))
+        triggers.append({"description": f"NAS: TCP {p} not answering",
+                         "expression": f"max({h}{key},#3)=0", "priority": "3"})
+    sync_items(auth, hostid, items)
+    sync_triggers(auth, hostid, triggers)
+    set_dependencies(auth, hostid, {f"NAS: TCP {p} not answering": "NAS: no ICMP reply" for p in ports})
+    log(f"nas: {NAS_HOST} with ping and {len(ports)} tcp port(s)")
+
+
+def template_id(auth, name):
+    found = call("template.get", {"output": ["templateid"], "filter": {"host": name}}, auth)
+    return found[0]["templateid"] if found else None
+
+
+def section_self(auth, conf):
+    host = call("host.get", {"output": ["hostid"], "selectParentTemplates": ["templateid"],
+                             "filter": {"host": SELF_HOST}}, auth)
+    if not host:
+        die(f"host {SELF_HOST} not found")
+    hostid = host[0]["hostid"]
+    linked = {t["templateid"] for t in host[0]["parentTemplates"]}
+    health = template_id(auth, SELF_TEMPLATE)
+    if not health:
+        die(f"template {SELF_TEMPLATE} not found")
+    if health not in linked:
+        call("host.massadd", {"hosts": [{"hostid": hostid}], "templates": [{"templateid": health}]}, auth)
+        log(f"self: linked {SELF_TEMPLATE}")
+    unlink = conf.get("SELF_UNLINK", SELF_UNLINK)
+    agent = template_id(auth, unlink) if unlink else None
+    if agent and agent in linked:
+        call("host.massremove", {"hostids": [hostid], "templateids_clear": [agent]}, auth)
+        log(f"self: unlinked and cleared {unlink}")
+    log(f"self: {SELF_HOST} has {SELF_TEMPLATE}")
+
+
+def syslog_host(conf):
+    (host,) = need(conf, "SYSLOG_HOST")
+    if not re.fullmatch(r"[0-9A-Za-z.:-]+", host):
+        die("SYSLOG_HOST may only contain letters, digits, '.', ':' and '-'")
+    low = host.lower()
+    loopback = low in ("localhost", "::", "0.0.0.0") or low.startswith("localhost.")
+    try:
+        addr = ipaddress.ip_address(low)
+        loopback = loopback or addr.is_loopback or addr.is_unspecified or (
+            isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None
+            and addr.ipv4_mapped.is_loopback)
+    except ValueError:
+        pass
+    if loopback:
+        die(f"SYSLOG_HOST must be the NAS LAN address, not a loopback address ({host}): "
+            f"the QNAP syslog server drops entries sent from 127.0.0.1")
+    port = conf.get("SYSLOG_PORT", "514")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        die("SYSLOG_PORT must be 1-65535")
+    return host, port
+
+
+def remove_old_mail(auth):
+    for a in call("action.get", {"output": ["actionid"], "filter": {"name": OLD_ACTION_NAME}}, auth):
+        call("action.delete", [a["actionid"]], auth)
+        log(f"syslog: removed old action {OLD_ACTION_NAME}")
+    for m in call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": OLD_MEDIA_NAME}}, auth):
+        call("mediatype.delete", [m["mediatypeid"]], auth)
+        log(f"syslog: removed old media type {OLD_MEDIA_NAME}")
+
+
+def section_syslog(auth, conf):
+    host, port = syslog_host(conf)
+    tz = conf.get("SYSLOG_TZ", "+00:00")
+    if not re.fullmatch(r"[+-][0-9]{2}:[0-9]{2}", tz):
+        die("SYSLOG_TZ must look like +08:00 (the NAS time zone; RFC 3164 has no offset)")
+    window = conf.get("SYSLOG_RATE_LIMIT", "600")
+    if not window.isdigit():
+        die("SYSLOG_RATE_LIMIT must be a number of seconds")
+    severity = conf.get("ALERT_MIN_SEVERITY", "average").lower()
+    if severity not in SEVERITY:
+        die(f"ALERT_MIN_SEVERITY must be one of {', '.join(SEVERITY)}")
+    remove_old_mail(auth)
+    params = {
+        "type": "1", "status": "0", "exec_path": SYSLOG_SCRIPT, "maxattempts": "3",
+        "attempt_interval": "10s",
+        "parameters": [{"sortorder": str(n), "value": v} for n, v in enumerate(
+            (host, port, window, tz, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
+        "message_templates": [
+            {"eventsource": "0", "recovery": r, "subject": subject, "message": SYSLOG_MESSAGE}
+            for r, subject in (("0", "PROBLEM"), ("1", "RECOVERY"))],
+    }
+    found = call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": MEDIA_NAME}}, auth)
+    if found:
+        mtid = found[0]["mediatypeid"]
+        call("mediatype.update", dict(params, mediatypeid=mtid), auth)
+    else:
+        mtid = call("mediatype.create", dict(params, name=MEDIA_NAME), auth)["mediatypeids"][0]
+        log(f"syslog: media type created: {MEDIA_NAME}")
+    admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
+                              "filter": {"username": "Admin"}}, auth)[0]
+    keep = [{k: m[k] for k in ("mediatypeid", "sendto", "active", "severity", "period")}
+            for m in admin["medias"] if m["mediatypeid"] != mtid]
+    call("user.update", {"userid": admin["userid"], "medias": keep + [{
+        "mediatypeid": mtid, "sendto": "syslog", "active": "0", "severity": "63",
+        "period": "1-7,00:00-24:00",
+    }]}, auth)
+    dns = call("host.get", {"output": ["hostid"], "filter": {"host": DNS_HOST}}, auth)
+    scope = [{"conditiontype": "3", "operator": "2", "value": UPLINK_EVENT, "formulaid": "B"}]
+    if dns:
+        scope.append({"conditiontype": "1", "operator": "0", "value": dns[0]["hostid"], "formulaid": "A"})
+    action = {
+        "eventsource": "0", "status": "0", "esc_period": "1h",
+        "pause_symptoms": "1", "pause_suppressed": "1",
+        "filter": {"evaltype": "3",
+                   "formula": ("(A or B)" if dns else "B") + " and C and D",
+                   "conditions": scope + [
+                       {"conditiontype": "4", "operator": "5", "value": SEVERITY[severity], "formulaid": "C"},
+                       {"conditiontype": "16", "operator": "11", "formulaid": "D"},
+                   ]},
+        "operations": [{"operationtype": "0", "esc_step_from": "1", "esc_step_to": "1",
+                        "opmessage": {"default_msg": "1", "mediatypeid": mtid},
+                        "opmessage_usr": [{"userid": admin["userid"]}]}],
+        "recovery_operations": [{"operationtype": "11", "opmessage": {"default_msg": "1"}}],
+    }
+    found = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION_NAME}}, auth)
+    if found:
+        call("action.update", dict(action, actionid=found[0]["actionid"]), auth)
+    else:
+        call("action.create", dict(action, name=ACTION_NAME), auth)
+        log(f"syslog: action created: {ACTION_NAME}")
+    log(f"syslog: {host}:{port} tcp, severity >= {severity}, "
+        f"{'Lab DNS and ' if dns else ''}uplink down, rate limit {window}s")
+
+
+def main():
+    args = sys.argv[1:] or ["all"]
+    wanted = SECTIONS if args == ["all"] else args
+    for a in wanted:
+        if a not in SECTIONS:
+            die(f"usage: zabbix-alert.py [all | {' | '.join(SECTIONS)} ...]")
+    conf = read_config()
+    log(f"Zabbix API {wait_api()}")
+    auth = admin_login()
+    check_takeover(auth, [h for n, h in (("dns", DNS_HOST), ("nas", NAS_HOST)) if n in wanted])
+    handlers = {"dns": section_dns, "nas": section_nas, "self": section_self, "syslog": section_syslog}
+    skipped = []
+    for name in wanted:
+        try:
+            handlers[name](auth, conf)
+        except Skip as e:
+            if args != ["all"]:
+                die(f"{name}: {e}")
+            log(f"skipped {name}: {e}")
+            skipped.append(name)
+    done = [n for n in wanted if n not in skipped]
+    log(f"alert done: {', '.join(done) or 'nothing'}" + (f" (skipped {', '.join(skipped)})" if skipped else ""))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ApiError as e:
+        die(str(e))
