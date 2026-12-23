@@ -122,7 +122,7 @@ chmod 600 "$f"'
 
 R_DEL='set -e; umask 077
 f="$HOME/.ssh/authorized_keys"
-awk -v b="$2" "{for(i=1;i<=NF;i++) if(\$i==b) f=1} END{exit !f}" "$f" || { echo "authorized_keys 沒有新 key,不移除" >&2; exit 3; }
+awk -v b="$2" "{for(i=1;i<=NF;i++) if(\$i==b) f=1} END{exit !f}" "$f" || { echo "authorized_keys 沒有要保留的 key,不移除" >&2; exit 3; }
 t="$(mktemp "$f.tmp.XXXXXX")"; trap '"'"'rm -f "$t"'"'"' EXIT
 awk -v b="$1" "{for(i=1;i<=NF;i++) if(\$i==b) next} {print}" "$f" > "$t"
 chmod 600 "$t"; mv -f "$t" "$f"'
@@ -162,9 +162,18 @@ rotate() {
         return 0
     fi
     log "用舊 key 登入,加入新 key ${nfp}"
-    remote "$OLD_KEY" "$ofp" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)" | sed 's/^/    /'
+    local added
+    added="$(remote "$OLD_KEY" "$ofp" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)")"
+    printf '%s\n' "$added" | sed 's/^/    /'
     log "用新 key 登入確認"
-    login_ok "$NEW_KEY" "$nfp" || die "新 key(${nfp})登入不了,沒有移除任何 key;舊 key 還能用,請檢查新 key"
+    if ! login_ok "$NEW_KEY" "$nfp"; then
+        if [ "$added" = "加入新 key" ]; then
+            remote "$OLD_KEY" "$ofp" "$R_DEL" "$nbody" "$obody" \
+                || die "新 key(${nfp})登入不了,拿掉剛加入的新公鑰也失敗;舊 key 還能用,請手動檢查 authorized_keys"
+            die "新 key(${nfp})登入不了,已拿掉剛加入的新公鑰,舊 key 沒有動;請檢查新 key 的私鑰與公鑰是否成對"
+        fi
+        die "新 key(${nfp})登入不了,沒有移除任何 key(新公鑰原本就在 authorized_keys);舊 key 還能用,請檢查新 key"
+    fi
     log "用新 key 登入,移除舊 key ${ofp}"
     remote "$NEW_KEY" "$nfp" "$R_DEL" "$obody" "$nbody" || die "移除舊 key 失敗"
     login_ok "$NEW_KEY" "$nfp" || die "移除舊 key 之後新 key 登入不了,請用 authorized_keys.bak-$(date +%Y%m%d) 還原"
