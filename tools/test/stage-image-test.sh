@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+. ./fakes.sh
+
+stage() { SSH="$WORK/bin/fake-ssh" bash ../stage-image.sh "$@"; }
+
+registry_add "$D1" "$I1"
+registry_add "$D2" "$I2"
+
+out="$(stage lock "$R1@$D1")"
+check "lock 印出 name:tag、digest、image ID" "$R1 $D1 $I1" "$out"
+check "lock 依 digest 拉，預設平台 linux/amd64" 1 "$(count "pull --platform linux/amd64 $R1@$D1" "$WORK/local.log")"
+check "lock 不留暫存檔" 0 "$(ls -A "$WORK/tmp" | wc -l)"
+
+out="$(stage lock --platform linux/arm64 "$R2@$D2")"
+check "lock 可指定平台" 1 "$(count "pull --platform linux/arm64 $R2@$D2" "$WORK/local.log")"
+check "lock 指定平台時輸出正確" "$R2 $D2 $I2" "$out"
+
+check "lock 沒有 digest 時結束碼 2" 2 "$(stage lock "$R1" >/dev/null 2>&1; echo $?)"
+check "lock 拉不到時失敗" 1 "$(stage lock "$R1@sha256:$(printf '9%.0s' $(seq 64))" >/dev/null 2>&1; echo $?)"
+
+printf '%s %s %s\n%s %s %s\n' "$R1" "$D1" "$I1" "$R2" "$D2" "$I2" > "$WORK/locks/a.lock"
+printf '%s %s %s\n' "$R1" "$D1" "$I1" > "$WORK/locks/one.lock"
+
+check "沒給 --nas 時結束碼 2" 2 "$(stage "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
+check "沒給 lock 檔時結束碼 2" 2 "$(stage --nas nas >/dev/null 2>&1; echo $?)"
+check "lock 檔不存在時結束碼 2" 2 "$(stage --nas nas -y "$WORK/locks/none.lock" >/dev/null 2>&1; echo $?)"
+
+printf '%s %s\n' "$R1" "$D1" > "$WORK/locks/bad.lock"
+reset_nas
+check "lock 檔格式錯誤時結束碼 2" 2 "$(stage --nas nas -y "$WORK/locks/bad.lock" >/dev/null 2>&1; echo $?)"
+check "lock 檔格式錯誤時不拉映像檔" 0 "$(count pull "$WORK/local.log")"
+printf '%s@%s %s %s\n' "$R1" "$D1" "$D1" "$I1" > "$WORK/locks/bad2.lock"
+check "lock 的名稱帶 digest 時結束碼 2" 2 "$(stage --nas nas -y "$WORK/locks/bad2.lock" >/dev/null 2>&1; echo $?)"
+
+reset_nas
+out="$(stage --nas nas --dry-run "$WORK/locks/a.lock")"
+check "dry-run 不拉映像檔" 0 "$(count pull "$WORK/local.log")"
+check "dry-run 不 load" 0 "$(count load "$WORK/nas.log")"
+check "dry-run 列出要搬的映像檔" yes "$(has "$R2" "$out")"
+
+reset_nas
+check "回答 n 時取消" 1 "$(echo n | stage --nas nas "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
+check "取消時不 load" 0 "$(count load "$WORK/nas.log")"
+
+reset_nas
+stage --nas nas -y "$WORK/locks/a.lock" >/dev/null
+check "搬完後 NAS 上 $R1 的 ID 正確" "$I1" "$(nas_id "$R1")"
+check "搬完後 NAS 上 $R2 的 ID 正確" "$I2" "$(nas_id "$R2")"
+check "依 digest 拉" 1 "$(count "pull --platform linux/amd64 $R1@$D1" "$WORK/local.log")"
+check "拉完標成 name:tag 再 save" 1 "$(count "tag $R1@$D1 $R1" "$WORK/local.log")"
+check "save 用 name:tag" 1 "$(count "save $R1" "$WORK/local.log")"
+check "搬完不留暫存檔" 0 "$(ls -A "$WORK/tmp" | wc -l)"
+
+rm -f "$WORK/local.log" "$WORK/nas.log"
+out="$(stage --nas nas -y "$WORK/locks/a.lock")"
+check "重跑且 NAS 上已正確：不拉" 0 "$(count pull "$WORK/local.log")"
+check "重跑且 NAS 上已正確：不 load" 0 "$(count load "$WORK/nas.log")"
+check "重跑且 NAS 上已正確：提示不需要變更" yes "$(has 不需要變更 "$out")"
+
+echo "sha256:$(printf 'c%.0s' $(seq 64))" > "$WORK/nas/$(key "$R1")"
+rm -f "$WORK/local.log" "$WORK/nas.log"
+stage --nas nas -y "$WORK/locks/a.lock" >/dev/null
+check "NAS 上 ID 不符時重新搬" "$I1" "$(nas_id "$R1")"
+check "只重搬不符的那個" 1 "$(count load "$WORK/nas.log")"
+
+reset_nas
+registry_add "$D1" "sha256:$(printf 'd%.0s' $(seq 64))"
+check "拉下來的 ID 和 lock 不同時失敗" 1 "$(stage --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+check "ID 不同時不 load" 0 "$(count load "$WORK/nas.log")"
+check "失敗時不留暫存檔" 0 "$(ls -A "$WORK/tmp" | wc -l)"
+registry_add "$D1" "$I1"
+
+reset_nas
+touch "$WORK/nas-corrupt"
+check "load 後 NAS 上的 ID 不符時失敗" 1 "$(stage --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+
+reset_nas
+SSH="$WORK/bin/fake-ssh -o X=Y" bash ../stage-image.sh --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "SSH 可帶選項" "$I1" "$(nas_id "$R1")"
+
+reset_nas
+stage --nas nas -y --platform linux/arm64 "$WORK/locks/one.lock" >/dev/null
+check "--platform 傳給 pull" 1 "$(count "pull --platform linux/arm64" "$WORK/local.log")"
+
+reset_nas
+touch "$WORK/no-cs"
+check "NAS 上找不到 Container Station 時失敗" 1 "$(stage --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+DOCKER="$WORK/qpkg/bin/docker" SSH="$WORK/bin/fake-ssh" bash ../stage-image.sh --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "有 DOCKER 時不用找 Container Station" "$I1" "$(nas_id "$R1")"
+rm -f "$WORK/no-cs"
+
+exit "$FAILED"
