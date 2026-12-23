@@ -36,16 +36,28 @@ local function meta_for(path)
     return m
 end
 
+local prefixes = {
+    "^%d%d%d%d[-/]%d%d[-/]%d%d[ T]%d%d:%d%d:%d%d[%.,]?%d*Z?",
+    "^[+-]%d%d:?%d%d%f[%s]",
+    "^%u%u%u%u?%f[%s]",
+    "^%[%d+%]",
+    "^%[%d%d%-%a%a%a%-%d%d%d%d %d%d:%d%d:%d%d%]",
+    "^%d+:%d%d%d%d%d%d%d%d:%d%d%d%d%d%d%.%d+",
+    "^time=%S+",
+    "^ts=%S+",
+}
+
 local markers = {
-    { "%[EMERG%]", 0 }, { "%[emerg%]", 0 },
-    { "%[ALERT%]", 1 }, { "%[alert%]", 1 },
-    { "%[CRIT%]", 2 }, { "%[crit%]", 2 }, { "%[CRITICAL%]", 2 },
-    { "%f[%w]PANIC:", 2 }, { "%f[%w]FATAL:", 2 }, { "%[FATAL%]", 2 }, { "%[fatal%]", 2 },
-    { "%[ERROR%]", 3 }, { "%[error%]", 3 }, { "%f[%w]ERROR:", 3 },
-    { "%[WARNING%]", 4 }, { "%[WARN%]", 4 }, { "%[warn%]", 4 }, { "%f[%w]WARNING:", 4 },
-    { "%[NOTICE%]", 5 }, { "%[notice%]", 5 }, { "%f[%w]NOTICE:", 5 },
-    { "%[INFO%]", 6 }, { "%[info%]", 6 }, { "%f[%w]LOG:", 6 }, { "%f[%w]INFO:", 6 },
-    { "%[DEBUG%]", 7 }, { "%[debug%]", 7 }, { "%f[%w]DEBUG:", 7 },
+    { "^%[EMERG%]", 0 }, { "^%[emerg%]", 0 },
+    { "^%[ALERT%]", 1 }, { "^%[alert%]", 1 },
+    { "^%[CRIT%]", 2 }, { "^%[crit%]", 2 }, { "^%[CRITICAL%]", 2 },
+    { "^PANIC:", 2 }, { "^FATAL:", 2 }, { "^%[FATAL%]", 2 }, { "^%[fatal%]", 2 },
+    { "^%[ERROR%]", 3 }, { "^%[error%]", 3 }, { "^ERROR:", 3 }, { "^error:", 3 },
+    { "^Traceback %(most recent call last%):", 3 }, { "^[%w_-]+ failed:", 3 },
+    { "^%[WARNING%]", 4 }, { "^%[WARN%]", 4 }, { "^%[warn%]", 4 }, { "^WARNING:", 4 }, { "^warning:", 4 },
+    { "^%[NOTICE%]", 5 }, { "^%[notice%]", 5 }, { "^NOTICE:", 5 },
+    { "^%[INFO%]", 6 }, { "^%[info%]", 6 }, { "^LOG:", 6 }, { "^INFO:", 6 },
+    { "^%[DEBUG%]", 7 }, { "^%[debug%]", 7 }, { "^DEBUG:", 7 },
 }
 
 local keyword_levels = {
@@ -53,40 +65,72 @@ local keyword_levels = {
     err = 3, error = 3, warn = 4, warning = 4, notice = 5, info = 6, debug = 7, trace = 7,
 }
 
-local function keyword_level(msg)
-    local best_pos, best
-    local patterns = { "%f[%w]level=\"?(%a+)", "\"level\"%s*:%s*\"(%a+)\"" }
-    for _, p in ipairs(patterns) do
-        local s, _, word = string.find(msg, p)
-        if s and (not best_pos or s < best_pos) then
-            local lv = keyword_levels[string.lower(word)]
-            if lv then
-                best_pos, best = s, lv
+local downgrades = {
+    { "^%[ERROR%] plugin/errors:", 4 },
+    { "^%[error%] %d+#%d+: %*%d+ open%(%) \".-\" failed %(2:", 4 },
+    { "^%[error%] %d+#%d+: %*%d+ access forbidden by rule", 4 },
+    { "^%[error%] %d+#%d+: %*%d+ directory index of \".-\" is forbidden", 4 },
+}
+
+local function strip_prefix(msg)
+    local rest = msg
+    for _ = 1, 8 do
+        rest = string.gsub(rest, "^%s+", "")
+        local cut = false
+        for _, p in ipairs(prefixes) do
+            local s, e = string.find(rest, p)
+            if s then
+                rest = string.sub(rest, e + 1)
+                cut = true
+                break
+            end
+        end
+        if not cut then
+            break
+        end
+    end
+    return rest
+end
+
+local function structured_level(head)
+    local word
+    if string.find(head, "^{") then
+        word = string.match(head, "\"level\"%s*:%s*\"(%a+)\"")
+    elseif string.find(head, "^[%w_.]+=") then
+        word = string.match(head, "^level=\"?(%a+)") or string.match(head, "%slevel=\"?(%a+)")
+    end
+    if word then
+        return keyword_levels[string.lower(word)]
+    end
+    return nil
+end
+
+local function severity_of(msg)
+    if string.find(msg, "^%S+ %- %S+ %[") then
+        return 6
+    end
+    local head = strip_prefix(msg)
+    local level = structured_level(head)
+    if level then
+        return level
+    end
+    for _, m in ipairs(markers) do
+        if string.find(head, m[1]) then
+            level = m[2]
+            break
+        end
+    end
+    if level == nil then
+        return 6
+    end
+    if level == 3 then
+        for _, d in ipairs(downgrades) do
+            if string.find(head, d[1]) then
+                return d[2]
             end
         end
     end
-    return best_pos, best
-end
-
-local function project_is_dns(project)
-    return string.match(project, "dns$") ~= nil
-end
-
-local function severity_of(msg, project)
-    local best_pos, best = keyword_level(msg)
-    for _, m in ipairs(markers) do
-        local s = string.find(msg, m[1])
-        if s and (not best_pos or s < best_pos) then
-            best_pos, best = s, m[2]
-        end
-    end
-    if best == nil then
-        return 6
-    end
-    if best == 3 and project_is_dns(project) and string.find(msg, "plugin/errors:", 1, true) then
-        return 4
-    end
-    return best
+    return level
 end
 
 function enrich(tag, ts, record)
@@ -96,13 +140,14 @@ function enrich(tag, ts, record)
     end
     local msg = record["log"] or ""
     msg = string.gsub(msg, "[\r\n]+$", "")
-    if msg == "" then
+    msg = string.gsub(msg, "%c", " ")
+    if string.find(msg, "^%s*$") then
         return -1, ts, record
     end
     return 1, ts, {
         log = msg,
         container = m.name,
         program = m.name,
-        severity = severity_of(msg, m.project),
+        severity = severity_of(msg),
     }
 end

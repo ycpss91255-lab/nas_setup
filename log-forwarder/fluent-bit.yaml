@@ -6,6 +6,7 @@ service:
   storage.path: /fluent-bit/state/buffer
   storage.sync: normal
   storage.backlog.mem_limit: 16M
+  storage.max_chunks_up: 16
 
 pipeline:
   inputs:

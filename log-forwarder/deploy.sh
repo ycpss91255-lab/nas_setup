@@ -24,7 +24,7 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --nas) NAS="${2:-}"; shift 2 ;;
+        --nas) [ $# -ge 2 ] || { usage >&2; exit 2; }; NAS="$2"; shift 2 ;;
         -y|--yes) YES=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -80,25 +80,33 @@ if [ "$YES" -ne 1 ]; then
     case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
 fi
 
-remote "mkdir -p '$REMOTE_DIR/state'"
+remote "mkdir -p '$REMOTE_DIR'"
 for f in "${CHANGED[@]}"; do
     upload "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$f"
 done
 
 if [ "${#CHANGED[@]}" -gt 0 ]; then
-    remote "cd '$REMOTE_DIR' && '$DOCKER' compose -f compose.yaml up -d --force-recreate"
+    remote "cd '$REMOTE_DIR' && LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d --force-recreate"
 else
-    remote "cd '$REMOTE_DIR' && '$DOCKER' compose -f compose.yaml up -d"
+    remote "cd '$REMOTE_DIR' && LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d"
 fi
 
+state() { remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true; }
+restarts() { remote "'$DOCKER' inspect -f '{{.RestartCount}}' log-forwarder 2>/dev/null" || true; }
+fail() {
+    echo "$1,最後的紀錄:" >&2
+    remote "'$DOCKER' logs --tail 30 log-forwarder" >&2 || true
+    exit 1
+}
 for _ in $(seq 1 15); do
-    RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
+    RUNNING="$(state)"
     [ "$RUNNING" = "true" ] && break
     sleep 2
 done
-if [ "$RUNNING" != "true" ]; then
-    echo "log-forwarder 沒有在執行，最後的紀錄:" >&2
-    remote "'$DOCKER' logs --tail 30 log-forwarder" >&2 || true
-    exit 1
-fi
+[ "$RUNNING" = "true" ] || fail "log-forwarder 沒有在執行"
+BEFORE="$(restarts)"
+sleep "${READY_WAIT:-15}"
+RUNNING="$(state)"
+AFTER="$(restarts)"
+[ "$RUNNING" = "true" ] && [ "$BEFORE" = "$AFTER" ] || fail "log-forwarder 啟動後一直重啟(設定可能有錯)"
 echo "log-forwarder 已在執行。到 NAS 網頁 Syslog 伺服器 → Syslog 檢視器確認收到容器的紀錄(見 README「部署後確認」)。"
