@@ -191,3 +191,14 @@ body() { cut -d' ' -f2 "$1"; }
     [ "$(stat -c '%a %U' "$AK")" = "600 alice" ]
 }
 
+@test "admin-key:新 key 登入不了時，這次加進去的新公鑰會拿掉" {
+    ssh-keygen -q -t ed25519 -N '' -C wrong -f "$T/wrong"
+    cp "$T/wrong.pub" "$T/new.pub"
+    run rotate
+    echo "$output"
+    [ "$status" -ne 0 ]
+    not grep -qF "$(body "$T/wrong.pub")" "$AK"
+    grep -qF "$(body "$T/old.pub")" "$AK"
+    login "$T/old"
+}
+
