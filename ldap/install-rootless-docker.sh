@@ -36,7 +36,7 @@ here 會做的事:
   - /etc/profile.d/rootless-docker.sh:rootless 帳號登入時設定 DOCKER_HOST
   - /etc/systemd/system/user@.service.d/rootless-docker-prepare.conf:每個帳號的 user manager 啟動前(root、systemd 的乾淨環境)
     配 subuid/subgid、建 data-root、預設開 linger(登出後容器繼續跑)
-  - 不改 nvidia-container-toolkit 的設定;GPU 機器只回報 rootless 還不支援 --gpus
+  - 不改 nvidia-container-toolkit 的設定;GPU 機器提示用法(已用 gpu/install-rootless-gpu.sh 設定:--device nvidia.com/gpu=all;還沒:請管理員設定)
 TXT
     exit "${1:-1}"
 }
@@ -209,6 +209,28 @@ gpu_kind() {
     fi
 }
 
+GPU_TMPFILES=/etc/tmpfiles.d/nas-rootless-gpu.conf
+CDI_DIRS=(/etc/cdi /var/run/cdi)
+
+rootless_gpu_ready() {
+    local d f
+    [ -f "$GPU_TMPFILES" ] || return 1
+    for d in "${CDI_DIRS[@]}"; do
+        for f in "$d"/*.yaml "$d"/*.json; do
+            [ -f "$f" ] && grep -q 'nvidia.com/gpu' "$f" && return 0
+        done
+    done
+    return 1
+}
+
+gpu_hint() {
+    if rootless_gpu_ready; then
+        echo "GPU:rootless 用 docker run --device nvidia.com/gpu=all(CDI)"
+    else
+        echo "GPU:rootless 的 GPU 還沒設定,請管理員執行 gpu/install-rootless-gpu.sh here(rootful 與 k3s 的 GPU 不受影響)"
+    fi
+}
+
 docker_pkg() {
     local d p; d="$(command -v dockerd 2>/dev/null)" || return 1
     for p in "$(readlink -f "$d")" "$d"; do
@@ -336,7 +358,7 @@ here_main() {
     write_if_changed "$PROFILE" 644 "$(profile_text)" || true
     [ "$changed" -eq 0 ] || systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     case "$(gpu_kind)" in
-        nvidia|jetson) warn "這台有 NVIDIA GPU:rootless 尚未支援 --gpus(沒有改 ${NV_CONF},rootful 與 k3s 的 GPU 不受影響)" ;;
+        nvidia|jetson) log "這台有 NVIDIA GPU,$(gpu_hint);沒有改 ${NV_CONF}" ;;
     esac
     log "$(hostname) 完成。LDAP 帳號下次啟動 user manager(登入)時配 subuid/subgid、開 linger,第一次執行 docker 時啟動自己的 daemon。"
     log "rootful socket 要另外用 install-docker-access.sh remove 拿掉 LDAP 群組的 ACL"
@@ -475,7 +497,7 @@ check_main() {
     [ "$v" != 0 ] || r_ng "user.max_user_namespaces 是 0,不能建立 user namespace"
     v="$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || true)"
     [ "$v" != 0 ] || r_ng "kernel.unprivileged_userns_clone 是 0,一般帳號不能建立 user namespace"
-    case "$(gpu_kind)" in nvidia|jetson) r_info "GPU:rootless 尚未支援 --gpus,要用 GPU 請找管理員(rootful 不受影響)" ;; esac
+    case "$(gpu_kind)" in nvidia|jetson) r_info "$(gpu_hint)" ;; esac
     [ -z "$USER_NAME" ] || check_user "$USER_NAME" "$sock"
     return "$R_FAIL"
 }

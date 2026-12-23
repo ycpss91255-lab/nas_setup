@@ -403,7 +403,7 @@ sudo bash install-rootless-docker.sh remove
 | cgroup 委派 | `/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf`:`Delegate=cpu cpuset io memory pids`,新的 user manager 才生效 | #64 決定 3、#203 沒有 cpuset/io |
 | `DOCKER_HOST` | `/etc/profile.d/rootless-docker.sh` 對 rootless 帳號設成 `unix:///run/user/<uid>/docker.sock`;已經有 `DOCKER_HOST` 時不動 | |
 | `docker` 指令 | `/usr/local/bin/docker` 連到 `/usr/local/sbin/lab-rootless-docker`:rootless 帳號沒設 `DOCKER_HOST`/`DOCKER_CONTEXT` 時指向自己的 socket,socket 不在就 `systemctl --user enable --now docker` 再等 socket;其他帳號(root、管理帳號)直接執行 `/usr/bin/docker` | |
-| GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);有 GPU 的機器 `here`/`check` 只回報 rootless 還不支援 `--gpus` | 未實測 |
+| GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86 實機 OK |
 | AppArmor | 不改。Ubuntu 26.04 的 `apparmor` 套件內建 `/etc/apparmor.d/rootlesskit`(路徑 `/usr/bin/rootlesskit`),`kernel.apparmor_restrict_unprivileged_userns=1` 時不用調整就能啟動;`check` 只回報狀態 | #64 實測 |
 
 ## 套件來源
@@ -453,20 +453,20 @@ sudo bash install-rootless-docker.sh remove
 | 1024 以下的 port | 開不了(#203 實測 80 不行、8080 可以) |
 | `--network host` | 進的是 RootlessKit 的 network namespace,看不到主機網卡(#64 實測:容器裡只看得到 RootlessKit 的 `tap0`,位址是 slirp4netns 內建的私有網段);docker 29.5 以前都是這樣 |
 | ROS 2 跨機器 | multicast discovery 不通;CycloneDDS `Peers` + `ExternalNetworkAddress` + 固定 `ParticipantIndex` + publish UDP port 才通(#64 實測) |
-| GPU | 還不支援 `--gpus`(見上);要用 GPU 的工作暫時找管理員 |
+| GPU | 用 `--device nvidia.com/gpu=all`;docker 29.2 以前的機器 `--gpus all` 不走 CDI,rootless 會失敗 |
 | 儲存 | 每人一份 image 與 overlay 儲存在 `/var/lib/rootless-docker/<uid>`,不和 rootful 或其他人共用(#65:`ros:jazzy` 每人約 1.24 GiB)。磁碟用量算在 `/var`,不在家目錄,用 `sudo du -sh /var/lib/rootless-docker/*` 看 |
 | `daemon.json` | 不要在 `~/.config/docker/daemon.json` 設 `data-root`:和 unit 的 `--data-root` 衝突,dockerd 會起不來 |
 | 自己跑過 setuptool | `~/.config/systemd/user/docker.service` 會蓋過系統的 unit(data-root 回到 `~/.local/share/docker`);刪掉那個檔案再 `systemctl --user daemon-reload` |
 | `DOCKER_HOST` | 只有 login shell 會讀 `/etc/profile.d`(已設 `DOCKER_HOST` 或 `DOCKER_CONTEXT` 時不動);fish、非 login shell、IDE 直接連 socket 的工具要自己設 `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`。`docker` 指令本身不受影響(包裝程式會設) |
 | 限制資源 | `--memory`、`--cpus` 要 cgroup 委派;委派設定在使用者下次啟動 user manager(全部登出再登入)後生效 |
 | 連續重啟 | 60 秒內 restart 超過 3 次會 `start-limit-hit`,先 `systemctl --user reset-failed docker`(#65) |
-| 未實測 | GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
+| 未實測 | Jetson 的 GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 
 1. 先在一台 NUC pilot(獨立審查之後):`here`,用一個測試 LDAP 帳號登入 → `docker run --rm busybox true`、`docker compose`、`--memory`,`check --user` 全部 OK。
 2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。`monitor/client` 的 node-exporter 腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`(rootful),不會被包裝程式導到執行帳號的 rootless daemon(#242 審查 B-H4)。
-3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 暫時不能用 rootless、舊容器在 rootful 上(由管理員協助搬)。另外說明轉換空窗:第 5 步拿掉 ACL 後,已登入的人要重新登入(配 subuid)再執行 `docker`,才會有自己的 rootless daemon。
+3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 用 `--device nvidia.com/gpu=all`、舊容器在 rootful 上(由管理員協助搬)。另外說明轉換空窗:第 5 步拿掉 ACL 後,已登入的人要重新登入(配 subuid)再執行 `docker`,才會有自己的 rootless daemon。
 4. 每台執行 `here`(或 `onboard --from rootless --until docker`,onboard 先裝 rootless 再拿掉 ACL)。
 5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,已登入的 LDAP 帳號立刻不能用 rootful socket,不用重新登入;在 rootful 上的容器繼續跑,由管理帳號管理。
 6. `verify`(或 `check --user`)確認 LDAP 帳號碰不到 rootful socket、自己的 daemon 有回應。
