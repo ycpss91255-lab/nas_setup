@@ -17,11 +17,12 @@ chrony:
   - 寫入 /etc/chrony/sources.d/nas.sources,只有一行 server <NAS> iburst
   - sources.d 其他 *.sources 改名為 *.bak-<日期>(不會被讀)
   - chrony.conf 裡的 pool/server/peer 與 DHCP 來源目錄(/run/chrony-dhcp)停用,原檔留 .bak-<日期>
-  - chrony.conf 沒有讀 /etc/chrony/sources.d 時停止,不修改
+  - chrony.conf 與它的 confdir 裡的設定檔都會檢查
+  - 都沒有讀 /etc/chrony/sources.d 時停止,不修改
 systemd-timesyncd:
   - 寫入排序在最後的 /etc/systemd/timesyncd.conf.d/zz-nas.conf
-  - NTP= 與 FallbackNTP= 都設成 NAS(舊版 systemd 的空白 FallbackNTP= 清不掉內建來源,
-    廠商的 drop-in 也可能排在前面蓋掉設定)
+  - NTP= 與 FallbackNTP= 先寫空值清掉前面設定檔累加的來源,再設成 NAS
+    (舊版 systemd 的空白 FallbackNTP= 清不掉內建來源,所以備用來源也設成 NAS)
 TXT
     exit "${1:-1}"
 }
@@ -59,10 +60,19 @@ parse() {
 
 backup_once() { [ -e "$1.bak-$STAMP" ] || cp -a "$1" "$1.bak-$STAMP"; }
 
+chrony_files() {
+    echo "$CHRONY_CONF"
+    local d f
+    while read -r d; do
+        for f in "$d"/*.conf; do [ -f "$f" ] && echo "$f"; done
+    done < <(awk '$1=="confdir"{for(i=2;i<=NF;i++) print $i}' "$CHRONY_CONF")
+}
+
 chrony_here() {
     [ -f "$CHRONY_CONF" ] || die "找不到 $CHRONY_CONF"
-    grep -Eq "^[[:space:]]*sourcedir[[:space:]]+${CHRONY_DIR}/?([[:space:]]|$)" "$CHRONY_CONF" \
-        || die "$CHRONY_CONF 沒有讀 ${CHRONY_DIR}(sourcedir),請手動改成只向 NAS 校時"
+    mapfile -t confs < <(chrony_files)
+    grep -Eqs "^[[:space:]]*sourcedir[[:space:]]+${CHRONY_DIR}/?([[:space:]]|$)" "${confs[@]}" \
+        || die "$CHRONY_CONF(含 confdir)沒有讀 ${CHRONY_DIR}(sourcedir),請手動改成只向 NAS 校時"
     local changed=0 f want="server ${SERVER} iburst"
     if [ "$(cat "$CHRONY_DIR/nas.sources" 2>/dev/null)" != "$want" ]; then
         log "寫入 $CHRONY_DIR/nas.sources:$want"
@@ -70,19 +80,21 @@ chrony_here() {
         changed=1
     fi
     for f in "$CHRONY_DIR"/*.sources; do
-        [ -e "$f" ] && [ "$f" != "$CHRONY_DIR/nas.sources" ] || continue
+        [ -e "$f" ] || continue
+        [ "$f" != "$CHRONY_DIR/nas.sources" ] || continue
         log "停用其他來源:$f -> $f.bak-$STAMP"
         [ "$DRY" -eq 1 ] || mv "$f" "$f.bak-$STAMP"
         changed=1
     done
-    if grep -Eq '^[[:space:]]*((pool|server|peer)[[:space:]]|sourcedir[[:space:]]+/run/chrony-dhcp)' "$CHRONY_CONF"; then
-        log "$CHRONY_CONF:停用 pool/server/peer 與 DHCP 來源(原檔備份 $CHRONY_CONF.bak-$STAMP)"
+    for f in "${confs[@]}"; do
+        grep -Eq '^[[:space:]]*((pool|server|peer)[[:space:]]|sourcedir[[:space:]]+/run/chrony-dhcp)' "$f" || continue
+        log "$f:停用 pool/server/peer 與 DHCP 來源(原檔備份 $f.bak-$STAMP)"
         if [ "$DRY" -eq 0 ]; then
-            backup_once "$CHRONY_CONF"
-            sed -i -E 's@^([[:space:]]*((pool|server|peer)[[:space:]]|sourcedir[[:space:]]+/run/chrony-dhcp))@#onboard-off \1@' "$CHRONY_CONF"
+            backup_once "$f"
+            sed -i -E 's@^([[:space:]]*((pool|server|peer)[[:space:]]|sourcedir[[:space:]]+/run/chrony-dhcp))@#onboard-off \1@' "$f"
         fi
         changed=1
-    fi
+    done
     if [ "$changed" -eq 1 ]; then
         log "重新啟動 chrony"
         [ "$DRY" -eq 1 ] || systemctl restart chrony 2>/dev/null || systemctl restart chronyd
@@ -92,7 +104,7 @@ chrony_here() {
 }
 
 timesyncd_here() {
-    local want; want="$(printf '[Time]\nNTP=%s\nFallbackNTP=%s' "$SERVER" "$SERVER")"
+    local want; want="$(printf '[Time]\nNTP=\nNTP=%s\nFallbackNTP=\nFallbackNTP=%s' "$SERVER" "$SERVER")"
     if [ "$(cat "$TSD_FILE" 2>/dev/null)" = "$want" ]; then
         log "systemd-timesyncd 已經只向 ${SERVER} 校時,不用改"
         return 0
@@ -123,11 +135,26 @@ chrony_check() {
     echo "chrony 已向 ${SERVER}(${sel})同步,沒有其他來源"
 }
 
+only_server() {
+    local x
+    for x in $1; do grep -qxF "$x" <(server_ips; echo "$SERVER") || return 1; done
+}
+
 timesyncd_check() {
-    local addr="" sync=""
+    local addr="" sync="" lists sys fb link
     grep -qx "NTP=${SERVER}" "$TSD_FILE" 2>/dev/null || { echo "$TSD_FILE 沒有設定 NTP=${SERVER}"; return 1; }
-    addr="$(timedatectl show-timesync -p ServerAddress --value 2>/dev/null || true)"
-    [ -n "$addr" ] || addr="$(timedatectl timesync-status 2>/dev/null | awk '$1=="Server:"{print $2; exit}' || true)"
+    lists="$(timedatectl show-timesync -p SystemNTPServers -p FallbackNTPServers -p LinkNTPServers -p ServerAddress 2>/dev/null || true)"
+    if [ -n "$lists" ]; then
+        sys="$(sed -n 's/^SystemNTPServers=//p' <<< "$lists")"
+        fb="$(sed -n 's/^FallbackNTPServers=//p' <<< "$lists")"
+        link="$(sed -n 's/^LinkNTPServers=//p' <<< "$lists")"
+        addr="$(sed -n 's/^ServerAddress=//p' <<< "$lists")"
+        [ -n "$sys" ] && only_server "$sys" || { echo "systemd-timesyncd 的來源是 ${sys:-<空白>},應該只有 ${SERVER}"; return 1; }
+        only_server "$fb" || { echo "systemd-timesyncd 的備用來源有 ${fb}"; return 1; }
+        only_server "$link" || { echo "systemd-timesyncd 有網卡(DHCP)給的來源 ${link}"; return 1; }
+    else
+        addr="$(timedatectl timesync-status 2>/dev/null | awk '$1=="Server:"{print $2; exit}' || true)"
+    fi
     sync="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
     [ -n "$sync" ] || { timedatectl status 2>/dev/null | grep -q 'synchronized: yes' && sync=yes; }
     [ "$sync" = yes ] || { echo "systemd-timesyncd 還沒有同步"; return 1; }
