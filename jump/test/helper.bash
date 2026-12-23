@@ -81,6 +81,7 @@ case "$*" in
   "-g ipv4.dns-search connection show up-con") echo "" ;;
   "-g 802-11-wireless.powersave connection show up-con") echo "0" ;;
   "-g ipv4.dns-priority connection show up-con") echo "${OLD_DNS_PRIO:-0}" ;;
+  *"connection show bad-con"*) exit 10 ;;
 esac
 exit 0'
     stub netplan

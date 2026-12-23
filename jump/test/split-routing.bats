@@ -462,3 +462,22 @@ TXT
     [ "$status" -eq 0 ]
     calls | grep 'nmcli connection modify up-con ipv4.never-default yes' | grep -q 'ipv4.dns 203.0.113.9'
 }
+
+@test "split-routing:remove 之後再 here 會重新記錄套用前的狀態" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    s remove --config "$CONF"
+    applied_routes 2>/dev/null || true
+    OLD_NEVER_DEFAULT=no run s here --config "$CONF"
+    [ "$status" -eq 0 ]
+    grep -qx 'UPLINK_NEVER_DEFAULT=no' $R/var/lib/lab-split/backup/state.env
+}
+
+@test "split-routing:NM 連線名稱不存在時停止,不安裝" {
+    dummy_ifaces; host_stubs; applied_routes
+    set_conf UPLINK_CON bad-con
+    run s here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"bad-con"* ]]
+    [ ! -e $R/etc/nftables.d/lab-egress.nft ]
+}
