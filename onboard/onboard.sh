@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldap folders docker syslog monitor verify)
+STEPS=(hostname admin tailscale timesync uid ldap folders docker syslog monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -26,12 +26,14 @@ usage() {
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
+  --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldap folders docker syslog monitor verify
+步驟:hostname admin tailscale timesync uid ldap folders docker syslog monitor gpu-exporter verify
+monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
 密碼不放在命令列:sudo 由 sudo 自己問,查詢帳號密碼用檔案或當場輸入。
 TXT
     exit "${1:-1}"
@@ -43,7 +45,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; MERGE=""; PUBKEY=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
+BIND_FILE=""; MERGE=""; PUBKEY=""; STAGE=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -66,6 +68,7 @@ parse() {
             --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
+            --stage)         STAGE="${2:?}"; shift 2 ;;
             --dry-run)       DRY=1; shift ;;
             -h|--help)       usage 0 ;;
             *)               die "不認得的參數:$1(請看 --help)" ;;
@@ -156,10 +159,15 @@ step_cmd() {
                    esac ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
+        gpu-exporter)
+                   [ "$(cls GPU no)" = yes ] || return 0
+                   CMD=(monitor/client/install-gpu-exporter.sh here)
+                   [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
                         --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER install)" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
+                   [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
     esac
 }
@@ -200,6 +208,10 @@ here_main() {
             printf '  (dry-run) bash %s\n' "${CMD[*]}"; continue
         fi
         rc=0
+        if [ "$s" = monitor ] && [ -n "$STAGE" ] && [ -f "$STAGE/node-exporter.tar" ]; then
+            log "  載入預先下載的映像檔 $STAGE/node-exporter.tar"
+            docker load -i "$STAGE/node-exporter.tar" || die "第 ${i} 步 ${s} 失敗:docker load 失敗。修好後加 --from ${s} 重跑"
+        fi
         if [ ${#PRE[@]} -gt 0 ]; then
             log "  先執行 ${PRE[0]}(拿掉這個類別不要的設定)"
             bash "$ROOT/${PRE[0]}" "${PRE[@]:1}" || rc=$?
@@ -224,25 +236,68 @@ step_index() { local i; for i in "${!STEPS[@]}"; do [ "${STEPS[$i]}" = "$1" ] &&
 in_cgnat() { local IFS=. a b _c _d; read -r a b _c _d <<< "$1"; [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]; }
 
 refuse_tailscale() {
-    local info ip
+    local info ip ts=0
     info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null' </dev/null)" || die "無法登入 $1"
     ip="$(head -1 <<< "$info")"
-    [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || return 0
-    if in_cgnat "$ip" || tail -n +2 <<< "$info" | grep -qF " ${ip}/"; then
-        die "這次 SSH 連線是走 tailscale(${ip}),移除 tailscale 時會斷線;請從實驗室網段直接連線"
+    [ -n "$ip" ] || return 0
+    if [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && in_cgnat "$ip"; then ts=1; fi
+    [[ "${ip,,}" != fd7a:115c:a1e0:* ]] || ts=1
+    if tail -n +2 <<< "$info" | grep -qF " ${ip}/"; then ts=1; fi
+    [ "$ts" -eq 1 ] || return 0
+    if [ "$2" -eq 1 ]; then
+        die "這次 SSH 連線是走 tailscale(${ip}),tailscale 這一步會移除 tailscale 而斷線;請從實驗室網段直接連線,或加 --skip tailscale"
     fi
+    echo "警告:這次 SSH 連線是走 tailscale(${ip}),這一段不會移除 tailscale,繼續執行" >&2
+}
+
+stage_files() {
+    local target="$1" mon="$2" gpu="$3" dir="$WORK/stage" arch kind image platform
+    read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" 'k=none; if [ -e /etc/nv_tegra_release ]; then k=jetson; elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia; fi; printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
+    case "$arch" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; *) die "不支援的架構:${arch:-<空白>}" ;; esac
+    rm -rf "$dir"; mkdir -p "$dir"
+    if [ "$mon" -eq 1 ]; then
+        image="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' "$ROOT/monitor/client/install-node-exporter.sh" | head -1)"
+        [ -n "$image" ] || die "讀不到 install-node-exporter.sh 的 IMAGE"
+        command -v docker >/dev/null 2>&1 || die "這台電腦沒有 docker,無法準備 ${image}(或加 --skip monitor)"
+        log "在這台電腦準備 ${image}(${platform})"
+        docker pull --platform "$platform" "$image" >/dev/null || die "docker pull ${image} 失敗"
+        docker save -o "$dir/node-exporter.tar" "$image" || die "docker save ${image} 失敗"
+    fi
+    if [ "$gpu" -eq 1 ]; then
+        [ "$kind" != none ] || die "${HOST} 沒有 NVIDIA GPU,這個類別不該裝 GPU exporter(設定 CLASS_${CLASS}_GPU)"
+        log "在這台電腦下載並比對 GPU exporter 的檔案(${kind}、${arch})"
+        mkdir -p "$dir/gpu"
+        bash -c 'set -euo pipefail; source <(sed "/^MODE=remote/,\$d" "$1"); fetch_for "$2" "$3" "$4"' _ \
+            "$ROOT/monitor/client/install-gpu-exporter.sh" "$dir/gpu" "$kind" "$arch" || die "GPU exporter 的檔案準備失敗"
+    fi
+}
+
+phase_has() {
+    local step="$1" from="$2" until="$3" st si
+    si="$(step_index "$step")"
+    [ -z "$from" ] || [ "$si" -ge "$(step_index "$from")" ] || return 1
+    [ -z "$until" ] || [ "$si" -le "$(step_index "$until")" ] || return 1
+    for st in "${todo[@]}"; do [ "$st" != "$step" ] || return 0; done
+    return 1
 }
 
 run_phase() {
     local target="$1" from="$2" until="$3" key="$4" bind="$5" rd
     SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=600)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
-    refuse_tailscale "$target"
+    local ts=0 mon=0 gpu=0 staged=0
+    phase_has tailscale "$from" "$until" && ts=1
+    phase_has monitor "$from" "$until" && mon=1
+    phase_has gpu-exporter "$from" "$until" && [ "$(cls GPU no)" = yes ] && gpu=1
+    refuse_tailscale "$target" "$ts"
+    if [ "$mon" -eq 1 ] || [ "$gpu" -eq 1 ]; then stage_files "$target" "$mon" "$gpu"; staged=1; fi
     rd="$(ssh "${SSH_OPTS[@]}" "$target" 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
     log "複製腳本到 ${target}:${rd}"
-    tar -C "$ROOT" --exclude='*.pw' --exclude=onboard.conf --exclude='*.bak-*' -cf - onboard ldap syslog monitor/client | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    local extra=()
+    [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
+    tar --exclude='*.pw' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
@@ -251,6 +306,7 @@ run_phase() {
     [ -z "$from" ] || args+=(--from "$from")
     [ -z "$until" ] || args+=(--until "$until")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
+    [ "$staged" -eq 0 ] || args+=(--stage "$rd/stage")
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
     local rc=0
     ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
