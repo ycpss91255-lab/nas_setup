@@ -177,6 +177,8 @@ render_egress() {
 		type filter hook forward priority filter - 20; policy accept;
 		iifname "$UPLINK_IF" ct state established,related accept
 		iifname "$UPLINK_IF" counter drop
+		iifname "$CORP_IF" ct state established,related accept
+		iifname "$CORP_IF" counter drop
 		oifname != "$CORP_IF" return
 		ct direction reply accept
 $(old_rule)
