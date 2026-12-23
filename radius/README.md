@@ -1,6 +1,6 @@
 # radius:Wi-Fi 用自己的 LDAP 帳號登入
 
-每個人連 Wi-Fi 時輸入自己的 LDAP 帳號密碼(WPA2-Enterprise),不再共用一組 Wi-Fi 密碼。
+每個人連 Wi-Fi 時輸入自己的 LDAP 帳號密碼(WPA2/WPA3-Enterprise),不再共用一組 Wi-Fi 密碼。
 
 - 帳號從 LDAP 刪掉、或移出 `lab-wifi` 群組，就連不上了。
 - 驗證由 NAS 上的 FreeRADIUS 容器處理，它去問 NAS 的 LDAP。
@@ -157,7 +157,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 
 | 欄位 | 值 |
 |---|---|
-| 驗證方式 | WPA2-Enterprise(或 WPA2/WPA3-Enterprise) |
+| 驗證方式 | 2.4G、5G 選 WPA2/WPA3-Enterprise;6G 只能選 WPA3-Enterprise |
 | RADIUS 伺服器 IP | NAS 的 IP |
 | 埠 | 1812 |
 | 連線密碼 | 跟 `secrets/radius_secret` 一樣 |
@@ -251,7 +251,7 @@ CONNECT.md 各系統步驟的參考:
 - **新增人**:LDAP 網頁把他加進 `lab-wifi`。
 - **停用人**:移出 `lab-wifi` 或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
-- **換路由器**:新的路由器要支援 WPA2-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
+- **換路由器**:新的路由器要支援 WPA2/WPA3-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
 - **改設定**:在 File Station 改 `wifi-radius` 裡的檔案，然後重新啟動容器。
 
 ### 看登入紀錄

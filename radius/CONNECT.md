@@ -24,7 +24,7 @@
 | 項目 | 值 |
 |---|---|
 | Wi-Fi 名稱 | 管理員告訴你 |
-| 安全性 | WPA2-Enterprise(有 WPA2/WPA3-Enterprise 也可以) |
+| 安全性 | WPA3-Enterprise,不要選「192 位元」。裝置沒有 WPA3 才選 WPA2-Enterprise AES,這樣只連得到 2.4G、5G |
 | EAP 方法 | TTLS |
 | 內部(第二階段)驗證 | PAP |
 | 匿名身分 | `anonymous` |
@@ -42,6 +42,7 @@
 
    | 欄位 | 值 |
    |---|---|
+   | 安全性 | 通常已自動選好。要自己選的話選 WPA/WPA2/WPA3-Enterprise 或 WPA2/WPA3-Enterprise,不要選有「192」的 |
    | EAP 方法 | TTLS |
    | 階段 2 驗證 | PAP |
    | CA 憑證 | 剛才安裝的那張 |
@@ -73,7 +74,7 @@
    | 欄位 | 值 |
    |---|---|
    | 網路名稱 | Wi-Fi 名稱 |
-   | 安全性類型 | WPA2-Enterprise AES |
+   | 安全性類型 | WPA3-Enterprise AES,不要選「192 位元」。沒有 WPA3 才選 WPA2-Enterprise AES |
    | EAP 方法 | EAP-TTLS |
    | 驗證方法 | 未加密的密碼(PAP) |
    | 隱私權身分識別 | `anonymous`(有這欄才填) |
@@ -91,7 +92,7 @@
    certutil -user -addstore Root wifi-ca.pem
    ```
 2. 控制台 → 網路和網際網路 → 網路和共用中心 → 設定新的連線或網路 → 手動連線到無線網路。
-3. 填網路名稱，安全性類型選 **WPA2-Enterprise**,下一步 → **變更連線設定**。
+3. 填網路名稱，安全性類型選 **WPA3-Enterprise**(不要選「192 位元」;沒有 WPA3 才選 WPA2-Enterprise),下一步 → **變更連線設定**。
 4. 「安全性」分頁 → 網路驗證方法選 **Microsoft: EAP-TTLS** → 設定:
 
    | 欄位 | 值 |
@@ -117,7 +118,7 @@ sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem
 
 | 欄位 | 值 |
 |---|---|
-| 安全性 | WPA & WPA2 企業版 |
+| 安全性 | WPA & WPA2 企業版(這個選項也會用 WPA3,不用另外選) |
 | 驗證 | 穿隧式 TLS(Tunneled TLS) |
 | 匿名識別 | `anonymous` |
 | 網域 | `radius.wifi.lan` |
