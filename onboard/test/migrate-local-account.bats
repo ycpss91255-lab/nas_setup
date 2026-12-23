@@ -29,7 +29,7 @@ teardown() {
     userdel -r old-admin 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
     userdel bob 2>/dev/null || true
-    rm -rf /srv/old-admin
+    rm -rf /srv/old-admin /home/bob
     groupdel old-admin 2>/dev/null || true
     rm -rf /home/old-admin /home/alice /root/backup-* /var/lib/systemd/linger/old-admin
     cat "$T/subuid.orig" > /etc/subuid
@@ -226,4 +226,21 @@ untouched() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"檔案系統"* ]]
     untouched
+}
+
+@test "migrate:subuid/subgid 以 uid 數字寫的行,數字沒有別的帳號用時才刪" {
+    echo '1500:500000:65536' >> /etc/subuid
+    run s here --local old-admin --ldap alice
+    [ "$status" -eq 0 ]
+    ! grep -q '^1500:' /etc/subuid
+}
+
+@test "migrate:subuid/subgid 以 uid 數字寫的行,數字還有別的帳號用時留著" {
+    useradd -o -u 1500 -M bob
+    echo '1500:500000:65536' >> /etc/subuid
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^1500:' /etc/subuid
+    ! grep -q '^old-admin:' /etc/subuid
 }
