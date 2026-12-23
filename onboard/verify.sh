@@ -20,8 +20,10 @@ usage() {
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
-  --docker MODE        install = LDAP 帳號可以用 docker,remove = 不可以,skip = 不檢查
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
+  --docker MODE        remove(預設)= LDAP 帳號不能用 rootful docker,install = 舊做法(socket ACL),skip = 不檢查
+  --rootless yes|no    yes(預設)= 用 ../ldap/install-rootless-docker.sh check 檢查(有 --ldap-user 時也檢查該帳號),
+                       no = 這台不該有 rootless 設定
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -34,7 +36,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -55,6 +57,7 @@ parse() {
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
+            --rootless)    ROOTLESS="${2:?}"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
             -h|--help)     usage 0 ;;
             *)             die "不認得的參數:$1(請看 --help)" ;;
@@ -63,6 +66,7 @@ parse() {
     [[ "$ADMIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "要給 --admin"
     [[ "$SUBNET" =~ ^[0-9.]+/[0-9]+$ ]] || die "要給 --subnet(CIDR)"
     case "$DOCKER" in install|remove|skip) ;; *) die "--docker 只能是 install、remove、skip" ;; esac
+    case "$ROOTLESS" in yes|no) ;; *) die "--rootless 只能是 yes、no" ;; esac
 }
 
 ok() { echo "  OK   $*"; PASS=$((PASS+1)); }
@@ -253,9 +257,28 @@ check_docker() {
             if getfacl -p "$sock" 2>/dev/null | grep -q '^group:[^:]'; then ok "docker socket 有 LDAP 群組的 ACL"; else ng "docker socket 沒有 LDAP 群組的 ACL"; fi ;;
         remove)
             if [ -f "$DOCKER_CONF" ]; then ng "還有 LDAP 帳號的 docker 權限設定 $DOCKER_CONF"
-            elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -q '^group:[^:]'; then ng "docker socket 還有額外群組的 ACL"
+            elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]'; then ng "docker socket 還有額外使用者或群組的 ACL(install-docker-access.sh remove)"
             else ok "LDAP 帳號不能直接用 docker"; fi ;;
     esac
+}
+
+check_rootless() {
+    local line args=(check) rc=0 out
+    if [ "$ROOTLESS" = no ]; then
+        if [ -f /usr/share/pam-configs/rootless-docker ]; then ng "這台不應該有 rootless docker 的設定(/usr/share/pam-configs/rootless-docker)"
+        else ok "這台沒有 rootless docker 的設定"; fi
+        return
+    fi
+    [ -z "$LDAP_USER" ] || args+=(--user "$LDAP_USER")
+    out="$(bash "$DIR/../ldap/install-rootless-docker.sh" "${args[@]}" 2>&1)" || rc=$?
+    while IFS= read -r line; do
+        case "$line" in
+            "  OK   "*) ok "rootless:${line#  OK   }" ;;
+            "  NG   "*) ng "rootless:${line#  NG   }" ;;
+            "  --   "*) echo "  --   rootless:${line#  --   }" ;;
+        esac
+    done <<< "$out"
+    [ "$rc" -eq 0 ] || grep -q '^  NG   ' <<< "$out" || ng "rootless:check 失敗:$(tail -n1 <<< "$out")"
 }
 
 check_syslog() {
@@ -284,6 +307,7 @@ here() {
     skipped ldap    || check_ldap
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
+    skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped monitor || check_monitor
     skipped audit   || audit

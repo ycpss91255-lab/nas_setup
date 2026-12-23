@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 新節點一次設定完:LDAP 登入 -> 本機帳號改號 -> NAS 資料夾(~/nas-home、~/nas-share)
-# -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)-> LDAP 帳號直接用 docker。
+# -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)-> (舊做法,預設不做)LDAP 帳號直接用 docker。
 # 依序執行下面六支腳本,參數由這裡轉過去:
 #   1. install-sssd-ldap.sh           用本機管理員登入(這時還沒有 LDAP)
 #   2. fix-local-uid.sh               用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號自己改自己)
@@ -8,7 +8,9 @@
 #   4. ../syslog/install-syslog.sh    用同一個 LDAP 帳號登入(--no-syslog 跳過)
 #   5. ../monitor/client/install-node-exporter.sh  用同一個 LDAP 帳號登入(--no-monitor 跳過;機器要已有 docker)
 #   6. install-docker-access.sh       用同一個 LDAP 帳號登入(--no-docker-access 跳過;機器要已有 docker)
-#                                     所有 LDAP 帳號(Domain Users)能直接用 docker,等同這台的 root 權限
+#                                     所有 LDAP 帳號(Domain Users)能直接用 docker,等同這台的 root 權限。
+#                                     #64 起預設不做(CFG_DOCKER_ACCESS=0),LDAP 帳號改用 install-rootless-docker.sh;
+#                                     要做就把 CFG_DOCKER_ACCESS 改成 1
 # 密碼在一開始一次問完(查詢帳號、每台的本機管理員、LDAP 帳號),放在只有你能讀
 # 的暫存資料夾給各腳本使用,結束時(含中途失敗)刪除;不寫進命令列、不留在電腦上。
 # 每支腳本在自己的確認之前都不會修改機器;加 --yes 則所有確認都自動回答 y。
@@ -70,7 +72,7 @@ CFG_SHARED="share:nas-share"  # --shared,多個用逗號
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
 CFG_TIMEZONE="Asia/Taipei"    # --timezone,第 4 步設定的時區;none = 不改
 CFG_MONITOR=1                 # 1 = 做第 5 步(資源監控);0 = 不做(同 --no-monitor)
-CFG_DOCKER_ACCESS=1           # 1 = 做第 6 步(LDAP 帳號直接用 docker);0 = 不做(同 --no-docker-access)
+CFG_DOCKER_ACCESS=0           # 0 = 不做第 6 步(預設,#64:LDAP 帳號改用 rootless docker);1 = 舊做法,LDAP 帳號直接用 rootful docker
 CFG_YES=0                     # 1 = 所有確認自動回答 y(同 -y)
 # =========================================================================
 
