@@ -43,7 +43,6 @@ exists_token() {
     local t="$1"
     case "$t" in
         %:*|%#*|\#*|+*|ALL) return 0 ;;
-        *,*) return 0 ;;
         %*) getent group "${t#%}" >/dev/null ;;
         *)
             if [[ "$t" =~ ^[A-Z][A-Z0-9_]*$ ]]; then return 0; fi
@@ -52,31 +51,72 @@ exists_token() {
     esac
 }
 
-first_token() {
-    local b="$1" c i=0 n=${#1} out="" q=0
-    TOK=""
-    if [ "${b:0:1}" = '"' ]; then q=1; i=1; fi
-    while [ "$i" -lt "$n" ]; do
-        c="${b:i:1}"
+parse_item() {
+    local b="$1" c n=${#1} out="" q=0
+    P_I="$2"
+    if [ "${b:P_I:1}" = '"' ]; then q=1; P_I=$((P_I + 1)); fi
+    while [ "$P_I" -lt "$n" ]; do
+        c="${b:P_I:1}"
         if [ "$c" = "\\" ]; then
-            i=$((i + 1))
-            [ "$i" -lt "$n" ] || return 1
-            out+="${b:i:1}"
+            P_I=$((P_I + 1))
+            [ "$P_I" -lt "$n" ] || return 1
+            out+="${b:P_I:1}"
         elif [ "$q" -eq 1 ] && [ "$c" = '"' ]; then
-            i=$((i + 1))
-            [ "$i" -ge "$n" ] || [[ "${b:i:1}" == [[:space:]] ]] || return 1
-            TOK="$out"
-            return 0
-        elif [ "$q" -eq 0 ] && [[ "$c" == [[:space:]] ]]; then
+            P_I=$((P_I + 1))
+            P_VAL="$out"
+            [ -n "$out" ]
+            return
+        elif [ "$q" -eq 0 ] && { [[ "$c" == [[:space:]] ]] || [ "$c" = , ]; }; then
             break
         else
             out+="$c"
         fi
-        i=$((i + 1))
+        P_I=$((P_I + 1))
     done
-    [ "$q" -eq 0 ] || return 1
-    [ -n "$out" ] || return 1
-    TOK="$out"
+    [ "$q" -eq 0 ] && [ -n "$out" ] || return 1
+    P_VAL="$out"
+}
+
+parse_list() {
+    local b="$1" i=0 j start n=${#1}
+    L_RAW=(); L_VAL=(); L_REST=""
+    while :; do
+        start=$i
+        parse_item "$b" "$i" || return 1
+        i=$P_I
+        L_RAW+=("${b:start:i-start}")
+        L_VAL+=("$P_VAL")
+        j=$i
+        while [ "$j" -lt "$n" ] && [[ "${b:j:1}" == [[:space:]] ]]; do j=$((j + 1)); done
+        if [ "${b:j:1}" = , ]; then
+            j=$((j + 1))
+            while [ "$j" -lt "$n" ] && [[ "${b:j:1}" == [[:space:]] ]]; do j=$((j + 1)); done
+            i=$j
+            continue
+        fi
+        L_REST="${b:i}"
+        [[ "$L_REST" == [[:space:]]* ]] && [ -n "${L_REST//[[:space:]]/}" ]
+        return
+    done
+}
+
+rule_line() {
+    local line="$1" body pre k kept=() gone=() v
+    body="${line#"${line%%[![:space:]]*}"}"
+    pre="${line%"$body"}"
+    R_ACT=keep; R_NEW=""; R_GONE=""
+    parse_list "$body" || return 0
+    for v in "${L_VAL[@]}"; do [[ "$v" != !* ]] || return 0; done
+    for k in "${!L_VAL[@]}"; do
+        if exists_token "${L_VAL[k]}"; then kept+=("${L_RAW[k]}"); else gone+=("${L_VAL[k]}"); fi
+    done
+    [ "${#gone[@]}" -gt 0 ] || return 0
+    R_GONE="$(IFS=,; echo "${gone[*]}")"
+    if [ "${#kept[@]}" -eq 0 ]; then R_ACT=drop; return 0; fi
+    R_ACT=edit
+    local joined="${kept[0]}" x
+    for x in "${kept[@]:1}"; do joined+=", $x"; done
+    R_NEW="$pre$joined$L_REST"
 }
 
 filter_sudoers() {
@@ -93,9 +133,14 @@ filter_sudoers() {
         case "$body" in
             ''|\#*|@*|Defaults*|User_Alias*|Runas_Alias*|Host_Alias*|Cmnd_Alias*|Cmd_Alias*) ;;
             *)
-                if first_token "$body"; then
-                    exists_token "$TOK" || dropping=1
-                fi
+                rule_line "$line"
+                case "$R_ACT" in
+                    drop) dropping=1 ;;
+                    edit)
+                        printf '%s(拿掉 %s)\n' "$line" "$R_GONE" >> "$drop"
+                        line="$R_NEW"
+                        ;;
+                esac
                 ;;
         esac
         [[ "$line" == *\\ ]] && cont=1
