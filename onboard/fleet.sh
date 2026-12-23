@@ -173,22 +173,24 @@ collect_sudo() {
     while IFS= read -r f; do
         while IFS= read -r line; do
             if [[ "$line" =~ ^[[:space:]]*Defaults ]]; then
-                [[ "$line" == *'!authenticate'* ]] && nopw+=("$f:$line")
+                [[ "$line" =~ \![[:space:]]*authenticate ]] && nopw+=("$f:$line")
                 continue
             fi
-            [[ "$line" =~ ^[[:space:]]*($|#|@include|(User|Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
+            [[ "$line" =~ ^[[:space:]]*($|@include|(User|Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
+            [[ "$line" =~ ^[[:space:]]*# && ! "$line" =~ ^[[:space:]]*#[0-9]+([[:space:],]|$) ]] && continue
             [[ "$line" == *NOPASSWD* ]] && nopw+=("$f:$line")
-            who="$(sed -E 's/\\ /\x01/g' <<< "$line" | awk '{o="";q=0;for(i=1;i<=length($0);i++){c=substr($0,i,1); if(c=="\""){q=!q;continue} if(q&&c==" ")c="\001"; o=o c} print o}' | sed -E 's/^[[:space:]]*([^[:space:]]+).*/\1/')"
+            who="$(sed -E 's/\\ /\x01/g' <<< "$line" | awk '{o="";q=0;for(i=1;i<=length($0);i++){c=substr($0,i,1); if(c=="\""){q=!q;continue} if(q&&c==" ")c="\001"; o=o c} print o}' | sed -E 's/[[:space:]]*,[[:space:]]*/,/g; s/^[[:space:]]*([^[:space:]]+).*/\1/')"
             IFS=',' read -ra _ps <<< "$who"
             for p in "${_ps[@]}"; do
                 p="${p//$'\x01'/ }"
                 case "$p" in
-                    '!'*|'#'*|ALL) ;;
+                    '!'*|ALL) ;;
+                    '#'[0-9]*) getent passwd "${p#\#}" >/dev/null 2>&1 || miss+=("$p") ;;
                     %:*|%*) getent group "${p#%}" >/dev/null 2>&1 || getent group "${p#%:}" >/dev/null 2>&1 || miss+=("$p") ;;
                     *) [[ "$p" =~ ^[A-Z][A-Z0-9_]*$ ]] || getent passwd "$p" >/dev/null 2>&1 || miss+=("$p") ;;
                 esac
             done
-        done < <(awk '{ if (sub(/\\$/, "")) { buf = buf $0; next } print buf $0; buf = "" }' "$f")
+        done < <(awk 'buf == "" && /^[[:space:]]*#/ && !/^[[:space:]]*#[0-9]+([[:space:],]|$)/ { print; next } { if (sub(/\\$/, "")) { buf = buf $0; next } print buf $0; buf = "" }' "$f")
     done < <(sudoers_list)
     out sudo_nopasswd "$(IFS=';'; echo "${nopw[*]:-}")"
     out sudo_missing "$(printf '%s\n' "${miss[@]:-}" | joined)"
