@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+用法:
+  sudo install-rootless-gpu.sh here      讓這台的 rootless docker 能用 GPU(CDI)
+  sudo install-rootless-gpu.sh remove    還原 here 做過的事
+  sudo install-rootless-gpu.sh check --user <帳號>
+                                         用該帳號的 rootless docker 跑一次 GPU 容器
+
+不改 /etc/nvidia-container-runtime/config.toml 與 /etc/docker/daemon.json,
+不重啟 docker、containerd、k3s。
+EOF
+    exit "${1:-0}"
+}
+
+ROOT="${RG_ROOT:-}"
+CDI_ETC="$ROOT/etc/cdi"
+CDI_RUN="$ROOT/var/run/cdi"
+UNIT_DIRS=("$ROOT/usr/lib/systemd/system" "$ROOT/lib/systemd/system" "$ROOT/etc/systemd/system")
+TMPFILES="$ROOT/etc/tmpfiles.d/nas-rootless-gpu.conf"
+UDEV_RULE="$ROOT/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules"
+STATE_DIR="$ROOT/var/lib/rootless-gpu"
+STATE="$STATE_DIR/state"
+IMAGE="${RG_IMAGE:-ubuntu:24.04}"
+
+die()  { echo "錯誤:$*" >&2; exit 1; }
+log()  { echo "==> $*"; }
+
+need_root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"; }
+
+gpu_kind() {
+    if [ -e "$ROOT/etc/nv_tegra_release" ]; then echo jetson
+    elif [ -e "$ROOT/dev/nvidiactl" ]; then echo nvidia
+    else echo none
+    fi
+}
+
+has_refresh_unit() {
+    local d
+    for d in "${UNIT_DIRS[@]}"; do
+        [ -e "$d/nvidia-cdi-refresh.path" ] && return 0
+    done
+    return 1
+}
+
+has_gpu_spec() { nvidia-ctk cdi list 2>/dev/null | grep -qx 'nvidia.com/gpu=all'; }
+
+record() { mkdir -p "$STATE_DIR"; echo "$1" >> "$STATE"; }
+did() { [ -f "$STATE" ] && grep -qx "$1" "$STATE"; }
+
+write_if_changed() {
+    local f="$1" content="$2"
+    if [ -f "$f" ] && [ "$(cat "$f")" = "$content" ]; then return 1; fi
+    mkdir -p "$(dirname "$f")"
+    printf '%s\n' "$content" > "$f"
+}
+
+udev_text() {
+    cat <<'EOF'
+KERNEL=="nvmap", MODE="0444"
+SUBSYSTEM=="nvidia-gpu", KERNEL=="nvhost-as-gpu|nvhost-ctrl-gpu|nvhost-gpu|nvhost-tsg-gpu|nvhost-power-gpu|nvhost-nvsched-gpu", MODE="0666"
+SUBSYSTEM=="nvidia-gpu-v2", KERNEL=="as|channel|ctrl|tsg|power|nvsched", MODE="0666"
+EOF
+}
+
+ensure_run_cdi() {
+    if write_if_changed "$TMPFILES" 'd /run/cdi 0755 root root -'; then
+        record tmpfiles
+        log "寫入 $TMPFILES"
+    fi
+    mkdir -p "$CDI_RUN"
+}
+
+ensure_spec() {
+    if has_gpu_spec; then
+        log "已經有 nvidia.com/gpu 的 CDI spec,不重新產生"
+        return
+    fi
+    if has_refresh_unit; then
+        systemctl enable --now nvidia-cdi-refresh.path
+        systemctl start nvidia-cdi-refresh.service
+        record refresh
+        log "啟用 nvidia-cdi-refresh,spec 產生在 /var/run/cdi"
+    else
+        mkdir -p "$CDI_ETC"
+        nvidia-ctk cdi generate --output="$CDI_ETC/nvidia.yaml"
+        record spec-etc
+        log "產生 $CDI_ETC/nvidia.yaml"
+    fi
+}
+
+ensure_udev() {
+    if write_if_changed "$UDEV_RULE" "$(udev_text)"; then
+        record udev
+        log "寫入 $UDEV_RULE(所有人都能用 GPU)"
+    fi
+    udevadm control --reload
+    udevadm trigger --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
+    udevadm trigger --action=change --name-match=/dev/nvmap
+}
+
+here_main() {
+    need_root
+    local kind
+    kind="$(gpu_kind)"
+    if [ "$kind" = none ]; then
+        log "這台沒有 NVIDIA GPU,不用設定"
+        return 0
+    fi
+    command -v nvidia-ctk >/dev/null 2>&1 || die "找不到 nvidia-ctk,請先安裝 nvidia-container-toolkit"
+    ensure_run_cdi
+    ensure_spec
+    [ "$kind" = jetson ] && ensure_udev
+    log "完成。之前就在跑的 rootless dockerd 如果看不到 GPU,請該使用者執行 systemctl --user restart docker"
+}
+
+remove_main() {
+    need_root
+    if did refresh; then
+        systemctl disable --now nvidia-cdi-refresh.path
+        rm -f "$CDI_RUN/nvidia.yaml"
+    fi
+    did spec-etc && rm -f "$CDI_ETC/nvidia.yaml"
+    if did udev; then
+        rm -f "$UDEV_RULE"
+        udevadm control --reload
+        udevadm trigger --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
+        udevadm trigger --action=change --name-match=/dev/nvmap
+    fi
+    did tmpfiles && rm -f "$TMPFILES"
+    rm -f "$STATE"
+    log "已還原"
+}
+
+check_main() {
+    local user="$1" uid out
+    [ -n "$user" ] || usage 2
+    need_root
+    uid="$(getent passwd "$user" | cut -d: -f3)"
+    [ -n "$uid" ] || die "找不到帳號 $user"
+    as_user() {
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+            docker -H "unix:///run/user/$uid/docker.sock" "$@"
+    }
+    if ! as_user info 2>/dev/null | grep -q 'nvidia.com/gpu=all'; then
+        echo "  NG   $user 的 rootless docker 看不到 nvidia.com/gpu=all;請該使用者執行 systemctl --user restart docker"
+        return 1
+    fi
+    if out="$(as_user run --rm --device nvidia.com/gpu=all "$IMAGE" nvidia-smi -L 2>&1)"; then
+        echo "  OK   $user 的 rootless docker 可以用 GPU:$out"
+    else
+        echo "  NG   $user 的 rootless docker 跑 GPU 容器失敗:$out"
+        return 1
+    fi
+}
+
+main() {
+    [ $# -ge 1 ] || usage 2
+    local cmd="$1"; shift
+    case "$cmd" in
+        here) here_main ;;
+        remove) remove_main ;;
+        check)
+            local user=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --user) user="${2:-}"; shift 2 ;;
+                    *) usage 2 ;;
+                esac
+            done
+            check_main "$user"
+            ;;
+        -h|--help) usage 0 ;;
+        *) usage 2 ;;
+    esac
+}
+
+main "$@"
