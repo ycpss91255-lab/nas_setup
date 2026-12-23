@@ -100,7 +100,9 @@ vals() { awk -v k="$1" '$1==k{for(i=2;i<=NF;i++) print $i}' <<< "$2"; }
 
 pat_match() {
     local pat="${1%%@*}" x="$2"
-    [[ "${x,,}" == ${pat,,} ]]
+    local re
+    re="$(sed -e 's/[][\.^$+(){}|]/\\&/g' -e 's/\*/.*/g' -e 's/?/./g' <<< "${pat,,}")"
+    [[ "${x,,}" =~ ^${re}$ ]]
 }
 
 any_match() {
@@ -113,20 +115,20 @@ any_match() {
 }
 
 sshd_effective_ok() {
-    local in out groups=() l
+    local in out grps=() l
     in="$(eff "$USER_NAME" "$(inside_ip)")"
     out="$(eff "$USER_NAME" "$(outside_ip)")"
-    if id "$USER_NAME" >/dev/null 2>&1; then read -ra groups <<< "$(id -nG "$USER_NAME")"; else groups=(sudo); fi
+    if id "$USER_NAME" >/dev/null 2>&1; then read -ra grps <<< "$(id -nG "$USER_NAME")"; else grps=(sudo); fi
     grep -qx 'authenticationmethods publickey' <<< "$in" || { echo "網段內登入沒有限制只能用 key"; return 1; }
     grep -qx 'passwordauthentication no' <<< "$in" || { echo "網段內登入還接受密碼"; return 1; }
     l="$(vals denyusers "$in")"
     ! any_match "$l" "$USER_NAME" || { echo "網段內登入被 DenyUsers 擋掉"; return 1; }
     l="$(vals denygroups "$in")"
-    ! any_match "$l" "${groups[@]}" || { echo "網段內登入被 DenyGroups 擋掉"; return 1; }
+    ! any_match "$l" "${grps[@]}" || { echo "網段內登入被 DenyGroups 擋掉"; return 1; }
     l="$(vals allowusers "$in")"
     [ -z "$l" ] || any_match "$l" "$USER_NAME" || { echo "AllowUsers 沒有包含 ${USER_NAME},網段內也登入不了"; return 1; }
     l="$(vals allowgroups "$in")"
-    [ -z "$l" ] || any_match "$l" "${groups[@]}" || { echo "AllowGroups 沒有包含 ${USER_NAME} 的群組,網段內也登入不了"; return 1; }
+    [ -z "$l" ] || any_match "$l" "${grps[@]}" || { echo "AllowGroups 沒有包含 ${USER_NAME} 的群組,網段內也登入不了"; return 1; }
     l="$(vals denyusers "$out")"
     any_match "$l" "$USER_NAME" || { echo "網段外的連線沒有被拒絕"; return 1; }
 }
