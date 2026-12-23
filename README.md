@@ -35,6 +35,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 
 | 目錄 | 用途 |
 |---|---|
+| [`onboard/`](onboard/) | 新機器一鍵上線：主機名稱、管理帳號、校時、LDAP、NAS 資料夾、docker、syslog,最後驗證;每一步也能單獨執行 |
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、從外部連入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
@@ -46,6 +47,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
 | [`log-forwarder/`](log-forwarder/) | NAS 上 DNS、Zabbix 容器的紀錄送到 NAS 的 Syslog 伺服器(Fluent Bit 容器) |
 | [`tools/`](tools/) | 管理電腦上的共用工具：固定版本的映像檔搬到 NAS(離線部署)、部署前檢查 NAS 上的映像檔版本 |
+| [`test/`](test/) | 腳本的自動測試(在 docker 容器裡執行) |
 
 之後會加入 VPN 等其他設定。
 
@@ -77,6 +79,8 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | `syslog` 共用資料夾、Syslog 伺服器(只開 TCP)、寄信通知 | [syslog/README.md「NAS 端」](syslog/README.md#nas-端網頁只做一次) |
 
 ## 新增節點(完整流程)
+
+一個指令做完全部步驟(含管理帳號、校時與驗證)請看 [`onboard/`](onboard/);下面是只用 `ldap/install-all.sh` 的流程。
 
 1. **NAS 網頁**:`homes`、`share` 的「編輯權限 → NFS 主機存取」加上新節點的 IP。
    - 設定:`sys`、讀寫、secure、Squash 僅根使用者。

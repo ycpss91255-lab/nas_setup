@@ -1,0 +1,40 @@
+services:
+  radius:
+    container_name: !reset null
+    network_mode: !reset null
+    networks: [lab]
+    restart: !override "no"
+    environment:
+      LDAP_HOST: "ldap"
+      CLIENT_IP: "${CLIENT_IP:-}"
+      SYSLOG_HOST: "syslog"
+    volumes: !override
+      - ${WORK}/conf:/opt/wifi:ro
+  ldap:
+    build: .
+    image: ${COMPOSE_PROJECT_NAME}-tools
+    command: ["sh", "/ldap.sh"]
+    environment:
+      READER_PW: "${READER_PW}"
+      QUOTED_PW: "${QUOTED_PW}"
+      SPACED_PW: "${SPACED_PW}"
+    volumes:
+      - ./ldap.sh:/ldap.sh:ro
+    networks: [lab]
+  router:
+    image: ${COMPOSE_PROJECT_NAME}-tools
+    command: ["sleep", "infinity"]
+    init: true
+    depends_on: [ldap]
+    environment:
+      RADIUS_SECRET: "${RADIUS_SECRET}"
+    volumes:
+      - ${WORK}/client:/client:ro
+    networks: [lab]
+  syslog:
+    image: ${COMPOSE_PROJECT_NAME}-tools
+    command: ["socat", "-u", "TCP-LISTEN:514,fork,reuseaddr", "STDOUT"]
+    networks: [lab]
+networks:
+  lab:
+    internal: true

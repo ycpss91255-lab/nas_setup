@@ -1,0 +1,133 @@
+#!/usr/bin/env bats
+
+setup() {
+    T="$(mktemp -d)"
+    OUT="$T/certs"
+    export REAL_OPENSSL
+    REAL_OPENSSL="$(command -v openssl)"
+    mkdir "$T/bin"
+    cat > "$T/bin/docker" <<'EOF'
+#!/bin/bash
+vars=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -e) vars+=("$2"); shift 2 ;;
+        -v) rm -f /out; ln -s "${2%%:*}" /out; shift 2 ;;
+        -c) script="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+exec env "${vars[@]}" sh -c "$script"
+EOF
+    cat > "$T/bin/openssl" <<'EOF'
+#!/bin/bash
+if [ -n "${FAIL_ON:-}" ] && [[ " $* " == *" $FAIL_ON "* ]]; then
+    echo "openssl 故障測試" >&2
+    exit 1
+fi
+exec "$REAL_OPENSSL" "$@"
+EOF
+    cat > "$T/bin/mv" <<'EOF'
+#!/bin/bash
+if [ -n "${FAIL_MV:-}" ] && [[ "${!#}" == server.pem ]] && [ ! -e "$FAIL_MV_DONE" ]; then
+    touch "$FAIL_MV_DONE"
+    exit 1
+fi
+exec /bin/mv "$@"
+EOF
+    export FAIL_MV_DONE="$T/mv-failed"
+    chmod +x "$T/bin/"*
+    PATH="$T/bin:$PATH"
+}
+
+teardown() {
+    rm -rf "$T" /out
+}
+
+certs() { bash /repo/radius/make-certs.sh --out "$OUT" "$@"; }
+name() { openssl x509 -in "$OUT/server.pem" -noout -ext subjectAltName | sed -n 's/.*DNS://p'; }
+pair_matches() {
+    [ "$(openssl x509 -in "$OUT/server.pem" -noout -pubkey)" = "$(openssl pkey -in "$OUT/server.key" -pubout)" ]
+}
+state() { (cd "$OUT" && sha256sum ./*); }
+
+@test "產生的伺服器憑證由 CA 簽發，名稱、用途、私鑰都正確" {
+    certs --name radius.example.com
+    openssl verify -CAfile "$OUT/ca.pem" -purpose sslserver -verify_hostname radius.example.com "$OUT/server.pem"
+    pair_matches
+}
+
+@test "換發後 CA 不變，伺服器憑證是新的" {
+    certs
+    ca="$(sha256sum < "$OUT/ca.pem")"
+    old="$(sha256sum < "$OUT/server.pem")"
+    certs --renew
+    [ "$ca" = "$(sha256sum < "$OUT/ca.pem")" ]
+    [ "$old" != "$(sha256sum < "$OUT/server.pem")" ]
+    pair_matches
+}
+
+@test "換發時簽發失敗，原本的憑證和私鑰都不變，也不留下多的檔案" {
+    certs
+    before="$(state)"
+    FAIL_ON=-req run certs --renew
+    [ "$status" -ne 0 ]
+    [ "$before" = "$(state)" ]
+    [ "$(ls -A "$OUT" | wc -l)" -eq 4 ]
+}
+
+@test "新檔案換到一半失敗，會還原成原本的憑證和私鑰" {
+    certs
+    before="$(state)"
+    FAIL_MV=1 run certs --renew
+    [ "$status" -ne 0 ]
+    [ "$before" = "$(state)" ]
+    [ "$(ls -A "$OUT" | wc -l)" -eq 4 ]
+}
+
+@test "第一次產生失敗後可以直接重跑" {
+    FAIL_ON=-req run certs
+    [ "$status" -ne 0 ]
+    certs
+    pair_matches
+}
+
+@test "換發不加 --name 時沿用原本的自訂名稱" {
+    certs --name radius.example.com
+    certs --renew
+    [ "$(name)" = radius.example.com ]
+}
+
+@test "換發指定不同的名稱時停止，不改檔案" {
+    certs --name radius.example.com
+    before="$(state)"
+    run certs --renew --name other.example.com
+    [ "$status" -ne 0 ]
+    [[ "$output" == *radius.example.com* ]]
+    [ "$before" = "$(state)" ]
+}
+
+@test "CA 和私鑰不成對時，換發停止，不改檔案" {
+    certs
+    openssl genrsa -out "$OUT/ca.key" 2048
+    before="$(state)"
+    run certs --renew
+    [ "$status" -ne 0 ]
+    [ "$before" = "$(state)" ]
+}
+
+@test "openssl 失敗時看得到錯誤訊息" {
+    FAIL_ON=-req run certs
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"openssl 故障測試"* ]]
+}
+
+@test "CA 不能再簽發下一層 CA" {
+    certs
+    openssl x509 -in "$OUT/ca.pem" -noout -ext basicConstraints | grep -q 'pathlen:0'
+}
+
+@test "私鑰只有自己能讀" {
+    certs
+    [ "$(stat -c %a "$OUT/ca.key" "$OUT/server.key" | sort -u)" = 600 ]
+}

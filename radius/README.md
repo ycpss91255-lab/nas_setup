@@ -5,7 +5,12 @@
 - 帳號從 LDAP 刪掉、或移出 `lab-wifi` 群組，就連不上了。
 - 驗證由 NAS 上的 FreeRADIUS 容器處理，它去問 NAS 的 LDAP。
 
-> **狀態**:原型。帳號密碼與群組檢查已在 docker 測過(PAP);手機透過路由器的 EAP-TTLS 連線尚未實測。
+> **狀態**:原型，還沒部署([#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
+> - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
+> - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
+> - 還沒測：真的路由器、真的手機和電腦。
+
+給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
 ```
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
@@ -21,7 +26,10 @@
 - [2. NAS 端(網頁)](#2-nas-端網頁)
 - [3. 路由器(ASUS)](#3-路由器asus)
 - [4. 手機/電腦連線](#4-手機電腦連線)
+- [5. 停用 MAC 白名單](#5-停用-mac-白名單)
 - [日常管理](#日常管理)
+  - [看登入紀錄](#看登入紀錄)
+- [實測結果](#實測結果)
 - [還原(不用了)](#還原不用了)
 - [檔案說明](#檔案說明)
 
@@ -36,7 +44,13 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 - 登入方式只有 **EAP-TTLS + PAP**。
   - PEAP(很多裝置的預設)需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不能用。
   - 密碼在加密通道(TLS)裡傳送。
+  - iPhone、iPad、Mac 要裝描述檔才能用 PAP,見 [CONNECT.md](CONNECT.md#給管理員apple-描述檔的內容)。
+- **帳號大小寫要和 LDAP 一樣**。大小寫不同的帳號會被拒絕(測試用的 OpenLDAP 和 NAS 的 LDAP 都實測過，容器紀錄是 `Invalid user`)。
+- 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
+- **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
 - 路由器(ASUS)只有**主要網路**能用 Enterprise。訪客網路和 AiMesh 模式不能用。
+- **沒有限制密碼錯誤次數**。每次失敗只會延遲約 1 秒回覆。依帳號鎖定的話，別人可以故意輸錯把你鎖住;依裝置的 MAC 鎖定，換一個 MAC 就繞過，所以都沒有做。密碼要夠長。
+- 只接受 EAP 的請求。用 `radtest` 直接送帳號密碼會被拒絕，測試要用 `eapol_test`。
 - NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。所以建議保留一個用一般密碼(Personal)的網路當備用。
 
 ## 1. 準備(在你的電腦)
@@ -49,29 +63,91 @@ bash make-certs.sh --out ~/wifi-radius-certs
 
 - 產生自己的 CA 和伺服器憑證。手機會用 CA 確認連到的是真的伺服器。
 - `ca.key` 只留在你的電腦，不要上傳。換發伺服器憑證要用它，請另外備份。
-- **伺服器憑證 825 天後到期**,到期後所有人都連不上。到期前換發:
+- 伺服器名稱預設是 `radius.wifi.lan`。要用別的名稱，第一次產生時加 `--name <名稱>`。
+- `ca.key` 外流的話，別人可以做出裝置會相信的假 Wi-Fi。要全部重做憑證，每台裝置也要換 CA。
+- **伺服器憑證 825 天後到期**(Apple 裝置接受的上限),到期後所有人都連不上。到期前換發:
   ```sh
   bash make-certs.sh --out ~/wifi-radius-certs --renew
   ```
-  再把新的 `server.pem`、`server.key` 上傳，然後重新啟動容器。CA 沒換，手機和電腦不用重新設定。
+  再把新的 `server.pem`、`server.key` 上傳，然後重新啟動容器。CA 和伺服器名稱都沒換，手機和電腦不用重新設定。
+  - 伺服器名稱會從現有的 `server.pem` 讀。`--name` 和它不同就會停下。
+  - 換發失敗時，原本的憑證和私鑰不會變。
+- CA 10 年後到期。快到期時要全部重做，每台裝置也要換 CA。
+- 沒有自動提醒，產生後把畫面上的兩個到期日記到行事曆，提早一個月換。
 
 ### LDAP 群組
 
 NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi 的人加進去。
 
+**Wi-Fi 群組只給無線登入，不會開放任何主機登入。**
+
+- 不要把它放進 onboard 設定檔的 `CLASS_*_ALLOW`、`CLASS_*_SUDO`,`onboard.sh` 會停下。
+- `onboard/verify.sh` 會檢查主機的 sssd、sshd、sudoers、docker socket 都沒有這個群組，見 [onboard/README.md](../onboard/README.md#驗證)。
+- 只在 Wi-Fi 群組的人不能登入任何主機。同時在可登入群組的人照常能登入(沒有用 `DenyGroups`)。
+
 ## 2. NAS 端(網頁)
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`。
-3. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
+   - 在 `wifi-radius` 裡建立 `secrets`,放兩個純文字檔，每個檔案只有一行密碼:
+
+     | 檔案 | 內容 |
+     |---|---|
+     | `ldap_bind_pw` | `ldap-reader` 的密碼 |
+     | `radius_secret` | 自己產生的一組長的隨機字串，例如 `openssl rand -base64 24`。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
+   - **權限**:`wifi-radius` 資料夾只給管理員讀寫，其他人都不能存取，包含裡面的檔案和子資料夾。裡面有私鑰和密碼，`start.sh` 還會用 root 執行。容器用 root 讀檔，不需要開放給其他人。
+     - 只設這個子資料夾，不要改上層 `Container`。別的服務(例如 `dns`)需要自己的資料夾可讀。
+3. **搬映像檔**:NAS 沒有外網也能部署。在管理電腦(repo 根目錄)執行:
+   ```sh
+   bash tools/stage-image.sh --nas <NAS 的 SSH 目標> radius/images.lock
+   bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
+   ```
+   - 第一行依 `images.lock` 的 digest 在管理電腦拉下映像檔，搬到 NAS,並確認 Image ID。NAS 上已經是正確版本就跳過。
+   - 第二行只檢查，通過(結束代碼 0)才往下建立容器。
+   - `compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`,NAS 上沒有這個映像檔時不會去拉，直接失敗。版本由 `images.lock` 固定，做法見 [tools/](../tools/README.md#離線部署映像檔)。
+4. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
    - `LDAP_BASE_DN`:LDAP 的 base DN。
-   - `LDAP_BIND_PW`:`ldap-reader` 的密碼。
-   - `CLIENT_IP`:路由器的 IP。
-   - `RADIUS_SECRET`:自己產生一組長的隨機字串，例如 `openssl rand -base64 24`,路由器要填一樣的。
-4. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
-   - 少填值或少憑證時，容器會停下，紀錄寫「缺少環境變數 …」或「缺少憑證 …」。
+   - `SYSLOG_HOST`:**NAS 的區網 IP**(登入紀錄送到 NAS 內建的 Syslog 伺服器)。
+     - 不能填 `127.0.0.1`、`localhost` 這類本機位址:NAS 內建的 Syslog 伺服器會**丟掉來源是 127.0.0.1 的紀錄**(實測),容器裡的 `logger` 仍回報成功，看不出來。
+     - 沒填或填本機位址時，容器會停下並說明。
+   - `CLIENT_IP`:**NAS 看到的**路由器 IP。
+     - 路由器和 NAS 在同一段網路：填路由器的 IP。
+     - 路由器在另一段網路、中間有 NAT:填 NAT 轉換後的來源 IP,不是路由器自己的內部 IP。
+     - 不確定時，先填路由器的 IP,用手機連一次。IP 不對的話，容器紀錄會寫 `Ignoring request … from unknown client <IP>`,改填那個 IP。
+   - 其他值通常不用改:
+
+     | 值 | 意思 |
+     |---|---|
+     | `LDAP_HOST` | LDAP 伺服器。預設 `127.0.0.1` = NAS 自己 |
+     | `LDAP_BIND_USER` | 查詢 LDAP 用的帳號(和節點 sssd 用的同一個),密碼在 `secrets/ldap_bind_pw` |
+     | `WIFI_GROUP` | 只有這個 LDAP 群組的人能連 Wi-Fi |
+     | `SYSLOG_PORT` | Syslog 伺服器(TCP)的埠，預設 `514` = NAS 內建的 Syslog 伺服器，見[看登入紀錄](#看登入紀錄)。要是 1-65535,填錯容器會停下並說明。`SYSLOG_HOST` 只能填英數字、點、冒號、減號 |
+     | `TZ` | 紀錄用的時區。預設 `Asia/Taipei`,和節點、NAS 一致(容器映像檔本身是 UTC)。填不存在的時區容器會停下並說明 |
+     | `WIFI_FAIL_LIMIT`、`WIFI_FAIL_WINDOW` | 連續登入失敗超過幾次、在幾分鐘內，就送一筆 Err 通知。預設 `5`、`10`。要是 1-99999 的整數，填錯容器會停下並說明 |
+     | `WIFI_ALERT_MAX` | 每段時間(`WIFI_FAIL_WINDOW` 分鐘)最多送幾筆 Err。帳號和裝置各自計算，各有這麼多筆。預設 `3`。規則同上 |
+   - `tmpfs`:連續失敗的次數放在容器裡的 `/run/wifi-radius`,大小 8 MB、最多 2048 個檔案(每個計數檔至少佔 4 KB,8 MB 剛好放得下 2048 個),只有 FreeRADIUS 能寫(群組 101 = 映像檔裡的 `freerad`)。裝置的計數檔超過 1500 個時先刪最舊的，帳號的計數和 Err 額度一定寫得進去。
+     - Container Station 3.1.4(Docker 27.1.2、Compose 5.1.1)實測：這些 tmpfs 選項都有效(`/proc/mounts` 有 `size=8192k,nr_inodes=2048,mode=770,gid=101`,資料夾擁有者 0:101),`pull_policy: never` 也接受。
+     - `gid=101` 綁定目前映像檔裡 `freerad` 的群組。換映像檔時用 `docker exec wifi-radius getent group freerad` 重新確認。
+
+   - 其他設定的原因:
+     - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面 `LDAP_HOST` 的 `127.0.0.1` 是 NAS 自己(LDAP 沒有 Syslog 那種限制)。
+     - `/share/Container/wifi-radius` 掛成唯讀，就是上一步上傳的資料夾。
+     - `cap_drop`、`no-new-privileges`:只留 `start.sh` 複製設定和切換成一般使用者需要的權限。
+5. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
+   - 少填值、少憑證或少密碼時，容器會停下，紀錄寫「缺少環境變數 …」、「缺少憑證 …」或「缺少密碼檔 …」。
+6. **改路由器前先測**:用一台有線電腦假裝路由器，現在的 Wi-Fi 不受影響。
+   - 暫時把 `CLIENT_IP` 改成這台電腦的 IP(NAS 看到的),重建容器。
+   - 在這台電腦執行(需要 docker、這個 repo 和 `ca.pem`):
+     ```sh
+     bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radius-certs/ca.pem
+     ```
+     - 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
+     - 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱不是 `radius.wifi.lan` 時加 `--name <名稱>`。
+     - 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
+   - 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
+   - 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
 
 ## 3. 路由器(ASUS)
 
@@ -82,12 +158,14 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | 驗證方式 | WPA2-Enterprise(或 WPA2/WPA3-Enterprise) |
 | RADIUS 伺服器 IP | NAS 的 IP |
 | 埠 | 1812 |
-| 連線密碼 | 跟 `RADIUS_SECRET` 一樣 |
+| 連線密碼 | 跟 `secrets/radius_secret` 一樣 |
 
 - 建議先改一個頻段，測好再改其他頻段。
 - 改的頻段上已經連著的裝置會斷線，要用帳號密碼重連。
 
 ## 4. 手機/電腦連線
+
+各系統的步驟在 [CONNECT.md](CONNECT.md),直接把那份給使用者。
 
 共同設定:
 
@@ -96,26 +174,168 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | EAP 方法 | **TTLS** |
 | 第二階段(內部)驗證 | **PAP** |
 | 身分 | 自己的 LDAP 帳號 |
-| 匿名身分 | 留空 |
-| CA 憑證 | 安裝 `ca.pem`(或連線時選「信任」) |
-| 網域 | `radius.wifi.lan`(`make-certs.sh --name` 設的名稱) |
+| 匿名身分 | `anonymous` |
+| CA 憑證 | **一定要指定** `ca.pem` |
+| 網域(伺服器名稱) | **一定要填** `radius.wifi.lan`(`make-certs.sh --name` 設的名稱) |
 
-- **Android**:先在「設定 → 安全性 → 加密與憑證 → 安裝憑證 → Wi-Fi 憑證」安裝 `ca.pem`,再照上表填。
-- **Windows / macOS / iOS / Linux**:選 TTLS、PAP,第一次連線會顯示伺服器憑證，確認是這張 CA 簽的再信任。
+- **不可以選「不驗證憑證」或「首次使用時信任」**。Wi-Fi 和登入機器是同一組密碼，不驗證就可能把密碼交給假的 Wi-Fi。
+- **匿名身分填 `anonymous`**。不填的話，帳號會以明文出現在無線訊號裡，附近的人都收得到。這個帳號也用來登入機器，知道帳號就能開始猜密碼。
+  - 代價是憑證出錯時，紀錄只看得到 `anonymous`。改用裝置的 MAC 找人:紀錄同一行的 `cli` 後面就是 MAC。
+  - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
+  - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
+
+## 5. 停用 MAC 白名單
+
+改用帳號登入後，不再需要 MAC 白名單:
+
+- MAC 在無線訊號裡是公開的，可以複製，擋不了刻意冒用的人。
+- 手機預設用隨機 MAC,會擋到正常使用者。
+- 名單要在路由器另外維護。誰能連，改由 LDAP 群組決定。
+
+順序(**最後才關白名單**):
+
+1. 先改一個頻段，Android、iOS、Windows、Linux 各測一台。
+2. 再改其他頻段，通知使用者。
+3. 確認所有頻段都不再用共用密碼，才關閉白名單。
+
+還有頻段用共用密碼時先關白名單，知道密碼的人就都能連。備用網路也算，要另外換一組只有管理員知道的密碼。
+
+決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 
 ## 日常管理
 
 - **新增人**:LDAP 網頁把他加進 `lab-wifi`。
 - **停用人**:移出 `lab-wifi` 或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
-- **看登入紀錄**:Container Station → `wifi-radius` → 紀錄。
+- **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
+- **換路由器**:新的路由器要支援 WPA2-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
+- **改設定**:在 File Station 改 `wifi-radius` 裡的檔案，然後重新啟動容器。
+
+### 看登入紀錄
+
+每次登入成功、失敗會送一行到 NAS 的 Syslog 伺服器，和節點的紀錄放在同一個地方。
+
+- **NAS 網頁**:Syslog 伺服器 → Syslog 檢視器，搜尋 `wifi-radius`。
+  - 等級:
+
+    | 紀錄 | 等級 | 寄信 |
+    |---|---|---|
+    | `Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)` | Info | 不寄 |
+    | `Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)` | Notice | 不寄 |
+    | `repeated login failures: [帳號] count=6 within 10m (client wifi_ap cli <裝置 MAC>)` | **Err** | 寄 |
+    | `repeated login failures from device: cli <裝置 MAC> count=6 within 10m (client wifi_ap last [帳號])` | **Err** | 寄 |
+    | `further account alerts suppressed until <時:分> (limit 3 per 10m)`(裝置是 `device`) | **Err** | 寄 |
+    | `suppressed <筆數> account alerts in the last 10m: [帳號] …`(裝置是 `device`) | **Err** | 寄 |
+    | `login failure counter skipped: [帳號] (…)` | Notice | 不寄 |
+    | `login failure counter storage full: [帳號] (…)` | Notice | 不寄 |
+
+  - 成功:`wifi-radius: Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)`,等級 Info。
+  - 失敗:`wifi-radius: Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)`,等級 Notice。密碼錯誤、帳號不存在、不在群組都是這行。
+  - 帳號是 TLS 通道裡真正驗證過的帳號，一次登入一行。
+  - 帳號是 `anonymous`(或裝置填的匿名身分)的失敗：沒有進到帳密檢查就被拒絕，通常是裝置不信任憑證(CA 或伺服器名稱不對)、或不是 EAP 的請求。用 `cli` 後面的 MAC 找裝置，再看容器紀錄的原因。
+  - 帳號或 MAC 含空白、換行、控制字元，或英數符號以外的字元(例如中文)時記成 `<invalid>`,避免偽造出另一行紀錄。容器紀錄則照 FreeRADIUS 的做法，把控制字元顯示成 `\n` 這類跳脫字元。
+  - Syslog 伺服器沒有回應時，每一行最多等 5 秒就放棄，不會累積大量等待中的程式。
+  - 用 TCP 送出，設施是 authpriv,和節點的 SSH 登入紀錄同一類。
+  - 一般的成功、失敗都低於 Err,不會觸發寄信。
+  - **連續失敗通知(Err,會寄信)**:
+    - 同一個帳號連續失敗超過 `WIFI_FAIL_LIMIT` 次(預設 5,也就是第 6 次),而且從第一次失敗算起在 `WIFI_FAIL_WINDOW` 分鐘內(預設 10),送一筆 `repeated login failures: [帳號] …`。該帳號成功登入一次就重新計算。
+    - 同一台裝置(MAC)不論試哪些帳號，失敗次數用同樣的規則計算，送一筆 `repeated login failures from device: …`,行尾是最後試的帳號。用來發現一台裝置輪流猜很多人的密碼。這個計數不會因為某個帳號成功而重新計算;MAC 是 `<invalid>` 時不算。
+    - 同一段時間內，同一個帳號或裝置最多只送一筆;過了時間範圍再從頭算。
+    - 時間範圍是固定的：從第一次失敗開始算 `WIFI_FAIL_WINDOW` 分鐘，不是滑動的。
+    - LDAP 裡沒有的帳號(打錯、亂猜)和 `<invalid>` 不算帳號次數，只算裝置次數，避免亂填帳號就能一直觸發寄信。
+    - 帳號和裝置的 Err 各有自己的額度，每段時間各最多 `WIFI_ALERT_MAX` 筆(預設 3)。裝置的雜訊(例如亂填帳號)用不到帳號的額度。
+    - 超過額度時送一筆 `further … alerts suppressed until <時:分>`,之後安靜到這段時間結束;結束後下一次有人登入時，送一筆摘要 `suppressed <筆數> … alerts`,列出被壓下的前 5 個帳號或 MAC。
+    - **擋不到的情況**:猜得比門檻慢(例如每 10 分鐘試 5 次)、或每次換一個 MAC,都不會觸發通知。要擋這些需要鎖定，見 [#206](https://github.com/ycpss91255-lab/nas_setup/issues/206)。
+    - 只算 TLS 通道裡的帳密失敗。憑證不對、不是 EAP 這類外層的拒絕不算(多半是裝置設定錯誤，會一直自動重試)。
+    - 次數存在記憶體(tmpfs `/run/wifi-radius`),容器停止、重新啟動或重建都會歸零;啟動時也會先清空。超過時間範圍的計數檔會自動刪掉。
+    - 計數檔名是帳號、MAC 的 SHA-256,很長的帳號也能計算。
+    - 只通知，不鎖帳號、不擋裝置。鎖定的討論見 [#206](https://github.com/ycpss91255-lab/nas_setup/issues/206)(暫緩)。
+    - 計數記不下來時，登入和一般的成功、失敗紀錄照常，另外送一筆 Notice,這次不計次:
+      - 資料夾不能寫、2 秒內鎖不到:`login failure counter skipped`。登入成功時也可能送這行，意思是這次沒有把該帳號的計數歸零。
+      - 計數檔寫不進去(例如空間滿了):`login failure counter storage full`。
+    - 同一個帳號的成功和失敗幾乎同時發生時，兩個請求各自非同步記錄，先後順序可能顛倒(例如先記到成功、再記到失敗),計數也照收到的順序算。
+  - NAS 的 Syslog 伺服器沒開或連不上時，**Wi-Fi 登入照常**,只是那段時間的紀錄不會送到 NAS(不會暫存補送);容器紀錄裡仍有。
+  - 要送到別台 Syslog 伺服器：改 `compose.yaml` 的 `SYSLOG_HOST`、`SYSLOG_PORT`,重建容器。
+  - 只送登入結果。路由器 IP 或連線密碼不對(請求被忽略)、容器啟動錯誤只在容器紀錄。
+  - NAS 上實測:`SYSLOG_HOST` 填 NAS 的區網 IP 時收得到，主機名稱欄位是 NAS 的名稱、程式名稱欄位是 `wifi-radius`。填 `127.0.0.1` 時 NAS 的 Syslog 伺服器會丟掉，檢視器看不到。
+  - 時間用 `TZ` 的時區(預設台北時間)送出，格式不含時區(和節點的 rsyslog 一樣)。待確認：檢視器顯示的時間和節點的紀錄一致，沒有差 8 小時。
+- **容器紀錄**(細節、啟動錯誤):Container Station → `wifi-radius` → 紀錄，或在 NAS 上 `docker logs wifi-radius`。
+  - 一次登入會有兩行。**看有 `via TLS tunnel` 的那行**,那才是真正驗證過的帳號;另一行是匿名身分，可以亂填。
   - 成功：`Login OK: [帳號]`。
   - 失敗:`Login incorrect` / `Invalid user`(不存在或不在群組)。
+  - 裝置不信任憑證:`Alert read:fatal:unknown CA`(CA 不對)或 `Alert read:fatal:internal error`(伺服器名稱不對，Linux 實測)。
+  - `Ignoring request … from unknown client`:`CLIENT_IP` 不對。
+  - `Shared secret is incorrect`:路由器的連線密碼和 `secrets/radius_secret` 不一樣。
+  - 完全沒有紀錄：請求沒送到 NAS。
   - 紀錄不含密碼。
-- **改設定**:在 File Station 改 `wifi-radius` 裡的檔案，然後重新啟動容器。
+
+## 實測結果
+
+2026-12-21 在隔離的 docker 網路測試:FreeRADIUS 3.2.11、OpenLDAP(只開 LDAPS)、`eapol_test` 2.10(模擬路由器加手機)。帳號密碼都是假的。
+
+| 測試 | 結果 |
+|---|---|
+| 帳密正確、在群組 | 通過，兩端的加密金鑰(MPPE)一致 |
+| 密碼錯誤 | 拒絕 |
+| 帳號不存在 | 拒絕 |
+| 不在群組 / 移出群組後再連 | 拒絕 |
+| 帳號大小寫不同、後面多空格 | 拒絕 |
+| 空密碼(測試用的 LDAP 刻意設成允許沒有密碼的登入) | 拒絕。FreeRADIUS 的 LDAP 模組不會用空密碼登入 LDAP |
+| 帳號含 `*`、`)(` 等 LDAP 查詢用的字元 | 拒絕。查詢前會跳脫這些字元 |
+| LDAP 停機 | 拒絕 |
+| `ldap-reader` 的密碼錯誤 | 拒絕 |
+| 指定正確的 CA 和伺服器名稱 | 通過 |
+| CA 不對、伺服器名稱不對 | 裝置自己中斷，**密碼沒有送出** |
+| 假的伺服器(別的 CA 簽的)、裝置有驗證 | 裝置自己中斷，密碼沒有送出 |
+| 假的伺服器、裝置**不驗證** | **連上了，密碼交給假的伺服器** |
+| RADIUS 密碼錯誤 | 沒有回應，容器紀錄會寫原因 |
+| 來源 IP 不是 `CLIENT_IP` | 沒有回應，容器紀錄會寫來源 IP |
+| PEAP-MSCHAPv2 | 拒絕，沒有建立通道 |
+| TTLS 但內部用 MSCHAPv2 / CHAP / GTC | 拒絕，沒有拿去問 LDAP |
+| 匿名身分填 `anonymous`、`anonymous@example.com` | 通過 |
+| 匿名身分填別人的帳號 | 沒有用，仍檢查通道內的帳號 |
+| TLS 1.2 | 通過 |
+| 裝置只用 TLS 1.3 | 目前的設定拒絕;測試時把上限改成 1.3 就通過 |
+| `--renew` 換發伺服器憑證、裝置不改設定 | 通過 |
+| 容器紀錄有沒有密碼 | 沒有(使用者密碼、`ldap-reader` 密碼、RADIUS 密碼都沒有) |
+| 沒有 EAP 的 PAP 請求，帳密正確 | 拒絕 |
+| 密碼(`ldap-reader`、RADIUS)含引號、反斜線、`$`、`%`、`#`、空白 | 通過 |
+| `docker inspect` 看得到密碼嗎 | 看不到 |
+| 登入成功、失敗送到 Syslog 伺服器(測試用的 TCP 接收端) | 收到。通道內的失敗只記一筆，帳號是真正的帳號 |
+| 帳號夾帶換行，想偽造一行 `Login OK` | 記成 `<invalid>`,沒有多出偽造的行 |
+| Syslog 接收端停止時登入 | 通過 |
+| 帳號結尾多一個換行 | 記成 `<invalid>`,沒有斷成兩行 |
+| 送出的時間 | 台北時間 |
+| Syslog 伺服器一直沒回應 | 每行最多等 5 秒 |
+| 同一帳號連續失敗第 6 次 | 送一筆 Err,之後同一段時間內不再送 |
+| 失敗 5 次後成功，再失敗 1 次 | 不送 Err |
+| 同一台裝置試 6 個不同帳號都失敗 | 送一筆 Err(裝置) |
+| 同時 12 個失敗 | 次數正確，只送一筆 Err |
+| 不存在的帳號失敗 7 次 | 不送帳號的 Err;同一台裝置試 6 個不存在的帳號，送一筆裝置的 Err |
+| 5 個帳號都觸發 | 只送 3 筆 Err 加一筆暫停通知;時間結束後送一筆摘要(列出被壓下的帳號),再恢復 |
+| 3 台裝置各試 6 個不存在的帳號，再有存在的帳號失敗 7 次 | 帳號的 Err 照常送出(裝置的額度另外算) |
+| 計數資料夾被塞滿 2000 多個檔案 | 刪掉最舊的裝置計數檔，存在的帳號仍送 Err |
+| 300 個字元的帳號 | 照常計次 |
+| 鎖不到 | 送一筆 Notice,登入照常 |
+| `SYSLOG_HOST`、`SYSLOG_PORT` 填錯 | 容器停下並說明是哪個值 |
+| `SYSLOG_HOST` 沒填、填 `127.0.0.1`、`localhost`、`::1` | 容器停下，說明要填 NAS 的區網 IP |
+| NAS 實測(2026-12-23):送到 NAS 的 Syslog 伺服器 | 從 `127.0.0.1` 送的被丟掉;從 NAS 的區網 IP 送的收到，主機名稱、程式名稱欄位正確 |
+| NAS 實測：帳號大小寫不同 | 拒絕(`Invalid user`) |
+| NAS 實測:Container Station 的 tmpfs 選項、`pull_policy: never` | 都有效 |
+
+主要的檢查可以重跑(需要 docker):
+
+- `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。
+- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發。
+- `test/run.sh radius/test/start.bats`:`start.sh` 讀密碼檔、檢查 syslog 和連續失敗的設定。
+- `test/run.sh radius/test/files.bats`:設定檔、compose、腳本沒有註解;`make-certs.sh --help` 顯示用法。
+- `test/run.sh radius/test/wifi-log.bats`:連續失敗的計算(時間範圍、成功後重新計算、裝置、同時多個請求、記不下來時)。
+
+沒測的:真的路由器和無線訊號、各種手機與電腦、NAT 環境。
 
 ## 還原(不用了)
 
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
+   - 白名單已關閉的話，要不要重新打開一起決定。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 群組 `lab-wifi` 可以留著，也可以刪掉。
@@ -124,13 +344,20 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 
 | 檔案 | 用途 |
 |---|---|
-| `compose.yaml` | Container Station 用的容器設定 |
+| `CONNECT.md` | 給使用者的連線步驟 |
+| `compose.yaml` | Container Station 用的容器設定。不含密碼 |
+| `images.lock` | 固定的映像檔版本(名稱、registry digest、Image ID),給 `tools/stage-image.sh`、`tools/check-images.sh` 用，不用上傳 |
+| `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |
+| `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
-| `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動 |
-| `conf/mods/ldap` | 連 LDAP:查使用者和群組，用使用者自己的密碼驗證 |
-| `conf/mods/eap` | 只開 EAP-TTLS |
-| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `lab-wifi` |
+| `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
+| `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
+| `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
+| `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
+| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `lab-wifi`;組出送到 Syslog 的登入紀錄 |
+| `conf/mods/wifi_syslog` | 每次登入結果呼叫 `wifi-log.sh`,不等結果，送不出去也不影響登入 |
+| `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
-| `conf/clients.conf` | 只接受路由器(`CLIENT_IP`) |
+| `conf/clients.conf` | 只接受路由器(`CLIENT_IP`),其他來源一律不回應 |
 
-官方映像檔不做任何修改，換版本只要改 `compose.yaml` 的 `image`。
+官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。
