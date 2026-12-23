@@ -7,7 +7,7 @@ DNS_IMAGE=coredns/coredns:1.15.0
 MAIL_IMAGE=axllent/mailpit:v1.21
 PY=python:3.13.18-alpine
 ADMIN_PW=Quite-Long-Pw-98765
-WORK="${WORK:-$(mktemp -d)}"
+WORK="$(realpath "${WORK:-$(mktemp -d)}")"
 Z="$WORK/share/Container/monitor/zabbix"
 FAILED=0
 
@@ -53,7 +53,7 @@ write_env() {
 LAB_DNS_SERVER=$DNS_IP
 LAB_DNS_NAME=nas.lab.test
 LAB_DNS_EXPECT=$1
-LAB_DNS_INTERVAL=10s
+LAB_DNS_INTERVAL=${DNS_INTERVAL:-10s}
 NAS_ADDRESS=$MAIL_IP
 NAS_TCP_PORTS=1025
 NAS_INTERVAL=10s
@@ -93,7 +93,7 @@ services:
     container_name: $P-mail
 YAML
 
-for i in "$DNS_IMAGE" "$MAIL_IMAGE" "$PY" $(awk 'NF {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
+for i in "$DNS_IMAGE" "$MAIL_IMAGE" "$PY" $(awk 'NF && $1 !~ /^#/ {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
 
 compose up -d >/dev/null 2>&1
 check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
@@ -112,6 +112,9 @@ AFTER="$(zcheck snapshot)"
 check "重跑結果不變" test "$BEFORE" = "$AFTER"
 OUT="$(alert dns || true)"
 check "可以只跑單一項(dns)" grep -q 'alert done: dns$' <<<"$OUT"
+zcheck add-iface "Lab DNS" >/dev/null
+alert dns >/dev/null
+check "主機上別的介面保留" zcheck iface-kept "Lab DNS"
 zcheck foreign-add NAS >/dev/null
 OUT="$(alert nas || true)"
 check "NAS 連了別的範本、有別的 macro 時 nas 仍跑得完" grep -q 'alert done: nas$' <<<"$OUT"
@@ -121,6 +124,8 @@ zcheck rename-group Services Services-renamed >/dev/null
 OUT="$(alert nas || true)"
 check "沒有 managed-by tag 的同名主機拒絕接管" grep -q 'error: host NAS exists but has no tag managed-by=zabbix-alert' <<<"$OUT"
 check "拒絕接管時不建立任何東西(host group)" zcheck group-absent Services
+OUT="$(alert all || true)"
+check "all 時先檢查所有主機的 tag,dns 也不動" bash -c "grep -q 'error: host NAS exists but has no tag' <<<\"\$1\" && ! grep -q 'dns: Lab DNS' <<<\"\$1\"" _ "$OUT"
 zcheck rename-group Services-renamed Services >/dev/null || true
 zcheck retag NAS >/dev/null
 check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
@@ -160,16 +165,28 @@ write_env 192.0.2.10
 alert dns >/dev/null
 check "答案改回後恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 
+UDP_KEY='net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]'
+TCP_KEY='net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]'
+DNS_INTERVAL=1m write_env 192.0.2.10
+alert dns >/dev/null
+check "間隔 1m 時設定也正確(availability item 固定 10s)" zcheck config
+SINCE="$(date +%s)"
+check "改成預設間隔 1m 後 DNS item 有新值" zcheck healthy "Lab DNS" 240 "--since=$SINCE" "$UDP_KEY=1" "$TCP_KEY=1"
+zcheck wait-poll "Lab DNS" "$UDP_KEY" 90 || true
 zcheck mail-clear >/dev/null
 STOPPED=$SECONDS
 docker stop -t 1 "$P-agent" >/dev/null
-check "預設值下 agent 停掉時寄出 checker agent unavailable" zcheck mail "Lab DNS: checker agent unavailable" 240
-while [ $((SECONDS - STOPPED)) -lt 240 ]; do sleep 5; done
+check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉，寄出 checker agent unavailable" zcheck mail "Lab DNS: checker agent unavailable" 240
+while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
 check "預設值下 agent 停掉時不寄 no answer(依賴 agent)" zcheck no-mail "Lab DNS: no answer"
+RESTARTED="$(date +%s)"
 docker start "$P-agent" >/dev/null
 check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
-check "agent 回來後 DNS item 有值" zcheck healthy "Lab DNS" 180 \
-    'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1'
+check "agent 回來後 DNS item 有新值(晚於重啟)" zcheck healthy "Lab DNS" 240 "--since=$RESTARTED" "$UDP_KEY=1" "$TCP_KEY=1"
+sleep 60
+check "agent 回來的過程中也不寄 no answer" zcheck no-mail "Lab DNS: no answer"
+write_env 192.0.2.10
+alert dns >/dev/null
 
 docker stop -t 1 "$P-dns" >/dev/null
 check "DNS 停掉時 UDP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 1 120
@@ -185,6 +202,8 @@ check "Admin 還是預設密碼且已失敗 5 次以上時 zabbix-setup 仍能�
 zcheck restore-policy "$POLICY" >/dev/null || true
 OUT="$(compose run --rm --no-deps -e SECRETS_DIR=/tmp/s alert sh -c 'mkdir -p /tmp/s/admin_password && python -u /opt/zabbix/zabbix-alert.py self' 2>&1 || true)"
 check "admin_password 是資料夾時報錯" grep -q 'error: /tmp/s/admin_password is a directory' <<<"$OUT"
+OUT="$(compose run --rm --no-deps -e SECRETS_DIR=/tmp/s setup sh -c 'mkdir -p /tmp/s/admin_password && python -u /opt/zabbix/zabbix-setup.py' 2>&1 || true)"
+check "zabbix-setup 的 admin_password 是資料夾時報錯" grep -q 'error: /tmp/s/admin_password is a directory' <<<"$OUT"
 OUT="$(compose run --rm --no-deps -e ALERT_CONFIG=/tmp alert python -u /opt/zabbix/zabbix-alert.py self 2>&1 || true)"
 check "alert.env 是資料夾時警告但繼續" bash -c "grep -q 'warning: /tmp is a directory' <<<\"\$1\" && grep -q 'alert done: self\$' <<<\"\$1\"" _ "$OUT"
 

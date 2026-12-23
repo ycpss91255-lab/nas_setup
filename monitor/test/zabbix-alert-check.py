@@ -77,7 +77,7 @@ def check_config(auth):
         return ["host Lab DNS missing"]
     if MANAGED not in dns["tags"]:
         errors.append("host Lab DNS has no managed-by=zabbix-alert tag")
-    keys = {i["key_"]: i for i in call("item.get", {"output": ["key_", "type", "status"],
+    keys = {i["key_"]: i for i in call("item.get", {"output": ["key_", "type", "status", "delay", "timeout"],
                                                      "hostids": [dns["hostid"]]}, auth)}
     for k in ("net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]",
               "net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]",
@@ -86,6 +86,11 @@ def check_config(auth):
             errors.append(f"agent check {k} missing")
     if keys.get("zabbix[host,agent,available]", {}).get("type") != "5":
         errors.append("internal item zabbix[host,agent,available] missing")
+    elif keys["zabbix[host,agent,available]"]["delay"] != "10s":
+        errors.append(f"availability item delay is {keys['zabbix[host,agent,available]']['delay']}, want fixed 10s")
+    for k, i in keys.items():
+        if i["type"] == "0" and i["timeout"] != "6s":
+            errors.append(f"agent item {k} timeout is {i['timeout']!r}, want 6s (net.dns 2 tries x 2s)")
     dtrig = triggers(auth, dns["hostid"])
     trig = {t["description"]: t for t in dtrig}
     agent_down = "Lab DNS: checker agent unavailable"
@@ -128,7 +133,7 @@ def check_config(auth):
         errors.append("media type Lab mail missing or disabled")
     elif not mt[0]["message_templates"]:
         errors.append("media type Lab mail has no message templates")
-    act = call("action.get", {"output": ["status"], "selectFilter": "extend",
+    act = call("action.get", {"output": ["status", "pause_symptoms", "pause_suppressed"], "selectFilter": "extend",
                               "selectOperations": "extend", "selectRecoveryOperations": "extend",
                               "filter": {"name": "Lab mail: Average and above"}}, auth)
     if not act or act[0]["status"] != "0":
@@ -141,6 +146,8 @@ def check_config(auth):
             errors.append("action has no recovery operation")
         if {c["conditiontype"] for c in act[0]["filter"]["conditions"]} & {"0", "1", "13"}:
             errors.append("action is limited to some hosts, want all hosts")
+        if (act[0].get("pause_symptoms"), act[0].get("pause_suppressed")) != ("1", "1"):
+            errors.append("action must pause symptom and suppressed problems")
         ops = act[0]["operations"]
         if len(ops) != 1 or (ops[0]["esc_step_from"], ops[0]["esc_step_to"]) != ("1", "1"):
             errors.append(f"action must have exactly one escalation step: {ops}")
@@ -214,8 +221,27 @@ def trigger_value(auth, hostname, description):
 
 def item_values(auth, hostname):
     h = host(auth, hostname)
-    return {i["key_"]: (i["lastvalue"], i["state"], i["error"]) for i in call(
-        "item.get", {"output": ["key_", "lastvalue", "state", "error"], "hostids": [h["hostid"]]}, auth)}
+    return {i["key_"]: (i["lastvalue"], i["state"], i["error"], int(i["lastclock"])) for i in call(
+        "item.get", {"output": ["key_", "lastvalue", "state", "error", "lastclock"],
+                     "hostids": [h["hostid"]]}, auth)}
+
+
+def interfaces(auth, name):
+    return call("host.get", {"output": ["hostid"], "filter": {"host": name},
+                             "selectInterfaces": "extend"}, auth)[0]
+
+
+def add_iface(auth, name):
+    h = interfaces(auth, name)
+    keep = [{k: i[k] for k in ("interfaceid", "type", "main", "useip", "ip", "dns", "port")
+             if k in i} | ({"details": i["details"]} if i["type"] == "2" else {}) for i in h["interfaces"]]
+    call("host.update", {"hostid": h["hostid"], "interfaces": keep + [{
+        "type": "2", "main": "1", "useip": "1", "ip": "192.0.2.50", "dns": "", "port": "161",
+        "details": {"version": "2", "community": "public"}}]}, auth)
+
+
+def iface_kept(auth, name):
+    return any(i["type"] == "2" and i["ip"] == "192.0.2.50" for i in interfaces(auth, name)["interfaces"])
 
 
 def wait(fn, timeout):
@@ -318,14 +344,33 @@ def main():
         sys.exit(0 if ok else 1)
     if cmd == "healthy":
         hostname, timeout = sys.argv[2], int(sys.argv[3])
-        want = {k: v for k, v in (a.split("=", 1) for a in sys.argv[4:])}
+        args = sys.argv[4:]
+        since = 0
+        if args and args[0].startswith("--since="):
+            since = int(args.pop(0).split("=", 1)[1])
+        want = {k: v for k, v in (a.split("=", 1) for a in args)}
         def ok():
             vals = item_values(auth, hostname)
-            return all(k in vals and vals[k][1] == "0" and vals[k][0] == v for k, v in want.items())
+            return all(k in vals and vals[k][1] == "0" and vals[k][0] == v and vals[k][3] > since
+                       for k, v in want.items())
         good = wait(ok, timeout)
         if not good:
             print(json.dumps(item_values(auth, hostname)))
         sys.exit(0 if good else 1)
+    if cmd == "wait-poll":
+        hostname, key, timeout = sys.argv[2], sys.argv[3], int(sys.argv[4])
+        first = item_values(auth, hostname)[key][3]
+        end = time.time() + timeout
+        while time.time() < end:
+            if item_values(auth, hostname)[key][3] != first:
+                return
+            time.sleep(1)
+        sys.exit(1)
+    if cmd == "add-iface":
+        add_iface(auth, sys.argv[2])
+        return
+    if cmd == "iface-kept":
+        sys.exit(0 if iface_kept(auth, sys.argv[2]) else 1)
     if cmd == "items":
         print(json.dumps(item_values(auth, sys.argv[2])))
         return
