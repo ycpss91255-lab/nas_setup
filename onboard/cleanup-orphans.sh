@@ -201,6 +201,16 @@ ignored_files() {
     done
 }
 
+replace_file() {
+    local src="$1" dst="$2" tmp
+    tmp="$(mktemp "$(dirname "$dst")/.cleanup-orphans.XXXXXX")" || return 1
+    if cp "$src" "$tmp" && chown --reference="$dst" "$tmp" && chmod --reference="$dst" "$tmp" && mv -f "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 backup_path() {
     local rel="${1#/etc/}" dst
     dst="$BACKUP/$rel"
@@ -257,7 +267,7 @@ scan() {
             rm -f "$f"
         else
             log "$f 刪掉孤兒行(原檔備份 $b)"
-            cat "$k" > "$f"
+            replace_file "$k" "$f" || die "寫入 $f 失敗,原檔沒有改變"
         fi
     done < <(sudoers_files)
 
@@ -266,7 +276,13 @@ scan() {
         if ! vout="$(visudo -c 2>&1)"; then
             printf '%s\n' "$vout" >&2
             local i
-            for ((i = 0; i < ${#CHANGED[@]}; i += 2)); do cp -a "${CHANGED[i+1]}" "${CHANGED[i]}"; done
+            for ((i = 0; i < ${#CHANGED[@]}; i += 2)); do
+                if [ -e "${CHANGED[i]}" ]; then
+                    replace_file "${CHANGED[i+1]}" "${CHANGED[i]}" || echo "錯誤:還原 ${CHANGED[i]} 失敗,備份在 ${CHANGED[i+1]}" >&2
+                else
+                    cp -a "${CHANGED[i+1]}" "${CHANGED[i]}" || echo "錯誤:還原 ${CHANGED[i]} 失敗,備份在 ${CHANGED[i+1]}" >&2
+                fi
+            done
             die "visudo -c 檢查失敗,已還原 sudoers 的修改"
         fi
         log "visudo -c 通過"
@@ -284,7 +300,7 @@ scan() {
         if [ "$DRY" -eq 1 ]; then echo "  (dry-run) 刪掉上面的行"; continue; fi
         b="$(backup_path "$f")"
         cp -a "$f" "$b"
-        cat "$k" > "$f"
+        replace_file "$k" "$f" || die "寫入 $f 失敗,原檔沒有改變"
         log "$f 刪掉孤兒行(原檔備份 $b)"
     done
 

@@ -156,10 +156,13 @@ drop_sub_lines() {
     fi
     for f in /etc/subuid /etc/subgid; do
         [ -e "$f" ] || continue
-        tmp="$(mktemp)"
-        awk -F: -v u="$OLD" -v n="$n" '$1 != u && (n == "" || $1 != n)' "$f" > "$tmp"
-        cat "$tmp" > "$f"
+        tmp="$(mktemp "$f.migrate.XXXXXX")"
+        if awk -F: -v u="$OLD" -v n="$n" '$1 != u && (n == "" || $1 != n)' "$f" > "$tmp" \
+            && chown --reference="$f" "$tmp" && chmod --reference="$f" "$tmp" && mv -f "$tmp" "$f"; then
+            continue
+        fi
         rm -f "$tmp"
+        die "寫入 $f 失敗,原檔沒有改變"
     done
 }
 
