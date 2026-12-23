@@ -117,7 +117,16 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `jetson` | Jetson | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 只有管理者 | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
 
-`jump` 類別不動防火牆;腳本裡沒有任何一步會改防火牆。
+`onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
+
+```bash
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf --dry-run
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf
+sudo bash jump/split-routing.sh check --config jump/split-routing.conf
+sudo bash jump/split-routing.sh confirm
+```
+
+它會改路由與 DNS,有自動還原計時器,所以不放進 `onboard.sh` 的步驟;要在能直接操作跳板機(不經上行或公司側)的地方執行。
 
 ## 轉換已經上線的機器
 
@@ -152,6 +161,8 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 ```
 
 詳細參數看各腳本的 `--help`。
+
+跳板機(`jump` 類別)另有 [`../jump/split-routing.sh`](../jump/split-routing.sh)(`here`/`check`/`remove`/`confirm`),說明在 [`../jump/README.md`](../jump/README.md)。
 
 `admin-account.sh`:
 
