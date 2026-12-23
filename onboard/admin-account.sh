@@ -109,7 +109,7 @@ host_match() {
         mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF ))
         [ $(( $(ip2int "$addr") & mask )) -eq $(( $(ip2int "${pat%/*}") & mask )) ]
     else
-        glob_match "$pat" "$addr" || glob_match "$pat" onboard-check
+        glob_match "$pat" "$addr"
     fi
 }
 
