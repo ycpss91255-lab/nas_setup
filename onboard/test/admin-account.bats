@@ -7,12 +7,14 @@ setup() {
     stub systemctl
     ssh-keygen -q -t ed25519 -N '' -C test-key -f "$T/key"
     cp -a /etc/ssh/sshd_config "$T/sshd_config.orig"
+    setup_done
 }
 teardown() {
+    setup_ok || return 0
     userdel -r opsadmin 2>/dev/null || true
     groupdel docker 2>/dev/null || true
     rm -f /etc/ssh/sshd_config.d/50-opsadmin.conf* /etc/ssh/sshd_config.d/10-test.conf
-    cat "$T/sshd_config.orig" > /etc/ssh/sshd_config
+    restore "$T/sshd_config.orig" /etc/ssh/sshd_config
     common_teardown
 }
 s() { bash /repo/onboard/admin-account.sh "$@"; }
