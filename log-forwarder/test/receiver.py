@@ -12,7 +12,7 @@ async def handle(reader, writer):
 
 
 async def main():
-    server = await asyncio.start_server(handle, "0.0.0.0", 514)
+    server = await asyncio.start_server(handle, None, 514)
     async with server:
         await server.serve_forever()
 

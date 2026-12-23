@@ -44,6 +44,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`doc/`](doc/) | 架構圖(draw.io) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
+| [`log-forwarder/`](log-forwarder/) | NAS 上 DNS、Zabbix 容器的紀錄送到 NAS 的 Syslog 伺服器(Fluent Bit 容器) |
 
 之後會加入 VPN 等其他設定。
 
@@ -65,6 +66,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | Wi-Fi 帳號登入(RADIUS) | 自建容器 | Container Station 應用程式 `wifi-radius` | 內建 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳號，不認 LDAP 帳號(實測拒絕，網頁上也沒有 LDAP 選項) | [`radius/`](radius/) |
 | 從外面連回來(Tailscale) | 自建容器 | Container Station 應用程式 `tailscale` | QNAP 內建的 VPN(QVPN)要在路由器開埠,NAS 在 NAT 後面、路由器沒開埠;App Center 的 Tailscale 套件 Tailscale 官方已不再支援 | [`tailscale/`](tailscale/) |
 | 資源監控(Zabbix) | 自建容器 | Container Station 應用程式 `zabbix` | 內建的資源監視器只看 NAS 本身,Q'center 只管 QNAP NAS;都不能監控其他 Linux 機器與 GPU,也不能依 LDAP 群組限制看得到哪些機器 | [`monitor/`](monitor/) |
+| 容器紀錄送到 Syslog | 自建容器 | Container Station 應用程式 `log-forwarder` | NAS 沒有內建的容器紀錄轉送,Container Station 只有紀錄頁;改各容器的紀錄驅動會讓容器在 Syslog 沒開時起不來、stderr 一律變 Err 而大量寄信(見 #215) | [`log-forwarder/`](log-forwarder/) |
 
 ## NAS 第一次設定(整套只做一次，在 NAS 網頁)
 
@@ -116,6 +118,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 - NAS 安全設定：[security/README.md](security/README.md)
 - Wi-Fi 帳號登入：[radius/README.md](radius/README.md)
 - 從外面連回來(Tailscale):[tailscale/README.md](tailscale/README.md)
+- NAS 上容器的紀錄送到 Syslog:[log-forwarder/README.md](log-forwarder/README.md)
 
 ## 授權
 

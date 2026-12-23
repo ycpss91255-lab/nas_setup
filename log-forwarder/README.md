@@ -1,0 +1,109 @@
+# log-forwarder:NAS 上的容器紀錄送到 NAS 的 Syslog 伺服器
+
+NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，用 TCP 送到 NAS 內建的 Syslog 伺服器。管理員在 Syslog 檢視器一個地方看所有紀錄，真正的錯誤(Err 以上)才會寄信。決定的經過見 #215。
+
+## 目錄
+
+- [為什麼用轉送容器](#為什麼用轉送容器)
+- [怎麼運作](#怎麼運作)
+- [等級怎麼決定](#等級怎麼決定)
+- [部署](#部署)
+- [部署後確認](#部署後確認)
+- [加減要轉送的容器](#加減要轉送的容器)
+- [測試](#測試)
+- [限制](#限制)
+
+## 為什麼用轉送容器
+
+- QNAP 沒有內建的「容器紀錄轉送」。Container Station 只有紀錄頁，不會送到 Syslog。
+- 把各容器的紀錄驅動改成 syslog 不可行(#215 實測):
+  - 用 TCP 時，Syslog 伺服器沒開，容器就**無法啟動**,加 `mode=non-blocking` 也一樣。DNS 起不來會影響整個實驗室。
+  - stderr 一律變成 Err。資料庫、網頁伺服器把一般訊息寫在 stderr,每筆都會寄信。
+- 轉送容器的做法:
+  - 其他容器維持 json-file,compose 不用改,`docker logs` 和 Container Station 紀錄頁照常。
+  - 服務啟動不依賴 Syslog,轉送容器停掉也不影響其他容器。
+  - Syslog 連不上時，紀錄暫存在磁碟，恢復後補送。
+- 選 Fluent Bit:CNCF 畢業專案、單一小程式、內建 syslog 輸出(TCP、RFC 5424、等級／主機名稱／程式名稱都能從紀錄取得)、可以把紀錄暫存在磁碟。
+  - 讀 docker 的紀錄檔(唯讀),不掛 docker socket。docker socket 等同 NAS 的 root 權限。
+  - Promtail 已停止維護;Vector 要讀容器名稱得掛 docker socket。
+
+服務有沒有正常運作(DNS 查不查得到、容器有沒有停)由 Zabbix 監控並通知;這裡的紀錄是給管理員查原因，以及在紀錄出現明確錯誤時通知。
+
+## 怎麼運作
+
+| 項目 | 做法 |
+|---|---|
+| 讀哪裡 | `/var/lib/docker/containers/*/*-json.log`(唯讀)。Container Station 的 docker 資料目錄就是 `/var/lib/docker`(實際放在系統磁碟區的 `.qpkg/container-station/docker`) |
+| 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
+| 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
+| 送到哪 | `127.0.0.1:514`,TCP,RFC 5424 格式，facility 是 daemon。轉送容器用 host 網路，所以 127.0.0.1 就是 NAS 自己 |
+| 主機名稱欄位 | 容器名稱(例如 `zabbix-db`) |
+| 程式名稱欄位 | compose 專案(例如 `zabbix`) |
+| 連不上時 | 暫存在 `/share/Container/log-forwarder/state/buffer`,上限 500 MB(`BUFFER_LIMIT`);每隔最多 30 秒重試，恢復後依序補送。轉送容器重啟後也會接著送，不會重送已送過的紀錄(讀到哪裡記在 `state/tail.db`) |
+| 第一次部署 | 只送部署之後的新紀錄，不補送以前的紀錄(避免一次寄出大量舊的錯誤信)。部署之後才建立的容器，會從它的第一行開始送 |
+
+## 等級怎麼決定
+
+不看 stdout / stderr,只看訊息內容裡的等級標記，取最前面出現的那個。都沒有就是 Info。
+
+| 等級 | 標記(大小寫要相符) | 例子 |
+|---|---|---|
+| Crit | `PANIC:`、`FATAL:`、`[FATAL]`、`[crit]`、`[CRIT]`、`[CRITICAL]` | postgres 的 `FATAL:` |
+| Err | `[ERROR]`、`[error]`、`ERROR:` | CoreDNS 的 `[ERROR]`、nginx 的 `[error]`、postgres 的 `ERROR:` |
+| Warning | `[WARNING]`、`[WARN]`、`[warn]`、`WARNING:` | |
+| Notice | `[NOTICE]`、`[notice]`、`NOTICE:` | php-fpm 的 `NOTICE:` |
+| Info | `[INFO]`、`LOG:`、`INFO:`,以及沒有標記的訊息 | postgres 的 `LOG:  checkpoint starting`(寫在 stderr,仍是 Info) |
+| Debug | `[DEBUG]`、`DEBUG:` | |
+
+- `level=error`、`"level":"error"` 這種寫法也認得(大小寫不拘,`warn`、`fatal` 等同上表)。
+- 訊息中間單純出現 error 這個字(例如 Zabbix 的 `cannot send list of active checks: error`)不算標記，是 Info。
+- **例外**:DNS 容器的 `[ERROR] plugin/errors:` 降為 Warning,不寄信。
+  - 這是 CoreDNS 每一筆轉送失敗的查詢都記一筆(例如上游 `i/o timeout`),上游斷一下就是幾百封信。
+  - DNS 能不能查由 Zabbix 監控並通知，不靠這些紀錄。
+  - DNS 容器的其他 `[ERROR]`(例如設定載入失敗)仍是 Err。
+
+## 部署
+
+在**你自己的電腦**上執行(要能用 SSH 登入 NAS、帳號在 NAS 的 administrators 群組):
+
+```sh
+bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --dry-run
+bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標>
+```
+
+- 先列出要上傳的檔案和要不要重建容器，確認後才執行;`-y` 不詢問。
+- 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`,建立 `state/`,再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
+- 重跑是安全的：檔案都一樣、容器在執行就不做任何事;設定檔有改才重建容器。
+- 不改其他容器的 compose,也不改 NAS 的 Syslog 設定。NAS 的 Syslog 伺服器要已開 TCP 514(見 [syslog/README.md「NAS 端」](../syslog/README.md#nas-端網頁只做一次))。
+
+## 部署後確認
+
+1. Container Station → 容器:`log-forwarder` 在執行。
+2. NAS 網頁:Syslog 伺服器 → Syslog 檢視器，等 DNS 或 Zabbix 有新紀錄(Zabbix 幾分鐘內一定會有)。
+   - 主機名稱欄位是容器名稱(`dns`、`zabbix-server`、`zabbix-db` 等),程式名稱是 `dns` 或 `zabbix`。
+   - 時間和節點送來的紀錄一致(RFC 5424 帶時區;若差 8 小時，回報在 #215)。
+   - 一般訊息是 Info;沒有 `wifi-radius`、`log-forwarder` 的紀錄從這裡重複送出。
+3. 暫存補送:Syslog 伺服器停用一分鐘再啟用，停用期間的紀錄啟用後會出現。
+
+## 加減要轉送的容器
+
+改 `compose.yaml` 的 `INCLUDE_PROJECTS`(compose 專案名稱，空白分隔),再跑一次 `deploy.sh`。
+
+## 測試
+
+在 docker 裡跑，不動 NAS:
+
+```sh
+bash log-forwarder/test/run.sh
+bash log-forwarder/test/deploy-test.sh
+```
+
+- `run.sh`:假的 Syslog 接收端和假的來源容器。驗證等級、主機名稱、程式名稱、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
+- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建。
+
+## 限制
+
+- 送出的格式是 RFC 5424。NAS Syslog 檢視器對主機名稱、程式名稱、時間的解析，部署後確認(見上)。
+- 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
+- 暫存滿 500 MB 後，最舊的暫存會被丟掉。
+- 容器改名後，要等轉送容器重啟才會用新名稱(容器 ID 不變時名稱有快取)。
