@@ -10,6 +10,8 @@
 - [機器類別](#機器類別)
 - [轉換已經上線的機器](#轉換已經上線的機器)
 - [單獨執行某一步](#單獨執行某一步)
+- [舊的本機帳號與孤兒設定](#舊的本機帳號與孤兒設定)
+- [LDAP 帳號加入群組](#ldap-帳號加入群組)
 - [驗證](#驗證)
 - [還沒有腳本的步驟](#還沒有腳本的步驟)
 - [測試](#測試)
@@ -165,6 +167,64 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 - chrony 也會檢查 `confdir` 裡的設定檔。
 - systemd-timesyncd:寫入排序在最後的 `zz-nas.conf`。`NTP=` 會把各設定檔的來源累加起來，所以先寫空值清掉，再設成 NAS;`FallbackNTP=` 也一樣，而且設成 NAS(舊版 systemd 的空白值清不掉內建來源)。
 
+## 舊的本機帳號與孤兒設定
+
+機器在裝 LDAP 之前已經有人用本機帳號時,照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的「1-C」處理。名稱和 LDAP 帳號不同的本機帳號(1-C 第 2~4 步)用 [`migrate-local-account.sh`](migrate-local-account.sh);刪掉帳號後留下的設定用 [`cleanup-orphans.sh`](cleanup-orphans.sh)。
+
+```bash
+sudo bash onboard/migrate-local-account.sh check --local old-admin --ldap alice
+sudo bash onboard/migrate-local-account.sh here  --local old-admin --ldap alice [--dry-run]
+sudo bash onboard/cleanup-orphans.sh check
+sudo bash onboard/cleanup-orphans.sh here [--dry-run]
+```
+
+`migrate-local-account.sh`:
+
+- 先檢查,有下列任何一項就停下,什麼都不改:舊帳號 uid < 1000(系統帳號)、LDAP 帳號查不到、舊帳號有執行中的程序、crontab、linger、`~/.config/systemd/user` 底下有 unit、目的地 `~<LDAP 帳號>/from-<舊帳號>/` 已存在。程序、排程、linger、使用者服務要先和本人確認處理,搬走後它們會壞掉而且沒有錯誤訊息。
+- 動手前把 `passwd`、`shadow`、`group`、`gshadow`、`subuid`、`subgid` 備份到 `/root/backup-<日期>/`(同一天第一次的版本叫原檔名,每次另外留 `*.before-<舊帳號>`)。
+- LDAP 帳號在這台還沒有家目錄就先建立(0750,內容來自 `/etc/skel`)。
+- 整個家目錄(含點檔)用 `mv` 搬過去,搬前搬後各做一份清單:每個檔案的 sha256、每個 symlink 的目標、檔案數、目錄數、symlink 數、位元組。清單放在備份目錄。
+- 兩份清單不一致就停下,**不刪帳號**,資料留在目的地,用清單比對哪裡不同後手動處理。
+- 一致才 `chown -R -h` 成 LDAP 帳號、`userdel`(不加 `-r`)、刪同名群組、刪 `subuid`/`subgid` 的行,並在 LDAP 帳號家目錄留 `HANDOVER-from-<舊帳號>.md`。
+- 家目錄以外屬於舊帳號的檔案、容器不處理,照 1-C 第 2 步先查。
+- 做完再跑一次會顯示已經處理過。
+
+`cleanup-orphans.sh`:
+
+- `/etc/sudoers` 和 `/etc/sudoers.d/*` 裡第一個欄位是不存在的帳號或 `%群組` 的規則行(例如 `admin` 群組不存在時,Ubuntu 預設的 `%admin`)。`Defaults`、別名、`#include`、帳號清單(有逗號)不動。
+- 改完跑 `visudo -c`,失敗就全部還原。sudoers.d 檔只剩註解時整檔移到備份目錄。
+- `/etc/subuid`、`/etc/subgid` 裡不存在帳號的行。
+- 檔名含 `.` 或結尾是 `~` 的 sudoers.d 檔 sudo 不會載入,分開列出,不動、不影響結束碼。
+- 原檔備份在 `/root/backup-<日期>/`(同一天已經有的話加上時間)。這兩支腳本的備份都不是 `*.bak-<日期>`:sudoers.d 裡的備份檔會被當成「不會載入的檔案」。
+- 這台用 sss 查帳號但 sssd 沒在跑時拒絕執行:LDAP 帳號、群組這時查不到,會被誤判成孤兒。
+- `check` 有發現時結束碼非零。
+
+## LDAP 帳號加入群組
+
+LDAP 帳號的群組(可登入、可 sudo 等)只在 NAS 網頁改,由 NAS 管理者自己操作,腳本不改 NAS。
+
+1. NAS 網頁:控制台 → 應用服務 → LDAP 伺服器 → 使用者(或群組),編輯該帳號所屬的群組,套用。
+2. 在節點上確認(sssd 有快取,先清掉這個帳號的快取):
+   ```bash
+   sudo sss_cache -u <帳號>
+   getent group <群組>    # 成員裡有這個帳號
+   id <帳號>              # 群組清單裡有這個群組
+   ```
+3. 已經登入的 session 不會拿到新群組,本人要重新登入;sudo 權限也是下次登入生效。
+
+為什麼不用 `ldapmodify` 從節點或管理用電腦改:
+
+- repo 裡的腳本只用 `ldapsearch` 讀 LDAP,用的是查詢帳號。查詢帳號的密碼存在每台節點上,所以腳本拒絕用屬於任何群組的帳號當查詢帳號,它沒有、也不該有寫入權限。repo 裡沒有任何可以寫入 LDAP 的帳號或設定。
+- NAS 的 LDAP 是否接受外部用 `ldapmodify` 寫入、要用哪個管理 DN:**未確認**(repo 沒有紀錄)。
+- 在網頁以外改的資料,NAS 網頁是否顯示一致、會不會被 NAS 覆蓋:**未確認**。
+
+要改用 `ldapmodify` 之前要先確認:
+
+- NAS 的 LDAP 管理 DN 與它的權限,能不能另外建一個只能改群組成員的帳號。
+- 從節點網段連 636 用管理 DN bind 後,能不能改群組(節點用 `ldap_schema = rfc2307`,成員是群組的 `memberUid`)。
+- 用 `ldapmodify` 改完,NAS 網頁的使用者、群組畫面是否一致,NAS 的 LDAP 備份/還原是否包含這些修改。
+- 管理 DN 的密碼放在哪裡、誰能用(不能放進 repo,也不能放在節點上)。
+
 ## 驗證
 
 `verify` 這一步(或單獨執行 `verify.sh here`)逐項印出 `OK`/`NG`,有 `NG` 時結束碼非零:
@@ -189,7 +249,7 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 ## 還沒有腳本的步驟
 
 - 網路改成 NAS 發的 IP、移除舊的固定 IP 與 Wi-Fi 連線設定：透過 SSH 改網路會斷線，而且有些設定來自 netplan 或 cloud-init,還要另外處理。目前仍手動做(先備份),腳本見 #219。
-- 移除舊的本機帳號：要先確認資料搬移，並取得 owner 同意。
+- 移除舊的本機帳號：要先確認資料搬移，並取得 owner 同意。檢查、搬移、刪除用 [`migrate-local-account.sh`](migrate-local-account.sh)(見[舊的本機帳號與孤兒設定](#舊的本機帳號與孤兒設定)),但要不要刪、搬到哪個 LDAP 帳號由人決定,所以不放進 `onboard.sh`。
 
 ## 測試
 
