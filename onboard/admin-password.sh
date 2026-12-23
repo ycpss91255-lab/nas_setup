@@ -18,7 +18,8 @@ usage() {
            遠端用 sudo -S -v 驗證後執行 sudo -n chpasswd -e
   check    確認 passwd -S 是 P(有可用的密碼)
 
-  --hash-file FILE     用檔案裡現成的 hash(openssl passwd -6 或 mkpasswd 產生),權限要是 600 或 400
+  --hash-file FILE     用檔案裡現成的 hash(openssl passwd -6 或 mkpasswd 產生),權限要是 600 或 400,
+                       擁有者是執行者(用 sudo 時可以是執行 sudo 的人)
   --no-sudo-password   遠端 sudo 不需要密碼(NOPASSWD)時用,不會詢問目前的 sudo 密碼
   --port N             SSH 埠
   --ssh-option OPT     傳給 ssh 的 -o OPT(可以給多次)
@@ -79,7 +80,9 @@ get_hash() {
     if [ -n "$HASH_FILE" ]; then
         [ -f "$HASH_FILE" ] || die "讀不到 $HASH_FILE"
         case "$(stat -c %a "$HASH_FILE")" in 600|400) ;; *) die "$HASH_FILE 的權限要是 600 或 400" ;; esac
-        [ "$(stat -c %u "$HASH_FILE")" = "$(id -u)" ] || die "$HASH_FILE 要是執行者自己的檔案"
+        local owner; owner="$(stat -c %u "$HASH_FILE")"
+        [ "$owner" = "$(id -u)" ] || { [ "$(id -u)" -eq 0 ] && [ "$owner" = "${SUDO_UID:-}" ]; } \
+            || die "$HASH_FILE 要是執行者自己的檔案(用 sudo 時可以是執行 sudo 的人的檔案)"
         IFS= read -r HASH < "$HASH_FILE" || true
         valid_hash "$HASH" || die "$HASH_FILE 的內容不是密碼 hash(要是 \$6\$...、\$y\$... 這種格式)"
         return 0
