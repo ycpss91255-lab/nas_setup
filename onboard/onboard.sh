@@ -141,7 +141,11 @@ step_cmd() {
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
-        folders)   if [ "$shared" = none ] && grep -q '^shared[[:space:]]' "$FOLDERS_CONF" 2>/dev/null; then PRE=(ldap/remove-nas-folders.sh here); fi
+        folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
+                       [ ! -f "$FOLDERS_CONF" ] || CMD=(ldap/remove-nas-folders.sh here)
+                       return 0
+                   fi
+                   if [ "$shared" = none ] && grep -q '^shared[[:space:]]' "$FOLDERS_CONF" 2>/dev/null; then PRE=(ldap/remove-nas-folders.sh here); fi
                    CMD=(ldap/install-nas-folders.sh install --nas "$(cfg NAS)")
                    if [ "$personal" != none ]; then IFS=',' read -ra _pp <<< "$personal"; for p in "${_pp[@]}"; do CMD+=(--personal "$p"); done; fi
                    if [ "$shared" != none ];   then IFS=',' read -ra _pp <<< "$shared";   for p in "${_pp[@]}"; do CMD+=(--shared "$p"); done; fi
@@ -155,20 +159,35 @@ step_cmd() {
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
                         --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER install)" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ "$shared" != none ] || CMD+=(--no-shared)
+                   [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
     esac
 }
 
-here_main() {
-    load_config
+check_bind_file() {
+    [ -n "$BIND_FILE" ] || return 0
+    [ -r "$BIND_FILE" ] || die "讀不到 --bind-pw-file:$BIND_FILE"
+    case "$(stat -c %a "$BIND_FILE")" in 600|400) ;; *) die "--bind-pw-file 的權限要是 600(chmod 600 $BIND_FILE)" ;; esac
+}
+
+plan_steps() {
+    skip_set >/dev/null
+    if [ -n "$FROM" ] && [ -n "$UNTIL" ] && [ "$(step_index "$FROM")" -gt "$(step_index "$UNTIL")" ]; then
+        die "--from ${FROM} 在 --until ${UNTIL} 後面"
+    fi
     mapfile -t todo < <(selected_steps)
-    [ ${#todo[@]} -gt 0 ] || die "沒有要執行的步驟"
+    [ ${#todo[@]} -gt 0 ] || die "沒有要執行的步驟(檢查 --from、--until、--skip)"
+}
+
+here_main() {
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    load_config
+    plan_steps
+    check_bind_file
     if [ -n "$BIND_FILE" ]; then
-        [ -r "$BIND_FILE" ] || die "讀不到 --bind-pw-file:$BIND_FILE"
         WORK="$(mktemp -d)"; chmod 700 "$WORK"
         ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
     fi
-    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || [ -n "${ONBOARD_ROOT:-}" ] || die "要用 root 執行(sudo)"
     log "$(hostname) 上線:類別 ${CLASS},主機名稱 ${NAME},步驟 ${todo[*]}"
     local i=0 s rc
     for s in "${todo[@]}"; do
@@ -202,19 +221,32 @@ here_main() {
 
 step_index() { local i; for i in "${!STEPS[@]}"; do [ "${STEPS[$i]}" = "$1" ] && { echo "$i"; return; }; done; echo -1; }
 
+in_cgnat() { local IFS=. a b _c _d; read -r a b _c _d <<< "$1"; [ "$a" = 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]; }
+
+refuse_tailscale() {
+    local info ip
+    info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null' </dev/null)" || die "無法登入 $1"
+    ip="$(head -1 <<< "$info")"
+    [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || return 0
+    if in_cgnat "$ip" || tail -n +2 <<< "$info" | grep -qF " ${ip}/"; then
+        die "這次 SSH 連線是走 tailscale(${ip}),移除 tailscale 時會斷線;請從實驗室網段直接連線"
+    fi
+}
+
 run_phase() {
-    local target="$1" from="$2" until="$3" key="$4" rd
+    local target="$1" from="$2" until="$3" key="$4" bind="$5" rd
     SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=600)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    refuse_tailscale "$target"
     rd="$(ssh "${SSH_OPTS[@]}" "$target" 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
     log "複製腳本到 ${target}:${rd}"
-    tar -C "$ROOT" -cf - onboard ldap syslog monitor/client | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar -C "$ROOT" --exclude='*.pw' --exclude=onboard.conf --exclude='*.bak-*' -cf - onboard ldap syslog monitor/client | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
-    if [ -n "$BIND_FILE" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
+    if [ "$bind" -eq 1 ]; then ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
     [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
     [ -z "$from" ] || args+=(--from "$from")
     [ -z "$until" ] || args+=(--until "$until")
@@ -237,12 +269,17 @@ phase_cleanup() {
 remote_main() {
     [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
     load_config
-    mapfile -t todo < <(selected_steps)
-    local admin key login
+    plan_steps
+    check_bind_file
+    local admin key login has_ldap=0 has_verify=0 st
+    for st in "${todo[@]}"; do
+        [ "$st" != ldap ] || has_ldap=1
+        [ "$st" != verify ] || has_verify=1
+    done
+    [ -n "$BIND_FILE" ] || has_ldap=0
     admin="$(cfg ADMIN_USER)"; IDENT="$(cfg SSH_IDENTITY)"
     key="$(home_path "$(cfg ADMIN_PUBKEY)")"
     [ -r "$key" ] || die "讀不到 ADMIN_PUBKEY:$key"
-    [ -z "$BIND_FILE" ] || [ -r "$BIND_FILE" ] || die "讀不到 --bind-pw-file:$BIND_FILE"
     login="${LOGIN:-$admin}"
     local ai fx ui split=0
     ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${UNTIL:-verify}")"
@@ -255,12 +292,12 @@ remote_main() {
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
     trap 'phase_cleanup; cleanup' EXIT
     if [ "$split" -eq 1 ]; then
-        run_phase "${login}@${HOST}" "$FROM" admin "$key"
-        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key"
+        run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
+        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"
     else
-        run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key"
+        run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key" "$has_ldap"
     fi
-    client_checks "$admin" "$IDENT"
+    [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
     log "${HOST} 上線完成"
 }
