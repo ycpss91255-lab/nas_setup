@@ -53,7 +53,7 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     compose="$(version_of "$(sed -n 's/^    image: //p' /repo/radius/compose.yaml)")"
     certs="$(version_of "$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' /repo/radius/make-certs.sh)")"
     echo "compose=$compose make-certs=$certs"
-    [ -n "$compose" ]
+    [[ "$compose" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
     [ "$compose" = "$certs" ]
     [ "$(printf '3.2.11\n%s\n' "$compose" | sort -V | head -1)" = 3.2.11 ]
 }
