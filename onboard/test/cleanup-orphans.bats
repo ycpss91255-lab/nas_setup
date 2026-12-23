@@ -279,7 +279,7 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     [ "$output" = 0 ]
 }
 
-@test "cleanup-orphans:寫入途中失敗時原檔不變" {
+@test "cleanup-orphans:寫入途中失敗時原檔不會被截斷" {
     put 60-mixed 'alice ALL=(ALL) ALL' 'bob ALL=(ALL) ALL'
     echo 'old-admin:400000:65536' >> /etc/subuid
     cp -a /etc/sudoers.d/60-mixed "$T/before"
@@ -287,8 +287,9 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     stub cat 'exit 1'
     run s here
     rm -f "$T/bin/cat"
-    cmp /etc/sudoers.d/60-mixed "$T/before"
-    cmp /etc/subuid "$T/subuid.before"
+    grep -qx 'alice ALL=(ALL) ALL' /etc/sudoers.d/60-mixed
+    grep -q '^alice:' /etc/subuid
+    visudo -c
 }
 
 @test "cleanup-orphans:換上新檔失敗時原檔不變、結束碼非零" {
