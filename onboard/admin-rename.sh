@@ -32,6 +32,7 @@ log()  { echo "==> $*"; }
 
 FROM=""; TO=""; SUBNET=""; DRY=0
 STAMP="$(date +%Y%m%d)"
+SSHD_CONFIG="/etc/ssh/sshd_config"
 DROPIN_DIR="/etc/ssh/sshd_config.d"
 CRON_DIR="/var/spool/cron/crontabs"
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
@@ -139,6 +140,42 @@ old_sudoers() { local f; while read -r f; do has_old "$f" && echo "$f"; done < <
 old_subid() { local f; for f in /etc/subuid /etc/subgid; do grep -q "^${FROM}:" "$f" 2>/dev/null && echo "$f"; done; true; }
 
 backup() { [ -e "$1" ] || return 0; [ -e "$1.bak-$STAMP" ] || cp -a "$1" "$1.bak-$STAMP"; }
+
+vals() { awk -v k="$1" '$1==k{for(i=2;i<=NF;i++) print $i}' <<< "$2"; }
+glob_re() { sed -e 's/[][\.^$+(){}|]/\\&/g' -e 's/\*/.*/g' -e 's/?/./g' <<< "$1"; }
+glob_match() { local re; re="$(glob_re "$1")"; [[ "$2" =~ ^${re}$ ]]; }
+host_match() {
+    local pat="$1" addr="$2"
+    if [[ "$pat" == */* ]]; then
+        [[ "$pat" =~ ^[0-9.]+/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
+        local m; m="$(mask_of "${pat#*/}")"
+        [ $(( $(ip2int "$addr") & m )) -eq $(( $(ip2int "${pat%/*}") & m )) ]
+    else
+        glob_match "$pat" "$addr"
+    fi
+}
+user_match() {
+    if [[ "$1" == *@* ]]; then glob_match "${1%%@*}" "$2" && host_match "${1#*@}" "$3"; else glob_match "$1" "$2"; fi
+}
+any_user() { local p; while read -r p; do [ -n "$p" ] && user_match "$p" "$2" "$3" && return 0; done <<< "$1"; return 1; }
+any_group() {
+    local list="$1" p g; shift
+    while read -r p; do [ -n "$p" ] || continue; for g in "$@"; do glob_match "$p" "$g" && return 0; done; done <<< "$list"
+    return 1
+}
+login_blocked() {
+    local name="$1" ia in l; shift
+    ia="$(inside_ip)"; in="$(eff "$name" "$ia")"
+    l="$(vals denyusers "$in")"; if any_user "$l" "$name" "$ia"; then echo "DenyUsers 擋掉 ${name}"; return 0; fi
+    l="$(vals denygroups "$in")"; if any_group "$l" "$@"; then echo "DenyGroups 擋掉 ${name} 的群組"; return 0; fi
+    l="$(vals allowusers "$in")"; if [ -n "$l" ] && ! any_user "$l" "$name" "$ia"; then echo "AllowUsers 沒有包含 ${name}"; return 0; fi
+    l="$(vals allowgroups "$in")"; if [ -n "$l" ] && ! any_group "$l" "$@"; then echo "AllowGroups 沒有包含 ${name} 的群組"; return 0; fi
+    return 1
+}
+groups_after() {
+    local cur="$1" g
+    for g in $(id -nG "$cur"); do if [ "$GRP" = 1 ] && [ "$g" = "$FROM" ]; then echo "$TO"; else echo "$g"; fi; done
+}
 
 eff() { "$SSHD" -T -C "user=$1,host=onboard-check,addr=$2" 2>/dev/null; }
 
@@ -267,6 +304,12 @@ here() {
     mapfile -t sub < <(old_subid)
     if [ "$st" = rename ]; then uid="$(uid_of "$FROM")"; else uid="$(uid_of "$TO")"; fi
     [ "$uid" -ge 1000 ] || die "UID ${uid} 是 root 或系統帳號,不處理"
+    grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" \
+        || die "$SSHD_CONFIG 沒有 Include /etc/ssh/sshd_config.d/*.conf,drop-in 不會生效;沒有修改任何東西"
+    local cur="$FROM" why grps=()
+    [ "$st" = renamed ] && cur="$TO"
+    mapfile -t grps < <(groups_after "$cur")
+    if why="$(login_blocked "$TO" "${grps[@]}")"; then die "改名後 ${TO} 會登入不了:${why};先調整 sshd 設定,沒有修改任何東西"; fi
     [ "$st" = renamed ] && log "${FROM} 已經改名成 ${TO},補做還沒完成的部分"
     if [[ " ${todo[*]} " == *" home "* ]] && [ -e "/home/$TO" ]; then die "/home/$TO 已經存在,不能把家目錄搬過去"; fi
     if [[ " ${todo[*]} " == *" group "* ]] && getent group "$TO" >/dev/null; then die "已經有 ${TO} 這個群組,不能把 ${FROM} 群組改名過去;沒有修改任何東西"; fi
@@ -315,6 +358,9 @@ check() {
     in="$(eff "$TO" "$ia")"; out="$(eff "$TO" "$oa")"
     grep -qx 'authenticationmethods publickey' <<< "$in" || { echo "${TO} 從網段內登入沒有限制只能用 key"; bad=1; }
     awk -v u="$TO" '$1=="denyusers"{for(i=2;i<=NF;i++) if($i==u) f=1} END{exit !f}' <<< "$out" || { echo "${TO} 從網段外的連線沒有被拒絕"; bad=1; }
+    local grps=() why
+    mapfile -t grps < <(id -nG "$TO" | tr ' ' '\n')
+    if why="$(login_blocked "$TO" "${grps[@]}")"; then echo "${TO} 從網段內登入不了:${why}"; bad=1; fi
     [ "$bad" -eq 0 ] && echo "${FROM} 已改名成 ${TO}:只能用 key、只接受 ${SUBNET}"
     return "$bad"
 }
