@@ -100,30 +100,42 @@ function list(s, isgrp,   n, a, i, o) {
     for (i = 2; i <= n; i++) o = o "," tok(a[i], isgrp)
     return o
 }
-function runas(s,   o, inner, c, pre, post) {
+function runas(s,   o, m, q, inner, c, pre, post) {
     o = ""
-    while (match(s, /\([^)]*\)/)) {
-        inner = substr(s, RSTART + 1, RLENGTH - 2); pre = substr(s, 1, RSTART - 1); post = substr(s, RSTART + RLENGTH); c = index(inner, ":")
+    while (match(s, /[=,][ \t]*\([^)]*\)/)) {
+        m = substr(s, RSTART, RLENGTH); pre = substr(s, 1, RSTART - 1); post = substr(s, RSTART + RLENGTH)
+        q = index(m, "("); inner = substr(m, q + 1, length(m) - q - 1); c = index(inner, ":")
         if (c) inner = list(substr(inner, 1, c - 1), 0) ":" list(substr(inner, c + 1), 1)
         else inner = list(inner, 0)
-        o = o pre "(" inner ")"; s = post
+        o = o pre substr(m, 1, q) inner ")"; s = post
     }
     return o s
+}
+function users(s,   k, u) {
+    if (match(s, /^[ \t]*[^ \t,]+([ \t]*,[ \t]*[^ \t,]+)*/)) { k = RLENGTH; u = substr(s, 1, k); return list(u, 0) substr(s, k + 1) }
+    return s
+}
+function aliases(s,   n, a, i, o, e) {
+    n = split(s, a, ":"); o = ""
+    for (i = 1; i <= n; i++) {
+        e = index(a[i], "=")
+        o = o (i > 1 ? ":" : "") (e ? substr(a[i], 1, e) list(substr(a[i], e + 1), 0) : a[i])
+    }
+    return o
 }
 /^[ \t]*(#|$)/ { print; next }
 /^[ \t]*(Host_Alias|Cmnd_Alias|Cmd_Alias|@include)/ { print; next }
 /^[ \t]*Defaults[:>]/ {
     match($0, /^[ \t]*Defaults[:>]/); p = substr($0, 1, RLENGTH); r = substr($0, RLENGTH + 1)
-    match(r, /[ \t]/); k = RSTART; if (!k) k = length(r) + 1
-    u = substr(r, 1, k - 1); rest = substr(r, k); print p list(u, 0) rest; next
+    print p users(r); next
 }
 /^[ \t]*Defaults/ { print; next }
 /^[ \t]*(User_Alias|Runas_Alias)[ \t]/ {
-    i = index($0, "="); print substr($0, 1, i) list(substr($0, i + 1), 0); next
+    print aliases($0); next
 }
 {
-    match($0, /^[ \t]*[^ \t]+/); k = RLENGTH
-    u = substr($0, 1, k); rest = substr($0, k + 1); u = list(u, 0); print u runas(rest)
+    if (match($0, /^[ \t]*[^ \t,]+([ \t]*,[ \t]*[^ \t,]+)*/)) { k = RLENGTH; u = list(substr($0, 1, k), 0); print u runas(substr($0, k + 1)) }
+    else print
 }' "$1"
 }
 has_old() { [ -f "$1" ] && ! cmp -s "$1" <(sudo_xform "$1"); }
