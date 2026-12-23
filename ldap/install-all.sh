@@ -70,7 +70,7 @@ CFG_SHARED="share:nas-share"  # --shared,多個用逗號
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
 CFG_TIMEZONE="Asia/Taipei"    # --timezone,第 4 步設定的時區;none = 不改
 CFG_MONITOR=1                 # 1 = 做第 5 步(資源監控);0 = 不做(同 --no-monitor)
-CFG_DOCKER_ACCESS=1           # 1 = 做第 6 步(LDAP 帳號直接用 docker);0 = 不做(同 --no-docker-access)
+CFG_DOCKER_ACCESS=0           # 0 = 不做第 6 步(預設,#64:LDAP 帳號改用 rootless docker);1 = 舊做法,LDAP 帳號直接用 rootful docker
 CFG_YES=0                     # 1 = 所有確認自動回答 y(同 -y)
 # =========================================================================
 
