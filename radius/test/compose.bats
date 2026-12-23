@@ -33,6 +33,9 @@ start_with_compose_env() {
     while IFS= read -r line; do
         export "$line"
     done < <(sed -n 's/^      \([A-Z_]*\): "\(.*\)"$/\1=\2/p' /repo/radius/compose.yaml)
+    for line in "$@"; do
+        export "$line"
+    done
     sh /opt/wifi/start.sh
 }
 
@@ -76,4 +79,16 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     module 02-00-00-00-02-00
     [ "$(alerts)" = 1 ]
     grep -qF -- "--priority authpriv.err -- repeated login failures: [member] count=$((limit + 1)) within ${window}m (client wifi_ap cli 02-00-00-00-02-00)" "$T/sent"
+}
+
+@test "次數和分鐘數換成和預設不同的值，也經 start.sh、wifi_syslog 交給 wifi-log.sh 使用" {
+    start_with_compose_env WIFI_FAIL_LIMIT=2 WIFI_FAIL_WINDOW=3
+    grep -qxF "export WIFI_FAIL_LIMIT='2'" "$T/env"
+    grep -qxF "export WIFI_FAIL_WINDOW='3'" "$T/env"
+    module 02-00-00-00-03-01
+    module 02-00-00-00-03-02
+    [ "$(alerts)" = 0 ]
+    module 02-00-00-00-03-03
+    [ "$(alerts)" = 1 ]
+    grep -qF -- "--priority authpriv.err -- repeated login failures: [member] count=3 within 3m (client wifi_ap cli 02-00-00-00-03-03)" "$T/sent"
 }
