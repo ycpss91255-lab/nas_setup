@@ -3,7 +3,7 @@
 setup() {
     T="$(mktemp -d)"
     export T
-    export LDAP_HOST=192.0.2.2 LDAP_BASE_DN=dc=example,dc=com LDAP_BIND_USER=reader WIFI_GROUP=wifi CLIENT_IP=192.0.2.1
+    export LDAP_HOST=192.0.2.2 LDAP_BASE_DN=dc=example,dc=com LDAP_BIND_USER=reader WIFI_GROUP=wifi CLIENT_IP=192.0.2.1 SYSLOG_HOST=192.0.2.3
     mkdir -p /opt/wifi /etc/freeradius/sites-enabled /etc/freeradius/mods-enabled /etc/freeradius/policy.d "$T/bin"
     cp -r /repo/radius/conf/. /opt/wifi/
     mkdir /opt/wifi/certs /opt/wifi/secrets
@@ -71,10 +71,32 @@ start() { sh /opt/wifi/start.sh; }
     done
 }
 
-@test "沒有指定 syslog 時送到同一台機器的 514 埠" {
-    unset SYSLOG_HOST SYSLOG_PORT
+@test "沒有指定 syslog 位址時停止，並說明要填 NAS 的區網 IP" {
+    for host in unset ''; do
+        if [ "$host" = unset ]; then unset SYSLOG_HOST; else SYSLOG_HOST="$host"; fi
+        run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SYSLOG_HOST* ]]
+        [[ "$output" == *區網\ IP* ]]
+        [ ! -e "$T/syslog" ]
+    done
+}
+
+@test "syslog 位址是本機(loopback)時停止，QNAP 會丟掉這些紀錄" {
+    for host in 127.0.0.1 127.1.2.3 localhost LocalHost ::1 0:0:0:0:0:0:0:1 0.0.0.0 ::; do
+        SYSLOG_HOST="$host" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SYSLOG_HOST* ]]
+        [[ "$output" == *127.0.0.1* ]]
+        [[ "$output" == *區網\ IP* ]]
+        [ ! -e "$T/syslog" ]
+    done
+}
+
+@test "沒有指定 syslog 埠時用 514" {
+    unset SYSLOG_PORT
     start
-    [ "$(cat "$T/syslog")" = 127.0.0.1:514 ]
+    [ "$(cat "$T/syslog")" = 192.0.2.3:514 ]
 }
 
 @test "可以指定 syslog 的位址和埠" {
