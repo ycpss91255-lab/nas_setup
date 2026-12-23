@@ -45,15 +45,15 @@ DNS_FILE="$DNSMASQ_DIR/corp-dns.conf"
 DISPATCHER=/etc/NetworkManager/dispatcher.d/90-lab-split
 RUN_NFT=/run/lab-split.nft
 
-KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS ROLLBACK_MIN SETTLE_SEC"
-STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_TYPE"
+KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS ROLLBACK_MIN SETTLE_SEC"
+STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
 
 TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0
 
 defaults() {
     CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53
     LAB_MAC=""; LAB_CON=""; LAB_NET=""; LAB_LEGACY_IF=""; LAB_DHCP_CONF="$DNSMASQ_DIR/lab.conf"; LAB_IF_WAIT=30
-    UPLINK_IF=wlan0; UPLINK_CON=""; UPLINK_METRIC=50; UPLINK_DNS=""; UPLINK_AVOID_NETS=none
+    UPLINK_IF=wlan0; UPLINK_CON=""; UPLINK_METRIC=50; UPLINK_DNS=""; UPLINK_AVOID_NETS=none; UPLINK_DNS_PRIORITY=50; CORP_DNS_PRIORITY=200; DNS_WAIT=15
     MARK=0x10000000; TABLE=216; GUARD_TCP_PORTS=22,111,9100; GUARD_UDP_PORTS=111,123,5353
     ROLLBACK_MIN=10; SETTLE_SEC=3
 }
@@ -112,7 +112,7 @@ validate() {
     [ "${#LAB_LEGACY_IF}" -le 15 ] || LAB_LEGACY_IF=none
     [[ "$MARK" =~ ^0x[0-9a-f]{1,8}$ ]] || die "MARK 要是 0x 開頭的小寫十六進位:$MARK"
     is_int "$TABLE" && [ "$TABLE" -ge 1 ] && [ "$TABLE" -le 252 ] || die "TABLE 要是 1-252:$TABLE"
-    for k in UPLINK_METRIC LAB_IF_WAIT ROLLBACK_MIN SETTLE_SEC; do is_int "${!k}" || die "$k 要是數字:${!k}"; done
+    for k in UPLINK_METRIC LAB_IF_WAIT ROLLBACK_MIN SETTLE_SEC UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT; do is_int "${!k}" || die "$k 要是數字:${!k}"; done
     is_none "$GUARD_TCP_PORTS" || each is_int GUARD_TCP_PORTS
     is_none "$GUARD_UDP_PORTS" || each is_int GUARD_UDP_PORTS
     [[ "$LAB_DHCP_CONF" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "LAB_DHCP_CONF 要是絕對路徑"
@@ -234,10 +234,11 @@ NFT
 render_netplan() {
     local n d search=""
     while read -r d; do search+="${search:+, }\"~$d\""; done < <(split "$CORP_DOMAIN")
-    printf 'network:\n  version: 2\n  ethernets:\n    %s:\n      nameservers:\n        search: [%s]\n      routes:\n' "$CORP_IF" "$search"
+    printf 'network:\n  version: 2\n  ethernets:\n    %s:\n      renderer: NetworkManager\n      nameservers:\n        search: [%s]\n      routes:\n' "$CORP_IF" "$search"
     while read -r n; do printf '        - to: %s\n          via: %s\n' "$n" "$CORP_GW"; done < <(split "$CORP_NETS")
     printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$TABLE"
     printf '      routing-policy:\n        - from: 0.0.0.0/0\n          mark: %s\n          table: %s\n          priority: %s\n' "$((MARK))" "$TABLE" "$TABLE"
+    printf '      networkmanager:\n        passthrough:\n          ipv4.dns-priority: "%s"\n' "$CORP_DNS_PRIORITY"
 }
 
 render_dns() {
@@ -421,6 +422,7 @@ save_state() {
         echo "UPLINK_DNS_OLD=$(nm_get ipv4.dns)"
         echo "UPLINK_SEARCH_OLD=$(nm_get ipv4.dns-search)"
         echo "UPLINK_PS_OLD=$(nm_get 802-11-wireless.powersave)"
+        echo "UPLINK_PRIO_OLD=$(nm_get ipv4.dns-priority)"
     } > "$bk/state.env"
     ln -sfn "$bk" "$STATE/backup"
 }
@@ -436,8 +438,15 @@ post_checks() {
     ip route show default | grep_q "dev $UPLINK_IF .*metric $UPLINK_METRIC" || apply_failed "預設路由沒有經 $UPLINK_IF(metric $UPLINK_METRIC)"
     ip rule | grep_q "fwmark $MARK lookup $TABLE" || apply_failed "沒有 fwmark $MARK lookup $TABLE 的規則"
     ip route show table "$TABLE" | grep_q "default via $CORP_GW dev $CORP_IF" || apply_failed "table $TABLE 沒有 default via $CORP_GW dev $CORP_IF"
-    resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" || apply_failed "$CORP_IF 仍是預設 DNS 路由"
-    resolvectl status "$UPLINK_IF" 2>/dev/null | grep_q "Default Route: yes" || apply_failed "$UPLINK_IF 不是預設 DNS 路由"
+    local i dns_ok=0 d
+    for i in $(seq 0 "$DNS_WAIT"); do
+        if resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" && resolvectl status "$UPLINK_IF" 2>/dev/null | grep_q "Default Route: yes"; then dns_ok=1; break; fi
+        [ "$i" -lt "$DNS_WAIT" ] && sleep 1
+    done
+    [ "$dns_ok" -eq 1 ] || apply_failed "$CORP_IF 仍是預設 DNS 路由,或 $UPLINK_IF 不是(等了 ${DNS_WAIT} 秒)"
+    while read -r d; do
+        resolvectl status "$CORP_IF" 2>/dev/null | grep_q -- "~$d" || apply_failed "$CORP_IF 沒有 ~$d 搜尋網域"
+    done < <(split "$CORP_DOMAIN")
 }
 
 cmd_here() {
@@ -484,7 +493,7 @@ cmd_here() {
     netplan generate
     nmcli connection reload
     nmcli connection up "$CORP_CON"
-    set -- ipv4.never-default no ipv4.route-metric "$UPLINK_METRIC" ipv4.ignore-auto-dns yes ipv4.dns "$UPLINK_DNS" ipv4.dns-search "~."
+    set -- ipv4.never-default no ipv4.route-metric "$UPLINK_METRIC" ipv4.ignore-auto-dns yes ipv4.dns "$UPLINK_DNS" ipv4.dns-search "~." ipv4.dns-priority "$UPLINK_DNS_PRIORITY"
     [ "$(nm_get connection.type)" != 802-11-wireless ] || set -- "$@" 802-11-wireless.powersave 2
     nmcli connection modify "$UPLINK_CON" "$@"
     nmcli connection up "$UPLINK_CON"
@@ -505,7 +514,7 @@ try() { "$@" >/dev/null 2>&1 || true; }
 do_remove() {
     local bk f
     UPLINK_TYPE=""; UPLINK_NEVER_DEFAULT=yes; UPLINK_METRIC_OLD=-1; UPLINK_IGNORE_DNS_OLD=no
-    UPLINK_DNS_OLD=""; UPLINK_SEARCH_OLD=""; UPLINK_PS_OLD=""
+    UPLINK_DNS_OLD=""; UPLINK_SEARCH_OLD=""; UPLINK_PS_OLD=""; UPLINK_PRIO_OLD=0
     bk="$(readlink -f "$STATE/backup" 2>/dev/null || true)"
     [ -z "$bk" ] || [ ! -r "$bk/state.env" ] || read_kv "$bk/state.env" "$STATE_KEYS"
     if [ "$DRY" -eq 1 ]; then
@@ -536,7 +545,7 @@ do_remove() {
     fi
     try netplan generate
     try nmcli connection reload
-    set -- ipv4.never-default "$UPLINK_NEVER_DEFAULT" ipv4.route-metric "$UPLINK_METRIC_OLD" ipv4.ignore-auto-dns "$UPLINK_IGNORE_DNS_OLD" ipv4.dns "$UPLINK_DNS_OLD" ipv4.dns-search "$UPLINK_SEARCH_OLD"
+    set -- ipv4.never-default "$UPLINK_NEVER_DEFAULT" ipv4.route-metric "$UPLINK_METRIC_OLD" ipv4.ignore-auto-dns "$UPLINK_IGNORE_DNS_OLD" ipv4.dns "$UPLINK_DNS_OLD" ipv4.dns-search "$UPLINK_SEARCH_OLD" ipv4.dns-priority "${UPLINK_PRIO_OLD:-0}"
     [ "$UPLINK_TYPE" != 802-11-wireless ] || [ -z "$UPLINK_PS_OLD" ] || set -- "$@" 802-11-wireless.powersave "$UPLINK_PS_OLD"
     try nmcli connection modify "$UPLINK_CON" "$@"
     try nmcli connection up "$CORP_CON"
@@ -573,7 +582,7 @@ ok() { echo "OK $*"; }
 ng() { echo "NG $*"; RC=1; }
 
 cmd_check() {
-    local lab="" corp_probe dns1
+    local lab="" lab_ip="" lab_peer="" corp_probe dns1
     nft list table inet lab_egress >/dev/null 2>&1 && ok "lab_egress 已載入" || ng "lab_egress 沒有載入"
     nft list table inet lab_guard >/dev/null 2>&1 && ok "lab_guard 已載入" || ng "lab_guard 沒有載入"
     if lab="$(find_lab_if 2>/dev/null)"; then ok "實驗室網卡 $lab"; else ng "找不到 MAC $LAB_MAC 的網卡"; fi
@@ -583,6 +592,10 @@ cmd_check() {
     dns1="$(split "$UPLINK_DNS" | head -1)"
     corp_probe="$(first_host "$(split "$CORP_NETS" | head -1)")"
     ip route get "$dns1" 2>/dev/null | grep_q "dev $UPLINK_IF" && ok "一般流量($dns1)經 $UPLINK_IF" || ng "一般流量($dns1)沒有經 $UPLINK_IF"
+    lab_ip="$(ip -4 -o addr show dev "${lab:-none}" 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')"
+    lab_peer="$(first_host "$LAB_NET")"
+    [ "$lab_peer" != "$lab_ip" ] || lab_peer="$(int2ip $(( $(ip2int "$lab_peer") + 1 )))"
+    if [ -n "$lab_ip" ] && ip route get "$dns1" from "$lab_peer" iif "$lab" 2>/dev/null | grep_q "dev $UPLINK_IF"; then ok "實驗室轉送的一般流量經 $UPLINK_IF"; else ng "實驗室轉送的一般流量沒有經 $UPLINK_IF"; fi
     ip route get "$corp_probe" 2>/dev/null | grep_q "dev $CORP_IF" && ok "公司網段($corp_probe)經 $CORP_IF" || ng "公司網段($corp_probe)沒有經 $CORP_IF"
     ip route get "$dns1" mark "$MARK" 2>/dev/null | grep_q "dev $CORP_IF" && ok "有 mark 的流量經 $CORP_IF" || ng "有 mark 的流量沒有經 $CORP_IF"
     ip rule | grep_q "fwmark $MARK lookup $TABLE" && ok "fwmark $MARK → table $TABLE" || ng "沒有 fwmark $MARK lookup $TABLE"

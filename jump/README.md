@@ -29,6 +29,7 @@
 - 公司網域(`CORP_DOMAIN`)由 NM 的 dnsmasq 轉給 `CORP_DNS`,回答的 A 紀錄寫進 `lab_egress` 的 `corp_dyn`;其他名稱回 REFUSED。`corp_dyn` 放在 `lab_egress`,`lab_split` 重載不會清空它。
 - `corp_dyn` 的目的地在 prerouting 與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
+- DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
 - 不要 enable `nftables.service`:它的 `/etc/nftables.conf` 通常第一行是 `flush ruleset`。
 
@@ -56,6 +57,8 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `UPLINK_METRIC` | 上行預設路由的 metric | `50` |
 | `UPLINK_DNS` | 上行使用的公開 DNS,逗號分隔 | 必填 |
 | `UPLINK_AVOID_NETS` | 上行網段不能重疊的其他網段(例如公司側網卡所在網段);`CORP_NETS`、`LAB_NET` 一定會檢查 | `none` |
+| `UPLINK_DNS_PRIORITY`、`CORP_DNS_PRIORITY` | 上行、公司側連線的 `ipv4.dns-priority`(數字小的拿到 `~.`,要正數) | `50`、`200` |
+| `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
 | `GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` | 公司側入站要擋的埠,`none` = 不擋 | `22,111,9100`、`111,123,5353` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
@@ -78,7 +81,7 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 4. 安裝檔案(內容不同時原檔留 `*.bak-<日期>`)。
 5. 用 `systemd-run` 排 `ROLLBACK_MIN` 分鐘後自動執行 `remove`。
 6. 載入 `lab_egress`、`lab_guard`,套用 netplan,修改上行連線。
-7. 檢查預設路由經上行、fwmark 規則與 table、`CORP_IF` 不是預設 DNS、`UPLINK_IF` 是預設 DNS;再載入 `lab_split`、安裝公司網域的 dnsmasq 設定、重新啟用實驗室連線。
+7. 檢查預設路由經上行、fwmark 規則與 table;最多等 `DNS_WAIT` 秒,`CORP_IF` 不是預設 DNS、`UPLINK_IF` 是,而且 `CORP_IF` 仍保有 `~CORP_DOMAIN`;再載入 `lab_split`、安裝公司網域的 dnsmasq 設定、重新啟用實驗室連線。
 
 任一步失敗就立刻執行 `remove` 還原。驗證沒問題後在還原期限內執行:
 
@@ -111,7 +114,7 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full  
 
 ## 檢查
 
-`check` 是唯讀的,逐項印出 `OK`/`NG`,有 `NG` 時結束碼非零:`lab_egress`、`lab_guard` 已載入;找得到實驗室網卡,`lab_split` 用到它與 `UPLINK_IF`;上行網段沒有重疊;一般流量(`UPLINK_DNS` 第一個)經上行、`CORP_NETS` 第一段經公司側、有 mark 的流量經公司側;fwmark 規則存在;resolved 的預設 DNS 是上行。
+`check` 是唯讀的,逐項印出 `OK`/`NG`,有 `NG` 時結束碼非零:`lab_egress`、`lab_guard` 已載入;找得到實驗室網卡,`lab_split` 用到它與 `UPLINK_IF`;上行網段沒有重疊;實驗室轉送的一般流量(`ip route get … iif <實驗室網卡>`)經上行;一般流量(`UPLINK_DNS` 第一個)經上行、`CORP_NETS` 第一段經公司側、有 mark 的流量經公司側;fwmark 規則存在;resolved 的預設 DNS 是上行。
 
 上行重新連線換網段時不會自動檢查,換手機或熱點設定後要重跑 `check`。
 
@@ -141,7 +144,8 @@ bash jump/split-routing.sh render --config jump/split-routing.conf --out /tmp/la
   - 公司網域轉給跳板機在實驗室的位址,快取短一點(例如 30 秒),跳板機的 dnsmasq 才看得到查詢並寫入 `corp_dyn`。
   - 其他名稱轉給公開 DNS(經跳板機與上行出去),不要再轉給跳板機:套用後跳板機只回答公司網域。
   - NAS 自己的系統 DNS 指向 NAS 的 DNS 服務。
-- 建議順序:先改 NAS 的 DNS,再套用跳板機;反過來的話,NAS 要在自動還原期限內改好。
+- 順序:先套用跳板機,`check` 顯示實驗室轉送的一般流量經上行之後,立刻改 NAS 的 DNS(要在自動還原期限內)。反過來先改 NAS 的話,NAS 問公開 DNS 的查詢會經公司側出去,公司側不放行就會逾時,公開名稱全部查不到。中間公開名稱會短暫查不到。
+- NAS 系統 DNS 的次要伺服器可以填公開 DNS:開機時 DNS 容器還沒起來也查得到外部名稱;代價是 DNS 容器停掉時,實驗室與公司名稱查不到。
 - NAS 寄信如果經公司的 mail server,套用後會走公司側;建議改成公開服務。
 
 ## 已知限制
