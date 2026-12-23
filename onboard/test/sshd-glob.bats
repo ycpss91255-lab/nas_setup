@@ -5,14 +5,19 @@ load helper
 setup() {
     [ -f "${SSHD_GLOB_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡執行"
     common_setup
+    if id -u admin-user >/dev/null 2>&1 || getent group admin-user >/dev/null \
+        || [ -e /etc/ssh/sshd_config.d/10-test.conf ] || compgen -G '/etc/ssh/sshd_config.d/50-admin-user.conf*' >/dev/null; then
+        echo "已經有 admin-user 或測試用的 drop-in,不覆蓋"
+        return 1
+    fi
     stub systemctl
     ssh-keygen -q -t ed25519 -N '' -C test-key -f "$T/key"
-    cp -a /etc/ssh/sshd_config "$T/sshd_config.orig"
+    SETUP_DONE=1
 }
 teardown() {
+    [ "${SETUP_DONE:-}" = 1 ] || return 0
     reset_user
     rm -f /etc/ssh/sshd_config.d/10-test.conf
-    cat "$T/sshd_config.orig" > /etc/ssh/sshd_config
     common_teardown
 }
 reset_user() {
