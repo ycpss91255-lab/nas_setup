@@ -548,3 +548,95 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     [ "$status" -eq 0 ]
     calls | grep -q 'enable --now docker.service XDG=/run/user/1000005'
 }
+
+@test "rootless:check --user 用 root 建的空 DOCKER_CONFIG、新的 session、stdin 是 /dev/null 執行 docker(#242 再審 H-1)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    s subid --user rlu5
+    install -d -m700 -o rlu5 /run/user/1000005
+    make_socket /run/user/1000005/bus
+    make_socket /run/user/1000005/docker.sock; chown rlu5 /run/user/1000005/docker.sock
+    rm -f /tmp/rl-docker-env
+    printf '#!/bin/sh\necho "cfg=${DOCKER_CONFIG:-} sid=$(cut -d" " -f6 /proc/$$/stat) in=$(readlink /proc/$$/fd/0)" > /tmp/rl-docker-env\nd="${DOCKER_CONFIG:-}"; [ -n "$d" ] && echo "owner=$(stat -c %%U "$d") n=$(ls -A "$d" | wc -l)" >> /tmp/rl-docker-env\necho "[\\"name=rootless\\"]"\n' > /usr/bin/docker
+    run s check --user rlu5
+    echo "$output"; cat /tmp/rl-docker-env
+    [ "$status" -eq 0 ]
+    mysid="$(cut -d' ' -f6 /proc/$$/stat)"
+    grep -q '^cfg=/' /tmp/rl-docker-env
+    ! grep -q "sid=${mysid} " /tmp/rl-docker-env || false
+    grep -q 'in=/dev/null' /tmp/rl-docker-env
+    grep -qx 'owner=root n=0' /tmp/rl-docker-env
+    d="$(sed -n 's/^cfg=\([^ ]*\) .*/\1/p' /tmp/rl-docker-env)"
+    [ ! -e "$d" ]
+    rm -f /tmp/rl-docker-env
+}
+
+@test "rootless:check --user 在使用者的 docker.sock 不回應時不會卡住(#242 再審 H-1)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    s subid --user rlu5
+    install -d -m700 -o rlu5 /run/user/1000005
+    make_socket /run/user/1000005/bus
+    make_socket /run/user/1000005/docker.sock; chown rlu5 /run/user/1000005/docker.sock
+    printf '#!/bin/sh\nexec sleep 120\n' > /usr/bin/docker
+    start=$(date +%s)
+    run timeout 60 bash "$S" check --user rlu5
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    [ $(( $(date +%s) - start )) -lt 40 ]
+    [[ "$output" == *"NG"*"rootless daemon"* ]]
+}
+
+@test "rootless:pam-configs 已不在但 /etc/pam.d 還有舊行時 here 停止,不裝腳本(#242 再審 M-1)" {
+    rm -f "$PAMP"
+    echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session
+    run s here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$SELFDST" ]
+    [ ! -e "$UNIT" ]
+}
+
+@test "rootless:pam-auth-update 成功但沒有拿掉舊行時 here 停止並保留 profile(#242 再審 M-1)" {
+    printf 'Name: rootless docker\nSession:\n\toptional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam\n' > "$PAMP"
+    echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session
+    stub pam-auth-update 'echo "Local modifications to /etc/pam.d/common-*, not updating."; exit 0'
+    run s here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -e "$PAMP" ]
+    [ ! -e "$SELFDST" ]
+}
+
+@test "rootless:remove 在 pam-auth-update 失敗時失敗,保留 profile(#242 再審 M-1)" {
+    s here
+    printf 'Name: rootless docker\nSession:\n\toptional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam\n' > "$PAMP"
+    echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session
+    stub pam-auth-update 'exit 1'
+    run s remove
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -e "$PAMP" ]
+}
+
+@test "rootless:remove 在 /etc/pam.d 還有舊行(profile 不在)時失敗(#242 再審 M-1)" {
+    s here
+    echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session
+    run s remove
+    echo "$output"
+    [ "$status" -ne 0 ]
+}
+
+@test "rootless:prepare 配不到 subuid 時不建 data-root(#242 再審 Low-6)" {
+    s here
+    install -d -m0755 /run/rootless-docker
+    run s prepare 1000005
+    [ "$status" -eq 0 ]
+    [ ! -e /var/lib/rootless-docker/1000005 ]
+}
+
+@test "rootless:usage 不再提 PAM(#242 再審 Low-11)" {
+    run s --help
+    [[ "$output" != *PAM* ]]
+}
