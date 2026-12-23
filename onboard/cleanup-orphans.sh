@@ -119,13 +119,31 @@ rule_line() {
     R_NEW="$pre$joined$L_REST"
 }
 
+continues() {
+    local l="$1" c i=0 n=${#1} q=0 prev=" "
+    while [ "$i" -lt "$n" ]; do
+        c="${l:i:1}"
+        if [ "$c" = "\\" ]; then
+            i=$((i + 2)); prev=x; continue
+        fi
+        if [ "$c" = '"' ]; then
+            q=$((1 - q))
+        elif [ "$q" -eq 0 ] && [ "$c" = "#" ] && [[ "$prev" == [[:space:]] ]] && [[ "${l:i+1:1}" != [0-9] ]]; then
+            return 1
+        fi
+        prev="$c"
+        i=$((i + 1))
+    done
+    [[ "$l" == *\\ ]]
+}
+
 filter_sudoers() {
     local in="$1" keep="$2" drop="$3" line body cont=0 dropping=0
     : > "$keep"; : > "$drop"
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$cont" -eq 1 ]; then
             if [ "$dropping" -eq 1 ]; then printf '%s\n' "$line" >> "$drop"; else printf '%s\n' "$line" >> "$keep"; fi
-            [[ "$line" == *\\ ]] || cont=0
+            continues "$line" || cont=0
             continue
         fi
         dropping=0
@@ -143,7 +161,7 @@ filter_sudoers() {
                 esac
                 ;;
         esac
-        [[ "$line" == *\\ ]] && cont=1
+        if continues "$line"; then cont=1; fi
         if [ "$dropping" -eq 1 ]; then printf '%s\n' "$line" >> "$drop"; else printf '%s\n' "$line" >> "$keep"; fi
     done < "$in"
 }
