@@ -177,3 +177,13 @@ leaked() {
     id alice
     [ -d /home/alice ]
 }
+
+@test "admin-password:--hash-file 的 hash 格式不完整時拒絕" {
+    for h in '$6$invalid' '$6$salt$short' '$y$x'; do
+        printf '%s\n' "$h" > "$T/hash"; chmod 0600 "$T/hash"
+        run s here --user alice --hash-file "$T/hash"
+        echo "$h -> $status"
+        [ "$status" -ne 0 ]
+    done
+    pw_ok alice "$OLD"
+}
