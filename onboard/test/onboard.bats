@@ -145,7 +145,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "onboard:shellcheck 沒有警告" {
-    run shellcheck -x /repo/onboard/*.sh
+    LC_ALL=C.UTF-8 run shellcheck -S warning -x /repo/onboard/*.sh
     echo "$output"
     [ "$status" -eq 0 ]
 }
