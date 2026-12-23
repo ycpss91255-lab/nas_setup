@@ -1,0 +1,156 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    R="$T/repo"; export ONBOARD_ROOT="$R"
+    for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh \
+             ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
+        mkdir -p "$R/$(dirname "$f")"
+        printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
+    done
+    ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    cat > "$T/onboard.conf" <<CONF
+NAS=192.0.2.10
+LDAP_DOMAIN=example.org
+SCAN_USER=reader
+SUBNET=192.0.2.0/24
+ADMIN_USER=opsadmin
+ADMIN_PUBKEY=$T/key.pub
+TIMEZONE=Asia/Taipei
+PERSONAL=homes:nas-home
+SHARED=share:nas-share
+SKIP=monitor
+CLASS_cluster_ALLOW=grp-a,grp-b
+CLASS_cluster_SUDO=grp-a
+CLASS_jump_ALLOW=grp-a
+CLASS_jump_SUDO=grp-a
+CLASS_jump_DOCKER=remove
+CLASS_jump_SHARED=none
+CONF
+    rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+}
+teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
+h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
+steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
+
+@test "onboard here:依序執行每一步" {
+    run h --class cluster
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+}
+
+@test "onboard here:參數照設定檔與類別帶入" {
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/hostname.sh here --name node-01' "$T/log/steps"
+    grep -q "^onboard/admin-account.sh here --user opsadmin --pubkey $T/key.pub --subnet 192.0.2.0/24" "$T/log/steps"
+    grep -q '^onboard/time-sync.sh here --server 192.0.2.10' "$T/log/steps"
+    grep -q '^ldap/install-sssd-ldap.sh install --nas reader@192.0.2.10 --domain example.org --allow-groups grp-a,grp-b --sudo-groups grp-a' "$T/log/steps"
+    grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared share:nas-share' "$T/log/steps"
+    grep -q '^ldap/install-docker-access.sh install --yes' "$T/log/steps"
+    grep -q '^syslog/install-syslog.sh here --nas 192.0.2.10 --timezone Asia/Taipei --yes' "$T/log/steps"
+}
+
+@test "onboard here:某一步失敗就停下並說明怎麼接著做" {
+    printf '#!/bin/bash\necho "onboard/time-sync.sh $*" >> %s/log/steps\nexit 3\n' "$T" > "$R/onboard/time-sync.sh"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"timesync"* ]]
+    [[ "$output" == *"--from timesync"* ]]
+    [ "$(steps | tail -1)" = onboard/time-sync.sh ]
+}
+
+@test "onboard here:--skip 與 --from" {
+    run h --class cluster --from ldap --skip syslog,docker
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh onboard/verify.sh " ]
+}
+
+@test "onboard here:不認得的步驟或類別時停止,不執行任何步驟" {
+    run h --class cluster --skip nosuch
+    [ "$status" -ne 0 ]
+    run h --class nosuch
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard here:查詢帳號密碼用檔案交給 sssd,不放在命令列" {
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+    run h --class cluster --bind-pw-file "$T/bind"
+    [ "$status" -eq 0 ]
+    grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 'secrets=s3cret-pw'
+    ! grep -v '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 's3cret-pw'
+    ! grep 's3cret-pw' "$T/log/steps" | sed 's/secrets=.*//' | grep -q 's3cret-pw'
+}
+
+@test "onboard here:設定檔有不合格式的行時停止" {
+    printf 'NAS=$(id)\n' >> "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard here:設定檔缺必要的值時停止" {
+    sed -i '/^SUBNET=/d' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SUBNET"* ]]
+}
+
+@test "onboard here:jump 類別只給設定的群組、不掛共用資料夾、移除 docker 權限" {
+    mkdir -p /etc/systemd/system/docker.socket.d; : > /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+    run h --class jump
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q -- '--allow-groups grp-a --sudo-groups grp-a' "$T/log/steps"
+    grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--personal homes:nas-home'
+    ! grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--shared'
+    grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
+    ! grep -q '^ldap/install-docker-access.sh install' "$T/log/steps"
+}
+
+@test "onboard here:jump 類別沒有 docker 權限設定時不呼叫 remove" {
+    run h --class jump
+    [ "$status" -eq 0 ]
+    ! grep -q '^ldap/install-docker-access.sh' "$T/log/steps"
+}
+
+@test "onboard here:--dry-run 只列出步驟" {
+    run h --class cluster --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"hostname"* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard:遠端模式密碼不出現在 ssh 參數" {
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.example.org --class cluster --name node-01 --bind-pw-file "$T/bind"
+    echo "$output"
+    ! calls | grep -q 's3cret-pw'
+    calls | grep -q 'onboard/onboard.sh here'
+    calls | grep 'onboard/onboard.sh here' | grep -q -- '--class cluster'
+    calls | grep -q 'rm -rf /tmp/onboard.rd'
+}
+
+@test "onboard:遠端模式 --dry-run 不連線" {
+    stub ssh
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.example.org --class cluster --name node-01 --dry-run
+    [ "$status" -eq 0 ]
+    ! calls | grep -q ssh
+}
+
+@test "onboard:shellcheck 沒有警告" {
+    run shellcheck -x /repo/onboard/*.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "onboard:腳本沒有註解行" {
+    run grep -nE '^\s*#([^!]|$)' /repo/onboard/*.sh
+    [ "$status" -ne 0 ]
+}

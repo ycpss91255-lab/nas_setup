@@ -1,0 +1,110 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    stub systemctl
+    ssh-keygen -q -t ed25519 -N '' -C test-key -f "$T/key"
+    cp -a /etc/ssh/sshd_config "$T/sshd_config.orig"
+}
+teardown() {
+    userdel -r opsadmin 2>/dev/null || true
+    groupdel docker 2>/dev/null || true
+    rm -f /etc/ssh/sshd_config.d/50-opsadmin.conf* /etc/ssh/sshd_config.d/10-test.conf
+    cat "$T/sshd_config.orig" > /etc/ssh/sshd_config
+    common_teardown
+}
+s() { bash /repo/onboard/admin-account.sh "$@"; }
+eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
+
+@test "admin-account:建立帳號,UID 從 5000 起,在 sudo 群組" {
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -eq 0 ]
+    [ "$(id -u opsadmin)" -ge 5000 ]
+    [ "$(id -g opsadmin)" = "$(id -u opsadmin)" ]
+    id -nG opsadmin | grep -qw sudo
+}
+
+@test "admin-account:--uid 指定編號,已被使用時拒絕" {
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --uid 0
+    [ "$status" -ne 0 ]
+    useradd -u 5100 other5100
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --uid 5100
+    userdel other5100
+    [ "$status" -ne 0 ]
+    ! id opsadmin 2>/dev/null
+}
+
+@test "admin-account:有 docker 群組時加入" {
+    groupadd docker
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -eq 0 ]
+    id -nG opsadmin | grep -qw docker
+}
+
+@test "admin-account:authorized_keys 權限正確,重跑不重複" {
+    s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    f=/home/opsadmin/.ssh/authorized_keys
+    [ "$(stat -c '%a %U' "$f")" = "600 opsadmin" ]
+    [ "$(stat -c '%a %U' /home/opsadmin/.ssh)" = "700 opsadmin" ]
+    [ "$(grep -c "$(cut -d' ' -f2 "$T/key.pub")" "$f")" -eq 1 ]
+}
+
+@test "admin-account:sshd 只接受 key,只接受網段內的連線" {
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -eq 0 ]
+    eff opsadmin 192.0.2.5 authenticationmethods | grep -qx 'authenticationmethods publickey'
+    eff opsadmin 192.0.2.5 passwordauthentication | grep -qx 'passwordauthentication no'
+    ! eff opsadmin 192.0.2.5 denyusers
+    eff opsadmin 198.51.100.5 denyusers | grep -qw opsadmin
+}
+
+@test "admin-account:其他帳號的 sshd 設定不受影響" {
+    before="$(/usr/sbin/sshd -T -C user=someone,host=h,addr=192.0.2.5)"
+    s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$(/usr/sbin/sshd -T -C user=someone,host=h,addr=192.0.2.5)" = "$before" ]
+}
+
+@test "admin-account:sshd_config 沒有 Include 時停止,不建帳號" {
+    sed -i '/^Include/d' /etc/ssh/sshd_config
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Include"* ]]
+    ! id opsadmin 2>/dev/null
+}
+
+@test "admin-account:sshd 設定有錯時還原 drop-in" {
+    printf 'Match User opsadmin\n    PasswordAuthentication no\n' > /etc/ssh/sshd_config.d/50-opsadmin.conf
+    printf 'BogusOption yes\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    [ "$(cat /etc/ssh/sshd_config.d/50-opsadmin.conf)" = "$(printf 'Match User opsadmin\n    PasswordAuthentication no')" ]
+    ! calls | grep -q reload
+}
+
+@test "admin-account:參數不合規則時拒絕" {
+    run s here --user 'bad name' --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0
+    [ "$status" -ne 0 ]
+    printf 'not a key\n' > "$T/bad.pub"
+    run s here --user opsadmin --pubkey "$T/bad.pub" --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+}
+
+@test "admin-account:--dry-run 不建帳號" {
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --dry-run
+    [ "$status" -eq 0 ]
+    ! id opsadmin 2>/dev/null
+    [ ! -e /etc/ssh/sshd_config.d/50-opsadmin.conf ]
+}
+
+@test "admin-account:check 設定正確時成功,沒有帳號時失敗" {
+    run s check --user opsadmin --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    run s check --user opsadmin --subnet 192.0.2.0/24
+    [ "$status" -eq 0 ]
+}
