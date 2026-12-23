@@ -23,8 +23,9 @@ usage() {
   --port N           SSH 埠
   --ssh-option OPT   傳給 ssh 的 -o OPT(可以給多次)
 
-登入一律用 BatchMode=yes、IdentitiesOnly=yes;~/.ssh/config 的主機設定(HostName、Port、ProxyJump 等)照用,
-但其中的 IdentityFile 不用,每次連線都從 ssh -v 確認伺服器接受的是指定那把 key 的指紋。
+登入一律用 BatchMode=yes、IdentitiesOnly=yes,不共用 ControlMaster 連線;~/.ssh/config 的主機設定
+(HostName、Port、ProxyJump 等)照用。每次連線都從 ssh -v 確認最後認證成功的是指定那把 key 的指紋,
+用到設定檔裡其他 key 時視為失敗。
 有密碼保護的 key 要先 ssh-add 到 ssh-agent。
 TXT
     exit "${1:-1}"
@@ -68,26 +69,15 @@ need_key() {
     if [ -z "$(fp "$pub")" ] || ! pub_line "$pub" >/dev/null; then die "${pub} 不是 SSH 公鑰"; fi
 }
 
-CFG=""
-make_cfg() {
-    local g=(ssh -G)
-    [ -z "$PORT" ] || g+=(-p "$PORT")
-    [ "${#SSH_OPTS[@]}" -eq 0 ] || g+=("${SSH_OPTS[@]}")
-    CFG="$(mktemp)"; trap 'rm -f "$CFG"' EXIT
-    "${g[@]}" "${USER_NAME}@${HOST}" 2>/dev/null \
-        | grep -Eiv '^(identityfile|certificatefile|requesttty|remotecommand|sessiontype|stdinnull|forkafterauthentication) ' > "$CFG" \
-        || die "ssh -G ${USER_NAME}@${HOST} 失敗"
-}
-
 ssh_base() {
     local key="$1"
-    BASE=(ssh -F "$CFG" -o BatchMode=yes -o IdentitiesOnly=yes -o PreferredAuthentications=publickey
-          -o RequestTTY=no -o ConnectTimeout=10 -i "$key")
+    BASE=(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o PreferredAuthentications=publickey
+          -o RequestTTY=no -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10 -i "$key")
     [ -z "$PORT" ] || BASE+=(-p "$PORT")
     [ "${#SSH_OPTS[@]}" -eq 0 ] || BASE+=("${SSH_OPTS[@]}")
 }
 
-used_fp() { awk '/Server accepts key:/{for(i=1;i<=NF;i++) if($i ~ /^SHA256:/) k=$i} /Authenticated to/{print k; exit}' "$1"; }
+used_fp() { awk '/Server accepts key:/{for(i=1;i<=NF;i++) if($i ~ /^SHA256:/) k=$i} /Authenticated to/{u=k} END{print u}' "$1"; }
 
 remote() {
     local key="$1" want="$2" script="$3" errf rc=0 used; shift 3
@@ -204,8 +194,8 @@ check() {
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
-    rotate) parse "$@"; make_cfg; rotate ;;
-    check)  parse "$@"; make_cfg; check ;;
+    rotate) parse "$@"; rotate ;;
+    check)  parse "$@"; check ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
 esac
