@@ -36,31 +36,36 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 | 讀哪裡 | `/var/lib/docker/containers/*/*-json.log`(唯讀)。Container Station 的 docker 資料目錄就是 `/var/lib/docker`(實際放在系統磁碟區的 `.qpkg/container-station/docker`) |
 | 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
 | 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
+| 資源限制 | 記憶體 128 MB、程序數 64、不保留任何 capability、禁止提權、根目錄唯讀;最多 16 個暫存區塊同時放在記憶體 |
 | 送到哪 | `127.0.0.1:514`,TCP,RFC 5424 格式，facility 是 daemon。轉送容器用 host 網路，所以 127.0.0.1 就是 NAS 自己 |
 | 主機名稱欄位 | 容器名稱(例如 `zabbix-db`) |
 | 程式名稱欄位 | 也是容器名稱(Syslog 檢視器不論顯示哪一欄都看得出來源容器) |
-| 連不上時 | 暫存在 `/share/Container/log-forwarder/state/buffer`,上限 500 MB(`BUFFER_LIMIT`);每隔最多 30 秒重試，恢復後依序補送。轉送容器重啟後也會接著送，不會重送已送過的紀錄(讀到哪裡記在 `state/tail.db`) |
-| 第一次部署 | 只送部署之後的新紀錄，不補送以前的紀錄(避免一次寄出大量舊的錯誤信)。部署之後才建立的容器，會從它的第一行開始送 |
+| 連不上時 | 暫存在 `/share/Container/log-forwarder/state/buffer`,上限 500 MB(`BUFFER_LIMIT`);每隔最多 30 秒重試，恢復後補送(重試時不保證順序)。讀到哪裡記在 `state/tail.db`,轉送容器重啟後接著送;保證至少送一次，少數情況(例如送出後、確認前中斷)可能重複一筆 |
+| 第一次部署 | 只送部署之後的新紀錄，不補送以前的紀錄(避免一次寄出大量舊的錯誤信)。部署之後才建立的容器，會從它的第一行開始送;但轉送容器停著時建立的容器，只送轉送容器啟動之後的紀錄 |
 
 ## 等級怎麼決定
 
-不看 stdout / stderr,只看訊息內容裡的等級標記，取最前面出現的那個。都沒有就是 Info。
+不看 stdout / stderr,只看訊息**開頭**的等級標記。都沒有就是 Info。
 
-| 等級 | 標記(大小寫要相符) | 例子 |
+1. 網頁存取紀錄(`IP - 使用者 [時間] "GET ..."` 這種格式)一律 Info。網址、User-Agent 由外部決定，裡面的字不算標記。
+2. 去掉開頭的時間、時區、PID(例如 `2026-12-23 08:44:44.000 UTC [27] `、`[23-Dec-2026 08:44:44] `、Zabbix 的 `123:20261223:084444.000 `、`time=...`),接下來的第一個字才看。
+3. 依下表決定。訊息中間出現的 `[ERROR]`、`error`、`NO_ERROR:` 都不算。
+
+| 等級 | 開頭的標記(大小寫要相符) | 例子 |
 |---|---|---|
-| Crit | `PANIC:`、`FATAL:`、`[FATAL]`、`[crit]`、`[CRIT]`、`[CRITICAL]` | postgres 的 `FATAL:` |
-| Err | `[ERROR]`、`[error]`、`ERROR:` | CoreDNS 的 `[ERROR]`、nginx 的 `[error]`、postgres 的 `ERROR:` |
-| Warning | `[WARNING]`、`[WARN]`、`[warn]`、`WARNING:` | |
+| Emerg、Alert | `[EMERG]`、`[emerg]`、`[ALERT]`、`[alert]` | nginx 設定錯誤的 `[emerg]` |
+| Crit | `PANIC:`、`FATAL:`、`[FATAL]`、`[fatal]`、`[crit]`、`[CRIT]`、`[CRITICAL]` | postgres 的 `FATAL:` |
+| Err | `[ERROR]`、`[error]`、`ERROR:`、`error:`、`Traceback (most recent call last):`、`<一個字> failed:` | CoreDNS 的 `[ERROR]`、nginx 的 `[error]`、postgres 的 `ERROR:`、Zabbix 設定腳本的 `error:`、`provision failed:`、Python 的錯誤堆疊 |
+| Warning | `[WARNING]`、`[WARN]`、`[warn]`、`WARNING:`、`warning:` | |
 | Notice | `[NOTICE]`、`[notice]`、`NOTICE:` | php-fpm 的 `NOTICE:` |
-| Info | `[INFO]`、`LOG:`、`INFO:`,以及沒有標記的訊息 | postgres 的 `LOG:  checkpoint starting`(寫在 stderr,仍是 Info) |
-| Debug | `[DEBUG]`、`DEBUG:` | |
+| Info | `[INFO]`、`[info]`、`LOG:`、`INFO:`,以及沒有標記的訊息 | postgres 的 `LOG:  checkpoint starting`(寫在 stderr,仍是 Info) |
+| Debug | `[DEBUG]`、`[debug]`、`DEBUG:` | |
 
-- `level=error`、`"level":"error"` 這種寫法也認得(大小寫不拘,`warn`、`fatal` 等同上表)。
-- 訊息中間單純出現 error 這個字(例如 Zabbix 的 `cannot send list of active checks: error`)不算標記，是 Info。
-- **例外**:DNS 容器的 `[ERROR] plugin/errors:` 降為 Warning,不寄信。
-  - 這是 CoreDNS 每一筆轉送失敗的查詢都記一筆(例如上游 `i/o timeout`),上游斷一下就是幾百封信。
-  - DNS 能不能查由 Zabbix 監控並通知，不靠這些紀錄。
-  - DNS 容器的其他 `[ERROR]`(例如設定載入失敗)仍是 Err。
+- 結構化的紀錄:開頭是 `{` 的 JSON 看 `"level":"..."`;開頭是 `key=value` 的看 `level=...`(大小寫不拘,`warn`、`fatal` 等同上表)。
+- **降為 Warning、不寄信的 Err**:
+  - CoreDNS 的 `[ERROR] plugin/errors:`:每一筆轉送失敗的查詢都記一筆(例如上游 `i/o timeout`),上游斷一下就是幾百封信。DNS 能不能查由 Zabbix 監控並通知。CoreDNS 的其他 `[ERROR]`(例如設定載入失敗)仍是 Err。
+  - nginx 的「檔案不存在」(`open() "..." failed (2: ...)`,即 404)、`access forbidden by rule`、`directory index of "..." is forbidden`:由外部的請求造成，任何人掃描網頁就會產生。
+- Python 錯誤堆疊只有第一行(`Traceback ...`)是 Err,後面幾行(含最後的例外訊息)是 Info。
 
 ## 部署
 
@@ -73,7 +78,9 @@ bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標>
 
 - SSH 要帶選項時用 `SSH` 環境變數，例如 `SSH="ssh -o <選項>" bash log-forwarder/deploy.sh --nas <目標>`。
 - 先列出要上傳的檔案和要不要重建容器，確認後才執行;`-y` 不詢問。
-- 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`,建立 `state/`,再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
+- 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`(`REMOTE_DIR` 可改，compose 會跟著用同一個目錄),再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
+- 暫存目錄 `state/` 由 docker 以 root 建立(容器不保留 capability,SSH 帳號建立的目錄它寫不進去)。
+- 啟動後等 15 秒，再確認容器仍在執行、沒有重啟過;設定有錯會印出最後的紀錄並失敗。
 - 重跑是安全的：檔案都一樣、容器在執行就不做任何事;設定檔有改才重建容器。
 - 不改其他容器的 compose,也不改 NAS 的 Syslog 設定。NAS 的 Syslog 伺服器要已開 TCP 514(見 [syslog/README.md「NAS 端」](../syslog/README.md#nas-端網頁只做一次))。
 
@@ -109,5 +116,5 @@ bash log-forwarder/test/deploy-test.sh
 - 送出的格式是 RFC 5424。NAS Syslog 檢視器對主機名稱、程式名稱、時間的解析，部署後確認(見上)。
 - 尚未在 NAS 上確認：紀錄檔是 `<容器 ID>/<容器 ID>-json.log`(docker 的標準位置，管理員帳號沒有權限列出該目錄);部署後檢視器看得到容器紀錄即確認。
 - 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
-- 暫存滿 500 MB 後，最舊的暫存會被丟掉。
+- 暫存滿 500 MB 後，最舊的暫存會被丟掉，**不會另外通知**。轉送容器本身是否在執行，應由 Zabbix 監控(容器停止的觸發條件)。
 - 容器改名後，要等轉送容器重啟才會用新名稱(容器 ID 不變時名稱有快取)。
