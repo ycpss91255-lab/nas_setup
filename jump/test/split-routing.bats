@@ -231,12 +231,12 @@ s() { bash "$SR" "$@"; }
     dummy_ifaces; host_stubs; applied_routes
     printf 'old\n' > $R/etc/nftables.d/lab-guard.nft
     s here --config "$CONF"
-    ls $R/etc/nftables.d/lab-guard.nft.bak-* >/dev/null
-    rm -f $R/etc/nftables.d/*.bak-*
+    ls $R/var/lib/lab-split/bak/etc/nftables.d/lab-guard.nft.bak-* >/dev/null
+    rm -rf $R/var/lib/lab-split/bak
     OLD_NEVER_DEFAULT=no run s here --config "$CONF"
     [ "$status" -eq 0 ]
     grep -qx 'UPLINK_NEVER_DEFAULT=yes' $R/var/lib/lab-split/backup/state.env
-    ! ls $R/etc/nftables.d/*.bak-* 2>/dev/null
+    ! ls $R/var/lib/lab-split/bak/etc/nftables.d/*.bak-* 2>/dev/null
     [ "$(nft list tables | grep -c 'inet lab_split')" -eq 1 ]
 }
 
@@ -379,4 +379,16 @@ s() { bash "$SR" "$@"; }
     run s render --config "$CONF" --out "$T/out"
     [ "$status" -ne 0 ]
     [[ "$output" == *"NAS_IP"* ]]
+}
+
+@test "split-routing:被覆蓋的檔案備份到狀態目錄,不留在會被載入或執行的目錄" {
+    dummy_ifaces; host_stubs; applied_routes
+    printf 'server=/example.org/192.0.2.9\n' > $R/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf
+    printf '#!/bin/sh\nexit 0\n' > $R/etc/NetworkManager/dispatcher.d/90-lab-split
+    chmod 0755 $R/etc/NetworkManager/dispatcher.d/90-lab-split
+    run s here --config "$CONF"
+    [ "$status" -eq 0 ]
+    [ -z "$(find $R/etc -name '*.bak-*')" ]
+    grep -q 'example.org' $R/var/lib/lab-split/bak/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf.bak-*
+    [ ! -x "$(ls $R/var/lib/lab-split/bak/etc/NetworkManager/dispatcher.d/90-lab-split.bak-*)" ]
 }
