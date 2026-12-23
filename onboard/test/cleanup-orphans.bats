@@ -278,3 +278,25 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     run grep -c '^bob' /etc/sudoers.d/60-bs
     [ "$output" = 0 ]
 }
+
+@test "cleanup-orphans:寫入途中失敗時原檔不變" {
+    put 60-mixed 'alice ALL=(ALL) ALL' 'bob ALL=(ALL) ALL'
+    echo 'old-admin:400000:65536' >> /etc/subuid
+    cp -a /etc/sudoers.d/60-mixed "$T/before"
+    cp -a /etc/subuid "$T/subuid.before"
+    stub cat 'exit 1'
+    run s here
+    rm -f "$T/bin/cat"
+    cmp /etc/sudoers.d/60-mixed "$T/before"
+    cmp /etc/subuid "$T/subuid.before"
+}
+
+@test "cleanup-orphans:換上新檔失敗時原檔不變、結束碼非零" {
+    put 60-mixed 'alice ALL=(ALL) ALL' 'bob ALL=(ALL) ALL'
+    cp -a /etc/sudoers.d/60-mixed "$T/before"
+    stub mv 'exit 1'
+    run s here
+    [ "$status" -ne 0 ]
+    cmp /etc/sudoers.d/60-mixed "$T/before"
+    [ -z "$(find /etc/sudoers.d -name '.cleanup-orphans.*')" ]
+}
