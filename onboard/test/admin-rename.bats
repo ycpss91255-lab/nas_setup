@@ -306,3 +306,29 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     id root
 }
 
+@test "admin-rename:AllowUsers 只有舊名稱時，改名前就停止" {
+    printf 'AllowUsers someone old-admin\n' > "$D/10-test.conf"
+    run ren
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *AllowUsers* ]]
+    id old-admin
+    [ -e "$D/50-old-admin.conf" ]
+}
+
+@test "admin-rename:check 發現新名稱被 AllowUsers 擋掉" {
+    ren
+    printf 'AllowUsers someone\n' > "$D/10-test.conf"
+    run s check --from old-admin --to admin-user --subnet 192.0.2.0/24
+    echo "$output"
+    [ "$status" -ne 0 ]
+}
+
+@test "admin-rename:sshd_config 沒有 Include 時，改名前就停止" {
+    sed -i '/^Include/d' /etc/ssh/sshd_config
+    run ren
+    [ "$status" -ne 0 ]
+    [[ "$output" == *Include* ]]
+    id old-admin
+}
+
