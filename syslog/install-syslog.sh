@@ -154,6 +154,8 @@ set_timezone() {
     return 0
 }
 
+clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
+
 restart_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl enable rsyslog >/dev/null 2>&1 || true
@@ -199,6 +201,9 @@ install_here() {
         log "寫入 $CONF"
         restart_rsyslog
     fi
+    if [ "$(clock_synced || true)" = no ]; then
+        warn "$(hostname) 的系統時間沒有和校時伺服器同步,送到 NAS 的紀錄時間可能不準。請用 timedatectl 查看並處理(腳本不會改校時設定)"
+    fi
     logger -p auth.notice -t nas-syslog "install-syslog: $(hostname) 開始送紀錄到 ${NAS_HOST}:${PORT}"
     log "$(hostname) 完成,已送出一則測試紀錄(auth.notice)"
 }
@@ -207,6 +212,7 @@ check_tool() {
     echo "--- 設定檔";  if [ -f "$CONF" ]; then cat "$CONF"; else echo "(沒有 $CONF)"; fi
     echo "--- rsyslog"; systemctl is-active rsyslog 2>/dev/null || echo "(無法查詢)"
     echo "--- 時區"; timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo "(無法查詢)"
+    echo "--- 時間同步"; clock_synced || echo "(無法查詢)"
     echo "--- 暫存佇列(NAS 連不上時才會有檔案)"
     local q found=0
     for q in "$SPOOL/$QUEUE_NAME".*; do [ -e "$q" ] && { ls -la "$q"; found=1; }; done
