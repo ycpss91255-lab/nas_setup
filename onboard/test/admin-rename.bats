@@ -297,3 +297,12 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     id old-admin
 }
 
+@test "admin-rename:root 與系統帳號拒絕" {
+    run s here --from root --to admin-user --subnet 192.0.2.0/24 --dry-run
+    echo "$output"
+    [ "$status" -ne 0 ]
+    run s here --from daemon --to admin-user --subnet 192.0.2.0/24 --dry-run
+    [ "$status" -ne 0 ]
+    id root
+}
+
