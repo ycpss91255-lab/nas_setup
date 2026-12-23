@@ -278,3 +278,22 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     calls | grep -q 'systemctl reload'
 }
 
+@test "admin-rename:新名稱的群組已經存在時，改名前就停止" {
+    groupadd -g 5020 admin-user
+    run ren
+    echo "$output"
+    [ "$status" -ne 0 ]
+    id old-admin
+    [ -e "$D/50-old-admin.conf" ]
+}
+
+@test "admin-rename:新名稱已經有 crontab 時，改名前就停止" {
+    install -d -m1730 /var/spool/cron/crontabs
+    printf '* * * * * true\n' > /var/spool/cron/crontabs/old-admin
+    printf '* * * * * false\n' > /var/spool/cron/crontabs/admin-user
+    run ren
+    echo "$output"
+    [ "$status" -ne 0 ]
+    id old-admin
+}
+
