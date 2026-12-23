@@ -47,8 +47,9 @@ def main():
         "HIDDEN_NETWORK": False,
         "AutoJoin": True,
         "EncryptionType": "WPA2",
-        "PayloadCertificateAnchorUUID": [ca_uuid],
         "EAPClientConfiguration": {
+            "PayloadCertificateAnchorUUID": [ca_uuid],
+            "TLSMinimumVersion": "1.2",
             "AcceptEAPTypes": [21],
             "TTLSInnerAuthentication": "PAP",
             "OuterIdentity": OUTER_ID,
