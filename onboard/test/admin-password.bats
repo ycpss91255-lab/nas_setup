@@ -23,6 +23,7 @@ teardown() {
     [ -f "$T/watch.pid" ] && kill "$(cat "$T/watch.pid")" 2>/dev/null || true
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
+    rm -f /etc/sudoers.d/90-alice
     common_teardown
 }
 start_sshd() {
@@ -143,4 +144,23 @@ leaked() {
 @test "admin-password:沒有這個帳號時拒絕" {
     run s here --user nobody-here <<< "$NEW"
     [ "$status" -ne 0 ]
+}
+
+@test "admin-password:remote 遠端 sudo 是 NOPASSWD、沒加 --no-sudo-password 時也成功" {
+    start_sshd
+    printf 'alice ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/90-alice; chmod 0440 /etc/sudoers.d/90-alice
+    run s remote "${O[@]}" <<< "$(printf '%s\n%s\n' "$NEW" "whatever")"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    pw_ok alice "$NEW"
+}
+
+@test "admin-password:remote 加 --hash-file 時 stdin 第一行是目前的 sudo 密碼" {
+    start_sshd
+    h="$(printf '%s\n' "$NEW" | openssl passwd -6 -stdin)"
+    printf '%s\n' "$h" > "$T/hash"; chmod 0600 "$T/hash"
+    run s remote "${O[@]}" --hash-file "$T/hash" <<< "$OLD"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hash_of alice)" = "$h" ]
 }

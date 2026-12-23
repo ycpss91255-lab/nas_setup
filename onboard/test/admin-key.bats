@@ -20,6 +20,7 @@ setup() {
 teardown() {
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
+    rm -f /root/.ssh/config
     common_teardown
 }
 start_sshd() {
@@ -131,4 +132,28 @@ body() { cut -d' ' -f2 "$1"; }
     [ "$status" -ne 0 ]
     run s rotate "${O[@]}" --old-key "$T/old" --new-key "$T/missing"
     [ "$status" -ne 0 ]
+}
+
+@test "admin-key:ssh config 對主機設了舊 key 時,新 key 登入不了不能誤判成功" {
+    mkdir -p /root/.ssh
+    printf 'Host 127.0.0.1\n    IdentityFile %s/old\n' "$T" > /root/.ssh/config
+    ssh-keygen -q -t ed25519 -N '' -C wrong -f "$T/wrong"
+    cp "$T/wrong.pub" "$T/new.pub"
+    run rotate
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -qF "$(body "$T/old.pub")" "$AK"
+    login "$T/old"
+}
+
+@test "admin-key:ssh config 的主機別名可以用,設定裡的舊 key 不會被拿來移除舊 key" {
+    mkdir -p /root/.ssh
+    printf 'Host host-a\n    HostName 127.0.0.1\n    Port %s\n    IdentityFile %s/old\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' "$PORT" "$T" > /root/.ssh/config
+    run s rotate --host host-a --user alice --old-key "$T/old" --new-key "$T/new"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -qF "$(body "$T/old.pub")" "$AK"
+    run s check --host host-a --user alice --key "$T/new" --expect "$T/new.pub" --expect "$T/other.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
 }

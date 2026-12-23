@@ -185,3 +185,57 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     [ "$status" -ne 0 ]
     id old-admin
 }
+
+@test "admin-rename:sudoers 只換使用者欄位、Runas、Defaults:使用者、User_Alias,指令路徑不動" {
+    printf '%s\n' 'Defaults:old-admin !lecture' 'User_Alias ADM = old-admin, bob' 'alice ALL=(old-admin) /opt/old-admin/bin/run' 'old-admin ALL=(ALL) /opt/old-admin/bin/run' > /etc/sudoers.d/90-test
+    chmod 0440 /etc/sudoers.d/90-test
+    run ren
+    echo "$output"; cat /etc/sudoers.d/90-test
+    [ "$status" -eq 0 ]
+    grep -qx 'Defaults:admin-user !lecture' /etc/sudoers.d/90-test
+    grep -qx 'User_Alias ADM = admin-user, bob' /etc/sudoers.d/90-test
+    grep -qx 'alice ALL=(admin-user) /opt/old-admin/bin/run' /etc/sudoers.d/90-test
+    grep -qx 'admin-user ALL=(ALL) /opt/old-admin/bin/run' /etc/sudoers.d/90-test
+}
+
+@test "admin-rename:%群組 只在主要群組被改名時才換" {
+    printf '%s\n' '%old-admin ALL=(ALL) ALL' > /etc/sudoers.d/90-test
+    run ren
+    [ "$status" -eq 0 ]
+    grep -qx '%admin-user ALL=(ALL) ALL' /etc/sudoers.d/90-test
+}
+
+@test "admin-rename:同名的群組不是主要群組時,%群組 不換" {
+    usermod -g users old-admin
+    useradd -u 5011 bob-x
+    gpasswd -a bob-x old-admin >/dev/null
+    printf '%s\n' '%old-admin ALL=(ALL) ALL' 'old-admin ALL=(ALL) ALL' > /etc/sudoers.d/90-test
+    run ren
+    echo "$output"
+    userdel bob-x
+    [ "$status" -eq 0 ]
+    getent group old-admin
+    grep -qx '%old-admin ALL=(ALL) ALL' /etc/sudoers.d/90-test
+    grep -qx 'admin-user ALL=(ALL) ALL' /etc/sudoers.d/90-test
+}
+
+@test "admin-rename:usermod 失敗時舊帳號的 drop-in 還在" {
+    stub usermod 'exit 1'
+    run ren
+    [ "$status" -ne 0 ]
+    id old-admin
+    [ -e "$D/50-old-admin.conf" ]
+    eff old-admin 192.0.2.5 authenticationmethods | grep -qx 'authenticationmethods publickey'
+    eff old-admin 198.51.100.5 denyusers | grep -qw old-admin
+}
+
+@test "admin-rename:sudoers 新內容檢查失敗時不改帳號,sudoers 不變" {
+    cp -a /etc/sudoers.d/90-test "$T/sudoers.before"
+    printf '#!/bin/bash\nn=$(cat %s/vn 2>/dev/null || echo 0); echo $((n+1)) > %s/vn\n[ "$n" -ge 1 ] && exit 1\nexec /usr/sbin/visudo "$@"\n' "$T" "$T" > "$T/bin/visudo"; chmod +x "$T/bin/visudo"
+    run ren
+    echo "$output"
+    [ "$status" -ne 0 ]
+    id old-admin
+    ! id admin-user 2>/dev/null
+    cmp /etc/sudoers.d/90-test "$T/sudoers.before"
+}
