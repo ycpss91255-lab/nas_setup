@@ -143,9 +143,8 @@ drop_sub_lines() {
 }
 
 write_note() {
-    cat > "$NOTE" <<TXT
-# $OLD 帳號交接($(date +%F))
-
+    printf '%s %s 帳號交接(%s)\n\n' '#' "$OLD" "$(date +%F)" > "$NOTE"
+    cat >> "$NOTE" <<TXT
 本機帳號 \`$OLD\`(uid $OLD_UID,gid $OLD_GID)已刪除,家目錄 \`$OLD_HOME\` 整個搬到 \`$DEST\`(含點檔)。
 
 - 搬移前檢查:沒有執行中的程序、crontab、linger、使用者 systemd unit。
