@@ -254,3 +254,16 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     [ "$output" = 1 ]
     grep -qx 'alice ALL=(ALL) ALL' /etc/sudoers.d/60-list
 }
+
+@test "cleanup-orphans:只剩 #include 的檔案不當成只剩註解" {
+    install -d -m 0750 "$T/inc"
+    printf 'alice ALL=(ALL) NOPASSWD: ALL\n' > "$T/inc/real"; chmod 0440 "$T/inc/real"
+    put 60-inc 'bob ALL=(ALL) ALL' "#include $T/inc/real"
+    visudo -c
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e /etc/sudoers.d/60-inc ]
+    grep -qxF "#include $T/inc/real" /etc/sudoers.d/60-inc
+    sudo -l -U alice | grep -q 'NOPASSWD: ALL'
+}
