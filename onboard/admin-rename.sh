@@ -268,6 +268,8 @@ here() {
     if [ "$st" = rename ]; then uid="$(uid_of "$FROM")"; else uid="$(uid_of "$TO")"; fi
     [ "$st" = renamed ] && log "${FROM} 已經改名成 ${TO},補做還沒完成的部分"
     if [[ " ${todo[*]} " == *" home "* ]] && [ -e "/home/$TO" ]; then die "/home/$TO 已經存在,不能把家目錄搬過去"; fi
+    if [[ " ${todo[*]} " == *" group "* ]] && getent group "$TO" >/dev/null; then die "已經有 ${TO} 這個群組,不能把 ${FROM} 群組改名過去;沒有修改任何東西"; fi
+    if [ -e "$CRON_DIR/$FROM" ] && [ -e "$CRON_DIR/$TO" ]; then die "$CRON_DIR 裡 ${FROM} 和 ${TO} 都有 crontab,請先手動合併;沒有修改任何東西"; fi
     if [ "$DRY" -eq 1 ]; then
         echo "  (dry-run) 帳號:${todo[*]:-不用改}"
         echo "  (dry-run) $OLD_DROPIN → $NEW_DROPIN:"; dropin_text | sed 's/^/    /'
