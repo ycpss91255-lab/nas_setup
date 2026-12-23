@@ -78,6 +78,7 @@ case "$*" in
   "-g ipv4.dns connection show up-con") echo "" ;;
   "-g ipv4.dns-search connection show up-con") echo "" ;;
   "-g 802-11-wireless.powersave connection show up-con") echo "0" ;;
+  "-g ipv4.dns-priority connection show up-con") echo "${OLD_DNS_PRIO:-0}" ;;
 esac
 exit 0'
     stub netplan
@@ -86,7 +87,10 @@ exit 0'
     stub logger
     stub resolvectl '
 case "$2" in
-  corp0) echo "Default Route: ${CORP_DNS_DEFAULT:-no}" ;;
+  corp0)
+    n=$(( $(cat "$T/log/dns-count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/log/dns-count"
+    d="${CORP_DNS_DEFAULT:-no}"; [ "$n" -gt "${CORP_DNS_SLOW:-0}" ] || d=yes
+    echo "Default Route: $d"; echo "DNS Domain: ${CORP_DNS_DOMAIN-~example.net}" ;;
   up0) echo "Default Route: yes" ;;
 esac'
 }

@@ -240,6 +240,7 @@ s() { bash "$SR" "$@"; }
 
 @test "split-routing:here 套用後檢查失敗時立刻還原" {
     dummy_ifaces; host_stubs; applied_routes
+    set_conf DNS_WAIT 1
     CORP_DNS_DEFAULT=yes run s here --config "$CONF"
     [ "$status" -ne 0 ]
     [[ "$output" == *"corp0"* ]]
@@ -305,4 +306,50 @@ s() { bash "$SR" "$@"; }
     [ "$status" -eq 0 ]
     calls | grep -q 'systemctl stop lab-split-rollback.timer'
     calls | grep -q 'systemctl enable lab-egress.service lab-guard.service lab-split.service'
+}
+
+@test "split-routing:netplan 公司側用 NetworkManager,DNS 優先順序來自設定" {
+    set_conf CORP_DNS_PRIORITY 210
+    s render --config "$CONF" --out "$T/out"
+    y="$T/out/60-lab-split.yaml"
+    grep -q '^      renderer: NetworkManager' "$y"
+    grep -q '^      networkmanager:' "$y"
+    grep -q '^          ipv4.dns-priority: "210"' "$y"
+}
+
+@test "split-routing:here 設定上行的 DNS 優先順序,remove 改回原值" {
+    dummy_ifaces; host_stubs; applied_routes
+    set_conf UPLINK_DNS_PRIORITY 40
+    OLD_DNS_PRIO=7 run s here --config "$CONF"
+    [ "$status" -eq 0 ]
+    calls | grep 'nmcli connection modify up-con' | grep -q 'ipv4.dns-priority 40'
+    grep -qx 'UPLINK_PRIO_OLD=7' /var/lib/lab-split/backup/state.env
+    run s remove --config "$CONF"
+    calls | grep 'nmcli connection modify up-con ipv4.never-default yes' | grep -q 'ipv4.dns-priority 7'
+}
+
+@test "split-routing:here 會等 DNS 預設路由移到上行" {
+    dummy_ifaces; host_stubs; applied_routes
+    set_conf DNS_WAIT 5
+    CORP_DNS_SLOW=2 run s here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    nft list table inet lab_split >/dev/null
+}
+
+@test "split-routing:here 在公司側失去公司搜尋網域時還原" {
+    dummy_ifaces; host_stubs; applied_routes
+    set_conf DNS_WAIT 1
+    CORP_DNS_DOMAIN= run s here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"~example.net"* ]]
+    ! nft list table inet lab_split 2>/dev/null
+}
+
+@test "split-routing:check 確認實驗室轉送的一般流量經上行" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    run s check --config "$CONF"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK 實驗室轉送"*"up0"* ]]
 }
