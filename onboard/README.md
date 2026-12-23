@@ -139,7 +139,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf --host <跳板機> --class
 備份與還原的範圍:
 
 - 改檔前留 `*.bak-<日期>`(同一天只留第一次的版本),要手動還原時用它。
-- 只有 `admin-account.sh` 在 `sshd -t` 失敗時會自動還原，而且只還原 sshd drop-in,還原成這次執行前的內容。
+- `admin-account.sh` 在 `sshd -t` 失敗時自動還原 sshd drop-in(還原成這次執行前的內容);`admin-rename.sh` 在 `sshd -t` 失敗時還原 drop-in、`visudo -c` 失敗時還原 sudoers。
 - 其他步驟失敗時不會自動還原，也不會回復前面已經做完的步驟。
 - `remove-tailscale.sh` 會直接刪除 `/var/lib/tailscale`(節點金鑰),不留備份。
 
@@ -164,6 +164,54 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 - chrony:`sources.d/nas.sources` 只有 NAS 一行，其他 `*.sources` 改名停用;`chrony.conf` 裡的 `pool`/`server`/`peer` 與 DHCP 來源目錄停用。`chrony.conf` 沒有讀 `sources.d` 時停止。
 - chrony 也會檢查 `confdir` 裡的設定檔。
 - systemd-timesyncd:寫入排序在最後的 `zz-nas.conf`。`NTP=` 會把各設定檔的來源累加起來，所以先寫空值清掉，再設成 NAS;`FallbackNTP=` 也一樣，而且設成 NAS(舊版 systemd 的空白值清不掉內建來源)。
+
+### 管理帳號的維護
+
+管理帳號建立之後的三個維護動作，各有一支腳本。範例裡的 `old-admin`、`admin-user`、`host-a` 換成實際的值。
+
+改名(在目標機器上用 root 執行，不要用要改名的帳號本人 sudo,會停掉自己的連線):
+
+```bash
+sudo bash onboard/admin-rename.sh here  --from old-admin --to admin-user --subnet 192.0.2.0/24 --dry-run
+sudo bash onboard/admin-rename.sh here  --from old-admin --to admin-user --subnet 192.0.2.0/24
+sudo bash onboard/admin-rename.sh check --from old-admin --to admin-user --subnet 192.0.2.0/24
+```
+
+- 用 `usermod -l`、`groupmod -n`、`usermod -d -m` 原地改名:UID/GID、家目錄內容、密碼、authorized_keys、群組成員都不變。
+- `50-old-admin.conf` 換成依 `--subnet` 產生的 `50-admin-user.conf`,`sshd -t` 失敗時還原 drop-in,帳號不動。
+- sudoers(`/etc/sudoers`、`/etc/sudoers.d/*`,整個字詞比對)、`/etc/subuid`、`/etc/subgid`、crontab 的舊名稱換成新名稱;`visudo -c` 失敗時還原 sudoers。
+- 舊帳號還有程序時先停止，停不掉就中止。
+- passwd/group/shadow/gshadow/subuid/subgid 與改到的 sudoers、drop-in 都先留 `*.bak-<日期>`。
+- 中斷後重跑會補做還沒完成的部分;兩個名稱都存在時停止，不猜要保留哪一個。
+
+換 key(在管理用電腦執行，新舊私鑰旁邊都要有 `.pub`;有密碼保護的 key 先 `ssh-add`):
+
+```bash
+bash onboard/admin-key.sh rotate --host host-a --user admin-user --old-key ~/.ssh/old_key --new-key ~/.ssh/new_key --dry-run
+bash onboard/admin-key.sh rotate --host host-a --user admin-user --old-key ~/.ssh/old_key --new-key ~/.ssh/new_key
+bash onboard/admin-key.sh check  --host host-a --user admin-user --key ~/.ssh/new_key --expect ~/.ssh/new_key.pub
+```
+
+- 順序：用舊 key 加入新 key(先備份 `authorized_keys.bak-<日期>`)→ 用新 key 實際登入 → 成功才移除舊 key → 確認舊 key 已經登入不了。
+- 新 key 登入不了時不刪任何 key,結束碼非零，舊 key 還能用。
+- 登入用 `BatchMode=yes`、`IdentitiesOnly=yes`,並從 `ssh -v` 確認伺服器接受的是指定那把 key 的指紋(`~/.ssh/config` 另外設了 `IdentityFile` 也不會誤判)。
+- 其他 key(例如備用 key)保留。`check` 列出 `authorized_keys` 的指紋，有 `--expect` 時確認剛好只有這些 key。
+- 舊 key 已經登入不了、新 key 可以時視為已經換好，重跑結果相同。
+
+設 sudo 密碼:
+
+```bash
+bash onboard/admin-password.sh remote --host host-a --user admin-user --key ~/.ssh/new_key
+sudo bash onboard/admin-password.sh here --user admin-user
+sudo bash onboard/admin-password.sh here --user admin-user --hash-file ./admin.hash
+bash onboard/admin-password.sh check --host host-a --user admin-user --key ~/.ssh/new_key
+```
+
+- 在終端機上詢問新密碼兩次(`remote` 再問一次目前的 sudo 密碼);stdin 不是終端機時，第一行是新密碼,`remote` 的第二行是目前的 sudo 密碼。
+- 明碼只在記憶體裡：用 `openssl passwd -6 -stdin` 產生 hash,經 stdin 交給 `chpasswd -e`;`remote` 把 sudo 密碼與 hash 從 ssh 的 stdin 送過去，遠端執行固定的 `sudo -S -p "" chpasswd -e`。明碼和 hash 都不會出現在檔案、命令列參數、環境變數或遠端指令字串。
+- `--hash-file` 用現成的 hash(`openssl passwd -6` 或 `mkpasswd` 產生),檔案權限要是 600 或 400。
+- 設定後確認 `passwd -S` 是 `P`;輸入明碼時再確認 hash 對得上(`remote` 實際用新密碼 sudo 一次)。
+- 目前的 sudo 密碼輸入錯誤時 sudo 失敗、密碼不變;機器有 `pam_faillock` 時連續錯誤會暫時鎖住帳號。
 
 ## 驗證
 
@@ -199,4 +247,4 @@ onboard/test/run.sh onboard/test/time-sync.bats   # 單一檔案
 UBUNTU=22.04 onboard/test/run.sh                  # 換 Ubuntu 版本
 ```
 
-測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。
+測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。
