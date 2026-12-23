@@ -97,6 +97,11 @@ blockers() {
         echo "有使用者 systemd unit:"; find "$ud" -mindepth 1 | sed 's/^/    /' | head -20
     fi
     if [ -e "$DEST" ] || [ -L "$DEST" ]; then echo "目的地已存在:$DEST"; fi
+    local tgt="$NEW_HOME"
+    [ -d "$tgt" ] || tgt="$(dirname "$NEW_HOME")"
+    if [ "$(stat -c %d "$OLD_HOME")" != "$(stat -c %d "$tgt")" ]; then
+        echo "$OLD_HOME 和 $tgt 不在同一個檔案系統(mv 會變成複製再刪除,中途失敗兩邊各剩一半),請手動複製"
+    fi
 }
 
 summary() {
