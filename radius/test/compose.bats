@@ -54,3 +54,26 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     [ "$compose" = "$certs" ]
     [ "$(printf '3.2.11\n%s\n' "$compose" | sort -V | head -1)" = 3.2.11 ]
 }
+
+@test "compose 寫出連續失敗通知的次數和分鐘數，值和 start.sh 的預設一致" {
+    for v in WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW; do
+        echo "$v compose=$(env_of "$v") start.sh=$(default_of "$v")"
+        [ -n "$(env_of "$v")" ]
+        [ "$(env_of "$v")" = "$(default_of "$v")" ]
+    done
+}
+
+@test "compose 的次數和分鐘數經 start.sh、wifi_syslog 交給 wifi-log.sh 使用" {
+    limit="$(env_of WIFI_FAIL_LIMIT)"
+    window="$(env_of WIFI_FAIL_WINDOW)"
+    [ -n "$limit" ]
+    [ -n "$window" ]
+    start_with_compose_env
+    grep -qxF "export WIFI_FAIL_LIMIT='$limit'" "$T/env"
+    grep -qxF "export WIFI_FAIL_WINDOW='$window'" "$T/env"
+    for i in $(seq "$limit"); do module "02-00-00-00-01-$(printf %02d "$i")"; done
+    [ "$(alerts)" = 0 ]
+    module 02-00-00-00-02-00
+    [ "$(alerts)" = 1 ]
+    grep -qF -- "--priority authpriv.err -- repeated login failures: [member] count=$((limit + 1)) within ${window}m (client wifi_ap cli 02-00-00-00-02-00)" "$T/sent"
+}
