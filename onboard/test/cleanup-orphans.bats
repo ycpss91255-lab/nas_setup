@@ -314,3 +314,14 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     [ -L /etc/sudoers.d/70-link ]
     [[ "$output" == *"symlink"* ]]
 }
+
+@test "cleanup-orphans:#<uid> 寫的規則不算註解" {
+    put 60-uid 'bob ALL=(ALL) ALL' '#2000 ALL=(ALL) NOPASSWD: ALL'
+    visudo -c
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e /etc/sudoers.d/60-uid ]
+    grep -qx '#2000 ALL=(ALL) NOPASSWD: ALL' /etc/sudoers.d/60-uid
+    sudo -l -U alice | grep -q 'NOPASSWD: ALL'
+}
