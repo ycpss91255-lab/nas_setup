@@ -74,6 +74,15 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [[ "$output" == *"keptuser"* ]]
 }
 
+@test "verify audit:只有 owner 同意的帳號能用密碼登入時，不顯示「沒有可以用密碼 SSH 登入的本機帳號」" {
+    useradd -m -s /bin/bash keptuser
+    echo 'keptuser:Pw-123456' | chpasswd
+    run a --password-login-ok keptuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"沒有可以用密碼 SSH 登入的本機帳號"* ]]
+}
+
 @test "verify audit:--password-login-ok 只放行列出的帳號" {
     useradd -m -s /bin/bash keptuser
     useradd -m -s /bin/bash olduser
