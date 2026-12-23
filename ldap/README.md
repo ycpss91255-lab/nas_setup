@@ -464,7 +464,7 @@ sudo bash install-rootless-docker.sh remove
 
 1. 先在一台 NUC pilot(獨立審查之後):`here`,用一個測試 LDAP 帳號登入 → `docker run --rm busybox true`、`docker compose`、`--memory`,`check --user` 全部 OK。
 2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。`monitor/client` 的 node-exporter 腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`(rootful),不會被包裝程式導到執行帳號的 rootless daemon(#242 審查 B-H4)。
-3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 暫時不能用 rootless、舊容器在 rootful 上(由管理員協助搬)。
+3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 暫時不能用 rootless、舊容器在 rootful 上(由管理員協助搬)。另外說明轉換空窗:第 5 步拿掉 ACL 後,已登入的人要重新登入(配 subuid)再執行 `docker`,才會有自己的 rootless daemon。
 4. 每台執行 `here`(或 `onboard --from rootless --until docker`,onboard 先裝 rootless 再拿掉 ACL)。
 5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,已登入的 LDAP 帳號立刻不能用 rootful socket,不用重新登入;在 rootful 上的容器繼續跑,由管理帳號管理。
 6. `verify`(或 `check --user`)確認 LDAP 帳號碰不到 rootful socket、自己的 daemon 有回應。
