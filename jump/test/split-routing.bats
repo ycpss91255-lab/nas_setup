@@ -355,3 +355,28 @@ s() { bash "$SR" "$@"; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK 實驗室轉送"*"up0"* ]]
 }
+
+@test "split-routing:有 NAS_IP 時,非公司名稱轉給 NAS 且不寫入 corp_dyn" {
+    set_conf NAS_IP 127.0.0.3#5353
+    s render --config "$CONF" --out "$T/out"
+    grep -qx 'server=127.0.0.3#5353' "$T/out/corp-dns.conf"
+    nft -f "$T/out/lab-egress.nft"
+    d=/etc/NetworkManager/dnsmasq-shared.d; mkdir -p "$d"; c="$d/zz-jump-test-$$.conf"
+    cp "$T/out/corp-dns.conf" "$c"
+    dnsmasq --conf-file=/dev/null --port=5353 --listen-address=127.0.0.2 --bind-interfaces --no-resolv --address=/example.net/198.51.100.20
+    dnsmasq --conf-file=/dev/null --port=5353 --listen-address=127.0.0.3 --bind-interfaces --no-resolv --address=/example.com/203.0.113.99
+    dnsmasq --conf-file=/dev/null --no-hosts --bind-interfaces --listen-address=127.0.0.1 --conf-file="$c"
+    sleep 1
+    rm -f "$c"
+    [ "$(dig +short @127.0.0.1 example.com)" = 203.0.113.99 ]
+    [ "$(dig +short @127.0.0.1 host.example.net)" = 198.51.100.20 ]
+    ! nft list set inet lab_egress corp_dyn | grep -q '203.0.113.99'
+    nft list set inet lab_egress corp_dyn | grep -q '198.51.100.20'
+}
+
+@test "split-routing:NAS_IP 格式錯誤時停止" {
+    set_conf NAS_IP 203.0.113.300
+    run s render --config "$CONF" --out "$T/out"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NAS_IP"* ]]
+}
