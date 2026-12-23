@@ -13,7 +13,7 @@ WRAP=/usr/local/bin/docker
 setup() {
     common_setup
     getent group docker >/dev/null || groupadd docker
-    for u in rlu5:1000005 rlu6:1000006 rlmax:1035017 rlover:1035018 rladm:1000007; do
+    for u in rlu5:1000005 rlu6:1000006 rlmax:1002247 rlover:1002248 rladm:1000007; do
         id "${u%:*}" >/dev/null 2>&1 || useradd -M -u "${u#*:}" -s /bin/bash "${u%:*}"
     done
     id rllocal >/dev/null 2>&1 || useradd -M -u 1500 -s /bin/bash rllocal
@@ -107,13 +107,13 @@ s() { bash "$S" "$@"; }
     [ "$(cat /etc/subuid)" = "$(printf '1000005:2000327680:65536\n1000006:2000393216:65536')" ]
 }
 
-@test "rootless:subid 的上限是 uid 1035017,超過就拒絕" {
+@test "rootless:subid 的上限是 uid 1002247(範圍不碰 systemd 的 foreign UID 範圍 2147352576 起),超過就拒絕" {
     run s subid --user rlmax
     [ "$status" -eq 0 ]
-    grep -qx '1035017:4294874112:65536' /etc/subuid
+    grep -qx '1002247:2147259392:65536' /etc/subuid
     run s subid --user rlover
     [ "$status" -ne 0 ]
-    ! grep -q '^1035018:' /etc/subuid
+    ! grep -q '^1002248:' /etc/subuid
 }
 
 @test "rootless:subid 不覆蓋同一個 uid 已有的其他範圍,也不配和別人重疊的範圍" {
@@ -268,4 +268,13 @@ s() { bash "$S" "$@"; }
 @test "rootless:remote 需要 --host" {
     run s remote
     [ "$status" -ne 0 ]
+}
+
+@test "rootless:dockerd 屬於 docker.io-app、腳本在 docker.io 套件時也找得到 dockerd-rootless.sh" {
+    stub dpkg 'case "$1" in -S) case "$2" in *"*"*) echo "docker.io: '"$T"'/contrib/dockerd-rootless.sh" ;; *) echo "docker.io-app: $2" ;; esac ;; -L) [ "$2" = docker.io ] && echo '"$T"'/contrib/dockerd-rootless.sh ;; esac; exit 0'
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "ExecStart=$T/contrib/dockerd-rootless.sh --data-root /var/lib/rootless-docker/%U" "$UNIT"
+    calls | grep -q 'install.* rootlesskit'
 }
