@@ -3,6 +3,7 @@
 load helper
 
 setup() {
+    [ -f "${SSHD_GLOB_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡執行"
     common_setup
     stub systemctl
     ssh-keygen -q -t ed25519 -N '' -C test-key -f "$T/key"
@@ -93,4 +94,17 @@ with() {
     run bash /repo/onboard/admin-account.sh check --user admin-user --subnet 192.0.2.0/24
     echo "$output"
     [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:setup 在非容器環境 skip 時,teardown 不動真實位置的檔案" {
+    useradd -m admin-user
+    printf 'sentinel-a\n' > /etc/ssh/sshd_config.d/10-test.conf
+    printf 'sentinel-b\n' > /etc/ssh/sshd_config.d/50-admin-user.conf
+    before="$(sha256sum /etc/ssh/sshd_config /etc/ssh/sshd_config.d/10-test.conf /etc/ssh/sshd_config.d/50-admin-user.conf)"
+    run env -u T SSHD_GLOB_DOCKERENV=/nonexistent bats -f 'AllowUsers 的' "$BATS_TEST_FILENAME"
+    echo "$output"
+    [[ "$output" == *"skip"* ]]
+    [ "$(sha256sum /etc/ssh/sshd_config /etc/ssh/sshd_config.d/10-test.conf /etc/ssh/sshd_config.d/50-admin-user.conf)" = "$before" ]
+    id admin-user
+    [ -d /home/admin-user ]
 }
