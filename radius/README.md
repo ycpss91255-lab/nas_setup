@@ -78,6 +78,12 @@ bash make-certs.sh --out ~/wifi-radius-certs
 
 NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi 的人加進去。
 
+**Wi-Fi 群組只給無線登入，不會開放任何主機登入。**
+
+- 不要把它放進 onboard 設定檔的 `CLASS_*_ALLOW`、`CLASS_*_SUDO`,`onboard.sh` 會停下。
+- `onboard/verify.sh` 會檢查主機的 sssd、sshd、sudoers、docker socket 都沒有這個群組，見 [onboard/README.md](../onboard/README.md#驗證)。
+- 只在 Wi-Fi 群組的人不能登入任何主機。同時在可登入群組的人照常能登入(沒有用 `DenyGroups`)。
+
 ## 2. NAS 端(網頁)
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。

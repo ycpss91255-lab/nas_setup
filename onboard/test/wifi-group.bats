@@ -141,3 +141,69 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     [ "$status" -ne 0 ]
     [[ "$output" == *"guest-wifi"* ]]
 }
+
+@test "wifi:verify sudoers 用 %: 寫法或 User_Alias 也列為問題" {
+    printf 'User_Alias WIFIU = %%:%s\nWIFIU ALL=(ALL) /usr/bin/ls *\n' "$W" > /etc/sudoers.d/90-test
+    run v --sudo-groups "$W"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"$W"*"sudoers"* ]]
+}
+
+@test "wifi:verify 同時在叢集群組的人不受影響(不用 DenyGroups)" {
+    run v
+    [ "$status" -eq 0 ]
+    ! grep -rqi 'DenyGroups' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
+    ! grep -qi 'DenyGroups' /repo/onboard/verify.sh /repo/onboard/onboard.sh
+}
+
+@test "wifi:onboard.conf.example 有 EVERYONE_GROUP,類別 ALLOW、SUDO 不含它" {
+    local e line
+    e="$(sed -n 's/^EVERYONE_GROUP=//p' /repo/onboard/onboard.conf.example)"
+    [ -n "$e" ]
+    while IFS= read -r line; do
+        [[ "$line" =~ ^(CLASS_[a-z0-9]+_(ALLOW|SUDO))=(.*)$ ]] || continue
+        if has_group "${BASH_REMATCH[3]}" "$e"; then echo "${BASH_REMATCH[1]} 含 $e"; return 1; fi
+    done < /repo/onboard/onboard.conf.example
+}
+
+@test "wifi:onboard.sh 類別 ALLOW 含所有人都有的群組時停下" {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    printf 'NAS=192.0.2.10\nLDAP_DOMAIN=example.org\nSUBNET=192.0.2.0/24\nADMIN_USER=opsadmin\nADMIN_PUBKEY=%s/key.pub\nCLASS_cluster_ALLOW=grp-a,domain users\nCLASS_cluster_SUDO=grp-a\n' "$T" > "$T/onboard.conf"
+    run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_ALLOW"*"Domain Users"* ]]
+}
+
+@test "wifi:verify sssd simple_allow_groups 含所有人都有的群組列為問題" {
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nsimple_allow_groups = grp-a, Domain Users\n' > /etc/sssd/sssd.conf
+    run v
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"Domain Users"*"sssd"* ]]
+}
+
+@test "wifi:verify sshd AllowGroups 含所有人都有的群組列為問題" {
+    printf 'AllowGroups grp-a "domain users"\n' > /etc/ssh/sshd_config.d/05-test.conf
+    run v
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"Domain Users"*"AllowGroups"* ]]
+}
+
+@test "wifi:verify sudoers 含所有人都有的群組列為問題" {
+    printf '%%Domain\\ Users ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/90-test
+    run v --sudo-groups "Domain Users"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"Domain Users"*"sudoers"* ]]
+}
+
+@test "wifi:verify 所有人都有的群組只在 docker socket 的 ACL 時不算問題" {
+    stub getfacl 'printf "user::rw-\ngroup:Domain Users:rw-\n"'
+    run v
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
