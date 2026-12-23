@@ -130,11 +130,14 @@ def ensure_group(auth):
 
 
 def ensure_host(auth, name, macros, description):
-    groupid = ensure_group(auth)
     found = call("host.get", {"output": ["hostid"], "selectHostGroups": ["groupid"],
                               "selectTags": ["tag", "value"],
                               "selectMacros": ["hostmacroid", "macro"],
                               "filter": {"host": name}}, auth)
+    if found and MANAGED not in [{"tag": t["tag"], "value": t["value"]} for t in found[0]["tags"]]:
+        die(f"host {name} exists but has no tag managed-by=zabbix-alert; "
+            f"rename or delete it, or add that tag to let zabbix-alert manage it")
+    groupid = ensure_group(auth)
     if not found:
         log(f"host created: {name}")
         return call("host.create", {
@@ -142,9 +145,6 @@ def ensure_host(auth, name, macros, description):
             "tags": [MANAGED], "macros": [{"macro": k, "value": v} for k, v in macros.items()],
         }, auth)["hostids"][0]
     host = found[0]
-    if MANAGED not in [{"tag": t["tag"], "value": t["value"]} for t in host["tags"]]:
-        die(f"host {name} exists but has no tag managed-by=zabbix-alert; "
-            f"rename or delete it, or add that tag to let zabbix-alert manage it")
     hostid = host["hostid"]
     groups = {g["groupid"] for g in host["hostgroups"]} | {groupid}
     call("host.update", {"hostid": hostid, "description": description,
