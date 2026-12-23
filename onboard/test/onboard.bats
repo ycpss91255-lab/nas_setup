@@ -180,3 +180,23 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
         [ "$status" -eq 0 ]
     done
 }
+
+@test "onboard here:jump 類別原本有共用資料夾時,先移除 NAS 資料夾設定再只裝個人資料夾" {
+    mkdir -p "$R/ldap"; printf '#!/bin/bash\necho "ldap/remove-nas-folders.sh $*" >> %s/log/steps\n' "$T" > "$R/ldap/remove-nas-folders.sh"
+    printf 'personal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
+    run h --class jump --from folders --until folders
+    rm -f /etc/nas-folders.conf
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/remove-nas-folders.sh ldap/install-nas-folders.sh " ]
+    grep -q '^ldap/remove-nas-folders.sh here' "$T/log/steps"
+}
+
+@test "onboard here:jump 類別沒有共用資料夾時不移除" {
+    mkdir -p "$R/ldap"; printf '#!/bin/bash\necho "ldap/remove-nas-folders.sh $*" >> %s/log/steps\n' "$T" > "$R/ldap/remove-nas-folders.sh"
+    printf 'personal homes nas-home\n' > /etc/nas-folders.conf
+    run h --class jump --from folders --until folders
+    rm -f /etc/nas-folders.conf
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh " ]
+}
