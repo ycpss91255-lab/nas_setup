@@ -267,3 +267,14 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     grep -qxF "#include $T/inc/real" /etc/sudoers.d/60-inc
     sudo -l -U alice | grep -q 'NOPASSWD: ALL'
 }
+
+@test "cleanup-orphans:結尾是反斜線的註解不當成續行" {
+    put 60-bs 'bob ALL=(ALL) ALL # note \' 'alice ALL=(ALL) ALL' '# only comment \' 'bob ALL=(ALL) /usr/bin/true'
+    visudo -c
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'alice ALL=(ALL) ALL' /etc/sudoers.d/60-bs
+    run grep -c '^bob' /etc/sudoers.d/60-bs
+    [ "$output" = 0 ]
+}
