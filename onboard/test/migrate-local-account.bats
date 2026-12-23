@@ -12,7 +12,9 @@ setup() {
     cp -a /etc/subuid "$T/subuid.orig" 2>/dev/null || : > "$T/subuid.orig"
     cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || : > "$T/subgid.orig"
     useradd -m -u 1500 -s /bin/bash old-admin
-    useradd -m -u 2000 -s /bin/bash alice
+    install -d -o 2000 -g 2000 -m 0750 /home/alice
+    echo 'alice:*:2000:2000:Alice:/home/alice:/bin/bash' > "$T/ldap.passwd"
+    stub getent 'a=("$@"); [ "${a[0]}" = -s ] && { [ "${a[1]}" = sss ] || exec /usr/bin/getent "$@"; a=("${a[@]:2}"); }; if [ "${a[0]}" = passwd ] && [ -n "${a[1]:-}" ] && l="$(awk -F: -v u="${a[1]}" "\$1 == u" '"$T"'/ldap.passwd)" && [ -n "$l" ]; then echo "$l"; exit 0; fi; [ "$1" = -s ] && exit 2; exec /usr/bin/getent "$@"'
     grep -q '^old-admin:' /etc/subuid || echo 'old-admin:300000:65536' >> /etc/subuid
     grep -q '^old-admin:' /etc/subgid || echo 'old-admin:300000:65536' >> /etc/subgid
     H=/home/old-admin
@@ -272,4 +274,30 @@ untouched() {
     [ "$(stat -c %u "$T/victim")" = 0 ]
     [ -L /home/alice/HANDOVER-from-old-admin.md ]
     [[ "$output" == *"交接說明"* ]]
+}
+
+@test "migrate:--ldap 是本機帳號(不在 LDAP)時拒絕" {
+    useradd -M -u 2100 bob
+    run s here --local old-admin --ldap bob
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"LDAP"* ]]
+    untouched
+}
+
+@test "migrate:LDAP 帳號在 /etc/passwd 也有同名本機帳號時拒絕" {
+    useradd -M -u 2200 -d /home/alice alice
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"本機"* ]]
+    untouched
+}
+
+@test "migrate:LDAP 帳號 uid 小於 1000 時拒絕" {
+    echo 'alice:*:500:500:Alice:/home/alice:/bin/bash' > "$T/ldap.passwd"
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    untouched
 }
