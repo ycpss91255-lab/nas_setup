@@ -74,7 +74,7 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     echo "$output"
     [ "$status" -eq 0 ]
     ! grep -q '^shared share ' /etc/nas-folders.conf
-    grep -qx 'link public-share nas-share' /etc/nas-folders.conf
+    grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
     ! block | grep -q ' /mnt/nas/share '
     calls | grep -q 'umount /mnt/nas/share'
 }
@@ -122,27 +122,27 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     [ "$output" = "lab-share:nas-lab-share,public-share:nas-public-share" ]
 }
 
-@test "install-nas-folders:share 改名 public-share 後,~/nas-share 留成指向 public-share 的相容連結" {
+@test "install-nas-folders:share 改名 lab-share 後,~/nas-share 留成指向 lab-share 的相容連結" {
     printf 'nas 192.0.2.10\npersonal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
     { echo '# BEGIN nas-folders (managed by install-nas-folders.sh)'
       for f in homes share; do echo "192.0.2.10:/$f /mnt/nas/$f nfs4 vers=4.1 0 0"; done
       echo '# END nas-folders'; } >> /etc/fstab
     mounted /mnt/nas/homes /mnt/nas/share /mnt/nas/lab-share /mnt/nas/public-share
-    run inst --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --extra-link public-share:nas-share --remove-shared share
+    run inst --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --extra-link lab-share:nas-share --remove-shared share
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'link public-share nas-share' /etc/nas-folders.conf
+    grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
     ! grep -q '^retired nas-share' /etc/nas-folders.conf
     ! block | grep -q ' /mnt/nas/share '
     [ "$(block | wc -l)" -eq 3 ]
     calls | grep -q 'umount /mnt/nas/share'
 }
 
-@test "install-nas-folders:登入時把舊的 ~/nas-share 改指向 public-share" {
+@test "install-nas-folders:登入時把舊的 ~/nas-share 改指向 lab-share" {
     mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
     run inst
     [ "$status" -eq 0 ]
-    grep -qx 'link public-share nas-share' /etc/nas-folders.conf
+    grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
     useradd -M -d /home/ldapu -u 1999990 ldapu
     mkdir -p /home/ldapu && chown ldapu /home/ldapu
     ln -s /mnt/nas/share /home/ldapu/nas-share
@@ -151,7 +151,7 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     stub logger
     printf '#!/bin/bash\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$T/bin/setpriv"; chmod +x "$T/bin/setpriv"
     PAM_TYPE=open_session PAM_USER=ldapu run bash /usr/local/sbin/nas-folders-login
-    [ "$(readlink /home/ldapu/nas-share)" = /mnt/nas/public-share ]
+    [ "$(readlink /home/ldapu/nas-share)" = /mnt/nas/lab-share ]
     [ "$(readlink /home/ldapu/nas-public-share)" = /mnt/nas/public-share ]
     rm -rf /home/ldapu
 }
@@ -166,5 +166,5 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     set_nas 192.0.2.10
     ask_settings
     run_on 0
-    grep -q -- '--extra-link public-share:nas-share' "$T/log/remote"
+    grep -q -- '--extra-link lab-share:nas-share' "$T/log/remote"
 }
