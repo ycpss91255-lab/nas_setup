@@ -2,6 +2,7 @@
 set -euo pipefail
 
 NAS="${NAS:-}"
+SYSLOG_HOST="${SYSLOG_HOST:-}"
 REMOTE_DIR="${REMOTE_DIR:-/share/Container/log-forwarder}"
 read -r -a SSH_CMD <<<"${SSH:-ssh}"
 
@@ -11,12 +12,16 @@ DRY_RUN=0
 
 usage() {
     cat <<EOF
-用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> [-y] [--dry-run]
+用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [-y] [--dry-run]
 
 把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
 重複執行是安全的：檔案沒變就不重建容器。
 
   --nas <SSH 目標>  NAS 的 SSH 目標(可用 ~/.ssh/config 的名稱)
+  --syslog-host <IP>
+                   紀錄送到哪：填 NAS 自己的區網 IP(也可用環境變數 SYSLOG_HOST)。
+                   不能填 127.0.0.1 等本機位址:QNAP 的 Syslog 伺服器會丟掉本機送來的紀錄。
+                   會寫進 NAS 上的 $REMOTE_DIR/.env。
   -y               不詢問，直接執行
   --dry-run        只列出要做的事，不改 NAS
 EOF
@@ -25,6 +30,7 @@ EOF
 while [ $# -gt 0 ]; do
     case "$1" in
         --nas) [ $# -ge 2 ] || { usage >&2; exit 2; }; NAS="$2"; shift 2 ;;
+        --syslog-host) [ $# -ge 2 ] || { usage >&2; exit 2; }; SYSLOG_HOST="$2"; shift 2 ;;
         -y|--yes) YES=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -32,11 +38,44 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$NAS" ] || { usage >&2; exit 2; }
+[ -n "$SYSLOG_HOST" ] || { echo "缺少 --syslog-host:請填 NAS 的區網 IP" >&2; usage >&2; exit 2; }
+
+local_address() {
+    local h n
+    h="$(printf %s "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$h" in
+        localhost | localhost.* | localhost6 | localhost6.* | ip6-localhost | ip6-loopback | 0.0.0.0 | 127.* | 0177.* | 00177.* | 0x7f.* | 0x07f.* | 0x007f.*) return 0 ;;
+        *:*) [[ "$h" =~ ^[0:]*1?$ || "$h" =~ ^[0:]*ffff:(127\.|7f[0-9a-f]{2}:) ]]; return ;;
+    esac
+    if [[ "$h" =~ ^0x[0-9a-f]{1,8}$ ]]; then
+        n=$((16#${h#0x}))
+    elif [[ "$h" =~ ^0[0-7]{1,11}$ ]]; then
+        n=$((8#$h))
+    elif [[ "$h" =~ ^[0-9]{1,10}$ ]]; then
+        n=$((10#$h))
+    else
+        return 1
+    fi
+    [ "$n" -eq 0 ] || [ $((n >> 24)) -eq 127 ]
+}
+case "$SYSLOG_HOST" in
+    -* | *[!A-Za-z0-9.:-]*) echo "--syslog-host 只能有英數字、點、冒號、減號:$SYSLOG_HOST" >&2; exit 1 ;;
+esac
+if local_address "$SYSLOG_HOST"; then
+    echo "SYSLOG_HOST 不能是本機位址($SYSLOG_HOST):QNAP 的 Syslog 伺服器會丟掉 127.0.0.1 送來的紀錄，請填 NAS 的區網 IP" >&2
+    exit 1
+fi
 
 cd "$(dirname "$0")"
 for f in "${FILES[@]}" images.lock; do
     [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
 done
+
+ENV_FILE="$(mktemp)"
+trap 'rm -f "$ENV_FILE"' EXIT
+printf 'SYSLOG_HOST=%s\n' "$SYSLOG_HOST" > "$ENV_FILE"
+UPLOADS=("${FILES[@]}" .env)
+source_of() { if [ "$1" = .env ]; then echo "$ENV_FILE"; else echo "$1"; fi; }
 
 remote() { "${SSH_CMD[@]}" "$NAS" "$@" </dev/null; }
 upload() { "${SSH_CMD[@]}" "$NAS" "$@"; }
@@ -47,8 +86,8 @@ DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg
 SSH="${SSH:-ssh}" DOCKER="$DOCKER" bash ../tools/check-images.sh --nas "$NAS" images.lock || exit 1
 
 CHANGED=()
-for f in "${FILES[@]}"; do
-    local_sum="$(sha256sum "$f" | cut -d' ' -f1)"
+for f in "${UPLOADS[@]}"; do
+    local_sum="$(sha256sum "$(source_of "$f")" | cut -d' ' -f1)"
     remote_sum="$(remote "sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1" || true)"
     [ "$local_sum" = "$remote_sum" ] || CHANGED+=("$f")
 done
@@ -56,6 +95,7 @@ RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/de
 
 echo "NAS:$NAS"
 echo "目錄:$REMOTE_DIR"
+echo "Syslog:$SYSLOG_HOST:514(TCP)"
 if [ "${#CHANGED[@]}" -eq 0 ]; then
     echo "要上傳的檔案：無(都和 NAS 上的一樣)"
 else
@@ -84,7 +124,7 @@ fi
 
 remote "mkdir -p '$REMOTE_DIR'"
 for f in "${CHANGED[@]}"; do
-    upload "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$f"
+    upload "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
 done
 
 if [ "${#CHANGED[@]}" -gt 0 ]; then

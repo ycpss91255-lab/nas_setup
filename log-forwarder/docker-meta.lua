@@ -1,3 +1,33 @@
+local function local_address(h)
+    h = string.lower(h)
+    if h == "localhost" or h == "localhost6" or h == "ip6-localhost" or h == "ip6-loopback" or h == "0.0.0.0"
+        or string.find(h, "^localhost6?%.") or string.find(h, "^127%.") or string.find(h, "^0+177%.")
+        or string.find(h, "^0x0*7f%.") then
+        return true
+    end
+    if string.find(h, ":", 1, true) then
+        return string.find(h, "^[0:]*1?$") ~= nil or string.find(h, "^[0:]*ffff:127%.") ~= nil
+            or string.find(h, "^[0:]*ffff:7f%x%x:") ~= nil
+    end
+    local n
+    if string.find(h, "^0x%x+$") then
+        n = tonumber(string.sub(h, 3), 16)
+    elseif string.find(h, "^0[0-7]+$") then
+        n = tonumber(h, 8)
+    elseif string.find(h, "^%d+$") then
+        n = tonumber(h, 10)
+    end
+    return n ~= nil and (n == 0 or math.floor(n / 16777216) == 127)
+end
+
+local syslog_host = os.getenv("SYSLOG_HOST") or ""
+if syslog_host == "" then
+    error("缺少環境變數 SYSLOG_HOST:請填 NAS 的區網 IP", 0)
+end
+if local_address(syslog_host) then
+    error("SYSLOG_HOST 不能是本機位址(" .. syslog_host .. "):QNAP 的 Syslog 伺服器會丟掉 127.0.0.1 送來的紀錄，請填 NAS 的區網 IP", 0)
+end
+
 local cache = {}
 local included = {}
 

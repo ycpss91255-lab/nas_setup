@@ -14,7 +14,7 @@ services:
     pids_limit: 64
     command: ["/fluent-bit/bin/fluent-bit", "-c", "/fluent-bit/conf/fluent-bit.yaml"]
     environment:
-      SYSLOG_HOST: 127.0.0.1
+      SYSLOG_HOST: ${SYSLOG_HOST:-}
       SYSLOG_PORT: "514"
       INCLUDE_PROJECTS: "dns zabbix"
       BUFFER_LIMIT: 500M

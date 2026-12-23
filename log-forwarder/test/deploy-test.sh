@@ -50,7 +50,7 @@ export READY_WAIT=0
 NAS_IP=192.0.2.10
 deploy() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" "$@"; }
 deploy_host() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas "$@"; }
-ups() { grep -c '^compose' "$WORK/docker.log" 2>/dev/null || true; }
+ups() { cat "$WORK/docker.log" 2>/dev/null | grep -c '^compose' || true; }
 
 check "compose.yaml 的映像檔和 images.lock 相同" "$LOCK_IMAGE" "$(sed -n 's/^ *image: *//p' ../compose.yaml)"
 check "compose.yaml 不自己拉映像檔" yes "$(grep -q '^ *pull_policy: never$' ../compose.yaml && echo yes || echo no)"

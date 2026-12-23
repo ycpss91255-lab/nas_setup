@@ -8,6 +8,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - [怎麼運作](#怎麼運作)
 - [等級怎麼決定](#等級怎麼決定)
 - [部署](#部署)
+  - [送到 NAS 的區網 IP](#送到-nas-的區網-ip)
 - [部署後確認](#部署後確認)
 - [加減要轉送的容器](#加減要轉送的容器)
 - [測試](#測試)
@@ -37,7 +38,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 | 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
 | 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
 | 資源限制 | 記憶體 128 MB、程序數 64、不保留任何 capability、禁止提權、根目錄唯讀;最多 16 個暫存區塊同時放在記憶體 |
-| 送到哪 | `127.0.0.1:514`,TCP,RFC 5424 格式，facility 是 daemon。轉送容器用 host 網路，所以 127.0.0.1 就是 NAS 自己 |
+| 送到哪 | `SYSLOG_HOST`(NAS 自己的區網 IP,部署時用 `--syslog-host` 給)的 514 埠,TCP,RFC 5424 格式，facility 是 daemon。不能用 `127.0.0.1`,原因見[送到 NAS 的區網 IP](#送到-nas-的區網-ip) |
 | 主機名稱欄位 | 容器名稱(例如 `zabbix-db`) |
 | 程式名稱欄位 | 也是容器名稱(Syslog 檢視器不論顯示哪一欄都看得出來源容器) |
 | 連不上時 | 暫存在 `/share/Container/log-forwarder/state/buffer`,上限 500 MB(`BUFFER_LIMIT`);每隔最多 30 秒重試，恢復後補送(重試時不保證順序)。讀到哪裡記在 `state/tail.db`,轉送容器重啟後接著送;保證至少送一次，少數情況(例如送出後、確認前中斷)可能重複一筆 |
@@ -80,20 +81,32 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 2. 部署:
 
    ```sh
-   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --dry-run
-   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標>
+   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --syslog-host <NAS 的區網 IP> --dry-run
+   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --syslog-host <NAS 的區網 IP>
    ```
+
+   `--syslog-host` 一定要給(也可用環境變數 `SYSLOG_HOST`),見下一節。
 
 - 映像檔版本固定在 `images.lock`(`name:tag`、registry digest、Image ID)。`compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`:`docker load` 搬過去的映像檔沒有 RepoDigests,寫 `@sha256:` 時 compose 會認為沒有而去拉，離線就失敗。
 - `deploy.sh` 一開始(`--dry-run` 也是)用 `tools/check-images.sh` 確認 NAS 上 `name:tag` 的 Image ID 和 `images.lock` 相同。缺少或不同就列出來並失敗，不上傳、不動容器;照訊息用 `stage-image.sh` 搬過去再重跑。`images.lock` 不上傳。
 
-- SSH 要帶選項時用 `SSH` 環境變數，例如 `SSH="ssh -o <選項>" bash log-forwarder/deploy.sh --nas <目標>`。
+- SSH 要帶選項時用 `SSH` 環境變數，例如 `SSH="ssh -o <選項>" bash log-forwarder/deploy.sh --nas <目標> --syslog-host <NAS 的區網 IP>`。
 - 先列出要上傳的檔案和要不要重建容器，確認後才執行;`-y` 不詢問。
-- 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`(`REMOTE_DIR` 可改，compose 會跟著用同一個目錄),再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
+- 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`(`REMOTE_DIR` 可改，compose 會跟著用同一個目錄),並在同一個目錄寫 `.env`(內容只有 `SYSLOG_HOST=<--syslog-host 的值>`),再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
 - 暫存目錄 `state/` 由 docker 以 root 建立(容器不保留 capability,SSH 帳號建立的目錄它寫不進去)。
 - 啟動後等 15 秒，再確認容器仍在執行、沒有重啟過;設定有錯會印出最後的紀錄並失敗。
-- 重跑是安全的：檔案都一樣、容器在執行就不做任何事;設定檔有改才重建容器。
+- 重跑是安全的：檔案都一樣、容器在執行就不做任何事;設定檔或 `--syslog-host` 有改才重建容器。
 - 不改其他容器的 compose,也不改 NAS 的 Syslog 設定。NAS 的 Syslog 伺服器要已開 TCP 514(見 [syslog/README.md「NAS 端」](../syslog/README.md#nas-端網頁只做一次))。
+
+### 送到 NAS 的區網 IP
+
+- NAS 的 Syslog 伺服器(`/etc/rsyslog.conf`)有 `if (($fromhost-ip == '127.0.0.1')) then ~`:從 `127.0.0.1` 送進來的紀錄**全部丟掉**,不寫進 Syslog 檢視器，也不寄信。轉送容器雖然用 host 網路，送 `127.0.0.1:514` 也收不到;要送 NAS 自己的區網 IP(在 `wifi-radius` 部署時實測，見 #222、#250)。
+- 實際的 IP 部署時才給，不寫進 repo:`compose.yaml` 的 `SYSLOG_HOST` 是空的佔位值(`${SYSLOG_HOST:-}`),值來自 NAS 上的 `.env`(`deploy.sh` 寫入)。
+- 忘了給或給錯時會停下:
+  - `deploy.sh`:沒給 `--syslog-host` 時結束碼 2;本機位址或有英數字、點、冒號、減號以外的字元時結束碼 1。都在連 NAS 之前檢查，不上傳、不動容器。
+  - 轉送容器:`SYSLOG_HOST` 是空的或本機位址時，`docker-meta.lua` 載入時就停下(Fluent Bit 結束碼 255),紀錄印出原因。直接在 NAS 上跑 `docker compose up` 而沒有 `.env` 時，容器會一直重啟、不送任何紀錄，不會靜默送到別的地方(`deploy.sh` 會因此判定失敗)。
+- 擋下的本機位址:`127.*`、`localhost`(含 `localhost.*`、`localhost6`、`ip6-localhost`、`ip6-loopback`)、`0.0.0.0`、`::1` 與其他寫法(`0::1`、`0:0:0:0:0:0:0:1`)、`::`、`::ffff:127.*`、`::ffff:7f..:..`、整數寫法(`0`、`2130706433`、`0x7f000001`、`0177.0.0.1` 等)。大小寫不拘。
+- 沒擋:解析成本機位址的其他主機名稱(例如 `/etc/hosts` 自訂的名稱)。Fluent Bit 映像檔沒有 shell,無法在啟動時解析檢查;請直接填 IP。
 
 ## 部署後確認
 
@@ -118,8 +131,8 @@ bash log-forwarder/test/run.sh
 bash log-forwarder/test/deploy-test.sh
 ```
 
-- `run.sh`:假的 Syslog 接收端和假的來源容器。驗證等級、主機名稱、程式名稱、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
-- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
+- `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
+- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;`--syslog-host` 沒給、是本機位址或有不允許的字元時不連 NAS 就失敗，給了就寫進 `.env`,只換位址時也重建;`compose.yaml` 沒有寫死位址;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
 
 ## 限制
 
