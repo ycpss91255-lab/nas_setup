@@ -12,7 +12,7 @@ setup() {
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
     echo 'auth = no' > /etc/freeradius/radiusd.conf
     getent group freerad >/dev/null || groupadd freerad
-    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\n' > "$T/bin/freeradius"
+    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\n' > "$T/bin/freeradius"
     chmod +x "$T/bin/freeradius"
     PATH="$T/bin:$PATH"
 }
@@ -66,5 +66,34 @@ start() { sh /opt/wifi/start.sh; }
         [[ "$output" == *"secrets/$f"* ]]
         [ ! -e "$T/radius_secret" ]
         mv "$T/backup" "/opt/wifi/secrets/$f"
+    done
+}
+
+@test "沒有指定 syslog 時送到同一台機器的 514 埠" {
+    unset SYSLOG_HOST SYSLOG_PORT
+    start
+    [ "$(cat "$T/syslog")" = 127.0.0.1:514 ]
+}
+
+@test "可以指定 syslog 的位址和埠" {
+    SYSLOG_HOST=192.0.2.9 SYSLOG_PORT=1514 start
+    [ "$(cat "$T/syslog")" = 192.0.2.9:1514 ]
+}
+
+@test "syslog 位址含空白、引號或其他字元時停止" {
+    for host in '192.0.2.9 --udp' '192.0.2.9"' 'a;b' '-x'; do
+        SYSLOG_HOST="$host" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SYSLOG_HOST* ]]
+        [ ! -e "$T/syslog" ]
+    done
+}
+
+@test "syslog 埠不是 1-65535 的數字時停止" {
+    for port in 0 65536 abc '514 ' 0514; do
+        SYSLOG_PORT="$port" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SYSLOG_PORT* ]]
+        [ ! -e "$T/syslog" ]
     done
 }

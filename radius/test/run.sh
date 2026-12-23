@@ -84,7 +84,7 @@ start_radius() {
         || { echo "not ok  容器啟動"; docker logs "$RADIUS" 2>&1 | tail -5; exit 1; }
     RADIUS_IP="$(ip_of radius)"
 }
-up --build ldap router
+up --build ldap router syslog
 CLIENT_IP="$(ip_of router)"
 export CLIENT_IP
 start_radius
@@ -106,12 +106,34 @@ check "EAP-TTLS:帳號大小寫不同" FAILURE "$(wifi other-case)"
 check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
 check "EAP-TTLS:伺服器名稱不對" FAILURE "$(wifi other-name)"
 check "沒有 EAP 的 PAP 請求，帳密正確也拒絕" Access-Reject "$(pap || true)"
+leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes || echo no; }
+syslog_log() { dc logs --no-log-prefix syslog 2>/dev/null; }
+syslog_count() {
+    local n=0
+    for _ in $(seq 10); do
+        n="$(syslog_log | grep -cF -- "$1" || true)"
+        [ "$n" -ge "${2:-1}" ] && break
+        sleep 1
+    done
+    echo "$n"
+}
+check "syslog:登入成功送到 NAS(帳號、路由器、裝置 MAC)" 1 "$(syslog_count 'wifi-radius: Login OK: [member] (client ')"
+check "syslog:密碼錯誤送到 NAS" 1 "$(syslog_count 'wifi-radius: Login incorrect: [member] (client ')"
+check "syslog:不在群組只記一筆" 1 "$(syslog_count 'wifi-radius: Login incorrect: [outsider] (client ' 2)"
+check "syslog:CA 不對、伺服器名稱不對的拒絕也送到 NAS" 2 "$(syslog_count 'wifi-radius: Login incorrect: [anonymous] (client ' 2)"
+forged() {
+    dc exec -T -e RADIUS_IP="$RADIUS_IP" router sh -c 'printf "%s\n" "User-Name=\"x\\nwifi-radius: Login OK: [forged]\"" User-Password=x Message-Authenticator=0x00 | radclient -t 3 -r 1 "$RADIUS_IP" auth "$RADIUS_SECRET"' >/dev/null 2>&1 || true
+    syslog_count 'wifi-radius: Login incorrect: [<invalid>] (client ' >/dev/null
+    syslog_log | grep -cF 'Login OK: [forged]' || true
+}
+check "syslog:帳號含換行時不會多出偽造的一行" 0 "$(forged)"
+check "syslog:帳號含無法顯示的字元時改記 <invalid>" 1 "$(syslog_count 'wifi-radius: Login incorrect: [<invalid>] (client ')"
+check "syslog:送到 NAS 的紀錄裡看不到密碼" no "$(syslog_log | leaked)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"
 check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"
 check "容器只保留啟動需要的權限" 00000000000000c3 "$(proc CapBnd)"
-leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes || echo no; }
 check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' "$RADIUS" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
 check "容器紀錄裡看不到密碼" no "$(docker logs "$RADIUS" 2>&1 | leaked)"
 
@@ -141,6 +163,7 @@ printf 'wrong-reader-pw\n' > "$WORK/conf/secrets/ldap_bind_pw"
 start_radius
 check "EAP-TTLS:查詢帳號的密碼錯誤" FAILURE "$(wifi member)"
 printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
+dc stop syslog >/dev/null 2>&1
 start_radius
-check "EAP-TTLS:恢復後可以登入" SUCCESS "$(wifi member)"
+check "EAP-TTLS:恢復後可以登入(NAS syslog 停止時也可以)" SUCCESS "$(wifi member)"
 exit "$FAILED"

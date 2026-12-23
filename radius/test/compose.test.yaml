@@ -7,6 +7,7 @@ services:
     environment:
       LDAP_HOST: "ldap"
       CLIENT_IP: "${CLIENT_IP:-}"
+      SYSLOG_HOST: "syslog"
     volumes: !override
       - ${WORK}/conf:/opt/wifi:ro
   ldap:
@@ -29,6 +30,10 @@ services:
       RADIUS_SECRET: "${RADIUS_SECRET}"
     volumes:
       - ${WORK}/client:/client:ro
+    networks: [lab]
+  syslog:
+    image: ${COMPOSE_PROJECT_NAME}-tools
+    command: ["socat", "-u", "TCP-LISTEN:514,fork,reuseaddr", "STDOUT"]
     networks: [lab]
 networks:
   lab:
