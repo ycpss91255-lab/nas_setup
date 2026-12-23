@@ -233,3 +233,24 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     getent passwd alice >/dev/null
     rm -rf /root/backup-sentinel
 }
+
+@test "cleanup-orphans:多個帳號的清單只拿掉不存在的名稱,不刪整行" {
+    put 60-list 'missing , alice ALL=(ALL) NOPASSWD: ALL' 'bob,alice ALL=(ALL) /usr/bin/true'
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cat /etc/sudoers.d/60-list
+    grep -qx 'alice ALL=(ALL) NOPASSWD: ALL' /etc/sudoers.d/60-list
+    grep -qx 'alice ALL=(ALL) /usr/bin/true' /etc/sudoers.d/60-list
+    visudo -c
+    sudo -l -U alice | grep -q 'NOPASSWD: ALL'
+}
+
+@test "cleanup-orphans:清單裡的名稱全部不存在時才刪整行" {
+    put 60-list 'bob, %old-team ALL=(ALL) ALL' 'alice ALL=(ALL) ALL'
+    run s here
+    [ "$status" -eq 0 ]
+    run grep -c . /etc/sudoers.d/60-list
+    [ "$output" = 1 ]
+    grep -qx 'alice ALL=(ALL) ALL' /etc/sudoers.d/60-list
+}
