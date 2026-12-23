@@ -392,3 +392,21 @@ s() { bash "$SR" "$@"; }
     grep -q 'example.org' $R/var/lib/lab-split/bak/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf.bak-*
     [ ! -x "$(ls $R/var/lib/lab-split/bak/etc/NetworkManager/dispatcher.d/90-lab-split.bak-*)" ]
 }
+
+@test "split-routing:here 載入 lab_split 失敗時立刻還原" {
+    dummy_ifaces; host_stubs; applied_routes
+    real="$(command -v nft)"
+    cat > "$T/bin/nft" <<SH
+#!/bin/bash
+if [ "\$1" = -c ] && grep -q 'table inet lab_split' "\$3" 2>/dev/null; then
+    n=\$(( \$(cat "$T/log/nft-split" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/log/nft-split"
+    [ "\$n" -lt 2 ] || exit 1
+fi
+exec $real "\$@"
+SH
+    chmod +x "$T/bin/nft"
+    run s here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [ ! -e $R/etc/netplan/60-lab-split.yaml ]
+    calls | grep -q 'nmcli connection modify up-con ipv4.never-default yes'
+}
