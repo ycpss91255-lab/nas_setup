@@ -38,17 +38,25 @@ jobs:
           all=no
           grep -q '^\.github/' <<<"$changed" && all=yes
           flag() {
-              local name="$1" dir="$2" entry="$3"
-              local v=false
-              if [ -e "$entry" ] && { [ "$all" = yes ] || grep -q "^$dir/" <<<"$changed"; }; then v=true; fi
+              local name="$1" entry="$2" dir v=false
+              shift 2
+              if [ -e "$entry" ]; then
+                  if [ "$all" = yes ]; then
+                      v=true
+                  else
+                      for dir in "$@"; do
+                          if grep -q "^$dir/" <<<"$changed"; then v=true; fi
+                      done
+                  fi
+              fi
               echo "$name=$v" >> "$GITHUB_OUTPUT"
               echo "$name=$v"
           }
-          flag onboard onboard onboard/test/run.sh
-          flag tools tools tools/test/run.sh
-          flag radius radius radius/test/run.sh
-          flag log-forwarder log-forwarder log-forwarder/test/run.sh
-          flag monitor monitor monitor/test/zabbix-alert.sh
+          flag onboard onboard/test/run.sh onboard ldap syslog monitor/client
+          flag tools tools/test/run.sh tools
+          flag radius radius/test/run.sh radius
+          flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
+          flag monitor monitor/test/zabbix-alert.sh monitor tools
 
   harness:
     runs-on: ubuntu-latest
