@@ -258,7 +258,7 @@ in_cgnat() { local IFS=. a b _c _d; read -r a b _c _d <<< "$1"; [ "$a" = 100 ] &
 
 refuse_tailscale() {
     local info ip ts=0
-    info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null' </dev/null)" || die "無法登入 $1"
+    info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null || true' </dev/null)" || die "無法登入 $1"
     ip="$(head -1 <<< "$info")"
     [ -n "$ip" ] || return 0
     if [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && in_cgnat "$ip"; then ts=1; fi
