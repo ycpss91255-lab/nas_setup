@@ -2,6 +2,7 @@
 set -euo pipefail
 variant="${1:-normal}"
 userdel -r ubuntu >/dev/null 2>&1 || true
+sed -i '/^%admin[[:space:]]/d' /etc/sudoers
 mkdir -p /usr/local/bin
 cat > /usr/local/bin/systemctl <<'S'
 #!/bin/bash

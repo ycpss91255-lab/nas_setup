@@ -94,11 +94,51 @@ outside_ip() {
 out() { printf 'FLEET:%s=%s\n' "$1" "$2"; }
 joined() { sed '/^$/d' | sort -u | paste -sd, -; }
 
+glob_re() { sed -e 's/[][\.^$+(){}|]/\\&/g' -e 's/\*/.*/g' -e 's/?/./g' <<< "$1"; }
+glob_match() { local re; re="$(glob_re "$1")"; [[ "$2" =~ ^${re}$ ]]; }
+host_match() {
+    local pat="$1" addr="$2"
+    if [[ "$pat" == */* ]]; then
+        [[ "$pat" =~ ^[0-9.]+/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
+        local bits="${pat#*/}" mask
+        mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF ))
+        [ $(( $(ip2int "$addr") & mask )) -eq $(( $(ip2int "${pat%/*}") & mask )) ]
+    else
+        glob_match "$pat" "$addr"
+    fi
+}
+user_match() {
+    local pat="$1" user="$2" addr="$3"
+    if [[ "$pat" == *@* ]]; then glob_match "${pat%%@*}" "$user" && host_match "${pat#*@}" "$addr"
+    else glob_match "$pat" "$user"; fi
+}
+any_user() {
+    local list="$1" user="$2" addr="$3" p
+    while read -r p; do [ -n "$p" ] && user_match "$p" "$user" "$addr" && return 0; done <<< "$list"
+    return 1
+}
+any_group() {
+    local list="$1" p g; shift
+    while read -r p; do
+        [ -n "$p" ] || continue
+        for g in "$@"; do glob_match "$p" "$g" && return 0; done
+    done <<< "$list"
+    return 1
+}
+vals() { awk -v k="$1" '$1==k{for(i=2;i<=NF;i++) print $i}' <<< "$2"; }
+
 sshd_class() {
-    local e="$1"
+    local e="$1" addr="$2" grps=() l
     [ -n "$e" ] || { echo error; return; }
-    if awk -v u="$ADMIN" '$1=="denyusers"{for(i=2;i<=NF;i++) if($i==u) f=1} END{exit !f}' <<< "$e"; then echo deny; return; fi
-    if grep -q '^allowusers ' <<< "$e" && ! awk -v u="$ADMIN" '$1=="allowusers"{for(i=2;i<=NF;i++){split($i,p,"@"); if(p[1]==u) f=1}} END{exit !f}' <<< "$e"; then echo deny; return; fi
+    read -ra grps <<< "$(id -nG "$ADMIN" 2>/dev/null || true)"
+    l="$(vals denyusers "$e")"
+    ! any_user "$l" "$ADMIN" "$addr" || { echo deny; return; }
+    l="$(vals denygroups "$e")"
+    [ ${#grps[@]} -eq 0 ] || ! any_group "$l" "${grps[@]}" || { echo deny; return; }
+    l="$(vals allowusers "$e")"
+    [ -z "$l" ] || any_user "$l" "$ADMIN" "$addr" || { echo deny; return; }
+    l="$(vals allowgroups "$e")"
+    [ -z "$l" ] || { [ ${#grps[@]} -gt 0 ] && any_group "$l" "${grps[@]}"; } || { echo deny; return; }
     if grep -qx 'authenticationmethods publickey' <<< "$e"; then echo publickey; return; fi
     if grep -qx 'passwordauthentication no' <<< "$e" && grep -qx 'kbdinteractiveauthentication no' <<< "$e"; then echo publickey; return; fi
     echo password
@@ -138,11 +178,12 @@ collect_sudo() {
             fi
             [[ "$line" =~ ^[[:space:]]*($|#|@include|(User|Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
             [[ "$line" == *NOPASSWD* ]] && nopw+=("$f:$line")
-            who="$(sed -E 's/^[[:space:]]*([^[:space:]]+).*/\1/' <<< "$line")"
+            who="$(sed -E 's/\\ /\x01/g' <<< "$line" | awk '{o="";q=0;for(i=1;i<=length($0);i++){c=substr($0,i,1); if(c=="\""){q=!q;continue} if(q&&c==" ")c="\001"; o=o c} print o}' | sed -E 's/^[[:space:]]*([^[:space:]]+).*/\1/')"
             IFS=',' read -ra _ps <<< "$who"
             for p in "${_ps[@]}"; do
+                p="${p//$'\x01'/ }"
                 case "$p" in
-                    '!'*|'#'*|%admin|ALL) ;;
+                    '!'*|'#'*|ALL) ;;
                     %:*|%*) getent group "${p#%}" >/dev/null 2>&1 || getent group "${p#%:}" >/dev/null 2>&1 || miss+=("$p") ;;
                     *) [[ "$p" =~ ^[A-Z][A-Z0-9_]*$ ]] || getent passwd "$p" >/dev/null 2>&1 || miss+=("$p") ;;
                 esac
@@ -168,9 +209,9 @@ collect() {
         out admin_uid ""; out admin_groups ""; home=""
     fi
     e="$("$sshd" -T -C "user=$ADMIN,host=fleet-check,addr=$(inside_ip)" 2>/dev/null || true)"
-    out sshd_in "$(sshd_class "$e")"
+    out sshd_in "$(sshd_class "$e" "$(inside_ip)")"
     e="$("$sshd" -T -C "user=$ADMIN,host=fleet-check,addr=$(outside_ip)" 2>/dev/null || true)"
-    out sshd_out "$(sshd_class "$e")"
+    out sshd_out "$(sshd_class "$e" "$(outside_ip)")"
     collect_sudo
     v="$(systemctl is-active sssd 2>/dev/null | head -1 || true)"; out sssd "${v:-unknown}"
     v="$(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2; exit}' /etc/sssd/sssd.conf 2>/dev/null || true)"
@@ -229,7 +270,7 @@ collect() {
 
 payload() {
     declare -p ADMIN SUBNET
-    declare -f ip2int int2ip subnet_mask inside_ip outside_ip out joined sshd_class sudoers_list collect_sudo collect
+    declare -f ip2int int2ip subnet_mask inside_ip outside_ip out joined glob_re glob_match host_match user_match any_user any_group vals sshd_class sudoers_list collect_sudo collect
     echo collect
 }
 
