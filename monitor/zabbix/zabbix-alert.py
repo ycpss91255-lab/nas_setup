@@ -24,7 +24,9 @@ SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "di
 SECTIONS = ("dns", "nas", "self", "mail")
 LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
 LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
-AGENT_DOWN_MARGIN = 120
+AVAILABILITY_DELAY = 10
+AGENT_UNAVAILABLE_AFTER = 60
+NODATA_MARGIN = 50
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
 
@@ -233,9 +235,11 @@ def section_dns(auth, conf):
     server, name, expect = need(conf, "LAB_DNS_SERVER", "LAB_DNS_NAME", "LAB_DNS_EXPECT")
     delay = conf.get("LAB_DNS_INTERVAL", "1m")
     nodata = conf.get("LAB_DNS_NODATA", "3m")
-    if seconds(nodata, "LAB_DNS_NODATA") < seconds(delay, "LAB_DNS_INTERVAL") + AGENT_DOWN_MARGIN:
+    worst = seconds(delay, "LAB_DNS_INTERVAL") + AGENT_UNAVAILABLE_AFTER + AVAILABILITY_DELAY
+    if seconds(nodata, "LAB_DNS_NODATA") < worst + NODATA_MARGIN:
         die(f"LAB_DNS_NODATA ({nodata}) must be at least LAB_DNS_INTERVAL ({delay}) + "
-            f"{AGENT_DOWN_MARGIN}s, so the checker agent unavailable trigger fires first")
+            f"{AGENT_UNAVAILABLE_AFTER + AVAILABILITY_DELAY + NODATA_MARGIN}s: checker agent unavailable "
+            f"fires up to {worst}s after the last DNS value and must come before nodata")
     try:
         expect = str(ipaddress.IPv4Address(expect))
     except ValueError:
@@ -253,7 +257,7 @@ def section_dns(auth, conf):
         simple("DNS UDP answer", keys["udp"], "3", delay),
         simple("DNS TCP answer", keys["tcp"], "3", delay),
         simple("DNS A record", record, "4", delay),
-    )] + [dict(simple("Checker agent availability", available, "3", delay), type="5")])
+    )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")])
     h = f"/{DNS_HOST}/"
     agent_down = "Lab DNS: checker agent unavailable"
     triggers = [{
