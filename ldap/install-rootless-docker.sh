@@ -19,7 +19,7 @@ rootful docker 只留給本機 docker 群組(管理帳號)與系統服務(nas-no
   check    檢查設定;--user 另外檢查這個 LDAP 帳號碰不到 rootful socket、自己的 daemon 有沒有回應
   remove   拿掉系統設定;subuid/subgid 與 /var/lib/rootless-docker 的資料保留
   subid    現在就替這個 LDAP 帳號配 subuid/subgid(平常登入時 PAM 會自動配)
-  linger   替這個帳號開(或 --off 關)linger,登出後容器繼續跑
+  linger   替這個帳號開(或 --off 關,之後登入也不再自動開)linger
 
   --host LIST   目標機器,逗號分隔或重複
   --stage DIR   docker-ce 的機器:放 docker-ce-rootless-extras_*.deb 的資料夾(docker.com 連不到時在管理用電腦下載)
@@ -33,7 +33,7 @@ here 會做的事:
   - /etc/systemd/system/user@.service.d/rootless-docker-delegate.conf:cgroup 委派 cpu cpuset io memory pids
   - /usr/local/sbin/lab-rootless-docker(這支腳本)與 /usr/local/bin/docker(連到它,rootless 帳號指向自己的 socket,第一次用時啟動 daemon)
   - /etc/profile.d/rootless-docker.sh:rootless 帳號登入時設定 DOCKER_HOST
-  - PAM(pam_exec):LDAP 帳號開 session 時配 subuid/subgid、建 data-root
+  - PAM(pam_exec):LDAP 帳號開 session 時配 subuid/subgid、建 data-root、預設開 linger(登出後容器繼續跑)
   - 不改 nvidia-container-toolkit 的設定;GPU 機器只回報 rootless 還不支援 --gpus
 TXT
     exit "${1:-1}"
@@ -60,6 +60,8 @@ PAM_PROFILE=/usr/share/pam-configs/rootless-docker
 DATA=/var/lib/rootless-docker
 LOCK=/run/lock/rootless-docker-subid.lock
 NV_CONF=/etc/nvidia-container-runtime/config.toml
+LINGER_DIR=/var/lib/systemd/linger
+NO_LINGER=/etc/rootless-docker/no-linger
 APT_LOG=/var/log/install-rootless-docker-apt.log
 
 HOSTS=(); STAGE=""; USER_NAME=""; OFF=0
@@ -147,7 +149,15 @@ pam_main() {
     in_range "$uid" || exit 0
     ensure_subid "$PAM_USER" || logger -t rootless-docker "subuid/subgid 沒有配給 ${PAM_USER}(uid ${uid}),請管理員執行 check --user ${PAM_USER}" 2>/dev/null || true
     ensure_data "$PAM_USER" || true
+    auto_linger "$PAM_USER" "$uid"
     exit 0
+}
+
+auto_linger() {
+    [ ! -e "$LINGER_DIR/$1" ] || return 0
+    ! grep -qxF "$1" "$NO_LINGER" 2>/dev/null || return 0
+    eligible_uid "$2" || return 0
+    PATH="${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}" setsid loginctl enable-linger "$1" </dev/null >/dev/null 2>&1 &
 }
 
 wrap_main() {
@@ -393,8 +403,15 @@ linger_main() {
     need_root
     [ -n "$USER_NAME" ] || die "要給 --user"
     local uid; uid="$(id -u "$USER_NAME" 2>/dev/null)" || die "查不到帳號 $USER_NAME"
-    if [ "$OFF" -eq 1 ]; then loginctl disable-linger "$USER_NAME"; log "${USER_NAME} 已關閉 linger"; return; fi
+    if [ "$OFF" -eq 1 ]; then
+        install -d -m0755 "$(dirname "$NO_LINGER")"
+        grep -qxF "$USER_NAME" "$NO_LINGER" 2>/dev/null || printf '%s\n' "$USER_NAME" >> "$NO_LINGER"
+        loginctl disable-linger "$USER_NAME"
+        log "${USER_NAME} 已關閉 linger,登入時也不會再自動開(${NO_LINGER})"
+        return
+    fi
     eligible_uid "$uid" || die "${USER_NAME} 不是 rootless 帳號(uid 要在 ${UID_MIN}–${UID_MAX}、不在 docker 群組、已配 subuid/subgid)"
+    if [ -f "$NO_LINGER" ]; then sed -i "/^${USER_NAME}\$/d" "$NO_LINGER"; fi
     loginctl enable-linger "$USER_NAME"
     log "${USER_NAME} 已開 linger:登出後 daemon 和容器繼續跑;開機時只有用過 docker(daemon 已 enable)的人會自動啟動"
 }
