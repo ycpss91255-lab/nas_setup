@@ -82,7 +82,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`。
    - 在 `wifi-radius` 裡建立 `secrets`,放兩個純文字檔，每個檔案只有一行密碼:
 

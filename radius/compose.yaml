@@ -24,6 +24,8 @@ services:
       CLIENT_IP: "192.0.2.1"
       SYSLOG_HOST: "127.0.0.1"
       SYSLOG_PORT: "514"
+      WIFI_FAIL_LIMIT: "5"
+      WIFI_FAIL_WINDOW: "10"
     logging:
       driver: json-file
       options:
