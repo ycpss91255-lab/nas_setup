@@ -48,6 +48,8 @@
 #   --nas IP                       NAS 位址,可用 ssh 設定名稱(只取 HostName)
 #   --personal NAS資料夾:家目錄內路徑 每人一個子資料夾,可重複
 #   --shared   NAS資料夾:家目錄內路徑 大家共用一個資料夾,可重複
+#   --extra-link NAS資料夾:家目錄內路徑 另外多一個連結指到共用資料夾的掛載點,可重複
+#                                  (預設 public-share:nas-share,讓舊的 ~/nas-share 繼續可用)
 #   --remove-shared NAS資料夾       拿掉一個已設定的共用資料夾,可重複
 #                                  (只給這個參數時不套用預設的對應,其他原本的保留)
 #   --host [SSH_USER@]IP           目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
@@ -65,6 +67,7 @@ set -euo pipefail
 CFG_NAS=""                    # --nas,例如 192.168.1.10
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
 CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,多個用逗號
+CFG_LINK="public-share:nas-share" # --extra-link,多個用逗號;和 --personal/--shared 的預設一起套用
 CFG_HOSTS=""                  # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_YES=0                     # 1 = 所有確認自動回答 y
 # =========================================================================
@@ -76,6 +79,9 @@ NAS_HOST=""
 ARG_PERSONAL=()          # --personal FOLDER:REL as given
 ARG_SHARED=()            # --shared FOLDER:REL as given
 ARG_REMOVE=()
+ARG_LINK=()
+L_FOLDER=()
+L_REL=()
 P_KIND=()                # parsed mappings: personal|shared
 P_FOLDER=()
 P_REL=()
@@ -168,6 +174,7 @@ parse_opts() {
             --personal)    ARG_PERSONAL+=("${2:?}"); shift 2 ;;
             --shared)      ARG_SHARED+=("${2:?}"); shift 2 ;;
             --remove-shared) ARG_REMOVE+=("${2:?}"); shift 2 ;;
+            --extra-link)  ARG_LINK+=("${2:?}"); shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
             --from-deploy) FROM_DEPLOY=1; shift ;;   # internal
@@ -183,6 +190,7 @@ apply_defaults() {
     if [ ${#ARG_PERSONAL[@]} -eq 0 ] && [ ${#ARG_SHARED[@]} -eq 0 ] && [ ${#ARG_REMOVE[@]} -eq 0 ]; then
         [ -z "$CFG_PERSONAL" ] || IFS=',' read -ra ARG_PERSONAL <<< "$CFG_PERSONAL"
         [ -z "$CFG_SHARED" ]   || IFS=',' read -ra ARG_SHARED   <<< "$CFG_SHARED"
+        [ ${#ARG_LINK[@]} -gt 0 ] || [ -z "$CFG_LINK" ] || IFS=',' read -ra ARG_LINK <<< "$CFG_LINK"
     fi
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
     [ "$CFG_YES" != "1" ] || ASSUME_YES=1
@@ -213,6 +221,17 @@ add_mapping() {
     P_KIND+=("$kind"); P_FOLDER+=("$f"); P_REL+=("$r")
 }
 
+add_link() {
+    local arg f r x
+    arg="$(echo "$1" | xargs)"
+    [[ "$arg" == *:* ]] || { warn "格式是 <NAS 資料夾>:<家目錄內路徑>:$arg"; return 1; }
+    f="${arg%%:*}"; r="${arg#*:}"; r="${r%/}"
+    valid_name "$f" && valid_rel "$r" || return 1
+    for x in "${P_REL[@]}" "${L_REL[@]}"; do [ "$x" != "$r" ] || { warn "家目錄內路徑 $r 重複"; return 1; }; done
+    for x in "${ARG_REMOVE[@]}"; do [ "$x" != "$f" ] || { warn "$f 要移除,不能再連結"; return 1; }; done
+    L_FOLDER+=("$f"); L_REL+=("$r")
+}
+
 ask_settings() {
     local a p
     if [ -n "$NAS_ARG" ]; then
@@ -230,6 +249,7 @@ ask_settings() {
     if [ ${#ARG_PERSONAL[@]} -gt 0 ] || [ ${#ARG_SHARED[@]} -gt 0 ] || [ ${#ARG_REMOVE[@]} -gt 0 ]; then
         for p in "${ARG_PERSONAL[@]}"; do add_mapping personal "$p" || die "--personal 不正確:$p"; done
         for p in "${ARG_SHARED[@]}";   do add_mapping shared   "$p" || die "--shared 不正確:$p"; done
+        for p in "${ARG_LINK[@]}";     do add_link "$p" || die "--extra-link 不正確:$p"; done
         return
     fi
     [ -t 0 ] || die "需要 --personal 或 --shared"
@@ -259,8 +279,13 @@ merge_conf() {
         case "$kind" in
             personal|shared) valid_name "$f" && valid_rel "$r" || continue ;;
             retired)         valid_rel "$f" && RETIRED+=("$f"); continue ;;
+            link)            valid_name "$f" && valid_rel "$r" || continue
+                             for x in "${ARG_REMOVE[@]}"; do [ "$x" = "$f" ] && { RETIRED+=("$r"); continue 2; }; done
+                             for x in "${P_REL[@]}" "${L_REL[@]}"; do [ "$x" = "$r" ] && continue 2; done
+                             L_FOLDER+=("$f"); L_REL+=("$r"); continue ;;
             *)               continue ;;
         esac
+        for x in "${L_REL[@]}"; do [ "$x" = "$r" ] && { RETIRED+=("$r"); continue 2; }; done
         if [ "$kind" = shared ]; then
             for x in "${ARG_REMOVE[@]}"; do
                 [ "$x" = "$f" ] && { log "移除共用對應 $f(~/$r)"; RETIRED+=("$r"); continue 2; }
@@ -287,10 +312,11 @@ write_conf() {
         echo "# personal|shared <NAS folder> <path inside home>"
         echo "nas ${NAS_HOST}"
         for i in "${!P_FOLDER[@]}"; do echo "${P_KIND[$i]} ${P_FOLDER[$i]} ${P_REL[$i]}"; done
+        for i in "${!L_FOLDER[@]}"; do echo "link ${L_FOLDER[$i]} ${L_REL[$i]}"; done
         # retired paths that are not in use again, once each
         local r x used
         for r in $(printf '%s\n' "${RETIRED[@]}" | sort -u); do
-            used=0; for x in "${P_REL[@]}"; do [ "$x" = "$r" ] && used=1; done
+            used=0; for x in "${P_REL[@]}" "${L_REL[@]}"; do [ "$x" = "$r" ] && used=1; done
             [ "$used" -eq 1 ] || echo "retired ${r}"
         done
     } > "$CONF"
@@ -388,7 +414,7 @@ nas_ok=""   # checked once, only when the NAS is actually needed
 while read -r kind folder rel; do
     case "$kind" in
         personal) target="${MNT_BASE}/${folder}/${u}" ;;
-        shared)   target="${MNT_BASE}/${folder}" ;;
+        shared|link) target="${MNT_BASE}/${folder}" ;;
         retired)  # old path from a replaced mapping: remove only our own link
             old="${home}/${folder}"
             if [ -L "$old" ]; then
@@ -414,7 +440,7 @@ while read -r kind folder rel; do
     elif [ -e "$link" ]; then
         say "$link 已存在,不動它"; continue
     fi
-    if [ "$kind" = "shared" ]; then
+    if [ "$kind" != "personal" ]; then
         make_link || say "無法建立連結 $link"
         continue
     fi
@@ -469,6 +495,7 @@ confirm() {
             printf ' 大家共用 :NAS %s  ->  ~/%s\n' "${P_FOLDER[$i]}" "${P_REL[$i]}"
         fi
     done
+    for i in "${!L_FOLDER[@]}"; do printf ' 相容連結 :~/%s  ->  NAS %s\n' "${L_REL[$i]}" "${L_FOLDER[$i]}"; done
     for i in "${ARG_REMOVE[@]}"; do printf ' 移除共用 :NAS %s(卸載,舊連結在使用者下次登入時刪除)\n' "$i"; done
     echo " 會修改   :/etc/fstab、${CONF}、${HOOK}、PAM(common-session)"
     echo " 會安裝   :nfs-common"
@@ -614,6 +641,7 @@ run_on() {
     cmd+=" --nas $(printf '%q' "$NAS_HOST")"
     for p in "${!P_FOLDER[@]}"; do cmd+=" --${P_KIND[$p]} $(printf '%q' "${P_FOLDER[$p]}:${P_REL[$p]}")"; done
     for p in "${ARG_REMOVE[@]}"; do cmd+=" --remove-shared $(printf '%q' "$p")"; done
+    for p in "${!L_FOLDER[@]}"; do cmd+=" --extra-link $(printf '%q' "${L_FOLDER[$p]}:${L_REL[$p]}")"; done
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?
     else
@@ -673,7 +701,7 @@ check_tool() {
     [ -n "$u" ] || return 0
     home="$(getent passwd "$u" | cut -d: -f6)" || { echo "--- 找不到使用者 $u"; return 0; }
     while read -r kind f r; do
-        case "$kind" in personal|shared) ;; *) continue ;; esac
+        case "$kind" in personal|shared|link) ;; *) continue ;; esac
         echo "--- $u:~/$r($kind)"; ls -ld "$home/$r" 2>&1 || true
     done < <(grep -v '^#' "$CONF" 2>/dev/null)
     echo "--- 登入記錄"; journalctl -t nas-folders -n 10 --no-pager 2>/dev/null || true

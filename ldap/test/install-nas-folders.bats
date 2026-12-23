@@ -28,6 +28,7 @@ teardown() {
     cp -a "$T/fstab.orig" /etc/fstab
     cp -a "$T/cs.orig" /etc/pam.d/common-session
     cp -a "$T/passwd.orig" /etc/passwd
+    rm -rf /home/ldapu
     rm -rf /etc/nas-folders.conf /mnt/nas /usr/local/sbin/nas-folders-login /usr/share/pam-configs/nas-folders /etc/fstab.bak-nas-folders
     common_teardown
 }
@@ -63,14 +64,19 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     [[ "$output" == *"掛載失敗:/mnt/nas/public-share"* ]]
 }
 
-@test "install-nas-folders:重跑時沒說要移除,舊的 share 保留" {
+@test "install-nas-folders:用預設重跑時,舊的 share 對應由 ~/nas-share 相容連結取代並卸載" {
     printf 'nas 192.0.2.10\npersonal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
+    { echo '# BEGIN nas-folders (managed by install-nas-folders.sh)'
+      for f in homes share; do echo "192.0.2.10:/$f /mnt/nas/$f nfs4 vers=4.1 0 0"; done
+      echo '# END nas-folders'; } >> /etc/fstab
     mounted /mnt/nas/homes /mnt/nas/share /mnt/nas/lab-share /mnt/nas/public-share
     run inst
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'shared share nas-share' /etc/nas-folders.conf
-    block | grep -q ' /mnt/nas/share '
+    ! grep -q '^shared share ' /etc/nas-folders.conf
+    grep -qx 'link public-share nas-share' /etc/nas-folders.conf
+    ! block | grep -q ' /mnt/nas/share '
+    calls | grep -q 'umount /mnt/nas/share'
 }
 
 @test "install-nas-folders:--remove-shared 卸載舊的 share,~/nas-share 列入 retired" {
@@ -122,7 +128,7 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
       for f in homes share; do echo "192.0.2.10:/$f /mnt/nas/$f nfs4 vers=4.1 0 0"; done
       echo '# END nas-folders'; } >> /etc/fstab
     mounted /mnt/nas/homes /mnt/nas/share /mnt/nas/lab-share /mnt/nas/public-share
-    run inst --remove-shared share
+    run inst --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --extra-link public-share:nas-share --remove-shared share
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'link public-share nas-share' /etc/nas-folders.conf
@@ -143,6 +149,7 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     stub getent "echo 'ldapu:x:1999990:1999990::/home/ldapu:/bin/bash'"
     sed -i '/^ldapu:/d' /etc/passwd
     stub logger
+    printf '#!/bin/bash\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$T/bin/setpriv"; chmod +x "$T/bin/setpriv"
     PAM_TYPE=open_session PAM_USER=ldapu run bash /usr/local/sbin/nas-folders-login
     [ "$(readlink /home/ldapu/nas-share)" = /mnt/nas/public-share ]
     [ "$(readlink /home/ldapu/nas-public-share)" = /mnt/nas/public-share ]

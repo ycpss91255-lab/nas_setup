@@ -203,13 +203,18 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
 
 實際對應的群組只設定在 NAS 上,這裡不列。NFS 只看 uid/gid(`sec=sys`),所以伺服器上的權限靠 LDAP 群組編號與 NAS 的 ACL 一致。
 
-**拿掉一個共用資料夾**:`--remove-shared <NAS 資料夾>`,例如舊的 `share` 換成 `lab-share` 後:
+**舊的 `share` 改名成 `public-share`**:NAS 上原本的 `share` 改名為 `public-share`,內部資料搬到 `lab-share`。主機上重跑:
 
 ```sh
-sudo bash install-nas-folders.sh install --nas <NAS_IP> --remove-shared share --yes
+sudo bash install-nas-folders.sh install --nas <NAS_IP> --personal homes:nas-home \
+     --shared lab-share:nas-lab-share --shared public-share:nas-public-share \
+     --extra-link public-share:nas-share --remove-shared share --yes
 ```
 
-會卸載 `/mnt/nas/share`、從 fstab 拿掉,其他對應保留;使用者下次登入時刪除 `~/nas-share` 這個連結(只刪指向 `/mnt/nas/` 的連結)。只給 `--remove-shared` 時不套用預設的對應。沒給 `--remove-shared` 重跑時,原本的 `share` 會保留,可以新舊並存一段時間。
+- 卸載 `/mnt/nas/share`、從 fstab 拿掉,改掛三個資料夾。
+- `--extra-link public-share:nas-share`:`~/nas-share` 暫時保留成相容連結,指到 `/mnt/nas/public-share`(和 `~/nas-public-share` 同一個地方),使用者下次登入時自動改指。不帶任何對應參數時預設就有這個連結。
+- 之後要拿掉相容連結:重跑時不給 `--extra-link`(要給其他對應參數),或 `remove-nas-folders.sh` 整組移除。
+- `--remove-shared <NAS 資料夾>` 一般用法:拿掉一個共用對應,卸載並從 fstab 拿掉,其他對應保留;使用者下次登入時刪除指向 `/mnt/nas/` 的舊連結。只給 `--remove-shared` 時不套用預設的對應。
 
 兩種都可以重複指定,家目錄內路徑可以多層(例如 `work/nas`)。
 

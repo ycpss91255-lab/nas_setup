@@ -93,7 +93,7 @@ remove_here() {
     # links in homes that point into the mounts (only the link itself)
     if [ -f "$CONF" ]; then
         while read -r kind f r; do
-            case "$kind" in personal|shared) ;; retired) r="$f"; f="" ;; *) continue ;; esac
+            case "$kind" in personal|shared|link) ;; retired) r="$f"; f="" ;; *) continue ;; esac
             for d in /home/*/; do
                 d="${d%/}"
                 [ -L "$d/$r" ] || continue

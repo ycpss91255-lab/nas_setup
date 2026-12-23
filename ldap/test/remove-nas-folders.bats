@@ -19,6 +19,7 @@ setup() {
     ln -s /mnt/nas/lab-share /home/u1/nas-lab-share
     ln -s /mnt/nas/public-share /home/u1/nas-public-share
     ln -s /mnt/nas/share /home/u1/nas-share
+    ln -s /mnt/nas/public-share /home/u1/nas-compat
 }
 teardown() {
     cp -a "$T/fstab.orig" /etc/fstab
@@ -31,7 +32,6 @@ teardown() {
     echo "$output"
     [ "$status" -eq 0 ]
     ! grep -q 'nas-folders' /etc/fstab
-    ln -s /mnt/nas/public-share /home/u1/nas-compat
     for l in nas-home nas-lab-share nas-public-share nas-compat; do [ ! -L "/home/u1/$l" ]; done
     [ -d /home/u1/keep ]
     [ ! -e /etc/nas-folders.conf ]
