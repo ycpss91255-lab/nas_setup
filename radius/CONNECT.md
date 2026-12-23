@@ -37,12 +37,12 @@
 ## Android
 
 1. 把 `wifi-ca.pem` 存到手機。
-2. 設定 → 安全性和隱私權 → 其他安全性設定 → 加密和憑證 → 安裝憑證 → **Wi-Fi 憑證**,選 `wifi-ca.pem`,取個名字。選不到檔案時，把檔名改成 `wifi-ca.crt` 再試。
+2. 設定 → 安全性與隱私權 → 其他安全性設定 → 加密和憑證 → 安裝憑證 → **Wi-Fi 憑證**,選 `wifi-ca.pem`,取個名字。選不到檔案時，把檔名改成 `wifi-ca.crt` 再試。
 3. 設定 → 網路和網際網路 → 網際網路 → 點這個 Wi-Fi,填:
 
    | 欄位 | 值 |
    |---|---|
-   | 安全性 | 通常已自動選好。要自己選的話,Android 12 以上選 WPA3-Enterprise,舊版選 WPA/WPA2/WPA3-Enterprise,不要選有「192」的 |
+   | 安全性 | 通常已自動選好。要自己選的話選 WPA3-Enterprise;有些手機叫「WPA/WPA2/WPA3-Enterprise」,舊版叫「802.1x EAP」。不要選有「192」的 |
    | EAP 方法 | TTLS |
    | 階段 2 驗證 | PAP |
    | CA 憑證 | 剛才安裝的那張 |
@@ -94,7 +94,7 @@
    certutil -user -addstore Root wifi-ca.pem
    ```
 2. 控制台 → 網路和網際網路 → 網路和共用中心 → 設定新的連線或網路 → 手動連線到無線網路。
-3. 填網路名稱，安全性類型選 **WPA2-Enterprise**(不要選 WPA3,Windows 10 的 WPA3 是 192 位元版),下一步 → **變更連線設定**。
+3. 填網路名稱，安全性類型選 **WPA2-Enterprise**(Windows 10 不支援 6G,選 WPA2-Enterprise 最穩),下一步 → **變更連線設定**。
 4. 「安全性」分頁 → 網路驗證方法選 **Microsoft: EAP-TTLS** → 設定:
 
    | 欄位 | 值 |
@@ -120,7 +120,7 @@ sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem
 
 | 欄位 | 值 |
 |---|---|
-| 安全性 | WPA & WPA2 企業版(這個選項也會用 WPA3,不用另外選) |
+| 安全性 | WPA 與 WPA2 企業版(這個選項也會用 WPA3,不用另外選) |
 | 驗證 | 穿隧式 TLS(Tunneled TLS) |
 | 匿名識別 | `anonymous` |
 | 網域 | `radius.wifi.lan` |
@@ -139,13 +139,13 @@ nmcli connection add type wifi con-name lab-wifi ssid YOUR_SSID \
   802-1x.identity YOUR_ACCOUNT \
   802-1x.anonymous-identity anonymous \
   802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem \
-  802-1x.domain-suffix-match radius.wifi.lan \
+  802-1x.domain-match radius.wifi.lan \
   802-1x.password-flags 1
 
 nmcli --ask connection up lab-wifi
 ```
 
-`nmcli --ask` 那行會問密碼。
+`nmcli --ask` 那行會問密碼。NetworkManager 1.24 以前沒有 `domain-match`,改用 `802-1x.domain-suffix-match radius.wifi.lan`。
 
 ## 連不上時
 

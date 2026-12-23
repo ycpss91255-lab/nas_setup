@@ -44,7 +44,7 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 ## 限制
 
 - 登入方式只有 **EAP-TTLS + PAP**。
-  - PEAP(很多裝置的預設)需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不能用。
+  - PEAP-MSCHAPv2(很多裝置的預設)需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不能用。
   - 密碼在加密通道(TLS)裡傳送。
   - iPhone、iPad、Mac 要裝描述檔才能用 PAP,見 [Apple 描述檔](#apple-描述檔)。
 - **帳號大小寫要和 LDAP 一樣**。大小寫不同的帳號會被拒絕(測試用的 OpenLDAP 和 NAS 的 LDAP 都實測過，容器紀錄是 `Invalid user`)。
@@ -79,7 +79,9 @@ bash make-certs.sh --out ~/wifi-radius-certs
 
 ### LDAP 群組
 
-NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi 的人加進去。
+NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組(預設名稱 `lab-wifi`),把要用 Wi-Fi 的人加進去。
+
+群組名稱可以改，實際部署用的名稱由 compose 環境變數 `WIFI_GROUP` 設定，下面的 `lab-wifi` 都是指這個群組。
 
 **Wi-Fi 群組只給無線登入，不會開放任何主機登入。**
 
@@ -181,7 +183,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | 網域(伺服器名稱) | **一定要填** `radius.wifi.lan`(`make-certs.sh --name` 設的名稱) |
 
 - **不可以選「不驗證憑證」或「首次使用時信任」**。Wi-Fi 和登入機器是同一組密碼，不驗證就可能把密碼交給假的 Wi-Fi。
-- **匿名身分填 `anonymous`**。不填的話，帳號會以明文出現在無線訊號裡，附近的人都收得到。這個帳號也用來登入機器，知道帳號就能開始猜密碼。
+- **匿名身分填 `anonymous`**。不填的話，帳號可能會以明文送出，附近的人可能收得到。這個帳號也用來登入機器，知道帳號就能開始猜密碼。
   - 代價是憑證出錯時，紀錄只看得到 `anonymous`。改用裝置的 MAC 找人:紀錄同一行的 `cli` 後面就是 MAC。
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
@@ -199,10 +201,10 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 
 | 鍵 | 值 | 作用 |
 |---|---|---|
-| `AcceptEAPTypes` | `21` | 只用 TTLS |
+| `AcceptEAPTypes` | 陣列 `[21]` | 只用 TTLS |
 | `TTLSInnerAuthentication` | `PAP` | 預設是 `MSCHAPv2`,一定要改 |
-| `TLSTrustedServerNames` | `radius.wifi.lan` | 只信任這個名稱 |
-| `PayloadCertificateAnchorUUID` | 同一份描述檔裡 CA 憑證項目的 UUID | 只信任這張 CA |
+| `TLSTrustedServerNames` | 陣列 `[radius.wifi.lan]` | 只信任這個名稱 |
+| `PayloadCertificateAnchorUUID` | 陣列，放同一份描述檔裡 CA 憑證項目的 UUID | 只信任這張 CA |
 | `OuterIdentity` | `anonymous` | 帳號不會以明文出現在無線訊號裡 |
 | `UserName`、`UserPassword` | 不要填 | 連線時由使用者自己輸入 |
 
@@ -219,7 +221,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1);刪除設定:`nmcli connection delete lab-wifi` |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:`nmcli connection delete lab-wifi` |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、Windows 10、macOS | 未實測，步驟依官方文件整理 |
 
