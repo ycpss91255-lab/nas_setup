@@ -84,3 +84,17 @@ teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
     [ "$status" -ne 0 ]
     ! calls | grep -q '^apt-get' || false
 }
+
+@test "docker-engine:舊格式的 docker.list 移到 /var/backups,只留 deb822 的來源" {
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
+    echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu jammy stable' > /etc/apt/sources.list.d/docker.list
+    echo 'deb https://example.org/other stable main' > /etc/apt/sources.list.d/other.list
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/apt/sources.list.d/docker.list ]
+    [ -e /etc/apt/sources.list.d/other.list ]
+    ls /var/backups/docker-apt-*/docker.list
+    [ -f "$SRC" ]
+    rm -rf /etc/apt/sources.list.d/other.list /var/backups/docker-apt-*
+}
