@@ -172,3 +172,11 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [[ "$second" == *"opsadmin@192.0.2.21"* ]]
     [[ "$second" == *"--from tailscale"* ]]
 }
+
+@test "onboard:onboard.conf.example 每個類別都讀得進來" {
+    for c in cluster gpu jetson jump; do
+        run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
+        echo "$output"
+        [ "$status" -eq 0 ]
+    done
+}
