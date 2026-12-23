@@ -74,6 +74,7 @@ NAS_TCP_PORTS=514
 NAS_INTERVAL=10s
 SYSLOG_HOST=$SYS_IP
 SYSLOG_PORT=514
+SYSLOG_TZ=+08:00
 ${2:-}
 ENV
 }
@@ -184,7 +185,9 @@ check "觸發後 syslog 收到 PROBLEM" wait_syslog "PROBLEM .*$WRONG" 120
 EVENT="$(zcheck problem-event "Lab DNS" "Lab DNS: wrong answer")"
 LINE="$(syslog_lines | grep -E "PROBLEM .*$WRONG" || true)"; echo "    $LINE"
 check "一個 PROBLEM 只有一行" test "$(syslog_count "PROBLEM .*$WRONG")" = 1
-check "這行是 daemon.err、RFC 5424、app-name zabbix-alert" grep -qE '^<27>1 [0-9T:-]+Z [^ ]+ zabbix-alert - - - PROBLEM ' <<<"$LINE"
+check "這行是 daemon.err、和其他節點一樣的 RFC 3164、主機名稱 zabbix、tag zabbix-alert:" grep -qE '^<27>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-alert: PROBLEM ' <<<"$LINE"
+HOURS="$(for d in 0 3600; do date -u -d "@$(( $(date +%s) + 28800 - d ))" +%H; done | paste -sd'|')"
+check "時間是 SYSLOG_TZ(+08:00)的當地時間" grep -qE "^<27>[A-Z][a-z]{2} [ 1-3][0-9] ($HOURS):" <<<"$LINE"
 check "這行有主機、trigger、嚴重性、event id" grep -qE "PROBLEM host=\"Lab DNS\" $WRONG severity=High event=$EVENT\$" <<<"$LINE"
 write_env 192.0.2.10
 alert dns >/dev/null
@@ -200,7 +203,10 @@ check "再次恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 sleep 30
 check "閃爍時 rate limit 內不再送 PROBLEM" test "$(syslog_count "PROBLEM .*$WRONG")" = 1
 check "沒送 PROBLEM 的那次也不送 RECOVERY" test "$(syslog_count "RECOVERY .*$WRONG")" = 1
-check "所有送出的行都是 daemon.err" bash -c '! grep -vE "^<27>1 " <<<"$1" | grep -q .' _ "$(syslog_lines)"
+check "所有送出的行都是 daemon.err" bash -c '! grep -vE "^<27>[A-Z]" <<<"$1" | grep -q .' _ "$(syslog_lines)"
+write_env 192.0.2.10 SYSLOG_TZ=8
+OUT="$(alert syslog || true)"
+check "SYSLOG_TZ 格式錯誤時報錯" grep -q 'error: SYSLOG_TZ must look like +08:00' <<<"$OUT"
 write_env 192.0.2.10 SYSLOG_HOST=127.0.0.1
 OUT="$(alert syslog || true)"
 check "SYSLOG_HOST 是本機位址時報錯" grep -q 'error: SYSLOG_HOST must be the NAS LAN address' <<<"$OUT"
