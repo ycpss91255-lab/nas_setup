@@ -167,7 +167,7 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 
 ## 還沒有腳本的步驟
 
-- 網路改成 NAS 發的 IP、移除舊的固定 IP 與 Wi-Fi 連線設定：透過 SSH 改網路會斷線，而且有些設定來自 netplan 或 cloud-init,還要另外處理。目前仍手動做(先備份)。
+- 網路改成 NAS 發的 IP、移除舊的固定 IP 與 Wi-Fi 連線設定：透過 SSH 改網路會斷線，而且有些設定來自 netplan 或 cloud-init,還要另外處理。目前仍手動做(先備份),腳本見 #219。
 - 移除舊的本機帳號：要先確認資料搬移，並取得 owner 同意。
 
 ## 測試
