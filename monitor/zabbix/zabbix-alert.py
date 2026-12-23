@@ -21,6 +21,7 @@ ACTION_NAME = "Lab mail: Average and above"
 SECURITY = {"none": "0", "starttls": "1", "ssl": "2"}
 SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
 SECTIONS = ("dns", "nas", "self", "mail")
+MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
 
 class ApiError(Exception):
@@ -118,24 +119,41 @@ def ensure_group(auth):
 
 def ensure_host(auth, name, macros, description):
     groupid = ensure_group(auth)
-    params = {"macros": [{"macro": k, "value": v} for k, v in macros.items()],
-              "description": description}
     found = call("host.get", {"output": ["hostid"], "selectHostGroups": ["groupid"],
+                              "selectTags": ["tag", "value"],
+                              "selectMacros": ["hostmacroid", "macro"],
                               "filter": {"host": name}}, auth)
-    if found:
-        hostid = found[0]["hostid"]
-        groups = {g["groupid"] for g in found[0]["hostgroups"]} | {groupid}
-        call("host.update", dict(params, hostid=hostid,
-                                 groups=[{"groupid": g} for g in sorted(groups)]), auth)
-        return hostid
-    log(f"host created: {name}")
-    return call("host.create", dict(params, host=name, groups=[{"groupid": groupid}]),
-                auth)["hostids"][0]
+    if not found:
+        log(f"host created: {name}")
+        return call("host.create", {
+            "host": name, "description": description, "groups": [{"groupid": groupid}],
+            "tags": [MANAGED], "macros": [{"macro": k, "value": v} for k, v in macros.items()],
+        }, auth)["hostids"][0]
+    host = found[0]
+    if MANAGED not in [{"tag": t["tag"], "value": t["value"]} for t in host["tags"]]:
+        die(f"host {name} exists but has no tag managed-by=zabbix-alert; "
+            f"rename or delete it, or add that tag to let zabbix-alert manage it")
+    hostid = host["hostid"]
+    groups = {g["groupid"] for g in host["hostgroups"]} | {groupid}
+    call("host.update", {"hostid": hostid, "description": description,
+                         "groups": [{"groupid": g} for g in sorted(groups)]}, auth)
+    current = {m["macro"]: m["hostmacroid"] for m in host["macros"]}
+    for macro, value in macros.items():
+        if macro in current:
+            call("usermacro.update", {"hostmacroid": current[macro], "value": value}, auth)
+        else:
+            call("usermacro.create", {"hostid": hostid, "macro": macro, "value": value}, auth)
+    return hostid
+
+
+def own(objects):
+    return [o for o in objects if o.get("templateid", "0") == "0" and o.get("flags", "0") == "0"]
 
 
 def sync_items(auth, hostid, items):
-    current = {i["key_"]: i["itemid"] for i in call("item.get", {
-        "output": ["itemid", "key_"], "hostids": [hostid]}, auth)}
+    current = {i["key_"]: i["itemid"] for i in own(call("item.get", {
+        "output": ["itemid", "key_", "templateid", "flags"], "hostids": [hostid],
+        "inherited": False}, auth))}
     keys = {i["key_"] for i in items}
     for params in items:
         if params["key_"] in current:
@@ -148,8 +166,9 @@ def sync_items(auth, hostid, items):
 
 
 def sync_triggers(auth, hostid, triggers):
-    current = {t["description"]: t["triggerid"] for t in call("trigger.get", {
-        "output": ["triggerid", "description"], "hostids": [hostid]}, auth)}
+    current = {t["description"]: t["triggerid"] for t in own(call("trigger.get", {
+        "output": ["triggerid", "description", "templateid", "flags"], "hostids": [hostid],
+        "inherited": False}, auth))}
     names = {t["description"] for t in triggers}
     for params in triggers:
         if params["description"] in current:
