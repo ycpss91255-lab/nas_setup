@@ -111,14 +111,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: classic image store
-        run: |
-          set -euo pipefail
-          cfg=/etc/docker/daemon.json
-          if sudo test -s "$cfg"; then cur="$(sudo cat "$cfg")"; else cur='{}'; fi
-          jq '.features["containerd-snapshotter"] = false' <<<"$cur" | sudo tee "$cfg" >/dev/null
-          sudo systemctl restart docker
-          docker info -f '{{.Driver}} {{.DriverStatus}}'
+      - uses: ./.github/actions/classic-store
       - run: bash radius/test/run.sh
 
   log-forwarder:
@@ -130,14 +123,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: classic image store
-        run: |
-          set -euo pipefail
-          cfg=/etc/docker/daemon.json
-          if sudo test -s "$cfg"; then cur="$(sudo cat "$cfg")"; else cur='{}'; fi
-          jq '.features["containerd-snapshotter"] = false' <<<"$cur" | sudo tee "$cfg" >/dev/null
-          sudo systemctl restart docker
-          docker info -f '{{.Driver}} {{.DriverStatus}}'
+      - uses: ./.github/actions/classic-store
       - run: bash log-forwarder/test/run.sh
       - if: hashFiles('log-forwarder/test/deploy-test.sh') != ''
         run: bash log-forwarder/test/deploy-test.sh
@@ -151,14 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: classic image store
-        run: |
-          set -euo pipefail
-          cfg=/etc/docker/daemon.json
-          if sudo test -s "$cfg"; then cur="$(sudo cat "$cfg")"; else cur='{}'; fi
-          jq '.features["containerd-snapshotter"] = false' <<<"$cur" | sudo tee "$cfg" >/dev/null
-          sudo systemctl restart docker
-          docker info -f '{{.Driver}} {{.DriverStatus}}'
+      - uses: ./.github/actions/classic-store
       - run: bash monitor/test/zabbix-alert.sh
 
   ci:
