@@ -18,9 +18,10 @@ usage() {
   --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
   --no-shared          這台不應該有共用資料夾
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
+  --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --docker MODE        install = LDAP 帳號可以用 docker,remove = 不可以,skip = 不檢查
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -33,7 +34,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; SKIP=","; NO_SHARED=0; NO_FOLDERS=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -51,6 +52,7 @@ parse() {
             --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
+            --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
@@ -114,10 +116,12 @@ sudoers_walk() {
     echo "$f"
     while IFS= read -r line; do
         if [[ "$line" =~ ^[[:space:]]*[@#]include[[:space:]]+(.+)$ ]]; then
-            p="${BASH_REMATCH[1]}"; [[ "$p" == /* ]] || p="$(dirname "$f")/$p"
+            p="${BASH_REMATCH[1]}"; p="${p%"${p##*[![:space:]]}"}"; p="${p#\"}"; p="${p%\"}"
+            [[ "$p" == /* ]] || p="$(dirname "$f")/$p"
             sudoers_walk "$p" $((depth+1))
         elif [[ "$line" =~ ^[[:space:]]*[@#]includedir[[:space:]]+(.+)$ ]]; then
-            d="${BASH_REMATCH[1]}"; [[ "$d" == /* ]] || d="$(dirname "$f")/$d"
+            d="${BASH_REMATCH[1]}"; d="${d%"${d##*[![:space:]]}"}"; d="${d#\"}"; d="${d%\"}"
+            [[ "$d" == /* ]] || d="$(dirname "$f")/$d"
             for g in "$d"/*; do
                 [ -f "$g" ] || continue
                 case "$(basename "$g")" in *.*|*~|README) continue ;; esac
@@ -157,7 +161,7 @@ collect_aliases() {
 
 check_principal() {
     local f="$1" p="$2" depth="${3:-0}" g m
-    p="${p#!}"
+    [[ "$p" != '!'* ]] || return 0
     if [ -n "${UALIAS[$p]+x}" ] && [ "$depth" -lt 4 ]; then
         IFS=',' read -ra _ms <<< "${UALIAS[$p]}"
         for m in "${_ms[@]}"; do check_principal "$f" "$m" $((depth+1)) || return 1; done
@@ -186,7 +190,7 @@ audit_sudoers() {
                 [[ "$line" == *'!authenticate'* ]] && { ng "$f:Defaults !authenticate(sudo 不用密碼):$line"; found=1; }
                 continue
             fi
-            [[ "$line" =~ ^[[:space:]]*($|#|@include|[A-Z_]+_Alias[[:space:]]) ]] && continue
+            [[ "$line" =~ ^[[:space:]]*($|#|@include|(User|Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
             [[ "$line" == *NOPASSWD* ]] && { ng "$f:NOPASSWD:$line"; found=1; }
             who="$(sed -E 's/\\ /\x01/g; s/^[[:space:]]*([^[:space:]]+).*/\1/' <<< "$line")"
             IFS=',' read -ra _ps <<< "$who"
@@ -261,6 +265,16 @@ check_syslog() {
     ok "syslog 已送出測試訊息(tag onboard-verify),請到 NAS 的紀錄確認收到"
 }
 
+port_open() { timeout 3 bash -c "</dev/tcp/127.0.0.1/$1" 2>/dev/null; }
+
+check_monitor() {
+    if port_open 9100; then ok "node-exporter 在 9100 有回應"; else ng "node-exporter 的 9100 沒有回應"; fi
+    [ "$GPU_EXPORTER" -eq 1 ] || return 0
+    local port=9835
+    [ ! -e /etc/nv_tegra_release ] || port=9101
+    if port_open "$port"; then ok "GPU exporter 在 $port 有回應"; else ng "GPU exporter 的 $port 沒有回應"; fi
+}
+
 here() {
     echo "==> 驗證 $(hostname)"
     if ! skipped hostname && [ -n "$NAME" ]; then r="$(result bash "$DIR/hostname.sh" check --name "$NAME")" && ok "$r" || ng "$r"; fi
@@ -271,6 +285,7 @@ here() {
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
     skipped syslog  || check_syslog
+    skipped monitor || check_monitor
     skipped audit   || audit
 }
 
