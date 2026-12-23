@@ -89,7 +89,7 @@ fx() {
     run std host-a
     [ "$status" -eq 0 ]
     calls | grep -q 'host-a bash -s'
-    ! calls | grep -q sudo
+    ! calls | grep -q sudo || false
 }
 
 @test "fleet:不是 root 時由目標的 sudo 詢問密碼,命令列沒有密碼" {
@@ -98,7 +98,7 @@ fx() {
     echo "$output"
     [ "$status" -eq 0 ]
     calls | grep -q 'admin-user@host-a sudo bash -c'
-    ! calls | grep -Eqi 'sudo -S|password|passwd'
+    ! calls | grep -Eqi 'sudo -S|password|passwd' || false
 }
 
 @test "fleet:單台的偏差列進偏差清單,結束碼 2" {
@@ -120,7 +120,7 @@ fx() {
     grep -q 'host-b.*sssd' <<< "$dev"
     grep -q 'host-b.*9100' <<< "$dev"
     grep -q 'host-b.*fwupd-refresh' <<< "$dev"
-    ! grep -q 'host-a' <<< "$dev"
+    ! grep -q 'host-a' <<< "$dev" || false
 }
 
 @test "fleet:authorized_keys 不同的主機列為偏差,不列在每台都相同" {
@@ -129,11 +129,11 @@ fx() {
     echo "$output"
     [ "$status" -eq 2 ]
     same="$(sed -n '/每台都相同的項目/,/偏差清單/p' <<< "$output")"
-    ! grep -q 'authorized_keys' <<< "$same"
+    ! grep -q 'authorized_keys' <<< "$same" || false
     grep -q 'drop-in' <<< "$same"
     dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
     grep -q 'host-c.*authorized_keys' <<< "$dev"
-    ! grep -q 'host-a.*authorized_keys' <<< "$dev"
+    ! grep -q 'host-a.*authorized_keys' <<< "$dev" || false
 }
 
 @test "fleet:沒有管理帳號、網段內接受密碼列為偏差" {
@@ -159,7 +159,7 @@ fx() {
     [ "$status" -eq 2 ]
     dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
     grep -q 'host-b.*可登入群組' <<< "$dev"
-    ! grep -q 'host-a' <<< "$dev"
+    ! grep -q 'host-a' <<< "$dev" || false
 }
 
 @test "fleet:--config 與 主機:類別 讀 CLASS_<類別>_ALLOW、SUBNET、ADMIN_USER" {
@@ -332,13 +332,13 @@ sshd_in() {
 
 @test "fleet here:admin 群組不存在時 %admin 也算不存在的群組" {
     sshd_box
-    ! getent group admin
+    ! getent group admin || false
     run f here --admin admin-user --subnet 192.0.2.0/24
     grep -q '^FLEET:sudo_missing=.*%admin' <<< "$output"
     groupadd admin
     run f here --admin admin-user --subnet 192.0.2.0/24
     groupdel admin
-    ! grep -q '^FLEET:sudo_missing=.*%admin' <<< "$output"
+    ! grep -q '^FLEET:sudo_missing=.*%admin' <<< "$output" || false
 }
 
 @test "fleet here:含空白的群組名(反斜線或雙引號)不會被切斷" {
@@ -391,7 +391,7 @@ sudo_here() {
     echo "$out"
     grep -q '^FLEET:sudo_nopasswd=.*#5000' <<< "$out"
     grep -q '^FLEET:sudo_missing=.*#5999' <<< "$out"
-    ! grep -q '^FLEET:sudo_missing=.*#5000' <<< "$out"
+    ! grep -q '^FLEET:sudo_missing=.*#5000' <<< "$out" || false
 }
 
 @test "fleet here:逗號後有空白的帳號清單每個名字都檢查" {
@@ -435,4 +435,40 @@ sudo_here() {
     stub chronyc 'echo "^? 192.0.2.10 0 6 0 - +0ns[+0ns] +/- 0ns"'
     run f here --admin admin-user --subnet 192.0.2.0/24
     grep -qx 'FLEET:time=' <<< "$output"
+}
+
+@test "fleet:主機名稱或 --login 以 - 開頭時停止,ssh 的目的地前面有 --" {
+    fx host-a
+    run std -oProxyCommand=x
+    [ "$status" -eq 1 ]
+    run std host-a --login -oProxyCommand=x
+    [ "$status" -eq 1 ]
+    [ -z "$(calls)" ]
+    run std host-a
+    [ "$status" -eq 0 ]
+    calls | grep -q -- '-- host-a id -u'
+    calls | grep -q -- '-- host-a bash -s'
+}
+
+@test "fleet:使用者給的 --ssh-opt 排在預設的 ConnectTimeout 前面" {
+    fx host-a
+    run std host-a --ssh-opt ConnectTimeout=3
+    [ "$status" -eq 0 ]
+    calls | grep -q -- '-o ConnectTimeout=3 .*-o ConnectTimeout=10'
+}
+
+@test "fleet:重複的主機停止" {
+    fx host-a
+    run std host-a,host-a
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"重複"* ]]
+    [ -z "$(calls)" ]
+}
+
+@test "fleet:--subnet 不接受大於 255、/0、前導 0" {
+    for s in 192.0.2.256/24 0.0.0.0/0 192.0.02.0/24; do
+        run f --hosts host-a --admin admin-user --subnet "$s"
+        echo "$s $status"
+        [ "$status" -eq 1 ]
+    done
 }

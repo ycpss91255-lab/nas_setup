@@ -30,8 +30,8 @@ r() { ssh -i "$K" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o
     grep -q 'host-c.*ghost' <<< "$dev"
     grep -q 'host-c.*old-admin' <<< "$dev"
     grep -q 'host-c.*authorized_keys' <<< "$dev"
-    ! grep -q 'host-a' <<< "$dev"
-    ! grep -q 'host-b' <<< "$dev"
+    ! grep -q 'host-a' <<< "$dev" || false
+    ! grep -q 'host-b' <<< "$dev" || false
 }
 
 @test "fleet 多台:連不上的主機標示出來,結束碼 3" {
