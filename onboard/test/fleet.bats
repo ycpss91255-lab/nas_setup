@@ -18,12 +18,14 @@ esac
 STUB
     chmod +x "$T/bin/ssh"
     cp -a /etc/sudoers "$T/sudoers.orig"
+    cp -a /etc/fstab "$T/fstab.orig"
     cp -a /etc/subuid "$T/subuid.orig" 2>/dev/null || true
     cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || true
     rm -f /etc/sudoers.d/90-fleet
 }
 teardown() {
     cat "$T/sudoers.orig" > /etc/sudoers
+    cat "$T/fstab.orig" > /etc/fstab
     rm -f /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/sssd/sssd.conf /etc/rsyslog.d/90-nas-syslog.conf
     [ -f "$T/subuid.orig" ] && cat "$T/subuid.orig" > /etc/subuid || rm -f /etc/subuid
     [ -f "$T/subgid.orig" ] && cat "$T/subgid.orig" > /etc/subgid || rm -f /etc/subgid
@@ -250,4 +252,47 @@ fx() {
     run f here --admin admin-user --subnet 192.0.2.0/24
     [ "$status" -eq 0 ]
     [ -z "$(find /etc /home /var /root -xdev -newer "$T/mark" 2>/dev/null)" ]
+}
+
+@test "fleet:不是 root 而且有終端機時用 ssh -t,sudo 的提示看得到,回來的 \\r 會去掉" {
+    fx host-a; fx host-b
+    echo 1000 > "$T/hosts/host-a.uid"; echo 1000 > "$T/hosts/host-b.uid"
+    cat > "$T/bin/ssh" <<STUB
+#!/bin/bash
+echo "ssh \$*" >> "$T/log/calls"
+h=""
+for a in "\$@"; do n="\${a#*@}"; [ -f "$T/hosts/\$n" ] && { h="\$n"; break; }; done
+case "\$*" in
+    *"id -u"*) cat "$T/hosts/\$h.uid" ;;
+    "-t "*) printf '[sudo] password for alice: '; sleep 0.2; printf '\\r\\n'; sed 's/\$/\r/' "$T/hosts/\$h" ;;
+    *) exit 1 ;;
+esac
+STUB
+    chmod +x "$T/bin/ssh"
+    run script -qec "bash /repo/onboard/fleet.sh --hosts host-a,host-b --admin admin-user --subnet 192.0.2.0/24 --login alice" /dev/null </dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[sudo] password for alice:"* ]]
+    [[ "$output" == *"沒有偏差"* ]]
+    calls | grep -q -- '-t .*alice@host-a sudo bash -c'
+}
+
+@test "fleet here:NAS 資料夾是 automount,先觸發再用 findmnt -T 檢查" {
+    stub systemctl; stub chronyc; stub ss
+    stub findmnt 'case "$*" in *"-T /mnt/nas/homes"*) echo "/mnt/nas/homes 192.0.2.10:/homes nfs4";; *-T*) exit 1;; *) exit 0;; esac'
+    useradd -m -u 5000 -s /bin/bash admin-user
+    printf '# BEGIN nas-folders\n192.0.2.10:/homes /mnt/nas/homes nfs4 _netdev,x-systemd.automount 0 0\n192.0.2.10:/share /mnt/nas/share nfs4 _netdev,x-systemd.automount 0 0\n# END nas-folders\n' >> /etc/fstab
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'FLEET:mounts=/mnt/nas/homes' <<< "$output"
+    grep -qx 'FLEET:mounts_missing=/mnt/nas/share' <<< "$output"
+}
+
+@test "fleet:fstab 有但沒有掛載的 NAS 資料夾列為偏差" {
+    fx host-a mounts_missing=/mnt/nas/share
+    run std host-a
+    echo "$output"
+    [ "$status" -eq 2 ]
+    grep -q 'host-a.*/mnt/nas/share' <<< "$(sed -n '/偏差清單/,$p' <<< "$output")"
 }

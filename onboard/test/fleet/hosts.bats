@@ -49,3 +49,12 @@ r() { ssh -i "$K" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o
     echo "$left"
     [ -z "$left" ]
 }
+
+@test "fleet 多台:不是 root 登入時由目標的 sudo 問密碼" {
+    cmd="bash /repo/onboard/fleet.sh --admin admin-user --subnet 192.0.2.0/24 --identity $K --ssh-opt StrictHostKeyChecking=no --ssh-opt UserKnownHostsFile=/dev/null --ssh-opt LogLevel=ERROR --login alice --hosts host-a"
+    run bash -c "{ sleep 4; printf 'fleet-test-pw\\n'; sleep 10; } | script -qefc '$cmd' /dev/null"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[sudo]"* ]]
+    grep -q '^| host-a | Ubuntu' <<< "$(tr -d '\r' <<< "$output")"
+}
