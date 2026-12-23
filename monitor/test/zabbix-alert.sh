@@ -134,6 +134,9 @@ check "DNS 正常時答案 trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: wr
 check "NAS 檢查為 OK" zcheck trigger "NAS" "NAS: no ICMP reply" 0 120
 zcheck items "Lab DNS" | sed 's/^/    /'
 
+write_env 192.0.2.10 LAB_DNS_NODATA=1m
+OUT="$(alert dns || true)"
+check "LAB_DNS_NODATA 比 agent 判定不可用的時間短時報錯" grep -q 'error: LAB_DNS_NODATA (1m) must be at least' <<<"$OUT"
 write_env 2001:db8::10
 OUT="$(alert dns || true)"
 check "LAB_DNS_EXPECT 不是 IPv4 時報錯" grep -q 'error: LAB_DNS_EXPECT must be an IPv4 address' <<<"$OUT"
