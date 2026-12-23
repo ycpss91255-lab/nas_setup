@@ -6,7 +6,7 @@ ACCOUNT=""
 CA="ca.pem"
 NAME="radius.wifi.lan"
 NETWORK="host"
-IMAGE="nas-setup-radius-tools"
+IMAGE="${RADIUS_TOOLS_IMAGE:-nas-setup-radius-tools}"
 
 usage() {
     echo "用法:bash test-login.sh --server <NAS 的 IP> --user <帳號> [--ca <ca.pem 路徑>] [--name <伺服器名稱>]" >&2
@@ -29,13 +29,16 @@ done
 if [ -z "$SERVER" ] || [ -z "$ACCOUNT" ] || [ -z "$NAME" ]; then
     usage
 fi
+case "$NAME" in
+    *\"*|*\\*|*$'\n'*) echo "伺服器名稱不能含引號、反斜線或換行" >&2; exit 1 ;;
+esac
 [ -s "$CA" ] || { echo "找不到 CA 憑證:$CA" >&2; exit 1; }
 CA="$(cd "$(dirname "$CA")" && pwd)/$(basename "$CA")"
 
 ask() {
     local value
     if [ -t 0 ]; then
-        read -rsp "$1" value
+        IFS= read -rsp "$1" value
         echo >&2
     else
         IFS= read -r value || true
