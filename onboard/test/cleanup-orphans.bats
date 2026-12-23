@@ -301,3 +301,15 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     cmp /etc/sudoers.d/60-mixed "$T/before"
     [ -z "$(find /etc/sudoers.d -name '.cleanup-orphans.*')" ]
 }
+
+@test "cleanup-orphans:sudoers.d 裡的 symlink 不跟著改,分開列出" {
+    install -d -m 0750 "$T/cfg"
+    printf 'bob ALL=(ALL) ALL\nalice ALL=(ALL) ALL\n' > "$T/cfg/real"; chmod 0440 "$T/cfg/real"
+    cp -a "$T/cfg/real" "$T/cfg/before"
+    ln -s "$T/cfg/real" /etc/sudoers.d/70-link
+    run s here
+    echo "$output"
+    cmp "$T/cfg/real" "$T/cfg/before"
+    [ -L /etc/sudoers.d/70-link ]
+    [[ "$output" == *"symlink"* ]]
+}
