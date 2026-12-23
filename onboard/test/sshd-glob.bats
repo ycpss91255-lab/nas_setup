@@ -55,9 +55,16 @@ with() {
     with 'DenyUsers [a]dmin-user'; [ "$status" -eq 0 ]
 }
 
-@test "sshd-glob:+() @() 這類延伸樣式在 sshd 是字面值" {
+@test "sshd-glob:+() ?() !() 這類延伸樣式在 AllowUsers/DenyUsers 是字面值" {
     with 'AllowUsers +(admin-user)'; [ "$status" -ne 0 ]
-    with 'DenyUsers @(admin-user)'; [ "$status" -eq 0 ]
+    with 'AllowUsers ?(admin-)user'; [ "$status" -ne 0 ]
+    with 'DenyUsers +(admin-user)'; [ "$status" -eq 0 ]
+    with 'DenyUsers !(nobody)'; [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:@() 在 AllowGroups/DenyGroups 是字面值" {
+    with 'AllowGroups @(sudo)'; [ "$status" -ne 0 ]
+    with 'DenyGroups @(sudo)'; [ "$status" -eq 0 ]
 }
 
 @test "sshd-glob:AllowGroups/DenyGroups 的 * 與 ? 比對群組" {
