@@ -162,6 +162,9 @@ ensure_data() {
 prepare_main() {
     local uid="${1:-}" name
     [[ "$uid" =~ ^[0-9]+$ ]] || exit 0
+    if [ "$uid" -gt "$UID_MAX" ] && [ "$uid" -lt "$SUB_BASE" ]; then
+        logger -t rootless-docker "uid ${uid} 超過 rootless 上限 ${UID_MAX},沒有配 subuid/subgid" 2>/dev/null || true
+    fi
     in_range "$uid" || exit 0
     name="$(id -un "$uid" 2>/dev/null)" || exit 0
     ensure_subid "$name" || logger -t rootless-docker "subuid/subgid 沒有配給 ${name}(uid ${uid}),請管理員執行 check --user ${name}" 2>/dev/null || true
@@ -388,6 +391,21 @@ ldap_docker_members() {
     done
 }
 
+check_sssd() {
+    local conf=/etc/sssd/sssd.conf v
+    [ -r "$conf" ] || { r_info "沒有 $conf,沒有檢查 LDAP uid 範圍"; return; }
+    if grep -Eiq '^[[:space:]]*ldap_id_mapping[[:space:]]*=[[:space:]]*true' "$conf"; then
+        r_ng "sssd 開了 ldap_id_mapping,uid 由 SID 算出,可能和 subuid 範圍(${SUB_BASE} 起)重疊"
+        return
+    fi
+    v="$(sed -nE 's/^[[:space:]]*max_id[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$conf" | sort -n | tail -n1)"
+    if [ -n "$v" ] && [ "$v" -ge "$SUB_BASE" ]; then
+        r_ng "sssd 的 max_id ${v} 碰到 subuid 範圍(${SUB_BASE} 起)"
+    else
+        r_ok "sssd 沒有 id mapping,max_id ${v:-0}(0 = 不限,uid 用 LDAP 的 POSIX 屬性;要確認 LDAP 的 uid 都小於 ${SUB_BASE})"
+    fi
+}
+
 check_main() {
     local c sh sock extra v
     for c in rootlesskit slirp4netns newuidmap newgidmap; do
@@ -420,6 +438,7 @@ check_main() {
         if grep -rlqs 'rootlesskit' /etc/apparmor.d/ 2>/dev/null; then r_info "AppArmor 限制 userns,有 rootlesskit 的 profile"
         else r_info "AppArmor 限制 userns,/etc/apparmor.d 沒有 rootlesskit 的 profile(daemon 起不來時先看這裡)"; fi
     fi
+    check_sssd
     case "$(gpu_kind)" in nvidia|jetson) r_info "GPU:rootless 尚未支援 --gpus,要用 GPU 請找管理員(rootful 不受影響)" ;; esac
     [ -z "$USER_NAME" ] || check_user "$USER_NAME" "$sock"
     return "$R_FAIL"
@@ -428,7 +447,7 @@ check_main() {
 check_user() {
     local name="$1" sock="$2" uid start rt out
     uid="$(id -u "$name" 2>/dev/null)" || { r_ng "查不到帳號 $name"; return; }
-    in_range "$uid" || { r_ng "${name} 的 uid ${uid} 不在 LDAP rootless 範圍"; return; }
+    in_range "$uid" || { r_ng "${name} 的 uid ${uid} 不在 LDAP rootless 範圍(${UID_MIN}–${UID_MAX}),不會配 subuid,不能用 rootless"; return; }
     start="$(sub_start "$uid")"
     grep -qx "${uid}:${start}:${SUB_SIZE}" /etc/subuid 2>/dev/null && grep -qx "${uid}:${start}:${SUB_SIZE}" /etc/subgid 2>/dev/null \
         && r_ok "${name} 的 subuid/subgid 是 ${uid}:${start}:${SUB_SIZE}" \

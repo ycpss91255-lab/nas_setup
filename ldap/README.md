@@ -427,6 +427,7 @@ sudo bash install-rootless-docker.sh remove
   - 鎖檔放在 root 專用的 `/run/rootless-docker/`(0700),一般使用者不能先建檔卡住(#242 審查 H4)。
   - 同時建立 `/var/lib/rootless-docker/<uid>`(0700),並預設開 linger(見下節)。
 - 想事先配(例如要開 linger 的帳號)用 `subid --user`。
+- `check` 會唯讀確認 sssd 沒開 `ldap_id_mapping`、`max_id` 沒碰到 subuid 範圍(#242 審查);uid 超過上限的帳號 `check --user` 列 NG,`prepare` 寫 syslog,不會默默略過。
 
 ## daemon 什麼時候啟動、linger
 
@@ -446,7 +447,7 @@ sudo bash install-rootless-docker.sh remove
 | 項目 | 說明 |
 |---|---|
 | 1024 以下的 port | 開不了(#203 實測 80 不行、8080 可以) |
-| `--network host` | 進的是 RootlessKit 的 network namespace,看不到主機網卡(#64 實測:只有 `tap0 10.0.2.100`);docker 29.5 以前都是這樣 |
+| `--network host` | 進的是 RootlessKit 的 network namespace,看不到主機網卡(#64 實測:容器裡只看得到 RootlessKit 的 `tap0`,位址是 slirp4netns 內建的私有網段);docker 29.5 以前都是這樣 |
 | ROS 2 跨機器 | multicast discovery 不通;CycloneDDS `Peers` + `ExternalNetworkAddress` + 固定 `ParticipantIndex` + publish UDP port 才通(#64 實測) |
 | GPU | 還不支援 `--gpus`(見上);要用 GPU 的工作暫時找管理員 |
 | 儲存 | 每人一份 image 與 overlay 儲存在 `/var/lib/rootless-docker/<uid>`,不和 rootful 或其他人共用(#65:`ros:jazzy` 每人約 1.24 GiB)。磁碟用量算在 `/var`,不在家目錄,用 `sudo du -sh /var/lib/rootless-docker/*` 看 |
