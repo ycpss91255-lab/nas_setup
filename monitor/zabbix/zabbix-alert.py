@@ -27,6 +27,7 @@ LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 AVAILABILITY_DELAY = 10
 AGENT_UNAVAILABLE_AFTER = 60
 NODATA_MARGIN = 50
+AGENT_ITEM_TIMEOUT = "6s"
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
 
@@ -253,7 +254,7 @@ def section_dns(auth, conf):
     keys = {p: f"net.dns[{{$LAB_DNS_SERVER}},{{$LAB_DNS_NAME}},A,2,2,{p}]" for p in ("udp", "tcp")}
     record = "net.dns.record[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]"
     available = "zabbix[host,agent,available]"
-    sync_items(auth, hostid, [dict(i, type="0", interfaceid=ifid) for i in (
+    sync_items(auth, hostid, [dict(i, type="0", interfaceid=ifid, timeout=AGENT_ITEM_TIMEOUT) for i in (
         simple("DNS UDP answer", keys["udp"], "3", delay),
         simple("DNS TCP answer", keys["tcp"], "3", delay),
         simple("DNS A record", record, "4", delay),
