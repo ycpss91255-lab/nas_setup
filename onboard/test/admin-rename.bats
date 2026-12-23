@@ -1,0 +1,187 @@
+#!/usr/bin/env bats
+
+load helper
+
+D=/etc/ssh/sshd_config.d
+TODAY="$(date +%Y%m%d)"
+
+setup() {
+    common_setup
+    stub systemctl
+    for f in passwd group shadow gshadow subuid subgid; do touch "/etc/$f"; cp -a "/etc/$f" "$T/$f.orig"; done
+    groupadd -g 5001 old-admin
+    useradd -m -u 5001 -g 5001 -G sudo -s /bin/bash old-admin
+    echo 'old-admin:Old-Pass-1' | chpasswd
+    install -d -m0700 -o old-admin -g old-admin /home/old-admin/.ssh
+    ssh-keygen -q -t ed25519 -N '' -C old-key -f "$T/key"
+    install -m0600 -o old-admin -g old-admin "$T/key.pub" /home/old-admin/.ssh/authorized_keys
+    printf 'Match User old-admin\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\nMatch User old-admin Address *,!192.0.2.0/24\n    DenyUsers old-admin\n' > "$D/50-old-admin.conf"
+    printf 'old-admin:100000:65536\nold-adminx:200000:65536\n' >> /etc/subuid
+    printf 'old-admin:100000:65536\nold-adminx:200000:65536\n' >> /etc/subgid
+    printf 'old-admin ALL=(ALL) NOPASSWD: /usr/bin/true\nold-adminx ALL=(ALL) NOPASSWD: /usr/bin/true\n' > /etc/sudoers.d/90-test
+    chmod 0440 /etc/sudoers.d/90-test
+    getent shadow old-admin | cut -d: -f2 > "$T/hash"
+}
+teardown() {
+    pkill -KILL -u 5001 2>/dev/null || true
+    userdel -r admin-user 2>/dev/null || true
+    userdel -r old-admin 2>/dev/null || true
+    groupdel admin-user 2>/dev/null || true
+    groupdel old-admin 2>/dev/null || true
+    rm -rf /home/old-admin /home/admin-user /var/spool/cron/crontabs
+    rm -f "$D"/50-old-admin.conf* "$D"/50-admin-user.conf* "$D/10-test.conf" /etc/sudoers.d/90-test* /etc/*.bak-"$TODAY"
+    for f in passwd group shadow gshadow subuid subgid; do cat "$T/$f.orig" > "/etc/$f"; done
+    common_teardown
+}
+s() { bash /repo/onboard/admin-rename.sh "$@"; }
+ren() { s here --from old-admin --to admin-user --subnet 192.0.2.0/24 "$@"; }
+eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
+
+@test "admin-rename:改名後 UID/GID、群組、家目錄、key 與密碼 hash 都保留" {
+    run ren
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! id old-admin 2>/dev/null
+    [ "$(id -u admin-user)" = 5001 ]
+    [ "$(id -g admin-user)" = 5001 ]
+    [ "$(getent group 5001 | cut -d: -f1)" = admin-user ]
+    id -nG admin-user | grep -qw sudo
+    [ "$(getent passwd admin-user | cut -d: -f6)" = /home/admin-user ]
+    [ ! -e /home/old-admin ]
+    [ "$(stat -c '%a %U' /home/admin-user/.ssh/authorized_keys)" = "600 admin-user" ]
+    grep -qF "$(cut -d' ' -f2 "$T/key.pub")" /home/admin-user/.ssh/authorized_keys
+    [ "$(getent shadow admin-user | cut -d: -f2)" = "$(cat "$T/hash")" ]
+}
+
+@test "admin-rename:sshd drop-in 換成新名稱，只接受 key 與網段內，並重新載入" {
+    run ren
+    [ "$status" -eq 0 ]
+    [ ! -e "$D/50-old-admin.conf" ]
+    [ -f "$D/50-admin-user.conf" ]
+    ! grep -q old-admin "$D/50-admin-user.conf"
+    eff admin-user 192.0.2.5 authenticationmethods | grep -qx 'authenticationmethods publickey'
+    eff admin-user 192.0.2.5 passwordauthentication | grep -qx 'passwordauthentication no'
+    ! eff admin-user 192.0.2.5 denyusers
+    eff admin-user 198.51.100.5 denyusers | grep -qw admin-user
+    calls | grep -q reload
+}
+
+@test "admin-rename:sudoers、subuid、subgid 的舊名稱換成新名稱，名稱相近的不動" {
+    run ren
+    [ "$status" -eq 0 ]
+    grep -qx 'admin-user:100000:65536' /etc/subuid
+    grep -qx 'admin-user:100000:65536' /etc/subgid
+    ! grep -q '^old-admin:' /etc/subuid /etc/subgid
+    grep -qx 'old-adminx:200000:65536' /etc/subuid
+    grep -q '^admin-user ALL=' /etc/sudoers.d/90-test
+    ! grep -q '^old-admin ALL=' /etc/sudoers.d/90-test
+    grep -q '^old-adminx ALL=' /etc/sudoers.d/90-test
+    visudo -c >/dev/null
+}
+
+@test "admin-rename:crontab 跟著改名" {
+    install -d -m1730 /var/spool/cron/crontabs
+    printf '* * * * * true\n' > /var/spool/cron/crontabs/old-admin
+    run ren
+    [ "$status" -eq 0 ]
+    [ -f /var/spool/cron/crontabs/admin-user ]
+    [ ! -e /var/spool/cron/crontabs/old-admin ]
+}
+
+@test "admin-rename:舊帳號有執行中的程序時先停止再改名" {
+    setsid runuser -u old-admin -- sleep 300 </dev/null >/dev/null 2>&1 &
+    sleep 0.5
+    pgrep -u 5001 >/dev/null
+    run ren
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! pgrep -u 5001 >/dev/null
+    [ "$(id -nu 5001)" = admin-user ]
+}
+
+@test "admin-rename:用要改名的帳號本人 sudo 執行時拒絕，不改任何東西" {
+    SUDO_USER=old-admin run ren
+    [ "$status" -ne 0 ]
+    id old-admin
+    [ -e "$D/50-old-admin.conf" ]
+}
+
+@test "admin-rename:新名稱已經是另一個帳號時拒絕" {
+    useradd -u 5009 admin-user
+    run ren
+    [ "$status" -ne 0 ]
+    id old-admin
+    [ "$(id -u admin-user)" = 5009 ]
+}
+
+@test "admin-rename:改前留備份" {
+    run ren
+    [ "$status" -eq 0 ]
+    grep -q '^old-admin:' "/etc/passwd.bak-$TODAY"
+    grep -q '^old-admin:' "/etc/subuid.bak-$TODAY"
+    [ -f "$D/50-old-admin.conf.bak-$TODAY" ]
+    grep -q '^old-admin ALL=' "/etc/sudoers.d/90-test.bak-$TODAY"
+}
+
+@test "admin-rename:可以重複執行" {
+    ren
+    run ren
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(id -u admin-user)" = 5001 ]
+    [ -f "$D/50-admin-user.conf" ]
+}
+
+@test "admin-rename:中斷後重跑會補做還沒清掉的舊名稱" {
+    usermod -l admin-user old-admin
+    run ren
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(getent group 5001 | cut -d: -f1)" = admin-user ]
+    [ "$(getent passwd admin-user | cut -d: -f6)" = /home/admin-user ]
+    [ ! -e "$D/50-old-admin.conf" ]
+    grep -qx 'admin-user:100000:65536' /etc/subuid
+    grep -q '^admin-user ALL=' /etc/sudoers.d/90-test
+}
+
+@test "admin-rename:--dry-run 不改任何東西" {
+    run ren --dry-run
+    [ "$status" -eq 0 ]
+    id old-admin
+    ! id admin-user 2>/dev/null
+    [ -e "$D/50-old-admin.conf" ]
+    [ ! -e "$D/50-admin-user.conf" ]
+    grep -q '^old-admin:' /etc/subuid
+}
+
+@test "admin-rename:sshd -t 失敗時還原 drop-in,不改帳號" {
+    printf 'BogusOption yes\n' > "$D/10-test.conf"
+    run ren
+    [ "$status" -ne 0 ]
+    id old-admin
+    [ -e "$D/50-old-admin.conf" ]
+    [ ! -e "$D/50-admin-user.conf" ]
+    ! calls | grep -q reload
+}
+
+@test "admin-rename:check 改名前失敗、改名後成功" {
+    run s check --from old-admin --to admin-user --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    ren
+    run s check --from old-admin --to admin-user --subnet 192.0.2.0/24
+    echo "$output"
+    [ "$status" -eq 0 ]
+    printf 'old-admin ALL=(ALL) NOPASSWD: /usr/bin/true\n' > /etc/sudoers.d/90-test
+    run s check --from old-admin --to admin-user --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+}
+
+@test "admin-rename:參數不合規則時拒絕" {
+    run s here --from old-admin --to 'bad name' --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    run s here --from old-admin --to old-admin --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    run s here --from old-admin --to admin-user --subnet 192.0.2.5/24
+    [ "$status" -ne 0 ]
+    id old-admin
+}
