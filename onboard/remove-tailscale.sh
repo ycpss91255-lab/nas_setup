@@ -10,7 +10,8 @@ usage() {
   bash remove-tailscale.sh      check
 
 會做的事:tailscale down、停用 tailscaled、apt purge tailscale,
-套件來源 /etc/apt/sources.list.d/tailscale.list 與狀態 /var/lib/tailscale 改名為 *.bak-<日期>。
+套件來源 /etc/apt/sources.list.d/tailscale.list 改名為 *.bak-<日期>;
+/var/lib/tailscale(含這台的節點金鑰)直接刪除,不留備份。
 沒有安裝時什麼都不做。
 TXT
     exit "${1:-1}"
@@ -45,8 +46,15 @@ here() {
     log "移除 tailscale"
     if command -v tailscale >/dev/null 2>&1; then run tailscale down || true; fi
     run systemctl disable --now tailscaled || true
-    run env DEBIAN_FRONTEND=noninteractive apt-get purge -y tailscale
-    for f in "$LIST" "$LIST.save" "$STATE"; do move_aside "$f"; done
+    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 purge -y tailscale
+    for f in "$LIST" "$LIST.save"; do move_aside "$f"; done
+    if [ -e "$STATE" ]; then
+        log "刪除 $STATE(節點金鑰)"
+        if [ "$DRY" -eq 0 ]; then
+            find "$STATE" -type f -exec shred -u {} + 2>/dev/null || true
+            rm -rf "$STATE"
+        fi
+    fi
     log "tailscale 已移除。管理網頁上的這台機器請另外刪除。"
 }
 
