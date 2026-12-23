@@ -20,3 +20,13 @@
     grep -qF '%{control:Tmp-String-1}' /repo/radius/conf/policy/wifi
     ! grep -nE '%\{Tmp-String-1\}|request:Tmp-String-1' /repo/radius/conf/policy/wifi
 }
+
+@test "compose 用 name:tag 加 pull_policy: never,版本固定在 images.lock" {
+    cd /repo/radius
+    grep -qxF '    image: freeradius/freeradius-server:3.2.11' compose.yaml
+    grep -qxF '    pull_policy: never' compose.yaml
+    [ "$(awk 'NF {print $1}' images.lock)" = freeradius/freeradius-server:3.2.11 ]
+    digest="$(awk 'NF {print $2}' images.lock)"
+    grep -qF "freeradius/freeradius-server:3.2.11@$digest" make-certs.sh
+    grep -qF "freeradius/freeradius-server:3.2.11@$digest" test-login.sh
+}
