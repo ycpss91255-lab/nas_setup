@@ -72,7 +72,7 @@ here_main() {
         log "換掉 Ubuntu 的套件:${rm[*]}(不 purge,/var/lib/docker 保留;docker 會重啟一次)"
         log "目前在跑的 rootful 容器:$(docker ps --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')"
     fi
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold "${PKGS[@]}" "${rm[@]}" </dev/null \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${PKGS[@]}" "${rm[@]}" </dev/null \
         || die "安裝 docker-ce 失敗"
     systemctl enable --now docker.socket docker.service || die "docker 啟動失敗"
     log "$(hostname) 完成:docker-ce(官方套件)"
