@@ -5,7 +5,7 @@ UBUNTU="${UBUNTU:-24.04}"
 IMAGE="nas-setup-test:${UBUNTU}"
 docker build -q --build-arg "UBUNTU=${UBUNTU}" -t "$IMAGE" test >/dev/null
 if [ $# -eq 0 ]; then
-    mapfile -t files < <(find . -path ./.git -prune -o -name '*.bats' -print | sort)
+    mapfile -t files < <(find . \( -path ./.git -o -path ./onboard \) -prune -o -name '*.bats' -print | sort)
 else
     files=("$@")
 fi

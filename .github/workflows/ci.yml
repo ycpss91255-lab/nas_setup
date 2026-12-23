@@ -1,0 +1,158 @@
+name: ci
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      onboard: ${{ steps.diff.outputs.onboard }}
+      tools: ${{ steps.diff.outputs.tools }}
+      radius: ${{ steps.diff.outputs.radius }}
+      log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
+      monitor: ${{ steps.diff.outputs.monitor }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then base="$GROUP_BASE"; else base="$(git rev-parse HEAD^1)"; fi
+          changed="$(git diff --name-only "$base" HEAD)"
+          mapfile -t files <<<"$changed"
+          printf '  %s\n' "${files[@]}"
+          all=no
+          grep -q '^\.github/' <<<"$changed" && all=yes
+          flag() {
+              local name="$1" entry="$2" dir v=false
+              shift 2
+              if [ -e "$entry" ]; then
+                  if [ "$all" = yes ]; then
+                      v=true
+                  else
+                      for dir in "$@"; do
+                          if grep -q "^$dir/" <<<"$changed"; then v=true; fi
+                      done
+                  fi
+              fi
+              echo "$name=$v" >> "$GITHUB_OUTPUT"
+              echo "$name=$v"
+          }
+          flag onboard onboard/test/run.sh onboard ldap syslog monitor/client
+          flag tools tools/test/run.sh tools
+          flag radius radius/test/run.sh radius
+          flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
+          flag monitor monitor/test/zabbix-alert.sh monitor tools
+
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "22.04"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: bash test/run.sh
+
+  onboard:
+    needs: changes
+    if: needs.changes.outputs.onboard == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "22.04"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: bash onboard/test/run.sh
+
+  tools:
+    needs: changes
+    if: needs.changes.outputs.tools == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash tools/test/run.sh
+
+  radius:
+    needs: changes
+    if: needs.changes.outputs.radius == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/classic-store
+      - run: bash radius/test/run.sh
+
+  log-forwarder:
+    needs: changes
+    if: needs.changes.outputs.log-forwarder == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/classic-store
+      - run: bash log-forwarder/test/run.sh
+      - if: hashFiles('log-forwarder/test/deploy-test.sh') != ''
+        run: bash log-forwarder/test/deploy-test.sh
+
+  monitor:
+    needs: changes
+    if: needs.changes.outputs.monitor == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/classic-store
+      - run: bash monitor/test/zabbix-alert.sh
+
+  ci:
+    if: always()
+    needs: [changes, harness, onboard, tools, radius, log-forwarder, monitor]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          bad="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$RESULTS")"
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
+          if [ -n "$bad" ]; then
+              while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
+              exit 1
+          fi
