@@ -154,8 +154,8 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 `verify` 這一步(或單獨執行 `verify.sh here`)逐項印出 `OK`/`NG`,有 `NG` 時結束碼非零:
 
 - 主機名稱、管理帳號、tailscale 已移除、校時來源是 NAS
-- sssd 執行中、LDAP 網域連線中、查得到 LDAP 帳號
-- NAS 資料夾都已掛載
+- sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
+- NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker 權限符合類別
 - syslog 送出一筆 `onboard-verify` 的測試訊息(要到 NAS 確認收到)
 - 安全檢查(`verify.sh audit`):
@@ -164,6 +164,8 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
   - `NOPASSWD`
 
 遠端執行時，最後再從管理用電腦確認管理帳號能用 key 登入、不接受密碼。
+
+`onboard.sh` 的結束碼:`0` = 完成且驗證通過,`2` = 步驟都完成但驗證有問題,其他 = 某一步失敗。舊的本機帳號還沒移除的機器，安全檢查會列出它們，這是預期的結果，移除舊帳號後再用 `--from verify` 重新驗證。
 
 ## 還沒有腳本的步驟
 
