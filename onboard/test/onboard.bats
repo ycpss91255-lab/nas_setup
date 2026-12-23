@@ -412,6 +412,14 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     grep 'onboard/verify.sh' <<< "$output" | grep -Eq -- '--skip [^ ]*monitor'
 }
 
+@test "onboard:範例設定的 jump 類別也裝 rootless docker" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"install-rootless-docker.sh here"* ]]
+    [[ "$output" != *"install-rootless-docker.sh remove"* ]]
+}
+
 @test "onboard here:--skip 給多次時合併" {
     run h --class cluster --skip syslog --skip docker --skip rootless --from folders
     [ "$status" -eq 0 ]
