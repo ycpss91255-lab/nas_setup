@@ -1,0 +1,86 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    stub systemctl
+    ssh-keygen -q -t ed25519 -N '' -C test-key -f "$T/key"
+    cp -a /etc/ssh/sshd_config "$T/sshd_config.orig"
+}
+teardown() {
+    reset_user
+    rm -f /etc/ssh/sshd_config.d/10-test.conf
+    cat "$T/sshd_config.orig" > /etc/ssh/sshd_config
+    common_teardown
+}
+reset_user() {
+    userdel -r admin-user 2>/dev/null || true
+    groupdel admin-user 2>/dev/null || true
+    rm -f /etc/ssh/sshd_config.d/50-admin-user.conf*
+}
+with() {
+    reset_user
+    printf '%s\n' "$1" > /etc/ssh/sshd_config.d/10-test.conf
+    run bash /repo/onboard/admin-account.sh here --user admin-user --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    echo "$1 -> $status: $output"
+}
+
+@test "sshd-glob:AllowUsers 的 * 與 ? 比對到管理帳號時通過" {
+    with 'AllowUsers adm*'; [ "$status" -eq 0 ]
+    with 'AllowUsers admin?user'; [ "$status" -eq 0 ]
+    with 'AllowUsers *'; [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:DenyUsers 的 ? 比對到管理帳號時擋到" {
+    with 'DenyUsers ad?in-user'; [ "$status" -ne 0 ]
+    [[ "$output" == *"DenyUsers"* ]]
+}
+
+@test "sshd-glob:* 與 ? 要整串比對,不是部分符合" {
+    with 'AllowUsers adm'; [ "$status" -ne 0 ]
+    with 'AllowUsers admin?'; [ "$status" -ne 0 ]
+    with 'DenyUsers *-use'; [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:. 是字面值,不當任意字元" {
+    with 'AllowUsers admin.user'; [ "$status" -ne 0 ]
+    with 'DenyUsers admin.user'; [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:[] 在 sshd 是字面值,不當字元集合" {
+    with 'AllowUsers admin[-]user'; [ "$status" -ne 0 ]
+    [[ "$output" == *"AllowUsers"* ]]
+    with 'DenyUsers admin[-]user'; [ "$status" -eq 0 ]
+    with 'DenyUsers [a]dmin-user'; [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:+() @() 這類延伸樣式在 sshd 是字面值" {
+    with 'AllowUsers +(admin-user)'; [ "$status" -ne 0 ]
+    with 'DenyUsers @(admin-user)'; [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:AllowGroups/DenyGroups 的 * 與 ? 比對群組" {
+    with 'AllowGroups s*'; [ "$status" -eq 0 ]
+    with 'DenyGroups su?o'; [ "$status" -ne 0 ]
+    [[ "$output" == *"DenyGroups"* ]]
+}
+
+@test "sshd-glob:AllowGroups/DenyGroups 的 . 與 [] 是字面值" {
+    with 'AllowGroups su.o'; [ "$status" -ne 0 ]
+    [[ "$output" == *"AllowGroups"* ]]
+    with 'AllowGroups [s]udo'; [ "$status" -ne 0 ]
+    with 'DenyGroups [s]udo'; [ "$status" -eq 0 ]
+    with 'DenyGroups s.do'; [ "$status" -eq 0 ]
+}
+
+@test "sshd-glob:check 也用同一套比對" {
+    reset_user
+    bash /repo/onboard/admin-account.sh here --user admin-user --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    printf 'AllowUsers admin[-]user\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run bash /repo/onboard/admin-account.sh check --user admin-user --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    printf 'AllowUsers adm*\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run bash /repo/onboard/admin-account.sh check --user admin-user --subnet 192.0.2.0/24
+    [ "$status" -eq 0 ]
+}
