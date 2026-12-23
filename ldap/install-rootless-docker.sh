@@ -358,7 +358,7 @@ here_main() {
     write_if_changed "$PROFILE" 644 "$(profile_text)" || true
     [ "$changed" -eq 0 ] || systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     case "$(gpu_kind)" in
-        nvidia|jetson) log "這台有 NVIDIA GPU,$(gpu_hint);沒有改 ${NV_CONF}" ;;
+        nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
     esac
     log "$(hostname) 完成。LDAP 帳號下次啟動 user manager(登入)時配 subuid/subgid、開 linger,第一次執行 docker 時啟動自己的 daemon。"
     log "rootful socket 要另外用 install-docker-access.sh remove 拿掉 LDAP 群組的 ACL"
