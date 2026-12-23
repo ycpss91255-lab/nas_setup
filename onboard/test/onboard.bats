@@ -6,7 +6,7 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
@@ -296,4 +296,64 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run su nobody -s /bin/bash -c "ONBOARD_ROOT=$R bash /repo/onboard/onboard.sh here --config $T/onboard.conf --class cluster --name node-01"
     [ "$status" -ne 0 ]
     [[ "$output" == *"root"* ]]
+}
+
+gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=yes\n' >> "$T/onboard.conf"; sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"; }
+
+@test "onboard here:gpu 類別在 monitor 之後裝 GPU exporter,用預先下載的檔案" {
+    gpu_conf
+    mkdir -p "$T/stage/gpu"
+    run h --class gpu --from monitor --stage "$T/stage"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "monitor/client/install-node-exporter.sh monitor/client/install-gpu-exporter.sh onboard/verify.sh " ]
+    grep -q "^monitor/client/install-gpu-exporter.sh here --src $T/stage/gpu" "$T/log/steps"
+}
+
+@test "onboard here:沒有 GPU 的類別不裝 GPU exporter" {
+    sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
+    run h --class cluster --from monitor
+    [ "$status" -eq 0 ]
+    ! grep -q install-gpu-exporter "$T/log/steps"
+}
+
+@test "onboard here:有預先存好的 node-exporter 映像檔時先 docker load" {
+    sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
+    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
+    stub docker
+    run h --class cluster --from monitor --until monitor --stage "$T/stage"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q "docker load -i $T/stage/node-exporter.tar"
+    grep -q '^monitor/client/install-node-exporter.sh here' "$T/log/steps"
+}
+
+@test "onboard here:驗證帶入 monitor 與 GPU exporter" {
+    gpu_conf
+    run h --class gpu --from verify
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--gpu-exporter'
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -vq -- 'monitor,'
+}
+
+@test "onboard:遠端模式在這台電腦準備 node-exporter 映像檔與 GPU exporter 檔案" {
+    gpu_conf
+    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
+    printf '#!/bin/bash\nset -euo pipefail\nfetch_for() { touch "$1/$2-$3"; }\nMODE=remote\necho should-not-run >&2; exit 9\n' > "$R/monitor/client/install-gpu-exporter.sh"
+    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01
+    echo "$output"
+    calls | grep -q 'docker pull --platform linux/amd64 prom/node-exporter:v0.0.1'
+    calls | grep -q 'docker save -o'
+    grep -q 'stage/node-exporter.tar' "$T/tarlist"
+    grep -q 'stage/gpu/nvidia-x86_64' "$T/tarlist"
+    calls | grep 'onboard/onboard.sh here' | grep -q -- '--stage /tmp/onboard.rd/stage'
+}
+
+@test "onboard:install-gpu-exporter.sh 的 MODE=remote 之前只有設定與函式" {
+    run bash -c 'source <(sed "/^MODE=remote/,\$d" /repo/monitor/client/install-gpu-exporter.sh); declare -F fetch_for get_file nvidia_file >/dev/null && echo defined'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$output" = defined ]
 }

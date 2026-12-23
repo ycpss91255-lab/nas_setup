@@ -148,3 +148,19 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     echo "$output"
     [ "$status" -eq 0 ]
 }
+
+@test "verify:monitor 與 GPU exporter 的埠沒有回應時列為問題" {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --gpu-exporter \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"9100"* ]]
+    [[ "$output" == *"9835"* ]]
+}
+
+@test "verify:monitor 跳過時不檢查 9100" {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit,monitor
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
