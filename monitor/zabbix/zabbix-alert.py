@@ -382,6 +382,9 @@ def remove_old_mail(auth):
 
 def section_syslog(auth, conf):
     host, port = syslog_host(conf)
+    tz = conf.get("SYSLOG_TZ", "+00:00")
+    if not re.fullmatch(r"[+-][0-9]{2}:[0-9]{2}", tz):
+        die("SYSLOG_TZ must look like +08:00 (the NAS time zone; RFC 3164 has no offset)")
     window = conf.get("SYSLOG_RATE_LIMIT", "600")
     if not window.isdigit():
         die("SYSLOG_RATE_LIMIT must be a number of seconds")
@@ -393,7 +396,7 @@ def section_syslog(auth, conf):
         "type": "1", "status": "0", "exec_path": SYSLOG_SCRIPT, "maxattempts": "3",
         "attempt_interval": "10s",
         "parameters": [{"sortorder": str(n), "value": v} for n, v in enumerate(
-            (host, port, window, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
+            (host, port, window, tz, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
         "message_templates": [
             {"eventsource": "0", "recovery": r, "subject": subject, "message": SYSLOG_MESSAGE}
             for r, subject in (("0", "PROBLEM"), ("1", "RECOVERY"))],

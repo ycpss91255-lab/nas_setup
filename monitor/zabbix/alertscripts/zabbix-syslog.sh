@@ -4,8 +4,9 @@ set -u
 host="${1:-}"
 port="${2:-514}"
 window="${3:-600}"
-status="${4:-}"
-body="${5:-}"
+tz="${4:-+00:00}"
+status="${5:-}"
+body="${6:-}"
 state="${ZABBIX_SYSLOG_STATE:-/tmp/zabbix-syslog}"
 
 case "$(printf %s "$host" | tr '[:upper:]' '[:lower:]')" in
@@ -14,6 +15,8 @@ case "$(printf %s "$host" | tr '[:upper:]' '[:lower:]')" in
 esac
 [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || { echo "bad syslog port '$port'" >&2; exit 1; }
 [[ "$window" =~ ^[0-9]+$ ]] || { echo "bad rate limit '$window'" >&2; exit 1; }
+[[ "$tz" =~ ^([+-])([0-9]{2}):([0-9]{2})$ ]] || { echo "bad time zone offset '$tz'" >&2; exit 1; }
+offset=$(( (10#${BASH_REMATCH[2]} * 3600 + 10#${BASH_REMATCH[3]} * 60) * (${BASH_REMATCH[1]}1) ))
 
 field() { printf '%s\n' "$body" | sed -n "s/^$1=//p" | head -n 1 | tr -d '\r"' ; }
 zhost="$(field host)"
@@ -40,7 +43,7 @@ case "$status" in
     *) echo "unknown status '$status'" >&2; exit 1 ;;
 esac
 
-line="<27>1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $(hostname) zabbix-alert - - - $status host=\"$zhost\" trigger=\"$trigger\" severity=$severity event=$event"
+line="<27>$(date -u -d "@$((now + offset))" '+%b %e %H:%M:%S') zabbix zabbix-alert: $status host=\"$zhost\" trigger=\"$trigger\" severity=$severity event=$event"
 timeout 10 bash -c 'printf "%s\n" "$1" > "/dev/tcp/$2/$3"' _ "$line" "$host" "$port" || { echo "cannot send to $host:$port" >&2; exit 1; }
 
 if [ "$status" = PROBLEM ]; then
