@@ -31,7 +31,7 @@
 #   --scan-user NAME       查詢用的 LDAP 帳號,預設 ldap-reader(不用再問)
 #   --domain DOMAIN        LDAP 網域
 #   --host [USER@]IP       目標機器與本機管理員,可重複或用逗號 a,b,c
-#   --ldap-admin NAME      第 2、3 步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
+#   --ldap-admin NAME      第 2 步以後每一步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
 #                          只要能登入這些機器並有 sudo(屬於 --sudo-groups 的群組)
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組(交給 install-sssd-ldap.sh),預設用選單勾選
@@ -62,7 +62,7 @@ CFG_NAS=""                    # --nas,例如 192.168.1.10
 CFG_SCAN_USER="ldap-reader"    # --scan-user,查詢帳號
 CFG_DOMAIN=""                 # --domain,例如 example.com
 CFG_HOSTS=""                  # --host,本機管理員@IP,例如 admin@192.168.1.21,admin@192.168.1.22
-CFG_LDAP_ADMIN=""             # --ldap-admin,第 2、3 步登入用、有 sudo 的 LDAP 帳號
+CFG_LDAP_ADMIN=""             # --ldap-admin,第 2 步以後登入用、有 sudo 的 LDAP 帳號
 CFG_ALLOW_GROUPS=""           # --allow-groups,例如 lab-admins,lab-users;空白 = 選單
 CFG_SUDO_GROUPS=""            # --sudo-groups,例如 lab-admins;none = 不給;空白 = 選單
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
@@ -191,7 +191,7 @@ if [ ${#HOSTS[@]} -eq 0 ]; then
         read -rp "還要加其他機器嗎?[y/N] " a; [[ "$a" =~ ^[Yy]$ ]] || break
     done
 fi
-[ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2、3 步登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
+[ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2 步以後登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
 valid_name "$LDAP_ADMIN" || die "LDAP 帳號不正確:$LDAP_ADMIN"
 if [ -n "$MERGE" ]; then
     IFS=',' read -ra _mg <<< "$MERGE"
