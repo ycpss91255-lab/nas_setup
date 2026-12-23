@@ -37,9 +37,18 @@ source_container() {
 received() { dc exec -T receiver cat /data/raw.log 2>/dev/null || true; }
 line_of() { received | tr -d '\r' | grep -a -- "$1" || true; }
 count_of() { line_of "$1" | grep -c . || true; }
-pri_of() { line_of "$1" | head -n1 | sed -n 's/^.*<\([0-9]*\)>1 .*$/\1/p'; }
-host_of() { line_of "$1" | head -n1 | sed -n 's/^.*<[0-9]*>1 [^ ]* \([^ ]*\) .*$/\1/p'; }
-app_of() { line_of "$1" | head -n1 | sed -n 's/^.*<[0-9]*>1 [^ ]* [^ ]* \([^ ]*\) .*$/\1/p'; }
+HDR='<\([0-9]*\)>\([A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]\) \([^ ]*\) \([^ :]*\): '
+field_of() { line_of "$1" | head -n1 | sed -n "s/^${HDR}.*\$/\\$2/p"; }
+pri_of() { field_of "$1" 1; }
+time_of() { field_of "$1" 2; }
+host_of() { field_of "$1" 3; }
+app_of() { field_of "$1" 4; }
+local_time_ok() {
+    local t now
+    t="$(date -d "$(time_of "$1")" +%s 2>/dev/null)" || { echo no; return; }
+    now="$(date +%s)"
+    [ $((now - t)) -lt 600 ] && [ $((t - now)) -lt 600 ] && echo yes || echo no
+}
 wait_for() {
     for _ in $(seq 1 90); do
         local missing=0 m
@@ -143,6 +152,10 @@ done
 check "主機名稱是容器名稱" "$PFX-db" "$(host_of MARK-PG-ERR)"
 check "程式名稱也是容器名稱" "$PFX-db" "$(app_of MARK-PG-ERR)"
 check "主機名稱是容器名稱(DNS)" "$PFX-dns" "$(host_of MARK-DNS-INFO)"
+check "時間是本機時間(和其他節點一樣),不是 UTC" yes "$(local_time_ok MARK-PG-ERR)"
+check "時間是本機時間(DNS)" yes "$(local_time_ok MARK-DNS-INFO)"
+check "訊息沒有 UTF-8 BOM" 0 "$(received | grep -ac $'\xef\xbb\xbf' || true)"
+check "訊息直接接在「容器名稱: 」之後" yes "$(line_of MARK-DNS-INFO | grep -q " $PFX-dns $PFX-dns: \\[INFO\\] plugin/reload" && echo yes || echo no)"
 check "訊息不帶結尾換行或 JSON" yes "$(line_of MARK-DNS-INFO | grep -q 'SHA512 = MARK-DNS-INFO$' && echo yes || echo no)"
 check "不在名單的專案不轉送" 0 "$(count_of MARK-EXCLUDED)"
 check "不轉送自己的紀錄" 0 "$(received | grep -ac ' nas-setup-log-forwarder-test ' || true)"
