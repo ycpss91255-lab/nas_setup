@@ -1,0 +1,140 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    stub systemctl
+    for f in sudoers subuid subgid nsswitch.conf; do cp -a "/etc/$f" "$T/$f.orig"; done
+    sed -i '/^%admin[[:space:]]/d' /etc/sudoers
+    useradd -m -u 2000 alice
+    grep -q '^alice:' /etc/subuid || echo 'alice:200000:65536' >> /etc/subuid
+    grep -q '^alice:' /etc/subgid || echo 'alice:200000:65536' >> /etc/subgid
+}
+teardown() {
+    userdel -r alice 2>/dev/null || true
+    groupdel admin 2>/dev/null || true
+    find /etc/sudoers.d -mindepth 1 ! -name README -delete
+    for f in sudoers subuid subgid nsswitch.conf; do cat "$T/$f.orig" > "/etc/$f"; done
+    rm -rf /root/backup-*
+    common_teardown
+}
+s() { bash /repo/onboard/cleanup-orphans.sh "$@"; }
+put() { printf '%s\n' "${@:2}" > "/etc/sudoers.d/$1"; chmod 0440 "/etc/sudoers.d/$1"; }
+
+@test "cleanup-orphans:沒有孤兒時 check 成功" {
+    put 50-alice 'alice ALL=(ALL) ALL'
+    run s check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "cleanup-orphans:整檔都指向不存在帳號的 sudoers.d 檔移走並備份" {
+    put 50-old-admin 'old-admin ALL=(ALL) NOPASSWD: ALL'
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"50-old-admin"* ]]
+    [[ "$output" == *"old-admin"* ]]
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/sudoers.d/50-old-admin ]
+    grep -rq 'old-admin ALL' /root/backup-*/
+    visudo -c
+    run s check
+    [ "$status" -eq 0 ]
+}
+
+@test "cleanup-orphans:同一檔只刪孤兒行,其他行留著" {
+    put 60-mixed '# team rules' 'Defaults:alice !lecture' 'alice ALL=(ALL) ALL' '%old-team ALL=(ALL) ALL' 'bob ALL=(ALL) NOPASSWD: ALL' 'User_Alias OPS = alice'
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"%old-team"* ]]
+    [[ "$output" == *"bob"* ]]
+    run s here
+    [ "$status" -eq 0 ]
+    grep -qx 'alice ALL=(ALL) ALL' /etc/sudoers.d/60-mixed
+    grep -qx '# team rules' /etc/sudoers.d/60-mixed
+    grep -qx 'Defaults:alice !lecture' /etc/sudoers.d/60-mixed
+    grep -qx 'User_Alias OPS = alice' /etc/sudoers.d/60-mixed
+    ! grep -q 'old-team' /etc/sudoers.d/60-mixed
+    ! grep -q '^bob' /etc/sudoers.d/60-mixed
+    [ "$(stat -c %a /etc/sudoers.d/60-mixed)" = 440 ]
+}
+
+@test "cleanup-orphans:檔名含 . 的 sudoers.d 檔分開報告,不動" {
+    put 70-old.conf 'old-admin ALL=(ALL) ALL'
+    run s check
+    echo "$output"
+    [[ "$output" == *"70-old.conf"* ]]
+    [[ "$output" == *"不會載入"* ]]
+    run s here
+    [ "$status" -eq 0 ]
+    grep -qx 'old-admin ALL=(ALL) ALL' /etc/sudoers.d/70-old.conf
+}
+
+@test "cleanup-orphans:visudo 檢查失敗時還原" {
+    put 60-mixed 'alice ALL=(ALL) ALL' 'bob ALL=(ALL) ALL'
+    cp -a /etc/sudoers.d/60-mixed "$T/before"
+    stub visudo 'exit 1'
+    run s here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"還原"* ]]
+    cmp /etc/sudoers.d/60-mixed "$T/before"
+}
+
+@test "cleanup-orphans:subuid/subgid 刪掉不存在帳號的行" {
+    echo 'old-admin:400000:65536' >> /etc/subuid
+    echo 'old-admin:400000:65536' >> /etc/subgid
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"subuid"* ]]
+    run s here
+    [ "$status" -eq 0 ]
+    ! grep -q '^old-admin:' /etc/subuid
+    ! grep -q '^old-admin:' /etc/subgid
+    grep -q '^alice:' /etc/subuid
+    grep -q '^alice:' /etc/subgid
+    grep -q '^old-admin:' /root/backup-*/subuid
+}
+
+@test "cleanup-orphans:admin 群組不存在時刪 /etc/sudoers 的 %admin" {
+    cat "$T/sudoers.orig" > /etc/sudoers
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"%admin"* ]]
+    run s here
+    [ "$status" -eq 0 ]
+    ! grep -q '^%admin' /etc/sudoers
+    grep -q '^%sudo' /etc/sudoers
+    grep -q '^root' /etc/sudoers
+    visudo -c
+}
+
+@test "cleanup-orphans:admin 群組存在時 %admin 留著" {
+    cat "$T/sudoers.orig" > /etc/sudoers
+    groupadd admin
+    run s here
+    [ "$status" -eq 0 ]
+    grep -q '^%admin' /etc/sudoers
+}
+
+@test "cleanup-orphans:--dry-run 不改任何東西" {
+    put 50-old-admin 'old-admin ALL=(ALL) ALL'
+    echo 'old-admin:400000:65536' >> /etc/subuid
+    run s here --dry-run
+    [ "$status" -eq 0 ]
+    [ -e /etc/sudoers.d/50-old-admin ]
+    grep -q '^old-admin:' /etc/subuid
+    ! ls -d /root/backup-* 2>/dev/null
+}
+
+@test "cleanup-orphans:有用 sss 但 sssd 沒在跑時拒絕" {
+    sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss/' /etc/nsswitch.conf
+    stub systemctl 'exit 3'
+    put 50-old-admin 'old-admin ALL=(ALL) ALL'
+    run s here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"sssd"* ]]
+    [ -e /etc/sudoers.d/50-old-admin ]
+}
