@@ -15,7 +15,7 @@
 # 會做的事:
 #   - 停用登入時建立資料夾與連結的 PAM 設定
 #   - 卸載 /mnt/nas/ 底下的資料夾,從 /etc/fstab 拿掉
-#   - 刪除 /home 底下指向 /mnt/nas/ 的連結(只刪連結本身)
+#   - 刪除 /home 底下指向 /mnt/nas/ 的連結(只刪連結本身,含 --remove-shared 拿掉的舊連結)
 # 不會做的事:刪除 NAS 上的任何資料、移除 nfs-common。
 #
 # 參數
@@ -93,12 +93,12 @@ remove_here() {
     # links in homes that point into the mounts (only the link itself)
     if [ -f "$CONF" ]; then
         while read -r kind f r; do
-            case "$kind" in personal|shared) ;; *) continue ;; esac
+            case "$kind" in personal|shared) ;; retired) r="$f"; f="" ;; *) continue ;; esac
             for d in /home/*/; do
                 d="${d%/}"
                 [ -L "$d/$r" ] || continue
                 t="$(readlink "$d/$r")"
-                if [ "$t" = "$MNT_BASE/$f" ] || [[ "$t" == "$MNT_BASE/$f/"* ]]; then
+                if { [ -z "$f" ] && [[ "$t" == "$MNT_BASE/"* ]]; } || [ "$t" = "$MNT_BASE/$f" ] || [[ "$t" == "$MNT_BASE/$f/"* ]]; then
                     rm -f "$d/$r" && log "刪除連結 $d/$r"
                 fi
             done

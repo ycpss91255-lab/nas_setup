@@ -44,7 +44,7 @@
 7. **`homes`**:控制台 → 權限 → 共用資料夾 → `homes`
    - 屬性:勾「目前僅允許管理者群組存取資源回收筒」。需要重啟檔案服務。
    - NAS 管理員自己的家目錄：拿掉群組 `everyone` 那一條。
-8. **`share`**:建立共用資料夾 `share`,放在 HDD 鏡像的儲存池，開快照。
+8. **`lab-share`、`public-share`**:建立這兩個共用資料夾，放在 HDD 鏡像的儲存池，開快照;`lab-share` 只給伺服器層、隱藏,`public-share` 給所有 LDAP 使用者(見 [README 三層資料夾](README.md#三層資料夾))。
    - 通訊協定權限:administrators 讀寫、Domain Users 讀寫、guest 禁止。
    - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone。它在畫面上方清單看不到，但權限是完整讀寫。
 9. **隱藏快照資料夾**:儲存與快照總管 → 快照 → 全域設定，關閉「各共用資料夾中的快照資料夾」。
@@ -54,7 +54,7 @@
 
 ### 1-B. 新增節點(每台做一次)
 
-1. **NAS 網頁**:`homes`、`share` 各自的「編輯權限 → NFS 主機存取」加上新節點的 IP。
+1. **NAS 網頁**:`homes`、`lab-share`、`public-share` 各自的「編輯權限 → NFS 主機存取」加上新節點的 IP。
    - 設定:`sys`、讀寫、secure、Squash 僅根使用者。
    - 之後改成整個節點網段的話，這步就不用每台做。
 2. **節點本身**:Ubuntu / Debian,能用密碼 SSH 登入，有一個能 sudo 的本機管理員。
@@ -79,7 +79,7 @@
 |---|---|---|---|
 | 1 | `install-sssd-ldap.sh` | 本機管理員 | LDAP 登入、可登入群組、sudo 群組 |
 | 2 | `fix-local-uid.sh` | 能 sudo 的 LDAP 帳號 | 本機帳號改號，之後新增的本機帳號從 5000 起(見[補充](#補充單獨調整本機帳號-uid)) |
-| 3 | `install-nas-folders.sh` | 同上 | `~/nas-home`、`~/nas-share` |
+| 3 | `install-nas-folders.sh` | 同上 | `~/nas-home`、`~/nas-lab-share`、`~/nas-public-share` |
 | 4 | `../syslog/install-syslog.sh` | 同上 | 重要紀錄送到 NAS、時區 Asia/Taipei |
 | 5 | `../monitor/client/install-node-exporter.sh` | 同上 | 資源監控的 docker 容器 `nas-node-exporter` |
 | 6 | `install-docker-access.sh` | 同上 | 所有 LDAP 帳號(`Domain Users`)直接用 docker |
@@ -165,14 +165,15 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 |---|---|---|
 | 帳號、群組 | NAS「LDAP 伺服器」 | 所有節點共用同一套帳號 |
 | `~/nas-home` | NAS `homes/<帳號>` | 每人一個，只有本人能用;等於 NAS 網頁上的 `home` |
-| `~/nas-share` | NAS `share` | 所有 LDAP 帳號共用 |
+| `~/nas-lab-share` | NAS `lab-share` | 伺服器使用者共用 |
+| `~/nas-public-share` | NAS `public-share` | 所有 LDAP 帳號共用 |
 | 節點上的設定 | sssd、`/etc/fstab`、PAM | 由腳本安裝，NFS 4.1 自動掛載到 `/mnt/nas/` |
 
-| 帳號 | 節點登入 | `~/nas-home` | `~/nas-share` | NAS 網頁 |
-|---|---|---|---|---|
-| LDAP 帳號(可登入群組) | ✓ | 自己的 | ✓ | `home`、`share` |
-| 節點本機帳號、root | ✓(只限該台) | — | ✗ | — |
-| NAS 管理員 | — | — | — | 全部 |
+| 帳號 | 節點登入 | `~/nas-home` | `~/nas-lab-share` | `~/nas-public-share` | NAS 網頁 |
+|---|---|---|---|---|---|
+| LDAP 帳號(可登入群組) | ✓ | 自己的 | ✓ | ✓ | `home`、`lab-share`、`public-share` |
+| 節點本機帳號、root | ✓(只限該台) | — | ✗ | ✗ | — |
+| NAS 管理員 | — | — | — | — | 全部 |
 
 ### 改名
 
@@ -193,7 +194,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 
 ### NAS 重開機或斷線
 
-- 節點上讀寫 `~/nas-home`、`~/nas-share` 的程式會停住，NAS 回來後自動繼續，資料不會壞。
+- 節點上讀寫 `~/nas-home` 與共用資料夾的程式會停住，NAS 回來後自動繼續，資料不會壞。
 - 本機帳號照常登入;LDAP 帳號多等幾秒，用離線快取登入(曾經登入過的人才行)。
 
 ### 疑難排解(在節點上執行)

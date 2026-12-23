@@ -144,7 +144,7 @@ step_cmd() {
     local sudo_g personal shared p
     sudo_g="$(cls SUDO)"; [ "$sudo_g" != none ] || sudo_g=""
     personal="$(cls PERSONAL "$(cfg PERSONAL homes:nas-home)")"
-    shared="$(cls SHARED "$(cfg SHARED share:nas-share)")"
+    shared="$(cls SHARED "$(cfg SHARED lab-share:nas-lab-share,public-share:nas-public-share)")"
     CMD=(); PRE=()
     case "$1" in
         hostname)  CMD=(onboard/hostname.sh here --name "$NAME") ;;
