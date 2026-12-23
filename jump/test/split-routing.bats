@@ -222,7 +222,7 @@ s() { bash "$SR" "$@"; }
     calls | grep -q 'systemd-run --unit=lab-split-rollback --on-active=10min'
     calls | grep -q 'systemctl enable --now lab-egress.service'
     calls | grep -q 'netplan generate'
-    calls | grep -q 'nmcli connection up corp-con'
+    calls | grep -q 'nmcli device reapply corp0'
     calls | grep -q 'nmcli connection modify up-con ipv4.never-default no ipv4.route-metric 50 ipv4.ignore-auto-dns yes ipv4.dns 203.0.113.53 ipv4.dns-search ~.'
     calls | grep -q 'nmcli connection up lab-con'
 }
@@ -604,4 +604,23 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     [ "$status" -eq 0 ]
     [ -s $R/etc/ssh/sshd_config.d/50-admin-user.conf ]
     calls | grep -q 'systemctl reload ssh'
+}
+
+@test "split-routing:netplan 依公司側位址選路由(CORP_ADDR、SRC_TABLE、SRC_PRIORITY)" {
+    set_conf CORP_ADDR 203.0.113.2
+    set_conf SRC_TABLE 218
+    set_conf SRC_PRIORITY 214
+    s render --config "$CONF" --out "$T/out"
+    y="$T/out/60-lab-split.yaml"
+    grep -A2 -- '- to: default' "$y" | grep -q 'table: 218'
+    grep -A2 -- '- from: 203.0.113.2$' "$y" | grep -q 'table: 218'
+    grep -A2 -- '- from: 203.0.113.2$' "$y" | grep -q 'priority: 214'
+}
+
+@test "split-routing:SRC_TABLE 不能和 TABLE 相同" {
+    set_conf CORP_ADDR 203.0.113.2
+    set_conf SRC_TABLE 217
+    run s render --config "$CONF" --out "$T/out"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SRC_TABLE"* ]]
 }

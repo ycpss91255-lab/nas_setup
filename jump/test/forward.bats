@@ -148,3 +148,27 @@ corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp
     [ "${after:-0}" -gt "${before:-0}" ]
     labping 198.51.100.10
 }
+
+@test "forward:公司側位址的回程固定走公司側,其他流量仍走上行" {
+    set_conf CORP_ADDR 203.0.113.2
+    set_conf SRC_TABLE 218
+    set_conf SRC_PRIORITY 214
+    s render --config "$CONF" --out "$T/out"
+    nft -f "$T/out/lab-egress.nft"
+    s load --config "$CONF"
+    uplink_up
+    ip -n corp addr add 203.0.113.240/32 dev lo
+    y="$T/out/60-lab-split.yaml"
+    from="$(awk '/- from: /{f=$3} /table: 218/{if (f) {t=1}} t && /priority:/{print f; exit}' "$y")"
+    prio="$(grep -A2 -- "- from: $from\$" "$y" | awk '/priority:/{print $2}')"
+    via="$(grep -B2 'table: 218' "$y" | awk '/via:/{print $2; exit}')"
+    [ "$from" = 203.0.113.2 ] && [ -n "$prio" ] && [ -n "$via" ]
+    ip route add default via "$via" dev corp0 table 218
+    ip rule add from "$from" lookup 218 priority "$prio"
+    ok=0
+    ip route get 203.0.113.240 from 203.0.113.2 | grep -q 'dev corp0' && ip netns exec corp ping -c1 -W1 -I 203.0.113.240 203.0.113.2 >/dev/null && ok=1
+    ip rule del priority "$prio"; ip route flush table 218
+    [ "$ok" = 1 ]
+    ip route get 203.0.113.200 | grep -q 'dev up0'
+    ip route get 203.0.113.200 from 192.0.2.21 iif labx0 | grep -q 'dev up0'
+}
