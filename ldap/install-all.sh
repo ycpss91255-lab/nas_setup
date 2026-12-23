@@ -20,7 +20,7 @@
 #   不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
 #
 # 執行前在 NAS 網頁先做:把新節點的 IP 加進 homes、share 的 NFS 主機存取
-# (之後若改成整個節點網段,這步就不用每台做);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
+# (一台一台列節點的 IP,不要開放整個網段);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
 #
 # 用法(在你自己的電腦上執行):
 #   bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
