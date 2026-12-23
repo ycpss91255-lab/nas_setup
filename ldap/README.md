@@ -20,6 +20,7 @@
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
 - [install-nas-folders](#install-nas-folders)
+  - [三層資料夾](#三層資料夾)
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
   - [目標機器上做了什麼](#目標機器上做了什麼)
   - [移除](#移除-1)
@@ -179,14 +180,41 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 LDAP 使用者登入後,家目錄裡直接有 NAS 上的資料夾(NFS 4.1 即時存取,不是同步)。先跑過 `install-sssd-ldap.sh`,每台機器跑一次。
 
 ```sh
-bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home --shared share:nas-share \
+bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
+     --shared lab-share:nas-lab-share --shared public-share:nas-public-share \
      --host <SSH_USER>@<HOST_IP>
 ```
 
 | 參數 | 使用者看到的 | NAS 上 |
 |---|---|---|
 | `--personal homes:nas-home` | `~/nas-home`(只有本人能用,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
-| `--shared share:nas-share` | `~/nas-share`(大家共用) | `share` 本身,權限由 NAS 決定 |
+| `--shared lab-share:nas-lab-share` | `~/nas-lab-share`(伺服器使用者共用) | `lab-share` 本身,權限由 NAS 決定 |
+| `--shared public-share:nas-public-share` | `~/nas-public-share`(所有人共用) | `public-share` 本身,權限由 NAS 決定 |
+
+不帶 `--personal`/`--shared` 時預設就是上面三組,掛在 `/mnt/nas/homes`、`/mnt/nas/lab-share`、`/mnt/nas/public-share`。
+
+### 三層資料夾
+
+| 資料夾 | 誰能用 | 說明 |
+|---|---|---|
+| 個人家目錄(`homes`) | 只有本人 | 別人看不到內容 |
+| `lab-share` | 只有伺服器層(能登入實驗室主機的群組)與管理者,可讀寫 | 內部資料(連線設定、安裝腳本等);一般使用者在 SMB 列表上看不到這個資料夾 |
+| `public-share` | 所有 LDAP 使用者可讀寫 | 對外共用,不放內部資料 |
+
+實際對應的群組只設定在 NAS 上,這裡不列。NFS 只看 uid/gid(`sec=sys`),所以伺服器上的權限靠 LDAP 群組編號與 NAS 的 ACL 一致。
+
+**舊的 `share` 改名成 `lab-share`**:NAS 上原本的 `share`(內部資料)原地改名為 `lab-share`,另外新建空的 `public-share`。主機上重跑:
+
+```sh
+sudo bash install-nas-folders.sh install --nas <NAS_IP> --personal homes:nas-home \
+     --shared lab-share:nas-lab-share --shared public-share:nas-public-share \
+     --extra-link lab-share:nas-share --remove-shared share --yes
+```
+
+- 卸載 `/mnt/nas/share`、從 fstab 拿掉,改掛三個資料夾。
+- `--extra-link lab-share:nas-share`:`~/nas-share` 暫時保留成相容連結,指到 `/mnt/nas/lab-share`(和 `~/nas-lab-share` 同一個地方,也就是原本 share 的內容),使用者下次登入時自動改指。不帶任何對應參數時預設就有這個連結。
+- 之後要拿掉相容連結:重跑時不給 `--extra-link`(要給其他對應參數),或 `remove-nas-folders.sh` 整組移除。
+- `--remove-shared <NAS 資料夾>` 一般用法:拿掉一個共用對應,卸載並從 fstab 拿掉,其他對應保留;使用者下次登入時刪除指向 `/mnt/nas/` 的舊連結。只給 `--remove-shared` 時不套用預設的對應。
 
 兩種都可以重複指定,家目錄內路徑可以多層(例如 `work/nas`)。
 
@@ -208,22 +236,22 @@ sudo gpasswd -d <帳號> users
 
 **改對應**:再執行一次並給新的對應即可,同一個家目錄內路徑以新的為準;原本由腳本建立、指向 `/mnt/nas/` 下別處的連結,使用者下次登入時自動改指;不再使用的掛載會自動停用移除。
 
-`--shared` 只在登入時建立連結 `~/nas-share -> /mnt/nas/share`,不用碰 NAS,NAS 斷線時也照樣建立。
+`--shared` 只在登入時建立連結(例如 `~/nas-lab-share -> /mnt/nas/lab-share`),不用碰 NAS,NAS 斷線時也照樣建立。
 
 再執行一次可以加新的資料夾(原本的保留)或換 NAS 位址;NAS 只改允許的 IP 時不用重跑。
 
 ## NAS 端要先做(網頁)
 
-1. 建共用資料夾(`--personal` 用 NAS 內建的 `homes`,要先在控制台啟用家目錄;`--shared` 例如 `share`)
+1. 建共用資料夾(`--personal` 用 NAS 內建的 `homes`,要先在控制台啟用家目錄;`--shared` 例如 `lab-share`、`public-share`)
 2. NFS 主機存取:開放這些機器,`sys`、讀寫、Squash 僅根使用者
 3. `homes` 的屬性勾「目前僅允許管理者群組存取資源回收筒」(套用時檔案服務會短暫重啟),不然 `@Recycle` 經 NFS 所有人可讀寫
 4. NAS 本機帳號的家目錄(例如 `homes/<管理員>`)拿掉群組 `everyone`(編號 100)那條;它可以穿過去進到 `.Qsync`,而 `.Qsync` 預設所有人可讀寫。`homes` 最上層的 ACL 網頁不能改,所以節點上 `ls /mnt/nas/homes` 會看到大家的名稱(進不去)
-5. `--shared` 的資料夾:只給 `Domain Users`(所有 LDAP 使用者)讀寫,**刪掉預設的 Everyone**(獨立權限 → Windows 特殊權限;上方清單看不到它,預設是完整讀寫)
+5. `--shared` 的資料夾:依上面三層設定(`lab-share` 只給伺服器層的群組、隱藏;`public-share` 給所有 LDAP 使用者),**刪掉預設的 Everyone**(獨立權限 → Windows 特殊權限;上方清單看不到它,預設是完整讀寫)
 
 ## 目標機器上做了什麼
 
 - 安裝 `nfs-common`
-- `/etc/fstab` 加一段 `# BEGIN nas-folders` … `# END nas-folders`(`nfs4 vers=4.1,hard,_netdev,nofail,x-systemd.automount`)
+- `/etc/fstab` 加一段 `# BEGIN nas-folders` … `# END nas-folders`(`nfs4 vers=4.1,hard,nosuid,nodev,_netdev,nofail,x-systemd.automount`)
 - `/etc/nas-folders.conf`:對應設定
 - `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後)
 
@@ -281,7 +309,7 @@ bash install-all.sh ... --merge-to-ldap <NAME>               # 或整套流程,�
 
 ## 新節點的順序
 
-先在 NAS 網頁把新節點的 IP 加進 `homes`、`share` 的 NFS 主機存取,然後一次跑完:
+先在 NAS 網頁把新節點的 IP 加進 `homes`、`lab-share`、`public-share` 的 NFS 主機存取,然後一次跑完:
 
 ```sh
 bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
@@ -292,7 +320,7 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
 2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP,這步失敗就停止
-3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared share:nas-share`
+3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
 6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
