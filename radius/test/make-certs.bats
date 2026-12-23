@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 
 setup() {
+    [ -f "${RADIUS_TEST_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡跑"
+    [ ! -e /out ] && [ ! -L /out ] || skip "/out 已經存在，不動它"
     T="$(mktemp -d)"
     OUT="$T/certs"
     export REAL_OPENSSL
@@ -38,10 +40,17 @@ EOF
     export FAIL_MV_DONE="$T/mv-failed"
     chmod +x "$T/bin/"*
     PATH="$T/bin:$PATH"
+    SETUP_DONE=1
 }
 
 teardown() {
-    rm -rf "$T" /out
+    [ "${SETUP_DONE:-}" = 1 ] || return 0
+    case "${T:-}" in
+        /tmp/tmp.*) ;;
+        *) return 0 ;;
+    esac
+    [ ! -L /out ] || case "$(readlink /out)" in "$T"/*) rm -f /out ;; esac
+    rm -rf "$T"
 }
 
 certs() { bash /repo/radius/make-certs.sh --out "$OUT" "$@"; }
