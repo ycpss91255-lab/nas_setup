@@ -365,3 +365,15 @@ sshd_in() {
     getent passwd bob
     [ -d /home/old-admin ]
 }
+
+@test "fleet:類別打錯時連線前就停止,結束碼 1" {
+    fx host-a
+    printf 'SUBNET=192.0.2.0/24\nADMIN_USER=admin-user\nCLASS_gpu_ALLOW=grp-a\n' > "$T/onboard.conf"
+    run f --config "$T/onboard.conf" --hosts host-a:gpuu
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"gpuu"* ]]
+    [ -z "$(calls)" ]
+    run f --config "$T/onboard.conf" --hosts host-a:gpuu --dry-run
+    [ "$status" -eq 1 ]
+}
