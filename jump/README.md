@@ -25,7 +25,7 @@
 | `inet lab_split` | `lab-split.service`、網卡換名時 | 只看從實驗室網卡進來的轉送:已建立的連線、實驗室內互轉放行;IPv6、舊網段拒絕;往 `CORP_IF` 只放行 `corp_static` 或有 `MARK` 的封包;往 `UPLINK_IF` 放行;其他拒絕 |
 | `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 擋 `GUARD_TCP_PORTS`/`GUARD_UDP_PORTS`;`UPLINK_IF` 只收已建立的連線與 DHCP 回覆;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
 
-- `lab-egress.service` 失敗時(例如規則檔壞掉)由 `OnFailure=` 啟動 `lab-egress-failsafe.service`:載入最小的 `inet lab_failsafe`,所有往 `CORP_IF` 的轉送與本機封包都丟掉(只放行 DHCP);連這個都載入失敗就把 `CORP_IF` 關掉。這時公司網段也連不到，修好後重跑 `here`(會刪掉 `lab_failsafe`)。
+- `lab-egress.service` 失敗時(例如規則檔壞掉)由 `OnFailure=` 啟動 `lab-egress-failsafe.service`:載入最小的 `inet lab_failsafe`,所有往 `CORP_IF` 的轉送與本機封包都丟掉(只放行 DHCP);連這個都載入失敗就把 `CORP_IF` 關掉。這時公司網段也連不到，修好後重跑 `here`:會停掉備援 unit、刪掉 `lab_failsafe`,之後 `lab_egress` 再失敗時備援仍會觸發。
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
 - 實驗室網卡依 `LAB_MAC` 找出目前的名稱(USB 網卡會換名),網卡換名時由 NetworkManager dispatcher 重新載入 `lab_split`,同時重寫 `LAB_DHCP_CONF`(`no-dhcp-interface=` 目前名稱與舊名稱,讓 NM 的 shared 模式不在實驗室發 DHCP;內容相同時不改寫)。
 - 公司網域(`CORP_DOMAIN`)由 NM 的 dnsmasq 轉給 `CORP_DNS`,回答的 A 紀錄寫進 `lab_egress` 的 `corp_dyn`;其他名稱有 `NAS_IP` 時轉給 NAS 的 DNS(不寫入 `corp_dyn`),沒有就回 REFUSED。`corp_dyn` 放在 `lab_egress`,`lab_split` 重載不會清空它。
@@ -123,6 +123,7 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf --takeover
 ```
 
 - 同名的 unit(`lab-egress`、`lab-guard`、`lab-split`)與 dispatcher 會直接換成新版，原檔備份到狀態目錄。
+- `/etc/default/lab-split` 留在原位(上行監控也會讀它)。symlink 只搬走連結，不改它指向的檔案。
 - 接手後如果套用失敗而還原，舊檔不會自動放回去;需要的話從 `legacy-<時間>` 手動搬回。
 
 ## 還原

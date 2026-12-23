@@ -47,7 +47,7 @@ DNSMASQ_DIR="$R/etc/NetworkManager/dnsmasq-shared.d"
 DNS_FILE="$DNSMASQ_DIR/corp-dns.conf"
 DISPATCHER="$R/etc/NetworkManager/dispatcher.d/90-lab-split"
 RUN_NFT="$R/run/lab-split.nft"
-LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared.d/company-only.conf /etc/default/lab-split /usr/local/lib/lab-split/lab-split-load.sh /usr/local/lib/lab-split/lab-if.sh /usr/local/lib/lab-split/check-nft-ifaces.sh /usr/local/lib/lab-split/uplink-check.sh /usr/local/lib/lab-split/lab-split.nft.in /usr/local/sbin/lab-split-rollback /usr/local/sbin/lab-split-confirm /usr/local/sbin/lab-split-verify"
+LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared.d/company-only.conf /usr/local/lib/lab-split/lab-split-load.sh /usr/local/lib/lab-split/lab-if.sh /usr/local/lib/lab-split/check-nft-ifaces.sh /usr/local/lib/lab-split/uplink-check.sh /usr/local/lib/lab-split/lab-split.nft.in /usr/local/sbin/lab-split-rollback /usr/local/sbin/lab-split-confirm /usr/local/sbin/lab-split-verify"
 
 KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
@@ -451,7 +451,7 @@ takeover_legacy() {
         [ -n "$f" ] || continue
         install -d -m 0700 "$dst$(dirname "${f#"$R"}")"
         mv "$f" "$dst${f#"$R"}"
-        chmod a-x "$dst${f#"$R"}"
+        [ -L "$dst${f#"$R"}" ] || chmod a-x "$dst${f#"$R"}"
         log "舊版檔案 $f 移到 $dst${f#"$R"}"
     done < <(legacy_files)
 }
@@ -573,6 +573,8 @@ cmd_here() {
     systemd-run --unit=lab-split-rollback --on-active="${ROLLBACK_MIN}min" "$LIB_SCRIPT" remove --config "$ETC_CONF"
     systemctl enable --now lab-egress.service
     nft -f "$NFT_DIR/lab-egress.nft"
+    try systemctl stop lab-egress-failsafe.service
+    try systemctl reset-failed lab-egress.service lab-egress-failsafe.service
     nft list table inet lab_failsafe >/dev/null 2>&1 && nft delete table inet lab_failsafe
     systemctl enable --now lab-guard.service
     nft -f "$NFT_DIR/lab-guard.nft"
