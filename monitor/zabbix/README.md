@@ -235,7 +235,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ### 部署
 
-1. 上傳 `zabbix-alert.py` 到 `Container/monitor/zabbix/`,照上表寫 `alert.env`,權限:
+1. **先**上傳 `zabbix-alert.py` 到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾),權限:
    ```sh
    cd /share/Container/monitor/zabbix
    chgrp administrators alert.env && chmod 640 alert.env
@@ -269,6 +269,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
 - LDAP 連不上時，只有內建 Admin 能登入。
 - 自簽憑證：`ldap.conf` 設 `TLS_REQCERT allow`,不驗證 LDAP 伺服器憑證(跟節點 sssd 一樣)。
+- `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
 
 ## 移除
 
