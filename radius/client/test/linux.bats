@@ -18,9 +18,18 @@ n=$(( $(cat "$T/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/n"
 printf '%s\n' "$*" >> "$T/calls"
 if [ ! -t 0 ]; then cat > "$T/stdin.$n"; fi
 case "$*" in
-    "-g 802-11-wireless.ssid connection show "*)
-        [ -n "${EXIST_SSID:-}" ] || exit 10
-        echo "$EXIST_SSID" ;;
+    "-g connection.uuid connection show "*)
+        if [ -e "$T/added" ]; then echo uuid-new
+        elif [ -n "${EXIST_UUID:-}" ]; then echo "$EXIST_UUID"
+        else exit 10; fi ;;
+    "connection add "*) touch "$T/added" ;;
+    "connection delete "*) rm -f "$T/added"; unset EXIST_UUID ;;
+    "connection edit "*)
+        printf '%s\n' "${XDG_CACHE_HOME:-}" > "$T/edit-cache"
+        [ -d "${XDG_CACHE_HOME:-/nonexistent}" ] && echo yes > "$T/edit-cache-existed"
+        sed -n 's/^set 802-1x.password //p' "$T/stdin.$n" > "$T/stored" ;;
+    "-s -g 802-1x.password connection show "*)
+        [ -z "${BROKEN_STORE:-}" ] && cat "$T/stored" 2>/dev/null ;;
     "connection up "*) exit "${UP_RC:-0}" ;;
 esac
 exit 0
@@ -32,6 +41,7 @@ teardown() { rm -rf "$T"; }
 calls() { cat "$T/calls" 2>/dev/null || true; }
 add_call() { grep '^connection add ' "$T/calls"; }
 ca_path() { echo "$XDG_DATA_HOME/lab-wifi/wifi-ca.pem"; }
+record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-wifi/$1.uuid"; }
 
 @test "--help 顯示用法" {
     run bash "$S" --help
@@ -79,6 +89,32 @@ ca_path() { echo "$XDG_DATA_HOME/lab-wifi/wifi-ca.pem"; }
     grep -qx 'set 802-1x.password pw-secret' "$T/stdin.$n"
     grep -qx 'save persistent' "$T/stdin.$n"
     [[ "$output" != *pw-secret* ]]
+}
+
+@test "nmcli connection edit 的指令紀錄寫到暫存目錄，用完刪掉，不留在 ~/.cache" {
+    run bash "$S" --user alice <<< 'pw-secret'
+    [ "$status" -eq 0 ]
+    c="$(cat "$T/edit-cache")"
+    [ -n "$c" ] && [[ "$c" != "$HOME/.cache"* ]]
+    [ "$(cat "$T/edit-cache-existed")" = yes ]
+    [ ! -e "$c" ]
+    ! grep -rF pw-secret "$HOME" 2>/dev/null
+}
+
+@test "存完密碼會讀回確認，不一樣就刪掉連線並停止" {
+    BROKEN_STORE=1 run bash "$S" --user alice <<< 'pw-secret'
+    [ "$status" -ne 0 ]
+    grep -qx 'connection delete LabWiFi' "$T/calls"
+    ! grep -q '^connection up' "$T/calls"
+    [[ "$output" != *pw-secret* ]]
+}
+
+@test "密碼前後有空白時停止(nmcli 會把空白去掉)" {
+    for pw in ' pw' 'pw ' $'pw\t'; do
+        run bash "$S" --user alice <<< "$pw"
+        [ "$status" -ne 0 ] || { echo "沒擋:[$pw]"; false; }
+    done
+    ! grep -q '^connection add' "$T/calls"
 }
 
 @test "設定完會連線" {
@@ -129,19 +165,29 @@ ca_path() { echo "$XDG_DATA_HOME/lab-wifi/wifi-ca.pem"; }
     ! grep -q '^connection add' "$T/calls"
 }
 
-@test "重跑:同名而且是 LabWiFi 的連線先刪掉再建" {
-    EXIST_SSID=LabWiFi run bash "$S" --user alice <<< 'pw'
+@test "重跑:這個腳本建立的同名連線先刪掉再建" {
+    record LabWiFi uuid-old
+    EXIST_UUID=uuid-old run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
-    d="$(grep -nx 'connection delete LabWiFi' "$T/calls" | cut -d: -f1)"
+    d="$(grep -nx 'connection delete uuid-old' "$T/calls" | cut -d: -f1)"
     a="$(grep -n '^connection add ' "$T/calls" | cut -d: -f1)"
     [ -n "$d" ] && [ "$d" -lt "$a" ]
+    [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
 }
 
-@test "同名但不是 LabWiFi 的連線不動，停止" {
-    EXIST_SSID=Other run bash "$S" --user alice <<< 'pw'
+@test "同名但不是這個腳本建立的連線不動，停止，也不寫 CA" {
+    EXIST_UUID=someone-else run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
     ! grep -q '^connection delete' "$T/calls"
     ! grep -q '^connection add' "$T/calls"
+    [ ! -e "$(ca_path)" ]
+}
+
+@test "紀錄的 UUID 和現在的連線不同時不動" {
+    record LabWiFi uuid-old
+    EXIST_UUID=someone-else run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    ! grep -q '^connection delete' "$T/calls"
 }
 
 @test "連線失敗時回傳非 0" {
@@ -151,16 +197,25 @@ ca_path() { echo "$XDG_DATA_HOME/lab-wifi/wifi-ca.pem"; }
 
 @test "--remove 刪掉自己的連線和 CA" {
     bash "$S" --user alice --no-connect <<< 'pw'
-    EXIST_SSID=LabWiFi run bash "$S" --remove
+    run bash "$S" --remove
     [ "$status" -eq 0 ]
-    grep -qx 'connection delete LabWiFi' "$T/calls"
+    grep -qx 'connection delete uuid-new' "$T/calls"
     [ ! -e "$(ca_path)" ]
+    [ ! -e "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid" ]
 }
 
-@test "--remove 不刪 SSID 不同的同名連線" {
-    EXIST_SSID=Other run bash "$S" --remove
+@test "--remove 不刪不是這個腳本建立的同名連線" {
+    EXIST_UUID=someone-else run bash "$S" --remove
     [ "$status" -ne 0 ]
     ! grep -q '^connection delete' "$T/calls"
+}
+
+@test "--remove 時還有其他自己建立的連線，CA 留著" {
+    bash "$S" --user alice --no-connect <<< 'pw'
+    record other uuid-other
+    run bash "$S" --remove
+    [ "$status" -eq 0 ]
+    [ -e "$(ca_path)" ]
 }
 
 @test "--remove 時沒有連線也不算錯" {

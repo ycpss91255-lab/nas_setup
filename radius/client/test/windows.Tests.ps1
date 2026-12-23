@@ -97,4 +97,10 @@ Describe 'wifi-setup-windows.cmd' {
         $c | Should -Match '-File "%~dp0wifi-setup-windows\.ps1" %\*'
         $c | Should -Not -Match 'Set-ExecutionPolicy'
     }
+
+    It '保留 PowerShell 的結束代碼' {
+        $c = Get-Content -Raw (Join-Path $Kit 'wifi-setup-windows.cmd')
+        $c | Should -Match 'set "rc=%errorlevel%"'
+        $c | Should -Match 'exit /b %rc%'
+    }
 }

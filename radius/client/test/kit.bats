@@ -46,7 +46,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 }
 
 @test "SSID 含特殊字元時停止" {
-    for s in 'a b' "a'b" 'a"b' 'a$b' '' "$(printf 'x%.0s' {1..33})"; do
+    for s in 'a b' "a'b" 'a"b' 'a$b' '' "$(printf 'x%.0s' {1..33})" '-x' '.x' 'a__WIFI_SSID__'; do
         run bash "$B" --ssid "$s" --ca "$CA" --out "$T/kit"
         [ "$status" -ne 0 ] || { echo "沒擋:$s"; false; }
     done
