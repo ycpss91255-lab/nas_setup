@@ -266,6 +266,7 @@ here() {
     mapfile -t sud < <(old_sudoers)
     mapfile -t sub < <(old_subid)
     if [ "$st" = rename ]; then uid="$(uid_of "$FROM")"; else uid="$(uid_of "$TO")"; fi
+    [ "$uid" -ge 1000 ] || die "UID ${uid} 是 root 或系統帳號,不處理"
     [ "$st" = renamed ] && log "${FROM} 已經改名成 ${TO},補做還沒完成的部分"
     if [[ " ${todo[*]} " == *" home "* ]] && [ -e "/home/$TO" ]; then die "/home/$TO 已經存在,不能把家目錄搬過去"; fi
     if [[ " ${todo[*]} " == *" group "* ]] && getent group "$TO" >/dev/null; then die "已經有 ${TO} 這個群組,不能把 ${FROM} 群組改名過去;沒有修改任何東西"; fi
