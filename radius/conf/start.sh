@@ -25,7 +25,13 @@ for v in WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW; do
     esac
     [ "${#val}" -le 5 ] || { echo "$v 要是 1-99999 的整數:$val" >&2; exit 1; }
 done
-export SYSLOG_HOST SYSLOG_PORT WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW
+TZ="${TZ:-Asia/Taipei}"
+case "$TZ" in
+    /* | *..* | *[!A-Za-z0-9/_+-]*) echo "TZ 不是時區名稱(例如 Asia/Taipei):$TZ" >&2; exit 1 ;;
+esac
+[ -f "/usr/share/zoneinfo/$TZ" ] || { echo "TZ 沒有這個時區(例如 Asia/Taipei):$TZ" >&2; exit 1; }
+ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
+export SYSLOG_HOST SYSLOG_PORT WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW TZ
 for f in ca.pem server.pem server.key; do
     [ -s "$C/certs/$f" ] || { echo "缺少憑證 certs/$f" >&2; exit 1; }
 done

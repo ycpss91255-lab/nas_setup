@@ -131,10 +131,10 @@ check "syslog:帳號含無法顯示的字元時改記 <invalid>" 1 "$(syslog_cou
 check "syslog:送到 NAS 的紀錄裡看不到密碼" no "$(syslog_log | leaked)"
 trailing() {
     dc exec -T -e RADIUS_IP="$RADIUS_IP" router sh -c 'printf "%s\n" "User-Name=\"trailer\\n\"" User-Password=x Message-Authenticator=0x00 | radclient -t 3 -r 1 "$RADIUS_IP" auth "$RADIUS_SECRET"' >/dev/null 2>&1 || true
-    syslog_count 'Login incorrect: [trailer' >/dev/null
-    syslog_log | grep -F 'Login incorrect: [trailer' | sed 's/^.*wifi-radius: //; s/ (client .*//'
+    syslog_count 'wifi-radius: Login incorrect: [<invalid>] (client ' 2 >/dev/null
+    syslog_log | grep -c 'trailer' || true
 }
-check "syslog:帳號結尾的換行顯示成 \\n,不會斷行" 'Login incorrect: [trailer\n]' "$(trailing)"
+check "syslog:帳號結尾有換行時改記 <invalid>" 0 "$(trailing)"
 check "syslog:每一行都是完整的紀錄" 0 "$(syslog_log | grep -vc '^<' || true)"
 local_time() {
     local ts

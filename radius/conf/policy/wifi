@@ -15,12 +15,12 @@ wifi_ldap {
 }
 
 wifi_syslog_send {
-	if (!(&Tmp-String-2 =~ /^[[:graph:]]+$/)) {
+	if (!&Tmp-String-2 || (&Tmp-String-2 == "") || (&Tmp-String-2 =~ /[^[:graph:]]/)) {
 		update request {
 			&Tmp-String-2 := "<invalid>"
 		}
 	}
-	if (!(&Tmp-String-3 =~ /^[[:graph:]]+$/)) {
+	if (!&Tmp-String-3 || (&Tmp-String-3 == "") || (&Tmp-String-3 =~ /[^[:graph:]]/)) {
 		update request {
 			&Tmp-String-3 := "<invalid>"
 		}

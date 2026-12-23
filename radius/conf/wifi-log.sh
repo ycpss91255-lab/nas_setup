@@ -3,7 +3,7 @@ host="$1" port="$2" limit="$3" window="$4" kind="$5" name="$6" client="$7" cli="
 state="${WIFI_LOG_STATE:-/run/wifi-radius}"
 now="${WIFI_LOG_NOW:-$(date +%s)}"
 
-send() { logger --rfc3164 --tcp --server "$host" --port "$port" --tag wifi-radius --priority "$1" -- "$2"; }
+send() { timeout 5 logger --rfc3164 --tcp --server "$host" --port "$port" --tag wifi-radius --priority "$1" -- "$2"; }
 
 if [ "$kind" = ok ]; then
     send authpriv.info "Login OK: [$name] (client $client cli $cli)"

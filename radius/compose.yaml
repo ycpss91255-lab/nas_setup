@@ -26,6 +26,7 @@ services:
       SYSLOG_PORT: "514"
       WIFI_FAIL_LIMIT: "5"
       WIFI_FAIL_WINDOW: "10"
+      TZ: "Asia/Taipei"
     logging:
       driver: json-file
       options:
