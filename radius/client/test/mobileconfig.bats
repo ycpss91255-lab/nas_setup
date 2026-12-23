@@ -58,7 +58,9 @@ assert e["TTLSInnerAuthentication"] == "PAP"
 assert e["OuterIdentity"] == "anonymous"
 assert e["TLSTrustedServerNames"] == ["radius.wifi.lan"]
 assert "TLSAllowTrustExceptions" not in e
-assert w["PayloadCertificateAnchorUUID"] == [ca["PayloadUUID"]]
+assert e["PayloadCertificateAnchorUUID"] == [ca["PayloadUUID"]]
+assert "PayloadCertificateAnchorUUID" not in w
+assert e["TLSMinimumVersion"] == "1.2"
 assert "UserName" not in e and "UserPassword" not in e
 assert len({x["PayloadUUID"] for x in p["PayloadContent"]} | {p["PayloadUUID"]}) == 3
 PY
