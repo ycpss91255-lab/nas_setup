@@ -70,7 +70,14 @@ load() {
     OLD_HOME="$(cut -d: -f6 <<<"$ent")"
     [ "$OLD_UID" -ge 1000 ] || die "$OLD 是系統帳號(uid $OLD_UID < 1000),不處理"
     [ "$OLD_UID" != "$NEW_UID" ] || die "$OLD 和 $NEW 的 uid 相同($OLD_UID)"
-    [ -d "$OLD_HOME" ] && [ "$OLD_HOME" != / ] || die "$OLD 的家目錄不存在或不合理:$OLD_HOME"
+    [ -d "$OLD_HOME" ] && [ ! -L "$OLD_HOME" ] || die "$OLD 的家目錄不存在或是 symlink:$OLD_HOME"
+    [[ "$OLD_HOME" =~ ^/home/[^/]+$ ]] || die "$OLD 的家目錄 $OLD_HOME 不在 /home/<帳號> 這一層,不處理"
+    local other
+    other="$(awk -F: -v u="$OLD" -v h="$OLD_HOME" '$1 != u && ($6 == h || index($6, h "/") == 1) {print $1}' /etc/passwd | paste -sd, -)"
+    [ -z "$other" ] || die "$OLD 的家目錄 $OLD_HOME 和其他帳號共用:$other"
+    ! mountpoint -q "$OLD_HOME" || die "$OLD 的家目錄 $OLD_HOME 是掛載點,不處理"
+    other="$(awk -v h="$OLD_HOME/" 'index($2, h) == 1 {print $2}' /proc/mounts | paste -sd, -)"
+    [ -z "$other" ] || die "$OLD 的家目錄底下有掛載點:$other"
     case "$NEW_HOME/" in "$OLD_HOME"/*) die "$NEW 的家目錄在 $OLD 的家目錄裡面,不能搬" ;; esac
 }
 
