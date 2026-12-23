@@ -379,13 +379,21 @@ bash wifi-setup-linux.sh --remove
   - 2.4G 和 5G 用 WPA2 或 WPA3。
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
 - 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
+  - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
+  - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
+  - nmcli 會去掉密碼前後的空白，所以前後有空白的密碼會被擋下，改用 `--ask-every-time`。
 - 沒有桌面環境(沒有金鑰圈)的電腦，用 `--ask-every-time`。
-- 重跑時，會先刪掉同名、同 SSID 的連線再重建。同名但 SSID 不同的連線不會動。
+- 建立的連線 UUID 記在 `~/.local/share/lab-wifi/<連線名稱>.uuid`。
+  - 重跑或 `--remove` 時，只動這個腳本建立的連線。
+  - 已經有同名、但不是這個腳本建立的連線時，腳本會停下來。
+  - 自己建立的連線都移除後，才刪掉 CA。
 
 **Windows**
 
 - 點兩下 `wifi-setup-windows.cmd`。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
 - 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。
+  - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
+  - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
 - 驗證方式:
   - Windows 11 而且網卡支援 WPA3-Enterprise:用 `WPA3ENT`。
   - 其他情況用 `WPA2`,只能連 2.4G 和 5G。
@@ -395,7 +403,7 @@ bash wifi-setup-linux.sh --remove
 
 **iPhone、iPad、Mac**
 
-- 用 AirDrop、郵件或網頁打開 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝，輸入 LDAP 帳號密碼。
+- 用 AirDrop、郵件或網頁打開 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
 - 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
 - 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。
 
