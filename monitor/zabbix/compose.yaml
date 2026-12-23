@@ -84,7 +84,8 @@ services:
       - /share/Container/monitor/zabbix/secrets/provision:/run/zabbix/provision:ro
     logging: *log
   alert:
-    image: python:3.13-alpine
+    image: python:3.13.18-alpine
+    pull_policy: never
     container_name: zabbix-alert
     restart: "no"
     depends_on: [web]
@@ -99,11 +100,18 @@ services:
     logging: *log
   agent:
     image: zabbix/zabbix-agent2:alpine-8.0.0
+    pull_policy: never
     container_name: zabbix-agent
     restart: unless-stopped
     depends_on: [server]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
     environment:
       ZBX_HOSTNAME: Lab DNS
       ZBX_SERVER_HOST: server
       ZBX_ACTIVE_ALLOW: "false"
+      ZBX_ALLOWKEY_0: "net.dns[*]"
+      ZBX_ALLOWKEY_1: "net.dns.record[*]"
+      ZBX_DENYKEY_2: "*"
     logging: *log
