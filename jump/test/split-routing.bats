@@ -519,3 +519,12 @@ TXT
     run nft list table inet lab_failsafe
     [ "$status" -ne 0 ]
 }
+
+@test "split-routing:here 的路由檢查不會把 metric 500 當成 50" {
+    dummy_ifaces; host_stubs; applied_routes
+    ip route del default via 203.0.113.65 dev up0 metric 50
+    ip route add default via 203.0.113.65 dev up0 metric 500
+    run s here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"metric 50"* ]]
+}
