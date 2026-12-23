@@ -9,7 +9,9 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - [等級怎麼決定](#等級怎麼決定)
 - [部署](#部署)
   - [送到 NAS 的區網 IP](#送到-nas-的區網-ip)
+- [時間與格式](#時間與格式)
 - [部署後確認](#部署後確認)
+- [移除與還原](#移除與還原)
 - [加減要轉送的容器](#加減要轉送的容器)
 - [測試](#測試)
 - [限制](#限制)
@@ -24,7 +26,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
   - 其他容器維持 json-file,compose 不用改,`docker logs` 和 Container Station 紀錄頁照常。
   - 服務啟動不依賴 Syslog,轉送容器停掉也不影響其他容器。
   - Syslog 連不上時，紀錄暫存在磁碟，恢復後補送。
-- 選 Fluent Bit:CNCF 畢業專案、單一小程式、內建 syslog 輸出(TCP、RFC 5424、等級／主機名稱／程式名稱都能從紀錄取得)、可以把紀錄暫存在磁碟。
+- 選 Fluent Bit:CNCF 畢業專案、單一小程式、內建 syslog 輸出(TCP、RFC 3164、等級／主機名稱／程式名稱都能從紀錄取得)、可以把紀錄暫存在磁碟。
   - 讀 docker 的紀錄檔(唯讀),不掛 docker socket。docker socket 等同 NAS 的 root 權限。
   - Promtail 已停止維護;Vector 要讀容器名稱得掛 docker socket。
 
@@ -38,9 +40,10 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 | 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
 | 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
 | 資源限制 | 記憶體 128 MB、程序數 64、不保留任何 capability、禁止提權、根目錄唯讀;最多 16 個暫存區塊同時放在記憶體 |
-| 送到哪 | `SYSLOG_HOST`(NAS 自己的區網 IP,部署時用 `--syslog-host` 給)的 514 埠,TCP,RFC 5424 格式，facility 是 daemon。不能用 `127.0.0.1`,原因見[送到 NAS 的區網 IP](#送到-nas-的區網-ip) |
+| 送到哪 | `SYSLOG_HOST`(NAS 自己的區網 IP,部署時用 `--syslog-host` 給)的 514 埠,TCP,RFC 3164 格式，facility 是 daemon。格式選擇見[時間與格式](#時間與格式)。不能用 `127.0.0.1`,原因見[送到 NAS 的區網 IP](#送到-nas-的區網-ip) |
 | 主機名稱欄位 | 容器名稱(例如 `zabbix-db`) |
-| 程式名稱欄位 | 也是容器名稱(Syslog 檢視器不論顯示哪一欄都看得出來源容器) |
+| 程式名稱欄位 | 也是容器名稱(Syslog 檢視器不論顯示哪一欄都看得出來源容器)。NAS 的紀錄檔是 `<主機名稱> <容器名稱>: <訊息>`,和其他節點的 `kernel: ...` 一樣 |
+| 時間 | NAS 的本機時間，和其他節點一樣是 `+08:00`;見[時間與格式](#時間與格式) |
 | 連不上時 | 暫存在 `/share/Container/log-forwarder/state/buffer`,上限 500 MB(`BUFFER_LIMIT`);每隔最多 30 秒重試，恢復後補送(重試時不保證順序)。讀到哪裡記在 `state/tail.db`,轉送容器重啟後接著送;保證至少送一次，少數情況(例如送出後、確認前中斷)可能重複一筆 |
 | 第一次部署 | 只送部署之後的新紀錄，不補送以前的紀錄(避免一次寄出大量舊的錯誤信)。部署之後才建立的容器，會從它的第一行開始送;但轉送容器停著時建立的容器，只送轉送容器啟動之後的紀錄 |
 
@@ -108,15 +111,41 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - 擋下的本機位址:`127.*`、`localhost`(含 `localhost.*`、`localhost6`、`ip6-localhost`、`ip6-loopback`)、`0.0.0.0`、`::1` 與其他寫法(`0::1`、`0:0:0:0:0:0:0:1`)、`::`、`::ffff:127.*`、`::ffff:7f..:..`、整數寫法(`0`、`2130706433`、`0x7f000001`、`0177.0.0.1` 等)。大小寫不拘。
 - 沒擋:解析成本機位址的其他主機名稱(例如 `/etc/hosts` 自訂的名稱)。Fluent Bit 映像檔沒有 shell,無法在啟動時解析檢查;請直接填 IP。
 
+## 時間與格式
+
+- Fluent Bit 的 syslog 輸出不論 RFC 5424 或 RFC 3164,時間都用 UTC(在 docker 實測)。
+  - RFC 5424 送 `2026-12-23T04:48:16.824495Z`,NAS 的 Syslog 伺服器照原樣寫入，其他節點是 `+08:00`。
+  - RFC 5424 還會在訊息前加 UTF-8 BOM,NAS 的紀錄檔模板(`%syslogtag%`)會多出 `dns-` 這樣的前綴。
+- 所以改用 RFC 3164:`<PRI>Dec 23 12:48:16 dns dns: 訊息`,沒有 BOM。RFC 3164 沒有時區,NAS 當成本機時間，寫入時加上 `+08:00`。
+- 為了讓 RFC 3164 的時間是本機時間,`docker-meta.lua` 把每筆紀錄的時間加上本機時區的差距;時區來自唯讀掛進容器的 NAS `/etc/localtime`。
+- 代價:
+  - 時間只到秒，沒有年份(RFC 3164 的格式)。
+  - NAS 改時區後要重啟轉送容器。
+  - 測試(`run.sh`)比對的是執行測試那台主機的本機時間;那台主機若是 UTC,這項檢查分辨不出差異。
+
 ## 部署後確認
 
 1. Container Station → 容器:`log-forwarder` 在執行。
 2. NAS 網頁:Syslog 伺服器 → Syslog 檢視器，等 DNS 或 Zabbix 有新紀錄(Zabbix 幾分鐘內一定會有)。
    - 主機名稱和程式名稱欄位都是容器名稱(`dns`、`zabbix-server`、`zabbix-db` 等)。
-   - 時間和節點送來的紀錄一致(RFC 5424 帶時區;若差 8 小時，回報在 #215)。
+   - 時間和節點送來的紀錄一致(`+08:00`;若差 8 小時，回報在 #215)。
    - 一般訊息是 Info;沒有 `wifi-radius`、`log-forwarder` 的紀錄從這裡重複送出。
 3. 暫存補送(選做):Syslog 伺服器停用一分鐘再啟用，停用期間的紀錄啟用後會出現。
    - 每台節點都會因此記一筆「remote server closed connection」(Err)並寄信，屬正常(見 [syslog/README.md](../syslog/README.md#nas-端網頁只做一次))。
+
+## 移除與還原
+
+轉送容器只讀 docker 的紀錄檔，不改其他容器，也不改 NAS 的 Syslog 設定，移除不影響其他服務。在 NAS 上:
+
+```sh
+cd /share/Container/log-forwarder
+"$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)/bin/docker" compose -f compose.yaml down
+```
+
+- 只想暫停：用 `stop` 代替 `down`,之後 `start` 會從 `state/tail.db` 記住的位置接著送。
+- 完全移除：`down` 之後刪除 `/share/Container/log-forwarder`(`state/` 是 docker 以 root 建立的，要用管理員權限刪)。之後重新部署會當成第一次部署，只送部署之後的新紀錄。
+- 換回舊版：用舊版的 repo 重跑 `deploy.sh`,檔案不同就會重建容器。
+- 映像檔不會被刪掉，不需要時用 `docker image rm cr.fluentbit.io/fluent/fluent-bit:<版本>`。
 
 ## 加減要轉送的容器
 
@@ -131,13 +160,13 @@ bash log-forwarder/test/run.sh
 bash log-forwarder/test/deploy-test.sh
 ```
 
-- `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
+- `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、時間是本機時間、沒有 BOM、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
 - `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;`--syslog-host` 沒給、是本機位址或有不允許的字元時不連 NAS 就失敗，給了就寫進 `.env`,只換位址時也重建;`compose.yaml` 沒有寫死位址;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
 
 ## 限制
 
 - Zabbix server 自己的紀錄沒有等級標記(格式是 `PID:日期:時間 訊息`),一律是 Info,**不會寄信**,例如連不上資料庫。Zabbix 掛掉要靠別的方式發現，這裡只負責集中紀錄;postgres 的 `ERROR:`、`FATAL:`、網頁的 `[error]` 仍會寄信。
-- 送出的格式是 RFC 5424。NAS Syslog 檢視器對主機名稱、程式名稱、時間的解析，部署後確認(見上)。
+- 送出的格式是 RFC 3164,時間只到秒、沒有年份(見[時間與格式](#時間與格式))。
 - 尚未在 NAS 上確認：紀錄檔是 `<容器 ID>/<容器 ID>-json.log`(docker 的標準位置，管理員帳號沒有權限列出該目錄);部署後檢視器看得到容器紀錄即確認。
 - 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
 - 暫存滿 500 MB 後，最舊的暫存會被丟掉，**不會另外通知**。轉送容器本身是否在執行，應由 Zabbix 監控(容器停止的觸發條件)。

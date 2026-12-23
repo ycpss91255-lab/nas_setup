@@ -163,6 +163,13 @@ local function severity_of(msg)
     return level
 end
 
+local function local_offset(ts)
+    local t = math.floor(ts)
+    local u = os.date("!*t", t)
+    u.isdst = os.date("*t", t).isdst
+    return t - os.time(u)
+end
+
 function enrich(tag, ts, record)
     local m = meta_for(record["source_file"])
     if not m or not included[m.project] then
@@ -174,7 +181,7 @@ function enrich(tag, ts, record)
     if string.find(msg, "^%s*$") then
         return -1, ts, record
     end
-    return 1, ts, {
+    return 1, ts + local_offset(ts), {
         log = msg,
         container = m.name,
         program = m.name,

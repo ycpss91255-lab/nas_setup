@@ -11,6 +11,7 @@ services:
       INCLUDE_PROJECTS: ${INCLUDE_PROJECTS}
     volumes: !override
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /etc/localtime:/etc/localtime:ro
       - state:/fluent-bit/state
       - ../fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro
       - ../docker-meta.lua:/fluent-bit/conf/docker-meta.lua:ro

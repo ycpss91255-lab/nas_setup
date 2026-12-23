@@ -20,6 +20,7 @@ services:
       BUFFER_LIMIT: 500M
     volumes:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /etc/localtime:/etc/localtime:ro
       - ${LOG_FORWARDER_DIR:-/share/Container/log-forwarder}/state:/fluent-bit/state
       - ${LOG_FORWARDER_DIR:-/share/Container/log-forwarder}/fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro
       - ${LOG_FORWARDER_DIR:-/share/Container/log-forwarder}/docker-meta.lua:/fluent-bit/conf/docker-meta.lua:ro

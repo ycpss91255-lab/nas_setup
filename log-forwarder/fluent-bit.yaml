@@ -36,7 +36,7 @@ pipeline:
       host: ${SYSLOG_HOST}
       port: ${SYSLOG_PORT}
       mode: tcp
-      syslog_format: rfc5424
+      syslog_format: rfc3164
       syslog_maxsize: 8192
       syslog_facility_preset: 3
       syslog_severity_key: severity
