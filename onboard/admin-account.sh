@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+建立各機器共用的本機管理帳號:只能用 key 從實驗室網段 SSH 登入,
+在機器前面可以用密碼登入,有 sudo(有 docker 群組時也加入)。
+
+用法(在目標機器上,用 root 執行):
+  sudo bash admin-account.sh here  --user NAME --pubkey FILE --subnet CIDR [--uid N] [--dry-run]
+  sudo bash admin-account.sh check --user NAME --subnet CIDR
+
+  --user NAME     帳號名稱
+  --pubkey FILE   要放進 authorized_keys 的公鑰檔(可以有多行)
+  --subnet CIDR   允許 SSH 連入的網段,例如 192.0.2.0/24
+  --uid N         UID 與 GID(5000 以上);預設用 5000 以上第一個沒被用的編號
+  --dry-run       只顯示會做什麼,不修改
+
+會做的事:
+  - 建立帳號(UID 與 GID 相同,家目錄 /home/NAME),加入 sudo 群組
+  - 寫入 /etc/ssh/sshd_config.d/50-NAME.conf:這個帳號只能用 key、網段外的連線拒絕
+  - sshd -t 檢查失敗時還原 drop-in,不重新載入 sshd
+  - 用 sshd -T 確認設定真的生效,其他帳號的設定沒有改變
+  - 帳號還沒有密碼時,在終端機上用 passwd 設定(sudo 與主控台登入要用);沒有終端機時只提醒
+sshd_config 沒有 Include /etc/ssh/sshd_config.d/*.conf 時停止,不建立帳號。
+TXT
+    exit "${1:-1}"
+}
+
+die()  { echo "錯誤:$*" >&2; exit 1; }
+log()  { echo "==> $*"; }
+warn() { echo "警告:$*" >&2; }
+
+USER_NAME=""; PUBKEY=""; SUBNET=""; WANT_UID=""; DRY=0
+UID_START=5000
+STAMP="$(date +%Y%m%d)"
+SSHD_CONFIG="/etc/ssh/sshd_config"
+DROPIN_DIR="/etc/ssh/sshd_config.d"
+SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
+
+parse() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --user)    USER_NAME="${2:?}"; shift 2 ;;
+            --pubkey)  PUBKEY="${2:?}"; shift 2 ;;
+            --subnet)  SUBNET="${2:?}"; shift 2 ;;
+            --uid)     WANT_UID="${2:?}"; shift 2 ;;
+            --dry-run) DRY=1; shift ;;
+            -h|--help) usage 0 ;;
+            *)         die "不認得的參數:$1(請看 --help)" ;;
+        esac
+    done
+    [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user 不合規則:${USER_NAME:-<空白>}"
+    [[ "$SUBNET" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]|[12][0-9]|3[0-2])$ ]] \
+        || die "--subnet 要是 IPv4 CIDR,例如 192.0.2.0/24:${SUBNET:-<空白>}"
+    local o; for o in "${BASH_REMATCH[@]:1:4}"; do [ "$o" -le 255 ] || die "--subnet 不合規則:$SUBNET"; done
+    if [ -n "$WANT_UID" ]; then
+        [[ "$WANT_UID" =~ ^[0-9]+$ ]] && [ "$WANT_UID" -ge "$UID_START" ] && [ "$WANT_UID" -lt 60000 ] \
+            || die "--uid 要介於 ${UID_START} 和 59999 之間"
+    fi
+    DROPIN="$DROPIN_DIR/50-${USER_NAME}.conf"
+}
+
+ip2int() { local IFS=.; read -r a b c d <<< "$1"; echo $(( (a<<24)|(b<<16)|(c<<8)|d )); }
+int2ip() { echo "$(( ($1>>24)&255 )).$(( ($1>>16)&255 )).$(( ($1>>8)&255 )).$(( $1&255 ))"; }
+in_subnet() {
+    local net="${SUBNET%/*}" bits="${SUBNET#*/}" mask
+    mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF ))
+    [ $(( $(ip2int "$1") & mask )) -eq $(( $(ip2int "$net") & mask )) ]
+}
+inside_ip() {
+    local net="${SUBNET%/*}" bits="${SUBNET#*/}" mask base
+    mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF ))
+    base=$(( $(ip2int "$net") & mask ))
+    [ "$bits" -ge 31 ] && int2ip "$base" || int2ip $(( base + 1 ))
+}
+outside_ip() { local c; for c in 198.51.100.1 203.0.113.1 192.0.2.1; do in_subnet "$c" || { echo "$c"; return; }; done; }
+
+eff() { "$SSHD" -T -C "user=$1,host=onboard-check,addr=$2" 2>/dev/null; }
+
+dropin_text() {
+    cat <<TXT
+Match User ${USER_NAME}
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+Match User ${USER_NAME} Address *,!${SUBNET}
+    DenyUsers ${USER_NAME}
+TXT
+}
+
+sshd_effective_ok() {
+    local in out
+    in="$(eff "$USER_NAME" "$(inside_ip)")"
+    out="$(eff "$USER_NAME" "$(outside_ip)")"
+    grep -qx 'authenticationmethods publickey' <<< "$in" || { echo "網段內登入沒有限制只能用 key"; return 1; }
+    grep -qx 'passwordauthentication no' <<< "$in" || { echo "網段內登入還接受密碼"; return 1; }
+    ! grep -Eq "^denyusers .*\b${USER_NAME}\b" <<< "$in" || { echo "網段內登入被拒絕"; return 1; }
+    grep -Eq "^denyusers .*\b${USER_NAME}\b" <<< "$out" || { echo "網段外的連線沒有被拒絕"; return 1; }
+}
+
+free_id() { ! getent passwd "$1" >/dev/null && ! getent group "$1" >/dev/null; }
+
+pick_uid() {
+    if [ -n "$WANT_UID" ]; then free_id "$WANT_UID" || die "UID/GID ${WANT_UID} 已經被使用"; echo "$WANT_UID"; return; fi
+    local n="$UID_START"
+    while ! free_id "$n"; do n=$((n+1)); [ "$n" -lt 60000 ] || die "5000~59999 沒有可用的編號"; done
+    echo "$n"
+}
+
+key_lines() { grep -E '^(ssh-|ecdsa-|sk-)' "$PUBKEY"; }
+
+install_keys() {
+    local home dir f line body
+    home="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+    dir="$home/.ssh"; f="$dir/authorized_keys"
+    install -d -m0700 -o "$USER_NAME" -g "$(id -g "$USER_NAME")" "$dir"
+    [ -f "$f" ] || install -m0600 -o "$USER_NAME" -g "$(id -g "$USER_NAME")" /dev/null "$f"
+    while IFS= read -r line; do
+        body="$(awk '{print $2}' <<< "$line")"
+        if grep -qF -- "$body" "$f"; then log "authorized_keys 已有這把 key"; else log "加入 key 到 $f"; printf '%s\n' "$line" >> "$f"; fi
+    done < <(key_lines)
+    chown "$USER_NAME:$(id -g "$USER_NAME")" "$f"; chmod 0600 "$f"
+}
+
+write_dropin() {
+    local want bak=""
+    want="$(dropin_text)"
+    if [ "$(cat "$DROPIN" 2>/dev/null)" = "$want" ]; then log "$DROPIN 已經正確"; return 0; fi
+    if [ -e "$DROPIN" ]; then bak="$DROPIN.bak-$STAMP"; [ -e "$bak" ] || cp -a "$DROPIN" "$bak"; fi
+    log "寫入 $DROPIN"
+    printf '%s\n' "$want" > "$DROPIN"; chmod 0644 "$DROPIN"
+    if ! "$SSHD" -t 2>&1; then
+        if [ -n "$bak" ]; then cp -a "$bak" "$DROPIN"; else rm -f "$DROPIN"; fi
+        die "sshd -t 檢查失敗,已還原 ${DROPIN},沒有重新載入 sshd"
+    fi
+    log "重新載入 sshd"
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+}
+
+here() {
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    [ -r "$PUBKEY" ] || die "讀不到公鑰檔:${PUBKEY:-<空白>}"
+    key_lines >/dev/null && ssh-keygen -l -f "$PUBKEY" >/dev/null 2>&1 || die "$PUBKEY 不是 SSH 公鑰"
+    grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG" \
+        || die "$SSHD_CONFIG 沒有 Include /etc/ssh/sshd_config.d/*.conf,drop-in 不會生效;先補上 Include 再執行"
+    getent group sudo >/dev/null || die "沒有 sudo 群組"
+    local uid="" groups=sudo before
+    getent group docker >/dev/null && groups=sudo,docker
+    if id "$USER_NAME" >/dev/null 2>&1; then
+        [ "$(id -u "$USER_NAME")" -ge "$UID_START" ] || warn "${USER_NAME} 的 UID $(id -u "$USER_NAME") 小於 ${UID_START},會和 LDAP 或 fix-local-uid 的範圍衝突"
+        log "${USER_NAME} 已存在,確認群組 ${groups}"
+    else
+        uid="$(pick_uid)"
+        log "建立 ${USER_NAME}(UID/GID ${uid},群組 ${groups})"
+    fi
+    if [ "$DRY" -eq 1 ]; then
+        echo "  (dry-run) authorized_keys 加入 $(key_lines | wc -l) 把 key"
+        echo "  (dry-run) 寫入 $DROPIN:"; dropin_text | sed 's/^/    /'
+        return 0
+    fi
+    "$SSHD" -t || die "目前的 sshd 設定就有錯,先修好再執行"
+    before="$(eff onboard-probe "$(inside_ip)")"
+    write_dropin
+    if [ -n "$uid" ]; then
+        groupadd -g "$uid" "$USER_NAME"
+        useradd -m -u "$uid" -g "$uid" -s /bin/bash -G "$groups" "$USER_NAME"
+    else
+        usermod -aG "$groups" "$USER_NAME"
+    fi
+    install_keys
+    sshd_effective_ok || die "sshd 設定沒有生效,請檢查 $DROPIN 與 sshd_config 的順序"
+    [ "$(eff onboard-probe "$(inside_ip)")" = "$before" ] || die "其他帳號的 sshd 設定改變了,請檢查 $DROPIN"
+    case "$(passwd -S "$USER_NAME" 2>/dev/null | awk '{print $2}')" in
+        P) ;;
+        *)  if [ -t 0 ]; then log "設定 ${USER_NAME} 的密碼(sudo 與主控台登入用,SSH 不接受密碼)"; passwd "$USER_NAME"
+            else warn "${USER_NAME} 還沒有密碼:在機器前面執行 sudo passwd ${USER_NAME}(sudo 要用)"; fi ;;
+    esac
+    log "${USER_NAME} 完成:只能用 key、只接受 ${SUBNET} 的 SSH 連線"
+}
+
+check() {
+    local bad=0 f
+    id "$USER_NAME" >/dev/null 2>&1 || { echo "沒有 ${USER_NAME} 這個帳號"; return 1; }
+    [ "$(id -u "$USER_NAME")" -ge "$UID_START" ] || { echo "${USER_NAME} 的 UID 小於 ${UID_START}"; bad=1; }
+    id -nG "$USER_NAME" | grep -qw sudo || { echo "${USER_NAME} 不在 sudo 群組"; bad=1; }
+    f="$(getent passwd "$USER_NAME" | cut -d: -f6)/.ssh/authorized_keys"
+    [ -s "$f" ] || { echo "${USER_NAME} 沒有 authorized_keys"; bad=1; }
+    sshd_effective_ok || bad=1
+    [ "$bad" -eq 0 ] && echo "${USER_NAME}:只能用 key、只接受 ${SUBNET}"
+    return "$bad"
+}
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+    here)  parse "$@"; here ;;
+    check) parse "$@"; check ;;
+    -h|--help|help) usage 0 ;;
+    *) usage ;;
+esac
