@@ -104,7 +104,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "存完密碼會讀回確認，不一樣就刪掉連線並停止" {
     BROKEN_STORE=1 run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -ne 0 ]
-    grep -qx 'connection delete LabWiFi' "$T/calls"
+    grep -qx 'connection delete uuid-new' "$T/calls"
     ! grep -q '^connection up' "$T/calls"
     [[ "$output" != *pw-secret* ]]
 }

@@ -62,7 +62,7 @@ def main():
         "PayloadIdentifier": IDENT,
         "PayloadUUID": uid("profile"),
         "PayloadDisplayName": "實驗室 Wi-Fi(" + SSID + ")",
-        "PayloadDescription": "設定 " + SSID + ":EAP-TTLS + PAP,只信任實驗室的 Wi-Fi RADIUS CA。安裝時輸入自己的 LDAP 帳號密碼。",
+        "PayloadDescription": "設定 " + SSID + ":EAP-TTLS + PAP,只信任實驗室的 Wi-Fi RADIUS CA。安裝時或第一次連線時，依提示輸入自己的 LDAP 帳號密碼。",
         "PayloadOrganization": "Lab",
         "PayloadRemovalDisallowed": False,
         "PayloadContent": [ca, wifi],

@@ -49,23 +49,34 @@ while [ $# -gt 0 ]; do
 done
 
 command -v nmcli >/dev/null 2>&1 || die "找不到 nmcli,這台電腦要用 NetworkManager 管理網路"
-[ -n "$CON_NAME" ] || die "連線名稱不能空白"
+[[ "$CON_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "連線名稱只能有英數字、點、底線、減號"
+RECORD="$CA_DIR/$CON_NAME.uuid"
 
-existing_ssid() { nmcli -g 802-11-wireless.ssid connection show "$CON_NAME" 2>/dev/null; }
+current_uuid() { nmcli -g connection.uuid connection show "$CON_NAME" 2>/dev/null; }
 
-remove_own() {
-    local ssid
-    if ssid="$(existing_ssid)"; then
-        [ "$ssid" = "$SSID" ] || die "連線「$CON_NAME」不是 $SSID 的設定，不動它"
-        nmcli connection delete "$CON_NAME" >/dev/null
-        echo "已刪除連線「$CON_NAME」"
+check_own() {
+    local uuid
+    uuid="$(current_uuid)" || { OWN_UUID=""; return 0; }
+    if [ ! -f "$RECORD" ] || [ "$(cat "$RECORD")" != "$uuid" ]; then
+        die "已經有一個叫「$CON_NAME」的連線，不是這個腳本建立的，不動它。請先自己刪掉，或用 --name 換名稱"
     fi
+    OWN_UUID="$uuid"
+}
+
+delete_own() {
+    [ -n "$OWN_UUID" ] || return 0
+    nmcli connection delete "$OWN_UUID" >/dev/null
+    echo "已刪除舊的連線「$CON_NAME」"
 }
 
 if [ "$REMOVE" = 1 ]; then
-    remove_own
-    rm -f "$CA_FILE"
-    rmdir "$CA_DIR" 2>/dev/null || true
+    check_own
+    delete_own
+    rm -f "$RECORD"
+    if ! compgen -G "$CA_DIR/*.uuid" >/dev/null; then
+        rm -f "$CA_FILE"
+        rmdir "$CA_DIR" 2>/dev/null || true
+    fi
     exit 0
 fi
 
@@ -84,8 +95,11 @@ if [ "$ASK" = 0 ]; then
         IFS= read -r PASSWORD || true
     fi
     [ -n "$PASSWORD" ] || die "密碼不能空白"
-    case "$PASSWORD" in *$'\r'*) die "密碼不能含換行" ;; esac
+    [[ "$PASSWORD" =~ ^[[:space:]]|[[:space:]]$ ]] && die "密碼前後有空白，存不進去，請改用 --ask-every-time"
+    [[ "$PASSWORD" == *[[:cntrl:]]* ]] && die "密碼含控制字元，請改用 --ask-every-time"
 fi
+
+check_own
 
 mkdir -p "$CA_DIR"
 umask 022
@@ -93,7 +107,8 @@ ca_pem > "$CA_FILE.tmp"
 [ "$(sha256sum "$CA_FILE.tmp" | cut -d' ' -f1)" = "$CA_SHA256" ] || { rm -f "$CA_FILE.tmp"; die "CA 憑證內容不對，腳本可能被改過，請重新下載"; }
 mv -f "$CA_FILE.tmp" "$CA_FILE"
 
-remove_own
+delete_own
+rm -f "$RECORD"
 
 flags=1
 [ "$ASK" = 1 ] && flags=2
@@ -112,11 +127,24 @@ args+=(ssid "$SSID"
     802-1x.domain-suffix-match "$SERVER_NAME"
     802-1x.password-flags "$flags")
 nmcli "${args[@]}" >/dev/null
+NEW_UUID="$(current_uuid)" || die "建立連線失敗"
+printf '%s\n' "$NEW_UUID" > "$RECORD"
 echo "已建立連線「$CON_NAME」(帳號 $USER_NAME)"
 
+fail_new() {
+    nmcli connection delete "$NEW_UUID" >/dev/null 2>&1 || true
+    rm -f "$RECORD"
+    die "$1"
+}
+
 if [ "$ASK" = 0 ]; then
-    printf 'set 802-1x.password %s\nsave persistent\nquit\n' "$PASSWORD" | nmcli connection edit "$CON_NAME" >/dev/null 2>&1 \
-        || { nmcli connection delete "$CON_NAME" >/dev/null 2>&1 || true; die "密碼存不進金鑰圈，可改用 --ask-every-time"; }
+    hist="$(mktemp -d)"
+    printf 'set 802-1x.password %s\nsave persistent\nquit\n' "$PASSWORD" \
+        | XDG_CACHE_HOME="$hist" nmcli connection edit "$CON_NAME" >/dev/null 2>&1 || { rm -rf "$hist"; fail_new "密碼存不進金鑰圈，可改用 --ask-every-time"; }
+    rm -rf "$hist"
+    stored="$(nmcli -s -g 802-1x.password connection show "$CON_NAME" 2>/dev/null || true)"
+    [ "$stored" = "$PASSWORD" ] || { stored=""; fail_new "密碼沒有存進金鑰圈(沒有桌面登入或金鑰圈鎖著?),可改用 --ask-every-time"; }
+    stored=""
     PASSWORD=""
 fi
 

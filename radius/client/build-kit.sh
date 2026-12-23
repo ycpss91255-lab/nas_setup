@@ -33,7 +33,8 @@ while [ $# -gt 0 ]; do
 done
 die() { echo "錯誤:$*" >&2; exit 1; }
 [ -n "$SSID" ] && [ -n "$CA" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
-[[ "$SSID" =~ ^[A-Za-z0-9_.-]{1,32}$ ]] || die "SSID 只能有英數字、點、底線、減號(1–32 字)"
+[[ "$SSID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]] || die "SSID 只能有英數字、點、底線、減號(1–32 字，英數字開頭)"
+[[ "$SSID" != *__* ]] || die "SSID 不能有連續兩個底線"
 [[ "$SERVER_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "伺服器名稱格式不對"
 [ -f "$CA" ] || die "找不到 CA 檔案:$CA"
 

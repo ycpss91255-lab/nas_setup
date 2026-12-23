@@ -141,4 +141,5 @@ Write-Host "已加入 $Ssid 的設定($auth)"
 
 if ($NoConnect) { exit 0 }
 netsh wlan connect name="$Ssid" | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "連線要求失敗，請確認在 $Ssid 訊號範圍內，再從 Wi-Fi 清單點 $Ssid 連線" }
 Write-Host '跳出登入視窗時，輸入自己的 LDAP 帳號密碼'
