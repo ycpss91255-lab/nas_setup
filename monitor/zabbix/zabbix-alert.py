@@ -133,14 +133,24 @@ def ensure_group(auth):
     return call("hostgroup.create", {"name": GROUP}, auth)["groupids"][0]
 
 
+def refuse_unmanaged(name, found):
+    if found and MANAGED not in [{"tag": t["tag"], "value": t["value"]} for t in found[0]["tags"]]:
+        die(f"host {name} exists but has no tag managed-by=zabbix-alert; "
+            f"rename or delete it, or add that tag to let zabbix-alert manage it")
+
+
+def check_takeover(auth, names):
+    for name in names:
+        refuse_unmanaged(name, call("host.get", {"output": ["hostid"], "selectTags": ["tag", "value"],
+                                                 "filter": {"host": name}}, auth))
+
+
 def ensure_host(auth, name, macros, description):
     found = call("host.get", {"output": ["hostid"], "selectHostGroups": ["groupid"],
                               "selectTags": ["tag", "value"],
                               "selectMacros": ["hostmacroid", "macro"],
                               "filter": {"host": name}}, auth)
-    if found and MANAGED not in [{"tag": t["tag"], "value": t["value"]} for t in found[0]["tags"]]:
-        die(f"host {name} exists but has no tag managed-by=zabbix-alert; "
-            f"rename or delete it, or add that tag to let zabbix-alert manage it")
+    refuse_unmanaged(name, found)
     groupid = ensure_group(auth)
     if not found:
         log(f"host created: {name}")
@@ -409,6 +419,7 @@ def main():
     conf = read_config()
     log(f"Zabbix API {wait_api()}")
     auth = admin_login()
+    check_takeover(auth, [h for n, h in (("dns", DNS_HOST), ("nas", NAS_HOST)) if n in wanted])
     handlers = {"dns": section_dns, "nas": section_nas, "self": section_self, "mail": section_mail}
     skipped = []
     for name in wanted:
