@@ -52,7 +52,7 @@ LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared
 KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
 
-TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0; TAKEOVER=0
+REMOVE_RC=0; TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0; TAKEOVER=0
 
 defaults() {
     CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53; NAS_IP=none
@@ -598,7 +598,7 @@ do_remove() {
         rm -f "$UNIT_DIR/lab-egress.service" "$NFT_DIR/lab-egress.nft" "$UNIT_DIR/lab-split.service"
         try systemctl daemon-reload
     elif ! nft list table inet lab_egress >/dev/null 2>&1 && [ -r "$NFT_DIR/lab-egress.nft" ]; then
-        nft -f "$NFT_DIR/lab-egress.nft" || warn "lab_egress 載入失敗"
+        nft -f "$NFT_DIR/lab-egress.nft" >/dev/null 2>&1 || warn "lab_egress 載入失敗"
         try systemctl enable lab-egress.service
     fi
     rm -f "$DNS_FILE" "$DISPATCHER" "$RUN_NFT" "$NETPLAN_FILE"
@@ -617,6 +617,8 @@ do_remove() {
         [ -z "$bk" ] || rm -f "$STATE/backup"
     else
         warn "$UPLINK_CON 改回原設定失敗,保留 $STATE/backup"
+        try logger -t lab-split -p user.err "還原:$UPLINK_CON 改回原設定失敗"
+        REMOVE_RC=1
     fi
     try nmcli connection up "$CORP_CON"
     try nmcli connection up "$UPLINK_CON"
@@ -628,8 +630,9 @@ do_remove() {
     elif nft list table inet lab_egress >/dev/null 2>&1; then
         try logger -t lab-split "已還原,保留 lab_egress:公司側只出公司(備份 ${bk:-無})"
     else
-        try logger -t lab-split "已還原,但 lab_egress 沒有載入"
+        try logger -t lab-split -p user.err "已還原,但 lab_egress 沒有載入"
         warn "lab_egress 沒有載入"
+        REMOVE_RC=1
     fi
     log "已還原$([ "$FULL" -eq 1 ] && echo '(含 lab_egress)' || echo ',保留 lab_egress')"
 }
@@ -638,6 +641,7 @@ cmd_remove() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     do_remove
     [ "$DRY" -eq 1 ] || try systemctl stop lab-split-rollback.timer
+    return "$REMOVE_RC"
 }
 
 cmd_confirm() {

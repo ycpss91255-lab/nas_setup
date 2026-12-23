@@ -135,6 +135,8 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full  
 - 上行連線改回備份裡的 never-default、metric、DNS 設定;`/etc/netplan` 裡和備份不同的檔案換回備份。
 - 預設保留 `lab_egress`(沒載入就重新載入),公司側仍然只出公司;`--full` 才移除它和它的服務。
 - `lab_guard` 不會被移除。
+- 上行連線改不回原設定，或沒能留住 `lab_egress`(沒有 `--full` 時)會用 `user.err` 送 log,結束碼非零。上行連線改回成功後，會清掉 `/var/lib/lab-split/backup` 這個連結(目錄保留),下次 `here` 重新記錄套用前的狀態。
+- `here` 一開始會確認三個 NM 連線名稱都存在，打錯就停止，不會記下空的狀態。
 - `--dry-run` 只顯示會做什麼。
 
 ## 檢查
