@@ -59,7 +59,7 @@ load() {
     [ -n "$NEW_HOME" ] && [ "$NEW_HOME" != / ] || die "$NEW 的家目錄不合理:$NEW_HOME"
     DEST="$NEW_HOME/from-$OLD"
     NOTE="$NEW_HOME/HANDOVER-from-$OLD.md"
-    ent="$(grep -m1 "^$OLD:" /etc/passwd || true)"
+    ent="$(awk -F: -v u="$OLD" '$1 == u {print; exit}' /etc/passwd)"
     if [ -z "$ent" ]; then
         DONE=1
         return 0
