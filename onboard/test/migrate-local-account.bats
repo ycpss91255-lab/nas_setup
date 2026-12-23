@@ -333,3 +333,32 @@ untouched() {
     [ -z "$(ls -A "$T/elsewhere")" ]
     rm -f /home/alice
 }
+
+@test "migrate:搬完後 chown 失敗,重跑會接著做完" {
+    stub chown 'exit 1'
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    rm -f "$T/bin/chown"
+    getent passwd old-admin >/dev/null
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    run ! getent passwd old-admin
+    [ -z "$(find "$D" ! -uid 2000)" ]
+    run ! grep -q '^old-admin:' /etc/subuid
+    (cd "$D" && sha256sum --quiet -c "$T/pre.sha")
+}
+
+@test "migrate:刪帳號後的步驟失敗,重跑會補完" {
+    stub mktemp 'exit 1'
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    rm -f "$T/bin/mktemp"
+    run ! getent passwd old-admin
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    run ! grep -q '^old-admin:' /etc/subuid
+    run ! grep -q '^old-admin:' /etc/subgid
+    [ -f /home/alice/HANDOVER-from-old-admin.md ]
+}
