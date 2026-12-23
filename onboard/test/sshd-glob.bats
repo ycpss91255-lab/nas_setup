@@ -38,13 +38,13 @@ with() {
 }
 
 @test "sshd-glob:* 與 ? 要整串比對,不是部分符合" {
-    with 'AllowUsers adm'; [ "$status" -ne 0 ]
-    with 'AllowUsers admin?'; [ "$status" -ne 0 ]
+    with 'AllowUsers adm'; [ "$status" -ne 0 ]; [[ "$output" == *"AllowUsers"* ]]
+    with 'AllowUsers admin?'; [ "$status" -ne 0 ]; [[ "$output" == *"AllowUsers"* ]]
     with 'DenyUsers *-use'; [ "$status" -eq 0 ]
 }
 
 @test "sshd-glob:. 是字面值,不當任意字元" {
-    with 'AllowUsers admin.user'; [ "$status" -ne 0 ]
+    with 'AllowUsers admin.user'; [ "$status" -ne 0 ]; [[ "$output" == *"AllowUsers"* ]]
     with 'DenyUsers admin.user'; [ "$status" -eq 0 ]
 }
 
@@ -56,14 +56,14 @@ with() {
 }
 
 @test "sshd-glob:+() ?() !() 這類延伸樣式在 AllowUsers/DenyUsers 是字面值" {
-    with 'AllowUsers +(admin-user)'; [ "$status" -ne 0 ]
-    with 'AllowUsers ?(admin-)user'; [ "$status" -ne 0 ]
+    with 'AllowUsers +(admin-user)'; [ "$status" -ne 0 ]; [[ "$output" == *"AllowUsers"* ]]
+    with 'AllowUsers ?(admin-)user'; [ "$status" -ne 0 ]; [[ "$output" == *"AllowUsers"* ]]
     with 'DenyUsers +(admin-user)'; [ "$status" -eq 0 ]
     with 'DenyUsers !(nobody)'; [ "$status" -eq 0 ]
 }
 
 @test "sshd-glob:@() 在 AllowGroups/DenyGroups 是字面值" {
-    with 'AllowGroups @(sudo)'; [ "$status" -ne 0 ]
+    with 'AllowGroups @(sudo)'; [ "$status" -ne 0 ]; [[ "$output" == *"AllowGroups"* ]]
     with 'DenyGroups @(sudo)'; [ "$status" -eq 0 ]
 }
 
@@ -76,7 +76,7 @@ with() {
 @test "sshd-glob:AllowGroups/DenyGroups 的 . 與 [] 是字面值" {
     with 'AllowGroups su.o'; [ "$status" -ne 0 ]
     [[ "$output" == *"AllowGroups"* ]]
-    with 'AllowGroups [s]udo'; [ "$status" -ne 0 ]
+    with 'AllowGroups [s]udo'; [ "$status" -ne 0 ]; [[ "$output" == *"AllowGroups"* ]]
     with 'DenyGroups [s]udo'; [ "$status" -eq 0 ]
     with 'DenyGroups s.do'; [ "$status" -eq 0 ]
 }
@@ -86,8 +86,11 @@ with() {
     bash /repo/onboard/admin-account.sh here --user admin-user --pubkey "$T/key.pub" --subnet 192.0.2.0/24
     printf 'AllowUsers admin[-]user\n' > /etc/ssh/sshd_config.d/10-test.conf
     run bash /repo/onboard/admin-account.sh check --user admin-user --subnet 192.0.2.0/24
+    echo "$output"
     [ "$status" -ne 0 ]
+    [[ "$output" == *"AllowUsers"* ]]
     printf 'AllowUsers adm*\n' > /etc/ssh/sshd_config.d/10-test.conf
     run bash /repo/onboard/admin-account.sh check --user admin-user --subnet 192.0.2.0/24
+    echo "$output"
     [ "$status" -eq 0 ]
 }
