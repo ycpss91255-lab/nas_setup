@@ -249,8 +249,14 @@ check_folders() {
     fi
 }
 
+docker_members() {
+    local dg g; dg="$(getent group docker | cut -d: -f3)"; [ -n "$dg" ] || return 0
+    getent group docker | cut -d: -f4 | tr ',' '\n' | grep . || true
+    getent passwd | awk -F: -v g="$dg" '$4==g {print $1}'
+}
+
 check_docker() {
-    local sock=/var/run/docker.sock
+    local sock=/var/run/docker.sock u uid bad=""
     case "$DOCKER" in
         install)
             [ -f "$DOCKER_CONF" ] || { ng "沒有 LDAP 帳號的 docker 權限設定"; return; }
@@ -258,7 +264,18 @@ check_docker() {
         remove)
             if [ -f "$DOCKER_CONF" ]; then ng "還有 LDAP 帳號的 docker 權限設定 $DOCKER_CONF"
             elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]'; then ng "docker socket 還有額外使用者或群組的 ACL(install-docker-access.sh remove)"
-            else ok "LDAP 帳號不能直接用 docker"; fi ;;
+            else ok "LDAP 帳號不能直接用 docker"; fi
+            if [ -S "$sock" ]; then
+                if [ "$(stat -Lc '%U:%G %a' "$sock")" = "root:docker 660" ]; then ok "docker socket 是 root:docker 660"
+                else ng "docker socket 是 $(stat -Lc '%U:%G %a' "$sock"),應該是 root:docker 660"; fi
+            fi
+            while read -r u; do
+                [ -n "$u" ] || continue
+                uid="$(id -u "$u" 2>/dev/null)" || continue
+                [ "$uid" -lt 1000000 ] || bad="${bad:+$bad,}$u"
+            done < <(docker_members | sort -u)
+            if [ -n "$bad" ]; then ng "LDAP 帳號在本機 docker 群組(等同 root):$bad"
+            else ok "本機 docker 群組沒有 LDAP 帳號"; fi ;;
     esac
 }
 

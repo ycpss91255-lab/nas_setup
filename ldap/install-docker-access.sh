@@ -222,8 +222,10 @@ install_tool() {
 
 named_acl() {
     [ -n "$1" ] && [ -S "$1" ] || return 0
+    local out
     if command -v getfacl >/dev/null; then
-        getfacl -cpn "$1" 2>/dev/null | grep -E '^(user|group):[^:]+:' || true
+        out="$(getfacl -cpn "$1" 2>/dev/null)" || { echo "(getfacl 讀不到 $1)"; return 0; }
+        grep -E '^(user|group):[^:]+:' <<< "$out" || true
     elif [[ "$(ls -ld "$1")" =~ ^.{10}\+ ]]; then
         echo "(沒有 getfacl,看不到內容)"
     fi
@@ -232,17 +234,22 @@ named_acl() {
 remove_tool() {
     parse_opts "$@"
     REMOVE=1
-    local sock extra left
+    local sock extra left loaded=0
     sock="$(socket_path || true)"
+    if [ -z "$sock" ]; then
+        sock=/run/docker.sock
+        warn "讀不到 ${UNIT} 的 socket 路徑,檢查 ${sock}"
+    fi
     extra="$(named_acl "$sock")"
-    if [ ! -f "$DROPIN" ] && [ -z "$extra" ]; then
+    systemctl show "$UNIT" -p DropInPaths --value 2>/dev/null | grep -qF "$DROPIN" && loaded=1
+    if [ ! -f "$DROPIN" ] && [ -z "$extra" ] && [ "$loaded" -eq 0 ]; then
         log "$(hostname) 沒有 ${DROPIN},docker socket 也沒有額外的 ACL,不用移除"
         return 0
     fi
     [ "$FROM_DEPLOY" -eq 1 ] || confirm "$(hostname)"
     if [ -n "$extra" ]; then
         log "拿掉 ${sock} 上額外的 ACL:${extra//$'\n'/ }"
-        if command -v setfacl >/dev/null; then setfacl -b "$sock" || true; fi
+        if command -v setfacl >/dev/null && command -v getfacl >/dev/null; then setfacl -b "$sock" || true; fi
         left="$(named_acl "$sock")"
         [ -z "$left" ] || die "${sock} 的 ACL 沒有拿掉(${left//$'\n'/ }),${DROPIN} 保留;修好 setfacl 後重跑 remove"
     fi
@@ -250,7 +257,10 @@ remove_tool() {
         log "刪除 ${DROPIN}"
         rm -f "$DROPIN"
         rmdir "$DROPIN_DIR" 2>/dev/null || true
-        systemctl daemon-reload
+        loaded=1
+    fi
+    if [ "$loaded" -eq 1 ]; then
+        systemctl daemon-reload || die "systemctl daemon-reload 失敗,systemd 還載入著舊的 drop-in;修好後重跑 remove"
     fi
     log "$(hostname) 已移除。docker socket 只剩 root:docker,本機 docker 群組以外的帳號不能用 rootful docker。"
 }
