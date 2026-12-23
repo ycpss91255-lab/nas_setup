@@ -78,5 +78,6 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     run bash "$S" install --group labother --yes
     [ "$status" -ne 0 ]
     acl_has 1000000
+    grep -q 'g:1000000:rw' "$DROPIN"
 }
 

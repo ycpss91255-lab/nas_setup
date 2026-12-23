@@ -176,6 +176,7 @@ confirm() {
 
 install_tool() {
     parse_opts "$@"
+    [ "$REMOVE" -eq 0 ] || die "install 不接受 --remove,移除請用 remove 子命令"
     node_check
     local gid sock old setfacl want
     gid="$(group_gid "$GROUP")" || die "$(hostname) 查不到群組 ${GROUP}(LDAP 設好了嗎?)"
@@ -190,6 +191,11 @@ install_tool() {
         apt_q install acl
     fi
     setfacl="$(command -v setfacl)"
+    if [ -S "$sock" ] && [ -n "$old" ] && [ "$old" != "$gid" ]; then
+        log "拿掉舊群組 gid ${old} 的 ACL"
+        setfacl -x "g:${old}" "$sock" || true
+        ! getfacl -cpn "$sock" 2>/dev/null | grep -q "^group:${old}:" || die "${sock} 上舊群組 gid ${old} 的 ACL 拿不掉,${DROPIN} 沒有修改;修好 setfacl 後重跑"
+    fi
     want="$(printf '[Socket]\nExecStartPost=-%s -m g:%s:rw %s\n' "$setfacl" "$gid" "$sock")"
     if [ -f "$DROPIN" ] && [ "$(cat "$DROPIN")" = "$want" ]; then
         log "${DROPIN} 已是最新"
@@ -201,10 +207,6 @@ install_tool() {
         systemctl daemon-reload
     fi
     if [ -S "$sock" ]; then
-        if [ -n "$old" ] && [ "$old" != "$gid" ]; then
-            log "拿掉舊群組 gid ${old} 的 ACL"
-            setfacl -x "g:${old}" "$sock" || true
-        fi
         if getfacl -cpn "$sock" 2>/dev/null | grep -qx "group:${gid}:rw-"; then
             log "${sock} 的 ACL 已設定(群組 ${GROUP},gid ${gid})"
         else
@@ -218,26 +220,39 @@ install_tool() {
     log "$(hostname) 完成。群組 ${GROUP} 的成員現在就能用 docker,不用重新登入。"
 }
 
+named_acl() {
+    [ -n "$1" ] && [ -S "$1" ] || return 0
+    if command -v getfacl >/dev/null; then
+        getfacl -cpn "$1" 2>/dev/null | grep -E '^(user|group):[^:]+:' || true
+    elif [[ "$(ls -ld "$1")" =~ ^.{10}\+ ]]; then
+        echo "(沒有 getfacl,看不到內容)"
+    fi
+}
+
 remove_tool() {
     parse_opts "$@"
-    local gid sock
+    REMOVE=1
+    local sock extra left
     sock="$(socket_path || true)"
-    gid="$(dropin_gid || true)"
-    if [ ! -f "$DROPIN" ]; then
-        log "$(hostname) 沒有 ${DROPIN},不用移除"
+    extra="$(named_acl "$sock")"
+    if [ ! -f "$DROPIN" ] && [ -z "$extra" ]; then
+        log "$(hostname) 沒有 ${DROPIN},docker socket 也沒有額外的 ACL,不用移除"
         return 0
     fi
     [ "$FROM_DEPLOY" -eq 1 ] || confirm "$(hostname)"
-    log "刪除 ${DROPIN}"
-    rm -f "$DROPIN"
-    rmdir "$DROPIN_DIR" 2>/dev/null || true
-    systemctl daemon-reload
-    if [ -n "$gid" ] && [ -n "$sock" ] && [ -S "$sock" ] && command -v setfacl >/dev/null; then
-        log "拿掉 ${sock} 上 gid ${gid} 的 ACL"
-        setfacl -x "g:${gid}" "$sock" || true
-        getfacl -cpn "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]+:' || setfacl -b "$sock" || true
+    if [ -n "$extra" ]; then
+        log "拿掉 ${sock} 上額外的 ACL:${extra//$'\n'/ }"
+        if command -v setfacl >/dev/null; then setfacl -b "$sock" || true; fi
+        left="$(named_acl "$sock")"
+        [ -z "$left" ] || die "${sock} 的 ACL 沒有拿掉(${left//$'\n'/ }),${DROPIN} 保留;修好 setfacl 後重跑 remove"
     fi
-    log "$(hostname) 已移除。"
+    if [ -f "$DROPIN" ]; then
+        log "刪除 ${DROPIN}"
+        rm -f "$DROPIN"
+        rmdir "$DROPIN_DIR" 2>/dev/null || true
+        systemctl daemon-reload
+    fi
+    log "$(hostname) 已移除。docker socket 只剩 root:docker,本機 docker 群組以外的帳號不能用 rootful docker。"
 }
 
 check_tool() {
