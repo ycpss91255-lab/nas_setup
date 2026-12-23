@@ -9,8 +9,9 @@ setup() {
     printf 'old-name\n' > "$T/hn"
     stub hostnamectl 'case "$1" in set-hostname) printf "%s\n" "$2" > '"$T"'/hn ;; *) cat '"$T"'/hn ;; esac'
     printf '127.0.0.1 localhost\n127.0.1.1 old-name\n::1 localhost\n' > /etc/hosts
+    setup_done
 }
-teardown() { cat "$T/hosts.orig" > /etc/hosts; rm -f /etc/hosts.bak-*; rm -rf /etc/cloud; common_teardown; }
+teardown() { setup_ok || return 0; restore "$T/hosts.orig" /etc/hosts; rm -f /etc/hosts.bak-*; rm -rf /etc/cloud; common_teardown; }
 s() { bash /repo/onboard/hostname.sh "$@"; }
 
 @test "hostname:設定名稱並改掉 127.0.1.1 那行" {
