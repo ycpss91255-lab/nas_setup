@@ -214,15 +214,18 @@ def simple(name, key, value_type, delay, units=""):
 
 def ensure_agent_interface(auth, hostid, dns, port):
     params = {"type": "1", "main": "1", "useip": "0", "ip": "", "dns": dns, "port": port}
-    host = call("host.get", {"output": ["hostid"], "hostids": [hostid],
-                             "selectInterfaces": ["interfaceid", "type", "main"]}, auth)[0]
-    current = [i for i in host["interfaces"] if i["type"] == "1" and i["main"] == "1"]
-    if current:
-        params["interfaceid"] = current[0]["interfaceid"]
-    call("host.update", {"hostid": hostid, "interfaces": [params]}, auth)
-    host = call("host.get", {"output": ["hostid"], "hostids": [hostid],
-                             "selectInterfaces": ["interfaceid", "type", "main"]}, auth)[0]
-    return [i["interfaceid"] for i in host["interfaces"] if i["type"] == "1" and i["main"] == "1"][0]
+    fields = ("interfaceid", "type", "main", "useip", "ip", "dns", "port")
+    current = call("host.get", {"output": ["hostid"], "hostids": [hostid],
+                                "selectInterfaces": "extend"}, auth)[0]["interfaces"]
+    ours = [i for i in current if i["type"] == "1" and i["main"] == "1"]
+    if ours:
+        params["interfaceid"] = ours[0]["interfaceid"]
+    others = [{k: i[k] for k in fields} | ({"details": i["details"]} if i["type"] == "2" else {})
+              for i in current if i not in ours]
+    call("host.update", {"hostid": hostid, "interfaces": others + [params]}, auth)
+    current = call("host.get", {"output": ["hostid"], "hostids": [hostid],
+                                "selectInterfaces": ["interfaceid", "type", "main"]}, auth)[0]["interfaces"]
+    return [i["interfaceid"] for i in current if i["type"] == "1" and i["main"] == "1"][0]
 
 
 def seconds(value, name):
