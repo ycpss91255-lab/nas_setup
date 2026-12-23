@@ -444,6 +444,7 @@ save_state() {
 apply_failed() {
     trap - ERR
     echo "錯誤:$*,立刻還原" >&2
+    try systemctl stop lab-split-rollback.timer
     ( FULL=0; DRY=0; do_remove ) || true
     exit 1
 }
@@ -513,7 +514,7 @@ cmd_here() {
     nmcli connection up "$UPLINK_CON"
     sleep "$SETTLE_SEC"
     post_checks
-    cmd_load
+    ( cmd_load ) || apply_failed "載入 lab_split 失敗"
     systemctl start lab-split.service
     nft list table inet lab_split | grep_q "\"$lab\"" || apply_failed "lab_split 沒有用到 $lab"
     nft list table inet lab_split | grep_q "\"$UPLINK_IF\"" || apply_failed "lab_split 沒有用到 $UPLINK_IF"
