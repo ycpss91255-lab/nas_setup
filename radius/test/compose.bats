@@ -92,3 +92,22 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     [ "$(alerts)" = 1 ]
     grep -qF -- "--priority authpriv.err -- repeated login failures: [member] count=3 within 3m (client wifi_ap cli 02-00-00-00-03-03)" "$T/sent"
 }
+
+@test "setup 跳過時,teardown 不動真實位置的檔案" {
+    teardown
+    unset SETUP_DONE
+    for p in /opt/wifi /etc/freeradius /run/wifi-radius; do
+        mkdir -p "$p"
+        echo keep > "$p/sentinel"
+    done
+    (unset SETUP_DONE T; RADIUS_TEST_DOCKERENV=/nonexistent; skip() { exit 0; }; setup) || true
+    (unset SETUP_DONE T; teardown) || true
+    (unset SETUP_DONE T; skip() { exit 0; }; setup) || true
+    (unset SETUP_DONE T; teardown) || true
+    for p in /opt/wifi /etc/freeradius /run/wifi-radius; do
+        echo "$p: $(ls -A "$p" 2>&1 | tr '\n' ' ')"
+        [ "$(cat "$p/sentinel")" = keep ]
+        [ "$(ls -A "$p")" = sentinel ]
+    done
+    rm -rf /opt/wifi /etc/freeradius /run/wifi-radius
+}
