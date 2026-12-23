@@ -148,7 +148,7 @@ filter_sudoers() {
     done < "$in"
 }
 
-has_rules() { grep -Eqv '^[[:space:]]*(#|$)' "$1"; }
+has_rules() { grep -Eq '^[[:space:]]*([^#[:space:]]|#include(dir)?[[:space:]])' "$1"; }
 
 filter_sub() {
     local in="$1" keep="$2" drop="$3" line name
