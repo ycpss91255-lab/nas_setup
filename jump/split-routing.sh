@@ -51,7 +51,7 @@ SSHD_MAIN="$R/etc/ssh/sshd_config"
 SSHD_DIR="$R/etc/ssh/sshd_config.d"
 LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared.d/company-only.conf /usr/local/lib/lab-split/lab-split-load.sh /usr/local/lib/lab-split/lab-if.sh /usr/local/lib/lab-split/check-nft-ifaces.sh /usr/local/lib/lab-split/uplink-check.sh /usr/local/lib/lab-split/lab-split.nft.in /usr/local/sbin/lab-split-rollback /usr/local/sbin/lab-split-confirm /usr/local/sbin/lab-split-verify"
 
-KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE CORP_ADDR SRC_TABLE SRC_PRIORITY GUARD_TCP_PORTS GUARD_UDP_PORTS CORP_SSH_SRC ADMIN_USER ROLLBACK_MIN SETTLE_SEC"
+KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE CORP_ADDR SRC_TABLE SRC_PRIORITY GUARD_TCP_PORTS GUARD_UDP_PORTS CORP_SSH_SRC ADMIN_USER CORP_LOGIN_GROUPS CORP_LOGIN_HOSTS ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
 
 REMOVE_RC=0; TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0; TAKEOVER=0
@@ -60,7 +60,7 @@ defaults() {
     CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53; NAS_IP=none
     LAB_MAC=""; LAB_CON=""; LAB_NET=""; LAB_LEGACY_IF=""; LAB_DHCP_CONF="$DNSMASQ_DIR/lab.conf"; LAB_IF_WAIT=30
     UPLINK_IF=wlan0; UPLINK_CON=""; UPLINK_METRIC=50; UPLINK_DNS=""; UPLINK_AVOID_NETS=none; UPLINK_DNS_PRIORITY=50; CORP_DNS_PRIORITY=200; DNS_WAIT=15
-    MARK=0x10000000; TABLE=216; CORP_ADDR=none; SRC_TABLE=217; SRC_PRIORITY=215; GUARD_TCP_PORTS=22,111,9100; GUARD_UDP_PORTS=111,123,5353; CORP_SSH_SRC=none; ADMIN_USER=none
+    MARK=0x10000000; TABLE=216; CORP_ADDR=none; SRC_TABLE=217; SRC_PRIORITY=215; GUARD_TCP_PORTS=22,111,9100; GUARD_UDP_PORTS=111,123,5353; CORP_SSH_SRC=none; ADMIN_USER=none; CORP_LOGIN_GROUPS=none; CORP_LOGIN_HOSTS=none
     ROLLBACK_MIN=10; SETTLE_SEC=3
 }
 
@@ -131,6 +131,14 @@ validate() {
     is_none "$GUARD_TCP_PORTS" || each is_int GUARD_TCP_PORTS
     is_none "$GUARD_UDP_PORTS" || each is_int GUARD_UDP_PORTS
     is_none "$CORP_SSH_SRC" || each is_cidr CORP_SSH_SRC
+    if ! is_none "$CORP_LOGIN_GROUPS"; then
+        [[ "$CORP_LOGIN_GROUPS" =~ ^[A-Za-z0-9_.-]+([ ,][A-Za-z0-9_.-]+)*$ ]] || die "CORP_LOGIN_GROUPS 不合規則:$CORP_LOGIN_GROUPS"
+    fi
+    if ! is_none "$CORP_LOGIN_HOSTS"; then
+        while read -r k; do
+            [[ "$k" =~ ^([A-Za-z0-9.-]+)=([0-9.]+)$ ]] && is_ip "${BASH_REMATCH[2]}" || die "CORP_LOGIN_HOSTS 要是 名稱=IP,逗號分隔:$k"
+        done < <(split "$CORP_LOGIN_HOSTS")
+    fi
     is_none "$ADMIN_USER" || [[ "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "ADMIN_USER 不合規則:$ADMIN_USER"
     [[ "${LAB_DHCP_CONF#"$R"}" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "LAB_DHCP_CONF 要是絕對路徑"
 }
@@ -240,8 +248,17 @@ render_sshd() {
         printf 'Match User %s Address *,%s,%s\n    DenyUsers %s\n' "$ADMIN_USER" "$(neg "$CORP_SSH_SRC")" "$(neg "$LAB_NET")" "$ADMIN_USER"
         printf 'Match User %s Address %s,%s\n    MaxAuthTries 3\n    X11Forwarding no\n    AllowAgentForwarding no\n    AllowTcpForwarding yes\n' "$ADMIN_USER" "$CORP_SSH_SRC" "$(neg "$LAB_NET")"
     fi
-    printf 'Match User *,!%s Address *,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$LAB_NET")"
+    if corp_login; then
+        printf 'Match User *,!%s Address %s,%s\n    AllowGroups %s\n    PasswordAuthentication yes\n    MaxAuthTries 3\n    X11Forwarding no\n    AllowAgentForwarding no\n    AllowStreamLocalForwarding no\n    AllowTcpForwarding local\n    PermitOpen %s\n' \
+            "$ADMIN_USER" "$CORP_SSH_SRC" "$(neg "$LAB_NET")" "${CORP_LOGIN_GROUPS//,/ }" "$(permit_open)"
+        printf 'Match User *,!%s Address *,%s,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$CORP_SSH_SRC")" "$(neg "$LAB_NET")"
+    else
+        printf 'Match User *,!%s Address *,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$LAB_NET")"
+    fi
 }
+
+corp_login() { ! is_none "$CORP_SSH_SRC" && ! is_none "$CORP_LOGIN_GROUPS" && ! is_none "$CORP_LOGIN_HOSTS"; }
+permit_open() { split "$CORP_LOGIN_HOSTS" | awk -F= '{printf "%s%s:22 %s:22", (NR > 1 ? " " : ""), $2, $1}'; }
 
 render_guard() {
     printf 'table inet lab_guard\ndelete table inet lab_guard\ntable inet lab_guard {\n\tchain input {\n'

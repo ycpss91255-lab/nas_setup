@@ -69,6 +69,8 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` | 公司側入站要擋的埠,`none` = 不擋 | `22,111,9100`、`111,123,5353` |
 | `CORP_SSH_SRC` | 公司側可以 SSH 進跳板機的來源網段(逗號分隔),`lab_guard` 放行(每分鐘 10 次、burst 20),`none` = 不放行 | `none` |
 | `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
+| `CORP_LOGIN_GROUPS` | 可以從 `CORP_SSH_SRC` 用 LDAP 帳號密碼登入跳板機的群組(空白或逗號分隔),`none` = 不開放 | `none` |
+| `CORP_LOGIN_HOSTS` | 這些帳號可以經跳板機轉送到的實驗室主機,`名稱=IP` 逗號分隔;每台產生 `IP:22 名稱:22` 的 `PermitOpen`,`none` = 不開放 | `none` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
 
@@ -95,7 +97,12 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
    - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
    - 管理帳號只接受 `CORP_SSH_SRC` 與 `LAB_NET` 來的連線，其他來源拒絕。
    - 從 `CORP_SSH_SRC` 來(不含實驗室)的連線:`MaxAuthTries 3`,關閉 X11 與 agent 轉送，允許 TCP 轉送(拿來當跳板)。
-   - 其他帳號只接受 `LAB_NET` 來的連線。
+   - `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS` 都有值時，管理帳號以外、在這些群組裡的帳號可以從 `CORP_SSH_SRC` 用密碼登入:
+     - 限制:`MaxAuthTries 3`,關閉 X11、agent、Unix socket 轉送。
+     - 只能用本機轉送(`AllowTcpForwarding local`),目的地限 `CORP_LOGIN_HOSTS` 每台的 22 埠(`PermitOpen`)。
+     - 用法是 `ssh -J <帳號>@<跳板機> <帳號>@<實驗室主機>`。
+   - 其他帳號只接受 `LAB_NET` 來的連線(有上一項時，再加上 `CORP_SSH_SRC`)。
+   - **只有跳板機接受公司側登入**:其他主機不變，只接受實驗室網段;從公司進實驗室一律經過跳板機。
 
    寫入後先跑 `sshd -t`,失敗就改回原本的檔案並還原整個套用;通過才 reload sshd。`remove` 不會移除這個檔案(避免管理帳號被鎖在外面)。onboard 的 `admin-account.sh` 也寫同一個檔名，之後再跑 onboard 的 `admin` 步驟會蓋掉它，要再跑一次 `here`。
 
