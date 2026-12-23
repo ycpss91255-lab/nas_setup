@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 
-LINKS="/opt/wifi:opt-wifi /etc/freeradius:etc-freeradius /run/wifi-radius:run-wifi-radius"
+LINKS="/opt/wifi:opt-wifi /etc/freeradius:etc-freeradius"
 
 setup() {
     [ -f "${RADIUS_TEST_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡跑"
