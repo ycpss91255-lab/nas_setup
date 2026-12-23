@@ -15,6 +15,7 @@
 - [內建 Admin 帳號](#內建-admin-帳號)
 - [畫面](#畫面)
 - [GPU 範本](#gpu-範本)
+- [告警與服務檢查(zabbix-alert)](#告警與服務檢查zabbix-alert)
 - [資料放哪裡、保留多久](#資料放哪裡保留多久)
 - [限制](#限制)
 - [移除](#移除)
@@ -29,6 +30,8 @@
                      └──── zabbix-db(PostgreSQL)
       zabbix-setup(一次性):依私有檔建立主機、群組、角色、LDAP 設定、總覽儀表板
       zabbix-provision(常駐):每小時依 LDAP 群組重新整理每個 LDAP 使用者的權限
+      zabbix-alert(一次性):依私有檔建立 DNS / NAS 檢查、自我監控、寄信設定
+      zabbix-agent(常駐):只給 server 查 DNS 用，不對外開埠
 ```
 
 - 資料來源是官方範本「Linux by Prom」,用 HTTP agent 抓每台既有的 node-exporter。節點不用裝 Zabbix agent。
@@ -185,6 +188,69 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - 主機依 `nodes.yml` 的 `gpu` 標籤連結範本;標籤改種類或拿掉時,舊的 GPU 範本會解除連結並清掉它的 item(歷史資料一起刪)。`gpu_port` 不是預設值時會設在主機的 `{$GPU_EXPORTER_PORT}` macro。
 - 兩個範本的 item 名稱相同,總覽的 `GPU %` 一欄用的就是 `GPU utilization`。
 
+## 告警與服務檢查(zabbix-alert)
+
+`zabbix-alert.py` 用 API 建立服務檢查和寄信設定，可以重跑(已存在的就更新)。每一項都能單獨執行：
+
+| 子命令 | 建立 / 調整 |
+|---|---|
+| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`;trigger「no answer over UDP / TCP」「wrong answer」(High) |
+| `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只寄一封) |
+| `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
+| `mail` | media type `Lab mail`(Email,訊息範本複製內建的 `Email`)、Admin 的收件 media、action `Lab mail: Average and above`(嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時通知) |
+| `all` | 上面四項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
+
+- DNS 由 compose 裡的 `zabbix-agent`(Zabbix agent 2)去查，不用節點上的 agent，也不是 server 的 simple check:
+  - Zabbix server 的 simple check 沒有 `net.dns`(8.0 實測回 `Unsupported item key.`),一定要經過 agent。
+  - 節點沒有裝 Zabbix agent(只有 node-exporter);放在節點上還會跟著那台節點停機而誤報。
+  - `zabbix-agent` 和 server、DNS 都在 NAS 上，只在 compose 的內部網路讓 server 被動查詢，不對外開埠、不收主動檢查(`ZBX_ACTIVE_ALLOW=false`)。
+- 「wrong answer」比對 `net.dns.record` 的回答裡有沒有 `LAB_DNS_EXPECT`(整個位址比對,`.2` 不會誤配 `.21`)。
+- Zabbix 不掛 docker socket(等同 root)。容器有沒有活著，看它提供的服務(DNS、網頁埠)有沒有回應。
+- `Services` host group 只有 Super admin 看得到。
+
+### 設定檔 `alert.env`(私有檔，不進 repo)
+
+放在 NAS 的 `Container/monitor/zabbix/alert.env`,格式 `KEY=VALUE`,範例見 [`alert.env.example`](alert.env.example)。裡面有 SMTP 密碼，權限同 `secrets/`。
+
+| KEY | 用途 | 預設 |
+|---|---|---|
+| `LAB_DNS_SERVER` | 要查的 DNS 位址(NAS 的 IP) | 必填(`dns`) |
+| `LAB_DNS_NAME` | 要查的實驗室名稱(完整網域名稱) | 必填(`dns`) |
+| `LAB_DNS_EXPECT` | 預期的 A 記錄 | 必填(`dns`) |
+| `LAB_DNS_INTERVAL` / `LAB_DNS_NODATA` | 查詢間隔 / 多久沒資料算失敗 | `1m` / `3m` |
+| `DNS_AGENT` / `DNS_AGENT_PORT` | 查 DNS 的 agent(compose 的服務名稱) | `agent` / `10050` |
+| `NAS_ADDRESS` | NAS 的 IP | 必填(`nas`) |
+| `NAS_TCP_PORTS` | 要檢查的 TCP 埠，逗號分隔 | 不檢查 |
+| `NAS_INTERVAL` | 檢查間隔 | `1m` |
+| `SMTP_SERVER` / `SMTP_PORT` | 寄信伺服器 | 必填(`mail`) / 依加密方式 465、587、25 |
+| `SMTP_SECURITY` | `ssl`(SMTPS)、`starttls`、`none` | `ssl` |
+| `SMTP_FROM` | 寄件人 | 必填(`mail`) |
+| `SMTP_USER` / `SMTP_PASSWORD` | SMTP 帳密(兩個一起填;不填就不認證) | 不認證 |
+| `SMTP_HELO` | HELO 名稱 | 寄件人的網域 |
+| `ALERT_TO` | 收件人，逗號分隔 | 必填(`mail`) |
+| `ALERT_MIN_SEVERITY` | `information`、`warning`、`average`、`high`、`disaster` | `average` |
+
+- SMTP 以 NAS 的寄信設定為準(伺服器、埠、加密方式)。NAS 若是用「透過 myQNAPcloud 登入 Gmail」(OAuth),那份授權 Zabbix 不能沿用：要在同一個 Gmail 帳號開兩步驟驗證、建立「應用程式密碼」,填進 `SMTP_USER` / `SMTP_PASSWORD`,伺服器 `smtp.gmail.com`、`465`、`ssl`。
+- NAS 要連得到 SMTP 伺服器的埠。實驗室對外有限制時，先在 NAS 測(見下面部署第 3 步)。
+
+### 部署
+
+1. 上傳 `zabbix-alert.py` 到 `Container/monitor/zabbix/`,照上表寫 `alert.env`,權限:
+   ```sh
+   cd /share/Container/monitor/zabbix
+   chgrp administrators alert.env && chmod 640 alert.env
+   ```
+2. Container Station → 應用程式 `zabbix` → 編輯，貼上新的 [`compose.yaml`](compose.yaml)(多了 `alert`、`agent` 服務)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, self, mail`。
+3. 確認:
+   - DNS:Zabbix 網頁「監測 → 最新資料」主機 `Lab DNS`,`DNS UDP answer` / `DNS TCP answer` 是 1,`DNS A record` 有預期位址。是 0 就是 `zabbix-agent` 容器連不到 NAS 的 53 埠:SSH 到 NAS 執行 `docker exec zabbix-agent zabbix_agent2 -t 'net.dns[<NAS_IP>,<名稱>,A,2,2,tcp]'` 確認。
+   - SMTP:在 NAS 上 `curl -v --connect-timeout 5 telnet://<SMTP_SERVER>:<SMTP_PORT> </dev/null`,要看到 `Connected`。
+   - 寄信：網頁「告警 → 媒體類型」→ `Lab mail` → 測試，寄一封給自己。
+4. 之後改了 `alert.env`:啟動 `zabbix-alert` 容器(跑完會自己停)。只重做某一項：SSH 到 NAS,`docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py <dns|nas|self|mail>`(專案名稱以 Container Station 為準)。
+
+### 測試
+
+`monitor/test/zabbix-alert.sh`(要 docker):起一套暫時的 Zabbix(含 `agent`)、CoreDNS、SMTP 收信容器(Mailpit),跑 `zabbix-alert.py` 後確認 item / trigger / media / action 都建好、item 真的有值、重跑結果不變、答案錯誤與 DNS 停掉時 trigger 觸發、收信端收到告警信，跑完刪除容器與資料。
+
 ## 資料放哪裡、保留多久
 
 | 資料 | 位置(NAS) | 保留 |
@@ -215,9 +281,11 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 | 檔案 | 用途 |
 |---|---|
-| `compose.yaml` | Container Station 用:db、server、web、setup、provision |
+| `compose.yaml` | Container Station 用:db、server、web、setup、provision、alert、agent |
 | `ldap.conf` | 掛進 zabbix-web:LDAP 自簽憑證不驗證 |
 | `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
+| `zabbix-alert.py` | 一次性：依 `alert.env` 建立 DNS、NAS 檢查、自我監控與寄信設定(見[告警與服務檢查](#告警與服務檢查zabbix-alert)) |
+| `alert.env.example` | `alert.env` 的範例(實際的 `alert.env` 只放在 NAS) |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
 | `nodes.yml.example` | `nodes.yml` 的範例(實際的 `nodes.yml` 只放在 NAS) |

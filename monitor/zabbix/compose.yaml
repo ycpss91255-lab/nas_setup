@@ -83,3 +83,27 @@ services:
       - /share/Container/monitor/zabbix/zabbix-provision.py:/opt/zabbix/zabbix-provision.py:ro
       - /share/Container/monitor/zabbix/secrets/provision:/run/zabbix/provision:ro
     logging: *log
+  alert:
+    image: python:3.13-alpine
+    container_name: zabbix-alert
+    restart: "no"
+    depends_on: [web]
+    user: "0:0"
+    command: ["python", "-u", "/opt/zabbix/zabbix-alert.py", "all"]
+    environment:
+      ZBX_URL: http://web:8080/api_jsonrpc.php
+    volumes:
+      - /share/Container/monitor/zabbix/zabbix-alert.py:/opt/zabbix/zabbix-alert.py:ro
+      - /share/Container/monitor/zabbix/alert.env:/run/zabbix/alert.env:ro
+      - /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro
+    logging: *log
+  agent:
+    image: zabbix/zabbix-agent2:alpine-8.0.0
+    container_name: zabbix-agent
+    restart: unless-stopped
+    depends_on: [server]
+    environment:
+      ZBX_HOSTNAME: Lab DNS
+      ZBX_SERVER_HOST: server
+      ZBX_ACTIVE_ALLOW: "false"
+    logging: *log
