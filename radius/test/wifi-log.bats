@@ -3,7 +3,7 @@
 setup() {
     T="$(mktemp -d)"
     mkdir -p "$T/bin"
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sent"\n' "$T" > "$T/bin/logger"
+    printf '#!/bin/sh\n[ -z "$LOGGER_SLEEP" ] || sleep "$LOGGER_SLEEP"\nprintf "%%s\\n" "$*" >> "%s/sent"\n' "$T" > "$T/bin/logger"
     chmod +x "$T/bin/logger"
     PATH="$T/bin:$PATH"
     export WIFI_LOG_STATE="$T/state" WIFI_LOG_NOW=1000000
@@ -88,4 +88,11 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     run fail member
     [ "$status" -eq 0 ]
     [ "$(sent | grep -c 'Login incorrect: \[member\]')" = 1 ]
+}
+
+@test "Syslog 伺服器沒有回應時，最多等 5 秒就放棄" {
+    start=$(date +%s)
+    LOGGER_SLEEP=30 run fail member
+    [ "$status" -eq 0 ]
+    [ $(($(date +%s) - start)) -le 8 ]
 }

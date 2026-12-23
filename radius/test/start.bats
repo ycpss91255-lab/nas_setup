@@ -11,6 +11,8 @@ setup() {
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
     echo 'auth = no' > /etc/freeradius/radiusd.conf
+    mkdir -p /usr/share/zoneinfo/Asia /usr/share/zoneinfo/Europe
+    touch /usr/share/zoneinfo/Asia/Taipei /usr/share/zoneinfo/Europe/Paris
     getent group freerad >/dev/null || groupadd freerad
     printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW" > "$T/fail"\n' > "$T/bin/freeradius"
     chmod +x "$T/bin/freeradius"
@@ -118,5 +120,24 @@ start() { sh /opt/wifi/start.sh; }
         [ "$status" -ne 0 ]
         [[ "$output" == *WIFI_FAIL_WINDOW* ]]
         [ ! -e "$T/fail" ]
+    done
+}
+
+@test "沒有指定時區時用 Asia/Taipei,紀錄時間和 NAS 一致" {
+    unset TZ
+    start
+    [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/Asia/Taipei ]
+}
+
+@test "可以指定時區" {
+    TZ=Europe/Paris start
+    [ "$(readlink /etc/localtime)" = /usr/share/zoneinfo/Europe/Paris ]
+}
+
+@test "時區不存在或含奇怪的字元時停止" {
+    for tz in Nope/Zone ../../etc/passwd /etc/passwd 'Asia/Taipei x' 'Asia/Taipei;x'; do
+        TZ="$tz" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *TZ* ]]
     done
 }

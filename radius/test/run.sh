@@ -129,6 +129,21 @@ forged() {
 check "syslog:帳號含換行時不會多出偽造的一行" 0 "$(forged)"
 check "syslog:帳號含無法顯示的字元時改記 <invalid>" 1 "$(syslog_count 'wifi-radius: Login incorrect: [<invalid>] (client ')"
 check "syslog:送到 NAS 的紀錄裡看不到密碼" no "$(syslog_log | leaked)"
+trailing() {
+    dc exec -T -e RADIUS_IP="$RADIUS_IP" router sh -c 'printf "%s\n" "User-Name=\"trailer\\n\"" User-Password=x Message-Authenticator=0x00 | radclient -t 3 -r 1 "$RADIUS_IP" auth "$RADIUS_SECRET"' >/dev/null 2>&1 || true
+    syslog_count 'Login incorrect: [trailer' >/dev/null
+    syslog_log | grep -F 'Login incorrect: [trailer' | sed 's/^.*wifi-radius: //; s/ (client .*//'
+}
+check "syslog:帳號結尾的換行顯示成 \\n,不會斷行" 'Login incorrect: [trailer\n]' "$(trailing)"
+check "syslog:每一行都是完整的紀錄" 0 "$(syslog_log | grep -vc '^<' || true)"
+local_time() {
+    local ts
+    ts="$(syslog_log | grep -F 'Login OK: [member]' | head -1 | sed -n 's/^<[0-9]*>\([A-Z][a-z][a-z] [ 0-9][0-9] [0-9:]*\) .*/\1/p')"
+    [ -n "$ts" ] || { echo none; return; }
+    local diff=$(( $(date +%s) - $(TZ=Asia/Taipei date -d "$ts" +%s) ))
+    [ "${diff#-}" -le 600 ] && echo yes || echo "no($ts)"
+}
+check "syslog:時間是台北時間" yes "$(local_time)"
 pri() { syslog_count "$1" >/dev/null; syslog_log | grep -F -- "$1" | cut -c1-4 | sort -u | tr '\n' ' '; }
 check "syslog:成功是 info、失敗是 notice" "<86> <85> " "$(pri 'Login OK: [member]')$(pri 'Login incorrect: [outsider]')"
 check "syslog:同一台裝置連續失敗超過 5 次，送一筆 err" "<83> " "$(pri 'repeated login failures from device: cli ')"
