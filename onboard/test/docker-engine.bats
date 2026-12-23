@@ -1,0 +1,86 @@
+#!/usr/bin/env bats
+
+load helper
+
+S=/repo/onboard/docker-engine.sh
+SRC=/etc/apt/sources.list.d/docker.sources
+KEY=/etc/apt/keyrings/docker.asc
+FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+setup() {
+    common_setup
+    rm -f "$SRC" "$KEY"
+    stub curl 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo "fake key" > "$2"; fi; shift; done'
+    stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"; echo "fpr:::::::::${FAKE_FPR:-'"$FPR"'}:"'
+    stub apt-get
+    stub systemctl
+    stub docker 'echo nas-node-exporter'
+    stub dpkg-query 'p="${@: -1}"; case ",${FAKE_INSTALLED:-}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
+}
+teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
+
+@test "docker-engine:here 用官方 keyring 與 deb822 來源,換掉 Ubuntu 的 docker.io 並裝官方套件" {
+    export FAKE_INSTALLED=docker.io,docker-compose-v2,docker-buildx,containerd,runc,rootlesskit
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$KEY")" = "fake key" ]
+    [ "$(stat -c %a "$KEY")" = 644 ]
+    . /etc/os-release
+    grep -qx 'URIs: https://download.docker.com/linux/ubuntu' "$SRC"
+    grep -qx "Suites: ${UBUNTU_CODENAME:-$VERSION_CODENAME}" "$SRC"
+    grep -qx "Architectures: $(dpkg --print-architecture)" "$SRC"
+    grep -qx "Signed-By: $KEY" "$SRC"
+    calls | grep -q '^curl .*https://download.docker.com/linux/ubuntu/gpg'
+    line="$(calls | grep '^apt-get .*install')"
+    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras \
+             docker.io- docker-compose-v2- docker-buildx- containerd- runc- rootlesskit-; do
+        [[ " $line " == *" $p "* ]]
+    done
+    [[ "$line" != *purge* ]]
+    calls | grep -q '^systemctl enable --now docker.socket docker.service'
+}
+
+@test "docker-engine:金鑰指紋不符時停止,不寫來源、不裝套件" {
+    export FAKE_FPR=0000000000000000000000000000000000000000
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"指紋"* ]]
+    [ ! -e "$SRC" ]
+    [ ! -e "$KEY" ]
+    ! calls | grep -q '^apt-get .*install' || false
+}
+
+@test "docker-engine:已經是官方套件時不移除任何套件" {
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    line="$(calls | grep '^apt-get .*install')"
+    [[ "$line" != *"- "* ]]
+    [[ "$line" != *-  ]]
+}
+
+@test "docker-engine:check 在 docker.io 還在時列 NG" {
+    export FAKE_INSTALLED=docker.io,containerd,runc
+    run bash "$S" check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"docker.io"* ]]
+    [[ "$output" == *"NG"*"docker-ce"* ]]
+}
+
+@test "docker-engine:check 在官方套件與來源都在時全部 OK" {
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    run bash "$S" check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"NG"* ]]
+}
+
+@test "docker-engine:不是 root 時停止" {
+    stub id 'echo 1000'
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    ! calls | grep -q '^apt-get' || false
+}
