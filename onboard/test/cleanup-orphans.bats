@@ -200,3 +200,11 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     [ "$status" -eq 0 ]
     grep -qxF '"%lab users ALL=(ALL) ALL' /etc/sudoers.d/60-odd
 }
+
+@test "cleanup-orphans:visudo 檢查失敗時印出 visudo 的訊息" {
+    put 60-mixed 'alice ALL=(ALL) ALL' 'bob ALL=(ALL) ALL'
+    stub visudo 'echo "parse error in /etc/sudoers.d/60-mixed near line 1" >&2; exit 1'
+    run s here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"parse error in /etc/sudoers.d/60-mixed"* ]]
+}
