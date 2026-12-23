@@ -111,16 +111,43 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(alerts)" = 0 ]
 }
 
-@test "同一段時間內最多送 3 筆 err,之後送一筆暫停通知就安靜到時間結束" {
+@test "帳號的 err 每段時間最多 3 筆，超過送一筆暫停通知，時間結束後送一筆摘要" {
     for u in u1 u2 u3 u4 u5; do
         for i in 1 2 3 4 5 6; do fail "$u" "02-00-00-00-$u-0$i"; done
     done
     [ "$(sent | grep -c 'repeated login failures: \[')" = 3 ]
-    [ "$(sent | grep -- '--priority authpriv.err' | grep -c 'further alerts suppressed until ')" = 1 ]
+    [ "$(sent | grep -- '--priority authpriv.err' | grep -c 'further account alerts suppressed until ')" = 1 ]
     [ "$(alerts)" = 4 ]
-    for i in 1 2 3 4 5 6; do WIFI_LOG_NOW=$((1000000 + 601)) fail u6 "02-00-00-00-u6-0$i"; done
+    WIFI_LOG_NOW=$((1000000 + 601)) log ok someone wifi_ap 02-00-00-00-00-99
+    sent | grep -- '--priority authpriv.err' | grep -qF 'suppressed 2 account alerts in the last 10m: [u4] [u5]'
     [ "$(alerts)" = 5 ]
+    for i in 1 2 3 4 5 6; do WIFI_LOG_NOW=$((1000000 + 602)) fail u6 "02-00-00-00-u6-0$i"; done
+    [ "$(alerts)" = 6 ]
     sent | grep -qF 'repeated login failures: [u6]'
+}
+
+@test "裝置的 err 另外計算，不會用掉帳號的額度" {
+    for m in 1 2 3 4; do
+        for i in 1 2 3 4 5 6; do log unknown "x$m$i" wifi_ap "02-00-00-00-0$m-aa"; done
+    done
+    [ "$(sent | grep -c 'repeated login failures from device: ')" = 3 ]
+    [ "$(sent | grep -c 'further device alerts suppressed until ')" = 1 ]
+    for i in 1 2 3 4 5 6 7; do fail realuser "02-00-00-00-77-0$i"; done
+    sent | grep -- '--priority authpriv.err' | grep -qF 'repeated login failures: [realuser] count=6'
+}
+
+@test "裝置的計數檔太多時先刪最舊的，帳號還是能送 err" {
+    mkdir -p "$WIFI_LOG_STATE"
+    (cd "$WIFI_LOG_STATE" && seq 2000 | sed 's/^/d-/' | xargs touch -d '-1 min')
+    for i in 1 2 3 4 5 6; do fail member "02-00-00-00-00-0$i"; done
+    sent | grep -- '--priority authpriv.err' | grep -qF 'repeated login failures: [member] count=6'
+    [ "$(find "$WIFI_LOG_STATE" -name 'd-*' | wc -l)" -le 1500 ]
+}
+
+@test "計數檔寫不進去時送一筆 notice" {
+    mkdir -p "$WIFI_LOG_STATE/a-$(printf %s member | sha256sum | cut -c1-64)"
+    fail member
+    sent | grep -qF -- '--priority authpriv.notice -- login failure counter storage full: [member]'
 }
 
 @test "很長的帳號也能計次" {

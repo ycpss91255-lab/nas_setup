@@ -15,3 +15,8 @@
     [[ "$output" == *ca.key* ]]
     [[ "$output" == *server.pem* ]]
 }
+
+@test "帳號存不存在的判斷只放在 control,不會從請求來" {
+    grep -qF '%{control:Tmp-String-1}' /repo/radius/conf/policy/wifi
+    ! grep -nE '%\{Tmp-String-1\}|request:Tmp-String-1' /repo/radius/conf/policy/wifi
+}

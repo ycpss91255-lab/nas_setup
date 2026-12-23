@@ -62,6 +62,7 @@ EOF
 }
 supplicant member member member-pw ca.pem radius.wifi.lan
 supplicant wrong-password member nope ca.pem radius.wifi.lan
+supplicant quoted-wrong quoted nope ca.pem radius.wifi.lan
 supplicant outsider outsider outsider-pw ca.pem radius.wifi.lan
 supplicant empty-password member "" ca.pem radius.wifi.lan
 supplicant wildcard 'mem*' member-pw ca.pem radius.wifi.lan
@@ -159,7 +160,10 @@ wifi wrong-password >/dev/null || true
 sleep 2
 check "syslog:成功登入後重新計算，不送 err" 0 "$(syslog_log | grep -cF 'repeated login failures: [member]' || true)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
-check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=1024k.*nr_inodes=2048" && echo yes || echo no')"
+check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=8192k.*nr_inodes=2048" && echo yes || echo no')"
+docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
+for _ in 1 2 3 4 5 6; do wifi quoted-wrong >/dev/null || true; done
+check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: repeated login failures: [quoted] count=6 within 10m (client ')"
 proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"
 check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"
