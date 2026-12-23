@@ -29,10 +29,16 @@
 | `folders` | NAS 資料夾 | [`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `docker` | LDAP 帳號能不能用 docker(依類別安裝或移除) | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
-| `monitor` | node-exporter(範例設定預設跳過) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
+| `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
+| `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
 
 `timesync` 排在 `syslog` 前面，送到 NAS 的紀錄時間才會正確。
+
+實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
+
+- `monitor`:電腦端依目標機器的架構 `docker pull --platform` 固定版本的 node-exporter 映像檔，存成 `node-exporter.tar`;目標機器先 `docker load` 再執行 `install-node-exporter.sh here`(它用 tag 比對，載入的映像檔可以直接用)。電腦端要有 docker。
+- `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
 ## 一鍵上線
 
@@ -57,7 +63,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 - 已經有管理帳號的機器不用加 `--login`。
 - 密碼都不放在命令列:SSH 與 sudo 的密碼由它們自己問;LDAP 查詢帳號的密碼在 `ldap` 那一步當場輸入，或用 `--bind-pw-file <檔案>`(權限 600)。
 - 腳本複製到目標機器的暫存目錄執行，結束時刪除。不會複製 `onboard.conf` 以外的私有檔(`*.pw`、備份檔);密碼檔只送到要做 `ldap` 的那一段，權限要是 600。
-- 這次 SSH 連線如果是走 tailscale(`100.64.0.0/10` 或 `tailscale0` 網卡),直接停止：移除 tailscale 時會斷線。請從實驗室網段直接連。
+- 這次 SSH 連線如果是走 tailscale(`100.64.0.0/10`、`fd7a:115c:a1e0::/48` 或 `tailscale0` 網卡),而且要做 `tailscale` 這一步，直接停止：移除 tailscale 時會斷線。請從實驗室網段直接連，或加 `--skip tailscale`。不做這一步時只顯示警告。
 - 先看會做什麼:加 `--dry-run`。
 
 常用參數:
@@ -100,15 +106,16 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `CLASS_<類別>_DOCKER` | `install`(預設)、`remove`、`skip` |
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
+| `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
 
 範例設定檔有四個類別:
 
-| 類別 | 用途 | 可登入 | docker | NAS 資料夾 |
-|---|---|---|---|---|
-| `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 |
-| `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號可用 | 個人、共用 |
-| `jetson` | Jetson | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 |
-| `jump` | 跳板機 | 只有管理者 | 移除 LDAP 帳號的 docker 權限 | 只有個人 |
+| 類別 | 用途 | 可登入 | docker | NAS 資料夾 | 監控 |
+|---|---|---|---|---|---|
+| `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter |
+| `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
+| `jetson` | Jetson | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
+| `jump` | 跳板機 | 只有管理者 | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
 
 `jump` 類別不動防火牆;腳本裡沒有任何一步會改防火牆。
 
@@ -162,16 +169,17 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 
 `verify` 這一步(或單獨執行 `verify.sh here`)逐項印出 `OK`/`NG`,有 `NG` 時結束碼非零:
 
-- 主機名稱、管理帳號(含 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 不會擋到它)、tailscale 已移除
+- 主機名稱、管理帳號(含 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 不會擋到它;比對和 sshd 一樣分大小寫,`帳號@位址` 會比對網段內的位址)、tailscale 已移除
 - 校時來源只有 NAS(timesyncd 會檢查實際生效的來源、備用來源、DHCP 給的來源)
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker 權限符合類別
 - syslog 送出一筆 `onboard-verify` 的測試訊息(要到 NAS 確認收到)
+- node-exporter 的 9100、GPU exporter 的 9835(Jetson 9101)有回應
 - 安全檢查(`verify.sh audit`):
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
   - 網段內或網段外的連線也算，只要接受密碼就列出
-  - sudoers(`/etc/sudoers` 與它 include 的檔案)裡不存在或不是管理用的帳號、群組,`User_Alias` 會展開
+  - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
 
 遠端執行時，最後再從管理用電腦確認管理帳號能用 key 登入、不接受密碼。
