@@ -183,3 +183,11 @@ body() { cut -d' ' -f2 "$1"; }
     [ "$(grep -c . "$AK")" -eq 1 ]
 }
 
+@test "admin-key:移除舊 key 時用新檔案整個取代 authorized_keys" {
+    ino="$(stat -c %i "$AK")"
+    run rotate
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %i "$AK")" != "$ino" ]
+    [ "$(stat -c '%a %U' "$AK")" = "600 alice" ]
+}
+
