@@ -377,3 +377,37 @@ sshd_in() {
     run f --config "$T/onboard.conf" --hosts host-a:gpuu --dry-run
     [ "$status" -eq 1 ]
 }
+
+sudo_here() {
+    sshd_box
+    useradd -M -s /usr/sbin/nologin bob
+    printf '%s\n' "$@" > /etc/sudoers.d/90-fleet
+    visudo -c -f /etc/sudoers.d/90-fleet >/dev/null
+    f here --admin admin-user --subnet 192.0.2.0/24
+}
+
+@test "fleet here:#uid 寫法的 sudoers 規則會檢查 NOPASSWD 與不存在的 uid" {
+    out="$(sudo_here '#5000 ALL=(ALL) NOPASSWD: ALL' '#5999 ALL=(ALL) ALL')"
+    echo "$out"
+    grep -q '^FLEET:sudo_nopasswd=.*#5000' <<< "$out"
+    grep -q '^FLEET:sudo_missing=.*#5999' <<< "$out"
+    ! grep -q '^FLEET:sudo_missing=.*#5000' <<< "$out"
+}
+
+@test "fleet here:逗號後有空白的帳號清單每個名字都檢查" {
+    out="$(sudo_here 'bob, ghost2 ALL=(ALL) ALL')"
+    echo "$out"
+    grep -q '^FLEET:sudo_missing=.*ghost2' <<< "$out"
+}
+
+@test "fleet here:Defaults 的 ! 後面有空白也算 !authenticate" {
+    out="$(sudo_here 'Defaults:bob ! authenticate')"
+    echo "$out"
+    grep -q '^FLEET:sudo_nopasswd=.*authenticate' <<< "$out"
+}
+
+@test "fleet here:以反斜線結尾的註解不會吃掉下一行" {
+    out="$(sudo_here '# note \' 'bob ALL=(ALL) NOPASSWD: ALL')"
+    echo "$out"
+    grep -q '^FLEET:sudo_nopasswd=.*bob ALL' <<< "$out"
+}
