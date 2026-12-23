@@ -22,6 +22,7 @@ setup() {
     chmod 0440 /etc/sudoers.d/90-test
     getent shadow old-admin | cut -d: -f2 > "$T/hash"
     [ -d /var/spool/cron/crontabs ] || touch "$T/no-crontabs"
+    cp -a /etc/ssh/sshd_config "$T/sshd_config.orig"
     SETUP_DONE=1
 }
 teardown() {
@@ -35,6 +36,7 @@ teardown() {
     rm -f /var/spool/cron/crontabs/old-admin /var/spool/cron/crontabs/admin-user
     [ ! -e "$T/no-crontabs" ] || rm -rf /var/spool/cron/crontabs
     rm -f "$D"/50-old-admin.conf* "$D"/50-admin-user.conf* "$D/10-test.conf" /etc/sudoers.d/90-test* /etc/*.bak-"$TODAY"
+    if [ -f "$T/sshd_config.orig" ]; then cat "$T/sshd_config.orig" > /etc/ssh/sshd_config; fi
     for f in passwd group shadow gshadow subuid subgid; do [ -f "$T/$f.orig" ] && cat "$T/$f.orig" > "/etc/$f"; done
     common_teardown
 }
@@ -255,3 +257,24 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     [ -d /home/old-admin ]
     [ -e /var/spool/cron/crontabs/sentinel ]
 }
+
+@test "admin-rename:寫入新 drop-in 後立刻 reload,之後失敗時執行中的 sshd 已經限制新名稱" {
+    stub groupmod 'exit 1'
+    run ren
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -q 'systemctl reload'
+}
+
+@test "admin-rename:reload 失敗後重跑會再 reload" {
+    stub systemctl 'exit 1'
+    run ren
+    [ "$status" -ne 0 ]
+    stub systemctl
+    : > "$T/log/calls"
+    run ren
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'systemctl reload'
+}
+
