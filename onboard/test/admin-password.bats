@@ -164,3 +164,11 @@ leaked() {
     [ "$status" -eq 0 ]
     [ "$(hash_of alice)" = "$h" ]
 }
+
+@test "admin-password:setup 跳過時 teardown 不動真實檔案(#259)" {
+    printf 'alice ALL=(ALL) ALL\n' > /etc/sudoers.d/90-alice; chmod 0440 /etc/sudoers.d/90-alice
+    ( unset T SETUP_DONE; teardown ) || true
+    [ -e /etc/sudoers.d/90-alice ]
+    id alice
+    [ -d /home/alice ]
+}

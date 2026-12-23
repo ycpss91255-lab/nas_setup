@@ -239,3 +239,14 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     ! id admin-user 2>/dev/null
     cmp /etc/sudoers.d/90-test "$T/sudoers.before"
 }
+
+@test "admin-rename:setup 跳過時 teardown 不動真實檔案(#259)" {
+    install -d -m1730 /var/spool/cron/crontabs
+    printf 'sentinel\n' > /var/spool/cron/crontabs/sentinel
+    sums="$(sha256sum /etc/passwd /etc/shadow /etc/group /etc/subuid /etc/subgid /etc/sudoers.d/90-test "$D/50-old-admin.conf")"
+    ( unset T SETUP_DONE; teardown ) || true
+    [ "$(sha256sum /etc/passwd /etc/shadow /etc/group /etc/subuid /etc/subgid /etc/sudoers.d/90-test "$D/50-old-admin.conf")" = "$sums" ]
+    id old-admin
+    [ -d /home/old-admin ]
+    [ -e /var/spool/cron/crontabs/sentinel ]
+}

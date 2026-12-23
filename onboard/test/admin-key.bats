@@ -157,3 +157,12 @@ body() { cut -d' ' -f2 "$1"; }
     echo "$output"
     [ "$status" -eq 0 ]
 }
+
+@test "admin-key:setup 跳過時 teardown 不動真實檔案(#259)" {
+    mkdir -p /root/.ssh
+    printf 'Host sentinel\n' > /root/.ssh/config
+    ( unset T SETUP_DONE; teardown ) || true
+    [ "$(cat /root/.ssh/config)" = 'Host sentinel' ]
+    id alice
+    [ -s "$AK" ]
+}
