@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldap folders docker rootless syslog monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync uid ldap folders rootless docker syslog monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -32,7 +32,7 @@ usage() {
 
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldap folders docker rootless syslog monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync uid ldap folders rootless docker syslog monitor gpu-exporter verify
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
 密碼不放在命令列:sudo 由 sudo 自己問,查詢帳號密碼用檔案或當場輸入。
 TXT

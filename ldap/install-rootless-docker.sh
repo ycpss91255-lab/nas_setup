@@ -47,7 +47,8 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 UID_MIN=1000000
 SUB_BASE=2000000000
 SUB_SIZE=65536
-UID_MAX=$(( UID_MIN + (4294967296 - SUB_BASE) / SUB_SIZE - 1 ))
+SUB_END=2147352576
+UID_MAX=$(( UID_MIN + (SUB_END - SUB_BASE) / SUB_SIZE - 1 ))
 SELF_DST=/usr/local/sbin/lab-rootless-docker
 WRAP=/usr/local/bin/docker
 REAL_DOCKER=/usr/bin/docker
@@ -172,16 +173,21 @@ gpu_kind() {
 }
 
 docker_pkg() {
-    local d; d="$(command -v dockerd 2>/dev/null)" || return 1
-    dpkg -S "$(readlink -f "$d")" 2>/dev/null | head -n1 | cut -d: -f1
+    local d p; d="$(command -v dockerd 2>/dev/null)" || return 1
+    for p in "$(readlink -f "$d")" "$d"; do
+        dpkg -S "$p" 2>/dev/null | head -n1 | cut -d: -f1 | grep . && return 0
+    done
+    return 1
 }
 
 rootless_sh() {
-    local p
-    p="$(command -v dockerd-rootless.sh 2>/dev/null || true)"
-    [ -n "$p" ] || p="$(dpkg -L "$1" 2>/dev/null | grep '/dockerd-rootless\.sh$' | head -n1 || true)"
-    [ -n "$p" ] || p="$(dpkg -L docker-ce-rootless-extras 2>/dev/null | grep '/dockerd-rootless\.sh$' | head -n1 || true)"
-    [ -n "$p" ] && [ -x "$p" ] || return 1
+    local p c
+    for c in "$(command -v dockerd-rootless.sh 2>/dev/null || true)" /usr/share/docker.io/contrib/dockerd-rootless.sh \
+             "$(dpkg -S '*/dockerd-rootless.sh' 2>/dev/null | sed -n 's/^[^:]*: //p' | head -n1 || true)" \
+             "$(dpkg -L "$1" docker-ce-rootless-extras 2>/dev/null | grep '/dockerd-rootless\.sh$' | head -n1 || true)"; do
+        [ -n "$c" ] && [ -x "$c" ] && { p="$c"; break; }
+    done
+    [ -n "${p:-}" ] || return 1
     echo "$p"
 }
 
