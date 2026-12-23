@@ -510,6 +510,9 @@ cmd_here() {
     state="$(nmcli -g GENERAL.STATE device show "$UPLINK_IF" 2>/dev/null || true)"
     [[ "$state" == 100* ]] || die "$UPLINK_IF 沒有連線(${state:-沒有狀態}),先讓上行連上"
     uplink_check || die "上行網段重疊,不套用"
+    for f in "$UPLINK_CON" "$CORP_CON" "$LAB_CON"; do
+        nmcli -g connection.id connection show "$f" >/dev/null 2>&1 || die "找不到 NetworkManager 連線 $f"
+    done
     lab="$(find_lab_if)"
     TMPD="$(mktemp -d)"
     trap 'rm -rf "$TMPD"' EXIT
@@ -610,7 +613,11 @@ do_remove() {
     set -- ipv4.never-default "$UPLINK_NEVER_DEFAULT" ipv4.route-metric "$UPLINK_METRIC_OLD" ipv4.ignore-auto-dns "$UPLINK_IGNORE_DNS_OLD" ipv4.dns "$UPLINK_DNS_OLD" ipv4.dns-search "$UPLINK_SEARCH_OLD" ipv4.dns-priority "${UPLINK_PRIO_OLD:-0}"
     [ -n "$UPLINK_TYPE" ] || UPLINK_TYPE="$(nm_get connection.type)"
     [ "$UPLINK_TYPE" != 802-11-wireless ] || [ -z "$UPLINK_PS_OLD" ] || set -- "$@" 802-11-wireless.powersave "$UPLINK_PS_OLD"
-    try nmcli connection modify "$UPLINK_CON" "$@"
+    if nmcli connection modify "$UPLINK_CON" "$@" >/dev/null 2>&1; then
+        [ -z "$bk" ] || rm -f "$STATE/backup"
+    else
+        warn "$UPLINK_CON 改回原設定失敗,保留 $STATE/backup"
+    fi
     try nmcli connection up "$CORP_CON"
     try nmcli connection up "$UPLINK_CON"
     try ip rule del pref "$TABLE"
