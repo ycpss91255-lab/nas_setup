@@ -133,3 +133,18 @@ phoneping() { ip netns exec up ping -c1 -W1 "$1" >/dev/null 2>&1; }
     [ "$status" -ne 0 ]
     [ "$(leaked)" -eq 0 ]
 }
+
+corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp0" counter packets \([0-9]*\) .*drop.*/\1/p'; }
+
+@test "forward:公司側主機連不進實驗室,實驗室連公司仍正常" {
+    nft -f "$T/out/lab-egress.nft"
+    s load --config "$CONF"
+    ip -n corp route add 192.0.2.0/24 via 203.0.113.2
+    labping 198.51.100.10
+    before="$(corpdrops)"
+    run ip netns exec corp ping -c1 -W1 -I 198.51.100.10 192.0.2.21
+    [ "$status" -ne 0 ]
+    after="$(corpdrops)"
+    [ "${after:-0}" -gt "${before:-0}" ]
+    labping 198.51.100.10
+}
