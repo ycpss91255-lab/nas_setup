@@ -16,12 +16,16 @@ NAS_HOST = "NAS"
 SELF_HOST = "Zabbix server"
 SELF_TEMPLATE = "Zabbix server health"
 SELF_UNLINK = "Linux by Zabbix agent"
-MEDIA_NAME = "Lab mail"
-MEDIA_SOURCE = "Email"
-ACTION_NAME = "Lab mail: Average and above"
-SECURITY = {"none": "0", "starttls": "1", "ssl": "2"}
+MEDIA_NAME = "Lab syslog"
+ACTION_NAME = "Lab syslog: DNS, agent, uplink"
+OLD_MEDIA_NAME = "Lab mail"
+OLD_ACTION_NAME = "Lab mail: Average and above"
+SYSLOG_SCRIPT = "zabbix-syslog.sh"
+UPLINK_EVENT = "Lab uplink down"
+SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVERITY}\n"
+                  "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}")
 SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
-SECTIONS = ("dns", "nas", "self", "mail")
+SECTIONS = ("dns", "nas", "self", "syslog")
 LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
 LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 AVAILABILITY_DELAY = 10
@@ -345,57 +349,83 @@ def section_self(auth, conf):
     log(f"self: {SELF_HOST} has {SELF_TEMPLATE}")
 
 
-def section_mail(auth, conf):
-    server, sender, to = need(conf, "SMTP_SERVER", "SMTP_FROM", "ALERT_TO")
-    security = conf.get("SMTP_SECURITY", "ssl").lower()
-    if security not in SECURITY:
-        die(f"SMTP_SECURITY must be one of {', '.join(SECURITY)}")
-    port = conf.get("SMTP_PORT", {"ssl": "465", "starttls": "587", "none": "25"}[security])
+def syslog_host(conf):
+    (host,) = need(conf, "SYSLOG_HOST")
+    if not re.fullmatch(r"[0-9A-Za-z.:-]+", host):
+        die("SYSLOG_HOST may only contain letters, digits, '.', ':' and '-'")
+    low = host.lower()
+    loopback = low in ("localhost", "::", "0.0.0.0") or low.startswith("localhost.")
+    try:
+        addr = ipaddress.ip_address(low)
+        loopback = loopback or addr.is_loopback or addr.is_unspecified or (
+            isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None
+            and addr.ipv4_mapped.is_loopback)
+    except ValueError:
+        pass
+    if loopback:
+        die(f"SYSLOG_HOST must be the NAS LAN address, not a loopback address ({host}): "
+            f"the QNAP syslog server drops entries sent from 127.0.0.1")
+    port = conf.get("SYSLOG_PORT", "514")
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        die("SYSLOG_PORT must be 1-65535")
+    return host, port
+
+
+def remove_old_mail(auth):
+    for a in call("action.get", {"output": ["actionid"], "filter": {"name": OLD_ACTION_NAME}}, auth):
+        call("action.delete", [a["actionid"]], auth)
+        log(f"syslog: removed old action {OLD_ACTION_NAME}")
+    for m in call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": OLD_MEDIA_NAME}}, auth):
+        call("mediatype.delete", [m["mediatypeid"]], auth)
+        log(f"syslog: removed old media type {OLD_MEDIA_NAME}")
+
+
+def section_syslog(auth, conf):
+    host, port = syslog_host(conf)
+    window = conf.get("SYSLOG_RATE_LIMIT", "600")
+    if not window.isdigit():
+        die("SYSLOG_RATE_LIMIT must be a number of seconds")
     severity = conf.get("ALERT_MIN_SEVERITY", "average").lower()
     if severity not in SEVERITY:
         die(f"ALERT_MIN_SEVERITY must be one of {', '.join(SEVERITY)}")
-    user, password = conf.get("SMTP_USER", ""), conf.get("SMTP_PASSWORD", "")
-    if bool(user) != bool(password):
-        die("SMTP_USER and SMTP_PASSWORD must be set together")
-    source = call("mediatype.get", {"output": ["mediatypeid"], "selectMessageTemplates": "extend",
-                                    "filter": {"name": MEDIA_SOURCE}}, auth)
-    if not source:
-        die(f"built-in media type {MEDIA_SOURCE} not found; it is the source of the message templates "
-            f"(restore or rename it back to {MEDIA_SOURCE})")
-    templates = [{k: t[k] for k in ("eventsource", "recovery", "subject", "message")}
-                 for t in source[0]["message_templates"]]
+    remove_old_mail(auth)
     params = {
-        "type": "0", "status": "0", "smtp_server": server, "smtp_port": port,
-        "smtp_helo": conf.get("SMTP_HELO", sender.rpartition("@")[2] or "localhost"),
-        "smtp_email": sender, "smtp_security": SECURITY[security],
-        "smtp_verify_peer": "1" if security != "none" else "0",
-        "smtp_verify_host": "1" if security != "none" else "0",
-        "smtp_authentication": "1" if user else "0", "message_format": "0",
-        "message_templates": templates,
+        "type": "1", "status": "0", "exec_path": SYSLOG_SCRIPT, "maxattempts": "3",
+        "attempt_interval": "10s",
+        "parameters": [{"sortorder": str(n), "value": v} for n, v in enumerate(
+            (host, port, window, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
+        "message_templates": [
+            {"eventsource": "0", "recovery": r, "subject": subject, "message": SYSLOG_MESSAGE}
+            for r, subject in (("0", "PROBLEM"), ("1", "RECOVERY"))],
     }
-    params.update(username=user, passwd=password)
     found = call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": MEDIA_NAME}}, auth)
     if found:
         mtid = found[0]["mediatypeid"]
         call("mediatype.update", dict(params, mediatypeid=mtid), auth)
     else:
         mtid = call("mediatype.create", dict(params, name=MEDIA_NAME), auth)["mediatypeids"][0]
-        log(f"mail: media type created: {MEDIA_NAME}")
+        log(f"syslog: media type created: {MEDIA_NAME}")
     admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     keep = [{k: m[k] for k in ("mediatypeid", "sendto", "active", "severity", "period")}
             for m in admin["medias"] if m["mediatypeid"] != mtid]
-    rcpt = [a for a in re.split(r"[,\s]+", to) if a]
     call("user.update", {"userid": admin["userid"], "medias": keep + [{
-        "mediatypeid": mtid, "sendto": rcpt, "active": "0", "severity": "63", "period": "1-7,00:00-24:00",
+        "mediatypeid": mtid, "sendto": "syslog", "active": "0", "severity": "63",
+        "period": "1-7,00:00-24:00",
     }]}, auth)
+    dns = call("host.get", {"output": ["hostid"], "filter": {"host": DNS_HOST}}, auth)
+    scope = [{"conditiontype": "3", "operator": "2", "value": UPLINK_EVENT, "formulaid": "B"}]
+    if dns:
+        scope.append({"conditiontype": "1", "operator": "0", "value": dns[0]["hostid"], "formulaid": "A"})
     action = {
         "eventsource": "0", "status": "0", "esc_period": "1h",
         "pause_symptoms": "1", "pause_suppressed": "1",
-        "filter": {"evaltype": "0", "conditions": [
-            {"conditiontype": "4", "operator": "5", "value": SEVERITY[severity]},
-            {"conditiontype": "16", "operator": "11"},
-        ]},
+        "filter": {"evaltype": "3",
+                   "formula": ("(A or B)" if dns else "B") + " and C and D",
+                   "conditions": scope + [
+                       {"conditiontype": "4", "operator": "5", "value": SEVERITY[severity], "formulaid": "C"},
+                       {"conditiontype": "16", "operator": "11", "formulaid": "D"},
+                   ]},
         "operations": [{"operationtype": "0", "esc_step_from": "1", "esc_step_to": "1",
                         "opmessage": {"default_msg": "1", "mediatypeid": mtid},
                         "opmessage_usr": [{"userid": admin["userid"]}]}],
@@ -406,8 +436,9 @@ def section_mail(auth, conf):
         call("action.update", dict(action, actionid=found[0]["actionid"]), auth)
     else:
         call("action.create", dict(action, name=ACTION_NAME), auth)
-        log(f"mail: action created: {ACTION_NAME}")
-    log(f"mail: {len(rcpt)} recipient(s), severity >= {severity}, {server}:{port} {security}")
+        log(f"syslog: action created: {ACTION_NAME}")
+    log(f"syslog: {host}:{port} tcp, severity >= {severity}, "
+        f"{'Lab DNS and ' if dns else ''}uplink down, rate limit {window}s")
 
 
 def main():
@@ -420,7 +451,7 @@ def main():
     log(f"Zabbix API {wait_api()}")
     auth = admin_login()
     check_takeover(auth, [h for n, h in (("dns", DNS_HOST), ("nas", NAS_HOST)) if n in wanted])
-    handlers = {"dns": section_dns, "nas": section_nas, "self": section_self, "mail": section_mail}
+    handlers = {"dns": section_dns, "nas": section_nas, "self": section_self, "syslog": section_syslog}
     skipped = []
     for name in wanted:
         try:

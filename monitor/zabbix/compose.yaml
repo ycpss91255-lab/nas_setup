@@ -27,6 +27,7 @@ services:
       POSTGRES_PASSWORD_FILE: /run/zabbix/secrets/db_password
     volumes:
       - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
+      - /share/Container/monitor/zabbix/alertscripts:/usr/lib/zabbix/alertscripts:ro
     logging: *log
   web:
     image: zabbix/zabbix-web-nginx-pgsql:alpine-8.0.0
