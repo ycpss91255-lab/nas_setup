@@ -190,8 +190,8 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
         --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
     echo "$output"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"OK   有 rootlesskit"* ]]
-    [[ "$output" == *"NG   rootful socket 還有 ACL"* ]]
+    [[ "$output" == *"OK   rootless:有 rootlesskit"* ]]
+    [[ "$output" == *"NG   rootless:rootful socket 還有 ACL"* ]]
     [ "$(cat "$T/log/rcheck")" = "check --user rlcheck" ]
 }
 
