@@ -31,9 +31,9 @@ CLASS_jump_DOCKER=remove
 CLASS_jump_ROOTLESS=no
 CLASS_jump_SHARED=none
 CONF
-    rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/share/pam-configs/rootless-docker
+    rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker
 }
-teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/share/pam-configs/rootless-docker; common_teardown; }
+teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
@@ -133,7 +133,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "onboard here:ROOTLESS=no 的類別有 rootless 設定時移除" {
-    mkdir -p /usr/share/pam-configs; : > /usr/share/pam-configs/rootless-docker
+    mkdir -p /usr/local/sbin; : > /usr/local/sbin/lab-rootless-docker
     run h --class jump
     [ "$status" -eq 0 ]
     grep -q '^ldap/install-rootless-docker.sh remove' "$T/log/steps"

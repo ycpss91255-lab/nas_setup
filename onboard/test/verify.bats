@@ -196,10 +196,10 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 }
 
 @test "verify:--rootless no 時有 rootless 設定列為問題" {
-    mkdir -p /usr/share/pam-configs; : > /usr/share/pam-configs/rootless-docker
+    mkdir -p /usr/local/sbin; : > /usr/local/sbin/lab-rootless-docker
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
         --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
-    rm -f /usr/share/pam-configs/rootless-docker
+    rm -f /usr/local/sbin/lab-rootless-docker
     [ "$status" -ne 0 ]
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
         --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit

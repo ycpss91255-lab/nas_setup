@@ -6,6 +6,7 @@ S=/repo/ldap/install-rootless-docker.sh
 UNIT=/etc/systemd/user/docker.service
 PROFILE=/etc/profile.d/rootless-docker.sh
 PAMP=/usr/share/pam-configs/rootless-docker
+PREP=/etc/systemd/system/user@.service.d/rootless-docker-prepare.conf
 DELEGATE=/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf
 SELFDST=/usr/local/sbin/lab-rootless-docker
 WRAP=/usr/local/bin/docker
@@ -33,11 +34,13 @@ setup() {
     stub apparmor_parser
     stub pam-auth-update 'if [ "$2" = rootless-docker ] && [ "$1" = --enable ]; then echo "session optional pam_exec.so quiet /usr/bin/timeout 10 /usr/local/sbin/lab-rootless-docker pam" >> /etc/pam.d/common-session; fi; if [ "$1" = --remove ]; then sed -i "/lab-rootless-docker/d" /etc/pam.d/common-session; fi'
     for c in rootlesskit slirp4netns newuidmap newgidmap; do stub "$c"; done
+    printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\n' "$T" > /usr/bin/loginctl; chmod 755 /usr/bin/loginctl
     printf '#!/bin/sh\necho "real-docker DOCKER_HOST=${DOCKER_HOST:-} $*"\n' > /usr/bin/docker; chmod 755 /usr/bin/docker
     make_socket /run/docker.sock
 }
 teardown() {
-    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$SELFDST" "$WRAP" /usr/bin/docker /run/docker.sock
+    rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
+    rm -rf /run/rootless-docker
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
     rm -rf /var/lib/rootless-docker /run/user/1000005 /etc/nvidia-container-runtime /etc/rootless-docker
     rm -f /var/lib/systemd/linger/rlu5 /var/lib/systemd/linger/rladm /var/lib/systemd/linger/rllocal
@@ -47,7 +50,7 @@ teardown() {
 }
 s() { bash "$S" "$@"; }
 
-@test "rootless:here 在 docker.io 機器裝 Ubuntu 套件並部署 user unit、profile、PAM、cgroup 委派" {
+@test "rootless:here 在 docker.io 機器裝 Ubuntu 套件並部署 user unit、profile、user@ 準備步驟、cgroup 委派" {
     run s here
     echo "$output"
     [ "$status" -eq 0 ]
@@ -60,8 +63,9 @@ s() { bash "$S" "$@"; }
     grep -qx 'Delegate=cpu cpuset io memory pids' "$DELEGATE"
     [ "$(readlink "$WRAP")" = "$SELFDST" ]
     cmp "$S" "$SELFDST"
-    grep -q 'Session-Interactive-Only: no' "$PAMP"
-    grep -q "$SELFDST pam" /etc/pam.d/common-session
+    grep -qx "ExecStartPre=+-/bin/bash -p $SELFDST prepare %i" "$PREP"
+    [ ! -e "$PAMP" ]
+    ! grep -q lab-rootless-docker /etc/pam.d/common-session /etc/pam.d/common-session-noninteractive 2>/dev/null || false
     grep -q DOCKER_HOST "$PROFILE"
 }
 
@@ -69,7 +73,7 @@ s() { bash "$S" "$@"; }
     s here
     FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session" run s here
     [ "$status" -eq 0 ]
-    [ "$(grep -c 'lab-rootless-docker pam' /etc/pam.d/common-session)" -eq 1 ]
+    [ "$(grep -c 'prepare %i' "$PREP")" -eq 1 ]
     [ "$(calls | grep -c '^apt-get .*install')" -eq 1 ]
 }
 
@@ -134,14 +138,11 @@ s() { bash "$S" "$@"; }
     [ ! -s /etc/subuid ]
 }
 
-@test "rootless:PAM 在 open_session 配 subid、建 0700 的 data-root;其他階段和本機帳號不動" {
-    PAM_TYPE=close_session PAM_USER=rlu5 run s pam
+@test "rootless:prepare(user@ 啟動前)配 subid、建 0700 的 data-root;本機帳號不動" {
+    run s prepare 1500
     [ "$status" -eq 0 ]
     [ ! -s /etc/subuid ]
-    PAM_TYPE=open_session PAM_USER=rllocal run s pam
-    [ "$status" -eq 0 ]
-    [ ! -s /etc/subuid ]
-    PAM_TYPE=open_session PAM_USER=rlu5 run s pam
+    run s prepare 1000005
     [ "$status" -eq 0 ]
     grep -qx '1000005:2000327680:65536' /etc/subuid
     [ "$(stat -c '%a %u' /var/lib/rootless-docker/1000005)" = "700 1000005" ]
@@ -168,7 +169,7 @@ s() { bash "$S" "$@"; }
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"real-docker DOCKER_HOST=unix:///run/user/1000005/docker.sock ps"* ]]
-    calls | grep -q 'systemctl --user enable --now docker.service'
+    calls | grep -q 'systemctl --user --no-block enable --now docker.service'
     run runuser -u rladm -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" docker ps
     [[ "$output" == "real-docker DOCKER_HOST= ps" ]]
     run runuser -u rlu5 -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" DOCKER_HOST=tcp://192.0.2.5:2375 docker ps
@@ -242,7 +243,10 @@ s() { bash "$S" "$@"; }
 
 @test "rootless:remove 拿掉系統設定,保留 subuid 與使用者的 data-root" {
     s here
-    PAM_TYPE=open_session PAM_USER=rlu5 s pam
+    s here
+    s prepare 1000005
+    install -d -m700 -o rlu5 /run/user/1000005
+    make_socket /run/user/1000005/docker.sock
     run s remove
     echo "$output"
     [ "$status" -eq 0 ]
@@ -251,6 +255,9 @@ s() { bash "$S" "$@"; }
     grep -q '^1000005:' /etc/subuid
     [ -d /var/lib/rootless-docker/1000005 ]
     [ -x /usr/bin/docker ]
+    calls | grep -q 'systemctl --user -M rlu5@ stop docker.service'
+    calls | grep -q 'loginctl disable-linger rlu5'
+
 }
 
 @test "rootless:linger 只對 rootless 帳號開關" {
@@ -282,31 +289,119 @@ s() { bash "$S" "$@"; }
 
 wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0; sleep 0.1; done; return 1; }
 
-@test "rootless:PAM 預設替 rootless 帳號開 linger(#64 決定 2),不擋登入" {
-    PAM_TYPE=open_session PAM_USER=rlu5 run s pam
+@test "rootless:prepare 預設替 rootless 帳號開 linger(#64 決定 2),不擋啟動" {
+    run s prepare 1000005
     [ "$status" -eq 0 ]
     wait_call 'loginctl enable-linger rlu5'
 }
 
-@test "rootless:PAM 不替 docker 群組、本機帳號開 linger,已經開的不再呼叫" {
-    PAM_TYPE=open_session PAM_USER=rladm s pam
-    PAM_TYPE=open_session PAM_USER=rllocal s pam
+@test "rootless:prepare 不替 docker 群組、本機帳號開 linger,已經開的不再呼叫" {
+    s prepare 1000007
+    s prepare 1500
     mkdir -p /var/lib/systemd/linger; : > /var/lib/systemd/linger/rlu5
-    PAM_TYPE=open_session PAM_USER=rlu5 s pam
+    s prepare 1000005
     sleep 1
     ! calls | grep -q 'enable-linger' || false
 }
 
-@test "rootless:linger --off 之後 PAM 不再自動開,linger 再開時恢復" {
+@test "rootless:linger --off 之後 prepare 不再自動開,linger 再開時恢復" {
     s subid --user rlu5
     run s linger --user rlu5 --off
     [ "$status" -eq 0 ]
     grep -qx rlu5 /etc/rootless-docker/no-linger
-    PAM_TYPE=open_session PAM_USER=rlu5 s pam
+    s prepare 1000005
     sleep 1
     ! calls | grep -q 'enable-linger' || false
     run s linger --user rlu5
     [ "$status" -eq 0 ]
     ! grep -qx rlu5 /etc/rootless-docker/no-linger || false
     calls | grep -q 'loginctl enable-linger rlu5'
+}
+
+@test "rootless:prepare 不讀 BASH_ENV、ENV,也不用呼叫端的 PATH(#242 H3)" {
+    s here
+    printf 'touch %s/pwned\n' "$T" > "$T/evil.sh"
+    mkdir -p "$T/evilbin"
+    printf '#!/bin/sh\ntouch %s/pwned-path\nexec /usr/bin/id "$@"\n' "$T" > "$T/evilbin/id"; chmod 755 "$T/evilbin/id"
+    cmd="$(sed -n 's/^ExecStartPre=+-//p' "$PREP")"
+    cmd="${cmd//%i/1000005}"
+    run env BASH_ENV="$T/evil.sh" ENV="$T/evil.sh" PATH="$T/evilbin:/usr/sbin:/usr/bin:/sbin:/bin" $cmd
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/pwned" ]
+    [ ! -e "$T/pwned-path" ]
+    grep -qx '1000005:2000327680:65536' /etc/subuid
+}
+
+@test "rootless:lock 放在 root 專用的 /run/rootless-docker,別人先建的舊 lock 檔不影響(#242 H4)" {
+    mkdir -p /run/lock; : > /run/lock/rootless-docker-subid.lock; chown rlu6 /run/lock/rootless-docker-subid.lock
+    run s subid --user rlu5
+    [ "$status" -eq 0 ]
+    [ "$(stat -c '%a %U' /run/rootless-docker)" = "700 root" ]
+    grep -qx '1000005:2000327680:65536' /etc/subuid
+}
+
+@test "rootless:寫檔失敗時 here 失敗(#242 H5)" {
+    mkdir -p "$PROFILE"
+    run s here
+    rmdir "$PROFILE"
+    [ "$status" -ne 0 ]
+}
+
+@test "rootless:subuid 衝突時 subgid 也不寫,範圍不對的帳號不算 rootless(#242 M1)" {
+    printf 'rlu5:300000:65536\n' > /etc/subuid
+    run s subid --user rlu5
+    [ "$status" -ne 0 ]
+    [ ! -s /etc/subgid ]
+    s here
+    printf '1000005:300000:65536\n' > /etc/subuid; printf '1000005:300000:65536\n' > /etc/subgid
+    ! runuser -u rlu5 -- bash "$SELFDST" eligible || false
+}
+
+@test "rootless:check --user 在 runuser 失敗時列 NG(#242 M7)" {
+    s here
+    s subid --user rlu5
+    stub runuser 'exit 1'
+    run s check --user rlu5
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"* ]]
+}
+
+@test "rootless:已經有別人的檔案時 here 停止不覆蓋,remove 也不刪(#242 M8)" {
+    mkdir -p "$(dirname "$UNIT")"; printf '[Service]\nExecStart=/bin/true\n' > "$UNIT"
+    run s here
+    [ "$status" -ne 0 ]
+    [ "$(cat "$UNIT")" = "$(printf '[Service]\nExecStart=/bin/true')" ]
+    [ ! -e "$PROFILE" ]
+    rm -f "$UNIT"
+    ln -s /nonexistent "$WRAP"
+    run s here
+    [ "$status" -ne 0 ]
+    rm -f "$WRAP"
+    s here
+    printf 'export FOO=1\n' > "$PROFILE"
+    run s remove
+    [ -e "$PROFILE" ]
+}
+
+@test "rootless:check 在 rootful socket 不是 root:docker 660、或 LDAP 帳號在 docker 群組時失敗(#242 H2)" {
+    s here
+    run s check
+    [ "$status" -eq 0 ]
+    chown root:root /run/docker.sock
+    run s check
+    [ "$status" -ne 0 ]
+    chown root:docker /run/docker.sock
+    usermod -aG docker rlu6
+    run s check
+    gpasswd -d rlu6 docker
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rlu6"* ]]
+}
+
+@test "rootless:profile.d 在已設 DOCKER_CONTEXT 時不設 DOCKER_HOST(#242 L1)" {
+    s here
+    s subid --user rlu5
+    [ -z "$(runuser -u rlu5 -- env DOCKER_CONTEXT=x sh -c ". $PROFILE; echo \$DOCKER_HOST")" ]
 }
