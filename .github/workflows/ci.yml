@@ -34,7 +34,8 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" = merge_group ]; then base="$GROUP_BASE"; else base="$(git rev-parse HEAD^1)"; fi
           changed="$(git diff --name-only "$base" HEAD)"
-          printf '%s\n' "$changed"
+          mapfile -t files <<<"$changed"
+          printf '  %s\n' "${files[@]}"
           all=no
           grep -q '^\.github/' <<<"$changed" && all=yes
           flag() {
