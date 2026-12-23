@@ -27,6 +27,7 @@ start() {
     mkdir -p "$WORK/dns" "$WORK/gateway"
     cp ../Corefile.example "$WORK/dns/Corefile"
     cp ../lab.hosts.example "$WORK/dns/lab.hosts"
+    cp ../reverse.db.example "$WORK/dns/reverse.db"
     printf '%s\n' "$1" > "$WORK/gateway/Corefile"
     chmod -R a+rX "$WORK"
     [ -z "${2:-}" ] || chmod "$2" "$WORK/dns/lab.hosts"
@@ -54,6 +55,8 @@ check "只有 IPv4 的名稱查 AAAA:狀態" NOERROR "$(dig_status node-01.lab.i
 check "只有 IPv4 的名稱查 AAAA:沒有答案" "" "$(dig_short node-01.lab.internal AAAA)"
 check "不存在的名稱" NXDOMAIN "$(dig_status nope.lab.internal)"
 check "不存在的反查" NXDOMAIN "$(dig_status -x 192.0.2.99)"
+check "不存在的反查帶 SOA(權威回覆)" yes "$(dc exec -T client dig +tries=1 +time=5 @192.0.2.2 -x 192.0.2.98 +noall +authority | grep -q 'IN[[:space:]]*SOA' && echo yes || echo no)"
+check "不存在的反查不記錯誤" 0 "$(docker logs nas-setup-dns-test 2>&1 | grep -c 'no next plugin found' || true)"
 check "外部名稱轉給閘道" 192.0.2.80 "$(dig_short example.com)"
 check "不是用 root 執行" 65532 "$(docker inspect -f '{{.State.Pid}}' nas-setup-dns-test | xargs -I{} awk '/^Uid:/ {print $2}' /proc/{}/status)"
 
