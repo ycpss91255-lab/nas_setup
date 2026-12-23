@@ -180,6 +180,17 @@ def sync_triggers(auth, hostid, triggers):
         call("trigger.delete", stale, auth)
 
 
+def set_dependencies(auth, hostid, mapping):
+    if not mapping:
+        return
+    ids = {t["description"]: t["triggerid"] for t in own(call("trigger.get", {
+        "output": ["triggerid", "description", "templateid", "flags"], "hostids": [hostid],
+        "inherited": False}, auth))}
+    for dependent, parent in mapping.items():
+        call("trigger.update", {"triggerid": ids[dependent],
+                                "dependencies": [{"triggerid": ids[parent]}]}, auth)
+
+
 def simple(name, key, value_type, delay, units=""):
     return {"name": name, "key_": key, "type": "3", "value_type": value_type, "delay": delay,
             "units": units, "history": "7d", "trends": "0" if value_type == "4" else "365d"}
@@ -207,27 +218,36 @@ def section_dns(auth, conf):
     hostid = ensure_host(auth, DNS_HOST, {
         "{$LAB_DNS_SERVER}": server, "{$LAB_DNS_NAME}": name,
         "{$LAB_DNS_EXPECT_RE}": expect_re, "{$LAB_DNS_NODATA}": conf.get("LAB_DNS_NODATA", "3m"),
+        "{$LAB_DNS_AGENT_TIMEOUT}": conf.get("LAB_DNS_AGENT_TIMEOUT", "3m"),
     }, "Lab DNS checked by the zabbix-agent container next to the Zabbix server, managed by zabbix-alert.")
     ifid = ensure_agent_interface(auth, hostid, conf.get("DNS_AGENT", "agent"), conf.get("DNS_AGENT_PORT", "10050"))
     keys = {p: f"net.dns[{{$LAB_DNS_SERVER}},{{$LAB_DNS_NAME}},A,2,2,{p}]" for p in ("udp", "tcp")}
     record = "net.dns.record[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]"
+    available = "zabbix[host,agent,available]"
     sync_items(auth, hostid, [dict(i, type="0", interfaceid=ifid) for i in (
         simple("DNS UDP answer", keys["udp"], "3", delay),
         simple("DNS TCP answer", keys["tcp"], "3", delay),
         simple("DNS A record", record, "4", delay),
-    )])
+    )] + [dict(simple("Checker agent availability", available, "3", delay), type="5")])
     h = f"/{DNS_HOST}/"
+    agent_down = "Lab DNS: checker agent unavailable"
     triggers = [{
         "description": f"Lab DNS: no answer over {p.upper()}",
-        "expression": f"last({h}{keys[p]})=0 or nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1",
+        "expression": f"max({h}{keys[p]},#3)=0 or nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1",
         "priority": "4",
     } for p in ("udp", "tcp")]
+    triggers.append({
+        "description": agent_down,
+        "expression": f"max({h}{available},{{$LAB_DNS_AGENT_TIMEOUT}})=0",
+        "priority": "4",
+    })
     triggers.append({
         "description": "Lab DNS: wrong answer",
         "expression": f"find({h}{record},,\"regexp\",\"{{$LAB_DNS_EXPECT_RE}}\")=0",
         "priority": "4",
     })
     sync_triggers(auth, hostid, triggers)
+    set_dependencies(auth, hostid, {f"Lab DNS: no answer over {p.upper()}": agent_down for p in ("udp", "tcp")})
     log(f"dns: {DNS_HOST} with {len(triggers)} triggers")
 
 
@@ -252,12 +272,7 @@ def section_nas(auth, conf):
                          "expression": f"max({h}{key},#3)=0", "priority": "3"})
     sync_items(auth, hostid, items)
     sync_triggers(auth, hostid, triggers)
-    if ports:
-        ids = {t["description"]: t["triggerid"] for t in call("trigger.get", {
-            "output": ["triggerid", "description"], "hostids": [hostid]}, auth)}
-        for p in ports:
-            call("trigger.update", {"triggerid": ids[f"NAS: TCP {p} not answering"],
-                                    "dependencies": [{"triggerid": ids["NAS: no ICMP reply"]}]}, auth)
+    set_dependencies(auth, hostid, {f"NAS: TCP {p} not answering": "NAS: no ICMP reply" for p in ports})
     log(f"nas: {NAS_HOST} with ping and {len(ports)} tcp port(s)")
 
 
