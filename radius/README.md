@@ -106,6 +106,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
      | `LDAP_BIND_USER` | 查詢 LDAP 用的帳號(和節點 sssd 用的同一個),密碼在 `secrets/ldap_bind_pw` |
      | `WIFI_GROUP` | 只有這個 LDAP 群組的人能連 Wi-Fi |
      | `SYSLOG_HOST`、`SYSLOG_PORT` | 登入紀錄送到哪個 Syslog 伺服器(TCP)。預設 `127.0.0.1`、`514` = NAS 內建的 Syslog 伺服器，見[看登入紀錄](#看登入紀錄)。只能填英數字、點、冒號、減號，埠要是 1-65535,填錯容器會停下並說明 |
+     | `WIFI_FAIL_LIMIT`、`WIFI_FAIL_WINDOW` | 連續登入失敗超過幾次、在幾分鐘內，就送一筆 Err 通知。預設 `5`、`10`。要是 1-99999 的整數，填錯容器會停下並說明 |
 
    - 其他設定的原因:
      - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面的 `127.0.0.1` 是 NAS 自己。
@@ -191,13 +192,30 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 每次登入成功、失敗會送一行到 NAS 的 Syslog 伺服器，和節點的紀錄放在同一個地方。
 
 - **NAS 網頁**:Syslog 伺服器 → Syslog 檢視器，搜尋 `wifi-radius`。
+  - 等級:
+
+    | 紀錄 | 等級 | 寄信 |
+    |---|---|---|
+    | `Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)` | Info | 不寄 |
+    | `Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)` | Notice | 不寄 |
+    | `repeated login failures: [帳號] count=6 within 10m (client wifi_ap cli <裝置 MAC>)` | **Err** | 寄 |
+    | `repeated login failures from device: cli <裝置 MAC> count=6 within 10m (client wifi_ap last [帳號])` | **Err** | 寄 |
+
   - 成功:`wifi-radius: Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)`,等級 Info。
   - 失敗:`wifi-radius: Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)`,等級 Notice。密碼錯誤、帳號不存在、不在群組都是這行。
   - 帳號是 TLS 通道裡真正驗證過的帳號，一次登入一行。
   - 帳號是 `anonymous`(或裝置填的匿名身分)的失敗：沒有進到帳密檢查就被拒絕，通常是裝置不信任憑證(CA 或伺服器名稱不對)、或不是 EAP 的請求。用 `cli` 後面的 MAC 找裝置，再看容器紀錄的原因。
   - 帳號含空白、換行或英數符號以外的字元(例如中文)時記成 `<invalid>`,避免偽造出另一行紀錄。
   - 用 TCP 送出，設施是 authpriv,和節點的 SSH 登入紀錄同一類。
-  - 等級都低於 Err,不會觸發寄信。
+  - 一般的成功、失敗都低於 Err,不會觸發寄信。
+  - **連續失敗通知(Err,會寄信)**:
+    - 同一個帳號連續失敗超過 `WIFI_FAIL_LIMIT` 次(預設 5,也就是第 6 次),而且從第一次失敗算起在 `WIFI_FAIL_WINDOW` 分鐘內(預設 10),送一筆 `repeated login failures: [帳號] …`。該帳號成功登入一次就重新計算。
+    - 同一台裝置(MAC)不論試哪些帳號，失敗次數用同樣的規則計算，送一筆 `repeated login failures from device: …`,行尾是最後試的帳號。用來發現一台裝置輪流猜很多人的密碼。這個計數不會因為某個帳號成功而重新計算;MAC 是 `<invalid>` 時不算。
+    - 同一段時間內，同一個帳號或裝置最多只送一筆;過了時間範圍再從頭算。
+    - 只算 TLS 通道裡的帳密失敗。憑證不對、不是 EAP 這類外層的拒絕不算(多半是裝置設定錯誤，會一直自動重試)。
+    - 次數存在容器裡(`/run/wifi-radius`),容器重建或重新啟動就歸零。
+    - 只通知，不鎖帳號、不擋裝置。鎖定的討論見 [#206](https://github.com/ycpss91255-lab/nas_setup/issues/206)(暫緩)。
+    - 次數記不下來時(例如資料夾不能寫),登入和一般的成功、失敗紀錄照常，只是不會發通知。
   - NAS 的 Syslog 伺服器沒開或連不上時，**Wi-Fi 登入照常**,只是那段時間的紀錄不會送到 NAS(不會暫存補送);容器紀錄裡仍有。
   - 要送到別台 Syslog 伺服器：改 `compose.yaml` 的 `SYSLOG_HOST`、`SYSLOG_PORT`,重建容器。
   - 只送登入結果。路由器 IP 或連線密碼不對(請求被忽略)、容器啟動錯誤只在容器紀錄。
@@ -247,13 +265,18 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | 登入成功、失敗送到 Syslog 伺服器(測試用的 TCP 接收端) | 收到。通道內的失敗只記一筆，帳號是真正的帳號 |
 | 帳號夾帶換行，想偽造一行 `Login OK` | 記成 `<invalid>`,沒有多出偽造的行 |
 | Syslog 接收端停止時登入 | 通過 |
+| 同一帳號連續失敗第 6 次 | 送一筆 Err,之後同一段時間內不再送 |
+| 失敗 5 次後成功，再失敗 1 次 | 不送 Err |
+| 同一台裝置試 6 個不同帳號都失敗 | 送一筆 Err(裝置) |
+| 同時 12 個失敗 | 次數正確，只送一筆 Err |
 | `SYSLOG_HOST`、`SYSLOG_PORT` 填錯 | 容器停下並說明是哪個值 |
 
 主要的檢查可以重跑(需要 docker):
 
 - `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。
 - `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發。
-- `test/run.sh radius/test/start.bats`:`start.sh` 讀密碼檔、檢查 syslog 設定。
+- `test/run.sh radius/test/start.bats`:`start.sh` 讀密碼檔、檢查 syslog 和連續失敗的設定。
+- `test/run.sh radius/test/wifi-log.bats`:連續失敗的計算(時間範圍、成功後重新計算、裝置、同時多個請求、記不下來時)。
 
 沒測的:真的路由器和無線訊號、各種手機與電腦、NAS 本身的 LDAP、NAT 環境。
 
@@ -279,7 +302,8 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | `conf/mods/ldap` | 連 LDAP:查使用者和群組，用使用者自己的密碼驗證 |
 | `conf/mods/eap` | 只開 EAP-TTLS |
 | `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `lab-wifi`;組出送到 Syslog 的登入紀錄 |
-| `conf/mods/wifi_syslog` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，不等結果，送不出去也不影響登入 |
+| `conf/mods/wifi_syslog` | 每次登入結果呼叫 `wifi-log.sh`,不等結果，送不出去也不影響登入 |
+| `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
 | `conf/clients.conf` | 只接受路由器(`CLIENT_IP`) |
 
