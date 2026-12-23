@@ -46,7 +46,7 @@ def snapshot(auth):
         "mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail"}}, auth))
     out["actions"] = sorted(a["actionid"] for a in call(
         "action.get", {"output": ["actionid"], "filter": {"name": "Lab mail: Average and above"}}, auth))
-    admin = call("user.get", {"output": ["userid"], "selectMedias": ["mediatypeid", "sendto"],
+    admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     out["admin medias"] = sorted((m["mediatypeid"], tuple(m["sendto"])) for m in admin["medias"])
     return out
@@ -62,8 +62,8 @@ def check_config(auth):
     for k in ("net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]",
               "net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]",
               "net.dns.record[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]"):
-        if k not in keys or keys[k]["type"] != "3":
-            errors.append(f"simple check {k} missing")
+        if k not in keys or keys[k]["type"] != "0":
+            errors.append(f"agent check {k} missing")
     trig = {t["description"]: t for t in call("trigger.get", {
         "output": ["description", "priority"], "hostids": [dns["hostid"]]}, auth)}
     for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP", "Lab DNS: wrong answer"):
@@ -84,7 +84,7 @@ def check_config(auth):
         errors.append("Zabbix server health not linked")
     if "Linux by Zabbix agent" in names:
         errors.append("Linux by Zabbix agent still linked")
-    mt = call("mediatype.get", {"output": ["status", "smtp_server", "smtp_port", "smtp_security"],
+    mt = call("mediatype.get", {"output": ["mediatypeid", "status", "smtp_server", "smtp_port", "smtp_security"],
                                 "selectMessageTemplates": ["eventsource"],
                                 "filter": {"name": "Lab mail"}}, auth)
     if not mt or mt[0]["status"] != "0":
@@ -102,7 +102,7 @@ def check_config(auth):
             errors.append("action has no severity >= Average condition")
         if not act[0]["recovery_operations"]:
             errors.append("action has no recovery operation")
-    admin = call("user.get", {"output": ["userid"], "selectMedias": ["mediatypeid", "active"],
+    admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     if not mt or not any(m["mediatypeid"] == mt[0]["mediatypeid"] and m["active"] == "0"
                          for m in admin["medias"]):
@@ -156,6 +156,16 @@ def main():
             print(f"trigger {description} = {trigger_value(auth, hostname, description)}, want {want}")
             print(json.dumps(item_values(auth, hostname)))
         sys.exit(0 if ok else 1)
+    if cmd == "healthy":
+        hostname, timeout = sys.argv[2], int(sys.argv[3])
+        want = {k: v for k, v in (a.split("=", 1) for a in sys.argv[4:])}
+        def ok():
+            vals = item_values(auth, hostname)
+            return all(k in vals and vals[k][1] == "0" and vals[k][0] == v for k, v in want.items())
+        good = wait(ok, timeout)
+        if not good:
+            print(json.dumps(item_values(auth, hostname)))
+        sys.exit(0 if good else 1)
     if cmd == "items":
         print(json.dumps(item_values(auth, sys.argv[2])))
         return

@@ -97,21 +97,25 @@ for i in "$DNS_IMAGE" "$MAIL_IMAGE" "$PY"; do docker image inspect "$i" >/dev/nu
 
 compose up -d >/dev/null 2>&1
 check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
-check "設定檔是空的時 zabbix-alert 全部略過、不報錯" wait_log "$P-alert" 'alert done: nothing'
+check "設定檔是空的時只做 self、其他略過" wait_log "$P-alert" 'alert done: self (skipped dns, nas, mail)'
 
 DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-dns")"
 MAIL_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-mail")"
 write_env 192.0.2.10
 
-OUT="$(alert all)"; echo "$OUT" | sed 's/^/    /'
+OUT="$(alert all || true)"; echo "$OUT" | sed 's/^/    /'
 check "zabbix-alert all 跑完四項" grep -q 'alert done: dns, nas, self, mail$' <<<"$OUT"
 check "item / trigger / media / action 都建好" zcheck config
 BEFORE="$(zcheck snapshot)"
 alert all >/dev/null
 AFTER="$(zcheck snapshot)"
 check "重跑結果不變" test "$BEFORE" = "$AFTER"
-OUT="$(alert dns)"
+OUT="$(alert dns || true)"
 check "可以只跑單一項(dns)" grep -q 'alert done: dns$' <<<"$OUT"
+check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
+    'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1'
+check "NAS 的 item 有值(ping、TCP 都是 1)" zcheck healthy "NAS" 180 \
+    'icmpping[{$NAS_ADDRESS},3]=1' 'net.tcp.service[tcp,{$NAS_ADDRESS},1025]=1'
 check "DNS 正常時 UDP trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 0 120
 check "DNS 正常時答案 trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 check "NAS 檢查為 OK" zcheck trigger "NAS" "NAS: no ICMP reply" 0 120
@@ -133,5 +137,6 @@ check "DNS 停掉時 TCP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no a
 OUT="$(alert mail || true)"
 check "單獨跑 mail 但沒有設定時報錯" grep -q 'error: mail: SMTP_SERVER, SMTP_FROM, ALERT_TO not set' <<<"$OUT"
 check "zabbix 沒有掛 docker socket" sh -c "! grep -q docker.sock '$REPO/monitor/zabbix/compose.yaml'"
+check "zabbix-agent 不對外開埠" sh -c "! sed -n '/^  agent:/,/^  [a-z]/p' '$REPO/monitor/zabbix/compose.yaml' | grep -q ports"
 
 [ "$FAILED" = 0 ] && echo "全部通過" || { echo "有失敗"; exit 1; }
