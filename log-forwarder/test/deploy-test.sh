@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/bin" "$WORK/qpkg/bin" "$WORK/nas"
+cat > "$WORK/bin/getcfg" <<STUB
+#!/bin/sh
+echo "$WORK/qpkg"
+STUB
+cat > "$WORK/qpkg/bin/docker" <<STUB
+#!/bin/sh
+echo "\$*" >> "$WORK/docker.log"
+case "\$1" in
+    inspect) cat "$WORK/running" 2>/dev/null || exit 1 ;;
+    compose) echo true > "$WORK/running" ;;
+esac
+STUB
+cat > "$WORK/bin/fake-ssh" <<STUB
+#!/bin/sh
+shift
+PATH="$WORK/bin:\$PATH" exec sh -c "\$*"
+STUB
+chmod +x "$WORK/bin/"* "$WORK/qpkg/bin/docker"
+
+FAILED=0
+check() {
+    if [ "$2" = "$3" ]; then
+        echo "ok      $1"
+    else
+        echo "not ok  $1"
+        echo "        預期:$2"
+        echo "        實際:$3"
+        FAILED=1
+    fi
+}
+deploy() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas "$@"; }
+ups() { grep -c '^compose' "$WORK/docker.log" 2>/dev/null || true; }
+
+out="$(deploy --dry-run)"
+check "dry-run 不建立目錄" no "$([ -e "$WORK/nas/log-forwarder" ] && echo yes || echo no)"
+check "dry-run 不啟動容器" 0 "$(ups)"
+check "dry-run 列出要上傳的檔案" yes "$(grep -q 'compose.yaml fluent-bit.yaml docker-meta.lua' <<<"$out" && echo yes || echo no)"
+
+check "沒有 -y 時回答 n 就取消" 1 "$(echo n | deploy >/dev/null 2>&1; echo $?)"
+check "取消時不啟動容器" 0 "$(ups)"
+
+deploy -y >/dev/null
+for f in compose.yaml fluent-bit.yaml docker-meta.lua; do
+    check "上傳 $f" yes "$(cmp -s "../$f" "$WORK/nas/log-forwarder/$f" && echo yes || echo no)"
+done
+check "建立暫存目錄" yes "$([ -d "$WORK/nas/log-forwarder/state" ] && echo yes || echo no)"
+check "第一次部署重建容器" "compose -f compose.yaml up -d --force-recreate" "$(grep '^compose' "$WORK/docker.log")"
+
+out="$(deploy -y)"
+check "重跑且沒有變更：不動容器" 1 "$(ups)"
+check "重跑且沒有變更：提示不需要變更" yes "$(grep -q '不需要變更' <<<"$out" && echo yes || echo no)"
+
+echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+out="$(deploy -y)"
+check "設定檔不同時只上傳該檔" yes "$(grep -q '要上傳的檔案:fluent-bit.yaml$' <<<"$out" && echo yes || echo no)"
+check "設定檔不同時重建容器" 2 "$(ups)"
+check "設定檔恢復成 repo 的版本" yes "$(cmp -s ../fluent-bit.yaml "$WORK/nas/log-forwarder/fluent-bit.yaml" && echo yes || echo no)"
+
+rm -f "$WORK/running"
+deploy -y >/dev/null
+check "容器沒在跑時重新啟動(不強制重建)" "compose -f compose.yaml up -d" "$(grep '^compose' "$WORK/docker.log" | tail -n1)"
+
+check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
+
+exit "$FAILED"

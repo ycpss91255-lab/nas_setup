@@ -40,8 +40,7 @@ pri_of() { line_of "$1" | head -n1 | sed -n 's/^.*<\([0-9]*\)>1 .*$/\1/p'; }
 host_of() { line_of "$1" | head -n1 | sed -n 's/^.*<[0-9]*>1 [^ ]* \([^ ]*\) .*$/\1/p'; }
 app_of() { line_of "$1" | head -n1 | sed -n 's/^.*<[0-9]*>1 [^ ]* [^ ]* \([^ ]*\) .*$/\1/p'; }
 wait_for() {
-    local i
-    for i in $(seq 1 90); do
+    for _ in $(seq 1 90); do
         local missing=0 m
         for m in "$@"; do
             [ "$(count_of "$m")" -ge 1 ] || missing=1
