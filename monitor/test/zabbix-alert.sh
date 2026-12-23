@@ -54,7 +54,6 @@ LAB_DNS_SERVER=$DNS_IP
 LAB_DNS_NAME=nas.lab.test
 LAB_DNS_EXPECT=$1
 LAB_DNS_INTERVAL=10s
-LAB_DNS_NODATA=1m
 NAS_ADDRESS=$MAIL_IP
 NAS_TCP_PORTS=1025
 NAS_INTERVAL=10s
@@ -118,8 +117,11 @@ OUT="$(alert nas || true)"
 check "NAS 連了別的範本、有別的 macro 時 nas 仍跑得完" grep -q 'alert done: nas$' <<<"$OUT"
 check "別的範本的 item 和別的 macro(含 secret)都保留" zcheck foreign-kept NAS
 zcheck untag NAS >/dev/null
+zcheck rename-group Services Services-renamed >/dev/null
 OUT="$(alert nas || true)"
 check "沒有 managed-by tag 的同名主機拒絕接管" grep -q 'error: host NAS exists but has no tag managed-by=zabbix-alert' <<<"$OUT"
+check "拒絕接管時不建立任何東西(host group)" zcheck group-absent Services
+zcheck rename-group Services-renamed Services >/dev/null || true
 zcheck retag NAS >/dev/null
 check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
     'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1' \
@@ -155,6 +157,17 @@ write_env 192.0.2.10
 alert dns >/dev/null
 check "答案改回後恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 
+zcheck mail-clear >/dev/null
+STOPPED=$SECONDS
+docker stop -t 1 "$P-agent" >/dev/null
+check "預設值下 agent 停掉時寄出 checker agent unavailable" zcheck mail "Lab DNS: checker agent unavailable" 240
+while [ $((SECONDS - STOPPED)) -lt 240 ]; do sleep 5; done
+check "預設值下 agent 停掉時不寄 no answer(依賴 agent)" zcheck no-mail "Lab DNS: no answer"
+docker start "$P-agent" >/dev/null
+check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
+check "agent 回來後 DNS item 有值" zcheck healthy "Lab DNS" 180 \
+    'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1'
+
 docker stop -t 1 "$P-dns" >/dev/null
 check "DNS 停掉時 UDP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 1 120
 check "DNS 停掉時 TCP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over TCP" 1 120
@@ -162,6 +175,11 @@ check "DNS 停掉時 TCP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no a
 zcheck lock >/dev/null
 OUT="$(compose run --rm --no-deps setup 2>&1 || true)"; echo "$OUT" | tail -3 | sed 's/^/    /'
 check "Admin 被鎖住時 zabbix-setup 會等鎖定解除再登入" grep -q 'setup done' <<<"$OUT"
+POLICY="$(zcheck reset-admin-default | tail -1 || true)"
+zcheck lock >/dev/null
+OUT="$(compose run --rm --no-deps -e LOGIN_TRIES=6 setup 2>&1 || true)"; echo "$OUT" | tail -3 | sed 's/^/    /'
+check "Admin 還是預設密碼且已失敗 5 次以上時 zabbix-setup 仍能改密碼" grep -q 'Admin password changed from the default' <<<"$OUT"
+zcheck restore-policy "$POLICY" >/dev/null || true
 OUT="$(compose run --rm --no-deps -e SECRETS_DIR=/tmp/s alert sh -c 'mkdir -p /tmp/s/admin_password && python -u /opt/zabbix/zabbix-alert.py self' 2>&1 || true)"
 check "admin_password 是資料夾時報錯" grep -q 'error: /tmp/s/admin_password is a directory' <<<"$OUT"
 OUT="$(compose run --rm --no-deps -e ALERT_CONFIG=/tmp alert python -u /opt/zabbix/zabbix-alert.py self 2>&1 || true)"

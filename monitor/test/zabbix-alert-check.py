@@ -227,6 +227,35 @@ def wait(fn, timeout):
     return False
 
 
+def mail_clear():
+    req = urllib.request.Request(MAIL, method="DELETE")
+    urllib.request.urlopen(req, timeout=10).close()
+
+
+def mail_subjects():
+    with urllib.request.urlopen(MAIL, timeout=10) as resp:
+        return [m.get("Subject", "") for m in json.load(resp).get("messages", [])]
+
+
+def reset_admin_default(auth):
+    policy = call("authentication.get", {"output": ["passwd_min_length", "passwd_check_rules"]}, auth)
+    call("authentication.update", {"passwd_min_length": "6", "passwd_check_rules": "0"}, auth)
+    with open("/run/zabbix/secrets/admin_password") as f:
+        current = f.read().strip()
+    admin = call("user.get", {"output": ["userid"], "filter": {"username": "Admin"}}, auth)[0]
+    call("user.update", {"userid": admin["userid"], "current_passwd": current, "passwd": "zabbix"}, auth)
+    return policy
+
+
+def group_exists(auth, name):
+    return bool(call("hostgroup.get", {"output": ["groupid"], "filter": {"name": name}}, auth))
+
+
+def rename_group(auth, old, new):
+    g = call("hostgroup.get", {"output": ["groupid"], "filter": {"name": old}}, auth)[0]
+    call("hostgroup.update", {"groupid": g["groupid"], "name": new}, auth)
+
+
 def mail_count(subject_part):
     with urllib.request.urlopen(MAIL, timeout=10) as resp:
         data = json.load(resp)
@@ -238,6 +267,14 @@ def main():
     if cmd == "lock":
         lock_admin()
         return
+    if cmd == "mail-clear":
+        mail_clear()
+        return
+    if cmd == "no-mail":
+        subjects = [x for x in mail_subjects() if sys.argv[2] in x]
+        for x in subjects:
+            print(f"unexpected mail: {x}")
+        sys.exit(1 if subjects else 0)
     auth = login()
     if cmd in ("untag", "retag", "foreign-add"):
         {"untag": untag, "retag": retag, "foreign-add": foreign_add}[cmd](auth, sys.argv[2])
@@ -250,6 +287,17 @@ def main():
     if cmd == "rename-media":
         rename_media(auth, sys.argv[2], sys.argv[3])
         return
+    if cmd == "reset-admin-default":
+        print(json.dumps(reset_admin_default(auth)))
+        return
+    if cmd == "restore-policy":
+        call("authentication.update", json.loads(sys.argv[2]), auth)
+        return
+    if cmd == "rename-group":
+        rename_group(auth, sys.argv[2], sys.argv[3])
+        return
+    if cmd == "group-absent":
+        sys.exit(1 if group_exists(auth, sys.argv[2]) else 0)
     if cmd == "media-auth":
         print(json.dumps(media_auth(auth), sort_keys=True))
         return
