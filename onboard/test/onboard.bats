@@ -229,6 +229,19 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$(steps | tr '\n' ' ')" = "ldap/remove-nas-folders.sh " ]
 }
 
+@test "onboard here:類別的 PASSWORD_LOGIN_OK 帶給驗證" {
+    printf 'CLASS_kept_ALLOW=grp-a\nCLASS_kept_SUDO=grp-a\nCLASS_kept_PASSWORD_LOGIN_OK=keptuser\n' >> "$T/onboard.conf"
+    run h --class kept --from verify
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--password-login-ok keptuser'
+}
+
+@test "onboard here:沒有設定 PASSWORD_LOGIN_OK 時驗證不帶這個參數" {
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--password-login-ok'
+}
+
 @test "onboard here:個人與共用資料夾都是 none 時驗證帶 --no-folders" {
     printf 'CLASS_bare_ALLOW=grp-a\nCLASS_bare_SUDO=grp-a\nCLASS_bare_PERSONAL=none\nCLASS_bare_SHARED=none\n' >> "$T/onboard.conf"
     run h --class bare --from verify
