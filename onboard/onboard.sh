@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STEPS=(hostname admin tailscale timesync uid ldap folders docker syslog monitor verify)
+
+usage() {
+    cat <<'TXT'
+新機器一鍵上線:從管理用電腦登入新機器,依序執行每一步的腳本,最後驗證。
+任何一步失敗就停下,說明怎麼從那一步接著做。也可以轉換已經上線的機器(例如改成 jump 類別),
+每一步都可以重複執行。
+
+用法(在管理用電腦上):
+  bash onboard.sh --config onboard.conf --host ADDR --class CLASS --name HOSTNAME [選項]
+在目標機器上直接執行(已經把 repo 放到機器上時):
+  sudo bash onboard.sh here --config onboard.conf --class CLASS --name HOSTNAME [選項]
+
+  --config FILE        站點設定檔(不進 repo,格式見 onboard.conf.example)
+  --host ADDR          目標機器的 IP 或 ssh 設定名稱
+  --login USER         第一次登入用的帳號,預設是設定檔的 ADMIN_USER
+                       (全新機器還沒有管理帳號時,用安裝系統時建立的帳號)
+  --class CLASS        機器類別,對應設定檔的 CLASS_<類別>_* 值
+  --name HOSTNAME      主機名稱
+  --skip LIST          跳過的步驟,逗號分隔
+  --from STEP          從這一步開始
+  --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
+  --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號
+  --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
+  --dry-run            只列出會執行的步驟
+  -h, --help           顯示這份說明
+
+步驟:hostname admin tailscale timesync uid ldap folders docker syslog monitor verify
+密碼不放在命令列:sudo 由 sudo 自己問,查詢帳號密碼用檔案或當場輸入。
+TXT
+    exit "${1:-1}"
+}
+
+die()  { echo "錯誤:$*" >&2; exit 1; }
+log()  { echo "==> $*"; }
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
+MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""
+BIND_FILE=""; MERGE=""; PUBKEY=""; DRY=0; WORK=""
+declare -A C=()
+DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
+
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+trap cleanup EXIT
+
+parse() {
+    [ "${1:-}" != here ] || { MODE=here; shift; }
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config)        CONFIG="${2:?}"; shift 2 ;;
+            --host)          HOST="${2:?}"; shift 2 ;;
+            --login)         LOGIN="${2:?}"; shift 2 ;;
+            --class)         CLASS="${2:?}"; shift 2 ;;
+            --name)          NAME="${2:?}"; shift 2 ;;
+            --skip)          SKIP_ARG="${2:-}"; shift 2 ;;
+            --from)          FROM="${2:?}"; shift 2 ;;
+            --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
+            --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
+            --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
+            --dry-run)       DRY=1; shift ;;
+            -h|--help)       usage 0 ;;
+            *)               die "不認得的參數:$1(請看 --help)" ;;
+        esac
+    done
+}
+
+load_config() {
+    [ -r "$CONFIG" ] || die "讀不到設定檔:${CONFIG:-<沒給 --config>}"
+    local line n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z]+)=([A-Za-z0-9._@:/,~ +%-]*)$'
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n+1))
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ "$line" =~ $re ]] || die "設定檔第 ${n} 行格式不對(只能是 KEY=值,值不能有引號、\$、;):$line"
+        C["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+    done < "$CONFIG"
+    local k
+    for k in NAS LDAP_DOMAIN SUBNET ADMIN_USER ADMIN_PUBKEY; do [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"; done
+    [ -n "$CLASS" ] || die "要給 --class"
+    [[ "$CLASS" =~ ^[a-z0-9]+$ ]] && [ -n "${C[CLASS_${CLASS}_ALLOW]:-}" ] || die "設定檔沒有類別 ${CLASS}(CLASS_${CLASS}_ALLOW)"
+    [ -n "${C[CLASS_${CLASS}_SUDO]:-}" ] || die "設定檔缺少 CLASS_${CLASS}_SUDO(不給 sudo 就寫 none)"
+    [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "--name 不合規則:${NAME:-<空白>}"
+    [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
+    case "$(cls DOCKER install)" in install|remove|skip) ;; *) die "CLASS_${CLASS}_DOCKER 只能是 install、remove、skip" ;; esac
+}
+
+cfg() { printf '%s' "${C[$1]:-${2:-}}"; }
+cls() { local k="CLASS_${CLASS}_$1"; if [ -n "${C[$k]+x}" ]; then printf '%s' "${C[$k]}"; else printf '%s' "${2:-}"; fi; }
+home_path() { local p="$1"; [[ "$p" != \~/* ]] || p="$HOME/${p#\~/}"; printf '%s' "$p"; }
+
+skip_set() {
+    local s all
+    all=",$(cfg SKIP),$(cls SKIP),${SKIP_ARG},"
+    IFS=',' read -ra _sk <<< "$all"
+    for s in "${_sk[@]}"; do
+        [ -n "$s" ] || continue
+        [[ " ${STEPS[*]} " == *" $s "* ]] || die "不認得的步驟:$s(可用:${STEPS[*]})"
+    done
+    if [ -n "$FROM" ]; then [[ " ${STEPS[*]} " == *" $FROM "* ]] || die "不認得的步驟:$FROM(可用:${STEPS[*]})"; fi
+    printf '%s' "$all"
+}
+
+selected_steps() {
+    local skip s started=0
+    skip="$(skip_set)"
+    [ -n "$FROM" ] || started=1
+    for s in "${STEPS[@]}"; do
+        [ "$s" = "$FROM" ] && started=1
+        [ "$started" -eq 1 ] || continue
+        [[ "$skip" == *",$s,"* ]] && continue
+        echo "$s"
+    done
+}
+
+step_cmd() {
+    local sudo_g personal shared p
+    sudo_g="$(cls SUDO)"; [ "$sudo_g" != none ] || sudo_g=""
+    personal="$(cls PERSONAL "$(cfg PERSONAL homes:nas-home)")"
+    shared="$(cls SHARED "$(cfg SHARED share:nas-share)")"
+    CMD=()
+    case "$1" in
+        hostname)  CMD=(onboard/hostname.sh here --name "$NAME") ;;
+        admin)     CMD=(onboard/admin-account.sh here --user "$(cfg ADMIN_USER)" --pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}" --subnet "$(cfg SUBNET)")
+                   [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
+        tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
+        timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
+        uid)       CMD=(ldap/fix-local-uid.sh here --yes)
+                   [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE") ;;
+        ldap)      CMD=(ldap/install-sssd-ldap.sh install --nas "$(cfg SCAN_USER ldap-reader)@$(cfg NAS)" --domain "$(cfg LDAP_DOMAIN)"
+                        --allow-groups "$(cls ALLOW)" --sudo-groups "$sudo_g")
+                   [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
+                   [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
+                   CMD+=(--yes) ;;
+        folders)   CMD=(ldap/install-nas-folders.sh install --nas "$(cfg NAS)")
+                   if [ "$personal" != none ]; then IFS=',' read -ra _pp <<< "$personal"; for p in "${_pp[@]}"; do CMD+=(--personal "$p"); done; fi
+                   if [ "$shared" != none ];   then IFS=',' read -ra _pp <<< "$shared";   for p in "${_pp[@]}"; do CMD+=(--shared "$p"); done; fi
+                   CMD+=(--yes) ;;
+        docker)    case "$(cls DOCKER install)" in
+                       install) CMD=(ldap/install-docker-access.sh install --yes) ;;
+                       remove)  [ ! -f "$DOCKER_CONF" ] || CMD=(ldap/install-docker-access.sh remove --yes) ;;
+                   esac ;;
+        syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
+        monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
+        verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
+                        --sudo-groups "$sudo_g" --docker "$(cls DOCKER install)" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                   [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
+    esac
+}
+
+here_main() {
+    load_config
+    mapfile -t todo < <(selected_steps)
+    [ ${#todo[@]} -gt 0 ] || die "沒有要執行的步驟"
+    if [ -n "$BIND_FILE" ]; then
+        [ -r "$BIND_FILE" ] || die "讀不到 --bind-pw-file:$BIND_FILE"
+        WORK="$(mktemp -d)"; chmod 700 "$WORK"
+        ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
+    fi
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || [ -n "${ONBOARD_ROOT:-}" ] || die "要用 root 執行(sudo)"
+    log "$(hostname) 上線:類別 ${CLASS},主機名稱 ${NAME},步驟 ${todo[*]}"
+    local i=0 s rc
+    for s in "${todo[@]}"; do
+        i=$((i+1))
+        step_cmd "$s"
+        if [ ${#CMD[@]} -eq 0 ]; then log "【${i}/${#todo[@]}】${s}:不用做"; continue; fi
+        log "【${i}/${#todo[@]}】${s}:${CMD[0]}"
+        if [ "$DRY" -eq 1 ]; then printf '  (dry-run) bash %s\n' "${CMD[*]}"; continue; fi
+        rc=0
+        if [ "$s" = ldap ] && [ -n "$WORK" ]; then
+            INSTALL_ALL_SECRETS="$WORK" bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
+        else
+            bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
+        fi
+        [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
+    done
+    log "完成:$(hostname)"
+}
+
+remote_main() {
+    [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
+    load_config
+    mapfile -t todo < <(selected_steps)
+    local admin key ident target
+    admin="$(cfg ADMIN_USER)"
+    key="$(home_path "$(cfg ADMIN_PUBKEY)")"
+    [ -r "$key" ] || die "讀不到 ADMIN_PUBKEY:$key"
+    [ -z "$BIND_FILE" ] || [ -r "$BIND_FILE" ] || die "讀不到 --bind-pw-file:$BIND_FILE"
+    target="${LOGIN:-$admin}@${HOST}"
+    if [ "$DRY" -eq 1 ]; then
+        log "會用 ${target} 登入 ${HOST},依序執行:${todo[*]}"
+        return 0
+    fi
+    WORK="$(mktemp -d)"; chmod 700 "$WORK"
+    SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm" -o ControlPersist=600)
+    ident="$(cfg SSH_IDENTITY)"
+    [ -z "$ident" ] || SSH_OPTS+=(-i "$(home_path "$ident")" -o IdentitiesOnly=yes)
+    r() { ssh "${SSH_OPTS[@]}" "$target" "$@"; }
+    local rd
+    rd="$(r 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
+    [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
+    REMOTE_DIR="$rd"
+    trap 'r "rm -rf $REMOTE_DIR" </dev/null >/dev/null 2>&1 || true; ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true; cleanup' EXIT
+    log "複製腳本到 ${target}:${rd}"
+    tar -C "$ROOT" -cf - onboard ldap syslog monitor/client | r "tar -xf - -C $rd" || die "複製腳本失敗"
+    r "cat > $rd/onboard.conf" < "$CONFIG"
+    r "cat > $rd/admin.pub" < "$key"
+    local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
+    if [ -n "$BIND_FILE" ]; then r "cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
+    [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
+    [ -z "$FROM" ] || args+=(--from "$FROM")
+    [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
+    log "在 ${HOST} 上執行(sudo 會問 ${LOGIN:-$admin} 的密碼)"
+    ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || die "${HOST} 上線沒有完成,看上面的訊息"
+    client_checks "$admin" "$ident"
+}
+
+client_checks() {
+    local admin="$1" ident="$2" o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
+    [[ "$(skip_set)" != *",admin,"* ]] || return 0
+    [ -z "$ident" ] || o+=(-i "$(home_path "$ident")" -o IdentitiesOnly=yes)
+    log "從這台電腦檢查管理帳號 ${admin}"
+    if ssh "${o[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1; then echo "  OK   ${admin} 用 key 登入成功"
+    else echo "  NG   ${admin} 用 key 登入失敗"; bad=1; fi
+    out="$(ssh "${o[@]}" -o PubkeyAuthentication=no "${admin}@${HOST}" true </dev/null 2>&1 || true)"
+    if [[ "$out" == *"Permission denied (publickey)"* ]]; then echo "  OK   ${admin} 不接受密碼登入"
+    else echo "  NG   ${admin} 的密碼登入沒有被拒絕:$(tail -1 <<< "$out")"; bad=1; fi
+    [ "$bad" -eq 0 ] || die "管理帳號的檢查沒有通過"
+}
+
+parse "$@"
+if [ "$MODE" = here ]; then here_main; else remote_main; fi
