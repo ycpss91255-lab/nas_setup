@@ -1,0 +1,180 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    stub systemctl
+    stub loginctl
+    stub pgrep 'exit 1'
+    stub crontab 'exit 1'
+    cp -a /etc/subuid "$T/subuid.orig" 2>/dev/null || : > "$T/subuid.orig"
+    cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || : > "$T/subgid.orig"
+    useradd -m -u 1500 -s /bin/bash old-admin
+    useradd -m -u 2000 -s /bin/bash alice
+    grep -q '^old-admin:' /etc/subuid || echo 'old-admin:300000:65536' >> /etc/subuid
+    grep -q '^old-admin:' /etc/subgid || echo 'old-admin:300000:65536' >> /etc/subgid
+    H=/home/old-admin
+    mkdir -p "$H/proj/sub" "$H/.ssh"
+    echo one > "$H/proj/file-a"
+    head -c 4096 /dev/urandom > "$H/proj/sub/file-b"
+    echo spaced > "$H/proj/with space.txt"
+    echo key > "$H/.ssh/authorized_keys"
+    ln -s proj/file-a "$H/link-a"
+    ln -s /nonexistent/target "$H/dangling"
+    chown -R old-admin:old-admin "$H"
+    (cd "$H" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$T/pre.sha"
+}
+teardown() {
+    userdel -r old-admin 2>/dev/null || true
+    userdel -r alice 2>/dev/null || true
+    groupdel old-admin 2>/dev/null || true
+    rm -rf /home/old-admin /home/alice /root/backup-* /var/lib/systemd/linger/old-admin
+    cat "$T/subuid.orig" > /etc/subuid
+    cat "$T/subgid.orig" > /etc/subgid
+    common_teardown
+}
+s() { bash /repo/onboard/migrate-local-account.sh "$@"; }
+D=/home/alice/from-old-admin
+untouched() {
+    getent passwd old-admin >/dev/null
+    [ -d /home/old-admin/proj ]
+    [ ! -e "$D" ]
+    grep -q '^old-admin:' /etc/subuid
+}
+
+@test "migrate:搬到 LDAP 帳號的 from-<舊帳號>/,內容一致,刪帳號、群組、subuid/subgid" {
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -d "$D" ]
+    [ ! -e /home/old-admin ]
+    (cd "$D" && sha256sum --quiet -c "$T/pre.sha")
+    [ "$(readlink "$D/link-a")" = proj/file-a ]
+    [ "$(readlink "$D/dangling")" = /nonexistent/target ]
+    [ -z "$(find "$D" ! -uid 2000)" ]
+    ! getent passwd old-admin
+    ! getent group old-admin
+    ! grep -q '^old-admin:' /etc/subuid
+    ! grep -q '^old-admin:' /etc/subgid
+    b="$(ls -d /root/backup-*)"
+    for f in passwd shadow group gshadow subuid subgid; do grep -q '^old-admin:' "$b/$f"; done
+    ls "$b"/*manifest* >/dev/null
+    ls /home/alice/HANDOVER-from-old-admin.md >/dev/null
+    [ "$(stat -c %u /home/alice/HANDOVER-from-old-admin.md)" = 2000 ]
+}
+
+@test "migrate:搬完檔案內容不一致時停下,不刪帳號(關鍵)" {
+    stub mv '/usr/bin/mv "$@"; echo changed >> "${@: -1}/proj/file-a"'
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"不一致"* ]]
+    getent passwd old-admin >/dev/null
+    getent group old-admin >/dev/null
+    grep -q '^old-admin:' /etc/subuid
+    grep -q '^old-admin:' /etc/subgid
+}
+
+@test "migrate:搬完少了檔案時停下,不刪帳號" {
+    stub mv '/usr/bin/mv "$@"; rm -f "${@: -1}/proj/sub/file-b"'
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"不一致"* ]]
+    getent passwd old-admin >/dev/null
+}
+
+@test "migrate:搬完 symlink 目標不同時停下,不刪帳號" {
+    stub mv '/usr/bin/mv "$@"; ln -sfn /etc/other "${@: -1}/dangling"'
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"不一致"* ]]
+    getent passwd old-admin >/dev/null
+}
+
+@test "migrate:有執行中的程序就停,什麼都不動" {
+    stub pgrep 'echo "4242 sleep 100"; exit 0'
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"程序"* ]]
+    untouched
+}
+
+@test "migrate:有 crontab 就停" {
+    stub crontab 'echo "* * * * * /home/old-admin/job.sh"; exit 0'
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"crontab"* ]]
+    untouched
+}
+
+@test "migrate:開了 linger 就停" {
+    mkdir -p /var/lib/systemd/linger; : > /var/lib/systemd/linger/old-admin
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"linger"* ]]
+    untouched
+}
+
+@test "migrate:有使用者 systemd unit 就停" {
+    mkdir -p /home/old-admin/.config/systemd/user
+    : > /home/old-admin/.config/systemd/user/job.service
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"systemd"* ]]
+    untouched
+}
+
+@test "migrate:目的地已存在就停" {
+    mkdir "$D"
+    run s here --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"已存在"* ]]
+    getent passwd old-admin >/dev/null
+    [ -d /home/old-admin/proj ]
+    [ -z "$(ls -A "$D")" ]
+}
+
+@test "migrate:uid 小於 1000 的系統帳號拒絕" {
+    run s here --local daemon --ldap alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"系統帳號"* ]]
+    getent passwd daemon >/dev/null
+}
+
+@test "migrate:LDAP 帳號查不到就停" {
+    run s here --local old-admin --ldap bob
+    [ "$status" -ne 0 ]
+    untouched
+}
+
+@test "migrate:--dry-run 不改任何東西" {
+    run s here --local old-admin --ldap alice --dry-run
+    [ "$status" -eq 0 ]
+    untouched
+    ! ls -d /root/backup-* 2>/dev/null
+}
+
+@test "migrate:LDAP 帳號沒有家目錄時先建立(0750)" {
+    rm -rf /home/alice
+    run s here --local old-admin --ldap alice
+    [ "$status" -eq 0 ]
+    [ "$(stat -c '%a %u' /home/alice)" = "750 2000" ]
+    [ -d "$D/proj" ]
+}
+
+@test "migrate:做完再跑一次不出錯" {
+    s here --local old-admin --ldap alice
+    run s here --local old-admin --ldap alice
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"已經處理過"* ]]
+}
+
+@test "migrate:check 有阻擋項目時失敗,沒有時成功" {
+    run s check --local old-admin --ldap alice
+    [ "$status" -eq 0 ]
+    stub pgrep 'echo "4242 sleep 100"; exit 0'
+    run s check --local old-admin --ldap alice
+    [ "$status" -ne 0 ]
+    untouched
+}
