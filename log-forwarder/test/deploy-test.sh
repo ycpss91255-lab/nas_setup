@@ -107,14 +107,14 @@ before_files="$(nas_files)"
 rm -f "$WORK/image-id"
 rc=0; err="$(deploy -y 2>&1 >/dev/null)" || rc=$?
 check "NAS 上沒有映像檔時部署失敗" 1 "$rc"
-check "沒有映像檔時說明缺少" yes "$(grep -q '沒有映像檔' <<<"$err" && echo yes || echo no)"
-check "沒有映像檔時說明怎麼搬" yes "$(grep -q 'docker tag' <<<"$err" && grep -q "| ssh nas '$WORK/qpkg/bin/docker' load" <<<"$err" && echo yes || echo no)"
+check "沒有映像檔時說明缺少" yes "$(grep -q "缺少:$LOCK_IMAGE" <<<"$err" && echo yes || echo no)"
+check "沒有映像檔時說明用 stage-image.sh 搬" yes "$(grep -q 'tools/stage-image.sh --nas nas images.lock' <<<"$err" && echo yes || echo no)"
 check "沒有映像檔時 dry-run 也失敗" 1 "$(deploy --dry-run >/dev/null 2>&1; echo $?)"
 
 echo sha256:0000000000000000000000000000000000000000000000000000000000000000 > "$WORK/image-id"
 rc=0; err="$(deploy -y 2>&1 >/dev/null)" || rc=$?
 check "映像檔 ID 不符時部署失敗" 1 "$rc"
-check "ID 不符時列出實際和預期的 ID" yes "$(grep -q 'sha256:0000' <<<"$err" && grep -q "$LOCK_ID" <<<"$err" && echo yes || echo no)"
+check "ID 不符時列出實際和預期的 ID" yes "$(grep -q "不符:$LOCK_IMAGE" <<<"$err" && grep -q 'sha256:0000' <<<"$err" && grep -q "$LOCK_ID" <<<"$err" && echo yes || echo no)"
 check "映像檔有問題時不啟動容器" "$before_ups" "$(ups)"
 check "映像檔有問題時不上傳" "$before_files" "$(nas_files)"
 
