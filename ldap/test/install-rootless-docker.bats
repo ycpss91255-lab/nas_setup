@@ -162,7 +162,7 @@ s() { bash "$S" "$@"; }
     s subid --user rladm
     install -d -m700 -o rlu5 /run/user/1000005
     stub systemctl 'echo "systemctl $*" >> '"$T"'/log/calls; perl -MIO::Socket::UNIX -e "IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1)" /run/user/1000005/docker.sock'
-    chmod 755 "$T" "$T/bin"; chmod 777 "$T/log"
+    chmod 755 "$T" "$T/bin"; chmod 777 "$T/log"; touch "$T/log/calls"; chmod 666 "$T/log/calls"
     run runuser -u rlu5 -- env PATH="$T/bin:/usr/local/bin:/usr/bin:/bin" docker ps
     echo "$output"
     [ "$status" -eq 0 ]
