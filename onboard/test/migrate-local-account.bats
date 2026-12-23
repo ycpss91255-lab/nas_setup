@@ -8,6 +8,7 @@ setup() {
     stub loginctl
     stub pgrep 'exit 1'
     stub crontab 'exit 1'
+    { ls -d /root/backup-* 2>/dev/null || true; } > "$T/backups.pre"
     cp -a /etc/subuid "$T/subuid.orig" 2>/dev/null || : > "$T/subuid.orig"
     cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || : > "$T/subgid.orig"
     useradd -m -u 1500 -s /bin/bash old-admin
@@ -24,16 +25,23 @@ setup() {
     ln -s /nonexistent/target "$H/dangling"
     chown -R old-admin:old-admin "$H"
     (cd "$H" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$T/pre.sha"
+    SETUP_DONE=1
 }
 teardown() {
+    [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
     userdel -r old-admin 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
     userdel bob 2>/dev/null || true
     rm -rf /srv/old-admin /home/bob
     groupdel old-admin 2>/dev/null || true
-    rm -rf /home/old-admin /home/alice /root/backup-* /var/lib/systemd/linger/old-admin
-    cat "$T/subuid.orig" > /etc/subuid
-    cat "$T/subgid.orig" > /etc/subgid
+    rm -rf /home/old-admin /home/alice /var/lib/systemd/linger/old-admin
+    local b
+    for b in /root/backup-*; do
+        [ -e "$b" ] || continue
+        grep -qxF "$b" "$T/backups.pre" || rm -rf "$b"
+    done
+    if [ -f "$T/subuid.orig" ]; then cat "$T/subuid.orig" > /etc/subuid; fi
+    if [ -f "$T/subgid.orig" ]; then cat "$T/subgid.orig" > /etc/subgid; fi
     common_teardown
 }
 s() { bash /repo/onboard/migrate-local-account.sh "$@"; }

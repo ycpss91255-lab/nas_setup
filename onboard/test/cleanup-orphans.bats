@@ -5,18 +5,31 @@ load helper
 setup() {
     common_setup
     stub systemctl
+    { ls -d /root/backup-* 2>/dev/null || true; } > "$T/backups.pre"
+    { ls -d /etc/sudoers.d/* 2>/dev/null || true; } > "$T/sudoers.d.pre"
     for f in sudoers subuid subgid nsswitch.conf group; do cp -a "/etc/$f" "$T/$f.orig"; done
     sed -i '/^%admin[[:space:]]/d' /etc/sudoers
     useradd -m -u 2000 alice
     grep -q '^alice:' /etc/subuid || echo 'alice:200000:65536' >> /etc/subuid
     grep -q '^alice:' /etc/subgid || echo 'alice:200000:65536' >> /etc/subgid
+    SETUP_DONE=1
 }
 teardown() {
+    [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
     userdel -r alice 2>/dev/null || true
     groupdel admin 2>/dev/null || true
-    find /etc/sudoers.d -mindepth 1 ! -name README -delete
-    for f in sudoers subuid subgid nsswitch.conf group; do cat "$T/$f.orig" > "/etc/$f"; done
-    rm -rf /root/backup-*
+    local f b
+    for f in /etc/sudoers.d/*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        grep -qxF "$f" "$T/sudoers.d.pre" || rm -f "$f"
+    done
+    for f in sudoers subuid subgid nsswitch.conf group; do
+        if [ -f "$T/$f.orig" ]; then cat "$T/$f.orig" > "/etc/$f"; fi
+    done
+    for b in /root/backup-*; do
+        [ -e "$b" ] || continue
+        grep -qxF "$b" "$T/backups.pre" || rm -rf "$b"
+    done
     common_teardown
 }
 s() { bash /repo/onboard/cleanup-orphans.sh "$@"; }
