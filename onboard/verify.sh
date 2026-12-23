@@ -15,9 +15,11 @@ usage() {
   --admin NAME         本機管理帳號
   --subnet CIDR        實驗室網段
   --sudo-groups LIST   可以 sudo 的 LDAP 群組,逗號分隔
+  --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
+  --no-shared          這台不應該有共用資料夾
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --docker MODE        install = LDAP 帳號可以用 docker,remove = 不可以,skip = 不檢查
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -30,7 +32,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; LDAP_USER=""; DOCKER=install; SKIP=","
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; SKIP=","; NO_SHARED=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -45,6 +47,8 @@ parse() {
             --admin)       ADMIN="${2:?}"; shift 2 ;;
             --subnet)      SUBNET="${2:?}"; shift 2 ;;
             --sudo-groups) SUDO_GROUPS="${2:-}"; shift 2 ;;
+            --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
+            --no-shared)   NO_SHARED=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
@@ -137,13 +141,24 @@ audit_sudoers() {
 
 audit() { audit_password_ssh; audit_sudoers; }
 
+norm_groups() { tr ',' '\n' <<< "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tr '[:upper:]' '[:lower:]' | sort -u | paste -sd, -; }
+
 check_ldap() {
-    systemctl is-active --quiet sssd 2>/dev/null && ok "sssd 執行中" || { ng "sssd 沒有在執行"; return; }
-    local d
+    systemctl is-active --quiet sssd 2>/dev/null && ok "sssd 執行中" || ng "sssd 沒有在執行"
+    local d st have first
     if command -v sssctl >/dev/null 2>&1; then
-        d="$(sssctl domain-list 2>/dev/null | head -1)"
-        if [ -n "$d" ] && sssctl domain-status -o "$d" 2>/dev/null | grep -qi 'online'; then ok "LDAP 網域 $d 連線中"
-        else ng "LDAP 網域 ${d:-<找不到>} 不在連線狀態"; fi
+        d="$(sssctl domain-list 2>/dev/null | head -1 || true)"
+        if [ -n "$d" ]; then
+            st="$(sssctl domain-status -o "$d" 2>/dev/null || true)"
+            if grep -qi 'offline' <<< "$st"; then ng "LDAP 網域 $d 離線"; fi
+        fi
+    fi
+    if [ -n "$ALLOW_GROUPS" ]; then
+        have="$(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2; exit}' /etc/sssd/sssd.conf 2>/dev/null)"
+        if [ "$(norm_groups "$have")" = "$(norm_groups "$ALLOW_GROUPS")" ]; then ok "可登入群組是 ${ALLOW_GROUPS}"
+        else ng "可登入群組是 ${have:-<沒有設定>},應該是 ${ALLOW_GROUPS}"; fi
+        first="${ALLOW_GROUPS%%,*}"
+        getent group "$first" >/dev/null 2>&1 && ok "查得到 LDAP 群組 $first" || ng "查不到 LDAP 群組 $first"
     fi
     [ -z "$LDAP_USER" ] || { getent passwd "$LDAP_USER" >/dev/null && ok "查得到 LDAP 帳號 $LDAP_USER" || ng "查不到 LDAP 帳號 $LDAP_USER"; }
 }
@@ -156,6 +171,10 @@ check_folders() {
         if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2}' /etc/fstab)
     [ "$any" -eq 1 ] || ng "/etc/fstab 沒有 NAS 資料夾"
+    if [ "$NO_SHARED" -eq 1 ]; then
+        if grep -q '^shared[[:space:]]' /etc/nas-folders.conf 2>/dev/null; then ng "還有共用資料夾的設定(/etc/nas-folders.conf)"
+        else ok "沒有共用資料夾"; fi
+    fi
 }
 
 check_docker() {
@@ -188,7 +207,7 @@ here() {
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
     skipped syslog  || check_syslog
-    audit
+    skipped audit   || audit
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift

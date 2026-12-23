@@ -29,6 +29,8 @@ usage() {
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
+結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,其他 = 某一步失敗
+
 步驟:hostname admin tailscale timesync uid ldap folders docker syslog monitor verify
 密碼不放在命令列:sudo 由 sudo 自己問,查詢帳號密碼用檔案或當場輸入。
 TXT
@@ -151,7 +153,8 @@ step_cmd() {
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
-                        --sudo-groups "$sudo_g" --docker "$(cls DOCKER install)" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER install)" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                   [ "$shared" != none ] || CMD+=(--no-shared)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
     esac
 }
@@ -188,6 +191,10 @@ here_main() {
         else
             bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         fi
+        if [ "$rc" -ne 0 ] && [ "$s" = verify ]; then
+            echo "錯誤:步驟都完成了,但驗證有問題(看上面的 NG)。修好後加 --from verify 重新驗證" >&2
+            exit 2
+        fi
         [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
     done
     log "完成:$(hostname)"
@@ -216,7 +223,8 @@ run_phase() {
     local rc=0
     ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
     phase_cleanup
-    [ "$rc" -eq 0 ] || die "${HOST} 上線沒有完成,看上面的訊息"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "${HOST} 上線沒有完成,看上面的訊息"
+    PHASE_RC="$rc"
 }
 
 phase_cleanup() {
@@ -253,6 +261,8 @@ remote_main() {
         run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key"
     fi
     client_checks "$admin" "$IDENT"
+    [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
+    log "${HOST} 上線完成"
 }
 
 client_checks() {
@@ -265,7 +275,7 @@ client_checks() {
     out="$(ssh "${o[@]}" -o PubkeyAuthentication=no "${admin}@${HOST}" true </dev/null 2>&1 || true)"
     if [[ "$out" == *"Permission denied (publickey)"* ]]; then echo "  OK   ${admin} 不接受密碼登入"
     else echo "  NG   ${admin} 的密碼登入沒有被拒絕:$(tail -1 <<< "$out")"; bad=1; fi
-    [ "$bad" -eq 0 ] || die "管理帳號的檢查沒有通過"
+    [ "$bad" -eq 0 ] || PHASE_RC=2
 }
 
 parse "$@"
