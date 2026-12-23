@@ -199,7 +199,9 @@ scan() {
     done < <(sudoers_files)
 
     if [ "$mode" = here ] && [ "$DRY" -eq 0 ] && [ "${#CHANGED[@]}" -gt 0 ]; then
-        if ! visudo -c >/dev/null 2>&1; then
+        local vout
+        if ! vout="$(visudo -c 2>&1)"; then
+            printf '%s\n' "$vout" >&2
             local i
             for ((i = 0; i < ${#CHANGED[@]}; i += 2)); do cp -a "${CHANGED[i+1]}" "${CHANGED[i]}"; done
             die "visudo -c 檢查失敗,已還原 sudoers 的修改"
