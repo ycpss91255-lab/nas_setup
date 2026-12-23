@@ -68,6 +68,10 @@ local function keyword_level(msg)
     return best_pos, best
 end
 
+local function project_is_dns(project)
+    return string.match(project, "dns$") ~= nil
+end
+
 local function severity_of(msg, project)
     local best_pos, best = keyword_level(msg)
     for _, m in ipairs(markers) do
@@ -83,10 +87,6 @@ local function severity_of(msg, project)
         return 4
     end
     return best
-end
-
-function project_is_dns(project)
-    return string.match(project, "dns$") ~= nil
 end
 
 function enrich(tag, ts, record)
