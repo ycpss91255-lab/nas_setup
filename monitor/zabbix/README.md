@@ -90,7 +90,7 @@
    - `targets`:`<IP>:<node-exporter 的埠>`(預設 9100)。
    - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
    - `labels` 的 `gpu`(有 GPU 才加):`nvidia` 或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
-   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`gpu`、`gpu_port`,`#` 之後當註解略過。
+   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`gpu`、`gpu_port`,`#` 之後當註解略過。沒有 `host` 的那筆會略過並在 log 顯示 `warning`;沒有 `targets` 或 `host` 重複時會停止，不改 Zabbix。
 5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),改 `setup` 的:
    - `LDAP_HOST`:NAS 的 IP。
    - `LDAP_BASE_DN`:LDAP 的 base DN。
