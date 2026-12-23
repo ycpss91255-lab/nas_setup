@@ -159,8 +159,9 @@ drop_sub_lines() {
 }
 
 write_note() {
-    printf '%s %s 帳號交接(%s)\n\n' '#' "$OLD" "$(date +%F)" > "$NOTE"
-    cat >> "$NOTE" <<TXT
+    local src="$BACKUP/HANDOVER-from-$OLD.md"
+    printf '%s %s 帳號交接(%s)\n\n' '#' "$OLD" "$(date +%F)" > "$src"
+    cat >> "$src" <<TXT
 本機帳號 \`$OLD\`(uid $OLD_UID,gid $OLD_GID)已刪除,家目錄 \`$OLD_HOME\` 整個搬到 \`$DEST\`(含點檔)。
 
 - 搬移前檢查:沒有執行中的程序、crontab、linger、使用者 systemd unit。
@@ -168,8 +169,15 @@ write_note() {
 - \`.ssh/authorized_keys\` 等設定只是搬過來,沒有啟用;需要的自己挑出來用。
 - 帳號資料庫的備份在 \`$BACKUP/\`。
 TXT
-    chown "$NEW_UID:$NEW_GID" "$NOTE"
-    chmod 0640 "$NOTE"
+    if [ -e "$NOTE" ] || [ -L "$NOTE" ]; then
+        echo "警告:$NOTE 已經存在(或是 symlink),沒有寫交接說明;內容在 $src" >&2
+        return 0
+    fi
+    if ! ( umask 027; set -C; cat "$src" > "$NOTE" ) 2>/dev/null; then
+        echo "警告:無法建立 $NOTE,沒有寫交接說明;內容在 $src" >&2
+        return 0
+    fi
+    chown -h "$NEW_UID:$NEW_GID" "$NOTE"
 }
 
 here() {
