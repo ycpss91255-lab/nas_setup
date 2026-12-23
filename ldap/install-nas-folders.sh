@@ -49,7 +49,7 @@
 #   --personal NAS資料夾:家目錄內路徑 每人一個子資料夾,可重複
 #   --shared   NAS資料夾:家目錄內路徑 大家共用一個資料夾,可重複
 #   --extra-link NAS資料夾:家目錄內路徑 另外多一個連結指到共用資料夾的掛載點,可重複
-#                                  (預設 public-share:nas-share,讓舊的 ~/nas-share 繼續可用)
+#                                  (預設 lab-share:nas-share,讓舊的 ~/nas-share 繼續可用)
 #   --remove-shared NAS資料夾       拿掉一個已設定的共用資料夾,可重複
 #                                  (只給這個參數時不套用預設的對應,其他原本的保留)
 #   --host [SSH_USER@]IP           目標機器,可重複或用逗號 a,b,c。IP 可用 ssh 設定名稱,
@@ -67,7 +67,7 @@ set -euo pipefail
 CFG_NAS=""                    # --nas,例如 192.168.1.10
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
 CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,多個用逗號
-CFG_LINK="public-share:nas-share" # --extra-link,多個用逗號;和 --personal/--shared 的預設一起套用
+CFG_LINK="lab-share:nas-share" # --extra-link,多個用逗號;和 --personal/--shared 的預設一起套用
 CFG_HOSTS=""                  # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_YES=0                     # 1 = 所有確認自動回答 y
 # =========================================================================
