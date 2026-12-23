@@ -15,12 +15,15 @@ setup() {
     install -d -m0700 -o alice -g alice /home/alice/.ssh
     cat "$T/old.pub" "$T/other.pub" > "$AK"
     chown alice:alice "$AK"; chmod 0600 "$AK"
+    if [ -e /root/.ssh/config ]; then cp -a /root/.ssh/config "$T/root-ssh-config"; fi
     start_sshd
+    SETUP_DONE=1
 }
 teardown() {
+    [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
-    rm -f /root/.ssh/config
+    if [ -e "$T/root-ssh-config" ]; then cp -a "$T/root-ssh-config" /root/.ssh/config; else rm -f /root/.ssh/config; fi
     common_teardown
 }
 start_sshd() {

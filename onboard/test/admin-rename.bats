@@ -21,16 +21,21 @@ setup() {
     printf 'old-admin ALL=(ALL) NOPASSWD: /usr/bin/true\nold-adminx ALL=(ALL) NOPASSWD: /usr/bin/true\n' > /etc/sudoers.d/90-test
     chmod 0440 /etc/sudoers.d/90-test
     getent shadow old-admin | cut -d: -f2 > "$T/hash"
+    [ -d /var/spool/cron/crontabs ] || touch "$T/no-crontabs"
+    SETUP_DONE=1
 }
 teardown() {
+    [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
     pkill -KILL -u 5001 2>/dev/null || true
     userdel -r admin-user 2>/dev/null || true
     userdel -r old-admin 2>/dev/null || true
     groupdel admin-user 2>/dev/null || true
     groupdel old-admin 2>/dev/null || true
-    rm -rf /home/old-admin /home/admin-user /var/spool/cron/crontabs
+    rm -rf /home/old-admin /home/admin-user
+    rm -f /var/spool/cron/crontabs/old-admin /var/spool/cron/crontabs/admin-user
+    [ ! -e "$T/no-crontabs" ] || rm -rf /var/spool/cron/crontabs
     rm -f "$D"/50-old-admin.conf* "$D"/50-admin-user.conf* "$D/10-test.conf" /etc/sudoers.d/90-test* /etc/*.bak-"$TODAY"
-    for f in passwd group shadow gshadow subuid subgid; do cat "$T/$f.orig" > "/etc/$f"; done
+    for f in passwd group shadow gshadow subuid subgid; do [ -f "$T/$f.orig" ] && cat "$T/$f.orig" > "/etc/$f"; done
     common_teardown
 }
 s() { bash /repo/onboard/admin-rename.sh "$@"; }

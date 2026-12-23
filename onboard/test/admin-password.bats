@@ -18,12 +18,15 @@ setup() {
         printf '#!/bin/bash\n{ echo "ARGS: $*"; env; } >> %s/log/%s\nexec %s "$@"\n' "$T" "$c" "$(command -v "$c")" > "$T/bin/$c"
         chmod +x "$T/bin/$c"
     done
+    if [ -e /etc/sudoers.d/90-alice ]; then cp -a /etc/sudoers.d/90-alice "$T/sudoers-90-alice"; fi
+    SETUP_DONE=1
 }
 teardown() {
+    [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
     [ -f "$T/watch.pid" ] && kill "$(cat "$T/watch.pid")" 2>/dev/null || true
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
-    rm -f /etc/sudoers.d/90-alice
+    if [ -e "$T/sudoers-90-alice" ]; then cp -a "$T/sudoers-90-alice" /etc/sudoers.d/90-alice; else rm -f /etc/sudoers.d/90-alice; fi
     common_teardown
 }
 start_sshd() {
