@@ -1,0 +1,23 @@
+name: log-forwarder
+services:
+  forwarder:
+    image: cr.fluentbit.io/fluent/fluent-bit:5.2.2@sha256:eea52a2acac36efb36a1c19b14adce3b739ac2fe75aaa1a2cb6947a314db4caa
+    container_name: log-forwarder
+    network_mode: host
+    restart: unless-stopped
+    user: "0:0"
+    read_only: true
+    command: ["/fluent-bit/bin/fluent-bit", "-c", "/fluent-bit/conf/fluent-bit.yaml"]
+    environment:
+      SYSLOG_HOST: 127.0.0.1
+      SYSLOG_PORT: "514"
+      INCLUDE_PROJECTS: "dns zabbix"
+      BUFFER_LIMIT: 500M
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /share/Container/log-forwarder/state:/fluent-bit/state
+      - ./fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro
+      - ./docker-meta.lua:/fluent-bit/conf/docker-meta.lua:ro
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
