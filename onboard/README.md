@@ -56,7 +56,8 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 - 先用 `--login` 的帳號做到 `admin`,管理帳號建好後設定它的密碼(sudo 與主控台登入用),其餘步驟改用管理帳號的 key 登入。
 - 已經有管理帳號的機器不用加 `--login`。
 - 密碼都不放在命令列:SSH 與 sudo 的密碼由它們自己問;LDAP 查詢帳號的密碼在 `ldap` 那一步當場輸入，或用 `--bind-pw-file <檔案>`(權限 600)。
-- 腳本複製到目標機器的暫存目錄執行，結束時刪除。
+- 腳本複製到目標機器的暫存目錄執行，結束時刪除。不會複製 `onboard.conf` 以外的私有檔(`*.pw`、備份檔);密碼檔只送到要做 `ldap` 的那一段，權限要是 600。
+- 這次 SSH 連線如果是走 tailscale(`100.64.0.0/10` 或 `tailscale0` 網卡),直接停止：移除 tailscale 時會斷線。請從實驗室網段直接連。
 - 先看會做什麼:加 `--dry-run`。
 
 常用參數:
@@ -83,7 +84,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `ADMIN_PUBKEY` | 管理員的公鑰檔(管理用電腦上的路徑) |
 | `SSH_IDENTITY` | 登入用的私鑰(可省略，用 ssh 設定) |
 | `TIMEZONE` | 時區，預設 `Asia/Taipei` |
-| `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛 |
+| `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛;兩個都是 `none` 時不安裝，原本有設定就移除 |
 | `SKIP` | 所有機器都跳過的步驟 |
 | `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號(可省略) |
 | `CLASS_<類別>_*` | 見下一節 |
@@ -126,7 +127,14 @@ bash onboard/onboard.sh --config onboard/onboard.conf --host <跳板機> --class
 
 ## 單獨執行某一步
 
-每支腳本都可以在目標機器上單獨執行:`here` 設定這一台,`check` 唯讀檢查,`--dry-run` 只顯示會做什麼。改檔前會留 `*.bak-<日期>` 備份。
+每支腳本都可以在目標機器上單獨執行:`here` 設定這一台,`check` 唯讀檢查,`--dry-run` 只顯示會做什麼。
+
+備份與還原的範圍:
+
+- 改檔前留 `*.bak-<日期>`(同一天只留第一次的版本),要手動還原時用它。
+- 只有 `admin-account.sh` 在 `sshd -t` 失敗時會自動還原，而且只還原 sshd drop-in,還原成這次執行前的內容。
+- 其他步驟失敗時不會自動還原，也不會回復前面已經做完的步驟。
+- `remove-tailscale.sh` 會直接刪除 `/var/lib/tailscale`(節點金鑰),不留備份。
 
 ```bash
 sudo bash onboard/hostname.sh here --name <主機名稱>
@@ -147,21 +155,24 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 `time-sync.sh`:
 
 - chrony:`sources.d/nas.sources` 只有 NAS 一行，其他 `*.sources` 改名停用;`chrony.conf` 裡的 `pool`/`server`/`peer` 與 DHCP 來源目錄停用。`chrony.conf` 沒有讀 `sources.d` 時停止。
-- systemd-timesyncd:寫入排序在最後的 `zz-nas.conf`,`NTP=` 與 `FallbackNTP=` 都設成 NAS。舊版 systemd 的空白 `FallbackNTP=` 清不掉內建來源，廠商的 drop-in 也可能排在前面。
+- chrony 也會檢查 `confdir` 裡的設定檔。
+- systemd-timesyncd:寫入排序在最後的 `zz-nas.conf`。`NTP=` 會把各設定檔的來源累加起來，所以先寫空值清掉，再設成 NAS;`FallbackNTP=` 也一樣，而且設成 NAS(舊版 systemd 的空白值清不掉內建來源)。
 
 ## 驗證
 
 `verify` 這一步(或單獨執行 `verify.sh here`)逐項印出 `OK`/`NG`,有 `NG` 時結束碼非零:
 
-- 主機名稱、管理帳號、tailscale 已移除、校時來源是 NAS
+- 主機名稱、管理帳號(含 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 不會擋到它)、tailscale 已移除
+- 校時來源只有 NAS(timesyncd 會檢查實際生效的來源、備用來源、DHCP 給的來源)
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker 權限符合類別
 - syslog 送出一筆 `onboard-verify` 的測試訊息(要到 NAS 確認收到)
 - 安全檢查(`verify.sh audit`):
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
-  - sudoers(`/etc/sudoers`、`/etc/sudoers.d`)裡不存在或不是管理用的帳號、群組
-  - `NOPASSWD`
+  - 網段內或網段外的連線也算，只要接受密碼就列出
+  - sudoers(`/etc/sudoers` 與它 include 的檔案)裡不存在或不是管理用的帳號、群組,`User_Alias` 會展開
+  - `NOPASSWD`、`Defaults !authenticate`
 
 遠端執行時，最後再從管理用電腦確認管理帳號能用 key 登入、不接受密碼。
 
