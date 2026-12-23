@@ -96,7 +96,7 @@ outside_ip() {
 }
 
 audit_password_ssh() {
-    local u hash shell eff found=0 addr
+    local u hash shell eff found=0 kept=0 addr
     while IFS=: read -r u _ _ _ _ _ shell; do
         case "$shell" in ""|*/nologin|*/false|*/sync) continue ;; esac
         hash="$(awk -F: -v u="$u" '$1==u{print $2}' /etc/shadow 2>/dev/null)"
@@ -107,12 +107,12 @@ audit_password_ssh() {
             grep -Eq "^denyusers( .*)? ${u}( |$)" <<< "$eff" && continue
             if [ "$u" = root ] && ! grep -qx 'permitrootlogin yes' <<< "$eff"; then continue; fi
             if grep -Eqx '(passwordauthentication|kbdinteractiveauthentication) yes' <<< "$eff"; then
-                if [[ "$PASSWORD_LOGIN_OK" == *",$u,"* ]]; then ok "本機帳號 $u 可以用密碼 SSH 登入(設定為 owner 同意保留)"; break; fi
+                if [[ "$PASSWORD_LOGIN_OK" == *",$u,"* ]]; then ok "本機帳號 $u 可以用密碼 SSH 登入(設定為 owner 同意保留)"; kept=1; break; fi
                 ng "本機帳號 $u 有密碼,SSH 從 $addr 也接受密碼登入"; found=1; break
             fi
         done
     done < /etc/passwd
-    [ "$found" -eq 1 ] || ok "沒有可以用密碼 SSH 登入的本機帳號"
+    [ "$found" -eq 1 ] || [ "$kept" -eq 1 ] || ok "沒有可以用密碼 SSH 登入的本機帳號"
 }
 
 SEEN=","
