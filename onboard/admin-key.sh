@@ -123,9 +123,9 @@ chmod 600 "$f"'
 R_DEL='set -e; umask 077
 f="$HOME/.ssh/authorized_keys"
 awk -v b="$2" "{for(i=1;i<=NF;i++) if(\$i==b) f=1} END{exit !f}" "$f" || { echo "authorized_keys 沒有新 key,不移除" >&2; exit 3; }
-t="$(mktemp "$f.tmp.XXXXXX")"
+t="$(mktemp "$f.tmp.XXXXXX")"; trap '"'"'rm -f "$t"'"'"' EXIT
 awk -v b="$1" "{for(i=1;i<=NF;i++) if(\$i==b) next} {print}" "$f" > "$t"
-cat "$t" > "$f"; rm -f "$t"; chmod 600 "$f"'
+chmod 600 "$t"; mv -f "$t" "$f"'
 
 R_CAT='cat "$HOME/.ssh/authorized_keys"'
 
