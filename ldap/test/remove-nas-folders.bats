@@ -10,7 +10,7 @@ setup() {
     stub findmnt 'exit 1'
     stub umount
     cp -a /etc/fstab "$T/fstab.orig"
-    printf 'nas 192.0.2.10\npersonal homes nas-home\nshared lab-share nas-lab-share\nshared public-share nas-public-share\nretired nas-share\n' > /etc/nas-folders.conf
+    printf 'nas 192.0.2.10\npersonal homes nas-home\nshared lab-share nas-lab-share\nshared public-share nas-public-share\nretired nas-share\nlink public-share nas-compat\n' > /etc/nas-folders.conf
     { echo '# BEGIN nas-folders (managed by install-nas-folders.sh)'
       for f in homes lab-share public-share; do echo "192.0.2.10:/$f /mnt/nas/$f nfs4 vers=4.1 0 0"; mkdir -p "/mnt/nas/$f"; done
       echo '# END nas-folders'; } >> /etc/fstab
@@ -31,7 +31,8 @@ teardown() {
     echo "$output"
     [ "$status" -eq 0 ]
     ! grep -q 'nas-folders' /etc/fstab
-    for l in nas-home nas-lab-share nas-public-share; do [ ! -L "/home/u1/$l" ]; done
+    ln -s /mnt/nas/public-share /home/u1/nas-compat
+    for l in nas-home nas-lab-share nas-public-share nas-compat; do [ ! -L "/home/u1/$l" ]; done
     [ -d /home/u1/keep ]
     [ ! -e /etc/nas-folders.conf ]
     for f in homes lab-share public-share; do calls | grep -q "systemctl stop unit--p --suffix=automount /mnt/nas/$f"; done
