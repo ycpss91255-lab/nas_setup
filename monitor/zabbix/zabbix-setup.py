@@ -140,6 +140,9 @@ def read_secret(name, required=True):
             value = f.read().strip()
     except FileNotFoundError:
         value = ""
+    except IsADirectoryError:
+        die(f"{path} is a directory, not a file (docker creates one when the file is missing at "
+            f"container start); remove it and put the secret file there")
     if required and not value:
         die(f"{path} is missing or empty")
     return value
