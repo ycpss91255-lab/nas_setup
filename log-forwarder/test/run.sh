@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+BUSYBOX=busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+PFX="lftest-$$"
+export INCLUDE_PROJECTS="$PFX-dns $PFX-zabbix"
+dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
+SOURCES=()
+cleanup() {
+    [ "${#SOURCES[@]}" -eq 0 ] || docker rm -f "${SOURCES[@]}" >/dev/null 2>&1 || true
+    dc down -v >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+FAILED=0
+check() {
+    if [ "$2" = "$3" ]; then
+        echo "ok      $1"
+    else
+        echo "not ok  $1"
+        echo "        預期:$2"
+        echo "        實際:$3"
+        FAILED=1
+    fi
+}
+
+source_container() {
+    local name="$PFX-$1" project="$PFX-$2"
+    shift 2
+    SOURCES+=("$name")
+    docker run -d --rm --name "$name" --label "com.docker.compose.project=$project" "$BUSYBOX" \
+        sh -c 'for l in "$@"; do case "$l" in E:*) echo "${l#E:}" >&2 ;; *) echo "$l" ;; esac; done; exec sleep 3600' sh "$@" >/dev/null
+}
+
+received() { dc exec -T receiver cat /data/raw.log 2>/dev/null || true; }
+line_of() { received | tr -d '\r' | grep -a -- "$1" || true; }
+count_of() { line_of "$1" | grep -c . || true; }
+pri_of() { line_of "$1" | head -n1 | sed -n 's/^.*<\([0-9]*\)>1 .*$/\1/p'; }
+host_of() { line_of "$1" | head -n1 | sed -n 's/^.*<[0-9]*>1 [^ ]* \([^ ]*\) .*$/\1/p'; }
+app_of() { line_of "$1" | head -n1 | sed -n 's/^.*<[0-9]*>1 [^ ]* [^ ]* \([^ ]*\) .*$/\1/p'; }
+wait_for() {
+    local i
+    for i in $(seq 1 90); do
+        local missing=0 m
+        for m in "$@"; do
+            [ "$(count_of "$m")" -ge 1 ] || missing=1
+        done
+        [ "$missing" -eq 0 ] && return 0
+        sleep 1
+    done
+    return 1
+}
+running() { docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false; }
+
+dc up -d --no-deps forwarder >/dev/null 2>&1 || { dc up -d --no-deps forwarder; exit 1; }
+sleep 3
+
+source_container dns dns \
+    "[INFO] plugin/reload: Running configuration SHA512 = MARK-DNS-INFO" \
+    "E:[ERROR] plugin/errors: 2 MARK-DNS-QUERY. A: read udp 192.0.2.9:40000->192.0.2.1:53: i/o timeout" \
+    "E:[ERROR] Restart failed: MARK-DNS-ERR"
+source_container db zabbix \
+    "E:2026-12-23 08:44:44.000 UTC [27] LOG:  checkpoint starting: time MARK-PG-LOG" \
+    "E:2026-12-23 08:44:44.000 UTC [30] ERROR:  relation MARK-PG-ERR does not exist" \
+    "E:2026-12-23 08:44:44.000 UTC [31] FATAL:  terminating connection MARK-PG-FATAL" \
+    "E:2026-12-23 08:44:44.000 UTC [32] WARNING:  MARK-PG-WARN"
+source_container web zabbix \
+    "E:2026/12/23 08:44:44 [error] 25#25: *1 connect() failed MARK-NGX-ERR" \
+    "E:2026/12/23 08:44:44 [warn] 25#25: MARK-NGX-WARN" \
+    "E:2026/12/23 08:44:44 [notice] 25#25: MARK-NGX-NOTICE" \
+    "E:[23-Dec-2026 08:44:44] NOTICE: fpm is running MARK-FPM-NOTICE" \
+    "E:Some routine text on stderr MARK-STDERR-PLAIN"
+source_container server zabbix \
+    "   123:20261223:084444.000 server #1 started MARK-ZBX-INFO" \
+    "   123:20261223:084444.000 cannot send list of active checks: error MARK-ZBX-WORD" \
+    "time=2026-12-23T08:44:44Z level=error msg=MARK-KV-ERR" \
+    '{"level":"error","msg":"MARK-JSON-ERR"}' \
+    "level=warning msg=MARK-KV-WARN"
+source_container wifi wifi "E:[ERROR] MARK-EXCLUDED"
+
+check "接收端沒開時來源容器照常啟動" "true true true true true" \
+    "$(running "$PFX-dns") $(running "$PFX-db") $(running "$PFX-web") $(running "$PFX-server") $(running "$PFX-wifi")"
+check "接收端沒開時轉送容器仍在執行" true "$(running nas-setup-log-forwarder-test)"
+sleep 8
+
+dc up -d receiver >/dev/null 2>&1
+ALL=(MARK-DNS-INFO MARK-DNS-QUERY MARK-DNS-ERR MARK-PG-LOG MARK-PG-ERR MARK-PG-FATAL MARK-PG-WARN
+     MARK-NGX-ERR MARK-NGX-WARN MARK-NGX-NOTICE MARK-FPM-NOTICE MARK-STDERR-PLAIN
+     MARK-ZBX-INFO MARK-ZBX-WORD MARK-KV-ERR MARK-JSON-ERR MARK-KV-WARN)
+check "接收端恢復後補送暫存的紀錄" yes "$(wait_for "${ALL[@]}" && echo yes || echo no)"
+sleep 3
+
+declare -A WANT=(
+    [MARK-DNS-INFO]=30 [MARK-DNS-QUERY]=28 [MARK-DNS-ERR]=27
+    [MARK-PG-LOG]=30 [MARK-PG-ERR]=27 [MARK-PG-FATAL]=26 [MARK-PG-WARN]=28
+    [MARK-NGX-ERR]=27 [MARK-NGX-WARN]=28 [MARK-NGX-NOTICE]=29 [MARK-FPM-NOTICE]=29 [MARK-STDERR-PLAIN]=30
+    [MARK-ZBX-INFO]=30 [MARK-ZBX-WORD]=30 [MARK-KV-ERR]=27 [MARK-JSON-ERR]=27 [MARK-KV-WARN]=28
+)
+for m in "${ALL[@]}"; do
+    check "等級 $m" "${WANT[$m]}" "$(pri_of "$m")"
+    check "只送一次 $m" 1 "$(count_of "$m")"
+done
+check "主機名稱是容器名稱" "$PFX-db" "$(host_of MARK-PG-ERR)"
+check "程式名稱是 compose 專案" "$PFX-zabbix" "$(app_of MARK-PG-ERR)"
+check "主機名稱是容器名稱(DNS)" "$PFX-dns" "$(host_of MARK-DNS-INFO)"
+check "訊息不帶結尾換行或 JSON" yes "$(line_of MARK-DNS-INFO | grep -q 'SHA512 = MARK-DNS-INFO$' && echo yes || echo no)"
+check "不在名單的專案不轉送" 0 "$(count_of MARK-EXCLUDED)"
+check "不轉送自己的紀錄" 0 "$(received | grep -ac ' nas-setup-log-forwarder-test ' || true)"
+
+source_container dns2 dns "[INFO] MARK-LATE-CONTAINER"
+check "轉送容器啟動後才建立的容器也會送" yes "$(wait_for MARK-LATE-CONTAINER && echo yes || echo no)"
+
+dc restart forwarder >/dev/null 2>&1
+sleep 8
+source_container dns3 dns "[INFO] MARK-AFTER-RESTART"
+check "轉送容器重啟後繼續送" yes "$(wait_for MARK-AFTER-RESTART && echo yes || echo no)"
+check "轉送容器重啟後不重送舊紀錄" 1 "$(count_of MARK-DNS-INFO)"
+
+dc stop receiver >/dev/null 2>&1
+source_container dns4 dns "E:[ERROR] MARK-WHILE-DOWN"
+sleep 5
+dc restart forwarder >/dev/null 2>&1
+sleep 5
+check "接收端停止、轉送容器重啟時來源容器照常" true "$(running "$PFX-dns4")"
+dc start receiver >/dev/null 2>&1
+check "接收端停止期間的紀錄在轉送容器重啟後仍補送" yes "$(wait_for MARK-WHILE-DOWN && echo yes || echo no)"
+sleep 3
+check "補送只送一次" 1 "$(count_of MARK-WHILE-DOWN)"
+check "補送的等級" 27 "$(pri_of MARK-WHILE-DOWN)"
+
+exit "$FAILED"
