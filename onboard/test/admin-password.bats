@@ -187,3 +187,16 @@ leaked() {
     done
     pw_ok alice "$OLD"
 }
+
+@test "admin-password:用 sudo 執行時,--hash-file 可以是執行 sudo 的人自己的檔案" {
+    h="$(printf '%s\n' "$NEW" | openssl passwd -6 -stdin)"
+    printf '%s\n' "$h" > "$T/hash"; chmod 0600 "$T/hash"; chown alice "$T/hash"
+    SUDO_UID="$(id -u alice)" run s here --user alice --hash-file "$T/hash"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(hash_of alice)" = "$h" ]
+    useradd -m bob-x
+    SUDO_UID="$(id -u bob-x)" run s here --user alice --hash-file "$T/hash"
+    userdel -r bob-x
+    [ "$status" -ne 0 ]
+}
