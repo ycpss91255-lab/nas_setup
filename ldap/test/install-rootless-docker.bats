@@ -189,6 +189,7 @@ s() { bash "$S" "$@"; }
 }
 
 @test "rootless:GPU 機器還沒裝 rootless GPU 時提示執行 install-rootless-gpu.sh,不改 nvidia 設定" {
+    rm -rf /etc/cdi /var/run/cdi /etc/tmpfiles.d/nas-rootless-gpu.conf
     mkdir -p /etc/nvidia-container-runtime
     printf '[nvidia-container-cli]\n#no-cgroups = false\n' > /etc/nvidia-container-runtime/config.toml
     cp /etc/nvidia-container-runtime/config.toml "$T/nv.orig"
@@ -204,6 +205,7 @@ s() { bash "$S" "$@"; }
 }
 
 @test "rootless:有 tmpfiles 設定與 nvidia CDI spec 時提示 --device nvidia.com/gpu=all" {
+    rm -rf /etc/cdi /var/run/cdi /etc/tmpfiles.d/nas-rootless-gpu.conf
     stub nvidia-smi
     mkdir -p /etc/tmpfiles.d /var/run/cdi
     echo 'd /run/cdi 0755 root root -' > /etc/tmpfiles.d/nas-rootless-gpu.conf
@@ -219,6 +221,7 @@ s() { bash "$S" "$@"; }
 }
 
 @test "rootless:只有 tmpfiles 設定、沒有 CDI spec 時仍提示執行 install-rootless-gpu.sh" {
+    rm -rf /etc/cdi /var/run/cdi /etc/tmpfiles.d/nas-rootless-gpu.conf
     stub nvidia-smi
     mkdir -p /etc/tmpfiles.d
     echo 'd /run/cdi 0755 root root -' > /etc/tmpfiles.d/nas-rootless-gpu.conf
