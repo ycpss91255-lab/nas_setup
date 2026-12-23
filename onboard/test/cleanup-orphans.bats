@@ -5,7 +5,7 @@ load helper
 setup() {
     common_setup
     stub systemctl
-    for f in sudoers subuid subgid nsswitch.conf; do cp -a "/etc/$f" "$T/$f.orig"; done
+    for f in sudoers subuid subgid nsswitch.conf group; do cp -a "/etc/$f" "$T/$f.orig"; done
     sed -i '/^%admin[[:space:]]/d' /etc/sudoers
     useradd -m -u 2000 alice
     grep -q '^alice:' /etc/subuid || echo 'alice:200000:65536' >> /etc/subuid
@@ -15,7 +15,7 @@ teardown() {
     userdel -r alice 2>/dev/null || true
     groupdel admin 2>/dev/null || true
     find /etc/sudoers.d -mindepth 1 ! -name README -delete
-    for f in sudoers subuid subgid nsswitch.conf; do cat "$T/$f.orig" > "/etc/$f"; done
+    for f in sudoers subuid subgid nsswitch.conf group; do cat "$T/$f.orig" > "/etc/$f"; done
     rm -rf /root/backup-*
     common_teardown
 }
@@ -171,4 +171,32 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     echo "$output"
     [ "$status" -eq 0 ]
     [ ! -e /etc/sudoers.d/50-old-admin ]
+}
+
+@test "cleanup-orphans:含空白的群組名(跳脫或引號)存在時不刪" {
+    echo 'lab users:x:3100:alice' >> /etc/group
+    put 60-space '%lab\ users ALL=(ALL) ALL' '"%lab users" ALL=(ALL) ALL' 'bob ALL=(ALL) ALL'
+    visudo -c
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qxF '%lab\ users ALL=(ALL) ALL' /etc/sudoers.d/60-space
+    grep -qxF '"%lab users" ALL=(ALL) ALL' /etc/sudoers.d/60-space
+    ! grep -q '^bob' /etc/sudoers.d/60-space
+}
+
+@test "cleanup-orphans:含空白的群組名不存在時才刪" {
+    put 60-space '%old\ team ALL=(ALL) ALL' 'alice ALL=(ALL) ALL'
+    run s here
+    [ "$status" -eq 0 ]
+    ! grep -q 'old' /etc/sudoers.d/60-space
+    grep -qx 'alice ALL=(ALL) ALL' /etc/sudoers.d/60-space
+}
+
+@test "cleanup-orphans:引號沒有結束等無法解析的行不刪" {
+    put 60-odd '"%lab users ALL=(ALL) ALL'
+    stub visudo 'exit 0'
+    run s here
+    [ "$status" -eq 0 ]
+    grep -qxF '"%lab users ALL=(ALL) ALL' /etc/sudoers.d/60-odd
 }
