@@ -46,10 +46,21 @@ fetch_key() {
     rm -f "$tmp"
 }
 
+move_legacy_lists() {
+    local f bak=""
+    for f in /etc/apt/sources.list.d/*.list; do
+        [ -f "$f" ] && grep -q 'download\.docker\.com' "$f" || continue
+        [ -n "$bak" ] || { bak="/var/backups/docker-apt-$(date +%Y%m%d-%H%M%S)"; install -m0700 -d "$bak"; }
+        mv "$f" "$bak/"
+        log "舊格式的來源 $f 移到 $bak/"
+    done
+}
+
 here_main() {
     need_root
     local p rm=()
     fetch_key
+    move_legacy_lists
     sources_text > "$SRC"
     chmod 0644 "$SRC"
     log "寫入 $KEY、$SRC"
