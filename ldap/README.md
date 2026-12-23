@@ -297,14 +297,14 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
      --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER>
 ```
 
-`install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,#64 起預設不做(腳本最上面的 `CFG_DOCKER_ACCESS=1` 才做);LDAP 帳號的 docker 改用 [install-rootless-docker](#install-rootless-docker),新節點建議用 `onboard/`)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
+`install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,#64 起預設是 `--remove`,拿掉 LDAP 群組的 rootful ACL(腳本最上面的 `CFG_DOCKER_ACCESS`:`remove` 預設、`1` 舊做法、`0` 不做;`--no-docker-access` 同 `0`);LDAP 帳號的 docker 改用 [install-rootless-docker](#install-rootless-docker),新節點建議用 `onboard/`)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
 2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP,這步失敗就停止
 3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared share:nas-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
-6. [`install-docker-access.sh`](#install-docker-access)(預設不做):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
+6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,預設拿掉 LDAP 群組的 rootful ACL;`CFG_DOCKER_ACCESS=1` 時才是舊做法(所有 LDAP 帳號直接用 docker,等同 root)
 
 不用終端機時(自動化、批次)加 `--password-stdin -y`:密碼從標準輸入逐行讀，順序同上;`--from 2` 以後只讀 LDAP 帳號。
 
@@ -324,7 +324,7 @@ bash init-nas-home.sh --nas <NAS_IP> --user <帳號>     # 可重複或用逗號
 
 # install-docker-access
 
-> **已停用(#64)。** 現在一般 LDAP 帳號改用 [rootless docker](#install-rootless-docker),rootful socket 只留給本機 `docker` 群組(管理帳號)與系統服務。這支只用 `remove` 拿掉舊的 ACL;`onboard` 的 `docker` 步驟、`install-all.sh` 第 6 步預設都不再安裝。
+> **已停用(#64)。** 現在一般 LDAP 帳號改用 [rootless docker](#install-rootless-docker),rootful socket 只留給本機 `docker` 群組(管理帳號)與系統服務。這支只用 `remove` 拿掉舊的 ACL;`onboard` 的 `docker` 步驟、`install-all.sh` 第 6 步預設都改成 `remove`。
 
 讓所有 LDAP 帳號在節點上直接用 docker(不用 sudo)。先跑過 `install-sssd-ldap.sh`,機器上要已經有 docker。
 
@@ -338,7 +338,7 @@ bash install-docker-access.sh check                         # 在目標機器上
 
 登入用的帳號要有 sudo(本機管理員或有 sudo 的 LDAP 帳號)。`--group <名稱>` 換成別的 LDAP 群組,預設 `Domain Users`(所有 LDAP 帳號的主要群組)。可以重複執行,結果相同,已設定的 drop-in 與 ACL 不再修改。有機器被跳過(例如沒有 docker)或失敗時結束碼是 1,`install-all.sh` 會停在第 6 步。
 
-`install-all.sh` 第 6 步預設不做(`CFG_DOCKER_ACCESS=0`);設成 1 才會用預設群組執行這支。
+`install-all.sh` 第 6 步預設執行 `--remove`(`CFG_DOCKER_ACCESS=remove`);設成 1 才會用預設群組安裝。
 
 ## 做法
 
@@ -369,6 +369,8 @@ sudo bash install-docker-access.sh remove
 - 先拿掉 socket 上**所有**額外的使用者、群組 ACL(rootful socket 只應該是 `root:docker 0660`),沒有 drop-in 也會檢查,再確認拿乾淨了才刪 drop-in
 - ACL 拿不掉(`setfacl` 失敗或沒有)時停止、結束碼非零,drop-in 保留,修好後重跑 `remove`
 - `remove` 不接受 `--group`(拿掉的是全部額外 ACL);`install` 不接受 `--remove`
+- 讀不到 `docker.socket` 的路徑時檢查 `/run/docker.sock`;`getfacl` 失敗時停止,不刪 drop-in
+- drop-in 已刪但 systemd 還載入著(上次 `daemon-reload` 失敗)時,重跑會再 reload;reload 失敗就停
 - 同樣不重啟 docker。`acl` 套件保留
 
 ---
@@ -416,20 +418,22 @@ sudo bash install-rootless-docker.sh remove
 - 公式:`start = 2000000000 + (uid − 1000000) × 65536`,長度 65536,subuid 和 subgid 相同,以 **uid** 當 key(例如 `1000005:2000327680:65536`)。
 - 範圍在所有 LDAP uid、gid(1000000 起)與本機常見的 `100000:65536` 之上,不會重疊;每台機器算出來都一樣,不用協調。
 - 上限:uid 最大 **1002247**(第 2248 個帳號,範圍結束在 2147324928)。範圍不碰 systemd `docs/UIDS-GIDS.md` 的 foreign UID 範圍(2147352576 起,v258)與 2^31 以上(有些程式把 uid 當有號數)。超過就拒絕,`check --user` 會列 NG。
-- **用 PAM 在登入時配**(`pam_exec`,`Session-Interactive-Only: no`,所以 ssh 執行指令、linger 帶起的 user manager 也會觸發),不是由管理員給清單:
-  - 新的 LDAP 帳號第一次登入任何一台就能用,不用回頭在 11 台重跑腳本。
+- **在每個帳號的 user manager 啟動前配**,不是由管理員給清單:`/etc/systemd/system/user@.service.d/rootless-docker-prepare.conf` 加 `ExecStartPre=+-/bin/bash -p /usr/local/sbin/lab-rootless-docker prepare %i`。
+  - 新的 LDAP 帳號第一次登入任何一台就能用,不用回頭在 11 台重跑腳本;ssh、桌面登入、linger 開機帶起的 user manager 都會經過 `user@.service`。
   - 公式固定,所以「登入時才配」和「事先配」結果一樣。
-  - 只動自己那一行,用 `flock` 鎖;同一個 uid 已經有**別的**範圍(例如之前手動測試留下的)或和別人重疊時不覆蓋,寫 syslog,`check --user` 列 NG。
-  - `optional` 加 `timeout 10`,失敗也不會擋登入。
+  - **不用 PAM(`pam_exec`)**:PAM 會把使用者能控制的環境(例如 gdm 的 `pam_env user_readenv=1` 讀 `~/.pam_environment`)交給以 root 執行的程式,`BASH_ENV`、`PATH`、`LD_PRELOAD` 都可能被利用(#242 審查 H3,已在容器重現)。`ExecStartPre=+` 由 systemd 以 root 執行,環境是 systemd 的,不含使用者的設定;另外用 `bash -p`(不讀 `BASH_ENV`/`ENV`),`prepare` 一開始就把 `PATH` 設成固定值。
+  - `-` 前綴:失敗也不會讓 user manager 起不來。
+  - subuid 與 subgid **一起判斷**:任一邊衝突就兩邊都不寫。同一個 uid 已經有**別的**範圍(例如之前手動測試留下的)或和別人重疊時不覆蓋,寫 syslog,`check --user` 列 NG。只有兩邊都是公式算出的那一行,才算 rootless 帳號。
+  - 鎖檔放在 root 專用的 `/run/rootless-docker/`(0700),一般使用者不能先建檔卡住(#242 審查 H4)。
   - 同時建立 `/var/lib/rootless-docker/<uid>`(0700),並預設開 linger(見下節)。
 - 想事先配(例如要開 linger 的帳號)用 `subid --user`。
 
 ## daemon 什麼時候啟動、linger
 
-- 不全域 enable,第一次執行 `docker` 時才 `systemctl --user enable --now docker`。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。
+- 不全域 enable,第一次執行 `docker` 時才 `systemctl --user --no-block enable --now docker`,再等 socket 最多 20 秒(unit 是 `TimeoutSec=0`,不加 `--no-block` 會一直等)。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。
 - Ubuntu 的 rootlesskit(2.0.2、0.14.6)早於 2.1.0,不支援 socket activation(#65),所以不用 `.socket`。
 - **linger 預設開**(#64 決定 2,owner 2026-12-23 確認:使用者多半跑長時間的工作):
-  - rootless 帳號開 session 時,PAM hook 在背景執行 `loginctl enable-linger`,不等它完成,所以不會擋登入。已經開的不再呼叫,docker 群組、本機帳號不開。
+  - rootless 帳號的 user manager 啟動前,`prepare` 在背景執行 `loginctl enable-linger`,不等它完成,所以不會擋登入。已經開的不再呼叫,docker 群組、本機帳號不開。自動開的帳號記在 `/etc/rootless-docker/auto-linger`,`remove` 時關掉。
   - 登出後 daemon 和容器繼續跑;開機時,用過 docker(已 enable)的人會自動啟動,沒用過的人只有 user manager。
   - 成本:#65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB,user manager 等約 24 MiB),每個容器另加約 9 MiB。30Gi 的 NUC 上 20 人約 9.7%。
   - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。
@@ -448,10 +452,10 @@ sudo bash install-rootless-docker.sh remove
 | 儲存 | 每人一份 image 與 overlay 儲存在 `/var/lib/rootless-docker/<uid>`,不和 rootful 或其他人共用(#65:`ros:jazzy` 每人約 1.24 GiB)。磁碟用量算在 `/var`,不在家目錄,用 `sudo du -sh /var/lib/rootless-docker/*` 看 |
 | `daemon.json` | 不要在 `~/.config/docker/daemon.json` 設 `data-root`:和 unit 的 `--data-root` 衝突,dockerd 會起不來 |
 | 自己跑過 setuptool | `~/.config/systemd/user/docker.service` 會蓋過系統的 unit(data-root 回到 `~/.local/share/docker`);刪掉那個檔案再 `systemctl --user daemon-reload` |
-| `DOCKER_HOST` | 只有 login shell 會讀 `/etc/profile.d`;fish、非 login shell、IDE 直接連 socket 的工具要自己設 `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`。`docker` 指令本身不受影響(包裝程式會設) |
+| `DOCKER_HOST` | 只有 login shell 會讀 `/etc/profile.d`(已設 `DOCKER_HOST` 或 `DOCKER_CONTEXT` 時不動);fish、非 login shell、IDE 直接連 socket 的工具要自己設 `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`。`docker` 指令本身不受影響(包裝程式會設) |
 | 限制資源 | `--memory`、`--cpus` 要 cgroup 委派;委派設定在使用者下次啟動 user manager(全部登出再登入)後生效 |
 | 連續重啟 | 60 秒內 restart 超過 3 次會 `start-limit-hit`,先 `systemctl --user reset-failed docker`(#65) |
-| 未實測 | GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager、PAM 裡背景執行 `loginctl` 在實機的行為 |
+| 未實測 | GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 
@@ -464,7 +468,11 @@ sudo bash install-rootless-docker.sh remove
 
 ## 移除
 
-`remove` 拿掉 PAM 設定、profile.d、user unit、cgroup 委派、`/usr/local/bin/docker` 與 `/usr/local/sbin/lab-rootless-docker`。保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件。還在跑的 daemon 要等使用者登出或 `systemctl --user stop docker`。要刪某個人的資料,由那個人執行 `rootlesskit rm -rf` 或管理員確認後手動刪。
+`remove`:
+- 停掉每個 LDAP 帳號還在跑的 rootless daemon(`systemctl --user -M <帳號>@ stop docker.service`,**容器會停**),關掉 `auto-linger` 記錄的 linger。
+- 拿掉 profile.d、user unit、`user@.service` 的兩個 drop-in、`/usr/local/bin/docker` 與 `/usr/local/sbin/lab-rootless-docker`,只刪這支腳本裝的檔案(內容對不上的保留並警告)。`daemon-reload` 失敗就停。
+- `here` 也一樣:目標位置已經有別人的檔案(含斷掉的連結)時停止,不覆蓋(#242 審查 M8)。
+- 保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件、`no-linger` 清單。要刪某個人的資料,由那個人執行 `rootlesskit rm -rf` 或管理員確認後手動刪。
 
 ## 測試
 
@@ -473,4 +481,4 @@ ldap/test/run.sh                                         # 全部
 ldap/test/run.sh ldap/test/install-rootless-docker.bats  # 單一檔案
 ```
 
-用 onboard 的測試映像檔,在沒有網路的容器裡執行,repo 唯讀掛載。`apt-get`、`dpkg`、`systemctl`、`pam-auth-update`、`loginctl`、`rootlesskit` 等用假指令代替;帳號、`/etc/subuid`、socket 的 ACL、`runuser` 是真的。容器裡跑不了 rootless daemon,daemon 本身的行為以 #64、#65、#203 的實機結果為準。
+用 onboard 的測試映像檔,在沒有網路的容器裡執行,repo 唯讀掛載。`apt-get`、`dpkg`、`systemctl`、`loginctl`、`rootlesskit` 等用假指令代替;帳號、`/etc/subuid`、socket 的 ACL、`runuser` 是真的。容器裡跑不了 rootless daemon,daemon 本身的行為以 #64、#65、#203 的實機結果為準。
