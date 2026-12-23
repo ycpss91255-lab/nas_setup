@@ -109,6 +109,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
+| `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
 
 範例設定檔有四個類別:
 
@@ -181,6 +182,7 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 - 安全檢查(`verify.sh audit`):
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
   - 網段內或網段外的連線也算，只要接受密碼就列出
+    - 例外:`CLASS_<類別>_PASSWORD_LOGIN_OK` 列出的帳號(owner 同意保留密碼登入)只列出、不算問題
   - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
   - Wi-Fi 群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
