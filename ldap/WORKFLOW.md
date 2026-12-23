@@ -164,7 +164,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 | 東西 | 在哪裡 | 說明 |
 |---|---|---|
 | 帳號、群組 | NAS「LDAP 伺服器」 | 所有節點共用同一套帳號 |
-| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，只有本人能用;等於 NAS 網頁上的 `home` |
+| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，但擋不住節點的 root 和能用 docker 的人(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
 | `~/nas-share` | NAS `share` | 所有 LDAP 帳號共用 |
 | 節點上的設定 | sssd、`/etc/fstab`、PAM | 由腳本安裝，NFS 4.1 自動掛載到 `/mnt/nas/` |
 

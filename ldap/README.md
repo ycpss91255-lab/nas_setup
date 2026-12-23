@@ -185,10 +185,12 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home --shared sh
 
 | 參數 | 使用者看到的 | NAS 上 |
 |---|---|---|
-| `--personal homes:nas-home` | `~/nas-home`(只有本人能用,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
+| `--personal homes:nas-home` | `~/nas-home`(權限只給本人,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
 | `--shared share:nas-share` | `~/nas-share`(大家共用) | `share` 本身,權限由 NAS 決定 |
 
 兩種都可以重複指定,家目錄內路徑可以多層(例如 `work/nas`)。
+
+> **「權限只給本人」擋不住節點的 root。** NFS 用 `sec=sys`,NAS 只看節點送來的 uid,不驗證身分;Squash 只擋 uid 0。節點上的 root 可以切換成任何人的 uid,就讀寫得到他的 `~/nas-home`。[`install-docker-access.sh`](#install-docker-access) 讓所有 LDAP 帳號能用 docker,等同 root,所以每個能登入節點的人技術上都做得到。不要放敏感資料。
 
 `--personal <NAS 資料夾>:<家目錄內路徑>`:NAS 的 `homes` 掛在 `/mnt/nas/homes`(第一次存取時自動掛載)。LDAP 使用者(經由 sssd 取得、不在 `/etc/passwd` 的帳號,不看 UID 範圍)每次登入時:
 
