@@ -5,7 +5,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 P="${PROJECT:-zbxalert}"
 DNS_IMAGE=coredns/coredns:1.15.0
 MAIL_IMAGE=axllent/mailpit:v1.21
-PY=python:3.13-alpine
+PY=python:3.13.18-alpine
 ADMIN_PW=Quite-Long-Pw-98765
 WORK="${WORK:-$(mktemp -d)}"
 Z="$WORK/share/Container/monitor/zabbix"
@@ -63,6 +63,7 @@ SMTP_PORT=1025
 SMTP_SECURITY=none
 SMTP_FROM=zabbix@example.com
 ALERT_TO=ops@example.com
+${2:-}
 ENV
 }
 
@@ -93,7 +94,7 @@ services:
     container_name: $P-mail
 YAML
 
-for i in "$DNS_IMAGE" "$MAIL_IMAGE" "$PY"; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
+for i in "$DNS_IMAGE" "$MAIL_IMAGE" "$PY" $(awk 'NF {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
 
 compose up -d >/dev/null 2>&1
 check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
@@ -112,8 +113,18 @@ AFTER="$(zcheck snapshot)"
 check "重跑結果不變" test "$BEFORE" = "$AFTER"
 OUT="$(alert dns || true)"
 check "可以只跑單一項(dns)" grep -q 'alert done: dns$' <<<"$OUT"
+zcheck foreign-add NAS >/dev/null
+OUT="$(alert nas || true)"
+check "NAS 連了別的範本、有別的 macro 時 nas 仍跑得完" grep -q 'alert done: nas$' <<<"$OUT"
+check "別的範本的 item 和別的 macro(含 secret)都保留" zcheck foreign-kept NAS
+zcheck untag NAS >/dev/null
+OUT="$(alert nas || true)"
+check "沒有 managed-by tag 的同名主機拒絕接管" grep -q 'error: host NAS exists but has no tag managed-by=zabbix-alert' <<<"$OUT"
+zcheck retag NAS >/dev/null
 check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
-    'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1'
+    'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1' \
+    'zabbix[host,agent,available]=1'
+check "zabbix-agent 只允許 net.dns(agent.ping 被拒)" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t agent.ping 2>&1 | grep -q 'Unsupported item key'"
 check "NAS 的 item 有值(ping、TCP 都是 1)" zcheck healthy "NAS" 180 \
     'icmpping[{$NAS_ADDRESS},3]=1' 'net.tcp.service[tcp,{$NAS_ADDRESS},1025]=1'
 check "DNS 正常時 UDP trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 0 120
@@ -121,10 +132,25 @@ check "DNS 正常時答案 trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: wr
 check "NAS 檢查為 OK" zcheck trigger "NAS" "NAS: no ICMP reply" 0 120
 zcheck items "Lab DNS" | sed 's/^/    /'
 
+write_env 2001:db8::10
+OUT="$(alert dns || true)"
+check "LAB_DNS_EXPECT 不是 IPv4 時報錯" grep -q 'error: LAB_DNS_EXPECT must be an IPv4 address' <<<"$OUT"
 write_env 192.0.2.99
 alert dns >/dev/null
 check "答案不對時 trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 1 120
 check "觸發後寄出告警信" zcheck mail "Lab DNS: wrong answer" 120
+zcheck rename-media Email Email-renamed >/dev/null
+OUT="$(alert mail || true)"
+zcheck rename-media Email-renamed Email >/dev/null
+check "內建 Email media type 不在時報錯" grep -q 'error: built-in media type Email not found' <<<"$OUT"
+write_env 192.0.2.99 $'SMTP_USER=zabbix@example.com\nSMTP_PASSWORD=test-smtp-pw'
+alert mail >/dev/null
+AUTH="$(zcheck media-auth)"
+check "設了 SMTP_USER 時開認證" grep -q '"smtp_authentication": "1".*"username": "zabbix@example.com"' <<<"$AUTH"
+write_env 192.0.2.99
+alert mail >/dev/null
+AUTH="$(zcheck media-auth)"; echo "    $AUTH"
+check "拿掉 SMTP_USER 後清掉帳密" grep -q '"smtp_authentication": "0".*"username": ""' <<<"$AUTH"
 write_env 192.0.2.10
 alert dns >/dev/null
 check "答案改回後恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
@@ -133,10 +159,22 @@ docker stop -t 1 "$P-dns" >/dev/null
 check "DNS 停掉時 UDP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 1 120
 check "DNS 停掉時 TCP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over TCP" 1 120
 
+zcheck lock >/dev/null
+OUT="$(compose run --rm --no-deps setup 2>&1 || true)"; echo "$OUT" | tail -3 | sed 's/^/    /'
+check "Admin 被鎖住時 zabbix-setup 會等鎖定解除再登入" grep -q 'setup done' <<<"$OUT"
+OUT="$(compose run --rm --no-deps -e SECRETS_DIR=/tmp/s alert sh -c 'mkdir -p /tmp/s/admin_password && python -u /opt/zabbix/zabbix-alert.py self' 2>&1 || true)"
+check "admin_password 是資料夾時報錯" grep -q 'error: /tmp/s/admin_password is a directory' <<<"$OUT"
+OUT="$(compose run --rm --no-deps -e ALERT_CONFIG=/tmp alert python -u /opt/zabbix/zabbix-alert.py self 2>&1 || true)"
+check "alert.env 是資料夾時警告但繼續" bash -c "grep -q 'warning: /tmp is a directory' <<<\"\$1\" && grep -q 'alert done: self\$' <<<\"\$1\"" _ "$OUT"
+
 : > "$Z/alert.env"
 OUT="$(alert mail || true)"
 check "單獨跑 mail 但沒有設定時報錯" grep -q 'error: mail: SMTP_SERVER, SMTP_FROM, ALERT_TO not set' <<<"$OUT"
 check "zabbix 沒有掛 docker socket" sh -c "! grep -q docker.sock '$REPO/monitor/zabbix/compose.yaml'"
+agent_conf() { sed -n '/^  agent:/,/^  [a-z]/p' "$REPO/monitor/zabbix/compose.yaml"; }
+check "zabbix-agent 拿掉所有 capability、不能提權" bash -c "$(declare -f agent_conf); REPO='$REPO'; agent_conf | grep -q 'cap_drop: \[ALL\]' && agent_conf | grep -q 'no-new-privileges:true'"
+check "alert、agent 不拉映像檔(pull_policy: never)" sh -c "for s in alert agent; do sed -n \"/^  \$s:/,/^  [a-z]/p\" '$REPO/monitor/zabbix/compose.yaml' | grep -q 'pull_policy: never' || exit 1; done"
+check "alert、agent 的映像檔都在 images.lock" sh -c "for s in alert agent; do img=\$(sed -n \"/^  \$s:/,/^  [a-z]/p\" '$REPO/monitor/zabbix/compose.yaml' | awk '/image:/ {print \$2}'); grep -q \"^\$img \" '$REPO/monitor/zabbix/images.lock' || exit 1; done"
 check "zabbix-agent 不對外開埠" sh -c "! sed -n '/^  agent:/,/^  [a-z]/p' '$REPO/monitor/zabbix/compose.yaml' | grep -q ports"
 
 [ "$FAILED" = 0 ] && echo "全部通過" || { echo "有失敗"; exit 1; }

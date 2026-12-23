@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -27,8 +28,22 @@ def login():
 
 def host(auth, name):
     found = call("host.get", {"output": ["hostid"], "filter": {"host": name},
-                              "selectParentTemplates": ["name"]}, auth)
+                              "selectParentTemplates": ["name"], "selectTags": ["tag", "value"],
+                              "selectMacros": ["hostmacroid", "macro", "value"]}, auth)
     return found[0] if found else None
+
+
+def triggers(auth, hostid):
+    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority"],
+                                "selectDependencies": ["triggerid", "description"],
+                                "expandExpression": True, "inherited": False, "hostids": [hostid]}, auth)
+
+
+def deps(trigs):
+    return {t["description"]: sorted(d["description"] for d in t["dependencies"]) for t in trigs}
+
+
+MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
 
 def snapshot(auth):
@@ -39,13 +54,16 @@ def snapshot(auth):
             continue
         out[name + " items"] = sorted((i["itemid"], i["key_"]) for i in call(
             "item.get", {"output": ["itemid", "key_"], "hostids": [h["hostid"]]}, auth))
-        out[name + " triggers"] = sorted((t["triggerid"], t["description"], t["expression"]) for t in call(
-            "trigger.get", {"output": ["triggerid", "description", "expression"],
-                            "hostids": [h["hostid"]]}, auth))
+        trigs = triggers(auth, h["hostid"])
+        out[name + " triggers"] = sorted((t["triggerid"], t["description"], t["expression"],
+                                          sorted(d["triggerid"] for d in t["dependencies"])) for t in trigs)
+        out[name + " tags"] = sorted((t["tag"], t["value"]) for t in h["tags"])
+        out[name + " macros"] = sorted((m["hostmacroid"], m["macro"], m["value"]) for m in h["macros"])
     out["mediatypes"] = sorted(m["mediatypeid"] for m in call(
         "mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail"}}, auth))
-    out["actions"] = sorted(a["actionid"] for a in call(
-        "action.get", {"output": ["actionid"], "filter": {"name": "Lab mail: Average and above"}}, auth))
+    out["actions"] = sorted((a["actionid"], len(a["operations"])) for a in call(
+        "action.get", {"output": ["actionid"], "selectOperations": ["operationid"],
+                       "filter": {"name": "Lab mail: Average and above"}}, auth))
     admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     out["admin medias"] = sorted((m["mediatypeid"], tuple(m["sendto"])) for m in admin["medias"])
@@ -57,6 +75,8 @@ def check_config(auth):
     dns = host(auth, "Lab DNS")
     if not dns:
         return ["host Lab DNS missing"]
+    if MANAGED not in dns["tags"]:
+        errors.append("host Lab DNS has no managed-by=zabbix-alert tag")
     keys = {i["key_"]: i for i in call("item.get", {"output": ["key_", "type", "status"],
                                                      "hostids": [dns["hostid"]]}, auth)}
     for k in ("net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]",
@@ -64,11 +84,23 @@ def check_config(auth):
               "net.dns.record[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]"):
         if k not in keys or keys[k]["type"] != "0":
             errors.append(f"agent check {k} missing")
-    trig = {t["description"]: t for t in call("trigger.get", {
-        "output": ["description", "priority"], "hostids": [dns["hostid"]]}, auth)}
-    for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP", "Lab DNS: wrong answer"):
+    if keys.get("zabbix[host,agent,available]", {}).get("type") != "5":
+        errors.append("internal item zabbix[host,agent,available] missing")
+    dtrig = triggers(auth, dns["hostid"])
+    trig = {t["description"]: t for t in dtrig}
+    agent_down = "Lab DNS: checker agent unavailable"
+    for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP", "Lab DNS: wrong answer", agent_down):
         if d not in trig or int(trig[d]["priority"]) < 3:
             errors.append(f"trigger {d} missing or below Average")
+    for p in ("udp", "tcp"):
+        d = f"Lab DNS: no answer over {p.upper()}"
+        want = rf"max\(/Lab DNS/net\.dns\[[^\]]*,{p}\],#3\)=0 or "
+        if d in trig and not re.match(want, trig[d]["expression"]):
+            errors.append(f"trigger {d} expression is {trig[d]['expression']}, want max(...,#3)=0 or ...")
+        if d in trig and "nodata(" not in trig[d]["expression"]:
+            errors.append(f"trigger {d} lost the nodata part")
+        if deps(dtrig).get(d) != [agent_down]:
+            errors.append(f"trigger {d} does not depend on {agent_down}: {deps(dtrig).get(d)}")
     nas = host(auth, "NAS")
     if not nas:
         errors.append("host NAS missing")
@@ -78,6 +110,11 @@ def check_config(auth):
             errors.append("NAS icmpping missing")
         if "net.tcp.service[tcp,{$NAS_ADDRESS},1025]" not in nkeys:
             errors.append("NAS tcp check missing")
+        if MANAGED not in nas["tags"]:
+            errors.append("host NAS has no managed-by=zabbix-alert tag")
+        ndeps = deps(triggers(auth, nas["hostid"]))
+        if ndeps.get("NAS: TCP 1025 not answering") != ["NAS: no ICMP reply"]:
+            errors.append(f"NAS TCP trigger does not depend on ICMP: {ndeps.get('NAS: TCP 1025 not answering')}")
     srv = host(auth, "Zabbix server")
     names = {t["name"] for t in srv["parentTemplates"]}
     if "Zabbix server health" not in names:
@@ -102,12 +139,70 @@ def check_config(auth):
             errors.append("action has no severity >= Average condition")
         if not act[0]["recovery_operations"]:
             errors.append("action has no recovery operation")
+        if {c["conditiontype"] for c in act[0]["filter"]["conditions"]} & {"0", "1", "13"}:
+            errors.append("action is limited to some hosts, want all hosts")
+        ops = act[0]["operations"]
+        if len(ops) != 1 or (ops[0]["esc_step_from"], ops[0]["esc_step_to"]) != ("1", "1"):
+            errors.append(f"action must have exactly one escalation step: {ops}")
     admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     if not mt or not any(m["mediatypeid"] == mt[0]["mediatypeid"] and m["active"] == "0"
                          for m in admin["medias"]):
         errors.append("Admin has no active Lab mail media")
     return errors
+
+
+def untag(auth, name):
+    h = host(auth, name)
+    call("host.update", {"hostid": h["hostid"], "tags": [t for t in h["tags"] if t != MANAGED]}, auth)
+
+
+def retag(auth, name):
+    h = host(auth, name)
+    call("host.update", {"hostid": h["hostid"], "tags": [t for t in h["tags"] if t != MANAGED] + [MANAGED]}, auth)
+
+
+def foreign_add(auth, name):
+    h = host(auth, name)
+    tpl = call("template.get", {"output": ["templateid"], "filter": {"host": "ICMP Ping"}}, auth)[0]
+    call("host.massadd", {"hosts": [{"hostid": h["hostid"]}], "templates": [tpl]}, auth)
+    call("usermacro.create", {"hostid": h["hostid"], "macro": "{$KEEP_ME}", "value": "kept"}, auth)
+    call("usermacro.create", {"hostid": h["hostid"], "macro": "{$KEEP_SECRET}", "value": "s3cret", "type": "1"}, auth)
+
+
+def foreign_kept(auth, name):
+    h = host(auth, name)
+    errors = []
+    inherited = call("item.get", {"output": ["key_"], "hostids": [h["hostid"]], "inherited": True}, auth)
+    if not any(i["key_"] == "icmpping" for i in inherited):
+        errors.append(f"template items removed: {inherited}")
+    macros = {m["macro"]: m for m in call("usermacro.get", {"output": ["macro", "value", "type"],
+                                                            "hostids": [h["hostid"]]}, auth)}
+    if macros.get("{$KEEP_ME}", {}).get("value") != "kept":
+        errors.append("macro {$KEEP_ME} lost")
+    if "{$KEEP_SECRET}" not in macros:
+        errors.append("secret macro {$KEEP_SECRET} lost")
+    if "ICMP Ping" not in {t["name"] for t in h["parentTemplates"]}:
+        errors.append("template ICMP Ping unlinked")
+    return errors
+
+
+def lock_admin():
+    for _ in range(6):
+        try:
+            call("user.login", {"username": "Admin", "password": "wrong-password-for-lockout"})
+        except SystemExit:
+            pass
+
+
+def rename_media(auth, old, new):
+    mt = call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": old}}, auth)[0]
+    call("mediatype.update", {"mediatypeid": mt["mediatypeid"], "name": new}, auth)
+
+
+def media_auth(auth):
+    mt = call("mediatype.get", {"output": "extend", "filter": {"name": "Lab mail"}}, auth)[0]
+    return {k: mt.get(k) for k in ("smtp_authentication", "username", "passwd")}
 
 
 def trigger_value(auth, hostname, description):
@@ -140,7 +235,24 @@ def mail_count(subject_part):
 
 def main():
     cmd = sys.argv[1]
+    if cmd == "lock":
+        lock_admin()
+        return
     auth = login()
+    if cmd in ("untag", "retag", "foreign-add"):
+        {"untag": untag, "retag": retag, "foreign-add": foreign_add}[cmd](auth, sys.argv[2])
+        return
+    if cmd == "foreign-kept":
+        errors = foreign_kept(auth, sys.argv[2])
+        for e in errors:
+            print(e)
+        sys.exit(1 if errors else 0)
+    if cmd == "rename-media":
+        rename_media(auth, sys.argv[2], sys.argv[3])
+        return
+    if cmd == "media-auth":
+        print(json.dumps(media_auth(auth), sort_keys=True))
+        return
     if cmd == "config":
         errors = check_config(auth)
         for e in errors:
