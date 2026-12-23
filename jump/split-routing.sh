@@ -208,6 +208,15 @@ $(old_rule)
 NFT
 }
 
+render_failsafe() {
+    printf 'table inet lab_failsafe\ndelete table inet lab_failsafe\ntable inet lab_failsafe {\n'
+    printf '\tchain forward {\n\t\ttype filter hook forward priority filter - 30; policy accept;\n'
+    printf '\t\toifname "%s" counter drop\n\t}\n\n' "$CORP_IF"
+    printf '\tchain output {\n\t\ttype filter hook output priority filter - 30; policy accept;\n'
+    printf '\t\toifname "%s" udp sport 68 udp dport 67 accept\n' "$CORP_IF"
+    printf '\t\toifname "%s" counter drop\n\t}\n}\n' "$CORP_IF"
+}
+
 render_guard() {
     printf 'table inet lab_guard\ndelete table inet lab_guard\ntable inet lab_guard {\n\tchain input {\n'
     printf '\t\ttype filter hook input priority -10; policy accept;\n'
@@ -263,6 +272,7 @@ render_units() {
     cat > "$1/lab-egress.service" <<UNIT
 [Unit]
 Description=跳板機公司側只出公司(lab_egress,fail-closed)
+OnFailure=lab-egress-failsafe.service
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target NetworkManager.service lab-split.service
@@ -276,6 +286,16 @@ ExecStop=/usr/sbin/nft delete table inet lab_egress
 
 [Install]
 WantedBy=multi-user.target
+UNIT
+    cat > "$1/lab-egress-failsafe.service" <<UNIT
+[Unit]
+Description=lab_egress 載入失敗時擋住公司側(lab_failsafe)
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c '/usr/sbin/nft -f $NFT_DIR/lab-egress-failsafe.nft || /usr/sbin/ip link set dev $CORP_IF down'
 UNIT
     cat > "$1/lab-guard.service" <<UNIT
 [Unit]
@@ -328,6 +348,7 @@ render_all() {
     mkdir -p "$dir"
     render_egress > "$dir/lab-egress.nft"
     render_guard > "$dir/lab-guard.nft"
+    render_failsafe > "$dir/lab-egress-failsafe.nft"
     [ -z "${2:-}" ] || render_split "$2" > "$dir/lab-split.nft"
     render_netplan > "$dir/60-lab-split.yaml"
     render_dns > "$dir/corp-dns.conf"
@@ -519,7 +540,7 @@ cmd_here() {
     tmp="$TMPD"
     render_all "$tmp" "$lab"
     if [ "$(id -u)" -eq 0 ]; then
-        for f in lab-egress.nft lab-guard.nft lab-split.nft; do nft -c -f "$tmp/$f" || die "$f 沒有通過 nft -c"; done
+        for f in lab-egress.nft lab-egress-failsafe.nft lab-guard.nft lab-split.nft; do nft -c -f "$tmp/$f" || die "$f 沒有通過 nft -c"; done
     fi
     log "實驗室網卡 $lab,上行 $UPLINK_IF,公司側 $CORP_IF"
     local legacy
@@ -540,7 +561,8 @@ cmd_here() {
     put "$CONFIG" "$ETC_CONF" 0600
     put "$tmp/lab-egress.nft" "$NFT_DIR/lab-egress.nft" 0644
     put "$tmp/lab-guard.nft" "$NFT_DIR/lab-guard.nft" 0644
-    for f in lab-egress.service lab-guard.service lab-split.service; do put "$tmp/$f" "$UNIT_DIR/$f" 0644; done
+    put "$tmp/lab-egress-failsafe.nft" "$NFT_DIR/lab-egress-failsafe.nft" 0644
+    for f in lab-egress.service lab-egress-failsafe.service lab-guard.service lab-split.service; do put "$tmp/$f" "$UNIT_DIR/$f" 0644; done
     put "$tmp/90-lab-split" "$DISPATCHER" 0755
     systemctl daemon-reload
     set -E
@@ -551,6 +573,7 @@ cmd_here() {
     systemd-run --unit=lab-split-rollback --on-active="${ROLLBACK_MIN}min" "$LIB_SCRIPT" remove --config "$ETC_CONF"
     systemctl enable --now lab-egress.service
     nft -f "$NFT_DIR/lab-egress.nft"
+    nft list table inet lab_failsafe >/dev/null 2>&1 && nft delete table inet lab_failsafe
     systemctl enable --now lab-guard.service
     nft -f "$NFT_DIR/lab-guard.nft"
     nft list table inet lab_egress >/dev/null
@@ -595,7 +618,8 @@ do_remove() {
         try systemctl stop lab-egress.service
         try systemctl disable lab-egress.service
         try nft delete table inet lab_egress
-        rm -f "$UNIT_DIR/lab-egress.service" "$NFT_DIR/lab-egress.nft" "$UNIT_DIR/lab-split.service"
+        try nft delete table inet lab_failsafe
+        rm -f "$UNIT_DIR/lab-egress.service" "$NFT_DIR/lab-egress.nft" "$UNIT_DIR/lab-split.service" "$UNIT_DIR/lab-egress-failsafe.service" "$NFT_DIR/lab-egress-failsafe.nft"
         try systemctl daemon-reload
     elif ! nft list table inet lab_egress >/dev/null 2>&1 && [ -r "$NFT_DIR/lab-egress.nft" ]; then
         nft -f "$NFT_DIR/lab-egress.nft" >/dev/null 2>&1 || warn "lab_egress 載入失敗"
