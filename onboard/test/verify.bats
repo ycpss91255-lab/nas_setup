@@ -164,3 +164,20 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     echo "$output"
     [ "$status" -eq 0 ]
 }
+
+@test "verify audit:乾淨的 User_Alias 通過,別名裡的 !名稱 是排除不是授權" {
+    printf 'User_Alias OPS = opsadmin, !ghostuser\nOPS ALL=(ALL:ALL) ALL\nRunas_Alias RA = root\nHost_Alias HA = localhost\nCmnd_Alias CA = /bin/true\n' > /etc/sudoers.d/90-test
+    run a
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify audit:跟著有引號、含空白路徑的 @include 讀" {
+    mkdir -p "$T/in c"
+    printf 'ghostuser ALL=(ALL) ALL\n' > "$T/in c/extra"
+    printf '@include "%s/in c/extra"\n' "$T" >> /etc/sudoers
+    run a
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ghostuser"* ]]
+}

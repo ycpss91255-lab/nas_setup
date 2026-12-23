@@ -236,8 +236,8 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-folders'
 }
 
-@test "onboard:SSH 連線本身走 tailscale 時停止,不執行任何步驟" {
-    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 100.101.102.103 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+@test "onboard:SSH 連線本身走 tailscale(IPv6)時停止,不執行任何步驟" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo fd7a:115c:a1e0::5 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
     echo "$output"
     [ "$status" -ne 0 ]
@@ -356,4 +356,22 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$output" = defined ]
+}
+
+@test "onboard:走 tailscale 但跳過 tailscale 步驟時照常執行" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) printf "192.0.2.21\n5: tailscale0    inet 192.0.2.21/32\n" ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --skip tailscale
+    echo "$output"
+    calls | grep -q 'onboard/onboard.sh here'
+}
+
+@test "onboard:範例設定檔 cluster、gpu、jetson 不跳過 monitor,gpu、jetson 裝 GPU exporter" {
+    for c in cluster gpu jetson; do
+        run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
+        [[ "$output" == *"monitor"* ]]
+    done
+    for c in gpu jetson; do
+        run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
+        [[ "$output" == *"install-gpu-exporter.sh"* ]]
+    done
 }

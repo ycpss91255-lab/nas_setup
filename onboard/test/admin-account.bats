@@ -160,3 +160,45 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     [ "$status" -ne 0 ]
     [ "$(cat /etc/ssh/sshd_config.d/50-opsadmin.conf)" = "$(printf 'Match User opsadmin\n    PasswordAuthentication no')" ]
 }
+
+ok_with() {
+    printf '%s\n' "$1" > /etc/ssh/sshd_config.d/10-test.conf
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    echo "$1 -> $status: $output"
+}
+
+@test "admin-account:AllowUsers/AllowGroups 大小寫不同時擋到(sshd 分大小寫)" {
+    ok_with 'AllowUsers OPSADMIN'; [ "$status" -ne 0 ]
+    userdel -r opsadmin 2>/dev/null || true; groupdel opsadmin 2>/dev/null || true
+    ok_with 'AllowGroups SUDO'; [ "$status" -ne 0 ]
+}
+
+@test "admin-account:user@host 的 host 不是網段內的位址時擋到" {
+    ok_with 'AllowUsers opsadmin@203.0.113.5'; [ "$status" -ne 0 ]
+    userdel -r opsadmin 2>/dev/null || true; groupdel opsadmin 2>/dev/null || true
+    ok_with 'AllowUsers opsadmin@127.0.0.1'; [ "$status" -ne 0 ]
+}
+
+@test "admin-account:user@CIDR 包含網段內的位址時通過" {
+    ok_with 'AllowUsers opsadmin@192.0.2.0/24'; [ "$status" -eq 0 ]
+}
+
+@test "admin-account:AllowGroups 不處理 @,整串比對" {
+    ok_with 'AllowGroups sudo@203.0.113.5'; [ "$status" -ne 0 ]
+}
+
+@test "admin-account:DenyUsers user@網段外的位址不算擋到" {
+    ok_with 'DenyUsers opsadmin@203.0.113.5'; [ "$status" -eq 0 ]
+}
+
+@test "admin-account:萬用字元 * 與 ? 比對" {
+    ok_with 'AllowUsers ops*'; [ "$status" -eq 0 ]
+    userdel -r opsadmin 2>/dev/null || true; groupdel opsadmin 2>/dev/null || true
+    ok_with 'AllowUsers opsadmi?'; [ "$status" -eq 0 ]
+    userdel -r opsadmin 2>/dev/null || true; groupdel opsadmin 2>/dev/null || true
+    ok_with 'DenyUsers op?admin'; [ "$status" -ne 0 ]
+}
+
+@test "admin-account:AllowUsers 開頭是 ! 的樣式不會比對到" {
+    ok_with 'AllowUsers !nobody'; [ "$status" -ne 0 ]
+}
