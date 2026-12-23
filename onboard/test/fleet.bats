@@ -347,3 +347,16 @@ sshd_in() {
     [[ "$line" != *'%lab\'* ]]
     [[ "$line" != *'"'* ]]
 }
+
+@test "fleet:setup 因為不在容器裡跳過時,teardown 不動真實的檔案" {
+    echo '# fleet-sentinel' >> /etc/sudoers
+    echo '# fleet-sentinel' >> /etc/fstab
+    useradd -M -s /usr/sbin/nologin bob
+    mkdir -p /home/old-admin
+    before="$(sha256sum /etc/sudoers /etc/fstab /etc/subuid /etc/subgid 2>/dev/null)"
+    ( unset T SETUP_DONE; FLEET_DOCKERENV=/nonexistent-dockerenv; setup ) || true
+    ( unset T SETUP_DONE; teardown ) || true
+    [ "$(sha256sum /etc/sudoers /etc/fstab /etc/subuid /etc/subgid 2>/dev/null)" = "$before" ]
+    getent passwd bob
+    [ -d /home/old-admin ]
+}
