@@ -4,12 +4,13 @@ cd "$(dirname "$0")"
 WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
 READER_PW='reader "pw" \ $HOME %{User-Name} # '"'"'test'
 RADIUS_SECRET='radius "secret" \ $HOME %{User-Name} # '"'"'test'
+QUOTED_PW='p"w \ $HOME %{User-Name} # '"'"'q'
 COMPOSE_PROJECT_NAME="nas-setup-radius-test-$$"
-export WORK READER_PW RADIUS_SECRET COMPOSE_PROJECT_NAME
+export WORK READER_PW RADIUS_SECRET QUOTED_PW COMPOSE_PROJECT_NAME
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 cleanup() {
     dc down -v >/dev/null 2>&1 || true
-    docker image rm "$COMPOSE_PROJECT_NAME-tools" >/dev/null 2>&1 || true
+    docker image rm "$COMPOSE_PROJECT_NAME-tools" nas-setup-radius-tools >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -111,6 +112,16 @@ check "容器只保留啟動需要的權限" 00000000000000c3 "$(proc CapBnd)"
 leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes || echo no; }
 check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' "$RADIUS" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
 check "容器紀錄裡看不到密碼" no "$(docker logs "$RADIUS" 2>&1 | leaked)"
+
+login() {
+    printf '%s\n%s\n' "$RADIUS_SECRET" "$2" \
+        | bash ../test-login.sh --network "container:$(dc ps -q router)" --server "$RADIUS_IP" --ca "$WORK/client/ca.pem" --user "$1" 2>&1 \
+        | tail -1
+}
+check "test-login.sh:帳密正確" SUCCESS "$(login member member-pw)"
+check "test-login.sh:密碼錯誤" FAILURE "$(login member nope)"
+check "test-login.sh:密碼含引號、反斜線、\$、%、#、空白" SUCCESS "$(login quoted "$QUOTED_PW")"
+check "test-login.sh:伺服器名稱不對" FAILURE "$(printf '%s\n%s\n' "$RADIUS_SECRET" member-pw | bash ../test-login.sh --network "container:$(dc ps -q router)" --server "$RADIUS_IP" --ca "$WORK/client/ca.pem" --name radius.example.com --user member 2>&1 | tail -1)"
 
 dc stop ldap >/dev/null 2>&1
 check "EAP-TTLS:LDAP 連不上" FAILURE "$(wifi member)"
