@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+用 Docker 官方的 apt 來源(download.docker.com)安裝 docker-ce。
+原本是 Ubuntu 的 docker.io 時,在同一次 apt 交易裡換掉(不 purge,/var/lib/docker 保留,docker 重啟一次)。
+
+用法:
+  sudo bash docker-engine.sh here     設定官方來源並安裝(可以重複執行)
+  sudo bash docker-engine.sh check    檢查是不是官方套件
+TXT
+    exit "${1:-1}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+URL=https://download.docker.com/linux/ubuntu
+KEY=/etc/apt/keyrings/docker.asc
+SRC=/etc/apt/sources.list.d/docker.sources
+PKGS=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras)
+UBUNTU_PKGS=(docker.io docker-compose-v2 docker-buildx docker-compose docker-doc podman-docker containerd runc rootlesskit)
+
+need_root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"; }
+installed() { [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" = "install ok installed" ]; }
+codename() { ( . /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" ); }
+
+sources_text() {
+    printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: %s\n' \
+        "$URL" "$(codename)" "$(dpkg --print-architecture)" "$KEY"
+}
+
+fetch_key() {
+    local tmp got
+    tmp="$(mktemp)"
+    curl -fsSL "$URL/gpg" -o "$tmp" || { rm -f "$tmp"; die "下載 $URL/gpg 失敗"; }
+    got="$(gpg --show-keys --with-colons "$tmp" 2>/dev/null | awk -F: '/^fpr/ {print $10; exit}' || true)"
+    if [ "$got" != "$FPR" ]; then
+        rm -f "$tmp"
+        die "Docker 金鑰指紋不符(拿到 ${got:-空的},應該是 $FPR)"
+    fi
+    install -m0755 -d "$(dirname "$KEY")"
+    install -m0644 "$tmp" "$KEY"
+    rm -f "$tmp"
+}
+
+here_main() {
+    need_root
+    local p rm=()
+    fetch_key
+    sources_text > "$SRC"
+    chmod 0644 "$SRC"
+    log "寫入 $KEY、$SRC"
+    apt-get update -q || die "apt-get update 失敗"
+    for p in "${UBUNTU_PKGS[@]}"; do
+        if installed "$p"; then rm+=("$p-"); fi
+    done
+    if [ ${#rm[@]} -gt 0 ]; then
+        log "換掉 Ubuntu 的套件:${rm[*]}(不 purge,/var/lib/docker 保留;docker 會重啟一次)"
+        log "目前在跑的 rootful 容器:$(docker ps --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')"
+    fi
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold "${PKGS[@]}" "${rm[@]}" </dev/null \
+        || die "安裝 docker-ce 失敗"
+    systemctl enable --now docker.socket docker.service || die "docker 啟動失敗"
+    log "$(hostname) 完成:docker-ce(官方套件)"
+}
+
+check_main() {
+    local p fail=0
+    for p in "${PKGS[@]}"; do
+        if installed "$p"; then echo "  OK   有 $p"; else echo "  NG   沒有 $p"; fail=1; fi
+    done
+    for p in "${UBUNTU_PKGS[@]}"; do
+        if installed "$p"; then echo "  NG   還有 Ubuntu 的 $p"; fail=1; fi
+    done
+    if [ -f "$SRC" ] && grep -qx "URIs: $URL" "$SRC"; then echo "  OK   apt 來源 $SRC"; else echo "  NG   沒有官方 apt 來源 $SRC"; fail=1; fi
+    return "$fail"
+}
+
+case "${1:-}" in
+    here)  here_main ;;
+    check) check_main ;;
+    -h|--help) usage 0 ;;
+    *) usage ;;
+esac
