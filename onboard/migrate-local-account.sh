@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+把名稱和 LDAP 帳號不同的本機帳號換成 LDAP 帳號:
+家目錄整個搬到 LDAP 帳號家目錄底下的 from-<舊帳號>/,確認內容一致後刪掉本機帳號。
+
+用法(在目標機器上,用 root 執行):
+  sudo bash migrate-local-account.sh here  --local <舊帳號> --ldap <LDAP 帳號> [--dry-run]
+  sudo bash migrate-local-account.sh check --local <舊帳號> --ldap <LDAP 帳號>
+
+遇到下列情況會停下,什麼都不改:
+  舊帳號 uid < 1000(系統帳號)、LDAP 帳號查不到、舊帳號有執行中的程序、
+  crontab、linger、~/.config/systemd/user 底下有 unit、目的地已存在。
+
+會做的事:
+  1. 備份 passwd、shadow、group、gshadow、subuid、subgid 到 /root/backup-<日期>/
+  2. LDAP 帳號沒有家目錄就建立(0750,內容來自 /etc/skel)
+  3. 搬家目錄前後各做一份清單(每個檔案的 sha256、symlink 目標、檔案數、位元組),
+     不一致就停下,不刪帳號,資料留在目的地
+  4. 一致才 chown 成 LDAP 帳號、userdel(不加 -r)、刪同名群組、刪 subuid/subgid 的行
+  5. LDAP 帳號家目錄留一份 HANDOVER-from-<舊帳號>.md
+TXT
+    exit "${1:-1}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+DRY=0
+OLD=""
+NEW=""
+STAMP="$(date +%Y%m%d)"
+BACKUP="/root/backup-$STAMP"
+NAME_RE='^[a-z_][a-z0-9_.-]*$'
+
+manifest() {
+    (
+        cd "$1"
+        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+        find . -type l -printf 'symlink %p -> %l\n' | LC_ALL=C sort
+        printf 'files=%s dirs=%s links=%s bytes=%s\n' \
+            "$(find . -type f | wc -l)" "$(find . -type d | wc -l)" "$(find . -type l | wc -l)" \
+            "$(find . -type f -printf '%s\n' | awk '{s+=$1} END {print s+0}')"
+    )
+}
+
+load() {
+    [ -n "$OLD" ] && [ -n "$NEW" ] || die "要給 --local 和 --ldap(請看 --help)"
+    [[ "$OLD" =~ $NAME_RE ]] || die "帳號名稱不合法:$OLD"
+    [[ "$NEW" =~ $NAME_RE ]] || die "帳號名稱不合法:$NEW"
+    [ "$OLD" != "$NEW" ] || die "--local 和 --ldap 相同;同名的帳號請用 fix-local-uid.sh --merge-to-ldap"
+    local ent
+    ent="$(getent passwd "$NEW")" || die "查不到 LDAP 帳號 $NEW(sssd 有在跑嗎?)"
+    NEW_UID="$(cut -d: -f3 <<<"$ent")"
+    NEW_GID="$(cut -d: -f4 <<<"$ent")"
+    NEW_HOME="$(cut -d: -f6 <<<"$ent")"
+    [ -n "$NEW_HOME" ] && [ "$NEW_HOME" != / ] || die "$NEW 的家目錄不合理:$NEW_HOME"
+    DEST="$NEW_HOME/from-$OLD"
+    NOTE="$NEW_HOME/HANDOVER-from-$OLD.md"
+    ent="$(grep -m1 "^$OLD:" /etc/passwd || true)"
+    if [ -z "$ent" ]; then
+        DONE=1
+        return 0
+    fi
+    DONE=0
+    OLD_UID="$(cut -d: -f3 <<<"$ent")"
+    OLD_GID="$(cut -d: -f4 <<<"$ent")"
+    OLD_HOME="$(cut -d: -f6 <<<"$ent")"
+    [ "$OLD_UID" -ge 1000 ] || die "$OLD 是系統帳號(uid $OLD_UID < 1000),不處理"
+    [ "$OLD_UID" != "$NEW_UID" ] || die "$OLD 和 $NEW 的 uid 相同($OLD_UID)"
+    [ -d "$OLD_HOME" ] && [ "$OLD_HOME" != / ] || die "$OLD 的家目錄不存在或不合理:$OLD_HOME"
+    case "$NEW_HOME/" in "$OLD_HOME"/*) die "$NEW 的家目錄在 $OLD 的家目錄裡面,不能搬" ;; esac
+}
+
+blockers() {
+    local out
+    if out="$(pgrep -a -u "$OLD" 2>/dev/null)"; then
+        echo "有執行中的程序:"; sed 's/^/    /' <<<"$out"
+    fi
+    if command -v crontab >/dev/null 2>&1 && out="$(crontab -l -u "$OLD" 2>/dev/null)"; then
+        echo "有 crontab:"; sed 's/^/    /' <<<"$out" | head -20
+    elif [ -e "/var/spool/cron/crontabs/$OLD" ]; then
+        echo "有 crontab:/var/spool/cron/crontabs/$OLD"
+    fi
+    [ ! -e "/var/lib/systemd/linger/$OLD" ] || echo "開了 linger(/var/lib/systemd/linger/$OLD)"
+    local ud="$OLD_HOME/.config/systemd/user"
+    if [ -d "$ud" ] && [ -n "$(find "$ud" -mindepth 1 -print -quit)" ]; then
+        echo "有使用者 systemd unit:"; find "$ud" -mindepth 1 | sed 's/^/    /' | head -20
+    fi
+    if [ -e "$DEST" ] || [ -L "$DEST" ]; then echo "目的地已存在:$DEST"; fi
+}
+
+summary() {
+    echo "舊帳號      :$OLD(uid $OLD_UID,家目錄 $OLD_HOME)"
+    echo "LDAP 帳號   :$NEW(uid $NEW_UID,gid $NEW_GID,家目錄 $NEW_HOME)"
+    echo "目的地      :$DEST"
+    echo "備份        :$BACKUP"
+}
+
+check() {
+    load
+    if [ "$DONE" -eq 1 ]; then
+        [ -e "$DEST" ] || die "本機沒有帳號 $OLD"
+        log "$OLD 已經處理過(資料在 $DEST)"
+        return 0
+    fi
+    summary
+    local b; b="$(blockers)"
+    if [ -n "$b" ]; then echo "$b"; echo "有上面的項目,不能搬"; return 1; fi
+    echo "可以搬"
+}
+
+backup_files() {
+    install -d -m 0700 "$BACKUP"
+    local f
+    for f in passwd shadow group gshadow subuid subgid; do
+        [ -e "/etc/$f" ] || continue
+        [ -e "$BACKUP/$f" ] || cp -a "/etc/$f" "$BACKUP/$f"
+        cp -a "/etc/$f" "$BACKUP/$f.before-$OLD"
+    done
+}
+
+ensure_new_home() {
+    [ ! -d "$NEW_HOME" ] || return 0
+    log "建立 $NEW 的家目錄 $NEW_HOME"
+    install -d -o "$NEW_UID" -g "$NEW_GID" -m 0750 "$NEW_HOME"
+    cp -a /etc/skel/. "$NEW_HOME/"
+    chown -R "$NEW_UID:$NEW_GID" "$NEW_HOME"
+    chmod 0750 "$NEW_HOME"
+}
+
+drop_sub_lines() {
+    local f tmp
+    for f in /etc/subuid /etc/subgid; do
+        [ -e "$f" ] || continue
+        tmp="$(mktemp)"
+        awk -F: -v u="$OLD" -v n="$OLD_UID" '$1 != u && $1 != n' "$f" > "$tmp"
+        cat "$tmp" > "$f"
+        rm -f "$tmp"
+    done
+}
+
+write_note() {
+    cat > "$NOTE" <<TXT
+# $OLD 帳號交接($(date +%F))
+
+本機帳號 \`$OLD\`(uid $OLD_UID,gid $OLD_GID)已刪除,家目錄 \`$OLD_HOME\` 整個搬到 \`$DEST\`(含點檔)。
+
+- 搬移前檢查:沒有執行中的程序、crontab、linger、使用者 systemd unit。
+- 搬移前後的檔案清單(sha256、symlink 目標、檔案數、位元組)一致,清單在 \`$BACKUP/\`。
+- \`.ssh/authorized_keys\` 等設定只是搬過來,沒有啟用;需要的自己挑出來用。
+- 帳號資料庫的備份在 \`$BACKUP/\`。
+TXT
+    chown "$NEW_UID:$NEW_GID" "$NOTE"
+    chmod 0640 "$NOTE"
+}
+
+here() {
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    load
+    if [ "$DONE" -eq 1 ]; then
+        [ -e "$DEST" ] || die "本機沒有帳號 $OLD"
+        log "$OLD 已經處理過(資料在 $DEST)"
+        return 0
+    fi
+    summary
+    local b; b="$(blockers)"
+    [ -z "$b" ] || { echo "$b"; die "有上面的項目,先和本人確認處理完再跑"; }
+    if [ "$DRY" -eq 1 ]; then
+        echo "  (dry-run) 備份帳號檔到 $BACKUP"
+        echo "  (dry-run) mv $OLD_HOME $DEST,前後比對檔案清單"
+        echo "  (dry-run) chown -R -h $NEW_UID:$NEW_GID $DEST"
+        echo "  (dry-run) userdel $OLD、groupdel $OLD、刪 subuid/subgid 的 $OLD"
+        return 0
+    fi
+    backup_files
+    ensure_new_home
+    local pre="$BACKUP/migrate-$OLD-manifest-pre.txt" post="$BACKUP/migrate-$OLD-manifest-post.txt"
+    manifest "$OLD_HOME" > "$pre"
+    log "搬移前:$(tail -1 "$pre")"
+    log "mv $OLD_HOME $DEST"
+    mv "$OLD_HOME" "$DEST"
+    manifest "$DEST" > "$post"
+    log "搬移後:$(tail -1 "$post")"
+    if ! cmp -s "$pre" "$post"; then
+        diff "$pre" "$post" | head -20 >&2 || true
+        die "搬移前後內容不一致,沒有刪除帳號 $OLD。資料在 $DEST,清單在 $pre、$post"
+    fi
+    log "內容一致,chown 成 $NEW"
+    chown -R -h "$NEW_UID:$NEW_GID" "$DEST"
+    log "刪除本機帳號 $OLD"
+    userdel "$OLD"
+    if getent group "$OLD" >/dev/null; then
+        groupdel "$OLD" || echo "警告:群組 $OLD 刪不掉(可能還是別人的主要群組),請手動處理" >&2
+    fi
+    drop_sub_lines
+    write_note
+    log "完成。$NEW 登入後資料在 ~/from-$OLD/,交接說明在 $NOTE"
+}
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --local) OLD="${2:-}"; shift 2 || die "--local 要給帳號" ;;
+        --ldap) NEW="${2:-}"; shift 2 || die "--ldap 要給帳號" ;;
+        --dry-run) DRY=1; shift ;;
+        -h|--help) usage 0 ;;
+        *) die "不認得的參數:$1(請看 --help)" ;;
+    esac
+done
+case "$cmd" in
+    here)  here ;;
+    check) check ;;
+    -h|--help|help) usage 0 ;;
+    *) usage ;;
+esac
