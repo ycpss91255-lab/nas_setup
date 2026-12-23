@@ -49,8 +49,8 @@ leaked() { ip netns exec corp nft list chain inet t in | grep -oE 'packets [0-9]
 
 @test "forward:只有 lab_egress、上行斷線時，實驗室與本機都出不了公司側" {
     nft -f "$T/out/lab-egress.nft"
-    ! labping 203.0.113.200
-    ! selfping 203.0.113.200
+    if labping 203.0.113.200; then false; fi
+    if selfping 203.0.113.200; then false; fi
     [ "$(leaked)" -eq 0 ]
 }
 
@@ -67,14 +67,14 @@ leaked() { ip netns exec corp nft list chain inet t in | grep -oE 'packets [0-9]
     s load --config "$CONF"
     uplink_up
     labping 198.51.100.10
-    ! labping 198.51.100.70
+    if labping 198.51.100.70; then false; fi
 }
 
 @test "forward:corp_dyn 的位址經 mark 走公司側(實驗室與本機)" {
     nft -f "$T/out/lab-egress.nft"
     s load --config "$CONF"
     uplink_up
-    ! labping 203.0.113.150
+    if labping 203.0.113.150; then false; fi
     nft add element inet lab_egress corp_dyn '{ 203.0.113.150 }'
     labping 203.0.113.150
     selfping 203.0.113.150
@@ -84,7 +84,7 @@ leaked() { ip netns exec corp nft list chain inet t in | grep -oE 'packets [0-9]
     nft -f "$T/out/lab-egress.nft"
     s load --config "$CONF"
     uplink_down
-    ! labping 203.0.113.200
+    if labping 203.0.113.200; then false; fi
     [ "$(leaked)" -eq 0 ]
     labping 198.51.100.10
 }
@@ -94,7 +94,7 @@ leaked() { ip netns exec corp nft list chain inet t in | grep -oE 'packets [0-9]
     s load --config "$CONF"
     nft delete table inet lab_egress
     uplink_down
-    ! labping 203.0.113.200
+    if labping 203.0.113.200; then false; fi
     [ "$(leaked)" -eq 0 ]
 }
 

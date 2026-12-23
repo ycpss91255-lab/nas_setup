@@ -51,8 +51,8 @@ s() { bash "$SR" "$@"; }
     for f in lab-egress.nft lab-guard.nft lab-split.nft lab-egress.service lab-guard.service lab-split.service 60-lab-split.yaml corp-dns.conf 90-lab-split; do
         [ -s "$T/out/$f" ]
     done
-    ! grep -rn '@[A-Z_]*@' "$T/out"
-    ! grep -rnw -e eth0 -e wlan0 "$T/out"
+    if grep -rn '@[A-Z_]*@' "$T/out"; then false; fi
+    if grep -rnw -e eth0 -e wlan0 "$T/out"; then false; fi
     grep -q '"corp0"' "$T/out/lab-egress.nft"
     grep -q '198.51.100.0/25' "$T/out/lab-egress.nft"
     grep -q '198.51.100.64/26' "$T/out/lab-egress.nft"
@@ -66,7 +66,7 @@ s() { bash "$SR" "$@"; }
 
 @test "split-routing:render 的檔案沒有註解行" {
     s render --config "$CONF" --out "$T/out" --lab-if labx0
-    ! grep -nE '^[[:space:]]*#([^!]|$)' "$T/out"/*.nft "$T/out"/*.service "$T/out"/*.yaml "$T/out"/*.conf
+    if grep -nE '^[[:space:]]*#([^!]|$)' "$T/out"/*.nft "$T/out"/*.service "$T/out"/*.yaml "$T/out"/*.conf; then false; fi
     run grep -c '^#' "$T/out/90-lab-split"
     [ "$output" = 1 ]
 }
@@ -124,7 +124,7 @@ s() { bash "$SR" "$@"; }
     set_conf LAB_MAC 02:00:00:00:00:99
     run s load --config "$CONF"
     [ "$status" -ne 0 ]
-    ! nft list table inet lab_split 2>/dev/null
+    if nft list table inet lab_split 2>/dev/null; then false; fi
 }
 
 @test "split-routing:load 在上行網卡不存在時停止" {
@@ -133,7 +133,7 @@ s() { bash "$SR" "$@"; }
     run s load --config "$CONF"
     [ "$status" -ne 0 ]
     [[ "$output" == *"nope0"* ]]
-    ! nft list table inet lab_split 2>/dev/null
+    if nft list table inet lab_split 2>/dev/null; then false; fi
 }
 
 @test "split-routing:load 寫出 lab.conf(目前名稱與舊名稱),內容相同時不改寫" {
@@ -158,7 +158,7 @@ s() { bash "$SR" "$@"; }
     run s load --config "$CONF" --check
     [ "$status" -eq 0 ]
     [ "$(cat "$f")" = x ]
-    ! nft list table inet lab_split 2>/dev/null
+    if nft list table inet lab_split 2>/dev/null; then false; fi
 }
 
 @test "split-routing:上行網段和公司網段重疊時 check 判定失敗" {
@@ -192,8 +192,8 @@ s() { bash "$SR" "$@"; }
     [ "$status" -eq 0 ]
     [ ! -e $R/etc/nftables.d/lab-egress.nft ]
     [ ! -e $R/etc/lab-split ]
-    ! nft list tables | grep -q lab_
-    ! calls | grep -qE 'nmcli connection (modify|up)|systemctl enable|systemd-run'
+    if nft list tables | grep -q lab_; then false; fi
+    if calls | grep -qE 'nmcli connection (modify|up)|systemctl enable|systemd-run'; then false; fi
 }
 
 @test "split-routing:here 上行沒有連線時停止，不安裝" {
@@ -236,7 +236,7 @@ s() { bash "$SR" "$@"; }
     OLD_NEVER_DEFAULT=no run s here --config "$CONF"
     [ "$status" -eq 0 ]
     grep -qx 'UPLINK_NEVER_DEFAULT=yes' $R/var/lib/lab-split/backup/state.env
-    ! ls $R/var/lib/lab-split/bak/etc/nftables.d/*.bak-* 2>/dev/null
+    if ls $R/var/lib/lab-split/bak/etc/nftables.d/*.bak-* 2>/dev/null; then false; fi
     [ "$(nft list tables | grep -c 'inet lab_split')" -eq 1 ]
 }
 
@@ -246,7 +246,7 @@ s() { bash "$SR" "$@"; }
     CORP_DNS_DEFAULT=yes run s here --config "$CONF"
     [ "$status" -ne 0 ]
     [[ "$output" == *"corp0"* ]]
-    ! nft list table inet lab_split 2>/dev/null
+    if nft list table inet lab_split 2>/dev/null; then false; fi
     [ ! -e $R/etc/netplan/60-lab-split.yaml ]
     calls | grep -q 'nmcli connection modify up-con ipv4.never-default yes'
 }
@@ -258,7 +258,7 @@ s() { bash "$SR" "$@"; }
     run s check --config "$CONF"
     echo "$output"
     [ "$status" -eq 0 ]
-    ! [[ "$output" == *"NG"* ]]
+    if [[ "$output" == *"NG"* ]]; then false; fi
     [[ "$output" == *"OK"* ]]
     [ "$(find "$R" -newer "$CONF" -type f 2>/dev/null | sort | xargs -r md5sum)" = "$before" ]
 }
@@ -277,19 +277,19 @@ s() { bash "$SR" "$@"; }
     s here --config "$CONF"
     run s remove --config "$CONF"
     [ "$status" -eq 0 ]
-    ! nft list table inet lab_split 2>/dev/null
+    if nft list table inet lab_split 2>/dev/null; then false; fi
     nft list table inet lab_egress >/dev/null
     [ ! -e $R/etc/netplan/60-lab-split.yaml ]
     [ ! -e $R/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf ]
     [ ! -e $R/etc/NetworkManager/dispatcher.d/90-lab-split ]
     calls | grep -q 'nmcli connection modify up-con ipv4.never-default yes ipv4.route-metric -1'
-    ! ip rule | grep -q 'lookup 217'
+    if ip rule | grep -q 'lookup 217'; then false; fi
     nft delete table inet lab_egress
     run s remove --config "$CONF"
     nft list table inet lab_egress >/dev/null
     run s remove --config "$CONF" --full
     [ "$status" -eq 0 ]
-    ! nft list table inet lab_egress 2>/dev/null
+    if nft list table inet lab_egress 2>/dev/null; then false; fi
     [ ! -e $R/etc/nftables.d/lab-egress.nft ]
 }
 
@@ -345,7 +345,7 @@ s() { bash "$SR" "$@"; }
     CORP_DNS_DOMAIN= run s here --config "$CONF"
     [ "$status" -ne 0 ]
     [[ "$output" == *"~example.net"* ]]
-    ! nft list table inet lab_split 2>/dev/null
+    if nft list table inet lab_split 2>/dev/null; then false; fi
 }
 
 @test "split-routing:check 確認實驗室轉送的一般流量經上行" {
@@ -370,7 +370,7 @@ s() { bash "$SR" "$@"; }
     rm -f "$c"
     [ "$(dig +short @127.0.0.1 example.com)" = 203.0.113.99 ]
     [ "$(dig +short @127.0.0.1 host.example.net)" = 198.51.100.20 ]
-    ! nft list set inet lab_egress corp_dyn | grep -q '203.0.113.99'
+    if nft list set inet lab_egress corp_dyn | grep -q '203.0.113.99'; then false; fi
     nft list set inet lab_egress corp_dyn | grep -q '198.51.100.20'
 }
 
