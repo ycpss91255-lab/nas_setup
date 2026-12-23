@@ -428,7 +428,11 @@ fleet() {
         [ -n "$spec" ] || continue
         h="${spec%%:*}"; c=""; [[ "$spec" == *:* ]] && c="${spec#*:}"
         [[ "$h" =~ ^[A-Za-z0-9._-]+$ ]] || die "主機名稱不合規則:$h"
-        if [ -n "$c" ]; then [ -n "$CONFIG" ] || die "主機:類別 要搭配 --config"; HOSTCLASS["$h"]="$c"; fi
+        if [ -n "$c" ]; then
+            [ -n "$CONFIG" ] || die "主機:類別 要搭配 --config"
+            [[ "$c" =~ ^[a-z0-9]+$ ]] && [ -n "${C[CLASS_${c}_ALLOW]:-}" ] || die "設定檔沒有類別 ${c}(CLASS_${c}_ALLOW)"
+            HOSTCLASS["$h"]="$c"
+        fi
         LIST+=("$h")
     done
     [ ${#LIST[@]} -gt 0 ] || die "要給 --hosts"
