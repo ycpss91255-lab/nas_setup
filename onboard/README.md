@@ -180,23 +180,23 @@ sudo bash onboard/cleanup-orphans.sh here [--dry-run]
 
 `migrate-local-account.sh`:
 
-- 先檢查,有下列任何一項就停下,什麼都不改:舊帳號 uid < 1000(系統帳號)、LDAP 帳號查不到、舊帳號有執行中的程序、crontab、linger、`~/.config/systemd/user` 底下有 unit、目的地 `~<LDAP 帳號>/from-<舊帳號>/` 已存在。程序、排程、linger、使用者服務要先和本人確認處理,搬走後它們會壞掉而且沒有錯誤訊息。
+- 先檢查,有下列任何一項就停下,什麼都不改:舊帳號 uid < 1000(系統帳號)、LDAP 帳號查不到、舊帳號有執行中的程序、crontab、linger、`~/.config/systemd/user` 底下有 unit、目的地 `~<LDAP 帳號>/from-<舊帳號>/` 已存在、舊家目錄不在 `/home/<帳號>` 這一層、和其他帳號共用、本身是掛載點或底下有掛載點、和目的地不在同一個檔案系統(`mv` 會變成複製再刪除,中途失敗兩邊各剩一半;這種情況請手動複製)。程序、排程、linger、使用者服務要先和本人確認處理,搬走後它們會壞掉而且沒有錯誤訊息。
 - 動手前把 `passwd`、`shadow`、`group`、`gshadow`、`subuid`、`subgid` 備份到 `/root/backup-<日期>/`(同一天第一次的版本叫原檔名,每次另外留 `*.before-<舊帳號>`)。
 - LDAP 帳號在這台還沒有家目錄就先建立(0750,內容來自 `/etc/skel`)。
 - 整個家目錄(含點檔)用 `mv` 搬過去,搬前搬後各做一份清單:每個檔案的 sha256、每個 symlink 的目標、檔案數、目錄數、symlink 數、位元組。清單放在備份目錄。
 - 兩份清單不一致就停下,**不刪帳號**,資料留在目的地,用清單比對哪裡不同後手動處理。
-- 一致才 `chown -R -h` 成 LDAP 帳號、`userdel`(不加 `-r`)、刪同名群組、刪 `subuid`/`subgid` 的行,並在 LDAP 帳號家目錄留 `HANDOVER-from-<舊帳號>.md`。
+- 一致才 `chown -R -h` 成 LDAP 帳號、`userdel`(不加 `-r`)、刪同名群組、刪 `subuid`/`subgid` 的行(以 uid 數字寫的行,只在這個數字沒有其他帳號用時才刪),並在 LDAP 帳號家目錄留 `HANDOVER-from-<舊帳號>.md`。
 - 家目錄以外屬於舊帳號的檔案、容器不處理,照 1-C 第 2 步先查。
 - 做完再跑一次會顯示已經處理過。
 
 `cleanup-orphans.sh`:
 
-- `/etc/sudoers` 和 `/etc/sudoers.d/*` 裡第一個欄位是不存在的帳號或 `%群組` 的規則行(例如 `admin` 群組不存在時,Ubuntu 預設的 `%admin`)。`Defaults`、別名、`#include`、帳號清單(有逗號)不動。
-- 改完跑 `visudo -c`,失敗就全部還原。sudoers.d 檔只剩註解時整檔移到備份目錄。
+- `/etc/sudoers` 和 `/etc/sudoers.d/*` 裡第一個欄位是不存在的帳號或 `%群組` 的規則行(例如 `admin` 群組不存在時,Ubuntu 預設的 `%admin`)。名稱照 sudoers 的規則解析反斜線跳脫和雙引號(例如含空白的群組名);無法解析的行、`Defaults`、別名、`#include`、帳號清單(有逗號)不動。
+- 改完跑 `visudo -c`,失敗就印出它的訊息並全部還原。sudoers.d 檔只剩註解時整檔移到備份目錄。
 - `/etc/subuid`、`/etc/subgid` 裡不存在帳號的行。
 - 檔名含 `.` 或結尾是 `~` 的 sudoers.d 檔 sudo 不會載入,分開列出,不動、不影響結束碼。
 - 原檔備份在 `/root/backup-<日期>/`(同一天已經有的話加上時間)。這兩支腳本的備份都不是 `*.bak-<日期>`:sudoers.d 裡的備份檔會被當成「不會載入的檔案」。
-- 這台用 sss 查帳號但 sssd 沒在跑時拒絕執行:LDAP 帳號、群組這時查不到,會被誤判成孤兒。
+- 這台用 sss 查帳號時,要 sssd 在跑而且 `sssctl domain-status -o` 每個網域都是 Online 才刪;不能確認(sssd 沒在跑、網域離線、沒有 `sssctl`)就只列出、不刪,結束碼非零。LDAP 離線時帳號、群組查不到,會被誤判成孤兒。
 - `check` 有發現時結束碼非零。
 
 ## LDAP 帳號加入群組
