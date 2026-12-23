@@ -150,5 +150,5 @@ start() { sh /opt/wifi/start.sh; }
     touch /run/wifi-radius/a-old /run/wifi-radius/lock
     start
     [ -z "$(ls -A /run/wifi-radius)" ]
-    [ "$(stat -c '%U:%G %a' /run/wifi-radius)" = root:freerad 770 ]
+    [ "$(stat -c '%U:%G %a' /run/wifi-radius)" = 'root:freerad 770' ]
 }

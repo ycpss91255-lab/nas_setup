@@ -18,7 +18,8 @@ esac
 [ "${#SYSLOG_PORT}" -le 5 ] && [ "$SYSLOG_PORT" -le 65535 ] || { echo "SYSLOG_PORT 要是 1-65535 的數字:$SYSLOG_PORT" >&2; exit 1; }
 WIFI_FAIL_LIMIT="${WIFI_FAIL_LIMIT:-5}"
 WIFI_FAIL_WINDOW="${WIFI_FAIL_WINDOW:-10}"
-for v in WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW; do
+WIFI_ALERT_MAX="${WIFI_ALERT_MAX:-3}"
+for v in WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW WIFI_ALERT_MAX; do
     eval "val=\$$v"
     case "$val" in
         0* | *[!0-9]*) echo "$v 要是 1-99999 的整數:$val" >&2; exit 1 ;;
@@ -31,7 +32,7 @@ case "$TZ" in
 esac
 [ -f "/usr/share/zoneinfo/$TZ" ] || { echo "TZ 沒有這個時區(例如 Asia/Taipei):$TZ" >&2; exit 1; }
 ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
-export SYSLOG_HOST SYSLOG_PORT WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW TZ
+export SYSLOG_HOST SYSLOG_PORT WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW WIFI_ALERT_MAX TZ
 for f in ca.pem server.pem server.key; do
     [ -s "$C/certs/$f" ] || { echo "缺少憑證 certs/$f" >&2; exit 1; }
 done
@@ -58,6 +59,7 @@ cp "$C"/wifi-log.sh "$R"/wifi-log.sh
 chown root:freerad "$R"/wifi-log.sh
 chmod 640 "$R"/wifi-log.sh
 mkdir -p /run/wifi-radius
+find /run/wifi-radius -mindepth 1 -delete
 chown root:freerad /run/wifi-radius
 chmod 770 /run/wifi-radius
 

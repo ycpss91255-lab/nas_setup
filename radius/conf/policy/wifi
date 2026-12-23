@@ -4,6 +4,9 @@ wifi_ldap {
 	}
 	ldap
 	if (notfound) {
+		update request {
+			&Tmp-String-1 := "unknown"
+		}
 		reject
 	}
 	if (!(&LDAP-Group == "$ENV{WIFI_GROUP}")) {
@@ -45,7 +48,7 @@ wifi_syslog_inner_reject {
 		&Tmp-String-0 := "logged"
 	}
 	update request {
-		&Tmp-String-0 := "fail"
+		&Tmp-String-0 := "%{%{Tmp-String-1}:-fail}"
 		&Tmp-String-2 := "%{User-Name}"
 		&Tmp-String-3 := "%{outer.request:Calling-Station-Id}"
 	}

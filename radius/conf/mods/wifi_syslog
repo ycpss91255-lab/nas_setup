@@ -1,5 +1,5 @@
 exec wifi_syslog {
 	wait = no
 	shell_escape = no
-	program = "/bin/sh /etc/freeradius/wifi-log.sh $ENV{SYSLOG_HOST} $ENV{SYSLOG_PORT} $ENV{WIFI_FAIL_LIMIT} $ENV{WIFI_FAIL_WINDOW} \"%{Tmp-String-0}\" \"%{Tmp-String-2}\" \"%{client:shortname}\" \"%{Tmp-String-3}\""
+	program = "/bin/sh /etc/freeradius/wifi-log.sh $ENV{SYSLOG_HOST} $ENV{SYSLOG_PORT} $ENV{WIFI_FAIL_LIMIT} $ENV{WIFI_FAIL_WINDOW} $ENV{WIFI_ALERT_MAX} \"%{Tmp-String-0}\" \"%{Tmp-String-2}\" \"%{client:shortname}\" \"%{Tmp-String-3}\""
 }

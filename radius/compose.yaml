@@ -16,6 +16,8 @@ services:
       - no-new-privileges:true
     volumes:
       - /share/Container/wifi-radius:/opt/wifi:ro
+    tmpfs:
+      - /run/wifi-radius:size=1m,nr_inodes=2048,mode=0770,uid=0,gid=101,noexec,nosuid,nodev
     environment:
       LDAP_HOST: "127.0.0.1"
       LDAP_BASE_DN: "dc=example,dc=com"
@@ -27,6 +29,7 @@ services:
       WIFI_FAIL_LIMIT: "5"
       WIFI_FAIL_WINDOW: "10"
       TZ: "Asia/Taipei"
+      WIFI_ALERT_MAX: "3"
     logging:
       driver: json-file
       options:
