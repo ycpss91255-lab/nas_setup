@@ -96,6 +96,14 @@
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `LDAP_BIND_USER`:查詢帳號(DN 是 `uid=<這個值>,ou=people,<base DN>`)。
    - 先按「驗證」,看到綠勾再按「建立」。第一次會下載映像檔。
+   - **`LDAP_HOST` 或 `nodes.yml` 用實驗室名稱(不是 IP)時**:NAS 自己的 DNS 是閘道，不認得實驗室名稱，容器預設也跟著查不到。在需要查名稱的 `server`(抓每台的 exporter)和 `web`(連 LDAP 登入、更新權限)各加兩行，指向 NAS 上的 DNS 服務:
+
+     ```yaml
+         dns:
+           - <NAS_IP>
+     ```
+
+     `setup` 只把名稱寫進 Zabbix,`provision` 只呼叫 `web` 的 API,都不用加。容器之間的名稱(`db`、`server`、`web`)不受影響。全部用 IP 就不用加。
 6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts (<有 GPU 的台數> with gpu), ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
    - 因為 `zabbix-setup` 是停止狀態，應用程式清單的狀態會顯示「其他」,不是錯誤。
 
