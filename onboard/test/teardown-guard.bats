@@ -27,6 +27,7 @@ snap() {
 setup() {
     unset G
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    [ -f /etc/ssh/sshd_config ] || skip "需要 onboard/test 的測試映像"
     G="$(mktemp -d)"
     W="$(wifi_group)"
     local p
