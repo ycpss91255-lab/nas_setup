@@ -208,3 +208,15 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     [ "$status" -ne 0 ]
     [[ "$output" == *"parse error in /etc/sudoers.d/60-mixed"* ]]
 }
+
+@test "cleanup-orphans:setup 沒做完時 teardown 不動真實檔案(#259)" {
+    put 99-sentinel 'alice ALL=(ALL) ALL'
+    mkdir -p /root/backup-sentinel
+    cp -a /etc/sudoers "$T/sudoers.now"
+    run bash -c 'cd /repo/onboard/test && source helper.bash && source <(sed -n "/^setup()/,/^s()/p" cleanup-orphans.bats) && T="" && unset SETUP_DONE && teardown'
+    [ -e /etc/sudoers.d/99-sentinel ]
+    [ -d /root/backup-sentinel ]
+    cmp /etc/sudoers "$T/sudoers.now"
+    getent passwd alice >/dev/null
+    rm -rf /root/backup-sentinel
+}

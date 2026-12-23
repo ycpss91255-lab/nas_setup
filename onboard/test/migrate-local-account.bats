@@ -244,3 +244,13 @@ untouched() {
     grep -q '^1500:' /etc/subuid
     ! grep -q '^old-admin:' /etc/subuid
 }
+
+@test "migrate:setup 沒做完時 teardown 不動真實檔案(#259)" {
+    echo 'sentinel-user:900000:65536' >> /etc/subuid
+    mkdir -p /root/backup-sentinel
+    run bash -c 'cd /repo/onboard/test && load() { source "$1.bash"; } && source <(sed -n "/^setup()/,/^s()/p" migrate-local-account.bats) && T="" && unset SETUP_DONE && teardown'
+    grep -q '^sentinel-user:' /etc/subuid
+    [ -d /root/backup-sentinel ]
+    getent passwd old-admin >/dev/null
+    rm -rf /root/backup-sentinel
+}
