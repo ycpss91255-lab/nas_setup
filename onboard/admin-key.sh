@@ -15,7 +15,7 @@ usage() {
   --old-key 私鑰     現在能登入的 key(旁邊要有同名的 .pub)
   --new-key 私鑰     要換上的 key
   --new-pub 公鑰     新 key 的公鑰,預設是 <新私鑰>.pub
-  --key 私鑰         check 用來登入的 key
+  --key 私鑰         check 用來登入的 key(旁邊要有同名的 .pub)
   --expect 公鑰      check:authorized_keys 必須剛好是這些 key(可以給多次)
   --dry-run          只登入確認、列出現在的 key 與會做的事,不修改
 
@@ -23,7 +23,8 @@ usage() {
   --port N           SSH 埠
   --ssh-option OPT   傳給 ssh 的 -o OPT(可以給多次)
 
-登入一律用 BatchMode=yes、IdentitiesOnly=yes,並從 ssh -v 確認伺服器接受的是指定那把 key 的指紋。
+登入一律用 BatchMode=yes、IdentitiesOnly=yes;~/.ssh/config 的主機設定(HostName、Port、ProxyJump 等)照用,
+但其中的 IdentityFile 不用,每次連線都從 ssh -v 確認伺服器接受的是指定那把 key 的指紋。
 有密碼保護的 key 要先 ssh-add 到 ssh-agent。
 TXT
     exit "${1:-1}"
@@ -67,26 +68,46 @@ need_key() {
     if [ -z "$(fp "$pub")" ] || ! pub_line "$pub" >/dev/null; then die "${pub} 不是 SSH 公鑰"; fi
 }
 
+CFG=""
+make_cfg() {
+    local g=(ssh -G)
+    [ -z "$PORT" ] || g+=(-p "$PORT")
+    [ "${#SSH_OPTS[@]}" -eq 0 ] || g+=("${SSH_OPTS[@]}")
+    CFG="$(mktemp)"; trap 'rm -f "$CFG"' EXIT
+    "${g[@]}" "${USER_NAME}@${HOST}" 2>/dev/null \
+        | grep -Eiv '^(identityfile|certificatefile|requesttty|remotecommand|sessiontype|stdinnull|forkafterauthentication) ' > "$CFG" \
+        || die "ssh -G ${USER_NAME}@${HOST} 失敗"
+}
+
 ssh_base() {
     local key="$1"
-    BASE=(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o PreferredAuthentications=publickey
-          -o ConnectTimeout=10 -i "$key")
+    BASE=(ssh -F "$CFG" -o BatchMode=yes -o IdentitiesOnly=yes -o PreferredAuthentications=publickey
+          -o RequestTTY=no -o ConnectTimeout=10 -i "$key")
     [ -z "$PORT" ] || BASE+=(-p "$PORT")
     [ "${#SSH_OPTS[@]}" -eq 0 ] || BASE+=("${SSH_OPTS[@]}")
 }
 
+used_fp() { awk '/Server accepts key:/{for(i=1;i<=NF;i++) if($i ~ /^SHA256:/) k=$i} /Authenticated to/{print k; exit}' "$1"; }
+
 remote() {
-    local key="$1" script="$2"; shift 2
+    local key="$1" want="$2" script="$3" errf rc=0 used; shift 3
     ssh_base "$key"
-    printf '%s\n' "$script" | "${BASE[@]}" "${USER_NAME}@${HOST}" bash -s -- "$@"
+    errf="$(mktemp)"
+    printf '%s\n' "$script" | "${BASE[@]}" -v "${USER_NAME}@${HOST}" bash -s -- "$@" 2> "$errf" || rc=$?
+    used="$(used_fp "$errf")"
+    grep -v '^debug' "$errf" >&2 || true
+    rm -f "$errf"
+    [ "$used" = "$want" ] || die "登入用的 key(${used:-未知})不是指定的 ${want}"
+    return "$rc"
 }
 
 login_ok() {
-    local key="$1" want="$2" err used
+    local key="$1" want="$2" errf rc=0 used
     ssh_base "$key"
-    err="$("${BASE[@]}" -n -v "${USER_NAME}@${HOST}" true 2>&1 >/dev/null)" || return 1
-    used="$(awk '/Server accepts key:/{for(i=1;i<=NF;i++) if($i ~ /^SHA256:/) k=$i} /Authenticated to/{print k; exit}' <<< "$err")"
-    [ "$used" = "$want" ]
+    errf="$(mktemp)"
+    "${BASE[@]}" -n -v "${USER_NAME}@${HOST}" true >/dev/null 2> "$errf" || rc=$?
+    used="$(used_fp "$errf")"; rm -f "$errf"
+    [ "$rc" -eq 0 ] && [ "$used" = "$want" ]
 }
 
 R_ADD='set -e; umask 077
@@ -107,9 +128,9 @@ cat "$t" > "$f"; rm -f "$t"; chmod 600 "$f"'
 R_CAT='cat "$HOME/.ssh/authorized_keys"'
 
 list_fps() {
-    local key="$1" tmp
+    local key="$1" want="$2" tmp
     tmp="$(mktemp)"
-    remote "$key" "$R_CAT" > "$tmp" || { rm -f "$tmp"; return 1; }
+    remote "$key" "$want" "$R_CAT" > "$tmp" || { rm -f "$tmp"; return 1; }
     ssh-keygen -lf "$tmp" 2>/dev/null || true
     rm -f "$tmp"
 }
@@ -126,35 +147,36 @@ rotate() {
     if ! login_ok "$OLD_KEY" "$ofp"; then
         if login_ok "$NEW_KEY" "$nfp"; then
             log "舊 key 已經登入不了、新 key 可以登入,看起來已經換好"
-            if [ "$DRY" -eq 0 ]; then remote "$NEW_KEY" "$R_DEL" "$obody" "$nbody" || die "確認移除舊 key 失敗"; fi
-            list_fps "$NEW_KEY"
+            if [ "$DRY" -eq 0 ]; then remote "$NEW_KEY" "$nfp" "$R_DEL" "$obody" "$nbody" || die "確認移除舊 key 失敗"; fi
+            list_fps "$NEW_KEY" "$nfp"
             return 0
         fi
         die "舊 key(${ofp})登入不了 ${USER_NAME}@${HOST},沒有修改"
     fi
-    log "目前的 authorized_keys:"; list_fps "$OLD_KEY" | sed 's/^/    /'
+    log "目前的 authorized_keys:"; list_fps "$OLD_KEY" "$ofp" | sed 's/^/    /'
     if [ "$DRY" -eq 1 ]; then
         echo "  (dry-run) 用舊 key 加入新 key ${nfp}"
         echo "  (dry-run) 用新 key 登入成功後移除舊 key ${ofp}"
         return 0
     fi
     log "用舊 key 登入,加入新 key ${nfp}"
-    remote "$OLD_KEY" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)" | sed 's/^/    /'
+    remote "$OLD_KEY" "$ofp" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)" | sed 's/^/    /'
     log "用新 key 登入確認"
     login_ok "$NEW_KEY" "$nfp" || die "新 key(${nfp})登入不了,沒有移除任何 key;舊 key 還能用,請檢查新 key"
     log "用新 key 登入,移除舊 key ${ofp}"
-    remote "$NEW_KEY" "$R_DEL" "$obody" "$nbody" || die "移除舊 key 失敗"
+    remote "$NEW_KEY" "$nfp" "$R_DEL" "$obody" "$nbody" || die "移除舊 key 失敗"
     login_ok "$NEW_KEY" "$nfp" || die "移除舊 key 之後新 key 登入不了,請用 authorized_keys.bak-$(date +%Y%m%d) 還原"
     if login_ok "$OLD_KEY" "$ofp"; then die "移除之後舊 key 還能登入(可能在其他 AuthorizedKeysFile)"; fi
     log "完成:新 key 可以登入、舊 key 已經登入不了"
-    list_fps "$NEW_KEY" | sed 's/^/    /'
+    list_fps "$NEW_KEY" "$nfp" | sed 's/^/    /'
 }
 
 check() {
     [ -n "$KEY" ] || die "check 要有 --key"
     [ -r "$KEY" ] || die "讀不到私鑰:$KEY"
     local out have want e
-    out="$(list_fps "$KEY")" || die "用 $KEY 登入不了 ${USER_NAME}@${HOST}"
+    [ -r "$KEY.pub" ] || die "讀不到 $KEY.pub"
+    out="$(list_fps "$KEY" "$(fp "$KEY.pub")")" || die "用 $KEY 登入不了 ${USER_NAME}@${HOST}"
     echo "$out"
     [ "${#EXPECT[@]}" -gt 0 ] || return 0
     for e in "${EXPECT[@]}"; do [ -n "$(fp "$e")" ] || die "$e 不是 SSH 公鑰"; done
@@ -171,8 +193,8 @@ check() {
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
-    rotate) parse "$@"; rotate ;;
-    check)  parse "$@"; check ;;
+    rotate) parse "$@"; make_cfg; rotate ;;
+    check)  parse "$@"; make_cfg; check ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
 esac
