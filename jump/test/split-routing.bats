@@ -624,3 +624,44 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     [ "$status" -ne 0 ]
     [[ "$output" == *"SRC_TABLE"* ]]
 }
+
+ldap_conf() {
+    ssh_conf
+    set_conf CORP_LOGIN_GROUPS "ops-admins ops-users"
+    set_conf CORP_LOGIN_HOSTS host-a.example.com=192.0.2.10,host-b.example.com=192.0.2.11
+}
+
+@test "split-routing:sshd drop-in:公司來源的群組成員可以用密碼登入,只能轉送到站點主機的 22" {
+    ldap_conf
+    s render --config "$CONF" --out "$T/out"
+    f="$T/out/sshd-50-admin-user.conf"
+    printf 'Include %s\n' "$f" > "$T/sshd_config"
+    sshd -t -f "$T/sshd_config"
+    out="$(sshd_T alice 198.51.100.7)"
+    grep -qx 'passwordauthentication yes' <<< "$out"
+    grep -qx 'allowgroups ops-admins' <<< "$out"
+    grep -qx 'allowgroups ops-users' <<< "$out"
+    grep -qx 'allowtcpforwarding local' <<< "$out"
+    grep -qx 'allowstreamlocalforwarding no' <<< "$out"
+    grep -qx 'maxauthtries 3' <<< "$out"
+    grep -qx 'permitopen 192.0.2.10:22 host-a.example.com:22 192.0.2.11:22 host-b.example.com:22' <<< "$out"
+    if grep -q '^denyusers' <<< "$out"; then false; fi
+    out="$(sshd_T alice 192.0.2.5)"
+    if grep -q '^denyusers\|^allowgroups' <<< "$out"; then false; fi
+    grep -qx 'denyusers \*' <<< "$(sshd_T alice 203.0.113.200)"
+    out="$(sshd_T admin-user 198.51.100.7)"
+    grep -qx 'authenticationmethods publickey' <<< "$out"
+    grep -qx 'passwordauthentication no' <<< "$out"
+}
+
+@test "split-routing:沒有群組或主機清單時,不產生公司來源的密碼登入區塊" {
+    ssh_conf
+    set_conf CORP_LOGIN_GROUPS none
+    set_conf CORP_LOGIN_HOSTS host-a.example.com=192.0.2.10
+    s render --config "$CONF" --out "$T/out"
+    if grep -q 'PasswordAuthentication yes' "$T/out/sshd-50-admin-user.conf"; then false; fi
+    set_conf CORP_LOGIN_GROUPS ops-users
+    set_conf CORP_LOGIN_HOSTS none
+    s render --config "$CONF" --out "$T/out"
+    if grep -q 'PasswordAuthentication yes' "$T/out/sshd-50-admin-user.conf"; then false; fi
+}
