@@ -2,6 +2,8 @@
 
 load helper
 
+not() { ! "$@"; }
+
 D=/etc/ssh/sshd_config.d
 TODAY="$(date +%Y%m%d)"
 
@@ -48,7 +50,7 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     run ren
     echo "$output"
     [ "$status" -eq 0 ]
-    ! id old-admin 2>/dev/null
+    not id old-admin 2>/dev/null
     [ "$(id -u admin-user)" = 5001 ]
     [ "$(id -g admin-user)" = 5001 ]
     [ "$(getent group 5001 | cut -d: -f1)" = admin-user ]
@@ -65,10 +67,10 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     [ "$status" -eq 0 ]
     [ ! -e "$D/50-old-admin.conf" ]
     [ -f "$D/50-admin-user.conf" ]
-    ! grep -q old-admin "$D/50-admin-user.conf"
+    not grep -q old-admin "$D/50-admin-user.conf"
     eff admin-user 192.0.2.5 authenticationmethods | grep -qx 'authenticationmethods publickey'
     eff admin-user 192.0.2.5 passwordauthentication | grep -qx 'passwordauthentication no'
-    ! eff admin-user 192.0.2.5 denyusers
+    not eff admin-user 192.0.2.5 denyusers
     eff admin-user 198.51.100.5 denyusers | grep -qw admin-user
     calls | grep -q reload
 }
@@ -78,10 +80,10 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     [ "$status" -eq 0 ]
     grep -qx 'admin-user:100000:65536' /etc/subuid
     grep -qx 'admin-user:100000:65536' /etc/subgid
-    ! grep -q '^old-admin:' /etc/subuid /etc/subgid
+    not grep -q '^old-admin:' /etc/subuid /etc/subgid
     grep -qx 'old-adminx:200000:65536' /etc/subuid
     grep -q '^admin-user ALL=' /etc/sudoers.d/90-test
-    ! grep -q '^old-admin ALL=' /etc/sudoers.d/90-test
+    not grep -q '^old-admin ALL=' /etc/sudoers.d/90-test
     grep -q '^old-adminx ALL=' /etc/sudoers.d/90-test
     visudo -c >/dev/null
 }
@@ -102,7 +104,7 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     run ren
     echo "$output"
     [ "$status" -eq 0 ]
-    ! pgrep -u 5001 >/dev/null
+    not pgrep -u 5001 >/dev/null
     [ "$(id -nu 5001)" = admin-user ]
 }
 
@@ -155,7 +157,7 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     run ren --dry-run
     [ "$status" -eq 0 ]
     id old-admin
-    ! id admin-user 2>/dev/null
+    not id admin-user 2>/dev/null
     [ -e "$D/50-old-admin.conf" ]
     [ ! -e "$D/50-admin-user.conf" ]
     grep -q '^old-admin:' /etc/subuid
@@ -168,7 +170,7 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     id old-admin
     [ -e "$D/50-old-admin.conf" ]
     [ ! -e "$D/50-admin-user.conf" ]
-    ! calls | grep -q reload
+    [ -z "$(calls | grep reload)" ]
 }
 
 @test "admin-rename:check 改名前失敗、改名後成功" {
@@ -243,7 +245,7 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     echo "$output"
     [ "$status" -ne 0 ]
     id old-admin
-    ! id admin-user 2>/dev/null
+    not id admin-user 2>/dev/null
     cmp /etc/sudoers.d/90-test "$T/sudoers.before"
 }
 

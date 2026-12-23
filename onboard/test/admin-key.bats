@@ -2,6 +2,8 @@
 
 load helper
 
+not() { ! "$@"; }
+
 PORT=2222
 AK=/home/alice/.ssh/authorized_keys
 
@@ -41,7 +43,7 @@ body() { cut -d' ' -f2 "$1"; }
 
 @test "admin-key:測試環境的 sshd 用舊 key 可以登入" {
     login "$T/old"
-    ! login "$T/new"
+    not login "$T/new"
 }
 
 @test "admin-key:rotate 加入新 key、確認能登入後移除舊 key,其他 key 保留" {
@@ -49,8 +51,8 @@ body() { cut -d' ' -f2 "$1"; }
     echo "$output"
     [ "$status" -eq 0 ]
     login "$T/new"
-    ! login "$T/old"
-    ! grep -qF "$(body "$T/old.pub")" "$AK"
+    not login "$T/old"
+    not grep -qF "$(body "$T/old.pub")" "$AK"
     grep -qF "$(body "$T/new.pub")" "$AK"
     grep -qF "$(body "$T/other.pub")" "$AK"
     [ "$(stat -c '%a %U' "$AK")" = "600 alice" ]
@@ -97,7 +99,7 @@ body() { cut -d' ' -f2 "$1"; }
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(grep -cF "$(body "$T/new.pub")" "$AK")" -eq 1 ]
-    ! grep -qF "$(body "$T/old.pub")" "$AK"
+    not grep -qF "$(body "$T/old.pub")" "$AK"
 }
 
 @test "admin-key:--dry-run 不改 authorized_keys" {
@@ -155,7 +157,7 @@ body() { cut -d' ' -f2 "$1"; }
     run s rotate --host host-a --user alice --old-key "$T/old" --new-key "$T/new"
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -qF "$(body "$T/old.pub")" "$AK"
+    not grep -qF "$(body "$T/old.pub")" "$AK"
     run s check --host host-a --user alice --key "$T/new" --expect "$T/new.pub" --expect "$T/other.pub"
     echo "$output"
     [ "$status" -eq 0 ]

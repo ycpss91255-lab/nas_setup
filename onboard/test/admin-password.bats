@@ -2,6 +2,8 @@
 
 load helper
 
+not() { ! "$@"; }
+
 PORT=2223
 
 setup() {
@@ -57,7 +59,7 @@ leaked() {
     [ "$(passwd -S alice | awk '{print $2}')" = P ]
     hash_of alice | grep -q '^\$6\$'
     pw_ok alice "$NEW"
-    ! pw_ok alice "$OLD"
+    not pw_ok alice "$OLD"
 }
 
 @test "admin-password:here 的明碼不出現在命令列參數、環境變數、檔案、ps" {
@@ -78,7 +80,7 @@ leaked() {
     [ "$(passwd -S alice | awk '{print $2}')" = P ]
     pw_ok alice "$NEW"
     sudo_ok "$NEW"
-    ! sudo_ok "$OLD"
+    not sudo_ok "$OLD"
 }
 
 @test "admin-password:remote 的明碼與 hash 都不在 ssh 參數、遠端指令、環境變數、ps、檔案" {
@@ -92,7 +94,7 @@ leaked() {
     [ -z "$(leaked "$NEW")" ]
     [ -z "$(leaked "$OLD")" ]
     h="$(hash_of alice)"
-    ! grep -qF -- "$h" "$T/log/ssh" "$T/log/ps"
+    not grep -qF -- "$h" "$T/log/ssh" "$T/log/ps"
 }
 
 @test "admin-password:remote 目前的 sudo 密碼錯誤時失敗,密碼不變" {
