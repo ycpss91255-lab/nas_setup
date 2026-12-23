@@ -6,7 +6,6 @@ import time
 import urllib.request
 
 URL = os.environ.get("ZBX_URL", "http://web:8080/api_jsonrpc.php")
-MAIL = os.environ.get("MAIL_API", "http://mail:8025/api/v1/messages")
 
 
 def call(method, params, auth=None):
@@ -44,6 +43,7 @@ def deps(trigs):
 
 
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
+ACTION = "Lab syslog: DNS, agent, uplink"
 
 
 def snapshot(auth):
@@ -60,10 +60,10 @@ def snapshot(auth):
         out[name + " tags"] = sorted((t["tag"], t["value"]) for t in h["tags"])
         out[name + " macros"] = sorted((m["hostmacroid"], m["macro"], m["value"]) for m in h["macros"])
     out["mediatypes"] = sorted(m["mediatypeid"] for m in call(
-        "mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail"}}, auth))
+        "mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab syslog"}}, auth))
     out["actions"] = sorted((a["actionid"], len(a["operations"])) for a in call(
         "action.get", {"output": ["actionid"], "selectOperations": ["operationid"],
-                       "filter": {"name": "Lab mail: Average and above"}}, auth))
+                       "filter": {"name": ACTION}}, auth))
     admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
                               "filter": {"username": "Admin"}}, auth)[0]
     out["admin medias"] = sorted((m["mediatypeid"], tuple(m["sendto"])) for m in admin["medias"])
@@ -113,39 +113,51 @@ def check_config(auth):
         nkeys = {i["key_"] for i in call("item.get", {"output": ["key_"], "hostids": [nas["hostid"]]}, auth)}
         if "icmpping[{$NAS_ADDRESS},3]" not in nkeys:
             errors.append("NAS icmpping missing")
-        if "net.tcp.service[tcp,{$NAS_ADDRESS},1025]" not in nkeys:
+        if "net.tcp.service[tcp,{$NAS_ADDRESS},514]" not in nkeys:
             errors.append("NAS tcp check missing")
         if MANAGED not in nas["tags"]:
             errors.append("host NAS has no managed-by=zabbix-alert tag")
         ndeps = deps(triggers(auth, nas["hostid"]))
-        if ndeps.get("NAS: TCP 1025 not answering") != ["NAS: no ICMP reply"]:
-            errors.append(f"NAS TCP trigger does not depend on ICMP: {ndeps.get('NAS: TCP 1025 not answering')}")
+        if ndeps.get("NAS: TCP 514 not answering") != ["NAS: no ICMP reply"]:
+            errors.append(f"NAS TCP trigger does not depend on ICMP: {ndeps.get('NAS: TCP 514 not answering')}")
     srv = host(auth, "Zabbix server")
     names = {t["name"] for t in srv["parentTemplates"]}
     if "Zabbix server health" not in names:
         errors.append("Zabbix server health not linked")
     if "Linux by Zabbix agent" in names:
         errors.append("Linux by Zabbix agent still linked")
-    mt = call("mediatype.get", {"output": ["mediatypeid", "status", "smtp_server", "smtp_port", "smtp_security"],
-                                "selectMessageTemplates": ["eventsource"],
-                                "filter": {"name": "Lab mail"}}, auth)
+    mt = call("mediatype.get", {"output": "extend", "selectMessageTemplates": "extend",
+                                "filter": {"name": "Lab syslog"}}, auth)
     if not mt or mt[0]["status"] != "0":
-        errors.append("media type Lab mail missing or disabled")
-    elif not mt[0]["message_templates"]:
-        errors.append("media type Lab mail has no message templates")
+        errors.append("media type Lab syslog missing or disabled")
+    else:
+        m = mt[0]
+        if m["type"] != "1" or m["exec_path"] != "zabbix-syslog.sh":
+            errors.append(f"media type Lab syslog is not the zabbix-syslog.sh script: {m['type']} {m['exec_path']}")
+        if m.get("username") or m.get("passwd") or m.get("smtp_authentication", "0") != "0":
+            errors.append("media type Lab syslog has credentials")
+        if {(t["recovery"], t["subject"]) for t in m["message_templates"] if t["eventsource"] == "0"} != {
+                ("0", "PROBLEM"), ("1", "RECOVERY")}:
+            errors.append(f"media type Lab syslog message templates: {m['message_templates']}")
+    if call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail"}}, auth):
+        errors.append("old media type Lab mail still exists")
     act = call("action.get", {"output": ["status", "pause_symptoms", "pause_suppressed"], "selectFilter": "extend",
                               "selectOperations": "extend", "selectRecoveryOperations": "extend",
-                              "filter": {"name": "Lab mail: Average and above"}}, auth)
+                              "filter": {"name": ACTION}}, auth)
     if not act or act[0]["status"] != "0":
         errors.append("action missing or disabled")
     else:
         conds = {(c["conditiontype"], c["operator"], c["value"]) for c in act[0]["filter"]["conditions"]}
         if ("4", "5", "3") not in conds:
             errors.append("action has no severity >= Average condition")
+        if ("1", "0", dns["hostid"]) not in conds:
+            errors.append("action does not cover host Lab DNS")
+        if ("3", "2", "Lab uplink down") not in conds:
+            errors.append("action does not cover the uplink down trigger")
+        if ("16", "11", "") not in conds:
+            errors.append("action does not skip suppressed problems")
         if not act[0]["recovery_operations"]:
             errors.append("action has no recovery operation")
-        if {c["conditiontype"] for c in act[0]["filter"]["conditions"]} & {"0", "1", "13"}:
-            errors.append("action is limited to some hosts, want all hosts")
         if (act[0].get("pause_symptoms"), act[0].get("pause_suppressed")) != ("1", "1"):
             errors.append("action must pause symptom and suppressed problems")
         ops = act[0]["operations"]
@@ -155,7 +167,7 @@ def check_config(auth):
                               "filter": {"username": "Admin"}}, auth)[0]
     if not mt or not any(m["mediatypeid"] == mt[0]["mediatypeid"] and m["active"] == "0"
                          for m in admin["medias"]):
-        errors.append("Admin has no active Lab mail media")
+        errors.append("Admin has no active Lab syslog media")
     return errors
 
 
@@ -202,14 +214,13 @@ def lock_admin():
             pass
 
 
-def rename_media(auth, old, new):
-    mt = call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": old}}, auth)[0]
-    call("mediatype.update", {"mediatypeid": mt["mediatypeid"], "name": new}, auth)
-
-
-def media_auth(auth):
-    mt = call("mediatype.get", {"output": "extend", "filter": {"name": "Lab mail"}}, auth)[0]
-    return {k: mt.get(k) for k in ("smtp_authentication", "username", "passwd")}
+def problem_event(auth, hostname, description):
+    h = host(auth, hostname)
+    t = call("trigger.get", {"output": ["triggerid"], "hostids": [h["hostid"]],
+                             "filter": {"description": description}}, auth)[0]
+    p = call("problem.get", {"output": ["eventid"], "objectids": [t["triggerid"]],
+                             "recent": True, "sortfield": ["eventid"], "sortorder": "DESC"}, auth)
+    return p[0]["eventid"] if p else ""
 
 
 def trigger_value(auth, hostname, description):
@@ -253,16 +264,6 @@ def wait(fn, timeout):
     return False
 
 
-def mail_clear():
-    req = urllib.request.Request(MAIL, method="DELETE")
-    urllib.request.urlopen(req, timeout=10).close()
-
-
-def mail_subjects():
-    with urllib.request.urlopen(MAIL, timeout=10) as resp:
-        return [m.get("Subject", "") for m in json.load(resp).get("messages", [])]
-
-
 def reset_admin_default(auth):
     policy = call("authentication.get", {"output": ["passwd_min_length", "passwd_check_rules"]}, auth)
     call("authentication.update", {"passwd_min_length": "6", "passwd_check_rules": "0"}, auth)
@@ -282,25 +283,11 @@ def rename_group(auth, old, new):
     call("hostgroup.update", {"groupid": g["groupid"], "name": new}, auth)
 
 
-def mail_count(subject_part):
-    with urllib.request.urlopen(MAIL, timeout=10) as resp:
-        data = json.load(resp)
-    return sum(1 for m in data.get("messages", []) if subject_part in m.get("Subject", ""))
-
-
 def main():
     cmd = sys.argv[1]
     if cmd == "lock":
         lock_admin()
         return
-    if cmd == "mail-clear":
-        mail_clear()
-        return
-    if cmd == "no-mail":
-        subjects = [x for x in mail_subjects() if sys.argv[2] in x]
-        for x in subjects:
-            print(f"unexpected mail: {x}")
-        sys.exit(1 if subjects else 0)
     auth = login()
     if cmd in ("untag", "retag", "foreign-add"):
         {"untag": untag, "retag": retag, "foreign-add": foreign_add}[cmd](auth, sys.argv[2])
@@ -310,8 +297,8 @@ def main():
         for e in errors:
             print(e)
         sys.exit(1 if errors else 0)
-    if cmd == "rename-media":
-        rename_media(auth, sys.argv[2], sys.argv[3])
+    if cmd == "problem-event":
+        print(problem_event(auth, sys.argv[2], sys.argv[3]))
         return
     if cmd == "reset-admin-default":
         print(json.dumps(reset_admin_default(auth)))
@@ -324,9 +311,6 @@ def main():
         return
     if cmd == "group-absent":
         sys.exit(1 if group_exists(auth, sys.argv[2]) else 0)
-    if cmd == "media-auth":
-        print(json.dumps(media_auth(auth), sort_keys=True))
-        return
     if cmd == "config":
         errors = check_config(auth)
         for e in errors:
@@ -374,12 +358,6 @@ def main():
     if cmd == "items":
         print(json.dumps(item_values(auth, sys.argv[2])))
         return
-    if cmd == "mail":
-        part, timeout = sys.argv[2], int(sys.argv[3])
-        ok = wait(lambda: mail_count(part) > 0, timeout)
-        if not ok:
-            print(f"no mail with subject containing {part!r}")
-        sys.exit(0 if ok else 1)
     raise SystemExit(f"unknown command {cmd}")
 
 
