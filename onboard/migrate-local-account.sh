@@ -192,7 +192,7 @@ TXT
         echo "警告:$NOTE 已經存在(或是 symlink),沒有寫交接說明;內容在 $src" >&2
         return 0
     fi
-    if ! ( umask 027; set -C; cat "$src" > "$NOTE" ) 2>/dev/null; then
+    if ! ( umask 027; dd if="$src" of="$NOTE" conv=excl oflag=nofollow status=none ) 2>/dev/null; then
         echo "警告:無法建立 $NOTE,沒有寫交接說明;內容在 $src" >&2
         return 0
     fi
