@@ -39,7 +39,8 @@ setup() {
 teardown() {
     rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$SELFDST" "$WRAP" /usr/bin/docker /run/docker.sock
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
-    rm -rf /var/lib/rootless-docker /run/user/1000005 /etc/nvidia-container-runtime
+    rm -rf /var/lib/rootless-docker /run/user/1000005 /etc/nvidia-container-runtime /etc/rootless-docker
+    rm -f /var/lib/systemd/linger/rlu5 /var/lib/systemd/linger/rladm /var/lib/systemd/linger/rllocal
     cp -a "$T/subuid.orig" /etc/subuid; cp -a "$T/subgid.orig" /etc/subgid
     cp -a "$T/common-session.orig" /etc/pam.d/common-session
     common_teardown
@@ -277,4 +278,35 @@ s() { bash "$S" "$@"; }
     [ "$status" -eq 0 ]
     grep -qx "ExecStart=$T/contrib/dockerd-rootless.sh --data-root /var/lib/rootless-docker/%U" "$UNIT"
     calls | grep -q 'install.* rootlesskit'
+}
+
+wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0; sleep 0.1; done; return 1; }
+
+@test "rootless:PAM 預設替 rootless 帳號開 linger(#64 決定 2),不擋登入" {
+    PAM_TYPE=open_session PAM_USER=rlu5 run s pam
+    [ "$status" -eq 0 ]
+    wait_call 'loginctl enable-linger rlu5'
+}
+
+@test "rootless:PAM 不替 docker 群組、本機帳號開 linger,已經開的不再呼叫" {
+    PAM_TYPE=open_session PAM_USER=rladm s pam
+    PAM_TYPE=open_session PAM_USER=rllocal s pam
+    mkdir -p /var/lib/systemd/linger; : > /var/lib/systemd/linger/rlu5
+    PAM_TYPE=open_session PAM_USER=rlu5 s pam
+    sleep 1
+    ! calls | grep -q 'enable-linger'
+}
+
+@test "rootless:linger --off 之後 PAM 不再自動開,linger 再開時恢復" {
+    s subid --user rlu5
+    run s linger --user rlu5 --off
+    [ "$status" -eq 0 ]
+    grep -qx rlu5 /etc/rootless-docker/no-linger
+    PAM_TYPE=open_session PAM_USER=rlu5 s pam
+    sleep 1
+    ! calls | grep -q 'enable-linger'
+    run s linger --user rlu5
+    [ "$status" -eq 0 ]
+    ! grep -qx rlu5 /etc/rootless-docker/no-linger
+    calls | grep -q 'loginctl enable-linger rlu5'
 }
