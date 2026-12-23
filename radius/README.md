@@ -92,7 +92,15 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
      | `radius_secret` | 自己產生的一組長的隨機字串，例如 `openssl rand -base64 24`。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
    - **權限**:`wifi-radius` 資料夾只給管理員讀寫，其他人都不能存取，包含裡面的檔案和子資料夾。裡面有私鑰和密碼，`start.sh` 還會用 root 執行。容器用 root 讀檔，不需要開放給其他人。
      - 只設這個子資料夾，不要改上層 `Container`。別的服務(例如 `dns`)需要自己的資料夾可讀。
-3. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
+3. **搬映像檔**:NAS 沒有外網也能部署。在管理電腦(repo 根目錄)執行:
+   ```sh
+   bash tools/stage-image.sh --nas <NAS 的 SSH 目標> radius/images.lock
+   bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
+   ```
+   - 第一行依 `images.lock` 的 digest 在管理電腦拉下映像檔，搬到 NAS,並確認 Image ID。NAS 上已經是正確版本就跳過。
+   - 第二行只檢查，通過(結束代碼 0)才往下建立容器。
+   - `compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`,NAS 上沒有這個映像檔時不會去拉，直接失敗。版本由 `images.lock` 固定，做法見 [tools/](../tools/README.md#離線部署映像檔)。
+4. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `CLIENT_IP`:**NAS 看到的**路由器 IP。
      - 路由器和 NAS 在同一段網路：填路由器的 IP。
@@ -115,9 +123,9 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
      - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面的 `127.0.0.1` 是 NAS 自己。
      - `/share/Container/wifi-radius` 掛成唯讀，就是上一步上傳的資料夾。
      - `cap_drop`、`no-new-privileges`:只留 `start.sh` 複製設定和切換成一般使用者需要的權限。
-4. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
+5. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
    - 少填值、少憑證或少密碼時，容器會停下，紀錄寫「缺少環境變數 …」、「缺少憑證 …」或「缺少密碼檔 …」。
-5. **改路由器前先測**:用一台有線電腦假裝路由器，現在的 Wi-Fi 不受影響。
+6. **改路由器前先測**:用一台有線電腦假裝路由器，現在的 Wi-Fi 不受影響。
    - 暫時把 `CLIENT_IP` 改成這台電腦的 IP(NAS 看到的),重建容器。
    - 在這台電腦執行(需要 docker、這個 repo 和 `ca.pem`):
      ```sh
@@ -322,6 +330,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 |---|---|
 | `CONNECT.md` | 給使用者的連線步驟 |
 | `compose.yaml` | Container Station 用的容器設定。不含密碼 |
+| `images.lock` | 固定的映像檔版本(名稱、registry digest、Image ID),給 `tools/stage-image.sh`、`tools/check-images.sh` 用，不用上傳 |
 | `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |
 | `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
