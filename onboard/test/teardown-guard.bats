@@ -1,0 +1,85 @@
+#!/usr/bin/env bats
+
+FILES=(/etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/shadow /etc/group /etc/gshadow)
+EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
+       /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud /etc/sssd /etc/chrony
+       /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
+       /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser)
+TARGETS=(admin-account hostname onboard remove-tailscale time-sync verify wifi-group)
+
+wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
+
+snap() {
+    local p
+    for p in "${FILES[@]}" "${EXTRA[@]}"; do
+        if [ -e "$p" ]; then
+            find "$p" | sort | while IFS= read -r f; do
+                if [ -f "$f" ]; then sha256sum "$f"; else echo "dir $f"; fi
+            done
+        else
+            echo "missing $p"
+        fi
+    done
+    getent passwd opsadmin olduser | cut -d: -f1
+    getent group docker "$W" | cut -d: -f1
+}
+
+setup() {
+    unset G
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    G="$(mktemp -d)"
+    W="$(wifi_group)"
+    local p
+    mkdir -p "$G/orig"
+    for p in "${FILES[@]}"; do cp -a "$p" "$G/orig/$(basename "$p")"; done
+    for p in "${EXTRA[@]}"; do [ ! -e "$p" ] || printf '%s\n' "${p#/}"; done > "$G/extra.list"
+    tar -C / -cpf "$G/extra.tar" -T "$G/extra.list"
+    for p in /etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config; do printf 'guard %s\n' "$p" > "$p"; done
+    for p in /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf \
+             /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud/cloud.cfg /etc/sssd/sssd.conf \
+             /etc/chrony/chrony.conf /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d/guard.conf \
+             /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
+             /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf; do
+        mkdir -p "$(dirname "$p")"
+        printf 'guard %s\n' "$p" > "$p"
+    done
+    useradd -m -s /bin/bash opsadmin
+    useradd -m -s /bin/bash olduser
+    groupadd docker
+    groupadd "$W"
+    mv /.dockerenv /.dockerenv.guard
+    snap > "$G/before"
+}
+
+teardown() {
+    [ ! -e /.dockerenv.guard ] || mv /.dockerenv.guard /.dockerenv
+    [ -n "${G:-}" ] && [ -d "$G/orig" ] || return 0
+    local p
+    for p in "${EXTRA[@]}"; do rm -rf "$p"; done
+    [ ! -f "$G/extra.tar" ] || tar -C / -xpf "$G/extra.tar"
+    for p in "${FILES[@]}"; do [ ! -f "$G/orig/$(basename "$p")" ] || cat "$G/orig/$(basename "$p")" > "$p"; done
+    rm -rf "$G"
+}
+
+guard() {
+    run env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root bats --tap "/repo/onboard/test/$1.bats"
+    echo "$output"
+    grep -q '# skip' <<< "$output"
+    diff "$G/before" <(snap)
+    [ "$status" -eq 0 ]
+}
+
+@test "teardown 防護:清單涵蓋 onboard/test 的每個 bats" {
+    local want got
+    want="$(printf '%s\n' "${TARGETS[@]}" | sort)"
+    got="$(find /repo/onboard/test -name '*.bats' ! -name teardown-guard.bats -printf '%f\n' | sed 's/\.bats$//' | sort)"
+    [ "$want" = "$got" ]
+}
+
+@test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
+@test "teardown 防護:hostname.bats 在非容器環境不動真實檔案" { guard hostname; }
+@test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
+@test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
+@test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
+@test "teardown 防護:verify.bats 在非容器環境不動真實檔案" { guard verify; }
+@test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }
