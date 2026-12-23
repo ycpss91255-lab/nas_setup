@@ -170,12 +170,13 @@ wifi member >/dev/null || true
 wifi wrong-password >/dev/null || true
 sleep 2
 check "syslog:成功登入後重新計算，不送 err" 0 "$(syslog_log | grep -cF 'repeated login failures: [member]' || true)"
-for _ in 1 2 3 4 5 6 7; do wifi_from unknown 02:00:00:00:00:77 >/dev/null || true; done
-check "syslog:不存在的帳號用 EAP-TTLS 連續失敗 7 次，每次都記一筆" 7 "$(syslog_count 'wifi-radius: Login incorrect: [nobody] (client ' 7)"
-check "syslog:不存在的帳號連續失敗 7 次，送一筆裝置的 err" "<83> " "$(pri 'wifi-radius: repeated login failures from device: cli 02-00-00-00-00-77 count=6 within 10m (client ')"
+check "EAP-TTLS:不存在的帳號連續 7 次都是 FAILURE" "FAILURE FAILURE FAILURE FAILURE FAILURE FAILURE FAILURE " "$(for _ in 1 2 3 4 5 6 7; do wifi_from unknown 02:00:00:00:00:77; done | tr '\n' ' ')"
+syslog_count 'cli 02-00-00-00-00-77 count=6 within 10m (client ' >/dev/null
 sleep 2
-check "syslog:不存在的帳號連續失敗 7 次，裝置的 err 只有一筆" 1 "$(syslog_log | grep -cF 'repeated login failures from device: cli 02-00-00-00-00-77' || true)"
-check "syslog:不存在的帳號連續失敗 7 次，不送帳號的 err" 0 "$(syslog_log | grep -cF 'repeated login failures: [nobody]' || true)"
+unknown_log="$(syslog_log)"
+check "syslog:不存在的帳號用 EAP-TTLS 連續失敗 7 次，每次都記一筆(含裝置 MAC)" 7 "$(grep -F 'wifi-radius: Login incorrect: [nobody] (client ' <<<"$unknown_log" | grep -cF 'cli 02-00-00-00-00-77)'; true)"
+check "syslog:不存在的帳號連續失敗 7 次，送一筆裝置的 err" "<83> " "$(grep -F 'wifi-radius: repeated login failures from device: cli 02-00-00-00-00-77 count=6 within 10m (client ' <<<"$unknown_log" | grep -F 'last [nobody])' | cut -c1-4 | sort -u | tr '\n' ' ')"
+check "syslog:同一份紀錄裡裝置的 err 只有一筆、沒有帳號的 err" "1 0" "$(grep -cF 'repeated login failures from device: cli 02-00-00-00-00-77' <<<"$unknown_log"; true) $(grep -cF 'repeated login failures: [nobody]' <<<"$unknown_log"; true)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=8192k.*nr_inodes=2048" && echo yes || echo no')"
 docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
