@@ -47,9 +47,11 @@ DNSMASQ_DIR="$R/etc/NetworkManager/dnsmasq-shared.d"
 DNS_FILE="$DNSMASQ_DIR/corp-dns.conf"
 DISPATCHER="$R/etc/NetworkManager/dispatcher.d/90-lab-split"
 RUN_NFT="$R/run/lab-split.nft"
+SSHD_MAIN="$R/etc/ssh/sshd_config"
+SSHD_DIR="$R/etc/ssh/sshd_config.d"
 LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared.d/company-only.conf /usr/local/lib/lab-split/lab-split-load.sh /usr/local/lib/lab-split/lab-if.sh /usr/local/lib/lab-split/check-nft-ifaces.sh /usr/local/lib/lab-split/uplink-check.sh /usr/local/lib/lab-split/lab-split.nft.in /usr/local/sbin/lab-split-rollback /usr/local/sbin/lab-split-confirm /usr/local/sbin/lab-split-verify"
 
-KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS ROLLBACK_MIN SETTLE_SEC"
+KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS CORP_SSH_SRC ADMIN_USER ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
 
 REMOVE_RC=0; TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0; TAKEOVER=0
@@ -58,7 +60,7 @@ defaults() {
     CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53; NAS_IP=none
     LAB_MAC=""; LAB_CON=""; LAB_NET=""; LAB_LEGACY_IF=""; LAB_DHCP_CONF="$DNSMASQ_DIR/lab.conf"; LAB_IF_WAIT=30
     UPLINK_IF=wlan0; UPLINK_CON=""; UPLINK_METRIC=50; UPLINK_DNS=""; UPLINK_AVOID_NETS=none; UPLINK_DNS_PRIORITY=50; CORP_DNS_PRIORITY=200; DNS_WAIT=15
-    MARK=0x10000000; TABLE=216; GUARD_TCP_PORTS=22,111,9100; GUARD_UDP_PORTS=111,123,5353
+    MARK=0x10000000; TABLE=216; GUARD_TCP_PORTS=22,111,9100; GUARD_UDP_PORTS=111,123,5353; CORP_SSH_SRC=none; ADMIN_USER=none
     ROLLBACK_MIN=10; SETTLE_SEC=3
 }
 
@@ -122,6 +124,8 @@ validate() {
     for k in UPLINK_METRIC LAB_IF_WAIT ROLLBACK_MIN SETTLE_SEC UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT; do is_int "${!k}" || die "$k 要是數字:${!k}"; done
     is_none "$GUARD_TCP_PORTS" || each is_int GUARD_TCP_PORTS
     is_none "$GUARD_UDP_PORTS" || each is_int GUARD_UDP_PORTS
+    is_none "$CORP_SSH_SRC" || each is_cidr CORP_SSH_SRC
+    is_none "$ADMIN_USER" || [[ "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "ADMIN_USER 不合規則:$ADMIN_USER"
     [[ "${LAB_DHCP_CONF#"$R"}" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "LAB_DHCP_CONF 要是絕對路徑"
 }
 
@@ -219,10 +223,25 @@ render_failsafe() {
     printf '\t\toifname "%s" counter drop\n\t}\n}\n' "$CORP_IF"
 }
 
+nft_saddr() { if [[ "$1" == *,* ]]; then printf '{ %s }' "$(nft_list "$1")"; else printf '%s' "$1"; fi; }
+neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
+
+render_sshd() {
+    printf 'Match User %s\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' "$ADMIN_USER"
+    if is_none "$CORP_SSH_SRC"; then
+        printf 'Match User %s Address *,%s\n    DenyUsers %s\n' "$ADMIN_USER" "$(neg "$LAB_NET")" "$ADMIN_USER"
+    else
+        printf 'Match User %s Address *,%s,%s\n    DenyUsers %s\n' "$ADMIN_USER" "$(neg "$CORP_SSH_SRC")" "$(neg "$LAB_NET")" "$ADMIN_USER"
+        printf 'Match User %s Address %s,%s\n    MaxAuthTries 3\n    X11Forwarding no\n    AllowAgentForwarding no\n    AllowTcpForwarding yes\n' "$ADMIN_USER" "$CORP_SSH_SRC" "$(neg "$LAB_NET")"
+    fi
+    printf 'Match User *,!%s Address *,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$LAB_NET")"
+}
+
 render_guard() {
     printf 'table inet lab_guard\ndelete table inet lab_guard\ntable inet lab_guard {\n\tchain input {\n'
     printf '\t\ttype filter hook input priority -10; policy accept;\n'
     printf '\t\tiifname "%s" ct state established,related accept\n' "$CORP_IF"
+    is_none "$CORP_SSH_SRC" || printf '\t\tiifname "%s" ip saddr %s tcp dport 22 ct state new limit rate 10/minute burst 20 packets counter accept\n' "$CORP_IF" "$(nft_saddr "$CORP_SSH_SRC")"
     is_none "$GUARD_TCP_PORTS" || printf '\t\tiifname "%s" tcp dport { %s } counter drop\n' "$CORP_IF" "$(nft_list "$GUARD_TCP_PORTS")"
     is_none "$GUARD_UDP_PORTS" || printf '\t\tiifname "%s" udp dport { %s } counter drop\n' "$CORP_IF" "$(nft_list "$GUARD_UDP_PORTS")"
     printf '\t\tiifname "%s" ct state established,related accept\n' "$UPLINK_IF"
@@ -354,6 +373,7 @@ render_all() {
     [ -z "${2:-}" ] || render_split "$2" > "$dir/lab-split.nft"
     render_netplan > "$dir/60-lab-split.yaml"
     render_dns > "$dir/corp-dns.conf"
+    is_none "$ADMIN_USER" || render_sshd > "$dir/sshd-50-$ADMIN_USER.conf"
     render_units "$dir"
     ! grep -rq '@[A-Z_]*@' "$dir" || die "產生的檔案裡留有佔位"
 }
@@ -527,6 +547,19 @@ post_checks() {
     done < <(split "$CORP_DOMAIN")
 }
 
+install_sshd() {
+    local dst="$SSHD_DIR/50-$ADMIN_USER.conf" old="$TMPD/sshd-old.conf"
+    rm -f "$old"
+    [ ! -e "$dst" ] || cp -a "$dst" "$old"
+    put "$1" "$dst" 0644
+    if ! sshd -t -f "$SSHD_MAIN"; then
+        if [ -e "$old" ]; then cp -a "$old" "$dst"; else rm -f "$dst"; fi
+        apply_failed "sshd -t 檢查 $dst 失敗,已改回原本的 sshd 設定"
+    fi
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd
+    log "sshd:$ADMIN_USER 只用 key,只接受 ${CORP_SSH_SRC} 與 $LAB_NET;其他帳號只限 $LAB_NET"
+}
+
 cmd_here() {
     local state lab f tmp
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
@@ -596,6 +629,7 @@ cmd_here() {
     nft list table inet lab_split | grep_q "\"$lab\"" || apply_failed "lab_split 沒有用到 $lab"
     nft list table inet lab_split | grep_q "\"$UPLINK_IF\"" || apply_failed "lab_split 沒有用到 $UPLINK_IF"
     put "$tmp/corp-dns.conf" "$DNS_FILE" 0644
+    is_none "$ADMIN_USER" || install_sshd "$tmp/sshd-50-$ADMIN_USER.conf"
     trap - ERR
     systemd-run --unit=lab-split-reup --collect nmcli connection up "$LAB_CON" || warn "重新啟用 $LAB_CON 失敗,請手動執行 nmcli connection up $LAB_CON"
     log "完成。${ROLLBACK_MIN} 分鐘內驗證(check),沒問題執行 confirm,否則會自動還原"

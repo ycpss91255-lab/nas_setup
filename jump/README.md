@@ -23,7 +23,7 @@
 |---|---|---|
 | `inet lab_egress` | 開機,NetworkManager 之前 | 從 `UPLINK_IF`、`CORP_IF` 進來的轉送只放行已建立的連線;其他只看「要從 `CORP_IF` 出去」的封包:回應方向放行;舊網段拒絕;`corp_static`(`CORP_NETS`)與 `corp_dyn` 放行;其他 TCP 回 reset,其他回 admin-prohibited。`output` 另外放行 DHCP、廣播/多播、ICMPv6。只用 `CORP_IF` 這個名稱,不依賴其他網卡 |
 | `inet lab_split` | `lab-split.service`、網卡換名時 | 只看從實驗室網卡進來的轉送:已建立的連線、實驗室內互轉放行;IPv6、舊網段拒絕;往 `CORP_IF` 只放行 `corp_static` 或有 `MARK` 的封包;往 `UPLINK_IF` 放行;其他拒絕 |
-| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 擋 `GUARD_TCP_PORTS`/`GUARD_UDP_PORTS`;`UPLINK_IF` 只收已建立的連線與 DHCP 回覆;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
+| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 放行 `CORP_SSH_SRC` 的 SSH(限速),其餘擋 `GUARD_TCP_PORTS`/`GUARD_UDP_PORTS`;`UPLINK_IF` 只收已建立的連線與 DHCP 回覆;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
 
 - `lab-egress.service` 失敗時(例如規則檔壞掉)由 `OnFailure=` 啟動 `lab-egress-failsafe.service`:載入最小的 `inet lab_failsafe`,所有往 `CORP_IF` 的轉送與本機封包都丟掉(只放行 DHCP);連這個都載入失敗就把 `CORP_IF` 關掉。這時公司網段也連不到，修好後重跑 `here`:會停掉備援 unit、刪掉 `lab_failsafe`,之後 `lab_egress` 再失敗時備援仍會觸發。
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
@@ -64,6 +64,8 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
 | `GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` | 公司側入站要擋的埠,`none` = 不擋 | `22,111,9100`、`111,123,5353` |
+| `CORP_SSH_SRC` | 公司側可以 SSH 進跳板機的來源網段(逗號分隔),`lab_guard` 放行(每分鐘 10 次、burst 20),`none` = 不放行 | `none` |
+| `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
 
@@ -85,6 +87,14 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 5. 用 `systemd-run` 排 `ROLLBACK_MIN` 分鐘後自動執行 `remove`。
 6. 載入 `lab_egress`、`lab_guard`,套用 netplan,修改上行連線。
 7. 檢查預設路由經上行、fwmark 規則與 table;最多等 `DNS_WAIT` 秒,`CORP_IF` 不是預設 DNS、`UPLINK_IF` 是,而且 `CORP_IF` 仍保有 `~CORP_DOMAIN`;再載入 `lab_split`、安裝公司網域的 dnsmasq 設定、重新啟用實驗室連線。
+
+8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
+   - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
+   - 管理帳號只接受 `CORP_SSH_SRC` 與 `LAB_NET` 來的連線，其他來源拒絕。
+   - 從 `CORP_SSH_SRC` 來(不含實驗室)的連線:`MaxAuthTries 3`,關閉 X11 與 agent 轉送，允許 TCP 轉送(拿來當跳板)。
+   - 其他帳號只接受 `LAB_NET` 來的連線。
+
+   寫入後先跑 `sshd -t`,失敗就改回原本的檔案並還原整個套用;通過才 reload sshd。`remove` 不會移除這個檔案(避免管理帳號被鎖在外面)。onboard 的 `admin-account.sh` 也寫同一個檔名，之後再跑 onboard 的 `admin` 步驟會蓋掉它，要再跑一次 `here`。
 
 任一步失敗就立刻執行 `remove` 還原。驗證沒問題後在還原期限內執行:
 
