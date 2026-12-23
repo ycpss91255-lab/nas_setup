@@ -202,3 +202,25 @@ body() { cut -d' ' -f2 "$1"; }
     login "$T/old"
 }
 
+ssh_cfg() {
+    mkdir -p /root/.ssh
+    printf 'Host jump\n    HostName 127.0.0.1\n    Port %s\n    User alice\n    IdentityFile %s/other\n    IdentitiesOnly yes\nHost host-a\n    HostName 127.0.0.1\n    Port %s\n%s\nHost *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' "$PORT" "$T" "$PORT" "$1" > /root/.ssh/config
+}
+
+@test "admin-key:ssh config 的 ProxyJump 可以用" {
+    ssh_cfg '    ProxyJump jump'
+    run s rotate --host host-a --user alice --old-key "$T/old" --new-key "$T/new"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    not grep -qF "$(body "$T/old.pub")" "$AK"
+}
+
+@test "admin-key:ssh config 開了 ControlMaster、已有連線時照樣實際用 key 登入" {
+    ssh_cfg "$(printf '    ControlMaster auto\n    ControlPath %s/cm\n    ControlPersist 60' "$T")"
+    ssh -fN -i "$T/old" -o IdentitiesOnly=yes alice@host-a 3>&-
+    [ -S "$T/cm" ]
+    run s rotate --host host-a --user alice --old-key "$T/old" --new-key "$T/new"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    not grep -qF "$(body "$T/old.pub")" "$AK"
+}
