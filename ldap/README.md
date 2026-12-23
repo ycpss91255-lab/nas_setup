@@ -421,16 +421,20 @@ sudo bash install-rootless-docker.sh remove
   - 公式固定,所以「登入時才配」和「事先配」結果一樣。
   - 只動自己那一行,用 `flock` 鎖;同一個 uid 已經有**別的**範圍(例如之前手動測試留下的)或和別人重疊時不覆蓋,寫 syslog,`check --user` 列 NG。
   - `optional` 加 `timeout 10`,失敗也不會擋登入。
-  - 同時建立 `/var/lib/rootless-docker/<uid>`(0700)。
+  - 同時建立 `/var/lib/rootless-docker/<uid>`(0700),並預設開 linger(見下節)。
 - 想事先配(例如要開 linger 的帳號)用 `subid --user`。
 
 ## daemon 什麼時候啟動、linger
 
 - 不全域 enable,第一次執行 `docker` 時才 `systemctl --user enable --now docker`。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。
 - Ubuntu 的 rootlesskit(2.0.2、0.14.6)早於 2.1.0,不支援 socket activation(#65),所以不用 `.socket`。
-- **linger 只在需要時由管理員開**:`linger --user NAME`。登出後 daemon 和容器繼續跑;開機時,用過 docker(已 enable)的人會自動啟動。
-  - #65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB),每個容器另加約 9 MiB。
-  - 這和 #64 決定 2「所有使用者都開 linger」不同,改成按需求開。要全開的話,在 PR/#64 決定後再改。
+- **linger 預設開**(#64 決定 2,owner 2026-12-23 確認:使用者多半跑長時間的工作):
+  - rootless 帳號開 session 時,PAM hook 在背景執行 `loginctl enable-linger`,不等它完成,所以不會擋登入。已經開的不再呼叫,docker 群組、本機帳號不開。
+  - 登出後 daemon 和容器繼續跑;開機時,用過 docker(已 enable)的人會自動啟動,沒用過的人只有 user manager。
+  - 成本:#65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB,user manager 等約 24 MiB),每個容器另加約 9 MiB。30Gi 的 NUC 上 20 人約 9.7%。
+  - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。
+  - `remove` 不會關掉已開的 linger,要關的人用 `--off`。
+  - 推論、需在 pilot 確認:sssd 還沒起來時,開機帶起 LDAP 帳號的 user manager 是否正常(#65 未測)。
 - 沒開 linger:最後一個 session 結束時 user manager 停止,`/run/user/<uid>` 刪除,容器跟著停(#65 實測)。
 
 ## 限制
@@ -447,7 +451,7 @@ sudo bash install-rootless-docker.sh remove
 | `DOCKER_HOST` | 只有 login shell 會讀 `/etc/profile.d`;fish、非 login shell、IDE 直接連 socket 的工具要自己設 `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`。`docker` 指令本身不受影響(包裝程式會設) |
 | 限制資源 | `--memory`、`--cpus` 要 cgroup 委派;委派設定在使用者下次啟動 user manager(全部登出再登入)後生效 |
 | 連續重啟 | 60 秒內 restart 超過 3 次會 `start-limit-hit`,先 `systemctl --user reset-failed docker`(#65) |
-| 未實測 | GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager |
+| 未實測 | GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager、PAM 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 
