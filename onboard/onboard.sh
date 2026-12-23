@@ -44,6 +44,7 @@ MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=
 BIND_FILE=""; MERGE=""; PUBKEY=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
+FOLDERS_CONF="/etc/nas-folders.conf"
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -124,7 +125,7 @@ step_cmd() {
     sudo_g="$(cls SUDO)"; [ "$sudo_g" != none ] || sudo_g=""
     personal="$(cls PERSONAL "$(cfg PERSONAL homes:nas-home)")"
     shared="$(cls SHARED "$(cfg SHARED share:nas-share)")"
-    CMD=()
+    CMD=(); PRE=()
     case "$1" in
         hostname)  CMD=(onboard/hostname.sh here --name "$NAME") ;;
         admin)     CMD=(onboard/admin-account.sh here --user "$(cfg ADMIN_USER)" --pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}" --subnet "$(cfg SUBNET)")
@@ -138,7 +139,8 @@ step_cmd() {
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
-        folders)   CMD=(ldap/install-nas-folders.sh install --nas "$(cfg NAS)")
+        folders)   if [ "$shared" = none ] && grep -q '^shared[[:space:]]' "$FOLDERS_CONF" 2>/dev/null; then PRE=(ldap/remove-nas-folders.sh here); fi
+                   CMD=(ldap/install-nas-folders.sh install --nas "$(cfg NAS)")
                    if [ "$personal" != none ]; then IFS=',' read -ra _pp <<< "$personal"; for p in "${_pp[@]}"; do CMD+=(--personal "$p"); done; fi
                    if [ "$shared" != none ];   then IFS=',' read -ra _pp <<< "$shared";   for p in "${_pp[@]}"; do CMD+=(--shared "$p"); done; fi
                    CMD+=(--yes) ;;
@@ -171,8 +173,16 @@ here_main() {
         step_cmd "$s"
         if [ ${#CMD[@]} -eq 0 ]; then log "【${i}/${#todo[@]}】${s}:不用做"; continue; fi
         log "【${i}/${#todo[@]}】${s}:${CMD[0]}"
-        if [ "$DRY" -eq 1 ]; then printf '  (dry-run) bash %s\n' "${CMD[*]}"; continue; fi
+        if [ "$DRY" -eq 1 ]; then
+            [ ${#PRE[@]} -eq 0 ] || printf '  (dry-run) bash %s\n' "${PRE[*]}"
+            printf '  (dry-run) bash %s\n' "${CMD[*]}"; continue
+        fi
         rc=0
+        if [ ${#PRE[@]} -gt 0 ]; then
+            log "  先執行 ${PRE[0]}(拿掉這個類別不要的設定)"
+            bash "$ROOT/${PRE[0]}" "${PRE[@]:1}" || rc=$?
+            [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(${PRE[0]},結束碼 ${rc})。修好後加 --from ${s} 重跑"
+        fi
         if [ "$s" = ldap ] && [ -n "$WORK" ]; then
             INSTALL_ALL_SECRETS="$WORK" bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         else
