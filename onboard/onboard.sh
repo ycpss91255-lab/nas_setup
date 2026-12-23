@@ -48,7 +48,7 @@ MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=
 BIND_FILE=""; MERGE=""; PUBKEY=""; STAGE=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 FOLDERS_CONF="/etc/nas-folders.conf"
-ROOTLESS_PAM="/usr/share/pam-configs/rootless-docker"
+ROOTLESS_MARK="/usr/local/sbin/lab-rootless-docker"
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -162,7 +162,7 @@ step_cmd() {
         rootless)  if [ "$(cls ROOTLESS yes)" = yes ]; then
                        CMD=(ldap/install-rootless-docker.sh here)
                        [ -z "$STAGE" ] || [ ! -d "$STAGE/rootless" ] || CMD+=(--stage "$STAGE/rootless")
-                   elif [ -f "$ROOTLESS_PAM" ]; then
+                   elif [ -e "$ROOTLESS_MARK" ]; then
                        CMD=(ldap/install-rootless-docker.sh remove)
                    fi ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;

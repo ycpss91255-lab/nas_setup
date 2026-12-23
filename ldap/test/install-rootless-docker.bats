@@ -198,6 +198,7 @@ s() { bash "$S" "$@"; }
 }
 
 @test "rootless:check 在 rootful socket 有額外 ACL 時失敗" {
+    gpasswd -d rladm docker >/dev/null
     s here
     run s check
     echo "$output"
@@ -209,6 +210,7 @@ s() { bash "$S" "$@"; }
 }
 
 @test "rootless:check --user 確認帳號碰不到 rootful socket" {
+    gpasswd -d rladm docker >/dev/null
     s here
     s subid --user rlu5
     run s check --user rlu5
@@ -221,6 +223,7 @@ s() { bash "$S" "$@"; }
 }
 
 @test "rootless:check --user 在使用者 daemon 有回應時確認是 rootless" {
+    gpasswd -d rladm docker >/dev/null
     s here
     s subid --user rlu5
     install -d -m700 -o rlu5 /run/user/1000005
@@ -359,6 +362,7 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
 }
 
 @test "rootless:check --user 在 runuser 失敗時列 NG(#242 M7)" {
+    gpasswd -d rladm docker >/dev/null
     s here
     s subid --user rlu5
     stub runuser 'exit 1'
@@ -386,6 +390,7 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
 }
 
 @test "rootless:check 在 rootful socket 不是 root:docker 660、或 LDAP 帳號在 docker 群組時失敗(#242 H2)" {
+    gpasswd -d rladm docker >/dev/null
     s here
     run s check
     [ "$status" -eq 0 ]

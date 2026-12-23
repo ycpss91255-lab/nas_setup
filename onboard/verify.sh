@@ -282,7 +282,7 @@ check_docker() {
 check_rootless() {
     local line args=(check) rc=0 out
     if [ "$ROOTLESS" = no ]; then
-        if [ -f /usr/share/pam-configs/rootless-docker ]; then ng "這台不應該有 rootless docker 的設定(/usr/share/pam-configs/rootless-docker)"
+        if [ -e /usr/local/sbin/lab-rootless-docker ]; then ng "這台不應該有 rootless docker 的設定(/usr/local/sbin/lab-rootless-docker)"
         else ok "這台沒有 rootless docker 的設定"; fi
         return
     fi
