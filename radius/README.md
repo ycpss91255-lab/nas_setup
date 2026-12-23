@@ -187,7 +187,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
 - 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 CONNECT.md,換 CA 時要一起改。
 - 給使用者的說明不寫 MAC 白名單步驟，連不上就找管理員。
-- Windows 11 可以只填 SHA-1 指紋，不用匯入 CA;Windows 10 要用 `certutil` 匯入，在控制台設定。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
+- Windows 11 和 Windows 10 都要先用 `certutil` 匯入 CA:Windows 11 只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。Windows 11 再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱;Windows 10 在控制台設定。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
 
 ### Apple 描述檔
 
@@ -220,7 +220,8 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
 | Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1);刪除設定:`nmcli connection delete lab-wifi` |
-| Android、iPhone / iPad、Windows、macOS | 未實測，步驟依官方文件整理 |
+| Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
+| Android、iPhone / iPad、Windows 10、macOS | 未實測，步驟依官方文件整理 |
 
 CONNECT.md 各系統步驟的參考:
 
