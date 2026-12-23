@@ -215,3 +215,85 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$status" -eq 2 ]
     [[ "$output" == *"步驟都完成"* ]]
 }
+
+@test "onboard here:個人與共用資料夾都是 none 時不呼叫 install,有設定時移除" {
+    mkdir -p "$R/ldap"; printf '#!/bin/bash\necho "ldap/remove-nas-folders.sh $*" >> %s/log/steps\n' "$T" > "$R/ldap/remove-nas-folders.sh"
+    printf 'CLASS_bare_ALLOW=grp-a\nCLASS_bare_SUDO=grp-a\nCLASS_bare_PERSONAL=none\nCLASS_bare_SHARED=none\n' >> "$T/onboard.conf"
+    run h --class bare --from folders --until folders
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/steps" ]
+    printf 'personal homes nas-home\n' > /etc/nas-folders.conf
+    run h --class bare --from folders --until folders
+    rm -f /etc/nas-folders.conf
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/remove-nas-folders.sh " ]
+}
+
+@test "onboard here:個人與共用資料夾都是 none 時驗證帶 --no-folders" {
+    printf 'CLASS_bare_ALLOW=grp-a\nCLASS_bare_SUDO=grp-a\nCLASS_bare_PERSONAL=none\nCLASS_bare_SHARED=none\n' >> "$T/onboard.conf"
+    run h --class bare --from verify
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-folders'
+}
+
+@test "onboard:SSH 連線本身走 tailscale 時停止,不執行任何步驟" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 100.101.102.103 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"tailscale"* ]]
+    ! calls | grep -q 'onboard/onboard.sh here'
+}
+
+@test "onboard:SSH 連線走 tailscale0 網卡時也停止" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) printf "192.0.2.21\n5: tailscale0    inet 192.0.2.21/32\n" ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
+    [ "$status" -ne 0 ]
+    ! calls | grep -q 'onboard/onboard.sh here'
+}
+
+@test "onboard:遠端模式不認得的步驟時不連線" {
+    stub ssh
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --skip nosuch
+    [ "$status" -ne 0 ]
+    ! calls | grep -q ssh
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --from verify --until hostname
+    [ "$status" -ne 0 ]
+    ! calls | grep -q ssh
+}
+
+@test "onboard:密碼檔權限不是 600 時停止" {
+    printf 'pw\n' > "$T/bind"; chmod 644 "$T/bind"
+    stub ssh
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --bind-pw-file "$T/bind"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"600"* ]]
+    ! calls | grep -q ssh
+}
+
+@test "onboard:複製的 tar 不含設定檔與密碼檔,密碼只送到要做 ldap 的那一段" {
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+    printf 'x\n' > "$R/onboard/onboard.conf"; printf 'x\n' > "$R/onboard/a.pw"
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --bind-pw-file "$T/bind"
+    echo "$output"
+    ! grep -q 'onboard/onboard.conf' "$T/tarlist"
+    ! grep -q 'a.pw' "$T/tarlist"
+    [ "$(calls | grep -c 'cat > /tmp/onboard.rd/bind')" -eq 1 ]
+    calls | grep 'installer@' | grep -vq 'cat > /tmp/onboard.rd/bind'
+    ! calls | grep 'installer@' | grep -q 'cat > /tmp/onboard.rd/bind'
+}
+
+@test "onboard:沒有做到 verify 時不做電腦端的管理帳號檢查" {
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --until ldap
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! calls | grep -q 'PubkeyAuthentication=no'
+}
+
+@test "onboard here:不是 root 時停止" {
+    run su nobody -s /bin/bash -c "ONBOARD_ROOT=$R bash /repo/onboard/onboard.sh here --config $T/onboard.conf --class cluster --name node-01"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root"* ]]
+}

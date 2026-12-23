@@ -6,12 +6,12 @@ setup() {
     common_setup
     cp -a /etc/sudoers "$T/sudoers.orig"
     printf 'root ALL=(ALL:ALL) ALL\n%%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > /etc/sudoers
-    rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf
+    rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
     useradd -m -s /bin/bash opsadmin
 }
 teardown() {
     cat "$T/sudoers.orig" > /etc/sudoers
-    rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf
+    rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
     userdel -r opsadmin 2>/dev/null || true
     userdel -r olduser 2>/dev/null || true
     common_teardown
@@ -103,4 +103,48 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"共用資料夾"* ]]
+}
+
+@test "verify audit:網段外的連線接受密碼時也列為問題" {
+    useradd -m -s /bin/bash olduser
+    echo 'olduser:Pw-123456' | chpasswd
+    printf 'PasswordAuthentication no\nMatch Address 198.51.100.0/24\n    PasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/05-test.conf
+    run a
+    rm -f /etc/ssh/sshd_config.d/05-test.conf
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"olduser"* ]]
+}
+
+@test "verify audit:Defaults !authenticate 列為問題" {
+    printf 'Defaults !authenticate\n' > /etc/sudoers.d/90-test
+    run a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"authenticate"* ]]
+}
+
+@test "verify audit:User_Alias 展開後檢查" {
+    printf 'User_Alias OPS = opsadmin, ghostuser\nOPS ALL=(ALL) ALL\n' > /etc/sudoers.d/90-test
+    run a
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ghostuser"* ]]
+}
+
+@test "verify audit:跟著 #include 與 @includedir 讀" {
+    mkdir -p "$T/inc"
+    printf 'ghostuser ALL=(ALL) ALL\n' > "$T/inc/extra"
+    printf '#includedir %s/inc\n' "$T" >> /etc/sudoers
+    run a
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ghostuser"* ]]
+}
+
+@test "verify:個人與共用資料夾都不掛時,沒有 NAS 資料夾算通過" {
+    stub findmnt 'exit 1'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-folders \
+        --skip hostname,admin,tailscale,timesync,ldap,docker,syslog,audit
+    echo "$output"
+    [ "$status" -eq 0 ]
 }

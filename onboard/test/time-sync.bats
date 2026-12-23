@@ -58,6 +58,7 @@ chrony_box() {
     f=/etc/systemd/timesyncd.conf.d/zz-nas.conf
     grep -qx 'NTP=192.0.2.10' "$f"
     grep -qx 'FallbackNTP=192.0.2.10' "$f"
+    grep -qx 'NTP=' "$f"
     [ "$(ls /etc/systemd/timesyncd.conf.d/*.conf | sort | tail -1)" = "$f" ]
     calls | grep -q 'systemctl restart systemd-timesyncd'
 }
@@ -91,4 +92,38 @@ chrony_box() {
     chrony_box
     run s here --server 'x;rm'
     [ "$status" -ne 0 ]
+}
+
+@test "time-sync:timesyncd 的 drop-in 先清空 NTP、FallbackNTP 再設成 NAS" {
+    mkdir -p /etc/systemd/timesyncd.conf.d
+    run s here --server 192.0.2.10 --impl timesyncd
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/systemd/timesyncd.conf.d/zz-nas.conf)" = "$(printf '[Time]\nNTP=\nNTP=192.0.2.10\nFallbackNTP=\nFallbackNTP=192.0.2.10')" ]
+}
+
+@test "time-sync:timesyncd check 用實際生效的來源清單判斷" {
+    mkdir -p /etc/systemd/timesyncd.conf.d
+    s here --server 192.0.2.10 --impl timesyncd
+    stub timedatectl 'case "$1" in show-timesync) printf "SystemNTPServers=192.0.2.10\nFallbackNTPServers=192.0.2.10\nLinkNTPServers=\nServerAddress=192.0.2.10\n" ;; show) echo yes ;; esac'
+    run s check --server 192.0.2.10 --impl timesyncd
+    echo "$output"
+    [ "$status" -eq 0 ]
+    stub timedatectl 'case "$1" in show-timesync) printf "SystemNTPServers=192.0.2.10 ntp.example.org\nFallbackNTPServers=192.0.2.10\nLinkNTPServers=\nServerAddress=192.0.2.10\n" ;; show) echo yes ;; esac'
+    run s check --server 192.0.2.10 --impl timesyncd
+    [ "$status" -ne 0 ]
+    stub timedatectl 'case "$1" in show-timesync) printf "SystemNTPServers=192.0.2.10\nFallbackNTPServers=192.0.2.10\nLinkNTPServers=192.0.2.99\nServerAddress=192.0.2.10\n" ;; show) echo yes ;; esac'
+    run s check --server 192.0.2.10 --impl timesyncd
+    [ "$status" -ne 0 ]
+}
+
+@test "time-sync:chrony confdir 裡的來源也停用,sourcedir 寫在 confdir 也接受" {
+    chrony_box
+    printf 'confdir /etc/chrony/conf.d\n' > /etc/chrony/chrony.conf
+    mkdir -p /etc/chrony/conf.d
+    printf 'sourcedir /etc/chrony/sources.d\npool ntp.example.org iburst\n' > /etc/chrony/conf.d/10-pool.conf
+    run s here --server 192.0.2.10
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -Eq '^pool[[:space:]]' /etc/chrony/conf.d/10-pool.conf
+    ls /etc/chrony/conf.d/10-pool.conf.bak-* >/dev/null
 }

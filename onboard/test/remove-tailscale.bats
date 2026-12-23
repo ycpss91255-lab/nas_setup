@@ -25,17 +25,18 @@ installed() {
     ! calls | grep -q apt-get
 }
 
-@test "remove-tailscale:移除套件,套件來源與狀態留備份" {
+@test "remove-tailscale:移除套件,套件來源留備份,節點金鑰刪除" {
     installed
     run s here
     [ "$status" -eq 0 ]
     calls | grep -q 'tailscale down'
     calls | grep -q 'systemctl disable --now tailscaled'
-    calls | grep -q 'apt-get purge -y tailscale'
     [ ! -e /etc/apt/sources.list.d/tailscale.list ]
     ls /etc/apt/sources.list.d/tailscale.list.bak-* >/dev/null
     [ ! -e /var/lib/tailscale ]
-    ls -d /var/lib/tailscale.bak-* >/dev/null
+    ! ls -d /var/lib/tailscale.bak-* 2>/dev/null
+    calls | grep -q 'DPkg::Lock::Timeout=120'
+    calls | grep -q 'apt-get .*purge -y tailscale' 
 }
 
 @test "remove-tailscale:--dry-run 不改任何東西" {

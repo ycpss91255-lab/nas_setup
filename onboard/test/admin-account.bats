@@ -108,3 +108,55 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     run s check --user opsadmin --subnet 192.0.2.0/24
     [ "$status" -eq 0 ]
 }
+
+@test "admin-account:全域 AllowUsers 擋掉管理帳號時失敗" {
+    printf 'AllowUsers someone\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"AllowUsers"* ]]
+}
+
+@test "admin-account:AllowUsers 有包含管理帳號時通過" {
+    printf 'AllowUsers someone opsadmin\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "admin-account:AllowGroups 不含管理帳號的群組時失敗" {
+    printf 'AllowGroups nobodygroup\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"AllowGroups"* ]]
+}
+
+@test "admin-account:DenyGroups 擋到管理帳號的群組時失敗" {
+    printf 'DenyGroups sudo\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DenyGroups"* ]]
+}
+
+@test "admin-account:DenyUsers 只有名稱相近的帳號時不算擋到" {
+    printf 'DenyUsers opsadmin-old\n' > /etc/ssh/sshd_config.d/10-test.conf
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "admin-account:網段不是網路位址或是 /0 時拒絕" {
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.5/24
+    [ "$status" -ne 0 ]
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 0.0.0.0/0
+    [ "$status" -ne 0 ]
+}
+
+@test "admin-account:sshd -t 失敗時還原成這次執行前的內容,不是更早的備份" {
+    printf 'Match User opsadmin\n    PasswordAuthentication no\n' > /etc/ssh/sshd_config.d/50-opsadmin.conf
+    printf 'old\n' > "/etc/ssh/sshd_config.d/50-opsadmin.conf.bak-$(date +%Y%m%d)"
+    printf '#!/bin/bash\nif [ "$1" = -t ]; then n=$(cat %s/n 2>/dev/null || echo 0); echo $((n+1)) > %s/n; [ "$n" -ge 1 ] && exit 1; fi\nexec /usr/sbin/sshd "$@"\n' "$T" "$T" > "$T/bin/sshd"; chmod +x "$T/bin/sshd"
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    [ "$(cat /etc/ssh/sshd_config.d/50-opsadmin.conf)" = "$(printf 'Match User opsadmin\n    PasswordAuthentication no')" ]
+}
