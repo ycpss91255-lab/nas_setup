@@ -216,3 +216,28 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [ "$status" -ne 0 ]
     [[ "$output" == *"ACL"* ]]
 }
+
+@test "verify:rootful socket 的群組不是 docker 時列為問題" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    chown root:root /run/docker.sock; chmod 660 /run/docker.sock
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
+    rm -f /run/docker.sock
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root:root"* ]]
+}
+
+@test "verify:LDAP 範圍的帳號在本機 docker 群組時列為問題" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    getent group docker >/dev/null || groupadd docker
+    chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
+    useradd -M -u 1000009 vldap
+    usermod -aG docker vldap
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
+    rm -f /run/docker.sock; userdel vldap
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"vldap"* ]]
+}

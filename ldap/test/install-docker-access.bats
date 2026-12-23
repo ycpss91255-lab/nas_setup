@@ -15,6 +15,7 @@ setup() {
     socket_systemctl
 }
 teardown() {
+    unset FAKE_NO_LISTEN FAKE_DROPIN_PATHS FAKE_RELOAD_RC
     rm -rf /etc/systemd/system/docker.socket.d /run/docker.sock
     common_teardown
 }
@@ -33,7 +34,7 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     run bash "$S" install --remove --group labusers --yes
     [ "$status" -ne 0 ]
     [ ! -f "$DROPIN" ]
-    ! acl_has 1000000
+    ! acl_has 1000000 || false
 }
 
 @test "docker-access:remove 刪掉 drop-in 和 ACL" {
@@ -42,7 +43,7 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     run bash "$S" remove --yes
     [ "$status" -eq 0 ]
     [ ! -f "$DROPIN" ]
-    ! acl_has 1000000
+    ! acl_has 1000000 || false
 }
 
 @test "docker-access:ACL 拿不掉時 remove 失敗並保留 drop-in(#127)" {
@@ -59,7 +60,7 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     setfacl -m g:1000000:rw /run/docker.sock
     run bash "$S" remove --yes
     [ "$status" -eq 0 ]
-    ! acl_has 1000000
+    ! acl_has 1000000 || false
     [ "$(getfacl -cpn /run/docker.sock | grep -c '^\(user\|group\):[^:]')" -eq 0 ]
 }
 
@@ -81,3 +82,37 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     grep -q 'g:1000000:rw' "$DROPIN"
 }
 
+
+@test "docker-access:systemctl 讀不到 socket 路徑時用 /run/docker.sock,ACL 一樣拿掉" {
+    bash "$S" install --group labusers --yes
+    export FAKE_NO_LISTEN=1
+    run bash "$S" remove --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! acl_has 1000000 || false
+    [ ! -f "$DROPIN" ]
+}
+
+@test "docker-access:getfacl 失敗時 remove 失敗並保留 drop-in" {
+    bash "$S" install --group labusers --yes
+    stub getfacl 'exit 1'
+    run bash "$S" remove --yes
+    [ "$status" -ne 0 ]
+    [ -f "$DROPIN" ]
+}
+
+@test "docker-access:drop-in 已刪但 systemd 還載入著時 remove 重新 daemon-reload" {
+    export FAKE_DROPIN_PATHS="$DROPIN"
+    run bash "$S" remove --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'systemctl daemon-reload'
+}
+
+@test "docker-access:daemon-reload 失敗時 remove 失敗" {
+    bash "$S" install --group labusers --yes
+    export FAKE_RELOAD_RC=1
+    run bash "$S" remove --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"已移除"* ]]
+}

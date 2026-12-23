@@ -87,7 +87,7 @@ s() { bash "$S" "$@"; }
     echo "$output"
     [ "$status" -eq 0 ]
     calls | grep -q "apt-get .*install.* $T/stage/docker-ce-rootless-extras_29.1.3-1~ubuntu.24.04~noble_amd64.deb"
-    ! calls | grep -q 'install.* rootlesskit'
+    ! calls | grep -q 'install.* rootlesskit' || false
 }
 
 @test "rootless:/usr/local/bin/docker 已經是別的檔案時停止" {
@@ -114,7 +114,7 @@ s() { bash "$S" "$@"; }
     grep -qx '1002247:2147259392:65536' /etc/subuid
     run s subid --user rlover
     [ "$status" -ne 0 ]
-    ! grep -q '^1002248:' /etc/subuid
+    ! grep -q '^1002248:' /etc/subuid || false
 }
 
 @test "rootless:subid 不覆蓋同一個 uid 已有的其他範圍,也不配和別人重疊的範圍" {
@@ -125,7 +125,7 @@ s() { bash "$S" "$@"; }
     printf 'someone:2000390000:10000\n' > /etc/subuid; : > /etc/subgid
     run s subid --user rlu6
     [ "$status" -ne 0 ]
-    ! grep -q '^1000006:' /etc/subuid
+    ! grep -q '^1000006:' /etc/subuid || false
 }
 
 @test "rootless:本機帳號(uid 不在 LDAP 範圍)不配" {
@@ -152,9 +152,9 @@ s() { bash "$S" "$@"; }
     s subid --user rlu5
     s subid --user rladm
     runuser -u rlu5 -- bash "$SELFDST" eligible
-    ! runuser -u rlu6 -- bash "$SELFDST" eligible
-    ! runuser -u rladm -- bash "$SELFDST" eligible
-    ! runuser -u rllocal -- bash "$SELFDST" eligible
+    ! runuser -u rlu6 -- bash "$SELFDST" eligible || false
+    ! runuser -u rladm -- bash "$SELFDST" eligible || false
+    ! runuser -u rllocal -- bash "$SELFDST" eligible || false
 }
 
 @test "rootless:docker 指令對 rootless 帳號指向自己的 socket,第一次用時啟動 daemon;docker 群組照舊" {
@@ -247,7 +247,7 @@ s() { bash "$S" "$@"; }
     echo "$output"
     [ "$status" -eq 0 ]
     [ ! -e "$UNIT" ]; [ ! -e "$PROFILE" ]; [ ! -e "$PAMP" ]; [ ! -e "$DELEGATE" ]; [ ! -e "$WRAP" ]; [ ! -e "$SELFDST" ]
-    ! grep -q lab-rootless-docker /etc/pam.d/common-session
+    ! grep -q lab-rootless-docker /etc/pam.d/common-session || false
     grep -q '^1000005:' /etc/subuid
     [ -d /var/lib/rootless-docker/1000005 ]
     [ -x /usr/bin/docker ]
@@ -263,7 +263,7 @@ s() { bash "$S" "$@"; }
     calls | grep -q 'loginctl disable-linger rlu5'
     run s linger --user rladm
     [ "$status" -ne 0 ]
-    ! calls | grep -q 'enable-linger rladm'
+    ! calls | grep -q 'enable-linger rladm' || false
 }
 
 @test "rootless:remote 需要 --host" {
@@ -294,7 +294,7 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     mkdir -p /var/lib/systemd/linger; : > /var/lib/systemd/linger/rlu5
     PAM_TYPE=open_session PAM_USER=rlu5 s pam
     sleep 1
-    ! calls | grep -q 'enable-linger'
+    ! calls | grep -q 'enable-linger' || false
 }
 
 @test "rootless:linger --off 之後 PAM 不再自動開,linger 再開時恢復" {
@@ -304,9 +304,9 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     grep -qx rlu5 /etc/rootless-docker/no-linger
     PAM_TYPE=open_session PAM_USER=rlu5 s pam
     sleep 1
-    ! calls | grep -q 'enable-linger'
+    ! calls | grep -q 'enable-linger' || false
     run s linger --user rlu5
     [ "$status" -eq 0 ]
-    ! grep -qx rlu5 /etc/rootless-docker/no-linger
+    ! grep -qx rlu5 /etc/rootless-docker/no-linger || false
     calls | grep -q 'loginctl enable-linger rlu5'
 }

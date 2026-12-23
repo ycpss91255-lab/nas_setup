@@ -86,8 +86,8 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster --bind-pw-file "$T/bind"
     [ "$status" -eq 0 ]
     grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 'secrets=s3cret-pw'
-    ! grep -v '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 's3cret-pw'
-    ! grep 's3cret-pw' "$T/log/steps" | sed 's/secrets=.*//' | grep -q 's3cret-pw'
+    ! grep -v '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 's3cret-pw' || false
+    ! grep 's3cret-pw' "$T/log/steps" | sed 's/secrets=.*//' | grep -q 's3cret-pw' || false
 }
 
 @test "onboard here:設定檔有不合格式的行時停止" {
@@ -111,10 +111,10 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     grep -q -- '--allow-groups grp-a --sudo-groups grp-a' "$T/log/steps"
     grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--personal homes:nas-home'
-    ! grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--shared'
+    ! grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--shared' || false
     grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
-    ! grep -q '^ldap/install-docker-access.sh install' "$T/log/steps"
-    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps"
+    ! grep -q '^ldap/install-docker-access.sh install' "$T/log/steps" || false
+    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps" || false
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--rootless no'
 }
 
@@ -158,7 +158,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --bind-pw-file "$T/bind"
     echo "$output"
-    ! calls | grep -q 's3cret-pw'
+    ! calls | grep -q 's3cret-pw' || false
     calls | grep -q 'onboard/onboard.sh here'
     calls | grep 'onboard/onboard.sh here' | grep -q -- '--class cluster'
     calls | grep -q 'rm -rf /tmp/onboard.rd'
@@ -168,7 +168,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     stub ssh
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --dry-run
     [ "$status" -eq 0 ]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
 }
 
 @test "onboard:shellcheck 沒有警告" {
@@ -269,24 +269,24 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"tailscale"* ]]
-    ! calls | grep -q 'onboard/onboard.sh here'
+    ! calls | grep -q 'onboard/onboard.sh here' || false
 }
 
 @test "onboard:SSH 連線走 tailscale0 網卡時也停止" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) printf "192.0.2.21\n5: tailscale0    inet 192.0.2.21/32\n" ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
     [ "$status" -ne 0 ]
-    ! calls | grep -q 'onboard/onboard.sh here'
+    ! calls | grep -q 'onboard/onboard.sh here' || false
 }
 
 @test "onboard:遠端模式不認得的步驟時不連線" {
     stub ssh
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --skip nosuch
     [ "$status" -ne 0 ]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --from verify --until hostname
     [ "$status" -ne 0 ]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
 }
 
 @test "onboard:密碼檔權限不是 600 時停止" {
@@ -295,7 +295,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --bind-pw-file "$T/bind"
     [ "$status" -ne 0 ]
     [[ "$output" == *"600"* ]]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
 }
 
 @test "onboard:複製的 tar 不含設定檔與密碼檔,密碼只送到要做 ldap 的那一段" {
@@ -304,11 +304,11 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --bind-pw-file "$T/bind"
     echo "$output"
-    ! grep -q 'onboard/onboard.conf' "$T/tarlist"
-    ! grep -q 'a.pw' "$T/tarlist"
+    ! grep -q 'onboard/onboard.conf' "$T/tarlist" || false
+    ! grep -q 'a.pw' "$T/tarlist" || false
     [ "$(calls | grep -c 'cat > /tmp/onboard.rd/bind')" -eq 1 ]
     calls | grep 'installer@' | grep -vq 'cat > /tmp/onboard.rd/bind'
-    ! calls | grep 'installer@' | grep -q 'cat > /tmp/onboard.rd/bind'
+    ! calls | grep 'installer@' | grep -q 'cat > /tmp/onboard.rd/bind' || false
 }
 
 @test "onboard:沒有做到 verify 時不做電腦端的管理帳號檢查" {
@@ -316,7 +316,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --until ldap
     echo "$output"
     [ "$status" -eq 0 ]
-    ! calls | grep -q 'PubkeyAuthentication=no'
+    ! calls | grep -q 'PubkeyAuthentication=no' || false
 }
 
 @test "onboard here:不是 root 時停止" {
@@ -341,7 +341,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
     run h --class cluster --from monitor
     [ "$status" -eq 0 ]
-    ! grep -q install-gpu-exporter "$T/log/steps"
+    ! grep -q install-gpu-exporter "$T/log/steps" || false
 }
 
 @test "onboard here:有預先存好的 node-exporter 映像檔時先 docker load" {
@@ -429,7 +429,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [ "$status" -ne 0 ]
     [[ "$output" == *"MODE=remote"* ]]
     [ ! -e "$T/sourced" ]
-    ! calls | grep -q 'onboard/onboard.sh here'
+    ! calls | grep -q 'onboard/onboard.sh here' || false
 }
 
 @test "onboard:電腦端 pull 改到既有的 tag 時,save 後改回原本的映像檔" {
@@ -452,7 +452,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"amd64"* ]]
-    ! grep -q install-node-exporter "$T/log/steps"
+    ! grep -q install-node-exporter "$T/log/steps" || false
 }
 
 @test "onboard here:載入的映像檔架構正確時繼續" {
