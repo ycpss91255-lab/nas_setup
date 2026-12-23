@@ -22,6 +22,7 @@ usage() {
   --name HOSTNAME      主機名稱
   --skip LIST          跳過的步驟,逗號分隔
   --from STEP          從這一步開始
+  --until STEP         做到這一步為止
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
@@ -39,8 +40,8 @@ log()  { echo "==> $*"; }
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
-MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""
-BIND_FILE=""; MERGE=""; PUBKEY=""; DRY=0; WORK=""
+MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
+BIND_FILE=""; MERGE=""; PUBKEY=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 
@@ -58,6 +59,7 @@ parse() {
             --name)          NAME="${2:?}"; shift 2 ;;
             --skip)          SKIP_ARG="${2:-}"; shift 2 ;;
             --from)          FROM="${2:?}"; shift 2 ;;
+            --until)         UNTIL="${2:?}"; shift 2 ;;
             --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
@@ -99,7 +101,9 @@ skip_set() {
         [ -n "$s" ] || continue
         [[ " ${STEPS[*]} " == *" $s "* ]] || die "不認得的步驟:$s(可用:${STEPS[*]})"
     done
-    if [ -n "$FROM" ]; then [[ " ${STEPS[*]} " == *" $FROM "* ]] || die "不認得的步驟:$FROM(可用:${STEPS[*]})"; fi
+    for s in "$FROM" "$UNTIL"; do
+        [ -z "$s" ] || [[ " ${STEPS[*]} " == *" $s "* ]] || die "不認得的步驟:$s(可用:${STEPS[*]})"
+    done
     printf '%s' "$all"
 }
 
@@ -110,8 +114,8 @@ selected_steps() {
     for s in "${STEPS[@]}"; do
         [ "$s" = "$FROM" ] && started=1
         [ "$started" -eq 1 ] || continue
-        [[ "$skip" == *",$s,"* ]] && continue
-        echo "$s"
+        [[ "$skip" == *",$s,"* ]] || echo "$s"
+        [ "$s" != "$UNTIL" ] || break
     done
 }
 
@@ -179,42 +183,66 @@ here_main() {
     log "完成:$(hostname)"
 }
 
+step_index() { local i; for i in "${!STEPS[@]}"; do [ "${STEPS[$i]}" = "$1" ] && { echo "$i"; return; }; done; echo -1; }
+
+run_phase() {
+    local target="$1" from="$2" until="$3" key="$4" rd
+    SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=600)
+    [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    rd="$(ssh "${SSH_OPTS[@]}" "$target" 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
+    [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
+    PHASE_TARGET="$target"; PHASE_DIR="$rd"
+    log "複製腳本到 ${target}:${rd}"
+    tar -C "$ROOT" -cf - onboard ldap syslog monitor/client | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
+    ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
+    local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
+    if [ -n "$BIND_FILE" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
+    [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
+    [ -z "$from" ] || args+=(--from "$from")
+    [ -z "$until" ] || args+=(--until "$until")
+    [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
+    log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
+    local rc=0
+    ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
+    phase_cleanup
+    [ "$rc" -eq 0 ] || die "${HOST} 上線沒有完成,看上面的訊息"
+}
+
+phase_cleanup() {
+    [ -n "${PHASE_DIR:-}" ] || return 0
+    ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -rf $PHASE_DIR" </dev/null >/dev/null 2>&1 || true
+    ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
+    PHASE_DIR=""
+}
+
 remote_main() {
     [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
     load_config
     mapfile -t todo < <(selected_steps)
-    local admin key ident target
-    admin="$(cfg ADMIN_USER)"
+    local admin key login
+    admin="$(cfg ADMIN_USER)"; IDENT="$(cfg SSH_IDENTITY)"
     key="$(home_path "$(cfg ADMIN_PUBKEY)")"
     [ -r "$key" ] || die "讀不到 ADMIN_PUBKEY:$key"
     [ -z "$BIND_FILE" ] || [ -r "$BIND_FILE" ] || die "讀不到 --bind-pw-file:$BIND_FILE"
-    target="${LOGIN:-$admin}@${HOST}"
+    login="${LOGIN:-$admin}"
+    local ai fx ui split=0
+    ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${UNTIL:-verify}")"
+    [ "$login" = "$admin" ] || [ "$fx" -gt "$ai" ] || [ "$ui" -le "$ai" ] || split=1
     if [ "$DRY" -eq 1 ]; then
-        log "會用 ${target} 登入 ${HOST},依序執行:${todo[*]}"
+        if [ "$split" -eq 1 ]; then log "會用 ${login} 登入 ${HOST} 做到 admin,再用 ${admin} 做其餘步驟:${todo[*]}"
+        else log "會用 ${login} 登入 ${HOST},依序執行:${todo[*]}"; fi
         return 0
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
-    SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm" -o ControlPersist=600)
-    ident="$(cfg SSH_IDENTITY)"
-    [ -z "$ident" ] || SSH_OPTS+=(-i "$(home_path "$ident")" -o IdentitiesOnly=yes)
-    r() { ssh "${SSH_OPTS[@]}" "$target" "$@"; }
-    local rd
-    rd="$(r 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
-    [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
-    REMOTE_DIR="$rd"
-    trap 'r "rm -rf $REMOTE_DIR" </dev/null >/dev/null 2>&1 || true; ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true; cleanup' EXIT
-    log "複製腳本到 ${target}:${rd}"
-    tar -C "$ROOT" -cf - onboard ldap syslog monitor/client | r "tar -xf - -C $rd" || die "複製腳本失敗"
-    r "cat > $rd/onboard.conf" < "$CONFIG"
-    r "cat > $rd/admin.pub" < "$key"
-    local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
-    if [ -n "$BIND_FILE" ]; then r "cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
-    [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
-    [ -z "$FROM" ] || args+=(--from "$FROM")
-    [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
-    log "在 ${HOST} 上執行(sudo 會問 ${LOGIN:-$admin} 的密碼)"
-    ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || die "${HOST} 上線沒有完成,看上面的訊息"
-    client_checks "$admin" "$ident"
+    trap 'phase_cleanup; cleanup' EXIT
+    if [ "$split" -eq 1 ]; then
+        run_phase "${login}@${HOST}" "$FROM" admin "$key"
+        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key"
+    else
+        run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key"
+    fi
+    client_checks "$admin" "$IDENT"
 }
 
 client_checks() {
