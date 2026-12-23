@@ -1,27 +1,48 @@
 #!/usr/bin/env bats
 
+LINKS="/opt/wifi:opt-wifi /etc/freeradius:etc-freeradius /run/wifi-radius:run-wifi-radius"
+
 setup() {
+    [ -f "${RADIUS_TEST_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡跑"
+    local link
+    for link in $LINKS; do
+        [ ! -e "${link%%:*}" ] && [ ! -L "${link%%:*}" ] || skip "${link%%:*} 已經存在，不動它"
+    done
     T="$(mktemp -d)"
     export T
-    mkdir -p /opt/wifi /etc/freeradius/sites-enabled /etc/freeradius/mods-enabled /etc/freeradius/policy.d "$T/bin"
+    mkdir -p "$T/bin"
+    for link in $LINKS; do
+        mkdir -p "$T/root/${link#*:}"
+        ln -s "$T/root/${link#*:}" "${link%%:*}"
+    done
+    mkdir -p /etc/freeradius/sites-enabled /etc/freeradius/mods-enabled /etc/freeradius/policy.d
     cp -r /repo/radius/conf/. /opt/wifi/
     mkdir /opt/wifi/certs /opt/wifi/secrets
     for f in ca.pem server.pem server.key; do echo test > "/opt/wifi/certs/$f"; done
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
     echo 'auth = no' > /etc/freeradius/radiusd.conf
-    mkdir -p /usr/share/zoneinfo/Asia
-    touch /usr/share/zoneinfo/Asia/Taipei
+    [ -e /usr/share/zoneinfo/Asia/Taipei ] || { mkdir -p /usr/share/zoneinfo/Asia && touch /usr/share/zoneinfo/Asia/Taipei; }
     getent group freerad >/dev/null || groupadd freerad
     printf '#!/bin/sh\nexport -p > "$T/env"\n' > "$T/bin/freeradius"
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sent"\n' "$T" > "$T/bin/logger"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$T/sent"\n' > "$T/bin/logger"
     chmod +x "$T/bin/freeradius" "$T/bin/logger"
     PATH="$T/bin:$PATH"
     export WIFI_LOG_STATE="$T/state" WIFI_LOG_NOW=1000000
+    SETUP_DONE=1
 }
 
 teardown() {
-    rm -rf "$T" /opt/wifi /etc/freeradius /run/wifi-radius
+    [ "${SETUP_DONE:-}" = 1 ] || return 0
+    case "${T:-}" in
+        /tmp/tmp.*) ;;
+        *) return 0 ;;
+    esac
+    local link
+    for link in $LINKS; do
+        [ ! -L "${link%%:*}" ] || [ "$(readlink "${link%%:*}")" != "$T/root/${link#*:}" ] || rm -f "${link%%:*}"
+    done
+    rm -rf "$T"
 }
 
 env_of() { sed -n "s/^      $1: \"\(.*\)\"\$/\1/p" /repo/radius/compose.yaml; }
@@ -100,10 +121,13 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
         mkdir -p "$p"
         echo keep > "$p/sentinel"
     done
-    (unset SETUP_DONE T; RADIUS_TEST_DOCKERENV=/nonexistent; skip() { exit 0; }; setup) || true
+    outside="$(unset SETUP_DONE T; RADIUS_TEST_DOCKERENV=/nonexistent; skip() { echo "skip: $*"; exit 0; }; setup)" || true
     (unset SETUP_DONE T; teardown) || true
-    (unset SETUP_DONE T; skip() { exit 0; }; setup) || true
+    existing="$(unset SETUP_DONE T; skip() { echo "skip: $*"; exit 0; }; setup)" || true
     (unset SETUP_DONE T; teardown) || true
+    echo "$outside / $existing"
+    [ "$outside" = "skip: 只在測試容器裡跑" ]
+    [ "$existing" = "skip: /opt/wifi 已經存在，不動它" ]
     for p in /opt/wifi /etc/freeradius /run/wifi-radius; do
         echo "$p: $(ls -A "$p" 2>&1 | tr '\n' ' ')"
         [ "$(cat "$p/sentinel")" = keep ]
