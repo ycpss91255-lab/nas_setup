@@ -1,0 +1,308 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() { common_setup; }
+teardown() { pkill dnsmasq 2>/dev/null || true; common_teardown; }
+s() { bash "$SR" "$@"; }
+
+@test "split-routing:--help 正常結束並列出子命令" {
+    run s --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"here"* && "$output" == *"check"* && "$output" == *"remove"* ]]
+}
+
+@test "split-routing:沒有 --config 時停止" {
+    run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--config"* ]]
+}
+
+@test "split-routing:設定檔有不認得的鍵時停止" {
+    echo "BOGUS=1" >> "$CONF"
+    run s render --config "$CONF" --out "$T/out"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"BOGUS"* ]]
+}
+
+@test "split-routing:設定值有引號或 \$ 時停止" {
+    set_conf CORP_DOMAIN 'example.net$x'
+    run s render --config "$CONF" --out "$T/out"
+    [ "$status" -ne 0 ]
+}
+
+@test "split-routing:網段格式錯誤時停止" {
+    set_conf CORP_NETS 198.51.100.0/33
+    run s render --config "$CONF" --out "$T/out"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CORP_NETS"* ]]
+}
+
+@test "split-routing:UPLINK_IF 和 CORP_IF 相同時停止" {
+    set_conf UPLINK_IF corp0
+    run s render --config "$CONF" --out "$T/out"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"UPLINK_IF"* ]]
+}
+
+@test "split-routing:render 產生的檔案都帶入設定值，沒有殘留佔位，也沒有寫死的網卡" {
+    run s render --config "$CONF" --out "$T/out" --lab-if labx0
+    [ "$status" -eq 0 ]
+    for f in lab-egress.nft lab-guard.nft lab-split.nft lab-egress.service lab-guard.service lab-split.service 60-lab-split.yaml corp-dns.conf 90-lab-split; do
+        [ -s "$T/out/$f" ]
+    done
+    ! grep -rn '@[A-Z_]*@' "$T/out"
+    ! grep -rnw -e eth0 -e wlan0 "$T/out"
+    grep -q '"corp0"' "$T/out/lab-egress.nft"
+    grep -q '198.51.100.0/25' "$T/out/lab-egress.nft"
+    grep -q '198.51.100.64/26' "$T/out/lab-egress.nft"
+    grep -q '0x20000000' "$T/out/lab-egress.nft"
+    grep -q '"labx0"' "$T/out/lab-split.nft"
+    grep -q '"up0"' "$T/out/lab-split.nft"
+    grep -q '"up0"' "$T/out/lab-guard.nft"
+    grep -q 'dport { 22, 9100 }' "$T/out/lab-guard.nft"
+    grep -q '02:00:00:00:00:01' "$T/out/90-lab-split"
+}
+
+@test "split-routing:render 的檔案沒有註解行" {
+    s render --config "$CONF" --out "$T/out" --lab-if labx0
+    ! grep -nE '^[[:space:]]*#([^!]|$)' "$T/out"/*.nft "$T/out"/*.service "$T/out"/*.yaml "$T/out"/*.conf
+    run grep -c '^#' "$T/out/90-lab-split"
+    [ "$output" = 1 ]
+}
+
+@test "split-routing:render 的 nft 通過 nft -c" {
+    s render --config "$CONF" --out "$T/out" --lab-if labx0
+    nft -c -f "$T/out/lab-egress.nft"
+    nft -c -f "$T/out/lab-guard.nft"
+    nft -c -f "$T/out/lab-split.nft"
+}
+
+@test "split-routing:沒有舊網段(none)時 nft 仍然正確" {
+    set_conf OLD_LAB_NETS none
+    s render --config "$CONF" --out "$T/out" --lab-if labx0
+    nft -c -f "$T/out/lab-egress.nft"
+    nft -c -f "$T/out/lab-split.nft"
+}
+
+@test "split-routing:netplan 有公司路由、table、mark(十進位)與公司網域" {
+    s render --config "$CONF" --out "$T/out"
+    y="$T/out/60-lab-split.yaml"
+    grep -q '^    corp0:' "$y"
+    grep -q 'search: \["~example.net"\]' "$y"
+    grep -q -- '- to: 198.51.100.0/25' "$y"
+    grep -q 'via: 203.0.113.1' "$y"
+    grep -q 'table: 217' "$y"
+    grep -q 'mark: 536870912' "$y"
+    grep -q 'priority: 217' "$y"
+}
+
+@test "split-routing:多個公司網段與網域都會展開" {
+    set_conf CORP_NETS 198.51.100.0/25,203.0.113.128/25
+    set_conf CORP_DOMAIN example.net,corp.example.com
+    s render --config "$CONF" --out "$T/out"
+    grep -q -- '- to: 203.0.113.128/25' "$T/out/60-lab-split.yaml"
+    grep -q 'server=/corp.example.com/127.0.0.2#5353' "$T/out/corp-dns.conf"
+    grep -q 'nftset=/example.net/4#inet#lab_egress#corp_dyn' "$T/out/corp-dns.conf"
+    grep -q '198.51.100.0/25, 203.0.113.128/25' "$T/out/lab-egress.nft"
+}
+
+@test "split-routing:load 依 MAC 找實驗室網卡並載入 lab_split,重跑仍只有一份" {
+    dummy_ifaces
+    run s load --config "$CONF"
+    [ "$status" -eq 0 ]
+    run s load --config "$CONF"
+    [ "$status" -eq 0 ]
+    [ "$(nft list tables | grep -c 'inet lab_split')" -eq 1 ]
+    nft list table inet lab_split | grep -q '"labx0"'
+    nft list table inet lab_split | grep -q '"up0"'
+    grep -q '"labx0"' /run/lab-split.nft
+}
+
+@test "split-routing:load 找不到 MAC 對應的網卡時停止" {
+    dummy_ifaces
+    set_conf LAB_MAC 02:00:00:00:00:99
+    run s load --config "$CONF"
+    [ "$status" -ne 0 ]
+    ! nft list table inet lab_split 2>/dev/null
+}
+
+@test "split-routing:load 在上行網卡不存在時停止" {
+    dummy_ifaces
+    set_conf UPLINK_IF nope0
+    run s load --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"nope0"* ]]
+    ! nft list table inet lab_split 2>/dev/null
+}
+
+@test "split-routing:load 寫出 lab.conf(目前名稱與舊名稱),內容相同時不改寫" {
+    dummy_ifaces
+    f=/etc/NetworkManager/dnsmasq-shared.d/lab.conf
+    printf 'no-dhcp-interface=enx020000000001\n' > "$f"
+    s load --config "$CONF"
+    [ "$(cat "$f")" = "$(printf 'no-dhcp-interface=labx0\nno-dhcp-interface=enx020000000001')" ]
+    m1="$(stat -c %Y.%i "$f")"; sleep 1
+    s load --config "$CONF"
+    [ "$(stat -c %Y.%i "$f")" = "$m1" ]
+    ip link set labx0 down; ip link set labx0 name laby0; ip link set laby0 up
+    s load --config "$CONF"
+    grep -qx 'no-dhcp-interface=laby0' "$f"
+    nft list table inet lab_split | grep -q '"laby0"'
+}
+
+@test "split-routing:load --check 只檢查，不寫 lab.conf、不載入" {
+    dummy_ifaces
+    f=/etc/NetworkManager/dnsmasq-shared.d/lab.conf
+    printf 'x\n' > "$f"
+    run s load --config "$CONF" --check
+    [ "$status" -eq 0 ]
+    [ "$(cat "$f")" = x ]
+    ! nft list table inet lab_split 2>/dev/null
+}
+
+@test "split-routing:上行網段和公司網段重疊時 check 判定失敗" {
+    dummy_ifaces
+    ip addr flush dev up0; ip addr add 198.51.100.10/24 dev up0
+    run s uplink-check --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"198.51.100.0/25"* ]]
+    ip addr flush dev up0; ip addr add 203.0.113.70/28 dev up0
+    run s uplink-check --config "$CONF"
+    [ "$status" -eq 0 ]
+}
+
+@test "split-routing:公司網域經 dnsmasq 有結果並寫入 corp_dyn,其他名稱回 REFUSED" {
+    s render --config "$CONF" --out "$T/out"
+    cp "$T/out/corp-dns.conf" /etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf
+    nft -f "$T/out/lab-egress.nft"
+    dnsmasq --conf-file=/dev/null --port=5353 --listen-address=127.0.0.2 --bind-interfaces --no-resolv --address=/example.net/198.51.100.20
+    dnsmasq --conf-file=/dev/null --no-hosts --bind-interfaces --listen-address=127.0.0.1 --conf-file=/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf
+    sleep 1
+    [ "$(dig +short @127.0.0.1 host.example.net)" = 198.51.100.20 ]
+    dig @127.0.0.1 example.com | grep -q 'status: REFUSED'
+    nft list set inet lab_egress corp_dyn | grep -q '198.51.100.20'
+}
+
+@test "split-routing:here --dry-run 不改任何東西" {
+    dummy_ifaces; host_stubs
+    run s here --config "$CONF" --dry-run
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/nftables.d/lab-egress.nft ]
+    [ ! -e /etc/lab-split ]
+    ! nft list tables | grep -q lab_
+    ! calls | grep -qE 'nmcli connection (modify|up)|systemctl enable|systemd-run'
+}
+
+@test "split-routing:here 上行沒有連線時停止，不安裝" {
+    dummy_ifaces; host_stubs
+    UPLINK_STATE="30 (disconnected)" run s here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/nftables.d/lab-egress.nft ]
+}
+
+@test "split-routing:here 套用：安裝規則、路由、DNS、還原計時器" {
+    dummy_ifaces; host_stubs; applied_routes
+    run s here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '"corp0"' /etc/nftables.d/lab-egress.nft
+    grep -q '"up0"' /etc/nftables.d/lab-guard.nft
+    nft list table inet lab_egress >/dev/null
+    nft list table inet lab_split | grep -q '"labx0"'
+    grep -q 'mark: 536870912' /etc/netplan/60-lab-split.yaml
+    grep -q 'nftset=/example.net/' /etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf
+    grep -q '02:00:00:00:00:01' /etc/NetworkManager/dispatcher.d/90-lab-split
+    [ -x /usr/local/lib/lab-split/split-routing.sh ]
+    cmp "$CONF" /etc/lab-split/split-routing.conf
+    grep -q 'split-routing.sh load --config /etc/lab-split/split-routing.conf' /etc/systemd/system/lab-split.service
+    grep -qx 'UPLINK_NEVER_DEFAULT=yes' /var/lib/lab-split/backup/state.env
+    calls | grep -q 'systemd-run --unit=lab-split-rollback --on-active=10min'
+    calls | grep -q 'systemctl enable --now lab-egress.service'
+    calls | grep -q 'netplan generate'
+    calls | grep -q 'nmcli connection up corp-con'
+    calls | grep -q 'nmcli connection modify up-con ipv4.never-default no ipv4.route-metric 50 ipv4.ignore-auto-dns yes ipv4.dns 203.0.113.53 ipv4.dns-search ~.'
+    calls | grep -q 'nmcli connection up lab-con'
+}
+
+@test "split-routing:here 重跑不覆蓋原本的狀態，也不再備份" {
+    dummy_ifaces; host_stubs; applied_routes
+    printf 'old\n' > /etc/nftables.d/lab-guard.nft
+    s here --config "$CONF"
+    ls /etc/nftables.d/lab-guard.nft.bak-* >/dev/null
+    rm -f /etc/nftables.d/*.bak-*
+    OLD_NEVER_DEFAULT=no run s here --config "$CONF"
+    [ "$status" -eq 0 ]
+    grep -qx 'UPLINK_NEVER_DEFAULT=yes' /var/lib/lab-split/backup/state.env
+    ! ls /etc/nftables.d/*.bak-* 2>/dev/null
+    [ "$(nft list tables | grep -c 'inet lab_split')" -eq 1 ]
+}
+
+@test "split-routing:here 套用後檢查失敗時立刻還原" {
+    dummy_ifaces; host_stubs; applied_routes
+    CORP_DNS_DEFAULT=yes run s here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"corp0"* ]]
+    ! nft list table inet lab_split 2>/dev/null
+    [ ! -e /etc/netplan/60-lab-split.yaml ]
+    calls | grep -q 'nmcli connection modify up-con ipv4.never-default yes'
+}
+
+@test "split-routing:check 套用後全部 OK,而且不寫檔" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    before="$(find /etc /var/lib/lab-split /run/lab-split.nft -newer "$CONF" -type f 2>/dev/null | sort | xargs -r md5sum)"
+    run s check --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! [[ "$output" == *"NG"* ]]
+    [[ "$output" == *"OK"* ]]
+    [ "$(find /etc /var/lib/lab-split /run/lab-split.nft -newer "$CONF" -type f 2>/dev/null | sort | xargs -r md5sum)" = "$before" ]
+}
+
+@test "split-routing:check 預設路由沒有走上行時 NG" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    ip route del default via 203.0.113.65 dev up0 metric 50
+    run s check --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"* ]]
+}
+
+@test "split-routing:remove 預設保留 lab_egress,--full 才移除" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    run s remove --config "$CONF"
+    [ "$status" -eq 0 ]
+    ! nft list table inet lab_split 2>/dev/null
+    nft list table inet lab_egress >/dev/null
+    [ ! -e /etc/netplan/60-lab-split.yaml ]
+    [ ! -e /etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf ]
+    [ ! -e /etc/NetworkManager/dispatcher.d/90-lab-split ]
+    calls | grep -q 'nmcli connection modify up-con ipv4.never-default yes ipv4.route-metric -1'
+    ! ip rule | grep -q 'lookup 217'
+    nft delete table inet lab_egress
+    run s remove --config "$CONF"
+    nft list table inet lab_egress >/dev/null
+    run s remove --config "$CONF" --full
+    [ "$status" -eq 0 ]
+    ! nft list table inet lab_egress 2>/dev/null
+    [ ! -e /etc/nftables.d/lab-egress.nft ]
+}
+
+@test "split-routing:remove --dry-run 不改任何東西" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    run s remove --config "$CONF" --dry-run
+    [ "$status" -eq 0 ]
+    nft list table inet lab_split >/dev/null
+    [ -e /etc/netplan/60-lab-split.yaml ]
+}
+
+@test "split-routing:confirm 取消還原計時器並 enable 服務" {
+    host_stubs
+    run s confirm --config "$CONF"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'systemctl stop lab-split-rollback.timer'
+    calls | grep -q 'systemctl enable lab-egress.service lab-guard.service lab-split.service'
+}
