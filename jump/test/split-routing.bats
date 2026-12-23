@@ -481,3 +481,21 @@ TXT
     [[ "$output" == *"bad-con"* ]]
     [ ! -e $R/etc/nftables.d/lab-egress.nft ]
 }
+
+@test "split-routing:remove 沒能留住 lab_egress 時結束碼非零並記錯誤" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    nft delete table inet lab_egress
+    rm -f $R/etc/nftables.d/lab-egress.nft
+    run s remove --config "$CONF"
+    [ "$status" -ne 0 ]
+    calls | grep -q 'logger -t lab-split -p user.err'
+}
+
+@test "split-routing:remove 改不回上行連線時結束碼非零" {
+    dummy_ifaces; host_stubs; applied_routes
+    s here --config "$CONF"
+    stub nmcli 'case "$*" in *"connection modify"*) exit 4 ;; esac; exit 0'
+    run s remove --config "$CONF"
+    [ "$status" -ne 0 ]
+}
