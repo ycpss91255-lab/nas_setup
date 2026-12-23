@@ -35,4 +35,30 @@ rm -f "$WORK/no-cs"
 
 check "SSH 可帶選項" 0 "$(SSH="$WORK/bin/fake-ssh -o X=Y" bash ../check-images.sh --nas nas "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
 
+bad_refs=("x:y';touch\${IFS}$WORK/PWNED;'" "x:y;touch\${IFS}$WORK/PWNED" "x:\$(touch\${IFS}$WORK/PWNED)" "x:y\`touch\${IFS}$WORK/PWNED\`" "notag" "x:" "x:-bad" "Upper/x:1")
+for r in "${bad_refs[@]}"; do
+    printf '%s %s %s\n' "$r" "$D1" "$I1" > "$WORK/locks/inject.lock"
+    check "名稱不合規則時結束碼 2:$r" 2 "$(chk --nas nas "$WORK/locks/inject.lock" >/dev/null 2>&1; echo $?)"
+done
+check "名稱不合規則時不在 NAS 執行指令" no "$([ -e "$WORK/PWNED" ] && echo yes || echo no)"
+printf '%s %s %s\n' "localhost:5000/team/app_x:v1.0-rc_1" "$D1" "$I1" > "$WORK/locks/port.lock"
+check "registry 帶埠號的名稱可以用" 1 "$(chk --nas nas "$WORK/locks/port.lock" >/dev/null 2>&1; echo $?)"
+
+check "DOCKER 不是絕對路徑時結束碼 2" 2 "$(DOCKER=bin/docker chk --nas nas "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+check "DOCKER 含引號時結束碼 2" 2 "$(DOCKER="/x/do'cker" chk --nas nas "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+check "--nas 的值以 - 開頭時結束碼 2" 2 "$(chk --nas -x "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+
+out="$(chk --nas other "$WORK/locks/one.lock" 2>&1)"; rc=$?
+check "SSH 連不到時結束碼 3" 3 "$rc"
+check "SSH 連不到時說明連不到 NAS" yes "$(has 連不到 NAS "$out")"
+
+printf '%s %s %s\n' "$R1" "$D2" "$I2" > "$WORK/locks/dup.lock"
+check "同名但 digest 不同時結束碼 2" 2 "$(chk --nas nas "$WORK/locks/one.lock" "$WORK/locks/dup.lock" >/dev/null 2>&1; echo $?)"
+printf '%s %s %s\n%s %s %s\n' "$R1" "$D1" "$I1" "$R1" "$D1" "$I2" > "$WORK/locks/dup2.lock"
+check "同一檔同名但 ID 不同時結束碼 2" 2 "$(chk --nas nas "$WORK/locks/dup2.lock" >/dev/null 2>&1; echo $?)"
+
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+printf '# 註記\n\n%s %s %s\r\n%s %s %s\n' "$R1" "$D1" "$I1" "$R1" "$D1" "$I1" > "$WORK/locks/crlf.lock"
+check "# 開頭的行略過、CRLF 去掉、相同的重複行可以" 0 "$(chk --nas nas "$WORK/locks/crlf.lock" >/dev/null 2>&1; echo $?)"
+
 exit "$FAILED"

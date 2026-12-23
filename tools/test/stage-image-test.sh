@@ -91,4 +91,38 @@ DOCKER="$WORK/qpkg/bin/docker" SSH="$WORK/bin/fake-ssh" bash ../stage-image.sh -
 check "有 DOCKER 時不用找 Container Station" "$I1" "$(nas_id "$R1")"
 rm -f "$WORK/no-cs"
 
+bad_refs=("x:y';touch\${IFS}$WORK/PWNED;'" "x:y;touch\${IFS}$WORK/PWNED" "x:\$(touch\${IFS}$WORK/PWNED)" "x:y\`touch\${IFS}$WORK/PWNED\`" "notag" "x:" "x:-bad" "Upper/x:1")
+for r in "${bad_refs[@]}"; do
+    printf '%s %s %s\n' "$r" "$D1" "$I1" > "$WORK/locks/inject.lock"
+    check "名稱不合規則時結束碼 2:$r" 2 "$(stage --nas nas -y "$WORK/locks/inject.lock" >/dev/null 2>&1; echo $?)"
+done
+check "名稱不合規則時不在 NAS 執行指令" no "$([ -e "$WORK/PWNED" ] && echo yes || echo no)"
+printf '%s %s %s\n' "localhost:5000/team/app_x:v1.0-rc_1" "$D1" "$I1" > "$WORK/locks/port.lock"
+check "registry 帶埠號的名稱可以用" 0 "$(stage --nas nas -y "$WORK/locks/port.lock" >/dev/null 2>&1; echo $?)"
+
+check "DOCKER 不是絕對路徑時結束碼 2" 2 "$(DOCKER=bin/docker stage --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+check "DOCKER 含引號時結束碼 2" 2 "$(DOCKER="/x/do'cker" stage --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+check "--nas 的值以 - 開頭時結束碼 2" 2 "$(stage --nas -x "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
+
+out="$(stage --nas other -y "$WORK/locks/one.lock" 2>&1)"; rc=$?
+check "SSH 連不到時結束碼 3" 3 "$rc"
+check "SSH 連不到時說明連不到 NAS" yes "$(has 連不到 NAS "$out")"
+
+printf '%s %s %s\n' "$R1" "$D2" "$I2" > "$WORK/locks/dup.lock"
+check "同名但 digest 不同時結束碼 2" 2 "$(stage --nas nas -y "$WORK/locks/one.lock" "$WORK/locks/dup.lock" >/dev/null 2>&1; echo $?)"
+printf '%s %s %s\n%s %s %s\n' "$R1" "$D1" "$I1" "$R1" "$D1" "$I2" > "$WORK/locks/dup2.lock"
+check "同一檔同名但 ID 不同時結束碼 2" 2 "$(stage --nas nas -y "$WORK/locks/dup2.lock" >/dev/null 2>&1; echo $?)"
+
+check "lock 模式不接受 --nas" 2 "$(stage lock --nas nas "$R1@$D1" >/dev/null 2>&1; echo $?)"
+check "lock 模式不接受 -y" 2 "$(stage lock -y "$R1@$D1" >/dev/null 2>&1; echo $?)"
+check "lock 模式不接受 --dry-run" 2 "$(stage lock --dry-run "$R1@$D1" >/dev/null 2>&1; echo $?)"
+check "lock 模式名稱不合規則時結束碼 2" 2 "$(stage lock "x:y';true;'@$D1" >/dev/null 2>&1; echo $?)"
+
+reset_nas
+touch "$WORK/nas-load-fail"
+out="$(stage --nas nas -y "$WORK/locks/one.lock" 2>&1)"; rc=$?
+check "load 失敗時結束碼 1" 1 "$rc"
+check "load 失敗時說明 load 失敗" yes "$(has "load 失敗" "$out")"
+check "load 失敗時不留暫存檔" 0 "$(ls -A "$WORK/tmp" | wc -l)"
+
 exit "$FAILED"
