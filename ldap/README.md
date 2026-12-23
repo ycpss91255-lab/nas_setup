@@ -297,14 +297,14 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
      --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER>
 ```
 
-`install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,`--no-docker-access` 跳過)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
+`install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,#64 起預設不做(腳本最上面的 `CFG_DOCKER_ACCESS=1` 才做);LDAP 帳號的 docker 改用 [install-rootless-docker](#install-rootless-docker),新節點建議用 `onboard/`)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
 2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP,這步失敗就停止
 3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared share:nas-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
-6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
+6. [`install-docker-access.sh`](#install-docker-access)(預設不做):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
 
 不用終端機時(自動化、批次)加 `--password-stdin -y`:密碼從標準輸入逐行讀，順序同上;`--from 2` 以後只讀 LDAP 帳號。
 
@@ -415,7 +415,7 @@ sudo bash install-rootless-docker.sh remove
 
 - 公式:`start = 2000000000 + (uid − 1000000) × 65536`,長度 65536,subuid 和 subgid 相同,以 **uid** 當 key(例如 `1000005:2000327680:65536`)。
 - 範圍在所有 LDAP uid、gid(1000000 起)與本機常見的 `100000:65536` 之上,不會重疊;每台機器算出來都一樣,不用協調。
-- 32 位元上限:uid 最大 **1035017**(第 35018 個帳號,範圍結束在 4294939648)。超過就拒絕,`check --user` 會列 NG。
+- 上限:uid 最大 **1002247**(第 2248 個帳號,範圍結束在 2147324928)。範圍不碰 systemd `docs/UIDS-GIDS.md` 的 foreign UID 範圍(2147352576 起,v258)與 2^31 以上(有些程式把 uid 當有號數)。超過就拒絕,`check --user` 會列 NG。
 - **用 PAM 在登入時配**(`pam_exec`,`Session-Interactive-Only: no`,所以 ssh 執行指令、linger 帶起的 user manager 也會觸發),不是由管理員給清單:
   - 新的 LDAP 帳號第一次登入任何一台就能用,不用回頭在 11 台重跑腳本。
   - 公式固定,所以「登入時才配」和「事先配」結果一樣。
@@ -454,7 +454,7 @@ sudo bash install-rootless-docker.sh remove
 1. 先在一台 NUC pilot(獨立審查之後):`here`,用一個測試 LDAP 帳號登入 → `docker run --rm busybox true`、`docker compose`、`--memory`,`check --user` 全部 OK。
 2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。
 3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 暫時不能用 rootless、舊容器在 rootful 上(由管理員協助搬)。
-4. 每台執行 `here`(或 `onboard --from docker --until rootless`)。
+4. 每台執行 `here`(或 `onboard --from rootless --until docker`,onboard 先裝 rootless 再拿掉 ACL)。
 5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,已登入的 LDAP 帳號立刻不能用 rootful socket,不用重新登入;在 rootful 上的容器繼續跑,由管理帳號管理。
 6. `verify`(或 `check --user`)確認 LDAP 帳號碰不到 rootful socket、自己的 daemon 有回應。
 
