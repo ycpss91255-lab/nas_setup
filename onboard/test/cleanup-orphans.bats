@@ -138,3 +138,37 @@ put() { printf '%s\n' "${@:2}" > "/etc/sudoers.d/$1"; chmod 0440 "/etc/sudoers.d
     [[ "$output" == *"sssd"* ]]
     [ -e /etc/sudoers.d/50-old-admin ]
 }
+
+sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss/' /etc/nsswitch.conf; }
+
+@test "cleanup-orphans:sssd 在跑但 LDAP 離線時只列出不刪" {
+    sss_on
+    stub sssctl 'case "$1" in domain-list) echo example.org ;; domain-status) echo "Online status: Offline" ;; esac'
+    put 50-old-admin '%old-team ALL=(ALL) ALL'
+    echo 'old-admin:400000:65536' >> /etc/subuid
+    run s here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"%old-team"* ]]
+    [[ "$output" == *"不刪"* ]]
+    [ -e /etc/sudoers.d/50-old-admin ]
+    grep -q '^old-admin:' /etc/subuid
+}
+
+@test "cleanup-orphans:沒有 sssctl 無法確認 LDAP 在線時只列出不刪" {
+    sss_on
+    put 50-old-admin '%old-team ALL=(ALL) ALL'
+    run s here
+    [ "$status" -ne 0 ]
+    [ -e /etc/sudoers.d/50-old-admin ]
+}
+
+@test "cleanup-orphans:sssd 在跑且 LDAP 在線時才刪" {
+    sss_on
+    stub sssctl 'case "$1" in domain-list) echo example.org ;; domain-status) echo "Online status: Online" ;; esac'
+    put 50-old-admin '%old-team ALL=(ALL) ALL'
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/sudoers.d/50-old-admin ]
+}
