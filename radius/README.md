@@ -8,7 +8,7 @@
 > **狀態**:已上線(2026-12-23 起，見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
 > - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
-> - 已用 Linux 筆電實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
+> - 已用 Linux 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
 給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
