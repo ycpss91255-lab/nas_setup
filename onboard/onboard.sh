@@ -62,7 +62,7 @@ parse() {
             --login)         LOGIN="${2:?}"; shift 2 ;;
             --class)         CLASS="${2:?}"; shift 2 ;;
             --name)          NAME="${2:?}"; shift 2 ;;
-            --skip)          SKIP_ARG="${2:-}"; shift 2 ;;
+            --skip)          SKIP_ARG="${SKIP_ARG:+${SKIP_ARG},}${2:-}"; shift 2 ;;
             --from)          FROM="${2:?}"; shift 2 ;;
             --until)         UNTIL="${2:?}"; shift 2 ;;
             --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
@@ -211,6 +211,12 @@ here_main() {
         if [ "$s" = monitor ] && [ -n "$STAGE" ] && [ -f "$STAGE/node-exporter.tar" ]; then
             log "  載入預先下載的映像檔 $STAGE/node-exporter.tar"
             docker load -i "$STAGE/node-exporter.tar" || die "第 ${i} 步 ${s} 失敗:docker load 失敗。修好後加 --from ${s} 重跑"
+            if [ -f "$STAGE/node-exporter.meta" ]; then
+                local img want got
+                read -r img want < "$STAGE/node-exporter.meta"
+                got="$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null || true)"
+                [ "$got" = "$want" ] || die "第 ${i} 步 ${s} 失敗:載入的 ${img} 是 ${got:-<找不到>},這台需要 ${want}"
+            fi
         fi
         if [ ${#PRE[@]} -gt 0 ]; then
             log "  先執行 ${PRE[0]}(拿掉這個類別不要的設定)"
@@ -254,19 +260,29 @@ stage_files() {
     local target="$1" mon="$2" gpu="$3" dir="$WORK/stage" arch kind image platform
     read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" 'k=none; if [ -e /etc/nv_tegra_release ]; then k=jetson; elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia; fi; printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
     case "$arch" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; *) die "不支援的架構:${arch:-<空白>}" ;; esac
+    local prev now
     rm -rf "$dir"; mkdir -p "$dir"
     if [ "$mon" -eq 1 ]; then
         image="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' "$ROOT/monitor/client/install-node-exporter.sh" | head -1)"
         [ -n "$image" ] || die "讀不到 install-node-exporter.sh 的 IMAGE"
         command -v docker >/dev/null 2>&1 || die "這台電腦沒有 docker,無法準備 ${image}(或加 --skip monitor)"
         log "在這台電腦準備 ${image}(${platform})"
+        prev="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
         docker pull --platform "$platform" "$image" >/dev/null || die "docker pull ${image} 失敗"
         docker save -o "$dir/node-exporter.tar" "$image" || die "docker save ${image} 失敗"
+        printf '%s %s\n' "$image" "${platform#linux/}" > "$dir/node-exporter.meta"
+        now="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
+        if [ -n "$prev" ] && [ "$prev" != "$now" ]; then
+            log "把這台電腦的 ${image} 改回原本的映像檔"
+            docker tag "$prev" "$image" || echo "警告:${image} 沒有改回原本的映像檔(${prev})" >&2
+        fi
     fi
     if [ "$gpu" -eq 1 ]; then
         [ "$kind" != none ] || die "${HOST} 沒有 NVIDIA GPU,這個類別不該裝 GPU exporter(設定 CLASS_${CLASS}_GPU)"
         log "在這台電腦下載並比對 GPU exporter 的檔案(${kind}、${arch})"
         mkdir -p "$dir/gpu"
+        grep -q '^MODE=remote' "$ROOT/monitor/client/install-gpu-exporter.sh" \
+            || die "install-gpu-exporter.sh 找不到 MODE=remote,無法只載入它的下載函式"
         bash -c 'set -euo pipefail; source <(sed "/^MODE=remote/,\$d" "$1"); fetch_for "$2" "$3" "$4"' _ \
             "$ROOT/monitor/client/install-gpu-exporter.sh" "$dir/gpu" "$kind" "$arch" || die "GPU exporter 的檔案準備失敗"
     fi
