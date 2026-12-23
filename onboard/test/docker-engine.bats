@@ -98,3 +98,10 @@ teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
     [ -f "$SRC" ]
     rm -rf /etc/apt/sources.list.d/other.list /var/backups/docker-apt-*
 }
+
+@test "docker-engine:重跑時不升級已經裝好的套件(不重啟 docker)" {
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    calls | grep '^apt-get .*install' | grep -q -- '--no-upgrade'
+}
