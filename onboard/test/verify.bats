@@ -76,7 +76,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     mkdir -p /etc/sssd
     printf '[domain/x]\nsimple_allow_groups = grp-a, grp-b\n' > /etc/sssd/sssd.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a \
-        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -ne 0 ]
@@ -89,7 +89,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     stub systemctl
     stub getent 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
-        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -eq 0 ]
@@ -98,7 +98,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 @test "verify:不該有共用資料夾卻還有時列為問題" {
     printf 'personal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-shared \
-        --skip hostname,admin,tailscale,timesync,ldap,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,ldap,docker,rootless,syslog,monitor,audit
     rm -f /etc/nas-folders.conf
     echo "$output"
     [ "$status" -ne 0 ]
@@ -144,14 +144,14 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 @test "verify:個人與共用資料夾都不掛時,沒有 NAS 資料夾算通過" {
     stub findmnt 'exit 1'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-folders \
-        --skip hostname,admin,tailscale,timesync,ldap,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,ldap,docker,rootless,syslog,monitor,audit
     echo "$output"
     [ "$status" -eq 0 ]
 }
 
 @test "verify:monitor 與 GPU exporter 的埠沒有回應時列為問題" {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --gpu-exporter \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,audit
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"9100"* ]]
@@ -160,7 +160,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 
 @test "verify:monitor 跳過時不檢查 9100" {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit,monitor
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,audit,monitor
     echo "$output"
     [ "$status" -eq 0 ]
 }
@@ -180,4 +180,39 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"ghostuser"* ]]
+}
+
+@test "verify:rootless 用 install-rootless-docker.sh check 的結果,NG 列為問題" {
+    mkdir -p "$T/v/onboard" "$T/v/ldap"
+    cp /repo/onboard/verify.sh "$T/v/onboard/"
+    printf '#!/bin/bash\necho "$*" > %s/log/rcheck\necho "  OK   有 rootlesskit"\necho "  NG   rootful socket 還有 ACL"\nexit 1\n' "$T" > "$T/v/ldap/install-rootless-docker.sh"
+    run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 --ldap-user rlcheck \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"OK   有 rootlesskit"* ]]
+    [[ "$output" == *"NG   rootful socket 還有 ACL"* ]]
+    [ "$(cat "$T/log/rcheck")" = "check --user rlcheck" ]
+}
+
+@test "verify:--rootless no 時有 rootless 設定列為問題" {
+    mkdir -p /usr/share/pam-configs; : > /usr/share/pam-configs/rootless-docker
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
+    rm -f /usr/share/pam-configs/rootless-docker
+    [ "$status" -ne 0 ]
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:--docker 預設是 remove,socket 有 LDAP 群組 ACL 時列為問題" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    setfacl -m g:1000000:rw /run/docker.sock
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
+    rm -f /run/docker.sock
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ACL"* ]]
 }

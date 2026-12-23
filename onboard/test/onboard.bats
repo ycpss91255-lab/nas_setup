@@ -7,7 +7,7 @@ setup() {
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
              onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
-             ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
+             ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
@@ -28,11 +28,12 @@ CLASS_cluster_SUDO=grp-a
 CLASS_jump_ALLOW=grp-a
 CLASS_jump_SUDO=grp-a
 CLASS_jump_DOCKER=remove
+CLASS_jump_ROOTLESS=no
 CLASS_jump_SHARED=none
 CONF
-    rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+    rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/share/pam-configs/rootless-docker
 }
-teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
+teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/share/pam-configs/rootless-docker; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
@@ -40,7 +41,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:參數照設定檔與類別帶入" {
@@ -51,7 +52,9 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep -q '^onboard/time-sync.sh here --server 192.0.2.10' "$T/log/steps"
     grep -q '^ldap/install-sssd-ldap.sh install --nas reader@192.0.2.10 --domain example.org --allow-groups grp-a,grp-b --sudo-groups grp-a' "$T/log/steps"
     grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared share:nas-share' "$T/log/steps"
-    grep -q '^ldap/install-docker-access.sh install --yes' "$T/log/steps"
+    grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
+    grep -q '^ldap/install-rootless-docker.sh here' "$T/log/steps"
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--docker remove .*--rootless yes'
     grep -q '^syslog/install-syslog.sh here --nas 192.0.2.10 --timezone Asia/Taipei --yes' "$T/log/steps"
 }
 
@@ -65,7 +68,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "onboard here:--skip 與 --from" {
-    run h --class cluster --from ldap --skip syslog,docker
+    run h --class cluster --from ldap --skip syslog,docker,rootless
     [ "$status" -eq 0 ]
     [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh onboard/verify.sh " ]
 }
@@ -111,12 +114,36 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--shared'
     grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
     ! grep -q '^ldap/install-docker-access.sh install' "$T/log/steps"
+    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps"
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--rootless no'
 }
 
-@test "onboard here:jump 類別沒有 docker 權限設定時不呼叫 remove" {
+@test "onboard here:沒有 drop-in 也呼叫 remove(socket 上可能還留著 ACL)" {
     run h --class jump
     [ "$status" -eq 0 ]
-    ! grep -q '^ldap/install-docker-access.sh' "$T/log/steps"
+    grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
+}
+
+@test "onboard here:CLASS_*_DOCKER=install 不再提供,停止不執行任何步驟" {
+    printf 'CLASS_cluster_DOCKER=install\n' >> "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"#64"* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard here:ROOTLESS=no 的類別有 rootless 設定時移除" {
+    mkdir -p /usr/share/pam-configs; : > /usr/share/pam-configs/rootless-docker
+    run h --class jump
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-rootless-docker.sh remove' "$T/log/steps"
+}
+
+@test "onboard here:CLASS_*_ROOTLESS 只能是 yes 或 no" {
+    printf 'CLASS_cluster_ROOTLESS=maybe\n' >> "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
 }
 
 @test "onboard here:--dry-run 只列出步驟" {
@@ -386,7 +413,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 }
 
 @test "onboard here:--skip 給多次時合併" {
-    run h --class cluster --skip syslog --skip docker --from folders
+    run h --class cluster --skip syslog --skip docker --skip rootless --from folders
     [ "$status" -eq 0 ]
     [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/verify.sh " ]
 }
