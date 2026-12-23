@@ -3,7 +3,7 @@ set -euo pipefail
 
 NAS="${NAS:-}"
 REMOTE_DIR="${REMOTE_DIR:-/share/Container/log-forwarder}"
-SSH="${SSH:-ssh}"
+read -r -a SSH_CMD <<<"${SSH:-ssh}"
 
 FILES=(compose.yaml fluent-bit.yaml docker-meta.lua)
 YES=0
@@ -11,7 +11,7 @@ DRY_RUN=0
 
 usage() {
     cat <<EOF
-用法:$(basename "$0") --nas <SSH 目標> [-y] [--dry-run]
+用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> [-y] [--dry-run]
 
 把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
 重複執行是安全的：檔案沒變就不重建容器。
@@ -38,7 +38,8 @@ for f in "${FILES[@]}"; do
     [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
 done
 
-remote() { "$SSH" "$NAS" "$@"; }
+remote() { "${SSH_CMD[@]}" "$NAS" "$@" </dev/null; }
+upload() { "${SSH_CMD[@]}" "$NAS" "$@"; }
 
 DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)"; [ -n "$p" ] && [ -x "$p/bin/docker" ] && echo "$p/bin/docker"')" || true
 [ -n "$DOCKER" ] || { echo "NAS 上找不到 Container Station 的 docker,請先安裝 Container Station" >&2; exit 1; }
@@ -81,7 +82,7 @@ fi
 
 remote "mkdir -p '$REMOTE_DIR/state'"
 for f in "${CHANGED[@]}"; do
-    remote "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$f"
+    upload "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$f"
 done
 
 if [ "${#CHANGED[@]}" -gt 0 ]; then
