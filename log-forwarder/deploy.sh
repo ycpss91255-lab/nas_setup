@@ -34,7 +34,7 @@ done
 [ -n "$NAS" ] || { usage >&2; exit 2; }
 
 cd "$(dirname "$0")"
-for f in "${FILES[@]}"; do
+for f in "${FILES[@]}" images.lock; do
     [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
 done
 
@@ -43,6 +43,8 @@ upload() { "${SSH_CMD[@]}" "$NAS" "$@"; }
 
 DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)"; [ -n "$p" ] && [ -x "$p/bin/docker" ] && echo "$p/bin/docker"')" || true
 [ -n "$DOCKER" ] || { echo "NAS 上找不到 Container Station 的 docker,請先安裝 Container Station" >&2; exit 1; }
+
+SSH="${SSH:-ssh}" DOCKER="$DOCKER" bash ../tools/check-images.sh --nas "$NAS" images.lock || exit 1
 
 CHANGED=()
 for f in "${FILES[@]}"; do
