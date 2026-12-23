@@ -215,7 +215,10 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 ### 告警怎麼送(NAS Syslog)
 
 - 不用 Gmail / SMTP,也不需要任何帳密。告警送到 NAS 內建的 Syslog 伺服器，由 NAS 既有的 Syslog 通知(Err 等級以上)寄信。
-- `zabbix-server` 執行 `zabbix-syslog.sh`,用 TCP 送一行 RFC 5424:facility `daemon`、severity `err`(PROBLEM 與 RECOVERY 都是),app-name `zabbix-alert`,內容 `PROBLEM host="<主機>" trigger="<trigger>" severity=<嚴重性> event=<event id>`。
+- `zabbix-server` 執行 `zabbix-syslog.sh`,用 TCP 送一行 RFC 3164(和 log-forwarder、wifi-radius 一樣):facility `daemon`、severity `err`(PROBLEM 與 RECOVERY 都是),主機名稱 `zabbix`,tag `zabbix-alert`,內容 `PROBLEM host="<主機>" trigger="<trigger>" severity=<嚴重性> event=<event id>`。
+  - 不用 RFC 5424:NAS 的 Syslog 伺服器收到 5424 時會把訊息存成 `zabbix-alert- PROBLEM …`(多一個 `-`),收到 3164 時存成 `zabbix-alert: PROBLEM …`,和其他節點一致(實測)。
+  - RFC 3164 的時間沒有時區,NAS 當成自己的當地時間。server 容器是 UTC,所以時間用 `SYSLOG_TZ` 換算成 NAS 的當地時間(固定差距，不處理夏令時間)。
+- 一次性執行的 `zabbix-alert`(`docker compose run`)本身的輸出也會被 log-forwarder 送進 Syslog,tag 是容器名稱 `zabbix-alert-run-<亂碼>`,等級 info,不會寄信。
 - 範圍：主機 `Lab DNS`(DNS 檢查、checker agent unavailable)與 uplink down,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的問題不送。
 - 避免洗信:
   - 每個問題只送一次(一個 escalation step),恢復時再送一則。
@@ -241,6 +244,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `NAS_INTERVAL` | 檢查間隔 | `1m` |
 | `SYSLOG_HOST` | NAS 的區網 IP(不能是本機位址) | 必填(`syslog`) |
 | `SYSLOG_PORT` | NAS Syslog 伺服器的 TCP 埠 | `514` |
+| `SYSLOG_TZ` | NAS 的時區差距，例如 `+08:00`(RFC 3164 的時間用當地時間) | `+00:00` |
 | `SYSLOG_RATE_LIMIT` | 同一個 trigger 多久內只送一次 PROBLEM(秒) | `600` |
 | `ALERT_MIN_SEVERITY` | `information`、`warning`、`average`、`high`、`disaster` | `average` |
 
@@ -262,7 +266,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 3. Container Station → 應用程式 `zabbix` → 編輯，貼上新的 [`compose.yaml`](compose.yaml)(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, self, syslog`。
 4. 確認:
    - DNS:Zabbix 網頁「監測 → 最新資料」主機 `Lab DNS`,`DNS UDP answer` / `DNS TCP answer` 是 1,`DNS A record` 有預期位址。是 0 就是 `zabbix-agent` 容器連不到 NAS 的 53 埠:SSH 到 NAS 執行 `docker exec zabbix-agent zabbix_agent2 -t 'net.dns[<NAS_IP>,<名稱>,A,2,2,tcp]'` 確認。
-   - 告警：網頁「告警 → 媒體類型」→ `Lab syslog` → 測試(主旨填 `PROBLEM`,訊息填 `host=test`、`trigger=test`、`severity=High`、`event=1`、`trigger_id=1` 各一行),NAS 的 Syslog(`/share/syslog/messages`)要多一行 `zabbix-alert`。
+   - 告警：網頁「告警 → 媒體類型」→ `Lab syslog` → 測試(主旨填 `PROBLEM`,訊息填 `host=test`、`trigger=test`、`severity=High`、`event=1`、`trigger_id=1` 各一行),NAS 的 Syslog(`/share/syslog/messages`)要多一行 `zabbix-alert: PROBLEM …`,時間是 NAS 的當地時間。
 5. 之後改了 `alert.env`:啟動 `zabbix-alert` 容器(跑完會自己停)。只重做某一項：SSH 到 NAS,`docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py <dns|nas|self|syslog>`(專案名稱以 Container Station 為準)。
 
 ### 測試
