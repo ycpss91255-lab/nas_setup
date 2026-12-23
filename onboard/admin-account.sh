@@ -98,39 +98,63 @@ TXT
 
 vals() { awk -v k="$1" '$1==k{for(i=2;i<=NF;i++) print $i}' <<< "$2"; }
 
-pat_match() {
-    local pat="${1%%@*}" x="$2"
-    local re
-    re="$(sed -e 's/[][\.^$+(){}|]/\\&/g' -e 's/\*/.*/g' -e 's/?/./g' <<< "${pat,,}")"
-    [[ "${x,,}" =~ ^${re}$ ]]
+glob_re() { sed -e 's/[][\.^$+(){}|]/\\&/g' -e 's/\*/.*/g' -e 's/?/./g' <<< "$1"; }
+glob_match() { local re; re="$(glob_re "$1")"; [[ "$2" =~ ^${re}$ ]]; }
+
+host_match() {
+    local pat="$1" addr="$2"
+    if [[ "$pat" == */* ]]; then
+        [[ "$pat" =~ ^[0-9.]+/([0-9]|[12][0-9]|3[0-2])$ ]] || return 1
+        local bits="${pat#*/}" mask
+        mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF ))
+        [ $(( $(ip2int "$addr") & mask )) -eq $(( $(ip2int "${pat%/*}") & mask )) ]
+    else
+        glob_match "$pat" "$addr" || glob_match "$pat" onboard-check
+    fi
 }
 
-any_match() {
-    local list="$1" p x; shift
+user_match() {
+    local pat="$1" user="$2" addr="$3"
+    if [[ "$pat" == *@* ]]; then
+        glob_match "${pat%%@*}" "$user" && host_match "${pat#*@}" "$addr"
+    else
+        glob_match "$pat" "$user"
+    fi
+}
+
+any_user() {
+    local list="$1" user="$2" addr="$3" p
+    while read -r p; do [ -n "$p" ] && user_match "$p" "$user" "$addr" && return 0; done <<< "$list"
+    return 1
+}
+
+any_group() {
+    local list="$1" p g; shift
     while read -r p; do
         [ -n "$p" ] || continue
-        for x in "$@"; do pat_match "$p" "$x" && return 0; done
+        for g in "$@"; do glob_match "$p" "$g" && return 0; done
     done <<< "$list"
     return 1
 }
 
 sshd_effective_ok() {
-    local in out grps=() l
-    in="$(eff "$USER_NAME" "$(inside_ip)")"
-    out="$(eff "$USER_NAME" "$(outside_ip)")"
+    local in out grps=() l ia oa
+    ia="$(inside_ip)"; oa="$(outside_ip)"
+    in="$(eff "$USER_NAME" "$ia")"
+    out="$(eff "$USER_NAME" "$oa")"
     if id "$USER_NAME" >/dev/null 2>&1; then read -ra grps <<< "$(id -nG "$USER_NAME")"; else grps=(sudo); fi
     grep -qx 'authenticationmethods publickey' <<< "$in" || { echo "網段內登入沒有限制只能用 key"; return 1; }
     grep -qx 'passwordauthentication no' <<< "$in" || { echo "網段內登入還接受密碼"; return 1; }
     l="$(vals denyusers "$in")"
-    ! any_match "$l" "$USER_NAME" || { echo "網段內登入被 DenyUsers 擋掉"; return 1; }
+    ! any_user "$l" "$USER_NAME" "$ia" || { echo "網段內登入被 DenyUsers 擋掉"; return 1; }
     l="$(vals denygroups "$in")"
-    ! any_match "$l" "${grps[@]}" || { echo "網段內登入被 DenyGroups 擋掉"; return 1; }
+    ! any_group "$l" "${grps[@]}" || { echo "網段內登入被 DenyGroups 擋掉"; return 1; }
     l="$(vals allowusers "$in")"
-    [ -z "$l" ] || any_match "$l" "$USER_NAME" || { echo "AllowUsers 沒有包含 ${USER_NAME},網段內也登入不了"; return 1; }
+    [ -z "$l" ] || any_user "$l" "$USER_NAME" "$ia" || { echo "AllowUsers 沒有包含 ${USER_NAME},網段內也登入不了"; return 1; }
     l="$(vals allowgroups "$in")"
-    [ -z "$l" ] || any_match "$l" "${grps[@]}" || { echo "AllowGroups 沒有包含 ${USER_NAME} 的群組,網段內也登入不了"; return 1; }
+    [ -z "$l" ] || any_group "$l" "${grps[@]}" || { echo "AllowGroups 沒有包含 ${USER_NAME} 的群組,網段內也登入不了"; return 1; }
     l="$(vals denyusers "$out")"
-    any_match "$l" "$USER_NAME" || { echo "網段外的連線沒有被拒絕"; return 1; }
+    any_user "$l" "$USER_NAME" "$oa" || { echo "網段外的連線沒有被拒絕"; return 1; }
 }
 
 free_id() { ! getent passwd "$1" >/dev/null && ! getent group "$1" >/dev/null; }
