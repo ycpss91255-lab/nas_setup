@@ -33,6 +33,7 @@ SUDOERS=/etc/sudoers
 SUDOERS_D=/etc/sudoers.d
 WORK=""
 FOUND=0
+LIST_ONLY=0
 CHANGED=()
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
@@ -117,10 +118,28 @@ backup_path() {
     printf '%s\n' "$dst"
 }
 
+uses_sss() { grep -Eq '^(passwd|group):.*[[:space:]]sss([[:space:]]|$)' /etc/nsswitch.conf 2>/dev/null; }
+
+ldap_online() {
+    systemctl is-active --quiet sssd || { echo "sssd 沒在跑"; return 1; }
+    command -v sssctl >/dev/null 2>&1 || { echo "沒有 sssctl,無法確認 LDAP 是否在線"; return 1; }
+    local doms d n=0
+    doms="$(sssctl domain-list 2>/dev/null)" || { echo "sssctl domain-list 失敗"; return 1; }
+    while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        n=$((n + 1))
+        sssctl domain-status -o "$d" 2>/dev/null | grep -qi 'Online status: *Online' \
+            || { echo "sssd 網域 $d 離線或狀態不明"; return 1; }
+    done <<<"$doms"
+    [ "$n" -gt 0 ] || { echo "sssctl 沒有列出任何網域"; return 1; }
+}
+
 guard_sss() {
-    if grep -Eq '^(passwd|group):.*[[:space:]]sss([[:space:]]|$)' /etc/nsswitch.conf 2>/dev/null \
-        && ! systemctl is-active --quiet sssd; then
-        die "這台用 sss 查帳號,但 sssd 沒在跑:LDAP 帳號、群組會被當成不存在。先讓 sssd 正常再跑"
+    uses_sss || return 0
+    local why
+    if ! why="$(ldap_online)"; then
+        echo "警告:這台用 sss 查帳號,但 $why:LDAP 帳號、群組可能被當成不存在,只列出不刪" >&2
+        LIST_ONLY=1
     fi
 }
 
@@ -188,6 +207,7 @@ check() {
     [ -r "$SUDOERS" ] || die "讀不到 $SUDOERS,要用 root 執行(sudo)"
     guard_sss
     scan check
+    if [ "$LIST_ONLY" -eq 1 ]; then echo "無法確認 LDAP 在線,上面的結果可能不準"; return 1; fi
     if [ "$FOUND" -eq 1 ]; then echo "有孤兒設定,用 here 清掉"; return 1; fi
     echo "沒有孤兒設定"
 }
@@ -196,6 +216,10 @@ here() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -r "$SUDOERS" ] || die "讀不到 $SUDOERS,要用 root 執行(sudo)"
     guard_sss
+    if [ "$LIST_ONLY" -eq 1 ]; then
+        scan check
+        die "無法確認 LDAP 在線,上面的項目都不刪。sssd 正常、網域在線後再跑"
+    fi
     scan here
     if [ "$FOUND" -eq 0 ]; then echo "沒有孤兒設定"; fi
 }
