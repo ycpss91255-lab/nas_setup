@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 load helper
+bats_require_minimum_version 1.5.0
 
 setup() {
     common_setup
@@ -70,8 +71,8 @@ put() { printf '%s\n' "${@:2}" > "/etc/sudoers.d/$1"; chmod 0440 "/etc/sudoers.d
     grep -qx '# team rules' /etc/sudoers.d/60-mixed
     grep -qx 'Defaults:alice !lecture' /etc/sudoers.d/60-mixed
     grep -qx 'User_Alias OPS = alice' /etc/sudoers.d/60-mixed
-    ! grep -q 'old-team' /etc/sudoers.d/60-mixed
-    ! grep -q '^bob' /etc/sudoers.d/60-mixed
+    run ! grep -q 'old-team' /etc/sudoers.d/60-mixed
+    run ! grep -q '^bob' /etc/sudoers.d/60-mixed
     [ "$(stat -c %a /etc/sudoers.d/60-mixed)" = 440 ]
 }
 
@@ -104,8 +105,8 @@ put() { printf '%s\n' "${@:2}" > "/etc/sudoers.d/$1"; chmod 0440 "/etc/sudoers.d
     [[ "$output" == *"subuid"* ]]
     run s here
     [ "$status" -eq 0 ]
-    ! grep -q '^old-admin:' /etc/subuid
-    ! grep -q '^old-admin:' /etc/subgid
+    run ! grep -q '^old-admin:' /etc/subuid
+    run ! grep -q '^old-admin:' /etc/subgid
     grep -q '^alice:' /etc/subuid
     grep -q '^alice:' /etc/subgid
     grep -q '^old-admin:' /root/backup-*/subuid
@@ -118,7 +119,7 @@ put() { printf '%s\n' "${@:2}" > "/etc/sudoers.d/$1"; chmod 0440 "/etc/sudoers.d
     [[ "$output" == *"%admin"* ]]
     run s here
     [ "$status" -eq 0 ]
-    ! grep -q '^%admin' /etc/sudoers
+    run ! grep -q '^%admin' /etc/sudoers
     grep -q '^%sudo' /etc/sudoers
     grep -q '^root' /etc/sudoers
     visudo -c
@@ -139,7 +140,7 @@ put() { printf '%s\n' "${@:2}" > "/etc/sudoers.d/$1"; chmod 0440 "/etc/sudoers.d
     [ "$status" -eq 0 ]
     [ -e /etc/sudoers.d/50-old-admin ]
     grep -q '^old-admin:' /etc/subuid
-    ! ls -d /root/backup-* 2>/dev/null
+    run ! ls -d /root/backup-* 2>/dev/null
 }
 
 @test "cleanup-orphans:有用 sss 但 sssd 沒在跑時拒絕" {
@@ -195,14 +196,14 @@ sss_on() { sed -i 's/^passwd:.*/passwd: files sss/; s/^group:.*/group: files sss
     [ "$status" -eq 0 ]
     grep -qxF '%lab\ users ALL=(ALL) ALL' /etc/sudoers.d/60-space
     grep -qxF '"%lab users" ALL=(ALL) ALL' /etc/sudoers.d/60-space
-    ! grep -q '^bob' /etc/sudoers.d/60-space
+    run ! grep -q '^bob' /etc/sudoers.d/60-space
 }
 
 @test "cleanup-orphans:含空白的群組名不存在時才刪" {
     put 60-space '%old\ team ALL=(ALL) ALL' 'alice ALL=(ALL) ALL'
     run s here
     [ "$status" -eq 0 ]
-    ! grep -q 'old' /etc/sudoers.d/60-space
+    run ! grep -q 'old' /etc/sudoers.d/60-space
     grep -qx 'alice ALL=(ALL) ALL' /etc/sudoers.d/60-space
 }
 

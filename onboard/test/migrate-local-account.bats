@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 load helper
+bats_require_minimum_version 1.5.0
 
 setup() {
     common_setup
@@ -65,10 +66,10 @@ untouched() {
     [ "$(readlink "$D/link-a")" = proj/file-a ]
     [ "$(readlink "$D/dangling")" = /nonexistent/target ]
     [ -z "$(find "$D" ! -uid 2000)" ]
-    ! getent passwd old-admin
-    ! getent group old-admin
-    ! grep -q '^old-admin:' /etc/subuid
-    ! grep -q '^old-admin:' /etc/subgid
+    run ! getent passwd old-admin
+    run ! getent group old-admin
+    run ! grep -q '^old-admin:' /etc/subuid
+    run ! grep -q '^old-admin:' /etc/subgid
     b="$(ls -d /root/backup-*)"
     for f in passwd shadow group gshadow subuid subgid; do grep -q '^old-admin:' "$b/$f"; done
     ls "$b"/*manifest* >/dev/null
@@ -164,7 +165,7 @@ untouched() {
     run s here --local old-admin --ldap alice --dry-run
     [ "$status" -eq 0 ]
     untouched
-    ! ls -d /root/backup-* 2>/dev/null
+    run ! ls -d /root/backup-* 2>/dev/null
 }
 
 @test "migrate:LDAP 帳號沒有家目錄時先建立(0750)" {
@@ -242,7 +243,7 @@ untouched() {
     echo '1500:500000:65536' >> /etc/subuid
     run s here --local old-admin --ldap alice
     [ "$status" -eq 0 ]
-    ! grep -q '^1500:' /etc/subuid
+    run ! grep -q '^1500:' /etc/subuid
 }
 
 @test "migrate:subuid/subgid 以 uid 數字寫的行,數字還有別的帳號用時留著" {
@@ -252,7 +253,7 @@ untouched() {
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q '^1500:' /etc/subuid
-    ! grep -q '^old-admin:' /etc/subuid
+    run ! grep -q '^old-admin:' /etc/subuid
 }
 
 @test "migrate:setup 沒做完時 teardown 不動真實檔案(#259)" {
