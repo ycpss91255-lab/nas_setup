@@ -24,6 +24,7 @@ SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "di
 SECTIONS = ("dns", "nas", "self", "mail")
 LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
 LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
+AGENT_DOWN_MARGIN = 120
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
 
@@ -221,9 +222,20 @@ def ensure_agent_interface(auth, hostid, dns, port):
     return [i["interfaceid"] for i in host["interfaces"] if i["type"] == "1" and i["main"] == "1"][0]
 
 
+def seconds(value, name):
+    m = re.fullmatch(r"([0-9]+)([smhd]?)", value)
+    if not m:
+        die(f"{name} must be a number with an optional s, m, h or d suffix")
+    return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
 def section_dns(auth, conf):
     server, name, expect = need(conf, "LAB_DNS_SERVER", "LAB_DNS_NAME", "LAB_DNS_EXPECT")
     delay = conf.get("LAB_DNS_INTERVAL", "1m")
+    nodata = conf.get("LAB_DNS_NODATA", "3m")
+    if seconds(nodata, "LAB_DNS_NODATA") < seconds(delay, "LAB_DNS_INTERVAL") + AGENT_DOWN_MARGIN:
+        die(f"LAB_DNS_NODATA ({nodata}) must be at least LAB_DNS_INTERVAL ({delay}) + "
+            f"{AGENT_DOWN_MARGIN}s, so the checker agent unavailable trigger fires first")
     try:
         expect = str(ipaddress.IPv4Address(expect))
     except ValueError:
@@ -231,8 +243,7 @@ def section_dns(auth, conf):
     expect_re = "(^|[[:space:]])" + expect.replace(".", "[.]") + "([[:space:]]|$)"
     hostid = ensure_host(auth, DNS_HOST, {
         "{$LAB_DNS_SERVER}": server, "{$LAB_DNS_NAME}": name,
-        "{$LAB_DNS_EXPECT_RE}": expect_re, "{$LAB_DNS_NODATA}": conf.get("LAB_DNS_NODATA", "3m"),
-        "{$LAB_DNS_AGENT_TIMEOUT}": conf.get("LAB_DNS_AGENT_TIMEOUT", "3m"),
+        "{$LAB_DNS_EXPECT_RE}": expect_re, "{$LAB_DNS_NODATA}": nodata,
     }, "Lab DNS checked by the zabbix-agent container next to the Zabbix server, managed by zabbix-alert.")
     ifid = ensure_agent_interface(auth, hostid, conf.get("DNS_AGENT", "agent"), conf.get("DNS_AGENT_PORT", "10050"))
     keys = {p: f"net.dns[{{$LAB_DNS_SERVER}},{{$LAB_DNS_NAME}},A,2,2,{p}]" for p in ("udp", "tcp")}
@@ -252,7 +263,7 @@ def section_dns(auth, conf):
     } for p in ("udp", "tcp")]
     triggers.append({
         "description": agent_down,
-        "expression": f"max({h}{available},{{$LAB_DNS_AGENT_TIMEOUT}})=0",
+        "expression": f"last({h}{available})=0",
         "priority": "4",
     })
     triggers.append({
