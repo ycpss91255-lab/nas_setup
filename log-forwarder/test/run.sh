@@ -2,9 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 BUSYBOX=busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
-PFX="lftest-$$"
+export LF_TEST_PROJECT="${LF_TEST_PROJECT:-lftest-$$-$RANDOM}"
+PFX="$LF_TEST_PROJECT"
 export INCLUDE_PROJECTS="$PFX-dns $PFX-zabbix"
-dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
+dc() { docker compose -p "$LF_TEST_PROJECT" --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 SOURCES=()
 cleanup() {
     [ "${#SOURCES[@]}" -eq 0 ] || docker rm -f "${SOURCES[@]}" >/dev/null 2>&1 || true
@@ -53,6 +54,7 @@ wait_for() {
 running() { docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false; }
 
 dc up -d --no-deps forwarder >/dev/null 2>&1 || { dc up -d --no-deps forwarder; exit 1; }
+FWD="$(docker inspect -f '{{.Name}}' "$(dc ps -q forwarder)" | sed 's#^/##')"
 sleep 3
 
 source_container dns dns \
@@ -93,11 +95,11 @@ source_container wifi wifi "E:[ERROR] MARK-EXCLUDED"
 
 check "接收端沒開時來源容器照常啟動" "true true true true true" \
     "$(running "$PFX-dns") $(running "$PFX-db") $(running "$PFX-web") $(running "$PFX-server") $(running "$PFX-wifi")"
-check "接收端沒開時轉送容器仍在執行" true "$(running nas-setup-log-forwarder-test)"
-check "轉送容器不保留 capabilities" "[ALL]" "$(docker inspect -f '{{.HostConfig.CapDrop}}' nas-setup-log-forwarder-test)"
-check "轉送容器禁止提權" yes "$(docker inspect -f '{{.HostConfig.SecurityOpt}}' nas-setup-log-forwarder-test | grep -q 'no-new-privileges' && echo yes || echo no)"
-check "轉送容器有記憶體上限" 134217728 "$(docker inspect -f '{{.HostConfig.Memory}}' nas-setup-log-forwarder-test)"
-check "轉送容器有程序數上限" yes "$([ "$(docker inspect -f '{{.HostConfig.PidsLimit}}' nas-setup-log-forwarder-test)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+check "接收端沒開時轉送容器仍在執行" true "$(running "$FWD")"
+check "轉送容器不保留 capabilities" "[ALL]" "$(docker inspect -f '{{.HostConfig.CapDrop}}' "$FWD")"
+check "轉送容器禁止提權" yes "$(docker inspect -f '{{.HostConfig.SecurityOpt}}' "$FWD" | grep -q 'no-new-privileges' && echo yes || echo no)"
+check "轉送容器有記憶體上限" 134217728 "$(docker inspect -f '{{.HostConfig.Memory}}' "$FWD")"
+check "轉送容器有程序數上限" yes "$([ "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$FWD")" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 sleep 8
 
 dc up -d receiver >/dev/null 2>&1
@@ -126,7 +128,7 @@ check "程式名稱也是容器名稱" "$PFX-db" "$(app_of MARK-PG-ERR)"
 check "主機名稱是容器名稱(DNS)" "$PFX-dns" "$(host_of MARK-DNS-INFO)"
 check "訊息不帶結尾換行或 JSON" yes "$(line_of MARK-DNS-INFO | grep -q 'SHA512 = MARK-DNS-INFO$' && echo yes || echo no)"
 check "不在名單的專案不轉送" 0 "$(count_of MARK-EXCLUDED)"
-check "不轉送自己的紀錄" 0 "$(received | grep -ac ' nas-setup-log-forwarder-test ' || true)"
+check "不轉送自己的紀錄" 0 "$(received | grep -ac " $FWD " || true)"
 
 source_container dns2 dns "[INFO] MARK-LATE-CONTAINER"
 check "轉送容器啟動後才建立的容器也會送" yes "$(wait_for MARK-LATE-CONTAINER && echo yes || echo no)"

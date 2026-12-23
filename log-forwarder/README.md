@@ -116,10 +116,26 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 ```sh
 bash log-forwarder/test/run.sh
 bash log-forwarder/test/deploy-test.sh
+bash log-forwarder/test/parallel-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證等級、主機名稱、程式名稱、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
 - `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
+- `parallel-test.sh`:確認兩份測試能同時跑。先用 `docker compose config` 檢查名稱(專案名跟著 `LF_TEST_PROJECT`、轉送容器名稱由 compose 自動命名、測試網路不寫死網段和 IP),沒過就停止、不建任何容器;過了才同時跑兩份 `run.sh` 和兩份 `deploy-test.sh`,都要通過，跑完不留容器、網路、volume。
+
+### 並行執行
+
+- `run.sh` 的 compose 專案名、來源容器名稱前綴都是 `LF_TEST_PROJECT`,沒指定時用 `lftest-<PID>-<亂數>`,所以直接同時跑兩份就不會撞名。要自己指定時每份給不同的值，例如:
+
+  ```sh
+  LF_TEST_PROJECT=lftest-a bash log-forwarder/test/run.sh &
+  LF_TEST_PROJECT=lftest-b bash log-forwarder/test/run.sh &
+  wait
+  ```
+
+- 轉送容器名稱由 compose 依專案名產生(`<專案名>-forwarder-1`);測試網路的網段由 docker 配置，轉送容器用服務名稱 `receiver` 連接收端。
+- 結束時(含中斷)只刪自己專案的容器、網路、volume 和自己建的來源容器，不會動到另一份測試。
+- `deploy-test.sh` 只用自己的暫存目錄和假的 ssh／docker,不建 docker 資源，本來就能並行。
 
 ## 限制
 
