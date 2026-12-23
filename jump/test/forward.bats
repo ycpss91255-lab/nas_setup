@@ -123,3 +123,13 @@ phoneping() { ip netns exec up ping -c1 -W1 "$1" >/dev/null 2>&1; }
     s render --config "$CONF" --out "$T/out"
     grep -A3 'chain mark_pre' "$T/out/lab-egress.nft" | grep -q 'iifname { "corp0", "up0" } return'
 }
+
+@test "forward:只有備援規則時,一般流量與本機都出不了公司側" {
+    s render --config "$CONF" --out "$T/out"
+    nft -f "$T/out/lab-egress-failsafe.nft"
+    run labping 203.0.113.200
+    [ "$status" -ne 0 ]
+    run selfping 203.0.113.200
+    [ "$status" -ne 0 ]
+    [ "$(leaked)" -eq 0 ]
+}

@@ -499,3 +499,23 @@ TXT
     run s remove --config "$CONF"
     [ "$status" -ne 0 ]
 }
+
+@test "split-routing:lab_egress 載入失敗時有備援規則擋住公司側" {
+    s render --config "$CONF" --out "$T/out"
+    grep -qx 'OnFailure=lab-egress-failsafe.service' "$T/out/lab-egress.service"
+    grep -q "lab-egress-failsafe.nft" "$T/out/lab-egress-failsafe.service"
+    grep -q 'ip link set dev corp0 down' "$T/out/lab-egress-failsafe.service"
+    nft -c -f "$T/out/lab-egress-failsafe.nft"
+    grep -q 'oifname "corp0" counter drop' "$T/out/lab-egress-failsafe.nft"
+}
+
+@test "split-routing:here 安裝備援規則,lab_egress 載入後移除備援 table" {
+    dummy_ifaces; host_stubs; applied_routes
+    nft add table inet lab_failsafe
+    run s here --config "$CONF"
+    [ "$status" -eq 0 ]
+    [ -s $R/etc/nftables.d/lab-egress-failsafe.nft ]
+    [ -s $R/etc/systemd/system/lab-egress-failsafe.service ]
+    run nft list table inet lab_failsafe
+    [ "$status" -ne 0 ]
+}
