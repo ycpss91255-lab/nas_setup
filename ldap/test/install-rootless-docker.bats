@@ -188,17 +188,43 @@ s() { bash "$S" "$@"; }
     [ -z "$(runuser -u rladm -- sh -c ". $PROFILE; echo \$DOCKER_HOST")" ]
 }
 
-@test "rootless:GPU 機器只回報尚未支援,不改 nvidia 設定" {
+@test "rootless:GPU 機器還沒裝 rootless GPU 時提示執行 install-rootless-gpu.sh,不改 nvidia 設定" {
     mkdir -p /etc/nvidia-container-runtime
     printf '[nvidia-container-cli]\n#no-cgroups = false\n' > /etc/nvidia-container-runtime/config.toml
     cp /etc/nvidia-container-runtime/config.toml "$T/nv.orig"
     stub nvidia-smi
     run s here
     [ "$status" -eq 0 ]
-    [[ "$output" == *"GPU"*"尚未支援"* ]]
+    [[ "$output" == *"install-rootless-gpu.sh here"* ]]
+    [[ "$output" != *"尚未支援"* ]]
     cmp /etc/nvidia-container-runtime/config.toml "$T/nv.orig"
     run s check
-    [[ "$output" == *"GPU"*"尚未支援"* ]]
+    [[ "$output" == *"install-rootless-gpu.sh here"* ]]
+    [[ "$output" != *"尚未支援"* ]]
+}
+
+@test "rootless:有 tmpfiles 設定與 nvidia CDI spec 時提示 --device nvidia.com/gpu=all" {
+    stub nvidia-smi
+    mkdir -p /etc/tmpfiles.d /var/run/cdi
+    echo 'd /run/cdi 0755 root root -' > /etc/tmpfiles.d/nas-rootless-gpu.conf
+    printf 'cdiVersion: 0.5.0\nkind: nvidia.com/gpu\n' > /var/run/cdi/nvidia.yaml
+    run s here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--device nvidia.com/gpu=all"* ]]
+    [[ "$output" != *"尚未支援"* ]]
+    [[ "$output" != *"install-rootless-gpu.sh here"* ]]
+    run s check
+    [[ "$output" == *"--device nvidia.com/gpu=all"* ]]
+    [[ "$output" != *"尚未支援"* ]]
+}
+
+@test "rootless:只有 tmpfiles 設定、沒有 CDI spec 時仍提示執行 install-rootless-gpu.sh" {
+    stub nvidia-smi
+    mkdir -p /etc/tmpfiles.d
+    echo 'd /run/cdi 0755 root root -' > /etc/tmpfiles.d/nas-rootless-gpu.conf
+    run s check
+    [[ "$output" == *"install-rootless-gpu.sh here"* ]]
+    [[ "$output" != *"--device nvidia.com/gpu=all"* ]]
 }
 
 @test "rootless:check 在 rootful socket 有額外 ACL 時失敗" {
