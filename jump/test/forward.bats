@@ -97,3 +97,29 @@ leaked() { ip netns exec corp nft list chain inet t in | grep -oE 'packets [0-9]
     ! labping 203.0.113.200
     [ "$(leaked)" -eq 0 ]
 }
+
+phoneping() { ip netns exec up ping -c1 -W1 "$1" >/dev/null 2>&1; }
+
+@test "forward:從上行那一側進來的新連線到不了公司網段、corp_dyn 與實驗室" {
+    nft -f "$T/out/lab-egress.nft"
+    s load --config "$CONF"
+    uplink_up
+    nft add element inet lab_egress corp_dyn '{ 203.0.113.150 }'
+    ip -n up route add default via 203.0.113.70
+    ip -n corp route add default via 203.0.113.2
+    run phoneping 198.51.100.10
+    [ "$status" -ne 0 ]
+    run phoneping 203.0.113.150
+    [ "$status" -ne 0 ]
+    run phoneping 192.0.2.21
+    [ "$status" -ne 0 ]
+    n="$(nft list chain inet lab_egress forward | grep -oE 'iifname "up0" counter packets [0-9]+' | awk '{print $NF}')"
+    [ "${n:-0}" -ge 3 ]
+    labping 203.0.113.200
+    labping 198.51.100.10
+}
+
+@test "forward:從上行進來、目的地在 corp_dyn 的封包不會被打 mark" {
+    s render --config "$CONF" --out "$T/out"
+    grep -A3 'chain mark_pre' "$T/out/lab-egress.nft" | grep -q 'iifname { "corp0", "up0" } return'
+}
