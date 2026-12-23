@@ -69,12 +69,23 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 部署
 
-在**你自己的電腦**上執行(要能用 SSH 登入 NAS,且是能使用 Container Station docker 的 NAS 管理員帳號):
+在**你自己的電腦**上執行(要能用 SSH 登入 NAS,且是能使用 Container Station docker 的 NAS 管理員帳號)。
 
-```sh
-bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --dry-run
-bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標>
-```
+1. 把映像檔搬到 NAS(NAS 沒有外網，不會自己拉;見 [tools/README.md「離線部署映像檔」](../tools/README.md#離線部署映像檔)):
+
+   ```sh
+   bash tools/stage-image.sh --nas <NAS 的 SSH 目標> log-forwarder/images.lock
+   ```
+
+2. 部署:
+
+   ```sh
+   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --dry-run
+   bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標>
+   ```
+
+- 映像檔版本固定在 `images.lock`(`name:tag`、registry digest、Image ID)。`compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`:`docker load` 搬過去的映像檔沒有 RepoDigests,寫 `@sha256:` 時 compose 會認為沒有而去拉，離線就失敗。
+- `deploy.sh` 一開始(`--dry-run` 也是)用 `tools/check-images.sh` 確認 NAS 上 `name:tag` 的 Image ID 和 `images.lock` 相同。缺少或不同就列出來並失敗，不上傳、不動容器;照訊息用 `stage-image.sh` 搬過去再重跑。`images.lock` 不上傳。
 
 - SSH 要帶選項時用 `SSH` 環境變數，例如 `SSH="ssh -o <選項>" bash log-forwarder/deploy.sh --nas <目標>`。
 - 先列出要上傳的檔案和要不要重建容器，確認後才執行;`-y` 不詢問。
@@ -108,7 +119,7 @@ bash log-forwarder/test/deploy-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證等級、主機名稱、程式名稱、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
-- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建。
+- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
 
 ## 限制
 
@@ -118,3 +129,4 @@ bash log-forwarder/test/deploy-test.sh
 - 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
 - 暫存滿 500 MB 後，最舊的暫存會被丟掉，**不會另外通知**。轉送容器本身是否在執行，應由 Zabbix 監控(容器停止的觸發條件)。
 - 容器改名後，要等轉送容器重啟才會用新名稱(容器 ID 不變時名稱有快取)。
+- 映像檔檢查假設 NAS 的 docker 不是用 containerd 映像檔儲存(那種模式下 Image ID 是 manifest 的 digest,和 `images.lock` 不同，檢查會失敗)。現在的 Container Station 已確認不是;詳見 [tools/README.md](../tools/README.md)。
