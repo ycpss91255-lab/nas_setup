@@ -262,3 +262,14 @@ untouched() {
     getent passwd old-admin >/dev/null
     rm -rf /root/backup-sentinel
 }
+
+@test "migrate:交接說明的位置事先放了 symlink 時不跟著寫" {
+    echo original > "$T/victim"
+    ln -s "$T/victim" /home/alice/HANDOVER-from-old-admin.md
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$(cat "$T/victim")" = original ]
+    [ "$(stat -c %u "$T/victim")" = 0 ]
+    [ -L /home/alice/HANDOVER-from-old-admin.md ]
+    [[ "$output" == *"交接說明"* ]]
+}
