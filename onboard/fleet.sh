@@ -1,0 +1,443 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+多台主機一致性稽核(只讀,不修改目標)。從管理用電腦逐台用 ssh 執行唯讀的收集腳本,
+回到本機比對後印出 Markdown:總表(每台一列)、每台都相同的項目、偏差清單。
+
+用法:
+  bash fleet.sh --hosts host-a,host-b[:類別],... --admin NAME --subnet CIDR [選項]
+  sudo bash fleet.sh here --admin NAME --subnet CIDR      在本機收集,印出原始結果
+
+  --hosts LIST         主機,逗號分隔;主機:類別 會用設定檔的 CLASS_<類別>_ALLOW 比對可登入群組
+  --admin NAME         本機管理帳號(可由設定檔 ADMIN_USER 提供)
+  --subnet CIDR        實驗室網段(可由設定檔 SUBNET 提供)
+  --config FILE        站點設定檔(onboard.conf),讀 ADMIN_USER、SUBNET、NAS、SSH_IDENTITY、CLASS_<類別>_ALLOW
+  --allow-groups LIST  沒有指定類別的主機,可登入群組要等於這個清單
+  --nas ADDR           校時來源要只有它,syslog 要轉送到它
+  --login USER         ssh 登入的帳號(不是 root 時,由目標的 sudo 詢問密碼)
+  --identity FILE      ssh 私鑰
+  --ssh-opt OPT        傳給 ssh 的 -o 選項,可以重複
+  --ignore-users LIST  不算多出來的本機帳號(例如廠商帳號)
+  --dry-run            只印出要執行的 ssh 指令,不連線
+
+結束碼:0 = 沒有偏差,2 = 有偏差,3 = 有主機連不上或收集失敗,其他 = 參數錯誤。
+TXT
+    exit "${1:-1}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 1; }
+
+HOSTS=""; ADMIN=""; SUBNET=""; CONFIG=""; ALLOW=""; NAS=""; LOGIN=""; IDENT=""; IGNORE=""; DRY=0
+SSH_OPTS=()
+declare -A C=()
+
+parse() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --hosts)        HOSTS="${2:?}"; shift 2 ;;
+            --admin)        ADMIN="${2:?}"; shift 2 ;;
+            --subnet)       SUBNET="${2:?}"; shift 2 ;;
+            --config)       CONFIG="${2:?}"; shift 2 ;;
+            --allow-groups) ALLOW="${2:-}"; shift 2 ;;
+            --nas)          NAS="${2:?}"; shift 2 ;;
+            --login)        LOGIN="${2:?}"; shift 2 ;;
+            --identity)     IDENT="${2:?}"; shift 2 ;;
+            --ssh-opt)      SSH_OPTS+=(-o "${2:?}"); shift 2 ;;
+            --ignore-users) IGNORE="${2:-}"; shift 2 ;;
+            --dry-run)      DRY=1; shift ;;
+            -h|--help)      usage 0 ;;
+            *)              die "不認得的參數:$1(請看 --help)" ;;
+        esac
+    done
+}
+
+load_config() {
+    [ -n "$CONFIG" ] || return 0
+    [ -r "$CONFIG" ] || die "讀不到設定檔:$CONFIG"
+    local line n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z]+)=([A-Za-z0-9._@:/,~ +%-]*)$'
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n+1))
+        [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ "$line" =~ $re ]] || die "設定檔第 ${n} 行格式不對:$line"
+        C["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+    done < "$CONFIG"
+    [ -n "$ADMIN" ] || ADMIN="${C[ADMIN_USER]:-}"
+    [ -n "$SUBNET" ] || SUBNET="${C[SUBNET]:-}"
+    [ -n "$NAS" ] || NAS="${C[NAS]:-}"
+    if [ -z "$IDENT" ] && [ -n "${C[SSH_IDENTITY]:-}" ]; then
+        IDENT="${C[SSH_IDENTITY]}"; [[ "$IDENT" != \~/* ]] || IDENT="$HOME/${IDENT#\~/}"
+    fi
+}
+
+check_args() {
+    [[ "$ADMIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "要給 --admin"
+    [[ "$SUBNET" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])$ ]] || die "要給 --subnet(IPv4 CIDR)"
+}
+
+ip2int() { local IFS=. a b c d; read -r a b c d <<< "$1"; echo $(( (a<<24)|(b<<16)|(c<<8)|d )); }
+int2ip() { echo "$(( ($1>>24)&255 )).$(( ($1>>16)&255 )).$(( ($1>>8)&255 )).$(( $1&255 ))"; }
+subnet_mask() { local bits="${SUBNET#*/}"; echo $(( bits == 0 ? 0 : (0xFFFFFFFF << (32-bits)) & 0xFFFFFFFF )); }
+inside_ip() {
+    local bits="${SUBNET#*/}" n
+    n=$(( $(ip2int "${SUBNET%/*}") & $(subnet_mask) ))
+    int2ip $(( n + (bits >= 31 ? 0 : 1) ))
+}
+outside_ip() {
+    local c m; m="$(subnet_mask)"
+    for c in 198.51.100.1 203.0.113.1 192.0.2.1; do
+        [ $(( $(ip2int "$c") & m )) -eq $(( $(ip2int "${SUBNET%/*}") & m )) ] || { echo "$c"; return; }
+    done
+}
+
+out() { printf 'FLEET:%s=%s\n' "$1" "$2"; }
+joined() { sed '/^$/d' | sort -u | paste -sd, -; }
+
+sshd_class() {
+    local e="$1"
+    [ -n "$e" ] || { echo error; return; }
+    if awk -v u="$ADMIN" '$1=="denyusers"{for(i=2;i<=NF;i++) if($i==u) f=1} END{exit !f}' <<< "$e"; then echo deny; return; fi
+    if grep -q '^allowusers ' <<< "$e" && ! awk -v u="$ADMIN" '$1=="allowusers"{for(i=2;i<=NF;i++){split($i,p,"@"); if(p[1]==u) f=1}} END{exit !f}' <<< "$e"; then echo deny; return; fi
+    if grep -qx 'authenticationmethods publickey' <<< "$e"; then echo publickey; return; fi
+    if grep -qx 'passwordauthentication no' <<< "$e" && grep -qx 'kbdinteractiveauthentication no' <<< "$e"; then echo publickey; return; fi
+    echo password
+}
+
+sudoers_list() {
+    local todo=(/etc/sudoers) seen="," f line p g
+    while [ ${#todo[@]} -gt 0 ]; do
+        f="${todo[0]}"; todo=("${todo[@]:1}")
+        [ -f "$f" ] || continue
+        [[ "$seen" == *",$f,"* ]] && continue
+        seen="${seen}${f},"; echo "$f"
+        while IFS= read -r line; do
+            if [[ "$line" =~ ^[[:space:]]*[@#]include[[:space:]]+(.+)$ ]]; then
+                p="${BASH_REMATCH[1]}"; p="${p%"${p##*[![:space:]]}"}"; p="${p#\"}"; p="${p%\"}"
+                [[ "$p" == /* ]] || p="$(dirname "$f")/$p"; todo+=("$p")
+            elif [[ "$line" =~ ^[[:space:]]*[@#]includedir[[:space:]]+(.+)$ ]]; then
+                p="${BASH_REMATCH[1]}"; p="${p%"${p##*[![:space:]]}"}"; p="${p#\"}"; p="${p%\"}"
+                [[ "$p" == /* ]] || p="$(dirname "$f")/$p"
+                for g in "$p"/*; do
+                    [ -f "$g" ] || continue
+                    case "$(basename "$g")" in *.*|*~|README) continue ;; esac
+                    todo+=("$g")
+                done
+            fi
+        done < "$f"
+    done
+}
+
+collect_sudo() {
+    local f line who p nopw=() miss=()
+    while IFS= read -r f; do
+        while IFS= read -r line; do
+            if [[ "$line" =~ ^[[:space:]]*Defaults ]]; then
+                [[ "$line" == *'!authenticate'* ]] && nopw+=("$f:$line")
+                continue
+            fi
+            [[ "$line" =~ ^[[:space:]]*($|#|@include|(User|Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
+            [[ "$line" == *NOPASSWD* ]] && nopw+=("$f:$line")
+            who="$(sed -E 's/^[[:space:]]*([^[:space:]]+).*/\1/' <<< "$line")"
+            IFS=',' read -ra _ps <<< "$who"
+            for p in "${_ps[@]}"; do
+                case "$p" in
+                    '!'*|'#'*|%admin|ALL) ;;
+                    %:*|%*) getent group "${p#%}" >/dev/null 2>&1 || getent group "${p#%:}" >/dev/null 2>&1 || miss+=("$p") ;;
+                    *) [[ "$p" =~ ^[A-Z][A-Z0-9_]*$ ]] || getent passwd "$p" >/dev/null 2>&1 || miss+=("$p") ;;
+                esac
+            done
+        done < <(awk '{ if (sub(/\\$/, "")) { buf = buf $0; next } print buf $0; buf = "" }' "$f")
+    done < <(sudoers_list)
+    out sudo_nopasswd "$(IFS=';'; echo "${nopw[*]:-}")"
+    out sudo_missing "$(printf '%s\n' "${miss[@]:-}" | joined)"
+}
+
+collect() {
+    export LC_ALL=C
+    local sshd home e f u d n v ports state targets src
+    sshd="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
+    out begin 1
+    out os "$( ( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}" ) )"
+    out users "$(awk -F: '$3>=1000 && $3<65534 {print $1}' /etc/passwd | joined)"
+    if id "$ADMIN" >/dev/null 2>&1; then
+        out admin_uid "$(id -u "$ADMIN")"
+        out admin_groups "$(id -nG "$ADMIN" | tr ' ' '\n' | joined)"
+        home="$(getent passwd "$ADMIN" | cut -d: -f6)"
+    else
+        out admin_uid ""; out admin_groups ""; home=""
+    fi
+    e="$("$sshd" -T -C "user=$ADMIN,host=fleet-check,addr=$(inside_ip)" 2>/dev/null || true)"
+    out sshd_in "$(sshd_class "$e")"
+    e="$("$sshd" -T -C "user=$ADMIN,host=fleet-check,addr=$(outside_ip)" 2>/dev/null || true)"
+    out sshd_out "$(sshd_class "$e")"
+    collect_sudo
+    v="$(systemctl is-active sssd 2>/dev/null | head -1 || true)"; out sssd "${v:-unknown}"
+    v="$(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2; exit}' /etc/sssd/sssd.conf 2>/dev/null || true)"
+    out allow_groups "$(tr ',' '\n' <<< "$v" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]' | joined)"
+    out mounts "$(findmnt -n -t nfs,nfs4 -o TARGET 2>/dev/null | joined || true)"
+    state="$(systemctl is-active rsyslog 2>/dev/null | head -1 || true)"
+    targets="$(cat /etc/rsyslog.conf /etc/rsyslog.d/*.conf 2>/dev/null | grep -v '^[[:space:]]*#' \
+        | sed -nE 's/.*target="([^"]+)".*/\1/p; s/^[^#]*[[:space:]]@@?\(?[a-z]*\)?([A-Za-z0-9._-]+).*/\1/p' | joined || true)"
+    out rsyslog "${state:-unknown}${targets:+ $targets}"
+    src="$(chronyc -n sources 2>/dev/null | awk '/^\^/{print $2}' | joined || true)"
+    if [ -n "$src" ]; then out time "chrony $src"
+    else
+        src="$(timedatectl show-timesync -p ServerName --value 2>/dev/null || true)"
+        if [ -n "$src" ]; then out time "timesyncd $src"; else out time ""; fi
+    fi
+    ports="$(ss -ltnH 2>/dev/null | awk '{n=split($4,a,":"); print a[n]}' | grep -xE '9100|9101|9400|9835' | joined || true)"
+    out exporters "$ports"
+    out failed "$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | joined || true)"
+    v=""
+    for f in /etc/subuid /etc/subgid; do
+        [ -f "$f" ] || continue
+        while IFS=: read -r u _; do
+            [ -n "$u" ] || continue
+            getent passwd "$u" >/dev/null 2>&1 || v="${v:+$v,}$f:$u"
+        done < "$f"
+    done
+    out subid_orphans "$v"
+    v=""
+    for d in /home/*/; do
+        [ -d "$d" ] || continue
+        d="${d%/}"; n="${d##*/}"
+        [ "$n" = lost+found ] && continue
+        getent passwd "$n" >/dev/null 2>&1 && continue
+        awk -F: -v d="$d" '$6==d{f=1} END{exit !f}' /etc/passwd && continue
+        v="${v:+$v,}$d"
+    done
+    out home_orphans "$v"
+    f="/etc/ssh/sshd_config.d/50-${ADMIN}.conf"
+    out dropin_sha "$( [ -f "$f" ] && sha256sum "$f" | cut -c1-64 || true)"
+    f="${home:+$home/.ssh/authorized_keys}"
+    out keys_sha "$( [ -n "$f" ] && [ -f "$f" ] && sha256sum "$f" | cut -c1-64 || true)"
+    out end 1
+}
+
+payload() {
+    declare -p ADMIN SUBNET
+    declare -f ip2int int2ip subnet_mask inside_ip outside_ip out joined sshd_class sudoers_list collect_sudo collect
+    echo collect
+}
+
+pass_prompt() {
+    local m="FLEET:begin=1" cur="" c
+    while IFS= read -r -d '' -n1 c; do
+        [ "$c" = $'\r' ] && continue
+        cur+="$c"
+        if [ "$cur" = "$m" ]; then printf '%s' "$m"; exec tr -d '\r'; fi
+        [[ "$m" == "$cur"* ]] || { printf '%s' "$cur" >&2; cur=""; }
+    done
+    printf '%s' "$cur" >&2
+}
+
+SSH=()
+fetch() {
+    local t="$1" uid b64 remote
+    uid="$(ssh "${SSH[@]}" "$t" 'id -u' </dev/null)" || return 255
+    if [ "$uid" = 0 ]; then
+        payload | ssh "${SSH[@]}" "$t" bash -s
+        return
+    fi
+    b64="$(payload | base64 -w0)"
+    remote="sudo bash -c \"\$(printf %s $b64 | base64 -d)\""
+    if [ -t 0 ] && [ -t 2 ]; then
+        echo "==> ${t}:由目標的 sudo 詢問密碼" >&2
+        ssh -t "${SSH[@]}" "$t" "$remote" | pass_prompt
+    else
+        ssh "${SSH[@]}" "$t" "$remote" </dev/null
+    fi
+}
+
+declare -A V=() BAD=() HOSTCLASS=()
+LIST=()
+DEVS=()
+UNREACH=0
+
+dev() { DEVS+=("- $1:$2"); BAD["$1"]=$(( ${BAD[$1]:-0} + 1 )); }
+val() { printf '%s' "${V[$1|$2]:-}"; }
+norm() { tr ',' '\n' <<< "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]' | joined; }
+cell() { local s="${1:-}"; s="${s//|/\\|}"; printf '%s' "${s:--}"; }
+
+expect_allow() {
+    local c="${HOSTCLASS[$1]:-}"
+    if [ -n "$c" ]; then
+        [ -n "${C[CLASS_${c}_ALLOW]:-}" ] || die "設定檔沒有類別 ${c}(CLASS_${c}_ALLOW)"
+        printf '%s' "${C[CLASS_${c}_ALLOW]}"
+    else
+        printf '%s' "$ALLOW"
+    fi
+}
+
+check_host() {
+    local h="$1" u extra=() want have t
+    IFS=',' read -ra _us <<< "$(val "$h" users)"
+    for u in "${_us[@]}"; do
+        [ -n "$u" ] && [ "$u" != "$ADMIN" ] || continue
+        [[ ",$IGNORE," == *",$u,"* ]] && continue
+        extra+=("$u")
+    done
+    [ ${#extra[@]} -eq 0 ] || dev "$h" "多出本機帳號 $(IFS=,; echo "${extra[*]}")(uid≥1000)"
+    [ -n "$(val "$h" admin_uid)" ] || dev "$h" "沒有管理帳號 $ADMIN"
+    [ "$(val "$h" sshd_in)" = publickey ] || dev "$h" "網段內 sshd 對 $ADMIN 不是只接受 key($(val "$h" sshd_in))"
+    [ "$(val "$h" sshd_out)" = deny ] || dev "$h" "網段外的連線沒有拒絕 $ADMIN($(val "$h" sshd_out))"
+    [ -z "$(val "$h" sudo_nopasswd)" ] || dev "$h" "sudoers 有 NOPASSWD 或 !authenticate:$(val "$h" sudo_nopasswd)"
+    [ -z "$(val "$h" sudo_missing)" ] || dev "$h" "sudoers 指向不存在的帳號或群組:$(val "$h" sudo_missing)"
+    [ "$(val "$h" sssd)" = active ] || dev "$h" "sssd 不是 active($(val "$h" sssd))"
+    want="$(expect_allow "$h")"
+    if [ -n "$want" ]; then
+        have="$(val "$h" allow_groups)"
+        [ "$have" = "$(norm "$want")" ] || dev "$h" "可登入群組是 ${have:-<沒有設定>},應該是 $(norm "$want")"
+    fi
+    [ -n "$(val "$h" mounts)" ] || dev "$h" "沒有掛載 NAS 資料夾"
+    t="$(val "$h" rsyslog)"
+    if [ "${t%% *}" != active ]; then dev "$h" "rsyslog 不是 active(${t%% *})"
+    elif [ "$t" = active ]; then dev "$h" "沒有 syslog 轉送設定"
+    elif [ -n "$NAS" ] && [[ ",${t#* }," != *",$NAS,"* ]]; then dev "$h" "syslog 轉送到 ${t#* },不是 NAS($NAS)"; fi
+    t="$(val "$h" time)"
+    if [ -z "$t" ]; then dev "$h" "沒有校時來源"
+    elif [ -n "$NAS" ] && [ "${t#* }" != "$NAS" ]; then dev "$h" "校時來源是 ${t#* },不是只有 NAS($NAS)"; fi
+    [[ ",$(val "$h" exporters)," == *",9100,"* ]] || dev "$h" "node-exporter 9100 沒有在聽"
+    [ -z "$(val "$h" failed)" ] || dev "$h" "有 failed units:$(val "$h" failed)"
+    [ -z "$(val "$h" subid_orphans)" ] || dev "$h" "subuid/subgid 有不存在的帳號:$(val "$h" subid_orphans)"
+    [ -z "$(val "$h" home_orphans)" ] || dev "$h" "不存在帳號的家目錄:$(val "$h" home_orphans)"
+    [ -n "$(val "$h" dropin_sha)" ] || dev "$h" "沒有 sshd drop-in /etc/ssh/sshd_config.d/50-${ADMIN}.conf"
+    [ -n "$(val "$h" keys_sha)" ] || dev "$h" "$ADMIN 沒有 authorized_keys"
+}
+
+cross_hash() {
+    local key="$1" label="$2" h v top="" best=0 n
+    declare -A cnt=()
+    for h in "${LIST[@]}"; do v="$(val "$h" "$key")"; [ -n "$v" ] && cnt["$v"]=$(( ${cnt[$v]:-0} + 1 )); done
+    [ ${#cnt[@]} -gt 1 ] || return 0
+    for v in "${!cnt[@]}"; do
+        n="${cnt[$v]}"
+        if [ "$n" -gt "$best" ]; then best="$n"; top="$v"; elif [ "$n" -eq "$best" ]; then top=""; fi
+    done
+    for h in "${LIST[@]}"; do
+        v="$(val "$h" "$key")"
+        [ -n "$v" ] && [ "$v" != "$top" ] && dev "$h" "$label 和其他主機不同(${v:0:12}…)"
+    done
+    return 0
+}
+
+same_items() {
+    local key label h v first n=0 lines=()
+    local -a keys=(os users admin_uid admin_groups sshd_in sshd_out allow_groups mounts rsyslog time exporters dropin_sha keys_sha)
+    local -A labels=([os]=OS [users]="本機帳號(uid≥1000)" [admin_uid]="管理帳號 uid" [admin_groups]="管理帳號群組"
+        [sshd_in]="sshd 網段內" [sshd_out]="sshd 網段外" [allow_groups]="可登入群組" [mounts]="NAS 掛載"
+        [rsyslog]="rsyslog 轉送" [time]="校時來源" [exporters]="exporter 埠"
+        [dropin_sha]="sshd drop-in 50-${ADMIN}.conf sha256" [keys_sha]="${ADMIN} authorized_keys sha256")
+    for h in "${LIST[@]}"; do [ -n "$(val "$h" end)" ] && n=$((n+1)); done
+    [ "$n" -gt 0 ] || { echo "(沒有收集到資料)"; return; }
+    for key in "${keys[@]}"; do
+        first=""; label="${labels[$key]}"
+        for h in "${LIST[@]}"; do
+            [ -n "$(val "$h" end)" ] || continue
+            v="$(val "$h" "$key")"
+            [ -n "$v" ] || { first=""; break; }
+            if [ -z "$first" ]; then first="$v"; elif [ "$v" != "$first" ]; then first=""; break; fi
+        done
+        [ -z "$first" ] || lines+=("- ${label}:\`${first}\`(${n}/${n})")
+    done
+    if [ ${#lines[@]} -eq 0 ]; then echo "(沒有每台都相同的項目)"; else printf '%s\n' "${lines[@]}"; fi
+}
+
+row() {
+    local h="$1" sudo="" res="" st
+    if [ -z "$(val "$h" end)" ]; then
+        st="${V[$h|state]:-連不上}"
+        printf '| %s | %s |%s\n' "$h" "$st" "$(printf ' |%.0s' $(seq 13))"
+        return
+    fi
+    [ -z "$(val "$h" sudo_nopasswd)" ] || sudo="NOPASSWD"
+    [ -z "$(val "$h" sudo_missing)" ] || sudo="${sudo:+$sudo;}不存在:$(val "$h" sudo_missing)"
+    res="$(val "$h" subid_orphans)"; [ -z "$(val "$h" home_orphans)" ] || res="${res:+$res;}$(val "$h" home_orphans)"
+    local cols=(
+        "$(val "$h" os)" "$(val "$h" users)"
+        "$( [ -n "$(val "$h" admin_uid)" ] && echo "$(val "$h" admin_uid) / $(val "$h" admin_groups)" || echo 沒有)"
+        "$(val "$h" sshd_in) / $(val "$h" sshd_out)" "${sudo:-OK}"
+        "$(val "$h" sssd) $(val "$h" allow_groups)" "$(val "$h" mounts)" "$(val "$h" rsyslog)" "$(val "$h" time)"
+        "$(val "$h" exporters)" "$(val "$h" failed)" "${res:-無}"
+        "$( [ "${BAD[$h]:-0}" -eq 0 ] && echo 對齊 || echo "偏差 ${BAD[$h]} 項")"
+    )
+    local c line="| $h |"
+    for c in "${cols[@]}"; do line+=" $(cell "$c") |"; done
+    printf '%s\n' "$line"
+}
+
+fleet() {
+    local spec h c t raw rc
+    IFS=',' read -ra _hs <<< "$HOSTS"
+    for spec in "${_hs[@]}"; do
+        [ -n "$spec" ] || continue
+        h="${spec%%:*}"; c=""; [[ "$spec" == *:* ]] && c="${spec#*:}"
+        [[ "$h" =~ ^[A-Za-z0-9._-]+$ ]] || die "主機名稱不合規則:$h"
+        if [ -n "$c" ]; then [ -n "$CONFIG" ] || die "主機:類別 要搭配 --config"; HOSTCLASS["$h"]="$c"; fi
+        LIST+=("$h")
+    done
+    [ ${#LIST[@]} -gt 0 ] || die "要給 --hosts"
+    SSH=(-o ConnectTimeout=10 "${SSH_OPTS[@]}")
+    [ -z "$IDENT" ] || SSH+=(-i "$IDENT" -o IdentitiesOnly=yes)
+    if [ "$DRY" -eq 1 ]; then
+        for h in "${LIST[@]}"; do
+            t="${LOGIN:+$LOGIN@}$h"
+            echo "(dry-run) ssh ${SSH[*]} $t id -u"
+            echo "(dry-run) root:收集腳本由 stdin 送給 ssh ${SSH[*]} $t bash -s;其他帳號:ssh ${SSH[*]} $t sudo bash -c <收集腳本>"
+        done
+        return 0
+    fi
+    for h in "${LIST[@]}"; do
+        t="${LOGIN:+$LOGIN@}$h"; rc=0
+        echo "==> 收集 $t" >&2
+        raw="$(fetch "$t")" || rc=$?
+        while IFS= read -r line; do
+            [[ "$line" =~ ^FLEET:([a-z_]+)=(.*)$ ]] && V["$h|${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+        done <<< "$raw"
+        [ -n "$(val "$h" end)" ] && continue
+        UNREACH=1
+        for c in "${!V[@]}"; do [[ "$c" != "$h|"* ]] || unset "V[$c]"; done
+        if [ "$rc" -eq 255 ]; then V["$h|state"]="連不上"; else V["$h|state"]="收集失敗"; fi
+        DEVS+=("- $h:${V[$h|state]}")
+    done
+    for h in "${LIST[@]}"; do [ -z "$(val "$h" end)" ] || check_host "$h"; done
+    cross_hash dropin_sha "sshd drop-in 50-${ADMIN}.conf 的 sha256"
+    cross_hash keys_sha "${ADMIN} authorized_keys 的 sha256"
+
+    echo "# 多台主機一致性稽核 $(date '+%F %T')"
+    echo
+    echo "管理帳號 \`$ADMIN\`,網段 \`$SUBNET\`,共 ${#LIST[@]} 台。"
+    echo
+    echo "## 總表"
+    echo
+    echo "| 主機 | OS | 本機帳號 uid≥1000 | 管理帳號 uid / 群組 | sshd 網段內 / 外 | sudo | sssd / 可登入群組 | NAS 掛載 | rsyslog 轉送 | 校時來源 | exporter | failed units | 殘留 | 結論 |"
+    echo "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    for h in "${LIST[@]}"; do row "$h"; done
+    echo
+    echo "## 每台都相同的項目"
+    echo
+    same_items
+    echo
+    echo "## 偏差清單"
+    echo
+    if [ ${#DEVS[@]} -eq 0 ]; then echo "沒有偏差"; else printf '%s\n' "${DEVS[@]}"; fi
+    [ "$UNREACH" -eq 0 ] || return 3
+    [ ${#DEVS[@]} -eq 0 ] || return 2
+    return 0
+}
+
+case "${1:-}" in
+    here)
+        shift; parse "$@"; load_config; check_args
+        [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+        collect ;;
+    -h|--help|help) usage 0 ;;
+    "") usage ;;
+    *)
+        parse "$@"; load_config
+        [ -n "$HOSTS" ] || die "要給 --hosts"
+        check_args
+        rc=0; fleet || rc=$?
+        exit "$rc" ;;
+esac
