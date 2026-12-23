@@ -528,3 +528,29 @@ TXT
     [ "$status" -ne 0 ]
     [[ "$output" == *"metric 50"* ]]
 }
+
+@test "split-routing:--takeover 保留上行監控也會讀的 /etc/default/lab-split" {
+    dummy_ifaces; host_stubs; applied_routes; legacy_install
+    mkdir -p $R/etc/default
+    printf 'UPLINK_IF=up0\n' > $R/etc/default/lab-split
+    run s here --config "$CONF" --takeover
+    [ "$status" -eq 0 ]
+    [ "$(cat $R/etc/default/lab-split)" = "UPLINK_IF=up0" ]
+}
+
+@test "split-routing:here 移除備援 table 時也停掉備援 unit,之後還能再觸發" {
+    dummy_ifaces; host_stubs; applied_routes
+    run s here --config "$CONF"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'systemctl stop lab-egress-failsafe.service'
+}
+
+@test "split-routing:--takeover 不會改到 symlink 指向的檔案權限" {
+    dummy_ifaces; host_stubs; applied_routes; legacy_install
+    printf '#!/bin/bash\n' > "$T/target.sh"; chmod 0755 "$T/target.sh"
+    rm -f $R/usr/local/sbin/lab-split-rollback
+    ln -s "$T/target.sh" $R/usr/local/sbin/lab-split-rollback
+    run s here --config "$CONF" --takeover
+    [ "$status" -eq 0 ]
+    [ -x "$T/target.sh" ]
+}
