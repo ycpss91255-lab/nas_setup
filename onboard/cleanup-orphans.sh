@@ -182,10 +182,10 @@ filter_sub() {
 }
 
 sudoers_files() {
-    printf '%s\n' "$SUDOERS"
+    [ -L "$SUDOERS" ] || printf '%s\n' "$SUDOERS"
     local f n
     for f in "$SUDOERS_D"/*; do
-        [ -f "$f" ] || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
         n="${f##*/}"
         case "$n" in *.*|*~) continue ;; esac
         printf '%s\n' "$f"
@@ -195,7 +195,7 @@ sudoers_files() {
 ignored_files() {
     local f n
     for f in "$SUDOERS_D"/*; do
-        [ -f "$f" ] || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
         n="${f##*/}"
         case "$n" in *.*|*~) printf '%s\n' "$f" ;; esac
     done
@@ -289,7 +289,7 @@ scan() {
     fi
 
     for f in /etc/subuid /etc/subgid; do
-        [ -f "$f" ] || continue
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
         k="$WORK/keep"; d="$WORK/drop"
         filter_sub "$f" "$k" "$d"
         [ -s "$d" ] || continue
@@ -305,6 +305,11 @@ scan() {
     done
 
     local ign
+    ign="$(for f in "$SUDOERS" "$SUDOERS_D"/* /etc/subuid /etc/subgid; do [ ! -L "$f" ] || printf '%s\n' "$f"; done)"
+    if [ -n "$ign" ]; then
+        echo "下列檔案是 symlink,沒有檢查也沒有動,請自己確認:"
+        sed 's/^/    /' <<<"$ign"
+    fi
     ign="$(ignored_files)"
     if [ -n "$ign" ]; then
         echo "下列 sudoers.d 檔名含 . 或結尾是 ~,sudo 不會載入(沒有動,要不要刪請自己判斷):"
