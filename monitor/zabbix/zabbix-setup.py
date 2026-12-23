@@ -324,14 +324,15 @@ def admin_login():
     if len(password) < 16:
         die("admin_password must be at least 16 characters")
     auth = None
-    for attempt in range(LOGIN_TRIES):
+    for attempt in range(LOGIN_TRIES * 2):
         if attempt:
             log(f"Admin login failed, retrying in {LOGIN_RETRY_DELAY}s (account may be temporarily blocked)")
             time.sleep(LOGIN_RETRY_DELAY)
-        try:
-            return call("user.login", {"username": "Admin", "password": password})
-        except ApiError:
-            pass
+        if attempt % 2 == 0:
+            try:
+                return call("user.login", {"username": "Admin", "password": password})
+            except ApiError:
+                continue
         try:
             auth = call("user.login", {"username": "Admin", "password": DEFAULT_ADMIN_PASSWORD})
             break
