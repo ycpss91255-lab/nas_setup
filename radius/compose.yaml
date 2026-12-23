@@ -25,7 +25,7 @@ services:
       LDAP_BIND_USER: "ldap-reader"
       WIFI_GROUP: "lab-wifi"
       CLIENT_IP: "192.0.2.1"
-      SYSLOG_HOST: "127.0.0.1"
+      SYSLOG_HOST: "192.0.2.2"
       SYSLOG_PORT: "514"
       WIFI_FAIL_LIMIT: "5"
       WIFI_FAIL_WINDOW: "10"
