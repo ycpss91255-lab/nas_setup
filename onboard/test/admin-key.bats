@@ -1,0 +1,134 @@
+#!/usr/bin/env bats
+
+load helper
+
+PORT=2222
+AK=/home/alice/.ssh/authorized_keys
+
+setup() {
+    common_setup
+    useradd -m -s /bin/bash alice
+    usermod -p '*' alice
+    ssh-keygen -q -t ed25519 -N '' -C old-key -f "$T/old"
+    ssh-keygen -q -t ed25519 -N '' -C new-key -f "$T/new"
+    ssh-keygen -q -t ed25519 -N '' -C other-key -f "$T/other"
+    install -d -m0700 -o alice -g alice /home/alice/.ssh
+    cat "$T/old.pub" "$T/other.pub" > "$AK"
+    chown alice:alice "$AK"; chmod 0600 "$AK"
+    start_sshd
+}
+teardown() {
+    [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
+    userdel -r alice 2>/dev/null || true
+    common_teardown
+}
+start_sshd() {
+    [ -f "$T/sshd.pid" ] && { kill "$(cat "$T/sshd.pid")"; sleep 0.3; }
+    printf 'Port %s\nListenAddress 127.0.0.1\nHostKey /etc/ssh/ssh_host_ed25519_key\nPidFile %s/sshd.pid\nUsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAuthorizedKeysFile .ssh/authorized_keys\n%s\n' \
+        "$PORT" "$T" "${1:-}" > "$T/sshd_config"
+    /usr/sbin/sshd -f "$T/sshd_config"
+    for _ in $(seq 1 20); do [ -s "$T/sshd.pid" ] && break; sleep 0.1; done
+}
+O=(--host 127.0.0.1 --port "$PORT" --user alice --ssh-option StrictHostKeyChecking=no --ssh-option UserKnownHostsFile=/dev/null)
+s() { bash /repo/onboard/admin-key.sh "$@"; }
+rotate() { s rotate "${O[@]}" --old-key "$T/old" --new-key "$T/new" "$@"; }
+login() { ssh -n -p "$PORT" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$1" alice@127.0.0.1 true; }
+body() { cut -d' ' -f2 "$1"; }
+
+@test "admin-key:測試環境的 sshd 用舊 key 可以登入" {
+    login "$T/old"
+    ! login "$T/new"
+}
+
+@test "admin-key:rotate 加入新 key、確認能登入後移除舊 key,其他 key 保留" {
+    run rotate
+    echo "$output"
+    [ "$status" -eq 0 ]
+    login "$T/new"
+    ! login "$T/old"
+    ! grep -qF "$(body "$T/old.pub")" "$AK"
+    grep -qF "$(body "$T/new.pub")" "$AK"
+    grep -qF "$(body "$T/other.pub")" "$AK"
+    [ "$(stat -c '%a %U' "$AK")" = "600 alice" ]
+}
+
+@test "admin-key:rotate 前備份 authorized_keys" {
+    run rotate
+    [ "$status" -eq 0 ]
+    grep -qF "$(body "$T/old.pub")" "$AK.bak-$(date +%Y%m%d)"
+}
+
+@test "admin-key:新 key 實際登入不了時不刪任何 key,結束碼非零" {
+    ssh-keygen -q -t ed25519 -N '' -C wrong -f "$T/wrong"
+    cp "$T/wrong.pub" "$T/new.pub"
+    run rotate
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -qF "$(body "$T/old.pub")" "$AK"
+    grep -qF "$(body "$T/other.pub")" "$AK"
+    login "$T/old"
+}
+
+@test "admin-key:sshd 不接受新 key 的類型時不刪舊 key" {
+    ssh-keygen -q -t rsa -b 2048 -N '' -C new-rsa -f "$T/rsa"
+    start_sshd 'PubkeyAcceptedAlgorithms ssh-ed25519'
+    run s rotate "${O[@]}" --old-key "$T/old" --new-key "$T/rsa"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -qF "$(body "$T/old.pub")" "$AK"
+    login "$T/old"
+}
+
+@test "admin-key:舊 key 登入不了時停止,不改 authorized_keys" {
+    ssh-keygen -q -t ed25519 -N '' -C stranger -f "$T/stranger"
+    cp -a "$AK" "$T/ak.before"
+    run s rotate "${O[@]}" --old-key "$T/stranger" --new-key "$T/new"
+    [ "$status" -ne 0 ]
+    cmp "$AK" "$T/ak.before"
+}
+
+@test "admin-key:可以重複執行" {
+    rotate
+    run rotate
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -cF "$(body "$T/new.pub")" "$AK")" -eq 1 ]
+    ! grep -qF "$(body "$T/old.pub")" "$AK"
+}
+
+@test "admin-key:--dry-run 不改 authorized_keys" {
+    cp -a "$AK" "$T/ak.before"
+    run rotate --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp "$AK" "$T/ak.before"
+}
+
+@test "admin-key:新舊 key 相同時拒絕" {
+    run s rotate "${O[@]}" --old-key "$T/old" --new-key "$T/old"
+    [ "$status" -ne 0 ]
+    grep -qF "$(body "$T/old.pub")" "$AK"
+}
+
+@test "admin-key:check 列出指紋,--expect 確認只剩指定的 key" {
+    fp_old="$(ssh-keygen -lf "$T/old.pub" | awk '{print $2}')"
+    run s check "${O[@]}" --key "$T/old"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$fp_old"* ]]
+    run s check "${O[@]}" --key "$T/old" --expect "$T/old.pub"
+    [ "$status" -ne 0 ]
+    run s check "${O[@]}" --key "$T/old" --expect "$T/old.pub" --expect "$T/other.pub"
+    [ "$status" -eq 0 ]
+    rotate
+    run s check "${O[@]}" --key "$T/new" --expect "$T/new.pub" --expect "$T/other.pub"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "admin-key:參數不完整時拒絕" {
+    run s rotate --host 127.0.0.1 --user alice --old-key "$T/old"
+    [ "$status" -ne 0 ]
+    run s rotate "${O[@]}" --old-key "$T/old" --new-key "$T/missing"
+    [ "$status" -ne 0 ]
+}
