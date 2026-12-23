@@ -153,6 +153,6 @@ jobs:
           bad="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$RESULTS")"
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
           if [ -n "$bad" ]; then
-              echo "::error::$bad"
+              while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
               exit 1
           fi
