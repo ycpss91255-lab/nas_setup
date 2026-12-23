@@ -3,6 +3,8 @@
 load helper
 
 setup() {
+    SETUP_DONE=""
+    [ -f "${FLEET_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡執行"
     common_setup
     mkdir -p "$T/hosts"
     cat > "$T/bin/ssh" <<STUB
@@ -22,13 +24,16 @@ STUB
     cp -a /etc/subuid "$T/subuid.orig" 2>/dev/null || true
     cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || true
     rm -f /etc/sudoers.d/90-fleet
+    SETUP_DONE=1
 }
+restore() { [ -f "$T/$1.orig" ] && cat "$T/$1.orig" > "/etc/$1"; }
 teardown() {
-    cat "$T/sudoers.orig" > /etc/sudoers
-    cat "$T/fstab.orig" > /etc/fstab
+    [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
+    restore sudoers || true
+    restore fstab || true
     rm -f /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/10-test.conf /etc/ssh/sshd_config.d/50-admin-user.conf /etc/sssd/sssd.conf /etc/rsyslog.d/90-nas-syslog.conf
-    [ -f "$T/subuid.orig" ] && cat "$T/subuid.orig" > /etc/subuid || rm -f /etc/subuid
-    [ -f "$T/subgid.orig" ] && cat "$T/subgid.orig" > /etc/subgid || rm -f /etc/subgid
+    restore subuid || rm -f /etc/subuid
+    restore subgid || rm -f /etc/subgid
     rm -rf /home/old-admin
     userdel -r admin-user 2>/dev/null || true
     userdel -r bob 2>/dev/null || true
