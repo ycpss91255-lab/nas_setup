@@ -25,9 +25,6 @@ wifi_syslog_send {
 			&Tmp-String-3 := "<invalid>"
 		}
 	}
-	update request {
-		&Tmp-String-0 := "%{Tmp-String-0}: [%{Tmp-String-2}] (client %{client:shortname} cli %{Tmp-String-3})"
-	}
 	redundant {
 		wifi_syslog
 		ok
@@ -36,8 +33,7 @@ wifi_syslog_send {
 
 wifi_syslog_inner_ok {
 	update request {
-		&Tmp-String-0 := "Login OK"
-		&Tmp-String-1 := "authpriv.info"
+		&Tmp-String-0 := "ok"
 		&Tmp-String-2 := "%{User-Name}"
 		&Tmp-String-3 := "%{outer.request:Calling-Station-Id}"
 	}
@@ -49,8 +45,7 @@ wifi_syslog_inner_reject {
 		&Tmp-String-0 := "logged"
 	}
 	update request {
-		&Tmp-String-0 := "Login incorrect"
-		&Tmp-String-1 := "authpriv.notice"
+		&Tmp-String-0 := "fail"
 		&Tmp-String-2 := "%{User-Name}"
 		&Tmp-String-3 := "%{outer.request:Calling-Station-Id}"
 	}
@@ -60,8 +55,7 @@ wifi_syslog_inner_reject {
 wifi_syslog_outer_reject {
 	if (!&control:Tmp-String-0) {
 		update request {
-			&Tmp-String-0 := "Login incorrect"
-			&Tmp-String-1 := "authpriv.notice"
+			&Tmp-String-0 := "outer"
 			&Tmp-String-2 := "%{User-Name}"
 			&Tmp-String-3 := "%{Calling-Station-Id}"
 		}

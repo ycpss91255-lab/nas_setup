@@ -16,7 +16,16 @@ case "$SYSLOG_PORT" in
     0* | *[!0-9]*) echo "SYSLOG_PORT 要是 1-65535 的數字:$SYSLOG_PORT" >&2; exit 1 ;;
 esac
 [ "${#SYSLOG_PORT}" -le 5 ] && [ "$SYSLOG_PORT" -le 65535 ] || { echo "SYSLOG_PORT 要是 1-65535 的數字:$SYSLOG_PORT" >&2; exit 1; }
-export SYSLOG_HOST SYSLOG_PORT
+WIFI_FAIL_LIMIT="${WIFI_FAIL_LIMIT:-5}"
+WIFI_FAIL_WINDOW="${WIFI_FAIL_WINDOW:-10}"
+for v in WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW; do
+    eval "val=\$$v"
+    case "$val" in
+        0* | *[!0-9]*) echo "$v 要是 1-99999 的整數:$val" >&2; exit 1 ;;
+    esac
+    [ "${#val}" -le 5 ] || { echo "$v 要是 1-99999 的整數:$val" >&2; exit 1; }
+done
+export SYSLOG_HOST SYSLOG_PORT WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW
 for f in ca.pem server.pem server.key; do
     [ -s "$C/certs/$f" ] || { echo "缺少憑證 certs/$f" >&2; exit 1; }
 done
@@ -38,6 +47,13 @@ cp "$C"/sites/default "$C"/sites/inner-tunnel "$R"/sites-enabled/
 cp "$C"/mods/ldap "$C"/mods/eap "$C"/mods/wifi_syslog "$R"/mods-enabled/
 cp "$C"/policy/wifi "$R"/policy.d/wifi
 cp "$C"/clients.conf "$R"/clients.conf
+
+cp "$C"/wifi-log.sh "$R"/wifi-log.sh
+chown root:freerad "$R"/wifi-log.sh
+chmod 640 "$R"/wifi-log.sh
+mkdir -p /run/wifi-radius
+chown root:freerad /run/wifi-radius
+chmod 770 /run/wifi-radius
 
 mkdir -p "$R"/certs/wifi
 cp "$C"/certs/ca.pem "$C"/certs/server.pem "$C"/certs/server.key "$R"/certs/wifi/

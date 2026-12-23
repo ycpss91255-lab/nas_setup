@@ -2,5 +2,5 @@ exec wifi_syslog {
 	wait = no
 	shell_escape = no
 	timeout = 10
-	program = "/usr/bin/logger --rfc3164 --tcp --server $ENV{SYSLOG_HOST} --port $ENV{SYSLOG_PORT} --tag wifi-radius --priority %{Tmp-String-1} -- \"%{Tmp-String-0}\""
+	program = "/bin/sh /etc/freeradius/wifi-log.sh $ENV{SYSLOG_HOST} $ENV{SYSLOG_PORT} $ENV{WIFI_FAIL_LIMIT} $ENV{WIFI_FAIL_WINDOW} \"%{Tmp-String-0}\" \"%{Tmp-String-2}\" \"%{client:shortname}\" \"%{Tmp-String-3}\""
 }
