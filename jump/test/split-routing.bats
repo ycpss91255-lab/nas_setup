@@ -554,3 +554,54 @@ TXT
     [ "$status" -eq 0 ]
     [ -x "$T/target.sh" ]
 }
+
+ssh_conf() {
+    set_conf CORP_SSH_SRC 198.51.100.0/24
+    set_conf ADMIN_USER admin-user
+}
+sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192.0.2.1,lport=22"; }
+
+@test "split-routing:lab_guard 放行公司指定來源的 SSH(限速),排在公司側 drop 之前" {
+    ssh_conf
+    s render --config "$CONF" --out "$T/out"
+    g="$T/out/lab-guard.nft"
+    rule='iifname "corp0" ip saddr 198.51.100.0/24 tcp dport 22 ct state new limit rate 10/minute burst 20 packets counter accept'
+    a="$(grep -nF "$rule" "$g" | cut -d: -f1)"
+    d="$(grep -nF 'iifname "corp0" tcp dport { 22, 9100 } counter drop' "$g" | cut -d: -f1)"
+    [ -n "$a" ] && [ -n "$d" ] && [ "$a" -lt "$d" ]
+    nft -c -f "$g"
+}
+
+@test "split-routing:sshd drop-in:管理帳號只用 key,只接受公司指定來源與實驗室,其他帳號只限實驗室" {
+    ssh_conf
+    s render --config "$CONF" --out "$T/out"
+    f="$T/out/sshd-50-admin-user.conf"
+    [ -s "$f" ]
+    printf 'Include %s\n' "$f" > "$T/sshd_config"
+    sshd -t -f "$T/sshd_config"
+    out="$(sshd_T admin-user 192.0.2.5)"
+    grep -qx 'passwordauthentication no' <<< "$out"
+    grep -qx 'kbdinteractiveauthentication no' <<< "$out"
+    grep -qx 'authenticationmethods publickey' <<< "$out"
+    if grep -q '^denyusers' <<< "$out"; then false; fi
+    out="$(sshd_T admin-user 198.51.100.7)"
+    grep -qx 'maxauthtries 3' <<< "$out"
+    grep -qx 'x11forwarding no' <<< "$out"
+    grep -qx 'allowagentforwarding no' <<< "$out"
+    grep -qx 'allowtcpforwarding yes' <<< "$out"
+    if grep -q '^denyusers' <<< "$out"; then false; fi
+    grep -qx 'denyusers admin-user' <<< "$(sshd_T admin-user 203.0.113.200)"
+    grep -qx 'denyusers \*' <<< "$(sshd_T alice 198.51.100.7)"
+    if grep -q '^denyusers' <<< "$(sshd_T alice 192.0.2.5)"; then false; fi
+}
+
+@test "split-routing:here 安裝 sshd drop-in,通過 sshd -t 後重新載入" {
+    dummy_ifaces; host_stubs; applied_routes; ssh_conf
+    mkdir -p $R/etc/ssh/sshd_config.d
+    printf 'Include %s/etc/ssh/sshd_config.d/*.conf\n' "$R" > $R/etc/ssh/sshd_config
+    run s here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -s $R/etc/ssh/sshd_config.d/50-admin-user.conf ]
+    calls | grep -q 'systemctl reload ssh'
+}
