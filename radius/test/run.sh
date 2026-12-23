@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
+READER_PW='reader "pw" \ $HOME %{User-Name} # '"'"'test'
+RADIUS_SECRET='radius-secret-for-test'
+export WORK READER_PW RADIUS_SECRET
+dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
+cleanup() {
+    dc down -v >/dev/null 2>&1 || true
+    docker image rm nas-setup-radius-test-tools >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+FAILED=0
+check() {
+    if [ "$2" = "$3" ]; then
+        echo "ok      $1"
+    else
+        echo "not ok  $1"
+        echo "        預期:$2"
+        echo "        實際:$3"
+        FAILED=1
+    fi
+}
+
+mkdir -p "$WORK/client" "$WORK/other"
+cp -r ../conf "$WORK/conf"
+bash ../make-certs.sh --out "$WORK/certs" >/dev/null
+bash ../make-certs.sh --out "$WORK/other" >/dev/null
+cp "$WORK/certs/ca.pem" "$WORK/client/ca.pem"
+RENEWED="$(bash ../make-certs.sh --out "$WORK/certs" --renew)"
+check "換發沿用原本的伺服器名稱" yes "$([[ "$RENEWED" == *radius.wifi.lan* ]] && echo yes || echo no)"
+mkdir "$WORK/conf/certs"
+cp "$WORK/certs/ca.pem" "$WORK/certs/server.pem" "$WORK/certs/server.key" "$WORK/conf/certs/"
+mkdir "$WORK/conf/secrets"
+printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
+printf '%s\r\n' "$RADIUS_SECRET" > "$WORK/conf/secrets/radius_secret"
+chmod 700 "$WORK/conf/secrets"
+chmod 600 "$WORK/conf/secrets/"*
+cp "$WORK/other/ca.pem" "$WORK/client/other.pem"
+
+supplicant() {
+    cat > "$WORK/client/$1.conf" <<EOF
+network={
+    ssid="test"
+    key_mgmt=WPA-EAP
+    eap=TTLS
+    identity="$2"
+    password="$3"
+    anonymous_identity="anonymous"
+    ca_cert="/client/$4"
+    domain_match="$5"
+    phase2="auth=PAP"
+}
+EOF
+}
+supplicant member member member-pw ca.pem radius.wifi.lan
+supplicant wrong-password member nope ca.pem radius.wifi.lan
+supplicant outsider outsider outsider-pw ca.pem radius.wifi.lan
+supplicant other-ca member member-pw other.pem radius.wifi.lan
+supplicant other-name member member-pw ca.pem radius.example.com
+chmod -R a+rX "$WORK/client"
+
+dc up -d --build >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log"; exit 1; }
+for _ in $(seq 20); do
+    docker logs nas-setup-radius-test 2>&1 | grep -q 'Ready to process requests' && break
+    sleep 1
+done
+docker logs nas-setup-radius-test 2>&1 | grep -q 'Ready to process requests' \
+    || { echo "not ok  容器啟動"; docker logs nas-setup-radius-test 2>&1 | tail -5; exit 1; }
+
+wifi() { dc exec -T router sh -c "eapol_test -t 8 -c /client/$1.conf -a 192.0.2.2 -s \"\$RADIUS_SECRET\"" 2>&1 | tail -1; }
+pap() {
+    dc exec -T router sh -c 'printf "User-Name=member\nUser-Password=member-pw\nMessage-Authenticator=0x00\n" | radclient -t 3 -r 1 192.0.2.2 auth "$RADIUS_SECRET"' 2>&1 \
+        | sed -n 's/^Received \(Access-[A-Za-z]*\).*/\1/p'
+}
+udp_ports() { docker exec nas-setup-radius-test cat /proc/net/udp | awk 'NR > 1 {split($2, a, ":"); print a[2]}'; }
+
+check "EAP-TTLS:帳密正確、在群組(伺服器憑證換發過，裝置用原本的 CA)" SUCCESS "$(wifi member)"
+check "EAP-TTLS:密碼錯誤" FAILURE "$(wifi wrong-password)"
+check "EAP-TTLS:不在群組" FAILURE "$(wifi outsider)"
+check "EAP-TTLS:CA 不對" FAILURE "$(wifi other-ca)"
+check "EAP-TTLS:伺服器名稱不對" FAILURE "$(wifi other-name)"
+check "沒有 EAP 的 PAP 請求，帳密正確也拒絕" Access-Reject "$(pap || true)"
+check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
+proc() { docker exec nas-setup-radius-test awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
+check "服務用一般使用者執行" 101 "$(proc Uid)"
+check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"
+check "容器只保留啟動需要的權限" 00000000000000c3 "$(proc CapBnd)"
+leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes || echo no; }
+check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' nas-setup-radius-test | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
+check "容器紀錄裡看不到密碼" no "$(docker logs nas-setup-radius-test 2>&1 | leaked)"
+
+exit "$FAILED"
