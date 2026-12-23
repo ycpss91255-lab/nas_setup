@@ -69,13 +69,18 @@ load() {
         return 0
     fi
     DONE=0
+    MOVED=0
     OLD_UID="$(cut -d: -f3 <<<"$ent")"
     OLD_GID="$(cut -d: -f4 <<<"$ent")"
     OLD_HOME="$(cut -d: -f6 <<<"$ent")"
     [ "$OLD_UID" -ge 1000 ] || die "$OLD 是系統帳號(uid $OLD_UID < 1000),不處理"
     [ "$OLD_UID" != "$NEW_UID" ] || die "$OLD 和 $NEW 的 uid 相同($OLD_UID)"
-    [ -d "$OLD_HOME" ] && [ ! -L "$OLD_HOME" ] || die "$OLD 的家目錄不存在或是 symlink:$OLD_HOME"
     [[ "$OLD_HOME" =~ ^/home/[^/]+$ ]] || die "$OLD 的家目錄 $OLD_HOME 不在 /home/<帳號> 這一層,不處理"
+    if [ ! -e "$OLD_HOME" ] && [ ! -L "$OLD_HOME" ] && [ -d "$DEST" ] && [ ! -L "$DEST" ]; then
+        MOVED=1
+        return 0
+    fi
+    [ -d "$OLD_HOME" ] && [ ! -L "$OLD_HOME" ] || die "$OLD 的家目錄不存在或是 symlink:$OLD_HOME"
     [ "$(stat -c %u "$OLD_HOME")" = "$OLD_UID" ] || die "$OLD_HOME 的擁有者不是 $OLD(uid $OLD_UID),不處理"
     local other
     other="$(awk -F: -v u="$OLD" -v h="$OLD_HOME" '$1 != u && ($6 == h || index($6, h "/") == 1) {print $1}' /etc/passwd | paste -sd, -)"
@@ -98,9 +103,11 @@ blockers() {
     fi
     [ ! -e "/var/lib/systemd/linger/$OLD" ] || echo "開了 linger(/var/lib/systemd/linger/$OLD)"
     local ud="$OLD_HOME/.config/systemd/user"
+    [ "$MOVED" -eq 0 ] || ud="$DEST/.config/systemd/user"
     if [ -d "$ud" ] && [ -n "$(find "$ud" -mindepth 1 -print -quit)" ]; then
         echo "有使用者 systemd unit:"; find "$ud" -mindepth 1 | sed 's/^/    /' | head -20
     fi
+    [ "$MOVED" -eq 0 ] || return 0
     if [ -e "$DEST" ] || [ -L "$DEST" ]; then echo "目的地已存在:$DEST"; fi
     local tgt="$NEW_HOME"
     [ -d "$tgt" ] || tgt="$(dirname "$NEW_HOME")"
@@ -120,9 +127,10 @@ check() {
     load
     if [ "$DONE" -eq 1 ]; then
         [ -e "$DEST" ] || die "本機沒有帳號 $OLD"
-        log "$OLD 已經處理過(資料在 $DEST)"
+        log "$OLD 已經處理過(資料在 $DEST);here 會補做剩下的步驟"
         return 0
     fi
+    [ "$MOVED" -eq 0 ] || { log "$OLD 的家目錄已經搬到 $DEST,帳號還沒刪;here 會接著做"; return 0; }
     summary
     local b; b="$(blockers)"
     if [ -n "$b" ]; then echo "$b"; echo "有上面的項目,不能搬"; return 1; fi
@@ -188,12 +196,51 @@ TXT
     chown -h "$NEW_UID:$NEW_GID" "$NOTE"
 }
 
+latest() { find /root -maxdepth 2 -path "/root/backup-*/$1" 2>/dev/null | sort | tail -1; }
+
+leftovers() {
+    local ent
+    ent="$(f="$(latest "passwd.before-$OLD")"; [ -z "$f" ] || awk -F: -v u="$OLD" '$1 == u {print; exit}' "$f")"
+    OLD_UID="$(cut -d: -f3 <<<"$ent")"
+    OLD_GID="$(cut -d: -f4 <<<"$ent")"
+    OLD_HOME="$(cut -d: -f6 <<<"$ent")"
+    if [ -n "$(awk -F: -v u="$OLD" '$1 == u' /etc/group)" ]; then
+        log "刪除剩下的群組 $OLD"
+        groupdel "$OLD" || echo "警告:群組 $OLD 刪不掉,請手動處理" >&2
+    fi
+    if [ -n "$OLD_UID" ]; then
+        drop_sub_lines
+        if [ ! -e "$NOTE" ] && [ ! -L "$NOTE" ]; then install -d -m 0700 "$BACKUP"; write_note; fi
+    else
+        OLD_UID=""
+        echo "警告:找不到 $OLD 的備份紀錄,subuid/subgid 只刪名稱相同的行,沒有寫交接說明" >&2
+        drop_sub_lines
+    fi
+}
+
 here() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     load
     if [ "$DONE" -eq 1 ]; then
         [ -e "$DEST" ] || die "本機沒有帳號 $OLD"
+        [ "$DRY" -eq 1 ] || leftovers
         log "$OLD 已經處理過(資料在 $DEST)"
+        return 0
+    fi
+    if [ "$MOVED" -eq 1 ]; then
+        summary
+        local b; b="$(blockers)"
+        [ -z "$b" ] || { echo "$b"; die "有上面的項目,先和本人確認處理完再跑"; }
+        local pre post
+        pre="$(latest "migrate-$OLD-manifest-pre.txt")"
+        post="$(latest "migrate-$OLD-manifest-post.txt")"
+        [ -n "$pre" ] && [ -n "$post" ] || die "$OLD 的家目錄已經不在,但找不到搬移時的清單,請手動確認 $DEST"
+        cmp -s "$pre" "$post" || die "上次搬移前後的清單不一致($pre、$post),請手動確認 $DEST"
+        manifest "$DEST" | cmp -s "$pre" - || die "$DEST 和上次搬移前的清單不一致,請手動確認"
+        [ "$DRY" -eq 0 ] || { echo "  (dry-run) 接著 chown、userdel、清理"; return 0; }
+        log "家目錄已經搬到 $DEST,內容和上次的清單一致,接著做"
+        BACKUP="$(dirname "$pre")"
+        finish
         return 0
     fi
     summary
@@ -219,6 +266,10 @@ here() {
         diff "$pre" "$post" | head -20 >&2 || true
         die "搬移前後內容不一致,沒有刪除帳號 $OLD。資料在 $DEST,清單在 $pre、$post"
     fi
+    finish
+}
+
+finish() {
     log "內容一致,chown 成 $NEW"
     chown -R -h "$NEW_UID:$NEW_GID" "$DEST"
     log "刪除本機帳號 $OLD"
