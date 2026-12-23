@@ -26,7 +26,7 @@
 
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
 - 實驗室網卡依 `LAB_MAC` 找出目前的名稱(USB 網卡會換名),網卡換名時由 NetworkManager dispatcher 重新載入 `lab_split`,同時重寫 `LAB_DHCP_CONF`(`no-dhcp-interface=` 目前名稱與舊名稱,讓 NM 的 shared 模式不在實驗室發 DHCP;內容相同時不改寫)。
-- 公司網域(`CORP_DOMAIN`)由 NM 的 dnsmasq 轉給 `CORP_DNS`,回答的 A 紀錄寫進 `lab_egress` 的 `corp_dyn`;其他名稱回 REFUSED。`corp_dyn` 放在 `lab_egress`,`lab_split` 重載不會清空它。
+- 公司網域(`CORP_DOMAIN`)由 NM 的 dnsmasq 轉給 `CORP_DNS`,回答的 A 紀錄寫進 `lab_egress` 的 `corp_dyn`;其他名稱有 `NAS_IP` 時轉給 NAS 的 DNS(不寫入 `corp_dyn`),沒有就回 REFUSED。`corp_dyn` 放在 `lab_egress`,`lab_split` 重載不會清空它。
 - `corp_dyn` 的目的地在 prerouting(從 `CORP_IF`、`UPLINK_IF` 進來的不打)與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
 - DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
@@ -49,6 +49,7 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `OLD_LAB_NETS` | 明確拒絕的網段(例如舊實驗室網段,可在 `CORP_NETS` 內) | `none` |
 | `CORP_DOMAIN` | 公司網域,逗號分隔,含子網域 | 必填 |
 | `CORP_DNS` | dnsmasq 問公司網域的上游(`IP` 或 `IP#埠`) | `127.0.0.53`(resolved) |
+| `NAS_IP` | 非公司名稱轉給 NAS 的 DNS(`IP` 或 `IP#埠`);`none` = 回 REFUSED | `none` |
 | `LAB_MAC`、`LAB_CON`、`LAB_NET` | 實驗室網卡的 MAC、NM 連線名稱、實驗室網段 | 必填 |
 | `LAB_LEGACY_IF` | 實驗室網卡的舊名稱,也寫進 `LAB_DHCP_CONF` | `enx<MAC>`,`none` = 不寫 |
 | `LAB_DHCP_CONF` | NM shared 模式的 dnsmasq 設定 | `/etc/NetworkManager/dnsmasq-shared.d/lab.conf` |
@@ -142,7 +143,7 @@ bash jump/split-routing.sh render --config jump/split-routing.conf --out /tmp/la
 - 節點不用改,預設路由仍指向跳板機。
 - NAS 的 DNS(由 NAS 管理者在 NAS 上設定,不在這支腳本裡):
   - 公司網域轉給跳板機在實驗室的位址,快取短一點(例如 30 秒),跳板機的 dnsmasq 才看得到查詢並寫入 `corp_dyn`。
-  - 其他名稱轉給公開 DNS(經跳板機與上行出去),不要再轉給跳板機:套用後跳板機只回答公司網域。
+  - 其他名稱轉給公開 DNS(經跳板機與上行出去),不要再轉給跳板機:跳板機收到的非公司名稱會轉回 NAS(`NAS_IP`),沒設 `NAS_IP` 時直接回 REFUSED。
   - NAS 自己的系統 DNS 指向 NAS 的 DNS 服務。
 - 順序:先套用跳板機,`check` 顯示實驗室轉送的一般流量經上行之後,立刻改 NAS 的 DNS(要在自動還原期限內)。反過來先改 NAS 的話,NAS 問公開 DNS 的查詢會經公司側出去,公司側不放行就會逾時,公開名稱全部查不到。中間公開名稱會短暫查不到。
 - NAS 系統 DNS 的次要伺服器可以填公開 DNS:開機時 DNS 容器還沒起來也查得到外部名稱;代價是 DNS 容器停掉時,實驗室與公司名稱查不到。
