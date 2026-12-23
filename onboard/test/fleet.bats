@@ -1,0 +1,253 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    mkdir -p "$T/hosts"
+    cat > "$T/bin/ssh" <<STUB
+#!/bin/bash
+echo "ssh \$*" >> "$T/log/calls"
+h=""
+for a in "\$@"; do n="\${a#*@}"; [ -f "$T/hosts/\$n" ] && { h="\$n"; break; }; done
+[ -n "\$h" ] || { echo "ssh: Could not resolve hostname" >&2; exit 255; }
+case "\$*" in
+    *"id -u"*) cat "$T/hosts/\$h.uid" 2>/dev/null || echo 0 ;;
+    *) cat > /dev/null; cat "$T/hosts/\$h" ;;
+esac
+STUB
+    chmod +x "$T/bin/ssh"
+    cp -a /etc/sudoers "$T/sudoers.orig"
+    cp -a /etc/subuid "$T/subuid.orig" 2>/dev/null || true
+    cp -a /etc/subgid "$T/subgid.orig" 2>/dev/null || true
+    rm -f /etc/sudoers.d/90-fleet
+}
+teardown() {
+    cat "$T/sudoers.orig" > /etc/sudoers
+    rm -f /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/sssd/sssd.conf /etc/rsyslog.d/90-nas-syslog.conf
+    [ -f "$T/subuid.orig" ] && cat "$T/subuid.orig" > /etc/subuid || rm -f /etc/subuid
+    [ -f "$T/subgid.orig" ] && cat "$T/subgid.orig" > /etc/subgid || rm -f /etc/subgid
+    rm -rf /home/old-admin
+    userdel -r admin-user 2>/dev/null || true
+    userdel -r bob 2>/dev/null || true
+    common_teardown
+}
+
+f() { bash /repo/onboard/fleet.sh "$@"; }
+std() { f --hosts "$1" --admin admin-user --subnet 192.0.2.0/24 "${@:2}"; }
+
+fx() {
+    local h="$1"; shift
+    declare -A v=(
+        [begin]=1 [end]=1 [os]="Ubuntu 24.04 LTS" [users]="admin-user" [admin_uid]=5000 [admin_groups]="admin-user,docker,sudo"
+        [sshd_in]=publickey [sshd_out]=deny [sudo_nopasswd]="" [sudo_missing]=""
+        [sssd]=active [allow_groups]="grp-a,grp-b" [mounts]="/mnt/nas/homes"
+        [rsyslog]="active 192.0.2.10" [time]="chrony 192.0.2.10" [exporters]=9100 [failed]=""
+        [subid_orphans]="" [home_orphans]="" [dropin_sha]=aaaa1111 [keys_sha]=bbbb2222
+    )
+    local kv
+    for kv in "$@"; do v["${kv%%=*}"]="${kv#*=}"; done
+    : > "$T/hosts/$h"
+    for kv in "${!v[@]}"; do printf 'FLEET:%s=%s\n' "$kv" "${v[$kv]}" >> "$T/hosts/$h"; done
+}
+
+@test "fleet:--help 結束碼 0" {
+    run f --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--hosts"* ]]
+}
+
+@test "fleet:缺 --hosts 時停止" {
+    run f --admin admin-user --subnet 192.0.2.0/24
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--hosts"* ]]
+}
+
+@test "fleet:每台都一樣時結束碼 0,印出總表與每台都相同的項目" {
+    fx host-a; fx host-b
+    run std host-a,host-b
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"| 主機 |"* ]]
+    grep -q '^| host-a |' <<< "$output"
+    grep -q '^| host-b |' <<< "$output"
+    [[ "$output" == *"每台都相同的項目"* ]]
+    grep -q 'authorized_keys.*bbbb2222' <<< "$output"
+    grep -q 'drop-in.*aaaa1111' <<< "$output"
+    [[ "$output" == *"沒有偏差"* ]]
+}
+
+@test "fleet:root 登入時不用 sudo,用 stdin 送收集腳本" {
+    fx host-a
+    run std host-a
+    [ "$status" -eq 0 ]
+    calls | grep -q 'host-a bash -s'
+    ! calls | grep -q sudo
+}
+
+@test "fleet:不是 root 時由目標的 sudo 詢問密碼,命令列沒有密碼" {
+    fx host-a; echo 1000 > "$T/hosts/host-a.uid"
+    run std host-a --login admin-user
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'admin-user@host-a sudo bash -c'
+    ! calls | grep -Eqi 'sudo -S|password|passwd'
+}
+
+@test "fleet:單台的偏差列進偏差清單,結束碼 2" {
+    fx host-a
+    fx host-b users="admin-user,bob" sudo_nopasswd="/etc/sudoers.d/90-bad:admin-user ALL=(ALL) NOPASSWD: ALL" \
+        sudo_missing="ghost" subid_orphans="/etc/subuid:old-admin" home_orphans="/home/old-admin" \
+        sshd_out=publickey sssd=inactive exporters="" failed="fwupd-refresh.service"
+    run std host-a,host-b
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"偏差清單"* ]]
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    grep -q 'host-b.*bob' <<< "$dev"
+    grep -q 'host-b.*NOPASSWD' <<< "$dev"
+    grep -q 'host-b.*ghost' <<< "$dev"
+    grep -q 'host-b.*old-admin' <<< "$dev"
+    grep -q 'host-b.*/home/old-admin' <<< "$dev"
+    grep -q 'host-b.*網段外' <<< "$dev"
+    grep -q 'host-b.*sssd' <<< "$dev"
+    grep -q 'host-b.*9100' <<< "$dev"
+    grep -q 'host-b.*fwupd-refresh' <<< "$dev"
+    ! grep -q 'host-a' <<< "$dev"
+}
+
+@test "fleet:authorized_keys 不同的主機列為偏差,不列在每台都相同" {
+    fx host-a; fx host-b; fx host-c keys_sha=cccc3333
+    run std host-a,host-b,host-c
+    echo "$output"
+    [ "$status" -eq 2 ]
+    same="$(sed -n '/每台都相同的項目/,/偏差清單/p' <<< "$output")"
+    ! grep -q 'authorized_keys' <<< "$same"
+    grep -q 'drop-in' <<< "$same"
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    grep -q 'host-c.*authorized_keys' <<< "$dev"
+    ! grep -q 'host-a.*authorized_keys' <<< "$dev"
+}
+
+@test "fleet:沒有管理帳號、網段內接受密碼列為偏差" {
+    fx host-a admin_uid="" sshd_in=password keys_sha="" dropin_sha=""
+    run std host-a
+    echo "$output"
+    [ "$status" -eq 2 ]
+    grep -q 'host-a.*沒有管理帳號' <<< "$output"
+    grep -q 'host-a.*網段內' <<< "$output"
+}
+
+@test "fleet:--ignore-users 的帳號不算多出的本機帳號" {
+    fx host-a users="admin-user,vendor"
+    run std host-a --ignore-users vendor
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "fleet:可登入群組和 --allow-groups 不同時列為偏差" {
+    fx host-a; fx host-b allow_groups="grp-a"
+    run std host-a,host-b --allow-groups grp-b,grp-a
+    echo "$output"
+    [ "$status" -eq 2 ]
+    dev="$(sed -n '/偏差清單/,$p' <<< "$output")"
+    grep -q 'host-b.*可登入群組' <<< "$dev"
+    ! grep -q 'host-a' <<< "$dev"
+}
+
+@test "fleet:--config 與 主機:類別 讀 CLASS_<類別>_ALLOW、SUBNET、ADMIN_USER" {
+    fx host-a; fx host-b allow_groups="grp-a"
+    printf 'SUBNET=192.0.2.0/24\nADMIN_USER=admin-user\nNAS=192.0.2.10\nCLASS_cluster_ALLOW=grp-a,grp-b\nCLASS_jump_ALLOW=grp-a\n' > "$T/onboard.conf"
+    run f --config "$T/onboard.conf" --hosts host-a:cluster,host-b:jump
+    echo "$output"
+    [ "$status" -eq 0 ]
+    run f --config "$T/onboard.conf" --hosts host-a:cluster,host-b:cluster
+    [ "$status" -eq 2 ]
+    grep -q 'host-b.*可登入群組' <<< "$output"
+}
+
+@test "fleet:--nas 時校時來源與 syslog 轉送要是 NAS" {
+    fx host-a time="chrony 198.51.100.5" rsyslog="active 198.51.100.5"
+    run std host-a --nas 192.0.2.10
+    echo "$output"
+    [ "$status" -eq 2 ]
+    grep -q 'host-a.*校時' <<< "$output"
+    grep -q 'host-a.*syslog' <<< "$output"
+}
+
+@test "fleet:連不上的主機標示出來,結束碼 3" {
+    fx host-a
+    run std host-a,host-x
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep -q '^| host-x | 連不上' <<< "$output"
+    grep -q '^| host-a |' <<< "$output"
+}
+
+@test "fleet:--ssh-opt、--identity 傳給 ssh" {
+    fx host-a
+    run std host-a --ssh-opt StrictHostKeyChecking=no --identity /k/id
+    [ "$status" -eq 0 ]
+    calls | grep -q -- '-o StrictHostKeyChecking=no'
+    calls | grep -q -- '-i /k/id'
+}
+
+@test "fleet:--dry-run 只印出要執行的指令,不連線" {
+    run std host-a,host-b --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"host-a"* ]]
+    [ -z "$(calls)" ]
+}
+
+@test "fleet:值裡的 | 不會弄壞表格" {
+    fx host-a failed="a|b.service"
+    run std host-a
+    grep -q 'a\\|b.service' <<< "$output"
+}
+
+@test "fleet here:在本機收集,偏差項目照實輸出" {
+    stub systemctl 'case "$*" in *--failed*) echo "fwupd-refresh.service loaded failed failed x";; is-active*) echo active;; esac'
+    stub chronyc 'echo "^* 192.0.2.10 3 6 377 1 +1us[+1us] +/- 1ms"'
+    stub ss 'echo "LISTEN 0 4096 *:9100 *:*"'
+    stub findmnt 'echo "/mnt/nas/homes"'
+    useradd -m -u 5000 -s /bin/bash -G sudo admin-user
+    useradd -m -u 1001 -s /bin/bash bob
+    mkdir -p /home/admin-user/.ssh /home/old-admin /etc/sssd /etc/rsyslog.d
+    echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake test' > /home/admin-user/.ssh/authorized_keys
+    printf 'Match User admin-user\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\nMatch User admin-user Address *,!192.0.2.0/24\n    DenyUsers admin-user\n' > /etc/ssh/sshd_config.d/50-admin-user.conf
+    printf '[domain/x]\nsimple_allow_groups = grp-a,grp-b\n' > /etc/sssd/sssd.conf
+    printf '*.* action(type="omfwd" target="192.0.2.10" port="514" protocol="tcp")\n' > /etc/rsyslog.d/90-nas-syslog.conf
+    printf 'admin-user ALL=(ALL) NOPASSWD: ALL\nghost ALL=(ALL) ALL\n' > /etc/sudoers.d/90-fleet
+    echo 'old-admin:100000:65536' >> /etc/subuid
+    echo 'old-admin:100000:65536' >> /etc/subgid
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -Eq '^FLEET:users=(.*,)?admin-user,bob(,.*)?$' <<< "$output"
+    grep -qx 'FLEET:admin_uid=5000' <<< "$output"
+    grep -q '^FLEET:admin_groups=.*sudo' <<< "$output"
+    grep -qx 'FLEET:sshd_in=publickey' <<< "$output"
+    grep -qx 'FLEET:sshd_out=deny' <<< "$output"
+    grep -q '^FLEET:sudo_nopasswd=.*90-fleet' <<< "$output"
+    grep -qx 'FLEET:sudo_missing=ghost' <<< "$output"
+    grep -qx 'FLEET:allow_groups=grp-a,grp-b' <<< "$output"
+    grep -qx 'FLEET:mounts=/mnt/nas/homes' <<< "$output"
+    grep -qx 'FLEET:rsyslog=active 192.0.2.10' <<< "$output"
+    grep -qx 'FLEET:time=chrony 192.0.2.10' <<< "$output"
+    grep -qx 'FLEET:exporters=9100' <<< "$output"
+    grep -qx 'FLEET:failed=fwupd-refresh.service' <<< "$output"
+    grep -q '^FLEET:subid_orphans=.*old-admin' <<< "$output"
+    grep -qx 'FLEET:home_orphans=/home/old-admin' <<< "$output"
+    grep -qx "FLEET:keys_sha=$(sha256sum /home/admin-user/.ssh/authorized_keys | cut -c1-64)" <<< "$output"
+    grep -qx "FLEET:dropin_sha=$(sha256sum /etc/ssh/sshd_config.d/50-admin-user.conf | cut -c1-64)" <<< "$output"
+}
+
+@test "fleet here:只讀,不改檔案" {
+    stub systemctl; stub chronyc; stub ss; stub findmnt
+    useradd -m -u 5000 -s /bin/bash admin-user
+    touch "$T/mark"; sleep 1
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    [ "$status" -eq 0 ]
+    [ -z "$(find /etc /home /var /root -xdev -newer "$T/mark" 2>/dev/null)" ]
+}
