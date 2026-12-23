@@ -23,6 +23,7 @@ setup() {
 }
 teardown() {
     [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
+    [ -S "$T/cm" ] && ssh -S "$T/cm" -O exit host-a 2>/dev/null || true
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
     if [ -e "$T/root-ssh-config" ]; then cp -a "$T/root-ssh-config" /root/.ssh/config; else rm -f /root/.ssh/config; fi
@@ -171,3 +172,14 @@ body() { cut -d' ' -f2 "$1"; }
     id alice
     [ -s "$AK" ]
 }
+
+@test "admin-key:authorized_keys 最後一行沒有換行時也能正確加入與移除" {
+    printf '%s' "$(cut -d' ' -f1,2 "$T/old.pub")" > "$AK"
+    run rotate
+    echo "$output"; cat "$AK"
+    [ "$status" -eq 0 ]
+    login "$T/new"
+    not login "$T/old"
+    [ "$(grep -c . "$AK")" -eq 1 ]
+}
+
