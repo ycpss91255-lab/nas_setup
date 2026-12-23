@@ -411,3 +411,28 @@ sudo_here() {
     echo "$out"
     grep -q '^FLEET:sudo_nopasswd=.*bob ALL' <<< "$out"
 }
+
+@test "fleet:--nas 是名稱時,用解析出來的位址比對校時來源與 syslog 轉送" {
+    stub getent 'case "$*" in "ahostsv4 nas.example.test") echo "192.0.2.10      STREAM nas.example.test";; *) exec /usr/bin/getent "$@";; esac'
+    fx host-a time="chrony 192.0.2.10" rsyslog="active 192.0.2.10"
+    fx host-b time="chrony 192.0.2.10" rsyslog="active nas.example.test"
+    run std host-a,host-b --nas nas.example.test
+    echo "$output"
+    [ "$status" -eq 0 ]
+    fx host-a time="chrony 192.0.2.10,198.51.100.5"
+    run std host-a --nas nas.example.test
+    [ "$status" -eq 2 ]
+    grep -q 'host-a.*校時' <<< "$output"
+}
+
+@test "fleet here:chrony 只算已選用或可合併的來源(^* ^+)" {
+    stub systemctl; stub ss; stub findmnt
+    stub chronyc 'printf "%s\n" "MS Name/IP address Stratum" "^? 198.51.100.7 0 6 0 - +0ns[+0ns] +/- 0ns" "^x 203.0.113.9 2 6 377 1 +1us[+1us] +/- 1ms" "^* 192.0.2.10 3 6 377 1 +1us[+1us] +/- 1ms" "^+ 192.0.2.11 3 6 377 1 +1us[+1us] +/- 1ms"'
+    useradd -m -u 5000 -s /bin/bash admin-user
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    echo "$output"
+    grep -qx 'FLEET:time=chrony 192.0.2.10,192.0.2.11' <<< "$output"
+    stub chronyc 'echo "^? 192.0.2.10 0 6 0 - +0ns[+0ns] +/- 0ns"'
+    run f here --admin admin-user --subnet 192.0.2.0/24
+    grep -qx 'FLEET:time=' <<< "$output"
+}
