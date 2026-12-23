@@ -180,7 +180,7 @@ stop_procs() {
 add_new_dropin() {
     local want prev=""
     want="$(dropin_text)"
-    if [ "$(cat "$NEW_DROPIN" 2>/dev/null)" = "$want" ]; then log "$NEW_DROPIN 已經正確"; return 1; fi
+    if [ "$(cat "$NEW_DROPIN" 2>/dev/null)" = "$want" ]; then log "$NEW_DROPIN 已經正確"; return 0; fi
     if [ -e "$NEW_DROPIN" ]; then backup "$NEW_DROPIN"; prev="$(mktemp)"; cp -a "$NEW_DROPIN" "$prev"; fi
     log "寫入 $NEW_DROPIN"
     printf '%s\n' "$want" > "$NEW_DROPIN"; chmod 0644 "$NEW_DROPIN"
@@ -192,8 +192,13 @@ add_new_dropin() {
     rm -f "$prev"
 }
 
+reload_sshd() {
+    log "重新載入 sshd"
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd || die "sshd 重新載入失敗;修好後重跑,會再重新載入"
+}
+
 remove_old_dropin() {
-    [ -e "$OLD_DROPIN" ] || return 1
+    [ -e "$OLD_DROPIN" ] || return 0
     local prev; backup "$OLD_DROPIN"; prev="$(mktemp)"; cp -a "$OLD_DROPIN" "$prev"
     log "移除 $OLD_DROPIN"
     rm -f "$OLD_DROPIN"
@@ -275,8 +280,8 @@ here() {
     if [ "${#sud[@]}" -gt 0 ]; then visudo -c >/dev/null 2>&1 || die "目前的 sudoers 就有錯,先修好再執行"; fi
     prepare_sudoers
     local f; for f in passwd group shadow gshadow subuid subgid; do backup "/etc/$f"; done
-    local reload=0
-    add_new_dropin && reload=1
+    add_new_dropin
+    reload_sshd
     if [ "${#todo[@]}" -gt 0 ]; then
         stop_procs "$uid"
         if [[ " ${todo[*]} " == *" user "* ]]; then log "usermod -l ${TO} ${FROM}"; usermod -l "$TO" "$FROM" || die "usermod -l 失敗,${OLD_DROPIN} 保留"; fi
@@ -286,8 +291,8 @@ here() {
     apply_sudoers
     fix_subid
     fix_cron
-    remove_old_dropin && reload=1
-    if [ "$reload" -eq 1 ]; then log "重新載入 sshd"; systemctl reload ssh 2>/dev/null || systemctl reload sshd; fi
+    remove_old_dropin
+    reload_sshd
     check || die "改名後檢查沒有通過"
 }
 
