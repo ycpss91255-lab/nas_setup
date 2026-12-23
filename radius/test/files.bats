@@ -28,5 +28,4 @@
     [ "$(awk 'NF {print $1}' images.lock)" = freeradius/freeradius-server:3.2.11 ]
     digest="$(awk 'NF {print $2}' images.lock)"
     grep -qF "freeradius/freeradius-server:3.2.11@$digest" make-certs.sh
-    grep -qF "freeradius/freeradius-server:3.2.11@$digest" test-login.sh
 }

@@ -1,6 +1,7 @@
 services:
   radius:
-    image: freeradius/freeradius-server:3.2.11@sha256:41846934e7c38c17ac43be6a9e66413849a63d76d6457c1683822063f8392219
+    image: freeradius/freeradius-server:3.2.11
+    pull_policy: never
     container_name: wifi-radius
     network_mode: host
     restart: unless-stopped

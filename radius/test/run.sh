@@ -10,8 +10,11 @@ COMPOSE_PROJECT_NAME="nas-setup-radius-test-$$"
 RADIUS_TOOLS_IMAGE="$COMPOSE_PROJECT_NAME-login"
 export WORK READER_PW RADIUS_SECRET QUOTED_PW SPACED_PW COMPOSE_PROJECT_NAME RADIUS_TOOLS_IMAGE
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
+read -r LOCK_IMAGE LOCK_DIGEST LOCK_ID < ../images.lock
+PULLED=0
 cleanup() {
     dc down -v >/dev/null 2>&1 || true
+    [ "$PULLED" = 0 ] || docker image rm "$LOCK_IMAGE" "${LOCK_IMAGE%:*}@$LOCK_DIGEST" >/dev/null 2>&1 || true
     docker image rm "$COMPOSE_PROJECT_NAME-tools" "$RADIUS_TOOLS_IMAGE" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -29,6 +32,12 @@ check() {
     fi
 }
 
+if ! docker image inspect "$LOCK_IMAGE" >/dev/null 2>&1; then
+    docker pull -q "${LOCK_IMAGE%:*}@$LOCK_DIGEST" >/dev/null
+    docker tag "${LOCK_IMAGE%:*}@$LOCK_DIGEST" "$LOCK_IMAGE"
+    PULLED=1
+fi
+check "本機的 FreeRADIUS 映像檔和 images.lock 一致" "$LOCK_ID" "$(docker image inspect -f '{{.Id}}' "$LOCK_IMAGE")"
 mkdir -p "$WORK/client" "$WORK/other"
 cp -r ../conf "$WORK/conf"
 bash ../make-certs.sh --out "$WORK/certs" >/dev/null
