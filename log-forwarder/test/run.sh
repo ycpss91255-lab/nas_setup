@@ -7,6 +7,7 @@ export INCLUDE_PROJECTS="$PFX-dns $PFX-zabbix"
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 SOURCES=()
 cleanup() {
+    docker rm -f "$PFX-hostcheck" >/dev/null 2>&1 || true
     [ "${#SOURCES[@]}" -eq 0 ] || docker rm -f "${SOURCES[@]}" >/dev/null 2>&1 || true
     dc down -v >/dev/null 2>&1 || true
 }
@@ -51,6 +52,24 @@ wait_for() {
     return 1
 }
 running() { docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null || echo false; }
+
+FB_IMAGE="$(sed -n 's/^ *image: *//p' ../compose.yaml)"
+start_with_host() {
+    local rc=0 out
+    docker rm -f "$PFX-hostcheck" >/dev/null 2>&1 || true
+    out="$(timeout 10 docker run --rm --name "$PFX-hostcheck" --network none \
+        -e "SYSLOG_HOST=$1" -e SYSLOG_PORT=514 -e BUFFER_LIMIT=500M -e INCLUDE_PROJECTS=dns \
+        -v "$PWD/../fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro" \
+        -v "$PWD/../docker-meta.lua:/fluent-bit/conf/docker-meta.lua:ro" \
+        "$FB_IMAGE" /fluent-bit/bin/fluent-bit -c /fluent-bit/conf/fluent-bit.yaml 2>&1)" || rc=$?
+    echo "$rc $(grep -aqF -- "$2" <<<"$out" && echo yes || echo no)"
+}
+check "compose.yaml 的 SYSLOG_HOST 是空的佔位值" '${SYSLOG_HOST:-}' "$(sed -n 's/^ *SYSLOG_HOST: *//p' ../compose.yaml)"
+check "SYSLOG_HOST 是區網 IP 時轉送容器照常執行" "124 no" "$(start_with_host 192.0.2.1 'SYSLOG_HOST')"
+check "SYSLOG_HOST 沒填時轉送容器停下" "255 yes" "$(start_with_host '' '缺少環境變數 SYSLOG_HOST')"
+for h in 127.0.0.1 127.0.1.1 localhost LOCALHOST localhost.localdomain localhost6 ip6-localhost ::1 0::1 0:0:0:0:0:0:0:1 ::ffff:127.0.0.1 ::ffff:7f00:1 0.0.0.0 :: 0 2130706433 0x7f000001 0177.0.0.1; do
+    check "SYSLOG_HOST=$h 時轉送容器停下" "255 yes" "$(start_with_host "$h" "SYSLOG_HOST 不能是本機位址($h)")"
+done
 
 dc up -d --no-deps forwarder >/dev/null 2>&1 || { dc up -d --no-deps forwarder; exit 1; }
 sleep 3
