@@ -178,3 +178,11 @@ untouched() {
     [ "$status" -ne 0 ]
     untouched
 }
+
+@test "migrate:帳號名稱完全比對,. 不當成萬用字元" {
+    run s here --local old.admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    untouched
+    [ ! -e /home/alice/from-old.admin ]
+}
