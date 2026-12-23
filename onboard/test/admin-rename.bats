@@ -332,3 +332,14 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     id old-admin
 }
 
+@test "admin-rename:sudoers 逗號後有空白、User_Alias 用冒號串接、指令參數的括號" {
+    printf '%s\n' 'alice, old-admin ALL=(ALL) ALL' 'Defaults:alice, old-admin !lecture' 'User_Alias A1 = bob : A2 = old-admin' 'bob ALL=(ALL) /bin/echo (old-admin)' > /etc/sudoers.d/90-test
+    chmod 0440 /etc/sudoers.d/90-test
+    run ren
+    echo "$output"; cat /etc/sudoers.d/90-test
+    [ "$status" -eq 0 ]
+    grep -qx 'alice, admin-user ALL=(ALL) ALL' /etc/sudoers.d/90-test
+    grep -qx 'Defaults:alice, admin-user !lecture' /etc/sudoers.d/90-test
+    grep -qx 'User_Alias A1 = bob : A2 = admin-user' /etc/sudoers.d/90-test
+    grep -qxF 'bob ALL=(ALL) /bin/echo (old-admin)' /etc/sudoers.d/90-test
+}
