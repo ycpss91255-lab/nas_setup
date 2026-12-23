@@ -16,6 +16,7 @@ services:
     environment:
       READER_PW: "${READER_PW}"
       QUOTED_PW: "${QUOTED_PW}"
+      SPACED_PW: "${SPACED_PW}"
     volumes:
       - ./ldap.sh:/ldap.sh:ro
     networks: [lab]

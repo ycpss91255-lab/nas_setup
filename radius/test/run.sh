@@ -5,12 +5,14 @@ WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
 READER_PW='reader "pw" \ $HOME %{User-Name} # '"'"'test'
 RADIUS_SECRET='radius "secret" \ $HOME %{User-Name} # '"'"'test'
 QUOTED_PW='p"w \ $HOME %{User-Name} # '"'"'q'
+SPACED_PW='  sp pw  '
 COMPOSE_PROJECT_NAME="nas-setup-radius-test-$$"
-export WORK READER_PW RADIUS_SECRET QUOTED_PW COMPOSE_PROJECT_NAME
+RADIUS_TOOLS_IMAGE="$COMPOSE_PROJECT_NAME-login"
+export WORK READER_PW RADIUS_SECRET QUOTED_PW SPACED_PW COMPOSE_PROJECT_NAME RADIUS_TOOLS_IMAGE
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 cleanup() {
     dc down -v >/dev/null 2>&1 || true
-    docker image rm "$COMPOSE_PROJECT_NAME-tools" nas-setup-radius-tools >/dev/null 2>&1 || true
+    docker image rm "$COMPOSE_PROJECT_NAME-tools" "$RADIUS_TOOLS_IMAGE" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -113,15 +115,24 @@ leaked() { grep -qF -e "$READER_PW" -e "$RADIUS_SECRET" -e member-pw && echo yes
 check "容器設定裡看不到密碼" no "$(docker inspect -f '{{json .Config}}' "$RADIUS" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["Env"]))' | leaked)"
 check "容器紀錄裡看不到密碼" no "$(docker logs "$RADIUS" 2>&1 | leaked)"
 
-login() {
-    printf '%s\n%s\n' "$RADIUS_SECRET" "$2" \
-        | bash ../test-login.sh --network "container:$(dc ps -q router)" --server "$RADIUS_IP" --ca "$WORK/client/ca.pem" --user "$1" 2>&1 \
-        | tail -1
+tester() { bash ../test-login.sh --network "container:$(dc ps -q router)" --server "$RADIUS_IP" --ca "$WORK/client/ca.pem" "$@"; }
+result() {
+    local out rc=0
+    out="$("$@" 2>&1)" || rc=$?
+    printf '%s %s' "$(printf '%s\n' "$out" | tr -d '\r' | tail -1)" "$([ "$rc" = 0 ] && echo 0 || echo 非0)"
 }
-check "test-login.sh:帳密正確" SUCCESS "$(login member member-pw)"
-check "test-login.sh:密碼錯誤" FAILURE "$(login member nope)"
-check "test-login.sh:密碼含引號、反斜線、\$、%、#、空白" SUCCESS "$(login quoted "$QUOTED_PW")"
-check "test-login.sh:伺服器名稱不對" FAILURE "$(printf '%s\n%s\n' "$RADIUS_SECRET" member-pw | bash ../test-login.sh --network "container:$(dc ps -q router)" --server "$RADIUS_IP" --ca "$WORK/client/ca.pem" --name radius.example.com --user member 2>&1 | tail -1)"
+login() { printf '%s\n%s\n' "$RADIUS_SECRET" "$2" | result tester --user "$1"; }
+check "test-login.sh:帳密正確" "SUCCESS 0" "$(login member member-pw)"
+check "test-login.sh:密碼錯誤" "FAILURE 非0" "$(login member nope)"
+check "test-login.sh:密碼含引號、反斜線、\$、%、#、空白" "SUCCESS 0" "$(login quoted "$QUOTED_PW")"
+check "test-login.sh:伺服器名稱不對" "FAILURE 非0" "$(printf '%s\n%s\n' "$RADIUS_SECRET" member-pw | result tester --name radius.example.com --user member)"
+tty_login() {
+    local cmd
+    cmd="$(printf '%q ' bash ../test-login.sh --network "container:$(dc ps -q router)" --server "$RADIUS_IP" --ca "$WORK/client/ca.pem" --user "$1")"
+    { sleep 3; printf '%s\r' "$RADIUS_SECRET"; sleep 1; printf '%s\r' "$2"; sleep 30; } | result script -qec "$cmd" /dev/null
+}
+check "test-login.sh:從終端機輸入，密碼前後的空白保留" "SUCCESS 0" "$(tty_login spaced "$SPACED_PW")"
+check "test-login.sh:伺服器名稱含引號時停止" "伺服器名稱不能含引號、反斜線或換行 非0" "$(printf 'x\ny\n' | result tester --name 'radius.wifi.lan" phase2="auth=MSCHAPV2' --user member)"
 
 dc stop ldap >/dev/null 2>&1
 check "EAP-TTLS:LDAP 連不上" FAILURE "$(wifi member)"

@@ -31,7 +31,8 @@ user() {
     user member member-pw
     user outsider outsider-pw
     user quoted "$QUOTED_PW"
-    printf 'dn: cn=lab-wifi,ou=group,dc=example,dc=com\nobjectClass: posixGroup\ncn: lab-wifi\ngidNumber: 5000\nmemberUid: member\nmemberUid: quoted\n'
+    user spaced "$SPACED_PW"
+    printf 'dn: cn=lab-wifi,ou=group,dc=example,dc=com\nobjectClass: posixGroup\ncn: lab-wifi\ngidNumber: 5000\nmemberUid: member\nmemberUid: quoted\nmemberUid: spaced\nmemberUid: mem*\nmemberUid: member)(uid=member\n'
 } > data.ldif
 [ -e db/data.mdb ] || slapadd -f slapd.conf -l data.ldif
 exec slapd -d 0 -f slapd.conf -h "ldaps:///"
