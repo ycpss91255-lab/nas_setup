@@ -28,6 +28,8 @@ setup() {
 teardown() {
     userdel -r old-admin 2>/dev/null || true
     userdel -r alice 2>/dev/null || true
+    userdel bob 2>/dev/null || true
+    rm -rf /srv/old-admin
     groupdel old-admin 2>/dev/null || true
     rm -rf /home/old-admin /home/alice /root/backup-* /var/lib/systemd/linger/old-admin
     cat "$T/subuid.orig" > /etc/subuid
@@ -185,4 +187,34 @@ untouched() {
     [ "$status" -ne 0 ]
     untouched
     [ ! -e /home/alice/from-old.admin ]
+}
+
+@test "migrate:舊家目錄不在 /home/<帳號> 這一層時停" {
+    mkdir -p /srv
+    usermod -d /srv/old-admin -m old-admin
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"/home"* ]]
+    getent passwd old-admin >/dev/null
+    [ -d /srv/old-admin/proj ]
+    [ ! -e "$D" ]
+}
+
+@test "migrate:舊家目錄和其他帳號共用時停" {
+    useradd -M -d /home/old-admin -u 1600 bob
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"共用"* ]]
+    untouched
+}
+
+@test "migrate:舊家目錄是掛載點時停" {
+    stub mountpoint 'exit 0'
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"掛載點"* ]]
+    untouched
 }
