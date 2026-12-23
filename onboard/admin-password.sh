@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+設定管理帳號的密碼(sudo 與主控台登入用,SSH 不接受密碼)。
+明碼只在記憶體裡:用 openssl passwd -6 從 stdin 產生 hash,再經 stdin 交給 chpasswd -e;
+不會出現在檔案、命令列參數、環境變數或遠端指令字串。
+
+用法:
+  sudo bash admin-password.sh here   --user NAME [--hash-file FILE] [--dry-run]
+  bash admin-password.sh      remote --host HOST --user NAME --key 私鑰 [--hash-file FILE] [--no-sudo-password] [連線選項] [--dry-run]
+  sudo bash admin-password.sh check  --user NAME
+  bash admin-password.sh      check  --host HOST --user NAME --key 私鑰 [連線選項]
+
+  here     在目標機器上用 root 執行
+  remote   在管理用電腦執行:用 key 登入 NAME,經 ssh 的 stdin 送出 sudo 密碼與 hash,
+           遠端執行固定的 sudo -S chpasswd -e
+  check    確認 passwd -S 是 P(有可用的密碼)
+
+  --hash-file FILE     用檔案裡現成的 hash(openssl passwd -6 或 mkpasswd 產生),權限要是 600 或 400
+  --no-sudo-password   遠端 sudo 不需要密碼(NOPASSWD)時用,不會詢問目前的 sudo 密碼
+  --port N             SSH 埠
+  --ssh-option OPT     傳給 ssh 的 -o OPT(可以給多次)
+  --dry-run            只顯示會做什麼,不修改
+
+密碼的來源:在終端機上會詢問兩次(remote 再問一次目前的 sudo 密碼);
+stdin 不是終端機時,第一行是新密碼,remote 的第二行是目前的 sudo 密碼。
+TXT
+    exit "${1:-1}"
+}
+
+die()  { echo "錯誤:$*" >&2; exit 1; }
+log()  { echo "==> $*"; }
+
+USER_NAME=""; HOST=""; KEY=""; PORT=""; HASH_FILE=""; NOPW=0; DRY=0
+SSH_OPTS=()
+PW=""; HASH=""; SUDO_PW=""
+
+parse() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --user)             USER_NAME="${2:?}"; shift 2 ;;
+            --host)             HOST="${2:?}"; shift 2 ;;
+            --key)              KEY="${2:?}"; shift 2 ;;
+            --port)             PORT="${2:?}"; shift 2 ;;
+            --ssh-option)       SSH_OPTS+=(-o "${2:?}"); shift 2 ;;
+            --hash-file)        HASH_FILE="${2:?}"; shift 2 ;;
+            --no-sudo-password) NOPW=1; shift ;;
+            --dry-run)          DRY=1; shift ;;
+            -h|--help)          usage 0 ;;
+            *)                  die "不認得的參數:$1(請看 --help)" ;;
+        esac
+    done
+    [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user 不合規則:${USER_NAME:-<空白>}"
+    [ -z "$PORT" ] || [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port 要是數字"
+}
+
+valid_hash() { [[ "$1" =~ ^\$(6|5|y)\$[^:[:space:]]+$ ]]; }
+
+read_line() {
+    local prompt="$1" v
+    if [ -t 0 ]; then
+        IFS= read -rs -p "$prompt" v < /dev/tty; echo >&2
+    else
+        IFS= read -r v || true
+    fi
+    printf '%s' "$v"
+}
+
+get_hash() {
+    if [ -n "$HASH_FILE" ]; then
+        [ -f "$HASH_FILE" ] || die "讀不到 $HASH_FILE"
+        case "$(stat -c %a "$HASH_FILE")" in 600|400) ;; *) die "$HASH_FILE 的權限要是 600 或 400" ;; esac
+        [ "$(stat -c %u "$HASH_FILE")" = "$(id -u)" ] || die "$HASH_FILE 要是執行者自己的檔案"
+        IFS= read -r HASH < "$HASH_FILE" || true
+        valid_hash "$HASH" || die "$HASH_FILE 的內容不是密碼 hash(要是 \$6\$...、\$y\$... 這種格式)"
+        return 0
+    fi
+    PW="$(read_line "${USER_NAME} 的新密碼:")"
+    [ -n "$PW" ] || die "密碼是空的"
+    if [ -t 0 ]; then
+        [ "$(read_line "再輸入一次:")" = "$PW" ] || die "兩次輸入的密碼不一樣"
+    fi
+    HASH="$(printf '%s\n' "$PW" | openssl passwd -6 -stdin)"
+    valid_hash "$HASH" || die "openssl passwd 沒有產生 hash"
+}
+
+hash_matches() {
+    local h="$1" salt
+    [ -n "$PW" ] || return 0
+    [[ "$h" == \$6\$* ]] || return 0
+    salt="$(cut -d'$' -f3 <<< "$h")"
+    [ "$(printf '%s\n' "$PW" | openssl passwd -6 -salt "$salt" -stdin)" = "$h" ]
+}
+
+status_of() { passwd -S "$1" 2>/dev/null | awk '{print $2}'; }
+
+ssh_cmd() {
+    [ -n "$HOST" ] || die "缺少 --host"
+    [ -r "$KEY" ] || die "讀不到私鑰:${KEY:-<空白>}"
+    SSH=(ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -i "$KEY")
+    [ -z "$PORT" ] || SSH+=(-p "$PORT")
+    [ "${#SSH_OPTS[@]}" -eq 0 ] || SSH+=("${SSH_OPTS[@]}")
+    SSH+=("${USER_NAME}@${HOST}")
+}
+
+here() {
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    id "$USER_NAME" >/dev/null 2>&1 || die "沒有 ${USER_NAME} 這個帳號"
+    get_hash
+    if [ "$DRY" -eq 1 ]; then echo "  (dry-run) 用 chpasswd -e 設定 ${USER_NAME} 的密碼"; return 0; fi
+    log "設定 ${USER_NAME} 的密碼"
+    printf '%s:%s\n' "$USER_NAME" "$HASH" | chpasswd -e
+    [ "$(status_of "$USER_NAME")" = P ] || die "設定後 passwd -S 不是 P"
+    hash_matches "$(getent shadow "$USER_NAME" | cut -d: -f2)" || die "設定後的 hash 和輸入的密碼對不上"
+    log "${USER_NAME} 的密碼已設定"
+}
+
+remote() {
+    ssh_cmd
+    get_hash
+    if [ "$NOPW" -eq 0 ]; then
+        SUDO_PW="$(read_line "${USER_NAME}@${HOST} 目前的 sudo 密碼:")"
+        [ -n "$SUDO_PW" ] || die "目前的 sudo 密碼是空的"
+    fi
+    if [ "$DRY" -eq 1 ]; then
+        "${SSH[@]}" -n true || die "用 $KEY 登入不了 ${USER_NAME}@${HOST}"
+        echo "  (dry-run) 經 ssh stdin 送出 hash,遠端用 sudo -S chpasswd -e 設定 ${USER_NAME} 的密碼"
+        return 0
+    fi
+    log "設定 ${USER_NAME}@${HOST} 的密碼"
+    if [ "$NOPW" -eq 1 ]; then
+        printf '%s:%s\n' "$USER_NAME" "$HASH" | "${SSH[@]}" 'sudo -n chpasswd -e' \
+            || die "遠端 chpasswd 失敗,密碼沒有改"
+    else
+        { printf '%s\n' "$SUDO_PW"; printf '%s:%s\n' "$USER_NAME" "$HASH"; } \
+            | "${SSH[@]}" 'sudo -k; sudo -S -p "" chpasswd -e' \
+            || die "遠端 sudo 或 chpasswd 失敗(目前的 sudo 密碼可能錯誤),密碼沒有改"
+    fi
+    [ "$("${SSH[@]}" -n 'passwd -S' | awk '{print $2}')" = P ] || die "設定後 passwd -S 不是 P"
+    if [ -n "$PW" ]; then
+        printf '%s\n' "$PW" | "${SSH[@]}" 'sudo -k; sudo -S -p "" true; r=$?; sudo -k; exit $r' 2>/dev/null \
+            || die "設定後用新密碼 sudo 失敗"
+        log "新密碼可以 sudo"
+    fi
+    log "${USER_NAME}@${HOST} 的密碼已設定"
+}
+
+check() {
+    local st
+    if [ -n "$HOST" ]; then
+        ssh_cmd
+        st="$("${SSH[@]}" -n 'passwd -S' | awk '{print $2}')" || die "登入不了 ${USER_NAME}@${HOST}"
+    else
+        id "$USER_NAME" >/dev/null 2>&1 || { echo "沒有 ${USER_NAME} 這個帳號"; return 1; }
+        st="$(status_of "$USER_NAME")"
+    fi
+    if [ "$st" = P ]; then echo "${USER_NAME}:有密碼(passwd -S 是 P)"; return 0; fi
+    echo "${USER_NAME}:沒有可用的密碼(passwd -S 是 ${st:-<空白>})"
+    return 1
+}
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+    here)   parse "$@"; here ;;
+    remote) parse "$@"; remote ;;
+    check)  parse "$@"; check ;;
+    -h|--help|help) usage 0 ;;
+    *) usage ;;
+esac
