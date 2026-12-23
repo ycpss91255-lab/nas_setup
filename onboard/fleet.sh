@@ -235,7 +235,7 @@ collect() {
     targets="$(cat /etc/rsyslog.conf /etc/rsyslog.d/*.conf 2>/dev/null | grep -v '^[[:space:]]*#' \
         | sed -nE 's/.*target="([^"]+)".*/\1/p; s/^[^#]*[[:space:]]@@?\(?[a-z]*\)?([A-Za-z0-9._-]+).*/\1/p' | joined || true)"
     out rsyslog "${state:-unknown}${targets:+ $targets}"
-    src="$(chronyc -n sources 2>/dev/null | awk '/^\^/{print $2}' | joined || true)"
+    src="$(chronyc -n sources 2>/dev/null | awk '/^\^[*+]/{print $2}' | joined || true)"
     if [ -n "$src" ]; then out time "chrony $src"
     else
         src="$(timedatectl show-timesync -p ServerName --value 2>/dev/null || true)"
@@ -315,6 +315,11 @@ val() { printf '%s' "${V[$1|$2]:-}"; }
 norm() { tr ',' '\n' <<< "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]' | joined; }
 cell() { local s="${1:-}"; s="${s//|/\\|}"; printf '%s' "${s:--}"; }
 
+NAS_SET=","
+is_nas() { [[ "$NAS_SET" == *",$1,"* ]]; }
+any_nas() { local x; IFS=',' read -ra _xs <<< "$1"; for x in "${_xs[@]}"; do is_nas "$x" && return 0; done; return 1; }
+all_nas() { local x; IFS=',' read -ra _xs <<< "$1"; [ ${#_xs[@]} -gt 0 ] || return 1; for x in "${_xs[@]}"; do is_nas "$x" || return 1; done; }
+
 expect_allow() {
     local c="${HOSTCLASS[$1]:-}"
     if [ -n "$c" ]; then
@@ -350,10 +355,10 @@ check_host() {
     t="$(val "$h" rsyslog)"
     if [ "${t%% *}" != active ]; then dev "$h" "rsyslog 不是 active(${t%% *})"
     elif [ "$t" = active ]; then dev "$h" "沒有 syslog 轉送設定"
-    elif [ -n "$NAS" ] && [[ ",${t#* }," != *",$NAS,"* ]]; then dev "$h" "syslog 轉送到 ${t#* },不是 NAS($NAS)"; fi
+    elif [ -n "$NAS" ] && ! any_nas "${t#* }"; then dev "$h" "syslog 轉送到 ${t#* },不是 NAS($NAS)"; fi
     t="$(val "$h" time)"
     if [ -z "$t" ]; then dev "$h" "沒有校時來源"
-    elif [ -n "$NAS" ] && [ "${t#* }" != "$NAS" ]; then dev "$h" "校時來源是 ${t#* },不是只有 NAS($NAS)"; fi
+    elif [ -n "$NAS" ] && ! all_nas "${t#* }"; then dev "$h" "校時來源是 ${t#* },不是只有 NAS($NAS)"; fi
     [[ ",$(val "$h" exporters)," == *",9100,"* ]] || dev "$h" "node-exporter 9100 沒有在聽"
     [ -z "$(val "$h" failed)" ] || dev "$h" "有 failed units:$(val "$h" failed)"
     [ -z "$(val "$h" subid_orphans)" ] || dev "$h" "subuid/subgid 有不存在的帳號:$(val "$h" subid_orphans)"
@@ -438,6 +443,7 @@ fleet() {
         LIST+=("$h")
     done
     [ ${#LIST[@]} -gt 0 ] || die "要給 --hosts"
+    [ -z "$NAS" ] || NAS_SET=",$NAS,$(getent ahostsv4 "$NAS" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, -),"
     SSH=(-o ConnectTimeout=10 "${SSH_OPTS[@]}")
     [ -z "$IDENT" ] || SSH+=(-i "$IDENT" -o IdentitiesOnly=yes)
     if [ "$DRY" -eq 1 ]; then
