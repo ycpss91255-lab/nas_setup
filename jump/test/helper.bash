@@ -1,25 +1,27 @@
 common_setup() {
-    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    [ -f "${SR_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"; mkdir -p "$T/bin" "$T/log"
-    export T PATH="$T/bin:$PATH"
+    R="$T/root"
+    export T R SR_ROOT="$R" PATH="$T/bin:$PATH"
     SR=/repo/jump/split-routing.sh
     CONF="$T/test.conf"
     write_conf
-    mkdir -p /etc/NetworkManager/dnsmasq-shared.d /etc/NetworkManager/dispatcher.d /etc/netplan /etc/nftables.d /etc/systemd/system
+    mkdir -p "$R/etc/NetworkManager/dnsmasq-shared.d" "$R/etc/NetworkManager/dispatcher.d" "$R/etc/netplan" "$R/etc/nftables.d" "$R/etc/systemd/system" "$R/run"
+    SETUP_DONE=1
 }
 common_teardown() {
+    [ "${SETUP_DONE:-}" = 1 ] || return 0
     wipe_net
-    rm -rf "$T" /etc/lab-split /usr/local/lib/lab-split /var/lib/lab-split /run/lab-split.nft \
-        /etc/nftables.d /etc/netplan /etc/NetworkManager /etc/default/lab-split \
-        /etc/systemd/system/lab-egress.service /etc/systemd/system/lab-guard.service /etc/systemd/system/lab-split.service
+    case "${T:-}" in /tmp/tmp.*) rm -rf "$T" ;; esac
 }
 wipe_net() {
+    [ "${SETUP_DONE:-}" = 1 ] || return 0
     local t
-    for t in lab_egress lab_split lab_guard test_nat; do nft delete table inet "$t" 2>/dev/null || true; done
+    for t in lab_egress lab_split lab_guard lab_failsafe; do nft delete table inet "$t" 2>/dev/null || true; done
     nft delete table ip test_nat 2>/dev/null || true
     ip rule del pref 217 2>/dev/null || true
     ip route flush table 217 2>/dev/null || true
-    for t in labx0 laby0 up0 corp0 eth9; do ip link del "$t" 2>/dev/null || true; done
+    for t in labx0 laby0 up0 corp0; do ip link del "$t" 2>/dev/null || true; done
     for t in lab up corp; do ip netns del "$t" 2>/dev/null || true; done
 }
 write_conf() {

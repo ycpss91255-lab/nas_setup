@@ -172,4 +172,5 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - `forward.bats`:容器內用 netns 模擬實驗室、上行、公司三側,公司側與上行都回應同一個「外部」位址,用公司側的計數器判斷有沒有漏出去。
 - `hygiene.bats`:`jump/` 沒有註解行、只用 RFC5737 位址、shellcheck。
 - 測試設定故意用和預設不同的網卡名稱、mark、table,任何寫死的值都會被抓到。
+- 測試把 `SR_ROOT` 設成暫存目錄,腳本安裝的檔案都放在 `$SR_ROOT` 底下(正式執行時不要設)。setup 完成才設旗標,teardown 沒有旗標就不做事,而且只刪 setup 建立的暫存目錄;nft table、網卡、netns 也只在旗標存在時清理。`guard.bats` 驗證 setup 走 skip 時 teardown 不會動到真實檔案。
 - dnsmasq 的設定檔放在 `/etc/NetworkManager/dnsmasq-shared.d/`:容器不受 docker 的 AppArmor 限制時,主機的 dnsmasq AppArmor 設定檔會套用,只能讀這類路徑。

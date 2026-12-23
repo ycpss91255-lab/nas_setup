@@ -8,6 +8,7 @@ sentinels() {
         echo keep > "$f"
     done
     nft add table inet lab_split
+    SENTINELS=1
 }
 
 check_sentinels() {
@@ -18,6 +19,7 @@ check_sentinels() {
 }
 
 teardown() {
+    [ "${SENTINELS:-}" = 1 ] || return 0
     rm -f /etc/netplan/zz-sentinel.yaml /etc/NetworkManager/dnsmasq-shared.d/zz-sentinel.conf /etc/nftables.d/zz-sentinel.nft /var/lib/lab-split/zz-sentinel
     nft delete table inet lab_split 2>/dev/null || true
 }

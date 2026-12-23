@@ -32,18 +32,20 @@ log()  { echo "==> $*"; }
 warn() { echo "警告:$*" >&2; }
 
 STAMP="$(date +%Y%m%d)"
-LIB=/usr/local/lib/lab-split
+R="${SR_ROOT:-}"
+LIB="$R/usr/local/lib/lab-split"
 LIB_SCRIPT="$LIB/split-routing.sh"
-ETC_DIR=/etc/lab-split
+ETC_DIR="$R/etc/lab-split"
 ETC_CONF="$ETC_DIR/split-routing.conf"
-STATE=/var/lib/lab-split
-NFT_DIR=/etc/nftables.d
-UNIT_DIR=/etc/systemd/system
-NETPLAN_FILE=/etc/netplan/60-lab-split.yaml
-DNSMASQ_DIR=/etc/NetworkManager/dnsmasq-shared.d
+STATE="$R/var/lib/lab-split"
+NFT_DIR="$R/etc/nftables.d"
+UNIT_DIR="$R/etc/systemd/system"
+NETPLAN_DIR="$R/etc/netplan"
+NETPLAN_FILE="$NETPLAN_DIR/60-lab-split.yaml"
+DNSMASQ_DIR="$R/etc/NetworkManager/dnsmasq-shared.d"
 DNS_FILE="$DNSMASQ_DIR/corp-dns.conf"
-DISPATCHER=/etc/NetworkManager/dispatcher.d/90-lab-split
-RUN_NFT=/run/lab-split.nft
+DISPATCHER="$R/etc/NetworkManager/dispatcher.d/90-lab-split"
+RUN_NFT="$R/run/lab-split.nft"
 
 KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE GUARD_TCP_PORTS GUARD_UDP_PORTS ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
@@ -115,7 +117,7 @@ validate() {
     for k in UPLINK_METRIC LAB_IF_WAIT ROLLBACK_MIN SETTLE_SEC UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT; do is_int "${!k}" || die "$k 要是數字:${!k}"; done
     is_none "$GUARD_TCP_PORTS" || each is_int GUARD_TCP_PORTS
     is_none "$GUARD_UDP_PORTS" || each is_int GUARD_UDP_PORTS
-    [[ "$LAB_DHCP_CONF" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "LAB_DHCP_CONF 要是絕對路徑"
+    [[ "${LAB_DHCP_CONF#"$R"}" =~ ^/[A-Za-z0-9_./-]+$ ]] || die "LAB_DHCP_CONF 要是絕對路徑"
 }
 
 load_config() {
@@ -384,7 +386,7 @@ cmd_load() {
     nft -c -f "$tmp" || { rm -f "$tmp"; die "lab_split 規則沒有通過 nft -c"; }
     echo "lab_split:LAB_IF=$lab UPLINK_IF=$UPLINK_IF CORP_IF=$CORP_IF"
     if [ "$CHECK_ONLY" -eq 1 ]; then rm -f "$tmp"; return 0; fi
-    install -m 0644 "$tmp" "$RUN_NFT"
+    install -D -m 0644 "$tmp" "$RUN_NFT"
     rm -f "$tmp"
     nft -f "$RUN_NFT"
 }
@@ -413,7 +415,7 @@ save_state() {
     nft list ruleset > "$bk/ruleset.nft" 2>/dev/null || true
     ip rule > "$bk/ip-rule.txt" 2>/dev/null || true
     ip route show table all > "$bk/ip-route.txt" 2>/dev/null || true
-    [ ! -d /etc/netplan ] || cp -a /etc/netplan "$bk/"
+    [ ! -d "$NETPLAN_DIR" ] || cp -a "$NETPLAN_DIR" "$bk/netplan"
     {
         echo "UPLINK_TYPE=$(nm_get connection.type)"
         echo "UPLINK_NEVER_DEFAULT=$(nm_get ipv4.never-default)"
@@ -540,7 +542,7 @@ do_remove() {
     if [ -n "$bk" ] && [ -d "$bk/netplan" ]; then
         for f in "$bk"/netplan/*.yaml; do
             [ -e "$f" ] || continue
-            cmp -s "$f" "/etc/netplan/$(basename "$f")" || install -m 0600 "$f" /etc/netplan/
+            cmp -s "$f" "$NETPLAN_DIR/$(basename "$f")" || install -m 0600 "$f" "$NETPLAN_DIR/"
         done
     fi
     try netplan generate
