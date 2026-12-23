@@ -12,6 +12,8 @@ services:
     volumes: !override
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - state:/fluent-bit/state
+      - ../fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro
+      - ../docker-meta.lua:/fluent-bit/conf/docker-meta.lua:ro
   receiver:
     image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     command: ["python", "-u", "/opt/receiver.py"]

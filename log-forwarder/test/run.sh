@@ -11,6 +11,7 @@ cleanup() {
     dc down -v >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 FAILED=0
 check() {
