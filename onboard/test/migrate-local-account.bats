@@ -301,3 +301,34 @@ untouched() {
     [ "$status" -ne 0 ]
     untouched
 }
+
+@test "migrate:舊家目錄的擁有者不是舊帳號時停" {
+    chown 0:0 /home/old-admin
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"擁有者"* ]]
+    untouched
+}
+
+@test "migrate:LDAP 帳號的家目錄不在 /home/<帳號> 這一層時停" {
+    echo 'alice:*:2000:2000:Alice:/srv/alice:/bin/bash' > "$T/ldap.passwd"
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    untouched
+    [ ! -e /srv/alice ]
+}
+
+@test "migrate:LDAP 帳號的家目錄是 symlink 時停" {
+    rm -rf /home/alice
+    install -d -o 2000 -g 2000 "$T/elsewhere"
+    ln -s "$T/elsewhere" /home/alice
+    run s here --local old-admin --ldap alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"symlink"* ]]
+    untouched
+    [ -z "$(ls -A "$T/elsewhere")" ]
+    rm -f /home/alice
+}
