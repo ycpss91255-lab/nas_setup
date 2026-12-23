@@ -181,7 +181,9 @@ sudo bash onboard/admin-rename.sh check --from old-admin --to admin-user --subne
 - 先寫入依 `--subnet` 產生的 `50-admin-user.conf`(`sshd -t` 失敗時還原，帳號不動),帳號改名成功後才移除 `50-old-admin.conf`;改名途中失敗時舊帳號的限制還在。
 - sudoers(`/etc/sudoers`、`/etc/sudoers.d/*`)只換使用者欄位、Runas 清單、`Defaults:使用者`、`User_Alias`/`Runas_Alias` 的成員;`%群組` 只在主要群組這次被改名時才換，指令路徑不動。新內容先用 `visudo -c -f` 驗證，失敗時什麼都不改。
 - `/etc/subuid`、`/etc/subgid`、crontab 的舊名稱換成新名稱。
-- 舊帳號還有程序時先停止，停不掉就中止。
+- 舊帳號還有程序時先停止，停不掉就中止。root 與 UID 小於 1000 的系統帳號直接拒絕。
+- 改名前先確認:`sshd_config` 有 `Include /etc/ssh/sshd_config.d/*.conf`、改名後的名稱不會被 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 擋掉、新名稱的群組與 crontab 還不存在;有一項不符就停止，什麼都不改。`check` 也會確認網段內允許新名稱登入。
+- 寫入新的 drop-in 後立刻重新載入 sshd,全部做完、移除舊 drop-in 後再重新載入一次;重跑時也一律重新載入。
 - passwd/group/shadow/gshadow/subuid/subgid 與改到的 sudoers、drop-in 都先留 `*.bak-<日期>`。
 - 中斷後重跑會補做還沒完成的部分;兩個名稱都存在時停止，不猜要保留哪一個。
 
@@ -195,7 +197,8 @@ bash onboard/admin-key.sh check  --host host-a --user admin-user --key ~/.ssh/ne
 
 - 順序：用舊 key 加入新 key(先備份 `authorized_keys.bak-<日期>`)→ 用新 key 實際登入 → 成功才移除舊 key → 確認舊 key 已經登入不了。
 - 新 key 登入不了時不刪任何 key,結束碼非零，舊 key 還能用。
-- 登入用 `BatchMode=yes`、`IdentitiesOnly=yes`;`~/.ssh/config` 的主機設定(`HostName`、`Port`、`ProxyJump` 等)照用，但其中的 `IdentityFile` 不用，每次連線都從 `ssh -v` 確認伺服器接受的是指定那把 key 的指紋。
+- 登入用 `BatchMode=yes`、`IdentitiesOnly=yes`,不共用 `ControlMaster` 連線;`~/.ssh/config` 的主機設定(`HostName`、`Port`、`ProxyJump` 等)照用。每次連線都從 `ssh -v` 確認最後認證成功的是指定那把 key 的指紋，用到設定檔裡其他 key 時視為失敗。
+- 新 key 登入不了時，這次加進去的新公鑰會拿掉;`authorized_keys` 最後一行沒有換行時先補上;移除舊 key 時寫到暫存檔再整個取代。
 - 其他 key(例如備用 key)保留。`check` 列出 `authorized_keys` 的指紋，有 `--expect` 時確認剛好只有這些 key。
 - 舊 key 已經登入不了、新 key 可以時視為已經換好，重跑結果相同。
 
@@ -210,7 +213,7 @@ bash onboard/admin-password.sh check --host host-a --user admin-user --key ~/.ss
 
 - 在終端機上詢問新密碼兩次(`remote` 再問一次目前的 sudo 密碼);stdin 不是終端機時一行一個：新密碼(有 `--hash-file` 時不讀),`remote` 接著是目前的 sudo 密碼(有 `--no-sudo-password` 時不讀)。
 - 明碼只在記憶體裡：用 `openssl passwd -6 -stdin` 產生 hash,經 stdin 交給 `chpasswd -e`;`remote` 把 sudo 密碼與 hash 從 ssh 的 stdin 送過去，遠端是固定的指令：從 stdin 讀進變數，用 `sudo -S -v` 驗證後執行 `sudo -n chpasswd -e`;遠端 sudo 是 NOPASSWD 時不用 sudo 密碼。明碼和 hash 都不會出現在檔案、命令列參數、環境變數或遠端指令字串。
-- `--hash-file` 用現成的 hash(`openssl passwd -6` 或 `mkpasswd` 產生),檔案權限要是 600 或 400。
+- `--hash-file` 用現成的 hash(`openssl passwd -6` 或 `mkpasswd` 產生,格式要完整),檔案權限要是 600 或 400,擁有者是執行者;用 sudo 執行時可以是執行 sudo 的人自己的檔案。
 - 設定後確認 `passwd -S` 是 `P`;輸入明碼時再確認 hash 對得上(`remote` 實際用新密碼 sudo 一次)。
 - 目前的 sudo 密碼輸入錯誤時 sudo 失敗、密碼不變;機器有 `pam_faillock` 時連續錯誤會暫時鎖住帳號。
 
