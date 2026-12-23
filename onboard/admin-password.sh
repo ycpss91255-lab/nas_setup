@@ -15,7 +15,7 @@ usage() {
 
   here     在目標機器上用 root 執行
   remote   在管理用電腦執行:用 key 登入 NAME,經 ssh 的 stdin 送出 sudo 密碼與 hash,
-           遠端執行固定的 sudo -S chpasswd -e
+           遠端用 sudo -S -v 驗證後執行 sudo -n chpasswd -e
   check    確認 passwd -S 是 P(有可用的密碼)
 
   --hash-file FILE     用檔案裡現成的 hash(openssl passwd -6 或 mkpasswd 產生),權限要是 600 或 400
@@ -24,8 +24,10 @@ usage() {
   --ssh-option OPT     傳給 ssh 的 -o OPT(可以給多次)
   --dry-run            只顯示會做什麼,不修改
 
-密碼的來源:在終端機上會詢問兩次(remote 再問一次目前的 sudo 密碼);
-stdin 不是終端機時,第一行是新密碼,remote 的第二行是目前的 sudo 密碼。
+密碼的來源:在終端機上會詢問兩次(remote 再問一次目前的 sudo 密碼);stdin 不是終端機時依序一行一個:
+  here:新密碼(有 --hash-file 時不讀)
+  remote:新密碼(有 --hash-file 時不讀),接著目前的 sudo 密碼(有 --no-sudo-password 時不讀)
+remote 遠端是固定的指令:從 stdin 讀 sudo 密碼與 hash;遠端 sudo 不需要密碼(NOPASSWD)時不用 sudo 密碼。
 TXT
     exit "${1:-1}"
 }
@@ -94,6 +96,11 @@ hash_matches() {
     [ "$(printf '%s\n' "$PW" | openssl passwd -6 -salt "$salt" -stdin)" = "$h" ]
 }
 
+R_SET='IFS= read -r p; IFS= read -r h; sudo -k
+if sudo -n true 2>/dev/null; then printf "%s\n" "$h" | sudo -n chpasswd -e; r=$?
+else printf "%s\n" "$p" | sudo -S -p "" -v 2>/dev/null || exit 3; printf "%s\n" "$h" | sudo -n chpasswd -e; r=$?; fi
+sudo -k; exit $r'
+
 status_of() { passwd -S "$1" 2>/dev/null | awk '{print $2}'; }
 
 ssh_cmd() {
@@ -135,7 +142,7 @@ remote() {
             || die "遠端 chpasswd 失敗,密碼沒有改"
     else
         { printf '%s\n' "$SUDO_PW"; printf '%s:%s\n' "$USER_NAME" "$HASH"; } \
-            | "${SSH[@]}" 'sudo -k; sudo -S -p "" chpasswd -e' \
+            | "${SSH[@]}" "$R_SET" \
             || die "遠端 sudo 或 chpasswd 失敗(目前的 sudo 密碼可能錯誤),密碼沒有改"
     fi
     [ "$("${SSH[@]}" -n 'passwd -S' | awk '{print $2}')" = P ] || die "設定後 passwd -S 不是 P"
