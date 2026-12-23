@@ -14,7 +14,7 @@ setup() {
     mkdir -p /usr/share/zoneinfo/Asia /usr/share/zoneinfo/Europe
     touch /usr/share/zoneinfo/Asia/Taipei /usr/share/zoneinfo/Europe/Paris
     getent group freerad >/dev/null || groupadd freerad
-    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW" > "$T/fail"\n' > "$T/bin/freeradius"
+    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW:$WIFI_ALERT_MAX" > "$T/fail"\n' > "$T/bin/freeradius"
     chmod +x "$T/bin/freeradius"
     PATH="$T/bin:$PATH"
 }
@@ -101,14 +101,14 @@ start() { sh /opt/wifi/start.sh; }
 }
 
 @test "沒有指定時，連續失敗超過 5 次、10 分鐘內就通知" {
-    unset WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW
+    unset WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW WIFI_ALERT_MAX
     start
-    [ "$(cat "$T/fail")" = 5:10 ]
+    [ "$(cat "$T/fail")" = 5:10:3 ]
 }
 
 @test "可以指定連續失敗的次數和分鐘數" {
-    WIFI_FAIL_LIMIT=3 WIFI_FAIL_WINDOW=30 start
-    [ "$(cat "$T/fail")" = 3:30 ]
+    WIFI_FAIL_LIMIT=3 WIFI_FAIL_WINDOW=30 WIFI_ALERT_MAX=7 start
+    [ "$(cat "$T/fail")" = 3:30:7 ]
 }
 
 @test "連續失敗的次數或分鐘數不是正整數時停止" {
@@ -119,6 +119,9 @@ start() { sh /opt/wifi/start.sh; }
         WIFI_FAIL_WINDOW="$v" run start
         [ "$status" -ne 0 ]
         [[ "$output" == *WIFI_FAIL_WINDOW* ]]
+        WIFI_ALERT_MAX="$v" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *WIFI_ALERT_MAX* ]]
         [ ! -e "$T/fail" ]
     done
 }
@@ -140,4 +143,12 @@ start() { sh /opt/wifi/start.sh; }
         [ "$status" -ne 0 ]
         [[ "$output" == *TZ* ]]
     done
+}
+
+@test "啟動時清掉上次留下的計數" {
+    mkdir -p /run/wifi-radius
+    touch /run/wifi-radius/a-old /run/wifi-radius/lock
+    start
+    [ -z "$(ls -A /run/wifi-radius)" ]
+    [ "$(stat -c '%U:%G %a' /run/wifi-radius)" = root:freerad 770 ]
 }

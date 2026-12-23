@@ -14,7 +14,7 @@ teardown() {
     rm -rf "$T"
 }
 
-log() { sh /repo/radius/conf/wifi-log.sh 192.0.2.9 514 5 10 "$@"; }
+log() { sh /repo/radius/conf/wifi-log.sh 192.0.2.9 514 5 10 3 "$@"; }
 fail() { log fail "$1" wifi_ap "${2:-02-00-00-00-00-01}"; }
 sent() { cat "$T/sent" 2>/dev/null || true; }
 alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
@@ -95,4 +95,56 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     LOGGER_SLEEP=30 run fail member
     [ "$status" -eq 0 ]
     [ $(($(date +%s) - start)) -le 8 ]
+}
+
+@test "不存在的帳號只算裝置次數，不算帳號次數" {
+    for i in 1 2 3 4 5 6 7; do log unknown nobody wifi_ap "02-00-00-00-00-0$i"; done
+    [ "$(alerts)" = 0 ]
+    [ "$(sent | grep -c 'Login incorrect: \[nobody\]')" = 7 ]
+    for i in 1 2 3 4 5 6; do log unknown "nobody$i" wifi_ap 02-00-00-00-00-aa; done
+    [ "$(alerts)" = 1 ]
+    sent | grep -qF 'repeated login failures from device: cli 02-00-00-00-00-aa count=6'
+}
+
+@test "帳號是 <invalid> 時不算帳號次數" {
+    for i in 1 2 3 4 5 6 7; do fail '<invalid>' "02-00-00-00-00-0$i"; done
+    [ "$(alerts)" = 0 ]
+}
+
+@test "同一段時間內最多送 3 筆 err,之後送一筆暫停通知就安靜到時間結束" {
+    for u in u1 u2 u3 u4 u5; do
+        for i in 1 2 3 4 5 6; do fail "$u" "02-00-00-00-$u-0$i"; done
+    done
+    [ "$(sent | grep -c 'repeated login failures: \[')" = 3 ]
+    [ "$(sent | grep -- '--priority authpriv.err' | grep -c 'further alerts suppressed until ')" = 1 ]
+    [ "$(alerts)" = 4 ]
+    for i in 1 2 3 4 5 6; do WIFI_LOG_NOW=$((1000000 + 601)) fail u6 "02-00-00-00-u6-0$i"; done
+    [ "$(alerts)" = 5 ]
+    sent | grep -qF 'repeated login failures: [u6]'
+}
+
+@test "很長的帳號也能計次" {
+    long="$(printf 'a%.0s' $(seq 300))"
+    for i in 1 2 3 4 5 6; do fail "$long" "02-00-00-00-00-0$i"; done
+    [ "$(alerts)" = 1 ]
+    [ "$(find "$WIFI_LOG_STATE" -name 'a-*' | xargs -n1 basename | awk '{print length($0)}')" = 66 ]
+}
+
+@test "鎖不到時送一筆 notice 說明這次沒有計次" {
+    mkdir -p "$WIFI_LOG_STATE"
+    flock "$WIFI_LOG_STATE/lock" sleep 5 &
+    sleep 0.5
+    fail member
+    wait
+    sent | grep -qF -- '--priority authpriv.notice -- login failure counter skipped'
+}
+
+@test "超過時間範圍的計數檔會被刪掉" {
+    mkdir -p "$WIFI_LOG_STATE"
+    touch -d '-20 min' "$WIFI_LOG_STATE/a-old" "$WIFI_LOG_STATE/d-old"
+    touch -d '-5 min' "$WIFI_LOG_STATE/a-recent"
+    fail member
+    [ ! -e "$WIFI_LOG_STATE/a-old" ]
+    [ ! -e "$WIFI_LOG_STATE/d-old" ]
+    [ -e "$WIFI_LOG_STATE/a-recent" ]
 }
