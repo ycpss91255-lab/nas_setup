@@ -346,6 +346,7 @@ def section_mail(auth, conf):
     }]}, auth)
     action = {
         "eventsource": "0", "status": "0", "esc_period": "1h",
+        "pause_symptoms": "1", "pause_suppressed": "1",
         "filter": {"evaltype": "0", "conditions": [
             {"conditiontype": "4", "operator": "5", "value": SEVERITY[severity]},
             {"conditiontype": "16", "operator": "11"},
