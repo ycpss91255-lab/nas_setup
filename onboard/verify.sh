@@ -263,6 +263,7 @@ check_docker() {
             if getfacl -p "$sock" 2>/dev/null | grep -q '^group:[^:]'; then ok "docker socket 有 LDAP 群組的 ACL"; else ng "docker socket 沒有 LDAP 群組的 ACL"; fi ;;
         remove)
             if [ -f "$DOCKER_CONF" ]; then ng "還有 LDAP 帳號的 docker 權限設定 $DOCKER_CONF"
+            elif [ -S "$sock" ] && ! getfacl -p "$sock" >/dev/null 2>&1; then ng "getfacl 讀不到 docker socket 的 ACL(沒有 acl 套件?),無法確認"
             elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]'; then ng "docker socket 還有額外使用者或群組的 ACL(install-docker-access.sh remove)"
             else ok "LDAP 帳號不能直接用 docker"; fi
             if [ -S "$sock" ]; then

@@ -58,6 +58,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 DEFAULT_GROUP="Domain Users"
 GROUP=""
 ARG_GROUP=""
+GROUP_SET=0
 ARG_HOSTS=()
 ASSUME_YES=0
 FROM_DEPLOY=0
@@ -115,7 +116,7 @@ ssh_resolve() {
 parse_opts() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --group)       ARG_GROUP="${2:?}"; shift 2 ;;
+            --group)       ARG_GROUP="${2:?}"; GROUP_SET=1; shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
             --remove)      REMOVE=1; shift ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
@@ -123,6 +124,7 @@ parse_opts() {
             *)             die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    [ "$REMOVE" -eq 0 ] || [ "$GROUP_SET" -eq 0 ] || die "remove 不接受 --group(拿掉的是全部額外 ACL)"
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
     GROUP="${ARG_GROUP:-$DEFAULT_GROUP}"
     valid_group "$GROUP" || die "群組名稱不正確:$GROUP"
@@ -233,6 +235,7 @@ named_acl() {
 
 remove_tool() {
     parse_opts "$@"
+    [ "$GROUP_SET" -eq 0 ] || die "remove 不接受 --group(拿掉的是全部額外 ACL)"
     REMOVE=1
     local sock extra left loaded=0
     sock="$(socket_path || true)"

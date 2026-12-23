@@ -122,7 +122,7 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     run bash "$S" remove --group labusers --yes
     [ "$status" -ne 0 ]
     [[ "$output" == *"--group"* ]]
-    acl_has labusers
+    acl_has 1000000
     run bash "$S" --remove --group labusers --host 192.0.2.21 --yes
     [ "$status" -ne 0 ]
     [[ "$output" == *"--group"* ]]

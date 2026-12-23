@@ -466,9 +466,13 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 }
 
 @test "onboard:遠端模式把 --stage 的 rootless/ 帶到目標機器(#242 B-M4c)" {
+    gpu_conf
+    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
+    printf '#!/bin/bash\nset -euo pipefail\nfetch_for() { touch "$1/$2-$3"; }\nMODE=remote\nexit 9\n' > "$R/monitor/client/install-gpu-exporter.sh"
+    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
     mkdir -p "$T/st/rootless"
     : > "$T/st/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb"
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01 --stage "$T/st"
     echo "$output"
     grep -q 'stage/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb' "$T/tarlist"

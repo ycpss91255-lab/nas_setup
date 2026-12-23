@@ -187,6 +187,8 @@ wrap_main() {
     if [ -z "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ] && eligible_uid "$uid"; then
         export DOCKER_HOST="unix://${sock}"
     fi
+    case "${1:-}" in ""|--version|-v|--help|-h|help) exec "$REAL_DOCKER" "$@" ;; esac
+    [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/${uid}"
     if [ "${DOCKER_HOST:-}" = "unix://${sock}" ] && [ ! -S "$sock" ]; then
         echo "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
         if systemctl --user --no-block enable --now docker.service >/dev/null 2>&1; then
@@ -298,6 +300,7 @@ here_main() {
     pkg="$(docker_pkg)" || die "$(hostname) 沒有 dockerd(先裝 docker)"
     [ -n "$pkg" ] || die "看不出 dockerd 屬於哪個套件"
     foreign="$(foreign_files)"
+    remove_old_pam
     [ -z "$foreign" ] || die "這些檔案已經存在而且不是這支腳本裝的,先確認它們是什麼:${foreign//$'\n'/ }"
     want=(uidmap slirp4netns dbus-user-session)
     case "$pkg" in
@@ -391,6 +394,22 @@ ldap_docker_members() {
     done
 }
 
+remove_old_pam() {
+    [ -e "$PAM_PROFILE" ] || return 0
+    grep -qF "${SELF_DST} pam" "$PAM_PROFILE" || die "$PAM_PROFILE 不是這支腳本裝的,先確認它是什麼"
+    log "拿掉舊版的 PAM 設定(pam-auth-update --remove rootless-docker)"
+    command -v pam-auth-update >/dev/null || die "沒有 pam-auth-update,無法拿掉 $PAM_PROFILE"
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --remove rootless-docker || die "pam-auth-update --remove 失敗,舊的 PAM 設定還在"
+    ! grep -lqs "${SELF_DST} pam" /etc/pam.d/common-session /etc/pam.d/common-session-noninteractive || die "pam-auth-update 之後 /etc/pam.d 還有 ${SELF_DST} pam"
+    rm -f "$PAM_PROFILE"
+}
+
+check_pam() {
+    local hit
+    hit="$(grep -ls "$SELF_DST" /etc/pam.d/* 2>/dev/null || true)"
+    [ -z "$hit" ] && r_ok "/etc/pam.d 沒有呼叫 $SELF_DST" || r_ng "/etc/pam.d 還有呼叫 ${SELF_DST}(舊版 PAM 設定,以 root 執行、會讀使用者環境):${hit//$'\n'/ },重跑 here"
+}
+
 check_sssd() {
     local conf=/etc/sssd/sssd.conf v
     [ -r "$conf" ] || { r_info "沒有 $conf,沒有檢查 LDAP uid 範圍"; return; }
@@ -407,6 +426,7 @@ check_sssd() {
 }
 
 check_main() {
+    need_root
     local c sh sock extra v
     for c in rootlesskit slirp4netns newuidmap newgidmap; do
         command -v "$c" >/dev/null 2>&1 && r_ok "有 $c" || r_ng "沒有 $c"
@@ -424,8 +444,12 @@ check_main() {
     [ -d "$DATA" ] && [ "$(stat -c '%a %U' "$DATA")" = "711 root" ] && r_ok "$DATA 是 root 0711" || r_ng "$DATA 不存在或不是 root 0711"
     sock="$(rootful_socket)"
     if [ -S "$sock" ]; then
-        extra="$(getfacl -cpn "$sock" 2>/dev/null | grep -E '^(user|group):[^:]+:' || true)"
-        [ -z "$extra" ] && r_ok "rootful socket $sock 沒有額外的 ACL" || r_ng "rootful socket $sock 還有 ACL:${extra//$'\n'/ }(install-docker-access.sh remove)"
+        if ! extra="$(getfacl -cpn "$sock" 2>/dev/null)"; then
+            r_ng "getfacl 讀不到 $sock 的 ACL(沒有 acl 套件?),無法確認"
+        else
+            extra="$(printf '%s\n' "$extra" | grep -E '^(user|group):[^:]+:' || true)"
+            [ -z "$extra" ] && r_ok "rootful socket $sock 沒有額外的 ACL" || r_ng "rootful socket $sock 還有 ACL:${extra//$'\n'/ }(install-docker-access.sh remove)"
+        fi
         v="$(stat -Lc '%U:%G %a' "$sock")"
         [ "$v" = "root:docker 660" ] && r_ok "rootful socket 是 root:docker 660" || r_ng "rootful socket 是 ${v},應該是 root:docker 660"
         extra="$(ldap_docker_members)"
@@ -439,6 +463,12 @@ check_main() {
         else r_info "AppArmor 限制 userns,/etc/apparmor.d 沒有 rootlesskit 的 profile(daemon 起不來時先看這裡)"; fi
     fi
     check_sssd
+    check_pam
+    [ -e /usr/lib/systemd/user/dbus.socket ] && r_ok "有 dbus-user-session(使用者的 D-Bus)" || r_ng "沒有 dbus-user-session,systemctl --user 連不到使用者的 D-Bus"
+    v="$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || true)"
+    [ "$v" != 0 ] || r_ng "user.max_user_namespaces 是 0,不能建立 user namespace"
+    v="$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || true)"
+    [ "$v" != 0 ] || r_ng "kernel.unprivileged_userns_clone 是 0,一般帳號不能建立 user namespace"
     case "$(gpu_kind)" in nvidia|jetson) r_info "GPU:rootless 尚未支援 --gpus,要用 GPU 請找管理員(rootful 不受影響)" ;; esac
     [ -z "$USER_NAME" ] || check_user "$USER_NAME" "$sock"
     return "$R_FAIL"
@@ -475,6 +505,7 @@ linger_main() {
     need_root
     [ -n "$USER_NAME" ] || die "要給 --user"
     local uid; uid="$(id -u "$USER_NAME" 2>/dev/null)" || die "查不到帳號 $USER_NAME"
+    USER_NAME="$(id -un "$uid")" || die "查不到 uid $uid 的帳號名稱"
     if [ "$OFF" -eq 1 ]; then
         install -d -m0755 "$(dirname "$NO_LINGER")"
         grep -qxF "$USER_NAME" "$NO_LINGER" 2>/dev/null || printf '%s\n' "$USER_NAME" >> "$NO_LINGER"
@@ -483,7 +514,11 @@ linger_main() {
         return
     fi
     eligible_uid "$uid" || die "${USER_NAME} 不是 rootless 帳號(uid 要在 ${UID_MIN}–${UID_MAX}、不在 docker 群組、已配 subuid/subgid)"
-    if [ -f "$NO_LINGER" ]; then sed -i "/^${USER_NAME}\$/d" "$NO_LINGER"; fi
+    if [ -f "$NO_LINGER" ]; then
+        local rest; rest="$(grep -vxF "$USER_NAME" "$NO_LINGER" || true)"
+        printf '%s\n' "$rest" | grep . > "$NO_LINGER.new" || true
+        mv "$NO_LINGER.new" "$NO_LINGER"
+    fi
     loginctl enable-linger "$USER_NAME"
     log "${USER_NAME} 已開 linger:登出後 daemon 和容器繼續跑;開機時只有用過 docker(daemon 已 enable)的人會自動啟動"
 }

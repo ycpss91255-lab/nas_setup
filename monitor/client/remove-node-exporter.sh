@@ -9,6 +9,8 @@
 #
 #   -h, --help   顯示這份說明
 set -euo pipefail
+export DOCKER_HOST=unix:///var/run/docker.sock
+unset DOCKER_CONTEXT
 
 IMAGE="prom/node-exporter:v1.13.1"
 NAME="nas-node-exporter"

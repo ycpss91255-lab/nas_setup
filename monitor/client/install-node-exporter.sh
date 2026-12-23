@@ -23,6 +23,8 @@
 #   --yes, -y              跳過最後的確認
 #   -h, --help             顯示這份說明
 set -euo pipefail
+export DOCKER_HOST=unix:///var/run/docker.sock
+unset DOCKER_CONTEXT
 
 # ===== 預設值(可以直接改)=================================================
 CFG_HOSTS=""   # --host,例如 admin@192.168.1.21,admin@192.168.1.22
@@ -167,7 +169,7 @@ precheck() {
     REASON=""
     r_open "$i" || { REASON="SSH 登入失敗"; return 1; }
     r_ssh "$i" 'command -v docker' >/dev/null 2>&1 || { REASON="沒有 docker"; return 1; }
-    if r_ssh "$i" 'docker info' >/dev/null 2>&1; then T_SUDO[i]=none
+    if r_ssh "$i" 'DOCKER_HOST=unix:///var/run/docker.sock docker info' >/dev/null 2>&1; then T_SUDO[i]=none
     elif r_ssh "$i" 'sudo -n docker info' >/dev/null 2>&1; then T_SUDO[i]=nopw
     else
         get_pw "$i" || { REASON="沒有密碼"; return 1; }

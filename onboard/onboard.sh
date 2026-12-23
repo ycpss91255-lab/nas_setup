@@ -26,7 +26,8 @@ usage() {
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
-  --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
+  --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/、rootless/
+                       (遠端)只用 DIR/rootless:docker-ce-rootless-extras_*.deb,帶到目標機器
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
@@ -315,6 +316,12 @@ run_phase() {
     phase_has gpu-exporter "$from" "$until" && [ "$(cls GPU no)" = yes ] && gpu=1
     refuse_tailscale "$target" "$ts"
     if [ "$mon" -eq 1 ] || [ "$gpu" -eq 1 ]; then stage_files "$target" "$mon" "$gpu"; staged=1; fi
+    if [ -n "$STAGE" ] && [ -d "$STAGE/rootless" ] && phase_has rootless "$from" "$until"; then
+        [ "$staged" -eq 1 ] || { rm -rf "$WORK/stage"; mkdir -p "$WORK/stage"; }
+        cp -r "$STAGE/rootless" "$WORK/stage/rootless" || die "無法準備 $STAGE/rootless"
+        log "帶 $STAGE/rootless 到目標機器(rootless docker 的套件)"
+        staged=1
+    fi
     rd="$(ssh "${SSH_OPTS[@]}" "$target" 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"

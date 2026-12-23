@@ -458,7 +458,7 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx rxu8 /etc/rootless-docker/no-linger
-    ! grep -qx 'r.u8' /etc/rootless-docker/no-linger || false
+    ! grep -qxF 'r.u8' /etc/rootless-docker/no-linger || false
     run s linger --off --user 1000005
     [ "$status" -eq 0 ]
     grep -qx rlu5 /etc/rootless-docker/no-linger
