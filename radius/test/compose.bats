@@ -1,0 +1,56 @@
+#!/usr/bin/env bats
+
+setup() {
+    T="$(mktemp -d)"
+    export T
+    mkdir -p /opt/wifi /etc/freeradius/sites-enabled /etc/freeradius/mods-enabled /etc/freeradius/policy.d "$T/bin"
+    cp -r /repo/radius/conf/. /opt/wifi/
+    mkdir /opt/wifi/certs /opt/wifi/secrets
+    for f in ca.pem server.pem server.key; do echo test > "/opt/wifi/certs/$f"; done
+    printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
+    printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
+    echo 'auth = no' > /etc/freeradius/radiusd.conf
+    mkdir -p /usr/share/zoneinfo/Asia
+    touch /usr/share/zoneinfo/Asia/Taipei
+    getent group freerad >/dev/null || groupadd freerad
+    printf '#!/bin/sh\nexport -p > "$T/env"\n' > "$T/bin/freeradius"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/sent"\n' "$T" > "$T/bin/logger"
+    chmod +x "$T/bin/freeradius" "$T/bin/logger"
+    PATH="$T/bin:$PATH"
+    export WIFI_LOG_STATE="$T/state" WIFI_LOG_NOW=1000000
+}
+
+teardown() {
+    rm -rf "$T" /opt/wifi /etc/freeradius /run/wifi-radius
+}
+
+env_of() { sed -n "s/^      $1: \"\(.*\)\"\$/\1/p" /repo/radius/compose.yaml; }
+default_of() { sed -n "s/^$1=\"\\\${$1:-\(.*\)}\"\$/\1/p" /repo/radius/conf/start.sh; }
+version_of() { printf '%s\n' "$1" | sed -n 's|^freeradius/freeradius-server:\([^@]*\).*|\1|p'; }
+
+start_with_compose_env() {
+    local line
+    while IFS= read -r line; do
+        export "$line"
+    done < <(sed -n 's/^      \([A-Z_]*\): "\(.*\)"$/\1=\2/p' /repo/radius/compose.yaml)
+    sh /opt/wifi/start.sh
+}
+
+module() {
+    local prog
+    prog="$(sed -n 's/^[[:space:]]*program = "\(.*\)"$/\1/p' /etc/freeradius/mods-enabled/wifi_syslog \
+        | sed -e 's/\\"/"/g' -e 's/%{Tmp-String-0}/fail/' -e 's/%{Tmp-String-2}/member/' \
+            -e 's/%{client:shortname}/wifi_ap/' -e "s/%{Tmp-String-3}/$1/" -e 's/\$ENV{\([A-Z_]*\)}/${\1}/g')"
+    (. "$T/env" && eval "$prog")
+}
+
+alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
+
+@test "FreeRADIUS 用 3.2.11 以上(修正 EAP-TTLS 漏洞),compose 和 make-certs.sh 同一個版本" {
+    compose="$(version_of "$(sed -n 's/^    image: //p' /repo/radius/compose.yaml)")"
+    certs="$(version_of "$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' /repo/radius/make-certs.sh)")"
+    echo "compose=$compose make-certs=$certs"
+    [ -n "$compose" ]
+    [ "$compose" = "$certs" ]
+    [ "$(printf '3.2.11\n%s\n' "$compose" | sort -V | head -1)" = 3.2.11 ]
+}
