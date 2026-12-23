@@ -5,6 +5,7 @@ lab.internal 2.0.192.in-addr.arpa {
         ttl 60
         reload 10s
     }
+    file /etc/coredns/reverse.db 2.0.192.in-addr.arpa
     errors
 }
 

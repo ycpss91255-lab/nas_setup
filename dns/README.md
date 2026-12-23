@@ -19,14 +19,17 @@
 |---|---|---|---|
 | `lab.hosts.example` | `lab.hosts` | 機器名稱與 IP,一行一台 | 新增、移除機器或換 IP |
 | `Corefile.example` | `Corefile` | DNS 規則 | 換網段或閘道 |
+| `reverse.db.example` | `reverse.db` | 反查區域的 SOA(沒有任何紀錄) | 換網段 |
 | `compose.yaml` | 不用放，建立應用程式時上傳 | 容器設定與版本 | 升級 |
 
-`Corefile` 裡三個不明顯的設定:
+`Corefile` 裡四個不明顯的設定:
 
 - `ttl 60`:用戶端最多記住 60 秒。加上重讀檔案約 10 秒，改 IP 後最慢約 70 秒生效。預設是 3600 秒，換 IP 後用戶端可能用舊 IP 一小時。
 - `rewrite … SERVFAIL NXDOMAIN`:查不存在的名稱時回「沒有這個名稱」。不加會回「伺服器故障」。
   - 代價:`lab.hosts` 讀不到時，也會回「沒有這個名稱」。所以**所有實驗室名稱都變成 `NXDOMAIN` 時，先檢查 `lab.hosts` 的權限**。
-  - 每查一次不存在的名稱，紀錄會多一行 `[ERROR] … no next plugin found`,不是故障。
+- `file /etc/coredns/reverse.db …`:反查 `lab.hosts` 沒有的 IP(例如 DHCP 動態範圍的機器)時，回帶 SOA 的「沒有這個名稱」。
+  - `hosts` 反查不到時一定交給下一個外掛，沒有下一個就每次記一行 `[ERROR] … PTR: plugin/hosts: no next plugin found`。這些紀錄會經 log-forwarder 送到 Syslog,一台機器每分鐘就有好幾筆。
+  - `reverse.db` 只有 SOA 和 NS,反查的名稱仍然只從 `lab.hosts` 來，加機器不用改它。
 - `max_concurrent 1000`:閘道若把查詢轉回 NAS,一個查詢會在兩邊無限來回。這個上限讓它很快停下，實驗室名稱不受影響。
 
 這裡只有範例(`192.0.2.x`)。真實的 `lab.hosts` 和 `Corefile` 放私有 repo,那份是正本。
@@ -56,10 +59,11 @@
 先決條件:NAS 已經是固定 IP。
 
 1. File Station:在 `Container` 建立 `dns` 資料夾，權限設成管理員可讀寫、其他人唯讀。容器用一般使用者(映像檔預設的 UID 65532)執行，**兩個檔案都要讓其他人可讀**。只改 `dns` 這個子資料夾，**不要放寬上層 `Container` 的權限**,裡面有其他服務的密碼和金鑰。`lab.hosts` 讀不到時沒有任何錯誤訊息：改了不生效，重新啟動後實驗室名稱全部查不到。
-2. 放入 `Corefile` 和 `lab.hosts`。用範例的話要改:
+2. 放入 `Corefile`、`lab.hosts`、`reverse.db`(三個都要讓其他人可讀)。用範例的話要改:
    - `bind`:NAS 的 IP。兩段都要改。
    - `forward`:閘道的 IP。先確認閘道的上游 DNS 不是 NAS。
-   - `2.0.192.in-addr.arpa`:網段前三碼倒過來寫，例如 `192.0.2.x` 是 `2.0.192`。
+   - `2.0.192.in-addr.arpa`:網段前三碼倒過來寫，例如 `192.0.2.x` 是 `2.0.192`。`Corefile` 兩處和 `reverse.db` 的 `$ORIGIN` 都要改。
+   - `reverse.db` 的 `nas.lab.internal`:NAS 在 `lab.hosts` 的名稱。
 3. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。
 4. 在別台機器確認，兩個都要有 IP。第一個換成 `lab.hosts` 裡一定存在的名稱:
 
@@ -104,6 +108,7 @@
 | `bind` 的 IP 還沒出現 | 容器一直重新啟動，紀錄是 `cannot assign requested address`;IP 出現後約 3 秒自己恢復 |
 | 正查、反查、TCP | 正確,TTL 60 |
 | 不存在的名稱 | `NXDOMAIN` |
+| 不存在的反查 | `NXDOMAIN`,帶 `reverse.db` 的 SOA,紀錄沒有錯誤(2026-12-23 加，之前每次記一行 `no next plugin found`) |
 | 有名稱但沒有 IPv6(AAAA) | `NOERROR`,沒有答案 |
 | 外部名稱(經閘道轉送) | 正常 |
 | 用戶端有 DNS 尾碼，只打 `node-01` | 查得到 |
