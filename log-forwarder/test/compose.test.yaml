@@ -1,13 +1,11 @@
-name: nas-setup-log-forwarder-test
+name: ${LF_TEST_PROJECT:?}
 services:
   forwarder:
-    container_name: nas-setup-log-forwarder-test
+    container_name: !reset null
     network_mode: !reset null
-    networks:
-      lab:
-        ipv4_address: 192.0.2.2
+    networks: [lab]
     environment:
-      SYSLOG_HOST: 192.0.2.1
+      SYSLOG_HOST: receiver
       INCLUDE_PROJECTS: ${INCLUDE_PROJECTS}
     volumes: !override
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
@@ -17,9 +15,7 @@ services:
   receiver:
     image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
     command: ["python", "-u", "/opt/receiver.py"]
-    networks:
-      lab:
-        ipv4_address: 192.0.2.1
+    networks: [lab]
     volumes:
       - ./receiver.py:/opt/receiver.py:ro
       - received:/data
@@ -28,7 +24,3 @@ volumes:
   received:
 networks:
   lab:
-    ipam:
-      config:
-        - subnet: 192.0.2.0/24
-          gateway: 192.0.2.254
