@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import re
@@ -62,7 +63,12 @@ def read_config():
     try:
         with open(CONFIG) as f:
             lines = f.read().splitlines()
-    except (FileNotFoundError, IsADirectoryError):
+    except FileNotFoundError:
+        return conf
+    except IsADirectoryError:
+        print(f"warning: {CONFIG} is a directory, not a file (docker creates one when the file is "
+              f"missing at container start); remove it and create the file. Using an empty config",
+              file=sys.stderr, flush=True)
         return conf
     for n, line in enumerate(lines, 1):
         line = line.strip()
@@ -96,13 +102,17 @@ def wait_api():
 
 
 def admin_login():
+    path = os.path.join(SECRETS, "admin_password")
     try:
-        with open(os.path.join(SECRETS, "admin_password")) as f:
+        with open(path) as f:
             password = f.read().strip()
     except FileNotFoundError:
         password = ""
+    except IsADirectoryError:
+        die(f"{path} is a directory, not a file (docker creates one when the file is missing at "
+            f"container start); remove it and put the Admin password file there")
     if not password:
-        die(f"{SECRETS}/admin_password is missing or empty")
+        die(f"{path} is missing or empty")
     for _ in range(LOGIN_TRIES):
         try:
             return call("user.login", {"username": "Admin", "password": password})
@@ -214,8 +224,10 @@ def ensure_agent_interface(auth, hostid, dns, port):
 def section_dns(auth, conf):
     server, name, expect = need(conf, "LAB_DNS_SERVER", "LAB_DNS_NAME", "LAB_DNS_EXPECT")
     delay = conf.get("LAB_DNS_INTERVAL", "1m")
-    if not re.fullmatch(r"[0-9A-Fa-f.:]+", expect):
-        die("LAB_DNS_EXPECT must be an IP address")
+    try:
+        expect = str(ipaddress.IPv4Address(expect))
+    except ValueError:
+        die("LAB_DNS_EXPECT must be an IPv4 address (the check queries an A record)")
     expect_re = "(^|[[:space:]])" + expect.replace(".", "[.]") + "([[:space:]]|$)"
     hostid = ensure_host(auth, DNS_HOST, {
         "{$LAB_DNS_SERVER}": server, "{$LAB_DNS_NAME}": name,
@@ -318,8 +330,11 @@ def section_mail(auth, conf):
         die("SMTP_USER and SMTP_PASSWORD must be set together")
     source = call("mediatype.get", {"output": ["mediatypeid"], "selectMessageTemplates": "extend",
                                     "filter": {"name": MEDIA_SOURCE}}, auth)
+    if not source:
+        die(f"built-in media type {MEDIA_SOURCE} not found; it is the source of the message templates "
+            f"(restore or rename it back to {MEDIA_SOURCE})")
     templates = [{k: t[k] for k in ("eventsource", "recovery", "subject", "message")}
-                 for t in (source[0]["message_templates"] if source else [])]
+                 for t in source[0]["message_templates"]]
     params = {
         "type": "0", "status": "0", "smtp_server": server, "smtp_port": port,
         "smtp_helo": conf.get("SMTP_HELO", sender.rpartition("@")[2] or "localhost"),
@@ -329,8 +344,7 @@ def section_mail(auth, conf):
         "smtp_authentication": "1" if user else "0", "message_format": "0",
         "message_templates": templates,
     }
-    if user:
-        params.update(username=user, passwd=password)
+    params.update(username=user, passwd=password)
     found = call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": MEDIA_NAME}}, auth)
     if found:
         mtid = found[0]["mediatypeid"]
