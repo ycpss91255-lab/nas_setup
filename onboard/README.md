@@ -262,7 +262,7 @@ bash onboard/lab-admin-passwd.sh --user admin-user --hosts-file ./hosts.txt
 
 下列管理類帳號各自的改密碼方式;改完都要用新密碼登入確認、確認舊密碼失效,再更新管理用電腦上的本機密碼檔(不放 GitHub):
 
-- 各主機的本機管理帳號(sudo 密碼):`onboard/lab-admin-passwd.sh`
+- 各主機的本機管理帳號(sudo 密碼):`onboard/admin-password.sh`(單台)或 `onboard/lab-admin-passwd.sh`(多台)
 - NAS 的 LDAP 伺服器管理者(Root DN)密碼:QTS「控制台 → LDAP 伺服器」,只改密碼欄位後套用(不要按初始化);改完確認 Root DN 綁定、LDAPS 憑證、各主機 sssd 仍然在線
 - 實驗室交換器的網頁管理密碼:交換器網頁的「變更密碼」,或 `network/` 的交換器密碼腳本
 - 路由器的網頁管理密碼:路由器網頁「系統管理 → 系統設定」,改之前先匯出設定檔備份
