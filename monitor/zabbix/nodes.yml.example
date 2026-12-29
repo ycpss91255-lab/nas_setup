@@ -4,3 +4,5 @@
   labels: {host: node-2, gpu: nvidia}
 - targets: ['192.0.2.23:9100']
   labels: {host: jetson-1, gpu: jetson}
+- targets: ['192.0.2.24:9100']
+  labels: {host: big-1, gpu: nvidia, access: team}

@@ -1,165 +1,170 @@
 #!/usr/bin/env bats
 
+load helper
+
 setup() {
-    S="$(mktemp -d)"; export S
-    export PATH="$S/bin:$PATH"
-    mkdir -p "$S/bin" "$S/etc" "$S/nas"
-    : > "$S/mounts"; : > "$S/busy"; : > "$S/calls"; : > "$S/lazy"
-    printf '# base\n' > "$S/etc/fstab"
-
-    fake findmnt <<'F'
-cols=TARGET,SOURCE; path=""; verify=0
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --verify) verify=1 ;;
-        -o) cols="$2"; shift ;;
-        -t|--tab-file) shift ;;
-        /*) path="$1" ;;
-    esac
-    shift
-done
-[ "$verify" = 0 ] || exit 0
-awk -v p="$path" -v c="$cols" '
-    p=="" || $1==p { v["TARGET"]=$1; v["SOURCE"]=$2; v["FSTYPE"]="nfs4"; v["OPTIONS"]=$3
-        n=split(c,a,","); l=""; for(i=1;i<=n;i++) l=l (i>1?" ":"") v[a[i]]; print l; f=1 }
-    END { exit !f }' "$S/mounts"
-F
-    fake systemd-escape <<'F'
-for a in "$@"; do case "$a" in --suffix=*) x="${a#--suffix=}" ;; /*) p="$a" ;; esac; done
-echo "$p.$x"
-F
-    fake systemctl <<'F'
-echo "$*" >> "$S/calls"
-[ "$1" = stop ] || exit 0
-shift; rc=0
-for u in "$@"; do
-    case "$u" in
-        *.automount)
-            m="${u%.automount}"
-            grep -qx "$m" "$S/busy" && grep -q "^$m " "$S/mounts" && echo "$m" >> "$S/lazy"
-            sed -i "\\#^$m #d" "$S/mounts" ;;
-        *.mount)
-            m="${u%.mount}"
-            if grep -qx "$m" "$S/busy"; then rc=1; else sed -i "\\#^$m #d" "$S/mounts"; fi ;;
-    esac
-done
-exit $rc
-F
-    fake umount <<'F'
-l=0; [ "$1" = -l ] && { l=1; shift; }
-if grep -qx "$1" "$S/busy"; then [ "$l" = 1 ] || exit 32; echo "$1" >> "$S/lazy"; fi
-sed -i "\\#^$1 #d" "$S/mounts"
-F
-    fake timeout <<'F'
-case "$*" in *"/dev/tcp/"*) exit 0 ;; esac
-shift; exec "$@"
-F
-    fake stat <<'F'
-m="${1%/.}"
-grep -q "^$m " "$S/mounts" && exit 0
-line="$(awk -v m="$m" '$2==m{print $2, $1}' "$S/etc/fstab")"
-[ -n "$line" ] || exit 1
-echo "$line rw,addr=${SERVER_ADDR:-192.0.2.20}" >> "$S/mounts"
-F
+    common_setup
+    stub apt-get
+    stub systemctl
+    stub timeout 'exit 0'
+    stub systemd-escape 'echo "unit-$*"'
+    stub pam-auth-update 'echo "session optional pam_exec.so /usr/local/sbin/nas-folders-login" >> /etc/pam.d/common-session'
+    stub umount "sed -i \"\\#^\${@: -1}\\\$#d\" $T/mounted"
+    cat > "$T/bin/findmnt" <<STUB
+#!/bin/bash
+echo "findmnt \$*" >> "$T/log/calls"
+case "\$1" in --verify) exit 0 ;; esac
+grep -qx -- "\${@: -1}" "$T/mounted"
+STUB
+    chmod +x "$T/bin/findmnt"
+    : > "$T/mounted"
+    cp -a /etc/fstab "$T/fstab.orig"
+    cp -a /etc/pam.d/common-session "$T/cs.orig"
+    cp -a /etc/passwd "$T/passwd.orig"
+    sed -i '/^ubuntu:/d' /etc/passwd
+    rm -f /etc/nas-folders.conf
 }
-
-teardown() { rm -rf "$S"; }
-
-fake() { { echo '#!/bin/bash'; cat; } > "$S/bin/$1"; chmod +x "$S/bin/$1"; }
-
-refute() { if "$@"; then return 1; fi; }
-
-old_fstab() {
-    {
-        echo "# BEGIN nas-folders (managed by install-nas-folders.sh)"
-        for f in "$@"; do echo "192.0.2.10:/$f $S/nas/$f nfs4 hard 0 0"; done
-        echo "# END nas-folders"
-    } >> "$S/etc/fstab"
+teardown() {
+    cp -a "$T/fstab.orig" /etc/fstab
+    cp -a "$T/cs.orig" /etc/pam.d/common-session
+    cp -a "$T/passwd.orig" /etc/passwd
+    rm -rf /home/ldapu
+    rm -rf /etc/nas-folders.conf /mnt/nas /usr/local/sbin/nas-folders-login /usr/share/pam-configs/nas-folders /etc/fstab.bak-nas-folders
+    common_teardown
 }
-mounted() { mkdir -p "$S/nas/$1"; echo "$S/nas/$1 $2 rw,addr=${3:-192.0.2.10}" >> "$S/mounts"; }
+inst() { bash /repo/ldap/install-nas-folders.sh install --nas 192.0.2.10 --yes "$@"; }
+block() { awk '/^# BEGIN nas-folders/{p=1;next} /^# END nas-folders/{p=0} p' /etc/fstab; }
+mounted() { printf '%s\n' "$@" > "$T/mounted"; }
 
-apply() {
-    run bash -c '
-        source /repo/ldap/install-nas-folders.sh
-        FSTAB="$S/etc/fstab"; CONF="$S/etc/nas-folders.conf"; MNT_BASE="$S/nas"; CONFLICT_SH=true
-        apt_q() { :; }; write_hook() { :; }; write_pam() { :; }
-        nas="$1"; shift; args=()
-        for f in "$@"; do args+=(--shared "$f:nas-$f"); done
-        install_tool --from-deploy --yes --nas "$nas" "${args[@]}"' _ "$@"
-}
-
-@test "NAS 位址改變:舊掛載沒人用時,換成新位址" {
-    old_fstab homes; mounted homes 192.0.2.10:/homes
-    apply 192.0.2.20 homes
-    echo "$output"; cat "$S/mounts"
+@test "install-nas-folders:預設掛 homes、lab-share、public-share 三個 nfs4" {
+    mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
+    run inst
+    echo "$output"
     [ "$status" -eq 0 ]
-    grep -q "^$S/nas/homes 192.0.2.20:/homes " "$S/mounts"
+    [ "$(block | awk '{print $2}' | tr '\n' ' ')" = "/mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share " ]
+    [ "$(block | awk '$3=="nfs4"' | wc -l)" -eq 3 ]
+    grep -qx 'shared lab-share nas-lab-share' /etc/nas-folders.conf
+    grep -qx 'shared public-share nas-public-share' /etc/nas-folders.conf
+    ! grep -q '^shared share ' /etc/nas-folders.conf
 }
 
-@test "NAS 位址改變:舊掛載使用中時算失敗,而且不強制卸載" {
-    old_fstab homes; mounted homes 192.0.2.10:/homes
-    echo "$S/nas/homes" > "$S/busy"
-    apply 192.0.2.20 homes
-    echo "$output"; cat "$S/mounts"
+@test "install-nas-folders:掛載選項有 nosuid、nodev" {
+    mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
+    run inst
+    [ "$status" -eq 0 ]
+    while read -r _ _ _ o _; do
+        [[ ",$o," == *,nosuid,* ]] && [[ ",$o," == *,nodev,* ]] || { echo "$o"; return 1; }
+    done < <(block)
+}
+
+@test "install-nas-folders:有一個沒掛成 nfs4 就失敗" {
+    mounted /mnt/nas/homes /mnt/nas/lab-share
+    run inst
     [ "$status" -ne 0 ]
-    [[ "$output" == *使用中*192.0.2.10:/homes* ]]
-    [[ "$output" != *"掛載成功:$S/nas/homes"* ]]
-    [ ! -s "$S/lazy" ]
-    grep -q "^$S/nas/homes 192.0.2.10:/homes " "$S/mounts"
-    grep -q "^192.0.2.20:/homes " "$S/etc/fstab"
+    [[ "$output" == *"掛載失敗:/mnt/nas/public-share"* ]]
 }
 
-@test "使用中失敗後重跑:fstab 已是新位址,仍要認出舊掛載" {
-    old_fstab homes; mounted homes 192.0.2.10:/homes
-    echo "$S/nas/homes" > "$S/busy"
-    apply 192.0.2.20 homes
-    apply 192.0.2.20 homes
+@test "install-nas-folders:用預設重跑時,舊的 share 對應由 ~/nas-share 相容連結取代並卸載" {
+    printf 'nas 192.0.2.10\npersonal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
+    { echo '# BEGIN nas-folders (managed by install-nas-folders.sh)'
+      for f in homes share; do echo "192.0.2.10:/$f /mnt/nas/$f nfs4 vers=4.1 0 0"; done
+      echo '# END nas-folders'; } >> /etc/fstab
+    mounted /mnt/nas/homes /mnt/nas/share /mnt/nas/lab-share /mnt/nas/public-share
+    run inst
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '^shared share ' /etc/nas-folders.conf
+    grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
+    ! block | grep -q ' /mnt/nas/share '
+    calls | grep -q 'umount /mnt/nas/share'
+}
+
+@test "install-nas-folders:--remove-shared 卸載舊的 share,~/nas-share 列入 retired" {
+    printf 'nas 192.0.2.10\npersonal homes nas-home\nshared share nas-share\nshared lab-share nas-lab-share\nshared public-share nas-public-share\n' > /etc/nas-folders.conf
+    { echo '# BEGIN nas-folders (managed by install-nas-folders.sh)'
+      for f in homes share lab-share public-share; do echo "192.0.2.10:/$f /mnt/nas/$f nfs4 vers=4.1 0 0"; done
+      echo '# END nas-folders'; } >> /etc/fstab
+    mounted /mnt/nas/homes /mnt/nas/share /mnt/nas/lab-share /mnt/nas/public-share
+    run inst --remove-shared share
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '^shared share ' /etc/nas-folders.conf
+    grep -qx 'retired nas-share' /etc/nas-folders.conf
+    grep -qx 'personal homes nas-home' /etc/nas-folders.conf
+    grep -qx 'shared lab-share nas-lab-share' /etc/nas-folders.conf
+    ! block | grep -q ' /mnt/nas/share '
+    [ "$(block | wc -l)" -eq 3 ]
+    calls | grep -q 'umount /mnt/nas/share'
+    ! grep -qx /mnt/nas/share "$T/mounted"
+}
+
+@test "install-nas-folders:同一個資料夾又要加又要移除就停下" {
+    run inst --shared share:nas-share --remove-shared share
     [ "$status" -ne 0 ]
-    : > "$S/busy"
-    apply 192.0.2.20 homes
+    [ ! -e /etc/nas-folders.conf ]
+}
+
+@test "install-nas-folders:從 PC 部署時把 --remove-shared 轉給機器" {
+    source /repo/ldap/install-nas-folders.sh
+    r_ssh() { [ "$2" = "umask 077; mktemp -d /tmp/nas-folders.XXXXXX" ] && echo /tmp/x; return 0; }
+    r_scp() { :; }
+    r_ssh_in() { shift; echo "$*" >> "$T/log/remote"; }
+    T_ROOT=(0); T_SHOW=(u@h); WORK="$T"; : > "$T/pw.0"
+    parse_opts --nas 192.0.2.10 --shared lab-share:nas-lab-share --remove-shared share
+    set_nas 192.0.2.10
+    P_KIND=(shared); P_FOLDER=(lab-share); P_REL=(nas-lab-share)
+    run_on 0
+    grep -q -- '--remove-shared share' "$T/log/remote"
+}
+
+@test "install-all:預設轉給 install-nas-folders 的是 lab-share、public-share" {
+    run bash -c 'eval "$(grep "^CFG_SHARED=" /repo/ldap/install-all.sh)"; echo "$CFG_SHARED"'
+    [ "$output" = "lab-share:nas-lab-share,public-share:nas-public-share" ]
+}
+
+@test "install-nas-folders:share 改名 lab-share 後,~/nas-share 留成指向 lab-share 的相容連結" {
+    printf 'nas 192.0.2.10\npersonal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
+    { echo '# BEGIN nas-folders (managed by install-nas-folders.sh)'
+      for f in homes share; do echo "192.0.2.10:/$f /mnt/nas/$f nfs4 vers=4.1 0 0"; done
+      echo '# END nas-folders'; } >> /etc/fstab
+    mounted /mnt/nas/homes /mnt/nas/share /mnt/nas/lab-share /mnt/nas/public-share
+    run inst --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --extra-link lab-share:nas-share --remove-shared share
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -q "^$S/nas/homes 192.0.2.20:/homes " "$S/mounts"
+    grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
+    ! grep -q '^retired nas-share' /etc/nas-folders.conf
+    ! block | grep -q ' /mnt/nas/share '
+    [ "$(block | wc -l)" -eq 3 ]
+    calls | grep -q 'umount /mnt/nas/share'
 }
 
-@test "用主機名稱設定、名稱改指到新 IP:連著舊 IP 的掛載要重掛" {
-    fake getent <<'F'
-[ "$1" = ahosts ] && echo "192.0.2.20 STREAM nas.example.com"
-F
-    old_fstab homes; mounted homes nas.example.com:/homes 192.0.2.10
-    apply nas.example.com homes
-    echo "$output"; cat "$S/mounts"
+@test "install-nas-folders:登入時把舊的 ~/nas-share 改指向 lab-share" {
+    mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
+    run inst
     [ "$status" -eq 0 ]
-    grep -q "addr=192.0.2.20" "$S/mounts"
+    grep -qx 'link lab-share nas-share' /etc/nas-folders.conf
+    useradd -M -d /home/ldapu -u 1999990 ldapu
+    mkdir -p /home/ldapu && chown ldapu /home/ldapu
+    ln -s /mnt/nas/share /home/ldapu/nas-share
+    stub getent "echo 'ldapu:x:1999990:1999990::/home/ldapu:/bin/bash'"
+    sed -i '/^ldapu:/d' /etc/passwd
+    stub logger
+    printf '#!/bin/bash\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$T/bin/setpriv"; chmod +x "$T/bin/setpriv"
+    PAM_TYPE=open_session PAM_USER=ldapu run bash /usr/local/sbin/nas-folders-login
+    [ "$(readlink /home/ldapu/nas-share)" = /mnt/nas/lab-share ]
+    [ "$(readlink /home/ldapu/nas-public-share)" = /mnt/nas/public-share ]
+    rm -rf /home/ldapu
 }
 
-@test "來源沒變的掛載不動它(使用中也算成功)" {
-    old_fstab homes; mounted homes 192.0.2.10:/homes
-    echo "$S/nas/homes" > "$S/busy"
-    apply 192.0.2.10 homes
-    echo "$output"
-    [ "$status" -eq 0 ]
-    refute grep -q '^stop' "$S/calls"
-}
-
-@test "不再使用的掛載:沒人用就停用並移除目錄" {
-    old_fstab homes data; mounted homes 192.0.2.10:/homes; mounted data 192.0.2.10:/data
-    apply 192.0.2.10 homes
-    echo "$output"
-    [ "$status" -eq 0 ]
-    refute grep -q "/data " "$S/mounts"
-    [ ! -d "$S/nas/data" ]
-}
-
-@test "不再使用的掛載:使用中時算失敗,不強制卸載,重跑也認得出來" {
-    old_fstab homes data; mounted homes 192.0.2.10:/homes; mounted data 192.0.2.10:/data
-    echo "$S/nas/data" > "$S/busy"
-    for _ in 1 2; do
-        apply 192.0.2.10 homes
-        echo "$output"
-        [ "$status" -ne 0 ]
-        [[ "$output" == *使用中*"$S/nas/data"* ]] || [[ "$output" == *"$S/nas/data"*使用中* ]]
-        [ ! -s "$S/lazy" ]
-        grep -q "/data " "$S/mounts"
-    done
+@test "install-nas-folders:--extra-link 轉給機器" {
+    source /repo/ldap/install-nas-folders.sh
+    r_ssh() { [ "$2" = "umask 077; mktemp -d /tmp/nas-folders.XXXXXX" ] && echo /tmp/x; return 0; }
+    r_scp() { :; }
+    r_ssh_in() { shift; echo "$*" >> "$T/log/remote"; }
+    T_ROOT=(0); T_SHOW=(u@h); WORK="$T"; : > "$T/pw.0"
+    parse_opts --nas 192.0.2.10
+    set_nas 192.0.2.10
+    ask_settings
+    run_on 0
+    grep -q -- '--extra-link lab-share:nas-share' "$T/log/remote"
 }
