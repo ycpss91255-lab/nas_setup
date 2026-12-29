@@ -197,3 +197,11 @@ precheck_with() {
     echo "$output"
     [[ "$output" == *"RC=2 "* ]]
 }
+
+@test "cleanup-ldap-user:survey 查詢帳號資料出錯時不能算沒東西" {
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
+    run bash /repo/ldap/cleanup-ldap-user.sh survey nobody-here
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"nothing-left"* ]]
+}
