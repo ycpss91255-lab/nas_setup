@@ -13,7 +13,8 @@ usage() {
   bash network/inventory-check.sh --hosts-list FILE --nas-ssh HOST [選項]
 
 選項:
-  --hosts-list FILE   主機清單，一行「名稱 ssh 目標」;空行與 # 開頭的行略過(必填)
+  --hosts-list FILE   主機清單，一行「名稱 ssh 目標」(目標是「主機」或「帳號@主機」);
+                      空行與 # 開頭的行略過(必填)
   --nas-ssh HOST      登入 NAS 的 ssh 名稱(必填)
   --dhcpd-conf PATH   NAS 上 dhcpd 的設定檔(預設 /etc/dhcp/dhcpd_eth0.conf)
   --dns-hosts PATH    NAS 上 DNS 的 hosts 檔(預設 /share/Container/dns/lab.hosts)
@@ -64,7 +65,8 @@ done
 [ -n "$HOSTS_LIST" ] || die "要給 --hosts-list"
 [ -n "$NAS_SSH" ] || die "要給 --nas-ssh"
 [ -f "$HOSTS_LIST" ] && [ -r "$HOSTS_LIST" ] || die "讀不到主機清單 $HOSTS_LIST"
-[[ "$NAS_SSH" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "--nas-ssh 只能用英數字與 . _ @ -,且不能以 - 開頭:$NAS_SSH"
+TARGET_RE='^([A-Za-z0-9_][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*$'
+[[ "$NAS_SSH" =~ $TARGET_RE ]] || die "--nas-ssh 要是「主機」或「帳號@主機」,只能用英數字與 . _ -,且不能以 - 開頭:$NAS_SSH"
 for p in "$DHCPD_CONF" "$DNS_HOSTS"; do
     [[ "$p" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "設定檔路徑要以 / 開頭，只能用英數字與 . _ - /:$p"
 done
@@ -74,17 +76,22 @@ done
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
 
-rc=0
-grep -vE -- '^[[:space:]]*(#|$)' "$HOSTS_LIST" > "$W/list" || rc=$?
-[ "$rc" -le 1 ] || die "讀不到主機清單 $HOSTS_LIST"
-awk 'NF!=2 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || $2 !~ /^[A-Za-z0-9@][A-Za-z0-9._@-]*$/ {bad=1; print "主機清單格式錯誤(第 " NR " 行有效內容):" $0 > "/dev/stderr"; next}
-     seen[$1]++ {bad=1; print "主機清單格式錯誤(第 " NR " 行有效內容):名稱 " $1 " 重複" > "/dev/stderr"}
-     END{exit bad}' "$W/list" \
-    || exit 2
+awk -v re="$TARGET_RE" '
+    {sub(/\r$/, "")}
+    /^[[:space:]]*(#|$)/ {next}
+    NF!=2 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || $2 !~ re {bad=1; print "主機清單格式錯誤(第 " NR " 行):" $0 > "/dev/stderr"; next}
+    seen[$1]++ {bad=1; print "主機清單格式錯誤(第 " NR " 行):名稱 " $1 " 重複" > "/dev/stderr"; next}
+    {print $1, $2}
+    END {exit bad}
+' "$HOSTS_LIST" > "$W/list" || exit 2
 
-rcat() { ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$NAS_SSH" "cat $1"; }
-rcat "$DHCPD_CONF" > "$W/dhcpd" 2>/dev/null || die "讀不到 NAS 上的 $DHCPD_CONF"
-rcat "$DNS_HOSTS" > "$W/dns" 2>/dev/null || die "讀不到 NAS 上的 $DNS_HOSTS"
+rcat() {
+    if ! ssh -n -o BatchMode=yes -o ConnectTimeout=10 -- "$NAS_SSH" "cat $1" > "$2" 2> "$W/err"; then
+        die "讀不到 NAS 上的 $1(ssh:$(head -c 300 "$W/err" | tr '\r\n' '  '))"
+    fi
+}
+rcat "$DHCPD_CONF" "$W/dhcpd"
+rcat "$DNS_HOSTS" "$W/dns"
 
 python3 -I - "$W/dhcpd" > "$W/res" <<'PY' || exit 2
 import re
@@ -108,32 +115,34 @@ for m in re.finditer(r"\bhost\s+(\S+)\s*\{([^}]*)\}", text):
         print("%s\t%s" % (ip, mac))
 PY
 
-awk '!/^[[:space:]]*#/ && NF>=2 {n=$2; sub(/\..*/,"",n); print $1 "\t" n}' "$W/dns" > "$W/names"
+awk '
+    {sub(/\r$/, ""); sub(/#.*/, "")}
+    NF>=2 {for (i = 2; i <= NF; i++) {n = $i; sub(/\..*/, "", n); if (!seen[$1 "\t" n]++) print $1 "\t" n}}
+' "$W/dns" > "$W/names"
 
-{
-    awk '{print $1 "\t" $2}' "$W/list"
-    while IFS=$'\t' read -r ip _; do
-        n="$(awk -F'\t' -v ip="$ip" '$1==ip{print $2; exit}' "$W/names")"
-        [[ "$n" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || continue
-        if [ -n "$SSH_PREFIX" ]; then
-            printf '%s\t%s.%s\n' "$n" "$SSH_PREFIX" "$n"
-        else
-            printf '%s\t%s\n' "$n" "$n"
-        fi
-    done < "$W/res"
-} | awk -F'\t' -v ign="$IGNORE" '
-    BEGIN {k = split(ign, a, ","); for (i = 1; i <= k; i++) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i]); skip[a[i]] = 1 }}
-    !($1 in skip) && !seen[$1]++
-' > "$W/targets"
+awk -v pre="$SSH_PREFIX" -v ign="$IGNORE" '
+    BEGIN {k = split(ign, a, ","); for (i = 1; i <= k; i++) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i]); skip[a[i]] = 1}}
+    FILENAME == ARGV[1] {listed[$1] = 1; t[$1] = $2; order[++nt] = $1; next}
+    FILENAME == ARGV[2] {split($0, c, "\t"); cnt[c[1]]++; nm[c[1], cnt[c[1]]] = c[2]; next}
+    {
+        split($0, c, "\t"); ip = c[1]
+        if (!(ip in cnt)) next
+        for (i = 1; i <= cnt[ip]; i++) if (nm[ip, i] in listed) next
+        n = nm[ip, 1]
+        if (n !~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ || (n in t)) next
+        t[n] = (pre == "" ? n : pre "." n); order[++nt] = n
+    }
+    END {for (i = 1; i <= nt; i++) if (!(order[i] in skip)) print order[i] "\t" t[order[i]]}
+' "$W/list" "$W/names" "$W/res" > "$W/targets"
 
 : > "$W/resolved"
 while IFS=$'\t' read -r name target; do
-    h="$(ssh -G -- "$target" 2>/dev/null | awk '$1=="hostname"{print $2; exit}')" || h=""
+    h="$(ssh -G -- "$target" < /dev/null 2>/dev/null | awk '$1=="hostname" && !f {print $2; f=1}')" || h=""
     ip=""
     if [[ "$h" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         ip="$h"
     elif [ -n "$h" ]; then
-        ip="$(getent ahostsv4 "$h" 2>/dev/null | awk '{print $1; exit}')" || ip=""
+        ip="$(getent ahostsv4 -- "$h" < /dev/null 2>/dev/null | awk 'NR==1 {print $1}')" || ip=""
     fi
     printf '%s\t%s\t%s\n' "$name" "$target" "$ip" >> "$W/resolved"
 done < "$W/targets"
@@ -155,7 +164,7 @@ for r in res_rows:
     reserved[r[0]] = reserved.get(r[0], 0) + 1
 names = {}
 for ip, n in rows(names_f):
-    names.setdefault(ip, n)
+    names.setdefault(ip, []).append(n)
 listed = {}
 with open(list_f) as f:
     for line in f:
@@ -166,7 +175,8 @@ resolved = {r[0]: (r[1], r[2] if len(r) > 2 else "") for r in rows(resolved_f)}
 by_name = {}
 for ip in sorted(reserved, key=lambda s: tuple(int(x) for x in s.split("."))):
     if ip in names:
-        by_name.setdefault(names[ip], []).append(ip)
+        pick = next((n for n in names[ip] if n in listed), names[ip][0])
+        by_name.setdefault(pick, []).append(ip)
 
 out = []
 ng = 0
