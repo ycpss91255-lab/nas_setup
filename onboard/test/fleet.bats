@@ -178,6 +178,7 @@ fx() {
     run f --config /repo/onboard/onboard.conf.example --hosts host-a:field
     echo "$output"
     ! grep -q '格式不對' <<< "$output"
+    [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
 }
 
 @test "fleet:--nas 時校時來源與 syslog 轉送要是 NAS" {
