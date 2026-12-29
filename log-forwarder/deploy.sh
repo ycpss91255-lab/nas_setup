@@ -65,6 +65,13 @@ local_address() {
 case "$SYSLOG_HOST" in
     -* | *[!A-Za-z0-9.:-]*) echo "--syslog-host 只能有英數字、點、冒號、減號:$SYSLOG_HOST" >&2; exit 1 ;;
 esac
+case "$REMOTE_DIR" in
+    /*) ;;
+    *) echo "REMOTE_DIR 要是絕對路徑:$REMOTE_DIR" >&2; exit 1 ;;
+esac
+case "$REMOTE_DIR" in
+    *[!A-Za-z0-9._/-]*) echo "REMOTE_DIR 只能有英數字、點、底線、斜線、減號:$REMOTE_DIR" >&2; exit 1 ;;
+esac
 case "$ROUTER_IP" in
     -* | *[!0-9.]*) echo "--router-ip 只能是 IPv4 位址:$ROUTER_IP" >&2; exit 1 ;;
 esac
@@ -102,11 +109,37 @@ done
 RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
 WANT_MODES="755 644 644 644 600"
 PERM_FILES=". ${FILES[*]} .env"
-PERM_NOW="$(remote "cd '$REMOTE_DIR' 2>/dev/null && stat -c '%a' $PERM_FILES 2>/dev/null | tr '\n' ' '; if command -v getfacl >/dev/null 2>&1; then getfacl -s -p $PERM_FILES 2>/dev/null | grep -c '^# file'; else echo 0; fi" || true)"
+KNOWN=" ${FILES[*]} .env state "
+perm_now() {
+    remote "cd '$REMOTE_DIR' 2>/dev/null || { echo missing; exit 0; }; stat -c '%a' $PERM_FILES 2>/dev/null | tr '\n' ' '; if command -v getfacl >/dev/null 2>&1; then o=\$(getfacl -s -p $PERM_FILES 2>/dev/null) || { echo err; exit 0; }; printf '%s\n' \"\$o\" | grep -c '^# file' || true; else echo noacl; fi" || echo err
+}
+PERM_NOW="$(perm_now)"
 PERM_FIX=0
-[ "$PERM_NOW" = "$WANT_MODES 0" ] || PERM_FIX=1
+case "$PERM_NOW" in
+    "$WANT_MODES 0") ;;
+    "$WANT_MODES noacl") echo "注意:NAS 上沒有 getfacl/setfacl,只檢查權限位元，沒辦法檢查與拿掉額外的 ACL" >&2 ;;
+    *) PERM_FIX=1 ;;
+esac
+STATE_KIND="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; fi" || true)"
+if [ -n "$STATE_KIND" ]; then
+    echo "$REMOTE_DIR/state 不是一般資料夾($STATE_KIND),容器會把它當成可寫的暫存目錄掛進去。確認後手動刪掉再重跑" >&2
+    exit 1
+fi
+UNKNOWN=()
+while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    case "$KNOWN" in *" $n "*) ;; *) UNKNOWN+=("$n") ;; esac
+done < <(remote "cd '$REMOTE_DIR' 2>/dev/null && ls -A" || true)
+[ "${#UNKNOWN[@]}" -eq 0 ] || echo "注意:$REMOTE_DIR 裡有不認得的檔案:${UNKNOWN[*]}(不會處理，確認後手動刪掉)" >&2
+prep_dir() {
+    remote "mkdir -p '$REMOTE_DIR' && cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b .; } && chmod 755 ."
+}
 fix_perms() {
-    remote "cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b $PERM_FILES; } && chmod 755 . && chmod 644 ${FILES[*]} && chmod 600 .env"
+    remote "cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b $PERM_FILES; } && chmod 755 . && chmod 644 ${FILES[*]} && chmod 600 .env" || return 1
+    case "$(perm_now)" in
+        "$WANT_MODES 0" | "$WANT_MODES noacl") return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 echo "NAS:$NAS"
@@ -140,11 +173,11 @@ if [ "$YES" -ne 1 ]; then
     case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
 fi
 
-remote "mkdir -p '$REMOTE_DIR'"
+prep_dir || { echo "無法建立或收緊 $REMOTE_DIR" >&2; exit 1; }
 for f in "${CHANGED[@]}"; do
-    upload "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
+    upload "umask 077 && cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
 done
-fix_perms || { echo "無法修正 $REMOTE_DIR 的權限" >&2; exit 1; }
+fix_perms || { echo "無法修正 $REMOTE_DIR 的權限(修正後檢查仍不對)" >&2; exit 1; }
 [ "$PERM_FIX" -eq 0 ] || echo "權限已修正"
 if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ]; then
     echo "log-forwarder 已在執行，設定沒變，不重建容器"
