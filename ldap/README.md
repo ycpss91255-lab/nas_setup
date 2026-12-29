@@ -690,7 +690,7 @@ bash sssd-reconnect.sh --user <LDAP 帳號> --inventory hosts.txt
 
 - 主機可以用參數、`--hosts a,b`、或 `--inventory` 清單檔(一行一台,`#` 後面是註解),名稱照 `~/.ssh/config` 的寫法。
 - ssh 固定用金鑰(BatchMode,不會停下來問 ssh 密碼)、不配終端機;`--login`、`--identity`、`--ssh-opt` 可以另外指定帳號、私鑰和其他選項。
-- sudo 密碼開始前問一次,所有主機共用;只經由 ssh 的標準輸入交給 `sudo -S`,不會出現在命令列。第一台回報密碼錯誤就停止,避免帳號被鎖。沒有終端機時用 `--password-stdin`。
+- 執行前輸入登入帳號(`--login`,沒給就是 ssh 設定的帳號)的 sudo 密碼;只經由 ssh 的標準輸入交給 `sudo -S`,不會出現在命令列。第一台回報密碼錯誤就停止,避免帳號被鎖。沒有終端機時用 `--password-stdin`。
 - `--user` 給一個應該查得到的 LDAP 帳號(不能是純數字),用 `getent -s sss passwd` 只查 sssd(本機帳號不算)。
 - `--dry-run` 照樣連線、查狀態和帳號,但不清任何快取、不重啟。先跑一次看哪些主機要重連。因為不清快取,停擺期間沒人查詢過的主機可能還顯示 Online;實際執行時會先清掉 `--user` 的快取再查一次,所以判斷比較準。
 - `--all`:Online 的主機也清快取並重啟。還原 LDAP 資料庫後用,讓各主機丟掉舊的帳號資料。
