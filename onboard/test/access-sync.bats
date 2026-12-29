@@ -1,0 +1,296 @@
+#!/usr/bin/env bats
+
+load helper
+
+S=/repo/onboard/access-sync.sh
+FX=/repo/onboard/test/access
+
+setup() {
+    common_setup
+    for c in systemctl sss_cache logger sssctl; do stub "$c"; done
+    cat > "$T/bin/ssh" <<EOF
+#!/bin/bash
+echo "ssh \$*" >> "$T/log/ssh"
+host=""; fresh=0
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -o) [ "\$2" != ControlPath=none ] || fresh=1; shift 2 ;;
+        -O) exit 0 ;;
+        -i|-l|-p|-F) shift 2 ;;
+        -*) shift ;;
+        *) host="\$1"; shift; break ;;
+    esac
+done
+host="\${host#*@}"
+[ -d "$T/hosts/\$host" ] || { echo "ssh: connect to host \$host: No route to host" >&2; exit 255; }
+if [ "\$fresh" -eq 1 ] && [ -f "$T/hosts/\$host.verify-fail" ]; then echo "Permission denied" >&2; exit 255; fi
+export ACCESS_ROOT="$T/hosts/\$host"
+exec bash -c "\$*"
+EOF
+    cat > "$T/bin/sudo" <<'EOF'
+#!/bin/bash
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -S) IFS= read -r _ || true; shift ;;
+        -p) shift 2 ;;
+        -n) shift ;;
+        *) break ;;
+    esac
+done
+exec "$@"
+EOF
+    cat > "$T/bin/sshd" <<EOF
+#!/bin/bash
+cat "\${ACCESS_ROOT}/sshd-T" 2>/dev/null || true
+EOF
+    chmod +x "$T/bin/ssh" "$T/bin/sudo" "$T/bin/sshd"
+    printf 'pw\n' > "$T/pw"; chmod 600 "$T/pw"
+}
+teardown() { common_teardown; }
+
+mkhost() {
+    local h="$1" allow="$2" sudo_g="$3" r="$T/hosts/$1"
+    mkdir -p "$r/etc/sssd" "$r/etc/sudoers.d" "$r/var/lib"
+    cat > "$r/etc/sssd/sssd.conf" <<EOF
+[sssd]
+domains = example.org
+
+[domain/example.org]
+id_provider = ldap
+access_provider = simple
+simple_allow_groups = ${allow}
+ldap_uri = ldaps://192.0.2.10:636
+EOF
+    chmod 600 "$r/etc/sssd/sssd.conf"
+    printf 'root\tALL=(ALL:ALL) ALL\n%%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > "$r/etc/sudoers"
+    if [ -n "$sudo_g" ]; then
+        { echo "# Managed by install-sssd-ldap.sh (20261201-000000)"
+          IFS=',' read -ra gs <<< "$sudo_g"
+          for g in "${gs[@]}"; do echo "%${g} ALL=(ALL:ALL) ALL"; done; } > "$r/etc/sudoers.d/90-ldap-groups"
+    fi
+    echo "#README" > "$r/etc/sudoers.d/README"
+    printf 'root:x:0:0:root:/root:/bin/bash\nopsadmin:x:5000:5000::/home/opsadmin:/bin/bash\nsvc:x:5001:5001::/nonexistent:/usr/sbin/nologin\n' > "$r/etc/passwd"
+    printf 'sudo:x:27:opsadmin\ndocker:x:115:opsadmin\n' > "$r/etc/group"
+    : > "$r/sshd-T"
+}
+
+csv() { printf '主機,允許登入,sudo,保留本機帳號\n'; printf '%s\n' "$@"; }
+
+run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw"; }
+
+@test "desired:Notion 匯出(BOM、CRLF、多選、多餘欄位、備註換行)解析成每台的群組" {
+    run bash "$S" desired --csv "$FX/notion-export.csv" --roles "$FX/roles.conf"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "host-a	group-admins,group-users	group-admins	" ]
+    [ "${lines[1]}" = "host-b	group-admins,group-gpu,group-gpu-old	group-admins	vendor" ]
+    [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "desired:允許登入空白是錯誤(sssd simple 空白等於全部放行)" {
+    run bash "$S" desired --csv "$FX/empty-allow.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"允許登入"* ]]
+}
+
+@test "desired:不認得的角色是錯誤" {
+    run bash "$S" desired --csv "$FX/unknown-role.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"訪客"* ]]
+}
+
+@test "desired:主機重複是錯誤" {
+    run bash "$S" desired --csv "$FX/dup-host.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"host-a"* ]]
+}
+
+@test "desired:缺少必要欄位是錯誤" {
+    run bash "$S" desired --csv "$FX/missing-col.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"sudo"* ]]
+}
+
+@test "desired:sudo 的角色不在允許登入裡是錯誤" {
+    run bash "$S" desired --csv "$FX/sudo-not-allowed.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"一般使用者"* ]]
+}
+
+@test "desired:Wi-Fi 群組不能放進登入" {
+    run bash "$S" desired --csv "$FX/wifi.csv" --roles "$FX/roles-wifi.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"lab-wifi"* ]]
+}
+
+@test "check:和 CSV 一致時結束碼 0" {
+    mkhost host-a "group-users, group-admins" group-admins
+    csv 'host-a,"管理者, 一般使用者",管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"host-a"*"沒有偏差"* ]]
+}
+
+@test "check:登入群組多一個、sudo 少一個時列出偏差，結束碼 2,不改檔" {
+    mkhost host-a "group-admins,group-users" ""
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"登入"*"多出"*"group-users"* ]]
+    [[ "$output" == *"sudo"*"缺少"*"group-admins"* ]]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+}
+
+@test "check:其他 sudoers、NOPASSWD、sudo 群組成員、可登入的本機帳號都列為偏差;保留的本機帳號不算" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    echo 'bob ALL=(ALL) NOPASSWD: ALL' > "$r/etc/sudoers.d/50-bob"
+    echo 'eve ALL=(ALL) ALL' > "$r/etc/sudoers.d/60-old.bak"
+    printf 'vendor:x:5002:5002::/home/vendor:/bin/bash\nbob:x:1001:1001::/home/bob:/bin/bash\n' >> "$r/etc/passwd"
+    printf 'sudo:x:27:opsadmin,vendor,bob\n' > "$r/etc/group"
+    csv 'host-a,管理者,管理者,vendor' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"50-bob"* ]]
+    [[ "$output" == *"NOPASSWD"* ]]
+    [[ "$output" != *"60-old.bak"* ]]
+    [[ "$output" == *"sudo 群組"*"bob"* ]]
+    [[ "$output" == *"本機帳號"*"bob"* ]]
+    [[ "$output" != *"vendor"* ]]
+    [[ "$output" != *"svc"* ]]
+}
+
+@test "check:CSV 標了保留但主機上沒有這個本機帳號也是偏差" {
+    mkhost host-a "group-admins" group-admins
+    csv 'host-a,管理者,管理者,vendor' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"vendor"* ]]
+}
+
+@test "check:sshd AllowGroups 擋掉 CSV 的群組時列為偏差" {
+    mkhost host-a "group-admins,group-users" group-admins
+    printf 'allowgroups group-admins\n' > "$T/hosts/host-a/sshd-T"
+    csv 'host-a,"管理者, 一般使用者",管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"AllowGroups"*"group-users"* ]]
+}
+
+@test "check:連不上的主機結束碼 3,其他主機照樣比對" {
+    mkhost host-a "group-admins" group-admins
+    csv 'host-a,管理者,管理者,' 'host-z,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"host-a"*"沒有偏差"* ]]
+    [[ "$output" == *"host-z"*"連不上"* ]]
+}
+
+@test "check:--hosts 只處理指定主機，不在 CSV 的主機是錯誤" {
+    mkhost host-a "group-admins" group-admins
+    csv 'host-a,管理者,管理者,' 'host-z,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"host-z"* ]]
+    run_sync check --csv "$T/a.csv" --hosts host-q
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"host-q"* ]]
+}
+
+@test "apply:沒給 --hosts 就拒絕" {
+    mkhost host-a "group-admins" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--hosts"* ]]
+}
+
+@test "apply --dry-run:列出會改的內容，檔案不變" {
+    mkhost host-a "group-admins,group-users" group-admins
+    before="$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"simple_allow_groups = group-admins"* ]]
+    [[ "$output" == *"dry-run"* ]]
+    [ "$before" = "$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)" ]
+    [ ! -d "$T/hosts/host-a/var/lib/onboard-access" ]
+}
+
+@test "apply:修正登入與 sudo 群組、備份、送 syslog,之後 check 為零" {
+    mkhost host-a "group-admins,group-users" group-admins
+    csv 'host-a,"管理者, GPU 使用者","管理者, GPU 使用者",' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    r="$T/hosts/host-a"
+    grep -qx 'simple_allow_groups = group-admins,group-gpu,group-gpu-old' "$r/etc/sssd/sssd.conf"
+    grep -qx 'ldap_uri = ldaps://192.0.2.10:636' "$r/etc/sssd/sssd.conf"
+    [ "$(stat -c %a "$r/etc/sssd/sssd.conf")" = 600 ]
+    grep -qx '%group-gpu ALL=(ALL:ALL) ALL' "$r/etc/sudoers.d/90-ldap-groups"
+    [ "$(stat -c %a "$r/etc/sudoers.d/90-ldap-groups")" = 440 ]
+    ls "$r"/var/lib/onboard-access/*/sssd.conf
+    grep -q 'systemctl restart sssd' "$T/log/calls"
+    grep -q 'logger .*onboard-access' "$T/log/calls"
+    grep -q 'ControlPath=none' "$T/log/ssh"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 0 ]
+}
+
+@test "apply:重跑不做任何變更，檔案 hash 不變" {
+    mkhost host-a "group-admins,group-users" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    h1="$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)"
+    n1="$(ls "$T/hosts/host-a/var/lib/onboard-access" | wc -l)"
+    : > "$T/log/calls"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"不用改"* ]]
+    [ "$h1" = "$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)" ]
+    [ "$n1" = "$(ls "$T/hosts/host-a/var/lib/onboard-access" | wc -l)" ]
+    ! grep -q 'systemctl restart' "$T/log/calls"
+}
+
+@test "apply:CSV 拿掉全部 sudo 時移除 sudoers drop-in" {
+    mkhost host-a "group-admins" group-admins
+    printf '主機,允許登入,sudo\nhost-a,管理者,\n' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/hosts/host-a/etc/sudoers.d/90-ldap-groups" ]
+}
+
+@test "apply:新連線驗證失敗時還原備份，結束碼 1" {
+    mkhost host-a "group-admins,group-users" group-admins
+    before="$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)"
+    touch "$T/hosts/host-a.verify-fail"
+    csv 'host-a,管理者,,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"還原"* ]]
+    [ "$before" = "$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)" ]
+    [ "$(grep -c 'systemctl restart sssd' "$T/log/calls")" -ge 2 ]
+}
+
+@test "apply:不刪本機帳號，只列出要手動處理，結束碼 2" {
+    mkhost host-a "group-admins,group-users" group-admins
+    printf 'bob:x:1001:1001::/home/bob:/bin/bash\n' >> "$T/hosts/host-a/etc/passwd"
+    before="$(sha256sum "$T/hosts/host-a/etc/passwd")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"手動"*"bob"* ]]
+    grep -qx 'simple_allow_groups = group-admins' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/passwd")" ]
+}
+
+@test "apply:access_provider 不是 simple 時不改，列為要手動處理" {
+    mkhost host-a "group-admins" group-admins
+    sed -i 's/^access_provider = simple/access_provider = permit/' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"access_provider"* ]]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+}
