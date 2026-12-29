@@ -21,7 +21,7 @@ sudo gpu/install-rootless-gpu.sh remove
 ```
 
 - `check`:該帳號的 rootless dockerd 要已經在跑。Jetson 上除了 `nvidia-smi -L`,還會在容器裡讀寫開啟 host1x 的 render node,因為只看 `nvidia-smi` 會漏掉 CUDA 用不了的情況。
-- `remove`:只還原 `here` 做過的事，做過什麼記在 `/var/lib/rootless-gpu/state`。原本就有的 CDI spec、原本就開著的 `nvidia-cdi-refresh` 都不動。
+- `remove`:只還原 `here` 做過的事，做過什麼記在 `/var/lib/rootless-gpu/state`。原本就有的 CDI spec、原本就開著的 `nvidia-cdi-refresh` 都不動。Jetson 的節點權限是刪掉規則後重新套用系統原本的 udev 規則，手動改過的權限不會還原。
 
 ## here 做的事
 
@@ -37,7 +37,7 @@ CDI spec 的規則:
 2. 沒有的話，啟用 `nvidia-cdi-refresh`,spec 產生在 `/var/run/cdi`。
 3. toolkit 沒有這個服務的話，用 `nvidia-ctk cdi generate` 產生到 `/etc/cdi`。
 
-Jetson 的 udev 規則只開放 GPU 會用到的節點:
+Jetson 的 udev 規則只開放 CUDA 會用到的節點:
 
 | 節點 | 權限 |
 |---|---|
@@ -48,6 +48,8 @@ Jetson 的 udev 規則只開放 GPU 會用到的節點:
 
 - debug、prof、ctxsw、sched、power、DLA、PVA 這些節點不動，原本的 `99-tegra-devices.rules` 也不改。
 - render node 用 `SUBSYSTEMS=="host1x"` 比對，不寫死編號。display 的 render node 和 `card*` 不動。
+- host1x 的 render node 是 tegra-drm 的入口，開放它等於所有本機帳號也能用 host1x 上的多媒體引擎(VIC、NVJPG、NVDEC、NVENC、OFA)。這是「能登入就能用 GPU」的必要代價。
+- render node 另外有 logind 給本機座位使用者的 ACL。被檢查的帳號如果正好在本機座位登入,`check` 可能在規則沒套用時也回 OK。
 - 原本預設是 `render` 群組 0660。JetPack 7 的 CUDA 初始化要讀寫 host1x 的 render node,打不開時 `cudaGetDeviceCount` 回 `operation not supported`,但 `nvidia-smi` 照樣正常。
 
 ## 為什麼這樣做
@@ -56,7 +58,7 @@ Jetson 的 udev 規則只開放 GPU 會用到的節點:
 - 走 CDI 就不會呼叫 `nvidia-container-cli`,所以不需要 `no-cgroups`。在 user namespace 裡,runc 會略過裝置 cgroup 的錯誤，裝置節點用 bind mount 掛進容器。
 - 沒有 CDI spec 時,`--gpus` 會退回 legacy hook。rootless 下會失敗，錯誤是 `bpf_prog_query(BPF_CGROUP_DEVICE) failed: operation not permitted`(NVIDIA/nvidia-container-toolkit#1487)。
 - rootlesskit 啟動時，用 copy-up 的方式把主機的 `/run` 掛進來。啟動當下不存在的 `/run/cdi`,之後才建立也看不到，所以用 tmpfiles.d 讓它開機就存在。
-- Jetson 的 GPU 節點原本只有 `video` 群組能用，但 runc 在 rootless 下會洗掉使用者原本的群組。依照決定，能登入的人都能用 GPU,所以直接放寬節點權限，不另外管群組。
+- Jetson 的 GPU 節點原本分別限 `video`、`render` 群組使用，但 runc 在 rootless 下會洗掉使用者原本的群組。依照決定，能登入的人都能用 GPU,所以直接放寬節點權限，不另外管群組。
 
 ## 實測結果
 

@@ -220,7 +220,7 @@ teardown() { common_teardown; }
     stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
     run "$SCRIPT" check --user alice
     [ "$status" -eq 0 ]
-    calls | grep -q -- '--device nvidia.com/gpu=all .* sh -c : <> /dev/dri/renderD128$'
+    calls | grep -q -- '--device nvidia.com/gpu=all .* sh -c \[ -c /dev/dri/renderD128 \] && : <> /dev/dri/renderD128$'
     refute_calls 'renderD129'
     [[ "$output" == *"OK"* ]]
 }

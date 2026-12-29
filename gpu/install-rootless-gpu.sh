@@ -59,7 +59,7 @@ host1x_render() {
 
 has_gpu_spec() { nvidia-ctk cdi list 2>/dev/null | grep -qx 'nvidia.com/gpu=all'; }
 
-record() { mkdir -p "$STATE_DIR"; echo "$1" >> "$STATE"; }
+record() { did "$1" && return 0; mkdir -p "$STATE_DIR"; echo "$1" >> "$STATE"; }
 did() { [ -f "$STATE" ] && grep -qx "$1" "$STATE"; }
 
 write_if_changed() {
@@ -92,9 +92,11 @@ ensure_spec() {
         return
     fi
     if has_refresh_unit; then
+        local was_enabled=0
+        systemctl is-enabled --quiet nvidia-cdi-refresh.path && was_enabled=1
         systemctl enable --now nvidia-cdi-refresh.path
         systemctl start nvidia-cdi-refresh.service
-        record refresh
+        [ "$was_enabled" -eq 1 ] || record refresh
         log "啟用 nvidia-cdi-refresh,spec 產生在 /var/run/cdi"
     else
         mkdir -p "$CDI_ETC"
@@ -113,6 +115,7 @@ ensure_udev() {
     udevadm trigger --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
     udevadm trigger --action=change --name-match=/dev/nvmap
     udevadm trigger --action=change --subsystem-match=drm --sysname-match='renderD*'
+    udevadm settle
 }
 
 here_main() {
@@ -142,7 +145,8 @@ remove_main() {
         udevadm control --reload
         udevadm trigger --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
         udevadm trigger --action=change --name-match=/dev/nvmap
-    udevadm trigger --action=change --subsystem-match=drm --sysname-match='renderD*'
+        udevadm trigger --action=change --subsystem-match=drm --sysname-match='renderD*'
+        udevadm settle
     fi
     did tmpfiles && rm -f "$TMPFILES"
     rm -f "$STATE"
@@ -175,7 +179,7 @@ check_main() {
         echo "  NG   找不到 host1x 的 render node,CUDA 會用不了"
         return 1
     fi
-    if out="$(as_user run --rm --device nvidia.com/gpu=all "$IMAGE" sh -c ": <> $node" 2>&1)"; then
+    if out="$(as_user run --rm --device nvidia.com/gpu=all "$IMAGE" sh -c "[ -c $node ] && : <> $node" 2>&1)"; then
         echo "  OK   $user 的 rootless 容器可以讀寫 $node"
     else
         echo "  NG   $user 的 rootless 容器打不開 $node(CUDA 會失敗,請先執行 here):$out"
