@@ -489,11 +489,14 @@ writes() { [ -f "$T/notion.log" ] || { echo 0; return; }; grep -cv '"/v1/data_so
     cmp "$T/nas/wifi-macs.txt" "$T/before"
 }
 
-@test "NAS:從 Container Station 套件設定找到 docker;docker 所在資料夾其他人可寫時停止" {
+@test "NAS:從 Container Station 套件設定找到 docker,用原本的路徑執行(QNAP 的 docker 是依呼叫路徑找程式的符號連結);docker 所在資料夾其他人可寫時停止" {
     fake_nas
     unset WIFI_ALLOW_DOCKER
-    mkdir -p "$T/qpkg/container-station/bin"
-    mv "$T/bin/docker" "$T/qpkg/container-station/bin/docker"
+    mkdir -p "$T/qpkg/container-station/bin" "$T/qpkg/container-station/usr/bin/.libs" "$T/wrapper"
+    mv "$T/bin/docker" "$T/qpkg/container-station/usr/bin/.libs/usr-bin-elf"
+    printf '#!/bin/sh\nexec "$(dirname "$0")/../usr/bin/.libs/usr-bin-elf" "$@"\n' > "$T/wrapper/usr-bin-elf"
+    chmod +x "$T/wrapper/usr-bin-elf"
+    ln -s "$T/wrapper/usr-bin-elf" "$T/qpkg/container-station/bin/docker"
     printf '#!/bin/sh\n[ "$*" = "container-station Install_Path -f /etc/config/qpkg.conf" ] && echo %s/qpkg/container-station\n' "$T" > "$T/bin/getcfg"
     chmod +x "$T/bin/getcfg"
     printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
