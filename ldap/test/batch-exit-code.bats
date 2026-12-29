@@ -230,3 +230,11 @@ remove_real_check() {
     printf '# Managed by install-sssd-ldap.sh\n' > "$T/sssd.conf"
     run remove_real_check; echo "$output"; [[ "$output" == *"RC=1"* ]]
 }
+
+@test "cleanup-ldap-user:survey 用 uid 反查帳號出錯時停止" {
+    printf '#!/bin/sh\ncase "$2" in nobody-here) echo "nobody-here:x:1000005:1000005::/home/nobody-here:/bin/sh" ;; *) exit 1 ;; esac\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
+    run bash /repo/ldap/cleanup-ldap-user.sh survey nobody-here
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"查詢 uid 1000005 的帳號資料失敗"* ]]
+}
