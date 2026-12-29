@@ -35,6 +35,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 
 | 目錄 | 用途 |
 |---|---|
+| [`onboard/`](onboard/) | 新機器一鍵上線：主機名稱、管理帳號、校時、LDAP、NAS 資料夾、docker、syslog,最後驗證;每一步也能單獨執行 |
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、從外部連入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
@@ -45,6 +46,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`doc/`](doc/) | 架構圖(draw.io) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
+| [`tools/`](tools/) | 管理電腦上的共用工具：固定版本的映像檔搬到 NAS(離線部署)、部署前檢查 NAS 上的映像檔版本 |
 | [`test/`](test/) | 腳本的自動測試(在 docker 容器裡執行) |
 
 ## NAS 上的功能：內建或容器
@@ -54,7 +56,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 功能 | 做法 | NAS 上的位置 | 用容器的原因 | 目錄 |
 |---|---|---|---|---|
 | LDAP 帳號 | NAS 內建 | 控制台 → 應用服務 → LDAP 伺服器 | | [`ldap/`](ldap/) |
-| 給節點的 NFS 資料夾(`homes`、`share`) | NAS 內建 | 控制台 → 網路與檔案服務 → NFS 服務;控制台 → 權限 → 共用資料夾 | | [`ldap/`](ldap/) |
+| 給節點的 NFS 資料夾(`homes`、`lab-share`、`public-share`) | NAS 內建 | 控制台 → 網路與檔案服務 → NFS 服務;控制台 → 權限 → 共用資料夾 | | [`ldap/`](ldap/) |
 | 快照 | NAS 內建 | 儲存與快照總管 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md) |
 | 備份(LDAP、系統設定) | NAS 內建 | LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md#備份) |
 | 節點紀錄集中(Syslog) | NAS 內建 | 控制台 → 應用服務 → Syslog 伺服器 | | [`syslog/`](syslog/) |
@@ -70,12 +72,14 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 
 | 項目 | 詳細步驟 |
 |---|---|
-| LDAP 伺服器、群組、查詢帳號、使用者家目錄、NFS、`homes`、`share`、備份 | [ldap/WORKFLOW.md 1-A](ldap/WORKFLOW.md#1-a-nas-第一次設定整套只做一次全部在-nas-網頁) |
+| LDAP 伺服器、群組、查詢帳號、使用者家目錄、NFS、`homes`、`lab-share`、`public-share`、備份 | [ldap/WORKFLOW.md 1-A](ldap/WORKFLOW.md#1-a-nas-第一次設定整套只做一次全部在-nas-網頁) |
 | `syslog` 共用資料夾、Syslog 伺服器(只開 TCP)、寄信通知 | [syslog/README.md「NAS 端」](syslog/README.md#nas-端網頁只做一次) |
 
 ## 新增節點(完整流程)
 
-1. **NAS 網頁**:`homes`、`share` 的「編輯權限 → NFS 主機存取」加上新節點的 IP。
+一個指令做完全部步驟(含管理帳號、校時與驗證)請看 [`onboard/`](onboard/);下面是只用 `ldap/install-all.sh` 的流程。
+
+1. **NAS 網頁**:`homes`、`lab-share`、`public-share` 的「編輯權限 → NFS 主機存取」加上新節點的 IP。
    - 設定:`sys`、讀寫、secure、Squash 僅根使用者。
    - 改成整個節點網段(例如 `192.168.1.0/24`)的話，這步只要做一次。
 2. **節點本身**:Ubuntu / Debian,能用密碼 SSH 登入，有一個能 sudo 的本機帳號。
@@ -90,7 +94,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
    - 中途失敗，修好後加 `--from 2` ~ `--from 6` 接著跑。
    - 節點有和 LDAP 使用者同名的本機帳號時，第 1 步中止、不修改任何機器(本機帳號會蓋掉 LDAP 帳號)。同一個人 → 加 `--merge-to-ldap <NAME>`,第 2 步把本機帳號併入 LDAP(家目錄保留、檔案改成 LDAP 的 uid/gid);不同人 → 改名其中一邊。詳見 [ldap/README.md「同名的本機帳號」](ldap/README.md#同名的本機帳號)。
    - 不用終端機(自動化、批次):加 `--password-stdin -y`,密碼從標準輸入逐行給，順序同上(本機管理員空行 = 跟上一台一樣);這時 `--allow-groups`、`--sudo-groups` 也要用參數給。
-4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-share`,`docker ps` 不用 sudo;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `Container/monitor/zabbix/nodes.yml`、重跑 `zabbix-setup` 容器後，監控網頁看得到它(見 [monitor/README.md「加減機器」](monitor/README.md#加減機器))。
+4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-lab-share`、`nas-public-share`,`docker ps` 不用 sudo;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `Container/monitor/zabbix/nodes.yml`、重跑 `zabbix-setup` 容器後，監控網頁看得到它(見 [monitor/README.md「加減機器」](monitor/README.md#加減機器))。
 
 `install-all.sh` 依序做六步:
 
@@ -98,7 +102,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 |---|---|---|
 | 1 | `ldap/install-sssd-ldap.sh` | LDAP 登入、可登入群組、sudo 群組 |
 | 2 | `ldap/fix-local-uid.sh` | `--merge-to-ldap` 列出的同名本機帳號併入 LDAP;本機帳號改號，之後新增的本機帳號從 5000 起 |
-| 3 | `ldap/install-nas-folders.sh` | `~/nas-home`、`~/nas-share` |
+| 3 | `ldap/install-nas-folders.sh` | `~/nas-home`、`~/nas-lab-share`、`~/nas-public-share` |
 | 4 | `syslog/install-syslog.sh` | 重要紀錄送到 NAS、時區設成 Asia/Taipei(`--no-syslog` 跳過,`--timezone` 改時區) |
 | 5 | `monitor/client/install-node-exporter.sh` | 資源監控的 docker 容器(機器要已有 docker;`--no-monitor` 跳過) |
 | 6 | `ldap/install-docker-access.sh` | 所有 LDAP 帳號直接用 docker,等同這台的 root 權限(機器要已有 docker;`--no-docker-access` 跳過) |
