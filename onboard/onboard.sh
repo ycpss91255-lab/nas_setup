@@ -388,7 +388,7 @@ one_session_prepare() {
     SECRETS="$w"; WORK=""; FG=1
 }
 
-unit_state() { systemctl show -p ActiveState --value "onboard-${SESSION_ID}" 2>/dev/null || true; }
+unit_state() { local s; s="$(systemctl show -p ActiveState --value "onboard-${SESSION_ID}" 2>/dev/null)" || return 0; printf "%s" "$s"; }
 
 one_session_launch() {
     local w="$SECRETS" rc=0

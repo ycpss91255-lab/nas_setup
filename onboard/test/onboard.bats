@@ -680,7 +680,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 @test "onboard here:--one-session 的 systemd-run 沒有啟動成功時,密碼暫存目錄也會清掉" {
     one_host_stubs
     stub systemd-run 'exit 1'
-    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive ;; esac; exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive; exit 0 ;; esac; exit 1'
     before="$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)"
     run one_here --session-id t24 --bind-pw-file "$T/bind"
     echo "$output"
@@ -704,6 +704,20 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
         [ "$status" -ne 0 ]
         [ -n "$new" ]
     done
+}
+
+@test "onboard here:--one-session 查 unit 狀態的指令失敗時,就算有輸出也不刪密碼暫存目錄" {
+    one_host_stubs
+    stub systemd-run 'exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t29") [ -f "$T/launched" ] || { echo inactive; touch "$T/launched"; exit 0; }; echo inactive; exit 1 ;; esac; exit 1'
+    before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+    run one_here --session-id t29 --bind-pw-file "$T/bind"
+    echo "$output"
+    after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+    new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
+    rm -rf $new; rm -f /var/log/onboard/t29.*
+    [ "$status" -ne 0 ]
+    [ -n "$new" ]
 }
 
 @test "onboard here:同一個 session 的 unit 還在跑時一開始就停,不建密碼暫存目錄" {
