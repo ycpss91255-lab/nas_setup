@@ -100,6 +100,14 @@ for f in "${UPLOADS[@]}"; do
     [ "$local_sum" = "$remote_sum" ] || CHANGED+=("$f")
 done
 RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
+WANT_MODES="755 644 644 644 600"
+PERM_FILES=". ${FILES[*]} .env"
+PERM_NOW="$(remote "cd '$REMOTE_DIR' 2>/dev/null && stat -c '%a' $PERM_FILES 2>/dev/null | tr '\n' ' '; if command -v getfacl >/dev/null 2>&1; then getfacl -s -p $PERM_FILES 2>/dev/null | grep -c '^# file'; else echo 0; fi" || true)"
+PERM_FIX=0
+[ "$PERM_NOW" = "$WANT_MODES 0" ] || PERM_FIX=1
+fix_perms() {
+    remote "cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b $PERM_FILES; } && chmod 755 . && chmod 644 ${FILES[*]} && chmod 600 .env"
+}
 
 echo "NAS:$NAS"
 echo "目錄:$REMOTE_DIR"
@@ -118,7 +126,8 @@ else
     echo "容器：啟動 log-forwarder"
 fi
 
-if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ]; then
+[ "$PERM_FIX" -eq 0 ] || echo "權限：要修正(目錄 755、設定檔 644、.env 600,拿掉額外的 ACL)"
+if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ] && [ "$PERM_FIX" -eq 0 ]; then
     echo "不需要變更"
     exit 0
 fi
@@ -135,6 +144,12 @@ remote "mkdir -p '$REMOTE_DIR'"
 for f in "${CHANGED[@]}"; do
     upload "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
 done
+fix_perms || { echo "無法修正 $REMOTE_DIR 的權限" >&2; exit 1; }
+[ "$PERM_FIX" -eq 0 ] || echo "權限已修正"
+if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ]; then
+    echo "log-forwarder 已在執行，設定沒變，不重建容器"
+    exit 0
+fi
 
 if [ "${#CHANGED[@]}" -gt 0 ]; then
     remote "cd '$REMOTE_DIR' && LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d --force-recreate"
