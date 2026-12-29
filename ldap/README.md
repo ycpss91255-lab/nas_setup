@@ -174,7 +174,7 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 | 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到時，離線快取仍認上次在那台登入成功的密碼 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
-| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。完全不要離線登入就加 `--no-cache-credentials` |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線密碼登入就加 `--no-cache-credentials`(SSH 公鑰不受影響) |
 
 ### 離線登入期限
 
