@@ -55,6 +55,12 @@ NAS_DNS=203.0.113.53
         self.assertIn("192.0.2.3", Path("nm.conf").read_text())
         self.assertIn("jump gw", Path("hosts").read_text())
 
+    def test_fallback(self):
+        Path("dhcpd_eth0.conf").write_text(Path("dhcpd_eth0.conf").read_text().replace("86400", "42"))
+        self.operate("rollback")
+        self.assertIn("test.example.net", Path("ssh.log").read_text())
+        self.assertIn("86400", Path("dhcpd_eth0.conf").read_text())
+
     def test_drift(self):
         Path("mode").write_text("drift")
         with self.assertRaises(c.Failure):

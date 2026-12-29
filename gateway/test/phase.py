@@ -176,6 +176,9 @@ class Phase(unittest.TestCase):
     def test_lab(self):
         cfg = dict(LAB_NET="192.0.2.0/24", GW="192.0.2.4", PROBE_IP="203.0.113.4")
         row = dict(ifname="lab", addr_info=[dict(local="192.0.2.20")])
+        routes = "default via 203.0.113.1 dev wan\ndefault via 192.0.2.4 dev lab"
+        with patch.object(l, "ssh", side_effect=[json.dumps([row]), routes, "203.0.113.4 via 192.0.2.4 dev lab src 192.0.2.20"]):
+            self.assertEqual(l.batch(cfg, [("test", "test")], "verify", True), {"test":"成功"})
         with patch.object(l, "ssh", return_value=json.dumps([row, row])):
             with self.assertRaises(ValueError):
                 l.lab(cfg, "test")
