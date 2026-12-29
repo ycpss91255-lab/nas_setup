@@ -27,6 +27,7 @@ if [ -n "$G" ]; then
 fi
 cmd="${args[*]:1}"
 echo "$cmd" >> "$FAKE_DIR/ssh-nas-called"
+[ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
 case "$cmd" in
     "cat "*) f="${cmd#cat }"; cat "$FAKE_DIR$f" 2> >(sed "s#$FAKE_DIR##" >&2) ;;
     *) exit 99 ;;

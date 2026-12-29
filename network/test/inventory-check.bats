@@ -329,3 +329,77 @@ CONF
     run check
     [[ "$output" == *"OK"*"node-001"* ]]
 }
+
+@test "DNS 別名讓同一個名稱對到兩個保留 IP:回報 NG(別名在後面也要抓到)" {
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001.lab.example node-001.lab.example\n192.0.2.250 router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"node-001"*"192.0.2.21"*"192.0.2.141"* ]]
+}
+
+@test "ssh 目標解析到多個 IPv4:回報 NG 並列出全部" {
+    printf 'ip.site.node-001 192.0.2.21\nip.site.gpu-001 192.0.2.141\nip.site.gpu-001 192.0.2.142\n' > "$T/dns"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"gpu-001"*"192.0.2.141"*"192.0.2.142"* ]]
+}
+
+@test "主機清單檔名像 awk 變數賦值(名稱=值)也照常讀檔" {
+    cp "$T/hosts.list" "$T/env=lab.list"
+    cd "$T"
+    run bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf --dns-hosts /nas/lab.hosts \
+        --hosts-list "env=lab.list" --ssh-prefix site --ignore router < /dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"node-001"* ]]
+}
+
+@test "主機清單格式錯誤時不把整行內容印出來" {
+    printf 'node-001 site.node-001 tok-not-to-print\n' > "$T/hosts.list"
+    run check
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"第 1 行"* ]]
+    [[ "$output" != *"tok-not-to-print"* ]]
+}
+
+@test "--ignore 給的是同一個 IP 的其他別名也算排除，不做 ssh 解析" {
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 ap.lab.example router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"ap"*"NG"* && "$output" != *"NG"* ]]
+    run grep -x 'site.ap' "$T/ssh-G-called"
+    [ "$status" -ne 0 ]
+}
+
+@test "主機清單第一欄要是短名稱(不含 .)" {
+    printf 'node-001.lab.example site.node-001\n' > "$T/hosts.list"
+    run check
+    [ "$status" -eq 2 ]
+    [ ! -e "$T/ssh-nas-called" ]
+}
+
+@test "lab.hosts 不合法的名稱略過，不當成主機" {
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 .x -bad router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"ssh 目標 )"* ]]
+    [[ "$output" != *"-bad"* ]]
+}
+
+@test "dhcpd 設定註解裡有非 UTF-8 位元組也能解析" {
+    printf '# \xff\xfe old\n' >> "$T/nas/dhcpd.conf"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"node-001"* ]]
+}
+
+@test "執行中收到 TERM 也會清掉暫存檔" {
+    mkdir "$T/tmp"
+    TMPDIR="$T/tmp" FAKE_SLEEP=3 bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf \
+        --dns-hosts /nas/lab.hosts --hosts-list "$T/hosts.list" --ssh-prefix site --ignore router &
+    pid=$!
+    sleep 1
+    kill -TERM "$pid"
+    wait "$pid" || true
+    sleep 3
+    [ -z "$(ls -A "$T/tmp")" ]
+}
