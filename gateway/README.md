@@ -22,7 +22,7 @@ QTS 內建 DHCP 沒有 option 121，無法直接發公司路由，所以在 Zyxe
 
 最後才啟用獨立的 `inet lab_nohairpin`。forward 鏈 priority 為 filter - 20，拒絕從實驗室介面進又從同介面出、目的地在實驗室網段以外的封包。這可防止 GW 的 /32 與 corp_dyn 不同步時形成迴圈，也阻止主機經 JUMP 上網。切換後尚未續租的裝置可能失去外網，需重新連線。
 
-公司主動連入實驗室已取消。唯一主動編輯的 netplan 是指定的公司檔，移除 table 217 的 default 與指定公司來源、priority 215 的規則。保留 table 216、mark 及其他設定。跳板機比對其他 netplan、sshd -T 和三張既有 nft 表，忽略封包計數及 corp_dyn 元素。路由同步只向現有 corp_dyn 補元素。
+公司主動連入實驗室已取消。唯一主動編輯的 netplan 是指定的公司檔，移除 table 217 的 default 與指定公司來源、priority 215 的規則。保留 table 216、mark 及其他設定。跳板機比對其他 netplan、sshd -T 和三張既有 nft 表，忽略封包計數及 corp_dyn 元素。路由同步唯讀 corp_dyn。比對時排除 LAB_CON 和 UPLINK_CON 的 UUID 對應 90-NM 檔，另讀回 LAB_CON 的 never-default、gateway、route-metric 及 UPLINK_CON 的 autoconnect。
 
 ## 部署與設定
 
@@ -42,12 +42,14 @@ cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 | cutover.conf 鍵 | 設定 |
 | --- | --- |
 | GW、JUMP、LAB_NET | SIM 路由器、跳板機實驗室 IPv4、實驗室 CIDR |
+| NAS_IP、NAS_DNS | NAS 預期 IPv4，未填 NAS_IP 時用 DNS_SERVER。NAS_DNS 留空保留設定，指定時改用手動單一 DNS 並清空次要 DNS |
+| CORP_NAME | 公司完整名稱，與跳板機設定一致，受管主機須可用 getent ahostsv4 解析 |
 | NAS_SSH、NAS_WEB、NAS_CACERT | SSH 別名、HTTPS 主機或網址與可驗證主機名稱的 CA 檔。CA 必填，僅回送位址的 HTTP 測試例外 |
 | NAS_USER、NAS_PW_FILE | 留空時從終端機詢問，密碼檔須為 600。兩步驟驗證碼只從終端機輸入，失敗不重試 |
 | DHCP_IF、LEASE_SEC、WAIT_SECONDS | NAS 介面、準備租期秒數（3600）、讀回重試秒數（30） |
 | BACKUP_DIR | 管理電腦可寫的絕對路徑，目錄 700、備份 600 |
 | DNS_HOSTS、DNS_SERVER、DOMAIN、GW_ALIAS | NAS 上 hosts 絕對路徑、DNS 位址、網域、精確名稱。兩個 IP 各須有一行，別名只出現一次。短名稱查詢時會加網域 |
-| JUMP_SSH、TEST_HOST、SUDO_PW_FILE | 跳板機與測試機 SSH 別名、管理端單行 sudo 密碼檔。請設 600，所有受管 sudo 帳號須適用同一份密碼 |
+| JUMP_SSH、TEST_HOST、SUDO_PW_FILE | 跳板機與測試機 SSH 別名、管理端單行 sudo 密碼檔。須為目前使用者擁有的 600 一般檔案，所有受管 sudo 帳號須適用同一份密碼 |
 | PROBE_IP、CORP_PROBE | 公網 IPv4 須能直接以 IP 通過 HTTPS 憑證驗證。公司目標格式為 IPv4:TCP埠 |
 | HOSTS_LIST | 每行一組名稱和 SSH 別名，以空白分隔，例如 `node node.example.net`。排除 NAS 與跳板機 |
 | SYSLOG_HOST、SYSLOG_PORT | 保留給站點 syslog 設定，實際由跳板機既有 syslog 轉送 |
@@ -56,18 +58,18 @@ cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 | jump-gateway.conf 鍵 | 設定 |
 | --- | --- |
 | LAB_MAC、LAB_CON、LAB_NET | 實驗室網卡 MAC、NM 連線名稱、網段。每次按 MAC 找出介面 |
-| GW、GW_METRIC、GW_DNS、GW_DNS_PRIORITY | 閘道、路由 metric（40，須低於 50）、DNS 位址與優先序。另加搜尋範圍 `~.` |
+| GW、GW_METRIC、JUMP_DNS、CORP_NAME | 閘道、路由 metric（40，須低於 50）、resolved 全域 DNS 與公司測試名稱。全域路由網域 `~.`，請勿用 NAS 作為 JUMP_DNS，以免循環轉送。公司查詢須經 CORP_IF |
 | UPLINK_CON、CORP_IF、CORP_NETS | 手機熱點連線、公司介面、逗號分隔的公司 CIDR |
 | CORP_NETPLAN、CORP_ADDR | 公司 YAML 絕對路徑及來源 IPv4。檔案設為 `none` 略過公司規則 |
 | CORP_SRC_RULE_PRIORITY、CORP_SRC_TABLE | 要移除的規則優先序（215）和路由表（217） |
 | PROBE_IP、PROBE_NAME、PROBE_UNIT | HTTPS 位址、可解析名稱、現有監控 service 完整名稱 |
-| ROLLBACK_MIN、SETTLE_SEC | 自動回復分鐘數與網卡等待秒數。回復時間須涵蓋輸入驗證碼和全體續租 |
+| ROLLBACK_MIN、SETTLE_SEC | 自動回復分鐘數與網卡等待秒數。回復時間須涵蓋NAS 寫入和全體續租 |
 
 | corp-routes.conf 鍵 | 設定 |
 | --- | --- |
 | GW、JUMP、CORP_NETS | 路由器、下一跳與固定公司網段 |
 | EXTRA_ROUTES | 以逗號分隔的固定 IP 或 CIDR，可空。固定項目總數超過上限會拒絕執行 |
-| ROUTER_USER、ROUTER_PW_FILE、ROUTER_CACERT | 路由器帳號、跳板機上 root 擁有的 600 密碼檔、CA 路徑。CA 空白會略過路由器 TLS 驗證，建議部署信任憑證 |
+| ROUTER_USER、ROUTER_PW_FILE、ROUTER_CACERT、ROUTER_FPR | 路由器帳號、跳板機上 root 擁有的 600 密碼檔、CA 路徑。CA 與伺服器憑證 SHA-256 指紋至少填一項，兩項都填則都驗證。指紋採 64 個十六進位字元，可每兩字元以冒號隔開 |
 | ROUTE_PREFIX、MAX_ROUTES | 專用前綴（corp-）及受管上限（60）。勿與人工路由共用前綴 |
 | GRACE_SEC、FULL_SEC、FAIL_ALERT | 動態寬限秒數（3600）、強制比對間隔秒數（3600）、連續失敗告警次數（5） |
 
@@ -88,7 +90,7 @@ bash corp-routes.sh --config corp-routes.conf install
 
 ### 現在先縮短租期
 
-1. 暫停其他 DHCP 編輯。執行 `gateway/cutover.sh status`，記下原租期、閘道、host 數與兩張預設路由。完整設定也會查路由器與主機，切換前主機閘道仍是 JUMP 時可能顯示 NG。
+1. 暫停其他 DHCP 編輯。執行 `gateway/cutover.sh status`，記下原租期、閘道、host 數與兩張預設路由。完整設定也會查路由器與主機，切換前主機閘道仍是 JUMP 時會回傳非零。
 2. 執行 `gateway/cutover.sh prepare --dry-run`，對照 DHCP 範圍、DNS、網域、WINS、TFTP、開機檔。只有租期應變動。
 3. 執行 `gateway/cutover.sh prepare`，依提示登入。記下備份目錄，確認寫入前後 PID、租期與閘道。保留至少原租期長度的時間讓舊租約更新。
 4. 若只要恢復原租期，執行 `gateway/cutover.sh restore-lease --seconds 86400`，將秒數換成備份的實際值。此指令沿用登入和完整讀回驗證。
@@ -97,8 +99,8 @@ bash corp-routes.sh --config corp-routes.conf install
 
 1. 保持管理電腦的實驗室連線，備妥本機主控台與驗證碼。確認跳板機已同步公司路由，CORP_PROBE 在其範圍內。因為 preflight 會先測公司連線，第一次同步必須在此之前完成。
 2. 執行 `gateway/cutover.sh preflight`。確認 SIM 與介面 Up，測試機的 HTTPS 與公司 TCP 都 OK。兩條暫時 /32 逐一建立與移除，有 30 秒 systemd 計時器兜底。既有同目的地 /32 會阻止探測。
-3. 執行 `gateway/cutover.sh cutover --dry-run` 核對順序。執行 `gateway/cutover.sh cutover` 並輸入 yes，`--yes` 可略過確認。工具重做 preflight、同步路由、切換跳板機，再以同一個 NAS 登入依序修改 DHCP 和 NAS 自己的閘道。兩次寫入都保留目前租期。
-4. 等候主機續租、DNS 搬移、再次驗證。最後啟用 strict，再由管理端執行 confirm 停止跳板機計時器。任一步 NG 即停，保留輸出與備份，照下節還原。計時器只回復跳板機，不會回復 NAS。
+3. 執行 `gateway/cutover.sh cutover --dry-run` 核對順序。執行 `gateway/cutover.sh cutover` 並輸入 yes，`--yes` 可略過確認。工具先保存交易與 SSH 基準，重做 preflight、登入 NAS（含驗證碼）、執行 sync --full、切換跳板機，再以同一工作階段依序修改 DHCP 和 NAS 自己的閘道。兩次寫入都保留目前租期。
+4. 等候主機續租、DNS 搬移、再次驗證。每次 NAS 寫入和 strict、confirm 前確認跳板機已套用且計時器仍在等待。TEST_HOST 和原本 SSH 成功的每台主機都須通過。最後啟用 strict，再由管理端執行 confirm 停止跳板機計時器。任一步 NG 即停，保留輸出與備份，照下節還原。計時器只回復跳板機，不會回復 NAS。
 5. 執行 `gateway/cutover.sh status` 和 `gateway/renew-leases.sh verify`。依下表驗收。
 
 | 項目 | 通過條件 |
@@ -117,14 +119,17 @@ gateway/cutover.sh rollback --dry-run
 gateway/cutover.sh rollback
 ```
 
-依序關閉 strict、還原 NAS 自身閘道與 DHCP 至 JUMP、搬回 DNS、回復跳板機快照、續租。保留目前租期及路由器公司路由。最後只驗證租約閘道，不依賴外網。失敗項目會彙總，修正後再跑。手機尚未提供熱點時啟用失敗會警告，待 SIM 插回並開啟熱點後再連線。
+依序關閉 strict、還原 NAS 自身閘道與 DHCP 至 JUMP、搬回 DNS、回復跳板機快照、續租。使用交易原租期，保留路由器公司路由。續租只驗證路由和來源，不依賴外網。失敗項目會彙總，修正後再跑。SIM 若仍在路由器，監控恢復後可能寄出 DOWN 告警。原本啟用的熱點無法連線時回傳非零，保留快照，待 SIM 插回手機並開啟熱點後重跑 rollback。
 
 ## 工具與監控
 
-- NAS 寫入前在 `BACKUP_DIR/時間-動作/` 保存兩份 nm 設定、dhcpd 設定、main、rule 和 table 20002，切換時依 dhcp 與 nas 分目錄。記錄介面 PID，核對 /proc 命令列。asd 回 timeout 仍讀回，檢查所有非目標鍵、reserved_ip、租期、host 數與路由。DNS 修改前另存 hosts，原檔就地更新並保留權限。
-- `gateway/renew-leases.sh renew` 最多並行四台。systemd-run 延後兩秒執行 NM 的 connection up 或 networkd 的 renew，20 秒後透過 SSH 驗證。現場測過 NM reapply 不會換租約，connection up 會更新 expiry。SSH 不通列待驗證，其他錯誤算 NG。
-- 跳板機 `/etc/lab-split/corp-routes.sh` 支援 install、sync、sync --dry-run、status、router-status、uninstall。預覽只列固定路由和上限。每分鐘同步，期望未變且上次成功時只在 FULL_SEC 到期重新登入比對。只管理指定前綴，由大到小刪 Index，每次寫入更新工作階段金鑰。
-- `/var/lib/lab-split/corp-routes.json` 保存首次及最近看見的時間。僅採用 RFC1918 且未被固定網段涵蓋的動態 IP，超量優先保留固定及最近看到的項目。重開機或 set 空白時補回寬限內元素。原 set 未啟用 timeout，工具不刪元素。自行補入的元素不延長寬限，在元素消失再出現前無法區分相同 IP 的再次解析。
+- 切換前在專用 BACKUP_DIR 的時間目錄保存兩份 nm 設定、dhcpd 執行設定、main、rule 和 table 20002。`current.json` 保存原始 nm_dhcpd.conf、nm.conf 目標介面鍵值、完整 dhcpd 執行設定、主機基準和步驟紀錄。成功還原才移除 current.json。缺少交易時會警告並使用現況，無法推知原 DNS。
+- 兩次寫入都逐鍵比對 nm_dhcpd.conf 目標介面與各區段 reserved_ip，核對 runtime 的 routers、預設與最長租期、host 數、PID 對應設定檔，以及 main 和 table 20002 的預設下一跳。還原有交易時另比對完整 runtime 文字。nm.conf 只比對目標介面全部鍵值，預期變更限 default_gateway 和指定 NAS_DNS 時的 domain_name_server4_type、domain_name_server4_1、domain_name_server4_2。prepare 和 restore-lease 只比對 DHCP 介面、reserved_ip、上述 runtime 欄位與程序。API 輪詢回 timeout 仍須通過讀回。
+- hosts 在管理端另存，NAS 同目錄保留 `.bak-時間-gateway`。寫入後比對全文並查 DNS，失敗自動恢復。rollback 使用交易記錄的完整副本，切換期間請勿另改 hosts。
+- `gateway/renew-leases.sh renew` 最多並行四台。依 LAB_NET 唯一本機 IPv4 選介面，systemd-run 延後兩秒執行 NM connection up 或 networkd renew。20 秒後檢查介面預設閘道、外網路由的介面與來源、HTTPS 與公司名稱。切換時基準外主機列待驗證，TEST_HOST 必驗。完整 status 重新查主機、跳板機、路由器、NAS 及 DNS，列成功、失敗、待驗證數。驗證失敗或主機零成功時回傳非零。只設定 NAS 時 status 僅查 NAS。
+
+- 跳板機 `/etc/lab-split/corp-routes.sh` 支援 install、sync、sync --full、sync --dry-run、status、router-status、uninstall。預覽只列固定路由和上限。每分鐘同步，期望未變且上次成功時只在 FULL_SEC 到期重新登入比對。--full 略過快取讀取全部靜態路由。只管理指定前綴，由大到小刪 Index，每次寫入更新工作階段金鑰。
+- `/var/lib/lab-split/corp-routes.json` 保存首次及最近看見的時間。僅採用 RFC1918 且未被固定網段涵蓋的動態 IP，超量優先保留固定及最近看到的項目。超量時以 warning 列出捨棄的 IP。重開機或 set 空白時只發布固定項目，既有動態 /32 依最近看見時間保留到寬限期滿，全程不寫 nft。
 - 日誌標籤 corp-routes，只用 daemon.info 與 daemon.warning。檢查 `/var/lib/node-exporter-textfile/corp_routes.prom` 的 corp_routes_sync_ok、corp_routes_consecutive_failures、corp_routes_count、corp_routes_last_success_timestamp_seconds。達門檻記警告，恢復記 info。uninstall 移除服務、timer 和已安裝的 Python 同步程式，保留設定、狀態與路由。
 
 ## 限制與測試

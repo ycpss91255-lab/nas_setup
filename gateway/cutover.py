@@ -447,7 +447,7 @@ def card_payload(cfg, card):
     name = cfg["DHCP_IF"]
     check(card["ip"] == cfg["NAS_IP"] and card["ip4_type"] == "STATIC", "NAS 位址或類型不符")
     check(card["domain_name_server4_type"] in ("0", "1"), "未知 DNS 類型")
-    check(card["speed"].isdigit() and card["mtu"].isdigit() and 576 <= int(card["mtu"]) <= 65535,
+    check(card["speed"] in ("auto", "0", "10", "100", "1000", "2500", "5000", "10000", "25000", "40000", "100000") and card["mtu"].isdigit() and 576 <= int(card["mtu"]) <= 65535,
           "網卡速度或 MTU 異常")
     ipaddress.IPv4Network((card["ip"], card["subnet_mask"]), strict=False)
     for key in ("default_gateway", "domain_name_server4_1", "domain_name_server4_2"):
@@ -664,18 +664,29 @@ def main():
         print(f"dhcpd 閘道 {router}，預設及最長租期 {default}/{maximum} 秒，host 數 {hosts}")
         for table in ("route", "route-20002", "rule"):
             print(table, data[table].strip())
-        print("dhcpd PID", pid(cfg))
         if cfg["JUMP_SSH"]:
             validate(cfg)
+            rows = leases.hosts(cfg)
+            test = cfg["TEST_HOST"]
+            if test not in {host for _, host in rows}:
+                rows.append(("TEST_HOST", test))
+            results = leases.batch(cfg, rows, "verify")
+            state = Path(cfg["BACKUP_DIR"]) / "current.json"
+            required = set(json.loads(state.read_text())["baseline"]) if state.exists() else set()
+            check(leases.passed(results) and all(results.get(h) == "成功" for h in required | {test}),
+                  "主機驗證失敗")
             jump(cfg, "status")
-            print(leases.ssh(cfg, cfg["JUMP_SSH"], ["ip", "route", "show", "default"]))
-            print(leases.ssh(cfg, cfg["JUMP_SSH"], ["systemctl", "show", "-p", "ActiveState",
-                                                   "lab-nohairpin.service", "corp-routes.timer"]))
+            jump(cfg, "router-status")
+            jump(cfg, "check")
+            units = leases.ssh(cfg, cfg["JUMP_SSH"], ["systemctl", "show", "-p", "ActiveState",
+                                                     "lab-nohairpin.service", "corp-routes.timer"])
+            print(units)
+            check(units.split() == ["ActiveState=active"] * 2, "跳板機服務未啟用")
             records = leases.ssh(cfg, cfg["NAS_SSH"], ["cat", cfg["DNS_HOSTS"]], True)
-            for line in records.splitlines():
-                if cfg["GW_ALIAS"] in line.partition("#")[0].split()[1:]:
-                    print("DNS", line)
-            leases.batch(cfg, leases.hosts(cfg), "verify")
+            check(move_alias(records, cfg["GW_ALIAS"], cfg["JUMP"], cfg["GW"]) == records, "DNS 別名位置錯誤")
+            resolve_alias(cfg, cfg["GW"])
+            check(router == cfg["GW"] == interface(data["nm.conf"], name)[0]["default_gateway"], "NAS 閘道不符")
+        print("dhcpd PID", verify(dict(cfg, LEASE_SEC=old["max_lease_time"]), before, hosts, router))
         return
     payload = combo(cfg, old)
     check(router == old["option_routers"], "現行 dhcpd 閘道與 NAS 設定不一致")
