@@ -211,6 +211,7 @@ echo \$n > "$T/ssh.count"
 [ ! -f "$T/ssh.before.\$n" ] || sh "$T/ssh.before.\$n"
 cd "$T/nas" || exit 1
 if [ -f "$T/ssh.truncate.\$n" ]; then head -n 2 | sh -c "\$*"; exit \$?; fi
+if [ -f "$T/ssh.cut.\$n" ]; then sh -c "\$*" | head -c "\$(cat "$T/ssh.cut.\$n")"; exit 255; fi
 exec sh -c "\$*"
 SH
     cat > "$T/bin/docker" <<SH
@@ -870,4 +871,38 @@ PY
     [ "$status" -ne 0 ]
     [[ "$output" == *"同步失敗"*"讀不到"* ]]
     [ "$(writes)" = 0 ]
+}
+
+@test "sync-to-notion:NAS 上的名單檔或資料夾其他人可寫時停止，不寫 Notion" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    chmod 666 "$T/nas/wifi-macs.txt"
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"wifi-macs.txt"* ]]
+    [ "$(writes)" = 0 ]
+    chmod 600 "$T/nas/wifi-macs.txt"
+    chmod 777 "$T/nas"
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [ "$(writes)" = 0 ]
+}
+
+@test "sync-to-notion:名單傳到一半斷線(含只差 1 byte)時停止並說明，不會卡住" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    len="$(wc -c < "$T/nas/wifi-macs.txt")"
+    head_len="$(printf 'locked %s\n' "$len" | wc -c)"
+    for cut in $((head_len + 5)) $((head_len + len - 1)); do
+        rm -f "$T/ssh.count"
+        echo "$cut" > "$T/ssh.cut.1"
+        WIFI_ALLOW_READ_WAIT=2 run timeout 30 bash "$S" sync-to-notion
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [ "$status" -ne 124 ]
+        [[ "$output" == *"不完整"* ]]
+        [ "$(writes)" = 0 ]
+    done
 }
