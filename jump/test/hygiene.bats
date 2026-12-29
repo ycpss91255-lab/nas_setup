@@ -28,3 +28,16 @@ setup() { cd /repo/jump; }
     [[ "$output" != *"$ip"* ]]
     rm -rf "$d"
 }
+
+@test "gateway 只排除站點設定，範例與程式仍受檢查" {
+    d="$BATS_TEST_TMPDIR"
+    mkdir "$d/jump" "$d/gateway"
+    cp /repo/.gitignore "$d/"
+    printf 'X=%s.%s.%s.%s\n' 10 9 8 7 > "$d/gateway/site.conf"
+    cp "$d/gateway/site.conf" "$d/jump/jump-gateway.conf"
+    bash /repo/jump/test/hygiene.sh "$d"
+    cp "$d/gateway/site.conf" "$d/gateway/site.conf.example"
+    run bash /repo/jump/test/hygiene.sh "$d"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *site.conf.example* ]]
+}

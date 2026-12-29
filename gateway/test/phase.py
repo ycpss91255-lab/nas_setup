@@ -82,13 +82,32 @@ class Phase(unittest.TestCase):
             self.assertIn(ip, log.call_args.args[0])
             self.assertEqual(r.desired(self.cfg, seen, [], 4000), ["198.51.100.0/24"])
 
+    def test_membership(self):
+        seen = {}
+        self.cfg.update(LAB_NET="192.0.2.0/25", GW="192.0.2.130", JUMP="192.0.2.131")
+        ip = "192.0.2.132"
+        with patch.object(r, "PRIVATE", [r.Net("192.0.2.0/24")]):
+            for now in (1, 4000):
+                r.desired(self.cfg, seen, ["192.0.2.2", self.cfg["GW"], self.cfg["JUMP"], ip], now)
+                self.assertEqual(list(seen), [ip])
+            for now in (8000, 11599):
+                self.assertIn(ip + "/32", r.desired(self.cfg, seen, [], now))
+            r.desired(self.cfg, seen, [ip], 11600)
+            self.assertIn(ip + "/32", r.desired(self.cfg, seen, [], 16000))
+            self.assertNotIn(ip + "/32", r.desired(self.cfg, seen, [], 19600))
+
+    def test_service(self):
+        with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, CONF=self.tmp/"installed"), patch("subprocess.run"):
+            r.install(Path(r.__file__).with_name("corp-routes.conf.example"), False)
+            self.assertIn("SuccessExitStatus=75", (self.tmp/"corp-routes.service").read_text())
+
     def test_failure(self):
         with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
             for _ in range(5):
                 with self.assertRaises(ValueError):
                     r.track(self.cfg)
             self.assertIn("corp_routes_consecutive_failures 5", r.METRIC.read_text())
-            self.assertTrue(run.called)
+            self.assertEqual(sum("daemon.warning" in call.args[0] for call in run.call_args_list), 1)
             for call in run.call_args_list:
                 self.assertIn(call.args[0][-2], ("daemon.info", "daemon.warning"))
 
@@ -161,7 +180,7 @@ class Phase(unittest.TestCase):
                 raise c.Failure("錯誤")
         with self.assertRaises(c.Failure):
             c.sequence("cutover", execute)
-        self.assertEqual(steps, "preflight sync apply dhcp nas".split())
+        self.assertEqual(steps, "sync preflight login apply dhcp nas".split())
         steps.clear()
         with self.assertRaisesRegex(c.Failure, "nas"):
             c.sequence("rollback", execute)

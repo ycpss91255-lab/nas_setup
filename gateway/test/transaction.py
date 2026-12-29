@@ -34,7 +34,7 @@ SUDO_PW_FILE={temp.name}/pw
 HOSTS_LIST={temp.name}/list
 BACKUP_DIR={temp.name}/backups
 WAIT_SECONDS=0
-NAS_DNS=203.0.113.53
+NAS_DNS=
 """)
         self.cfg = c.read_kv(Path("conf"))
         for mock in (patch("time.sleep"), patch.object(c.NAS, "request", lambda _, path, body=None, *a:
@@ -47,13 +47,31 @@ NAS_DNS=203.0.113.53
 
     def test_restore(self):
         self.operate()
-        self.assertIn("203.0.113.53", Path("nm.conf").read_text())
+        card = c.interface(Path("nm.conf").read_text(), "eth0")[0]
+        self.assertEqual(card["domain_name_server4_1"], self.cfg["DNS_SERVER"])
+        self.assertEqual(card["domain_name_server4_2"], "203.0.113.53")
+        self.assertEqual(card["speed"], "0")
+        self.assertEqual(c.card_payload(self.cfg, card)["speed"], "auto")
+        self.assertEqual(c.card_payload(self.cfg, dict(card, speed="1000"))["speed"], "1000")
         self.assertEqual(Path("backups/current.json").stat().st_mode & 0o777, 0o600)
         Path("dhcpd_eth0.conf").write_text("broken")
         self.operate("rollback")
         self.assertIn("domain_name_server4_type = 0", Path("nm.conf").read_text())
         self.assertIn("192.0.2.3", Path("nm.conf").read_text())
         self.assertIn("jump gw", Path("hosts").read_text())
+
+    def test_mail(self):
+        self.cfg["MAIL_TEST_CMD"] = "mail-test"
+        self.operate()
+        log = Path("ssh.log").read_text()
+        for command in ("getent hosts intranet.example.net", "getent hosts example.net", "mail-test"):
+            self.assertEqual(log.count("nas.example.net " + command), 1)
+
+    def test_mail_failure(self):
+        self.cfg["MAIL_TEST_CMD"] = "mail-error"
+        with self.assertRaises(c.Failure):
+            self.operate()
+        self.assertNotIn("jump-gateway.sh strict", Path("ssh.log").read_text())
 
     def test_fallback(self):
         Path("dhcpd_eth0.conf").write_text(Path("dhcpd_eth0.conf").read_text().replace("86400", "42"))

@@ -181,7 +181,9 @@ full_config() {
     jq -es 'length==2 and .[0].interface_setting=={} and .[0].dhcpd==.[1].dhcpd and
         .[0].dhcpd.dhcp_leaseTime==86400 and .[0].dhcpd.dhcp_gateway=="192.0.2.4" and
         .[1].interface_setting=={dhcp_interface:"eth0",interface:"eth0",ip:"192.0.2.2",mask:"255.255.255.0",
-        dns1:"192.0.2.3",dns2:"",dns_type:0,gw:"192.0.2.4",ip4_type:"STATIC",mtu:"1500",speed:"0"}' writes
+        dns1:"192.0.2.2",dns2:"203.0.113.53",dns_type:1,gw:"192.0.2.4",ip4_type:"STATIC",mtu:"1500",speed:"auto"}' writes
+    [[ "$output" == *owner* ]]
+    grep -q "speed = 0" nm.conf
     grep -q 'sim gw' hosts
     grep -q 'sync --full' ssh.log
     grep -q 'jump-gateway.sh applied' ssh.log

@@ -48,6 +48,8 @@ def request(method, url, body):
                           dns2="domain_name_server4_2", dns_type="domain_name_server4_type")
             for key in ("gw", "mask", "dns1", "dns2", "dns_type", "ip", "ip4_type", "mtu", "speed"):
                 config["interface0"][fields.get(key, key)] = str(row[key])
+            if row["speed"] == "auto":
+                config["interface0"]["speed"] = "0"
             if mode == "drift":
                 config["interface0"]["extra"] = "lost"
             with open("nm.conf", "w") as out:

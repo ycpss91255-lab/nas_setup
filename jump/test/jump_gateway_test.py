@@ -9,6 +9,46 @@ class Jump(unittest.TestCase):
         self.cfg = j.config(j.Path(j.__file__).with_name("jump-gateway.conf.example"))
         self.cfg.update(LAB_IF="lab", CORP_NETPLAN="none")
 
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = j.Path(tmp.name)
+        paths = patch.multiple(j, create=True, UPLINK=root/"uplink", DISPATCH=root/"dispatcher",
+                               UNIT=root/"unit", SYSTEM=root, STATE=root/"state", NETPLAN=root,
+                               SYSCTL=root/"sysctl", RESOLVED=root/"resolved")
+        paths.start()
+        self.addCleanup(paths.stop)
+
+    def test_monitor(self):
+        original = "UPLINK_IF=wlan0\nOTHER=value\n"
+        j.UPLINK.write_text(original)
+        calls = []
+        def command(*args, **kwargs):
+            calls.append(args)
+            if args[-1] == "--active":
+                return "mobile"
+            if "down" in args:
+                self.assertIn(("systemctl", "stop", j.PROBE_TIMER), calls)
+                self.assertIn("UPLINK_IF=lab", j.dropin(self.cfg).read_text())
+                self.assertEqual(j.UPLINK.read_text(), original.replace("wlan0", "lab"))
+                raise RuntimeError
+            return ""
+        with patch.object(j, "run", side_effect=command), patch.object(j, "default"), patch.object(j, "profiles"):
+            with self.assertRaises(RuntimeError):
+                j.apply(dict(self.cfg, SETTLE_SEC="0"))
+            self.assertEqual(j.UPLINK.read_text(), original)
+            self.assertFalse(j.dropin(self.cfg).exists())
+            self.assertIn(("systemctl", "disable", "--now", "corp-routes.timer"), calls)
+
+    def test_dispatch(self):
+        j.STATE.mkdir()
+        with patch.object(j, "run", return_value="reject"), patch.object(j, "default"), patch.object(j, "applied"):
+            j.enable(self.cfg)
+            self.assertTrue(j.os.access(j.DISPATCH, j.os.X_OK))
+            self.assertIn(self.cfg["LAB_MAC"], j.DISPATCH.read_text())
+            self.assertIn("restart", j.DISPATCH.read_text())
+            j.strict_off()
+            self.assertFalse(j.DISPATCH.exists())
+
     def test_shared(self):
         cfg = self.cfg
         raw = j.run("nmcli", "--offline", "con", "add", "type", "ethernet", "ifname", "lab",
