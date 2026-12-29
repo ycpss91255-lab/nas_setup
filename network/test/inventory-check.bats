@@ -403,3 +403,68 @@ CONF
     sleep 3
     [ -z "$(ls -A "$T/tmp")" ]
 }
+
+@test "dhcpd 同一個 host 區塊有兩個 fixed-address:結束碼 2" {
+    cat >> "$T/nas/dhcpd.conf" <<'CONF'
+host two {
+hardware ethernet 02:00:00:00:00:66;
+fixed-address 192.0.2.66;
+fixed-address 192.0.2.67;
+}
+CONF
+    run check
+    [ "$status" -eq 2 ]
+}
+
+@test "dhcpd 的 host 區塊沒有結尾 }:結束碼 2" {
+    printf 'host cut {\nhardware ethernet 02:00:00:00:00:66;\nfixed-address 192.0.2.66;\n' >> "$T/nas/dhcpd.conf"
+    run check
+    [ "$status" -eq 2 ]
+}
+
+@test "--ignore 給別名時，主機清單列的另一個別名也一起排除" {
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 ap.lab.example router.lab.example\n' > "$T/nas/lab.hosts"
+    printf 'node-001 site.node-001\ngpu-001 site.gpu-001\nap site.ap\n' > "$T/hosts.list"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" != *" ap "* ]]
+    run grep -x 'site.ap' "$T/ssh-G-called"
+    [ "$status" -ne 0 ]
+}
+
+@test "建不了暫存目錄：結束碼 2" {
+    TMPDIR="$T/no-such-dir" run check
+    [ "$status" -eq 2 ]
+}
+
+@test "找不到必要的工具(getent):結束碼 2,不連 NAS" {
+    mkdir "$T/min"
+    for c in awk python3 mktemp rm head tr cat sed yes seq; do
+        ln -s "$(command -v "$c")" "$T/min/$c"
+    done
+    ln -s "$T/bin/ssh" "$T/min/ssh"
+    PATH="$T/min" run "$BASH" "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf \
+        --dns-hosts /nas/lab.hosts --hosts-list "$T/hosts.list" --ssh-prefix site --ignore router
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"getent"* ]]
+    [ ! -e "$T/ssh-nas-called" ]
+}
+
+@test "ssh 設定強制配置 TTY 時仍讀得到 NAS 設定" {
+    FAKE_REQUEST_TTY=1 run check
+    [ "$status" -eq 0 ]
+}
+
+@test "lab.hosts 不合法的網域名稱不算名稱" {
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001..lab.example\n192.0.2.250 router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"192.0.2.141"*"名稱"* ]]
+}
+
+@test "lab.hosts 名稱不分大小寫：大小寫不同的同名也算撞名" {
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001.lab.example Node-001.lab.example\n192.0.2.250 router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"node-001"*"192.0.2.21"*"192.0.2.141"* ]]
+}

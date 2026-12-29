@@ -3,10 +3,12 @@ set -euo pipefail
 args=()
 G=""
 N=""
+NOTTY=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -G) G=1; shift ;;
         -n) N=1; shift ;;
+        -T) NOTTY=1; shift ;;
         -o) shift 2 ;;
         --) shift; args+=("$@"); break ;;
         -*) shift ;;
@@ -27,6 +29,10 @@ if [ -n "$G" ]; then
 fi
 cmd="${args[*]:1}"
 echo "$cmd" >> "$FAKE_DIR/ssh-nas-called"
+if [ -n "${FAKE_REQUEST_TTY:-}" ] && [ -z "$NOTTY" ]; then
+    echo "Console Management - Main menu"
+    exit 1
+fi
 [ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
 case "$cmd" in
     "cat "*) f="${cmd#cat }"; { cat "$FAKE_DIR$f" 2>&1 1>&3 | sed "s#$FAKE_DIR##" >&2; } 3>&1 ;;
