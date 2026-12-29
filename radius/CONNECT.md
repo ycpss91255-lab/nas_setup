@@ -116,6 +116,8 @@
 sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem
 ```
 
+自己的電腦、家目錄在本機硬碟，也可以放在家目錄(例如 `~/.config/wifi/wifi-ca.pem`),下面的路徑跟著改成這個位置的完整路徑(`~` 要寫成 `/home/自己的帳號`)。共用的機器、家目錄在 NAS 上，或要在登入前就自動連線，請放 `/etc`,因為系統可能讀不到家目錄裡的檔案。
+
 圖形介面(Ubuntu、Fedora 等):設定 → Wi-Fi → 點這個網路，填:
 
 | 欄位 | 值 |
