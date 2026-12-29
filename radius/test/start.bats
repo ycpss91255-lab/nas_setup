@@ -267,7 +267,7 @@ macs_out() { cat /etc/freeradius/mods-config/files/wifi_macs; }
 }
 
 @test "只看 MAC:使用者和類別只是紀錄，不產生帳號綁定" {
-    printf '02:00:00:00:00:0a 筆電 member\n02-00-00-00-00-0B host\n02-00-00-00-00-0C\tcyc 工作站 內建 Wi-Fi\tcyc\t個人裝置\n02-00-00-00-00-0D\t-\t-\t-\n' > /opt/wifi/wifi-macs.txt
+    printf '02:00:00:00:00:0a 筆電 member\n02-00-00-00-00-0B host\n02-00-00-00-00-0C\tws-a 工作站 內建 Wi-Fi\tusera\t個人裝置\n02-00-00-00-00-0D\t-\t-\t-\n' > /opt/wifi/wifi-macs.txt
     start
     [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\n02-00-00-00-00-0B\n02-00-00-00-00-0C\n02-00-00-00-00-0D')" ]
     [ ! -e /etc/freeradius/mods-config/files/wifi_mac_users ]

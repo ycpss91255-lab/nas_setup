@@ -52,8 +52,8 @@ has() { grep -qxF "$(printf '%s\t%s\t%s\t%s' "$@")" "$L"; }
 }
 
 @test "add:名稱可以有空白，tab 和控制字元換成空白" {
-    w add --file "$L" 02:00:00:00:00:01 "cyc 工作站 內建 Wi-Fi" cyc
-    has 02-00-00-00-00-01 "cyc 工作站 內建 Wi-Fi" cyc 個人裝置
+    w add --file "$L" 02:00:00:00:00:01 "ws-a 工作站 內建 Wi-Fi" usera
+    has 02-00-00-00-00-01 "ws-a 工作站 內建 Wi-Fi" usera 個人裝置
     w add --file "$L" 02:00:00:00:00:02 "$(printf 'a\tb\nc')"
     has 02-00-00-00-00-02 "a b c" - 個人裝置
     w add --file "$L" 02:00:00:00:00:03 ""
@@ -354,14 +354,14 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
 
 @test "sync-to-notion:NAS 的名單同步到 Notion,勾選「Wi-Fi 白名單」,只改名稱、類別、MAC、使用者" {
     fake_nas
-    printf 'mode enforce\n02-00-00-00-00-0A\tnuc-a_wlan0\t-\t-\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-0C\t筆電 新\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    printf 'mode enforce\n02-00-00-00-00-0A\tnuc-a_wlan0\t-\t-\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-0C\t筆電 新\tusera\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
     run w sync-to-notion
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(notion_page p-nic)" = "nuc-a_wlan0|網路孔|02:00:00:00:00:0a||Wi-Fi|True|keep|False" ]
     [ "$(notion_page p-phone)" = "phone-b|個人裝置|02-00-00-00-00-0b|userb|Wi-Fi|True|keep|False" ]
-    [ "$(notion_page p-laptop)" = "筆電 新|個人裝置|02:00:00:00:00:0c|cyc|Wi-Fi|True|keep|False" ]
+    [ "$(notion_page p-laptop)" = "筆電 新|個人裝置|02:00:00:00:00:0c|usera|Wi-Fi|True|keep|False" ]
     [ "$(notion_page p-eth)" = "nuc-a eth0|網路孔|02:00:00:00:00:0e||Ethernet|False|keep|False" ]
     [ "$(notion_page p-host)" = "host-a|設備||||False|keep|False" ]
     ! grep -q '"/v1/pages"' "$T/notion.log"
@@ -370,10 +370,10 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
 
 @test "sync-to-notion:不在 Notion 的裝置新增一列(Wi-Fi、勾選),不在名單的取消勾選、不刪除" {
     fake_nas
-    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-F1\tcyc 工作站 內建 Wi-Fi\tcyc\t個人裝置\n02-00-00-00-00-F2\t印表機\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-F1\tws-a 工作站 內建 Wi-Fi\tusera\t個人裝置\n02-00-00-00-00-F2\t印表機\t-\t-\n' > "$T/nas/wifi-macs.txt"
     fake_notion
     w sync-to-notion
-    [ "$(notion_page 02-00-00-00-00-F1)" = "cyc 工作站 內建 Wi-Fi|個人裝置|02-00-00-00-00-F1|cyc|Wi-Fi|True||False" ]
+    [ "$(notion_page 02-00-00-00-00-F1)" = "ws-a 工作站 內建 Wi-Fi|個人裝置|02-00-00-00-00-F1|usera|Wi-Fi|True||False" ]
     [ "$(notion_page 02-00-00-00-00-F2)" = "印表機|個人裝置|02-00-00-00-00-F2||Wi-Fi|True||False" ]
     [ "$(notion_page p-nic)" = "nuc-a_wlan0|網路孔|02:00:00:00:00:0a||Wi-Fi|False|keep|False" ]
     ! grep -q '"in_trash": true' "$T/notion.log"
@@ -381,7 +381,7 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
 
 @test "sync-to-notion:第二次同步沒有任何寫入;遇到 429 會等一下再試" {
     fake_nas
-    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-F1\tnew\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-F1\tnew\tusera\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
     w sync-to-notion
     : > "$T/notion.log"
@@ -395,7 +395,7 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
 
 @test "sync-to-notion:Notion 裡同 MAC 的是有線網卡時不動它，列出來並回傳失敗" {
     fake_nas
-    printf 'mode enforce\n02-00-00-00-00-0E\tx\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    printf 'mode enforce\n02-00-00-00-00-0E\tx\tusera\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
     run w sync-to-notion
     [ "$status" -ne 0 ]
@@ -405,7 +405,7 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
 
 @test "sync-to-notion:送出的內容沒有密碼，token 不在命令列" {
     fake_nas
-    printf 'mode enforce\n02-00-00-00-00-F1\tnew\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    printf 'mode enforce\n02-00-00-00-00-F1\tnew\tusera\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
     w sync-to-notion
     ! grep -iE 'password|passwd|密碼' "$T/notion.log"
@@ -416,9 +416,9 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
     fake_nas
     printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
     fake_notion
-    run w add 02:00:00:00:00:f1 new cyc
+    run w add 02:00:00:00:00:f1 new usera
     [ "$status" -eq 0 ]
-    [ "$(notion_page 02-00-00-00-00-F1)" = "new|個人裝置|02-00-00-00-00-F1|cyc|Wi-Fi|True||False" ]
+    [ "$(notion_page 02-00-00-00-00-F1)" = "new|個人裝置|02-00-00-00-00-F1|usera|Wi-Fi|True||False" ]
     kill "$(cat "$T/notion.pid")"
     rm "$T/notion.pid"
     run w add 02:00:00:00:00:f2 other
@@ -429,7 +429,7 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
 
 @test "sync-to-notion:token 檔權限太寬或 Notion 沒有「Wi-Fi 白名單」欄時停止" {
     fake_nas
-    printf 'mode enforce\n02-00-00-00-00-F1\tnew\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    printf 'mode enforce\n02-00-00-00-00-F1\tnew\tusera\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
     chmod 644 "$T/token"
     run w sync-to-notion
