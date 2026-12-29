@@ -85,6 +85,7 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 - 現在的標準是 rootless,所以這個類別的 `CLASS_<類別>_SKIP` 要加上 `docker`(例如 `CLASS_cluster_SKIP=docker`),docker 在第 6 步另外裝。
 - `CLASS_<類別>_SKIP` 原本有值時保留原本的值，用逗號加在後面，不要整個換掉。
 - `jump` 類別在範例裡是 `CLASS_jump_DOCKER=remove`(拿掉 LDAP 帳號的 docker 權限),不用跳過 `docker`。
+- `jump` 類別讓一般使用者也能登入，關閉 SSH 轉送要另外跑 `jump/split-routing.sh here`,onboard 不會做。順序和確認方式見 [README.md「機器類別」](README.md#機器類別)。
 
 ### 手邊要有的密碼
 

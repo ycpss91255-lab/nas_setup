@@ -128,7 +128,13 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter |
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
-| `jump` | 跳板機 | 管理者與一般使用者(所有帳號都不能用 SSH 轉送，見 [`../jump/README.md`](../jump/README.md)) | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
+| `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
+
+`jump` 類別讓一般使用者也能登入，所以「所有帳號都不能用 SSH 轉送」很重要，但 **`onboard.sh` 不會設定它**。這個限制由 `jump/split-routing.sh here` 寫入(見 [`../jump/README.md`](../jump/README.md)):
+
+- 跑完 onboard 到跑 `here` 之前，一般使用者可以登入，也可以用 SSH 轉送。要避免這段空窗，先用只有管理者的 `CLASS_jump_ALLOW` 跑 onboard,跑完 `here` 再加回一般使用者，重跑 `--from ldap --until ldap`。
+- 之後重跑 onboard 的 `admin` 步驟或改管理帳號名稱，會蓋掉關閉轉送的設定，要再跑一次 `here`。
+- 確認方式：在跳板機執行 `sudo sshd -T -C user=<一般使用者>,addr=<實驗室 IP>,host=x,laddr=<跳板機位址>,lport=22`,`allowtcpforwarding`、`allowstreamlocalforwarding`、`permittunnel`、`x11forwarding`、`allowagentforwarding` 都要是 `no`。
 
 `onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
 
