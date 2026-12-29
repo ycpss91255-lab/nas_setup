@@ -5,7 +5,9 @@ usage() {
     cat <<'TXT'
 新增或移除一台實驗室主機的固定 IP 與名稱。只要給名稱和 MAC,其他都自動處理:
   1. 自動挑一個沒人用的保留 IP(對照 NAS 的 DHCP 保留、DNS、這台電腦的 hosts,再 ping / 看 ARP)
-  2. NAS 內建 DHCP 伺服器加一筆保留(用 NAS 網頁的 API,和網頁上「保留的 IP」是同一個設定)
+  2. NAS 內建 DHCP 伺服器加一筆保留(和網頁上「保留的 IP」是同一個設定)。預設交給 NAS 上的
+     DHCP 小幫手(nas-dhcp-helper.sh install 裝一次),不用登入網頁、不用密碼和驗證碼;
+     設定檔 DHCP_MODE=api 才改用網頁 API(要密碼與兩步驟驗證碼)
   3. NAS DNS(CoreDNS 的 lab.hosts)加 <名稱>.<網域>
   4. 這台電腦的 hosts 與 ssh 設定照現有格式加上
 做完會逐項驗證:名稱查得到、dhcpd 設定檢查通過、ssh -G 讀得懂。
@@ -22,8 +24,8 @@ usage() {
   --yes                 不再確認
   --config FILE         站點設定檔，預設是環境變數 ADD_HOST_CONF,
                         沒有的話是 repo 上一層的 conf/add-host.conf
-  --password-file FILE  NAS 管理員密碼檔(權限 600);沒給就當場輸入
-  --otp CODE            兩步驟驗證碼;沒給而需要時在終端機問
+  --password-file FILE  DHCP_MODE=api 時的 NAS 管理員密碼檔(權限 600);沒給就當場輸入
+  --otp CODE            DHCP_MODE=api 時的兩步驟驗證碼;沒給而需要時在終端機問
   -h, --help            顯示這份說明
 
 同一個名稱和 MAC 再跑一次不會改任何東西;上次中途失敗時，再跑一次會補完缺的部分。
@@ -157,6 +159,16 @@ done
 : "${C[NAS_CACERT]:=}"
 : "${C[NAS_PIN]:=}"
 : "${C[DHCPD_PID]:=/var/lib/dhcpd/${C[DHCP_IF]}.pid}"
+: "${C[DHCP_MODE]:=helper}"
+: "${C[HELPER_DIR]:=}"
+: "${C[HELPER_WAIT]:=150}"
+case "${C[DHCP_MODE]}" in helper|api) ;; *) die "設定檔的 DHCP_MODE 只能是 helper 或 api:${C[DHCP_MODE]}" ;; esac
+if [ "${C[DHCP_MODE]}" = helper ]; then
+    [ -n "${C[HELPER_DIR]}" ] || die "DHCP_MODE=helper 時設定檔要有 HELPER_DIR(NAS 上 DHCP 小幫手的資料夾)"
+    [[ "${C[HELPER_DIR]}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "設定檔的 HELPER_DIR 要是絕對路徑，只能有英數字和 ._/-"
+    [[ "${C[HELPER_WAIT]}" =~ ^[0-9]{1,4}$ ]] || die "設定檔的 HELPER_WAIT 要是秒數"
+    [ "${#NAME}" -le 32 ] || die "DHCP 小幫手只接受 32 字以內的名稱:$NAME"
+fi
 for k in DHCP_CONF DHCPD_CONF DHCPD_BIN DHCPD_PID NAS_ARP DNS_HOSTS; do
     [[ "${C[$k]}" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "設定檔的 $k 要是絕對路徑，只能有英數字和 ._/@+-:${C[$k]}"
 done
@@ -381,6 +393,7 @@ tty_read() {
 }
 
 login() {
+    [ "${C[DHCP_MODE]}" = api ] || return 0
     [ -z "$SID" ] || return 0
     local pw resp code
     command -v curl >/dev/null || die "找不到 curl"
@@ -419,8 +432,33 @@ login() {
 dhcpd_pid() { rssh "cat ${C[DHCPD_PID]}" 2>/dev/null | tr -dc '0-9' || true; }
 
 OLDPID=""
+helper_apply() {
+    local act=add mac="$2" ip="$3" id r st msg rc D="${C[HELPER_DIR]}" HW="${C[HELPER_WAIT]}"
+    [ "$1" = POST ] || act=del
+    OLDPID="$(dhcpd_pid)"
+    id="ah-$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
+    printf '%s %s %s %s\n' "$act" "$NAME" "$mac" "$ip" \
+        | rssh "umask 077 && cat > $D/requests/.$id.tmp && mv -f $D/requests/.$id.tmp $D/requests/$id.req" \
+        || die "沒辦法把請求放進 NAS 的 $D/requests(DHCP 小幫手裝好了嗎?bash network/nas-dhcp-helper.sh status)"
+    log "已把 DHCP 請求交給 NAS 的 DHCP 小幫手，等它處理(最多 $HW 秒)"
+    r="$(rssh "i=0; while [ \$i -lt $HW ]; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; sleep 1; i=\$((i+1)); done; exit 1" 2>/dev/null)" || r=""
+    if [ -z "$r" ]; then
+        if rssh "rm $D/requests/$id.req" 2>/dev/null; then
+            die "DHCP 小幫手 $HW 秒內沒有處理，已收回請求，DHCP 沒有改動(用 bash network/nas-dhcp-helper.sh status 檢查)"
+        fi
+        warn "DHCP 小幫手已經拿走請求但還沒回報，改用讀回設定檔確認"
+        return 0
+    fi
+    st="$(sed -n 's/^status=//p' <<< "$r" | head -n1)"
+    msg="$(sed -n 's/^msg=//p' <<< "$r" | head -n1 | tr -d '\000-\037')"
+    rc="$(sed -n 's/^rc=//p' <<< "$r" | head -n1 | tr -dc '0-9-')"
+    [ "$st" = ok ] || die "NAS 的 DHCP 小幫手沒有完成:${msg:-沒有說明}(qs_util 結束碼 ${rc:--})"
+    log "DHCP 小幫手:$msg"
+}
+
 dhcp_apply() {
     local act="$1" mac="$2" ip="$3" resp issue r i rc out
+    if [ "${C[DHCP_MODE]}" = helper ]; then helper_apply "$@"; return 0; fi
     login
     OLDPID="$(dhcpd_pid)"
     "${PY[@]}" combo-body "$act" "${C[DHCP_IF]}" "$NAME" "$mac" "$ip" > "$WORK/combo.json"
