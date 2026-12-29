@@ -8,7 +8,7 @@
 > **狀態**:已上線(2026-12-23 起，見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
 > - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
-> - 已用 Linux 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
+> - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
 給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
@@ -57,7 +57,7 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
   - AiMesh 模式不能用。
 - **沒有限制密碼錯誤次數**。每次失敗只會延遲約 1 秒回覆。依帳號鎖定的話，別人可以故意輸錯把你鎖住;依裝置的 MAC 鎖定，換一個 MAC 就繞過，所以都沒有做。密碼要夠長。
 - 只接受 EAP 的請求。用 `radtest` 直接送帳號密碼會被拒絕，測試要用 `eapol_test`。
-- NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。所以建議保留一個用一般密碼(Personal)的網路當備用。
+- NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。目前沒有用一般密碼(Personal)的備用網路。
 
 ## 1. 準備(在你的電腦)
 
@@ -159,7 +159,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 ## 3. 路由器(ASUS)
 
-無線網路 → 一般設定 → 選一個頻段:
+無線網路 → 一般設定，2.4G、5G、6G 三個頻段都設成:
 
 | 欄位 | 值 |
 |---|---|
@@ -168,12 +168,12 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 | 埠 | 1812 |
 | 連線密碼 | 跟 `secrets/radius_secret` 一樣 |
 
-- 建議先改一個頻段，測好再改其他頻段。
-- 改的頻段上已經連著的裝置會斷線，要用帳號密碼重連。
+- 第一組訪客網路也設成同一個 SSID 和同樣的值，並開「存取區域網路」(見[限制](#限制))。
+- 改設定時，已經連著的裝置會斷線，要用帳號密碼重連。
 
 ## 4. 手機/電腦連線
 
-各系統的步驟在 [CONNECT.md](CONNECT.md),直接把那份給使用者。
+各系統的步驟在 [CONNECT.md](CONNECT.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
 
 共同設定:
 
@@ -197,9 +197,9 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 ### Apple 描述檔
 
-iPhone、iPad、Mac 在 Wi-Fi 畫面直接設定 TTLS 時，內部驗證預設是 MSCHAPv2,會被拒絕，只能用描述檔改成 PAP。描述檔還沒做，做好後放在使用者拿得到的地方。
+iPhone、iPad、Mac 在 Wi-Fi 畫面直接設定 TTLS 時，內部驗證預設是 MSCHAPv2,會被拒絕，只能用描述檔改成 PAP。
 
-用 Mac 的 Apple Configurator 建立，內含兩個項目：憑證(`ca.pem`)和 Wi-Fi。
+描述檔由 `client/build-kit.sh`(`client/make-mobileconfig.py`)產生，見[用戶端一鍵設定檔](#用戶端一鍵設定檔)。內含兩個項目：憑證(`ca.pem`)和 Wi-Fi。
 
 Wi-Fi 項目裡的 `EAPClientConfiguration`:
 
@@ -215,7 +215,6 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 - 設了 `TLSTrustedServerNames` 後，憑證不符會直接失敗，不會問使用者要不要信任。
 - 不要加 `TLSAllowTrustExceptions`。
 - 同一份描述檔可以給所有人用。裡面沒有帳號密碼，但有 SSID,不要放進公開的 repo。
-- Wi-Fi 項目裡關閉私人 Wi-Fi 位址(路由器有 MAC 白名單時)。
 
 參考:[EAPClientConfiguration](https://developer.apple.com/documentation/devicemanagement/wifi/eapclientconfiguration-data.dictionary)、[iPhone 安裝描述檔](https://support.apple.com/guide/iphone/iph6c493b19/ios)、[Mac 安裝描述檔](https://support.apple.com/guide/mac-help/mh35561/mac)。
 
@@ -243,13 +242,9 @@ CONNECT.md 各系統步驟的參考:
 - 手機預設用隨機 MAC,會擋到正常使用者。
 - 名單要在路由器另外維護。誰能連，改由 LDAP 群組決定。
 
-順序(**最後才關白名單**):
+目前所有頻段(含訪客網路)都只用 Enterprise,白名單已關閉。
 
-1. 先改一個頻段，Android、iOS、Windows、Linux 各測一台。
-2. 再改其他頻段，通知使用者。
-3. 確認所有頻段都不再用共用密碼，才關閉白名單。
-
-還有頻段用共用密碼時先關白名單，知道密碼的人就都能連。備用網路也算，要另外換一組只有管理員知道的密碼。
+以後如果又加了用共用密碼的網路，不能只靠關掉白名單：知道密碼的人就都能連，密碼要只有管理員知道。
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 
