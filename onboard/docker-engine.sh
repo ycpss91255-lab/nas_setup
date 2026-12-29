@@ -119,6 +119,8 @@ check_main() {
     return "$fail"
 }
 
+[ $# -le 1 ] || die "不認得的參數:$2(請看 --help)"
+
 case "${1:-}" in
     here)  here_main ;;
     upgrade) upgrade_main ;;
