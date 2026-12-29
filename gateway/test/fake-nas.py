@@ -34,10 +34,19 @@ def request(method, url, body):
     if action == "combo":
         assert method == "POST"
         Path("put").write_text(body)
-        lease = str(json.loads(body)["dhcpd"]["dhcp_leaseTime"])
+        payload = json.loads(body)
+        with open("writes", "a") as output:
+            print(body, file=output)
+        if payload["interface_setting"]:
+            Path("gateway").write_text(payload["interface_setting"]["gw"])
+        lease = str(payload["dhcpd"]["dhcp_leaseTime"])
+        router = payload["dhcpd"]["dhcp_gateway"]
         for name in ("nm_dhcpd.conf", "dhcpd_eth0.conf"):
             file = Path(name)
             data = file.read_text().replace("86400", lease)
+            for ip in ("192.0.2.1", "192.0.2.4"):
+                for prefix in ("option_routers = ", "routers "):
+                    data = data.replace(prefix + ip, prefix + router)
             if mode == "key":
                 data = data.replace("keep", "lost")
             if mode == "reservation":

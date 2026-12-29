@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
 set -eu
 echo "$*" >> "$T/ssh.log"
+gw=192.0.2.1
+if [ -f "$T/gateway" ]; then gw=$(cat "$T/gateway"); fi
 case "${!#}" in
+    sudo*)
+        read -r pw
+        [ "$pw" = "$(cat "$T/pw")" ]
+        case "${!#}" in
+            *"cat /share/dns/hosts") cat "$T/hosts" ;;
+            *"sha256sum"*) echo "${!#}" | tail -1 | awk '{print $NF}' | base64 -d > "$T/hosts" ;;
+            *"systemd-run"*|*"jump-gateway.sh"*|*"corp_routes.py"*) echo OK ;;
+            *) exit 2 ;;
+        esac ;;
+    'ip -4 route show default') echo "default via $gw dev eth0" ;;
+    curl*) echo OK ;;
     'cat /etc/config/nm_dhcpd.conf') cat "$T/nm_dhcpd.conf" ;;
-    'cat /etc/config/nm.conf') echo '[interface0]'; echo 'default_gateway = 192.0.2.1' ;;
+    'cat /etc/config/nm.conf') echo '[interface0]'; printf 'ifname=eth0\nip=192.0.2.2\nsubnet_mask=255.255.255.0\ndomain_name_server4_1=192.0.2.3\ndomain_name_server4_2=\nmtu=1500\nspeed=auto\ndefault_gateway=%s\n' "$gw" ;;
     'cat /etc/dhcp/dhcpd_eth0.conf') cat "$T/dhcpd_eth0.conf" ;;
-    'ip route'|'ip route show table 20002') echo 'default via 192.0.2.1 dev eth0' ;;
+    'ip route'|'ip route show table 20002') echo "default via $gw dev eth0" ;;
     'ip rule') echo 'from 192.0.2.2 lookup 20002' ;;
     'cat /var/lib/dhcpd/eth0.pid') echo 123 ;;
     'cat /proc/123/cmdline') [ ! -e "$T/down" ] && echo '/usr/sbin/dhcpd -cf /etc/dhcp/dhcpd_eth0.conf' ;;

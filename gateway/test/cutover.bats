@@ -150,3 +150,42 @@ invoke() {
     grep -q 7200 nm_dhcpd.conf
     [ "$(grep -c /proc/123/cmdline ssh.log)" = 2 ]
 }
+
+full_config() {
+    sed -n '/^GW=/,$p' "$BATS_TEST_DIRNAME/../cutover.conf.example" >> conf
+    printf 'HOSTS_LIST=%s/list\nSUDO_PW_FILE=%s/pw\n' "$T" "$T" >> conf
+    echo 'node node.example.net' > list
+    printf '192.0.2.1 jump gw\n192.0.2.4 sim\n' > hosts
+}
+
+@test "切換和離線還原各登入一次，完整帶入 NAS 介面並保留租期" {
+    full_config
+    invoke cutover --yes
+    [ "$status" = 0 ]
+    [ "$(grep -c authLogin calls)" = 1 ]
+    [ "$(grep -c authLogout calls)" = 1 ]
+    jq -es 'length==2 and .[0].interface_setting=={} and .[0].dhcpd==.[1].dhcpd and
+        .[0].dhcpd.dhcp_leaseTime==86400 and .[0].dhcpd.dhcp_gateway=="192.0.2.4" and
+        .[1].interface_setting=={dhcp_interface:"eth0",interface:"eth0",ip:"192.0.2.2",mask:"255.255.255.0",
+        dns1:"192.0.2.3",dns2:"",dns_type:1,gw:"192.0.2.4",ip4_type:"STATIC",mtu:"1500",speed:"auto"}' writes
+    grep -q 'sim gw' hosts
+    grep -q 'jump-gateway.sh strict' ssh.log
+    grep -q 'jump-gateway.sh confirm' ssh.log
+    rm ssh.log
+    invoke rollback
+    [ "$status" = 0 ]
+    [ "$(grep -c authLogin calls)" = 2 ]
+    [ "$(grep -c authLogout calls)" = 2 ]
+    [ "$(cat gateway)" = 192.0.2.1 ]
+    grep -q 'jump gw' hosts
+    grep -q 'option_routers = 192.0.2.1' nm_dhcpd.conf
+    ! grep -Eq 'curl|corp_routes|pw\+xyz' ssh.log
+}
+
+@test "sudo 密碼空白時連線前停止" {
+    full_config
+    : > pw
+    invoke cutover --yes
+    [ "$status" != 0 ]
+    [ ! -e ssh.log ]
+}
