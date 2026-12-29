@@ -14,7 +14,7 @@ setup() {
     chmod 600 "$T/src/keys/usb-backup.key"
     echo other > "$T/src/keys/other"
 }
-run() { NOW="$1" sh "$S" --src "$T/src" --dest "$T/usb/nas-backup" --key "$T/src/keys/usb-backup.key" "${@:2}"; }
+run() { NOW="$1" bash "$S" --src "$T/src" --dest "$T/usb/nas-backup" --key "$T/src/keys/usb-backup.key" "${@:2}"; }
 
 setup
 run 20261223 >/dev/null 2>&1
@@ -69,11 +69,54 @@ run 20261223 >/dev/null 2>&1; RC=$?
 check "金鑰權限不是 600 時失敗" "1" "$RC"
 
 setup
-sh "$S" --init-key "$T/new.key" >/dev/null 2>&1
+bash "$S" --init-key "$T/new.key" >/dev/null 2>&1
 check "--init-key 建立 600 金鑰" "600" "$(stat -c %a "$T/new.key" 2>/dev/null)"
 check "--init-key 金鑰長度足夠" "yes" "$([ "$(wc -c < "$T/new.key")" -ge 32 ] && echo yes || echo no)"
-sh "$S" --init-key "$T/new.key" >/dev/null 2>&1; RC=$?
+bash "$S" --init-key "$T/new.key" >/dev/null 2>&1; RC=$?
 check "--init-key 不覆蓋既有金鑰" "1" "$RC"
+
+listen() {
+    rm -f "$T/port" "$T/recv"
+    python3 -c '
+import socket,sys
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(5)
+open(sys.argv[1],"w").write(str(s.getsockname()[1]))
+out=open(sys.argv[2],"ab",buffering=0)
+while True:
+    c,_=s.accept()
+    while True:
+        d=c.recv(4096)
+        if not d: break
+        out.write(d)
+    c.close()
+' "$T/port" "$T/recv" &
+    LPID=$!
+    for _ in $(seq 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+}
+waitrecv() { for _ in $(seq 30); do grep -q "$1" "$T/recv" 2>/dev/null && break; sleep 0.1; done; }
+
+setup
+listen
+run 20261223 --syslog-host 127.0.0.1 --syslog-port "$(cat "$T/port")" >/dev/null 2>&1; RC=$?
+waitrecv 完成
+check "--syslog-host 時成功" "0" "$RC"
+check "--syslog-host 用 TCP 送完成紀錄" "yes" "$(grep -Eq '^<13>[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} [^ ]+ nas-backup-usb: 完成 ' "$T/recv" 2>/dev/null && echo yes || echo no)"
+rmdir "$T/usb/nas-backup/weekly" 2>/dev/null
+rm -rf "$T/usb"
+run 20261224 --syslog-host 127.0.0.1 --syslog-port "$(cat "$T/port")" >/dev/null 2>&1
+waitrecv error
+check "失敗時以 user.err 送出" "yes" "$(grep -Eq '^<11>.* nas-backup-usb: error: ' "$T/recv" 2>/dev/null && echo yes || echo no)"
+kill "$LPID" 2>/dev/null; wait "$LPID" 2>/dev/null
+
+setup
+ERR=$(run 20261223 --syslog-host 127.0.0.1 --syslog-port 1 2>&1 >/dev/null); RC=$?
+check "syslog 連不上時備份照常完成" "0" "$RC"
+check "syslog 連不上時 stderr 有警告" "yes" "$(printf '%s' "$ERR" | grep -q syslog && echo yes || echo no)"
+check "syslog 連不上時仍產生備份" "yes" "$([ -f "$T/usb/nas-backup/daily/nas-backup-20261223.tar.gz.enc" ] && echo yes || echo no)"
+
+setup
+run 20261223 --syslog-host 127.0.0.1 --syslog-port abc >/dev/null 2>&1; RC=$?
+check "--syslog-port 不是數字時報錯" "2" "$RC"
 
 setup
 run 20261223 --bogus >/dev/null 2>&1; RC=$?
