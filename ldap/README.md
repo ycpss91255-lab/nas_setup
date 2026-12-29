@@ -341,11 +341,13 @@ bash init-nas-home.sh --config <站點設定檔> --user <帳號>     # 可重複
 bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設定檔
 ```
 
-- NAS 與查詢帳號從站點設定檔(和 `onboard.sh` 用的同一份,格式見 [onboard.conf.example](../onboard/onboard.conf.example))的 `NAS`、`SCAN_USER` 讀;沒給 `--config` 但 `onboard/onboard.conf` 存在就讀它。命令列的 `--nas`、`--bind-user` 優先;都沒有時查詢帳號是 `ldap-reader`
+- ssh 目標與查詢帳號從站點設定檔(和 `onboard.sh` 用的同一份,格式見 [onboard.conf.example](../onboard/onboard.conf.example))的 `NAS_SSH`、`SCAN_USER` 讀;沒給 `--config` 但 `onboard/onboard.conf` 存在就讀它。設定檔的 `NAS` 是給節點連 LDAP/NFS 的位址,不拿來 ssh。命令列的 `--nas`、`--bind-user` 優先;都沒有時查詢帳號是 `ldap-reader`,沒有 ssh 目標就停止
 - 透過 SSH 登入 NAS(要能執行 docker 的管理員帳號),用查詢帳號在 NAS 本機的 LDAP 查出 uid、gid;查詢帳號密碼執行時輸入,或 `--bind-pw-file <檔案>`,只經由 SSH 的標準輸入傳到 NAS 的 600 暫存檔,用完刪除
-- 在 NAS 上跑一次性容器(`--rm --network none`,只掛 `homes`,映像預設 `python:3.13-alpine`,NAS 上要已經有),由 [`nas-mkhome.py`](nas-mkhome.py) 以 root 建立家目錄
+- 在 NAS 上跑一次性容器(`--rm --pull=never --network none`,只掛 `homes`,映像預設 `python:3.13-alpine`,NAS 上要已經有,不會自動下載),由 [`nas-mkhome.py`](nas-mkhome.py) 以 root 建立家目錄
 - 家目錄:擁有者是該帳號、群組是它的主要群組、`770`,ACL 與 default ACL 都是 `user::rwx user:<uid>:rwx group::--- group:0:rwx mask::rwx other::---`,也就是 NAS 自己建的樣子再把 `group::` 收緊
-- 已經存在(包含同名的檔案或連結)就不動,可以重複執行;LDAP 查不到的帳號列為失敗,其他照做
+- 已經存在(包含同名的檔案或連結)就不動,可以重複執行;擁有者不是該帳號時印警告。LDAP 查不到、不只一筆或大小寫不同的帳號列為失敗,其他照做
+- 建立過程以 root 擁有、700 開始,先設好 ACL 才交給該帳號;中途失敗會把這次建的空目錄刪掉
+- `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
 帳號之後第一次登入 NAS 時(實測過):NAS 保留這個目錄(擁有者、權限、內容不變,不會另外建),補上 `.Qsync`、`Qsync` 連結與資源回收筒,但會把 `group::` 改回 `rwx`(default 不變),所以仍要靠 [fix-homes](#fix-homes) 定期收緊。

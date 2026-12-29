@@ -69,8 +69,10 @@ def acl(uid):
 
 def make(hfd, name, uid, gid):
     try:
-        os.lstat(name, dir_fd=hfd)
+        st = os.lstat(name, dir_fd=hfd)
         print("exists %s" % name)
+        if st.st_uid != uid:
+            print("警告:%s 的擁有者是 %d,不是 %d" % (name, st.st_uid, uid))
         return True
     except FileNotFoundError:
         pass

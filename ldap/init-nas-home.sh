@@ -23,9 +23,9 @@ usage() {
 已經有家目錄的帳號不動,可以重複執行。
 
 選項
-  --config FILE         站點設定檔(格式同 onboard/onboard.conf.example),讀 NAS 與 SCAN_USER;
+  --config FILE         站點設定檔(格式同 onboard/onboard.conf.example),讀 NAS_SSH 與 SCAN_USER;
                         沒給時有 onboard/onboard.conf 就讀它
-  --nas HOST            NAS 的 ssh 名稱或位址(優先於設定檔的 NAS)
+  --nas HOST            NAS 的 ssh 名稱(要能執行 docker 的帳號,優先於設定檔的 NAS_SSH)
   --user NAME           LDAP 帳號,可重複或用逗號 a,b,c
   --entry NAME:UID:GID  直接給 uid/gid,不查 LDAP、不問密碼(給其他腳本呼叫),可重複
   --bind-user NAME      查詢用的 LDAP 帳號(優先於設定檔的 SCAN_USER,都沒有就是 ldap-reader)
@@ -63,11 +63,11 @@ if [ -z "$CONFIG" ] && [ -f "$SELF_DIR/../onboard/onboard.conf" ]; then
 fi
 if [ -n "$CONFIG" ]; then
     [ -r "$CONFIG" ] || die "讀不到設定檔 $CONFIG"
-    [ -n "$NAS" ] || NAS="$(conf_get NAS)"
+    [ -n "$NAS" ] || NAS="$(conf_get NAS_SSH)"
     [ -n "$BIND_USER" ] || BIND_USER="$(conf_get SCAN_USER)"
 fi
 [ -n "$NAS" ] || NAS="$CFG_NAS"
-[ -n "$NAS" ] || die "要給 --nas"
+[ -n "$NAS" ] || die "要給 --nas,或在設定檔寫 NAS_SSH(NAS 的 ssh 名稱)"
 [[ "$NAS" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "NAS 位址不正確:$NAS"
 [ -n "$BIND_USER" ] || BIND_USER="$CFG_BIND_USER"
 valid_name "$BIND_USER" || die "查詢帳號名稱不正確:$BIND_USER"
@@ -106,7 +106,10 @@ if [ ${#USERS[@]} -gt 0 ]; then
         pw="$(head -n1 "$PW_FILE" | tr -d '\r\n')"
     else
         [ -t 0 ] || die "需要互動式終端機,或用 --bind-pw-file"
-        read -rsp "${BIND_USER} 的密碼:" pw; echo
+        [ -t 1 ] && printf '\e[?1004l'
+        while read -r -t 0.05 -n 4096 _t 2>/dev/null; do :; done
+        IFS= read -rsp "${BIND_USER} 的密碼:" pw; echo
+        pw="${pw//$'\e[I'/}"; pw="${pw//$'\e[O'/}"
     fi
     [ -n "$pw" ] || die "查詢帳號密碼是空的"
 
@@ -156,7 +159,7 @@ D=$(command -v docker 2>/dev/null || true)
 H=$(readlink -f /share/homes)
 [ -d "$H" ] || { echo "找不到 /share/homes" >&2; exit 5; }
 img=$1; shift
-exec "$D" run -i --rm --network none -v "$H:/h" "$img" python3 - --homes /h "$@"'
+exec "$D" run -i --rm --pull=never --network none -v "$H:/h" "$img" python3 - --homes /h "$@"'
     log "在 ${NAS} 建立家目錄"
     out="$(ssh -T "$NAS" "sh -c '$CREATE' create $IMAGE ${entries[*]}" < "$MKHOME")" || rc=$?
     [ -z "$out" ] || printf '%s\n' "$out"
