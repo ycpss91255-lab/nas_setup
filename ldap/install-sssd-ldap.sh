@@ -633,6 +633,7 @@ install_tool() {
 # in (through an askpass helper reading a 600 file, so it is never on a
 # command line), every later ssh/scp reuses that connection.
 deploy_cleanup() {
+    trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "${!T_RDIR[@]}"; do drop_rdir "$s"; done

@@ -234,6 +234,7 @@ confirm_deleted_on_nas() {
 
 # --- remote (password SSH) ---------------------------------------------------
 cleanup() {
+    trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1; done
