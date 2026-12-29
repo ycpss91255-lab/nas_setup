@@ -1178,3 +1178,33 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"金鑰不同"*"~/.ssh/key/lab-admin"* ]]
 }
+
+@test "add-host:EXCLUDE 有前導零時自動挑號與 --dry-run 都跳過被排除的號碼" {
+    sed -i 's/^EXCLUDE=.*/EXCLUDE=003, 046/' "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"192.0.2.47"* ]]
+    [[ "$output" != *"192.0.2.46"* ]]
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '"IP_address": *"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
+}
+
+@test "add-host:EXCLUDE 有超出 1~254 的號碼就停" {
+    sed -i 's/^EXCLUDE=.*/EXCLUDE=3,300/' "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"EXCLUDE"* ]]
+}
+
+@test "add-host:第二輪等待的最後一秒才出現的結果也收得到" {
+    HWAIT=3 helper_mode
+    printf 'sleep 5.5\n' > "$T/qs-hook"
+    run ahh add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"DHCP 小幫手:add box-02"*"完成"* ]]
+}

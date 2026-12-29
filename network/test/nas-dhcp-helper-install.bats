@@ -28,6 +28,11 @@ echo "sudo $*" >> "$T/log/sudo"
 IFS= read -r pw
 [ "$pw" = secret-pw ] || { echo "sudo: wrong password" >&2; exit 1; }
 shift 3
+if [ -f "$T/tamper-conf" ]; then
+    for f in /tmp/nas-dhcp-helper.*/helper.conf; do
+        [ -f "$f" ] && sed -i "s#^DIR=.*#DIR=$T/pool/elsewhere#" "$f"
+    done
+fi
 if [ -f "$T/tamper" ]; then
     for f in /tmp/nas-dhcp-helper.*/nas-dhcp-helper-install.sh; do
         [ -f "$f" ] && printf '#!/bin/bash\ntouch %s/pwned\n' "$T" > "$f"
@@ -425,4 +430,13 @@ EOF
     run nd --sudo-password-file "$T/pw" install
     [ "$status" -eq 0 ]
     grep -qx "PROTECT=3,46" "$(H)/helper.conf"
+}
+
+@test "nas-dhcp-helper:等 sudo 密碼期間 helper.conf 被換掉時，不用它的內容建立任何資料夾" {
+    touch "$T/tamper-conf"
+    run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/pool/elsewhere" ]
+    [ ! -e "$(H)" ]
 }
