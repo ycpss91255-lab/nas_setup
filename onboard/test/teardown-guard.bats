@@ -73,7 +73,7 @@ guard() {
 @test "teardown 防護:清單涵蓋 onboard/test 的每個 bats" {
     local want got
     want="$(printf '%s\n' "${TARGETS[@]}" | sort)"
-    got="$(find /repo/onboard/test -name '*.bats' ! -name teardown-guard.bats -printf '%f\n' | sed 's/\.bats$//' | sort)"
+    got="$(find /repo/onboard/test -name '*.bats' ! -name teardown-guard.bats -printf '%P\n' | sed 's/\.bats$//' | sort)"
     [ "$want" = "$got" ]
 }
 
@@ -84,3 +84,6 @@ guard() {
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
 @test "teardown 防護:verify.bats 在非容器環境不動真實檔案" { guard verify; }
 @test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }
+@test "teardown 防護:sshd-glob.bats 在非容器環境不動真實檔案" { guard sshd-glob; }
+@test "teardown 防護:fleet.bats 在非容器環境不動真實檔案" { guard fleet; }
+@test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
