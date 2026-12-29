@@ -22,7 +22,7 @@
 | `Corefile.example` | `Corefile` | DNS 規則 | 換網段或閘道 |
 | `reverse.db.example` | `reverse.db` | 反查區域的 SOA(沒有任何紀錄) | 換網段 |
 | `compose.yaml` | 不用放，建立應用程式時上傳 | 容器設定與版本 | 升級 |
-| `set-upstream.sh` | 不用放，在 NAS 上執行 | 換上游 DNS 並重新啟動容器 | 上游 DNS 變了(例如換對外線路) |
+| `set-upstream.sh` | NAS 上任一管理員可讀的位置(不要放進 `Container/dns`) 換上游 DNS 並重新啟動容器 | 上游 DNS 變了(例如換對外線路) |
 
 `Corefile` 裡四個不明顯的設定:
 
@@ -62,14 +62,14 @@
 
 先決條件:NAS 已經是固定 IP。
 
-1. File Station:在 `Container` 建立 `dns` 資料夾，權限設成管理員可讀寫、其他人唯讀。容器用一般使用者(映像檔預設的 UID 65532)執行，**兩個檔案都要讓其他人可讀**。只改 `dns` 這個子資料夾，**不要放寬上層 `Container` 的權限**,裡面有其他服務的密碼和金鑰。`lab.hosts` 讀不到時沒有任何錯誤訊息：改了不生效，重新啟動後實驗室名稱全部查不到。
+1. File Station:在 `Container` 建立 `dns` 資料夾，權限設成管理員可讀寫、其他人唯讀。容器用一般使用者(映像檔預設的 UID 65532)執行，**三個設定檔都要讓其他人可讀**。只改 `dns` 這個子資料夾，**不要放寬上層 `Container` 的權限**,裡面有其他服務的密碼和金鑰。`lab.hosts` 讀不到時沒有任何錯誤訊息：改了不生效，重新啟動後實驗室名稱全部查不到。
 2. 放入 `Corefile`、`lab.hosts`、`reverse.db`(三個都要讓其他人可讀)。用範例的話要改:
-   - `bind`:NAS 的 IP。兩段都要改。
+   - `bind`:NAS 的 IP。三段都要改，漏一段容器會起不來。
    - `corp.example` 與它的 `forward`:公司網域和公司側 DNS 的 IP(沒有公司網域就整段刪掉)。
    - `.` 那段的 `forward`:上游 DNS 的 IP,可以多台(用空白隔開)。先確認上游的上游 DNS 不是 NAS。
    - `2.0.192.in-addr.arpa`:網段前三碼倒過來寫，例如 `192.0.2.x` 是 `2.0.192`。`Corefile` 兩處和 `reverse.db` 的 `$ORIGIN` 都要改。
    - `reverse.db` 的 `nas.lab.internal`:NAS 在 `lab.hosts` 的名稱。
-3. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。
+3. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。NAS 能連 registry 時照原樣上傳;映像檔是離線匯入的話，把 `image` 的 `@sha256:…` 拿掉只留 tag,並照[升級](#維護)的方式確認映像檔 ID。
 4. 在別台機器確認，兩個都要有 IP。第一個換成 `lab.hosts` 裡一定存在的名稱:
 
    ```sh
@@ -99,7 +99,7 @@
 
 ## 換上游 DNS
 
-上游 DNS 只寫在 `Corefile` 的 `.` 區塊的 `forward` 一行。換對外線路等原因要換時，用 SSH 登入 NAS,執行(位址換成新的上游，多台用空白隔開):
+上游 DNS 只寫在 `Corefile` 的 `.` 區塊的 `forward` 一行。換對外線路等原因要換時，先把 [`set-upstream.sh`](set-upstream.sh) 放到 NAS(見[檔案](#檔案)),用 SSH 登入 NAS,在放腳本的資料夾執行(位址換成新的上游，多台用空白隔開):
 
 ```sh
 sh set-upstream.sh --upstream "198.51.100.53 203.0.113.53" --dry-run
@@ -107,8 +107,8 @@ sh set-upstream.sh --upstream "198.51.100.53 203.0.113.53"
 ```
 
 - 預設改 `/share/Container/dns/Corefile`、重新啟動 `dns` 容器(`--corefile`、`--container` 可以改)。實驗室名稱與公司網域的區塊不動。
-- 改之前留 `Corefile.bak-<日期-時間>`,權限不變;位址格式不對、`.` 區塊的 `forward` 不是剛好一行時停下，不改檔。上游已經是這個值時不改也不重啟。
-- 重新啟動後確認容器在跑。重新啟動期間(幾秒)所有名稱都查不到。
+- 改之前留 `Corefile.bak-<日期-時間>-<亂碼>`,新檔整份寫好才換上去，權限不變;位址格式不對(含前導零)、`.` 區塊的 `forward` 不是剛好一行時停下，不改檔。上游已經是這個值時不改也不重啟。
+- 重新啟動後確認容器在跑、沒有反覆重啟;不是的話會印出備份路徑並以錯誤結束。重新啟動期間(幾秒)所有名稱都查不到。
 - 改完在別台機器 `dig +short @<NAS_IP> example.com` 確認，並把同樣的改動補到私有 repo 的 `Corefile`。
 - 還原:把備份複製回 `Corefile`,在 Container Station 重新啟動 `dns`。
 
