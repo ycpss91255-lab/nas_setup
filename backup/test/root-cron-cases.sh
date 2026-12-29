@@ -32,28 +32,44 @@ mkfake() {
 echo "docker $*" >> "$CALLS"
 [ "$1" = run ] || exit 0
 shift
-links=()
 envs=()
+inner=""
+srcd=$(mktemp -d)
 while [ $# -gt 0 ]; do
     case "$1" in
         --rm|-i) shift ;;
         --network|--user|-u) shift 2 ;;
-        -v) src=${2%%:*}; rest=${2#*:}; dst=${rest%%:*}; mkdir -p "$(dirname "$dst")"; rm -rf "$dst"; ln -s "$src" "$dst"; links+=("$dst"); shift 2 ;;
+        -v)
+            src=${2%%:*}; rest=${2#*:}; dst=${rest%%:*}
+            [ -e "$src" ] || mkdir -p "$src"
+            case "$dst" in
+                /nrc-inner.sh) inner=$src ;;
+                /nb) envs+=("NB=$src") ;;
+                /cfg/crontab) envs+=("CFG=$src") ;;
+                /spool) envs+=("SPOOLD=$src") ;;
+                /usb) envs+=("USBD=$src") ;;
+                /restore) envs+=("RESTORE=$src") ;;
+                /p) envs+=("PD=$src") ;;
+                /src/*) cp "$src" "$srcd/${dst#/src/}"; envs+=("SRCD=$srcd") ;;
+                *) echo "fake docker: 不認得的掛載 $dst" >&2; exit 99 ;;
+            esac
+            shift 2 ;;
         -e) envs+=("$2"); shift 2 ;;
         -*) shift ;;
         *) break ;;
     esac
 done
 shift
-[ "${1:-}" = sh ] && { shift; set -- busybox sh "$@"; }
+[ "${1:-}" = sh ] && [ "${2:-}" = /nrc-inner.sh ] && { shift 2; set -- busybox sh "$inner" "$@"; }
 env "${envs[@]}" "$@"
 rc=$?
-rm -f "${links[@]}"
+rm -rf "$srcd"
 exit $rc
 EOF
     cat > "$B/bin/ps" <<'EOF'
 #!/bin/sh
 echo "  PID USER       VSZ STAT COMMAND"
+[ -n "${MANY_PROCS:-}" ] && seq 1 20000 | sed 's/$/ admin 100 S \/bin\/sleep 1000/'
 [ -n "${NO_CROND:-}" ] || echo "17316 admin     10920 S   /usr/sbin/crond -d 9 -c /tmp/cron/crontabs"
 EOF
     chmod 755 "$B/bin/docker" "$B/bin/ps"
@@ -142,7 +158,7 @@ check "deploy usb-backup 成功" "0" "$RC"
 UB="$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
 check "usb 腳本與 repo 相同" "$(sha256sum < $R/backup/nas-backup-to-usb.sh)" "$(sha256sum < "$UB" 2>/dev/null)"
 check "usb 腳本 root 擁有 755" "755 0:0" "$(stat -c '%a %u:%g' "$UB" 2>/dev/null)"
-check "crontab 有 usb-backup 一行" "30 2 * * * /bin/bash $UB --dest $B/usb/nas-backup --syslog-host 192.0.2.10 >/dev/null 2>&1" "$(grep -F nas-backup-to-usb.sh "$B/etc/crontab")"
+check "crontab 有 usb-backup 一行" "30 2 * * * /bin/bash $UB --dest $B/usb/nas-backup --src $B/share/nas-backup --key $B/key --syslog-host 192.0.2.10 >/dev/null 2>&1" "$(grep -F nas-backup-to-usb.sh "$B/etc/crontab")"
 
 mkfake
 echo old > "$B/share/nas-backup/scripts/fix-homes.sh"
@@ -211,6 +227,9 @@ chown 1000:100 "$B/share/nas-backup/scripts"
 OUT=$(nrc status 2>&1); RC=$?
 check "scripts 資料夾擁有者不是 root 時 status 失敗" "1" "$RC"
 chown 0:0 "$B/share/nas-backup/scripts"
+
+OUT=$(MANY_PROCS=1 nrc status 2>&1); RC=$?
+check "行程很多時仍找得到 crond" "0" "$RC"
 
 OUT=$(NO_CROND=1 nrc status 2>&1); RC=$?
 check "crond 沒在跑時 status 失敗" "1" "$RC"
@@ -289,7 +308,7 @@ cp "$B/etc/crontab" "$B/spool/admin"
 nrc deploy fix-homes >/dev/null 2>&1
 check "實際路徑寫的舊排程也被取代" "1" "$(grep -c 'fix-homes.sh' "$B/etc/crontab")"
 OUT=$(nrc status 2>&1)
-hasnt "實際路徑取代後 status 沒有排程 NG" "$(echo "$OUT" | grep NG | grep 排程)" "NG"
+hasnt "實際路徑取代後 status 沒有排程 NG" "$(echo "$OUT" | grep NG | grep "fix-homes.sh 排程")" "NG"
 
 mkfake
 printf '0 9 * * * /bin/true\n' > "$B/orig"

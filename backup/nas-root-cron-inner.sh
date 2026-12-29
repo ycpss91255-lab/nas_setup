@@ -3,22 +3,43 @@ set -eu
 NB=${NB:-/nb}
 CFG=${CFG:-/cfg/crontab}
 SPOOLD=${SPOOLD:-/spool}
+SRCD=${SRCD:-/src}
+USBD=${USBD:-/usb}
+RESTORE=${RESTORE:-/restore}
+PD=${PD:-/p}
 TS=${TS:-$(date +%Y%m%d-%H%M%S)}
+MARK=${MARK:-}
+RMARK=${RMARK:-$MARK}
 BK="$NB/root-cron-backup"
 SD="$NB/scripts"
+FLAG=.nas-root-cron-restore
 
 acl_min() {
     python3 - "$@" <<'PY'
-import os, struct, sys
-for p in sys.argv[1:]:
-    m = os.stat(p).st_mode & 0o777
+import os, stat, struct, sys
+def fix(p):
+    st = os.lstat(p)
+    if stat.S_ISLNK(st.st_mode):
+        return
+    m = st.st_mode & 0o777
     ents = ((1, (m >> 6) & 7), (4, (m >> 3) & 7), (0x20, m & 7))
-    os.setxattr(p, "system.posix_acl_access", struct.pack("<I", 2) + b"".join(struct.pack("<HHI", t, v, 0xffffffff) for t, v in ents))
-    if os.path.isdir(p):
+    os.setxattr(p, "system.posix_acl_access", struct.pack("<I", 2) + b"".join(struct.pack("<HHI", t, v, 0xffffffff) for t, v in ents), follow_symlinks=False)
+    if stat.S_ISDIR(st.st_mode):
         try:
-            os.removexattr(p, "system.posix_acl_default")
-        except OSError:
-            pass
+            os.removexattr(p, "system.posix_acl_default", follow_symlinks=False)
+        except OSError as e:
+            if e.errno not in (61, 95):
+                raise
+args = sys.argv[1:]
+rec = args and args[0] == "-R"
+if rec:
+    args = args[1:]
+for a in args:
+    fix(a)
+    if rec and os.path.isdir(a) and not os.path.islink(a):
+        for root, dirs, files in os.walk(a):
+            for n in dirs + files:
+                fix(os.path.join(root, n))
 PY
 }
 
@@ -29,37 +50,56 @@ p = sys.argv[1]
 bad = []
 for a in ("system.posix_acl_access", "system.posix_acl_default"):
     try:
-        b = os.getxattr(p, a)
-    except OSError:
+        b = os.getxattr(p, a, follow_symlinks=False)
+    except OSError as e:
+        if e.errno in (61, 95):
+            continue
+        bad.append("讀不到 ACL(%s)" % e.strerror)
+        continue
+    if a.endswith("default"):
+        bad.append("default")
         continue
     for i in range(4, len(b), 8):
         t, v, q = struct.unpack("<HHI", b[i:i + 8])
-        if a.endswith("default"):
-            bad.append("default")
-            break
         if t in (2, 8) and v & 2:
             bad.append("%s:%d:w" % ("user" if t == 2 else "group", q))
 print(" ".join(bad))
 PY
 }
 
-backup_cron() {
+mkbk() {
     mkdir -p "$BK"
     chown 0:0 "$BK"
     chmod 700 "$BK"
-    cp "$CFG" "$BK/crontab.config.$TS"
-    [ -f "$SPOOLD/admin" ] && cp "$SPOOLD/admin" "$BK/crontab.spool.$TS"
-    chmod 600 "$BK"/crontab.*."$TS"
+    acl_min "$BK"
+}
+
+bkcopy() {
+    dst="$BK/$2"
+    n=1
+    while [ -e "$dst" ]; do dst="$BK/$2.$n"; n=$((n + 1)); done
+    cp "$1" "$dst"
+    chmod 600 "$dst"
+    acl_min "$dst"
 }
 
 fix_perms() {
-    chown 0:0 "$CFG"
+    chown 0:0 "$NB" "$CFG"
+    chmod 755 "$NB"
     chmod 644 "$CFG"
+    acl_min "$NB" "$CFG"
+    if [ -f "$SPOOLD/admin" ] && [ ! -L "$SPOOLD/admin" ]; then
+        chown 0:0 "$SPOOLD/admin"
+        chmod 600 "$SPOOLD/admin"
+        acl_min "$SPOOLD/admin"
+    fi
+    [ -L "$SD" ] && { echo "$SD 是符號連結,不處理" >&2; exit 1; }
     mkdir -p "$SD"
     chown 0:0 "$SD"
     chmod 755 "$SD"
     acl_min "$SD"
-    for f in "$SD"/* "$SD"/.[!.]*; do
+    for f in "$SD"/* "$SD"/.[!.]* "$SD"/..?*; do
+        if [ -L "$f" ]; then echo "略過符號連結 $f" >&2; continue; fi
         [ -f "$f" ] || continue
         chown 0:0 "$f"
         case "$f" in
@@ -68,23 +108,30 @@ fix_perms() {
         esac
         acl_min "$f"
     done
+    if [ -d "$BK" ] && [ ! -L "$BK" ]; then
+        chown -R 0:0 "$BK"
+        chmod 700 "$BK"
+        acl_min -R "$BK"
+    fi
 }
 
 install_script() {
     name=$1
-    src=/src/$name
+    src=$SRCD/$name
     [ -f "$src" ] || { echo "找不到 $src" >&2; exit 1; }
-    mkdir -p "$BK" "$SD"
-    chown 0:0 "$BK"
-    chmod 700 "$BK"
+    mkbk
+    if [ -L "$SD/$name" ]; then
+        echo "$SD/$name 是符號連結,不處理" >&2
+        exit 1
+    fi
     if [ -f "$SD/$name" ]; then
         if cmp -s "$src" "$SD/$name"; then
             echo "腳本不變:$name"
             return 0
         fi
-        cp "$SD/$name" "$BK/$name.$TS"
-        chmod 600 "$BK/$name.$TS"
+        bkcopy "$SD/$name" "$name.$TS"
     fi
+    rm -f "$SD/.$name.tmp"
     cp "$src" "$SD/.$name.tmp"
     chown 0:0 "$SD/.$name.tmp"
     chmod 755 "$SD/.$name.tmp"
@@ -93,17 +140,21 @@ install_script() {
     echo "已安裝腳本:$name"
 }
 
+matchawk='{ s = $0; sub(/^[ \t]+/, "", s); hit = (substr(s, 1, 1) != "#") && (index($0 " ", a " ") || index($0 " ", b " ")) }'
+
 set_cron() {
-    mark=$1
+    name=$1
     line=$2
     tmp=$(mktemp)
-    awk -v m="$mark" -v l="$line" 'index($0, m) { if (!d) { print l; d = 1 } next } { print } END { if (!d) print l }' "$CFG" > "$tmp"
+    awk -v a="$MARK$name" -v b="$RMARK$name" -v l="$line" "$matchawk"' hit { if (!d) { print l; d = 1 } next } { print } END { if (!d) print l }' "$CFG" > "$tmp"
     if cmp -s "$tmp" "$CFG" && [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then
         echo "排程不變"
         rm -f "$tmp"
         return 0
     fi
-    backup_cron
+    mkbk
+    bkcopy "$CFG" "crontab.config.$TS.$name"
+    [ -f "$SPOOLD/admin" ] && bkcopy "$SPOOLD/admin" "crontab.spool.$TS.$name"
     cat "$tmp" > "$CFG"
     rm -f "$tmp"
     cat "$CFG" > "$SPOOLD/admin"
@@ -113,70 +164,108 @@ set_cron() {
     echo "排程已更新:$line"
 }
 
+count_lines() {
+    awk -v a="$MARK$1" -v b="$RMARK$1" "$matchawk"' hit { n++ } END { print n + 0 }' "$CFG"
+}
+
 R=0
 ok() { echo "ok  $*"; }
 ng() { echo "NG  $*"; R=1; }
 
-st_file() {
-    p=$1
-    want=$2
-    got=$(stat -L -c '%a %u:%g' "$p" 2>/dev/null || echo missing)
-    if [ "$got" = "$want" ]; then ok "$p $got"; else ng "$p 是 $got,應該是 $want"; fi
-    if [ "$got" != missing ]; then
-        x=$(acl_extra "$p")
-        if [ -n "$x" ]; then ng "$p 有多餘的 ACL:$x"; fi
-    fi
+aclchk() {
+    x=$(acl_extra "$1")
+    [ -z "$x" ] || ng "$1 有多餘的 ACL:$x"
+}
+
+st_exact() {
+    if [ -L "$1" ]; then ng "$1 是符號連結"; return; fi
+    got=$(stat -c '%a %u:%g' "$1" 2>/dev/null || echo missing)
+    if [ "$got" = "$2" ]; then ok "$1 $got"; else ng "$1 是 $got,應該是 $2"; fi
+    [ "$got" = missing ] || aclchk "$1"
+}
+
+root_only() {
+    if [ -L "$1" ]; then ng "$1 是符號連結"; return; fi
+    o=$(stat -c '%u:%g %a' "$1" 2>/dev/null || echo missing)
+    case "$o" in
+        0:*\ *[0145][0145]) ok "$1 只有 root 可寫($o)" ;;
+        *) ng "$1 不是 root 擁有或其他帳號可寫($o)" ;;
+    esac
+    [ "$o" = missing ] || aclchk "$1"
+}
+
+sha_ok() {
+    d=$1 f=$2
+    [ -f "$d/$f.sha256" ] || return 1
+    [ "$(wc -l < "$d/$f.sha256")" -eq 1 ] || return 1
+    [ "$(awk '{print $2}' "$d/$f.sha256")" = "$f" ] || return 1
+    (cd "$d" && sha256sum -c "$f.sha256" >/dev/null 2>&1)
 }
 
 status() {
-    st_file "$CFG" "644 0:0"
+    root_only "$NB"
+    st_exact "$CFG" "644 0:0"
+    st_exact "$SPOOLD/admin" "600 0:0"
     if [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then ok "crontab 與 spool 相同"; else ng "crontab 與 spool 不同(crond 用的是 spool)"; fi
-    st_file "$SD" "755 0:0"
-    for f in "$SD"/* "$SD"/.[!.]*; do
-        [ -e "$f" ] || continue
-        o=$(stat -L -c '%u:%g %a' "$f")
-        case "$o" in
-            0:0\ *[0145][0145]) ;;
-            *) ng "$f 不是 root 擁有或其他帳號可寫($o)" ;;
-        esac
+    st_exact "$SD" "755 0:0"
+    for f in "$SD"/* "$SD"/.[!.]* "$SD"/..?*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        root_only "$f"
     done
     while [ $# -ge 3 ]; do
         name=$1 sha=$2 line=$3
         shift 3
-        st_file "$SD/$name" "755 0:0"
+        st_exact "$SD/$name" "755 0:0"
         got=$(sha256sum "$SD/$name" 2>/dev/null | cut -d' ' -f1)
         if [ "$got" = "$sha" ]; then ok "$name 與 repo 相同"; else ng "$name 與 repo 不同(重新 deploy)"; fi
-        n=$(grep -cF "$MARK$name" "$CFG" || true)
+        n=$(count_lines "$name")
         if [ "$n" = 1 ] && grep -qxF "$line" "$CFG"; then ok "$name 排程:$line"; else ng "$name 排程有 $n 行或內容與設定不同,應該是:$line"; fi
     done
-    if [ -d /usb ]; then
-        f=$(ls /usb/daily 2>/dev/null | grep '^nas-backup-[0-9]\{8\}\.tar\.gz\.enc$' | sort | tail -1 || true)
+    if [ -d "$USBD" ]; then
+        f=$(ls "$USBD/daily" 2>/dev/null | grep '^nas-backup-[0-9]\{8\}\.tar\.gz\.enc$' | sort | tail -1 || true)
         if [ -z "$f" ]; then
             ng "USB 上沒有每日備份"
         else
             d=$(echo "$f" | sed 's/^nas-backup-\([0-9]\{8\}\).*/\1/')
-            if [ "$d" -ge "${MIN_DAY:-0}" ]; then ok "USB 最新備份 $f"; else ng "USB 最新備份 $f 太舊(應該不早於 $MIN_DAY)"; fi
-            st_file "/usb/daily/$f" "600 0:0"
-            if (cd /usb/daily && sha256sum -c "$f.sha256" >/dev/null 2>&1); then ok "$f sha256 OK"; else ng "$f sha256 不符"; fi
+            if [ "$d" -ge "$MIN_DAY" ]; then ok "USB 最新備份 $f"; else ng "USB 最新備份 $f 太舊(應該不早於 $MIN_DAY)"; fi
+            st_exact "$USBD/daily/$f" "600 0:0"
+            if sha_ok "$USBD/daily" "$f"; then ok "$f sha256 OK"; else ng "$f sha256 不符或檢查檔不對"; fi
         fi
     fi
     exit $R
 }
 
-usb_sha() {
-    if (cd "/usb/$1" && sha256sum -c "$2.sha256" >/dev/null 2>&1); then echo "sha256 OK"; else echo "sha256 不符:$1/$2" >&2; exit 1; fi
+untar() {
+    [ -d "$RESTORE" ] || exit 1
+    : > "$RESTORE/$FLAG"
+    chmod 600 "$RESTORE/$FLAG"
+    chmod 700 "$RESTORE"
+    mkdir -m 700 "$RESTORE/data"
+    tar xzf - --numeric-owner -C "$RESTORE/data"
+    chmod 700 "$RESTORE/data"
+    acl_min -R "$RESTORE"
+    echo "還原完成:$(find "$RESTORE/data" | wc -l) 個項目"
+}
+
+rm_restore() {
+    n=$1
+    case "$n" in ''|.|..|*/*) echo "不允許的名稱:$n" >&2; exit 3 ;; esac
+    t="$PD/$n"
+    if [ -L "$t" ] || [ ! -d "$t" ]; then echo "$n 不是資料夾" >&2; exit 3; fi
+    if [ ! -f "$t/$FLAG" ] || [ -L "$t/$FLAG" ]; then echo "$n 不是 usb-restore 建的(沒有 $FLAG)" >&2; exit 3; fi
+    rm -rf "$t"
 }
 
 op=${1:-}
 [ $# -gt 0 ] && shift
 case "$op" in
-    deploy) install_script "$1"; set_cron "$MARK$1" "$2"; fix_perms ;;
+    deploy) fix_perms; install_script "$1"; set_cron "$1" "$2"; fix_perms ;;
     fix-perms) fix_perms; echo "權限已修正" ;;
     status) status "$@" ;;
-    usb-latest) ls /usb/daily 2>/dev/null | grep '^nas-backup-[0-9]\{8\}\.tar\.gz\.enc$' | sort | tail -1 ;;
-    usb-sha) usb_sha "$1" "$2" ;;
-    usb-cat) cat "/usb/$1/$2" ;;
-    untar) tar xzf - -C /restore && chmod 700 /restore && echo "還原完成:$(find /restore | wc -l) 個項目" ;;
-    rm-restore) rm -rf "/p/$1" ;;
+    usb-latest) ls "$USBD/daily" 2>/dev/null | grep '^nas-backup-[0-9]\{8\}\.tar\.gz\.enc$' | sort | tail -1 ;;
+    usb-sha) if sha_ok "$USBD/$1" "$2"; then echo "sha256 OK"; else echo "sha256 不符或檢查檔不對:$1/$2" >&2; exit 1; fi ;;
+    usb-cat) cat "$USBD/$1/$2" ;;
+    untar) untar ;;
+    rm-restore) rm_restore "$1" ;;
     *) echo "不認得的內部指令:$op" >&2; exit 2 ;;
 esac

@@ -61,9 +61,8 @@ done
 CMD=$1
 shift
 
-if [ -f "$CONFIG" ]; then
-    . "$CONFIG"
-fi
+[ -f "$CONFIG" ] || die "找不到設定檔 $CONFIG(從 nas-root-cron.env.example 複製一份)"
+. "$CONFIG"
 [ -n "${DOCKER_OPT:-}" ] && DOCKER=$DOCKER_OPT
 
 find_docker() {
@@ -75,7 +74,11 @@ find_docker() {
     [ -n "$DOCKER" ] || die "找不到 docker,用 --docker 或設定檔的 DOCKER 指定"
 }
 
-real() { readlink -f "$1" 2>/dev/null || echo "$1"; }
+real() {
+    local r
+    r=$(readlink -f "$1" 2>/dev/null) && [ -n "$r" ] || die "無法解析路徑 $1"
+    echo "$r"
+}
 
 safe() {
     case "$2" in
@@ -84,10 +87,15 @@ safe() {
 }
 
 sched() {
-    local s=$2 n
+    local s=$2 n f
     case "$s" in *[!0-9*/,\ -]*|'') die "$1 格式錯誤:$s" ;; esac
     n=$(echo "$s" | awk '{print NF}')
     [ "$n" = 5 ] || die "$1 要有 5 欄:$s"
+    set -f
+    for f in $s; do
+        echo "$f" | grep -Eq '^(\*|[0-9]+(-[0-9]+)?)(/[1-9][0-9]*)?(,(\*|[0-9]+(-[0-9]+)?)(/[1-9][0-9]*)?)*$' || die "$1 欄位格式錯誤:$f"
+    done
+    set +f
 }
 
 line_fix_homes() {
@@ -96,10 +104,13 @@ line_fix_homes() {
     safe FIX_HOMES_HOMES "$FIX_HOMES_HOMES"
     sched FIX_HOMES_SCHEDULE "$FIX_HOMES_SCHEDULE"
     local l="$FIX_HOMES_SCHEDULE /bin/bash $NAS_BACKUP/scripts/fix-homes.sh --homes $FIX_HOMES_HOMES --gid $FIX_HOMES_GID" s
+    set -f
     for s in $FIX_HOMES_SKIP; do
         safe FIX_HOMES_SKIP "$s"
+        case "$s" in -*) die "FIX_HOMES_SKIP 不能用 - 開頭:$s" ;; esac
         l="$l --skip $s"
     done
+    set +f
     echo "$l --syslog-host $SYSLOG_HOST >/dev/null 2>&1"
 }
 
@@ -108,7 +119,11 @@ line_usb_backup() {
     safe USB_DEST "$USB_DEST"
     safe SYSLOG_HOST "$SYSLOG_HOST"
     sched USB_SCHEDULE "$USB_SCHEDULE"
-    echo "$USB_SCHEDULE /bin/bash $NAS_BACKUP/scripts/nas-backup-to-usb.sh --dest $USB_DEST --syslog-host $SYSLOG_HOST >/dev/null 2>&1"
+    safe USB_KEY "$USB_KEY"
+    local x=""
+    [ "$NAS_BACKUP" = /share/nas-backup ] || x="$x --src $NAS_BACKUP"
+    [ "$USB_KEY" = /share/nas-backup/keys/usb-backup.key ] || x="$x --key $USB_KEY"
+    echo "$USB_SCHEDULE /bin/bash $NAS_BACKUP/scripts/nas-backup-to-usb.sh --dest $USB_DEST$x --syslog-host $SYSLOG_HOST >/dev/null 2>&1"
 }
 
 src_of() {
@@ -129,11 +144,18 @@ safe NAS_BACKUP "$NAS_BACKUP"
 
 crun() {
     find_docker
-    "$DOCKER" run --rm --network none -e TS="$TS" -e MARK="$NAS_BACKUP/scripts/" \
+    "$DOCKER" run --rm --network none -e TS="$TS" -e MARK="$NAS_BACKUP/scripts/" -e RMARK="$(real "$NAS_BACKUP")/scripts/" \
         -v "$INNER:/nrc-inner.sh:ro" "$@"
 }
 
+need_paths() {
+    [ -d "$(real "$NAS_BACKUP")" ] || die "找不到 $NAS_BACKUP" 1
+    [ -f "$(real "$CRONTAB")" ] || die "找不到 $CRONTAB" 1
+    [ -d "$(real "$SPOOL")" ] || die "找不到 $SPOOL" 1
+}
+
 base_mounts() {
+    need_paths
     M=(-v "$(real "$NAS_BACKUP"):/nb" -v "$(real "$CRONTAB"):/cfg/crontab" -v "$(real "$SPOOL"):/spool")
 }
 
@@ -143,8 +165,6 @@ deploy_one() {
     src=$(src_of "$job")
     name=$(file_of "$job")
     [ -f "$src" ] || die "找不到 $src"
-    [ -f "$(real "$CRONTAB")" ] || die "找不到 $CRONTAB"
-    [ -d "$(real "$SPOOL")" ] || die "找不到 $SPOOL"
     base_mounts
     echo "== deploy $job"
     crun "${M[@]}" -v "$src:/src/$name:ro" "$IMAGE" sh /nrc-inner.sh deploy "$name" "$line" || die "deploy $job 失敗" 1
@@ -172,22 +192,56 @@ cmd_deploy() {
     esac
 }
 
+ancestors_ok() {
+    local d rc=0 o acl
+    d=$(dirname "$(real "$NAS_BACKUP")")
+    while :; do
+        o=$(stat -c '%u %a' "$d" 2>/dev/null || echo missing)
+        case "$o" in
+            0\ 1[0-7][0-7][0-7]|0\ [0-7][0145][0145]) ;;
+            *) echo "NG  上層資料夾 $d 不是 root 擁有或其他帳號可寫($o)"; rc=1 ;;
+        esac
+        if command -v getfacl >/dev/null 2>&1; then
+            acl=$(getfacl -cpn "$d" 2>/dev/null | grep -E '^(user|group):[^:]+:.w' || true)
+            [ -z "$acl" ] || { echo "NG  上層資料夾 $d 有寫入 ACL:$(echo $acl)"; rc=1; }
+        fi
+        [ "$d" = / ] && break
+        d=$(dirname "$d")
+    done
+    [ "$rc" = 0 ] && echo "ok  上層資料夾都只有 root 可寫"
+    return "$rc"
+}
+
 cmd_status() {
-    local args=() j rc=0 min usbm=()
+    local args=() j rc=0 min usbm=() n=0 l
     for j in fix-homes usb-backup; do
         configured "$j" || continue
-        args+=("$(file_of "$j")" "$(sha256sum < "$(src_of "$j")" | cut -d' ' -f1)" "$("line_${j//-/_}")")
+        l=$("line_${j//-/_}") || exit 2
+        args+=("$(file_of "$j")" "$(sha256sum < "$(src_of "$j")" | cut -d' ' -f1)" "$l")
+        n=$((n + 1))
     done
-    if [ -n "$USB_DEST" ] && [ -d "$(real "$USB_DEST")" ]; then
+    [ "$n" -gt 0 ] || { echo "NG  設定檔沒有任何要檢查的項目(FIX_HOMES_GID、USB_DEST 都沒填)"; rc=1; }
+    if [ -n "$USB_DEST" ] && [ -d "$USB_DEST" ]; then
         usbm=(-v "$(real "$USB_DEST"):/usb:ro")
     elif [ -n "$USB_DEST" ]; then
         echo "NG  USB 目錄 $USB_DEST 不存在(沒有掛載?)"
         rc=1
     fi
-    min=$(date -d "@$(( $(date +%s) - USB_MAX_AGE_DAYS * 86400 ))" +%Y%m%d)
-    crun -v "$(real "$NAS_BACKUP"):/nb:ro" -v "$(real "$CRONTAB"):/cfg/crontab:ro" -v "$(real "$SPOOL"):/spool:ro" \
-        ${usbm[@]+"${usbm[@]}"} -e MIN_DAY="$min" "$IMAGE" sh /nrc-inner.sh status ${args[@]+"${args[@]}"} || rc=1
-    if ps 2>/dev/null | grep -q '[c]rond'; then echo "ok  crond 在跑"; else echo "NG  crond 沒有在跑"; rc=1; fi
+    min=$(date -d "@$(( $(date +%s) - USB_MAX_AGE_DAYS * 86400 ))" +%Y%m%d 2>/dev/null) || die "date -d 不能用,無法計算備份期限" 1
+    case "$min" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) die "無法計算備份期限" 1 ;; esac
+    if [ -d "$NAS_BACKUP" ] && [ -f "$CRONTAB" ] && [ -d "$SPOOL" ]; then
+        ancestors_ok || rc=1
+        set -o pipefail
+        crun -v "$(real "$NAS_BACKUP"):/nb:ro" -v "$(real "$CRONTAB"):/cfg/crontab:ro" -v "$(real "$SPOOL"):/spool:ro" \
+            ${usbm[@]+"${usbm[@]}"} -e MIN_DAY="$min" "$IMAGE" sh /nrc-inner.sh status ${args[@]+"${args[@]}"} \
+            | sed -e "s#/nb/#$NAS_BACKUP/#g; s#/nb #$NAS_BACKUP #g; s#/cfg/crontab#$CRONTAB#g; s#/spool/#$SPOOL/#g; s#/usb/#$USB_DEST/#g" || rc=1
+    else
+        echo "NG  找不到 $NAS_BACKUP、$CRONTAB 或 $SPOOL"
+        rc=1
+    fi
+    local procs
+    procs=$(ps 2>/dev/null || true)
+    if printf '%s\n' "$procs" | grep -E '(^|[ /])crond( |$)' >/dev/null; then echo "ok  crond 在跑"; else echo "NG  crond 沒有在跑"; rc=1; fi
     [ "$rc" = 0 ] && echo "全部正常" || echo "有問題,見上面 NG"
     exit "$rc"
 }
@@ -253,43 +307,51 @@ cmd_usb_verify() {
     echo "解密 OK:$n 筆"
 }
 
+check_target() {
+    case "$TO" in /*) ;; *) die "--to 要是絕對路徑" ;; esac
+    safe --to "$TO"
+    case "$(basename "$TO")" in .|..|'') die "--to 不能是 . 或 .." ;; esac
+    [ -L "$TO" ] && die "$TO 是符號連結"
+    local nb t
+    nb=$(real "$NAS_BACKUP")
+    PARENT=$(real "$(dirname "$TO")")
+    [ -d "$PARENT" ] || die "上層資料夾 $(dirname "$TO") 不存在"
+    t="$PARENT/$(basename "$TO")"
+    case "$t/" in "$nb"/*|"$NAS_BACKUP"/*) die "不能用 $NAS_BACKUP 或它底下的路徑" ;; esac
+    case "$nb/" in "$t"/*) die "不能用 $NAS_BACKUP 的上層" ;; esac
+    TARGET=$t
+}
+
 cmd_usb_restore() {
     parse_date_to "$@"
     [ -n "$DATE" ] || die "usb-restore 要給 --date"
     [ -n "$TO" ] || die "usb-restore 要給 --to"
-    case "$TO" in /*) ;; *) die "--to 要是絕對路徑" ;; esac
-    safe --to "$TO"
+    check_target
     [ -e "$TO" ] && die "$TO 已存在"
-    local nb parent
-    nb=$(real "$NAS_BACKUP")
-    parent=$(real "$(dirname "$TO")")
-    [ -d "$parent" ] || die "上層資料夾 $(dirname "$TO") 不存在"
-    case "$parent/" in "$nb"/*|"$NAS_BACKUP"/*) die "不能還原到 $NAS_BACKUP 底下(會被打包進下一次備份)" ;; esac
     usb_mount
     set -o pipefail
     local sub f
     read -r sub f <<<"$(pick "$DATE")" || exit 1
     [ -n "$f" ] || exit 1
     crun "${UM[@]}" "$IMAGE" sh /nrc-inner.sh usb-sha "$sub" "$f" || die "sha256 不符" 1
-    mkdir -m 700 "$TO" || die "無法建立 $TO" 1
-    if ! decrypt "$sub" "$f" | crun -i -v "$parent/$(basename "$TO"):/restore" "$IMAGE" sh /nrc-inner.sh untar; then
+    mkdir -m 700 "$TARGET" || die "無法建立 $TO" 1
+    if ! decrypt "$sub" "$f" | crun -i -v "$TARGET:/restore" "$IMAGE" sh /nrc-inner.sh untar; then
         die "還原失敗,$TO 可能不完整,用 usb-restore-clean 刪掉" 1
     fi
-    echo "已還原到 $TO(檔案屬於 root,看內容用 docker 或 usb-restore-clean 刪除)"
+    echo "已還原到 $TO/data(檔案屬於 root;看內容用 docker,用完以 usb-restore-clean 刪除)"
 }
 
 cmd_usb_restore_clean() {
     parse_date_to "$@"
     [ -n "$TO" ] || die "要給 --to"
-    case "$TO" in /*) ;; *) die "--to 要是絕對路徑" ;; esac
-    safe --to "$TO"
-    [ -d "$TO" ] || die "$TO 不存在"
-    local nb parent
-    nb=$(real "$NAS_BACKUP")
-    parent=$(real "$(dirname "$TO")")
-    case "$parent/" in "$nb"/*|"$NAS_BACKUP"/*) die "不刪 $NAS_BACKUP 底下的東西" ;; esac
-    crun -v "$parent:/p" "$IMAGE" sh /nrc-inner.sh rm-restore "$(basename "$TO")" || die "刪除失敗" 1
-    echo "已刪除 $TO"
+    check_target
+    [ -d "$TARGET" ] || die "$TO 不存在"
+    crun -v "$PARENT:/p" "$IMAGE" sh /nrc-inner.sh rm-restore "$(basename "$TARGET")"
+    case $? in
+        0) echo "已刪除 $TO" ;;
+        3) die "拒絕刪除 $TO(不是 usb-restore 建的資料夾)" ;;
+        *) die "刪除失敗" 1 ;;
+    esac
 }
 
 case "$CMD" in
