@@ -72,8 +72,8 @@ bash network/add-host.sh remove node-05
 |---|---|---|
 | NAS DHCP 保留 | `helper`:把 `add\|del 名稱 MAC IP` 一行交給 NAS 的 DHCP 小幫手，小幫手驗證後呼叫 NAS 自己的 `qs_util -A set_reserved_ips`(和網頁「保留的 IP」同一條路)。`api`:NAS 網頁的「網路與虛擬交換器 → DHCP 伺服器 → 保留的 IP」用的同一個 API(`/netmgr/api.fcgi/api/dhcpd/combo`,只帶保留這一項),由 NAS 自己改設定並重啟 dhcpd | 送出前把新的 host 區塊加進現行 dhcpd 設定的暫存副本跑 `dhcpd -t`;送出後讀回 `DHCP_CONF`,除了這一筆以外都不能變;`DHCPD_CONF` 有這台的 host 區塊、`dhcpd -t` 通過、dhcpd 還在跑 |
 | NAS DNS | `DNS_HOSTS` 依 IP 順序插入 `<IP> <名稱>.<網域>`,保留原本的權限;CoreDNS 每 10 秒自動重新載入 | 對 `DNS_SERVER` 查正解與反解 |
-| 這台電腦的 hosts | `HOSTS_FILE` 最後加一行 `<IP><Tab><前綴>.<名稱>` | `getent hosts <前綴>.<名稱>`;ssh 另外比對 `<名稱>` 和 `<SSH_PREFIX>.<名稱>` 的帳號與金鑰，不同時分別警告(金鑰不同通常是 Match 規則沒有涵蓋新名稱) |
-| 這台電腦的 ssh | `SSH_CONF` 加三處，照現有格式:名稱清單加 `Host <SSH 前綴>.<名稱>`、加 `Host <名稱>` 與 `HostKeyAlias <hosts 前綴>.<名稱>`、共用短名稱的 `Host` 行加上名稱(已被萬用字元涵蓋就不加) | `ssh -G <名稱>`、`ssh -G <SSH 前綴>.<名稱>` |
+| 這台電腦的 hosts | `HOSTS_FILE` 最後加一行 `<IP><Tab><前綴>.<名稱>` | `getent hosts <前綴>.<名稱>` |
+| 這台電腦的 ssh | `SSH_CONF` 加三處，照現有格式:名稱清單加 `Host <SSH 前綴>.<名稱>`、加 `Host <名稱>` 與 `HostKeyAlias <hosts 前綴>.<名稱>`、共用短名稱的 `Host` 行加上名稱(已被萬用字元涵蓋就不加)。共用 `Host` 行沒有 `IdentityFile` 時，金鑰由 `Match originalhost <清單> user <帳號清單>` 規則給：把名稱加進「帳號清單含共用 `Host` 行的 `User`、而且有 `IdentityFile`」的那一條規則的清單(已被萬用字元涵蓋就不加);這種規則沒有或不只一條時，寫入前停下。`remove` 時從那條清單拿掉 | `ssh -G <名稱>`、`ssh -G <SSH 前綴>.<名稱>`:帳號不同時警告，金鑰不同時驗證沒過;`remove` 後確認那條 Match 清單已經沒有這個名稱 |
 
 NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_util`)改。直接改設定檔會和 NAS 自己的狀態不同步，所以腳本與小幫手都不直接改檔。
 

@@ -289,6 +289,33 @@ def bare_indexes(lines, sp):
     return [i for i, l in enumerate(lines) if bare.match(l) and not options(lines, i)]
 
 
+MATCH_RE = re.compile(r"^Match\s+originalhost\s+(\S+)\s+user\s+(\S+)\s*$")
+
+
+def key_rule(lines, g):
+    gb = body(lines, g)
+    if any(re.match(r"^IdentityFile\s", b, re.I) for b in gb):
+        return None
+    user = [b.split(None, 1)[1] for b in gb if re.match(r"^User\s", b)][0]
+    rules = []
+    for i, l in enumerate(lines):
+        m = MATCH_RE.match(l)
+        if m and user in m.group(2).split(",") and any(re.match(r"^IdentityFile\s", b, re.I) for b in body(lines, i)):
+            rules.append(i)
+    if len(rules) != 1:
+        fail("ssh 設定的共用 Host 行沒有 IdentityFile,給 %s 金鑰的「Match originalhost ... user ...」規則應該剛好一條，找到 %d 條，請手動處理" % (user, len(rules)))
+    return rules[0]
+
+
+def rule_hosts(line):
+    return MATCH_RE.match(line).group(1).split(",")
+
+
+def set_rule_hosts(lines, r, hosts):
+    m = MATCH_RE.match(lines[r])
+    lines[r] = "Match originalhost %s user %s" % (",".join(hosts), m.group(2))
+
+
 def cmd_ssh_add(path, sp, hp, name):
     lines = read(path).splitlines()
     named = "Host %s.%s" % (sp, name)
@@ -319,6 +346,13 @@ def cmd_ssh_add(path, sp, hp, name):
     g = groups[0]
     if not any(fnmatch.fnmatchcase(name, t) for t in lines[g].split()[1:]):
         lines[g] = lines[g].rstrip() + " " + name
+    r = key_rule(lines, g)
+    if r is not None:
+        hosts = rule_hosts(lines[r])
+        if "!" + name in hosts:
+            fail("ssh 設定的 Match 規則排除了 %s,請手動處理:%s" % (name, lines[r].strip()))
+        if not any(fnmatch.fnmatchcase(name, t) for t in hosts if not t.startswith("!")):
+            set_rule_hosts(lines, r, hosts + [name])
     sys.stdout.write("\n".join(lines) + "\n")
 
 
@@ -341,6 +375,15 @@ def cmd_ssh_remove(path, sp, hp, name):
         groups = [g for g in group_lines(lines, sp, hp) if name in lines[g].split()[1:]]
         if len(groups) > 1:
             fail("ssh 設定裡有 %d 行共用的 Host 行都有 %s,請手動處理" % (len(groups), name))
+    if managed:
+        allg = group_lines(lines, sp, hp, (name,))
+        if len(allg) == 1:
+            r = key_rule(lines, allg[0])
+            if r is not None and name in rule_hosts(lines[r]):
+                rest = [t for t in rule_hosts(lines[r]) if t != name]
+                if not rest:
+                    fail("拿掉 %s 之後 Match 規則的清單會變空，請手動處理:%s" % (name, lines[r].strip()))
+                set_rule_hosts(lines, r, rest)
     for g in groups:
         toks = lines[g].split()[1:]
         if name in toks:
@@ -350,6 +393,19 @@ def cmd_ssh_remove(path, sp, hp, name):
             lines[g] = "Host " + " ".join(rest)
     out = [l for i, l in enumerate(lines) if i not in drop]
     sys.stdout.write("\n".join(out) + "\n" if out else "")
+
+
+def cmd_ssh_listed(path, sp, hp, name):
+    lines = read(path).splitlines()
+    users = set()
+    for g in group_lines(lines, sp, hp, (name,)):
+        users.update(b.split(None, 1)[1] for b in body(lines, g) if re.match(r"^User\s", b))
+    for i, l in enumerate(lines):
+        m = MATCH_RE.match(l)
+        if m and users & set(m.group(2).split(",")) and name in m.group(1).split(","):
+            print(l.strip())
+            sys.exit(0)
+    sys.exit(1)
 
 
 def cmd_combo_body(action, ifname, name, mac, ip):
@@ -422,6 +478,7 @@ CMDS = {
     "wsh-remove": (remove_name, 2),
     "ssh-add": (cmd_ssh_add, 4),
     "ssh-remove": (cmd_ssh_remove, 4),
+    "ssh-listed": (cmd_ssh_listed, 4),
     "combo-body": (cmd_combo_body, 5),
     "issue-no": (cmd_issue_no, 0),
     "asd-result": (cmd_asd_result, 0),

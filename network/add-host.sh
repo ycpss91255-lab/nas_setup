@@ -680,12 +680,14 @@ check_ssh() {
             warn "ssh 的 $NAME 和 ${C[SSH_PREFIX]}.$NAME 帳號不同($(ssh_val user "$g") / $(ssh_val user "$l")),請確認"
         fi
         if [ "$(ssh_ids "$g")" != "$(ssh_ids "$l")" ]; then
-            warn "ssh 的 $NAME 和 ${C[SSH_PREFIX]}.$NAME 金鑰不同($(ssh_ids "$g") / $(ssh_ids "$l")),請確認(例如 Match 規則沒有涵蓋 $NAME)"
+            FAILS+=("ssh:$NAME 和 ${C[SSH_PREFIX]}.$NAME 金鑰不同($(ssh_ids "$g") / $(ssh_ids "$l")),檢查 Match 規則有沒有涵蓋 $NAME、順序對不對")
+            return 0
         fi
         log "ssh 設定已確認:$NAME(user $(ssh_val user "$g"),hostkeyalias $WNAME)"
     else
         g="$(ssh -G "$NAME" 2>&1)" || { FAILS+=("ssh:ssh -G 讀不懂設定檔:$g"); return 0; }
         [ "$(ssh_val hostkeyalias "$g")" != "$WNAME" ] || { FAILS+=("ssh:$NAME 還有 hostkeyalias $WNAME"); return 0; }
+        if l="$("${PY[@]}" ssh-listed "${C[SSH_CONF]}" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" 2>/dev/null)"; then FAILS+=("ssh:Match 規則還有 $NAME:$l"); return 0; fi
         log "ssh 設定已確認沒有 $NAME"
     fi
 }
