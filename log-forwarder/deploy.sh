@@ -111,20 +111,25 @@ WANT_MODES="755 644 644 644 600"
 PERM_FILES=". ${FILES[*]} .env"
 KNOWN=" ${FILES[*]} .env state "
 perm_now() {
-    remote "cd '$REMOTE_DIR' 2>/dev/null || { echo missing; exit 0; }; stat -c '%a' $PERM_FILES 2>/dev/null | tr '\n' ' '; if command -v getfacl >/dev/null 2>&1; then o=\$(getfacl -s -p $PERM_FILES 2>/dev/null) || { echo err; exit 0; }; printf '%s\n' \"\$o\" | grep -c '^# file' || true; else echo noacl; fi" || echo err
+    remote "cd '$REMOTE_DIR' 2>/dev/null || { echo missing; exit 0; }; stat -c '%a' $PERM_FILES 2>/dev/null | tr '\n' ' '; if command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; then o=\$(getfacl -s -p $PERM_FILES 2>/dev/null) || { echo err; exit 0; }; printf '%s\n' \"\$o\" | grep -c '^# file' || true; else echo noacl; fi" || echo err
 }
 PERM_NOW="$(perm_now)"
 PERM_FIX=0
 case "$PERM_NOW" in
-    "$WANT_MODES 0") ;;
-    "$WANT_MODES noacl") echo "注意:NAS 上沒有 getfacl/setfacl,只檢查權限位元，沒辦法檢查與拿掉額外的 ACL" >&2 ;;
+    "$WANT_MODES 0" | "$WANT_MODES noacl" | missing) ;;
     *) PERM_FIX=1 ;;
 esac
-STATE_KIND="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; fi" || true)"
-if [ -n "$STATE_KIND" ]; then
-    echo "$REMOTE_DIR/state 不是一般資料夾($STATE_KIND),容器會把它當成可寫的暫存目錄掛進去。確認後手動刪掉再重跑" >&2
-    exit 1
+if [ "$(remote "command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1 && echo yes" || true)" != yes ]; then
+    echo "注意:NAS 上沒有 getfacl/setfacl,只檢查權限位元，沒辦法檢查與拿掉額外的 ACL" >&2
 fi
+check_state() {
+    local kind
+    kind="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; fi" || echo err)"
+    [ -z "$kind" ] && return 0
+    echo "$REMOTE_DIR/state 不是一般資料夾($kind),容器會把它當成可寫的暫存目錄掛進去。確認後手動刪掉再重跑" >&2
+    return 1
+}
+check_state || exit 1
 UNKNOWN=()
 while IFS= read -r n; do
     [ -n "$n" ] || continue
@@ -175,9 +180,15 @@ fi
 
 prep_dir || { echo "無法建立或收緊 $REMOTE_DIR" >&2; exit 1; }
 for f in "${CHANGED[@]}"; do
-    upload "umask 077 && cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
+    upload "umask 077 && rm -f '$REMOTE_DIR/.$f.new' && set -C && cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
 done
 fix_perms || { echo "無法修正 $REMOTE_DIR 的權限(修正後檢查仍不對)" >&2; exit 1; }
+for f in "${UPLOADS[@]}"; do
+    local_sum="$(sha256sum "$(source_of "$f")" | cut -d' ' -f1)"
+    remote_sum="$(remote "sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1" || true)"
+    [ "$local_sum" = "$remote_sum" ] || { echo "收緊權限後 $REMOTE_DIR/$f 的內容和要部署的不同，不啟動容器。確認後重跑" >&2; exit 1; }
+done
+check_state || exit 1
 [ "$PERM_FIX" -eq 0 ] || echo "權限已修正"
 if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ]; then
     echo "log-forwarder 已在執行，設定沒變，不重建容器"
