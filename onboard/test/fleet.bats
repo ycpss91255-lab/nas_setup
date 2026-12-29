@@ -173,6 +173,13 @@ fx() {
     grep -q 'host-b.*可登入群組' <<< "$output"
 }
 
+@test "fleet:--config 讀得進 onboard.conf.example(含 CLASS_field_OFFLINE_DAYS 這種有底線的鍵)" {
+    fx host-a
+    run f --config /repo/onboard/onboard.conf.example --hosts host-a:field
+    echo "$output"
+    ! grep -q '格式不對' <<< "$output"
+}
+
 @test "fleet:--nas 時校時來源與 syslog 轉送要是 NAS" {
     fx host-a time="chrony 198.51.100.5" rsyslog="active 198.51.100.5"
     run std host-a --nas 192.0.2.10

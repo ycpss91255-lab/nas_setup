@@ -70,7 +70,18 @@ PY
         run bash -c 'source /repo/ldap/install-sssd-ldap.sh; parse_opts --from-deploy --offline-days "$1"' _ "$v"
         echo "$v: $output"
         [ "$status" -ne 0 ]
+        grep -q -- '--offline-days 要是' <<< "$output"
     done
+    run bash -c 'source /repo/ldap/install-sssd-ldap.sh; parse_opts --from-deploy --offline-days'
+    echo "沒給值: $output"
+    [ "$status" -ne 0 ]
+    grep -q -- '--offline-days 要是' <<< "$output"
+}
+
+@test "--offline-days 接受上限 24855" {
+    parse_opts --from-deploy --offline-days 24855
+    write_sssd_conf
+    [ "$(conf_value pam offline_credentials_expiration)" = 24855 ]
 }
 
 @test "deploy 模式把 --offline-days 帶給目標機器" {
