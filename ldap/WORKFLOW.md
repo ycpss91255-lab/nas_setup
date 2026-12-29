@@ -15,6 +15,7 @@
    - [改名](#改名)
    - [備份](#備份)
    - [NAS 重開機或斷線](#nas-重開機或斷線)
+   - [LDAP 停了怎麼檢查與恢復](#ldap-停了怎麼檢查與恢復)
    - [疑難排解](#疑難排解在節點上執行)
 
 每支腳本的細節看 `README.md`,或用 `--help`。
@@ -27,7 +28,7 @@
 
 ## 1. init:建立環境、新增節點
 
-### 1-A. NAS 第一次設定(整套只做一次，全部在 NAS 網頁)
+### 1-A. NAS 第一次設定(整套只做一次;除了查詢帳號，都在 NAS 網頁)
 
 1. **LDAP 伺服器**:控制台 → 應用服務 → LDAP 伺服器
    - 勾「啟動」,填「完整網域名稱」(例如 `example.com`)和 admin 密碼，然後套用。
@@ -36,8 +37,14 @@
 2. **群組**:LDAP 伺服器 → 群組，建立:
    - `lab-admins`:可登入節點，可 sudo
    - `lab-users`:可登入節點，不能 sudo
-3. **查詢帳號**:LDAP 伺服器 → 使用者，建立 `ldap-reader`。
-   - **不要加入任何群組**:它的密碼會存在每台節點上。
+3. **查詢帳號**:在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 建立 `ldap-reader`(會問 LDAP 管理員密碼和它的新密碼):
+
+   ```sh
+   bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-reader
+   ```
+
+   - **不要用 NAS 網頁「LDAP 伺服器 → 使用者 → 建立使用者」**:實測會讓 NAS 的 LDAP 伺服器被停用。
+   - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄(它的密碼會存在每台節點上)。
 4. **讓 LDAP 帳號能用 NAS 網頁**:控制台 → 權限 → 網域安全認證 → LDAP 驗證 → 本機 NAS 上的 LDAP 伺服器。
    - LDAP 驗證選項選「僅限本機使用者」(SMB 只給本機帳號)。
 5. **使用者家目錄**:控制台 → 權限 → 使用者 → 進階設定 → 使用者家目錄，啟用。
@@ -176,30 +183,48 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 
 ## 2. add_user:新增使用者
 
-1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 建立。設定初始密碼，加入群組:
-   - 一般使用者:`lab-users`
-   - 要 sudo 的:`lab-admins`
-2. **你的電腦**:在 NAS 上建好家目錄(多個帳號用 `a,b,c`;不用該帳號的密碼,只問查詢帳號的密碼):
+> **不要用 QTS 網頁的「建立使用者」。** 2026-12-29 在 NAS 網頁建立使用者後,NAS 的 LDAP 伺服器被停用，所有節點與 Wi-Fi 登入都中斷到重新啟用為止。帳號一律用 `ldap-user.sh`。
+
+1. **你的電腦**(要有 `ldap-utils`、`python3`):
    ```sh
-   bash init-nas-home.sh --config <站點設定檔> --user <帳號>
+   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --home-ssh <NAS 的 ssh 名稱> \
+        add --user <帳號> --group <群組>,<群組>
    ```
-   NAS 建帳號時不會建家目錄,要等他第一次登入 NAS 才建;沒跑這步的話,在那之前節點上不會有 `~/nas-home`。
-3. **告訴使用者**:
+   - 先問 LDAP 管理員密碼，再問新帳號的初始密碼兩次(輸入時不顯示)。
+   - 群組：一般使用者給一般使用者群組，要 sudo 的再加管理員群組，要用 Wi-Fi 的加 Wi-Fi 群組。
+   - 建出來的帳號屬性和 QTS 建的一樣(NAS 網頁、節點、Wi-Fi 用同一組密碼)。
+   - 接著自動建立 NAS 家目錄(`init-nas-home.sh`);失敗時帳號仍會建好，照畫面上的指令重跑那一步。
+   - 帳號已經存在時不重建，只補群組;可以重跑。
+2. **告訴使用者**:
    - 用 LDAP 帳號和密碼 SSH 登入任何節點。
    - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 時，離線快取仍認舊密碼。節點上的 `passwd` 不能改。
    - 第一次登入 NAS 網頁會先出現 QNAP 使用條款，同意後才能進入。
    - SSH 公鑰每人自己放到各節點的 `~/.ssh/authorized_keys`。
 
-改群組(例如給 sudo):在 NAS 網頁改，使用者下次登入節點就生效。
+改群組(例如給 sudo)、忘記密碼:
+
+```sh
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> group-add --group <群組> --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> group-del --group <群組> --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> passwd --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> list
+```
+
+群組改了，節點要等 sssd 快取過期才會看到;要立即生效就在節點上執行 `sudo sss_cache -E`。
 
 ---
 
 ## 3. del_user:刪除使用者
 
-1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 刪除。連得到 NAS 的節點，從這一刻起不讓他重新登入。還會留下:
-   - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰沒有期限。見 [離線登入期限](README.md#離線登入期限)。
-   - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
-   - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
+1. **你的電腦**:
+   ```sh
+   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> del --user <帳號>
+   ```
+   - 先把帳號和它所在的群組匯出成 ldif(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊),再移出所有群組、刪除帳號。帳號不存在就跳過。
+   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。還會留下:
+     - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰沒有期限。見 [離線登入期限](README.md#離線登入期限)。
+     - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
+     - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
 2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
 3. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
@@ -210,6 +235,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
    ```
    - 帳號在 NAS 上還沒刪的話，腳本會停止。
    - 「沒有找到 <帳號> 留下的東西」= 他沒登入過那台，或已經清過。
+   - 用過 rootless docker 的節點，`/etc/subuid`、`/etc/subgid` 裡那個 uid 的一行與 `/var/lib/rootless-docker/<uid>` 目前要手動刪(`del` 結束時會印出 uid)。
 
 ---
 
@@ -293,18 +319,102 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 
 | 備份 | 排程 | 位置 |
 |---|---|---|
-| LDAP 資料庫 | 每星期六 00:00,覆寫 `LDAP_Backup.exp` | NAS 上插著的 USB 隨身碟，`nas-backup/` |
-| NAS 系統設定 | 每星期六 01:00,檔名帶日期 | 同上 |
+| LDAP 資料庫 | 每星期六 00:00,覆寫 `LDAP_Backup.exp` | NAS 本機的 `nas-backup/ldap/`,再加密複製到 USB(見 [backup/README](../backup/README.md)) |
+| NAS 系統設定 | 每星期六 01:00,檔名帶日期 | NAS 本機的 `nas-backup/nas-config/`,同樣再加密複製到 USB |
 
 - 設定位置:LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原。
-- USB 要一直插著，拔掉的那週備份會失敗。
-- 改 LDAP 備份設定時，**「目標資料夾」要從下拉選單重新點選一次**。只改頻率或時間就按套用的話，路徑會被存成錯的(少了 USB 那一段),之後每次備份都會失敗。套用後到通知中心確認下一次備份是「Finished」。
-- NAS 壞掉時，把 USB 插到任何電腦就能拿到備份檔。
+- USB 要一直插著，拔掉的那幾天 USB 上不會有新的加密備份(NAS 本機那份照常)。
+- 改 LDAP 備份設定時，**「目標資料夾」要從下拉選單重新點選一次**。只改頻率或時間就按套用的話，路徑可能被存成錯的,之後每次備份都會失敗。套用後到通知中心確認下一次備份是「Finished」。
+- NAS 壞掉時,從 USB 拿加密備份檔,要有另外保存的金鑰才能解開(步驟見 [backup/README 的「還原」](../backup/README.md#還原))。
 
 ### NAS 重開機或斷線
 
 - 節點上讀寫 `~/nas-home` 與共用資料夾的程式會停住，NAS 回來後自動繼續，資料不會壞。
 - 本機帳號照常登入;LDAP 帳號多等幾秒，用離線快取登入(最近 30 天內曾在那台、連得到 NAS 時用密碼登入過的人才行)。過了期限就用節點的本機管理帳號，見 [離線登入期限](README.md#離線登入期限)。
+- NAS 回來後如果還是有主機登不進新帳號,照下一節的第 4 步重連 sssd。
+
+### LDAP 停了怎麼檢查與恢復
+
+以下指令從 repo 根目錄執行。`<NAS>` 填 NAS 憑證上的名稱(和節點 `sssd.conf` 的 `ldap_uri` 相同),名稱不符時 TLS 會失敗,看起來和連不上一樣。`<查詢帳號 DN>`、`<基底 DN>` 可以在節點上查(不會印出密碼):
+```sh
+sudo grep -E '^(ldap_uri|ldap_search_base|ldap_default_bind_dn)' /etc/sssd/sssd.conf
+```
+
+**症狀**
+
+- Wi-Fi 登入失敗,RADIUS 紀錄出現 `Can't contact LDAP server`。
+- 節點上沒登入過的 LDAP 帳號登不進去、改過的密碼不能用;登入過的人還能用舊密碼(離線快取)。
+
+**1. 檢查(都是唯讀)**
+
+在 NAS 上(SSH 登入管理帳號):
+```sh
+pidof slapd
+getcfg "LDAP Server" Enable -f /etc/config/uLinux.conf
+netstat -ltn | grep -E ':(389|636) '
+```
+- 正常:`pidof` 印出數字、`Enable` 是 `TRUE`、389 和 636 都在 LISTEN。
+- `Enable` 是 `FALSE` 而且沒有 slapd:LDAP 伺服器被停用了,做第 2 步。
+
+在節點上確認連得到、認證正常:
+```sh
+nc -z -w3 <NAS> 636 && echo 636 open
+ldapsearch -x -H ldaps://<NAS> -D '<查詢帳號 DN>' -W -b '<基底 DN>' '(uid=<帳號>)' uid
+```
+- 不帶 `-D`、`-W` 時回 `Inappropriate authentication (48)` 也代表伺服器有在回應;`Can't contact LDAP server (-1)` 代表連不上。
+- 密碼一律用 `-W` 當場輸入,不要用 `-w` 寫在命令列。
+
+**2. 重新啟用(NAS 網頁)**
+
+控制台 → 應用服務 → LDAP 伺服器:
+1. 勾選「啟用 LDAP 伺服器」。
+2. 兩個密碼欄都填**目前的** LDAP 管理員(Root DN)密碼。這兩格會直接設定 Root DN 密碼,填錯就等於把密碼改掉。
+3. 按「套用」。
+
+**絕對不要按「初始化 LDAP 資料庫」**:會清掉所有 LDAP 帳號和群組。
+
+套用後回到第 1 步確認 slapd 在跑、`Enable` 是 `TRUE`。
+
+**3. 確認 Wi-Fi 恢復**
+
+用一個帳號連 Wi-Fi,看 RADIUS 紀錄有沒有 `Login OK`(看法見 [radius/README 的「看登入紀錄」](../radius/README.md#看登入紀錄))。
+
+**4. 各主機重連 sssd**
+
+在你自己的電腦上,先只檢查,再實際重連:
+```sh
+bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --dry-run --inventory <主機清單>
+bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --inventory <主機清單>
+```
+- 每台都是 `OK` 代表 sssd 回到 Online、查得到帳號。最後找一個最近改過密碼或沒在那台登入過的帳號,實際 ssh 登入一次確認。
+- 「查不到狀態」或「sssd 沒在執行」:到那台看 `sudo journalctl -u sssd -n 50`,需要時手動 `sudo systemctl restart sssd`。
+- 細節看 [README 的 sssd-reconnect](README.md#sssd-reconnect)。
+
+**已知的觸發原因**
+
+- 在 QTS「LDAP 伺服器 → 使用者 → 建立使用者」建立帳號時,QTS 曾把 LDAP 伺服器自動停用(`Enable` 被改成 `FALSE`、slapd 停止)。用網頁建帳號後,馬上做一次第 1 步的檢查。
+- 原因還沒查明,不是每次都會發生。
+
+**改 LDAP 管理員密碼時**
+
+- 先確認哪些服務用 Root DN 綁定(RADIUS、監控、各主機 sssd、本 repo 的腳本預設都用查詢帳號,不是 Root DN)。
+- 在第 2 步的頁面改,改完確認新密碼綁得上,再做第 3、4 步:
+  ```sh
+  ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W
+  ```
+
+**從每週備份還原 LDAP 資料庫(未演練)**
+
+只在帳號資料真的壞掉或被清掉時才做。備份檔是 `LDAP_Backup.exp`(位置見[備份](#備份))。
+1. **先把要用的備份檔複製到別的資料夾**(File Station 或 SSH),確認複製成功。QTS 的 LDAP 備份檔名固定,備份到原本的資料夾會覆寫掉它。
+2. 在「LDAP 伺服器 → 備份/還原」把**現在的資料庫**備份到**另一個資料夾**,萬一還原後更糟可以回來。
+3. 同一頁的「還原」選第 1 步複製出來的 `LDAP_Backup.exp`,執行還原。
+4. 還原後所有帳號回到備份當時的狀態:之後刪掉的帳號會回來、移出的群組會回來、改過的密碼會變回舊的。先在 LDAP 伺服器的使用者、群組頁核對,把該刪的帳號、該移出的群組處理掉,再讓大家使用。
+5. Root DN 密碼可能也變回備份當時的值:用 `ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W` 確認;不對就照第 2 步重設。
+6. 做第 1、3 步。第 4 步加 `--all`,讓 Online 的主機也清掉舊快取:
+   ```sh
+   bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --all --inventory <主機清單>
+   ```
 
 ### 疑難排解(在節點上執行)
 

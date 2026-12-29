@@ -38,7 +38,7 @@ esac
 [ -f "/usr/share/zoneinfo/$TZ" ] || { echo "TZ 沒有這個時區(例如 Asia/Taipei):$TZ" >&2; exit 1; }
 ln -sf "/usr/share/zoneinfo/$TZ" /etc/localtime
 export SYSLOG_HOST SYSLOG_PORT WIFI_FAIL_LIMIT WIFI_FAIL_WINDOW WIFI_ALERT_MAX TZ
-for f in ca.pem server.pem server.key; do
+for f in ca.pem server.pem server.key ldap-ca.pem; do
     [ -s "$C/certs/$f" ] || { echo "缺少憑證 certs/$f" >&2; exit 1; }
 done
 
@@ -73,6 +73,11 @@ cp "$C"/certs/ca.pem "$C"/certs/server.pem "$C"/certs/server.key "$R"/certs/wifi
 chown -R root:freerad "$R"/certs/wifi
 chmod 750 "$R"/certs/wifi
 chmod 640 "$R"/certs/wifi/*
+mkdir -p "$R"/certs/ldap
+cp "$C"/certs/ldap-ca.pem "$R"/certs/ldap/ca.pem
+chown -R root:freerad "$R"/certs/ldap
+chmod 750 "$R"/certs/ldap
+chmod 640 "$R"/certs/ldap/ca.pem
 
 sed -i 's/^\(\s*auth\s*=\s*\)no/\1yes/' "$R"/radiusd.conf
 
