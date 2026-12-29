@@ -361,13 +361,15 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 ```
 
 - 管理員密碼與帳號密碼都在執行時輸入(不放在命令列),也可以用 `--admin-pw-file`、`--password-file`(權限 600)。`--dry-run` 只顯示會做什麼。
-- 修改前列出要改的內容，輸入 `y` 才改;重跑不會重複做。
-- `add`:屬性和 QTS 建立的帳號相同(objectClass、`sambaSID`、SMB 用的 NT/LM 雜湊、shadow 欄位)。uid 與 RID 照 QTS 的計數(`cn=curid`、`sambaNextUserRid`)往後推，跳過已用的號碼;計數被別人同時改過就停止、不建立。建完呼叫 [init-nas-home](#init-nas-home) 建 NAS 家目錄(`--home-ssh`、`--bind-user`、`--bind-pw-file` 傳給它;`--no-home` 不建)。
-- `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`),再移出所有群組、刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
-- `passwd`:同時更新登入密碼(`userPassword`,NAS 以 `{CRYPT}` 儲存)與 SMB 雜湊、修改時間。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
+- 修改前列出要改的內容，輸入 `y` 才改;重跑不會重複做。LDAP 查詢中途失敗就停止，不修改。
+- `add`:屬性和 QTS 建立的帳號相同(objectClass、`sambaSID`、shadow 欄位，以及 QTS 也會寫的 `sambaNTPassword`、`sambaLMPassword`;對同一個密碼，兩個雜湊和 QTS 存的值相同)。帳號名稱比對不分大小寫，群組成員一律用 LDAP 裡的名稱。不能新增或刪除 `root`、`admin` 等保留名稱與 `--bind-user` 的查詢帳號。uid 與 RID 照 QTS 的計數(`cn=curid`、`sambaNextUserRid`)往後推，跳過已用的號碼;計數被別人同時改過就停止、不建立。建完呼叫 [init-nas-home](#init-nas-home) 建 NAS 家目錄(`--home-ssh`、`--bind-user`、`--bind-pw-file` 傳給它;`--no-home` 不建)。
+- `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
+  - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
+- `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
 - 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設 `Domain Users`)。
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
-- 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
+- 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
+- TLS 預設 `allow`(連線加密但不驗證 NAS 憑證，和 install-sssd-ldap 相同),NAS 換成實驗室 CA 簽的憑證後可用 `--tls-reqcert demand`。
 - 完整參數:`bash ldap-user.sh --help`。
 
 ---

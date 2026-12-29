@@ -203,7 +203,7 @@ bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> passwd --user <帳號>
 bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> list
 ```
 
-群組改了，使用者下次登入節點就生效(節點上 `sudo sss_cache -E` 可立即生效)。
+群組改了，節點要等 sssd 快取過期才會看到;要立即生效就在節點上執行 `sudo sss_cache -E`。
 
 ---
 
