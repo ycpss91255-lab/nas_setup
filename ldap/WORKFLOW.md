@@ -323,7 +323,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 | NAS 系統設定 | 每星期六 01:00,檔名帶日期 | NAS 本機的 `nas-backup/nas-config/`,同樣由 HBS3 加密備份到 USB |
 
 - 設定位置:LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原。
-- USB 要一直插著，拔掉的那幾天 HBS3 備份會失敗(會寄通知),NAS 本機那份照常。
+- USB 要一直插著，拔掉的那幾天 HBS3 備份會失敗(已設定失敗時寄通知),NAS 本機那份照常。
 - 改 LDAP 備份設定時，**「目標資料夾」要從下拉選單重新點選一次**。只改頻率或時間就按套用的話，路徑可能被存成錯的,之後每次備份都會失敗。套用後到通知中心確認下一次備份是「Finished」。
 - NAS 壞掉時，在一般電腦上用 QuDedup Extract Tool 和另外保存的加密密碼還原 USB 上的備份(步驟見 [backup/README 的「用 QuDedup Extract Tool 還原」](../backup/README.md#用-qudedup-extract-tool-還原))。
 

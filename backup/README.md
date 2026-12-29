@@ -16,10 +16,12 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
   - [安裝工具](#安裝工具)
   - [還原步驟](#還原步驟)
   - [已驗證的範圍](#已驗證的範圍)
+- [部署到 NAS(root 排程)](#部署到-nas)
+  - [準備](#準備)
+  - [部署與檢查](#部署與檢查)
 - [舊的加密腳本(已停用)](#舊的加密腳本已停用)
   - [行為](#行為)
   - [第一次設定](#第一次設定)
-  - [部署到 NAS](#部署到-nas)
   - [還原](#還原)
   - [測試](#測試)
 
@@ -38,11 +40,12 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
 | 版本管理 | 智慧型版本控制：每小時 0、每日 7、每週 4、每月 0(「套用前保留版本數」用預設 10) |
 | QuDedup | 開啟(還原時要用 QuDedup Extract Tool,見下面) |
 | 用戶端加密 | 開啟，密碼見[加密密碼](#加密密碼) |
-| 篩選條件 | 預設：排除隱藏檔案及資料夾、排除系統暫存檔 |
+| 篩選條件 | 預設(排除隱藏檔案及資料夾) |
+| 快照 | 預設開啟(備份前先對來源拍快照，備份過程中檔案變動不影響這次備份) |
 | 規則 → 選項 → 通知觸發條件 | 勾「當工作失敗時」 |
 
 - 建立時勾「立即備份」跑第一次，確認狀態是「成功」。
-- 篩選條件會排除隱藏檔案，所以 `@Recycle`、縮圖資料夾這類不會備份。`nas-backup` 裡要放需要備份的隱藏檔(名稱以 `.` 開頭)時，要先改篩選條件。
+- 預設篩選下，資源回收筒、縮圖資料夾這類系統資料夾和隱藏檔案(名稱以 `.` 開頭)不會備份。`nas-backup` 裡要放需要備份的隱藏檔時，要先改篩選條件。
 
 ### 失敗通知
 
@@ -56,7 +59,8 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
    - 方式：電子郵件，收件者填管理者的信箱。
    - 最後問要不要套用到其他 App 時選「否」。
 
-不要只靠 USB 上的檔案時間判斷：USB 沒插好時工作會失敗，有開通知才會知道。
+- 這個通知只在工作**執行而且失敗**時才會發。工作被停用、排程被刪掉或 HBS3 沒有啟動時，不會有失敗事件，也不會寄信。所以還是要定期照[檢查備份](#檢查備份)看「上次備份」的時間。
+- 舊腳本的 `nas-root-cron.sh status` 會檢查 USB 備份是否太舊;改用 HBS3 後這項檢查不再適用(`USB_DEST` 留空)。
 
 ### 加密密碼
 
@@ -78,8 +82,8 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
 
 ### 把備份複製到電腦
 
-- 備份 USB 是 ext4 格式。Ubuntu 插上就能讀;Windows、macOS 預設讀不到 ext4。
-- Windows、macOS:先在一台 Ubuntu 電腦上把整個 `hbs3-backup/nas-backup-to-usb.qdff` 資料夾複製到 exFAT 格式的隨身碟(或用網路傳)，再拿到 Windows / macOS 上還原。Windows 也可以用 WSL2 掛 ext4 後複製出來。
+- 備份 USB 是 ext4 格式。Ubuntu 插上就能讀(讀不到時用 `sudo cp -r` 複製出來，再 `sudo chown -R` 給自己);Windows、macOS 預設讀不到 ext4。
+- Windows、macOS:先在一台 Ubuntu 電腦上把整個 `hbs3-backup/nas-backup-to-usb.qdff` 資料夾複製到 exFAT 格式的隨身碟(或用網路傳)，再拿到 Windows / macOS 上還原。
 - 一定要複製**整個** `.qdff` 資料夾(裡面的 `dedup/`、`filedesc/`、`.db`、`.info` 都要)，不要只挑部分檔案。
 - 建議先複製出來再還原，不要直接在備份 USB 上操作，避免誤刪 USB 上的備份。
 
@@ -99,7 +103,7 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
 
 ### 還原步驟
 
-1. 開 QuDedup Extract Tool。第一次開會出現設定畫面:
+1. 開 QuDedup Extract Tool。第一次開會出現設定畫面(Region、自動檢查更新照預設即可，沒有網路也能用):
    - 不要勾「Delete .qdff folder after extraction」(還原後刪掉 .qdff 資料夾)。
    - 按 Apply。
 2. 按「Browse file」,選 `nas-backup-to-usb.qdff` 資料夾。
@@ -117,8 +121,68 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
 
 ### 已驗證的範圍
 
-- 2026-12-29 把 USB 上的 `.qdff` 複製出來，在 Ubuntu 24.04(沒有網路的容器)用 QuDedup Extract Tool 1.1.8 還原，輸入密碼後全部 218 個檔案都還原出來。和 NAS 上的原始檔逐一比對 sha256,兩邊都有的 217 個檔案全部相同(包含 LDAP 備份與最大的封存檔)。剩下 1 個是備份後才從 NAS 刪掉的檔案。
+- 2026-12-29 把 USB 上的 `.qdff` 複製出來，在 Ubuntu 24.04(沒有網路的容器)用 QuDedup Extract Tool 1.1.8 還原，輸入密碼後全部 218 個檔案都還原出來。和 NAS 上的原始檔逐一比對 sha256,兩邊都有的 217 個檔案全部相同(包含 LDAP 備份與最大的封存檔)。剩下的差異都是時間或篩選造成的:1 個是備份後才從 NAS 刪掉的檔案;NAS 上另有幾個備份後才新增的檔案，以及被篩選排除的系統資料夾檔案。
+- 當時 USB 上只有第一個版本，還沒有測過從多個版本中還原較舊的版本。
 - 還沒有在 Windows、macOS 上實際還原過，也還沒有直接從 USB 上還原過。
+
+## 部署到 NAS
+
+`nas-root-cron.sh` 用來部署、檢查 NAS 的 root 排程腳本，目前用在 `fix-homes.sh`。下面提到 `nas-backup-to-usb.sh`、`USB_DEST` 與 USB 備份檢查的部分只適用於[舊的加密腳本](#舊的加密腳本已停用)(`USB_DEST` 留空就不管)。
+
+- 腳本、所在的資料夾(`/share/nas-backup/scripts/`)和它的上層(`/share/nas-backup` 本身，以及一路到 `/` 的每一層)都只能讓 root 寫入：擁有者 root、其他帳號沒有寫入權限，也沒有給其他帳號寫入的 ACL。上層可寫的話，別人可以把整個 `scripts/` 改名換掉，下次 cron 就以 root 執行。
+- `/share/nas-backup` 本身預設**不改**:管理帳號仍可以在第一層寫入(目前的設定)。代價是能寫這一層的帳號可以把 `scripts/` 改名換掉，所以 `status` 會印「注意」提醒，但不算失敗。
+- 要收緊時在設定檔加 `TIGHTEN_NAS_BACKUP=yes`:`deploy`、`fix-perms` 會把 `/share/nas-backup` 本身改成 root `755`、最小 ACL(子資料夾不動),`status` 也改成把它當成失敗。之後管理帳號不能直接在第一層建檔案。
+- QNAP 的 ZFS 上 `chmod` 不會拿掉 ACL 給的權限，所以腳本直接寫最小 ACL。
+- NAS 的管理帳號沒有 root 權限。`nas-root-cron.sh` 用 Container Station 的 docker 跑一次性容器(容器內是 root,`--rm --network none`,只掛需要的路徑),映像檔用 NAS 上已有的 `python:3.13-alpine`(設定檔的 `IMAGE` 可改),不需要下載。
+- docker 路徑從 `getcfg container-station Install_Path` 找，找不到時用 `--docker` 或設定檔的 `DOCKER` 指定。
+
+### 準備
+
+1. 把 repo 複製到 NAS 管理帳號的家目錄(例如在自己的電腦 `scp -r nas_setup <管理帳號>@<NAS>:`),再 ssh 到 NAS。
+2. 建設定檔(不進 git):
+
+   ```sh
+   cd nas_setup/backup
+   cp nas-root-cron.env.example nas-root-cron.env
+   chmod 600 nas-root-cron.env
+   vi nas-root-cron.env
+   ```
+
+   | 設定 | 說明 |
+   |---|---|
+   | `SYSLOG_HOST` | NAS 的區網 IP(QNAP 會丟掉本機 `logger` 的紀錄，要用 TCP 送到區網 IP) |
+   | `FIX_HOMES_GID` | 網域使用者主要群組的 gid(沒填就不管 fix-homes) |
+   | `FIX_HOMES_SKIP` | 要跳過的本機帳號，空白分隔 |
+   | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
+   | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`ACCEPT_WRITABLE`(預設 `/tmp`,其他帳號可寫但已評估接受的上層資料夾，空白分隔，`status` 只印「注意」)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
+
+   - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
+   - 載入後會檢查：會寫進 root crontab 的值只能有英數字與 `. _ / : -`;路徑要是絕對路徑、不能結尾 `/` 或有 `//`;`USB_MAX_AGE_DAYS` 要是數字;排程每欄要是合法的 cron 寫法(數值範圍不檢查)。不合格就結束碼 2,什麼都不改。
+
+### 部署與檢查
+
+```sh
+bash nas-root-cron.sh status
+bash nas-root-cron.sh deploy all
+bash nas-root-cron.sh status
+```
+
+- `deploy`:先收緊權限，再把 repo 裡的腳本複製到 `scripts/`(root、`755`、最小 ACL),排程設成剛好一行(已有就原地取代，其他行原樣保留),同步到 crond 用的 spool 並通知重新載入。內容沒變就不改，可以重跑。也可以只部署一項:`deploy fix-homes`、`deploy usb-backup`。
+- 認得的排程行：沒有被註解、而且含 `<NAS_BACKUP>/scripts/<腳本> `(設定的路徑或實際路徑)。註解掉的行和名稱相似的腳本(例如 `fix-homes.sh.old`)不動。
+- `USB_KEY`、`NAS_BACKUP` 不是預設值時，排程會帶 `--key`、`--src`。
+- 修改前的 crontab 與被取代的舊腳本存在 `/share/nas-backup/root-cron-backup/`(700 root)。
+- `status`(唯讀，有問題結束碼 1,印 `NG`):
+  - `/share/nas-backup` 本身與 `root-cron-backup/` 從它繼承的 ACL(預設只提醒，見上面)、它的上層(設定的路徑和實際路徑兩條都看，路徑上的符號連結要是 root 的)、spool 與 crontab 的上層都只有 root 可寫(sticky 的資料夾例如 `/share` 算可以)
+  - crontab 是 `644` root,spool 是 `600` root,兩者內容相同。QNAP 開機時 `/tmp` 是新的 tmpfs,spool(`/tmp/cron/crontabs/admin`)會被建成連到 `/etc/config/crontab` 的符號連結，這種情況也算正常;`deploy` 只改 crontab,不寫 spool,照樣通知 crond 重新載入
+  - 每支腳本的排程剛好一行，而且和設定檔算出來的一樣
+  - 腳本和 repo 相同，只有 root 可寫(看擁有者、權限和 ACL)
+  - crond 在跑
+  - USB 最新的每日備份不超過 `USB_MAX_AGE_DAYS` 天、`600` root、sha256 相符(`.sha256` 只能有一行，而且檔名就是這份備份)
+  - 設定檔不存在時直接失敗;設定檔沒填任何項目時也算失敗
+- QNAP 安裝或移除套件時會改寫 crontab,之後跑一次 `status`。權限被改掉時跑 `fix-perms`,排程不見時重跑 `deploy all`。
+- `fix-perms` 遇到 `scripts/` 裡的符號連結、子資料夾，或 `root-cron-backup` 是符號連結時不會處理，結束碼 1,要確認後手動處理。
+- 上層是系統資料夾而 `status` 報 NG 時，這支腳本不會改它，要另外評估;評估後接受的加進 `ACCEPT_WRITABLE`。QNAP 的 `/tmp` 是 777,但一般帳號不能登入 NAS 的 shell,所以預設接受。
+- 改 repo 裡的腳本後，重新複製 repo 到 NAS 再 `deploy`,`status` 才會通過。
 
 ## 舊的加密腳本(已停用)
 
@@ -126,8 +190,8 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
 
 - NAS 上它的 root 排程已經註解掉(行首加 `#HBS3 `),腳本和 USB 上的舊備份都保留。
 - `nas-root-cron.env` 的 `USB_DEST` 要留空。留著的話，`deploy all` 會把舊排程加回來。
-- 要還原舊備份時，另外複製一份設定檔、只在那份填 `USB_DEST`,用 `--config` 指定它跑 `usb-verify`、`usb-restore`。**不要用這份設定檔跑 `deploy`**。
-- `fix-homes.sh` 照樣由 `nas-root-cron.sh` 管理，下面的說明仍然適用。
+- 要還原舊備份時，另外複製一份設定檔(同樣 `600`,放在只有自己能改的地方)、只在那份填 `USB_DEST`,用 `--config` 指定它跑 `usb-verify`、`usb-restore`,用完刪掉。**不要用這份設定檔跑 `deploy`**;用它跑 `status` 會因為排程已註解而顯示 NG,這是正常的。
+- `fix-homes.sh` 照樣由 `nas-root-cron.sh` 部署與檢查，見[部署到 NAS](#部署到-nas)。
 
 ### 行為
 
@@ -154,65 +218,6 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 - 金鑰存在 NAS 上，而且不會被打包進 USB 備份。如果 NAS 整台壞掉,USB 上的備份要有這把金鑰才能解開，所以要另外把金鑰抄一份存在離線的地方，例如密碼管理器。
 - 離線那份要和備份 USB 分開放。金鑰和加密備份放在同一支 USB 上，撿到 USB 的人就能解開，等於沒加密。
 - 目前備份 USB 上暫時放了一份金鑰，等管理者移到離線的地方後刪除。
-
-### 部署到 NAS
-
-`nas-backup-to-usb.sh` 和 `ldap/fix-homes.sh` 都由 NAS 的 root cron 執行，用 `nas-root-cron.sh` 部署、檢查。
-
-- 腳本、所在的資料夾(`/share/nas-backup/scripts/`)和它的上層(`/share/nas-backup` 本身，以及一路到 `/` 的每一層)都只能讓 root 寫入：擁有者 root、其他帳號沒有寫入權限，也沒有給其他帳號寫入的 ACL。上層可寫的話，別人可以把整個 `scripts/` 改名換掉，下次 cron 就以 root 執行。
-- `/share/nas-backup` 本身預設**不改**:管理帳號仍可以在第一層寫入(目前的設定)。代價是能寫這一層的帳號可以把 `scripts/` 改名換掉，所以 `status` 會印「注意」提醒，但不算失敗。
-- 要收緊時在設定檔加 `TIGHTEN_NAS_BACKUP=yes`:`deploy`、`fix-perms` 會把 `/share/nas-backup` 本身改成 root `755`、最小 ACL(子資料夾不動),`status` 也改成把它當成失敗。之後管理帳號不能直接在第一層建檔案。
-- QNAP 的 ZFS 上 `chmod` 不會拿掉 ACL 給的權限，所以腳本直接寫最小 ACL。
-- NAS 的管理帳號沒有 root 權限。`nas-root-cron.sh` 用 Container Station 的 docker 跑一次性容器(容器內是 root,`--rm --network none`,只掛需要的路徑),映像檔用 NAS 上已有的 `python:3.13-alpine`(設定檔的 `IMAGE` 可改),不需要下載。
-- docker 路徑從 `getcfg container-station Install_Path` 找，找不到時用 `--docker` 或設定檔的 `DOCKER` 指定。
-
-#### 準備
-
-1. 把 repo 複製到 NAS 管理帳號的家目錄(例如在自己的電腦 `scp -r nas_setup <管理帳號>@<NAS>:`),再 ssh 到 NAS。
-2. 建設定檔(不進 git):
-
-   ```sh
-   cd nas_setup/backup
-   cp nas-root-cron.env.example nas-root-cron.env
-   chmod 600 nas-root-cron.env
-   vi nas-root-cron.env
-   ```
-
-   | 設定 | 說明 |
-   |---|---|
-   | `SYSLOG_HOST` | NAS 的區網 IP(QNAP 會丟掉本機 `logger` 的紀錄，要用 TCP 送到區網 IP) |
-   | `FIX_HOMES_GID` | 網域使用者主要群組的 gid(沒填就不管 fix-homes) |
-   | `FIX_HOMES_SKIP` | 要跳過的本機帳號，空白分隔 |
-   | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
-   | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`ACCEPT_WRITABLE`(預設 `/tmp`,其他帳號可寫但已評估接受的上層資料夾，空白分隔，`status` 只印「注意」)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
-
-   - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
-   - 載入後會檢查：會寫進 root crontab 的值只能有英數字與 `. _ / : -`;路徑要是絕對路徑、不能結尾 `/` 或有 `//`;`USB_MAX_AGE_DAYS` 要是數字;排程每欄要是合法的 cron 寫法(數值範圍不檢查)。不合格就結束碼 2,什麼都不改。
-
-#### 部署與檢查
-
-```sh
-bash nas-root-cron.sh status
-bash nas-root-cron.sh deploy all
-bash nas-root-cron.sh status
-```
-
-- `deploy`:先收緊權限，再把 repo 裡的腳本複製到 `scripts/`(root、`755`、最小 ACL),排程設成剛好一行(已有就原地取代，其他行原樣保留),同步到 crond 用的 spool 並通知重新載入。內容沒變就不改，可以重跑。也可以只部署一項:`deploy fix-homes`、`deploy usb-backup`。
-- 認得的排程行：沒有被註解、而且含 `<NAS_BACKUP>/scripts/<腳本> `(設定的路徑或實際路徑)。註解掉的行和名稱相似的腳本(例如 `fix-homes.sh.old`)不動。
-- `USB_KEY`、`NAS_BACKUP` 不是預設值時，排程會帶 `--key`、`--src`。
-- 修改前的 crontab 與被取代的舊腳本存在 `/share/nas-backup/root-cron-backup/`(700 root)。
-- `status`(唯讀，有問題結束碼 1,印 `NG`):
-  - `/share/nas-backup` 本身與 `root-cron-backup/` 從它繼承的 ACL(預設只提醒，見上面)、它的上層(設定的路徑和實際路徑兩條都看，路徑上的符號連結要是 root 的)、spool 與 crontab 的上層都只有 root 可寫(sticky 的資料夾例如 `/share` 算可以)
-  - crontab 是 `644` root,spool 是 `600` root,兩者內容相同。QNAP 開機時 `/tmp` 是新的 tmpfs,spool(`/tmp/cron/crontabs/admin`)會被建成連到 `/etc/config/crontab` 的符號連結，這種情況也算正常;`deploy` 只改 crontab,不寫 spool,照樣通知 crond 重新載入
-  - 每支腳本的排程剛好一行，而且和設定檔算出來的一樣
-  - 腳本和 repo 相同，只有 root 可寫(看擁有者、權限和 ACL)
-  - crond 在跑
-  - USB 最新的每日備份不超過 `USB_MAX_AGE_DAYS` 天、`600` root、sha256 相符(`.sha256` 只能有一行，而且檔名就是這份備份)
-  - 設定檔不存在時直接失敗;設定檔沒填任何項目時也算失敗
-- QNAP 安裝或移除套件時會改寫 crontab,之後跑一次 `status`。權限被改掉時跑 `fix-perms`,排程不見時重跑 `deploy all`。
-- `fix-perms` 遇到 `scripts/` 裡的符號連結、子資料夾，或 `root-cron-backup` 是符號連結時不會處理，結束碼 1,要確認後手動處理。
-- 上層是系統資料夾而 `status` 報 NG 時，這支腳本不會改它，要另外評估;評估後接受的加進 `ACCEPT_WRITABLE`。QNAP 的 `/tmp` 是 777,但一般帳號不能登入 NAS 的 shell,所以預設接受。
-- 改 repo 裡的腳本後，重新複製 repo 到 NAS 再 `deploy`,`status` 才會通過。
 
 ### 還原
 
