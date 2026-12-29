@@ -92,12 +92,11 @@ ensure_spec() {
         return
     fi
     if has_refresh_unit; then
-        if [ "$(systemctl is-enabled nvidia-cdi-refresh.path 2>/dev/null || true)" = enabled ]; then
-            systemctl start nvidia-cdi-refresh.path
-        else
-            systemctl enable --now nvidia-cdi-refresh.path
+        if [ "$(systemctl is-enabled nvidia-cdi-refresh.path 2>/dev/null || true)" != enabled ]; then
+            systemctl enable nvidia-cdi-refresh.path
             record refresh
         fi
+        systemctl start nvidia-cdi-refresh.path
         systemctl start nvidia-cdi-refresh.service
         log "啟用 nvidia-cdi-refresh,spec 產生在 /var/run/cdi"
     else

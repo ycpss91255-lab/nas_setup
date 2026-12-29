@@ -21,7 +21,7 @@ sudo gpu/install-rootless-gpu.sh remove
 ```
 
 - `check`:該帳號的 rootless dockerd 要已經在跑。Jetson 上除了 `nvidia-smi -L`,還會在容器裡讀寫開啟 host1x 的 render node,因為只看 `nvidia-smi` 會漏掉 CUDA 用不了的情況。
-- `remove`:只還原 `here` 做過的事，做過什麼記在 `/var/lib/rootless-gpu/state`。原本就有的 CDI spec、原本就開著的 `nvidia-cdi-refresh` 都不動。Jetson 的節點權限是刪掉規則後重新套用系統原本的 udev 規則，手動改過的權限不會還原。render node 的預設權限只在 udev 的 add 事件套用，所以 remove 對它送 add 事件。
+- `remove`:只還原 `here` 做過的事，做過什麼記在 `/var/lib/rootless-gpu/state`。原本就有的 CDI spec、原本就永久啟用(`systemctl is-enabled` 是 `enabled`)的 `nvidia-cdi-refresh` 都不關。`enabled-runtime` 這類暫時啟用的狀態會被改成永久啟用並記錄,remove 時關掉。Jetson 的節點權限是刪掉規則後重新套用系統原本的 udev 規則，手動改過的權限不會還原。render node 的預設權限只在 udev 的 add 事件套用，所以 remove 對它送 add 事件。
 
 ## here 做的事
 
