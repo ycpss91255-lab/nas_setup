@@ -708,3 +708,22 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     ! grep -q 'box-04' "$T/nas/nm_dhcpd.conf"
     [ "$(grep -cx 'logout' "$T/log/qts")" -eq 1 ]
 }
+
+@test "add-host:DHCP 保留用 JSON 送出(和 cutover 一樣的 Content-Type)" {
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q 'combo-bad-content-type' "$T/log/qts"
+    grep -qx 'combo POST eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
+}
+
+@test "add-host:NAS 回 400 就直接說被拒絕，不等讀回" {
+    export FAKE_QTS_COMBO='<h1>Bad Request (400)</h1>'
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"400"* ]]
+    [[ "$output" != *"改用讀回"* ]]
+    [ "$(snapshot)" = "$before" ]
+}

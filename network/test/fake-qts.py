@@ -95,7 +95,7 @@ def asd():
 
 def main():
     args = sys.argv[1:]
-    url, data, method = "", "", "GET"
+    url, data, method, headers = "", "", "GET", []
     i = 0
     while i < len(args):
         a = args[i]
@@ -116,12 +116,18 @@ def main():
                     continue
                 if m.group(1) == "url":
                     url = m.group(2)
+                elif m.group(1) == "header":
+                    headers.append(m.group(2).lower())
                 elif m.group(1) in ("data-binary", "data"):
                     data = m.group(2)
                     method = "POST" if method == "GET" else method
             i += 2
             continue
-        if a in ("--max-time", "-H", "-o", "-w", "--cacert", "--pinnedpubkey"):
+        if a == "-H":
+            headers.append(args[i + 1].lower())
+            i += 2
+            continue
+        if a in ("--max-time", "-o", "-w", "--cacert", "--pinnedpubkey"):
             i += 2
             continue
         if a.startswith("http"):
@@ -159,6 +165,10 @@ def main():
     if path.startswith("/netmgr/api.fcgi/api/dhcpd/combo"):
         if "sid=sid0001" not in path:
             print("auth error")
+            return
+        if "content-type: application/json" not in headers:
+            log("combo-bad-content-type")
+            print("<h1>Bad Request (400)</h1>")
             return
         if os.environ.get("FAKE_QTS_COMBO"):
             log("combo-error")
