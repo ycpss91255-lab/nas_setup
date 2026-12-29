@@ -23,8 +23,8 @@ mkstubs() {
 echo "ssh $*" >> "$T/log/calls"
 if [ "$1" = -G ]; then exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"; fi
 while [[ "${1:-}" == -* ]]; do case "$1" in -o) shift 2 ;; *) shift ;; esac; done
-host="$1"; shift
-[ "$host" = nas-test ] || { echo "ssh: unknown host $host" >&2; exit 255; }
+host="${1#*@}"; shift
+[ "$host" = nas-test ] || [ "$host" = "${SSH_ALT:-nas-test}" ] || { echo "ssh: unknown host $host" >&2; exit 255; }
 if tr '\0' '\n' < /proc/$PPID/environ 2>/dev/null | grep -q '^ADD_HOST_SID='; then touch "$T/sid-in-env"; fi
 if [ -f "$T/ssh-down" ] && [[ "$*" == *"$T/helper/re"* ]] && [[ "$*" != *"cat >"* ]]; then exit 255; fi
 exec bash -c "$*"
@@ -86,10 +86,20 @@ EOF
 #!/bin/bash
 [ "$1" = hosts ] || exit 2
 [ -f "$T/nogetent" ] && exit 2
-awk -v n="$2" '{for(i=2;i<=NF;i++) if($i==n){print $1" "n; found=1}} END{exit found?0:2}' "$T/home/hosts.d/02-lab.hosts"
+src="$T/home/hosts.d/02-lab.hosts"
+if [ -f "$T/sync-base" ]; then
+    cur="$(stat -c %y "$src")"
+    if [ "$cur" != "$(cat "$T/sync-base")" ]; then
+        if [ ! -f "$T/sync-missed" ]; then echo "$cur" > "$T/sync-missed"
+        elif [ "$cur" != "$(cat "$T/sync-missed")" ]; then cp "$src" "$T/etc-hosts"; echo "$cur" > "$T/sync-base"; fi
+    fi
+    src="$T/etc-hosts"
+fi
+awk -v n="$2" '{for(i=2;i<=NF;i++) if($i==n){print $1" "n; found=1}} END{exit found?0:2}' "$src"
 EOF
     cat > "$T/bin/ps" <<'EOF'
 #!/bin/bash
+if [ -f "$T/ps-trunc" ]; then echo "17845 admin 14504 S N /usr/local/sbin/dhcpd -cf /etc/dh"; exit 0; fi
 echo "17845 admin 14504 S N /usr/local/sbin/dhcpd -cf $T/nas/dhcpd_eth0.conf -lf /var/state/dhcp/dhcpd_eth0.leases"
 EOF
     cat > "$T/bin/fake-dhcpd" <<'EOF'
@@ -1020,4 +1030,78 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"可能還在"* ]]
     [[ "$output" != *"改用讀回"* ]]
+}
+
+@test "add-host:同步 /etc/hosts 的服務漏掉第一次變更時，重新觸發後驗證通過" {
+    cp "$T/home/hosts.d/02-lab.hosts" "$T/etc-hosts"
+    stat -c %y "$T/home/hosts.d/02-lab.hosts" > "$T/sync-base"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"hosts 已確認:ip.lab.box-02 -> 192.0.2.47"* ]]
+}
+
+@test "add-host:兩邊帳號相同、只有金鑰不同時，警告寫出金鑰而不是兩個一樣的帳號" {
+    sed -i '/^Host node-0? box-01$/,$ { /IdentityFile/d }' "$T/home/.ssh/config.d/02-lab.conf"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"(lab-admin / lab-admin)"* ]]
+    [[ "$output" == *"金鑰不同"*"~/.ssh/key/lab-admin"* ]]
+}
+
+@test "add-host:帳號與金鑰都一樣時不警告" {
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"不同"* ]]
+}
+
+@test "add-host:ps 輸出被截斷時用 PID 檔與 /proc 的命令列確認 dhcpd" {
+    bash -c 'sleep 30; :' dhcpd -cf "$T/nas/dhcpd_eth0.conf" & LPID=$!
+    echo "$LPID" > "$T/nas/eth0.pid"
+    echo "DHCPD_PID=$T/nas/eth0.pid" >> "$T/add-host.conf"
+    touch "$T/ps-trunc"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"沒有在跑"* ]]
+}
+
+@test "add-host:remove 時 NAS_SSH 帶帳號、NAS_WEB 帶連接埠也認得是 NAS 的名稱" {
+    sed -i 's/^NAS_WEB=.*/NAS_WEB=node-02.lab.example:8443/' "$T/add-host.conf"
+    before="$(snapshot)"
+    run ah remove node-02
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"基礎設施名稱"* ]]
+    [ "$(snapshot)" = "$before" ]
+    sed -i 's/^NAS_WEB=.*/NAS_WEB=/; s/^NAS_SSH=.*/NAS_SSH=admin1@node-01/' "$T/add-host.conf"
+    export SSH_ALT=node-01
+    run ah remove node-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"基礎設施名稱"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:小幫手已拿走請求但逾時沒回報時，繼續等最後結果，不會只寫一半" {
+    HWAIT=3 helper_mode
+    printf 'sleep 4\n' > "$T/qs-hook"
+    run ahh add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"DHCP 小幫手:add box-02"*"完成"* ]]
+    grep -q '^192.0.2.47 *box-02.lab.example' "$T/nas/lab.hosts"
+}
+
+@test "add-host:小幫手已拿走請求、等到最後結果是失敗時就停" {
+    HWAIT=3 helper_mode
+    printf 'sleep 4\n' > "$T/qs-hook"
+    touch "$T/qs-clobber"
+    run ahh add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"其他保留"* ]]
+    ! grep -q 'box-02' "$T/nas/lab.hosts" || false
 }
