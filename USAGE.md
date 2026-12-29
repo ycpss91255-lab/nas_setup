@@ -1,16 +1,20 @@
 # 使用說明(一般使用者)
 
-給實驗室的一般使用者：怎麼登入節點、資料放哪裡、怎麼用 docker、看監控網頁、改密碼。管理員的設定流程看 [README.md](README.md)。
+給實驗室的一般使用者：怎麼連 Wi-Fi、登入節點、資料放哪裡、怎麼用 docker 和 GPU、看監控網頁、改密碼。管理員的設定流程看 [README.md](README.md)。
 
 文件裡的 `<節點 IP>`、`<NAS IP>`、`<帳號>` 是佔位，實際的節點清單、IP 與網址由管理員另外提供。
 
 ## 目錄
 
 - [帳號](#帳號)
+- [Wi-Fi](#wi-fi)
 - [連線](#連線)
+  - [設定 SSH 公鑰](#設定-ssh-公鑰)
+  - [NAS 連不上時(30 天期限)](#nas-連不上時30-天期限)
 - [從外部(公司)連入](#從外部公司連入)
 - [資料夾](#資料夾)
 - [docker](#docker)
+- [GPU](#gpu)
 - [監控網頁](#監控網頁)
 - [改密碼](#改密碼)
 - [找管理員](#找管理員)
@@ -31,6 +35,13 @@
 - 群組改了(例如給 sudo),下次登入節點就生效。
 - 節點上的 `id` 看得到自己的群組。
 
+## Wi-Fi
+
+照 [radius/CONNECT.md](radius/CONNECT.md) 設定(管理員給的隨身碟或 NAS 共用資料夾裡也有一份「連線說明」,和一鍵設定檔放在一起)。
+
+- 用自己的 LDAP 帳號和密碼登入，要先由管理員開通 Wi-Fi 權限。
+- **裝置要先登記**:每台裝置的 MAC 要由管理員加進白名單才連得上。查 MAC、關掉隨機 MAC 的方法見 CONNECT.md 的「連線前：登記裝置」。
+
 ## 連線
 
 ```sh
@@ -39,11 +50,40 @@ ssh <帳號>@<節點 IP>
 
 - 密碼就是 LDAP 帳號的密碼。
 - 節點清單與 IP 由管理員另外提供。
-- 要用 SSH 公鑰登入：公鑰要自己放到**每一台**節點的 `~/.ssh/authorized_keys`(NAS 的 LDAP 不存公鑰)。
-- NAS 暫時連不上時(離線快取，會多等幾秒;離線登入不會延長期限):
-  - 密碼：最近 30 天內曾在這台、連得到 NAS 時用密碼登入過才行。
-  - SSH 公鑰：最近 30 天內曾在這台、連得到 NAS 時用密碼或公鑰登入過才行。平常用公鑰登入就好，不用另外打密碼。
-  - 其他人要等 NAS 恢復。
+- 第一次連到某台節點時會問 `Are you sure you want to continue connecting (yes/no/[fingerprint])?`,輸入 `yes`。
+- 登入後 `id` 看得到自己的群組，`ls ~/nas-home` 看得到 NAS 上的個人資料夾(見[資料夾](#資料夾))。
+
+### 設定 SSH 公鑰
+
+用公鑰就不用每次打密碼。NAS 的 LDAP 不存公鑰，所以公鑰要放到**每一台**要用的節點。在自己的電腦(Linux、macOS、Windows 的 PowerShell 都可以)做:
+
+1. 還沒有金鑰才做這步(已經有 `~/.ssh/id_ed25519.pub` 就跳過),一路按 Enter,建議設一組保護金鑰的密碼:
+   ```sh
+   ssh-keygen -t ed25519
+   ```
+2. 把公鑰放到節點，會問一次 LDAP 密碼。每台要用的節點各做一次:
+   ```sh
+   ssh-copy-id <帳號>@<節點 IP>
+   ```
+   Windows 沒有 `ssh-copy-id`,改用這行(一樣會問一次密碼):
+   ```powershell
+   type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh <帳號>@<節點 IP> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+   ```
+3. 再 `ssh <帳號>@<節點 IP>` 一次，不用打 LDAP 密碼就是設好了(有設金鑰密碼的話，問的是金鑰密碼)。
+
+- 私鑰(沒有 `.pub` 的那個檔)只留在自己的電腦，不要放到節點或 NAS。
+- 金鑰檔不是預設名稱時，在 `ssh`、`ssh-copy-id` 加 `-i 私鑰路徑`。
+
+### NAS 連不上時(30 天期限)
+
+NAS 正常時，密碼和公鑰都照常用。NAS 連不上時(停機、網路斷線)才有下面的限制，每台節點分開算:
+
+- **SSH 公鑰**:最近 30 天內、NAS 連得到時，曾在**這台**用公鑰或密碼登入過，才登得進去。平常用公鑰登入就會自動重新起算，不用另外打密碼。
+- **密碼**:最近 30 天內、NAS 連得到時，曾在這台**用密碼**登入過才行。只用公鑰的人，斷線時改用密碼會被拒絕，請照常用公鑰。
+- **sudo** 要打密碼，所以照密碼的期限。希望 NAS 斷線時也能 sudo 的人，每個月在那台用密碼登入一次。
+- NAS 斷線期間的登入不會延長期限;登入時會多等幾秒。
+- 從沒在那台、NAS 連得到時登入過的人，斷線時登不進去，要等 NAS 恢復。
+- 被管理員移出可登入的群組後，馬上不能登入(包括斷線期間)。
 
 ## 從外部(公司)連入
 
@@ -59,18 +99,46 @@ ssh <帳號>@<節點 IP>
 | 家目錄其他位置 | — | 自己 | **只存在這一台**,節點重灌會消失 |
 
 - 要留的資料放 `~/nas-home`、`~/nas-lab-share` 或 `~/nas-public-share`。
-- **不要放敏感資料**(密碼、私鑰、個資)。`~/nas-home` 的權限擋得住一般的讀寫，但能用 [docker](#docker) 的人等同節點的 root,技術上讀得到別人的 `~/nas-home`。節點上的家目錄也一樣。
+- **不要放敏感資料**(密碼、私鑰、個資)。`~/nas-home` 的權限擋得住其他使用者，但節點的管理員讀得到。節點上的家目錄也一樣。
 - `~/nas-home`、`~/nas-lab-share`、`~/nas-public-share` 是連到 NAS 的連結(NFS 即時存取，不是同步),第一次登入節點時自動建立。
 - 新帳號在 NAS 建好個人資料夾之前，登入節點不會有 `~/nas-home`。一般由管理員處理;也可以自己登入 NAS 網頁一次，下次登入節點就會出現。還是沒有就找管理員。
 - NAS 重開機或斷線時，正在讀寫 `~/nas-home` 與共用資料夾的程式會停住，NAS 回來後自動繼續，資料不會壞;登入本身不會被擋。
 
 ## docker
 
-- 用 `install-all.sh` 部署的節點預設可以直接用 `docker`,**不用 sudo**;沒有 docker 的節點例外。
-- `id` 看不到 `docker` 群組是正常的(權限是設在 docker socket 上，不是群組)。
-- 不是每台都有 docker,哪幾台沒有以管理員公告為準。
+節點上的 docker 是**每個人自己的**(rootless docker):直接打 `docker`,**不用 sudo**,也不用加群組。不是每台都有 docker,哪幾台沒有以管理員公告為準。
 
-> **能用 docker 就等同這台的 root 權限**:容器可以掛載整個系統、讀寫任何檔案。請只做自己的工作，不要用來改系統設定或看別人的檔案。
+第一次使用，確認能用:
+
+```sh
+docker run --rm hello-world
+```
+
+看到 `Hello from Docker!` 就可以用了。第一次在某台執行時，會先自動啟動你自己的 docker,多等幾秒。
+
+- 每個人、每台節點的 image 和容器各自分開：別人看不到你的容器，你也要在每台自己 `docker pull`。
+- image 存在節點的本機硬碟，不在家目錄、也不在 NAS。
+- 容器裡的 root 對應到你自己的帳號：容器裡讀寫掛進去的檔案，權限和你本人一樣，讀不到別人的檔案。
+- 登出後容器會繼續跑。不用的容器記得 `docker rm`、不用的 image 用 `docker image prune` 清掉。
+- 限制:
+  - 不能開 1024 以下的 port(例如 `-p 80:80` 不行，改用 `-p 8080:80`)。
+  - `--network host` 看不到節點真正的網卡;ROS 2 跨機器的自動探索(multicast)不通。
+  - 用 fish、IDE 或其他直接連 docker socket 的工具時，要自己設 `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`。`docker` 指令本身不用設。
+- `id` 看不到 `docker` 群組是正常的。
+
+## GPU
+
+在有 GPU 的節點，用 docker 跑:
+
+```sh
+docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L
+```
+
+列出 `GPU 0: …` 就可以用了。自己的映像檔一樣加 `--device nvidia.com/gpu=all`。
+
+- **不要用 `--gpus all`**:目前節點的 docker 版本用 `--gpus all` 會失敗，錯誤訊息有 `bpf_prog_query(BPF_CGROUP_DEVICE) failed: operation not permitted`。
+- 容器看得到這台的全部 GPU,用之前先 `nvidia-smi` 看有沒有別人正在用。
+- 哪幾台有 GPU、要在哪個群組才能登入 GPU 節點，以管理員公告為準。
 
 ## 監控網頁
 
@@ -101,7 +169,8 @@ ssh <帳號>@<節點 IP>
 ## 找管理員
 
 - 開帳號、刪帳號
-- 改群組(要 sudo、要用 GPU 節點、看監控網頁)
+- 改群組(要 sudo、要用 GPU 節點、看監控網頁、要用 Wi-Fi)
+- 登記 Wi-Fi 裝置的 MAC、換新裝置
 - 忘記密碼
 - 登入後沒有 `~/nas-home`、`~/nas-home` 打不開
 - 節點清單、IP、NAS 網頁網址
