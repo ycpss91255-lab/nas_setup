@@ -208,7 +208,7 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 - SSH 公鑰(`~/.ssh/authorized_keys`)用同一個期限、同一個起算點:sshd 登入時連不到 NAS,就讀 sssd 快取裡這個人上次線上密碼登入的時間，超過 `offline_credentials_expiration` 天就拒絕。天數讀 sssd.conf 與 `/etc/sssd/conf.d/*.conf`(後者優先，和 sssd 一樣);改了設定要重啟 sssd,兩邊才會一致。
   - 規則和 sssd 的密碼一樣：期限是 0 或沒設定時不過期，但仍要有線上密碼登入紀錄;`cache_credentials` 不是 `true` 時，連不到 NAS 就拒絕;天數格式看不懂、讀不到設定或快取時拒絕。
   - 只用公鑰、從沒在這台連得到 NAS 時用密碼登入過的人，連不到 NAS 時公鑰也登不進去。
-  - 連得到 NAS 時公鑰不受期限限制。「連得到」是用 sssd.conf 的查詢帳號與 TLS 設定真的查得到 LDAP;NAS 開著但查詢帳號密碼不對也算連不到。NAS 剛恢復、sssd 還沒重新連上的那段時間(最長約 1 小時),公鑰已經算連得到，密碼還在用離線規則。
+  - 連得到 NAS 時公鑰不受期限限制。「連得到」是用 sssd.conf 的查詢帳號與 TLS 設定真的在 LDAP 查得到這個人;NAS 上已經沒有這個帳號就拒絕。NAS 開著但查詢帳號密碼不對也算連不到。NAS 剛恢復、sssd 還沒重新連上的那段時間(最長約 1 小時),公鑰已經算連得到，密碼還在用離線規則。
   - 只管 sshd(PAM 服務名稱是 `sshd`、`UsePAM yes`);本機帳號、其他服務在 PAM 那層就跳過，檢查程式壞掉也不影響它們。cron 不受影響;sudo 要輸入密碼時，照密碼的期限。
   - 只看 sssd.conf 的第一個網域;登入名稱只接受英數字與 `._-`,不支援 `帳號@網域` 的寫法。
   - 期限內已刪除的帳號仍可用公鑰登入，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
