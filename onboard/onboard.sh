@@ -742,6 +742,7 @@ info_main() {
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
     echo "skip $(skip_set | tr -s ',' | sed 's/^,//; s/,$//')"
+    echo "rootless $(cls ROOTLESS yes)"
     echo "docker $(cls DOCKER remove)"
     echo "gpu $(cls GPU no)"
 }

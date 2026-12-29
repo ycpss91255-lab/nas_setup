@@ -126,6 +126,7 @@ INFO="$(bash "$ROOT/onboard/onboard.sh" "${info_args[@]}")" || die "onboard.sh �
 field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
 read -ra OB <<< "$(field steps)"
 SHARES="$(field shares)"; ADMIN="$(field admin)"; SKIPS=",$(field skip),"
+ROOTLESS="$(field rootless)"
 [ ${#OB[@]} -gt 0 ] && [ -n "$ADMIN" ] || die "onboard.sh info 的輸出不對"
 
 ALL=(add-host nfs "${OB[@]}")
@@ -284,7 +285,7 @@ s1=""
 for s in "${OB[@]}"; do if in_range "$s"; then s1="$s"; break; fi; done
 NG=(); NODOCKER=()
 DOCKER_STEP=""
-if in_range rootless && ! skipped rootless; then
+if in_range rootless && ! skipped rootless && [ "${ROOTLESS:-yes}" = yes ]; then
     DOCKER_STEP=rootless
 elif in_range monitor && ! skipped monitor; then
     DOCKER_STEP=monitor
