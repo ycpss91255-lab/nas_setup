@@ -231,3 +231,76 @@ while True:
     [[ "$output" == *"0 changed"* ]]
     [ "$(calls)" = "" ]
 }
+
+acl249() {
+    cat > "$T/bin/$1" <<W
+#!/bin/bash
+echo "$1 \$*" >> "$T/log/calls"
+last="\${!#}"
+targets=("\$last")
+if [ -L "\$last" ] || [ "${2:-}" = always ]; then
+    for c in "\$last"/*; do [ -e "\$c" ] && targets+=("\$c"); done
+fi
+rc=0
+for t in "\${targets[@]}"; do /usr/bin/$1 "\${@:1:\$#-1}" "\$t" || rc=\$?; done
+exit \$rc
+W
+    chmod +x "$T/bin/$1"
+}
+
+@test "fix-homes:--homes 是符號連結、setfacl/getfacl 會走進第一層時,家目錄不會被加上 group:GID" {
+    setfacl -m g:1234:r-x "$H"
+    mkhome alice rwx ---
+    mkhome bob
+    ln -s "$H" "$T/homes-link"
+    acl249 setfacl
+    acl249 getfacl
+    run bash /repo/ldap/fix-homes.sh --homes "$T/homes-link" --gid 1234
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(getfacl -cpn "$H" | grep '^group:1234:')" = "group:1234:--x" ]
+    [ -z "$(getfacl -cpn "$H/alice" | grep '^group:1234:')" ]
+    [ -z "$(getfacl -cpn "$H/bob" | grep '^group:1234:')" ]
+    [ -z "$(getfacl -cpn "$H/bob" | grep '^default:group:1234:')" ]
+}
+
+@test "fix-homes:根目錄步驟不改第一層項目的 ACL" {
+    setfacl -m g:1234:r-x "$H"
+    mkhome alice
+    mkdir "$H/@Recycle"; setfacl -m g:0:rwx "$H/@Recycle"
+    a="$(getfacl -cpn "$H/alice")"
+    r="$(getfacl -cpn "$H/@Recycle")"
+    acl249 setfacl
+    acl249 getfacl
+    ln -s "$H" "$T/homes-link"
+    run bash /repo/ldap/fix-homes.sh --homes "$T/homes-link" --gid 1234
+    [ "$status" -eq 0 ]
+    [ "$(getfacl -cpn "$H/alice")" = "$a" ]
+    [ "$(getfacl -cpn "$H/@Recycle")" = "$r" ]
+}
+
+@test "fix-homes:getfacl 回多個物件時只看根目錄本身,已經是 --x 就不再修" {
+    setfacl -m g:1234:--x "$H"
+    mkhome alice
+    setfacl -m g:1234:r-x "$H/alice"
+    acl249 getfacl always
+    run fix
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"fixed root"* ]]
+    [[ "$output" == *"0 changed"* ]]
+    [ "$(getfacl -cpn "$H/alice" | grep '^group:1234:')" = "group:1234:r-x" ]
+    [ -z "$(calls | grep '^setfacl .*-m g:1234:')" ]
+}
+
+@test "fix-homes:getfacl 回多個物件、根目錄不是 --x 時只修根目錄" {
+    setfacl -m g:1234:r-x "$H"
+    mkhome alice
+    acl249 getfacl always
+    run fix
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(getfacl -cpn "$H" | grep '^group:1234:')" = "group:1234:--x" ]
+    [ -z "$(getfacl -cpn "$H/alice" | grep '^group:1234:')" ]
+    [[ "$output" == *"1 changed"* ]]
+}
