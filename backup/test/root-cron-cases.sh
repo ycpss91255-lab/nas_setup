@@ -318,16 +318,36 @@ nrc deploy all >/dev/null 2>&1
 check "deploy all 保留最原始的 crontab 備份" "yes" "$(for f in "$B/share/nas-backup/root-cron-backup/"crontab.config.*; do cmp -s "$f" "$B/orig" && echo yes; done | head -1)"
 
 mkfake
-nrc deploy all >/dev/null 2>&1
 chmod 775 "$B/share/nas-backup"
+setfacl -m u:1000:rwx,d:u:1000:rwx "$B/share/nas-backup"
+before_acl=$(acl_extra "$B/share/nas-backup")
+nrc deploy all >/dev/null 2>&1
+check "預設 deploy 不改備份資料夾本身的權限" "775" "$(stat -c %a "$B/share/nas-backup")"
+check "預設 deploy 不改備份資料夾本身的 ACL" "$before_acl" "$(acl_extra "$B/share/nas-backup")"
+mkbackup "$(date +%Y%m%d)"
 OUT=$(nrc status 2>&1); RC=$?
-check "備份資料夾本身其他帳號可寫時 status 失敗" "1" "$RC"
-chmod 755 "$B/share/nas-backup"
-setfacl -m u:1000:rwx "$B/share/nas-backup"
-OUT=$(nrc status 2>&1); RC=$?
-check "備份資料夾有寫入 ACL 時 status 失敗" "1" "$RC"
+check "預設 status 不因備份資料夾本身可寫而失敗" "0" "$RC"
+has "預設 status 提醒備份資料夾本身可寫" "$OUT" "注意"
 nrc fix-perms >/dev/null 2>&1
-check "fix-perms 收緊備份資料夾本身" "none" "$(acl_extra "$B/share/nas-backup")"
+check "預設 fix-perms 不改備份資料夾本身" "775 $before_acl" "$(stat -c %a "$B/share/nas-backup") $(acl_extra "$B/share/nas-backup")"
+printf 'TIGHTEN_NAS_BACKUP=yes\n' >> "$B/cfg.env"
+OUT=$(nrc status 2>&1); RC=$?
+check "TIGHTEN_NAS_BACKUP=yes 時 status 失敗" "1" "$RC"
+nrc fix-perms >/dev/null 2>&1
+check "TIGHTEN_NAS_BACKUP=yes 時 fix-perms 收緊備份資料夾本身" "755 none" "$(stat -c %a "$B/share/nas-backup") $(acl_extra "$B/share/nas-backup")"
+sed -i '/^TIGHTEN_NAS_BACKUP=/d' "$B/cfg.env"
+
+mkfake
+rm -f "$B/spool/admin"
+ln -s "$B/etc/crontab" "$B/spool/admin"
+chmod 644 "$B/etc/crontab"
+OUT=$(nrc deploy fix-homes 2>&1); RC=$?
+check "開機後 spool 是連到 crontab 的符號連結時 deploy 成功" "0" "$RC"
+check "符號連結保留" "yes" "$([ -L "$B/spool/admin" ] && echo yes || echo no)"
+check "crontab 有新排程" "1" "$(grep -c fix-homes.sh "$B/etc/crontab")"
+check "仍通知 crond 重新載入" "admin" "$(cat "$B/spool/cron.update" 2>/dev/null)"
+OUT=$(nrc status 2>&1)
+hasnt "spool 是連到 crontab 的符號連結時 status 沒有 spool NG" "$(echo "$OUT" | grep NG | grep -E 'spool|admin')" "NG"
 chmod 644 "$B/spool/admin"
 OUT=$(nrc status 2>&1); RC=$?
 check "spool 權限不是 600 時 status 失敗" "1" "$RC"
