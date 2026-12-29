@@ -40,3 +40,9 @@ all() {
     [[ "$output" != *"192.0.2.21"* ]]
     [[ "$output" != *"STEP"* ]]
 }
+
+@test "--host 含換行時停止" {
+    run all $'admin@192.0.2.2\n1,node3'
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"STEP"* ]]
+}
