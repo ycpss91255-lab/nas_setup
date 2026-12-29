@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
+    unset T
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"; mkdir "$T/bin"; export T PATH="$T/bin:$PATH"
     SOCK="$T/docker.sock"
@@ -11,7 +12,7 @@ setup() {
     printf '#!/bin/sh\ncase "$2" in g1) echo "g1:*:1000001:" ;; *) exit 2 ;; esac\n' > "$T/bin/getent"
     chmod +x "$T/bin/"*
 }
-teardown() { rm -rf "$T" /etc/systemd/system/docker.socket.d; }
+teardown() { [ -f /.dockerenv ] && [ -n "${T:-}" ] || return 0; rm -rf "$T" /etc/systemd/system/docker.socket.d; }
 s() { bash /repo/ldap/install-docker-access.sh "$@"; }
 
 @test "remove 子命令確認前顯示移除的摘要" {

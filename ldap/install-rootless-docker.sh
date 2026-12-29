@@ -222,9 +222,10 @@ auto_linger() {
     ! grep -qxF "$1" "$NO_LINGER" 2>/dev/null || return 0
     eligible_uid "$2" || return 0
     lock_linger || return 1
+    if [ -e "$LINGER_DIR/$1" ] || grep -qxF "$1" "$NO_LINGER" 2>/dev/null; then exec 8>&-; return 0; fi
     install -d -m0755 "$STATE" && { grep -qxF "$1" "$AUTO_LINGER" 2>/dev/null || printf '%s\n' "$1" >> "$AUTO_LINGER"; } || { exec 8>&-; return 1; }
     exec 8>&-
-    setsid loginctl enable-linger "$1" </dev/null >/dev/null 2>&1 &
+    setsid flock -w 30 "$LINGER_LOCK" sh -c '! grep -qxF "$1" "$2" 2>/dev/null || exit 0; exec loginctl enable-linger "$1"' sh "$1" "$NO_LINGER" </dev/null >/dev/null 2>&1 &
 }
 
 user_systemctl() {
@@ -427,7 +428,10 @@ ours_file() {
     local want
     [ -e "$1" ] || [ -L "$1" ] || return 0
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    recorded "$1" && return 0
+    if [ -f "$MANAGED" ] && awk -v f="$1" '$2 == f {found = 1} END {exit !found}' "$MANAGED"; then
+        recorded "$1"
+        return
+    fi
     want="$(expected_text "$1")" || return 1
     [ "$(cat "$1")" = "$want" ]
 }
@@ -744,7 +748,7 @@ as_user() {
 }
 
 check_user() {
-    local name="$1" sock="$2" uid start rt out
+    local name="$1" sock="$2" uid start rt out rc
     uid="$(id -u "$name" 2>/dev/null)" || { r_ng "查不到帳號 $name"; return; }
     in_range "$uid" || { r_ng "${name} 的 uid ${uid} 不在 LDAP rootless 範圍(${UID_MIN}–${UID_MAX}),不會配 subuid,不能用 rootless"; return; }
     start="$(sub_start "$uid")"
@@ -770,10 +774,13 @@ check_user() {
         return
     fi
     if [ ! -S "$rt/docker.sock" ]; then
-        if user_systemctl "$name" is-enabled docker.service >/dev/null 2>&1; then
+        rc=0; out="$(user_systemctl "$name" is-enabled docker.service 2>/dev/null)" || rc=$?
+        if [ "$rc" -eq 0 ]; then
             r_ng "${name} 的 rootless daemon 已 enable,但沒有 $rt/docker.sock(看 journalctl --user -u docker)"
-        else
+        elif [ "$out" = disabled ]; then
             r_info "${name} 還沒用過 docker(daemon 在第一次執行 docker 時才啟動),沒有測 rootless daemon"
+        else
+            r_ng "${name} 的 docker.service 狀態查不到(systemctl --user is-enabled 結束碼 ${rc}:${out:-沒有輸出}),也沒有 $rt/docker.sock"
         fi
         return
     fi
@@ -790,15 +797,16 @@ linger_main() {
         eligible_uid "$uid" || die "${USER_NAME} 不是 rootless 帳號(uid 要在 ${UID_MIN}–${UID_MAX}、不在 docker 群組、已配 subuid/subgid)"
     fi
     lock_linger || die "拿不到 linger 名單的鎖"
-    drop_name "$AUTO_LINGER" "$USER_NAME" || die "無法更新 $AUTO_LINGER"
     if [ "$OFF" -eq 1 ]; then
         install -d -m0755 "$(dirname "$NO_LINGER")"
         grep -qxF "$USER_NAME" "$NO_LINGER" 2>/dev/null || printf '%s\n' "$USER_NAME" >> "$NO_LINGER" || die "無法寫入 $NO_LINGER"
+        loginctl disable-linger "$USER_NAME" || [ ! -e "$LINGER_DIR/$USER_NAME" ] || die "${USER_NAME} 的 linger 沒有關掉(loginctl disable-linger 失敗),還留在 ${AUTO_LINGER};修好後重跑"
+        drop_name "$AUTO_LINGER" "$USER_NAME" || die "無法更新 $AUTO_LINGER"
         exec 8>&-
-        loginctl disable-linger "$USER_NAME"
         log "${USER_NAME} 已關閉 linger,登入時也不會再自動開(${NO_LINGER})"
         return
     fi
+    drop_name "$AUTO_LINGER" "$USER_NAME" || die "無法更新 $AUTO_LINGER"
     drop_name "$NO_LINGER" "$USER_NAME" || die "無法更新 $NO_LINGER"
     exec 8>&-
     loginctl enable-linger "$USER_NAME"
