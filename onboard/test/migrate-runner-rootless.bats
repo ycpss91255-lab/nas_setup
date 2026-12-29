@@ -86,6 +86,7 @@ setup() {
     : > "$LINGER"
     chown "$RU:$RU" "$RT"; chmod 700 "$RT"
     make_socket "$RT/bus"
+    make_socket "$RT/docker.sock"
     write_docker_stub
     printf '#!/bin/bash\necho "runuser $*" >> %s/log/calls\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n' "$T" > "$T/bin/runuser"
     chmod +x "$T/bin/runuser"
@@ -543,4 +544,72 @@ no_secret() {
 @test "runner-rootless:腳本沒有註解行" {
     run grep -nE '^[[:space:]]*#' "$S"
     [ "$status" -ne 0 ] || [ "$output" = "1:#!/usr/bin/env bash" ]
+}
+
+@test "runner-rootless:compose 與 .bak 保持 root 擁有" {
+    run mig
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(owner "$T/runner/compose.yaml")" = root ]
+    [ "$(owner "$T/runner/compose.yaml.bak-$(date +%Y%m%d)")" = root ]
+    [ "$(owner "$T/runner/image-allowlist.txt")" = root ]
+}
+
+@test "runner-rootless:重跑時 config.toml 已不是 root 擁有,不依它把 root 的目錄交給帳號" {
+    mig
+    mkdir -p "$T/rootdir"; : > "$T/rootdir/important"
+    sed -i "s|\"/cache\",|\"/cache\",\n      \"$T/rootdir:/x\",|" "$T/runner/config/config.toml"
+    run mig
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/rootdir"* ]]
+    [ "$(owner "$T/rootdir")" = root ]
+    [ "$(owner "$T/rootdir/important")" = root ]
+}
+
+@test "runner-rootless:重跑時 config.toml 已不是 root 擁有,不建立新的 volume 目錄" {
+    mig
+    sed -i "s|\"/cache\",|\"/cache\",\n      \"$T/fresh:/x\",|" "$T/runner/config/config.toml"
+    run mig
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/fresh" ]
+}
+
+@test "runner-rootless:volume 裡有 root 擁有、多個硬連結的檔案時停下" {
+    ln "$T/ccache/sub/obj.o" "$T/hardlink"
+    run mig
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"硬連結"* ]]
+    untouched
+}
+
+@test "runner-rootless:volume 主機路徑結尾有 / 也接受" {
+    sed -i "s|\"$T/ccache:|\"$T/ccache/:|" "$T/runner/config/config.toml"
+    run mig
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(owner "$T/ccache/sub/obj.o")" = "$RU" ]
+}
+
+@test "runner-rootless:/etc/gitlab-runner 用 named volume 時停下並說明" {
+    sed -i 's|- ./config:/etc/gitlab-runner|- runner-config:/etc/gitlab-runner|' "$T/runner/compose.yaml"
+    cp -a "$T/runner/compose.yaml" "$T/compose.orig"
+    run mig
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"named volume"* ]]
+    untouched
+}
+
+@test "runner-rootless:check 在帳號的 docker.sock 不在時不呼叫 rootless docker(避免啟動 daemon)" {
+    mig
+    rm -f "$RT/docker.sock"
+    : > "$T/log/calls"
+    run s check --dir "$T/runner" --user "$RU"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$RT/docker.sock"* ]]
+    if calls | grep -q 'docker\[rootless\]'; then echo "check 呼叫了 rootless docker"; return 1; fi
 }
