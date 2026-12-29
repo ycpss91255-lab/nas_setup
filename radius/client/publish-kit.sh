@@ -64,11 +64,11 @@ for i in "${!DESTS[@]}"; do
     BACKUPS[i]="$b"
 done
 [ -f "$KIT/SHA256SUMS" ] || die "成品資料夾裡沒有 SHA256SUMS:$KIT"
-(cd "$KIT" && sha256sum -c SHA256SUMS >/dev/null) || die "成品的 SHA256SUMS 對不上，先重新產生"
 grep -qvE '^[0-9a-f]{64} [ *].+$' "$KIT/SHA256SUMS" && die "SHA256SUMS 的格式不對"
 mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/SHA256SUMS")
 FILES+=(SHA256SUMS)
 for f in "${FILES[@]}"; do kit_path_ok "$f" || die "SHA256SUMS 裡的檔名不對:$f"; done
+(cd "$KIT" && sha256sum -c SHA256SUMS >/dev/null) || die "成品的 SHA256SUMS 對不上，先重新產生"
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 DAY="$(date +%Y%m%d)"; HMS="$(date +%H%M%S)"
@@ -90,6 +90,7 @@ mkd() {
 }
 for f in "$@"; do
     dirs_ok . "$f"
+    if [ -e "$bdir" ]; then dirs_ok "$bdir" "$f"; fi
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "錯誤:$dir/$f 不是一般檔案，不動它" >&2; exit 1; fi
 done
 tmp="$(mktemp -d ./.publish.XXXXXX)"
@@ -115,7 +116,7 @@ for f in "$@"; do
     mv -f "$tmp/$f" "$f"
 done
 sha256sum -c SHA256SUMS >/dev/null'
-CHECK='[ -d "$1" ] && [ -w "$1" ] && p="$(dirname "$2")" && [ -d "$p" ] && [ -w "$p" ] && [ ! -L "$2-$3" ] && { [ ! -e "$2-$3" ] || { [ -d "$2-$3" ] && [ -w "$2-$3" ]; }; }'
+CHECK='[ ! -L "${1%/}" ] && [ -d "$1" ] && [ -w "$1" ] && p="$(dirname "$2")" && [ -d "$p" ] && [ -w "$p" ] && [ ! -L "$2-$3" ] && { [ ! -e "$2-$3" ] || { [ -d "$2-$3" ] && [ -w "$2-$3" ]; }; }'
 
 run_at() {
     local d="$1" code="$2" host path args="" a

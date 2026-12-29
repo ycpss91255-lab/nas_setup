@@ -9,8 +9,8 @@ usage() {
 
   --server-name    RADIUS 伺服器憑證的名稱(預設 radius.wifi.lan)
   --expect-sha256  CA 的 SHA-256 指紋(DER,可含冒號);不符就停止
-  --guide <檔案>   連線說明(radius/CONNECT.md;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
-  --guide-name     說明副本的檔名(預設 連線說明.md)
+  --guide <資料夾> 連線說明(radius/guide/;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
+  --guide-name     最上層說明的檔名(預設 連線說明.md)
   --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example)。指令參數優先
 
 產生(依系統分資料夾，每個資料夾自己就是完整的一份):
@@ -21,7 +21,7 @@ usage() {
   Android/wifi-ca.pem                  CA 憑證(手動安裝用)
   Linux/wifi-setup-linux.sh            Linux(NetworkManager)
   Linux/wifi-ca.pem                    CA 憑證(手動設定用)
-  連線說明.md                          有給 --guide 時
+  連線說明.md、<系統>/連線說明-<系統>.md  有給 --guide 時
   SHA256SUMS                           全部檔案的 SHA-256(相對路徑)
 USAGE
 }
@@ -57,8 +57,8 @@ GUIDE="${GUIDE:-$CONF_GUIDE}"; GUIDE_NAME="${GUIDE_NAME:-${CONF_GUIDE_NAME:-連�
 [[ "$SSID" != *__* ]] || die "SSID 不能有連續兩個底線"
 [[ "$SERVER_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "伺服器名稱格式不對"
 [ -f "$CA" ] || die "找不到 CA 檔案:$CA"
-[ "$GUIDE" != repo ] || GUIDE="$HERE/../CONNECT.md"
-[ -z "$GUIDE" ] || [ -f "$GUIDE" ] || die "找不到說明檔:$GUIDE"
+[ "$GUIDE" != repo ] || GUIDE="$HERE/../guide"
+[ -z "$GUIDE" ] || [ -d "$GUIDE" ] || die "找不到說明資料夾:$GUIDE"
 { kit_name_ok "$GUIDE_NAME" && [[ "$GUIDE_NAME" == *.md ]]; } || die "說明副本的檔名要是 .md,不能有空白、/、*、?、:、\\,也不能用 - 或 . 開頭"
 EXPECT="${EXPECT##*=}"
 p="$(realpath -m "$OUT")"
@@ -80,11 +80,10 @@ if [ -n "$EXPECT" ]; then
 fi
 SHA256_PEM="$(sha256sum "$WORK/ca.pem" | cut -d' ' -f1)"
 if [ -n "$GUIDE" ]; then
-    python3 -I "$HERE/fill-guide.py" "$GUIDE" "$WORK/guide.md" "$SSID" "$SHA256_DER" "$SHA1" || exit 1
+    python3 -I "$HERE/fill-guide.py" "$GUIDE" "$WORK/guide" "$SSID" "$SHA256_DER" "$SHA1" "$GUIDE_NAME" "$SERVER_NAME" || exit 1
 fi
 SHA1_GROUPED="$(sed 's/.\{8\}/& /g; s/ $//' <<<"$SHA1")"
 
-mkdir -p "$OUT"
 fill() {
     WIFI_SSID="$SSID" WIFI_SERVER_NAME="$SERVER_NAME" WIFI_CA_SHA256="$SHA256_PEM" WIFI_CA_SHA256_DER="$SHA256_DER" \
     WIFI_CA_SHA1="$SHA1" WIFI_CA_SHA1_GROUPED="$SHA1_GROUPED" WIFI_CA_PEM_FILE="$WORK/ca.pem" \
@@ -104,21 +103,38 @@ open(dst, "wb").write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
 PY
 }
 WIN=Windows; APPLE=macOS與iPhone; ANDROID=Android; LINUX=Linux
+files=("$WIN/wifi-setup-windows.cmd" "$WIN/wifi-setup-windows.ps1" "$WIN/wifi-ca.pem" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.pem" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
+if [ -n "$GUIDE" ]; then
+    while IFS= read -r g; do
+        kit_path_ok "$g" || die "說明的檔名不對:$g"
+        case "$g" in */*) case "${g%%/*}" in "$WIN"|"$APPLE"|"$ANDROID"|"$LINUX") ;; *) die "說明放在不認得的資料夾:$g" ;; esac ;; esac
+        files+=("$g")
+    done < <(cd "$WORK/guide" && find . -type f -name '*.md' | sed 's|^\./||' | sort)
+fi
+[ ! -L "$OUT" ] || die "$OUT 是符號連結，不寫進去"
+[ ! -e "$OUT" ] || [ -d "$OUT" ] || die "$OUT 不是資料夾"
 for d in "$WIN" "$APPLE" "$ANDROID" "$LINUX"; do
-    [ ! -L "$OUT/$d" ] || die "$OUT/$d 是符號連結，不寫進去"
-    install -d -m 755 "$OUT/$d"
+    if [ -L "$OUT/$d" ] || { [ -e "$OUT/$d" ] && [ ! -d "$OUT/$d" ]; }; then die "$OUT/$d 不是資料夾，不寫進去"; fi
 done
+for f in "${files[@]}" SHA256SUMS; do
+    if [ -L "$OUT/$f" ] || { [ -e "$OUT/$f" ] && [ ! -f "$OUT/$f" ]; }; then die "$OUT/$f 不是一般檔案，不寫進去"; fi
+done
+if [ -d "$OUT" ]; then
+    stray="$(cd "$OUT" && find . -mindepth 1 \( -type f -o -type l \) | sed 's|^\./||' | grep -vxF -f <(printf '%s\n' "${files[@]}" SHA256SUMS) || true)"
+    [ -z "$stray" ] || die "$OUT 裡有不屬於這次成品的檔案(例如舊的平放版或舊 SSID 的描述檔),先移走再產生:
+$stray"
+fi
+mkdir -p "$OUT"
+for d in "$WIN" "$APPLE" "$ANDROID" "$LINUX"; do install -d -m 755 "$OUT/$d"; done
 fill "$HERE/templates/wifi-setup-linux.sh" "$OUT/$LINUX/wifi-setup-linux.sh"
 chmod 755 "$OUT/$LINUX/wifi-setup-linux.sh"
 fill "$HERE/templates/wifi-setup-windows.ps1" "$OUT/$WIN/wifi-setup-windows.ps1"
 cp "$HERE/templates/wifi-setup-windows.cmd" "$OUT/$WIN/wifi-setup-windows.cmd"
 python3 -I "$HERE/make-mobileconfig.py" --ssid "$SSID" --server-name "$SERVER_NAME" --ca "$WORK/ca.pem" --out "$OUT/$APPLE/$SSID.mobileconfig"
 for d in "$WIN" "$ANDROID" "$LINUX"; do install -m 644 "$WORK/ca.pem" "$OUT/$d/wifi-ca.pem"; done
-files=("$WIN/wifi-setup-windows.cmd" "$WIN/wifi-setup-windows.ps1" "$WIN/wifi-ca.pem" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.pem" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
 chmod 644 "$OUT/$WIN/wifi-setup-windows.cmd" "$OUT/$WIN/wifi-setup-windows.ps1" "$OUT/$APPLE/$SSID.mobileconfig"
-if [ -n "$GUIDE" ]; then
-    install -m 644 "$WORK/guide.md" "$OUT/$GUIDE_NAME"
-    files+=("$GUIDE_NAME")
-fi
+for g in "${files[@]}"; do
+    case "$g" in *.md) install -m 644 "$WORK/guide/$g" "$OUT/$g" ;; esac
+done
 (cd "$OUT" && sha256sum "${files[@]}" > SHA256SUMS && chmod 644 SHA256SUMS)
 echo "已產生到 $OUT(CA SHA-256 $SHA256_DER)"

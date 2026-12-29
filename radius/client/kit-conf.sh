@@ -20,7 +20,7 @@ kit_name_ok() {
 
 kit_path_ok() {
     local part parts
-    case "$1" in ""|/*|*/|*//*) return 1 ;; esac
+    case "$1" in ""|/*|*/|*//*|*[[:space:]]*) return 1 ;; esac
     IFS=/ read -r -a parts <<<"$1"
     for part in "${parts[@]}"; do kit_name_ok "$part" || return 1; done
 }
