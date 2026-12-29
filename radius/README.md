@@ -359,7 +359,7 @@ bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expe
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
-| `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.local/share/lab-wifi/`,建立連線、存密碼、連線 |
+| `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
 | `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時輸入帳號密碼 |
 | `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
@@ -373,6 +373,7 @@ bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expe
 bash wifi-setup-linux.sh                  # 詢問帳號密碼，建立連線並連上
 bash wifi-setup-linux.sh --ifname wlan0   # 只用這張網卡
 bash wifi-setup-linux.sh --ask-every-time # 不存密碼
+bash wifi-setup-linux.sh --no-connect     # 只建立設定，不馬上連(之後在範圍內會自動連)
 bash wifi-setup-linux.sh --remove
 ```
 
@@ -381,8 +382,10 @@ bash wifi-setup-linux.sh --remove
   - 2.4G 和 5G 用 WPA2 或 WPA3。
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
 - 伺服器名稱用 `802-1x.domain-match`(完全符合，伺服器憑證的 SAN 就是 `radius.wifi.lan`)。
-  - NetworkManager 1.24 以前沒有這個欄位，腳本看 `nmcli --version`,舊版改用 `domain-suffix-match`。
-- CA 放在 `~/.local/share/lab-wifi/wifi-ca.pem`,和 CONNECT.md 手動設定時放家目錄(`~/.cert/`)一樣，只有自己用。
+  - NetworkManager 1.24 以前沒有這個欄位，腳本看 `nmcli --version`,舊版改用 `domain-suffix-match`。舊版也會接受 `radius.wifi.lan` 底下的子網域(例如 `x.radius.wifi.lan`),但這張 CA 只簽 `radius.wifi.lan`,實際上沒有差別。
+- CA 放在 `~/.cert/lab-wifi-ca.pem`,和 CONNECT.md 手動設定時放家目錄的位置(`~/.cert/`)一樣。
+  - Fedora、RHEL 這類開著 SELinux 的系統,NetworkManager 只讀得到 `~/.cert` 裡的憑證。有 `restorecon` 時，腳本會重新標記這個資料夾。
+  - 檔名和手動設定的 `wifi-ca.pem` 不同,`--remove` 只刪自己放的那個。
   - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照 CONNECT.md 手動設定，把 CA 放 `/etc/ssl/`。
 - 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
   - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
@@ -393,13 +396,15 @@ bash wifi-setup-linux.sh --remove
 - 沒有桌面環境(沒有金鑰圈)的電腦，用 `--ask-every-time`。
 - 建立的連線 UUID 記在 `~/.local/share/lab-wifi/<連線名稱>.uuid`。
   - 重跑或 `--remove` 時，只動這個腳本建立的連線。
-  - 已經有同名、但不是這個腳本建立的連線時，腳本會停下來。
+  - 已經有同名、但不是這個腳本建立的連線時(例如以前從右上角 Wi-Fi 清單點過),腳本會停下來，並提示用 `nmcli connection delete` 刪掉再重跑。
+  - NetworkManager 沒有回應時，腳本什麼都不改就停止。
+  - 建立之後的存密碼、讀回、連線都用 UUID 指定這條連線，不會動到同名的其他連線。
   - 自己建立的連線都移除後，才刪掉 CA。
 
 **Windows**
 
 - 點兩下 `wifi-setup-windows.cmd`。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
-- 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。
+- 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。按「否」時腳本會停止，不加入 Wi-Fi 設定。
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
 - 只支援 Windows 11,其他版本會停止。
@@ -407,14 +412,18 @@ bash wifi-setup-linux.sh --remove
   - 網卡支援 WPA3-Enterprise(`netsh wlan show drivers` 有 `WPA3-Enterprise CCMP`):用 `WPA3ENT`。
   - 其他情況用 `WPA2`,只能連 2.4G 和 5G。比對不到 `netsh` 的輸出時，也是用 `WPA2`。
   - 用 `WPA3ENT` 加入失敗時(較舊的網卡或驅動程式),自動改用 `WPA2`。
+  - 原本已有同名的 Wi-Fi 設定時，先匯出備份;全部加入失敗就把原本的設定放回去。
   - 也可以自己指定，例如 `wifi-setup-windows.ps1 -Security WPA2`。
-- 移除:`wifi-setup-windows.cmd -Remove`。會刪掉目前使用者所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
+- 移除:`wifi-setup-windows.cmd -Remove`。
+  - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
+  - 也會從目前使用者刪掉這張 CA,包括照 CONNECT.md 用 `certutil` 手動匯入的。
+- 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
 
 **iPhone、iPad、Mac**
 
 - 用 AirDrop、郵件或網頁打開 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
 - 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
-- 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。
+- 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。比 macOS 13 舊的 Mac 不保證能用。
 
 **Android**:沒辦法用腳本或描述檔設定，照 CONNECT.md 手動填。
 
