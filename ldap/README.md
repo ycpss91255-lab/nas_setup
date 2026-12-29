@@ -91,6 +91,8 @@ bash install-sssd-ldap.sh
 | 同一個人 | 加 `--merge-to-ldap <NAME>[,<NAME>]`:第 1 步放行這些帳號,第 2 步 `fix-local-uid.sh` 把本機帳號[併入 LDAP](#併入-ldap--merge-to-ldap) |
 | 不同人 | 改名其中一邊(本機帳號用 `usermod -l`,或在 NAS 改 LDAP 帳號)|
 
+名稱不同但是同一個人(資料搬到 LDAP 帳號)、或沒人用的本機帳號，見 [WORKFLOW.md 1-C](WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)。
+
 `--merge-to-ldap` 不能包含 `install-all.sh` 的 `--ldap-admin`(第 2 步要用它登入,登入後會是本機帳號,不能併入自己);這種情況改用另一個有 sudo 的 LDAP 帳號當 `--ldap-admin`。
 
 ## 群組建議
