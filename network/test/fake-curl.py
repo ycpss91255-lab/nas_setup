@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+import base64
+import hashlib
+import os
+import sys
+import urllib.parse
+
+ST = os.environ["FAKE_SW"]
+
+
+def path_of(name):
+    return os.path.join(ST, name)
+
+
+def rd(name, default=""):
+    p = path_of(name)
+    if os.path.exists(p):
+        with open(p) as f:
+            return f.read()
+    return default
+
+
+def wr(name, value):
+    with open(path_of(name), "w") as f:
+        f.write(value)
+
+
+def add(name, line):
+    with open(path_of(name), "a") as f:
+        f.write(line + "\n")
+
+
+def flag(name):
+    return os.path.exists(path_of(name))
+
+
+def merge(a, b):
+    out = []
+    for i in range(max(len(a), len(b))):
+        if i < len(a):
+            out.append(a[i])
+        if i < len(b):
+            out.append(b[i])
+    return "".join(out)
+
+
+def login_page(err=""):
+    return (
+        "<!DOCTYPE html>\n<html>\n<body class=\"bodyBg\">\n"
+        "<form name=\"login\" action=\"/login.cgi\" method=\"post\">\n"
+        "<div class='pwdErrStyle'>" + err + "</div>\n"
+        "<input type=hidden id='acptLang' value='en' disabled>"
+        "<input type=hidden id='rand' value='" + rd("rand", "1667968378") + "' disabled>"
+        "<div class=\"signin-button\"></div>\n</form>\n</body>\n</html>\n"
+    )
+
+
+def dashboard():
+    ports = rd("ports", "1 No Speed\n2 1000M full\n3 100M full\n").splitlines()
+    rows = []
+    for line in ports:
+        num, speed = line.split(" ", 1)
+        rows.append(
+            "<span class=\"port\" value=\"" + num + "\">\n<span>" + num + "</span></span></div>\n"
+            "<div class=\"port_info\">\n<span>" + speed + "</span>\n"
+            "<input type=\"hidden\" class=\"LinkedSpeed\" value=\"" + speed + "\">\n</div>\n"
+        )
+    return (
+        "<!DOCTYPE html>\n<html class=\"home_html\">\n"
+        "<input type=hidden name='hash' id='hash' value=\"" + rd("hash", "0123abcd4567ef89") + "\">\n"
+        + "".join(rows) + "</html>\n"
+    )
+
+
+def cp_page():
+    h = "" if flag("cp_nohash") else "<input type=hidden name='hash' id='hash' value=\"" + rd("hash", "0123abcd4567ef89") + "\">"
+    return "<div class=\"clearfix\"><input id=\"oldPasswd\" type=\"password\"><input id=\"newPasswd\" type=\"password\"><input id=\"repeatPasswd\" type=\"password\">" + h + "</div>\n"
+
+
+def main():
+    args = sys.argv[1:]
+    add("argv", " ".join(args))
+    if flag("down"):
+        sys.stderr.write("curl: (7) Failed to connect\n")
+        return 7
+    jar_in = jar_out = data = url = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-b", "--cookie"):
+            jar_in = args[i + 1]
+            i += 2
+        elif a in ("-c", "--cookie-jar"):
+            jar_out = args[i + 1]
+            i += 2
+        elif a in ("-m", "--max-time"):
+            i += 2
+        elif a in ("--data-binary", "--data", "-d"):
+            data = args[i + 1]
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            url = a
+            i += 1
+    body = None
+    if data is not None:
+        body = sys.stdin.read() if data == "@-" else data
+    path = urllib.parse.urlparse(url).path
+    add("requests", ("POST " if body is not None else "GET ") + path)
+    sid = rd("sid")
+    cookie_ok = bool(sid) and jar_in and os.path.exists(jar_in) and ("SID\t" + sid) in open(jar_in).read()
+    out = ""
+    if path == "/login.cgi" and body is None:
+        out = login_page()
+    elif path == "/login.cgi":
+        add("logins", body)
+        rand = rd("rand", "1667968378")
+        wr("rand", str(int(rand) + 7))
+        sent = urllib.parse.parse_qs(body).get("password", [""])[0]
+        if flag("locked"):
+            out = login_page("The maximum number of attempts has been reached.")
+        elif sent == hashlib.md5(merge(rd("pw"), rand).encode()).hexdigest():
+            new_sid = "sid%d" % len(rd("logins").splitlines())
+            wr("sid", new_sid)
+            if jar_out:
+                with open(jar_out, "w") as f:
+                    f.write("# Netscape HTTP Cookie File\nswitch\tFALSE\t/\tFALSE\t0\tSID\t" + new_sid + "\n")
+            out = "<!DOCTYPE html>\n<html class=\"home_html\"></html>\n"
+        else:
+            out = login_page("The password is invalid.")
+    elif path == "/dashboard.cgi":
+        out = dashboard() if cookie_ok else login_page()
+    elif path == "/changePassword.cgi":
+        out = cp_page() if cookie_ok else login_page()
+    elif path == "/change_password.cgi":
+        add("changes", body)
+        q = urllib.parse.parse_qs(body)
+        if not cookie_ok:
+            out = "<html>" + login_page()
+        elif q.get("hash", [""])[0] != rd("hash", "0123abcd4567ef89"):
+            out = "CHECK HASH FAILED"
+        elif rd("change_resp"):
+            out = rd("change_resp")
+        elif base64.b64decode(q.get("oldPasswd", [""])[0]).decode() != rd("pw"):
+            out = "INCORRECT"
+        else:
+            if not flag("keep_old"):
+                wr("pw", base64.b64decode(q.get("newPasswd", [""])[0]).decode())
+            wr("sid", "")
+            out = "SUCCESS"
+    elif path == "/logout.cgi":
+        wr("sid", "")
+        out = login_page()
+    sys.stdout.write(out)
+    return 0
+
+
+sys.exit(main())

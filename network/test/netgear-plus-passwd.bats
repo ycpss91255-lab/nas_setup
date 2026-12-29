@@ -1,0 +1,237 @@
+#!/usr/bin/env bats
+
+SCRIPT="$BATS_TEST_DIRNAME/../netgear-plus-passwd.sh"
+OLD='password'
+NEW='Dummy9Pass'
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T="$(mktemp -d)"
+    mkdir -p "$T/bin" "$T/sw"
+    cp "$BATS_TEST_DIRNAME/fake-curl.py" "$T/bin/curl"
+    chmod +x "$T/bin/curl"
+    export PATH="$T/bin:$PATH" FAKE_SW="$T/sw"
+    printf '%s' "$OLD" > "$T/sw/pw"
+    pwfile old "$OLD"
+    pwfile new "$NEW"
+}
+
+teardown() { rm -rf "$T"; }
+
+pwfile() { printf '%s' "$2" > "$T/$1"; chmod 600 "$T/$1"; }
+sw() { cat "$T/sw/$1" 2>/dev/null || true; }
+count() { sw "$1" | grep -c . || true; }
+change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-file "$T/new" "$@"; }
+
+@test "--help 用中文說明用法與密碼規則" {
+    run bash "$SCRIPT" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"用法"* ]]
+    [[ "$output" == *"8"*"20"* ]]
+    [[ "$output" == *"RESET"* ]]
+}
+
+@test "沒給子指令時結束碼 2" {
+    run bash "$SCRIPT"
+    [ "$status" -eq 2 ]
+}
+
+@test "沒給 --host 時結束碼 2" {
+    run bash "$SCRIPT" change --old-pw-file "$T/old" --new-pw-file "$T/new"
+    [ "$status" -eq 2 ]
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "--host 以 - 開頭或含奇怪字元時結束碼 2" {
+    run bash "$SCRIPT" change --host -x --old-pw-file "$T/old" --new-pw-file "$T/new"
+    [ "$status" -eq 2 ]
+    run bash "$SCRIPT" change --host 'a/b' --old-pw-file "$T/old" --new-pw-file "$T/new"
+    [ "$status" -eq 2 ]
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "不認得的參數時結束碼 2" {
+    run change --bogus
+    [ "$status" -eq 2 ]
+}
+
+@test "新密碼不合交換器規則時結束碼 2,且完全不連線" {
+    for bad in 'short1A' 'alllower123' 'ALLUPPER123' 'NoDigitsHere' 'Has-Dash123' 'Has Space1A' 'TooLong1234567890abcd'; do
+        pwfile new "$bad"
+        run change
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"規則"* ]]
+    done
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "密碼檔權限不是 600 或 400 時結束碼 2" {
+    chmod 644 "$T/new"
+    run change
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"600"* ]]
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "讀不到密碼檔時結束碼 2" {
+    run bash "$SCRIPT" change --host switch --old-pw-file "$T/nope" --new-pw-file "$T/new"
+    [ "$status" -eq 2 ]
+}
+
+@test "新舊密碼一樣時結束碼 2" {
+    pwfile old "$NEW"
+    run change
+    [ "$status" -eq 2 ]
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "改密碼成功：交換器存的是新密碼，用新密碼驗證後登出" {
+    run change
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = "$NEW" ]
+    [ "$(count logins)" -eq 2 ]
+    [ -z "$(sw sid)" ]
+    [ "$(sw requests | tail -n1)" = "POST /logout.cgi" ]
+    [[ "$output" == *"新密碼登入成功"* ]]
+}
+
+@test "改密碼送出的是 base64 再 URL 編碼的新舊密碼與頁面的 hash" {
+    printf '%s' '~~~???x' > "$T/sw/pw"
+    pwfile old '~~~???x'
+    run change
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = "$NEW" ]
+    n="$(printf '%s' "$NEW" | base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g')"
+    [ "$(sw changes)" = "hash=0123abcd4567ef89&oldPasswd=fn5%2BPz8%2FeA%3D%3D&newPasswd=$n" ]
+}
+
+@test "每次登入都重新拿 rand" {
+    run change
+    [ "$status" -eq 0 ]
+    [ "$(sw requests | grep -c '^GET /login.cgi$')" -eq 2 ]
+}
+
+@test "密碼、雜湊、base64 都不出現在 curl 的參數裡" {
+    OLD='Factory7x'
+    printf '%s' "$OLD" > "$T/sw/pw"
+    pwfile old "$OLD"
+    run change
+    [ "$status" -eq 0 ]
+    a="$(sw argv)"
+    [[ "$a" != *"$OLD"* ]]
+    [[ "$a" != *"$NEW"* ]]
+    [[ "$a" != *"$(printf '%s' "$NEW" | base64 -w0)"* ]]
+    [[ "$a" != *"password="* ]]
+    [[ "$a" != *"Passwd="* ]]
+}
+
+@test "舊密碼錯誤時結束碼 3,不送改密碼" {
+    printf '%s' 'Other1pw' > "$T/sw/pw"
+    run change
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"The password is invalid."* ]]
+    [ "$(count changes)" -eq 0 ]
+    [ "$(count logins)" -eq 1 ]
+}
+
+@test "交換器鎖住登入時結束碼 3 並顯示交換器的訊息，不重試" {
+    touch "$T/sw/locked"
+    run change
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"maximum number of attempts"* ]]
+    [ "$(count logins)" -eq 1 ]
+}
+
+@test "舊密碼被交換器判定不對(INCORRECT)時結束碼 1,沒改，有登出" {
+    echo INCORRECT > "$T/sw/change_resp"
+    run change
+    [ "$status" -eq 1 ]
+    [ "$(sw pw)" = "$OLD" ]
+    [ "$(count logins)" -eq 1 ]
+    [ "$(sw requests | tail -n1)" = "POST /logout.cgi" ]
+}
+
+@test "改密碼回應不是 SUCCESS 時結束碼 1,說明狀態不明，不重試、不再登入" {
+    printf 'Error' > "$T/sw/change_resp"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"不明"* ]]
+    [ "$(count changes)" -eq 1 ]
+    [ "$(count logins)" -eq 1 ]
+}
+
+@test "改密碼頁沒有 hash 時改用 dashboard 的 hash" {
+    touch "$T/sw/cp_nohash"
+    run change
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = "$NEW" ]
+    [[ "$(sw changes)" == "hash=0123abcd4567ef89&"* ]]
+}
+
+@test "回報 SUCCESS 但新密碼登不進去時結束碼 1,提示 RESET" {
+    touch "$T/sw/keep_old"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"RESET"* ]]
+    [ "$(count logins)" -eq 2 ]
+}
+
+@test "改完列出各埠連線速度" {
+    printf '1 No Speed\n2 1000M full\n8 100M half\n' > "$T/sw/ports"
+    run change
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"埠 1:No Speed"* ]]
+    [[ "$output" == *"埠 2:1000M full"* ]]
+    [[ "$output" == *"埠 8:100M half"* ]]
+}
+
+@test "連不到交換器時結束碼 1" {
+    touch "$T/sw/down"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"連不到"* ]]
+}
+
+@test "登入頁沒有 rand 時結束碼 1,不送密碼" {
+    cp "$T/bin/curl" "$T/real-fake"
+    printf '#!/bin/bash\nprintf "<html>hello</html>"\n' > "$T/bin/curl"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"rand"* ]]
+}
+
+@test "沒給密碼檔時從終端機讀，新密碼要輸入兩次" {
+    printf '%s\n%s\n%s\n' "$OLD" "$NEW" "$NEW" > "$T/tty"
+    NETGEAR_TTY="$T/tty" run bash "$SCRIPT" change --host switch
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = "$NEW" ]
+}
+
+@test "終端機輸入兩次新密碼不同時結束碼 2,不連線" {
+    printf '%s\n%s\n%s\n' "$OLD" "$NEW" "Other9Pass" > "$T/tty"
+    NETGEAR_TTY="$T/tty" run bash "$SCRIPT" change --host switch
+    [ "$status" -eq 2 ]
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "密碼檔結尾的換行不算密碼" {
+    printf '%s\n' "$NEW" > "$T/new"
+    run change
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = "$NEW" ]
+}
+
+@test "check:用密碼登入、列出各埠、登出" {
+    run bash "$SCRIPT" check --host switch --pw-file "$T/old"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"埠 2:1000M full"* ]]
+    [ "$(count changes)" -eq 0 ]
+    [ -z "$(sw sid)" ]
+    [ "$(sw requests | tail -n1)" = "POST /logout.cgi" ]
+}
+
+@test "check:密碼錯誤時結束碼 3,只試一次" {
+    run bash "$SCRIPT" check --host switch --pw-file "$T/new"
+    [ "$status" -eq 3 ]
+    [ "$(count logins)" -eq 1 ]
+}
