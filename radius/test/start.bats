@@ -265,3 +265,19 @@ macs_out() { cat /etc/freeradius/mods-config/files/wifi_macs; }
         [[ "$output" == *"第 2 行"* ]]
     done
 }
+
+@test "有綁帳號的裝置，通道內要帳號相同;沒綁的只看 MAC" {
+    printf '02:00:00:00:00:0a 筆電 member\n02-00-00-00-00-0B host\n02-00-00-00-00-0C - other.user\n' > /opt/wifi/wifi-macs.txt
+    start
+    [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\n02-00-00-00-00-0B\n02-00-00-00-00-0C')" ]
+    [ "$(cat /etc/freeradius/mods-config/files/wifi_mac_users)" = "$(printf '02-00-00-00-00-0A User-Name == "member"\n02-00-00-00-00-0B\n02-00-00-00-00-0C User-Name == "other.user"')" ]
+}
+
+@test "綁的帳號含不合法的字元時停止" {
+    for bad in 'a"b' 'a\\b' '*' '%{x}'; do
+        printf '02-00-00-00-00-01 n %s\n' "$bad" > /opt/wifi/wifi-macs.txt
+        run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"第 1 行"* ]]
+    done
+}

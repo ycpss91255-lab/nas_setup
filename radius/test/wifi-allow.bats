@@ -174,3 +174,24 @@ SH
     cmp "$T/nas/wifi-macs.txt" "$T/old"
     [ "$(grep -c '^restart' "$T/docker.log")" = 2 ]
 }
+
+@test "add 可以綁 LDAP 帳號，不合法的帳號停止" {
+    w add --file "$L" 02:00:00:00:00:01 筆電 member
+    grep -qx '02-00-00-00-00-01 筆電 member' "$L"
+    w add --file "$L" 02:00:00:00:00:02 '' member
+    grep -qx '02-00-00-00-00-02 - member' "$L"
+    for bad in 'a b' 'a"b' '*' '-x'; do
+        run w add --file "$L" 02:00:00:00:00:03 x "$bad"
+        [ "$status" -ne 0 ]
+    done
+    run w list --file "$L"
+    [[ "$output" == *"02-00-00-00-00-01 筆電 member"* ]]
+}
+
+@test "sync-from-csv:讀「使用者」欄綁帳號，沒有使用者就只看 MAC" {
+    w sync-from-csv --file "$L" --csv "$F/export.csv"
+    grep -qx '02-00-00-00-00-0B phone-b userb' "$L"
+    grep -qx '02-00-00-00-00-0A nuc-a_wlan0' "$L"
+    run w sync-from-csv --file "$L" --csv "$F/bad-user.csv"
+    [ "$status" -ne 0 ]
+}

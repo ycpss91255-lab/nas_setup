@@ -1,6 +1,6 @@
-﻿名稱,類別,MAC,Ethernet/Wi-Fi,所屬設備,備註
-nuc-a wlan0,網路孔,02:00:00:00:00:0a,Wi-Fi,nuc-a (https://www.notion.so/x),
-phone-b,個人裝置,02-00-00-00-00-0B,Wi-Fi,,"使用者:b, 手機"
-laptop c,個人裝置,0200.0000.000c,Wi-Fi,,
-wired-d,網路孔,02:00:00:00:00:0d,Ethernet,,
-no-mac,個人裝置,,Wi-Fi,,
+﻿名稱,類別,MAC,使用者,Ethernet/Wi-Fi,所屬設備,備註
+nuc-a wlan0,網路孔,02:00:00:00:00:0a,,Wi-Fi,nuc-a (https://www.notion.so/x),
+phone-b,個人裝置,02-00-00-00-00-0B,userb,Wi-Fi,,"手機, 舊"
+laptop c,個人裝置,0200.0000.000c,,Wi-Fi,,
+wired-d,網路孔,02:00:00:00:00:0d,,Ethernet,,
+no-mac,個人裝置,,,Wi-Fi,,
