@@ -29,7 +29,7 @@ class Jump(unittest.TestCase):
             if "down" in args:
                 self.assertIn(("systemctl", "stop", j.PROBE_TIMER), calls)
                 self.assertIn("UPLINK_IF=lab", j.dropin(self.cfg).read_text())
-                self.assertEqual(j.UPLINK.read_text(), original.replace("wlan0", "lab"))
+                self.assertEqual(j.UPLINK.read_text(), original)
                 raise RuntimeError
             return ""
         with patch.object(j, "run", side_effect=command), patch.object(j, "default"), patch.object(j, "profiles"):
@@ -38,6 +38,74 @@ class Jump(unittest.TestCase):
             self.assertEqual(j.UPLINK.read_text(), original)
             self.assertFalse(j.dropin(self.cfg).exists())
             self.assertIn(("systemctl", "disable", "--now", "corp-routes.timer"), calls)
+
+    def test_apply_preserves_defaults(self):
+        original = b"UPLINK_IF=wlan0\nOTHER=value\n"
+        j.UPLINK.write_bytes(original)
+        with patch.object(j, "run", return_value="0"), patch.object(j, "settings", return_value="no"), \
+                patch.object(j, "default"), patch.object(j, "verify"), patch.object(j, "applied"):
+            j.apply(dict(self.cfg, SETTLE_SEC="0"))
+            self.assertEqual(j.UPLINK.read_bytes(), original)
+            self.assertIn("Environment=UPLINK_IF=lab", j.dropin(self.cfg).read_text())
+
+    def test_restore_defaults(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed), patch.object(j, "run", return_value="") as run:
+                j.UPLINK.write_text("UPLINK_IF=wlan0")
+                j.snapshot(self.cfg)
+                if changed:
+                    j.UPLINK.write_text("UPLINK_IF=lab")
+                run.reset_mock()
+                with patch.object(j.shutil, "copy2", wraps=j.shutil.copy2) as copy:
+                    j.rollback(self.cfg)
+                    self.assertEqual(copy.called, changed)
+                self.assertEqual(j.UPLINK.read_text(), "UPLINK_IF=wlan0")
+                calls = [c.args for c in run.call_args_list]
+                restart = ("systemctl", "restart", "lab-split.service")
+                self.assertEqual(restart in calls, changed)
+                if changed:
+                    self.assertLess(calls.index(restart), calls.index(("nft", "list", "table", "inet", "lab_split")))
+
+    def test_missing_units(self):
+        def command(*args, **kwargs):
+            if args[1] == "show":
+                return "not-found"
+            if args[1] in ("disable", "stop", "start"):
+                raise ValueError("unit 不存在")
+            return ""
+        j.UNIT.touch()
+        with patch.object(j, "run", side_effect=command):
+            j.rollback(self.cfg)
+            self.assertFalse(j.UNIT.exists())
+            j.snapshot(self.cfg)
+            j.rollback(self.cfg)
+
+    def test_stop_failure(self):
+        def command(*args, **kwargs):
+            if args[1] == "disable":
+                raise ValueError("無法停用")
+            return "loaded" if args[1] == "show" else ""
+        with patch.object(j, "run", side_effect=command), self.assertRaisesRegex(ValueError, "無法停用"):
+            j.rollback(self.cfg)
+
+    def test_load_without_device(self):
+        with patch.object(j.sys, "argv", ["jump", "load"]), patch.object(j, "config", return_value=self.cfg), \
+                patch.object(j.os, "geteuid", return_value=0), patch.object(j.Path, "glob", return_value=[]), \
+                patch.object(j, "strict") as strict, self.assertLogs(level="WARNING"):
+            j.main()
+            strict.assert_not_called()
+
+    def test_hotspot_routes(self):
+        before = "default via 192.0.2.1 dev wifi src 192.0.2.2 metric 600"
+        with patch.object(j, "run", return_value=""), patch.object(j, "active", return_value=True), \
+                patch.object(j, "defaults", return_value=before) as routes:
+            j.snapshot(self.cfg)
+            for old, new in (("600", "601"), ("wifi", "lab"), ("192.0.2.1", "192.0.2.3")):
+                routes.return_value = before.replace(old, new)
+                with self.assertRaisesRegex(ValueError, "預設路由"):
+                    j.rollback(self.cfg)
+            routes.return_value = before.replace("192.0.2.2", "192.0.2.4")
+            j.rollback(self.cfg)
 
     def test_dispatch(self):
         j.STATE.mkdir()
@@ -52,6 +120,8 @@ class Jump(unittest.TestCase):
                 (j.STATE / dev / "address").write_text(mac)
                 output = j.subprocess.check_output(["sh", "-c", script, "_", dev, event], text=True)
                 self.assertEqual(output.strip(), "--no-block restart unit" if restart else "")
+            missing = j.subprocess.run(["sh", "-c", script, "_", "gone", "up"], capture_output=True, check=True)
+            self.assertEqual((missing.stdout, missing.stderr), (b"", b""))
             j.strict_off()
             self.assertFalse(j.DISPATCH.exists())
 
@@ -61,8 +131,16 @@ class Jump(unittest.TestCase):
                     "ipv4.method", "shared", "ipv4.addresses", "192.0.2.1/24", *j.options(j.target(cfg)))
         self.assertIn(cfg["GW"], raw)
         self.assertIn("route-metric=40", raw)
-        self.assertIsNone(j.run("nmcli", "--offline", "con", "modify", "ipv4.dns", cfg["JUMP_DNS"],
-                                data=raw, optional=True))
+        cmd = ["nmcli", "--offline", "con", "modify", "ipv4.dns", cfg["JUMP_DNS"]]
+        def modify(profile):
+            return j.subprocess.run(cmd, input=profile, text=True, capture_output=True,
+                                    env=dict(j.os.environ, LC_ALL="C"), timeout=75)
+        shared = modify(raw)
+        self.assertNotEqual(shared.returncode, 0)
+        self.assertIn("not allowed for 'method=shared'", shared.stderr)
+        manual = modify(raw.replace("method=shared", "method=manual"))
+        self.assertEqual(manual.returncode, 0, manual.stderr)
+        self.assertIn(cfg["JUMP_DNS"], manual.stdout)
 
     def test_metric_and_link(self):
         with patch.object(j, "run", return_value="default via 192.0.2.4 dev lab metric 400"):
@@ -76,6 +154,11 @@ class Jump(unittest.TestCase):
             for name in ("lab", "mobile", "other"):
                 (j.NETPLAN / f"90-NM-{name}.yaml").touch()
             keys = j.protected(self.cfg)
+            j.UPLINK.touch()
+            self.assertNotEqual(keys, j.protected(self.cfg))
+            empty = j.protected(self.cfg)
+            j.UPLINK.write_text("UPLINK_IF=lab")
+            self.assertNotEqual(empty, j.protected(self.cfg))
             self.assertEqual([j.Path(k).name for k in keys if k.endswith(".yaml")], ["90-NM-other.yaml"])
 
     def test_wrong_policy(self):
