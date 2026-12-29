@@ -26,7 +26,8 @@ NODE node-2 192.0.2.22 9200 nvidia 9835"
     [ "$status" -eq 0 ]
     [ "$(nodes)" = "NODE node-1 192.0.2.21 9100 None None
 NODE node-2 192.0.2.22 9100 nvidia 9835
-NODE jetson-1 192.0.2.23 9100 jetson 9101" ]
+NODE jetson-1 192.0.2.23 9100 jetson 9101
+NODE big-1 192.0.2.24 9100 nvidia 9835" ]
 }
 
 @test "多行寫法、註解與引號" {
