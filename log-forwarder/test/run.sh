@@ -160,6 +160,35 @@ check "訊息不帶結尾換行或 JSON" yes "$(line_of MARK-DNS-INFO | grep -q 
 check "不在名單的專案不轉送" 0 "$(count_of MARK-EXCLUDED)"
 check "不轉送自己的紀錄" 0 "$(received | grep -ac ' nas-setup-log-forwarder-test ' || true)"
 
+router_send() {
+    local ip="$1"
+    shift
+    docker run --rm --network nas-setup-log-forwarder-test_lab --ip "$ip" "$BUSYBOX" \
+        sh -c 'for l in "$@"; do printf "%s" "$l" | nc -u -w1 192.0.2.2 5514; done' sh "$@" >/dev/null 2>&1
+}
+router_send 192.0.2.3 \
+    "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-EMERG" \
+    "<11>Dec 29 11:44:19 GT-TEST rc_service: MARK-RTR-ERR" \
+    "<13>Dec 29 11:44:19 GT-TEST kernel: MARK-RTR-KERN" \
+    "<8>Dec 29 11:44:19 GT-TEST dnsmasq[123]: MARK-RTR-PID" \
+    "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-CTRL"$'\x1b'"[0m tail" \
+    "<8>Dec 29 11:44:19 GT-TEST ubinfo: MARK-RTR-NL first"$'\n'"second line"
+router_send 192.0.2.4 "<11>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-SPOOF"
+check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL MARK-RTR-NL && echo yes || echo no)"
+check "路由器 user.emerg(ASUS 預設等級)改成 user.info" 14 "$(pri_of MARK-RTR-EMERG)"
+check "路由器其他等級照原樣" 11 "$(pri_of MARK-RTR-ERR)"
+check "路由器 user.notice 照原樣" 13 "$(pri_of MARK-RTR-KERN)"
+check "路由器紀錄的主機名稱照原樣" GT-TEST "$(host_of MARK-RTR-EMERG)"
+check "路由器紀錄的程式名稱照原樣" httpd "$(app_of MARK-RTR-EMERG)"
+check "程式名稱去掉 PID" dnsmasq "$(app_of MARK-RTR-PID)"
+check "路由器紀錄的時間是本機時間" yes "$(local_time_ok MARK-RTR-EMERG)"
+check "路由器紀錄的控制字元換成空白" yes "$(line_of MARK-RTR-CTRL | grep -q 'MARK-RTR-CTRL \[0m tail$' && echo yes || echo no)"
+check "路由器紀錄只送一次" 1 "$(count_of MARK-RTR-EMERG)"
+check "路由器多行訊息合成一行送出" yes "$(line_of MARK-RTR-NL | grep -q 'MARK-RTR-NL first second line$' && echo yes || echo no)"
+check "路由器多行訊息的等級也改成 Info" 14 "$(pri_of MARK-RTR-NL)"
+sleep 3
+check "不是 ROUTER_IP 送來的紀錄不轉送" 0 "$(count_of MARK-RTR-SPOOF)"
+
 source_container dns2 dns "[INFO] MARK-LATE-CONTAINER"
 check "轉送容器啟動後才建立的容器也會送" yes "$(wait_for MARK-LATE-CONTAINER && echo yes || echo no)"
 

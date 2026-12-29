@@ -3,6 +3,7 @@ set -euo pipefail
 
 NAS="${NAS:-}"
 SYSLOG_HOST="${SYSLOG_HOST:-}"
+ROUTER_IP="${ROUTER_IP:-}"
 REMOTE_DIR="${REMOTE_DIR:-/share/Container/log-forwarder}"
 read -r -a SSH_CMD <<<"${SSH:-ssh}"
 
@@ -12,7 +13,7 @@ DRY_RUN=0
 
 usage() {
     cat <<EOF
-用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [-y] [--dry-run]
+用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [--router-ip <IP>] [-y] [--dry-run]
 
 把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
 重複執行是安全的：檔案沒變就不重建容器。
@@ -22,6 +23,8 @@ usage() {
                    紀錄送到哪：填 NAS 自己的區網 IP(也可用環境變數 SYSLOG_HOST)。
                    不能填 127.0.0.1 等本機位址:QNAP 的 Syslog 伺服器會丟掉本機送來的紀錄。
                    會寫進 NAS 上的 $REMOTE_DIR/.env。
+  --router-ip <IP> 也轉送路由器的 syslog(UDP 5514),只收這個來源 IP(也可用環境變數 ROUTER_IP)。
+                   沒給就不轉送路由器;重跑時沒給會關掉路由器轉送。
   -y               不詢問，直接執行
   --dry-run        只列出要做的事，不改 NAS
 EOF
@@ -31,6 +34,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --nas) [ $# -ge 2 ] || { usage >&2; exit 2; }; NAS="$2"; shift 2 ;;
         --syslog-host) [ $# -ge 2 ] || { usage >&2; exit 2; }; SYSLOG_HOST="$2"; shift 2 ;;
+        --router-ip) [ $# -ge 2 ] || { usage >&2; exit 2; }; ROUTER_IP="$2"; shift 2 ;;
         -y|--yes) YES=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -61,6 +65,9 @@ local_address() {
 case "$SYSLOG_HOST" in
     -* | *[!A-Za-z0-9.:-]*) echo "--syslog-host 只能有英數字、點、冒號、減號:$SYSLOG_HOST" >&2; exit 1 ;;
 esac
+case "$ROUTER_IP" in
+    -* | *[!0-9.]*) echo "--router-ip 只能是 IPv4 位址:$ROUTER_IP" >&2; exit 1 ;;
+esac
 if local_address "$SYSLOG_HOST"; then
     echo "SYSLOG_HOST 不能是本機位址($SYSLOG_HOST):QNAP 的 Syslog 伺服器會丟掉 127.0.0.1 送來的紀錄，請填 NAS 的區網 IP" >&2
     exit 1
@@ -74,6 +81,7 @@ done
 ENV_FILE="$(mktemp)"
 trap 'rm -f "$ENV_FILE"' EXIT
 printf 'SYSLOG_HOST=%s\n' "$SYSLOG_HOST" > "$ENV_FILE"
+[ -z "$ROUTER_IP" ] || printf 'ROUTER_IP=%s\n' "$ROUTER_IP" >> "$ENV_FILE"
 UPLOADS=("${FILES[@]}" .env)
 source_of() { if [ "$1" = .env ]; then echo "$ENV_FILE"; else echo "$1"; fi; }
 
@@ -96,6 +104,7 @@ RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/de
 echo "NAS:$NAS"
 echo "目錄:$REMOTE_DIR"
 echo "Syslog:$SYSLOG_HOST:514(TCP)"
+if [ -n "$ROUTER_IP" ]; then echo "路由器:$ROUTER_IP → UDP 5514"; else echo "路由器：不轉送"; fi
 if [ "${#CHANGED[@]}" -eq 0 ]; then
     echo "要上傳的檔案：無(都和 NAS 上的一樣)"
 else
