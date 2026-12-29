@@ -435,3 +435,12 @@ EOF2
 @test "ldap-hash:不受 locale 影響" {
     [ "$(printf '中文密碼' | LC_ALL=C PYTHONIOENCODING= python3 -I /repo/ldap/ldap-hash.py | sed -n 1p)" = 00E4F2166F5846F3970F64E2D22CD4EA ]
 }
+
+@test "ldap-user:家目錄腳本支援 --entry 時直接給 uid/gid,不用查詢帳號密碼" {
+    mkdir -p "$T/repo"; cp -r /repo/ldap "$T/repo/"
+    printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--entry NAME:UID:GID --bind-user NAME"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
+    run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --home-ssh nas-ssh add --user bob --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/log/home")" = "init-nas-home --nas nas-ssh --entry bob:1000005:1000000" ]
+}
