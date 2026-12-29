@@ -170,8 +170,8 @@ class Phase(unittest.TestCase):
     def test_offline(self):
         with patch.object(l, "ssh", side_effect=ConnectionError):
             rows = [("test", "test")]
-            self.assertEqual(l.batch({}, rows, "verify"), {"test": "待驗證"})
-            self.assertEqual(l.batch({}, rows, "verify", required={"test"}), {"test": "失敗"})
+            self.assertEqual(l.batch(dict(LAB_NET="192.0.2.0/24"), rows, "verify"), {"test": "待驗證"})
+            self.assertEqual(l.batch(dict(LAB_NET="192.0.2.0/24"), rows, "verify", required={"test"}), {"test": "失敗"})
 
     def test_lab(self):
         cfg = dict(LAB_NET="192.0.2.0/24", GW="192.0.2.4", PROBE_IP="203.0.113.4")

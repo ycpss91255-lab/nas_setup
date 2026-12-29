@@ -1,4 +1,8 @@
 import argparse
+import ipaddress
+import json
+import os
+import stat
 import re
 import shlex
 import subprocess
@@ -23,7 +27,11 @@ def hosts(cfg):
 
 def credential(cfg):
     path = Path(cfg["SUDO_PW_FILE"])
-    value = path.read_bytes().rstrip(b"\r\n")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as f:
+        meta = os.fstat(f.fileno())
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or stat.S_IMODE(meta.st_mode) != 0o600:
+            raise ValueError("sudo 密碼檔須為本人擁有的 600 一般檔案")
+        value = f.read().rstrip(b"\r\n")
     if not value or b"\n" in value or b"\r" in value:
         raise ValueError("sudo 密碼檔錯誤")
     return value + b"\n"
@@ -44,7 +52,7 @@ def ssh(cfg, host, args, root=False, timeout=45):
 
 RENEW = r"""
 set -eu
-dev=$(ip -4 route show default | awk 'NR==1 {for(i=1;i<NF;i++) if($i=="dev")print $(i+1)}')
+dev=$1
 test -n "$dev"
 if systemctl is-active --quiet NetworkManager && con=$(nmcli -e no -g GENERAL.CONNECTION device show "$dev") && test -n "$con" && test "$con" != --; then
     set -- nmcli connection up "$con"
@@ -58,42 +66,71 @@ systemd-run --collect --unit="renew-$(date +%s)-$$" --on-active=2 "$@"
 """
 
 
-def batch(cfg, rows, action, offline=False):
-    def visit(row, renew):
-        name, host = row
+def lab(cfg, host):
+    net = ipaddress.IPv4Network(cfg["LAB_NET"])
+    data = json.loads(ssh(cfg, host, ["ip", "-j", "-4", "addr", "show"]))
+    matches = [(link["ifname"], addr["local"]) for link in data for addr in link["addr_info"]
+               if ipaddress.IPv4Address(addr["local"]) in net]
+    if len(matches) != 1:
+        raise ValueError("找不到唯一的實驗室位址")
+    return matches[0]
+
+
+def baseline(cfg, rows):
+    def reachable(host):
         try:
-            if renew:
-                ssh(cfg, host, ["sh", "-c", RENEW], True)
-                return True
-            route = ssh(cfg, host, ["ip", "-4", "route", "show", "default"])
-            match = re.match(r"default via (\S+)", route)
-            gateway = match[1] if match else "-"
-            internet = "略過"
-            if not offline:
-                try:
-                    ssh(cfg, host, ["curl", "-fsS", "-m", "8", "-o", "/dev/null", "https://" + cfg["PROBE_IP"]])
-                    internet = "OK"
-                except RuntimeError:
-                    internet = "NG"
-            ok = gateway == cfg["GW"] and internet != "NG"
-            print(name, "OK" if ok else "NG", gateway, internet, "-", sep="\t")
-            return ok
-        except ConnectionError:
-            print(name, "離線/待驗證", "-", "-", "待上線後驗證", sep="\t")
+            ssh(cfg, host, ["true"])
             return True
-        except Exception:
-            print(name, "NG", "-", "-", "續租或查詢失敗", sep="\t")
+        except (ConnectionError, subprocess.TimeoutExpired):
             return False
 
-    print("名稱\t狀態\t閘道\t上網\t備註")
     with ThreadPoolExecutor(max_workers=4) as pool:
-        results = []
+        return {host for (_, host), ok in zip(rows, pool.map(reachable, [h for _, h in rows])) if ok}
+
+
+def batch(cfg, rows, action, offline=False, required=None):
+    def visit(row, renew):
+        name, host = row
+        if required is not None and host not in required:
+            return "待驗證"
+        try:
+            dev, src = lab(cfg, host)
+            if renew:
+                ssh(cfg, host, ["sh", "-c", RENEW, "_", dev], True)
+                return "成功"
+            route = ssh(cfg, host, ["ip", "-4", "route", "show", "default", "dev", dev])
+            expected = ["via", cfg["GW"], "dev", dev]
+            if not route or any(line.split()[1:5] != expected for line in route.splitlines()):
+                return "失敗"
+            probe = cfg["PROBE_IP"]
+            path = ssh(cfg, host, ["ip", "-4", "route", "get", probe]).split()
+            if path[1:5] != expected or path[path.index("src")+1] != src:
+                return "失敗"
+            if not offline:
+                ssh(cfg, host, ["curl", "--noproxy", "*", "--interface", src, "-fsS", "-m", "8", "-o", "/dev/null", "https://" + probe])
+                ssh(cfg, host, ["getent", "ahostsv4", cfg["CORP_NAME"]])
+            return "成功"
+        except ConnectionError:
+            return "待驗證" if required is None else "失敗"
+        except Exception:
+            return "失敗"
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        initial = ["成功"] * len(rows)
         if action == "renew":
             credential(cfg)
-            results.extend(pool.map(lambda row: visit(row, True), rows))
+            initial = list(pool.map(lambda row: visit(row, True), rows))
             time.sleep(20)
-        results.extend(pool.map(lambda row: visit(row, False), rows))
-    return all(results)
+        results = {}
+        for (name, host), first, final in zip(rows, initial, pool.map(lambda row: visit(row, False), rows)):
+            results[host] = final if first == "成功" else first
+            print(name, results[host], sep="\t")
+    print(*(f"{key} {list(results.values()).count(key)}" for key in ("成功", "失敗", "待驗證")))
+    return results
+
+
+def passed(results):
+    return "成功" in results.values() and "失敗" not in results.values()
 
 
 def main():
@@ -104,7 +141,7 @@ def main():
     args = parser.parse_args()
     cfg = read_kv(args.config)
     validate(cfg)
-    if not batch(cfg, hosts(cfg), args.action):
+    if not passed(batch(cfg, hosts(cfg), args.action)):
         sys.exit("部分主機驗證失敗")
 
 
