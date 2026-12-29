@@ -31,13 +31,14 @@
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
   - [目標機器上做了什麼](#目標機器上做了什麼)
   - [移除](#移除-1)
+- [install-home-perms](#install-home-perms)
 - [fix-local-uid](#fix-local-uid)
   - [併入 LDAP(`--merge-to-ldap`)](#併入-ldap--merge-to-ldap)
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
 - [ldap-user](#ldap-user)
-- [fix-homes](#fix-homes)
 - [nas-nfs-access](#nas-nfs-access)
+  - [根目錄 ACL](#根目錄-acl)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
   - [已知限制](#已知限制-1)
@@ -215,7 +216,7 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 - 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
 - 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
 - 超過期限，密碼登不進去，NAS 恢復連線後才行。NAS 停機或節點離線超過 30 天時，用節點的本機管理帳號登入。
-- SSH 公鑰(`~/.ssh/authorized_keys`)用同一個期限:sshd 登入時連不到 NAS,從這個人上次在這台、連得到 NAS 時登入成功起算(密碼或公鑰都算，取比較新的那次),超過 `offline_credentials_expiration` 天就拒絕。密碼的時間讀 sssd 快取的 `lastOnlineAuth`;公鑰登入 sssd 不會記，由檢查程式在連得到 NAS、在 LDAP 查得到這個人時記在 `/var/lib/ldap-offline-key/<使用者>`(root 擁有，目錄 700、檔案 600;不是這樣的目錄或檔案不讀也不寫)。不在可登入群組的人用公鑰嘗試時也會記，但登入仍被 `pam_sss` 拒絕，斷線時也一樣被群組檢查擋下。天數讀 sssd.conf 與 `/etc/sssd/conf.d/*.conf`(後者優先;和 sssd 一樣只讀 root 擁有、擁有者可讀、group 和其他人沒有權限的檔;片段有語法錯誤時 sssd 只用 sssd.conf,檢查程式不會跟著改);改了設定要重啟 sssd,兩邊才會一致。
+- SSH 公鑰(`~/.ssh/authorized_keys`)用同一個期限:sshd 登入時連不到 NAS,從這個人上次在這台、連得到 NAS 時登入成功起算(密碼或公鑰都算，取比較新的那次),超過 `offline_credentials_expiration` 天就拒絕。密碼的時間讀 sssd 快取的 `lastOnlineAuth`;公鑰登入 sssd 不會記，由檢查程式在連得到 NAS、在 LDAP 查得到這個人時記在 `/var/lib/ldap-offline-key/<使用者>`(root 擁有，目錄 700、檔案 600;不是這樣的目錄或檔案不讀也不寫)。只有能登入這台的人才記：檢查程式照 sssd.conf 的 `access_provider = simple` 與 `simple_allow_*`、`simple_deny_*` 比對這個人和他的群組，不在可登入群組、在拒絕清單或查不到帳號的人不記(登入本來就會被 `pam_sss` 拒絕);`access_provider` 是 `simple`、`permit` 以外的種類時一律不記。規則和 sssd 一樣：拒絕清單優先於允許清單;群組只算 sssd 從 NAS 查到的群組(`getent -s sss`),這台本機 `/etc/group` 裡的同名群組不算;`case_sensitive` 是 `false` 或 `preserving` 時名稱不分大小寫，時間檔名用 NAS 上的帳號名稱(不是登入時打的大小寫),斷線時也用 sssd 快取查到的帳號名稱讀時間;清單裡寫成 `名稱@網域` 時，網域是 sssd.conf `domains` 的第一個才算。判斷不出來時一律不記(登入照樣由 `pam_sss` 決定):讀不到這些設定、檢查程式執行期間(含查詢 NAS 時)設定檔被換掉、sssd.conf 裡找不到這個網域的段落、拒絕清單裡有別的網域、有設 `simple_deny_groups` 但這個人的群組查不完整(有群組查不到名稱，或 sssd 沒回任何群組)。天數讀 sssd.conf 與 `/etc/sssd/conf.d/*.conf`(後者優先;和 sssd 一樣只讀 root 擁有、擁有者可讀、group 和其他人沒有權限的檔;片段有語法錯誤時 sssd 只用 sssd.conf,檢查程式不會跟著改);改了設定要重啟 sssd,兩邊才會一致。
   - 規則和 sssd 的密碼一樣：期限是 0 或沒設定時不過期，但仍要有線上登入紀錄;`cache_credentials` 不是 `true` 時，連不到 NAS 就拒絕;天數格式看不懂(含前導零，sssd 會當成八進位)、讀不到設定或快取時拒絕。
   - 只用公鑰的人不用另外打密碼：連得到 NAS 時用公鑰登入就會重新起算。從沒在這台連得到 NAS 時登入過(密碼、公鑰都沒有)的人，連不到 NAS 時登不進去。
   - 公鑰重新起算只影響公鑰;sssd 的密碼期限仍只從上次線上密碼登入算，所以只用公鑰的人斷線時改用密碼會被拒。
@@ -239,7 +240,7 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 
 ## 產生 CA 與 NAS 憑證
 
-在你的電腦執行(openssl 在 docker 裡跑):
+在你的電腦執行(openssl 在 docker 裡跑;rootless docker 也可以，產生的檔案都屬於執行者):
 
 ```sh
 bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名稱> --ip <NAS 的 IP>,127.0.0.1
@@ -441,6 +442,26 @@ sudo bash remove-nas-folders.sh here
 
 ---
 
+# install-home-perms
+
+節點本機 `/home` 底下 LDAP 帳號的家目錄：擁有者是本人、群組是管理員群組、權限 `0750`。管理員群組的人進得去、列得出內容，其他使用者(包括同一個主要群組的人)進不去。只改家目錄那一層，裡面的檔案權限不動。不用 `0770`(讓管理員也能寫):家目錄群組可寫時，sshd(預設 `StrictModes yes`)會拒絕 `~/.ssh/authorized_keys`,SSH 公鑰登入會失敗。管理員要調整時用 sudo。NAS 上的家目錄(`~/nas-home`)不受影響。
+
+```sh
+sudo bash install-home-perms.sh install --admin-group <管理員群組>   # 新建的與現有的家目錄
+sudo bash install-home-perms.sh apply                               # 只改現有的(有改不成功的結束碼 1)
+sudo bash install-home-perms.sh remove                              # 拿掉 PAM 設定(改過的家目錄不還原)
+```
+
+`onboard.sh` 的 `homes` 步驟會用類別的第一個 `SUDO` 群組執行 `install`;類別 `SUDO=none` 時不做。已經上線的機器跑一次 `install` 就好。`remove-sssd-ldap.sh` 移除 LDAP 時會一起拿掉這裡的 PAM 設定。
+
+目標機器上做了什麼:
+
+- `/etc/nas-home-perms.conf`:管理員群組名稱。
+- `/usr/local/sbin/nas-home-perms`:登入時(PAM `open_session`)執行;`--all` 處理 `/home` 底下全部(`apply` 用這個)。
+- `/usr/share/pam-configs/nas-home-perms`(優先順序 1,排在系統的 mkhomedir 前面):`pam_mkhomedir.so umask=0077` 建家目錄(`0700`),接著 `pam_exec` 執行上面的程式：有 ACL 時先整個拿掉(含 default),再 `0700`、把群組改成管理員群組、最後 `0750`(最後一步失敗時嘗試把群組改回，停在 `0700`)。從 `/etc/skel` 複製進新家目錄的檔案(`.bashrc` 等)也套用 `umask=0077`,是 `0600`,管理員列得出但讀不到。
+
+只處理這樣的家目錄：帳號不在 `/etc/passwd`、`getent` 查得到;家目錄是 `/home/<一層>`、是資料夾不是連結、擁有者是本人、不在 NFS 上;群組還是帳號的主要群組(主要群組就是管理員群組的帳號不動)。登入時也會檢查，所以還沒改過的現有家目錄在下次登入時也會被改。改過一次之後就不再動，所以使用者之後自己 `chmod` 或換群組會保留(自己 `chmod 700 ~` 的話管理員也進不去)。管理員群組查不到(例如 NAS 斷線又沒有快取)時不改，下次登入再試，登入照常。
+
 # fix-local-uid
 
 NFS(sec=sys)只看編號。NAS 本機帳號用 uid 1000 起,群組 100 是 everyone;Ubuntu 第一個帳號也是 uid 1000,而且會加入群組 100(users)。不改的話,節點的本機帳號經 NFS 會被 NAS 當成 NAS 上的本機帳號(例如管理員)。這支把撞號的本機帳號改號,`install-nas-folders.sh` 遇到撞號會停下來並提示用它。
@@ -522,7 +543,7 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設�
 - `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
-帳號之後第一次登入 NAS 時(實測過):NAS 保留這個目錄(擁有者、權限、內容不變,不會另外建),補上 `.Qsync`、`Qsync` 連結與資源回收筒,但會把 `group::` 改回 `rwx`(default 不變),所以仍要靠 [fix-homes](#fix-homes) 定期收緊。
+帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。`homes` 最上層照 QTS 的設定，網域使用者列得出所有帳號的家目錄名稱，但進不去;這裡不另外收緊。
 
 「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
 
@@ -555,31 +576,6 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 
 ---
 
-# fix-homes
-
-NAS 在使用者第一次登入時建立的 `homes/<帳號>`,ACL 的 `group::` 是 `rwx`,同一個主要群組的網域使用者可以互相讀寫家目錄。這支在 **NAS 上以 root 執行**,把第一層家目錄的 `group::` 與 `default:group::` 改成 `---`:
-
-```sh
-bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/homes] [--skip <帳號>]... [--syslog-host <NAS 區網 IP>]
-```
-
-- 只改第一層、群組是 `--gid` 的目錄,不遞迴;已經是 `---` 的不動,可以重複執行。
-- 一律跳過 `admin`,另外要跳過的本機帳號用 `--skip`(可重複);`@`、`.` 開頭、符號連結、一般檔案都跳過。
-- 只用 `setfacl` 改那兩條,`user:`、`group:0`、`mask`、`other` 都不變(不要用 `chmod`,`ls -l` 看到的 `rwx` 是 mask,不是 `group::`)。
-- 有修改或失敗才寫 syslog(tag `fix-homes`,內容含修改前的值,可據以還原);沒有修改時只在 stdout 印 `0 changed`。
-- QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host` 指定 NAS 的區網 IP,直接用 TCP 514 送。syslog 送不出去只在 stderr 警告,照樣修改。
-- 有家目錄修改失敗時結束碼 1,失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
-
-新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(預設每 15 分鐘)。部署、檢查都用 `backup/nas-root-cron.sh`(見 [backup/README.md 的部署到 NAS](../backup/README.md#部署到-nas)),它會產生這樣一行:
-
-```sh
-*/15 * * * * /bin/bash /share/nas-backup/scripts/fix-homes.sh --homes /share/homes --gid <gid> --skip <本機管理帳號> --syslog-host <NAS 區網 IP> >/dev/null 2>&1
-```
-
-腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本;`nas-root-cron.sh deploy` 會設好,`status` 會檢查。
-
----
-
 # nas-nfs-access
 
 把主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單,一次可以給多個 IP,只登入一次。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
@@ -608,6 +604,8 @@ NAS <帳號> 的密碼:
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
 | `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示) |
 | `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
+| `--ssh <名稱>` | 改回根目錄 ACL 用的 NAS ssh 名稱(要能執行 docker 的管理員帳號),預設是設定檔的 `NAS_SSH`,再來是 `--nas` |
+| `--image <映像>` | 改回根目錄 ACL 用的容器映像,預設 `python:3.13-alpine`(NAS 上要已經有,不會下載) |
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
 | `--yes` | 不再確認 |
@@ -637,6 +635,14 @@ lab-share(共 1 台):
 - 改之前每個資料夾的設定存成 `<時間>-<NAS>-<程序編號>-<資料夾>.pre.xml`(600,不覆寫既有檔案);每改一個就讀回比對,不一致就停,後面的不改,印出已經改好的資料夾、狀態不明的那一個(可能已改了一部分),以及備份位置。改好的不會自動改回。
 - `remove` 的 IP 落在名單裡某個網段(例如 `/24`)時停止:只拿掉單一筆,主機仍可經由網段存取。
 - 讀回只比對 IP 名單和資料夾名稱,其他選項沒有逐一比對。
+
+### 根目錄 ACL
+
+QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本身(根目錄)的 ACL,蓋掉網頁上設不出來的權限。所以要改的資料夾,在存檔前先經由 `--ssh` 用一次性容器(`--rm --network none`,只掛這些資料夾)讀下根目錄的 POSIX ACL,存成 `<時間>-<NAS>-<程序編號>-<資料夾>.root-acl`(600);每個資料夾存檔後馬上寫回並讀回比對。
+
+- 讀不到(ssh 連不上、沒有 docker、映像不在 NAS 上)時,全部都不改。
+- 寫回或比對失敗時停止,後面的資料夾不改。這時 NFS 名單已經改了,根目錄要手動改回:`.root-acl` 的內容是 `<資料夾>=<access>:<default>`(base64 的 `system.posix_acl_access`、`system.posix_acl_default`),用一次性 root 容器寫回那兩個 xattr。
+- 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會連 ssh。
 - 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
 - 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
 - 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。
@@ -705,7 +711,7 @@ bash sssd-reconnect.sh --user <LDAP 帳號> --inventory hosts.txt
 
 - 主機可以用參數、`--hosts a,b`、或 `--inventory` 清單檔(一行一台,`#` 後面是註解),名稱照 `~/.ssh/config` 的寫法。
 - ssh 固定用金鑰(BatchMode,不會停下來問 ssh 密碼)、不配終端機;`--login`、`--identity`、`--ssh-opt` 可以另外指定帳號、私鑰和其他選項。
-- sudo 密碼開始前問一次,所有主機共用;只經由 ssh 的標準輸入交給 `sudo -S`,不會出現在命令列。第一台回報密碼錯誤就停止,避免帳號被鎖。沒有終端機時用 `--password-stdin`。
+- 執行前輸入登入帳號(`--login`,沒給就是 ssh 設定的帳號)的 sudo 密碼;只經由 ssh 的標準輸入交給 `sudo -S`,不會出現在命令列。第一台回報密碼錯誤就停止,避免帳號被鎖。沒有終端機時用 `--password-stdin`。
 - `--user` 給一個應該查得到的 LDAP 帳號(不能是純數字),用 `getent -s sss passwd` 只查 sssd(本機帳號不算)。
 - `--dry-run` 照樣連線、查狀態和帳號,但不清任何快取、不重啟。先跑一次看哪些主機要重連。因為不清快取,停擺期間沒人查詢過的主機可能還顯示 Online;實際執行時會先清掉 `--user` 的快取再查一次,所以判斷比較準。
 - `--all`:Online 的主機也清快取並重啟。還原 LDAP 資料庫後用,讓各主機丟掉舊的帳號資料。

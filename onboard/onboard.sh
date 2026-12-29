@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -47,7 +47,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker、停在 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -207,6 +207,9 @@ step_cmd() {
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
+        homes)     [ -n "$sudo_g" ] || return 0
+                   p="${sudo_g%%,*}"; p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+                   CMD=(ldap/install-home-perms.sh install --admin-group "$p" --yes) ;;
         folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
                        [ ! -f "$FOLDERS_CONF" ] || CMD=(ldap/remove-nas-folders.sh here)
                        return 0
@@ -295,6 +298,7 @@ nfs_allow() {
     fi
     ip_in_subnet "$TARGET_IP" "$(cfg SUBNET)" || die "這次 SSH 連到的目標 IP ${TARGET_IP:-<讀不到>} 不在 SUBNET $(cfg SUBNET)(例如走 tailscale 或 IPv6),不加進 NAS 的 NFS 允許名單。請從實驗室網段用 IPv4 連線,或先手動執行:bash ${cmd[*]} --user ${admin}"
     cmd+=(--user "$admin" --yes)
+    [ -z "$(cfg NAS_SSH)" ] || cmd+=(--ssh "$(cfg NAS_SSH)")
     [ -z "$NAS_PW_FILE" ] || cmd+=(--password-file "$NAS_PW_FILE")
     log "把 ${TARGET_IP} 加進 NAS 的 NFS 允許名單(${cmd[0]})"
     bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"

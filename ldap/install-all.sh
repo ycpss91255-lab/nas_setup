@@ -49,7 +49,7 @@
 #   --from N               從第 N 步開始(1-6),例如第 1 步做過了就 --from 2
 #   -y, --yes              所有確認都自動回答 y(這支開頭的確認也一樣)
 #   --password-stdin       密碼從標準輸入逐行讀，不用終端機(要搭配 -y),順序同互動:
-#                          查詢帳號、每台機器(空行 = 跟上一台一樣)、LDAP 帳號;
+#                          查詢帳號、每台機器(第二台起空行 = 沿用前一個輸入)、LDAP 帳號;
 #                          --from 2 以後只讀 LDAP 帳號
 #   -h, --help             顯示這份說明
 #
@@ -256,7 +256,7 @@ if [ "$FROM" -le 1 ]; then
     last=""
     for h in "${HOSTS[@]}"; do
         if [ -n "$last" ]; then
-            read_secret pw "${h} 的密碼(Enter = 跟上一台一樣):"; pw="${pw:-$last}"
+            read_secret pw "${h} 的密碼(Enter = 沿用前一個輸入):"; pw="${pw:-$last}"
         else
             read_secret pw "${h} 的密碼:"
         fi
