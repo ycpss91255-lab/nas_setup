@@ -21,6 +21,7 @@ setup() {
     for f in ca.pem server.pem server.key ldap-ca.pem; do echo test > "/opt/wifi/certs/$f"; done
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
+    printf 'mode enforce\n' > /opt/wifi/wifi-macs.txt
     echo 'auth = no' > /etc/freeradius/radiusd.conf
     [ -e /usr/share/zoneinfo/Asia/Taipei ] || { mkdir -p /usr/share/zoneinfo/Asia && touch /usr/share/zoneinfo/Asia/Taipei; }
     getent group freerad >/dev/null || groupadd freerad
