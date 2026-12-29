@@ -61,3 +61,9 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 @test "repo 裡沒有產生好的成品" {
     ! find /repo/radius/client -name '*.mobileconfig' -o -name 'wifi-ca.pem' | grep .
 }
+
+@test "參數最後一個沒給值時說明錯誤" {
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--out* ]]
+}

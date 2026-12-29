@@ -16,9 +16,11 @@ setup() {
 #!/bin/bash
 n=$(( $(cat "$T/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$T/n"
 printf '%s\n' "$*" >> "$T/calls"
+printf '%s\n' "${PASSWORD-}" "${stored-}" >> "$T/env-seen"
 if [ ! -t 0 ]; then cat > "$T/stdin.$n"; fi
 case "$*" in
     "-g connection.uuid connection show "*)
+        [ -n "${NM_DOWN:-}" ] && exit 8
         if [ -e "$T/added" ]; then echo uuid-new
         elif [ -n "${EXIST_UUID:-}" ]; then echo "$EXIST_UUID"
         else exit 10; fi ;;
@@ -54,12 +56,14 @@ if [ "$1 $2" = "-f -c" ] && [ "$3" = "%T" ]; then echo "${FAKE_FSTYPE:-ext2/ext3
 exec /usr/bin/stat "$@"
 EOF
     chmod +x "$T/bin/stat"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$T/restorecon"\n' > "$T/bin/restorecon"
+    chmod +x "$T/bin/restorecon"
 }
 teardown() { rm -rf "$T"; }
 
 calls() { cat "$T/calls" 2>/dev/null || true; }
 add_call() { grep '^connection add ' "$T/calls"; }
-ca_path() { echo "$XDG_DATA_HOME/lab-wifi/wifi-ca.pem"; }
+ca_path() { echo "$HOME/.cert/lab-wifi-ca.pem"; }
 record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-wifi/$1.uuid"; }
 
 @test "--help 顯示用法" {
@@ -103,8 +107,8 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -eq 0 ]
     ! grep -F pw-secret "$T/calls"
-    grep -qx 'connection edit LabWiFi' "$T/calls"
-    n="$(grep -nx 'connection edit LabWiFi' "$T/calls" | cut -d: -f1)"
+    grep -qx 'connection edit uuid uuid-new' "$T/calls"
+    n="$(grep -nx 'connection edit uuid uuid-new' "$T/calls" | cut -d: -f1)"
     grep -qx 'set 802-1x.password pw-secret' "$T/stdin.$n"
     grep -qx 'save persistent' "$T/stdin.$n"
     [[ "$output" != *pw-secret* ]]
@@ -134,7 +138,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/stored")" = "$pw" ]
     ! grep -q '^connection delete' "$T/calls"
-    grep -qx 'connection up LabWiFi' "$T/calls"
+    grep -qx 'connection up uuid uuid-new' "$T/calls"
 }
 
 @test "NetworkManager 1.24 以上用 domain-match,較舊的用 domain-suffix-match" {
@@ -195,21 +199,21 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "設定完會連線" {
     run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
-    grep -qx 'connection up LabWiFi' "$T/calls"
+    grep -qx 'connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--ifname 綁定網卡" {
     run bash "$S" --user alice --ifname wlan9 <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"ifname wlan9"* ]]
-    grep -qx 'connection up LabWiFi ifname wlan9' "$T/calls"
+    grep -qx 'connection up uuid uuid-new ifname wlan9' "$T/calls"
 }
 
 @test "--name 改連線名稱" {
     run bash "$S" --user alice --name wifi-tmp <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"con-name wifi-tmp"* ]]
-    grep -qx 'connection up wifi-tmp' "$T/calls"
+    grep -qx 'connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--ask-every-time 不存密碼，也不讀密碼" {
@@ -291,6 +295,51 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     run bash "$S" --remove
     [ "$status" -eq 0 ]
     [ -e "$(ca_path)" ]
+}
+
+@test "--remove 時 NetworkManager 沒回應就停止，紀錄和 CA 都留著" {
+    bash "$S" --user alice --no-connect <<< 'pw'
+    NM_DOWN=1 run bash "$S" --remove
+    [ "$status" -ne 0 ]
+    [ -e "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid" ]
+    [ -e "$(ca_path)" ]
+    ! grep -q '^connection delete' "$T/calls"
+}
+
+@test "建立時 NetworkManager 沒回應就停止，不建立連線" {
+    NM_DOWN=1 run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    ! grep -q '^connection add' "$T/calls"
+}
+
+@test "--remove 不動 ~/.cert 裡其他的檔案" {
+    mkdir -p "$HOME/.cert" && echo manual > "$HOME/.cert/wifi-ca.pem"
+    bash "$S" --user alice --no-connect <<< 'pw'
+    run bash "$S" --remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$(ca_path)" ]
+    [ "$(cat "$HOME/.cert/wifi-ca.pem")" = manual ]
+}
+
+@test "CA 放在 ~/.cert(SELinux 讓 NetworkManager 讀得到的位置),有 restorecon 就重新標記" {
+    run bash "$S" --user alice --no-connect <<< 'pw'
+    [ "$status" -eq 0 ]
+    [ -f "$HOME/.cert/lab-wifi-ca.pem" ]
+    grep -qF "$HOME/.cert" "$T/restorecon"
+}
+
+@test "外面 export 的 PASSWORD 不會把密碼帶進 nmcli 的環境" {
+    PASSWORD=x stored=y; export PASSWORD stored
+    run bash "$S" --user alice <<< 'pw-secret'
+    unset PASSWORD stored
+    [ "$status" -eq 0 ]
+    ! grep -qx pw-secret "$T/env-seen"
+}
+
+@test "同名連線不是這個腳本建立的時候，提示怎麼刪掉" {
+    EXIST_UUID=someone-else run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"nmcli connection delete"* ]]
 }
 
 @test "--remove 時沒有連線也不算錯" {

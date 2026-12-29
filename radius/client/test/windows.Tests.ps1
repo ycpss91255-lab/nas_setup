@@ -98,6 +98,54 @@ Describe 'wifi-setup-windows.ps1' {
     }
 }
 
+Describe 'Install-LabProfile' {
+    BeforeAll {
+        function global:netsh { }
+    }
+    BeforeEach {
+        $script:Calls = [System.Collections.Generic.List[string]]::new()
+        $script:Work = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
+        New-Item -ItemType Directory $Work | Out-Null
+        $script:FailAuth = @()
+        Mock netsh {
+            $line = $args -join ' '
+            $Calls.Add($line)
+            $global:LASTEXITCODE = 0
+            if ($line -match '^wlan export profile name=\S+ folder=(.+)$' -and $HadOld) {
+                Set-Content -Path (Join-Path $Matches[1] 'Wi-Fi-old.xml') -Value '<old/>'
+            }
+            if ($line -match '^wlan add profile filename=(\S+)') {
+                $f = $Matches[1]
+                $c = Get-Content -Raw $f
+                foreach ($a in $FailAuth) { if ($c -match "<authentication>$a</authentication>") { $global:LASTEXITCODE = 1 } }
+            }
+        }
+    }
+    AfterEach { Remove-Item -Recurse -Force $Work -ErrorAction SilentlyContinue }
+
+    It '第一個驗證方式成功就用它，不還原舊設定' {
+        $script:HadOld = $true
+        Install-LabProfile -Order 'WPA3ENT', 'WPA2' -Dir $Work | Should -Be 'WPA3ENT'
+        @($Calls | Where-Object { $_ -match 'Wi-Fi-old\.xml' }) | Should -BeNullOrEmpty
+    }
+
+    It 'WPA3ENT 加入失敗時改用 WPA2' {
+        $script:HadOld = $false
+        $script:FailAuth = @('WPA3ENT')
+        Install-LabProfile -Order 'WPA3ENT', 'WPA2' -Dir $Work | Should -Be 'WPA2'
+    }
+
+    It '全部失敗時把原本同名的設定加回去' {
+        $script:HadOld = $true
+        $script:FailAuth = @('WPA3ENT', 'WPA2')
+        Install-LabProfile -Order 'WPA3ENT', 'WPA2' -Dir $Work | Should -BeNullOrEmpty
+        $Calls[-1] | Should -Match 'wlan add profile filename=\S*Wi-Fi-old\.xml'
+        $e = [array]::IndexOf($Calls.ToArray(), ($Calls | Where-Object { $_ -match '^wlan export profile' } | Select-Object -First 1))
+        $d = [array]::IndexOf($Calls.ToArray(), ($Calls | Where-Object { $_ -match '^wlan delete profile' } | Select-Object -First 1))
+        $e | Should -BeLessThan $d
+    }
+}
+
 Describe 'wifi-setup-windows.cmd' {
     It '只對這個腳本用 Bypass,並把參數傳過去' {
         $c = Get-Content -Raw (Join-Path $Kit 'wifi-setup-windows.cmd')
