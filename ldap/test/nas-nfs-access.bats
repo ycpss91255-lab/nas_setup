@@ -45,7 +45,7 @@ case "\$url" in
     *authLogin.cgi*)
         [ "\${body#@}" = "\$body" ] || body="\$(cat "\${body#@}")"
         printf '%s\n' "\$body" > "\$N/login-body"
-        if [ -e "\$N/need2sv" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed><need_2sv><![CDATA[1]]></need_2sv><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>'; exit 0; fi
+        if [ -e "\$N/need2sv" ] && [[ "\$body" != *"security_code=\$(cat "\$N/need2sv")"* || ! -s "\$N/need2sv" ]]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed><need_2sv><![CDATA[1]]></need_2sv><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>'; exit 0; fi
         if [ -e "\$N/badlogin" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>'; exit 0; fi
         adm=0; [ -e "\$N/admin" ] && adm=1
         echo "<QDocRoot><authPassed><![CDATA[1]]></authPassed><authSid><![CDATA[sid123]]></authSid><isAdmin><![CDATA[\$adm]]></isAdmin></QDocRoot>" ;;
@@ -189,6 +189,41 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ "$status" -ne 0 ]
     [[ "$output" == *"兩步驟驗證"* ]]
     [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:兩步驟驗證用 --otp 帶驗證碼,驗證碼不出現在 curl 參數" {
+    printf '246810' > "$T/nas/need2sv"
+    run_s add --ip 192.0.2.25 --otp 246810
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
+    grep -q 'security_code=246810' "$T/nas/login-body"
+    grep -q "pwd=$(printf 'adminpw-s3cret' | base64 -w0)" "$T/nas/login-body"
+    ! grep -q '246810' "$T/log/calls"
+}
+
+@test "nas-nfs-access:兩步驟驗證碼錯誤時停止,不改" {
+    printf '246810' > "$T/nas/need2sv"
+    run_s add --ip 192.0.2.25 --otp 999999
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"驗證碼"* ]]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:沒有 --otp 時在終端機問兩步驟驗證碼" {
+    printf '246810' > "$T/nas/need2sv"
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "246810"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"請輸入兩步驟驗證碼:"* ]]
+    [[ "$output" == *"lab-share"* ]]
+}
+
+@test "nas-nfs-access:--otp 格式不對時停止,不連線" {
+    run_s add --ip 192.0.2.25 --otp '12;3'
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
 }
 
 @test "nas-nfs-access:套用後讀回來不對時失敗,後面的資料夾不改" {
