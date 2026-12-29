@@ -31,8 +31,9 @@ CLASS_jump_DOCKER=remove
 CLASS_jump_SHARED=none
 CONF
     rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+    setup_done
 }
-teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
+teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
@@ -374,6 +375,14 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
         run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
         [[ "$output" == *"install-gpu-exporter.sh"* ]]
     done
+}
+
+@test "onboard:範例設定的 jetson 類別讓管理者、GPU 使用者、Jetson 使用者登入" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--sudo-groups group-admins'
 }
 
 @test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {

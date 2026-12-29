@@ -84,9 +84,9 @@ NOTHING_MARK="cleanup-ldap-user: nothing-left"
 # survey USER: prints "uid=N" plus what would be removed;
 # exit 1 = refuse, 2 = nothing left by that user
 survey_here() {
-    local u="$1" home uid
+    local u="$1" home uid owner
     valid_name "$u" || { echo "使用者名稱不正確"; return 1; }
-    if grep -q "^${u}:" /etc/passwd; then
+    if is_local "$u"; then
         echo "這台有同名「本機帳號」${u},不是 LDAP 使用者,不處理"; return 1
     fi
     home="/home/${u}"
@@ -108,8 +108,9 @@ survey_here() {
     fi
     [ -n "$uid" ] || { echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2; }
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
-    if getent passwd "$uid" | grep -qv "^${u}:"; then
-        echo "uid ${uid} 目前屬於其他使用者 $(getent passwd "$uid" | cut -d: -f1),不處理"; return 1
+    owner="$(getent passwd "$uid" | cut -d: -f1 || true)"
+    if [ -n "$owner" ] && [ "$owner" != "$u" ]; then
+        echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1
     fi
     echo "uid=${uid}"
     [ -d "$home" ] && echo "  家目錄   ${home}($(du -sh "$home" 2>/dev/null | cut -f1))"
@@ -124,11 +125,13 @@ survey_here() {
     return 0
 }
 
+is_local() { awk -F: -v u="$1" '$1 == u { f = 1 } END { exit !f }' /etc/passwd; }
+
 clean_here() {
     local u="$1" uid="$2" home="/home/$1"
     [ "$(id -u)" -eq 0 ] || die "需要 root"
     valid_name "$u" && [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$MIN_ID" ] || die "參數不正確:$u $uid"
-    grep -q "^${u}:" /etc/passwd && die "${u} 是本機帳號,不處理"
+    ! is_local "$u" || die "${u} 是本機帳號,不處理"
 
     if pgrep -u "$uid" >/dev/null 2>&1; then
         log "結束 ${u}(uid ${uid})的程式"
@@ -158,7 +161,8 @@ clean_here() {
         log "清除 sssd 快取中的 ${u}"
         sss_cache -u "$u" 2>/dev/null || true
         # an online lookup lets sssd see the user is gone and drop the entry
-        getent passwd "$u" >/dev/null 2>&1 || true
+        ! getent passwd "$u" >/dev/null 2>&1 \
+            || die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
     fi
     log "$(hostname) 清除完成"
 }
