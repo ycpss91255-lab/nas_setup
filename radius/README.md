@@ -2,7 +2,7 @@
 
 每個人連 Wi-Fi 時輸入自己的 LDAP 帳號密碼(WPA2/WPA3-Enterprise),不再共用一組 Wi-Fi 密碼。
 
-- 帳號從 LDAP 刪掉、或移出 `lab-wifi` 群組，就連不上了。
+- 帳號從 LDAP 刪掉、或移出 Wi-Fi 群組(`WIFI_GROUP` 設定的 LDAP 群組)，就連不上了。
 - 驗證由 NAS 上的 FreeRADIUS 容器處理，它去問 NAS 的 LDAP。
 
 > **狀態**:已上線(2026-12-23 起，見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
@@ -79,9 +79,9 @@ bash make-certs.sh --out ~/wifi-radius-certs
 
 ### LDAP 群組
 
-NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組(預設名稱 `lab-wifi`),把要用 Wi-Fi 的人加進去。
+NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi 的人加進去。
 
-群組名稱可以改，實際部署用的名稱由 compose 環境變數 `WIFI_GROUP` 設定，下面的 `lab-wifi` 都是指這個群組。
+群組名稱由 compose 環境變數 `WIFI_GROUP` 設定，建立的群組名稱要和它一樣。下面說的「Wi-Fi 群組」都是指這個群組。
 
 **Wi-Fi 群組只給無線登入，不會開放任何主機登入。**
 
@@ -251,8 +251,8 @@ CONNECT.md 各系統步驟的參考:
 
 ## 日常管理
 
-- **新增人**:LDAP 網頁把他加進 `lab-wifi`。
-- **停用人**:移出 `lab-wifi` 或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
+- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組。
+- **停用人**:移出 Wi-Fi 群組或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
 - **換路由器**:新的路由器要支援 WPA2/WPA3-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
 - **改設定**:在 File Station 改 `wifi-radius` 裡的檔案，然後重新啟動容器。
@@ -385,7 +385,7 @@ CONNECT.md 各系統步驟的參考:
    - 白名單已關閉的話，要不要重新打開一起決定。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
-4. LDAP 群組 `lab-wifi` 可以留著，也可以刪掉。
+4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。
 
 ## 檔案說明
 
@@ -401,7 +401,7 @@ CONNECT.md 各系統步驟的參考:
 | `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
 | `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
-| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `lab-wifi`;組出送到 Syslog 的登入紀錄 |
+| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |
 | `conf/mods/wifi_syslog` | 每次登入結果呼叫 `wifi-log.sh`,不等結果，送不出去也不影響登入 |
 | `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
