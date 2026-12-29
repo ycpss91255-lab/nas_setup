@@ -462,3 +462,28 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [ "$status" -eq 0 ]
     grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --yes' "$T/log/steps"
 }
+
+@test "onboard here:--merge-to-ldap 在還沒裝 LDAP 的新機器上,先裝 LDAP 再併入" {
+    printf '#!/bin/bash\necho "ldap/install-sssd-ldap.sh $*" >> %s/log/steps\ntouch %s/sssd-installed\n' "$T" "$T" > "$R/ldap/install-sssd-ldap.sh"
+    printf '#!/bin/bash\necho "ldap/fix-local-uid.sh $*" >> %s/log/steps\ncase " $* " in *" --merge-to-ldap "*) [ -e %s/sssd-installed ] || { echo "LDAP 查不到(這台裝好 LDAP 了嗎?)" >&2; exit 1; } ;; esac\n' "$T" "$T" > "$R/ldap/fix-local-uid.sh"
+    run h --class cluster --merge-to-ldap alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
+    grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
+}
+
+@test "onboard here:沒有 --merge-to-ldap 時 uid 仍在 ldap 前面" {
+    run h --class cluster --from uid --until ldap
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh " ]
+}
+
+@test "onboard:遠端模式 --merge-to-ldap 時,目標機器上也是先 ldap 再 uid" {
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --merge-to-ldap alice --from ldap --until uid --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ldap uid"* ]]
+}
