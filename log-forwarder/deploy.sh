@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+NAS="${NAS:-}"
+SYSLOG_HOST="${SYSLOG_HOST:-}"
+REMOTE_DIR="${REMOTE_DIR:-/share/Container/log-forwarder}"
+read -r -a SSH_CMD <<<"${SSH:-ssh}"
+
+FILES=(compose.yaml fluent-bit.yaml docker-meta.lua)
+YES=0
+DRY_RUN=0
+
+usage() {
+    cat <<EOF
+用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [-y] [--dry-run]
+
+把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
+重複執行是安全的：檔案沒變就不重建容器。
+
+  --nas <SSH 目標>  NAS 的 SSH 目標(可用 ~/.ssh/config 的名稱)
+  --syslog-host <IP>
+                   紀錄送到哪：填 NAS 自己的區網 IP(也可用環境變數 SYSLOG_HOST)。
+                   不能填 127.0.0.1 等本機位址:QNAP 的 Syslog 伺服器會丟掉本機送來的紀錄。
+                   會寫進 NAS 上的 $REMOTE_DIR/.env。
+  -y               不詢問，直接執行
+  --dry-run        只列出要做的事，不改 NAS
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --nas) [ $# -ge 2 ] || { usage >&2; exit 2; }; NAS="$2"; shift 2 ;;
+        --syslog-host) [ $# -ge 2 ] || { usage >&2; exit 2; }; SYSLOG_HOST="$2"; shift 2 ;;
+        -y|--yes) YES=1; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "不認得的參數:$1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+[ -n "$NAS" ] || { usage >&2; exit 2; }
+[ -n "$SYSLOG_HOST" ] || { echo "缺少 --syslog-host:請填 NAS 的區網 IP" >&2; usage >&2; exit 2; }
+
+local_address() {
+    local h n
+    h="$(printf %s "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$h" in
+        localhost | localhost.* | localhost6 | localhost6.* | ip6-localhost | ip6-loopback | 0.0.0.0 | 127.* | 0177.* | 00177.* | 0x7f.* | 0x07f.* | 0x007f.*) return 0 ;;
+        *:*) [[ "$h" =~ ^[0:]*1?$ || "$h" =~ ^[0:]*ffff:(127\.|7f[0-9a-f]{2}:) ]]; return ;;
+    esac
+    if [[ "$h" =~ ^0x[0-9a-f]{1,8}$ ]]; then
+        n=$((16#${h#0x}))
+    elif [[ "$h" =~ ^0[0-7]{1,11}$ ]]; then
+        n=$((8#$h))
+    elif [[ "$h" =~ ^[0-9]{1,10}$ ]]; then
+        n=$((10#$h))
+    else
+        return 1
+    fi
+    [ "$n" -eq 0 ] || [ $((n >> 24)) -eq 127 ]
+}
+case "$SYSLOG_HOST" in
+    -* | *[!A-Za-z0-9.:-]*) echo "--syslog-host 只能有英數字、點、冒號、減號:$SYSLOG_HOST" >&2; exit 1 ;;
+esac
+if local_address "$SYSLOG_HOST"; then
+    echo "SYSLOG_HOST 不能是本機位址($SYSLOG_HOST):QNAP 的 Syslog 伺服器會丟掉 127.0.0.1 送來的紀錄，請填 NAS 的區網 IP" >&2
+    exit 1
+fi
+
+cd "$(dirname "$0")"
+for f in "${FILES[@]}" images.lock; do
+    [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
+done
+
+ENV_FILE="$(mktemp)"
+trap 'rm -f "$ENV_FILE"' EXIT
+printf 'SYSLOG_HOST=%s\n' "$SYSLOG_HOST" > "$ENV_FILE"
+UPLOADS=("${FILES[@]}" .env)
+source_of() { if [ "$1" = .env ]; then echo "$ENV_FILE"; else echo "$1"; fi; }
+
+remote() { "${SSH_CMD[@]}" "$NAS" "$@" </dev/null; }
+upload() { "${SSH_CMD[@]}" "$NAS" "$@"; }
+
+DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)"; [ -n "$p" ] && [ -x "$p/bin/docker" ] && echo "$p/bin/docker"')" || true
+[ -n "$DOCKER" ] || { echo "NAS 上找不到 Container Station 的 docker,請先安裝 Container Station" >&2; exit 1; }
+
+SSH="${SSH:-ssh}" DOCKER="$DOCKER" bash ../tools/check-images.sh --nas "$NAS" images.lock || exit 1
+
+CHANGED=()
+for f in "${UPLOADS[@]}"; do
+    local_sum="$(sha256sum "$(source_of "$f")" | cut -d' ' -f1)"
+    remote_sum="$(remote "sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1" || true)"
+    [ "$local_sum" = "$remote_sum" ] || CHANGED+=("$f")
+done
+RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
+
+echo "NAS:$NAS"
+echo "目錄:$REMOTE_DIR"
+echo "Syslog:$SYSLOG_HOST:514(TCP)"
+if [ "${#CHANGED[@]}" -eq 0 ]; then
+    echo "要上傳的檔案：無(都和 NAS 上的一樣)"
+else
+    echo "要上傳的檔案:${CHANGED[*]}"
+fi
+if [ "${#CHANGED[@]}" -gt 0 ]; then
+    echo "容器：重新建立 log-forwarder"
+elif [ "$RUNNING" = "true" ]; then
+    echo "容器:log-forwarder 已在執行，不變動"
+else
+    echo "容器：啟動 log-forwarder"
+fi
+
+if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ]; then
+    echo "不需要變更"
+    exit 0
+fi
+if [ "$DRY_RUN" -eq 1 ]; then
+    echo "(--dry-run,未變更 NAS)"
+    exit 0
+fi
+if [ "$YES" -ne 1 ]; then
+    read -r -p "確定執行?[y/N] " ans
+    case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
+fi
+
+remote "mkdir -p '$REMOTE_DIR'"
+for f in "${CHANGED[@]}"; do
+    upload "cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
+done
+
+if [ "${#CHANGED[@]}" -gt 0 ]; then
+    remote "cd '$REMOTE_DIR' && LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d --force-recreate"
+else
+    remote "cd '$REMOTE_DIR' && LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d"
+fi
+
+state() { remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true; }
+restarts() { remote "'$DOCKER' inspect -f '{{.RestartCount}}' log-forwarder 2>/dev/null" || true; }
+fail() {
+    echo "$1,最後的紀錄:" >&2
+    remote "'$DOCKER' logs --tail 30 log-forwarder" >&2 || true
+    exit 1
+}
+for _ in $(seq 1 15); do
+    RUNNING="$(state)"
+    [ "$RUNNING" = "true" ] && break
+    sleep 2
+done
+[ "$RUNNING" = "true" ] || fail "log-forwarder 沒有在執行"
+BEFORE="$(restarts)"
+sleep "${READY_WAIT:-15}"
+RUNNING="$(state)"
+AFTER="$(restarts)"
+[ "$RUNNING" = "true" ] && [ "$BEFORE" = "$AFTER" ] || fail "log-forwarder 啟動後一直重啟(設定可能有錯)"
+echo "log-forwarder 已在執行。到 NAS 網頁 Syslog 伺服器 → Syslog 檢視器確認收到容器的紀錄(見 README「部署後確認」)。"
