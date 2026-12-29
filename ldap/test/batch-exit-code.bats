@@ -131,3 +131,69 @@ install_all() {
         [[ "$output" == *"--from $n"* ]]
     done
 }
+
+precheck_with() {
+    local script="$1" out="$2" rc="$3"
+    FAKE_OUT="$out" FAKE_RC="$rc" bash -c '
+        source "/repo/ldap/'"$script"'"
+        WORK="$T"; : > "$T/pw.0"
+        T_HOST=(h0); T_SHOW=(admin@h0); T_ROOT=(0); T_USER=(admin); T_INFO=("")
+        r_open() { :; }
+        r_scp() { :; }
+        r_ssh() {
+            case "$2" in
+                "id -u") echo 1000 ;;
+                *mktemp*) echo /tmp/x ;;
+                "rm -rf"*) : ;;
+                *) [ -z "$FAKE_OUT" ] || echo "$FAKE_OUT"; return "$FAKE_RC" ;;
+            esac
+        }
+        r_ssh_in() {
+            cat >/dev/null
+            case "$2" in
+                *"-v") return 0 ;;
+                *) [ -z "$FAKE_OUT" ] || echo "$FAKE_OUT"; return "$FAKE_RC" ;;
+            esac
+        }
+        TARGET_USER=alice
+        rc=0; precheck 0 || rc=$?
+        echo "RC=$rc REASON=$REASON"'
+}
+
+@test "remove-sssd-ldap:最後的檢查 ssh 斷線或 sudo 失敗時算跳過,不是不用移除" {
+    for rc in 255 1; do
+        run precheck_with remove-sssd-ldap.sh "" "$rc"
+        echo "rc=$rc: $output"
+        [[ "$output" == *"RC=1 "* ]]
+        [[ "$output" != *"不需要移除"* ]]
+    done
+}
+
+@test "remove-sssd-ldap:遠端明確回報沒裝才算不用移除,回報有裝才繼續" {
+    run precheck_with remove-sssd-ldap.sh "absent" 0
+    echo "$output"
+    [[ "$output" == *"RC=2 "*"不需要移除"* ]]
+    run precheck_with remove-sssd-ldap.sh "installed" 0
+    echo "$output"
+    [[ "$output" == *"RC=0 "* ]]
+    run precheck_with remove-sssd-ldap.sh "garbage" 0
+    echo "$output"
+    [[ "$output" == *"RC=1 "* ]]
+}
+
+@test "cleanup-ldap-user:survey 結束碼是 2 但沒有明確回報沒東西時算跳過" {
+    for rc in 2 255 1; do
+        run precheck_with cleanup-ldap-user.sh "bash: syntax error" "$rc"
+        echo "rc=$rc: $output"
+        [[ "$output" == *"RC=1 "* ]]
+    done
+}
+
+@test "cleanup-ldap-user:survey 明確回報沒東西才算不用清" {
+    run bash -c 'bash /repo/ldap/cleanup-ldap-user.sh survey nobody-here 2>&1'
+    [ "$status" -eq 2 ]
+    out="$output"
+    run precheck_with cleanup-ldap-user.sh "$out" 2
+    echo "$output"
+    [[ "$output" == *"RC=2 "* ]]
+}
