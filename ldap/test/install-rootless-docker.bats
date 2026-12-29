@@ -708,7 +708,9 @@ esac'
     install -d -m0711 /var/lib/rootless-docker; install -d -m0700 -o 1000006 /var/lib/rootless-docker/1000006
     FAKE_RUNNING=1000006 run s here
     [ "$status" -eq 0 ]
-    ! calls | grep -q -- '-M rlu6@' || false
+    ! calls | grep -q 'restart user@' || false
+    [ "$(stat -c '%a %u' /var/lib/rootless-docker/1000006)" = "700 1000006" ]
+    [ "$(cat /etc/subuid)" = "1000006:2000393216:65536" ]
     [[ "$output" != *"subid --user rlu6"* ]]
 }
 
@@ -875,7 +877,7 @@ esac'
     echo "$output"
     [ "$status" -eq 0 ]
     calls | grep -q "apt-get .*install.* $T/stage/docker-ce-rootless-extras_29.1.3-1~ubuntu.24.04~noble_amd64.deb"
-    ! calls | grep -q 'arm64.deb\|29.10.0' || false
+    ! calls | grep '^apt-get' | grep -q 'arm64.deb\|29.10.0' || false
 }
 
 @test "rootless:--stage 沒有和 docker-ce 同版本的 deb 時停止,不改檔案(#242 C-13)" {

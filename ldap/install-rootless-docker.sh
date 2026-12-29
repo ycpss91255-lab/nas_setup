@@ -30,8 +30,8 @@ rootful docker 只留給本機 docker 群組(管理帳號)與系統服務(nas-no
   --restart     (subid)管理員確認這個帳號沒有程式在跑之後,重啟它的 user manager,套用 cgroup 委派
 
 here 會做的事:
-  - 依 dockerd 的套件判斷來源:Ubuntu docker.io 裝 uidmap rootlesskit slirp4netns dbus-user-session(Ubuntu archive);
-    docker-ce 另外要 docker-ce-rootless-extras(已裝,或 --stage 裡的 deb)
+  - 依 dockerd 的套件判斷來源:Ubuntu docker.io 裝 uidmap rootlesskit slirp4netns dbus-user-session acl(Ubuntu archive);
+    docker-ce 另外要 docker-ce-rootless-extras(已裝,或 --stage 裡和 docker-ce 同版本、同架構的 deb)
   - /etc/systemd/user/docker.service:不用 dockerd-rootless-setuptool.sh,data-root 放 /var/lib/rootless-docker/<uid>
   - /etc/systemd/system/user@.service.d/rootless-docker-delegate.conf:cgroup 委派 cpu cpuset io memory pids
   - /usr/local/sbin/lab-rootless-docker(這支腳本)與 /usr/local/bin/docker(連到它,rootless 帳號指向自己的 socket,第一次用時啟動 daemon)
@@ -121,19 +121,31 @@ eligible_uid() {
 }
 
 subid_state() {
-    local f="$1" uid="$2" name="$3" start want line
+    local f="$1" uid="$2" name="$3" start want out line
     start="$(sub_start "$uid")"; want="${uid}:${start}:${SUB_SIZE}"
-    line="$(awk -F: -v u="$uid" -v n="$name" '$1==u || $1==n' "$f" 2>/dev/null)"
-    if [ -n "$line" ] && [ "$line" != "$want" ]; then
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then echo missing; return 0; fi
+    out="$(awk -F: -v u="$uid" -v n="$name" -v s="$start" -v c="$SUB_SIZE" -v w="$want" '
+        $0 == w { p = 1; next }
+        $1 == u || $1 == n { print "other " $0; next }
+        $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && s < $2 + $3 && $2 < s + c { print "overlap " $0 }
+        END { print (p ? "present" : "missing") }' "$f")" || { warn "讀不到 ${f},subuid/subgid 都不修改"; return 1; }
+    case "$(tail -n1 <<< "$out")" in present|missing) ;; *) warn "讀不到 ${f},subuid/subgid 都不修改"; return 1 ;; esac
+    line="$(sed -n 's/^other //p' <<< "$out")"
+    if [ -n "$line" ]; then
         warn "$f 裡 ${name}(uid ${uid})已經有別的範圍:${line//$'\n'/ },不修改(應該是 ${want})"
         return 1
     fi
-    line="$(awk -F: -v s="$start" -v c="$SUB_SIZE" -v w="$want" '$0 != w && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && s < $2+$3 && $2 < s+c' "$f" 2>/dev/null)"
+    line="$(sed -n 's/^overlap //p' <<< "$out")"
     if [ -n "$line" ]; then
         warn "$f 裡已有和 ${want} 重疊的範圍:${line//$'\n'/ },不修改"
         return 1
     fi
-    grep -qxF "$want" "$f" 2>/dev/null && echo present || echo missing
+    tail -n1 <<< "$out"
+}
+
+append_line() {
+    if [ -s "$1" ] && [ -n "$(tail -c1 "$1")" ]; then printf '\n' >> "$1" || return 1; fi
+    printf '%s\n' "$2" >> "$1"
 }
 
 lock_subid() {
@@ -153,9 +165,10 @@ ensure_subid() {
     lock_subid || return 1
     want="${uid}:$(sub_start "$uid"):${SUB_SIZE}"
     su="$(subid_state /etc/subuid "$uid" "$name")" && sg="$(subid_state /etc/subgid "$uid" "$name")" || { exec 9>&-; return 1; }
-    [ "$su" = present ] || printf '%s\n' "$want" >> /etc/subuid || { exec 9>&-; return 1; }
-    [ "$sg" = present ] || printf '%s\n' "$want" >> /etc/subgid || { exec 9>&-; return 1; }
+    [ "$su" = present ] || append_line /etc/subuid "$want" || { exec 9>&-; return 1; }
+    [ "$sg" = present ] || append_line /etc/subgid "$want" || { exec 9>&-; return 1; }
     exec 9>&-
+    has_subid_line "$uid" || { warn "寫入後 /etc/subuid、/etc/subgid 沒有 ${want}"; return 1; }
 }
 
 ensure_data() {
@@ -232,9 +245,13 @@ refresh_running() {
         in_range "$uid" || continue
         name="$(id -un "$uid" 2>/dev/null)" || continue
         ! in_docker_group "$name" || continue
-        needs_refresh "$uid" || continue
-        log "${name} 的 user manager 在安裝前就在跑,補 subuid/subgid 與 data-root"
-        refresh_running_user "$name" "$uid"
+        if needs_refresh "$uid"; then
+            log "${name} 的 user manager 在安裝前就在跑,補 subuid/subgid 與 data-root"
+            refresh_running_user "$name" "$uid"
+        elif [ "$1" -eq 1 ]; then
+            log "${name} 的 user manager 正在跑,docker 的 user unit 有更新,對它 daemon-reload(不重啟)"
+            user_systemctl "$name" daemon-reload || warn "${name} 的 user manager daemon-reload 失敗,新的 docker user unit 要等 user manager 重新啟動才生效"
+        fi
     done
 }
 
@@ -271,8 +288,8 @@ wrap_main() {
         export DOCKER_HOST="unix://${sock}"
     fi
     case "${1:-}" in ""|--version|-v|--help|-h|help) exec "$REAL_DOCKER" "$@" ;; esac
-    [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/${uid}"
     if [ "${DOCKER_HOST:-}" = "unix://${sock}" ] && [ ! -S "$sock" ]; then
+        [ -n "${XDG_RUNTIME_DIR:-}" ] || export XDG_RUNTIME_DIR="/run/user/${uid}"
         echo "==> 第一次使用,啟動你的 rootless docker daemon(systemctl --user enable --now docker)" >&2
         if systemctl --user --no-block enable --now docker.service >/dev/null 2>&1; then
             local _; for _ in $(seq 1 40); do [ -S "$sock" ] && break; sleep 0.5; done
@@ -328,6 +345,21 @@ rootless_sh() {
     done
     [ -n "${p:-}" ] || return 1
     echo "$p"
+}
+
+pick_deb() {
+    local arch ver d m=()
+    arch="$(dpkg --print-architecture)" || die "讀不到這台的套件架構(dpkg --print-architecture)"
+    ver="$(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null)" || ver=""
+    [ -n "$ver" ] || die "讀不到 docker-ce 的版本,無法挑 --stage 裡的 docker-ce-rootless-extras"
+    for d in "$STAGE"/docker-ce-rootless-extras_*.deb; do
+        [ -f "$d" ] || continue
+        [ "$(dpkg-deb -f "$d" Package 2>/dev/null)" = docker-ce-rootless-extras ] || continue
+        [ "$(dpkg-deb -f "$d" Version 2>/dev/null)" = "$ver" ] || continue
+        case "$(dpkg-deb -f "$d" Architecture 2>/dev/null)" in "$arch"|all) m+=("$d") ;; esac
+    done
+    [ ${#m[@]} -gt 0 ] || die "--stage ${STAGE} 裡沒有和 docker-ce ${ver}(${arch})相同版本的 docker-ce-rootless-extras_*.deb;請在管理用電腦下載這個版本、架構的 deb"
+    readlink -f "${m[0]}"
 }
 
 write_if_changed() {
@@ -401,28 +433,28 @@ prepare_text() {
 here_main() {
     need_root
     command -v apt-get >/dev/null || die "不是 Debian/Ubuntu(沒有 apt-get)"
-    local pkg want=() p missing=() deb="" sh foreign changed=0
+    local pkg want=() p missing=() deb="" sh foreign unit_changed=0
     pkg="$(docker_pkg)" || die "$(hostname) 沒有 dockerd(先裝 docker)"
     [ -n "$pkg" ] || die "看不出 dockerd 屬於哪個套件"
     foreign="$(foreign_files)"
     remove_old_pam
     [ -z "$foreign" ] || die "這些檔案已經存在而且不是這支腳本裝的,先確認它們是什麼:${foreign//$'\n'/ }"
-    want=(uidmap slirp4netns dbus-user-session)
+    want=(uidmap slirp4netns dbus-user-session acl)
     case "$pkg" in
         docker-ce|docker-ce-cli)
             log "docker 來源:docker-ce(download.docker.com)"
             if ! pkg_installed docker-ce-rootless-extras; then
-                [ -n "$STAGE" ] && deb="$(ls "$STAGE"/docker-ce-rootless-extras_*.deb 2>/dev/null | sort | tail -n1)"
-                [ -n "$deb" ] || die "docker-ce 需要 docker-ce-rootless-extras;這台連不到 docker.com,請在管理用電腦下載和 docker-ce 同版本的 docker-ce-rootless-extras_*.deb,用 --stage 資料夾帶過來"
+                [ -n "$STAGE" ] || die "docker-ce 需要 docker-ce-rootless-extras;這台連不到 docker.com,請在管理用電腦下載和 docker-ce 同版本的 docker-ce-rootless-extras_*.deb,用 --stage 資料夾帶過來"
+                deb="$(pick_deb)"
             fi ;;
         *)
             log "docker 來源:${pkg}(Ubuntu archive)"
-            want=(uidmap rootlesskit slirp4netns dbus-user-session) ;;
+            want=(uidmap rootlesskit slirp4netns dbus-user-session acl) ;;
     esac
     for p in "${want[@]}"; do pkg_installed "$p" || missing+=("$p"); done
     if [ ${#missing[@]} -gt 0 ] || [ -n "$deb" ]; then
         log "安裝 ${missing[*]} ${deb}"
-        apt_q update
+        [ ${#missing[@]} -eq 0 ] || apt_q update
         apt_q install --no-install-recommends "${missing[@]}" ${deb:+"$deb"}
     fi
     sh="$(rootless_sh "$pkg")" || die "找不到可執行的 dockerd-rootless.sh(套件 ${pkg})"
@@ -432,12 +464,12 @@ here_main() {
     chmod 0711 "$DATA"
     install -m0755 "$SELF" "$SELF_DST" || die "無法安裝 $SELF_DST"
     [ -L "$WRAP" ] || { ln -s "$SELF_DST" "$WRAP" || die "無法建立 $WRAP"; log "建立 $WRAP -> $SELF_DST"; }
-    write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && changed=1
-    write_if_changed "$DELEGATE" 644 "$(printf '[Service]\nDelegate=cpu cpuset io memory pids')" && changed=1
-    write_if_changed "$PREPARE" 644 "$(prepare_text)" && changed=1
+    write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && unit_changed=1
+    write_if_changed "$DELEGATE" 644 "$(printf '[Service]\nDelegate=cpu cpuset io memory pids')" || true
+    write_if_changed "$PREPARE" 644 "$(prepare_text)" || true
     write_if_changed "$PROFILE" 644 "$(profile_text)" || true
-    [ "$changed" -eq 0 ] || systemctl daemon-reload || die "systemctl daemon-reload 失敗"
-    refresh_running
+    systemctl daemon-reload || die "systemctl daemon-reload 失敗"
+    refresh_running "$unit_changed"
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
     esac
@@ -534,6 +566,27 @@ check_sssd() {
     fi
 }
 
+check_loaded() {
+    local managers uid v p bad=0
+    if ! managers="$(running_managers)"; then
+        r_ng "列不出正在跑的 user manager,無法確認 systemd 已載入 ${PREPARE}"
+        return
+    fi
+    if [ -z "$managers" ]; then
+        r_info "沒有正在跑的 user manager,沒有確認 systemd 載入的 user@ 設定"
+        return
+    fi
+    for uid in $managers; do
+        v="$(systemctl show -p NeedDaemonReload --value "user@${uid}.service" 2>/dev/null)" || v=""
+        [ "$v" = no ] || { r_ng "user@${uid}.service 的設定需要 daemon-reload(NeedDaemonReload=${v:-讀不到}),重跑 here"; bad=1; }
+        v="$(systemctl show -p DropInPaths --value "user@${uid}.service" 2>/dev/null)" || v=""
+        for p in "$PREPARE" "$DELEGATE"; do
+            [[ " $v " == *" $p "* ]] || { r_ng "user@${uid}.service 沒有載入 ${p},重跑 here"; bad=1; }
+        done
+    done
+    [ "$bad" -eq 1 ] || r_ok "正在跑的 user manager 都已載入 rootless 的 user@ 設定"
+}
+
 check_main() {
     need_root
     local c sh sock extra v
@@ -573,6 +626,7 @@ check_main() {
     fi
     check_sssd
     check_pam
+    check_loaded
     [ -e /usr/lib/systemd/user/dbus.socket ] && r_ok "有 dbus-user-session(使用者的 D-Bus)" || r_ng "沒有 dbus-user-session,systemctl --user 連不到使用者的 D-Bus"
     v="$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || true)"
     [ "$v" != 0 ] || r_ng "user.max_user_namespaces 是 0,不能建立 user namespace"
@@ -649,18 +703,18 @@ remote_main() {
     [ -z "$STAGE" ] || [ -d "$STAGE" ] || die "--stage 不是資料夾:$STAGE"
     local h rd rc fail=0 args
     for h in "${HOSTS[@]}"; do
-        [[ "$h" =~ ^([A-Za-z0-9._-]+@)?[A-Za-z0-9._:-]+$ ]] || die "--host 不合規則:$h"
+        [[ "$h" =~ ^([A-Za-z0-9][A-Za-z0-9._-]*@)?[A-Za-z0-9][A-Za-z0-9._:-]*$ ]] || die "--host 不合規則:$h"
     done
     for h in "${HOSTS[@]}"; do
         log "========== $h =========="
-        rd="$(ssh "$h" 'umask 077; mktemp -d /tmp/rootless-docker.XXXXXX' </dev/null)" || { warn "$h 無法登入"; fail=1; continue; }
+        rd="$(ssh -- "$h" 'umask 077; mktemp -d /tmp/rootless-docker.XXXXXX' </dev/null)" || { warn "$h 無法登入"; fail=1; continue; }
         [[ "$rd" =~ ^/tmp/rootless-docker\.[A-Za-z0-9]+$ ]] || { warn "$h 回傳的暫存目錄不對:$rd"; fail=1; continue; }
         args=(here)
         rc=0
-        scp -q "$SELF" "$h:$rd/install-rootless-docker.sh" || rc=1
-        if [ "$rc" -eq 0 ] && [ -n "$STAGE" ]; then scp -q -r "$STAGE" "$h:$rd/stage" || rc=1; args+=(--stage "$rd/stage"); fi
-        [ "$rc" -ne 0 ] || ssh -t "$h" "sudo bash $rd/install-rootless-docker.sh ${args[*]}" || rc=$?
-        ssh "$h" "rm -rf $rd" </dev/null || warn "$h:無法刪除 $rd"
+        scp -q -- "$SELF" "$h:$rd/install-rootless-docker.sh" || rc=1
+        if [ "$rc" -eq 0 ] && [ -n "$STAGE" ]; then scp -q -r -- "$STAGE" "$h:$rd/stage" || rc=1; args+=(--stage "$rd/stage"); fi
+        [ "$rc" -ne 0 ] || ssh -t -- "$h" "sudo bash $rd/install-rootless-docker.sh ${args[*]}" || rc=$?
+        ssh -- "$h" "rm -rf $rd" </dev/null || warn "$h:無法刪除 $rd"
         [ "$rc" -eq 0 ] || { warn "$h 失敗(結束碼 $rc)"; fail=1; }
     done
     return "$fail"

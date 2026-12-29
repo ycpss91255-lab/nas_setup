@@ -760,8 +760,8 @@ sudo bash install-rootless-docker.sh remove
 ## 套件來源
 
 - 先用 `dpkg -S "$(command -v dockerd)"` 判斷 docker 是哪個套件。#64/#65 查到節點是 Ubuntu `docker.io` 29.1.3。
-- **Ubuntu `docker.io`(優先)**:從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session`(已有的不再裝)。`dockerd-rootless.sh` 在 `/usr/share/docker.io/contrib/`。實驗室機器經公司網路連得到 Ubuntu archive,不用準備。
-- **docker-ce**:`docker-ce-rootless-extras` 只在 download.docker.com,實驗室連不到。在管理用電腦下載**和 docker-ce 同版本**的 `docker-ce-rootless-extras_*.deb`,用 `--stage DIR` 帶過去(onboard 是 `--stage` 的 `rootless/` 子資料夾);沒有就停止,不改任何檔案。`uidmap slirp4netns dbus-user-session` 一樣從 Ubuntu archive 裝。
+- **Ubuntu `docker.io`(優先)**:從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session acl`(已有的不再裝;`acl` 是 `check`/`verify` 讀 socket ACL 用的 `getfacl`)。`dockerd-rootless.sh` 在 `/usr/share/docker.io/contrib/`。實驗室機器經公司網路連得到 Ubuntu archive,不用準備。
+- **docker-ce**:`docker-ce-rootless-extras` 只在 download.docker.com,實驗室連不到。在管理用電腦下載**和 docker-ce 同版本**的 `docker-ce-rootless-extras_*.deb`,用 `--stage DIR` 帶過去(onboard 是 `--stage` 的 `rootless/` 子資料夾)。`here` 用 `dpkg-deb -f` 讀每個 deb 的 `Package`、`Version`、`Architecture`,只用 `Version` 等於已裝 `docker-ce`(含 epoch)、架構等於 `dpkg --print-architecture`(或 `all`)的那個,不看檔名排序;沒有就停止,不改任何檔案。相對路徑會換成絕對路徑給 `apt-get`。`uidmap slirp4netns dbus-user-session acl` 一樣從 Ubuntu archive 裝;這些都已經裝好時不跑 `apt-get update`(機器上若還留著連不到的 docker.com 來源,`update` 會失敗)。
 - 22.04 的 Ubuntu `rootlesskit` 是 0.14.6(26.04 是 2.0.2),搭配 docker 29 的 `dockerd-rootless.sh` 能不能動**未實測**,pilot 時要確認。
 
 ## subuid/subgid 怎麼配
@@ -776,16 +776,19 @@ sudo bash install-rootless-docker.sh remove
   - `-` 前綴:失敗也不會讓 user manager 起不來。
   - subuid 與 subgid **一起判斷**:任一邊衝突就兩邊都不寫。同一個 uid 已經有**別的**範圍(例如之前手動測試留下的)或和別人重疊時不覆蓋,寫 syslog,`check --user` 列 NG。只有兩邊都是公式算出的那一行,才算 rootless 帳號。
   - 鎖檔放在 root 專用的 `/run/rootless-docker/`(0700),一般使用者不能先建檔卡住(#242 審查 H4)。
+  - 讀 `/etc/subuid`、`/etc/subgid` 失敗(檔案不存在算空的)時兩邊都不寫;最後一行沒有換行時先補換行再加;寫完重新確認兩邊都有那一行。
+  - 不用 shadow 的 `/etc/subuid.lock`:`usermod --add-subuids` 只管本機 passwd 的帳號,LDAP 帳號不會經過它;萬一和 `useradd` 同時改檔把這行蓋掉,下次啟動 user manager 時會重新配。
   - 同時建立 `/var/lib/rootless-docker/<uid>`(0700),並預設開 linger(見下節)。
 - 想事先配(例如要開 linger 的帳號)用 `subid --user`。
 - **安裝前就在跑的 user manager**(安裝時已登入或已開 linger 的帳號)不會經過 `ExecStartPre`。`here` 會列出正在跑的 `user@<uid>.service`(列不出來就停止),只處理 LDAP 範圍、不在 docker 群組、還沒有公式那一行或還沒有 data-root 的帳號:
   - 補配 subuid/subgid、建 data-root;範圍衝突或建不起來時只警告,不碰那個 user manager。
   - 對它 `daemon-reload`(讓它看到 docker 的 user unit),照預設開 linger。subuid 是 `newuidmap` 執行時才讀,所以不用重啟就能用 rootless docker。
   - **不自動重啟**:有沒有程式在跑,從 unit 的狀態判斷不可靠(oneshot 在 `activating`、tmux 的 scope 是 `abandoned`、判斷完到重啟之間使用者還能開新的程式),重啟會停掉它底下所有的服務、scope、D-Bus 和容器。所以只提示:cgroup 委派(`--memory`、`--cpus` 等)要等 user manager 重新啟動才生效;開著 linger 時登出不會停掉它,要等重新開機,或管理員確認那個帳號沒有程式在跑後執行 `subid --user <帳號> --restart`。
-  - 已經配好的帳號(例如已經在用 rootless daemon 的人)完全不碰,所以重跑 `here` 不會停掉別人的容器。
+  - 已經配好的帳號(例如已經在用 rootless daemon 的人)不重啟,所以重跑 `here` 不會停掉別人的容器;只有 docker 的 user unit 內容有變(例如 `dockerd-rootless.sh` 換了位置)時對它 `daemon-reload`,讓它看到新的 unit。
   - 對使用者的 user manager 執行的 `systemctl --user -M` 都有 10 秒 timeout,使用者自己卡住的 manager 不會讓 `here` 停住。
   - 注意:`systemctl --user -M <帳號>@` 在對方的 user manager 沒在跑時會把它啟動(會經過 `prepare`、開 linger),不是唯讀的檢查。
 - `subid --user` 對單一帳號:數字 uid 會換成帳號名稱;user manager 正在跑時只 `daemon-reload` 並提示,不開 linger(要開用 `linger`)。`--restart` 才重啟,docker 群組的帳號、還沒執行過 `here` 的機器拒絕重啟。
+- `here` 每次都 `systemctl daemon-reload`(檔案沒變也做),上次 reload 失敗或中斷時重跑就能補上。`check` 對每個正在跑的 `user@<uid>.service` 確認 `DropInPaths` 有這兩個 drop-in、`NeedDaemonReload=no`,不符或列不出 user manager 時列 NG;沒有正在跑的 user manager 時只提示沒有確認。
 - `check` 要用 root 執行(`runuser` 檢查別的帳號需要 root)。另外會確認 `/etc/pam.d` 沒有舊版留下、呼叫這支腳本的行,`getfacl` 讀得到 socket 的 ACL(讀不到列 NG,不當成沒有 ACL),有 `dbus-user-session`,`user.max_user_namespaces`、`kernel.unprivileged_userns_clone` 不是 0。
 - 舊版用 PAM 的機器重跑 `here`(或 `remove`)時,有 `/usr/share/pam-configs/rootless-docker` 就先 `pam-auth-update --remove rootless-docker`,再直接檢查 `/etc/pam.d/*` 的內容;不管 profile 在不在,只要還有呼叫 `lab-rootless-docker pam` 的行(例如 `pam-auth-update` 因本機修改沒有更新)就停止,不裝也不刪任何檔案,要手動刪掉那幾行再重跑(#242 再審 M-1)。
 - `check --user` 以該帳號身分執行 `docker info` 時,用 root 建的空 `DOCKER_CONFIG`(不執行帳號自己的 `~/.docker/cli-plugins`)、`setsid`(沒有管理者的終端機)、stdin 是 `/dev/null`、15 秒 timeout(假的 `docker.sock` 不會讓 `check`/`verify` 卡住)(#242 再審 H-1)。
@@ -794,7 +797,7 @@ sudo bash install-rootless-docker.sh remove
 
 ## daemon 什麼時候啟動、linger
 
-- 不全域 enable,第一次執行 `docker` 時才 `systemctl --user --no-block enable --now docker`,再等 socket 最多 20 秒(unit 是 `TimeoutSec=0`,不加 `--no-block` 會一直等)。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。`docker --version`、`-v`、`--help`、`help`、不帶參數不會啟動 daemon。`sudo -u` 之類沒有 `XDG_RUNTIME_DIR` 時,包裝程式補上 `/run/user/<uid>`。
+- 不全域 enable,第一次執行 `docker` 時才 `systemctl --user --no-block enable --now docker`,再等 socket 最多 20 秒(unit 是 `TimeoutSec=0`,不加 `--no-block` 會一直等)。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。`docker --version`、`-v`、`--help`、`help`、不帶參數不會啟動 daemon。`sudo -u` 之類沒有 `XDG_RUNTIME_DIR` 時,包裝程式在要替 rootless 帳號啟動 daemon 時補上 `/run/user/<uid>`;root 與管理帳號不補。
 - Ubuntu 的 rootlesskit(2.0.2、0.14.6)早於 2.1.0,不支援 socket activation(#65),所以不用 `.socket`。
 - **linger 預設開**(#64 決定 2,owner 2026-12-23 確認:使用者多半跑長時間的工作):
   - rootless 帳號的 user manager 啟動前,`prepare` 在背景執行 `loginctl enable-linger`,不等它完成,所以不會擋登入。已經開的不再呼叫,docker 群組、本機帳號不開。自動開的帳號記在 `/etc/rootless-docker/auto-linger`,`remove` 時關掉。
