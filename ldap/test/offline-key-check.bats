@@ -109,6 +109,7 @@ D=86400
     : > "$T/pam-order"
     run write_check
     [ "$status" -ne 0 ]
+    grep -q -- '--remove ldap-offline-key' "$T/pam.log"
 }
 
 @test "PAM 沒有加進去時安裝失敗" {
@@ -200,10 +201,11 @@ D=86400
 @test "檢查程式不吃呼叫端帶進來的 BASH_ENV、LDAPCONF" {
     write_check
     printf 'touch %s/bashenv-ran\n' "$T" > "$T/bashenv"
-    printf '#!/bin/bash\nenv > "$T/ldapsearch.fullenv"\necho "dn: x"\n' > "$T/bin/ldapsearch"
+    printf '#!/bin/bash\nenv > %s/ldapsearch.fullenv\necho "dn: x"\n' "$T" > "$T/bin/ldapsearch"
     BASH_ENV="$T/bashenv" LDAPCONF=/x PAM_SERVICE=sshd PAM_USER=alice "$CHECK"
     [ ! -e "$T/bashenv-ran" ]
-    [ -z "$(grep LDAPCONF "$T/ldapsearch.fullenv")" ]
+    [ -s "$T/ldapsearch.fullenv" ]
+    ! grep -q '^LDAPCONF=' "$T/ldapsearch.fullenv"
 }
 
 @test "天數有前導零時拒絕(sssd 會當八進位)" {
@@ -219,9 +221,11 @@ D=86400
     echo 32 > "$T/ldapsearch.rc"
     run key_login
     [ "$status" -ne 0 ]
-    echo 49 > "$T/ldapsearch.rc"
-    run key_login
-    [ "$status" -eq 0 ]
+    for rc in 49 245 251; do
+        echo "$rc" > "$T/ldapsearch.rc"
+        run key_login
+        [ "$status" -eq 0 ]
+    done
 }
 
 @test "取不到現在時間時拒絕" {
