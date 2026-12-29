@@ -20,7 +20,7 @@ sudo gpu/install-rootless-gpu.sh check --user <帳號>
 sudo gpu/install-rootless-gpu.sh remove
 ```
 
-- `check`:該帳號的 rootless dockerd 要已經在跑。
+- `check`:該帳號的 rootless dockerd 要已經在跑。Jetson 上除了 `nvidia-smi -L`,還會在容器裡讀寫開啟 host1x 的 render node,因為只看 `nvidia-smi` 會漏掉 CUDA 用不了的情況。
 - `remove`:只還原 `here` 做過的事，做過什麼記在 `/var/lib/rootless-gpu/state`。原本就有的 CDI spec、原本就開著的 `nvidia-cdi-refresh` 都不動。
 
 ## here 做的事
@@ -42,10 +42,13 @@ Jetson 的 udev 規則只開放 GPU 會用到的節點:
 | 節點 | 權限 |
 |---|---|
 | `nvmap` | 0444 |
-| `nvhost-*-gpu` | 0666 |
-| `nvgpu/igpu0/` 裡的 as、channel、ctrl、tsg、power、nvsched | 0666 |
+| `nvhost-as-gpu`、`nvhost-ctrl-gpu`、`nvhost-gpu`、`nvhost-tsg-gpu`、`nvhost-nvsched-gpu` | 0666 |
+| `nvgpu/igpu0/` 裡的 as、channel、ctrl、tsg、nvsched | 0666 |
+| host1x 的 render node(`/dev/dri/renderD*` 裡屬於 host1x 的那個) | 0666 |
 
-debug、prof、ctxsw、sched、DLA、PVA 這些節點不動，原本的 `99-tegra-devices.rules` 也不改。
+- debug、prof、ctxsw、sched、power、DLA、PVA 這些節點不動，原本的 `99-tegra-devices.rules` 也不改。
+- render node 用 `SUBSYSTEMS=="host1x"` 比對，不寫死編號。display 的 render node 和 `card*` 不動。
+- 原本預設是 `render` 群組 0660。JetPack 7 的 CUDA 初始化要讀寫 host1x 的 render node,打不開時 `cudaGetDeviceCount` 回 `operation not supported`,但 `nvidia-smi` 照樣正常。
 
 ## 為什麼這樣做
 
@@ -78,10 +81,23 @@ debug、prof、ctxsw、sched、DLA、PVA 這些節點不動，原本的 `99-tegr
 - `--device nvidia.com/gpu=all`:`unresolvable CDI devices`
 - `--gpus all`:退回 legacy hook,遇到上面的 BPF 錯誤
 
-Jetson 還沒實測。
+### Jetson
+
+2026-12-29 在一台 Jetson AGX Orin 上測試:JetPack 7.2.2(L4T R39.2)、docker 29.10.2、toolkit 1.19.1,用 LDAP 帳號原本的 rootless docker。測試程式是在主機用 nvcc 編譯、靜態連結 cudart 的 vectorAdd,放進 `ubuntu:24.04` 容器執行，沒有用 L4T image。
+
+| 測試 | 結果 |
+|---|---|
+| rootless `--device nvidia.com/gpu=all nvidia-smi -L` | OK |
+| 只有 render node 沒開放時，主機上與 rootless 容器裡跑 vectorAdd | 都失敗，`operation not supported` |
+| render node 開放後,rootless `--device nvidia.com/gpu=all` 跑 vectorAdd | PASSED |
+| render node 開放後,rootless `--gpus all` 跑 vectorAdd | PASSED |
+| `nvmap` 維持 0444 | CUDA 正常 |
+| 該帳號用 rootful socket | permission denied |
+
+這只涵蓋 JetPack 7.2 / L4T R39。
 
 ## 限制
 
 - rootless 容器沒有裝置 cgroup 隔離，看得到主機上的全部 GPU,只靠檔案權限控管。
 - 已經在跑的 rootless dockerd,如果啟動時還沒有 `/run/cdi`,要請使用者執行 `systemctl --user restart docker`。
-- Jetson 的 `nvmap` 設 0444 是推測，理由是 NVIDIA 預設給 `video` 群組的權限也是唯讀。實測時要確認 CUDA 跑得起來，跑不起來再改成 0666。
+- Jetson 的 `nvmap` 維持 0444(和 NVIDIA 預設給 `video` 群組的唯讀一樣),JetPack 7.2 實測 CUDA 可以用。其他 JetPack 版本沒測過。

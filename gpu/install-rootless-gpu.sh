@@ -45,6 +45,18 @@ has_refresh_unit() {
     return 1
 }
 
+host1x_render() {
+    local d
+    for d in "$ROOT"/sys/class/drm/renderD*; do
+        [ -e "$d/device/subsystem" ] || continue
+        if [ "$(basename "$(readlink -f "$d/device/subsystem")")" = host1x ]; then
+            echo "/dev/dri/$(basename "$d")"
+            return 0
+        fi
+    done
+    return 1
+}
+
 has_gpu_spec() { nvidia-ctk cdi list 2>/dev/null | grep -qx 'nvidia.com/gpu=all'; }
 
 record() { mkdir -p "$STATE_DIR"; echo "$1" >> "$STATE"; }
@@ -60,8 +72,9 @@ write_if_changed() {
 udev_text() {
     cat <<'EOF'
 KERNEL=="nvmap", MODE="0444"
-SUBSYSTEM=="nvidia-gpu", KERNEL=="nvhost-as-gpu|nvhost-ctrl-gpu|nvhost-gpu|nvhost-tsg-gpu|nvhost-power-gpu|nvhost-nvsched-gpu", MODE="0666"
-SUBSYSTEM=="nvidia-gpu-v2", KERNEL=="as|channel|ctrl|tsg|power|nvsched", MODE="0666"
+SUBSYSTEM=="nvidia-gpu", KERNEL=="nvhost-as-gpu|nvhost-ctrl-gpu|nvhost-gpu|nvhost-tsg-gpu|nvhost-nvsched-gpu", MODE="0666"
+SUBSYSTEM=="nvidia-gpu-v2", KERNEL=="as|channel|ctrl|tsg|nvsched", MODE="0666"
+SUBSYSTEM=="drm", KERNEL=="renderD*", SUBSYSTEMS=="host1x", MODE="0666"
 EOF
 }
 
@@ -99,6 +112,7 @@ ensure_udev() {
     udevadm control --reload
     udevadm trigger --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
     udevadm trigger --action=change --name-match=/dev/nvmap
+    udevadm trigger --action=change --subsystem-match=drm --sysname-match='renderD*'
 }
 
 here_main() {
@@ -128,6 +142,7 @@ remove_main() {
         udevadm control --reload
         udevadm trigger --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
         udevadm trigger --action=change --name-match=/dev/nvmap
+    udevadm trigger --action=change --subsystem-match=drm --sysname-match='renderD*'
     fi
     did tmpfiles && rm -f "$TMPFILES"
     rm -f "$STATE"
@@ -152,6 +167,18 @@ check_main() {
         echo "  OK   $user 的 rootless docker 可以用 GPU:$out"
     else
         echo "  NG   $user 的 rootless docker 跑 GPU 容器失敗:$out"
+        return 1
+    fi
+    [ "$(gpu_kind)" = jetson ] || return 0
+    local node
+    if ! node="$(host1x_render)"; then
+        echo "  NG   找不到 host1x 的 render node,CUDA 會用不了"
+        return 1
+    fi
+    if out="$(as_user run --rm --device nvidia.com/gpu=all "$IMAGE" sh -c ": <> $node" 2>&1)"; then
+        echo "  OK   $user 的 rootless 容器可以讀寫 $node"
+    else
+        echo "  NG   $user 的 rootless 容器打不開 $node(CUDA 會失敗,請先執行 here):$out"
         return 1
     fi
 }
