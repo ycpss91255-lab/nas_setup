@@ -226,7 +226,7 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 `onboard.sh` 在管理用電腦執行，透過 SSH 依序做這些步驟(各步驟做什麼見 [README.md「步驟與腳本」](README.md#步驟與腳本)):
 
 ```text
-hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify
+hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify
 ```
 
 - `ldapca` 只在設定檔有 `LDAP_CA` 時做(見 [README.md「設定檔」](README.md#設定檔))。
