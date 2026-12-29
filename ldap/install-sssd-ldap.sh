@@ -120,7 +120,9 @@ SUDOERS_FILE="/etc/sudoers.d/90-ldap-groups"
 STATE_DIR="/var/lib/install-sssd-ldap"
 STATE_FILE="${STATE_DIR}/state"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-PKGS=(sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldap-utils)
+PKGS=(sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldap-utils ldb-tools)
+KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
+KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 
@@ -507,7 +509,7 @@ write_sssd_conf() {
     install -d -m0711 /etc/sssd
     backup "$SSSD_CONF"
     umask 077
-    cat > "$SSSD_CONF" <<EOF
+    cat > "${SSSD_CONF}.new" <<EOF
 # Managed by install-sssd-ldap.sh (${STAMP}). LDAP server: ${LDAP_HOST}.
 [sssd]
 services = nss, pam
@@ -546,8 +548,9 @@ cache_credentials = ${CACHE_CREDS}
 default_shell = ${DEFAULT_SHELL}
 fallback_homedir = /home/%u
 EOF
-    chmod 600 "$SSSD_CONF"
-    chown root:root "$SSSD_CONF"
+    chmod 600 "${SSSD_CONF}.new"
+    chown root:root "${SSSD_CONF}.new"
+    mv "${SSSD_CONF}.new" "$SSSD_CONF"
     umask 022
 }
 
@@ -576,6 +579,144 @@ enable_mkhomedir() {
     else
         warn "找不到 /usr/share/pam-configs/mkhomedir,家目錄不會自動建立"
     fi
+}
+
+write_key_check() {
+    log "SSH 公鑰的離線期限(和密碼同一個期限)"
+    install -d -m0755 "$(dirname "$KEY_CHECK")"
+    cat > "${KEY_CHECK}.new" <<'EOF'
+#!/bin/bash -p
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+for v in $(compgen -e); do
+    case "$v" in PATH|LC_ALL|PAM_SERVICE|PAM_USER|PAM_TYPE|PAM_RHOST) ;; *) unset "$v" 2>/dev/null ;; esac
+done
+CONF=/etc/sssd/sssd.conf
+[ "${PAM_SERVICE:-}" = sshd ] || exit 0
+u="${PAM_USER:-}"
+[[ "$u" =~ ^[A-Za-z0-9._-]+$ ]] || exit 1
+say() { logger -p authpriv.notice -t ldap-offline-key-check -- "$u: $*" 2>/dev/null || true; }
+deny() { say "$*,拒絕"; exit 1; }
+FILES=("$CONF")
+if [ -e /etc/sssd/conf.d ]; then
+    snips="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null)" || deny "讀不到 /etc/sssd/conf.d"
+    while IFS= read -r f; do [ -z "$f" ] || FILES+=("$f"); done < <(sort <<< "$snips")
+fi
+ini() {
+    awk -v sec="$1" -v key="$2" '
+        FNR == 1 { s = "" }
+        /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[[[:space:]]*/, "", s); sub(/[[:space:]]*\].*$/, "", s); next }
+        s == sec {
+            l = $0; sub(/^[[:space:]]+/, "", l)
+            i = index(l, "=")
+            if (i > 0) {
+                k = substr(l, 1, i - 1); sub(/[[:space:]]+$/, "", k)
+                if (tolower(k) == key) { r = substr(l, i + 1); sub(/^[[:space:]]+/, "", r); sub(/[[:space:]]+$/, "", r); v = r }
+            }
+        }
+        END { print v }' "${FILES[@]}"
+}
+[ -r "$CONF" ] || deny "讀不到 $CONF"
+pd="$(ini pam offline_credentials_expiration)" || deny "無法解析 sssd 設定"
+if [ -z "$pd" ]; then
+    days=0
+elif [[ "$pd" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$pd" -le 24855 ]; then
+    days="$pd"
+else
+    deny "offline_credentials_expiration 的值看不懂($pd)"
+fi
+dom="$(ini sssd domains)" || deny "無法解析 sssd 設定"
+dom="${dom%%,*}"; dom="${dom//[[:space:]]/}"
+[[ "$dom" =~ ^[A-Za-z0-9._-]+$ ]] || deny "sssd 設定沒有 domains"
+sec="domain/${dom}"
+case "$(ini "$sec" case_sensitive | tr '[:upper:]' '[:lower:]')" in false) u="$(tr '[:upper:]' '[:lower:]' <<< "$u")" ;; esac
+pwf=""
+trap '[ -z "$pwf" ] || rm -f "$pwf"' EXIT
+trap 'exit 1' HUP INT TERM
+online() {
+    local uri dn pw rq ca cd st base attr res e=() a
+    uri="$(ini "$sec" ldap_uri)"
+    [ -n "$uri" ] || return 3
+    base="$(ini "$sec" ldap_user_search_base)"; [ -n "$base" ] || base="$(ini "$sec" ldap_search_base)"
+    [ -n "$base" ] && [[ "$base" != *"?"* ]] || return 3
+    attr="$(ini "$sec" ldap_user_name)"; [ -n "$attr" ] || attr=uid
+    a=(-x -LLL -o nettimeout=5 -H "${uri//,/ }" -b "$base" "(${attr}=${u})" 1.1)
+    st="$(ini "$sec" ldap_id_use_start_tls | tr '[:upper:]' '[:lower:]')"
+    [ "$st" != true ] || a+=(-ZZ)
+    dn="$(ini "$sec" ldap_default_bind_dn)"
+    [ -n "$dn" ] || return 3
+    case "$(ini "$sec" ldap_default_authtok_type | tr '[:upper:]' '[:lower:]')" in ""|password) ;; *) return 3 ;; esac
+    pw="$(ini "$sec" ldap_default_authtok)"
+    [ -n "$pw" ] || return 3
+    pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 3
+    printf '%s' "$pw" > "$pwf" || return 3
+    a+=(-D "$dn" -y "$pwf")
+    rq="$(ini "$sec" ldap_tls_reqcert)"; ca="$(ini "$sec" ldap_tls_cacert)"; cd="$(ini "$sec" ldap_tls_cacertdir)"
+    e=("LDAPTLS_REQCERT=${rq:-hard}")
+    [ -z "$ca" ] || e+=("LDAPTLS_CACERT=$ca")
+    [ -z "$cd" ] || e+=("LDAPTLS_CACERTDIR=$cd")
+    local rc=0
+    res="$(env "${e[@]}" timeout 15 ldapsearch "${a[@]}" 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0) ;;
+        49|51|52|124|245|251|255) return 1 ;;
+        1) [ "$st" != true ] || return 1; return 3 ;;
+        *) return 3 ;;
+    esac
+    grep -q '^dn:' <<< "$res" || return 2
+}
+orc=0; online || orc=$?
+case "$orc" in
+    0) exit 0 ;;
+    1) ;;
+    2) deny "NAS 上已經沒有這個帳號" ;;
+    *) deny "查詢 NAS 的設定不完整，或發生連線以外的錯誤" ;;
+esac
+case "$(ini "$sec" cache_credentials | tr '[:upper:]' '[:lower:]')" in
+    true) ;;
+    *) deny "連不到 NAS,這台沒有開離線登入(cache_credentials)" ;;
+esac
+db="/var/lib/sss/db/cache_${dom}.ldb"
+[ -s "$db" ] || deny "連不到 NAS,也沒有 sssd 快取"
+out="$(ldbsearch -H "$db" -b "cn=users,cn=${dom},cn=sysdb" "(name=${u}@${dom})" lastOnlineAuth 2>/dev/null)" \
+    || deny "連不到 NAS,也讀不到 sssd 快取"
+last="$(sed -n 's/^lastOnlineAuth: //p' <<< "$out" | head -n1)"
+[[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || deny "連不到 NAS,快取裡沒有在這台連得到 NAS 時用密碼登入的紀錄"
+now="$(date +%s)" || deny "取不到現在時間"
+[[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || deny "取不到現在時間"
+if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$now" ]; then
+    deny "連不到 NAS,上次在這台連得到 NAS 時用密碼登入已超過 ${days} 天"
+fi
+exit 0
+EOF
+    chmod 755 "${KEY_CHECK}.new"
+    mv "${KEY_CHECK}.new" "$KEY_CHECK"
+    cat > "${KEY_PROFILE}.new" <<EOF
+Name: SSH offline limit for LDAP users (install-sssd-ldap.sh)
+Default: no
+Priority: 0
+Account-Type: Additional
+Account:
+	[success=2 default=ignore]	pam_localuser.so
+	[success=1 default=ignore]	pam_succeed_if.so quiet service != sshd
+	required	pam_exec.so quiet ${KEY_CHECK}
+EOF
+    chmod 644 "${KEY_PROFILE}.new"
+    mv "${KEY_PROFILE}.new" "$KEY_PROFILE"
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --enable ldap-offline-key
+    grep -Eq "^[[:space:]]*account[[:space:]]+required[[:space:]]+pam_exec\.so[[:space:]]+quiet[[:space:]]+${KEY_CHECK}([[:space:]]|$)" /etc/pam.d/common-account \
+        || die "pam-auth-update 沒有加進 /etc/pam.d/common-account"
+    awk -v chk="$KEY_CHECK" '
+        { l[NR] = $0 }
+        $1 == "account" && $0 ~ ("pam_exec\\.so[[:space:]]+quiet[[:space:]]+" chk) { n++; at = NR }
+        END {
+            if (n != 1) exit 1
+            if (l[at - 1] !~ /^[[:space:]]*account[[:space:]]+\[success=1 default=ignore\][[:space:]]+pam_succeed_if\.so[[:space:]]+quiet[[:space:]]+service[[:space:]]+!=[[:space:]]+sshd/) exit 1
+            if (l[at - 2] !~ /^[[:space:]]*account[[:space:]]+\[success=2 default=ignore\][[:space:]]+pam_localuser\.so/) exit 1
+        }' /etc/pam.d/common-account && return 0
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
+    die "/etc/pam.d/common-account 裡公鑰期限檢查的三行不完整或順序不對;檢查是否手動改過,再執行 pam-auth-update"
 }
 
 write_sudoers() {
@@ -686,6 +827,7 @@ install_tool() {
     patch_nsswitch
     enable_mkhomedir
     write_sudoers
+    write_key_check
     mask_sssd_sockets
 
     log "重新啟動 sssd"

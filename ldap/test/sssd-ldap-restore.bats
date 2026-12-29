@@ -24,10 +24,24 @@ case "$1" in
     disable) rm -f "$T/enabled" ;;
 esac
 SH
-    printf '#!/bin/sh\n' > "$T/bin/pam-auth-update"; cp "$T/bin/pam-auth-update" "$T/bin/sss_cache"
+    printf '#!/bin/sh\n' > "$T/bin/sss_cache"
+    cp -a /etc/pam.d/common-account "$T/common-account"
+    sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account
+    cat > "$T/bin/pam-auth-update" <<'SH'
+#!/bin/sh
+case "$*" in
+    *--enable*ldap-offline-key*) sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account; printf 'account [success=2 default=ignore] pam_localuser.so # ldap-offline-key-check\naccount [success=1 default=ignore] pam_succeed_if.so quiet service != sshd # ldap-offline-key-check\naccount required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check\n' >> /etc/pam.d/common-account ;;
+    *--remove*ldap-offline-key*) sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account ;;
+esac
+SH
     chmod +x "$T/bin/"*
 }
-teardown() { rm -rf "$T"; }
+teardown() {
+    [ -f /.dockerenv ] || return 0
+    cp -a "$T/common-account" /etc/pam.d/common-account
+    rm -f /usr/local/sbin/ldap-offline-key-check /usr/share/pam-configs/ldap-offline-key
+    rm -rf "$T"
+}
 
 do_install() {
     echo SECRETPW > "$T/bindpw"
