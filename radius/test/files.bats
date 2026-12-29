@@ -29,3 +29,12 @@
     digest="$(awk 'NF {print $2}' images.lock)"
     grep -qF "freeradius/freeradius-server:3.2.11@$digest" make-certs.sh
 }
+
+@test "連 LDAP 時用 LDAP 的 CA 驗證伺服器憑證" {
+    cd /repo/radius
+    tls="$(awk '/^[[:space:]]*tls[[:space:]]*\{/{f=1} f{print} f&&/^[[:space:]]*\}[[:space:]]*$/{exit}' conf/mods/ldap)"
+    echo "$tls"
+    grep -q "require_cert = 'demand'" <<<"$tls"
+    grep -qF 'ca_file = ${certdir}/ldap/ca.pem' <<<"$tls"
+    ! grep -q "require_cert = 'never'" conf/mods/ldap
+}

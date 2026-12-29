@@ -8,7 +8,7 @@
 > **狀態**:已上線(2026-12-23 起，見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
 > - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
-> - 已用 Linux 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
+> - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
 給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
@@ -34,6 +34,7 @@
 - [實測結果](#實測結果)
 - [還原(不用了)](#還原不用了)
 - [用戶端一鍵設定檔](#用戶端一鍵設定檔)
+  - [產生和發佈(管理員)](#產生和發佈管理員)
 - [檔案說明](#檔案說明)
 
 ## 為什麼不用 NAS 內建的 RADIUS
@@ -52,12 +53,12 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 - 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
 - **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
 - 路由器(ASUS)的**主要網路**和**訪客網路**都能用 Enterprise。
-  - 實驗室的主要網路和第一組訪客網路都設成同一個 SSID,每個頻段都用 Enterprise(2.4G、5G 是 WPA2/WPA3,6G 只有 WPA3)。
+  - 實驗室的主要網路和第一組訪客網路都設成同一個 SSID,每個頻段都用 Enterprise(2.4G、5G-1、5G-2 是 WPA2/WPA3,6G 只有 WPA3)。
   - 訪客網路要開「存取區域網路」,裝置才連得到實驗室網段。
   - AiMesh 模式不能用。
 - **沒有限制密碼錯誤次數**。每次失敗只會延遲約 1 秒回覆。依帳號鎖定的話，別人可以故意輸錯把你鎖住;依裝置的 MAC 鎖定，換一個 MAC 就繞過，所以都沒有做。密碼要夠長。
 - 只接受 EAP 的請求。用 `radtest` 直接送帳號密碼會被拒絕，測試要用 `eapol_test`。
-- NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。所以建議保留一個用一般密碼(Personal)的網路當備用。
+- NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。目前沒有啟用中的一般密碼(Personal)備用網路;第二組訪客網路留著一組停用的 Personal 網路。
 
 ## 1. 準備(在你的電腦)
 
@@ -98,7 +99,12 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
    - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
-   - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`。
+   - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 `127.0.0.1`,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
+   - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
+     1. NAS 匯入自建 CA 簽的憑證(含 `127.0.0.1`),重新啟動 LDAP 伺服器。
+     2. 在 NAS 上確認:`openssl s_client -connect 127.0.0.1:636 -CAfile ldap-ca.pem -verify_ip 127.0.0.1 </dev/null` 是 `Verify return code: 0 (ok)`。
+     3. 先把 NAS 上原本的 `start.sh`、`mods/ldap` 複製一份到別的資料夾(還原用)。上傳 `certs/ldap-ca.pem`,再換新的 `start.sh`、`mods/ldap`,重建容器(在 NAS 上 Container Station 的 `wifi-radius` 應用程式資料夾執行 `docker compose -p wifi-radius -f docker-compose.yml -f docker-compose.resource.yml up -d --force-recreate`)。
+     4. 用 `test-login.sh` 或一台裝置實際登入一次(LDAP 連線是用到才建立,容器 Ready 不代表 LDAP 正常)。失敗就換回舊的 `start.sh`、`mods/ldap` 重建。
    - 在 `wifi-radius` 裡建立 `secrets`,放兩個純文字檔，每個檔案只有一行密碼:
 
      | 檔案 | 內容 |
@@ -159,21 +165,23 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 ## 3. 路由器(ASUS)
 
-無線網路 → 一般設定 → 選一個頻段:
+路由器要設定的完整清單、網頁位置和設定檔備份還原，見 [network/](../network/README.md)。這裡只列 Wi-Fi 帳號登入相關的欄位。
+
+「網路」頁編輯現有的「主網路」,2.4G、5G-1、5G-2、6G 四個頻段都設成(目前開著 Smart Connect;畫面細節見 [network/](../network/README.md#2-目前的-asus-路由器)):
 
 | 欄位 | 值 |
 |---|---|
-| 驗證方式 | 2.4G、5G 選 WPA2/WPA3-Enterprise;6G 只能選 WPA3-Enterprise |
-| RADIUS 伺服器 IP | NAS 的 IP |
-| 埠 | 1812 |
+| 授權方式 | 2.4G、5G-1、5G-2 選 WPA2/WPA3-Enterprise;6G 只能選 WPA3-Enterprise |
+| 伺服器 IP 位址 | NAS 的 IP |
+| 伺服器通訊埠 | 1812 |
 | 連線密碼 | 跟 `secrets/radius_secret` 一樣 |
 
-- 建議先改一個頻段，測好再改其他頻段。
-- 改的頻段上已經連著的裝置會斷線，要用帳號密碼重連。
+- 第一組訪客網路也設成同一個 SSID 和同樣的值，並開「存取區域網路」(見[限制](#限制))。
+- 改設定時，已經連著的裝置會斷線，要用帳號密碼重連。
 
 ## 4. 手機/電腦連線
 
-各系統的步驟在 [CONNECT.md](CONNECT.md),直接把那份給使用者。
+各系統的步驟在 [CONNECT.md](CONNECT.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
 
 共同設定:
 
@@ -192,14 +200,13 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
 - 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 CONNECT.md,換 CA 時要一起改。
-- 給使用者的說明不寫 MAC 白名單步驟，連不上就找管理員。
-- Windows 11 要先用 `certutil` 匯入 CA:只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
+- Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
 
 ### Apple 描述檔
 
-iPhone、iPad、Mac 在 Wi-Fi 畫面直接設定 TTLS 時，內部驗證預設是 MSCHAPv2,會被拒絕，只能用描述檔改成 PAP。描述檔還沒做，做好後放在使用者拿得到的地方。
+iPhone、iPad、Mac 在 Wi-Fi 畫面直接設定 TTLS 時，內部驗證預設是 MSCHAPv2,會被拒絕，只能用描述檔改成 PAP。
 
-用 Mac 的 Apple Configurator 建立，內含兩個項目：憑證(`ca.pem`)和 Wi-Fi。
+描述檔由 `client/build-kit.sh`(`client/make-mobileconfig.py`)產生，見[用戶端一鍵設定檔](#用戶端一鍵設定檔)。內含兩個項目：憑證(`ca.pem`)和 Wi-Fi。
 
 Wi-Fi 項目裡的 `EAPClientConfiguration`:
 
@@ -215,7 +222,6 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 - 設了 `TLSTrustedServerNames` 後，憑證不符會直接失敗，不會問使用者要不要信任。
 - 不要加 `TLSAllowTrustExceptions`。
 - 同一份描述檔可以給所有人用。裡面沒有帳號密碼，但有 SSID,不要放進公開的 repo。
-- Wi-Fi 項目裡關閉私人 Wi-Fi 位址(路由器有 MAC 白名單時)。
 
 參考:[EAPClientConfiguration](https://developer.apple.com/documentation/devicemanagement/wifi/eapclientconfiguration-data.dictionary)、[iPhone 安裝描述檔](https://support.apple.com/guide/iphone/iph6c493b19/ios)、[Mac 安裝描述檔](https://support.apple.com/guide/mac-help/mh35561/mac)。
 
@@ -243,13 +249,9 @@ CONNECT.md 各系統步驟的參考:
 - 手機預設用隨機 MAC,會擋到正常使用者。
 - 名單要在路由器另外維護。誰能連，改由 LDAP 群組決定。
 
-順序(**最後才關白名單**):
+目前所有頻段(含訪客網路)都只用 Enterprise,白名單已關閉。
 
-1. 先改一個頻段，Android、iOS、Windows、Linux 各測一台。
-2. 再改其他頻段，通知使用者。
-3. 確認所有頻段都不再用共用密碼，才關閉白名單。
-
-還有頻段用共用密碼時先關白名單，知道密碼的人就都能連。備用網路也算，要另外換一組只有管理員知道的密碼。
+第二組訪客網路那組停用的 Personal 網路如果要重新打開，密碼要只有管理員知道：知道密碼的人就都能連。
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 
@@ -382,12 +384,12 @@ CONNECT.md 各系統步驟的參考:
 - `test/run.sh radius/test/compose.bats`:FreeRADIUS 版本不低於 3.2.11 且 compose、`make-certs.sh` 一致;compose 的連續失敗次數和分鐘數和 `start.sh` 預設一致，並經 `start.sh`、`mods/wifi_syslog` 交給 `wifi-log.sh` 使用(也用和預設不同的值驗一次)。只在測試容器裡跑;`/opt/wifi`、`/etc/freeradius`、`/run/wifi-radius` 已經存在時跳過，測試用的檔案都放在暫存目錄，結束只刪暫存目錄和自己建的連結。
 - `test/run.sh radius/test/wifi-log.bats`:連續失敗的計算(時間範圍、成功後重新計算、裝置、同時多個請求、記不下來時)。
 
-沒測的:真的路由器和無線訊號、各種手機與電腦、NAT 環境。
+沒測的:NAT 環境。真的路由器和裝置的連線狀態見[各系統實測狀態](#各系統實測狀態)。
 
 ## 還原(不用了)
 
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
-   - 白名單已關閉的話，要不要重新打開一起決定。
+   - 白名單目前是關閉的，要不要重新打開一起決定。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。
@@ -396,14 +398,69 @@ CONNECT.md 各系統步驟的參考:
 
 每個系統各有一個檔案，使用者不用自己填 EAP 欄位，執行或安裝後只要輸入自己的 LDAP 帳號密碼。
 
-SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，產生的檔案只放 NAS 共用資料夾和隨身碟:
+SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，產生的檔案只放 NAS 共用資料夾和隨身碟。
+
+### 產生和發佈(管理員)
+
+以下指令都在這個 repo 的資料夾裡執行。每次開始前先更新到最新版:
 
 ```sh
-bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <CA 的 SHA-256 指紋>
+cd <repo 的資料夾>
+git switch main && git pull
 ```
 
-- 指紋和 `--expect-sha256` 不符時，不會產生任何檔案。
-- 換 CA、換 SSID 或改了範本，都要重新產生再發出去。
+1. 第一次用：在自己放實驗室資料的工作資料夾裡建立設定檔(不要放在 repo 裡)。下面的 `<工作資料夾>` 換成那個資料夾:
+
+   ```sh
+   cp radius/client/kit.conf.example "<工作資料夾>/kit.conf"
+   chmod 600 "<工作資料夾>/kit.conf"
+   ```
+
+   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要連同下一行的 `PUBLISH_BACKUP` 一起刪掉:
+
+   | 欄位 | 填什麼 |
+   |---|---|
+   | `SSID` | Wi-Fi 名稱 |
+   | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
+   | `CA_SHA256` | CA 的 SHA-256 指紋。執行 `openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,把 `=` 後面那段貼上(整行貼也可以) |
+   | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/CONNECT.md`,產生填好 Wi-Fi 名稱的 `連線說明.md` |
+   | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
+   | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
+   | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
+
+   - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起(NAS 上的路徑不會換)。
+   - 設定檔裡的值不要加引號(指令裡的路徑有空白時要加)。只有 `#` 開頭的整行算註解。
+   - 設定檔裡沒有密碼。發佈到 NAS 時,ssh 會照平常的方式登入，會連兩次(先檢查、再複製);用密碼登入的話會問兩次。
+
+2. 產生成品:
+
+   ```sh
+   bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
+   ```
+
+   - 指紋不符、`CONNECT.md` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
+   - `CONNECT.md` 改版後，找不到要替換的段落、或還有 `YOUR_SSID` 之類沒填到的字樣，也會停止。這時要更新 `client/fill-guide.py`。
+
+3. 插上隨身碟，確認 NAS 連得到，然後發佈:
+
+   ```sh
+   bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
+   ```
+
+   - 先核對成品的 `SHA256SUMS`。目的地和備份位置的上一層全部存在、可以寫入，才開始複製。
+   - 每個目的地都會更新 `SHA256SUMS` 列的檔案和 `SHA256SUMS` 本身。
+     - 內容相同的檔案不動。
+     - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
+     - 同一天發佈好幾次時，已經有的備份不會被蓋掉，新的備份檔名後面加上時間。
+     - 不在 `SHA256SUMS` 裡的檔案不動。
+   - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
+   - 換了 SSID 的話，舊的 `<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
+
+- 換 CA、換 SSID、改了範本或 `CONNECT.md`,都要重新產生再發佈。
+- `連線說明.md` 是從目前這份 repo 的 `CONNECT.md` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
+- 不用設定檔也可以直接給參數:
+  - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
+  - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
 
 產生的檔案:
 
@@ -413,7 +470,8 @@ bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expe
 | `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
 | `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
 | `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
-| `SHA256SUMS` | 管理員 | 複製後用 `sha256sum -c SHA256SUMS` 確認 |
+| `連線說明.md` | 所有人 | `CONNECT.md` 填好 Wi-Fi 名稱的副本，和 `wifi-ca.pem` 放在同一個資料夾 |
+| `SHA256SUMS` | 管理員 | 發佈時用來核對;自己複製的話用 `sha256sum -c SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
@@ -480,9 +538,9 @@ bash wifi-setup-linux.sh --remove
 
 測試只用測試用的 CA 和假的 SSID:
 
-- `test/run.sh radius/client/test/*.bats`:測產生器、Linux 腳本(用假的 `nmcli`)、描述檔內容。
+- `test/run.sh radius/client/test/*.bats`:測產生器、說明副本、設定檔、發佈(用假的 `ssh`)、Linux 腳本(用假的 `nmcli`)、描述檔內容。
 - `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML、CA 指紋、只在 Windows 11 執行。rootless docker 也能跑。
-- Windows 和 Apple 還沒在真的裝置上測過。
+- Windows 一鍵設定檔和 Apple 描述檔還沒在真的裝置上測過(Windows 11 實測成功的是手動設定)。Linux 一鍵設定檔 2026-12-29 實際連線成功。
 
 ## 檔案說明
 
@@ -506,6 +564,9 @@ bash wifi-setup-linux.sh --remove
 | `client/build-kit.sh` | 產生用戶端一鍵設定檔(把 SSID 和 CA 填進範本) |
 | `client/templates/` | Linux、Windows 腳本範本 |
 | `client/make-mobileconfig.py` | 產生 Apple 描述檔 |
+| `client/fill-guide.py` | 產生填好 Wi-Fi 名稱的連線說明副本 |
+| `client/kit-conf.sh`、`client/kit.conf.example` | 讀設定檔、設定檔範例 |
+| `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(備份舊檔、核對 SHA-256) |
 | `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
 
 官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。
