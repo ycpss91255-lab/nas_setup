@@ -11,8 +11,7 @@ usage() {
   --expect-sha256  CA 的 SHA-256 指紋(DER,可含冒號);不符就停止
   --guide <檔案>   連線說明(radius/CONNECT.md;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
   --guide-name     說明副本的檔名(預設 連線說明.md)
-  --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example);
-                   沒給時讀 ~/.config/lab-wifi/kit.conf(有的話)。指令參數優先
+  --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example)。指令參數優先
 
 產生:
   wifi-setup-linux.sh      Linux(NetworkManager)
@@ -47,8 +46,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 CONF_SSID=""; CONF_CA=""; CONF_OUT=""; CONF_SERVER_NAME=""; CONF_EXPECT=""; CONF_GUIDE=""; CONF_GUIDE_NAME=""
-if [ -n "$CONFIG" ]; then kit_conf_load "$CONFIG"
-elif [ -f "$KIT_CONF_DEFAULT" ]; then kit_conf_load "$KIT_CONF_DEFAULT"; fi
+if [ -n "$CONFIG" ]; then kit_conf_load "$CONFIG"; fi
 SSID="${SSID:-$CONF_SSID}"; CA="${CA:-$CONF_CA}"; OUT="${OUT:-$CONF_OUT}"
 SERVER_NAME="${SERVER_NAME:-${CONF_SERVER_NAME:-radius.wifi.lan}}"; EXPECT="${EXPECT:-$CONF_EXPECT}"
 GUIDE="${GUIDE:-$CONF_GUIDE}"; GUIDE_NAME="${GUIDE_NAME:-${CONF_GUIDE_NAME:-連線說明.md}}"
