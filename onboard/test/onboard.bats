@@ -202,7 +202,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "onboard:onboard.conf.example 每個類別都讀得進來" {
-    for c in cluster gpu jetson jump; do
+    for c in cluster gpu jetson jump dgx; do
         run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
         echo "$output"
         [ "$status" -eq 0 ]
@@ -437,6 +437,22 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [[ "$output" == *"install-rootless-docker.sh here"* ]]
     [[ "$output" != *"install-rootless-docker.sh remove"* ]]
     [[ "$output" == *"install-docker-access.sh remove"* ]]
+}
+
+@test "onboard:範例設定的 dgx 類別也裝 rootless docker,拿掉 LDAP 群組的 rootful 權限" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class dgx --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"install-rootless-docker.sh here"* ]]
+    [[ "$output" != *"install-rootless-docker.sh remove"* ]]
+    [[ "$output" == *"install-docker-access.sh remove"* ]]
+    grep 'onboard/verify.sh' <<< "$output" | grep -q -- '--docker remove .*--rootless yes'
+}
+
+@test "onboard:範例設定的 dgx 類別不跳過 docker 與 rootless" {
+    grep -q '^CLASS_dgx_ALLOW=' /repo/onboard/onboard.conf.example
+    ! grep -E '^CLASS_dgx_SKIP=' /repo/onboard/onboard.conf.example | grep -Eq '(=|,)(docker|rootless)(,|$)'
+    ! grep -Eq '^CLASS_dgx_(DOCKER=skip|ROOTLESS=no)$' /repo/onboard/onboard.conf.example
 }
 
 @test "onboard:範例設定的 jump 類別讓管理者與一般使用者登入,只有管理者有 sudo" {
