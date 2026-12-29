@@ -128,3 +128,29 @@ san() { openssl x509 -in "$OUT/server.pem" -noout -ext subjectAltName | tail -n 
     [[ "$output" == *ca.key* ]]
     [[ "$output" == *--renew* ]]
 }
+
+short_ca() {
+    mkdir "$OUT"
+    openssl req -x509 -newkey rsa:2048 -nodes -days "$1" -subj /CN=Test \
+        -keyout "$OUT/ca.key" -out "$OUT/ca.pem" -addext basicConstraints=critical,CA:TRUE
+}
+
+expiry() {
+    date -u -d "$(openssl x509 -in "$OUT/$1.pem" -noout -enddate | cut -d= -f2)" +%s
+}
+
+@test "make-ldap-ca:換發最多用到 CA 剩下的完整天數" {
+    short_ca 120
+    mk --renew --dns nas.example.test
+    [ "$(expiry server)" -le "$(expiry ca)" ]
+    openssl x509 -in "$OUT/server.pem" -noout -checkend $((118*86400))
+}
+
+@test "make-ldap-ca:CA 剩不到 90 天時要求重建，保留原本的憑證" {
+    short_ca 89
+    cp "$OUT/ca.pem" "$OUT/server.pem"
+    run mk --renew --dns nas.example.test
+    [ "$status" -ne 0 ]
+    [[ "$output" == *90*新*CA* ]]
+    cmp "$OUT/ca.pem" "$OUT/server.pem"
+}

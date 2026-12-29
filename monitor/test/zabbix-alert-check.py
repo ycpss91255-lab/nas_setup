@@ -43,12 +43,13 @@ def deps(trigs):
 
 
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
-ACTION = "Lab syslog: DNS, agent, uplink"
+LEGACY_ACTION = "Lab syslog: DNS, agent, uplink"
+ACTION = LEGACY_ACTION + ", certificates"
 
 
 def snapshot(auth):
     out = {}
-    for name in ("Lab DNS", "NAS"):
+    for name in ("Lab DNS", "NAS", "Lab certificates"):
         h = host(auth, name)
         if not h:
             continue
@@ -120,6 +121,25 @@ def check_config(auth):
         ndeps = deps(triggers(auth, nas["hostid"]))
         if ndeps.get("NAS: TCP 514 not answering") != ["NAS: no ICMP reply"]:
             errors.append(f"NAS TCP trigger does not depend on ICMP: {ndeps.get('NAS: TCP 514 not answering')}")
+    cert = host(auth, "Lab certificates")
+    if not cert or MANAGED not in cert["tags"]:
+        return errors + ["managed Lab certificates missing"]
+    items = call("item.get", {"output": ["type", "key_", "master_itemid", "itemid", "value_type"],
+                              "hostids": [cert["hostid"]]}, auth)
+    masters = [i for i in items if i["type"] == "0" and i["value_type"] == "4"
+               and i["key_"].startswith("web.certificate.get[")]
+    if len(items) != 3 or len(masters) != 1 or sum(
+            i["type"] == "18" and i["master_itemid"] == masters[0]["itemid"] for i in items) != 2:
+        errors.append(f"bad certificate items: {items}")
+    ct = triggers(auth, cert["hostid"])
+    missing = "certificate on 636 has no data"
+    if len(ct) != 3 or any(t["priority"] != "4" for t in ct) or not any(
+            t["description"] == missing and "nodata(" in t["expression"] for t in ct):
+        errors.append(f"bad certificate triggers: {ct}")
+    for name in ("certificate on 636 expires in less than {$CERT_WARN_DAYS} days",
+                 "certificate on 636 not valid for the lab CA"):
+        if deps(ct).get(name) != [missing]:
+            errors.append(f"bad dependency: {name}")
     srv = host(auth, "Zabbix server")
     names = {t["name"] for t in srv["parentTemplates"]}
     if "Zabbix server health" not in names:
@@ -152,6 +172,8 @@ def check_config(auth):
             errors.append("action has no severity >= Average condition")
         if ("1", "0", dns["hostid"]) not in conds:
             errors.append("action does not cover host Lab DNS")
+        if ("1", "0", cert["hostid"]) not in conds:
+            errors.append("action does not cover Lab certificates")
         if ("3", "2", "Lab uplink down") not in conds:
             errors.append("action does not cover the uplink down trigger")
         if ("16", "11", "") not in conds:
@@ -316,6 +338,10 @@ def main():
         for e in errors:
             print(e)
         sys.exit(1 if errors else 0)
+    if cmd == "legacy-action":
+        action = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION}}, auth)[0]
+        call("action.update", {"actionid": action["actionid"], "name": LEGACY_ACTION}, auth)
+        return
     if cmd == "snapshot":
         print(json.dumps(snapshot(auth), sort_keys=True))
         return
