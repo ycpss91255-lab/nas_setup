@@ -1,6 +1,6 @@
 # NAS 備份複製到 USB(加密)
 
-`nas-backup-to-usb.sh` 每天把 NAS 的備份資料夾打包、用 AES-256 加密後，複製到 USB 硬碟，取代 HBS3 的 USB 備份工作。
+`nas-backup-to-usb.sh` 每天把 NAS 的備份資料夾打包、用 AES-256 加密後，複製到 USB 硬碟，取代 HBS3 的 USB 備份工作。不用 NAS 內建的 Hybrid Backup Sync 3,是因為它要先同意其隱私條款，實驗室不接受。
 
 ## 目錄
 
