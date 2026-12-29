@@ -32,7 +32,8 @@
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
 | `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
 | `folders` | NAS 資料夾;遠端模式先在管理用電腦把目標 IP 加進 NAS 的 NFS 允許名單 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
-| `docker` | LDAP 帳號能不能用 docker(依類別安裝或移除) | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) |
+| `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
+| `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
@@ -45,6 +46,7 @@
 實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
 
 - `monitor`:電腦端依目標機器的架構 `docker pull --platform` 固定版本的 node-exporter 映像檔，存成 `node-exporter.tar`;目標機器先 `docker load`,確認載入的映像檔架構和這台相同，再執行 `install-node-exporter.sh here`(它用 tag 比對，載入的映像檔可以直接用)。電腦端要有 docker;pull 改到電腦上原本就有的同一個 tag 時,save 之後會把 tag 改回原本的映像檔。
+- `rootless`:Ubuntu `docker.io` 的機器從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session`,不用準備。`docker-ce` 的機器連不到 docker.com,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
 ## 一鍵上線
@@ -116,7 +118,8 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 |---|---|
 | `CLASS_<類別>_ALLOW` | 可登入的 LDAP 群組(必填) |
 | `CLASS_<類別>_SUDO` | 可 sudo 的 LDAP 群組(必填,`none` = 不給) |
-| `CLASS_<類別>_DOCKER` | `install`(預設)、`remove`、`skip` |
+| `CLASS_<類別>_DOCKER` | `remove`(預設,拿掉 LDAP 群組的 socket ACL)、`skip`;`install` 已不提供(#64) |
+| `CLASS_<類別>_ROOTLESS` | `yes`(預設)= 裝 rootless docker,`no` = 不裝,有設定就移除 |
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
@@ -126,10 +129,10 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 
 | 類別 | 用途 | 可登入 | docker | NAS 資料夾 | 監控 |
 |---|---|---|---|---|---|
-| `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter |
-| `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
-| `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
-| `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
+| `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
+| `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
+| `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
+| `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
 
 `jump` 類別讓一般使用者也能登入，所以「所有帳號都不能用 SSH 轉送」很重要，但 **`onboard.sh` 不會設定它**。這個限制由 `jump/split-routing.sh here` 寫入(見 [`../jump/README.md`](../jump/README.md)):
 
@@ -164,7 +167,8 @@ bash onboard/onboard.sh --config onboard/onboard.conf --host <跳板機> --class
 
 - `ldap`:用新的群組重新設定 sssd,不在 `CLASS_jump_ALLOW` 的人之後不能登入。
 - 跑完後用上面的 `sshd -T -C` 確認轉送仍是關閉的。沒加 `--skip admin` 時，onboard 會在 `admin` 步驟停下(轉送已經被打開),後面的步驟都還沒做：立刻跑 `jump/split-routing.sh here` 和 `confirm`,再加 `--skip admin` 重跑(不要照錯誤訊息用 `--from admin`)。
-- `docker`:`CLASS_jump_DOCKER=remove` 時，有 docker 權限設定就移除，沒有就不做。
+- `docker`:一律執行 `install-docker-access.sh remove`,拿掉 socket 上所有額外的 ACL(沒有 drop-in 也檢查),已經乾淨就不做。
+- `rootless`:範例設定是 `CLASS_jump_ROOTLESS=yes`,執行 `install-rootless-docker.sh here`,也會替已經登入的 LDAP 帳號補 subuid/subgid(見 `ldap/README.md`);自己改成 `no` 而這台有 rootless 設定時才執行 `install-rootless-docker.sh remove`,使用者的資料保留。
 - `folders`:遠端模式在執行目標機器的步驟之前,先在管理用電腦執行 `ldap/nas-nfs-access.sh add`,把這次 SSH 連到的目標 IP(`SSH_CONNECTION`)加進 NAS 的 NFS 允許名單,只加這個類別要掛的資料夾(`PERSONAL`、`SHARED` 冒號前的名稱),已經在名單裡就不改。IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6 連線),提示改用實驗室網段連線或手動執行。需要設定檔的 `NAS_NFS_ADMIN`(NAS 管理員帳號),密碼當場輸入或用 `--nas-pw-file <檔案>`(600);沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。分兩段登入時只在含 `folders` 的那一段之前做一次;`here` 模式、跳過 `folders`、類別不掛 NAS 資料夾時都不做。NFS 允許名單改失敗就停止,`folders` 和之後的步驟都不做(分兩段登入時，第一段的 `hostname`、`admin` 已經做了),修好後加 `--from folders` 重跑。`--nas-pw-file` 不能放在 repo 裡(會被打包送到目標機器)。帳號開了兩步驟驗證時，會在終端機問驗證碼，每次重跑都會問。
 - `folders`:`install-nas-folders.sh` 重跑時會保留原本的資料夾，所以 `CLASS_jump_SHARED=none` 而這台原本有共用資料夾時，先執行 `remove-nas-folders.sh here` 拿掉全部 NAS 資料夾設定，再只裝個人資料夾。NAS 上的資料不受影響。
 - 只想套用部分步驟時用 `--from`、`--until`、`--skip`,例如 `--from ldap --until docker`。
@@ -291,7 +295,7 @@ bash onboard/lab-admin-passwd.sh --user admin-user --hosts-file ./hosts.txt
 - 校時來源只有 NAS(timesyncd 會檢查實際生效的來源、備用來源、DHCP 給的來源)
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
-- docker 權限符合類別
+- docker:rootful socket 沒有 LDAP 群組的 ACL;rootless 用 `install-rootless-docker.sh check` 檢查(有 `LDAP_CHECK_USER` 時也確認該帳號碰不到 rootful socket、自己的 daemon 有回應),`--rootless no` 的類別確認沒有 rootless 設定
 - syslog 送出一筆 `onboard-verify` 的測試訊息(用 `auth.notice`,在轉送到 NAS 的範圍內;要到 NAS 確認收到)
 - node-exporter 的 9100、GPU exporter 的 9835(Jetson 9101)有回應
 - 安全檢查(`verify.sh audit`):

@@ -44,7 +44,7 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ```
 
 - 能用 SSH key 登入就直接用,不行才問密碼;sudo 用同一個密碼。
-- 目標機器要有 docker;登入帳號要能用 docker(docker 群組、`ldap/install-docker-access.sh` 設定過,或能 sudo)。
+- 目標機器要有 docker;登入帳號要能用 rootful docker(本機 docker 群組或能 sudo)。腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`,所以 LDAP 帳號登入時不會裝進自己的 rootless daemon。
 - 確認之前不會改任何機器(加 `-y` 跳過確認)。
 - 重跑不會重複安裝;換版本後重跑會換掉舊容器。
 - 容器用主機的 UTS namespace(`--uts=host`),主機改名後 Zabbix 的「System name」直接跟著變。沒有 `--uts=host` 的舊容器(`docker inspect -f '{{.HostConfig.UTSMode}}' nas-node-exporter` 是空的)hostname 停在建立當時，重跑腳本會換掉。

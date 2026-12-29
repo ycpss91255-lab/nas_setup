@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -28,13 +28,14 @@ usage() {
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 改在 uid 前面做)
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
-  --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
+  --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/、rootless/
+                       (遠端)只用 DIR/rootless:docker-ce-rootless-extras_*.deb,帶到目標機器
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -51,8 +52,8 @@ ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
 BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
-DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FOLDERS_CONF="/etc/nas-folders.conf"
+ROOTLESS_MARK="/usr/local/sbin/lab-rootless-docker"
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -100,7 +101,12 @@ load_config() {
     [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
     [[ ",${MERGE,,}," != *",$(cfg ADMIN_USER | tr "[:upper:]" "[:lower:]"),"* ]] || die "--merge-to-ldap 不能包含管理帳號 $(cfg ADMIN_USER)"
     [ -z "$MERGE" ] || merge_order
-    case "$(cls DOCKER install)" in install|remove|skip) ;; *) die "CLASS_${CLASS}_DOCKER 只能是 install、remove、skip" ;; esac
+    case "$(cls DOCKER remove)" in
+        remove|skip) ;;
+        install) die "CLASS_${CLASS}_DOCKER=install 不再提供:LDAP 帳號改用 rootless docker(#64),改成 remove 或拿掉這行" ;;
+        *) die "CLASS_${CLASS}_DOCKER 只能是 remove、skip" ;;
+    esac
+    case "$(cls ROOTLESS yes)" in yes|no) ;; *) die "CLASS_${CLASS}_ROOTLESS 只能是 yes、no" ;; esac
     check_wifi_group
     check_ldap_ca
 }
@@ -191,10 +197,13 @@ step_cmd() {
                    if [ "$personal" != none ]; then IFS=',' read -ra _pp <<< "$personal"; for p in "${_pp[@]}"; do CMD+=(--personal "$p"); done; fi
                    if [ "$shared" != none ];   then IFS=',' read -ra _pp <<< "$shared";   for p in "${_pp[@]}"; do CMD+=(--shared "$p"); done; fi
                    CMD+=(--yes) ;;
-        docker)    case "$(cls DOCKER install)" in
-                       install) CMD=(ldap/install-docker-access.sh install --yes) ;;
-                       remove)  [ ! -f "$DOCKER_CONF" ] || CMD=(ldap/install-docker-access.sh remove --yes) ;;
-                   esac ;;
+        docker)    [ "$(cls DOCKER remove)" != remove ] || CMD=(ldap/install-docker-access.sh remove --yes) ;;
+        rootless)  if [ "$(cls ROOTLESS yes)" = yes ]; then
+                       CMD=(ldap/install-rootless-docker.sh here)
+                       [ -z "$STAGE" ] || [ ! -d "$STAGE/rootless" ] || CMD+=(--stage "$STAGE/rootless")
+                   elif [ -e "$ROOTLESS_MARK" ]; then
+                       CMD=(ldap/install-rootless-docker.sh remove)
+                   fi ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
         gpu-exporter)
@@ -202,7 +211,7 @@ step_cmd() {
                    CMD=(monitor/client/install-gpu-exporter.sh here)
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
-                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER install)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
@@ -414,6 +423,12 @@ run_phase() {
     refuse_tailscale "$target" "$ts"
     if phase_has folders "$from" "$until"; then nfs_allow; fi
     if [ "$mon" -eq 1 ] || [ "$gpu" -eq 1 ]; then stage_files "$target" "$mon" "$gpu"; staged=1; fi
+    if [ -n "$STAGE" ] && [ -d "$STAGE/rootless" ] && phase_has rootless "$from" "$until"; then
+        [ "$staged" -eq 1 ] || { rm -rf "$WORK/stage"; mkdir -p "$WORK/stage"; }
+        cp -r "$STAGE/rootless" "$WORK/stage/rootless" || die "無法準備 $STAGE/rootless"
+        log "帶 $STAGE/rootless 到目標機器(rootless docker 的套件)"
+        staged=1
+    fi
     rd="$(ssh "${SSH_OPTS[@]}" "$target" 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
