@@ -489,3 +489,27 @@ CONF
     [[ "$output" == *"bad"* ]]
     [[ "$output" != *"tok-not-to-print"* ]]
 }
+
+@test "--ignore 的名稱也在一般節點的 IP 上：報撞名，節點照常檢查" {
+    printf '192.0.2.21 node-001.lab.example router.lab.example\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 ap.lab.example router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"router"*"192.0.2.21"*"192.0.2.250"* ]]
+    [[ "$output" == *"OK"*"node-001"*"192.0.2.21"* ]]
+}
+
+@test "--ignore 的名稱出現在兩個保留 IP:報撞名" {
+    printf 'host 192.0.2.251 {\nhardware ethernet 02:00:00:00:02:51;\nfixed-address 192.0.2.251;\n}\n' >> "$T/nas/dhcpd.conf"
+    printf '192.0.2.251    router.lab.example\n' >> "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"router"*"192.0.2.250"*"192.0.2.251"* ]]
+}
+
+@test "兩個被 --ignore 的設備共用別名：報撞名" {
+    printf 'host 192.0.2.251 {\nhardware ethernet 02:00:00:00:02:51;\nfixed-address 192.0.2.251;\n}\n' >> "$T/nas/dhcpd.conf"
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 router.lab.example gw.lab.example\n192.0.2.251 switch.lab.example gw.lab.example\n' > "$T/nas/lab.hosts"
+    run check --ignore router,switch
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"gw"*"192.0.2.250"*"192.0.2.251"* ]]
+}
