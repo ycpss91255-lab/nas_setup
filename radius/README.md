@@ -49,7 +49,10 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 - **帳號大小寫要和 LDAP 一樣**。大小寫不同的帳號會被拒絕(測試用的 OpenLDAP 和 NAS 的 LDAP 都實測過，容器紀錄是 `Invalid user`)。
 - 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
 - **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
-- 路由器(ASUS)只有**主要網路**能用 Enterprise。訪客網路和 AiMesh 模式不能用。
+- 路由器(ASUS)的**主要網路**和**訪客網路**都能用 Enterprise。
+  - 實驗室的主要網路和第一組訪客網路都設成同一個 SSID,每個頻段都用 Enterprise(2.4G、5G 是 WPA2/WPA3,6G 只有 WPA3)。
+  - 訪客網路要開「存取區域網路」,裝置才連得到實驗室網段。
+  - AiMesh 模式不能用。
 - **沒有限制密碼錯誤次數**。每次失敗只會延遲約 1 秒回覆。依帳號鎖定的話，別人可以故意輸錯把你鎖住;依裝置的 MAC 鎖定，換一個 MAC 就繞過，所以都沒有做。密碼要夠長。
 - 只接受 EAP 的請求。用 `radtest` 直接送帳號密碼會被拒絕，測試要用 `eapol_test`。
 - NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。所以建議保留一個用一般密碼(Personal)的網路當備用。
