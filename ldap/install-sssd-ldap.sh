@@ -22,7 +22,8 @@
 # 帳號時,本機帳號優先,那個人登入後會是本機帳號,所以直接中止,不修改任何機器。
 #   同一個人 -> 加 --merge-to-ldap NAME,之後由 fix-local-uid.sh 併入 LDAP
 #   不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
-# 密碼只在執行時輸入,不會存在這台電腦(暫存檔結束時刪除)。
+# 密碼只在執行時輸入,不會存在這台電腦(暫存檔結束時刪除);
+# 查詢帳號的密碼會存在目標機器的 /etc/sssd/sssd.conf。
 #
 # 在單一機器上直接執行:
 #   bash install-sssd-ldap.sh install [參數]   # 同樣的問題,只設定這一台
@@ -41,11 +42,14 @@
 #   --sudo-groups LIST     可 sudo 的群組,"" = 不給。預設用選單勾選
 #   --merge-to-ldap LIST   這些同名本機帳號不中止,逗號分隔;要再用
 #                          fix-local-uid.sh --merge-to-ldap 併入 LDAP(install-all.sh 會自動做)
-#   --tls-reqcert MODE     never|allow|try|demand。預設 allow
+#   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
+#   --tls-cacert FILE      (install)驗證 NAS 憑證用的 CA,目標機器上的路徑(見 install-ldap-ca.sh)。
+#                          已裝 LDAP CA(/etc/ssl/nas-ldap-ca.pem)又沒給 --tls-reqcert 時,自動沿用 hard 與這張 CA
 #   --no-cache-credentials 關閉離線登入快取
 #   --yes                  跳過最後的確認
 #   --force                (install)連不到 NAS 也繼續
 #   -h, --help             顯示這份說明
+# 有機器被跳過或失敗時,結束碼是 1。
 #
 # 範例:
 #   bash install-sssd-ldap.sh --nas <SCAN_USER>@<NAS_IP> --domain <LDAP_DOMAIN> \
@@ -91,6 +95,9 @@ BIND_PW_FILE=""          # internal (deploy -> host)
 BIND_PW=""
 FROM_DEPLOY=0            # internal: install started by deploy on the PC
 TLS_REQCERT="allow"
+TLS_REQCERT_SET=0
+TLS_CACERT=""
+NAS_LDAP_CA="/etc/ssl/nas-ldap-ca.pem"
 CACHE_CREDS="true"
 MIN_ID="1000000"
 DEFAULT_SHELL="/bin/bash"
@@ -103,6 +110,7 @@ T_SHOW=()                # user@hostname as ssh resolves it, for display
 T_ROOT=()                # 1 when that user is root (no sudo needed)
 T_CONFLICT=()            # local accounts on the host that shadow LDAP users
 T_MERGE=()
+T_RDIR=()
 LDAP_USERS=()
 MERGE=()
 SO=()                    # ssh options for the current host (set_so)
@@ -112,7 +120,9 @@ SUDOERS_FILE="/etc/sudoers.d/90-ldap-groups"
 STATE_DIR="/var/lib/install-sssd-ldap"
 STATE_FILE="${STATE_DIR}/state"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-PKGS=(sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldap-utils)
+PKGS=(sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldap-utils ldb-tools)
+KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
+KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 
@@ -171,7 +181,8 @@ parse_opts() {
             --allow-groups)         ALLOW_GROUPS="${2:?}"; shift 2 ;;
             --sudo-groups)          SUDO_GROUPS="${2:-}"; SUDO_GROUPS_SET=1; shift 2 ;;
             --merge-to-ldap)        IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
-            --tls-reqcert)          TLS_REQCERT="${2:?}"; shift 2 ;;
+            --tls-reqcert)          TLS_REQCERT="${2:?}"; TLS_REQCERT_SET=1; shift 2 ;;
+            --tls-cacert)           TLS_CACERT="${2:?}"; shift 2 ;;
             --no-cache-credentials) CACHE_CREDS="false"; shift ;;
             --yes|-y)               ASSUME_YES=1; shift ;;
             --force)                FORCE=1; shift ;;
@@ -182,9 +193,17 @@ parse_opts() {
             *)                      die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    case "$TLS_REQCERT" in never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
     local _n; for _n in "${MERGE[@]}"; do valid_name "$_n" || die "--merge-to-ldap 名稱不正確:$_n"; done
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
+}
+
+check_tls_cacert() { [ -z "$TLS_CACERT" ] || [ -r "$TLS_CACERT" ] || die "讀不到 --tls-cacert:$TLS_CACERT"; }
+
+keep_tls() {
+    [ "$TLS_REQCERT_SET" -eq 0 ] && [ -z "$TLS_CACERT" ] && [ -r "$NAS_LDAP_CA" ] || return 0
+    TLS_REQCERT="hard"; TLS_CACERT="$NAS_LDAP_CA"
+    log "這台已裝 LDAP CA,沿用 ldap_tls_reqcert = hard、ldap_tls_cacert = $NAS_LDAP_CA"
 }
 
 # apply_defaults: fill what the options did not give from the CFG_* block
@@ -208,9 +227,11 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 # ldap_query_as DN PASSWORD ldapsearch-args...  (password via a 600 temp file)
 ldap_query_as() {
     local dn="$1" pw="$2"; shift 2
-    local pwf rc=0; pwf="$(mktemp)"; chmod 600 "$pwf"
+    local pwf rc=0; pwf="$(mktemp -p "${WORK:-${TMPDIR:-/tmp}}")"; chmod 600 "$pwf"
     printf '%s' "$pw" > "$pwf"
-    LDAPTLS_REQCERT="$TLS_REQCERT" ldapsearch -x -LLL -o ldif-wrap=no \
+    local tls=(LDAPTLS_REQCERT="$TLS_REQCERT")
+    [ -z "$TLS_CACERT" ] || tls+=(LDAPTLS_CACERT="$TLS_CACERT")
+    env "${tls[@]}" ldapsearch -x -LLL -o ldif-wrap=no \
         -H "ldaps://${LDAP_HOST}:${LDAP_PORT}" -D "$dn" -y "$pwf" "$@" || rc=$?
     rm -f "$pwf"
     return "$rc"
@@ -312,7 +333,7 @@ nas_login() {
             u="${a:-$u}"
         fi
         if ! valid_name "$u"; then warn "帳號名稱不正確:$u"; u="$DEFAULT_SCAN_USER"; continue; fi
-        if [ "$u" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
+        if [ "${u,,}" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
         BIND_DN="uid=${u},${USER_BASE}"
         if [ "$try" -eq 1 ] && preset_secret bind BIND_PW; then :; else read_secret BIND_PW "${u} 的密碼:"; fi
         [ -n "$BIND_PW" ] || { warn "密碼是空的"; continue; }
@@ -329,11 +350,33 @@ nas_login() {
 
 # The bind account's password sits on every host: it must not be able to log in.
 refuse_privileged() {
-    local u="$1" g bad=()
-    while IFS= read -r g; do
-        [ -n "$g" ] && ! is_excluded "$g" && bad+=("$g")
-    done < <(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" \
-                 "(&(objectClass=posixGroup)(memberUid=${u}))" cn 2>/dev/null | decode_cn)
+    local u="$1" users groups line cn="" gid="" hit=0 x bad=()
+    local -A ids=(["${u,,}"]=1)
+    users="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$BIND_DN" -s base "(objectClass=*)" uid gidNumber 2>/dev/null)" \
+        || die "查不到 ${u} 自己的資料,無法確認它沒有加入群組"
+    while IFS= read -r line; do
+        case "$line" in
+            "uid: "*)       x="${line#uid: }"; ids["${x,,}"]=1 ;;
+            "gidNumber: "*) gid="${line#gidNumber: }" ;;
+        esac
+    done <<< "$users"
+    [ -n "$gid" ] || die "查不到 ${u} 的主要群組,無法確認它沒有加入群組"
+    groups="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" "(objectClass=posixGroup)" cn gidNumber memberUid 2>/dev/null)" \
+        || die "查不到群組成員,無法確認 ${u} 沒有加入群組"
+    while IFS= read -r line; do
+        case "$line" in
+            "dn:"*)         cn=""; hit=0 ;;
+            "cn: "*|"cn:: "*) [ -n "$cn" ] || cn="$(decode_cn <<< "$line")" ;;
+            "gidNumber: "*) [ "${line#gidNumber: }" != "$gid" ] || hit=1 ;;
+            "memberUid: "*) x="${line#memberUid: }"; [ -z "${ids[${x,,}]:-}" ] || hit=1 ;;
+            "")
+                if [ "$hit" -eq 1 ]; then
+                    for x in "${EXCLUDED_GROUPS[@]}"; do [ "$cn" != "$x" ] || hit=0; done
+                    [ "$hit" -eq 0 ] || bad+=("$cn")
+                    hit=0
+                fi ;;
+        esac
+    done <<< "${groups}"$'\n'
     [ ${#bad[@]} -eq 0 ] || die "${u} 屬於群組:${bad[*]}。這個帳號的密碼會存在每台機器上,不能加入任何群組。請在 NAS 另建專用帳號(例如 ${DEFAULT_SCAN_USER})。"
 }
 
@@ -341,6 +384,7 @@ refuse_privileged() {
 read_bind_pw_file() {
     [ -r "$BIND_PW_FILE" ] || die "讀不到 $BIND_PW_FILE"
     BIND_PW="$(head -n1 "$BIND_PW_FILE")"
+    rm -f "$BIND_PW_FILE"
     [ -n "$BIND_PW" ] || die "sssd 帳號密碼是空的"
 }
 
@@ -393,6 +437,14 @@ pick_groups() {
     local IFS=','; echo "${chosen[*]}"
 }
 
+require_group() {
+    local g x found=0
+    g="$(echo "$1" | xargs)"; shift
+    for x in "$@"; do [ "$x" = "$g" ] && found=1 && break; done
+    [ "$found" -eq 1 ] || die "NAS 上沒有群組 $g"
+    ! is_excluded "$g" || die "群組 $g 不能使用(Domain Users 或名稱含空白)"
+}
+
 # Menus (unless given by options) + every chosen group must exist on the NAS.
 choose_groups() {
     local target="$1" all=() offer=() g
@@ -409,29 +461,47 @@ choose_groups() {
     fi
     [ -n "$ALLOW_GROUPS" ] || die "沒有選可登入的群組,這樣 LDAP 使用者都登不進去"
 
-    local req found x
+    local req sreq
     IFS=',' read -ra req <<< "$ALLOW_GROUPS"
-    for g in "${req[@]}"; do
-        g="$(echo "$g" | xargs)"; found=0
-        for x in "${all[@]}"; do [ "$x" = "$g" ] && found=1 && break; done
-        [ "$found" -eq 1 ] || die "NAS 上沒有群組 $g"
-        is_excluded "$g" && die "群組 $g 不能使用(Domain Users 或名稱含空白)"
-    done
+    for g in "${req[@]}"; do require_group "$g" "${all[@]}"; done
 
     if [ "$SUDO_GROUPS_SET" -eq 0 ]; then
         SUDO_GROUPS="$(pick_groups "其中哪些群組可以在「${target}」使用 sudo?" "${req[@]}")"
         SUDO_GROUPS_SET=1
     fi
+    IFS=',' read -ra sreq <<< "$SUDO_GROUPS"
+    for g in "${sreq[@]}"; do require_group "$g" "${all[@]}"; done
 }
 
 # --- install on THIS machine -------------------------------------------------
+is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
+
 # backup FILE: once per install. A re-run keeps the first backup (the one taken
 # before this script ever touched the file), so remove restores the original.
 backup() {
     local f="$1"
     grep -q "^${f}.bak-sssd-ldap-" "$STATE_FILE" 2>/dev/null && return 0
-    [ -e "$f" ] && cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" && echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
-    return 0
+    grep -qxF "absent=$f" "$STATE_FILE" 2>/dev/null && return 0
+    if [ ! -e "$f" ] || is_managed "$f"; then
+        echo "absent=$f" >> "$STATE_FILE"
+        return 0
+    fi
+    cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" || die "無法備份 $f,停止(沒有修改它)"
+    echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
+}
+
+init_state() {
+    local db managed=0
+    [ ! -f "$STATE_FILE" ] || return 0
+    if is_managed "$SSSD_CONF"; then managed=1; fi
+    {
+        echo "recorded=1"
+        for db in passwd group shadow; do
+            [ "$managed" -eq 0 ] && grep -qE "^${db}:.*\bsss\b" /etc/nsswitch.conf || echo "sss_added=$db"
+        done
+        if [ "$managed" -eq 0 ] && systemctl is-enabled sssd >/dev/null 2>&1; then echo "sssd_was_enabled=1"; fi
+    } > "${STATE_FILE}.new"
+    mv "${STATE_FILE}.new" "$STATE_FILE"
 }
 
 write_sssd_conf() {
@@ -439,16 +509,17 @@ write_sssd_conf() {
     install -d -m0711 /etc/sssd
     backup "$SSSD_CONF"
     umask 077
-    cat > "$SSSD_CONF" <<EOF
+    cat > "${SSSD_CONF}.new" <<EOF
 # Managed by install-sssd-ldap.sh (${STAMP}). LDAP server: ${LDAP_HOST}.
 [sssd]
-config_file_version = 2
 services = nss, pam
 domains = ${SSSD_DOMAIN}
 
 [nss]
 
 [pam]
+offline_credentials_expiration = 30
+pam_initgroups_scheme = always
 
 [domain/${SSSD_DOMAIN}]
 id_provider = ldap
@@ -466,9 +537,10 @@ ldap_group_search_base = ${GROUP_BASE}
 ldap_default_bind_dn = ${BIND_DN}
 ldap_default_authtok_type = password
 ldap_default_authtok = ${BIND_PW}
-# allow = encrypted, server certificate not verified (see --tls-reqcert).
+# allow = encrypted, not verified; hard = verified with ldap_tls_cacert (see --tls-reqcert).
 ldap_tls_reqcert = ${TLS_REQCERT}
-
+${TLS_CACERT:+ldap_tls_cacert = ${TLS_CACERT}
+}
 min_id = ${MIN_ID}
 enumerate = false
 cache_credentials = ${CACHE_CREDS}
@@ -476,14 +548,14 @@ cache_credentials = ${CACHE_CREDS}
 default_shell = ${DEFAULT_SHELL}
 fallback_homedir = /home/%u
 EOF
-    chmod 600 "$SSSD_CONF"
-    chown root:root "$SSSD_CONF"
+    chmod 600 "${SSSD_CONF}.new"
+    chown root:root "${SSSD_CONF}.new"
+    mv "${SSSD_CONF}.new" "$SSSD_CONF"
     umask 022
 }
 
 patch_nsswitch() {
     log "在 /etc/nsswitch.conf 的 passwd、group、shadow 加入 sss"
-    backup /etc/nsswitch.conf
     local db
     for db in passwd group shadow; do
         if grep -qE "^${db}:" /etc/nsswitch.conf; then
@@ -509,8 +581,150 @@ enable_mkhomedir() {
     fi
 }
 
+write_key_check() {
+    log "SSH 公鑰的離線期限(和密碼同一個期限)"
+    install -d -m0755 "$(dirname "$KEY_CHECK")"
+    cat > "${KEY_CHECK}.new" <<'EOF'
+#!/bin/bash -p
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+for v in $(compgen -e); do
+    case "$v" in PATH|LC_ALL|PAM_SERVICE|PAM_USER|PAM_TYPE|PAM_RHOST) ;; *) unset "$v" 2>/dev/null ;; esac
+done
+CONF=/etc/sssd/sssd.conf
+[ "${PAM_SERVICE:-}" = sshd ] || exit 0
+u="${PAM_USER:-}"
+[[ "$u" =~ ^[A-Za-z0-9._-]+$ ]] || exit 1
+say() { logger -p authpriv.notice -t ldap-offline-key-check -- "$u: $*" 2>/dev/null || true; }
+deny() { say "$*,拒絕"; exit 1; }
+FILES=("$CONF")
+if [ -e /etc/sssd/conf.d ]; then
+    snips="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null)" || deny "讀不到 /etc/sssd/conf.d"
+    while IFS= read -r f; do [ -z "$f" ] || FILES+=("$f"); done < <(sort <<< "$snips")
+fi
+ini() {
+    awk -v sec="$1" -v key="$2" '
+        FNR == 1 { s = "" }
+        /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[[[:space:]]*/, "", s); sub(/[[:space:]]*\].*$/, "", s); next }
+        s == sec {
+            l = $0; sub(/^[[:space:]]+/, "", l)
+            i = index(l, "=")
+            if (i > 0) {
+                k = substr(l, 1, i - 1); sub(/[[:space:]]+$/, "", k)
+                if (tolower(k) == key) { r = substr(l, i + 1); sub(/^[[:space:]]+/, "", r); sub(/[[:space:]]+$/, "", r); v = r }
+            }
+        }
+        END { print v }' "${FILES[@]}"
+}
+[ -r "$CONF" ] || deny "讀不到 $CONF"
+pd="$(ini pam offline_credentials_expiration)" || deny "無法解析 sssd 設定"
+if [ -z "$pd" ]; then
+    days=0
+elif [[ "$pd" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$pd" -le 24855 ]; then
+    days="$pd"
+else
+    deny "offline_credentials_expiration 的值看不懂($pd)"
+fi
+dom="$(ini sssd domains)" || deny "無法解析 sssd 設定"
+dom="${dom%%,*}"; dom="${dom//[[:space:]]/}"
+[[ "$dom" =~ ^[A-Za-z0-9._-]+$ ]] || deny "sssd 設定沒有 domains"
+sec="domain/${dom}"
+case "$(ini "$sec" case_sensitive | tr '[:upper:]' '[:lower:]')" in false) u="$(tr '[:upper:]' '[:lower:]' <<< "$u")" ;; esac
+pwf=""
+trap '[ -z "$pwf" ] || rm -f "$pwf"' EXIT
+trap 'exit 1' HUP INT TERM
+online() {
+    local uri dn pw rq ca cd st base attr res e=() a
+    uri="$(ini "$sec" ldap_uri)"
+    [ -n "$uri" ] || return 3
+    base="$(ini "$sec" ldap_user_search_base)"; [ -n "$base" ] || base="$(ini "$sec" ldap_search_base)"
+    [ -n "$base" ] && [[ "$base" != *"?"* ]] || return 3
+    attr="$(ini "$sec" ldap_user_name)"; [ -n "$attr" ] || attr=uid
+    a=(-x -LLL -o nettimeout=5 -H "${uri//,/ }" -b "$base" "(${attr}=${u})" 1.1)
+    st="$(ini "$sec" ldap_id_use_start_tls | tr '[:upper:]' '[:lower:]')"
+    [ "$st" != true ] || a+=(-ZZ)
+    dn="$(ini "$sec" ldap_default_bind_dn)"
+    [ -n "$dn" ] || return 3
+    case "$(ini "$sec" ldap_default_authtok_type | tr '[:upper:]' '[:lower:]')" in ""|password) ;; *) return 3 ;; esac
+    pw="$(ini "$sec" ldap_default_authtok)"
+    [ -n "$pw" ] || return 3
+    pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 3
+    printf '%s' "$pw" > "$pwf" || return 3
+    a+=(-D "$dn" -y "$pwf")
+    rq="$(ini "$sec" ldap_tls_reqcert)"; ca="$(ini "$sec" ldap_tls_cacert)"; cd="$(ini "$sec" ldap_tls_cacertdir)"
+    e=("LDAPTLS_REQCERT=${rq:-hard}")
+    [ -z "$ca" ] || e+=("LDAPTLS_CACERT=$ca")
+    [ -z "$cd" ] || e+=("LDAPTLS_CACERTDIR=$cd")
+    local rc=0
+    res="$(env "${e[@]}" timeout 15 ldapsearch "${a[@]}" 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0) ;;
+        49|51|52|124|245|251|255) return 1 ;;
+        1) [ "$st" != true ] || return 1; return 3 ;;
+        *) return 3 ;;
+    esac
+    grep -q '^dn:' <<< "$res" || return 2
+}
+orc=0; online || orc=$?
+case "$orc" in
+    0) exit 0 ;;
+    1) ;;
+    2) deny "NAS 上已經沒有這個帳號" ;;
+    *) deny "查詢 NAS 的設定不完整，或發生連線以外的錯誤" ;;
+esac
+case "$(ini "$sec" cache_credentials | tr '[:upper:]' '[:lower:]')" in
+    true) ;;
+    *) deny "連不到 NAS,這台沒有開離線登入(cache_credentials)" ;;
+esac
+db="/var/lib/sss/db/cache_${dom}.ldb"
+[ -s "$db" ] || deny "連不到 NAS,也沒有 sssd 快取"
+out="$(ldbsearch -H "$db" -b "cn=users,cn=${dom},cn=sysdb" "(name=${u}@${dom})" lastOnlineAuth 2>/dev/null)" \
+    || deny "連不到 NAS,也讀不到 sssd 快取"
+last="$(sed -n 's/^lastOnlineAuth: //p' <<< "$out" | head -n1)"
+[[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || deny "連不到 NAS,快取裡沒有在這台連得到 NAS 時用密碼登入的紀錄"
+now="$(date +%s)" || deny "取不到現在時間"
+[[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || deny "取不到現在時間"
+if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$now" ]; then
+    deny "連不到 NAS,上次在這台連得到 NAS 時用密碼登入已超過 ${days} 天"
+fi
+exit 0
+EOF
+    chmod 755 "${KEY_CHECK}.new"
+    mv "${KEY_CHECK}.new" "$KEY_CHECK"
+    cat > "${KEY_PROFILE}.new" <<EOF
+Name: SSH offline limit for LDAP users (install-sssd-ldap.sh)
+Default: no
+Priority: 0
+Account-Type: Additional
+Account:
+	[success=2 default=ignore]	pam_localuser.so
+	[success=1 default=ignore]	pam_succeed_if.so quiet service != sshd
+	required	pam_exec.so quiet ${KEY_CHECK}
+EOF
+    chmod 644 "${KEY_PROFILE}.new"
+    mv "${KEY_PROFILE}.new" "$KEY_PROFILE"
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --enable ldap-offline-key
+    grep -Eq "^[[:space:]]*account[[:space:]]+required[[:space:]]+pam_exec\.so[[:space:]]+quiet[[:space:]]+${KEY_CHECK}([[:space:]]|$)" /etc/pam.d/common-account \
+        || die "pam-auth-update 沒有加進 /etc/pam.d/common-account"
+    awk -v chk="$KEY_CHECK" '
+        { l[NR] = $0 }
+        $1 == "account" && $0 ~ ("pam_exec\\.so[[:space:]]+quiet[[:space:]]+" chk) { n++; at = NR }
+        END {
+            if (n != 1) exit 1
+            if (l[at - 1] !~ /^[[:space:]]*account[[:space:]]+\[success=1 default=ignore\][[:space:]]+pam_succeed_if\.so[[:space:]]+quiet[[:space:]]+service[[:space:]]+!=[[:space:]]+sshd/) exit 1
+            if (l[at - 2] !~ /^[[:space:]]*account[[:space:]]+\[success=2 default=ignore\][[:space:]]+pam_localuser\.so/) exit 1
+        }' /etc/pam.d/common-account && return 0
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
+    die "/etc/pam.d/common-account 裡公鑰期限檢查的三行不完整或順序不對;檢查是否手動改過,再執行 pam-auth-update"
+}
+
 write_sudoers() {
-    [ -n "$SUDO_GROUPS" ] || { log "沒有 sudo 群組,不寫 sudoers"; return; }
+    if [ -z "$SUDO_GROUPS" ]; then
+        log "沒有 sudo 群組,不寫 sudoers(有舊的 $SUDOERS_FILE 就刪掉)"
+        rm -f "$SUDOERS_FILE"
+        return
+    fi
     log "給這些 LDAP 群組 sudo 權限:$SUDO_GROUPS"
     local tmp g; tmp="$(mktemp)"
     echo "# Managed by install-sssd-ldap.sh (${STAMP})" > "$tmp"
@@ -563,7 +777,17 @@ mask_sssd_sockets() {
 
 install_tool() {
     parse_opts "$@"
+    if [ "$FROM_DEPLOY" -eq 1 ]; then
+        # Groups were chosen on the PC; still validate them against the NAS.
+        [ -n "$BIND_DN" ] && [ -n "$BIND_PW_FILE" ] && [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_GROUPS_SET" -eq 1 ] \
+            || die "--from-deploy 需要 --bind-dn、--bind-pw-file、--allow-groups、--sudo-groups"
+        read_bind_pw_file
+    fi
     command -v apt-get >/dev/null || die "只支援 Debian/Ubuntu(apt)"
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/sssd-install.XXXXXX")"
+    cleanup_on_exit deploy_cleanup
+    keep_tls
+    check_tls_cacert
 
     ask_nas
     if ! check_nas; then
@@ -576,10 +800,7 @@ install_tool() {
     apt_q install ldap-utils
 
     if [ "$FROM_DEPLOY" -eq 1 ]; then
-        # Groups were chosen on the PC; still validate them against the NAS.
-        [ -n "$BIND_DN" ] && [ -n "$BIND_PW_FILE" ] && [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_GROUPS_SET" -eq 1 ] \
-            || die "--from-deploy 需要 --bind-dn、--bind-pw-file、--allow-groups、--sudo-groups"
-        read_bind_pw_file; test_bind
+        test_bind
         choose_groups "$(hostname)"
     else
         nas_login
@@ -596,7 +817,8 @@ install_tool() {
 
     install -d -m0700 "$STATE_DIR"
     # keep the state of an earlier install (re-run): it records what to undo
-    [ -f "$STATE_FILE" ] || : > "$STATE_FILE"
+    init_state
+    backup /etc/nsswitch.conf
     log "安裝套件:${PKGS[*]}"
     apt_q install "${PKGS[@]}"
 
@@ -605,6 +827,7 @@ install_tool() {
     patch_nsswitch
     enable_mkhomedir
     write_sudoers
+    write_key_check
     mask_sssd_sockets
 
     log "重新啟動 sssd"
@@ -622,14 +845,24 @@ install_tool() {
 }
 
 # --- deploy from YOUR PC (password SSH, no keys needed) ---------------------
+cleanup_on_exit() {
+    trap "$1" EXIT
+    trap 'trap "" INT TERM HUP; exit 129' HUP
+    trap 'trap "" INT TERM HUP; exit 130' INT
+    trap 'trap "" INT TERM HUP; exit 143' TERM
+}
+
 # One ControlMaster connection per host: the password is used once to log
 # in (through an askpass helper reading a 600 file, so it is never on a
 # command line), every later ssh/scp reuses that connection.
 deploy_cleanup() {
+    trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
+    find "$WORK" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null || true
+    for s in "${!T_RDIR[@]}"; do drop_rdir "$s"; done
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }
@@ -789,12 +1022,19 @@ check_conflicts() {
     T_CONFLICT[i]="$SPLIT_CONFLICT"; T_MERGE[i]="$SPLIT_MERGE"
 }
 
+drop_rdir() {
+    r_ssh "$1" "rm -rf '${T_RDIR[$1]}'" \
+        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)"
+    unset "T_RDIR[$1]"
+}
+
 # run_on INDEX: copy script + bind password, run install, clean up
 run_on() {
     local i="$1" rdir cmd rc=0 base
     base="$(basename "$SELF")"
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX')" || return 1
-    r_scp "$i" "$rdir" "$SELF" "${WORK}/bindpw" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
+    T_RDIR[$i]="$rdir"
+    r_scp "$i" "$rdir" "$SELF" "${WORK}/bindpw" || { drop_rdir "$i"; return 1; }
 
     cmd="bash $(printf '%q' "$rdir/$base") install --from-deploy --yes"
     cmd+=" --nas $(printf '%q' "$LDAP_HOST")"
@@ -803,7 +1043,8 @@ run_on() {
     cmd+=" --sudo-groups $(printf '%q' "$SUDO_GROUPS")"
     cmd+=" --bind-dn $(printf '%q' "$BIND_DN")"
     cmd+=" --bind-pw-file $(printf '%q' "$rdir/bindpw")"
-    cmd+=" --tls-reqcert $(printf '%q' "$TLS_REQCERT")"
+    [ "$TLS_REQCERT_SET" -eq 0 ] || cmd+=" --tls-reqcert $(printf '%q' "$TLS_REQCERT")"
+    [ -z "$TLS_CACERT" ] || cmd+=" --tls-cacert $(printf '%q' "$TLS_CACERT")"
     [ "$CACHE_CREDS" = "false" ] && cmd+=" --no-cache-credentials"
 
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
@@ -812,13 +1053,14 @@ run_on() {
         # first stdin line = sudo password; with NOPASSWD it is simply unread
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
-    r_ssh "$i" "rm -rf '$rdir'" || warn "${T_HOST[$i]}:無法刪除 $rdir(裡面有 sssd 帳號密碼,請手動刪除!)"
+    drop_rdir "$i"
     return "$rc"
 }
 
 deploy_tool() {
     parse_opts "$@"
     [ "$FROM_DEPLOY" -eq 0 ] || die "--from-deploy 是內部用參數"
+    [ -z "$TLS_CACERT" ] || die "從這台電腦設定多台時不支援 --tls-cacert:先在每台用 install-ldap-ca.sh 裝 CA,再用 install 模式或 onboard"
     [ "$(id -u)" -ne 0 ] || warn "在這台電腦執行不需要 root"
     [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機"
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"
@@ -826,7 +1068,7 @@ deploy_tool() {
     check_ssh_version
 
     WORK="$(mktemp -d /tmp/sssd-deploy.XXXXXX)"; chmod 700 "$WORK"
-    trap deploy_cleanup EXIT
+    cleanup_on_exit deploy_cleanup
     printf '#!/bin/sh\nexec cat "$DEPLOY_PW_FILE"\n' > "${WORK}/askpass"
     chmod 700 "${WORK}/askpass"
 
@@ -881,16 +1123,20 @@ deploy_tool() {
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "到目標機器上檢查:getent passwd <LDAP 使用者>、id <LDAP 使用者>,再試 ssh <LDAP 使用者>@<機器>"
+    [ ${#bad[@]} -eq 0 ] || return 1
+    for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
 # --- check (on this machine) ---------------------------------------
 check_tool() {
-    local u="${1:?用法:check <LDAP 使用者>}"
+    local u="${1:?用法:check <LDAP 使用者>}" dom
+    dom="$(sed -nE 's/^domains[[:space:]]*=[[:space:]]*([^,[:space:]]+).*/\1/p' "$SSSD_CONF" 2>/dev/null | head -n1 || true)"
     echo "--- sssd 服務";   systemctl is-active sssd || true
-    echo "--- 網域狀態";  sssctl domain-status "$SSSD_DOMAIN" 2>&1 | head -20 || true
+    echo "--- 網域狀態"
+    if [ -n "$dom" ]; then sssctl domain-status "$dom" 2>&1 | head -20 || true; else echo "(沒有 $SSSD_CONF)"; fi
     echo "--- getent passwd $u"; getent passwd "$u" || echo "(找不到)"
     echo "--- id $u";           id "$u" 2>&1 || true
-    echo "--- 登入限制";  grep -E "^(access_provider|simple_allow_groups|ldap_tls_reqcert|ldap_default_bind_dn)" "$SSSD_CONF" 2>/dev/null || echo "(沒有 $SSSD_CONF)"
+    echo "--- 登入限制";  grep -E "^(access_provider|simple_allow_groups|ldap_tls_reqcert|ldap_tls_cacert|ldap_default_bind_dn)" "$SSSD_CONF" 2>/dev/null || echo "(沒有 $SSSD_CONF)"
     echo "--- sudoers";        cat "$SUDOERS_FILE" 2>/dev/null || echo "(沒有)"
 }
 
