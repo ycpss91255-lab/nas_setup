@@ -174,6 +174,58 @@ deploy -y >/dev/null
 check "映像檔 ID 正確時照常部署" "$((before_ups + 1))" "$(ups)"
 check "映像檔 ID 正確時上傳" yes "$(cmp -s ../compose.yaml "$WORK/nas/log-forwarder/compose.yaml" && echo yes || echo no)"
 
+rm -f "$WORK/running"
+chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
+deploy -y >/dev/null
+check "容器沒在跑且權限被放寬：修權限後啟動(不強制重建)" "755 644 644 644 600 compose -f compose.yaml up -d" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+
+chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
+echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+out="$(deploy -y)"
+check "檔案有變且權限被放寬：修權限並重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "檔案有變且權限被放寬：權限已修正只印一次" 1 "$(grep -c '權限已修正' <<<"$out")"
+
+for d in "/tmp/a'b" "rel/dir" "/tmp/a b" '/tmp/$(id)'; do
+    check "REMOTE_DIR 有不允許的字元或不是絕對路徑時失敗:$d" 1 "$(SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$d" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" --dry-run >/dev/null 2>&1; echo $?)"
+done
+
+mkdir -p "$WORK/nas/log-forwarder/state"
+echo junk > "$WORK/nas/log-forwarder/extra.sh"
+out="$(deploy -y 2>&1)"
+check "目錄裡有不認得的檔案時警告" yes "$(grep -q '不認得的檔案.*extra.sh' <<<"$out" && echo yes || echo no)"
+rm -f "$WORK/nas/log-forwarder/extra.sh"
+rmdir "$WORK/nas/log-forwarder/state"
+mkdir -p "$WORK/elsewhere"
+ln -s "$WORK/elsewhere" "$WORK/nas/log-forwarder/state"
+before_ups="$(ups)"
+echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
+rc=0; err="$(deploy -y 2>&1 >/dev/null)" || rc=$?
+check "state 是符號連結時部署失敗、不動容器" "1 $before_ups" "$rc $(ups)"
+check "state 是符號連結時說明原因" yes "$(grep -q 'state' <<<"$err" && echo yes || echo no)"
+rm -f "$WORK/nas/log-forwarder/state"
+deploy -y >/dev/null
+
+if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1 && setfacl -m u:nobody:rwx "$WORK/nas/log-forwarder/compose.yaml" 2>/dev/null; then
+    setfacl -b "$WORK/nas/log-forwarder/compose.yaml"
+    acls() { getfacl -s -p "$WORK/nas/log-forwarder" "$WORK/nas/log-forwarder/"{compose.yaml,fluent-bit.yaml,docker-meta.lua,.env} 2>/dev/null | grep -c '^# file' || true; }
+    setfacl -m u:nobody:rwx "$WORK/nas/log-forwarder/compose.yaml"
+    setfacl -d -m u:nobody:rwx,o::rwx "$WORK/nas/log-forwarder"
+    before_ups="$(ups)"
+    out="$(deploy --dry-run)"
+    check "ACL:只有額外 ACL 時 dry-run 列出要修正" yes "$(grep -q '權限：要修正' <<<"$out" && echo yes || echo no)"
+    deploy -y >/dev/null
+    check "ACL:修正後沒有額外 ACL" 0 "$(acls)"
+    check "ACL:只修 ACL 不重建容器" "$before_ups" "$(ups)"
+    rm -rf "$WORK/nas/log-forwarder"
+    mkdir -p "$WORK/nas/acl-parent"
+    setfacl -d -m u:nobody:rwx,o::rwx "$WORK/nas/acl-parent"
+    SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/acl-parent/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null
+    first="$(cd "$WORK/nas/acl-parent/log-forwarder" && stat -c '%a' . compose.yaml fluent-bit.yaml docker-meta.lua .env | tr '\n' ' ' | sed 's/ $//') $(getfacl -s -p "$WORK/nas/acl-parent/log-forwarder" "$WORK/nas/acl-parent/log-forwarder/"* "$WORK/nas/acl-parent/log-forwarder/.env" 2>/dev/null | grep -c '^# file' || true)"
+    check "ACL:上層有預設 ACL 時第一次部署也沒有額外 ACL" "755 644 644 644 600 0" "$first"
+else
+    echo "skip    ACL 測試(這台沒有可用的 setfacl/getfacl)"
+fi
+
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
 
