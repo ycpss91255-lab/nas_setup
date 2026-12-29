@@ -26,9 +26,14 @@ function Get-LabCa {
     $cert
 }
 
+function Assert-LabWindows {
+    param([int]$Build)
+    if ($Build -lt 22000) { throw '這個腳本只支援 Windows 11' }
+}
+
 function Select-LabAuthentication {
-    param([int]$Build, [string]$DriverText)
-    if ($Build -ge 22000 -and $DriverText -match 'WPA3-Enterprise\s+CCMP') { 'WPA3ENT' } else { 'WPA2' }
+    param([string]$DriverText)
+    if ($DriverText -match 'WPA3-Enterprise\s+CCMP') { 'WPA3ENT' } else { 'WPA2' }
 }
 
 function New-WlanProfileXml {
@@ -93,6 +98,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw '這個腳本只能在 Windows 執行' }
+Assert-LabWindows -Build ([Environment]::OSVersion.Version.Build)
 
 $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
 
@@ -117,7 +123,7 @@ if (-not $installed) { throw '沒有安裝 CA 憑證' }
 
 $auth = $Security
 if ($auth -eq 'Auto') {
-    $auth = Select-LabAuthentication -Build ([Environment]::OSVersion.Version.Build) -DriverText (netsh wlan show drivers | Out-String)
+    $auth = Select-LabAuthentication -DriverText (netsh wlan show drivers | Out-String)
 }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("$Ssid-" + [guid]::NewGuid() + '.xml')

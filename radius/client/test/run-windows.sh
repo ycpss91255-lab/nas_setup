@@ -5,7 +5,9 @@ IMAGE="nas-setup-test:24.04"
 docker build -q -t "$IMAGE" test >/dev/null
 WORK="$(mktemp -d "$PWD/radius/client/test/.work.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -v "$WORK:/kit" "$IMAGE" \
+as_me=(--user "$(id -u):$(id -g)")
+docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless && as_me=()
+docker run --rm --network none "${as_me[@]}" -v "$PWD:/repo:ro" -v "$WORK:/kit" "$IMAGE" \
     bash /repo/radius/client/build-kit.sh --ssid LabWiFi --ca /repo/radius/client/test/fixtures/test-ca.pem --out /kit >/dev/null
 docker run --rm -e WIFI_KIT=/kit -v "$PWD/radius/client:/client:ro" -v "$WORK:/kit:ro" mcr.microsoft.com/powershell:latest pwsh -NoProfile -Command '
 $ErrorActionPreference = "Stop"
