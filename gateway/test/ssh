@@ -13,7 +13,7 @@ case "${!#}" in
             *"systemd-run"*|*"jump-gateway.sh"*|*"corp_routes.py"*) echo OK ;;
             *) exit 2 ;;
         esac ;;
-    'ip -4 route show default dev eth0') echo "default via $gw dev eth0" ;;
+    'ip -4 route show default') echo "default via $gw dev eth0" ;;
     curl*) echo OK ;;
     'cat /etc/config/nm_dhcpd.conf') cat "$T/nm_dhcpd.conf" ;;
     'cat /etc/config/nm.conf') cat "$T/nm.conf" ;;

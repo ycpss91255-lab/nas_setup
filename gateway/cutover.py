@@ -459,7 +459,7 @@ def card_payload(cfg, card):
                 mask=card["subnet_mask"], mtu=card["mtu"], speed=card["speed"])
 
 
-def capture(cfg, backup):
+def capture(cfg, backup, fallback=False):
     name = cfg["DHCP_IF"]
     data = snapshot(cfg, backup)
     card = interface(data["nm.conf"], name)[0]
@@ -467,7 +467,7 @@ def capture(cfg, backup):
     old = interface(data["nm_dhcpd.conf"], name)[0]
     raw = data[f"dhcpd_{name}.conf"]
     router, default, maximum, hosts = runtime(raw)
-    check(router == old["option_routers"] and default == maximum == old["max_lease_time"],
+    check(fallback or (router == old["option_routers"] and default == maximum == old["max_lease_time"]),
           "現行 dhcpd 與設定檔不一致")
     return dict(card=card, dhcp=data["nm_dhcpd.conf"], runtime=raw, hosts=hosts)
 
@@ -548,7 +548,7 @@ def operate(cfg, config, action, dry_run, yes):
         check(tx["identity"] == identity, "交易目標與設定不符")
     elif back:
         print("警告：沒有交易快照，使用現況還原，無法推知原 DNS", file=sys.stderr)
-        tx = capture(cfg, backup)
+        tx = capture(cfg, backup, fallback=True)
         tx.update(fallback=True, identity=identity, progress=[])
     else:
         tx = capture(cfg, backup)
@@ -583,8 +583,8 @@ def operate(cfg, config, action, dry_run, yes):
             required = None
             if not back:
                 required = set(tx["baseline"]) | {cfg["TEST_HOST"]}
-                if cfg["TEST_HOST"] not in {host for _, host in rows}:
-                    rows.append(("TEST_HOST", cfg["TEST_HOST"]))
+            if cfg["TEST_HOST"] not in {host for _, host in rows}:
+                rows.append(("TEST_HOST", cfg["TEST_HOST"]))
             results = leases.batch(dict(cfg, GW=target), rows, step, back, required)
             check(leases.passed(results) and all(results.get(h) == "成功" for h in required or ()), "主機驗證失敗")
             if step == "verify":
@@ -672,7 +672,7 @@ def main():
                 rows.append(("TEST_HOST", test))
             results = leases.batch(cfg, rows, "verify")
             state = Path(cfg["BACKUP_DIR"]) / "current.json"
-            required = set(json.loads(state.read_text())["baseline"]) if state.exists() else set()
+            required = set(json.loads(state.read_text()).get("baseline", [])) if state.exists() else set()
             check(leases.passed(results) and all(results.get(h) == "成功" for h in required | {test}),
                   "主機驗證失敗")
             jump(cfg, "status")

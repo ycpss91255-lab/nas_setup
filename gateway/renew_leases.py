@@ -98,9 +98,10 @@ def batch(cfg, rows, action, offline=False, required=None):
             if renew:
                 ssh(cfg, host, ["sh", "-c", RENEW, "_", dev], True)
                 return "成功"
-            route = ssh(cfg, host, ["ip", "-4", "route", "show", "default", "dev", dev])
+            route = ssh(cfg, host, ["ip", "-4", "route", "show", "default"])
             expected = ["via", cfg["GW"], "dev", dev]
-            if not route or any(line.split()[1:5] != expected for line in route.splitlines()):
+            defaults = [line.split() for line in route.splitlines() if f" dev {dev} " in line + " "]
+            if not defaults or any(line[1:5] != expected for line in defaults):
                 return "失敗"
             probe = cfg["PROBE_IP"]
             path = ssh(cfg, host, ["ip", "-4", "route", "get", probe]).split()
