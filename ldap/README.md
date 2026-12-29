@@ -39,6 +39,7 @@
 - [fix-homes](#fix-homes)
 - [nas-nfs-access](#nas-nfs-access)
   - [根目錄 ACL](#根目錄-acl)
+- [nas-user-restrict](#nas-user-restrict)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
   - [已知限制](#已知限制-1)
@@ -657,6 +658,38 @@ QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本�
 - 密碼(base64)和驗證碼只寫進 700 暫存目錄裡的 600 檔案送出,送完就刪,不出現在 curl 的命令列;結束時用 `authLogout.cgi` 登出。
 - 限制:NAS 是自簽憑證,連線有加密但不驗證憑證(curl `-k`),同網段被冒充時密碼會外洩;session 編號會出現在 curl 的命令列,同一台電腦的其他使用者看得到。只在自己用的管理電腦執行。
 - 還原:備份檔裡的 `allowIp` 等欄位就是改之前的值,用 `add`/`remove` 改回,或在網頁上照著填。
+
+---
+
+# nas-user-restrict
+
+把一個 NAS 使用者的應用程式權限全部關閉(只留 LDAP 帳號給其他服務用,例如只用來連 Wi-Fi 的帳號),可選擇刪除他在 NAS 上的家目錄。在管理用電腦上執行,用 ssh 連到 NAS,在 NAS 上登入一次後用 `qcli_users` 修改,和網頁「控制台 → 權限 → 使用者 → 應用程式權限」全部取消是同一個設定。
+
+```sh
+bash ldap/nas-user-restrict.sh --nas <NAS 的 ssh 名稱> <使用者>
+bash ldap/nas-user-restrict.sh --nas <NAS 的 ssh 名稱> --remove-home <使用者>
+```
+
+| 參數 | 說明 |
+|---|---|
+| `--nas <名稱>` | NAS 的 ssh 設定名稱,必填 |
+| `--remove-home` | 列出 `/share/homes/<使用者>` 的內容,回答 `y` 才刪除 |
+| `-h`, `--help` | 顯示說明 |
+
+執行後在終端機依序輸入:
+
+```text
+NAS 帳號 [ycpss91255]:   直接按 Enter 用預設帳號
+NAS 密碼:                輸入時不顯示
+兩步驟驗證碼:             輸入時會顯示;帳號沒開兩步驟驗證就直接按 Enter
+```
+
+- 關閉的權限:AFP、FTP、SAMBA、WEBDAV、Qsync、Music Station、Multimedia Station、Photo Station、Download Station、Video Station、File Station。
+- 改完讀回來顯示,任何一項不是 0、讀不到或讀回是空的,都回傳失敗。可以重複執行。
+- 登入只做一次:密碼和驗證碼經 ssh 的標準輸入送到 NAS,在 NAS 上送給本機的登入服務,不出現在任何命令列。`qcli -l` 不支援兩步驟驗證碼,而且密碼要放在命令列,所以不用它登入;登入後把 session 帶給 `qcli_users`,結束時用 `qcli_admin -o` 登出。
+- `--remove-home`:要用和 ssh 相同的 NAS 帳號登入(`sudo` 只認 ssh 帳號的密碼),不同就在登入前停止。刪除用 `sudo -S`,密碼用剛輸入的那一組。家目錄不存在就說明後結束;家目錄是連結、或實際位置不在 `/share/homes` 底下時停止。
+- 使用者名稱只能用英數字 `.` `_` `-`,不能 `-` 開頭,也不能是 `.`、`..`。
+- 限制:session 編號會出現在 NAS 上 `qcli_users` 的命令列,NAS 上其他帳號在執行期間看得到。
 
 ---
 
