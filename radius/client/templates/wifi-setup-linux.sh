@@ -12,7 +12,7 @@ usage() {
   --name <名稱>      NetworkManager 連線名稱(預設 __WIFI_SSID__)
   --ifname <網卡>    只用這張無線網卡
   --ask-every-time   不存密碼，每次連線時詢問
-  --no-connect       只建立設定，不連線
+  --no-connect       只建立設定，不馬上連線(之後在訊號範圍內會自動連)
   --remove           刪除這個腳本建立的連線和 CA
 
 密碼只從鍵盤(或 stdin)讀，不放在指令參數。存在登入金鑰圈(GNOME Keyring / KWallet)。
@@ -23,10 +23,12 @@ SSID="__WIFI_SSID__"
 SERVER_NAME="__WIFI_SERVER_NAME__"
 OUTER_ID="anonymous"
 CA_SHA256="__WIFI_CA_SHA256__"
-CA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/lab-wifi"
-CA_FILE="$CA_DIR/wifi-ca.pem"
+STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/lab-wifi"
+CERT_DIR="$HOME/.cert"
+CA_FILE="$CERT_DIR/lab-wifi-ca.pem"
 
 die() { echo "錯誤:$*" >&2; exit 1; }
+unset PASSWORD stored
 
 ca_pem() {
     cat <<'PEM'
@@ -51,15 +53,17 @@ done
 [ "$(id -u)" != 0 ] || die "不要用 root 或 sudo 執行，用自己的帳號執行"
 command -v nmcli >/dev/null 2>&1 || die "找不到 nmcli,這台電腦要用 NetworkManager 管理網路"
 [[ "$CON_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "連線名稱只能有英數字、點、底線、減號"
-RECORD="$CA_DIR/$CON_NAME.uuid"
+RECORD="$STATE_DIR/$CON_NAME.uuid"
 
 current_uuid() { nmcli -g connection.uuid connection show "$CON_NAME" 2>/dev/null; }
 
 check_own() {
-    local uuid
-    uuid="$(current_uuid)" || { OWN_UUID=""; return 0; }
+    local uuid rc=0
+    uuid="$(current_uuid)" || rc=$?
+    if [ "$rc" = 10 ]; then OWN_UUID=""; return 0; fi
+    [ "$rc" = 0 ] || die "NetworkManager 沒有回應(nmcli 結束代碼 $rc),什麼都沒改"
     if [ ! -f "$RECORD" ] || [ "$(cat "$RECORD")" != "$uuid" ]; then
-        die "已經有一個叫「$CON_NAME」的連線，不是這個腳本建立的，不動它。請先自己刪掉，或用 --name 換名稱"
+        die "已經有一個叫「$CON_NAME」的連線，不是這個腳本建立的，不動它。要換成這個腳本的設定，先執行 nmcli connection delete '$CON_NAME' 再重跑;或用 --name 換名稱"
     fi
     OWN_UUID="$uuid"
 }
@@ -74,9 +78,9 @@ if [ "$REMOVE" = 1 ]; then
     check_own
     delete_own
     rm -f "$RECORD"
-    if ! compgen -G "$CA_DIR/*.uuid" >/dev/null; then
+    if ! compgen -G "$STATE_DIR/*.uuid" >/dev/null; then
         rm -f "$CA_FILE"
-        rmdir "$CA_DIR" 2>/dev/null || true
+        rmdir "$STATE_DIR" "$CERT_DIR" 2>/dev/null || true
     fi
     exit 0
 fi
@@ -110,16 +114,16 @@ fi
 
 check_own
 
-mkdir -p "$CA_DIR"
-case "$(stat -f -c %T "$CA_DIR" 2>/dev/null || true)" in
+case "$(stat -f -c %T "$HOME" 2>/dev/null || true)" in
     nfs*|cifs|smb*|ceph|afs|9p)
-        rmdir "$CA_DIR" 2>/dev/null || true
         die "家目錄在網路磁碟上,NetworkManager 讀不到這裡的 CA。請照連線說明手動設定(CA 放 /etc/ssl/wifi-radius-ca.pem)" ;;
 esac
+mkdir -p "$STATE_DIR" "$CERT_DIR"
 umask 022
 ca_pem > "$CA_FILE.tmp"
 [ "$(sha256sum "$CA_FILE.tmp" | cut -d' ' -f1)" = "$CA_SHA256" ] || { rm -f "$CA_FILE.tmp"; die "CA 憑證內容不對，腳本可能被改過，請重新下載"; }
 mv -f "$CA_FILE.tmp" "$CA_FILE"
+if command -v restorecon >/dev/null 2>&1; then restorecon -R "$CERT_DIR" >/dev/null 2>&1 || true; fi
 
 delete_own
 rm -f "$RECORD"
@@ -156,9 +160,9 @@ if [ "$ASK" = 0 ]; then
     trap 'rm -rf "$hist"' EXIT
     trap 'exit 130' INT TERM HUP
     printf 'set 802-1x.password %s\nsave persistent\nquit\n' "$PASSWORD" \
-        | XDG_CACHE_HOME="$hist" nmcli connection edit "$CON_NAME" >/dev/null 2>&1 || fail_new "密碼存不進金鑰圈，可改用 --ask-every-time"
+        | XDG_CACHE_HOME="$hist" nmcli connection edit uuid "$NEW_UUID" >/dev/null 2>&1 || fail_new "密碼存不進金鑰圈，可改用 --ask-every-time"
     rm -rf "$hist"
-    stored="$(nmcli -s -t -f 802-1x.password connection show "$CON_NAME" 2>/dev/null || true)"
+    stored="$(nmcli -s -t -f 802-1x.password connection show uuid "$NEW_UUID" 2>/dev/null || true)"
     stored="${stored#802-1x.password:}"
     [ "$stored" = "$PASSWORD" ] || { stored=""; fail_new "密碼沒有存進金鑰圈(沒有桌面登入或金鑰圈鎖著?),可改用 --ask-every-time"; }
     stored=""
@@ -166,7 +170,7 @@ if [ "$ASK" = 0 ]; then
 fi
 
 [ "$CONNECT" = 1 ] || exit 0
-up=(connection up "$CON_NAME")
+up=(connection up uuid "$NEW_UUID")
 [ -n "$IFNAME" ] && up+=(ifname "$IFNAME")
 if [ "$ASK" = 1 ]; then
     nmcli --ask "${up[@]}" || die "連線失敗"

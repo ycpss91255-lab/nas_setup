@@ -19,19 +19,22 @@ usage() {
 USAGE
 }
 
+die() { echo "錯誤:$*" >&2; exit 1; }
 SSID=""; CA=""; OUT=""; SERVER_NAME="radius.wifi.lan"; EXPECT=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --ssid) SSID="${2-}"; shift 2 ;;
-        --ca) CA="${2-}"; shift 2 ;;
-        --out) OUT="${2-}"; shift 2 ;;
-        --server-name) SERVER_NAME="${2-}"; shift 2 ;;
-        --expect-sha256) EXPECT="${2-}"; shift 2 ;;
+        --ssid|--ca|--out|--server-name|--expect-sha256) [ $# -ge 2 ] || die "$1 要接一個值" ;;
+    esac
+    case "$1" in
+        --ssid) SSID="$2"; shift 2 ;;
+        --ca) CA="$2"; shift 2 ;;
+        --out) OUT="$2"; shift 2 ;;
+        --server-name) SERVER_NAME="$2"; shift 2 ;;
+        --expect-sha256) EXPECT="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
 done
-die() { echo "錯誤:$*" >&2; exit 1; }
 [ -n "$SSID" ] && [ -n "$CA" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
 [[ "$SSID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]] || die "SSID 只能有英數字、點、底線、減號(1–32 字，英數字開頭)"
 [[ "$SSID" != *__* ]] || die "SSID 不能有連續兩個底線"

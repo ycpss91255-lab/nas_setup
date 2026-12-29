@@ -94,6 +94,24 @@ function New-WlanProfileXml {
 "@
 }
 
+function Install-LabProfile {
+    param([string[]]$Order, [string]$Dir)
+    $backup = Join-Path $Dir 'backup'
+    New-Item -ItemType Directory -Force -Path $backup | Out-Null
+    netsh wlan export profile name="$Ssid" folder="$backup" | Out-Null
+    $saved = @(Get-ChildItem -Path $backup -Filter '*.xml')
+    $xml = Join-Path $Dir 'lab-wifi.xml'
+    foreach ($a in $Order) {
+        [IO.File]::WriteAllText($xml, (New-WlanProfileXml -Authentication $a), [Text.UTF8Encoding]::new($false))
+        netsh wlan delete profile name="$Ssid" | Out-Null
+        netsh wlan add profile filename="$xml" user=current | Out-Host
+        if ($LASTEXITCODE -eq 0) { return $a }
+    }
+    netsh wlan delete profile name="$Ssid" | Out-Null
+    foreach ($f in $saved) { netsh wlan add profile filename="$($f.FullName)" user=current | Out-Null }
+    $null
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $ErrorActionPreference = 'Stop'
@@ -115,7 +133,7 @@ $cert = Get-LabCa
 $store.Open('ReadWrite')
 if (-not ($store.Certificates | Where-Object Thumbprint -eq $CaSha1)) {
     Write-Host '安裝 CA 憑證：跳出安全性警告時，確認指紋是 __WIFI_CA_SHA1_GROUPED__ 再按「是」'
-    $store.Add($cert)
+    try { $store.Add($cert) } catch { $store.Close(); throw '沒有安裝 CA 憑證(安全性警告按了「否」?),沒有加入 Wi-Fi 設定' }
 }
 $installed = [bool]($store.Certificates | Where-Object Thumbprint -eq $CaSha1)
 $store.Close()
@@ -126,23 +144,16 @@ if ($auth -eq 'Auto') {
     $auth = Select-LabAuthentication -DriverText (netsh wlan show drivers | Out-String)
 }
 
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ("$Ssid-" + [guid]::NewGuid() + '.xml')
-function Add-LabProfile([string]$a) {
-    [IO.File]::WriteAllText($tmp, (New-WlanProfileXml -Authentication $a), [Text.UTF8Encoding]::new($false))
-    netsh wlan delete profile name="$Ssid" | Out-Null
-    netsh wlan add profile filename="$tmp" user=current | Out-Host
-    $LASTEXITCODE -eq 0
-}
+$order = @($auth)
+if ($auth -eq 'WPA3ENT' -and $Security -eq 'Auto') { $order += 'WPA2' }
+$work = Join-Path ([IO.Path]::GetTempPath()) ("$Ssid-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    $ok = Add-LabProfile $auth
-    if (-not $ok -and $auth -eq 'WPA3ENT' -and $Security -eq 'Auto') {
-        $auth = 'WPA2'
-        $ok = Add-LabProfile $auth
-    }
+    $auth = Install-LabProfile -Order $order -Dir $work
 } finally {
-    Remove-Item -Force -ErrorAction SilentlyContinue $tmp
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $work
 }
-if (-not $ok) { throw '加入 Wi-Fi 設定失敗' }
+if (-not $auth) { throw '加入 Wi-Fi 設定失敗，原本同名的設定已放回' }
 Write-Host "已加入 $Ssid 的設定($auth)"
 
 if ($NoConnect) { exit 0 }
