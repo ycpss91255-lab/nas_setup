@@ -1,14 +1,14 @@
 # radius:Wi-Fi 用自己的 LDAP 帳號登入
 
-每個人連 Wi-Fi 時輸入自己的 LDAP 帳號密碼(WPA2-Enterprise),不再共用一組 Wi-Fi 密碼。
+每個人連 Wi-Fi 時輸入自己的 LDAP 帳號密碼(WPA2/WPA3-Enterprise),不再共用一組 Wi-Fi 密碼。
 
-- 帳號從 LDAP 刪掉、或移出 `lab-wifi` 群組，就連不上了。
+- 帳號從 LDAP 刪掉、或移出 Wi-Fi 群組(`WIFI_GROUP` 設定的 LDAP 群組)，就連不上了。
 - 驗證由 NAS 上的 FreeRADIUS 容器處理，它去問 NAS 的 LDAP。
 
-> **狀態**:原型，還沒部署([#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
+> **狀態**:已上線(2026-12-23 起，見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
 > - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
-> - 還沒測：真的路由器、真的手機和電腦。
+> - 已用 Linux 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
 給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
@@ -26,6 +26,8 @@
 - [2. NAS 端(網頁)](#2-nas-端網頁)
 - [3. 路由器(ASUS)](#3-路由器asus)
 - [4. 手機/電腦連線](#4-手機電腦連線)
+  - [Apple 描述檔](#apple-描述檔)
+  - [各系統實測狀態](#各系統實測狀態)
 - [5. 停用 MAC 白名單](#5-停用-mac-白名單)
 - [日常管理](#日常管理)
   - [看登入紀錄](#看登入紀錄)
@@ -43,9 +45,9 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 ## 限制
 
 - 登入方式只有 **EAP-TTLS + PAP**。
-  - PEAP(很多裝置的預設)需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不能用。
+  - PEAP-MSCHAPv2(很多裝置的預設)需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不能用。
   - 密碼在加密通道(TLS)裡傳送。
-  - iPhone、iPad、Mac 要裝描述檔才能用 PAP,見 [CONNECT.md](CONNECT.md#給管理員apple-描述檔的內容)。
+  - iPhone、iPad、Mac 要裝描述檔才能用 PAP,見 [Apple 描述檔](#apple-描述檔)。
 - **帳號大小寫要和 LDAP 一樣**。大小寫不同的帳號會被拒絕(測試用的 OpenLDAP 和 NAS 的 LDAP 都實測過，容器紀錄是 `Invalid user`)。
 - 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
 - **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
@@ -81,7 +83,9 @@ bash make-certs.sh --out ~/wifi-radius-certs
 
 ### LDAP 群組
 
-NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi 的人加進去。
+NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi 的人加進去。
+
+群組名稱由 compose 環境變數 `WIFI_GROUP` 設定，建立的群組名稱要和它一樣。下面說的「Wi-Fi 群組」都是指這個群組。
 
 **Wi-Fi 群組只給無線登入，不會開放任何主機登入。**
 
@@ -159,7 +163,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 
 | 欄位 | 值 |
 |---|---|
-| 驗證方式 | WPA2-Enterprise(或 WPA2/WPA3-Enterprise) |
+| 驗證方式 | 2.4G、5G 選 WPA2/WPA3-Enterprise;6G 只能選 WPA3-Enterprise |
 | RADIUS 伺服器 IP | NAS 的 IP |
 | 埠 | 1812 |
 | 連線密碼 | 跟 `secrets/radius_secret` 一樣 |
@@ -183,10 +187,53 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | 網域(伺服器名稱) | **一定要填** `radius.wifi.lan`(`make-certs.sh --name` 設的名稱) |
 
 - **不可以選「不驗證憑證」或「首次使用時信任」**。Wi-Fi 和登入機器是同一組密碼，不驗證就可能把密碼交給假的 Wi-Fi。
-- **匿名身分填 `anonymous`**。不填的話，帳號會以明文出現在無線訊號裡，附近的人都收得到。這個帳號也用來登入機器，知道帳號就能開始猜密碼。
+- **匿名身分填 `anonymous`**。不填的話，帳號可能會以明文送出，附近的人可能收得到。這個帳號也用來登入機器，知道帳號就能開始猜密碼。
   - 代價是憑證出錯時，紀錄只看得到 `anonymous`。改用裝置的 MAC 找人:紀錄同一行的 `cli` 後面就是 MAC。
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
+- 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 CONNECT.md,換 CA 時要一起改。
+- 給使用者的說明不寫 MAC 白名單步驟，連不上就找管理員。
+- Windows 11 要先用 `certutil` 匯入 CA:只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
+
+### Apple 描述檔
+
+iPhone、iPad、Mac 在 Wi-Fi 畫面直接設定 TTLS 時，內部驗證預設是 MSCHAPv2,會被拒絕，只能用描述檔改成 PAP。描述檔還沒做，做好後放在使用者拿得到的地方。
+
+用 Mac 的 Apple Configurator 建立，內含兩個項目：憑證(`ca.pem`)和 Wi-Fi。
+
+Wi-Fi 項目裡的 `EAPClientConfiguration`:
+
+| 鍵 | 值 | 作用 |
+|---|---|---|
+| `AcceptEAPTypes` | 陣列 `[21]` | 只用 TTLS |
+| `TTLSInnerAuthentication` | `PAP` | 預設是 `MSCHAPv2`,一定要改 |
+| `TLSTrustedServerNames` | 陣列 `[radius.wifi.lan]` | 只信任這個名稱 |
+| `PayloadCertificateAnchorUUID` | 陣列，放同一份描述檔裡 CA 憑證項目的 UUID | 只信任這張 CA |
+| `OuterIdentity` | `anonymous` | 帳號不會以明文出現在無線訊號裡 |
+| `UserName`、`UserPassword` | 不要填 | 連線時由使用者自己輸入 |
+
+- 設了 `TLSTrustedServerNames` 後，憑證不符會直接失敗，不會問使用者要不要信任。
+- 不要加 `TLSAllowTrustExceptions`。
+- 同一份描述檔可以給所有人用。裡面沒有帳號密碼，但有 SSID,不要放進公開的 repo。
+- Wi-Fi 項目裡關閉私人 Wi-Fi 位址(路由器有 MAC 白名單時)。
+
+參考:[EAPClientConfiguration](https://developer.apple.com/documentation/devicemanagement/wifi/eapclientconfiguration-data.dictionary)、[iPhone 安裝描述檔](https://support.apple.com/guide/iphone/iph6c493b19/ios)、[Mac 安裝描述檔](https://support.apple.com/guide/mac-help/mh35561/mac)。
+
+### 各系統實測狀態
+
+| 系統 | 狀態 |
+|---|---|
+| Linux | 2026-12-23 實際連線成功 |
+| Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:`nmcli connection delete lab-wifi` |
+| Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
+| Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
+
+CONNECT.md 各系統步驟的參考:
+
+- Android:[安裝憑證、「不驗證」選項已移除](https://support.google.com/pixelphone/answer/2844832?hl=en)、[首次使用時信任](https://source.android.com/docs/core/connect/wifi-tofu)
+- Windows:[用 Settings 新增 802.1X 網路](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/configure-eap-profiles)、[EAP-TTLS 各選項說明](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/network-access)
+- Linux:[NetworkManager 802-1x 設定](https://networkmanager.dev/docs/api/latest/settings-802-1x.html)
 
 ## 5. 停用 MAC 白名單
 
@@ -208,10 +255,10 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 
 ## 日常管理
 
-- **新增人**:LDAP 網頁把他加進 `lab-wifi`。
-- **停用人**:移出 `lab-wifi` 或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
+- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組。
+- **停用人**:移出 Wi-Fi 群組或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
-- **換路由器**:新的路由器要支援 WPA2-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
+- **換路由器**:新的路由器要支援 WPA2/WPA3-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
 - **改設定**:在 File Station 改 `wifi-radius` 裡的檔案，然後重新啟動容器。
 
 ### 看登入紀錄
@@ -343,7 +390,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
    - 白名單已關閉的話，要不要重新打開一起決定。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
-4. LDAP 群組 `lab-wifi` 可以留著，也可以刪掉。
+4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。
 
 ## 用戶端一鍵設定檔
 
@@ -451,7 +498,7 @@ bash wifi-setup-linux.sh --remove
 | `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
 | `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
-| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `lab-wifi`;組出送到 Syslog 的登入紀錄 |
+| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |
 | `conf/mods/wifi_syslog` | 每次登入結果呼叫 `wifi-log.sh`,不等結果，送不出去也不影響登入 |
 | `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
