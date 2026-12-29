@@ -68,6 +68,7 @@ logout_now() { logout || echo "警告：登出時沒有收到回應，登入狀�
 
 cleanup() {
     local rc="$1"
+    trap '' INT TERM
     if [ "$LOGGED_IN" -eq 1 ]; then logout || true; fi
     if [ "$CHANGED" -eq 1 ] && [ "$rc" -ne 0 ]; then
         echo "提醒：交換器已回應 SUCCESS,密碼應該已經是新的。不要用舊密碼重跑 change;等幾分鐘後用 check 試新密碼一次" >&2
@@ -104,7 +105,7 @@ parse() {
 read_file() {
     local f="$1" v n
     [ -f "$f" ] && [ -r "$f" ] || die "讀不到密碼檔:$f" 2
-    case "$(stat -c %a "$f")" in 600|400) ;; *) die "密碼檔的權限要是 600 或 400(chmod 600 $f)" 2 ;; esac
+    case "$(stat -c %a -- "$f")" in 600|400) ;; *) die "密碼檔的權限要是 600 或 400(chmod 600 $f)" 2 ;; esac
     n="$(wc -c < "$f")"
     { v="$(cat -- "$f"; printf x)"; } 2>/dev/null
     v="${v%x}"
@@ -119,6 +120,8 @@ open_tty() {
     { exec 3<"$TTY"; } 2>/dev/null || die "沒有終端機可以輸入密碼，請改用密碼檔" 2
     TTY_OPEN=1
 }
+
+close_tty() { if [ "$TTY_OPEN" -eq 1 ]; then exec 3<&-; TTY_OPEN=0; fi; }
 
 ask() {
     local v
@@ -180,7 +183,7 @@ login() {
     http /dashboard.cgi > "$WORK/dash" || die "登入後讀不到交換器的頁面，不確定有沒有登入成功"
     if [ -n "$(page_hash < "$WORK/dash")" ]; then return 0; fi
     LOGGED_IN=0
-    LOGIN_ERR="$(printf '%s' "$resp" | tr '\n' ' ' | grep -o "pwdErrStyle['\"]>[^<]*" | head -n1 | sed "s/^pwdErrStyle['\"]>//" | tr -cd '[:print:]' | cut -c1-120 || true)"
+    LOGIN_ERR="$(printf '%s' "$resp" | tr '\n' ' ' | grep -o "pwdErrStyle['\"][^>]*>[^<]*" | head -n1 | sed "s/^pwdErrStyle['\"][^>]*>//" | tr -cd '[:print:]' | cut -c1-120 || true)"
     [ -n "$LOGIN_ERR" ] || LOGIN_ERR="沒有拿到登入後的頁面"
     case "$LOGIN_ERR" in
         *"maximum number of sessions"*|*"temporarily locked"*) return 4 ;;
@@ -200,6 +203,7 @@ show_ports() {
 do_check() {
     local pw
     if [ -n "$PW_FILE" ]; then pw="$(read_file "$PW_FILE")"; else open_tty; pw="$(ask "密碼:")"; fi
+    close_tty
     valid_old "$pw" || die "密碼要是 1 到 20 個可見的英數字或符號" 2
     log "登入 $HOST"
     login "$pw" || login_fail "登入失敗" $?
@@ -218,6 +222,7 @@ do_change() {
         again="$(ask "再輸入一次新密碼:")"
         [ "$new" = "$again" ] || die "兩次輸入的新密碼不一樣" 2
     fi
+    close_tty
     valid_old "$old" || die "舊密碼要是 1 到 20 個可見的英數字或符號" 2
     valid_new "$new" || die "新密碼不合交換器的規則:8 到 20 個字元，至少各一個大寫、小寫、數字，符號只能用 !@#\$%^&*()(請看 --help)" 2
     [ "$old" != "$new" ] || die "新密碼和舊密碼一樣" 2
