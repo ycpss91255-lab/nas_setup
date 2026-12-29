@@ -11,23 +11,22 @@
 
 ## 一鍵設定
 
-1. 在這個資料夾按右鍵 →「在終端機中開啟」。用 `wifi-setup-linux.sh` 建立連線（不要加 sudo；會問 LDAP 帳號和密碼）：
+在這個資料夾按右鍵 →「在終端機中開啟」。以下指令擇一執行，不要加 sudo。第一個指令預設顯示英文，第二個指令顯示繁體中文。
 
 ```sh
 bash wifi-setup-linux.sh
 ```
 
-2. 改用裝置本身的 MAC，再重新連線：
-
 ```sh
-nmcli connection modify 'YOUR_SSID' 802-11-wireless.cloned-mac-address permanent
-nmcli --ask connection up 'YOUR_SSID'
+bash wifi-setup-linux.sh --lang zh
 ```
+
+有多張無線網卡時，請依腳本列出的編號選永久 MAC 已登記的那張。依提示輸入 LDAP 帳號和密碼。若顯示連線失敗，請依提示修正後重跑腳本，不要手動連線。
 
 ## 圖形介面設定
 
-1. 一鍵設定失敗時，打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。`YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。
-2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填，按「連線」。
+1. 無法使用一鍵設定時，打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。`YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。
+2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填。GNOME 要先按「連線」存檔，齒輪才會出現。
 
 | 欄位 | 填 |
 |---|---|
@@ -42,7 +41,7 @@ nmcli --ask connection up 'YOUR_SSID'
 
 ![在首次連線的驗證視窗填寫設定](images/01a-connect.png)
 
-3. 回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。
+3. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。
 
 ![點選 Wi-Fi 網路旁的齒輪](images/00-wifi-list.png)
 
@@ -76,5 +75,5 @@ nmcli --ask connection up lab-wifi
 
 ## 連不上
 
-- 確認裝置已登記、「複製的 MAC 位址」是「永久」。
-- 一直要密碼：在 Wi-Fi 設定忘記這個網路，重做一次。還是不行就找實驗室管理員。
+- 確認裝置已登記。一直要密碼時，先確認「複製的 MAC 位址」是「永久」，再重新連線。
+- 手動設定填錯時，才到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉重設。用一鍵設定的話，直接重跑腳本。還是不行就找實驗室管理員。
