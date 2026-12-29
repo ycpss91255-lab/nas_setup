@@ -2,8 +2,11 @@
 
 新機器加入實驗室時要做的每一步，都有一支可以單獨執行、可以重複執行的腳本。`onboard.sh` 從管理用電腦一個指令依序做完全部步驟，最後印出驗證結果。
 
+從頭到尾的操作順序(IP 與名稱、NFS 允許名單、docker、Zabbix、舊帳號、紀錄)看 [新機器上線手冊](RUNBOOK.md)。
+
 ## 目錄
 
+- [新機器上線手冊](RUNBOOK.md)
 - [步驟與腳本](#步驟與腳本)
 - [一鍵上線](#一鍵上線)
 - [設定檔](#設定檔)
@@ -12,6 +15,7 @@
 - [單獨執行某一步](#單獨執行某一步)
 - [驗證](#驗證)
   - [多台主機一致性稽核](#多台主機一致性稽核)
+- [依 CSV 對齊登入與 sudo 權限](#依-csv-對齊登入與-sudo-權限)
 - [還沒有腳本的步驟](#還沒有腳本的步驟)
 - [測試](#測試)
 
@@ -27,7 +31,7 @@
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
-| `folders` | NAS 資料夾 | [`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
+| `folders` | NAS 資料夾;遠端模式先在管理用電腦把目標 IP 加進 NAS 的 NFS 允許名單 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `docker` | LDAP 帳號能不能用 docker(依類別安裝或移除) | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
@@ -45,7 +49,7 @@
 
 先做:
 
-1. NAS 網頁:DHCP 保留位址、DNS 名稱、`homes`、`lab-share`、`public-share` 的 NFS 主機存取加上新機器的 IP(一台一台列，不要開放整個網段)。
+1. NAS 網頁:DHCP 保留位址、DNS 名稱。NFS 主機存取不用手動加(見下面的 `folders`,一台一台列 IP,不開放整個網段)。
 2. 新機器接上實驗室網路，拿到 NAS 發的 IP,能用 SSH 登入。
 3. 複製設定檔，填入實際的值(這個檔案不進 repo):
 
@@ -62,7 +66,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 
 - 先用 `--login` 的帳號做到 `admin`,管理帳號建好後設定它的密碼(sudo 與主控台登入用),其餘步驟改用管理帳號的 key 登入。
 - 已經有管理帳號的機器不用加 `--login`。
-- 密碼都不放在命令列:SSH 與 sudo 的密碼由它們自己問;LDAP 查詢帳號的密碼在 `ldap` 那一步當場輸入，或用 `--bind-pw-file <檔案>`(權限 600)。
+- 密碼都不放在命令列:SSH 與 sudo 的密碼由它們自己問;LDAP 查詢帳號的密碼在 `ldap` 那一步當場輸入，或用 `--bind-pw-file <檔案>`(權限 600)。NAS 管理員的密碼在 `folders` 之前當場輸入，或用 `--nas-pw-file <檔案>`(權限 600)。
 - 腳本複製到目標機器的暫存目錄執行，結束時刪除。不會複製 `onboard.conf` 以外的私有檔(`*.pw`、備份檔);密碼檔只送到要做 `ldap` 的那一段，權限要是 600。
 - 這次 SSH 連線如果是走 tailscale(`100.64.0.0/10`、`fd7a:115c:a1e0::/48` 或 `tailscale0` 網卡),而且要做 `tailscale` 這一步，直接停止：移除 tailscale 時會斷線。請從實驗室網段直接連，或加 `--skip tailscale`。不做這一步時只顯示警告。
 - 先看會做什麼:加 `--dry-run`。
@@ -75,6 +79,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `--from <步驟>` | 從這一步開始 |
 | `--until <步驟>` | 做到這一步為止 |
 | `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步) |
+| `--nas-pw-file <檔案>` | NAS 管理員(`NAS_NFS_ADMIN`)的密碼檔,權限 600 |
 
 ## 設定檔
 
@@ -86,7 +91,8 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `NAS_SSH` | 登入 NAS 的 ssh 名稱(要能執行 docker 的管理員帳號);`onboard.sh` 不用,`ldap/init-nas-home.sh` 用 |
 | `LDAP_DOMAIN` | LDAP 網域 |
 | `SCAN_USER` | LDAP 查詢帳號,預設 `ldap-reader` |
-| `TLS_REQCERT` | 交給 `install-sssd-ldap.sh --tls-reqcert` |
+| `TLS_REQCERT` | 交給 `install-sssd-ldap.sh --tls-reqcert`;有 `LDAP_CA` 時要是 `hard` 或 `demand` |
+| `LDAP_CA` | LDAP CA 憑證(管理用電腦上的路徑)。有設時 `ldapca` 步驟把 CA 裝到目標機器並改成驗證 NAS 憑證,`ldap`、`verify` 也會帶入。見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca) |
 | `SUBNET` | 實驗室網段，管理帳號只接受這個網段的 SSH |
 | `ADMIN_USER`、`ADMIN_UID` | 本機管理帳號與 UID(5000 以上，沒給就用第一個沒被用的) |
 | `ADMIN_PUBKEY` | 管理員的公鑰檔(管理用電腦上的路徑) |
@@ -95,6 +101,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛;兩個都是 `none` 時不安裝，原本有設定就移除 |
 | `SKIP` | 所有機器都跳過的步驟 |
 | `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號(可省略) |
+| `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
 | `WIFI_GROUP` | Wi-Fi 用的 LDAP 群組，預設 `lab-wifi`(和 `radius/compose.yaml` 一樣)。只給無線登入，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `EVERYONE_GROUP` | 所有 LDAP 帳號都有的群組，預設 `Domain Users`(NAS 新帳號自動加入)。只在 Wi-Fi 群組的人也有它，所以類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `CLASS_<類別>_*` | 見下一節 |
@@ -121,7 +128,16 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 只有管理者 | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
 
-`jump` 類別不動防火牆;腳本裡沒有任何一步會改防火牆。
+`onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
+
+```bash
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf --dry-run
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf
+sudo bash jump/split-routing.sh check --config jump/split-routing.conf
+sudo bash jump/split-routing.sh confirm
+```
+
+它會改路由與 DNS,有自動還原計時器,所以不放進 `onboard.sh` 的步驟;要在能直接操作跳板機(不經上行或公司側)的地方執行。
 
 ## 轉換已經上線的機器
 
@@ -133,6 +149,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf --host <跳板機> --class
 
 - `ldap`:用新的群組重新設定 sssd,不在 `CLASS_jump_ALLOW` 的人之後不能登入。
 - `docker`:`CLASS_jump_DOCKER=remove` 時，有 docker 權限設定就移除，沒有就不做。
+- `folders`:遠端模式在執行目標機器的步驟之前,先在管理用電腦執行 `ldap/nas-nfs-access.sh add`,把這次 SSH 連到的目標 IP(`SSH_CONNECTION`)加進 NAS 的 NFS 允許名單,只加這個類別要掛的資料夾(`PERSONAL`、`SHARED` 冒號前的名稱),已經在名單裡就不改。IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6 連線),提示改用實驗室網段連線或手動執行。需要設定檔的 `NAS_NFS_ADMIN`(NAS 管理員帳號),密碼當場輸入或用 `--nas-pw-file <檔案>`(600);沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。分兩段登入時只在含 `folders` 的那一段之前做一次;`here` 模式、跳過 `folders`、類別不掛 NAS 資料夾時都不做。NFS 允許名單改失敗就停止,`folders` 和之後的步驟都不做(分兩段登入時，第一段的 `hostname`、`admin` 已經做了),修好後加 `--from folders` 重跑。`--nas-pw-file` 不能放在 repo 裡(會被打包送到目標機器)。帳號開了兩步驟驗證時，會在終端機問驗證碼，每次重跑都會問。
 - `folders`:`install-nas-folders.sh` 重跑時會保留原本的資料夾，所以 `CLASS_jump_SHARED=none` 而這台原本有共用資料夾時，先執行 `remove-nas-folders.sh here` 拿掉全部 NAS 資料夾設定，再只裝個人資料夾。NAS 上的資料不受影響。
 - 只想套用部分步驟時用 `--from`、`--until`、`--skip`,例如 `--from ldap --until docker`。
 
@@ -156,6 +173,8 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 ```
 
 詳細參數看各腳本的 `--help`。
+
+跳板機(`jump` 類別)另有 [`../jump/split-routing.sh`](../jump/split-routing.sh)(`here`/`check`/`remove`/`confirm`),說明在 [`../jump/README.md`](../jump/README.md)。
 
 `admin-account.sh`:
 
@@ -230,7 +249,7 @@ bash onboard/admin-password.sh check --host host-a --user admin-user --key ~/.ss
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker 權限符合類別
-- syslog 送出一筆 `onboard-verify` 的測試訊息(要到 NAS 確認收到)
+- syslog 送出一筆 `onboard-verify` 的測試訊息(用 `auth.notice`,在轉送到 NAS 的範圍內;要到 NAS 確認收到)
 - node-exporter 的 9100、GPU exporter 的 9835(Jetson 9101)有回應
 - 安全檢查(`verify.sh audit`):
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -279,6 +298,90 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet 192.0.2.0/24   #
 - 目前的限制:
   - 不讀類別的 `CLASS_<類別>_SKIP`、`SHARED=none`、`GPU`:跳過 monitor 的類別也會列出 9100 沒有在聽;GPU exporter 的埠只列在總表，不判斷
   - systemd-timesyncd 用 `timedatectl show-timesync` 的 `ServerName`,還沒連上伺服器時是空的(列為沒有校時來源),也看不到備用來源;要細查用 `verify.sh` 或 `time-sync.sh check`
+## 依 CSV 對齊登入與 sudo 權限
+
+`access-sync.sh` 以一份主機權限表(Notion 資料庫匯出的 CSV)為準，比對每台「誰可以登入、誰可以 sudo」,有偏差時改成和表一樣。表裡寫的是角色，角色對應到哪些 LDAP 群組寫在另一個對照檔。實際的表和對照檔含主機名稱與群組名稱，放私有 repo,不放這裡。
+
+```bash
+bash onboard/access-sync.sh desired --csv hosts.csv --roles roles.conf
+bash onboard/access-sync.sh check   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw
+bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a --dry-run
+bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a
+```
+
+- `desired`:不連線，印出表換算後每台的登入群組、sudo 群組、保留的本機帳號
+- `check`:逐台用 ssh 登入，以 sudo 執行唯讀的收集腳本，印出偏差。結束碼 `0` 沒有偏差、`2` 有偏差、`3` 有主機連不上或收集失敗
+  - 腳本從 stdin 送過去，不在主機留檔;sudo 紀錄只有一行短命令
+  - 有密碼檔時 stdin 第一行是密碼(`sudo -S -k`,不用快取的認證),接著一行分隔記號，再來才是腳本;sudo 沒有讀走密碼(例如 NOPASSWD)時分隔記號對不上，目標不執行任何東西
+  - ssh 用 `StrictHostKeyChecking=yes`,不接受沒見過的主機金鑰
+- `apply`:一定要用 `--hosts` 指定主機。只改兩個地方，作法和 onboard 的 ldap 步驟相同:
+  - sssd.conf 的 `simple_allow_groups`(只改這一行;沒有這一行時補在 `access_provider` 後面;檔案原本的擁有者、群組、權限不變),之後重新啟動 sssd
+  - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`,同目錄暫存檔再 `mv` 換上);表裡沒有 sudo 角色時移除這個檔
+- `apply` 的安全措施:
+  - 每次修改都備份到 `/var/lib/onboard-access/<時間>-<pid>/`,同時產生 `restore.sh`;同一台主機同時只能有一個 apply(`flock`)
+  - 修改前用 `systemd-run` 排定逾時自動還原(預設 300 秒,`--rollback-after` 調整,0 = 不排定);驗證通過才取消。管理用電腦斷線或 sudo 被改壞時，主機自己會還原
+  - `sssctl config-check`:修改前後都跑，只擋修改後新增的問題(onboard 寫的 `config_file_version` 在新版 sssd 本來就有警告);沒有產生驗證結果時不修改
+  - 修改途中任何一步失敗，目標上的腳本立刻執行 `restore.sh`,回報「已還原」「沒有被修改」「還原也失敗」或「狀態不明」
+  - 重新啟動 sssd 後確認 sssd 在執行、表裡每個群組都查得到(`getent group`)
+  - 用一條保留的連線修改，改完另開新連線確認登入帳號仍可登入與 sudo,再收集一次確認和表一致;失敗就用保留的連線還原，保留的連線也不能用時由逾時自動還原處理
+  - 每次修改與還原用 `logger`(tag `onboard-access`)記錄，經 syslog 送到 NAS
+  - 重跑時沒有偏差就不修改、不備份、不重新啟動
+  - 結束碼 `0` 完成、`2` 還有要手動處理的偏差、`3` 有主機連不上、`1` 修改失敗(看訊息是已還原或狀態不明)
+- 連線選項:`--login`、`--identity`、`--ssh-opt`(不能改 Control*、RequestTTY、BatchMode)、`--sudo-pw-file`(600 或 400 的檔案;沒給就用 `sudo -n`)
+- 管理用電腦需要 Linux、bash 4 以上、GNU coreutils、python3
+
+### 只列出、不自動修正的偏差
+
+以下由 onboard 其他步驟或人工決定，`apply` 不動，只列為「要手動處理」:
+
+- 沒有 sssd 設定、sssd 有不只一個 `[domain/...]`、`/etc/sssd/conf.d/*.conf` 有登入相關設定或另外的 `[domain/...]`
+- sssd 的 `access_provider` 不是 `simple`、有 `simple_allow_users` / `simple_deny_*`、同一個 domain 寫了不只一次 `access_provider` 或 `simple_*`(sssd 以最後一行為準，工具也照這個讀);有重複或 conf.d 覆寫時，登入群組和表不同也不自動修改
+- `90-ldap-groups` 以外的 sudoers 規則(`/etc/sudoers` 內建的 `root`、`%sudo`、`%admin` 除外;檔名有 `.` 或結尾 `~` 的檔案 sudo 不會讀，不算;`#1001`、`%#1001` 這類數字 UID/GID 規則、跨行規則都算;註解行尾的 `\` 不會接到下一行)、`/etc/sudoers.d` 以外的 include、任何 `NOPASSWD` 或 `Defaults ... !authenticate`(在 `90-ldap-groups` 裡的由 `apply` 重寫清掉);`/etc/sudoers` 沒有 `@includedir /etc/sudoers.d`
+- 本機 `sudo`/`admin`/`wheel`/`docker`/`lxd` 群組的成員(含主要群組是這些群組的帳號)不是管理帳號也沒標保留;LDAP 有和這些群組同名的群組
+- 可登入的本機帳號(uid ≥ 1000,shell 不是 nologin/false)不是管理帳號也沒標保留;`apply` 不刪帳號
+- 表裡標了保留，主機上卻沒有這個帳號或不能登入
+- sshd 對一般帳號、從管理用電腦的位址實際生效(`sshd -T -C`,每個項目各一行也會合併)的 `AllowGroups`、`AllowUsers`、`DenyGroups`、`DenyUsers`(`root` 除外)擋掉或多放了表裡的群組;讀不到 sshd 有效設定也列出
+- sshd 設定裡只套用在部分帳號或群組的 `Match` 區塊(關鍵字不分大小寫;只有 `Match User <管理帳號>` 本身除外，沒在角色對照檔宣告的都算):工具用一個不存在的探測帳號評估，看不到這些區塊的效果;`AllowGroups`/`DenyGroups` 有 `*`、`?` 萬用字元
+
+### 限制
+
+- 不檢查 PAM:account 堆疊裡 `pam_sss` 前面的 `sufficient` / `pam_permit`、`pam_access` 都可能改變誰能登入，要另外確認
+- sshd 的有效設定只代表「從管理用電腦的位址」連線時的結果，其他位址才會套用的 `Match Address` 看不到
+- `apply` 的驗證用登入帳號(本機管理帳號)另開連線，只保證管理帳號沒被鎖在外面;它不經過 sssd 與 `90-ldap-groups`。「允許的角色能登入、其他角色被拒」要另外用實際帳號測
+- 逾時自動還原只在修改真的開始前才排定;`restore.sh` 和 apply 共用同一把鎖，先比對檔案是不是這次 apply 寫的，之後又被改過、或這次刪掉的檔案又被建立，就不還原;還有沒結束的逾時自動還原時，不開始新的 apply;確認(commit)也拿同一把鎖並留下標記，確認後才觸發的逾時還原不會改回，逾時還原已經執行過就不會回報確認
+- `sssd.conf` 是符號連結時不修改(`check` 就列為手動)
+- 目標沒有 `sssctl` 時無法驗證 sssd 設定，要改登入群組的 `apply` 會失敗並還原
+- 只掃 `sshd_config` 與 `sshd_config.d/*.conf` 的 `Match`,另外 `Include` 的路徑看不到
+- `SSHD_MATCH` 宣告要和主機上的寫法一致：只有開頭的 `Match`、空白多寡與行尾空白不影響，條件關鍵字(`User`、`Group`、`Address`)大小寫不同會被列為未宣告
+- sudoers 行尾註解(規則後面的 `#`)裡的 `\` 仍會被當成接續下一行
+- apply 寫入後、還沒確認前，若有別的程式重建被刪除或改過的檔案，逾時自動還原可能覆蓋它
+
+### CSV 欄位(Notion 資料庫屬性)
+
+| 欄位 | Notion 屬性類型 | 必要 | 說明 |
+|---|---|---|---|
+| `主機` | 標題(Title) | 是 | 主機名稱(可以是 FQDN),也是 ssh 連線名稱 |
+| `允許登入` | 多選(Multi-select) | 是 | 可登入的角色，不能空白 |
+| `sudo` | 多選(Multi-select) | 是(可空白) | 可 sudo 的角色，必須也在 `允許登入` 裡 |
+| `保留本機帳號` | 文字或多選 | 否 | 要保留的本機帳號(例如廠商帳號),逗號分隔 |
+| `納管` | 核取方塊(Checkbox) | 否 | `No` 的主機略過(例如還沒上線);有這欄時每列都要是 Yes 或 No |
+| `備註` 等其他欄位 | 任意 | 否 | 不讀 |
+
+解析方式(以 Python `csv` 讀，不依賴欄位順序):
+
+- 檔頭可以有 UTF-8 BOM,換行可以是 CRLF;儲存格前後的空白(含不換行空白、全形空白)會去掉，中間連續空白當成一個
+- 多選的值是同一格內以逗號分隔(`管理者, 一般使用者`),所以角色名稱不能含逗號
+- 核取方塊接受 `Yes`/`No`(也接受 `true`/`false`、`1`/`0`)
+- 欄位名稱比對不分大小寫;引號內的逗號與換行(例如備註)照 CSV 規則處理
+- 整列空白的列略過;Notion 匯出的格式細節沒有對照官方文件確認，以上是寬鬆處理
+
+以下情況直接報錯，不連任何主機:缺少必要欄位、檔頭欄位重複、資料列欄位數和檔頭不同、引號沒有成對、主機重複、`允許登入` 空白(sssd simple 規則清單空白等於所有人都能登入)、不認得的角色、sudo 角色不在 `允許登入`、角色對應到 Wi-Fi 群組或所有帳號都有的群組。
+
+### 角色對照檔
+
+格式見 [`access-roles.conf.example`](access-roles.conf.example):每行 `角色=LDAP 群組[,LDAP 群組]`,一個角色可以對應多個群組(例如群組改名的過渡期新舊並列)。角色名稱不能有逗號，同一個角色或設定不能寫兩次。`ADMIN_USER`(必要)、`WIFI_GROUP`、`EVERYONE_GROUP`(可以逗號分隔多個)是保留名稱，分別是每台共用的本機管理帳號(不算偏差)、Wi-Fi 專用群組與所有帳號都有的群組(不能放進登入或 sudo)。
+
+刻意的 sshd `Match` 區塊(例如跳板主機讓某些群組只能轉送、不能開 shell)用 `SSHD_MATCH:<主機>=<Match 那一行>` 宣告，一台可以寫多行。`check` 把宣告過的區塊列為「已知」,不算偏差;宣告了但主機上找不到，算偏差。比對的是 `Match` 那一行本身(連續空白當成一個),區塊內容不比對。主機要在 CSV 裡。
 
 ## 還沒有腳本的步驟
 

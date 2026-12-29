@@ -19,6 +19,13 @@
   - [清除已刪除的 LDAP 使用者](#清除已刪除的-ldap-使用者)
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
+    - [離線登入期限](#離線登入期限)
+- [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
+  - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
+  - [NAS 匯入](#nas-匯入)
+  - [主機改成驗證](#主機改成驗證)
+  - [換發與到期](#換發與到期)
+  - [讓瀏覽器信任實驗室 CA](#讓瀏覽器信任實驗室-ca)
 - [install-nas-folders](#install-nas-folders)
   - [三層資料夾](#三層資料夾)
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
@@ -28,11 +35,14 @@
   - [併入 LDAP(`--merge-to-ldap`)](#併入-ldap--merge-to-ldap)
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
+- [ldap-user](#ldap-user)
 - [fix-homes](#fix-homes)
+- [nas-nfs-access](#nas-nfs-access)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
   - [已知限制](#已知限制-1)
   - [移除](#移除-2)
+- [sssd-reconnect](#sssd-reconnect)
 
 ## 用法:在你自己的電腦上執行,不帶參數
 
@@ -190,12 +200,134 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 
 | 項目 | 說明 |
 |---|---|
-| 憑證不驗證 | NAS 憑證是自簽、沒有 SAN 時 `demand` 會失敗。預設 `allow`:**有加密,但不驗證對方身分**。憑證能驗證時加 `--tls-reqcert demand`(`install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh` 都有) |
+| 憑證不驗證 | 預設 `allow`:**有加密,但不驗證對方身分**。NAS 原廠憑證是自簽、沒有 SAN,`demand` 會失敗;改用自建 CA,見[LDAP 憑證驗證](#ldap-憑證驗證自建-ca)。`install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh` 都有 `--tls-reqcert` |
 | host key | 第一次連線自動接受(`accept-new`),同網段可接受;之後 key 變了會拒絕 |
 | 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到時，離線快取仍認上次在那台登入成功的密碼 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
-| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時曾登入過的人仍可登入，沒有期限:這段時間已刪除的帳號、已改掉的舊密碼也有效。刪帳號後要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者);完全不要離線登入就加 `--no-cache-credentials` |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線密碼登入就加 `--no-cache-credentials`(SSH 公鑰不受影響) |
+
+### 離線登入期限
+
+`[pam]` 的 `offline_credentials_expiration = 30`,單位是天。節點連不到 NAS 時:
+
+- 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
+- 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
+- 超過期限，密碼登不進去，NAS 恢復連線後才行。NAS 停機或節點離線超過 30 天時，用節點的本機管理帳號登入。
+- 期限只管密碼。放在 `~/.ssh/authorized_keys` 的 SSH 公鑰不受限，已刪除的帳號也一樣，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
+- 既有節點要重跑 `install-sssd-ldap.sh` 才會生效;之前登入過的人，照原本的上次登入時間算。
+
+---
+
+# LDAP 憑證驗證(自建 CA)
+
+主機連 NAS 的 LDAP 時要確認對方真的是 NAS,否則同網段有人假裝成 NAS 就能收到密碼。做法是實驗室自己建一個 LDAP 專用的 CA(和 Wi-Fi 的 CA 分開),簽一張寫有 NAS 名稱的憑證匯入 NAS,主機只相信這個 CA 簽的憑證。
+
+使用者登入方式不變,還是同一組帳密;只有主機多做一個檢查。
+
+## 產生 CA 與 NAS 憑證
+
+在你的電腦執行(openssl 在 docker 裡跑):
+
+```sh
+bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名稱> --ip <NAS 的 IP>,127.0.0.1
+```
+
+- `--dns`、`--ip` 要包含**所有用戶端連 NAS 時用的名稱與 IP**(主機 `sssd.conf` 的 `ldap_uri`、管理腳本用的名稱)。沒寫進去的名稱,驗證會失敗。
+- `127.0.0.1`:RADIUS 容器用 `ldaps://127.0.0.1` 連 NAS 自己。
+- 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
+- **`ca.key` 不能上傳到 NAS、主機或 GitHub**。只留在你的電腦與加密備份,換發 NAS 憑證要用它。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
+- 產生的資料夾要放在 repo 外面(onboard 複製腳本時會排除 `*.key`,但不要依賴這點)。
+
+## NAS 匯入
+
+- 在 QTS 的「SSL 憑證與私鑰」匯入 `server.pem`、`server.key`(選項位置依 QTS 版本不同)。
+- 這張憑證同時用在 QTS 網頁(443)、LDAPS(636)、LDAP StartTLS(389):QNAP 的 LDAP 伺服器(slapd)讀的是同一個憑證檔。
+- 匯入後 slapd 不一定馬上換新,要重新啟動 LDAP 伺服器。確認三個連接埠都換成新憑證:
+  ```sh
+  openssl s_client -connect <NAS>:636 -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
+  openssl s_client -connect <NAS>:389 -starttls ldap -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
+  ```
+  看到 `Verify return code: 0 (ok)` 才算完成。
+- 主機還是 `allow` 時換憑證不影響登入,所以先換 NAS,再改主機。
+
+## 主機改成驗證
+
+在主機上(有 repo 時):
+
+```sh
+sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
+```
+
+從管理電腦改已經上線的主機,一次一台,改完確認過再做下一台:
+
+1. 另外開一個 SSH 連線到主機並 `sudo -i` 留著,出問題時用它還原。
+2. 複製並安裝:
+   ```sh
+   scp ldap/install-ldap-ca.sh <ca.pem 路徑> <主機>:/tmp/
+   ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh install --ca /tmp/ca.pem
+   ```
+3. 確認:
+   ```sh
+   ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh check
+   ssh -o PubkeyAuthentication=no <LDAP 帳號>@<主機> id
+   ```
+   `check` 通過、LDAP 帳號用密碼登入得了才算完成。不通過就在留著的連線執行 `bash /tmp/install-ldap-ca.sh remove` 改回。
+4. 刪掉暫存檔:`ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem`。
+
+- 先用這張 CA 檢查 NAS 的憑證(openssl 與 ldapsearch,名稱要和 `ldap_uri` 相符),沒通過就停下,不修改任何東西。
+- CA 放到 `/etc/ssl/nas-ldap-ca.pem`,**不加進系統的 CA 清單**(只給 LDAP 用;`ca.key` 外流時影響範圍只有 LDAP)。已有 `/etc/ldap/ldap.conf` 時 `TLS_CACERT` 指向這張 CA、`TLS_REQCERT demand`;沒有就不建立(避免和套件的設定檔衝突)。
+- `sssd.conf` 只改 `ldap_tls_cacert`、`ldap_tls_reqcert`(預設 `hard`),其他設定不動。清快取、重新啟動 sssd,確認查得到帳號、`sssctl domain-status` 是 Online、`sssd_be` 連著 NAS(連續兩次);沒有、重新啟動失敗或被中斷,就自動改回原本的設定。備份在 `/var/lib/install-ldap-ca/`。
+- 只處理一個 `[domain/...]` 的 `sssd.conf`;有多個,或 `/etc/sssd/conf.d/` 也設了 `ldap_uri`、`ldap_tls_*`,就停下不改。
+- `check`:唯讀檢查(要 root;有設 CA、是 hard/demand、Online、NAS 憑證用 openssl 與 ldapsearch 驗證通過、30 天內不會到期)。onboard 的驗證會跑它。
+- `remove`:改回 `allow`、拿掉 CA、`ldap.conf` 還原成第一次安裝前的內容,憑證出問題時的退路。
+- 之後重跑 `install-sssd-ldap.sh install` 沒給 `--tls-reqcert` 時,會沿用 `hard` 與這張 CA,不會悄悄改回 `allow`。從管理電腦一次設定多台(deploy)不支援 `--tls-cacert`。
+- onboard 設定檔加 `LDAP_CA=<ca.pem 路徑>`、`TLS_REQCERT=hard`,新機器上線時自動做,見 [onboard](../onboard/README.md)。
+- 改之前每台主機要有能用的本機管理帳號,而且已經校時(時間不準時憑證檢查會失敗)。
+- 只看 `id`、能不能登入不夠:sssd 有離線快取,NAS 連不上時也可能照樣登入。要看 `sssctl domain-status -o <網域>` 是 `Online`。
+
+## 換發與到期
+
+- NAS 憑證 825 天、CA 10 年。到期後所有主機的 LDAP 都會連不上(只剩離線快取)。
+- 換發 NAS 憑證(沿用 CA 與名稱,主機不用重裝):
+  ```sh
+  bash ldap/make-ldap-ca.sh --out <資料夾> --renew
+  ```
+  再照[NAS 匯入](#nas-匯入)匯入。給 `--dns` 會取代全部名稱、給 `--ip` 會取代全部 IP,沒給的那一種沿用原本的(RADIUS 需要 `127.0.0.1`)。
+- 還沒有自動提醒。`install-ldap-ca.sh check` 在剩 30 天內會列為問題;產生時把到期日記下來,提早換。
+
+## 讓瀏覽器信任實驗室 CA
+
+NAS 換成這張憑證後,QTS 網頁(443)在還沒信任 CA 的瀏覽器會出現「連線不是私人連線」。在自己的電腦做一次就不會再警告。只匯入產生 CA 時的 `ca.pem`(CA 憑證),**不要匯入、也不要複製 `ca.key`**。
+
+匯入前先確認指紋和產生 CA 時記下的一致:
+
+```sh
+openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
+```
+
+**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。
+
+- 網頁操作:設定 → 隱私權和安全性(Edge:隱私權、搜尋與服務)→ 安全性 → 管理憑證。
+  - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
+  - 舊版介面:「授權單位」分頁 → 匯入,選同一個檔案,勾「信任此憑證以識別網站」→ 確定。
+  - 選檔視窗看不到隱藏資料夾時按 `Ctrl+H`。
+- 指令(要先 `sudo apt install libnss3-tools`,瀏覽器先關掉):
+  ```sh
+  certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "lab CA" -i <資料夾>/ca.pem
+  certutil -d sql:$HOME/.pki/nssdb -L | grep "lab CA"
+  ```
+  取消信任:`certutil -d sql:$HOME/.pki/nssdb -D -n "lab CA"`。
+
+**Firefox**:有自己的憑證清單,要另外匯入。
+
+- 設定 → 隱私權與安全性 → 憑證 → 檢視憑證 →「憑證機構」分頁 → 匯入,選 `ca.pem`,勾「信任由此憑證機構來識別網站」→ 確定。
+- snap 版 Firefox 讀不到隱藏資料夾裡的檔案:暫時把 `ca.pem` 複製到 `~/Downloads` 匯入,匯入後刪掉這份。
+
+**確認**:重新開啟瀏覽器,用憑證 SAN 裡有的名稱開 QTS(`https://<NAS 完整名稱>/`),網址列沒有警告、憑證檢視器顯示由這個 CA 簽發就完成。用 SAN 沒有的名稱或 IP 開還是會警告,這是正常的;SAN 清單用 `openssl x509 -in <資料夾>/server.pem -noout -ext subjectAltName` 查。
+
+- 這只影響你自己的瀏覽器,不影響主機的 LDAP 驗證(見[主機改成驗證](#主機改成驗證))。
+- 瀏覽器信任這個 CA 後,`ca.key` 外流時別人也能做出你的瀏覽器會相信的假網站,`ca.key` 的保管同上。
 
 ---
 
@@ -269,7 +401,7 @@ sudo gpasswd -d <帳號> users
 ## NAS 端要先做(網頁)
 
 1. 建共用資料夾(`--personal` 用 NAS 內建的 `homes`,要先在控制台啟用家目錄;`--shared` 例如 `lab-share`、`public-share`)
-2. NFS 主機存取:開放這些機器,`sys`、讀寫、Squash 僅根使用者
+2. NFS 主機存取:開放這些機器,`sys`、讀寫、Squash 僅根使用者;用 [`nas-nfs-access.sh`](#nas-nfs-access) 加,不用開網頁
 3. `homes` 的屬性勾「目前僅允許管理者群組存取資源回收筒」(套用時檔案服務會短暫重啟),不然 `@Recycle` 經 NFS 所有人可讀寫
 4. NAS 本機帳號的家目錄(例如 `homes/<管理員>`)拿掉群組 `everyone`(編號 100)那條;它可以穿過去進到 `.Qsync`,而 `.Qsync` 預設所有人可讀寫。`homes` 最上層的 ACL 網頁不能改,所以節點上 `ls /mnt/nas/homes` 會看到大家的名稱(進不去)
 5. `--shared` 的資料夾:依上面三層設定(`lab-share` 只給伺服器層的群組、隱藏;`public-share` 給所有 LDAP 使用者),**刪掉預設的 Everyone**(獨立權限 → Windows 特殊權限;上方清單看不到它,預設是完整讀寫)
@@ -335,7 +467,7 @@ bash install-all.sh ... --merge-to-ldap <NAME>               # 或整套流程,�
 
 ## 新節點的順序
 
-先在 NAS 網頁把新節點的 IP 加進 `homes`、`lab-share`、`public-share` 的 NFS 主機存取,然後一次跑完:
+先用 [`nas-nfs-access.sh add`](#nas-nfs-access) 把新節點的 IP 加進 `homes`、`lab-share`、`public-share` 的 NFS 主機存取,然後一次跑完:
 
 ```sh
 bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
@@ -345,11 +477,13 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 `install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,`--no-docker-access` 跳過)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
-2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP,這步失敗就停止
+2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP
 3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
 6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
+
+任何一步有機器失敗或被跳過就停止，不做後面的步驟，結束碼不是 0。修好後用 `--from N` 重跑那一步(做過的機器重跑結果相同);暫時不處理的機器就從 `--host` 拿掉。單獨執行 `install-sssd-ldap.sh`、`remove-sssd-ldap.sh`、`cleanup-ldap-user.sh` 時，有機器失敗或被跳過結束碼也是 1;本來就不用處理的機器(沒裝過、他沒留下東西)不算。
 
 不用終端機時(自動化、批次)加 `--password-stdin -y`:密碼從標準輸入逐行讀，順序同上;`--from 2` 以後只讀 LDAP 帳號。
 
@@ -379,6 +513,33 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設�
 
 ---
 
+# ldap-user
+
+新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。**新增帳號不要用 QTS 網頁的「建立使用者」**(會讓 LDAP 伺服器被停用，見 [WORKFLOW](WORKFLOW.md#2-add_user新增使用者))。
+
+```sh
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> add       --user <帳號> --group <群組>,<群組>
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> passwd    --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-add --group <群組> --user <帳號>[,<帳號>...]
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> group-del --group <群組> --user <帳號>[,<帳號>...]
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> del       --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
+```
+
+- 管理員密碼與帳號密碼都在執行時輸入(不放在命令列),也可以用 `--admin-pw-file`、`--password-file`(權限 600)。`--dry-run` 只顯示會做什麼。
+- 修改前列出要改的內容，輸入 `y` 才改;重跑不會重複做。LDAP 查詢中途失敗就停止，不修改。
+- `add`:屬性和 QTS 建立的帳號相同(objectClass、`sambaSID`、shadow 欄位，以及 QTS 也會寫的 `sambaNTPassword`、`sambaLMPassword`;對同一個密碼，兩個雜湊和 QTS 存的值相同)。帳號名稱比對不分大小寫，群組成員一律用 LDAP 裡的名稱。不能新增或刪除 `root`、`admin` 等保留名稱與 `--bind-user` 的查詢帳號。uid 與 RID 照 QTS 的計數(`cn=curid`、`sambaNextUserRid`)往後推，跳過已用的號碼;計數被別人同時改過就停止、不建立。建完呼叫 [init-nas-home](#init-nas-home) 建 NAS 家目錄：用 `--home-ssh` 的名稱 SSH 到 NAS,直接帶 `--entry <帳號>:<uid>:<gid>`,不用查詢帳號密碼(`--no-home` 不建)。失敗只警告，帳號照常建立。
+- `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
+  - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
+- `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
+- 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設 `Domain Users`)。
+- 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
+- 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
+- TLS 預設 `allow`(連線加密但不驗證 NAS 憑證，和 install-sssd-ldap 相同),NAS 換成實驗室 CA 簽的憑證後可用 `--tls-reqcert demand`。
+- 完整參數:`bash ldap-user.sh --help`。
+
+---
+
 # fix-homes
 
 NAS 在使用者第一次登入時建立的 `homes/<帳號>`,ACL 的 `group::` 是 `rwx`,同一個主要群組的網域使用者可以互相讀寫家目錄。這支在 **NAS 上以 root 執行**,把第一層家目錄的 `group::` 與 `default:group::` 改成 `---`:
@@ -401,6 +562,62 @@ bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/hom
 ```
 
 腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本。
+
+---
+
+# nas-nfs-access
+
+把一台主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
+
+```sh
+bash nas-nfs-access.sh add    --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
+bash nas-nfs-access.sh remove --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
+bash nas-nfs-access.sh list   --nas <NAS_IP> --user <NAS 管理員>
+```
+
+| 參數 | 說明 |
+|---|---|
+| `--user <帳號>` | NAS 管理員帳號,沒有預設值;沒給就在終端機問 |
+| `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
+| `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就當場輸入 |
+| `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
+| `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
+| `--dry-run` | 只列出會改什麼 |
+| `--yes` | 不再確認 |
+
+`list` 的輸出(名稱先用 NAS 的 DNS 反查，查不到用本機解析，都查不到只顯示 IP):
+
+```text
+三個資料夾的清單相同(homes、lab-share、public-share),共 3 台:
+  node-01 (192.0.2.21)
+  node-02 (192.0.2.22)
+  192.0.2.23
+```
+
+清單不同時，每個資料夾分開列：
+
+```text
+homes(共 2 台):
+  node-01 (192.0.2.21)
+  node-02 (192.0.2.22)
+lab-share(共 1 台):
+  node-01 (192.0.2.21)
+```
+
+- `add`:新的一筆照名單第一筆的選項(讀寫、Squash 僅根使用者、匿名 65534、`sys`);已經在名單裡就不改,可以重複執行。
+- `remove`:只拿掉那一筆,其他主機各自的選項不變;不在名單裡就不改;名單會變空時停止(空名單在 QTS 的意思不明,不冒險)。
+- 先讀出每個資料夾的設定並檢查,任何一個沒開 NFS、讀不到、各欄位筆數和 IP 數不同,全部都不改。
+- 改之前每個資料夾的設定存成 `<時間>-<NAS>-<程序編號>-<資料夾>.pre.xml`(600,不覆寫既有檔案);每改一個就讀回比對,不一致就停,後面的不改,印出已經改好的資料夾、狀態不明的那一個(可能已改了一部分),以及備份位置。改好的不會自動改回。
+- `remove` 的 IP 落在名單裡某個網段(例如 `/24`)時停止:只拿掉單一筆,主機仍可經由網段存取。
+- 讀回只比對 IP 名單和資料夾名稱,其他選項沒有逐一比對。
+- 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
+- 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
+- 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。
+- `remove` 會拿掉同一個 IP 的每一筆;名單裡的網段只認 `a.b.c.d/nn`,`*` 或遮罩寫法認不出來。
+- 帳號要是 NAS 管理員,沒有預設帳號。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
+- 密碼(base64)和驗證碼只寫進 700 暫存目錄裡的 600 檔案送出,送完就刪,不出現在 curl 的命令列;結束時用 `authLogout.cgi` 登出。
+- 限制:NAS 是自簽憑證,連線有加密但不驗證憑證(curl `-k`),同網段被冒充時密碼會外洩;session 編號會出現在 curl 的命令列,同一台電腦的其他使用者看得到。只在自己用的管理電腦執行。
+- 還原:備份檔裡的 `allowIp` 等欄位就是改之前的值,用 `add`/`remove` 改回,或在網頁上照著填。
 
 ---
 
@@ -448,3 +665,34 @@ sudo bash install-docker-access.sh remove
 ```
 
 刪除 drop-in、拿掉 socket 上的 ACL,同樣不重啟 docker。`acl` 套件保留。
+
+# sssd-reconnect
+
+NAS 的 LDAP 停過再恢復後,各主機的 sssd 可能一直停在 Offline(只靠快取,新登入、改過的密碼都不能用)。這支在你自己的電腦上一次檢查多台,只對 Offline 的主機清快取並重啟 sssd。完整的停擺處理流程看 [WORKFLOW.md 的「LDAP 停了怎麼檢查與恢復」](WORKFLOW.md#ldap-停了怎麼檢查與恢復)。
+
+```sh
+cd ldap
+bash sssd-reconnect.sh --user <LDAP 帳號> --dry-run <主機1> <主機2> ...
+bash sssd-reconnect.sh --user <LDAP 帳號> --inventory hosts.txt
+```
+
+- 主機可以用參數、`--hosts a,b`、或 `--inventory` 清單檔(一行一台,`#` 後面是註解),名稱照 `~/.ssh/config` 的寫法。
+- ssh 固定用金鑰(BatchMode,不會停下來問 ssh 密碼)、不配終端機;`--login`、`--identity`、`--ssh-opt` 可以另外指定帳號、私鑰和其他選項。
+- sudo 密碼開始前問一次,所有主機共用;只經由 ssh 的標準輸入交給 `sudo -S`,不會出現在命令列。第一台回報密碼錯誤就停止,避免帳號被鎖。沒有終端機時用 `--password-stdin`。
+- `--user` 給一個應該查得到的 LDAP 帳號(不能是純數字),用 `getent -s sss passwd` 只查 sssd(本機帳號不算)。
+- `--dry-run` 照樣連線、查狀態和帳號,但不清任何快取、不重啟。先跑一次看哪些主機要重連。因為不清快取,停擺期間沒人查詢過的主機可能還顯示 Online;實際執行時會先清掉 `--user` 的快取再查一次,所以判斷比較準。
+- `--all`:Online 的主機也清快取並重啟。還原 LDAP 資料庫後用,讓各主機丟掉舊的帳號資料。
+
+每台做的事:
+
+| 情況 | 做什麼 |
+|---|---|
+| sssd 沒在執行、沒有 `sssctl` | 只列出,不動作(這不是 LDAP 停擺造成的,要另外查) |
+| 每個網域都 Online | 不動作,只驗證帳號 |
+| 有網域 Offline,或查不到狀態 | Offline:`sss_cache -E`(失敗也繼續)→ `systemctl restart sssd` → 最多等 `--wait` 秒(預設 30)回到 Online 而且查得到帳號。查不到狀態:不動作,列為失敗 |
+
+最後每台印一列:`| 主機 | 之前 | 動作 | 之後 | 帳號 <--user> | 結果 |`。結果 `OK` = Online 而且查得到帳號;動作「已重啟」代表重啟了但在 `--wait` 內沒恢復。所有欄位值看 `--help`。
+
+結束碼:0 全部 OK;3 有主機連不上、密碼錯誤或 sudo 失敗;2 其他不是 OK 的情況(含 `--dry-run` 發現要重連);1 參數錯誤。同時有 3 和 2 時回 3。
+
+測試(在 repo 根目錄):`bash test/run.sh ldap/test/sssd-reconnect.bats`(ssh、sudo、sssctl、systemctl 都用假的指令,不連真的主機)。

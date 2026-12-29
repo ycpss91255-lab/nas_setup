@@ -1,0 +1,95 @@
+# 新增或移除主機的固定 IP 與名稱(add-host.sh)
+
+實驗室的 IP 由 NAS 統一管理(DHCP 保留 + DNS),主機本身不設固定 IP。這個資料夾的腳本把「新增一台主機」要改的地方一次做完。相關議題:[#70](https://github.com/ycpss91255-lab/nas_setup/issues/70)、[#292](https://github.com/ycpss91255-lab/nas_setup/issues/292)。
+
+## 目錄
+
+- [新增主機(只要 MAC 和名稱)](#新增主機只要-mac-和名稱)
+- [移除主機](#移除主機)
+- [設定檔](#設定檔)
+- [會改哪些地方](#會改哪些地方)
+- [安全機制](#安全機制)
+- [限制](#限制)
+- [測試](#測試)
+
+## 新增主機(只要 MAC 和名稱)
+
+在管理用電腦(接在實驗室網段)上執行:
+
+```bash
+bash network/add-host.sh add node-05 02:00:00:00:00:05
+```
+
+- 名稱用小寫英數字和 `-`,例如 `node-05`;MAC 用 `:` 或 `-` 分隔都可以。
+- 腳本會先列出挑到的 IP 和要做的事，確認後才改。過程中會問 NAS 管理員密碼(也可以在設定檔的 `NAS_PW_FILE` 指定權限 600 的密碼檔)。
+- 想先看會做什麼:加 `--dry-run`,不會改任何東西，也不用密碼。
+- 要指定 IP:加 `--ip 192.0.2.30`(一樣會檢查有沒有人用)。
+- 做完後，主機重開機或重新連線就會拿到這個 IP。
+- 同一個名稱和 MAC 再跑一次不會改任何東西;上次中途失敗時，再跑一次會補完缺的部分。
+
+## 移除主機
+
+```bash
+bash network/add-host.sh remove node-05
+```
+
+拿掉 DHCP 保留、DNS 名稱、這台電腦的 hosts 與 ssh 設定。一樣可以加 `--dry-run`。
+
+## 設定檔
+
+站點的實際值(NAS 位址、網域、各類主機的 IP 範圍等)放在本機的設定檔，不放進 repo。從 [`add-host.conf.example`](add-host.conf.example) 複製到 **repo 上一層的 `conf/add-host.conf`** 再改;也可以用 `--config` 或環境變數 `ADD_HOST_CONF` 指定別的位置。
+
+| 項目 | 說明 |
+|---|---|
+| `NAS_SSH` | 連 NAS 用的 ssh 名稱(讀設定、改 DNS 用，不需要 root) |
+| `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、管理員帳號(空白就當場問)、密碼檔(空白就當場輸入) |
+| `NAS_CACERT`、`NAS_PIN` | 驗證 NAS 網頁憑證用的 CA 檔，或憑證公鑰指紋(`sha256//...`)。都沒填時不驗證憑證，見[限制](#限制) |
+| `DHCP_IF` | NAS 上發實驗室 IP 的網卡，例如 `eth0` |
+| `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、dhcpd 的 PID 檔、ARP 表;沒填就用 QNAP 的預設位置 |
+| `DNS_HOSTS`、`DNS_SERVER`、`DOMAIN` | CoreDNS 的 hosts 檔、DNS 伺服器 IP、網域 |
+| `POOLS` | 依名稱挑 IP 範圍(只寫最後一段數字),空白分隔，第一個符合的規則生效，`*` 當預設。例如 `node-*=20-29 *=45-139` |
+| `EXCLUDE` | 已經決定給別的設備、還沒登記的 IP(最後一段數字，逗號分隔),自動挑號時跳過 |
+| `HOSTS_FILE`、`HOSTS_PREFIX` | 這台電腦的 hosts 檔(由 hosts 同步服務寫進 `/etc/hosts`)與名稱前綴，例如 `ip.lab` |
+| `SSH_CONF`、`SSH_PREFIX` | 這台電腦的 ssh 站點設定檔與名稱前綴，例如 `lab` |
+| `BACKUP_DIR` | 改之前的備份位置 |
+| `SYSLOG_HOST`、`SYSLOG_PORT` | NAS syslog(TCP)。NAS 的 rsyslog 會丟掉 127.0.0.1 來的紀錄，所以由管理用電腦直接送 |
+| `WAIT_SECONDS` | 等 NAS 套用、DNS 重新載入、hosts 同步的秒數，預設 30 |
+
+## 會改哪些地方
+
+| 地方 | 做法 | 驗證 |
+|---|---|---|
+| NAS DHCP 保留 | NAS 網頁的「網路與虛擬交換器 → DHCP 伺服器 → 保留的 IP」用的同一個 API(`/netmgr/api.fcgi/api/dhcpd/combo`,只帶保留這一項),由 NAS 自己改設定並重啟 dhcpd | 送出前把新的 host 區塊加進現行 dhcpd 設定的暫存副本跑 `dhcpd -t`;送出後讀回 `DHCP_CONF`,除了這一筆以外都不能變;`DHCPD_CONF` 有這台的 host 區塊、`dhcpd -t` 通過、dhcpd 還在跑 |
+| NAS DNS | `DNS_HOSTS` 依 IP 順序插入 `<IP> <名稱>.<網域>`,保留原本的權限;CoreDNS 每 10 秒自動重新載入 | 對 `DNS_SERVER` 查正解與反解 |
+| 這台電腦的 hosts | `HOSTS_FILE` 最後加一行 `<IP><Tab><前綴>.<名稱>` | `getent hosts <前綴>.<名稱>` |
+| 這台電腦的 ssh | `SSH_CONF` 加三處，照現有格式:名稱清單加 `Host <SSH 前綴>.<名稱>`、加 `Host <名稱>` 與 `HostKeyAlias <hosts 前綴>.<名稱>`、共用短名稱的 `Host` 行加上名稱(已被萬用字元涵蓋就不加) | `ssh -G <名稱>`、`ssh -G <SSH 前綴>.<名稱>` |
+
+NAS 內建 DHCP 的設定只能透過網頁或它的 API 改。直接改設定檔會和 NAS 自己的狀態不同步，所以腳本不直接改檔。
+
+## 安全機制
+
+- **IP 不重複**:自動挑號會跳過 DHCP 保留、DNS、hosts 裡已有的 IP、DHCP 的閘道與 DNS、動態範圍、`EXCLUDE`,再 ping 並看這台電腦與 NAS 的 ARP 表，有回應就跳過。這台電腦不在實驗室網段時會停下，不會當成沒人用。
+- **衝突就停**:名稱已經保留給別的 MAC、MAC 已經給別的名稱、IP 已被別台使用、`--ip` 在動態範圍或不在網段，都會用中文說明原因後停止，不會覆蓋。
+- **備份**:改之前把 NAS 的 DHCP 設定、dhcpd 設定、DNS hosts 檔，和這台電腦的 hosts、ssh 設定複製到 `BACKUP_DIR/<時間>-<動作>-<名稱>/`(權限 700/600)。
+- **紀錄**:成功或失敗都送到 NAS syslog(tag `add-host`)。
+- 同時只能跑一個(鎖檔在 `BACKUP_DIR`,讀設定之前就鎖)。確認之後、修改之前會再讀一次 NAS 和本機的檔案，確認期間有人改過就停下，請重跑。
+- **重跑一定驗證**:就算四個地方都已經有了，也會重新檢查 dhcpd 設定、DNS、hosts、ssh,沒過就報錯，不會只因為檔案裡有就說成功。
+- **不刪基礎設施**:`remove` 遇到 DHCP 的閘道、DNS 伺服器，或連 NAS 用的名稱時拒絕。
+- NAS 網頁的 session 和密碼只經標準輸入交給 curl,不會出現在命令列或暫存檔。
+
+## 限制
+
+- 只支援 /24 網段。
+- 沒填 `NAS_CACERT` 或 `NAS_PIN` 時不驗證 NAS 網頁的憑證(NAS 目前是自簽憑證),同網段被冒充時管理員密碼可能外洩。建議填 `NAS_PIN`。
+- 判斷 IP 有沒有人用是靠 ping 和 ARP;關機中、又沒有登記的固定 IP 設備偵測不到。這台電腦經 VPN 這類沒有 ARP 的介面連到實驗室時會停下。
+- 鎖只在這台電腦上;兩台管理電腦同時執行時，靠「修改前再讀一次」和讀回比對擋下。
+- NAS 內建 DHCP 的 API 不是 QNAP 公開文件的介面，是從 NAS 網頁的程式讀出來的;NAS 韌體更新後若失敗，腳本會在讀回比對時停下並報錯，不會只靠 API 的回應判斷成功。
+- 實驗室資源 repo 的 IP 表要另外更新。
+
+## 測試
+
+```bash
+test/run.sh network/test/add-host.bats
+```
+
+ssh、NAS 網頁 API、dig、ping 都用假指令代替，不會連到 NAS。
