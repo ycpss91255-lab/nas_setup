@@ -600,8 +600,8 @@ ini() {
 pd="$(ini pam offline_credentials_expiration)" || deny "無法解析 sssd 設定"
 if [ -z "$pd" ]; then
     days=0
-elif [[ "$pd" =~ ^[0-9]{1,6}$ ]]; then
-    days=$((10#$pd))
+elif [[ "$pd" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+    days="$pd"
 else
     deny "offline_credentials_expiration 的值看不懂($pd)"
 fi
@@ -625,20 +625,30 @@ online() {
     dn="$(ini "$sec" ldap_default_bind_dn)"
     if [ -n "$dn" ]; then
         pw="$(ini "$sec" ldap_default_authtok)"
-        pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 1
-        printf '%s' "$pw" > "$pwf" || return 1
+        pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 3
+        printf '%s' "$pw" > "$pwf" || return 3
         a+=(-D "$dn" -y "$pwf")
     fi
     rq="$(ini "$sec" ldap_tls_reqcert)"; ca="$(ini "$sec" ldap_tls_cacert)"; cd="$(ini "$sec" ldap_tls_cacertdir)"
     e=("LDAPTLS_REQCERT=${rq:-hard}")
     [ -z "$ca" ] || e+=("LDAPTLS_CACERT=$ca")
     [ -z "$cd" ] || e+=("LDAPTLS_CACERTDIR=$cd")
-    res="$(env "${e[@]}" timeout 15 ldapsearch "${a[@]}" 2>/dev/null)" || return 1
+    local rc=0
+    res="$(env "${e[@]}" timeout 15 ldapsearch "${a[@]}" 2>/dev/null)" || rc=$?
+    case "$rc" in
+        0) ;;
+        49|51|52|124|255) return 1 ;;
+        *) return 3 ;;
+    esac
     grep -q '^dn:' <<< "$res" || return 2
 }
 orc=0; online || orc=$?
-[ "$orc" -ne 0 ] || exit 0
-[ "$orc" -ne 2 ] || deny "NAS 上已經沒有這個帳號"
+case "$orc" in
+    0) exit 0 ;;
+    1) ;;
+    2) deny "NAS 上已經沒有這個帳號" ;;
+    *) deny "查詢 NAS 時發生連線以外的錯誤" ;;
+esac
 case "$(ini "$sec" cache_credentials | tr '[:upper:]' '[:lower:]')" in
     true) ;;
     *) deny "連不到 NAS,這台沒有開離線登入(cache_credentials)" ;;
@@ -649,7 +659,9 @@ out="$(ldbsearch -H "$db" -b "cn=users,cn=${dom},cn=sysdb" "(name=${u}@${dom})" 
     || deny "連不到 NAS,也讀不到 sssd 快取"
 last="$(sed -n 's/^lastOnlineAuth: //p' <<< "$out" | head -n1)"
 [[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || deny "連不到 NAS,快取裡沒有在這台連得到 NAS 時用密碼登入的紀錄"
-if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$(date +%s)" ]; then
+now="$(date +%s)"
+[[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || deny "取不到現在時間"
+if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$now" ]; then
     deny "連不到 NAS,上次在這台連得到 NAS 時用密碼登入已超過 ${days} 天"
 fi
 exit 0
