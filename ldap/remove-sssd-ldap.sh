@@ -95,9 +95,9 @@ remove_home_perms() {
     if [ -f /usr/share/pam-configs/nas-home-perms ]; then
         log "拿掉 nas-home-perms(install-home-perms.sh)的 PAM 設定"
         DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true
-        ! grep -q nas-home-perms /etc/pam.d/common-session \
-            || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
     fi
+    ! grep -q nas-home-perms /etc/pam.d/common-session \
+        || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
     rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
 }
 

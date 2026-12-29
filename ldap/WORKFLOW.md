@@ -148,7 +148,7 @@ sudo install -d -o <LDAP uid> -g <LDAP gid> -m 0700 /home/<LDAP 帳號>
 sudo cp -a /etc/skel/. /home/<LDAP 帳號>/
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>
 sudo chmod 0700 /home/<LDAP 帳號>          # cp -a 會把權限改成和 /etc/skel 一樣
-sudo /usr/local/sbin/nas-home-perms --all   # 已經裝了 install-home-perms 的機器：改成管理員群組、0750(還沒裝的，之後 install 時會改)
+sudo /usr/local/sbin/nas-home-perms --all   # 已經裝了 install-home-perms 的機器：改成管理員群組、0770(還沒裝的，之後 install 時會改)
 
 sudo mv /home/<舊帳號> /home/<LDAP 帳號>/from-<舊帳號>
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>/from-<舊帳號>
