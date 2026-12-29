@@ -510,7 +510,11 @@ enable_mkhomedir() {
 }
 
 write_sudoers() {
-    [ -n "$SUDO_GROUPS" ] || { log "沒有 sudo 群組,不寫 sudoers"; return; }
+    if [ -z "$SUDO_GROUPS" ]; then
+        log "沒有 sudo 群組,不寫 sudoers(有舊的 $SUDOERS_FILE 就刪掉)"
+        rm -f "$SUDOERS_FILE"
+        return
+    fi
     log "給這些 LDAP 群組 sudo 權限:$SUDO_GROUPS"
     local tmp g; tmp="$(mktemp)"
     echo "# Managed by install-sssd-ldap.sh (${STAMP})" > "$tmp"
