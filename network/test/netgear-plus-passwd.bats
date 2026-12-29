@@ -10,7 +10,7 @@ setup() {
     mkdir -p "$T/bin" "$T/sw"
     cp "$BATS_TEST_DIRNAME/fake-curl.py" "$T/bin/curl"
     chmod +x "$T/bin/curl"
-    export PATH="$T/bin:$PATH" FAKE_SW="$T/sw"
+    export PATH="$T/bin:$PATH" FAKE_SW="$T/sw" FAKE_FIX="$BATS_TEST_DIRNAME/fixtures"
     printf '%s' "$OLD" > "$T/sw/pw"
     pwfile old "$OLD"
     pwfile new "$NEW"
@@ -93,6 +93,16 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
     [ -z "$(sw sid)" ]
     [ "$(sw requests | tail -n1)" = "POST /logout.cgi" ]
     [[ "$output" == *"新密碼登入成功"* ]]
+}
+
+@test "實機登入成功回的是轉到 index.cgi 的頁面:先讀 index.cgi 再讀 dashboard" {
+    run bash "$SCRIPT" check --host switch --pw-file "$T/old"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(count logins)" -eq 1 ]
+    sw requests | grep -A1 -x 'POST /login.cgi' | tail -n1 | grep -qx 'GET /index.cgi'
+    [[ "$output" == *"埠 2"* ]]
+    [ "$(sw requests | tail -n1)" = "POST /logout.cgi" ]
 }
 
 @test "改密碼送出的是 base64 再 URL 編碼的新舊密碼與頁面的 hash" {

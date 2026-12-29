@@ -6,6 +6,12 @@ import sys
 import urllib.parse
 
 ST = os.environ["FAKE_SW"]
+FIX = os.environ.get("FAKE_FIX", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures"))
+
+
+def fixture(name):
+    with open(os.path.join(FIX, name)) as f:
+        return f.read()
 
 
 def path_of(name):
@@ -136,13 +142,30 @@ def main():
             if jar_out:
                 with open(jar_out, "w") as f:
                     f.write("# Netscape HTTP Cookie File\nswitch\tFALSE\t/\tFALSE\t0\tSID\t" + new_sid + "\n")
-            out = "<!DOCTYPE html>\n<html class=\"home_html\"></html>\n"
+            wr("indexed", "")
+            out = fixture("login-ok.html")
         else:
             out = login_page("Invalid Password")
+    elif path == "/index.cgi":
+        if cookie_ok:
+            wr("indexed", sid)
+            out = "<!DOCTYPE html>\n<html class=\"home_html\"><body></body></html>\n"
+        else:
+            out = login_page()
     elif path == "/dashboard.cgi":
-        out = dashboard() if cookie_ok else login_page()
+        if not cookie_ok:
+            out = login_page()
+        elif rd("indexed") != sid:
+            out = fixture("redirect-to-index.html")
+        else:
+            out = dashboard()
     elif path == "/changePassword.cgi":
-        out = cp_page() if cookie_ok and not flag("cp_login") else login_page()
+        if not cookie_ok or flag("cp_login"):
+            out = login_page()
+        elif rd("indexed") != sid:
+            out = fixture("redirect-to-index.html")
+        else:
+            out = cp_page()
     elif path == "/change_password.cgi":
         add("changes", body)
         q = urllib.parse.parse_qs(body)
