@@ -328,13 +328,19 @@ def cmd_ssh_remove(path, sp, hp, name):
     drop = {i for i in bare_indexes(lines, sp) if lines[i].strip() == named}
     short = "Host %s" % name
     want = "HostKeyAlias %s.%s" % (hp, name)
+    managed = False
     for i, l in enumerate(lines):
         if l.strip() == short:
             if body(lines, i) != [want]:
                 fail("ssh 設定的「%s」還有其他設定，請手動處理" % short)
+            managed = True
             drop.add(i)
             drop.update(options(lines, i))
-    groups = group_lines(lines, sp, hp, [name])
+    groups = []
+    if managed:
+        groups = [g for g in group_lines(lines, sp, hp) if name in lines[g].split()[1:]]
+        if len(groups) > 1:
+            fail("ssh 設定裡有 %d 行共用的 Host 行都有 %s,請手動處理" % (len(groups), name))
     for g in groups:
         toks = lines[g].split()[1:]
         if name in toks:
@@ -353,6 +359,17 @@ def cmd_combo_body(action, ifname, name, mac, ip):
                       "clear_client": {}}))
 
 
+def err_codes(v):
+    codes = []
+    if isinstance(v, dict):
+        v = [v]
+    if isinstance(v, list):
+        for d in v:
+            if isinstance(d, dict) and re.match(r"^-?\d+$", str(d.get("err_code", ""))):
+                codes.append(str(d.get("err_code")))
+    return "err_code " + (",".join(codes) if codes else "不明")
+
+
 def cmd_issue_no():
     raw = sys.stdin.read().strip()
     try:
@@ -362,11 +379,10 @@ def cmd_issue_no():
     if isinstance(v, dict):
         v = v.get("issue_no", v.get("data", ""))
     if isinstance(v, list):
-        print(json.dumps(v, ensure_ascii=False)[:300])
+        print(err_codes(v))
         sys.exit(3)
     v = str(v).strip().strip('"')
     if not re.match(r"^\d+$", v):
-        print(raw[:300])
         sys.exit(1)
     print(v)
 
@@ -380,17 +396,17 @@ def cmd_asd_result():
     try:
         v = json.loads(raw)
     except ValueError:
-        print(raw[:300])
+        print("回應不是 JSON")
         sys.exit(1)
     if isinstance(v, str):
         try:
             v = json.loads(v)
         except ValueError:
-            print(v[:300])
+            print("回應不是 JSON")
             sys.exit(1)
     if isinstance(v, list) and v and all(isinstance(d, dict) and str(d.get("err_code")) == "0" for d in v):
         sys.exit(0)
-    print(json.dumps(v, ensure_ascii=False)[:300])
+    print(err_codes(v))
     sys.exit(1)
 
 
