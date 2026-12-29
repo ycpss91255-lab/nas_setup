@@ -480,7 +480,7 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
 ## 還原(不用了)
 
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
-   - 白名單目前是關閉的，要不要重新打開一起決定。
+   - 路由器的 MAC 白名單目前是關閉的，要不要重新打開一起決定。RADIUS 的白名單在容器停掉後就不再檢查；名單檔在 NAS 的 `wifi-radius` 資料夾，第 3 步刪資料夾時一起刪掉。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。
