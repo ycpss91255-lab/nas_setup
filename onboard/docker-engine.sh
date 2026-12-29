@@ -82,22 +82,28 @@ here_main() {
 upgrade_main() {
     need_root
     installed docker-ce || die "沒有 docker-ce,請先執行 sudo bash docker-engine.sh here"
-    local p users pkgs=("${PKGS[@]}")
+    local p users before after pkgs=()
     apt-get update -q || die "apt-get update 失敗"
-    for p in nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container1 libnvidia-container-tools; do
+    for p in "${PKGS[@]}" nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container1 libnvidia-container-tools; do
         if installed "$p"; then pkgs+=("$p"); fi
     done
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --only-upgrade -o Dpkg::Options::=--force-confold "${pkgs[@]}" </dev/null \
+    before="$(dpkg-query -W -f='${Version}' containerd.io 2>/dev/null || true)"
+    log "升級期間 rootful Docker 會重啟一次"
+    log "目前在跑的 rootful 容器:$(docker ps --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --only-upgrade --no-remove -o Dpkg::Options::=--force-confold "${pkgs[@]}" </dev/null \
         || die "升級 Docker 套件失敗"
-    users="$(ps -C rootlesskit -o user:32= 2>/dev/null | sort -u || true)"
-    if [ -n "$users" ]; then
-        log "以下 rootless Docker 使用者都要各自執行 systemctl --user restart docker"
-        echo "$users"
-        log "新版 containerd shim 與仍在跑的舊版 containerd 不相容,現有容器不受影響,重啟前無法啟動新容器"
+    after="$(dpkg-query -W -f='${Version}' containerd.io 2>/dev/null || true)"
+    if [ "$before" != "$after" ]; then
+        users="$(ps -C rootlesskit -o user:32= 2>/dev/null | sort -u || true)"
+        if [ -n "$users" ]; then
+            log "請以下 rootless Docker 使用者在工作可中斷時各自執行 systemctl --user restart docker"
+            echo "$users"
+            log "重啟前現有容器會繼續執行，但新版 containerd shim 與舊版 containerd 不相容，無法啟動新容器"
+            log "重啟會停止該使用者正在執行的容器"
+        fi
     fi
-    for p in docker-ce containerd.io; do
-        log "$p $(dpkg-query -W -f='${Version}' "$p" 2>/dev/null || true)"
-    done
+    log "docker-ce $(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null || true)"
+    log "containerd.io $after"
 }
 
 check_main() {
