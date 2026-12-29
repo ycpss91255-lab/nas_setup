@@ -251,7 +251,6 @@ check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
     'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1' \
     'zabbix[host,agent,available]=1'
 check "zabbix-agent 只允許 DNS 和憑證檢查(agent.ping 被拒)" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t agent.ping 2>&1 | grep -q 'Unsupported item key'"
-check "agent 拒絕未開放的憑證埠" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t 'web.certificate.get[nas.example.test,443,$TLS_IP]' 2>&1 | grep -q 'Unsupported item key'"
 check "NAS 的 item 有值(ping、TCP 都是 1)" zcheck healthy "NAS" 180 \
     'icmpping[{$NAS_ADDRESS},3]=1' 'net.tcp.service[tcp,{$NAS_ADDRESS},514]=1'
 check "DNS 正常時 UDP trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 0 120

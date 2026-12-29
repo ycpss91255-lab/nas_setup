@@ -276,7 +276,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `NAS_INTERVAL` | 檢查間隔 | `1m` |
 | `CERT_HOST` | NAS 憑證上的 DNS 名稱或 IPv4 位址，例如 `nas.example.test`，用來驗證 TLS | 必填(`cert`) |
 | `CERT_ADDRESS` | 實際連線位址，留空或填 NAS 的區網 IPv4，驗證仍用 `CERT_HOST` | 用 `CERT_HOST` 連線 |
-| `CERT_PORTS` | 一連線就用 TLS 的埠，逗號分隔，例如 `636,443`。加開 636 以外的埠要同步修改 agent 的 AllowKey。不適用 LDAP StartTLS(389) | `636` |
+| `CERT_PORTS` | 一連線就用 TLS 的埠，逗號分隔，例如 `636,443`。不適用 LDAP StartTLS(389) | `636` |
 | `CERT_WARN_DAYS` | 伺服器憑證第一次提醒，正整數，須大於 `CERT_CRIT_DAYS` | `60` |
 | `CERT_CRIT_DAYS` | 伺服器憑證第二次提醒，正整數，單位是天 | `14` |
 | `CERT_CA_FILE` | alert 容器裡的 LDAP CA 公開憑證路徑，唯讀掛入，不可含私鑰 | `/run/zabbix/ldap-ca.pem` |
@@ -347,7 +347,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 - LDAP 連不上時，只有內建 Admin 能登入。
 - LDAP 憑證:`ldap.conf` 用 `ldap-ca.pem` 驗證(`TLS_REQCERT demand`)。NAS 憑證到期、換了不是這張 CA 簽的憑證，或 `LDAP_HOST` 不在憑證名稱裡，LDAP 帳號都登不進去，只剩內建 Admin。
   - 沿用同一張 CA 只換發 NAS 伺服器憑證時,Zabbix 不用改。換新 CA 時要更新 `Container/monitor/zabbix/ldap-ca.pem` 並強制重建 `zabbix-web`。已啟用憑證告警時也要重建 `zabbix-agent` 並用新容器重跑 `zabbix-alert` 的 `cert` 更新 CA 到期時間，見[換發與到期](../../ldap/README.md#換發與到期)。
-- `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]` / `web.certificate.get[*,636]` / `web.certificate.get[*,636,*]`)都有。
+- `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]` / `web.certificate.get[*]`)都有。`web.certificate.get` 沒有限制到特定埠:agent 2 8.0 的 AllowKey 用 `web.certificate.get[*,636,*]` 這種寫法時，實際的 key 會被當成不允許(端對端測試回 `Unsupported item key.`);只有 server 能對 agent 做被動檢查，風險低。
 - `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 輪流試 `admin_password` 和預設密碼，每次之間等 35 秒(各最多 10 次):Admin 已經失敗 5 次以上時，每次失敗都會再鎖 30 秒，連著試第二個密碼一定被拒。第一次部署會因此多等 35 秒。`LOGIN_RETRY_DELAY` 要大於 Zabbix 的鎖定時間(「使用者 → 驗證」的 login_block,預設 30 秒),改大鎖定時間時要一起改。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
 - `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
 

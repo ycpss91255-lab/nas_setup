@@ -116,9 +116,8 @@ services:
       ZBX_ACTIVE_ALLOW: "false"
       ZBX_ALLOWKEY_0: "net.dns[*]"
       ZBX_ALLOWKEY_1: "net.dns.record[*]"
-      ZBX_ALLOWKEY_2: "web.certificate.get[*,636,*]"
-      ZBX_ALLOWKEY_3: "web.certificate.get[*,636]"
-      ZBX_DENYKEY_4: "*"
+      ZBX_ALLOWKEY_2: "web.certificate.get[*]"
+      ZBX_DENYKEY_3: "*"
       SSL_CERT_FILE: /etc/ldap-ca/ldap-ca.pem
       SSL_CERT_DIR: /etc/ldap-ca
     volumes:
