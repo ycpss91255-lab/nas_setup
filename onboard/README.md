@@ -134,7 +134,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf --host <跳板機> --class
 
 - `ldap`:用新的群組重新設定 sssd,不在 `CLASS_jump_ALLOW` 的人之後不能登入。
 - `docker`:`CLASS_jump_DOCKER=remove` 時，有 docker 權限設定就移除，沒有就不做。
-- `folders`:遠端模式在執行目標機器的步驟之前,先在管理用電腦執行 `ldap/nas-nfs-access.sh add`,把這次 SSH 連到的目標 IP(`SSH_CONNECTION`)加進 NAS 的 NFS 允許名單,只加這個類別要掛的資料夾(`PERSONAL`、`SHARED` 冒號前的名稱),已經在名單裡就不改。IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6 連線),提示改用實驗室網段連線或手動執行。需要設定檔的 `NAS_NFS_ADMIN`(NAS 管理員帳號),密碼當場輸入或用 `--nas-pw-file <檔案>`(600);沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。分兩段登入時只在含 `folders` 的那一段之前做一次;`here` 模式、跳過 `folders`、類別不掛 NAS 資料夾時都不做。NFS 允許名單改失敗就停止,目標機器不會被改動。
+- `folders`:遠端模式在執行目標機器的步驟之前,先在管理用電腦執行 `ldap/nas-nfs-access.sh add`,把這次 SSH 連到的目標 IP(`SSH_CONNECTION`)加進 NAS 的 NFS 允許名單,只加這個類別要掛的資料夾(`PERSONAL`、`SHARED` 冒號前的名稱),已經在名單裡就不改。IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6 連線),提示改用實驗室網段連線或手動執行。需要設定檔的 `NAS_NFS_ADMIN`(NAS 管理員帳號),密碼當場輸入或用 `--nas-pw-file <檔案>`(600);沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。分兩段登入時只在含 `folders` 的那一段之前做一次;`here` 模式、跳過 `folders`、類別不掛 NAS 資料夾時都不做。NFS 允許名單改失敗就停止,`folders` 和之後的步驟都不做(分兩段登入時，第一段的 `hostname`、`admin` 已經做了),修好後加 `--from folders` 重跑。`--nas-pw-file` 不能放在 repo 裡(會被打包送到目標機器)。帳號開了兩步驟驗證時，會在終端機問驗證碼，每次重跑都會問。
 - `folders`:`install-nas-folders.sh` 重跑時會保留原本的資料夾，所以 `CLASS_jump_SHARED=none` 而這台原本有共用資料夾時，先執行 `remove-nas-folders.sh here` 拿掉全部 NAS 資料夾設定，再只裝個人資料夾。NAS 上的資料不受影響。
 - 只想套用部分步驟時用 `--from`、`--until`、`--skip`,例如 `--from ldap --until docker`。
 

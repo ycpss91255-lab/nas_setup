@@ -41,7 +41,7 @@ LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
 
 cleanup() {
-    if [ -n "$SID" ]; then curl -sk --max-time 10 "${BASE}/cgi-bin/authLogin.cgi?logout=1&sid=${SID}" >/dev/null 2>&1 || true; fi
+    if [ -n "$SID" ]; then curl -sk --max-time 10 --data "logout=1&del_client=1&user=${USER_NAME}&sid=${SID}" "${BASE}/cgi-bin/authLogout.cgi" >/dev/null 2>&1 || true; fi
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -109,10 +109,12 @@ xml_field() {
     v="${v#<![CDATA[}"; printf '%s' "${v%]]>}"
 }
 
+form_b64() { base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g'; }
+
 auth_request() {
     local pw="$1" code="${2:-}"
     ( umask 077
-      printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$USER_NAME" "$(printf '%s' "$pw" | base64 -w0)" > "$WORK/body"
+      printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$USER_NAME" "$(printf '%s' "$pw" | form_b64)" > "$WORK/body"
       [ -z "$code" ] || printf '&security_code=%s' "$code" >> "$WORK/body" )
     curl -sk --max-time 20 --data @"$WORK/body" "${BASE}/cgi-bin/authLogin.cgi" || true
     rm -f "$WORK/body"
@@ -141,7 +143,7 @@ login() {
     [ -n "$pw" ] || die "密碼是空的"
     resp="$(auth_request "$pw")"
     [ -n "$resp" ] || die "連不到 ${BASE}"
-    if [ "$(xml_field "$resp" authPassed)" != 1 ] && [ "$(xml_field "$resp" need_2sv)" = 1 ]; then
+    if [ "$(xml_field "$resp" authPassed)" != 1 ] && { [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; }; then
         code="$(read_otp)"
         resp="$(auth_request "$pw" "$code")"
         code=""
@@ -165,11 +167,18 @@ declare -A RAW=()
 
 count() { local a; IFS=',' read -ra a <<< "$1"; echo "${#a[@]}"; }
 
+clean_list() { [ -z "$1" ] || [[ "$1" =~ ^[^,]+(,[^,]+)*$ ]]; }
+
 parse_share() {
     local s="$1" x="$2" k n
     [ "$(xml_field "$x" Result)" = 0 ] && [[ "$x" == *"<shareNFS>"* ]] || die "讀不到 ${s} 的 NFS 設定"
+    [ "$(xml_field "$x" shareName)" = "$s" ] || die "${s} 的回應是別的資料夾($(xml_field "$x" shareName)),全部都不改"
     [ "$(xml_field "$x" access)" = TRUE ] || die "${s} 沒有開 NFS 主機存取,全部都不改"
-    for k in "${LISTS[@]}" sync wdelay secure; do V["$s.$k"]="$(xml_field "$x" "$k")"; done
+    for k in "${LISTS[@]}" sync wdelay secure; do
+        [[ "$x" == *"<$k>"* ]] || die "${s} 的回應缺少 ${k},全部都不改"
+        V["$s.$k"]="$(xml_field "$x" "$k")"
+        clean_list "${V[$s.$k]}" || die "${s} 的 ${k} 有空的欄位,全部都不改"
+    done
     n="$(count "${V[$s.allowIp]}")"
     [ -z "${V[$s.allowIp]}" ] && n=0
     for k in "${LISTS[@]}"; do
@@ -197,17 +206,17 @@ covering_net() {
 }
 
 new_lists() {
-    local s="$1" k i idx=-1 a out
+    local s="$1" k i j a out idx=()
     declare -gA NEW=()
     IFS=',' read -ra a <<< "${V[$s.allowIp]}"
-    for i in "${!a[@]}"; do [ "${a[$i]}" != "$IP" ] || idx="$i"; done
+    for i in "${!a[@]}"; do [ "${a[$i]}" != "$IP" ] || idx+=("$i"); done
     for i in "${!LISTS[@]}"; do
         k="${LISTS[$i]}"
         IFS=',' read -ra a <<< "${V[$s.$k]}"
         if [ "$ACTION" = add ]; then
             if [ "$k" = allowIp ]; then a+=("$IP"); elif [ ${#a[@]} -gt 0 ]; then a+=("${a[0]}"); else a+=("${DEFAULTS[$i]}"); fi
         else
-            unset "a[$idx]"
+            for j in "${idx[@]}"; do unset "a[$j]"; done
         fi
         out="$(IFS=,; echo "${a[*]}")"
         NEW["$k"]="$out"
@@ -242,7 +251,10 @@ for s in "${SHARE_LIST[@]}"; do
     if [ "$ACTION" = add ] && has_ip "$s" "$IP"; then log "${s}:已經有 ${IP},不改"; continue; fi
     if [ "$ACTION" = remove ] && net="$(covering_net "$s" "$IP")"; then covered+=("${s}(${net})"); fi
     if [ "$ACTION" = remove ] && ! has_ip "$s" "$IP"; then log "${s}:沒有 ${IP} 這一筆,不改"; continue; fi
-    [ "$ACTION" != remove ] || [ "$(count "${V[$s.allowIp]}")" -gt 1 ] || die "${s} 拿掉 ${IP} 後名單會變空,全部都不改"
+    if [ "$ACTION" = remove ]; then
+        new_lists "$s"
+        [ -n "${NEW[allowIp]}" ] || die "${s} 拿掉 ${IP} 後名單會變空,全部都不改"
+    fi
     todo+=("$s")
 done
 [ ${#covered[@]} -eq 0 ] || die "${IP} 還在這些資料夾名單的網段裡,拿掉單一筆也還能存取:${covered[*]}。要先在網頁上拆開網段,全部都不改"
@@ -260,9 +272,11 @@ if [ "$YES" -eq 0 ]; then
 fi
 
 ( umask 077; mkdir -p "$BACKUP_DIR" )
-ts="$(date +%Y%m%d-%H%M%S)"
+ts="$(date +%Y%m%d-%H%M%S)-${NAS}-$$"
 for s in "${todo[@]}"; do
-    ( umask 077; printf '%s\n' "${RAW[$s]}" > "$BACKUP_DIR/${ts}-${s}.pre.xml" )
+    f="$BACKUP_DIR/${ts}-${s}.pre.xml"
+    [ ! -e "$f" ] || die "備份檔已經存在:$f"
+    ( umask 077; set -o noclobber; printf '%s\n' "${RAW[$s]}" > "$f" )
 done
 log "改之前的設定:${BACKUP_DIR}/${ts}-*.pre.xml"
 
@@ -273,8 +287,8 @@ for s in "${todo[@]}"; do
     resp="$(set_share "$s")"
     x="$(get_share "$s")"
     got="$(xml_field "$x" allowIp)"
-    if [ "$(xml_field "$resp" Result)" != 0 ] || [ "$got" != "$want" ]; then
-        die "${s} 沒有改成功(讀回 ${got:-<空白>},應該是 ${want}),後面的資料夾不改。已經改好的:${done_list[*]:-<無>};改之前的設定在 ${BACKUP_DIR}/${ts}-*.pre.xml"
+    if [ "$(xml_field "$resp" Result)" != 0 ] || [ "$(xml_field "$x" Result)" != 0 ] || [ "$(xml_field "$x" shareName)" != "$s" ] || [ "$got" != "$want" ]; then
+        die "${s} 狀態不明(可能已經改了一部分;讀回 ${got:-<空白>},應該是 ${want}),後面的資料夾不改。已經改好的:${done_list[*]:-<無>};改之前的設定在 ${BACKUP_DIR}/${ts}-*.pre.xml"
     fi
     log "${s}:完成"; done_list+=("$s")
 done

@@ -197,6 +197,7 @@ check_bind_file() {
         f="$BIND_FILE"; [ "$opt" = bind-pw-file ] || f="$NAS_PW_FILE"
         [ -n "$f" ] || continue
         [ -r "$f" ] || die "讀不到 --${opt}:$f"
+        [ "$opt" != nas-pw-file ] || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
         case "$(stat -c %a "$f")" in 600|400) ;; *) die "--${opt} 的權限要是 600(chmod 600 $f)" ;; esac
     done
 }
@@ -205,8 +206,14 @@ ip_in_subnet() {
     local ip="$1" net="${2%/*}" bits="${2#*/}" a b mask
     [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [[ "$net" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [[ "$bits" =~ ^[0-9]+$ ]] || return 1
     [ "$bits" -le 32 ] || return 1
-    to_int() { local IFS=. o1 o2 o3 o4; read -r o1 o2 o3 o4 <<< "$1"; echo $(( (o1 << 24) | (o2 << 16) | (o3 << 8) | o4 )); }
-    a="$(to_int "$ip")"; b="$(to_int "$net")"
+    to_int() {
+        local IFS=. o
+        for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
+        read -r o1 o2 o3 o4 <<< "$1"
+        echo $(( (10#$o1 << 24) | (10#$o2 << 16) | (10#$o3 << 8) | 10#$o4 ))
+    }
+    local o1 o2 o3 o4
+    a="$(to_int "$ip")" && b="$(to_int "$net")" || return 1
     mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
     [ $(( a & mask )) -eq $(( b & mask )) ]
 }
@@ -225,7 +232,7 @@ folder_shares() {
     for p in "$personal" "$shared"; do
         [ "$p" != none ] || continue
         IFS=',' read -ra _fs <<< "$p"
-        for q in "${_fs[@]}"; do [ -z "$q" ] || out+=("${q%%:*}"); done
+        for q in "${_fs[@]}"; do q="${q#"${q%%[![:space:]]*}"}"; q="${q%"${q##*[![:space:]]}"}"; [ -z "$q" ] || out+=("${q%%:*}"); done
     done
     (IFS=,; printf '%s' "${out[*]}")
 }
@@ -243,7 +250,7 @@ nfs_allow() {
     cmd+=(--user "$admin" --yes)
     [ -z "$NAS_PW_FILE" ] || cmd+=(--password-file "$NAS_PW_FILE")
     log "把 ${TARGET_IP} 加進 NAS 的 NFS 允許名單(${cmd[0]})"
-    bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息),目標機器還沒有改動。修好後重跑"
+    bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"
 }
 
 plan_steps() {
@@ -311,7 +318,7 @@ in_cgnat() { local IFS=. a b _c _d; read -r a b _c _d <<< "$1"; [ "$a" = 100 ] &
 
 refuse_tailscale() {
     local info ip ts=0
-    info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null' </dev/null)" || die "無法登入 $1"
+    info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null; true' </dev/null)" || die "無法登入 $1"
     ip="$(head -1 <<< "$info")"
     TARGET_IP="$ip"
     [ -n "$ip" ] || return 0

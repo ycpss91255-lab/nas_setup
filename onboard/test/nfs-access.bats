@@ -97,7 +97,7 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
 }
 
 @test "onboard nfs:目標機器沒有 tailscale0 時(遠端 ip 指令失敗)照常取得 IP" {
-    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo "$IP"; exit 1 ;; *mktemp*) echo /tmp/onboard.rd ;; *"onboard/onboard.sh here"*) echo "REMOTE $a" >> '"$T"'/log/steps ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo "$IP"; [[ "$a" == *"; true" ]] || exit 1 ;; *mktemp*) echo /tmp/onboard.rd ;; *"onboard/onboard.sh here"*) echo "REMOTE $a" >> '"$T"'/log/steps ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run ob
     echo "$output"
     [ "$status" -eq 0 ]
