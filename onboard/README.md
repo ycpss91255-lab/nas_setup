@@ -177,6 +177,7 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 ```bash
 sudo bash onboard/migrate-local-account.sh check --local old-admin --ldap alice
 sudo bash onboard/migrate-local-account.sh here  --local old-admin --ldap alice [--dry-run]
+sudo bash onboard/migrate-local-account.sh here  --local old-admin --ldap alice --delete
 sudo bash onboard/cleanup-orphans.sh check
 sudo bash onboard/cleanup-orphans.sh here [--dry-run]
 ```
@@ -188,11 +189,12 @@ sudo bash onboard/cleanup-orphans.sh here [--dry-run]
 - LDAP 帳號在這台還沒有家目錄就先建立(0750,內容來自 `/etc/skel`)。
 - 整個家目錄(含點檔)用 `mv` 搬過去,搬前搬後各做一份清單:每個檔案的 sha256、每個 symlink 的目標、檔案數、目錄數、symlink 數、位元組。清單放在備份目錄。
 - 兩份清單不一致就停下,**不刪帳號**,資料留在目的地,用清單比對哪裡不同後手動處理。
-- 一致才 `chown -R -h` 成 LDAP 帳號、`userdel`(不加 `-r`)、刪同名群組、刪 `subuid`/`subgid` 的行(以 uid 數字寫的行,只在這個數字沒有其他帳號用時才刪),並在 LDAP 帳號家目錄留 `HANDOVER-from-<舊帳號>.md`。
+- 一致才 `chown -R -h` 成 LDAP 帳號,並鎖定本機帳號(鎖密碼、shell 改 `/usr/sbin/nologin`),在 LDAP 帳號家目錄留 `HANDOVER-from-<舊帳號>.md`。**預設不刪帳號**:刪除舊帳號要 owner 明確同意。
+- 刪除要另外加 `--delete`:腳本先顯示帳號(`/etc/passwd` 那行、群組)和搬移結果(資料位置、搬移前後的清單摘要),要輸入舊帳號名稱才 `userdel`(不加 `-r`)、刪同名群組、刪 `subuid`/`subgid` 的行(以 uid 數字寫的行,只在這個數字沒有其他帳號用時才刪)。輸入不對或沒有輸入就只鎖定,結束碼非零。可以先只鎖定,取得同意後再用 `--delete` 重跑。
 - 家目錄以外屬於舊帳號的檔案、容器不處理,照 1-C 第 2 步先查。
 - `--ldap` 只用 sss 查(`getent -s sss`),`/etc/passwd` 有同名帳號或 uid 小於 1000 時停下。舊家目錄的擁有者不是舊帳號、LDAP 帳號的家目錄不在 `/home/<帳號>` 或是 symlink 時也停下。
 - 交接說明的位置已經有檔案或 symlink 時不寫,內容留在備份目錄。
-- 中途失敗時重跑會接著做:家目錄已經搬走、帳號還在時,先確認目的地和上次的清單一致才繼續;帳號已經刪了時,補做剩下的群組、subuid/subgid、交接說明。
+- 中途失敗時重跑會接著做:家目錄已經搬走、帳號還在(或只鎖定)時,先確認目的地和上次的清單一致才繼續;帳號已經刪了時,補做剩下的群組、subuid/subgid、交接說明。
 - 做完再跑一次會顯示已經處理過。
 
 `cleanup-orphans.sh`:
