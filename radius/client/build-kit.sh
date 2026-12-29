@@ -13,14 +13,16 @@ usage() {
   --guide-name     說明副本的檔名(預設 連線說明.md)
   --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example)。指令參數優先
 
-產生:
-  wifi-setup-linux.sh      Linux(NetworkManager)
-  wifi-setup-windows.ps1   Windows(由 wifi-setup-windows.cmd 執行)
-  wifi-setup-windows.cmd   Windows 使用者點兩下這個
-  <SSID>.mobileconfig      iPhone、iPad、Mac 描述檔
-  wifi-ca.pem              CA 憑證(Android 手動安裝用)
-  連線說明.md              有給 --guide 時
-  SHA256SUMS
+產生(依系統分資料夾，每個資料夾自己就是完整的一份):
+  Windows/wifi-setup-windows.cmd       Windows 使用者點兩下這個
+  Windows/wifi-setup-windows.ps1       由 wifi-setup-windows.cmd 執行
+  Windows/wifi-ca.pem                  CA 憑證(手動設定用)
+  macOS與iPhone/<SSID>.mobileconfig    Mac、iPhone、iPad 描述檔(內含 CA)
+  Android/wifi-ca.pem                  CA 憑證(手動安裝用)
+  Linux/wifi-setup-linux.sh            Linux(NetworkManager)
+  Linux/wifi-ca.pem                    CA 憑證(手動設定用)
+  連線說明.md                          有給 --guide 時
+  SHA256SUMS                           全部檔案的 SHA-256(相對路徑)
 USAGE
 }
 
@@ -101,14 +103,19 @@ if "__WIFI_" in text:
 open(dst, "wb").write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
 PY
 }
-fill "$HERE/templates/wifi-setup-linux.sh" "$OUT/wifi-setup-linux.sh"
-chmod 755 "$OUT/wifi-setup-linux.sh"
-fill "$HERE/templates/wifi-setup-windows.ps1" "$OUT/wifi-setup-windows.ps1"
-cp "$HERE/templates/wifi-setup-windows.cmd" "$OUT/wifi-setup-windows.cmd"
-python3 -I "$HERE/make-mobileconfig.py" --ssid "$SSID" --server-name "$SERVER_NAME" --ca "$WORK/ca.pem" --out "$OUT/$SSID.mobileconfig"
-install -m 644 "$WORK/ca.pem" "$OUT/wifi-ca.pem"
-files=(wifi-setup-linux.sh wifi-setup-windows.ps1 wifi-setup-windows.cmd "$SSID.mobileconfig" wifi-ca.pem)
-chmod 644 "$OUT/wifi-setup-windows.cmd" "$OUT/wifi-setup-windows.ps1" "$OUT/$SSID.mobileconfig"
+WIN=Windows; APPLE=macOS與iPhone; ANDROID=Android; LINUX=Linux
+for d in "$WIN" "$APPLE" "$ANDROID" "$LINUX"; do
+    [ ! -L "$OUT/$d" ] || die "$OUT/$d 是符號連結，不寫進去"
+    install -d -m 755 "$OUT/$d"
+done
+fill "$HERE/templates/wifi-setup-linux.sh" "$OUT/$LINUX/wifi-setup-linux.sh"
+chmod 755 "$OUT/$LINUX/wifi-setup-linux.sh"
+fill "$HERE/templates/wifi-setup-windows.ps1" "$OUT/$WIN/wifi-setup-windows.ps1"
+cp "$HERE/templates/wifi-setup-windows.cmd" "$OUT/$WIN/wifi-setup-windows.cmd"
+python3 -I "$HERE/make-mobileconfig.py" --ssid "$SSID" --server-name "$SERVER_NAME" --ca "$WORK/ca.pem" --out "$OUT/$APPLE/$SSID.mobileconfig"
+for d in "$WIN" "$ANDROID" "$LINUX"; do install -m 644 "$WORK/ca.pem" "$OUT/$d/wifi-ca.pem"; done
+files=("$WIN/wifi-setup-windows.cmd" "$WIN/wifi-setup-windows.ps1" "$WIN/wifi-ca.pem" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.pem" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
+chmod 644 "$OUT/$WIN/wifi-setup-windows.cmd" "$OUT/$WIN/wifi-setup-windows.ps1" "$OUT/$APPLE/$SSID.mobileconfig"
 if [ -n "$GUIDE" ]; then
     install -m 644 "$WORK/guide.md" "$OUT/$GUIDE_NAME"
     files+=("$GUIDE_NAME")

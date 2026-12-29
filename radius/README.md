@@ -450,8 +450,10 @@ git switch main && git pull
      - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
      - 同一天發佈好幾次時，已經有的備份不會被蓋掉，新的備份檔名後面加上時間。
      - 不在 `SHA256SUMS` 裡的檔案不動。
+     - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。舊檔備份在備份資料夾裡同樣的相對位置(例如 `<位置>-<日期>/Linux/wifi-setup-linux.sh`)。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
-   - 換了 SSID 的話，舊的 `<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
+   - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
+   - 目的地還是舊的平放版(檔案都在最上層、沒有系統資料夾)時，發佈後最上層的舊檔(`<SSID>.mobileconfig`、`wifi-ca.pem`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`)不在新的 `SHA256SUMS` 裡，會留著。發佈前先把整個目的地另存一份，發佈後只刪這五個檔案，再到目的地執行 `sha256sum -c SHA256SUMS` 核對。
 
 - 換 CA、換 SSID、改了範本或 `CONNECT.md`,都要重新產生再發佈。
 - `連線說明.md` 是從目前這份 repo 的 `CONNECT.md` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
@@ -459,20 +461,22 @@ git switch main && git pull
   - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
   - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
 
-產生的檔案:
+產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 `wifi-ca.pem`),使用者只要拿自己系統的那個資料夾:
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
-| `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
-| `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
-| `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
-| `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
-| `連線說明.md` | 所有人 | `CONNECT.md` 填好 Wi-Fi 名稱的副本，和 `wifi-ca.pem` 放在同一個資料夾 |
-| `SHA256SUMS` | 管理員 | 發佈時用來核對;自己複製的話用 `sha256sum -c SHA256SUMS` 確認 |
+| `Windows/wifi-setup-windows.cmd` + `Windows/wifi-setup-windows.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
+| `Windows/wifi-ca.pem` | Windows 11 | 手動設定時匯入，見 CONNECT.md |
+| `macOS與iPhone/<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
+| `Android/wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
+| `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
+| `Linux/wifi-ca.pem` | Linux | 手動設定用，見 CONNECT.md |
+| `連線說明.md` | 所有人 | `CONNECT.md` 填好 Wi-Fi 名稱的副本，放在最上層，和系統資料夾放在一起 |
+| `SHA256SUMS` | 管理員 | 列出全部檔案(相對路徑)。發佈時用來核對;自己複製的話在最上層執行 `sha256sum -c SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
-**Linux**
+**Linux**(在 `Linux` 資料夾裡執行)
 
 ```sh
 bash wifi-setup-linux.sh                  # 詢問帳號密碼，建立連線並連上
@@ -509,7 +513,7 @@ bash wifi-setup-linux.sh --remove
 
 **Windows**
 
-- 點兩下 `wifi-setup-windows.cmd`。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
+- 點兩下 `Windows` 資料夾裡的 `wifi-setup-windows.cmd`(旁邊的 `.ps1` 要在)。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
 - 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。按「否」時腳本會停止，不加入 Wi-Fi 設定。
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
@@ -527,7 +531,7 @@ bash wifi-setup-linux.sh --remove
 
 **iPhone、iPad、Mac**
 
-- 用 AirDrop、郵件或網頁打開 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
+- 用 AirDrop、郵件或網頁打開 `macOS與iPhone` 資料夾裡的 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
 - 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
 - 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。比 macOS 13 舊的 Mac 不保證能用。
 

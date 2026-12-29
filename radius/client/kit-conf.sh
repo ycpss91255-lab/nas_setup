@@ -18,6 +18,13 @@ kit_name_ok() {
     esac
 }
 
+kit_path_ok() {
+    local part parts
+    case "$1" in ""|/*|*/|*//*) return 1 ;; esac
+    IFS=/ read -r -a parts <<<"$1"
+    for part in "${parts[@]}"; do kit_name_ok "$part" || return 1; done
+}
+
 kit_conf_load() {
     local file="$1" base line key val n=0 prev=""
     [ -f "$file" ] || die "找不到設定檔:$file"

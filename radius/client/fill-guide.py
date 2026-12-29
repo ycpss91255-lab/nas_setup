@@ -16,9 +16,11 @@ for f in sorted(set(re.findall(r"`([0-9A-Fa-f]{40})`", text))):
         sys.exit("錯誤:說明裡的 CA 指紋(sha1)" + f + " 和 --ca 的不同(" + sha1 + ")")
 code = "`" + ssid + "`"
 for old, new in (
-    ("1. 向管理員拿 CA 憑證檔 `wifi-ca.pem`(", "1. CA 憑證檔 `wifi-ca.pem` 就在這份說明同一個資料夾("),
+    ("1. 向管理員拿 CA 憑證檔 `Windows/wifi-ca.pem`(", "1. CA 憑證檔 `Windows/wifi-ca.pem` 就在這份說明旁邊("),
+    ("1. 向管理員拿 CA 憑證檔 `Android/wifi-ca.pem`(", "1. CA 憑證檔 `Android/wifi-ca.pem` 就在這份說明旁邊("),
+    ("1. 向管理員拿 CA 憑證檔 `Linux/wifi-ca.pem`(", "1. CA 憑證檔 `Linux/wifi-ca.pem` 就在這份說明旁邊("),
     ("| Wi-Fi 名稱(管理員告訴你) |", "| Wi-Fi 名稱 " + code + " |"),
-    ("1. 向管理員拿描述檔(副檔名 `.mobileconfig`),並問清楚 Wi-Fi 名稱。", "1. 描述檔(副檔名 `.mobileconfig`)就在這份說明同一個資料夾(Wi-Fi 名稱是 " + code + ")。"),
+    ("1. 向管理員拿描述檔(`macOS與iPhone` 資料夾裡副檔名 `.mobileconfig` 的檔案),並問清楚 Wi-Fi 名稱。", "1. 描述檔 `macOS與iPhone/" + ssid + ".mobileconfig` 就在這份說明旁邊(Wi-Fi 名稱是 " + code + ")。"),
     ("(Wi-Fi 名稱管理員告訴你)", "(Wi-Fi 名稱 " + code + ")"),
     ("把 `YOUR_SSID` 換成 Wi-Fi 名稱(管理員告訴你)、`YOUR_ACCOUNT`", "把 `YOUR_ACCOUNT`"),
     ("ssid 'YOUR_SSID'", "ssid '" + ssid + "'"),

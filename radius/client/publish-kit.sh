@@ -19,9 +19,11 @@ PUBLISH_BACKUP(寫在每個 PUBLISH 下一行，那個目的地的備份位置)�
 實際的備份資料夾是 <備份位置>-<日期>,目的地裡不會留下備份檔。
 
 會先核對成品的 SHA256SUMS。目的地和備份位置的上一層要先存在。
-SHA256SUMS 列的檔案和 SHA256SUMS 本身會被複製過去。
-內容相同的不動;不同的舊檔先複製到備份資料夾(SHA256SUMS 不備份),
-再換成新的。不在 SHA256SUMS 裡的檔案不動。換完在目的地再核對一次。
+SHA256SUMS 列的檔案(可以在子資料夾裡，例如 Linux/wifi-setup-linux.sh)
+和 SHA256SUMS 本身會被複製過去，沒有的子資料夾會建立。
+內容相同的不動;不同的舊檔先複製到備份資料夾的同一個相對位置
+(SHA256SUMS 不備份),再換成新的。不在 SHA256SUMS 裡的檔案不動。
+換完在目的地再核對一次。
 USAGE
 }
 die() { echo "錯誤:$*" >&2; exit 1; }
@@ -63,17 +65,31 @@ for i in "${!DESTS[@]}"; do
 done
 [ -f "$KIT/SHA256SUMS" ] || die "成品資料夾裡沒有 SHA256SUMS:$KIT"
 (cd "$KIT" && sha256sum -c SHA256SUMS >/dev/null) || die "成品的 SHA256SUMS 對不上，先重新產生"
-grep -qvE '^[0-9a-f]{64} [ *][^/]+$' "$KIT/SHA256SUMS" && die "SHA256SUMS 的格式不對"
+grep -qvE '^[0-9a-f]{64} [ *].+$' "$KIT/SHA256SUMS" && die "SHA256SUMS 的格式不對"
 mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/SHA256SUMS")
 FILES+=(SHA256SUMS)
-for f in "${FILES[@]}"; do kit_name_ok "$f" || die "SHA256SUMS 裡的檔名不對:$f"; done
+for f in "${FILES[@]}"; do kit_path_ok "$f" || die "SHA256SUMS 裡的檔名不對:$f"; done
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 DAY="$(date +%Y%m%d)"; HMS="$(date +%H%M%S)"
 SCRIPT='set -e
 dir="$1"; bdir="$2-$3"; hms="$4"; shift 4
 cd "$dir"
+dirs_ok() {
+    up="$(dirname "$2")"
+    while [ "$up" != . ]; do
+        if [ -L "$1/$up" ] || { [ -e "$1/$up" ] && [ ! -d "$1/$up" ]; }; then echo "錯誤:$1/$up 不是資料夾，不動它" >&2; exit 1; fi
+        up="$(dirname "$up")"
+    done
+}
+mkd() {
+    [ -d "$1" ] && return 0
+    mkd "$(dirname "$1")"
+    mkdir "$1"
+    chmod a+rx "$1" 2>/dev/null || true
+}
 for f in "$@"; do
+    dirs_ok . "$f"
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "錯誤:$dir/$f 不是一般檔案，不動它" >&2; exit 1; fi
 done
 tmp="$(mktemp -d ./.publish.XXXXXX)"
@@ -86,6 +102,8 @@ for f in "$@"; do
         if cmp -s "$f" "$tmp/$f"; then continue; fi
         if [ "$f" != SHA256SUMS ]; then
             mkdir -p "$bdir"
+            dirs_ok "$bdir" "$f"
+            mkdir -p "$(dirname "$bdir/$f")"
             b="$bdir/$f"; n=0
             if [ -e "$b" ] || [ -L "$b" ]; then b="$bdir/$f.$hms"; fi
             while [ -e "$b" ] || [ -L "$b" ]; do n=$((n + 1)); b="$bdir/$f.$hms-$n"; done
@@ -93,6 +111,7 @@ for f in "$@"; do
             echo "  備份 $b"
         fi
     fi
+    mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
 done
 sha256sum -c SHA256SUMS >/dev/null'
