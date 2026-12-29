@@ -70,20 +70,23 @@ query_interrupted() {
 
 signal_twice_during_cleanup() {
     stub ldapsearch 'touch "$T/in-query"; sleep 30'
-    stub ssh 'case "$*" in *"-O exit"*) sleep 2 ;; esac'
+    stub ssh 'case "$*" in *"-O exit"*) touch "$T/in-cleanup"; sleep 2 ;; esac'
     python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/work/cm-x"
     setsid bash -c 'source "$1"; WORK="$T/work"; LDAP_HOST=192.0.2.10
         cleanup_on_exit "$2"
         ldap_query_as uid=x SECRETPW -b dc=example,dc=com "(uid=x)"' _ "$1" "$2" &
     local pid=$! n=0
     until [ -e "$T/in-query" ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n+1)); done
-    kill -TERM -- "-$pid"; sleep 0.5; kill -TERM -- "-$pid" 2>/dev/null || true
+    kill -TERM -- "-$pid"
+    n=0; until [ -e "$T/in-cleanup" ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n+1)); done
+    [ -e "$T/in-cleanup" ] && kill -TERM -- "-$pid" && touch "$T/second-sent"
     wait "$pid" || true
 }
 
 @test "清理途中再收到一次中斷,密碼暫存檔照樣刪掉(install-sssd-ldap)" {
     signal_twice_during_cleanup /repo/ldap/install-sssd-ldap.sh deploy_cleanup
     [ -e "$T/in-query" ]
+    [ -e "$T/second-sent" ]
     [ -z "$(leaked)" ]
     [ ! -e "$T/work" ]
 }
@@ -91,6 +94,26 @@ signal_twice_during_cleanup() {
 @test "清理途中再收到一次中斷,密碼暫存檔照樣刪掉(cleanup-ldap-user)" {
     signal_twice_during_cleanup /repo/ldap/cleanup-ldap-user.sh cleanup
     [ -e "$T/in-query" ]
+    [ -e "$T/second-sent" ]
+    [ -z "$(leaked)" ]
+    [ ! -e "$T/work" ]
+}
+
+close_master_fails() {
+    stub ssh 'case "$*" in *"-O exit"*) exit 255 ;; esac'
+    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/work/cm-x"
+    echo SECRETPW > "$T/work/bindpw"
+    bash -c 'set -e; source "$1"; set -e; WORK="$T/work"; "$2"' _ "$1" "$2" || true
+}
+
+@test "關閉 SSH 共用連線失敗時,密碼暫存檔照樣刪掉(install-sssd-ldap)" {
+    close_master_fails /repo/ldap/install-sssd-ldap.sh deploy_cleanup
+    [ -z "$(leaked)" ]
+    [ ! -e "$T/work" ]
+}
+
+@test "關閉 SSH 共用連線失敗時,密碼暫存檔照樣刪掉(cleanup-ldap-user)" {
+    close_master_fails /repo/ldap/cleanup-ldap-user.sh cleanup
     [ -z "$(leaked)" ]
     [ ! -e "$T/work" ]
 }
