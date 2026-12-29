@@ -46,7 +46,7 @@ cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 | CORP_NAME、PROBE_NAME | 公司與公網完整名稱，與跳板機設定一致。受管主機須可用 getent ahostsv4 解析公司名稱 |
 | MAIL_TEST_CMD | 由 NAS_SSH 帳號在 NAS 執行一次的測試寄信指令，成功須回傳 0。建議填已設好收件人的腳本路徑，勿放密碼。空白會提醒 owner 手動測試 |
 | NAS_SSH、NAS_WEB、NAS_CACERT | SSH 別名、HTTPS 主機或網址與可驗證主機名稱的 CA 檔。CA 必填，僅回送位址的 HTTP 測試例外 |
-| NAS_USER、NAS_PW_FILE | 留空時從終端機詢問，密碼檔須為 600。兩步驟驗證碼只從終端機輸入，失敗不重試 |
+| NAS_USER、NAS_PW_FILE | 帳號一律在終端機詢問，NAS_USER 為預設值（直接 Enter 採用）；兩步驟驗證碼輸入時會顯示，密碼不顯示。NAS_PW_FILE 留空時從終端機詢問，密碼檔須為 600。兩步驟驗證碼只從終端機輸入，失敗不重試 |
 | DHCP_IF、LEASE_SEC、WAIT_SECONDS | NAS 介面、準備租期秒數（3600）、讀回重試秒數（30） |
 | BACKUP_DIR | 管理電腦可寫的絕對路徑，目錄 700、備份 600 |
 | DNS_HOSTS、DNS_SERVER、DOMAIN、GW_ALIAS | NAS 上 hosts 絕對路徑、DNS 位址、網域、精確名稱。兩個 IP 各須有一行，別名只出現一次。短名稱查詢時會加網域 |

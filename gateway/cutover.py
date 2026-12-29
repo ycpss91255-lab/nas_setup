@@ -183,7 +183,13 @@ class NAS:
             conn.close()
 
     def login(self):
-        self.user = self.cfg["NAS_USER"] or tty_read("NAS 管理員帳號：", False)
+        default = self.cfg["NAS_USER"]
+        prompt = f"NAS 帳號 [{default}]: " if default else "NAS 帳號: "
+        try:
+            self.user = tty_read(prompt, False) or default
+        except OSError:
+            check(default, "需要終端機輸入 NAS 帳號")
+            self.user = default
         check(re.fullmatch(r"[a-zA-Z0-9_.-]+", self.user), "帳號錯誤")
         pw = password(self.cfg["NAS_PW_FILE"])
         check(pw and "\n" not in pw, "密碼必須為非空單行")
@@ -195,7 +201,7 @@ class NAS:
 
         result = auth()
         if result.get("authPassed") != "1" and "1" in (result.get("need_2sv"), result.get("need_2_step_verification")):
-            code = tty_read("請輸入兩步驟驗證碼：")
+            code = tty_read("請輸入兩步驟驗證碼：", False)
             check(re.fullmatch(r"[0-9]+", code), "驗證碼格式錯誤")
             form["security_code"] = code
             result = auth()
