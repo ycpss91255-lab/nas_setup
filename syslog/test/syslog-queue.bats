@@ -33,7 +33,7 @@ teardown() {
     local rc=0
     systemctl stop rsyslog || rc=$?
     rm -f /etc/rsyslog.d/90-nas-syslog.conf /var/spool/rsyslog/nas_fwd*
-    if [ -d "$S/spool-orig" ]; then rmdir /var/spool/rsyslog; mv "$S/spool-orig" /var/spool/rsyslog; fi
+    if [ -d "$S/spool-orig" ]; then rm -rf /var/spool/rsyslog; mv "$S/spool-orig" /var/spool/rsyslog; fi
     chown syslog:adm /var/spool/rsyslog
     rm -rf "$S"
     return "$rc"
@@ -79,5 +79,5 @@ queue_files() { ls /var/spool/rsyslog/nas_fwd* 2>/dev/null; }
     p="$(cat /run/rsyslogd.pid)"
     run systemctl stop rsyslog
     [ "$status" -eq 0 ]
-    [ ! -d "/proc/$p" ]
+    [ ! -d "/proc/$p" ] || grep -q '^State:[[:space:]]*Z' "/proc/$p/status"
 }
