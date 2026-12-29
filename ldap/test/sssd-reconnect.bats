@@ -9,6 +9,7 @@ setup() {
     S="$T/state"; mkdir -p "$S"
     export S
     mkstub ssh <<'EOF'
+printf 'ssh-full %s\n' "$*" >> "$T/log/argv"
 opts=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -22,11 +23,14 @@ target="$1"; shift
 printf 'ssh %s\n' "$target $*" >> "$T/log/argv"
 export HOST="${target#*@}"
 [ -e "$S/$HOST.down" ] && { echo "ssh: connect to host $HOST: No route to host" >&2; exit 255; }
+if [ -e "$S/$HOST.cut" ]; then bash -c "$*" | head -n 2; exit 1; fi
+if [ -e "$S/$HOST.drop" ]; then bash -c "$*"; exit 255; fi
 exec bash -c "$*"
 EOF
     mkstub sudo <<'EOF'
 echo "$HOST sudo" >> "$T/log/calls"
 printf 'sudo %s\n' "$*" >> "$T/log/argv"
+case " $* " in *" -S "*) ;; *) echo "sudo: a terminal is required" >&2; exit 1 ;; esac
 while [ $# -gt 0 ]; do
     case "$1" in
         -p|-u) shift 2 ;;
@@ -42,20 +46,31 @@ exec "$@"
 EOF
     mkstub sssctl <<'EOF'
 echo "$HOST sssctl $*" >> "$T/log/calls"
+if IFS= read -r -t 0.2 x; then echo "$HOST STDIN $x" >> "$T/log/calls"; fi
 case "$1" in
     domain-list)
         if [ -e "$S/$HOST.domains" ]; then cat "$S/$HOST.domains"; else echo example.test; fi ;;
     domain-status)
         d="${*: -1}"
         f="$S/$HOST.$d"; [ -e "$f" ] || f="$S/$HOST"
-        echo "Online status: $(cat "$f")" ;;
+        if [ -e "$S/$HOST.stale" ] && [ ! -e "$S/$HOST.probed" ]; then echo "Online status: Online"; exit 0; fi
+        if [ -e "$S/$HOST.delay" ]; then
+            n="$(cat "$S/$HOST.delay")"
+            if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$S/$HOST.delay"; echo "Online status: Offline"; exit 0; fi
+        fi
+        st="$(cat "$f")"
+        case "$st" in Online|Offline) echo "Online status: $st" ;; *) echo "Unable to get online status"; exit 1 ;; esac ;;
 esac
 EOF
     mkstub systemctl <<'EOF'
 echo "$HOST systemctl $*" >> "$T/log/calls"
+if IFS= read -r -t 0.2 x; then echo "$HOST STDIN $x" >> "$T/log/calls"; fi
 case "$1" in
     is-active) if [ -e "$S/$HOST.inactive" ]; then echo inactive; exit 3; else echo active; fi ;;
     restart)
+        [ -e "$S/$HOST.restart_rc" ] && exit "$(cat "$S/$HOST.restart_rc")"
+        [ -e "$S/$HOST.delay_after" ] && cp "$S/$HOST.delay_after" "$S/$HOST.delay"
+        rm -f "$S/$HOST.stale"
         if [ -e "$S/$HOST.fixable" ]; then
             echo Online > "$S/$HOST"
             for f in "$S/$HOST".*.dom; do [ -e "$f" ] && echo Online > "${f%.dom}"; done
@@ -65,10 +80,13 @@ esac
 EOF
     mkstub sss_cache <<'EOF'
 echo "$HOST sss_cache $*" >> "$T/log/calls"
+[ "$1" = -u ] && touch "$S/$HOST.probed"
 exit "$(cat "$S/$HOST.sss_cache_rc" 2>/dev/null || echo 0)"
 EOF
     mkstub getent <<'EOF'
 echo "$HOST getent $*" >> "$T/log/calls"
+if IFS= read -r -t 0.2 x; then echo "$HOST STDIN $x" >> "$T/log/calls"; fi
+if [ -e "$S/$HOST.stale" ] && [ -e "$S/$HOST.probed" ]; then echo Offline > "$S/$HOST"; echo "alice:x:2001:2001::/:/bin/sh"; exit 0; fi
 [ -e "$S/$HOST.nouser" ] && exit 2
 [ "$(cat "$S/$HOST")" = Online ] || [ -e "$S/$HOST.cached" ] || exit 2
 echo "alice:*:2001:2001::/home/alice:/bin/bash"
@@ -77,6 +95,7 @@ EOF
 exit 0
 EOF
     printf '%s' "$PW" > "$T/pw"
+    : > "$T/log/calls"
 }
 teardown() { common_teardown; }
 
@@ -134,7 +153,7 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     hcalls h1 | grep -qx 'h1 sss_cache -E'
     hcalls h1 | grep -qx 'h1 systemctl restart sssd'
-    [ "$(hcalls h1 | grep -n sss_cache | cut -d: -f1)" -lt "$(hcalls h1 | grep -n 'systemctl restart' | cut -d: -f1)" ]
+    [ "$(hcalls h1 | grep -n "sss_cache -E" | cut -d: -f1)" -lt "$(hcalls h1 | grep -n 'systemctl restart' | cut -d: -f1)" ]
     [[ "$(row h1)" == *"Offline"*"已重連"*"Online"*"OK"* ]]
 }
 
@@ -171,6 +190,7 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
 @test "sssd-reconnect:驗證用 getent -s sss 查指定帳號" {
     host h1 Online
     run reconnect h1
+    [ "$status" -eq 0 ]
     hcalls h1 | grep -qx 'h1 getent -s sss passwd alice'
 }
 
@@ -192,13 +212,13 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [[ "$(row h2)" == *"已重連"*"OK"* ]]
 }
 
-@test "sssd-reconnect:sudo 密碼錯誤算 sudo 失敗,不動作" {
+@test "sssd-reconnect:sudo 密碼錯誤標成密碼錯誤,不動作" {
     host h1 Offline; touch "$S/h1.fixable"
     printf '%s' 'other' > "$T/pw"
     run reconnect h1
     echo "$output"
     [ "$status" -eq 3 ]
-    [[ "$(row h1)" == *"sudo 失敗"* ]]
+    [[ "$(row h1)" == *"密碼錯誤"* ]]
     nocall 'sss_cache'
 }
 
@@ -249,4 +269,145 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     run reconnect --hosts h1,h2 h1
     [ "$status" -eq 1 ]
     [[ "$output" == *"重複"* ]]
+}
+
+@test "sssd-reconnect:清單結尾是註解或空行也照常執行" {
+    host h1 Online
+    printf 'h1\n# 最後一行是註解\n\n' > "$T/inv"
+    run reconnect --inventory "$T/inv"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$(row h1)" == *"OK"* ]]
+}
+
+@test "sssd-reconnect:選項少了值就停止,不會把下一個選項當成值" {
+    run reconnect --identity --dry-run h1
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/log/argv" ]
+    run bash -c "printf 'x\n' | bash /repo/ldap/sssd-reconnect.sh --password-stdin h1 --user"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"--user"* ]]
+}
+
+@test "sssd-reconnect:私鑰讀不到、帳號是純數字、密碼空白都在連線前停止" {
+    run reconnect --identity "$T/nokey" h1
+    [ "$status" -eq 1 ]
+    run bash -c "printf 'x\n' | bash /repo/ldap/sssd-reconnect.sh --password-stdin --user 1234 h1"
+    [ "$status" -eq 1 ]
+    run bash -c "printf '\n' | bash /repo/ldap/sssd-reconnect.sh --password-stdin --user alice h1"
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/log/argv" ]
+}
+
+@test "sssd-reconnect:--wait 有前導 0 也當十進位" {
+    host h1 Offline; touch "$S/h1.fixable"
+    run bash -c "printf '%s\n' '$PW' | bash /repo/ldap/sssd-reconnect.sh --password-stdin --user alice --wait 08 h1"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "sssd-reconnect:重啟後過幾秒才回到 Online 要等它" {
+    host h1 Offline; touch "$S/h1.fixable"; echo 2 > "$S/h1.delay_after"
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$(row h1)" == *"已重連"*"Online"*"OK"* ]]
+}
+
+@test "sssd-reconnect:等超過 --wait 還沒 Online 算失敗" {
+    host h1 Offline; touch "$S/h1.fixable"; echo 50 > "$S/h1.delay_after"
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$(row h1)" == *"已重啟"*"Offline"*"失敗"* ]]
+}
+
+@test "sssd-reconnect:systemctl restart 失敗算失敗" {
+    host h1 Offline; touch "$S/h1.fixable"; echo 1 > "$S/h1.restart_rc"
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$(row h1)" == *"重啟失敗"*"失敗"* ]]
+}
+
+@test "sssd-reconnect:停擺期間沒查詢過、看起來 Online 的主機,先讓它實際查一次再判斷" {
+    host h1 Online; touch "$S/h1.stale"
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 2 ]
+    hcalls h1 | grep -qx 'h1 sss_cache -u alice'
+    hcalls h1 | grep -q 'systemctl restart sssd'
+    [[ "$(row h1)" == *"Offline"*"失敗"* ]]
+}
+
+@test "sssd-reconnect:查不到狀態不動作,算失敗" {
+    host h1 Weird
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 2 ]
+    nocall 'h1 systemctl restart'
+    [[ "$(row h1)" == *"查不到狀態"*"失敗"* ]]
+}
+
+@test "sssd-reconnect:沒有 sssctl 不動作" {
+    host h1 Offline; rm "$T/bin/sssctl"
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 2 ]
+    nocall 'h1 systemctl restart'
+    [[ "$(row h1)" == *"沒有 sssctl"* ]]
+}
+
+@test "sssd-reconnect:遠端中途斷掉算中途失敗;ssh 回 255 一律算連不上" {
+    host h1 Online; touch "$S/h1.cut"
+    host h2 Online; touch "$S/h2.drop"
+    run reconnect h1 h2
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$(row h1)" == *"中途失敗"* ]]
+    [[ "$(row h2)" == *"連不上"* ]]
+}
+
+@test "sssd-reconnect:sudo 密碼錯誤就停,不再拿去試後面的主機" {
+    host h1 Online; host h2 Online
+    printf '%s' 'other' > "$T/pw"
+    run reconnect h1 h2
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$(row h1)" == *"密碼錯誤"* ]]
+    [[ "$(row h2)" == *"未執行"* ]]
+    [ "$(grep -c '^ssh h2' "$T/log/argv")" -eq 0 ]
+}
+
+@test "sssd-reconnect:用 sudo -S -k、ssh 不配終端機,沒被 sudo 讀走的密碼也讀不到" {
+    host h1 Online; touch "$S/h1.nopasswd"
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q "sudo -S -k -p" "$T/log/argv"
+    grep '^ssh-full' "$T/log/argv" | grep -q 'RequestTTY=no'
+    grep '^ssh-full' "$T/log/argv" | grep -q 'BatchMode=yes'
+    nocall 'STDIN'
+}
+
+@test "sssd-reconnect:多個網域第一個 Offline 也會重連" {
+    printf '%s\n' a.test b.test > "$S/h1.domains"
+    host h1 Offline
+    echo Offline > "$S/h1.a.test"; touch "$S/h1.a.test.dom"
+    echo Online > "$S/h1.b.test"; touch "$S/h1.fixable"
+    run reconnect h1
+    echo "$output"
+    [ "$status" -eq 0 ]
+    hcalls h1 | grep -q 'domain-status -o a.test'
+    hcalls h1 | grep -q 'domain-status -o b.test'
+    hcalls h1 | grep -q 'systemctl restart sssd'
+}
+
+@test "sssd-reconnect:--all 連 Online 的主機也清快取並重啟" {
+    host h1 Online; touch "$S/h1.fixable"
+    run reconnect --all h1
+    echo "$output"
+    [ "$status" -eq 0 ]
+    hcalls h1 | grep -qx 'h1 sss_cache -E'
+    hcalls h1 | grep -qx 'h1 systemctl restart sssd'
 }
