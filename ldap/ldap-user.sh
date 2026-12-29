@@ -58,7 +58,7 @@ cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
 
 valid_user()  { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
-valid_group() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._\ -]*$ ]]; }
+valid_group() { [[ "$1" =~ ^[A-Za-z0-9_]([A-Za-z0-9._\ -]*[A-Za-z0-9._-])?$ ]]; }
 split_add() { local -n _arr="$1"; local _x; IFS=, read -ra _x <<< "$2"; _arr+=("${_x[@]}"); }
 
 parse() {
