@@ -63,3 +63,10 @@ queue_files() { ls /var/spool/rsyslog/nas_fwd* 2>/dev/null; }
     [ ! -e /etc/rsyslog.d/90-nas-syslog.conf ]
     [ -z "$(queue_files)" ]
 }
+
+@test "測試用的 systemctl 停得掉 rsyslogd(rootless docker 下主機 AppArmor 不擋)" {
+    install_syslog
+    p="$(cat /run/rsyslogd.pid)"
+    systemctl stop rsyslog
+    ! kill -0 "$p" 2>/dev/null
+}
