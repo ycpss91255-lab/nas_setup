@@ -6,7 +6,7 @@ setup() {
     printf '#!/bin/sh\n' > "$T/bin/sss_cache"; chmod +x "$T/bin/sss_cache"
     mkdir -p /home/alice; chown 1000005 /home/alice
 }
-teardown() { rm -rf "$T" /home/alice; }
+teardown() { [ -f /.dockerenv ] || return 0; rm -rf "$T" /home/alice; }
 
 clean() { bash /repo/ldap/cleanup-ldap-user.sh clean alice 1000005; }
 
