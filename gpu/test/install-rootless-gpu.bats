@@ -36,7 +36,7 @@ teardown() { common_teardown; }
     x86_gpu; with_refresh_unit
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
-    calls | grep -qx 'systemctl enable --now nvidia-cdi-refresh.path'
+    calls | grep -qx 'systemctl enable nvidia-cdi-refresh.path'
     calls | grep -qx 'systemctl start nvidia-cdi-refresh.service'
 }
 
@@ -79,7 +79,7 @@ teardown() { common_teardown; }
     sha256sum "$R/etc/nvidia-container-runtime/host-files-for-container.d/devices.csv" > "$T/csv.sha"
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
-    calls | grep -qx 'systemctl enable --now nvidia-cdi-refresh.path'
+    calls | grep -qx 'systemctl enable nvidia-cdi-refresh.path'
     sha256sum -c --quiet "$T/csv.sha"
 }
 
@@ -230,13 +230,13 @@ teardown() { common_teardown; }
     stub systemctl 'case "$*" in "is-enabled nvidia-cdi-refresh.path") echo enabled-runtime ;; esac'
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
-    calls | grep -qx 'systemctl enable --now nvidia-cdi-refresh.path'
+    calls | grep -qx 'systemctl enable nvidia-cdi-refresh.path'
     grep -qx refresh "$R/var/lib/rootless-gpu/state"
 }
 
 @test "enable 成功但產生 spec 失敗時也記下 refresh,重跑成功後 remove 會關掉它" {
     x86_gpu; with_refresh_unit
-    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled" ] && echo enabled; exit 0 ;; "enable --now nvidia-cdi-refresh.path") : > "'"$T"'/enabled" ;; "start nvidia-cdi-refresh.service") [ -e "'"$T"'/svc-ok" ] || exit 1 ;; esac'
+    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled" ] && echo enabled; exit 0 ;; "enable nvidia-cdi-refresh.path") : > "'"$T"'/enabled" ;; "start nvidia-cdi-refresh.service") [ -e "'"$T"'/svc-ok" ] || exit 1 ;; esac'
     run "$SCRIPT" here
     [ "$status" -ne 0 ]
     : > "$T/svc-ok"
@@ -317,4 +317,16 @@ teardown() { common_teardown; }
     run "$SCRIPT" here
     [ "$status" -ne 0 ]
     [[ "$output" == *"要用 root 執行"* ]]
+}
+
+@test "refresh enable 成功但 start 失敗時也已記錄,remove 會關掉它" {
+    x86_gpu; with_refresh_unit
+    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled" ] && echo enabled; exit 0 ;; "enable nvidia-cdi-refresh.path") : > "'"$T"'/enabled" ;; "start nvidia-cdi-refresh.path") exit 1 ;; esac'
+    run "$SCRIPT" here
+    [ "$status" -ne 0 ]
+    grep -qx refresh "$R/var/lib/rootless-gpu/state"
+    : > "$T/log/calls"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'systemctl disable --now nvidia-cdi-refresh.path'
 }
