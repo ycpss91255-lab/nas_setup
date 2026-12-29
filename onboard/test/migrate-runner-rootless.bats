@@ -115,13 +115,13 @@ EOF
     printf 'abcdef0123\n' > "$T/runner/config/.runner_system_id"; chmod 600 "$T/runner/config/.runner_system_id"
     printf '%s\n' alpine:3.20 '# 註解' python:3.12 'registry.example.org/*' missing/img:1 '' > "$T/runner/image-allowlist.txt"
     cp -a "$T/runner/compose.yaml" "$T/compose.orig"
-    rm -rf "$BK"
+    rm -rf "$BK" /etc/systemd/system/docker.service.d
     setup_done
 }
 
 teardown() {
     setup_ok || return 0
-    rm -rf "$BK" "$RT" "$UNIT" "$LAB" "$LINGER"
+    rm -rf "$BK" "$RT" "$UNIT" "$LAB" "$LINGER" /etc/systemd/system/docker.service.d
     rmdir /etc/systemd/user 2>/dev/null || true
     cp -a "$T/subuid.orig" /etc/subuid; cp -a "$T/subgid.orig" /etc/subgid
     userdel -r "$RU" 2>/dev/null || true
@@ -612,4 +612,79 @@ no_secret() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"$RT/docker.sock"* ]]
     if calls | grep -q 'docker\[rootless\]'; then echo "check 呼叫了 rootless docker"; return 1; fi
+}
+
+UDROP=/home/rru/.config/systemd/user/docker.service.d/min-api-version.conf
+min_api() {
+    mkdir -p /etc/systemd/system/docker.service.d
+    printf '[Service]\nEnvironment=%s\n' "$1" > /etc/systemd/system/docker.service.d/min-api-version.conf
+}
+
+@test "runner-rootless:rootful 有 DOCKER_MIN_API_VERSION 時帳號的 user unit 也設,daemon-reload 後重啟" {
+    min_api DOCKER_MIN_API_VERSION=1.40
+    run mig
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Environment=DOCKER_MIN_API_VERSION=1.40' "$UDROP"
+    grep -qx '\[Service\]' "$UDROP"
+    calls | grep -q "runuser -u $RU -- .*mkdir -p /home/rru/.config/systemd/user/docker.service.d"
+    calls | grep -q "runuser -u $RU -- .*tee $UDROP"
+    local rl rs ld
+    rl="$(line_of "runuser -u $RU -- .*systemctl --user daemon-reload")"
+    rs="$(line_of "runuser -u $RU -- .*systemctl --user restart docker")"
+    ld="$(line_of 'docker\[rootless\] .* load')"
+    [ -n "$rl" ] && [ -n "$rs" ] && [ -n "$ld" ]
+    [ "$rl" -lt "$rs" ] && [ "$rs" -lt "$ld" ]
+}
+
+@test "runner-rootless:DOCKER_MIN_API_VERSION 有引號或和其他變數寫在同一行也認得" {
+    min_api '"FOO=bar" "DOCKER_MIN_API_VERSION=1.41"'
+    run mig
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Environment=DOCKER_MIN_API_VERSION=1.41' "$UDROP"
+}
+
+@test "runner-rootless:重跑時 DOCKER_MIN_API_VERSION 已設好就不再重啟" {
+    min_api DOCKER_MIN_API_VERSION=1.40
+    mig
+    : > "$T/log/calls"
+    run mig
+    echo "$output"
+    [ "$status" -eq 0 ]
+    if calls | grep -q 'systemctl --user restart docker'; then echo "不該重啟"; return 1; fi
+}
+
+@test "runner-rootless:rootful 沒有 DOCKER_MIN_API_VERSION 時不建立 user drop-in" {
+    run mig
+    [ "$status" -eq 0 ]
+    [ ! -e "$UDROP" ]
+    if calls | grep -q 'systemctl --user restart docker'; then return 1; fi
+}
+
+@test "runner-rootless:DOCKER_MIN_API_VERSION 的值不合格式時停下" {
+    min_api 'DOCKER_MIN_API_VERSION=1.40;rm'
+    run mig
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DOCKER_MIN_API_VERSION"* ]]
+    [ ! -e "$UDROP" ]
+    untouched
+}
+
+@test "runner-rootless:--dry-run 不寫 DOCKER_MIN_API_VERSION" {
+    min_api DOCKER_MIN_API_VERSION=1.40
+    run mig --dry-run
+    [ "$status" -eq 0 ]
+    [ ! -e "$UDROP" ]
+}
+
+@test "runner-rootless:check 發現帳號沒設 rootful 的 DOCKER_MIN_API_VERSION 時失敗" {
+    mig
+    min_api DOCKER_MIN_API_VERSION=1.40
+    run s check --dir "$T/runner" --user "$RU"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DOCKER_MIN_API_VERSION"* ]]
+    [ ! -e "$UDROP" ]
 }

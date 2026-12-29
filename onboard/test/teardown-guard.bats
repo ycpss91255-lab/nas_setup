@@ -10,7 +10,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /home/alice "/etc/guard.bak-$(date +%Y%m%d)"
        /root/onboard-backup /home/rru /run/user/1000101 /etc/systemd/user/docker.service
-       /usr/local/sbin/lab-rootless-docker /var/lib/systemd/linger/rru)
+       /usr/local/sbin/lab-rootless-docker /var/lib/systemd/linger/rru /etc/systemd/system/docker.service.d)
 TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname lab-admin-passwd ldap-ca migrate-runner-rootless nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
