@@ -68,8 +68,9 @@ while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     line="$(printf %s "$line" | tr -d '\r')"
     line="${line#"$BOM"}"
-    case "$line" in '' | '#'*) continue ;; esac
     set -- $line
+    [ "$#" -gt 0 ] || continue
+    case "$1" in '#'*) continue ;; esac
     if [ "$1" = mode ]; then
         case "$#:${2:-}" in
             2:report | 2:enforce) WIFI_MAC_MODE="$2"; continue ;;
@@ -79,6 +80,9 @@ while IFS= read -r line || [ -n "$line" ]; do
     mac="$(printf %s "$1" | grep -Ex '([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}[.][0-9A-Fa-f]{4}[.][0-9A-Fa-f]{4}' | tr -d ':.-' | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1-\2-\3-\4-\5-\6/')" || true
     if [ -z "$mac" ] || [ "$#" -gt 3 ]; then
         echo "白名單 wifi-macs.txt 第 $n 行:要寫「MAC 名稱 [LDAP帳號]」,名稱不能有空白" >&2; exit 1
+    fi
+    if grep -qx "$mac" "$MACS.new"; then
+        echo "白名單 wifi-macs.txt 第 $n 行:MAC $mac 重複" >&2; exit 1
     fi
     printf '%s\n' "$mac" >> "$MACS.new"
     if [ "$#" = 3 ]; then

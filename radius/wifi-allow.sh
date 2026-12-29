@@ -84,8 +84,8 @@ load() {
         n=$((n + 1))
         line="${line%$'\r'}"
         line="${line#$'\xef\xbb\xbf'}"
-        case "$line" in '' | '#'*) continue ;; esac
         read -r mac nm usr extra <<<"$line"
+        case "$mac" in '' | '#'*) continue ;; esac
         if [ "$mac" = mode ]; then
             [ -z "$usr$extra" ] || die "$FILE 第 $n 行:mode 只能是 report 或 enforce"
             case "$nm" in report | enforce) MODE="$nm" ;; *) die "$FILE 第 $n 行:mode 只能是 report 或 enforce" ;; esac
@@ -94,7 +94,8 @@ load() {
         mac="$(norm_mac "$mac")" || die "$FILE 第 $n 行:MAC 不合法"
         [ -z "$extra" ] || die "$FILE 第 $n 行:要寫「MAC 名稱 [LDAP帳號]」,名稱不能有空白"
         valid_user "$usr" || die "$FILE 第 $n 行:LDAP 帳號不合法"
-        [ -n "${NAME[$mac]+x}" ] || ORDER+=("$mac")
+        [ -z "${NAME[$mac]+x}" ] || die "$FILE 第 $n 行:MAC $mac 重複"
+        ORDER+=("$mac")
         NAME[$mac]="$nm"
         USER_OF[$mac]="$usr"
     done < "$FILE"
@@ -171,7 +172,7 @@ push() {
     [ -n "$NAS" ] || return 0
     local q remote
     q="$(printf %q "$DIR")"
-    remote="$(ssh -- "$NAS" "cat $q/wifi-macs.txt 2>/dev/null || true")"
+    remote="$(ssh -n -- "$NAS" "cat $q/wifi-macs.txt 2>/dev/null || true")"
     if [ "$remote" = "$(cat "$FILE")" ]; then
         echo "NAS 上的白名單已經一樣，不重新啟動"
         return 0
@@ -255,7 +256,10 @@ case "$CMD" in
         while IFS=$'\t' read -r raw name usr; do
             [ -n "$raw" ] || continue
             mac="$(norm_mac "$raw")" || die "MAC 不合法:$raw"
-            [ -z "${NEWNAME[$mac]+x}" ] || continue
+            if [ -n "${NEWNAME[$mac]+x}" ]; then
+                [ "${NEWNAME[$mac]}|${NEWUSER[$mac]}" = "$name|$usr" ] || die "CSV 裡 MAC $mac 重複，而且名稱或使用者不同(${NEWNAME[$mac]} / $name),請先修正 Notion"
+                continue
+            fi
             NEW+=("$mac")
             NEWNAME[$mac]="$name"
             NEWUSER[$mac]="$usr"
