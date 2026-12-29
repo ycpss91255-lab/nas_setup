@@ -74,7 +74,8 @@ open(p, "w").write("\n".join(lines))
 open(T + "/nas/dhcpd_eth0.conf", "w").write("\n".join(out) + "\n")
 os.chmod(p, 0o666)
 os.chmod(T + "/nas/dhcpd_eth0.conf", 0o666)
-open(T + "/nas/eth0.pid", "w").write("%d\n" % (int(open(T + "/nas/eth0.pid").read()) + 1))
+pid = int(open(T + "/nas/eth0.pid").read())
+open(T + "/nas/eth0.pid", "w").write("%d\n" % (pid + 1))
 PY
 EOF
     cat > "$T/bin/fake-dhcpd" <<'EOF'
