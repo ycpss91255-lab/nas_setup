@@ -427,6 +427,12 @@ sudo bash install-rootless-docker.sh remove
   - 鎖檔放在 root 專用的 `/run/rootless-docker/`(0700),一般使用者不能先建檔卡住(#242 審查 H4)。
   - 同時建立 `/var/lib/rootless-docker/<uid>`(0700),並預設開 linger(見下節)。
 - 想事先配(例如要開 linger 的帳號)用 `subid --user`。
+- **安裝前就在跑的 user manager**(安裝時已登入或已開 linger 的帳號)不會經過 `ExecStartPre`。`here` 會列出正在跑的 `user@<uid>.service`,只處理 LDAP 範圍、不在 docker 群組、還沒有公式那一行的帳號:
+  - 補配 subuid/subgid、建 data-root;範圍衝突時只警告,不重啟。
+  - 那個 user manager 底下除了 `dbus.service` 沒有別的服務在跑:重啟它,套用 cgroup 委派(登入的 shell 在 session scope,不受影響)。
+  - 還有別的服務在跑,或讀不到服務清單:不重啟,只對它 `daemon-reload` 讓它看到 docker 的 user unit,並提示等那個帳號全部登出再登入,或管理員確認後重啟。
+  - 已經配好的帳號(例如已經在用 rootless daemon 的人)完全不碰,所以重跑 `here` 不會停掉別人的容器。
+  - `subid --user` 對單一帳號做一樣的事:這次才補上、而且 user manager 正在跑時,依上面的規則重啟或只 `daemon-reload`。
 - `check` 要用 root 執行(`runuser` 檢查別的帳號需要 root)。另外會確認 `/etc/pam.d` 沒有舊版留下、呼叫這支腳本的行,`getfacl` 讀得到 socket 的 ACL(讀不到列 NG,不當成沒有 ACL),有 `dbus-user-session`,`user.max_user_namespaces`、`kernel.unprivileged_userns_clone` 不是 0。
 - 舊版用 PAM 的機器重跑 `here`(或 `remove`)時,有 `/usr/share/pam-configs/rootless-docker` 就先 `pam-auth-update --remove rootless-docker`,再直接檢查 `/etc/pam.d/*` 的內容;不管 profile 在不在,只要還有呼叫 `lab-rootless-docker pam` 的行(例如 `pam-auth-update` 因本機修改沒有更新)就停止,不裝也不刪任何檔案,要手動刪掉那幾行再重跑(#242 再審 M-1)。
 - `check --user` 以該帳號身分執行 `docker info` 時,用 root 建的空 `DOCKER_CONFIG`(不執行帳號自己的 `~/.docker/cli-plugins`)、`setsid`(沒有管理者的終端機)、stdin 是 `/dev/null`、15 秒 timeout(假的 `docker.sock` 不會讓 `check`/`verify` 卡住)(#242 再審 H-1)。
@@ -466,7 +472,7 @@ sudo bash install-rootless-docker.sh remove
 
 1. 先在一台 NUC pilot(獨立審查之後):`here`,用一個測試 LDAP 帳號登入 → `docker run --rm busybox true`、`docker compose`、`--memory`,`check --user` 全部 OK。
 2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。`monitor/client` 的 node-exporter 腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`(rootful),不會被包裝程式導到執行帳號的 rootless daemon(#242 審查 B-H4)。
-3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 用 `--device nvidia.com/gpu=all`、舊容器在 rootful 上(由管理員協助搬)。另外說明轉換空窗:第 5 步拿掉 ACL 後,已登入的人要重新登入(配 subuid)再執行 `docker`,才會有自己的 rootless daemon。
+3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 用 `--device nvidia.com/gpu=all`、舊容器在 rootful 上(由管理員協助搬)。另外說明轉換空窗:第 5 步拿掉 ACL 後,已登入的人由 `here` 補 subuid;`here` 提示沒有重啟 user manager 的人,要全部登出再登入後才有完整的 cgroup 委派。
 4. 每台執行 `here`(或 `onboard --from rootless --until docker`,onboard 先裝 rootless 再拿掉 ACL)。
 5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,已登入的 LDAP 帳號立刻不能用 rootful socket,不用重新登入;在 rootful 上的容器繼續跑,由管理帳號管理。
 6. `verify`(或 `check --user`)確認 LDAP 帳號碰不到 rootful socket、自己的 daemon 有回應。
