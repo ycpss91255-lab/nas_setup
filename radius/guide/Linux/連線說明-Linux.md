@@ -1,23 +1,8 @@
 # Linux
 
+大綱:[一鍵設定](#一鍵設定)、[圖形介面設定](#圖形介面設定)、[用指令設定](#用指令設定)、[連不上](#連不上)
+
 先完成[登記裝置](../連線說明.md)。
-
-## 圖形介面設定
-
-1. 打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用最下面「把憑證放到系統資料夾」的指令。
-2. 設定 → Wi-Fi → 點 `YOUR_SSID`,照下表填，按「連線」。
-3. 連上後點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的位址」選「永久」→ 套用。
-
-| 欄位 | 填 |
-|---|---|
-| 安全性 | WPA 與 WPA2 企業版 |
-| 驗證 | 穿隧式 TLS(Tunneled TLS) |
-| 匿名識別 | `anonymous` |
-| 網域 | `radius.wifi.lan` |
-| CA 憑證 | 選家目錄 `.cert` 裡的 `wifi-ca.pem`(放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`) |
-| 不需要 CA 憑證 | 不要勾 |
-| 內部驗證 | PAP |
-| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
 
 ## 一鍵設定
 
@@ -35,6 +20,25 @@ bash wifi-setup-linux.sh
 nmcli connection modify 'YOUR_SSID' 802-11-wireless.cloned-mac-address permanent
 nmcli --ask connection up 'YOUR_SSID'
 ```
+
+## 圖形介面設定
+
+一鍵設定失敗才用。
+
+1. 打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。
+2. 設定 → Wi-Fi → 點 `YOUR_SSID`,照下表填，按「連線」。
+3. 連上後點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的位址」選「永久」→ 套用。
+
+| 欄位 | 填 |
+|---|---|
+| 安全性 | WPA 與 WPA2 企業版 |
+| 驗證 | 穿隧式 TLS(Tunneled TLS) |
+| 匿名識別 | `anonymous` |
+| 網域 | `radius.wifi.lan` |
+| CA 憑證 | 選家目錄 `.cert` 裡的 `wifi-ca.pem`(放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`) |
+| 不需要 CA 憑證 | 不要勾 |
+| 內部驗證 | PAP |
+| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
 
 ## 用指令設定
 

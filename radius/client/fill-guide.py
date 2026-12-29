@@ -6,12 +6,15 @@ src, dst, ssid, sha256, sha1, top, server = sys.argv[1:]
 HINT = "。說明(radius/guide/)改版了的話，要更新 radius/client/fill-guide.py"
 TOP = "連線說明.md"
 docs = {}
+images = {}
 for root, dirs, names in os.walk(src):
     dirs[:] = sorted(d for d in dirs if not d.startswith("."))
     for n in sorted(names):
+        rel = os.path.relpath(os.path.join(root, n), src)
         if n.endswith(".md"):
-            rel = os.path.relpath(os.path.join(root, n), src)
             docs[rel] = open(os.path.join(root, n), encoding="utf-8").read()
+        elif n.endswith(".png"):
+            images[rel] = open(os.path.join(root, n), "rb").read()
 if TOP not in docs:
     sys.exit("錯誤:說明資料夾裡沒有 " + TOP + HINT)
 everything = "\n".join(docs.values())
@@ -32,19 +35,24 @@ for rel, text in docs.items():
     text = text.replace("YOUR_SSID", ssid).replace("radius.wifi.lan", server)
     if top != TOP:
         text = text.replace("](../" + TOP + ")", "](../" + top + ")")
-    if "](#" in text:
-        sys.exit("錯誤:" + rel + " 有 #錨點連結，有些編輯器不會跳轉，改成連到檔案" + HINT)
+    heads = set(re.findall(r"^#+ (.+?)\s*$", text, re.M))
+    for anchor in re.findall(r"\]\(#([^)]*)\)", text):
+        if anchor not in heads or not re.fullmatch(r"\w+", anchor) or anchor != anchor.lower():
+            sys.exit("錯誤:" + rel + " 的大綱連結 #" + anchor + " 要連到同一份說明裡只有中文或小寫英數字的標題(GitHub 和 Obsidian 才都跳得過去)" + HINT)
     if "管理員告訴你" in text:
         sys.exit("錯誤:" + rel + " 還有沒填到的 Wi-Fi 名稱:管理員告訴你" + HINT)
     out[top if rel == TOP else rel] = text
 for rel, text in out.items():
     base = os.path.dirname(rel)
-    for link in re.findall(r"\]\(([^)]+)\)", text):
+    for link in re.findall(r"\]\(([^)#][^)]*)\)", text):
         if "://" in link:
             continue
         target = os.path.normpath(os.path.join(base, link))
-        if target.startswith("..") or target not in out:
+        if target.startswith("..") or (target not in out and target not in images):
             sys.exit("錯誤:" + rel + " 的連結 " + link + " 不是說明裡的檔案" + HINT)
 for rel, text in out.items():
     os.makedirs(os.path.join(dst, os.path.dirname(rel)), exist_ok=True)
     open(os.path.join(dst, rel), "w", encoding="utf-8").write(text)
+for rel, data in images.items():
+    os.makedirs(os.path.join(dst, os.path.dirname(rel)), exist_ok=True)
+    open(os.path.join(dst, rel), "wb").write(data)

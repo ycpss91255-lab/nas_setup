@@ -1,6 +1,12 @@
 # macOS
 
+大綱:[一鍵設定](#一鍵設定)、[連不上](#連不上)
+
 先完成[登記裝置](../連線說明.md)。需要 macOS 13 以上。
+
+## 一鍵設定
+
+用這個資料夾的描述檔設定。
 
 1. 打開這個資料夾的 `YOUR_SSID.mobileconfig`。
 2. 系統設定 → 一般 → 裝置管理(macOS 13、14 是 隱私權與安全性 → 描述檔)→ 點描述檔 → 安裝。內容只有 Wi-Fi 和憑證 `Wi-Fi RADIUS CA`。畫面說明見 [Apple:在 Mac 上安裝描述檔](https://support.apple.com/zh-tw/guide/mac-help/mh35561/mac)。
