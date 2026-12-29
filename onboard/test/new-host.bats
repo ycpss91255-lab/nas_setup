@@ -407,11 +407,11 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
-    grep -q '^steps .* ldap uid folders' <<< "$output"
+    grep -q '^steps .* ldap uid homes folders' <<< "$output"
 }
