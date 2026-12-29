@@ -1,7 +1,8 @@
 SSID=YOUR_SSID
-CA=~/wifi-kit/wifi-ca.pem
+CA=~/YOUR_FOLDER/wifi-ca.pem
 CA_SHA256=YOUR_CA_SHA256
-GUIDE=~/nas_setup/radius/CONNECT.md
-OUT=~/wifi-kit/out
+GUIDE=repo
+OUT=~/YOUR_FOLDER/wifi-kit
+PUBLISH=~/Desktop/YOUR_FOLDER
 PUBLISH=/run/media/YOUR_NAME/YOUR_USB/wifi-guide
 PUBLISH=YOUR_NAS_HOST:/share/YOUR_SHARE/wifi

@@ -10,6 +10,14 @@ kit_conf_path() {
     esac
 }
 
+kit_remote() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*: ]]; }
+
+kit_name_ok() {
+    case "$1" in
+        ""|-*|.*|*/*|*[[:space:]]*|*"*"*|*"?"*|*:*|*"\\"*|*"["*|*"]"*) return 1 ;;
+    esac
+}
+
 kit_conf_load() {
     local file="$1" base line key val n=0
     [ -f "$file" ] || die "找不到設定檔:$file"
@@ -20,16 +28,18 @@ kit_conf_load() {
         [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
         [[ "$line" =~ ^([A-Z0-9_]+)=(.*)$ ]] || die "設定檔第 $n 行看不懂:$line"
         key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+        val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
+        [ -n "$val" ] || die "設定檔第 $n 行:$key 沒有填值"
         case "$key" in
             SSID) CONF_SSID="$val" ;;
             CA) CONF_CA="$(kit_conf_path "$val" "$base")" ;;
             CA_SHA256) CONF_EXPECT="$val" ;;
             SERVER_NAME) CONF_SERVER_NAME="$val" ;;
-            GUIDE) CONF_GUIDE="$(kit_conf_path "$val" "$base")" ;;
+            GUIDE) if [ "$val" = repo ]; then CONF_GUIDE=repo; else CONF_GUIDE="$(kit_conf_path "$val" "$base")"; fi ;;
             GUIDE_NAME) CONF_GUIDE_NAME="$val" ;;
             OUT) CONF_OUT="$(kit_conf_path "$val" "$base")" ;;
             PUBLISH)
-                if [[ "$val" =~ ^[A-Za-z0-9._@-]+: ]]; then KIT_PUBLISH+=("$val")
+                if kit_remote "$val"; then KIT_PUBLISH+=("$val")
                 else KIT_PUBLISH+=("$(kit_conf_path "$val" "$base")"); fi ;;
             *) die "設定檔第 $n 行:不認得 $key" ;;
         esac

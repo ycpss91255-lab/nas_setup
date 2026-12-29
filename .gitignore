@@ -4,4 +4,4 @@
 __pycache__/
 *.pyc
 monitor/zabbix/alert.env
-radius/client/kit.conf
+kit.conf

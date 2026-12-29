@@ -169,7 +169,7 @@ CONF
 }
 
 @test "成品不能放在 git repo 裡(避免真的 SSID 被 commit)" {
-    mkdir -p "$T/repo" && git -C "$T/repo" init -q
+    mkdir -p "$T/repo/.git"
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/repo/kit"
     [ "$status" -ne 0 ]
     [[ "$output" == *git* ]]

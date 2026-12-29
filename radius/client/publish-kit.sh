@@ -15,8 +15,10 @@ usage() {
 沒給參數時讀 ~/.config/lab-wifi/kit.conf。
 
 會先核對成品的 SHA256SUMS。目的地要先存在。
-SHA256SUMS 列的檔案和 SHA256SUMS 本身會被複製過去;
-內容不同的舊檔先改名成 <檔名>.bak-<時間>,其他檔案不動。複製完在目的地再核對一次。
+SHA256SUMS 列的檔案和 SHA256SUMS 本身會被複製過去。
+內容相同的不動;不同的舊檔先複製一份 <檔名>.bak-<時間>(SHA256SUMS 不備份),
+再換成新的。不在 SHA256SUMS 裡的檔案不動。換完在目的地再核對一次。
+有給目的地參數時，不讀設定檔。
 USAGE
 }
 die() { echo "錯誤:$*" >&2; exit 1; }
@@ -44,44 +46,59 @@ fi
 [ -n "$KIT" ] || die "沒有指定成品資料夾"
 [ ${#DESTS[@]} -gt 0 ] || die "沒有指定目的地"
 [ -f "$KIT/SHA256SUMS" ] || die "成品資料夾裡沒有 SHA256SUMS:$KIT"
-(cd "$KIT" && sha256sum -c --quiet SHA256SUMS) || die "成品的 SHA256SUMS 對不上，先重新產生"
+(cd "$KIT" && sha256sum -c SHA256SUMS >/dev/null) || die "成品的 SHA256SUMS 對不上，先重新產生"
+grep -qvE '^[0-9a-f]{64} [ *][^/]+$' "$KIT/SHA256SUMS" && die "SHA256SUMS 的格式不對"
 mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/SHA256SUMS")
 FILES+=(SHA256SUMS)
-for f in "${FILES[@]}"; do [[ "$f" =~ ^[^/]+$ ]] || die "SHA256SUMS 裡的檔名不對:$f"; done
+for f in "${FILES[@]}"; do kit_name_ok "$f" || die "SHA256SUMS 裡的檔名不對:$f"; done
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 TS="$(date +%Y%m%d-%H%M%S)"
 SCRIPT='set -e
-dir="$1"; ts="$2"
+dir="$1"; ts="$2"; shift 2
 cd "$dir"
+for f in "$@"; do
+    if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "錯誤:$dir/$f 不是一般檔案，不動它" >&2; exit 1; fi
+done
 tmp="$(mktemp -d ./.publish.XXXXXX)"
 trap "rm -rf \"$tmp\"" EXIT
-tar -xf - -C "$tmp"
-for f in $(cd "$tmp" && ls -A); do
-    if [ -e "$f" ] && ! cmp -s "$f" "$tmp/$f"; then cp "$f" "$f.bak-$ts"; echo "  備份 $f.bak-$ts"; fi
-    cp "$tmp/$f" "$f"
+tar -m --no-same-owner -xf - -C "$tmp"
+(cd "$tmp" && sha256sum -c SHA256SUMS >/dev/null)
+for f in "$@"; do
+    chmod a+r "$tmp/$f" 2>/dev/null || true
+    if [ -e "$f" ]; then
+        if cmp -s "$f" "$tmp/$f"; then continue; fi
+        if [ "$f" != SHA256SUMS ]; then
+            b="$f.bak-$ts"; n=0
+            while [ -e "$b" ]; do n=$((n + 1)); b="$f.bak-$ts-$n"; done
+            cp "$f" "$b"
+            echo "  備份 $b"
+        fi
+    fi
+    mv -f "$tmp/$f" "$f"
 done
-sha256sum -c --quiet SHA256SUMS
-sync'
+sha256sum -c SHA256SUMS >/dev/null'
 CHECK='[ -d "$1" ] && [ -w "$1" ]'
 
-remote() { [[ "$1" =~ ^[A-Za-z0-9._@-]+: ]]; }
 run_at() {
-    local d="$1" code="$2" host path
+    local d="$1" code="$2" host path args="" a
     shift 2
-    if remote "$d"; then
+    if kit_remote "$d"; then
         host="${d%%:*}"; path="${d#*:}"
-        ssh "$host" "sh -c $(sq "$code") _ $(sq "$path") $(for a in "$@"; do printf ' %s' "$(sq "$a")"; done)"
+        for a in "$@"; do args="$args $(sq "$a")"; done
+        ssh -- "$host" "sh -c $(sq "$code") _ $(sq "$path")$args"
     else
         sh -c "$code" _ "$d" "$@"
     fi
 }
 
 for d in "${DESTS[@]}"; do
+    case "$d" in -*) die "目的地不能用 - 開頭:$d" ;; esac
     run_at "$d" "$CHECK" </dev/null || die "目的地不存在或不能寫入(隨身碟有插嗎?NAS 連得到嗎?):$d"
 done
 for d in "${DESTS[@]}"; do
     echo "發佈到 $d"
-    (cd "$KIT" && tar -cf - "${FILES[@]}") | run_at "$d" "$SCRIPT" "$TS" || die "發佈到 $d 失敗"
+    (cd "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$SCRIPT" "$TS" "${FILES[@]}" || die "發佈到 $d 失敗"
+    kit_remote "$d" || sync
     echo "  核對完成"
 done

@@ -9,7 +9,7 @@ usage() {
 
   --server-name    RADIUS 伺服器憑證的名稱(預設 radius.wifi.lan)
   --expect-sha256  CA 的 SHA-256 指紋(DER,可含冒號);不符就停止
-  --guide <檔案>   連線說明(radius/CONNECT.md),產生填好 SSID 的副本
+  --guide <檔案>   連線說明(radius/CONNECT.md;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
   --guide-name     說明副本的檔名(預設 連線說明.md)
   --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example);
                    沒給時讀 ~/.config/lab-wifi/kit.conf(有的話)。指令參數優先
@@ -57,8 +57,15 @@ GUIDE="${GUIDE:-$CONF_GUIDE}"; GUIDE_NAME="${GUIDE_NAME:-${CONF_GUIDE_NAME:-連�
 [[ "$SSID" != *__* ]] || die "SSID 不能有連續兩個底線"
 [[ "$SERVER_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "伺服器名稱格式不對"
 [ -f "$CA" ] || die "找不到 CA 檔案:$CA"
+[ "$GUIDE" != repo ] || GUIDE="$HERE/../CONNECT.md"
 [ -z "$GUIDE" ] || [ -f "$GUIDE" ] || die "找不到說明檔:$GUIDE"
-[[ "$GUIDE_NAME" =~ ^[^/]+\.md$ ]] || die "說明副本的檔名要是 .md,不能有 /"
+{ kit_name_ok "$GUIDE_NAME" && [[ "$GUIDE_NAME" == *.md ]]; } || die "說明副本的檔名要是 .md,不能有空白、/、*、?、:、\\,也不能用 - 或 . 開頭"
+EXPECT="${EXPECT##*=}"
+p="$(realpath -m "$OUT")"
+while [ "$p" != / ]; do
+    [ ! -e "$p/.git" ] || die "成品不要放在 git repo 裡(會把真的 SSID 和 CA commit 出去):$OUT"
+    p="$(dirname "$p")"
+done
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -103,9 +110,10 @@ cp "$HERE/templates/wifi-setup-windows.cmd" "$OUT/wifi-setup-windows.cmd"
 python3 -I "$HERE/make-mobileconfig.py" --ssid "$SSID" --server-name "$SERVER_NAME" --ca "$WORK/ca.pem" --out "$OUT/$SSID.mobileconfig"
 install -m 644 "$WORK/ca.pem" "$OUT/wifi-ca.pem"
 files=(wifi-setup-linux.sh wifi-setup-windows.ps1 wifi-setup-windows.cmd "$SSID.mobileconfig" wifi-ca.pem)
+chmod 644 "$OUT/wifi-setup-windows.cmd" "$OUT/wifi-setup-windows.ps1" "$OUT/$SSID.mobileconfig"
 if [ -n "$GUIDE" ]; then
     install -m 644 "$WORK/guide.md" "$OUT/$GUIDE_NAME"
     files+=("$GUIDE_NAME")
 fi
-(cd "$OUT" && sha256sum "${files[@]}" > SHA256SUMS)
+(cd "$OUT" && sha256sum "${files[@]}" > SHA256SUMS && chmod 644 SHA256SUMS)
 echo "已產生到 $OUT(CA SHA-256 $SHA256_DER)"
