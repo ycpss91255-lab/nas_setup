@@ -587,3 +587,69 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
     run key_login
     [ "$status" -eq 0 ]
 }
+
+groups_of() {
+    printf '%s\n' "$@" > "$T/groups"
+    cat > "$T/bin/id" <<'SH'
+#!/bin/sh
+echo "$*" >> "$T/id.log"
+[ -e "$T/groups" ] || exit 1
+tr '\n' '\0' < "$T/groups"
+SH
+    chmod +x "$T/bin/id"
+}
+
+@test "連得到 NAS、但不在可登入群組(pam_sss 會拒絕)時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins, group-users')"
+    groups_of "All Staff" group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "連得到 NAS、在可登入群組時記時間;群組名稱有空白也比對得到" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins, All Staff')"
+    groups_of group-wifi "All Staff"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "simple_allow_users 有這個人時記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins\nsimple_allow_users = alice')"
+    groups_of group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "在 simple_deny_groups 裡時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked')"
+    groups_of group-users group-blocked
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "access_provider 是檢查程式判斷不了的種類時不記時間" {
+    conf 30 true "access_provider = ldap"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "查不到群組時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-users
+    rm -f "$T/groups"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
