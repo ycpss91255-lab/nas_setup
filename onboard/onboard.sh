@@ -334,7 +334,7 @@ renew_check() {
         [ "$method" = auto ] || die "${RDEV} 的 IPv4 設定是 ${method:-<讀不到>},不是 DHCP(auto);先改成 DHCP 再執行"
         RENEW_CMD=(nmcli connection up uuid "$uuid" ifname "$RDEV")
     elif systemctl is-active --quiet systemd-networkd && idx="$(cat "/sys/class/net/${RDEV}/ifindex" 2>/dev/null)" && [ -e "/run/systemd/netif/leases/${idx}" ]; then
-        RENEW_CMD=(networkctl renew "$RDEV")
+        RENEW_CMD=(networkctl reconfigure "$RDEV")
     else
         die "${RDEV} 不是由 NetworkManager 或 systemd-networkd 用 DHCP 管理,無法自動換到保留的 IP ${RENEW_TO}"
     fi
