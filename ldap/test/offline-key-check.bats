@@ -8,6 +8,7 @@ setup() {
     T="$(mktemp -d)"; mkdir "$T/bin"; export T
     export PATH="$T/bin:$PATH"
     cp -a /etc/pam.d/common-account "$T/common-account"
+    sed -i "/ldap-offline-key-check/d" /etc/pam.d/common-account
     [ ! -e /etc/sssd/sssd.conf ] || cp -a /etc/sssd/sssd.conf "$T/sssd.conf.orig"
     mkdir -p /etc/sssd /usr/local/bin
     cat > "$T/bin/pam-auth-update" <<'SH'

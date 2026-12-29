@@ -24,7 +24,15 @@ case "$1" in
     disable) rm -f "$T/enabled" ;;
 esac
 SH
-    printf '#!/bin/sh\n' > "$T/bin/pam-auth-update"; cp "$T/bin/pam-auth-update" "$T/bin/sss_cache"
+    printf '#!/bin/sh\n' > "$T/bin/sss_cache"
+    sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account
+    cat > "$T/bin/pam-auth-update" <<'SH'
+#!/bin/sh
+case "$*" in
+    *--enable*ldap-offline-key*) echo "account required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check" >> /etc/pam.d/common-account ;;
+    *--remove*ldap-offline-key*) sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account ;;
+esac
+SH
     chmod +x "$T/bin/"*
 }
 teardown() { rm -rf "$T"; }
