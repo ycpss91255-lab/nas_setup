@@ -1,7 +1,6 @@
 #!/usr/bin/env bats
 
 load helper
-bats_require_minimum_version 1.5.0
 
 setup() {
     common_setup
@@ -66,10 +65,14 @@ untouched() {
     [ "$(readlink "$D/link-a")" = proj/file-a ]
     [ "$(readlink "$D/dangling")" = /nonexistent/target ]
     [ -z "$(find "$D" ! -uid 2000)" ]
-    run ! getent passwd old-admin
-    run ! getent group old-admin
-    run ! grep -q '^old-admin:' /etc/subuid
-    run ! grep -q '^old-admin:' /etc/subgid
+    run getent passwd old-admin
+    [ "$status" -ne 0 ]
+    run getent group old-admin
+    [ "$status" -ne 0 ]
+    run grep -q '^old-admin:' /etc/subuid
+    [ "$status" -ne 0 ]
+    run grep -q '^old-admin:' /etc/subgid
+    [ "$status" -ne 0 ]
     b="$(ls -d /root/backup-*)"
     for f in passwd shadow group gshadow subuid subgid; do grep -q '^old-admin:' "$b/$f"; done
     ls "$b"/*manifest* >/dev/null
@@ -165,7 +168,8 @@ untouched() {
     run s here --local old-admin --ldap alice --dry-run
     [ "$status" -eq 0 ]
     untouched
-    run ! ls -d /root/backup-* 2>/dev/null
+    run ls -d /root/backup-* 2>/dev/null
+    [ "$status" -ne 0 ]
 }
 
 @test "migrate:LDAP 帳號沒有家目錄時先建立(0750)" {
@@ -243,7 +247,8 @@ untouched() {
     echo '1500:500000:65536' >> /etc/subuid
     run s here --local old-admin --ldap alice
     [ "$status" -eq 0 ]
-    run ! grep -q '^1500:' /etc/subuid
+    run grep -q '^1500:' /etc/subuid
+    [ "$status" -ne 0 ]
 }
 
 @test "migrate:subuid/subgid 以 uid 數字寫的行,數字還有別的帳號用時留著" {
@@ -253,7 +258,8 @@ untouched() {
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q '^1500:' /etc/subuid
-    run ! grep -q '^old-admin:' /etc/subuid
+    run grep -q '^old-admin:' /etc/subuid
+    [ "$status" -ne 0 ]
 }
 
 @test "migrate:setup 沒做完時 teardown 不動真實檔案(#259)" {
@@ -343,9 +349,11 @@ untouched() {
     run s here --local old-admin --ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    run ! getent passwd old-admin
+    run getent passwd old-admin
+    [ "$status" -ne 0 ]
     [ -z "$(find "$D" ! -uid 2000)" ]
-    run ! grep -q '^old-admin:' /etc/subuid
+    run grep -q '^old-admin:' /etc/subuid
+    [ "$status" -ne 0 ]
     (cd "$D" && sha256sum --quiet -c "$T/pre.sha")
 }
 
@@ -354,11 +362,14 @@ untouched() {
     run s here --local old-admin --ldap alice
     [ "$status" -ne 0 ]
     rm -f "$T/bin/mktemp"
-    run ! getent passwd old-admin
+    run getent passwd old-admin
+    [ "$status" -ne 0 ]
     run s here --local old-admin --ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    run ! grep -q '^old-admin:' /etc/subuid
-    run ! grep -q '^old-admin:' /etc/subgid
+    run grep -q '^old-admin:' /etc/subuid
+    [ "$status" -ne 0 ]
+    run grep -q '^old-admin:' /etc/subgid
+    [ "$status" -ne 0 ]
     [ -f /home/alice/HANDOVER-from-old-admin.md ]
 }
