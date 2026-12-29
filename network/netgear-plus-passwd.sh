@@ -235,7 +235,12 @@ do_change() {
 
     http /changePassword.cgi -e "$BASE/index.cgi" > "$WORK/cp" || die "讀不到改密碼的頁面，沒有改密碼"
     grep -q 'oldPasswd' "$WORK/cp" || die "改密碼的頁面不是預期的表單(登入可能已失效或韌體不同),沒有改密碼"
-    h="$(page_hash < "$WORK/cp")"
+    h=""
+    if http /changeDefPwdCk.cgi -e "$BASE/index.cgi" > "$WORK/defck" 2>/dev/null; then
+        h="$(tr '\n' ' ' < "$WORK/defck" | grep -o "id=['\"]hashEle['\"][^>]*value=['\"][0-9A-Za-z]*['\"]" | head -n1 | sed "s/.*value=['\"]//; s/['\"]\$//" || true)"
+        [ -z "$h" ] || log "交換器在強制改密碼狀態(還是原廠密碼),用 changeDefPwdCk.cgi 的 hash"
+    fi
+    [ -n "$h" ] || h="$(page_hash < "$WORK/cp")"
     [ -n "$h" ] || h="$(page_hash < "$WORK/dash")"
     [ -n "$h" ] || die "找不到頁面的 hash,沒有改密碼"
     eo="$(b64url "$old")" || die "base64 編碼失敗，沒有改密碼"
