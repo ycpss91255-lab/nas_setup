@@ -120,7 +120,9 @@ upgrade_setup() {
     [ "$status" -eq 0 ]
     u="$(calls | grep -n '^apt-get .*update' | head -n1 | cut -d: -f1)"
     i="$(calls | grep -n '^apt-get .*install' | head -n1 | cut -d: -f1)"
-    [ -n "$u" ] && [ -n "$i" ] && [ "$u" -lt "$i" ]
+    [ -n "$u" ]
+    [ -n "$i" ]
+    [ "$u" -lt "$i" ]
     line="$(calls | grep '^apt-get .*install')"
     [[ "$line" == *"--only-upgrade"* ]]
     [[ "$line" == *"--no-remove"* ]]
@@ -183,7 +185,9 @@ upgrade_setup() {
     [[ "$output" == *"rootful"*"nas-node-exporter"* ]]
     d="$(calls | grep -n '^docker ps' | head -n1 | cut -d: -f1)"
     i="$(calls | grep -n '^apt-get .*install' | head -n1 | cut -d: -f1)"
-    [ -n "$d" ] && [ -n "$i" ] && [ "$d" -lt "$i" ]
+    [ -n "$d" ]
+    [ -n "$i" ]
+    [ "$d" -lt "$i" ]
 }
 
 @test "docker-engine:upgrade 把 hold 住的套件當成已裝，交給 apt 處理 hold" {
@@ -218,7 +222,9 @@ upgrade_setup() {
     a="$(cat "$SRC")"; b="$(cat "$KEY")"; c="$(cat /etc/apt/sources.list.d/docker.list)"; d="$(cat /etc/apt/preferences.d/docker-official)"
     rm -f /etc/apt/sources.list.d/docker.list /etc/apt/preferences.d/docker-official
     [ "$r" -eq 0 ]
-    [ "$a" = src-sentinel ] && [ "$b" = key-sentinel ] && [ "$d" = pin-sentinel ]
+    [ "$a" = src-sentinel ]
+    [ "$b" = key-sentinel ]
+    [ "$d" = pin-sentinel ]
     [ "$c" = 'deb https://download.docker.com/linux/ubuntu noble stable' ]
 }
 
