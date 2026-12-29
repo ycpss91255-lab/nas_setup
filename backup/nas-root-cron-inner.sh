@@ -264,7 +264,19 @@ status() {
         if [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then ok "crontab 與 spool 相同"; else ng "crontab 與 spool 不同(crond 用的是 spool)"; fi
     fi
     st_exact "$SD" "755 0:0"
-    if [ -L "$BK" ]; then ng "$BK 是符號連結(刪掉這個連結)"; elif [ -e "$BK" ]; then st_exact "$BK" "700 0:0"; fi
+    if [ -L "$BK" ]; then
+        ng "$BK 是符號連結(刪掉這個連結)"
+    elif [ -e "$BK" ] && [ "$TIGHTEN" = yes ]; then
+        st_exact "$BK" "700 0:0"
+    elif [ -e "$BK" ]; then
+        got=$(stat -c '%a %u:%g' "$BK")
+        case "$got" in
+            7[0-7]0\ 0:0) ok "$BK $got" ;;
+            *) ng "$BK 是 $got,應該是 root 擁有、其他帳號不能進入" ;;
+        esac
+        x=$(acl_extra "$BK")
+        [ -z "$x" ] || echo "注意 $BK 有從 $NB 繼承的 ACL:$x(和 $NB 本身相同,TIGHTEN_NAS_BACKUP=yes 才會收緊)"
+    fi
     for f in "$SD"/* "$SD"/.[!.]* "$SD"/..?*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         root_only "$f"

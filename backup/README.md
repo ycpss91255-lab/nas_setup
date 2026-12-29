@@ -69,7 +69,7 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
    | `FIX_HOMES_GID` | 網域使用者主要群組的 gid(沒填就不管 fix-homes) |
    | `FIX_HOMES_SKIP` | 要跳過的本機帳號，空白分隔 |
    | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
-   | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
+   | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`ACCEPT_WRITABLE`(預設 `/tmp`,其他帳號可寫但已評估接受的上層資料夾，空白分隔，`status` 只印「注意」)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
 
    - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
    - 載入後會檢查：會寫進 root crontab 的值只能有英數字與 `. _ / : -`;路徑要是絕對路徑、不能結尾 `/` 或有 `//`;`USB_MAX_AGE_DAYS` 要是數字;排程每欄要是合法的 cron 寫法(數值範圍不檢查)。不合格就結束碼 2,什麼都不改。
@@ -87,7 +87,7 @@ bash nas-root-cron.sh status
 - `USB_KEY`、`NAS_BACKUP` 不是預設值時，排程會帶 `--key`、`--src`。
 - 修改前的 crontab 與被取代的舊腳本存在 `/share/nas-backup/root-cron-backup/`(700 root)。
 - `status`(唯讀，有問題結束碼 1,印 `NG`):
-  - `/share/nas-backup` 本身(預設只提醒，見上面)、它的上層(設定的路徑和實際路徑兩條都看，路徑上的符號連結要是 root 的)、spool 與 crontab 的上層都只有 root 可寫(sticky 的資料夾例如 `/share` 算可以)
+  - `/share/nas-backup` 本身與 `root-cron-backup/` 從它繼承的 ACL(預設只提醒，見上面)、它的上層(設定的路徑和實際路徑兩條都看，路徑上的符號連結要是 root 的)、spool 與 crontab 的上層都只有 root 可寫(sticky 的資料夾例如 `/share` 算可以)
   - crontab 是 `644` root,spool 是 `600` root,兩者內容相同。QNAP 開機時 `/tmp` 是新的 tmpfs,spool(`/tmp/cron/crontabs/admin`)會被建成連到 `/etc/config/crontab` 的符號連結，這種情況也算正常;`deploy` 只改 crontab,不寫 spool,照樣通知 crond 重新載入
   - 每支腳本的排程剛好一行，而且和設定檔算出來的一樣
   - 腳本和 repo 相同，只有 root 可寫(看擁有者、權限和 ACL)
@@ -96,7 +96,7 @@ bash nas-root-cron.sh status
   - 設定檔不存在時直接失敗;設定檔沒填任何項目時也算失敗
 - QNAP 安裝或移除套件時會改寫 crontab,之後跑一次 `status`。權限被改掉時跑 `fix-perms`,排程不見時重跑 `deploy all`。
 - `fix-perms` 遇到 `scripts/` 裡的符號連結、子資料夾，或 `root-cron-backup` 是符號連結時不會處理，結束碼 1,要確認後手動處理。
-- 上層是系統資料夾(例如 `/tmp`)而 `status` 報 NG 時，這支腳本不會改它，要另外評估。
+- 上層是系統資料夾而 `status` 報 NG 時，這支腳本不會改它，要另外評估;評估後接受的加進 `ACCEPT_WRITABLE`。QNAP 的 `/tmp` 是 777,但一般帳號不能登入 NAS 的 shell,所以預設接受。
 - 改 repo 裡的腳本後，重新複製 repo 到 NAS 再 `deploy`,`status` 才會通過。
 
 ## 還原

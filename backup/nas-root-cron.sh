@@ -20,6 +20,7 @@ USB_KEY=/share/nas-backup/keys/usb-backup.key
 USB_SCHEDULE="30 2 * * *"
 USB_MAX_AGE_DAYS=2
 TIGHTEN_NAS_BACKUP=no
+ACCEPT_WRITABLE="/tmp"
 
 usage() {
     cat <<'EOF'
@@ -159,6 +160,9 @@ apath SPOOL "$SPOOL"
 apath USB_KEY "$USB_KEY"
 apath FIX_HOMES_HOMES "$FIX_HOMES_HOMES"
 [ -z "$USB_DEST" ] || apath USB_DEST "$USB_DEST"
+set -f
+for a in $ACCEPT_WRITABLE; do apath ACCEPT_WRITABLE "$a"; done
+set +f
 case "$TIGHTEN_NAS_BACKUP" in yes|no) ;; *) die "TIGHTEN_NAS_BACKUP 只能是 yes 或 no" ;; esac
 case "$USB_MAX_AGE_DAYS" in ''|*[!0-9]*) die "USB_MAX_AGE_DAYS 要是天數(數字):$USB_MAX_AGE_DAYS" ;; esac
 
@@ -213,8 +217,26 @@ cmd_deploy() {
     esac
 }
 
+accepted() {
+    local a
+    set -f
+    for a in $ACCEPT_WRITABLE; do
+        [ "$a" = "$1" ] && { set +f; return 0; }
+    done
+    set +f
+    return 1
+}
+
 dir_ok() {
     local d=$1 o acl
+    if accepted "$d"; then
+        o=$(stat -c '%u %a' "$d" 2>/dev/null || echo missing)
+        case "$o" in
+            0\ 1[0-7][0-7][0-7]|0\ [0-7][0145][0145]|0\ [0-7][0-7][0145][0145]) ;;
+            *) echo "注意 上層資料夾 $d 其他帳號可寫($o),設定為已接受(ACCEPT_WRITABLE)" ;;
+        esac
+        return 0
+    fi
     o=$(stat -c '%u %a' "$d" 2>/dev/null || echo missing)
     case "$o" in
         0\ 1[0-7][0-7][0-7]|0\ [0-7][0145][0145]|0\ [0-7][0-7][0145][0145]) ;;
