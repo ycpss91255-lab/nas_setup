@@ -6,6 +6,7 @@
 
 - [行為](#行為)
 - [第一次設定](#第一次設定)
+- [部署到 NAS](#部署到-nas)
 - [排程](#排程)
 - [還原](#還原)
 - [測試](#測試)
@@ -21,12 +22,13 @@
   - USB 目錄不存在(沒有掛載)
   - 金鑰檔不存在
   - 金鑰檔權限不是 600
-- 執行結果寫到 syslog,tag 是 `nas-backup-usb`。
+- 執行結果寫到 syslog,tag 是 `nas-backup-usb`;失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
+- QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host <NAS 區網 IP>`,直接用 TCP 送(預設埠 514,`--syslog-port` 可改)。沒給 `--syslog-host` 時用 `logger`。syslog 送不出去只在 stderr 警告，備份照常進行。
 
 ## 第一次設定
 
 ```sh
-sh nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
+bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 ```
 
 - 金鑰已經存在時不會覆蓋。
@@ -34,14 +36,35 @@ sh nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 - 離線那份要和備份 USB 分開放。金鑰和加密備份放在同一支 USB 上，撿到 USB 的人就能解開，等於沒加密。
 - 目前備份 USB 上暫時放了一份金鑰，等管理者移到離線的地方後刪除。
 
-## 排程
+## 部署到 NAS
 
-NAS 的 crontab(`/etc/config/crontab`)要 root 權限才能修改:
+腳本由 root 的 cron 執行，所以腳本和所在的資料夾(`/share/nas-backup/scripts/`)都只能讓 root 寫入：擁有者 `root:administrators`,資料夾與腳本 `755`,不要有給其他帳號寫入權限的 ACL。否則能寫入的帳號替換腳本後，下次 cron 就以 root 執行。
+
+NAS 的管理帳號沒有 root 權限，部署用 Container Station 的 docker(`/share/<系統磁碟區>/.qpkg/container-station/bin/docker`)跑一次性容器(容器內是 root),只掛需要的路徑。映像檔用 NAS 上已有的(下例 `python:3.13-alpine`),`--network none` 不需要下載:
 
 ```sh
-echo '30 2 * * * /bin/sh /share/nas-backup/scripts/nas-backup-to-usb.sh --dest <USB 共用資料夾路徑>/nas-backup' >> /etc/config/crontab
-crontab /etc/config/crontab
+cp nas-backup-to-usb.sh /share/homes/<管理帳號>/nas-backup-to-usb.sh.new
+docker run --rm --network none \
+  -v /share/<nas-backup 實際路徑>/scripts:/s \
+  -v /share/homes/<管理帳號>/nas-backup-to-usb.sh.new:/new.sh:ro \
+  python:3.13-alpine sh -euc 'b=/s/nas-backup-to-usb.sh.bak-$(date +%Y%m%d); cp -p /s/nas-backup-to-usb.sh "$b" && chmod 600 "$b" || true
+    cp /new.sh /s/.new.tmp && chown 0:0 /s/.new.tmp && chmod 755 /s/.new.tmp && mv -f /s/.new.tmp /s/nas-backup-to-usb.sh
+    chown 0:0 /s && chmod 755 /s && ls -ln /s'
+rm /share/homes/<管理帳號>/nas-backup-to-usb.sh.new
 ```
+
+- `/share/nas-backup` 是符號連結，掛載時用 `readlink -f` 取得實際路徑。
+- 部署後在 NAS 上用 `getfacl` 確認資料夾和腳本沒有多出來的 `user:`、`group:` 寫入權限。
+
+## 排程
+
+NAS 的 crontab(`/etc/config/crontab`)要 root 權限才能修改(同樣用一次性容器掛 `/etc/config/crontab` 與 `/tmp/cron/crontabs`),權限保持 `644`、擁有者 root:
+
+```sh
+30 2 * * * /bin/bash /share/nas-backup/scripts/nas-backup-to-usb.sh --dest <USB 共用資料夾路徑>/nas-backup --syslog-host <NAS 區網 IP> >/dev/null 2>&1
+```
+
+改完把 `/etc/config/crontab` 複製到 `/tmp/cron/crontabs/admin`,再 `echo admin >> /tmp/cron/crontabs/cron.update` 讓 crond 重新載入(有 root shell 時用 `crontab /etc/config/crontab`)。
 
 ## 還原
 
@@ -64,5 +87,6 @@ bash backup/test/run.sh
 - 保留份數
 - 失敗的情況
 - `--init-key`
+- syslog 用 TCP 送出、連不上時照常備份
 
 跑完會刪掉測試用的映像檔。

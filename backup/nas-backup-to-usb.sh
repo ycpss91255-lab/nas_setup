@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 set -u
 SRC=/share/nas-backup
 DEST=
@@ -7,10 +7,24 @@ KEEP_DAILY=7
 KEEP_WEEKLY=4
 ITER=200000
 TAG=nas-backup-usb
+SYSLOG_HOST=
+SYSLOG_PORT=514
 
-log() { echo "$*"; command -v logger >/dev/null 2>&1 && logger -t "$TAG" "$*"; return 0; }
-die() { log "error: $*"; exit 1; }
-usage() { echo "用法: $0 --dest <USB 目錄> [--src 目錄] [--key 金鑰檔] [--keep-daily N] [--keep-weekly N] | --init-key <金鑰檔>" >&2; exit 2; }
+send() {
+    if [ -z "$SYSLOG_HOST" ]; then
+        command -v logger >/dev/null 2>&1 && logger -t "$TAG" -p "user.$1" "$2"
+        return 0
+    fi
+    code=13
+    [ "$1" = err ] && code=11
+    if ! { printf '<%s>%s %s %s: %s\n' "$code" "$(LC_ALL=C date '+%b %e %H:%M:%S')" "$(hostname 2>/dev/null || uname -n)" "$TAG" "$2" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"; } 2>/dev/null; then
+        echo "$TAG: syslog 送不出去($SYSLOG_HOST:$SYSLOG_PORT)" >&2
+    fi
+    return 0
+}
+log() { echo "$*"; send notice "$*"; }
+die() { echo "error: $*"; send err "error: $*"; exit 1; }
+usage() { echo "用法: $0 --dest <USB 目錄> [--src 目錄] [--key 金鑰檔] [--keep-daily N] [--keep-weekly N] [--syslog-host HOST] [--syslog-port PORT] | --init-key <金鑰檔>" >&2; exit 2; }
 
 init_key() {
     [ -e "$1" ] && die "$1 已存在，不覆蓋"
@@ -36,12 +50,15 @@ while [ $# -gt 0 ]; do
         --key) KEY=$2; shift 2 ;;
         --keep-daily) KEEP_DAILY=$2; shift 2 ;;
         --keep-weekly) KEEP_WEEKLY=$2; shift 2 ;;
+        --syslog-host) [ $# -ge 2 ] || usage; SYSLOG_HOST=$2; shift 2 ;;
+        --syslog-port) [ $# -ge 2 ] || usage; SYSLOG_PORT=$2; shift 2 ;;
         --init-key) [ $# -ge 2 ] || usage; init_key "$2" ;;
         *) usage ;;
     esac
 done
 
 [ -n "$DEST" ] || usage
+case "$SYSLOG_PORT" in ''|*[!0-9]*) usage ;; esac
 [ -d "$SRC" ] || die "來源 $SRC 不存在"
 [ -d "$(dirname "$DEST")" ] || die "USB 目錄 $(dirname "$DEST") 不存在(沒有掛載?)"
 [ -f "$KEY" ] || die "金鑰 $KEY 不存在，先執行 --init-key"
