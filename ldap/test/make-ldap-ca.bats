@@ -9,6 +9,7 @@ setup() {
     cat > "$T/bin/docker" <<'STUB'
 #!/bin/bash
 if [ "$1" = info ]; then
+    [ "${FAKE_INFO_FAIL:-0}" = 1 ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
     [ "${FAKE_ROOTLESS:-0}" = 1 ] && echo '[name=seccomp,profile=builtin name=rootless name=cgroupns]' || echo '[name=seccomp,profile=builtin]'
     exit 0
 fi
@@ -150,4 +151,12 @@ fake_id() {
     fake_id; FAKE_ROOTLESS=1 mk --dns ldap
     [ "$(cat "$DOCKER_USER_LOG")" = 0:0 ]
     [ -s "$OUT/server.pem" ]
+}
+
+@test "make-ldap-ca:連不到 docker(docker info 失敗)時停止，不啟動容器" {
+    FAKE_INFO_FAIL=1 run mk --dns ldap
+    [ "$status" -ne 0 ]
+    [[ "$output" == *docker* ]]
+    [ ! -e "$DOCKER_USER_LOG" ]
+    [ ! -e "$OUT/server.pem" ]
 }
