@@ -84,7 +84,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步)。併入要先能查到 LDAP 帳號，所以有這個參數時 `ldap` 改在 `uid` 前面做,`--from`、`--until` 也照這個順序(例如 `--from ldap --until uid`)。`--until ldap` 不再包含 `uid`,不會併入;`uid` 失敗後重跑也要帶同樣的 `--merge-to-ldap`。管理帳號不能放進名單。跳過 `ldap`(`--skip ldap`、`--from uid`)時，這台要已經裝好 LDAP,否則 `uid` 會停下 |
 | `--nas-pw-file <檔案>` | NAS 管理員(`NAS_NFS_ADMIN`)的密碼檔,權限 600 |
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |
-| `--one-session` | 整台一個 SSH 連線、sudo 只問一次：步驟在目標機器的 systemd 暫時服務裡跑，記錄在 `/var/log/onboard/`;連線中斷時改用管理帳號的 key 重新連線看進度(`new-host.sh` 用) |
+| `--one-session` | 整台一個 SSH 連線、sudo 只問一次:`hostname`、`admin` 在連線裡直接做，之後的步驟在目標機器的 systemd 暫時服務裡跑，記錄在 `/var/log/onboard/`;連線中斷時改用管理帳號的 key 重新連線看進度(`new-host.sh` 用) |
 | `--connect-ip`、`--host-key-alias` | `--one-session` 時從主機現在的 IP 連線，主機金鑰用保留 IP 那個名稱的別名 |
 | `--renew-to`、`--renew-mac`、`--renew-wait` | `--one-session` 時，在 `folders` 之前讓這個 MAC 的網卡重新取得 IP、等它換到保留的 IP;網卡不是 DHCP 或連線的 IP 不在那張網卡上時，一開始就停下 |
 | `--stop-without-docker` | `--one-session` 時，做到 `monitor` 前主機還沒有 docker 就停下，結束碼 3 |

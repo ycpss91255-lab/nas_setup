@@ -54,7 +54,7 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 | `nfs` | 所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單 | **整個流程唯一一次 NAS 登入**:`NAS 帳號 [預設]: ` 直接 Enter、密碼(不顯示)、兩步驟驗證碼(會顯示)。名單裡已經有就不問 |
 | `hostname`~`verify` | 每台一個 SSH 連線做完 onboard 每一步。主機還不在保留的 IP 時,從 NAS 的租約找到它現在的 IP(先核對 MAC)連進去,在 `folders` 之前讓它重新取得 IP、換到保留的 IP | 第一次連線的主機金鑰(先在主控台 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`,指紋一樣才回答 `yes`);ssh 密碼(安裝時帳號沒有 key 時);**sudo 每台只問一次**;LDAP 查詢帳號密碼(沒給 `--bind-pw-file` 時,sudo 之後馬上問);`admin` 步驟設管理帳號的新密碼 |
 
-步驟在主機的 systemd 暫時服務 `onboard-<編號>` 裡跑,記錄在主機的 `/var/log/onboard/<編號>.log`。換 IP 或安裝時的帳號在 `uid` 步驟被登出時,SSH 連線會中斷,這是預期的:管理用電腦會用管理帳號的 key 重新連線,接著顯示主機上的記錄(前面一段會重複)和結果。
+`hostname`、`admin` 在 SSH 連線裡直接做(`admin` 要設密碼);之後的步驟在主機的 systemd 暫時服務 `onboard-<編號>` 裡跑,記錄在主機的 `/var/log/onboard/<編號>.log`。換 IP 或安裝時的帳號在 `uid` 步驟被登出時,SSH 連線會中斷,這是預期的:管理用電腦會用管理帳號的 key 重新連線,接著顯示主機上的記錄(前面一段會重複)和結果。
 
 成功的樣子:最後印「全部完成:… 上線並驗證 0 個 NG」,結束碼 `0`。
 

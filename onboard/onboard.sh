@@ -32,7 +32,7 @@ usage() {
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
   --no-nfs-allow       不在 folders 之前改 NAS 的 NFS 允許名單(new-host.sh 已經一次處理好)
-  --one-session        整台只用一個 SSH 連線、sudo 只問一次:步驟在目標機器的 systemd 暫時服務裡跑,
+  --one-session        整台只用一個 SSH 連線、sudo 只問一次:hostname、admin 在連線裡做,之後在目標機器的 systemd 暫時服務裡跑,
                        記錄在目標機器的 /var/log/onboard/;連線中斷(換 IP、安裝帳號被登出)時,
                        改用管理帳號的 key 重新連線接著看進度。沒給 --bind-pw-file 時 sudo 之後先問 LDAP 查詢帳號密碼
   --connect-ip IP      (--one-session)這次從這個 IP 連線(主機還沒換到保留的 IP 時)
@@ -63,12 +63,12 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
 BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0
-RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
+RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FOLDERS_CONF="/etc/nas-folders.conf"
 
-cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; [ -z "${SECRETS:-}" ] || rm -rf "$SECRETS"; }
 trap cleanup EXIT
 
 parse() {
@@ -362,8 +362,8 @@ share_log() {
     done
 }
 
-one_session_start() {
-    local w rc=0 v
+one_session_prepare() {
+    local w v
     command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
     [ -z "$RENEW_TO" ] || renew_check
     w="$(mktemp -d)"; chmod 700 "$w"; WORK="$w"
@@ -378,8 +378,13 @@ one_session_start() {
     install -d -m 755 /var/log/onboard
     LOGF="/var/log/onboard/${SESSION_ID}.log"; RCF="/var/log/onboard/${SESSION_ID}.rc"
     rm -f "$RCF"; ( umask 077; : > "$LOGF" ); share_log
-    WORK=""
-    log "步驟改在 systemd 的暫時服務 onboard-${SESSION_ID} 裡跑(SSH 中斷也會繼續),記錄:${LOGF}"
+    SECRETS="$w"; WORK=""; FG=1
+}
+
+one_session_launch() {
+    local w="$SECRETS" rc=0
+    SECRETS=""
+    log "接下來的步驟在 systemd 的暫時服務 onboard-${SESSION_ID} 裡跑(SSH 中斷也會繼續),記錄:${LOGF}"
     systemd-run --quiet --collect --pipe --wait --unit "onboard-${SESSION_ID}" \
         --setenv=INSTALL_ALL_SECRETS="$w" --setenv=ONBOARD_ROOT="$ROOT" --setenv=PATH="$PATH" \
         -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
@@ -414,7 +419,7 @@ here_main() {
     if [ "$IN_UNIT" -eq 1 ]; then unit_start
     else
         check_bind_file
-        [ "$ONE" -eq 0 ] || [ "$DRY" -eq 1 ] || one_session_start
+        [ "$ONE" -eq 0 ] || [ "$DRY" -eq 1 ] || one_session_prepare
         if [ -n "$BIND_FILE" ]; then
             WORK="$(mktemp -d)"; chmod 700 "$WORK"
             ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
@@ -424,6 +429,8 @@ here_main() {
     local i=0 s rc
     for s in "${todo[@]}"; do
         i=$((i+1))
+        if [ "$FG" -eq 1 ] && [ "$(step_index "$s")" -gt "$(step_index admin)" ]; then one_session_launch; fi
+        if [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -le "$(step_index admin)" ]; then continue; fi
         if [ -n "$RENEW_TO" ] && [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -ge "$(step_index folders)" ]; then renew_now; fi
         if [ "$STOP_NO_DOCKER" -eq 1 ] && [ "$s" = monitor ] && ! command -v docker >/dev/null 2>&1; then
             echo "錯誤:這台還沒有 docker,monitor 需要它。裝好 docker 後從 monitor 接著做(--from monitor)" >&2
@@ -464,6 +471,7 @@ here_main() {
         [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
         [ "$IN_UNIT" -eq 0 ] || share_log
     done
+    [ "$FG" -eq 0 ] || one_session_launch
     [ -z "$RENEW_TO" ] || [ "$IN_UNIT" -eq 0 ] || renew_now
     log "完成:$(hostname)"
 }
@@ -542,6 +550,7 @@ run_phase() {
     SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=600)
     [ -z "$CONNECT_IP" ] || SSH_OPTS+=(-o "HostName=$CONNECT_IP")
     [ -z "$KEY_ALIAS" ] || SSH_OPTS+=(-o "HostKeyAlias=$KEY_ALIAS")
+    [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
     local ts=0 mon=0 gpu=0 staged=0
     phase_has tailscale "$from" "$until" && ts=1
@@ -576,7 +585,7 @@ run_phase() {
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
     local rc=0
     ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
-    if [ "$ONE" -eq 1 ] && [ "$rc" -eq 255 ]; then
+    if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
         PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
         follow_session
@@ -589,23 +598,31 @@ run_phase() {
 }
 
 follow_session() {
-    local admin o f t=0 lim n=0 r
+    local admin o f t=0 lim n=0 r via
     admin="$(cfg ADMIN_USER)"; f="/var/log/onboard/${SESSION_ID}"
-    o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10)
+    o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    local -a vias=("")
+    [ -z "$CONNECT_IP" ] || vias+=("$CONNECT_IP")
     lim=$((RENEW_WAIT + 180))
     log "和 ${HOST} 的連線中斷了(換 IP 或安裝帳號被登出時是預期的),步驟在主機上繼續跑;改用 ${admin} 的 key 重新連線看進度"
     : > "$WORK/follow"
     while :; do
-        if ! ssh "${o[@]}" "${admin}@${HOST}" "test -r ${f}.log" </dev/null >/dev/null 2>&1; then
+        local -a vo=()
+        for via in "${vias[@]}"; do
+            vo=()
+            [ -z "$via" ] || { vo=(-o "HostName=$via"); [ -z "$KEY_ALIAS" ] || vo+=(-o "HostKeyAlias=$KEY_ALIAS"); }
+            if ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "test -r ${f}.log" </dev/null >/dev/null 2>&1; then via="ok:$via"; break; fi
+        done
+        if [[ "$via" != ok:* ]]; then
             t=$((t + 5))
-            [ "$t" -lt "$lim" ] || die "${lim} 秒內沒辦法用 ${admin} 連回 ${HOST} 讀進度;在主機主控台看 ${f}.log 與 ${f}.rc,修好後照上面的訊息用 --from 接著做"
+            [ "$t" -lt "$lim" ] || die "${lim} 秒內沒辦法用 ${admin} 連回 ${HOST}${CONNECT_IP:+ 或 ${CONNECT_IP}} 讀進度;在主機主控台看 ${f}.log 與 ${f}.rc,修好後照上面的訊息用 --from 接著做"
             sleep 5; continue
         fi
         [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
-        ssh "${o[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
+        ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
         n="$(wc -l < "$WORK/follow")"
-        r="$(ssh "${o[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null | head -n1)" || r=""
+        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null | head -n1)" || r=""
         if [[ "$r" =~ ^[0-9]+$ ]]; then FOLLOW_RC="$r"; return 0; fi
         t=0
     done
