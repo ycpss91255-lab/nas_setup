@@ -789,6 +789,8 @@ sudo bash install-rootless-docker.sh remove
   - 注意:`systemctl --user -M <帳號>@` 在對方的 user manager 沒在跑時會把它啟動(會經過 `prepare`、開 linger),不是唯讀的檢查。
 - `subid --user` 對單一帳號:數字 uid 會換成帳號名稱;user manager 正在跑時只 `daemon-reload` 並提示,不開 linger(要開用 `linger`)。`--restart` 才重啟,docker 群組的帳號、還沒執行過 `here` 的機器拒絕重啟。
 - `here` 每次都 `systemctl daemon-reload`(檔案沒變也做),上次 reload 失敗或中斷時重跑就能補上。`check` 對每個正在跑的 `user@<uid>.service` 確認 `DropInPaths` 有這兩個 drop-in、`NeedDaemonReload=no`,不符或列不出 user manager 時列 NG;沒有正在跑的 user manager 時只提示沒有確認。
+- `check` 的「本機 docker 群組沒有 LDAP 帳號」:docker 群組明列的成員查不到(例如 LDAP 暫時連不到)時列 NG,不當成沒有;sssd 是 `enumerate = false`,`getent passwd` 列不出所有 LDAP 帳號,所以主要群組改成確認 docker 群組的 gid 小於 `/etc/sssd/sssd.conf` 每個 domain 的 `min_id`(sssd 不接受 uid 或主要 gid 在範圍外的帳號;沒寫 `min_id` 算 1),做不到時列 NG。沒有 `sssd.conf` 時不檢查這項。`onboard/verify.sh` 的 docker 檢查用同樣的規則。
+- `check --user`:帳號還沒登入過這台(沒有 subuid 那一行、沒有 data-root、沒有 `/run/user/<uid>/bus`,也沒有衝突)時只提示,不列 NG;登入過但還沒用過 docker(沒有 `docker.sock`、`docker.service` 沒有 enable)時也只提示;enable 了卻沒有 socket 才列 NG。
 - `check` 要用 root 執行(`runuser` 檢查別的帳號需要 root)。另外會確認 `/etc/pam.d` 沒有舊版留下、呼叫這支腳本的行,`getfacl` 讀得到 socket 的 ACL(讀不到列 NG,不當成沒有 ACL),有 `dbus-user-session`,`user.max_user_namespaces`、`kernel.unprivileged_userns_clone` 不是 0。
 - 舊版用 PAM 的機器重跑 `here`(或 `remove`)時,有 `/usr/share/pam-configs/rootless-docker` 就先 `pam-auth-update --remove rootless-docker`,再直接檢查 `/etc/pam.d/*` 的內容;不管 profile 在不在,只要還有呼叫 `lab-rootless-docker pam` 的行(例如 `pam-auth-update` 因本機修改沒有更新)就停止,不裝也不刪任何檔案,要手動刪掉那幾行再重跑(#242 再審 M-1)。
 - `check --user` 以該帳號身分執行 `docker info` 時,用 root 建的空 `DOCKER_CONFIG`(不執行帳號自己的 `~/.docker/cli-plugins`)、`setsid`(沒有管理者的終端機)、stdin 是 `/dev/null`、15 秒 timeout(假的 `docker.sock` 不會讓 `check`/`verify` 卡住)(#242 再審 H-1)。
@@ -804,7 +806,7 @@ sudo bash install-rootless-docker.sh remove
   - 登出後 daemon 和容器繼續跑;開機時,用過 docker(已 enable)的人會自動啟動,沒用過的人只有 user manager。
   - 成本:#65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB,user manager 等約 24 MiB),每個容器另加約 9 MiB。30Gi 的 NUC 上 20 人約 9.7%。
   - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。`--user` 給數字 uid 時,先換成帳號名稱再記錄;清單照字面比對整行。
-  - `remove` 關掉自動開的 linger(`auto-linger`),管理員用 `linger --user` 手動開的保留。
+  - `remove` 關掉自動開的 linger(`auto-linger`),管理員用 `linger --user` 手動開或關過的帳號會從 `auto-linger` 拿掉,`remove` 不動它。名單用 `/run/rootless-docker/linger.lock` 鎖住,登入時的 `prepare` 和管理指令不會互相蓋掉;更新名單失敗就停止,不清空清單。
   - 推論、需在 pilot 確認:sssd 還沒起來時,開機帶起 LDAP 帳號的 user manager 是否正常(#65 未測)。
 - 沒開 linger:最後一個 session 結束時 user manager 停止,`/run/user/<uid>` 刪除,容器跟著停(#65 實測)。
 
@@ -836,9 +838,11 @@ sudo bash install-rootless-docker.sh remove
 ## 移除
 
 `remove`:
-- 停掉每個 LDAP 帳號還在跑的 rootless daemon(`systemctl --user -M <帳號>@ stop docker.service`,**容器會停**),關掉 `auto-linger` 記錄的 linger。
-- 拿掉 profile.d、user unit、`user@.service` 的兩個 drop-in、`/usr/local/bin/docker` 與 `/usr/local/sbin/lab-rootless-docker`,只刪這支腳本裝的檔案(內容對不上的保留並警告)。`daemon-reload` 失敗就停。
-- `here` 也一樣:目標位置已經有別人的檔案(含斷掉的連結)時停止,不覆蓋(#242 審查 M8)。
+- 先拿掉 profile.d、user unit、`user@.service` 的兩個 drop-in、`/usr/local/bin/docker` 並 `daemon-reload`(失敗就停),之後登入或執行 `docker` 不會再配 subuid、開 linger 或帶起 daemon。只刪這支腳本裝的檔案:內容要和這支腳本產生的**完全相同**,或和 `here` 記在 `/etc/rootless-docker/managed.sha256` 的雜湊相同;管理員改過的保留並警告。
+- 再停掉每個 LDAP 帳號還在跑的 rootless daemon(`systemctl --user -M <帳號>@ stop docker.service`,**容器會停**),每個最多等 90 秒。只停 `FragmentPath` 是 `/etc/systemd/user/docker.service` 的;帳號自己裝的 `~/.config/systemd/user/docker.service` 保留並提示。查不到來源或停不下來時,其他步驟照做,最後結束碼非零,重跑 `remove` 會再試。
+- 關掉 `auto-linger` 記錄的 linger;關不掉(而且 `/var/lib/systemd/linger/<帳號>` 還在)的帳號留在 `auto-linger`,結束碼非零,重跑會再試。
+- 全部成功才刪 `/usr/local/sbin/lab-rootless-docker`。
+- `here` 也一樣:目標位置已經有別人的檔案(含斷掉的連結、內容和這支腳本產生的不同)時停止,不覆蓋(#242 審查 M8)。`/usr/local/sbin/lab-rootless-docker` 是這支腳本本身,舊版內容不同,只確認是這個專案的腳本就更新。
 - 保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件、`no-linger` 清單。要刪某個人的資料,由那個人執行 `rootlesskit rm -rf` 或管理員確認後手動刪。
 
 ## 測試
@@ -848,7 +852,7 @@ ldap/test/run.sh                                         # 全部
 ldap/test/run.sh ldap/test/install-rootless-docker.bats  # 單一檔案
 ```
 
-用 onboard 的測試映像檔,在沒有網路的容器裡執行,repo 唯讀掛載。`apt-get`、`dpkg`、`systemctl`、`loginctl`、`rootlesskit` 等用假指令代替;帳號、`/etc/subuid`、socket 的 ACL、`runuser` 是真的。容器裡跑不了 rootless daemon,daemon 本身的行為以 #64、#65、#203 的實機結果為準。
+`ldap/test/run.sh` 轉給根目錄的 `test/run.sh`(映像檔有 `python3`,部分 ldap 測試要用),在沒有網路的容器裡執行,repo 唯讀掛載。`apt-get`、`dpkg`、`systemctl`、`loginctl`、`rootlesskit` 等用假指令代替;帳號、`/etc/subuid`、socket 的 ACL、`runuser` 是真的。容器裡跑不了 rootless daemon,daemon 本身的行為以 #64、#65、#203 的實機結果為準。
 
 # sssd-reconnect
 

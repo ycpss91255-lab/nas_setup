@@ -321,14 +321,29 @@ check_folders() {
     fi
 }
 
-docker_members() {
-    local dg g; dg="$(getent group docker | cut -d: -f3)"; [ -n "$dg" ] || return 0
-    getent group docker | cut -d: -f4 | tr ',' '\n' | grep . || true
-    getent passwd | awk -F: -v g="$dg" '$4==g {print $1}'
+docker_issues() {
+    local dg u uid min
+    dg="$(getent group docker | cut -d: -f3)"; [ -n "$dg" ] || return 0
+    while read -r u; do
+        [ -n "$u" ] || continue
+        if ! uid="$(id -u "$u" 2>/dev/null)"; then echo "本機 docker 群組的成員 ${u} 查不到(LDAP 連不到?),無法確認它不是 LDAP 帳號"; continue; fi
+        [ "$uid" -lt 1000000 ] || echo "LDAP 帳號在本機 docker 群組(等同 root):$u"
+    done < <(getent group docker | cut -d: -f4 | tr ',' '\n' | sort -u)
+    while read -r u; do
+        [ -n "$u" ] && echo "LDAP 帳號的主要群組是本機 docker 群組(等同 root):$u"
+    done < <(getent passwd | awk -F: -v g="$dg" '$4 == g && $3 >= 1000000 {print $1}')
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    min="$(awk '/^[[:space:]]*\[domain\// { d++; c = d; has[d] = 0; next }
+         /^[[:space:]]*\[/ { c = 0; next }
+         c && /^[[:space:]]*min_id[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]].*$/, "", v); val[c] = v; has[c] = 1 }
+         END { m = ""; for (i = 1; i <= d; i++) { x = has[i] ? val[i] + 0 : 1; if (m == "" || x < m) m = x } print m }' /etc/sssd/sssd.conf)"
+    if [ -n "$min" ] && [ "$dg" -ge "$min" ]; then
+        echo "docker 群組的 gid ${dg} 在 sssd 的 LDAP id 範圍內(min_id ${min}),sssd 不列舉帳號,無法確認沒有 LDAP 帳號以它為主要群組"
+    fi
 }
 
 check_docker() {
-    local sock=/var/run/docker.sock u uid bad=""
+    local sock=/var/run/docker.sock u bad=""
     case "$DOCKER" in
         install)
             [ -f "$DOCKER_CONF" ] || { ng "沒有 LDAP 帳號的 docker 權限設定"; return; }
@@ -342,13 +357,9 @@ check_docker() {
                 if [ "$(stat -Lc '%U:%G %a' "$sock")" = "root:docker 660" ]; then ok "docker socket 是 root:docker 660"
                 else ng "docker socket 是 $(stat -Lc '%U:%G %a' "$sock"),應該是 root:docker 660"; fi
             fi
-            while read -r u; do
-                [ -n "$u" ] || continue
-                uid="$(id -u "$u" 2>/dev/null)" || continue
-                [ "$uid" -lt 1000000 ] || bad="${bad:+$bad,}$u"
-            done < <(docker_members | sort -u)
-            if [ -n "$bad" ]; then ng "LDAP 帳號在本機 docker 群組(等同 root):$bad"
-            else ok "本機 docker 群組沒有 LDAP 帳號"; fi ;;
+            bad="$(docker_issues)"
+            if [ -z "$bad" ]; then ok "本機 docker 群組沒有 LDAP 帳號"
+            else while IFS= read -r u; do ng "$u"; done <<< "$bad"; fi ;;
     esac
 }
 

@@ -976,7 +976,7 @@ rm_setup() {
     mkdir -p /etc/rootless-docker /var/lib/systemd/linger
     printf 'rlu5\nrladm\nrllocal\n' > /etc/rootless-docker/auto-linger
     : > /var/lib/systemd/linger/rlu5; : > /var/lib/systemd/linger/rladm
-    printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\ncase "$2" in rlu5|rllocal) exit 1 ;; rladm) rm -f /var/lib/systemd/linger/rladm ;; esac\n' "$T" > /usr/bin/loginctl
+    printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\ncase "$2" in rlu5|rllocal) exit 1 ;; rladm) rm -f /var/lib/systemd/linger/rladm ;; esac\n' "$T" > "$T/bin/loginctl"
     run s remove
     echo "$output"
     [ "$status" -ne 0 ]

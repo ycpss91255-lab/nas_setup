@@ -69,6 +69,8 @@ AUTO_LINGER="$STATE/auto-linger"
 DATA=/var/lib/rootless-docker
 LOCK_DIR=/run/rootless-docker
 LOCK="$LOCK_DIR/subid.lock"
+LINGER_LOCK="$LOCK_DIR/linger.lock"
+MANAGED="$STATE/managed.sha256"
 NV_CONF=/etc/nvidia-container-runtime/config.toml
 LINGER_DIR=/var/lib/systemd/linger
 NO_LINGER="$STATE/no-linger"
@@ -192,16 +194,36 @@ prepare_main() {
     else
         logger -t rootless-docker "subuid/subgid 沒有配給 ${name}(uid ${uid}),請管理員執行 check --user ${name}" 2>/dev/null || true
     fi
-    auto_linger "$name" "$uid"
+    auto_linger "$name" "$uid" || true
     exit 0
+}
+
+lock_linger() {
+    if [ -e "$LOCK_DIR" ] && { [ -L "$LOCK_DIR" ] || [ "$(stat -c '%u %a' "$LOCK_DIR")" != "0 700" ]; }; then
+        warn "$LOCK_DIR 不是 root 0700 的目錄,不使用"
+        return 1
+    fi
+    install -d -m0700 -o root -g root "$LOCK_DIR" || return 1
+    exec 8>"$LINGER_LOCK" || return 1
+    flock -w 10 8 || { exec 8>&-; warn "等不到 $LINGER_LOCK"; return 1; }
+}
+
+drop_name() {
+    local rest rc=0
+    [ -f "$1" ] || return 0
+    rest="$(grep -vxF -- "$2" "$1")" || rc=$?
+    [ "$rc" -le 1 ] || { warn "讀不到 $1"; return 1; }
+    if [ -n "$rest" ]; then printf '%s\n' "$rest" > "$1.new" || return 1; else : > "$1.new" || return 1; fi
+    mv "$1.new" "$1"
 }
 
 auto_linger() {
     [ ! -e "$LINGER_DIR/$1" ] || return 0
     ! grep -qxF "$1" "$NO_LINGER" 2>/dev/null || return 0
     eligible_uid "$2" || return 0
-    install -d -m0755 "$STATE"
-    grep -qxF "$1" "$AUTO_LINGER" 2>/dev/null || printf '%s\n' "$1" >> "$AUTO_LINGER"
+    lock_linger || return 1
+    install -d -m0755 "$STATE" && { grep -qxF "$1" "$AUTO_LINGER" 2>/dev/null || printf '%s\n' "$1" >> "$AUTO_LINGER"; } || { exec 8>&-; return 1; }
+    exec 8>&-
     setsid loginctl enable-linger "$1" </dev/null >/dev/null 2>&1 &
 }
 
@@ -376,11 +398,43 @@ ours() {
     [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$2" "$1"
 }
 
+expected_text() {
+    local sh
+    case "$1" in
+        "$UNIT") sh="$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$1" | head -n1)"; [ -n "$sh" ] || return 1; unit_text "$sh" ;;
+        "$PROFILE") profile_text ;;
+        "$DELEGATE") delegate_text ;;
+        "$PREPARE") prepare_text ;;
+        *) return 1 ;;
+    esac
+}
+
+recorded() {
+    local want
+    [ -f "$MANAGED" ] || return 1
+    want="$(awk -v f="$1" '$2 == f {print $1}' "$MANAGED")"
+    [ -n "$want" ] && [ "$want" = "$(sha256sum < "$1" | cut -d' ' -f1)" ]
+}
+
+record_hash() {
+    local rest
+    install -d -m0755 "$STATE" || return 1
+    rest="$(awk -v f="$1" '$2 != f' "$MANAGED" 2>/dev/null || true)"
+    { [ -z "$rest" ] || printf '%s\n' "$rest"; sha256sum "$1"; } > "$MANAGED.new" && mv "$MANAGED.new" "$MANAGED"
+}
+
+ours_file() {
+    local want
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    recorded "$1" && return 0
+    want="$(expected_text "$1")" || return 1
+    [ "$(cat "$1")" = "$want" ]
+}
+
 foreign_files() {
-    ours "$UNIT" "ExecCondition=${SELF_DST} eligible" || echo "$UNIT"
-    ours "$PROFILE" "${SELF_DST} eligible" || echo "$PROFILE"
-    ours "$DELEGATE" "Delegate=cpu cpuset io memory pids" || echo "$DELEGATE"
-    ours "$PREPARE" "${SELF_DST} prepare" || echo "$PREPARE"
+    local f
+    for f in "$UNIT" "$PROFILE" "$DELEGATE" "$PREPARE"; do ours_file "$f" || echo "$f"; done
     ours "$SELF_DST" "lab-rootless-docker" || echo "$SELF_DST"
     if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then [ "$(readlink "$WRAP" 2>/dev/null)" = "$SELF_DST" ] || echo "$WRAP"; fi
 }
@@ -426,6 +480,10 @@ fi
 EOF
 }
 
+delegate_text() {
+    printf '[Service]\nDelegate=cpu cpuset io memory pids'
+}
+
 prepare_text() {
     printf '[Service]\nExecStartPre=+-/bin/bash -p %s prepare %%i' "$SELF_DST"
 }
@@ -433,7 +491,7 @@ prepare_text() {
 here_main() {
     need_root
     command -v apt-get >/dev/null || die "不是 Debian/Ubuntu(沒有 apt-get)"
-    local pkg want=() p missing=() deb="" sh foreign unit_changed=0
+    local pkg want=() p missing=() deb="" sh foreign f unit_changed=0
     pkg="$(docker_pkg)" || die "$(hostname) 沒有 dockerd(先裝 docker)"
     [ -n "$pkg" ] || die "看不出 dockerd 屬於哪個套件"
     foreign="$(foreign_files)"
@@ -465,9 +523,10 @@ here_main() {
     install -m0755 "$SELF" "$SELF_DST" || die "無法安裝 $SELF_DST"
     [ -L "$WRAP" ] || { ln -s "$SELF_DST" "$WRAP" || die "無法建立 $WRAP"; log "建立 $WRAP -> $SELF_DST"; }
     write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && unit_changed=1
-    write_if_changed "$DELEGATE" 644 "$(printf '[Service]\nDelegate=cpu cpuset io memory pids')" || true
+    write_if_changed "$DELEGATE" 644 "$(delegate_text)" || true
     write_if_changed "$PREPARE" 644 "$(prepare_text)" || true
     write_if_changed "$PROFILE" 644 "$(profile_text)" || true
+    for f in "$UNIT" "$DELEGATE" "$PREPARE" "$PROFILE"; do record_hash "$f" || die "無法記錄 $f 的雜湊($MANAGED)"; done
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     refresh_running "$unit_changed"
     case "$(gpu_kind)" in
@@ -479,33 +538,51 @@ here_main() {
 
 remove_main() {
     need_root
-    local f s uid name
+    local f s uid name frag fail=0 left=()
     remove_old_pam
+    for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE"; do
+        if ! ours_file "$f"; then
+            warn "$f 不是這支腳本裝的(內容和這支腳本產生的不同),保留"
+            continue
+        fi
+        rm -f "$f"
+    done
+    rm -f "$MANAGED"
+    rmdir "$DELEGATE_DIR" 2>/dev/null || true
+    [ "$(readlink "$WRAP" 2>/dev/null)" != "$SELF_DST" ] || rm -f "$WRAP"
+    systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     for s in /run/user/*/docker.sock; do
         [ -S "$s" ] || continue
         uid="$(basename "$(dirname "$s")")"
         name="$(id -un "$uid" 2>/dev/null)" || continue
         in_range "$uid" || continue
-        log "停止 ${name} 的 rootless daemon(容器會停,資料保留)"
-        systemctl --user -M "${name}@" stop docker.service || warn "${name} 的 daemon 沒有停下來"
-    done
-    if [ -f "$AUTO_LINGER" ]; then
-        while read -r name; do
-            [ -n "$name" ] || continue
-            loginctl disable-linger "$name" || warn "${name} 的 linger 沒有關掉"
-        done < "$AUTO_LINGER"
-        rm -f "$AUTO_LINGER"
-    fi
-    for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE"; do
-        if [ -e "$f" ] && ! ours "$f" "$(case "$f" in "$UNIT") echo "ExecCondition=${SELF_DST} eligible" ;; "$PROFILE") echo "${SELF_DST} eligible" ;; "$DELEGATE") echo "Delegate=cpu cpuset io memory pids" ;; *) echo "${SELF_DST} prepare" ;; esac)"; then
-            warn "$f 不是這支腳本裝的,保留"
+        if ! frag="$(user_systemctl "$name" show -p FragmentPath --value docker.service)"; then
+            warn "讀不到 ${name} 的 docker.service 是哪個檔案,沒有停"
+            fail=1
             continue
         fi
-        rm -f "$f"
+        if [ "$frag" != "$UNIT" ]; then
+            warn "${name} 的 docker.service 是 ${frag:-不明的來源},不是這支腳本裝的,保留"
+            continue
+        fi
+        log "停止 ${name} 的 rootless daemon(容器會停,資料保留)"
+        timeout -k 5 90 systemctl --user -M "${name}@" stop docker.service || { warn "${name} 的 daemon 沒有停下來"; fail=1; }
     done
-    rmdir "$DELEGATE_DIR" 2>/dev/null || true
-    [ "$(readlink "$WRAP" 2>/dev/null)" != "$SELF_DST" ] || rm -f "$WRAP"
-    systemctl daemon-reload || die "systemctl daemon-reload 失敗"
+    if [ -f "$AUTO_LINGER" ]; then
+        lock_linger || die "拿不到 linger 名單的鎖"
+        while read -r name; do
+            [ -n "$name" ] || continue
+            loginctl disable-linger "$name" || [ ! -e "$LINGER_DIR/$name" ] || { warn "${name} 的 linger 沒有關掉"; left+=("$name"); }
+        done < "$AUTO_LINGER"
+        if [ ${#left[@]} -gt 0 ]; then
+            printf '%s\n' "${left[@]}" > "$AUTO_LINGER.new" && mv "$AUTO_LINGER.new" "$AUTO_LINGER" || warn "無法更新 $AUTO_LINGER"
+            fail=1
+        else
+            rm -f "$AUTO_LINGER"
+        fi
+        exec 8>&-
+    fi
+    [ "$fail" -eq 0 ] || die "有帳號的 rootless daemon 沒停下來或 linger 沒關掉(見上面),系統設定已拿掉;修好後重跑 remove"
     log "已移除系統設定。保留:/etc/subuid、/etc/subgid 的範圍,${DATA} 裡每個人的資料、套件、${NO_LINGER}"
     if ours "$SELF_DST" "lab-rootless-docker"; then rm -f "$SELF_DST"; fi
 }
@@ -520,14 +597,29 @@ rootful_socket() {
     echo "${p:-/run/docker.sock}"
 }
 
-ldap_docker_members() {
-    local dg u uid
+sssd_min_id() {
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    awk '/^[[:space:]]*\[domain\// { d++; c = d; has[d] = 0; next }
+         /^[[:space:]]*\[/ { c = 0; next }
+         c && /^[[:space:]]*min_id[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]].*$/, "", v); val[c] = v; has[c] = 1 }
+         END { m = ""; for (i = 1; i <= d; i++) { x = has[i] ? val[i] + 0 : 1; if (m == "" || x < m) m = x } print m }' /etc/sssd/sssd.conf
+}
+
+docker_member_issues() {
+    local dg u uid min
     dg="$(docker_gid)"; [ -n "$dg" ] || return 0
-    { getent group docker | cut -d: -f4 | tr ',' '\n'; getent passwd | awk -F: -v g="$dg" '$4==g {print $1}'; } | sort -u | while read -r u; do
+    while read -r u; do
         [ -n "$u" ] || continue
-        uid="$(id -u "$u" 2>/dev/null)" || continue
-        [ "$uid" -lt "$UID_MIN" ] || echo "$u"
-    done
+        if ! uid="$(id -u "$u" 2>/dev/null)"; then echo "本機 docker 群組的成員 ${u} 查不到(LDAP 連不到?),無法確認它不是 LDAP 帳號"; continue; fi
+        [ "$uid" -lt "$UID_MIN" ] || echo "LDAP 帳號在本機 docker 群組(等同 root):$u"
+    done < <(getent group docker | cut -d: -f4 | tr ',' '\n' | sort -u)
+    while read -r u; do
+        [ -n "$u" ] && echo "LDAP 帳號的主要群組是本機 docker 群組(等同 root):$u"
+    done < <(getent passwd | awk -F: -v g="$dg" -v m="$UID_MIN" '$4 == g && $3 >= m {print $1}')
+    min="$(sssd_min_id)"
+    if [ -n "$min" ] && [ "$dg" -ge "$min" ]; then
+        echo "docker 群組的 gid ${dg} 在 sssd 的 LDAP id 範圍內(min_id ${min}),sssd 不列舉帳號,無法確認沒有 LDAP 帳號以它為主要群組"
+    fi
 }
 
 pam_hits() { grep -lsF "${SELF_DST} pam" /etc/pam.d/* 2>/dev/null || true; }
@@ -614,8 +706,9 @@ check_main() {
         fi
         v="$(stat -Lc '%U:%G %a' "$sock")"
         [ "$v" = "root:docker 660" ] && r_ok "rootful socket 是 root:docker 660" || r_ng "rootful socket 是 ${v},應該是 root:docker 660"
-        extra="$(ldap_docker_members)"
-        [ -z "$extra" ] && r_ok "本機 docker 群組沒有 LDAP 帳號" || r_ng "LDAP 帳號在本機 docker 群組(等同 root):${extra//$'\n'/ }"
+        extra="$(docker_member_issues)"
+        if [ -z "$extra" ]; then r_ok "本機 docker 群組沒有 LDAP 帳號"
+        else while IFS= read -r v; do r_ng "$v"; done <<< "$extra"; fi
     else
         r_info "沒有 rootful socket $sock"
     fi
@@ -655,9 +748,14 @@ check_user() {
     uid="$(id -u "$name" 2>/dev/null)" || { r_ng "查不到帳號 $name"; return; }
     in_range "$uid" || { r_ng "${name} 的 uid ${uid} 不在 LDAP rootless 範圍(${UID_MIN}–${UID_MAX}),不會配 subuid,不能用 rootless"; return; }
     start="$(sub_start "$uid")"
-    grep -qx "${uid}:${start}:${SUB_SIZE}" /etc/subuid 2>/dev/null && grep -qx "${uid}:${start}:${SUB_SIZE}" /etc/subgid 2>/dev/null \
-        && r_ok "${name} 的 subuid/subgid 是 ${uid}:${start}:${SUB_SIZE}" \
-        || r_ng "${name} 的 subuid/subgid 不是 ${uid}:${start}:${SUB_SIZE}(還沒登入過,或有衝突:看 /etc/subuid)"
+    rt="/run/user/${uid}"
+    if has_subid_line "$uid"; then
+        r_ok "${name} 的 subuid/subgid 是 ${uid}:${start}:${SUB_SIZE}"
+    elif [ ! -e "$DATA/$uid" ] && [ ! -S "$rt/bus" ] && [ "$(subid_state /etc/subuid "$uid" "$name" 2>/dev/null)" = missing ] && [ "$(subid_state /etc/subgid "$uid" "$name" 2>/dev/null)" = missing ]; then
+        r_info "${name} 還沒登入過這台,subuid/subgid 會在第一次登入時配(登入一次再跑 check --user)"
+    else
+        r_ng "${name} 的 subuid/subgid 不是 ${uid}:${start}:${SUB_SIZE}(有衝突或沒配好:看 /etc/subuid、/etc/subgid)"
+    fi
     in_docker_group "$name" && r_ng "${name} 在本機 docker 群組(等同 root)" || r_ok "${name} 不在本機 docker 群組"
     if [ -S "$sock" ]; then
         out="$(as_user "$name" "" sh -c 'if [ -w "$1" ] || [ -r "$1" ]; then echo RW; else echo NONE; fi' _ "$sock" || true)"
@@ -667,9 +765,16 @@ check_user() {
             *)    r_ng "無法用 ${name} 檢查 rootful socket(runuser:${out:-沒有輸出})" ;;
         esac
     fi
-    rt="/run/user/${uid}"
     if [ ! -S "$rt/bus" ]; then
         r_info "${name} 沒有登入也沒開 linger,沒有測 rootless daemon(用 ${name} 登入一次再跑 check --user)"
+        return
+    fi
+    if [ ! -S "$rt/docker.sock" ]; then
+        if user_systemctl "$name" is-enabled docker.service >/dev/null 2>&1; then
+            r_ng "${name} 的 rootless daemon 已 enable,但沒有 $rt/docker.sock(看 journalctl --user -u docker)"
+        else
+            r_info "${name} 還沒用過 docker(daemon 在第一次執行 docker 時才啟動),沒有測 rootless daemon"
+        fi
         return
     fi
     out="$(as_user "$name" "$rt" "$REAL_DOCKER" info --format '{{json .SecurityOptions}}')" || { r_ng "${name} 的 rootless daemon 沒有回應:$(tail -n1 <<< "${out:-逾時或沒有輸出}")"; return; }
@@ -681,19 +786,21 @@ linger_main() {
     [ -n "$USER_NAME" ] || die "要給 --user"
     local uid; uid="$(id -u "$USER_NAME" 2>/dev/null)" || die "查不到帳號 $USER_NAME"
     USER_NAME="$(id -un "$uid")" || die "查不到 uid $uid 的帳號名稱"
+    if [ "$OFF" -eq 0 ]; then
+        eligible_uid "$uid" || die "${USER_NAME} 不是 rootless 帳號(uid 要在 ${UID_MIN}–${UID_MAX}、不在 docker 群組、已配 subuid/subgid)"
+    fi
+    lock_linger || die "拿不到 linger 名單的鎖"
+    drop_name "$AUTO_LINGER" "$USER_NAME" || die "無法更新 $AUTO_LINGER"
     if [ "$OFF" -eq 1 ]; then
         install -d -m0755 "$(dirname "$NO_LINGER")"
-        grep -qxF "$USER_NAME" "$NO_LINGER" 2>/dev/null || printf '%s\n' "$USER_NAME" >> "$NO_LINGER"
+        grep -qxF "$USER_NAME" "$NO_LINGER" 2>/dev/null || printf '%s\n' "$USER_NAME" >> "$NO_LINGER" || die "無法寫入 $NO_LINGER"
+        exec 8>&-
         loginctl disable-linger "$USER_NAME"
         log "${USER_NAME} 已關閉 linger,登入時也不會再自動開(${NO_LINGER})"
         return
     fi
-    eligible_uid "$uid" || die "${USER_NAME} 不是 rootless 帳號(uid 要在 ${UID_MIN}–${UID_MAX}、不在 docker 群組、已配 subuid/subgid)"
-    if [ -f "$NO_LINGER" ]; then
-        local rest; rest="$(grep -vxF "$USER_NAME" "$NO_LINGER" || true)"
-        printf '%s\n' "$rest" | grep . > "$NO_LINGER.new" || true
-        mv "$NO_LINGER.new" "$NO_LINGER"
-    fi
+    drop_name "$NO_LINGER" "$USER_NAME" || die "無法更新 $NO_LINGER"
+    exec 8>&-
     loginctl enable-linger "$USER_NAME"
     log "${USER_NAME} 已開 linger:登出後 daemon 和容器繼續跑;開機時只有用過 docker(daemon 已 enable)的人會自動啟動"
 }
