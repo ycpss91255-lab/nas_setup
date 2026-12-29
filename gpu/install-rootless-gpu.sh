@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 usage() {
     cat <<'EOF'
@@ -32,7 +33,7 @@ need_root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"; }
 
 gpu_kind() {
     if [ -e "$ROOT/etc/nv_tegra_release" ]; then echo jetson
-    elif [ -e "$ROOT/dev/nvidiactl" ]; then echo nvidia
+    elif [ -e "$ROOT/dev/nvidiactl" ] || [ -e "$ROOT/proc/driver/nvidia/version" ]; then echo nvidia
     else echo none
     fi
 }
@@ -68,9 +69,13 @@ did() { [ -f "$STATE" ] && grep -qx "$1" "$STATE"; }
 
 write_if_changed() {
     local f="$1" content="$2"
-    if [ -f "$f" ] && [ "$(cat "$f")" = "$content" ]; then return 1; fi
+    if [ -f "$f" ] && [ "$(cat "$f")" = "$content" ]; then
+        chmod 0644 "$f" || die "無法設定 $f 權限"
+        return 1
+    fi
     mkdir -p "$(dirname "$f")"
-    printf '%s\n' "$content" > "$f"
+    printf '%s\n' "$content" > "$f" || die "無法寫入 $f"
+    chmod 0644 "$f" || die "無法設定 $f 權限"
 }
 
 udev_text() {
@@ -87,7 +92,7 @@ ensure_run_cdi() {
         record tmpfiles
         log "寫入 $TMPFILES"
     fi
-    mkdir -p "$CDI_RUN"
+    install -d -m 0755 "$CDI_RUN"
 }
 
 enable_unit() {
@@ -104,12 +109,14 @@ ensure_spec() {
     if has_refresh_unit; then
         enable_unit nvidia-cdi-refresh.path refresh
         enable_unit nvidia-cdi-refresh.service refresh-service
+        [ -e "$CDI_RUN/nvidia.yaml" ] || record spec-run
         systemctl start nvidia-cdi-refresh.path
         systemctl start nvidia-cdi-refresh.service
         has_gpu_spec || die "nvidia-cdi-refresh 沒有產生 nvidia.com/gpu 的 CDI spec,請看 journalctl -u nvidia-cdi-refresh.service"
+        if [ -f "$CDI_RUN/nvidia.yaml" ]; then chmod 0644 "$CDI_RUN/nvidia.yaml"; fi
         log "啟用 nvidia-cdi-refresh,spec 產生在 /var/run/cdi"
     else
-        mkdir -p "$CDI_ETC"
+        install -d -m 0755 "$CDI_ETC"
         if [ -f "$CDI_ETC/nvidia.yaml" ] && ! did spec-etc && ! did spec-etc-backup; then
             mkdir -p "$STATE_DIR"
             cp -p "$CDI_ETC/nvidia.yaml" "$STATE_DIR/nvidia.yaml"
@@ -117,6 +124,8 @@ ensure_spec() {
         fi
         nvidia-ctk cdi generate --output="$CDI_ETC/nvidia.yaml"
         record spec-etc
+        has_gpu_spec || die "nvidia-ctk 沒有產生 nvidia.com/gpu 的 CDI spec"
+        chmod 0644 "$CDI_ETC/nvidia.yaml"
         log "產生 $CDI_ETC/nvidia.yaml"
     fi
 }
@@ -150,10 +159,12 @@ here_main() {
 remove_main() {
     need_root
     if did refresh; then
-        systemctl disable --now nvidia-cdi-refresh.path
-        rm -f "$CDI_RUN/nvidia.yaml"
+        systemctl disable --now nvidia-cdi-refresh.path || true
     fi
-    did refresh-service && systemctl disable nvidia-cdi-refresh.service
+    if did refresh-service; then
+        systemctl disable nvidia-cdi-refresh.service || true
+        did spec-run && rm -f "$CDI_RUN/nvidia.yaml"
+    fi
     if did spec-etc-backup; then
         mv -f "$STATE_DIR/nvidia.yaml" "$CDI_ETC/nvidia.yaml"
     elif did spec-etc; then
@@ -171,15 +182,23 @@ remove_main() {
     log "已還原"
 }
 
-check_main() {
-    local user="$1" uid out
+check_main() (
+    local user="$1" uid out check_home
     [ -n "$user" ] || usage 2
     need_root
-    uid="$(getent passwd "$user" | cut -d: -f3)"
+    uid="$(getent passwd "$user" | cut -d: -f3)" || uid=""
     [ -n "$uid" ] || die "找不到帳號 $user"
+    local runtime="/run/user/$uid"
+    if [ ! -S "$ROOT$runtime/docker.sock" ]; then
+        echo "  NG   $user 的 rootless dockerd 沒有在跑"
+        return 1
+    fi
+    check_home="$(runuser -u "$user" -- mktemp -d /tmp/rootless-gpu.XXXXXXXXXX)"
+    trap 'runuser -u "$user" -- rm -rf -- "$check_home"' EXIT
     as_user() {
-        runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
-            docker -H "unix:///run/user/$uid/docker.sock" "$@"
+        runuser -u "$user" -- env -i PATH=/usr/bin:/bin HOME="$check_home" DOCKER_CONFIG="$check_home" \
+            XDG_RUNTIME_DIR="$runtime" DOCKER_HOST="unix://$runtime/docker.sock" \
+            "${RG_DOCKER:-/usr/bin/docker}" "$@"
     }
     if ! out="$(as_user info 2>/dev/null)" || ! grep -q 'nvidia.com/gpu=all' <<< "$out"; then
         echo "  NG   $user 的 rootless docker 看不到 nvidia.com/gpu=all;請該使用者執行 systemctl --user restart docker"
@@ -203,7 +222,7 @@ check_main() {
         echo "  NG   $user 的 rootless 容器打不開 $node(CUDA 會失敗,請先執行 here):$out"
         return 1
     fi
-}
+)
 
 main() {
     [ $# -ge 1 ] || usage 2

@@ -1,6 +1,8 @@
 # rootless docker 的 GPU
 
-這個腳本讓一般使用者的 rootless docker 能用 GPU(`--gpus all` 或 `--device nvidia.com/gpu=all`)。
+這個腳本讓一般使用者的 rootless docker 能用 GPU。`--gpus all` 需要 Docker 29.2 或更新版本，舊版請用 `--device nvidia.com/gpu=all`。
+
+`check` 會在乾淨的環境中執行 Docker，使用者的 rootless dockerd 必須已啟動，且 `/run/user/<uid>/docker.sock` 必須是 socket。
 
 作法是 CDI。不改 `/etc/nvidia-container-runtime/config.toml`、`/etc/docker/daemon.json` 這兩個全域設定，也不設 `no-cgroups`,所以 rootful docker 和 k3s 的 GPU 不受影響。也不重啟 docker、containerd、k3s。
 
@@ -100,6 +102,8 @@ Jetson 的 udev 規則只開放 CUDA 會用到的節點:
 
 ## 限制
 
+- `--gpus all` 需要 Docker 29.2 或更新版本，舊版請用 `--device nvidia.com/gpu=all`。
+- `check` 需要使用者的 rootless dockerd 正在執行，且 `/run/user/<uid>/docker.sock` 必須是 socket。檢查時使用乾淨的環境和暫存的 Docker 設定目錄。
 - toolkit 沒有 `nvidia-cdi-refresh` 時，`here` 在 `/etc/cdi` 產生的 CDI spec 是靜態檔案。升級驅動程式後，請先執行 `remove`，再執行 `here` 重新產生。若 `/etc/cdi/nvidia.yaml` 已存在，`here` 會在覆寫前備份，`remove` 會還原原檔。
 - Jetson 分支只在使用 `nvgpu` 的 Jetson Orin(JetPack 7 / L4T R39)上驗證過，Jetson Thor 尚未驗證。
 - rootless 容器沒有裝置 cgroup 隔離，看得到主機上的全部 GPU,只靠檔案權限控管。
