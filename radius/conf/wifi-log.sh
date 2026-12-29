@@ -7,6 +7,12 @@ device_cap=1500
 send() { timeout 5 logger --rfc3164 --tcp --server "$host" --port "$port" --tag wifi-radius --priority "$1" -- "$2"; }
 skipped() { send authpriv.notice "login failure counter skipped: [$name] (client $client cli $cli)"; exit 0; }
 
+case "$kind" in
+    macdeny) send authpriv.notice "Login rejected, device not in Wi-Fi allowlist: [$name] (client $client cli $cli)"; exit 0 ;;
+    macreport) send authpriv.notice "Device not in Wi-Fi allowlist (report only, allowed): [$name] (client $client cli $cli)"; exit 0 ;;
+    macuser) send authpriv.notice "Login rejected, device bound to another user: [$name] (client $client cli $cli)"; exit 0 ;;
+    macuserreport) send authpriv.notice "Device bound to another user (report only, allowed): [$name] (client $client cli $cli)"; exit 0 ;;
+esac
 if [ "$kind" = ok ]; then
     send authpriv.info "Login OK: [$name] (client $client cli $cli)"
 else

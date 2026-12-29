@@ -130,6 +130,7 @@ fake_nas() {
     mkdir -p "$T/bin" "$T/nas"
     cat > "$T/bin/ssh" <<SH
 #!/bin/sh
+[ "\$1" != -- ] || shift
 shift
 cd "$T/nas" && exec sh -c "\$*"
 SH

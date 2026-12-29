@@ -1,0 +1,9 @@
+files wifi_macs {
+	filename = ${modconfdir}/files/wifi_macs
+	key = "%{%{Calling-Station-Id}:-none}"
+}
+
+files wifi_mac_users {
+	filename = ${modconfdir}/files/wifi_mac_users
+	key = "%{%{outer.request:Calling-Station-Id}:-none}"
+}
