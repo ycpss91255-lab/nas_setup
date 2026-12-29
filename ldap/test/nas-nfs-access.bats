@@ -22,6 +22,27 @@ nfs_xml() {
     printf '<?xml version="1.0" encoding="UTF-8" ?>\n<QDocRoot version="1.0">\n%s\n<Result><![CDATA[0]]></Result></QDocRoot>\n' "$out" > "$T/nas/$share.xml"
 }
 
+fake_ssh() {
+    cat > "$T/bin/ssh" <<STUB
+#!/bin/bash
+N="$T/nas"
+printf 'ssh' >> "$T/log/calls"; printf ' %q' "\$@" >> "$T/log/calls"; echo >> "$T/log/calls"
+[ "\$1" != -G ] || exit 255
+[ ! -e "\$N/ssh-down" ] || exit 255
+cmd="\${@: -1}"
+[[ "\$cmd" == *"' rootacl "* ]] || exit 9
+read -ra w <<< "\${cmd##*\' rootacl }"
+cat > "\$N/rootacl-stdin"
+mode="\${w[0]}"
+for a in "\${w[@]:2}"; do
+    s="\${a%%=*}"
+    if [ "\$mode" = set ] && [ ! -e "\$N/ignore-acl-set" ]; then printf '%s' "\${a#*=}" > "\$N/\$s.acl"; fi
+    printf '%s=%s\\n' "\$s" "\$(cat "\$N/\$s.acl")"
+done
+STUB
+    chmod +x "$T/bin/ssh"
+}
+
 setup() {
     common_setup
     mkdir -p "$T/nas" "$T/bk"
@@ -56,6 +77,7 @@ case "\$url" in
         s="\${P[sharename]}"
         { for k in "\${!P[@]}"; do printf '%s=%s\n' "\$k" "\${P[\$k]}"; done; } | sort > "\$N/\$s.set"
         echo "\$s" >> "\$N/sets"
+        printf 'UVRT:UVRTRA==' > "\$N/\$s.acl"
         if [ ! -e "\$N/ignore-set" ]; then
             f="\$N/\$s.xml"; x="\$(cat "\$f")"
             for k in allowIp permission squash_option auth_sys krb5 krb5i krb5p; do
@@ -75,7 +97,8 @@ case "\$url" in
 esac
 STUB
     chmod +x "$T/bin/curl"
-    stub ssh 'exit 255'
+    for s in homes lab-share public-share; do printf 'T1JJRy0lcw==:REVG' > "$T/nas/$s.acl"; done
+    fake_ssh
     stub getent 'case "$2" in 192.0.2.21) echo "192.0.2.21      node-21.lab.example" ;; *) exit 2 ;; esac'
 }
 teardown() { common_teardown; }
@@ -511,4 +534,73 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
 @test "nas-nfs-access:腳本沒有註解行" {
     run grep -nE '^\s*#([^!]|$)' "$S"
     [ "$status" -ne 0 ]
+}
+
+@test "nas-nfs-access:存檔後三個資料夾根目錄的 ACL 改回存檔前的樣子" {
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for s in homes lab-share public-share; do [ "$(cat "$T/nas/$s.acl")" = 'T1JJRy0lcw==:REVG' ]; done
+    grep -q '^ssh -T 192.0.2.10 ' "$T/log/calls"
+    grep -q 'python3' "$T/nas/rootacl-stdin"
+}
+
+@test "nas-nfs-access:remove 後根目錄的 ACL 也改回存檔前的樣子" {
+    run_s remove --ip 192.0.2.22
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for s in homes lab-share public-share; do [ "$(cat "$T/nas/$s.acl")" = 'T1JJRy0lcw==:REVG' ]; done
+}
+
+@test "nas-nfs-access:存檔前的根目錄 ACL 存在備份資料夾(600)" {
+    run_s add --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    for s in homes lab-share public-share; do
+        f="$(ls "$T"/bk/*"-$s".root-acl)"
+        [ "$(cat "$f")" = "$s=T1JJRy0lcw==:REVG" ]
+        [ "$(stat -c %a "$f")" = 600 ]
+    done
+}
+
+@test "nas-nfs-access:讀不到根目錄 ACL(ssh 連不上)時全部都不改" {
+    touch "$T/nas/ssh-down"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+    [[ "$output" == *"根目錄"* ]]
+}
+
+@test "nas-nfs-access:改回後讀回來不一樣就停止" {
+    touch "$T/nas/ignore-acl-set"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/nas/sets")" = homes ]
+    [[ "$output" == *"根目錄"* ]]
+}
+
+@test "nas-nfs-access:--dry-run 和 list 不碰根目錄 ACL" {
+    run_s add --ip 192.0.2.25 --dry-run
+    [ "$status" -eq 0 ]
+    run_s list
+    [ "$status" -eq 0 ]
+    no grep -q 'rootacl' "$T/log/calls"
+}
+
+@test "nas-nfs-access:--ssh 與設定檔的 NAS_SSH 指定改根目錄 ACL 用的 ssh 名稱" {
+    run_s add --ip 192.0.2.25 --ssh nas-admin
+    [ "$status" -eq 0 ]
+    grep -q '^ssh -T nas-admin .*rootacl get' "$T/log/calls"
+    rm -f "$T/log/calls" "$T/nas/sets"
+    printf 'NAS_SSH=nas-cfg\n' > "$T/site.conf"
+    run_s add --ip 192.0.2.26 --config "$T/site.conf"
+    [ "$status" -eq 0 ]
+    grep -q '^ssh -T nas-cfg .*rootacl set' "$T/log/calls"
+}
+
+@test "nas-nfs-access:已經在名單裡、不用改時不碰根目錄 ACL" {
+    run_s add --ip 192.0.2.22
+    [ "$status" -eq 0 ]
+    no grep -q 'rootacl' "$T/log/calls"
 }
