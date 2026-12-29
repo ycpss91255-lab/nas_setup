@@ -281,3 +281,16 @@ macs_out() { cat /etc/freeradius/mods-config/files/wifi_macs; }
         [[ "$output" == *"第 1 行"* ]]
     done
 }
+
+@test "同一個 MAC 寫兩行時停止，不然綁定會被沒綁的那行蓋過" {
+    printf '02-00-00-00-00-01 a member\n02:00:00:00:00:01 b\n' > /opt/wifi/wifi-macs.txt
+    run start
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"第 2 行"*"重複"* ]]
+}
+
+@test "只有空白的行和縮排的註解略過" {
+    printf '02-00-00-00-00-01 a\n   \n  # 註解\n\t\n' > /opt/wifi/wifi-macs.txt
+    start
+    [ "$(macs_out)" = 02-00-00-00-00-01 ]
+}

@@ -196,3 +196,17 @@ SH
     run w sync-from-csv --file "$L" --csv "$F/bad-user.csv"
     [ "$status" -ne 0 ]
 }
+
+@test "白名單檔裡同一個 MAC 寫兩行時停止" {
+    printf 'mode enforce\n02-00-00-00-00-01 a member\n02:00:00:00:00:01 b\n' > "$L"
+    run w list --file "$L"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重複"* ]]
+}
+
+@test "sync-from-csv:同一個 MAC 兩列內容不同時停止" {
+    printf '名稱,MAC,使用者\na,02:00:00:00:00:01,member\nb,02-00-00-00-00-01,\n' > "$T/dup.csv"
+    run w sync-from-csv --file "$L" --csv "$T/dup.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重複"* ]]
+}
