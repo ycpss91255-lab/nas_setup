@@ -117,3 +117,14 @@ close_master_fails() {
     [ -z "$(leaked)" ]
     [ ! -e "$T/work" ]
 }
+
+@test "清理時先刪本機的密碼檔，再連線刪遠端暫存目錄" {
+    run bash -c 'source /repo/ldap/install-sssd-ldap.sh
+        WORK="$T/work"; echo SECRETPW > "$WORK/bindpw"; echo SECRETPW > "$WORK/pw.0"
+        T_HOST=(node); T_RDIR[0]=/tmp/remote-x
+        r_ssh() { ls "$WORK" > "$T/during-remote"; }
+        deploy_cleanup'
+    [ -e "$T/during-remote" ]
+    [ -z "$(grep -E "bindpw|pw\.0" "$T/during-remote")" ]
+    [ ! -e "$T/work" ]
+}
