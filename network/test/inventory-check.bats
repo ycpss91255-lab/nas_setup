@@ -127,3 +127,123 @@ check() {
     run grep -v '^cat ' "$T/ssh-nas-called"
     [ "$status" -ne 0 ]
 }
+
+@test "只讀:對 NAS 的命令完全等於 cat 兩個設定檔，各一次" {
+    run check
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/ssh-nas-called")" = "$(printf 'cat /nas/dhcpd.conf\ncat /nas/lab.hosts')" ]
+}
+
+@test "設定檔路徑含 shell 特殊字元：結束碼 2,不連 NAS" {
+    for p in '/nas/dhcpd.conf; id' '/nas/$(id)' 'nas/dhcpd.conf' '/nas/a b'; do
+        run bash "$SCRIPT" --nas-ssh nas --dhcpd-conf "$p" --dns-hosts /nas/lab.hosts \
+            --hosts-list "$T/hosts.list" --ssh-prefix site
+        [ "$status" -eq 2 ]
+        run bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf --dns-hosts "$p" \
+            --hosts-list "$T/hosts.list" --ssh-prefix site
+        [ "$status" -eq 2 ]
+    done
+    [ ! -e "$T/ssh-nas-called" ]
+}
+
+@test "--nas-ssh 以 - 開頭：結束碼 2,不連 NAS" {
+    run bash "$SCRIPT" --nas-ssh -oProxyCommand=id --hosts-list "$T/hosts.list"
+    [ "$status" -eq 2 ]
+    [ ! -e "$T/ssh-nas-called" ]
+}
+
+@test "主機清單同名兩筆：結束碼 2,不連 NAS" {
+    printf 'node-001 site.node-001\ngpu-001 site.gpu-001\ngpu-001 site.other\n' > "$T/hosts.list"
+    run check
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"gpu-001"* ]]
+    [ ! -e "$T/ssh-nas-called" ]
+}
+
+@test "DHCP 同一個 IP 保留兩次：回報 NG" {
+    cat >> "$T/nas/dhcpd.conf" <<'CONF'
+host dup {
+hardware ethernet 02:00:00:00:09:99;
+fixed-address 192.0.2.141;
+}
+CONF
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"192.0.2.141"*"重複"* ]]
+}
+
+@test "兩個保留 IP 對到同一個 DNS 名稱：回報 NG 並列出兩個 IP" {
+    cat >> "$T/nas/dhcpd.conf" <<'CONF'
+host 192.0.2.42 {
+hardware ethernet 02:00:00:00:00:42;
+fixed-address 192.0.2.42;
+}
+CONF
+    printf '192.0.2.42     gpu-001.lab.example\n' >> "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"gpu-001"*"192.0.2.141"*"192.0.2.42"* || "$output" == *"NG"*"gpu-001"*"192.0.2.42"*"192.0.2.141"* ]]
+}
+
+@test "結束後不留下暫存檔(成功與 NG 都一樣)" {
+    mkdir "$T/tmp"
+    TMPDIR="$T/tmp" run check
+    [ "$status" -eq 0 ]
+    [ -z "$(ls -A "$T/tmp")" ]
+    printf 'node-001 site.node-001\n' > "$T/hosts.list"
+    TMPDIR="$T/tmp" run check
+    [ "$status" -eq 1 ]
+    [ -z "$(ls -A "$T/tmp")" ]
+}
+
+@test "dhcpd 設定裡註解掉的 fixed-address 不算保留" {
+    cat >> "$T/nas/dhcpd.conf" <<'CONF'
+host old {
+hardware ethernet 02:00:00:00:00:77;
+#fixed-address 192.0.2.77;
+# fixed-address 192.0.2.78;
+}
+CONF
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"192.0.2.77"* ]]
+    [[ "$output" != *"192.0.2.78"* ]]
+}
+
+@test "dhcpd 設定的 fixed-address 不是 IPv4:結束碼 2" {
+    cat >> "$T/nas/dhcpd.conf" <<'CONF'
+host named {
+hardware ethernet 02:00:00:00:00:88;
+fixed-address node-088.lab.example;
+}
+CONF
+    run check
+    [ "$status" -eq 2 ]
+}
+
+@test "主機清單是目錄或讀不到：結束碼 2,不連 NAS" {
+    mkdir "$T/listdir"
+    run bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf --dns-hosts /nas/lab.hosts \
+        --hosts-list "$T/listdir" --ssh-prefix site
+    [ "$status" -eq 2 ]
+    [ ! -e "$T/ssh-nas-called" ]
+}
+
+@test "--ignore 的名稱不做 ssh 設定解析" {
+    run check
+    [ "$status" -eq 0 ]
+    run grep -x 'site.router' "$T/ssh-G-called"
+    [ "$status" -ne 0 ]
+}
+
+@test "沒給 --ssh-prefix:主機清單沒列的保留主機直接用名稱當 ssh 目標" {
+    printf 'node-001 site.node-001\n' > "$T/hosts.list"
+    printf 'site.node-001 ip.site.node-001\ngpu-001 ip.gpu-001\n' > "$T/sshmap"
+    printf 'ip.site.node-001 192.0.2.21\nip.gpu-001 192.0.2.141\n' > "$T/dns"
+    run bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf --dns-hosts /nas/lab.hosts \
+        --hosts-list "$T/hosts.list" --ignore router
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"gpu-001"*"主機清單沒有"* ]]
+    [[ "$output" != *"解析不到"* ]]
+    grep -qx 'gpu-001' "$T/ssh-G-called"
+}
