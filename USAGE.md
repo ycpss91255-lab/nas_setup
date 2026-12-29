@@ -66,11 +66,11 @@ ssh <帳號>@<節點 IP>
 
 ## docker
 
-- 用 `install-all.sh` 部署的節點預設可以直接用 `docker`,**不用 sudo**;沒有 docker 的節點例外。
-- `id` 看不到 `docker` 群組是正常的(權限是設在 docker socket 上，不是群組)。
-- 不是每台都有 docker,哪幾台沒有以管理員公告為準。
-
-> **能用 docker 就等同這台的 root 權限**:容器可以掛載整個系統、讀寫任何檔案。請只做自己的工作，不要用來改系統設定或看別人的檔案。
+- 一般 LDAP 帳號用**自己的 rootless docker**(每個人一個 daemon),直接打 `docker` 就好,不用 sudo;第一次執行時會自動啟動你的 daemon。沒有 docker 的節點例外,哪幾台沒有以管理員公告為準。
+- 映像檔與容器放在 `/var/lib/rootless-docker/<uid>`,只有你看得到,不和別人或系統的 docker 共用;映像檔要自己 pull。
+- 限制:容器對外的 port 要 ≥ 1024;GPU 用 `docker run --device nvidia.com/gpu=all`(管理員設定好的機器)。
+- 登出後容器會繼續跑(預設開 linger)。
+- 系統的 docker(`/run/docker.sock`)只給管理帳號與系統服務,一般帳號連不上。詳細見 `ldap/README.md` 的 install-rootless-docker。
 
 ## 監控網頁
 

@@ -112,7 +112,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 3 | `ldap/install-nas-folders.sh` | `~/nas-home`、`~/nas-lab-share`、`~/nas-public-share` |
 | 4 | `syslog/install-syslog.sh` | 重要紀錄送到 NAS、時區設成 Asia/Taipei(`--no-syslog` 跳過,`--timezone` 改時區) |
 | 5 | `monitor/client/install-node-exporter.sh` | 資源監控的 docker 容器(機器要已有 docker;`--no-monitor` 跳過) |
-| 6 | `ldap/install-docker-access.sh` | 所有 LDAP 帳號直接用 docker,等同這台的 root 權限(機器要已有 docker;`--no-docker-access` 跳過) |
+| 6 | `ldap/install-docker-access.sh` | 預設拿掉 LDAP 群組在 rootful docker socket 的 ACL(#64;LDAP 帳號改用 `ldap/install-rootless-docker.sh` 的 rootless docker;`--no-docker-access` 跳過) |
 
 常用的值(NAS IP、網域、機器等)可以填在每支腳本最上面的「預設值」區塊，之後就不用每次輸入。
 
