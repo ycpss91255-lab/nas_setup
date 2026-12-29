@@ -188,3 +188,150 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     [ "$status" -ne 0 ]
     [[ "$output" == *"HELPER_RANGE"* ]]
 }
+
+@test "nas-dhcp-helper:既有資料夾不是小幫手的就不接管，不改權限也不改排程" {
+    h=$(H)
+    mkdir "$h"; echo keep > "$h/data.txt"; chown 12345 "$h"; chmod 770 "$h"
+    run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(stat -c '%u %a' "$h")" = "12345 770" ]
+    [ "$(cat "$h/data.txt")" = keep ]
+    [ ! -e "$h/nas-dhcp-helper-root.sh" ]
+    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin"
+    chown 0 "$h"; chmod 755 "$h"
+    run nd --sudo-password-file "$T/pw" install
+    [ "$status" -ne 0 ]
+    [ "$(cat "$h/data.txt")" = keep ]
+    ! grep -q nas-dhcp-helper "$T/crontab"
+}
+
+@test "nas-dhcp-helper:既有的 work 不是 root 的就不接管" {
+    h=$(H)
+    mkdir -p "$h/work"; chown 12345 "$h/work"; chmod 777 "$h/work"
+    run nd --sudo-password-file "$T/pw" install
+    [ "$status" -ne 0 ]
+    [ "$(stat -c '%u %a' "$h/work")" = "12345 777" ]
+    ! grep -q nas-dhcp-helper "$T/crontab"
+}
+
+@test "nas-dhcp-helper:uninstall 遇到不認得的內容就停，什麼都不刪、排程不動" {
+    nd --sudo-password-file "$T/pw" install
+    h=$(H)
+    echo keep > "$h/notes.txt"
+    mkdir "$h/requests/sub"
+    run nd --sudo-password-file "$T/pw" uninstall
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$h/notes.txt")" = keep ]
+    [ -f "$h/nas-dhcp-helper-root.sh" ]
+    grep -q nas-dhcp-helper "$T/crontab"
+    rm "$h/notes.txt"
+    run nd --sudo-password-file "$T/pw" uninstall
+    [ "$status" -ne 0 ]
+    [ -d "$h/requests/sub" ]
+    grep -q nas-dhcp-helper "$T/crontab"
+}
+
+@test "nas-dhcp-helper:沒有標記的舊安裝(含執行中留下的檔案)可以更新，也可以移除" {
+    nd --sudo-password-file "$T/pw" install
+    h=$(H)
+    echo 'add a 02:00:00:00:00:01 192.0.2.5' > "$h/requests/x.req"; chown "$(id -u)" "$h/requests/x.req"
+    printf 'status=ok\n' > "$h/results/old.res"; : > "$h/results/.last-run"; : > "$h/results/.y.tmp"
+    mkdir "$h/work/lock"; echo 999999 > "$h/work/lock/pid"; : > "$h/work/req.123"; : > "$h/work/qs.out"
+    echo '# old' >> "$h/nas-dhcp-helper-root.sh"
+    run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp -s /repo/network/nas-dhcp-helper-root.sh "$h/nas-dhcp-helper-root.sh"
+    run nd --sudo-password-file "$T/pw" uninstall
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$h" ]
+    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin"
+}
+
+@test "nas-dhcp-helper:上次中斷只建了一半的資料夾可以續裝" {
+    h=$(H)
+    mkdir -m 755 "$h"; mkdir -m 700 "$h/work"
+    run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -f "$h/nas-dhcp-helper-root.sh" ]
+}
+
+@test "nas-dhcp-helper:備份資料夾是符號連結或不是 root 的就不安裝，也不改它的權限" {
+    mkdir "$T/victim"; chown 12345 "$T/victim"; chmod 755 "$T/victim"
+    ln -s "$T/victim" "$T/bklink"
+    NDH_BACKUP="$T/bklink" run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(stat -c '%u %a' "$T/victim")" = "12345 755" ]
+    [ -z "$(ls -A "$T/victim")" ]
+    ! grep -q nas-dhcp-helper "$T/crontab"
+    NDH_BACKUP="$T/victim" run nd --sudo-password-file "$T/pw" install
+    [ "$status" -ne 0 ]
+    [ "$(stat -c '%u %a' "$T/victim")" = "12345 755" ]
+    [ -z "$(ls -A "$T/victim")" ]
+    ! grep -q nas-dhcp-helper "$T/crontab"
+}
+
+@test "nas-dhcp-helper:備份資料夾還沒有就建成只有 root 能進" {
+    NDH_BACKUP="$T/newbk" run nd --sudo-password-file "$T/pw" install
+    [ "$status" -eq 0 ]
+    [ "$(stat -c '%u %a' "$T/newbk")" = "0 700" ]
+    ls "$T/newbk"/dhcp-helper-*/crontab
+}
+
+@test "nas-dhcp-helper:crontab 寫不進去就停，不能回報安裝完成" {
+    NDH_CRONTAB=/repo/network/test/ro-crontab run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"安裝完成"* ]]
+    [[ "$output" != *"排程已更新"* ]]
+    ! grep -q nas-dhcp-helper "$T/cron/admin"
+    [ ! -s "$T/cron/cron.update" ]
+}
+
+@test "nas-dhcp-helper:spool 寫不進去就停，並把已改的 crontab 還原" {
+    before=$(sha256sum < "$T/crontab")
+    NDH_SPOOL=/repo/network/test/ro-spool run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"安裝完成"* ]]
+    [ "$(sha256sum < "$T/crontab")" = "$before" ]
+}
+
+@test "nas-dhcp-helper:crontab 用換檔方式更新，權限與擁有者不變" {
+    chmod 640 "$T/crontab"
+    run nd --sudo-password-file "$T/pw" install
+    [ "$status" -eq 0 ]
+    [ "$(stat -c '%u %a' "$T/crontab")" = "0 640" ]
+    [ "$(stat -c '%a' "$T/cron/admin")" = 600 ]
+    [ -z "$(ls -A "$T/cron" | grep -v '^admin$\|^cron.update$')" ]
+    [ -z "$(ls -A "$T" | grep nas-dhcp-helper)" ]
+}
+
+@test "nas-dhcp-helper:uninstall 先備份 crontab 再改" {
+    nd --sudo-password-file "$T/pw" install
+    rm -rf "$T/bk"/*
+    run nd --sudo-password-file "$T/pw" uninstall
+    [ "$status" -eq 0 ]
+    f=$(ls "$T/bk"/dhcp-helper-*/crontab)
+    grep -q nas-dhcp-helper-root.sh "$f"
+}
+
+@test "nas-dhcp-helper:NAS 回傳的暫存資料夾不對時不拿它去執行任何指令" {
+    cat > "$T/bin/mktemp" <<'EOF'
+#!/bin/bash
+case "$*" in *nas-dhcp-helper.XXXXXX*) echo "/tmp/nas-dhcp-helper.abc; touch $T/pwned"; exit 0 ;; esac
+exec /usr/bin/mktemp "$@"
+EOF
+    chmod 755 "$T/bin/mktemp"
+    run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/pwned" ]
+    [[ "$output" != *"touch"* ]]
+    ! grep -q 'rm -rf' "$T/log/calls"
+}
