@@ -79,5 +79,5 @@ queue_files() { ls /var/spool/rsyslog/nas_fwd* 2>/dev/null; }
     p="$(cat /run/rsyslogd.pid)"
     run systemctl stop rsyslog
     [ "$status" -eq 0 ]
-    [ ! -d "/proc/$p" ] || grep -q '^State:[[:space:]]*Z' "/proc/$p/status"
+    [ ! -d "/proc/$p" ] || grep -q '^State:[[:space:]]*Z' "/proc/$p/status" 2>/dev/null || [ ! -d "/proc/$p" ]
 }
