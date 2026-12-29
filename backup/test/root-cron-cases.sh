@@ -382,6 +382,28 @@ nrc usb-restore-clean --to "$B/home/r1" >/dev/null 2>&1
 check "usb-restore-clean 刪掉自己建的資料夾" "no" "$([ -e "$B/home/r1" ] && echo yes || echo no)"
 
 mkfake
+mkdir -p "$B/share/nas-backup/keys"
+chown 1000:100 "$B/share/nas-backup/keys"; chmod 755 "$B/share/nas-backup/keys"
+ln -s keys "$B/share/nas-backup/root-cron-backup"
+OUT=$(nrc deploy fix-homes 2>&1); RC=$?
+check "備份資料夾是符號連結時 deploy 失敗" "1" "$RC"
+check "不改符號連結指向的資料夾" "755 1000:100" "$(stat -c '%a %u:%g' "$B/share/nas-backup/keys")"
+OUT=$(nrc status 2>&1); RC=$?
+check "備份資料夾是符號連結時 status 失敗" "1" "$RC"
+rm -f "$B/share/nas-backup/root-cron-backup"
+
+mkfake
+OUT=$(nrc usb-verify --date 19990101 2>&1)
+hasnt "錯誤訊息不帶結束碼" "$OUT" ".enc 1"
+
+mkfake
+nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+mkbackup 29991231
+OUT=$(nrc status 2>&1); RC=$?
+check "未來日期的備份檔讓 status 失敗" "1" "$RC"
+
+mkfake
 mkdir -p "$B/home/important"
 echo keep > "$B/home/important/f"
 OUT=$(nrc usb-restore-clean --to "$B/home/important" 2>&1); RC=$?
