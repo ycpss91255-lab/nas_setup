@@ -591,13 +591,6 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
 
 groups_of() {
     printf '%s\n' "$@" > "$T/groups"
-    cat > "$T/bin/id" <<'SH'
-#!/bin/sh
-echo "$*" >> "$T/id.log"
-[ -e "$T/groups" ] || exit 1
-{ cat "$T/groups"; [ ! -e "$T/local-groups" ] || cat "$T/local-groups"; } | tr '\n' '\0'
-[ ! -e "$T/unresolved" ] || exit 1
-SH
     cat > "$T/bin/getent" <<'SH'
 #!/bin/bash
 echo "$*" >> "$T/getent.log"
@@ -614,6 +607,8 @@ case "$db" in
     initgroups)
         printf '%-21s' "$1"
         [ "${1,,}" = alice ] || { echo; exit 0; }
+        [ ! -e "$T/initgroups-name-only" ] || { echo; exit 0; }
+        if [ -e "$T/unresolved-primary" ]; then printf ' 2998'; else printf ' %s' "$(gid "$(head -n1 "$T/groups")")"; fi
         tail -n +2 "$T/groups" | while IFS= read -r g; do printf ' %s' "$(gid "$g")"; done
         [ ! -e "$T/unresolved" ] || printf ' 2999'
         if [ "$sss" = 0 ] && [ -e "$T/local-groups" ]; then
@@ -632,7 +627,7 @@ case "$db" in
     *) exit 2 ;;
 esac
 SH
-    chmod +x "$T/bin/id" "$T/bin/getent"
+    chmod +x "$T/bin/getent"
 }
 local_groups() { printf '%s\n' "$@" > "$T/local-groups"; }
 
@@ -899,4 +894,61 @@ SH
     [ "$status" -eq 0 ]
     [ -f "$STAMPS/alice" ]
     [ ! -e "$STAMPS/Alice" ]
+}
+
+@test "查詢 NAS 期間 sssd.conf 被換成別的網域時不記時間" {
+    conf 30 true
+    sed 's/example\.com/example.net/g' /etc/sssd/sssd.conf > "$T/sssd.conf.new"
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins')"
+    groups_of group-wifi
+    echo "cp '$T/sssd.conf.new' /etc/sssd/sssd.conf.tmp && mv -f /etc/sssd/sssd.conf.tmp /etc/sssd/sssd.conf" > "$T/ldapsearch.hook"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "有拒絕群組、initgroups 只回帳號名稱時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked')"
+    groups_of group-users group-blocked
+    : > "$T/initgroups-name-only"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時用不同大小寫離線登入，讀得到 NAS 帳號名稱的時間" {
+    conf 30 true "case_sensitive = Preserving"
+    groups_of group-users
+    write_check
+    key_online_at alice $((2 * D))
+    no_password_login
+    offline
+    run key_login Alice
+    [ "$status" -eq 0 ]
+}
+
+@test "讀授權設定後設定檔被換成拒絕這個人，不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins')"
+    cp /etc/sssd/sssd.conf "$T/sssd.conf.new"
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-wifi')"
+    groups_of group-wifi
+    write_check
+    real="$(PATH=/usr/bin:/bin command -v awk)"
+    cat > "$T/bin/awk" <<SH
+#!/bin/bash
+t=0
+for a in "\$@"; do case "\$a" in *simple_allow_users*) t=1 ;; esac; done
+$real "\$@"; rc=\$?
+if [ "\$t" = 1 ] && [ ! -e "$T/swapped" ]; then
+    : > "$T/swapped"; cp "$T/sssd.conf.new" /etc/sssd/sssd.conf.tmp && mv -f /etc/sssd/sssd.conf.tmp /etc/sssd/sssd.conf
+fi
+exit \$rc
+SH
+    chmod +x "$T/bin/awk"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -e "$T/swapped" ]
+    [ ! -e "$STAMPS/alice" ]
 }
