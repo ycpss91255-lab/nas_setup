@@ -3,5 +3,6 @@
 *~
 __pycache__/
 *.pyc
+jump/split-routing.conf
 monitor/zabbix/alert.env
 kit.conf
