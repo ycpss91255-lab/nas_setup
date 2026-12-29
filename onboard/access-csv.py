@@ -34,7 +34,7 @@ def split_multi(s):
 
 
 def load_roles(path):
-    roles, settings = {}, {}
+    roles, settings, matches = {}, {}, []
     with open(path, encoding="utf-8-sig") as f:
         for n, line in enumerate(f, 1):
             line = line.strip()
@@ -43,6 +43,12 @@ def load_roles(path):
             if "=" not in line:
                 fail(f"角色對照檔第 {n} 行格式不對(角色=群組[,群組]):{line}")
             key, val = (norm(x) for x in line.split("=", 1))
+            if key.startswith("SSHD_MATCH:"):
+                mhost = key.split(":", 1)[1]
+                if not HOST_RE.match(mhost) or not val.startswith("Match "):
+                    fail(f"角色對照檔第 {n} 行格式不對(SSHD_MATCH:主機=Match ...):{line}")
+                matches.append((n, mhost, val))
+                continue
             if key in settings or key in roles:
                 fail(f"角色對照檔第 {n} 行的 {key} 重複")
             if "," in key:
@@ -68,7 +74,7 @@ def load_roles(path):
         for g in groups:
             if g.lower() in bad:
                 fail(f"角色 {role} 對應到 {g}。Wi-Fi 群組和所有 LDAP 帳號都有的群組不能放進主機登入或 sudo")
-    return roles, settings
+    return roles, settings, matches
 
 
 def find_col(header, name):
@@ -92,7 +98,7 @@ def groups_for(roles, names, host, col):
 def main():
     if len(sys.argv) != 3:
         fail("用法:access-csv.py CSV ROLES")
-    roles, settings = load_roles(sys.argv[2])
+    roles, settings, matches = load_roles(sys.argv[2])
     try:
         with open(sys.argv[1], encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f, strict=True))
@@ -145,6 +151,10 @@ def main():
             if not NAME_RE.match(k):
                 fail(f"{host} 的「{COL_KEEP}」帳號名稱不合規則:{k}")
         print(SEP.join([host, ",".join(allow), ",".join(sudo), ",".join(keep)]))
+    for n, mhost, val in matches:
+        if mhost.lower() not in seen:
+            fail(f"角色對照檔第 {n} 行的 SSHD_MATCH 指到 CSV 裡沒有的主機:{mhost}")
+        print(SEP.join(["#SSHD_MATCH", mhost, val]))
 
 
 main()

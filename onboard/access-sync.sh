@@ -41,7 +41,7 @@ HOST_SCRIPT="$DIR/access-sync-host.sh"
 MARK="ACCESS-SYNC-SCRIPT"
 MODE=""; CSV=""; ROLES=""; HOSTS=""; DRY=0; LOGIN=""; IDENT=""; PWFILE=""; EXTRA=(); WAIT=300; ADMIN=""
 WORK=""
-declare -A WANT_ALLOW=() WANT_SUDO=() WANT_KEEP=()
+declare -A WANT_ALLOW=() WANT_SUDO=() WANT_KEEP=() KNOWN_MATCH=()
 ORDER=()
 
 cleanup() {
@@ -92,6 +92,7 @@ load_desired() {
     while IFS=$'\x1f' read -r h a s k; do
         [ -n "$h" ] || continue
         if [ "$h" = "#ADMIN_USER" ]; then ADMIN="$a"; continue; fi
+        if [ "$h" = "#SSHD_MATCH" ]; then KNOWN_MATCH[$a]+="${s}"$'\n'; continue; fi
         WANT_ALLOW[$h]="$a"; WANT_SUDO[$h]="$s"; WANT_KEEP[$h]="$k"; ORDER+=("$h")
     done <<< "$out"
     if [ -n "$HOSTS" ]; then
@@ -173,12 +174,12 @@ parse_live() {
     [ "$begin" -eq 1 ] && [ "$end" -eq 1 ]
 }
 
-FIX=(); MANUAL=(); SET_ALLOW=0; SET_SUDO=0; LIVE_SUDO=""
+FIX=(); MANUAL=(); KNOWN=(); SET_ALLOW=0; SET_SUDO=0; LIVE_SUDO=""
 
 compare() {
     local h="$1" want_a="${WANT_ALLOW[$1]}" want_s="${WANT_SUDO[$1]}" keep="${WANT_KEEP[$1]}"
     local x g name live_a extra miss odd=0 ok_users
-    FIX=(); MANUAL=(); SET_ALLOW=0; SET_SUDO=0
+    FIX=(); MANUAL=(); KNOWN=(); SET_ALLOW=0; SET_SUDO=0
     ok_users="${ADMIN}${keep:+,$keep}"
     if [ "${L[sssd]:-}" != present ]; then
         MANUAL+=("沒有 sssd 設定(這台還沒做 onboard 的 ldap 步驟)")
@@ -223,11 +224,17 @@ compare() {
     done
     [ -z "${L[sss_priv]:-}" ] || MANUAL+=("LDAP 有和本機特權群組同名的群組(成員可能因此有 sudo 或 docker):${L[sss_priv]}")
     [ "${L[allow_lines]:-1}" -le 1 ] || MANUAL+=("sssd 的 simple_allow_groups 寫了 ${L[allow_lines]} 次(重複)")
+    local known="${KNOWN_MATCH[$h]:-}" seen_m=$'\n'
     for x in "${LIST_MATCH[@]}"; do
         read -r _ g name _ <<< "$x"
         if [ "${g,,}" = user ] && { [ "$name" = "$ADMIN" ] || [ "$name" = "*,!$ADMIN" ]; }; then continue; fi
+        if [[ $'\n'"$known" == *$'\n'"$x"$'\n'* ]]; then KNOWN+=("已知的 sshd Match 區塊(角色對照檔有宣告):${x}"); seen_m+="${x}"$'\n'; continue; fi
         MANUAL+=("sshd 有只套用在部分帳號的 Match 區塊(工具看不到它的效果):${x}")
     done
+    while IFS= read -r x; do
+        [ -n "$x" ] || continue
+        [[ "$seen_m" == *$'\n'"$x"$'\n'* ]] || MANUAL+=("角色對照檔宣告的 sshd Match 區塊在主機上找不到:${x}")
+    done <<< "$known"
     local names="${L[loginable]:-}"
     for x in "${LIST_LOCAL[@]}"; do
         name="${x%%|*}"; g="${x#*|}"
@@ -255,6 +262,7 @@ compare() {
 
 report() {
     local x
+    for x in "${KNOWN[@]}"; do echo "  $x"; done
     if [ ${#FIX[@]} -eq 0 ] && [ ${#MANUAL[@]} -eq 0 ]; then echo "  沒有偏差"; return; fi
     for x in "${FIX[@]}"; do echo "  偏差(apply 會修正):$x"; done
     for x in "${MANUAL[@]}"; do echo "  偏差(要手動處理):$x"; done

@@ -304,6 +304,8 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 
 格式見 [`access-roles.conf.example`](access-roles.conf.example):每行 `角色=LDAP 群組[,LDAP 群組]`,一個角色可以對應多個群組(例如群組改名的過渡期新舊並列)。角色名稱不能有逗號，同一個角色或設定不能寫兩次。`ADMIN_USER`(必要)、`WIFI_GROUP`、`EVERYONE_GROUP`(可以逗號分隔多個)是保留名稱，分別是每台共用的本機管理帳號(不算偏差)、Wi-Fi 專用群組與所有帳號都有的群組(不能放進登入或 sudo)。
 
+刻意的 sshd `Match` 區塊(例如跳板主機讓某些群組只能轉送、不能開 shell)用 `SSHD_MATCH:<主機>=<Match 那一行>` 宣告，一台可以寫多行。`check` 把宣告過的區塊列為「已知」,不算偏差;宣告了但主機上找不到，算偏差。比對的是 `Match` 那一行本身(連續空白當成一個),區塊內容不比對。主機要在 CSV 裡。
+
 ## 還沒有腳本的步驟
 
 - 網路改成 NAS 發的 IP、移除舊的固定 IP 與 Wi-Fi 連線設定：透過 SSH 改網路會斷線，而且有些設定來自 netplan 或 cloud-init,還要另外處理。目前仍手動做(先備份),腳本見 #219。
