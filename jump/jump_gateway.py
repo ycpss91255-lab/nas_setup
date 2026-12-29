@@ -127,13 +127,23 @@ def netplan(cfg, restore=False):
     reapply(dev, con)
     policy(cfg, restore)
 
+
 def policy(cfg, restore):
     if cfg["CORP_NETPLAN"] == "none":
         return
-    rule = re.search(r"^" + cfg["CORP_SRC_RULE_PRIORITY"] + ":", run("ip", "rule"), re.M)
+    rules = [line.split() for line in run("ip", "rule").splitlines()
+             if line.startswith(cfg["CORP_SRC_RULE_PRIORITY"] + ":")]
     routes = run("ip", "route", "show", "table", "all")
-    table = re.search(r"\btable " + cfg["CORP_SRC_TABLE"] + r"\b", routes)
-    require(bool(rule) == bool(table) == restore, "公司來源路由讀回不符")
+    table = cfg["CORP_SRC_TABLE"]
+    entries = [line for line in routes.splitlines() if f" table {table} " in line + " "]
+    if restore:
+        require(len(rules) == 1 and len(rules[0]) >= 5 and rules[0][1] == "from"
+                and rules[0][2] in (cfg["CORP_ADDR"], cfg["CORP_ADDR"] + "/32")
+                and rules[0][3:5] == ["lookup", table], "公司來源規則還原不符")
+        require(any(line.startswith("default ") and f" dev {cfg['CORP_IF']} " in line + " "
+                    for line in entries), "公司來源路由還原不符")
+    else:
+        require(not rules and not entries, "公司來源路由仍存在")
 
 
 def normalize(text):
@@ -348,6 +358,15 @@ def verify(cfg):
         require(protected(cfg) == json.loads((STATE / "state").read_text())["hashes"], "防火牆或 sshd 改變")
 
 
+def resolved(cfg):
+    if not RESOLVED.parent.exists():
+        RESOLVED.parent.mkdir()
+        RESOLVED.parent.chmod(0o755)
+    RESOLVED.write_text(f"[Resolve]\nDNS=\nDNS={cfg['JUMP_DNS']}\nDomains=\nDomains=~.\n")
+    RESOLVED.chmod(0o644)
+    run("systemctl", "restart", "systemd-resolved")
+
+
 def apply(cfg):
     confirm()
     run("systemd-run", "--collect", "--unit=" + TIMER, "--on-active=" + cfg["ROLLBACK_MIN"] + "m",
@@ -365,9 +384,7 @@ def apply(cfg):
         if active(up):
             run("nmcli", "connection", "down", up)
         require(not active(up) and settings(up, "connection.autoconnect") == "no", "熱點仍啟用")
-        RESOLVED.parent.mkdir(exist_ok=True)
-        RESOLVED.write_text(f"[Resolve]\nDNS=\nDNS={cfg['JUMP_DNS']}\nDomains=\nDomains=~.\n")
-        run("systemctl", "restart", "systemd-resolved")
+        resolved(cfg)
         file = dropin(cfg)
         file.parent.mkdir(exist_ok=True)
         file.write_text(f"[Service]\nEnvironment=UPLINK_IF={dev}\n")
