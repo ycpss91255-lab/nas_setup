@@ -15,6 +15,7 @@ import yaml
 
 STATE = Path("/var/lib/lab-split/jump-gw-state")
 SYSTEM = Path("/etc/systemd/system")
+NETPLAN = Path("/etc/netplan")
 SYSCTL = Path("/etc/sysctl.d/60-jump-gateway.conf")
 UNIT = SYSTEM / "lab-nohairpin.service"
 TIMER = "jump-gateway-rollback"
@@ -126,8 +127,11 @@ def normalize(text):
     return re.sub(r"(set corp_dyn\s*\{[^{}]*?)\s*elements\s*=\s*\{[^{}]*\}", r"\1", text)
 
 
-def protected():
+def protected(cfg):
     result = {}
+    for file in NETPLAN.glob("*.yaml"):
+        if str(file) != cfg["CORP_NETPLAN"]:
+            result[str(file)] = hashlib.sha256(file.read_bytes()).hexdigest()
     for name in ("lab_egress", "lab_split", "lab_guard"):
         text = normalize(run("nft", "list", "table", "inet", name))
         result[name] = hashlib.sha256(text.encode()).hexdigest()
@@ -178,7 +182,7 @@ def snapshot(cfg):
     route_value(fields["ipv4.routes"])
     state = dict(fields=fields, auto=settings(up, "connection.autoconnect"),
                  active=active(up), redirects=[run("sysctl", "-n", key) for key in redirects(cfg)],
-                 hashes=protected())
+                 hashes=protected(cfg))
     if cfg["CORP_NETPLAN"] != "none":
         shutil.copy2(cfg["CORP_NETPLAN"], directory / "original.yaml")
         strip_policy(yaml.safe_load((directory / "original.yaml").read_bytes()), cfg)
@@ -215,6 +219,8 @@ table inet lab_nohairpin {{
 
 
 def enable(cfg):
+    require(STATE.exists(), "切換快照不存在，請檢查是否已自動還原")
+    default(cfg)
     UNIT.write_text(f"""[Unit]
 After=network-online.target nftables.service
 Wants=network-online.target
@@ -262,6 +268,9 @@ def rollback(cfg):
         attempt(run, "systemctl", "daemon-reload")
         for key, value in zip(redirects(cfg), state["redirects"]):
             attempt(run, "sysctl", "-w", key + "=" + value)
+        for key, expected in state["fields"].items():
+            attempt(require, settings(lab, key) == expected, f"{key} 還原讀回不符")
+        attempt(require, settings(up, "connection.autoconnect") == state["auto"], "熱點自動連線還原讀回不符")
         if not failures:
             STATE.unlink()
     attempt(confirm)
@@ -280,11 +289,11 @@ def verify(cfg):
     probe = cfg["PROBE_IP"]
     require(f"via {cfg['GW']} dev {dev} " in run("ip", "route", "get", probe) + " ", "外網路由錯誤")
     run("curl", "-fsS", "-m", "8", "--interface", dev, "https://" + probe, "-o", "/dev/null")
-    corp = next(ipaddress.IPv4Network(cfg["CORP_NETS"].split(",")[0]).hosts())
+    corp = next(iter(ipaddress.IPv4Network(cfg["CORP_NETS"].split(",")[0]).hosts()))
     require(f"dev {cfg['CORP_IF']} " in run("ip", "route", "get", str(corp)) + " ", "公司路由錯誤")
     run("resolvectl", "query", cfg["PROBE_NAME"])
     if STATE.exists():
-        require(protected() == json.loads((STATE / "state").read_text())["hashes"], "防火牆或 sshd 改變")
+        require(protected(cfg) == json.loads((STATE / "state").read_text())["hashes"], "防火牆或 sshd 改變")
 
 
 def apply(cfg):
@@ -329,10 +338,13 @@ def main():
         print("預覽", args.action, cfg["LAB_CON"], cfg["GW"], cfg["CORP_NETPLAN"])
         return
     require(os.geteuid() == 0, "需要 root")
-    if args.action == "strict-off":
-        return strict_off()
-    if args.action == "confirm":
-        return confirm()
+    if args.action in ("strict-off", "confirm"):
+        with open("/run/jump-gateway.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if args.action == "strict-off":
+                return strict_off()
+            require(STATE.exists(), "找不到切換快照")
+            return confirm()
     devices = [p.parent.name for p in Path("/sys/class/net").glob("*/address")
                if p.read_text().strip().lower() == cfg["LAB_MAC"].lower()]
     require(len(devices) == 1 and re.fullmatch(r"[\w.-]+", devices[0]), "找不到唯一實驗室介面")

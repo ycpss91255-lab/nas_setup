@@ -102,7 +102,10 @@ class Router:
             self.key = result["sessionkey"]
             if not self.key:
                 raise ValueError("路由器工作階段失效")
-        return result.get("Object", [])
+        if method == "GET":
+            if not isinstance(result["Object"], list):
+                raise ValueError("路由器讀取格式錯誤")
+            return result["Object"]
 
     def __enter__(self):
         pw = secret(self.cfg["ROUTER_PW_FILE"])
@@ -184,6 +187,12 @@ def sync(cfg, state, now):
     seen = state.setdefault("seen", {})
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     restart = state.get("boot") != boot
+    restored = state.setdefault("restored", {})
+    for ip in list(restored):
+        if restart or ip not in live:
+            del restored[ip]
+        elif ip not in seen:
+            del live[ip]
     for ip, entry in seen.items():
         expiry = live.get(ip)
         if restart or ip not in live or (expiry and now + expiry / 1000 > entry.get("restored", 0) + 2):
@@ -193,7 +202,7 @@ def sync(cfg, state, now):
         for ip in seen.keys() - live.keys():
             until = seen[ip]["last"] + int(cfg["GRACE_SEC"])
             subprocess.run(["nft", "add", "element", *SET, "{", ip, "}"], check=True)
-            seen[ip]["restored"] = until
+            restored[ip] = seen[ip]["restored"] = until
     state["boot"] = boot
     signature = [cfg["GW"], cfg["JUMP"], cfg["ROUTE_PREFIX"], targets]
     if state.get("signature") != signature or now - state.get("success", 0) >= int(cfg["FULL_SEC"]) or state.get("failures"):
@@ -203,7 +212,9 @@ def sync(cfg, state, now):
 
 
 def write(path, text, mode):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, mode=0o755)
+        path.parent.chmod(0o755)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(text)
     tmp.chmod(mode)
@@ -238,6 +249,7 @@ def install(path, remove):
     script = ROOT / "corp_routes.py"
     if remove:
         subprocess.run(["systemctl", "disable", "--now", timer.name], check=True)
+        subprocess.run(["systemctl", "stop", service.name], check=True)
         for item in (timer, service, script):
             item.unlink(missing_ok=True)
     else:

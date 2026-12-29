@@ -65,8 +65,11 @@ def read_kv(path):
 
 
 def remote(cfg, cmd):
+    timeout = 30
+    if "_deadline" in cfg:
+        timeout = max(0.1, min(timeout, cfg["_deadline"] - time.monotonic()))
     result = subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                             cfg["NAS_SSH"], cmd], stdout=subprocess.PIPE, timeout=30)
+                             cfg["NAS_SSH"], cmd], stdout=subprocess.PIPE, timeout=timeout)
     check(result.returncode == 0 and result.stdout.strip(), f"NAS 讀取失敗或無資料 {cmd}")
     return result.stdout
 
@@ -255,7 +258,10 @@ def pid(cfg):
 
 
 def wait_verify(cfg, *args):
-    deadline = time.monotonic() + int(cfg["WAIT_SECONDS"])
+    seconds = int(cfg["WAIT_SECONDS"])
+    deadline = time.monotonic() + seconds
+    if seconds:
+        cfg = dict(cfg, _deadline=deadline)
     while True:
         try:
             return verify(cfg, *args)
@@ -319,7 +325,11 @@ fi
 
 
 def preflight(cfg):
-    jump(cfg, "router-status")
+    try:
+        jump(cfg, "router-status")
+    except Exception:
+        print("SIM NG")
+        raise
     print("SIM OK")
     for ip, port in [(cfg["PROBE_IP"], "web"), cfg["CORP_PROBE"].split(":")]:
         try:
@@ -397,7 +407,9 @@ def gateway_write(cfg, nas, target, step, backup):
     folder.mkdir(mode=0o700)
     data = snapshot(cfg, folder)
     old, reservations = interface(data["nm_dhcpd.conf"], name)
-    hosts = runtime(data[f"dhcpd_{name}.conf"])[3]
+    router, default, maximum, hosts = runtime(data[f"dhcpd_{name}.conf"])
+    check(router == old["option_routers"] and default == maximum == old["max_lease_time"],
+          "現行 dhcpd 與設定檔不一致")
     actual = dict(cfg, LEASE_SEC=old["max_lease_time"])
     expected = dict(old)
     if step == "dhcp":
@@ -405,7 +417,7 @@ def gateway_write(cfg, nas, target, step, backup):
     payload = combo(actual, expected)
     if step == "nas":
         current = interface(data["nm.conf"], name)[0]
-        current["default_gateway"]
+        ipaddress.IPv4Address(current["default_gateway"])
         payload["interface_setting"] = dict(dhcp_interface=name, interface=name, gw=target,
             dns1=current["domain_name_server4_1"], dns2=current["domain_name_server4_2"],
             dns_type=1, ip=current["ip"], ip4_type="STATIC", mask=current["subnet_mask"],
@@ -453,17 +465,18 @@ def operate(cfg, config, action, dry_run, yes):
     backup.mkdir(parents=True, mode=0o700)
     print("備份目錄", backup)
     nas = NAS(cfg)
-    attempted = False
+    attempted = logged_in = False
 
     def execute(step):
-        nonlocal attempted
+        nonlocal attempted, logged_in
         if step == "preflight":
             preflight(cfg)
         elif step in ("dhcp", "nas"):
             if not attempted:
                 attempted = True
                 nas.login()
-            check(nas.sid, "NAS 尚未登入")
+                logged_in = True
+            check(logged_in, "NAS 尚未登入")
             gateway_write(cfg, nas, target, step, backup)
         elif step == "dns":
             dns(cfg, target, backup)
@@ -481,8 +494,7 @@ def operate(cfg, config, action, dry_run, yes):
         raise
     finally:
         nas.logout()
-        if back:
-            print("要回到手機熱點，必須先把 SIM 插回手機。")
+
 
 
 def arguments(here):
@@ -510,7 +522,11 @@ def main():
     config, action, dry_run = arguments(here)
     cfg = read_kv(config)
     if action in STEPS or action == "preflight":
-        return operate(cfg, config, action, dry_run, "--yes" in sys.argv)
+        try:
+            return operate(cfg, config, action, dry_run, "--yes" in sys.argv)
+        finally:
+            if action == "rollback":
+                print("要回到手機熱點，必須先把 SIM 插回手機。")
     if action == "restore-lease":
         cfg["LEASE_SEC"] = str(int(sys.argv[sys.argv.index("--seconds") + 1]))
     name = cfg["DHCP_IF"]
@@ -533,7 +549,12 @@ def main():
             validate(cfg)
             jump(cfg, "status")
             print(leases.ssh(cfg, cfg["JUMP_SSH"], ["ip", "route", "show", "default"]))
-            print(leases.ssh(cfg, cfg["NAS_SSH"], ["cat", cfg["DNS_HOSTS"]], True))
+            print(leases.ssh(cfg, cfg["JUMP_SSH"], ["systemctl", "show", "-p", "ActiveState",
+                                                   "lab-nohairpin.service", "corp-routes.timer"]))
+            records = leases.ssh(cfg, cfg["NAS_SSH"], ["cat", cfg["DNS_HOSTS"]], True)
+            for line in records.splitlines():
+                if cfg["GW_ALIAS"] in line.partition("#")[0].split()[1:]:
+                    print("DNS", line)
             leases.batch(cfg, leases.hosts(cfg), "verify")
         return
     payload = combo(cfg, old)

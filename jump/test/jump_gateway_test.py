@@ -52,7 +52,7 @@ class Jump(unittest.TestCase):
                 if args[0] == "sshd":
                     self.assertEqual(args[1:], ("-T",))
                 return ""
-            with patch.multiple(j, STATE=root/"state", SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit"), patch.object(j, "run", side_effect=command):
+            with patch.multiple(j, STATE=root/"state", NETPLAN=root, SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit"), patch.object(j, "run", side_effect=command):
                 j.snapshot(cfg)
                 directory = j.STATE.resolve()
                 j.netplan(cfg)
