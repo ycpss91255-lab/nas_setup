@@ -9,6 +9,7 @@ usage() {
   bash onboard/access-sync.sh desired --csv FILE --roles FILE
   bash onboard/access-sync.sh check   --csv FILE --roles FILE [--hosts LIST] [連線選項]
   bash onboard/access-sync.sh apply   --csv FILE --roles FILE --hosts LIST [--dry-run] [連線選項]
+  bash onboard/access-sync.sh import  --csv 匯出檔 --roles FILE --into hosts.csv [--allow-removed LIST]
 
   --csv FILE           主機權限表(Notion 匯出的 CSV,格式見 README)
   --roles FILE         角色對照檔:角色=LDAP 群組(格式見 access-roles.conf.example)
@@ -19,11 +20,14 @@ usage() {
   --sudo-pw-file FILE  登入帳號的 sudo 密碼檔(600);沒給就用 sudo -n
   --ssh-opt OPT        多給 ssh 的 -o 選項,可重複
   --rollback-after SEC (apply)修改後這麼多秒內沒有確認就自動還原,預設 300,0 = 不排定
+  --into FILE          (import)要覆蓋的主機權限表(通常是私有 repo 的 access/hosts.csv)
+  --allow-removed LIST (import)確定要從表裡拿掉的主機(逗號分隔)
   -h, --help           顯示這份說明
 
 desired 印出 CSV 換算後每台的「登入群組、sudo 群組、保留本機帳號」,不連線。
 check 只讀;apply 只修正 sssd 的 simple_allow_groups 與 sudoers.d/90-ldap-groups,
 其他偏差(sshd、其他 sudoers、本機帳號)只列出,要手動處理。
+import 檢查 Notion 匯出檔(不能有密碼類欄位、原本納管的主機不能少)後覆蓋 --into,不連線。
 
 結束碼:
   check:0 = 沒有偏差,2 = 有偏差,3 = 有主機連不上或收集失敗
@@ -39,7 +43,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 DIR="$(dirname "$SELF")"
 HOST_SCRIPT="$DIR/access-sync-host.sh"
 MARK="ACCESS-SYNC-SCRIPT"
-MODE=""; CSV=""; ROLES=""; HOSTS=""; DRY=0; LOGIN=""; IDENT=""; PWFILE=""; EXTRA=(); WAIT=300; ADMIN=""
+MODE=""; CSV=""; ROLES=""; HOSTS=""; INTO=""; REMOVED=""; DRY=0; LOGIN=""; IDENT=""; PWFILE=""; EXTRA=(); WAIT=300; ADMIN=""
 WORK=""
 declare -A WANT_ALLOW=() WANT_SUDO=() WANT_KEEP=() KNOWN_MATCH=()
 ORDER=()
@@ -54,7 +58,7 @@ trap cleanup EXIT
 
 parse() {
     [ $# -gt 0 ] || usage
-    case "$1" in desired|check|apply) MODE="$1"; shift ;; -h|--help) usage 0 ;; *) die "不認得的模式:$1(desired、check、apply)" ;; esac
+    case "$1" in desired|check|apply|import) MODE="$1"; shift ;; -h|--help) usage 0 ;; *) die "不認得的模式:$1(desired、check、apply、import)" ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --csv)          CSV="${2:?}"; shift 2 ;;
@@ -66,6 +70,8 @@ parse() {
             --sudo-pw-file) PWFILE="${2:?}"; shift 2 ;;
             --ssh-opt)      EXTRA+=(-o "${2:?}"); shift 2 ;;
             --rollback-after) WAIT="${2:?}"; shift 2 ;;
+            --into)         INTO="${2:?}"; shift 2 ;;
+            --allow-removed) REMOVED="${2:?}"; shift 2 ;;
             -h|--help)      usage 0 ;;
             *)              die "不認得的參數:$1(請看 --help)" ;;
         esac
@@ -79,6 +85,8 @@ parse() {
         case "$(stat -c %a "$PWFILE")" in 600|400) ;; *) die "--sudo-pw-file 的權限要是 600" ;; esac
     fi
     [ "$MODE" != apply ] || [ -n "$HOSTS" ] || die "apply 一定要用 --hosts 指定主機"
+    [ "$MODE" != import ] || [ -n "$INTO" ] || die "import 一定要用 --into 指定要覆蓋的表"
+    [ "$MODE" = import ] || [ -z "$INTO$REMOVED" ] || die "--into、--allow-removed 只用在 import"
     [[ "$WAIT" =~ ^[0-9]+$ ]] || die "--rollback-after 要是秒數"
     local o
     for o in "${EXTRA[@]}"; do
@@ -371,7 +379,26 @@ apply_main() {
     exit "$worst"
 }
 
+import_main() {
+    local dir tmp
+    [ ! -e "$INTO" ] || [ -f "$INTO" ] || die "--into 不是一般檔案:$INTO"
+    if [ -f "$INTO" ]; then
+        python3 -I "$DIR/access-csv.py" "$CSV" "$ROLES" "$INTO" "$REMOVED" >/dev/null || exit 1
+    else
+        python3 -I "$DIR/access-csv.py" "$CSV" "$ROLES" >/dev/null || exit 1
+    fi
+    dir="$(dirname "$INTO")"
+    [ -d "$dir" ] || die "--into 的資料夾不存在:$dir"
+    tmp="$(mktemp "$dir/.access-import.XXXXXX")"
+    if ! { cp -- "$CSV" "$tmp" && chmod 644 "$tmp" && mv -f -- "$tmp" "$INTO"; }; then
+        rm -f -- "$tmp"; die "寫入 $INTO 失敗"
+    fi
+    log "已用 $CSV 覆蓋 $INTO;commit 前用 git diff 看一次"
+    exit 0
+}
+
 parse "$@"
+[ "$MODE" != import ] || import_main
 load_desired
 if [ "$MODE" = desired ]; then
     for h in "${ORDER[@]}"; do printf '%s\t%s\t%s\t%s\n' "$h" "${WANT_ALLOW[$h]}" "${WANT_SUDO[$h]}" "${WANT_KEEP[$h]}"; done

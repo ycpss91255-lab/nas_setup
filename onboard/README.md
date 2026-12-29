@@ -307,6 +307,7 @@ bash onboard/access-sync.sh desired --csv hosts.csv --roles roles.conf
 bash onboard/access-sync.sh check   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw
 bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a --dry-run
 bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a
+bash onboard/access-sync.sh import  --csv ~/Downloads/匯出.csv --roles roles.conf --into hosts.csv
 ```
 
 - `desired`:不連線，印出表換算後每台的登入群組、sudo 群組、保留的本機帳號
@@ -360,12 +361,12 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 
 | 欄位 | Notion 屬性類型 | 必要 | 說明 |
 |---|---|---|---|
-| `主機` | 標題(Title) | 是 | 主機名稱(可以是 FQDN),也是 ssh 連線名稱 |
+| `主機` | 標題(Title) | 是 | 主機名稱(可以是 FQDN),也是 ssh 連線名稱。沒有 `主機` 欄時用 `名稱`(Notion 資料庫的標題欄);兩個都有時用 `主機` |
 | `允許登入` | 多選(Multi-select) | 是 | 可登入的角色，不能空白 |
 | `sudo` | 多選(Multi-select) | 是(可空白) | 可 sudo 的角色，必須也在 `允許登入` 裡 |
 | `保留本機帳號` | 文字或多選 | 否 | 要保留的本機帳號(例如廠商帳號),逗號分隔 |
 | `納管` | 核取方塊(Checkbox) | 否 | `No` 的主機略過(例如還沒上線);有這欄時每列都要是 Yes 或 No |
-| `備註` 等其他欄位 | 任意 | 否 | 不讀 |
+| `備註` 等其他欄位 | 任意 | 否 | 不讀;但欄位名稱像密碼(`Password`、`密碼`、`passwd`、`secret`、`token` 等)時整份拒絕 |
 
 解析方式(以 Python `csv` 讀，不依賴欄位順序):
 
@@ -375,7 +376,15 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 - 欄位名稱比對不分大小寫;引號內的逗號與換行(例如備註)照 CSV 規則處理
 - 整列空白的列略過;Notion 匯出的格式細節沒有對照官方文件確認，以上是寬鬆處理
 
-以下情況直接報錯，不連任何主機:缺少必要欄位、檔頭欄位重複、資料列欄位數和檔頭不同、引號沒有成對、主機重複、`允許登入` 空白(sssd simple 規則清單空白等於所有人都能登入)、不認得的角色、sudo 角色不在 `允許登入`、角色對應到 Wi-Fi 群組或所有帳號都有的群組。
+以下情況直接報錯，不連任何主機:有密碼類欄位(整個資料庫匯出會帶到帳密，只能匯出權限用的檢視)、缺少必要欄位、檔頭欄位重複、資料列欄位數和檔頭不同、引號沒有成對、主機重複、`允許登入` 空白(sssd simple 規則清單空白等於所有人都能登入)、不認得的角色、sudo 角色不在 `允許登入`、角色對應到 Wi-Fi 群組或所有帳號都有的群組。
+
+### 從 Notion 匯出後更新表(import)
+
+`import` 先檢查匯出檔，通過才覆蓋 `--into` 的表(不連任何主機):
+
+- 和 `desired` 相同的檢查都要通過，包含拒絕密碼類欄位
+- `--into` 原本納管的主機，新檔裡要有而且仍是納管;少了就報錯、不覆蓋。確定要拿掉(例如退役)就用 `--allow-removed 主機[,主機]`。Notion 檢視若只列納管的主機，取消勾選 `納管` 的主機也會從匯出檔消失，同樣要用 `--allow-removed`
+- 覆蓋是整份換掉(內容和匯出檔相同),之後用 `git diff` 看過再 commit
 
 ### 角色對照檔
 

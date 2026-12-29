@@ -3,6 +3,8 @@ import re
 import sys
 
 COL_HOST = "主機"
+COL_HOST_ALIAS = "名稱"
+SECRET_RE = re.compile(r"password|passwd|passphrase|pwd|secret|token|密碼|密码|口令|帳密", re.I)
 COL_ALLOW = "允許登入"
 COL_SUDO = "sudo"
 COL_KEEP = "保留本機帳號"
@@ -95,27 +97,38 @@ def groups_for(roles, names, host, col):
     return out
 
 
-def main():
-    if len(sys.argv) != 3:
-        fail("用法:access-csv.py CSV ROLES")
-    roles, settings, matches = load_roles(sys.argv[2])
+def read_rows(path):
     try:
-        with open(sys.argv[1], encoding="utf-8-sig", newline="") as f:
+        with open(path, encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f, strict=True))
     except (csv.Error, UnicodeDecodeError) as e:
-        fail(f"CSV 格式錯誤:{e}")
+        fail(f"CSV 格式錯誤:{path}:{e}")
     if not rows:
-        fail(f"CSV 是空的:{sys.argv[1]}")
+        fail(f"CSV 是空的:{path}")
+    return rows
+
+
+def parse_hosts(path, roles):
+    rows = read_rows(path)
     header = rows[0]
+    for h in header:
+        if SECRET_RE.search(norm(h)):
+            fail(f"CSV 有密碼類欄位「{norm(h)}」,不處理:{path}。請只匯出 Notion 的「主機權限」檢視，整個資料庫匯出會帶到帳密，不能放進 repo")
     idx = {}
-    for col in (COL_HOST, COL_ALLOW, COL_SUDO):
+    host_col = find_col(header, COL_HOST)
+    if host_col is None:
+        host_col = find_col(header, COL_HOST_ALIAS)
+    if host_col is None:
+        fail(f"CSV 缺少欄位「{COL_HOST}」(或 Notion 標題欄「{COL_HOST_ALIAS}」)(第一列是:{', '.join(norm(h) for h in header)})")
+    idx[COL_HOST] = host_col
+    for col in (COL_ALLOW, COL_SUDO):
         i = find_col(header, col)
         if i is None:
             fail(f"CSV 缺少欄位「{col}」(第一列是:{', '.join(norm(h) for h in header)})")
         idx[col] = i
     for col in (COL_KEEP, COL_MANAGED):
         idx[col] = find_col(header, col)
-    print(SEP.join(["#ADMIN_USER", settings["ADMIN_USER"]]))
+    out = []
     seen = set()
     for n, row in enumerate(rows[1:], 2):
         cell = lambda c: row[idx[c]] if idx[c] is not None and idx[c] < len(row) else ""
@@ -150,6 +163,24 @@ def main():
         for k in keep:
             if not NAME_RE.match(k):
                 fail(f"{host} 的「{COL_KEEP}」帳號名稱不合規則:{k}")
+        out.append((host, allow, sudo, keep))
+    return out, seen
+
+
+def main():
+    if len(sys.argv) not in (3, 5):
+        fail("用法:access-csv.py CSV ROLES [舊的 CSV 允許拿掉的主機]")
+    roles, settings, matches = load_roles(sys.argv[2])
+    hosts, seen = parse_hosts(sys.argv[1], roles)
+    if len(sys.argv) == 5:
+        old, _ = parse_hosts(sys.argv[3], roles)
+        allowed = {x.lower() for x in split_multi(sys.argv[4])}
+        managed = {h.lower() for h, _, _, _ in hosts}
+        missing = [h for h, _, _, _ in old if h.lower() not in managed and h.lower() not in allowed]
+        if missing:
+            fail(f"新的 CSV 少了原本納管的主機:{', '.join(missing)}。確定要拿掉就加 --allow-removed {','.join(missing)};否則檢查 Notion 是否漏了這幾列或沒勾「{COL_MANAGED}」")
+    print(SEP.join(["#ADMIN_USER", settings["ADMIN_USER"]]))
+    for host, allow, sudo, keep in hosts:
         print(SEP.join([host, ",".join(allow), ",".join(sudo), ",".join(keep)]))
     for n, mhost, val in matches:
         if mhost.lower() not in seen:
