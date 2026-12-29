@@ -569,3 +569,21 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
     [ "$status" -eq 0 ]
     [ ! -e "$STAMPS" ]
 }
+
+@test "時間檔權限不是 600、目錄不是 root 擁有的 700 時離線不採用" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice 60
+    chmod 644 "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+    chmod 600 "$STAMPS/alice"; chmod 755 "$STAMPS"
+    run key_login
+    [ "$status" -ne 0 ]
+    chmod 700 "$STAMPS"; chown 65534 "$STAMPS"
+    run key_login
+    [ "$status" -ne 0 ]
+    chown 0 "$STAMPS"
+    run key_login
+    [ "$status" -eq 0 ]
+}
