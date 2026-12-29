@@ -19,7 +19,17 @@ NETPLAN = Path("/etc/netplan")
 SYSCTL = Path("/etc/sysctl.d/60-jump-gateway.conf")
 UNIT = SYSTEM / "lab-nohairpin.service"
 TIMER = "jump-gateway-rollback"
-FIELDS = ("ipv4.routes", "ipv4.dns", "ipv4.dns-search", "ipv4.dns-priority")
+RESOLVED = Path("/etc/systemd/resolved.conf.d/90-jump-gateway.conf")
+PROBE_TIMER = "lab-uplink-probe.timer"
+FIELDS = ("ipv4.never-default", "ipv4.gateway", "ipv4.route-metric")
+
+
+def target(cfg):
+    return dict(zip(FIELDS, ("no", cfg["GW"], cfg["GW_METRIC"])))
+
+
+def options(fields):
+    return [part for pair in fields.items() for part in pair]
 
 
 def require(ok, message):
@@ -28,9 +38,9 @@ def require(ok, message):
 
 
 def config(path):
-    cfg = dict(GW_METRIC="40", GW_DNS_PRIORITY="-50", CORP_NETPLAN="none",
+    cfg = dict(GW_METRIC="40", CORP_NETPLAN="none",
                CORP_SRC_RULE_PRIORITY="215", CORP_SRC_TABLE="217", ROLLBACK_MIN="15", SETTLE_SEC="3")
-    keys = set(cfg).union("LAB_MAC LAB_CON LAB_NET GW GW_DNS UPLINK_CON CORP_IF CORP_ADDR CORP_NETS PROBE_IP PROBE_NAME PROBE_UNIT".split())
+    keys = set(cfg).union("LAB_MAC LAB_CON LAB_NET GW JUMP_DNS CORP_NAME UPLINK_CON CORP_IF CORP_ADDR CORP_NETS PROBE_IP PROBE_NAME PROBE_UNIT".split())
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
@@ -38,17 +48,16 @@ def config(path):
         require(key in keys and sep and re.fullmatch(r"[a-zA-Z0-9_./: ,@-]+", value), "設定格式錯誤")
         cfg[key] = value
     require(re.fullmatch(r"(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}", cfg["LAB_MAC"]), "MAC 錯誤")
-    for key in ("PROBE_UNIT", "CORP_IF", "PROBE_NAME"):
+    for key in ("PROBE_UNIT", "CORP_IF", "PROBE_NAME", "CORP_NAME"):
         require(re.fullmatch(r"[\w][\w.-]*", cfg[key]), key)
     for key in ("LAB_CON", "UPLINK_CON"):
         require(not cfg[key].startswith("-"), key)
-    for key in ("GW_DNS", "PROBE_IP"):
+    for key in ("JUMP_DNS", "PROBE_IP"):
         ipaddress.IPv4Address(cfg[key])
     require(ipaddress.IPv4Address(cfg["GW"]) in ipaddress.IPv4Network(cfg["LAB_NET"]), "閘道不在實驗室")
     for net in cfg["CORP_NETS"].split(","):
         ipaddress.IPv4Network(net)
     require(0 < int(cfg["GW_METRIC"]) < 50 and int(cfg["SETTLE_SEC"]) >= 0 and int(cfg["ROLLBACK_MIN"]) > 0, "計時或路由錯誤")
-    int(cfg["GW_DNS_PRIORITY"])
     if cfg["CORP_NETPLAN"] != "none":
         require(re.fullmatch(r"/etc/netplan/[\w.-]+\.yaml", cfg["CORP_NETPLAN"]), "netplan 路徑錯誤")
         ipaddress.IPv4Address(cfg["CORP_ADDR"])
@@ -116,6 +125,11 @@ def netplan(cfg, restore=False):
     run("netplan", "generate")
     run("nmcli", "connection", "reload")
     reapply(dev, con)
+    policy(cfg, restore)
+
+def policy(cfg, restore):
+    if cfg["CORP_NETPLAN"] == "none":
+        return
     rule = re.search(r"^" + cfg["CORP_SRC_RULE_PRIORITY"] + ":", run("ip", "rule"), re.M)
     routes = run("ip", "route", "show", "table", "all")
     table = re.search(r"\btable " + cfg["CORP_SRC_TABLE"] + r"\b", routes)
@@ -129,8 +143,9 @@ def normalize(text):
 
 def protected(cfg):
     result = {}
+    excluded = {"90-NM-" + settings(cfg[k], "connection.uuid") + ".yaml" for k in ("LAB_CON", "UPLINK_CON")}
     for file in NETPLAN.glob("*.yaml"):
-        if str(file) != cfg["CORP_NETPLAN"]:
+        if file.name not in excluded and str(file) != cfg["CORP_NETPLAN"]:
             result[str(file)] = hashlib.sha256(file.read_bytes()).hexdigest()
     for name in ("lab_egress", "lab_split", "lab_guard"):
         text = normalize(run("nft", "list", "table", "inet", name))
@@ -151,25 +166,19 @@ def dropin(cfg):
     return SYSTEM / (cfg["PROBE_UNIT"] + ".d") / "50-jump-gateway.conf"
 
 
-def route_value(raw):
-    if "{" not in raw:
-        return raw
-    values = []
-    for item in re.findall(r"\{([^{}]+)\}", raw):
-        attrs = dict(part.strip().split(" = ") for part in item.split(","))
-        ip = attrs.pop("ip")
-        gw = attrs.pop("nh", "0.0.0.0")
-        metric = attrs.pop("mt", "-1")
-        require(not attrs, "無法安全還原特殊路由")
-        values.append(f"{ip} {gw}" + ("" if metric == "-1" else " " + metric))
-    require(values, "無法解析原路由")
-    return ",".join(values)
+def defaults():
+    return run("ip", "-4", "route", "show", "default")
+
+
+def global_dns():
+    return [line for kind in ("dns", "domain") for line in run("resolvectl", kind).splitlines()
+            if line.startswith("Global:")]
 
 
 def snapshot(cfg):
     if STATE.exists():
         return
-    require(not SYSCTL.exists() and not dropin(cfg).exists(), "切換檔案已存在")
+    require(not RESOLVED.exists() and not SYSCTL.exists() and not dropin(cfg).exists(), "切換檔案已存在")
     directory = STATE.parent / f"jump-gw-{time.time_ns()}"
     directory.mkdir(mode=0o700, parents=True)
     lab, up = cfg["LAB_CON"], cfg["UPLINK_CON"]
@@ -179,8 +188,7 @@ def snapshot(cfg):
     for name, con in (("lab", lab), ("uplink", up)):
         (directory / name).write_text(run("nmcli", "-t", "connection", "show", con))
     fields = {key: settings(lab, key) for key in FIELDS}
-    route_value(fields["ipv4.routes"])
-    state = dict(fields=fields, auto=settings(up, "connection.autoconnect"),
+    state = dict(defaults=defaults(), dns=global_dns(), fields=fields, auto=settings(up, "connection.autoconnect"),
                  active=active(up), redirects=[run("sysctl", "-n", key) for key in redirects(cfg)],
                  hashes=protected(cfg))
     if cfg["CORP_NETPLAN"] != "none":
@@ -220,6 +228,7 @@ table inet lab_nohairpin {{
 
 def enable(cfg):
     require(STATE.exists(), "切換快照不存在，請檢查是否已自動還原")
+    applied()
     default(cfg)
     UNIT.write_text(f"""[Unit]
 After=network-online.target nftables.service
@@ -242,45 +251,83 @@ def confirm():
         run("systemctl", "stop", TIMER + ".timer")
 
 
+def profiles(cfg, fields, auto):
+    for key, expected in fields.items():
+        require(settings(cfg["LAB_CON"], key) == expected, f"{key} 讀回不符")
+    require(settings(cfg["UPLINK_CON"], "connection.autoconnect") == auto, "熱點自動連線讀回不符")
+
+
 def rollback(cfg):
     failures = []
+
     def attempt(fn, *args):
         try:
             fn(*args)
         except Exception as exc:
             failures.append(str(exc))
-    attempt(strict_off)
+
     if STATE.exists():
         state = json.loads((STATE / "state").read_text())
         lab, up = cfg["LAB_CON"], cfg["UPLINK_CON"]
-        for key, val in state["fields"].items():
-            attempt(run, "nmcli", "connection", "modify", lab, key, route_value(val) if key == "ipv4.routes" else val)
+        attempt(run, "systemctl", "stop", PROBE_TIMER)
+        attempt(lambda: (STATE / "applied").unlink(missing_ok=True))
+        attempt(strict_off)
+        attempt(run, "nmcli", "connection", "modify", lab, *options(state["fields"]))
         attempt(reapply, cfg["LAB_IF"], lab)
         attempt(netplan, cfg, True)
         attempt(run, "nmcli", "connection", "modify", up, "connection.autoconnect", state["auto"])
-        if state["active"]:
-            if run("nmcli", "connection", "up", up, optional=True) is None:
-                print("警告：手機熱點未上線，請將 SIM 插回手機")
-        elif active(up):
-            attempt(run, "nmcli", "connection", "down", up)
-        for path in (dropin(cfg), SYSCTL):
-            path.unlink(missing_ok=True)
+        for path in (RESOLVED, dropin(cfg), SYSCTL):
+            attempt(lambda: path.unlink(missing_ok=True))
+        attempt(run, "systemctl", "restart", "systemd-resolved")
         attempt(run, "systemctl", "daemon-reload")
         for key, value in zip(redirects(cfg), state["redirects"]):
             attempt(run, "sysctl", "-w", key + "=" + value)
-        for key, expected in state["fields"].items():
-            attempt(require, settings(lab, key) == expected, f"{key} 還原讀回不符")
-        attempt(require, settings(up, "connection.autoconnect") == state["auto"], "熱點自動連線還原讀回不符")
-        if not failures:
-            STATE.unlink()
-    attempt(confirm)
-    require(not failures, "還原失敗 " + "、".join(failures))
+        attempt(profiles, cfg, state["fields"], state["auto"])
+        attempt(lambda: require(global_dns() == state["dns"], "全域 DNS 還原不符"))
+        attempt(confirm)
+        waiting = False
+        if state["active"]:
+            try:
+                run("nmcli", "connection", "up", up)
+                require(active(up), "手機熱點尚未連線")
+            except Exception:
+                waiting = True
+        else:
+            attempt(lambda: active(up) and run("nmcli", "connection", "down", up))
+        attempt(run, "systemctl", "start", PROBE_TIMER)
+        if not waiting:
+            attempt(lambda: require(defaults() == state["defaults"], "預設路由還原不符"))
+        else:
+            attempt(lambda: require(not has_default(cfg), "切換路由仍存在"))
+        require(not failures, "還原失敗 " + "、".join(failures))
+        require(not waiting, "設定已還原，等待手機熱點")
+        STATE.unlink()
+    else:
+        attempt(strict_off)
+        attempt(confirm)
+        require(not failures, "還原失敗 " + "、".join(failures))
+
+
+def has_default(cfg):
+    return any(line.split()[:5] == ["default", "via", cfg["GW"], "dev", cfg["LAB_IF"]]
+               and " metric " + cfg["GW_METRIC"] + " " in line + " " for line in defaults().splitlines())
+
+
+def names(cfg):
+    answer = run("resolvectl", "query", cfg["CORP_NAME"])
+    require(re.search(r"-- link:\s*" + re.escape(cfg["CORP_IF"]) + r"(?:\s|$)", answer), "公司 DNS 介面錯誤")
+    run("resolvectl", "query", cfg["PROBE_NAME"])
+
+
+def applied():
+    require((STATE / "applied").exists() and
+            run("systemctl", "is-active", TIMER + ".timer") == "active" and
+            run("systemctl", "show", "-p", "SubState", "--value", TIMER + ".timer") == "waiting",
+            "跳板機已還原或計時器異常，請執行 rollback")
 
 
 def default(cfg):
-    text = run("ip", "route", "show", "default")
-    require(any(line.split()[:5] == ["default", "via", cfg["GW"], "dev", cfg["LAB_IF"]]
-                for line in text.splitlines()), "預設路由沒有生效")
+    require(has_default(cfg), "預設路由沒有生效")
 
 
 def verify(cfg):
@@ -291,7 +338,12 @@ def verify(cfg):
     run("curl", "-fsS", "-m", "8", "--interface", dev, "https://" + probe, "-o", "/dev/null")
     corp = next(iter(ipaddress.IPv4Network(cfg["CORP_NETS"].split(",")[0]).hosts()))
     require(f"dev {cfg['CORP_IF']} " in run("ip", "route", "get", str(corp)) + " ", "公司路由錯誤")
-    run("resolvectl", "query", cfg["PROBE_NAME"])
+    policy(cfg, False)
+    profiles(cfg, target(cfg), "no")
+    require(not active(cfg["UPLINK_CON"]), "熱點仍啟用")
+    dns = global_dns()
+    require("Global: " + cfg["JUMP_DNS"] in dns and "Global: ~." in dns, "全域 DNS 不符")
+    names(cfg)
     if STATE.exists():
         require(protected(cfg) == json.loads((STATE / "state").read_text())["hashes"], "防火牆或 sshd 改變")
 
@@ -303,8 +355,8 @@ def apply(cfg):
     try:
         snapshot(cfg)
         lab, dev, up = cfg["LAB_CON"], cfg["LAB_IF"], cfg["UPLINK_CON"]
-        run("nmcli", "connection", "modify", lab, "+ipv4.routes", f"0.0.0.0/0 {cfg['GW']} {cfg['GW_METRIC']}",
-            "+ipv4.dns", cfg["GW_DNS"], "+ipv4.dns-search", "~.", "ipv4.dns-priority", cfg["GW_DNS_PRIORITY"])
+        run("systemctl", "stop", PROBE_TIMER)
+        run("nmcli", "connection", "modify", lab, *options(target(cfg)))
         reapply(dev, lab)
         time.sleep(int(cfg["SETTLE_SEC"]))
         default(cfg)
@@ -313,6 +365,9 @@ def apply(cfg):
         if active(up):
             run("nmcli", "connection", "down", up)
         require(not active(up) and settings(up, "connection.autoconnect") == "no", "熱點仍啟用")
+        RESOLVED.parent.mkdir(exist_ok=True)
+        RESOLVED.write_text(f"[Resolve]\nDNS=\nDNS={cfg['JUMP_DNS']}\nDomains=\nDomains=~.\n")
+        run("systemctl", "restart", "systemd-resolved")
         file = dropin(cfg)
         file.parent.mkdir(exist_ok=True)
         file.write_text(f"[Service]\nEnvironment=UPLINK_IF={dev}\n")
@@ -322,6 +377,9 @@ def apply(cfg):
         SYSCTL.write_text("".join(key + "=0\n" for key in redirects(cfg)))
         run("sysctl", "-p", str(SYSCTL))
         verify(cfg)
+        run("systemctl", "start", PROBE_TIMER)
+        (STATE / "applied").touch()
+        applied()
     except BaseException:
         rollback(cfg)
         raise
@@ -331,19 +389,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, default=Path("/etc/lab-split/jump-gateway.conf"))
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("action", choices=["apply", "check", "confirm", "strict", "strict-off", "rollback", "load"])
+    parser.add_argument("action", choices=["apply", "check", "confirm", "strict", "strict-off", "rollback", "load", "applied"])
     args = parser.parse_args()
     cfg = config(args.config)
     if args.dry_run:
         print("預覽", args.action, cfg["LAB_CON"], cfg["GW"], cfg["CORP_NETPLAN"])
         return
     require(os.geteuid() == 0, "需要 root")
-    if args.action in ("strict-off", "confirm"):
+    if args.action in ("strict-off", "confirm", "applied"):
         with open("/run/jump-gateway.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if args.action == "strict-off":
                 return strict_off()
-            require(STATE.exists(), "找不到切換快照")
+            applied()
+            if args.action == "applied":
+                return
             return confirm()
     devices = [p.parent.name for p in Path("/sys/class/net").glob("*/address")
                if p.read_text().strip().lower() == cfg["LAB_MAC"].lower()]
