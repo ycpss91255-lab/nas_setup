@@ -1,20 +1,135 @@
 # NAS 備份複製到 USB(加密)
 
-`nas-backup-to-usb.sh` 每天把 NAS 的備份資料夾打包、用 AES-256 加密後，複製到 USB 硬碟，取代 HBS3 的 USB 備份工作。不用 NAS 內建的 Hybrid Backup Sync 3,是因為它要先同意其隱私條款，實驗室不接受。
+NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup Sync 3(HBS3)加密備份到 USB 硬碟。備份可以在一般電腦上用 QNAP 官方的 QuDedup Extract Tool 還原，不需要 NAS。
+
+原本的 `nas-backup-to-usb.sh`(自建腳本，由 NAS 的 root 排程執行)已停用。USB 上它留下的舊備份還在，腳本也保留，用來還原那些舊備份，見[舊的加密腳本](#舊的加密腳本已停用)。
 
 ## 目錄
 
-- [行為](#行為)
-- [第一次設定](#第一次設定)
-- [部署到 NAS](#部署到-nas)
-  - [準備](#準備)
-  - [部署與檢查](#部署與檢查)
-- [還原](#還原)
-  - [NAS 還在](#nas-還在)
-  - [NAS 壞掉](#nas-壞掉)
-- [測試](#測試)
+- [HBS3 備份工作](#hbs3-備份工作)
+  - [工作設定](#工作設定)
+  - [失敗通知](#失敗通知)
+  - [加密密碼](#加密密碼)
+  - [檢查備份](#檢查備份)
+- [用 QuDedup Extract Tool 還原](#用-qudedup-extract-tool-還原)
+  - [把備份複製到電腦](#把備份複製到電腦)
+  - [安裝工具](#安裝工具)
+  - [還原步驟](#還原步驟)
+  - [已驗證的範圍](#已驗證的範圍)
+- [舊的加密腳本(已停用)](#舊的加密腳本已停用)
+  - [行為](#行為)
+  - [第一次設定](#第一次設定)
+  - [部署到 NAS](#部署到-nas)
+  - [還原](#還原)
+  - [測試](#測試)
 
-## 行為
+## HBS3 備份工作
+
+### 工作設定
+
+在 NAS 網頁開「HBS 3 混合型備份與同步中心」→ 備份與還原 → 建立 → 新增備份工作。第一次開 HBS3 要先同意它的條款。
+
+| 項目 | 設定 |
+|---|---|
+| 工作名稱 | `nas-backup-to-usb` |
+| 來源 | 本機 NAS 的 `nas-backup` 資料夾 |
+| 目的地 | 本機 NAS → USB 硬碟的共用資料夾 → 新建資料夾 `hbs3-backup`(實際存成 `hbs3-backup/nas-backup-to-usb.qdff/`) |
+| 排程 | 每天 02:30 |
+| 版本管理 | 智慧型版本控制：每小時 0、每日 7、每週 4、每月 0(「套用前保留版本數」用預設 10) |
+| QuDedup | 開啟(還原時要用 QuDedup Extract Tool,見下面) |
+| 用戶端加密 | 開啟，密碼見[加密密碼](#加密密碼) |
+| 篩選條件 | 預設：排除隱藏檔案及資料夾、排除系統暫存檔 |
+| 規則 → 選項 → 通知觸發條件 | 勾「當工作失敗時」 |
+
+- 建立時勾「立即備份」跑第一次，確認狀態是「成功」。
+- 篩選條件會排除隱藏檔案，所以 `@Recycle`、縮圖資料夾這類不會備份。`nas-backup` 裡要放需要備份的隱藏檔(名稱以 `.` 開頭)時，要先改篩選條件。
+
+### 失敗通知
+
+工作失敗時要寄信給管理者。要設兩個地方:
+
+1. HBS3 工作 → 編輯 → 規則 → 選項 → 通知觸發條件：勾「當工作失敗時」→ 儲存。
+2. 通知中心 → 系統通知規則 → 事件通知：要有一條「Hybrid Backup Sync」的規則，而且是開啟的。
+   - 從上一步畫面下方的「設定「通知中心」」連結進去，會直接開新增規則的畫面。
+   - 事件：混合型備份與同步中心全選(含「自訂任務事件」)。
+   - 嚴重性層級：警告、錯誤。
+   - 方式：電子郵件，收件者填管理者的信箱。
+   - 最後問要不要套用到其他 App 時選「否」。
+
+不要只靠 USB 上的檔案時間判斷：USB 沒插好時工作會失敗，有開通知才會知道。
+
+### 加密密碼
+
+- 加密密碼是與管理帳號相同的憑證，由管理者在建立工作時自己輸入。
+- 還原一定要這個密碼。NAS 壞掉時它不能跟著不見，要另外存在 NAS 以外的地方(密碼管理器或紙本)，不要和備份 USB 放在一起。
+- 備份用的是**建立工作當時**的密碼。之後管理帳號換密碼，HBS3 的加密密碼不會跟著改，已經存在 USB 上的備份還是要用舊密碼開。所以換管理帳號密碼時，舊的那組也要留著，直到不再需要那些舊備份為止。
+
+### 檢查備份
+
+- HBS3 → 備份與還原 → 點工作：看「上次備份」的時間與狀態。
+- 「檢查資料完整性」可以手動檢查 USB 上的備份是不是完整。
+- 每隔一段時間用下面的步驟在電腦上實際還原一次，確認密碼和工具都能用。
+
+## 用 QuDedup Extract Tool 還原
+
+HBS3 開了 QuDedup,USB 上存的是 `nas-backup-to-usb.qdff` 資料夾，不能直接打開，要用 QNAP 的 QuDedup Extract Tool 還原。工具有 Windows、macOS、Ubuntu 版，只有圖形介面。還原不需要 NAS,也不需要網路。
+
+NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不用下面的步驟。
+
+### 把備份複製到電腦
+
+- 備份 USB 是 ext4 格式。Ubuntu 插上就能讀;Windows、macOS 預設讀不到 ext4。
+- Windows、macOS:先在一台 Ubuntu 電腦上把整個 `hbs3-backup/nas-backup-to-usb.qdff` 資料夾複製到 exFAT 格式的隨身碟(或用網路傳)，再拿到 Windows / macOS 上還原。Windows 也可以用 WSL2 掛 ext4 後複製出來。
+- 一定要複製**整個** `.qdff` 資料夾(裡面的 `dedup/`、`filedesc/`、`.db`、`.info` 都要)，不要只挑部分檔案。
+- 建議先複製出來再還原，不要直接在備份 USB 上操作，避免誤刪 USB 上的備份。
+
+### 安裝工具
+
+到 QNAP 官網的工具下載頁(qnap.com → 支援 → 下載中心 → 工具程式，找「QuDedup Extract Tool」)，下載對應作業系統的版本。
+
+- **Windows**:執行下載的安裝程式，照畫面完成安裝。
+- **macOS**:打開下載的 `.dmg`,把 QuDedup Extract Tool 拖到「應用程式」。
+- **Ubuntu**(x64):
+
+  ```sh
+  sudo apt install ./<下載的檔名>.deb
+  ```
+
+  安裝後從應用程式選單開「QuDedup Extract Tool」,或執行 `/usr/local/bin/QNAP/QuDedupExTool/QuDedupExTool.sh`。
+
+### 還原步驟
+
+1. 開 QuDedup Extract Tool。第一次開會出現設定畫面:
+   - 不要勾「Delete .qdff folder after extraction」(還原後刪掉 .qdff 資料夾)。
+   - 按 Apply。
+2. 按「Browse file」,選 `nas-backup-to-usb.qdff` 資料夾。
+3. 跳出「Verify Password」時，輸入[加密密碼](#加密密碼),按 OK。
+4. 左邊列出備份的版本(日期時間)。點要還原的版本，右邊會列出 `nas-backup`。
+5. 勾要還原的資料夾或檔案(全部還原就勾最上面的全選)，按「Extract」。
+6. 提示還原後的大小時按 OK,再選一個空的資料夾當目的地(空間要夠)。
+7. 問檔案衝突怎麼處理時，目的地是空的資料夾，選哪個都可以。
+8. 右上角的工作清單顯示「Completed」就完成，檔案在目的地的 `nas-backup/` 底下。
+
+注意:
+
+- 還原出來的檔案**沒有保留原本的權限**,私鑰等機密檔案也變成一般權限。只放在自己的電腦上，用完就刪掉。
+- 只要用到其中幾個檔案時，在第 5 步只勾那幾個，不用全部還原。
+
+### 已驗證的範圍
+
+- 2026-12-29 把 USB 上的 `.qdff` 複製出來，在 Ubuntu 24.04(沒有網路的容器)用 QuDedup Extract Tool 1.1.8 還原，輸入密碼後全部 218 個檔案都還原出來。和 NAS 上的原始檔逐一比對 sha256,兩邊都有的 217 個檔案全部相同(包含 LDAP 備份與最大的封存檔)。剩下 1 個是備份後才從 NAS 刪掉的檔案。
+- 還沒有在 Windows、macOS 上實際還原過，也還沒有直接從 USB 上還原過。
+
+## 舊的加密腳本(已停用)
+
+`nas-backup-to-usb.sh` 原本每天把 NAS 的備份資料夾打包、用 AES-256 加密後，複製到 USB 的 `nas-backup/`。改用 HBS3 後:
+
+- NAS 上它的 root 排程已經註解掉(行首加 `#HBS3 `),腳本和 USB 上的舊備份都保留。
+- `nas-root-cron.env` 的 `USB_DEST` 要留空。留著的話，`deploy all` 會把舊排程加回來。
+- 要還原舊備份時，另外複製一份設定檔、只在那份填 `USB_DEST`,用 `--config` 指定它跑 `usb-verify`、`usb-restore`。**不要用這份設定檔跑 `deploy`**。
+- `fix-homes.sh` 照樣由 `nas-root-cron.sh` 管理，下面的說明仍然適用。
+
+### 行為
 
 - 來源預設是 `/share/nas-backup`。`@Recycle`、縮圖資料夾和加密金鑰本身不打包(金鑰放進加密檔裡也解不開，沒有用處)。
 - 備份檔輸出到 `<USB>/nas-backup/daily/nas-backup-YYYYMMDD.tar.gz.enc`,同一個資料夾裡另有一個 `.sha256` 檢查檔。
@@ -29,7 +144,7 @@
 - 執行結果寫到 syslog,tag 是 `nas-backup-usb`;失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
 - QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host <NAS 區網 IP>`,直接用 TCP 送(預設埠 514,`--syslog-port` 可改)。沒給 `--syslog-host` 時用 `logger`。syslog 送不出去只在 stderr 警告，備份照常進行。
 
-## 第一次設定
+### 第一次設定
 
 ```sh
 bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
@@ -40,7 +155,7 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 - 離線那份要和備份 USB 分開放。金鑰和加密備份放在同一支 USB 上，撿到 USB 的人就能解開，等於沒加密。
 - 目前備份 USB 上暫時放了一份金鑰，等管理者移到離線的地方後刪除。
 
-## 部署到 NAS
+### 部署到 NAS
 
 `nas-backup-to-usb.sh` 和 `ldap/fix-homes.sh` 都由 NAS 的 root cron 執行，用 `nas-root-cron.sh` 部署、檢查。
 
@@ -51,7 +166,7 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 - NAS 的管理帳號沒有 root 權限。`nas-root-cron.sh` 用 Container Station 的 docker 跑一次性容器(容器內是 root,`--rm --network none`,只掛需要的路徑),映像檔用 NAS 上已有的 `python:3.13-alpine`(設定檔的 `IMAGE` 可改),不需要下載。
 - docker 路徑從 `getcfg container-station Install_Path` 找，找不到時用 `--docker` 或設定檔的 `DOCKER` 指定。
 
-### 準備
+#### 準備
 
 1. 把 repo 複製到 NAS 管理帳號的家目錄(例如在自己的電腦 `scp -r nas_setup <管理帳號>@<NAS>:`),再 ssh 到 NAS。
 2. 建設定檔(不進 git):
@@ -74,7 +189,7 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
    - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
    - 載入後會檢查：會寫進 root crontab 的值只能有英數字與 `. _ / : -`;路徑要是絕對路徑、不能結尾 `/` 或有 `//`;`USB_MAX_AGE_DAYS` 要是數字;排程每欄要是合法的 cron 寫法(數值範圍不檢查)。不合格就結束碼 2,什麼都不改。
 
-### 部署與檢查
+#### 部署與檢查
 
 ```sh
 bash nas-root-cron.sh status
@@ -99,11 +214,11 @@ bash nas-root-cron.sh status
 - 上層是系統資料夾而 `status` 報 NG 時，這支腳本不會改它，要另外評估;評估後接受的加進 `ACCEPT_WRITABLE`。QNAP 的 `/tmp` 是 777,但一般帳號不能登入 NAS 的 shell,所以預設接受。
 - 改 repo 裡的腳本後，重新複製 repo 到 NAS 再 `deploy`,`status` 才會通過。
 
-## 還原
+### 還原
 
 USB 上的備份檔是 `600` root,一般帳號讀不到。
 
-### NAS 還在
+#### NAS 還在
 
 ```sh
 bash nas-root-cron.sh usb-verify
@@ -117,7 +232,7 @@ bash nas-root-cron.sh usb-restore-clean --to /share/homes/<管理帳號>/restore
 - 還原出來的東西含私鑰等機密，看完要用 `usb-restore-clean` 刪掉(檔案屬於 root,管理帳號自己刪不掉)。`usb-restore-clean` 只刪 `usb-restore` 建的資料夾(裡面有標記檔 `.nas-root-cron-restore`),標記檔與資料夾都要是 root 的，其他資料夾一律拒絕。
 - 要放回原位時，用一次性容器把需要的檔案複製回去，不要整包覆蓋。tar 沒有保存 ACL,放回後重跑 `deploy all` 或 `fix-perms`,其他資料夾的權限照原本的說明重設。
 
-### NAS 壞掉
+#### NAS 壞掉
 
 在任何一台 Linux 上，用離線保存的金鑰與 root 權限:
 
@@ -131,7 +246,7 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:<金鑰檔> -in nas-
 - `sha256sum` 和 `openssl` 也要 root 才讀得到檔案時，前面加 `sudo`。
 - 金鑰檔用完刪掉或放回離線處，還原出來的資料夾用完也要刪。
 
-## 測試
+### 測試
 
 ```sh
 bash backup/test/run.sh
