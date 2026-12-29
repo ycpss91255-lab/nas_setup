@@ -495,6 +495,30 @@ OUT=$(nrc status 2>&1); RC=$?
 check "NAS_BACKUP 符號連結不是 root 擁有時 status 失敗" "1" "$RC"
 
 mkfake
+nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+mkdir -p "$B/x"
+mv "$B/spool" "$B/x/spool"
+chmod 777 "$B/x"
+sed -i "s#^SPOOL=.*#SPOOL=$B/x/spool#" "$B/cfg.env"
+printf 'ACCEPT_WRITABLE="/tmp %s/x"\n' "$B" >> "$B/cfg.env"
+OUT=$(nrc status 2>&1); RC=$?
+check "已接受的上層資料夾不算失敗" "0" "$RC"
+has "已接受的上層資料夾印注意" "$OUT" "注意"
+check "預設已接受 /tmp" "yes" "$(grep -q '^ACCEPT_WRITABLE="/tmp"$' "$S" && echo yes || echo no)"
+
+mkfake
+nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+setfacl -m u:1000:rwx,g:0:rwx,d:u:1000:rwx "$B/share/nas-backup/root-cron-backup"
+OUT=$(nrc status 2>&1); RC=$?
+check "預設時 root-cron-backup 繼承的 ACL 不算失敗" "0" "$RC"
+has "預設時 root-cron-backup 繼承的 ACL 印注意" "$OUT" "root-cron-backup"
+printf 'TIGHTEN_NAS_BACKUP=yes\n' >> "$B/cfg.env"
+OUT=$(nrc status 2>&1); RC=$?
+check "TIGHTEN_NAS_BACKUP=yes 時 root-cron-backup 的 ACL 算失敗" "1" "$RC"
+
+mkfake
 mkdir -p "$B/home/important"
 echo keep > "$B/home/important/f"
 OUT=$(nrc usb-restore-clean --to "$B/home/important" 2>&1); RC=$?
