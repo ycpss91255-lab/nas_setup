@@ -527,7 +527,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --merge-to-ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-nas-folders.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
     grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
     grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
 }
