@@ -12,9 +12,9 @@ printf '%s\n' "$args" >> "$T/log/ssh-args"
 case "$args" in
     -G*) echo "hostname 10.0.0.9"; exit 0 ;;
 esac
-in="$(cat)"
+cat > "$T/log/stdin"
 if [[ "$args" == *ldapsearch* ]]; then
-    printf '%s' "$in" > "$T/log/lookup-stdin"
+    cp "$T/log/stdin" "$T/log/lookup-stdin"
     [ -n "${LOOKUP_RC:-}" ] && exit "$LOOKUP_RC"
     for u in alice bob ghost; do
         [[ "$args" == *" $u"* ]] || continue
@@ -27,7 +27,7 @@ if [[ "$args" == *ldapsearch* ]]; then
     exit 0
 fi
 if [[ "$args" == *docker* ]]; then
-    printf '%s' "$in" > "$T/log/create-stdin"
+    cp "$T/log/stdin" "$T/log/create-stdin"
     for e in $(grep -o -- '--entry [^ ]*' <<<"$args" | cut -d' ' -f2); do
         echo "created ${e%%:*}"
     done
