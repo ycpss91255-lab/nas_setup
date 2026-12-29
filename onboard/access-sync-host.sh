@@ -132,7 +132,8 @@ write_restore() {
     {
         echo '#!/bin/bash'
         echo 'rc=0'
-        printf 'if [ -z "${ACCESS_SYNC_LOCK_HELD:-}" ]; then exec 9>%q; flock 9 || { echo "拿不到鎖,不還原" >&2; exit 4; }; fi\n' "$STATE/lock"
+        printf 'if [ -z "${ACCESS_SYNC_LOCK_HELD:-}" ]; then exec 9>%q; flock 9 || { echo "拿不到鎖,不還原" >&2; logger -p auth.notice -t onboard-access "access-sync: $(hostname) 拿不到鎖,沒有還原 %s" || true; exit 4; }; fi\n' "$STATE/lock" "$stamp"
+        printf 'if [ -z "${ACCESS_SYNC_FORCE:-}" ] && [ -e %q ]; then echo "這次 apply 已經確認,不還原(要還原請用 restore)" >&2; exit 0; fi\n' "$dir/committed"
         printf 'if [ -f %q ] && ! sha256sum --status -c %q; then echo "檔案在這次 apply 之後又被改過,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; fi\n' "$dir/expected" "$dir/expected" "${UNIT_PREFIX}${stamp}.timer"
         printf 'if [ -f %q ]; then while IFS= read -r p; do [ ! -e "$p" ] || { echo "$p 在這次 apply 刪除後又被建立,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; }; done < %q; fi\n' "$dir/expected-absent" "${UNIT_PREFIX}${stamp}.timer" "$dir/expected-absent"
         for f in "$SSSD_CONF" "$SUDOERS_FILE"; do
@@ -145,6 +146,7 @@ write_restore() {
             echo 'sss_cache -E 2>/dev/null || true'
         fi
         printf 'systemctl stop %q 2>/dev/null || true\n' "${UNIT_PREFIX}${stamp}.timer"
+        printf ': > %q\n' "$dir/restored"
         printf 'logger -p auth.notice -t onboard-access "access-sync: $(hostname) 還原 %s 結果 $rc" || true\n' "$stamp"
         echo 'exit $rc'
     } > "$dir/restore.sh"
@@ -271,12 +273,23 @@ apply() {
     echo "applied=1"
 }
 
+commit() {
+    stamp_ok "$1"
+    [ -d "$STATE/$1" ] || die "找不到 $STATE/$1"
+    exec 9>"$STATE/lock"
+    flock -w 60 9 || die "等不到鎖,沒有確認"
+    [ ! -e "$STATE/$1/restored" ] || die "逾時自動還原已經執行,設定已改回"
+    : > "$STATE/$1/committed"
+    systemctl stop "${UNIT_PREFIX}$1.timer" 2>/dev/null || true
+    echo "committed=1"
+}
+
 stamp_ok() { [[ "${1:-}" =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ ]] || die "時間戳記格式不對:${1:-}"; }
 
 case "${1:-}" in
     collect) collect "${2:-}" ;;
     apply)   shift; [ $# -eq 6 ] || die "apply 要 6 個參數"; apply "$@" ;;
-    commit)  stamp_ok "${2:-}"; systemctl stop "${UNIT_PREFIX}${2}.timer" || die "無法取消逾時自動還原 ${UNIT_PREFIX}${2}"; echo "committed=1" ;;
-    restore) stamp_ok "${2:-}"; [ -f "$STATE/$2/restore.sh" ] || die "找不到 $STATE/$2/restore.sh"; bash "$STATE/$2/restore.sh"; echo "restored=1" ;;
+    commit)  commit "${2:-}" ;;
+    restore) stamp_ok "${2:-}"; [ -f "$STATE/$2/restore.sh" ] || die "找不到 $STATE/$2/restore.sh"; ACCESS_SYNC_FORCE=1 bash "$STATE/$2/restore.sh"; echo "restored=1" ;;
     *)       die "用法:access-sync-host.sh collect [ADDR] | apply ALLOW SUDO STAMP SET_ALLOW SET_SUDO WAIT | commit STAMP | restore STAMP" ;;
 esac
