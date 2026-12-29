@@ -117,7 +117,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 |---|---|---|---|---|---|
 | `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter |
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
-| `jetson` | Jetson | 管理者與一般使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
+| `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 只有管理者 | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
 
 `jump` 類別不動防火牆;腳本裡沒有任何一步會改防火牆。

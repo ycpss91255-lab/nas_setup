@@ -1,10 +1,21 @@
 #!/usr/bin/env bats
 
+LINKS="/opt/wifi:opt-wifi /etc/freeradius:etc-freeradius"
+
 setup() {
+    [ -f "${RADIUS_TEST_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡跑"
+    local link
+    for link in $LINKS; do
+        [ ! -e "${link%%:*}" ] && [ ! -L "${link%%:*}" ] || skip "${link%%:*} 已經存在，不動它"
+    done
     T="$(mktemp -d)"
     export T
+    for link in $LINKS; do
+        mkdir -p "$T/root/${link#*:}"
+        ln -s "$T/root/${link#*:}" "${link%%:*}"
+    done
     export LDAP_HOST=192.0.2.2 LDAP_BASE_DN=dc=example,dc=com LDAP_BIND_USER=reader WIFI_GROUP=wifi CLIENT_IP=192.0.2.1 SYSLOG_HOST=192.0.2.3
-    mkdir -p /opt/wifi /etc/freeradius/sites-enabled /etc/freeradius/mods-enabled /etc/freeradius/policy.d "$T/bin"
+    mkdir -p /etc/freeradius/sites-enabled /etc/freeradius/mods-enabled /etc/freeradius/policy.d "$T/bin"
     cp -r /repo/radius/conf/. /opt/wifi/
     mkdir /opt/wifi/certs /opt/wifi/secrets
     for f in ca.pem server.pem server.key; do echo test > "/opt/wifi/certs/$f"; done
@@ -17,10 +28,20 @@ setup() {
     printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW:$WIFI_ALERT_MAX" > "$T/fail"\n' > "$T/bin/freeradius"
     chmod +x "$T/bin/freeradius"
     PATH="$T/bin:$PATH"
+    SETUP_DONE=1
 }
 
 teardown() {
-    rm -rf "$T" /opt/wifi /etc/freeradius
+    [ "${SETUP_DONE:-}" = 1 ] || return 0
+    case "${T:-}" in
+        /tmp/tmp.*) ;;
+        *) return 0 ;;
+    esac
+    local link
+    for link in $LINKS; do
+        [ ! -L "${link%%:*}" ] || [ "$(readlink "${link%%:*}")" != "$T/root/${link#*:}" ] || rm -f "${link%%:*}"
+    done
+    rm -rf "$T"
 }
 
 start() { sh /opt/wifi/start.sh; }
@@ -173,4 +194,26 @@ start() { sh /opt/wifi/start.sh; }
     start
     [ -z "$(ls -A /run/wifi-radius)" ]
     [ "$(stat -c '%U:%G %a' /run/wifi-radius)" = 'root:freerad 770' ]
+}
+
+@test "setup 跳過時,teardown 不動真實位置的檔案" {
+    teardown
+    unset SETUP_DONE
+    for p in /opt/wifi /etc/freeradius /run/wifi-radius; do
+        mkdir -p "$p"
+        echo keep > "$p/sentinel"
+    done
+    outside="$(unset SETUP_DONE T; RADIUS_TEST_DOCKERENV=/nonexistent; skip() { echo "skip: $*"; exit 0; }; setup)" || true
+    (unset SETUP_DONE T; teardown) || true
+    existing="$(unset SETUP_DONE T; skip() { echo "skip: $*"; exit 0; }; setup)" || true
+    (unset SETUP_DONE T; teardown) || true
+    echo "$outside / $existing"
+    [ "$outside" = "skip: 只在測試容器裡跑" ]
+    [ "$existing" = "skip: /opt/wifi 已經存在，不動它" ]
+    for p in /opt/wifi /etc/freeradius /run/wifi-radius; do
+        echo "$p: $(ls -A "$p" 2>&1 | tr '\n' ' ')"
+        [ "$(cat "$p/sentinel")" = keep ]
+        [ "$(ls -A "$p")" = sentinel ]
+    done
+    rm -rf /opt/wifi /etc/freeradius /run/wifi-radius
 }
