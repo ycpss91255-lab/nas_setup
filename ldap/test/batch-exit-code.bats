@@ -5,6 +5,7 @@ setup() {
     export PATH="$T/bin:$PATH"
     printf '#!/bin/sh\necho "OpenSSH_9.6p1" >&2\n' > "$T/bin/ssh"
     cp "$T/bin/ssh" "$T/bin/scp"; cp "$T/bin/ssh" "$T/bin/ldapsearch"; chmod +x "$T/bin/"*
+    printf '#!/bin/sh\nexit 0\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
     cat > "$T/fake.sh" <<'SH'
 ask_hosts() {
     local h
@@ -237,4 +238,21 @@ remove_real_check() {
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"查詢 uid 1000005 的帳號資料失敗"* ]]
+}
+
+@test "cleanup-ldap-user:sssd 沒在執行時 survey 不能算沒東西" {
+    printf '#!/bin/sh\nexit 3\n' > "$T/bin/systemctl"
+    run bash /repo/ldap/cleanup-ldap-user.sh survey nobody-here
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"sssd 沒在執行"* ]]
+}
+
+@test "cleanup-ldap-user:查不到 uid 但還有以名稱存放的 mail 時不能算沒東西" {
+    mkdir -p /var/mail; : > /var/mail/nobody-here-mail
+    run bash /repo/ldap/cleanup-ldap-user.sh survey nobody-here-mail
+    rm -f /var/mail/nobody-here-mail
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"/var/mail/nobody-here-mail"* ]]
 }
