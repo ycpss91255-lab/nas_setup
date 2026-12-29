@@ -211,7 +211,7 @@ precheck() {
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
     r_ssh "$i" "[ -f '$CONF' ] || [ -f '$PAM_PROFILE' ] || grep -qxF '$FSTAB_BEGIN' '$FSTAB'" >/dev/null 2>&1 || rc=$?
-    case "$rc" in 0) ;; 255) REASON="SSH 連線中斷"; return 1 ;; *) return 2 ;; esac
+    case "$rc" in 0) ;; 1) return 2 ;; 255) REASON="SSH 連線中斷"; return 1 ;; *) REASON="無法確認有沒有安裝過(檢查指令結束碼 ${rc})"; return 1 ;; esac
 }
 
 run_on() {
