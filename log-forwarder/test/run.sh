@@ -171,9 +171,10 @@ router_send 192.0.2.3 \
     "<11>Dec 29 11:44:19 GT-TEST rc_service: MARK-RTR-ERR" \
     "<13>Dec 29 11:44:19 GT-TEST kernel: MARK-RTR-KERN" \
     "<8>Dec 29 11:44:19 GT-TEST dnsmasq[123]: MARK-RTR-PID" \
-    "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-CTRL"$'\x1b'"[0m tail"
+    "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-CTRL"$'\x1b'"[0m tail" \
+    "<8>Dec 29 11:44:19 GT-TEST ubinfo: MARK-RTR-NL first"$'\n'"second line"
 router_send 192.0.2.4 "<11>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-SPOOF"
-check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL && echo yes || echo no)"
+check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL MARK-RTR-NL && echo yes || echo no)"
 check "路由器 user.emerg(ASUS 預設等級)改成 user.info" 14 "$(pri_of MARK-RTR-EMERG)"
 check "路由器其他等級照原樣" 11 "$(pri_of MARK-RTR-ERR)"
 check "路由器 user.notice 照原樣" 13 "$(pri_of MARK-RTR-KERN)"
@@ -183,6 +184,8 @@ check "程式名稱去掉 PID" dnsmasq "$(app_of MARK-RTR-PID)"
 check "路由器紀錄的時間是本機時間" yes "$(local_time_ok MARK-RTR-EMERG)"
 check "路由器紀錄的控制字元換成空白" yes "$(line_of MARK-RTR-CTRL | grep -q 'MARK-RTR-CTRL \[0m tail$' && echo yes || echo no)"
 check "路由器紀錄只送一次" 1 "$(count_of MARK-RTR-EMERG)"
+check "路由器多行訊息合成一行送出" yes "$(line_of MARK-RTR-NL | grep -q 'MARK-RTR-NL first second line$' && echo yes || echo no)"
+check "路由器多行訊息的等級也改成 Info" 14 "$(pri_of MARK-RTR-NL)"
 sleep 3
 check "不是 ROUTER_IP 送來的紀錄不轉送" 0 "$(count_of MARK-RTR-SPOOF)"
 
