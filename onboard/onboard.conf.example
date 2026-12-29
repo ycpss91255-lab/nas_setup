@@ -1,7 +1,9 @@
 NAS=192.0.2.10
+NAS_SSH=nas-admin
 LDAP_DOMAIN=example.org
 SCAN_USER=ldap-reader
 TLS_REQCERT=allow
+LDAP_CA=
 SUBNET=192.0.2.0/24
 ADMIN_USER=opsadmin
 ADMIN_UID=5000
@@ -12,6 +14,7 @@ PERSONAL=homes:nas-home
 SHARED=lab-share:nas-lab-share,public-share:nas-public-share
 SKIP=
 LDAP_CHECK_USER=
+NAS_NFS_ADMIN=nasadmin
 WIFI_GROUP=lab-wifi
 EVERYONE_GROUP=Domain Users
 CLASS_cluster_ALLOW=group-admins,group-users

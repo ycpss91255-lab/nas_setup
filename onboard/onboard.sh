@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldap folders docker syslog monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -24,15 +24,19 @@ usage() {
   --from STEP          從這一步開始
   --until STEP         做到這一步為止
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
+  --nas-pw-file FILE   NAS 管理員(NAS_NFS_ADMIN)的密碼檔(600);沒給就當場輸入
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
+  --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldap folders docker syslog monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify
+遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
+(設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
 密碼不放在命令列:sudo 由 sudo 自己問,查詢帳號密碼用檔案或當場輸入。
 TXT
@@ -45,7 +49,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; MERGE=""; PUBKEY=""; STAGE=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -66,8 +70,10 @@ parse() {
             --from)          FROM="${2:?}"; shift 2 ;;
             --until)         UNTIL="${2:?}"; shift 2 ;;
             --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
+            --nas-pw-file)   NAS_PW_FILE="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
+            --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
             --stage)         STAGE="${2:?}"; shift 2 ;;
             --dry-run)       DRY=1; shift ;;
             -h|--help)       usage 0 ;;
@@ -94,6 +100,15 @@ load_config() {
     [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
     case "$(cls DOCKER install)" in install|remove|skip) ;; *) die "CLASS_${CLASS}_DOCKER 只能是 install、remove、skip" ;; esac
     check_wifi_group
+    check_ldap_ca
+}
+
+ldap_ca_file() { if [ -n "$LDAPCA" ]; then printf '%s' "$LDAPCA"; elif [ -n "$(cfg LDAP_CA)" ]; then home_path "$(cfg LDAP_CA)"; fi; }
+
+check_ldap_ca() {
+    [ -n "$(cfg LDAP_CA)" ] || [ -n "$LDAPCA" ] || return 0
+    case "$(cfg TLS_REQCERT)" in demand|hard) ;; *) die "有 LDAP_CA 時 TLS_REQCERT 要是 demand 或 hard(現在是 $(cfg TLS_REQCERT allow))" ;; esac
+    [ -r "$(ldap_ca_file)" ] || die "讀不到 LDAP_CA:$(ldap_ca_file)"
 }
 
 check_wifi_group() {
@@ -154,9 +169,12 @@ step_cmd() {
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
         uid)       CMD=(ldap/fix-local-uid.sh here --yes)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE") ;;
+        ldapca)    [ -n "$(ldap_ca_file)" ] || return 0
+                   CMD=(ldap/install-ldap-ca.sh install --ca "$(ldap_ca_file)" --reqcert "$(cfg TLS_REQCERT)" --nas "$(cfg NAS)") ;;
         ldap)      CMD=(ldap/install-sssd-ldap.sh install --nas "$(cfg SCAN_USER ldap-reader)@$(cfg NAS)" --domain "$(cfg LDAP_DOMAIN)"
                         --allow-groups "$(cls ALLOW)" --sudo-groups "$sudo_g")
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
+                   [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
         folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
@@ -183,14 +201,71 @@ step_cmd() {
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
+                   [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
     esac
 }
 
 check_bind_file() {
-    [ -n "$BIND_FILE" ] || return 0
-    [ -r "$BIND_FILE" ] || die "讀不到 --bind-pw-file:$BIND_FILE"
-    case "$(stat -c %a "$BIND_FILE")" in 600|400) ;; *) die "--bind-pw-file 的權限要是 600(chmod 600 $BIND_FILE)" ;; esac
+    local f opt
+    for opt in bind-pw-file nas-pw-file; do
+        f="$BIND_FILE"; [ "$opt" = bind-pw-file ] || f="$NAS_PW_FILE"
+        [ -n "$f" ] || continue
+        [ -r "$f" ] || die "讀不到 --${opt}:$f"
+        [ "$opt" != nas-pw-file ] || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
+        case "$(stat -c %a "$f")" in 600|400) ;; *) die "--${opt} 的權限要是 600(chmod 600 $f)" ;; esac
+    done
+}
+
+ip_in_subnet() {
+    local ip="$1" net="${2%/*}" bits="${2#*/}" a b mask
+    [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [[ "$net" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && [[ "$bits" =~ ^[0-9]+$ ]] || return 1
+    [ "$bits" -le 32 ] || return 1
+    to_int() {
+        local IFS=. o
+        for o in $1; do [ "$((10#$o))" -le 255 ] || return 1; done
+        read -r o1 o2 o3 o4 <<< "$1"
+        echo $(( (10#$o1 << 24) | (10#$o2 << 16) | (10#$o3 << 8) | 10#$o4 ))
+    }
+    local o1 o2 o3 o4
+    a="$(to_int "$ip")" && b="$(to_int "$net")" || return 1
+    mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
+    [ $(( a & mask )) -eq $(( b & mask )) ]
+}
+
+wants_folders() {
+    local personal shared
+    personal="$(cls PERSONAL "$(cfg PERSONAL homes:nas-home)")"
+    shared="$(cls SHARED "$(cfg SHARED lab-share:nas-lab-share,public-share:nas-public-share)")"
+    [ "$personal" != none ] || [ "$shared" != none ]
+}
+
+folder_shares() {
+    local personal shared p q out=()
+    personal="$(cls PERSONAL "$(cfg PERSONAL homes:nas-home)")"
+    shared="$(cls SHARED "$(cfg SHARED lab-share:nas-lab-share,public-share:nas-public-share)")"
+    for p in "$personal" "$shared"; do
+        [ "$p" != none ] || continue
+        IFS=',' read -ra _fs <<< "$p"
+        for q in "${_fs[@]}"; do q="${q#"${q%%[![:space:]]*}"}"; q="${q%"${q##*[![:space:]]}"}"; [ -z "$q" ] || out+=("${q%%:*}"); done
+    done
+    (IFS=,; printf '%s' "${out[*]}")
+}
+
+nfs_allow() {
+    local admin cmd
+    wants_folders || return 0
+    admin="$(cfg NAS_NFS_ADMIN)"
+    cmd=(ldap/nas-nfs-access.sh add --nas "$(cfg NAS)" --ip "${TARGET_IP:-<目標 IP>}" --share "$(folder_shares)")
+    if [ -z "$admin" ]; then
+        log "設定檔沒有 NAS_NFS_ADMIN,NAS 的 NFS 允許名單沒有自動處理;還沒加的話先執行:bash ${cmd[*]} --user <NAS 管理員>"
+        return 0
+    fi
+    ip_in_subnet "$TARGET_IP" "$(cfg SUBNET)" || die "這次 SSH 連到的目標 IP ${TARGET_IP:-<讀不到>} 不在 SUBNET $(cfg SUBNET)(例如走 tailscale 或 IPv6),不加進 NAS 的 NFS 允許名單。請從實驗室網段用 IPv4 連線,或先手動執行:bash ${cmd[*]} --user ${admin}"
+    cmd+=(--user "$admin" --yes)
+    [ -z "$NAS_PW_FILE" ] || cmd+=(--password-file "$NAS_PW_FILE")
+    log "把 ${TARGET_IP} 加進 NAS 的 NFS 允許名單(${cmd[0]})"
+    bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"
 }
 
 plan_steps() {
@@ -258,8 +333,9 @@ in_cgnat() { local IFS=. a b _c _d; read -r a b _c _d <<< "$1"; [ "$a" = 100 ] &
 
 refuse_tailscale() {
     local info ip ts=0
-    info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null' </dev/null)" || die "無法登入 $1"
+    info="$(ssh "${SSH_OPTS[@]}" "$1" 'set -- $SSH_CONNECTION; echo "$3"; ip -o addr show dev tailscale0 2>/dev/null || true' </dev/null)" || die "無法登入 $1"
     ip="$(head -1 <<< "$info")"
+    TARGET_IP="$ip"
     [ -n "$ip" ] || return 0
     if [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] && in_cgnat "$ip"; then ts=1; fi
     [[ "${ip,,}" != fd7a:115c:a1e0:* ]] || ts=1
@@ -321,6 +397,7 @@ run_phase() {
     phase_has monitor "$from" "$until" && mon=1
     phase_has gpu-exporter "$from" "$until" && [ "$(cls GPU no)" = yes ] && gpu=1
     refuse_tailscale "$target" "$ts"
+    if phase_has folders "$from" "$until"; then nfs_allow; fi
     if [ "$mon" -eq 1 ] || [ "$gpu" -eq 1 ]; then stage_files "$target" "$mon" "$gpu"; staged=1; fi
     rd="$(ssh "${SSH_OPTS[@]}" "$target" 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
@@ -328,10 +405,11 @@ run_phase() {
     log "複製腳本到 ${target}:${rd}"
     local extra=()
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
+    if [ -n "$(ldap_ca_file)" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/ldap-ca.pem" < "$(ldap_ca_file)"; args+=(--ldap-ca "$rd/ldap-ca.pem"); fi
     if [ "$bind" -eq 1 ]; then ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
     [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
     [ -z "$from" ] || args+=(--from "$from")

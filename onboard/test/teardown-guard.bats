@@ -6,8 +6,10 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
        /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
-       /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob)
-TARGETS=(admin-account fleet fleet/hosts hostname onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+       /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
+       /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
+       /home/alice "/etc/guard.bak-$(date +%Y%m%d)")
+TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname ldap-ca nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -22,8 +24,8 @@ snap() {
             echo "missing $p"
         fi
     done
-    getent passwd opsadmin olduser admin-user bob | cut -d: -f1
-    getent group docker "$W" admin-user bob | cut -d: -f1
+    getent passwd opsadmin olduser admin-user bob alice old-admin | cut -d: -f1
+    getent group docker "$W" admin-user bob alice old-admin | cut -d: -f1
 }
 
 setup() {
@@ -44,7 +46,9 @@ setup() {
              /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
              /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
-             /etc/subuid /etc/subgid /home/old-admin/guard; do
+             /etc/subuid /etc/subgid /home/old-admin/guard \
+             /root/.ssh/config /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf \
+             /var/spool/cron/crontabs/old-admin /home/alice/guard "/etc/guard.bak-$(date +%Y%m%d)"; do
         mkdir -p "$(dirname "$p")"
         printf 'guard %s\n' "$p" > "$p"
     done
@@ -52,6 +56,8 @@ setup() {
     useradd -m -s /bin/bash olduser
     useradd -m -s /bin/bash admin-user
     useradd -m -s /bin/bash bob
+    useradd -m -s /bin/bash alice
+    useradd -m -s /bin/bash old-admin
     groupadd docker
     groupadd "$W"
     mv /.dockerenv /.dockerenv.guard
@@ -88,7 +94,11 @@ guard() {
 }
 
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
+@test "teardown 防護:admin-key.bats 在非容器環境不動真實檔案" { guard admin-key; }
+@test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
+@test "teardown 防護:admin-rename.bats 在非容器環境不動真實檔案" { guard admin-rename; }
 @test "teardown 防護:hostname.bats 在非容器環境不動真實檔案" { guard hostname; }
+@test "teardown 防護:nfs-access.bats 在非容器環境不動真實檔案" { guard nfs-access; }
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
@@ -97,3 +107,4 @@ guard() {
 @test "teardown 防護:sshd-glob.bats 在非容器環境不動真實檔案" { guard sshd-glob; }
 @test "teardown 防護:fleet.bats 在非容器環境不動真實檔案" { guard fleet; }
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
+@test "teardown 防護:ldap-ca.bats 在非容器環境不動真實檔案" { guard ldap-ca; }

@@ -119,6 +119,14 @@ run 20261223 --syslog-host 127.0.0.1 --syslog-port abc >/dev/null 2>&1; RC=$?
 check "--syslog-port 不是數字時報錯" "2" "$RC"
 
 setup
+( umask 000; run 20261223 >/dev/null 2>&1 )
+check "umask 000 下備份檔仍是 600" "600" "$(stat -c %a "$T/usb/nas-backup/daily/nas-backup-20261223.tar.gz.enc" 2>/dev/null)"
+check "umask 000 下 sha256 檔仍是 600" "600" "$(stat -c %a "$T/usb/nas-backup/daily/nas-backup-20261223.tar.gz.enc.sha256" 2>/dev/null)"
+( umask 000; run 20261227 >/dev/null 2>&1 )
+check "umask 000 下每週檔仍是 600" "600" "$(stat -c %a "$T/usb/nas-backup/weekly/nas-backup-20261227.tar.gz.enc" 2>/dev/null)"
+check "已存在的 sha256 檔改成 600" "600" "$(chmod 644 "$T/usb/nas-backup/daily/nas-backup-20261223.tar.gz.enc.sha256"; ( umask 000; run 20261223 >/dev/null 2>&1 ); stat -c %a "$T/usb/nas-backup/daily/nas-backup-20261223.tar.gz.enc.sha256")"
+
+setup
 run 20261223 --bogus >/dev/null 2>&1; RC=$?
 check "未知參數報錯" "2" "$RC"
 

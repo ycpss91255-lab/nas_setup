@@ -25,7 +25,7 @@
 #   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
-#   --tls-reqcert MODE     never|allow|try|demand。預設 allow
+#   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
 # 有機器被跳過或失敗時,結束碼是 1;他沒留下東西的機器不算。
@@ -185,7 +185,7 @@ nas_reachable() { timeout 5 bash -c "</dev/tcp/${LDAP_HOST}/${LDAP_PORT}" 2>/dev
 
 ldap_query_as() {
     local dn="$1" pw="$2"; shift 2
-    local pwf rc=0; pwf="$(mktemp)"; chmod 600 "$pwf"
+    local pwf rc=0; pwf="$(mktemp -p "${WORK:-${TMPDIR:-/tmp}}")"; chmod 600 "$pwf"
     printf '%s' "$pw" > "$pwf"
     LDAPTLS_REQCERT="$TLS_REQCERT" ldapsearch -x -LLL -o ldif-wrap=no \
         -H "ldaps://${LDAP_HOST}:${LDAP_PORT}" -D "$dn" -y "$pwf" "$@" || rc=$?
@@ -259,10 +259,17 @@ confirm_deleted_on_nas() {
 }
 
 # --- remote (password SSH) ---------------------------------------------------
+cleanup_on_exit() {
+    trap "$1" EXIT
+    trap 'trap "" INT TERM HUP; exit 129' HUP
+    trap 'trap "" INT TERM HUP; exit 130' INT
+    trap 'trap "" INT TERM HUP; exit 143' TERM
+}
 cleanup() {
+    trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
-    for s in "$WORK"/cm-*; do [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1; done
+    for s in "$WORK"/cm-*; do [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true; done
     rm -rf "$WORK"
 }
 
@@ -370,7 +377,7 @@ remote_main() {
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"
     check_ssh_version
     WORK="$(mktemp -d /tmp/ldap-user-rm.XXXXXX)"; chmod 700 "$WORK"
-    trap cleanup EXIT
+    cleanup_on_exit cleanup
     printf '#!/bin/sh\nexec cat "$PW_FILE"\n' > "${WORK}/askpass"; chmod 700 "${WORK}/askpass"
 
     if [ -z "$TARGET_USER" ]; then
@@ -448,7 +455,7 @@ main() {
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    case "$TLS_REQCERT" in never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
     [ -n "$NAS_ARG" ]     || NAS_ARG="$CFG_NAS"
     [ -n "$LDAP_DOMAIN" ] || LDAP_DOMAIN="$CFG_DOMAIN"
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi

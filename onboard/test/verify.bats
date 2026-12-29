@@ -183,3 +183,27 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [ "$status" -ne 0 ]
     [[ "$output" == *"ghostuser"* ]]
 }
+
+@test "verify --ldap-ca:sssd 還是 allow 時列為問題" {
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nldap_uri = ldaps://nas.example.org:636\nldap_tls_reqcert = allow\n' > /etc/sssd/sssd.conf
+    stub systemctl
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --ldap-ca \
+        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"allow"* ]]
+}
+
+@test "verify:沒有 --ldap-ca 時不檢查 LDAP 憑證" {
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nldap_uri = ldaps://nas.example.org:636\nldap_tls_reqcert = allow\n' > /etc/sssd/sssd.conf
+    stub systemctl
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"憑證"* ]]
+}
