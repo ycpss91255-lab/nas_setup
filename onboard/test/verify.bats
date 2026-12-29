@@ -183,3 +183,20 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [ "$status" -ne 0 ]
     [[ "$output" == *"ghostuser"* ]]
 }
+
+@test "verify:syslog 測試訊息用會轉送到 NAS 的 facility(auth/authpriv)" {
+    mkdir -p /etc/rsyslog.d
+    [ -e /etc/rsyslog.d/90-nas-syslog.conf ] && cp -a /etc/rsyslog.d/90-nas-syslog.conf "$T/rsyslog.orig"
+    printf '# test\n' > /etc/rsyslog.d/90-nas-syslog.conf
+    stub systemctl 'exit 0'
+    stub logger 'exit 0'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,monitor,audit
+    rm -f /etc/rsyslog.d/90-nas-syslog.conf
+    [ ! -e "$T/rsyslog.orig" ] || cp -a "$T/rsyslog.orig" /etc/rsyslog.d/90-nas-syslog.conf
+    echo "$output"
+    [ "$status" -eq 0 ]
+    line="$(calls | grep '^logger ')"
+    [[ "$line" =~ -p\ (auth|authpriv)\.[a-z]+ ]]
+    [[ "$line" == *"-t onboard-verify"* ]]
+}
