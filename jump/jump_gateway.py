@@ -20,6 +20,9 @@ SYSCTL = Path("/etc/sysctl.d/60-jump-gateway.conf")
 UNIT = SYSTEM / "lab-nohairpin.service"
 TIMER = "jump-gateway-rollback"
 RESOLVED = Path("/etc/systemd/resolved.conf.d/90-jump-gateway.conf")
+UPLINK = Path("/etc/default/lab-split")
+DISPATCH = Path("/etc/NetworkManager/dispatcher.d/92-lab-nohairpin")
+ROUTES_TIMER = "corp-routes.timer"
 PROBE_TIMER = "lab-uplink-probe.timer"
 FIELDS = ("ipv4.never-default", "ipv4.gateway", "ipv4.route-metric")
 
@@ -188,7 +191,7 @@ def global_dns():
 def snapshot(cfg):
     if STATE.exists():
         return
-    require(not RESOLVED.exists() and not SYSCTL.exists() and not dropin(cfg).exists(), "切換檔案已存在")
+    require(not DISPATCH.exists() and not UNIT.exists() and not RESOLVED.exists() and not SYSCTL.exists() and not dropin(cfg).exists(), "切換檔案已存在")
     directory = STATE.parent / f"jump-gw-{time.time_ns()}"
     directory.mkdir(mode=0o700, parents=True)
     lab, up = cfg["LAB_CON"], cfg["UPLINK_CON"]
@@ -204,6 +207,9 @@ def snapshot(cfg):
     if cfg["CORP_NETPLAN"] != "none":
         shutil.copy2(cfg["CORP_NETPLAN"], directory / "original.yaml")
         strip_policy(yaml.safe_load((directory / "original.yaml").read_bytes()), cfg)
+    state["had_uplink"] = UPLINK.exists()
+    if state["had_uplink"]:
+        shutil.copy2(UPLINK, directory / "uplink-defaults")
     (directory / "state").write_text(json.dumps(state))
     STATE.symlink_to(directory)
 
@@ -212,7 +218,26 @@ def active(con):
     return con in run("nmcli", "-e", "no", "-g", "NAME", "connection", "show", "--active").splitlines()
 
 
+def monitor(cfg):
+    dev = cfg["LAB_IF"]
+    saved = STATE / "uplink-defaults"
+    if saved.exists():
+        raw, count = re.subn(r"^UPLINK_IF=.*$", "UPLINK_IF=" + dev, saved.read_text(), flags=re.M)
+        require(count == 1, "監控介面設定不唯一")
+        tmp = UPLINK.with_suffix(".tmp")
+        shutil.copy2(saved, tmp)
+        tmp.write_text(raw)
+        tmp.replace(UPLINK)
+    else:
+        UPLINK.write_text(f"UPLINK_IF={dev}\n")
+    file = dropin(cfg)
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(f"[Service]\nEnvironment=UPLINK_IF={dev}\n")
+    run("systemctl", "daemon-reload")
+
+
 def strict_off():
+    DISPATCH.unlink(missing_ok=True)
     if UNIT.exists():
         run("systemctl", "disable", "--now", UNIT.name)
         UNIT.unlink()
@@ -251,6 +276,12 @@ ExecStart=/usr/bin/python3 "{Path(__file__).resolve()}" --config "{cfg['path']}"
 WantedBy=multi-user.target
 """)
     run("systemctl", "daemon-reload")
+    DISPATCH.write_text(f"""#!/bin/sh
+[ "$2" = up ] || exit 0
+[ "$(cat "/sys/class/net/$1/address")" = "{cfg['LAB_MAC'].lower()}" ] || exit 0
+exec systemctl --no-block restart {UNIT.name}
+""")
+    DISPATCH.chmod(0o755)
     run("systemctl", "enable", UNIT.name)
     run("systemctl", "restart", UNIT.name)
     require("reject" in run("nft", "list", "table", "inet", "lab_nohairpin"), "拒絕規則未生效")
@@ -276,6 +307,8 @@ def rollback(cfg):
         except Exception as exc:
             failures.append(str(exc))
 
+    attempt(run, "systemctl", "disable", "--now", ROUTES_TIMER)
+    attempt(run, "systemctl", "stop", "corp-routes.service")
     if STATE.exists():
         state = json.loads((STATE / "state").read_text())
         lab, up = cfg["LAB_CON"], cfg["UPLINK_CON"]
@@ -286,6 +319,11 @@ def rollback(cfg):
         attempt(reapply, cfg["LAB_IF"], lab)
         attempt(netplan, cfg, True)
         attempt(run, "nmcli", "connection", "modify", up, "connection.autoconnect", state["auto"])
+        saved = STATE / "uplink-defaults"
+        if saved.exists():
+            attempt(shutil.copy2, saved, UPLINK)
+        elif state.get("had_uplink") is False:
+            attempt(UPLINK.unlink, True)
         for path in (RESOLVED, dropin(cfg), SYSCTL):
             attempt(lambda: path.unlink(missing_ok=True))
         attempt(run, "systemctl", "restart", "systemd-resolved")
@@ -375,20 +413,19 @@ def apply(cfg):
         snapshot(cfg)
         lab, dev, up = cfg["LAB_CON"], cfg["LAB_IF"], cfg["UPLINK_CON"]
         run("systemctl", "stop", PROBE_TIMER)
+        run("systemctl", "stop", cfg["PROBE_UNIT"])
         run("nmcli", "connection", "modify", lab, *options(target(cfg)))
         reapply(dev, lab)
         time.sleep(int(cfg["SETTLE_SEC"]))
         default(cfg)
         netplan(cfg)
+        monitor(cfg)
+        run("systemctl", "enable", "--now", ROUTES_TIMER)
         run("nmcli", "connection", "modify", up, "connection.autoconnect", "no")
         if active(up):
             run("nmcli", "connection", "down", up)
         require(not active(up) and settings(up, "connection.autoconnect") == "no", "熱點仍啟用")
         resolved(cfg)
-        file = dropin(cfg)
-        file.parent.mkdir(exist_ok=True)
-        file.write_text(f"[Service]\nEnvironment=UPLINK_IF={dev}\n")
-        run("systemctl", "daemon-reload")
         run("systemctl", "start", cfg["PROBE_UNIT"])
         require(run("systemctl", "show", "-p", "ExecMainStatus", "--value", cfg["PROBE_UNIT"]) == "0", "監控 NG")
         SYSCTL.write_text("".join(key + "=0\n" for key in redirects(cfg)))

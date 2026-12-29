@@ -44,8 +44,14 @@ class Jump(unittest.TestCase):
         with patch.object(j, "run", return_value="reject"), patch.object(j, "default"), patch.object(j, "applied"):
             j.enable(self.cfg)
             self.assertTrue(j.os.access(j.DISPATCH, j.os.X_OK))
-            self.assertIn(self.cfg["LAB_MAC"], j.DISPATCH.read_text())
-            self.assertIn("restart", j.DISPATCH.read_text())
+            script = j.DISPATCH.read_text().replace("/sys/class/net", str(j.STATE)).replace("exec systemctl", "echo")
+            for dev, mac, event, restart in (("usb2", self.cfg["LAB_MAC"], "up", True),
+                                             ("usb2", self.cfg["LAB_MAC"], "down", False),
+                                             ("usb3", "02:00:00:00:00:02", "up", False)):
+                (j.STATE / dev).mkdir(exist_ok=True)
+                (j.STATE / dev / "address").write_text(mac)
+                output = j.subprocess.check_output(["sh", "-c", script, "_", dev, event], text=True)
+                self.assertEqual(output.strip(), "--no-block restart unit" if restart else "")
             j.strict_off()
             self.assertFalse(j.DISPATCH.exists())
 
