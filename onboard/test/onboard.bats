@@ -31,8 +31,9 @@ CLASS_jump_DOCKER=remove
 CLASS_jump_SHARED=none
 CONF
     rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+    setup_done
 }
-teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
+teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
