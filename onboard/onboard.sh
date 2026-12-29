@@ -93,6 +93,21 @@ load_config() {
     [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "--name 不合規則:${NAME:-<空白>}"
     [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
     case "$(cls DOCKER install)" in install|remove|skip) ;; *) die "CLASS_${CLASS}_DOCKER 只能是 install、remove、skip" ;; esac
+    check_wifi_group
+}
+
+check_wifi_group() {
+    local w e k g
+    w="$(cfg WIFI_GROUP lab-wifi)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
+    for k in "${!C[@]}"; do
+        [[ "$k" =~ ^CLASS_[a-z0-9]+_(ALLOW|SUDO)$ ]] || continue
+        IFS=',' read -ra _wg <<< "${C[$k]}"
+        for g in "${_wg[@]}"; do
+            g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
+            [ "${g,,}" != "${w,,}" ] || die "${k} 含 Wi-Fi 群組 ${w}。Wi-Fi 群組只給無線登入，不能放進主機登入或 sudo 的群組"
+            [ -z "$e" ] || [ "${g,,}" != "${e,,}" ] || die "${k} 含所有 LDAP 帳號都有的群組 ${e}(只在 Wi-Fi 群組的人也會有)。主機登入和 sudo 要用指定的群組"
+        done
+    done
 }
 
 cfg() { printf '%s' "${C[$1]:-${2:-}}"; }
@@ -164,7 +179,7 @@ step_cmd() {
                    CMD=(monitor/client/install-gpu-exporter.sh here)
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
-                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER install)" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER install)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
