@@ -33,3 +33,10 @@ all() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"STEP install-sssd-ldap"*"--host admin@192.0.2.21 "* ]]
 }
+
+@test "--host 項目中間有空白時停止,不會黏成另一個位址" {
+    run all "admin@192.0.2.2 1,node3"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"192.0.2.21"* ]]
+    [[ "$output" != *"STEP"* ]]
+}
