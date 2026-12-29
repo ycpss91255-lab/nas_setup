@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         if state.get("rate_limit", 0) > 0:
             state["rate_limit"] -= 1
             save(state)
-            return self.reply(429, {"object": "error", "code": "rate_limited"}, {"Retry-After": "0"})
+            return self.reply(429, {"object": "error", "code": "rate_limited"}, {"Retry-After": state.get("retry_after", "0")})
         ds = state["data_source"]
         if method == "GET" and self.path == f"/v1/data_sources/{ds}":
             return self.reply(200, {"object": "data_source", "id": ds, "properties": state["schema"]})

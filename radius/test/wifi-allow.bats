@@ -674,3 +674,42 @@ PY
     w add --file "$L" 02:00:00:00:00:02 b
     [ "$(stat -c %a "$L")" = 640 ]
 }
+
+@test "import-csv:CSV 有「Wi-Fi 白名單」欄時只收勾選的列;匯入結果是 0 台時停止" {
+    printf '名稱,MAC,使用者,Ethernet/Wi-Fi,Wi-Fi 白名單\na,02:00:00:00:00:01,member,Wi-Fi,Yes\nb,02:00:00:00:00:02,,Wi-Fi,No\nc,02:00:00:00:00:03,,Wi-Fi,\n' > "$T/wl.csv"
+    w import-csv --file "$L" --csv "$T/wl.csv"
+    [ "$(macs | tr '\n' ' ')" = "02-00-00-00-00-01 " ]
+    cp "$L" "$T/before"
+    printf '名稱,MAC,使用者,Ethernet/Wi-Fi,Wi-Fi 白名單\nb,02:00:00:00:00:02,,Wi-Fi,No\n' > "$T/none.csv"
+    run w import-csv --file "$L" --csv "$T/none.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"0 台"* ]]
+    cmp "$L" "$T/before"
+}
+
+@test "名單檔用 tab 分隔的行有空欄(連續 tab、開頭或結尾 tab)時停止;mode 行用 tab 分隔也讀得懂" {
+    for bad in '02-00-00-00-00-01\t\tusera\t-' '02-00-00-00-00-01\ta\tusera\t' '\t02-00-00-00-00-01\ta\t-\t-'; do
+        printf "mode enforce\\n$bad\\n" > "$L"
+        run w list --file "$L"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"第 2 行"* ]]
+        [[ "$output" == *"-"* ]]
+    done
+    printf 'mode\treport\n02-00-00-00-00-01\ta\t-\t-\n' > "$L"
+    run w list --file "$L"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"report"* ]]
+}
+
+@test "sync-to-notion:Retry-After 不是秒數(日期或負數)時照樣等一下再試" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    for ra in 'Wed, 21 Oct 2015 07:28:00 GMT' '-5'; do
+        python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s["rate_limit"]=1; s["retry_after"]=sys.argv[2]; json.dump(s, open(sys.argv[1],"w"), ensure_ascii=False)' "$T/notion.json" "$ra"
+        run w sync-to-notion
+        echo "$output"
+        [ "$status" -eq 0 ]
+        [[ "$output" != *"Traceback"* ]]
+    done
+}
