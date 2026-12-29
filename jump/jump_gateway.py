@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -155,7 +156,7 @@ def normalize(text):
 
 
 def protected(cfg):
-    result = {}
+    result = {str(UPLINK): hashlib.sha256(UPLINK.read_bytes()).hexdigest() if UPLINK.exists() else None}
     excluded = {"90-NM-" + settings(cfg[k], "connection.uuid") + ".yaml" for k in ("LAB_CON", "UPLINK_CON")}
     for file in NETPLAN.glob("*.yaml"):
         if file.name not in excluded and str(file) != cfg["CORP_NETPLAN"]:
@@ -220,26 +221,21 @@ def active(con):
 
 def monitor(cfg):
     dev = cfg["LAB_IF"]
-    saved = STATE / "uplink-defaults"
-    if saved.exists():
-        raw, count = re.subn(r"^UPLINK_IF=.*$", "UPLINK_IF=" + dev, saved.read_text(), flags=re.M)
-        require(count == 1, "監控介面設定不唯一")
-        tmp = UPLINK.with_suffix(".tmp")
-        shutil.copy2(saved, tmp)
-        tmp.write_text(raw)
-        tmp.replace(UPLINK)
-    else:
-        UPLINK.write_text(f"UPLINK_IF={dev}\n")
     file = dropin(cfg)
     file.parent.mkdir(exist_ok=True)
     file.write_text(f"[Service]\nEnvironment=UPLINK_IF={dev}\n")
     run("systemctl", "daemon-reload")
 
 
+def manage_if_installed(unit, *action):
+    if run("systemctl", "show", "-p", "LoadState", "--value", unit) != "not-found":
+        run("systemctl", *action, unit)
+
+
 def strict_off():
     DISPATCH.unlink(missing_ok=True)
     if UNIT.exists():
-        run("systemctl", "disable", "--now", UNIT.name)
+        manage_if_installed(UNIT.name, "disable", "--now")
         UNIT.unlink()
         run("systemctl", "daemon-reload")
     if "table inet lab_nohairpin" in run("nft", "list", "tables").splitlines():
@@ -278,7 +274,7 @@ WantedBy=multi-user.target
     run("systemctl", "daemon-reload")
     DISPATCH.write_text(f"""#!/bin/sh
 [ "$2" = up ] || exit 0
-[ "$(cat "/sys/class/net/$1/address")" = "{cfg['LAB_MAC'].lower()}" ] || exit 0
+[ "$(cat "/sys/class/net/$1/address" 2>/dev/null)" = "{cfg['LAB_MAC'].lower()}" ] || exit 0
 exec systemctl --no-block restart {UNIT.name}
 """)
     DISPATCH.chmod(0o755)
@@ -298,6 +294,29 @@ def profiles(cfg, fields, auto):
     require(settings(cfg["UPLINK_CON"], "connection.autoconnect") == auto, "熱點自動連線讀回不符")
 
 
+def restore_uplink(state):
+    saved = STATE / "uplink-defaults"
+    if saved.exists():
+        if UPLINK.exists() and UPLINK.read_bytes() == saved.read_bytes():
+            return
+        shutil.copy2(saved, UPLINK)
+    elif state.get("had_uplink") is False and UPLINK.exists():
+        UPLINK.unlink()
+    else:
+        return
+    run("systemctl", "restart", "lab-split.service")
+    run("nft", "list", "table", "inet", "lab_split")
+
+
+def route_keys(routes):
+    keys = []
+    for line in routes.splitlines():
+        fields = line.split()
+        keys.append(tuple(fields[fields.index(key) + 1] if key in fields else ""
+                          for key in ("via", "dev", "metric")))
+    return sorted(keys)
+
+
 def rollback(cfg):
     failures = []
 
@@ -307,23 +326,19 @@ def rollback(cfg):
         except Exception as exc:
             failures.append(str(exc))
 
-    attempt(run, "systemctl", "disable", "--now", ROUTES_TIMER)
-    attempt(run, "systemctl", "stop", "corp-routes.service")
+    attempt(manage_if_installed, ROUTES_TIMER, "disable", "--now")
+    attempt(manage_if_installed, "corp-routes.service", "stop")
     if STATE.exists():
         state = json.loads((STATE / "state").read_text())
         lab, up = cfg["LAB_CON"], cfg["UPLINK_CON"]
-        attempt(run, "systemctl", "stop", PROBE_TIMER)
+        attempt(manage_if_installed, PROBE_TIMER, "stop")
         attempt(lambda: (STATE / "applied").unlink(missing_ok=True))
         attempt(strict_off)
         attempt(run, "nmcli", "connection", "modify", lab, *options(state["fields"]))
         attempt(reapply, cfg["LAB_IF"], lab)
         attempt(netplan, cfg, True)
         attempt(run, "nmcli", "connection", "modify", up, "connection.autoconnect", state["auto"])
-        saved = STATE / "uplink-defaults"
-        if saved.exists():
-            attempt(shutil.copy2, saved, UPLINK)
-        elif state.get("had_uplink") is False:
-            attempt(UPLINK.unlink, True)
+        attempt(restore_uplink, state)
         for path in (RESOLVED, dropin(cfg), SYSCTL):
             attempt(lambda: path.unlink(missing_ok=True))
         attempt(run, "systemctl", "restart", "systemd-resolved")
@@ -342,9 +357,10 @@ def rollback(cfg):
                 waiting = True
         else:
             attempt(lambda: active(up) and run("nmcli", "connection", "down", up))
-        attempt(run, "systemctl", "start", PROBE_TIMER)
+        attempt(manage_if_installed, PROBE_TIMER, "start")
         if not waiting:
-            attempt(lambda: require(defaults() == state["defaults"], "預設路由還原不符"))
+            compare = route_keys if state["active"] else str
+            attempt(lambda: require(compare(defaults()) == compare(state["defaults"]), "預設路由還原不符"))
         else:
             attempt(lambda: require(not has_default(cfg), "切換路由仍存在"))
         require(not failures, "還原失敗 " + "、".join(failures))
@@ -393,7 +409,7 @@ def verify(cfg):
     require("Global: " + cfg["JUMP_DNS"] in dns and "Global: ~." in dns, "全域 DNS 不符")
     names(cfg)
     if STATE.exists():
-        require(protected(cfg) == json.loads((STATE / "state").read_text())["hashes"], "防火牆或 sshd 改變")
+        require(protected(cfg) == json.loads((STATE / "state").read_text())["hashes"], "受保護的設定檔、防火牆或 sshd 改變")
 
 
 def resolved(cfg):
@@ -461,6 +477,9 @@ def main():
             return confirm()
     devices = [p.parent.name for p in Path("/sys/class/net").glob("*/address")
                if p.read_text().strip().lower() == cfg["LAB_MAC"].lower()]
+    if args.action == "load" and not devices:
+        logging.warning("找不到實驗室介面，等待網卡上線後重載")
+        return
     require(len(devices) == 1 and re.fullmatch(r"[\w.-]+", devices[0]), "找不到唯一實驗室介面")
     cfg["LAB_IF"] = devices[0]
     if args.action == "load":
@@ -472,6 +491,7 @@ def main():
 
 
 if __name__ == "__main__":
+    logging.basicConfig(format="<4>%(message)s")
     os.umask(0o077)
     os.environ["LC_ALL"] = "C"
     try:
