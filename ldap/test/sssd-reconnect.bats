@@ -368,7 +368,7 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [[ "$(row h2)" == *"連不上"* ]]
 }
 
-@test "sssd-reconnect:sudo 密碼錯誤就停,不再拿去試後面的主機" {
+@test "sssd-reconnect:sudo 密碼錯誤就停,不再連後面的主機" {
     host h1 Online; host h2 Online
     printf '%s' 'other' > "$T/pw"
     run reconnect h1 h2
@@ -419,7 +419,9 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     sec="$(sed -n '/^# sssd-reconnect/,/^# /p' /repo/ldap/README.md | grep 'sudo 密碼')"
     [ -n "$sec" ]
     [[ "$sec" != *"共用"* ]]
+    [[ "$sec" != *"問一次"* ]]
     [[ "$output" != *"拿去試其他主機"* ]]
+    [[ "$output" != *"問一次"* ]]
 }
 
 @test "sssd-reconnect:終端機提示寫出登入帳號" {
