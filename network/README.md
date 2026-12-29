@@ -26,6 +26,7 @@
   - [改密碼](#改密碼)
   - [檢查能不能登入、看各埠狀態](#檢查能不能登入看各埠狀態)
   - [忘記密碼(RESET 鈕)](#忘記密碼reset-鈕)
+- [主機清單與 ssh 設定的一致性檢查](#主機清單與-ssh-設定的一致性檢查)
 - [測試](#測試)
 
 ## 路由器在網路中的角色
@@ -278,10 +279,34 @@ bash network/netgear-plus-passwd.sh check --host HOST [--pw-file FILE]
 3. 重開後密碼回到原廠預設(交換器底部標籤上的密碼),IP 改回 DHCP,VLAN 等其他設定也一起回到原廠。
 4. 用原廠密碼再跑一次 `change` 改掉。
 
+## 主機清單與 ssh 設定的一致性檢查
+
+批次工具(續租、部署)靠主機清單(一行「名稱 ssh 目標」)決定要處理哪些主機，再用這台電腦的 ssh 設定連過去。主機清單或 ssh 設定漏掉一台時，批次工具不會報錯，只會悄悄跳過那台。[`inventory-check.sh`](inventory-check.sh) 用來比對下面三份資料，對不上就報出來:
+
+- NAS DHCP 的保留，以及 NAS DNS 上對應的名稱
+- 主機清單
+- ssh 目標實際連到的 IP(`ssh -G` 拿 HostName,再查成 IP)
+
+```bash
+bash network/inventory-check.sh --hosts-list <主機清單> --nas-ssh <NAS 的 ssh 名稱> --ignore <不跑批次工具的設備,逗號分隔>
+```
+
+- 每台一行 `OK` 或 `NG`,`NG` 後面寫原因:NAS 有保留但主機清單沒有、主機清單有但 NAS 沒有保留、ssh 設定解析不到 IP、連到別的 IP 或解析到多個 IP、保留的 IP 在 DNS 沒有名稱、同一個 IP 保留兩次以上、同一個 DNS 名稱(含別名)對到多個保留 IP。
+- 結束碼:0 全部一致;1 有 `NG`;2 參數錯、主機清單格式錯(含同名兩筆)、讀不到主機清單或 NAS 的設定，dhcpd 設定的 host 區塊有問題(`fixed-address` 不是單一 IPv4、有兩個以上，或區塊沒有結尾 `}`)、找不到必要的工具(`ssh`、`getent`、`awk`、`python3` 等)或建不了暫存檔;比對時發生非預期錯誤也回 2,不會和「有 `NG`」混在一起。
+- dhcpd 設定只看 `host { ... }` 區塊裡的 `fixed-address`(單行區塊也可以),`#` 註解掉的不算。
+- DNS 的 hosts 檔接受 CRLF 換行、行內 `#` 註解，以及同一個 IP 有多個名稱(同行或多行);主機清單列了其中任一個名稱就算對上。名稱不分大小寫，不合法的網域名稱(例如 `a..b`)不算名稱。
+- 主機清單第一欄是不含 `.` 的短名稱，ssh 目標可以是「主機」或「帳號@主機」;格式錯誤時只報原檔的行號，不印出該行內容。
+- 讀不到 NAS 的設定時，錯誤訊息會附上 ssh 的錯誤原因(連線失敗或檔案不存在)。
+- 只讀：對 NAS 只用 `cat` 讀 dhcpd 設定與 DNS 的 hosts 檔，不改任何東西。設定檔路徑只接受 `/` 開頭、由英數字與 `. _ - /` 組成的路徑,`--nas-ssh` 不能以 `-` 開頭，不符合就不連 NAS。
+- 主機清單沒列、但 NAS 有保留的主機，預設直接用名稱當 ssh 目標去查;ssh 設定的 Host 名稱有共同前綴時，用 `--ssh-prefix <前綴>` 改成查 `<前綴>.<名稱>`。
+- 路由器、交換器這類有保留但不跑批次工具的設備，用 `--ignore` 排除(給同一個 IP 的任一個名稱都可以，該 IP 的名稱都一起排除，主機清單列的也一樣;但名稱同時也對到其他保留 IP 時不排除，照樣報撞名);排除的名稱也不做 ssh 設定解析。
+- 暫存檔在結束時刪除。
+- 加主機、跑批次工具之前都先跑一次。其他選項(設定檔路徑)看 `--help`。
+
 ## 測試
 
 ```bash
-test/run.sh network/test/netgear-plus-passwd.bats
+test/run.sh network/test/netgear-plus-passwd.bats network/test/inventory-check.bats
 ```
 
-測試在 docker 容器裡跑，用假的 `curl`([`test/fake-curl.py`](test/fake-curl.py))模擬交換器，不會連到真的交換器。
+測試在 docker 容器裡跑，用假的 `curl`([`test/fake-curl.py`](test/fake-curl.py))模擬交換器，不會連到真的交換器。一致性檢查用假的 `ssh`、`getent`([`test/fake-inventory-ssh.sh`](test/fake-inventory-ssh.sh)、[`test/fake-inventory-getent.sh`](test/fake-inventory-getent.sh))模擬 NAS 與 ssh 設定。
