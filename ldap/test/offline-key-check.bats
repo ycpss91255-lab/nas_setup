@@ -782,3 +782,32 @@ fail_ini_on() {
     [ "$status" -eq 0 ]
     [ ! -e "$STAMPS/alice" ]
 }
+
+@test "已有時間的人被移出可登入群組後再用公鑰嘗試，舊時間不變" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-wifi
+    key_online_at alice $((5 * D))
+    before="$(cat "$STAMPS/alice")"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ "$(cat "$STAMPS/alice")" = "$before" ]
+}
+
+@test "在 simple_deny_users 裡時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = alice')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_allow_users 有這個人、但在 simple_deny_groups 裡時不記時間(sssd 拒絕優先)" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_users = alice\nsimple_deny_groups = group-blocked')"
+    groups_of group-users group-blocked
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
