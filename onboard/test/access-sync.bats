@@ -807,3 +807,58 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -ne 0 ]
     [[ "$output" != *"committed=1"* ]]
 }
+
+@test "restore.sh:apply 後兩個檔都不存在時仍可還原" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    rm "$r/etc/sssd/sssd.conf"
+    printf '主機,允許登入,sudo\nhost-a,管理者,\n' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ ! -e "$r/etc/sudoers.d/90-ldap-groups" ]
+    d="$(ls -d "$r"/var/lib/onboard-access/2*)"
+    run env ACCESS_ROOT="$r" ACCESS_SYNC_FORCE=1 bash "$d/restore.sh"
+    [ "$status" -eq 0 ]
+    [ -e "$r/etc/sudoers.d/90-ldap-groups" ]
+}
+
+@test "check:90-ldap-groups 的 include 只列為 apply 會修正，不列手動;apply 後沒有偏差" {
+    mkhost host-a "group-admins" group-admins
+    echo '@include /etc/other-sudoers' >> "$T/hosts/host-a/etc/sudoers.d/90-ldap-groups"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [[ "$output" != *"要手動處理"* ]]
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+}
+
+@test "check:sssd.conf 是符號連結時列為手動，不預告自動修正" {
+    mkhost host-a "group-admins,group-users" group-admins
+    r="$T/hosts/host-a"
+    mv "$r/etc/sssd/sssd.conf" "$r/etc/sssd/real.conf"
+    ln -s real.conf "$r/etc/sssd/sssd.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"符號連結"* ]]
+    [[ "$output" != *"apply 會修正"* ]]
+}
+
+@test "check:@includedir 結尾斜線或雙引號也算有載入 sudoers.d" {
+    mkhost host-a "group-admins" group-admins
+    sed -i 's|^[@#]includedir .*|@includedir "/etc/sudoers.d/"|' "$T/hosts/host-a/etc/sudoers"
+    grep -q 'includedir "/etc/sudoers.d/"' "$T/hosts/host-a/etc/sudoers"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 0 ]
+}
+
+@test "check:角色對照檔的 SSHD_MATCH 寫小寫 match 或多個空白也能對上" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    mkdir -p "$r/etc/ssh/sshd_config.d"
+    printf 'Match Group group-gpu\n    PermitTTY no\n' > "$r/etc/ssh/sshd_config.d/60.conf"
+    { cat "$FX/roles.conf"; echo 'SSHD_MATCH:host-a=match   Group group-gpu'; } > "$T/r.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run bash "$S" check --csv "$T/a.csv" --roles "$T/r.conf" --sudo-pw-file "$T/pw"
+    [ "$status" -eq 0 ]
+}
