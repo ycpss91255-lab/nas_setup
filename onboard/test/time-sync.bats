@@ -7,8 +7,9 @@ setup() {
     rm -rf /etc/chrony /etc/systemd/timesyncd.conf.d /etc/systemd/timesyncd.conf
     stub systemctl
     stub timedatectl
+    setup_done
 }
-teardown() { rm -rf /etc/chrony /etc/systemd/timesyncd.conf.d /etc/systemd/timesyncd.conf; common_teardown; }
+teardown() { setup_ok || return 0; rm -rf /etc/chrony /etc/systemd/timesyncd.conf.d /etc/systemd/timesyncd.conf; common_teardown; }
 s() { bash /repo/onboard/time-sync.sh "$@"; }
 chrony_box() {
     mkdir -p /etc/chrony/sources.d

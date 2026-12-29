@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 
 setup() {
+    [ -f "${RADIUS_TEST_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡跑"
+    [ ! -e /out ] && [ ! -L /out ] || skip "/out 已經存在，不動它"
     T="$(mktemp -d)"
     OUT="$T/certs"
     export REAL_OPENSSL
@@ -38,10 +40,17 @@ EOF
     export FAIL_MV_DONE="$T/mv-failed"
     chmod +x "$T/bin/"*
     PATH="$T/bin:$PATH"
+    SETUP_DONE=1
 }
 
 teardown() {
-    rm -rf "$T" /out
+    [ "${SETUP_DONE:-}" = 1 ] || return 0
+    case "${T:-}" in
+        /tmp/tmp.*) ;;
+        *) return 0 ;;
+    esac
+    [ ! -L /out ] || case "$(readlink /out)" in "$T"/*) rm -f /out ;; esac
+    rm -rf "$T"
 }
 
 certs() { bash /repo/radius/make-certs.sh --out "$OUT" "$@"; }
@@ -130,4 +139,22 @@ state() { (cd "$OUT" && sha256sum ./*); }
 @test "私鑰只有自己能讀" {
     certs
     [ "$(stat -c %a "$OUT/ca.key" "$OUT/server.key" | sort -u)" = 600 ]
+}
+
+@test "setup 跳過時,teardown 不動真實位置的 /out" {
+    teardown
+    unset SETUP_DONE
+    mkdir -p /out
+    echo keep > /out/sentinel
+    outside="$(unset SETUP_DONE T; RADIUS_TEST_DOCKERENV=/nonexistent; skip() { echo "skip: $*"; exit 0; }; setup)" || true
+    (unset SETUP_DONE T; teardown) || true
+    existing="$(unset SETUP_DONE T; skip() { echo "skip: $*"; exit 0; }; setup)" || true
+    (unset SETUP_DONE T; teardown) || true
+    echo "$outside / $existing"
+    [ "$outside" = "skip: 只在測試容器裡跑" ]
+    [ "$existing" = "skip: /out 已經存在，不動它" ]
+    echo "/out: $(ls -A /out 2>&1 | tr '\n' ' ')"
+    [ "$(cat /out/sentinel)" = keep ]
+    [ "$(ls -A /out)" = sentinel ]
+    rm -rf /out
 }
