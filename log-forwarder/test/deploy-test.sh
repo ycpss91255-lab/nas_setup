@@ -32,8 +32,11 @@ while [ "\$1" = "-o" ]; do shift 2; done
 shift
 printf '%s\n' "\$*" >> "$WORK/ssh.log"
 [ -t 0 ] || [ ! -e "$WORK/stdin-check" ] || cat >/dev/null
-PATH="$WORK/bin:\$PATH" exec sh -c "\$*"
+c="\$*"
+[ ! -e "$WORK/state-uid" ] || c=\$(printf '%s' "\$c" | sed "s#stat -c %u state#cat $WORK/state-uid#g")
+PATH="$WORK/bin:\$PATH" exec sh -c "\$c"
 STUB
+echo 0 > "$WORK/state-uid"
 chmod +x "$WORK/bin/"* "$WORK/qpkg/bin/docker"
 
 FAILED=0
@@ -101,11 +104,15 @@ check "部署後目錄 755、設定檔 644、.env 600" "755 644 644 644 600" "$(
 
 chmod 777 "$WORK/nas/log-forwarder" "$WORK/nas/log-forwarder/compose.yaml" "$WORK/nas/log-forwarder/fluent-bit.yaml"
 chmod 666 "$WORK/nas/log-forwarder/.env"
+inode_before="$(stat -c %i "$WORK/nas/log-forwarder/compose.yaml" "$WORK/nas/log-forwarder/docker-meta.lua" | tr '\n' ' ')"
 out="$(deploy --dry-run)"
 check "dry-run 列出權限要修正" yes "$(grep -q '權限：要修正' <<<"$out" && echo yes || echo no)"
 check "dry-run 不改權限" "777 777 777 644 666" "$(modes)"
 out="$(deploy -y)"
 check "內容沒變但權限被放寬：修回來" "755 644 644 644 600" "$(modes)"
+read -r i1 i2 <<<"$inode_before"
+read -r j1 j2 <<<"$(stat -c %i "$WORK/nas/log-forwarder/compose.yaml" "$WORK/nas/log-forwarder/docker-meta.lua" | tr '\n' ' ')"
+check "內容沒變但權限被放寬：換成新檔(inode 不同)" yes "$([ "$i1" != "$j1" ] && [ "$i2" != "$j2" ] && echo yes || echo no)"
 check "內容沒變但權限被放寬：全部重新上傳(換新檔)並重建容器" "yes 2" "$(grep -q '要上傳的檔案:compose.yaml fluent-bit.yaml docker-meta.lua .env$' <<<"$out" && echo yes || echo no) $(ups)"
 check "內容沒變但權限被放寬：說明已修正" yes "$(grep -q '權限已修正' <<<"$out" && echo yes || echo no)"
 
@@ -182,7 +189,9 @@ check "容器沒在跑且權限被放寬：重新上傳後重建" "755 644 644 6
 
 chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
 echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+before_ups="$(ups)"
 out="$(deploy -y)"
+check "檔案有變且權限被放寬：重建一次且內容換回" "$((before_ups + 1)) yes" "$(ups) $(cmp -s ../fluent-bit.yaml "$WORK/nas/log-forwarder/fluent-bit.yaml" && echo yes || echo no)"
 check "檔案有變且權限被放寬：修權限並重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
 check "檔案有變且權限被放寬：權限已修正只印一次" 1 "$(grep -c '權限已修正' <<<"$out")"
 
@@ -193,7 +202,7 @@ done
 mkdir -p -m 755 "$WORK/nas/log-forwarder/state"
 echo junk > "$WORK/nas/log-forwarder/extra.sh"
 out="$(deploy -y 2>&1)"
-check "目錄裡有不認得的檔案時警告" yes "$(grep -q '不認得的檔案.*extra.sh' <<<"$out" && echo yes || echo no)"
+check "目錄裡有不認得的檔案時警告" yes "$(grep -q '不認得的檔案:extra.sh(' <<<"$out" && echo yes || echo no)"
 rm -f "$WORK/nas/log-forwarder/extra.sh"
 rmdir "$WORK/nas/log-forwarder/state"
 mkdir -p "$WORK/elsewhere"
@@ -323,7 +332,8 @@ mkdir -p "$WORK/outside/dirtarget"
 chmod 700 "$WORK/outside/dirtarget"
 rm -f "$WORK/nas/log-forwarder/compose.yaml"
 ln -s "$WORK/outside/dirtarget" "$WORK/nas/log-forwarder/compose.yaml"
-deploy -y >/dev/null 2>&1 || true
+rc=0; deploy -y >/dev/null 2>&1 || rc=$?
+check "正式檔是指向資料夾的符號連結：部署成功" 0 "$rc"
 check "正式檔是指向資料夾的符號連結：換成一般檔案，不動資料夾" "yes 700 0" "$([ -f "$WORK/nas/log-forwarder/compose.yaml" ] && [ ! -L "$WORK/nas/log-forwarder/compose.yaml" ] && echo yes || echo no) $(stat -c '%a' "$WORK/outside/dirtarget") $(ls -A "$WORK/outside/dirtarget" | wc -l)"
 
 echo keep > "$WORK/outside/marker-target"
@@ -331,33 +341,57 @@ deploy -y >/dev/null 2>&1 || true
 rm -f "$WORK/nas/log-forwarder/.redeploy-pending"
 ln -s "$WORK/outside/marker-target" "$WORK/nas/log-forwarder/.redeploy-pending"
 echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
-deploy -y >/dev/null 2>&1 || true
+before_ups="$(ups)"
+rc=0; deploy -y >/dev/null 2>&1 || rc=$?
+check "標記檔事先被放了符號連結：部署成功並重建" "0 $((before_ups + 1)) yes" "$rc $(ups) $(cmp -s ../fluent-bit.yaml "$WORK/nas/log-forwarder/fluent-bit.yaml" && echo yes || echo no)"
 check "標記檔事先被放了符號連結：不寫到連結目標" "keep" "$(cat "$WORK/outside/marker-target")"
 check "標記檔事先被放了符號連結：部署完成後標記檔不在" no "$([ -e "$WORK/nas/log-forwarder/.redeploy-pending" ] || [ -L "$WORK/nas/log-forwarder/.redeploy-pending" ] && echo yes || echo no)"
 
 cat > "$WORK/bin/qfail-ssh" <<STUB
 #!/bin/sh
 case "\$*" in
-    *"for f in"*"[ -O "*|*".redeploy-pending' ] ||"*) exit 255 ;;
+    *"for f in"*"[ -O "*) exit 255 ;;
 esac
 exec "$WORK/bin/fake-ssh" "\$@"
 STUB
 chmod +x "$WORK/bin/qfail-ssh"
 rc=0; err="$(SSH="$WORK/bin/qfail-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1 >/dev/null)" || rc=$?
-check "擁有者或標記檔查詢失敗時部署失敗" 1 "$rc"
+check "擁有者查詢失敗時部署失敗" 1 "$rc"
+cat > "$WORK/bin/mfail-ssh" <<'STUB'
+#!/bin/sh
+case "$*" in
+    *".redeploy-pending' ] ||"*) exit 255 ;;
+esac
+exec "$STUB_BIN/fake-ssh" "$@"
+STUB
+chmod +x "$WORK/bin/mfail-ssh"
+export STUB_BIN="$WORK/bin"
+check "標記檔查詢失敗時部署失敗" 1 "$(SSH="$WORK/bin/mfail-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null 2>&1; echo $?)"
 
 cat > "$WORK/bin/notmine-ssh" <<STUB
 #!/bin/sh
 while [ "\$1" = "-o" ]; do shift 2; done
 [ "\$1" = "nas" ] || exit 255
 shift
-c=\$(printf '%s' "\$*" | sed 's/\[ -O /[ ! -O /g')
+c=\$(printf '%s' "\$*" | sed 's/\[ -O "\$f"/[ ! -O "\$f"/g')
 PATH="$WORK/bin:\$PATH" exec sh -c "\$c"
 STUB
 chmod +x "$WORK/bin/notmine-ssh"
 out="$(SSH="$WORK/bin/notmine-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" --dry-run 2>&1)" || true
 check "擁有者檢查實際執行：不是自己的檔都列入重傳" yes "$(grep -q '要上傳的檔案:compose.yaml fluent-bit.yaml docker-meta.lua .env$' <<<"$out" && echo yes || echo no)"
-check "目錄不是 SSH 帳號擁有時部署失敗" 1 "$(SSH="$WORK/bin/notmine-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null 2>&1; echo $?)"
+cat > "$WORK/bin/dirnotmine-ssh" <<'STUB'
+#!/bin/sh
+while [ "$1" = "-o" ]; do shift 2; done
+[ "$1" = "nas" ] || exit 255
+shift
+c=$(printf '%s' "$*" | sed 's/\[ -O \. \]/[ ! -O . ]/g')
+PATH="$STUB_BIN:$PATH" exec sh -c "$c"
+STUB
+chmod +x "$WORK/bin/dirnotmine-ssh"
+export STUB_BIN="$WORK/bin"
+rc=0; err="$(SSH="$WORK/bin/dirnotmine-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" --dry-run 2>&1 >/dev/null)" || rc=$?
+check "目錄不是 SSH 帳號擁有時 dry-run 也失敗" "1 yes" "$rc $(grep -q '擁有' <<<"$err" && echo yes || echo no)"
+check "目錄不是 SSH 帳號擁有、其他都正確時也失敗(不提前說不需要變更)" 1 "$(SSH="$WORK/bin/dirnotmine-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null 2>&1; echo $?)"
 
 mkdir -p "$WORK/nas/log-forwarder/state"
 chmod 777 "$WORK/nas/log-forwarder/state"
@@ -365,7 +399,64 @@ rc=0; err="$(deploy -y 2>&1 >/dev/null)" || rc=$?
 check "state 其他人可寫時部署失敗" "1 yes" "$rc $(grep -q 'state' <<<"$err" && echo yes || echo no)"
 chmod 755 "$WORK/nas/log-forwarder/state"
 deploy -y >/dev/null 2>&1
-check "state 是自己或 root 擁有且不可被別人寫時照常部署" 0 "$(deploy -y >/dev/null 2>&1; echo $?)"
+echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+before_ups="$(ups)"
+rc=0; deploy -y >/dev/null 2>&1 || rc=$?
+check "state 是 root 擁有且不可被別人寫時照常部署(有變更也重建)" "0 $((before_ups + 1))" "$rc $(ups)"
+echo 1234 > "$WORK/state-uid"
+rc=0; err="$(deploy -y 2>&1 >/dev/null)" || rc=$?
+check "state 擁有者不是 root 時部署失敗" "1 yes" "$rc $(grep -q 'state' <<<"$err" && echo yes || echo no)"
+echo 0 > "$WORK/state-uid"
+chmod 555 "$WORK/nas/log-forwarder/state"
+check "state 擁有者自己不能寫時部署失敗" 1 "$(deploy -y >/dev/null 2>&1; echo $?)"
+chmod 755 "$WORK/nas/log-forwarder/state"
+
+chmod 2775 "$WORK/nas/log-forwarder"
+deploy -y >/dev/null 2>&1 || true
+check "目錄有 setgid 時也修成 755" "755 644 644 644 600" "$(modes)"
+
+rm -f "$WORK/nas/log-forwarder/docker-meta.lua"
+mkfifo "$WORK/nas/log-forwarder/docker-meta.lua"
+rc=0; SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" timeout 60 bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null 2>&1 || rc=$?
+check "正式檔是 FIFO 時不卡住、換成一般檔案" "0 yes" "$rc $([ -f "$WORK/nas/log-forwarder/docker-meta.lua" ] && [ ! -p "$WORK/nas/log-forwarder/docker-meta.lua" ] && echo yes || echo no)"
+[ ! -p "$WORK/nas/log-forwarder/docker-meta.lua" ] || { rm -f "$WORK/nas/log-forwarder/docker-meta.lua"; cp ../docker-meta.lua "$WORK/nas/log-forwarder/docker-meta.lua"; }
+
+chmod 775 "$WORK/nas/log-forwarder/state"
+check "state 群組可寫時部署失敗" 1 "$(deploy -y >/dev/null 2>&1; echo $?)"
+chmod 755 "$WORK/nas/log-forwarder/state"
+deploy -y >/dev/null 2>&1 || true
+
+rm -f "$WORK/nas/log-forwarder/.env"
+mkdir "$WORK/nas/log-forwarder/.env"
+rc=0; deploy -y >/dev/null 2>&1 || rc=$?
+check "正式檔位置是資料夾時部署失敗" "1 yes" "$rc $([ -d "$WORK/nas/log-forwarder/.env" ] && echo yes || echo no)"
+rmdir "$WORK/nas/log-forwarder/.env"
+deploy -y >/dev/null 2>&1 || true
+
+mkdir -p "$WORK/nas/realdir"
+cp -a "$WORK/nas/log-forwarder/." "$WORK/nas/realdir/"
+ln -s "$WORK/nas/realdir" "$WORK/nas/linkdir"
+check "部署目錄是符號連結時失敗" 1 "$(SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/linkdir" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" --dry-run >/dev/null 2>&1; echo $?)"
+
+mkdir -p "$WORK/mvrec-bin"
+cat > "$WORK/mvrec-bin/mv" <<STUB
+#!/bin/sh
+stat -c '%a' "\$1" >> "$WORK/newmodes"
+exec $(command -v mv) "\$@"
+STUB
+chmod +x "$WORK/mvrec-bin/mv"
+cat > "$WORK/bin/mvrec-ssh" <<STUB
+#!/bin/sh
+while [ "\$1" = "-o" ]; do shift 2; done
+[ "\$1" = "nas" ] || exit 255
+shift
+PATH="$WORK/mvrec-bin:$WORK/bin:\$PATH" exec sh -c "\$*"
+STUB
+chmod +x "$WORK/bin/mvrec-ssh"
+: > "$WORK/newmodes"
+chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
+SSH="$WORK/bin/mvrec-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null 2>&1 || true
+check "上傳暫存檔建立時就是 600" "4 600" "$(wc -l < "$WORK/newmodes") $(sort -u "$WORK/newmodes" | tr '\n' ' ' | sed 's/ $//')"
 
 cat > "$WORK/bin/noacl-ssh" <<STUB
 #!/bin/sh
@@ -381,6 +472,9 @@ chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
 out="$(SSH="$WORK/bin/noacl-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
 check "NAS 沒有 ACL 工具且權限被放寬時也警告" yes "$(grep -q '沒有 getfacl/setfacl' <<<"$out" && echo yes || echo no)"
 check "NAS 沒有 ACL 工具時仍修權限位元" "755 644 644 644 600" "$(modes)"
+before_ups="$(ups)"
+out="$(SSH="$WORK/bin/noacl-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
+check "NAS 沒有 ACL 工具、修好後重跑不變動" "yes $before_ups" "$(grep -q '不需要變更' <<<"$out" && echo yes || echo no) $(ups)"
 
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
