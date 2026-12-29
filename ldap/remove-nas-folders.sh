@@ -15,7 +15,7 @@
 # 會做的事:
 #   - 停用登入時建立資料夾與連結的 PAM 設定
 #   - 卸載 /mnt/nas/ 底下的資料夾,從 /etc/fstab 拿掉
-#   - 刪除 /home 底下指向 /mnt/nas/ 的連結(只刪連結本身),包括改過對應後留下的舊連結
+#   - 刪除 /home 底下指向 /mnt/nas/ 的連結(只刪連結本身,含 --remove-shared 拿掉的舊連結)
 # 有程式正在使用 /mnt/nas/ 時停止,不強制卸載,也不改任何設定;關閉程式後重跑。
 # 不會做的事:刪除 NAS 上的任何資料、移除 nfs-common。
 #
@@ -104,13 +104,12 @@ remove_here() {
     # links in homes that point into the mounts (only the link itself)
     if [ -f "$CONF" ]; then
         while read -r kind f r; do
-            case "$kind" in personal|shared) ;; retired) r="$f"; f="" ;; *) continue ;; esac
-            [ -n "$r" ] || continue
+            case "$kind" in personal|shared|link) ;; retired) r="$f"; f="" ;; *) continue ;; esac
             for d in /home/*/; do
                 d="${d%/}"
                 [ -L "$d/$r" ] || continue
                 t="$(readlink "$d/$r")"
-                if [ "$t" = "$MNT_BASE/$f" ] || [[ "$t" == "$MNT_BASE/${f:+$f/}"* ]]; then
+                if { [ -z "$f" ] && [[ "$t" == "$MNT_BASE/"* ]]; } || [ "$t" = "$MNT_BASE/$f" ] || [[ "$t" == "$MNT_BASE/$f/"* ]]; then
                     rm -f "$d/$r" && log "刪除連結 $d/$r"
                 fi
             done
@@ -211,7 +210,7 @@ ask_hosts() {
 }
 
 precheck() {
-    local i="$1"
+    local i="$1" rc=0
     REASON=""
     r_open "$i" || { REASON="SSH 密碼登入失敗"; return 1; }
     if [ "$(r_ssh "$i" 'id -u' 2>/dev/null)" = "0" ]; then
@@ -219,8 +218,19 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    r_ssh "$i" "[ -f '$CONF' ] || [ -f '$PAM_PROFILE' ] || grep -qxF '$FSTAB_BEGIN' '$FSTAB'" >/dev/null 2>&1 \
-        || { REASON="沒有安裝過,不需要移除"; return 1; }
+    local out="" cmd
+    cmd="sh -c $(printf '%q' "if [ -f '$CONF' ] || [ -f '$PAM_PROFILE' ] || grep -qxF '$FSTAB_BEGIN' '$FSTAB'; then echo installed; else r=\$?; [ \$r -ne 1 ] || echo absent; fi")"
+    if [ "${T_ROOT[$i]}" -eq 1 ]; then
+        out="$(r_ssh "$i" "$cmd" 2>/dev/null)" || rc=$?
+    else
+        out="$(r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" 2>/dev/null)" || rc=$?
+    fi
+    [ "$rc" -ne 255 ] || { REASON="SSH 連線中斷"; return 1; }
+    case "$out" in
+        installed) return 0 ;;
+        absent) return 2 ;;
+        *) REASON="無法確認有沒有安裝過(連線、sudo 或檢查指令失敗)"; return 1 ;;
+    esac
 }
 
 run_on() {
@@ -248,16 +258,25 @@ remote_main() {
 
     ask_hosts
 
-    local i ok=() bad=() results=() names=()
+    local i rc ok=() bad=() fine=() results=() names=() failed=0
     echo
     for i in "${!T_HOST[@]}"; do
         log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        rc=0; precheck "$i" || rc=$?
+        case "$rc" in
+            0) ok+=("$i") ;;
+            2) fine+=("${T_SHOW[$i]}") ;;
+            *) bad+=("${T_SHOW[$i]}:$REASON") ;;
+        esac
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
+    for i in "${fine[@]}"; do echo "  不用移除  $i(沒有安裝過)"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
-    [ ${#ok[@]} -gt 0 ] || die "沒有需要移除的機器,沒有修改任何東西"
+    if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#bad[@]} -eq 0 ] && { log "都不需要移除"; exit 0; }
+        die "沒有可以移除的機器,沒有修改任何東西"
+    fi
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
     cat <<EOF
@@ -275,11 +294,12 @@ EOF
 
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
-        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
+        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
     done
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
 main() {
