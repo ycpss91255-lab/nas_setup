@@ -7,6 +7,7 @@ case "${!#}" in
     'cat /etc/dhcp/dhcpd_eth0.conf') cat "$T/dhcpd_eth0.conf" ;;
     'ip route'|'ip route show table 20002') echo 'default via 192.0.2.1 dev eth0' ;;
     'ip rule') echo 'from 192.0.2.2 lookup 20002' ;;
-    'pidof dhcpd') [ ! -e "$T/down" ] && echo 123 ;;
+    'cat /var/lib/dhcpd/eth0.pid') echo 123 ;;
+    'cat /proc/123/cmdline') [ ! -e "$T/down" ] && echo '/usr/sbin/dhcpd -cf /etc/dhcp/dhcpd_eth0.conf' ;;
     *) exit 2 ;;
 esac

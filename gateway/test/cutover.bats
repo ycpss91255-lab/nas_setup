@@ -15,6 +15,7 @@ NAS_WEB=http://127.0.0.1:$(cat port)
 NAS_USER=owner
 NAS_PW_FILE=$T/pw
 DHCP_IF=eth0
+WAIT_SECONDS=1
 BACKUP_DIR=$T/backups
 CFG
     fixture
@@ -92,7 +93,7 @@ invoke() {
         dhcp_mask:"255.255.255.0",dhcp_DNS:"192.0.2.2,192.0.2.3",dhcp_leaseTime:7200,
         dhcp_DNSsuffix:"example.net",dhcp_bootFile:"boot"}}' put
     [ "$(stat -c %a backups/*-prepare)" = 700 ]
-    [ "$(find backups -type f -perm 600 | wc -l)" = 6 ]
+    [ "$(find backups -type f -perm 600 | wc -l)" = 8 ]
     grep -q 86400 backups/*/nm_dhcpd.conf
 }
 
@@ -137,4 +138,15 @@ invoke() {
     invoke prepare
     [ "$status" != 0 ]
     [ ! -e calls ]
+}
+
+@test "審查回歸測試" {
+    PYTHONPATH="$BATS_TEST_DIRNAME/.." python3 "$BATS_TEST_DIRNAME/review.py"
+}
+
+@test "還原租期重新讀回並檢查程序" {
+    invoke restore-lease --seconds 7200
+    [ "$status" = 0 ]
+    grep -q 7200 nm_dhcpd.conf
+    [ "$(grep -c /proc/123/cmdline ssh.log)" = 2 ]
 }
