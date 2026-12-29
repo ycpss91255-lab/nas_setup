@@ -369,7 +369,7 @@ for p in state["pages"]:
 PY
 }
 
-writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
+writes() { [ -f "$T/notion.log" ] || { echo 0; return; }; grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
 
 @test "sync-to-notion:NAS 的名單同步到 Notion,勾選「Wi-Fi 白名單」,只改名稱、類別、MAC、使用者" {
     fake_nas
