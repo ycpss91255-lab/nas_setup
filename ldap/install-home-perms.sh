@@ -10,14 +10,15 @@ usage() {
   sudo bash install-home-perms.sh remove
 
 install  寫入 /etc/nas-home-perms.conf、登入時執行的 /usr/local/sbin/nas-home-perms,
-         和 PAM 設定 nas-home-perms(pam_mkhomedir umask=0077 建家目錄，接著改群組和權限)。
-         之後新建的家目錄一建立就是 0750、管理員群組。
-apply    把現有的家目錄改成同樣的設定(用 install 存的群組)。
+         和 PAM 設定 nas-home-perms(pam_mkhomedir umask=0077 建家目錄，接著改群組和權限),
+         再把現有的家目錄一起改。之後新建的家目錄一建立就是 0750、管理員群組。
+apply    只改現有的家目錄(用 install 存的群組);有改不成功的結束碼 1。
 remove   拿掉 PAM 設定與登入程式。已經改過的家目錄不還原。
 
 只處理：不在 /etc/passwd、getent 查得到的帳號，家目錄是 /home/<一層>、是資料夾不是連結、
-擁有者是本人、不在 NFS 上，而且群組還是帳號的主要群組(沒改過)。
-已經改過、或使用者自己換過群組的家目錄不動。管理員群組查不到時不改，下次登入再試。
+擁有者是本人、不在 NFS 上，而且群組還是帳號的主要群組(沒改過)。家目錄那一層額外的 ACL 會拿掉。
+已經改過、或使用者自己換過群組的家目錄不動；主要群組就是管理員群組的帳號也不動。
+管理員群組查不到時不改，登入照常，下次登入再試。
 EOF
 }
 die() { echo "錯誤:$*" >&2; exit 1; }
@@ -34,20 +35,27 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/nas-home-perms.conf
 say() { logger -t nas-home-perms -- "$*" 2>/dev/null || true; }
 fix_one() {
-    local u="$1" ent uid pgid home grp agid
+    local u="$1" ent uid pgid home grp agid fs extra
     case "$u" in ""|*[!A-Za-z0-9._@-]*) return 0 ;; esac
-    grep -q "^${u}:" /etc/passwd && return 0
+    cut -d: -f1 /etc/passwd | grep -qxF -- "$u" && return 0
     ent="$(getent passwd "$u")" || return 0
     IFS=: read -r _ _ uid pgid _ home _ <<<"$ent"
     case "$home" in /home/*/*|/home/.*) return 0 ;; /home/?*) ;; *) return 0 ;; esac
     [ -d "$home" ] && [ ! -L "$home" ] || return 0
     [ "$(stat -c %u "$home")" = "$uid" ] || return 0
-    case "$(stat -f -c %T "$home")" in nfs*|autofs|cifs|smb*|fuse*) return 0 ;; esac
+    fs="$(stat -f -c %T "$home")" || return 0
+    case "$fs" in ""|nfs*|autofs|cifs|smb*|fuse*) return 0 ;; esac
     [ "$(stat -c %g "$home")" = "$pgid" ] || return 0
-    grp="$(sed -n '1{s/^[[:space:]]*//;s/[[:space:]]*$//;p}' "$CONF" 2>/dev/null)"
+    grp="$(head -n1 "$CONF" 2>/dev/null)"
     [ -n "$grp" ] || return 0
     agid="$(getent group "$grp" | cut -d: -f3)"
-    [ -n "$agid" ] || { say "$u: 查不到管理員群組 $grp,$home 先不改"; return 0; }
+    [ -n "$agid" ] || { say "$u: 查不到管理員群組 $grp,$home 先不改"; return 1; }
+    [ "$agid" != "$pgid" ] || return 0
+    chmod 0700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
+    if command -v getfacl >/dev/null 2>&1; then
+        extra="$(getfacl -cpn "$home" 2>/dev/null | sed -n -E 's/^((user|group):[0-9]+):.*/\1/p' | paste -sd, -)"
+        [ -z "$extra" ] || setfacl -x "$extra" "$home" || { say "$u: $home 拿掉額外的 ACL 失敗"; return 1; }
+    fi
     if chgrp -h "$agid" "$home" && chmod 0750 "$home"; then
         say "$u: $home 改成群組 $grp、0750"
         echo "$home"
@@ -108,7 +116,8 @@ case "$cmd" in
         printf '%s\n' "$GROUP" > "$CONF.new"; chmod 644 "$CONF.new"; mv -f "$CONF.new" "$CONF"
         write_hook
         write_pam
-        echo "==> 新建的家目錄：群組 $GROUP、0750。現有的家目錄用 apply 改"
+        echo "==> 新建的家目錄：群組 $GROUP、0750。現有的家目錄："
+        "$HOOK" --all || echo "警告:有家目錄沒改成功(管理員群組查得到嗎?),修好後執行 apply" >&2
         ;;
     apply)
         [ $# -eq 0 ] || { usage >&2; exit 2; }

@@ -34,7 +34,7 @@ usage() {
 
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。

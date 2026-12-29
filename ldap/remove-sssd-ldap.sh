@@ -15,6 +15,7 @@
 # 會做的事:
 #   - 停用 sssd
 #   - 從 /etc/nsswitch.conf 拿掉安裝時加的 sss(安裝前就有的、其他行都不動)
+#   - 拿掉 install-home-perms.sh 的 PAM 設定(有裝才拿)
 #   - 停用 PAM mkhomedir(只有當初是安裝腳本啟用的才停)
 #   - 停用並刪除 SSH 公鑰的離線期限檢查
 #   - 刪除 /etc/sudoers.d/90-ldap-groups
@@ -120,6 +121,14 @@ remove_here() {
 
     log "刪除 $SUDOERS_FILE"
     rm -f "$SUDOERS_FILE"
+
+    if [ -f /usr/share/pam-configs/nas-home-perms ]; then
+        log "拿掉 nas-home-perms(install-home-perms.sh)的 PAM 設定"
+        DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true
+        ! grep -q nas-home-perms /etc/pam.d/common-session \
+            || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
+        rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
+    fi
 
     if [ -f "$STATE_FILE" ] && grep -q "mkhomedir_enabled_by_us=1" "$STATE_FILE"; then
         log "停用 PAM mkhomedir(當初是安裝腳本啟用的)"

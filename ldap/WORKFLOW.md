@@ -252,7 +252,7 @@ bash ../monitor/client/remove-node-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>   
 bash ../syslog/remove-syslog.sh --host <LOCAL_ADMIN>@<HOST_IP>                      # 停止送紀錄到 NAS
 bash ../desktop/remove-desktop-fixes.sh --host <LOCAL_ADMIN>@<HOST_IP>              # 桌面紀錄雜訊修正(有裝才要)
 bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>                           # ~/nas-home、~/nas-lab-share、~/nas-public-share
-bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>                             # LDAP 登入，最後做
+bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>                             # LDAP 登入(連同家目錄權限的 PAM 設定),最後做
 ```
 
 不再使用這台的話，再到其他地方拿掉它:
