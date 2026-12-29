@@ -3,7 +3,7 @@
 B=/repo/radius/client/build-kit.sh
 CA=/repo/radius/client/test/fixtures/test-ca.pem
 
-setup() { T="$(mktemp -d)"; }
+setup() { T="$(mktemp -d)"; export HOME="$T/home"; }
 teardown() { rm -rf "$T"; }
 fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 

@@ -11,15 +11,21 @@ setup_file() {
 
 setup() {
     T="$(mktemp -d)"
-    mkdir -p "$T/a" "$T/b" "$T/bin"
-    export T
+    mkdir -p "$T/a" "$T/b" "$T/bin" "$T/home" "$T/remote-bin"
+    export T HOME="$T/home"
     cat > "$T/bin/ssh" <<'SH'
 #!/bin/bash
+[ "$1" = -- ] && shift
 printf '%s\n' "$1" >> "$T/ssh-hosts"
 shift
-exec bash -c "$*"
+PATH="$T/remote-bin:$PATH" exec sh -c "$*"
 SH
-    chmod +x "$T/bin/ssh"
+    cat > "$T/remote-bin/sha256sum" <<'SH'
+#!/bin/sh
+for a in "$@"; do case "$a" in --quiet) echo "sha256sum: unrecognized option '--quiet'" >&2; exit 1 ;; esac; done
+exec /usr/bin/sha256sum "$@"
+SH
+    chmod +x "$T/bin/ssh" "$T/remote-bin/sha256sum"
 }
 teardown() { rm -rf "$T"; }
 
@@ -67,12 +73,12 @@ teardown() { rm -rf "$T"; }
 
 @test "主機:路徑 用 ssh 發佈，路徑可以有中文和空白" {
     mkdir -p "$T/共用 資源"
-    echo old > "$T/共用 資源/SHA256SUMS"
+    echo old > "$T/共用 資源/wifi-ca.pem"
     PATH="$T/bin:$PATH" run bash "$P" "$KIT" "nas-host:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -qx nas-host "$T/ssh-hosts"
     (cd "$T/共用 資源" && sha256sum -c --quiet SHA256SUMS)
-    ls "$T/共用 資源"/SHA256SUMS.bak-* >/dev/null
+    ls "$T/共用 資源"/wifi-ca.pem.bak-* >/dev/null
 }
 
 @test "--config 的 PUBLISH 列出發佈位置,OUT 是成品" {
@@ -80,4 +86,57 @@ teardown() { rm -rf "$T"; }
     run bash "$P" --config "$T/kit.conf"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -s "$T/a/SHA256SUMS" ] && [ -s "$T/b/SHA256SUMS" ]
+}
+
+@test "內容相同的檔案不重寫,SHA256SUMS 不留備份" {
+    bash "$P" "$KIT" "$T/a" >/dev/null
+    touch -d '2000-01-01' "$T/a/wifi-ca.pem"
+    echo old > "$T/a/SHA256SUMS"
+    run bash "$P" "$KIT" "$T/a"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %Y "$T/a/wifi-ca.pem")" = "$(date -d 2000-01-01 +%s)" ]
+    ! ls "$T"/a/SHA256SUMS.bak-* 2>/dev/null
+}
+
+@test "已經有同名的備份時不覆蓋" {
+    echo old > "$T/a/wifi-setup-linux.sh"
+    ts="$(date +%Y%m%d-%H%M)"
+    for s in 00 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59; do
+        echo keep > "$T/a/wifi-setup-linux.sh.bak-$ts$s"
+    done
+    run bash "$P" "$KIT" "$T/a"
+    [ "$status" -eq 0 ]
+    [ "$(grep -lx keep "$T"/a/wifi-setup-linux.sh.bak-* | wc -l)" -eq 60 ]
+    grep -lx old "$T"/a/wifi-setup-linux.sh.bak-* >/dev/null
+}
+
+@test "目的地的檔案是符號連結時停止，不寫到別的地方" {
+    echo secret > "$T/other"
+    ln -s "$T/other" "$T/a/wifi-ca.pem"
+    run bash "$P" "$KIT" "$T/a"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/other")" = secret ]
+}
+
+@test "主機名稱不能是 - 開頭(ssh 選項)" {
+    PATH="$T/bin:$PATH" run bash "$P" "$KIT" "-oProxyCommand=x:$T/a"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/ssh-hosts" ]
+}
+
+@test "發佈後檔案大家都讀得到" {
+    (umask 077; bash "$P" "$KIT" "$T/a" >/dev/null)
+    for f in "$T"/a/*; do [ "$(( 0$(stat -c %a "$f") & 044 ))" -eq 36 ] || { stat -c '%a %n' "$f"; false; }; done
+}
+
+@test "有說明副本、中文檔名的成品也能發佈到遠端" {
+    t="$(grep -oE '([0-9A-F]{2}:){31}[0-9A-F]{2}' /repo/radius/CONNECT.md | head -n1)"
+    s1="$(grep -oE '`[0-9A-F]{40}`' /repo/radius/CONNECT.md | head -n1 | tr -d '`')"
+    sed -e "s/$t/$(openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//')/g" \
+        -e "s/$s1/$(openssl x509 -in "$CA" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')/g" /repo/radius/CONNECT.md > "$T/g.md"
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/g.md" >/dev/null
+    mkdir -p "$T/共用 資源"
+    PATH="$T/bin:$PATH" run bash "$P" "$T/kit" "nas:$T/共用 資源"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -s "$T/共用 資源/連線說明.md" ]
 }

@@ -4,7 +4,7 @@ B=/repo/radius/client/build-kit.sh
 CA=/repo/radius/client/test/fixtures/test-ca.pem
 GUIDE=/repo/radius/CONNECT.md
 
-setup() { T="$(mktemp -d)"; }
+setup() { T="$(mktemp -d)"; export HOME="$T/home"; mkdir -p "$HOME"; }
 teardown() { rm -rf "$T"; }
 fp() { openssl x509 -in "$CA" -noout -fingerprint "-$1" | sed 's/.*=//'; }
 
@@ -99,7 +99,7 @@ CONF
     mkdir -p "$T/home/c"
     cp "$CA" "$T/home/c/ca.pem"
     printf 'SSID=Other\nCA=~/c/ca.pem\nOUT=~/kit\n' > "$T/home/c/kit.conf"
-    HOME="$T/home" run bash "$B" --config "$T/home/c/kit.conf" --ssid LabWiFi
+    run bash "$B" --config "$T/home/c/kit.conf" --ssid LabWiFi
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -s "$T/home/kit/LabWiFi.mobileconfig" ]
 }
@@ -107,7 +107,7 @@ CONF
 @test "沒給 --config 時讀 ~/.config/lab-wifi/kit.conf" {
     mkdir -p "$T/home/.config/lab-wifi"
     printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\n' "$CA" "$T/kit" > "$T/home/.config/lab-wifi/kit.conf"
-    HOME="$T/home" run bash "$B"
+    run bash "$B"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -s "$T/kit/LabWiFi.mobileconfig" ]
 }
@@ -120,4 +120,62 @@ CONF
 
 @test "kit-conf.sh、fill-guide.py 沒有註解" {
     ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' /repo/radius/client/kit-conf.sh /repo/radius/client/fill-guide.py
+}
+
+@test "說明裡少了要替換的段落(改版)時停止" {
+    test_guide
+    grep -v "ssid 'YOUR_SSID'" "$T/guide.md" > "$T/g2.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/g2.md"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *fill-guide.py* ]]
+    [ ! -e "$T/kit" ]
+}
+
+@test "說明裡沒有 CA 指紋時停止(可能給錯檔案)" {
+    test_guide
+    sed -E 's/([0-9A-F]{2}:){31}[0-9A-F]{2}//g' "$T/guide.md" > "$T/g2.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/g2.md"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/kit" ]
+}
+
+@test "GUIDE=repo 用 repo 裡的 CONNECT.md" {
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide repo
+    [ "$status" -ne 0 ]
+    [[ "$output" == *指紋* ]]
+    [[ "$output" != *找不到說明檔* ]]
+}
+
+@test "--guide-name 不能有空白、萬用字元、- 開頭" {
+    test_guide
+    for n in 'a b.md' 'a*.md' '-x.md' '.x.md' 'a:b.md' 'a\b.md'; do
+        run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide.md" --guide-name "$n"
+        [ "$status" -ne 0 ] || { echo "沒擋:$n"; false; }
+    done
+}
+
+@test "設定檔的值是空的時停止" {
+    for k in OUT CA PUBLISH SSID; do
+        printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\n%s=\n' "$CA" "$T/kit" "$k" > "$T/kit.conf"
+        run bash "$B" --config "$T/kit.conf"
+        [ "$status" -ne 0 ] || { echo "沒擋:$k"; false; }
+    done
+}
+
+@test "CA_SHA256 可以直接貼 openssl 的整行輸出，前後空白也可以" {
+    printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\nCA_SHA256= sha256 Fingerprint=%s \n' "$CA" "$T/kit" "$(fp sha256)" > "$T/kit.conf"
+    run bash "$B" --config "$T/kit.conf"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "成品不能放在 git repo 裡(避免真的 SSID 被 commit)" {
+    mkdir -p "$T/repo" && git -C "$T/repo" init -q
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/repo/kit"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *git* ]]
+    [ ! -e "$T/repo/kit" ]
+}
+
+@test ".gitignore 排除任何位置的 kit.conf" {
+    grep -qx 'kit.conf' /repo/.gitignore
 }
