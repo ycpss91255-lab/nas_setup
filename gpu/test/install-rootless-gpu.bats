@@ -136,7 +136,7 @@ teardown() { common_teardown; }
     [ -z "$(grep -E 'prof|dbg|ctxsw|nvdla|pva' "$f")" ]
     sha256sum -c --quiet "$T/tegra.sha"
     calls | grep -qx 'udevadm control --reload'
-    calls | grep -q '^udevadm trigger --action=change'
+    calls | grep -q '^udevadm trigger --settle --action=change'
 }
 
 @test "Jetson here:開放 host1x 的 render node(CUDA 要用),display 的 render node 不動" {
@@ -194,7 +194,7 @@ teardown() { common_teardown; }
 @test "Jetson check:容器裡沒有 render node 時不會建出普通檔案而誤報 OK" {
     jetson_gpu; jetson_render_nodes; with_cdi_spec
     mkdir -p "$R/dev/dri"
-    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *"<>"*) s="${!#}"; exec sh -c "${s//\/dev\//'"$R"'/dev/}" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *"<>"*) exec sh -c "${@: -3:1}" _ "'"$R"'${!#}" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
     run "$SCRIPT" check --user alice
     [ "$status" -ne 0 ]
     [[ "$output" == *"NG"* ]]
@@ -263,7 +263,7 @@ teardown() { common_teardown; }
     stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
     run "$SCRIPT" check --user alice
     [ "$status" -eq 0 ]
-    calls | grep -q -- '--device nvidia.com/gpu=all .* sh -c \[ -c /dev/dri/renderD128 \] && : <> /dev/dri/renderD128$'
+    calls | grep -qF -- '--device nvidia.com/gpu=all ubuntu:24.04 sh -c [ -c "$1" ] && : <> "$1" _ /dev/dri/renderD128'
     refute_calls 'renderD129'
     [[ "$output" == *"OK"* ]]
 }
