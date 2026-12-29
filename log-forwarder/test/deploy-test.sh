@@ -321,7 +321,7 @@ cat > "$WORK/bin/noacl-ssh" <<STUB
 while [ "\$1" = "-o" ]; do shift 2; done
 shift
 mkdir -p "$WORK/noacl-bin"
-for c in stat tr sha256sum cut cat mv rm mkdir chmod ls grep printf sh; do p=\$(command -v \$c) && ln -sf "\$p" "$WORK/noacl-bin/\$c"; done
+for c in stat tr sha256sum cut cat mv rm mkdir chmod ls grep printf sh touch; do p=\$(command -v \$c) && ln -sf "\$p" "$WORK/noacl-bin/\$c"; done
 ln -sf "$WORK/bin/getcfg" "$WORK/noacl-bin/getcfg"
 PATH="$WORK/noacl-bin" exec sh -c "\$*"
 STUB

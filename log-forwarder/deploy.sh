@@ -110,15 +110,16 @@ while IFS= read -r n; do
     [ -n "$n" ] || continue
     case " ${CHANGED[*]} " in
         *" $n "*) ;;
-        *) CHANGED+=("$n"); echo "注意:$REMOTE_DIR/$n 的擁有者不是 SSH 帳號，內容相同也重新上傳(換成新檔)" >&2 ;;
+        *) CHANGED+=("$n"); echo "注意:$REMOTE_DIR/$n 不是 SSH 帳號擁有的一般檔案(擁有者不對或是符號連結),內容相同也重新上傳(換成新檔)" >&2 ;;
     esac
-done < <(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; for f in ${UPLOADS[*]}; do [ ! -e \"\$f\" ] || [ -O \"\$f\" ] || echo \"\$f\"; done" || true)
+done < <(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; for f in ${UPLOADS[*]}; do if [ -L \"\$f\" ]; then echo \"\$f\"; elif [ -e \"\$f\" ]; then [ -f \"\$f\" ] && [ -O \"\$f\" ] || echo \"\$f\"; fi; done" || true)
+PENDING="$(remote "[ -e '$REMOTE_DIR/.redeploy-pending' ] && echo yes" || true)"
 RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
 WANT_MODES="755 644 644 644 600"
 PERM_FILES=". ${FILES[*]} .env"
-KNOWN=" ${FILES[*]} .env state "
+KNOWN=" ${FILES[*]} .env state .redeploy-pending "
 perm_now() {
-    remote "cd '$REMOTE_DIR' 2>/dev/null || { echo missing; exit 0; }; stat -c '%a' $PERM_FILES 2>/dev/null | tr '\n' ' '; if command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; then o=\$(getfacl -s -p $PERM_FILES 2>/dev/null) || { echo err; exit 0; }; printf '%s\n' \"\$o\" | grep -c '^# file' || true; else echo noacl; fi" || echo err
+    remote "cd '$REMOTE_DIR' 2>/dev/null || { echo missing; exit 0; }; stat -c '%a' $PERM_FILES 2>/dev/null | tr '\n' ' '; if command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1; then o=\$(getfacl -s -p -P $PERM_FILES 2>/dev/null) || { echo err; exit 0; }; printf '%s\n' \"\$o\" | grep -c '^# file' || true; else echo noacl; fi" || echo err
 }
 PERM_NOW="$(perm_now)"
 PERM_FIX=0
@@ -126,6 +127,10 @@ case "$PERM_NOW" in
     "$WANT_MODES 0" | "$WANT_MODES noacl" | missing) ;;
     *) PERM_FIX=1 ;;
 esac
+if [ "$PERM_FIX" -eq 1 ] && [ "${#CHANGED[@]}" -lt "${#UPLOADS[@]}" ]; then
+    echo "注意:權限曾被放寬，別人可能還開著舊檔，全部重新上傳(換成新檔)並重建容器" >&2
+    CHANGED=("${UPLOADS[@]}")
+fi
 if [ "$(remote "command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1 && echo yes" || true)" != yes ]; then
     echo "注意:NAS 上沒有 getfacl/setfacl,只檢查權限位元，沒辦法檢查與拿掉額外的 ACL" >&2
 fi
@@ -165,6 +170,8 @@ else
 fi
 if [ "${#CHANGED[@]}" -gt 0 ]; then
     echo "容器：重新建立 log-forwarder"
+elif [ "$PENDING" = yes ]; then
+    echo "容器：重新建立 log-forwarder(上次部署沒有完成)"
 elif [ "$RUNNING" = "true" ]; then
     echo "容器:log-forwarder 已在執行，不變動"
 else
@@ -172,7 +179,7 @@ else
 fi
 
 [ "$PERM_FIX" -eq 0 ] || echo "權限：要修正(目錄 755、設定檔 644、.env 600,拿掉額外的 ACL)"
-if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ] && [ "$PERM_FIX" -eq 0 ]; then
+if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ] && [ "$PERM_FIX" -eq 0 ] && [ "$PENDING" != yes ]; then
     echo "不需要變更"
     exit 0
 fi
@@ -186,6 +193,10 @@ if [ "$YES" -ne 1 ]; then
 fi
 
 prep_dir || { echo "無法建立或收緊 $REMOTE_DIR" >&2; exit 1; }
+if [ "${#CHANGED[@]}" -gt 0 ]; then
+    remote "umask 077 && touch '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }
+    PENDING=yes
+fi
 for f in "${CHANGED[@]}"; do
     upload "umask 077 && rm -f '$REMOTE_DIR/.$f.new' && set -C && cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
 done
@@ -197,12 +208,12 @@ for f in "${UPLOADS[@]}"; do
 done
 check_state || exit 1
 [ "$PERM_FIX" -eq 0 ] || echo "權限已修正"
-if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ]; then
+if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ] && [ "$PENDING" != yes ]; then
     echo "log-forwarder 已在執行，設定沒變，不重建容器"
     exit 0
 fi
 
-if [ "${#CHANGED[@]}" -gt 0 ]; then
+if [ "${#CHANGED[@]}" -gt 0 ] || [ "$PENDING" = yes ]; then
     remote "cd '$REMOTE_DIR' && LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d --force-recreate"
 else
     remote "cd '$REMOTE_DIR' && LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d"
@@ -226,4 +237,5 @@ sleep "${READY_WAIT:-15}"
 RUNNING="$(state)"
 AFTER="$(restarts)"
 [ "$RUNNING" = "true" ] && [ "$BEFORE" = "$AFTER" ] || fail "log-forwarder 啟動後一直重啟(設定可能有錯)"
+remote "rm -f '$REMOTE_DIR/.redeploy-pending'" || true
 echo "log-forwarder 已在執行。到 NAS 網頁 Syslog 伺服器 → Syslog 檢視器確認收到容器的紀錄(見 README「部署後確認」)。"
