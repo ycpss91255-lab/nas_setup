@@ -390,9 +390,12 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
 
 @test "add-host:密碼錯誤就停" {
     export FAKE_QTS_PW=other
+    before="$(snapshot)"
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -ne 0 ]
     [[ "$output" == *"登入"* ]]
+    [ "$(snapshot)" = "$before" ]
+    [ -z "$(ls "$T/backup")" ]
 }
 
 @test "add-host:密碼檔權限不是 600 就停" {
