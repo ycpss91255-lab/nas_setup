@@ -253,6 +253,15 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! calls | grep -q 'onboard/onboard.sh here'
 }
 
+@test "onboard:目標機器沒有 tailscale0 網卡時照常執行" {
+    stub ip 'echo "Device \"tailscale0\" does not exist." >&2; exit 1'
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) SSH_CONNECTION="198.51.100.9 50000 192.0.2.21 22" bash -c "$a"; exit $? ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --until tailscale
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'onboard/onboard.sh here'
+}
+
 @test "onboard:遠端模式不認得的步驟時不連線" {
     stub ssh
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --skip nosuch
@@ -375,6 +384,14 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
         run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
         [[ "$output" == *"install-gpu-exporter.sh"* ]]
     done
+}
+
+@test "onboard:範例設定的 jetson 類別讓管理者、GPU 使用者、Jetson 使用者登入" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--sudo-groups group-admins'
 }
 
 @test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {

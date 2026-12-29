@@ -1,0 +1,48 @@
+service:
+  flush: 1
+  log_level: info
+  scheduler.base: 2
+  scheduler.cap: 30
+  storage.path: /fluent-bit/state/buffer
+  storage.sync: normal
+  storage.backlog.mem_limit: 16M
+  storage.max_chunks_up: 16
+
+pipeline:
+  inputs:
+    - name: tail
+      tag: docker
+      path: /var/lib/docker/containers/*/*-json.log
+      path_key: source_file
+      multiline.parser: docker
+      db: /fluent-bit/state/tail.db
+      db.locking: true
+      refresh_interval: 2
+      rotate_wait: 30
+      read_from_head: false
+      skip_long_lines: true
+      storage.type: filesystem
+      mem_buf_limit: 16M
+
+  filters:
+    - name: lua
+      match: docker
+      script: /fluent-bit/conf/docker-meta.lua
+      call: enrich
+
+  outputs:
+    - name: syslog
+      match: docker
+      host: ${SYSLOG_HOST}
+      port: ${SYSLOG_PORT}
+      mode: tcp
+      syslog_format: rfc3164
+      syslog_maxsize: 8192
+      syslog_facility_preset: 3
+      syslog_severity_key: severity
+      syslog_hostname_key: container
+      syslog_appname_key: program
+      syslog_message_key: log
+      net.keepalive: off
+      retry_limit: no_limits
+      storage.total_limit_size: ${BUFFER_LIMIT}
