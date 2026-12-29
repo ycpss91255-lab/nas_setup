@@ -534,3 +534,263 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [[ "$output" == *"opsadmin"* ]]
     [ ! -s "$T/log/steps" ]
 }
+
+one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow --one-session "$@"; }
+
+@test "onboard:--one-session 時整台只問一次 sudo,用安裝帳號從現在的 IP 連線,續租交給主機" {
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t1 --login installer --bind-pw-file "$T/bind" --connect-ip 192.0.2.160 --host-key-alias ip.lab.node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c sudo)" -eq 1 ]
+    line="$(calls | grep sudo)"
+    [[ "$line" == *"-o HostName=192.0.2.160 -o HostKeyAlias=ip.lab.node-01"* ]]
+    [[ "$line" == *"installer@node-01"* ]]
+    [[ "$line" == *"--one-session --session-id t1 --renew-wait 5 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --connect-ip 192.0.2.160"* ]]
+    [[ "$line" != *"--until"* ]]
+    ! calls | grep -q 's3cret-pw'
+}
+
+@test "onboard:--one-session 的連線中斷時,用管理帳號的 key 重新連線讀主機上的記錄與結束碼,不再問 sudo" {
+    echo 0 > "$T/rc"
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 255 ;; *"test -r /var/log/onboard/t2.log"*) exit 0 ;; *"tail -n"*) echo remote-log-line; exit 0 ;; *"cat /var/log/onboard/t2.rc"*) cat "$T/rc"; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t2 --login installer --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    [ "$(calls | grep -c sudo)" -eq 1 ]
+    calls | grep 'tail -n' | grep -q 'BatchMode=yes.*opsadmin@node-01'
+    ! calls | grep -q 'rm -rf /tmp/onboard.rd'
+    echo 2 > "$T/rc"; : > "$T/log/calls"
+    run one_remote --session-id t2 --login installer --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1
+    [ "$status" -eq 2 ]
+    echo 3 > "$T/rc"
+    run one_remote --session-id t2 --stop-without-docker
+    [ "$status" -eq 3 ]
+}
+
+@test "onboard:--one-session 重新連線後 unit 已經結束卻沒有結束碼時停下,不一直等" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 255 ;; *"test -r /var/log/onboard/t28.log"*) exit 0 ;; *"tail -n"*) echo remote-log-line; exit 0 ;; *"cat /var/log/onboard/t28.rc"*) exit 0 ;; *"systemctl show -p ActiveState --value onboard-t28") echo failed; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run timeout 30 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow --one-session --session-id t28 --login installer --renew-wait 1
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    [[ "$output" == *"/var/log/onboard/t28.log"* ]]
+    calls | grep 'tail -n' | grep -q 'ActiveState'
+}
+
+one_host_stubs() {
+    stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
+    stub nmcli 'case "$*" in *"GENERAL.CON-UUID device show eth1") echo u-1 ;; *"ipv4.method connection show uuid u-1") cat "$T/method" 2>/dev/null || echo auto ;; "connection up uuid u-1 ifname eth1") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
+    stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00"; echo "2: eth1: <BROADCAST> mtu 1500 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev eth1") if [ -f "$T/renewed" ]; then echo "2: eth1    inet 192.0.2.45/24 brd 192.0.2.255 scope global eth1"; else echo "2: eth1    inet 192.0.2.160/24 brd 192.0.2.255 scope global eth1"; fi ;; esac'
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+}
+one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 3 "$@"; }
+
+@test "onboard here:--one-session 在 systemd 的暫時服務裡跑,續租排在 folders 前面,記錄與結束碼寫在 /var/log/onboard" {
+    one_host_stubs
+    run one_here --session-id t3 --bind-pw-file "$T/bind"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^systemd-run')" -eq 1 ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
+    [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
+    grep -q 'renew' /var/log/onboard/t3.log
+    ! grep -q 's3cret-pw' /var/log/onboard/t3.log
+    rm -f /var/log/onboard/t3.*
+}
+
+@test "onboard here:--one-session 沒有密碼檔時一開始就問 LDAP 查詢帳號的密碼,不顯示" {
+    one_host_stubs
+    run bash -c "printf 'pw-typed\n' | ONBOARD_ROOT=$R bash /repo/onboard/onboard.sh here --config $T/onboard.conf --name node-01 --class cluster --one-session --session-id t4"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'install-sssd-ldap.sh .* secrets=pw-typed' "$T/log/steps"
+    [[ "$output" != *"pw-typed"* ]]
+    rm -f /var/log/onboard/t4.*
+}
+
+@test "onboard here:--one-session 已經在保留的 IP 時不續租" {
+    one_host_stubs; touch "$T/renewed"
+    run one_here --session-id t5 --bind-pw-file "$T/bind"
+    [ "$status" -eq 0 ]
+    ! grep -qx renew "$T/log/steps"
+    rm -f /var/log/onboard/t5.*
+}
+
+@test "onboard here:--one-session 網卡不是 DHCP 時一開始就停,不執行任何步驟" {
+    one_host_stubs; echo manual > "$T/method"
+    run one_here --session-id t6 --bind-pw-file "$T/bind"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DHCP"* ]]
+    [ ! -s "$T/log/steps" ]
+    ! calls | grep -q '^systemd-run'
+}
+
+@test "onboard here:--one-session 這次連線的 IP 不在那張網卡上時停止" {
+    one_host_stubs
+    run h --class cluster --one-session --session-id t7 --bind-pw-file "$T/bind" --connect-ip 192.0.2.99 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "onboard here:--stop-without-docker 時主機沒有 docker 就在 monitor 前停下,結束碼 3" {
+    command -v docker >/dev/null 2>&1 && skip "測試容器有 docker"
+    one_host_stubs; touch "$T/renewed"
+    sed -i '/^SKIP=monitor$/d' "$T/onboard.conf"
+    run h --class cluster --one-session --session-id t8 --bind-pw-file "$T/bind" --stop-without-docker
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep -q '^syslog/install-syslog.sh' "$T/log/steps"
+    ! grep -q 'install-node-exporter' "$T/log/steps"
+    [ "$(cat /var/log/onboard/t8.rc)" = 3 ]
+    [[ "$output" == *"--from monitor"* ]]
+    rm -f /var/log/onboard/t8.*
+}
+
+@test "onboard here:--one-session 的密碼檔在上傳的暫存目錄時,搬走後刪掉,步驟照常拿到密碼" {
+    one_host_stubs
+    d="$(mktemp -d /tmp/onboard.XXXXXX)"; cp "$T/bind" "$d/bind"; chmod 600 "$d/bind"
+    run one_here --session-id t20 --bind-pw-file "$d/bind"
+    echo "$output"
+    left=0; [ ! -e "$d/bind" ] || left=1
+    rm -rf "$d"; rm -f /var/log/onboard/t20.*
+    [ "$status" -eq 0 ]
+    grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
+    [ "$left" -eq 0 ]
+}
+
+@test "onboard here:--one-session 的網卡由 systemd-networkd 管理時,用 reconfigure 重新要 IP(renew 只續舊租約,換不到保留的 IP)" {
+    one_host_stubs
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
+    stub networkctl 'case "$*" in "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
+    mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
+    run one_here --session-id t21 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)" /var/log/onboard/t21.*
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'networkctl reconfigure lo'
+    run grep -q '^networkctl renew' "$T/log/calls"
+    [ "$status" -ne 0 ]
+    grep -qx renew "$T/log/steps"
+}
+
+@test "onboard here:--one-session 換到保留的 IP 後重新啟動執行中的 sssd,驗證時 LDAP 不會因為剛換 IP 而離線" {
+    one_host_stubs
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; "is-active --quiet sssd") exit 0 ;; "try-restart sssd") echo sssd-restart >> "$T/log/steps"; exit 0 ;; esac; exit 1'
+    run one_here --session-id t22 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f /var/log/onboard/t22.*
+    [ "$status" -eq 0 ]
+    [ "$(steps | grep -E '^(renew|sssd-restart|ldap/install-nas-folders.sh)$' | tr '\n' ' ')" = "renew sssd-restart ldap/install-nas-folders.sh " ]
+}
+
+@test "onboard here:--one-session 只有 ldap 拿得到密碼,TMPDIR 不是 /tmp 時密碼暫存目錄也會清掉" {
+    one_host_stubs
+    mkdir -p "$T/tmpd"
+    TMPDIR="$T/tmpd" run one_here --session-id t23 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f /var/log/onboard/t23.*
+    [ "$status" -eq 0 ]
+    grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
+    [ "$(grep -c 'secrets=s3cret-pw' "$T/log/steps")" -eq 1 ]
+    [ -z "$(ls -A "$T/tmpd")" ]
+}
+
+@test "onboard here:--one-session 的 systemd-run 沒有啟動成功時,密碼暫存目錄也會清掉" {
+    one_host_stubs
+    stub systemd-run 'exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive; exit 0 ;; esac; exit 1'
+    before="$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)"
+    run one_here --session-id t24 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f /var/log/onboard/t24.*
+    [ "$status" -ne 0 ]
+    [ "$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)" -eq "$before" ]
+}
+
+@test "onboard here:--one-session 的 systemd-run 提早結束、但 unit 還在跑或查不到狀態時,不刪密碼暫存目錄" {
+    one_host_stubs
+    stub systemd-run 'exit 1'
+    for st in activating ""; do
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t25\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo '$st'; [ -n '$st' ] || exit 1 ;; esac; exit 1"
+        rm -f "$T/launched"
+        before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        run one_here --session-id t25 --bind-pw-file "$T/bind"
+        echo "$output"
+        after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
+        rm -rf $new; rm -f /var/log/onboard/t25.*
+        [ "$status" -ne 0 ]
+        [ -n "$new" ]
+    done
+}
+
+@test "onboard here:--one-session 查 unit 狀態的指令失敗時,就算有輸出也不刪密碼暫存目錄" {
+    one_host_stubs
+    stub systemd-run 'exit 1'
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t29") [ -f "$T/launched" ] || { echo inactive; touch "$T/launched"; exit 0; }; echo inactive; exit 1 ;; esac; exit 1'
+    before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+    run one_here --session-id t29 --bind-pw-file "$T/bind"
+    echo "$output"
+    after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+    new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
+    rm -rf $new; rm -f /var/log/onboard/t29.*
+    [ "$status" -ne 0 ]
+    [ -n "$new" ]
+}
+
+@test "onboard here:同一個 session 的 unit 還在跑時一開始就停,不建密碼暫存目錄" {
+    one_host_stubs
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t26") echo active ;; esac; exit 1'
+    before="$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)"
+    run one_here --session-id t26 --bind-pw-file "$T/bind"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"onboard-t26"* ]]
+    ! calls | grep -q '^systemd-run' || return 1
+    [ "$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)" -eq "$before" ]
+}
+
+@test "onboard here:--in-unit 寫不了結束碼時,密碼暫存目錄還是會清掉" {
+    one_host_stubs; touch "$T/renewed"
+    w="$(mktemp -d /tmp/tmp.XXXXXXXXXX)"; cp "$T/bind" "$w/bind"
+    mkdir -p /var/log/onboard/t27.rc
+    INSTALL_ALL_SECRETS="$w" run h --class cluster --session-id t27 --in-unit
+    echo "$output"
+    left=0; [ ! -e "$w" ] || left=1
+    rm -rf "$w" /var/log/onboard/t27.*
+    [ "$left" -eq 0 ]
+}
+
+@test "onboard:--one-session 的 ssh 帶 ServerAlive,換 IP 後連線會在幾十秒內結束" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t9 --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    calls | grep sudo | grep -q 'ServerAliveInterval='
+    calls | grep sudo | grep -q 'ServerAliveCountMax='
+}
+
+@test "onboard:--one-session 的 ssh 被訊號結束(例如安裝帳號被登出)時也改成重新連線,不刪主機上的暫存目錄" {
+    echo 0 > "$T/rc"
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 129 ;; *"test -r /var/log/onboard/"*) exit 0 ;; *"tail -n"*) echo remote-log-line; exit 0 ;; *"cat /var/log/onboard/"*) cat "$T/rc"; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t10 --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    ! calls | grep -q 'rm -rf /tmp/onboard.rd'
+}
+
+@test "onboard:保留的 IP 連不上時,也試舊的 IP 讀主機上的結果" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 255 ;; esac; done; case "$*" in *HostName=192.0.2.160*"test -r /var/log/onboard/"*) exit 0 ;; *HostName=192.0.2.160*"tail -n"*) echo old-ip-log; exit 0 ;; *HostName=192.0.2.160*"cat /var/log/onboard/"*) echo 1; exit 0 ;; *"test -r /var/log/onboard/"*|*"tail -n"*|*"cat /var/log/onboard/"*) exit 255 ;; esac; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t11 --connect-ip 192.0.2.160 --host-key-alias ip.lab.node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"old-ip-log"* ]]
+    calls | grep 'cat /var/log/onboard/t11.rc' | grep -q 'HostKeyAlias=ip.lab.node-01'
+}
