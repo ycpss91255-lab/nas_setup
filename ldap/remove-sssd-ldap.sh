@@ -16,6 +16,7 @@
 #   - 停用 sssd
 #   - 從 /etc/nsswitch.conf 拿掉安裝時加的 sss(安裝前就有的、其他行都不動)
 #   - 停用 PAM mkhomedir(只有當初是安裝腳本啟用的才停)
+#   - 停用並刪除 SSH 公鑰的離線期限檢查
 #   - 刪除 /etc/sudoers.d/90-ldap-groups
 #   - 刪除 /etc/sssd/sssd.conf(裡面有查詢帳號密碼)與 sssd 快取(含離線登入用的密碼雜湊);
 #     安裝前就有別的 sssd.conf 時還原它,原本有啟用 sssd 就重新啟用
@@ -39,6 +40,8 @@ SUDOERS_FILE="/etc/sudoers.d/90-ldap-groups"
 STATE_DIR="/var/lib/install-sssd-ldap"
 STATE_FILE="${STATE_DIR}/state"
 SSS_CACHE_DIRS=(/var/lib/sss/db /var/lib/sss/mc)
+KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
+KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
 
 ASSUME_YES=0
 ARG_HOSTS=()
@@ -72,6 +75,17 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 # --- remove on THIS machine (root) ------------------------------------------
 is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
+remove_key_check() {
+    [ -e "$KEY_PROFILE" ] || [ -e "$KEY_CHECK" ] || return 0
+    log "停用 SSH 公鑰的離線期限"
+    if [ -e "$KEY_PROFILE" ]; then
+        DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
+    fi
+    ! grep -qF "$KEY_CHECK" /etc/pam.d/common-account 2>/dev/null \
+        || die "PAM 公鑰離線期限停用失敗,停止;修好後再執行一次"
+    rm -f "$KEY_PROFILE" "$KEY_CHECK"
+}
+
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
     if [ ! -f "$STATE_FILE" ] && ! is_managed "$SSSD_CONF"; then
@@ -99,6 +113,7 @@ remove_here() {
         done < <(sed -n 's/^masked_by_us=//p' "$STATE_FILE")
     fi
 
+    remove_key_check
     log "刪除 $SUDOERS_FILE"
     rm -f "$SUDOERS_FILE"
 
