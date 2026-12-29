@@ -18,4 +18,6 @@ secrets/
 /monitor/zabbix/nodes.yml
 jump/split-routing.conf
 monitor/zabbix/alert.env
+backup/nas-root-cron.env
+backup/nas-root-cron.restore.env
 kit.conf

@@ -127,15 +127,18 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
 - 加密用 `openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000`,密碼是一個金鑰檔。沒有金鑰檔就解不開。
 - 腳本和它的 root 排程都已經移除，不會再產生新的舊格式備份。
 
-還原時在任何一台 Linux 上(NAS 本身也可以),用金鑰檔與 root 權限:
+還原時在一般的 Linux 電腦上，先用 `sudo -i` 切到 root 的 bash 再執行(USB 上的舊備份資料夾是 `700` root,一般帳號進不去)。NAS 的 `/root` 在很小的系統分割區，不要在 NAS 上照這段還原。
 
 ```sh
-cd <USB 掛載點>/nas-backup/daily
-sudo sha256sum -c nas-backup-YYYYMMDD.tar.gz.enc.sha256
-sudo install -d -m 700 /root/restore-YYYYMMDD
-sudo openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:<金鑰檔> -in nas-backup-YYYYMMDD.tar.gz.enc | sudo tar xzf - --numeric-owner -C /root/restore-YYYYMMDD
+set -o pipefail
+cd <USB 掛載點>/nas-backup/daily &&
+sha256sum -c nas-backup-YYYYMMDD.tar.gz.enc.sha256 &&
+install -d -m 700 /root/restore-YYYYMMDD &&
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:<金鑰檔> -in nas-backup-YYYYMMDD.tar.gz.enc | tar xzf - --numeric-owner -C /root/restore-YYYYMMDD &&
+echo 還原完成
 ```
 
 - 還原到只有 root 能讀的資料夾，裡面有私鑰等機密，用完要刪。不要還原到 `/share/nas-backup` 底下，否則會被 HBS3 再備份一次。
 - tar 沒有保存 ACL,要放回原位時只複製需要的檔案，權限照各服務的說明重設。
-- 金鑰檔用完放回離線處。
+- 檢查碼不符或解密失敗時不會印「還原完成」,要先查原因再重試。
+- 金鑰檔用完放回離線處，不要留在電腦上。
