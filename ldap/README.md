@@ -555,13 +555,13 @@ bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/hom
 - QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host` 指定 NAS 的區網 IP,直接用 TCP 514 送。syslog 送不出去只在 stderr 警告,照樣修改。
 - 有家目錄修改失敗時結束碼 1,失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
 
-新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(`/etc/config/crontab`,改完要載入),例如每 15 分鐘:
+新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(預設每 15 分鐘)。部署、檢查都用 `backup/nas-root-cron.sh`(見 [backup/README.md 的部署到 NAS](../backup/README.md#部署到-nas)),它會產生這樣一行:
 
 ```sh
-*/15 * * * * /bin/bash <腳本路徑>/fix-homes.sh --gid <gid> --skip <本機管理帳號> --syslog-host <NAS 區網 IP> >/dev/null 2>&1
+*/15 * * * * /bin/bash /share/nas-backup/scripts/fix-homes.sh --homes /share/homes --gid <gid> --skip <本機管理帳號> --syslog-host <NAS 區網 IP> >/dev/null 2>&1
 ```
 
-腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本。
+腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本;`nas-root-cron.sh deploy` 會設好,`status` 會檢查。
 
 ---
 
