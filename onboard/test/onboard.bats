@@ -480,10 +480,19 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [ "$(steps | tr '\n' ' ')" = "ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh " ]
 }
 
-@test "onboard:遠端模式 --merge-to-ldap 時,目標機器上也是先 ldap 再 uid" {
+@test "onboard:遠端模式 --merge-to-ldap 時,目標機器收到併入參數與新順序的範圍" {
     stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
-    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --merge-to-ldap alice --from ldap --until uid --dry-run
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --merge-to-ldap alice --from ldap --until uid
     echo "$output"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"ldap uid"* ]]
+    here="$(calls | grep 'onboard/onboard.sh here')"
+    [[ "$here" == *"--from ldap"* ]]
+    [[ "$here" == *"--until uid"* ]]
+    [[ "$here" == *"--merge-to-ldap alice"* ]]
+}
+
+@test "onboard:--merge-to-ldap 含管理帳號時停止,不執行任何步驟" {
+    run h --class cluster --merge-to-ldap alice,opsadmin
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"opsadmin"* ]]
+    [ ! -s "$T/log/steps" ]
 }

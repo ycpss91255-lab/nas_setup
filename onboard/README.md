@@ -17,7 +17,7 @@
 
 ## 步驟與腳本
 
-`onboard.sh` 依照下表的順序執行。每一步失敗就停下，修好後用 `--from <步驟>` 接著做。
+`onboard.sh` 依照下表的順序執行(有 `--merge-to-ldap` 時 `ldap` 在 `uid` 前面)。每一步失敗就停下，修好後用 `--from <步驟>` 接著做。
 
 | 步驟 | 做什麼 | 腳本 |
 |---|---|---|
@@ -35,6 +35,8 @@
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
 
 `timesync` 排在 `syslog` 前面，送到 NAS 的紀錄時間才會正確。
+
+有 `--merge-to-ldap` 時 `ldap` 改在 `uid` 前面做(見[常用參數](#一鍵上線))。
 
 實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
 
@@ -74,7 +76,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `--skip a,b` | 跳過步驟(可以給多次，會合併) |
 | `--from <步驟>` | 從這一步開始 |
 | `--until <步驟>` | 做到這一步為止 |
-| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步)。併入要先能查到 LDAP 帳號，所以有這個參數時 `ldap` 改在 `uid` 前面做 |
+| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步)。併入要先能查到 LDAP 帳號，所以有這個參數時 `ldap` 改在 `uid` 前面做,`--from`、`--until` 也照這個順序(例如 `--from ldap --until uid`)。`--until ldap` 不再包含 `uid`,不會併入;`uid` 失敗後重跑也要帶同樣的 `--merge-to-ldap`。管理帳號不能放進名單。跳過 `ldap`(`--skip ldap`、`--from uid`)時，這台要已經裝好 LDAP,否則 `uid` 會停下 |
 
 ## 設定檔
 
