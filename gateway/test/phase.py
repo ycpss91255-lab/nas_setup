@@ -80,6 +80,7 @@ class Phase(unittest.TestCase):
             self.assertEqual(set(r.desired(self.cfg, seen, [newer], 6)), {newer + "/32", "198.51.100.0/24"})
             self.assertTrue(log.called)
             self.assertIn(ip, log.call_args.args[0])
+            self.assertIn(newer + "/32", r.desired(self.cfg, seen, [], 7))
             self.assertEqual(r.desired(self.cfg, seen, [], 4000), ["198.51.100.0/24"])
 
     def test_membership(self):

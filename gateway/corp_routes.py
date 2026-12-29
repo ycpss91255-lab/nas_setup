@@ -31,7 +31,7 @@ SET = ["inet", "lab_egress", "corp_dyn"]
 def config(path):
     cfg = dict(ROUTE_PREFIX="corp-", GRACE_SEC="3600", MAX_ROUTES="60", FULL_SEC="3600",
                FAIL_ALERT="5", EXTRA_ROUTES="", ROUTER_CACERT="", ROUTER_FPR="")
-    allowed = set(cfg).union("GW JUMP CORP_NETS ROUTER_USER ROUTER_PW_FILE".split())
+    allowed = set(cfg).union("GW JUMP LAB_NET CORP_NETS ROUTER_USER ROUTER_PW_FILE".split())
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
@@ -39,6 +39,7 @@ def config(path):
         if not sep or k not in allowed or re.search(r"""["'`$;\\\x00-\x1f]""", v):
             raise ValueError("設定檔格式錯誤")
         cfg[k] = v
+    Net(cfg["LAB_NET"])
     for k in ("GW", "JUMP"):
         IP(cfg[k])
     for k in ("GRACE_SEC", "MAX_ROUTES", "FULL_SEC", "FAIL_ALERT"):
@@ -195,15 +196,17 @@ def reconcile(api, cfg, targets):
 
 def desired(cfg, seen, live, now):
     nets = fixed(cfg)
+    excluded = nets + [Net(cfg["LAB_NET"]), Net(cfg["GW"]), Net(cfg["JUMP"])]
     def eligible(ip):
         addr = IP(ip)
-        return any(addr in n for n in PRIVATE) and not any(addr in n for n in nets)
+        return any(addr in n for n in PRIVATE) and not any(addr in n for n in excluded)
     for ip in live:
         if eligible(ip):
             item = seen.setdefault(ip, dict(first=now))
             item["last"] = now
+            item.pop("missing", None)
     for ip in list(seen):
-        if not eligible(ip) or now - seen[ip]["last"] >= int(cfg["GRACE_SEC"]):
+        if not eligible(ip) or (ip not in live and now - seen[ip].setdefault("missing", now) >= int(cfg["GRACE_SEC"])):
             del seen[ip]
     recent = sorted(seen, key=lambda ip: (-seen[ip]["last"], ip))
     limit = int(cfg["MAX_ROUTES"]) - len(nets)
@@ -215,10 +218,10 @@ def desired(cfg, seen, live, now):
 def sync(cfg, state, now, full=False):
     raw = subprocess.check_output(["nft", "-j", "list", "set", *SET])
     rows = next(x["set"] for x in json.loads(raw)["nftables"] if "set" in x)
-    live = {}
+    live = set()
     for elem in rows.get("elem", []):
         obj = elem["elem"] if isinstance(elem, dict) else dict(val=elem)
-        live[obj["val"]] = obj.get("expires")
+        live.add(obj["val"])
     seen = state.setdefault("seen", {})
     targets = desired(cfg, seen, live, now)
     signature = [cfg["GW"], cfg["JUMP"], cfg["ROUTE_PREFIX"], targets]
@@ -238,6 +241,10 @@ def write(path, text, mode):
     tmp.replace(path)
 
 
+class SyncFailure(ValueError):
+    pass
+
+
 def track(cfg, full=False):
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     failures = state.get("failures", 0)
@@ -245,8 +252,9 @@ def track(cfg, full=False):
         sync(cfg, state, int(time.time()), full)
     except Exception:
         state["failures"] = failures + 1
-        log("同步連續失敗達警戒值" if failures + 1 == int(cfg["FAIL_ALERT"]) else "路由同步失敗", True)
-        raise
+        alert = state["failures"] == int(cfg["FAIL_ALERT"])
+        log("同步連續失敗達警戒值" if alert else "路由同步失敗", alert)
+        raise SyncFailure from None
     else:
         state["failures"] = 0
         if failures:
@@ -275,7 +283,7 @@ def install(path, remove):
             if src.resolve() != dst.resolve():
                 shutil.copyfile(src, dst)
                 dst.chmod(0o600)
-        write(service, f"[Service]\nType=oneshot\nExecStart=/usr/bin/python3 {script} sync\n", 0o644)
+        write(service, f"[Service]\nType=oneshot\nSuccessExitStatus=75\nExecStart=/usr/bin/python3 {script} sync\n", 0o644)
         write(timer, "[Timer]\nOnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n", 0o644)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     if not remove:
@@ -317,5 +325,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
+    except SyncFailure:
+        print("路由同步失敗", file=sys.stderr)
+        sys.exit(75)
     except Exception as exc:
         sys.exit(f"路由器操作失敗（{type(exc).__name__}）")
