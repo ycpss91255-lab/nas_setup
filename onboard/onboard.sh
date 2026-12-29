@@ -371,6 +371,7 @@ share_log() {
 one_session_prepare() {
     local w v
     command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
+    case "$(unit_state)" in inactive|failed) ;; *) die "systemd 的 onboard-${SESSION_ID} 還在跑或查不到狀態,換一個 --session-id 或等它結束" ;; esac
     [ -z "$RENEW_TO" ] || renew_check
     w="$(mktemp -d /tmp/tmp.XXXXXXXXXX)"; chmod 700 "$w"; WORK="$w"
     if [ -n "$BIND_FILE" ]; then
@@ -387,6 +388,8 @@ one_session_prepare() {
     SECRETS="$w"; WORK=""; FG=1
 }
 
+unit_state() { systemctl show -p ActiveState --value "onboard-${SESSION_ID}" 2>/dev/null || true; }
+
 one_session_launch() {
     local w="$SECRETS" rc=0
     SECRETS=""
@@ -395,14 +398,20 @@ one_session_launch() {
         --setenv=INSTALL_ALL_SECRETS="$w" --setenv=ONBOARD_ROOT="$ROOT" --setenv=PATH="$PATH" \
         -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
     if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"
-    elif ! systemctl is-active --quiet "onboard-${SESSION_ID}"; then rm -rf "$w"; fi
+    else
+        case "$(unit_state)" in
+            inactive|failed) rm -rf "$w" ;;
+            *) echo "警告:onboard-${SESSION_ID} 還在跑或查不到狀態,密碼暫存目錄 ${w} 留給它;結束後請確認已刪除" >&2 ;;
+        esac
+    fi
     exit "$rc"
 }
 
 unit_done() {
     local rc="$1" rd
-    printf '%s\n' "$rc" > "$RCF"; share_log
     cleanup
+    printf '%s\n' "$rc" > "$RCF" || true
+    share_log
     rd="$(dirname "$(dirname "$SELF")")"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] && rm -rf "$rd"
     return 0
