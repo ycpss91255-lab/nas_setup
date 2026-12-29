@@ -411,3 +411,135 @@ teardown() { common_teardown; }
     [ "$status" -eq 0 ]
     [ "$(calls | grep -cx 'udevadm trigger --settle --action=change --sysname-match=nvmap')" -eq 2 ]
 }
+
+@test "check:帳號不存在時指出找不到的帳號" {
+    x86_gpu; with_cdi_spec
+    run "$SCRIPT" check --user nosuch
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"找不到帳號 nosuch"* ]]
+}
+
+@test "check:使用 RG_DOCKER 指定的執行檔與乾淨的 rootless 環境" {
+    x86_gpu; with_cdi_spec
+    stub docker '
+        echo "${DOCKER_CONTEXT+set}|${DOCKER_HOST-}|${HOME-}" >> "'"$T"'/log/docker-env"
+        case "$*" in
+            *info*) echo nvidia.com/gpu=all ;;
+            *) echo "GPU 0: NVIDIA RTX 2000 Ada Generation" ;;
+        esac'
+    mv "$T/bin/docker" "$T/docker"
+    export RG_DOCKER="$T/docker" DOCKER_CONTEXT=foo HOME=/root
+    stub docker 'exit 125'
+    run "$SCRIPT" check --user alice
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/log/docker-env")" -ge 2 ]
+    while IFS='|' read -r context host home; do
+        [ -z "$context" ]
+        [ "$host" = unix:///run/user/5001/docker.sock ]
+        [ -n "$home" ]
+        [ "$home" != /root ]
+    done < "$T/log/docker-env"
+}
+
+@test "check:docker.sock 是普通檔案時回報 NG 且不呼叫 docker" {
+    x86_gpu; with_cdi_spec
+    rm "$R/run/user/5001/docker.sock"
+    : > "$R/run/user/5001/docker.sock"
+    stub docker
+    run "$SCRIPT" check --user alice
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"rootless dockerd 沒有在跑"* ]]
+    refute_calls '^docker '
+}
+
+@test "x86:只有 /proc/driver/nvidia/version 也會設定 GPU" {
+    mkdir -p "$R/proc/driver/nvidia"
+    : > "$R/proc/driver/nvidia/version"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"沒有 NVIDIA GPU"* ]]
+    [ -s "$R/etc/cdi/nvidia.yaml" ]
+    refute_calls '^udevadm'
+}
+
+@test "Jetson:同時有 nv_tegra_release 和 nvidiactl 仍寫入 udev 規則" {
+    jetson_gpu; x86_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ -s "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules" ]
+}
+
+@test "沒有 refresh 時 cdi generate 成功但 cdi list 仍為空就報錯" {
+    x86_gpu
+    export FAKE_EMPTY_LIST=1
+    : > "$T/cdi-list"
+    run "$SCRIPT" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CDI spec"* ]]
+    calls | awk '/^nvidia-ctk cdi generate / { generated=1 }
+                 /^nvidia-ctk cdi list$/ && generated { checked=1 }
+                 END { exit !checked }'
+}
+
+@test "refresh:只有 .path 原本啟用，remove 刪除新產生的 spec" {
+    x86_gpu; with_refresh_unit
+    export FAKE_ENABLED_UNIT=path
+    [ ! -e "$R/var/run/cdi/nvidia.yaml" ]
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ -s "$R/var/run/cdi/nvidia.yaml" ]
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/var/run/cdi/nvidia.yaml" ]
+}
+
+@test "refresh:只有 .service 原本啟用，remove 保留新產生的 spec" {
+    x86_gpu; with_refresh_unit
+    export FAKE_ENABLED_UNIT=service
+    [ ! -e "$R/var/run/cdi/nvidia.yaml" ]
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ -s "$R/var/run/cdi/nvidia.yaml" ]
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ -s "$R/var/run/cdi/nvidia.yaml" ]
+}
+
+@test "Jetson remove:systemctl disable 失敗仍清除 udev、tmpfiles 和 state" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    rule="$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules"
+    tmpfiles="$R/etc/tmpfiles.d/nas-rootless-gpu.conf"
+    state="$R/var/lib/rootless-gpu/state"
+    [ -s "$rule" ]
+    [ -s "$tmpfiles" ]
+    [ -s "$state" ]
+    stub systemctl 'case "$1" in disable) exit 1 ;; esac'
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    calls | grep -q '^systemctl disable '
+    [ ! -e "$rule" ]
+    [ ! -e "$tmpfiles" ]
+    [ ! -e "$state" ]
+}
+
+@test "x86:umask 077 下 here 建立的 CDI 目錄為 755，spec 和 tmpfiles 為 644" {
+    x86_gpu
+    rmdir "$R/var/run/cdi" "$R/etc/cdi"
+    umask 077
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$R/var/run/cdi")" = 755 ]
+    [ "$(stat -c %a "$R/etc/cdi")" = 755 ]
+    [ "$(stat -c %a "$R/etc/cdi/nvidia.yaml")" = 644 ]
+    [ "$(stat -c %a "$R/etc/tmpfiles.d/nas-rootless-gpu.conf")" = 644 ]
+}
+
+@test "Jetson:umask 077 下 here 寫入的 udev 規則為 644" {
+    jetson_gpu
+    umask 077
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules")" = 644 ]
+}

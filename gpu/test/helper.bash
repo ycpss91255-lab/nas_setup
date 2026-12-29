@@ -5,15 +5,28 @@ common_setup() {
     T="$(mktemp -d)"
     R="$T/root"
     mkdir -p "$T/bin" "$T/log" "$R/etc/nvidia-container-runtime" "$R/etc/docker" "$R/etc/cdi" "$R/var/run/cdi" "$R/dev" "$R/var/lib/rootless-gpu"
-    export T R PATH="$T/bin:$PATH" RG_ROOT="$R"
+    export T R PATH="$T/bin:$PATH" RG_ROOT="$R" RG_DOCKER="$T/bin/docker"
+    mkdir -p "$R/run/user/5001"
+    (cd "$R/run/user/5001" && perl -MSocket -e 'socket(S, AF_UNIX, SOCK_STREAM, 0) && bind(S, sockaddr_un("docker.sock")) or die $!')
     printf 'disable-require = false\n[nvidia-container-cli]\n#no-cgroups = false\nldconfig = "@/sbin/ldconfig"\n' > "$R/etc/nvidia-container-runtime/config.toml"
     printf '{"runtimes":{"nvidia":{"args":[],"path":"nvidia-container-runtime"}}}\n' > "$R/etc/docker/daemon.json"
-    stub systemctl 'case "$*" in is-enabled*) exit 1 ;; "start nvidia-cdi-refresh.service") echo nvidia.com/gpu=all > "'"$T"'/cdi-list" ;; esac'
+    stub systemctl 'case "$*" in
+        is-enabled*) [ "${!#}" = "nvidia-cdi-refresh.${FAKE_ENABLED_UNIT:-}" ] || exit 1; echo enabled ;;
+        "start nvidia-cdi-refresh.service")
+            echo generated > "$R/var/run/cdi/nvidia.yaml"
+            echo nvidia.com/gpu=all > "$T/cdi-list" ;;
+    esac'
     stub udevadm
     stub systemd-tmpfiles
     stub runuser 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"'
     stub getent 'case "$*" in "passwd alice") echo "alice:x:5001:5001::/home/alice:/bin/bash" ;; *) exit 2 ;; esac'
-    stub nvidia-ctk 'case "$*" in --version) echo "NVIDIA Container Toolkit CLI version ${FAKE_CTK_VERSION:-1.20.0}" ;; "cdi list") cat "'"$T"'/cdi-list" 2>/dev/null ;; "cdi generate --output="*) echo generated > "${3#--output=}" ;; esac'
+    stub nvidia-ctk 'case "$*" in
+        --version) echo "NVIDIA Container Toolkit CLI version ${FAKE_CTK_VERSION:-1.20.0}" ;;
+        "cdi list") cat "$T/cdi-list" 2>/dev/null ;;
+        "cdi generate --output="*)
+            echo generated > "${3#--output=}" || exit 1
+            if [ -z "${FAKE_EMPTY_LIST:-}" ]; then echo nvidia.com/gpu=all > "$T/cdi-list"; fi ;;
+    esac'
     stub id 'case "$*" in -u) echo 0 ;; "-nG "*) echo "${FAKE_GROUPS:-users}" ;; *) /usr/bin/id "$@" ;; esac'
 }
 
