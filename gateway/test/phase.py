@@ -134,6 +134,10 @@ class Phase(unittest.TestCase):
     def test_sudo(self):
         key = self.tmp / "sudo"
         key.write_text("password-test")
+        key.chmod(0o644)
+        with self.assertRaises(ValueError):
+            l.credential(dict(SUDO_PW_FILE=key))
+        key.chmod(0o600)
         with patch("subprocess.run") as run:
             run.return_value.returncode = 0
             run.return_value.stdout = b""
@@ -165,7 +169,18 @@ class Phase(unittest.TestCase):
 
     def test_offline(self):
         with patch.object(l, "ssh", side_effect=ConnectionError):
-            self.assertTrue(l.batch({}, [("test", "test")], "verify"))
+            rows = [("test", "test")]
+            self.assertEqual(l.batch({}, rows, "verify"), {"test": "待驗證"})
+            self.assertEqual(l.batch({}, rows, "verify", required={"test"}), {"test": "失敗"})
+
+    def test_lab(self):
+        cfg = dict(LAB_NET="192.0.2.0/24", GW="192.0.2.4", PROBE_IP="203.0.113.4")
+        row = dict(ifname="lab", addr_info=[dict(local="192.0.2.20")])
+        with patch.object(l, "ssh", return_value=json.dumps([row, row])):
+            with self.assertRaises(ValueError):
+                l.lab(cfg, "test")
+        with patch.object(l, "ssh", side_effect=[json.dumps([row]), "default via 192.0.2.4 dev lab", "203.0.113.4 via 192.0.2.4 dev lab src 192.0.2.21"]):
+            self.assertEqual(l.batch(cfg, [("test", "test")], "verify", True), {"test":"失敗"})
 
 
 if __name__ == "__main__":
