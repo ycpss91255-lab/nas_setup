@@ -197,7 +197,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 ## 3. del_user:刪除使用者
 
 1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 刪除。從這一刻起，節點都不讓他登入。
-2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always`、`unless-stopped` 的會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
+2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
 3. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
 4. **你的電腦**:清掉節點上留下的家目錄、程式、cron、快取:
