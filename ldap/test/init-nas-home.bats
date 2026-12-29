@@ -222,3 +222,16 @@ S
     [ "$status" -eq 0 ]
     grep -q -- '--pull=never' "$T/log/ssh-args"
 }
+
+@test "init-nas-home:選項缺值時結束碼 2 並給中文訊息" {
+    for o in --nas --user --entry --config --bind-user --bind-pw-file --image; do
+        run bash /repo/ldap/init-nas-home.sh "$o"
+        [ "$status" -eq 2 ]
+        [[ "$output" == *"要給值"* ]]
+    done
+}
+
+@test "init-nas-home:遠端查詢在中斷時也會刪密碼暫存檔" {
+    run run_init --user alice
+    grep -q 'trap .* INT TERM HUP' "$T/log/ssh-args"
+}
