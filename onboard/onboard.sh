@@ -420,7 +420,7 @@ here_main() {
     else
         check_bind_file
         [ "$ONE" -eq 0 ] || [ "$DRY" -eq 1 ] || one_session_prepare
-        if [ -n "$BIND_FILE" ]; then
+        if [ -n "$BIND_FILE" ] && [ "$FG" -eq 0 ]; then
             WORK="$(mktemp -d)"; chmod 700 "$WORK"
             ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
         fi
