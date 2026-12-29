@@ -188,3 +188,39 @@ function enrich(tag, ts, record)
         severity = severity_of(msg),
     }
 end
+
+local router_ip = os.getenv("ROUTER_IP") or ""
+
+local function source_ip(s)
+    s = string.gsub(s or "", "^%a+://", "")
+    local ip = string.match(s, "^%[([^%]]+)%]") or string.match(s, "^([^:]+):%d+$") or s
+    return ip
+end
+
+function router(tag, ts, record)
+    if router_ip == "" or source_ip(record["source"]) ~= router_ip then
+        return -1, ts, record
+    end
+    local pri = tonumber(record["pri"] or "")
+    if not pri or pri > 191 then
+        return -1, ts, record
+    end
+    local facility = math.floor(pri / 8)
+    local severity = pri % 8
+    if facility == 1 and severity == 0 then
+        severity = 6
+    end
+    local msg = record["message"] or ""
+    msg = string.gsub(msg, "[\r\n]+$", "")
+    msg = string.gsub(msg, "%c", " ")
+    if string.find(msg, "^%s*$") then
+        return -1, ts, record
+    end
+    return 1, ts + local_offset(ts), {
+        log = msg,
+        host = record["host"] or "router",
+        program = record["ident"] or "router",
+        facility = facility,
+        severity = severity,
+    }
+end

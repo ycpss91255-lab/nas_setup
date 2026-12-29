@@ -1,0 +1,107 @@
+#!/usr/bin/env bats
+
+setup() {
+    S="$(mktemp -d)"; export S
+    PIDS=()
+    userdel -r ubuntu 2>/dev/null || true
+    useradd -m -u 1000 -s /bin/bash olduser
+}
+
+teardown() {
+    [ ${#PIDS[@]} -eq 0 ] || kill -9 "${PIDS[@]}" 2>/dev/null || true
+    chattr -i "$S/locked" 2>/dev/null || true
+    rm -rf "$S" /srv/work /var/lib/rancher /var/lib/kubelet /var/lib/docker /data /etc/docker /etc/rancher /etc/systemd/system/k3s.service
+    userdel -r olduser 2>/dev/null || true
+}
+
+in_script() {
+    run bash -c '
+        source /repo/ldap/fix-local-uid.sh
+        findmnt() { echo "/ ext4 rw"; }
+        loginctl() { :; }
+        proc_cgroup() { if grep -qx "$1" "$S/container-pids" 2>/dev/null; then echo "0::$CGROUP"; else cat "/proc/$1/cgroup"; fi; }
+        eval "$1"' _ "$1"
+}
+
+owned() { mkdir -p "$(dirname "$1")"; echo x > "$1"; chown 1000:1000 "$1"; }
+uid_of() { stat -c %u "$1"; }
+
+start_container_process() {
+    local r="$S/root" f
+    mkdir -p "$r/bin"; cp "$(command -v bash)" "$r/bin/bash"
+    for f in $(ldd "$(command -v bash)" | grep -oE '/[^ ]+'); do mkdir -p "$r$(dirname "$f")"; cp -L "$f" "$r$f"; done
+    mkfifo "$r/wait"; chmod 666 "$r/wait"; chmod 755 "$S" "$r"
+    chroot --userspec=1000:1000 "$r" /bin/bash -c 'read -r _ <>/wait' >/dev/null 2>&1 3>&- &
+    CTR=$!; PIDS+=("$CTR"); echo "$CTR" > "$S/container-pids"
+    sleep 0.5
+}
+
+start_user_process() {
+    setpriv --reuid=1000 --regid=1000 --clear-groups sleep 300 >/dev/null 2>&1 3>&- &
+    USR=$!; PIDS+=("$USR")
+    sleep 0.5
+}
+
+running() { [ -d "/proc/$1" ] && ! grep -q '^State:.*Z' "/proc/$1/status"; }
+
+@test "改號:K3s、kubelet 底下容器使用者的檔案不改" {
+    owned /var/lib/rancher/k3s/storage/pvc-1/data
+    owned /var/lib/kubelet/pods/p1/volumes/v/data
+    owned /srv/work/mine
+    in_script 'fix_user olduser 1000 5000'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(uid_of /srv/work/mine)" = 5000 ]
+    [ "$(uid_of /home/olduser)" = 5000 ]
+    [ "$(uid_of /var/lib/rancher/k3s/storage/pvc-1/data)" = 1000 ]
+    [ "$(uid_of /var/lib/kubelet/pods/p1/volumes/v/data)" = 1000 ]
+}
+
+@test "改號:資料目錄改到別處(docker data-root、k3s data-dir、符號連結)也不改" {
+    mkdir -p /etc/docker /etc/rancher/k3s /etc/systemd/system
+    echo '{ "data-root": "/data/docker" }' > /etc/docker/daemon.json
+    echo 'data-dir: "/data/k3s-a"' > /etc/rancher/k3s/config.yaml
+    printf 'ExecStart=/usr/local/bin/k3s \\\n    server \\\n\t'"'--data-dir' \\\\\n\t'/data/k3s-b' \\\\\n" > /etc/systemd/system/k3s.service
+    owned /data/link/vol/data; ln -s /data/link /var/lib/docker
+    owned /data/docker/volumes/data; owned /data/k3s-a/data; owned /data/k3s-b/data; owned /data/mine
+    in_script 'fix_user olduser 1000 5000'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(uid_of /data/mine)" = 5000 ]
+    for f in /data/link/vol/data /data/docker/volumes/data /data/k3s-a/data /data/k3s-b/data; do
+        echo "$f"; [ "$(uid_of "$f")" = 1000 ]
+    done
+}
+
+@test "改號:只結束帳號自己的程式,同編號的容器程序不動" {
+    for CGROUP in /system.slice/docker-0123.scope /docker/0123 \
+        /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1.slice/cri-containerd-0123.scope \
+        /kubepods/besteffort/pod1/0123; do
+        export CGROUP; echo "$CGROUP"
+        start_container_process; start_user_process
+        in_script 'stop_user olduser 1000'
+        echo "$output"
+        [ "$status" -eq 0 ]
+        running "$CTR"
+        if running "$USR"; then false; fi
+        kill -9 "$CTR"; rm -rf "$S/root"
+    done
+}
+
+@test "改號:有同編號的容器程序在跑時照樣改得完" {
+    export CGROUP=/system.slice/docker-0123.scope
+    start_container_process
+    in_script 'fix_user olduser 1000 5000'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    running "$CTR"
+    [ "$(id -u olduser)" = 5000 ]
+}
+
+@test "改號:使用者自己的 rootless 容器仍算他的程式" {
+    export CGROUP=/user.slice/user-1000.slice/app.slice/docker-0123.scope
+    start_container_process
+    in_script 'stop_user olduser 1000'
+    [ "$status" -eq 0 ]
+    if running "$CTR"; then false; fi
+}

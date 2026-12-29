@@ -15,6 +15,8 @@ usage() {
 
 把 DIR(預設 /share/homes)第一層、群組是 GID 的家目錄,ACL 的 group:: 與 default:group:: 改成 ---。
 已經是 --- 的不動,可以重複執行。不遞迴。
+DIR 本身有 group:GID 而且不是 --x 時改回 --x(只能穿越,列不出別人的家目錄);
+QTS 存共用資料夾的 NFS 或權限設定時會把它改回網頁上的唯讀(r-x)。
 跳過:admin、--skip 指定的帳號(可重複)、@ 或 . 開頭、符號連結、一般檔案、群組不是 GID 的。
 有修改或失敗才寫 syslog(tag fix-homes):給 --syslog-host 就用 TCP 直接送到該主機(預設埠 514),
 沒給就用 logger。syslog 送不出去只在 stderr 警告,照樣修改。
@@ -59,6 +61,19 @@ case "$SYSLOG_PORT" in ''|*[!0-9]*) die "--syslog-port 要是數字" ;; esac
 
 changed=0
 failed=0
+ra="$(getfacl -cpnE -- "$HOMES" 2>/dev/null || true)"
+rg="$(printf '%s\n' "$ra" | sed -n "s/^group:$GID:\([-rwx]\{3\}\).*/\1/p")"
+if [ -n "$rg" ] && [ "$rg" != --x ]; then
+    if setfacl -m "g:$GID:--x" -- "$HOMES" 2>/dev/null && getfacl -cpnE -- "$HOMES" 2>/dev/null | grep -qx "group:$GID:--x"; then
+        changed=$((changed + 1))
+        echo "fixed root: group:$GID:$rg -> --x"
+        log notice "fixed root $HOMES: group:$GID:$rg -> --x"
+    else
+        echo "fix-homes: $HOMES 本身修改失敗(group:$GID:$rg)" >&2
+        log err "failed root $HOMES: group:$GID:$rg"
+        failed=$((failed + 1))
+    fi
+fi
 for p in "$HOMES"/*; do
     name="${p##*/}"
     case "$name" in @*|.*) continue ;; esac

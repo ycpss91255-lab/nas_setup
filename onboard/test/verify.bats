@@ -17,6 +17,7 @@ teardown() {
     if [ -e "$T/rsyslog.orig" ]; then restore "$T/rsyslog.orig" /etc/rsyslog.d/90-nas-syslog.conf; elif [ -e "$T/rsyslog.made" ]; then rm -f /etc/rsyslog.d/90-nas-syslog.conf; fi
     userdel -r opsadmin 2>/dev/null || true
     userdel -r olduser 2>/dev/null || true
+    userdel -r keptuser 2>/dev/null || true
     common_teardown
 }
 a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
@@ -63,6 +64,35 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     useradd -m -s /bin/bash olduser
     echo 'olduser:Pw-123456' | chpasswd
     run a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"olduser"* ]]
+}
+
+@test "verify audit:--password-login-ok 列出的本機帳號可以用密碼登入，不算問題但會列出" {
+    useradd -m -s /bin/bash keptuser
+    echo 'keptuser:Pw-123456' | chpasswd
+    run a --password-login-ok keptuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"keptuser"* ]]
+}
+
+@test "verify audit:只有 owner 同意的帳號能用密碼登入時，不顯示「沒有可以用密碼 SSH 登入的本機帳號」" {
+    useradd -m -s /bin/bash keptuser
+    echo 'keptuser:Pw-123456' | chpasswd
+    run a --password-login-ok keptuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"沒有可以用密碼 SSH 登入的本機帳號"* ]]
+}
+
+@test "verify audit:--password-login-ok 只放行列出的帳號" {
+    useradd -m -s /bin/bash keptuser
+    useradd -m -s /bin/bash olduser
+    echo 'keptuser:Pw-123456' | chpasswd
+    echo 'olduser:Pw-123456' | chpasswd
+    run a --password-login-ok keptuser
+    echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"olduser"* ]]
 }

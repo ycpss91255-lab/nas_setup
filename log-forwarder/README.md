@@ -9,6 +9,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - [等級怎麼決定](#等級怎麼決定)
 - [部署](#部署)
   - [送到 NAS 的區網 IP](#送到-nas-的區網-ip)
+- [路由器的紀錄](#路由器的紀錄)
 - [時間與格式](#時間與格式)
 - [部署後確認](#部署後確認)
 - [移除與還原](#移除與還原)
@@ -88,14 +89,14 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
    bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --syslog-host <NAS 的區網 IP>
    ```
 
-   `--syslog-host` 一定要給(也可用環境變數 `SYSLOG_HOST`),見下一節。
+   `--syslog-host` 一定要給(也可用環境變數 `SYSLOG_HOST`),見下一節。要一起轉送路由器的紀錄時加 `--router-ip <路由器 IP>`,見[路由器的紀錄](#路由器的紀錄)。
 
 - 映像檔版本固定在 `images.lock`(`name:tag`、registry digest、Image ID)。`compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`:`docker load` 搬過去的映像檔沒有 RepoDigests,寫 `@sha256:` 時 compose 會認為沒有而去拉，離線就失敗。
 - `deploy.sh` 一開始(`--dry-run` 也是)用 `tools/check-images.sh` 確認 NAS 上 `name:tag` 的 Image ID 和 `images.lock` 相同。缺少或不同就列出來並失敗，不上傳、不動容器;照訊息用 `stage-image.sh` 搬過去再重跑。`images.lock` 不上傳。
 
 - SSH 要帶選項時用 `SSH` 環境變數，例如 `SSH="ssh -o <選項>" bash log-forwarder/deploy.sh --nas <目標> --syslog-host <NAS 的區網 IP>`。
 - 先列出要上傳的檔案和要不要重建容器，確認後才執行;`-y` 不詢問。
-- 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`(`REMOTE_DIR` 可改，compose 會跟著用同一個目錄),並在同一個目錄寫 `.env`(內容只有 `SYSLOG_HOST=<--syslog-host 的值>`),再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
+- 上傳 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 到 NAS 的 `/share/Container/log-forwarder/`(`REMOTE_DIR` 可改，compose 會跟著用同一個目錄),並在同一個目錄寫 `.env`(`SYSLOG_HOST=<--syslog-host 的值>`,有給 `--router-ip` 時再加 `ROUTER_IP=<值>`),再用 Container Station 附的 `docker compose` 啟動(應用程式名稱 `log-forwarder`)。
 - 暫存目錄 `state/` 由 docker 以 root 建立(容器不保留 capability,SSH 帳號建立的目錄它寫不進去)。
 - 啟動後等 15 秒，再確認容器仍在執行、沒有重啟過;設定有錯會印出最後的紀錄並失敗。
 - 重跑是安全的：檔案都一樣、容器在執行就不做任何事;設定檔或 `--syslog-host` 有改才重建容器。
@@ -110,6 +111,23 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
   - 轉送容器:`SYSLOG_HOST` 是空的或本機位址時，`docker-meta.lua` 載入時就停下(Fluent Bit 結束碼 255),紀錄印出原因。直接在 NAS 上跑 `docker compose up` 而沒有 `.env` 時，容器會一直重啟、不送任何紀錄，不會靜默送到別的地方(`deploy.sh` 會因此判定失敗)。
 - 擋下的本機位址:`127.*`、`localhost`(含 `localhost.*`、`localhost6`、`ip6-localhost`、`ip6-loopback`)、`0.0.0.0`、`::1` 與其他寫法(`0::1`、`0:0:0:0:0:0:0:1`)、`::`、`::ffff:127.*`、`::ffff:7f..:..`、整數寫法(`0`、`2130706433`、`0x7f000001`、`0177.0.0.1` 等)。大小寫不拘。
 - 沒擋:解析成本機位址的其他主機名稱(例如 `/etc/hosts` 自訂的名稱)。Fluent Bit 映像檔沒有 shell,無法在啟動時解析檢查;請直接填 IP。
+
+## 路由器的紀錄
+
+- ASUS 路由器把一般訊息(服務通知、管理介面登入、`rc_service` 等)都標成 `user.emerg`(`<8>`),直接送 NAS 會被當成最高等級，開啟告警信後每筆都寄信。路由器網頁只能選遠端位址與埠，不能選等級或 facility。
+- NAS 的 Syslog 伺服器設定檔由 QTS 產生，按套用或重開機就會重寫，不能自己加規則;內建的篩選器只把紀錄另存一個檔，不改等級。所以改由轉送容器接收再改等級。
+- 做法:
+  - 轉送容器在 UDP 5514 接收(host 網路，來源 IP 不變),只收 `ROUTER_IP` 送來的紀錄，其他來源丟掉。
+  - `user.emerg` 改成 `user.info`(`<14>`),其他等級照原樣;主機名稱、程式名稱照路由器送來的(程式名稱去掉 PID)。
+  - 多行訊息合成一行，控制字元換成空白。
+  - 用 TCP 送到 NAS 的 Syslog 伺服器，和容器紀錄一樣有磁碟暫存。
+- 設定:
+  1. `deploy.sh` 加 `--router-ip <路由器 IP>`(寫進 NAS 上的 `.env`)。之後重跑 `deploy.sh` 也要帶，沒帶就會關掉路由器轉送。
+  2. 路由器的遠端 syslog 設成 NAS 的區網 IP、埠 **5514**(不是 514)。設定位置見 [network/README.md](../network/README.md)。
+- 確認:Syslog 檢視器裡路由器的例行訊息是 Info,不再是 Emerg。
+- 限制:
+  - 轉送容器停掉時，路由器送來的 UDP 紀錄會遺失(UDP 沒有重送)。
+  - 路由器真的發生的嚴重錯誤若也用 `user.emerg`,同樣會被改成 Info;路由器是否正常由 Zabbix 監控。
 
 ## 時間與格式
 

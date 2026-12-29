@@ -199,3 +199,35 @@ while True:
     [ "$status" -eq 0 ]
     [[ "$output" == *"--gid"* ]]
 }
+
+@test "fix-homes:家目錄資料夾本身的 group:GID 不是 --x 時改回 --x,記 notice" {
+    setfacl -m g:1234:r-x "$H"
+    run fix
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(getfacl -cpn "$H" | grep '^group:1234:')" = "group:1234:--x" ]
+    [[ "$output" == *"fixed root"* ]]
+    [[ "$output" == *"1 changed"* ]]
+    calls | grep -q '^logger .*-p user.notice.*root'
+}
+
+@test "fix-homes:家目錄資料夾是符號連結時改它指向的資料夾" {
+    setfacl -m g:1234:rwx "$H"
+    ln -s "$H" "$T/homes-link"
+    run bash /repo/ldap/fix-homes.sh --homes "$T/homes-link" --gid 1234
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(getfacl -cpn "$H" | grep '^group:1234:')" = "group:1234:--x" ]
+}
+
+@test "fix-homes:家目錄資料夾已經是 --x、或沒有 group:GID 時不動" {
+    run fix
+    [ "$status" -eq 0 ]
+    no_entry="$(getfacl -cpn "$H")"
+    [[ "$no_entry" != *"group:1234:"* ]]
+    setfacl -m g:1234:--x "$H"
+    run fix
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"0 changed"* ]]
+    [ "$(calls)" = "" ]
+}
