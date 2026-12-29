@@ -614,7 +614,7 @@ run_phase() {
 }
 
 follow_session() {
-    local admin o f t=0 lim n=0 r via
+    local admin o f t=0 lim n=0 r via st
     admin="$(cfg ADMIN_USER)"; f="/var/log/onboard/${SESSION_ID}"
     o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
@@ -636,10 +636,12 @@ follow_session() {
             sleep 5; continue
         fi
         [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
-        ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
+        ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do [ \"\$(systemctl show -p ActiveState --value onboard-${SESSION_ID})\" = active ] || { sleep 2; break; }; sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
         n="$(wc -l < "$WORK/follow")"
         r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null | head -n1)" || r=""
         if [[ "$r" =~ ^[0-9]+$ ]]; then FOLLOW_RC="$r"; return 0; fi
+        st="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        case "$st" in inactive|failed) die "${HOST} 上的 onboard-${SESSION_ID} 已經結束(${st}),但沒有留下結束碼;在主機主控台看 ${f}.log,修好後照上面的訊息用 --from 接著做" ;; esac
         t=0
     done
 }
