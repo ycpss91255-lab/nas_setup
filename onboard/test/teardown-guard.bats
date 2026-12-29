@@ -6,8 +6,9 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
        /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
-       /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob)
-TARGETS=(admin-account fleet fleet/hosts hostname onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+       /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
+       /etc/sudoers.d/99-guard /etc/nsswitch.conf /root/backup-guard /home/alice /srv/old-admin /var/lib/systemd/linger)
+TARGETS=(admin-account cleanup-orphans fleet fleet/hosts hostname migrate-local-account onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -22,8 +23,8 @@ snap() {
             echo "missing $p"
         fi
     done
-    getent passwd opsadmin olduser admin-user bob | cut -d: -f1
-    getent group docker "$W" admin-user bob | cut -d: -f1
+    getent passwd opsadmin olduser admin-user bob alice old-admin | cut -d: -f1
+    getent group docker "$W" admin-user bob alice old-admin admin | cut -d: -f1
 }
 
 setup() {
@@ -44,7 +45,9 @@ setup() {
              /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
              /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
-             /etc/subuid /etc/subgid /home/old-admin/guard; do
+             /etc/subuid /etc/subgid /home/old-admin/guard \
+             /etc/sudoers.d/99-guard /root/backup-guard/guard /home/alice/guard /srv/old-admin/guard \
+             /var/lib/systemd/linger/old-admin; do
         mkdir -p "$(dirname "$p")"
         printf 'guard %s\n' "$p" > "$p"
     done
@@ -52,6 +55,9 @@ setup() {
     useradd -m -s /bin/bash olduser
     useradd -m -s /bin/bash admin-user
     useradd -m -s /bin/bash bob
+    useradd -m -s /bin/bash alice
+    useradd -m -s /bin/bash old-admin
+    groupadd admin
     groupadd docker
     groupadd "$W"
     mv /.dockerenv /.dockerenv.guard
@@ -94,6 +100,8 @@ guard() {
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
 @test "teardown 防護:verify.bats 在非容器環境不動真實檔案" { guard verify; }
 @test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }
+@test "teardown 防護:cleanup-orphans.bats 在非容器環境不動真實檔案" { guard cleanup-orphans; }
+@test "teardown 防護:migrate-local-account.bats 在非容器環境不動真實檔案" { guard migrate-local-account; }
 @test "teardown 防護:sshd-glob.bats 在非容器環境不動真實檔案" { guard sshd-glob; }
 @test "teardown 防護:fleet.bats 在非容器環境不動真實檔案" { guard fleet; }
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
