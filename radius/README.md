@@ -10,7 +10,7 @@
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
 > - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
-給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
+給使用者的連線步驟:[guide/連線說明.md](guide/連線說明.md)(各系統一份，放在 `guide/<系統>/`)。
 
 ```
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
@@ -185,7 +185,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 ## 4. 手機/電腦連線
 
-各系統的步驟在 [CONNECT.md](CONNECT.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
+各系統的步驟在 [guide/](guide/連線說明.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
 
 共同設定:
 
@@ -203,7 +203,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
   - 代價是憑證出錯時，紀錄只看得到 `anonymous`。改用裝置的 MAC 找人:紀錄同一行的 `cli` 後面就是 MAC。
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
-- 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 CONNECT.md,換 CA 時要一起改。
+- 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 `guide/` 的說明裡，換 CA 時要一起改。
 - Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
 
 ### Apple 描述檔
@@ -239,7 +239,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
-CONNECT.md 各系統步驟的參考:
+`guide/` 各系統步驟的參考:
 
 - Android:[安裝憑證、「不驗證」選項已移除](https://support.google.com/pixelphone/answer/2844832?hl=en)、[首次使用時信任](https://source.android.com/docs/core/connect/wifi-tofu)
 - Windows:[用 Settings 新增 802.1X 網路](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/configure-eap-profiles)、[EAP-TTLS 各選項說明](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/network-access)
@@ -514,7 +514,7 @@ git switch main && git pull
    | `SSID` | Wi-Fi 名稱 |
    | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
    | `CA_SHA256` | CA 的 SHA-256 指紋。執行 `openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,把 `=` 後面那段貼上(整行貼也可以) |
-   | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/CONNECT.md`,產生填好 Wi-Fi 名稱的 `連線說明.md` |
+   | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
    | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
    | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
    | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
@@ -529,8 +529,9 @@ git switch main && git pull
    bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
    ```
 
-   - 指紋不符、`CONNECT.md` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
-   - `CONNECT.md` 改版後，找不到要替換的段落、或還有 `YOUR_SSID` 之類沒填到的字樣，也會停止。這時要更新 `client/fill-guide.py`。
+   - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
+   - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
+   - `OUT` 裡有不屬於這次成品的檔案(例如舊的平放版、舊 SSID 的描述檔)時，什麼都不寫就停止，先把它們移走。
 
 3. 插上隨身碟，確認 NAS 連得到，然後發佈:
 
@@ -538,35 +539,38 @@ git switch main && git pull
    bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
    ```
 
-   - 先核對成品的 `SHA256SUMS`。目的地和備份位置的上一層全部存在、可以寫入，才開始複製。
-   - 每個目的地都會更新 `SHA256SUMS` 列的檔案和 `SHA256SUMS` 本身。
+   - 先核對成品的 `.SHA256SUMS`，再預檢所有目的地、備份位置的上一層和現有的備份及系統子資料夾。資料夾必須可寫入、可進入，只有備份位置的上一層可以是符號連結。全部通過才開始複製。
+   - 每個目的地都會更新 `.SHA256SUMS` 列的檔案和 `.SHA256SUMS` 本身。
      - 內容相同的檔案不動。
-     - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
+     - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`.SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
      - 同一天發佈好幾次時，已經有的備份不會被蓋掉，新的備份檔名後面加上時間。
-     - 不在 `SHA256SUMS` 裡的檔案不動。
+     - 最上層的舊版 `SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1` 若未列入新清單，會先備份再刪除。其他未列入清單的檔案保留。
+     - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。舊檔備份在備份資料夾裡同樣的相對位置(例如 `<位置>-<日期>/Linux/wifi-setup-linux.sh`)。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
-   - 換了 SSID 的話，舊的 `<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
+   - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
 
-- 換 CA、換 SSID、改了範本或 `CONNECT.md`,都要重新產生再發佈。
-- `連線說明.md` 是從目前這份 repo 的 `CONNECT.md` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
+- 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
+- 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
 - 不用設定檔也可以直接給參數:
   - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
   - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
 
-產生的檔案:
+產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
-| `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
-| `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
-| `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
-| `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
-| `連線說明.md` | 所有人 | `CONNECT.md` 填好 Wi-Fi 名稱的副本，和 `wifi-ca.pem` 放在同一個資料夾 |
-| `SHA256SUMS` | 管理員 | 發佈時用來核對;自己複製的話用 `sha256sum -c SHA256SUMS` 確認 |
+| `Windows/wifi-setup-windows.cmd` + `Windows/wifi-setup-windows.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
+| `Windows/wifi-ca.crt` | Windows 11 | CA(DER),圖形介面設定時點兩下匯入 |
+| `macOS與iPhone/<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
+| `Android/wifi-ca.pem` | Android | 手動安裝用 |
+| `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
+| `Linux/wifi-ca.pem` | Linux | 手動設定用 |
+| `連線說明.md`、`<系統>/連線說明-<系統>.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和選系統，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
+| `.SHA256SUMS` | 管理員(隱藏檔，使用者看不到) | 列出全部檔案(相對路徑)。發佈時用來核對;自己複製的話在最上層執行 `sha256sum -c .SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
-**Linux**
+**Linux**(在 `Linux` 資料夾裡執行)
 
 ```sh
 bash wifi-setup-linux.sh                  # 詢問帳號密碼，建立連線並連上
@@ -590,10 +594,10 @@ bash wifi-setup-linux.sh --remove
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
 - 伺服器名稱用 `802-1x.domain-match`(完全符合，伺服器憑證的 SAN 就是 `radius.wifi.lan`)。
   - NetworkManager 1.24 以前沒有這個欄位，腳本看 `nmcli --version`,舊版改用 `domain-suffix-match`。舊版也會接受 `radius.wifi.lan` 底下的子網域(例如 `x.radius.wifi.lan`),但這張 CA 只簽 `radius.wifi.lan`,實際上沒有差別。
-- CA 放在 `~/.cert/lab-wifi-ca.pem`,和 CONNECT.md 手動設定時放家目錄的位置(`~/.cert/`)一樣。
+- CA 放在 `~/.cert/lab-wifi-ca.pem`,和說明裡圖形介面設定放家目錄的位置(`~/.cert/`)一樣。
   - Fedora、RHEL 這類開著 SELinux 的系統,NetworkManager 只讀得到 `~/.cert` 裡的憑證。有 `restorecon` 時，腳本會重新標記這個資料夾。
   - 檔名和手動設定的 `wifi-ca.pem` 不同,`--remove` 只刪自己放的那個。
-  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照 CONNECT.md 手動設定，把 CA 放 `/etc/ssl/`。
+  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照說明的「用指令設定」,把 CA 放 `/etc/ssl/`。
 - 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
   - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
   - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
@@ -611,7 +615,7 @@ bash wifi-setup-linux.sh --remove
 
 **Windows**
 
-- 點兩下 `wifi-setup-windows.cmd`。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
+- 點兩下 `Windows` 資料夾裡的 `wifi-setup-windows.cmd`(旁邊的 `.ps1` 要在)。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
 - 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。按「否」時腳本會停止，不加入 Wi-Fi 設定。
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
@@ -624,16 +628,16 @@ bash wifi-setup-linux.sh --remove
   - 也可以自己指定，例如 `wifi-setup-windows.ps1 -Security WPA2`。
 - 移除:`wifi-setup-windows.cmd -Remove`。
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
-  - 也會從目前使用者刪掉這張 CA,包括照 CONNECT.md 用 `certutil` 手動匯入的。
+  - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
 - 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
 
 **iPhone、iPad、Mac**
 
-- 用 AirDrop、郵件或網頁打開 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
+- 用 AirDrop、郵件或網頁打開 `macOS與iPhone` 資料夾裡的 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
 - 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
 - 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。比 macOS 13 舊的 Mac 不保證能用。
 
-**Android**:沒辦法用腳本或描述檔設定，照 CONNECT.md 手動填。
+**Android**:沒辦法用腳本或描述檔設定，照說明手動填。
 
 測試只用測試用的 CA 和假的 SSID:
 
@@ -645,7 +649,7 @@ bash wifi-setup-linux.sh --remove
 
 | 檔案 | 用途 |
 |---|---|
-| `CONNECT.md` | 給使用者的連線步驟 |
+| `guide/` | 給使用者的連線步驟(最上層一份、各系統一份) |
 | `compose.yaml` | Container Station 用的容器設定。不含密碼 |
 | `images.lock` | 固定的映像檔版本(名稱、registry digest、Image ID),給 `tools/stage-image.sh`、`tools/check-images.sh` 用，不用上傳 |
 | `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |

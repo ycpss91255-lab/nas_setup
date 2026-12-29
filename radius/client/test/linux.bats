@@ -8,7 +8,7 @@ setup_file() {
 }
 
 setup() {
-    S="$KIT/wifi-setup-linux.sh"
+    S="$KIT/Linux/wifi-setup-linux.sh"
     T="$(mktemp -d)"
     mkdir -p "$T/bin" "$T/home"
     export LAB_WIFI_SYSFS="$T/sys"
@@ -112,7 +112,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 
 @test "內嵌的 CA 是產生時給的 CA" {
     sed -n '/^-----BEGIN CERTIFICATE-----$/,/^-----END CERTIFICATE-----$/p' "$S" > "$T/embedded.pem"
-    cmp "$T/embedded.pem" "$KIT/wifi-ca.pem"
+    cmp "$T/embedded.pem" "$KIT/Linux/wifi-ca.pem"
     [ "$(openssl x509 -in "$T/embedded.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in /repo/radius/client/test/fixtures/test-ca.pem -noout -fingerprint -sha256)" ]
 }
 
@@ -131,7 +131,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "CA 寫到使用者目錄，內容和 repo 一樣" {
     run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
-    cmp "$(ca_path)" "$KIT/wifi-ca.pem"
+    cmp "$(ca_path)" "$KIT/Linux/wifi-ca.pem"
 }
 
 @test "密碼不出現在任何 nmcli 參數，從 stdin 交給 nmcli connection edit" {
