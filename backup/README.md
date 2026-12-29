@@ -155,7 +155,7 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
    | `SYSLOG_HOST` | NAS 的區網 IP(QNAP 會丟掉本機 `logger` 的紀錄，要用 TCP 送到區網 IP) |
    | `FIX_HOMES_GID` | 網域使用者主要群組的 gid(沒填就不管 fix-homes) |
    | `FIX_HOMES_SKIP` | 要跳過的本機帳號，空白分隔 |
-   | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
+   | `USB_DEST` | 目前改用 HBS3,**留空**。只有舊腳本用:USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
    | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`ACCEPT_WRITABLE`(預設 `/tmp`,其他帳號可寫但已評估接受的上層資料夾，空白分隔，`status` 只印「注意」)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
 
    - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
