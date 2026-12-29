@@ -76,18 +76,20 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 # --- remove on THIS machine (root) ------------------------------------------
 is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
 remove_key_check() {
-    [ -e "$KEY_PROFILE" ] || [ -e "$KEY_CHECK" ] || return 0
+    local rc=0
+    grep -qF "$KEY_CHECK" /etc/pam.d/common-account 2>/dev/null || rc=$?
+    [ "$rc" -ne 1 ] || [ -e "$KEY_PROFILE" ] || [ -e "$KEY_CHECK" ] || return 0
     log "停用 SSH 公鑰的離線期限"
-    if [ -e "$KEY_PROFILE" ]; then
-        DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
-    fi
-    ! grep -qF "$KEY_CHECK" /etc/pam.d/common-account 2>/dev/null \
-        || die "PAM 公鑰離線期限停用失敗,停止;修好後再執行一次"
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
+    rc=0
+    grep -qF "$KEY_CHECK" /etc/pam.d/common-account || rc=$?
+    [ "$rc" -eq 1 ] || die "PAM 公鑰離線期限停用失敗(或讀不到 /etc/pam.d/common-account),停止;修好後再執行一次"
     rm -f "$KEY_PROFILE" "$KEY_CHECK"
 }
 
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
+    remove_key_check
     if [ ! -f "$STATE_FILE" ] && ! is_managed "$SSSD_CONF"; then
         log "$(hostname) 沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"
         return 0
@@ -113,7 +115,6 @@ remove_here() {
         done < <(sed -n 's/^masked_by_us=//p' "$STATE_FILE")
     fi
 
-    remove_key_check
     log "刪除 $SUDOERS_FILE"
     rm -f "$SUDOERS_FILE"
 
@@ -165,7 +166,7 @@ remove_here() {
 
     rm -rf "$STATE_DIR"
     log "$(hostname) 移除完成。這個 LDAP 的使用者已無法登入;本機帳號不受影響。"
-    log "套件保留,要移除可執行:apt purge sssd sssd-ldap sssd-tools libnss-sss libpam-sss"
+    log "套件保留,要移除可執行:apt purge sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldb-tools"
     log "/home 底下 LDAP 使用者的家目錄沒有刪除。"
 }
 

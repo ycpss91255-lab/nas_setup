@@ -71,7 +71,7 @@ conf() {
 
 write_check() {
     bash -c 'source /repo/ldap/install-sssd-ldap.sh; write_key_check' || return
-    sed -i "s|^PATH=|PATH=$T/bin:|" "$CHECK"
+    sed -i -e "s|^PATH=|PATH=$T/bin:|" -e "s/in PATH|LC_ALL|/in PATH|T|LC_ALL|/" "$CHECK"
 }
 offline() { echo 255 > "$T/ldapsearch.rc"; }
 last_online() { printf 'dn: name=alice@example.com,cn=users,cn=example.com,cn=sysdb\nlastOnlineAuth: %s\n' "$(( $(date +%s) - $1 ))" > "$T/ldbsearch.out"; }
