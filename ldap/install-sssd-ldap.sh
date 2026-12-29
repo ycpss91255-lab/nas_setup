@@ -393,6 +393,14 @@ pick_groups() {
     local IFS=','; echo "${chosen[*]}"
 }
 
+require_group() {
+    local g x found=0
+    g="$(echo "$1" | xargs)"; shift
+    for x in "$@"; do [ "$x" = "$g" ] && found=1 && break; done
+    [ "$found" -eq 1 ] || die "NAS 上沒有群組 $g"
+    ! is_excluded "$g" || die "群組 $g 不能使用(Domain Users 或名稱含空白)"
+}
+
 # Menus (unless given by options) + every chosen group must exist on the NAS.
 choose_groups() {
     local target="$1" all=() offer=() g
@@ -409,19 +417,16 @@ choose_groups() {
     fi
     [ -n "$ALLOW_GROUPS" ] || die "沒有選可登入的群組,這樣 LDAP 使用者都登不進去"
 
-    local req found x
+    local req sreq
     IFS=',' read -ra req <<< "$ALLOW_GROUPS"
-    for g in "${req[@]}"; do
-        g="$(echo "$g" | xargs)"; found=0
-        for x in "${all[@]}"; do [ "$x" = "$g" ] && found=1 && break; done
-        [ "$found" -eq 1 ] || die "NAS 上沒有群組 $g"
-        is_excluded "$g" && die "群組 $g 不能使用(Domain Users 或名稱含空白)"
-    done
+    for g in "${req[@]}"; do require_group "$g" "${all[@]}"; done
 
     if [ "$SUDO_GROUPS_SET" -eq 0 ]; then
         SUDO_GROUPS="$(pick_groups "其中哪些群組可以在「${target}」使用 sudo?" "${req[@]}")"
         SUDO_GROUPS_SET=1
     fi
+    IFS=',' read -ra sreq <<< "$SUDO_GROUPS"
+    for g in "${sreq[@]}"; do require_group "$g" "${all[@]}"; done
 }
 
 # --- install on THIS machine -------------------------------------------------
