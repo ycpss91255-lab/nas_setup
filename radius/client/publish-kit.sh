@@ -82,7 +82,8 @@ writable_dir() {
     [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]
 }
 writable_dir "$dir" || exit 1
-writable_dir "$(dirname "$bdir")" || exit 1
+parent="$(dirname "$bdir")"
+[ -d "$parent" ] && [ -w "$parent" ] && [ -x "$parent" ] || exit 1
 if [ -e "$bdir" ] || [ -L "$bdir" ]; then writable_dir "$bdir" || exit 1; fi
 cd "$dir"
 dirs_ok() {
@@ -118,10 +119,7 @@ backup() {
 }
 listed() {
     name="$1"; shift
-    for item in "$@"; do
-        if [ "$item" = "$name" ]; then return 0; fi
-    done
-    return 1
+    printf "%s\n" "$@" | grep -Fix -e "$name" >/dev/null
 }
 tmp="$(mktemp -d ./.publish.XXXXXX)"
 trap "rm -rf \"$tmp\"" EXIT
@@ -138,7 +136,7 @@ for f in "$@"; do
     mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
 done
-for f in SHA256SUMS CONNECT.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 *.mobileconfig; do
+for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 *.mobileconfig; do
     if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
         backup "$f"
         rm "./$f"

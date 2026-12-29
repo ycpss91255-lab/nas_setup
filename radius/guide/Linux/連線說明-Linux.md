@@ -7,13 +7,11 @@
 - [用指令設定](#用指令設定)
 - [連不上](#連不上)
 
-先完成[登記裝置](../連線說明.md)。
+先完成[登記裝置](../連線說明.md#登記裝置)。
 
 ## 一鍵設定
 
-在這個資料夾按右鍵 →「在終端機中開啟」。
-
-1. 用這個資料夾的 `wifi-setup-linux.sh` 建立連線（不要加 sudo；會問 LDAP 帳號和密碼）：
+1. 在這個資料夾按右鍵 →「在終端機中開啟」。用 `wifi-setup-linux.sh` 建立連線（不要加 sudo；會問 LDAP 帳號和密碼）：
 
 ```sh
 bash wifi-setup-linux.sh
@@ -28,16 +26,21 @@ nmcli --ask connection up 'YOUR_SSID'
 
 ## 圖形介面設定
 
-一鍵設定失敗才用。
-
-1. 打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。
+1. 一鍵設定失敗時，打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。
 2. 設定 → Wi-Fi → 點 `YOUR_SSID`，照下表填，按「連線」。
-3. 第一次按「連線」若失敗，到設定 → Wi-Fi →「已知網路」→ 點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→ 套用，再連一次。
+
+![在 Wi-Fi 清單選取網路](images/00-wifi-list.png)
+
+![填寫企業版 Wi-Fi 安全性設定](images/01-security.png)
+
+3. 設定 → Wi-Fi →「已儲存的網路」→ 點 `YOUR_SSID` →「身分」分頁 →「複製的 MAC 位址」選「永久」→ 套用，再連一次。
+
+![在身分分頁選擇永久 MAC 位址](images/02-identity.png)
 
 | 欄位 | 填 |
 |---|---|
 | 安全性 | WPA 與 WPA2 企業版 |
-| Authentication | 穿隧式 TLS（Tunneled TLS） |
+| Authentication | 穿隧式 TLS |
 | Anonymous identity | `anonymous` |
 | 網域 | `radius.wifi.lan` |
 | CA certificate | 選家目錄 `.cert` 裡的 `wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |
@@ -74,5 +77,4 @@ nmcli --ask connection up lab-wifi
 ## 連不上
 
 - 確認裝置已登記、「複製的 MAC 位址」是「永久」。
-- 一直要密碼：在 Wi-Fi 設定忘記這個網路，重做一次。
-- 還是不行：找實驗室管理員。
+- 一直要密碼：在 Wi-Fi 設定忘記這個網路，重做一次。還是不行就找實驗室管理員。

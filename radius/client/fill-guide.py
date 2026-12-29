@@ -34,7 +34,8 @@ out = {}
 for rel, text in docs.items():
     text = text.replace("YOUR_SSID", ssid).replace("radius.wifi.lan", server)
     if top != TOP:
-        text = text.replace("](../" + TOP + ")", "](../" + top + ")")
+        for suffix in (")", "#"):
+            text = text.replace("](../" + TOP + suffix, "](../" + top + suffix)
     heads = set(re.findall(r"^#+ (.+?)\s*$", text, re.M))
     for anchor in re.findall(r"\]\(#([^)]*)\)", text):
         if anchor not in heads or not re.fullmatch(r"\w+", anchor) or anchor != anchor.lower():
@@ -47,7 +48,7 @@ for rel, text in out.items():
     for link in re.findall(r"\]\(([^)#][^)]*)\)", text):
         if "://" in link:
             continue
-        target = os.path.normpath(os.path.join(base, link))
+        target = os.path.normpath(os.path.join(base, link.partition("#")[0]))
         if target.startswith("..") or (target not in out and target not in images):
             sys.exit("錯誤:" + rel + " 的連結 " + link + " 不是說明裡的檔案" + HINT)
 for rel, text in out.items():
