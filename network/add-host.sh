@@ -199,6 +199,14 @@ if [ -n "${C[SYSLOG_HOST]}" ]; then
 fi
 [[ "${C[SYSLOG_PORT]}" =~ ^[0-9]{1,5}$ ]] || die "設定檔的 SYSLOG_PORT 要是數字"
 [[ "${C[EXCLUDE]}" =~ ^[0-9,\ ]*$ ]] || die "設定檔的 EXCLUDE 只能是數字和逗號"
+EXCL=""
+IFS=', ' read -ra ex_list <<< "${C[EXCLUDE]}"
+for o in "${ex_list[@]+"${ex_list[@]}"}"; do
+    [ -n "$o" ] || continue
+    [[ "$o" =~ ^[0-9]{1,3}$ ]] && [ "$((10#$o))" -ge 1 ] && [ "$((10#$o))" -le 254 ] || die "設定檔的 EXCLUDE 每一項要是 1~254 的數字:$o"
+    EXCL="$EXCL,$((10#$o))"
+done
+EXCL="$EXCL,"
 [ -z "${C[NAS_CACERT]}" ] || [ -r "${C[NAS_CACERT]}" ] || die "讀不到 NAS_CACERT:${C[NAS_CACERT]}"
 [ -z "${C[NAS_PIN]}" ] || [[ "${C[NAS_PIN]}" =~ ^sha256//[A-Za-z0-9+/=]+(\;sha256//[A-Za-z0-9+/=]+)*$ ]] || die "設定檔的 NAS_PIN 格式要是 sha256//..."
 read -ra POOL_LIST <<< "${C[POOLS]}"
@@ -273,7 +281,7 @@ ips_of()   { awk -F'\t' -v n="$1" '$2==n{print $1}' "$2"; }
 
 last_octet() { echo "$((10#${1##*.}))"; }
 in_dynamic() { local o; o="$(last_octet "$1")"; [ "$o" -ge "$(last_octet "$RANGE_S")" ] && [ "$o" -le "$(last_octet "$RANGE_E")" ]; }
-excluded() { [[ ",${C[EXCLUDE]// /}," == *",$(last_octet "$1"),"* ]]; }
+excluded() { [[ "$EXCL" == *",$(last_octet "$1"),"* ]]; }
 
 helper_ip_ok() {
     local o
@@ -491,7 +499,7 @@ helper_apply() {
             TAKEN)
                 PENDING=""
                 log "DHCP 小幫手已經拿走請求，再等它回報結果(最多 $HW 秒)"
-                r="$(rssh "i=0; while [ \$i -lt $HW ]; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; sleep 1; i=\$((i+1)); done; exit 1" 2>/dev/null)" || r=""
+                r="$(rssh "i=0; while :; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; [ \$i -lt $HW ] || exit 1; sleep 1; i=\$((i+1)); done" 2>/dev/null)" || r=""
                 [ -n "$r" ] || die "DHCP 小幫手拿走請求後一直沒有回報結果,DHCP 可能已經改了;確認 NAS 上的 $D/results/$id.res 與 syslog 後再重跑"
                 ;;
             *) die "沒辦法確認 DHCP 請求的狀態(連線中斷?),請求可能還在 NAS 的 $D/requests/$id.req 等小幫手處理;確認 NAS 上的結果後再重跑" ;;

@@ -59,7 +59,7 @@ bash network/add-host.sh remove node-05
 | `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、dhcpd 的 PID 檔、ARP 表;沒填就用 QNAP 的預設位置 |
 | `DNS_HOSTS`、`DNS_SERVER`、`DOMAIN` | CoreDNS 的 hosts 檔、DNS 伺服器 IP、網域 |
 | `POOLS` | 依名稱挑 IP 範圍(只寫最後一段數字),空白分隔，第一個符合的規則生效，`*` 當預設。例如 `node-*=20-29 *=45-139` |
-| `EXCLUDE` | 已經決定給別的設備、還沒登記的 IP(最後一段數字，逗號分隔),自動挑號時跳過 |
+| `EXCLUDE` | 已經決定給別的設備、還沒登記的 IP(最後一段數字，逗號分隔，每項 1~254,前導零照十進位處理，和 DHCP 小幫手相同),自動挑號時跳過 |
 | `HOSTS_FILE`、`HOSTS_PREFIX` | 這台電腦的 hosts 檔(由 hosts 同步服務寫進 `/etc/hosts`)與名稱前綴，例如 `ip.lab` |
 | `SSH_CONF`、`SSH_PREFIX` | 這台電腦的 ssh 站點設定檔與名稱前綴，例如 `lab` |
 | `BACKUP_DIR` | 改之前的備份位置 |

@@ -277,10 +277,18 @@ mkd() {
     noacl "$d"
 }
 
+VT=""
 install() {
-    local st=$1 sha_root=$2 sha_conf=$3 dir uid nm dh
+    local src=$1 sha_root=$2 sha_conf=$3 st dir uid nm dh
     [ "$(id -u)" = 0 ] || die "install 要用 root 執行(sudo)"
-    [ -f "$st/$ROOT" ] && [ -f "$st/helper.conf" ] || die "暫存資料夾 $st 裡沒有要安裝的檔案"
+    [ -f "$src/$ROOT" ] && [ -f "$src/helper.conf" ] || die "暫存資料夾 $src 裡沒有要安裝的檔案"
+    VT=$(mktemp -d /tmp/nas-dhcp-helper-verify.XXXXXX) || die "沒辦法建立 root 的暫存資料夾"
+    trap 'rm -rf "$VT"' EXIT
+    chmod 700 "$VT"
+    cp -- "$src/$ROOT" "$VT/$ROOT" && cp -- "$src/helper.conf" "$VT/helper.conf" || die "沒辦法複製要安裝的檔案"
+    [ "$(sha256sum < "$VT/$ROOT" | cut -d' ' -f1)" = "$sha_root" ] || die "$ROOT 和送出前的 sha256 不同，不安裝"
+    [ "$(sha256sum < "$VT/helper.conf" | cut -d' ' -f1)" = "$sha_conf" ] || die "helper.conf 和送出前的 sha256 不同，不安裝"
+    st=$VT
     dir=$(conf_dir "$st/helper.conf")
     uid=$(sed -n 's/^REQ_UID=//p' "$st/helper.conf" | head -n1)
     [[ "$uid" =~ ^[0-9]+$ ]] || die "helper.conf 的 REQ_UID 不正確"
