@@ -642,7 +642,7 @@ online() {
     res="$(env "${e[@]}" timeout 15 ldapsearch "${a[@]}" 2>/dev/null)" || rc=$?
     case "$rc" in
         0) ;;
-        49|51|52|124|255) return 1 ;;
+        49|51|52|124|245|251|255) return 1 ;;
         1) [ "$st" != true ] || return 1; return 3 ;;
         *) return 3 ;;
     esac
@@ -696,8 +696,9 @@ EOF
             if (n != 1) exit 1
             if (l[at - 1] !~ /^[[:space:]]*account[[:space:]]+\[success=1 default=ignore\][[:space:]]+pam_succeed_if\.so[[:space:]]+quiet[[:space:]]+service[[:space:]]+!=[[:space:]]+sshd/) exit 1
             if (l[at - 2] !~ /^[[:space:]]*account[[:space:]]+\[success=2 default=ignore\][[:space:]]+pam_localuser\.so/) exit 1
-        }' /etc/pam.d/common-account \
-        || die "/etc/pam.d/common-account 裡公鑰期限檢查的三行不完整或順序不對;檢查是否手動改過,再執行 pam-auth-update"
+        }' /etc/pam.d/common-account && return 0
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
+    die "/etc/pam.d/common-account 裡公鑰期限檢查的三行不完整或順序不對;檢查是否手動改過,再執行 pam-auth-update"
 }
 
 write_sudoers() {
