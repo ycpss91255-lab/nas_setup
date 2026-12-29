@@ -1,0 +1,119 @@
+import json
+import os
+import tempfile
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+import corp_routes as r
+import cutover as c
+import renew_leases as l
+
+
+class Router(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        s = self.server
+        url = urlsplit(self.path)
+        q = parse_qs(url.query)
+        data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if url.path == "/UserLogin":
+            assert json.loads(data)["Input_Passwd"] == "dGVzdA=="
+        else:
+            assert self.headers["Cookie"] == "sid=ok"
+            assert self.headers["CSRFToken"] == str(s.key)
+            if self.command != "GET":
+                assert q["sessionkey"] == [str(s.key)]
+                s.key += 1
+                if self.command == "DELETE":
+                    index = int(q["Index"][0])
+                    s.deleted.append(index)
+                    s.rows.pop(index - 1)
+                elif "Logout" in url.path:
+                    s.done = True
+                else:
+                    s.rows.append(json.loads(data))
+        self.send_response(200)
+        self.send_header("Set-Cookie", "sid=ok")
+        self.end_headers()
+        rows = [dict(row, Index=i) for i, row in enumerate(s.rows, 1)]
+        self.wfile.write(json.dumps(dict(sessionkey=str(s.key), Object=rows)).encode())
+
+    do_POST = do_DELETE = do_GET
+
+
+class Phase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=os.getcwd())
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.cfg = r.config(Path(r.__file__).with_name("corp-routes.conf.example"))
+        self.cfg.update(MAX_ROUTES="2", EXTRA_ROUTES="")
+
+    def test_http(self):
+        server = HTTPServer(("127.0.0.1", 0), Router)
+        server.rows = [dict(Name=n) for n in ("corp-old", "other", "corp-old2")]
+        server.deleted, server.key, server.done = [], 1, False
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.cfg["GW"] = "http://127.0.0.1:" + str(server.server_port)
+        with patch.object(r, "secret", return_value="test"), patch.object(r, "log"):
+            with r.Router(self.cfg) as api:
+                r.reconcile(api, self.cfg, ["198.51.100.0/24"])
+        self.assertEqual(server.deleted, [3, 1])
+        self.assertEqual(server.rows[0]["Name"], "other")
+        self.assertTrue(server.done)
+
+    def test_grace(self):
+        seen = {}
+        ip = str(r.IP(0x0a000001))
+        newer = str(r.IP(0x0a000002))
+        with patch.object(r, "log") as log:
+            r.desired(self.cfg, seen, [ip, "203.0.113.4"], 1)
+            self.assertIn(ip + "/32", r.desired(self.cfg, seen, [], 5))
+            self.assertEqual(set(r.desired(self.cfg, seen, [newer], 6)), {newer + "/32", "198.51.100.0/24"})
+            self.assertTrue(log.called)
+            self.assertEqual(r.desired(self.cfg, seen, [], 4000), ["198.51.100.0/24"])
+
+    def test_failure(self):
+        with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
+            for _ in range(5):
+                with self.assertRaises(ValueError):
+                    r.track(self.cfg)
+            self.assertIn("corp_routes_consecutive_failures 5", r.METRIC.read_text())
+            self.assertTrue(run.called)
+            for call in run.call_args_list:
+                self.assertIn(call.args[0][-2], ("daemon.info", "daemon.warning"))
+
+    def test_alias(self):
+        raw = "192.0.2.1 gw2 gw # gw\n192.0.2.4 sim\n"
+        result = c.move_alias(raw, "gw", "192.0.2.1", "192.0.2.4")
+        self.assertEqual(result.splitlines()[0].split(), ["192.0.2.1", "gw2", "#", "gw"])
+        self.assertIn("sim gw", result)
+
+    def test_steps(self):
+        steps = []
+        def execute(step):
+            steps.append(step)
+            if step == "nas":
+                raise c.Failure("錯誤")
+        with self.assertRaises(c.Failure):
+            c.sequence("cutover", execute)
+        self.assertEqual(steps, "preflight sync apply dhcp nas".split())
+        steps.clear()
+        with self.assertRaisesRegex(c.Failure, "nas"):
+            c.sequence("rollback", execute)
+        self.assertEqual(steps, "strict-off nas dhcp dns rollback renew".split())
+
+    def test_offline(self):
+        with patch.object(l, "ssh", side_effect=ConnectionError):
+            self.assertTrue(l.batch({}, [("test", "test")], "verify"))
+
+
+if __name__ == "__main__":
+    unittest.main()
