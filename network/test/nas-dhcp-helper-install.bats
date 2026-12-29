@@ -198,12 +198,12 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     [ "$(stat -c '%u %a' "$h")" = "12345 770" ]
     [ "$(cat "$h/data.txt")" = keep ]
     [ ! -e "$h/nas-dhcp-helper-root.sh" ]
-    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin"
+    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin" || false
     chown 0 "$h"; chmod 755 "$h"
     run nd --sudo-password-file "$T/pw" install
     [ "$status" -ne 0 ]
     [ "$(cat "$h/data.txt")" = keep ]
-    ! grep -q nas-dhcp-helper "$T/crontab"
+    ! grep -q nas-dhcp-helper "$T/crontab" || false
 }
 
 @test "nas-dhcp-helper:既有的 work 不是 root 的就不接管" {
@@ -212,7 +212,7 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     run nd --sudo-password-file "$T/pw" install
     [ "$status" -ne 0 ]
     [ "$(stat -c '%u %a' "$h/work")" = "12345 777" ]
-    ! grep -q nas-dhcp-helper "$T/crontab"
+    ! grep -q nas-dhcp-helper "$T/crontab" || false
 }
 
 @test "nas-dhcp-helper:uninstall 遇到不認得的內容就停，什麼都不刪、排程不動" {
@@ -248,7 +248,7 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     echo "$output"
     [ "$status" -eq 0 ]
     [ ! -e "$h" ]
-    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin"
+    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin" || false
 }
 
 @test "nas-dhcp-helper:上次中斷只建了一半的資料夾可以續裝" {
@@ -268,12 +268,12 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     [ "$status" -ne 0 ]
     [ "$(stat -c '%u %a' "$T/victim")" = "12345 755" ]
     [ -z "$(ls -A "$T/victim")" ]
-    ! grep -q nas-dhcp-helper "$T/crontab"
+    ! grep -q nas-dhcp-helper "$T/crontab" || false
     NDH_BACKUP="$T/victim" run nd --sudo-password-file "$T/pw" install
     [ "$status" -ne 0 ]
     [ "$(stat -c '%u %a' "$T/victim")" = "12345 755" ]
     [ -z "$(ls -A "$T/victim")" ]
-    ! grep -q nas-dhcp-helper "$T/crontab"
+    ! grep -q nas-dhcp-helper "$T/crontab" || false
 }
 
 @test "nas-dhcp-helper:備份資料夾還沒有就建成只有 root 能進" {
@@ -289,7 +289,7 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     [ "$status" -ne 0 ]
     [[ "$output" != *"安裝完成"* ]]
     [[ "$output" != *"排程已更新"* ]]
-    ! grep -q nas-dhcp-helper "$T/cron/admin"
+    ! grep -q nas-dhcp-helper "$T/cron/admin" || false
     [ ! -s "$T/cron/cron.update" ]
 }
 
@@ -333,7 +333,7 @@ EOF
     [ "$status" -ne 0 ]
     [ ! -e "$T/pwned" ]
     [[ "$output" != *"touch"* ]]
-    ! grep -q 'rm -rf' "$T/log/calls"
+    ! grep -q 'rm -rf' "$T/log/calls" || false
 }
 
 @test "nas-dhcp-helper:小幫手資料夾的直接上層是 sticky 的公用資料夾也不安裝" {
@@ -342,7 +342,7 @@ EOF
     echo "$output"
     [ "$status" -ne 0 ]
     [ ! -e "$(H)" ]
-    ! grep -q nas-dhcp-helper "$T/crontab"
+    ! grep -q nas-dhcp-helper "$T/crontab" || false
 }
 
 @test "nas-dhcp-helper:排程行原地取代，後面加的其他排程不被往前移;換路徑時舊的那行也拿掉" {

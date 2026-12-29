@@ -372,7 +372,7 @@ setres() { sed -i "s|^reserved_ip = \[{\"Device_name\":\"node-01\".*|reserved_ip
     runh
     [ -s "$T/log/qs" ]
     [[ "$(res r4)" == *"status=ok"* ]]
-    ! grep -q node-01 "$T/nas/nm_dhcpd.conf"
+    ! grep -q node-01 "$T/nas/nm_dhcpd.conf" || false
 }
 
 @test "dhcp-helper:reserved_ip 看不懂(跳脫字元、巢狀、名稱含特殊字元、缺欄位)就整筆拒絕" {
