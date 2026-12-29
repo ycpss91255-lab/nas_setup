@@ -33,7 +33,6 @@
 | #242 | 第 6 步。rootless docker(`install-rootless-docker.sh`、`onboard.sh` 的 `rootless` 步驟;含 `jump` 類別的 rootless 設定) | 設定檔的類別先跳過 `docker`,再把 PR 分支的腳本帶到新機器上執行(見第 6 步) |
 | #267(疊在 #242 上) | 第 6 步。docker-ce 官方套件(`docker-engine.sh`、`engine` 步驟) | 同上 |
 | #245 | 第 3、7、8 步。`migrate-local-account.sh`、`cleanup-orphans.sh` | 照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 手動做 |
-| #279 | 上線後依權限表對齊登入、sudo | 上線時用不到 |
 | #80 | 第 2 步的 DNS 說明(`dns/README.md`) | 照本手冊第 2 步 |
 
 拿 PR 分支的腳本(在 repo 根目錄執行，`<N>` 換成 PR 編號):
@@ -201,7 +200,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 1. ssh 問安裝時帳號的密碼(那個帳號沒有 key 時)。
 2. sudo 問安裝時帳號的密碼。
 3. `admin` 步驟：設定管理帳號的密碼，輸入兩次。
-4. 換成管理帳號之後、在新機器上執行之前，管理用電腦先問 NAS 管理員的密碼，帳號有開兩步驟驗證時再問驗證碼(設定檔有 `NAS_NFS_ADMIN`、這一段含 `folders` 時才會問)。
+4. 換成管理帳號之後、在新機器上執行之前，管理用電腦先問 NAS 管理員的密碼，帳號有開兩步驟驗證時再問驗證碼(設定檔有 `NAS_NFS_ADMIN`、類別要掛 NAS 資料夾、這一段要做 `folders` 時才會問;用了 `--nas-pw-file` 就不問密碼，驗證碼照問)。
 5. sudo 問剛才設的管理帳號密碼。
 6. `ldap` 步驟:LDAP 查詢帳號的密碼(用了 `--bind-pw-file` 就不問)。
 
@@ -264,6 +263,7 @@ docker 的 PR 還沒合併，分兩次執行，中間做第 6 步的 docker。�
 
 - 會問 NAS 管理員的密碼(或用 `--nas-pw-file <檔案>`,權限 600);帳號有開兩步驟驗證時再問「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字。驗證碼會過期，問到時再看 App;每次重跑都會再問。
 - SSH 連到的 IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6)。
+- 這一步在換成管理帳號的那一段**一開始**就做，那時 `tailscale`~`ldap` 都還沒在新機器上執行。所以第一次執行停在這裡時，修好後用 `--from tailscale --until folders` 重跑(不用 `--login`);不要照錯誤訊息用 `--from folders`,那樣會漏做 `ldap` 等步驟。
 - 沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。
 - `NAS_NFS_ADMIN` 要是一個啟用中的 NAS 管理員帳號。
 
