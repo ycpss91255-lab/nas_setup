@@ -33,6 +33,8 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 
 腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。DHCP 保留交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(`bash network/nas-dhcp-helper.sh install` 裝一次),不用 NAS 密碼和兩步驟驗證碼;設定檔 `DHCP_MODE=api` 才改走網頁 API 並詢問帳密。一次加多台就接著寫 `名稱 MAC`。先看會做什麼加 `--dry-run`;移除用 `bash network/add-host.sh remove node-05`。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
 
+要上線的新主機，不用單獨跑 add-host:`bash onboard/new-host.sh` 會先做 add-host,再接著續租、onboard、NFS 允許名單和驗證(見 [onboard 手冊「新主機上線」](../onboard/RUNBOOK.md#新主機上線一個指令))。
+
 ## Wi-Fi 路由器的設定、備份與還原
 
 實驗室的 Wi-Fi 路由器只當無線基地台(AP)。

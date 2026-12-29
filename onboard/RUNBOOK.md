@@ -1,6 +1,6 @@
 # 新機器上線手冊
 
-一台新機器從接上實驗室網路到可以給使用者用，照這份由上往下做。每一步寫了「要做什麼」「在哪裡做」「看到什麼算成功」。腳本的細節看 [README.md](README.md) 與各腳本的 `--help`。
+一台新機器從接上實驗室網路到可以給使用者用。一般情況照[新主機上線(一個指令)](#新主機上線一個指令)做;要逐步處理時，照這份由上往下做。每一步寫了「要做什麼」「在哪裡做」「看到什麼算成功」。腳本的細節看 [README.md](README.md) 與各腳本的 `--help`。
 
 - 指令裡的 `<...>` 換成實際的值。實際的 IP、名稱、群組只寫在私有的設定檔與私有 repo,不寫進這個 repo。
 - 指令都在 repo 根目錄執行，一律用 `bash <腳本>`,在 fish、bash 都能直接貼上。
@@ -8,6 +8,7 @@
 
 ## 目錄
 
+- [新主機上線(一個指令)](#新主機上線一個指令)
 - [還沒合併的 PR](#還沒合併的-pr)
 - [1. 事前準備](#1-事前準備)
   - [管理用電腦](#管理用電腦)
@@ -23,6 +24,46 @@
 - [7. 驗證](#7-驗證)
 - [8. 移除舊的本機帳號](#8-移除舊的本機帳號)
 - [9. 要記錄什麼](#9-要記錄什麼)
+
+## 新主機上線(一個指令)
+
+一般情況照這一節做就好:新主機接上實驗室網路、用 DHCP 拿到 IP 之後,一個指令做完 DHCP 保留、換到保留的 IP、onboard 每一步、NAS 的 NFS 允許名單、NAS 資料夾掛載和驗證。後面第 1~9 節是每一步的細節,出問題時再看。
+
+**事前準備(只做一次)**
+
+- 管理用電腦接在實驗室網段,repo 在 `~/Desktop/nas_setup_ws/src`,`git pull` 到最新。
+- 設定檔放在 repo 上一層的 `conf/`(不進 repo):`conf/onboard.conf`(格式見 `onboard/onboard.conf.example`)、`conf/add-host.conf`(見 `network/add-host.conf.example`)。`add-host.conf` 要是 `DHCP_MODE=helper`,`NAS_USER` 是 NAS 帳號的預設值。
+- NAS 上的 DHCP 小幫手已經裝好(`bash network/nas-dhcp-helper.sh status`,見 [`../network/nas-dhcp-helper.md`](../network/nas-dhcp-helper.md))。
+- 新主機的 MAC(機器標籤、BIOS,或在主控台 `ip link`)。
+
+**執行**(在 repo 根目錄;一次可以給好幾台,同一個類別):
+
+```bash
+bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> --dry-run <名稱> <MAC>
+bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC> [<名稱> <MAC> ...]
+```
+
+先用 `--dry-run` 看哪些步驟已經做好、哪些要做(不改任何東西,不登入 NAS)。正式執行時,先列出要做的事,回答 `y` 後依序做:
+
+| 步驟 | 做什麼 | 會問什麼 |
+|---|---|---|
+| `add-host` | NAS 的 DHCP 保留與 DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手) | 不問 |
+| `renew` | 從 NAS 的租約找到主機現在的 IP,登入讓它重新取得 IP,等它換到保留的 IP | 第一次連線的主機金鑰(先在主控台 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`,指紋一樣才回答 `yes`);sudo 問安裝時帳號的密碼 |
+| `hostname`~`ldap` | onboard 前半 | 見[第 4 步](#4-執行-onboardsh)的提示(管理帳號的新密碼、sudo、LDAP 查詢帳號密碼) |
+| `nfs` | 所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單 | **整個流程唯一一次 NAS 登入**:`NAS 帳號 [預設]: ` 直接 Enter、密碼(不顯示)、兩步驟驗證碼(會顯示)。名單裡已經有就不問 |
+| `folders`~`verify` | onboard 後半:掛 NAS 資料夾、syslog、監控、驗證 | sudo 問管理帳號的密碼 |
+
+成功的樣子:最後印「全部完成:… 上線並驗證 0 個 NG」,結束碼 `0`。
+
+**停下來時**
+
+- 每一步都可以重複執行。照最後印出的指令(`--from <步驟>`)接著做,前面的不會再做;onboard 自己的訊息說從哪一步接著做時,那個步驟名稱也可以直接給 `--from`。
+- 結束碼 `2`:步驟都做完,但驗證有 NG。只有「可以用密碼 SSH 登入的本機帳號」(安裝時建立的帳號)時是預期的,照[第 8 步](#8-移除舊的本機帳號)處理後,用印出的 `--from verify` 指令再驗證。
+- 結束碼 `3`:主機還沒有 docker(#242、#267 合併前,類別跳過 `docker`,但 `monitor` 需要它)。做到 `syslog` 先停;照[第 6 步](#6-dockersyslogzabbix)裝好 docker,再用印出的 `--from monitor` 指令接著做。
+- 「NAS 的租約找不到 … 現在的 IP」:主機沒開機、沒接網路,或網路設定是固定 IP(要先改成 DHCP,見第 3 步)。知道它現在的 IP 時加 `--current-ip <名稱>=<IP>`。
+- 「沒有換到保留的 IP」:在主控台看 `ip -4 addr`,修好後 `--from renew`。
+
+做完還要做:Zabbix 加這台([第 6 步「Zabbix」](#zabbix))、要記錄什麼([第 9 步](#9-要記錄什麼))。
 
 ## 還沒合併的 PR
 
