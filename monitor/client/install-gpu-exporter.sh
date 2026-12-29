@@ -293,11 +293,19 @@ r_open() {
     if ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>/dev/null; then
         T_KEY[i]=1; return 0
     fi
+    check_ssh_version
     get_pw "$i" || return 1
     set_so "$i"
     SSH_ASKPASS="${WORK}/askpass" SSH_ASKPASS_REQUIRE=force PW_FILE="${WORK}/pw.$i" \
         ssh "${SO[@]}" -o "PreferredAuthentications=password,keyboard-interactive" -o NumberOfPasswordPrompts=1 \
             -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null
+}
+check_ssh_version() {
+    local v
+    v="$(ssh -V 2>&1)"
+    [[ "$v" =~ OpenSSH_([0-9]+)\.([0-9]+) ]] || die "看不懂 ssh 版本:$v"
+    { [ "${BASH_REMATCH[1]}" -gt 8 ] || { [ "${BASH_REMATCH[1]}" -eq 8 ] && [ "${BASH_REMATCH[2]}" -ge 4 ]; }; } \
+        || die "用密碼登入時,這台電腦需要 OpenSSH 8.4 以上(SSH_ASKPASS_REQUIRE),目前是 $v。也可以改用 SSH key"
 }
 get_pw() {
     local i="$1"
