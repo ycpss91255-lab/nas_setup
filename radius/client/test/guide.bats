@@ -439,6 +439,16 @@ check_settings() {
     done
 }
 
+@test "Linux 首次連線失敗時取消並保留網路，一直要密碼時先確認永久 MAC 再考慮刪除" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    step3="$(sed -n '/^## 圖形介面設定$/,/^## /{ /^3\. /p; }' "$doc")"
+    [[ "$step3" == *取消* ]]
+    [[ "$step3" == *不要刪* ]]
+    help="$(sed -n '/^## 連不上$/,/^## /p' "$doc")"
+    [[ "$help" == *垃圾桶* ]]
+    [[ "${help%%垃圾桶*}" == *一直要密碼*永久* ]]
+}
+
 @test "macOS 一直要密碼時依版本指引刪除描述檔" {
     help="$(sed -n '/一直要密碼/,$p' "$GUIDE/macOS與iPhone/連線說明-macOS.md")"
     [[ "$help" == *刪*描述檔* ]]
@@ -450,8 +460,8 @@ check_settings() {
     for os in Windows Android Linux; do
         check_settings "$GUIDE/$os/連線說明-$os.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
     done
-    grep -Fxq '2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填，按「連線」。' "$GUIDE/Linux/連線說明-Linux.md"
-    grep -Fxq '3. 回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。' "$GUIDE/Linux/連線說明-Linux.md"
+    grep -Fxq '2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填。GNOME 要先按「連線」存檔，齒輪才會出現。' "$GUIDE/Linux/連線說明-Linux.md"
+    grep -Fxq '3. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。' "$GUIDE/Linux/連線說明-Linux.md"
     grep -Fxq -- '- 連線時（安裝憑證時除外）跳出「信任憑證」或「繼續連線」：選否，找實驗室管理員。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
