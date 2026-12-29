@@ -100,7 +100,12 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - 暫存目錄 `state/` 由 docker 以 root 建立(容器不保留 capability,SSH 帳號建立的目錄它寫不進去)。
 - 啟動後等 15 秒，再確認容器仍在執行、沒有重啟過;設定有錯會印出最後的紀錄並失敗。
 - 重跑是安全的：檔案都一樣、容器在執行就不做任何事;設定檔或 `--syslog-host` 有改才重建容器。
-- 權限：每次部署都把 NAS 上的目錄設成 `755`、`compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 設成 `644`、`.env` 設成 `600`,並拿掉額外的 ACL。QNAP 共用資料夾的預設 ACL 會讓新上傳的檔案變成所有人可寫;能改這些檔的人，下次重建時就能以 root 執行容器。內容沒變、只有權限被放寬時，只修權限，不重建容器;`--dry-run` 只列出「權限：要修正」。
+- 權限：每次部署都把 NAS 上的目錄設成 `755`、`compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 設成 `644`、`.env` 設成 `600`,並拿掉額外的 ACL(含目錄的預設 ACL)。QNAP 共用資料夾的預設 ACL 會讓新上傳的檔案變成所有人可寫;能改這些檔的人，下次重建時就能以 root 執行容器。
+  - 上傳前先拿掉目錄的預設 ACL,新檔以 `600` 建立，改好權限並重新檢查後才啟動容器，中間沒有所有人可寫的時間。修完檢查仍不對就失敗，不動容器。
+  - 內容沒變、只有權限被放寬時，只修權限，不重建容器;`--dry-run` 只列出「權限：要修正」。
+  - NAS 上沒有 `getfacl`/`setfacl` 時印「注意」，只檢查與修正權限位元。
+  - `state` 是符號連結或不是資料夾時直接失敗(容器會把它當成可寫的目錄掛進去)，確認後手動刪掉再重跑。目錄裡有其他不認得的檔案時只印「注意」，不處理。
+  - `REMOTE_DIR` 要是絕對路徑，只能有英數字、`.`、`_`、`/`、`-`。
 - 不改其他容器的 compose,也不改 NAS 的 Syslog 設定。NAS 的 Syslog 伺服器要已開 TCP 514(見 [syslog/README.md「NAS 端」](../syslog/README.md#nas-端網頁只做一次))。
 
 ### 送到 NAS 的區網 IP
@@ -180,7 +185,7 @@ bash log-forwarder/test/deploy-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、時間是本機時間、沒有 BOM、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
-- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;部署後的權限、權限被放寬時只修權限不重建、dry-run 不改權限;`--syslog-host` 沒給、是本機位址或有不允許的字元時不連 NAS 就失敗，給了就寫進 `.env`,只換位址時也重建;`compose.yaml` 沒有寫死位址;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
+- `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;部署後的權限、權限被放寬時只修權限不重建、dry-run 不改權限、容器沒在跑或檔案也有變時的組合、額外 ACL 與上層預設 ACL(有 setfacl 時)、`state` 是符號連結時失敗、不認得的檔案只警告、`REMOTE_DIR` 字元限制;`--syslog-host` 沒給、是本機位址或有不允許的字元時不連 NAS 就失敗，給了就寫進 `.env`,只換位址時也重建;`compose.yaml` 沒有寫死位址;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
 
 ## 限制
 
