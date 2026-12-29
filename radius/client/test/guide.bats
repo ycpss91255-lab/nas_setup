@@ -104,12 +104,17 @@ CONF
     [ -s "$T/home/kit/LabWiFi.mobileconfig" ]
 }
 
-@test "沒給 --config 時讀 ~/.config/lab-wifi/kit.conf" {
+@test "沒給 --config 時不讀家目錄裡的任何設定檔" {
     mkdir -p "$T/home/.config/lab-wifi"
     printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\n' "$CA" "$T/kit" > "$T/home/.config/lab-wifi/kit.conf"
     run bash "$B"
-    [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ -s "$T/kit/LabWiFi.mobileconfig" ]
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/kit" ]
+    ! grep -rn 'config/lab-wifi' /repo/radius/client/*.sh /repo/radius/client/kit.conf.example /repo/radius/README.md
+}
+
+@test "設定檔範例每個發佈位置都有備份位置" {
+    [ "$(grep -c '^PUBLISH=' /repo/radius/client/kit.conf.example)" -eq "$(grep -c '^PUBLISH_BACKUP=' /repo/radius/client/kit.conf.example)" ]
 }
 
 @test "repo 裡只有設定檔範例，沒有真的設定檔" {
