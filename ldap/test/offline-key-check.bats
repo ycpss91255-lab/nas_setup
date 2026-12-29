@@ -195,12 +195,28 @@ D=86400
     [ -z "$(grep LDAPCONF "$T/ldapsearch.fullenv")" ]
 }
 
-@test "天數有前導零時照十進位算" {
+@test "天數有前導零時拒絕(sssd 會當八進位)" {
     write_check; offline; conf 010
-    last_online $((9 * D))
+    last_online 60
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "LDAP 回報連線以外的錯誤時拒絕，不當成離線" {
+    write_check
+    last_online 60
+    echo 32 > "$T/ldapsearch.rc"
+    run key_login
+    [ "$status" -ne 0 ]
+    echo 49 > "$T/ldapsearch.rc"
     run key_login
     [ "$status" -eq 0 ]
-    last_online $((11 * D))
+}
+
+@test "取不到現在時間時拒絕" {
+    write_check; offline
+    last_online $((40 * D))
+    printf '#!/bin/sh\necho bad\n' > "$T/bin/date"; chmod +x "$T/bin/date"
     run key_login
     [ "$status" -ne 0 ]
 }
