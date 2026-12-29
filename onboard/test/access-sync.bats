@@ -634,3 +634,75 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -ne 0 ]
     [[ "$output" == *"host-zz"* ]]
 }
+
+@test "apply:CSV 移除 sudoers 後有人重建了這個檔，restore.sh 不覆蓋" {
+    mkhost host-a "group-admins" group-admins
+    printf '主機,允許登入,sudo\nhost-a,管理者,\n' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    r="$T/hosts/host-a"
+    echo '%group-new ALL=(ALL:ALL) ALL' > "$r/etc/sudoers.d/90-ldap-groups"
+    run env ACCESS_ROOT="$r" bash "$r"/var/lib/onboard-access/*/restore.sh
+    [ "$status" -ne 0 ]
+    grep -qx '%group-new ALL=(ALL:ALL) ALL' "$r/etc/sudoers.d/90-ldap-groups"
+}
+
+@test "apply:sssd.conf 是符號連結時不修改" {
+    mkhost host-a "group-admins,group-users" group-admins
+    r="$T/hosts/host-a"
+    mv "$r/etc/sssd/sssd.conf" "$r/etc/sssd/real.conf"
+    ln -s real.conf "$r/etc/sssd/sssd.conf"
+    before="$(sha256sum "$r/etc/sssd/real.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -ne 0 ]
+    [ "$before" = "$(sha256sum "$r/etc/sssd/real.conf")" ]
+    [ -L "$r/etc/sssd/sssd.conf" ]
+}
+
+@test "check:/etc/sudoers 沒有載入 sudoers.d 時列為手動" {
+    mkhost host-a "group-admins" group-admins
+    sed -i '/includedir/d' "$T/hosts/host-a/etc/sudoers"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"sudoers.d"* ]]
+}
+
+@test "apply:simple_allow_groups 重複或 conf.d 有覆寫時不自動修改" {
+    mkhost host-a "group-admins,group-users" group-admins
+    sed -i 's/^simple_allow_groups = .*/&\nsimple_allow_groups = group-users/' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 2 ]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+}
+
+@test "check:90-ldap-groups 裡的 Defaults !authenticate 會被修正" {
+    mkhost host-a "group-admins" group-admins
+    echo 'Defaults:%group-admins !authenticate' >> "$T/hosts/host-a/etc/sudoers.d/90-ldap-groups"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"apply 會修正"*"90-ldap-groups"* ]]
+}
+
+@test "check:小寫 match、Match User *,!管理帳號、DenyGroups 萬用字元都列為手動" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    mkdir -p "$r/etc/ssh/sshd_config.d"
+    printf 'match group group-x\n    PermitTTY no\n' > "$r/etc/ssh/sshd_config.d/61.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"group group-x"* ]]
+    printf 'Match User *,!opsadmin Address *,!192.0.2.0/24\n    DenyUsers *\n' > "$r/etc/ssh/sshd_config.d/61.conf"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    rm "$r/etc/ssh/sshd_config.d/61.conf"
+    printf 'denygroups group-*\n' > "$r/sshd-T"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"group-*"* ]]
+}
