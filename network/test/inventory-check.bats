@@ -468,3 +468,24 @@ CONF
     [ "$status" -eq 1 ]
     [[ "$output" == *"NG"*"node-001"*"192.0.2.21"*"192.0.2.141"* ]]
 }
+
+@test "--ignore 的 IP 和其他保留 IP 共用名稱時仍報撞名" {
+    printf '192.0.2.21 node-001.lab.example\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 router.lab.example node-001.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NG"*"node-001"*"192.0.2.21"*"192.0.2.250"* ]]
+}
+
+@test "dhcpd 的 host 區塊沒結尾就接下一個 host:結束碼 2" {
+    printf 'host a {\nhardware ethernet 02:00:00:00:00:66;\nhost b {\nhardware ethernet 02:00:00:00:00:67;\nfixed-address 192.0.2.67;\n}\n' >> "$T/nas/dhcpd.conf"
+    run check
+    [ "$status" -eq 2 ]
+}
+
+@test "dhcpd 格式錯誤時不印出設定內容" {
+    printf 'host bad {\nfixed-address 192.0.2.88 tok-not-to-print;\n}\n' >> "$T/nas/dhcpd.conf"
+    run check
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"bad"* ]]
+    [[ "$output" != *"tok-not-to-print"* ]]
+}
