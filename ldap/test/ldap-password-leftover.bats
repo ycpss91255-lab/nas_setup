@@ -35,7 +35,7 @@ leaked() { grep -rl SECRETPW "$T/tmp" "$T/remote" "$T/work" 2>/dev/null; }
         r_ssh() { shift; case "$*" in *mktemp*) mkdir "$T/remote"; echo "$T/remote" ;; *) bash -c "$*" ;; esac; }
         r_scp() { cp "$3" "$4" "$T/remote/"; }
         r_ssh_in() { ls "$T/remote" > "$T/seen"; sleep 30; }
-        trap deploy_cleanup EXIT
+        cleanup_on_exit deploy_cleanup
         run_on 0'
     grep -q bindpw "$T/seen"
     [ ! -e "$T/remote" ]
@@ -44,7 +44,7 @@ leaked() { grep -rl SECRETPW "$T/tmp" "$T/remote" "$T/work" 2>/dev/null; }
 query_interrupted() {
     stub ldapsearch 'sleep 30'
     timeout 2 bash -c 'source "$1"; WORK="$T/work"; LDAP_HOST=192.0.2.10
-        trap "$2" EXIT
+        cleanup_on_exit "$2"
         ldap_query_as uid=x SECRETPW -b dc=example,dc=com "(uid=x)"' _ "$1" "$2" || true
 }
 
@@ -73,7 +73,7 @@ signal_twice_during_cleanup() {
     stub ssh 'case "$*" in *"-O exit"*) sleep 2 ;; esac'
     python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/work/cm-x"
     setsid bash -c 'source "$1"; WORK="$T/work"; LDAP_HOST=192.0.2.10
-        trap "$2" EXIT
+        cleanup_on_exit "$2"
         ldap_query_as uid=x SECRETPW -b dc=example,dc=com "(uid=x)"' _ "$1" "$2" &
     local pid=$! n=0
     until [ -e "$T/in-query" ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n+1)); done
