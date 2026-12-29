@@ -468,8 +468,8 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
 
 主要的檢查可以重跑(需要 docker):
 
-- `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。
-- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發。
+- `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。rootless docker、containerd 映像檔儲存也能跑:映像檔用 `docker save` 取出的設定 digest 比對 `images.lock` 的 Image ID,並檢查產生的私鑰屬於執行者、權限 600。
+- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發;rootless docker 時容器用 `0:0`(對應回執行者本人),一般 docker 用執行者的 uid:gid,連不到 docker 時停止。
 - `test/run.sh radius/test/start.bats`:`start.sh` 讀密碼檔、檢查 syslog 和連續失敗的設定。
 - `test/run.sh radius/test/files.bats`:設定檔、compose、腳本沒有註解;`make-certs.sh --help` 顯示用法。
 - `test/run.sh radius/test/compose.bats`:FreeRADIUS 版本不低於 3.2.11 且 compose、`make-certs.sh` 一致;compose 的連續失敗次數和分鐘數和 `start.sh` 預設一致，並經 `start.sh`、`mods/wifi_syslog` 交給 `wifi-log.sh` 使用(也用和預設不同的值驗一次)。只在測試容器裡跑;`/opt/wifi`、`/etc/freeradius`、`/run/wifi-radius` 已經存在時跳過，測試用的檔案都放在暫存目錄，結束只刪暫存目錄和自己建的連結。
