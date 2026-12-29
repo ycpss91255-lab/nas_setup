@@ -497,3 +497,60 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     run bash "$S" check --csv "$T/a.csv" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw3"
     [ "$status" -eq 0 ]
 }
+
+@test "desired:主機可以是 FQDN;角色名稱含逗號、WIFI_GROUP 多個群組時逐一檢查" {
+    printf '主機,允許登入,sudo\nhost-a.lab.example,管理者,管理者\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -eq 0 ]
+    [[ "${lines[0]}" == host-a.lab.example* ]]
+    printf 'ADMIN_USER=opsadmin\nWIFI_GROUP=lab-wifi,lab-wifi-old\n管理者=group-admins\n訪客=lab-wifi-old\n' > "$T/r.conf"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$T/r.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"lab-wifi-old"* ]]
+    printf 'ADMIN_USER=opsadmin\n管理者,其他=group-admins\n' > "$T/r2.conf"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$T/r2.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"逗號"* ]]
+}
+
+@test "check:Defaults !authenticate 與跨行規則都列出" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    echo 'Defaults:%group-users !authenticate' > "$r/etc/sudoers.d/40-noauth"
+    printf 'dave ALL=(ALL) \\\n    NOPASSWD: ALL\n' > "$r/etc/sudoers.d/45-dave"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"!authenticate"* ]]
+    [[ "$output" == *"NOPASSWD"*"dave"* || "$output" == *"dave"*"NOPASSWD"* ]]
+}
+
+@test "check:DenyUsers 只有 root 不算偏差;保留的本機帳號 uid 小於 1000 也算存在" {
+    mkhost host-a "group-admins" group-admins
+    printf 'denyusers root\n' > "$T/hosts/host-a/sshd-T"
+    printf 'vendor:x:999:999::/home/vendor:/bin/bash\n' >> "$T/hosts/host-a/etc/passwd"
+    csv 'host-a,管理者,管理者,vendor' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 0 ]
+}
+
+@test "apply:access_provider 是 simple 但沒有 simple_allow_groups(全部放行)時補上" {
+    mkhost host-a "group-admins" group-admins
+    sed -i '/^simple_allow_groups/d' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    grep -qx 'simple_allow_groups = group-admins' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    [ "$(grep -c simple_allow_groups "$T/hosts/host-a/etc/sssd/sssd.conf")" -eq 1 ]
+}
+
+@test "apply:修改後查不到的群組(NSS 解析不到)就還原" {
+    mkhost host-a "group-admins,group-users" group-admins
+    printf '#!/bin/bash\n[ "$1" = group ] && [ "$2" = group-gpu-old ] && exit 2\nexit 0\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
+    before="$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)"
+    csv 'host-a,"管理者, GPU 使用者",管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"group-gpu-old"* ]]
+    [ "$before" = "$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)" ]
+}
