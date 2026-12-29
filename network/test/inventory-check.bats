@@ -3,6 +3,7 @@
 SCRIPT="$BATS_TEST_DIRNAME/../inventory-check.sh"
 
 setup() {
+    T=""
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"
     mkdir -p "$T/bin" "$T/nas"
@@ -38,7 +39,7 @@ EOF
     printf 'ip.site.node-001 192.0.2.21\nip.site.gpu-001 192.0.2.141\n' > "$T/dns"
 }
 
-teardown() { rm -rf "$T"; }
+teardown() { [ -z "$T" ] || rm -rf -- "$T"; }
 
 check() {
     bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf --dns-hosts /nas/lab.hosts \
