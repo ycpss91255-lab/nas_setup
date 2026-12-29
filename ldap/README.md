@@ -36,6 +36,7 @@
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
 - [fix-homes](#fix-homes)
+- [nas-nfs-access](#nas-nfs-access)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
   - [已知限制](#已知限制-1)
@@ -399,7 +400,7 @@ sudo gpasswd -d <帳號> users
 ## NAS 端要先做(網頁)
 
 1. 建共用資料夾(`--personal` 用 NAS 內建的 `homes`,要先在控制台啟用家目錄;`--shared` 例如 `lab-share`、`public-share`)
-2. NFS 主機存取:開放這些機器,`sys`、讀寫、Squash 僅根使用者
+2. NFS 主機存取:開放這些機器,`sys`、讀寫、Squash 僅根使用者;用 [`nas-nfs-access.sh`](#nas-nfs-access) 加,不用開網頁
 3. `homes` 的屬性勾「目前僅允許管理者群組存取資源回收筒」(套用時檔案服務會短暫重啟),不然 `@Recycle` 經 NFS 所有人可讀寫
 4. NAS 本機帳號的家目錄(例如 `homes/<管理員>`)拿掉群組 `everyone`(編號 100)那條;它可以穿過去進到 `.Qsync`,而 `.Qsync` 預設所有人可讀寫。`homes` 最上層的 ACL 網頁不能改,所以節點上 `ls /mnt/nas/homes` 會看到大家的名稱(進不去)
 5. `--shared` 的資料夾:依上面三層設定(`lab-share` 只給伺服器層的群組、隱藏;`public-share` 給所有 LDAP 使用者),**刪掉預設的 Everyone**(獨立權限 → Windows 特殊權限;上方清單看不到它,預設是完整讀寫)
@@ -465,7 +466,7 @@ bash install-all.sh ... --merge-to-ldap <NAME>               # 或整套流程,�
 
 ## 新節點的順序
 
-先在 NAS 網頁把新節點的 IP 加進 `homes`、`lab-share`、`public-share` 的 NFS 主機存取,然後一次跑完:
+先用 [`nas-nfs-access.sh add`](#nas-nfs-access) 把新節點的 IP 加進 `homes`、`lab-share`、`public-share` 的 NFS 主機存取,然後一次跑完:
 
 ```sh
 bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
@@ -531,6 +532,62 @@ bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/hom
 ```
 
 腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本。
+
+---
+
+# nas-nfs-access
+
+把一台主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
+
+```sh
+bash nas-nfs-access.sh add    --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
+bash nas-nfs-access.sh remove --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
+bash nas-nfs-access.sh list   --nas <NAS_IP> --user <NAS 管理員>
+```
+
+| 參數 | 說明 |
+|---|---|
+| `--user <帳號>` | NAS 管理員帳號,沒有預設值;沒給就在終端機問 |
+| `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
+| `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就當場輸入 |
+| `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
+| `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
+| `--dry-run` | 只列出會改什麼 |
+| `--yes` | 不再確認 |
+
+`list` 的輸出(名稱先用 NAS 的 DNS 反查，查不到用本機解析，都查不到只顯示 IP):
+
+```text
+三個資料夾的清單相同(homes、lab-share、public-share),共 3 台:
+  node-01 (192.0.2.21)
+  node-02 (192.0.2.22)
+  192.0.2.23
+```
+
+清單不同時，每個資料夾分開列：
+
+```text
+homes(共 2 台):
+  node-01 (192.0.2.21)
+  node-02 (192.0.2.22)
+lab-share(共 1 台):
+  node-01 (192.0.2.21)
+```
+
+- `add`:新的一筆照名單第一筆的選項(讀寫、Squash 僅根使用者、匿名 65534、`sys`);已經在名單裡就不改,可以重複執行。
+- `remove`:只拿掉那一筆,其他主機各自的選項不變;不在名單裡就不改;名單會變空時停止(空名單在 QTS 的意思不明,不冒險)。
+- 先讀出每個資料夾的設定並檢查,任何一個沒開 NFS、讀不到、各欄位筆數和 IP 數不同,全部都不改。
+- 改之前每個資料夾的設定存成 `<時間>-<NAS>-<程序編號>-<資料夾>.pre.xml`(600,不覆寫既有檔案);每改一個就讀回比對,不一致就停,後面的不改,印出已經改好的資料夾、狀態不明的那一個(可能已改了一部分),以及備份位置。改好的不會自動改回。
+- `remove` 的 IP 落在名單裡某個網段(例如 `/24`)時停止:只拿掉單一筆,主機仍可經由網段存取。
+- 讀回只比對 IP 名單和資料夾名稱,其他選項沒有逐一比對。
+- 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
+- 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
+- 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。
+- `remove` 會拿掉同一個 IP 的每一筆;名單裡的網段只認 `a.b.c.d/nn`,`*` 或遮罩寫法認不出來。
+- 帳號要是 NAS 管理員,沒有預設帳號。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
+- 密碼(base64)和驗證碼只寫進 700 暫存目錄裡的 600 檔案送出,送完就刪,不出現在 curl 的命令列;結束時用 `authLogout.cgi` 登出。
+- 限制:NAS 是自簽憑證,連線有加密但不驗證憑證(curl `-k`),同網段被冒充時密碼會外洩;session 編號會出現在 curl 的命令列,同一台電腦的其他使用者看得到。只在自己用的管理電腦執行。
+- 還原:備份檔裡的 `allowIp` 等欄位就是改之前的值,用 `add`/`remove` 改回,或在網頁上照著填。
 
 ---
 
