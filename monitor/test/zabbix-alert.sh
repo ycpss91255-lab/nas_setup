@@ -102,7 +102,20 @@ printf -- "- targets: ['192.0.2.21:9100']\n  labels:\n    host: node-1\n" > "$Z/
 printf 'test-db-password' > "$Z/secrets/db_password"
 printf '%s' "$ADMIN_PW" > "$Z/secrets/admin_password"
 printf 'test-bind-password' > "$Z/secrets/ldap_bind_password"
-printf -- "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n" > "$Z/ldap-ca.pem"
+mkdir "$WORK/certs"
+(
+    cd "$WORK"
+    for ca in trusted unrelated; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$ca" \
+            -addext 'basicConstraints=critical,CA:TRUE' -keyout "$ca.key" -out "$ca.pem"
+    done
+    openssl req -new -newkey rsa:2048 -nodes -subj /CN=ldap.example.test \
+        -keyout certs/server.key -out server.csr
+    printf '%s\n' 'subjectAltName=DNS:ldap.example.test' 'extendedKeyUsage=serverAuth' > server.ext
+    openssl x509 -req -in server.csr -CA trusted.pem -CAkey trusted.key -CAcreateserial \
+        -days 2 -extfile server.ext -out certs/server.pem
+)
+install -m 0644 "$WORK/trusted.pem" "$Z/ldap-ca.pem"
 chmod 644 "$Z"/secrets/*_password
 : > "$Z/alert.env"
 printf 'lab.test {\n    hosts /etc/coredns/lab.hosts\n}\n' > "$WORK/dns/Corefile"
@@ -112,6 +125,19 @@ sed -e "s#/share/#$WORK/share/#g" -e "s#container_name: zabbix-#container_name: 
     "$REPO/monitor/zabbix/compose.yaml" > "$WORK/compose.yaml"
 cat > "$WORK/compose.test.yaml" <<YAML
 services:
+  ldap:
+    build: $REPO/radius/test
+    command: ["sh", "/ldap.sh"]
+    environment:
+      READER_PW: test-bind-password
+      QUOTED_PW: quoted-pw
+      SPACED_PW: spaced-pw
+    volumes:
+      - $REPO/radius/test/ldap.sh:/ldap.sh:ro
+      - $WORK/certs:/certs:ro
+    networks:
+      default:
+        aliases: [ldap.example.test, mismatch.example.test]
   dns:
     image: $DNS_IMAGE
     container_name: $P-dns
@@ -128,9 +154,22 @@ YAML
 
 for i in "$DNS_IMAGE" "$PY" $(awk 'NF && $1 !~ /^#/ {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
 
+compose build ldap
 compose up -d >/dev/null 2>&1
 check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
 check "設定檔是空的時只做 self、其他略過" wait_log "$P-alert" 'alert done: self (skipped dns, nas, syslog)'
+
+replace_ca() {
+    install -m 0644 "$WORK/$1.pem" "$Z/ldap-ca.pem"
+    compose up -d --no-deps --force-recreate web
+}
+
+check "LDAPS 信任簽發憑證的 CA 時登入成功" zcheck ldaps ldap.example.test accept
+check "LDAPS 主機名稱不在 SAN 時拒絕登入" zcheck ldaps mismatch.example.test reject
+replace_ca unrelated
+check "LDAPS 換成其他 CA 時拒絕登入" zcheck ldaps ldap.example.test reject
+replace_ca trusted
+check "LDAPS 換回原本的 CA 後登入成功" zcheck ldaps ldap.example.test accept
 
 DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-dns")"
 SYS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-syslog")"
