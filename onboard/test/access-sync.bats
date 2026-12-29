@@ -554,3 +554,60 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [[ "$output" == *"group-gpu-old"* ]]
     [ "$before" = "$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)" ]
 }
+
+@test "apply:修改前就失敗時不留下逾時自動還原(timer 不排定或已取消)" {
+    mkhost host-a "group-admins,group-users" group-admins
+    stub systemd-run
+    printf 'ADMIN_USER=opsadmin\n管理者=group-admins\n壞掉=group-broken\n' > "$T/broken.conf"
+    printf '主機,允許登入,sudo\nhost-a,"管理者, 壞掉",管理者\n' > "$T/b.csv"
+    run bash "$S" apply --csv "$T/b.csv" --roles "$T/broken.conf" --sudo-pw-file "$T/pw" --hosts host-a
+    [ "$status" -eq 1 ]
+    if grep -q 'systemd-run' "$T/log/calls"; then grep -q 'systemctl stop onboard-access-rollback-' "$T/log/calls"; fi
+}
+
+@test "apply:restore.sh 遇到檔案已被之後的修改換掉時不還原" {
+    mkhost host-a "group-admins,group-users" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    r="$T/hosts/host-a"
+    sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins,group-later/' "$r/etc/sssd/sssd.conf"
+    run env ACCESS_ROOT="$r" bash "$r"/var/lib/onboard-access/*/restore.sh
+    [ "$status" -ne 0 ]
+    grep -qx 'simple_allow_groups = group-admins,group-later' "$r/etc/sssd/sssd.conf"
+}
+
+@test "check:sshd 有 Match Group 或其他帳號的 Match User 區塊時列為手動" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    mkdir -p "$r/etc/ssh/sshd_config.d"
+    printf 'Match User opsadmin Address *,!192.0.2.0/24\n    DenyUsers opsadmin\n' > "$r/etc/ssh/sshd_config.d/50-opsadmin.conf"
+    printf 'Include /etc/ssh/sshd_config.d/*.conf\n' > "$r/etc/ssh/sshd_config"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 0 ]
+    printf 'Match Group group-users\n    DenyUsers *\n' > "$r/etc/ssh/sshd_config.d/60-x.conf"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"Match Group group-users"* ]]
+}
+
+@test "check:本機 docker 群組成員與 LDAP 同名的特權群組都列出" {
+    mkhost host-a "group-admins" group-admins
+    printf 'sudo:x:27:opsadmin\ndocker:x:115:opsadmin,eve\n' > "$T/hosts/host-a/etc/group"
+    printf '#!/bin/bash\n[ "$1" = -s ] && [ "$3" = group ] && [ "$4" = admin ] && { echo "admin:*:1000099:"; exit 0; }\n[ "$1" = -s ] && exit 2\nexit 0\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"docker"*"eve"* ]]
+    [[ "$output" == *"LDAP"*"admin"* ]]
+}
+
+@test "check:同一個 domain 裡 simple_allow_groups 寫了兩次列為手動" {
+    mkhost host-a "group-admins" group-admins
+    sed -i 's/^simple_allow_groups = .*/&\nsimple_allow_groups = group-users/' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"兩次"* || "$output" == *"重複"* ]]
+}
