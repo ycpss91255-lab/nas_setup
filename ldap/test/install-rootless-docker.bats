@@ -27,8 +27,9 @@ setup() {
     mkdir -p "$T/contrib"
     printf '#!/bin/sh\n' > "$T/contrib/dockerd-rootless.sh"; chmod 755 "$T/contrib/dockerd-rootless.sh"
     stub dockerd
-    stub dpkg 'case "$1" in -S) echo "${FAKE_PKG:-docker.io}: $2" ;; -L) echo /usr/share/doc/x; echo '"$T"'/contrib/dockerd-rootless.sh ;; esac'
-    stub dpkg-query 'for p in ${FAKE_INSTALLED:-}; do [ "${@: -1}" = "$p" ] && { echo "install ok installed"; exit 0; }; done; exit 1'
+    stub dpkg 'case "$1" in -S) echo "${FAKE_PKG:-docker.io}: $2" ;; -L) echo /usr/share/doc/x; echo '"$T"'/contrib/dockerd-rootless.sh ;; --print-architecture) echo amd64 ;; esac'
+    stub dpkg-query 'case "$*" in *Version*) echo "${FAKE_DOCKER_VER:-5:29.1.3-1~ubuntu.24.04~noble}"; exit 0 ;; esac; for p in ${FAKE_INSTALLED:-}; do [ "${@: -1}" = "$p" ] && { echo "install ok installed"; exit 0; }; done; exit 1'
+    stub dpkg-deb 'f="$(basename "$2" .deb)"; v="${f#*_}"; a="${v##*_}"; v="${v%_*}"; case "$3" in Package) echo "${f%%_*}" ;; Version) echo "5:$v" ;; Architecture) echo "$a" ;; esac'
     stub apt-get
     stub systemctl 'case "$*" in *"-p Listen"*) echo "/run/docker.sock (Stream)" ;; esac; exit 0'
     stub loginctl
@@ -77,7 +78,7 @@ s() { bash "$S" "$@"; }
 
 @test "rootless:重跑結果相同,已有的套件不再安裝" {
     s here
-    FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session" run s here
+    FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session acl" run s here
     [ "$status" -eq 0 ]
     [ "$(grep -c 'prepare %i' "$PREP")" -eq 1 ]
     [ "$(calls | grep -c '^apt-get .*install')" -eq 1 ]
@@ -681,6 +682,8 @@ mgr_systemctl() {
 "list-units --type=service --state=running --no-legend --plain user@*.service") [ -z "${FAKE_LIST_FAIL:-}" ] || exit 1; for u in ${FAKE_RUNNING:-}; do echo "user@$u.service loaded active running User Manager for UID $u"; done ;;
 "is-active --quiet user@"*) u="${3#user@}"; u="${u%.service}"; [[ " ${FAKE_RUNNING:-} " == *" $u "* ]] ;;
 "--user -M "*"@ daemon-reload") [ -z "${FAKE_RELOAD_FAIL:-}" ] || exit 1 ;;
+"show -p NeedDaemonReload --value user@"*) echo "${FAKE_NDR:-no}" ;;
+"show -p DropInPaths --value user@"*) echo "${FAKE_DROPINS-/usr/lib/systemd/system/user@.service.d/timeout.conf /etc/systemd/system/user@.service.d/rootless-docker-delegate.conf /etc/systemd/system/user@.service.d/rootless-docker-prepare.conf}" ;;
 esac'
 }
 
@@ -793,4 +796,127 @@ esac'
     [ "$status" -ne 0 ]
     ! calls | grep -q 'restart user@' || false
     [[ "$output" == *"先執行 here"* ]]
+}
+
+@test "rootless:重跑 here 時檔案沒變也 daemon-reload,上次 reload 失敗可以補(#242 C-4)" {
+    s here
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -cx 'systemctl daemon-reload')" -eq 2 ]
+}
+
+@test "rootless:check 確認正在跑的 user manager 已載入兩個 drop-in、不需要 daemon-reload(#242 C-4)" {
+    gpasswd -d rladm docker >/dev/null
+    mgr_systemctl
+    s here
+    FAKE_RUNNING=1000005 run s check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    FAKE_RUNNING=1000005 FAKE_NDR=yes run s check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"daemon-reload"* ]]
+    FAKE_RUNNING=1000005 FAKE_DROPINS=/usr/lib/systemd/system/user@.service.d/timeout.conf run s check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"rootless-docker-prepare.conf"* ]]
+    FAKE_RUNNING=1000005 FAKE_LIST_FAIL=1 run s check
+    [ "$status" -ne 0 ]
+}
+
+@test "rootless:讀 subuid 失敗時兩邊都不寫(#242 C-5)" {
+    stub awk 'exit 2'
+    run s subid --user rlu5
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -s /etc/subuid ]
+    [ ! -s /etc/subgid ]
+}
+
+@test "rootless:subuid、subgid 最後一行沒有換行時不接在同一行(#242 C-5)" {
+    printf 'other:100000:65536' > /etc/subuid
+    printf 'other:100000:65536' > /etc/subgid
+    run s subid --user rlu5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/subuid)" = "$(printf 'other:100000:65536\n1000005:2000327680:65536')" ]
+    [ "$(cat /etc/subgid)" = "$(printf 'other:100000:65536\n1000005:2000327680:65536')" ]
+}
+
+@test "rootless:here 會裝 acl,check、verify 才讀得到 socket 的 ACL(#242 C-8)" {
+    run s here
+    [ "$status" -eq 0 ]
+    calls | grep -q '^apt-get .*install.* uidmap rootlesskit slirp4netns dbus-user-session acl'
+}
+
+@test "rootless:remote 的 --host 不能以 - 開頭(#242 C-13)" {
+    stub ssh; stub scp
+    for h in -V -4.example; do
+        run s remote --host "$h"
+        [ "$status" -ne 0 ]
+    done
+    ! calls | grep -q '^ssh\|^scp' || false
+}
+
+@test "rootless:--stage 裡沒有 deb 時說明要放什麼,不是無聲結束(#242 C-13)" {
+    mkdir -p "$T/stage"
+    FAKE_PKG=docker-ce run s here --stage "$T/stage"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"docker-ce-rootless-extras"* ]]
+    [ ! -e "$UNIT" ]
+}
+
+@test "rootless:--stage 依 deb 的 Package、Version、Architecture 選和 docker-ce 相同的版本(#242 C-13)" {
+    mkdir -p "$T/stage"
+    for f in 29.1.3-1~ubuntu.24.04~noble_arm64 29.1.3-1~ubuntu.24.04~noble_amd64 29.10.0-1~ubuntu.24.04~noble_amd64; do
+        : > "$T/stage/docker-ce-rootless-extras_$f.deb"
+    done
+    FAKE_PKG=docker-ce run s here --stage "$T/stage"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q "apt-get .*install.* $T/stage/docker-ce-rootless-extras_29.1.3-1~ubuntu.24.04~noble_amd64.deb"
+    ! calls | grep -q 'arm64.deb\|29.10.0' || false
+}
+
+@test "rootless:--stage 沒有和 docker-ce 同版本的 deb 時停止,不改檔案(#242 C-13)" {
+    mkdir -p "$T/stage"
+    : > "$T/stage/docker-ce-rootless-extras_29.10.0-1~ubuntu.24.04~noble_amd64.deb"
+    FAKE_PKG=docker-ce run s here --stage "$T/stage"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"29.1.3"* ]]
+    [ ! -e "$UNIT" ]
+    ! calls | grep -q '^apt-get' || false
+}
+
+@test "rootless:--stage 給相對路徑時 apt-get 拿到絕對路徑,相依套件都在時不跑 apt-get update(#242 C-13)" {
+    mkdir -p "$T/stage"
+    : > "$T/stage/docker-ce-rootless-extras_29.1.3-1~ubuntu.24.04~noble_amd64.deb"
+    cd "$T"
+    FAKE_PKG=docker-ce FAKE_INSTALLED="uidmap slirp4netns dbus-user-session acl" run bash "$S" here --stage stage
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q "apt-get .*install.* $T/stage/docker-ce-rootless-extras_29.1.3-1~ubuntu.24.04~noble_amd64.deb"
+    ! calls | grep -q '^apt-get .*update' || false
+}
+
+@test "rootless:docker 指令對不是 rootless 的帳號不設 XDG_RUNTIME_DIR(#242 C-A7)" {
+    s here
+    printf '#!/bin/sh\necho "xdg=${XDG_RUNTIME_DIR:-none}"\n' > /usr/bin/docker
+    run runuser -u rladm -- env -u XDG_RUNTIME_DIR PATH="/usr/local/bin:/usr/bin:/bin" docker ps
+    echo "$output"
+    [ "$output" = "xdg=none" ]
+}
+
+@test "rootless:user unit 變了時對正在跑的 rootless user manager 補 daemon-reload(#242 C-A9)" {
+    mgr_systemctl
+    s here
+    s prepare 1000005
+    stub dockerd-rootless.sh
+    FAKE_RUNNING=1000005 run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q "^ExecStart=$T/bin/dockerd-rootless.sh " "$UNIT"
+    calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
+    ! calls | grep -q -- '-M rladm@' || false
 }
