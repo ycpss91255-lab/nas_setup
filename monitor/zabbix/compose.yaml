@@ -27,6 +27,7 @@ services:
       POSTGRES_PASSWORD_FILE: /run/zabbix/secrets/db_password
     volumes:
       - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
+      - /share/Container/monitor/zabbix/alertscripts:/usr/lib/zabbix/alertscripts:ro
     logging: *log
   web:
     image: zabbix/zabbix-web-nginx-pgsql:alpine-8.0.0
@@ -82,4 +83,36 @@ services:
     volumes:
       - /share/Container/monitor/zabbix/zabbix-provision.py:/opt/zabbix/zabbix-provision.py:ro
       - /share/Container/monitor/zabbix/secrets/provision:/run/zabbix/provision:ro
+    logging: *log
+  alert:
+    image: python:3.13.18-alpine
+    pull_policy: never
+    container_name: zabbix-alert
+    restart: "no"
+    depends_on: [web]
+    user: "0:0"
+    command: ["python", "-u", "/opt/zabbix/zabbix-alert.py", "all"]
+    environment:
+      ZBX_URL: http://web:8080/api_jsonrpc.php
+    volumes:
+      - /share/Container/monitor/zabbix/zabbix-alert.py:/opt/zabbix/zabbix-alert.py:ro
+      - /share/Container/monitor/zabbix/alert.env:/run/zabbix/alert.env:ro
+      - /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro
+    logging: *log
+  agent:
+    image: zabbix/zabbix-agent2:alpine-8.0.0
+    pull_policy: never
+    container_name: zabbix-agent
+    restart: unless-stopped
+    depends_on: [server]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    environment:
+      ZBX_HOSTNAME: Lab DNS
+      ZBX_SERVER_HOST: server
+      ZBX_ACTIVE_ALLOW: "false"
+      ZBX_ALLOWKEY_0: "net.dns[*]"
+      ZBX_ALLOWKEY_1: "net.dns.record[*]"
+      ZBX_DENYKEY_2: "*"
     logging: *log
