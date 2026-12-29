@@ -9,7 +9,7 @@ usage() {
 用法:
   sudo bash docker-engine.sh here     設定官方來源並安裝(可以重複執行)
   sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
-  sudo bash docker-engine.sh check    檢查是不是官方套件
+  sudo bash docker-engine.sh check    檢查官方套件、來源與 pin
 TXT
     exit "${1:-1}"
 }
@@ -87,7 +87,13 @@ here_main() {
         log "換掉 Ubuntu 的套件:${rm[*]}(不 purge,/var/lib/docker 保留;docker 會重啟一次)"
         log "目前在跑的 rootful 容器:$(docker ps --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')"
     fi
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${PKGS[@]}" "${rm[@]}" </dev/null \
+    local simulation extra=() args=(install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${PKGS[@]}" "${rm[@]}")
+    simulation="$(DEBIAN_FRONTEND=noninteractive apt-get -s "${args[@]}" </dev/null)" || die "模擬安裝 docker-ce 失敗"
+    while read -r p; do
+        [[ " ${UBUNTU_PKGS[*]} " == *" $p "* ]] || extra+=("$p")
+    done < <(awk '/^Remv / {print $2}' <<< "$simulation")
+    [ ${#extra[@]} -eq 0 ] || die "模擬安裝會移除 Docker 以外的套件:${extra[*]},停止"
+    DEBIAN_FRONTEND=noninteractive apt-get "${args[@]}" </dev/null \
         || die "安裝 docker-ce 失敗"
     systemctl enable --now docker.socket docker.service || die "docker 啟動失敗"
     log "$(hostname) 完成:docker-ce(官方套件)"
