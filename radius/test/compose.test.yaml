@@ -20,6 +20,7 @@ services:
       SPACED_PW: "${SPACED_PW}"
     volumes:
       - ./ldap.sh:/ldap.sh:ro
+      - ${WORK}/ldap-certs:/certs:ro
     networks: [lab]
   router:
     image: ${COMPOSE_PROJECT_NAME}-tools
