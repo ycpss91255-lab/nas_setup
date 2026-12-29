@@ -1161,3 +1161,18 @@ rm_setup() {
     [ -e "$UNIT" ]
     grep -q custom.sh "$UNIT"
 }
+
+@test "rootless:here 寫入新 unit 後、更新雜湊前中斷,重跑能完成(#242 R3)" {
+    s here
+    sed -i "s#^[0-9a-f]\{64\}  $UNIT\$#$(printf '0%.0s' $(seq 1 64))  $UNIT#" /etc/rootless-docker/managed.sha256
+    grep -q "^0\{64\}  $UNIT\$" /etc/rootless-docker/managed.sha256
+    run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "$(sha256sum "$UNIT")" /etc/rootless-docker/managed.sha256
+    sed -i "s#^[0-9a-f]\{64\}  $UNIT\$#$(printf '0%.0s' $(seq 1 64))  $UNIT#" /etc/rootless-docker/managed.sha256
+    stub systemctl 'case "$*" in *"show -p FragmentPath --value docker.service"*) echo /etc/systemd/user/docker.service ;; esac; exit 0'
+    run s remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$UNIT" ]
+}
