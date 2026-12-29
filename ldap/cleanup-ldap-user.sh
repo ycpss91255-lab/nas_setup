@@ -81,9 +81,9 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 # --- on the target (root): survey / clean ------------------------------------
 # survey USER: prints "uid=N" plus what would be removed; exit 1 = refuse
 survey_here() {
-    local u="$1" home uid
+    local u="$1" home uid owner
     valid_name "$u" || { echo "使用者名稱不正確"; return 1; }
-    if grep -q "^${u}:" /etc/passwd; then
+    if is_local "$u"; then
         echo "這台有同名「本機帳號」${u},不是 LDAP 使用者,不處理"; return 1
     fi
     home="/home/${u}"
@@ -99,8 +99,9 @@ survey_here() {
     fi
     [ -n "$uid" ] || { echo "沒有找到 ${u} 留下的東西"; return 1; }
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
-    if getent passwd "$uid" | grep -qv "^${u}:"; then
-        echo "uid ${uid} 目前屬於其他使用者 $(getent passwd "$uid" | cut -d: -f1),不處理"; return 1
+    owner="$(getent passwd "$uid" | cut -d: -f1 || true)"
+    if [ -n "$owner" ] && [ "$owner" != "$u" ]; then
+        echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1
     fi
     echo "uid=${uid}"
     [ -d "$home" ] && echo "  家目錄   ${home}($(du -sh "$home" 2>/dev/null | cut -f1))"
@@ -115,11 +116,13 @@ survey_here() {
     return 0
 }
 
+is_local() { awk -F: -v u="$1" '$1 == u { f = 1 } END { exit !f }' /etc/passwd; }
+
 clean_here() {
     local u="$1" uid="$2" home="/home/$1"
     [ "$(id -u)" -eq 0 ] || die "需要 root"
     valid_name "$u" && [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$MIN_ID" ] || die "參數不正確:$u $uid"
-    grep -q "^${u}:" /etc/passwd && die "${u} 是本機帳號,不處理"
+    ! is_local "$u" || die "${u} 是本機帳號,不處理"
 
     if pgrep -u "$uid" >/dev/null 2>&1; then
         log "結束 ${u}(uid ${uid})的程式"
@@ -149,7 +152,8 @@ clean_here() {
         log "清除 sssd 快取中的 ${u}"
         sss_cache -u "$u" 2>/dev/null || true
         # an online lookup lets sssd see the user is gone and drop the entry
-        getent passwd "$u" >/dev/null 2>&1 || true
+        ! getent passwd "$u" >/dev/null 2>&1 \
+            || die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
     fi
     log "$(hostname) 清除完成"
 }
@@ -159,7 +163,7 @@ nas_reachable() { timeout 5 bash -c "</dev/tcp/${LDAP_HOST}/${LDAP_PORT}" 2>/dev
 
 ldap_query_as() {
     local dn="$1" pw="$2"; shift 2
-    local pwf rc=0; pwf="$(mktemp)"; chmod 600 "$pwf"
+    local pwf rc=0; pwf="$(mktemp -p "${WORK:-${TMPDIR:-/tmp}}")"; chmod 600 "$pwf"
     printf '%s' "$pw" > "$pwf"
     LDAPTLS_REQCERT="$TLS_REQCERT" ldapsearch -x -LLL -o ldif-wrap=no \
         -H "ldaps://${LDAP_HOST}:${LDAP_PORT}" -D "$dn" -y "$pwf" "$@" || rc=$?
@@ -233,10 +237,17 @@ confirm_deleted_on_nas() {
 }
 
 # --- remote (password SSH) ---------------------------------------------------
+cleanup_on_exit() {
+    trap "$1" EXIT
+    trap 'trap "" INT TERM HUP; exit 129' HUP
+    trap 'trap "" INT TERM HUP; exit 130' INT
+    trap 'trap "" INT TERM HUP; exit 143' TERM
+}
 cleanup() {
+    trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
-    for s in "$WORK"/cm-*; do [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1; done
+    for s in "$WORK"/cm-*; do [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true; done
     rm -rf "$WORK"
 }
 
@@ -340,7 +351,7 @@ remote_main() {
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"
     check_ssh_version
     WORK="$(mktemp -d /tmp/ldap-user-rm.XXXXXX)"; chmod 700 "$WORK"
-    trap cleanup EXIT
+    cleanup_on_exit cleanup
     printf '#!/bin/sh\nexec cat "$PW_FILE"\n' > "${WORK}/askpass"; chmod 700 "${WORK}/askpass"
 
     if [ -z "$TARGET_USER" ]; then

@@ -1,4 +1,5 @@
 NAS=192.0.2.10
+NAS_SSH=nas-admin
 LDAP_DOMAIN=example.org
 SCAN_USER=ldap-reader
 TLS_REQCERT=allow
@@ -20,7 +21,7 @@ CLASS_cluster_SUDO=group-admins
 CLASS_gpu_ALLOW=group-admins,group-gpu
 CLASS_gpu_SUDO=group-admins
 CLASS_gpu_GPU=yes
-CLASS_jetson_ALLOW=group-admins,group-users
+CLASS_jetson_ALLOW=group-admins,group-gpu,group-jetson
 CLASS_jetson_SUDO=group-admins
 CLASS_jetson_GPU=yes
 CLASS_jump_ALLOW=group-admins
