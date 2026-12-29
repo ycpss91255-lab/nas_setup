@@ -6,57 +6,72 @@ usage() {
 多台主機的 sssd 檢查與重連。NAS 的 LDAP 停過再恢復後,用這支讓各主機的 sssd 回到 Online。
 在管理用電腦上執行,逐台用 ssh 登入,以 sudo 執行:
   1. sssd 沒在執行、沒有 sssctl:只列出,不動作。
-  2. sssctl domain-status 查每個網域;有網域是 Offline 才執行 sss_cache -E 與 systemctl restart sssd,
-     再等它回到 Online(最多 --wait 秒)。Online 的主機不動。
-  3. 用 getent -s sss passwd <--user> 確認查得到 LDAP 帳號(只查 sssd,本機帳號不算)。
+  2. 先清掉 --user 這個帳號的快取並查一次(讓 sssd 實際連 LDAP),
+     再用 sssctl domain-status 查每個網域。
+  3. 有網域是 Offline 才執行 sss_cache -E 與 systemctl restart sssd,
+     再等它回到 Online、而且查得到帳號(最多 --wait 秒)。Online 的主機不動(除非加 --all)。
+  4. 用 getent -s sss passwd <--user> 確認查得到 LDAP 帳號(只查 sssd,本機帳號不算)。
 最後每台印一列結果。
 
-用法:
+用法(在 repo 的 ldap/ 目錄):
   bash sssd-reconnect.sh --user 帳號 [選項] 主機 [主機...]
   bash sssd-reconnect.sh --user 帳號 --inventory hosts.txt [選項]
 
-  --user NAME          用來驗證的 LDAP 帳號(必要)
+  --user NAME          用來驗證的 LDAP 帳號(必要,不能是純數字)
   --hosts LIST         主機,逗號分隔(可以和後面的主機參數、--inventory 一起用)
-  --inventory FILE     主機清單檔:一行一台,# 開頭是註解,空行略過
+  --inventory FILE     主機清單檔:一行一台,# 後面是註解,空行略過
   --login USER         ssh 登入的帳號(沒給就照 ssh 設定)
   --identity FILE      ssh 私鑰
   --ssh-opt OPT        傳給 ssh 的 -o 選項,可以重複
   --wait SEC           重啟後等 Online 的秒數,預設 30
+  --all                Online 的主機也清快取並重啟(還原 LDAP 資料庫後用)
   --password-stdin     sudo 密碼從標準輸入第一行讀(給沒有終端機的情況用)
-  --dry-run            照樣連線、查狀態和帳號,但不清快取、不重啟;Offline 的主機標「會重連」
+  --dry-run            照樣連線、查狀態和帳號,但不清任何快取、不重啟;要重連的主機標「會重連」。
+                       因為不清快取,停擺期間沒人查詢過的主機可能還顯示 Online。
   -h, --help           顯示這個說明
 
-sudo 密碼:沒有 --password-stdin 時,開始前在終端機問一次(不顯示),所有主機共用;
-密碼只經由 ssh 的標準輸入交給 sudo,不會出現在命令列或畫面上。主機登入用 ssh 金鑰(BatchMode)。
+sudo 密碼:開始前問一次(不顯示),所有主機共用;只經由 ssh 的標準輸入交給 sudo -S,
+不會出現在命令列或畫面上。第一台回報密碼錯誤就停止,不會拿去試其他主機。
+ssh 固定用 BatchMode(只用金鑰,不問密碼)、不配終端機;連線逾時 10 秒。
 
 結果欄位:
-  之前 / 之後   Online、Offline,或 sssd 沒在執行、沒有 sssctl、沒有網域
-  動作         不用、已重連、會重連(--dry-run)、重啟失敗
+  之前 / 之後   Online、Offline、查不到狀態,或 sssd 沒在執行、沒有 sssctl、沒有網域
+  動作         不用、已重連(回到 Online 而且查得到帳號)、已重啟(重啟了但沒恢復)、
+               重啟失敗、會重連(--dry-run)
   帳號         查得到、查不到
-  結果         OK = Online 而且查得到帳號
+  結果         OK(Online 而且查得到帳號)、需要重連(--dry-run)、失敗、中途失敗、
+               連不上、密碼錯誤、sudo 或遠端執行失敗、未執行(前面密碼錯誤)
 
-結束碼:0 = 全部 OK,2 = 有主機不是 OK(含 --dry-run 發現 Offline),3 = 有主機連不上或 sudo 失敗,1 = 參數錯誤。
+結束碼:0 = 全部 OK;3 = 有主機連不上、密碼錯誤或 sudo 失敗;2 = 其他不是 OK 的情況
+(含 --dry-run 發現要重連);1 = 參數錯誤。同時有 3 和 2 時回 3。
 TXT
     exit "${1:-1}"
 }
 
 die() { echo "錯誤:$*" >&2; exit 1; }
 
-USER_CHECK=""; INVENTORY=""; LOGIN=""; IDENT=""; WAIT=30; PW_STDIN=0; DRY=0
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || die "需要 bash 4 以上"
+
+unset PW
+PW=""
+USER_CHECK=""; INVENTORY=""; LOGIN=""; IDENT=""; WAIT=30; PW_STDIN=0; DRY=0; ALL=0
 SSH_OPTS=()
 HOSTS=()
 
+need() { [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || die "$1 要給值(請看 --help)"; }
+
 parse() {
-    local h
+    local h _hs=()
     while [ $# -gt 0 ]; do
         case "$1" in
-            --user)           USER_CHECK="${2:?}"; shift 2 ;;
-            --hosts)          IFS=',' read -ra _hs <<< "${2:?}"; for h in "${_hs[@]}"; do [ -z "$h" ] || HOSTS+=("$h"); done; shift 2 ;;
-            --inventory)      INVENTORY="${2:?}"; shift 2 ;;
-            --login)          LOGIN="${2:?}"; shift 2 ;;
-            --identity)       IDENT="${2:?}"; shift 2 ;;
-            --ssh-opt)        SSH_OPTS+=(-o "${2:?}"); shift 2 ;;
-            --wait)           WAIT="${2:?}"; shift 2 ;;
+            --user)           need "$@"; USER_CHECK="$2"; shift 2 ;;
+            --hosts)          need "$@"; IFS=',' read -ra _hs <<< "$2"; for h in "${_hs[@]}"; do [ -z "$h" ] || HOSTS+=("$h"); done; shift 2 ;;
+            --inventory)      need "$@"; INVENTORY="$2"; shift 2 ;;
+            --login)          need "$@"; LOGIN="$2"; shift 2 ;;
+            --identity)       need "$@"; IDENT="$2"; shift 2 ;;
+            --ssh-opt)        need "$@"; SSH_OPTS+=(-o "$2"); shift 2 ;;
+            --wait)           need "$@"; WAIT="$2"; shift 2 ;;
+            --all)            ALL=1; shift ;;
             --password-stdin) PW_STDIN=1; shift ;;
             --dry-run)        DRY=1; shift ;;
             -h|--help)        usage 0 ;;
@@ -74,8 +89,9 @@ load_inventory() {
     for line in "${lines[@]}"; do
         line="${line%%#*}"
         line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
-        [ -n "$line" ] && HOSTS+=("$line")
+        [ -z "$line" ] || HOSTS+=("$line")
     done
+    return 0
 }
 
 check_args() {
@@ -84,8 +100,11 @@ check_args() {
     [ ${#HOSTS[@]} -gt 0 ] || die "要給主機(參數、--hosts 或 --inventory)"
     [ -n "$USER_CHECK" ] || die "要給 --user(用來驗證的 LDAP 帳號)"
     [[ "$USER_CHECK" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$ ]] || die "--user 不合規則:$USER_CHECK"
-    [ -z "$LOGIN" ] || [[ "$LOGIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--login 不合規則:$LOGIN"
+    [[ ! "$USER_CHECK" =~ ^[0-9]+$ ]] || die "--user 不能是純數字(getent 會當成 uid)"
+    [ -z "$LOGIN" ] || [[ "$LOGIN" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$ ]] || die "--login 不合規則:$LOGIN"
+    [ -z "$IDENT" ] || [ -r "$IDENT" ] || die "讀不到私鑰:$IDENT"
     [[ "$WAIT" =~ ^[0-9]{1,4}$ ]] || die "--wait 要是秒數:$WAIT"
+    WAIT=$((10#$WAIT))
     for h in "${HOSTS[@]}"; do
         [[ "$h" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "主機名稱不合規則:$h"
         [ -z "${seen[$h]:-}" ] || die "主機重複:$h"
@@ -95,28 +114,29 @@ check_args() {
 
 read_password() {
     if [ "$PW_STDIN" -eq 1 ]; then
-        IFS= read -r PW || [ -n "${PW:-}" ] || die "標準輸入沒有密碼"
+        if [ -t 0 ]; then IFS= read -rs PW || true; echo >&2; else IFS= read -r PW || true; fi
     elif [ -t 0 ]; then
-        IFS= read -rs -p "sudo 密碼(所有主機共用):" PW; echo >&2
+        IFS= read -rs -p "sudo 密碼(所有主機共用):" PW || true; echo >&2
     else
         die "沒有終端機可以問密碼;要從標準輸入給請加 --password-stdin"
     fi
+    [ -n "$PW" ] || die "沒有輸入 sudo 密碼"
 }
 
 remote() {
     export LC_ALL=C
     exec </dev/null
-    local d doms=() before after action=none i
+    local d doms=() before after action=none u=missing i deadline
     echo "SR:begin=1"
-    command -v sssctl >/dev/null 2>&1 || { echo "SR:before=no-sssctl"; echo "SR:end=1"; return 0; }
     if [ "$(systemctl is-active sssd 2>/dev/null || true)" != active ]; then
         echo "SR:before=not-running"; echo "SR:end=1"; return 0
     fi
+    command -v sssctl >/dev/null 2>&1 || { echo "SR:before=no-sssctl"; echo "SR:end=1"; return 0; }
     status_all() {
         local s r=Online n=0
         for d in "${doms[@]}"; do
             n=$((n+1))
-            s="$(sssctl domain-status -o "$d" 2>/dev/null | sed -n 's/^Online status:[[:space:]]*//p' | head -1)"
+            s="$(timeout 15 sssctl domain-status -o "$d" 2>/dev/null | sed -n 's/^Online status:[[:space:]]*//p' | head -1)"
             case "$s" in
                 Online) ;;
                 Offline) r=Offline ;;
@@ -126,37 +146,45 @@ remote() {
         [ "$n" -gt 0 ] || r=no-domain
         echo "$r"
     }
-    mapfile -t doms < <(sssctl domain-list 2>/dev/null | sed 's/[[:space:]]*$//' | grep -v -x -e '' -e implicit_files || true)
+    probe() { timeout 15 getent -s sss passwd "$USER_CHECK" >/dev/null 2>&1; }
+    mapfile -t doms < <(timeout 15 sssctl domain-list 2>/dev/null | sed 's/[[:space:]]*$//' | grep -v -x -e '' -e implicit_files || true)
+    if [ "$DRY" -eq 0 ]; then
+        sss_cache -u "$USER_CHECK" >/dev/null 2>&1 || true
+        probe || true
+    fi
     before="$(status_all)"
     echo "SR:before=$before"
     after="$before"
-    if [ "$before" = Offline ]; then
+    if [ "$before" = Offline ] || { [ "$ALL" -eq 1 ] && [ "$before" = Online ]; }; then
         if [ "$DRY" -eq 1 ]; then
             action=would
         else
             sss_cache -E >/dev/null 2>&1 || true
-            if systemctl restart sssd >/dev/null 2>&1; then
-                action=reconnected
+            if timeout 120 systemctl restart sssd >/dev/null 2>&1; then
+                action=restarted
+                deadline=$((SECONDS + WAIT))
                 for ((i = 0; i <= WAIT; i++)); do
-                    getent -s sss passwd "$USER_CHECK" >/dev/null 2>&1 || true
+                    u=missing; probe && u=ok
                     after="$(status_all)"
-                    [ "$after" = Online ] && break
-                    [ "$i" -lt "$WAIT" ] && sleep 1
+                    if [ "$u" = ok ] && [ "$after" = Online ]; then action=reconnected; break; fi
+                    [ "$i" -lt "$WAIT" ] && [ "$SECONDS" -lt "$deadline" ] || break
+                    sleep 1
                 done
             else
                 action=restart-failed
-                after="$(status_all)"
             fi
         fi
     fi
+    u=missing; probe && u=ok
+    [ "$action" = would ] || after="$(status_all)"
     echo "SR:action=$action"
     echo "SR:after=$after"
-    if getent -s sss passwd "$USER_CHECK" >/dev/null 2>&1; then echo "SR:user=ok"; else echo "SR:user=missing"; fi
+    echo "SR:user=$u"
     echo "SR:end=1"
 }
 
 payload() {
-    declare -p DRY WAIT USER_CHECK
+    declare -p DRY ALL WAIT USER_CHECK
     declare -f remote
     echo remote
 }
@@ -170,6 +198,7 @@ label() {
         unknown) printf '查不到狀態' ;;
         none) printf '不用' ;;
         reconnected) printf '已重連' ;;
+        restarted) printf '已重啟' ;;
         would) printf '會重連' ;;
         restart-failed) printf '重啟失敗' ;;
         ok) printf '查得到' ;;
@@ -179,28 +208,39 @@ label() {
 }
 
 main() {
-    local h t raw rc b64 remote_cmd line result BAD=0 DOWN=0
+    local h t raw rc b64 remote_cmd line result BAD=0 DOWN=0 STOP=0
     local -A R=()
-    SSH=(-o BatchMode=yes -o ConnectTimeout=10 "${SSH_OPTS[@]}")
+    SSH=(-T -o BatchMode=yes -o RequestTTY=no "${SSH_OPTS[@]}" -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH+=(-i "$IDENT" -o IdentitiesOnly=yes)
     ERR="$(mktemp)"
     trap 'rm -f "$ERR"' EXIT
-    b64="$(payload | base64 -w0)"
+    b64="$(payload | base64 | tr -d '\n')"
     remote_cmd="sudo -S -k -p '' bash -c \"\$(printf %s $b64 | base64 -d)\""
     [ "$DRY" -eq 0 ] || echo "(dry-run)只檢查,不清快取、不重啟" >&2
     echo "| 主機 | 之前 | 動作 | 之後 | 帳號 $USER_CHECK | 結果 |"
     echo "|---|---|---|---|---|---|"
     for h in "${HOSTS[@]}"; do
+        if [ "$STOP" -eq 1 ]; then
+            echo "| $h | - | - | - | - | 未執行(前面密碼錯誤) |"
+            continue
+        fi
         t="${LOGIN:+$LOGIN@}$h"; rc=0
         echo "==> $h" >&2
+        : > "$ERR"
         raw="$(printf '%s\n' "$PW" | ssh "${SSH[@]}" -- "$t" "$remote_cmd" 2>"$ERR")" || rc=$?
         R=()
         while IFS= read -r line; do
             [[ "$line" =~ ^SR:([a-z]+)=(.*)$ ]] && R["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
         done <<< "$raw"
-        if [ -z "${R[begin]:-}" ]; then
+        if [ "$rc" -eq 255 ] || [ -z "${R[begin]:-}" ]; then
             DOWN=1
-            if [ "$rc" -eq 255 ]; then result="連不上"; else result="sudo 失敗"; fi
+            if [ "$rc" -eq 255 ]; then
+                result="連不上"
+            elif grep -qi 'incorrect password' "$ERR"; then
+                result="密碼錯誤"; STOP=1
+            else
+                result="sudo 或遠端執行失敗"
+            fi
             [ ! -s "$ERR" ] || echo "    $(tail -n 1 "$ERR")" >&2
             echo "| $h | - | - | - | - | $result |"
             continue
@@ -215,10 +255,10 @@ main() {
             echo "| $h | $(label "${R[before]}") | 不用 | - | - | 失敗 |"
             continue
         fi
-        if [ "${R[after]}" = Online ] && [ "${R[user]:-}" = ok ]; then
-            result=OK
-        elif [ "${R[action]}" = would ]; then
+        if [ "${R[action]}" = would ]; then
             result="需要重連"; BAD=1
+        elif [ "${R[action]}" != restart-failed ] && [ "${R[after]}" = Online ] && [ "${R[user]:-}" = ok ]; then
+            result=OK
         else
             result="失敗"; BAD=1
         fi

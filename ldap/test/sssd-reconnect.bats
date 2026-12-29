@@ -141,7 +141,7 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     run reconnect h1
     echo "$output"
     [ "$status" -eq 0 ]
-    nocall 'h1 sss_cache'
+    nocall 'h1 sss_cache -E'
     nocall 'h1 systemctl restart'
     [[ "$(row h1)" == *"Online"*"不用"*"OK"* ]]
 }
