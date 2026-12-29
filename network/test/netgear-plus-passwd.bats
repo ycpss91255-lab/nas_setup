@@ -105,6 +105,16 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
     [ "$(sw requests | tail -n1)" = "POST /logout.cgi" ]
 }
 
+@test "還是原廠密碼時(強制改密碼狀態)用 changeDefPwdCk.cgi 的 hash 改密碼" {
+    touch "$T/sw/default_pw"
+    run change
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = "$NEW" ]
+    sw changes | grep -q '^hash=fedcba9876543210&'
+    [ "$(count logins)" -eq 2 ]
+}
+
 @test "改密碼送出的是 base64 再 URL 編碼的新舊密碼與頁面的 hash" {
     printf '%s' '~~~???x' > "$T/sw/pw"
     pwfile old '~~~???x'

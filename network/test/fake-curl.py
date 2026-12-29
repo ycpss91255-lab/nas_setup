@@ -166,9 +166,20 @@ def main():
             out = fixture("redirect-to-index.html")
         else:
             out = cp_page()
+    elif path == "/changeDefPwdCk.cgi":
+        if cookie_ok and flag("default_pw"):
+            wr("defck", sid)
+            out = "<html><body><input type=\"hidden\" id=\"hashEle\" value=\"" + rd("def_hash", "fedcba9876543210") + "\"></body></html>\n"
+        else:
+            out = "<html><body></body></html>\n"
     elif path == "/change_password.cgi":
         add("changes", body)
         q = urllib.parse.parse_qs(body)
+        if flag("default_pw") and (rd("defck") != sid or q.get("hash", [""])[0] != rd("def_hash", "fedcba9876543210")):
+            sys.stderr.write("curl: (22) The requested URL returned error: 404\n")
+            return 22
+        if flag("default_pw"):
+            q["hash"] = [rd("cp_hash", rd("hash", "0123abcd4567ef89"))]
         if not cookie_ok:
             out = "<html>" + login_page()
         elif q.get("hash", [""])[0] != rd("cp_hash", rd("hash", "0123abcd4567ef89")):
