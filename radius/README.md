@@ -359,12 +359,12 @@ bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expe
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
 | `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.local/share/lab-wifi/`,建立連線、存密碼、連線 |
-| `wifi-setup-windows.cmd` + `.ps1` | Windows 10/11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
+| `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
 | `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時輸入帳號密碼 |
 | `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
 | `SHA256SUMS` | 管理員 | 複製後用 `sha256sum -c SHA256SUMS` 確認 |
 
-每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱 `radius.wifi.lan`。檔案裡沒有帳號密碼。
+每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
 **Linux**
 
@@ -375,12 +375,19 @@ bash wifi-setup-linux.sh --ask-every-time # 不存密碼
 bash wifi-setup-linux.sh --remove
 ```
 
+- 用自己的帳號執行，不要用 root 或 sudo(用 root 會停止)。
 - 加密方式是 `wpa-eap`(WPA2 和 WPA3 Enterprise 都能用),PMF 設成 `optional`。
   - 2.4G 和 5G 用 WPA2 或 WPA3。
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
+- 伺服器名稱用 `802-1x.domain-match`(完全符合，伺服器憑證的 SAN 就是 `radius.wifi.lan`)。
+  - NetworkManager 1.24 以前沒有這個欄位，腳本看 `nmcli --version`,舊版改用 `domain-suffix-match`。
+- CA 放在 `~/.local/share/lab-wifi/wifi-ca.pem`,和 CONNECT.md 手動設定時放家目錄(`~/.cert/`)一樣，只有自己用。
+  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照 CONNECT.md 手動設定，把 CA 放 `/etc/ssl/`。
 - 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
   - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
   - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
+  - 讀回用 `nmcli -s -t -f 802-1x.password`。`nmcli -g` 會在 `:` 和 `\` 前面加 `\`,含這些字元的密碼會比對不到。
+  - 存密碼途中被中斷(Ctrl+C),暫存資料夾也會刪掉。
   - nmcli 會去掉密碼前後的空白，所以前後有空白的密碼會被擋下，改用 `--ask-every-time`。
 - 沒有桌面環境(沒有金鑰圈)的電腦，用 `--ask-every-time`。
 - 建立的連線 UUID 記在 `~/.local/share/lab-wifi/<連線名稱>.uuid`。
@@ -394,12 +401,13 @@ bash wifi-setup-linux.sh --remove
 - 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
+- 只支援 Windows 11,其他版本會停止。
 - 驗證方式:
-  - Windows 11 而且網卡支援 WPA3-Enterprise:用 `WPA3ENT`。
-  - 其他情況用 `WPA2`,只能連 2.4G 和 5G。
-  - 用 `WPA3ENT` 加入失敗時，自動改用 `WPA2`。
+  - 網卡支援 WPA3-Enterprise(`netsh wlan show drivers` 有 `WPA3-Enterprise CCMP`):用 `WPA3ENT`。
+  - 其他情況用 `WPA2`,只能連 2.4G 和 5G。比對不到 `netsh` 的輸出時，也是用 `WPA2`。
+  - 用 `WPA3ENT` 加入失敗時(較舊的網卡或驅動程式),自動改用 `WPA2`。
   - 也可以自己指定，例如 `wifi-setup-windows.ps1 -Security WPA2`。
-- 移除:`wifi-setup-windows.cmd -Remove`。
+- 移除:`wifi-setup-windows.cmd -Remove`。會刪掉目前使用者所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
 
 **iPhone、iPad、Mac**
 
@@ -412,7 +420,7 @@ bash wifi-setup-linux.sh --remove
 測試只用測試用的 CA 和假的 SSID:
 
 - `test/run.sh radius/client/test/*.bats`:測產生器、Linux 腳本(用假的 `nmcli`)、描述檔內容。
-- `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML 和 CA 指紋。
+- `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML、CA 指紋、只在 Windows 11 執行。rootless docker 也能跑。
 - Windows 和 Apple 還沒在真的裝置上測過。
 
 ## 檔案說明
