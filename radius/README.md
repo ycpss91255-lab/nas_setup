@@ -8,7 +8,7 @@
 > **狀態**:已上線(2026-12-23 起，見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
 > - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
-> - 已用 Linux 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
+> - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
 給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
@@ -53,12 +53,12 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 - 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
 - **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
 - 路由器(ASUS)的**主要網路**和**訪客網路**都能用 Enterprise。
-  - 實驗室的主要網路和第一組訪客網路都設成同一個 SSID,每個頻段都用 Enterprise(2.4G、5G 是 WPA2/WPA3,6G 只有 WPA3)。
+  - 實驗室的主要網路和第一組訪客網路都設成同一個 SSID,每個頻段都用 Enterprise(2.4G、5G-1、5G-2 是 WPA2/WPA3,6G 只有 WPA3)。
   - 訪客網路要開「存取區域網路」,裝置才連得到實驗室網段。
   - AiMesh 模式不能用。
 - **沒有限制密碼錯誤次數**。每次失敗只會延遲約 1 秒回覆。依帳號鎖定的話，別人可以故意輸錯把你鎖住;依裝置的 MAC 鎖定，換一個 MAC 就繞過，所以都沒有做。密碼要夠長。
 - 只接受 EAP 的請求。用 `radtest` 直接送帳號密碼會被拒絕，測試要用 `eapol_test`。
-- NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。所以建議保留一個用一般密碼(Personal)的網路當備用。
+- NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。目前沒有啟用中的一般密碼(Personal)備用網路;第二組訪客網路留著一組停用的 Personal 網路。
 
 ## 1. 準備(在你的電腦)
 
@@ -160,21 +160,21 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 ## 3. 路由器(ASUS)
 
-無線網路 → 一般設定 → 選一個頻段:
+無線網路 → 一般設定，2.4G、5G-1、5G-2、6G 四個頻段都設成(目前開著 Smart Connect):
 
 | 欄位 | 值 |
 |---|---|
-| 驗證方式 | 2.4G、5G 選 WPA2/WPA3-Enterprise;6G 只能選 WPA3-Enterprise |
+| 驗證方式 | 2.4G、5G-1、5G-2 選 WPA2/WPA3-Enterprise;6G 只能選 WPA3-Enterprise |
 | RADIUS 伺服器 IP | NAS 的 IP |
 | 埠 | 1812 |
 | 連線密碼 | 跟 `secrets/radius_secret` 一樣 |
 
-- 建議先改一個頻段，測好再改其他頻段。
-- 改的頻段上已經連著的裝置會斷線，要用帳號密碼重連。
+- 第一組訪客網路也設成同一個 SSID 和同樣的值，並開「存取區域網路」(見[限制](#限制))。
+- 改設定時，已經連著的裝置會斷線，要用帳號密碼重連。
 
 ## 4. 手機/電腦連線
 
-各系統的步驟在 [CONNECT.md](CONNECT.md),直接把那份給使用者。
+各系統的步驟在 [CONNECT.md](CONNECT.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
 
 共同設定:
 
@@ -193,14 +193,13 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
 - 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 CONNECT.md,換 CA 時要一起改。
-- 給使用者的說明不寫 MAC 白名單步驟，連不上就找管理員。
-- Windows 11 要先用 `certutil` 匯入 CA:只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
+- Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
 
 ### Apple 描述檔
 
-iPhone、iPad、Mac 在 Wi-Fi 畫面直接設定 TTLS 時，內部驗證預設是 MSCHAPv2,會被拒絕，只能用描述檔改成 PAP。描述檔還沒做，做好後放在使用者拿得到的地方。
+iPhone、iPad、Mac 在 Wi-Fi 畫面直接設定 TTLS 時，內部驗證預設是 MSCHAPv2,會被拒絕，只能用描述檔改成 PAP。
 
-用 Mac 的 Apple Configurator 建立，內含兩個項目：憑證(`ca.pem`)和 Wi-Fi。
+描述檔由 `client/build-kit.sh`(`client/make-mobileconfig.py`)產生，見[用戶端一鍵設定檔](#用戶端一鍵設定檔)。內含兩個項目：憑證(`ca.pem`)和 Wi-Fi。
 
 Wi-Fi 項目裡的 `EAPClientConfiguration`:
 
@@ -216,7 +215,6 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 - 設了 `TLSTrustedServerNames` 後，憑證不符會直接失敗，不會問使用者要不要信任。
 - 不要加 `TLSAllowTrustExceptions`。
 - 同一份描述檔可以給所有人用。裡面沒有帳號密碼，但有 SSID,不要放進公開的 repo。
-- Wi-Fi 項目裡關閉私人 Wi-Fi 位址(路由器有 MAC 白名單時)。
 
 參考:[EAPClientConfiguration](https://developer.apple.com/documentation/devicemanagement/wifi/eapclientconfiguration-data.dictionary)、[iPhone 安裝描述檔](https://support.apple.com/guide/iphone/iph6c493b19/ios)、[Mac 安裝描述檔](https://support.apple.com/guide/mac-help/mh35561/mac)。
 
@@ -244,13 +242,9 @@ CONNECT.md 各系統步驟的參考:
 - 手機預設用隨機 MAC,會擋到正常使用者。
 - 名單要在路由器另外維護。誰能連，改由 LDAP 群組決定。
 
-順序(**最後才關白名單**):
+目前所有頻段(含訪客網路)都只用 Enterprise,白名單已關閉。
 
-1. 先改一個頻段，Android、iOS、Windows、Linux 各測一台。
-2. 再改其他頻段，通知使用者。
-3. 確認所有頻段都不再用共用密碼，才關閉白名單。
-
-還有頻段用共用密碼時先關白名單，知道密碼的人就都能連。備用網路也算，要另外換一組只有管理員知道的密碼。
+第二組訪客網路那組停用的 Personal 網路如果要重新打開，密碼要只有管理員知道：知道密碼的人就都能連。
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 
@@ -383,12 +377,12 @@ CONNECT.md 各系統步驟的參考:
 - `test/run.sh radius/test/compose.bats`:FreeRADIUS 版本不低於 3.2.11 且 compose、`make-certs.sh` 一致;compose 的連續失敗次數和分鐘數和 `start.sh` 預設一致，並經 `start.sh`、`mods/wifi_syslog` 交給 `wifi-log.sh` 使用(也用和預設不同的值驗一次)。只在測試容器裡跑;`/opt/wifi`、`/etc/freeradius`、`/run/wifi-radius` 已經存在時跳過，測試用的檔案都放在暫存目錄，結束只刪暫存目錄和自己建的連結。
 - `test/run.sh radius/test/wifi-log.bats`:連續失敗的計算(時間範圍、成功後重新計算、裝置、同時多個請求、記不下來時)。
 
-沒測的:真的路由器和無線訊號、各種手機與電腦、NAT 環境。
+沒測的:NAT 環境。真的路由器和裝置的連線狀態見[各系統實測狀態](#各系統實測狀態)。
 
 ## 還原(不用了)
 
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
-   - 白名單已關閉的話，要不要重新打開一起決定。
+   - 白名單目前是關閉的，要不要重新打開一起決定。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。
@@ -537,7 +531,7 @@ bash wifi-setup-linux.sh --remove
 
 - `test/run.sh radius/client/test/*.bats`:測產生器、說明副本、設定檔、發佈(用假的 `ssh`)、Linux 腳本(用假的 `nmcli`)、描述檔內容。
 - `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML、CA 指紋、只在 Windows 11 執行。rootless docker 也能跑。
-- Windows 和 Apple 還沒在真的裝置上測過。
+- Windows 一鍵設定檔和 Apple 描述檔還沒在真的裝置上測過(Windows 11 實測成功的是手動設定)。Linux 一鍵設定檔 2026-12-29 實際連線成功。
 
 ## 檔案說明
 
