@@ -312,7 +312,7 @@ nas_login() {
             u="${a:-$u}"
         fi
         if ! valid_name "$u"; then warn "帳號名稱不正確:$u"; u="$DEFAULT_SCAN_USER"; continue; fi
-        if [ "$u" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
+        if [ "${u,,}" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
         BIND_DN="uid=${u},${USER_BASE}"
         if [ "$try" -eq 1 ] && preset_secret bind BIND_PW; then :; else read_secret BIND_PW "${u} 的密碼:"; fi
         [ -n "$BIND_PW" ] || { warn "密碼是空的"; continue; }
@@ -329,11 +329,33 @@ nas_login() {
 
 # The bind account's password sits on every host: it must not be able to log in.
 refuse_privileged() {
-    local u="$1" g bad=()
-    while IFS= read -r g; do
-        [ -n "$g" ] && ! is_excluded "$g" && bad+=("$g")
-    done < <(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" \
-                 "(&(objectClass=posixGroup)(memberUid=${u}))" cn 2>/dev/null | decode_cn)
+    local u="$1" users groups line cn="" gid="" hit=0 x bad=()
+    local -A ids=(["${u,,}"]=1)
+    users="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$BIND_DN" -s base "(objectClass=*)" uid gidNumber 2>/dev/null)" \
+        || die "查不到 ${u} 自己的資料,無法確認它沒有加入群組"
+    while IFS= read -r line; do
+        case "$line" in
+            "uid: "*)       x="${line#uid: }"; ids["${x,,}"]=1 ;;
+            "gidNumber: "*) gid="${line#gidNumber: }" ;;
+        esac
+    done <<< "$users"
+    [ -n "$gid" ] || die "查不到 ${u} 的主要群組,無法確認它沒有加入群組"
+    groups="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" "(objectClass=posixGroup)" cn gidNumber memberUid 2>/dev/null)" \
+        || die "查不到群組成員,無法確認 ${u} 沒有加入群組"
+    while IFS= read -r line; do
+        case "$line" in
+            "dn:"*)         cn=""; hit=0 ;;
+            "cn: "*|"cn:: "*) [ -n "$cn" ] || cn="$(decode_cn <<< "$line")" ;;
+            "gidNumber: "*) [ "${line#gidNumber: }" != "$gid" ] || hit=1 ;;
+            "memberUid: "*) x="${line#memberUid: }"; [ -z "${ids[${x,,}]:-}" ] || hit=1 ;;
+            "")
+                if [ "$hit" -eq 1 ]; then
+                    for x in "${EXCLUDED_GROUPS[@]}"; do [ "$cn" != "$x" ] || hit=0; done
+                    [ "$hit" -eq 0 ] || bad+=("$cn")
+                    hit=0
+                fi ;;
+        esac
+    done <<< "${groups}"$'\n'
     [ ${#bad[@]} -eq 0 ] || die "${u} 屬於群組:${bad[*]}。這個帳號的密碼會存在每台機器上,不能加入任何群組。請在 NAS 另建專用帳號(例如 ${DEFAULT_SCAN_USER})。"
 }
 
@@ -393,6 +415,14 @@ pick_groups() {
     local IFS=','; echo "${chosen[*]}"
 }
 
+require_group() {
+    local g x found=0
+    g="$(echo "$1" | xargs)"; shift
+    for x in "$@"; do [ "$x" = "$g" ] && found=1 && break; done
+    [ "$found" -eq 1 ] || die "NAS 上沒有群組 $g"
+    ! is_excluded "$g" || die "群組 $g 不能使用(Domain Users 或名稱含空白)"
+}
+
 # Menus (unless given by options) + every chosen group must exist on the NAS.
 choose_groups() {
     local target="$1" all=() offer=() g
@@ -409,29 +439,47 @@ choose_groups() {
     fi
     [ -n "$ALLOW_GROUPS" ] || die "沒有選可登入的群組,這樣 LDAP 使用者都登不進去"
 
-    local req found x
+    local req sreq
     IFS=',' read -ra req <<< "$ALLOW_GROUPS"
-    for g in "${req[@]}"; do
-        g="$(echo "$g" | xargs)"; found=0
-        for x in "${all[@]}"; do [ "$x" = "$g" ] && found=1 && break; done
-        [ "$found" -eq 1 ] || die "NAS 上沒有群組 $g"
-        is_excluded "$g" && die "群組 $g 不能使用(Domain Users 或名稱含空白)"
-    done
+    for g in "${req[@]}"; do require_group "$g" "${all[@]}"; done
 
     if [ "$SUDO_GROUPS_SET" -eq 0 ]; then
         SUDO_GROUPS="$(pick_groups "其中哪些群組可以在「${target}」使用 sudo?" "${req[@]}")"
         SUDO_GROUPS_SET=1
     fi
+    IFS=',' read -ra sreq <<< "$SUDO_GROUPS"
+    for g in "${sreq[@]}"; do require_group "$g" "${all[@]}"; done
 }
 
 # --- install on THIS machine -------------------------------------------------
+is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
+
 # backup FILE: once per install. A re-run keeps the first backup (the one taken
 # before this script ever touched the file), so remove restores the original.
 backup() {
     local f="$1"
     grep -q "^${f}.bak-sssd-ldap-" "$STATE_FILE" 2>/dev/null && return 0
-    [ -e "$f" ] && cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" && echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
-    return 0
+    grep -qxF "absent=$f" "$STATE_FILE" 2>/dev/null && return 0
+    if [ ! -e "$f" ] || is_managed "$f"; then
+        echo "absent=$f" >> "$STATE_FILE"
+        return 0
+    fi
+    cp -a "$f" "${f}.bak-sssd-ldap-${STAMP}" || die "無法備份 $f,停止(沒有修改它)"
+    echo "$f.bak-sssd-ldap-${STAMP}" >> "$STATE_FILE"
+}
+
+init_state() {
+    local db managed=0
+    [ ! -f "$STATE_FILE" ] || return 0
+    if is_managed "$SSSD_CONF"; then managed=1; fi
+    {
+        echo "recorded=1"
+        for db in passwd group shadow; do
+            [ "$managed" -eq 0 ] && grep -qE "^${db}:.*\bsss\b" /etc/nsswitch.conf || echo "sss_added=$db"
+        done
+        if [ "$managed" -eq 0 ] && systemctl is-enabled sssd >/dev/null 2>&1; then echo "sssd_was_enabled=1"; fi
+    } > "${STATE_FILE}.new"
+    mv "${STATE_FILE}.new" "$STATE_FILE"
 }
 
 write_sssd_conf() {
@@ -483,7 +531,6 @@ EOF
 
 patch_nsswitch() {
     log "在 /etc/nsswitch.conf 的 passwd、group、shadow 加入 sss"
-    backup /etc/nsswitch.conf
     local db
     for db in passwd group shadow; do
         if grep -qE "^${db}:" /etc/nsswitch.conf; then
@@ -510,7 +557,11 @@ enable_mkhomedir() {
 }
 
 write_sudoers() {
-    [ -n "$SUDO_GROUPS" ] || { log "沒有 sudo 群組,不寫 sudoers"; return; }
+    if [ -z "$SUDO_GROUPS" ]; then
+        log "沒有 sudo 群組,不寫 sudoers(有舊的 $SUDOERS_FILE 就刪掉)"
+        rm -f "$SUDOERS_FILE"
+        return
+    fi
     log "給這些 LDAP 群組 sudo 權限:$SUDO_GROUPS"
     local tmp g; tmp="$(mktemp)"
     echo "# Managed by install-sssd-ldap.sh (${STAMP})" > "$tmp"
@@ -596,7 +647,8 @@ install_tool() {
 
     install -d -m0700 "$STATE_DIR"
     # keep the state of an earlier install (re-run): it records what to undo
-    [ -f "$STATE_FILE" ] || : > "$STATE_FILE"
+    init_state
+    backup /etc/nsswitch.conf
     log "安裝套件:${PKGS[*]}"
     apt_q install "${PKGS[@]}"
 
@@ -885,9 +937,11 @@ deploy_tool() {
 
 # --- check (on this machine) ---------------------------------------
 check_tool() {
-    local u="${1:?用法:check <LDAP 使用者>}"
+    local u="${1:?用法:check <LDAP 使用者>}" dom
+    dom="$(sed -nE 's/^domains[[:space:]]*=[[:space:]]*([^,[:space:]]+).*/\1/p' "$SSSD_CONF" 2>/dev/null | head -n1 || true)"
     echo "--- sssd 服務";   systemctl is-active sssd || true
-    echo "--- 網域狀態";  sssctl domain-status "$SSSD_DOMAIN" 2>&1 | head -20 || true
+    echo "--- 網域狀態"
+    if [ -n "$dom" ]; then sssctl domain-status "$dom" 2>&1 | head -20 || true; else echo "(沒有 $SSSD_CONF)"; fi
     echo "--- getent passwd $u"; getent passwd "$u" || echo "(找不到)"
     echo "--- id $u";           id "$u" 2>&1 || true
     echo "--- 登入限制";  grep -E "^(access_provider|simple_allow_groups|ldap_tls_reqcert|ldap_default_bind_dn)" "$SSSD_CONF" 2>/dev/null || echo "(沒有 $SSSD_CONF)"
