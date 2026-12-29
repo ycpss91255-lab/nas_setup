@@ -17,7 +17,13 @@ setup() {
     stub docker 'echo nas-node-exporter'
     stub dpkg-query 'p="${@: -1}"; case ",${FAKE_INSTALLED:-}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
 }
-teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
+teardown() { rm -f "$SRC" "$KEY" "$PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
+PIN=/etc/apt/preferences.d/docker-official
+PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
+Pin: origin download.docker.com
+Pin-Priority: 700'
+dgx_source() { mkdir -p /etc/apt/sources.list.d; printf 'Types: deb\nURIs: https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/\nSuites: noble\nComponents: common\n' > /etc/apt/sources.list.d/zz-test-dgx.sources; }
+official_installed() { export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras; }
 
 @test "docker-engine:here 用官方 keyring 與 deb822 來源,換掉 Ubuntu 的 docker.io 並裝官方套件" {
     export FAKE_INSTALLED=docker.io,docker-compose-v2,docker-buildx,containerd,runc,rootlesskit
@@ -241,4 +247,55 @@ upgrade_setup() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"root"* ]]
     ! calls | grep -q '^apt-get' || false
+}
+
+@test "docker-engine:here 在有 DGX OS 來源的機器寫 pin,只讓 6 個 docker 套件走官方來源" {
+    official_installed; dgx_source; rm -f "$PIN"
+    run bash "$S" here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$PIN")" = "$PIN_TEXT" ]
+    [ "$(stat -c %a "$PIN")" = 644 ]
+}
+
+@test "docker-engine:here 重跑時 pin 不變" {
+    official_installed; dgx_source; rm -f "$PIN"
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    m1="$(stat -c %Y.%i "$PIN")"
+    sleep 1
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %Y.%i "$PIN")" = "$m1" ]
+    [ "$(cat "$PIN")" = "$PIN_TEXT" ]
+}
+
+@test "docker-engine:here 在 Jetson、nvidia.github.io、註解掉的 DGX 來源不寫 pin" {
+    official_installed; rm -f "$PIN"; mkdir -p /etc/apt/sources.list.d
+    echo 'deb https://repo.download.nvidia.com/jetson/common r39.2 main' > /etc/apt/sources.list.d/zz-test-jetson.list
+    echo 'deb [signed-by=/usr/share/keyrings/x.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /' > /etc/apt/sources.list.d/zz-test-nct.list
+    echo '# deb https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/ noble common' > /etc/apt/sources.list.d/zz-test-old.list
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ ! -e "$PIN" ]
+}
+
+@test "docker-engine:check 在 DGX OS 來源的機器沒有 pin 時列 NG" {
+    official_installed; dgx_source
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    rm -f "$PIN"
+    run bash "$S" check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"docker-official"* ]]
+}
+
+@test "docker-engine:check 在 DGX OS 來源的機器 pin 正確時 OK" {
+    official_installed; dgx_source
+    run bash "$S" here
+    run bash "$S" check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"docker-official"* ]]
 }
