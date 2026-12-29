@@ -458,5 +458,5 @@ else
 fi
 [ -n "$SUM" ] || exit 0
 if ! notion_sync; then
-    echo "注意:NAS 已更新，但 Notion 未同步。修好上面的問題後跑:bash radius/wifi-allow.sh sync-to-notion" >&2
+    echo "注意:NAS 上的名單已是最新，但 Notion 未同步。修好上面的問題後跑:bash radius/wifi-allow.sh sync-to-notion" >&2
 fi
