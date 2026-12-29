@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 monitor/zabbix/alert.env
 backup/nas-root-cron.env
+kit.conf
