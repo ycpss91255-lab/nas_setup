@@ -11,7 +11,7 @@ setup_file() {
 
 setup() {
     T="$(mktemp -d)"
-    mkdir -p "$T/a" "$T/b" "$T/bin" "$T/home" "$T/remote-bin" "$T/bk"
+    mkdir -p "$T/a/Linux" "$T/a/Android" "$T/b/Android" "$T/bin" "$T/home" "$T/remote-bin" "$T/bk"
     export T HOME="$T/home" DAY="$(date +%Y%m%d)"
     cat > "$T/bin/ssh" <<'SH'
 #!/bin/bash
@@ -46,29 +46,29 @@ teardown() { rm -rf "$T"; }
 }
 
 @test "內容不同的舊檔備份到 --backup 的 <位置>-<日期>/,目的地不留 .bak,相同的不備份" {
-    echo old > "$T/a/wifi-setup-linux.sh"
-    cp "$KIT/wifi-ca.pem" "$T/a/wifi-ca.pem"
+    echo old > "$T/a/Linux/wifi-setup-linux.sh"
+    cp "$KIT/Android/wifi-ca.pem" "$T/a/Android/wifi-ca.pem"
     echo keep > "$T/a/other.txt"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ "$(cat "$T/bk/old-$DAY/wifi-setup-linux.sh")" = old ]
-    [ ! -e "$T/bk/old-$DAY/wifi-ca.pem" ]
+    [ "$(cat "$T/bk/old-$DAY/Linux/wifi-setup-linux.sh")" = old ]
+    [ ! -e "$T/bk/old-$DAY/Android/wifi-ca.pem" ]
     ! find "$T/a" -name '*.bak*' | grep .
     [ "$(cat "$T/a/other.txt")" = keep ]
 }
 
 @test "沒給備份位置時停止，什麼都不改" {
-    echo old > "$T/a/wifi-setup-linux.sh"
+    echo old > "$T/a/Linux/wifi-setup-linux.sh"
     run bash "$P" "$KIT" "$T/a"
     [ "$status" -ne 0 ]
-    [ "$(cat "$T/a/wifi-setup-linux.sh")" = old ]
+    [ "$(cat "$T/a/Linux/wifi-setup-linux.sh")" = old ]
 }
 
 @test "備份位置的上一層不存在時，發佈前就停止" {
-    echo old > "$T/a/wifi-setup-linux.sh"
+    echo old > "$T/a/Linux/wifi-setup-linux.sh"
     run bash "$P" --backup "$T/nope/old" "$KIT" "$T/a"
     [ "$status" -ne 0 ]
-    [ "$(cat "$T/a/wifi-setup-linux.sh")" = old ]
+    [ "$(cat "$T/a/Linux/wifi-setup-linux.sh")" = old ]
 }
 
 @test "資料夾不存在時停止(隨身碟沒插、NAS 沒掛上)" {
@@ -79,57 +79,57 @@ teardown() { rm -rf "$T"; }
 
 @test "成品的 SHA256SUMS 對不上時停止，不發佈" {
     cp -r "$KIT" "$T/kit"
-    echo x >> "$T/kit/wifi-setup-linux.sh"
+    echo x >> "$T/kit/Linux/wifi-setup-linux.sh"
     run bash "$P" --backup "$T/bk/old" "$T/kit" "$T/a"
     [ "$status" -ne 0 ]
-    [ ! -e "$T/a/wifi-setup-linux.sh" ]
+    [ -z "$(find "$T/a" -type f)" ]
 }
 
 @test "主機:路徑 用 ssh 發佈，路徑可以有中文和空白" {
-    mkdir -p "$T/共用 資源"
-    echo old > "$T/共用 資源/wifi-ca.pem"
+    mkdir -p "$T/共用 資源/Android"
+    echo old > "$T/共用 資源/Android/wifi-ca.pem"
     PATH="$T/bin:$PATH" run bash "$P" --backup "$T/bk/old" "$KIT" "nas-host:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -qx nas-host "$T/ssh-hosts"
     (cd "$T/共用 資源" && sha256sum -c --quiet SHA256SUMS)
-    [ "$(cat "$T/bk/old-$DAY/wifi-ca.pem")" = old ]
+    [ "$(cat "$T/bk/old-$DAY/Android/wifi-ca.pem")" = old ]
     ! find "$T/共用 資源" -name '*.bak*' | grep .
 }
 
 @test "--config 的 PUBLISH 列出發佈位置,OUT 是成品" {
     mkdir -p "$T/bk2"
-    echo olda > "$T/a/wifi-ca.pem"; echo oldb > "$T/b/wifi-ca.pem"
+    echo olda > "$T/a/Android/wifi-ca.pem"; echo oldb > "$T/b/Android/wifi-ca.pem"
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\n' "$KIT" "$T/a" "$T/bk/a" "$T/b" "$T/bk2/b" > "$T/kit.conf"
     run bash "$P" --config "$T/kit.conf"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -s "$T/a/SHA256SUMS" ] && [ -s "$T/b/SHA256SUMS" ]
-    [ "$(cat "$T/bk/a-$DAY/wifi-ca.pem")" = olda ]
-    [ "$(cat "$T/bk2/b-$DAY/wifi-ca.pem")" = oldb ]
+    [ "$(cat "$T/bk/a-$DAY/Android/wifi-ca.pem")" = olda ]
+    [ "$(cat "$T/bk2/b-$DAY/Android/wifi-ca.pem")" = oldb ]
 }
 
 @test "內容相同的檔案不重寫,SHA256SUMS 不留備份" {
     bash "$P" --backup "$T/bk/old" "$KIT" "$T/a" >/dev/null
-    touch -d '2000-01-01' "$T/a/wifi-ca.pem"
+    touch -d '2000-01-01' "$T/a/Android/wifi-ca.pem"
     echo old > "$T/a/SHA256SUMS"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
     [ "$status" -eq 0 ]
-    [ "$(stat -c %Y "$T/a/wifi-ca.pem")" = "$(date -d 2000-01-01 +%s)" ]
+    [ "$(stat -c %Y "$T/a/Android/wifi-ca.pem")" = "$(date -d 2000-01-01 +%s)" ]
     [ ! -e "$T/bk/old-$DAY/SHA256SUMS" ]
 }
 
 @test "同一天再發佈，已經有的備份不覆蓋" {
-    mkdir -p "$T/bk/old-$DAY"
-    echo keep > "$T/bk/old-$DAY/wifi-setup-linux.sh"
-    echo old > "$T/a/wifi-setup-linux.sh"
+    mkdir -p "$T/bk/old-$DAY/Linux"
+    echo keep > "$T/bk/old-$DAY/Linux/wifi-setup-linux.sh"
+    echo old > "$T/a/Linux/wifi-setup-linux.sh"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ "$(cat "$T/bk/old-$DAY/wifi-setup-linux.sh")" = keep ]
-    grep -lx old "$T/bk/old-$DAY"/wifi-setup-linux.sh.* >/dev/null
+    [ "$(cat "$T/bk/old-$DAY/Linux/wifi-setup-linux.sh")" = keep ]
+    grep -lx old "$T/bk/old-$DAY"/Linux/wifi-setup-linux.sh.* >/dev/null
 }
 
 @test "目的地的檔案是符號連結時停止，不寫到別的地方" {
     echo secret > "$T/other"
-    ln -s "$T/other" "$T/a/wifi-ca.pem"
+    ln -s "$T/other" "$T/a/Android/wifi-ca.pem"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
     [ "$status" -ne 0 ]
     [ "$(cat "$T/other")" = secret ]
@@ -143,7 +143,12 @@ teardown() { rm -rf "$T"; }
 
 @test "發佈後檔案大家都讀得到" {
     (umask 077; bash "$P" --backup "$T/bk/old" "$KIT" "$T/a" >/dev/null)
-    for f in "$T"/a/*; do [ "$(( 0$(stat -c %a "$f") & 044 ))" -eq 36 ] || { stat -c '%a %n' "$f"; false; }; done
+    rm -rf "$T/a"/*
+    (umask 077; bash "$P" --backup "$T/bk/old" "$KIT" "$T/a" >/dev/null)
+    [ -n "$(find "$T/a" -mindepth 2 -type f)" ]
+    run find "$T/a" -mindepth 1 \( -type d ! -perm -0555 \) -o \( -type f ! -perm -0444 \)
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
 }
 
 @test "有說明副本、中文檔名的成品也能發佈到遠端" {
@@ -167,39 +172,39 @@ teardown() { rm -rf "$T"; }
 }
 
 @test "備份位置結尾有 / 也放在 <位置>-<日期>/" {
-    echo old > "$T/a/wifi-ca.pem"
+    echo old > "$T/a/Android/wifi-ca.pem"
     run bash "$P" --backup "$T/bk/old/" "$KIT" "$T/a"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ "$(cat "$T/bk/old-$DAY/wifi-ca.pem")" = old ]
+    [ "$(cat "$T/bk/old-$DAY/Android/wifi-ca.pem")" = old ]
 }
 
 @test "備份位置不能是 / 或在目的地裡面" {
-    echo old > "$T/a/wifi-ca.pem"
+    echo old > "$T/a/Android/wifi-ca.pem"
     for b in / "$T/a/old" "$T/a/"; do
         run bash "$P" --backup "$b" "$KIT" "$T/a"
         [ "$status" -ne 0 ] || { echo "沒擋:$b"; false; }
     done
-    [ "$(cat "$T/a/wifi-ca.pem")" = old ]
+    [ "$(cat "$T/a/Android/wifi-ca.pem")" = old ]
 }
 
 @test "日期備份資料夾是符號連結時停止" {
     mkdir -p "$T/elsewhere"
     ln -s "$T/elsewhere" "$T/bk/old-$DAY"
-    echo old > "$T/a/wifi-ca.pem"
+    echo old > "$T/a/Android/wifi-ca.pem"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
     [ "$status" -ne 0 ]
     [ -z "$(ls -A "$T/elsewhere")" ]
-    [ "$(cat "$T/a/wifi-ca.pem")" = old ]
+    [ "$(cat "$T/a/Android/wifi-ca.pem")" = old ]
 }
 
 @test "備份檔名被懸空的符號連結佔住時不寫進去" {
-    mkdir -p "$T/bk/old-$DAY"
-    ln -s "$T/nowhere" "$T/bk/old-$DAY/wifi-ca.pem"
-    echo old > "$T/a/wifi-ca.pem"
+    mkdir -p "$T/bk/old-$DAY/Android"
+    ln -s "$T/nowhere" "$T/bk/old-$DAY/Android/wifi-ca.pem"
+    echo old > "$T/a/Android/wifi-ca.pem"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ ! -e "$T/nowhere" ]
-    grep -lx old "$T/bk/old-$DAY"/wifi-ca.pem.* >/dev/null
+    grep -lx old "$T/bk/old-$DAY"/Android/wifi-ca.pem.* >/dev/null
 }
 
 @test "--config 和 --backup 一起給、沒有目的地參數時停止" {
@@ -207,4 +212,60 @@ teardown() { rm -rf "$T"; }
     run bash "$P" --config "$T/kit.conf" --backup "$T/bk/x"
     [ "$status" -ne 0 ]
     [ ! -e "$T/a/SHA256SUMS" ]
+}
+
+@test "目的地還沒有系統資料夾時自動建立，SHA256SUMS 列的檔案都放進去" {
+    mkdir -p "$T/c"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    for d in Windows macOS與iPhone Android Linux; do [ -d "$T/c/$d" ] || { echo "$d"; false; }; done
+    (cd "$T/c" && sha256sum -c --quiet SHA256SUMS)
+    [ "$(cd "$T/c" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$KIT/SHA256SUMS" | sort)" ]
+}
+
+@test "子資料夾裡內容不同的舊檔備份到 <位置>-<日期>/<資料夾>/,遠端也一樣" {
+    mkdir -p "$T/共用 資源/Windows"
+    echo old > "$T/共用 資源/Windows/wifi-setup-windows.ps1"
+    PATH="$T/bin:$PATH" run bash "$P" --backup "$T/bk/old" "$KIT" "nas:$T/共用 資源"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(cat "$T/bk/old-$DAY/Windows/wifi-setup-windows.ps1")" = old ]
+    (cd "$T/共用 資源" && sha256sum -c --quiet SHA256SUMS)
+}
+
+@test "目的地的系統資料夾是符號連結時停止，什麼都不改" {
+    mkdir -p "$T/elsewhere" "$T/c"
+    ln -s "$T/elsewhere" "$T/c/Linux"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
+    [ "$(ls -A "$T/c")" = Linux ]
+}
+
+@test "目的地的系統資料夾是一般檔案時停止" {
+    mkdir -p "$T/c"
+    echo x > "$T/c/Linux"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/c/Linux")" = x ]
+    [ ! -e "$T/c/SHA256SUMS" ]
+}
+
+@test "備份位置裡的系統資料夾是符號連結時停止，不寫到別的地方" {
+    mkdir -p "$T/elsewhere" "$T/bk/old-$DAY"
+    ln -s "$T/elsewhere" "$T/bk/old-$DAY/Android"
+    echo old > "$T/a/Android/wifi-ca.pem"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
+    [ "$(cat "$T/a/Android/wifi-ca.pem")" = old ]
+}
+
+@test "SHA256SUMS 的路徑有 ..、/ 開頭、空的一段時停止" {
+    for bad in '../x' '/x' 'Linux//x' 'Linux/../x' 'Linux/' './x'; do
+        rm -rf "$T/kit" "$T/x"; cp -r "$KIT" "$T/kit"; echo x > "$T/x"
+        printf '%s  %s\n' "$(sha256sum < "$T/x" | cut -d' ' -f1)" "$bad" >> "$T/kit/SHA256SUMS"
+        run bash "$P" --backup "$T/bk/old" "$T/kit" "$T/b"
+        [ "$status" -ne 0 ] || { echo "沒擋:$bad"; false; }
+        [ ! -e "$T/b/SHA256SUMS" ]
+    done
 }

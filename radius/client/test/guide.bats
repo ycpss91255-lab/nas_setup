@@ -25,8 +25,10 @@ test_guide() {
     [ "$status" -eq 1 ]
     grep -q "ssid 'LabWiFi'" "$g"
     grep -q '| Wi-Fi 名稱 `LabWiFi` |' "$g"
-    grep -q 'CA 憑證檔 `wifi-ca.pem` 就在這份說明同一個資料夾' "$g"
-    [ "$(grep -Fc '1. 描述檔(副檔名 `.mobileconfig`)就在這份說明同一個資料夾(Wi-Fi 名稱是 `LabWiFi`)' "$g")" -eq 2 ]
+    for d in Windows Android Linux; do
+        grep -qF "1. CA 憑證檔 \`$d/wifi-ca.pem\` 就在這份說明旁邊(" "$g" || { echo "$d"; false; }
+    done
+    [ "$(grep -Fc '1. 描述檔 `macOS與iPhone/LabWiFi.mobileconfig` 就在這份說明旁邊(Wi-Fi 名稱是 `LabWiFi`)。' "$g")" -eq 2 ]
     grep -q 'YOUR_ACCOUNT' "$g"
     (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
     grep -q ' 連線說明.md$' "$T/kit/SHA256SUMS"
@@ -76,7 +78,7 @@ OUT=$T/kit
 CONF
     run bash "$B" --config "$T/conf/kit.conf"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ -s "$T/kit/LabWiFi.mobileconfig" ]
+    [ -s "$T/kit/macOS與iPhone/LabWiFi.mobileconfig" ]
     [ -s "$T/kit/連線說明.md" ]
 }
 
@@ -85,7 +87,7 @@ CONF
     printf 'SSID=LabWiFi\nCA=%s\nCA_SHA256=%064d\nOUT=%s\n' "$CA" 0 "$T/kit" > "$T/conf/kit.conf"
     run bash "$B" --config "$T/conf/kit.conf"
     [ "$status" -ne 0 ]
-    [ ! -e "$T/kit/wifi-setup-linux.sh" ]
+    [ ! -e "$T/kit" ]
 }
 
 @test "--config 不執行設定檔裡的指令" {
@@ -102,7 +104,7 @@ CONF
     printf 'SSID=Other\nCA=~/c/ca.pem\nOUT=~/kit\n' > "$T/home/c/kit.conf"
     run bash "$B" --config "$T/home/c/kit.conf" --ssid LabWiFi
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ -s "$T/home/kit/LabWiFi.mobileconfig" ]
+    [ -s "$T/home/kit/macOS與iPhone/LabWiFi.mobileconfig" ]
 }
 
 @test "沒給 --config 時不讀家目錄裡的任何設定檔" {
@@ -200,4 +202,27 @@ CONF
     [ "$status" -ne 0 ]
     [[ "$output" == *向管理員拿描述檔* ]]
     [ ! -e "$T/kit" ]
+}
+
+@test "說明副本提到的資料夾和檔案，成品裡都有" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide.md" >/dev/null
+    g="$T/kit/連線說明.md"
+    n=0
+    while IFS= read -r p; do
+        n=$((n + 1))
+        [ -e "$T/kit/$p" ] || { echo "成品裡沒有:$p"; false; }
+    done < <(grep -oE '`[^`/ ~:]+/[^` ]+\.[A-Za-z]+`' "$g" | tr -d '`' | grep -v '^\.' | sort -u)
+    [ "$n" -ge 4 ]
+    while IFS= read -r d; do
+        [ -d "$T/kit/$d" ] || { echo "成品裡沒有資料夾:$d"; false; }
+    done < <(grep -oE '`[^` ]+` 資料夾' "$g" | sed -E 's/^`([^`]+)`.*/\1/' | sort -u)
+    for d in Windows macOS與iPhone Android Linux; do
+        grep -qF "\`$d\`" "$g" || { echo "說明沒提到 $d"; false; }
+    done
+}
+
+@test "repo 的 CONNECT.md 檔案位置都寫資料夾，不再說和說明在同一個資料夾" {
+    run grep -nE '同一個資料夾|放在一起的有|向管理員拿 CA 憑證檔 `wifi-ca.pem`|點兩下資料夾裡|在資料夾裡開啟終端機' /repo/radius/CONNECT.md
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
 }

@@ -10,7 +10,7 @@ setup_file() {
 setup() { T="$(mktemp -d)"; }
 teardown() { rm -rf "$T"; }
 
-py() { python3 -I - "$KIT/LabWiFi.mobileconfig" "$CA" "$@"; }
+py() { python3 -I - "$KIT/macOS與iPhone/LabWiFi.mobileconfig" "$CA" "$@"; }
 
 @test "產生器沒有註解，也沒有寫死 SSID" {
     ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$D/make-mobileconfig.py"
@@ -18,8 +18,8 @@ py() { python3 -I - "$KIT/LabWiFi.mobileconfig" "$CA" "$@"; }
 }
 
 @test "同樣的輸入產生一樣的描述檔" {
-    python3 -I "$D/make-mobileconfig.py" --ssid LabWiFi --ca "$KIT/wifi-ca.pem" --out "$T/out.mobileconfig"
-    cmp "$T/out.mobileconfig" "$KIT/LabWiFi.mobileconfig"
+    python3 -I "$D/make-mobileconfig.py" --ssid LabWiFi --ca "$KIT/Android/wifi-ca.pem" --out "$T/out.mobileconfig"
+    cmp "$T/out.mobileconfig" "$KIT/macOS與iPhone/LabWiFi.mobileconfig"
 }
 
 @test "CA 不是 PEM 憑證時產生器停止" {
@@ -68,5 +68,5 @@ PY
 
 @test "plutil 能讀(有 plutil 時)" {
     command -v plutil >/dev/null || skip "沒有 plutil"
-    plutil -lint "$KIT/LabWiFi.mobileconfig"
+    plutil -lint "$KIT/macOS與iPhone/LabWiFi.mobileconfig"
 }

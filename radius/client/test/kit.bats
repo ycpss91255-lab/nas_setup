@@ -18,20 +18,43 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     [[ "$output" == *--expect-sha256* ]]
 }
 
-@test "產生全部檔案，沒有留下未填的值，SHA256SUMS 對得上" {
+@test "產生全部檔案，依系統分資料夾，沒有留下未填的值，SHA256SUMS 對得上" {
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
     [ "$status" -eq 0 ]
-    for f in wifi-setup-linux.sh wifi-setup-windows.ps1 wifi-setup-windows.cmd LabWiFi.mobileconfig wifi-ca.pem SHA256SUMS; do
+    for f in Linux/wifi-setup-linux.sh Linux/wifi-ca.pem Windows/wifi-setup-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-ca.pem macOS與iPhone/LabWiFi.mobileconfig Android/wifi-ca.pem SHA256SUMS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
     done
-    ! grep -l '__WIFI_' "$T/kit"/*
+    run grep -rl '__WIFI_' "$T/kit"
+    [ "$status" -eq 1 ]
     (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
-    [ -x "$T/kit/wifi-setup-linux.sh" ]
+    [ -x "$T/kit/Linux/wifi-setup-linux.sh" ]
+}
+
+@test "最上層只有 SHA256SUMS 和系統資料夾,SHA256SUMS 列出全部檔案(相對路徑)" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    [ "$(cd "$T/kit" && ls -A | sort | tr '\n' ' ')" = "Android Linux SHA256SUMS Windows macOS與iPhone " ]
+    [ "$(cd "$T/kit" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$T/kit/SHA256SUMS" | sort)" ]
+}
+
+@test "需要 CA 的資料夾各有一份一樣的 CA,Apple 的資料夾只有描述檔" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    for d in Windows Android Linux; do
+        [ "$(openssl x509 -in "$T/kit/$d/wifi-ca.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ] || { echo "$d"; false; }
+        cmp "$T/kit/Windows/wifi-ca.pem" "$T/kit/$d/wifi-ca.pem"
+    done
+    [ "$(ls -A "$T/kit/macOS與iPhone")" = LabWiFi.mobileconfig ]
+}
+
+@test "資料夾大家都能進去、檔案大家都讀得到" {
+    (umask 077; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null)
+    run find "$T/kit" -mindepth 1 \( -type d ! -perm -0555 \) -o \( -type f ! -perm -0444 \)
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
 }
 
 @test "Windows 腳本保留 UTF-8 BOM(Windows PowerShell 5.1 才讀得懂中文)" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
-    [ "$(head -c3 "$T/kit/wifi-setup-windows.ps1" | od -An -tx1 | tr -d ' ')" = efbbbf ]
+    [ "$(head -c3 "$T/kit/Windows/wifi-setup-windows.ps1" | od -An -tx1 | tr -d ' ')" = efbbbf ]
 }
 
 @test "--expect-sha256 相符時產生(大小寫、冒號都可以)" {
@@ -42,7 +65,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 @test "--expect-sha256 不符時停止，不產生檔案" {
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --expect-sha256 "$(printf '%064d' 0)"
     [ "$status" -ne 0 ]
-    [ ! -e "$T/kit/wifi-setup-linux.sh" ]
+    [ ! -e "$T/kit" ]
 }
 
 @test "SSID 含特殊字元時停止" {
