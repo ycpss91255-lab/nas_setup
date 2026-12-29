@@ -29,7 +29,7 @@ add-host.sh 讀回 ◀── results/<id>.res   status=ok|error、qs_util 結束
 
 1. add-host 用一般 ssh 把一行請求放進 `requests/`(先寫暫存名稱再改名，小幫手不會讀到寫一半的檔)。
 2. root 排程每分鐘啟動小幫手，一次最多跑約 55 秒、每 2 秒看一次有沒有新請求，所以通常幾秒內處理。
-3. 小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，把這兩個設定檔權限改回 644(QTS 寫入後會變成任何人可寫)。
+3. 小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，並確認這兩個設定檔的權限符合預期。
 4. 結果寫到 `results/<id>.res`,每筆請求送一筆 syslog(local0.notice,不會觸發寄信的錯誤等級)。
 5. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、hosts、ssh。
 
@@ -100,10 +100,10 @@ status=ok
 rc=0
 msg=add node-05 02:00:00:00:00:05 192.0.2.47 完成
 restarted=yes
-modefix=nm_dhcpd.conf:666 dhcpd_eth0.conf:666
+modefix=
 ```
 
-`rc` 是 `qs_util` 的結束碼(驗證就沒過時是 `-`);`restarted` 表示 dhcpd 的 PID 有沒有換;`modefix` 列出被改回 644 的檔案與原本的權限。結果檔保留 7 天。
+`rc` 是 `qs_util` 的結束碼(驗證就沒過時是 `-`);`restarted` 表示 dhcpd 的 PID 有沒有換;`modefix` 列出權限被調整過的檔案。結果檔保留 7 天。
 
 ## NAS 上的檔案
 
