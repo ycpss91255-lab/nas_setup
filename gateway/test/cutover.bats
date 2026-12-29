@@ -135,6 +135,16 @@ invoke() {
     [ "$(grep -c authLogin calls)" = 2 ]
 }
 
+@test "帳號提示預設值可直接 Enter，驗證碼顯示、密碼不顯示" {
+    sed -i '/^NAS_PW_FILE=/d' conf
+    echo otp > mode
+    run python3 "$BATS_TEST_DIRNAME/terminal_default.py" "$tool"
+    [ "$status" = 0 ]
+    [ -f logout ]
+    [ ! -e leak ]
+    [ "$(grep -c authLogin calls)" = 2 ]
+}
+
 @test "非目標鍵、其他介面保留、host、閘道、租期、程序或 API 異常都停止並提示還原" {
     for m in key reservation host router lease down error; do
         fixture
