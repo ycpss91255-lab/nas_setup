@@ -600,6 +600,22 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     if grep -qiE 'PermitOpen|AllowGroups|PasswordAuthentication yes' "$f"; then false; fi
 }
 
+@test "split-routing:sshd drop-in:所有帳號(含管理帳號)都不能轉送,實驗室來源仍可登入" {
+    ssh_conf
+    s render --config "$CONF" --out "$T/out"
+    f="$T/out/sshd-50-admin-user.conf"
+    printf 'Include %s\nX11Forwarding yes\nAllowTcpForwarding yes\n' "$f" > "$T/sshd_config"
+    sshd -t -f "$T/sshd_config"
+    for u in admin-user alice; do
+        out="$(sshd_T "$u" 192.0.2.5)"
+        grep -qx 'allowtcpforwarding no' <<< "$out"
+        grep -qx 'allowstreamlocalforwarding no' <<< "$out"
+        grep -qx 'permittunnel no' <<< "$out"
+        grep -qx 'x11forwarding no' <<< "$out"
+        if grep -q '^denyusers' <<< "$out"; then false; fi
+    done
+}
+
 @test "split-routing:here 安裝 sshd drop-in,通過 sshd -t 後重新載入" {
     dummy_ifaces; host_stubs; applied_routes; ssh_conf
     mkdir -p $R/etc/ssh/sshd_config.d
