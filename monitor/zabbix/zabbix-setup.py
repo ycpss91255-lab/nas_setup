@@ -503,7 +503,7 @@ def ensure_directory(auth, mappings):
             die(f"{label} is not set")
     params = {
         "idp_type": "1",
-        "host": "ldaps://" + LDAP_HOST if LDAP_PORT == "636" else "ldap://" + LDAP_HOST,
+        "host": "ldaps://" + LDAP_HOST,
         "port": LDAP_PORT,
         "base_dn": "ou=people," + LDAP_BASE_DN,
         "search_attribute": "uid",
