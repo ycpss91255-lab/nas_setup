@@ -11,10 +11,6 @@ NAS_BACKUP=/share/nas-backup
 CRONTAB=/etc/config/crontab
 SPOOL=/tmp/cron/crontabs
 SYSLOG_HOST=""
-FIX_HOMES_GID=""
-FIX_HOMES_SKIP=""
-FIX_HOMES_HOMES=/share/homes
-FIX_HOMES_SCHEDULE="*/15 * * * *"
 USB_DEST=""
 USB_KEY=/share/nas-backup/keys/usb-backup.key
 USB_SCHEDULE="30 2 * * *"
@@ -30,11 +26,10 @@ usage() {
 (--rm --network none,只掛需要的路徑),不需要 root 密碼。
 
 指令:
-  status                     唯讀檢查:crontab 權限、crontab 與 spool 一致、排程各一行且與設定相同、
+  status                     唯讀檢查:crontab 權限、crontab 與 spool 一致、排程只有一行且與設定相同、
                              腳本與 repo 相同且只有 root 可寫、crond 在跑、USB 最新備份。有問題結束碼 1
-  deploy fix-homes           安裝 ldap/fix-homes.sh 並設定排程
   deploy usb-backup          安裝 backup/nas-backup-to-usb.sh 並設定排程
-  deploy all                 設定檔有填的都部署
+  deploy all                 設定檔有填 USB_DEST 時部署 USB 備份
   fix-perms                  只留 root 可寫:scripts/ 與裡面的檔案、root-cron-backup/、crontab(644)、
                              spool(600),並改成最小 ACL。<NAS_BACKUP> 本身只有 TIGHTEN_NAS_BACKUP=yes 才改
   usb-verify [--date 日期]   檢查 USB 備份的 sha256,解密後列出筆數(預設最新一份,日期格式 YYYYMMDD)
@@ -45,7 +40,7 @@ usage() {
   help                       顯示這段說明
 
 設定檔(預設 backup/nas-root-cron.env,範例 nas-root-cron.env.example):
-  SYSLOG_HOST、FIX_HOMES_GID、FIX_HOMES_SKIP、USB_DEST 等,沒填的指令不能用。
+  SYSLOG_HOST、USB_DEST 等,沒填的指令不能用。
   修改前的 crontab 與被取代的腳本備份在 <NAS_BACKUP>/root-cron-backup/(700 root)。
 EOF
 }
@@ -112,22 +107,6 @@ sched() {
     set +f
 }
 
-line_fix_homes() {
-    case "$FIX_HOMES_GID" in ''|*[!0-9]*) die "FIX_HOMES_GID 要是數字 gid" ;; esac
-    safe SYSLOG_HOST "$SYSLOG_HOST"
-    safe FIX_HOMES_HOMES "$FIX_HOMES_HOMES"
-    sched FIX_HOMES_SCHEDULE "$FIX_HOMES_SCHEDULE"
-    local l="$FIX_HOMES_SCHEDULE /bin/bash $NAS_BACKUP/scripts/fix-homes.sh --homes $FIX_HOMES_HOMES --gid $FIX_HOMES_GID" s
-    set -f
-    for s in $FIX_HOMES_SKIP; do
-        safe FIX_HOMES_SKIP "$s"
-        case "$s" in -*) die "FIX_HOMES_SKIP 不能用 - 開頭:$s" ;; esac
-        l="$l --skip $s"
-    done
-    set +f
-    echo "$l --syslog-host $SYSLOG_HOST >/dev/null 2>&1"
-}
-
 line_usb_backup() {
     [ -n "$USB_DEST" ] || die "設定檔沒有 USB_DEST"
     safe USB_DEST "$USB_DEST"
@@ -137,28 +116,17 @@ line_usb_backup() {
     local x=""
     [ "$NAS_BACKUP" = /share/nas-backup ] || x="$x --src $NAS_BACKUP"
     [ "$USB_KEY" = /share/nas-backup/keys/usb-backup.key ] || x="$x --key $USB_KEY"
-    echo "$USB_SCHEDULE /bin/bash $NAS_BACKUP/scripts/nas-backup-to-usb.sh --dest $USB_DEST$x --syslog-host $SYSLOG_HOST >/dev/null 2>&1"
+    echo "$USB_SCHEDULE /bin/bash $NAS_BACKUP/scripts/$USB_SCRIPT --dest $USB_DEST$x --syslog-host $SYSLOG_HOST >/dev/null 2>&1"
 }
 
-src_of() {
-    case "$1" in
-        fix-homes) echo "$REPO/ldap/fix-homes.sh" ;;
-        usb-backup) echo "$REPO/backup/nas-backup-to-usb.sh" ;;
-    esac
-}
-file_of() {
-    case "$1" in
-        fix-homes) echo fix-homes.sh ;;
-        usb-backup) echo nas-backup-to-usb.sh ;;
-    esac
-}
+USB_SCRIPT=nas-backup-to-usb.sh
+USB_SRC="$REPO/backup/$USB_SCRIPT"
 
 TS=$(date +%Y%m%d-%H%M%S)
 apath NAS_BACKUP "$NAS_BACKUP"
 apath CRONTAB "$CRONTAB"
 apath SPOOL "$SPOOL"
 apath USB_KEY "$USB_KEY"
-apath FIX_HOMES_HOMES "$FIX_HOMES_HOMES"
 [ -z "$USB_DEST" ] || apath USB_DEST "$USB_DEST"
 set -f
 for a in $ACCEPT_WRITABLE; do apath ACCEPT_WRITABLE "$a"; done
@@ -184,37 +152,19 @@ base_mounts() {
     M=(-v "$(real "$NAS_BACKUP"):/nb" -v "$(real "$CRONTAB"):/cfg/crontab" -v "$(real "$SPOOL"):/spool")
 }
 
-deploy_one() {
-    local job=$1 line src name
-    line=$("line_${job//-/_}") || exit 2
-    src=$(src_of "$job")
-    name=$(file_of "$job")
-    [ -f "$src" ] || die "找不到 $src"
-    base_mounts
-    echo "== deploy $job"
-    crun "${M[@]}" -v "$src:/src/$name:ro" "$IMAGE" sh /nrc-inner.sh deploy "$name" "$line" || die "deploy $job 失敗" 1
-}
-
-configured() {
-    case "$1" in
-        fix-homes) [ -n "$FIX_HOMES_GID" ] ;;
-        usb-backup) [ -n "$USB_DEST" ] ;;
-    esac
-}
-
 cmd_deploy() {
-    [ $# -ge 1 ] || die "deploy 要指定 fix-homes、usb-backup 或 all"
+    [ $# -ge 1 ] || die "deploy 要指定 usb-backup 或 all"
     case "$1" in
-        fix-homes|usb-backup) deploy_one "$1" ;;
-        all)
-            local j n=0
-            for j in fix-homes usb-backup; do
-                if configured "$j"; then deploy_one "$j"; n=$((n + 1)); fi
-            done
-            [ "$n" -gt 0 ] || die "設定檔沒有任何要部署的項目"
-            ;;
+        usb-backup) ;;
+        all) [ -n "$USB_DEST" ] || die "設定檔沒有任何要部署的項目" ;;
         *) die "不認得的 deploy 項目:$1" ;;
     esac
+    local line
+    line=$(line_usb_backup) || exit 2
+    [ -f "$USB_SRC" ] || die "找不到 $USB_SRC"
+    base_mounts
+    echo "== deploy usb-backup"
+    crun "${M[@]}" -v "$USB_SRC:/src/$USB_SCRIPT:ro" "$IMAGE" sh /nrc-inner.sh deploy "$USB_SCRIPT" "$line" || die "deploy usb-backup 失敗" 1
 }
 
 accepted() {
@@ -273,18 +223,18 @@ ancestors_ok() {
 }
 
 cmd_status() {
-    local args=() j rc=0 min max usbm=() n=0 l
-    for j in fix-homes usb-backup; do
-        configured "$j" || continue
-        l=$("line_${j//-/_}") || exit 2
-        args+=("$(file_of "$j")" "$(sha256sum < "$(src_of "$j")" | cut -d' ' -f1)" "$l")
-        n=$((n + 1))
-    done
-    [ "$n" -gt 0 ] || { echo "NG  設定檔沒有任何要檢查的項目(FIX_HOMES_GID、USB_DEST 都沒填)"; rc=1; }
-    if [ -n "$USB_DEST" ] && [ -d "$USB_DEST" ]; then
-        usbm=(-v "$(real "$USB_DEST"):/usb:ro")
-    elif [ -n "$USB_DEST" ]; then
-        echo "NG  USB 目錄 $USB_DEST 不存在(沒有掛載?)"
+    local args=() rc=0 min max usbm=() line
+    if [ -n "$USB_DEST" ]; then
+        line=$(line_usb_backup) || exit 2
+        args=("$USB_SCRIPT" "$(sha256sum < "$USB_SRC" | cut -d' ' -f1)" "$line")
+        if [ -d "$USB_DEST" ]; then
+            usbm=(-v "$(real "$USB_DEST"):/usb:ro")
+        else
+            echo "NG  USB 目錄 $USB_DEST 不存在(沒有掛載?)"
+            rc=1
+        fi
+    else
+        echo "NG  設定檔沒有任何要檢查的項目(USB_DEST 沒填)"
         rc=1
     fi
     min=$(date -d "@$(( $(date +%s) - USB_MAX_AGE_DAYS * 86400 ))" +%Y%m%d 2>/dev/null) || die "date -d 不能用,無法計算備份期限" 1

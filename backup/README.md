@@ -42,7 +42,7 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 
 ## 部署到 NAS
 
-`nas-backup-to-usb.sh` 和 `ldap/fix-homes.sh` 都由 NAS 的 root cron 執行，用 `nas-root-cron.sh` 部署、檢查。
+`nas-backup-to-usb.sh` 由 NAS 的 root cron 執行，用 `nas-root-cron.sh` 部署、檢查。
 
 - 腳本、所在的資料夾(`/share/nas-backup/scripts/`)和它的上層(`/share/nas-backup` 本身，以及一路到 `/` 的每一層)都只能讓 root 寫入：擁有者 root、其他帳號沒有寫入權限，也沒有給其他帳號寫入的 ACL。上層可寫的話，別人可以把整個 `scripts/` 改名換掉，下次 cron 就以 root 執行。
 - `/share/nas-backup` 本身預設**不改**:管理帳號仍可以在第一層寫入(目前的設定)。代價是能寫這一層的帳號可以把 `scripts/` 改名換掉，所以 `status` 會印「注意」提醒，但不算失敗。
@@ -66,15 +66,15 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
    | 設定 | 說明 |
    |---|---|
    | `SYSLOG_HOST` | NAS 的區網 IP(QNAP 會丟掉本機 `logger` 的紀錄，要用 TCP 送到區網 IP) |
-   | `FIX_HOMES_GID` | 網域使用者主要群組的 gid(沒填就不管 fix-homes) |
-   | `FIX_HOMES_SKIP` | 要跳過的本機帳號，空白分隔 |
    | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
-   | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`ACCEPT_WRITABLE`(預設 `/tmp`,其他帳號可寫但已評估接受的上層資料夾，空白分隔，`status` 只印「注意」)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
+   | 其他 | `USB_KEY`、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`ACCEPT_WRITABLE`(預設 `/tmp`,其他帳號可寫但已評估接受的上層資料夾，空白分隔，`status` 只印「注意」)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
 
    - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
    - 載入後會檢查：會寫進 root crontab 的值只能有英數字與 `. _ / : -`;路徑要是絕對路徑、不能結尾 `/` 或有 `//`;`USB_MAX_AGE_DAYS` 要是數字;排程每欄要是合法的 cron 寫法(數值範圍不檢查)。不合格就結束碼 2,什麼都不改。
 
 ### 部署與檢查
+
+舊版部署過家目錄權限修正腳本的 NAS，要手動從 root crontab 刪掉執行 `scripts/fix-homes.sh` 的那一行，並把這支腳本移到 `root-cron-backup/`，`deploy` 不會自動刪除。
 
 ```sh
 bash nas-root-cron.sh status
@@ -82,14 +82,14 @@ bash nas-root-cron.sh deploy all
 bash nas-root-cron.sh status
 ```
 
-- `deploy`:先收緊權限，再把 repo 裡的腳本複製到 `scripts/`(root、`755`、最小 ACL),排程設成剛好一行(已有就原地取代，其他行原樣保留),同步到 crond 用的 spool 並通知重新載入。內容沒變就不改，可以重跑。也可以只部署一項:`deploy fix-homes`、`deploy usb-backup`。
-- 認得的排程行：沒有被註解、而且含 `<NAS_BACKUP>/scripts/<腳本> `(設定的路徑或實際路徑)。註解掉的行和名稱相似的腳本(例如 `fix-homes.sh.old`)不動。
+- `deploy`:先收緊權限，再把 repo 裡的腳本複製到 `scripts/`(root、`755`、最小 ACL),排程設成剛好一行(已有就原地取代，其他行原樣保留),同步到 crond 用的 spool 並通知重新載入。內容沒變就不改，可以重跑。也可以用 `deploy usb-backup`。
+- 認得的排程行：沒有被註解、而且含 `<NAS_BACKUP>/scripts/<腳本> `(設定的路徑或實際路徑)。註解掉的行和名稱相似的腳本(例如 `nas-backup-to-usb.sh.old`)不動。
 - `USB_KEY`、`NAS_BACKUP` 不是預設值時，排程會帶 `--key`、`--src`。
 - 修改前的 crontab 與被取代的舊腳本存在 `/share/nas-backup/root-cron-backup/`(700 root)。
 - `status`(唯讀，有問題結束碼 1,印 `NG`):
   - `/share/nas-backup` 本身與 `root-cron-backup/` 從它繼承的 ACL(預設只提醒，見上面)、它的上層(設定的路徑和實際路徑兩條都看，路徑上的符號連結要是 root 的)、spool 與 crontab 的上層都只有 root 可寫(sticky 的資料夾例如 `/share` 算可以)
   - crontab 是 `644` root,spool 是 `600` root,兩者內容相同。QNAP 開機時 `/tmp` 是新的 tmpfs,spool(`/tmp/cron/crontabs/admin`)會被建成連到 `/etc/config/crontab` 的符號連結，這種情況也算正常;`deploy` 只改 crontab,不寫 spool,照樣通知 crond 重新載入
-  - 每支腳本的排程剛好一行，而且和設定檔算出來的一樣
+  - USB 備份排程剛好一行，而且和設定檔算出來的一樣
   - 腳本和 repo 相同，只有 root 可寫(看擁有者、權限和 ACL)
   - crond 在跑
   - USB 最新的每日備份不超過 `USB_MAX_AGE_DAYS` 天、`600` root、sha256 相符(`.sha256` 只能有一行，而且檔名就是這份備份)
