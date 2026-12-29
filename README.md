@@ -63,6 +63,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 給節點的 NFS 資料夾(`homes`、`lab-share`、`public-share`) | NAS 內建 | 控制台 → 網路與檔案服務 → NFS 服務;控制台 → 權限 → 共用資料夾 | | [`ldap/`](ldap/) |
 | 快照 | NAS 內建 | 儲存與快照總管 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md) |
 | 備份(LDAP、系統設定) | NAS 內建 | LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md#備份) |
+| 備份加密複製到 USB | 自建腳本(NAS root 排程) | `/share/nas-backup/scripts/nas-backup-to-usb.sh` | 內建的 Hybrid Backup Sync 3 要先同意其隱私條款,實驗室不接受,所以不安裝 | [`backup/`](backup/) |
 | 節點紀錄集中(Syslog) | NAS 內建 | 控制台 → 應用服務 → Syslog 伺服器 | | [`syslog/`](syslog/) |
 | 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
 | 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |
