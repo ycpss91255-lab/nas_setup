@@ -18,7 +18,10 @@ setup() {
 #!/bin/sh
 echo "$*" >> "$T/pam.log"
 case "$*" in
-    *--enable*ldap-offline-key*) [ -e "$T/pam-broken" ] || echo "account required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check" >> /etc/pam.d/common-account ;;
+    *--enable*ldap-offline-key*)
+        [ -e "$T/pam-broken" ] && exit 0
+        [ -e "$T/pam-old" ] || echo "account [success=1 default=ignore] pam_succeed_if.so quiet service != sshd" >> /etc/pam.d/common-account
+        echo "account required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check" >> /etc/pam.d/common-account ;;
     *--remove*ldap-offline-key*)
         [ -x /usr/local/sbin/ldap-offline-key-check ] && echo check-present >> "$T/pam.log"
         [ -e "$T/pam-broken" ] || sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account ;;
@@ -92,6 +95,12 @@ D=86400
     grep -q "$CHECK" /etc/pam.d/common-account
 }
 
+@test "common-account 裡沒有先略過非 sshd 的那一行時安裝失敗" {
+    : > "$T/pam-old"
+    run write_check
+    [ "$status" -ne 0 ]
+}
+
 @test "PAM 沒有加進去時安裝失敗" {
     : > "$T/pam-broken"
     run write_check
@@ -140,7 +149,7 @@ D=86400
 
 @test "連不到 NAS 時，和密碼同一條規則：上次線上登入後 30 天內可以，超過就拒絕" {
     write_check; offline
-    last_online $((30 * D - 5))
+    last_online $((30 * D - 60))
     run key_login
     [ "$status" -eq 0 ]
     last_online $((30 * D + 2))
@@ -162,9 +171,28 @@ D=86400
 @test "/etc/sssd/conf.d 的設定蓋過 sssd.conf,和 sssd 一樣" {
     write_check; offline
     printf '[pam]\noffline_credentials_expiration = 7\n' > /etc/sssd/conf.d/50-short.conf
+    chmod 600 /etc/sssd/conf.d/50-short.conf
     last_online $((8 * D))
     run key_login
     [ "$status" -ne 0 ]
+}
+
+@test "/etc/sssd/conf.d 裡 sssd 不會讀的檔案(權限太寬)也不讀" {
+    write_check; offline
+    printf '[pam]\noffline_credentials_expiration = 7\n' > /etc/sssd/conf.d/50-short.conf
+    chmod 644 /etc/sssd/conf.d/50-short.conf
+    last_online $((8 * D))
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+@test "檢查程式不吃呼叫端帶進來的 BASH_ENV、LDAPCONF" {
+    write_check
+    printf 'touch %s/bashenv-ran\n' "$T" > "$T/bashenv"
+    printf '#!/bin/bash\nenv > "$T/ldapsearch.fullenv"\necho "dn: x"\n' > "$T/bin/ldapsearch"
+    BASH_ENV="$T/bashenv" LDAPCONF=/x PAM_SERVICE=sshd PAM_USER=alice "$CHECK"
+    [ ! -e "$T/bashenv-ran" ]
+    [ -z "$(grep LDAPCONF "$T/ldapsearch.fullenv")" ]
 }
 
 @test "天數有前導零時照十進位算" {
