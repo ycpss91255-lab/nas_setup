@@ -9,10 +9,22 @@ case "${!#}" in
         [ "$pw" = "$(cat "$T/pw")" ]
         case "${!#}" in
             *"/share/dns/hosts"*) exit 3 ;;
+            *"jump-gateway.sh apply") touch "$T/timer" ;;
+            *"jump-gateway.sh applied") test -f "$T/timer" ;;
+            *"jump-gateway.sh confirm"|*"jump-gateway.sh rollback") rm -f "$T/timer" ;;
             *"systemd-run"*|*"jump-gateway.sh"*|*"corp_routes.py"*) echo OK ;;
             *) exit 2 ;;
         esac ;;
     "cat /share/dns/hosts") cat "$T/hosts" ;;
+    "sh -c "*"/share/dns/hosts")
+        test() {
+            if [[ "$1" == -w && "$2" == "$(cat "$T/readonly" 2>/dev/null)" ]]; then return 1; fi
+            builtin test "$@"
+        }
+        export -f test
+        cmd=${!#}
+        cmd="bash ${cmd#sh }"
+        bash -c "${cmd//\/share\/dns\/hosts/$T/hosts}" ;;
     *"hosts.bak-"*) cmd=${!#}; bash -c "${cmd//\/share\/dns\/hosts/$T/hosts}" ;;
     'ip -4 route show default') echo "default via $gw dev eth0" ;;
     curl*) echo OK ;;

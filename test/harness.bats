@@ -14,7 +14,7 @@
     [ "$status" -ne 0 ]
 }
 
-@test "test/run.sh 不收有自己測試映像的 onboard、jump" {
+@test "test/run.sh 不收有自己測試映像的 onboard、jump、gateway" {
     local d
     d="$(mktemp -d)"
     mkdir -p "$d/bin"
@@ -22,6 +22,6 @@
     chmod +x "$d/bin/docker"
     PATH="$d/bin:$PATH" bash /repo/test/run.sh
     grep -q '^\./test/harness\.bats$' "$d/args"
-    run grep -E '^\./(onboard|jump)/' "$d/args"
+    run grep -E '^\./(onboard|jump|gateway)/' "$d/args"
     [ "$status" -eq 1 ]
 }

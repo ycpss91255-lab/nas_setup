@@ -221,16 +221,20 @@ full_config() {
     [ ! -e ssh.log ]
 }
 
-@test "切換失敗後可從指定步驟續跑，不重做前面步驟" {
+@test "dns 失敗後續跑只搬移別名並完成驗證與確認" {
     full_config
+    sed -i 's/jump gw/jump/' hosts
     invoke cutover --yes
+    [ "$status" != 0 ]
+    [[ "$output" == *"dns NG"* ]]
+    sed -i 's/jump$/jump gw/' hosts
+    invoke cutover --from dns --yes
     [ "$status" = 0 ]
-    rm ssh.log calls
-    touch calls
-    invoke cutover --from verify --yes
-    [ "$status" = 0 ]
-    [ "$(grep -c authLogin calls)" = 0 ]
-    ! grep -q 'sync --full' ssh.log
+    [ "$(grep -c authLogin calls)" = 1 ]
+    [ "$(grep -c 'sync --full' ssh.log)" = 1 ]
+    [ "$(grep -c 'jump-gateway.sh apply' ssh.log)" = 1 ]
+    [ "$(wc -l < writes)" = 2 ]
+    diff -u <(printf '192.0.2.1 jump\n192.0.2.4 sim gw\n') hosts
     grep -q 'jump-gateway.sh confirm' ssh.log
     invoke cutover --from bogus --yes
     [ "$status" != 0 ]

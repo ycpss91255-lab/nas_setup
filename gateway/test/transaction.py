@@ -1,3 +1,4 @@
+import json
 import os
 import runpy
 import tempfile
@@ -42,8 +43,88 @@ NAS_DNS=
             mock.start()
             self.addCleanup(mock.stop)
 
-    def operate(self, action="cutover"):
-        c.operate(self.cfg, "conf", action, False, True)
+    def operate(self, action="cutover", start=None):
+        c.operate(self.cfg, "conf", action, False, True, start)
+
+    def reject_resume(self, step):
+        current = Path("backups/current.json")
+        before = current.read_bytes()
+        with self.assertRaises(c.Failure):
+            self.operate(start=step)
+        self.assertEqual(current.read_bytes(), before)
+
+    def fail_dns(self):
+        with patch.object(c, "resolve_alias", side_effect=c.Failure("DNS")):
+            with self.assertRaisesRegex(c.Failure, "DNS"):
+                self.operate()
+
+    def test_skip_dns(self):
+        self.fail_dns()
+        self.reject_resume("verify")
+
+    def test_repeat_apply(self):
+        self.fail_dns()
+        self.reject_resume("apply")
+
+    def test_confirmed(self):
+        self.operate()
+        self.reject_resume("apply")
+
+    def test_rollback_started(self):
+        self.fail_dns()
+        current = Path("backups/current.json")
+        tx = json.loads(current.read_text())
+        tx["progress"].append(["rollback", "strict-off", "開始"])
+        current.write_text(json.dumps(tx))
+        self.reject_resume("dns")
+
+    def test_resume_confirm(self):
+        jump = c.jump
+        def disconnect(cfg, action):
+            if action == "confirm":
+                raise ConnectionError
+            jump(cfg, action)
+        with patch.object(c, "jump", disconnect), self.assertRaises(ConnectionError):
+            self.operate()
+        c.guard(self.cfg)
+        self.operate(start="confirm")
+        self.assertEqual(Path("ssh.log").read_text().count("jump-gateway.sh strict"), 1)
+        with self.assertRaises(c.Failure):
+            c.guard(self.cfg)
+
+    def test_rollback_timer(self):
+        c.jump(self.cfg, "apply")
+        c.guard(self.cfg)
+        c.jump(self.cfg, "rollback")
+        with self.assertRaises(c.Failure):
+            c.guard(self.cfg)
+
+    def test_resume_nas(self):
+        write = c.gateway_write
+        def disconnect(cfg, nas, target, step, backup, tx):
+            if step == "nas":
+                raise ConnectionError
+            write(cfg, nas, target, step, backup, tx)
+        with patch.object(c, "gateway_write", disconnect), self.assertRaises(ConnectionError):
+            self.operate()
+        self.operate(start="nas")
+        self.assertEqual(Path("calls").read_text().count("authLogin"), 2)
+        self.assertEqual(len(Path("writes").read_text().splitlines()), 2)
+
+    def check_preflight(self, path):
+        Path("readonly").write_text(str(path.resolve()))
+        with self.assertRaises(c.Failure):
+            self.operate()
+        self.assertFalse(Path("writes").exists())
+        self.assertFalse(Path("timer").exists())
+        self.assertEqual(json.loads(Path("backups/current.json").read_text())["progress"][-1],
+                         ["cutover", "preflight", "開始"])
+
+    def test_hosts_read_only(self):
+        self.check_preflight(Path("hosts"))
+
+    def test_hosts_dir_read_only(self):
+        self.check_preflight(Path("."))
 
     def test_restore(self):
         self.operate()
@@ -115,11 +196,14 @@ NAS_DNS=
 
     def test_hosts_failure(self):
         old = Path("hosts").read_bytes()
-        with patch.object(c, "resolve_alias", side_effect=c.Failure("DNS")):
-            with self.assertRaises(c.Failure):
-                self.operate()
+        self.fail_dns()
         self.assertEqual(Path("hosts").read_bytes(), old)
         self.assertEqual(next(Path().glob("hosts.bak-*-gateway")).read_bytes(), old)
+
+        self.operate(start="dns")
+        self.assertEqual(Path("calls").read_text().count("authLogin"), 1)
+        self.assertEqual(len(Path("writes").read_text().splitlines()), 2)
+        self.assertEqual(Path("hosts").read_text(), "192.0.2.1 jump\n192.0.2.4 sim gw\n")
 
     def test_unrecognized(self):
         raw = Path("nm.conf").read_text()
