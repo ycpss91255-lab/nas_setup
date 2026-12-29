@@ -347,6 +347,11 @@ fi
 
 
 def preflight(cfg):
+    permissions = 'test -r "$1" && test -w "$1" && test -w "$(dirname "$1")"'
+    try:
+        leases.ssh(cfg, cfg["NAS_SSH"], ["sh", "-c", permissions, "_", cfg["DNS_HOSTS"]])
+    except RuntimeError as exc:
+        raise Failure("請確認 NAS hosts 檔可讀寫且所在目錄可寫") from exc
     try:
         jump(cfg, "router-status")
     except Exception:
@@ -514,7 +519,7 @@ def gateway_write(cfg, nas, target, step, backup, tx):
                card["default_gateway"], card, tx["runtime"] if back and not tx.get("fallback") else None))
 
 
-STEPS = dict(cutover="sync preflight login apply dhcp nas renew dns verify strict".split(),
+STEPS = dict(cutover="sync preflight login apply dhcp nas renew dns verify strict confirm".split(),
              rollback="strict-off nas dhcp dns rollback renew".split())
 
 
@@ -535,8 +540,8 @@ def sequence(action, execute, steps=None):
 
 def operate(cfg, config, action, dry_run, yes, start=None):
     validate(cfg, action == "cutover")
-    steps = list(STEPS[action])
-    if start:
+    steps = [action] if action == "preflight" else list(STEPS[action])
+    if start is not None:
         check(action == "cutover" and start in steps, "未知的續跑步驟")
         steps = steps[steps.index(start):]
         if {"dhcp", "nas"} & set(steps) and "login" not in steps:
@@ -560,10 +565,16 @@ def operate(cfg, config, action, dry_run, yes, start=None):
     current = backup.parent / "current.json"
     identity = [cfg[key] for key in ("NAS_SSH", "NAS_IP", "DHCP_IF", "GW", "JUMP", "DNS_HOSTS", "JUMP_SSH")]
     tx = {}
-    if start:
+    if start is not None:
         check(current.exists(), "沒有切換交易，無法續跑")
         tx = json.loads(current.read_text())
         check(tx["identity"] == identity, "交易目標與設定不符")
+        progress = tx["progress"]
+        check(not any(a == "rollback" for a, _, _ in progress), "交易已開始還原，無法續跑")
+        completed = {step for a, step, state in progress if a == "cutover" and state == "完成"}
+        check("confirm" not in completed, "交易已確認，無法續跑")
+        order = STEPS[action]
+        check(completed == set(order[:order.index(start)]), "請從第一個未完成的步驟續跑")
         print("從", start, "續跑")
     elif current.exists():
         check(back, "已有切換交易，請先檢查或執行 rollback")
@@ -622,16 +633,9 @@ def operate(cfg, config, action, dry_run, yes, start=None):
                     print("NAS 測試信指令成功，請確認收件")
                 else:
                     print("未設定 MAIL_TEST_CMD，請 owner 手動測試寄信")
-        elif step == "strict":
-            guard(cfg)
-            jump(cfg, step)
-            tx["progress"].append([action, step, "完成"])
-            step = "confirm"
-            tx["progress"].append([action, step, "開始"])
-            save()
-            guard(cfg)
-            jump(cfg, step)
         else:
+            if step in ("strict", "confirm"):
+                guard(cfg)
             jump(cfg, step)
         tx["progress"].append([action, step, "完成"])
         save()

@@ -26,7 +26,7 @@ QTS 內建 DHCP 沒有 option 121，無法直接發公司路由，所以在 Zyxe
 
 ## 部署與設定
 
-管理電腦須接實驗室網段，備妥 Bash、Python 3.9 以上、OpenSSH、dig。先在 SSH 設定確認各別名、主機金鑰及 BatchMode 金鑰登入。測試主機須有 systemd、ip、curl、bash、timeout。跳板機使用 NetworkManager、systemd-resolved、netplan、PyYAML、nftables、curl、logger 和 OpenSSH Server。確認 NAS 的 SSH 帳號可讀網路設定、PID 與 /proc 命令列，CoreDNS hosts 檔須由該帳號擁有且可寫（不經 sudo；NAS 帳號的 sudo 密碼與主機 sudo 密碼不同），並能執行 getent hosts。備份、密碼、實際設定都放在 repo 外。
+管理電腦須接實驗室網段，備妥 Bash、Python 3.9 以上、OpenSSH、dig。先在 SSH 設定確認各別名、主機金鑰及 BatchMode 金鑰登入。測試主機須有 systemd、ip、curl、bash、timeout。跳板機使用 NetworkManager、systemd-resolved、netplan、PyYAML、nftables、curl、logger 和 OpenSSH Server。確認 NAS 的 SSH 帳號可讀網路設定、PID 與 /proc 命令列，並能執行 getent hosts。CoreDNS hosts 檔須由 NAS_SSH 帳號擁有且可讀寫，所在目錄也須對該帳號可寫，以便在同一目錄建立備份。preflight 會以該帳號檢查權限，全程不使用 NAS sudo。備份、密碼、實際設定都放在 repo 外。
 
 從管理電腦 repo 根目錄建立範本副本。已有設定請直接編輯。
 
@@ -101,8 +101,8 @@ bash corp-routes.sh --config corp-routes.conf install
 1. 保持管理電腦的實驗室連線，備妥本機主控台與驗證碼。確認跳板機已同步公司路由，CORP_PROBE 在其範圍內。單獨執行 preflight 不會同步，必要時先在跳板機執行 `/etc/lab-split/corp-routes.sh sync --full`。
 2. 執行 `gateway/cutover.sh preflight`。確認 SIM 與介面 Up，測試機的 HTTPS 與公司 TCP 都 OK。兩條暫時 /32 逐一建立與移除，有 30 秒 systemd 計時器兜底。既有同目的地 /32 會阻止探測。
 3. 執行 `gateway/cutover.sh cutover --dry-run` 核對順序。執行 `gateway/cutover.sh cutover` 並輸入 yes，`--yes` 可略過確認。工具先保存交易與 SSH 基準，執行 `sync --full`、重做 preflight、登入 NAS（含驗證碼），成功後才切換跳板機。接著用同一工作階段先改 DHCP，再一次寫入 NAS 自己的閘道、主要與備援 DNS（dns_type=1）。兩次寫入都保留目前租期。
-4. 等候主機續租、DNS 搬移、再次驗證。每次 NAS 寫入和 strict、confirm 前確認跳板機已套用且計時器仍在等待。TEST_HOST 和原本 SSH 成功的每台主機都須通過。工具經 NAS_SSH 分別執行 `getent hosts` 查 CORP_NAME 和 PROBE_NAME，兩者都須成功，再執行 MAIL_TEST_CMD。解析或寄信指令失敗即停止。最後啟用 strict，再由管理端執行 confirm 停止跳板機計時器。任一步 NG 即停，保留輸出與備份。若前面步驟都已成功、問題已排除，可用 `gateway/cutover.sh cutover --from 步驟` 從失敗的步驟續跑（沿用同一筆交易；續跑步驟含 dhcp 或 nas 時會重新登入），否則照下節還原。計時器只回復跳板機，不會回復 NAS。
-5. 執行 `gateway/cutover.sh status` 和 `gateway/renew-leases.sh verify`。依下表驗收。
+4. 等候主機續租、DNS 搬移、再次驗證。每次 NAS 寫入和 strict、confirm 前確認跳板機已套用且計時器仍在等待。TEST_HOST 和原本 SSH 成功的每台主機都須通過。工具經 NAS_SSH 分別執行 `getent hosts` 查 CORP_NAME 和 PROBE_NAME，兩者都須成功，再執行 MAIL_TEST_CMD。解析或寄信指令失敗即停止。最後啟用 strict，再由管理端執行 confirm 停止跳板機計時器。任一步 NG 即停，保留輸出與備份。排除問題後，可用 `gateway/cutover.sh cutover --from 步驟` 續跑同一筆交易。起點必須是第一個未完成的步驟，之前的步驟都須有完成紀錄，起點及後續步驟都不能已完成。已有任何 rollback 紀錄或已完成 confirm 的交易無法續跑。若 strict 成功但 confirm 失敗，可用 `--from confirm`。續跑範圍包含 dhcp 或 nas 時會自動補登入 NAS。計時器只回復跳板機，不會回復 NAS。
+5. 執行 `gateway/cutover.sh status` 和 `gateway/renew-leases.sh verify`。依下表驗收。切換完成後若重新部署 split-routing 或修改 sshd，跳板機 status 會回報受保護設定改變（見 #391）。
 
 | 項目 | 通過條件 |
 | --- | --- |
