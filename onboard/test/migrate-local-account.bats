@@ -56,10 +56,12 @@ untouched() {
     grep -q '^old-admin:' /etc/subuid
 }
 
-@test "migrate:搬到 LDAP 帳號的 from-<舊帳號>/,內容一致,刪帳號、群組、subuid/subgid" {
-    run s here --local old-admin --ldap alice
+@test "migrate:--delete 並輸入帳號名稱確認後,搬到 from-<舊帳號>/,刪帳號、群組、subuid/subgid" {
+    run s here --local old-admin --ldap alice --delete <<< old-admin
     echo "$output"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"old-admin:x:1500:"* ]]
+    [[ "$output" == *"files="* ]]
     [ -d "$D" ]
     [ ! -e /home/old-admin ]
     (cd "$D" && sha256sum --quiet -c "$T/pre.sha")
@@ -165,6 +167,60 @@ untouched() {
     untouched
 }
 
+@test "migrate:沒有 --delete 時搬完只鎖定帳號,不刪帳號、群組、subuid/subgid" {
+    run s here --local old-admin --ldap alice < /dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /home/old-admin ]
+    (cd "$D" && sha256sum --quiet -c "$T/pre.sha")
+    [ -z "$(find "$D" ! -uid 2000)" ]
+    getent passwd old-admin >/dev/null
+    [ "$(getent passwd old-admin | cut -d: -f7)" = /usr/sbin/nologin ]
+    [[ "$(getent shadow old-admin | cut -d: -f2)" == '!'* ]]
+    getent group old-admin >/dev/null
+    grep -q '^old-admin:' /etc/subuid
+    grep -q '^old-admin:' /etc/subgid
+    grep -q '鎖定' /home/alice/HANDOVER-from-old-admin.md
+    [[ "$output" == *"--delete"* ]]
+}
+
+@test "migrate:--delete 但確認輸入的不是帳號名稱時不刪,只鎖定,結束碼非零" {
+    run s here --local old-admin --ldap alice --delete <<< yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -d "$D/proj" ]
+    getent passwd old-admin >/dev/null
+    [ "$(getent passwd old-admin | cut -d: -f7)" = /usr/sbin/nologin ]
+    grep -q '^old-admin:' /etc/subuid
+}
+
+@test "migrate:--delete 但沒有輸入確認時不刪" {
+    run s here --local old-admin --ldap alice --delete < /dev/null
+    [ "$status" -ne 0 ]
+    getent passwd old-admin >/dev/null
+    getent group old-admin >/dev/null
+}
+
+@test "migrate:先只鎖定,之後再用 --delete 確認刪除" {
+    s here --local old-admin --ldap alice < /dev/null
+    getent passwd old-admin >/dev/null
+    run s here --local old-admin --ldap alice --delete <<< old-admin
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"old-admin:x:1500:"* ]]
+    run getent passwd old-admin
+    [ "$status" -ne 0 ]
+    run grep -q '^old-admin:' /etc/subuid
+    [ "$status" -ne 0 ]
+    (cd "$D" && sha256sum --quiet -c "$T/pre.sha")
+}
+
+@test "migrate:--delete --dry-run 不問確認也不改任何東西" {
+    run s here --local old-admin --ldap alice --delete --dry-run < /dev/null
+    [ "$status" -eq 0 ]
+    untouched
+}
+
 @test "migrate:--dry-run 不改任何東西" {
     run s here --local old-admin --ldap alice --dry-run
     [ "$status" -eq 0 ]
@@ -182,8 +238,11 @@ untouched() {
 }
 
 @test "migrate:做完再跑一次不出錯" {
-    s here --local old-admin --ldap alice
-    run s here --local old-admin --ldap alice
+    s here --local old-admin --ldap alice < /dev/null
+    run s here --local old-admin --ldap alice < /dev/null
+    [ "$status" -eq 0 ]
+    s here --local old-admin --ldap alice --delete <<< old-admin
+    run s here --local old-admin --ldap alice < /dev/null
     [ "$status" -eq 0 ]
     [[ "$output" == *"已經處理過"* ]]
 }
@@ -246,7 +305,7 @@ untouched() {
 
 @test "migrate:subuid/subgid 以 uid 數字寫的行,數字沒有別的帳號用時才刪" {
     echo '1500:500000:65536' >> /etc/subuid
-    run s here --local old-admin --ldap alice
+    run s here --local old-admin --ldap alice --delete <<< old-admin
     [ "$status" -eq 0 ]
     run grep -q '^1500:' /etc/subuid
     [ "$status" -ne 0 ]
@@ -255,7 +314,7 @@ untouched() {
 @test "migrate:subuid/subgid 以 uid 數字寫的行,數字還有別的帳號用時留著" {
     useradd -o -u 1500 -M bob
     echo '1500:500000:65536' >> /etc/subuid
-    run s here --local old-admin --ldap alice
+    run s here --local old-admin --ldap alice --delete <<< old-admin
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q '^1500:' /etc/subuid
@@ -347,7 +406,7 @@ untouched() {
     [ "$status" -ne 0 ]
     rm -f "$T/bin/chown"
     getent passwd old-admin >/dev/null
-    run s here --local old-admin --ldap alice
+    run s here --local old-admin --ldap alice --delete <<< old-admin
     echo "$output"
     [ "$status" -eq 0 ]
     run getent passwd old-admin
@@ -360,7 +419,7 @@ untouched() {
 
 @test "migrate:刪帳號後的步驟失敗,重跑會補完" {
     stub mktemp 'exit 1'
-    run s here --local old-admin --ldap alice
+    run s here --local old-admin --ldap alice --delete <<< old-admin
     [ "$status" -ne 0 ]
     rm -f "$T/bin/mktemp"
     run getent passwd old-admin
