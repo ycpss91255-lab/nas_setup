@@ -2,6 +2,7 @@
 
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    SETUP_DONE=1
     T="$(mktemp -d)"
     OUT="$T/ca"
     mkdir "$T/bin"
@@ -23,6 +24,7 @@ STUB
 }
 
 teardown() {
+    [ -n "${SETUP_DONE:-}" ] || return 0
     rm -rf "$T" /out
 }
 
@@ -104,6 +106,14 @@ san() { openssl x509 -in "$OUT/server.pem" -noout -ext subjectAltName | tail -n 
     mk --dns nas.example.org
     mk --renew --dns nas.example.org,nas --ip 192.0.2.10
     [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:192.0.2.10" ]
+}
+
+@test "make-ldap-ca:--renew 只給 --dns 時保留原本的 IP,只給 --ip 時保留原本的名稱" {
+    mk --dns nas.example.org --ip 192.0.2.10,127.0.0.1
+    mk --renew --dns nas.example.org,nas
+    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:192.0.2.10,IPAddress:127.0.0.1" ]
+    mk --renew --ip 192.0.2.11,127.0.0.1
+    [ "$(san)" = "DNS:nas.example.org,DNS:nas,IPAddress:192.0.2.11,IPAddress:127.0.0.1" ]
 }
 
 @test "make-ldap-ca:--renew 沒有 CA 時停止" {

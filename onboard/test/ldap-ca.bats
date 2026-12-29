@@ -37,7 +37,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     [ "$(steps | grep -n . | grep -E 'install-ldap-ca|install-sssd-ldap' | cut -d: -f2 | tr '\n' ' ')" = "ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh " ]
     grep -q "^ldap/install-ldap-ca.sh install --ca $T/ldap-ca.pem --reqcert hard --nas nas.example.org" "$T/log/steps"
-    grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q -- '--tls-reqcert hard --tls-cacert /usr/local/share/ca-certificates/nas-ldap-ca.crt'
+    grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q -- '--tls-reqcert hard --tls-cacert /etc/ssl/nas-ldap-ca.pem'
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--ldap-ca'
 }
 
@@ -84,4 +84,13 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --from ldapca --until ldapca
     [ "$status" -eq 0 ]
     [ "$(steps)" = ldap/install-ldap-ca.sh ]
+}
+
+@test "onboard ldapca:複製到目標機器的 tar 不含私鑰" {
+    mkdir -p "$R/ldap/certs"; printf 'k\n' > "$R/ldap/certs/ca.key"; printf 'k\n' > "$R/ldap/certs/server.key"
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
+    echo "$output"
+    grep -q 'ldap/install-ldap-ca.sh' "$T/tarlist"
+    ! grep -q '\.key$' "$T/tarlist"
 }

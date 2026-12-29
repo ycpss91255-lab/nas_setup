@@ -34,7 +34,7 @@ src() {
 }
 
 @test "install-sssd-ldap:--tls-cacert 的檔案不存在時停止" {
-    run src 'parse_opts --from-deploy --tls-cacert "$T/none.pem"'
+    run src 'parse_opts --from-deploy --tls-cacert "$T/none.pem"; check_tls_cacert'
     [ "$status" -ne 0 ]
 }
 
@@ -46,4 +46,21 @@ src() {
 @test "install-sssd-ldap:沒給 --tls-cacert 時不設 LDAPTLS_CACERT" {
     src 'parse_opts --from-deploy; LDAP_HOST=nas.example.org; ldap_query_as uid=r pw -b dc=x'
     grep -qx "LDAPTLS_CACERT=<unset> LDAPTLS_REQCERT=allow" "$T/log/env"
+}
+
+@test "install-sssd-ldap:deploy 模式不接受 --tls-cacert(路徑是目標機器上的)" {
+    run src 'parse_opts --tls-cacert /nonexistent/ca.pem; deploy_tool --tls-cacert /nonexistent/ca.pem'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *install-ldap-ca.sh* ]]
+}
+
+@test "install-sssd-ldap:已裝 LDAP CA 而沒給 --tls-reqcert 時沿用 hard 與 CA" {
+    run src 'NAS_LDAP_CA="$T/ca.pem"; parse_opts --from-deploy; keep_tls; echo "$TLS_REQCERT $TLS_CACERT"'
+    echo "$output"
+    [ "${lines[-1]}" = "hard $T/ca.pem" ]
+}
+
+@test "install-sssd-ldap:有給 --tls-reqcert 時照給的值" {
+    run src 'NAS_LDAP_CA="$T/ca.pem"; parse_opts --from-deploy --tls-reqcert allow; keep_tls; echo "$TLS_REQCERT ${TLS_CACERT:-none}"'
+    [ "${lines[-1]}" = "allow none" ]
 }
