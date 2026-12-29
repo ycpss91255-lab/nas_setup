@@ -176,7 +176,7 @@ teardown() { common_teardown; }
     [ "$status" -eq 0 ]
     calls | grep -q '^udevadm trigger'
     [ -z "$(calls | grep '^udevadm trigger' | grep -v -- ' --settle ')" ]
-    refute_calls 'name-match'
+    refute_calls ' --name-match'
     refute_calls '^udevadm settle'
 }
 

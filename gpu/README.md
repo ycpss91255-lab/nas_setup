@@ -34,7 +34,7 @@ sudo gpu/install-rootless-gpu.sh remove
 CDI spec 的規則:
 
 1. 已經有 `nvidia.com/gpu=all` 就不動。
-2. 沒有的話，啟用 `nvidia-cdi-refresh`,spec 產生在 `/var/run/cdi`。
+2. 沒有的話，啟用 `nvidia-cdi-refresh` 的 `.path` 與 `.service`(`/var/run/cdi` 是 tmpfs,開機要靠 `.service` 重新產生),spec 產生在 `/var/run/cdi`。跑完還是沒有 spec 就報錯。
 3. toolkit 沒有這個服務的話，用 `nvidia-ctk cdi generate` 產生到 `/etc/cdi`。
 
 Jetson 的 udev 規則只開放 CUDA 會用到的節點:

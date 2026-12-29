@@ -86,18 +86,23 @@ ensure_run_cdi() {
     mkdir -p "$CDI_RUN"
 }
 
+enable_unit() {
+    [ "$(systemctl is-enabled "$1" 2>/dev/null || true)" = enabled ] && return 0
+    systemctl enable "$1"
+    record "$2"
+}
+
 ensure_spec() {
     if has_gpu_spec; then
         log "已經有 nvidia.com/gpu 的 CDI spec,不重新產生"
         return
     fi
     if has_refresh_unit; then
-        if [ "$(systemctl is-enabled nvidia-cdi-refresh.path 2>/dev/null || true)" != enabled ]; then
-            systemctl enable nvidia-cdi-refresh.path
-            record refresh
-        fi
+        enable_unit nvidia-cdi-refresh.path refresh
+        enable_unit nvidia-cdi-refresh.service refresh-service
         systemctl start nvidia-cdi-refresh.path
         systemctl start nvidia-cdi-refresh.service
+        has_gpu_spec || die "nvidia-cdi-refresh 沒有產生 nvidia.com/gpu 的 CDI spec,請看 journalctl -u nvidia-cdi-refresh.service"
         log "啟用 nvidia-cdi-refresh,spec 產生在 /var/run/cdi"
     else
         mkdir -p "$CDI_ETC"
@@ -114,7 +119,7 @@ ensure_udev() {
     fi
     udevadm control --reload
     udevadm trigger --settle --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
-    udevadm trigger --settle --action=change --name-match=/dev/nvmap
+    udevadm trigger --settle --action=change --sysname-match=nvmap
     udevadm trigger --settle --action=change --subsystem-match=drm --sysname-match='renderD*'
 }
 
@@ -139,12 +144,13 @@ remove_main() {
         systemctl disable --now nvidia-cdi-refresh.path
         rm -f "$CDI_RUN/nvidia.yaml"
     fi
+    did refresh-service && systemctl disable nvidia-cdi-refresh.service
     did spec-etc && rm -f "$CDI_ETC/nvidia.yaml"
     if did udev; then
         rm -f "$UDEV_RULE"
         udevadm control --reload
         udevadm trigger --settle --action=change --subsystem-match=nvidia-gpu --subsystem-match=nvidia-gpu-v2
-        udevadm trigger --settle --action=change --name-match=/dev/nvmap
+        udevadm trigger --settle --action=change --sysname-match=nvmap
         udevadm trigger --settle --action=add --subsystem-match=drm --sysname-match='renderD*'
     fi
     did tmpfiles && rm -f "$TMPFILES"
