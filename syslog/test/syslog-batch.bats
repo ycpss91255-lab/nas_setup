@@ -80,3 +80,28 @@ R
     [ "$status" -ne 0 ]
     [[ "$output" != *不用移除*u@b* ]]
 }
+
+real_check() {
+    bash -c '
+        source /repo/syslog/remove-syslog.sh
+        WORK="$S"; : > "$S/pw.0"
+        CONF="$S/conf"; PAM_PROFILE="$S/pam"; FSTAB="$S/fstab"
+        T_HOST=(h0); T_SHOW=(admin@h0); T_ROOT=(0); T_USER=(admin)
+        r_open() { :; }
+        r_ssh() { case "$2" in "id -u") echo 1000 ;; *) echo plain >> "$S/how"; bash -c "$2" ;; esac; }
+        r_ssh_in() {
+            cat >/dev/null
+            case "$2" in *"-v") return 0 ;; esac
+            echo sudo >> "$S/how"; bash -c "${2#"sudo -S -p '"''"' "}"
+        }
+        rc=0; precheck 0 || rc=$?; echo "RC=$rc"; echo "$REASON"
+    '
+}
+
+@test "syslog/remove-syslog.sh:非 root 時用 sudo 檢查，分得出有裝、沒裝" {
+    : > "$S/fstab"; : > "$S/conf"
+    run real_check; echo "$output"; [[ "$output" == *"RC=0"* ]]
+    mv "$S/conf" "$S/conf.off"
+    run real_check; echo "$output"; [[ "$output" == *"RC=2"* ]]
+    [ "$(sort -u "$S/how")" = sudo ]
+}
