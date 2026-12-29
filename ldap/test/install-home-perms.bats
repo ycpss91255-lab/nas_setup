@@ -199,3 +199,10 @@ login() { su - "$1" -c true </dev/null; }
     [ "$status" -ne 0 ]
     [ ! -e /etc/nas-home-perms.conf ]
 }
+
+@test "install-home-perms:登入名稱是數字時不會被當成 uid 去改別人的家目錄" {
+    inst
+    install -d -m 0750 -o 6002 -g 5000 /home/ldapo
+    PAM_TYPE=open_session PAM_USER=6002 /usr/local/sbin/nas-home-perms
+    [ "$(mode /home/ldapo)" = "750 ldapo lab-everyone" ]
+}
