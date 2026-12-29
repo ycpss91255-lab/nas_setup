@@ -477,7 +477,7 @@ if [ "$ACTION" = add ]; then
         [ -z "$IP" ] || [ "$IP" = "$IP_ARG" ] || die "$NAME 已經是 $IP,和 --ip $IP_ARG 不同;要換 IP 請先 remove"
         if [ -z "$IP" ]; then
             IP="$IP_ARG"; SRC="--ip 指定"
-            excluded "$IP" && die "$IP 在設定檔的排除清單(EXCLUDE)"
+            if excluded "$IP"; then warn "$IP 在設定檔的排除清單(EXCLUDE),因為是 --ip 指定，照樣使用"; fi
         fi
     fi
     if [ -z "$IP" ]; then
@@ -514,7 +514,7 @@ if [ "$ACTION" = add ]; then
         esac
     done
     if [ "$DRY" = 1 ]; then log "--dry-run:沒有修改"; exit 0; fi
-    [[ " ${NEED[*]} " == *" dhcp "* ]] && dhcpd_precheck
+    if [[ " ${NEED[*]} " == *" dhcp "* ]]; then dhcpd_precheck; login; fi
     confirm
     lock
     STARTED=1
@@ -561,6 +561,7 @@ for s in "${NEED[@]}"; do
     esac
 done
 if [ "$DRY" = 1 ]; then log "--dry-run:沒有修改"; exit 0; fi
+[ -z "$M" ] || login
 confirm
 lock
 STARTED=1
