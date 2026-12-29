@@ -190,7 +190,7 @@ for d in "/tmp/a'b" "rel/dir" "/tmp/a b" '/tmp/$(id)'; do
     check "REMOTE_DIR 有不允許的字元或不是絕對路徑時失敗:$d" 1 "$(SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$d" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" --dry-run >/dev/null 2>&1; echo $?)"
 done
 
-mkdir -p "$WORK/nas/log-forwarder/state"
+mkdir -p -m 755 "$WORK/nas/log-forwarder/state"
 echo junk > "$WORK/nas/log-forwarder/extra.sh"
 out="$(deploy -y 2>&1)"
 check "目錄裡有不認得的檔案時警告" yes "$(grep -q '不認得的檔案.*extra.sh' <<<"$out" && echo yes || echo no)"
@@ -287,7 +287,7 @@ deploy -y >/dev/null
 cat > "$WORK/bin/owner-ssh" <<STUB
 #!/bin/sh
 case "\$*" in
-    *"[ -O "*) echo fluent-bit.yaml; exit 0 ;;
+    *"for f in"*"[ -O "*) printf 'fluent-bit.yaml\n__end__\n'; exit 0 ;;
 esac
 exec "$WORK/bin/fake-ssh" "\$@"
 STUB
@@ -338,7 +338,7 @@ check "標記檔事先被放了符號連結：部署完成後標記檔不在" no
 cat > "$WORK/bin/qfail-ssh" <<STUB
 #!/bin/sh
 case "\$*" in
-    *"[ -O "*|*".redeploy-pending' ]"*) exit 255 ;;
+    *"for f in"*"[ -O "*|*".redeploy-pending' ] ||"*) exit 255 ;;
 esac
 exec "$WORK/bin/fake-ssh" "\$@"
 STUB

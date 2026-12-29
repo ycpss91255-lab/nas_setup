@@ -16,7 +16,7 @@ usage() {
 用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [--router-ip <IP>] [-y] [--dry-run]
 
 把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
-重複執行是安全的：檔案沒變就不重建容器。
+重複執行是安全的：檔案沒變、權限正確、上次部署有完成，就不重建容器。
 
   --nas <SSH 目標>  NAS 的 SSH 目標(可用 ~/.ssh/config 的名稱)
   --syslog-host <IP>
@@ -106,14 +106,17 @@ for f in "${UPLOADS[@]}"; do
     remote_sum="$(remote "sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1" || true)"
     [ "$local_sum" = "$remote_sum" ] || CHANGED+=("$f")
 done
+OWNER_OUT="$(remote "cd '$REMOTE_DIR' 2>/dev/null || { echo __end__; exit 0; }; for f in ${UPLOADS[*]}; do if [ -L \"\$f\" ]; then echo \"\$f\"; elif [ -e \"\$f\" ]; then [ -f \"\$f\" ] && [ -O \"\$f\" ] || echo \"\$f\"; fi; done; echo __end__" || true)"
+[ "${OWNER_OUT##*__end__}" = "" ] && [[ "$OWNER_OUT" == *__end__ ]] || { echo "查不到 $REMOTE_DIR 裡檔案的擁有者，不部署" >&2; exit 1; }
 while IFS= read -r n; do
-    [ -n "$n" ] || continue
+    [ -n "$n" ] && [ "$n" != __end__ ] || continue
     case " ${CHANGED[*]} " in
         *" $n "*) ;;
         *) CHANGED+=("$n"); echo "注意:$REMOTE_DIR/$n 不是 SSH 帳號擁有的一般檔案(擁有者不對或是符號連結),內容相同也重新上傳(換成新檔)" >&2 ;;
     esac
-done < <(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; for f in ${UPLOADS[*]}; do if [ -L \"\$f\" ]; then echo \"\$f\"; elif [ -e \"\$f\" ]; then [ -f \"\$f\" ] && [ -O \"\$f\" ] || echo \"\$f\"; fi; done" || true)
-PENDING="$(remote "[ -e '$REMOTE_DIR/.redeploy-pending' ] && echo yes" || true)"
+done <<<"$OWNER_OUT"
+PENDING="$(remote "if [ -e '$REMOTE_DIR/.redeploy-pending' ] || [ -L '$REMOTE_DIR/.redeploy-pending' ]; then echo yes; else echo no; fi" || true)"
+case "$PENDING" in yes | no) ;; *) echo "查不到 $REMOTE_DIR 的部署標記，不部署" >&2; exit 1 ;; esac
 RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
 WANT_MODES="755 644 644 644 600"
 PERM_FILES=". ${FILES[*]} .env"
@@ -136,9 +139,9 @@ if [ "$(remote "command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/n
 fi
 check_state() {
     local kind
-    kind="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; fi" || echo err)"
+    kind="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; elif [ -d state ]; then [ -O state ] || [ \"\$(stat -c %u state)\" = 0 ] || echo 擁有者不是 SSH 帳號或 root; case \"\$(stat -c %a state)\" in *[2367][0-7] | *[2367]) echo 其他帳號可寫 ;; esac; fi" || echo err)"
     [ -z "$kind" ] && return 0
-    echo "$REMOTE_DIR/state 不是一般資料夾($kind),容器會把它當成可寫的暫存目錄掛進去。確認後手動刪掉再重跑" >&2
+    echo "$REMOTE_DIR/state 不安全($(printf '%s' "$kind" | tr '\n' ' ')),容器會把它當成可寫的暫存目錄掛進去。確認後手動刪掉再重跑" >&2
     return 1
 }
 check_state || exit 1
@@ -149,7 +152,7 @@ while IFS= read -r n; do
 done < <(remote "cd '$REMOTE_DIR' 2>/dev/null && ls -A" || true)
 [ "${#UNKNOWN[@]}" -eq 0 ] || echo "注意:$REMOTE_DIR 裡有不認得的檔案:${UNKNOWN[*]}(不會處理，確認後手動刪掉)" >&2
 prep_dir() {
-    remote "mkdir -p '$REMOTE_DIR' && cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b .; } && chmod 755 ."
+    remote "mkdir -p '$REMOTE_DIR' && cd '$REMOTE_DIR' && [ -O . ] && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b .; } && chmod 755 ."
 }
 fix_perms() {
     remote "cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b $PERM_FILES; } && chmod 755 . && chmod 644 ${FILES[*]} && chmod 600 .env" || return 1
@@ -192,13 +195,13 @@ if [ "$YES" -ne 1 ]; then
     case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
 fi
 
-prep_dir || { echo "無法建立或收緊 $REMOTE_DIR" >&2; exit 1; }
+prep_dir || { echo "無法建立或收緊 $REMOTE_DIR(目錄要是 SSH 帳號擁有的)" >&2; exit 1; }
 if [ "${#CHANGED[@]}" -gt 0 ]; then
-    remote "umask 077 && touch '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }
+    remote "umask 077 && rm -f '$REMOTE_DIR/.redeploy-pending' && set -C && : > '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }
     PENDING=yes
 fi
 for f in "${CHANGED[@]}"; do
-    upload "umask 077 && rm -f '$REMOTE_DIR/.$f.new' && set -C && cat > '$REMOTE_DIR/.$f.new' && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")"
+    upload "umask 077 && rm -f '$REMOTE_DIR/.$f.new' && set -C && cat > '$REMOTE_DIR/.$f.new' && if [ -L '$REMOTE_DIR/$f' ]; then rm -f '$REMOTE_DIR/$f'; elif [ -d '$REMOTE_DIR/$f' ]; then rm -f '$REMOTE_DIR/.$f.new'; echo '$REMOTE_DIR/$f 是資料夾' >&2; exit 3; fi && mv '$REMOTE_DIR/.$f.new' '$REMOTE_DIR/$f'" < "$(source_of "$f")" || { echo "無法上傳 $f" >&2; exit 1; }
 done
 fix_perms || { echo "無法修正 $REMOTE_DIR 的權限(修正後檢查仍不對)" >&2; exit 1; }
 for f in "${UPLOADS[@]}"; do
