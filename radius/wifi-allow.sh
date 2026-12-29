@@ -121,7 +121,7 @@ clean_name() {
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-SSH_OPTS=(-o BatchMode=yes)
+SSH_OPTS=(-o BatchMode=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
 SUM=""
 if [ -z "$FILE" ] && [ "$CMD" != sync-to-notion ]; then
     FILE="$WORK/wifi-macs.txt"
@@ -388,6 +388,10 @@ LOCK_IN="" LOCK_OUT="" LOCK_PID=""
 sync_release() {
     [ -z "$LOCK_IN" ] || exec {LOCK_IN}>&-
     [ -z "$LOCK_OUT" ] || exec {LOCK_OUT}<&-
+    if [ "${1:-}" = kill ] && [ -n "$LOCK_PID" ]; then
+        pkill -P "$LOCK_PID" 2>/dev/null || true
+        kill "$LOCK_PID" 2>/dev/null || true
+    fi
     [ -z "$LOCK_PID" ] || wait "$LOCK_PID" 2>/dev/null || true
     LOCK_IN="" LOCK_OUT="" LOCK_PID=""
 }
@@ -408,10 +412,10 @@ $LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
         busy\ *) echo "另一個 Notion 同步正在進行(鎖:${st#busy }),等了 $lockw 秒仍未結束。確定沒有人在同步時，在 NAS 上刪除這個資料夾再重跑" >&2; sync_release; return 1 ;;
         editing\ *) echo "另一個修改正在進行(鎖:${st#editing }),等了 $lockw 秒仍未結束，沒有同步 Notion。等對方完成後跑 sync-to-notion" >&2; sync_release; return 1 ;;
         error\ *) echo "NAS 上的同步失敗:${st#error }" >&2; sync_release; return 1 ;;
-        *) echo "取得 NAS 上的同步鎖失敗:${st:-連不上 NAS}" >&2; sync_release; return 1 ;;
+        *) echo "取得 NAS 上的同步鎖失敗:${st:-連不上 NAS}" >&2; sync_release kill; return 1 ;;
     esac
     local len="${st#locked }"
-    [[ "$len" =~ ^[0-9]+$ ]] || { echo "NAS 回傳的名單長度不對:$len" >&2; sync_release; return 1; }
+    [[ "$len" =~ ^[0-9]+$ ]] || { echo "NAS 回傳的名單長度不對:$len" >&2; sync_release kill; return 1; }
     local rw="${WIFI_ALLOW_READ_WAIT:-30}"
     [[ "$rw" =~ ^[0-9]+$ ]] || { echo "WIFI_ALLOW_READ_WAIT 要是數字" >&2; sync_release; return 1; }
     local rd rrc=0
@@ -426,7 +430,7 @@ $LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
         printf '%s' "$data"
     ) > "$WORK/sync.txt" || rrc=$?
     exec {rd}<&-
-    [ "$rrc" = 0 ] || { echo "從 NAS 讀到的名單不完整(傳送中斷?),沒有同步 Notion" >&2; sync_release; return 1; }
+    [ "$rrc" = 0 ] || { echo "從 NAS 讀到的名單不完整(傳送中斷?),沒有同步 Notion" >&2; sync_release kill; return 1; }
     (
         MODE=enforce ORDER=() FILE="$WORK/sync.txt"
         NAME=() USER_OF=() CAT=()
