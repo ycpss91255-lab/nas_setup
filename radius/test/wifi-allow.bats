@@ -5,48 +5,86 @@ setup() {
     L="$T/wifi-macs.txt"
     S=/repo/radius/wifi-allow.sh
     F=/repo/radius/test/wifi-allow
+    export HOME="$T/home" WIFI_ALLOW_CONF="$T/wifi-allow.conf"
+    mkdir -p "$HOME"
 }
 
-teardown() { rm -rf "$T"; }
+teardown() {
+    [ ! -f "$T/notion.pid" ] || kill "$(cat "$T/notion.pid")" 2>/dev/null || true
+    rm -rf "$T"
+}
 
 w() { bash "$S" "$@"; }
-macs() { grep -v -e '^#' -e '^mode ' -e '^$' "$L" | cut -d' ' -f1; }
+macs() { grep -v -e '^#' -e '^mode ' -e '^$' "$L" | cut -f1 | cut -d' ' -f1; }
+has() { grep -qxF "$(printf '%s\t%s\t%s\t%s' "$@")" "$L"; }
 
 @test "--help 是中文，列出所有指令" {
     run w --help
     [ "$status" -eq 0 ]
-    for c in list add remove sync-from-csv mode --file --nas; do [[ "$output" == *"$c"* ]]; done
+    for c in list add remove mode sync-to-notion import-csv --nas --file --category; do [[ "$output" == *"$c"* ]]; done
     [[ "$output" == *"白名單"* ]]
+    [[ "$output" == *"密碼"* ]]
 }
 
-@test "沒有給 --file 時停止" {
+@test "沒有 --file、--nas,設定檔也沒有 NAS 時停止" {
     run w list
     [ "$status" -ne 0 ]
-    [[ "$output" == *"--file"* ]]
+    [[ "$output" == *"--nas"* ]]
+    [[ "$output" == *"$WIFI_ALLOW_CONF"* ]]
 }
 
-@test "add 把各種寫法的 MAC 統一成大寫加減號，重複 add 不會多一行" {
+@test "add:各種寫法的 MAC 統一成大寫加減號，用 tab 分隔，重複 add 不會多一行" {
     w add --file "$L" aa:bb:cc:dd:ee:01 筆電
     w add --file "$L" AA-BB-CC-DD-EE-01 筆電
-    w add --file "$L" aabb.ccdd.ee02 手機
+    w add --file "$L" aabb.ccdd.ee02 手機 member
     [ "$(macs | tr '\n' ' ')" = "AA-BB-CC-DD-EE-01 AA-BB-CC-DD-EE-02 " ]
+    has AA-BB-CC-DD-EE-01 筆電 - 個人裝置
+    has AA-BB-CC-DD-EE-02 手機 member 個人裝置
     run w list --file "$L"
-    [[ "$output" == *"AA-BB-CC-DD-EE-01 筆電"* ]]
+    [[ "$output" == *"AA-BB-CC-DD-EE-02"*"手機"*"member"*"個人裝置"* ]]
 }
 
-@test "add 不合法的 MAC 時停止，檔案不變" {
+@test "add:使用者可以不給，只是紀錄;MAC 在名單就能連線" {
+    w add --file "$L" 02:00:00:00:00:01 印表機
+    has 02-00-00-00-00-01 印表機 - 個人裝置
+    run w --help
+    [[ "$output" == *"使用者只是紀錄"* ]]
+}
+
+@test "add:名稱可以有空白，tab 和控制字元換成空白" {
+    w add --file "$L" 02:00:00:00:00:01 "cyc 工作站 內建 Wi-Fi" cyc
+    has 02-00-00-00-00-01 "cyc 工作站 內建 Wi-Fi" cyc 個人裝置
+    w add --file "$L" 02:00:00:00:00:02 "$(printf 'a\tb\nc')"
+    has 02-00-00-00-00-02 "a b c" - 個人裝置
+    w add --file "$L" 02:00:00:00:00:03 ""
+    has 02-00-00-00-00-03 - - 個人裝置
+}
+
+@test "add:--category 只能是個人裝置或網路孔，重新 add 沒給類別時沿用原本的" {
+    w add --file "$L" 02:00:00:00:00:01 a --category 網路孔
+    has 02-00-00-00-00-01 a - 網路孔
+    w add --file "$L" 02:00:00:00:00:01 b member
+    has 02-00-00-00-00-01 b member 網路孔
+    cp "$L" "$T/before"
+    run w add --file "$L" 02:00:00:00:00:02 c --category 設備
+    [ "$status" -ne 0 ]
+    cmp "$L" "$T/before"
+}
+
+@test "add:不合法的 MAC 或使用者時停止，檔案不變" {
     w add --file "$L" 02:00:00:00:00:01 a
     cp "$L" "$T/before"
     for bad in 02:00:00:00:00 02:00:00:00:00:0g DEFAULT '02:00:00:00:00:01 x'; do
         run w add --file "$L" "$bad" b
         [ "$status" -ne 0 ]
     done
+    for bad in 'a b' 'a"b' '*' '-x'; do
+        run w add --file "$L" 02:00:00:00:00:03 x "$bad"
+        [ "$status" -ne 0 ]
+    done
+    run w add --file "$L" 02:00:00:00:00:03
+    [ "$status" -ne 0 ]
     cmp "$L" "$T/before"
-}
-
-@test "名稱裡的空白、#、控制字元換成底線" {
-    w add --file "$L" 02:00:00:00:00:01 "$(printf 'a b#c\td')"
-    grep -qx '02-00-00-00-00-01 a_b_c_d' "$L"
 }
 
 @test "remove 移除，移除不在名單的 MAC 不算錯" {
@@ -73,66 +111,102 @@ macs() { grep -v -e '^#' -e '^mode ' -e '^$' "$L" | cut -d' ' -f1; }
     [ "$status" -ne 0 ]
 }
 
-@test "sync-from-csv:只收 Wi-Fi 的列，跳過沒有 MAC 的列，BOM、逗號、引號、各種 MAC 寫法都能讀" {
-    w sync-from-csv --file "$L" --csv "$F/export.csv"
-    [ "$(macs | sort | tr '\n' ' ')" = "02-00-00-00-00-0A 02-00-00-00-00-0B 02-00-00-00-00-0C " ]
-    grep -qx '02-00-00-00-00-0C laptop_c' "$L"
+@test "舊格式(空白分隔)讀得懂，下次寫入換成 tab 格式，類別寫 -" {
+    printf 'mode report\n02-00-00-00-00-01 a member\n02-00-00-00-00-02 b\n' > "$L"
+    w add --file "$L" 02:00:00:00:00:03 c
+    has 02-00-00-00-00-01 a member -
+    has 02-00-00-00-00-02 b - -
+    has 02-00-00-00-00-03 c - 個人裝置
+    grep -qx 'mode report' "$L"
 }
 
-@test "sync-from-csv 保留 mode,再跑一次檔案不變" {
-    w mode --file "$L" report
-    w sync-from-csv --file "$L" --csv "$F/export.csv"
-    cp "$L" "$T/before"
+@test "白名單檔裡同一個 MAC 寫兩行時停止" {
+    printf 'mode enforce\n02-00-00-00-00-01 a member\n02:00:00:00:00:01\tb\t-\t-\n' > "$L"
+    run w list --file "$L"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重複"* ]]
+}
+
+@test "sync-from-csv 已停用，指向 import-csv" {
     run w sync-from-csv --file "$L" --csv "$F/export.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"import-csv"* ]]
+    [ ! -e "$L" ]
+}
+
+@test "import-csv:只收 Wi-Fi 的列，讀名稱、類別、使用者,BOM、逗號、引號、各種 MAC 寫法都能讀" {
+    w import-csv --file "$L" --csv "$F/export.csv"
+    [ "$(macs | sort | tr '\n' ' ')" = "02-00-00-00-00-0A 02-00-00-00-00-0B 02-00-00-00-00-0C " ]
+    has 02-00-00-00-00-0A "nuc-a wlan0" - 網路孔
+    has 02-00-00-00-00-0B phone-b userb 個人裝置
+    has 02-00-00-00-00-0C "laptop c" - 個人裝置
+}
+
+@test "import-csv 保留 mode,再跑一次檔案不變" {
+    w mode --file "$L" report
+    w import-csv --file "$L" --csv "$F/export.csv"
+    cp "$L" "$T/before"
+    run w import-csv --file "$L" --csv "$F/export.csv"
     [ "$status" -eq 0 ]
     cmp "$L" "$T/before"
     grep -qx 'mode report' "$L"
 }
 
-@test "sync-from-csv:有密碼類欄位時停止，檔案不變" {
+@test "import-csv:有密碼類欄位、MAC 不合法、沒有 MAC 欄、使用者不合法時停止" {
     w add --file "$L" 02:00:00:00:00:01 a
     cp "$L" "$T/before"
-    run w sync-from-csv --file "$L" --csv "$F/password.csv"
+    run w import-csv --file "$L" --csv "$F/password.csv"
     [ "$status" -ne 0 ]
     [[ "$output" == *"密碼"* ]]
+    run w import-csv --file "$L" --csv "$F/bad-mac.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"bad"* ]]
+    run w import-csv --file "$L" --csv "$F/no-mac-col.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"MAC"* ]]
+    run w import-csv --file "$L" --csv "$F/bad-user.csv"
+    [ "$status" -ne 0 ]
     cmp "$L" "$T/before"
 }
 
-@test "sync-from-csv:MAC 不合法或沒有 MAC 欄時停止" {
-    run w sync-from-csv --file "$L" --csv "$F/bad-mac.csv"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"bad"* ]]
-    run w sync-from-csv --file "$L" --csv "$F/no-mac-col.csv"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"MAC"* ]]
-}
-
-@test "sync-from-csv:會移除超過 3 筆時要 --allow-removed" {
+@test "import-csv:會移除超過 3 筆時要 --allow-removed" {
     for i in 1 2 3 4; do w add --file "$L" "02:00:00:00:01:0$i" "old$i"; done
     cp "$L" "$T/before"
-    run w sync-from-csv --file "$L" --csv "$F/export.csv"
+    run w import-csv --file "$L" --csv "$F/export.csv"
     [ "$status" -ne 0 ]
     [[ "$output" == *"--allow-removed"* ]]
     [[ "$output" == *"02-00-00-00-01-04"* ]]
     cmp "$L" "$T/before"
-    w sync-from-csv --file "$L" --csv "$F/export.csv" --allow-removed
+    w import-csv --file "$L" --csv "$F/export.csv" --allow-removed
     [ "$(macs | wc -l)" = 3 ]
 }
 
-@test "sync-from-csv:移除 3 筆以內直接套用並列出" {
-    for i in 1 2 3; do w add --file "$L" "02:00:00:00:01:0$i" "old$i"; done
-    run w sync-from-csv --file "$L" --csv "$F/export.csv"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"移除"*"02-00-00-00-01-03"* ]]
+@test "import-csv:同一個 MAC 兩列內容不同時停止" {
+    printf '名稱,MAC,使用者\na,02:00:00:00:00:01,member\nb,02-00-00-00-00-01,\n' > "$T/dup.csv"
+    run w import-csv --file "$L" --csv "$T/dup.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重複"* ]]
 }
 
 fake_nas() {
     mkdir -p "$T/bin" "$T/nas"
     cat > "$T/bin/ssh" <<SH
 #!/bin/sh
-[ "\$1" != -n ] || shift
-[ "\$1" != -- ] || shift
+echo "\$*" >> "$T/ssh.log"
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        -o) shift 2 ;;
+        -n) shift ;;
+        --) shift; break ;;
+        *) break ;;
+    esac
+done
 shift
+n=\$(cat "$T/ssh.count" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo \$n > "$T/ssh.count"
+[ ! -f "$T/ssh.fail" ] || exit 255
+[ ! -f "$T/ssh.before.\$n" ] || sh "$T/ssh.before.\$n"
 cd "$T/nas" && exec sh -c "\$*"
 SH
     cat > "$T/bin/docker" <<SH
@@ -146,68 +220,224 @@ esac
 SH
     chmod +x "$T/bin/ssh" "$T/bin/docker"
     export PATH="$T/bin:$PATH" WIFI_ALLOW_DOCKER=docker WIFI_ALLOW_WAIT=2
+    printf 'NAS=nas\nDIR=%s\n' "$T/nas" > "$WIFI_ALLOW_CONF"
 }
 
-@test "--nas:上傳到 NAS、備份舊檔、重啟容器並確認啟動" {
+@test "NAS 是主檔:add 讀 NAS 上的名單、修改後寫回、備份舊檔、重啟容器" {
     fake_nas
-    printf 'mode enforce\n02-00-00-00-00-09 old\n' > "$T/nas/wifi-macs.txt"
-    w add --file "$L" 02:00:00:00:00:01 a --nas nas --dir "$T/nas"
-    cmp "$L" "$T/nas/wifi-macs.txt"
+    printf 'mode report\n02-00-00-00-00-09 old\n' > "$T/nas/wifi-macs.txt"
+    run w add 02:00:00:00:00:01 a member
+    [ "$status" -eq 0 ]
+    grep -qx 'mode report' "$T/nas/wifi-macs.txt"
+    grep -qxF "$(printf '02-00-00-00-00-09\told\t-\t-')" "$T/nas/wifi-macs.txt"
+    grep -qxF "$(printf '02-00-00-00-00-01\ta\tmember\t個人裝置')" "$T/nas/wifi-macs.txt"
     ls "$T/nas/backup/" | grep -q '^wifi-macs.txt.'
     grep -qx 'restart wifi-radius' "$T/docker.log"
+    grep -q 'BatchMode=yes' "$T/ssh.log"
+    [[ "$output" == *"Notion 未同步"* ]]
+    [ ! -e "$HOME/wifi-macs.txt" ]
 }
 
-@test "--nas:內容相同時不重啟" {
+@test "NAS:list 只讀不寫、不重啟" {
     fake_nas
-    w add --file "$L" 02:00:00:00:00:01 a --nas nas --dir "$T/nas"
-    : > "$T/docker.log"
-    w add --file "$L" 02:00:00:00:00:01 a --nas nas --dir "$T/nas"
-    ! grep -q restart "$T/docker.log"
+    printf 'mode enforce\n02-00-00-00-00-09 old\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    run w list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"02-00-00-00-00-09"*"old"* ]]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    [ ! -e "$T/docker.log" ]
 }
 
-@test "--nas:重啟後沒有正常啟動時還原舊檔再重啟，回傳失敗" {
+@test "NAS:讀不到名單(連不上或檔案不存在)時停止，不會寫出只剩一台的名單" {
+    fake_nas
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/wifi-macs.txt" ]
+    printf 'mode enforce\n02-00-00-00-00-09 old\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    touch "$T/ssh.fail"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+}
+
+@test "NAS:讀取之後名單被別人改過時停止，不覆蓋" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09 old\n' > "$T/nas/wifi-macs.txt"
+    printf 'printf "02-00-00-00-00-08 other\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" > "$T/ssh.before.2"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"改過"* ]]
+    grep -q '02-00-00-00-00-08 other' "$T/nas/wifi-macs.txt"
+    ! grep -q '02-00-00-00-00-01' "$T/nas/wifi-macs.txt"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "NAS:內容相同時不寫、不重啟" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-01\ta\t-\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/docker.log" ]
+    [ ! -e "$T/nas/backup" ]
+}
+
+@test "NAS:重啟後沒有正常啟動時還原舊檔再重啟，回傳失敗" {
     fake_nas
     printf 'mode enforce\n02-00-00-00-00-09 old\n' > "$T/nas/wifi-macs.txt"
     cp "$T/nas/wifi-macs.txt" "$T/old"
     touch "$T/break"
-    run w add --file "$L" 02:00:00:00:00:01 a --nas nas --dir "$T/nas"
+    run w add 02:00:00:00:00:01 a
     [ "$status" -ne 0 ]
     [[ "$output" == *"還原"* ]]
     cmp "$T/nas/wifi-macs.txt" "$T/old"
     [ "$(grep -c '^restart' "$T/docker.log")" = 2 ]
 }
 
-@test "add 可以綁 LDAP 帳號，不合法的帳號停止" {
-    w add --file "$L" 02:00:00:00:00:01 筆電 member
-    grep -qx '02-00-00-00-00-01 筆電 member' "$L"
-    w add --file "$L" 02:00:00:00:00:02 '' member
-    grep -qx '02-00-00-00-00-02 - member' "$L"
-    for bad in 'a b' 'a"b' '*' '-x'; do
-        run w add --file "$L" 02:00:00:00:00:03 x "$bad"
-        [ "$status" -ne 0 ]
-    done
-    run w list --file "$L"
-    [[ "$output" == *"02-00-00-00-00-01 筆電 member"* ]]
+@test "--nas 和 --dir 可以蓋過設定檔" {
+    fake_nas
+    mkdir -p "$T/nas2"
+    printf 'mode enforce\n' > "$T/nas2/wifi-macs.txt"
+    w add 02:00:00:00:00:01 a --nas nas --dir "$T/nas2"
+    grep -q '02-00-00-00-00-01' "$T/nas2/wifi-macs.txt"
+    [ ! -e "$T/nas/wifi-macs.txt" ]
 }
 
-@test "sync-from-csv:讀「使用者」欄綁帳號，沒有使用者就只看 MAC" {
-    w sync-from-csv --file "$L" --csv "$F/export.csv"
-    grep -qx '02-00-00-00-00-0B phone-b userb' "$L"
-    grep -qx '02-00-00-00-00-0A nuc-a_wlan0' "$L"
-    run w sync-from-csv --file "$L" --csv "$F/bad-user.csv"
-    [ "$status" -ne 0 ]
+fake_notion() {
+    printf 'fake-token' > "$T/token"
+    chmod 600 "$T/token"
+    python3 - "$T/notion.json" <<'PY'
+import json, sys
+def rt(s):
+    return [{"type": "text", "text": {"content": s}, "plain_text": s}] if s else []
+def page(pid, name, cat, mac, user, net, wl):
+    return {"object": "page", "id": pid, "properties": {
+        "名稱": {"type": "title", "title": rt(name)},
+        "類別": {"type": "select", "select": {"name": cat} if cat else None},
+        "MAC": {"type": "rich_text", "rich_text": rt(mac)},
+        "使用者": {"type": "rich_text", "rich_text": rt(user)},
+        "Ethernet/Wi-Fi": {"type": "select", "select": {"name": net} if net else None},
+        "Wi-Fi 白名單": {"type": "checkbox", "checkbox": wl},
+        "備註": {"type": "rich_text", "rich_text": rt("keep")},
+    }}
+schema = {k: {"type": t} for k, t in [("名稱", "title"), ("類別", "select"), ("MAC", "rich_text"), ("使用者", "rich_text"), ("Ethernet/Wi-Fi", "select"), ("Wi-Fi 白名單", "checkbox"), ("備註", "rich_text")]}
+state = {"token": "fake-token", "data_source": "ds-1", "page_size": 2, "schema": schema, "pages": [
+    page("p-host", "host-a", "設備", "", "", None, False),
+    page("p-nic", "nuc-a_wlan0", "網路孔", "02:00:00:00:00:0a", "", "Wi-Fi", True),
+    page("p-phone", "phone-b", "個人裝置", "02-00-00-00-00-0b", "olduser", "Wi-Fi", True),
+    page("p-eth", "nuc-a eth0", "網路孔", "02:00:00:00:00:0e", "", "Ethernet", False),
+    page("p-laptop", "laptop-c", "個人裝置", "02:00:00:00:00:0c", "userc", "Wi-Fi", False),
+]}
+json.dump(state, open(sys.argv[1], "w"), ensure_ascii=False)
+PY
+    python3 /repo/radius/test/notion-fake.py "$T/notion.json" "$T/notion.log" "$T/notion.port" &
+    echo $! > "$T/notion.pid"
+    for _ in $(seq 50); do [ -s "$T/notion.port" ] && break; sleep 0.1; done
+    printf 'NOTION_TOKEN_FILE=%s\nNOTION_DATA_SOURCE=ds-1\nNOTION_API=http://127.0.0.1:%s\n' "$T/token" "$(cat "$T/notion.port")" >> "$WIFI_ALLOW_CONF"
 }
 
-@test "白名單檔裡同一個 MAC 寫兩行時停止" {
-    printf 'mode enforce\n02-00-00-00-00-01 a member\n02:00:00:00:00:01 b\n' > "$L"
-    run w list --file "$L"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"重複"* ]]
+notion_page() {
+    python3 - "$T/notion.json" "$1" <<'PY'
+import json, sys
+state = json.load(open(sys.argv[1]))
+for p in state["pages"]:
+    pr = p["properties"]
+    text = lambda k: "".join(t.get("plain_text") or t["text"]["content"] for t in pr.get(k, {}).get(pr.get(k, {}).get("type"), []) or [])
+    sel = lambda k: (pr.get(k, {}).get("select") or {}).get("name", "")
+    if p["id"] == sys.argv[2] or text("MAC").upper().replace(":", "-") == sys.argv[2]:
+        print("|".join([text("名稱"), sel("類別"), text("MAC"), text("使用者"), sel("Ethernet/Wi-Fi"), str(pr["Wi-Fi 白名單"]["checkbox"]), text("備註"), str(p.get("in_trash", False))]))
+PY
 }
 
-@test "sync-from-csv:同一個 MAC 兩列內容不同時停止" {
-    printf '名稱,MAC,使用者\na,02:00:00:00:00:01,member\nb,02-00-00-00-00-01,\n' > "$T/dup.csv"
-    run w sync-from-csv --file "$L" --csv "$T/dup.csv"
+writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
+
+@test "sync-to-notion:NAS 的名單同步到 Notion,勾選「Wi-Fi 白名單」,只改名稱、類別、MAC、使用者" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0A\tnuc-a_wlan0\t-\t-\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-0C\t筆電 新\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    run w sync-to-notion
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(notion_page p-nic)" = "nuc-a_wlan0|網路孔|02:00:00:00:00:0a||Wi-Fi|True|keep|False" ]
+    [ "$(notion_page p-phone)" = "phone-b|個人裝置|02-00-00-00-00-0b|userb|Wi-Fi|True|keep|False" ]
+    [ "$(notion_page p-laptop)" = "筆電 新|個人裝置|02:00:00:00:00:0c|cyc|Wi-Fi|True|keep|False" ]
+    [ "$(notion_page p-eth)" = "nuc-a eth0|網路孔|02:00:00:00:00:0e||Ethernet|False|keep|False" ]
+    [ "$(notion_page p-host)" = "host-a|設備||||False|keep|False" ]
+    ! grep -q '"/v1/pages"' "$T/notion.log"
+    grep -q '"version": "2025-09-03"' "$T/notion.log"
+}
+
+@test "sync-to-notion:不在 Notion 的裝置新增一列(Wi-Fi、勾選),不在名單的取消勾選、不刪除" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-F1\tcyc 工作站 內建 Wi-Fi\tcyc\t個人裝置\n02-00-00-00-00-F2\t印表機\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    w sync-to-notion
+    [ "$(notion_page 02-00-00-00-00-F1)" = "cyc 工作站 內建 Wi-Fi|個人裝置|02-00-00-00-00-F1|cyc|Wi-Fi|True||False" ]
+    [ "$(notion_page 02-00-00-00-00-F2)" = "印表機|個人裝置|02-00-00-00-00-F2||Wi-Fi|True||False" ]
+    [ "$(notion_page p-nic)" = "nuc-a_wlan0|網路孔|02:00:00:00:00:0a||Wi-Fi|False|keep|False" ]
+    ! grep -q '"in_trash": true' "$T/notion.log"
+}
+
+@test "sync-to-notion:第二次同步沒有任何寫入;遇到 429 會等一下再試" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-F1\tnew\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    w sync-to-notion
+    : > "$T/notion.log"
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s["rate_limit"]=1; json.dump(s, open(sys.argv[1],"w"), ensure_ascii=False)' "$T/notion.json"
+    run w sync-to-notion
+    [ "$status" -eq 0 ]
+    [ "$(writes)" = 0 ]
+    [ "$(grep -c '/query' "$T/notion.log")" -ge 4 ]
+}
+
+@test "sync-to-notion:Notion 裡同 MAC 的是有線網卡時不動它，列出來並回傳失敗" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0E\tx\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    run w sync-to-notion
     [ "$status" -ne 0 ]
-    [[ "$output" == *"重複"* ]]
+    [[ "$output" == *"02-00-00-00-00-0E"*"Ethernet"* ]]
+    [ "$(notion_page p-eth)" = "nuc-a eth0|網路孔|02:00:00:00:00:0e||Ethernet|False|keep|False" ]
+}
+
+@test "sync-to-notion:送出的內容沒有密碼，token 不在命令列" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-F1\tnew\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    w sync-to-notion
+    ! grep -iE 'password|passwd|密碼' "$T/notion.log"
+    ! grep -q fake-token "$T/ssh.log"
+}
+
+@test "add 改完 NAS 後自動同步 Notion;Notion 失敗時 NAS 仍算成功但提示要重跑" {
+    fake_nas
+    printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    run w add 02:00:00:00:00:f1 new cyc
+    [ "$status" -eq 0 ]
+    [ "$(notion_page 02-00-00-00-00-F1)" = "new|個人裝置|02-00-00-00-00-F1|cyc|Wi-Fi|True||False" ]
+    kill "$(cat "$T/notion.pid")"
+    rm "$T/notion.pid"
+    run w add 02:00:00:00:00:f2 other
+    [ "$status" -eq 0 ]
+    grep -q '02-00-00-00-00-F2' "$T/nas/wifi-macs.txt"
+    [[ "$output" == *"Notion 未同步"*"sync-to-notion"* ]]
+}
+
+@test "sync-to-notion:token 檔權限太寬或 Notion 沒有「Wi-Fi 白名單」欄時停止" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-F1\tnew\tcyc\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    chmod 644 "$T/token"
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"600"* ]]
+    chmod 600 "$T/token"
+    python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); del s["schema"]["Wi-Fi 白名單"]; json.dump(s, open(sys.argv[1],"w"), ensure_ascii=False)' "$T/notion.json"
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Wi-Fi 白名單"* ]]
+    [ "$(writes)" = 0 ]
 }

@@ -266,24 +266,25 @@ macs_out() { cat /etc/freeradius/mods-config/files/wifi_macs; }
     done
 }
 
-@test "有綁帳號的裝置，通道內要帳號相同;沒綁的只看 MAC" {
-    printf '02:00:00:00:00:0a 筆電 member\n02-00-00-00-00-0B host\n02-00-00-00-00-0C - other.user\n' > /opt/wifi/wifi-macs.txt
+@test "只看 MAC:使用者和類別只是紀錄，不產生帳號綁定" {
+    printf '02:00:00:00:00:0a 筆電 member\n02-00-00-00-00-0B host\n02-00-00-00-00-0C\tcyc 工作站 內建 Wi-Fi\tcyc\t個人裝置\n02-00-00-00-00-0D\t-\t-\t-\n' > /opt/wifi/wifi-macs.txt
     start
-    [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\n02-00-00-00-00-0B\n02-00-00-00-00-0C')" ]
-    [ "$(cat /etc/freeradius/mods-config/files/wifi_mac_users)" = "$(printf '02-00-00-00-00-0A User-Name == "member"\n02-00-00-00-00-0B\n02-00-00-00-00-0C User-Name == "other.user"')" ]
+    [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\n02-00-00-00-00-0B\n02-00-00-00-00-0C\n02-00-00-00-00-0D')" ]
+    [ ! -e /etc/freeradius/mods-config/files/wifi_mac_users ]
+    ! grep -q wifi_mac_user /etc/freeradius/sites-enabled/inner-tunnel /etc/freeradius/policy.d/wifi /etc/freeradius/mods-enabled/wifi_macs
 }
 
-@test "綁的帳號含不合法的字元時停止" {
-    for bad in 'a"b' 'a\\b' '*' '%{x}'; do
-        printf '02-00-00-00-00-01 n %s\n' "$bad" > /opt/wifi/wifi-macs.txt
+@test "用 tab 分隔的行最多 4 欄，MAC 不合法或欄位太多時停止" {
+    for bad in "$(printf '02-00-00-00-00-0Z\ta')" "$(printf '02-00-00-00-00-01\ta\tb\tc\td')" "$(printf 'DEFAULT\ta\tb')"; do
+        printf '02-00-00-00-00-01 a\n%s\n' "$bad" > /opt/wifi/wifi-macs.txt
         run start
         [ "$status" -ne 0 ]
-        [[ "$output" == *"第 1 行"* ]]
+        [[ "$output" == *"第 2 行"* ]]
     done
 }
 
-@test "同一個 MAC 寫兩行時停止，不然綁定會被沒綁的那行蓋過" {
-    printf '02-00-00-00-00-01 a member\n02:00:00:00:00:01 b\n' > /opt/wifi/wifi-macs.txt
+@test "同一個 MAC 寫兩行時停止" {
+    printf '02-00-00-00-00-01 a member\n02:00:00:00:00:01\tb\n' > /opt/wifi/wifi-macs.txt
     run start
     [ "$status" -ne 0 ]
     [[ "$output" == *"第 2 行"*"重複"* ]]
