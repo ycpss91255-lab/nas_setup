@@ -242,6 +242,7 @@ check "暫存檔名事先被放了符號連結：照常部署" "0 yes" "$rc $(cm
 first_up="$(grep -n 'cat > ' "$WORK/ssh.log" | head -n1 | cut -d: -f1)"
 first_prep="$(grep -n 'mkdir -p' "$WORK/ssh.log" | head -n1 | cut -d: -f1)"
 check "上傳前先收緊目錄" yes "$([ -n "$first_prep" ] && [ -n "$first_up" ] && [ "$first_prep" -lt "$first_up" ] && echo yes || echo no)"
+check "上傳前拿掉目錄的預設 ACL(和 mkdir 同一步)" yes "$(grep 'mkdir -p' "$WORK/ssh.log" | head -n1 | grep -q 'setfacl -b \.' && echo yes || echo no)"
 check "上傳用 umask 077 且不覆寫既有暫存檔" yes "$(grep 'cat > ' "$WORK/ssh.log" | grep -q 'umask 077' && grep 'cat > ' "$WORK/ssh.log" | grep -q 'set -C' && echo yes || echo no)"
 
 cat > "$WORK/bin/tamper-ssh" <<STUB
@@ -272,6 +273,19 @@ before_ups="$(ups)"
 rc=0; err="$(SSH="$WORK/bin/permtamper-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1 >/dev/null)" || rc=$?
 check "修完權限檢查仍不對時失敗、不動容器" "1 $before_ups yes" "$rc $(ups) $(grep -q '修正後檢查仍不對' <<<"$err" && echo yes || echo no)"
 deploy -y >/dev/null
+
+cat > "$WORK/bin/owner-ssh" <<STUB
+#!/bin/sh
+case "\$*" in
+    *"[ -O "*) echo fluent-bit.yaml; exit 0 ;;
+esac
+exec "$WORK/bin/fake-ssh" "\$@"
+STUB
+chmod +x "$WORK/bin/owner-ssh"
+before_ups="$(ups)"
+out="$(SSH="$WORK/bin/owner-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
+check "內容相同但擁有者不是 SSH 帳號：重新上傳並重建" "yes $((before_ups + 1))" "$(grep -q '要上傳的檔案:fluent-bit.yaml$' <<<"$out" && echo yes || echo no) $(ups)"
+check "擁有者不對時說明" yes "$(grep -q '擁有者' <<<"$out" && echo yes || echo no)"
 
 cat > "$WORK/bin/noacl-ssh" <<STUB
 #!/bin/sh
