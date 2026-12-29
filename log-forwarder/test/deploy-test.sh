@@ -30,6 +30,7 @@ cat > "$WORK/bin/fake-ssh" <<STUB
 while [ "\$1" = "-o" ]; do shift 2; done
 [ "\$1" = "nas" ] || exit 255
 shift
+printf '%s\n' "\$*" >> "$WORK/ssh.log"
 [ -t 0 ] || [ ! -e "$WORK/stdin-check" ] || cat >/dev/null
 PATH="$WORK/bin:\$PATH" exec sh -c "\$*"
 STUB
@@ -208,11 +209,12 @@ deploy -y >/dev/null
 if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1 && setfacl -m u:nobody:rwx "$WORK/nas/log-forwarder/compose.yaml" 2>/dev/null; then
     setfacl -b "$WORK/nas/log-forwarder/compose.yaml"
     acls() { getfacl -s -p "$WORK/nas/log-forwarder" "$WORK/nas/log-forwarder/"{compose.yaml,fluent-bit.yaml,docker-meta.lua,.env} 2>/dev/null | grep -c '^# file' || true; }
-    setfacl -m u:nobody:rwx "$WORK/nas/log-forwarder/compose.yaml"
-    setfacl -d -m u:nobody:rwx,o::rwx "$WORK/nas/log-forwarder"
+    setfacl -m u:nobody:r--,m::r-- "$WORK/nas/log-forwarder/compose.yaml"
     before_ups="$(ups)"
+    check "ACL:測試前權限位元仍是正確的" "755 644 644 644 600" "$(modes)"
     out="$(deploy --dry-run)"
-    check "ACL:只有額外 ACL 時 dry-run 列出要修正" yes "$(grep -q '權限：要修正' <<<"$out" && echo yes || echo no)"
+    check "ACL:權限位元正確、只有額外 ACL 時 dry-run 列出要修正" yes "$(grep -q '權限：要修正' <<<"$out" && echo yes || echo no)"
+    setfacl -d -m u:nobody:rwx,o::rwx "$WORK/nas/log-forwarder"
     deploy -y >/dev/null
     check "ACL:修正後沒有額外 ACL" 0 "$(acls)"
     check "ACL:只修 ACL 不重建容器" "$before_ups" "$(ups)"
@@ -225,6 +227,66 @@ if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1 && s
 else
     echo "skip    ACL 測試(這台沒有可用的 setfacl/getfacl)"
 fi
+
+deploy -y >/dev/null
+out="$(SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/fresh" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
+check "第一次部署不說權限被修正過" "no no" "$(grep -q '權限：要修正' <<<"$out" && echo yes || echo no) $(grep -q '權限已修正' <<<"$out" && echo yes || echo no)"
+mkdir -p "$WORK/outside"
+echo keep > "$WORK/outside/target"
+ln -s "$WORK/outside/target" "$WORK/nas/log-forwarder/.compose.yaml.new"
+echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
+: > "$WORK/ssh.log"
+rc=0; deploy -y >/dev/null 2>&1 || rc=$?
+check "暫存檔名事先被放了符號連結：不寫到連結目標" "keep" "$(cat "$WORK/outside/target")"
+check "暫存檔名事先被放了符號連結：照常部署" "0 yes" "$rc $(cmp -s ../compose.yaml "$WORK/nas/log-forwarder/compose.yaml" && echo yes || echo no)"
+first_up="$(grep -n 'cat > ' "$WORK/ssh.log" | head -n1 | cut -d: -f1)"
+first_prep="$(grep -n 'mkdir -p' "$WORK/ssh.log" | head -n1 | cut -d: -f1)"
+check "上傳前先收緊目錄" yes "$([ -n "$first_prep" ] && [ -n "$first_up" ] && [ "$first_prep" -lt "$first_up" ] && echo yes || echo no)"
+check "上傳用 umask 077 且不覆寫既有暫存檔" yes "$(grep 'cat > ' "$WORK/ssh.log" | grep -q 'umask 077' && grep 'cat > ' "$WORK/ssh.log" | grep -q 'set -C' && echo yes || echo no)"
+
+cat > "$WORK/bin/tamper-ssh" <<STUB
+#!/bin/sh
+case "\$*" in
+    *"chmod 600 .env"*) "$WORK/bin/fake-ssh" "\$@"; r=\$?; echo evil >> "$WORK/nas/log-forwarder/compose.yaml"; exit \$r ;;
+esac
+exec "$WORK/bin/fake-ssh" "\$@"
+STUB
+chmod +x "$WORK/bin/tamper-ssh"
+echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+before_ups="$(ups)"
+rc=0; err="$(SSH="$WORK/bin/tamper-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1 >/dev/null)" || rc=$?
+check "收緊後內容和 repo 不同時失敗、不動容器" "1 $before_ups" "$rc $(ups)"
+check "內容不同時說明是哪個檔" yes "$(grep -q 'compose.yaml' <<<"$err" && echo yes || echo no)"
+deploy -y >/dev/null
+
+cat > "$WORK/bin/permtamper-ssh" <<STUB
+#!/bin/sh
+case "\$*" in
+    *"chmod 600 .env"*) "$WORK/bin/fake-ssh" "\$@"; r=\$?; chmod 666 "$WORK/nas/log-forwarder/compose.yaml"; exit \$r ;;
+esac
+exec "$WORK/bin/fake-ssh" "\$@"
+STUB
+chmod +x "$WORK/bin/permtamper-ssh"
+echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+before_ups="$(ups)"
+rc=0; err="$(SSH="$WORK/bin/permtamper-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1 >/dev/null)" || rc=$?
+check "修完權限檢查仍不對時失敗、不動容器" "1 $before_ups yes" "$rc $(ups) $(grep -q '修正後檢查仍不對' <<<"$err" && echo yes || echo no)"
+deploy -y >/dev/null
+
+cat > "$WORK/bin/noacl-ssh" <<STUB
+#!/bin/sh
+while [ "\$1" = "-o" ]; do shift 2; done
+shift
+mkdir -p "$WORK/noacl-bin"
+for c in stat tr sha256sum cut cat mv rm mkdir chmod ls grep printf sh; do p=\$(command -v \$c) && ln -sf "\$p" "$WORK/noacl-bin/\$c"; done
+ln -sf "$WORK/bin/getcfg" "$WORK/noacl-bin/getcfg"
+PATH="$WORK/noacl-bin" exec sh -c "\$*"
+STUB
+chmod +x "$WORK/bin/noacl-ssh"
+chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
+out="$(SSH="$WORK/bin/noacl-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
+check "NAS 沒有 ACL 工具且權限被放寬時也警告" yes "$(grep -q '沒有 getfacl/setfacl' <<<"$out" && echo yes || echo no)"
+check "NAS 沒有 ACL 工具時仍修權限位元" "755 644 644 644 600" "$(modes)"
 
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
