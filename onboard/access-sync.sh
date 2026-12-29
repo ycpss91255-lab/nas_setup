@@ -108,7 +108,7 @@ load_desired() {
 }
 
 minus() { comm -23 <(tr ',' '\n' <<< "$1" | grep -v '^$' | sort -u) <(tr ',' '\n' <<< "$2" | grep -v '^$' | sort -u) | paste -sd, - || true; }
-inlist() { [[ ",$2," == *",$1,"* ]]; }
+inlist() { [ -n "$1" ] && [[ ",$2," == *",$1,"* ]]; }
 
 sudo_prefix() {
     if [ "${LOGIN:-}" = root ]; then printf ''
@@ -164,6 +164,7 @@ parse_live() {
             ldap_sudo)   LIST_LSUDO+=("$v") ;;
             sudo_member) LIST_MEMBER+=("$v") ;;
             local)       LIST_LOCAL+=("$v") ;;
+            loginable)   L[loginable]="${L[loginable]:+${L[loginable]},}$v" ;;
             *)           L[$k]="$v" ;;
         esac
     done <<< "$1"
@@ -186,7 +187,7 @@ compare() {
     else
         live_a="${L[allow_groups]:-}"
         if [ -z "$live_a" ]; then
-            MANUAL+=("sssd 沒有 simple_allow_groups")
+            FIX+=("sssd 沒有 simple_allow_groups(simple 規則清單空白等於所有人都能登入)"); SET_ALLOW=1
         else
             extra="$(minus "$live_a" "$want_a")"; miss="$(minus "$want_a" "$live_a")"
             [ -z "$extra" ] || { FIX+=("登入群組多出:${extra}"); SET_ALLOW=1; }
@@ -212,15 +213,15 @@ compare() {
     [ "$odd" -eq 0 ] || { FIX+=("sudoers.d/90-ldap-groups 有 onboard 格式以外的規則"); SET_SUDO=1; }
     if [ -z "$want_s" ] && [ -n "${L[ldap_sudo_present]:-}" ] && [ "$SET_SUDO" -eq 0 ]; then FIX+=("CSV 沒有 sudo 角色,但還有 sudoers.d/90-ldap-groups"); SET_SUDO=1; fi
     for x in "${LIST_NOPW[@]}"; do
-        [[ "$x" == */sudoers.d/90-ldap-groups\|* ]] || MANUAL+=("NOPASSWD 規則:${x/|/:}")
+        [[ "$x" == */sudoers.d/90-ldap-groups\|* ]] || MANUAL+=("免密碼 sudo(NOPASSWD 或 !authenticate):${x/|/:}")
     done
     for x in "${LIST_RULE[@]}"; do MANUAL+=("其他 sudoers 規則:${x/|/:}"); done
     for x in "${LIST_MEMBER[@]}"; do
         inlist "$x" "$ok_users" || MANUAL+=("本機 sudo 群組有 CSV 以外的帳號:${x}")
     done
-    local names=""
+    local names="${L[loginable]:-}"
     for x in "${LIST_LOCAL[@]}"; do
-        name="${x%%|*}"; names+="${names:+,}${name}"; g="${x#*|}"
+        name="${x%%|*}"; g="${x#*|}"
         inlist "$name" "$ok_users" || MANUAL+=("可登入的本機帳號不在 CSV:${name}(uid ${g%%|*},shell ${g#*|})")
     done
     IFS=',' read -ra _k <<< "$keep"
@@ -239,6 +240,7 @@ compare() {
         miss="$(comm -12 <(tr ',' '\n' <<< "$dg" | sort -u) <(tr ',' '\n' <<< "$want_a" | sort -u) | paste -sd, - || true)"
         [ -z "$miss" ] || MANUAL+=("sshd DenyGroups 擋掉 CSV 的群組:${miss}")
     fi
+    du="$(minus "$du" root)"
     [ -z "$du" ] || MANUAL+=("sshd DenyUsers 對一般帳號生效:${du}")
 }
 
@@ -269,7 +271,7 @@ check_main() {
 }
 
 apply_host() {
-    local h="$1" ctl="$WORK/cm-$1" stamp out bdir x unit=""
+    local h="$1" ctl="$WORK/cm-%C" stamp out bdir x unit=""
     collect_host "$h" "$ctl" || return 3
     compare "$h"; report
     if [ "$SET_ALLOW" -eq 0 ] && [ "$SET_SUDO" -eq 0 ]; then

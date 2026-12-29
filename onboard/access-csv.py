@@ -9,7 +9,7 @@ COL_KEEP = "保留本機帳號"
 COL_MANAGED = "納管"
 SETTINGS = ("ADMIN_USER", "WIFI_GROUP", "EVERYONE_GROUP")
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 SEP = "\x1f"
 YES = {"yes", "true", "1", "y", "✓", "✔", "checked", "是"}
 NO = {"no", "false", "0", "n", "unchecked", "否"}
@@ -45,6 +45,8 @@ def load_roles(path):
             key, val = (norm(x) for x in line.split("=", 1))
             if key in settings or key in roles:
                 fail(f"角色對照檔第 {n} 行的 {key} 重複")
+            if "," in key:
+                fail(f"角色對照檔第 {n} 行的角色名稱不能有逗號:{key}")
             if key in SETTINGS:
                 if not val:
                     fail(f"角色對照檔第 {n} 行的 {key} 是空的")
@@ -61,7 +63,7 @@ def load_roles(path):
         fail(f"角色對照檔沒有任何角色:{path}")
     if "ADMIN_USER" not in settings or not NAME_RE.match(settings["ADMIN_USER"]):
         fail("角色對照檔要有 ADMIN_USER(本機管理帳號名稱)")
-    bad = {settings.get("WIFI_GROUP", "lab-wifi").lower(), settings.get("EVERYONE_GROUP", "Domain Users").lower()} - {""}
+    bad = {g.lower() for k, d in (("WIFI_GROUP", "lab-wifi"), ("EVERYONE_GROUP", "Domain Users")) for g in split_multi(settings.get(k, d))}
     for role, groups in roles.items():
         for g in groups:
             if g.lower() in bad:

@@ -38,14 +38,17 @@ live_sudo_files() {
 
 sudo_lines() {
     [ -r "$1" ] || { echo "錯誤:讀不到 $1" >&2; return 1; }
-    awk '{ sub(/[[:space:]]+$/, ""); sub(/^[[:space:]]+/, "") }
-         /^$/ || /^Defaults/ { next }
+    awk '{ sub(/[[:space:]]+$/, "") }
+         /\\$/ { sub(/\\$/, ""); buf = buf $0 " "; next }
+         { $0 = buf $0; buf = ""; gsub(/[[:space:]]+/, " "); sub(/^ /, "") }
+         /^$/ { next }
          /^#/ && !/^#[0-9]/ && !/^#include/ { next }
          { print }' "$1"
 }
 
 collect() {
     local addr="${1:-}" f l rel k v out
+    addr="${addr%%\%*}"
     [[ "$addr" =~ ^[0-9A-Fa-f.:]+$ ]] || addr=""
     [ -r "$PASSWD" ] && [ -r "$GROUP" ] || die "讀不到 passwd 或 group"
     echo "ACCESS:begin"
@@ -75,6 +78,10 @@ collect() {
                 [[ "$l" =~ ^[@#]includedir[[:space:]]+/etc/sudoers\.d$ ]] || echo "sudo_include=${rel}|${l}"
                 continue
             fi
+            if [[ "$l" == Defaults* ]]; then
+                [[ "$l" != *'!authenticate'* ]] || echo "nopasswd=${rel}|${l}"
+                continue
+            fi
             [[ "$l" != *NOPASSWD* ]] || echo "nopasswd=${rel}|${l}"
             if [ "$f" = "$SUDOERS_FILE" ]; then echo "ldap_sudo=${l}"; continue; fi
             if [ "$f" = "$SUDOERS" ] && [[ "$l" =~ ^(root|%sudo|%admin)[[:space:]] ]]; then continue; fi
@@ -85,6 +92,7 @@ collect() {
              ($4 in g) { print "sudo_member=" $1 }' "$GROUP" "$PASSWD" | sort -u
     awk -F: '($3>=1000 && $3!=65534) || ($3==0 && $1!="root") { print "local=" $1 "|" $3 "|" $7 }' "$PASSWD" \
         | grep -vE '\|(/usr)?/s?bin/(nologin|false|sync|halt|shutdown)$' || true
+    awk -F: '{ print "loginable=" $1 "|" $7 }' "$PASSWD" | grep -vE '\|(/usr)?/s?bin/(nologin|false|sync|halt|shutdown)$|\|$' | sed 's/|.*//' || true
     if [ -n "$addr" ] && out="$(sshd -T -C "user=access-sync-probe,host=${addr},addr=${addr}" 2>/dev/null)"; then
         echo "sshd_ok=1"
         while read -r k v; do
@@ -159,7 +167,6 @@ apply() {
     if [ "$set_allow" = 1 ]; then
         [ "$(domain_count)" = 1 ] || die "sssd 有 $(domain_count) 個 domain,不修改"
         [ "$(sssd_get access_provider)" = simple ] || die "access_provider 不是 simple,不修改"
-        [ -n "$(sssd_get simple_allow_groups)" ] || die "$SSSD_CONF 沒有 simple_allow_groups,不修改"
     fi
     backup_files "$DIR"
     write_restore "$DIR" "$stamp" "$set_allow"
@@ -174,11 +181,20 @@ apply() {
     if [ "$set_allow" = 1 ]; then
         tmp="$(mktemp "${SSSD_CONF}.XXXXXX")"; TMPS+=("$tmp")
         cp -a "$SSSD_CONF" "$tmp"
-        awk -v v="$allow" '
-            /^[[:space:]]*\[/ { d = ($0 ~ /^[[:space:]]*\[domain\//) }
-            d && /^[[:space:]]*simple_allow_groups[[:space:]]*=/ { print "simple_allow_groups = " v; next }
-            { print }
-        ' "$SSSD_CONF" > "$tmp"
+        if [ -n "$(grep -E '^[[:space:]]*simple_allow_groups[[:space:]]*=' "$SSSD_CONF" || true)" ]; then
+            awk -v v="$allow" '
+                /^[[:space:]]*\[/ { d = ($0 ~ /^[[:space:]]*\[domain\//) }
+                d && /^[[:space:]]*simple_allow_groups[[:space:]]*=/ { if (!done) print "simple_allow_groups = " v; done = 1; next }
+                { print }
+            ' "$SSSD_CONF" > "$tmp"
+        else
+            awk -v v="$allow" '
+                /^[[:space:]]*\[/ { d = ($0 ~ /^[[:space:]]*\[domain\//) }
+                { print }
+                d && !done && /^[[:space:]]*access_provider[[:space:]]*=/ { print "simple_allow_groups = " v; done = 1 }
+            ' "$SSSD_CONF" > "$tmp"
+        fi
+        grep -qx "simple_allow_groups = ${allow}" "$tmp" || die "無法在 $SSSD_CONF 寫入 simple_allow_groups"
         new="$(config_issues "$tmp" "$SSSD_CONF")"
         [ -z "$new" ] || die "sssctl config-check 在修改後多出問題:${new}"
         MOD=1
@@ -209,6 +225,10 @@ apply() {
         sss_cache -E 2>/dev/null || true
         systemctl is-active --quiet sssd || die "sssd 沒有在執行"
     fi
+    IFS=',' read -ra _g <<< "${allow},${sudo_g}"
+    for g in "${_g[@]}"; do
+        [ -z "$g" ] || getent group "$g" >/dev/null || die "修改後查不到群組 ${g}(NSS/sssd 解析不到)"
+    done
     trap - EXIT
     logger -p auth.notice -t onboard-access "access-sync: $(hostname)${msg}(備份 ${DIR})" || echo "警告:logger 失敗,這次修改沒有送 syslog" >&2
     echo "applied=1"

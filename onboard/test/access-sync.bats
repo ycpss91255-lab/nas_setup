@@ -7,7 +7,7 @@ FX=/repo/onboard/test/access
 
 setup() {
     common_setup
-    for c in systemctl sss_cache logger; do stub "$c"; done
+    for c in systemctl sss_cache logger getent; do stub "$c"; done
     cat > "$T/bin/sssctl" <<EOF
 #!/bin/bash
 echo "sssctl \$*" >> "$T/log/calls"
