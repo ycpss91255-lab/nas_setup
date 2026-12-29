@@ -43,9 +43,16 @@ while [ $# -gt 0 ]; do
     esac
 done
 if [ -n "$rev" ]; then
-    awk -v ip="$rev" '$1==ip{for(i=2;i<=NF;i++) print $i"."}' "$T/nas/lab.hosts"
+    out="$(awk -v ip="$rev" '$1==ip{for(i=2;i<=NF;i++) if($i !~ /^#/) print $i"."}' "$T/nas/lab.hosts")"
 else
-    awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts"
+    out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts")"
+fi
+if [[ " $* " == *" +short "* ]]; then
+    [ -z "$out" ] || echo "$out"
+elif [ -n "$out" ]; then
+    echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+else
+    echo ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1"
 fi
 EOF
     cat > "$T/bin/ping" <<'EOF'
@@ -60,7 +67,11 @@ args="$*"
 case "$args" in
     "-4 route get "*)
         a="${args#-4 route get }"
-        if [ -f "$T/offnet" ]; then echo "$a via 198.51.100.1 dev wlan0 src 198.51.100.9 uid 1000"; else echo "$a dev lab0 src 192.0.2.163 uid 1000"; fi ;;
+        if [ -f "$T/offnet" ]; then echo "$a via 198.51.100.1 dev wlan0 src 198.51.100.9 uid 1000"
+        elif [ -f "$T/tunnel" ]; then echo "$a dev tun9 table 52 src 100.64.0.5 uid 1000"
+        else echo "$a dev lab0 src 192.0.2.163 uid 1000"; fi ;;
+    "-o link show dev lab0") echo "3: lab0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq state UP mode DEFAULT group default qlen 1000\    link/ether 02:aa:00:00:00:99 brd ff:ff:ff:ff:ff:ff" ;;
+    "-o link show dev tun9") echo "9: tun9: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1280 qdisc fq state UNKNOWN mode DEFAULT group default qlen 500\    link/none" ;;
     "neigh show "*)
         a="${args#neigh show }"
         if grep -qx "$a" "$T/up"; then echo "$a dev lab0 lladdr 02:aa:00:00:00:01 REACHABLE"; else echo "$a dev lab0 FAILED"; fi ;;
@@ -70,6 +81,7 @@ EOF
     cat > "$T/bin/getent" <<'EOF'
 #!/bin/bash
 [ "$1" = hosts ] || exit 2
+[ -f "$T/nogetent" ] && exit 2
 awk -v n="$2" '{for(i=2;i<=NF;i++) if($i==n){print $1" "n; found=1}} END{exit found?0:2}' "$T/home/hosts.d/02-lab.hosts"
 EOF
     cat > "$T/bin/ps" <<'EOF'
@@ -470,4 +482,152 @@ while True:
     run ah add box-02 02:00:00:00:00:01 --dry-run
     [ "$status" -ne 0 ]
     [[ "$output" == *"DNS_HOSTS"* ]]
+}
+
+@test "add-host:上次 DHCP 沒產生 host 區塊，重跑要報錯不能說完成" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    python3 - "$T/nas/dhcpd_eth0.conf" <<'PY'
+import sys
+p = sys.argv[1]
+l = open(p).read().splitlines()
+i = l.index("host 192.0.2.47 {")
+del l[i:i + 5]
+open(p, "w").write("\n".join(l) + "\n")
+PY
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"host 區塊"* ]]
+}
+
+@test "add-host:四個地方都寫了但驗證沒過，重跑也要報錯" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    touch "$T/nogetent"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"getent"* ]]
+}
+
+@test "add-host:remove 拒絕移除 NAS、閘道這類基礎設施" {
+    before="$(snapshot)"
+    run ah remove nas
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"基礎設施"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:remove 不接受 --ip" {
+    run ah remove box-01 --ip 192.0.2.45
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--ip"* ]]
+}
+
+@test "add-host:另一個 add-host 正在執行時，讀設定前就停" {
+    ( exec 9>"$T/backup/.lock"; flock 9; sleep 3 ) &
+    sleep 0.5
+    : > "$T/log/calls"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"正在執行"* ]]
+    ! grep -q 'nm_dhcpd' "$T/log/calls"
+    wait
+}
+
+@test "add-host:NAS 立刻回錯誤時馬上停，不送出其他設定" {
+    export FAKE_QTS_COMBO='[{"data":"","err_code":"-2","desc":{},"status_code":"200"}]'
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"-2"* ]]
+    ! grep -q 'box-02' "$T/nas/lab.hosts"
+    ! grep -q '^asd' "$T/log/qts"
+}
+
+@test "add-host:NAS 還在處理時會等它做完" {
+    export FAKE_QTS_ASD_PENDING=2
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^asd' "$T/log/qts")" -eq 3 ]
+}
+
+@test "add-host:經 VPN 這類沒有 ARP 的介面連到實驗室時停下" {
+    touch "$T/tunnel"
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"網段"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:ssh 區塊中間有空行時 remove 不能把設定接到別台" {
+    python3 - "$T/home/.ssh/config.d/02-lab.conf" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read().replace("Host box-01\n    HostKeyAlias ip.lab.box-01\n", "Host box-01\n    HostKeyAlias ip.lab.box-01\n\n    Port 2222\n")
+open(p, "w").write(t)
+PY
+    before="$(snapshot)"
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"其他設定"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:共用 Host 行只剩萬用字元後還能再新增" {
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Host node-0?' "$T/home/.ssh/config.d/02-lab.conf"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Host node-0? box-02' "$T/home/.ssh/config.d/02-lab.conf"
+}
+
+@test "add-host:沿用 hosts 裡的 IP 時，那個 IP 有別的裝置在用就停" {
+    printf '192.0.2.60\tip.lab.box-03\n' >> "$T/home/hosts.d/02-lab.hosts"
+    printf '192.0.2.60\n' > "$T/up"
+    before="$(snapshot)"
+    run ah add box-03 02:00:00:00:00:03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"192.0.2.60"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:DNS 那行有行尾註解，重跑不會重複加" {
+    sed -i 's/^192.0.2.45     box-01.lab.example$/192.0.2.45     box-01.lab.example # gpu/' "$T/nas/lab.hosts"
+    before="$(snapshot)"
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有變更"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:設定檔的 SYSLOG_HOST 或 POOLS 範圍不對就停" {
+    sed -i 's/^SYSLOG_HOST=.*/SYSLOG_HOST=-oProxyCommand/' "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SYSLOG_HOST"* ]]
+    sed -i 's/^SYSLOG_HOST=.*/SYSLOG_HOST=/; s/^POOLS=.*/POOLS=*=200-300/' "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"POOLS"* ]]
+}
+
+@test "add-host:POOLS 的數字有前導零也照十進位算" {
+    sed -i 's/^POOLS=.*/POOLS=*=045-139/' "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"192.0.2.47"* ]]
 }

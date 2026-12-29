@@ -82,6 +82,17 @@ def combo(body):
     print("4242")
 
 
+def asd():
+    pend = int(os.environ.get("FAKE_QTS_ASD_PENDING", "0"))
+    cnt_file = os.path.join(T, "log", "asd-count")
+    n = int(open(cnt_file).read()) if os.path.exists(cnt_file) else 0
+    open(cnt_file, "w").write(str(n + 1))
+    if n < pend:
+        print("0")
+        return
+    print(os.environ.get("FAKE_QTS_ASD", '[{"err_code": "0", "data": ""}]'))
+
+
 def main():
     args = sys.argv[1:]
     url, data, method = "", "", "GET"
@@ -97,7 +108,20 @@ def main():
             method = args[i + 1]
             i += 2
             continue
-        if a in ("--max-time", "-H", "-o", "-w"):
+        if a in ("-K", "--config"):
+            cfg = sys.stdin.read() if args[i + 1] == "-" else open(args[i + 1]).read()
+            for line in cfg.splitlines():
+                m = re.match(r'^\s*([a-z-]+)\s*=\s*"(.*)"\s*$', line)
+                if not m:
+                    continue
+                if m.group(1) == "url":
+                    url = m.group(2)
+                elif m.group(1) in ("data-binary", "data"):
+                    data = m.group(2)
+                    method = "POST" if method == "GET" else method
+            i += 2
+            continue
+        if a in ("--max-time", "-H", "-o", "-w", "--cacert", "--pinnedpubkey"):
             i += 2
             continue
         if a.startswith("http"):
@@ -126,11 +150,15 @@ def main():
         if "sid=sid0001" not in path:
             print("auth error")
             return
+        if os.environ.get("FAKE_QTS_COMBO"):
+            log("combo-error")
+            print(os.environ["FAKE_QTS_COMBO"])
+            return
         combo(data)
         return
     if path.startswith("/netmgr/api.fcgi/api/asd"):
         log("asd")
-        print(os.environ.get("FAKE_QTS_ASD", '[{"err_code": "0", "data": ""}]'))
+        asd()
         return
     log("unknown %s %s" % (method, path))
     sys.exit(22)
