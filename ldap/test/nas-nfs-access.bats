@@ -45,6 +45,7 @@ case "\$url" in
     *authLogin.cgi*)
         [ "\${body#@}" = "\$body" ] || body="\$(cat "\${body#@}")"
         printf '%s\n' "\$body" > "\$N/login-body"
+        if [ -e "\$N/need2sv" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed><need_2sv><![CDATA[1]]></need_2sv><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>'; exit 0; fi
         if [ -e "\$N/badlogin" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>'; exit 0; fi
         adm=0; [ -e "\$N/admin" ] && adm=1
         echo "<QDocRoot><authPassed><![CDATA[1]]></authPassed><authSid><![CDATA[sid123]]></authSid><isAdmin><![CDATA[\$adm]]></isAdmin></QDocRoot>" ;;
@@ -178,6 +179,15 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     : > "$T/nas/badlogin"
     run_s add --ip 192.0.2.25
     [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:帳號開了兩步驟驗證時說明原因並停止" {
+    : > "$T/nas/need2sv"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"兩步驟驗證"* ]]
     [ ! -e "$T/nas/sets" ]
 }
 
