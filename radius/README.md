@@ -401,6 +401,13 @@ SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，
 
 ### 產生和發佈(管理員)
 
+以下指令都在這個 repo 的資料夾裡執行。每次開始前先更新到最新版:
+
+```sh
+cd <repo 的資料夾>
+git switch main && git pull
+```
+
 1. 第一次用：建立自己電腦上的設定檔(不要放進 repo):
 
    ```sh
@@ -409,20 +416,20 @@ SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，
    chmod 600 ~/.config/lab-wifi/kit.conf
    ```
 
-   用文字編輯器打開 `~/.config/lab-wifi/kit.conf`,把 `YOUR_…` 換成實際的值:
+   用文字編輯器打開 `~/.config/lab-wifi/kit.conf`,把 `YOUR_…` 換成實際的值，用不到的 `PUBLISH` 行可以刪掉:
 
    | 欄位 | 填什麼 |
    |---|---|
    | `SSID` | Wi-Fi 名稱 |
    | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
-   | `CA_SHA256` | CA 的 SHA-256 指紋(`openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,冒號可留可不留) |
-   | `GUIDE` | 這個 repo 的 `radius/CONNECT.md`;會產生填好 Wi-Fi 名稱的 `連線說明.md` |
-   | `OUT` | 成品放哪個資料夾 |
-   | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `ssh 主機名稱:/share/…` |
+   | `CA_SHA256` | CA 的 SHA-256 指紋。執行 `openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,把 `=` 後面那段貼上(整行貼也可以) |
+   | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/CONNECT.md`,產生填好 Wi-Fi 名稱的 `連線說明.md` |
+   | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
+   | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(桌面、隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
 
    - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起。
    - 不要加引號。只有 `#` 開頭的整行算註解。
-   - 設定檔裡沒有密碼。發佈到 NAS 時,ssh 會照平常的方式登入。
+   - 設定檔裡沒有密碼。發佈到 NAS 時,ssh 會照平常的方式登入，會連兩次(先檢查、再複製);用密碼登入的話會問兩次。
 
 2. 產生成品:
 
@@ -431,7 +438,7 @@ SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，
    ```
 
    - 指紋不符、`CONNECT.md` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
-   - `CONNECT.md` 改版後如果有沒填到的地方(還有 `YOUR_SSID` 之類的字樣),也會停止。這時要更新 `client/fill-guide.py`。
+   - `CONNECT.md` 改版後，找不到要替換的段落、或還有 `YOUR_SSID` 之類沒填到的字樣，也會停止。這時要更新 `client/fill-guide.py`。
 
 3. 插上隨身碟，確認 NAS 連得到，然後發佈:
 
@@ -440,11 +447,17 @@ SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，
    ```
 
    - 先核對成品的 `SHA256SUMS`,目的地全部存在、可以寫入才開始複製。
-   - 每個目的地都會複製 `SHA256SUMS` 列的檔案和 `SHA256SUMS` 本身。內容不同的舊檔先改名成 `<檔名>.bak-<時間>`;其他檔案不動。
-   - 複製完在目的地再核對一次，隨身碟會 `sync`。看到「核對完成」才拔隨身碟。
+   - 每個目的地都會更新 `SHA256SUMS` 列的檔案和 `SHA256SUMS` 本身。
+     - 內容相同的檔案不動。
+     - 內容不同的舊檔先複製一份 `<檔名>.bak-<時間>`(`SHA256SUMS` 不備份),再換成新的。
+     - 不在 `SHA256SUMS` 裡的檔案(以前的 `.bak-*` 等)不動。
+   - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
+   - 換了 SSID 的話，舊的 `<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
 
 - 換 CA、換 SSID、改了範本或 `CONNECT.md`,都要重新產生再發佈。
-- 不用設定檔也可以直接給參數，例如 `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide radius/CONNECT.md`、`bash radius/client/publish-kit.sh <成品資料夾> <目的地>...`。有參數時參數優先，其他值照樣從設定檔讀。
+- 不用設定檔也可以直接給參數:
+  - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:有給的參數優先，沒給的照樣從設定檔讀。
+  - `bash radius/client/publish-kit.sh <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔。
 
 產生的檔案:
 
