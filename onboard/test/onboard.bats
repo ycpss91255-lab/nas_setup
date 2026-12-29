@@ -6,7 +6,7 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
@@ -41,7 +41,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:參數照設定檔與類別帶入" {
@@ -52,8 +52,25 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep -q '^onboard/time-sync.sh here --server 192.0.2.10' "$T/log/steps"
     grep -q '^ldap/install-sssd-ldap.sh install --nas reader@192.0.2.10 --domain example.org --allow-groups grp-a,grp-b --sudo-groups grp-a' "$T/log/steps"
     grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared share:nas-share' "$T/log/steps"
+    grep -q '^ldap/install-home-perms.sh install --admin-group grp-a --yes' "$T/log/steps"
     grep -q '^ldap/install-docker-access.sh install --yes' "$T/log/steps"
     grep -q '^syslog/install-syslog.sh here --nas 192.0.2.10 --timezone Asia/Taipei --yes' "$T/log/steps"
+}
+
+@test "onboard:--help 的步驟清單和實際步驟一致" {
+    run bash /repo/onboard/onboard.sh --help
+    grep -q '^步驟:.* ldap homes folders ' <<< "$output"
+}
+
+@test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
+    printf 'CLASS_multi_ALLOW=grp-a,grp-b\nCLASS_multi_SUDO=grp-b , grp-a\nCLASS_nosudo_ALLOW=grp-a\nCLASS_nosudo_SUDO=none\n' >> "$T/onboard.conf"
+    run h --class multi
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-home-perms.sh install --admin-group grp-b --yes' "$T/log/steps"
+    : > "$T/log/steps"
+    run h --class nosudo
+    [ "$status" -eq 0 ]
+    ! grep -q '^ldap/install-home-perms.sh' "$T/log/steps"
 }
 
 @test "onboard here:某一步失敗就停下並說明怎麼接著做" {
@@ -68,7 +85,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 @test "onboard here:--skip 與 --from" {
     run h --class cluster --from ldap --skip syslog,docker
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:不認得的步驟或類別時停止,不執行任何步驟" {
@@ -490,7 +507,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --merge-to-ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
     grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
     grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
 }
