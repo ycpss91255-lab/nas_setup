@@ -7,8 +7,11 @@
 - [行為](#行為)
 - [第一次設定](#第一次設定)
 - [部署到 NAS](#部署到-nas)
-- [排程](#排程)
+  - [準備](#準備)
+  - [部署與檢查](#部署與檢查)
 - [還原](#還原)
+  - [NAS 還在](#nas-還在)
+  - [NAS 壞掉](#nas-壞掉)
 - [測試](#測試)
 
 ## 行為
@@ -39,42 +42,84 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 
 ## 部署到 NAS
 
-腳本由 root 的 cron 執行，所以腳本和所在的資料夾(`/share/nas-backup/scripts/`)都只能讓 root 寫入：擁有者 `root:administrators`,資料夾與腳本 `755`,不要有給其他帳號寫入權限的 ACL。否則能寫入的帳號替換腳本後，下次 cron 就以 root 執行。
+`nas-backup-to-usb.sh` 和 `ldap/fix-homes.sh` 都由 NAS 的 root cron 執行，用 `nas-root-cron.sh` 部署、檢查。
 
-NAS 的管理帳號沒有 root 權限，部署用 Container Station 的 docker(`/share/<系統磁碟區>/.qpkg/container-station/bin/docker`)跑一次性容器(容器內是 root),只掛需要的路徑。映像檔用 NAS 上已有的(下例 `python:3.13-alpine`),`--network none` 不需要下載:
+- 腳本和所在的資料夾(`/share/nas-backup/scripts/`)只能讓 root 寫入：擁有者 root、`755`、沒有給其他帳號寫入的 ACL。否則能寫入的帳號替換腳本後，下次 cron 就以 root 執行。
+- NAS 的管理帳號沒有 root 權限。`nas-root-cron.sh` 用 Container Station 的 docker 跑一次性容器(容器內是 root,`--rm --network none`,只掛需要的路徑),映像檔用 NAS 上已有的 `python:3.13-alpine`(設定檔的 `IMAGE` 可改),不需要下載。
+- docker 路徑從 `getcfg container-station Install_Path` 找，找不到時用 `--docker` 或設定檔的 `DOCKER` 指定。
+
+### 準備
+
+1. 把 repo 複製到 NAS 管理帳號的家目錄(例如在自己的電腦 `scp -r nas_setup <管理帳號>@<NAS>:`),再 ssh 到 NAS。
+2. 建設定檔(不進 git):
+
+   ```sh
+   cd nas_setup/backup
+   cp nas-root-cron.env.example nas-root-cron.env
+   chmod 600 nas-root-cron.env
+   vi nas-root-cron.env
+   ```
+
+   | 設定 | 說明 |
+   |---|---|
+   | `SYSLOG_HOST` | NAS 的區網 IP(QNAP 會丟掉本機 `logger` 的紀錄，要用 TCP 送到區網 IP) |
+   | `FIX_HOMES_GID` | 網域使用者主要群組的 gid(沒填就不管 fix-homes) |
+   | `FIX_HOMES_SKIP` | 要跳過的本機帳號，空白分隔 |
+   | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
+   | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
+
+   值只能有英數字與 `. _ / : -`,其他字元(空白、引號、`%`、換行)會被拒絕，避免寫進 root crontab 的內容被改變意思。
+
+### 部署與檢查
 
 ```sh
-cp nas-backup-to-usb.sh /share/homes/<管理帳號>/nas-backup-to-usb.sh.new
-docker run --rm --network none \
-  -v /share/<nas-backup 實際路徑>/scripts:/s \
-  -v /share/homes/<管理帳號>/nas-backup-to-usb.sh.new:/new.sh:ro \
-  python:3.13-alpine sh -euc 'b=/s/nas-backup-to-usb.sh.bak-$(date +%Y%m%d); cp -p /s/nas-backup-to-usb.sh "$b" && chmod 600 "$b" || true
-    cp /new.sh /s/.new.tmp && chown 0:0 /s/.new.tmp && chmod 755 /s/.new.tmp && mv -f /s/.new.tmp /s/nas-backup-to-usb.sh
-    chown 0:0 /s && chmod 755 /s && ls -ln /s'
-rm /share/homes/<管理帳號>/nas-backup-to-usb.sh.new
+bash nas-root-cron.sh status
+bash nas-root-cron.sh deploy all
+bash nas-root-cron.sh status
 ```
 
-- `/share/nas-backup` 是符號連結，掛載時用 `readlink -f` 取得實際路徑。
-- 部署後在 NAS 上用 `getfacl` 確認資料夾和腳本沒有多出來的 `user:`、`group:` 寫入權限。
-
-## 排程
-
-NAS 的 crontab(`/etc/config/crontab`)要 root 權限才能修改(同樣用一次性容器掛 `/etc/config/crontab` 與 `/tmp/cron/crontabs`),權限保持 `644`、擁有者 root:
-
-```sh
-30 2 * * * /bin/bash /share/nas-backup/scripts/nas-backup-to-usb.sh --dest <USB 共用資料夾路徑>/nas-backup --syslog-host <NAS 區網 IP> >/dev/null 2>&1
-```
-
-改完把 `/etc/config/crontab` 複製到 `/tmp/cron/crontabs/admin`,再 `echo admin >> /tmp/cron/crontabs/cron.update` 讓 crond 重新載入(有 root shell 時用 `crontab /etc/config/crontab`)。
+- `deploy`:把 repo 裡的腳本複製到 `scripts/`(root、`755`、最小 ACL),排程設成剛好一行(已有就原地取代，其他行原樣保留),同步到 crond 用的 spool 並通知重新載入，最後收緊 crontab 與 `scripts/` 的權限。內容沒變就不改，可以重跑。也可以只部署一項:`deploy fix-homes`、`deploy usb-backup`。
+- 修改前的 crontab 與被取代的舊腳本存在 `/share/nas-backup/root-cron-backup/`(700 root)。
+- `status`(唯讀，有問題結束碼 1,印 `NG`):
+  - crontab 是 `644` root,和 spool 相同
+  - 每支腳本的排程剛好一行，而且和設定檔算出來的一樣
+  - 腳本和 repo 相同，只有 root 可寫(看擁有者、權限和 ACL)
+  - crond 在跑
+  - USB 最新的每日備份不超過 `USB_MAX_AGE_DAYS` 天、`600` root、sha256 相符
+- QNAP 安裝或移除套件時會改寫 crontab,之後跑一次 `status`。權限被改掉時跑 `fix-perms`,排程不見時重跑 `deploy all`。
+- 改 repo 裡的腳本後，重新複製 repo 到 NAS 再 `deploy`,`status` 才會通過。
 
 ## 還原
 
+USB 上的備份檔是 `600` root,一般帳號讀不到。
+
+### NAS 還在
+
 ```sh
-cd <USB>/nas-backup/daily
-sha256sum -c nas-backup-YYYYMMDD.tar.gz.enc.sha256
-mkdir /tmp/restore
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:<金鑰檔> -in nas-backup-YYYYMMDD.tar.gz.enc | tar xzf - -C /tmp/restore
+bash nas-root-cron.sh usb-verify
+bash nas-root-cron.sh usb-verify --date YYYYMMDD
+bash nas-root-cron.sh usb-restore --date YYYYMMDD --to /share/homes/<管理帳號>/restore-YYYYMMDD
+bash nas-root-cron.sh usb-restore-clean --to /share/homes/<管理帳號>/restore-YYYYMMDD
 ```
+
+- `usb-verify`:用 root 容器檢查 sha256,讀出密文交給 NAS 本機的 `openssl` 解密(金鑰 `USB_KEY` 要是管理帳號讀得到的),列出筆數。不寫任何檔案。沒給日期用最新一份。
+- `usb-restore`:先檢查 sha256,解密後在 root 容器裡解開到 `--to`(新建、`700`)。保留原本的數字擁有者。`--to` 不能已經存在，也不能在 `/share/nas-backup` 底下(否則當晚會被打包進備份)。
+- 還原出來的東西含私鑰等機密，看完要用 `usb-restore-clean` 刪掉(檔案屬於 root,管理帳號自己刪不掉)。
+- 要放回原位時，用一次性容器把需要的檔案複製回去，不要整包覆蓋。tar 沒有保存 ACL,放回後重跑 `deploy all` 或 `fix-perms`,其他資料夾的權限照原本的說明重設。
+
+### NAS 壞掉
+
+在任何一台 Linux 上，用離線保存的金鑰與 root 權限:
+
+```sh
+cd <USB 掛載點>/nas-backup/daily
+sha256sum -c nas-backup-YYYYMMDD.tar.gz.enc.sha256
+sudo install -d -m 700 /root/restore-YYYYMMDD
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:<金鑰檔> -in nas-backup-YYYYMMDD.tar.gz.enc | sudo tar xzf - --numeric-owner -C /root/restore-YYYYMMDD
+```
+
+- `sha256sum` 和 `openssl` 也要 root 才讀得到檔案時，前面加 `sudo`。
+- 金鑰檔用完刪掉或放回離線處，還原出來的資料夾用完也要刪。
 
 ## 測試
 
@@ -89,5 +134,6 @@ bash backup/test/run.sh
 - 失敗的情況
 - `--init-key`
 - syslog 用 TCP 送出、連不上時照常備份
+- `nas-root-cron.sh`:部署、重跑不變、拒絕不安全的值、`status` 找出各種問題、`usb-verify`、`usb-restore`(用假的 docker 在容器裡模擬)
 
 跑完會刪掉測試用的映像檔。
