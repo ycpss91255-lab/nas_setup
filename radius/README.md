@@ -361,7 +361,7 @@ bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expe
 |---|---|---|
 | `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
-| `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時輸入帳號密碼 |
+| `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
 | `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
 | `SHA256SUMS` | 管理員 | 複製後用 `sha256sum -c SHA256SUMS` 確認 |
 
@@ -391,11 +391,12 @@ bash wifi-setup-linux.sh --remove
   - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
   - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
   - 讀回用 `nmcli -s -t -f 802-1x.password`。`nmcli -g` 會在 `:` 和 `\` 前面加 `\`,含這些字元的密碼會比對不到。
-  - 存密碼途中被中斷(Ctrl+C),暫存資料夾也會刪掉。
+  - 存密碼途中被中斷(Ctrl+C),剛建的連線和暫存資料夾都會刪掉。
+  - 重跑時先刪舊連線再建新的。新的存不進密碼時，舊的也已經刪了，要重跑或改用 `--ask-every-time`。
   - nmcli 會去掉密碼前後的空白，所以前後有空白的密碼會被擋下，改用 `--ask-every-time`。
 - 沒有桌面環境(沒有金鑰圈)的電腦，用 `--ask-every-time`。
 - 建立的連線 UUID 記在 `~/.local/share/lab-wifi/<連線名稱>.uuid`。
-  - 重跑或 `--remove` 時，只動這個腳本建立的連線。
+  - 重跑或 `--remove` 時，只動這個腳本建立的連線。`--remove` 照紀錄的 UUID 刪，連線在桌面改過名稱也刪得到。
   - 已經有同名、但不是這個腳本建立的連線時(例如以前從右上角 Wi-Fi 清單點過),腳本會停下來，並提示用 `nmcli connection delete` 刪掉再重跑。
   - NetworkManager 沒有回應時，腳本什麼都不改就停止。
   - 建立之後的存密碼、讀回、連線都用 UUID 指定這條連線，不會動到同名的其他連線。
@@ -409,7 +410,7 @@ bash wifi-setup-linux.sh --remove
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
 - 只支援 Windows 11,其他版本會停止。
 - 驗證方式:
-  - 網卡支援 WPA3-Enterprise(`netsh wlan show drivers` 有 `WPA3-Enterprise CCMP`):用 `WPA3ENT`。
+  - 網卡支援 WPA3-Enterprise(`netsh wlan show drivers` 有 `WPA3-Enterprise CCMP`,中文版是 `WPA3-企業`):用 `WPA3ENT`。中文版的字樣還沒在實機確認。
   - 其他情況用 `WPA2`,只能連 2.4G 和 5G。比對不到 `netsh` 的輸出時，也是用 `WPA2`。
   - 用 `WPA3ENT` 加入失敗時(較舊的網卡或驅動程式),自動改用 `WPA2`。
   - 原本已有同名的 Wi-Fi 設定時，先匯出備份;全部加入失敗就把原本的設定放回去。
