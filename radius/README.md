@@ -34,6 +34,7 @@
 - [實測結果](#實測結果)
 - [還原(不用了)](#還原不用了)
 - [用戶端一鍵設定檔](#用戶端一鍵設定檔)
+  - [產生和發佈(管理員)](#產生和發佈管理員)
 - [檔案說明](#檔案說明)
 
 ## 為什麼不用 NAS 內建的 RADIUS
@@ -396,14 +397,54 @@ CONNECT.md 各系統步驟的參考:
 
 每個系統各有一個檔案，使用者不用自己填 EAP 欄位，執行或安裝後只要輸入自己的 LDAP 帳號密碼。
 
-SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，產生的檔案只放 NAS 共用資料夾和隨身碟:
+SSID 和 CA 不放進這個 repo。管理員用產生器把它們填進範本，產生的檔案只放 NAS 共用資料夾和隨身碟。
 
-```sh
-bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <CA 的 SHA-256 指紋>
-```
+### 產生和發佈(管理員)
 
-- 指紋和 `--expect-sha256` 不符時，不會產生任何檔案。
-- 換 CA、換 SSID 或改了範本，都要重新產生再發出去。
+1. 第一次用：建立自己電腦上的設定檔(不要放進 repo):
+
+   ```sh
+   mkdir -p ~/.config/lab-wifi
+   cp radius/client/kit.conf.example ~/.config/lab-wifi/kit.conf
+   chmod 600 ~/.config/lab-wifi/kit.conf
+   ```
+
+   用文字編輯器打開 `~/.config/lab-wifi/kit.conf`,把 `YOUR_…` 換成實際的值:
+
+   | 欄位 | 填什麼 |
+   |---|---|
+   | `SSID` | Wi-Fi 名稱 |
+   | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
+   | `CA_SHA256` | CA 的 SHA-256 指紋(`openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,冒號可留可不留) |
+   | `GUIDE` | 這個 repo 的 `radius/CONNECT.md`;會產生填好 Wi-Fi 名稱的 `連線說明.md` |
+   | `OUT` | 成品放哪個資料夾 |
+   | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `ssh 主機名稱:/share/…` |
+
+   - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起。
+   - 不要加引號。只有 `#` 開頭的整行算註解。
+   - 設定檔裡沒有密碼。發佈到 NAS 時,ssh 會照平常的方式登入。
+
+2. 產生成品:
+
+   ```sh
+   bash radius/client/build-kit.sh
+   ```
+
+   - 指紋不符、`CONNECT.md` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
+   - `CONNECT.md` 改版後如果有沒填到的地方(還有 `YOUR_SSID` 之類的字樣),也會停止。這時要更新 `client/fill-guide.py`。
+
+3. 插上隨身碟，確認 NAS 連得到，然後發佈:
+
+   ```sh
+   bash radius/client/publish-kit.sh
+   ```
+
+   - 先核對成品的 `SHA256SUMS`,目的地全部存在、可以寫入才開始複製。
+   - 每個目的地都會複製 `SHA256SUMS` 列的檔案和 `SHA256SUMS` 本身。內容不同的舊檔先改名成 `<檔名>.bak-<時間>`;其他檔案不動。
+   - 複製完在目的地再核對一次，隨身碟會 `sync`。看到「核對完成」才拔隨身碟。
+
+- 換 CA、換 SSID、改了範本或 `CONNECT.md`,都要重新產生再發佈。
+- 不用設定檔也可以直接給參數，例如 `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide radius/CONNECT.md`、`bash radius/client/publish-kit.sh <成品資料夾> <目的地>...`。有參數時參數優先，其他值照樣從設定檔讀。
 
 產生的檔案:
 
@@ -413,7 +454,8 @@ bash client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expe
 | `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
 | `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
 | `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
-| `SHA256SUMS` | 管理員 | 複製後用 `sha256sum -c SHA256SUMS` 確認 |
+| `連線說明.md` | 所有人 | `CONNECT.md` 填好 Wi-Fi 名稱的副本，和 `wifi-ca.pem` 放在同一個資料夾 |
+| `SHA256SUMS` | 管理員 | 發佈時用來核對;自己複製的話用 `sha256sum -c SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
@@ -480,7 +522,7 @@ bash wifi-setup-linux.sh --remove
 
 測試只用測試用的 CA 和假的 SSID:
 
-- `test/run.sh radius/client/test/*.bats`:測產生器、Linux 腳本(用假的 `nmcli`)、描述檔內容。
+- `test/run.sh radius/client/test/*.bats`:測產生器、說明副本、設定檔、發佈(用假的 `ssh`)、Linux 腳本(用假的 `nmcli`)、描述檔內容。
 - `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML、CA 指紋、只在 Windows 11 執行。rootless docker 也能跑。
 - Windows 和 Apple 還沒在真的裝置上測過。
 
@@ -506,6 +548,9 @@ bash wifi-setup-linux.sh --remove
 | `client/build-kit.sh` | 產生用戶端一鍵設定檔(把 SSID 和 CA 填進範本) |
 | `client/templates/` | Linux、Windows 腳本範本 |
 | `client/make-mobileconfig.py` | 產生 Apple 描述檔 |
+| `client/fill-guide.py` | 產生填好 Wi-Fi 名稱的連線說明副本 |
+| `client/kit-conf.sh`、`client/kit.conf.example` | 讀設定檔、設定檔範例 |
+| `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(備份舊檔、核對 SHA-256) |
 | `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
 
 官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。
