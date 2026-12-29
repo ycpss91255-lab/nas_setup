@@ -581,7 +581,10 @@ u="${PAM_USER:-}"
 say() { logger -p authpriv.notice -t ldap-offline-key-check -- "$u: $*" 2>/dev/null || true; }
 deny() { say "$*,拒絕"; exit 1; }
 FILES=("$CONF")
-while IFS= read -r f; do FILES+=("$f"); done < <(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null | sort)
+if [ -e /etc/sssd/conf.d ]; then
+    snips="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null)" || deny "讀不到 /etc/sssd/conf.d"
+    while IFS= read -r f; do [ -z "$f" ] || FILES+=("$f"); done < <(sort <<< "$snips")
+fi
 ini() {
     awk -v sec="$1" -v key="$2" '
         FNR == 1 { s = "" }
@@ -616,22 +619,21 @@ trap 'exit 1' HUP INT TERM
 online() {
     local uri dn pw rq ca cd st base attr res e=() a
     uri="$(ini "$sec" ldap_uri)"
-    [ -n "$uri" ] || return 1
+    [ -n "$uri" ] || return 3
     base="$(ini "$sec" ldap_user_search_base)"; [ -n "$base" ] || base="$(ini "$sec" ldap_search_base)"
-    [ -n "$base" ] && [[ "$base" != *"?"* ]] || return 1
+    [ -n "$base" ] && [[ "$base" != *"?"* ]] || return 3
     attr="$(ini "$sec" ldap_user_name)"; [ -n "$attr" ] || attr=uid
     a=(-x -LLL -o nettimeout=5 -H "${uri//,/ }" -b "$base" "(${attr}=${u})" 1.1)
     st="$(ini "$sec" ldap_id_use_start_tls | tr '[:upper:]' '[:lower:]')"
     [ "$st" != true ] || a+=(-ZZ)
     dn="$(ini "$sec" ldap_default_bind_dn)"
-    if [ -n "$dn" ]; then
-        case "$(ini "$sec" ldap_default_authtok_type | tr '[:upper:]' '[:lower:]')" in ""|password) ;; *) return 1 ;; esac
-        pw="$(ini "$sec" ldap_default_authtok)"
-        [ -n "$pw" ] || return 1
-        pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 3
-        printf '%s' "$pw" > "$pwf" || return 3
-        a+=(-D "$dn" -y "$pwf")
-    fi
+    [ -n "$dn" ] || return 3
+    case "$(ini "$sec" ldap_default_authtok_type | tr '[:upper:]' '[:lower:]')" in ""|password) ;; *) return 3 ;; esac
+    pw="$(ini "$sec" ldap_default_authtok)"
+    [ -n "$pw" ] || return 3
+    pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 3
+    printf '%s' "$pw" > "$pwf" || return 3
+    a+=(-D "$dn" -y "$pwf")
     rq="$(ini "$sec" ldap_tls_reqcert)"; ca="$(ini "$sec" ldap_tls_cacert)"; cd="$(ini "$sec" ldap_tls_cacertdir)"
     e=("LDAPTLS_REQCERT=${rq:-hard}")
     [ -z "$ca" ] || e+=("LDAPTLS_CACERT=$ca")
@@ -651,7 +653,7 @@ case "$orc" in
     0) exit 0 ;;
     1) ;;
     2) deny "NAS 上已經沒有這個帳號" ;;
-    *) deny "查詢 NAS 時發生連線以外的錯誤" ;;
+    *) deny "查詢 NAS 的設定不完整，或發生連線以外的錯誤" ;;
 esac
 case "$(ini "$sec" cache_credentials | tr '[:upper:]' '[:lower:]')" in
     true) ;;
@@ -663,7 +665,7 @@ out="$(ldbsearch -H "$db" -b "cn=users,cn=${dom},cn=sysdb" "(name=${u}@${dom})" 
     || deny "連不到 NAS,也讀不到 sssd 快取"
 last="$(sed -n 's/^lastOnlineAuth: //p' <<< "$out" | head -n1)"
 [[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || deny "連不到 NAS,快取裡沒有在這台連得到 NAS 時用密碼登入的紀錄"
-now="$(date +%s)"
+now="$(date +%s)" || deny "取不到現在時間"
 [[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || deny "取不到現在時間"
 if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$now" ]; then
     deny "連不到 NAS,上次在這台連得到 NAS 時用密碼登入已超過 ${days} 天"
@@ -687,8 +689,15 @@ EOF
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable ldap-offline-key
     grep -Eq "^[[:space:]]*account[[:space:]]+required[[:space:]]+pam_exec\.so[[:space:]]+quiet[[:space:]]+${KEY_CHECK}([[:space:]]|$)" /etc/pam.d/common-account \
         || die "pam-auth-update 沒有加進 /etc/pam.d/common-account"
-    grep -Eq "^[[:space:]]*account[[:space:]].*pam_succeed_if\.so[[:space:]]+quiet[[:space:]]+service[[:space:]]+!=[[:space:]]+sshd" /etc/pam.d/common-account \
-        || die "/etc/pam.d/common-account 沒有先略過非 sshd 的服務;檢查是否手動改過,再執行 pam-auth-update"
+    awk -v chk="$KEY_CHECK" '
+        { l[NR] = $0 }
+        $1 == "account" && $0 ~ ("pam_exec\\.so[[:space:]]+quiet[[:space:]]+" chk) { n++; at = NR }
+        END {
+            if (n != 1) exit 1
+            if (l[at - 1] !~ /^[[:space:]]*account[[:space:]]+\[success=1 default=ignore\][[:space:]]+pam_succeed_if\.so[[:space:]]+quiet[[:space:]]+service[[:space:]]+!=[[:space:]]+sshd/) exit 1
+            if (l[at - 2] !~ /^[[:space:]]*account[[:space:]]+\[success=2 default=ignore\][[:space:]]+pam_localuser\.so/) exit 1
+        }' /etc/pam.d/common-account \
+        || die "/etc/pam.d/common-account 裡公鑰期限檢查的三行不完整或順序不對;檢查是否手動改過,再執行 pam-auth-update"
 }
 
 write_sudoers() {

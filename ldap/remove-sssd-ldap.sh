@@ -142,10 +142,11 @@ remove_here() {
     for f in "$SSSD_CONF".bak-sssd-ldap-*; do
         if is_managed "$f"; then rm -f "$f"; fi
     done
+    if is_managed "${SSSD_CONF}.new"; then rm -f "${SSSD_CONF}.new"; fi
     while IFS= read -r f; do rm -f "$f"; done < <(grep '^/etc/nsswitch\.conf\.bak-sssd-ldap-' "$STATE_FILE" 2>/dev/null)
     if [ "$keep" -eq 0 ]; then
         log "刪除 $SSSD_CONF 與 sssd 快取"
-        rm -f "$SSSD_CONF" "${SSSD_CONF}.new"
+        rm -f "$SSSD_CONF"
         for d in "${SSS_CACHE_DIRS[@]}"; do
             [ -d "$d" ] && find "$d" -mindepth 1 -maxdepth 1 -type f -delete
         done
