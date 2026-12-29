@@ -861,6 +861,77 @@ ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
     [[ "$output" == *"HELPER_DIR"* ]]
 }
 
+withlist() {
+    printf 'node-01 lab.node-01\nnode-02 lab.node-02\n' > "$T/hosts.list"
+    chmod 600 "$T/hosts.list"
+    echo "HOSTS_LIST=$T/hosts.list" >> "$T/add-host.conf"
+}
+
+@test "add-host:有 HOSTS_LIST 時 add 也加進主機清單，再跑一次不重複" {
+    withlist
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(tail -n1 "$T/hosts.list")" = "box-02 lab.box-02" ]
+    [ "$(stat -c %a "$T/hosts.list")" = 600 ]
+    find "$T/backup" -type f -name hosts.list | grep -q .
+    before="$(sha256sum < "$T/hosts.list")"
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有變更"* ]]
+    [ "$(sha256sum < "$T/hosts.list")" = "$before" ]
+    [ "$(grep -c '^box-02 ' "$T/hosts.list")" -eq 1 ]
+}
+
+@test "add-host:其他地方都有、只缺主機清單時只補清單" {
+    withlist
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"主機清單"* ]]
+    ! grep -q '^combo' "$T/log/qts" 2>/dev/null
+    grep -qx 'box-01 lab.box-01' "$T/hosts.list"
+}
+
+@test "add-host:remove 也從主機清單拿掉，其他行不動" {
+    withlist
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    run ah remove box-02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q box-02 "$T/hosts.list"
+    [ "$(cat "$T/hosts.list")" = "$(printf 'node-01 lab.node-01\nnode-02 lab.node-02')" ]
+}
+
+@test "add-host:主機清單裡同名但 ssh 目標不同就停，什麼都不改" {
+    withlist
+    echo 'box-02 other.box-02' >> "$T/hosts.list"
+    before="$(snapshot)$(sha256sum < "$T/hosts.list")"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"other.box-02"* ]]
+    [ "$(snapshot)$(sha256sum < "$T/hosts.list")" = "$before" ]
+}
+
+@test "add-host:--dry-run 列出主機清單的變更但不改" {
+    withlist
+    before="$(sha256sum < "$T/hosts.list")"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"主機清單"*"box-02 lab.box-02"* ]]
+    [ "$(sha256sum < "$T/hosts.list")" = "$before" ]
+}
+
+@test "add-host:HOSTS_LIST 指到不存在的檔案就停" {
+    echo "HOSTS_LIST=$T/missing.list" >> "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"missing.list"* ]]
+}
+
 @test "add-host:remove 不改沒有被這個工具管理的名稱所在的共用 Host 行" {
     c="$T/home/.ssh/config.d/02-lab.conf"
     printf '\nHost foo-01 other-x\n    User someone\n' >> "$c"
