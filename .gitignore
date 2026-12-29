@@ -20,3 +20,4 @@ jump/split-routing.conf
 monitor/zabbix/alert.env
 backup/nas-root-cron.env
 kit.conf
+/radius/test/.work.*/

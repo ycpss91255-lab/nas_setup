@@ -73,7 +73,8 @@ else
     done
 fi
 
-if docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+SECOPTS="$(docker info -f '{{.SecurityOptions}}')" || { echo "連不到 docker,無法產生憑證" >&2; exit 1; }
+if [[ "$SECOPTS" == *name=rootless* ]]; then
     RUN_AS=0:0
 else
     RUN_AS="$(id -u):$(id -g)"

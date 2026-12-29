@@ -37,8 +37,10 @@ if ! docker image inspect "$LOCK_IMAGE" >/dev/null 2>&1; then
     docker tag "${LOCK_IMAGE%:*}@$LOCK_DIGEST" "$LOCK_IMAGE"
     PULLED=1
 fi
-source ./lock-id.sh
-check "本機的 FreeRADIUS 映像檔和 images.lock 一致" "$(lock_expected_id "$LOCK_DIGEST" "$LOCK_ID")" "$(docker image inspect -f '{{.Id}}' "$LOCK_IMAGE")"
+source ../../tools/images-common.sh
+docker save "$LOCK_IMAGE" > "$WORK/image.tar"
+check "本機的 FreeRADIUS 映像檔和 images.lock 一致" "$LOCK_ID" "$(tar_image_id "$WORK/image.tar")"
+rm -f "$WORK/image.tar"
 mkdir -p "$WORK/client" "$WORK/other"
 cp -r ../conf "$WORK/conf"
 bash ../make-certs.sh --out "$WORK/certs" >/dev/null
@@ -49,6 +51,7 @@ check "換發沿用原本的伺服器名稱" yes "$([[ "$RENEWED" == *radius.wif
 mkdir "$WORK/conf/certs"
 cp "$WORK/certs/ca.pem" "$WORK/certs/server.pem" "$WORK/certs/server.key" "$WORK/conf/certs/"
 bash ../../ldap/make-ldap-ca.sh --out "$WORK/ldap-ca" --dns ldap >/dev/null
+check "憑證私鑰屬於執行者、權限 600" "$(id -u):$(id -g) 600 $(id -u):$(id -g) 600" "$(stat -c '%u:%g %a' "$WORK/certs/server.key" "$WORK/ldap-ca/server.key" 2>&1 | tr '\n' ' ' | sed 's/ $//')"
 bash ../../ldap/make-ldap-ca.sh --out "$WORK/ldap-other" --dns ldap >/dev/null
 mkdir "$WORK/ldap-certs"
 cp "$WORK/ldap-ca/server.pem" "$WORK/ldap-ca/server.key" "$WORK/ldap-certs/"

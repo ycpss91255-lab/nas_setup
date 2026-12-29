@@ -11,6 +11,7 @@ setup() {
     cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
 if [ "$1" = info ]; then
+    [ "$2 $3" = '-f {{.SecurityOptions}}' ] || { echo "unexpected info args: $*" >&2; exit 1; }
     [ "${FAKE_INFO_FAIL:-0}" = 1 ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
     [ "${FAKE_ROOTLESS:-0}" = 1 ] && echo '[name=seccomp,profile=builtin name=rootless name=cgroupns]' || echo '[name=seccomp,profile=builtin]'
     exit 0
