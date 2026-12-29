@@ -211,6 +211,7 @@ echo \$n > "$T/ssh.count"
 [ ! -f "$T/ssh.before.\$n" ] || sh "$T/ssh.before.\$n"
 cd "$T/nas" || exit 1
 if [ -f "$T/ssh.truncate.\$n" ]; then head -n 2 | sh -c "\$*"; exit \$?; fi
+if [ -f "$T/ssh.hang.\$n" ]; then echo "locked 100"; exec sleep 300 3>&-; fi
 if [ -f "$T/ssh.cut.\$n" ]; then sh -c "\$*" | head -c "\$(cat "$T/ssh.cut.\$n")"; exit 255; fi
 exec sh -c "\$*"
 SH
@@ -905,4 +906,26 @@ PY
         [[ "$output" == *"不完整"* ]]
         [ "$(writes)" = 0 ]
     done
+}
+
+@test "sync-to-notion:送出 locked 後 ssh 不再輸出也不結束時，逾時停止並說明，不會卡住" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    touch "$T/ssh.hang.1"
+    WIFI_ALLOW_READ_WAIT=2 run timeout 30 bash "$S" sync-to-notion
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    [[ "$output" == *"不完整"* ]]
+    [ "$(writes)" = 0 ]
+    pkill -f 'sleep 300' || true
+}
+
+@test "ssh 連線設定 ServerAliveInterval,網路中斷時會結束" {
+    fake_nas
+    printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
+    w list
+    grep -q 'ServerAliveInterval=10' "$T/ssh.log"
+    grep -q 'ServerAliveCountMax=3' "$T/ssh.log"
 }
