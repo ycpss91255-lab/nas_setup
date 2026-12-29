@@ -669,3 +669,78 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     run s --help
     [[ "$output" != *PAM* ]]
 }
+
+U5=1000005
+U6=1000006
+
+mgr_systemctl() {
+    stub systemctl 'case "$*" in
+*"-p Listen"*) echo "/run/docker.sock (Stream)" ;;
+"list-units --type=service --state=running --no-legend --plain user@*.service") for u in ${FAKE_RUNNING:-}; do echo "user@$u.service loaded active running User Manager for UID $u"; done ;;
+"is-active --quiet user@"*) u="${3#user@}"; u="${u%.service}"; [[ " ${FAKE_RUNNING:-} " == *" $u "* ]] ;;
+"--user -M "*"@ list-units"*) [ -z "${FAKE_BUSY_FAIL:-}" ] || exit 1; echo "dbus.service loaded active running D-Bus User Message Bus"; [[ " ${FAKE_BUSY:-} " != *" ${3%@} "* ]] || echo "app.service loaded active running App" ;;
+esac'
+}
+
+@test "rootless:here 替安裝前就在跑的 user manager 補 subuid/subgid 並重啟;已配的、本機帳號、docker 群組不動" {
+    mgr_systemctl
+    printf '1000006:2000393216:65536\n' > /etc/subuid; printf '1000006:2000393216:65536\n' > /etc/subgid
+    FAKE_RUNNING="1000005 1000006 1000007 1500" run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '1000005:2000327680:65536' /etc/subuid
+    grep -qx '1000005:2000327680:65536' /etc/subgid
+    ! grep -q '^1000007:' /etc/subuid || false
+    [ "$(grep -c '^1000006:' /etc/subuid)" -eq 1 ]
+    [ "$(stat -c '%a %u' /var/lib/rootless-docker/1000005)" = "700 1000005" ]
+    calls | grep -qx "systemctl restart user@${U5}.service"
+    ! calls | grep -E 'restart user@(1000006|1000007|1500)\.service' || false
+}
+
+@test "rootless:here 遇到還有服務在跑的 user manager 不重啟,只 daemon-reload 並提示" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 FAKE_BUSY=rlu5 run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '1000005:2000327680:65536' /etc/subuid
+    calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
+    ! calls | grep -q "restart user@${U5}" || false
+    [[ "$output" == *rlu5* ]]
+}
+
+@test "rootless:here 讀不到 user manager 的服務清單時不重啟" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 FAKE_BUSY_FAIL=1 run s here
+    [ "$status" -eq 0 ]
+    ! calls | grep -q "restart user@${U5}" || false
+}
+
+@test "rootless:here 遇到 subuid 範圍衝突時只警告,不重啟" {
+    mgr_systemctl
+    printf 'rlu5:300000:65536\n' > /etc/subuid
+    FAKE_RUNNING=1000005 run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/subuid)" = "rlu5:300000:65536" ]
+    ! calls | grep -q "restart user@${U5}" || false
+    [[ "$output" == *rlu5* ]]
+}
+
+@test "rootless:here 重跑時不再重啟已補好的 user manager" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 s here
+    FAKE_RUNNING=1000005 s here
+    [ "$(calls | grep -c "restart user@${U5}.service")" -eq 1 ]
+}
+
+@test "rootless:subid 替在跑的 user manager 補好後重啟,沒在跑的不重啟" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 run s subid --user rlu5
+    [ "$status" -eq 0 ]
+    calls | grep -qx "systemctl restart user@${U5}.service"
+    FAKE_RUNNING=1000005 run s subid --user rlu5
+    [ "$(calls | grep -c "restart user@${U5}.service")" -eq 1 ]
+    run s subid --user rlu6
+    [ "$status" -eq 0 ]
+    ! calls | grep -q "restart user@${U6}" || false
+}
