@@ -42,19 +42,24 @@ pin_text() {
     printf 'Package: %s\nPin: origin download.docker.com\nPin-Priority: 700\n' "${PKGS[*]}"
 }
 
-fetch_key() {
-    local tmp got
-    tmp="$(mktemp)"
-    curl -fsSL "$URL/gpg" -o "$tmp" || { rm -f "$tmp"; die "下載 $URL/gpg 失敗"; }
-    got="$(gpg --show-keys --with-colons "$tmp" 2>/dev/null | awk -F: '/^fpr/ {print $10; exit}' || true)"
+fetch_key() (
+    local home tmp got
+    home="$(mktemp -d)"
+    trap 'rm -rf "$home"' EXIT
+    tmp="$home/docker.asc"
+    curl -fsSL "$URL/gpg" -o "$tmp" || die "下載 $URL/gpg 失敗"
+    got="$(gpg --homedir "$home" --show-keys --with-colons "$tmp" 2>/dev/null | awk -F: '
+        $1 == "pub" { count++ }
+        prev == "pub" && $1 == "fpr" { print $10 }
+        { prev = $1 }
+        END { if (count != 1) exit 1 }
+    ')" || die "無法驗證 Docker 金鑰指紋,必須只有一把主金鑰"
     if [ "$got" != "$FPR" ]; then
-        rm -f "$tmp"
         die "Docker 金鑰指紋不符(拿到 ${got:-空的},應該是 $FPR)"
     fi
     install -m0755 -d "$(dirname "$KEY")"
     install -m0644 "$tmp" "$KEY"
-    rm -f "$tmp"
-}
+)
 
 move_legacy_lists() {
     local f bak=""
@@ -69,6 +74,11 @@ move_legacy_lists() {
 here_main() {
     need_root
     local p rm=()
+    if ! installed ca-certificates || ! installed curl || ! installed gpg; then
+        apt-get update -q || die "apt-get update 失敗"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl gpg </dev/null \
+            || die "安裝 ca-certificates、curl、gpg 失敗"
+    fi
     fetch_key
     move_legacy_lists
     sources_text > "$SRC"

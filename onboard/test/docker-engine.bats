@@ -16,8 +16,9 @@ setup() {
     stub systemctl
     stub docker 'echo nas-node-exporter'
     stub dpkg-query 'p="${@: -1}"; case ",${FAKE_INSTALLED:-}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
+    setup_done
 }
-teardown() { rm -f "$SRC" "$KEY" "$PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
+teardown() { setup_ok || return 0; rm -f "$SRC" "$KEY" "$PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
 PIN=/etc/apt/preferences.d/docker-official
 PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
 Pin: origin download.docker.com
@@ -55,7 +56,7 @@ official_installed() { export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.
 }
 
 stub_apt_removals() {
-    export FAKE_INSTALLED=docker.io,containerd,runc
+    export FAKE_INSTALLED=docker.io,containerd,runc,ca-certificates,curl,gpg
     export EXTRA_REMOVAL="${1:-}"
     stub apt-get 'case "$*" in
         -s|"-s "*|*" -s "*|*" -s")
@@ -87,6 +88,7 @@ stub_apt_removals() {
 }
 
 @test "docker-engine:金鑰指紋不符時停止,不寫來源、不裝套件" {
+    export FAKE_INSTALLED=ca-certificates,curl,gpg
     export FAKE_FPR=0000000000000000000000000000000000000000
     run bash "$S" here
     [ "$status" -ne 0 ]
