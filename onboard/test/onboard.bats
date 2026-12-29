@@ -6,7 +6,7 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
@@ -391,7 +391,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     echo "$output"
     [ "$status" -eq 0 ]
     grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
-    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--sudo-groups group-admins'
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -Eq -- '--sudo-groups group-admins( |$)'
 }
 
 @test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {

@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       onboard: ${{ steps.diff.outputs.onboard }}
+      jump: ${{ steps.diff.outputs.jump }}
       tools: ${{ steps.diff.outputs.tools }}
       radius: ${{ steps.diff.outputs.radius }}
       log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
@@ -55,6 +56,7 @@ jobs:
               echo "$name=$v"
           }
           flag onboard onboard/test/run.sh onboard ldap syslog monitor/client
+          flag jump jump/test/run.sh jump
           flag tools tools/test/run.sh tools
           flag radius radius/test/run.sh radius
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
@@ -92,6 +94,23 @@ jobs:
       - env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/run.sh
+
+  jump:
+    needs: changes
+    if: needs.changes.outputs.jump == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: bash jump/test/run.sh
 
   tools:
     needs: changes
@@ -155,7 +174,7 @@ jobs:
 
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, tools, radius, log-forwarder, monitor, backup]
+    needs: [changes, harness, onboard, jump, tools, radius, log-forwarder, monitor, backup]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

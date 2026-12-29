@@ -34,7 +34,8 @@ ldap {
 	}
 
 	tls {
-		require_cert = 'never'
+		ca_file = ${certdir}/ldap/ca.pem
+		require_cert = 'demand'
 	}
 
 	pool {

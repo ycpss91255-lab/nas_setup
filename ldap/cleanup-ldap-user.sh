@@ -25,7 +25,7 @@
 #   --nas [SCAN_USER@]IP   NAS 與查詢用的 LDAP 帳號。IP 可用 ssh 設定名稱
 #   --domain DOMAIN        LDAP 網域,例如 example.com(沒有 .xxx 結尾會自動補 .com)
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
-#   --tls-reqcert MODE     never|allow|try|demand。預設 allow
+#   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
 set -euo pipefail
@@ -416,7 +416,7 @@ main() {
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    case "$TLS_REQCERT" in never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
     [ -n "$NAS_ARG" ]     || NAS_ARG="$CFG_NAS"
     [ -n "$LDAP_DOMAIN" ] || LDAP_DOMAIN="$CFG_DOMAIN"
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi

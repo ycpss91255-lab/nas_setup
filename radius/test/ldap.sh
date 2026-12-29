@@ -1,7 +1,6 @@
 #!/bin/sh
 set -eu
 cd /tmp
-openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=ldap -keyout ldap.key -out ldap.pem 2>/dev/null
 mkdir -p db
 cat > slapd.conf <<'EOF'
 include /etc/ldap/schema/core.schema
@@ -9,8 +8,8 @@ include /etc/ldap/schema/cosine.schema
 include /etc/ldap/schema/nis.schema
 modulepath /usr/lib/ldap
 moduleload back_mdb
-TLSCertificateFile /tmp/ldap.pem
-TLSCertificateKeyFile /tmp/ldap.key
+TLSCertificateFile /certs/server.pem
+TLSCertificateKeyFile /certs/server.key
 allow bind_anon_cred bind_anon_dn
 access to attrs=userPassword by anonymous auth by * none
 access to * by users read by * none
