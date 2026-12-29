@@ -407,11 +407,18 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
     grep -q '^steps .* ldap uid homes folders' <<< "$output"
+}
+
+@test "onboard info:沒設 DOCKER 的類別顯示 docker remove" {
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class bare
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'docker remove' <<< "$output"
 }
