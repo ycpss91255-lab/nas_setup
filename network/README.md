@@ -26,6 +26,7 @@
   - [改密碼](#改密碼)
   - [檢查能不能登入、看各埠狀態](#檢查能不能登入看各埠狀態)
   - [忘記密碼(RESET 鈕)](#忘記密碼reset-鈕)
+- [主機清單與 ssh 設定的一致性檢查](#主機清單與-ssh-設定的一致性檢查)
 - [測試](#測試)
 
 ## 路由器在網路中的角色
@@ -278,10 +279,28 @@ bash network/netgear-plus-passwd.sh check --host HOST [--pw-file FILE]
 3. 重開後密碼回到原廠預設(交換器底部標籤上的密碼),IP 改回 DHCP,VLAN 等其他設定也一起回到原廠。
 4. 用原廠密碼再跑一次 `change` 改掉。
 
+## 主機清單與 ssh 設定的一致性檢查
+
+批次工具(續租、部署)靠主機清單(一行「名稱 ssh 目標」)決定要處理哪些主機，再用這台電腦的 ssh 設定連過去。主機清單或 ssh 設定漏掉一台時，批次工具不會報錯，只會悄悄跳過那台。[`inventory-check.sh`](inventory-check.sh) 用來比對下面三份資料，對不上就報出來:
+
+- NAS DHCP 的保留，以及 NAS DNS 上對應的名稱
+- 主機清單
+- ssh 目標實際連到的 IP(`ssh -G` 拿 HostName,再查成 IP)
+
+```bash
+bash network/inventory-check.sh --hosts-list <主機清單> --nas-ssh <NAS 的 ssh 名稱> --ignore <不跑批次工具的設備,逗號分隔>
+```
+
+- 每台一行 `OK` 或 `NG`,`NG` 後面寫原因:NAS 有保留但主機清單沒有、主機清單有但 NAS 沒有保留、ssh 設定解析不到 IP 或連到別的 IP、保留的 IP 在 DNS 沒有名稱。
+- 結束碼:0 全部一致;1 有 `NG`;2 參數錯、主機清單格式錯，或讀不到 NAS 的設定。
+- 只讀：對 NAS 只用 `cat` 讀 dhcpd 設定與 DNS 的 hosts 檔，不改任何東西。
+- 路由器、交換器這類有保留但不跑批次工具的設備，用 `--ignore` 排除。
+- 加主機、跑批次工具之前都先跑一次。其他選項(設定檔路徑、ssh 前綴)看 `--help`。
+
 ## 測試
 
 ```bash
-test/run.sh network/test/netgear-plus-passwd.bats
+test/run.sh network/test/netgear-plus-passwd.bats network/test/inventory-check.bats
 ```
 
-測試在 docker 容器裡跑，用假的 `curl`([`test/fake-curl.py`](test/fake-curl.py))模擬交換器，不會連到真的交換器。
+測試在 docker 容器裡跑，用假的 `curl`([`test/fake-curl.py`](test/fake-curl.py))模擬交換器，不會連到真的交換器。一致性檢查用假的 `ssh`、`getent`([`test/fake-inventory-ssh.sh`](test/fake-inventory-ssh.sh)、[`test/fake-inventory-getent.sh`](test/fake-inventory-getent.sh))模擬 NAS 與 ssh 設定。
