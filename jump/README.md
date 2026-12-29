@@ -225,3 +225,18 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - 測試設定故意用和預設不同的網卡名稱、mark、table,任何寫死的值都會被抓到。
 - 測試把 `SR_ROOT` 設成暫存目錄,腳本安裝的檔案都放在 `$SR_ROOT` 底下(正式執行時不要設)。setup 完成才設旗標,teardown 沒有旗標就不做事,而且只刪 setup 建立的暫存目錄;nft table、網卡、netns 也只在旗標存在時清理。`guard.bats` 驗證 setup 走 skip 時 teardown 不會動到真實檔案。
 - dnsmasq 的設定檔放在 `/etc/NetworkManager/dnsmasq-shared.d/`:容器不受 docker 的 AppArmor 限制時,主機的 dnsmasq AppArmor 設定檔會套用,只能讀這類路徑。
+
+## jump-gateway.sh
+
+SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/README.md)。在跳板機以 root 執行，預設讀 `/etc/lab-split/jump-gateway.conf`，可用 `--config` 覆寫。範例見 [jump-gateway.conf.example](jump-gateway.conf.example)。需 Python 3、PyYAML、NetworkManager 與 systemd。
+
+| 子命令 | 行為 |
+| --- | --- |
+| apply --dry-run | 只驗證設定並列出預定連線與公司檔案 |
+| apply | 先排自動還原，首次保存快照，套用實驗室預設路由、DNS、公司來源規則調整、熱點停用、監控與 send_redirects。驗證失敗立即還原 |
+| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照時比對 nft、其他 netplan 及 sshd |
+| strict、strict-off | 啟用或拆除獨立 lab_nohairpin 表和開機服務。開機重新依 MAC 找實驗室介面 |
+| confirm | 取消自動還原計時器，管理端在 strict 成功後執行 |
+| rollback | 離線還原連線欄位、熱點狀態、公司 YAML 原檔、監控與 sysctl。熱點無法上線時確認 SIM 已插回手機 |
+
+首次快照位於 `/var/lib/lab-split/jump-gw-時間/`，重跑沿用同一份，成功還原後保留歷史目錄。公司 YAML 須以 CORP_IF 作為 ethernets 鍵。只移除指定 table 的 default 及符合 CORP_ADDR、table、priority 的來源規則，重新產生 netplan、重新載入 NM 並 reapply，失敗才 connection up。套用與還原都檢查規則和路由表。切換期間不要同時重跑 split-routing 安裝或修改連線設定。
