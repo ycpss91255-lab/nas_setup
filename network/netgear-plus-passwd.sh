@@ -180,7 +180,10 @@ login() {
     h="$(pw_hash "$1" "$rand")" || die "算不出登入用的雜湊(md5sum 有問題),沒有送出登入"
     LOGGED_IN=1
     resp="$(post /login.cgi "password=$h")" || die "連不到交換器 $HOST,或交換器回應錯誤"
-    http /dashboard.cgi > "$WORK/dash" || die "登入後讀不到交換器的頁面，不確定有沒有登入成功"
+    if printf '%s' "$resp" | grep -q 'index\.cgi'; then
+        http /index.cgi -e "$BASE/login.cgi" > /dev/null || die "登入後讀不到 index.cgi,不確定有沒有登入成功"
+    fi
+    http /dashboard.cgi -e "$BASE/index.cgi" > "$WORK/dash" || die "登入後讀不到交換器的頁面，不確定有沒有登入成功"
     if [ -n "$(page_hash < "$WORK/dash")" ]; then return 0; fi
     LOGGED_IN=0
     LOGIN_ERR="$(printf '%s' "$resp" | tr '\n' ' ' | grep -o "pwdErrStyle['\"][^>]*>[^<]*" | head -n1 | sed "s/^pwdErrStyle['\"][^>]*>//" | tr -cd '[:print:]' | cut -c1-120 || true)"
@@ -230,7 +233,7 @@ do_change() {
     log "用舊密碼登入 $HOST"
     login "$old" || login_fail "舊密碼登入失敗" $?
 
-    http /changePassword.cgi > "$WORK/cp" || die "讀不到改密碼的頁面，沒有改密碼"
+    http /changePassword.cgi -e "$BASE/index.cgi" > "$WORK/cp" || die "讀不到改密碼的頁面，沒有改密碼"
     grep -q 'oldPasswd' "$WORK/cp" || die "改密碼的頁面不是預期的表單(登入可能已失效或韌體不同),沒有改密碼"
     h="$(page_hash < "$WORK/cp")"
     [ -n "$h" ] || h="$(page_hash < "$WORK/dash")"
