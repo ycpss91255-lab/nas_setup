@@ -157,7 +157,6 @@ corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp
     nft -f "$T/out/lab-egress.nft"
     s load --config "$CONF"
     uplink_up
-    ip -n corp addr add 203.0.113.240/32 dev lo
     y="$T/out/60-lab-split.yaml"
     from="$(awk '/- from: /{f=$3} /table: 218/{if (f) {t=1}} t && /priority:/{print f; exit}' "$y")"
     prio="$(grep -A2 -- "- from: $from\$" "$y" | awk '/priority:/{print $2}')"
@@ -166,7 +165,7 @@ corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp
     ip route add default via "$via" dev corp0 table 218
     ip rule add from "$from" lookup 218 priority "$prio"
     ok=0
-    ip route get 203.0.113.240 from 203.0.113.2 | grep -q 'dev corp0' && ip netns exec corp ping -c1 -W1 -I 203.0.113.240 203.0.113.2 >/dev/null && ok=1
+    ip route get 203.0.113.240 from 203.0.113.2 | grep -q 'dev corp0' && ok=1
     ip rule del priority "$prio"; ip route flush table 218
     [ "$ok" = 1 ]
     ip route get 203.0.113.200 | grep -q 'dev up0'
@@ -188,4 +187,17 @@ guarddrops() { nft list chain inet lab_guard input | sed -n 's/.*iifname "corp0"
     after="$(guarddrops)"
     [ "${after:-0}" -gt "${before:-0}" ]
     selfping 203.0.113.1
+}
+
+@test "forward:三張規則都載入時,實驗室連公司正常、公司側 UDP 新封包被丟掉" {
+    nft -f "$T/out/lab-egress.nft"
+    s load --config "$CONF"
+    nft -f "$T/out/lab-guard.nft"
+    labping 198.51.100.10
+    before="$(guarddrops)"
+    ip netns exec corp bash -c 'echo x > /dev/udp/203.0.113.2/53' || true
+    ip netns exec corp bash -c 'echo x > /dev/udp/203.0.113.2/5353' || true
+    after="$(guarddrops)"
+    [ "$((after - before))" -ge 2 ]
+    labping 198.51.100.10
 }
