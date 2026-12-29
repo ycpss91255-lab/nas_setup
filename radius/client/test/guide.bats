@@ -117,3 +117,7 @@ CONF
     ! find /repo -name 'kit.conf' -not -path '*/.git/*' | grep .
     grep -q '^SSID=YOUR_SSID$' /repo/radius/client/kit.conf.example
 }
+
+@test "kit-conf.sh、fill-guide.py 沒有註解" {
+    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' /repo/radius/client/kit-conf.sh /repo/radius/client/fill-guide.py
+}
