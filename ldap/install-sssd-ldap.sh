@@ -581,7 +581,7 @@ u="${PAM_USER:-}"
 say() { logger -p authpriv.notice -t ldap-offline-key-check -- "$u: $*" 2>/dev/null || true; }
 deny() { say "$*,拒絕"; exit 1; }
 FILES=("$CONF")
-while IFS= read -r f; do FILES+=("$f"); done < <(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root ! -perm /077 2>/dev/null | sort)
+while IFS= read -r f; do FILES+=("$f"); done < <(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null | sort)
 ini() {
     awk -v sec="$1" -v key="$2" '
         FNR == 1 { s = "" }
@@ -600,7 +600,7 @@ ini() {
 pd="$(ini pam offline_credentials_expiration)" || deny "無法解析 sssd 設定"
 if [ -z "$pd" ]; then
     days=0
-elif [[ "$pd" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+elif [[ "$pd" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$pd" -le 24855 ]; then
     days="$pd"
 else
     deny "offline_credentials_expiration 的值看不懂($pd)"
@@ -641,6 +641,7 @@ online() {
     case "$rc" in
         0) ;;
         49|51|52|124|255) return 1 ;;
+        1) [ "$st" != true ] || return 1; return 3 ;;
         *) return 3 ;;
     esac
     grep -q '^dn:' <<< "$res" || return 2
