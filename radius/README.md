@@ -7,7 +7,8 @@
 
 > **狀態**:原型，還沒部署([#79](https://github.com/ycpss91255-lab/nas_setup/issues/79))。
 > - 已在 docker 測過:EAP-TTLS + PAP 完整流程、群組檢查、憑證驗證。見[實測結果](#實測結果)。
-> - 還沒測：真的路由器、真的手機和電腦、NAS 的 LDAP 走 EAP-TTLS。
+> - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
+> - 還沒測：真的路由器、真的手機和電腦。
 
 給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
 
@@ -44,7 +45,7 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
   - PEAP(很多裝置的預設)需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不能用。
   - 密碼在加密通道(TLS)裡傳送。
   - iPhone、iPad、Mac 要裝描述檔才能用 PAP,見 [CONNECT.md](CONNECT.md#給管理員apple-描述檔的內容)。
-- **帳號大小寫要和 LDAP 一樣**。測試用的 LDAP(OpenLDAP)會把大小寫不同的帳號當成不在群組而拒絕;NAS 的 LDAP 待確認。
+- **帳號大小寫要和 LDAP 一樣**。大小寫不同的帳號會被拒絕(測試用的 OpenLDAP 和 NAS 的 LDAP 都實測過，容器紀錄是 `Invalid user`)。
 - 只開 TLS 1.2。1.3 測過可以用，但 FreeRADIUS 官方設定檔仍建議上限設 1.2,因為多數裝置的 1.3 支援不完整。
 - **不要用 3.2.11 之前的 FreeRADIUS**。舊版的 TTLS 有不用登入就能觸發的重大漏洞([官方公告 2026-11-25](https://www.freeradius.org/security/))。
 - 路由器(ASUS)只有**主要網路**能用 Enterprise。訪客網路和 AiMesh 模式不能用。
@@ -108,6 +109,9 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
    - `compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`,NAS 上沒有這個映像檔時不會去拉，直接失敗。版本由 `images.lock` 固定，做法見 [tools/](../tools/README.md#離線部署映像檔)。
 4. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
    - `LDAP_BASE_DN`:LDAP 的 base DN。
+   - `SYSLOG_HOST`:**NAS 的區網 IP**(登入紀錄送到 NAS 內建的 Syslog 伺服器)。
+     - 不能填 `127.0.0.1`、`localhost` 這類本機位址:NAS 內建的 Syslog 伺服器會**丟掉來源是 127.0.0.1 的紀錄**(實測),容器裡的 `logger` 仍回報成功，看不出來。
+     - 沒填或填本機位址時，容器會停下並說明。
    - `CLIENT_IP`:**NAS 看到的**路由器 IP。
      - 路由器和 NAS 在同一段網路：填路由器的 IP。
      - 路由器在另一段網路、中間有 NAT:填 NAT 轉換後的來源 IP,不是路由器自己的內部 IP。
@@ -119,14 +123,16 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
      | `LDAP_HOST` | LDAP 伺服器。預設 `127.0.0.1` = NAS 自己 |
      | `LDAP_BIND_USER` | 查詢 LDAP 用的帳號(和節點 sssd 用的同一個),密碼在 `secrets/ldap_bind_pw` |
      | `WIFI_GROUP` | 只有這個 LDAP 群組的人能連 Wi-Fi |
-     | `SYSLOG_HOST`、`SYSLOG_PORT` | 登入紀錄送到哪個 Syslog 伺服器(TCP)。預設 `127.0.0.1`、`514` = NAS 內建的 Syslog 伺服器，見[看登入紀錄](#看登入紀錄)。只能填英數字、點、冒號、減號，埠要是 1-65535,填錯容器會停下並說明 |
+     | `SYSLOG_PORT` | Syslog 伺服器(TCP)的埠，預設 `514` = NAS 內建的 Syslog 伺服器，見[看登入紀錄](#看登入紀錄)。要是 1-65535,填錯容器會停下並說明。`SYSLOG_HOST` 只能填英數字、點、冒號、減號 |
      | `TZ` | 紀錄用的時區。預設 `Asia/Taipei`,和節點、NAS 一致(容器映像檔本身是 UTC)。填不存在的時區容器會停下並說明 |
      | `WIFI_FAIL_LIMIT`、`WIFI_FAIL_WINDOW` | 連續登入失敗超過幾次、在幾分鐘內，就送一筆 Err 通知。預設 `5`、`10`。要是 1-99999 的整數，填錯容器會停下並說明 |
      | `WIFI_ALERT_MAX` | 每段時間(`WIFI_FAIL_WINDOW` 分鐘)最多送幾筆 Err。帳號和裝置各自計算，各有這麼多筆。預設 `3`。規則同上 |
    - `tmpfs`:連續失敗的次數放在容器裡的 `/run/wifi-radius`,大小 8 MB、最多 2048 個檔案(每個計數檔至少佔 4 KB,8 MB 剛好放得下 2048 個),只有 FreeRADIUS 能寫(群組 101 = 映像檔裡的 `freerad`)。裝置的計數檔超過 1500 個時先刪最舊的，帳號的計數和 Err 額度一定寫得進去。
+     - Container Station 3.1.4(Docker 27.1.2、Compose 5.1.1)實測：這些 tmpfs 選項都有效(`/proc/mounts` 有 `size=8192k,nr_inodes=2048,mode=770,gid=101`,資料夾擁有者 0:101),`pull_policy: never` 也接受。
+     - `gid=101` 綁定目前映像檔裡 `freerad` 的群組。換映像檔時用 `docker exec wifi-radius getent group freerad` 重新確認。
 
    - 其他設定的原因:
-     - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面的 `127.0.0.1` 是 NAS 自己。
+     - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面 `LDAP_HOST` 的 `127.0.0.1` 是 NAS 自己(LDAP 沒有 Syslog 那種限制)。
      - `/share/Container/wifi-radius` 掛成唯讀，就是上一步上傳的資料夾。
      - `cap_drop`、`no-new-privileges`:只留 `start.sh` 複製設定和切換成一般使用者需要的權限。
 5. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
@@ -250,7 +256,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
   - NAS 的 Syslog 伺服器沒開或連不上時，**Wi-Fi 登入照常**,只是那段時間的紀錄不會送到 NAS(不會暫存補送);容器紀錄裡仍有。
   - 要送到別台 Syslog 伺服器：改 `compose.yaml` 的 `SYSLOG_HOST`、`SYSLOG_PORT`,重建容器。
   - 只送登入結果。路由器 IP 或連線密碼不對(請求被忽略)、容器啟動錯誤只在容器紀錄。
-  - 待確認(還沒在 NAS 上測):NAS 的 Syslog 伺服器收得到容器從 `127.0.0.1` 送的紀錄，檢視器的主機名稱、程式名稱欄位正確。
+  - NAS 上實測:`SYSLOG_HOST` 填 NAS 的區網 IP 時收得到，主機名稱欄位是 NAS 的名稱、程式名稱欄位是 `wifi-radius`。填 `127.0.0.1` 時 NAS 的 Syslog 伺服器會丟掉，檢視器看不到。
   - 時間用 `TZ` 的時區(預設台北時間)送出，格式不含時區(和節點的 rsyslog 一樣)。待確認：檢視器顯示的時間和節點的紀錄一致，沒有差 8 小時。
 - **容器紀錄**(細節、啟動錯誤):Container Station → `wifi-radius` → 紀錄，或在 NAS 上 `docker logs wifi-radius`。
   - 一次登入會有兩行。**看有 `via TLS tunnel` 的那行**,那才是真正驗證過的帳號;另一行是匿名身分，可以亂填。
@@ -311,6 +317,10 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 | 300 個字元的帳號 | 照常計次 |
 | 鎖不到 | 送一筆 Notice,登入照常 |
 | `SYSLOG_HOST`、`SYSLOG_PORT` 填錯 | 容器停下並說明是哪個值 |
+| `SYSLOG_HOST` 沒填、填 `127.0.0.1`、`localhost`、`::1` | 容器停下，說明要填 NAS 的區網 IP |
+| NAS 實測(2026-12-23):送到 NAS 的 Syslog 伺服器 | 從 `127.0.0.1` 送的被丟掉;從 NAS 的區網 IP 送的收到，主機名稱、程式名稱欄位正確 |
+| NAS 實測：帳號大小寫不同 | 拒絕(`Invalid user`) |
+| NAS 實測:Container Station 的 tmpfs 選項、`pull_policy: never` | 都有效 |
 
 主要的檢查可以重跑(需要 docker):
 
@@ -320,7 +330,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 `lab-wifi`,把要用 Wi-Fi �
 - `test/run.sh radius/test/files.bats`:設定檔、compose、腳本沒有註解;`make-certs.sh --help` 顯示用法。
 - `test/run.sh radius/test/wifi-log.bats`:連續失敗的計算(時間範圍、成功後重新計算、裝置、同時多個請求、記不下來時)。
 
-沒測的:真的路由器和無線訊號、各種手機與電腦、NAS 本身的 LDAP、NAT 環境。
+沒測的:真的路由器和無線訊號、各種手機與電腦、NAT 環境。
 
 ## 還原(不用了)
 
