@@ -29,8 +29,9 @@ def check(ok, message):
 
 
 def read_kv(path):
-    allowed = "NAS_SSH NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
+    allowed = "WAIT_SECONDS NAS_SSH NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
     cfg = dict.fromkeys(allowed, "")
+    cfg["WAIT_SECONDS"] = "30"
     cfg["LEASE_SEC"] = "3600"
     for n, line in enumerate(path.read_text().splitlines(), 1):
         if not line.strip():
@@ -43,6 +44,7 @@ def read_kv(path):
         "NAS_SSH": r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:@[a-zA-Z0-9][a-zA-Z0-9_.-]*)?",
         "NAS_USER": r"[a-zA-Z0-9_.-]*",
         "DHCP_IF": r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}",
+        "WAIT_SECONDS": r"[0-9]{1,4}",
         "LEASE_SEC": r"[1-9][0-9]{0,9}",
         "BACKUP_DIR": r"/.+",
     }.items():
@@ -55,6 +57,8 @@ def read_kv(path):
           "NAS_WEB 設定錯誤")
     cfg["NAS_WEB"] = urlsplit(web)
     check(cfg["NAS_WEB"].port != 0, "NAS_WEB 連接埠錯誤")
+    if cfg["NAS_WEB"].scheme == "https":
+        check(Path(cfg["NAS_CACERT"]).is_file(), "需要 NAS_CACERT 檔案")
     return cfg
 
 
@@ -152,7 +156,8 @@ class NAS:
         self.web = cfg["NAS_WEB"]
         if self.web.scheme == "https":
             ca = cfg["NAS_CACERT"]
-            self.context = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
+            check(Path(ca).is_file(), "需要 NAS_CACERT 檔案")
+            self.context = ssl.create_default_context(cafile=ca)
 
     def request(self, path, body=None, content_type="application/x-www-form-urlencoded"):
         host = self.web.hostname
@@ -194,7 +199,10 @@ class NAS:
     def logout(self):
         if self.sid:
             body = urlencode(dict(logout=1, del_client=1, user=self.user, sid=self.sid))
-            self.request("/cgi-bin/authLogout.cgi", body)
+            try:
+                self.request("/cgi-bin/authLogout.cgi", body)
+            except Exception:
+                print("警告：NAS 登出失敗", file=sys.stderr)
 
     def apply(self, payload):
         api = "/netmgr/api.fcgi/api/"
@@ -205,6 +213,8 @@ class NAS:
         if re.fullmatch("[0-9]+", str(reply)):
             for _ in range(30):
                 raw = self.request(f"{api}asd?sid={self.sid}&issue_no={reply}")
+                if raw in ("timeout", '"timeout"'):
+                    return
                 if raw not in ("", "0", '"0"'):
                     reply = json.loads(raw)
                     if isinstance(reply, str):
@@ -226,7 +236,32 @@ def verify(cfg, before, hosts):
     check(reserved == reservations, "保留位址讀回不符")
     actual = runtime(remote(cfg, f"cat /etc/dhcp/dhcpd_{name}.conf").decode())
     check(actual == (old["option_routers"], lease, lease, hosts), "dhcpd 閘道、租期或 host 數讀回不符")
-    remote(cfg, "pidof dhcpd")
+    return pid(cfg)
+
+
+def pid(cfg):
+    name = cfg["DHCP_IF"]
+    number = remote(cfg, f"cat /var/lib/dhcpd/{name}.pid").decode().strip()
+    check(re.fullmatch("[1-9][0-9]*", number), "PID 格式錯誤")
+    args = remote(cfg, f"cat /proc/{number}/cmdline").decode().replace(chr(0), " ").split()
+    check(any(Path(a).name == f"dhcpd_{name}.conf" for a in args), "dhcpd 介面不符")
+    return number
+
+
+def wait_verify(cfg, *args):
+    deadline = time.monotonic() + int(cfg["WAIT_SECONDS"])
+    while True:
+        try:
+            return verify(cfg, *args)
+        except (Failure, ValueError, configparser.Error, subprocess.TimeoutExpired):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+
+
+def record_pid(backup, stage, number):
+    print(f"{stage} dhcpd PID {number}")
+    (backup / stage).write_text(number + "\n")
 
 
 def arguments(here):
@@ -238,6 +273,9 @@ def arguments(here):
         check(i + 1 < len(args), usage)
         config = Path(args[i + 1])
         del args[i:i + 2]
+    if len(args) == 3 and args[:2] == ["restore-lease", "--seconds"]:
+        check(args[2].isascii() and args[2].isdecimal() and 0 < int(args[2]) <= 2147483647, usage)
+        return config, args[0], False
     check(args in (["status"], ["prepare"], ["prepare", "--dry-run"]), usage)
     return config, args[0], "--dry-run" in args
 
@@ -246,10 +284,12 @@ def main():
     here = Path(__file__).resolve().parent
     config, action, dry_run = arguments(here)
     cfg = read_kv(config)
+    if action == "restore-lease":
+        cfg["LEASE_SEC"] = str(int(sys.argv[sys.argv.index("--seconds") + 1]))
     name = cfg["DHCP_IF"]
     backup = None
-    if action == "prepare" and not dry_run:
-        backup = Path(cfg["BACKUP_DIR"]) / datetime.now().strftime("%Y%m%d-%H%M%S-%f-prepare")
+    if action != "status" and not dry_run:
+        backup = Path(cfg["BACKUP_DIR"]) / datetime.now().strftime("%Y%m%d-%H%M%S-%f-" + action)
         backup.mkdir(parents=True, mode=0o700)
         print(f"備份目錄 {backup}", flush=True)
     data = snapshot(cfg, backup)
@@ -261,7 +301,7 @@ def main():
         print(f"dhcpd 閘道 {router}，預設及最長租期 {default}/{maximum} 秒，host 數 {hosts}")
         for table in ("route", "route-20002", "rule"):
             print(table, data[table].strip())
-        print("dhcpd PID", remote(cfg, "pidof dhcpd").decode().strip())
+        print("dhcpd PID", pid(cfg))
         return
     payload = combo(cfg, old)
     check(router == old["option_routers"], "現行 dhcpd 閘道與 NAS 設定不一致")
@@ -276,12 +316,13 @@ def main():
         check(interface(remote(cfg, "cat /etc/config/nm_dhcpd.conf").decode(), name) == before,
               "登入期間設定已變動，停止寫入")
         try:
+            record_pid(backup, "before", pid(cfg))
             nas.apply(payload)
-            verify(cfg, before, hosts)
+            record_pid(backup, "after", wait_verify(cfg, before, hosts))
         except (Exception, KeyboardInterrupt):
             print(f"請先依備份 {backup} 核對其他欄位。僅還原原租期可執行", file=sys.stderr)
-            print(f"{shlex.quote(str(here / 'cutover.sh'))} prepare --config "
-                  f"<(sed '/^LEASE_SEC=/d' {shlex.quote(str(config))}; echo; echo LEASE_SEC={old['max_lease_time']})",
+            print(f"{shlex.quote(str(here / 'cutover.sh'))} --config {shlex.quote(str(config))} "
+                  f"restore-lease --seconds {old['max_lease_time']}",
                   file=sys.stderr)
             raise
     finally:
