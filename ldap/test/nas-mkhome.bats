@@ -71,3 +71,36 @@ acl() { getfacl -cpn "$H/$1" | grep -E "^$2:"; }
     run mk
     [ "$status" -eq 2 ]
 }
+
+@test "nas-mkhome:uid/gid 超出範圍或有前導 0 就整批不做" {
+    for e in x:00:1234 x:01:1234 x:4294967295:1234 x:4294967296:1234 x:2001:4294967295 x:99999999999999999999:1; do
+        run mk --entry good:2001:1234 --entry "$e"
+        [ "$status" -eq 2 ]
+        [ ! -e "$H/good" ]
+    done
+}
+
+@test "nas-mkhome:同名但 uid/gid 不同就整批不做，相同的重複可以" {
+    run mk --entry alice:2001:1234 --entry alice:2002:1234
+    [ "$status" -eq 2 ]
+    [ ! -e "$H/alice" ]
+    run mk --entry alice:2001:1234 --entry alice:2001:1234
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %u "$H/alice")" = "2001" ]
+}
+
+@test "nas-mkhome:設定 ACL 失敗時不留下目錄" {
+    cat > "$T/fail.py" <<'P'
+import os, runpy, sys
+real = os.setxattr
+def boom(*a, **k):
+    raise OSError(95, "not supported")
+os.setxattr = boom
+sys.argv = ["nas-mkhome.py"] + sys.argv[1:]
+runpy.run_path("/repo/ldap/nas-mkhome.py", run_name="__main__")
+P
+    run python3 "$T/fail.py" --homes "$H" --entry alice:2001:1234
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ ! -e "$H/alice" ]
+}

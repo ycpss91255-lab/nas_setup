@@ -132,3 +132,77 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-args" ]
 }
+
+@test "init-nas-home:帳號比對用完整字串，不會把 1 對到 01" {
+    cat > "$T/bin/ssh" <<'S'
+#!/bin/bash
+args="$*"
+printf '%s\n' "$args" >> "$T/log/ssh-args"
+cat > /dev/null
+if [[ "$args" == *ldapsearch* ]]; then echo "01 777 8"; echo "1 888 8"; exit 0; fi
+for e in $(grep -o -- '--entry [^ ]*' <<<"$args" | cut -d' ' -f2); do echo "created ${e%%:*}"; done
+S
+    chmod +x "$T/bin/ssh"
+    run run_init --user 1
+    [ "$status" -eq 0 ]
+    grep -q -- '--entry 1:888:8' "$T/log/ssh-args"
+    ! grep -q -- '--entry 1:777' "$T/log/ssh-args"
+}
+
+@test "init-nas-home:容器沒回報某個帳號就算失敗" {
+    cat > "$T/bin/ssh" <<'S'
+#!/bin/bash
+cat > /dev/null
+printf '%s\n' "$*" >> "$T/log/ssh-args"
+exit 0
+S
+    chmod +x "$T/bin/ssh"
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry alice:2001:1234 </dev/null
+    echo "$output"
+    [ "$status" -ne 0 ]
+}
+
+@test "init-nas-home:帳號名稱裡的點不會當成萬用字元" {
+    cat > "$T/bin/ssh" <<'S'
+#!/bin/bash
+cat > /dev/null
+echo "created axb"
+S
+    chmod +x "$T/bin/ssh"
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry a.b:2001:1234 </dev/null
+    [ "$status" -ne 0 ]
+}
+
+@test "init-nas-home:NAS 或映像以 - 開頭就拒絕" {
+    run bash /repo/ldap/init-nas-home.sh --nas -V --entry alice:2001:1234 </dev/null
+    [ "$status" -ne 0 ]
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --image --help --entry alice:2001:1234 </dev/null
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/ssh-args" ]
+}
+
+@test "init-nas-home:ssh 一律加 -T" {
+    run run_init --user alice
+    [ "$status" -eq 0 ]
+    ! grep -v -- '^-T ' "$T/log/ssh-args" | grep -q .
+}
+
+@test "init-nas-home:密碼檔其他人可讀就拒絕" {
+    chmod 644 "$T/pw"
+    run run_init --user alice
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/ssh-args" ]
+}
+
+@test "init-nas-home:帳號名稱不經 xargs 改寫" {
+    run run_init --user 'a\b'
+    [ "$status" -ne 0 ]
+    run run_init --user ' alice '
+    [ "$status" -eq 0 ]
+}
+
+@test "init-nas-home:同名不同 uid 的 --entry 拒絕" {
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry alice:2001:1 --entry alice:2002:1 </dev/null
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/ssh-args" ]
+}
