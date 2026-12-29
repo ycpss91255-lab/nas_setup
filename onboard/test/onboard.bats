@@ -655,6 +655,29 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$(steps | grep -E '^(renew|sssd-restart|ldap/install-nas-folders.sh)$' | tr '\n' ' ')" = "renew sssd-restart ldap/install-nas-folders.sh " ]
 }
 
+@test "onboard here:--one-session 只有 ldap 拿得到密碼,TMPDIR 不是 /tmp 時密碼暫存目錄也會清掉" {
+    one_host_stubs
+    mkdir -p "$T/tmpd"
+    TMPDIR="$T/tmpd" run one_here --session-id t23 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f /var/log/onboard/t23.*
+    [ "$status" -eq 0 ]
+    grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
+    [ "$(grep -c 'secrets=s3cret-pw' "$T/log/steps")" -eq 1 ]
+    [ -z "$(ls -A "$T/tmpd")" ]
+}
+
+@test "onboard here:--one-session 的 systemd-run 沒有啟動成功時,密碼暫存目錄也會清掉" {
+    one_host_stubs
+    stub systemd-run 'exit 1'
+    before="$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)"
+    run one_here --session-id t24 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f /var/log/onboard/t24.*
+    [ "$status" -ne 0 ]
+    [ "$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)" -eq "$before" ]
+}
+
 @test "onboard:--one-session 的 ssh 帶 ServerAlive,換 IP 後連線會在幾十秒內結束" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run one_remote --session-id t9 --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
