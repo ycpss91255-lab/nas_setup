@@ -28,6 +28,7 @@
   - [併入 LDAP(`--merge-to-ldap`)](#併入-ldap--merge-to-ldap)
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
+- [ldap-group-member](#ldap-group-member)
 - [fix-homes](#fix-homes)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
@@ -343,6 +344,24 @@ bash init-nas-home.sh --nas <NAS_IP> --user <帳號>     # 可重複或用逗號
 密碼執行時輸入。「控制台 → 使用者 → 進階設定 → 使用者家目錄」必須啟用(重新套用這個設定不會替 LDAP 帳號建家目錄,實測過)。
 
 新建的家目錄權限要再由 [fix-homes](#fix-homes) 收緊。
+
+---
+
+# ldap-group-member
+
+把 LDAP 帳號加進群組、移出群組，或列出群組成員。在自己的電腦上執行(要有 `ldap-utils`),用 LDAP 管理員帳號透過 `ldapmodify` 直接改，不用開 NAS 網頁:
+
+```sh
+bash ldap-group-member.sh --nas <NAS_IP> --domain <網域> list   --group <群組>
+bash ldap-group-member.sh --nas <NAS_IP> --domain <網域> add    --group <群組> --user <帳號>[,<帳號>...]
+bash ldap-group-member.sh --nas <NAS_IP> --domain <網域> remove --group <群組> --user <帳號>[,<帳號>...]
+```
+
+- 管理員密碼執行時輸入(不放在命令列);也可以用 `--admin-pw-file`(權限 600)。管理員 DN 預設 `cn=admin,<網域的 dc>`,不同時用 `--admin-dn`。
+- 修改前會確認群組、帳號都存在，列出要改的內容，輸入 `y` 才改;已經在群組(或不在群組)的人跳過。改完再查一次確認。
+- 只改群組成員，不建立或刪除帳號、群組。
+- 節點上要等 sssd 快取過期才會看到新的群組;要立即生效就在節點上執行 `sudo sss_cache -E`。
+- 完整參數:`bash ldap-group-member.sh --help`。
 
 ---
 
