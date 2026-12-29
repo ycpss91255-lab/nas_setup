@@ -123,7 +123,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
 
-範例設定檔有四個類別:
+範例設定檔有五個類別:
 
 | 類別 | 用途 | 可登入 | docker | NAS 資料夾 | 監控 |
 |---|---|---|---|---|---|
@@ -131,6 +131,9 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 管理者與一般使用者 | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
+| `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless,和其他類別一樣;廠商本機帳號 `dgx` 留在 docker 群組 | 個人、共用 | node-exporter、GPU exporter |
+
+`dgx` 類別不再跳過 docker:`rootless` 步驟照樣執行，`docker` 步驟拿掉 LDAP 群組的 rootful 權限。廠商本機帳號 `dgx`(uid 小於 LDAP 範圍)不受影響，仍在本機 docker 群組;它的密碼登入例外照站點設定檔的 `CLASS_<類別>_PASSWORD_LOGIN_OK` 處理，不在這裡改。
 
 `onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
 
