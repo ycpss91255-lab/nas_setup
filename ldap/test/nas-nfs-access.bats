@@ -226,6 +226,23 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ ! -e "$T/log/calls" ]
 }
 
+@test "nas-nfs-access:沒給 --user 也沒有終端機時停止,不連線,沒有預設帳號" {
+    run bash "$S" list --nas 192.0.2.10 --password-file "$T/pw" --backup-dir "$T/bk" < /dev/null
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--user"* ]]
+    [ ! -e "$T/log/calls" ]
+    ! grep -q 'USER_NAME="admin"' "$S"
+}
+
+@test "nas-nfs-access:沒給 --user 時在終端機問帳號" {
+    run script -qec "bash $S list --nas 192.0.2.10 --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "opsnas"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NAS 管理員帳號:"* ]]
+    grep -q '^user=opsnas&' "$T/nas/login-body"
+}
+
 @test "nas-nfs-access:套用後讀回來不對時失敗,後面的資料夾不改" {
     : > "$T/nas/ignore-set"
     run_s add --ip 192.0.2.25
