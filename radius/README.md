@@ -28,7 +28,7 @@
 - [4. 手機/電腦連線](#4-手機電腦連線)
   - [Apple 描述檔](#apple-描述檔)
   - [各系統實測狀態](#各系統實測狀態)
-- [5. 停用 MAC 白名單](#5-停用-mac-白名單)
+- [5. MAC 白名單](#5-mac-白名單)
 - [日常管理](#日常管理)
   - [看登入紀錄](#看登入紀錄)
 - [實測結果](#實測結果)
@@ -241,17 +241,12 @@ CONNECT.md 各系統步驟的參考:
 - Windows:[用 Settings 新增 802.1X 網路](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/configure-eap-profiles)、[EAP-TTLS 各選項說明](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/network-access)
 - Linux:[NetworkManager 802-1x 設定](https://networkmanager.dev/docs/api/latest/settings-802-1x.html)
 
-## 5. 停用 MAC 白名單
+## 5. MAC 白名單
 
-改用帳號登入後，不再需要 MAC 白名單:
-
-- MAC 在無線訊號裡是公開的，可以複製，擋不了刻意冒用的人。
-- 手機預設用隨機 MAC,會擋到正常使用者。
-- 名單要在路由器另外維護。誰能連，改由 LDAP 群組決定。
-
-目前所有頻段(含訪客網路)都只用 Enterprise,路由器的 MAC 白名單關閉。
-
-> **更新(2026-12-29)**:MAC 白名單已改在 RADIUS 檢查並啟用(`enforce`):裝置的 MAC 要登記才連得上，帳號密碼仍然要輸入。主檔、管理工具與這一節的完整改寫見 #344(尚未合併)。使用者的登記步驟見 [CONNECT.md 的「連線前：登記裝置」](CONNECT.md#連線前登記裝置)。
+- **路由器**的 MAC 篩選關閉：名單要在路由器另外維護，誰能連由 LDAP 群組決定。所有頻段(含訪客網路)都只用 Enterprise。
+- **RADIUS** 的 MAC 白名單已啟用(2026-12-29 起，`enforce`):帳密正確**而且**裝置的 MAC 有登記才連得上，帳號密碼仍然要輸入。MAC 可以被複製，所以白名單只是多一道關卡，不能取代帳密。
+- 手機與電腦可能用隨機 MAC,使用者要對這個網路關掉。使用者的登記步驟見 [CONNECT.md 的「連線前：登記裝置」](CONNECT.md#連線前登記裝置)。
+- 名單主檔、管理工具與這一節的完整說明見 #344(尚未合併)。
 
 第二組訪客網路那組停用的 Personal 網路如果要重新打開，密碼要只有管理員知道：知道密碼的人就都能連。
 
@@ -391,7 +386,7 @@ CONNECT.md 各系統步驟的參考:
 ## 還原(不用了)
 
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
-   - 路由器的 MAC 白名單目前是關閉的，要不要重新打開一起決定(RADIUS 的白名單隨容器一起移除)。
+   - 路由器的 MAC 白名單目前是關閉的，要不要重新打開一起決定。RADIUS 的白名單在容器停掉後就不再檢查；名單檔在 NAS 的 `wifi-radius` 資料夾，第 3 步刪資料夾時一起刪掉。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。
