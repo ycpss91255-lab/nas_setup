@@ -100,10 +100,18 @@ DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg
 
 SSH="${SSH:-ssh}" DOCKER="$DOCKER" bash ../tools/check-images.sh --nas "$NAS" images.lock || exit 1
 
+DIR_KIND="$(remote "if [ -L '$REMOTE_DIR' ]; then echo link; elif [ ! -e '$REMOTE_DIR' ]; then echo missing; elif [ ! -d '$REMOTE_DIR' ]; then echo other; elif cd '$REMOTE_DIR' && [ -O . ]; then echo ok; else echo notmine; fi" || true)"
+case "$DIR_KIND" in
+    ok | missing) ;;
+    link) echo "$REMOTE_DIR 是符號連結，不部署" >&2; exit 1 ;;
+    notmine) echo "$REMOTE_DIR 不是 SSH 帳號擁有的，擁有者可以換掉裡面的檔案，不部署" >&2; exit 1 ;;
+    other) echo "$REMOTE_DIR 不是資料夾，不部署" >&2; exit 1 ;;
+    *) echo "查不到 $REMOTE_DIR 的狀態，不部署" >&2; exit 1 ;;
+esac
 CHANGED=()
 for f in "${UPLOADS[@]}"; do
     local_sum="$(sha256sum "$(source_of "$f")" | cut -d' ' -f1)"
-    remote_sum="$(remote "sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1" || true)"
+    remote_sum="$(remote "if [ -f '$REMOTE_DIR/$f' ] && [ ! -L '$REMOTE_DIR/$f' ]; then sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1; fi" || true)"
     [ "$local_sum" = "$remote_sum" ] || CHANGED+=("$f")
 done
 OWNER_OUT="$(remote "cd '$REMOTE_DIR' 2>/dev/null || { echo __end__; exit 0; }; for f in ${UPLOADS[*]}; do if [ -L \"\$f\" ]; then echo \"\$f\"; elif [ -e \"\$f\" ]; then [ -f \"\$f\" ] && [ -O \"\$f\" ] || echo \"\$f\"; fi; done; echo __end__" || true)"
@@ -131,7 +139,7 @@ case "$PERM_NOW" in
     *) PERM_FIX=1 ;;
 esac
 if [ "$PERM_FIX" -eq 1 ] && [ "${#CHANGED[@]}" -lt "${#UPLOADS[@]}" ]; then
-    echo "注意:權限曾被放寬，別人可能還開著舊檔，全部重新上傳(換成新檔)並重建容器" >&2
+    echo "注意:權限或 ACL 和預期不同(可能被放寬過，或少了檔案),別人可能還開著舊檔，全部重新上傳(換成新檔)並重建容器" >&2
     CHANGED=("${UPLOADS[@]}")
 fi
 if [ "$(remote "command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1 && echo yes" || true)" != yes ]; then
@@ -139,7 +147,7 @@ if [ "$(remote "command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/n
 fi
 check_state() {
     local kind
-    kind="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; elif [ -d state ]; then [ -O state ] || [ \"\$(stat -c %u state)\" = 0 ] || echo 擁有者不是 SSH 帳號或 root; case \"\$(stat -c %a state)\" in *[2367][0-7] | *[2367]) echo 其他帳號可寫 ;; esac; fi" || echo err)"
+    kind="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; elif [ -d state ]; then [ \"\$(stat -c %u state)\" = 0 ] || echo 擁有者不是 root; m=\$(stat -c %a state); case \"\${m#\"\${m%???}\"}\" in [2367][0145][0145]) ;; *) echo 權限不對 ;; esac; fi" || echo err)"
     [ -z "$kind" ] && return 0
     echo "$REMOTE_DIR/state 不安全($(printf '%s' "$kind" | tr '\n' ' ')),容器會把它當成可寫的暫存目錄掛進去。確認後手動刪掉再重跑" >&2
     return 1
@@ -152,10 +160,10 @@ while IFS= read -r n; do
 done < <(remote "cd '$REMOTE_DIR' 2>/dev/null && ls -A" || true)
 [ "${#UNKNOWN[@]}" -eq 0 ] || echo "注意:$REMOTE_DIR 裡有不認得的檔案:${UNKNOWN[*]}(不會處理，確認後手動刪掉)" >&2
 prep_dir() {
-    remote "mkdir -p '$REMOTE_DIR' && cd '$REMOTE_DIR' && [ -O . ] && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b .; } && chmod 755 ."
+    remote "[ ! -L '$REMOTE_DIR' ] && mkdir -p '$REMOTE_DIR' && cd '$REMOTE_DIR' && [ -O . ] && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b .; } && chmod 755 . && chmod ug-s,-t ."
 }
 fix_perms() {
-    remote "cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b $PERM_FILES; } && chmod 755 . && chmod 644 ${FILES[*]} && chmod 600 .env" || return 1
+    remote "cd '$REMOTE_DIR' && { ! command -v setfacl >/dev/null 2>&1 || setfacl -b $PERM_FILES; } && chmod 755 . && chmod ug-s,-t . && chmod 644 ${FILES[*]} && chmod 600 .env" || return 1
     case "$(perm_now)" in
         "$WANT_MODES 0" | "$WANT_MODES noacl") return 0 ;;
         *) return 1 ;;
@@ -206,7 +214,7 @@ done
 fix_perms || { echo "無法修正 $REMOTE_DIR 的權限(修正後檢查仍不對)" >&2; exit 1; }
 for f in "${UPLOADS[@]}"; do
     local_sum="$(sha256sum "$(source_of "$f")" | cut -d' ' -f1)"
-    remote_sum="$(remote "sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1" || true)"
+    remote_sum="$(remote "if [ -f '$REMOTE_DIR/$f' ] && [ ! -L '$REMOTE_DIR/$f' ]; then sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1; fi" || true)"
     [ "$local_sum" = "$remote_sum" ] || { echo "收緊權限後 $REMOTE_DIR/$f 的內容和要部署的不同，不啟動容器。確認後重跑" >&2; exit 1; }
 done
 check_state || exit 1

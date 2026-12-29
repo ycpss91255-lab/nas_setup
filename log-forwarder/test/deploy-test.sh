@@ -199,7 +199,7 @@ for d in "/tmp/a'b" "rel/dir" "/tmp/a b" '/tmp/$(id)'; do
     check "REMOTE_DIR 有不允許的字元或不是絕對路徑時失敗:$d" 1 "$(SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$d" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" --dry-run >/dev/null 2>&1; echo $?)"
 done
 
-mkdir -p -m 755 "$WORK/nas/log-forwarder/state"
+mkdir -p "$WORK/nas/log-forwarder/state" && chmod 755 "$WORK/nas/log-forwarder/state"
 echo junk > "$WORK/nas/log-forwarder/extra.sh"
 out="$(deploy -y 2>&1)"
 check "目錄裡有不認得的檔案時警告" yes "$(grep -q '不認得的檔案:extra.sh(' <<<"$out" && echo yes || echo no)"
@@ -447,10 +447,7 @@ STUB
 chmod +x "$WORK/mvrec-bin/mv"
 cat > "$WORK/bin/mvrec-ssh" <<STUB
 #!/bin/sh
-while [ "\$1" = "-o" ]; do shift 2; done
-[ "\$1" = "nas" ] || exit 255
-shift
-PATH="$WORK/mvrec-bin:$WORK/bin:\$PATH" exec sh -c "\$*"
+PATH="$WORK/mvrec-bin:\$PATH" exec "$WORK/bin/fake-ssh" "\$@"
 STUB
 chmod +x "$WORK/bin/mvrec-ssh"
 : > "$WORK/newmodes"
@@ -465,7 +462,8 @@ shift
 mkdir -p "$WORK/noacl-bin"
 for c in stat tr sha256sum cut cat mv rm mkdir chmod ls grep printf sh touch; do p=\$(command -v \$c) && ln -sf "\$p" "$WORK/noacl-bin/\$c"; done
 ln -sf "$WORK/bin/getcfg" "$WORK/noacl-bin/getcfg"
-PATH="$WORK/noacl-bin" exec sh -c "\$*"
+c=\$(printf '%s' "\$*" | sed "s#stat -c %u state#cat $WORK/state-uid#g")
+PATH="$WORK/noacl-bin" exec sh -c "\$c"
 STUB
 chmod +x "$WORK/bin/noacl-ssh"
 chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
