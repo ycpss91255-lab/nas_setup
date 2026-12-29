@@ -389,7 +389,8 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
     run w sync-to-notion
     [ "$status" -eq 0 ]
     [ "$(writes)" = 0 ]
-    [ "$(grep -c '/query' "$T/notion.log")" -ge 4 ]
+    [ "$(grep -c '/query' "$T/notion.log")" -ge 3 ]
+    [ "$(grep -c '"method": "GET"' "$T/notion.log")" = 2 ]
 }
 
 @test "sync-to-notion:Notion 裡同 MAC 的是有線網卡時不動它，列出來並回傳失敗" {

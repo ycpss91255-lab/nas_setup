@@ -58,9 +58,9 @@ export LDAP_BIND_PW RADIUS_SECRET
 WIFI_MAC_MODE=enforce
 mkdir -p "$R"/mods-config/files
 MACS="$R/mods-config/files/wifi_macs"
-USERS="$R/mods-config/files/wifi_mac_users"
+rm -f "$R/mods-config/files/wifi_mac_users"
 : > "$MACS.new"
-: > "$USERS.new"
+TAB="$(printf '\t')"
 load_macs() {
 n=0
 set -f
@@ -68,9 +68,13 @@ while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     line="$(printf %s "$line" | tr -d '\r')"
     line="${line#"$BOM"}"
-    set -- $line
-    [ "$#" -gt 0 ] || continue
-    case "$1" in '#'*) continue ;; esac
+    case "$line" in *[![:space:]]*) ;; *) continue ;; esac
+    trimmed="${line#"${line%%[![:space:]]*}"}"
+    case "$trimmed" in '#'*) continue ;; esac
+    case "$line" in
+        *"$TAB"*) max=4; old_ifs="$IFS"; IFS="$TAB"; set -- $line; IFS="$old_ifs" ;;
+        *) max=3; set -- $line ;;
+    esac
     if [ "$1" = mode ]; then
         case "$#:${2:-}" in
             2:report | 2:enforce) WIFI_MAC_MODE="$2"; continue ;;
@@ -78,27 +82,23 @@ while IFS= read -r line || [ -n "$line" ]; do
         echo "白名單 wifi-macs.txt 第 $n 行:mode 只能是 report 或 enforce" >&2; exit 1
     fi
     mac="$(printf %s "$1" | grep -Ex '([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}[.][0-9A-Fa-f]{4}[.][0-9A-Fa-f]{4}' | tr -d ':.-' | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1-\2-\3-\4-\5-\6/')" || true
-    if [ -z "$mac" ] || [ "$#" -gt 3 ]; then
-        echo "白名單 wifi-macs.txt 第 $n 行:要寫「MAC 名稱 [LDAP帳號]」,名稱不能有空白" >&2; exit 1
+    if [ -z "$mac" ] || [ "$#" -gt "$max" ]; then
+        echo "白名單 wifi-macs.txt 第 $n 行:要寫「MAC<tab>名稱<tab>使用者<tab>類別」(舊格式「MAC 名稱 [使用者]」用空白分隔)" >&2; exit 1
+    fi
+    if [ "$#" -ge 3 ] && [ "$3" != - ]; then
+        printf %s "$3" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._-]*' || { echo "白名單 wifi-macs.txt 第 $n 行:使用者只能有英數字、點、底線、減號" >&2; exit 1; }
     fi
     if grep -qx "$mac" "$MACS.new"; then
         echo "白名單 wifi-macs.txt 第 $n 行:MAC $mac 重複" >&2; exit 1
     fi
     printf '%s\n' "$mac" >> "$MACS.new"
-    if [ "$#" = 3 ]; then
-        printf %s "$3" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._-]*' || { echo "白名單 wifi-macs.txt 第 $n 行:LDAP 帳號只能有英數字、點、底線、減號" >&2; exit 1; }
-        printf '%s User-Name == "%s"\n' "$mac" "$3" >> "$USERS.new"
-    else
-        printf '%s\n' "$mac" >> "$USERS.new"
-    fi
 done < "$C/wifi-macs.txt"
 set +f
 }
 load_macs
 mv -f "$MACS.new" "$MACS"
-mv -f "$USERS.new" "$USERS"
-chown root:freerad "$MACS" "$USERS"
-chmod 640 "$MACS" "$USERS"
+chown root:freerad "$MACS"
+chmod 640 "$MACS"
 [ -s "$MACS" ] || echo "注意：白名單沒有任何裝置(模式 $WIFI_MAC_MODE)"
 export WIFI_MAC_MODE
 

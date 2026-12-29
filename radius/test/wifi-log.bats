@@ -184,12 +184,3 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(alerts)" = 0 ]
     [ ! -e "$T/state/lock" ]
 }
-
-@test "裝置綁的帳號不同:擋下和只記錄都送 notice,不算失敗次數" {
-    for i in 1 2 3 4 5 6 7; do log macuser member wifi_ap 02-00-00-00-00-0E; done
-    log macuserreport member wifi_ap 02-00-00-00-00-0F
-    [ "$(sent | sed -n 1p)" = "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.notice -- Login rejected, device bound to another user: [member] (client wifi_ap cli 02-00-00-00-00-0E)" ]
-    [ "$(sent | sed -n 8p)" = "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.notice -- Device bound to another user (report only, allowed): [member] (client wifi_ap cli 02-00-00-00-00-0F)" ]
-    [ "$(alerts)" = 0 ]
-    [ ! -e "$T/state/lock" ]
-}

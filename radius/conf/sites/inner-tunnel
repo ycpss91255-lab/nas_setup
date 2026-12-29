@@ -1,7 +1,6 @@
 server inner-tunnel {
 	authorize {
 		filter_username
-		wifi_mac_user_check
 		wifi_ldap
 	}
 
