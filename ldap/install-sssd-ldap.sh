@@ -618,13 +618,16 @@ online() {
     uri="$(ini "$sec" ldap_uri)"
     [ -n "$uri" ] || return 1
     base="$(ini "$sec" ldap_user_search_base)"; [ -n "$base" ] || base="$(ini "$sec" ldap_search_base)"
+    [ -n "$base" ] && [[ "$base" != *"?"* ]] || return 1
     attr="$(ini "$sec" ldap_user_name)"; [ -n "$attr" ] || attr=uid
     a=(-x -LLL -o nettimeout=5 -H "${uri//,/ }" -b "$base" "(${attr}=${u})" 1.1)
     st="$(ini "$sec" ldap_id_use_start_tls | tr '[:upper:]' '[:lower:]')"
     [ "$st" != true ] || a+=(-ZZ)
     dn="$(ini "$sec" ldap_default_bind_dn)"
     if [ -n "$dn" ]; then
+        case "$(ini "$sec" ldap_default_authtok_type | tr '[:upper:]' '[:lower:]')" in ""|password) ;; *) return 1 ;; esac
         pw="$(ini "$sec" ldap_default_authtok)"
+        [ -n "$pw" ] || return 1
         pwf="$(umask 077; mktemp /run/ldap-offline-key.XXXXXX)" || return 3
         printf '%s' "$pw" > "$pwf" || return 3
         a+=(-D "$dn" -y "$pwf")
