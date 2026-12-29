@@ -4,7 +4,9 @@ FILES=(/etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/
 EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
        /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud /etc/sssd /etc/chrony
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
-       /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser)
+       /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
+       /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
+       /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob)
 TARGETS=(admin-account fleet fleet/hosts hostname onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
@@ -20,8 +22,8 @@ snap() {
             echo "missing $p"
         fi
     done
-    getent passwd opsadmin olduser | cut -d: -f1
-    getent group docker "$W" | cut -d: -f1
+    getent passwd opsadmin olduser admin-user bob | cut -d: -f1
+    getent group docker "$W" admin-user bob | cut -d: -f1
 }
 
 setup() {
@@ -40,12 +42,16 @@ setup() {
              /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud/cloud.cfg /etc/sssd/sssd.conf \
              /etc/chrony/chrony.conf /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d/guard.conf \
              /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
-             /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf; do
+             /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf \
+             /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
+             /etc/subuid /etc/subgid /home/old-admin/guard; do
         mkdir -p "$(dirname "$p")"
         printf 'guard %s\n' "$p" > "$p"
     done
     useradd -m -s /bin/bash opsadmin
     useradd -m -s /bin/bash olduser
+    useradd -m -s /bin/bash admin-user
+    useradd -m -s /bin/bash bob
     groupadd docker
     groupadd "$W"
     mv /.dockerenv /.dockerenv.guard
@@ -75,6 +81,10 @@ guard() {
     want="$(printf '%s\n' "${TARGETS[@]}" | sort)"
     got="$(find /repo/onboard/test -name '*.bats' ! -name teardown-guard.bats -printf '%P\n' | sed 's/\.bats$//' | sort)"
     [ "$want" = "$got" ]
+    local t
+    for t in "${TARGETS[@]}"; do
+        grep -qxF "@test \"teardown 防護:$t.bats 在非容器環境不動真實檔案\" { guard $t; }" "$BATS_TEST_FILENAME" || { echo "缺少 guard 測試:$t"; return 1; }
+    done
 }
 
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
