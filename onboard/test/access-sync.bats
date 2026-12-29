@@ -7,7 +7,18 @@ FX=/repo/onboard/test/access
 
 setup() {
     common_setup
-    for c in systemctl sss_cache logger sssctl; do stub "$c"; done
+    for c in systemctl sss_cache logger; do stub "$c"; done
+    cat > "$T/bin/sssctl" <<EOF
+#!/bin/bash
+echo "sssctl \$*" >> "$T/log/calls"
+f=/etc/sssd/sssd.conf
+while [ \$# -gt 0 ]; do case "\$1" in -c) f="\$2"; shift 2 ;; --config=*) f="\${1#--config=}"; shift ;; *) shift ;; esac; done
+n=0
+grep -q '^config_file_version' "\$f" && { echo "[rule/allowed_sssd_options]: Attribute 'config_file_version' is not allowed in section 'sssd'."; n=1; }
+grep -q 'group-broken' "\$f" && { echo "[rule/x]: group-broken is not valid"; n=1; }
+exit \$n
+EOF
+    chmod +x "$T/bin/sssctl"
     cat > "$T/bin/ssh" <<EOF
 #!/bin/bash
 echo "ssh \$*" >> "$T/log/ssh"
@@ -53,6 +64,7 @@ mkhost() {
     mkdir -p "$r/etc/sssd" "$r/etc/sudoers.d" "$r/var/lib"
     cat > "$r/etc/sssd/sssd.conf" <<EOF
 [sssd]
+config_file_version = 2
 domains = example.org
 
 [domain/example.org]
@@ -292,5 +304,29 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     run_sync apply --csv "$T/a.csv" --hosts host-a
     [ "$status" -eq 2 ]
     [[ "$output" == *"access_provider"* ]]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+}
+
+@test "apply:sssd.conf 原本的擁有者群組與權限不變(640)" {
+    mkhost host-a "group-admins,group-users" group-admins
+    chmod 640 "$T/hosts/host-a/etc/sssd/sssd.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$T/hosts/host-a/etc/sssd/sssd.conf")" = 640 ]
+}
+
+@test "apply:sssctl config-check 原本就有的警告不擋，修改後多出的問題才還原" {
+    mkhost host-a "group-admins,group-users" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    grep -q 'sssctl config-check' "$T/log/calls"
+    printf 'ADMIN_USER=opsadmin\n管理者=group-admins\n壞掉=group-broken\n' > "$T/broken.conf"
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    printf '主機,允許登入,sudo\nhost-a,"管理者, 壞掉",管理者\n' > "$T/b.csv"
+    run bash "$S" apply --csv "$T/b.csv" --roles "$T/broken.conf" --sudo-pw-file "$T/pw" --hosts host-a
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"config-check"* ]]
     [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
 }
