@@ -862,3 +862,70 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     run bash "$S" check --csv "$T/a.csv" --roles "$T/r.conf" --sudo-pw-file "$T/pw"
     [ "$status" -eq 0 ]
 }
+
+@test "desired:Notion 標題欄叫「名稱」時當成「主機」" {
+    printf '名稱,允許登入,sudo,保留本機帳號,納管,備註\nhost-a,管理者,管理者,,Yes,\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "host-a	group-admins	group-admins	" ]
+}
+
+@test "desired:同時有「主機」和「名稱」時用「主機」" {
+    printf '主機,名稱,允許登入,sudo\nhost-a,eth0,管理者,管理者\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "host-a	group-admins	group-admins	" ]
+}
+
+@test "desired:CSV 有密碼類欄位就拒絕(避免整個資料庫匯出被 commit)" {
+    for col in Password password 密碼 'User/Password' 'sudo 密碼' passwd; do
+        printf '名稱,允許登入,sudo,User,%s\nhost-a,管理者,管理者,u,secret-value\n' "$col" > "$T/a.csv"
+        run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"密碼"* ]]
+        [[ "$output" == *"主機權限"* ]]
+        [[ "$output" != *"secret-value"* ]]
+    done
+}
+
+@test "desired:不用的欄位(User、MAC 等)照樣略過" {
+    printf '名稱,允許登入,sudo,User,MAC\nhost-a,管理者,管理者,u,00:11\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "host-a	group-admins	group-admins	" ]
+}
+
+@test "import:新 CSV 少了原本納管的主機就報錯，不覆蓋" {
+    printf '主機,允許登入,sudo,納管\nhost-a,管理者,管理者,Yes\nhost-b,管理者,管理者,Yes\nhost-c,管理者,,No\n' > "$T/old.csv"
+    cp "$T/old.csv" "$T/old.bak"
+    printf '名稱,允許登入,sudo,納管\nhost-a,管理者,管理者,Yes\n' > "$T/new.csv"
+    run bash "$S" import --csv "$T/new.csv" --roles "$FX/roles.conf" --into "$T/old.csv"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"host-b"* ]]
+    [[ "$output" != *"host-c"* ]]
+    cmp "$T/old.csv" "$T/old.bak"
+}
+
+@test "import:--allow-removed 列出的主機可以拿掉，其他照樣檢查後覆蓋" {
+    printf '主機,允許登入,sudo,納管\nhost-a,管理者,管理者,Yes\nhost-b,管理者,管理者,Yes\n' > "$T/old.csv"
+    printf '名稱,允許登入,sudo,納管\nHOST-A,管理者,管理者,Yes\n' > "$T/new.csv"
+    run bash "$S" import --csv "$T/new.csv" --roles "$FX/roles.conf" --into "$T/old.csv" --allow-removed host-b
+    [ "$status" -eq 0 ]
+    cmp "$T/new.csv" "$T/old.csv"
+}
+
+@test "import:新 CSV 有密碼類欄位時不覆蓋" {
+    printf '主機,允許登入,sudo\nhost-a,管理者,管理者\n' > "$T/old.csv"
+    cp "$T/old.csv" "$T/old.bak"
+    printf '名稱,允許登入,sudo,Password\nhost-a,管理者,管理者,x\n' > "$T/new.csv"
+    run bash "$S" import --csv "$T/new.csv" --roles "$FX/roles.conf" --into "$T/old.csv"
+    [ "$status" -ne 0 ]
+    cmp "$T/old.csv" "$T/old.bak"
+}
+
+@test "import:原本的表不存在時直接建立" {
+    printf '名稱,允許登入,sudo\nhost-a,管理者,管理者\n' > "$T/new.csv"
+    run bash "$S" import --csv "$T/new.csv" --roles "$FX/roles.conf" --into "$T/none.csv"
+    [ "$status" -eq 0 ]
+    cmp "$T/new.csv" "$T/none.csv"
+}
