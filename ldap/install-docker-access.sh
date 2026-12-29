@@ -150,6 +150,14 @@ dropin_gid() {
     sed -nE 's/.* -m g:([0-9]+):rw .*/\1/p' "$DROPIN" | head -n1
 }
 
+has_acl() { getfacl -cpn "$2" 2>/dev/null | grep -q "^group:$1:"; }
+
+drop_acl() {
+    has_acl "$1" "$2" || return 0
+    setfacl -x "g:$1" "$2" || true
+    ! has_acl "$1" "$2" || die "$2 上 gid $1 的 ACL 拿不掉,停止;這個群組還能用 docker,修好後再執行一次"
+}
+
 node_check() {
     systemctl cat "$UNIT" >/dev/null 2>&1 || die "$(hostname) 沒有 ${UNIT}(沒有裝 docker?)"
     [ -n "$(socket_path)" ] || die "$(hostname) 的 ${UNIT} 沒有 unix socket"
@@ -191,6 +199,10 @@ install_tool() {
     fi
     setfacl="$(command -v setfacl)"
     want="$(printf '[Socket]\nExecStartPost=-%s -m g:%s:rw %s\n' "$setfacl" "$gid" "$sock")"
+    if [ -S "$sock" ] && [ -n "$old" ] && [ "$old" != "$gid" ]; then
+        log "拿掉舊群組 gid ${old} 的 ACL"
+        drop_acl "$old" "$sock"
+    fi
     if [ -f "$DROPIN" ] && [ "$(cat "$DROPIN")" = "$want" ]; then
         log "${DROPIN} 已是最新"
     else
@@ -201,10 +213,6 @@ install_tool() {
         systemctl daemon-reload
     fi
     if [ -S "$sock" ]; then
-        if [ -n "$old" ] && [ "$old" != "$gid" ]; then
-            log "拿掉舊群組 gid ${old} 的 ACL"
-            setfacl -x "g:${old}" "$sock" || true
-        fi
         if getfacl -cpn "$sock" 2>/dev/null | grep -qx "group:${gid}:rw-"; then
             log "${sock} 的 ACL 已設定(群組 ${GROUP},gid ${gid})"
         else
@@ -228,15 +236,16 @@ remove_tool() {
         return 0
     fi
     [ "$FROM_DEPLOY" -eq 1 ] || confirm "$(hostname)"
+    if [ -n "$gid" ] && [ -n "$sock" ] && [ -S "$sock" ]; then
+        command -v setfacl >/dev/null || die "沒有 setfacl,拿不掉 ${sock} 的 ACL;先執行 apt install acl"
+        log "拿掉 ${sock} 上 gid ${gid} 的 ACL"
+        drop_acl "$gid" "$sock"
+        getfacl -cpn "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]+:' || setfacl -b "$sock" || true
+    fi
     log "刪除 ${DROPIN}"
     rm -f "$DROPIN"
     rmdir "$DROPIN_DIR" 2>/dev/null || true
     systemctl daemon-reload
-    if [ -n "$gid" ] && [ -n "$sock" ] && [ -S "$sock" ] && command -v setfacl >/dev/null; then
-        log "拿掉 ${sock} 上 gid ${gid} 的 ACL"
-        setfacl -x "g:${gid}" "$sock" || true
-        getfacl -cpn "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]+:' || setfacl -b "$sock" || true
-    fi
     log "$(hostname) 已移除。"
 }
 

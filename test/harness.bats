@@ -13,3 +13,15 @@
     run touch /repo/should-not-exist
     [ "$status" -ne 0 ]
 }
+
+@test "test/run.sh 不收有自己測試映像的 onboard、jump" {
+    local d
+    d="$(mktemp -d)"
+    mkdir -p "$d/bin"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$@" >> "%s/args"\n' "$d" > "$d/bin/docker"
+    chmod +x "$d/bin/docker"
+    PATH="$d/bin:$PATH" bash /repo/test/run.sh
+    grep -q '^\./test/harness\.bats$' "$d/args"
+    run grep -E '^\./(onboard|jump)/' "$d/args"
+    [ "$status" -eq 1 ]
+}
