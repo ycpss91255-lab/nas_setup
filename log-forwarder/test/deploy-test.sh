@@ -158,7 +158,7 @@ echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
 check "容器一直重啟時部署失敗" 1 "$(deploy -y >/dev/null 2>&1; echo $?)"
 rm -f "$WORK/crashing"
 
-nas_files() { cat "$WORK/nas/log-forwarder/"* 2>/dev/null | sha256sum; }
+nas_files() { { cat "$WORK/nas/log-forwarder/"* 2>/dev/null || true; } | sha256sum; }
 echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
 before_ups="$(ups)"
 before_files="$(nas_files)"
@@ -195,7 +195,7 @@ check "檔案有變且權限被放寬：重建一次且內容換回" "$((before_
 check "檔案有變且權限被放寬：修權限並重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
 check "檔案有變且權限被放寬：權限已修正只印一次" 1 "$(grep -c '權限已修正' <<<"$out")"
 
-for d in "/tmp/a'b" "rel/dir" "/tmp/a b" '/tmp/$(id)'; do
+for d in "/tmp/a'b" "rel/dir" "/tmp/x/" "/tmp/a b" '/tmp/$(id)'; do
     check "REMOTE_DIR 有不允許的字元或不是絕對路徑時失敗:$d" 1 "$(SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$d" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" --dry-run >/dev/null 2>&1; echo $?)"
 done
 
