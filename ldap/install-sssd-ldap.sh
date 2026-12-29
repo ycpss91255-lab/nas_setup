@@ -573,7 +573,7 @@ install_tool() {
     fi
     command -v apt-get >/dev/null || die "只支援 Debian/Ubuntu(apt)"
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/sssd-install.XXXXXX")"
-    trap deploy_cleanup EXIT
+    cleanup_on_exit deploy_cleanup
 
     ask_nas
     if ! check_nas; then
@@ -629,6 +629,13 @@ install_tool() {
 }
 
 # --- deploy from YOUR PC (password SSH, no keys needed) ---------------------
+cleanup_on_exit() {
+    trap "$1" EXIT
+    trap 'trap "" INT TERM HUP; exit 129' HUP
+    trap 'trap "" INT TERM HUP; exit 130' INT
+    trap 'trap "" INT TERM HUP; exit 143' TERM
+}
+
 # One ControlMaster connection per host: the password is used once to log
 # in (through an askpass helper reading a 600 file, so it is never on a
 # command line), every later ssh/scp reuses that connection.
@@ -842,7 +849,7 @@ deploy_tool() {
     check_ssh_version
 
     WORK="$(mktemp -d /tmp/sssd-deploy.XXXXXX)"; chmod 700 "$WORK"
-    trap deploy_cleanup EXIT
+    cleanup_on_exit deploy_cleanup
     printf '#!/bin/sh\nexec cat "$DEPLOY_PW_FILE"\n' > "${WORK}/askpass"
     chmod 700 "${WORK}/askpass"
 

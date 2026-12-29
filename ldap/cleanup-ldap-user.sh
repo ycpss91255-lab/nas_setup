@@ -233,6 +233,12 @@ confirm_deleted_on_nas() {
 }
 
 # --- remote (password SSH) ---------------------------------------------------
+cleanup_on_exit() {
+    trap "$1" EXIT
+    trap 'trap "" INT TERM HUP; exit 129' HUP
+    trap 'trap "" INT TERM HUP; exit 130' INT
+    trap 'trap "" INT TERM HUP; exit 143' TERM
+}
 cleanup() {
     trap "" INT TERM HUP
     local s
@@ -341,7 +347,7 @@ remote_main() {
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"
     check_ssh_version
     WORK="$(mktemp -d /tmp/ldap-user-rm.XXXXXX)"; chmod 700 "$WORK"
-    trap cleanup EXIT
+    cleanup_on_exit cleanup
     printf '#!/bin/sh\nexec cat "$PW_FILE"\n' > "${WORK}/askpass"; chmod 700 "${WORK}/askpass"
 
     if [ -z "$TARGET_USER" ]; then
