@@ -19,6 +19,11 @@
   - [清除已刪除的 LDAP 使用者](#清除已刪除的-ldap-使用者)
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
+- [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
+  - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
+  - [NAS 匯入](#nas-匯入)
+  - [主機改成驗證](#主機改成驗證)
+  - [換發與到期](#換發與到期)
 - [install-nas-folders](#install-nas-folders)
   - [三層資料夾](#三層資料夾)
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
@@ -169,12 +174,70 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 
 | 項目 | 說明 |
 |---|---|
-| 憑證不驗證 | NAS 憑證是自簽、沒有 SAN 時 `demand` 會失敗。預設 `allow`:**有加密,但不驗證對方身分** |
+| 憑證不驗證 | 預設 `allow`:**有加密,但不驗證對方身分**。NAS 原廠憑證是自簽、沒有 SAN,`demand` 會失敗;改用自建 CA,見[LDAP 憑證驗證](#ldap-憑證驗證自建-ca) |
 | host key | 第一次連線自動接受(`accept-new`),同網段可接受;之後 key 變了會拒絕 |
 | 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;節點登入馬上用新密碼 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
 | 離線登入 | `cache_credentials = true`,NAS 斷線時曾登入過的人仍可登入;不要的話加 `--no-cache-credentials` |
+
+---
+
+# LDAP 憑證驗證(自建 CA)
+
+主機連 NAS 的 LDAP 時要確認對方真的是 NAS,否則同網段有人假裝成 NAS 就能收到密碼。做法是實驗室自己建一個 LDAP 專用的 CA(和 Wi-Fi 的 CA 分開),簽一張寫有 NAS 名稱的憑證匯入 NAS,主機只相信這個 CA 簽的憑證。
+
+使用者登入方式不變,還是同一組帳密;只有主機多做一個檢查。
+
+## 產生 CA 與 NAS 憑證
+
+在你的電腦執行(openssl 在 docker 裡跑):
+
+```sh
+bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名稱> --ip <NAS 的 IP>,127.0.0.1
+```
+
+- `--dns`、`--ip` 要包含**所有用戶端連 NAS 時用的名稱與 IP**(主機 `sssd.conf` 的 `ldap_uri`、管理腳本用的名稱)。沒寫進去的名稱,驗證會失敗。
+- `127.0.0.1`:RADIUS 容器用 `ldaps://127.0.0.1` 連 NAS 自己。
+- 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
+- **`ca.key` 不能上傳到 NAS、主機或 GitHub**。只留在你的電腦與加密備份,換發 NAS 憑證要用它。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
+
+## NAS 匯入
+
+- 在 QTS 的「SSL 憑證與私鑰」匯入 `server.pem`、`server.key`(選項位置依 QTS 版本不同)。
+- 這張憑證同時用在 QTS 網頁(443)、LDAPS(636)、LDAP StartTLS(389):QNAP 的 LDAP 伺服器(slapd)讀的是同一個憑證檔。
+- 匯入後 slapd 不一定馬上換新,要重新啟動 LDAP 伺服器。確認三個連接埠都換成新憑證:
+  ```sh
+  openssl s_client -connect <NAS>:636 -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
+  openssl s_client -connect <NAS>:389 -starttls ldap -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
+  ```
+  看到 `Verify return code: 0 (ok)` 才算完成。
+- 主機還是 `allow` 時換憑證不影響登入,所以先換 NAS,再改主機。
+
+## 主機改成驗證
+
+```sh
+sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
+```
+
+- 先用這張 CA 檢查 NAS 的憑證(openssl 與 ldapsearch,名稱要和 `ldap_uri` 相符),沒通過就停下,不修改任何東西。
+- CA 放到 `/usr/local/share/ca-certificates/nas-ldap-ca.crt` 並更新系統 CA 清單;`/etc/ldap/ldap.conf` 設 `TLS_REQCERT demand`。
+- `sssd.conf` 只改 `ldap_tls_cacert`、`ldap_tls_reqcert`(預設 `hard`),其他設定不動。清快取、重新啟動 sssd,確認 sssd 連得上 NAS;連不上就自動改回原本的設定。
+- `check`:唯讀檢查(有設 CA、是 hard/demand、NAS 憑證驗證通過、30 天內不會到期)。onboard 的驗證會跑它。
+- `remove`:改回 `allow` 並拿掉 CA,憑證出問題時的退路。
+- onboard 設定檔加 `LDAP_CA=<ca.pem 路徑>`、`TLS_REQCERT=hard`,新機器上線時自動做,見 [onboard](../onboard/README.md)。
+- 改之前每台主機要有能用的本機管理帳號,而且已經校時(時間不準時憑證檢查會失敗)。
+- 只看 `id`、能不能登入不夠:sssd 有離線快取,NAS 連不上時也可能照樣登入。要看 `sssctl domain-status -o <網域>` 是 `Online`。
+
+## 換發與到期
+
+- NAS 憑證 825 天、CA 10 年。到期後所有主機的 LDAP 都會連不上(只剩離線快取)。
+- 換發 NAS 憑證(沿用 CA 與名稱,主機不用重裝):
+  ```sh
+  bash ldap/make-ldap-ca.sh --out <資料夾> --renew
+  ```
+  再照[NAS 匯入](#nas-匯入)匯入。要加名稱就加 `--dns`、`--ip`。
+- 還沒有自動提醒。`install-ldap-ca.sh check` 在剩 30 天內會列為問題;產生時把到期日記下來,提早換。
 
 ---
 
