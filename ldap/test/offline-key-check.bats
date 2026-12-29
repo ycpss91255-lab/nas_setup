@@ -35,6 +35,7 @@ SH
     cat > "$T/bin/ldapsearch" <<'SH'
 #!/bin/bash
 echo "$*" >> "$T/ldapsearch.log"
+[ ! -e "$T/ldapsearch.hook" ] || sh "$T/ldapsearch.hook"
 env | grep '^LDAPTLS_' | sort > "$T/ldapsearch.env"
 while [ $# -gt 0 ]; do
     if [ "$1" = -y ]; then cp "$2" "$T/pw.captured"; stat -c %a "$2" > "$T/pw.mode"; echo "$2" > "$T/pw.path"; fi
@@ -594,10 +595,46 @@ groups_of() {
 #!/bin/sh
 echo "$*" >> "$T/id.log"
 [ -e "$T/groups" ] || exit 1
-tr '\n' '\0' < "$T/groups"
+{ cat "$T/groups"; [ ! -e "$T/local-groups" ] || cat "$T/local-groups"; } | tr '\n' '\0'
+[ ! -e "$T/unresolved" ] || exit 1
 SH
-    chmod +x "$T/bin/id"
+    cat > "$T/bin/getent" <<'SH'
+#!/bin/bash
+echo "$*" >> "$T/getent.log"
+sss=0
+if [ "${1:-}" = -s ]; then [ "$2" = sss ] && sss=1; shift 2; fi
+db="$1"; shift
+[ -e "$T/groups" ] || exit 2
+gid() { echo $((2000 + $(grep -nxF -- "$1" "$T/groups" | head -n1 | cut -d: -f1))); }
+case "$db" in
+    passwd)
+        [ "$1" = alice ] || exit 2
+        if [ -e "$T/unresolved-primary" ]; then p=2998; else p="$(gid "$(head -n1 "$T/groups")")"; fi
+        echo "alice:*:1000:$p:Alice:/home/alice:/bin/bash" ;;
+    initgroups)
+        printf '%-21s' "$1"
+        [ "$1" = alice ] || { echo; exit 0; }
+        tail -n +2 "$T/groups" | while IFS= read -r g; do printf ' %s' "$(gid "$g")"; done
+        [ ! -e "$T/unresolved" ] || printf ' 2999'
+        if [ "$sss" = 0 ] && [ -e "$T/local-groups" ]; then
+            n=0; while IFS= read -r g; do n=$((n + 1)); printf ' %s' $((3000 + n)); done < "$T/local-groups"
+        fi
+        echo ;;
+    group)
+        rc=0
+        for k in "$@"; do
+            n=$((k - 2000))
+            if [ "$n" -ge 1 ] && g="$(sed -n "${n}p" "$T/groups")" && [ -n "$g" ]; then echo "$g:*:$k:alice"
+            elif [ "$sss" = 0 ] && [ -e "$T/local-groups" ] && [ "$k" -gt 3000 ] && g="$(sed -n "$((k - 3000))p" "$T/local-groups")" && [ -n "$g" ]; then echo "$g:x:$k:alice"
+            else rc=2; fi
+        done
+        exit "$rc" ;;
+    *) exit 2 ;;
+esac
+SH
+    chmod +x "$T/bin/id" "$T/bin/getent"
 }
+local_groups() { printf '%s\n' "$@" > "$T/local-groups"; }
 
 @test "連得到 NAS、但不在可登入群組(pam_sss 會拒絕)時不記時間" {
     conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins, group-users')"
@@ -648,6 +685,98 @@ SH
     conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
     groups_of group-users
     rm -f "$T/groups"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "只有本機群組和可登入群組同名時不記時間(sssd 只看 NAS 上的群組)" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-wifi
+    local_groups group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "有拒絕群組、但有群組查不到名稱時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked')"
+    groups_of group-wifi group-users
+    : > "$T/unresolved"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "沒有拒絕群組時，主要群組查不到名稱但在可登入群組仍記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-wifi group-users
+    : > "$T/unresolved-primary"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "授權設定在查詢 NAS 時被移除(讀不到設定)時不記時間" {
+    conf 30 true
+    printf '[domain/example.com]\naccess_provider = simple\nsimple_allow_groups = group-admins\n' > /etc/sssd/conf.d/50-access.conf
+    chmod 600 /etc/sssd/conf.d/50-access.conf
+    groups_of group-wifi
+    echo 'rm -f /etc/sssd/conf.d/50-access.conf' > "$T/ldapsearch.hook"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+fail_ini_on() {
+    local real; real="$(PATH=/usr/bin:/bin command -v awk)"
+    printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = "key=%s" ] && exit 2; done\nexec %s "$@"\n' "$1" "$real" > "$T/bin/awk"
+    chmod +x "$T/bin/awk"
+}
+
+@test "讀 simple_allow_users、simple_allow_groups、simple_deny_users、simple_deny_groups 失敗時都不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_deny_groups = group-blocked')"
+    groups_of group-users
+    write_check
+    for k in simple_allow_users simple_allow_groups simple_deny_users simple_deny_groups; do
+        fail_ini_on "$k"
+        run key_login
+        [ "$status" -eq 0 ]
+        [ ! -e "$STAMPS/alice" ] || { echo "$k"; false; }
+    done
+    rm -f "$T/bin/awk"
+    run key_login
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "讀 case_sensitive 或 access_provider 失敗時不記時間" {
+    conf 30 true
+    groups_of group-users
+    write_check
+    for k in case_sensitive access_provider; do
+        fail_ini_on "$k"
+        run key_login
+        [ ! -e "$STAMPS/alice" ] || { echo "$k"; false; }
+    done
+}
+
+@test "case_sensitive = Preserving 時群組與帳號名稱不分大小寫比對" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_groups = Group-Users')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時拒絕群組也不分大小寫" {
+    conf 30 true "$(printf 'case_sensitive = preserving\naccess_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = GROUP-BLOCKED')"
+    groups_of group-users group-blocked
     write_check
     run key_login
     [ "$status" -eq 0 ]
