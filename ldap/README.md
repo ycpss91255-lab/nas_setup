@@ -580,19 +580,31 @@ bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/hom
 
 # nas-nfs-access
 
-把一台主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
+把主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單,一次可以給多個 IP,只登入一次。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
 
 ```sh
-bash nas-nfs-access.sh add    --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
-bash nas-nfs-access.sh remove --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
-bash nas-nfs-access.sh list   --nas <NAS_IP> --user <NAS 管理員>
+bash nas-nfs-access.sh add    --config <站點設定檔> --ip <HOST_IP> [--ip <HOST_IP> ...]
+bash nas-nfs-access.sh remove --config <站點設定檔> --ip <HOST_IP> [--ip <HOST_IP> ...]
+bash nas-nfs-access.sh list   --config <站點設定檔>
+bash nas-nfs-access.sh add    --nas <NAS_IP> --user <NAS 管理員> --ip <HOST_IP>
+```
+
+執行時在終端機依序問(和 `network/add-host.sh` 一樣):
+
+```text
+NAS 帳號 [<預設帳號>]:
+NAS <帳號> 的密碼:
+請輸入兩步驟驗證碼: 123456
 ```
 
 | 參數 | 說明 |
 |---|---|
-| `--user <帳號>` | NAS 管理員帳號,沒有預設值;沒給就在終端機問 |
+| `--ip <IP>` | 主機 IP,可重複或用逗號 `a,b`;重複的只算一次 |
+| `--config <檔案>` | 站點設定檔(例如 `network/add-host.sh` 用的那份),讀 `NAS_SSH`(沒給 `--nas` 時,取 ssh 設定的 HostName)與 `NAS_USER`(預設帳號) |
+| `--nas <位址>` | NAS 位址或 ssh 設定名稱,優先於設定檔 |
+| `--user <帳號>` | 預設帳號,優先於設定檔的 `NAS_USER`;有終端機時仍會問,直接 Enter 就用預設值;沒有終端機時直接用它 |
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
-| `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就當場輸入 |
+| `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示) |
 | `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
@@ -617,8 +629,8 @@ lab-share(共 1 台):
   node-01 (192.0.2.21)
 ```
 
-- `add`:新的一筆照名單第一筆的選項(讀寫、Squash 僅根使用者、匿名 65534、`sys`);已經在名單裡就不改,可以重複執行。
-- `remove`:只拿掉那一筆,其他主機各自的選項不變;不在名單裡就不改;名單會變空時停止(空名單在 QTS 的意思不明,不冒險)。
+- `add`:新的每一筆照名單第一筆的選項(讀寫、Squash 僅根使用者、匿名 65534、`sys`);已經在名單裡的 IP 不改,可以重複執行。多個 IP 時每個資料夾只寫一次。
+- `remove`:只拿掉給的 IP,其他主機各自的選項不變;不在名單裡的不改;名單會變空時停止(空名單在 QTS 的意思不明,不冒險)。
 - 先讀出每個資料夾的設定並檢查,任何一個沒開 NFS、讀不到、各欄位筆數和 IP 數不同,全部都不改。
 - 改之前每個資料夾的設定存成 `<時間>-<NAS>-<程序編號>-<資料夾>.pre.xml`(600,不覆寫既有檔案);每改一個就讀回比對,不一致就停,後面的不改,印出已經改好的資料夾、狀態不明的那一個(可能已改了一部分),以及備份位置。改好的不會自動改回。
 - `remove` 的 IP 落在名單裡某個網段(例如 `/24`)時停止:只拿掉單一筆,主機仍可經由網段存取。
@@ -627,7 +639,7 @@ lab-share(共 1 台):
 - 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
 - 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。
 - `remove` 會拿掉同一個 IP 的每一筆;名單裡的網段只認 `a.b.c.d/nn`,`*` 或遮罩寫法認不出來。
-- 帳號要是 NAS 管理員,沒有預設帳號。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
+- 帳號要是 NAS 管理員;腳本本身沒有預設帳號,預設值來自 `--user` 或設定檔的 `NAS_USER`,兩者都沒有又沒有終端機時停止。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼: 」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
 - 密碼(base64)和驗證碼只寫進 700 暫存目錄裡的 600 檔案送出,送完就刪,不出現在 curl 的命令列;結束時用 `authLogout.cgi` 登出。
 - 限制:NAS 是自簽憑證,連線有加密但不驗證憑證(curl `-k`),同網段被冒充時密碼會外洩;session 編號會出現在 curl 的命令列,同一台電腦的其他使用者看得到。只在自己用的管理電腦執行。
 - 還原:備份檔裡的 `allowIp` 等欄位就是改之前的值,用 `add`/`remove` 改回,或在網頁上照著填。
