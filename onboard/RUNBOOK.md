@@ -1,0 +1,352 @@
+# 新機器上線手冊
+
+一台新機器從接上實驗室網路到可以給使用者用，照這份由上往下做。每一步寫了「要做什麼」「在哪裡做」「看到什麼算成功」。腳本的細節看 [README.md](README.md) 與各腳本的 `--help`。
+
+- 指令裡的 `<...>` 換成實際的值。實際的 IP、名稱、群組只寫在私有的設定檔與私有 repo,不寫進這個 repo。
+- 指令都在 repo 根目錄執行，一律用 `bash <腳本>`,在 fish、bash 都能直接貼上。
+- 密碼不要打在命令列上：腳本會在需要時自己問。
+
+## 目錄
+
+- [還沒合併的 PR](#還沒合併的-pr)
+- [1. 事前準備](#1-事前準備)
+  - [管理用電腦](#管理用電腦)
+  - [設定檔與類別](#設定檔與類別)
+  - [手邊要有的密碼](#手邊要有的密碼)
+- [2. IP 與名稱](#2-ip-與名稱)
+- [3. 第一次連線與網路檢查](#3-第一次連線與網路檢查)
+- [4. 執行 onboard.sh](#4-執行-onboardsh)
+  - [PR 都合併後:一次做完](#pr-都合併後一次做完)
+  - [現在(main):分段做](#現在main分段做)
+- [5. NAS 的 NFS 允許名單](#5-nas-的-nfs-允許名單)
+- [6. docker、syslog、Zabbix](#6-dockersyslogzabbix)
+- [7. 驗證](#7-驗證)
+- [8. 移除舊的本機帳號](#8-移除舊的本機帳號)
+- [9. 要記錄什麼](#9-要記錄什麼)
+
+## 還沒合併的 PR
+
+下面幾步要用的腳本還在 PR 裡，不在 main。標了 PR 編號的步驟，合併前照「合併前怎麼做」處理。PR 合併後，這張表對應的那一列就可以刪掉。
+
+| PR | 影響哪一步 | 合併前怎麼做 |
+|---|---|---|
+| #274 | 第 4 步。main 的 `onboard.sh` 在沒裝過 tailscale 的機器上，一開始就報「無法登入」 | 用 #274 的分支(或含它的 #275)執行 `onboard.sh` |
+| #283 | 第 5 步。`ldap/nas-nfs-access.sh`、`onboard.sh` 自動加 NFS 允許名單 | 用 #283 分支的 `nas-nfs-access.sh`,或在 NAS 網頁手動加 |
+| #242、#280 | 第 6 步。rootless docker(`install-rootless-docker.sh`、`onboard.sh` 的 `rootless` 步驟) | 設定檔的類別先跳過 `docker`,再用 PR 分支另外裝 |
+| #267(疊在 #242 上) | 第 6 步。docker-ce 官方套件(`docker-engine.sh`、`engine` 步驟) | 同上 |
+| #245 | 第 8 步。`migrate-local-account.sh`、`cleanup-orphans.sh` | 照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 手動做 |
+| #252 | 管理帳號之後改名、換 key、改 sudo 密碼 | 上線時用不到 |
+| #279 | 上線後依權限表對齊登入、sudo | 上線時用不到 |
+| #80 | 第 2 步的 DNS 說明(`dns/README.md`) | 照本手冊第 2 步 |
+
+拿 PR 分支的腳本(在 repo 根目錄執行，`<N>` 換成 PR 編號):
+
+```bash
+git fetch origin pull/<N>/head:pr-<N>
+git worktree add ../pr-<N> pr-<N>
+```
+
+之後到 `../pr-<N>` 裡執行那個 PR 的腳本。用完 `git worktree remove ../pr-<N>`。
+
+## 1. 事前準備
+
+### 管理用電腦
+
+- 有管理帳號的私鑰，而且已經載入 ssh-agent(`ssh-add -l` 看得到)。公鑰檔的位置填在設定檔的 `ADMIN_PUBKEY`。
+- 有這個 repo,`git pull` 到最新的 main。
+- 在實驗室網段上，直接連得到新機器(不要經過 tailscale)。
+- 要準備 node-exporter 映像檔，所以電腦要有 docker(見 [README.md「步驟與腳本」](README.md#步驟與腳本))。
+
+### 設定檔與類別
+
+```bash
+cp onboard/onboard.conf.example onboard/onboard.conf
+```
+
+`onboard/onboard.conf` 不進 repo。之前上線過其他機器的話，沿用同一份。各鍵的意思見 [README.md「設定檔」](README.md#設定檔)。
+
+選這台的類別(`--class`):
+
+| 類別 | 用在 |
+|---|---|
+| `cluster` | 小主機、樹莓派等叢集節點 |
+| `gpu` | GPU 伺服器 |
+| `jetson` | Jetson |
+| `jump` | 跳板機 |
+
+類別決定誰能登入、誰能 sudo、要不要掛 NAS 資料夾、要不要裝 GPU exporter(見 [README.md「機器類別」](README.md#機器類別))。
+
+合併前要注意(#242):
+
+- main 的 `CLASS_<類別>_DOCKER` 預設是 `install`,會讓所有可登入的 LDAP 帳號直接用 rootful docker,等於有這台的 root 權限。
+- 現在的標準是 rootless,所以這個類別的 `CLASS_<類別>_SKIP` 要加上 `docker`(例如 `CLASS_cluster_SKIP=docker`),docker 在第 6 步另外裝。
+
+### 手邊要有的密碼
+
+| 密碼 | 用途 | 誰會問、在哪裡輸入 |
+|---|---|---|
+| 新機器安裝系統時建立的帳號 | 第一次 SSH 登入與 sudo | `onboard.sh` 執行時,ssh 與 sudo 在終端機問 |
+| 管理帳號的密碼(這次新設) | 只給 sudo 與主控台登入,SSH 不接受密碼 | `admin` 步驟用 `passwd` 在終端機問兩次,之後的 sudo 也是它 |
+| LDAP 查詢帳號(`SCAN_USER`) | 新機器的 sssd 查 LDAP | `ldap` 步驟當場問;或用 `--bind-pw-file <檔案>`(權限 600) |
+| NAS 管理員帳號與兩步驟驗證碼 | DHCP、DNS、Zabbix 檔案(NAS 網頁);NFS 允許名單(#283) | NAS 網頁;`nas-nfs-access.sh` 在終端機問密碼與「請輸入兩步驟驗證碼:」 |
+
+- 密碼檔(`--bind-pw-file`、`--password-file`)只放在自己的電腦,權限 600,不要放進 repo 或任何 repo 的工作目錄。統一的存放位置還沒定(#292)。
+- 不用密碼檔也可以：每個腳本都會在終端機問。
+
+## 2. IP 與名稱
+
+實驗室的 IP 都由 NAS 的 DHCP 發，機器自己不設固定 IP。新機器要改四個地方，私有清單是正本，最先改:
+
+1. **私有 repo 的 IP 清單**:加一筆 `<主機名稱>`、`<MAC>`、`<IP>`。
+2. **NAS 網頁的 DHCP 保留**:DHCP 伺服器 → 實驗室網段的伺服器 → 編輯 → 用戶端與保留的 IP → 新增保留(`<MAC>` → `<IP>`)→ 套用。確認網頁上的保留和私有清單一致(見 [`../dhcp/README.md`「改綁定」](../dhcp/README.md#改綁定))。
+3. **NAS 上的 DNS 名稱**:File Station 用 Text Editor 開 `Container/dns/lab.hosts`,加一行:
+
+   ```text
+   <IP> <主機名稱>.<實驗室網域>
+   ```
+
+   - 存檔後約 10 秒生效，不用重啟 dns 容器。
+   - 格式錯的那一行會被忽略，而且沒有任何警告，所以一定要用下面的 `dig` 查。
+   - 檔案權限要讓其他人可讀。權限被改掉時，新的一行不會生效，dns 容器重新啟動後所有實驗室名稱都會查不到。
+   - 確認(正查、反查都要有結果):
+
+     ```bash
+     dig +short @<NAS_IP> <主機名稱>.<實驗室網域>
+     dig +short @<NAS_IP> -x <IP>
+     ```
+
+4. **管理用電腦的 ssh 設定**:在 `~/.ssh/config`(或它 `Include` 的站點檔)加一段:
+
+   ```text
+   Host <主機名稱>
+       HostName <主機名稱>.<實驗室網域>
+       User <管理帳號>
+       IdentityFile <管理帳號的私鑰>
+   ```
+
+   電腦另外用 hosts 檔解析實驗室名稱的話，那份也要加。
+
+新機器接上網路，重新連線或重開機，讓它拿到保留的 IP。
+
+## 3. 第一次連線與網路檢查
+
+1. **先手動連一次，確認主機金鑰。** 在機器前面(主控台)執行:
+
+   ```bash
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+   再從管理用電腦用**等一下要給 `--host` 的同一個名稱或 IP** 連線，比對顯示的指紋一樣才回答 `yes`:
+
+   ```bash
+   ssh <安裝時的帳號>@<IP 或 ssh 設定名稱>
+   ```
+
+   - 這一步不能省：`onboard.sh` 不會幫你確認主機金鑰。
+   - known_hosts 是用名稱或 IP 記的。用 IP 連過，不代表用名稱連也不會問，反過來也一樣。
+
+2. **在新機器上確認網路**(還是剛才那個連線):
+
+   ```bash
+   ip -4 addr                         # IP 是第 2 步保留的那個
+   resolvectl status                  # DNS 伺服器是 NAS
+   getent hosts <NAS 的名稱>           # 查得到 NAS
+   ```
+
+   - IP 不對：機器可能還是舊的固定 IP 設定。改成 DHCP 目前要手動做(先備份網路設定),腳本見 #219。
+   - IP 對、但 DNS 不是 NAS、查不到 NAS:網路連線設定忽略了 DHCP 給的 DNS,改成使用 DHCP 的 DNS。不修的話，後面的 `ldap`、`syslog`、`folders` 都會失敗。
+
+## 4. 執行 onboard.sh
+
+`onboard.sh` 在管理用電腦執行，透過 SSH 依序做這些步驟(各步驟做什麼見 [README.md「步驟與腳本」](README.md#步驟與腳本)):
+
+```text
+hostname admin tailscale timesync uid ldap folders docker syslog monitor gpu-exporter verify
+```
+
+(#242、#267 合併後，`docker` 前面多 `engine`、`rootless` 兩步。)
+
+先看會做什麼:
+
+```bash
+bash onboard/onboard.sh --config onboard/onboard.conf \
+     --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> \
+     --login <安裝時的帳號> --dry-run
+```
+
+執行時，依序會遇到這些提示:
+
+1. ssh 問安裝時帳號的密碼(那個帳號沒有 key 時)。
+2. sudo 問安裝時帳號的密碼。
+3. `admin` 步驟：設定管理帳號的密碼，輸入兩次。
+4. 換成管理帳號用 key 登入,sudo 問剛才設的管理帳號密碼。
+5. `ldap` 步驟:LDAP 查詢帳號的密碼(用了 `--bind-pw-file` 就不問)。
+6. (#283)`folders` 之前，在管理用電腦上問 NAS 管理員的密碼和兩步驟驗證碼(設定檔有 `NAS_NFS_ADMIN` 時才會問)。
+
+常用參數:
+
+| 參數 | 用途 |
+|---|---|
+| `--login <帳號>` | 第一次登入用的帳號。管理帳號已經建好的機器不用給 |
+| `--from <步驟>`、`--until <步驟>` | 從哪一步開始、做到哪一步 |
+| `--skip a,b` | 這次跳過的步驟 |
+| `--bind-pw-file <檔案>` | LDAP 查詢帳號的密碼檔(600) |
+| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號，併入 LDAP(見第 8 步) |
+| `--nas-pw-file <檔案>` | (#283)NAS 管理員的密碼檔(600) |
+| `--dry-run` | 只列出會做什麼 |
+
+某一步失敗時，看訊息修好，再用 `--from <那一步>` 接著做。每一步都可以重複執行，已經正確的部分不會再改。
+
+### PR 都合併後:一次做完
+
+#274、#283、#242、#267 都合併後，設定檔填好 `NAS_NFS_ADMIN`,類別不用再跳過 `docker`,一個指令做完第 4~6 步的 NFS 允許名單、docker、syslog、監控:
+
+```bash
+bash onboard/onboard.sh --config onboard/onboard.conf \
+     --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> --login <安裝時的帳號>
+```
+
+之後照第 6 步的「Zabbix」和第 7 步做。
+
+### 現在(main):分段做
+
+PR 還沒合併時，分兩次執行，中間做第 5 步和第 6 步的 docker。`onboard.sh` 用 #274 的分支(見[還沒合併的 PR](#還沒合併的-pr)),設定檔的類別要跳過 `docker`(見[設定檔與類別](#設定檔與類別))。
+
+1. 第一次，做到 `ldap`:
+
+   ```bash
+   bash onboard/onboard.sh --config onboard/onboard.conf \
+        --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> \
+        --login <安裝時的帳號> --until ldap
+   ```
+
+   成功的樣子：最後沒有「錯誤:」;換成管理帳號後還能繼續做(代表管理帳號的 key 登入可以用)。
+
+2. 做[第 5 步](#5-nas-的-nfs-允許名單)的 NFS 允許名單。
+3. 做[第 6 步](#6-dockersyslogzabbix)的 docker(docker-ce 與 rootless)。`monitor` 的 node-exporter 是 docker 容器，所以 docker 要在第二次之前裝好。
+4. 第二次，從 `folders` 做到最後(不用再給 `--login`):
+
+   ```bash
+   bash onboard/onboard.sh --config onboard/onboard.conf \
+        --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> --from folders
+   ```
+
+   這次做 `folders`、`syslog`、`monitor`、`gpu-exporter`(只有 GPU 類別)、`verify`。
+
+## 5. NAS 的 NFS 允許名單
+
+要掛 NAS 資料夾的類別，`folders` 之前要先把新機器的 IP 加進 NAS 共用資料夾的 NFS 允許名單，否則掛載會失敗。不掛 NAS 資料夾的類別跳過這一步。
+
+**用腳本(#283)**,在管理用電腦執行:
+
+```bash
+bash ldap/nas-nfs-access.sh list --nas <NAS_IP> --user <NAS 管理員>
+bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <NAS 管理員> --dry-run
+bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <NAS 管理員>
+```
+
+- 會問 NAS 管理員的密碼(或用 `--password-file <檔案>`,權限 600),以及「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字。驗證碼會過期，問到時再看 App。
+- 預設處理 `homes`、`lab-share`、`public-share`,別的資料夾用 `--share a,b`。`jump` 這種只掛個人資料夾的類別用 `--share homes`。
+- 新的一筆照名單第一筆的選項;已經在名單裡就不改。改之前的設定備份在 `~/.local/state/nas-nfs-access/`。
+- `--user` 要給一個啟用中的 NAS 管理員帳號。
+- 這支腳本還沒對實機 NAS 跑過，第一次用先跑 `list`,再加 `--dry-run` 看會改什麼。
+- #283 合併後，在設定檔填 `NAS_NFS_ADMIN=<NAS 管理員>`,`onboard.sh` 做到 `folders` 時會自動做這一步。
+
+**用 NAS 網頁(腳本不能用時)**:控制台 → 共用資料夾 → 每個資料夾的「編輯權限 → NFS 主機存取」,加新機器的 IP,選項和名單上其他主機相同(讀寫、`sys`、Squash 僅根使用者)。
+
+成功的樣子:`list` 的每個資料夾都有新機器的 IP;第 4 步的 `folders` 通過。
+
+## 6. docker、syslog、Zabbix
+
+### docker(#267、#242)
+
+標準是 docker 用官方的 docker-ce,一般 LDAP 帳號用自己的 rootless docker,碰不到 rootful 的 docker socket。
+
+- **合併後**:`onboard.sh` 的 `engine`、`rootless`、`docker` 三步會做。
+- **合併前**:用 #267 的分支(它包含 #242)只做這三步:
+
+  ```bash
+  bash onboard/onboard.sh --config <設定檔> \
+       --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> --from engine --until docker
+  ```
+
+  - 這個分支的設定檔格式不一樣:`CLASS_<類別>_DOCKER` 只接受 `remove`(預設)或 `skip`,另外有 `CLASS_<類別>_ROOTLESS`。看那個分支的 `onboard/README.md` 與 `onboard.conf.example`,複製一份設定檔來改，不要直接改原本那份。
+  - 新機器要連得到 Docker 的 apt 來源。連不到時，看那個分支 `ldap/README.md` 的 `install-rootless-docker` 一節，先在管理用電腦準備檔案。
+  - GPU 機器的 rootless 要另外設定(#265)。
+
+成功的樣子(在新機器上):
+
+```bash
+sudo bash onboard/docker-engine.sh check
+sudo bash ldap/install-rootless-docker.sh check --user <LDAP 帳號>
+```
+
+### syslog
+
+`onboard.sh` 的 `syslog` 步驟會設定，`verify` 會送一筆 `onboard-verify` 的測試訊息。到 NAS 網頁的 Syslog 伺服器 → Syslog 檢視器，用主機名稱篩選，看得到這筆才算完成(見 [`../syslog/README.md`](../syslog/README.md))。
+
+### Zabbix
+
+`monitor`(與 GPU 類別的 `gpu-exporter`)裝好 exporter 後，要把這台加進 Zabbix(見 [`../monitor/zabbix/README.md`](../monitor/zabbix/README.md)「加減機器、改權限」):
+
+1. 先備份，再改 NAS 上的 `Container/monitor/zabbix/nodes.yml`,加一筆:`targets` 是 `<IP>:9100`,`labels` 的 `host` 是主機名稱;GPU 機器另加 `gpu`(`nvidia` 或 `jetson`)。
+2. 看 NAS 上的 `access`:這台的主機名稱要符合應該看得到它的那一行的正規式，不符合就改正規式，或在 `nodes.yml` 加 `access` 標籤。都不符合時，只有 Super admin 看得到。
+3. Container Station → 容器 → `zabbix-setup` 的齒輪 → 啟動。跑完會自己停。
+
+成功的樣子:`zabbix-setup` 的 log 最後一行 `setup done: <台數> hosts ...`,台數多了一台;Zabbix 網頁上這台有最新資料。
+
+## 7. 驗證
+
+`onboard.sh` 的 `verify` 步驟在新機器上逐項印出 `OK`/`NG`,最後從管理用電腦確認管理帳號能用 key 登入、不接受密碼登入。只重跑驗證:
+
+```bash
+bash onboard/onboard.sh --config onboard/onboard.conf \
+     --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> --from verify
+```
+
+- 結束碼:`0` = 全部通過;`2` = 步驟都做完，但有 `NG`;其他 = 某一步失敗。
+- 舊的本機帳號還在時，安全檢查會列出它們，結束碼是 `2`,這是預期的。做完第 8 步再驗證一次。
+- 再從管理用電腦把這台和其他機器一起比對(只讀，不改機器;見 [README.md「多台主機一致性稽核」](README.md#多台主機一致性稽核)):
+
+  ```bash
+  bash onboard/fleet.sh --config onboard/onboard.conf --hosts <主機名稱>:<類別>,<另一台>:<類別> --login <管理帳號>
+  ```
+
+- 最後用一個可以登入這台的 LDAP 帳號實際登入:家目錄有 NAS 資料夾的連結，可以讀寫個人資料夾;能用 docker 的類別，`docker run --rm hello-world` 不用 sudo(要有映像檔)。
+
+## 8. 移除舊的本機帳號
+
+新機器只留管理帳號。安裝時建立的帳號，和之前有人在用的本機帳號，照下面做。
+
+先確認(都要成立才動帳號):
+
+- 管理帳號能用 key 登入、能 sudo。
+- LDAP 帳號能登入這台。
+- 舊帳號的資料要搬到哪個 LDAP 帳號、要不要刪帳號，已經問過 owner。
+
+處理方式:
+
+| 情況 | 怎麼做 |
+|---|---|
+| 和 LDAP 帳號同名、是同一個人 | `onboard.sh --merge-to-ldap <帳號>`(`uid`、`ldap` 兩步處理),見 [`../ldap/README.md`「同名的本機帳號」](../ldap/README.md#同名的本機帳號) |
+| 和 LDAP 帳號不同名 | #245 合併後用 `onboard/migrate-local-account.sh`(先 `check`,再 `here --dry-run`,再 `here`);合併前照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 手動做 |
+| 安裝時建立、沒有資料的帳號 | 確認家目錄沒有要留的東西後刪除 |
+
+- 動手前備份 `passwd`、`shadow`、`group`、`gshadow`,和舊帳號的家目錄。
+- 搬資料後比對檔案數與 sha256,一致才刪帳號。
+- 還不能刪的帳號先停用:鎖密碼、設帳號到期、shell 改成 nologin。
+- 刪完帳號後，留下的 sudoers、subuid/subgid 設定用 #245 的 `onboard/cleanup-orphans.sh check` 找。
+- 最後用 `--from verify` 再驗證一次，結束碼要是 `0`。
+
+## 9. 要記錄什麼
+
+每台上線都要留紀錄。公開的 issue 只寫摘要，細節放私有 repo。
+
+- **公開 issue(nas_setup)**:這台的類別、做了哪些步驟、驗證結果、還沒做的事。不寫 IP、MAC、主機名稱、帳號、群組名稱、密碼。
+- **私有 repo**:
+  - IP 清單、DHCP 保留、`lab.hosts` 的那一行(三處要一致)。
+  - 用的設定檔類別與例外(例如跳過的步驟)。
+  - 改了什麼、備份在哪裡(NAS 的 NFS 設定備份、`nodes.yml` 的備份、主機上的備份目錄)。
+  - 舊帳號的處理：搬到哪個 LDAP 帳號、owner 什麼時候同意刪除。
+  - `verify`、`fleet.sh` 的結果。
+- **只留在自己電腦**:可以被利用的弱點細節(例如上線時發現的設定漏洞)。issue 只寫「已處理」這類摘要。
