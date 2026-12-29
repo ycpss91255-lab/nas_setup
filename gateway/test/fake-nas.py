@@ -1,4 +1,6 @@
 import base64
+import configparser
+import re
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -38,12 +40,25 @@ def request(method, url, body):
         with open("writes", "a") as output:
             print(body, file=output)
         if payload["interface_setting"]:
-            Path("gateway").write_text(payload["interface_setting"]["gw"])
+            row = payload["interface_setting"]
+            assert row["dhcp_interface"] == row["interface"] == "eth0"
+            config = configparser.ConfigParser()
+            config.read("nm.conf")
+            fields = dict(gw="default_gateway", mask="subnet_mask", dns1="domain_name_server4_1",
+                          dns2="domain_name_server4_2", dns_type="domain_name_server4_type")
+            for key in ("gw", "mask", "dns1", "dns2", "dns_type", "ip", "ip4_type", "mtu", "speed"):
+                config["interface0"][fields.get(key, key)] = str(row[key])
+            if mode == "drift":
+                config["interface0"]["extra"] = "lost"
+            with open("nm.conf", "w") as out:
+                config.write(out)
+            Path("gateway").write_text(row["gw"])
         lease = str(payload["dhcpd"]["dhcp_leaseTime"])
         router = payload["dhcpd"]["dhcp_gateway"]
         for name in ("nm_dhcpd.conf", "dhcpd_eth0.conf"):
             file = Path(name)
             data = file.read_text().replace("86400", lease)
+            data = re.sub(r"((?:default|max)-lease-time )\d+", lambda m: m[1]+lease, data)
             for ip in ("192.0.2.1", "192.0.2.4"):
                 for prefix in ("option_routers = ", "routers "):
                     data = data.replace(prefix + ip, prefix + router)

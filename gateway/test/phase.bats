@@ -11,3 +11,7 @@
     done
     ./corp-routes.sh --config corp-routes.conf.example sync --dry-run
 }
+
+@test "切換交易與還原" {
+    PYTHONPATH="$BATS_TEST_DIRNAME/.." python3 "$BATS_TEST_DIRNAME/transaction.py"
+}

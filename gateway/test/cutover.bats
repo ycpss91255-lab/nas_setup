@@ -22,6 +22,20 @@ CFG
 }
 
 fixture() {
+    cat > nm.conf <<'CFG'
+[interface0]
+ifname=eth0
+ip=192.0.2.2
+subnet_mask=255.255.255.0
+domain_name_server4_1=192.0.2.3
+domain_name_server4_2=
+domain_name_server4_type=0
+ip4_type=STATIC
+mtu=1500
+speed=0
+default_gateway=192.0.2.1
+extra=keep
+CFG
     cat > nm_dhcpd.conf <<'CFG'
 [interface1]
 ifname = eth1
@@ -167,8 +181,13 @@ full_config() {
     jq -es 'length==2 and .[0].interface_setting=={} and .[0].dhcpd==.[1].dhcpd and
         .[0].dhcpd.dhcp_leaseTime==86400 and .[0].dhcpd.dhcp_gateway=="192.0.2.4" and
         .[1].interface_setting=={dhcp_interface:"eth0",interface:"eth0",ip:"192.0.2.2",mask:"255.255.255.0",
-        dns1:"192.0.2.3",dns2:"",dns_type:1,gw:"192.0.2.4",ip4_type:"STATIC",mtu:"1500",speed:"auto"}' writes
+        dns1:"192.0.2.3",dns2:"",dns_type:0,gw:"192.0.2.4",ip4_type:"STATIC",mtu:"1500",speed:"0"}' writes
     grep -q 'sim gw' hosts
+    grep -q 'sync --full' ssh.log
+    grep -q 'jump-gateway.sh applied' ssh.log
+    test -f backups/current.json
+    test -f "$(ls hosts.bak-*-gateway)"
+    sed -i 's/default-lease-time 86400/default-lease-time 42/' dhcpd_eth0.conf
     grep -q 'jump-gateway.sh strict' ssh.log
     grep -q 'jump-gateway.sh confirm' ssh.log
     rm ssh.log

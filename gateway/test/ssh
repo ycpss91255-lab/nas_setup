@@ -9,14 +9,17 @@ case "${!#}" in
         [ "$pw" = "$(cat "$T/pw")" ]
         case "${!#}" in
             *"cat /share/dns/hosts") cat "$T/hosts" ;;
-            *"sha256sum"*) echo "${!#}" | tail -1 | awk '{print $NF}' | base64 -d > "$T/hosts" ;;
+            *"hosts.bak-"*) cmd=${!#}; cmd=${cmd#* -- }; bash -c "${cmd//\/share\/dns\/hosts/$T/hosts}" ;;
             *"systemd-run"*|*"jump-gateway.sh"*|*"corp_routes.py"*) echo OK ;;
             *) exit 2 ;;
         esac ;;
-    'ip -4 route show default') echo "default via $gw dev eth0" ;;
+    'ip -4 route show default dev eth0') echo "default via $gw dev eth0" ;;
     curl*) echo OK ;;
     'cat /etc/config/nm_dhcpd.conf') cat "$T/nm_dhcpd.conf" ;;
-    'cat /etc/config/nm.conf') echo '[interface0]'; printf 'ifname=eth0\nip=192.0.2.2\nsubnet_mask=255.255.255.0\ndomain_name_server4_1=192.0.2.3\ndomain_name_server4_2=\nmtu=1500\nspeed=auto\ndefault_gateway=%s\n' "$gw" ;;
+    'cat /etc/config/nm.conf') cat "$T/nm.conf" ;;
+    true|getent*) echo OK ;;
+    'ip -j -4 addr show') echo '[{"ifname":"eth0","addr_info":[{"local":"192.0.2.20"}]}]' ;;
+    'ip -4 route get '*) echo "203.0.113.4 via $gw dev eth0 src 192.0.2.20" ;;
     'cat /etc/dhcp/dhcpd_eth0.conf') cat "$T/dhcpd_eth0.conf" ;;
     'ip route'|'ip route show table 20002') echo "default via $gw dev eth0" ;;
     'ip rule') echo 'from 192.0.2.2 lookup 20002' ;;
