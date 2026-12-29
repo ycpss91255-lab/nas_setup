@@ -8,6 +8,7 @@ usage() {
 
 用法:
   sudo bash docker-engine.sh here     設定官方來源並安裝(可以重複執行)
+  sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
   sudo bash docker-engine.sh check    檢查是不是官方套件
 TXT
     exit "${1:-1}"
@@ -78,6 +79,27 @@ here_main() {
     log "$(hostname) 完成:docker-ce(官方套件)"
 }
 
+upgrade_main() {
+    need_root
+    installed docker-ce || die "沒有 docker-ce,請先執行 sudo bash docker-engine.sh here"
+    local p users pkgs=("${PKGS[@]}")
+    apt-get update -q || die "apt-get update 失敗"
+    for p in nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container1 libnvidia-container-tools; do
+        if installed "$p"; then pkgs+=("$p"); fi
+    done
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --only-upgrade -o Dpkg::Options::=--force-confold "${pkgs[@]}" </dev/null \
+        || die "升級 Docker 套件失敗"
+    users="$(ps -C rootlesskit -o user:32= 2>/dev/null | sort -u || true)"
+    if [ -n "$users" ]; then
+        log "以下 rootless Docker 使用者都要各自執行 systemctl --user restart docker"
+        echo "$users"
+        log "新版 containerd shim 與仍在跑的舊版 containerd 不相容,現有容器不受影響,重啟前無法啟動新容器"
+    fi
+    for p in docker-ce containerd.io; do
+        log "$p $(dpkg-query -W -f='${Version}' "$p" 2>/dev/null || true)"
+    done
+}
+
 check_main() {
     local p fail=0
     for p in "${PKGS[@]}"; do
@@ -92,6 +114,7 @@ check_main() {
 
 case "${1:-}" in
     here)  here_main ;;
+    upgrade) upgrade_main ;;
     check) check_main ;;
     -h|--help) usage 0 ;;
     *) usage ;;

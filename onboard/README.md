@@ -52,6 +52,22 @@
 - `rootless`:`engine` 步驟裝好官方的 `docker-ce-rootless-extras` 後不用準備。`engine` 跳過、又連不到 docker.com 的 docker-ce 機器,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
+### 升級 Docker (`engine`)
+
+`here` 不升級已裝的套件。`sudo bash onboard/docker-engine.sh upgrade` 依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。
+
+升級後，列出的 rootless Docker 使用者都要各自執行 `systemctl --user restart docker`。新版 containerd shim 與仍在執行的舊版 containerd 不相容，現有容器不受影響，重啟前無法啟動新容器。
+
+若廠商的 Docker 套件來源優先順序較高(如 NVIDIA DGX OS 為 600)，先加上 `here` 使用的 Docker 官方來源，並在 `/etc/apt/preferences.d/docker-official` 只指定這六個套件:
+
+```text
+Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
+Pin: origin download.docker.com
+Pin-Priority: 700
+```
+
+Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源會移除 `nvidia-jetpack`。
+
 ## 一鍵上線
 
 先做:
