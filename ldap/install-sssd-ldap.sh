@@ -633,7 +633,8 @@ dom="${dom%%,*}"; dom="${dom//[[:space:]]/}"
 sec="domain/${dom}"
 case "$(ini "$sec" case_sensitive | tr '[:upper:]' '[:lower:]')" in false) u="$(tr '[:upper:]' '[:lower:]' <<< "$u")" ;; esac
 pwf=""
-trap '[ -z "$pwf" ] || rm -f "$pwf"' EXIT
+tmp=""
+trap '[ -z "$pwf" ] || rm -f "$pwf"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 online() {
     local uri dn pw rq ca cd st base attr res e=() a
@@ -669,13 +670,14 @@ online() {
 }
 stamps_ok() { [ -d "$STAMPS" ] && [ ! -L "$STAMPS" ] && [ "$(stat -c '%u %a' "$STAMPS" 2>/dev/null)" = "0 700" ]; }
 record_online() {
-    local now tmp
+    local now
     now="$(date +%s)" && [[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || return 0
     if [ ! -e "$STAMPS" ] && [ ! -L "$STAMPS" ]; then mkdir -m 700 "$STAMPS" 2>/dev/null || return 0; fi
     stamps_ok || { say "$STAMPS 不是 root 擁有、權限 700 的目錄，不記錄線上登入時間"; return 0; }
     [ ! -d "$STAMPS/$u" ] || return 0
     tmp="$(umask 077; mktemp "$STAMPS/.new.XXXXXX")" || return 0
     if printf '%s\n' "$now" > "$tmp"; then mv -f "$tmp" "$STAMPS/$u" || rm -f "$tmp"; else rm -f "$tmp"; fi
+    tmp=""
     return 0
 }
 orc=0; online || orc=$?
@@ -696,7 +698,7 @@ out="$(ldbsearch -H "$db" -b "cn=users,cn=${dom},cn=sysdb" "(name=${u}@${dom})" 
 last="$(sed -n 's/^lastOnlineAuth: //p' <<< "$out" | head -n1)"
 [[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || last=""
 klast=""
-if stamps_ok && [ -f "$STAMPS/$u" ] && [ ! -L "$STAMPS/$u" ] && [ "$(stat -c %u "$STAMPS/$u" 2>/dev/null)" = 0 ]; then
+if stamps_ok && [ -f "$STAMPS/$u" ] && [ ! -L "$STAMPS/$u" ] && [ "$(stat -c '%u %a' "$STAMPS/$u" 2>/dev/null)" = "0 600" ]; then
     klast="$(head -n1 "$STAMPS/$u" 2>/dev/null)"
     [[ "$klast" =~ ^[1-9][0-9]{0,11}$ ]] || klast=""
 fi
