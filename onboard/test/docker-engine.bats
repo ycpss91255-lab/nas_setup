@@ -207,6 +207,28 @@ upgrade_setup() {
     [[ "$output" == *"失敗"* ]]
 }
 
+@test "docker-engine:upgrade 不動既有的來源、金鑰、舊格式來源與 preferences" {
+    upgrade_setup
+    mkdir -p /etc/apt/keyrings /etc/apt/preferences.d /etc/apt/sources.list.d
+    echo src-sentinel > "$SRC"; echo key-sentinel > "$KEY"
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > /etc/apt/sources.list.d/docker.list
+    echo pin-sentinel > /etc/apt/preferences.d/docker-official
+    run bash "$S" upgrade
+    r="$status"
+    a="$(cat "$SRC")"; b="$(cat "$KEY")"; c="$(cat /etc/apt/sources.list.d/docker.list)"; d="$(cat /etc/apt/preferences.d/docker-official)"
+    rm -f /etc/apt/sources.list.d/docker.list /etc/apt/preferences.d/docker-official
+    [ "$r" -eq 0 ]
+    [ "$a" = src-sentinel ] && [ "$b" = key-sentinel ] && [ "$d" = pin-sentinel ]
+    [ "$c" = 'deb https://download.docker.com/linux/ubuntu noble stable' ]
+}
+
+@test "docker-engine:多餘的參數(例如 --dry-run)時停止，不執行升級" {
+    upgrade_setup
+    run bash "$S" upgrade --dry-run
+    [ "$status" -ne 0 ]
+    ! calls | grep -q '^apt-get' || false
+}
+
 @test "docker-engine:upgrade 不是 root 時停止" {
     stub id 'echo 1000'
     run bash "$S" upgrade
