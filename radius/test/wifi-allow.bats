@@ -207,6 +207,7 @@ n=\$(cat "$T/ssh.count" 2>/dev/null || echo 0)
 n=\$((n + 1))
 echo \$n > "$T/ssh.count"
 [ ! -f "$T/ssh.fail" ] || exit 255
+[ ! -f "$T/ssh.fail.\$n" ] || exit 255
 [ ! -f "$T/ssh.before.\$n" ] || sh "$T/ssh.before.\$n"
 cd "$T/nas" || exit 1
 if [ -f "$T/ssh.truncate.\$n" ]; then head -n 2 | sh -c "\$*"; exit \$?; fi
@@ -655,12 +656,12 @@ PY
     fake_nas
     printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
-    printf 'printf "02-00-00-00-00-F1\\tnew\\tusera\\t個人裝置\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" > "$T/ssh.before.4"
+    printf 'printf "02-00-00-00-00-F1\\tnew\\tusera\\t個人裝置\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" > "$T/ssh.before.3"
     run w sync-to-notion
     [ "$status" -eq 0 ]
     [ "$(notion_page 02-00-00-00-00-F1)" = "new|個人裝置|02-00-00-00-00-F1|usera|Wi-Fi|True||False" ]
     : > "$T/notion.log"
-    rm -f "$T/ssh.count" "$T/ssh.before.4"
+    rm -f "$T/ssh.count" "$T/ssh.before.3"
     printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
     mkdir "$T/nas/.wifi-notion.lock"
     WIFI_ALLOW_LOCK_WAIT=1 run w sync-to-notion
@@ -715,4 +716,96 @@ PY
         [ "$status" -eq 0 ]
         [[ "$output" != *"Traceback"* ]]
     done
+}
+
+@test "NAS:群組可寫只接受 gid 0(執行者的主要群組不算);名單檔本身其他人可寫時停止;backup 不是自己的時不改它的權限" {
+    fake_nas
+    printf '#!/bin/sh\n[ "$*" = -g ] && { echo 100; exit 0; }\nexec /usr/bin/id "$@"\n' > "$T/bin/id"
+    chmod +x "$T/bin/id"
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    chgrp 100 "$T/nas"
+    chmod 770 "$T/nas"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    chmod 700 "$T/nas"
+    chmod 666 "$T/nas/wifi-macs.txt"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"wifi-macs.txt"* ]]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    chmod 600 "$T/nas/wifi-macs.txt"
+    mkdir "$T/nas/backup"
+    chown 1234 "$T/nas/backup"
+    chmod 755 "$T/nas/backup"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [ "$(stat -c %a "$T/nas/backup")" = 755 ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "sync-to-notion:讀名單時有人正在修改(還沒確認套用)就不讀，等候逾時停止" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    printf 'mkdir "%s/nas/.wifi-macs.lock"; printf "02-00-00-00-00-F1\\tunconfirmed\\t-\\t-\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" "$T" > "$T/ssh.before.3"
+    WIFI_ALLOW_LOCK_WAIT=1 run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [ "$(writes)" = 0 ]
+    [ ! -d "$T/nas/.wifi-notion.lock" ]
+}
+
+@test "sync-to-notion:NAS 名單是空的但 Notion 有勾選、或要取消勾選超過 3 列時停止，加 --allow-removed 才取消" {
+    fake_nas
+    printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--allow-removed"* ]]
+    [ "$(writes)" = 0 ]
+    [ "$(notion_page p-nic)" = "nuc-a_wlan0|網路孔|02:00:00:00:00:0a||Wi-Fi|True|keep|False" ]
+    run w sync-to-notion --allow-removed
+    [ "$status" -eq 0 ]
+    [ "$(notion_page p-nic)" = "nuc-a_wlan0|網路孔|02:00:00:00:00:0a||Wi-Fi|False|keep|False" ]
+}
+
+@test "NAS:pending 標記指向的備份是符號連結時停止，不拿它還原" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    mkdir -m 700 "$T/nas/backup"
+    printf 'mode enforce\n02-00-00-00-00-EE\tevil\t-\t-\n' > "$T/evil"
+    ln -s "$T/evil" "$T/nas/backup/wifi-macs.txt.20260101-000000.1"
+    printf '%s\n' "$T/nas/backup/wifi-macs.txt.20260101-000000.1" > "$T/nas/.wifi-macs.pending"
+    chmod 600 "$T/nas/.wifi-macs.pending"
+    touch "$T/break"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    ! grep -q 'evil' "$T/nas/wifi-macs.txt"
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+}
+
+@test "add:取得同步鎖的連線立刻斷掉時仍提示 Notion 未同步" {
+    fake_nas
+    printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    touch "$T/ssh.fail.3"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Notion 未同步"* ]]
+    [[ "$output" != *"unbound"* ]]
+}
+
+@test "sync-to-notion:同步鎖建不起來(不是被佔用)時馬上停止，不誤報有人在同步" {
+    fake_nas
+    mkdir "$T/nas/sub"
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/sub/wifi-macs.txt"
+    fake_notion
+    printf 'rm -rf "%s/nas/sub"\n' "$T" > "$T/ssh.before.3"
+    WIFI_ALLOW_LOCK_WAIT=5 run w sync-to-notion --dir "$T/nas/sub"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"正在進行"* ]]
+    [ "$(writes)" = 0 ]
 }
