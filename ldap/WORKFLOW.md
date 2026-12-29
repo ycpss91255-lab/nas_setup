@@ -142,10 +142,11 @@ getent passwd <LDAP 帳號>   # 這台還沒裝 LDAP 的話，到已經裝好的
 sudo find /home/<舊帳號> | wc -l; sudo du -sb /home/<舊帳號>    # 搬之前，記下兩個數字
 
 # LDAP 帳號在這台還沒有家目錄就先建
-sudo install -d -o <LDAP uid> -g <LDAP gid> -m 0750 /home/<LDAP 帳號>
+sudo install -d -o <LDAP uid> -g <LDAP gid> -m 0700 /home/<LDAP 帳號>
 sudo cp -a /etc/skel/. /home/<LDAP 帳號>/
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>
-sudo chmod 0750 /home/<LDAP 帳號>          # cp -a 會把權限改成和 /etc/skel 一樣
+sudo chmod 0700 /home/<LDAP 帳號>          # cp -a 會把權限改成和 /etc/skel 一樣
+sudo /usr/local/sbin/nas-home-perms --all   # 有裝 install-home-perms 的機器：改成管理員群組、0750
 
 sudo mv /home/<舊帳號> /home/<LDAP 帳號>/from-<舊帳號>
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>/from-<舊帳號>

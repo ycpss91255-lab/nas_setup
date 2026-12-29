@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -179,6 +179,8 @@ step_cmd() {
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
+        homes)     [ -n "$sudo_g" ] || return 0
+                   CMD=(ldap/install-home-perms.sh install --admin-group "${sudo_g%%,*}" --yes) ;;
         folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
                        [ ! -f "$FOLDERS_CONF" ] || CMD=(ldap/remove-nas-folders.sh here)
                        return 0
