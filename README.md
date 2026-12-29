@@ -43,7 +43,8 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`desktop/`](desktop/) | 只給有桌面(gdm3)的 Ubuntu 節點：從來源根治桌面服務每次登入、登出產生的 warning / DENIED / Failed 紀錄 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
-| [`network/`](network/) | Wi-Fi 路由器(AP 模式)要設定什麼、目前機型的網頁位置、設定檔備份與還原(手冊，不寫腳本) |
+| [`network/`](network/) | 新增或移除一台主機的固定 IP 與名稱(只給 MAC 和名稱的腳本);Wi-Fi 路由器(AP 模式)要設定什麼、備份與還原(手冊) |
+| [`backup/`](backup/) | NAS 備份資料夾每天用 HBS3 加密備份到 USB、在一般電腦上還原的步驟 |
 | [`doc/`](doc/) | 架構圖(draw.io) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
 | [`network/`](network/) | 網路設備：Netgear Plus 交換器改管理密碼、忘記密碼時的 RESET |
@@ -63,7 +64,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 給節點的 NFS 資料夾(`homes`、`lab-share`、`public-share`) | NAS 內建 | 控制台 → 網路與檔案服務 → NFS 服務;控制台 → 權限 → 共用資料夾 | | [`ldap/`](ldap/) |
 | 快照 | NAS 內建 | 儲存與快照總管 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md) |
 | 備份(LDAP、系統設定) | NAS 內建 | LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md#備份) |
-| 備份加密複製到 USB | 自建腳本(NAS root 排程) | `/share/nas-backup/scripts/nas-backup-to-usb.sh` | 內建的 Hybrid Backup Sync 3 要先同意其隱私條款,實驗室不接受,所以不安裝 | [`backup/`](backup/) |
+| 備份加密複製到 USB | NAS 內建(QNAP 的 App) | HBS 3 混合型備份與同步中心 → 備份工作 `nas-backup-to-usb`(QuDedup + 用戶端加密，每天 02:30) | | [`backup/`](backup/) |
 | 節點紀錄集中(Syslog) | NAS 內建 | 控制台 → 應用服務 → Syslog 伺服器 | | [`syslog/`](syslog/) |
 | 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
 | 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |
@@ -100,7 +101,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
    - 多台機器:`--host a@IP1,a@IP2`。
    - 中途失敗，修好後加 `--from 2` ~ `--from 6` 接著跑。
    - 節點有和 LDAP 使用者同名的本機帳號時，第 1 步中止、不修改任何機器(本機帳號會蓋掉 LDAP 帳號)。同一個人 → 加 `--merge-to-ldap <NAME>`,第 2 步把本機帳號併入 LDAP(家目錄保留、檔案改成 LDAP 的 uid/gid);不同人 → 改名其中一邊。詳見 [ldap/README.md「同名的本機帳號」](ldap/README.md#同名的本機帳號)。
-   - 不用終端機(自動化、批次):加 `--password-stdin -y`,密碼從標準輸入逐行給，順序同上(本機管理員空行 = 跟上一台一樣);這時 `--allow-groups`、`--sudo-groups` 也要用參數給。
+   - 不用終端機(自動化、批次):加 `--password-stdin -y`,密碼從標準輸入逐行給，順序同上(本機管理員第二台起空行 = 沿用前一個輸入);這時 `--allow-groups`、`--sudo-groups` 也要用參數給。
 4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-lab-share`、`nas-public-share`,`docker ps` 不用 sudo;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `Container/monitor/zabbix/nodes.yml`、重跑 `zabbix-setup` 容器後，監控網頁看得到它(見 [monitor/README.md「加減機器」](monitor/README.md#加減機器))。
 
 `install-all.sh` 依序做六步:

@@ -2,6 +2,7 @@
 
 setup() {
     S="$(mktemp -d)"; export S
+    cp /usr/sbin/rsyslogd "$S/rsyslogd"
     export PATH="$S:$PATH"
     mkdir -p /run/systemd/system
     cat > "$S/systemctl" <<'F'
@@ -9,10 +10,17 @@ setup() {
 case "$1" in restart|stop) ;; *) exit 0 ;; esac
 stop_rsyslog() {
     local p; p="$(cat /run/rsyslogd.pid 2>/dev/null)" || return 0
+    [ -n "$p" ] || return 0
     kill "$p" 2>/dev/null
-    for _ in $(seq 100); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    for _ in $(seq 100); do
+        [ -d "/proc/$p" ] || return 0
+        grep -q '^State:[[:space:]]*Z' "/proc/$p/status" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    echo "rsyslogd($p)停不掉" >&2
+    return 1
 }
-stop_rsyslog
+stop_rsyslog || exit 1
 [ "$1" = restart ] || exit 0
 rm -f /dev/log /run/rsyslogd.pid
 rsyslogd >/dev/null 2>&1 3>&-
@@ -22,11 +30,13 @@ F
 }
 
 teardown() {
-    systemctl stop rsyslog
+    local rc=0
+    systemctl stop rsyslog || rc=$?
     rm -f /etc/rsyslog.d/90-nas-syslog.conf /var/spool/rsyslog/nas_fwd*
-    if [ -d "$S/spool-orig" ]; then rmdir /var/spool/rsyslog; mv "$S/spool-orig" /var/spool/rsyslog; fi
+    if [ -d "$S/spool-orig" ]; then rm -rf /var/spool/rsyslog; mv "$S/spool-orig" /var/spool/rsyslog; fi
     chown syslog:adm /var/spool/rsyslog
     rm -rf "$S"
+    return "$rc"
 }
 
 install_syslog() {
@@ -62,4 +72,12 @@ queue_files() { ls /var/spool/rsyslog/nas_fwd* 2>/dev/null; }
     [ "$status" -eq 0 ]
     [ ! -e /etc/rsyslog.d/90-nas-syslog.conf ]
     [ -z "$(queue_files)" ]
+}
+
+@test "測試用的 systemctl 停得掉 rsyslogd(rootless docker 下主機 AppArmor 不擋)" {
+    install_syslog
+    p="$(cat /run/rsyslogd.pid)"
+    run systemctl stop rsyslog
+    [ "$status" -eq 0 ]
+    [ ! -d "/proc/$p" ] || grep -q '^State:[[:space:]]*Z' "/proc/$p/status" 2>/dev/null || [ ! -d "/proc/$p" ]
 }

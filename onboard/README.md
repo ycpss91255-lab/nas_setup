@@ -30,6 +30,7 @@
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
+| `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
 | `folders` | NAS 資料夾;遠端模式先在管理用電腦把目標 IP 加進 NAS 的 NFS 允許名單 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
@@ -131,7 +132,17 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless(還不能用 `--gpus`) | 個人、共用 | node-exporter、GPU exporter |
-| `jump` | 跳板機 | 管理者與一般使用者 | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
+| `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
+
+`jump` 類別讓一般使用者也能登入，所以「所有帳號都不能用 SSH 轉送」很重要，但 **`onboard.sh` 不會設定它**。這個限制由 `jump/split-routing.sh here` 寫入(見 [`../jump/README.md`](../jump/README.md)):
+
+- `split-routing.conf` 的 `ADMIN_USER` 一定要填，而且要和 onboard 的 `ADMIN_USER` 相同。沒填(預設 `none`)時 `here` 照樣成功，但不會寫入關閉轉送的設定。
+- `here` 每次執行都會重新排一個還原計時器(預設 10 分鐘),時間到沒跑 `sudo bash jump/split-routing.sh confirm` 就會自動拆掉分流。所以下面每次說「跑 `here`」,都要在時間內接著跑 `confirm`。
+- 跑完 onboard 到跑 `here` 之前，一般使用者可以登入，也可以用 SSH 轉送。要避免這段空窗，先用只有管理者的 `CLASS_jump_ALLOW` 跑 onboard,跑完 `here` 和 `confirm` 再加回一般使用者，重跑 `--from ldap --until ldap`。
+- 已經跑過 `here` 的跳板機，重跑 onboard 時加 `--skip admin`。`admin` 步驟會把 `here` 寫的 sshd 設定換回 onboard 的版本並重新載入 sshd,轉送馬上重新打開，接著因為「其他帳號的 sshd 設定改變了」停下，後面的步驟都不會做。真的要重跑 `admin`(例如裝好 docker 後補 docker 群組、補公鑰)時，它會做完帳號的變更後才因為上面的原因停下，這時立刻再跑一次 `here` 和 `confirm`,然後加 `--skip admin` 重跑 onboard 做完後面的步驟(不要照錯誤訊息用 `--from admin`)。
+- 管理帳號改名不是用 `admin` 步驟，而是 `admin-rename.sh`(見下方「管理帳號的維護」)。它會換掉 sshd 設定檔，所以改名後要先把 `split-routing.conf` 的 `ADMIN_USER` 改成新名稱，再跑 `here` 和 `confirm`。
+- 轉送曾被打開過(空窗期或上面重跑 `admin` 的情況),跑完 `here` 和 `confirm` 後還要關掉這段時間建立的 SSH 連線(含 ControlMaster):reload sshd 不會切斷已經建立的連線，下面的 `sshd -T` 也看不到它們。可以用 `who`、`sudo ss -tnp state established '( sport = :22 )'` 找出連線，用 `sudo loginctl terminate-user <帳號>` 或結束該連線的 `sshd` 行程。
+- 確認方式：在跳板機執行 `sudo sshd -T -C user=<一般使用者>,addr=<實驗室 IP>,host=x,laddr=<跳板機位址>,lport=22`,`allowtcpforwarding`、`allowstreamlocalforwarding`、`permittunnel`、`x11forwarding`、`allowagentforwarding` 都要是 `no`。
 
 `onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
 
@@ -152,7 +163,10 @@ sudo bash jump/split-routing.sh confirm
 bash onboard/onboard.sh --config onboard/onboard.conf --host <跳板機> --class jump --name <主機名稱>
 ```
 
+已經跑過 `jump/split-routing.sh here` 的跳板機要加 `--skip admin`,原因見上面「機器類別」。
+
 - `ldap`:用新的群組重新設定 sssd,不在 `CLASS_jump_ALLOW` 的人之後不能登入。
+- 跑完後用上面的 `sshd -T -C` 確認轉送仍是關閉的。沒加 `--skip admin` 時，onboard 會在 `admin` 步驟停下(轉送已經被打開),後面的步驟都還沒做：立刻跑 `jump/split-routing.sh here` 和 `confirm`,再加 `--skip admin` 重跑(不要照錯誤訊息用 `--from admin`)。
 - `docker`:一律執行 `install-docker-access.sh remove`,拿掉 socket 上所有額外的 ACL(沒有 drop-in 也檢查),已經乾淨就不做。
 - `rootless`:範例設定是 `CLASS_jump_ROOTLESS=yes`,執行 `install-rootless-docker.sh here`,也會替已經登入的 LDAP 帳號補 subuid/subgid(見 `ldap/README.md`);自己改成 `no` 而這台有 rootless 設定時才執行 `install-rootless-docker.sh remove`,使用者的資料保留。
 - `folders`:遠端模式在執行目標機器的步驟之前,先在管理用電腦執行 `ldap/nas-nfs-access.sh add`,把這次 SSH 連到的目標 IP(`SSH_CONNECTION`)加進 NAS 的 NFS 允許名單,只加這個類別要掛的資料夾(`PERSONAL`、`SHARED` 冒號前的名稱),已經在名單裡就不改。IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6 連線),提示改用實驗室網段連線或手動執行。需要設定檔的 `NAS_NFS_ADMIN`(NAS 管理員帳號),密碼當場輸入或用 `--nas-pw-file <檔案>`(600);沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。分兩段登入時只在含 `folders` 的那一段之前做一次;`here` 模式、跳過 `folders`、類別不掛 NAS 資料夾時都不做。NFS 允許名單改失敗就停止,`folders` 和之後的步驟都不做(分兩段登入時，第一段的 `hostname`、`admin` 已經做了),修好後加 `--from folders` 重跑。`--nas-pw-file` 不能放在 repo 裡(會被打包送到目標機器)。帳號開了兩步驟驗證時，會在終端機問驗證碼，每次重跑都會問。
@@ -262,16 +276,16 @@ bash onboard/lab-admin-passwd.sh --user admin-user --hosts-file ./hosts.txt
 - 密碼只經過 ssh 的 stdin,不會出現在命令列參數、環境變數、遠端指令字串或檔案;遠端登入 shell 要是 bash。主機若開了 sudo 的 `log_input`,root shell 收到的新密碼會被記錄,這種主機不要用這支腳本。
 - `--dry-run` 檢查每台能用 key 登入、目前的密碼能 sudo、是本機帳號、不是 `NOPASSWD`,不改任何東西。
 
-#### 管理密碼的位置
+#### 管理類帳號的密碼輪換
 
-輪換管理密碼時,下列每個地方都要檢查,改完逐一用新密碼登入確認、確認舊密碼失效,再更新管理用電腦上的本機密碼檔(不放 GitHub):
+下列管理類帳號各自的改密碼方式;改完都要用新密碼登入確認、確認舊密碼失效,再更新管理用電腦上的本機密碼檔(不放 GitHub):
 
-- 各主機的本機管理帳號(sudo 密碼):`onboard/lab-admin-passwd.sh`
+- 各主機的本機管理帳號(sudo 密碼):`onboard/admin-password.sh`(單台)或 `onboard/lab-admin-passwd.sh`(多台)
 - NAS 的 LDAP 伺服器管理者(Root DN)密碼:QTS「控制台 → LDAP 伺服器」,只改密碼欄位後套用(不要按初始化);改完確認 Root DN 綁定、LDAPS 憑證、各主機 sssd 仍然在線
 - 實驗室交換器的網頁管理密碼:交換器網頁的「變更密碼」,或 `network/` 的交換器密碼腳本
 - 路由器的網頁管理密碼:路由器網頁「系統管理 → 系統設定」,改之前先匯出設定檔備份
 
-服務用的唯讀綁定帳號(RADIUS、監控、sssd 使用)是另一組密碼,不在這份清單裡。
+服務用的唯讀綁定帳號(RADIUS、監控、sssd 使用)另外管理,不在這份清單裡。
 
 ## 驗證
 

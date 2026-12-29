@@ -28,7 +28,7 @@
 - [4. 手機/電腦連線](#4-手機電腦連線)
   - [Apple 描述檔](#apple-描述檔)
   - [各系統實測狀態](#各系統實測狀態)
-- [5. 停用 MAC 白名單](#5-停用-mac-白名單)
+- [5. MAC 白名單](#5-mac-白名單)
 - [日常管理](#日常管理)
   - [看登入紀錄](#看登入紀錄)
 - [實測結果](#實測結果)
@@ -98,7 +98,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。**目前 NAS 上跑的是 #344 的設定(含 MAC 白名單)**:#344 合併前要重新部署，用 #344 分支的 `conf/`,並保留 NAS 上的白名單檔 `wifi-macs.txt`;用這裡的 `conf/` 會失去白名單檢查。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 `127.0.0.1`,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
    - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
      1. NAS 匯入自建 CA 簽的憑證(含 `127.0.0.1`),重新啟動 LDAP 伺服器。
@@ -241,15 +241,12 @@ CONNECT.md 各系統步驟的參考:
 - Windows:[用 Settings 新增 802.1X 網路](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/configure-eap-profiles)、[EAP-TTLS 各選項說明](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/network-access)
 - Linux:[NetworkManager 802-1x 設定](https://networkmanager.dev/docs/api/latest/settings-802-1x.html)
 
-## 5. 停用 MAC 白名單
+## 5. MAC 白名單
 
-改用帳號登入後，不再需要 MAC 白名單:
-
-- MAC 在無線訊號裡是公開的，可以複製，擋不了刻意冒用的人。
-- 手機預設用隨機 MAC,會擋到正常使用者。
-- 名單要在路由器另外維護。誰能連，改由 LDAP 群組決定。
-
-目前所有頻段(含訪客網路)都只用 Enterprise,白名單已關閉。
+- **路由器**的 MAC 篩選關閉：名單要在路由器另外維護，誰能連由 LDAP 群組決定。所有頻段(含訪客網路)都只用 Enterprise。
+- **RADIUS** 的 MAC 白名單已啟用(2026-12-29 起，`enforce`):帳密正確**而且**裝置的 MAC 有登記才連得上，帳號密碼仍然要輸入。MAC 可以被複製，所以白名單只是多一道關卡，不能取代帳密。
+- 手機與電腦可能用隨機 MAC,使用者要對這個網路關掉。使用者的登記步驟見 [CONNECT.md 的「連線前：登記裝置」](CONNECT.md#連線前登記裝置)。
+- 名單主檔、管理工具與這一節的完整說明見 #344(尚未合併)。
 
 第二組訪客網路那組停用的 Personal 網路如果要重新打開，密碼要只有管理員知道：知道密碼的人就都能連。
 
@@ -257,7 +254,7 @@ CONNECT.md 各系統步驟的參考:
 
 ## 日常管理
 
-- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組。
+- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組，再把他的裝置 MAC 加進 RADIUS 白名單(見[第 5 節](#5-mac-白名單))。
 - **停用人**:移出 Wi-Fi 群組或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
 - **換路由器**:新的路由器要支援 WPA2/WPA3-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
@@ -377,8 +374,8 @@ CONNECT.md 各系統步驟的參考:
 
 主要的檢查可以重跑(需要 docker):
 
-- `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。
-- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發。
+- `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。rootless docker、containerd 映像檔儲存也能跑:映像檔用 `docker save` 取出的設定 digest 比對 `images.lock` 的 Image ID,並檢查產生的私鑰屬於執行者、權限 600。
+- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發;rootless docker 時容器用 `0:0`(對應回執行者本人),一般 docker 用執行者的 uid:gid,連不到 docker 時停止。
 - `test/run.sh radius/test/start.bats`:`start.sh` 讀密碼檔、檢查 syslog 和連續失敗的設定。
 - `test/run.sh radius/test/files.bats`:設定檔、compose、腳本沒有註解;`make-certs.sh --help` 顯示用法。
 - `test/run.sh radius/test/compose.bats`:FreeRADIUS 版本不低於 3.2.11 且 compose、`make-certs.sh` 一致;compose 的連續失敗次數和分鐘數和 `start.sh` 預設一致，並經 `start.sh`、`mods/wifi_syslog` 交給 `wifi-log.sh` 使用(也用和預設不同的值驗一次)。只在測試容器裡跑;`/opt/wifi`、`/etc/freeradius`、`/run/wifi-radius` 已經存在時跳過，測試用的檔案都放在暫存目錄，結束只刪暫存目錄和自己建的連結。
@@ -389,7 +386,7 @@ CONNECT.md 各系統步驟的參考:
 ## 還原(不用了)
 
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
-   - 白名單目前是關閉的，要不要重新打開一起決定。
+   - 路由器的 MAC 白名單目前是關閉的，要不要重新打開一起決定。RADIUS 的白名單在容器停掉後就不再檢查；名單檔在 NAS 的 `wifi-radius` 資料夾，第 3 步刪資料夾時一起刪掉。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。

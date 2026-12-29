@@ -208,3 +208,9 @@ ok_with() {
 @test "admin-account:user@名稱 只比對位址,不比對主機名稱" {
     ok_with 'AllowUsers opsadmin@onboard-check'; [ "$status" -ne 0 ]
 }
+
+@test "admin-account:說明用中性描述" {
+    run s --help
+    [[ "$output" == *"本機管理帳號"* ]]
+    [[ "$output" != *"共用"* ]]
+}
