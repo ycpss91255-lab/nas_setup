@@ -20,6 +20,7 @@ setup() {
     if [ -e /root/.ssh/config ]; then cp -a /root/.ssh/config "$T/root-ssh-config"; fi
     start_sshd
     SETUP_DONE=1
+    setup_done
 }
 teardown() {
     [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0

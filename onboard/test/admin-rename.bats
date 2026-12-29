@@ -26,6 +26,7 @@ setup() {
     [ -d /var/spool/cron/crontabs ] || touch "$T/no-crontabs"
     cp -a /etc/ssh/sshd_config "$T/sshd_config.orig"
     SETUP_DONE=1
+    setup_done
 }
 teardown() {
     [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0

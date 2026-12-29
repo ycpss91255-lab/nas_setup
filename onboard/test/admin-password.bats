@@ -22,6 +22,7 @@ setup() {
     done
     if [ -e /etc/sudoers.d/90-alice ]; then cp -a /etc/sudoers.d/90-alice "$T/sudoers-90-alice"; fi
     SETUP_DONE=1
+    setup_done
 }
 teardown() {
     [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
