@@ -16,6 +16,7 @@
 - 來源預設是 `/share/nas-backup`。`@Recycle`、縮圖資料夾和加密金鑰本身不打包(金鑰放進加密檔裡也解不開，沒有用處)。
 - 備份檔輸出到 `<USB>/nas-backup/daily/nas-backup-YYYYMMDD.tar.gz.enc`,同一個資料夾裡另有一個 `.sha256` 檢查檔。
 - 週日那份會另外複製到 `weekly/`。
+- 備份檔和 `.sha256` 一律是 `600`(腳本自己設 umask 077,不受 cron 環境影響)。
 - 預設保留 7 份每日、4 份每週備份，可以用 `--keep-daily`、`--keep-weekly` 調整。
 - 先寫成暫存檔，完成後才改名。中途失敗不會留下不完整的備份檔。
 - 以下情況直接失敗(exit 1),不建立任何檔案:
