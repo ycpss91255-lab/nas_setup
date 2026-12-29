@@ -13,6 +13,7 @@ setup() {
 
 teardown() {
     [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null
+    [ -n "${HPID:-}" ] && kill "$HPID" 2>/dev/null
     rm -rf "$T"
 }
 
@@ -208,6 +209,7 @@ SSH_PREFIX=lab
 BACKUP_DIR=$T/backup
 SYSLOG_HOST=
 WAIT_SECONDS=2
+DHCP_MODE=api
 EOF
 }
 
@@ -726,4 +728,121 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     [[ "$output" == *"400"* ]]
     [[ "$output" != *"改用讀回"* ]]
     [ "$(snapshot)" = "$before" ]
+}
+
+helper_mode() {
+    H="$T/helper"
+    mkdir -p "$H/requests" "$H/results" "$H/work" "$T/cache"
+    chmod 755 "$T" "$H" "$H/results"; chmod 700 "$H/work" "$H/requests"
+    : > "$T/log/qs"
+    cat > "$T/bin/qs_util" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$T/log/qs"
+exec python3 /repo/network/test/fake-qs-util.py "$@"
+EOF
+    chmod 755 "$T/bin/qs_util"
+    cat > "$H/helper.conf" <<EOF
+DIR=$H
+IFACE=eth0
+NET=192.0.2
+MIN=4
+MAX=${HMAX:-149}
+PROTECT=3,46
+REQ_UID=$(id -u)
+LOOP_SECONDS=${HLOOP:-25}
+INTERVAL=0.2
+WAIT_SECONDS=2
+QS_UTIL=$T/bin/qs_util
+NM_CONF=$T/nas/nm_dhcpd.conf
+DHCPD_CONF=$T/nas/dhcpd_eth0.conf
+DHCPD_BIN=$T/bin/fake-dhcpd
+DHCPD_PID=$T/nas/eth0.pid
+PS_CMD=$T/bin/ps
+CACHE_DIR=$T/cache
+EOF
+    chmod 644 "$H/helper.conf"
+    sed -i 's/^DHCP_MODE=.*/DHCP_MODE=helper/' "$T/add-host.conf"
+    printf 'HELPER_DIR=%s\nHELPER_WAIT=%s\n' "$H" "${HWAIT:-20}" >> "$T/add-host.conf"
+    if [ "${NOHELPER:-0}" = 0 ]; then
+        bash /repo/network/nas-dhcp-helper-root.sh --conf "$H/helper.conf" run >/dev/null 2>&1 &
+        HPID=$!
+    fi
+}
+
+ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
+
+@test "add-host:helper 模式新增一台，不登入、不用密碼，經小幫手寫入並驗證" {
+    helper_mode
+    run ahh add new-01 02:00:00:00:02:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '^curl' "$T/log/calls"
+    [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
+    grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
+    grep -q '#dev_name "new-01"' "$T/nas/dhcpd_eth0.conf"
+    grep -q '^192.0.2.47 *new-01.lab.example' "$T/nas/lab.hosts"
+    grep -q 'ip.lab.new-01' "$T/home/hosts.d/02-lab.hosts"
+    [ -z "$(ls -A "$T/helper/requests")" ]
+}
+
+@test "add-host:helper 模式 remove 經小幫手刪除保留" {
+    helper_mode
+    run ahh remove box-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
+    ! grep -q box-01 "$T/nas/nm_dhcpd.conf" "$T/nas/lab.hosts"
+    ! grep -q '^curl' "$T/log/calls"
+}
+
+@test "add-host:helper 模式一次加多台，IP 依序分配，不登入" {
+    helper_mode
+    run ahh add --hosts new-01=02:00:00:00:02:01,new-02=02:00:00:00:02:02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
+    grep -q '"Device_name":"new-02","IP_address":"192.0.2.48"' "$T/nas/nm_dhcpd.conf"
+    ! grep -q '^curl' "$T/log/calls"
+}
+
+@test "add-host:小幫手拒絕時停下，DNS 和這台電腦的設定都不改" {
+    HMAX=46 helper_mode
+    before=$(cat "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" "$T/home/.ssh/config.d/02-lab.conf" | sha256sum)
+    run ahh add new-01 02:00:00:00:02:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"小幫手"* ]]
+    [[ "$output" == *"保留範圍"* ]]
+    [ "$before" = "$(cat "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" "$T/home/.ssh/config.d/02-lab.conf" | sha256sum)" ]
+    [ ! -s "$T/log/qs" ]
+}
+
+@test "add-host:小幫手沒在跑，等完收回請求並報錯，不改其他設定" {
+    NOHELPER=1 HWAIT=2 helper_mode
+    before=$(cat "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" | sha256sum)
+    run ahh add new-01 02:00:00:00:02:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"收回"* ]]
+    [ -z "$(ls -A "$T/helper/requests")" ]
+    [ "$before" = "$(cat "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" | sha256sum)" ]
+}
+
+@test "add-host:helper 模式名稱超過 32 字先停，不送請求" {
+    NOHELPER=1 helper_mode
+    run ahh add aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 02:00:00:00:02:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"32"* ]]
+    [ -z "$(ls -A "$T/helper/requests")" ]
+}
+
+@test "add-host:DHCP_MODE 不是 helper 或 api 就停;helper 沒有 HELPER_DIR 也停" {
+    sed -i 's/^DHCP_MODE=.*/DHCP_MODE=web/' "$T/add-host.conf"
+    run ahh add new-01 02:00:00:00:02:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DHCP_MODE"* ]]
+    sed -i 's/^DHCP_MODE=.*/DHCP_MODE=helper/' "$T/add-host.conf"
+    run ahh add new-01 02:00:00:00:02:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"HELPER_DIR"* ]]
 }
