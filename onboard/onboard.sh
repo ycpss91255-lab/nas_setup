@@ -340,16 +340,22 @@ renew_check() {
     fi
 }
 
+renewed() {
+    systemctl is-active --quiet sssd || return 0
+    log "【renew】重新啟動 sssd(IP 換了,讓它馬上重新連 LDAP)"
+    systemctl try-restart sssd || log "  sssd 重新啟動失敗,繼續"
+}
+
 renew_now() {
     local t rc=0
     log "【renew】${RDEV} 重新取得 IP,換到保留的 ${RENEW_TO}(SSH 連線會中斷,管理用電腦會改用管理帳號重新連線)"
     "${RENEW_CMD[@]}" || rc=$?
     [ "$rc" -eq 0 ] || log "  ${RENEW_CMD[0]} 結束碼 ${rc},繼續等 ${RENEW_TO}"
     for ((t=0; t<RENEW_WAIT; t++)); do
-        if has_ip "$RDEV" "$RENEW_TO"; then log "【renew】${RDEV} 已經是 ${RENEW_TO}"; RENEW_TO=""; return 0; fi
+        if has_ip "$RDEV" "$RENEW_TO"; then log "【renew】${RDEV} 已經是 ${RENEW_TO}"; RENEW_TO=""; renewed; return 0; fi
         sleep 1
     done
-    has_ip "$RDEV" "$RENEW_TO" && { RENEW_TO=""; return 0; }
+    has_ip "$RDEV" "$RENEW_TO" && { RENEW_TO=""; renewed; return 0; }
     die "${RDEV} 在 ${RENEW_WAIT} 秒內沒有換到 ${RENEW_TO}(在主控台看 ip -4 addr;DHCP 伺服器要回應這台的保留)"
 }
 
