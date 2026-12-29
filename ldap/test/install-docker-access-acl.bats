@@ -12,7 +12,7 @@ case "$2" in g1) echo "g1:*:1000001:" ;; g2) echo "g2:*:1000002:" ;; *) exit 2 ;
 SH
     chmod +x "$T/bin/"*
 }
-teardown() { rm -rf "$T" /etc/systemd/system/docker.socket.d; }
+teardown() { [ -f /.dockerenv ] || return 0; rm -rf "$T" /etc/systemd/system/docker.socket.d; }
 
 s() { bash /repo/ldap/install-docker-access.sh "$@"; }
 acl() { getfacl -cpn "$SOCK" | grep -c "group:$1:rw-"; }
