@@ -64,7 +64,7 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 - 結束碼 `2`:步驟都做完,但驗證有 NG。只有「可以用密碼 SSH 登入的本機帳號」(安裝時建立的帳號)時是預期的,照[第 8 步](#8-移除舊的本機帳號)處理後,用印出的 `--from verify` 指令再驗證。
 - 結束碼 `3`:主機還沒有 docker(onboard 不裝 docker,`monitor` 需要它)。做到 `monitor` 前先停;照[第 6 步](#6-dockersyslogzabbix)裝好 docker,再用印出的 `--from monitor` 指令接著做。
 - 「NAS 的租約找不到 … 現在的 IP」或「… 上看不到 … 的 MAC」:主機沒開機、沒接網路,或網路設定是固定 IP(要先改成 DHCP,見第 3 步)。知道它現在的 IP 時加 `--current-ip <名稱>=<IP>`。
-- 「沒有換到保留的 IP」:在主控台看 `ip -4 addr` 與 `/var/log/onboard/` 的記錄,修好後照印出的 `--from` 指令接著做。
+- 「沒有換到保留的 IP」:在主控台看 `ip -4 addr` 與 `/var/log/onboard/` 的記錄,修好後照印出的 `--from` 指令接著做。systemd-networkd 的網卡會先放掉原本的 IP 再重新要,DHCP 沒回應時主機可能沒有 IPv4,SSH 連不上,只能從主控台處理。
 
 做完還要做:Zabbix 加這台([第 6 步「Zabbix」](#zabbix))、要記錄什麼([第 9 步](#9-要記錄什麼))。
 
