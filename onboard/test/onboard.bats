@@ -31,8 +31,9 @@ CLASS_jump_DOCKER=remove
 CLASS_jump_SHARED=none
 CONF
     rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+    setup_done
 }
-teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
+teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
@@ -436,4 +437,11 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     [ "$status" -eq 0 ]
     grep -q install-node-exporter "$T/log/steps"
+}
+
+@test "onboard here:設定檔沒寫 SHARED 時預設掛 lab-share、public-share" {
+    sed -i '/^SHARED=/d' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --yes' "$T/log/steps"
 }
