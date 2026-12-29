@@ -617,6 +617,17 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     rm -f /var/log/onboard/t8.*
 }
 
+@test "onboard here:--one-session 的密碼檔在上傳的暫存目錄時,搬走後刪掉,步驟照常拿到密碼" {
+    one_host_stubs
+    d="$(mktemp -d /tmp/onboard.XXXXXX)"; cp "$T/bind" "$d/bind"; chmod 600 "$d/bind"
+    run one_here --session-id t20 --bind-pw-file "$d/bind"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
+    [ ! -e "$d/bind" ]
+    rm -rf "$d"; rm -f /var/log/onboard/t20.*
+}
+
 @test "onboard:--one-session 的 ssh 帶 ServerAlive,換 IP 後連線會在幾十秒內結束" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run one_remote --session-id t9 --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
