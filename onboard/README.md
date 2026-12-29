@@ -230,7 +230,7 @@ bash onboard/admin-password.sh check --host host-a --user admin-user --key ~/.ss
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker 權限符合類別
-- syslog 送出一筆 `onboard-verify` 的測試訊息(要到 NAS 確認收到)
+- syslog 送出一筆 `onboard-verify` 的測試訊息(用 `auth.notice`,在轉送到 NAS 的範圍內;要到 NAS 確認收到)
 - node-exporter 的 9100、GPU exporter 的 9835(Jetson 9101)有回應
 - 安全檢查(`verify.sh audit`):
   - 有密碼、而且 SSH 接受密碼登入的本機帳號

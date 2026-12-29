@@ -327,7 +327,7 @@ check_docker() {
 check_syslog() {
     [ -f /etc/rsyslog.d/90-nas-syslog.conf ] || { ng "沒有 syslog 轉送設定"; return; }
     systemctl is-active --quiet rsyslog 2>/dev/null || { ng "rsyslog 沒有在執行"; return; }
-    logger -p user.notice -t onboard-verify "onboard verify $(hostname) $(date +%FT%T%z)"
+    logger -p auth.notice -t onboard-verify "onboard verify $(hostname) $(date +%FT%T%z)"
     ok "syslog 已送出測試訊息(tag onboard-verify),請到 NAS 的紀錄確認收到"
 }
 
