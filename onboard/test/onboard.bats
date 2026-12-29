@@ -32,8 +32,9 @@ CLASS_jump_ROOTLESS=no
 CLASS_jump_SHARED=none
 CONF
     rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker
+    setup_done
 }
-teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker; common_teardown; }
+teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
@@ -403,6 +404,14 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     done
 }
 
+@test "onboard:範例設定的 jetson 類別讓管理者、GPU 使用者、Jetson 使用者登入" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--sudo-groups group-admins'
+}
+
 @test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
     echo "$output"
@@ -477,4 +486,11 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     echo "$output"
     grep -q 'stage/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb' "$T/tarlist"
     calls | grep 'onboard/onboard.sh here' | grep -q -- '--stage /tmp/onboard.rd/stage'
+}
+
+@test "onboard here:設定檔沒寫 SHARED 時預設掛 lab-share、public-share" {
+    sed -i '/^SHARED=/d' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --yes' "$T/log/steps"
 }
