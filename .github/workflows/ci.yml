@@ -18,6 +18,7 @@ jobs:
     outputs:
       onboard: ${{ steps.diff.outputs.onboard }}
       jump: ${{ steps.diff.outputs.jump }}
+      gateway: ${{ steps.diff.outputs.gateway }}
       tools: ${{ steps.diff.outputs.tools }}
       dns: ${{ steps.diff.outputs.dns }}
       radius: ${{ steps.diff.outputs.radius }}
@@ -57,6 +58,7 @@ jobs:
           }
           flag onboard onboard/test/run.sh onboard ldap syslog monitor/client
           flag jump jump/test/run.sh jump
+          flag gateway gateway/test/run.sh gateway
           flag tools tools/test/run.sh tools
           flag dns dns/test/run.sh dns
           flag radius radius/test/run.sh radius
@@ -111,6 +113,17 @@ jobs:
       - env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash jump/test/run.sh
+
+  gateway:
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash gateway/test/run.sh
 
   tools:
     needs: changes
@@ -174,7 +187,7 @@ jobs:
 
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, tools, radius, log-forwarder, monitor, dns]
+    needs: [changes, harness, onboard, jump, gateway, tools, radius, log-forwarder, monitor, dns]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
