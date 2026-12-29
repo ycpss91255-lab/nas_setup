@@ -74,7 +74,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `--skip a,b` | 跳過步驟(可以給多次，會合併) |
 | `--from <步驟>` | 從這一步開始 |
 | `--until <步驟>` | 做到這一步為止 |
-| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步) |
+| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步)。併入要先能查到 LDAP 帳號，所以有這個參數時 `ldap` 改在 `uid` 前面做 |
 
 ## 設定檔
 
