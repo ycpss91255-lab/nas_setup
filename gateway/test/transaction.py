@@ -71,6 +71,31 @@ NAS_DNS=203.0.113.53
             self.operate()
         self.assertFalse(Path("put").exists())
 
+    def test_status(self):
+        self.operate()
+        with patch("sys.argv", ["cutover", "--config", "conf", "status"]):
+            c.main()
+            with patch.object(c.leases, "batch", return_value={"node.example.net":"失敗"}):
+                with self.assertRaises(c.Failure):
+                    c.main()
+
+    def test_hosts_failure(self):
+        old = Path("hosts").read_bytes()
+        with patch.object(c, "resolve_alias", side_effect=c.Failure("DNS")):
+            with self.assertRaises(c.Failure):
+                self.operate()
+        self.assertEqual(Path("hosts").read_bytes(), old)
+        self.assertEqual(next(Path().glob("hosts.bak-*-gateway")).read_bytes(), old)
+
+    def test_unrecognized(self):
+        raw = Path("nm.conf").read_text()
+        for old, new in (("STATIC", "DHCP"), ("type=0", "type=3"), ("192.0.2.2", "192.0.2.7"),
+                         ("192.0.2.1", "192.0.2.7"), ("speed=0", "speed=99999")):
+            Path("nm.conf").write_text(raw.replace(old, new))
+            with self.assertRaises(c.Failure):
+                self.operate()
+            self.assertFalse(Path("put").exists())
+
     def test_lost(self):
         with patch.object(c.leases, "batch", return_value={"node.example.net": "成功"}):
             with self.assertRaises(c.Failure):
