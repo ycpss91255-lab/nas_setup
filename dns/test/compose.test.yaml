@@ -18,6 +18,14 @@ services:
         ipv4_address: 192.0.2.1
     volumes:
       - ${WORK}/gateway:/etc/coredns:ro
+  gateway2:
+    image: coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
+    command: ["-conf", "/etc/coredns/Corefile"]
+    networks:
+      lab:
+        ipv4_address: 192.0.2.3
+    volumes:
+      - ${WORK}/gateway:/etc/coredns:ro
   client:
     build: .
     command: ["sleep", "infinity"]

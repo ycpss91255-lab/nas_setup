@@ -1,6 +1,6 @@
 # dns:實驗室的機器名稱解析
 
-用機器名稱取代 IP,例如 `ssh <帳號>@node-01`。在 NAS 上用 CoreDNS 容器提供，實驗室名稱由自己回答，其他名稱轉給閘道。
+用機器名稱取代 IP,例如 `ssh <帳號>@node-01`。在 NAS 上用 CoreDNS 容器提供，實驗室名稱由自己回答，公司網域轉給公司側的 DNS,其他名稱轉給上游 DNS。
 
 用容器的原因:QuTS hero 唯一能新增紀錄的 DNS 附在網域控制站裡，和 LDAP 伺服器不能同時開(見 #77)。[QNAP 的 FAQ](https://www.qnap.com/en/how-to/faq/con_show.php?cid=3506) 也是用 CoreDNS 容器。
 
@@ -10,6 +10,7 @@
 - [限制](#限制)
 - [部署(NAS 網頁)](#部署nas-網頁)
 - [維護](#維護)
+- [換上游 DNS](#換上游-dns)
 - [還原](#還原)
 - [實測(docker)](#實測docker)
 
@@ -21,6 +22,7 @@
 | `Corefile.example` | `Corefile` | DNS 規則 | 換網段或閘道 |
 | `reverse.db.example` | `reverse.db` | 反查區域的 SOA(沒有任何紀錄) | 換網段 |
 | `compose.yaml` | 不用放，建立應用程式時上傳 | 容器設定與版本 | 升級 |
+| `set-upstream.sh` | 不用放，在 NAS 上執行 | 換上游 DNS 並重新啟動容器 | 上游 DNS 變了(例如換對外線路) |
 
 `Corefile` 裡四個不明顯的設定:
 
@@ -32,7 +34,9 @@
   - `reverse.db` 只有 SOA 和 NS,反查的名稱仍然只從 `lab.hosts` 來，加機器不用改它。
 - `max_concurrent 1000`:閘道若把查詢轉回 NAS,一個查詢會在兩邊無限來回。這個上限讓它很快停下，實驗室名稱不受影響。
 
-這裡只有範例(`192.0.2.x`)。真實的 `lab.hosts` 和 `Corefile` 放私有 repo,那份是正本。
+`Corefile` 有三段:實驗室名稱(`lab.internal` 與反查)、公司網域(範例是 `corp.example`,轉給公司側的 DNS)、其他名稱(`.`,轉給上游 DNS,可以多台)。上游 DNS 只出現在 `.` 那段的 `forward` 一行，換的時候用 [`set-upstream.sh`](#換上游-dns)。
+
+這裡只有範例(`192.0.2.x`、`corp.example`)。真實的 `lab.hosts` 和 `Corefile`(公司網域名稱、公司 DNS、上游 DNS 的位址)放私有 repo,那份是正本。
 
 ## 限制
 
@@ -61,7 +65,8 @@
 1. File Station:在 `Container` 建立 `dns` 資料夾，權限設成管理員可讀寫、其他人唯讀。容器用一般使用者(映像檔預設的 UID 65532)執行，**兩個檔案都要讓其他人可讀**。只改 `dns` 這個子資料夾，**不要放寬上層 `Container` 的權限**,裡面有其他服務的密碼和金鑰。`lab.hosts` 讀不到時沒有任何錯誤訊息：改了不生效，重新啟動後實驗室名稱全部查不到。
 2. 放入 `Corefile`、`lab.hosts`、`reverse.db`(三個都要讓其他人可讀)。用範例的話要改:
    - `bind`:NAS 的 IP。兩段都要改。
-   - `forward`:閘道的 IP。先確認閘道的上游 DNS 不是 NAS。
+   - `corp.example` 與它的 `forward`:公司網域和公司側 DNS 的 IP(沒有公司網域就整段刪掉)。
+   - `.` 那段的 `forward`:上游 DNS 的 IP,可以多台(用空白隔開)。先確認上游的上游 DNS 不是 NAS。
    - `2.0.192.in-addr.arpa`:網段前三碼倒過來寫，例如 `192.0.2.x` 是 `2.0.192`。`Corefile` 兩處和 `reverse.db` 的 `$ORIGIN` 都要改。
    - `reverse.db` 的 `nas.lab.internal`:NAS 在 `lab.hosts` 的名稱。
 3. Container Station → 應用程式 → 建立，名稱 `dns`,上傳 [`compose.yaml`](compose.yaml)。
@@ -90,7 +95,22 @@
 
 格式錯誤的那一行會被忽略，不影響其他行，紀錄裡也不會有警告，所以改完要用 `dig` 查一次。
 
-**升級**:改 `compose.yaml` 的版本，在 Container Station 重建應用程式。版本固定，不會自動更新。`@sha256:…` 要一起換，新的值用 `docker buildx imagetools inspect coredns/coredns:<版本>` 的 `Digest`。升級前先跑 `dns/test/run.sh`。
+**升級**:改 `compose.yaml` 的版本，在 Container Station 重建應用程式。NAS 上的映像檔是離線匯入的，沒有 registry 的 digest 紀錄，所以 NAS 上的 compose 只寫 tag(帶 `@sha256` 會去連 registry);匯入後用 `docker image inspect coredns/coredns:<版本> -f '{{.Id}}'` 確認映像檔 ID 等於 repo 固定的 digest 裡 amd64 映像檔的 config digest(`docker buildx imagetools inspect --raw` 查)。版本固定，不會自動更新。`@sha256:…` 要一起換，新的值用 `docker buildx imagetools inspect coredns/coredns:<版本>` 的 `Digest`。升級前先跑 `dns/test/run.sh`。
+
+## 換上游 DNS
+
+上游 DNS 只寫在 `Corefile` 的 `.` 區塊的 `forward` 一行。換對外線路等原因要換時，用 SSH 登入 NAS,執行(位址換成新的上游，多台用空白隔開):
+
+```sh
+sh set-upstream.sh --upstream "198.51.100.53 203.0.113.53" --dry-run
+sh set-upstream.sh --upstream "198.51.100.53 203.0.113.53"
+```
+
+- 預設改 `/share/Container/dns/Corefile`、重新啟動 `dns` 容器(`--corefile`、`--container` 可以改)。實驗室名稱與公司網域的區塊不動。
+- 改之前留 `Corefile.bak-<日期-時間>`,權限不變;位址格式不對、`.` 區塊的 `forward` 不是剛好一行時停下，不改檔。上游已經是這個值時不改也不重啟。
+- 重新啟動後確認容器在跑。重新啟動期間(幾秒)所有名稱都查不到。
+- 改完在別台機器 `dig +short @<NAS_IP> example.com` 確認，並把同樣的改動補到私有 repo 的 `Corefile`。
+- 還原:把備份複製回 `Corefile`,在 Container Station 重新啟動 `dns`。
 
 ## 還原
 
