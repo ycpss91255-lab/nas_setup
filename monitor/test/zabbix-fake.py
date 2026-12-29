@@ -1,0 +1,68 @@
+import importlib.util
+import itertools
+import json
+import os
+import sys
+
+IDS = {
+    "hostgroup": "groupids", "host": "hostids", "template": "templateids", "item": "itemids",
+    "trigger": "triggerids", "role": "roleids", "usergroup": "usrgrpids",
+    "userdirectory": "userdirectoryids", "user": "userids", "token": "tokenids",
+    "dashboard": "dashboardids",
+}
+counter = itertools.count(100)
+calls = []
+state = {"hostgroup": {}, "usergroup": {"Disabled": "9"}, "dashboard": {}}
+existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
+state["dashboard"].update(existing)
+
+
+def fake_call(method, params, auth=None):
+    calls.append({"method": method, "params": params})
+    obj, _, verb = method.partition(".")
+    if method == "apiinfo.version":
+        return "8.0.0"
+    if method == "user.login":
+        return "token"
+    if method == "token.generate":
+        return [{"token": "generated"}]
+    if method in ("template.get", "templategroup.get"):
+        return [{"templateid": "10", "groupid": "1"}]
+    if method == "role.get":
+        if "roleids" in params:
+            return [{"roleid": params["roleids"][0], "rules": {"ui": [{"name": "monitoring.dashboard"}]}}]
+        return []
+    if verb == "get" and obj in ("hostgroup", "usergroup", "dashboard"):
+        names = (params.get("filter") or {}).get("name")
+        names = names if isinstance(names, list) else [names]
+        key = {"hostgroup": "groupid", "usergroup": "usrgrpid", "dashboard": "dashboardid"}[obj]
+        return [{"name": n, key: state[obj][n]} for n in names if n in state[obj]]
+    if verb == "get":
+        return []
+    if verb == "create":
+        new = str(next(counter))
+        if obj in state:
+            state[obj][params["name"]] = new
+        return {IDS[obj]: [new]}
+    if verb in ("update", "delete"):
+        return {}
+    raise RuntimeError(f"unexpected {method}")
+
+
+def main():
+    spec = importlib.util.spec_from_file_location("zabbix_setup", sys.argv[1])
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.call = fake_call
+    code = 0
+    try:
+        mod.main()
+    except SystemExit as e:
+        code = e.code or 0
+    with open(sys.argv[2], "w") as f:
+        json.dump({"exit": code, "calls": calls, "groups": state["hostgroup"],
+                   "usergroups": state["usergroup"]}, f)
+
+
+if __name__ == "__main__":
+    main()
