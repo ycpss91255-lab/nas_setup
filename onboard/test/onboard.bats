@@ -377,6 +377,14 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     done
 }
 
+@test "onboard:範例設定的 jetson 類別讓管理者、GPU 使用者、Jetson 使用者登入" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--sudo-groups group-admins'
+}
+
 @test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
     echo "$output"
