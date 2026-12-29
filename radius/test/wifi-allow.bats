@@ -656,12 +656,12 @@ PY
     fake_nas
     printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
-    printf 'printf "02-00-00-00-00-F1\\tnew\\tusera\\t個人裝置\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" > "$T/ssh.before.3"
+    printf 'printf "02-00-00-00-00-F1\\tnew\\tusera\\t個人裝置\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" > "$T/ssh.before.1"
     run w sync-to-notion
     [ "$status" -eq 0 ]
     [ "$(notion_page 02-00-00-00-00-F1)" = "new|個人裝置|02-00-00-00-00-F1|usera|Wi-Fi|True||False" ]
     : > "$T/notion.log"
-    rm -f "$T/ssh.count" "$T/ssh.before.3"
+    rm -f "$T/ssh.count" "$T/ssh.before.1"
     printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
     mkdir "$T/nas/.wifi-notion.lock"
     WIFI_ALLOW_LOCK_WAIT=1 run w sync-to-notion
@@ -750,7 +750,7 @@ PY
     fake_nas
     printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
     fake_notion
-    printf 'mkdir "%s/nas/.wifi-macs.lock"; printf "02-00-00-00-00-F1\\tunconfirmed\\t-\\t-\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" "$T" > "$T/ssh.before.3"
+    printf 'mkdir "%s/nas/.wifi-macs.lock"; printf "02-00-00-00-00-F1\\tunconfirmed\\t-\\t-\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" "$T" > "$T/ssh.before.1"
     WIFI_ALLOW_LOCK_WAIT=1 run w sync-to-notion
     [ "$status" -ne 0 ]
     [ "$(writes)" = 0 ]
@@ -803,9 +803,71 @@ PY
     mkdir "$T/nas/sub"
     printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/sub/wifi-macs.txt"
     fake_notion
-    printf 'rm -rf "%s/nas/sub"\n' "$T" > "$T/ssh.before.3"
+    printf 'rm -rf "%s/nas/sub"\n' "$T" > "$T/ssh.before.1"
     WIFI_ALLOW_LOCK_WAIT=5 run w sync-to-notion --dir "$T/nas/sub"
     [ "$status" -ne 0 ]
     [[ "$output" != *"正在進行"* ]]
+    [ "$(writes)" = 0 ]
+}
+
+@test "sync-to-notion:開始前就有人在修改時等修改完成再同步，不改 NAS、不重啟" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    fake_notion
+    mkdir "$T/nas/.wifi-macs.lock"
+    (sleep 1; rmdir "$T/nas/.wifi-macs.lock") 3>&- &
+    unlock=$!
+    WIFI_ALLOW_LOCK_WAIT=10 run w sync-to-notion
+    wait "$unlock"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(notion_page p-phone)" = "phone-b|個人裝置|02-00-00-00-00-0b|userb|Wi-Fi|True|keep|False" ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "sync-to-notion:有還沒確認套用的修改時停止，不改 NAS、不重啟、不寫 Notion" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    mkdir -m 700 "$T/nas/backup"
+    cp "$T/before" "$T/nas/backup/wifi-macs.txt.20260101-000000.1"
+    chmod 600 "$T/nas/backup/wifi-macs.txt.20260101-000000.1"
+    printf 'wifi-macs.txt.20260101-000000.1\n' > "$T/nas/.wifi-macs.pending"
+    chmod 600 "$T/nas/.wifi-macs.pending"
+    fake_notion
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"還沒確認套用"* ]]
+    [ ! -e "$T/docker.log" ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    [ "$(writes)" = 0 ]
+}
+
+@test "NAS:已存在的 backup 先檢查，不改它的權限;root 擁有、群組 0 可寫可以用;其他人可寫時停止" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    mkdir "$T/nas/backup"
+    chgrp 0 "$T/nas/backup"
+    chmod 770 "$T/nas/backup"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$T/nas/backup")" = 770 ]
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    chmod 777 "$T/nas/backup"
+    run w add 02:00:00:00:00:02 b
+    [ "$status" -ne 0 ]
+    [ "$(stat -c %a "$T/nas/backup")" = 777 ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+}
+
+@test "sync-to-notion:NAS 上讀不到名單時說明原因" {
+    fake_nas
+    mkdir "$T/nas/wifi-macs.txt"
+    fake_notion
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"同步失敗"*"讀不到"* ]]
     [ "$(writes)" = 0 ]
 }
