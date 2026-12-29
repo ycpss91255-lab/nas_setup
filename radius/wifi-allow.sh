@@ -123,7 +123,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 SSH_OPTS=(-o BatchMode=yes)
 SUM=""
-if [ -z "$FILE" ]; then
+if [ -z "$FILE" ] && [ "$CMD" != sync-to-notion ]; then
     FILE="$WORK/wifi-macs.txt"
     q="$(printf %q "$DIR")"
     ssh "${SSH_OPTS[@]}" -n -- "$NAS" "cat $q/wifi-macs.txt" > "$FILE" \
@@ -232,10 +232,6 @@ PUSH_SH="$(cat <<'SH'
 umask 077
 fail() { echo "錯誤:$*" >&2; exit 1; }
 myu="$(id -u)"
-mine() {
-    o="$(stat -c '%u' "$1" 2>/dev/null)" || return 1
-    case "$o" in 0 | "$myu") ;; *) return 1 ;; esac
-}
 safe() {
     o="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
     set -- $o
@@ -278,10 +274,12 @@ R="$(readlink -f "$D")"
 safe "$R" && safe "$(dirname "$R")" && safe "$(dirname "$D")" || fail "docker($D → $R)或它所在的資料夾不是管理員擁有，或其他帳號可寫，不執行、沒有寫入"
 b="$d/backup"
 [ ! -L "$b" ] || fail "$b 是符號連結，沒有寫入"
-[ -d "$b" ] || mkdir "$b"
-mine "$b" || fail "$b 不是管理員擁有，沒有寫入"
-chmod 700 "$b"
-safe "$b" || fail "$b 不是管理員擁有，沒有寫入"
+if [ -d "$b" ]; then
+    safe "$b" || fail "$b 不是管理員擁有，或其他帳號可寫，沒有寫入。請在 NAS 上 chmod 700 $b"
+else
+    mkdir "$b"
+    chmod 700 "$b"
+fi
 good=""
 if [ -e "$p" ] || [ -L "$p" ]; then
     [ -f "$p" ] && [ ! -L "$p" ] && safe "$p" || fail "未套用標記 $p 不是一般檔案或權限不對，沒有寫入。確認後刪除它再重跑"
@@ -365,7 +363,7 @@ chmod 700 "$lk"
 take "$ml" editing
 mh=1
 if [ -e "$d/.wifi-macs.pending" ] || [ -L "$d/.wifi-macs.pending" ]; then echo pending; exit 0; fi
-cat "$d/wifi-macs.txt" > "$lk/snap" || { echo "error 讀不到 $d/wifi-macs.txt"; exit 0; }
+cat "$d/wifi-macs.txt" > "$lk/snap" 2>/dev/null || { echo "error 讀不到 $d/wifi-macs.txt"; exit 0; }
 chmod 600 "$lk/snap"
 rmdir "$ml"
 mh=0
@@ -390,7 +388,7 @@ notion_sync() {
     local lockw="${WIFI_ALLOW_LOCK_WAIT:-120}" st="" rc=0
     [[ "$lockw" =~ ^[0-9]+$ ]] || { echo "WIFI_ALLOW_LOCK_WAIT 要是數字" >&2; return 1; }
     coproc SYNC_LOCK { ssh "${SSH_OPTS[@]}" -- "$NAS" "$(printf 'set -eu\nd=%q w=%q\n' "$DIR" "$lockw")
-$LOCK_SH" 2>&1; }
+$LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
     LOCK_PID="${SYNC_LOCK_PID:-}" LOCK_OUT="${SYNC_LOCK[0]:-}" LOCK_IN="${SYNC_LOCK[1]:-}"
     [ -z "$LOCK_OUT" ] || IFS= read -r -t $((lockw + 60)) st <&"$LOCK_OUT" || true
     case "$st" in
@@ -552,10 +550,6 @@ case "$CMD" in
         ;;
     sync-to-notion)
         [ ${#ARGS[@]} -eq 0 ] || die "sync-to-notion 不用其他參數:${ARGS[*]}"
-        render > "$WORK/new"
-        rc=0
-        push 1 || rc=$?
-        case "$rc" in 0 | 10) ;; *) exit 1 ;; esac
         notion_sync
         exit $?
         ;;
