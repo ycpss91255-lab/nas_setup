@@ -492,3 +492,54 @@ EOF
     [[ "$(res r2)" == *"status=error"* ]]
     [ ! -s "$T/log/qs" ]
 }
+
+@test "dhcp-helper:寫入前沒有 dhcpd 設定檔、QTS 寫成 666 時也修正成 644 並確認" {
+    rm -f "$T/nas/dhcpd_eth0.conf"
+    echo 666 > "$T/qs-mode"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [[ "$(res r1)" == *"perm=checked"* ]]
+    [ "$(stat -c %a "$T/nas/dhcpd_eth0.conf")" = 644 ]
+    [ "$(stat -c %a "$T/nas/nm_dhcpd.conf")" = 644 ]
+}
+
+@test "dhcp-helper:寫入後被中斷也會把設定檔權限修好" {
+    chmod 666 "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf"
+    echo 666 > "$T/qs-mode"
+    touch "$T/qs-term"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    run runh
+    [ "$(stat -c %a "$T/nas/nm_dhcpd.conf")" = 644 ]
+    [ "$(stat -c %a "$T/nas/dhcpd_eth0.conf")" = 644 ]
+}
+
+@test "dhcp-helper:設定檔別人可寫時先停下，不讀裡面的內容" {
+    echo 'BAD LINE' >> "$H/helper.conf"
+    chmod 666 "$H/helper.conf"
+    run runh
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"可寫"* ]]
+    [[ "$output" != *"格式不對"* ]]
+}
+
+@test "dhcp-helper:上層資料夾、腳本本身、requests 別人可寫都不執行" {
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    chmod 777 "$T"
+    run runh
+    [ "$status" -ne 0 ]
+    chmod 755 "$T"
+    chmod 777 "$H/requests"
+    run runh
+    [ "$status" -ne 0 ]
+    chmod 700 "$H/requests"
+    cp /repo/network/nas-dhcp-helper-root.sh "$H/nas-dhcp-helper-root.sh"
+    chmod 666 "$H/nas-dhcp-helper-root.sh"
+    run bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/qs" ]
+    chmod 644 "$H/nas-dhcp-helper-root.sh"
+    run bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run
+    [ "$status" -eq 0 ]
+    [[ "$(res r1)" == *"status=ok"* ]]
+}
