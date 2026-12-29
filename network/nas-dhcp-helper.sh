@@ -99,8 +99,9 @@ fi
 
 WORK="$(mktemp -d)"; chmod 700 "$WORK"
 STAGE=""
+STAGE_RE='^/tmp/nas-dhcp-helper\.[A-Za-z0-9]+$'
 cleanup() {
-    [ -z "$STAGE" ] || rssh "rm -rf $STAGE" 2>/dev/null || true
+    if [[ "$STAGE" =~ $STAGE_RE ]]; then rssh "rm -rf $STAGE" 2>/dev/null || true; fi
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -121,8 +122,9 @@ trap cleanup EXIT
     echo "DHCPD_PID=${C[DHCPD_PID]}"
 } > "$WORK/helper.conf"
 
-STAGE="$(rssh 'mktemp -d /tmp/nas-dhcp-helper.XXXXXX')" || die "沒辦法在 NAS 上建立暫存資料夾"
-[[ "$STAGE" =~ ^/tmp/nas-dhcp-helper\.[A-Za-z0-9]+$ ]] || die "NAS 回傳的暫存資料夾不正確:$STAGE"
+st_out="$(rssh 'mktemp -d /tmp/nas-dhcp-helper.XXXXXX')" || die "沒辦法在 NAS 上建立暫存資料夾"
+[[ "$st_out" =~ $STAGE_RE ]] || die "NAS 回傳的暫存資料夾格式不正確(登入訊息或其他輸出混在一起?),沒有安裝"
+STAGE="$st_out"
 rssh "cat > $STAGE/nas-dhcp-helper-root.sh" < "$ROOT"
 rssh "cat > $STAGE/helper.conf" < "$WORK/helper.conf"
 rssh "cat > $STAGE/nas-dhcp-helper-install.sh" < "$INNER"

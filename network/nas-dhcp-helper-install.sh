@@ -47,17 +47,52 @@ dir_safe() {
 
 noacl() { if command -v setfacl >/dev/null 2>&1; then setfacl -b "$@" 2>/dev/null || true; fi; }
 
+acl_w() {
+    command -v getfacl >/dev/null 2>&1 || return 0
+    getfacl -cpn "$1" 2>/dev/null | awk -F: '
+        /^default:/ { next }
+        $1 == "mask" { mask = substr($3, 1, 3) }
+        ($1 == "user" || $1 == "group") && $2 != "" { n++; who[n] = $1 ":" $2; p[n] = substr($3, 1, 3) }
+        END { for (i = 1; i <= n; i++) if (substr(p[i], 2, 1) == "w" && (mask == "" || substr(mask, 2, 1) == "w")) print who[i] }'
+}
+
+BK=""
+
+swap_in() {
+    local src=$1 real=$2 tmpd=$3 tmp m o
+    m=$(stat -c %a "$real") && o=$(stat -c %u:%g "$real") || return 1
+    tmp=$(mktemp "$tmpd/.nas-dhcp-helper.XXXXXX") || return 1
+    if cat "$src" > "$tmp" && chown "$o" "$tmp" && chmod "$m" "$tmp" && mv -f "$tmp" "$real"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
 edit_cron() {
-    local f=$1 dir=$2 want=$3 tmp
-    tmp=$(mktemp)
-    awk -v key="/$ROOT run" -v d="$dir/" -v l="$want" '
+    local f=$1 dir=$2 want=$3 tmpd=$4 real new
+    real=$(readlink -f -- "$f") && [ -f "$real" ] || return 2
+    [ -n "$tmpd" ] || tmpd=$(dirname -- "$real")
+    new=$(mktemp "$tmpd/.nas-dhcp-helper-new.XXXXXX") || return 2
+    if ! awk -v key="/$ROOT run" -v d="$dir/" -v l="$want" '
         index($0, d) && index($0, key) { next }
         { print }
-        END { if (l != "") print l }' "$f" > "$tmp"
-    if cmp -s "$tmp" "$f"; then rm -f "$tmp"; return 1; fi
-    cat "$tmp" > "$f"
-    rm -f "$tmp"
-    return 0
+        END { if (l != "") print l }' "$real" > "$new"; then
+        rm -f "$new"
+        return 2
+    fi
+    if cmp -s "$new" "$real"; then rm -f "$new"; return 1; fi
+    if [ "$tmpd" = "$(dirname -- "$real")" ]; then
+        local m o
+        if m=$(stat -c %a "$real") && o=$(stat -c %u:%g "$real") && chown "$o" "$new" && chmod "$m" "$new" && mv -f "$new" "$real"; then
+            return 0
+        fi
+        rm -f "$new"
+        return 2
+    fi
+    if swap_in "$new" "$real" "$(dirname -- "$real")"; then rm -f "$new"; return 0; fi
+    rm -f "$new"
+    return 2
 }
 
 spool_is_link() {
@@ -68,15 +103,32 @@ spool_is_link() {
 }
 
 set_cron() {
-    local dir=$1 want=$2 ch=0
+    local dir=$1 want=$2 ch=0 rc real
     [ ! -L "$SPOOL/cron.update" ] || die "$SPOOL/cron.update 是符號連結，不處理"
-    edit_cron "$CRONTAB" "$dir" "$want" && ch=1
+    rc=0; edit_cron "$CRONTAB" "$dir" "$want" "" || rc=$?
+    case "$rc" in
+        0) ch=1 ;;
+        1) ;;
+        *) die "沒辦法更新 $CRONTAB,排程沒有改(備份在 $BK)" ;;
+    esac
     if ! spool_is_link && [ -f "$SPOOL/admin" ]; then
-        edit_cron "$SPOOL/admin" "$dir" "$want" && ch=1
-        chown 0:0 "$SPOOL/admin"; chmod 600 "$SPOOL/admin"
+        rc=0; edit_cron "$SPOOL/admin" "$dir" "$want" "$(dirname -- "$SPOOL")" || rc=$?
+        case "$rc" in
+            0) ch=1 ;;
+            1) ;;
+            *)
+                if [ "$ch" = 1 ]; then
+                    real=$(readlink -f -- "$CRONTAB")
+                    swap_in "$BK/crontab" "$real" "$(dirname -- "$real")" \
+                        || die "沒辦法更新 $SPOOL/admin,$CRONTAB 也沒辦法自動還原，請用 $BK/crontab 手動還原"
+                    die "沒辦法更新 $SPOOL/admin,已把 $CRONTAB 還原成修改前(備份在 $BK)"
+                fi
+                die "沒辦法更新 $SPOOL/admin,排程沒有改(備份在 $BK)" ;;
+        esac
+        chown 0:0 "$SPOOL/admin" && chmod 600 "$SPOOL/admin" || die "沒辦法設定 $SPOOL/admin 的權限"
     fi
     if [ "$ch" = 1 ]; then
-        echo admin >> "$SPOOL/cron.update"
+        echo admin >> "$SPOOL/cron.update" || die "排程已寫入，但沒辦法通知 crond 重新載入($SPOOL/cron.update)"
         echo "排程已更新"
     else
         echo "排程不變"
@@ -84,17 +136,38 @@ set_cron() {
 }
 
 backup() {
-    local b f
-    [ -d "$BACKUP" ] && [ ! -L "$BACKUP" ] || { mkdir -p "$BACKUP"; chown 0:0 "$BACKUP"; chmod 700 "$BACKUP"; }
-    b="$BACKUP/dhcp-helper-$TS"
-    n=1
-    while [ -e "$b" ]; do b="$BACKUP/dhcp-helper-$TS.$n"; n=$((n + 1)); done
-    mkdir -m 700 "$b"
-    cp "$CRONTAB" "$b/crontab"
-    [ ! -f "$SPOOL/admin" ] || cp "$SPOOL/admin" "$b/spool-admin"
-    for f in "$@"; do [ ! -f "$f" ] || cp "$f" "$b/${f##*/}"; done
-    chmod 600 "$b"/*
-    echo "備份:$b"
+    local out rc
+    [ ! -L "$BACKUP" ] || die "備份資料夾 $BACKUP 是符號連結，不處理"
+    if [ ! -e "$BACKUP" ]; then
+        mkdir -m 700 "$BACKUP" 2>/dev/null || die "沒辦法建立備份資料夾 $BACKUP(上一層要先存在)"
+    fi
+    [ -d "$BACKUP" ] || die "備份位置 $BACKUP 不是資料夾"
+    rc=0
+    out=$(
+        cd -P -- "$BACKUP" || exit 3
+        [ "$(stat -c %u .)" = 0 ] || exit 4
+        m=$(stat -c %a .)
+        (( (8#$m & 8#022) == 0 )) || exit 5
+        [ -z "$(acl_w .)" ] || exit 6
+        b=$(mktemp -d "./dhcp-helper-$TS.XXXXXX") || exit 7
+        cd -- "$b" || exit 7
+        cp "$CRONTAB" crontab || exit 8
+        if [ -f "$SPOOL/admin" ]; then cp "$SPOOL/admin" spool-admin || exit 8; fi
+        if [ $# -gt 0 ]; then
+            for f in "$@"; do
+                if [ -f "$f" ]; then cp "$f" "${f##*/}" || exit 8; fi
+            done
+        fi
+        chmod 600 ./* || exit 8
+        pwd -P
+    ) || rc=$?
+    case "$rc" in
+        0) BK=$out; echo "備份:$BK" ;;
+        4) die "備份資料夾 $BACKUP 不是 root 擁有，不處理" ;;
+        5) die "備份資料夾 $BACKUP 其他帳號可寫，不處理" ;;
+        6) die "備份資料夾 $BACKUP 有寫入 ACL,不處理" ;;
+        *) die "備份失敗($BACKUP),沒有修改" ;;
+    esac
 }
 
 put() {
@@ -112,11 +185,81 @@ put() {
     echo "已安裝 ${dst##*/}"
 }
 
+owner_is() { [ "$(stat -c %u "$1")" = "$2" ]; }
+
+entries() {
+    local f
+    for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\n' "$f"; fi
+    done
+}
+
+BAD=""
+layout_ok() {
+    local d=$1 uid=$2 f b
+    BAD=""
+    owner_is "$d" 0 || { BAD="$d 不是 root 擁有"; return 1; }
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        b=${f##*/}
+        case "$b" in
+            "$ROOT"|helper.conf|"$ROOT.tmp"|helper.conf.tmp)
+                [ -f "$f" ] && [ ! -L "$f" ] && owner_is "$f" 0 || { BAD="$f 不是 root 的一般檔案"; return 1; } ;;
+            work|results)
+                [ -d "$f" ] && [ ! -L "$f" ] && owner_is "$f" 0 || { BAD="$f 不是 root 的資料夾"; return 1; } ;;
+            requests)
+                [ -d "$f" ] && [ ! -L "$f" ] || { BAD="$f 不是資料夾"; return 1; }
+                [ -z "$uid" ] || owner_is "$f" "$uid" || { BAD="$f 的擁有者不是設定的帳號"; return 1; } ;;
+            *) BAD="$f 不是小幫手的檔案"; return 1 ;;
+        esac
+    done <<< "$(entries "$d")"
+    if [ -f "$d/helper.conf" ]; then
+        [ "$(sed -n 's/^DIR=//p' "$d/helper.conf" | head -n1)" = "$d" ] || { BAD="$d/helper.conf 的 DIR 不是 $d"; return 1; }
+    fi
+    if [ -d "$d/work" ]; then
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            b=${f##*/}
+            case "$b" in
+                lock)
+                    [ -d "$f" ] && [ ! -L "$f" ] || { BAD="$f 不是資料夾"; return 1; }
+                    [ -z "$(entries "$f" | grep -v '/pid$' || true)" ] || { BAD="$f 裡有不認得的檔案"; return 1; } ;;
+                req.*|qs.out) [ ! -d "$f" ] || [ -L "$f" ] || { BAD="$f 是資料夾"; return 1; } ;;
+                *) BAD="$f 不是小幫手的檔案"; return 1 ;;
+            esac
+        done <<< "$(entries "$d/work")"
+    fi
+    if [ -d "$d/results" ]; then
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            b=${f##*/}
+            case "$b" in
+                *.res|.*.tmp|.last-run) [ ! -d "$f" ] || [ -L "$f" ] || { BAD="$f 是資料夾"; return 1; } ;;
+                *) BAD="$f 不是小幫手的檔案"; return 1 ;;
+            esac
+        done <<< "$(entries "$d/results")"
+    fi
+    if [ -d "$d/requests" ]; then
+        while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            [ ! -d "$f" ] || [ -L "$f" ] || { BAD="$f 是資料夾"; return 1; }
+        done <<< "$(entries "$d/requests")"
+    fi
+    return 0
+}
+
 mkd() {
     local d=$1 mode=$2 owner=$3
     [ ! -L "$d" ] || die "$d 是符號連結，不處理"
-    [ -d "$d" ] || mkdir "$d"
-    chown "$owner" "$d"; chmod "$mode" "$d"; noacl "$d"
+    if [ -e "$d" ]; then
+        [ -d "$d" ] || die "$d 不是資料夾，不處理"
+        owner_is "$d" "${owner%%:*}" || die "$d 的擁有者不對，不接管(確認後手動處理)"
+    else
+        mkdir "$d" || die "沒辦法建立 $d"
+        chown "$owner" "$d" || die "沒辦法設定 $d 的擁有者"
+    fi
+    chmod "$mode" "$d" || die "沒辦法設定 $d 的權限"
+    noacl "$d"
 }
 
 install() {
@@ -131,6 +274,11 @@ install() {
     [ -f "$CRONTAB" ] || die "找不到 $CRONTAB"
     [ -d "$SPOOL" ] || die "找不到 $SPOOL"
     dir_safe "$(dirname "$dir")"
+    [ ! -L "$dir" ] || die "$dir 是符號連結，不安裝"
+    if [ -e "$dir" ]; then
+        [ -d "$dir" ] || die "$dir 不是資料夾，不安裝"
+        layout_ok "$dir" "$uid" || die "$dir 已經存在，但不像小幫手的資料夾($BAD),不接管;確認後手動處理"
+    fi
     backup "${nm:-/etc/config/nm_dhcpd.conf}" "${dh:-/etc/dhcp/dhcpd_eth0.conf}"
     mkd "$dir" 755 0:0
     mkd "$dir/work" 700 0:0
@@ -142,18 +290,55 @@ install() {
     echo "安裝完成:$dir"
 }
 
+helper_running() {
+    local p
+    p=$(tr -dc '0-9' 2>/dev/null < "$1/work/lock/pid" || true)
+    [ -n "$p" ] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qF "$ROOT"
+}
+
+rmfiles() {
+    local f
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if [ -d "$f" ] && [ ! -L "$f" ]; then continue; fi
+        rm -f -- "$f" || return 1
+    done <<< "$(entries "$1")"
+}
+
 uninstall() {
-    local dir=$1
+    local dir=$1 i
     [ "$(id -u)" = 0 ] || die "uninstall 要用 root 執行(sudo)"
     apath DIR "$dir"
-    set_cron "$dir" ""
-    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
-        [ -f "$dir/$ROOT" ] || [ -z "$(ls -A "$dir")" ] || die "$dir 裡沒有 $ROOT,不像小幫手的資料夾，不刪"
-        rm -rf -- "$dir"
-        echo "已刪除 $dir"
-    else
-        echo "沒有 $dir"
+    [ "$dir" != / ] || die "DIR 不能是 /" 2
+    [ ! -L "$dir" ] || die "$dir 是符號連結，不處理"
+    if [ -e "$dir" ]; then
+        [ -d "$dir" ] || die "$dir 不是資料夾，不處理"
+        layout_ok "$dir" "" || die "$dir 裡有不是小幫手的內容($BAD),不刪;確認後手動處理"
     fi
+    backup
+    set_cron "$dir" ""
+    if [ ! -d "$dir" ]; then
+        echo "沒有 $dir"
+        return 0
+    fi
+    for ((i = 0; i < 70; i++)); do
+        helper_running "$dir" || break
+        sleep 1
+    done
+    ! helper_running "$dir" || die "小幫手還在執行，排程已拿掉;等一分鐘後再跑一次 uninstall"
+    layout_ok "$dir" "" || die "$dir 裡有不是小幫手的內容($BAD),排程已拿掉，資料夾沒刪;確認後手動處理"
+    if [ -d "$dir/work/lock" ]; then
+        rmfiles "$dir/work/lock" && rmdir -- "${dir:?}/work/lock" || die "刪不掉 $dir/work/lock,排程已拿掉;確認後手動處理"
+    fi
+    rmfiles "$dir/requests" && rmfiles "$dir/results" && rmfiles "$dir/work" && rmfiles "$dir" \
+        || die "刪除 $dir 裡的檔案失敗，排程已拿掉;確認後手動處理"
+    for i in requests results work; do
+        if [ -d "$dir/$i" ]; then
+            rmdir -- "${dir:?}/$i" || die "$dir/$i 裡還有東西，排程已拿掉，資料夾沒刪;確認後手動處理"
+        fi
+    done
+    rmdir -- "${dir:?}" || die "$dir 裡還有東西，排程已拿掉，資料夾沒刪;確認後手動處理"
+    echo "已刪除 $dir"
 }
 
 R=0
