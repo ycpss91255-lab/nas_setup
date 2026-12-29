@@ -46,10 +46,16 @@ WORK=""; SID=""; BASE=""; NAS_USER=""; STARTED=0
 declare -A C=()
 
 cleanup() {
-    if [ -n "$SID" ]; then curl -sk --max-time 10 --data "logout=1&del_client=1&user=${NAS_USER}&sid=${SID}" "${BASE}/cgi-bin/authLogout.cgi" >/dev/null 2>&1 || true; fi
+    if [ -n "$SID" ]; then qcurl 10 "${BASE}/cgi-bin/authLogout.cgi" "logout=1&del_client=1&user=${NAS_USER}&sid=${SID}" >/dev/null 2>&1 || true; fi
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
+
+qcurl() {
+    local t="$1" url="$2" data="${3:-}"
+    { printf 'url = "%s"\n' "$url"; [ -z "$data" ] || printf 'data-binary = "%s"\n' "$data"; } \
+        | curl -s "${CURL_TLS[@]}" --max-time "$t" -K -
+}
 
 pos=()
 while [ $# -gt 0 ]; do
@@ -77,7 +83,7 @@ esac
 
 valid_ip() {
     local IFS=. o a
-    [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+    [[ "$1" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
     read -ra a <<< "$1"
     for o in "${a[@]}"; do [ "$((10#$o))" -le 255 ] || return 1; done
 }
@@ -90,6 +96,7 @@ if [ "$ACTION" = add ]; then
 fi
 [ -z "$IP_ARG" ] || valid_ip "$IP_ARG" || die "--ip 不正確:$IP_ARG"
 [ -z "$OTP" ] || [[ "$OTP" =~ ^[0-9]{4,10}$ ]] || die "--otp 只能是數字"
+[ "$ACTION" = add ] || [ -z "$IP_ARG" ] || die "remove 不接受 --ip,只看名稱"
 
 [ -n "$CONFIG" ] || CONFIG="$(cd "$HERE/../.." && pwd)/conf/add-host.conf"
 [ -r "$CONFIG" ] || die "讀不到設定檔:$CONFIG(從 network/add-host.conf.example 複製一份來改)"
@@ -99,6 +106,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9._@:/,~\ *?=+%-]*)$ ]] || die "設定檔第 ${n} 行格式不對(只能是 KEY=值，值不能有引號、\$、;):$line"
     v="${BASH_REMATCH[2]}"
+    while [[ "$v" == *" " ]]; do v="${v% }"; done
     [[ "$v" == \~/* ]] && v="$HOME/${v#\~/}"
     C["${BASH_REMATCH[1]}"]="$v"
 done < "$CONFIG"
@@ -116,10 +124,28 @@ done
 : "${C[NAS_WEB]:=}"
 : "${C[NAS_USER]:=}"
 : "${C[NAS_PW_FILE]:=}"
-for k in DHCP_CONF DHCPD_CONF DHCPD_BIN NAS_ARP DNS_HOSTS; do
+: "${C[NAS_CACERT]:=}"
+: "${C[NAS_PIN]:=}"
+: "${C[DHCPD_PID]:=/var/lib/dhcpd/${C[DHCP_IF]}.pid}"
+for k in DHCP_CONF DHCPD_CONF DHCPD_BIN DHCPD_PID NAS_ARP DNS_HOSTS; do
     [[ "${C[$k]}" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || die "設定檔的 $k 要是絕對路徑，只能有英數字和 ._/@+-:${C[$k]}"
 done
-[[ "${C[NAS_SSH]}" =~ ^[A-Za-z0-9._@-]+$ ]] || die "設定檔的 NAS_SSH 不正確"
+[[ "${C[NAS_SSH]}" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "設定檔的 NAS_SSH 不正確"
+[[ "${C[DOMAIN]}" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "設定檔的 DOMAIN 不正確(小寫英數字、. 和 -)"
+for k in HOSTS_PREFIX SSH_PREFIX; do [[ "${C[$k]}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "設定檔的 $k 不正確"; done
+if [ -n "${C[SYSLOG_HOST]}" ]; then
+    valid_ip "${C[SYSLOG_HOST]}" || [[ "${C[SYSLOG_HOST]}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "設定檔的 SYSLOG_HOST 不正確"
+fi
+[[ "${C[SYSLOG_PORT]}" =~ ^[0-9]{1,5}$ ]] || die "設定檔的 SYSLOG_PORT 要是數字"
+[[ "${C[EXCLUDE]}" =~ ^[0-9,\ ]*$ ]] || die "設定檔的 EXCLUDE 只能是數字和逗號"
+[ -z "${C[NAS_CACERT]}" ] || [ -r "${C[NAS_CACERT]}" ] || die "讀不到 NAS_CACERT:${C[NAS_CACERT]}"
+[ -z "${C[NAS_PIN]}" ] || [[ "${C[NAS_PIN]}" =~ ^sha256//[A-Za-z0-9+/=]+(\;sha256//[A-Za-z0-9+/=]+)*$ ]] || die "設定檔的 NAS_PIN 格式要是 sha256//..."
+read -ra POOL_LIST <<< "${C[POOLS]}"
+for p in "${POOL_LIST[@]}"; do
+    [[ "$p" =~ ^([A-Za-z0-9._*?-]+)=([0-9]{1,3})-([0-9]{1,3})$ ]] || die "設定檔 POOLS 的格式不對(要是 名稱樣式=起-迄):$p"
+    ps_=$((10#${BASH_REMATCH[2]})); pe_=$((10#${BASH_REMATCH[3]}))
+    [ "$ps_" -ge 1 ] && [ "$pe_" -le 254 ] && [ "$ps_" -le "$pe_" ] || die "設定檔 POOLS 的範圍要在 1~254 而且起點不大於終點:$p"
+done
 [[ "${C[DHCP_IF]}" =~ ^[A-Za-z0-9._-]+$ ]] || die "設定檔的 DHCP_IF 不正確"
 valid_ip "${C[DNS_SERVER]}" || die "設定檔的 DNS_SERVER 要是 IP"
 [[ "${C[WAIT_SECONDS]}" =~ ^[0-9]+$ ]] || die "設定檔的 WAIT_SECONDS 要是數字"
@@ -129,8 +155,14 @@ if [ -n "$PW_FILE" ]; then
     [ -r "$PW_FILE" ] || die "讀不到密碼檔:$PW_FILE"
     case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "密碼檔的權限要是 600(chmod 600 $PW_FILE)" ;; esac
 fi
-for f in "${C[HOSTS_FILE]}" "${C[SSH_CONF]}"; do [ -w "$f" ] || die "沒辦法寫入 $f"; done
-command -v python3 >/dev/null || die "找不到 python3"
+for f in "${C[HOSTS_FILE]}" "${C[SSH_CONF]}"; do
+    [ -r "$f" ] || die "讀不到 $f"
+    [ "$DRY" = 1 ] || [ -w "$f" ] || die "沒辦法寫入 $f"
+done
+for c in python3 dig ping ip getent flock; do command -v "$c" >/dev/null || die "找不到 $c"; done
+CURL_TLS=(-k)
+[ -z "${C[NAS_CACERT]}" ] || CURL_TLS=(--cacert "${C[NAS_CACERT]}")
+[ -z "${C[NAS_PIN]}" ] || CURL_TLS+=(--pinnedpubkey "${C[NAS_PIN]}")
 
 FQDN="${NAME}.${C[DOMAIN]}"
 WNAME="${C[HOSTS_PREFIX]}.${NAME}"
@@ -145,19 +177,21 @@ fetch_nas() {
     rssh "cat ${C[NAS_ARP]}" > "$WORK/arp" 2>/dev/null || : > "$WORK/arp"
 }
 
-RES=(); USED_FIXED=(); RANGE_S=""; RANGE_E=""; MASK=""
+RES=(); USED_FIXED=(); RANGE_S=""; RANGE_E=""; MASK=""; DSTATUS=""
 parse_dhcp() {
     local out t a b c
     out="$("${PY[@]}" dhcp-parse "$WORK/nm.conf" "${C[DHCP_IF]}")" || die "NAS 的 DHCP 設定裡沒有介面 ${C[DHCP_IF]}"
     RES=(); USED_FIXED=()
-    while IFS=$'\t' read -r t a b c; do
+    while IFS='|' read -r t a b c; do
         case "$t" in
-            range) RANGE_S="$a"; RANGE_E="$b" ;;
-            mask)  MASK="$a" ;;
-            used)  USED_FIXED+=("$a") ;;
-            res)   RES+=("$a"$'\t'"$b"$'\t'"$c") ;;
+            range)  RANGE_S="$a"; RANGE_E="$b" ;;
+            mask)   MASK="$a" ;;
+            status) DSTATUS="$a" ;;
+            used)   USED_FIXED+=("$a") ;;
+            res)    RES+=("$a|$b|$c") ;;
         esac
     done <<< "$out"
+    [ "$DSTATUS" = enable ] || die "NAS 的 DHCP 伺服器(${C[DHCP_IF]})沒有啟用(dhcp_status=${DSTATUS:-空白})"
     [ "$MASK" = 255.255.255.0 ] || die "目前只支援 /24 網段(NAS DHCP 的遮罩是 ${MASK:-空白})"
     valid_ip "$RANGE_S" && valid_ip "$RANGE_E" || die "讀不懂 NAS DHCP 的動態範圍"
     NET="${RANGE_S%.*}"
@@ -166,7 +200,7 @@ parse_dhcp() {
 res_by() {
     local col="$1" val="$2" r
     for r in "${RES[@]}"; do
-        IFS=$'\t' read -r -a f <<< "$r"
+        IFS='|' read -r -a f <<< "$r"
         [ "${f[$col]}" = "$val" ] && { printf '%s\n' "$r"; return 0; }
     done
     return 1
@@ -182,7 +216,7 @@ excluded() { [[ ",${C[EXCLUDE]// /}," == *",$(last_octet "$1"),"* ]]; }
 
 owner_of() {
     local ip="$1" r n
-    if r="$(res_by 2 "$ip")"; then IFS=$'\t' read -r n _ <<< "$r"; [ "$n" = "$NAME" ] || { echo "DHCP 保留 $n"; return 0; }; fi
+    if r="$(res_by 2 "$ip")"; then IFS='|' read -r n _ <<< "$r"; [ "$n" = "$NAME" ] || { echo "DHCP 保留 $n"; return 0; }; fi
     for n in $(names_at "$ip" "$WORK/dns.pairs"); do [ "$n" = "$FQDN" ] || { echo "DNS $n"; return 0; }; done
     for n in $(names_at "$ip" "$WORK/ws.pairs"); do [ "$n" = "$WNAME" ] || { echo "hosts $n"; return 0; }; done
     for n in "${USED_FIXED[@]}"; do [ "$n" = "$ip" ] && { echo "NAS DHCP 的閘道或 DNS"; return 0; }; done
@@ -190,29 +224,38 @@ owner_of() {
 }
 
 ROUTE_OK=0
-alive() {
-    local ip="$1" route
-    if [ "$ROUTE_OK" = 0 ]; then
-        route="$(ip -4 route get "$ip" 2>/dev/null | head -n1 || true)"
-        [ -n "$route" ] && [[ "$route" != *" via "* ]] || die "這台電腦不在實驗室網段(到 $ip 要經過閘道),沒辦法確認 IP 有沒有人用;請接上實驗室網段再執行"
-        ROUTE_OK=1
+check_route() {
+    local ip="$1" route dev link
+    [ "$ROUTE_OK" = 0 ] || return 0
+    route="$(ip -4 route get "$ip" 2>/dev/null | head -n1 || true)"
+    dev="$(awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}' <<< "$route")"
+    link="$( [ -z "$dev" ] || ip -o link show dev "$dev" 2>/dev/null || true)"
+    if [ -z "$route" ] || [[ "$route" == *" via "* ]] || [[ "$route" != *" src $NET."* ]] \
+        || [[ "$link" != *"link/ether"* ]] || [[ "$link" == *POINTOPOINT* ]] || [[ "$link" == *NOARP* ]]; then
+        die "這台電腦沒有直接接在實驗室網段(到 $ip 的路線:${route:-無}),沒辦法確認 IP 有沒有人用;請接上實驗室網段再執行"
     fi
-    ping -c1 -W1 "$ip" >/dev/null 2>&1 && return 0
-    ip neigh show "$ip" 2>/dev/null | grep -q lladdr && return 0
-    awk -v ip="$ip" '$1==ip && $3=="0x2"{f=1} END{exit f?0:1}' "$WORK/arp" && return 0
-    return 1
+    ROUTE_OK=1
+}
+
+SEEN_MAC=""
+alive() {
+    local ip="$1" up=1
+    check_route "$ip"
+    SEEN_MAC=""
+    ping -c1 -W1 "$ip" >/dev/null 2>&1 && up=0
+    SEEN_MAC="$(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print tolower($(i+1)); exit}}')"
+    [ -n "$SEEN_MAC" ] || SEEN_MAC="$(awk -v ip="$ip" '$1==ip && $3=="0x2"{print tolower($4); exit}' "$WORK/arp")"
+    [ -n "$SEEN_MAC" ] && up=0
+    return "$up"
 }
 
 pool_for() {
-    local p g r list re
-    read -ra list <<< "${C[POOLS]}"
-    for p in "${list[@]}"; do
+    local p g r re
+    for p in "${POOL_LIST[@]}"; do
         g="${p%%=*}"; r="${p#*=}"
-        [[ "$g" =~ ^[A-Za-z0-9._*?-]+$ && "$r" =~ ^([0-9]+)-([0-9]+)$ ]] || die "設定檔 POOLS 的格式不對(要是 名稱樣式=起-迄):$p"
         re="^$(sed 's/\./\\./g; s/\*/.*/g; s/?/./g' <<< "$g")\$"
         if [[ "$NAME" =~ $re ]]; then
-            [[ "$r" =~ ^([0-9]+)-([0-9]+)$ ]]
-            echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"; return 0
+            echo "$((10#${r%-*})) $((10#${r#*-}))"; return 0
         fi
     done
     return 1
@@ -267,12 +310,13 @@ BK=""
 backup() {
     mkdir -p "${C[BACKUP_DIR]}"; chmod 700 "${C[BACKUP_DIR]}"
     BK="${C[BACKUP_DIR]}/$(date +%Y%m%d-%H%M%S)-${ACTION}-${NAME}"
+    BK="$BK-$$"
     mkdir -p "$BK"; chmod 700 "$BK"
     cp "$WORK/nm.conf" "$BK/nas-$(basename "${C[DHCP_CONF]}")"
     cp "$WORK/dhcpd.conf" "$BK/nas-$(basename "${C[DHCPD_CONF]}")"
     cp "$WORK/lab.hosts" "$BK/nas-$(basename "${C[DNS_HOSTS]}")"
-    cp -p "${C[HOSTS_FILE]}" "$BK/$(basename "${C[HOSTS_FILE]}")"
-    cp -p "${C[SSH_CONF]}" "$BK/$(basename "${C[SSH_CONF]}")"
+    cp "$WORK/ws.orig" "$BK/$(basename "${C[HOSTS_FILE]}")"
+    cp "$WORK/ssh.orig" "$BK/$(basename "${C[SSH_CONF]}")"
     chmod 600 "$BK"/*
     log "備份:$BK"
 }
@@ -291,12 +335,10 @@ xml_field() {
 form_b64() { base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g'; }
 
 auth_request() {
-    local pw="$1" code="${2:-}"
-    ( umask 077
-      printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$NAS_USER" "$(printf '%s' "$pw" | form_b64)" > "$WORK/body"
-      [ -z "$code" ] || printf '&security_code=%s' "$code" >> "$WORK/body" )
-    curl -sk --max-time 20 --data-binary @"$WORK/body" "${BASE}/cgi-bin/authLogin.cgi" || true
-    rm -f "$WORK/body"
+    local pw="$1" code="${2:-}" body
+    body="user=${NAS_USER}&pwd=$(printf '%s' "$pw" | form_b64)&remme=0&serviceKey=1"
+    [ -z "$code" ] || body+="&security_code=${code}"
+    qcurl 20 "${BASE}/cgi-bin/authLogin.cgi" "$body" || true
 }
 
 tty_read() {
@@ -340,61 +382,87 @@ login() {
     [ "$(xml_field "$resp" isAdmin)" = 1 ] || die "${NAS_USER} 不是 NAS 管理員"
 }
 
+dhcpd_pid() { rssh "cat ${C[DHCPD_PID]}" 2>/dev/null | tr -dc '0-9' || true; }
+
+OLDPID=""
 dhcp_apply() {
     local act="$1" mac="$2" ip="$3" resp issue r i rc out
     login
+    OLDPID="$(dhcpd_pid)"
     "${PY[@]}" combo-body "$act" "${C[DHCP_IF]}" "$NAME" "$mac" "$ip" > "$WORK/combo.json"
-    resp="$(curl -sk --max-time 60 --data-binary @"$WORK/combo.json" "${BASE}/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" || true)"
-    if issue="$("${PY[@]}" issue-no <<< "$resp")"; then
-        for ((i=0; i<30; i++)); do
-            r="$(curl -sk --max-time 10 "${BASE}/netmgr/api.fcgi/api/asd?sid=${SID}&issue_no=${issue}" || true)"
-            rc=0; out="$("${PY[@]}" asd-result <<< "$r")" || rc=$?
-            case "$rc" in
-                0) break ;;
-                2) sleep 1 ;;
-                *) die "NAS 回報 DHCP 設定失敗:$out" ;;
-            esac
-        done
-    else
-        warn "NAS 的回應看不懂($issue),改用讀回設定檔確認"
-    fi
+    resp="$(qcurl 60 "${BASE}/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" "@$WORK/combo.json" || true)"
+    rc=0; issue="$("${PY[@]}" issue-no <<< "$resp")" || rc=$?
+    case "$rc" in
+        0) ;;
+        3) die "NAS 拒絕這次 DHCP 設定:$issue" ;;
+        *) warn "NAS 的回應看不懂(${issue:-空}),改用讀回設定檔確認"; return 0 ;;
+    esac
+    for ((i=0; i<30; i++)); do
+        r="$(qcurl 10 "${BASE}/netmgr/api.fcgi/api/asd?sid=${SID}&issue_no=${issue}" || true)"
+        rc=0; out="$("${PY[@]}" asd-result <<< "$r")" || rc=$?
+        case "$rc" in
+            0) return 0 ;;
+            2) sleep 1 ;;
+            4) warn "NAS 回報處理逾時，改用讀回設定檔確認"; return 0 ;;
+            *) die "NAS 回報 DHCP 設定失敗:$out" ;;
+        esac
+    done
+    warn "NAS 一直沒有回報結果，改用讀回設定檔確認"
 }
+
+fetch_to() { rssh "cat $1" > "$2.tmp" 2>/dev/null && mv "$2.tmp" "$2"; }
 
 wait_dhcp() {
     local act="$1" mac="$2" ip="$3" i present out
+    cp "$WORK/nm.conf" "$WORK/nm.after"
     for ((i=0; i<=WAITS; i++)); do
-        rssh "cat ${C[DHCP_CONF]}" > "$WORK/nm.after" 2>/dev/null || true
-        present=0
-        "${PY[@]}" dhcp-parse "$WORK/nm.after" "${C[DHCP_IF]}" 2>/dev/null | grep -qx "res"$'\t'"${NAME}"$'\t'"${mac}"$'\t'"${ip}" && present=1
-        if { [ "$act" = add ] && [ "$present" = 1 ]; } || { [ "$act" = remove ] && [ "$present" = 0 ]; }; then break; fi
+        if fetch_to "${C[DHCP_CONF]}" "$WORK/nm.after"; then
+            present=0
+            "${PY[@]}" dhcp-parse "$WORK/nm.after" "${C[DHCP_IF]}" 2>/dev/null | grep -qxF "res|${NAME}|${mac}|${ip}" && present=1
+            if { [ "$act" = add ] && [ "$present" = 1 ]; } || { [ "$act" = remove ] && [ "$present" = 0 ]; }; then break; fi
+        fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
     if ! out="$("${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/nm.after" "${C[DHCP_IF]}" "$act" "$NAME" "$mac" "$ip")"; then
         die "NAS 的 DHCP 設定和預期不同(備份在 $BK):"$'\n'"$out"
     fi
+    verify_dhcpd "$act" "$mac" "$ip" 1
+}
+
+verify_dhcpd() {
+    local act="$1" mac="$2" ip="$3" changed="${4:-0}" i ok=0 pid perms
     for ((i=0; i<=WAITS; i++)); do
-        rssh "cat ${C[DHCPD_CONF]}" > "$WORK/dhcpd.after" 2>/dev/null || true
-        if [ "$act" = add ]; then
-            "${PY[@]}" dhcpd-has "$WORK/dhcpd.after" exact "$NAME" "$mac" "$ip" && break
-        else
-            "${PY[@]}" dhcpd-has "$WORK/dhcpd.after" any "$NAME" "$mac" "$ip" >/dev/null || break
+        if fetch_to "${C[DHCPD_CONF]}" "$WORK/dhcpd.after"; then
+            if [ "$act" = add ]; then
+                "${PY[@]}" dhcpd-has "$WORK/dhcpd.after" exact "$NAME" "$mac" "$ip" && { ok=1; break; }
+            else
+                "${PY[@]}" dhcpd-has "$WORK/dhcpd.after" any "$NAME" "$mac" "$ip" >/dev/null || { ok=1; break; }
+            fi
         fi
+        [ "$changed" = 1 ] || break
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
-    if [ "$act" = add ]; then
-        "${PY[@]}" dhcpd-has "$WORK/dhcpd.after" exact "$NAME" "$mac" "$ip" || die "${C[DHCPD_CONF]} 裡沒有 $NAME 的 host 區塊"
-    else
-        ! "${PY[@]}" dhcpd-has "$WORK/dhcpd.after" any "$NAME" "$mac" "$ip" >/dev/null || die "${C[DHCPD_CONF]} 裡還有 $NAME 的設定"
+    if [ "$ok" != 1 ]; then
+        if [ "$act" = add ]; then die "${C[DHCPD_CONF]} 裡沒有 $NAME 的 host 區塊(NAS 沒有產生 dhcpd 設定)"; fi
+        die "${C[DHCPD_CONF]} 裡還有 $NAME 的設定"
     fi
     rssh "${C[DHCPD_BIN]} -t -cf ${C[DHCPD_CONF]} >/dev/null 2>&1" || die "NAS 的 dhcpd 設定檢查沒過(${C[DHCPD_CONF]})"
-    rssh "ps w" 2>/dev/null | grep -F -- "-cf ${C[DHCPD_CONF]}" | grep -q dhcpd || die "NAS 上 ${C[DHCP_IF]} 的 dhcpd 沒有在跑"
-    local perms
+    ok=0
+    for ((i=0; i<=WAITS; i++)); do
+        if rssh "ps w" 2>/dev/null | grep -F -- "-cf ${C[DHCPD_CONF]}" | grep -q dhcpd; then ok=1; break; fi
+        [ "$i" -lt "$WAITS" ] && sleep 1
+    done
+    [ "$ok" = 1 ] || die "NAS 上 ${C[DHCP_IF]} 的 dhcpd 沒有在跑"
+    if [ "$changed" = 1 ] && [ -n "$OLDPID" ]; then
+        pid="$(dhcpd_pid)"
+        [ "$pid" != "$OLDPID" ] || warn "NAS 的 dhcpd 行程沒有換(還是 $OLDPID),新設定可能還沒載入"
+    fi
     perms="$(rssh "stat -c '%a %n' ${C[DHCP_CONF]} ${C[DHCPD_CONF]}" 2>/dev/null || true)"
     while read -r p f; do
         [ -n "$p" ] || continue
         [ $((8#$p & 2)) -eq 0 ] || warn "NAS 的 $f 變成任何人都能寫($p),要用 root 改回 644"
     done <<< "$perms"
-    log "DHCP 保留已確認:$NAME $mac $ip"
+    if [ "$act" = add ]; then log "DHCP 保留已確認:$NAME $mac $ip"; else log "DHCP 已確認沒有 $NAME"; fi
 }
 
 dhcpd_precheck() {
@@ -405,23 +473,44 @@ dhcpd_precheck() {
 }
 
 put_dns() {
-    local f="${C[DNS_HOSTS]}"
-    rssh "m=\$(stat -c %a $f) && cat > $f.add-host.tmp && chmod \$m $f.add-host.tmp && mv $f.add-host.tmp $f" < "$1" || die "寫不進 NAS 的 $f"
+    local f="${C[DNS_HOSTS]}" n
+    n="$(wc -c < "$1")"
+    rssh "m=\$(stat -c %a $f) && cat > $f.add-host.tmp && [ \"\$(wc -c < $f.add-host.tmp)\" -eq $n ] && chmod \$m $f.add-host.tmp && mv $f.add-host.tmp $f || { rm -f $f.add-host.tmp; exit 1; }" < "$1" \
+        || die "寫不進 NAS 的 $f(沒有改動)"
+}
+
+write_local() {
+    local src="$1" dst="$2" tmp
+    tmp="$(dirname "$dst")/.$(basename "$dst").add-host.$$"
+    cp -p "$dst" "$tmp"
+    cat "$src" > "$tmp"
+    mv "$tmp" "$dst"
+}
+
+recheck() {
+    local f
+    for f in DHCP_CONF:nm.conf DHCPD_CONF:dhcpd.conf DNS_HOSTS:lab.hosts; do
+        fetch_to "${C[${f%%:*}]}" "$WORK/re.${f#*:}" || die "讀不到 NAS 的 ${C[${f%%:*}]}"
+        cmp -s "$WORK/re.${f#*:}" "$WORK/${f#*:}" || die "NAS 的 ${C[${f%%:*}]} 在確認期間被改過，沒有修改;請重跑"
+    done
+    cmp -s "${C[HOSTS_FILE]}" "$WORK/ws.orig" || die "${C[HOSTS_FILE]} 在確認期間被改過，沒有修改;請重跑"
+    cmp -s "${C[SSH_CONF]}" "$WORK/ssh.orig" || die "${C[SSH_CONF]} 在確認期間被改過，沒有修改;請重跑"
 }
 
 wait_dns() {
-    local want="$1" ip="$2" i a r
+    local want="$1" ip="$2" i a r st
     for ((i=0; i<=WAITS; i++)); do
         a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | head -n1 || true)"
-        r="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$ip" 2>/dev/null || true)"
+        r=""; [ -z "$ip" ] || r="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$ip" 2>/dev/null || true)"
         if [ "$want" = present ]; then
-            [ "$a" = "$ip" ] && grep -qx "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN -> $ip,$ip -> $FQDN"; return 0; }
+            [ "$a" = "$ip" ] && grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN -> $ip,$ip -> $FQDN"; return 0; }
         else
-            [ -z "$a" ] && ! grep -qx "$FQDN." <<< "$r" && { log "DNS 已確認查不到 $FQDN"; return 0; }
+            st="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | grep -o 'status: [A-Z]*' | head -n1 || true)"
+            [ "$st" = "status: NXDOMAIN" ] && ! grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認查不到 $FQDN"; return 0; }
         fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
-    FAILS+=("DNS:${C[DNS_SERVER]} 查 $FQDN 得到「${a:-空}」,反查 $ip 得到「${r:-空}」")
+    FAILS+=("DNS:${C[DNS_SERVER]} 查 $FQDN 得到「${a:-空}${st:+,$st}」,反查 ${ip:-無} 得到「${r:-空}」")
 }
 
 wait_hosts() {
@@ -435,35 +524,52 @@ wait_hosts() {
     FAILS+=("hosts:getent hosts $WNAME 得到「${got:-空}」(同步 /etc/hosts 的服務沒有更新?)")
 }
 
+ssh_val() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$2"; }
+
 check_ssh() {
-    local want="$1" g
+    local want="$1" g l
     if [ "$want" = present ]; then
         g="$(ssh -G "$NAME" 2>&1)" || { FAILS+=("ssh:ssh -G $NAME 失敗:$g"); return 0; }
-        grep -qx "hostkeyalias $WNAME" <<< "$g" || { FAILS+=("ssh:ssh -G $NAME 的 hostkeyalias 不是 $WNAME"); return 0; }
-        ssh -G "${C[SSH_PREFIX]}.$NAME" >/dev/null 2>&1 || { FAILS+=("ssh:ssh -G ${C[SSH_PREFIX]}.$NAME 失敗"); return 0; }
-        log "ssh 設定已確認:$NAME($(awk '$1=="user"{print "user "$2}' <<< "$g"),hostkeyalias $WNAME)"
+        [ "$(ssh_val hostkeyalias "$g")" = "$WNAME" ] || { FAILS+=("ssh:ssh -G $NAME 的 hostkeyalias 不是 $WNAME"); return 0; }
+        l="$(ssh -G "${C[SSH_PREFIX]}.$NAME" 2>&1)" || { FAILS+=("ssh:ssh -G ${C[SSH_PREFIX]}.$NAME 失敗:$l"); return 0; }
+        if [ "$(ssh_val user "$g")" != "$(ssh_val user "$l")" ] || [ "$(ssh_val identityfile "$g")" != "$(ssh_val identityfile "$l")" ]; then
+            warn "ssh 的 $NAME 和 ${C[SSH_PREFIX]}.$NAME 帳號或金鑰不同($(ssh_val user "$g") / $(ssh_val user "$l")),請確認"
+        fi
+        log "ssh 設定已確認:$NAME(user $(ssh_val user "$g"),hostkeyalias $WNAME)"
     else
         g="$(ssh -G "$NAME" 2>&1)" || { FAILS+=("ssh:ssh -G 讀不懂設定檔:$g"); return 0; }
-        ! grep -qx "hostkeyalias $WNAME" <<< "$g" || { FAILS+=("ssh:$NAME 還有 hostkeyalias $WNAME"); return 0; }
+        [ "$(ssh_val hostkeyalias "$g")" != "$WNAME" ] || { FAILS+=("ssh:$NAME 還有 hostkeyalias $WNAME"); return 0; }
         log "ssh 設定已確認沒有 $NAME"
     fi
 }
 
+report_fails() {
+    [ ${#FAILS[@]} -gt 0 ] || return 0
+    printf '驗證沒過:\n' >&2; printf '  - %s\n' "${FAILS[@]}" >&2
+    die "$1"
+}
+
+has() { [[ " ${NEED[*]} " == *" $1 "* ]]; }
+
+[ "$DRY" = 1 ] || lock
 fetch_nas
 parse_dhcp
+cp "${C[HOSTS_FILE]}" "$WORK/ws.orig"
+cp "${C[SSH_CONF]}" "$WORK/ssh.orig"
 pairs "$WORK/lab.hosts" > "$WORK/dns.pairs"
-pairs "${C[HOSTS_FILE]}" > "$WORK/ws.pairs"
+pairs "$WORK/ws.orig" > "$WORK/ws.pairs"
 FAILS=()
+NEED=()
 
 if [ "$ACTION" = add ]; then
-    IP=""; SRC=""
+    IP=""; SRC=""; HAVE_DHCP=0
     if r="$(res_by 0 "$NAME")"; then
-        IFS=$'\t' read -r _ m i <<< "$r"
+        IFS='|' read -r _ m i <<< "$r"
         [ "$m" = "$MAC" ] || die "名稱 $NAME 在 DHCP 已經保留給 MAC $m($i),不是 $MAC;要換 MAC 請先 remove"
-        IP="$i"; SRC="沿用 DHCP 既有的保留"
+        IP="$i"; SRC="沿用 DHCP 既有的保留"; HAVE_DHCP=1
     fi
     if r="$(res_by 1 "$MAC")"; then
-        IFS=$'\t' read -r nn _ i <<< "$r"
+        IFS='|' read -r nn _ i <<< "$r"
         [ "$nn" = "$NAME" ] || die "MAC $MAC 在 DHCP 已經保留給 $nn($i)"
     fi
     for src in dns ws; do
@@ -482,26 +588,29 @@ if [ "$ACTION" = add ]; then
     fi
     if [ -z "$IP" ]; then
         IP="$(pick_ip)"; SRC="自動選出"
-    else
-        check_ip "$IP"
-        if [ "$SRC" = "--ip 指定" ] && alive "$IP"; then die "$IP 有裝置在用(ping 或 ARP 有回應)"; fi
     fi
     check_ip "$IP"
+    if [ "$HAVE_DHCP" = 0 ] && [ "$SRC" != "自動選出" ] && alive "$IP"; then
+        [ "$SEEN_MAC" = "$MAC" ] || die "$IP 有別的裝置在用(${SEEN_MAC:-ping 有回應})"
+    fi
 
-    NEED=()
-    res_by 0 "$NAME" >/dev/null || NEED+=(dhcp)
+    [ "$HAVE_DHCP" = 1 ] || NEED+=(dhcp)
     "${PY[@]}" dns-insert "$WORK/lab.hosts" "$IP" "$FQDN" > "$WORK/lab.hosts.new"
     cmp -s "$WORK/lab.hosts" "$WORK/lab.hosts.new" || NEED+=(dns)
-    "${PY[@]}" wsh-add "${C[HOSTS_FILE]}" "$IP" "$WNAME" > "$WORK/ws.new"
-    cmp -s "${C[HOSTS_FILE]}" "$WORK/ws.new" || NEED+=(hosts)
-    "${PY[@]}" ssh-add "${C[SSH_CONF]}" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動加入(見上面的訊息)"
-    cmp -s "${C[SSH_CONF]}" "$WORK/ssh.new" || NEED+=(ssh)
+    "${PY[@]}" wsh-add "$WORK/ws.orig" "$IP" "$WNAME" > "$WORK/ws.new"
+    cmp -s "$WORK/ws.orig" "$WORK/ws.new" || NEED+=(hosts)
+    "${PY[@]}" ssh-add "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動加入(見上面的訊息)"
+    cmp -s "$WORK/ssh.orig" "$WORK/ssh.new" || NEED+=(ssh)
 
     echo "名稱:$NAME($FQDN)"
     echo "MAC:$MAC"
     echo "IP:$IP($SRC)"
     if [ ${#NEED[@]} -eq 0 ]; then
-        log "$NAME 四個地方都已經設定好了，沒有變更"
+        if [ "$DRY" = 1 ]; then log "$NAME 四個地方都已經有了，沒有要改的(--dry-run 不做驗證)"; exit 0; fi
+        verify_dhcpd add "$MAC" "$IP"
+        wait_dns present "$IP"; wait_hosts present "$IP"; check_ssh present
+        report_fails "$NAME 四個地方都有設定，但驗證沒過"
+        log "$NAME 四個地方都已經設定好並驗證過，沒有變更"
         exit 0
     fi
     echo "要做的事:"
@@ -514,41 +623,51 @@ if [ "$ACTION" = add ]; then
         esac
     done
     if [ "$DRY" = 1 ]; then log "--dry-run:沒有修改"; exit 0; fi
-    if [[ " ${NEED[*]} " == *" dhcp "* ]]; then dhcpd_precheck; login; fi
+    [ "$HAVE_DHCP" = 0 ] || verify_dhcpd add "$MAC" "$IP"
+    if has dhcp; then dhcpd_precheck; login; fi
     confirm
-    lock
+    recheck
     STARTED=1
     backup
-    if [[ " ${NEED[*]} " == *" dhcp "* ]]; then dhcp_apply POST "$MAC" "$IP"; wait_dhcp add "$MAC" "$IP"; fi
-    if [[ " ${NEED[*]} " == *" dns "* ]]; then put_dns "$WORK/lab.hosts.new"; log "NAS DNS 已寫入"; fi
-    if [[ " ${NEED[*]} " == *" hosts "* ]]; then cat "$WORK/ws.new" > "${C[HOSTS_FILE]}"; log "hosts 已寫入"; fi
-    if [[ " ${NEED[*]} " == *" ssh "* ]]; then cat "$WORK/ssh.new" > "${C[SSH_CONF]}"; log "ssh 設定已寫入"; fi
+    if has dhcp; then dhcp_apply POST "$MAC" "$IP"; wait_dhcp add "$MAC" "$IP"; fi
+    if has dns; then put_dns "$WORK/lab.hosts.new"; log "NAS DNS 已寫入"; fi
+    if has hosts; then write_local "$WORK/ws.new" "${C[HOSTS_FILE]}"; log "hosts 已寫入"; fi
+    if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}"; log "ssh 設定已寫入"; fi
     wait_dns present "$IP"
     wait_hosts present "$IP"
     check_ssh present
-    if [ ${#FAILS[@]} -gt 0 ]; then
-        printf '驗證沒過:\n' >&2; printf '  - %s\n' "${FAILS[@]}" >&2
-        die "add $NAME $MAC $IP 已寫入，但驗證沒過(備份在 $BK)"
-    fi
+    report_fails "add $NAME $MAC $IP 已寫入，但驗證沒過(備份在 $BK)"
     notify "add $NAME $MAC $IP 完成(${NEED[*]})"
     log "完成:$NAME $MAC $IP。主機重新取得 IP(重開機或重新連線)後就會用這個位址"
     exit 0
 fi
 
 M=""; RIP=""
-if r="$(res_by 0 "$NAME")"; then IFS=$'\t' read -r _ M RIP <<< "$r"; fi
+if r="$(res_by 0 "$NAME")"; then IFS='|' read -r _ M RIP <<< "$r"; fi
+IPS="$( { [ -z "$RIP" ] || echo "$RIP"; ips_of "$FQDN" "$WORK/dns.pairs"; ips_of "$WNAME" "$WORK/ws.pairs"; } | sort -u)"
+[ "$(grep -c . <<< "$IPS")" -le 1 ] || die "$NAME 在不同地方的 IP 不一樣($(tr '\n' ' ' <<< "$IPS")),請手動確認"
+IP="$(head -n1 <<< "$IPS")"
+if [ -n "$IP" ]; then
+    for u in "${USED_FIXED[@]}" "${C[DNS_SERVER]}"; do [ "$u" != "$IP" ] || die "$NAME($IP)是 NAS 或閘道這類基礎設施，不能用這支腳本移除"; done
+fi
+for u in "${C[NAS_SSH]}" "${C[NAS_WEB]}"; do
+    case "$u" in "$NAME"|"$FQDN"|"$WNAME"|"${C[SSH_PREFIX]}.$NAME") die "$NAME 是連 NAS 用的基礎設施名稱，不能用這支腳本移除" ;; esac
+done
 "${PY[@]}" dns-remove "$WORK/lab.hosts" "$FQDN" > "$WORK/lab.hosts.new" || die "NAS DNS 沒辦法自動拿掉 $FQDN"
-"${PY[@]}" wsh-remove "${C[HOSTS_FILE]}" "$WNAME" > "$WORK/ws.new" || die "hosts 沒辦法自動拿掉 $WNAME"
-"${PY[@]}" ssh-remove "${C[SSH_CONF]}" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動拿掉 $NAME"
-IP="$RIP"
-[ -n "$IP" ] || IP="$(ips_of "$FQDN" "$WORK/dns.pairs" | head -n1)"
-[ -n "$IP" ] || IP="$(ips_of "$WNAME" "$WORK/ws.pairs" | head -n1)"
-NEED=()
+"${PY[@]}" wsh-remove "$WORK/ws.orig" "$WNAME" > "$WORK/ws.new" || die "hosts 沒辦法自動拿掉 $WNAME"
+"${PY[@]}" ssh-remove "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動拿掉 $NAME"
 [ -n "$M" ] && NEED+=(dhcp)
 cmp -s "$WORK/lab.hosts" "$WORK/lab.hosts.new" || NEED+=(dns)
-cmp -s "${C[HOSTS_FILE]}" "$WORK/ws.new" || NEED+=(hosts)
-cmp -s "${C[SSH_CONF]}" "$WORK/ssh.new" || NEED+=(ssh)
-if [ ${#NEED[@]} -eq 0 ]; then log "沒有 $NAME 的設定，沒有變更"; exit 0; fi
+cmp -s "$WORK/ws.orig" "$WORK/ws.new" || NEED+=(hosts)
+cmp -s "$WORK/ssh.orig" "$WORK/ssh.new" || NEED+=(ssh)
+if [ ${#NEED[@]} -eq 0 ]; then
+    if [ "$DRY" = 1 ]; then log "沒有 $NAME 的設定，沒有變更"; exit 0; fi
+    verify_dhcpd remove "" "$IP"
+    wait_dns absent "$IP"; wait_hosts absent "$IP"; check_ssh absent
+    report_fails "$NAME 已經沒有設定，但驗證沒過"
+    log "沒有 $NAME 的設定，沒有變更"
+    exit 0
+fi
 echo "名稱:$NAME($FQDN)"
 echo "IP:${IP:-無}  MAC:${M:-無}"
 echo "要拿掉:"
@@ -563,19 +682,16 @@ done
 if [ "$DRY" = 1 ]; then log "--dry-run:沒有修改"; exit 0; fi
 [ -z "$M" ] || login
 confirm
-lock
+recheck
 STARTED=1
 backup
-if [ -n "$M" ]; then dhcp_apply DELETE "$M" "$RIP"; wait_dhcp remove "$M" "$RIP"; fi
-if [[ " ${NEED[*]} " == *" dns "* ]]; then put_dns "$WORK/lab.hosts.new"; log "NAS DNS 已拿掉"; fi
-if [[ " ${NEED[*]} " == *" hosts "* ]]; then cat "$WORK/ws.new" > "${C[HOSTS_FILE]}"; log "hosts 已拿掉"; fi
-if [[ " ${NEED[*]} " == *" ssh "* ]]; then cat "$WORK/ssh.new" > "${C[SSH_CONF]}"; log "ssh 設定已拿掉"; fi
-[ -z "$IP" ] || wait_dns absent "$IP"
-[ -z "$IP" ] || wait_hosts absent "$IP"
+if [ -n "$M" ]; then dhcp_apply DELETE "$M" "$RIP"; wait_dhcp remove "$M" "$RIP"; else verify_dhcpd remove "" "$IP"; fi
+if has dns; then put_dns "$WORK/lab.hosts.new"; log "NAS DNS 已拿掉"; fi
+if has hosts; then write_local "$WORK/ws.new" "${C[HOSTS_FILE]}"; log "hosts 已拿掉"; fi
+if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}"; log "ssh 設定已拿掉"; fi
+wait_dns absent "$IP"
+wait_hosts absent "$IP"
 check_ssh absent
-if [ ${#FAILS[@]} -gt 0 ]; then
-    printf '驗證沒過:\n' >&2; printf '  - %s\n' "${FAILS[@]}" >&2
-    die "remove $NAME 已寫入，但驗證沒過(備份在 $BK)"
-fi
+report_fails "remove $NAME 已寫入，但驗證沒過(備份在 $BK)"
 notify "remove $NAME ${M:-} ${IP:-} 完成(${NEED[*]})"
 log "完成:已拿掉 $NAME"

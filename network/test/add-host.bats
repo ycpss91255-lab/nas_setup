@@ -34,6 +34,7 @@ EOF
     cat > "$T/bin/dig" <<'EOF'
 #!/bin/bash
 echo "dig $*" >> "$T/log/calls"
+all=" $* "
 rev=""; name=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -47,7 +48,7 @@ if [ -n "$rev" ]; then
 else
     out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts")"
 fi
-if [[ " $* " == *" +short "* ]]; then
+if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
 elif [ -n "$out" ]; then
     echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
@@ -441,11 +442,12 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
 }
 
 @test "add-host:remove 遇到 DNS 那行還有別名就停" {
+    printf '192.0.2.60     box-05.lab.example      alias-05.lab.example\n' >> "$T/nas/lab.hosts"
     before="$(snapshot)"
-    run ah remove gw
+    run ah remove box-05
     echo "$output"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"jump.lab.example"* ]]
+    [[ "$output" == *"alias-05.lab.example"* ]]
     [ "$(snapshot)" = "$before" ]
 }
 

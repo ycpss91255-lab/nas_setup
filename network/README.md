@@ -43,8 +43,9 @@ bash network/add-host.sh remove node-05
 |---|---|
 | `NAS_SSH` | 連 NAS 用的 ssh 名稱(讀設定、改 DNS 用，不需要 root) |
 | `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、管理員帳號(空白就當場問)、密碼檔(空白就當場輸入) |
+| `NAS_CACERT`、`NAS_PIN` | 驗證 NAS 網頁憑證用的 CA 檔，或憑證公鑰指紋(`sha256//...`)。都沒填時不驗證憑證，見[限制](#限制) |
 | `DHCP_IF` | NAS 上發實驗室 IP 的網卡，例如 `eth0` |
-| `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、ARP 表;範例是 QNAP 的預設位置 |
+| `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、dhcpd 的 PID 檔、ARP 表;沒填就用 QNAP 的預設位置 |
 | `DNS_HOSTS`、`DNS_SERVER`、`DOMAIN` | CoreDNS 的 hosts 檔、DNS 伺服器 IP、網域 |
 | `POOLS` | 依名稱挑 IP 範圍(只寫最後一段數字),空白分隔，第一個符合的規則生效，`*` 當預設。例如 `node-*=20-29 *=45-139` |
 | `EXCLUDE` | 已經決定給別的設備、還沒登記的 IP(最後一段數字，逗號分隔),自動挑號時跳過 |
@@ -71,11 +72,17 @@ NAS 內建 DHCP 的設定只能透過網頁或它的 API 改。直接改設定�
 - **衝突就停**:名稱已經保留給別的 MAC、MAC 已經給別的名稱、IP 已被別台使用、`--ip` 在動態範圍或不在網段，都會用中文說明原因後停止，不會覆蓋。
 - **備份**:改之前把 NAS 的 DHCP 設定、dhcpd 設定、DNS hosts 檔，和這台電腦的 hosts、ssh 設定複製到 `BACKUP_DIR/<時間>-<動作>-<名稱>/`(權限 700/600)。
 - **紀錄**:成功或失敗都送到 NAS syslog(tag `add-host`)。
-- 同時只能跑一個(鎖檔在 `BACKUP_DIR`)。
+- 同時只能跑一個(鎖檔在 `BACKUP_DIR`,讀設定之前就鎖)。確認之後、修改之前會再讀一次 NAS 和本機的檔案，確認期間有人改過就停下，請重跑。
+- **重跑一定驗證**:就算四個地方都已經有了，也會重新檢查 dhcpd 設定、DNS、hosts、ssh,沒過就報錯，不會只因為檔案裡有就說成功。
+- **不刪基礎設施**:`remove` 遇到 DHCP 的閘道、DNS 伺服器，或連 NAS 用的名稱時拒絕。
+- NAS 網頁的 session 和密碼只經標準輸入交給 curl,不會出現在命令列或暫存檔。
 
 ## 限制
 
 - 只支援 /24 網段。
+- 沒填 `NAS_CACERT` 或 `NAS_PIN` 時不驗證 NAS 網頁的憑證(NAS 目前是自簽憑證),同網段被冒充時管理員密碼可能外洩。建議填 `NAS_PIN`。
+- 判斷 IP 有沒有人用是靠 ping 和 ARP;關機中、又沒有登記的固定 IP 設備偵測不到。這台電腦經 VPN 這類沒有 ARP 的介面連到實驗室時會停下。
+- 鎖只在這台電腦上;兩台管理電腦同時執行時，靠「修改前再讀一次」和讀回比對擋下。
 - NAS 內建 DHCP 的 API 不是 QNAP 公開文件的介面，是從 NAS 網頁的程式讀出來的;NAS 韌體更新後若失敗，腳本會在讀回比對時停下並報錯，不會只靠 API 的回應判斷成功。
 - 實驗室資源 repo 的 IP 表要另外更新。
 

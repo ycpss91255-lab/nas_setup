@@ -61,15 +61,24 @@ def cmd_dhcp_parse(conf, ifname):
     if name is None:
         fail("找不到介面 %s 的 DHCP 設定" % ifname)
     kv = secs[name]
-    print("section\t%s" % name)
-    print("range\t%s\t%s" % (kv.get("dhcp_ip_range_s", ""), kv.get("dhcp_ip_range_e", "")))
-    print("mask\t%s" % kv.get("dhcp_mask", ""))
+    print("section|%s" % name)
+    print("range|%s|%s" % (kv.get("dhcp_ip_range_s", ""), kv.get("dhcp_ip_range_e", "")))
+    print("mask|%s" % kv.get("dhcp_mask", ""))
+    print("status|%s" % kv.get("dhcp_status", ""))
     for k in ("option_routers", "DNS_primary", "DNS_secondary"):
         v = kv.get(k, "")
         if re.match(r"^\d+\.\d+\.\d+\.\d+$", v) and v != "0.0.0.0":
-            print("used\t%s" % v)
-    for n, mac, ip in reservations(kv, ifname):
-        print("res\t%s\t%s\t%s" % (n, mac, ip))
+            print("used|%s" % v)
+    res = reservations(kv, ifname)
+    for col, label in ((0, "名稱"), (1, "MAC"), (2, "IP")):
+        vals = [r[col] for r in res]
+        dup = sorted({v for v in vals if vals.count(v) > 1})
+        if dup:
+            fail("NAS 的 DHCP 保留裡%s重複:%s,請先在 NAS 網頁整理" % (label, ", ".join(dup)))
+    for n, mac, ip in res:
+        if not re.match(r"^[A-Za-z0-9._-]+$", n) or not re.match(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$", mac) or not is_ip(ip):
+            fail("NAS 的 DHCP 保留格式看不懂:%s %s %s" % (n, mac, ip))
+        print("res|%s|%s|%s" % (n, mac, ip))
 
 
 def cmd_dhcp_check(old, new, ifname, action, name, mac, ip):
@@ -99,8 +108,8 @@ def cmd_dhcp_check(old, new, ifname, action, name, mac, ip):
             if entry not in after:
                 problems.append("NAS 沒有寫入保留 %s %s %s" % entry)
         else:
-            expect = {r for r in before if r[1] != mac}
-            if any(r[1] == mac for r in after):
+            expect = before - {entry}
+            if entry in after:
                 problems.append("NAS 沒有拿掉保留 %s %s %s" % entry)
         for r in sorted(after - expect):
             if r != entry:
@@ -150,6 +159,8 @@ def cmd_dhcpd_has(conf, mode, name, mac, ip):
 
 
 def is_ip(s):
+    if not re.match(r"^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$", s):
+        return False
     try:
         ipaddress.IPv4Address(s)
         return True
@@ -174,8 +185,8 @@ def cmd_dns_insert(path, ip, fqdn):
     text = read(path)
     lines = text.splitlines()
     for raw in lines:
-        f = raw.split()
-        if len(f) == 2 and f[0] == ip and f[1] == fqdn:
+        f = raw.split("#", 1)[0].split()
+        if len(f) >= 2 and f[0] == ip and fqdn in f[1:]:
             sys.stdout.write(text)
             return
     key = int(ipaddress.IPv4Address(ip))
@@ -211,8 +222,8 @@ def remove_name(path, name):
 def cmd_wsh_add(path, ip, name):
     text = read(path)
     for raw in text.splitlines():
-        f = raw.split()
-        if len(f) == 2 and f[0] == ip and f[1] == name:
+        f = raw.split("#", 1)[0].split()
+        if len(f) >= 2 and f[0] == ip and name in f[1:]:
             sys.stdout.write(text)
             return
     if text and not text.endswith("\n"):
@@ -220,34 +231,62 @@ def cmd_wsh_add(path, ip, name):
     sys.stdout.write(text + "%s\t%s\n" % (ip, name))
 
 
-def indented(line):
-    return line[:1] in (" ", "\t")
+HOST_RE = re.compile(r"^\s*(host|match)\b", re.I)
+
+
+def is_header(line):
+    return bool(HOST_RE.match(line))
+
+
+def is_option(line):
+    t = line.strip()
+    return bool(t) and not t.startswith("#")
 
 
 def block_end(lines, i):
     j = i + 1
-    while j < len(lines) and indented(lines[j]):
+    while j < len(lines) and not is_header(lines[j]):
         j += 1
     return j
 
 
-def group_lines(lines, sp):
+def options(lines, i):
+    return [k for k in range(i + 1, block_end(lines, i)) if is_option(lines[k])]
+
+
+def body(lines, i):
+    return [lines[k].strip() for k in options(lines, i)]
+
+
+def alias_hosts(lines, hp):
+    out = []
+    for i, l in enumerate(lines):
+        m = re.match(r"^Host\s+(\S+)\s*$", l)
+        if m and body(lines, i) == ["HostKeyAlias %s.%s" % (hp, m.group(1))]:
+            out.append(m.group(1))
+    return out
+
+
+def group_lines(lines, sp, hp, extra=()):
+    names = alias_hosts(lines, hp) + list(extra)
     out = []
     for i, l in enumerate(lines):
         m = re.match(r"^Host\s+(.+?)\s*$", l)
         if not m:
             continue
         toks = m.group(1).split()
-        if len(toks) < 2 or any(t.startswith(sp + ".") for t in toks):
+        if any(t.startswith(sp + ".") or t.startswith("!") for t in toks):
             continue
-        if any(re.match(r"^\s+User\s", b) for b in lines[i + 1:block_end(lines, i)]):
+        if not any(re.match(r"^User\s", b) for b in body(lines, i)):
+            continue
+        if any(fnmatch.fnmatchcase(n, t) for t in toks for n in names):
             out.append(i)
     return out
 
 
 def bare_indexes(lines, sp):
     bare = re.compile(r"^Host %s\.[A-Za-z0-9._-]+\s*$" % re.escape(sp))
-    return [i for i, l in enumerate(lines) if bare.match(l) and (i + 1 >= len(lines) or not indented(lines[i + 1]))]
+    return [i for i, l in enumerate(lines) if bare.match(l) and not options(lines, i)]
 
 
 def cmd_ssh_add(path, sp, hp, name):
@@ -262,22 +301,21 @@ def cmd_ssh_add(path, sp, hp, name):
     want = "HostKeyAlias %s.%s" % (hp, name)
     have = [i for i, l in enumerate(lines) if l.strip() == short]
     if have:
-        i = have[0]
-        if [b.strip() for b in lines[i + 1:block_end(lines, i)]] != [want]:
+        if body(lines, have[0]) != [want]:
             fail("ssh 設定已經有「%s」,內容和預期不同，請手動確認" % short)
     else:
-        alias_re = re.compile(r"^(\s+)HostKeyAlias\s+%s\.(\S+)\s*$" % re.escape(hp))
         last = None
         for i, l in enumerate(lines):
-            m = alias_re.match(l)
-            if m and i > 0 and lines[i - 1].strip() == "Host %s" % m.group(2):
-                last = (i, m.group(1))
+            m = re.match(r"^Host\s+(\S+)\s*$", l)
+            if m and body(lines, i) == ["HostKeyAlias %s.%s" % (hp, m.group(1))]:
+                k = options(lines, i)[0]
+                last = (k, re.match(r"^(\s*)", lines[k]).group(1))
         if last is None:
             fail("ssh 設定裡找不到「Host <名稱> / HostKeyAlias %s.<名稱>」的範例" % hp)
         lines[last[0] + 1:last[0] + 1] = [short, last[1] + want]
-    groups = group_lines(lines, sp)
+    groups = group_lines(lines, sp, hp)
     if len(groups) != 1:
-        fail("ssh 設定裡共用的短名稱 Host 行應該只有一行，找到 %d 行" % len(groups))
+        fail("ssh 設定裡共用短名稱的 Host 行應該只有一行，找到 %d 行" % len(groups))
     g = groups[0]
     if not any(fnmatch.fnmatchcase(name, t) for t in lines[g].split()[1:]):
         lines[g] = lines[g].rstrip() + " " + name
@@ -288,23 +326,24 @@ def cmd_ssh_remove(path, sp, hp, name):
     lines = read(path).splitlines()
     named = "Host %s.%s" % (sp, name)
     drop = {i for i in bare_indexes(lines, sp) if lines[i].strip() == named}
-    lines = [l for i, l in enumerate(lines) if i not in drop]
     short = "Host %s" % name
     want = "HostKeyAlias %s.%s" % (hp, name)
-    i = 0
-    while i < len(lines):
-        if lines[i].strip() == short:
-            j = block_end(lines, i)
-            if [b.strip() for b in lines[i + 1:j]] != [want]:
+    for i, l in enumerate(lines):
+        if l.strip() == short:
+            if body(lines, i) != [want]:
                 fail("ssh 設定的「%s」還有其他設定，請手動處理" % short)
-            del lines[i:j]
-            continue
-        i += 1
-    for g in group_lines(lines, sp):
+            drop.add(i)
+            drop.update(options(lines, i))
+    groups = group_lines(lines, sp, hp, [name])
+    for g in groups:
         toks = lines[g].split()[1:]
         if name in toks:
-            lines[g] = "Host " + " ".join(t for t in toks if t != name)
-    sys.stdout.write("\n".join(lines) + "\n" if lines else "")
+            rest = [t for t in toks if t != name]
+            if not rest:
+                fail("拿掉 %s 之後共用的 Host 行會變空，請手動處理:%s" % (name, lines[g].strip()))
+            lines[g] = "Host " + " ".join(rest)
+    out = [l for i, l in enumerate(lines) if i not in drop]
+    sys.stdout.write("\n".join(out) + "\n" if out else "")
 
 
 def cmd_combo_body(action, ifname, name, mac, ip):
@@ -322,6 +361,9 @@ def cmd_issue_no():
         v = raw
     if isinstance(v, dict):
         v = v.get("issue_no", v.get("data", ""))
+    if isinstance(v, list):
+        print(json.dumps(v, ensure_ascii=False)[:300])
+        sys.exit(3)
     v = str(v).strip().strip('"')
     if not re.match(r"^\d+$", v):
         print(raw[:300])
@@ -333,6 +375,8 @@ def cmd_asd_result():
     raw = sys.stdin.read().strip()
     if raw in ("", "0", '"0"'):
         sys.exit(2)
+    if raw in ("timeout", '"timeout"'):
+        sys.exit(4)
     try:
         v = json.loads(raw)
     except ValueError:
@@ -344,7 +388,7 @@ def cmd_asd_result():
         except ValueError:
             print(v[:300])
             sys.exit(1)
-    if isinstance(v, list) and v and all(str(d.get("err_code")) == "0" for d in v if isinstance(d, dict)):
+    if isinstance(v, list) and v and all(isinstance(d, dict) and str(d.get("err_code")) == "0" for d in v):
         sys.exit(0)
     print(json.dumps(v, ensure_ascii=False)[:300])
     sys.exit(1)
