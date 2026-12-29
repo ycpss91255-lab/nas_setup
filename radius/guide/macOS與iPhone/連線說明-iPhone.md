@@ -9,8 +9,6 @@
 
 ## 一鍵設定
 
-用這個資料夾的描述檔設定。
-
 1. 把這個資料夾的 `YOUR_SSID.mobileconfig` 傳到手機（AirDrop 或「檔案」App）並打開。
 2. 設定 → 一般 → VPN 與裝置管理 → 點描述檔 → 安裝。內容只有 Wi-Fi 和憑證 `Wi-Fi RADIUS CA`。畫面說明見 [Apple：在 iPhone 上安裝描述檔](https://support.apple.com/zh-tw/102400)。
 3. 輸入 LDAP 帳號和密碼。

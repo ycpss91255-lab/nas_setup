@@ -32,17 +32,17 @@ nmcli --ask connection up 'YOUR_SSID'
 
 1. 打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。
 2. 設定 → Wi-Fi → 點 `YOUR_SSID`，照下表填，按「連線」。
-3. 連上後點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的位址」選「永久」→ 套用。
+3. 第一次按「連線」若失敗，到設定 → Wi-Fi →「已知網路」→ 點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→ 套用，再連一次。
 
 | 欄位 | 填 |
 |---|---|
 | 安全性 | WPA 與 WPA2 企業版 |
-| 驗證 | 穿隧式 TLS（Tunneled TLS） |
-| 匿名識別 | `anonymous` |
+| Authentication | 穿隧式 TLS（Tunneled TLS） |
+| Anonymous identity | `anonymous` |
 | 網域 | `radius.wifi.lan` |
-| CA 憑證 | 選家目錄 `.cert` 裡的 `wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |
+| CA certificate | 選家目錄 `.cert` 裡的 `wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |
 | 不需要 CA 憑證 | 不要勾 |
-| 內部驗證 | PAP |
+| Inner authentication | PAP |
 | 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
 
 ## 用指令設定
@@ -73,6 +73,6 @@ nmcli --ask connection up lab-wifi
 
 ## 連不上
 
-- 確認裝置已登記、「複製的位址」是「永久」。
+- 確認裝置已登記、「複製的 MAC 位址」是「永久」。
 - 一直要密碼：在 Wi-Fi 設定忘記這個網路，重做一次。
 - 還是不行：找實驗室管理員。

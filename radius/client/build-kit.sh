@@ -52,6 +52,7 @@ if [ -n "$CONFIG" ]; then kit_conf_load "$CONFIG"; fi
 SSID="${SSID:-$CONF_SSID}"; CA="${CA:-$CONF_CA}"; OUT="${OUT:-$CONF_OUT}"
 SERVER_NAME="${SERVER_NAME:-${CONF_SERVER_NAME:-radius.wifi.lan}}"; EXPECT="${EXPECT:-$CONF_EXPECT}"
 GUIDE="${GUIDE:-$CONF_GUIDE}"; GUIDE_NAME="${GUIDE_NAME:-${CONF_GUIDE_NAME:-連線說明.md}}"
+while [[ "$OUT" == */ ]]; do OUT="${OUT%/}"; done
 [ -n "$SSID" ] && [ -n "$CA" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
 [[ "$SSID" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$ ]] || die "SSID 只能有英數字、點、底線、減號(1–32 字，英數字開頭)"
 [[ "$SSID" != *__* ]] || die "SSID 不能有連續兩個底線"
@@ -59,7 +60,7 @@ GUIDE="${GUIDE:-$CONF_GUIDE}"; GUIDE_NAME="${GUIDE_NAME:-${CONF_GUIDE_NAME:-連�
 [ -f "$CA" ] || die "找不到 CA 檔案:$CA"
 [ "$GUIDE" != repo ] || GUIDE="$HERE/../guide"
 [ -z "$GUIDE" ] || [ -d "$GUIDE" ] || die "找不到說明資料夾:$GUIDE"
-{ kit_name_ok "$GUIDE_NAME" && [[ "$GUIDE_NAME" == *.md ]]; } || die "說明副本的檔名要是 .md,不能有空白、/、*、?、:、\\,也不能用 - 或 . 開頭"
+{ kit_name_ok "$GUIDE_NAME" && [[ "$GUIDE_NAME" == *.md ]]; } || die "說明副本的檔名要是 .md,不能有空白、/、*、?、#、%、括號、方括號、:、\\,也不能用 - 或 . 開頭"
 EXPECT="${EXPECT##*=}"
 p="$(realpath -m "$OUT")"
 while [ "$p" != / ]; do
