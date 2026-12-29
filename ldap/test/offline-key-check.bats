@@ -3,6 +3,7 @@
 CHECK=/usr/local/sbin/ldap-offline-key-check
 PROFILE=/usr/share/pam-configs/ldap-offline-key
 CACHE=/var/lib/sss/db/cache_example.com.ldb
+STAMPS=/var/lib/ldap-offline-key
 
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
@@ -57,6 +58,7 @@ teardown() {
     [ -f /.dockerenv ] || return 0
     cp -a "$T/sys/common-account" /etc/pam.d/common-account
     rm -f "$CHECK" "$PROFILE" "$CACHE"
+    rm -rf "$STAMPS" /tmp/stamp-target
     rm -rf /etc/sssd
     [ ! -e "$T/sys/sssd" ] || cp -a "$T/sys/sssd" /etc/sssd
     [ ! -e "$T/sys/cache" ] || cp -a "$T/sys/cache" "$CACHE"
@@ -85,6 +87,8 @@ offline() { echo 255 > "$T/ldapsearch.rc"; }
 last_online() { printf 'dn: name=alice@example.com,cn=users,cn=example.com,cn=sysdb\nlastOnlineAuth: %s\n' "$(( $(date +%s) - $1 ))" > "$T/ldbsearch.out"; }
 key_login() { PAM_SERVICE="${2:-sshd}" PAM_USER="${1:-alice}" PAM_TYPE=account "$CHECK"; }
 D=86400
+key_online_at() { mkdir -p -m 700 "$STAMPS"; echo "$(( $(date +%s) - $2 ))" > "$STAMPS/$1"; chmod 600 "$STAMPS/$1"; }
+no_password_login() { printf 'dn: name=alice@example.com,cn=users,cn=example.com,cn=sysdb\n' > "$T/ldbsearch.out"; }
 
 @test "安裝時寫入檢查程式並加進 PAM account,本機帳號與非 sshd 都在 PAM 層跳過" {
     run write_check
@@ -442,4 +446,126 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
         run key_login
         [ "$status" -eq 0 ]
     done
+}
+
+@test "連得到 NAS、公鑰登入通過時記下時間(root 擁有，目錄 700、檔案 600)" {
+    write_check
+    last_online $((400 * D))
+    before="$(date +%s)"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+    [ "$(stat -c '%a %u' "$STAMPS")" = "700 0" ]
+    [ "$(stat -c '%a %u' "$STAMPS/alice")" = "600 0" ]
+    v="$(cat "$STAMPS/alice")"
+    [ "$v" -ge "$before" ] && [ "$v" -le "$(date +%s)" ]
+}
+
+@test "連得到 NAS 但 NAS 上已經沒有這個帳號時不記時間" {
+    write_check
+    : > "$T/ldapsearch.out"
+    run key_login
+    [ "$status" -ne 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "線上公鑰登入後斷線，從沒用密碼登入過也能在 30 天內登入" {
+    write_check
+    no_password_login
+    run key_login
+    [ "$status" -eq 0 ]
+    offline
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+@test "連不到 NAS 時，上次線上公鑰登入後 30 天內可以，超過就拒絕" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice $((30 * D - 60))
+    run key_login
+    [ "$status" -eq 0 ]
+    key_online_at alice $((30 * D + 2))
+    run key_login
+    [ "$status" -ne 0 ]
+    no_password_login
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "連不到 NAS 時取線上密碼登入和線上公鑰登入裡比較新的那個" {
+    write_check; offline
+    last_online 60
+    key_online_at alice $((400 * D))
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+@test "離線登入不更新公鑰登入時間" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice $((29 * D))
+    old="$(cat "$STAMPS/alice")"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ "$(cat "$STAMPS/alice")" = "$old" ]
+}
+
+@test "時間檔內容不對、不是 root 擁有或是連結時不採用" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice 60
+    echo abc > "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+    key_online_at alice 60
+    chown 65534 "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+    echo "$(( $(date +%s) - 60 ))" > /tmp/stamp-target
+    rm -f "$STAMPS/alice"; ln -s /tmp/stamp-target "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "使用者名稱不正確時不會寫到目錄外面" {
+    write_check
+    for n in .. . ../alice 'a/b' -alice; do
+        run key_login "$n"
+        [ "$status" -ne 0 ]
+    done
+    [ ! -e /var/lib/alice ]
+    [ ! -e "$STAMPS/.." ] || [ -d "$STAMPS/.." ]
+    [ -z "$(find "$STAMPS" -mindepth 1 2>/dev/null)" ]
+}
+
+@test "時間檔是連結時不會寫到連結指向的地方" {
+    write_check
+    mkdir -p -m 700 "$STAMPS"
+    echo keep > /tmp/stamp-target
+    ln -s /tmp/stamp-target "$STAMPS/alice"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ "$(cat /tmp/stamp-target)" = keep ]
+}
+
+@test "時間目錄是連結或權限不對時不寫入" {
+    write_check
+    mkdir -p /tmp/stamp-target
+    ln -s /tmp/stamp-target "$STAMPS"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e /tmp/stamp-target/alice ]
+    rm -f "$STAMPS"; mkdir -m 755 "$STAMPS"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "移除時一起刪掉公鑰登入時間" {
+    write_check
+    key_online_at alice 60
+    run remove_check
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS" ]
 }
