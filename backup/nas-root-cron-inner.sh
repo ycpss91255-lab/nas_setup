@@ -68,6 +68,7 @@ PY
 }
 
 mkbk() {
+    [ -L "$BK" ] && { echo "$BK 是符號連結,不處理(先刪掉這個連結)" >&2; exit 1; }
     mkdir -p "$BK"
     chown 0:0 "$BK"
     chmod 700 "$BK"
@@ -99,7 +100,7 @@ fix_perms() {
     chmod 755 "$SD"
     acl_min "$SD"
     for f in "$SD"/* "$SD"/.[!.]* "$SD"/..?*; do
-        if [ -L "$f" ]; then echo "略過符號連結 $f" >&2; continue; fi
+        if [ -L "$f" ]; then echo "略過符號連結 $f(status 會一直報錯,確認後手動刪掉)" >&2; continue; fi
         [ -f "$f" ] || continue
         chown 0:0 "$f"
         case "$f" in
@@ -208,6 +209,7 @@ status() {
     st_exact "$SPOOLD/admin" "600 0:0"
     if [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then ok "crontab 與 spool 相同"; else ng "crontab 與 spool 不同(crond 用的是 spool)"; fi
     st_exact "$SD" "755 0:0"
+    if [ -L "$BK" ]; then ng "$BK 是符號連結(刪掉這個連結)"; elif [ -e "$BK" ]; then st_exact "$BK" "700 0:0"; fi
     for f in "$SD"/* "$SD"/.[!.]* "$SD"/..?*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         root_only "$f"
@@ -227,7 +229,9 @@ status() {
             ng "USB 上沒有每日備份"
         else
             d=$(echo "$f" | sed 's/^nas-backup-\([0-9]\{8\}\).*/\1/')
-            if [ "$d" -ge "$MIN_DAY" ]; then ok "USB 最新備份 $f"; else ng "USB 最新備份 $f 太舊(應該不早於 $MIN_DAY)"; fi
+            if [ "$d" -gt "$MAX_DAY" ]; then ng "USB 上有未來日期的備份 $f(檔名日期晚於 $MAX_DAY)"
+            elif [ "$d" -ge "$MIN_DAY" ]; then ok "USB 最新備份 $f"
+            else ng "USB 最新備份 $f 太舊(應該不早於 $MIN_DAY)"; fi
             st_exact "$USBD/daily/$f" "600 0:0"
             if sha_ok "$USBD/daily" "$f"; then ok "$f sha256 OK"; else ng "$f sha256 不符或檢查檔不對"; fi
         fi

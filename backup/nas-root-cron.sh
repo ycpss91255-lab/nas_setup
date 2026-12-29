@@ -33,7 +33,8 @@ usage() {
   deploy fix-homes           安裝 ldap/fix-homes.sh 並設定排程
   deploy usb-backup          安裝 backup/nas-backup-to-usb.sh 並設定排程
   deploy all                 設定檔有填的都部署
-  fix-perms                  crontab 改回 644 root;scripts 資料夾與裡面的檔案改成只有 root 可寫
+  fix-perms                  只留 root 可寫:<NAS_BACKUP> 本身改 755、scripts/ 與裡面的檔案、
+                             root-cron-backup/、crontab(644)、spool(600),並改成最小 ACL(拿掉 default ACL)
   usb-verify [--date 日期]   檢查 USB 備份的 sha256,解密後列出筆數(預設最新一份,日期格式 YYYYMMDD)
   usb-restore --date 日期 --to 資料夾
                              解密還原到新的 700 資料夾(絕對路徑、不能已存在、不能在備份資料夾底下)
@@ -47,7 +48,7 @@ usage() {
 EOF
 }
 
-die() { echo "nas-root-cron: $*" >&2; exit "${2:-2}"; }
+die() { echo "nas-root-cron: $1" >&2; exit "${2:-2}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -213,7 +214,7 @@ ancestors_ok() {
 }
 
 cmd_status() {
-    local args=() j rc=0 min usbm=() n=0 l
+    local args=() j rc=0 min max usbm=() n=0 l
     for j in fix-homes usb-backup; do
         configured "$j" || continue
         l=$("line_${j//-/_}") || exit 2
@@ -229,11 +230,12 @@ cmd_status() {
     fi
     min=$(date -d "@$(( $(date +%s) - USB_MAX_AGE_DAYS * 86400 ))" +%Y%m%d 2>/dev/null) || die "date -d 不能用,無法計算備份期限" 1
     case "$min" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) die "無法計算備份期限" 1 ;; esac
+    max=$(date -d "@$(( $(date +%s) + 86400 ))" +%Y%m%d 2>/dev/null) || die "date -d 不能用,無法計算備份期限" 1
     if [ -d "$NAS_BACKUP" ] && [ -f "$CRONTAB" ] && [ -d "$SPOOL" ]; then
         ancestors_ok || rc=1
         set -o pipefail
         crun -v "$(real "$NAS_BACKUP"):/nb:ro" -v "$(real "$CRONTAB"):/cfg/crontab:ro" -v "$(real "$SPOOL"):/spool:ro" \
-            ${usbm[@]+"${usbm[@]}"} -e MIN_DAY="$min" "$IMAGE" sh /nrc-inner.sh status ${args[@]+"${args[@]}"} \
+            ${usbm[@]+"${usbm[@]}"} -e MIN_DAY="$min" -e MAX_DAY="$max" "$IMAGE" sh /nrc-inner.sh status ${args[@]+"${args[@]}"} \
             | sed -e "s#/nb/#$NAS_BACKUP/#g; s#/nb #$NAS_BACKUP #g; s#/cfg/crontab#$CRONTAB#g; s#/spool/#$SPOOL/#g; s#/usb/#$USB_DEST/#g" || rc=1
     else
         echo "NG  找不到 $NAS_BACKUP、$CRONTAB 或 $SPOOL"
