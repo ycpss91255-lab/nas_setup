@@ -165,6 +165,45 @@ teardown() { common_teardown; }
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
     calls | grep -qx 'udevadm trigger --action=change --subsystem-match=drm --sysname-match=renderD\*'
+    [ "$(calls | grep -n 'udevadm control --reload' | cut -d: -f1)" -lt "$(calls | grep -n 'sysname-match=renderD' | cut -d: -f1)" ]
+    [ "$(calls | tail -1)" = 'udevadm settle' ]
+}
+
+@test "Jetson here:trigger 之後等 udev 處理完(udevadm settle)" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep '^udevadm' | tail -1)" = 'udevadm settle' ]
+}
+
+@test "Jetson check:容器裡沒有 render node 時不會建出普通檔案而誤報 OK" {
+    jetson_gpu; jetson_render_nodes; with_cdi_spec
+    mkdir -p "$R/dev/dri"
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *"<>"*) s="${!#}"; exec sh -c "${s//\/dev\//'"$R"'/dev/}" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
+    run "$SCRIPT" check --user alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"* ]]
+    [ ! -e "$R/dev/dri/renderD128" ]
+}
+
+@test "here 重跑時 state 不重複記錄" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    rm -f "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx udev "$R/var/lib/rootless-gpu/state")" -eq 1 ]
+}
+
+@test "沒有 spec 但 refresh 原本就開著時，不記成 here 開的(remove 不會關掉它)" {
+    x86_gpu; with_refresh_unit
+    stub systemctl 'case "$*" in "is-enabled --quiet nvidia-cdi-refresh.path") exit 0 ;; *) exit 0 ;; esac'
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    : > "$T/log/calls"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    refute_calls 'systemctl disable'
 }
 
 @test "Jetson check:nvidia-smi 成功但容器裡打不開 host1x render node 時回報 NG" {
