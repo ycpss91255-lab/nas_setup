@@ -35,11 +35,12 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/nas-home-perms.conf
 say() { logger -t nas-home-perms -- "$*" 2>/dev/null || true; }
 fix_one() {
-    local u="$1" ent uid pgid home grp agid fs
+    local u="$1" ent name uid pgid home grp agid fs acl
     case "$u" in ""|-*|*[!A-Za-z0-9._@-]*) return 0 ;; esac
     cut -d: -f1 /etc/passwd | grep -qxF -- "$u" && return 0
     ent="$(getent passwd -- "$u")" || return 0
-    IFS=: read -r _ _ uid pgid _ home _ <<<"$ent"
+    IFS=: read -r name _ uid pgid _ home _ <<<"$ent"
+    [ "$name" = "$u" ] || return 0
     case "$home" in /home/*/*|/home/.*) return 0 ;; /home/?*) ;; *) return 0 ;; esac
     [ ! -L "$home" ] && [ -d "$home" ] || return 0
     [ "$(stat -c %u "$home")" = "$uid" ] || return 0
@@ -51,17 +52,18 @@ fix_one() {
     agid="$(getent group -- "$grp" | cut -s -d: -f3)"
     [ -n "$agid" ] || { say "$u: 查不到管理員群組 $grp,$home 先不改"; return 1; }
     [ "$agid" != "$pgid" ] || return 0
-    if [ "$(ls -ld -- "$home" | cut -c11)" = + ]; then
+    acl="$(ls -ld -- "$home")" || { say "$u: $home 讀不到權限，先不改"; return 1; }
+    if [ "${acl:10:1}" = + ]; then
         command -v setfacl >/dev/null 2>&1 || { say "$u: $home 有 ACL 但沒有 setfacl,先不改"; return 1; }
         setfacl -b "$home" || { say "$u: $home 拿掉 ACL 失敗"; return 1; }
     fi
     chmod 00700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
-    chgrp -h "$agid" "$home" || { say "$u: $home 改群組失敗"; return 1; }
+    chgrp -h "+$agid" "$home" || { say "$u: $home 改群組失敗"; return 1; }
     if chmod 00750 "$home"; then
         say "$u: $home 改成群組 $grp、0750"
         echo "$home"
     else
-        chgrp -h "$pgid" "$home" || true
+        chgrp -h "+$pgid" "$home" || true
         say "$u: $home 改權限失敗，群組改回"
         return 1
     fi

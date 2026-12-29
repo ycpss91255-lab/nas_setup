@@ -97,8 +97,8 @@ remove_home_perms() {
         DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true
         ! grep -q nas-home-perms /etc/pam.d/common-session \
             || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
-        rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
     fi
+    rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
 }
 
 remove_here() {
