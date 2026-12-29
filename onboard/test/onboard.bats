@@ -6,7 +6,7 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
@@ -31,8 +31,9 @@ CLASS_jump_DOCKER=remove
 CLASS_jump_SHARED=none
 CONF
     rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+    setup_done
 }
-teardown() { rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
+teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
@@ -252,6 +253,15 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! calls | grep -q 'onboard/onboard.sh here'
 }
 
+@test "onboard:目標機器沒有 tailscale0 網卡時照常執行" {
+    stub ip 'echo "Device \"tailscale0\" does not exist." >&2; exit 1'
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) SSH_CONNECTION="198.51.100.9 50000 192.0.2.21 22" bash -c "$a"; exit $? ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --until tailscale
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'onboard/onboard.sh here'
+}
+
 @test "onboard:遠端模式不認得的步驟時不連線" {
     stub ssh
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --skip nosuch
@@ -376,6 +386,14 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     done
 }
 
+@test "onboard:範例設定的 jetson 類別讓管理者、GPU 使用者、Jetson 使用者登入" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -Eq -- '--sudo-groups group-admins( |$)'
+}
+
 @test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
     echo "$output"
@@ -436,4 +454,45 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     [ "$status" -eq 0 ]
     grep -q install-node-exporter "$T/log/steps"
+}
+
+@test "onboard here:設定檔沒寫 SHARED 時預設掛 lab-share、public-share" {
+    sed -i '/^SHARED=/d' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share --yes' "$T/log/steps"
+}
+
+@test "onboard here:--merge-to-ldap 在還沒裝 LDAP 的新機器上,先裝 LDAP 再併入" {
+    printf '#!/bin/bash\necho "ldap/install-sssd-ldap.sh $*" >> %s/log/steps\ntouch %s/sssd-installed\n' "$T" "$T" > "$R/ldap/install-sssd-ldap.sh"
+    printf '#!/bin/bash\necho "ldap/fix-local-uid.sh $*" >> %s/log/steps\ncase " $* " in *" --merge-to-ldap "*) [ -e %s/sssd-installed ] || { echo "LDAP 查不到(這台裝好 LDAP 了嗎?)" >&2; exit 1; } ;; esac\n' "$T" "$T" > "$R/ldap/fix-local-uid.sh"
+    run h --class cluster --merge-to-ldap alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
+    grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
+}
+
+@test "onboard here:沒有 --merge-to-ldap 時 uid 仍在 ldap 前面" {
+    run h --class cluster --from uid --until ldap
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh " ]
+}
+
+@test "onboard:遠端模式 --merge-to-ldap 時,目標機器收到併入參數與新順序的範圍" {
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --merge-to-ldap alice --from ldap --until uid
+    echo "$output"
+    here="$(calls | grep 'onboard/onboard.sh here')"
+    [[ "$here" == *"--from ldap"* ]]
+    [[ "$here" == *"--until uid"* ]]
+    [[ "$here" == *"--merge-to-ldap alice"* ]]
+}
+
+@test "onboard:--merge-to-ldap 含管理帳號時停止,不執行任何步驟" {
+    run h --class cluster --merge-to-ldap alice,opsadmin
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"opsadmin"* ]]
+    [ ! -s "$T/log/steps" ]
 }
