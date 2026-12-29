@@ -23,7 +23,7 @@
 |---|---|---|
 | `inet lab_egress` | 開機,NetworkManager 之前 | 從 `UPLINK_IF`、`CORP_IF` 進來的轉送只放行已建立的連線;其他只看「要從 `CORP_IF` 出去」的封包:回應方向放行;舊網段拒絕;`corp_static`(`CORP_NETS`)與 `corp_dyn` 放行;其他 TCP 回 reset,其他回 admin-prohibited。`output` 另外放行 DHCP、廣播/多播、ICMPv6。只用 `CORP_IF` 這個名稱,不依賴其他網卡 |
 | `inet lab_split` | `lab-split.service`、網卡換名時 | 只看從實驗室網卡進來的轉送:已建立的連線、實驗室內互轉放行;IPv6、舊網段拒絕;往 `CORP_IF` 只放行 `corp_static` 或有 `MARK` 的封包;往 `UPLINK_IF` 放行;其他拒絕 |
-| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 放行 `CORP_SSH_SRC` 的 SSH(限速),其餘擋 `GUARD_TCP_PORTS`/`GUARD_UDP_PORTS`;`UPLINK_IF` 只收已建立的連線與 DHCP 回覆;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
+| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 與 `UPLINK_IF` 都只收已建立的連線與 DHCP 回覆，其他新連線(含 SSH)一律丟掉;兩邊都只支援 IPv4,ICMPv6 鄰居探索與 DHCPv6 也會被丟掉;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
 
 - `lab-egress.service` 失敗時(例如規則檔壞掉)由 `OnFailure=` 啟動 `lab-egress-failsafe.service`:載入最小的 `inet lab_failsafe`,所有往 `CORP_IF` 的轉送與本機封包都丟掉(只放行 DHCP);連這個都載入失敗就把 `CORP_IF` 關掉。這時公司網段也連不到，修好後重跑 `here`:會停掉備援 unit、刪掉 `lab_failsafe`,之後 `lab_egress` 再失敗時備援仍會觸發。
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
@@ -32,7 +32,7 @@
 - `corp_dyn` 的目的地在 prerouting(從 `CORP_IF`、`UPLINK_IF` 進來的不打)與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
 - DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
-- 依來源選路由:設了 `CORP_ADDR` 時，netplan 多一條 `table SRC_TABLE` 的 `default via CORP_GW`,以及 `from CORP_ADDR → SRC_TABLE`(priority `SRC_PRIORITY`)。公司那一側連到跳板機公司側位址的連線，回程會固定走公司側;沒有綁定來源的流量與實驗室轉送仍走上行，fail-closed 不變。netplan 改完用 `netplan generate`、`nmcli connection reload`、`nmcli device reapply <CORP_IF>` 套用，網卡不會斷線(`reapply` 失敗才改用 `connection up`)。
+- 依來源選路由:設了 `CORP_ADDR` 時，netplan 多一條 `table SRC_TABLE` 的 `default via CORP_GW`,以及 `from CORP_ADDR → SRC_TABLE`(priority `SRC_PRIORITY`)。來源位址是 `CORP_ADDR` 的封包固定經 `CORP_IF` 送出;沒有綁定來源的流量與實驗室轉送仍走上行，fail-closed 不變。netplan 改完用 `netplan generate`、`nmcli connection reload`、`nmcli device reapply <CORP_IF>` 套用，網卡不會斷線(`reapply` 失敗才改用 `connection up`)。
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
 - 不要 enable `nftables.service`:它的 `/etc/nftables.conf` 通常第一行是 `flush ruleset`。
 
@@ -64,15 +64,13 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `UPLINK_DNS_PRIORITY`、`CORP_DNS_PRIORITY` | 上行、公司側連線的 `ipv4.dns-priority`(數字小的拿到 `~.`,要正數) | `50`、`200` |
 | `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
-| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP**(要先在公司那一側固定下來);來源是這個位址的封包固定走公司側(回程不會被上行搶走),`none` = 不加 | `none` |
+| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP**(要先在公司那一側固定下來);來源是這個位址的封包固定經公司側送出,`none` = 不加 | `none` |
 | `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，不能和 `TABLE` 相同 | `217`、`215` |
-| `GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` | 公司側入站要擋的埠,`none` = 不擋 | `22,111,9100`、`111,123,5353` |
-| `CORP_SSH_SRC` | 公司側可以 SSH 進跳板機的來源網段(逗號分隔),`lab_guard` 放行(每分鐘 10 次、burst 20),`none` = 不放行 | `none` |
 | `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
-| `CORP_LOGIN_GROUPS` | 可以從 `CORP_SSH_SRC` 用 LDAP 帳號密碼登入跳板機的群組(空白或逗號分隔),`none` = 不開放 | `none` |
-| `CORP_LOGIN_HOSTS` | 這些帳號可以經跳板機轉送到的實驗室主機,`名稱=IP` 逗號分隔;每台產生 `IP:22 名稱:22` 的 `PermitOpen`,`none` = 不開放 | `none` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
+
+公司那一側連入跳板機的選項已經移除：設定檔裡還有 `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS`、`GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` 時會直接停止，刪掉這幾行再執行。以前開過公司端登入的跳板機，另外確認 `/etc/ssh/sshd_config.d/` 沒有其他檔案還留著公司來源的 `Match` 區塊(例如換過 `ADMIN_USER`,舊的 `50-<帳號>.conf` 不會被覆寫)。
 
 ## 使用
 
@@ -95,14 +93,7 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 
 8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
    - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
-   - 管理帳號只接受 `CORP_SSH_SRC` 與 `LAB_NET` 來的連線，其他來源拒絕。
-   - 從 `CORP_SSH_SRC` 來(不含實驗室)的連線:`MaxAuthTries 3`,關閉 X11 與 agent 轉送，允許 TCP 轉送(拿來當跳板)。
-   - `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS` 都有值時，管理帳號以外、在這些群組裡的帳號可以從 `CORP_SSH_SRC` 用密碼登入:
-     - 限制:`MaxAuthTries 3`,關閉 X11、agent、Unix socket 轉送。
-     - 只能用本機轉送(`AllowTcpForwarding local`),目的地限 `CORP_LOGIN_HOSTS` 每台的 22 埠(`PermitOpen`)。
-     - 用法是 `ssh -J <帳號>@<跳板機> <帳號>@<實驗室主機>`。
-   - 其他帳號只接受 `LAB_NET` 來的連線(有上一項時，再加上 `CORP_SSH_SRC`)。
-   - **只有跳板機接受公司側登入**:其他主機不變，只接受實驗室網段;從公司進實驗室一律經過跳板機。
+   - 所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司那一側不能登入跳板機，也不能經跳板機進實驗室。
 
    寫入後先跑 `sshd -t`,失敗就改回原本的檔案並還原整個套用;通過才 reload sshd。`remove` 不會移除這個檔案(避免管理帳號被鎖在外面)。onboard 的 `admin-account.sh` 也寫同一個檔名，之後再跑 onboard 的 `admin` 步驟會蓋掉它，要再跑一次 `here`。
 
