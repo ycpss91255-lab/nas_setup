@@ -384,6 +384,7 @@ bash nas-nfs-access.sh list   --nas <NAS_IP> --user <NAS 管理員>
 
 | 參數 | 說明 |
 |---|---|
+| `--user <帳號>` | NAS 管理員帳號,沒有預設值;沒給就在終端機問 |
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
 | `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就當場輸入 |
 | `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問 |

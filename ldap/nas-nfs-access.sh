@@ -14,7 +14,7 @@ usage() {
   --nas NAS             NAS 位址,可用 ssh 設定名稱(只取 HostName)
   --ip IP               主機的 IPv4 位址
   --share LIST          資料夾,逗號分隔,預設 homes,lab-share,public-share
-  --user NAME           NAS 管理員帳號,預設 admin
+  --user NAME           NAS 管理員帳號(沒有預設值);沒給就在終端機問
   --password-file FILE  管理員密碼檔(權限 600);沒給就當場輸入
   --otp CODE            兩步驟驗證碼(不用終端機時);沒給而帳號開了兩步驟驗證時,在終端機問
   --backup-dir DIR      改之前的設定存在這裡,預設 ~/.local/state/nas-nfs-access
@@ -35,7 +35,7 @@ TXT
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 
-ACTION=""; NAS=""; IP=""; SHARES="homes,lab-share,public-share"; USER_NAME="admin"; PW_FILE=""
+ACTION=""; NAS=""; IP=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
 OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""; BASE=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
@@ -76,6 +76,13 @@ valid_ip() {
 
 [ -n "$NAS" ] || die "要給 --nas"
 [[ "$NAS" =~ ^[A-Za-z0-9._-]+$ ]] || die "NAS 位址不正確:$NAS"
+if [ -z "$USER_NAME" ]; then
+    { exec 4<>/dev/tty; } 2>/dev/null || die "要給 --user(NAS 管理員帳號)"
+    printf 'NAS 管理員帳號:' >&4
+    read -r USER_NAME <&4 || true
+    exec 4>&-
+    [ -n "$USER_NAME" ] || die "要給 --user(NAS 管理員帳號)"
+fi
 [[ "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "帳號不正確:$USER_NAME"
 if [ "$ACTION" != list ]; then
     [ -n "$IP" ] || die "要給 --ip"
