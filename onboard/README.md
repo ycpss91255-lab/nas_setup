@@ -45,7 +45,7 @@
 
 先做:
 
-1. NAS 網頁:DHCP 保留位址、DNS 名稱、`homes`/`share` 的 NFS 主機存取加上新機器。
+1. NAS 網頁:DHCP 保留位址、DNS 名稱、`homes`、`lab-share`、`public-share` 的 NFS 主機存取加上新機器的 IP(一台一台列，不要開放整個網段)。
 2. 新機器接上實驗室網路，拿到 NAS 發的 IP,能用 SSH 登入。
 3. 複製設定檔，填入實際的值(這個檔案不進 repo):
 
