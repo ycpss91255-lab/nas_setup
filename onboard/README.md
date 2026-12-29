@@ -204,37 +204,47 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 ```
 
 - `desired`:不連線，印出表換算後每台的登入群組、sudo 群組、保留的本機帳號
-- `check`:逐台用 ssh 登入，以 sudo 執行唯讀的收集腳本(從 stdin 送過去，不在主機留檔，sudo 紀錄只有一行短命令;有密碼檔時第一行是密碼，`sudo -S -k` 每次都驗),印出偏差。結束碼 `0` 沒有偏差、`2` 有偏差、`3` 有主機連不上或收集失敗
+- `check`:逐台用 ssh 登入，以 sudo 執行唯讀的收集腳本，印出偏差。結束碼 `0` 沒有偏差、`2` 有偏差、`3` 有主機連不上或收集失敗
+  - 腳本從 stdin 送過去，不在主機留檔;sudo 紀錄只有一行短命令
+  - 有密碼檔時 stdin 第一行是密碼(`sudo -S -k`,不用快取的認證),接著一行分隔記號，再來才是腳本;sudo 沒有讀走密碼(例如 NOPASSWD)時分隔記號對不上，目標不執行任何東西
+  - ssh 用 `StrictHostKeyChecking=yes`,不接受沒見過的主機金鑰
 - `apply`:一定要用 `--hosts` 指定主機。只改兩個地方，作法和 onboard 的 ldap 步驟相同:
-  - sssd.conf 的 `simple_allow_groups`(只改這一行，其他設定與權限 600 不動),之後重新啟動 sssd
-  - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`);表裡沒有 sudo 角色時移除這個檔
-  - 改之前把兩個檔備份到 `/var/lib/onboard-access/<時間>/`,每次都備份一份
-  - 用一條保留的連線修改，改完另開新連線確認登入帳號仍可登入與 sudo,再收集一次確認和表一致;任何一步失敗就用保留的連線還原備份
+  - sssd.conf 的 `simple_allow_groups`(只改這一行;沒有這一行時補在 `access_provider` 後面;檔案原本的擁有者、群組、權限不變),之後重新啟動 sssd
+  - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`,同目錄暫存檔再 `mv` 換上);表裡沒有 sudo 角色時移除這個檔
+- `apply` 的安全措施:
+  - 每次修改都備份到 `/var/lib/onboard-access/<時間>-<pid>/`,同時產生 `restore.sh`;同一台主機同時只能有一個 apply(`flock`)
+  - 修改前用 `systemd-run` 排定逾時自動還原(預設 300 秒,`--rollback-after` 調整,0 = 不排定);驗證通過才取消。管理用電腦斷線或 sudo 被改壞時，主機自己會還原
+  - `sssctl config-check`:修改前後都跑，只擋修改後新增的問題(onboard 寫的 `config_file_version` 在新版 sssd 本來就有警告);沒有產生驗證結果時不修改
+  - 修改途中任何一步失敗，目標上的腳本立刻執行 `restore.sh`,回報「已還原」「沒有被修改」「還原也失敗」或「狀態不明」
+  - 重新啟動 sssd 後確認 sssd 在執行、表裡每個群組都查得到(`getent group`)
+  - 用一條保留的連線修改，改完另開新連線確認登入帳號仍可登入與 sudo,再收集一次確認和表一致;失敗就用保留的連線還原，保留的連線也不能用時由逾時自動還原處理
   - 每次修改與還原用 `logger`(tag `onboard-access`)記錄，經 syslog 送到 NAS
-  - 重跑時沒有偏差就不連線修改、不備份、不重新啟動
-  - 結束碼 `0` 完成、`2` 還有要手動處理的偏差、`3` 有主機連不上、`1` 修改失敗(已還原)
-- 連線選項:`--login`、`--identity`、`--ssh-opt`、`--sudo-pw-file`(600 的檔案，餵給 `sudo -S`;沒給就用 `sudo -n`)
+  - 重跑時沒有偏差就不修改、不備份、不重新啟動
+  - 結束碼 `0` 完成、`2` 還有要手動處理的偏差、`3` 有主機連不上、`1` 修改失敗(看訊息是已還原或狀態不明)
+- 連線選項:`--login`、`--identity`、`--ssh-opt`(不能改 Control*、RequestTTY、BatchMode)、`--sudo-pw-file`(600 或 400 的檔案;沒給就用 `sudo -n`)
+- 管理用電腦需要 Linux、bash 4 以上、GNU coreutils、python3
 
 ### 只列出、不自動修正的偏差
 
 以下由 onboard 其他步驟或人工決定，`apply` 不動，只列為「要手動處理」:
 
+- 沒有 sssd 設定、sssd 有不只一個 `[domain/...]`、`/etc/sssd/conf.d/*.conf` 有登入相關設定
 - sssd 的 `access_provider` 不是 `simple`、有 `simple_allow_users` / `simple_deny_*`
-- `90-ldap-groups` 以外的 sudoers 規則(`/etc/sudoers` 內建的 `root`、`%sudo`、`%admin` 除外;檔名有 `.` 或結尾 `~` 的檔案 sudo 不會讀，不算)、任何 `NOPASSWD`
-- 本機 `sudo`/`admin`/`wheel` 群組裡，管理帳號與保留帳號以外的成員
+- `90-ldap-groups` 以外的 sudoers 規則(`/etc/sudoers` 內建的 `root`、`%sudo`、`%admin` 除外;檔名有 `.` 或結尾 `~` 的檔案 sudo 不會讀，不算;`#1001` 這類數字 UID 規則、跨行規則都算)、`/etc/sudoers.d` 以外的 include、任何 `NOPASSWD` 或 `Defaults ... !authenticate`
+- 本機 `sudo`/`admin`/`wheel` 群組的成員(含主要群組是這些群組的帳號)不是管理帳號也沒標保留
 - 可登入的本機帳號(uid ≥ 1000,shell 不是 nologin/false)不是管理帳號也沒標保留;`apply` 不刪帳號
-- 表裡標了保留，主機上卻沒有這個帳號
-- sshd 對一般帳號、從管理用電腦的位址實際生效(`sshd -T -C`)的 `AllowGroups`、`AllowUsers`、`DenyGroups`、`DenyUsers` 擋掉或多放了表裡的群組
+- 表裡標了保留，主機上卻沒有這個帳號或不能登入
+- sshd 對一般帳號、從管理用電腦的位址實際生效(`sshd -T -C`,每個項目各一行也會合併)的 `AllowGroups`、`AllowUsers`、`DenyGroups`、`DenyUsers`(`root` 除外)擋掉或多放了表裡的群組;讀不到 sshd 有效設定也列出
 
 ### CSV 欄位(Notion 資料庫屬性)
 
 | 欄位 | Notion 屬性類型 | 必要 | 說明 |
 |---|---|---|---|
-| `主機` | 標題(Title) | 是 | 主機名稱，也是 ssh 連線名稱 |
+| `主機` | 標題(Title) | 是 | 主機名稱(可以是 FQDN),也是 ssh 連線名稱 |
 | `允許登入` | 多選(Multi-select) | 是 | 可登入的角色，不能空白 |
 | `sudo` | 多選(Multi-select) | 是(可空白) | 可 sudo 的角色，必須也在 `允許登入` 裡 |
 | `保留本機帳號` | 文字或多選 | 否 | 要保留的本機帳號(例如廠商帳號),逗號分隔 |
-| `納管` | 核取方塊(Checkbox) | 否 | `No` 的主機整列略過(例如還沒上線) |
+| `納管` | 核取方塊(Checkbox) | 否 | `No` 的主機略過(例如還沒上線);有這欄時每列都要是 Yes 或 No |
 | `備註` 等其他欄位 | 任意 | 否 | 不讀 |
 
 解析方式(以 Python `csv` 讀，不依賴欄位順序):
@@ -245,11 +255,11 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 - 欄位名稱比對不分大小寫;引號內的逗號與換行(例如備註)照 CSV 規則處理
 - 整列空白的列略過;Notion 匯出的格式細節沒有對照官方文件確認，以上是寬鬆處理
 
-以下情況直接報錯，不連任何主機:缺少必要欄位、主機重複、`允許登入` 空白(sssd simple 規則清單空白等於所有人都能登入)、不認得的角色、sudo 角色不在 `允許登入`、角色對應到 Wi-Fi 群組或所有帳號都有的群組。
+以下情況直接報錯，不連任何主機:缺少必要欄位、檔頭欄位重複、資料列欄位數和檔頭不同、引號沒有成對、主機重複、`允許登入` 空白(sssd simple 規則清單空白等於所有人都能登入)、不認得的角色、sudo 角色不在 `允許登入`、角色對應到 Wi-Fi 群組或所有帳號都有的群組。
 
 ### 角色對照檔
 
-格式見 [`access-roles.conf.example`](access-roles.conf.example):每行 `角色=LDAP 群組[,LDAP 群組]`,一個角色可以對應多個群組(例如群組改名的過渡期新舊並列)。`ADMIN_USER`、`WIFI_GROUP`、`EVERYONE_GROUP` 是保留名稱，分別是每台共用的本機管理帳號(不算偏差)、Wi-Fi 專用群組與所有帳號都有的群組(不能放進登入或 sudo)。
+格式見 [`access-roles.conf.example`](access-roles.conf.example):每行 `角色=LDAP 群組[,LDAP 群組]`,一個角色可以對應多個群組(例如群組改名的過渡期新舊並列)。角色名稱不能有逗號，同一個角色或設定不能寫兩次。`ADMIN_USER`(必要)、`WIFI_GROUP`、`EVERYONE_GROUP`(可以逗號分隔多個)是保留名稱，分別是每台共用的本機管理帳號(不算偏差)、Wi-Fi 專用群組與所有帳號都有的群組(不能放進登入或 sudo)。
 
 ## 還沒有腳本的步驟
 
