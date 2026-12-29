@@ -444,3 +444,28 @@ EOF2
     [ "$status" -eq 0 ]
     [ "$(cat "$T/log/home")" = "init-nas-home --nas nas-ssh --entry bob:1000005:1000000" ]
 }
+
+@test "ldap-user:第一次設定可以用 add 建查詢帳號，只在主要群組、不建家目錄" {
+    mkdir -p "$T/repo/ldap"; cp /repo/ldap/ldap-user.sh /repo/ldap/ldap-hash.py "$T/repo/ldap/"
+    printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--entry NAME:UID:GID"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
+    run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" add --user ldap-reader --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    has_dn "uid=ldap-reader,ou=people,$B"
+    member "cn=Domain Users,ou=group,$B" ldap-reader
+    not member "cn=lab-users,ou=group,$B" ldap-reader
+    [ ! -e "$T/log/home" ]
+}
+
+@test "ldap-user:查詢帳號不能加群組，已經存在也不動" {
+    run lu add --user ldap-reader --group lab-users --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    not has_dn "uid=ldap-reader,ou=people,$B"
+    run lu --bind-user alice add --user alice --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"已經存在"* ]]
+    [ "$(attr "uid=alice,ou=people,$B" uidNumber)" = "1000004" ]
+    run lu del --user ldap-reader --backup-dir "$T/bak" --yes
+    [ "$status" -ne 0 ]
+}

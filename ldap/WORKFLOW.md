@@ -28,7 +28,7 @@
 
 ## 1. init:建立環境、新增節點
 
-### 1-A. NAS 第一次設定(整套只做一次，全部在 NAS 網頁)
+### 1-A. NAS 第一次設定(整套只做一次;除了查詢帳號，都在 NAS 網頁)
 
 1. **LDAP 伺服器**:控制台 → 應用服務 → LDAP 伺服器
    - 勾「啟動」,填「完整網域名稱」(例如 `example.com`)和 admin 密碼，然後套用。
@@ -37,8 +37,14 @@
 2. **群組**:LDAP 伺服器 → 群組，建立:
    - `lab-admins`:可登入節點，可 sudo
    - `lab-users`:可登入節點，不能 sudo
-3. **查詢帳號**:LDAP 伺服器 → 使用者，建立 `ldap-reader`。
-   - **不要加入任何群組**:它的密碼會存在每台節點上。
+3. **查詢帳號**:在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 建立 `ldap-reader`(會問 LDAP 管理員密碼和它的新密碼):
+
+   ```sh
+   bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-reader
+   ```
+
+   - **不要用 NAS 網頁「LDAP 伺服器 → 使用者 → 建立使用者」**:實測會讓 NAS 的 LDAP 伺服器被停用。
+   - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄(它的密碼會存在每台節點上)。
 4. **讓 LDAP 帳號能用 NAS 網頁**:控制台 → 權限 → 網域安全認證 → LDAP 驗證 → 本機 NAS 上的 LDAP 伺服器。
    - LDAP 驗證選項選「僅限本機使用者」(SMB 只給本機帳號)。
 5. **使用者家目錄**:控制台 → 權限 → 使用者 → 進階設定 → 使用者家目錄，啟用。
