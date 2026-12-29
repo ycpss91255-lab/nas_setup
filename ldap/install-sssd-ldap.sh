@@ -103,7 +103,7 @@ T_SHOW=()                # user@hostname as ssh resolves it, for display
 T_ROOT=()                # 1 when that user is root (no sudo needed)
 T_CONFLICT=()            # local accounts on the host that shadow LDAP users
 T_MERGE=()
-declare -A T_RDIR=()
+T_RDIR=()
 LDAP_USERS=()
 MERGE=()
 SO=()                    # ssh options for the current host (set_so)
@@ -643,6 +643,7 @@ deploy_cleanup() {
     trap "" INT TERM HUP
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
+    find "$WORK" -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null || true
     for s in "${!T_RDIR[@]}"; do drop_rdir "$s"; done
     for s in "$WORK"/cm-*; do
         [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
