@@ -102,6 +102,7 @@ printf -- "- targets: ['192.0.2.21:9100']\n  labels:\n    host: node-1\n" > "$Z/
 printf 'test-db-password' > "$Z/secrets/db_password"
 printf '%s' "$ADMIN_PW" > "$Z/secrets/admin_password"
 printf 'test-bind-password' > "$Z/secrets/ldap_bind_password"
+printf -- "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n" > "$Z/ldap-ca.pem"
 chmod 644 "$Z"/secrets/*_password
 : > "$Z/alert.env"
 printf 'lab.test {\n    hosts /etc/coredns/lab.hosts\n}\n' > "$WORK/dns/Corefile"

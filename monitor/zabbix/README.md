@@ -81,6 +81,8 @@
    - `monitor-data/zabbix`(資料庫)。
    - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
 2. **上傳**:把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`。
+   - 實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)上傳成 `Container/monitor/zabbix/ldap-ca.pem`。zabbix-web 用它驗證 NAS 的 LDAP 憑證(`TLS_REQCERT demand`),`LDAP_HOST` 要是 NAS 憑證裡有的名稱或 IP,見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
+   - **已經在跑的 Zabbix 改成驗證**:先備份 `ldap.conf`;先上傳 `ldap-ca.pem`,再換 `ldap.conf`,最後更新 compose(順序反了 Docker 會把不存在的 `ldap-ca.pem` 建成資料夾,LDAP 登入全部失敗)。更新後用一個 LDAP 帳號登入網頁確認;失敗就換回舊的 `ldap.conf` 再更新一次。
 3. **私有檔**(只放在 NAS,不進 repo):
    - `Container/monitor/zabbix/access`:照[誰能看](#誰能看)寫。
    - `Container/monitor/zabbix/secrets/db_password`:資料庫密碼(隨機字串)。
@@ -308,7 +310,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 - 一般使用者用 `user.get` 看得到「跟自己在同一個 user group」的其他帳號名稱(網頁沒有這個畫面;API 對 `Read-only user` 關閉)。
 - 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
 - LDAP 連不上時，只有內建 Admin 能登入。
-- 自簽憑證：`ldap.conf` 設 `TLS_REQCERT allow`,不驗證 LDAP 伺服器憑證(跟節點 sssd 一樣)。
+- LDAP 憑證:`ldap.conf` 用 `ldap-ca.pem` 驗證(`TLS_REQCERT demand`)。NAS 憑證到期、換了不是這張 CA 簽的憑證，或 `LDAP_HOST` 不在憑證名稱裡，LDAP 帳號都登不進去，只剩內建 Admin。
 - `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]`)都有。
 - `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 輪流試 `admin_password` 和預設密碼，每次之間等 35 秒(各最多 10 次):Admin 已經失敗 5 次以上時，每次失敗都會再鎖 30 秒，連著試第二個密碼一定被拒。第一次部署會因此多等 35 秒。`LOGIN_RETRY_DELAY` 要大於 Zabbix 的鎖定時間(「使用者 → 驗證」的 login_block,預設 30 秒),改大鎖定時間時要一起改。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
 - `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
@@ -325,7 +327,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 | 檔案 | 用途 |
 |---|---|
 | `compose.yaml` | Container Station 用:db、server、web、setup、provision、alert、agent |
-| `ldap.conf` | 掛進 zabbix-web:LDAP 自簽憑證不驗證 |
+| `ldap.conf` | 掛進 zabbix-web:用 `ldap-ca.pem` 驗證 NAS 的 LDAP 憑證 |
 | `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽與群組儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
 | `zabbix-alert.py` | 一次性：依 `alert.env` 建立 DNS、NAS 檢查、自我監控與 Syslog 告警(見[告警與服務檢查](#告警與服務檢查zabbix-alert)) |

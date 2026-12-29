@@ -47,6 +47,7 @@ services:
       PHP_TZ: Asia/Taipei
     volumes:
       - /share/Container/monitor/zabbix/ldap.conf:/etc/openldap/ldap.conf:ro
+      - /share/Container/monitor/zabbix/ldap-ca.pem:/etc/openldap/ldap-ca.pem:ro
       - /share/Container/monitor/zabbix/secrets:/run/zabbix/secrets:ro
     logging: *log
   setup:
