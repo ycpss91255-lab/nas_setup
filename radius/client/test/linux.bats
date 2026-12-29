@@ -26,15 +26,34 @@ case "$*" in
     "connection delete "*) rm -f "$T/added"; unset EXIST_UUID ;;
     "connection edit "*)
         printf '%s\n' "${XDG_CACHE_HOME:-}" > "$T/edit-cache"
+        [ -n "${INTERRUPT:-}" ] && { kill -TERM "$PPID"; exit 1; }
         [ -d "${XDG_CACHE_HOME:-/nonexistent}" ] && echo yes > "$T/edit-cache-existed"
         sed -n 's/^set 802-1x.password //p' "$T/stdin.$n" > "$T/stored" ;;
     "-s -g 802-1x.password connection show "*)
-        [ -z "${BROKEN_STORE:-}" ] && cat "$T/stored" 2>/dev/null ;;
+        [ -z "${BROKEN_STORE:-}" ] && sed 's/\\/\\\\/g; s/:/\\:/g' "$T/stored" 2>/dev/null ;;
+    "-s -t -f 802-1x.password connection show "*)
+        [ -z "${BROKEN_STORE:-}" ] && sed 's/^/802-1x.password:/' "$T/stored" 2>/dev/null ;;
+    "--version") echo "nmcli tool, version ${NM_VERSION:-1.46.0}" ;;
     "connection up "*) exit "${UP_RC:-0}" ;;
 esac
 exit 0
 EOF
     chmod +x "$T/bin/nmcli"
+    cat > "$T/bin/id" <<'EOF'
+#!/bin/bash
+case "$*" in
+    -u) echo "${FAKE_UID:-1000}" ;;
+    -un) echo alice ;;
+    *) exec /usr/bin/id "$@" ;;
+esac
+EOF
+    chmod +x "$T/bin/id"
+    cat > "$T/bin/stat" <<'EOF'
+#!/bin/bash
+if [ "$1 $2" = "-f -c" ] && [ "$3" = "%T" ]; then echo "${FAKE_FSTYPE:-ext2/ext3}"; exit 0; fi
+exec /usr/bin/stat "$@"
+EOF
+    chmod +x "$T/bin/stat"
 }
 teardown() { rm -rf "$T"; }
 
@@ -68,7 +87,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     a="$(add_call)"
     for want in "type wifi" "con-name LabWiFi" "ssid LabWiFi" "wifi-sec.key-mgmt wpa-eap" "wifi-sec.pmf optional" \
         "802-1x.eap ttls" "802-1x.phase2-auth pap" "802-1x.identity alice" "802-1x.anonymous-identity anonymous" \
-        "802-1x.ca-cert $(ca_path)" "802-1x.domain-suffix-match radius.wifi.lan" "802-1x.password-flags 1" \
+        "802-1x.ca-cert $(ca_path)" "802-1x.domain-match radius.wifi.lan" "802-1x.password-flags 1" \
         "connection.permissions user:$(id -un)"; do
         [[ "$a" == *"$want"* ]] || { echo "少了:$want"; echo "$a"; false; }
     done
@@ -107,6 +126,62 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     grep -qx 'connection delete uuid-new' "$T/calls"
     ! grep -q '^connection up' "$T/calls"
     [[ "$output" != *pw-secret* ]]
+}
+
+@test "密碼有冒號和反斜線時照樣存好、讀回比對成功" {
+    pw='a:b\c:\\d'
+    run bash "$S" --user alice <<< "$pw"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(cat "$T/stored")" = "$pw" ]
+    ! grep -q '^connection delete' "$T/calls"
+    grep -qx 'connection up LabWiFi' "$T/calls"
+}
+
+@test "NetworkManager 1.24 以上用 domain-match,較舊的用 domain-suffix-match" {
+    for row in "1.22.10 domain-suffix-match domain-match" "1.23.90 domain-suffix-match domain-match" \
+        "1.24.0 domain-match domain-suffix-match" "1.54.3 domain-match domain-suffix-match" "2.0.0 domain-match domain-suffix-match"; do
+        read -r ver want not <<< "$row"
+        rm -f "$T/calls" "$T/added"
+        NM_VERSION="$ver" run bash "$S" --user alice --no-connect <<< 'pw'
+        [ "$status" -eq 0 ] || { echo "$ver: $output"; false; }
+        a="$(add_call)"
+        [[ "$a" == *" 802-1x.$want radius.wifi.lan"* ]] || { echo "$ver 少了 $want"; echo "$a"; false; }
+        [[ "$a" != *" 802-1x.$not "* ]] || { echo "$ver 多了 $not"; echo "$a"; false; }
+    done
+}
+
+@test "看不懂 nmcli 版本時停止" {
+    NM_VERSION=garbage run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    ! grep -q '^connection add' "$T/calls"
+}
+
+@test "用 root 執行時停止" {
+    FAKE_UID=0 run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *root* ]]
+    ! grep -q '^connection add' "$T/calls"
+    FAKE_UID=0 run bash "$S" --remove
+    [ "$status" -ne 0 ]
+}
+
+@test "家目錄在網路磁碟時停止，不建立連線" {
+    for fs in nfs nfs4 cifs smb2; do
+        rm -f "$T/calls"
+        FAKE_FSTYPE="$fs" run bash "$S" --user alice <<< 'pw'
+        [ "$status" -ne 0 ] || { echo "沒擋:$fs"; false; }
+        [[ "$output" == */etc* ]]
+        ! grep -q '^connection add' "$T/calls"
+        [ ! -e "$(ca_path)" ]
+    done
+}
+
+@test "存密碼時被中斷，指令紀錄的暫存目錄也會刪掉" {
+    INTERRUPT=1 run bash "$S" --user alice <<< 'pw-secret'
+    [ "$status" -ne 0 ]
+    c="$(cat "$T/edit-cache")"
+    [ -n "$c" ]
+    [ ! -e "$c" ]
 }
 
 @test "密碼前後有空白時停止(nmcli 會把空白去掉)" {

@@ -73,20 +73,28 @@ Describe 'wifi-setup-windows.ps1' {
         $x | Should -Not -Match 'UserName|Password|keyMaterial'
     }
 
-    It 'Windows 11 以上而且網卡支援 WPA3-Enterprise 時選 WPA3ENT' {
-        Select-LabAuthentication -Build 22621 -DriverText 'WPA2-Enterprise CCMP WPA3-Enterprise CCMP' | Should -Be 'WPA3ENT'
+    It '網卡支援 WPA3-Enterprise 時選 WPA3ENT' {
+        Select-LabAuthentication -DriverText 'WPA2-Enterprise CCMP WPA3-Enterprise CCMP' | Should -Be 'WPA3ENT'
     }
 
     It '網卡不支援 WPA3-Enterprise 時選 WPA2' {
-        Select-LabAuthentication -Build 22621 -DriverText 'WPA2-Enterprise CCMP WPA3-Personal CCMP' | Should -Be 'WPA2'
+        Select-LabAuthentication -DriverText 'WPA2-Enterprise CCMP WPA3-Personal CCMP' | Should -Be 'WPA2'
     }
 
     It '只支援 WPA3-Enterprise 192 位元時選 WPA2' {
-        Select-LabAuthentication -Build 22621 -DriverText 'WPA2-Enterprise CCMP WPA3-Enterprise 192 Bits GCMP-256' | Should -Be 'WPA2'
+        Select-LabAuthentication -DriverText 'WPA2-Enterprise CCMP WPA3-Enterprise 192 Bits GCMP-256' | Should -Be 'WPA2'
     }
 
-    It 'Windows 10 選 WPA2' {
-        Select-LabAuthentication -Build 19045 -DriverText 'WPA3-Enterprise CCMP' | Should -Be 'WPA2'
+    It '中文 Windows 的 netsh 輸出也認得 WPA3-Enterprise' {
+        Select-LabAuthentication -DriverText "支援的驗證與加密:`n    WPA2-Enterprise       CCMP`n    WPA3-Enterprise       CCMP" | Should -Be 'WPA3ENT'
+    }
+
+    It '只支援 Windows 11:組建 <Build> 停止' -ForEach @(@{ Build = 19045 }, @{ Build = 17763 }) {
+        { Assert-LabWindows -Build $Build } | Should -Throw '*Windows 11*'
+    }
+
+    It 'Windows 11(組建 <Build>)可以執行' -ForEach @(@{ Build = 22000 }, @{ Build = 26100 }) {
+        { Assert-LabWindows -Build $Build } | Should -Not -Throw
     }
 }
 
