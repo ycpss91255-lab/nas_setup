@@ -74,6 +74,8 @@ R
 @test "syslog/remove-syslog.sh:檢查途中斷線不能當成沒裝過" {
     batch syslog/remove-syslog.sh lost ok
     [ "$status" -ne 0 ]
+    [[ "$output" == *"SSH 連線中斷"* ]]
+    [[ "$output" == *完成*u@a* ]]
 }
 
 @test "syslog/remove-syslog.sh:檢查指令出錯不能當成沒裝過" {

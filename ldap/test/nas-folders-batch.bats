@@ -74,6 +74,8 @@ R
 @test "ldap/remove-nas-folders.sh:檢查途中斷線不能當成沒裝過" {
     batch ldap/remove-nas-folders.sh lost ok
     [ "$status" -ne 0 ]
+    [[ "$output" == *"SSH 連線中斷"* ]]
+    [[ "$output" == *完成*u@a* ]]
 }
 
 @test "ldap/remove-nas-folders.sh:檢查指令出錯不能當成沒裝過" {
@@ -105,4 +107,10 @@ real_check() {
     mv "$S/conf" "$S/conf.off"
     run real_check; echo "$output"; [[ "$output" == *"RC=2"* ]]
     [ "$(sort -u "$S/how")" = sudo ]
+}
+
+@test "ldap/remove-nas-folders.sh:實際的檢查讀不到 fstab 時算無法確認" {
+    run real_check; echo "$output"
+    [[ "$output" == *"RC=1"* ]]
+    [[ "$output" == *"無法確認"* ]]
 }
