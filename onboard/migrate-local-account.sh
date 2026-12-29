@@ -23,8 +23,8 @@ usage() {
   2. LDAP 帳號沒有家目錄就建立(0750,內容來自 /etc/skel)
   3. 搬家目錄前後各做一份清單(每個檔案的 sha256、symlink 目標、檔案數、位元組),
      不一致就停下,不刪帳號,資料留在目的地
-  4. 一致才 chown 成 LDAP 帳號,鎖定本機帳號(鎖密碼、shell 改 /usr/sbin/nologin)
-  5. 有 --delete 時，顯示帳號與搬移結果，輸入舊帳號名稱確認後才 userdel(不加 -r)、
+  4. 一致才 chown 成 LDAP 帳號,鎖定本機帳號(鎖密碼、帳號到期、shell 改 /usr/sbin/nologin)
+  5. 有 --delete 時，顯示帳號與搬移結果，在終端機輸入舊帳號名稱確認後才 userdel(不加 -r)、
      刪同名群組、刪 subuid/subgid 的行;沒有確認就只鎖定，結束碼非零
   6. LDAP 帳號家目錄留一份 HANDOVER-from-<舊帳號>.md
 TXT
@@ -203,9 +203,16 @@ TXT
     chown -h "$NEW_UID:$NEW_GID" "$NOTE"
 }
 
-own_note() { [ -f "$NOTE" ] && [ ! -L "$NOTE" ] && [ "$(stat -c %u "$NOTE")" = "$NEW_UID" ]; }
-note_locked() { own_note || write_note "已鎖定(沒有刪除;要刪除請用 here --delete)"; }
+own_note() {
+    [ -f "$NOTE" ] && [ ! -L "$NOTE" ] && [ "$(stat -c %u "$NOTE")" = "$NEW_UID" ] || return 1
+    head -1 "$NOTE" | grep -qE "^# ${OLD//./\\.} 帳號交接\(.+\)$" && grep -qF "本機帳號 \`$OLD\`(uid " "$NOTE"
+}
+note_locked() { [ -e "$NOTE" ] && ! [ -L "$NOTE" ] && ! own_note && { echo "警告:$NOTE 已經存在，不是這支腳本寫的，沒有寫交接說明" >&2; return 0; }; own_note || write_note "已鎖定(沒有刪除;要刪除請用 here --delete)"; }
 note_deleted() {
+    if [ -e "$NOTE" ] && ! [ -L "$NOTE" ] && ! own_note; then
+        echo "警告:$NOTE 已經存在，不是這支腳本寫的，沒有補上刪除紀錄" >&2
+        return 0
+    fi
     if own_note; then
         printf '\n- %s:確認後刪除了本機帳號 `%s`。\n' "$(date +%F)" "$OLD" \
             | dd of="$NOTE" oflag=append,nofollow conv=notrunc status=none 2>/dev/null \
@@ -242,6 +249,10 @@ here() {
     load
     if [ "$DONE" -eq 1 ]; then
         [ -e "$DEST" ] || die "本機沒有帳號 $OLD"
+        if [ "$DELETE" -eq 0 ]; then
+            log "$OLD 已經處理過(資料在 $DEST);剩下的同名群組、subuid/subgid 要清請加 --delete"
+            return 0
+        fi
         [ "$DRY" -eq 1 ] || leftovers
         log "$OLD 已經處理過(資料在 $DEST)"
         return 0
@@ -255,7 +266,11 @@ here() {
         post="$(latest "migrate-$OLD-manifest-post.txt")"
         [ -n "$pre" ] && [ -n "$post" ] || die "$OLD 的家目錄已經不在,但找不到搬移時的清單,請手動確認 $DEST"
         cmp -s "$pre" "$post" || die "上次搬移前後的清單不一致($pre、$post),請手動確認 $DEST"
-        manifest "$DEST" | cmp -s "$pre" - || die "$DEST 和上次搬移前的清單不一致,請手動確認"
+        if ! manifest "$DEST" | cmp -s "$pre" -; then
+            locked || die "$DEST 和上次搬移前的清單不一致,請手動確認"
+            echo "注意:$DEST 和搬移時的清單不一致($OLD 已鎖定，可能是 $NEW 改過):"
+            manifest "$DEST" | diff "$pre" - | head -20 || true
+        fi
         [ "$DRY" -eq 0 ] || { echo "  (dry-run) 接著 chown、鎖定帳號$([ "$DELETE" -eq 0 ] || echo "、確認後 userdel、清理")"; return 0; }
         log "家目錄已經搬到 $DEST,內容和上次的清單一致,接著做"
         BACKUP="$(dirname "$pre")"
@@ -291,9 +306,14 @@ here() {
     finish
 }
 
+locked() {
+    [ "$(awk -F: -v u="$OLD" '$1 == u {print $7; exit}' /etc/passwd)" = /usr/sbin/nologin ] \
+        && [ "$(awk -F: -v u="$OLD" '$1 == u {print $8; exit}' /etc/shadow)" = 1 ]
+}
+
 lock_account() {
-    log "鎖定本機帳號 $OLD(鎖密碼、shell 改 /usr/sbin/nologin)"
-    usermod -L -s /usr/sbin/nologin "$OLD"
+    log "鎖定本機帳號 $OLD(鎖密碼、帳號設為到期、shell 改 /usr/sbin/nologin)"
+    usermod -L -e 1 -s /usr/sbin/nologin "$OLD"
 }
 
 confirm_delete() {
@@ -306,8 +326,12 @@ confirm_delete() {
     echo "清單      :$PRE"
     echo "=================================="
     local ans=""
+    if [ ! -t 0 ]; then
+        echo "要在終端機上執行，並親自輸入帳號名稱確認(不接受管線或檔案輸入)" >&2
+        return 1
+    fi
     printf '輸入帳號名稱 %s 確認刪除:' "$OLD"
-    IFS= read -r ans || true
+    IFS= read -r ans || ans=""
     echo
     [ "$ans" = "$OLD" ]
 }

@@ -221,6 +221,7 @@ untouched() {
     s here --local old-admin --ldap alice < /dev/null
     userdel old-admin
     groupadd -g 1500 old-admin 2>/dev/null || true
+    grep -q '^old-admin:' /etc/subuid || echo 'old-admin:300000:65536' >> /etc/subuid
     run s here --local old-admin --ldap alice < /dev/null
     echo "$output"
     [ "$status" -eq 0 ]
