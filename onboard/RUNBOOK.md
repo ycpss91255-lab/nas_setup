@@ -17,8 +17,7 @@
 - [2. IP 與名稱](#2-ip-與名稱)
 - [3. 第一次連線與網路檢查](#3-第一次連線與網路檢查)
 - [4. 執行 onboard.sh](#4-執行-onboardsh)
-  - [PR 都合併後:一次做完](#pr-都合併後一次做完)
-  - [現在(main):分段做](#現在main分段做)
+  - [一次做完](#一次做完)
 - [5. NAS 的 NFS 允許名單](#5-nas-的-nfs-允許名單)
 - [6. docker、syslog、Zabbix](#6-dockersyslogzabbix)
 - [7. 驗證](#7-驗證)
@@ -62,7 +61,7 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 - 每一步都可以重複執行。照最後印出的指令(`--from <步驟>`)接著做,前面的不會再做。只有一台時,onboard 自己的訊息說從哪一步接著做,那個步驟名稱也可以直接給 `--from`;好幾台一起做時照印出的指令,否則還沒做的主機會跳過前面的步驟。`--from` 在 `admin` 之後時不會再用 `--login` 的帳號登入。
 - 結束碼 `2`:步驟都做完,但驗證有 NG。只有「可以用密碼 SSH 登入的本機帳號」(安裝時建立的帳號)時是預期的,照[第 8 步](#8-移除舊的本機帳號)處理後,用印出的 `--from verify` 指令再驗證。
-- 結束碼 `3`:主機還沒有 docker(onboard 不裝 docker)。停在第一個需要 docker 的步驟前:預設是 `rootless`;跳過 `rootless` 或 `CLASS_<類別>_ROOTLESS=no` 時是 `monitor`。照[第 6 步](#6-dockersyslogzabbix)裝好 docker 後,照印出的 `--from` 指令接著做。
+- 結束碼 `3`:主機還沒有 Docker(例如跳過了 `engine`)。停在第一個需要 docker 的步驟前:預設是 `rootless`;跳過 `rootless` 或 `CLASS_<類別>_ROOTLESS=no` 時是 `monitor`。照[第 6 步](#docker)執行 `sudo bash onboard/docker-engine.sh here` 裝好 Docker 後,照印出的 `--from` 指令接著做。
 - 「NAS 的租約找不到 … 現在的 IP」或「… 上看不到 … 的 MAC」:主機沒開機、沒接網路,或網路設定是固定 IP(要先改成 DHCP,見第 3 步)。知道它現在的 IP 時加 `--current-ip <名稱>=<IP>`。
 - 「沒有換到保留的 IP」:在主控台看 `ip -4 addr` 與 `/var/log/onboard/` 的記錄,修好後照印出的 `--from` 指令接著做。systemd-networkd 的網卡會先放掉原本的 IP 再重新要,DHCP 沒回應時主機可能沒有 IPv4,SSH 連不上,只能從主控台處理。
 
@@ -74,8 +73,6 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 | PR | 影響哪一步 | 合併前怎麼做 |
 |---|---|---|
-| #242 | 第 6 步。rootless docker(`install-rootless-docker.sh`、`onboard.sh` 的 `rootless` 步驟;含 `jump` 類別的 rootless 設定) | 設定檔的類別先跳過 `docker`,再把 PR 分支的腳本帶到新機器上執行(見第 6 步) |
-| #267(疊在 #242 上) | 第 6 步。docker-ce 官方套件(`docker-engine.sh`、`engine` 步驟) | 同上 |
 | #245 | 第 3、7、8 步。`migrate-local-account.sh`、`cleanup-orphans.sh` | 照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 手動做 |
 | #80 | 第 2 步的 DNS 說明(`dns/README.md`) | 照本手冊第 2 步 |
 
@@ -89,7 +86,6 @@ git worktree add ../pr-<N> pr-<N>
 之後到 `../pr-<N>` 裡執行那個 PR 的腳本。用完 `git worktree remove ../pr-<N>`。
 
 - `onboard/onboard.conf` 不進 git,新的 worktree 裡沒有這個檔。在 worktree 裡執行時，`--config` 給原本那份設定檔的**絕對路徑**。
-- 不同分支的設定檔格式可能不同(例如 #267 的 `CLASS_<類別>_DOCKER` 不接受 `install`),要用的時候對照那個分支的 `onboard.conf.example`,另外複製一份來改。
 
 ## 1. 事前準備
 
@@ -123,12 +119,7 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 
 `CLASS_<類別>_GPU=yes` 的類別(範例裡是 `gpu`、`jetson`)會裝 GPU exporter,要先準備好:`gpu` 要先裝好 NVIDIA 驅動(`nvidia-smi` 能用);`jetson` 要先裝好 jetson-stats,`jtop` 服務在執行。還沒準備好就先加 `--skip gpu-exporter`,之後再補做(見 [`../monitor/README.md`「GPU」](../monitor/README.md#gpu))。
 
-合併前要注意(#242):
-
-- main 的 `CLASS_<類別>_DOCKER` 預設是 `install`,會讓所有可登入的 LDAP 帳號直接用 rootful docker,等於有這台的 root 權限。
-- 現在的標準是 rootless,所以這個類別的 `CLASS_<類別>_SKIP` 要加上 `docker`(例如 `CLASS_cluster_SKIP=docker`),docker 在第 6 步另外裝。
-- `CLASS_<類別>_SKIP` 原本有值時保留原本的值，用逗號加在後面，不要整個換掉。
-- `jump` 類別在範例裡是 `CLASS_jump_DOCKER=remove`(拿掉 LDAP 帳號的 docker 權限),不用跳過 `docker`。
+各類別預設都用 rootless Docker。沿用舊設定檔時，從 `CLASS_<類別>_SKIP` 移除 `docker`，保留其他要跳過的步驟。若有 `CLASS_<類別>_DOCKER=install`，刪掉這行或改成 `remove`。
 
 跳板機(`jump` 類別)要注意：一般使用者也能登入，關閉 SSH 轉送要另外跑 `jump/split-routing.sh here` 和 `confirm`(`split-routing.conf` 的 `ADMIN_USER` 要填，和 onboard 相同),onboard 不會做。跑過 `here` 之後重跑 onboard 要加 `--skip admin`,下面第 6 步「重跑一次 `admin`」在跳板機上也一樣要接著跑 `here` 和 `confirm`。順序和確認方式見 [README.md「機器類別」](README.md#機器類別)。
 
@@ -217,7 +208,7 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 
    - `uid` 步驟會把 uid 和 NAS 撞號的本機帳號改號：先結束那個帳號所有的登入與程式(TERM,再 KILL),再改檔案擁有者。機器已經有人在用時，先通知本人存檔、停掉工作，並照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 檢查排程、linger、容器，備份後再執行。
    - 有和 LDAP 帳號同名的本機帳號時，`ldap` 步驟會停下(同名的本機帳號會蓋掉 LDAP 帳號)。
-     - 同一個人，要併入 LDAP:第 4 步的 `onboard.sh` 加 `--merge-to-ldap <帳號>`(分段做時，加在含 `uid`、`ldap` 的第一段)。有這個參數時 `onboard.sh` 會先做 `ldap` 再做 `uid`,所以新機器第一次執行就能併入。管理帳號不能放進名單。做完用 `id <帳號>` 確認是 LDAP 的 uid。
+     - 同一個人，要併入 LDAP:第 4 步的 `onboard.sh` 加 `--merge-to-ldap <帳號>`。有這個參數時 `onboard.sh` 會先做 `ldap` 再做 `uid`,所以新機器第一次執行就能併入。管理帳號不能放進名單。做完用 `id <帳號>` 確認是 LDAP 的 uid。
      - 不同人：先改名其中一邊。
    - 名稱不同的舊帳號留到第 8 步處理。
 
@@ -226,12 +217,12 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 `onboard.sh` 在管理用電腦執行，透過 SSH 依序做這些步驟(各步驟做什麼見 [README.md「步驟與腳本」](README.md#步驟與腳本)):
 
 ```text
-hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify
+hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify
 ```
 
 - `ldapca` 只在設定檔有 `LDAP_CA` 時做(見 [README.md「設定檔」](README.md#設定檔))。
 - 有 `--merge-to-ldap` 時 `ldap` 在 `uid` 前面。
-- #242、#267 合併後，`docker` 前面多 `engine`、`rootless` 兩步。
+- `engine` 安裝 Docker，`rootless` 設定好之後，`docker` 才移除 LDAP 帳號對 rootful socket 的存取權限(見[第 6 步](#docker))。
 
 先看會做什麼:
 
@@ -264,42 +255,16 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 
 某一步失敗時，看訊息修好，再用 `--from <那一步>` 接著做。每一步都可以重複執行，已經正確的部分不會再改。
 
-### PR 都合併後:一次做完
+### 一次做完
 
-#242、#267 合併後，類別不用再跳過 `docker`,設定檔填好 `NAS_NFS_ADMIN`,一個指令做完第 4~6 步的 NFS 允許名單、docker、syslog、監控:
+各類別都不用跳過 `docker`。設定檔填好 `NAS_NFS_ADMIN` 後，執行下列指令就能一次完成第 4~6 步的 NFS 允許名單、Docker、syslog 和監控程式安裝。
 
 ```bash
 bash onboard/onboard.sh --config onboard/onboard.conf \
      --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> --login <安裝時的帳號>
 ```
 
-安裝時建立的帳號還沒刪，結束碼會是 `2`(見下一節第 3 點)。之後照第 6 步的 syslog、Zabbix(GPU 機器的 rootless 另見 #265),再做第 7~9 步。
-
-### 現在(main):分段做
-
-docker 的 PR 還沒合併，分兩次執行，中間做第 6 步的 docker。設定檔填好 `NAS_NFS_ADMIN`,類別要跳過 `docker`(見[設定檔與類別](#設定檔與類別))。
-
-1. 第一次，做到 `folders`(NFS 允許名單會在 `folders` 之前自動加，見[第 5 步](#5-nas-的-nfs-允許名單)):
-
-   ```bash
-   bash onboard/onboard.sh --config onboard/onboard.conf \
-        --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> \
-        --login <安裝時的帳號> --until folders
-   ```
-
-   成功的樣子：最後沒有「錯誤:」;換成管理帳號後還能繼續做(代表管理帳號的 key 登入可以用)。同名的本機帳號要併入 LDAP 時，這一段加 `--merge-to-ldap <帳號>`(見[第 3 步](#3-第一次連線與網路檢查))。
-
-2. 做[第 6 步](#6-dockersyslogzabbix)的 docker(docker-ce 與 rootless)。`monitor` 的 node-exporter 是 docker 容器，所以 docker 要在第二次之前裝好。
-3. 第二次，從 `syslog` 做到最後(不用再給 `--login`):
-
-   ```bash
-   bash onboard/onboard.sh --config onboard/onboard.conf \
-        --host <IP 或 ssh 設定名稱> --class <類別> --name <主機名稱> --from syslog
-   ```
-
-   這次做 `syslog`、`monitor`、`gpu-exporter`(只有 `CLASS_<類別>_GPU=yes` 的類別)、`verify`。
-
-   安裝時建立的帳號還沒刪，`verify` 會把它列為 `NG`,最後印「步驟都完成了，但驗證有問題」,結束碼 `2`。只有這一項時是預期的，接著做第 6 步的 syslog、Zabbix,再做第 7~9 步。
+如果 `verify` 只把安裝時建立、還能用密碼登入的本機帳號列為 `NG`，結束碼 `2` 是預期的。接著照[第 6 步](#6-dockersyslogzabbix)確認管理帳號的 Docker 權限、檢查 syslog 並設定 Zabbix，再做第 7~9 步。
 
 ## 5. NAS 的 NFS 允許名單
 
@@ -309,7 +274,7 @@ docker 的 PR 還沒合併，分兩次執行，中間做第 6 步的 docker。�
 
 - 會問 NAS 管理員的密碼(或用 `--nas-pw-file <檔案>`,權限 600);帳號有開兩步驟驗證時再問「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字。驗證碼會過期，問到時再看 App;每次重跑都會再問。
 - SSH 連到的 IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6)。
-- 這一步在換成管理帳號的那一段**一開始**就做，那時 `tailscale`~`ldap` 都還沒在新機器上執行。所以第一次執行停在這裡時，修好後用 `--from tailscale --until folders` 重跑(不用 `--login`);不要照錯誤訊息用 `--from folders`,那樣會漏做 `ldap` 等步驟。
+- 這一步在換成管理帳號的那一段**一開始**就做，那時 `tailscale`~`ldap` 都還沒在新機器上執行。所以第一次執行停在這裡時，修好後用 `--from tailscale` 重跑(不用 `--login`);不要照錯誤訊息用 `--from folders`,那樣會漏做 `ldap` 等步驟。
 - 沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。
 - `NAS_NFS_ADMIN` 要是一個啟用中的 NAS 管理員帳號。
 
@@ -333,32 +298,28 @@ bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <N
 
 ## 6. docker、syslog、Zabbix
 
-### docker(#267、#242)
+### docker
 
-標準是 docker 用官方的 docker-ce,一般 LDAP 帳號用自己的 rootless docker,碰不到 rootful 的 docker socket。
+`onboard.sh` 依序執行 `engine`、`rootless`、`docker`，先從 Docker 官方 apt 來源安裝 docker-ce，再讓 LDAP 帳號各自使用 rootless Docker，最後移除 rootful Docker socket 上的 LDAP 群組 ACL。
 
-- **合併後**:`onboard.sh` 的 `engine`、`rootless`、`docker` 三步會做。
-- **合併前**:#267(包含 #242)的分支比 main 舊，它的 `onboard.sh` 遠端執行會停在「無法登入」,所以把它的腳本帶到新機器上直接執行。在 #267 的 worktree(見[還沒合併的 PR](#還沒合併的-pr))裡:
-
-  ```bash
-  tar -cf - onboard ldap | ssh <管理帳號>@<主機名稱> 'rm -rf ~/onboard-pr267 && mkdir ~/onboard-pr267 && tar -xf - -C ~/onboard-pr267'
-  ssh -t <管理帳號>@<主機名稱> 'cd ~/onboard-pr267 && sudo bash onboard/docker-engine.sh here && sudo bash ldap/install-rootless-docker.sh here && sudo bash ldap/install-docker-access.sh remove --yes'
-  ```
-
-  - 三個指令就是 #267 的 `engine`、`rootless`、`docker` 三步。每一個都可以重複執行。
-  - 新機器要連得到 Docker 官方的 apt 來源(`docker-engine.sh` 要下載金鑰與套件)。那個分支 `ldap/README.md` 裡用 `--stage` 準備檔案的做法，只補 rootless 要的套件，不能代替 docker-ce 本身的安裝。
-  - `jump` 類別:是否裝 rootless 照 #242 分支 `onboard.conf.example` 的 `CLASS_jump_ROOTLESS`;不裝時跳過第二個指令。
-  - GPU 機器的 rootless 要另外設定(#265)。
-
-成功的樣子(同一個暫存目錄，確認完刪掉):
+要單獨執行這三步時，在新機器的 repo 根目錄依序執行。每一步都可以重跑。
 
 ```bash
-ssh -t <管理帳號>@<主機名稱> 'cd ~/onboard-pr267 && sudo bash onboard/docker-engine.sh check && sudo bash ldap/install-rootless-docker.sh check'
-ssh <管理帳號>@<主機名稱> 'rm -rf ~/onboard-pr267'
+sudo bash onboard/docker-engine.sh here
+sudo bash ldap/install-rootless-docker.sh here
+sudo bash ldap/install-docker-access.sh remove --yes
 ```
 
-- 兩個 `check` 都沒有 NG。
-- 某個 LDAP 帳號能不能用自己的 rootless docker,要等那個帳號登入過一次才能檢查(登入時才配 subuid/subgid),放在第 7 步最後。
+用以下指令檢查，兩項都應該沒有 `NG`。
+
+```bash
+sudo bash onboard/docker-engine.sh check
+sudo bash ldap/install-rootless-docker.sh check
+```
+
+- 如果類別設定為 `CLASS_<類別>_ROOTLESS=no`，第二個安裝指令改用 `sudo bash ldap/install-rootless-docker.sh remove`，略過 rootless 的檢查。
+- LDAP 帳號第一次登入時才會分配 subuid/subgid，登入後再照[第 7 步](#7-驗證)檢查個別帳號。GPU 機器的 rootless 另見 #265。
+- `here` 不會升級已安裝的套件。日後要統一版本時，執行 `sudo bash onboard/docker-engine.sh upgrade`。升級可能會重啟 Docker，詳見 [README.md「升級 Docker」](README.md#升級-docker-engine)。
 - 標準：管理帳號在本機 docker 群組(它本來就有 sudo,docker 群組沒有多給權限)。`admin` 步驟只在 docker 群組已經存在時才把管理帳號加進去，所以 docker 裝好後，用 `--from admin --until admin` 重跑一次 `admin`,再用 `id <管理帳號>` 確認有 docker 群組。已經跑過 `jump/split-routing.sh here` 的跳板機，這一步會打開 SSH 轉送後停下，要立刻再跑 `here` 和 `confirm`(見 [README.md「機器類別」](README.md#機器類別))。
 
 ### syslog
@@ -389,7 +350,6 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 
 - 結束碼:`0` = 全部通過;`2` = 步驟都做完，但有 `NG`;其他 = 某一步失敗。
 - 結束碼是 `2` 時，逐項看每一個 `NG`。舊的本機帳號還能用密碼登入時，安全檢查會列出它們，這是預期的，做完第 8 步再驗證一次;其他的 `NG` 都要先處理。
-- 類別跳過 `docker` 時，`verify` 不檢查 docker,docker 以第 6 步的 `check` 為準。
 - 再從管理用電腦把這台和其他機器一起比對(只讀，不改機器;見 [README.md「多台主機一致性稽核」](README.md#多台主機一致性稽核)):
 
   ```bash
@@ -401,7 +361,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
   - 結束碼 `0` = 沒有偏差,`2` = 有偏差,`3` = 有主機連不上。
   - 常見的偏差:sudoers 裡 Ubuntu 預設、指向不存在群組的 `%admin`(用 #245 的 `cleanup-orphans.sh` 清);管理帳號的 `authorized_keys` 和其他台不同(正本是管理用電腦上設定檔 `ADMIN_PUBKEY` 指的那把公鑰，`admin` 步驟只會加 key、不會拿掉多的 key,所以多出來的 key 先備份 `authorized_keys` 再手動刪掉;`admin-key.sh rotate` 只換掉手上有私鑰的舊 key,清不掉多餘的公鑰);管理帳號不在 docker 群組(見第 6 步)。
 
-- 最後用一個可以登入這台的 LDAP 帳號實際登入:家目錄有 NAS 資料夾的連結，可以讀寫個人資料夾;能用 docker 的類別，`docker run --rm hello-world` 不用 sudo(要有映像檔)。登入後再用 #267 的 `install-rootless-docker.sh check --user <LDAP 帳號>`(帶到新機器的方式同第 6 步)確認這個帳號碰不到 rootful socket、自己的 daemon 有回應。
+- 最後用一個可以登入這台的 LDAP 帳號實際登入:家目錄有 NAS 資料夾的連結，可以讀寫個人資料夾;能用 docker 的類別，`docker run --rm hello-world` 不用 sudo(要有映像檔)。啟用 rootless Docker 的類別，在該帳號登入後，由管理帳號在新機器上執行 `sudo bash ldap/install-rootless-docker.sh check --user <LDAP 帳號>`，確認該帳號碰不到 rootful socket、自己的 daemon 有回應。
 
 ## 8. 移除舊的本機帳號
 
@@ -421,7 +381,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | 和 LDAP 帳號不同名 | 用 #245 的 `onboard/migrate-local-account.sh`(見下面);合併前也可以照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 手動做 |
 | 安裝時建立、沒有資料的帳號 | 確認家目錄沒有要留的東西後，在新機器上 `sudo userdel -r <帳號>` |
 
-`migrate-local-account.sh`、`cleanup-orphans.sh` 沒有遠端模式，要在新機器上執行。用第 6 步的方式把 #245 worktree 的 `onboard` 資料夾帶到新機器的暫存目錄，在那裡執行:
+`migrate-local-account.sh`、`cleanup-orphans.sh` 沒有遠端模式，要在新機器上執行。照[還沒合併的 PR](#還沒合併的-pr)取得 #245 的 worktree，再把其中的 `onboard` 資料夾帶到新機器的暫存目錄，在那裡執行:
 
 ```bash
 sudo bash onboard/migrate-local-account.sh check --local <舊帳號> --ldap <LDAP 帳號>
