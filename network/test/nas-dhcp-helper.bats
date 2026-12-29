@@ -44,39 +44,7 @@ mkfake() {
 printf '%s\n' "$*" >> "$T/log/qs"
 [ -f "$T/qs-fail" ] && exit 3
 [ -f "$T/qs-noop" ] && exit 0
-exec python3 - "$@" <<'PY'
-import json, os, re, sys
-a = sys.argv[1:]
-act = a[a.index("-A") + 1]
-n = a[a.index("--device_name") + 1]
-ip = a[a.index("--reserved_ip") + 1]
-mac = a[a.index("--reserved_mac") + 1]
-T = os.environ["T"]
-p = T + "/nas/nm_dhcpd.conf"
-lines = open(p).read().split("\n")
-sec = None
-for i, l in enumerate(lines):
-    if l.startswith("["):
-        sec = l
-    if sec == "[interface0]" and l.startswith("reserved_ip"):
-        v = l.split("=", 1)[1].strip()
-        r = json.loads(v) if v else []
-        if act == "add_reserved_ip":
-            r.append({"Device_name": n, "IP_address": ip, "MAC_address": mac, "ifname": "eth0"})
-        else:
-            r = [x for x in r if not (x["Device_name"] == n and x["MAC_address"] == mac and x["IP_address"] == ip)]
-        lines[i] = "reserved_ip = " + json.dumps(r, separators=(",", ":"))
-        out = ["subnet 192.0.2.0 netmask 255.255.255.0{", 'interface "eth0";', "range 192.0.2.150 192.0.2.249;"]
-        for x in r:
-            out += ["host %s {" % x["IP_address"], '#dev_name "%s";' % x["Device_name"], "hardware ethernet %s;" % x["MAC_address"], "fixed-address %s;" % x["IP_address"], "}"]
-        out.append("}")
-open(p, "w").write("\n".join(lines))
-open(T + "/nas/dhcpd_eth0.conf", "w").write("\n".join(out) + "\n")
-os.chmod(p, 0o666)
-os.chmod(T + "/nas/dhcpd_eth0.conf", 0o666)
-pid = int(open(T + "/nas/eth0.pid").read())
-open(T + "/nas/eth0.pid", "w").write("%d\n" % (pid + 1))
-PY
+exec python3 /repo/network/test/fake-qs-util.py "$@"
 EOF
     cat > "$T/bin/fake-dhcpd" <<'EOF'
 #!/bin/bash
