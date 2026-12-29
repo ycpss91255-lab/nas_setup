@@ -10,7 +10,7 @@
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
 > - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
-給使用者的連線步驟:[CONNECT.md](CONNECT.md)。
+給使用者的連線步驟:[guide/連線說明.md](guide/連線說明.md)(各系統一份，放在 `guide/<系統>/`)。
 
 ```
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
@@ -28,7 +28,11 @@
 - [4. 手機/電腦連線](#4-手機電腦連線)
   - [Apple 描述檔](#apple-描述檔)
   - [各系統實測狀態](#各系統實測狀態)
-- [5. 停用 MAC 白名單](#5-停用-mac-白名單)
+- [5. MAC 白名單](#5-mac-白名單)
+  - [手機要關掉隨機 MAC](#手機要關掉隨機-mac)
+  - [管理白名單](#管理白名單)
+  - [第一次從 Notion 匯入(只用一次)](#第一次從-notion-匯入只用一次)
+  - [同步到 Notion](#同步到-notion)
 - [日常管理](#日常管理)
   - [看登入紀錄](#看登入紀錄)
 - [實測結果](#實測結果)
@@ -98,7 +102,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.txt`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有一行 `mode enforce` 的 `wifi-macs.txt`,等第 4 步容器建立並正常啟動後，再用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 `127.0.0.1`,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
    - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
      1. NAS 匯入自建 CA 簽的憑證(含 `127.0.0.1`),重新啟動 LDAP 伺服器。
@@ -181,7 +185,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 ## 4. 手機/電腦連線
 
-各系統的步驟在 [CONNECT.md](CONNECT.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
+各系統的步驟在 [guide/](guide/連線說明.md)。使用者拿到的是填好 Wi-Fi 名稱的副本，和[用戶端一鍵設定檔](#用戶端一鍵設定檔)一起放在 NAS 共用資料夾和隨身碟。
 
 共同設定:
 
@@ -199,7 +203,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
   - 代價是憑證出錯時，紀錄只看得到 `anonymous`。改用裝置的 MAC 找人:紀錄同一行的 `cli` 後面就是 MAC。
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
-- 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 CONNECT.md,換 CA 時要一起改。
+- 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 `guide/` 的說明裡，換 CA 時要一起改。
 - Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
 
 ### Apple 描述檔
@@ -235,29 +239,116 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
-CONNECT.md 各系統步驟的參考:
+`guide/` 各系統步驟的參考:
 
 - Android:[安裝憑證、「不驗證」選項已移除](https://support.google.com/pixelphone/answer/2844832?hl=en)、[首次使用時信任](https://source.android.com/docs/core/connect/wifi-tofu)
 - Windows:[用 Settings 新增 802.1X 網路](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/configure-eap-profiles)、[EAP-TTLS 各選項說明](https://learn.microsoft.com/en-us/windows-server/networking/technologies/extensible-authentication-protocol/network-access)
 - Linux:[NetworkManager 802-1x 設定](https://networkmanager.dev/docs/api/latest/settings-802-1x.html)
 
-## 5. 停用 MAC 白名單
+## 5. MAC 白名單
 
-改用帳號登入後，不再需要 MAC 白名單:
+帳密正確**而且**裝置的 MAC 在白名單裡，才能連 Wi-Fi。只有帳密、或只有 MAC 都連不上：**密碼一定要輸入**,白名單不會取代帳密。
 
-- MAC 在無線訊號裡是公開的，可以複製，擋不了刻意冒用的人。
-- 手機預設用隨機 MAC,會擋到正常使用者。
-- 名單要在路由器另外維護。誰能連，改由 LDAP 群組決定。
+- 白名單只決定「哪些裝置可以連」。名單上的裝置，用任何有效的 LDAP 帳號(在 Wi-Fi 群組)登入都可以;「使用者」欄只是紀錄這台是誰的，不限制登入的帳號。
+- 主檔在 NAS 的 `wifi-radius/wifi-macs.txt`,用 [`wifi-allow.sh`](#管理白名單) 改。Notion 設備總表是唯讀的鏡像，每次改完自動同步過去，不要在 Notion 改。
+- 檢查在 RADIUS 做，不在路由器：路由器的 MAC 篩選關著。
+- 不在白名單的裝置在第一個封包就被拒絕，不會去問 LDAP,也不算密碼錯誤次數。
+- 拒絕的紀錄送到 NAS Syslog,等級是 notice,不會寄信:
+  - 不在白名單:`Login rejected, device not in Wi-Fi allowlist: [anonymous] (client … cli MAC)`
+  - 容器紀錄是 `Login incorrect (device not in Wi-Fi allowlist)`。
+  - EAP 的拒絕不會把原因(`Reply-Message`)傳給裝置，裝置只會顯示連線失敗。
+- 白名單有兩種模式，寫在白名單檔的 `mode` 那一行:
+  - `enforce`(預設):不在名單就拒絕。
+  - `report`:照樣放行，只記一筆 `… (report only, allowed)` 的 notice。改名單前可以先切到 report 看會擋到誰。
+- MAC 可以被複製，所以白名單是多一道關卡，不能取代帳密。
 
-目前所有頻段(含訪客網路)都只用 Enterprise,白名單已關閉。
+### 手機要關掉隨機 MAC
 
-第二組訪客網路那組停用的 Personal 網路如果要重新打開，密碼要只有管理員知道：知道密碼的人就都能連。
+iPhone、Android、Windows 預設對每個 Wi-Fi 用隨機的 MAC,白名單認不得，會被拒絕。連這個 SSID 前先關掉:
+
+- **iPhone / iPad**:設定 → Wi-Fi → 這個網路旁的 ⓘ →「私密 Wi-Fi 位址」改成「關閉」。
+- **Android**:設定 → 網路和網際網路 → Wi-Fi → 這個網路的齒輪 →「隱私權」或「MAC 位址類型」改成「使用裝置 MAC」。
+- **Windows 11**:設定 → 網路和網際網路 → Wi-Fi → 這個網路的內容 →「隨機硬體位址」改成「關閉」。
+- **macOS 15 以後**:系統設定 → Wi-Fi → 這個網路的「詳細資訊」→「私密 Wi-Fi 位址」改成「關閉」。
+- 關掉後要加進白名單的 MAC 是裝置本身的 MAC(關閉後在同一個畫面看得到)。
+- 各系統的選單名稱依官方說明整理，尚未逐一實測，版本不同時位置可能不一樣。
+
+### 管理白名單
+
+在自己的電腦用 `wifi-allow.sh` 改(說明：`bash radius/wifi-allow.sh --help`)。SSH 用金鑰登入 NAS,不會問密碼。
+
+第一次使用先寫設定檔 `~/.config/nas_setup/wifi-allow.conf`(或用環境變數 `WIFI_ALLOW_CONF` 指定位置):
+
+```sh
+NAS=<NAS 的 ssh 名稱>
+DIR=/share/Container/wifi-radius
+NOTION_TOKEN_FILE=<Notion token 檔，權限 600>
+NOTION_DATA_SOURCE=<設備總表的 data source ID>
+```
+
+日常操作:
+
+```sh
+bash radius/wifi-allow.sh list
+bash radius/wifi-allow.sh add    aa:bb:cc:dd:ee:ff "小明 筆電" xiaoming
+bash radius/wifi-allow.sh add    aa:bb:cc:dd:ee:01 印表機 --category 個人裝置
+bash radius/wifi-allow.sh remove aa:bb:cc:dd:ee:ff
+bash radius/wifi-allow.sh mode   report
+bash radius/wifi-allow.sh sync-to-notion
+```
+
+- **新增裝置**:`add MAC 名稱 [使用者]`。名稱可以有空白(要加引號);使用者可以不給，只是紀錄。類別預設「個人裝置」,可用 `--category 網路孔`。同一個 MAC 再 `add` 一次就是修改(沒給使用者、類別時沿用原本的;使用者給 `-` 才清空)。
+- **移除裝置**:`remove MAC`。
+- 每次修改：從 NAS 讀名單 → 修改 → 把 NAS 上的舊檔備份到 `wifi-radius/backup/`(權限 600)→ 寫回 → 重新啟動容器，確認容器真的重新啟動、而且新的紀錄出現 `Ready to process requests`(沒有正常啟動就還原舊檔再啟動一次)→ 同步到 Notion。
+- 連不上 NAS 或讀不到名單時停止，不會寫出不完整的名單。讀取之後名單被別人改過、或別人正在修改時也停止，重跑一次即可。
+- 新名單傳到 NAS 後先核對內容，傳送中斷、內容不完整時不寫入。
+- 寫入後、確認重新啟動前中斷(例如斷線)時,NAS 上會留下「還沒確認套用」的標記;重跑同一個指令會再重新啟動一次，確認後才同步 Notion。
+- 同一時間只能有一個修改:NAS 上的 `wifi-radius/.wifi-macs.lock` 是修改中的鎖，結束時自動刪除。NAS 突然斷電等情況留下這個資料夾時，確定沒有人在改再手動刪除。
+- 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.txt` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入(`sync-to-notion` 也檢查 `wifi-radius` 和 `wifi-macs.txt`,不符合就不同步)。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
+- 限制：只檢查上面這幾層，不檢查更上層的共用資料夾(例如 `Container`)。上層共用資料夾的權限由 NAS 管理者負責，不要讓一般帳號能寫。
+- 未套用標記(`wifi-radius/.wifi-macs.pending`)只記備份檔名;內容不對、指向的備份不存在、是符號連結或權限不對時停止，確認後刪除標記再重跑。
+- 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。
+- 名單檔每行用 tab 分隔:`MAC 名稱 使用者 類別`(空的欄位寫 `-`,不能留空;連續 tab、開頭或結尾的 tab 會停止)。舊的空白分隔格式(`MAC 名稱 [使用者]`)也讀得懂，下次修改時會換成 tab 格式。
+- 只改本機的檔案、不連 NAS(測試用):加 `--file 檔案`。新建的檔案權限 600,已有的保留原本的權限。`sync-to-notion` 不能用 `--file`,一定從 NAS 的主檔同步。
+
+### 第一次從 Notion 匯入(只用一次)
+
+名單改成 NAS 為主檔之前，來源是 Notion。第一次部署時，要在第一次 `sync-to-notion` **之前**把 Notion 的名單整份匯入 NAS(匯入需要 integration 時，先做[同步到 Notion](#同步到-notion)的建立 integration 第 1–4 步):
+
+1. Notion 打開設備總表的「Wi-Fi 白名單」檢視 → 右上角 `⋯` → 匯出 →「Markdown & CSV」,勾「只匯出目前檢視」。
+2. `bash radius/wifi-allow.sh import-csv --csv <匯出的 CSV>`
+
+- 只收有 MAC、Ethernet/Wi-Fi 是 Wi-Fi(或空白)的列;CSV 有「Wi-Fi 白名單」欄時只收勾選的列(不小心匯出整張設備總表時，不會把已移出白名單的裝置加回來);匯入結果是 0 台時停止;CSV 有密碼類欄位時停止；會移除超過 3 台時要加 `--allow-removed`。
+- 舊的 `sync-from-csv` 已停用。匯出的 CSV 用完就刪，不要放進公開 repo。
+
+### 同步到 Notion
+
+Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀，檢視名稱標示「由 NAS 同步，請勿在此修改」)。檢視只顯示勾選了「Wi-Fi 白名單」欄的列。
+
+- 每次 `add`、`remove`、`mode` 之後自動同步，也可以手動跑 `sync-to-notion`。
+- 同一時間只有一個同步(NAS 上的 `wifi-radius/.wifi-notion.lock`,別人正在同步時最多等 2 分鐘);拿到同步鎖後，再等正在進行的修改完成(`.wifi-macs.lock`)才讀 NAS 的名單，有還沒確認套用的修改時不同步。所以不會用舊的、或之後被還原的名單蓋掉 Notion。
+- 會取消超過 3 列的「Wi-Fi 白名單」勾選，或 NAS 名單是空的但 Notion 有勾選時，列出那些裝置並停止;確定要取消就加 `--allow-removed`。
+- 要同步的名單筆數和 NAS 上的不一致(例如本機暫存空間不足)時停止，不寫 Notion。
+- 只寫名稱、類別、MAC、使用者、Ethernet/Wi-Fi 和「Wi-Fi 白名單」勾選欄，**不會寫密碼**。
+- 名單上的裝置：用 MAC 找到那一列就更新，找不到就新增一列(Wi-Fi、勾選)。名單上沒寫類別時不改 Notion 的類別。
+- 不在名單的列只取消「Wi-Fi 白名單」勾選，不刪除(設備總表也記錄其他資訊)。
+- Notion 裡同 MAC 有好幾列(不論有線或無線)、或同 MAC 的那一列是有線(Ethernet)網卡時，那台不同步，列出來並回傳失敗。
+- Notion 同步失敗時,NAS 上的修改仍然有效;照提示修好後跑 `sync-to-notion`。
+- 用 Notion API(`Notion-Version: 2025-09-03`)與 internal integration 的 token。token 檔權限要是 600,由程式讀檔，不放在命令列。
+
+建立 integration(只做一次):
+
+1. 到 Notion 的 Developer portal(<https://app.notion.com/developers/connections>)新增 internal connection,選這個工作區。
+2. 在 Configuration → Capabilities 勾「Read content」「Update content」「Insert content」,不用勾使用者資訊。
+3. 複製 token,存成權限 600 的檔案，路徑寫進設定檔的 `NOTION_TOKEN_FILE`。
+4. Notion 打開設備總表 → 右上角 `⋯` →「Add connections」→ 選剛建立的 connection。沒加的話 API 會回 404。
+5. **先做完[第一次從 Notion 匯入](#第一次從-notion-匯入只用一次)**,再跑一次 `bash radius/wifi-allow.sh sync-to-notion` 確認。NAS 名單還是空的時同步會停止(不會把 Notion 的勾選全部取消)。
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 
 ## 日常管理
 
-- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組。
+- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組，再把他的裝置加進 [MAC 白名單](#5-mac-白名單)。
 - **停用人**:移出 Wi-Fi 群組或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
 - **換路由器**:新的路由器要支援 WPA2/WPA3-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
@@ -377,8 +468,8 @@ CONNECT.md 各系統步驟的參考:
 
 主要的檢查可以重跑(需要 docker):
 
-- `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。
-- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發。
+- `radius/test/run.sh`:啟動真的 FreeRADIUS、OpenLDAP 和接收 syslog 的測試容器,放在不能連外的測試網路(由 docker 自動分配網段)。每次用不同的專案名稱，可以同時跑多份，結束後自動刪除。rootless docker、containerd 映像檔儲存也能跑:映像檔用 `docker save` 取出的設定 digest 比對 `images.lock` 的 Image ID,並檢查產生的私鑰屬於執行者、權限 600。
+- `test/run.sh radius/test/make-certs.bats`:憑證的產生與換發;rootless docker 時容器用 `0:0`(對應回執行者本人),一般 docker 用執行者的 uid:gid,連不到 docker 時停止。
 - `test/run.sh radius/test/start.bats`:`start.sh` 讀密碼檔、檢查 syslog 和連續失敗的設定。
 - `test/run.sh radius/test/files.bats`:設定檔、compose、腳本沒有註解;`make-certs.sh --help` 顯示用法。
 - `test/run.sh radius/test/compose.bats`:FreeRADIUS 版本不低於 3.2.11 且 compose、`make-certs.sh` 一致;compose 的連續失敗次數和分鐘數和 `start.sh` 預設一致，並經 `start.sh`、`mods/wifi_syslog` 交給 `wifi-log.sh` 使用(也用和預設不同的值驗一次)。只在測試容器裡跑;`/opt/wifi`、`/etc/freeradius`、`/run/wifi-radius` 已經存在時跳過，測試用的檔案都放在暫存目錄，結束只刪暫存目錄和自己建的連結。
@@ -389,7 +480,7 @@ CONNECT.md 各系統步驟的參考:
 ## 還原(不用了)
 
 1. 路由器：驗證方式改回 WPA2/WPA3-Personal,填回原本的 Wi-Fi 密碼。
-   - 白名單目前是關閉的，要不要重新打開一起決定。
+   - 路由器的 MAC 白名單目前是關閉的，要不要重新打開一起決定。RADIUS 的白名單在容器停掉後就不再檢查；名單檔在 NAS 的 `wifi-radius` 資料夾，第 3 步刪資料夾時一起刪掉。
 2. Container Station:停止並刪除 `wifi-radius` 應用程式。
 3. File Station:刪除 `Container/wifi-radius`。
 4. LDAP 的 Wi-Fi 群組可以留著，也可以刪掉。
@@ -423,7 +514,7 @@ git switch main && git pull
    | `SSID` | Wi-Fi 名稱 |
    | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
    | `CA_SHA256` | CA 的 SHA-256 指紋。執行 `openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,把 `=` 後面那段貼上(整行貼也可以) |
-   | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/CONNECT.md`,產生填好 Wi-Fi 名稱的 `連線說明.md` |
+   | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
    | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
    | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
    | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
@@ -438,8 +529,9 @@ git switch main && git pull
    bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
    ```
 
-   - 指紋不符、`CONNECT.md` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
-   - `CONNECT.md` 改版後，找不到要替換的段落、或還有 `YOUR_SSID` 之類沒填到的字樣，也會停止。這時要更新 `client/fill-guide.py`。
+   - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
+   - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
+   - `OUT` 裡有不屬於這次成品的檔案(例如舊的平放版、舊 SSID 的描述檔)時，什麼都不寫就停止，先把它們移走。
 
 3. 插上隨身碟，確認 NAS 連得到，然後發佈:
 
@@ -447,54 +539,65 @@ git switch main && git pull
    bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
    ```
 
-   - 先核對成品的 `SHA256SUMS`。目的地和備份位置的上一層全部存在、可以寫入，才開始複製。
-   - 每個目的地都會更新 `SHA256SUMS` 列的檔案和 `SHA256SUMS` 本身。
+   - 先核對成品的 `.SHA256SUMS`，再預檢所有目的地、備份位置的上一層和現有的備份及系統子資料夾。資料夾必須可寫入、可進入，只有備份位置的上一層可以是符號連結。全部通過才開始複製。
+   - 每個目的地都會更新 `.SHA256SUMS` 列的檔案和 `.SHA256SUMS` 本身。
      - 內容相同的檔案不動。
-     - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
+     - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`.SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
      - 同一天發佈好幾次時，已經有的備份不會被蓋掉，新的備份檔名後面加上時間。
-     - 不在 `SHA256SUMS` 裡的檔案不動。
+     - 最上層的舊版 `SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1` 若未列入新清單，會先備份再刪除。其他未列入清單的檔案保留。
+     - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。舊檔備份在備份資料夾裡同樣的相對位置(例如 `<位置>-<日期>/Linux/wifi-setup-linux.sh`)。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
-   - 換了 SSID 的話，舊的 `<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
+   - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
 
-- 換 CA、換 SSID、改了範本或 `CONNECT.md`,都要重新產生再發佈。
-- `連線說明.md` 是從目前這份 repo 的 `CONNECT.md` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
+- 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
+- 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
 - 不用設定檔也可以直接給參數:
   - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
   - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
 
-產生的檔案:
+產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
-| `wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
-| `wifi-setup-windows.cmd` + `.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
-| `<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
-| `wifi-ca.pem` | Android | 手動安裝用，見 CONNECT.md |
-| `連線說明.md` | 所有人 | `CONNECT.md` 填好 Wi-Fi 名稱的副本，和 `wifi-ca.pem` 放在同一個資料夾 |
-| `SHA256SUMS` | 管理員 | 發佈時用來核對;自己複製的話用 `sha256sum -c SHA256SUMS` 確認 |
+| `Windows/wifi-setup-windows.cmd` + `Windows/wifi-setup-windows.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
+| `Windows/wifi-ca.crt` | Windows 11 | CA(DER),圖形介面設定時點兩下匯入 |
+| `macOS與iPhone/<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
+| `Android/wifi-ca.pem` | Android | 手動安裝用 |
+| `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
+| `Linux/wifi-ca.pem` | Linux | 手動設定用 |
+| `連線說明.md`、`<系統>/連線說明-<系統>.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和選系統，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
+| `.SHA256SUMS` | 管理員(隱藏檔，使用者看不到) | 列出全部檔案(相對路徑)。發佈時用來核對;自己複製的話在最上層執行 `sha256sum -c .SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
-**Linux**
+**Linux**(在 `Linux` 資料夾裡執行)
 
 ```sh
 bash wifi-setup-linux.sh                  # 詢問帳號密碼，建立連線並連上
+bash wifi-setup-linux.sh --lang zh        # 顯示繁體中文
 bash wifi-setup-linux.sh --ifname wlan0   # 只用這張網卡
 bash wifi-setup-linux.sh --ask-every-time # 不存密碼
-bash wifi-setup-linux.sh --no-connect     # 只建立設定，不馬上連(之後在範圍內會自動連)
+bash wifi-setup-linux.sh --no-connect     # 只建立設定，不自動連線。要連線時拿掉 --no-connect 重跑
 bash wifi-setup-linux.sh --remove
 ```
 
 - 用自己的帳號執行，不要用 root 或 sudo(用 root 會停止)。
+- 預設顯示英文，指定 `--lang zh` 可切換成繁體中文。
+- 腳本只列出由 NetworkManager 管理的無線網卡。有多張時會顯示網卡名稱、永久 MAC 和狀態。請輸入已登記網卡的編號，或用 `--ifname` 直接指定。只有一張時會自動選用。連線會綁定選好的網卡。
+- 非互動執行時，腳本從 stdin 逐行讀取網卡編號（有多張可用網卡且未指定 `--ifname` 時）、帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
+- 若 `ethtool -P` 和 `ip link` 的 `permaddr` 都無法提供永久 MAC，只有在核心確認目前位址是永久位址時才會顯示該位址，否則顯示 `unknown`。
+- 腳本把 `802-11-wireless.cloned-mac-address` 設成 `permanent`，讓網卡用永久 MAC 連線。
+- 第一次連線成功後才開啟自動連線，避免 NetworkManager 在密碼存好前就嘗試連線。
+- 連線失敗時，腳本會中止連線、保留設定並維持自動連線關閉。接著依序提示檢查網卡 MAC 是否已登記或用了隨機 MAC、LDAP 帳號密碼是否正確、帳號是否在 Wi-Fi 群組、是否在訊號範圍內。修正後請重跑腳本。
 - 加密方式是 `wpa-eap`(WPA2 和 WPA3 Enterprise 都能用),PMF 設成 `optional`。
   - 2.4G 和 5G 用 WPA2 或 WPA3。
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
 - 伺服器名稱用 `802-1x.domain-match`(完全符合，伺服器憑證的 SAN 就是 `radius.wifi.lan`)。
   - NetworkManager 1.24 以前沒有這個欄位，腳本看 `nmcli --version`,舊版改用 `domain-suffix-match`。舊版也會接受 `radius.wifi.lan` 底下的子網域(例如 `x.radius.wifi.lan`),但這張 CA 只簽 `radius.wifi.lan`,實際上沒有差別。
-- CA 放在 `~/.cert/lab-wifi-ca.pem`,和 CONNECT.md 手動設定時放家目錄的位置(`~/.cert/`)一樣。
+- CA 放在 `~/.cert/lab-wifi-ca.pem`,和說明裡圖形介面設定放家目錄的位置(`~/.cert/`)一樣。
   - Fedora、RHEL 這類開著 SELinux 的系統,NetworkManager 只讀得到 `~/.cert` 裡的憑證。有 `restorecon` 時，腳本會重新標記這個資料夾。
   - 檔名和手動設定的 `wifi-ca.pem` 不同,`--remove` 只刪自己放的那個。
-  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照 CONNECT.md 手動設定，把 CA 放 `/etc/ssl/`。
+  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照說明的「用指令設定」,把 CA 放 `/etc/ssl/`。
 - 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
   - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
   - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
@@ -512,7 +615,7 @@ bash wifi-setup-linux.sh --remove
 
 **Windows**
 
-- 點兩下 `wifi-setup-windows.cmd`。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
+- 點兩下 `Windows` 資料夾裡的 `wifi-setup-windows.cmd`(旁邊的 `.ps1` 要在)。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
 - 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。按「否」時腳本會停止，不加入 Wi-Fi 設定。
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
@@ -525,16 +628,16 @@ bash wifi-setup-linux.sh --remove
   - 也可以自己指定，例如 `wifi-setup-windows.ps1 -Security WPA2`。
 - 移除:`wifi-setup-windows.cmd -Remove`。
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
-  - 也會從目前使用者刪掉這張 CA,包括照 CONNECT.md 用 `certutil` 手動匯入的。
+  - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
 - 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
 
 **iPhone、iPad、Mac**
 
-- 用 AirDrop、郵件或網頁打開 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
+- 用 AirDrop、郵件或網頁打開 `macOS與iPhone` 資料夾裡的 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
 - 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
 - 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。比 macOS 13 舊的 Mac 不保證能用。
 
-**Android**:沒辦法用腳本或描述檔設定，照 CONNECT.md 手動填。
+**Android**:沒辦法用腳本或描述檔設定，照說明手動填。
 
 測試只用測試用的 CA 和假的 SSID:
 
@@ -546,20 +649,22 @@ bash wifi-setup-linux.sh --remove
 
 | 檔案 | 用途 |
 |---|---|
-| `CONNECT.md` | 給使用者的連線步驟 |
+| `guide/` | 給使用者的連線步驟(最上層一份、各系統一份) |
 | `compose.yaml` | Container Station 用的容器設定。不含密碼 |
 | `images.lock` | 固定的映像檔版本(名稱、registry digest、Image ID),給 `tools/stage-image.sh`、`tools/check-images.sh` 用，不用上傳 |
 | `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |
 | `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
 | `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
-| `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
+| `conf/start.sh` | 容器啟動時檢查白名單 `wifi-macs.txt` 並轉成 FreeRADIUS 的格式(有不合法的行就停下，說明第幾行),把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
 | `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
-| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |
+| `conf/policy/wifi` | 檢查:MAC 在白名單、有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |
 | `conf/mods/wifi_syslog` | 每次登入結果呼叫 `wifi-log.sh`,不等結果，送不出去也不影響登入 |
 | `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
+| `conf/mods/wifi_macs` | MAC 白名單：外層用 MAC 查名單 |
+| `wifi-allow.sh` | 管理 MAC 白名單(主檔在 NAS):新增、移除、切換模式，寫回 NAS 並重新啟動容器，再同步到 Notion |
 | `conf/clients.conf` | 只接受路由器(`CLIENT_IP`),其他來源一律不回應 |
 | `client/build-kit.sh` | 產生用戶端一鍵設定檔(把 SSID 和 CA 填進範本) |
 | `client/templates/` | Linux、Windows 腳本範本 |

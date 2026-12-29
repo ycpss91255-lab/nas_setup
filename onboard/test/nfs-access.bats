@@ -6,8 +6,8 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh \
-             ldap/install-docker-access.sh syslog/install-syslog.sh ldap/nas-nfs-access.sh; do
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh \
+             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh ldap/nas-nfs-access.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $*" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
@@ -175,4 +175,12 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     echo "$output"
     [ "$status" -eq 0 ]
     no grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+}
+
+@test "onboard nfs:設定檔有 NAS_SSH 時傳給 nas-nfs-access 改根目錄 ACL 用" {
+    printf 'NAS_SSH=nas-admin\n' >> "$T/onboard.conf"
+    run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep '^ldap/nas-nfs-access.sh' "$T/log/steps" | grep -q -- '--ssh nas-admin'
 }

@@ -28,7 +28,7 @@
 
 ## 1. init:建立環境、新增節點
 
-### 1-A. NAS 第一次設定(整套只做一次，全部在 NAS 網頁)
+### 1-A. NAS 第一次設定(整套只做一次;除了查詢帳號，都在 NAS 網頁)
 
 1. **LDAP 伺服器**:控制台 → 應用服務 → LDAP 伺服器
    - 勾「啟動」,填「完整網域名稱」(例如 `example.com`)和 admin 密碼，然後套用。
@@ -37,8 +37,14 @@
 2. **群組**:LDAP 伺服器 → 群組，建立:
    - `lab-admins`:可登入節點，可 sudo
    - `lab-users`:可登入節點，不能 sudo
-3. **查詢帳號**:LDAP 伺服器 → 使用者，建立 `ldap-reader`。
-   - **不要加入任何群組**:它的密碼會存在每台節點上。
+3. **查詢帳號**:在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 建立 `ldap-reader`(會問 LDAP 管理員密碼和它的新密碼):
+
+   ```sh
+   bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-reader
+   ```
+
+   - **不要用 NAS 網頁「LDAP 伺服器 → 使用者 → 建立使用者」**:實測會讓 NAS 的 LDAP 伺服器被停用。
+   - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄(它的密碼會存在每台節點上)。
 4. **讓 LDAP 帳號能用 NAS 網頁**:控制台 → 權限 → 網域安全認證 → LDAP 驗證 → 本機 NAS 上的 LDAP 伺服器。
    - LDAP 驗證選項選「僅限本機使用者」(SMB 只給本機帳號)。
 5. **使用者家目錄**:控制台 → 權限 → 使用者 → 進階設定 → 使用者家目錄，啟用。
@@ -53,6 +59,7 @@
 10. **備份**(排程見[附錄](#備份)):
     - LDAP 伺服器 → 備份/還原
     - 系統 → 備份/還原
+    - HBS 3 → USB 加密備份工作與失敗通知(見 [backup/README](../backup/README.md#hbs3-備份工作))
 
 ### 1-B. 新增節點(每台做一次)
 
@@ -85,6 +92,8 @@
 | 4 | `../syslog/install-syslog.sh` | 同上 | 重要紀錄送到 NAS、時區 Asia/Taipei |
 | 5 | `../monitor/client/install-node-exporter.sh` | 同上 | 資源監控的 docker 容器 `nas-node-exporter` |
 | 6 | `install-docker-access.sh` | 同上 | 所有 LDAP 帳號(`Domain Users`)直接用 docker |
+
+`install-all.sh` 不改家目錄權限。做完後在節點上執行 `sudo bash install-home-perms.sh install --admin-group <sudo 群組>`(見 [README.md](README.md#install-home-perms);`onboard.sh` 的 `homes` 步驟會自動做)。
 
 ### 1-C. 已經在用的節點：本機帳號換成 LDAP 帳號
 
@@ -135,10 +144,11 @@ getent passwd <LDAP 帳號>   # 這台還沒裝 LDAP 的話，到已經裝好的
 sudo find /home/<舊帳號> | wc -l; sudo du -sb /home/<舊帳號>    # 搬之前，記下兩個數字
 
 # LDAP 帳號在這台還沒有家目錄就先建
-sudo install -d -o <LDAP uid> -g <LDAP gid> -m 0750 /home/<LDAP 帳號>
+sudo install -d -o <LDAP uid> -g <LDAP gid> -m 0700 /home/<LDAP 帳號>
 sudo cp -a /etc/skel/. /home/<LDAP 帳號>/
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>
-sudo chmod 0750 /home/<LDAP 帳號>          # cp -a 會把權限改成和 /etc/skel 一樣
+sudo chmod 0700 /home/<LDAP 帳號>          # cp -a 會把權限改成和 /etc/skel 一樣
+sudo /usr/local/sbin/nas-home-perms --all   # 已經裝了 install-home-perms 的機器：改成管理員群組、0750(還沒裝的，之後 install 時會改)
 
 sudo mv /home/<舊帳號> /home/<LDAP 帳號>/from-<舊帳號>
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>/from-<舊帳號>
@@ -216,7 +226,7 @@ bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> list
    ```
    - 先把帳號和它所在的群組匯出成 ldif(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊),再移出所有群組、刪除帳號。帳號不存在就跳過。
    - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。還會留下:
-     - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰沒有期限。見 [離線登入期限](README.md#離線登入期限)。
+     - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰也是 30 天，但從他上次在那台連得到 NAS 時用密碼或公鑰登入起算。見 [離線登入期限](README.md#離線登入期限)。
      - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
      - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
 2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
@@ -244,7 +254,7 @@ bash ../monitor/client/remove-node-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>   
 bash ../syslog/remove-syslog.sh --host <LOCAL_ADMIN>@<HOST_IP>                      # 停止送紀錄到 NAS
 bash ../desktop/remove-desktop-fixes.sh --host <LOCAL_ADMIN>@<HOST_IP>              # 桌面紀錄雜訊修正(有裝才要)
 bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>                           # ~/nas-home、~/nas-lab-share、~/nas-public-share
-bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>                             # LDAP 登入，最後做
+bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>                             # LDAP 登入(連同家目錄權限的 PAM 設定),最後做
 ```
 
 不再使用這台的話，再到其他地方拿掉它:
@@ -313,18 +323,18 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 
 | 備份 | 排程 | 位置 |
 |---|---|---|
-| LDAP 資料庫 | 每星期六 00:00,覆寫 `LDAP_Backup.exp` | NAS 本機的 `nas-backup/ldap/`,再加密複製到 USB(見 [backup/README](../backup/README.md)) |
-| NAS 系統設定 | 每星期六 01:00,檔名帶日期 | NAS 本機的 `nas-backup/nas-config/`,同樣再加密複製到 USB |
+| LDAP 資料庫 | 每星期六 00:00,覆寫 `LDAP_Backup.exp` | NAS 本機的 `nas-backup/ldap/`,每天 02:30 再由 HBS3 加密備份到 USB(見 [backup/README](../backup/README.md)) |
+| NAS 系統設定 | 每星期六 01:00,檔名帶日期 | NAS 本機的 `nas-backup/nas-config/`,同樣由 HBS3 加密備份到 USB |
 
 - 設定位置:LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原。
-- USB 要一直插著，拔掉的那幾天 USB 上不會有新的加密備份(NAS 本機那份照常)。
+- USB 要一直插著，拔掉的那幾天 HBS3 沒辦法備份(已設定工作失敗時寄通知;拔掉 USB 的情況還沒實測),NAS 本機那份照常。
 - 改 LDAP 備份設定時，**「目標資料夾」要從下拉選單重新點選一次**。只改頻率或時間就按套用的話，路徑可能被存成錯的,之後每次備份都會失敗。套用後到通知中心確認下一次備份是「Finished」。
-- NAS 壞掉時,從 USB 拿加密備份檔,要有另外保存的金鑰才能解開(步驟見 [backup/README 的「還原」](../backup/README.md#還原))。
+- NAS 壞掉時，在一般電腦上用 QuDedup Extract Tool 和另外保存的加密密碼還原 USB 上的備份(步驟見 [backup/README 的「用 QuDedup Extract Tool 還原」](../backup/README.md#用-qudedup-extract-tool-還原))。
 
 ### NAS 重開機或斷線
 
 - 節點上讀寫 `~/nas-home` 與共用資料夾的程式會停住，NAS 回來後自動繼續，資料不會壞。
-- 本機帳號照常登入;LDAP 帳號多等幾秒，用離線快取登入(最近 30 天內曾在那台、連得到 NAS 時用密碼登入過的人才行)。過了期限就用節點的本機管理帳號，見 [離線登入期限](README.md#離線登入期限)。
+- 本機帳號照常登入;LDAP 帳號多等幾秒，用離線快取登入，密碼和 SSH 公鑰都一樣(密碼：最近 30 天內曾在那台、連得到 NAS 時用密碼登入過;公鑰：最近 30 天內曾在那台、連得到 NAS 時用密碼或公鑰登入過)。過了期限就用節點的本機管理帳號，見 [離線登入期限](README.md#離線登入期限)。
 - NAS 回來後如果還是有主機登不進新帳號,照下一節的第 4 步重連 sssd。
 
 ### LDAP 停了怎麼檢查與恢復
