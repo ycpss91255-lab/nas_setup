@@ -257,8 +257,8 @@ mkfake
 mkbackup 20261229
 OUT=$(nrc usb-restore --date 20261229 --to "$B/home/restore-test" 2>&1); RC=$?
 check "usb-restore 成功" "0" "$RC"
-check "還原內容正確" "data" "$(cat "$B/home/restore-test/ldap/a.exp" 2>/dev/null)"
-check "還原保留數字擁有者" "1234:5678" "$(stat -c '%u:%g' "$B/home/restore-test/ldap/a.exp" 2>/dev/null)"
+check "還原內容正確" "data" "$(cat "$B/home/restore-test/data/ldap/a.exp" 2>/dev/null)"
+check "還原保留數字擁有者" "1234:5678" "$(stat -c '%u:%g' "$B/home/restore-test/data/ldap/a.exp" 2>/dev/null)"
 check "還原資料夾 700" "700" "$(stat -c %a "$B/home/restore-test" 2>/dev/null)"
 OUT=$(nrc usb-restore --date 20261229 --to "$B/home/restore-test" 2>&1); RC=$?
 check "還原目的地已存在時拒絕" "2" "$RC"
@@ -270,6 +270,110 @@ check "還原目的地不是絕對路徑時拒絕" "2" "$RC"
 OUT=$(nrc usb-restore-clean --to "$B/home/restore-test" 2>&1); RC=$?
 check "usb-restore-clean 成功" "0" "$RC"
 check "usb-restore-clean 刪掉還原資料夾" "no" "$([ -e "$B/home/restore-test" ] && echo yes || echo no)"
+
+mkfake
+printf '# 0 1 * * * /bin/bash %s/share/nas-backup/scripts/fix-homes.sh --disabled\n0 2 * * * /bin/bash %s/share/nas-backup/scripts/fix-homes.sh.old --x\n' "$B" "$B" >> "$B/etc/crontab"
+cp "$B/etc/crontab" "$B/spool/admin"
+nrc deploy fix-homes >/dev/null 2>&1
+check "註解掉的排程保留" "1" "$(grep -c '^# 0 1 .*fix-homes.sh --disabled' "$B/etc/crontab")"
+check "名稱相似的排程保留" "1" "$(grep -c 'fix-homes.sh.old --x' "$B/etc/crontab")"
+check "fix-homes 排程只有一行" "1" "$(grep -v '^#' "$B/etc/crontab" | grep -c 'fix-homes.sh --')"
+
+mkfake
+mkdir -p "$B/real-nb"
+mv "$B/share/nas-backup/scripts" "$B/real-nb/"
+rmdir "$B/share/nas-backup"
+ln -s "$B/real-nb" "$B/share/nas-backup"
+printf '*/15 * * * * /bin/bash %s/real-nb/scripts/fix-homes.sh --old\n' "$B" >> "$B/etc/crontab"
+cp "$B/etc/crontab" "$B/spool/admin"
+nrc deploy fix-homes >/dev/null 2>&1
+check "實際路徑寫的舊排程也被取代" "1" "$(grep -c 'fix-homes.sh' "$B/etc/crontab")"
+OUT=$(nrc status 2>&1)
+hasnt "實際路徑取代後 status 沒有排程 NG" "$(echo "$OUT" | grep NG | grep 排程)" "NG"
+
+mkfake
+printf '0 9 * * * /bin/true\n' > "$B/orig"
+cat "$B/orig" > "$B/etc/crontab"
+cp "$B/etc/crontab" "$B/spool/admin"
+nrc deploy all >/dev/null 2>&1
+check "deploy all 保留最原始的 crontab 備份" "yes" "$(for f in "$B/share/nas-backup/root-cron-backup/"crontab.config.*; do cmp -s "$f" "$B/orig" && echo yes; done | head -1)"
+
+mkfake
+nrc deploy all >/dev/null 2>&1
+chmod 775 "$B/share/nas-backup"
+OUT=$(nrc status 2>&1); RC=$?
+check "備份資料夾本身其他帳號可寫時 status 失敗" "1" "$RC"
+chmod 755 "$B/share/nas-backup"
+setfacl -m u:1000:rwx "$B/share/nas-backup"
+OUT=$(nrc status 2>&1); RC=$?
+check "備份資料夾有寫入 ACL 時 status 失敗" "1" "$RC"
+nrc fix-perms >/dev/null 2>&1
+check "fix-perms 收緊備份資料夾本身" "none" "$(acl_extra "$B/share/nas-backup")"
+chmod 644 "$B/spool/admin"
+OUT=$(nrc status 2>&1); RC=$?
+check "spool 權限不是 600 時 status 失敗" "1" "$RC"
+nrc fix-perms >/dev/null 2>&1
+check "fix-perms 修 spool 權限" "600 0:0" "$(stat -c '%a %u:%g' "$B/spool/admin")"
+echo secret > "$B/outside"; chmod 600 "$B/outside"
+ln -s "$B/outside" "$B/share/nas-backup/scripts/link.sh"
+OUT=$(nrc status 2>&1); RC=$?
+check "scripts 裡有符號連結時 status 失敗" "1" "$RC"
+nrc fix-perms >/dev/null 2>&1
+check "fix-perms 不跟隨符號連結" "600" "$(stat -c %a "$B/outside")"
+rm -f "$B/share/nas-backup/scripts/link.sh"
+
+mkfake
+OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/nope.env" status 2>&1); RC=$?
+check "設定檔不存在時報錯" "2" "$RC"
+grep -vE '^(FIX_HOMES|USB)_' "$B/cfg.env" > "$B/empty.env"
+OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/empty.env" status 2>&1); RC=$?
+check "沒有任何項目時 status 失敗" "1" "$RC"
+sed -i "s#^CRONTAB=.*#CRONTAB=$B/etc/missing#" "$B/cfg.env"
+OUT=$(nrc status 2>&1); RC=$?
+check "crontab 不存在時 status 失敗" "1" "$RC"
+check "crontab 不存在時不會被建成資料夾" "no" "$([ -e "$B/etc/missing" ] && echo yes || echo no)"
+
+mkfake
+printf 'USB_KEY=%s/other.key\n' "$B" >> "$B/cfg.env"
+nrc deploy usb-backup >/dev/null 2>&1
+has "自訂金鑰時排程帶 --key" "$(cat "$B/etc/crontab")" "--key $B/other.key"
+
+mkfake
+printf 'FIX_HOMES_SCHEDULE="*/0 * * * *"\n' >> "$B/cfg.env"
+nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+check "間隔 0 的排程拒絕" "2" "$RC"
+
+mkfake
+mkbackup 20261228
+mkbackup 20261229
+cp "$B/usb/nas-backup/daily/nas-backup-20261228.tar.gz.enc.sha256" "$B/usb/nas-backup/daily/nas-backup-20261229.tar.gz.enc.sha256"
+OUT=$(nrc usb-verify --date 20261229 2>&1); RC=$?
+check "sha256 檔指向別天時 usb-verify 失敗" "1" "$RC"
+
+mkfake
+mkbackup 20261229
+nrc usb-restore --date 20261229 --to "$B/home/r1" >/dev/null 2>&1
+check "還原的資料在 data 底下" "data" "$(cat "$B/home/r1/data/ldap/a.exp" 2>/dev/null)"
+check "還原資料夾沒有多餘 ACL" "none" "$(acl_extra "$B/home/r1")"
+mkdir "$B/home/r2"
+ln -s "$B/home/r2" "$B/home/r3"
+OUT=$(nrc usb-restore-clean --to "$B/home/r3" 2>&1); RC=$?
+check "usb-restore-clean 拒絕符號連結" "2" "$RC"
+nrc usb-restore-clean --to "$B/home/r1" >/dev/null 2>&1
+check "usb-restore-clean 刪掉自己建的資料夾" "no" "$([ -e "$B/home/r1" ] && echo yes || echo no)"
+
+mkfake
+mkdir -p "$B/home/important"
+echo keep > "$B/home/important/f"
+OUT=$(nrc usb-restore-clean --to "$B/home/important" 2>&1); RC=$?
+check "usb-restore-clean 拒絕刪不是 usb-restore 建的資料夾" "2" "$RC"
+check "拒絕時資料保留" "keep" "$(cat "$B/home/important/f" 2>/dev/null)"
+OUT=$(nrc usb-restore-clean --to "$B/home/important/.." 2>&1); RC=$?
+check "usb-restore-clean 拒絕 .." "2" "$RC"
+check "拒絕 .. 時資料保留" "keep" "$(cat "$B/home/important/f" 2>/dev/null)"
+OUT=$(nrc usb-restore-clean --to "$B/share/nas-backup" 2>&1); RC=$?
+check "usb-restore-clean 拒絕刪備份資料夾本身" "2" "$RC"
+check "備份資料夾還在" "yes" "$([ -d "$B/share/nas-backup/scripts" ] && echo yes || echo no)"
 
 mkfake
 OUT=$(nrc bogus 2>&1); RC=$?
