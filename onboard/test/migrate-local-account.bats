@@ -208,6 +208,7 @@ untouched() {
 @test "migrate:只鎖定後 LDAP 帳號改過資料,--delete 仍顯示差異並可確認刪除" {
     s here --local old-admin --ldap alice < /dev/null
     echo new > "$D/added-by-alice"
+    chown 3000:3000 "$D/added-by-alice"
     run tty_s here --local old-admin --ldap alice --delete <<< old-admin
     echo "$output"
     [ "$status" -eq 0 ]
@@ -215,6 +216,7 @@ untouched() {
     run getent passwd old-admin
     [ "$status" -ne 0 ]
     [ -f "$D/added-by-alice" ]
+    [ "$(stat -c %u:%g "$D/added-by-alice")" = 3000:3000 ]
 }
 
 @test "migrate:帳號已經不在時,沒有 --delete 不刪群組和 subuid/subgid" {
@@ -228,6 +230,15 @@ untouched() {
     getent group old-admin >/dev/null
     grep -q '^old-admin:' /etc/subuid
     [[ "$output" == *"--delete"* ]]
+}
+
+@test "migrate:內容像交接說明但不是這次寫的檔案不被附加" {
+    printf '# old-admin 帳號交接(2000-01-01)\n\n本機帳號 `old-admin`(uid 1500,gid 1500)copy\n' > "$T/fake"
+    s here --local old-admin --ldap alice < /dev/null
+    cp "$T/fake" /home/alice/HANDOVER-from-old-admin.md
+    chown 2000:2000 /home/alice/HANDOVER-from-old-admin.md
+    tty_s here --local old-admin --ldap alice --delete <<< old-admin
+    cmp "$T/fake" /home/alice/HANDOVER-from-old-admin.md
 }
 
 @test "migrate:LDAP 帳號自己的同名交接檔不被附加" {
