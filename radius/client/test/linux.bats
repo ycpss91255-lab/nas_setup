@@ -11,6 +11,11 @@ setup() {
     S="$KIT/wifi-setup-linux.sh"
     T="$(mktemp -d)"
     mkdir -p "$T/bin" "$T/home"
+    export LAB_WIFI_SYSFS="$T/sys"
+    for dev in wlan0 wlan1 wlan9; do
+        mkdir -p "$LAB_WIFI_SYSFS/$dev"
+        echo 0 > "$LAB_WIFI_SYSFS/$dev/addr_assign_type"
+    done
     export T HOME="$T/home" XDG_DATA_HOME="$T/home/.local/share" PATH="$T/bin:$PATH" USER=alice
     cat > "$T/bin/nmcli" <<'EOF'
 #!/bin/bash
@@ -37,7 +42,7 @@ case "$*" in
         [ -z "${BROKEN_STORE:-}" ] && sed 's/^/802-1x.password:/' "$T/stored" 2>/dev/null ;;
     "--version") echo "nmcli tool, version ${NM_VERSION:-1.46.0}" ;;
     "-t -f DEVICE,TYPE,STATE device") printf '%s\n' "${FAKE_DEVS:-wlan0:wifi:disconnected}" ;;
-    "--wait 30 connection up "*|"--ask --wait 120 connection up "*)
+    "--wait 60 connection up "*|"--ask --wait 120 connection up "*)
         if [ "${UP_RC:-0}" != 0 ]; then
             echo "Warning: password for '802-1x.identity' not given in 'passwd-file' and nmcli cannot ask without '--ask' option." >&2
             echo "Error: Connection activation failed: fake" >&2
@@ -50,11 +55,21 @@ EOF
     cat > "$T/bin/ethtool" <<'EOF'
 #!/bin/bash
 [ -z "${FAKE_NO_ETHTOOL:-}" ] || exit 1
-printf '%s\n' "${FAKE_ETHTOOL_OUT:-Permanent address: 02:00:00:00:00:01}"
+case "$2" in
+    wlan0) suffix=01 ;;
+    wlan1) suffix=02 ;;
+    *) suffix=03 ;;
+esac
+printf '%s\n' "${FAKE_ETHTOOL_OUT-Permanent address: 02:00:00:00:00:$suffix}"
 EOF
     cat > "$T/bin/ip" <<'EOF'
 #!/bin/bash
-printf '%s\n' "${FAKE_IP_OUT:-3: wlan0: <BROADCAST> mtu 1500 link/ether 02:00:00:00:00:09 brd ff:ff:ff:ff:ff:ff}"
+case "$4" in
+    wlan0) suffix=01 ;;
+    wlan1) suffix=02 ;;
+    *) suffix=03 ;;
+esac
+printf '%s\n' "${FAKE_IP_OUT-3: $4: <BROADCAST> mtu 1500 link/ether 02:00:00:00:00:09 brd ff:ff:ff:ff:ff:ff permaddr 02:00:00:00:00:$suffix}"
 EOF
     chmod +x "$T/bin/nmcli" "$T/bin/ethtool" "$T/bin/ip"
     cat > "$T/bin/id" <<'EOF'
@@ -154,7 +169,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/stored")" = "$pw" ]
     ! grep -q '^connection delete' "$T/calls"
-    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
+    grep -qx -- '--wait 60 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "NetworkManager 1.24 以上用 domain-match,較舊的用 domain-suffix-match" {
@@ -217,21 +232,21 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "設定完會連線" {
     run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
-    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
+    grep -qx -- '--wait 60 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--ifname 綁定網卡" {
     FAKE_DEVS=$'wlan0:wifi:connected\nwlan9:wifi:disconnected' run bash "$S" --user alice --ifname wlan9 <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"connection.interface-name wlan9"* ]]
-    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
+    grep -qx -- '--wait 60 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--name 改連線名稱" {
     run bash "$S" --user alice --name wifi-tmp <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"con-name wifi-tmp"* ]]
-    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
+    grep -qx -- '--wait 60 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--ask-every-time 不存密碼，也不讀密碼" {
@@ -249,11 +264,23 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 }
 
 @test "帳號含空白或特殊字元時停止，不建立連線" {
-    for u in 'a b' 'a;b' '' '-x' 'a"b'; do
+    for u in 'a b' 'a;b' '-x' 'a"b'; do
         run bash "$S" --user "$u" <<< 'pw'
         [ "$status" -ne 0 ] || { echo "沒擋:$u"; false; }
     done
     ! grep -q '^connection add' "$T/calls"
+}
+
+@test "--user 和 --name 缺值或給空字串時停止，不從輸入補值" {
+    for opt in --user --name; do
+        run bash "$S" "$opt"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$opt requires"* ]]
+        run bash "$S" "$opt" '' --ask-every-time --no-connect <<< 'alice'
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$opt requires"* ]]
+    done
+    [[ "$(calls)" != *"connection add"* ]]
 }
 
 @test "空密碼時停止" {
@@ -287,9 +314,30 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     ! grep -q '^connection delete' "$T/calls"
 }
 
-@test "連線失敗時回傳非 0" {
-    UP_RC=4 run bash "$S" --user alice <<< 'pw'
+check_down() {
     [ "$status" -ne 0 ]
+    [ "$(tail -n 2 "$T/calls")" = "$1 connection up uuid uuid-new
+connection down uuid uuid-new" ]
+    [[ ! "$(calls)" =~ connection\ (modify|delete) ]]
+    [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
+}
+
+@test "連線逾時後中止連線並保留設定" {
+    UP_RC=3 run bash "$S" --user alice <<< 'pw'
+    check_down '--wait 60'
+}
+
+@test "--ask-every-time 連線失敗後中止連線並列出四項提示" {
+    UP_RC=4 run bash "$S" --user alice --ask-every-time </dev/null
+    check_down '--ask --wait 120'
+    [[ "$output" == *"1. The Wi-Fi device"*allowlist*"2. Wrong account or password"*"3. Your account is not in the Wi-Fi group"*"4. You are out of range of LabWiFi."* ]]
+    [[ "$output" != *nmcli:* && "$output" != *"unbound variable"* ]]
+}
+
+@test "--lang zh 連線失敗時依序顯示四項中文提示和重跑說明" {
+    FAKE_DEVS=wlan1:wifi:disconnected UP_RC=4 run bash "$S" --lang zh --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"連線到 LabWiFi 失敗，請依序檢查:"*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC (02:00:00:00:00:02)"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"修正後請重跑這個腳本。"* ]]
 }
 
 @test "--remove 刪掉自己的連線和 CA" {
@@ -383,7 +431,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 
 @test "沒有 nmcli 時停止並說明" {
     rm "$T/bin/nmcli"
-    PATH="$T/bin:/usr/bin:/bin" run bash "$S" --user alice <<< 'pw'
+    PATH="$T/bin" run /bin/bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
     [[ "$output" == *NetworkManager* ]]
 }
@@ -402,18 +450,16 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [[ "$a" == *"802-11-wireless.cloned-mac-address permanent"* ]]
     [ "$(grep -E 'connection (add|edit|up|modify) ' "$T/calls")" = "$a
 connection edit uuid uuid-new
---wait 30 connection up uuid uuid-new
+--wait 60 connection up uuid uuid-new
 connection modify uuid uuid-new connection.autoconnect yes" ]
     [[ "$output" == *"Connected to LabWiFi on wlan0"* ]]
 }
 
 @test "連線失敗保留設定，不開自動連線，依序提示原因並只列出 nmcli 錯誤" {
     UP_RC=4 run bash "$S" --user alice <<< 'pw'
-    [ "$status" -ne 0 ]
+    check_down '--wait 60'
     [ "$(grep -c 'connection up' "$T/calls")" = 1 ]
-    ! grep -E 'connection (modify|delete)' "$T/calls"
-    [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
-    [[ "$output" == *"failed"*wlan0*allowlist*"random MAC"*administrator*02:00:00:00:00:01*"Wrong account or password"*"LDAP account"*"Wi-Fi group"*administrator*"out of range of LabWiFi"*"nmcli: Error: Connection activation failed: fake"*"After fixing it, run this script again."* ]]
+    [[ "$output" == *"failed"*"1. The Wi-Fi device wlan0 is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC (02:00:00:00:00:01)."*"Wrong account or password"*"LDAP account"*"Wi-Fi group"*administrator*"out of range of LabWiFi"*"nmcli: Error: Connection activation failed: fake"*"After fixing it, run this script again."* ]]
     [[ "$output" != *Warning:* ]]
 }
 
@@ -426,7 +472,7 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
 @test "多張網卡選單列出每張永久 MAC 和狀態，選第二張後讀密碼" {
     FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" --user alice <<< $'2\npw'
     [ "$status" -eq 0 ]
-    [[ "$output" == *"1) wlan0  02:00:00:00:00:01  connected"*"2) wlan1  02:00:00:00:00:01  disconnected"* ]]
+    [[ "$output" == *"1) wlan0  02:00:00:00:00:01  connected"*"2) wlan1  02:00:00:00:00:02  disconnected"* ]]
     [[ "$(add_call)" == *"connection.interface-name wlan1"* ]]
     [ "$(cat "$T/stored")" = pw ]
 }
@@ -439,6 +485,8 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
 }
 
 @test "網卡編號錯誤、空白或輸入結束時停止，不回顯輸入也不動舊連線" {
+    record LabWiFi uuid-old
+    export EXIST_UUID=uuid-old
     export FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected'
     run bash "$S" --user alice </dev/null
     [ "$status" -ne 0 ]
@@ -449,7 +497,8 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
         [ "$status" -ne 0 ]
         [ "$output" = "$expected" ]
     done
-    ! grep -E 'connection (show|add|delete)' "$T/calls"
+    [[ ! "$(calls)" =~ connection\ (show|add|delete) ]]
+    [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-old ]
 }
 
 @test "忽略 wifi-p2p，只有一張無線網卡就直接使用" {
@@ -466,6 +515,22 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     ! grep -q 'connection add' "$T/calls"
 }
 
+@test "略過未受管理的網卡，明確指定時報錯" {
+    export FAKE_DEVS=$'wlan0:wifi:unmanaged\nwlan1:wifi:connected'
+    run bash "$S" --user alice --ifname wlan0 <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"wlan0 is not managed by NetworkManager"* ]]
+    run bash "$S" --user alice <<< 'pw'
+    [ "$status" -eq 0 ]
+    [[ "$(add_call)" == *"connection.interface-name wlan1"* ]]
+}
+
+@test "所有無線網卡都未受管理時停止" {
+    FAKE_DEVS=wlan0:wifi:unmanaged run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"No Wi-Fi device found"* ]]
+}
+
 @test "沒有無線網卡時停止" {
     FAKE_DEVS=$'eth0:ethernet:connected\np2p0:wifi-p2p:disconnected' run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
@@ -478,16 +543,31 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     FAKE_IP_OUT='link/ether 02:00:00:00:00:09 permaddr 02:00:00:00:00:07' run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
     [[ "$output" == *02:00:00:00:00:07* ]]
-    run bash "$S" --user alice <<< 'pw'
+    FAKE_IP_OUT='link/ether 02:00:00:00:00:09' run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
     [[ "$output" == *02:00:00:00:00:09* ]]
+}
+
+@test "目前位址非永久或無法取得位址時顯示 unknown" {
+    export FAKE_NO_ETHTOOL=1 UP_RC=4
+    echo 3 > "$LAB_WIFI_SYSFS/wlan0/addr_assign_type"
+    FAKE_IP_OUT='link/ether 02:00:00:00:00:09' run bash "$S" --user alice <<< 'pw'
+    [[ "$output" == *"permanent MAC (unknown)"* ]]
+    echo 0 > "$LAB_WIFI_SYSFS/wlan0/addr_assign_type"
+    FAKE_IP_OUT='' run bash "$S" --user alice <<< 'pw'
+    [[ "$output" == *"permanent MAC (unknown)"* ]]
+}
+
+@test "永久 MAC 的大寫字母轉為小寫" {
+    FAKE_ETHTOOL_OUT='Permanent address: 02:00:00:00:00:0A' UP_RC=4 run bash "$S" --user alice <<< 'pw'
+    [[ "$output" == *"permanent MAC (02:00:00:00:00:0a)"* ]]
 }
 
 @test "ethtool 永久 MAC 未設定或全零時改用 ip" {
     for mac in 'not set' 00:00:00:00:00:00; do
         FAKE_ETHTOOL_OUT="Permanent address: $mac" UP_RC=4 run bash "$S" --user alice <<< 'pw'
         [ "$status" -ne 0 ]
-        [[ "$output" == *02:00:00:00:00:09* ]]
+        [[ "$output" == *02:00:00:00:00:01* ]]
     done
 }
 
