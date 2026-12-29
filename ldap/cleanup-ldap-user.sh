@@ -108,7 +108,13 @@ survey_here() {
     fi
     [ -n "$uid" ] || { echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2; }
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
-    owner="$(getent passwd "$uid" | cut -d: -f1 || true)"
+    local uent urc=0
+    uent="$(getent passwd "$uid")" || urc=$?
+    case "$urc" in
+        0) owner="$(cut -d: -f1 <<< "$uent")" ;;
+        2) owner="" ;;
+        *) echo "查詢 uid ${uid} 的帳號資料失敗(getent 結束碼 ${urc}),不處理"; return 1 ;;
+    esac
     if [ -n "$owner" ] && [ "$owner" != "$u" ]; then
         echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1
     fi
