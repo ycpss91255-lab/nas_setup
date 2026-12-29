@@ -1,4 +1,6 @@
 import argparse
+import hashlib
+import http.client
 import base64
 import fcntl
 import ipaddress
@@ -28,7 +30,7 @@ SET = ["inet", "lab_egress", "corp_dyn"]
 
 def config(path):
     cfg = dict(ROUTE_PREFIX="corp-", GRACE_SEC="3600", MAX_ROUTES="60", FULL_SEC="3600",
-               FAIL_ALERT="5", EXTRA_ROUTES="", ROUTER_CACERT="")
+               FAIL_ALERT="5", EXTRA_ROUTES="", ROUTER_CACERT="", ROUTER_FPR="")
     allowed = set(cfg).union("GW JUMP CORP_NETS ROUTER_USER ROUTER_PW_FILE".split())
     for line in path.read_text().splitlines():
         if not line.strip():
@@ -46,6 +48,7 @@ def config(path):
         raise ValueError("路由名稱或帳密設定錯誤")
     if not cfg["CORP_NETS"] or len(fixed(cfg)) > int(cfg["MAX_ROUTES"]):
         raise ValueError("固定路由數量錯誤")
+    trust(cfg)
     return cfg
 
 
@@ -66,6 +69,39 @@ def secret(path):
         return data.decode()
 
 
+def trust(cfg):
+    pin = cfg["ROUTER_FPR"]
+    if pin:
+        if not re.fullmatch(r"[a-fA-F0-9]{64}|(?:[a-fA-F0-9]{2}:){31}[a-fA-F0-9]{2}", pin):
+            raise ValueError("ROUTER_FPR 格式錯誤")
+    elif not cfg["ROUTER_CACERT"]:
+        raise ValueError("需要 ROUTER_CACERT 或 ROUTER_FPR")
+    return pin.replace(":", "").lower()
+
+
+class HTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, context, pin):
+        super().__init__(context=context)
+        self.pin = pin
+
+    def https_open(self, req):
+        pin = self.pin
+
+        class Connection(http.client.HTTPSConnection):
+            def connect(self):
+                super().connect()
+                if pin and hashlib.sha256(self.sock.getpeercert(True)).hexdigest() != pin:
+                    self.close()
+                    raise ssl.SSLError("路由器指紋不符")
+
+        return self.do_open(Connection, req, context=self._context)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise ValueError("拒絕路由器重新導向")
+
+
 class Router:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -74,7 +110,7 @@ class Router:
         ca = cfg["ROUTER_CACERT"]
         ctx = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
         self.client = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-            urllib.request.HTTPCookieProcessor(), urllib.request.HTTPSHandler(context=ctx))
+            urllib.request.HTTPCookieProcessor(), NoRedirect(), HTTPS(ctx, trust(cfg)))
         self.key = ""
 
     def call(self, method, oid="", body=None, index=None):
@@ -165,19 +201,18 @@ def desired(cfg, seen, live, now):
     for ip in live:
         if eligible(ip):
             item = seen.setdefault(ip, dict(first=now))
-            if not item.get("restored"):
-                item["last"] = now
+            item["last"] = now
     for ip in list(seen):
         if not eligible(ip) or now - seen[ip]["last"] >= int(cfg["GRACE_SEC"]):
             del seen[ip]
     recent = sorted(seen, key=lambda ip: (-seen[ip]["last"], ip))
     limit = int(cfg["MAX_ROUTES"]) - len(nets)
     if len(recent) > limit:
-        log("超過路由上限，略過較舊位址", True)
+        log("超過路由上限，略過較舊位址 " + ", ".join(recent[limit:]), True)
     return [str(n) for n in nets] + sorted(ip + "/32" for ip in recent[:limit])
 
 
-def sync(cfg, state, now):
+def sync(cfg, state, now, full=False):
     raw = subprocess.check_output(["nft", "-j", "list", "set", *SET])
     rows = next(x["set"] for x in json.loads(raw)["nftables"] if "set" in x)
     live = {}
@@ -185,27 +220,9 @@ def sync(cfg, state, now):
         obj = elem["elem"] if isinstance(elem, dict) else dict(val=elem)
         live[obj["val"]] = obj.get("expires")
     seen = state.setdefault("seen", {})
-    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    restart = state.get("boot") != boot
-    restored = state.setdefault("restored", {})
-    for ip in list(restored):
-        if restart or ip not in live:
-            del restored[ip]
-        elif ip not in seen:
-            del live[ip]
-    for ip, entry in seen.items():
-        expiry = live.get(ip)
-        if restart or ip not in live or (expiry and now + expiry / 1000 > entry.get("restored", 0) + 2):
-            entry.pop("restored", None)
     targets = desired(cfg, seen, live, now)
-    if restart or not live:
-        for ip in seen.keys() - live.keys():
-            until = seen[ip]["last"] + int(cfg["GRACE_SEC"])
-            subprocess.run(["nft", "add", "element", *SET, "{", ip, "}"], check=True)
-            restored[ip] = seen[ip]["restored"] = until
-    state["boot"] = boot
     signature = [cfg["GW"], cfg["JUMP"], cfg["ROUTE_PREFIX"], targets]
-    if state.get("signature") != signature or now - state.get("success", 0) >= int(cfg["FULL_SEC"]) or state.get("failures"):
+    if full or state.get("signature") != signature or now - state.get("success", 0) >= int(cfg["FULL_SEC"]) or state.get("failures"):
         with Router(cfg) as api:
             reconcile(api, cfg, targets)
         state.update(signature=signature, success=now, count=len(targets))
@@ -221,11 +238,11 @@ def write(path, text, mode):
     tmp.replace(path)
 
 
-def track(cfg):
+def track(cfg, full=False):
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     failures = state.get("failures", 0)
     try:
-        sync(cfg, state, int(time.time()))
+        sync(cfg, state, int(time.time()), full)
     except Exception:
         state["failures"] = failures + 1
         log("同步連續失敗達警戒值" if failures + 1 == int(cfg["FAIL_ALERT"]) else "路由同步失敗", True)
@@ -270,6 +287,7 @@ def main():
     p.add_argument("action", choices=["sync", "status", "router-status", "install", "uninstall"])
     p.add_argument("--config", type=Path, default=CONF)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--full", action="store_true")
     args = p.parse_args()
     cfg = config(args.config)
     if args.dry_run:
@@ -283,7 +301,7 @@ def main():
     with open("/run/corp-routes.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.action == "sync":
-            track(cfg)
+            track(cfg, args.full)
         else:
             with Router(cfg) as api:
                 row = api.call("GET", "cellwan_status")[0]
