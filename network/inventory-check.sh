@@ -29,12 +29,13 @@ usage() {
   NG  名稱 ...                    有一邊對不上，後面寫原因：
       - NAS 有保留，主機清單沒有
       - 主機清單有,NAS 沒有保留
-      - ssh 設定解析不到 IP,或連到的 IP 和保留不同
+      - ssh 設定解析不到 IP、連到的 IP 和保留不同，或解析到多個 IP
       - 保留的 IP 在 DNS 沒有名稱
       - 同一個 IP 保留兩次以上，或同一個 DNS 名稱對到多個保留 IP
 
 結束碼:0 全部一致;1 有 NG;2 參數錯誤、主機清單格式錯誤(含同名兩筆)、
-讀不到主機清單或 NAS 的設定，或 dhcpd 設定的 fixed-address 不是單一 IPv4。
+讀不到主機清單或 NAS 的設定、dhcpd 設定的 fixed-address 不是單一 IPv4,
+或比對時發生非預期的錯誤。
 對 NAS 只執行 cat 讀設定檔;設定檔路徑只接受 / 開頭、由英數字與 . _ - / 組成。
 TXT
     exit "${1:-2}"
@@ -79,11 +80,11 @@ trap 'rm -rf "$W"' EXIT
 awk -v re="$TARGET_RE" '
     {sub(/\r$/, "")}
     /^[[:space:]]*(#|$)/ {next}
-    NF!=2 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/ || $2 !~ re {bad=1; print "主機清單格式錯誤(第 " NR " 行):" $0 > "/dev/stderr"; next}
+    NF!=2 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ || $2 !~ re {bad=1; print "主機清單格式錯誤(第 " NR " 行):要是「短名稱 ssh 目標」兩欄，名稱不含 ." > "/dev/stderr"; next}
     seen[$1]++ {bad=1; print "主機清單格式錯誤(第 " NR " 行):名稱 " $1 " 重複" > "/dev/stderr"; next}
     {print $1, $2}
     END {exit bad}
-' "$HOSTS_LIST" > "$W/list" || exit 2
+' < "$HOSTS_LIST" > "$W/list" || exit 2
 
 rcat() {
     if ! ssh -n -o BatchMode=yes -o ConnectTimeout=10 -- "$NAS_SSH" "cat $1" > "$2" 2> "$W/err"; then
@@ -97,7 +98,7 @@ python3 -I - "$W/dhcpd" > "$W/res" <<'PY' || exit 2
 import re
 import sys
 
-text = re.sub(r"#[^\n]*", "", open(sys.argv[1]).read())
+text = re.sub(r"#[^\n]*", "", open(sys.argv[1], encoding="utf-8", errors="replace").read())
 octet = r"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 ipv4 = re.compile(octet + r"(\." + octet + r"){3}")
 for m in re.finditer(r"\bhost\s+(\S+)\s*\{([^}]*)\}", text):
@@ -117,7 +118,7 @@ PY
 
 awk '
     {sub(/\r$/, ""); sub(/#.*/, "")}
-    NF>=2 {for (i = 2; i <= NF; i++) {n = $i; sub(/\..*/, "", n); if (!seen[$1 "\t" n]++) print $1 "\t" n}}
+    NF>=2 {for (i = 2; i <= NF; i++) {n = $i; sub(/\..*/, "", n); if (n ~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ && !seen[$1 "\t" n]++) print $1 "\t" n}}
 ' "$W/dns" > "$W/names"
 
 awk -v pre="$SSH_PREFIX" -v ign="$IGNORE" '
@@ -127,9 +128,9 @@ awk -v pre="$SSH_PREFIX" -v ign="$IGNORE" '
     {
         split($0, c, "\t"); ip = c[1]
         if (!(ip in cnt)) next
-        for (i = 1; i <= cnt[ip]; i++) if (nm[ip, i] in listed) next
+        for (i = 1; i <= cnt[ip]; i++) if ((nm[ip, i] in listed) || (nm[ip, i] in skip)) next
         n = nm[ip, 1]
-        if (n !~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ || (n in t)) next
+        if (n in t) next
         t[n] = (pre == "" ? n : pre "." n); order[++nt] = n
     }
     END {for (i = 1; i <= nt; i++) if (!(order[i] in skip)) print order[i] "\t" t[order[i]]}
@@ -142,7 +143,7 @@ while IFS=$'\t' read -r name target; do
     if [[ "$h" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         ip="$h"
     elif [ -n "$h" ]; then
-        ip="$(getent ahostsv4 -- "$h" < /dev/null 2>/dev/null | awk 'NR==1 {print $1}')" || ip=""
+        ip="$(getent ahostsv4 -- "$h" < /dev/null 2>/dev/null | awk '!s[$1]++ {printf "%s%s", (k++ ? "," : ""), $1}')" || ip=""
     fi
     printf '%s\t%s\t%s\n' "$name" "$target" "$ip" >> "$W/resolved"
 done < "$W/targets"
@@ -155,7 +156,7 @@ res_f, names_f, list_f, resolved_f, ignore = sys.argv[1:6]
 ignored = {x.strip() for x in ignore.split(",") if x.strip()}
 
 def rows(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         return [line.rstrip("\n").split("\t") for line in f if line.strip()]
 
 res_rows = rows(res_f)
@@ -166,17 +167,20 @@ names = {}
 for ip, n in rows(names_f):
     names.setdefault(ip, []).append(n)
 listed = {}
-with open(list_f) as f:
+with open(list_f, encoding="utf-8", errors="replace") as f:
     for line in f:
         p = line.split()
         if len(p) == 2:
             listed.setdefault(p[0], p[1])
 resolved = {r[0]: (r[1], r[2] if len(r) > 2 else "") for r in rows(resolved_f)}
-by_name = {}
+name_ips = {}
+picks = set()
 for ip in sorted(reserved, key=lambda s: tuple(int(x) for x in s.split("."))):
     if ip in names:
-        pick = next((n for n in names[ip] if n in listed), names[ip][0])
-        by_name.setdefault(pick, []).append(ip)
+        for n in names[ip]:
+            name_ips.setdefault(n, []).append(ip)
+        picks.add(next((n for n in names[ip] if n in listed),
+                       next((n for n in names[ip] if n in ignored), names[ip][0])))
 
 out = []
 ng = 0
@@ -193,23 +197,28 @@ for ip in sorted(reserved, key=lambda s: tuple(int(x) for x in s.split("."))):
     if ip not in names:
         report(False, "-", ip + ":保留的 IP 在 DNS 沒有名稱")
 
-for name in sorted(set(by_name) | set(listed)):
+conflicts = {n for n, v in name_ips.items() if len(v) > 1}
+for name in sorted(picks | set(listed) | conflicts):
     if name in ignored:
         continue
-    ips = by_name.get(name, [])
+    ips = name_ips.get(name, [])
     ip = ips[0] if len(ips) == 1 else None
     target, got = resolved.get(name, ("", ""))
+    gots = got.split(",") if got else []
     problems = []
     if len(ips) > 1:
         problems.append("同一個 DNS 名稱對到多個保留 IP(%s)" % ",".join(ips))
     elif not ips:
         problems.append("主機清單有,NAS 沒有保留(DNS 名稱對不到保留的 IP)")
-    if ips and name not in listed:
+    if name in picks and name not in listed:
         problems.append("NAS 有保留(%s),主機清單沒有" % ",".join(ips))
-    if not got:
-        problems.append("ssh 設定解析不到 IP(ssh 目標 %s)" % target)
-    elif ip is not None and got != ip:
-        problems.append("ssh 目標 %s 連到 %s,保留是 %s" % (target, got, ip))
+    if name in picks or name in listed:
+        if not gots:
+            problems.append("ssh 設定解析不到 IP(ssh 目標 %s)" % target)
+        elif len(gots) > 1:
+            problems.append("ssh 目標 %s 解析到多個 IP(%s)" % (target, got))
+        elif ip is not None and gots[0] != ip:
+            problems.append("ssh 目標 %s 連到 %s,保留是 %s" % (target, got, ip))
     if problems:
         report(False, name, (",".join(ips) or got or "-") + ":" + ";".join(problems))
     else:
@@ -217,6 +226,10 @@ for name in sorted(set(by_name) | set(listed)):
 
 print("\n".join(out))
 print("共 %d 筆，有問題 %d 筆" % (len(out), ng))
-sys.exit(1 if ng else 0)
+sys.exit(10 if ng else 0)
 PY
-exit "$rc"
+case "$rc" in
+    0) exit 0 ;;
+    10) exit 1 ;;
+    *) echo "錯誤:比對時發生非預期的錯誤" >&2; exit 2 ;;
+esac
