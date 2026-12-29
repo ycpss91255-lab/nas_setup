@@ -619,6 +619,21 @@ ini() {
         }
         END { for (j = 1; j <= n; j++) print V[j] }' "${FILES[@]}"
 }
+snap() {
+    local l=""
+    if [ -e /etc/sssd/conf.d ]; then
+        l="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null)" || return 1
+        [ -z "$l" ] || l="$(sort <<< "$l")"
+    fi
+    [ "$l" = "$(printf '%s\n' "${FILES[@]:1}")" ] || return 1
+    stat -L -c '%n %d %i %s %.9Y %.9Z' -- "${FILES[@]}" 2>/dev/null
+}
+has_sec() {
+    awk -v sec="$1" '
+        /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[[[:space:]]*/, "", s); sub(/[[:space:]]*\].*$/, "", s); if (s == sec) f = 1 }
+        END { exit !f }' "${FILES[@]}"
+}
+SNAP0="$(snap)" || SNAP0=""
 [ -r "$CONF" ] || deny "讀不到 $CONF"
 pd="$(ini pam offline_credentials_expiration)" || deny "無法解析 sssd 設定"
 if [ -z "$pd" ]; then
@@ -632,7 +647,15 @@ dom="$(ini sssd domains)" || deny "無法解析 sssd 設定"
 dom="${dom%%,*}"; dom="${dom//[[:space:]]/}"
 [[ "$dom" =~ ^[A-Za-z0-9._-]+$ ]] || deny "sssd 設定沒有 domains"
 sec="domain/${dom}"
-case "$(ini "$sec" case_sensitive | tr '[:upper:]' '[:lower:]')" in false) u="$(tr '[:upper:]' '[:lower:]' <<< "$u")" ;; esac
+cs="$(ini "$sec" case_sensitive)" || cs=""
+case "${cs,,}" in
+    false) u="${u,,}" ;;
+    preserving)
+        if pw="$(getent -s sss passwd "$u" 2>/dev/null)"; then
+            nm="${pw%%:*}"
+            if [[ "$nm" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] && [ "${nm,,}" = "${u,,}" ]; then u="$nm"; fi
+        fi ;;
+esac
 pwf=""
 tmp=""
 trap '[ -z "$pwf" ] || rm -f "$pwf"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
@@ -681,14 +704,6 @@ record_online() {
     tmp=""
     return 0
 }
-snap() {
-    local l=""
-    if [ -e /etc/sssd/conf.d ]; then
-        l="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null | sort)" || return 1
-    fi
-    [ "$l" = "$(printf '%s\n' "${FILES[@]:1}")" ] || return 1
-    stat -L -c '%n %d %i %s %.9Y %.9Z' -- "${FILES[@]}"
-}
 canon() {
     local x="$1" d
     REPLY=""
@@ -718,7 +733,8 @@ has() {
 }
 allowed() {
     local c v ci pres=0 pw nm pg out line g cu unk=0 cfg=() f=() gids=() gs=() au=() ag=() du=() dg=()
-    c="$(snap)" || return 1
+    c="$SNAP0"
+    [ -n "$c" ] && has_sec "$sec" || return 1
     out="$(ini "$sec" "case_sensitive access_provider simple_allow_users simple_allow_groups simple_deny_users simple_deny_groups" && echo .)" || return 1
     mapfile -t cfg <<< "$out"
     [ "${#cfg[@]}" -eq 7 ] && [ "${cfg[6]}" = . ] || return 1
@@ -739,7 +755,7 @@ allowed() {
     canon "$u" && [ "$REPLY" = "$cu" ] || return 1
     if [ "${cfg[1],,}" = simple ]; then
         gids=("$pg")
-        if line="$(getent -s sss initgroups "$u" 2>/dev/null)" && read -r -a f <<< "$line" && [ "${#f[@]}" -ge 1 ]; then
+        if line="$(getent -s sss initgroups "$u" 2>/dev/null)" && read -r -a f <<< "$line" && [ "${#f[@]}" -ge 2 ]; then
             for g in "${f[@]:1}"; do
                 if [[ "$g" =~ ^[0-9]+$ ]]; then gids+=("$g"); else unk=1; fi
             done
