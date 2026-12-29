@@ -51,7 +51,7 @@
 
 若 containerd.io 版本變更，列出的 rootless Docker 使用者請在工作可中斷時各自執行 `systemctl --user restart docker`。重啟前可能因 containerd shim 版本不相容而無法啟動新容器。重啟會停止該使用者正在執行的容器。
 
-若廠商的 Docker 套件來源優先順序較高(如 NVIDIA DGX OS 為 600),依序做：先建立 `/etc/apt/preferences.d/docker-official`(只指定下面六個套件),再執行 `here`(寫入官方來源、補裝缺的套件),最後執行 `upgrade`:
+有 NVIDIA DGX OS 來源的主機執行 `here` 時會自動寫入 `/etc/apt/preferences.d/docker-official`。接著執行 `upgrade`，將已裝的 Docker 套件升級到官方版本。若缺少此檔或內容不符，`check` 會顯示 NG。
 
 ```text
 Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras

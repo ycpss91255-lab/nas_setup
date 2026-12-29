@@ -21,6 +21,7 @@ FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 URL=https://download.docker.com/linux/ubuntu
 KEY=/etc/apt/keyrings/docker.asc
 SRC=/etc/apt/sources.list.d/docker.sources
+PIN=/etc/apt/preferences.d/docker-official
 PKGS=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras)
 UBUNTU_PKGS=(docker.io docker-compose-v2 docker-buildx docker-compose docker-doc podman-docker containerd runc rootlesskit)
 
@@ -31,6 +32,14 @@ codename() { ( . /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" )
 sources_text() {
     printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: %s\n' \
         "$URL" "$(codename)" "$(dpkg --print-architecture)" "$KEY"
+}
+
+dgx_source() {
+    grep -qsE '^[^#]*repo\.download\.nvidia\.com/baseos' /etc/apt/sources.list /etc/apt/sources.list.d/*.{list,sources}
+}
+
+pin_text() {
+    printf 'Package: %s\nPin: origin download.docker.com\nPin-Priority: 700\n' "${PKGS[*]}"
 }
 
 fetch_key() {
@@ -65,6 +74,11 @@ here_main() {
     sources_text > "$SRC"
     chmod 0644 "$SRC"
     log "寫入 $KEY、$SRC"
+    if dgx_source && ! cmp -s "$PIN" <(pin_text); then
+        pin_text > "$PIN"
+        chmod 0644 "$PIN"
+        log "寫入 $PIN"
+    fi
     apt-get update -q || die "apt-get update 失敗"
     for p in "${UBUNTU_PKGS[@]}"; do
         if installed "$p"; then rm+=("$p-"); fi
@@ -116,6 +130,9 @@ check_main() {
         if installed "$p"; then echo "  NG   還有 Ubuntu 的 $p"; fail=1; fi
     done
     if [ -f "$SRC" ] && grep -qx "URIs: $URL" "$SRC"; then echo "  OK   apt 來源 $SRC"; else echo "  NG   沒有官方 apt 來源 $SRC"; fail=1; fi
+    if dgx_source; then
+        if cmp -s "$PIN" <(pin_text); then echo "  OK   apt pin $PIN"; else echo "  NG   apt pin $PIN"; fail=1; fi
+    fi
     return "$fail"
 }
 
