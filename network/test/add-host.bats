@@ -1,0 +1,470 @@
+#!/usr/bin/env bats
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T="$(mktemp -d)"
+    mkdir -p "$T/bin" "$T/log" "$T/nas" "$T/home/.ssh/config.d" "$T/home/hosts.d" "$T/backup"
+    export T HOME="$T/home" PATH="$T/bin:$PATH"
+    : > "$T/up"
+    mkstubs
+    mkfixtures
+    printf 'secret\n' > "$T/pw"; chmod 600 "$T/pw"
+}
+
+teardown() {
+    [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null
+    rm -rf "$T"
+}
+
+mkstubs() {
+    cat > "$T/bin/ssh" <<'EOF'
+#!/bin/bash
+echo "ssh $*" >> "$T/log/calls"
+if [ "$1" = -G ]; then exec /usr/bin/ssh "$@"; fi
+while [[ "${1:-}" == -* ]]; do case "$1" in -o) shift 2 ;; *) shift ;; esac; done
+host="$1"; shift
+[ "$host" = nas-test ] || { echo "ssh: unknown host $host" >&2; exit 255; }
+exec bash -c "$*"
+EOF
+    cat > "$T/bin/curl" <<'EOF'
+#!/bin/bash
+echo "curl $*" >> "$T/log/calls"
+exec python3 /repo/network/test/fake-qts.py "$@"
+EOF
+    cat > "$T/bin/dig" <<'EOF'
+#!/bin/bash
+echo "dig $*" >> "$T/log/calls"
+rev=""; name=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -x) rev="$2"; shift 2 ;;
+        @*|+*) shift ;;
+        *) name="$1"; shift ;;
+    esac
+done
+if [ -n "$rev" ]; then
+    awk -v ip="$rev" '$1==ip{for(i=2;i<=NF;i++) print $i"."}' "$T/nas/lab.hosts"
+else
+    awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts"
+fi
+EOF
+    cat > "$T/bin/ping" <<'EOF'
+#!/bin/bash
+echo "ping $*" >> "$T/log/calls"
+ip="${!#}"
+grep -qx "$ip" "$T/up"
+EOF
+    cat > "$T/bin/ip" <<'EOF'
+#!/bin/bash
+args="$*"
+case "$args" in
+    "-4 route get "*)
+        a="${args#-4 route get }"
+        if [ -f "$T/offnet" ]; then echo "$a via 198.51.100.1 dev wlan0 src 198.51.100.9 uid 1000"; else echo "$a dev lab0 src 192.0.2.163 uid 1000"; fi ;;
+    "neigh show "*)
+        a="${args#neigh show }"
+        if grep -qx "$a" "$T/up"; then echo "$a dev lab0 lladdr 02:aa:00:00:00:01 REACHABLE"; else echo "$a dev lab0 FAILED"; fi ;;
+    *) exit 1 ;;
+esac
+EOF
+    cat > "$T/bin/getent" <<'EOF'
+#!/bin/bash
+[ "$1" = hosts ] || exit 2
+awk -v n="$2" '{for(i=2;i<=NF;i++) if($i==n){print $1" "n; found=1}} END{exit found?0:2}' "$T/home/hosts.d/02-lab.hosts"
+EOF
+    cat > "$T/bin/ps" <<'EOF'
+#!/bin/bash
+echo "17845 admin 14504 S N /usr/local/sbin/dhcpd -cf $T/nas/dhcpd_eth0.conf -lf /var/state/dhcp/dhcpd_eth0.leases"
+EOF
+    cat > "$T/bin/fake-dhcpd" <<'EOF'
+#!/bin/bash
+echo "dhcpd $*" >> "$T/log/calls"
+[ "$1" = -t ] && [ "$2" = -cf ] || exit 2
+grep -q BROKEN "$3" && exit 1
+grep -q "^}$" "$3"
+EOF
+    chmod +x "$T/bin/"*
+}
+
+mkfixtures() {
+    cat > "$T/nas/nm_dhcpd.conf" <<'EOF'
+[global]
+dbversion = 0.0.3
+
+[docker0]
+max_lease_time = 43200
+reserved_ip =
+ifname = docker0
+
+[interface0]
+option_routers = 192.0.2.1
+domain_name = lab.example
+DNS_primary = 192.0.2.2
+max_lease_time = 86400
+dhcp_ip_range_s = 192.0.2.150
+dhcp_ip_range_e = 192.0.2.249
+dhcp_mask = 255.255.255.0
+dhcp_status = enable
+reserved_ip = [{"Device_name":"node-01","IP_address":"192.0.2.21","MAC_address":"02:00:00:00:01:01","ifname":"eth0"},{"Device_name":"node-02","IP_address":"192.0.2.22","MAC_address":"02:00:00:00:01:02","ifname":"eth0"},{"Device_name":"box-01","IP_address":"192.0.2.45","MAC_address":"02:00:00:00:01:45","ifname":"eth0"}]
+ifname = eth0
+
+EOF
+    cat > "$T/nas/dhcpd_eth0.conf" <<'EOF'
+subnet 192.0.2.0 netmask 255.255.255.0{
+interface "eth0";
+range 192.0.2.150 192.0.2.249;
+host 192.0.2.21 {
+#dev_name "node-01";
+hardware ethernet 02:00:00:00:01:01;
+fixed-address 192.0.2.21;
+}
+host 192.0.2.22 {
+#dev_name "node-02";
+hardware ethernet 02:00:00:00:01:02;
+fixed-address 192.0.2.22;
+}
+host 192.0.2.45 {
+#dev_name "box-01";
+hardware ethernet 02:00:00:00:01:45;
+fixed-address 192.0.2.45;
+}
+}
+EOF
+    cat > "$T/nas/lab.hosts" <<'EOF'
+192.0.2.1      gw.lab.example          jump.lab.example
+192.0.2.2      nas.lab.example
+192.0.2.21     node-01.lab.example
+192.0.2.22     node-02.lab.example
+192.0.2.45     box-01.lab.example
+192.0.2.250    router.lab.example
+EOF
+    chmod 644 "$T/nas/lab.hosts"
+    printf 'IP address       HW type     Flags       HW address            Mask     Device\n' > "$T/nas/arp"
+    printf 'Include config.d/*.conf\n' > "$T/home/.ssh/config"
+    cat > "$T/home/.ssh/config.d/02-lab.conf" <<'EOF'
+# Named hosts
+Host lab.nas
+Host lab.node-01
+Host lab.node-02
+Host lab.box-01
+
+# Host options
+Host lab.nas
+    User admin1
+
+Host lab.*
+    User lab-admin
+    IdentityFile ~/.ssh/key/lab-admin
+    IdentitiesOnly yes
+
+Host node-01
+    HostKeyAlias ip.lab.node-01
+Host node-02
+    HostKeyAlias ip.lab.node-02
+Host box-01
+    HostKeyAlias ip.lab.box-01
+
+Host other-01
+    HostKeyAlias 198.51.100.7
+
+Host node-0? box-01
+    User lab-admin
+    IdentityFile ~/.ssh/key/lab-admin
+    IdentitiesOnly yes
+EOF
+    printf '# lab\n192.0.2.2 ip.lab.nas\n192.0.2.21 ip.lab.node-01\n192.0.2.22 ip.lab.node-02\n192.0.2.45\tip.lab.box-01\n' > "$T/home/hosts.d/02-lab.hosts"
+    cat > "$T/add-host.conf" <<EOF
+# test
+NAS_SSH=nas-test
+NAS_WEB=nas.example.test
+NAS_USER=admin1
+DHCP_IF=eth0
+DHCP_CONF=$T/nas/nm_dhcpd.conf
+DHCPD_CONF=$T/nas/dhcpd_eth0.conf
+DHCPD_BIN=$T/bin/fake-dhcpd
+NAS_ARP=$T/nas/arp
+DNS_HOSTS=$T/nas/lab.hosts
+DNS_SERVER=192.0.2.2
+DOMAIN=lab.example
+POOLS=node-*=21-29 rpi-*=30-44 *=45-139
+EXCLUDE=3,46
+HOSTS_FILE=$T/home/hosts.d/02-lab.hosts
+HOSTS_PREFIX=ip.lab
+SSH_CONF=$T/home/.ssh/config.d/02-lab.conf
+SSH_PREFIX=lab
+BACKUP_DIR=$T/backup
+SYSLOG_HOST=
+WAIT_SECONDS=2
+EOF
+}
+
+snapshot() {
+    cat "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf" "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" "$T/home/.ssh/config.d/02-lab.conf" | sha256sum
+}
+
+ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --password-file "$T/pw" --yes; }
+
+@test "add-host:--help 顯示中文說明" {
+    run bash /repo/network/add-host.sh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"用法"* ]]
+    [[ "$output" == *"--dry-run"* ]]
+    [[ "$output" == *"remove"* ]]
+}
+
+@test "add-host:名稱或 MAC 不合規則就停" {
+    run ah add Bad_Name 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"名稱"* ]]
+    run ah add box-02 02:00:00:00:00
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"MAC"* ]]
+    run ah add box-02 01:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"MAC"* ]]
+}
+
+@test "add-host:--dry-run 只列出計畫，什麼都不改" {
+    before="$(snapshot)"
+    run ah add box-02 02-00-00-00-00-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"192.0.2.47"* ]]
+    [[ "$output" == *"02:00:00:00:00:01"* ]]
+    [ "$(snapshot)" = "$before" ]
+    ! grep -q '^curl' "$T/log/calls"
+    [ -z "$(ls -A "$T/backup")" ]
+}
+
+@test "add-host:新增一台，四個地方都寫好並驗證" {
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '"Device_name": *"box-02", *"IP_address": *"192.0.2.47", *"MAC_address": *"02:00:00:00:00:01"' "$T/nas/nm_dhcpd.conf"
+    grep -qx 'combo POST eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
+    ! grep -q 'combo-unexpected' "$T/log/qts"
+    grep -qx 'logout' "$T/log/qts"
+    [ "$(sed -n 6p "$T/nas/lab.hosts")" = "192.0.2.47     box-02.lab.example" ]
+    [ "$(stat -c %a "$T/nas/lab.hosts")" = 644 ]
+    [ "$(tail -n1 "$T/home/hosts.d/02-lab.hosts")" = "$(printf '192.0.2.47\tip.lab.box-02')" ]
+    grep -A1 -x 'Host lab.box-01' "$T/home/.ssh/config.d/02-lab.conf" | grep -qx 'Host lab.box-02'
+    grep -A1 -x 'Host box-02' "$T/home/.ssh/config.d/02-lab.conf" | grep -qx '    HostKeyAlias ip.lab.box-02'
+    grep -qx 'Host node-0? box-01 box-02' "$T/home/.ssh/config.d/02-lab.conf"
+    ssh -G box-02 | grep -qx 'hostkeyalias ip.lab.box-02'
+    ssh -G box-02 | grep -qx 'user lab-admin'
+    grep -q 'dhcpd -t -cf' "$T/log/calls"
+    [ "$(find "$T/backup" -type f | wc -l)" -ge 5 ]
+    [[ "$output" == *"完成"* ]]
+}
+
+@test "add-host:同名同 MAC 再跑一次不改任何東西" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    before="$(snapshot)"
+    : > "$T/log/qts"
+    rm -rf "$T/backup"/*
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有變更"* ]]
+    [ "$(snapshot)" = "$before" ]
+    [ ! -s "$T/log/qts" ]
+    [ -z "$(ls -A "$T/backup")" ]
+}
+
+@test "add-host:名稱已經有別的 MAC 就停" {
+    before="$(snapshot)"
+    run ah add box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"box-01"* ]]
+    [[ "$output" == *"02:00:00:00:01:45"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:MAC 已經給別的名稱就停" {
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"box-01"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:--ip 在動態範圍、已被使用或不在網段就停" {
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01 --ip 192.0.2.160
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"動態"* ]]
+    run ah add box-02 02:00:00:00:00:01 --ip 192.0.2.22
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"node-02"* ]]
+    run ah add box-02 02:00:00:00:00:01 --ip 192.0.2.250
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"router"* ]]
+    run ah add box-02 02:00:00:00:00:01 --ip 198.51.100.5
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"網段"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:--ip 指定可用的位址就用它" {
+    run ah add box-02 02:00:00:00:00:01 --ip 192.0.2.100
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'combo POST eth0 box-02 02:00:00:00:00:01 192.0.2.100' "$T/log/qts"
+}
+
+@test "add-host:自動選號跳過有回應的、ARP 看得到的、排除的位址" {
+    printf '192.0.2.47\n' > "$T/up"
+    printf '192.0.2.48       0x1         0x2         02:aa:00:00:00:48     *        eth0\n' >> "$T/nas/arp"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"192.0.2.49"* ]]
+    [[ "$output" == *"192.0.2.47"* ]]
+}
+
+@test "add-host:依名稱選範圍" {
+    run ah add node-03 02:00:00:00:00:03 --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"192.0.2.23"* ]]
+}
+
+@test "add-host:名稱已被 ssh 萬用字元涵蓋就不加到那一行" {
+    run ah add node-03 02:00:00:00:00:03
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Host node-0? box-01' "$T/home/.ssh/config.d/02-lab.conf"
+    grep -qx 'Host node-03' "$T/home/.ssh/config.d/02-lab.conf"
+}
+
+@test "add-host:這台電腦不在實驗室網段就停，不當成沒人用" {
+    touch "$T/offnet"
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"網段"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:DHCP 已經有，只補 DNS、hosts、ssh,沿用原本的 IP" {
+    sed -i 's/^192.0.2.45 .*$//' "$T/nas/lab.hosts"
+    sed -i '/box-01$/d' "$T/home/hosts.d/02-lab.hosts"
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '^combo' "$T/log/qts" 2>/dev/null
+    grep -q '^192.0.2.45 .*box-01.lab.example$' "$T/nas/lab.hosts"
+    grep -q 'ip.lab.box-01$' "$T/home/hosts.d/02-lab.hosts"
+}
+
+@test "add-host:dhcpd 設定檢查沒過就不送出" {
+    sed -i 's/^interface "eth0";/BROKEN/' "$T/nas/dhcpd_eth0.conf"
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"dhcpd"* ]]
+    ! grep -q '^combo' "$T/log/qts" 2>/dev/null
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:NAS 改到別的 DHCP 設定就報錯" {
+    export FAKE_QTS_MISBEHAVE=1
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"max_lease_time"* ]]
+}
+
+@test "add-host:NAS 沒有寫入保留就報錯" {
+    export FAKE_QTS_IGNORE=1
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"保留"* ]]
+    ! grep -q 'box-02' "$T/nas/lab.hosts"
+}
+
+@test "add-host:密碼錯誤就停" {
+    export FAKE_QTS_PW=other
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"登入"* ]]
+}
+
+@test "add-host:密碼檔權限不是 600 就停" {
+    chmod 644 "$T/pw"
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"600"* ]]
+}
+
+@test "add-host:remove 拿掉四個地方，再跑一次沒有變更" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    run ah remove box-02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'combo DELETE eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
+    ! grep -q 'box-02' "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf" "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" "$T/home/.ssh/config.d/02-lab.conf"
+    grep -qx 'Host node-0? box-01' "$T/home/.ssh/config.d/02-lab.conf"
+    run ah remove box-02
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有變更"* ]]
+}
+
+@test "add-host:remove 後內容和新增前完全相同" {
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    run ah remove box-02
+    [ "$status" -eq 0 ]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:remove 遇到 DNS 那行還有別名就停" {
+    before="$(snapshot)"
+    run ah remove gw
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"jump.lab.example"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:remove --dry-run 不改任何東西" {
+    before="$(snapshot)"
+    run ah remove box-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"192.0.2.45"* ]]
+    [ "$(snapshot)" = "$before" ]
+    ! grep -q '^curl' "$T/log/calls"
+}
+
+@test "add-host:結果用 TCP 送到 syslog" {
+    python3 -c '
+import socket,sys
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",0)); s.listen(5)
+print(s.getsockname()[1], flush=True)
+out=open(sys.argv[1],"ab")
+while True:
+    c,_=s.accept(); out.write(c.recv(65536)); out.flush(); c.close()
+' "$T/log/syslog" > "$T/port" &
+    LPID=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.2; done
+    sed -i "s/^SYSLOG_HOST=.*/SYSLOG_HOST=127.0.0.1\nSYSLOG_PORT=$(cat "$T/port")/" "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    sleep 0.3
+    grep -q 'add-host: .*box-02.*02:00:00:00:00:01.*192.0.2.47' "$T/log/syslog"
+}
+
+@test "add-host:設定檔缺必要項目就停" {
+    sed -i '/^DNS_HOSTS=/d' "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"DNS_HOSTS"* ]]
+}
