@@ -58,6 +58,8 @@ def request(method, url, body):
         for name in ("nm_dhcpd.conf", "dhcpd_eth0.conf"):
             file = Path(name)
             data = file.read_text().replace("86400", lease)
+            if name == "dhcpd_eth0.conf" and data == "broken":
+                data = f"option routers {router};\ndefault-lease-time {lease};\nmax-lease-time {lease};\nhost node {{ }}\n"
             data = re.sub(r"((?:default|max)-lease-time )\d+", lambda m: m[1]+lease, data)
             for ip in ("192.0.2.1", "192.0.2.4"):
                 for prefix in ("option_routers = ", "routers "):
