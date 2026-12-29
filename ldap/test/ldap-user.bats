@@ -36,6 +36,8 @@ teardown() { common_teardown; }
 
 lu() { bash /repo/ldap/ldap-user.sh --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --no-home "$@"; }
 attr() { python3 -c "import json,sys; e=json.load(open('$FAKE_LDAP')).get(sys.argv[1],{}); print('\n'.join(e.get(sys.argv[2],[])))" "$1" "$2"; }
+not() { ! "$@"; }
+member() { attr "$1" memberUid | grep -qx "$2"; }
 has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(open('$FAKE_LDAP')) else 1)" "$1"; }
 
 @test "ldap-user:--help 顯示中文說明與所有子命令" {
@@ -43,6 +45,7 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     [ "$status" -eq 0 ]
     for w in add del passwd group-add group-del list 群組 密碼; do [[ "$output" == *"$w"* ]]; done
     [[ "$output" == *"不要用 QTS"* ]]
+    [[ "$output" == *"sss_cache -E"* ]]
 }
 
 @test "ldap-user:add 建立和 QTS 一樣屬性的帳號" {
@@ -76,8 +79,8 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
 @test "ldap-user:密碼不出現在任何命令列" {
     run lu add --user bob --password-file "$T/upw" --yes
     [ "$status" -eq 0 ]
-    ! grep -q PASSWORD-ON-CMDLINE "$T/log/ldap"
-    ! grep -q -e 'password' -e 'admin-pw' "$T/log/ldap"
+    not grep -q PASSWORD-ON-CMDLINE "$T/log/ldap"
+    not grep -q -e 'password' -e 'admin-pw' "$T/log/ldap"
 }
 
 @test "ldap-user:add 時 curid 指到已用的 uid 就往後找" {
@@ -105,7 +108,7 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
 @test "ldap-user:add 不存在的群組時停止，不建立帳號" {
     run lu add --user bob --password-file "$T/upw" --group nope --yes
     [ "$status" -ne 0 ]
-    ! has_dn "uid=bob,ou=people,$B"
+    not has_dn "uid=bob,ou=people,$B"
 }
 
 @test "ldap-user:add 已經存在的帳號不重建，只補群組" {
@@ -114,15 +117,15 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     [ "$status" -eq 0 ]
     [[ "$output" == *"已經存在"* ]]
     [ "$(attr "uid=alice,ou=people,$B" uidNumber)" = 1000004 ]
-    ! grep -q '^ldapadd' "$T/log/ldap"
-    ! grep -q '^ldappasswd' "$T/log/ldap"
+    not grep -q '^ldapadd' "$T/log/ldap"
+    not grep -q '^ldappasswd' "$T/log/ldap"
 }
 
 @test "ldap-user:add 沒給密碼檔時輸入兩次，不一致就停止" {
     run bash -c "printf 'admin-pw\nabc12345\nxyz12345\n' | bash /repo/ldap/ldap-user.sh --nas 192.0.2.10 --domain example.com --no-home add --user bob --yes"
     echo "$output"
     [ "$status" -ne 0 ]
-    ! has_dn "uid=bob,ou=people,$B"
+    not has_dn "uid=bob,ou=people,$B"
 }
 
 @test "ldap-user:add 沒給密碼檔時輸入兩次一致就建立" {
@@ -134,7 +137,7 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
 
 @test "ldap-user:add 後呼叫 NAS 家目錄建立步驟" {
     mkdir -p "$T/repo"; cp -r /repo/ldap "$T/repo/"
-    printf '#!/bin/bash\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
+    printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--bind-user NAME --bind-pw-file FILE"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
     run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --home-ssh nas-ssh --bind-user reader add --user bob --password-file "$T/upw" --yes
     echo "$output"
     [ "$status" -eq 0 ]
@@ -155,9 +158,9 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     run lu del --user alice --backup-dir "$T/bak" --yes
     echo "$output"
     [ "$status" -eq 0 ]
-    ! has_dn "uid=alice,ou=people,$B"
-    ! attr "cn=lab-gpu,ou=group,$B" memberUid | grep -qx alice
-    ! attr "cn=Domain Users,ou=group,$B" memberUid | grep -qx alice
+    not has_dn "uid=alice,ou=people,$B"
+    not member "cn=lab-gpu,ou=group,$B" alice
+    not member "cn=Domain Users,ou=group,$B" alice
     f="$(ls "$T/bak"/alice-*.ldif)"
     grep -q "^dn: uid=alice,ou=people,$B" "$f"
     grep -q "^uidNumber: 1000004" "$f"
@@ -168,7 +171,7 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
 @test "ldap-user:del 不存在的帳號跳過" {
     run lu del --user ghost --backup-dir "$T/bak" --yes
     [ "$status" -eq 0 ]
-    ! grep -q '^ldapdelete' "$T/log/ldap"
+    not grep -q '^ldapdelete' "$T/log/ldap"
 }
 
 @test "ldap-user:del 備份失敗時不刪除" {
@@ -222,7 +225,7 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     run lu group-del --group lab-gpu --user alice,ghost --yes
     echo "$output"
     [ "$status" -eq 0 ]
-    ! attr "cn=lab-gpu,ou=group,$B" memberUid | grep -qx alice
+    not member "cn=lab-gpu,ou=group,$B" alice
 }
 
 @test "ldap-user:不能把人移出所有帳號都在的主要群組" {
@@ -254,15 +257,15 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     run lu --dry-run add --user bob --password-file "$T/upw" --group lab-gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    ! has_dn "uid=bob,ou=people,$B"
-    ! grep -q -E '^(ldapadd|ldapmodify|ldappasswd|ldapdelete)' "$T/log/ldap"
+    not has_dn "uid=bob,ou=people,$B"
+    not grep -q -E '^(ldapadd|ldapmodify|ldappasswd|ldapdelete)' "$T/log/ldap"
 }
 
 @test "ldap-user:管理員密碼錯誤時停止" {
     printf 'wrong' > "$T/apw"
     run lu add --user bob --password-file "$T/upw" --yes
     [ "$status" -ne 0 ]
-    ! has_dn "uid=bob,ou=people,$B"
+    not has_dn "uid=bob,ou=people,$B"
 }
 
 @test "ldap-user:密碼檔權限不是 600 時停止" {
@@ -291,7 +294,7 @@ EOF
     run lu add --user bob --password-file "$T/upw" --yes
     echo "$output"
     [ "$status" -ne 0 ]
-    ! has_dn "uid=bob,ou=people,$B"
+    not has_dn "uid=bob,ou=people,$B"
 }
 
 @test "ldap-hash:NT 與 LM 和已知值相同" {
@@ -306,4 +309,126 @@ EOF
     [[ "$output" == *"cleanup-ldap-user.sh"* ]]
     [[ "$output" == *"/etc/subuid"* ]]
     [[ "$output" == *"/var/lib/rootless-docker/1000004"* ]]
+}
+
+@test "ldap-user:舊版家目錄腳本不支援 --bind-user 時只帶 --nas、--user" {
+    mkdir -p "$T/repo"; cp -r /repo/ldap "$T/repo/"
+    printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--nas IP --user NAME"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
+    run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --home-ssh nas-ssh --bind-user reader add --user bob --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/log/home")" = "init-nas-home --nas nas-ssh --user bob" ]
+}
+
+@test "ldap-user:add 查詢已用 uid 失敗時停止，不動計數也不建立" {
+    export FAKE_FAIL_FILTER="(objectClass=posixAccount)"
+    run lu add --user bob --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    not has_dn "uid=bob,ou=people,$B"
+    [ "$(attr "cn=curid,ou=idpoolconf,$B" uidNumber)" = 1000005 ]
+}
+
+@test "ldap-user:add 查詢已用 RID 失敗時停止" {
+    export FAKE_FAIL_FILTER="(sambaSID="
+    run lu add --user bob --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    not has_dn "uid=bob,ou=people,$B"
+    [ "$(attr "sambaDomainName=EX,$B" sambaNextUserRid)" = 1010 ]
+}
+
+@test "ldap-user:del 查詢群組失敗時停止，不刪除" {
+    export FAKE_FAIL_FILTER="(memberUid=alice)"
+    run lu del --user alice --backup-dir "$T/bak" --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    has_dn "uid=alice,ou=people,$B"
+}
+
+@test "ldap-user:group-del 查詢群組失敗時停止，不當成不在群組" {
+    export FAKE_FAIL_FILTER="(cn=lab-gpu)"
+    run lu group-del --group lab-gpu --user alice --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"跳過"* ]]
+}
+
+@test "ldap-user:del 會處理名稱是 base64 輸出的群組" {
+    python3 -c "import json; d=json.load(open('$FAKE_LDAP')); d['cn=實驗組,ou=group,$B']={'objectClass':['posixGroup'],'cn':['實驗組'],'gidNumber':['1000009'],'memberUid':['alice']}; json.dump(d,open('$FAKE_LDAP','w'))"
+    run lu del --user alice --backup-dir "$T/bak" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    not member "cn=實驗組,ou=group,$B" alice
+    not has_dn "uid=alice,ou=people,$B"
+}
+
+@test "ldap-user:del 的備份包含完整群組資料" {
+    run lu del --user alice --backup-dir "$T/bak" --yes
+    [ "$status" -eq 0 ]
+    f="$(ls "$T/bak"/alice-*.ldif)"
+    grep -q '^gidNumber: 1000001' "$f"
+    grep -q '^objectClass: posixGroup' "$f"
+}
+
+@test "ldap-user:帳號大小寫不同時，用 LDAP 裡的名稱處理群組" {
+    run lu del --user Alice --backup-dir "$T/bak" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    not member "cn=lab-gpu,ou=group,$B" alice
+    not has_dn "uid=alice,ou=people,$B"
+}
+
+@test "ldap-user:group-add 大小寫不同時寫入 LDAP 裡的名稱" {
+    run lu group-add --group lab-users --user ALICE --yes
+    [ "$status" -eq 0 ]
+    not member "cn=lab-users,ou=group,$B" ALICE
+}
+
+@test "ldap-user:已存在的帳號缺主要群組時也要確認" {
+    python3 -c "import json; d=json.load(open('$FAKE_LDAP')); d['cn=Domain Users,ou=group,$B']['memberUid']=[]; json.dump(d,open('$FAKE_LDAP','w'))"
+    run bash -c "echo n | bash /repo/ldap/ldap-user.sh --nas 192.0.2.10 --domain example.com --admin-pw-file '$T/apw' --no-home add --user alice"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    not member "cn=Domain Users,ou=group,$B" alice
+}
+
+@test "ldap-user:--everyone-group 不合法時停止" {
+    run lu --everyone-group '*' list
+    [ "$status" -ne 0 ]
+}
+
+@test "ldap-user:不能新增或刪除保留名稱與查詢帳號" {
+    run lu add --user root --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    run lu add --user admin --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    run lu --bind-user alice del --user alice --backup-dir "$T/bak" --yes
+    [ "$status" -ne 0 ]
+    has_dn "uid=alice,ou=people,$B"
+}
+
+@test "ldap-user:輸入的密碼保留前後空白" {
+    run bash -c "printf 'admin-pw\n  password  \n  password  \n' | bash /repo/ldap/ldap-user.sh --nas 192.0.2.10 --domain example.com --no-home add --user bob --yes"
+    [ "$status" -eq 0 ]
+    [ "$(attr "uid=bob,ou=people,$B" userPassword)" = "{CRYPT}fake:  password  " ]
+}
+
+@test "ldap-user:passwd 的 SMB 雜湊寫入失敗時說明登入密碼已改" {
+    cat > "$T/bin/ldapmodify" <<'EOF2'
+#!/bin/bash
+exit 50
+EOF2
+    chmod +x "$T/bin/ldapmodify"
+    run lu passwd --user alice --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"登入密碼已更新"* ]]
+}
+
+@test "ldap-hash:轉大寫後才變成 ASCII 的密碼不留 LM" {
+    [ "$(printf 'ß' | python3 -I /repo/ldap/ldap-hash.py | sed -n 2p)" = "-" ]
+}
+
+@test "ldap-hash:不受 locale 影響" {
+    [ "$(printf '中文密碼' | LC_ALL=C PYTHONIOENCODING= python3 -I /repo/ldap/ldap-hash.py | sed -n 1p)" = 00E4F2166F5846F3970F64E2D22CD4EA ]
 }

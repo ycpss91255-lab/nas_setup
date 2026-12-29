@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import re
@@ -58,7 +59,8 @@ def match(f, entry):
     if v == "*":
         return bool(vals)
     rx = "^" + ".*".join(re.escape(p) for p in v.split("*")) + "$"
-    return any(re.match(rx, x, re.I) for x in vals)
+    flags = 0 if a.lower() == "memberuid" else re.I
+    return any(re.match(rx, x, flags) for x in vals)
 
 
 def opts(argv):
@@ -93,6 +95,13 @@ def in_scope(dn, base, scope):
     return dn.lower() == base.lower() or dn.lower().endswith("," + base.lower())
 
 
+def out(k, v):
+    if v.isascii() and not v.startswith((" ", ":", "<")):
+        print(f"{k}: {v}")
+    else:
+        print(f"{k}:: " + base64.b64encode(v.encode()).decode())
+
+
 def search(argv):
     o = opts(argv)
     auth(o)
@@ -104,18 +113,24 @@ def search(argv):
     flt = args[0] if args and args[0].startswith("(") else "(objectClass=*)"
     attrs = args[1:] if args and args[0].startswith("(") else args
     f = parse_filter(flt)
+    fail = os.environ.get("FAKE_FAIL_FILTER")
+    fail_now = bool(fail) and fail in flt
     found = False
     for dn in sorted(db):
         if not in_scope(dn, base, scope) or not match(f, db[dn]):
             continue
         found = True
-        print("dn: " + dn)
+        out("dn", dn)
         for k, vs in db[dn].items():
             if attrs and k.lower() not in [x.lower() for x in attrs] and "*" not in attrs:
                 continue
             for v in vs:
-                print(f"{k}: {v}")
+                out(k, v)
         print()
+        if fail_now:
+            sys.stdout.flush()
+            print("ldap_result: Can't contact LDAP server (-1)", file=sys.stderr)
+            sys.exit(4)
     if not found and scope == "base":
         sys.exit(32)
 
