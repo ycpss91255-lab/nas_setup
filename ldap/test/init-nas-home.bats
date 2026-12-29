@@ -39,6 +39,7 @@ S
     chmod +x "$T/bin/ssh"
 }
 teardown() { common_teardown; }
+nogrep() { if grep -q "$@"; then return 1; fi; }
 
 run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" "$@"; }
 
@@ -58,9 +59,9 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
 @test "init-nas-home:不需要使用者密碼，查詢帳號密碼只走 stdin" {
     run run_init --user alice
     [ "$status" -eq 0 ]
-    ! grep -q 'Secret-pw1' "$T/log/ssh-args"
+    nogrep 'Secret-pw1' "$T/log/ssh-args"
     [ "$(cat "$T/log/lookup-stdin")" = "Secret-pw1" ]
-    ! grep -q 'authLogin' "$T/log/ssh-args"
+    nogrep 'authLogin' "$T/log/ssh-args"
 }
 
 @test "init-nas-home:預設查詢帳號 ldap-reader,可用 --bind-user 改" {
@@ -77,14 +78,14 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
     echo "$output"
     [ "$status" -eq 1 ]
     grep -q -- '--entry alice:2001:1234' "$T/log/ssh-args"
-    ! grep -q -- '--entry ghost' "$T/log/ssh-args"
+    nogrep -- '--entry ghost' "$T/log/ssh-args"
     [[ "$output" == *ghost* ]]
 }
 
 @test "init-nas-home:查詢失敗就不建" {
     LOOKUP_RC=3 run run_init --user alice
     [ "$status" -ne 0 ]
-    ! grep -q docker "$T/log/ssh-args"
+    nogrep docker "$T/log/ssh-args"
 }
 
 @test "init-nas-home:帳號名稱不正確就不連 NAS" {
@@ -94,7 +95,7 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
 }
 
 @test "init-nas-home:查詢帳號與 NAS 可以從站點設定檔(--config)讀" {
-    printf 'NAS=nas-from-conf\nSCAN_USER=cfg-reader\nLDAP_DOMAIN=example.org\n' > "$T/site.conf"
+    printf 'NAS=192.0.2.10\nNAS_SSH=nas-from-conf\nSCAN_USER=cfg-reader\nLDAP_DOMAIN=example.org\n' > "$T/site.conf"
     run bash /repo/ldap/init-nas-home.sh --config "$T/site.conf" --bind-pw-file "$T/pw" --user alice
     echo "$output"
     [ "$status" -eq 0 ]
@@ -103,11 +104,11 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
 }
 
 @test "init-nas-home:命令列參數優先於設定檔" {
-    printf 'NAS=nas-from-conf\nSCAN_USER=cfg-reader\n' > "$T/site.conf"
+    printf 'NAS_SSH=nas-from-conf\nSCAN_USER=cfg-reader\n' > "$T/site.conf"
     run run_init --config "$T/site.conf" --bind-user cli-reader --user alice
     [ "$status" -eq 0 ]
     grep -q 'cli-reader' "$T/log/ssh-args"
-    ! grep -q 'cfg-reader' "$T/log/ssh-args"
+    nogrep 'cfg-reader' "$T/log/ssh-args"
     grep -q '^-T nas1$' "$T/log/ssh-first"
 }
 
@@ -123,7 +124,7 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
     run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry alice:2001:1234 </dev/null
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q ldapsearch "$T/log/ssh-args"
+    nogrep ldapsearch "$T/log/ssh-args"
     grep -q -- '--entry alice:2001:1234' "$T/log/ssh-args"
     [[ "$output" == *"created alice"* ]]
 }
@@ -147,7 +148,7 @@ S
     run run_init --user 1
     [ "$status" -eq 0 ]
     grep -q -- '--entry 1:888:8' "$T/log/ssh-args"
-    ! grep -q -- '--entry 1:777' "$T/log/ssh-args"
+    nogrep -- '--entry 1:777' "$T/log/ssh-args"
 }
 
 @test "init-nas-home:容器沒回報某個帳號就算失敗" {
@@ -186,7 +187,7 @@ S
     run run_init --user alice
     [ "$status" -eq 0 ]
     [ -s "$T/log/ssh-first" ]
-    ! grep -v -- '^-T ' "$T/log/ssh-first" | grep -q .
+    nogrep -v -- '^-T ' "$T/log/ssh-first"
 }
 
 @test "init-nas-home:密碼檔其他人可讀就拒絕" {
@@ -207,4 +208,17 @@ S
     run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry alice:2001:1 --entry alice:2002:1 </dev/null
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-args" ]
+}
+
+@test "init-nas-home:設定檔的 NAS(服務位址)不拿來 ssh,沒有 NAS_SSH 也沒給 --nas 就停" {
+    printf 'NAS=192.0.2.10\nSCAN_USER=cfg-reader\n' > "$T/site.conf"
+    run bash /repo/ldap/init-nas-home.sh --config "$T/site.conf" --bind-pw-file "$T/pw" --user alice
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/ssh-args" ]
+}
+
+@test "init-nas-home:容器加 --pull=never,不會自動下載映像" {
+    run run_init --user alice
+    [ "$status" -eq 0 ]
+    grep -q -- '--pull=never' "$T/log/ssh-args"
 }

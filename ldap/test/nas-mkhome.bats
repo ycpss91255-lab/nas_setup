@@ -35,7 +35,7 @@ acl() { getfacl -cpn "$H/$1" | grep -E "^$2:"; }
     [[ "$output" == *"exists bob"* ]]
     [ "$(stat -c '%u %g %a' "$H/bob")" = "3000 3000 755" ]
     [ -e "$H/bob/keep" ]
-    ! getfacl -cpn "$H/bob" | grep -q '^user:2002'
+    if getfacl -cpn "$H/bob" | grep -q '^user:2002'; then false; fi
 }
 
 @test "nas-mkhome:同名的符號連結或檔案也算存在，不跟過去" {
@@ -103,4 +103,12 @@ P
     echo "$output"
     [ "$status" -eq 1 ]
     [ ! -e "$H/alice" ]
+}
+
+@test "nas-mkhome:已存在但擁有者不是該 uid 時警告" {
+    mkdir "$H/erin"; chown 3000:1234 "$H/erin"
+    run mk --entry erin:2005:1234
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"exists erin"* ]]
+    [[ "$output" == *"擁有者"* ]]
 }
