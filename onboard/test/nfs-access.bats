@@ -1,0 +1,121 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    R="$T/repo"; export ONBOARD_ROOT="$R"
+    for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
+             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh \
+             ldap/install-docker-access.sh syslog/install-syslog.sh ldap/nas-nfs-access.sh; do
+        mkdir -p "$R/$(dirname "$f")"
+        printf '#!/bin/bash\necho "%s $*" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
+    done
+    mkdir -p "$R/monitor/client"
+    ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    cat > "$T/onboard.conf" <<CONF
+NAS=192.0.2.10
+LDAP_DOMAIN=example.org
+SCAN_USER=reader
+SUBNET=192.0.2.0/24
+ADMIN_USER=opsadmin
+ADMIN_PUBKEY=$T/key.pub
+PERSONAL=homes:nas-home
+SHARED=lab-share:nas-lab-share
+SKIP=monitor
+NAS_NFS_ADMIN=nasadmin
+CLASS_cluster_ALLOW=grp-a
+CLASS_cluster_SUDO=grp-a
+CLASS_bare_ALLOW=grp-a
+CLASS_bare_SUDO=grp-a
+CLASS_bare_PERSONAL=none
+CLASS_bare_SHARED=none
+CONF
+    IP=192.0.2.25
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo "$IP" ;; *mktemp*) echo /tmp/onboard.rd ;; *"onboard/onboard.sh here"*) echo "REMOTE $a" >> '"$T"'/log/steps ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    export IP
+}
+teardown() { common_teardown; }
+
+ob() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.lab --class "${CLS:-cluster}" --name node-01 --skip verify "$@"; }
+order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
+
+@test "onboard nfs:遠端模式在執行目標機器的步驟前,用這台電腦把目標 IP 加進 NAS 的 NFS 允許名單" {
+    run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(order)" = "ldap/nas-nfs-access.sh REMOTE " ]
+    grep -q '^ldap/nas-nfs-access.sh add --nas 192.0.2.10 --ip 192.0.2.25 --user nasadmin --yes' "$T/log/steps"
+}
+
+@test "onboard nfs:分兩段登入時只在做 folders 的那一段之前加一次" {
+    run ob --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(order)" = "REMOTE ldap/nas-nfs-access.sh REMOTE " ]
+    [ "$(grep -c '^ldap/nas-nfs-access.sh' "$T/log/steps")" -eq 1 ]
+}
+
+@test "onboard nfs:--nas-pw-file 傳給 --password-file" {
+    printf 'pw\n' > "$T/naspw"; chmod 600 "$T/naspw"
+    run ob --nas-pw-file "$T/naspw"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep '^ldap/nas-nfs-access.sh' "$T/log/steps" | grep -q -- "--password-file $T/naspw"
+}
+
+@test "onboard nfs:--nas-pw-file 權限不是 600 時停止,不連線" {
+    printf 'pw\n' > "$T/naspw"; chmod 644 "$T/naspw"
+    run ob --nas-pw-file "$T/naspw"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"600"* ]]
+    [ ! -e "$T/log/calls" ]
+}
+
+@test "onboard nfs:跳過 folders 或沒做到 folders 時不改 NAS" {
+    run ob --skip folders
+    [ "$status" -eq 0 ]
+    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+    rm -f "$T/log/steps"
+    run ob --until ldap
+    [ "$status" -eq 0 ]
+    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+}
+
+@test "onboard nfs:類別不掛 NAS 資料夾時不改 NAS" {
+    CLS=bare run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+}
+
+@test "onboard nfs:設定檔沒有 NAS_NFS_ADMIN 時不改 NAS,提示手動執行的指令" {
+    sed -i '/^NAS_NFS_ADMIN=/d' "$T/onboard.conf"
+    run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+    [[ "$output" == *"nas-nfs-access.sh add"*"192.0.2.25"* ]]
+}
+
+@test "onboard nfs:目標 IP 不在 SUBNET 時停止,不執行目標機器的步驟" {
+    IP=198.51.100.7 run ob
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SUBNET"* ]]
+    ! grep -q 'REMOTE\|nas-nfs-access' "$T/log/steps"
+}
+
+@test "onboard nfs:NFS 允許名單失敗時停止,不執行目標機器的步驟" {
+    printf '#!/bin/bash\nexit 3\n' > "$R/ldap/nas-nfs-access.sh"
+    run ob
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! grep -q 'REMOTE' "$T/log/steps"
+}
+
+@test "onboard nfs:here 模式不改 NAS" {
+    run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01
+    echo "$output"
+    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+}

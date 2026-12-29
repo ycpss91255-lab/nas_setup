@@ -1,0 +1,242 @@
+#!/usr/bin/env bats
+
+load helper
+
+S=/repo/ldap/nas-nfs-access.sh
+
+nfs_xml() {
+    local share="$1" access="$2" ips="$3" perm="${4:-}" n i out=""
+    IFS=',' read -ra _ip <<< "$ips"; n=${#_ip[@]}
+    rep() { local v="$1" o=""; for ((i = 0; i < n; i++)); do o+="${o:+,}$v"; done; printf '%s' "$o"; }
+    [ -n "$perm" ] || perm="$(rep rw)"
+    out="<shareNFS><shareName><![CDATA[$share]]></shareName><access><![CDATA[$access]]></access>"
+    out+="<allowIp><![CDATA[$ips]]></allowIp><auth_sys><![CDATA[$(rep 1)]]></auth_sys>"
+    out+="<krb5><![CDATA[$(rep 0)]]></krb5><krb5i><![CDATA[$(rep 0)]]></krb5i><krb5p><![CDATA[$(rep 0)]]></krb5p>"
+    out+="<permission><![CDATA[$perm]]></permission><sync><![CDATA[0]]></sync><wdelay><![CDATA[1]]></wdelay><secure><![CDATA[1]]></secure>"
+    out+="<squash_option><![CDATA[$(rep root_squash)]]></squash_option><anonymous_uid><![CDATA[$(rep 65534)]]></anonymous_uid>"
+    out+="<anonymous_user><![CDATA[$(rep guest)]]></anonymous_user><anonymous_gid><![CDATA[$(rep 65534)]]></anonymous_gid>"
+    out+="<anonymous_group><![CDATA[$(rep guest)]]></anonymous_group></shareNFS>"
+    printf '<?xml version="1.0" encoding="UTF-8" ?>\n<QDocRoot version="1.0">\n%s\n<Result><![CDATA[0]]></Result></QDocRoot>\n' "$out" > "$T/nas/$share.xml"
+}
+
+setup() {
+    common_setup
+    mkdir -p "$T/nas" "$T/bk"
+    export HOME="$T/home"; mkdir -p "$HOME"
+    printf 'adminpw-s3cret\n' > "$T/pw"; chmod 600 "$T/pw"
+    : > "$T/nas/admin"
+    for s in homes lab-share public-share; do nfs_xml "$s" TRUE 192.0.2.21,192.0.2.22; done
+    cat > "$T/bin/curl" <<STUB
+#!/bin/bash
+N="$T/nas"
+printf 'curl' >> "$T/log/calls"; printf ' %q' "\$@" >> "$T/log/calls"; echo >> "$T/log/calls"
+url=""; declare -A P=(); body=""
+while [ \$# -gt 0 ]; do
+    case "\$1" in
+        --data) body="\$2"; shift 2 ;;
+        --data-urlencode) k="\${2%%=*}"; P[\$k]="\${2#*=}"; shift 2 ;;
+        --max-time|-o|-w) shift 2 ;;
+        -*) shift ;;
+        *) url="\$1"; shift ;;
+    esac
+done
+case "\$url" in
+    *authLogin.cgi*logout*) echo '<QDocRoot/>' ;;
+    *authLogin.cgi*)
+        [ "\${body#@}" = "\$body" ] || body="\$(cat "\${body#@}")"
+        printf '%s\n' "\$body" > "\$N/login-body"
+        if [ -e "\$N/badlogin" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>'; exit 0; fi
+        adm=0; [ -e "\$N/admin" ] && adm=1
+        echo "<QDocRoot><authPassed><![CDATA[1]]></authPassed><authSid><![CDATA[sid123]]></authSid><isAdmin><![CDATA[\$adm]]></isAdmin></QDocRoot>" ;;
+    *action=set_share_nfs_control*)
+        s="\${P[sharename]}"
+        { for k in "\${!P[@]}"; do printf '%s=%s\n' "\$k" "\${P[\$k]}"; done; } | sort > "\$N/\$s.set"
+        echo "\$s" >> "\$N/sets"
+        if [ ! -e "\$N/ignore-set" ]; then
+            f="\$N/\$s.xml"; x="\$(cat "\$f")"
+            for k in allowIp permission squash_option auth_sys krb5 krb5i krb5p; do
+                x="\$(sed "s#<\$k><!\[CDATA\[[^]]*\]\]></\$k>#<\$k><![CDATA[\${P[\$k]}]]></\$k>#" <<< "\$x")"
+            done
+            x="\$(sed "s#<anonymous_uid><!\[CDATA\[[^]]*\]\]>#<anonymous_uid><![CDATA[\${P[anonymous_user]}]]>#; s#<anonymous_gid><!\[CDATA\[[^]]*\]\]>#<anonymous_gid><![CDATA[\${P[anonymous_group]}]]>#" <<< "\$x")"
+            printf '%s\n' "\$x" > "\$f"
+        fi
+        echo '<QDocRoot><Result><![CDATA[0]]></Result></QDocRoot>' ;;
+    *share_nfs_control*)
+        s="\$(sed -n 's/.*sharename=\([^&]*\).*/\1/p' <<< "\$body")"
+        [ -n "\$s" ] || s="\${P[sharename]}"
+        s="\${s//%2D/-}"
+        cat "\$N/\$s.xml" 2>/dev/null || echo '<QDocRoot><Result><![CDATA[-1]]></Result></QDocRoot>' ;;
+    *) echo "unexpected url \$url" >&2; exit 7 ;;
+esac
+STUB
+    chmod +x "$T/bin/curl"
+    stub ssh 'exit 255'
+}
+teardown() { common_teardown; }
+
+run_s() { run bash "$S" "$@" --nas 192.0.2.10 --user admin --password-file "$T/pw" --backup-dir "$T/bk" --yes; }
+field() { grep "^$2=" "$T/nas/$1.set" | cut -d= -f2-; }
+ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml"; }
+
+@test "nas-nfs-access:add 把 IP 加到三個標準資料夾,其他設定照舊" {
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
+    for s in homes lab-share public-share; do
+        [ "$(field "$s" allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.25" ]
+        [ "$(field "$s" permission)" = "rw,rw,rw" ]
+        [ "$(field "$s" squash_option)" = "root_squash,root_squash,root_squash" ]
+        [ "$(field "$s" anonymous_user)" = "65534,65534,65534" ]
+        [ "$(field "$s" anonymous_group)" = "65534,65534,65534" ]
+        [ "$(field "$s" auth_sys)" = "1,1,1" ]
+        [ "$(field "$s" krb5)" = "0,0,0" ]
+        [ "$(field "$s" access)" = "TRUE" ]
+        [ "$(field "$s" sync)" = "0" ]
+        [ "$(field "$s" wdelay)" = "1" ]
+        [ "$(field "$s" secure)" = "1" ]
+    done
+}
+
+@test "nas-nfs-access:改之前先備份每個資料夾的設定(600)" {
+    run_s add --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    for s in homes lab-share public-share; do
+        f="$(ls "$T"/bk/*"$s".pre.xml)"
+        grep -q '192.0.2.21,192.0.2.22]]' "$f"
+        ! grep -q '192.0.2.25' "$f"
+        [ "$(stat -c %a "$f")" = 600 ]
+    done
+}
+
+@test "nas-nfs-access:已經在名單裡就不改(可重複執行)" {
+    run_s add --ip 192.0.2.22
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:remove 拿掉 IP,其他主機各自的設定對齊不變" {
+    nfs_xml homes TRUE 192.0.2.21,192.0.2.25,192.0.2.22 rw,rw,ro
+    run_s remove --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,192.0.2.22" ]
+    [ "$(field homes permission)" = "rw,ro" ]
+    [ "$(ips_of homes)" = "192.0.2.21,192.0.2.22" ]
+}
+
+@test "nas-nfs-access:remove 不在名單裡就不改" {
+    run_s remove --ip 192.0.2.99
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:remove 後名單會變空時停止" {
+    for s in homes lab-share public-share; do nfs_xml "$s" TRUE 192.0.2.25; done
+    run_s remove --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:--share 只改指定的資料夾" {
+    run_s add --ip 192.0.2.25 --share homes
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/nas/sets")" = "homes" ]
+}
+
+@test "nas-nfs-access:沒有開 NFS 的資料夾停止,任何資料夾都不改" {
+    nfs_xml public-share FALSE 192.0.2.21,192.0.2.22
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"public-share"* ]]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:各欄位筆數和 IP 數不同時停止,不改" {
+    nfs_xml lab-share TRUE 192.0.2.21,192.0.2.22 rw,rw,rw,rw
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:讀不到資料夾設定時停止" {
+    rm -f "$T/nas/lab-share.xml"
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:帳號不是 NAS 管理員時停止" {
+    rm -f "$T/nas/admin"
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:登入失敗時停止" {
+    : > "$T/nas/badlogin"
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:套用後讀回來不對時失敗" {
+    : > "$T/nas/ignore-set"
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+}
+
+@test "nas-nfs-access:密碼不出現在 curl 參數,登入後登出" {
+    run_s add --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    b64="$(printf 'adminpw-s3cret' | base64 -w0)"
+    ! grep -q 'adminpw-s3cret' "$T/log/calls"
+    ! grep -qF "$b64" "$T/log/calls"
+    grep -qF "pwd=$b64" "$T/nas/login-body"
+    grep -q 'logout' "$T/log/calls"
+}
+
+@test "nas-nfs-access:密碼檔權限不是 600 時停止,不連線" {
+    chmod 644 "$T/pw"
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"600"* ]]
+    [ ! -e "$T/log/calls" ]
+}
+
+@test "nas-nfs-access:IP 格式不對時停止,不連線" {
+    run_s add --ip '192.0.2.25;x'
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
+    run_s add --ip 192.0.2.256
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
+}
+
+@test "nas-nfs-access:--dry-run 只列出會改什麼" {
+    run_s add --ip 192.0.2.25 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/nas/sets" ]
+    [[ "$output" == *"homes"* ]]
+}
+
+@test "nas-nfs-access:list 列出每個資料夾的名單,不改" {
+    run_s list
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"lab-share"*"192.0.2.21,192.0.2.22"* ]]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:shellcheck 沒有警告" {
+    LC_ALL=C.UTF-8 run shellcheck -S warning -x "$S"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "nas-nfs-access:腳本沒有註解行" {
+    run grep -nE '^\s*#([^!]|$)' "$S"
+    [ "$status" -ne 0 ]
+}
