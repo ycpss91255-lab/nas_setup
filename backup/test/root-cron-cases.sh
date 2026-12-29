@@ -348,6 +348,8 @@ check "crontab 有新排程" "1" "$(grep -c fix-homes.sh "$B/etc/crontab")"
 check "仍通知 crond 重新載入" "admin" "$(cat "$B/spool/cron.update" 2>/dev/null)"
 OUT=$(nrc status 2>&1)
 hasnt "spool 是連到 crontab 的符號連結時 status 沒有 spool NG" "$(echo "$OUT" | grep NG | grep -E 'spool|admin')" "NG"
+mkfake
+nrc deploy all >/dev/null 2>&1
 chmod 644 "$B/spool/admin"
 OUT=$(nrc status 2>&1); RC=$?
 check "spool 權限不是 600 時 status 失敗" "1" "$RC"

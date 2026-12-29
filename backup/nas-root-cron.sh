@@ -19,6 +19,7 @@ USB_DEST=""
 USB_KEY=/share/nas-backup/keys/usb-backup.key
 USB_SCHEDULE="30 2 * * *"
 USB_MAX_AGE_DAYS=2
+TIGHTEN_NAS_BACKUP=no
 
 usage() {
     cat <<'EOF'
@@ -33,8 +34,8 @@ usage() {
   deploy fix-homes           安裝 ldap/fix-homes.sh 並設定排程
   deploy usb-backup          安裝 backup/nas-backup-to-usb.sh 並設定排程
   deploy all                 設定檔有填的都部署
-  fix-perms                  只留 root 可寫:<NAS_BACKUP> 本身改 755、scripts/ 與裡面的檔案、
-                             root-cron-backup/、crontab(644)、spool(600),並改成最小 ACL(拿掉 default ACL)
+  fix-perms                  只留 root 可寫:scripts/ 與裡面的檔案、root-cron-backup/、crontab(644)、
+                             spool(600),並改成最小 ACL。<NAS_BACKUP> 本身只有 TIGHTEN_NAS_BACKUP=yes 才改
   usb-verify [--date 日期]   檢查 USB 備份的 sha256,解密後列出筆數(預設最新一份,日期格式 YYYYMMDD)
   usb-restore --date 日期 --to 資料夾
                              解密還原到新的 700 資料夾(絕對路徑、不能已存在、不能在備份資料夾底下)
@@ -158,11 +159,13 @@ apath SPOOL "$SPOOL"
 apath USB_KEY "$USB_KEY"
 apath FIX_HOMES_HOMES "$FIX_HOMES_HOMES"
 [ -z "$USB_DEST" ] || apath USB_DEST "$USB_DEST"
+case "$TIGHTEN_NAS_BACKUP" in yes|no) ;; *) die "TIGHTEN_NAS_BACKUP 只能是 yes 或 no" ;; esac
 case "$USB_MAX_AGE_DAYS" in ''|*[!0-9]*) die "USB_MAX_AGE_DAYS 要是天數(數字):$USB_MAX_AGE_DAYS" ;; esac
 
 crun() {
     find_docker
     "$DOCKER" run --rm --network none -e TS="$TS" -e MARK="$NAS_BACKUP/scripts/" -e RMARK="$(real "$NAS_BACKUP")/scripts/" \
+        -e TIGHTEN="$TIGHTEN_NAS_BACKUP" -e CFGPATHS="$CRONTAB $(real "$CRONTAB")" \
         -v "$INNER:/nrc-inner.sh:ro" "$@"
 }
 

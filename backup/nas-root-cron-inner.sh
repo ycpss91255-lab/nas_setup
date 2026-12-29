@@ -13,6 +13,17 @@ RMARK=${RMARK:-$MARK}
 BK="$NB/root-cron-backup"
 SD="$NB/scripts"
 FLAG=.nas-root-cron-restore
+TIGHTEN=${TIGHTEN:-no}
+CFGPATHS=${CFGPATHS:-}
+
+spool_link_ok() {
+    [ -L "$SPOOLD/admin" ] || return 1
+    t=$(readlink "$SPOOLD/admin")
+    for c in $CFGPATHS; do
+        [ "$t" = "$c" ] && return 0
+    done
+    return 1
+}
 
 acl_min() {
     python3 - "$@" <<'PY'
@@ -90,12 +101,20 @@ bkcopy() {
 }
 
 fix_perms() {
-    chown 0:0 "$NB" "$CFG"
-    chmod 755 "$NB"
+    if [ "$TIGHTEN" = yes ]; then
+        chown 0:0 "$NB"
+        chmod 755 "$NB"
+        acl_min "$NB"
+    fi
+    chown 0:0 "$CFG"
     chmod 644 "$CFG"
-    acl_min "$NB" "$CFG"
-    [ -L "$SPOOLD/admin" ] && { echo "$SPOOLD/admin 是符號連結,不處理" >&2; exit 1; }
-    if [ -f "$SPOOLD/admin" ]; then
+    acl_min "$CFG"
+    if spool_link_ok; then
+        :
+    elif [ -L "$SPOOLD/admin" ]; then
+        echo "$SPOOLD/admin 是符號連結,但不是連到 crontab,不處理" >&2
+        exit 1
+    elif [ -f "$SPOOLD/admin" ]; then
         chown 0:0 "$SPOOLD/admin"
         chmod 600 "$SPOOLD/admin"
         acl_min "$SPOOLD/admin"
@@ -159,24 +178,31 @@ matchawk='{ s = $0; sub(/^[ \t]+/, "", s); hit = (substr(s, 1, 1) != "#") && (in
 set_cron() {
     name=$1
     line=$2
-    for x in "$SPOOLD/admin" "$SPOOLD/cron.update"; do
-        [ -L "$x" ] && { echo "$x 是符號連結,不處理" >&2; exit 1; }
-    done
+    [ -L "$SPOOLD/cron.update" ] && { echo "$SPOOLD/cron.update 是符號連結,不處理" >&2; exit 1; }
+    link=no
+    if spool_link_ok; then
+        link=yes
+    elif [ -L "$SPOOLD/admin" ]; then
+        echo "$SPOOLD/admin 是符號連結,但不是連到 crontab,不處理" >&2
+        exit 1
+    fi
     tmp=$(mktemp)
     awk -v a="$MARK$name" -v b="$RMARK$name" -v l="$line" "$matchawk"' hit { if (!d) { print l; d = 1 } next } { print } END { if (!d) print l }' "$CFG" > "$tmp"
-    if cmp -s "$tmp" "$CFG" && [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then
+    if cmp -s "$tmp" "$CFG" && { [ "$link" = yes ] || { [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; }; }; then
         echo "排程不變"
         rm -f "$tmp"
         return 0
     fi
     mkbk
     bkcopy "$CFG" "crontab.config.$TS.$name"
-    [ -f "$SPOOLD/admin" ] && bkcopy "$SPOOLD/admin" "crontab.spool.$TS.$name"
+    [ "$link" = no ] && [ -f "$SPOOLD/admin" ] && bkcopy "$SPOOLD/admin" "crontab.spool.$TS.$name"
     cat "$tmp" > "$CFG"
     rm -f "$tmp"
-    cat "$CFG" > "$SPOOLD/admin"
-    chown 0:0 "$SPOOLD/admin"
-    chmod 600 "$SPOOLD/admin"
+    if [ "$link" = no ]; then
+        cat "$CFG" > "$SPOOLD/admin"
+        chown 0:0 "$SPOOLD/admin"
+        chmod 600 "$SPOOLD/admin"
+    fi
     echo admin >> "$SPOOLD/cron.update"
     echo "排程已更新:$line"
 }
@@ -220,10 +246,23 @@ sha_ok() {
 }
 
 status() {
-    root_only "$NB"
+    if [ "$TIGHTEN" = yes ]; then
+        root_only "$NB"
+    else
+        o=$(stat -c '%u:%g %a' "$NB")
+        x=$(acl_extra "$NB")
+        case "$o" in
+            0:*\ *[0145][0145]) [ -z "$x" ] && ok "$NB 只有 root 可寫($o)" || echo "注意 $NB 有其他帳號可寫的 ACL:$x(TIGHTEN_NAS_BACKUP=yes 才會收緊)" ;;
+            *) echo "注意 $NB 其他帳號可寫($o${x:+,ACL:$x}),能寫的帳號可以換掉 scripts/(TIGHTEN_NAS_BACKUP=yes 才會收緊)" ;;
+        esac
+    fi
     st_exact "$CFG" "644 0:0"
-    st_exact "$SPOOLD/admin" "600 0:0"
-    if [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then ok "crontab 與 spool 相同"; else ng "crontab 與 spool 不同(crond 用的是 spool)"; fi
+    if spool_link_ok; then
+        ok "$SPOOLD/admin 是連到 crontab 的符號連結(QNAP 開機時建立)"
+    else
+        st_exact "$SPOOLD/admin" "600 0:0"
+        if [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then ok "crontab 與 spool 相同"; else ng "crontab 與 spool 不同(crond 用的是 spool)"; fi
+    fi
     st_exact "$SD" "755 0:0"
     if [ -L "$BK" ]; then ng "$BK 是符號連結(刪掉這個連結)"; elif [ -e "$BK" ]; then st_exact "$BK" "700 0:0"; fi
     for f in "$SD"/* "$SD"/.[!.]* "$SD"/..?*; do
