@@ -4,6 +4,9 @@ load helper
 
 S=/repo/ldap/nas-nfs-access.sh
 
+no() { if "$@"; then return 1; fi; }
+enc() { printf '%s' "$1" | base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g'; }
+
 nfs_xml() {
     local share="$1" access="$2" ips="$3" perm="${4:-}" n i out=""
     IFS=',' read -ra _ip <<< "$ips"; n=${#_ip[@]}
@@ -41,11 +44,11 @@ while [ \$# -gt 0 ]; do
     esac
 done
 case "\$url" in
-    *authLogin.cgi*logout*) echo '<QDocRoot/>' ;;
+    *authLogout.cgi*) printf '%s\n' "\$body" > "\$N/logout-body"; echo '<QDocRoot/>' ;;
     *authLogin.cgi*)
         [ "\${body#@}" = "\$body" ] || body="\$(cat "\${body#@}")"
         printf '%s\n' "\$body" > "\$N/login-body"
-        if [ -e "\$N/need2sv" ] && [[ "\$body" != *"security_code=\$(cat "\$N/need2sv")"* || ! -s "\$N/need2sv" ]]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed><need_2sv><![CDATA[1]]></need_2sv><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>'; exit 0; fi
+        if [ -e "\$N/need2sv" ] && [[ "\$body" != *"security_code=\$(cat "\$N/need2sv")"* || ! -s "\$N/need2sv" ]]; then tag="\$(cat "\$N/need2sv-tag" 2>/dev/null || echo need_2sv)"; echo "<QDocRoot><authPassed><![CDATA[0]]></authPassed><\$tag><![CDATA[1]]></\$tag><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>"; exit 0; fi
         if [ -e "\$N/badlogin" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>'; exit 0; fi
         adm=0; [ -e "\$N/admin" ] && adm=1
         echo "<QDocRoot><authPassed><![CDATA[1]]></authPassed><authSid><![CDATA[sid123]]></authSid><isAdmin><![CDATA[\$adm]]></isAdmin></QDocRoot>" ;;
@@ -61,6 +64,7 @@ case "\$url" in
             x="\$(sed "s#<anonymous_uid><!\[CDATA\[[^]]*\]\]>#<anonymous_uid><![CDATA[\${P[anonymous_user]}]]>#; s#<anonymous_gid><!\[CDATA\[[^]]*\]\]>#<anonymous_gid><![CDATA[\${P[anonymous_group]}]]>#" <<< "\$x")"
             printf '%s\n' "\$x" > "\$f"
         fi
+        if [ "\$s" = "\$(cat "\$N/fail-set" 2>/dev/null)" ]; then echo '<QDocRoot><Result><![CDATA[-1]]></Result></QDocRoot>'; exit 0; fi
         echo '<QDocRoot><Result><![CDATA[0]]></Result></QDocRoot>' ;;
     *share_nfs_control*)
         s="\$(sed -n 's/.*sharename=\([^&]*\).*/\1/p' <<< "\$body")"
@@ -105,7 +109,7 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     for s in homes lab-share public-share; do
         f="$(ls "$T"/bk/*"$s".pre.xml)"
         grep -q '192.0.2.21,192.0.2.22]]' "$f"
-        ! grep -q '192.0.2.25' "$f"
+        no grep -q '192.0.2.25' "$f"
         [ "$(stat -c %a "$f")" = 600 ]
     done
 }
@@ -198,8 +202,8 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ "$status" -eq 0 ]
     [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
     grep -q 'security_code=246810' "$T/nas/login-body"
-    grep -q "pwd=$(printf 'adminpw-s3cret' | base64 -w0)" "$T/nas/login-body"
-    ! grep -q '246810' "$T/log/calls"
+    grep -qF "pwd=$(enc adminpw-s3cret)" "$T/nas/login-body"
+    no grep -q '246810' "$T/log/calls"
 }
 
 @test "nas-nfs-access:兩步驟驗證碼錯誤時停止,不改" {
@@ -232,7 +236,7 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ "$status" -ne 0 ]
     [[ "$output" == *"--user"* ]]
     [ ! -e "$T/log/calls" ]
-    ! grep -q 'USER_NAME="admin"' "$S"
+    no grep -q 'USER_NAME="admin"' "$S"
 }
 
 @test "nas-nfs-access:沒給 --user 時在終端機問帳號" {
@@ -241,6 +245,72 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ "$status" -eq 0 ]
     [[ "$output" == *"NAS 管理員帳號:"* ]]
     grep -q '^user=opsnas&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:密碼的 base64 含 + / = 時做 URL 編碼" {
+    printf 'ab~\n' > "$T/pw"
+    run_s list
+    [ "$status" -eq 0 ]
+    grep -qF "pwd=YWJ%2B&" "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:登入回 need_2_step_verification 也問驗證碼" {
+    printf '246810' > "$T/nas/need2sv"; printf 'need_2_step_verification' > "$T/nas/need2sv-tag"
+    run_s list --otp 246810
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'security_code=246810' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:回應的資料夾名稱不對時停止,不改" {
+    sed -i 's/<shareName><!\[CDATA\[lab-share\]\]>/<shareName><![CDATA[other]]>/' "$T/nas/lab-share.xml"
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:回應缺少名單欄位時停止,不改" {
+    sed -i 's#<allowIp>[^/]*</allowIp>##; s#<permission>[^/]*</permission>##' "$T/nas/homes.xml"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:欄位有空值或結尾多逗號時停止,不改" {
+    nfs_xml homes TRUE 192.0.2.21,192.0.2.22 rw,rw,
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+    nfs_xml homes TRUE 192.0.2.21,192.0.2.22 rw,
+    run_s add --ip 192.0.2.25
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:remove 拿掉同一個 IP 的每一筆" {
+    nfs_xml homes TRUE 192.0.2.25,192.0.2.21,192.0.2.25 rw,ro,rw
+    run_s remove --ip 192.0.2.25 --share homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21" ]
+    [ "$(field homes permission)" = "ro" ]
+}
+
+@test "nas-nfs-access:第二個資料夾失敗時停,列出已改好的和狀態不明的" {
+    printf 'lab-share' > "$T/nas/fail-set"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share " ]
+    [[ "$output" == *"已經改好的:homes"* ]]
+    [[ "$output" == *"lab-share"*"狀態不明"* ]]
+}
+
+@test "nas-nfs-access:備份檔名含 NAS 位址,不會互相覆寫" {
+    run_s add --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    ls "$T"/bk/ | grep -q '192.0.2.10'
 }
 
 @test "nas-nfs-access:套用後讀回來不對時失敗,後面的資料夾不改" {
@@ -263,10 +333,11 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     run_s add --ip 192.0.2.25
     [ "$status" -eq 0 ]
     b64="$(printf 'adminpw-s3cret' | base64 -w0)"
-    ! grep -q 'adminpw-s3cret' "$T/log/calls"
-    ! grep -qF "$b64" "$T/log/calls"
-    grep -qF "pwd=$b64" "$T/nas/login-body"
-    grep -q 'logout' "$T/log/calls"
+    no grep -q 'adminpw-s3cret' "$T/log/calls"
+    no grep -qF "$b64" "$T/log/calls"
+    grep -qF "pwd=$(enc adminpw-s3cret)" "$T/nas/login-body"
+    grep -q 'authLogout.cgi' "$T/log/calls"
+    grep -q 'logout=1' "$T/nas/logout-body"
 }
 
 @test "nas-nfs-access:密碼檔權限不是 600 時停止,不連線" {

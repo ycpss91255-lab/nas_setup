@@ -37,6 +37,7 @@ CONF
 }
 teardown() { common_teardown; }
 
+no() { if "$@"; then return 1; fi; }
 ob() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.lab --class "${CLS:-cluster}" --name node-01 --skip verify "$@"; }
 order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
 
@@ -79,29 +80,69 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     grep '^ldap/nas-nfs-access.sh' "$T/log/steps" | grep -q -- "--password-file $T/naspw"
 }
 
+@test "onboard nfs:--nas-pw-file 在 repo 裡時停止,不會被打包送到目標機器" {
+    printf 'pw\n' > "$R/onboard/naspw"; chmod 600 "$R/onboard/naspw"
+    run ob --nas-pw-file "$R/onboard/naspw"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    no grep -q 'REMOTE\|nas-nfs-access' "$T/log/steps"
+}
+
+@test "onboard nfs:SHARED 逗號後有空白時也能取出資料夾名稱" {
+    sed -i 's/^SHARED=.*/SHARED=lab-share:nas-lab-share, public-share:nas-public-share/' "$T/onboard.conf"
+    run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep '^ldap/nas-nfs-access.sh' "$T/log/steps" | grep -q -- '--share homes,lab-share,public-share --user'
+}
+
+@test "onboard nfs:目標機器沒有 tailscale0 時(遠端 ip 指令失敗)照常取得 IP" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo "$IP"; exit 1 ;; *mktemp*) echo /tmp/onboard.rd ;; *"onboard/onboard.sh here"*) echo "REMOTE $a" >> '"$T"'/log/steps ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/nas-nfs-access.sh add --nas 192.0.2.10 --ip 192.0.2.25' "$T/log/steps"
+}
+
+@test "onboard nfs:失敗訊息不說目標機器沒有改動" {
+    printf '#!/bin/bash\nexit 3\n' > "$R/ldap/nas-nfs-access.sh"
+    run ob --login installer
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"目標機器還沒有改動"* ]]
+    [[ "$output" == *"folders"* ]]
+}
+
+@test "onboard nfs:SUBNET 的數字有前導零時照十進位比對" {
+    sed -i 's#^SUBNET=.*#SUBNET=192.0.2.024/29#' "$T/onboard.conf"
+    run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/nas-nfs-access.sh add' "$T/log/steps"
+}
+
 @test "onboard nfs:--nas-pw-file 權限不是 600 時停止,不連線" {
     printf 'pw\n' > "$T/naspw"; chmod 644 "$T/naspw"
     run ob --nas-pw-file "$T/naspw"
     [ "$status" -ne 0 ]
     [[ "$output" == *"600"* ]]
-    ! grep -q 'REMOTE\|nas-nfs-access' "$T/log/steps" 2>/dev/null
+    no grep -q 'REMOTE\|nas-nfs-access' "$T/log/steps" 2>/dev/null
 }
 
 @test "onboard nfs:跳過 folders 或沒做到 folders 時不改 NAS" {
     run ob --skip folders
     [ "$status" -eq 0 ]
-    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+    no grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
     rm -f "$T/log/steps"
     run ob --until ldap
     [ "$status" -eq 0 ]
-    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+    no grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
 }
 
 @test "onboard nfs:類別不掛 NAS 資料夾時不改 NAS" {
     CLS=bare run ob
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+    no grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
 }
 
 @test "onboard nfs:設定檔沒有 NAS_NFS_ADMIN 時不改 NAS,提示手動執行的指令" {
@@ -109,7 +150,7 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     run ob
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+    no grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
     [[ "$output" == *"nas-nfs-access.sh add"*"192.0.2.25"* ]]
 }
 
@@ -118,7 +159,7 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"SUBNET"* ]]
-    ! grep -q 'REMOTE\|nas-nfs-access' "$T/log/steps"
+    no grep -q 'REMOTE\|nas-nfs-access' "$T/log/steps"
 }
 
 @test "onboard nfs:NFS 允許名單失敗時停止,不執行目標機器的步驟" {
@@ -126,12 +167,12 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     run ob
     echo "$output"
     [ "$status" -ne 0 ]
-    ! grep -q 'REMOTE' "$T/log/steps"
+    no grep -q 'REMOTE' "$T/log/steps"
 }
 
 @test "onboard nfs:here 模式不改 NAS" {
     run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01 --skip verify
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
+    no grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
 }
