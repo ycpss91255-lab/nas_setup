@@ -21,11 +21,12 @@ setup() {
     for f in ca.pem server.pem server.key ldap-ca.pem; do echo test > "/opt/wifi/certs/$f"; done
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
+    printf 'mode enforce\n02-00-00-00-00-01 a\n' > /opt/wifi/wifi-macs.txt
     echo 'auth = no' > /etc/freeradius/radiusd.conf
     mkdir -p /usr/share/zoneinfo/Asia /usr/share/zoneinfo/Europe
     touch /usr/share/zoneinfo/Asia/Taipei /usr/share/zoneinfo/Europe/Paris
     getent group freerad >/dev/null || groupadd freerad
-    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW:$WIFI_ALERT_MAX" > "$T/fail"\n' > "$T/bin/freeradius"
+    printf '#!/bin/sh\nprintf %%s "$LDAP_BIND_PW" > "$T/ldap_bind_pw"\nprintf %%s "$RADIUS_SECRET" > "$T/radius_secret"\nprintf %%s "$SYSLOG_HOST:$SYSLOG_PORT" > "$T/syslog"\nprintf %%s "$WIFI_FAIL_LIMIT:$WIFI_FAIL_WINDOW:$WIFI_ALERT_MAX" > "$T/fail"\nprintf %%s "$WIFI_MAC_MODE" > "$T/macmode"\n' > "$T/bin/freeradius"
     chmod +x "$T/bin/freeradius"
     PATH="$T/bin:$PATH"
     SETUP_DONE=1
@@ -232,4 +233,35 @@ start() { sh /opt/wifi/start.sh; }
         [ "$(ls -A "$p")" = sentinel ]
     done
     rm -rf /opt/wifi /etc/freeradius /run/wifi-radius
+}
+
+macs_out() { cat /etc/freeradius/mods-config/files/wifi_macs; }
+
+@test "白名單換成 FreeRADIUS 的格式，MAC 統一成大寫加減號" {
+    printf '# 註解\r\n\nmode report\n02:00:00:00:00:0a 筆電\naabb.ccdd.ee0b\n' > /opt/wifi/wifi-macs.txt
+    start
+    [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\nAA-BB-CC-DD-EE-0B')" ]
+    [ "$(cat "$T/macmode")" = report ]
+}
+
+@test "沒寫 mode 時是 enforce" {
+    printf '02-00-00-00-00-01 a\n' > /opt/wifi/wifi-macs.txt
+    start
+    [ "$(cat "$T/macmode")" = enforce ]
+}
+
+@test "沒有白名單檔時停止" {
+    rm /opt/wifi/wifi-macs.txt
+    run start
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"wifi-macs.txt"* ]]
+}
+
+@test "白名單有不合法的行時停止，並說明是哪一行" {
+    for bad in 'DEFAULT' '02-00-00-00-00' 'mode off' '02-00-00-00-00-01 Auth-Type := Accept'; do
+        printf '02-00-00-00-00-01 a\n%s\n' "$bad" > /opt/wifi/wifi-macs.txt
+        run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"第 2 行"* ]]
+    done
 }

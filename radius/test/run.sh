@@ -55,6 +55,7 @@ cp "$WORK/ldap-ca/ca.pem" "$WORK/conf/certs/ldap-ca.pem"
 mkdir "$WORK/conf/secrets"
 printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
 printf '%s\r\n' "$RADIUS_SECRET" > "$WORK/conf/secrets/radius_secret"
+printf 'mode enforce\n02-00-00-00-00-01 eapol_test\n02-00-00-00-00-77 unknown-test\n' > "$WORK/conf/wifi-macs.txt"
 chmod 700 "$WORK/conf/secrets"
 chmod 600 "$WORK/conf/secrets/"*
 cp "$WORK/other/ca.pem" "$WORK/client/other.pem"
@@ -182,6 +183,11 @@ unknown_log="$(syslog_log)"
 check "syslog:不存在的帳號用 EAP-TTLS 連續失敗 7 次，每次都記一筆(含裝置 MAC)" 7 "$(grep -F 'wifi-radius: Login incorrect: [nobody] (client ' <<<"$unknown_log" | grep -cF 'cli 02-00-00-00-00-77)'; true)"
 check "syslog:不存在的帳號連續失敗 7 次，送一筆裝置的 err" "<83> " "$(grep -F 'wifi-radius: repeated login failures from device: cli 02-00-00-00-00-77 count=6 within 10m (client ' <<<"$unknown_log" | grep -F 'last [nobody])' | cut -c1-4 | sort -u | tr '\n' ' ')"
 check "syslog:同一份紀錄裡裝置的 err 只有一筆、沒有帳號的 err" "1 0" "$(grep -cF 'repeated login failures from device: cli 02-00-00-00-00-77' <<<"$unknown_log"; true) $(grep -cF 'repeated login failures: [nobody]' <<<"$unknown_log"; true)"
+check "MAC 白名單:不在名單的裝置，帳密正確也拒絕" FAILURE "$(wifi_from member 02:00:00:00:00:e1)"
+check "MAC 白名單:MAC 用小寫冒號送來也認得" SUCCESS "$(wifi_from member 02:00:00:00:00:01)"
+check "syslog:不在名單的拒絕記一筆 notice" "<85> " "$(pri 'Login rejected, device not in Wi-Fi allowlist: [anonymous] (client wifi_ap cli 02-00-00-00-00-E1)')"
+check "syslog:不在名單的拒絕只有一筆、沒有帳密失敗" "1 0" "$(syslog_log | grep -cF 'cli 02-00-00-00-00-E1'; true) $(syslog_log | grep -F 'cli 02-00-00-00-00-E1' | grep -cF 'Login incorrect'; true)"
+check "容器紀錄:不在名單的拒絕寫明原因" yes "$(docker logs "$RADIUS" 2>&1 | grep -q 'device not in Wi-Fi allowlist.*cli 02-00-00-00-00-E1' && echo yes || echo no)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=8192k.*nr_inodes=2048" && echo yes || echo no')"
 docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
@@ -229,4 +235,14 @@ printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
 dc stop syslog >/dev/null 2>&1
 start_radius
 check "EAP-TTLS:恢復後可以登入(NAS syslog 停止時也可以)" SUCCESS "$(wifi member)"
+dc start syslog >/dev/null 2>&1
+sed -i 's/^mode enforce$/mode report/' "$WORK/conf/wifi-macs.txt"
+start_radius
+check "MAC 白名單 report 模式:不在名單也放行" SUCCESS "$(wifi_from member 02:00:00:00:00:e2)"
+check "syslog:report 模式記一筆 notice" "<85> " "$(pri 'Device not in Wi-Fi allowlist (report only, allowed): [anonymous] (client wifi_ap cli 02-00-00-00-00-E2)')"
+check "MAC 白名單 report 模式:帳密錯誤仍拒絕" FAILURE "$(wifi_from wrong-password 02:00:00:00:00:e2)"
+printf '02-00-00-00-00-01 x\nDEFAULT\n' > "$WORK/conf/wifi-macs.txt"
+up --force-recreate radius
+sleep 3
+check "白名單格式錯誤時容器停下並說明" yes "$(docker logs "$(dc ps -aq radius)" 2>&1 | grep -q '第 2 行' && echo yes || echo no)"
 exit "$FAILED"
