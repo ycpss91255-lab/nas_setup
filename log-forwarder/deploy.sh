@@ -106,6 +106,13 @@ for f in "${UPLOADS[@]}"; do
     remote_sum="$(remote "sha256sum '$REMOTE_DIR/$f' 2>/dev/null | cut -d' ' -f1" || true)"
     [ "$local_sum" = "$remote_sum" ] || CHANGED+=("$f")
 done
+while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    case " ${CHANGED[*]} " in
+        *" $n "*) ;;
+        *) CHANGED+=("$n"); echo "注意:$REMOTE_DIR/$n 的擁有者不是 SSH 帳號，內容相同也重新上傳(換成新檔)" >&2 ;;
+    esac
+done < <(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; for f in ${UPLOADS[*]}; do [ ! -e \"\$f\" ] || [ -O \"\$f\" ] || echo \"\$f\"; done" || true)
 RUNNING="$(remote "'$DOCKER' inspect -f '{{.State.Running}}' log-forwarder 2>/dev/null" || true)"
 WANT_MODES="755 644 644 644 600"
 PERM_FILES=". ${FILES[*]} .env"
