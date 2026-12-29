@@ -172,8 +172,8 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
 }
 
 @test "ldap-user:del 備份失敗時不刪除" {
-    mkdir -p "$T/ro"; chmod 500 "$T/ro"
-    run lu del --user alice --backup-dir "$T/ro/x" --yes
+    : > "$T/notdir"
+    run lu del --user alice --backup-dir "$T/notdir/x" --yes
     [ "$status" -ne 0 ]
     has_dn "uid=alice,ou=people,$B"
 }
@@ -298,4 +298,12 @@ EOF
     [ "$(printf 'password' | python3 -I /repo/ldap/ldap-hash.py | paste -sd' ')" = "8846F7EAEE8FB117AD06BDD830B7586C E52CAC67419A9A224A3B108F3FA6CB6D" ]
     [ "$(printf '' | python3 -I /repo/ldap/ldap-hash.py | paste -sd' ')" = "31D6CFE0D16AE931B73C59D7E0C089C0 AAD3B435B51404EEAAD3B435B51404EE" ]
     [ "$(printf '中文密碼' | python3 -I /repo/ldap/ldap-hash.py | paste -sd' ')" = "00E4F2166F5846F3970F64E2D22CD4EA -" ]
+}
+
+@test "ldap-user:del 提醒節點上 rootless docker 的殘留要另外清" {
+    run lu del --user alice --backup-dir "$T/bak" --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"cleanup-ldap-user.sh"* ]]
+    [[ "$output" == *"/etc/subuid"* ]]
+    [[ "$output" == *"/var/lib/rootless-docker/1000004"* ]]
 }
