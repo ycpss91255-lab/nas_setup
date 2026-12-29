@@ -47,6 +47,45 @@ official_installed() { export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.
     calls | grep -q '^systemctl enable --now docker.socket docker.service'
 }
 
+@test "docker-engine:--help 說明 check 檢查官方套件、來源與 pin" {
+    run bash "$S" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"官方套件、來源與 pin"* ]]
+    [[ "$output" != *"檢查是不是官方套件"* ]]
+}
+
+stub_apt_removals() {
+    export FAKE_INSTALLED=docker.io,containerd,runc
+    export EXTRA_REMOVAL="${1:-}"
+    stub apt-get 'case "$*" in
+        -s|"-s "*|*" -s "*|*" -s")
+            printf "Remv %s\n" docker.io containerd runc
+            if [ -n "$EXTRA_REMOVAL" ]; then echo "Remv $EXTRA_REMOVAL"; fi ;;
+    esac'
+}
+
+@test "docker-engine:here 先模擬安裝,只移除 docker.io、containerd、runc 時繼續安裝" {
+    stub_apt_removals
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    mapfile -t installs < <(calls | grep -E '^apt-get (.* )?install( |$)')
+    [[ " ${installs[0]} " == *" -s "* ]]
+    [[ " ${installs[1]} " == *" docker-ce "* ]]
+    [[ " ${installs[1]} " != *" -s "* ]]
+    simulated="${installs[0]} "
+    [ "${simulated/ -s / }" = "${installs[1]} " ]
+}
+
+@test "docker-engine:here 模擬時發現會移除 nvidia-jetpack 就列出套件並停止安裝" {
+    stub_apt_removals nvidia-jetpack
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"nvidia-jetpack"* ]]
+    mapfile -t installs < <(calls | grep -E '^apt-get (.* )?install( |$)')
+    [ "${#installs[@]}" -eq 1 ]
+    [[ " ${installs[0]} " == *" -s "* ]]
+}
+
 @test "docker-engine:金鑰指紋不符時停止,不寫來源、不裝套件" {
     export FAKE_FPR=0000000000000000000000000000000000000000
     run bash "$S" here
