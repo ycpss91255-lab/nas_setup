@@ -545,6 +545,16 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
     [ "$status" -eq 3 ]
 }
 
+@test "onboard:--one-session 重新連線後 unit 已經結束卻沒有結束碼時停下,不一直等" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 255 ;; *"test -r /var/log/onboard/t28.log"*) exit 0 ;; *"tail -n"*) echo remote-log-line; exit 0 ;; *"cat /var/log/onboard/t28.rc"*) exit 0 ;; *"systemctl show -p ActiveState --value onboard-t28") echo failed; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run timeout 30 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow --one-session --session-id t28 --login installer --renew-wait 1
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    [[ "$output" == *"/var/log/onboard/t28.log"* ]]
+    calls | grep 'tail -n' | grep -q 'ActiveState'
+}
+
 one_host_stubs() {
     stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
