@@ -105,8 +105,8 @@ quiet openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -
     -days "$SERVER_DAYS" -sha256 -extfile "$T/server.ext" -out "$T/server.pem"
 for e in $(printf %s "$SAN" | tr , " "); do
     case "$e" in
-        DNS:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_hostname "${e#DNS:}" "$T/server.pem" ;;
-        IP:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_ip "${e#IP:}" "$T/server.pem" ;;
+        DNS:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_hostname "${e#DNS:}" "$T/server.pem" >/dev/null ;;
+        IP:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_ip "${e#IP:}" "$T/server.pem" >/dev/null ;;
     esac
 done
 [ "$(openssl x509 -in "$T/server.pem" -noout -pubkey)" = "$(openssl pkey -in "$T/server.key" -pubout)" ]
