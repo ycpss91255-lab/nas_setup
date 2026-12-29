@@ -352,7 +352,7 @@ sudo bash onboard/migrate-runner-rootless.sh check --dir <runner 目錄> --user 
 
 1. 檢查上面的前提。
 2. 備份到 `/root/onboard-backup/gitlab_runner-<日期>/`(0700;同一天再跑會另外開一個帶時間的目錄，不覆蓋第一次的):compose 檔、設定目錄、`image-allowlist.txt`、rootful 容器的掛載(只存 `Mounts`)、rootful 的映像清單與 `docker system df`、設定目錄裡 root 擁有的檔案清單與 `getfacl`、會寫入的主機路徑的 `getfacl`。備份裡有 runner 的 token,不要複製出去。
-3. 以帳號啟用並啟動 rootless daemon(`systemctl --user enable --now docker`),等它有回應。
+3. rootful 的 `docker.service` drop-in(`/etc/systemd/system/docker.service.d/*.conf`)有設 `DOCKER_MIN_API_VERSION` 時，以帳號寫入 `~/.config/systemd/user/docker.service.d/min-api-version.conf`(同樣的 `Environment=DOCKER_MIN_API_VERSION=<版本>`),再 `systemctl --user daemon-reload`、`systemctl --user restart docker`;已經一樣就略過。舊版 runner(例如 v16.11)用的 docker API 比新版 dockerd 的最低版本舊，沒設的話 job 會以 system failure 失敗(`client version ... is too old`)。接著以帳號啟用並啟動 rootless daemon(`systemctl --user enable --now docker`),等它有回應。
 4. 搬映像:compose 的 `image`、`gitlab-runner-helper`(`gitlab/gitlab-runner-helper` 與 `registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper` 兩種名稱)、`image-allowlist.txt` 列的映像(萬用字元略過)、`config.toml` 的 `image`。rootless 已經有就略過，rootful 有就 `docker save | docker load`,兩邊都沒有只警告。rootful 的映像不刪。
 5. rootful 的 runner 還在時 `docker compose down`。
 6. compose 的 `/var/run/docker.sock:/var/run/docker.sock` 改成 `/run/user/<uid>/docker.sock:/var/run/docker.sock`,原檔留 `*.bak-<日期>`。

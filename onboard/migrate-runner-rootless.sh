@@ -34,7 +34,8 @@ mask() {
 DIR="" RUSER="" DRY=0 FAILED=0 ALLOW=""
 STAMP=$(date +%Y%m%d)
 LAB=/usr/local/sbin/lab-rootless-docker
-OLD=0 NEW=0 RUNNERS=0 TRUST=0
+OLD=0 NEW=0 RUNNERS=0 TRUST=0 MIN_API=""
+DROPIN_DIR=/etc/systemd/system/docker.service.d
 IMAGES=() VOLUMES=() TREES=()
 
 parse() {
@@ -110,6 +111,37 @@ account() {
     if [[ $cmd == here ]]; then
         runuser -u "$RUSER" -- test -x "$DIR" || die "$RUSER 無法進入 $DIR"
     fi
+}
+
+read_min_api() {
+    local f v
+    for f in "$DROPIN_DIR"/*.conf; do
+        [[ -f $f ]] || continue
+        v=$(sed -n 's/^[[:space:]]*Environment=.*DOCKER_MIN_API_VERSION=\([^"[:space:]]*\).*/\1/p' "$f" | tail -n1)
+        [[ -z $v ]] || MIN_API=$v
+    done
+    [[ -z $MIN_API || $MIN_API =~ ^[0-9]+\.[0-9]+$ ]] || die "rootful docker 的 DOCKER_MIN_API_VERSION 格式不對:$MIN_API"
+    UDROP=$UHOME/.config/systemd/user/docker.service.d/min-api-version.conf
+    [[ -n $MIN_API ]] || return 0
+    MIN_API_CONF=$(printf '[Service]\nEnvironment=DOCKER_MIN_API_VERSION=%s' "$MIN_API")
+    if [[ $(cat "$UDROP" 2>/dev/null) == "$MIN_API_CONF" ]]; then
+        ok "帳號的 rootless daemon 也設 DOCKER_MIN_API_VERSION=$MIN_API"
+    elif [[ $cmd == check ]]; then
+        bad "rootful 設了 DOCKER_MIN_API_VERSION=$MIN_API,帳號的 $UDROP 沒有一樣的設定(舊版 runner 的 job 會因 API 版本太舊失敗)"
+    fi
+}
+
+min_api_step() {
+    [[ -n $MIN_API ]] || return 0
+    if [[ $(cat "$UDROP" 2>/dev/null) == "$MIN_API_CONF" ]]; then
+        log "  $UDROP 已經是 DOCKER_MIN_API_VERSION=$MIN_API"
+        return 0
+    fi
+    log "  rootful 設了 DOCKER_MIN_API_VERSION=$MIN_API,寫入 $UDROP 並重啟帳號的 daemon"
+    as_user mkdir -p "${UDROP%/*}" || die "無法建立 ${UDROP%/*}"
+    printf '%s\n' "$MIN_API_CONF" | as_user tee "$UDROP" >/dev/null || die "無法寫入 $UDROP"
+    as_user systemctl --user daemon-reload || die "systemctl --user daemon-reload 失敗"
+    as_user systemctl --user restart docker || die "systemctl --user restart docker 失敗"
 }
 
 read_compose() {
@@ -298,6 +330,7 @@ backup() {
 
 enable_daemon() {
     local i
+    min_api_step
     as_user systemctl --user enable --now docker || die "無法啟用 rootless daemon"
     for ((i=1; i<=30; i++)); do
         if rootless info >/dev/null 2>&1; then return 0; fi
@@ -433,6 +466,7 @@ case "$cmd" in
         shift
         parse "$@"
         account
+        read_min_api
         read_compose
         read_config
         "$cmd" ;;
