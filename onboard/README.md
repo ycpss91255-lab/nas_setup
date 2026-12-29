@@ -2,8 +2,11 @@
 
 新機器加入實驗室時要做的每一步，都有一支可以單獨執行、可以重複執行的腳本。`onboard.sh` 從管理用電腦一個指令依序做完全部步驟，最後印出驗證結果。
 
+從頭到尾的操作順序(IP 與名稱、NFS 允許名單、docker、Zabbix、舊帳號、紀錄)看 [新機器上線手冊](RUNBOOK.md)。
+
 ## 目錄
 
+- [新機器上線手冊](RUNBOOK.md)
 - [步驟與腳本](#步驟與腳本)
 - [一鍵上線](#一鍵上線)
 - [設定檔](#設定檔)
@@ -122,7 +125,16 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號可用 | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 只有管理者 | 移除 LDAP 帳號的 docker 權限 | 只有個人 | 不裝 |
 
-`jump` 類別不動防火牆;腳本裡沒有任何一步會改防火牆。
+`onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
+
+```bash
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf --dry-run
+sudo bash jump/split-routing.sh here --config jump/split-routing.conf
+sudo bash jump/split-routing.sh check --config jump/split-routing.conf
+sudo bash jump/split-routing.sh confirm
+```
+
+它會改路由與 DNS,有自動還原計時器,所以不放進 `onboard.sh` 的步驟;要在能直接操作跳板機(不經上行或公司側)的地方執行。
 
 ## 轉換已經上線的機器
 
@@ -157,6 +169,8 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 ```
 
 詳細參數看各腳本的 `--help`。
+
+跳板機(`jump` 類別)另有 [`../jump/split-routing.sh`](../jump/split-routing.sh)(`here`/`check`/`remove`/`confirm`),說明在 [`../jump/README.md`](../jump/README.md)。
 
 `admin-account.sh`:
 

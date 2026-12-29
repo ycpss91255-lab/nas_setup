@@ -55,7 +55,8 @@ san() { openssl x509 -in "$OUT/server.pem" -noout -ext subjectAltName | tail -n 
     mk --dns nas.example.org
     openssl x509 -in "$OUT/ca.pem" -noout -ext basicConstraints | grep -q 'CA:TRUE'
     openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3649*86400))
-    ! openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3651*86400))
+    run openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3651*86400))
+    [ "$status" -ne 0 ]
     openssl x509 -in "$OUT/server.pem" -noout -ext basicConstraints | grep -q 'CA:FALSE'
     openssl x509 -in "$OUT/server.pem" -noout -ext extendedKeyUsage | grep -q 'TLS Web Server Authentication'
     [ "$(openssl x509 -in "$OUT/server.pem" -noout -subject -nameopt RFC2253)" = "subject=CN=nas.example.org" ]
@@ -153,4 +154,12 @@ expiry() {
     [ "$status" -ne 0 ]
     [[ "$output" == *90*新*CA* ]]
     cmp "$OUT/ca.pem" "$OUT/server.pem"
+}
+
+@test "make-ldap-ca:CA 剩 91 天仍能換發，伺服器憑證不超過 CA 期限" {
+    short_ca 91
+    sleep 1
+    mk --renew --dns nas.example.test
+    [ "$(expiry server)" -le "$(expiry ca)" ]
+    openssl verify -CAfile "$OUT/ca.pem" "$OUT/server.pem"
 }

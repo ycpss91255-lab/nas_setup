@@ -1,11 +1,17 @@
 import json
 import os
 import re
+import socket
 import sys
 import time
+import urllib.error
 import urllib.request
 
 URL = os.environ.get("ZBX_URL", "http://web:8080/api_jsonrpc.php")
+
+
+class ApiError(SystemExit):
+    pass
 
 
 def call(method, params, auth=None):
@@ -16,13 +22,51 @@ def call(method, params, auth=None):
     with urllib.request.urlopen(urllib.request.Request(URL, body, headers), timeout=60) as resp:
         data = json.load(resp)
     if "error" in data:
-        raise SystemExit(f"{method}: {data['error']}")
+        raise ApiError(f"{method}: {data['error']}")
     return data["result"]
 
 
 def login():
     with open("/run/zabbix/secrets/admin_password") as f:
         return call("user.login", {"username": "Admin", "password": f.read().strip()})
+
+
+def check_ldaps(name, expected):
+    for attempt in range(60):
+        try:
+            call("apiinfo.version", {})
+            break
+        except (urllib.error.URLError, ConnectionError):
+            if attempt == 59:
+                raise
+            time.sleep(1)
+
+    auth = login()
+    if socket.gethostbyname(name) != socket.gethostbyname("ldap"):
+        raise SystemExit(f"{name} does not resolve to the LDAP service")
+    with socket.create_connection((name, 636), timeout=5):
+        pass
+
+    directory = {
+        "name": "LDAPS test", "idp_type": "1", "host": "ldaps://" + name, "port": "636",
+        "base_dn": "ou=people,dc=example,dc=com", "search_attribute": "uid",
+        "bind_dn": "uid=ldap-reader,ou=people,dc=example,dc=com",
+        "bind_password": "test-bind-password", "start_tls": "0"
+    }
+    directory_id = call("userdirectory.create", directory, auth)["userdirectoryids"][0]
+    try:
+        params = {"userdirectoryid": directory_id, "test_username": "member", "test_password": "member-pw"}
+        try:
+            result = call("userdirectory.test", params, auth)
+        except ApiError as exc:
+            ldap_error = re.search(r"\b(bind|connect|connection|certificate|TLS handshake)\b", str(exc), re.I)
+            if expected == "reject" and ldap_error:
+                return
+            raise
+        if expected != "accept" or result is False or result is None:
+            raise SystemExit(f"unexpected userdirectory.test result for {name}: {result}")
+    finally:
+        call("userdirectory.delete", [directory_id], auth)
 
 
 def host(auth, name):
@@ -132,13 +176,19 @@ def check_config(auth):
             i["type"] == "18" and i["master_itemid"] == masters[0]["itemid"] for i in items) != 2:
         errors.append(f"bad certificate items: {items}")
     ct = triggers(auth, cert["hostid"])
-    missing = "certificate on 636 has no data"
-    if len(ct) != 3 or any(t["priority"] != "4" for t in ct) or not any(
-            t["description"] == missing and "nodata(" in t["expression"] for t in ct):
+    prefix = "Lab certificates: nas.example.test:636"
+    missing = prefix + " has no data"
+    warn = prefix + " expires in less than {$CERT_WARN_DAYS} days"
+    crit = prefix + " expires in less than {$CERT_CRIT_DAYS} days"
+    invalid = prefix + " not valid for the lab CA"
+    ca = "Lab certificates: CA expires in less than {$CA_WARN_DAYS} days"
+    expr = {t["description"]: t["expression"] for t in ct}
+    if (len(ct) != 5 or any(t["priority"] != "4" for t in ct)
+            or "nodata(/Lab certificates/cert.not_after[636]," not in expr.get(missing, "")
+            or "last(/Lab certificates/cert.not_after[636])" not in expr.get(ca, "")):
         errors.append(f"bad certificate triggers: {ct}")
-    for name in ("certificate on 636 expires in less than {$CERT_WARN_DAYS} days",
-                 "certificate on 636 not valid for the lab CA"):
-        if deps(ct).get(name) != [missing]:
+    for name, parent in ((warn, crit), (crit, missing), (invalid, missing)):
+        if deps(ct).get(name) != [parent]:
             errors.append(f"bad dependency: {name}")
     srv = host(auth, "Zabbix server")
     names = {t["name"] for t in srv["parentTemplates"]}
@@ -249,7 +299,7 @@ def trigger_value(auth, hostname, description):
     h = host(auth, hostname)
     t = call("trigger.get", {"output": ["value", "state", "error"], "hostids": [h["hostid"]],
                              "filter": {"description": description}}, auth)
-    return t[0]["value"] if t else None
+    return t[0]["value"] if t and t[0]["state"] == "0" else None
 
 
 def item_values(auth, hostname):
@@ -307,6 +357,8 @@ def rename_group(auth, old, new):
 
 def main():
     cmd = sys.argv[1]
+    if cmd == "ldaps":
+        return check_ldaps(*sys.argv[2:])
     if cmd == "lock":
         lock_admin()
         return
@@ -338,6 +390,9 @@ def main():
         for e in errors:
             print(e)
         sys.exit(1 if errors else 0)
+    if cmd == "ca-expiry":
+        macros = {m["macro"]: m["value"] for m in host(auth, "Lab certificates")["macros"]}
+        sys.exit(0 if macros.get("{$CA_NOT_AFTER}") == sys.argv[2] else 1)
     if cmd == "legacy-action":
         action = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION}}, auth)[0]
         call("action.update", {"actionid": action["actionid"], "name": LEGACY_ACTION}, auth)

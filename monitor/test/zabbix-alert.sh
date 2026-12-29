@@ -2,7 +2,6 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-python3 "$REPO/monitor/test/zabbix-cert.py"
 P="${PROJECT:-zbxalert}"
 DNS_IMAGE=coredns/coredns:1.15.0
 PY=python:3.13.18-alpine
@@ -106,18 +105,38 @@ printf -- "- targets: ['192.0.2.21:9100']\n  labels:\n    host: node-1\n" > "$Z/
 printf 'test-db-password' > "$Z/secrets/db_password"
 printf '%s' "$ADMIN_PW" > "$Z/secrets/admin_password"
 printf 'test-bind-password' > "$Z/secrets/ldap_bind_password"
+mkdir "$WORK/certs"
+(
+    cd "$WORK"
+    for ca in trusted unrelated; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=$ca" \
+            -addext 'basicConstraints=critical,CA:TRUE' -keyout "$ca.key" -out "$ca.pem"
+    done
+    openssl req -new -newkey rsa:2048 -nodes -subj /CN=ldap.example.test \
+        -keyout certs/server.key -out server.csr
+    printf '%s\n' 'subjectAltName=DNS:ldap.example.test' 'extendedKeyUsage=serverAuth' > server.ext
+    openssl x509 -req -in server.csr -CA trusted.pem -CAkey trusted.key -CAcreateserial \
+        -days 2 -extfile server.ext -out certs/server.pem
+)
+install -m 0644 "$WORK/trusted.pem" "$Z/ldap-ca.pem"
 mkdir "$WORK/tls"
 openssl req -newkey rsa:2048 -nodes -subj /CN=nas.example.test -keyout "$WORK/tls/server.key" -out "$WORK/server.csr" 2>/dev/null
-printf 'subjectAltName=DNS:nas.example.test\n' > "$WORK/server.ext"
-for ca in ldap other; do
-    openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=$ca" -addext basicConstraints=critical,CA:TRUE \
-        -keyout "$WORK/$ca.key" -out "$WORK/$ca.pem" 2>/dev/null
+for variant in trusted unrelated mismatch; do
+    ca="$variant"
+    name=nas.example.test
+    if [ "$variant" = mismatch ]; then ca=trusted; name=other.example.test; fi
+    printf 'subjectAltName=DNS:%s\n' "$name" > "$WORK/server.ext"
     openssl x509 -req -in "$WORK/server.csr" -CA "$WORK/$ca.pem" -CAkey "$WORK/$ca.key" -CAcreateserial \
-        -days 3 -extfile "$WORK/server.ext" -out "$WORK/tls/$ca.pem"
+        -days 3 -extfile "$WORK/server.ext" -out "$WORK/tls/$variant.pem"
 done
-cp "$WORK/ldap.pem" "$Z/ldap-ca.pem"
-chmod 644 "$Z/ldap-ca.pem"
-EXPIRES="$(date -u -d "$(openssl x509 -in "$WORK/tls/ldap.pem" -noout -enddate | cut -d= -f2)" +%s)"
+serve_cert() {
+    cp "$WORK/tls/$1.pem" "$WORK/tls/next.pem"
+    mv "$WORK/tls/next.pem" "$WORK/tls/ldap.pem"
+}
+serve_cert trusted
+expiry() { date -u -d "$(openssl x509 -in "$1" -noout -enddate | cut -d= -f2)" +%s; }
+EXPIRES="$(expiry "$WORK/tls/trusted.pem")"
+CA_EXPIRES="$(expiry "$WORK/trusted.pem")"
 cat > "$WORK/tls/server.py" <<'TLS'
 import socket
 import ssl
@@ -148,6 +167,19 @@ services:
     command: ["python", "-u", "/tls/server.py"]
     volumes:
       - $WORK/tls:/tls:ro
+  ldap:
+    build: $REPO/radius/test
+    command: ["sh", "/ldap.sh"]
+    environment:
+      READER_PW: test-bind-password
+      QUOTED_PW: quoted-pw
+      SPACED_PW: spaced-pw
+    volumes:
+      - $REPO/radius/test/ldap.sh:/ldap.sh:ro
+      - $WORK/certs:/certs:ro
+    networks:
+      default:
+        aliases: [ldap.example.test, mismatch.example.test]
   dns:
     image: $DNS_IMAGE
     container_name: $P-dns
@@ -164,14 +196,28 @@ YAML
 
 for i in "$DNS_IMAGE" "$PY" $(awk 'NF && $1 !~ /^#/ {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
 
+docker run --rm --network none -v "$REPO/monitor:/monitor:ro" "$PY" python -I /monitor/test/zabbix-cert.py
+compose build ldap
 compose up -d >/dev/null 2>&1
 check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
 check "設定檔是空的時只做 self、其他略過" wait_log "$P-alert" 'alert done: self (skipped dns, nas, cert, syslog)'
 
 TLS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-tls")"
+replace_ca() {
+    install -m 0644 "$WORK/$1.pem" "$Z/ldap-ca.pem"
+    compose up -d --no-deps --force-recreate web
+}
+
+check "LDAPS 信任簽發憑證的 CA 時登入成功" zcheck ldaps ldap.example.test accept
+check "LDAPS 主機名稱不在 SAN 時拒絕登入" zcheck ldaps mismatch.example.test reject
+replace_ca unrelated
+check "LDAPS 換成其他 CA 時拒絕登入" zcheck ldaps ldap.example.test reject
+replace_ca trusted
+check "LDAPS 換回原本的 CA 後登入成功" zcheck ldaps ldap.example.test accept
+
 DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-dns")"
 SYS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-syslog")"
-write_env 192.0.2.10
+write_env 192.0.2.10 $'CERT_WARN_DAYS=2\nCERT_CRIT_DAYS=1\nCA_WARN_DAYS=5'
 
 OUT="$(alert all || true)"; echo "$OUT" | sed 's/^/    /'
 check "zabbix-alert all 跑完五項" grep -q 'alert done: dns, nas, cert, self, syslog$' <<<"$OUT"
@@ -205,6 +251,7 @@ check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
     'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1' \
     'zabbix[host,agent,available]=1'
 check "zabbix-agent 只允許 DNS 和憑證檢查(agent.ping 被拒)" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t agent.ping 2>&1 | grep -q 'Unsupported item key'"
+check "agent 拒絕未開放的憑證埠" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t 'web.certificate.get[nas.example.test,443,$TLS_IP]' 2>&1 | grep -q 'Unsupported item key'"
 check "NAS 的 item 有值(ping、TCP 都是 1)" zcheck healthy "NAS" 180 \
     'icmpping[{$NAS_ADDRESS},3]=1' 'net.tcp.service[tcp,{$NAS_ADDRESS},514]=1'
 check "DNS 正常時 UDP trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 0 120
@@ -213,12 +260,41 @@ check "NAS 檢查為 OK" zcheck trigger "NAS" "NAS: no ICMP reply" 0 120
 zcheck items "Lab DNS" | sed 's/^/    /'
 
 check "憑證到期時間與驗證結果正確" zcheck healthy "Lab certificates" 90 "cert.not_after[636]=$EXPIRES" "cert.result[636]=valid"
-check "到期前 60 天觸發" zcheck trigger "Lab certificates" 'certificate on 636 expires in less than {$CERT_WARN_DAYS} days' 1 60
-INVALID="certificate on 636 not valid for the lab CA"
-check "實驗室 CA 簽發的憑證通過驗證" zcheck trigger "Lab certificates" "$INVALID" 0 30
-mv "$WORK/tls/other.pem" "$WORK/tls/ldap.pem"
-check "換成另一個 CA 簽發的憑證時觸發" zcheck trigger "Lab certificates" "$INVALID" 1 60
+PREFIX="Lab certificates: nas.example.test:636"
+WARN="$PREFIX "'expires in less than {$CERT_WARN_DAYS} days'
+CRIT="$PREFIX "'expires in less than {$CERT_CRIT_DAYS} days'
+CA_WARN='Lab certificates: CA expires in less than {$CA_WARN_DAYS} days'
+INVALID="$PREFIX not valid for the lab CA"
+MISSING="$PREFIX has no data"
+cert_trigger() { zcheck trigger "Lab certificates" "$1" "$2" 120; }
+check "CA 到期時間正確" zcheck ca-expiry "$CA_EXPIRES"
+check "剩餘超過 2 天不提醒" cert_trigger "$WARN" 0
+check "剩餘超過 1 天不提醒" cert_trigger "$CRIT" 0
+check "CA 剩餘超過 5 天不提醒" cert_trigger "$CA_WARN" 0
+write_env 192.0.2.10 CERT_CRIT_DAYS=1
+alert cert >/dev/null
+check "到期前 60 天觸發" cert_trigger "$WARN" 1
+check "到期提醒送到 syslog" wait_syslog "PROBLEM host=\"Lab certificates\" trigger=\"$PREFIX expires in less than 60 days\" severity=High" 90
+check "CA 到期前 180 天觸發" cert_trigger "$CA_WARN" 1
+write_env 192.0.2.10
+alert cert >/dev/null
+check "到期前 14 天再次觸發" cert_trigger "$CRIT" 1
+check "第二次提醒送到 syslog" wait_syslog "PROBLEM .*trigger=\"$PREFIX expires in less than 14 days\"" 90
+check "實驗室 CA 簽發的憑證通過驗證" cert_trigger "$INVALID" 0
+serve_cert mismatch
+check "同一張 CA 但 SAN 不符" zcheck healthy "Lab certificates" 90 "cert.result[636]=invalid"
+check "SAN 不符時觸發" cert_trigger "$INVALID" 1
 check "憑證驗證失敗送到 syslog" wait_syslog "PROBLEM host=\"Lab certificates\" trigger=\"$INVALID\" severity=High" 60
+serve_cert trusted
+check "換回正確憑證後恢復" cert_trigger "$INVALID" 0
+serve_cert unrelated
+check "換成另一個 CA 簽發的憑證時觸發" cert_trigger "$INVALID" 1
+docker stop -t 1 "$P-tls" >/dev/null
+check "TLS 伺服器停掉後觸發沒資料" cert_trigger "$MISSING" 1
+check "憑證沒資料送到 syslog" wait_syslog "PROBLEM host=\"Lab certificates\" trigger=\"$MISSING\"" 90
+serve_cert trusted
+docker start "$P-tls" >/dev/null
+check "TLS 伺服器回來後恢復" cert_trigger "$MISSING" 0
 
 write_env 192.0.2.10 LAB_DNS_NODATA=1m
 OUT="$(alert dns || true)"
@@ -275,7 +351,7 @@ STOPPED=$SECONDS
 docker stop -t 1 "$P-agent" >/dev/null
 check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'PROBLEM .*trigger="Lab DNS: checker agent unavailable"' 240
 while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
-check "agent 停掉後收到憑證沒資料告警" wait_syslog 'PROBLEM host="Lab certificates" trigger="certificate on 636 has no data"' 5
+check "agent 停掉後觸發憑證沒資料告警" cert_trigger "$MISSING" 1
 check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'trigger="Lab DNS: no answer'
 
 RESTARTED="$(date +%s)"
