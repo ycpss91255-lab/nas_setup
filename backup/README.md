@@ -16,7 +16,7 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
   - [安裝工具](#安裝工具)
   - [還原步驟](#還原步驟)
   - [已驗證的範圍](#已驗證的範圍)
-- [部署到 NAS(root 排程)](#部署到-nas)
+- [部署到 NAS](#部署到-nas)
   - [準備](#準備)
   - [部署與檢查](#部署與檢查)
 - [舊的加密腳本(已停用)](#舊的加密腳本已停用)
@@ -65,6 +65,7 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
 ### 加密密碼
 
 - 加密密碼是與管理帳號相同的憑證，由管理者在建立工作時自己輸入。
+- `nas-backup` 裡的金鑰也會一起備份，所以這組密碼保護的是全部內容。
 - 還原一定要這個密碼。NAS 壞掉時它不能跟著不見，要另外存在 NAS 以外的地方(密碼管理器或紙本)，不要和備份 USB 放在一起。
 - 備份用的是**建立工作當時**的密碼。之後管理帳號換密碼，HBS3 的加密密碼不會跟著改，已經存在 USB 上的備份還是要用舊密碼開。所以換管理帳號密碼時，舊的那組也要留著，直到不再需要那些舊備份為止。
 
@@ -83,7 +84,7 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
 ### 把備份複製到電腦
 
 - 備份 USB 是 ext4 格式。Ubuntu 插上就能讀(讀不到時用 `sudo cp -r` 複製出來，再 `sudo chown -R` 給自己);Windows、macOS 預設讀不到 ext4。
-- Windows、macOS:先在一台 Ubuntu 電腦上把整個 `hbs3-backup/nas-backup-to-usb.qdff` 資料夾複製到 exFAT 格式的隨身碟(或用網路傳)，再拿到 Windows / macOS 上還原。
+- Windows、macOS:先在一台 Ubuntu 電腦上把整個 `hbs3-backup/nas-backup-to-usb.qdff` 資料夾複製到 exFAT 格式的隨身碟(或用網路傳)，再拿到 Windows / macOS 上還原。手邊沒有 Ubuntu 電腦時，可以用 Ubuntu 的 Live USB 開機來複製(這個做法還沒實測)。
 - 一定要複製**整個** `.qdff` 資料夾(裡面的 `dedup/`、`filedesc/`、`.db`、`.info` 都要)，不要只挑部分檔案。
 - 建議先複製出來再還原，不要直接在備份 USB 上操作，避免誤刪 USB 上的備份。
 
@@ -110,13 +111,14 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
 3. 跳出「Verify Password」時，輸入[加密密碼](#加密密碼),按 OK。
 4. 左邊列出備份的版本(日期時間)。點要還原的版本，右邊會列出 `nas-backup`。
 5. 勾要還原的資料夾或檔案(全部還原就勾最上面的全選)，按「Extract」。
-6. 提示還原後的大小時按 OK,再選一個空的資料夾當目的地(空間要夠)。
+6. 提示還原後的大小時按 OK,再選一個空的資料夾當目的地(空間要夠)。目的地要是只有自己能進去的資料夾，例如 Ubuntu 先 `mkdir -m 700 ~/nas-restore`;不要還原到隨身碟或共用資料夾。
 7. 問檔案衝突怎麼處理時，目的地是空的資料夾，選哪個都可以。
-8. 右上角的工作清單顯示「Completed」就完成，檔案在目的地的 `nas-backup/` 底下。
+8. 右上角的「Background Tasks」清單狀態顯示「Completed」就完成，檔案在目的地的 `nas-backup/` 底下。
 
 注意:
 
-- 還原出來的檔案**沒有保留原本的權限**,私鑰等機密檔案也變成一般權限。只放在自己的電腦上，用完就刪掉。
+- 還原出來的檔案**沒有保留原本的權限與 ACL**,私鑰等機密檔案也變成一般權限(Ubuntu 上是 `644`)。只放在自己的電腦上，用完就刪掉;要放回 NAS 時，私鑰等檔案的權限要重設。
+- 符號連結不會備份。
 - 只要用到其中幾個檔案時，在第 5 步只勾那幾個，不用全部還原。
 
 ### 已驗證的範圍
@@ -190,12 +192,12 @@ bash nas-root-cron.sh status
 
 - NAS 上它的 root 排程已經註解掉(行首加 `#HBS3 `),腳本和 USB 上的舊備份都保留。
 - `nas-root-cron.env` 的 `USB_DEST` 要留空。留著的話，`deploy all` 會把舊排程加回來。
-- 要還原舊備份時，另外複製一份設定檔(同樣 `600`,放在只有自己能改的地方)、只在那份填 `USB_DEST`,用 `--config` 指定它跑 `usb-verify`、`usb-restore`,用完刪掉。**不要用這份設定檔跑 `deploy`**;用它跑 `status` 會因為排程已註解而顯示 NG,這是正常的。
+- 要還原舊備份時，另外複製一份設定檔(同樣 `600`,放在只有自己能改的地方)、只在那份填 `USB_DEST`,用 `--config` 指定它跑 `usb-verify`、`usb-restore`,用完刪掉。**不要用這份設定檔跑 `deploy`**;用它跑 `status` 會因為排程已註解、舊備份太舊而顯示 NG,這是正常的。
 - `fix-homes.sh` 照樣由 `nas-root-cron.sh` 部署與檢查，見[部署到 NAS](#部署到-nas)。
 
 ### 行為
 
-- 來源預設是 `/share/nas-backup`。`@Recycle`、縮圖資料夾和加密金鑰本身不打包(金鑰放進加密檔裡也解不開，沒有用處)。
+- 來源預設是 `/share/nas-backup`。`@Recycle`、縮圖資料夾和加密金鑰本身不打包(金鑰放進加密檔裡也解不開，沒有用處)。HBS3 沒有排除這把金鑰，它會跟著 `nas-backup` 一起進 HBS3 備份。
 - 備份檔輸出到 `<USB>/nas-backup/daily/nas-backup-YYYYMMDD.tar.gz.enc`,同一個資料夾裡另有一個 `.sha256` 檢查檔。
 - 週日那份會另外複製到 `weekly/`。
 - 備份檔和 `.sha256` 一律是 `600`(腳本自己設 umask 077,不受 cron 環境影響)。
@@ -217,7 +219,6 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 - 金鑰已經存在時不會覆蓋。
 - 金鑰存在 NAS 上，而且不會被打包進 USB 備份。如果 NAS 整台壞掉,USB 上的備份要有這把金鑰才能解開，所以要另外把金鑰抄一份存在離線的地方，例如密碼管理器。
 - 離線那份要和備份 USB 分開放。金鑰和加密備份放在同一支 USB 上，撿到 USB 的人就能解開，等於沒加密。
-- 目前備份 USB 上暫時放了一份金鑰，等管理者移到離線的地方後刪除。
 
 ### 還原
 
@@ -226,12 +227,16 @@ USB 上的備份檔是 `600` root,一般帳號讀不到。
 #### NAS 還在
 
 ```sh
-bash nas-root-cron.sh usb-verify
-bash nas-root-cron.sh usb-verify --date YYYYMMDD
-bash nas-root-cron.sh usb-restore --date YYYYMMDD --to /share/homes/<管理帳號>/restore-YYYYMMDD
+cp nas-root-cron.env nas-root-cron.restore.env
+chmod 600 nas-root-cron.restore.env
+vi nas-root-cron.restore.env
+bash nas-root-cron.sh --config nas-root-cron.restore.env usb-verify
+bash nas-root-cron.sh --config nas-root-cron.restore.env usb-verify --date YYYYMMDD
+bash nas-root-cron.sh --config nas-root-cron.restore.env usb-restore --date YYYYMMDD --to /share/homes/<管理帳號>/restore-YYYYMMDD
 bash nas-root-cron.sh usb-restore-clean --to /share/homes/<管理帳號>/restore-YYYYMMDD
 ```
 
+- `nas-root-cron.restore.env` 只在這份填 `USB_DEST`(舊備份的 USB 資料夾),用完刪掉。
 - `usb-verify`:用 root 容器檢查 sha256,讀出密文交給 NAS 本機的 `openssl` 解密(金鑰 `USB_KEY` 要是管理帳號讀得到的),列出筆數。不寫任何檔案。沒給日期用最新一份。
 - `usb-restore`:先檢查 sha256,解密後在 root 容器裡解開到 `--to/data`(`--to` 新建、`700`,最小 ACL)。用 `--numeric-owner` 保留原本的數字擁有者。`--to` 不能已經存在、不能是符號連結、不能結尾 `/`,要放在使用者資料夾底下(不能直接在 `/`、`/share`、`/share/homes` 這類系統資料夾的第一層),也不能是 `/share/nas-backup`、它底下或它的上層(否則當晚會被打包進備份)。還原資料夾會改成 root 擁有。
 - 還原出來的東西含私鑰等機密，看完要用 `usb-restore-clean` 刪掉(檔案屬於 root,管理帳號自己刪不掉)。`usb-restore-clean` 只刪 `usb-restore` 建的資料夾(裡面有標記檔 `.nas-root-cron-restore`),標記檔與資料夾都要是 root 的，其他資料夾一律拒絕。
