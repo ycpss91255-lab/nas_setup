@@ -533,7 +533,7 @@ verify_dhcpd() {
     perms="$(rssh "stat -c '%a %n' ${C[DHCP_CONF]} ${C[DHCPD_CONF]}" 2>/dev/null || true)"
     while read -r p f; do
         [ -n "$p" ] || continue
-        [ $((8#$p & 2)) -eq 0 ] || warn "NAS 的 $f 變成任何人都能寫($p),要用 root 改回 644"
+        [ $((8#$p & 2)) -eq 0 ] || warn "寫入後確認檔案權限:$f"
     done <<< "$perms"
     if [ "$act" = add ]; then log "DHCP 保留已確認:$NAME $mac $ip"; else log "DHCP 已確認沒有 $NAME"; fi
 }
