@@ -262,6 +262,29 @@ check_refs() {
     [[ "$output" == *Windows/wifi-ca.pem* ]]
 }
 
+check_links() {
+    local doc="$1" link target
+    while IFS= read -r link; do
+        target="$(dirname "$doc")/${link%%#*}"
+        [ -f "$target" ] || { echo "$doc 的連結 $link 連不到"; return 1; }
+        if [[ "$link" == *#* ]]; then
+            sed -nE 's/^#+ (.*)$/\1/p' "$target" | grep -Fxq -- "${link#*#}" || { echo "$doc 找不到 $link 的標題"; return 1; }
+        fi
+    done < <(links "$doc")
+}
+
+@test "首頁標題和大綱一起改名後，系統說明的舊錨點要報錯" {
+    test_guide
+    sed -i 's/登記裝置/註冊裝置/g' "$T/guide/連線說明.md"
+    run check_links "$T/guide/Linux/連線說明-Linux.md"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *連線說明.md#登記裝置* ]]
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *連線說明.md#登記裝置* ]]
+    [ ! -e "$T/kit" ]
+}
+
 @test "每份系統說明提到的檔案都在同一個資料夾，連結都連得到" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
@@ -269,9 +292,7 @@ check_refs() {
         check_refs "$T/kit/$f" || return 1
     done
     for f in 連線說明.md $OS_DOCS; do
-        while IFS= read -r l; do
-            [ -f "$(dirname "$T/kit/$f")/${l%%#*}" ] || { echo "$f 的連結 $l 連不到"; false; }
-        done < <(links "$T/kit/$f")
+        check_links "$T/kit/$f" || return 1
     done
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
@@ -334,7 +355,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 check_settings() {
-    local doc="$1" cmd
+    local doc="$1" cmd quick
     case "$2" in
         Windows)
             grep -Fxq '| 網路名稱 | `YOUR_SSID` |' "$doc" &&
@@ -354,22 +375,38 @@ check_settings() {
             ;;
         Linux)
             cmd="$(sed -n '/^## 用指令設定$/,/^## 連不上$/p' "$doc" | grep '^nmcli connection add ')"
-            grep -Eq '^\| Authentication \| [^|]*(穿隧式 TLS|TTLS)' "$doc" &&
-            grep -Fxq '| Inner authentication | PAP |' "$doc" &&
-            grep -q '^| Anonymous identity | [^|]*anonymous' "$doc" &&
-            grep -q '^| 網域 | [^|]*radius\.wifi\.lan' "$doc" &&
-            grep -q '^| CA certificate | [^|]*wifi-ca\.pem' "$doc" &&
-            [[ " $cmd " == *" 802-11-wireless.cloned-mac-address permanent "* ]] &&
+            quick="$(sed -n '/^## 一鍵設定$/,/^## 圖形介面設定$/p' "$doc" | grep '^nmcli connection modify ')"
+            grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
+            grep -Fxq '| Authentication | 穿隧式 TLS |' "$doc" &&
+            grep -Fxq '| Anonymous identity | `anonymous` |' "$doc" &&
+            grep -Fxq '| 網域 | `radius.wifi.lan` |' "$doc" &&
+            grep -Fxq '| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |' "$doc" &&
+            grep -Fxq '| 不需要 CA 憑證 | 不要勾 |' "$doc" &&
+            grep -Fxq '| Inner authentication | PAP（預設是 MSCHAPv2，要改） |' "$doc" &&
+            grep -Fxq '| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |' "$doc" &&
             [[ " $cmd " == *" 802-1x.eap ttls "* ]] &&
-            [[ " $cmd " == *" 802-1x.phase2-auth pap "* ]]
+            [[ " $cmd " == *" 802-1x.phase2-auth pap "* ]] &&
+            [[ " $cmd " == *" 802-1x.anonymous-identity anonymous "* ]] &&
+            [[ " $cmd " == *" 802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem "* ]] &&
+            [[ " $cmd " == *" 802-1x.domain-match radius.wifi.lan "* ]] &&
+            [[ " $cmd " == *" 802-11-wireless.cloned-mac-address permanent "* ]] &&
+            [[ " $quick " == *" 802-11-wireless.cloned-mac-address permanent "* ]]
             ;;
     esac
 }
 
-@test "設定值改成 PEAP 或隨機 MAC 時檢查失敗" {
+@test "Linux 表格或指令的驗證設定錯誤、缺少 CA 或使用隨機 MAC 時檢查失敗" {
     doc="$GUIDE/Linux/連線說明-Linux.md"
     check_settings "$doc" Linux
-    for change in 's/^| Authentication |.*/| Authentication | PEAP |/' '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/'; do
+    for change in \
+        's/^| Authentication |.*/| Authentication | PEAP |/' \
+        '/^| Anonymous identity |/s/anonymous/anonymous2/' \
+        '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity wrong/' \
+        '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity anonymous2/' \
+        '/^nmcli connection add /s/802-1x.ca-cert [^ ]* //' \
+        '/^nmcli connection add /s/domain-match radius.wifi.lan/domain-match radius.wifi.lan2/' \
+        '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/' \
+        '/^nmcli connection modify /s/cloned-mac-address permanent/cloned-mac-address random/'; do
         sed "$change" "$doc" > "$T/bad.md"
         run check_settings "$T/bad.md" Linux
         [ "$status" -ne 0 ]
@@ -387,7 +424,9 @@ check_settings() {
     for os in Windows Android Linux; do
         check_settings "$GUIDE/$os/連線說明-$os.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
     done
-    grep -Fq '設定 → Wi-Fi →「已儲存的網路」→ 點 `YOUR_SSID` →「身分」分頁 →「複製的 MAC 位址」選「永久」→ 套用，再連一次' "$GUIDE/Linux/連線說明-Linux.md"
+    grep -Fxq '2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填，按「連線」。' "$GUIDE/Linux/連線說明-Linux.md"
+    grep -Fxq '3. 回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。' "$GUIDE/Linux/連線說明-Linux.md"
+    grep -Fxq -- '- 連線時（安裝憑證時除外）跳出「信任憑證」或「繼續連線」：選否，找實驗室管理員。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
         grep -q '私密 Wi-Fi 位址' "$doc"
@@ -400,7 +439,7 @@ check_settings() {
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    for img in 00-wifi-list.png 01-security.png 02-identity.png; do
+    for img in 00-wifi-list.png 01a-connect.png 02-identity.png; do
         grep '^!\[' "$T/kit/Linux/連線說明-Linux.md" | grep -Fq "](images/$img)"
         cmp "$T/guide/Linux/images/$img" "$T/kit/Linux/images/$img"
         grep -Fq " Linux/images/$img" "$T/kit/.SHA256SUMS"

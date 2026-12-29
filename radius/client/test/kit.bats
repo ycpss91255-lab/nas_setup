@@ -174,7 +174,7 @@ Linux/wifi-ca.pem
 Linux/wifi-setup-linux.sh
 Linux/連線說明-Linux.md
 Linux/images/00-wifi-list.png
-Linux/images/01-security.png
+Linux/images/01a-connect.png
 Linux/images/02-identity.png
 Windows/wifi-ca.crt
 Windows/wifi-setup-windows.cmd
