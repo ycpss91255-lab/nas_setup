@@ -106,28 +106,28 @@ check "dry-run 列出權限要修正" yes "$(grep -q '權限：要修正' <<<"$o
 check "dry-run 不改權限" "777 777 777 644 666" "$(modes)"
 out="$(deploy -y)"
 check "內容沒變但權限被放寬：修回來" "755 644 644 644 600" "$(modes)"
-check "內容沒變但權限被放寬：不重建容器" 1 "$(ups)"
+check "內容沒變但權限被放寬：全部重新上傳(換新檔)並重建容器" "yes 2" "$(grep -q '要上傳的檔案:compose.yaml fluent-bit.yaml docker-meta.lua .env$' <<<"$out" && echo yes || echo no) $(ups)"
 check "內容沒變但權限被放寬：說明已修正" yes "$(grep -q '權限已修正' <<<"$out" && echo yes || echo no)"
 
 out="$(deploy -y)"
-check "重跑且沒有變更：不動容器" 1 "$(ups)"
+check "重跑且沒有變更：不動容器" 2 "$(ups)"
 check "重跑且沒有變更：提示不需要變更" yes "$(grep -q '不需要變更' <<<"$out" && echo yes || echo no)"
 
 echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
 out="$(deploy -y)"
 check "設定檔不同時只上傳該檔" yes "$(grep -q '要上傳的檔案:fluent-bit.yaml$' <<<"$out" && echo yes || echo no)"
-check "設定檔不同時重建容器" 2 "$(ups)"
+check "設定檔不同時重建容器" 3 "$(ups)"
 check "設定檔恢復成 repo 的版本" yes "$(cmp -s ../fluent-bit.yaml "$WORK/nas/log-forwarder/fluent-bit.yaml" && echo yes || echo no)"
 
 NAS_IP=192.0.2.20
 out="$(deploy -y)"
 check "只換位址時只上傳 .env" yes "$(grep -q '要上傳的檔案:.env$' <<<"$out" && echo yes || echo no)"
-check "只換位址時重建容器" "3 compose -f compose.yaml up -d --force-recreate" "$(ups) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "只換位址時重建容器" "4 compose -f compose.yaml up -d --force-recreate" "$(ups) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
 check "只換位址時 .env 更新" "SYSLOG_HOST=192.0.2.20" "$(cat "$WORK/nas/log-forwarder/.env" 2>/dev/null)"
 
 deploy --router-ip 192.0.2.30 -y >/dev/null 2>&1 || true
 check "給 --router-ip 時 .env 加上路由器位址" "SYSLOG_HOST=$NAS_IP ROUTER_IP=192.0.2.30" "$(tr '\n' ' ' < "$WORK/nas/log-forwarder/.env" | sed 's/ $//')"
-check "給 --router-ip 時重建容器" 4 "$(ups)"
+check "給 --router-ip 時重建容器" 5 "$(ups)"
 check "--router-ip 有不允許的字元時部署失敗" 1 "$(deploy --router-ip '1.2.3.4;x' -y >/dev/null 2>&1; echo $?)"
 check "--router-ip 沒給值時結束碼 2" 2 "$(deploy -y --router-ip >/dev/null 2>&1; echo $?)"
 deploy -y >/dev/null
@@ -178,7 +178,7 @@ check "映像檔 ID 正確時上傳" yes "$(cmp -s ../compose.yaml "$WORK/nas/lo
 rm -f "$WORK/running"
 chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
 deploy -y >/dev/null
-check "容器沒在跑且權限被放寬：修權限後啟動(不強制重建)" "755 644 644 644 600 compose -f compose.yaml up -d" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "容器沒在跑且權限被放寬：重新上傳後重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
 
 chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
 echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
@@ -215,9 +215,19 @@ if command -v setfacl >/dev/null 2>&1 && command -v getfacl >/dev/null 2>&1 && s
     out="$(deploy --dry-run)"
     check "ACL:權限位元正確、只有額外 ACL 時 dry-run 列出要修正" yes "$(grep -q '權限：要修正' <<<"$out" && echo yes || echo no)"
     setfacl -d -m u:nobody:rwx,o::rwx "$WORK/nas/log-forwarder"
-    deploy -y >/dev/null
+    cat > "$WORK/bin/prepcheck-ssh" <<STUB
+#!/bin/sh
+case "\$*" in
+    *"cat > "*) getfacl -d -p "$WORK/nas/log-forwarder" 2>/dev/null | grep -c '^default:' >> "$WORK/prep.log" || true ;;
+esac
+exec "$WORK/bin/fake-ssh" "\$@"
+STUB
+    chmod +x "$WORK/bin/prepcheck-ssh"
+    : > "$WORK/prep.log"
+    SSH="$WORK/bin/prepcheck-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null
+    check "ACL:上傳時目錄已經沒有預設 ACL" "yes" "$([ -s "$WORK/prep.log" ] && ! grep -qv '^0$' "$WORK/prep.log" && echo yes || echo no)"
     check "ACL:修正後沒有額外 ACL" 0 "$(acls)"
-    check "ACL:只修 ACL 不重建容器" "$before_ups" "$(ups)"
+    check "ACL:有額外 ACL 時重新上傳並重建容器" "$((before_ups + 1))" "$(ups)"
     rm -rf "$WORK/nas/log-forwarder"
     mkdir -p "$WORK/nas/acl-parent"
     setfacl -d -m u:nobody:rwx,o::rwx "$WORK/nas/acl-parent"
@@ -286,6 +296,25 @@ before_ups="$(ups)"
 out="$(SSH="$WORK/bin/owner-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
 check "內容相同但擁有者不是 SSH 帳號：重新上傳並重建" "yes $((before_ups + 1))" "$(grep -q '要上傳的檔案:fluent-bit.yaml$' <<<"$out" && echo yes || echo no) $(ups)"
 check "擁有者不對時說明" yes "$(grep -q '擁有者' <<<"$out" && echo yes || echo no)"
+
+echo keep2 > "$WORK/outside/target2"
+chmod 600 "$WORK/outside/target2"
+cp ../docker-meta.lua "$WORK/outside/meta-copy"
+rm -f "$WORK/nas/log-forwarder/docker-meta.lua"
+ln -s "$WORK/outside/meta-copy" "$WORK/nas/log-forwarder/docker-meta.lua"
+chmod 600 "$WORK/outside/meta-copy"
+before_ups="$(ups)"
+out="$(deploy -y 2>&1)" || true
+check "正式設定檔是符號連結：換成一般檔案並重建" "yes $((before_ups + 1))" "$([ -f "$WORK/nas/log-forwarder/docker-meta.lua" ] && [ ! -L "$WORK/nas/log-forwarder/docker-meta.lua" ] && echo yes || echo no) $(ups)"
+check "正式設定檔是符號連結：不改連結目標的權限" 600 "$(stat -c '%a' "$WORK/outside/meta-copy")"
+
+echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+SSH="$WORK/bin/permtamper-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null 2>&1 || true
+before_ups="$(ups)"
+out="$(deploy -y 2>&1)" || true
+check "上次上傳後失敗沒重建：重跑時補重建" "$((before_ups + 1)) compose -f compose.yaml up -d --force-recreate" "$(ups) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+out="$(deploy -y 2>&1)" || true
+check "補重建後再重跑：不需要變更" "$((before_ups + 1)) yes" "$(ups) $(grep -q '不需要變更' <<<"$out" && echo yes || echo no)"
 
 cat > "$WORK/bin/noacl-ssh" <<STUB
 #!/bin/sh
