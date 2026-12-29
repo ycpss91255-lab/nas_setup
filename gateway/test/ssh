@@ -19,6 +19,7 @@ case "${!#}" in
     'cat /etc/config/nm.conf') cat "$T/nm.conf" ;;
     "systemctl show "*) printf "ActiveState=active\nActiveState=active\n" ;;
     "ip route show default") echo "default via $gw dev eth0" ;;
+    'getent hosts missing.example.net') exit 2 ;;
     mail-test) exit 0 ;;
     true|getent*) echo OK ;;
     'ip -j -4 addr show') echo '[{"ifname":"eth0","addr_info":[{"local":"192.0.2.20"}]}]' ;;

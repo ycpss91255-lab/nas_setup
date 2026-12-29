@@ -31,7 +31,7 @@ def check(ok, message):
 
 
 def read_kv(path):
-    allowed = "NAS_IP NAS_DNS CORP_NAME GW JUMP LAB_NET DNS_HOSTS DNS_SERVER DOMAIN GW_ALIAS JUMP_SSH SUDO_PW_FILE TEST_HOST PROBE_IP CORP_PROBE HOSTS_LIST ROUTER_PW_FILE ROUTER_USER SYSLOG_HOST SYSLOG_PORT WAIT_SECONDS NAS_SSH NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
+    allowed = "NAS_IP NAS_DNS NAS_DNS2 PROBE_NAME MAIL_TEST_CMD CORP_NAME GW JUMP LAB_NET DNS_HOSTS DNS_SERVER DOMAIN GW_ALIAS JUMP_SSH SUDO_PW_FILE TEST_HOST PROBE_IP CORP_PROBE HOSTS_LIST ROUTER_PW_FILE ROUTER_USER SYSLOG_HOST SYSLOG_PORT WAIT_SECONDS NAS_SSH NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
     cfg = dict.fromkeys(allowed, "")
     cfg["WAIT_SECONDS"] = "30"
     cfg["LEASE_SEC"] = "3600"
@@ -64,12 +64,15 @@ def read_kv(path):
     return cfg
 
 
-def remote(cfg, cmd):
+def remote(cfg, cmd, mail=False):
     timeout = 30
     if "_deadline" in cfg:
         timeout = max(0.1, min(timeout, cfg["_deadline"] - time.monotonic()))
     result = subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                              cfg["NAS_SSH"], cmd], stdout=subprocess.PIPE, timeout=timeout)
+    if mail:
+        check(result.returncode == 0, "NAS 測試信寄送失敗")
+        return
     check(result.returncode == 0 and result.stdout.strip(), f"NAS 讀取失敗或無資料 {cmd}")
     return result.stdout
 
@@ -281,10 +284,13 @@ def record_pid(backup, stage, number):
     (backup / stage).write_text(number + "\n")
 
 
-def validate(cfg):
+def validate(cfg, switching=False):
     cfg["NAS_IP"] = cfg["NAS_IP"] or cfg["DNS_SERVER"]
-    if cfg["NAS_DNS"]:
-        ipaddress.IPv4Address(cfg["NAS_DNS"])
+    cfg["NAS_DNS"] = cfg["NAS_DNS"] or cfg["DNS_SERVER"]
+    if switching:
+        for key in ("NAS_DNS", "NAS_DNS2"):
+            ipaddress.IPv4Address(cfg[key])
+        check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", cfg["PROBE_NAME"]), "PROBE_NAME 格式錯誤")
     net = ipaddress.IPv4Network(cfg["LAB_NET"])
     for key in ("GW", "JUMP", "NAS_IP"):
         check(ipaddress.IPv4Address(cfg[key]) in net, f"{key} 不在實驗室網段")
@@ -456,7 +462,7 @@ def card_payload(cfg, card):
     return dict(dhcp_interface=name, interface=name, gw=card["default_gateway"],
                 dns1=card["domain_name_server4_1"], dns2=card["domain_name_server4_2"],
                 dns_type=int(card["domain_name_server4_type"]), ip=card["ip"], ip4_type=card["ip4_type"],
-                mask=card["subnet_mask"], mtu=card["mtu"], speed=card["speed"])
+                mask=card["subnet_mask"], mtu=card["mtu"], speed="auto" if card["speed"] == "0" else card["speed"])
 
 
 def capture(cfg, backup, fallback=False):
@@ -491,8 +497,8 @@ def gateway_write(cfg, nas, target, step, backup, tx):
         record_pid(folder, "before", pid(cfg))
     if step == "nas" or back:
         card["default_gateway"] = target
-        if not back and cfg["NAS_DNS"]:
-            card.update(domain_name_server4_1=cfg["NAS_DNS"], domain_name_server4_2="", domain_name_server4_type="1")
+        if not back:
+            card.update(domain_name_server4_1=cfg["NAS_DNS"], domain_name_server4_2=cfg["NAS_DNS2"], domain_name_server4_type="1")
     if step == "nas":
         payload["interface_setting"] = card_payload(cfg, card)
     if not back:
@@ -502,7 +508,7 @@ def gateway_write(cfg, nas, target, step, backup, tx):
                card["default_gateway"], card, tx["runtime"] if back and not tx.get("fallback") else None))
 
 
-STEPS = dict(cutover="preflight sync apply dhcp nas renew dns verify strict".split(),
+STEPS = dict(cutover="sync preflight login apply dhcp nas renew dns verify strict".split(),
              rollback="strict-off nas dhcp dns rollback renew".split())
 
 
@@ -522,7 +528,7 @@ def sequence(action, execute):
 
 
 def operate(cfg, config, action, dry_run, yes):
-    validate(cfg)
+    validate(cfg, action == "cutover")
     if dry_run:
         print("預覽", " → ".join(STEPS[action]))
         return
@@ -571,6 +577,7 @@ def operate(cfg, config, action, dry_run, yes):
         save()
         if step == "preflight":
             preflight(cfg)
+        elif step == "login":
             nas.login()
         elif step in ("dhcp", "nas"):
             if back and not nas.sid:
@@ -589,6 +596,15 @@ def operate(cfg, config, action, dry_run, yes):
             check(leases.passed(results) and all(results.get(h) == "成功" for h in required or ()), "主機驗證失敗")
             if step == "verify":
                 jump(cfg, "check")
+                for key in ("CORP_NAME", "PROBE_NAME"):
+                    remote(cfg, "getent hosts " + cfg[key])
+                    print("NAS 解析成功", cfg[key])
+                command = cfg["MAIL_TEST_CMD"].strip()
+                if command:
+                    remote(cfg, command, mail=True)
+                    print("NAS 測試信指令成功，請確認收件")
+                else:
+                    print("未設定 MAIL_TEST_CMD，請 owner 手動測試寄信")
         elif step == "strict":
             guard(cfg)
             jump(cfg, step)

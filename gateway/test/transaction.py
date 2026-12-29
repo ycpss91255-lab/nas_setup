@@ -67,6 +67,15 @@ NAS_DNS=
         for command in ("getent hosts intranet.example.net", "getent hosts example.net", "mail-test"):
             self.assertEqual(log.count("nas.example.net " + command), 1)
 
+    def test_resolver_failure(self):
+        self.cfg["PROBE_NAME"] = "missing.example.net"
+        self.cfg["MAIL_TEST_CMD"] = "mail-test"
+        with self.assertRaises(c.Failure):
+            self.operate()
+        log = Path("ssh.log").read_text()
+        self.assertNotIn("mail-test", log)
+        self.assertNotIn("jump-gateway.sh strict", log)
+
     def test_mail_failure(self):
         self.cfg["MAIL_TEST_CMD"] = "mail-error"
         with self.assertRaises(c.Failure):
@@ -75,6 +84,7 @@ NAS_DNS=
 
     def test_fallback(self):
         Path("dhcpd_eth0.conf").write_text(Path("dhcpd_eth0.conf").read_text().replace("86400", "42"))
+        self.cfg.update(NAS_DNS2="", PROBE_NAME="")
         self.operate("rollback")
         self.assertIn("test.example.net", Path("ssh.log").read_text())
         self.assertIn("86400", Path("dhcpd_eth0.conf").read_text())
