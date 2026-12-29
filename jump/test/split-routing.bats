@@ -604,15 +604,18 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     ssh_conf
     s render --config "$CONF" --out "$T/out"
     f="$T/out/sshd-50-admin-user.conf"
-    printf 'Include %s\nX11Forwarding yes\nAllowTcpForwarding yes\n' "$f" > "$T/sshd_config"
+    printf 'Include %s\nX11Forwarding yes\nAllowTcpForwarding yes\nAllowStreamLocalForwarding yes\nPermitTunnel yes\nAllowAgentForwarding yes\n' "$f" > "$T/sshd_config"
     sshd -t -f "$T/sshd_config"
     for u in admin-user alice; do
-        out="$(sshd_T "$u" 192.0.2.5)"
-        grep -qx 'allowtcpforwarding no' <<< "$out"
-        grep -qx 'allowstreamlocalforwarding no' <<< "$out"
-        grep -qx 'permittunnel no' <<< "$out"
-        grep -qx 'x11forwarding no' <<< "$out"
-        if grep -q '^denyusers' <<< "$out"; then false; fi
+        for a in 192.0.2.5 198.51.100.7; do
+            out="$(sshd_T "$u" "$a")"
+            grep -qx 'allowtcpforwarding no' <<< "$out"
+            grep -qx 'allowstreamlocalforwarding no' <<< "$out"
+            grep -qx 'permittunnel no' <<< "$out"
+            grep -qx 'x11forwarding no' <<< "$out"
+            grep -qx 'allowagentforwarding no' <<< "$out"
+        done
+        if grep -q '^denyusers' <<< "$(sshd_T "$u" 192.0.2.5)"; then false; fi
     done
 }
 
