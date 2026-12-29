@@ -56,6 +56,7 @@ git worktree add ../pr-<N> pr-<N>
 
 ### 管理用電腦
 
+- 管理帳號的公鑰正本就是設定檔 `ADMIN_PUBKEY` 指的那個檔，每台的 `authorized_keys` 都以它為準。
 - 有管理帳號的私鑰，而且已經載入 ssh-agent(`ssh-add -l` 看得到)。公鑰檔的位置填在設定檔的 `ADMIN_PUBKEY`,私鑰檔的位置填在 `SSH_IDENTITY`。`SSH_IDENTITY` 有值時腳本只用那把私鑰(`IdentitiesOnly=yes`),路徑錯了換成管理帳號登入就會失敗;要改用 ssh 設定的 `IdentityFile`,就把它留空。
 - 有這個 repo,`git pull` 到最新的 main。
 - 在實驗室網段上，直接連得到新機器(不要經過 tailscale)。
@@ -311,7 +312,7 @@ ssh <管理帳號>@<主機名稱> 'rm -rf ~/onboard-pr267'
 
 - 兩個 `check` 都沒有 NG。
 - 某個 LDAP 帳號能不能用自己的 rootless docker,要等那個帳號登入過一次才能檢查(登入時才配 subuid/subgid),放在第 7 步最後。
-- 管理帳號要不要在本機 docker 群組還沒有定案:`admin` 步驟只在 docker 群組已經存在時才把管理帳號加進去，所以這個順序做下來，管理帳號不在 docker 群組。要加的話，裝完 docker 後用 `--from admin --until admin` 重跑一次。
+- 標準：管理帳號在本機 docker 群組(它本來就有 sudo,docker 群組沒有多給權限)。`admin` 步驟只在 docker 群組已經存在時才把管理帳號加進去，所以 docker 裝好後，用 `--from admin --until admin` 重跑一次 `admin`(合併前用 #274 的分支),再用 `id <管理帳號>` 確認有 docker 群組。
 
 ### syslog
 
@@ -353,7 +354,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
   - 每一台都會用 sudo 問管理帳號的密碼。
   - 在第 8 步之前跑，舊的本機帳號會列為「多出本機帳號」;`fleet.sh` 不讀類別的 `SKIP`,不裝 `monitor` 的類別會列「9100 沒有在聽」。這兩種是預期的。第 8 步做完再跑一次，結果留下來給第 9 步記錄。
   - 結束碼 `0` = 沒有偏差,`2` = 有偏差,`3` = 有主機連不上。
-  - 常見的偏差:sudoers 裡 Ubuntu 預設、指向不存在群組的 `%admin`(用 #245 的 `cleanup-orphans.sh` 清);管理帳號的 `authorized_keys` 和其他台不同(確認哪一份是標準後對齊);管理帳號是否在 docker 群組各台不同(見第 6 步)。
+  - 常見的偏差:sudoers 裡 Ubuntu 預設、指向不存在群組的 `%admin`(用 #245 的 `cleanup-orphans.sh` 清);管理帳號的 `authorized_keys` 和其他台不同(正本是管理用電腦上設定檔 `ADMIN_PUBKEY` 指的那把公鑰，`admin` 步驟只會加 key、不會拿掉多的 key,所以多出來的 key 先備份 `authorized_keys` 再手動刪掉,#252 合併後改用它的 `admin-key.sh`);管理帳號不在 docker 群組(見第 6 步)。
 
 - 最後用一個可以登入這台的 LDAP 帳號實際登入:家目錄有 NAS 資料夾的連結，可以讀寫個人資料夾;能用 docker 的類別，`docker run --rm hello-world` 不用 sudo(要有映像檔)。登入後再用 #267 的 `install-rootless-docker.sh check --user <LDAP 帳號>`(帶到新機器的方式同第 6 步)確認這個帳號碰不到 rootful socket、自己的 daemon 有回應。
 
