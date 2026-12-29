@@ -53,7 +53,7 @@ bash install-sssd-ldap.sh
 
 ### 密碼怎麼處理
 
-- 單獨執行時所有密碼都是當下輸入;經 `install-all.sh` 執行時由它傳入(可用 `--password-stdin` 從標準輸入給)。都不寫進設定、不出現在命令列(`ps` 看不到)。
+- 單獨執行時所有密碼都是當下輸入;經 `install-all.sh` 執行時由它傳入(可用 `--password-stdin` 從標準輸入給)。都不出現在命令列(`ps` 看不到)。只有查詢帳號的密碼會寫進目標機器的 `sssd.conf`(見[帳號:`ldap-reader`](#帳號ldap-reader)),其他密碼不寫進設定。
 - SSH 透過 askpass 輔助程式從 600 暫存檔讀密碼;每台目標機器只建立一條連線、只認證一次,後續動作都共用。
 - sudo 密碼用 `sudo -S` 從 stdin 給。
 - 你電腦上的暫存目錄在結束時刪除(含中途失敗)。
@@ -61,14 +61,20 @@ bash install-sssd-ldap.sh
 
 ## 帳號:`ldap-reader`
 
-查群組的帳號**同時是 sssd 平常查使用者用的 bind 帳號**,密碼會存在每台目標機器的 `/etc/sssd/sssd.conf`(600,只有 root 讀得到)。NAS 的 LDAP 不允許匿名查詢,所以需要這個帳號。
+查群組的帳號**同時是 sssd 平常查使用者用的 bind 帳號**,密碼會存在每台目標機器的 `/etc/sssd/sssd.conf`(只有 root 讀得到)。在開放 docker 的節點上，能用 docker 的人等同 root,**也讀得到**，所以要把這個密碼當成節點使用者都可能拿到，不要和其他帳號共用。NAS 的 LDAP 不允許匿名查詢,所以需要這個帳號。
 
 因為密碼會放在每台機器上,腳本會**拒絕**:
 
 - `admin`(不分大小寫)
 - 任何屬於群組的帳號(含主要群組，`Domain Users` 除外);群組查詢失敗也會停止，不會當成沒有群組
 
-這樣就算某台目標機器被拿到 root,外流的密碼也只能讀使用者清單,登不進任何機器。
+這樣密碼就算外流，也只能查 LDAP 目錄，登不進任何節點。NAS 上不要給它共用資料夾或應用程式的權限。
+
+密碼外流或要更換時，在 NAS 的 LDAP 伺服器改 `ldap-reader` 的密碼，再更新所有用到它的地方:
+
+1. 節點：對每台重跑 `install-sssd-ldap.sh`。改完到重跑之間，節點查不到 LDAP,只能用離線快取登入。
+2. Wi-Fi(RADIUS):改 `Container/wifi-radius/secrets/ldap_bind_pw`,再重新啟動 `wifi-radius` 容器(見 [radius/README.md](../radius/README.md))。沒改之前 Wi-Fi 都登不進去。
+3. Zabbix:改 `Container/monitor/zabbix/secrets/ldap_bind_password`,再重跑 `zabbix-setup`(見 [monitor/zabbix/README.md](../monitor/zabbix/README.md))。沒改之前 Zabbix 網頁的 LDAP 帳號登不進去。
 
 ## 執行前必須先做
 
@@ -157,7 +163,7 @@ NAS 上刪掉使用者後,目標機器上還會留著他的家目錄等東西:
 bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 ```
 
-會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取;其他地方屬於他的檔案不動。
+會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取;其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入),那台會列為失敗，連線恢復後再跑一次。
 
 ## 腳本在目標機器上做了什麼
 
@@ -175,10 +181,10 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 |---|---|
 | 憑證不驗證 | NAS 憑證是自簽、沒有 SAN 時 `demand` 會失敗。預設 `allow`:**有加密,但不驗證對方身分**。憑證能驗證時加 `--tls-reqcert demand`(`install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh` 都有) |
 | host key | 第一次連線自動接受(`accept-new`),同網段可接受;之後 key 變了會拒絕 |
-| 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;節點登入馬上用新密碼 |
+| 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到時，離線快取仍認上次在那台登入成功的密碼 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
-| 離線登入 | `cache_credentials = true`,NAS 斷線時曾登入過的人仍可登入;不要的話加 `--no-cache-credentials` |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時曾登入過的人仍可登入，沒有期限:這段時間已刪除的帳號、已改掉的舊密碼也有效。刪帳號後要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者);完全不要離線登入就加 `--no-cache-credentials` |
 
 ---
 

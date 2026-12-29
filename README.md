@@ -3,7 +3,7 @@
 NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian / Ubuntu 節點。
 
 - 腳本都在**你自己的電腦**上執行，透過 SSH 設定目標機器。
-- 密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。
+- 登入用的密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。例外是查詢帳號 `ldap-reader`:它的密碼會存在每台節點的 `/etc/sssd/sssd.conf`。
 - NAS 的設定只能在 NAS 網頁上手動做，所以寫成文件，不寫成腳本。
 
 **一般使用者**(登入節點、從外部連入、資料夾、docker、監控網頁、改密碼)看 [USAGE.md](USAGE.md)。
@@ -39,6 +39,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、從外部連入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
+| [`dhcp/`](dhcp/) | 實驗室 DHCP 改用 NAS 內建 DHCP 伺服器的步驟(導入中) |
 | [`desktop/`](desktop/) | 只給有桌面(gdm3)的 Ubuntu 節點：從來源根治桌面服務每次登入、登出產生的 warning / DENIED / Failed 紀錄 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
@@ -48,8 +49,6 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`dns/`](dns/) | 實驗室的機器名稱解析(NAS 上的 CoreDNS 容器) |
 | [`tools/`](tools/) | 管理電腦上的共用工具：固定版本的映像檔搬到 NAS(離線部署)、部署前檢查 NAS 上的映像檔版本 |
 | [`test/`](test/) | 腳本的自動測試(在 docker 容器裡執行) |
-
-之後會加入 VPN 等其他設定。
 
 ## NAS 上的功能：內建或容器
 
@@ -65,7 +64,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
 | 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |
 | 病毒防護、安全中心 | NAS 內建(QNAP 的 App) | App Center → ClamAV、Security Center;控制台 → 病毒防護 | | [`security/`](security/) |
-| DHCP | NAS 內建(導入中) | 網路與虛擬交換器 → DHCP 伺服器 | | 見 #72 |
+| DHCP | NAS 內建(導入中) | 網路與虛擬交換器 → DHCP 伺服器 | | [`dhcp/`](dhcp/README.md) |
 | 機器名稱解析(DNS) | 自建容器(導入中) | Container Station 應用程式 `dns` | 內建唯一能新增紀錄的 DNS 附在網域控制站裡，和 LDAP 伺服器不能同時開(見 #77) | [`dns/`](dns/) |
 | Wi-Fi 帳號登入(RADIUS) | 自建容器 | Container Station 應用程式 `wifi-radius` | 內建 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳號，不認 LDAP 帳號(實測拒絕，網頁上也沒有 LDAP 選項) | [`radius/`](radius/) |
 | 從外面連回來(Tailscale) | 自建容器 | Container Station 應用程式 `tailscale` | QNAP 內建的 VPN(QVPN)要在路由器開埠,NAS 在 NAT 後面、路由器沒開埠;App Center 的 Tailscale 套件 Tailscale 官方已不再支援 | [`tailscale/`](tailscale/) |

@@ -20,7 +20,7 @@
 每支腳本的細節看 `README.md`,或用 `--help`。
 
 - 腳本都在**你自己的電腦**上執行，透過 SSH 設定目標機器。
-- 密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。
+- 登入用的密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。例外是查詢帳號 `ldap-reader`:它的密碼會存在每台節點的 `/etc/sssd/sssd.conf`。
 - 常用的值(NAS IP、網域、機器等)可以填在每支腳本最上面的「預設值」區塊。優先順序：命令列參數 → 預設值 → 都沒有才問。
 
 ---
@@ -186,7 +186,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
    沒跑這步的話，要等他第一次登入 NAS 網頁後，節點上才會有 `~/nas-home`。
 3. **告訴使用者**:
    - 用 LDAP 帳號和密碼 SSH 登入任何節點。
-   - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完節點上馬上生效。節點上的 `passwd` 不能改。
+   - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 時，離線快取仍認舊密碼。節點上的 `passwd` 不能改。
    - 第一次登入 NAS 網頁會先出現 QNAP 使用條款，同意後才能進入。
    - SSH 公鑰每人自己放到各節點的 `~/.ssh/authorized_keys`。
 
@@ -196,7 +196,10 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 
 ## 3. del_user:刪除使用者
 
-1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 刪除。從這一刻起，節點都不讓他登入。
+1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 刪除。連得到 NAS 的節點，從這一刻起不讓他重新登入。還會留下:
+   - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，目前沒有期限。
+   - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
+   - 所以第 3 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
 2. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
 3. **你的電腦**:清掉節點上留下的家目錄、程式、cron、快取:
@@ -211,18 +214,35 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 
 ## 4. remove:移除節點(或重裝)
 
-用節點的本機管理員登入，依序執行:
+全部在你的電腦執行，用節點的**本機管理員**登入(移除 LDAP 後 LDAP 帳號就登不進去)。沒裝過的略過:
 
 ```sh
-bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>
+bash install-docker-access.sh --remove --host <LOCAL_ADMIN>@<HOST_IP>               # LDAP 帳號的 docker 權限
+bash ../monitor/client/remove-gpu-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>        # GPU exporter(有裝才要)
+bash ../monitor/client/remove-node-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>       # node_exporter 容器
+bash ../syslog/remove-syslog.sh --host <LOCAL_ADMIN>@<HOST_IP>                      # 停止送紀錄到 NAS
+bash ../desktop/remove-desktop-fixes.sh --host <LOCAL_ADMIN>@<HOST_IP>              # 桌面紀錄雜訊修正(有裝才要)
+bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>                           # ~/nas-home、~/nas-lab-share、~/nas-public-share
+bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>                             # LDAP 登入，最後做
 ```
 
-```sh
-bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
-```
+不再使用這台的話，再到其他地方拿掉它:
 
-- NAS 上的資料不會動，節點 `/home` 底下的家目錄也保留。
-- 不再使用這台的話，最後到 NAS 的 NFS 主機存取拿掉這台的 IP。
+- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 拿掉這台的 IP。IP 之後給別的機器用時，不拿掉就等於放行那台。
+- **監控**:從 `nodes.yml` 刪掉這台，再到 Zabbix 網頁刪除主機(見 [monitor/README.md「加減機器」](../monitor/README.md#加減機器))。
+- **DHCP 保留**:刪掉這台的保留 IP(見 [dhcp/README.md](../dhcp/README.md))。
+- **DNS 紀錄**:有替這台建名稱的話一併刪掉。
+
+腳本不會還原的:
+
+| 項目 | 現況 | 要還原的話 |
+|---|---|---|
+| NAS 上的資料、節點 `/home` 底下的家目錄 | 保留 | 自己刪 |
+| 本機帳號的 uid(改到 5000 起)、`/etc/login.defs`、`/etc/adduser.conf` | 保留 | 兩個設定檔有備份 `<檔名>.bak-fix-local-uid`;uid 要自己用 `usermod -u` 改 |
+| 併入 LDAP 的本機帳號 | 已刪除，家目錄的檔案屬於 LDAP 的 uid | 自己重建本機帳號、`chown` 家目錄 |
+| 時區 | 保留 `install-syslog.sh` 設的 | `timedatectl set-timezone` |
+| 套件(sssd、`nfs-common`、`acl`、rsyslog 等) | 保留 | `apt purge` |
+
 - 要重裝：移除後照 [1-B](#1-b-新增節點每台做一次) 再跑一次。
 
 ---
