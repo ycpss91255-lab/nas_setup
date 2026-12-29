@@ -25,6 +25,7 @@ case "$1" in
 esac
 SH
     printf '#!/bin/sh\n' > "$T/bin/sss_cache"
+    cp -a /etc/pam.d/common-account "$T/common-account"
     sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account
     cat > "$T/bin/pam-auth-update" <<'SH'
 #!/bin/sh
@@ -35,7 +36,12 @@ esac
 SH
     chmod +x "$T/bin/"*
 }
-teardown() { rm -rf "$T"; }
+teardown() {
+    [ -f /.dockerenv ] || return 0
+    cp -a "$T/common-account" /etc/pam.d/common-account
+    rm -f /usr/local/sbin/ldap-offline-key-check /usr/share/pam-configs/ldap-offline-key
+    rm -rf "$T"
+}
 
 do_install() {
     echo SECRETPW > "$T/bindpw"

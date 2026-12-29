@@ -2,64 +2,92 @@
 
 CHECK=/usr/local/sbin/ldap-offline-key-check
 PROFILE=/usr/share/pam-configs/ldap-offline-key
+CACHE=/var/lib/sss/db/cache_example.com.ldb
 
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
-    T="$(mktemp -d)"; mkdir "$T/bin"; export T
+    T="$(mktemp -d)"; mkdir "$T/bin" "$T/sys"; export T
     export PATH="$T/bin:$PATH"
-    cp -a /etc/pam.d/common-account "$T/common-account"
+    cp -a /etc/pam.d/common-account "$T/sys/common-account"
     sed -i "/ldap-offline-key-check/d" /etc/pam.d/common-account
-    [ ! -e /etc/sssd/sssd.conf ] || cp -a /etc/sssd/sssd.conf "$T/sssd.conf.orig"
-    mkdir -p /etc/sssd /usr/local/bin
+    [ ! -e /etc/sssd ] || cp -a /etc/sssd "$T/sys/sssd"
+    rm -rf /etc/sssd; mkdir -p /etc/sssd/conf.d
+    [ ! -e "$CACHE" ] || cp -a "$CACHE" "$T/sys/cache"
+    mkdir -p "$(dirname "$CACHE")"; echo x > "$CACHE"
     cat > "$T/bin/pam-auth-update" <<'SH'
 #!/bin/sh
 echo "$*" >> "$T/pam.log"
 case "$*" in
     *--enable*ldap-offline-key*) [ -e "$T/pam-broken" ] || echo "account required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check" >> /etc/pam.d/common-account ;;
-    *--remove*ldap-offline-key*) [ -e "$T/pam-broken" ] || sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account ;;
+    *--remove*ldap-offline-key*)
+        [ -x /usr/local/sbin/ldap-offline-key-check ] && echo check-present >> "$T/pam.log"
+        [ -e "$T/pam-broken" ] || sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account ;;
 esac
 SH
-    chmod +x "$T/bin/pam-auth-update"
-    for c in ldapsearch ldbsearch logger; do
-        printf '#!/bin/sh\necho "$*" >> %s/%s.log\n[ ! -e %s/%s.out ] || cat %s/%s.out\nexit $(cat %s/%s.rc 2>/dev/null || echo 0)\n' \
-            "$T" "$c" "$T" "$c" "$T" "$c" "$T" "$c" > "/usr/local/bin/$c"
-        chmod +x "/usr/local/bin/$c"
-    done
+    cat > "$T/bin/ldapsearch" <<'SH'
+#!/bin/bash
+echo "$*" >> "$T/ldapsearch.log"
+env | grep '^LDAPTLS_' | sort > "$T/ldapsearch.env"
+while [ $# -gt 0 ]; do
+    if [ "$1" = -y ]; then cp "$2" "$T/pw.captured"; stat -c %a "$2" > "$T/pw.mode"; echo "$2" > "$T/pw.path"; fi
+    shift
+done
+exit "$(cat "$T/ldapsearch.rc" 2>/dev/null || echo 0)"
+SH
+    cat > "$T/bin/ldbsearch" <<'SH'
+#!/bin/sh
+echo "$*" >> "$T/ldbsearch.log"
+[ ! -e "$T/ldbsearch.out" ] || cat "$T/ldbsearch.out"
+exit "$(cat "$T/ldbsearch.rc" 2>/dev/null || echo 0)"
+SH
+    printf '#!/bin/sh\necho "$*" >> "$T/logger.log"\n' > "$T/bin/logger"
+    chmod +x "$T/bin/"*
     conf 30
 }
 
 teardown() {
     [ -f /.dockerenv ] || return 0
-    cp -a "$T/common-account" /etc/pam.d/common-account
-    rm -f /usr/local/bin/ldapsearch /usr/local/bin/ldbsearch /usr/local/bin/logger "$CHECK" "$PROFILE"
-    if [ -e "$T/sssd.conf.orig" ]; then cp -a "$T/sssd.conf.orig" /etc/sssd/sssd.conf; else rm -f /etc/sssd/sssd.conf; fi
+    cp -a "$T/sys/common-account" /etc/pam.d/common-account
+    rm -f "$CHECK" "$PROFILE" "$CACHE"
+    rm -rf /etc/sssd
+    [ ! -e "$T/sys/sssd" ] || cp -a "$T/sys/sssd" /etc/sssd
+    [ ! -e "$T/sys/cache" ] || cp -a "$T/sys/cache" "$CACHE"
     rm -rf "$T"
 }
 
 conf() {
+    local days="$1" cache="${2:-true}" extra="${3:-}"
     {
         printf '[sssd]\nservices = nss, pam\ndomains = example.com\n\n[pam]\n'
-        [ "$1" = none ] || printf 'offline_credentials_expiration = %s\n' "$1"
+        [ "$days" = none ] || printf 'offline_credentials_expiration = %s\n' "$days"
         printf 'pam_initgroups_scheme = always\n\n[domain/example.com]\n'
         printf 'ldap_uri = ldaps://192.0.2.10:636\nldap_search_base = dc=example,dc=com\n'
         printf 'ldap_default_bind_dn = uid=ldap-reader,ou=people,dc=example,dc=com\n'
         printf 'ldap_default_authtok_type = password\nldap_default_authtok = SECRET pw=1\nldap_tls_reqcert = allow\n'
+        [ "$cache" = none ] || printf 'cache_credentials = %s\n' "$cache"
+        [ -z "$extra" ] || printf '%s\n' "$extra"
     } > /etc/sssd/sssd.conf
 }
 
-write_check() { bash -c 'source /repo/ldap/install-sssd-ldap.sh; write_key_check'; }
+write_check() {
+    bash -c 'source /repo/ldap/install-sssd-ldap.sh; write_key_check' || return
+    sed -i "s|^PATH=|PATH=$T/bin:|" "$CHECK"
+}
 offline() { echo 255 > "$T/ldapsearch.rc"; }
 last_online() { printf 'dn: name=alice@example.com,cn=users,cn=example.com,cn=sysdb\nlastOnlineAuth: %s\n' "$(( $(date +%s) - $1 ))" > "$T/ldbsearch.out"; }
 key_login() { PAM_SERVICE="${2:-sshd}" PAM_USER="${1:-alice}" PAM_TYPE=account "$CHECK"; }
+D=86400
 
-@test "安裝時寫入檢查程式並加進 PAM account,本機帳號跳過" {
+@test "安裝時寫入檢查程式並加進 PAM account,本機帳號與非 sshd 都在 PAM 層跳過" {
     run write_check
     echo "$output"
     [ "$status" -eq 0 ]
     [ -x "$CHECK" ]
-    grep -q 'pam_localuser.so' "$PROFILE"
-    grep -q "pam_exec.so quiet $CHECK" "$PROFILE"
+    [ "$(stat -c %a "$PROFILE")" = 644 ]
     grep -q 'Account-Type: Additional' "$PROFILE"
+    [ "$(grep -A3 '^Account:' "$PROFILE" | sed -n 2p | tr -s '\t ' ' ')" = " [success=2 default=ignore] pam_localuser.so" ]
+    [ "$(grep -A3 '^Account:' "$PROFILE" | sed -n 3p | tr -s '\t ' ' ')" = " [success=1 default=ignore] pam_succeed_if.so quiet service != sshd" ]
+    [ "$(grep -A3 '^Account:' "$PROFILE" | sed -n 4p | tr -s '\t ' ' ')" = " required pam_exec.so quiet $CHECK" ]
     grep -q "$CHECK" /etc/pam.d/common-account
 }
 
@@ -69,22 +97,43 @@ key_login() { PAM_SERVICE="${2:-sshd}" PAM_USER="${1:-alice}" PAM_TYPE=account "
     [ "$status" -ne 0 ]
 }
 
-@test "連得到 NAS 時不檢查期限" {
+@test "連得到 NAS 時不檢查期限，用 sssd.conf 的查詢帳號，密碼只放在權限 600 的暫存檔、用完就刪" {
     write_check
-    last_online $((400 * 86400))
+    last_online $((400 * D))
     run key_login
     [ "$status" -eq 0 ]
     grep -q -- '-H ldaps://192.0.2.10:636' "$T/ldapsearch.log"
     grep -q -- '-D uid=ldap-reader,ou=people,dc=example,dc=com' "$T/ldapsearch.log"
     [ -z "$(grep 'SECRET' "$T/ldapsearch.log")" ]
+    [ "$(cat "$T/pw.captured")" = "SECRET pw=1" ]
+    [ "$(cat "$T/pw.mode")" = 600 ]
+    [ ! -e "$(cat "$T/pw.path")" ]
+}
+
+@test "TLS 設定照 sssd.conf;沒設 CA 時不蓋掉系統預設" {
+    write_check
+    run key_login
+    [ "$(cat "$T/ldapsearch.env")" = "LDAPTLS_REQCERT=allow" ]
+    conf 30 true $'ldap_tls_cacert = /etc/ssl/lab-ca.pem'
+    sed -i 's/^ldap_tls_reqcert = allow$/ldap_tls_reqcert = demand/' /etc/sssd/sssd.conf
+    run key_login
+    [ "$(cat "$T/ldapsearch.env")" = $'LDAPTLS_CACERT=/etc/ssl/lab-ca.pem\nLDAPTLS_REQCERT=demand' ]
+}
+
+@test "ldap:// 加 ldap_id_use_start_tls 時用 StartTLS" {
+    conf 30 true 'ldap_id_use_start_tls = true'
+    sed -i 's|^ldap_uri = .*|ldap_uri = ldap://192.0.2.10|' /etc/sssd/sssd.conf
+    write_check
+    run key_login
+    grep -q -- '-ZZ' "$T/ldapsearch.log"
 }
 
 @test "連不到 NAS 時，和密碼同一條規則：上次線上登入後 30 天內可以，超過就拒絕" {
     write_check; offline
-    last_online $((30 * 86400 - 600))
+    last_online $((30 * D - 5))
     run key_login
     [ "$status" -eq 0 ]
-    last_online $((30 * 86400 + 600))
+    last_online $((30 * D + 2))
     run key_login
     [ "$status" -ne 0 ]
     grep -q 'alice' "$T/logger.log"
@@ -92,19 +141,65 @@ key_login() { PAM_SERVICE="${2:-sshd}" PAM_USER="${1:-alice}" PAM_TYPE=account "
 
 @test "期限天數讀 sssd.conf 的 offline_credentials_expiration" {
     write_check; offline; conf 7
-    last_online $((6 * 86400))
+    last_online $((6 * D))
     run key_login
     [ "$status" -eq 0 ]
-    last_online $((8 * 86400))
+    last_online $((8 * D))
     run key_login
     [ "$status" -ne 0 ]
 }
 
-@test "sssd.conf 沒設期限時和密碼一樣沒有期限" {
-    write_check; offline; conf none
-    last_online $((400 * 86400))
+@test "/etc/sssd/conf.d 的設定蓋過 sssd.conf,和 sssd 一樣" {
+    write_check; offline
+    printf '[pam]\noffline_credentials_expiration = 7\n' > /etc/sssd/conf.d/50-short.conf
+    last_online $((8 * D))
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "天數有前導零時照十進位算" {
+    write_check; offline; conf 010
+    last_online $((9 * D))
     run key_login
     [ "$status" -eq 0 ]
+    last_online $((11 * D))
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "天數格式不對時拒絕" {
+    write_check; offline; conf '30 # days'
+    last_online 60
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "區段標題後面有註解也讀得到" {
+    write_check; offline; conf 7
+    sed -i 's/^\[pam\]$/[pam] # login/' /etc/sssd/sssd.conf
+    last_online $((8 * D))
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "沒設期限時和密碼一樣不過期，但仍要有線上密碼登入紀錄" {
+    write_check; offline; conf none
+    last_online $((400 * D))
+    run key_login
+    [ "$status" -eq 0 ]
+    printf 'dn: name=alice@example.com,cn=users,cn=example.com,cn=sysdb\n' > "$T/ldbsearch.out"
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "關閉密碼快取時，和密碼一樣連不到 NAS 就不能登入" {
+    write_check; offline; conf 30 false
+    last_online 60
+    run key_login
+    [ "$status" -ne 0 ]
+    conf 30 none
+    run key_login
+    [ "$status" -ne 0 ]
 }
 
 @test "連不到 NAS、快取裡沒有線上登入紀錄時拒絕" {
@@ -116,14 +211,31 @@ key_login() { PAM_SERVICE="${2:-sshd}" PAM_USER="${1:-alice}" PAM_TYPE=account "
 
 @test "連不到 NAS、讀不到快取時拒絕" {
     write_check; offline
+    last_online 60
     echo 1 > "$T/ldbsearch.rc"
     run key_login
     [ "$status" -ne 0 ]
 }
 
-@test "只檢查 sshd" {
+@test "連不到 NAS、快取檔不存在時拒絕，不去建立它" {
     write_check; offline
-    last_online $((400 * 86400))
+    last_online 60
+    rm -f "$CACHE"
+    run key_login
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/ldbsearch.log" ]
+}
+
+@test "讀不到 sssd.conf 時拒絕" {
+    write_check; offline
+    rm -f /etc/sssd/sssd.conf
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "直接被其他服務呼叫時不檢查" {
+    write_check; offline
+    last_online $((400 * D))
     run key_login alice sudo
     [ "$status" -eq 0 ]
     run key_login alice sshd
@@ -135,9 +247,17 @@ key_login() { PAM_SERVICE="${2:-sshd}" PAM_USER="${1:-alice}" PAM_TYPE=account "
     last_online 60
     run key_login
     [ "$status" -eq 0 ]
-    grep -q 'cache_example.com.ldb' "$T/ldbsearch.log"
+    grep -q "$CACHE" "$T/ldbsearch.log"
     grep -q '(name=alice@example.com)' "$T/ldbsearch.log"
     grep -q 'lastOnlineAuth' "$T/ldbsearch.log"
+}
+
+@test "網域不分大小寫時用小寫名稱查快取" {
+    conf 30 true 'case_sensitive = false'
+    write_check; offline
+    last_online 60
+    run key_login Alice
+    grep -q '(name=alice@example.com)' "$T/ldbsearch.log"
 }
 
 @test "使用者名稱不正確時拒絕" {
@@ -157,6 +277,7 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
     [ ! -e "$PROFILE" ]
     [ -z "$(grep ldap-offline-key-check /etc/pam.d/common-account)" ]
     grep -q -- '--remove ldap-offline-key' "$T/pam.log"
+    grep -qx check-present "$T/pam.log"
 }
 
 @test "PAM 設定停用失敗時停止，檢查程式留著" {
@@ -167,8 +288,28 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
     [ -x "$CHECK" ]
 }
 
+@test "檔案都不見了但 PAM 還留著設定時，移除仍會停用它" {
+    write_check
+    rm -f "$CHECK" "$PROFILE"
+    run remove_check
+    [ "$status" -eq 0 ]
+    [ -z "$(grep ldap-offline-key-check /etc/pam.d/common-account)" ]
+}
+
 @test "沒裝過時移除不做事" {
     run remove_check
     [ "$status" -eq 0 ]
     [ ! -e "$T/pam.log" ]
+}
+
+@test "移除整套設定時，公鑰期限停用失敗就在停掉 sssd 之前停止" {
+    write_check
+    sed -i '1i # Managed by install-sssd-ldap.sh (test).' /etc/sssd/sssd.conf
+    printf '#!/bin/sh\necho "$*" >> "$T/systemctl.log"\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
+    : > "$T/pam-broken"
+    run bash /repo/ldap/remove-sssd-ldap.sh here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -z "$(grep disable "$T/systemctl.log" 2>/dev/null)" ]
+    [ -e /etc/sssd/sssd.conf ]
 }
