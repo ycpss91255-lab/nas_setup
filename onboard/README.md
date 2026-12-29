@@ -137,6 +137,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 - 跑完 onboard 到跑 `here` 之前，一般使用者可以登入，也可以用 SSH 轉送。要避免這段空窗，先用只有管理者的 `CLASS_jump_ALLOW` 跑 onboard,跑完 `here` 和 `confirm` 再加回一般使用者，重跑 `--from ldap --until ldap`。
 - 已經跑過 `here` 的跳板機，重跑 onboard 時加 `--skip admin`。`admin` 步驟會把 `here` 寫的 sshd 設定換回 onboard 的版本並重新載入 sshd,轉送馬上重新打開，接著因為「其他帳號的 sshd 設定改變了」停下，後面的步驟都不會做。真的要重跑 `admin`(例如裝好 docker 後補 docker 群組、補公鑰)時，它會做完帳號的變更後才因為上面的原因停下，這時立刻再跑一次 `here` 和 `confirm`,然後加 `--skip admin` 重跑 onboard 做完後面的步驟(不要照錯誤訊息用 `--from admin`)。
 - 管理帳號改名不是用 `admin` 步驟，而是 `admin-rename.sh`(見下方「管理帳號的維護」)。它會換掉 sshd 設定檔，所以改名後要先把 `split-routing.conf` 的 `ADMIN_USER` 改成新名稱，再跑 `here` 和 `confirm`。
+- 轉送曾被打開過(空窗期或上面重跑 `admin` 的情況),跑完 `here` 和 `confirm` 後還要關掉這段時間建立的 SSH 連線(含 ControlMaster):reload sshd 不會切斷已經建立的連線，下面的 `sshd -T` 也看不到它們。可以用 `who`、`sudo ss -tnp state established '( sport = :22 )'` 找出連線，用 `sudo loginctl terminate-user <帳號>` 或結束該連線的 `sshd` 行程。
 - 確認方式：在跳板機執行 `sudo sshd -T -C user=<一般使用者>,addr=<實驗室 IP>,host=x,laddr=<跳板機位址>,lport=22`,`allowtcpforwarding`、`allowstreamlocalforwarding`、`permittunnel`、`x11forwarding`、`allowagentforwarding` 都要是 `no`。
 
 `onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
