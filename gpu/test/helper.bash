@@ -8,7 +8,7 @@ common_setup() {
     export T R PATH="$T/bin:$PATH" RG_ROOT="$R"
     printf 'disable-require = false\n[nvidia-container-cli]\n#no-cgroups = false\nldconfig = "@/sbin/ldconfig"\n' > "$R/etc/nvidia-container-runtime/config.toml"
     printf '{"runtimes":{"nvidia":{"args":[],"path":"nvidia-container-runtime"}}}\n' > "$R/etc/docker/daemon.json"
-    stub systemctl 'case "$*" in is-enabled*) exit 1 ;; esac'
+    stub systemctl 'case "$*" in is-enabled*) exit 1 ;; "start nvidia-cdi-refresh.service") echo nvidia.com/gpu=all > "'"$T"'/cdi-list" ;; esac'
     stub udevadm
     stub systemd-tmpfiles
     stub runuser 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"'

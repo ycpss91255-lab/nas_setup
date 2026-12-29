@@ -175,7 +175,8 @@ teardown() { common_teardown; }
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
     calls | grep -q '^udevadm trigger'
-    refute_calls '^udevadm trigger( --action| --name| --subsystem)'
+    [ -z "$(calls | grep '^udevadm trigger' | grep -v -- ' --settle ')" ]
+    refute_calls 'name-match'
     refute_calls '^udevadm settle'
 }
 
@@ -213,7 +214,7 @@ teardown() { common_teardown; }
 
 @test "沒有 spec 但 refresh 原本就開著時，不記成 here 開的(remove 不會關掉它)" {
     x86_gpu; with_refresh_unit
-    stub systemctl 'case "$*" in "is-enabled nvidia-cdi-refresh.path") echo enabled ;; is-enabled*) exit 1 ;; esac'
+    stub systemctl 'case "$*" in is-enabled*) echo enabled ;; "start nvidia-cdi-refresh.service") echo nvidia.com/gpu=all > "'"$T"'/cdi-list" ;; esac'
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
     refute_calls '^systemctl enable'
@@ -227,7 +228,7 @@ teardown() { common_teardown; }
 
 @test "refresh 只是 enabled-runtime 時當成沒開，永久啟用並記錄" {
     x86_gpu; with_refresh_unit
-    stub systemctl 'case "$*" in "is-enabled nvidia-cdi-refresh.path") echo enabled-runtime ;; esac'
+    stub systemctl 'case "$*" in "is-enabled nvidia-cdi-refresh.path") echo enabled-runtime ;; "start nvidia-cdi-refresh.service") echo nvidia.com/gpu=all > "'"$T"'/cdi-list" ;; esac'
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
     calls | grep -qx 'systemctl enable nvidia-cdi-refresh.path'
@@ -236,7 +237,7 @@ teardown() { common_teardown; }
 
 @test "enable 成功但產生 spec 失敗時也記下 refresh,重跑成功後 remove 會關掉它" {
     x86_gpu; with_refresh_unit
-    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled" ] && echo enabled; exit 0 ;; "enable nvidia-cdi-refresh.path") : > "'"$T"'/enabled" ;; "start nvidia-cdi-refresh.service") [ -e "'"$T"'/svc-ok" ] || exit 1 ;; esac'
+    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled-${!#}" ] && echo enabled; exit 0 ;; enable*) : > "'"$T"'/enabled-${!#}" ;; "start nvidia-cdi-refresh.service") [ -e "'"$T"'/svc-ok" ] || exit 1; echo nvidia.com/gpu=all > "'"$T"'/cdi-list" ;; esac'
     run "$SCRIPT" here
     [ "$status" -ne 0 ]
     : > "$T/svc-ok"
@@ -321,7 +322,7 @@ teardown() { common_teardown; }
 
 @test "refresh enable 成功但 start 失敗時也已記錄,remove 會關掉它" {
     x86_gpu; with_refresh_unit
-    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled" ] && echo enabled; exit 0 ;; "enable nvidia-cdi-refresh.path") : > "'"$T"'/enabled" ;; "start nvidia-cdi-refresh.path") exit 1 ;; esac'
+    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled-${!#}" ] && echo enabled; exit 0 ;; enable*) : > "'"$T"'/enabled-${!#}" ;; "start nvidia-cdi-refresh.path") exit 1 ;; esac'
     run "$SCRIPT" here
     [ "$status" -ne 0 ]
     grep -qx refresh "$R/var/lib/rootless-gpu/state"
@@ -329,4 +330,33 @@ teardown() { common_teardown; }
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
     calls | grep -qx 'systemctl disable --now nvidia-cdi-refresh.path'
+}
+
+@test "refresh 的 .service 也要 enable(開機才會重新產生 /run/cdi 的 spec),remove 時一併 disable" {
+    x86_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'systemctl enable nvidia-cdi-refresh.service'
+    grep -qx refresh-service "$R/var/lib/rootless-gpu/state"
+    : > "$T/log/calls"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'systemctl disable nvidia-cdi-refresh.service'
+}
+
+@test "refresh 跑完還是沒有 spec 時報錯(service 的 Condition 不成立會靜默跳過)" {
+    x86_gpu; with_refresh_unit
+    stub systemctl 'case "$*" in is-enabled*) exit 1 ;; esac'
+    run "$SCRIPT" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"沒有產生"* ]]
+}
+
+@test "Jetson:nvmap 用 sysname 比對 trigger(節點不存在時不會讓 remove 中斷)" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -cx 'udevadm trigger --settle --action=change --sysname-match=nvmap')" -eq 2 ]
 }
