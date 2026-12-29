@@ -219,13 +219,13 @@ bash ../monitor/client/remove-gpu-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>    
 bash ../monitor/client/remove-node-exporter.sh --host <LOCAL_ADMIN>@<HOST_IP>       # node_exporter 容器
 bash ../syslog/remove-syslog.sh --host <LOCAL_ADMIN>@<HOST_IP>                      # 停止送紀錄到 NAS
 bash ../desktop/remove-desktop-fixes.sh --host <LOCAL_ADMIN>@<HOST_IP>              # 桌面紀錄雜訊修正(有裝才要)
-bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>                           # ~/nas-home、~/nas-share
+bash remove-nas-folders.sh --host <LOCAL_ADMIN>@<HOST_IP>                           # ~/nas-home、~/nas-lab-share、~/nas-public-share
 bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>                             # LDAP 登入，最後做
 ```
 
 不再使用這台的話，再到其他地方拿掉它:
 
-- **NAS 的 NFS 主機存取**:`homes`、`share` 拿掉這台的 IP。IP 之後給別的機器用時，不拿掉就等於放行那台。
+- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 拿掉這台的 IP。IP 之後給別的機器用時，不拿掉就等於放行那台。
 - **監控**:從 `nodes.yml` 刪掉這台，再到 Zabbix 網頁刪除主機(見 [monitor/README.md「加減機器」](../monitor/README.md#加減機器))。
 - **DHCP 保留**:刪掉這台的保留 IP(見 [dhcp/README.md](../dhcp/README.md))。
 - **DNS 紀錄**:有替這台建名稱的話一併刪掉。
