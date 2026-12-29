@@ -48,7 +48,12 @@ else
     done
 fi
 
-docker run --rm --network none -u "$(id -u):$(id -g)" -v "$OUT:/out" --entrypoint sh \
+if docker info -f '{{.SecurityOptions}}' 2>/dev/null | grep -q 'name=rootless'; then
+    RUN_AS=0:0
+else
+    RUN_AS="$(id -u):$(id -g)"
+fi
+docker run --rm --network none -u "$RUN_AS" -v "$OUT:/out" --entrypoint sh \
     -e NAME="$NAME" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
     "$IMAGE" -c '
 set -eu

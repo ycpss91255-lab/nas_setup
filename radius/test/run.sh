@@ -37,7 +37,8 @@ if ! docker image inspect "$LOCK_IMAGE" >/dev/null 2>&1; then
     docker tag "${LOCK_IMAGE%:*}@$LOCK_DIGEST" "$LOCK_IMAGE"
     PULLED=1
 fi
-check "本機的 FreeRADIUS 映像檔和 images.lock 一致" "$LOCK_ID" "$(docker image inspect -f '{{.Id}}' "$LOCK_IMAGE")"
+source ./lock-id.sh
+check "本機的 FreeRADIUS 映像檔和 images.lock 一致" "$(lock_expected_id "$LOCK_DIGEST" "$LOCK_ID")" "$(docker image inspect -f '{{.Id}}' "$LOCK_IMAGE")"
 mkdir -p "$WORK/client" "$WORK/other"
 cp -r ../conf "$WORK/conf"
 bash ../make-certs.sh --out "$WORK/certs" >/dev/null
