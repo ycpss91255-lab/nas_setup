@@ -218,20 +218,32 @@ wants_folders() {
     [ "$personal" != none ] || [ "$shared" != none ]
 }
 
+folder_shares() {
+    local personal shared p q out=()
+    personal="$(cls PERSONAL "$(cfg PERSONAL homes:nas-home)")"
+    shared="$(cls SHARED "$(cfg SHARED lab-share:nas-lab-share,public-share:nas-public-share)")"
+    for p in "$personal" "$shared"; do
+        [ "$p" != none ] || continue
+        IFS=',' read -ra _fs <<< "$p"
+        for q in "${_fs[@]}"; do [ -z "$q" ] || out+=("${q%%:*}"); done
+    done
+    (IFS=,; printf '%s' "${out[*]}")
+}
+
 nfs_allow() {
     local admin cmd
     wants_folders || return 0
     admin="$(cfg NAS_NFS_ADMIN)"
-    cmd=(ldap/nas-nfs-access.sh add --nas "$(cfg NAS)" --ip "${TARGET_IP:-<目標 IP>}")
+    cmd=(ldap/nas-nfs-access.sh add --nas "$(cfg NAS)" --ip "${TARGET_IP:-<目標 IP>}" --share "$(folder_shares)")
     if [ -z "$admin" ]; then
         log "設定檔沒有 NAS_NFS_ADMIN,NAS 的 NFS 允許名單沒有自動處理;還沒加的話先執行:bash ${cmd[*]} --user <NAS 管理員>"
         return 0
     fi
-    ip_in_subnet "$TARGET_IP" "$(cfg SUBNET)" || die "目標機器的 IP ${TARGET_IP:-<讀不到>} 不在 SUBNET $(cfg SUBNET),不加進 NAS 的 NFS 允許名單"
+    ip_in_subnet "$TARGET_IP" "$(cfg SUBNET)" || die "這次 SSH 連到的目標 IP ${TARGET_IP:-<讀不到>} 不在 SUBNET $(cfg SUBNET)(例如走 tailscale 或 IPv6),不加進 NAS 的 NFS 允許名單。請從實驗室網段用 IPv4 連線,或先手動執行:bash ${cmd[*]} --user ${admin}"
     cmd+=(--user "$admin" --yes)
     [ -z "$NAS_PW_FILE" ] || cmd+=(--password-file "$NAS_PW_FILE")
     log "把 ${TARGET_IP} 加進 NAS 的 NFS 允許名單(${cmd[0]})"
-    bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功,目標機器還沒有改動。修好後重跑"
+    bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息),目標機器還沒有改動。修好後重跑"
 }
 
 plan_steps() {

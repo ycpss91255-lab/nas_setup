@@ -25,6 +25,8 @@ add:新的一筆照名單第一筆的選項(rw、root_squash 等);已經在名�
 remove:拿掉那一筆,其他主機的選項不變;不在名單裡就不改;名單會變空時停止。
 改之前每個資料夾的設定都存成 <時間>-<資料夾>.pre.xml(600),改完讀回來比對。
 任何資料夾沒開 NFS、讀不到或欄位筆數不一致時,全部都不改。
+套用時有一個資料夾沒改成功就停,印出已經改好的資料夾(那些不會自動改回)。
+remove 的 IP 落在名單某個網段裡時停止,全部都不改。
 TXT
     exit "${1:-1}"
 }
@@ -144,6 +146,21 @@ parse_share() {
 
 has_ip() { [[ ",${V[$1.allowIp]}," == *",$2,"* ]]; }
 
+ip_int() { local IFS=. a b c d; read -r a b c d <<< "$1"; echo $(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d )); }
+
+covering_net() {
+    local e a bits net mask
+    IFS=',' read -ra a <<< "${V[$1.allowIp]}"
+    for e in "${a[@]}"; do
+        [[ "$e" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})/([0-9]{1,2})$ ]] || continue
+        net="${BASH_REMATCH[1]}"; bits="${BASH_REMATCH[3]}"
+        [ "$bits" -le 32 ] || continue
+        mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
+        if [ $(( $(ip_int "$2") & mask )) -eq $(( $(ip_int "$net") & mask )) ]; then printf '%s' "$e"; return 0; fi
+    done
+    return 1
+}
+
 new_lists() {
     local s="$1" k i idx=-1 a out
     declare -gA NEW=()
@@ -185,13 +202,15 @@ if [ "$ACTION" = list ]; then
     exit 0
 fi
 
-todo=()
+todo=(); covered=()
 for s in "${SHARE_LIST[@]}"; do
     if [ "$ACTION" = add ] && has_ip "$s" "$IP"; then log "${s}:已經有 ${IP},不改"; continue; fi
-    if [ "$ACTION" = remove ] && ! has_ip "$s" "$IP"; then log "${s}:沒有 ${IP},不改"; continue; fi
+    if [ "$ACTION" = remove ] && net="$(covering_net "$s" "$IP")"; then covered+=("${s}(${net})"); fi
+    if [ "$ACTION" = remove ] && ! has_ip "$s" "$IP"; then log "${s}:沒有 ${IP} 這一筆,不改"; continue; fi
     [ "$ACTION" != remove ] || [ "$(count "${V[$s.allowIp]}")" -gt 1 ] || die "${s} 拿掉 ${IP} 後名單會變空,全部都不改"
     todo+=("$s")
 done
+[ ${#covered[@]} -eq 0 ] || die "${IP} 還在這些資料夾名單的網段裡,拿掉單一筆也還能存取:${covered[*]}。要先在網頁上拆開網段,全部都不改"
 [ ${#todo[@]} -gt 0 ] || { log "不用改"; exit 0; }
 
 for s in "${todo[@]}"; do
@@ -212,14 +231,15 @@ for s in "${todo[@]}"; do
 done
 log "改之前的設定:${BACKUP_DIR}/${ts}-*.pre.xml"
 
-bad=0
+done_list=()
 for s in "${todo[@]}"; do
     new_lists "$s"
     want="${NEW[allowIp]}"
     resp="$(set_share "$s")"
-    [ "$(xml_field "$resp" Result)" = 0 ] || { echo "錯誤:${s} 套用失敗" >&2; bad=1; continue; }
     x="$(get_share "$s")"
     got="$(xml_field "$x" allowIp)"
-    if [ "$got" = "$want" ]; then log "${s}:完成"; else echo "錯誤:${s} 讀回來的名單是 ${got:-<空白>},應該是 ${want}" >&2; bad=1; fi
+    if [ "$(xml_field "$resp" Result)" != 0 ] || [ "$got" != "$want" ]; then
+        die "${s} 沒有改成功(讀回 ${got:-<空白>},應該是 ${want}),後面的資料夾不改。已經改好的:${done_list[*]:-<無>};改之前的設定在 ${BACKUP_DIR}/${ts}-*.pre.xml"
+    fi
+    log "${s}:完成"; done_list+=("$s")
 done
-[ "$bad" -eq 0 ] || die "有資料夾沒有改成功,改之前的設定在 ${BACKUP_DIR}/${ts}-*.pre.xml"
