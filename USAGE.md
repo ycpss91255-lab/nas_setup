@@ -143,6 +143,7 @@ docker run --rm --mount type=bind,src="$HOME/nas-home/",dst=/data ubuntu:24.04 l
   - IDE 的設定欄位：把 `$(id -u)` 換成 `id -u` 印出的數字。
   - `docker` 指令本身不用設。
 - `id` 看不到 `docker` 群組是正常的。
+- 系統的 docker(`/run/docker.sock`)只給管理帳號與系統服務，一般帳號連不上。
 
 ## GPU
 

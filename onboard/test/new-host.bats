@@ -331,13 +331,71 @@ L
     [ ! -s "$T/log/steps" ]
 }
 
-@test "new-host:onboard 在 monitor 前檢查 docker,沒有就結束碼 3 並說明 --from monitor" {
+@test "new-host:onboard 在 rootless 前檢查 docker,沒有就結束碼 3 並說明 --from rootless" {
+    echo "box-01 3" > "$T/onboard-rc"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep -q -- '--stop-without-docker' "$T/log/steps"
+    [[ "$output" == *"--from rootless"* ]]
+}
+
+@test "new-host:類別跳過 rootless 時,收到結束碼 3 就提示 --from monitor" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/CLASS_gpu_SKIP=docker,rootless/' "$T/onboard.conf"
     echo "box-01 3" > "$T/onboard-rc"
     run nh --class gpu --yes box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 3 ]
     grep -q -- '--stop-without-docker' "$T/log/steps"
     [[ "$output" == *"--from monitor"* ]]
+}
+
+@test "new-host:類別 ROOTLESS=no 時,結束碼 3 提示 --from monitor,不提示 --from rootless" {
+    echo "CLASS_gpu_ROOTLESS=no" >> "$T/onboard.conf"
+    echo "box-01 3" > "$T/onboard-rc"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"--from monitor"* ]]
+    ! grep -q -- '--from rootless' <<< "$output" || false
+}
+
+@test "new-host:類別 ROOTLESS=no 而且跳過 monitor 時,不帶 --stop-without-docker" {
+    echo "CLASS_gpu_ROOTLESS=no" >> "$T/onboard.conf"
+    sed -i 's/^CLASS_gpu_SKIP=docker$/CLASS_gpu_SKIP=docker,monitor/' "$T/onboard.conf"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^onboard ' "$T/log/steps"
+    ! grep -q -- '--stop-without-docker' "$T/log/steps" || false
+}
+
+@test "new-host:類別跳過 rootless 和 monitor 時,不帶 --stop-without-docker" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/CLASS_gpu_SKIP=docker,rootless,monitor/' "$T/onboard.conf"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^onboard ' "$T/log/steps"
+    ! grep -q -- '--stop-without-docker' "$T/log/steps" || false
+}
+
+@test "new-host:類別跳過 monitor 但沒跳過 rootless 時,仍帶 --stop-without-docker,結束碼 3 提示 --from rootless" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/CLASS_gpu_SKIP=docker,monitor/' "$T/onboard.conf"
+    echo "box-01 3" > "$T/onboard-rc"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep -q -- '--stop-without-docker' "$T/log/steps"
+    [[ "$output" == *"--from rootless"* ]]
+}
+
+@test "new-host:--from syslog 續跑時 rootless 不在範圍內,結束碼 3 提示 --from monitor" {
+    echo "box-01 3" > "$T/onboard-rc"
+    run two --from syslog
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"--from monitor"* ]]
+    ! grep -q -- '--from rootless' <<< "$output" || false
 }
 
 @test "new-host:--dry-run 不改東西、不登入 NAS、不登入主機" {
@@ -407,11 +465,27 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders docker syslog monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
+    grep -qx 'rootless yes' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
     grep -q '^steps .* ldap uid homes folders' <<< "$output"
+}
+
+@test "onboard info:CLASS_<類別>_ROOTLESS=no 時顯示 rootless no" {
+    echo "CLASS_gpu_ROOTLESS=no" >> "$T/onboard.conf"
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'rootless no' <<< "$output"
+}
+
+@test "onboard info:沒設 DOCKER 的類別顯示 docker remove" {
+    run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class bare
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'docker remove' <<< "$output"
 }

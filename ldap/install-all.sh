@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 新節點一次設定完:LDAP 登入 -> 本機帳號改號 -> NAS 資料夾(~/nas-home、~/nas-lab-share、~/nas-public-share)
-# -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)-> LDAP 帳號直接用 docker。
+# -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)-> 拿掉 LDAP 帳號的 rootful docker 權限。
 # 依序執行下面六支腳本,參數由這裡轉過去:
 #   1. install-sssd-ldap.sh           用本機管理員登入(這時還沒有 LDAP)
 #   2. fix-local-uid.sh               用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號自己改自己)
@@ -8,7 +8,7 @@
 #   4. ../syslog/install-syslog.sh    用同一個 LDAP 帳號登入(--no-syslog 跳過)
 #   5. ../monitor/client/install-node-exporter.sh  用同一個 LDAP 帳號登入(--no-monitor 跳過;機器要已有 docker)
 #   6. install-docker-access.sh       用同一個 LDAP 帳號登入(--no-docker-access 跳過;機器要已有 docker)
-#                                     所有 LDAP 帳號(Domain Users)能直接用 docker,等同這台的 root 權限
+#                                     預設 remove:拿掉 LDAP 群組在 rootful docker socket 的 ACL(#64)
 # 密碼在一開始一次問完(查詢帳號、每台的本機管理員、LDAP 帳號),放在只有你能讀
 # 的暫存資料夾給各腳本使用,結束時(含中途失敗)刪除;不寫進命令列、不留在電腦上。
 # 任何一步有機器失敗或被跳過就停止,不做後面的步驟;修好後用 --from N 重跑那一步。
@@ -74,7 +74,7 @@ CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,�
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
 CFG_TIMEZONE="Asia/Taipei"    # --timezone,第 4 步設定的時區;none = 不改
 CFG_MONITOR=1                 # 1 = 做第 5 步(資源監控);0 = 不做(同 --no-monitor)
-CFG_DOCKER_ACCESS=1           # 1 = 做第 6 步(LDAP 帳號直接用 docker);0 = 不做(同 --no-docker-access)
+CFG_DOCKER_ACCESS=remove      # remove = 第 6 步拿掉 LDAP 群組的 rootful ACL(預設,#64);1 = 舊做法,LDAP 帳號直接用 rootful docker;0 = 不做
 CFG_YES=0                     # 1 = 所有確認自動回答 y(同 -y)
 # =========================================================================
 
@@ -189,12 +189,13 @@ fi
 if [ "$MONITOR" = "1" ]; then
     [ -n "$MONITOR_SH" ] && [ -f "$MONITOR_SH" ] || die "找不到 ../monitor/client/install-node-exporter.sh(不需要監控就加 --no-monitor)"
 fi
-if [ "$DOCKER_ACCESS" = "1" ]; then
+case "$DOCKER_ACCESS" in 0|1|remove) ;; *) die "CFG_DOCKER_ACCESS 只能是 remove、1、0" ;; esac
+if [ "$DOCKER_ACCESS" != "0" ]; then
     [ -f "$DIR/install-docker-access.sh" ] || die "同目錄找不到 install-docker-access.sh(不需要就加 --no-docker-access)"
 fi
 [ "$FROM" -ne 4 ] || [ "$SYSLOG" = "1" ] || die "--from 4 是 syslog,但加了 --no-syslog"
 [ "$FROM" -ne 5 ] || [ "$MONITOR" = "1" ] || die "--from 5 是資源監控,但加了 --no-monitor"
-[ "$FROM" -ne 6 ] || [ "$DOCKER_ACCESS" = "1" ] || die "--from 6 是 LDAP 帳號直接用 docker,但加了 --no-docker-access"
+[ "$FROM" -ne 6 ] || [ "$DOCKER_ACCESS" != "0" ] || die "--from 6 是 docker 權限,但加了 --no-docker-access"
 
 stop_at() { die "第 $1 步有機器失敗或被跳過${2:-},停止,後面的步驟沒有執行。修好後用 --from $1 重跑;暫時不處理的機器就從 --host 拿掉"; }
 ask() { local v; [ "$PW_STDIN" != "1" ] || die "--password-stdin 時 $2 要用參數給"; read -rp "$1" v; [ -n "$v" ] || die "$2 不能空白"; printf '%s' "$v"; }
@@ -234,7 +235,7 @@ cat <<EOF
  第 3 步      :install-nas-folders.sh   用 ${LDAP_ADMIN} 登入$([ "$FROM" -gt 3 ] && echo "(跳過)")
  第 4 步      :install-syslog.sh        $([ "$SYSLOG" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,時區 ${TZONE}" || echo "(不做)")$([ "$SYSLOG" = "1" ] && [ "$FROM" -gt 4 ] && echo "(跳過)")
  第 5 步      :install-node-exporter.sh $([ "$MONITOR" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,docker 容器 nas-node-exporter" || echo "(不做)")$([ "$MONITOR" = "1" ] && [ "$FROM" -gt 5 ] && echo "(跳過)")
- 第 6 步      :install-docker-access.sh $([ "$DOCKER_ACCESS" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,所有 LDAP 帳號(Domain Users)直接用 docker,等同 root 權限" || echo "(不做)")
+ 第 6 步      :install-docker-access.sh $(case "$DOCKER_ACCESS" in 1) echo "用 ${LDAP_ADMIN} 登入,所有 LDAP 帳號(Domain Users)直接用 docker,等同 root 權限" ;; remove) echo "用 ${LDAP_ADMIN} 登入,拿掉 LDAP 群組的 rootful docker ACL" ;; *) echo "(不做)" ;; esac)
  併入 LDAP    :${MERGE:-<無>}
  對應         :$(for p in "${PERSONAL[@]}"; do printf '%s(每人一個) ' "$p"; done)$(for p in "${SHARED[@]}"; do printf '%s(大家共用) ' "$p"; done)
  NAS 要先做   :這些機器的 IP 已加進 homes、lab-share、public-share 的 NFS 主機存取$([ "$SYSLOG" = "1" ] && echo ";Syslog 伺服器已啟用 TCP")
@@ -306,9 +307,10 @@ if [ "$MONITOR" = "1" ] && [ "$FROM" -le 5 ]; then
         || stop_at 5 "(機器有沒有 docker?)"
 fi
 
-if [ "$DOCKER_ACCESS" = "1" ]; then
-    echo; log "【第 6 步】LDAP 帳號直接用 docker(install-docker-access.sh),用 ${LDAP_ADMIN} 登入"
-    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-docker-access.sh" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
+if [ "$DOCKER_ACCESS" != "0" ]; then
+    rm_arg=(); [ "$DOCKER_ACCESS" != remove ] || rm_arg=(--remove)
+    echo; log "【第 6 步】docker 權限(install-docker-access.sh ${rm_arg[*]}),用 ${LDAP_ADMIN} 登入"
+    INSTALL_ALL_SECRETS="$S23" bash "$DIR/install-docker-access.sh" "${rm_arg[@]}" --host "$(join "${LDAP_HOSTS[@]}")" "${YES[@]}" <"$SUB_IN" \
         || stop_at 6 "(機器有沒有 docker?)"
 fi
 

@@ -7,7 +7,7 @@ setup() {
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
              onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
-             ldap/install-docker-access.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
+             ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
@@ -28,12 +28,13 @@ CLASS_cluster_SUDO=grp-a
 CLASS_jump_ALLOW=grp-a
 CLASS_jump_SUDO=grp-a
 CLASS_jump_DOCKER=remove
+CLASS_jump_ROOTLESS=no
 CLASS_jump_SHARED=none
 CONF
-    rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf
+    rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker
     setup_done
 }
-teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf; common_teardown; }
+teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
@@ -41,7 +42,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:參數照設定檔與類別帶入" {
@@ -53,7 +54,9 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep -q '^ldap/install-sssd-ldap.sh install --nas reader@192.0.2.10 --domain example.org --allow-groups grp-a,grp-b --sudo-groups grp-a' "$T/log/steps"
     grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared share:nas-share' "$T/log/steps"
     grep -q '^ldap/install-home-perms.sh install --admin-group grp-a --yes' "$T/log/steps"
-    grep -q '^ldap/install-docker-access.sh install --yes' "$T/log/steps"
+    grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
+    grep -q '^ldap/install-rootless-docker.sh here' "$T/log/steps"
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--docker remove .*--rootless yes'
     grep -q '^syslog/install-syslog.sh here --nas 192.0.2.10 --timezone Asia/Taipei --yes' "$T/log/steps"
 }
 
@@ -83,7 +86,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "onboard here:--skip 與 --from" {
-    run h --class cluster --from ldap --skip syslog,docker
+    run h --class cluster --from ldap --skip syslog,docker,rootless
     [ "$status" -eq 0 ]
     [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/verify.sh " ]
 }
@@ -101,8 +104,8 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster --bind-pw-file "$T/bind"
     [ "$status" -eq 0 ]
     grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 'secrets=s3cret-pw'
-    ! grep -v '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 's3cret-pw'
-    ! grep 's3cret-pw' "$T/log/steps" | sed 's/secrets=.*//' | grep -q 's3cret-pw'
+    ! grep -v '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q 's3cret-pw' || false
+    ! grep 's3cret-pw' "$T/log/steps" | sed 's/secrets=.*//' | grep -q 's3cret-pw' || false
 }
 
 @test "onboard here:設定檔有不合格式的行時停止" {
@@ -126,15 +129,39 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     grep -q -- '--allow-groups grp-a --sudo-groups grp-a' "$T/log/steps"
     grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--personal homes:nas-home'
-    ! grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--shared'
+    ! grep '^ldap/install-nas-folders.sh' "$T/log/steps" | grep -q -- '--shared' || false
     grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
-    ! grep -q '^ldap/install-docker-access.sh install' "$T/log/steps"
+    ! grep -q '^ldap/install-docker-access.sh install' "$T/log/steps" || false
+    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps" || false
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--rootless no'
 }
 
-@test "onboard here:jump 類別沒有 docker 權限設定時不呼叫 remove" {
+@test "onboard here:沒有 drop-in 也呼叫 remove(socket 上可能還留著 ACL)" {
     run h --class jump
     [ "$status" -eq 0 ]
-    ! grep -q '^ldap/install-docker-access.sh' "$T/log/steps"
+    grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
+}
+
+@test "onboard here:CLASS_*_DOCKER=install 不再提供,停止不執行任何步驟" {
+    printf 'CLASS_cluster_DOCKER=install\n' >> "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"#64"* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard here:ROOTLESS=no 的類別有 rootless 設定時移除" {
+    mkdir -p /usr/local/sbin; : > /usr/local/sbin/lab-rootless-docker
+    run h --class jump
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/install-rootless-docker.sh remove' "$T/log/steps"
+}
+
+@test "onboard here:CLASS_*_ROOTLESS 只能是 yes 或 no" {
+    printf 'CLASS_cluster_ROOTLESS=maybe\n' >> "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
 }
 
 @test "onboard here:--dry-run 只列出步驟" {
@@ -149,7 +176,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --bind-pw-file "$T/bind"
     echo "$output"
-    ! calls | grep -q 's3cret-pw'
+    ! calls | grep -q 's3cret-pw' || false
     calls | grep -q 'onboard/onboard.sh here'
     calls | grep 'onboard/onboard.sh here' | grep -q -- '--class cluster'
     calls | grep -q 'rm -rf /tmp/onboard.rd'
@@ -159,7 +186,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     stub ssh
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --dry-run
     [ "$status" -eq 0 ]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
 }
 
 @test "onboard:shellcheck 沒有警告" {
@@ -273,14 +300,14 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"tailscale"* ]]
-    ! calls | grep -q 'onboard/onboard.sh here'
+    ! calls | grep -q 'onboard/onboard.sh here' || false
 }
 
 @test "onboard:SSH 連線走 tailscale0 網卡時也停止" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) printf "192.0.2.21\n5: tailscale0    inet 192.0.2.21/32\n" ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
     [ "$status" -ne 0 ]
-    ! calls | grep -q 'onboard/onboard.sh here'
+    ! calls | grep -q 'onboard/onboard.sh here' || false
 }
 
 @test "onboard:目標機器沒有 tailscale0 網卡時照常執行" {
@@ -296,10 +323,10 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     stub ssh
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --skip nosuch
     [ "$status" -ne 0 ]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --from verify --until hostname
     [ "$status" -ne 0 ]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
 }
 
 @test "onboard:密碼檔權限不是 600 時停止" {
@@ -308,7 +335,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --bind-pw-file "$T/bind"
     [ "$status" -ne 0 ]
     [[ "$output" == *"600"* ]]
-    ! calls | grep -q ssh
+    ! calls | grep -q ssh || false
 }
 
 @test "onboard:複製的 tar 不含設定檔與密碼檔,密碼只送到要做 ldap 的那一段" {
@@ -317,11 +344,11 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --bind-pw-file "$T/bind"
     echo "$output"
-    ! grep -q 'onboard/onboard.conf' "$T/tarlist"
-    ! grep -q 'a.pw' "$T/tarlist"
+    ! grep -q 'onboard/onboard.conf' "$T/tarlist" || false
+    ! grep -q 'a.pw' "$T/tarlist" || false
     [ "$(calls | grep -c 'cat > /tmp/onboard.rd/bind')" -eq 1 ]
     calls | grep 'installer@' | grep -vq 'cat > /tmp/onboard.rd/bind'
-    ! calls | grep 'installer@' | grep -q 'cat > /tmp/onboard.rd/bind'
+    ! calls | grep 'installer@' | grep -q 'cat > /tmp/onboard.rd/bind' || false
 }
 
 @test "onboard:沒有做到 verify 時不做電腦端的管理帳號檢查" {
@@ -329,7 +356,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --until ldap
     echo "$output"
     [ "$status" -eq 0 ]
-    ! calls | grep -q 'PubkeyAuthentication=no'
+    ! calls | grep -q 'PubkeyAuthentication=no' || false
 }
 
 @test "onboard here:不是 root 時停止" {
@@ -354,7 +381,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
     run h --class cluster --from monitor
     [ "$status" -eq 0 ]
-    ! grep -q install-gpu-exporter "$T/log/steps"
+    ! grep -q install-gpu-exporter "$T/log/steps" || false
 }
 
 @test "onboard here:有預先存好的 node-exporter 映像檔時先 docker load" {
@@ -441,8 +468,25 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     grep 'onboard/verify.sh' <<< "$output" | grep -Eq -- '--skip [^ ]*monitor'
 }
 
+@test "onboard:範例設定的 jump 類別也裝 rootless docker" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"install-rootless-docker.sh here"* ]]
+    [[ "$output" != *"install-rootless-docker.sh remove"* ]]
+    [[ "$output" == *"install-docker-access.sh remove"* ]]
+}
+
+@test "onboard:範例設定的 jump 類別讓管理者與一般使用者登入,只有管理者有 sudo" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh install' <<< "$output" | grep -q -- '--allow-groups group-admins,group-users --sudo-groups group-admins '
+    grep 'onboard/verify.sh' <<< "$output" | grep -q -- '--sudo-groups group-admins --allow-groups group-admins,group-users '
+}
+
 @test "onboard here:--skip 給多次時合併" {
-    run h --class cluster --skip syslog --skip docker --from folders
+    run h --class cluster --skip syslog --skip docker --skip rootless --from folders
     [ "$status" -eq 0 ]
     [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/verify.sh " ]
 }
@@ -458,7 +502,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [ "$status" -ne 0 ]
     [[ "$output" == *"MODE=remote"* ]]
     [ ! -e "$T/sourced" ]
-    ! calls | grep -q 'onboard/onboard.sh here'
+    ! calls | grep -q 'onboard/onboard.sh here' || false
 }
 
 @test "onboard:電腦端 pull 改到既有的 tag 時,save 後改回原本的映像檔" {
@@ -481,7 +525,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"amd64"* ]]
-    ! grep -q install-node-exporter "$T/log/steps"
+    ! grep -q install-node-exporter "$T/log/steps" || false
 }
 
 @test "onboard here:載入的映像檔架構正確時繼續" {
@@ -492,6 +536,20 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     [ "$status" -eq 0 ]
     grep -q install-node-exporter "$T/log/steps"
+}
+
+@test "onboard:遠端模式把 --stage 的 rootless/ 帶到目標機器(#242 B-M4c)" {
+    gpu_conf
+    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
+    printf '#!/bin/bash\nset -euo pipefail\nfetch_for() { touch "$1/$2-$3"; }\nMODE=remote\nexit 9\n' > "$R/monitor/client/install-gpu-exporter.sh"
+    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
+    mkdir -p "$T/st/rootless"
+    : > "$T/st/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb"
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01 --stage "$T/st"
+    echo "$output"
+    grep -q 'stage/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb' "$T/tarlist"
+    calls | grep 'onboard/onboard.sh here' | grep -q -- '--stage /tmp/onboard.rd/stage'
 }
 
 @test "onboard here:設定檔沒寫 SHARED 時預設掛 lab-share、public-share" {
@@ -507,7 +565,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --merge-to-ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
     grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
     grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
 }
@@ -568,6 +626,7 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
     echo 3 > "$T/rc"
     run one_remote --session-id t2 --stop-without-docker
     [ "$status" -eq 3 ]
+    [[ "$output" == *"--from rootless"* ]]
 }
 
 @test "onboard:--one-session 重新連線後 unit 已經結束卻沒有結束碼時停下,不一直等" {
@@ -595,7 +654,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^systemd-run')" -eq 1 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
     [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
     grep -q 'renew' /var/log/onboard/t3.log
@@ -642,14 +701,33 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     command -v docker >/dev/null 2>&1 && skip "測試容器有 docker"
     one_host_stubs; touch "$T/renewed"
     sed -i '/^SKIP=monitor$/d' "$T/onboard.conf"
+    echo 'CLASS_cluster_ROOTLESS=no' >> "$T/onboard.conf"
     run h --class cluster --one-session --session-id t8 --bind-pw-file "$T/bind" --stop-without-docker
+    rc="$(cat /var/log/onboard/t8.rc)" || rc=""
     echo "$output"
+    rm -f /var/log/onboard/t8.*
     [ "$status" -eq 3 ]
     grep -q '^syslog/install-syslog.sh' "$T/log/steps"
-    ! grep -q 'install-node-exporter' "$T/log/steps"
-    [ "$(cat /var/log/onboard/t8.rc)" = 3 ]
+    ! grep -q 'install-node-exporter' "$T/log/steps" || false
+    [ "$rc" = 3 ]
     [[ "$output" == *"--from monitor"* ]]
-    rm -f /var/log/onboard/t8.*
+}
+
+@test "onboard here:--stop-without-docker 時主機沒有 docker,rootless 預設開啟,就在 rootless 前停下,結束碼 3" {
+    command -v docker >/dev/null 2>&1 && skip "測試容器有 docker"
+    one_host_stubs; touch "$T/renewed"
+    sed -i '/^SKIP=monitor$/d' "$T/onboard.conf"
+    run h --class cluster --one-session --session-id t30 --bind-pw-file "$T/bind" --stop-without-docker
+    rc="$(cat /var/log/onboard/t30.rc)" || rc=""
+    echo "$output"
+    rm -f /var/log/onboard/t30.*
+    [ "$status" -eq 3 ]
+    grep -q '^ldap/install-nas-folders.sh' "$T/log/steps"
+    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps" || false
+    ! grep -q '^ldap/install-docker-access.sh' "$T/log/steps" || false
+    ! grep -q '^syslog/install-syslog.sh' "$T/log/steps" || false
+    [ "$rc" = 3 ]
+    [[ "$output" == *"--from rootless"* ]]
 }
 
 @test "onboard here:--one-session 的密碼檔在上傳的暫存目錄時,搬走後刪掉,步驟照常拿到密碼" {
