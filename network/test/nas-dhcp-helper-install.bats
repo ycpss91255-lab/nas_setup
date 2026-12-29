@@ -335,3 +335,47 @@ EOF
     [[ "$output" != *"touch"* ]]
     ! grep -q 'rm -rf' "$T/log/calls"
 }
+
+@test "nas-dhcp-helper:小幫手資料夾的直接上層是 sticky 的公用資料夾也不安裝" {
+    chmod 1777 "$T/pool"
+    run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$(H)" ]
+    ! grep -q nas-dhcp-helper "$T/crontab"
+}
+
+@test "nas-dhcp-helper:排程行原地取代，後面加的其他排程不被往前移;換路徑時舊的那行也拿掉" {
+    nd --sudo-password-file "$T/pw" install
+    printf '5 4 * * * /sbin/other\n' >> "$T/crontab"
+    printf '5 4 * * * /sbin/other\n' >> "$T/cron/admin"
+    before=$(sha256sum < "$T/crontab")
+    run nd --sudo-password-file "$T/pw" install
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"排程不變"* ]]
+    [ "$(sha256sum < "$T/crontab")" = "$before" ]
+    mkdir -m 755 "$T/pool2"
+    sed -i "s#^HELPER_DIR=.*#HELPER_DIR=$T/pool2/nas-dhcp-helper#" "$T/add-host.conf"
+    run nd --sudo-password-file "$T/pw" install
+    [ "$status" -eq 0 ]
+    [ "$(grep -c nas-dhcp-helper-root.sh "$T/crontab")" = 1 ]
+    grep -q "$T/pool2/nas-dhcp-helper/nas-dhcp-helper-root.sh" "$T/crontab"
+    [ "$(tail -n1 "$T/crontab")" = '5 4 * * * /sbin/other' ]
+}
+
+@test "nas-dhcp-helper:status 也檢查上層資料夾與寫入 ACL" {
+    nd --sudo-password-file "$T/pw" install
+    : > "$(H)/results/.last-run"
+    chmod 777 "$T/pool"
+    run nd status
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/pool"* ]]
+    chmod 755 "$T/pool"
+    command -v setfacl >/dev/null || skip "沒有 setfacl"
+    setfacl -m u:12345:rwx "$(H)/nas-dhcp-helper-root.sh" || skip "檔案系統不支援 ACL"
+    run nd status
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ACL"* ]]
+}
