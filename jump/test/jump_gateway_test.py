@@ -32,6 +32,24 @@ class Jump(unittest.TestCase):
             keys = j.protected(self.cfg)
             self.assertEqual([j.Path(k).name for k in keys if k.endswith(".yaml")], ["90-NM-other.yaml"])
 
+    def test_wrong_policy(self):
+        cfg = dict(self.cfg, CORP_NETPLAN="example.yaml")
+        with patch.object(j, "run", side_effect=["215: from all lookup 217", "default dev eth0 table 217"]):
+            with self.assertRaises(ValueError):
+                j.policy(cfg, True)
+
+    def test_resolved(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(j, "RESOLVED", j.Path(tmp)/"drop"/"test.conf"), patch.object(j, "run") as run:
+            mask = j.os.umask(0o077)
+            try:
+                j.resolved(self.cfg)
+            finally:
+                j.os.umask(mask)
+            self.assertTrue(j.RESOLVED.parent.stat().st_mode & 1)
+            self.assertTrue(j.RESOLVED.stat().st_mode & 4)
+            self.assertIn("DNS=203.0.113.53", j.RESOLVED.read_text())
+            run.assert_called_with("systemctl", "restart", "systemd-resolved")
+
     def test_policy(self):
         mark = dict(mark=1, table=216)
         other = dict(to="default", table=216)
@@ -73,7 +91,7 @@ class Jump(unittest.TestCase):
                 if args[:2] == ("ip", "rule"):
                     return "215: from 198.51.100.3 lookup 217" if path.read_text() == original else ""
                 if args[:2] == ("ip", "route"):
-                    return "default table 217" if path.read_text() == original else ""
+                    return "default dev eth0 table 217" if path.read_text() == original else ""
                 if args[0] == "nft":
                     self.assertEqual(args[1], "list")
                 if args[0] == "sshd":
