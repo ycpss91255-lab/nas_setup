@@ -235,3 +235,131 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
     [ "$status" -eq 3 ]
     [ "$(count logins)" -eq 1 ]
 }
+
+@test "curl 第一個參數是 -q(不讀 .curlrc),而且不走 proxy" {
+    run change
+    [ "$status" -eq 0 ]
+    while IFS= read -r line; do
+        [[ "$line" == "-q "* ]]
+        [[ "$line" == *"--noproxy *"* ]]
+    done < "$T/sw/argv"
+}
+
+@test "md5sum 失敗時不送登入" {
+    printf '#!/bin/bash\nexit 1\n' > "$T/bin/md5sum"; chmod +x "$T/bin/md5sum"
+    run change
+    [ "$status" -ne 0 ]
+    [ "$(count logins)" -eq 0 ]
+}
+
+@test "base64 失敗時不送改密碼" {
+    printf '#!/bin/bash\nexit 1\n' > "$T/bin/base64"; chmod +x "$T/bin/base64"
+    run change
+    [ "$status" -ne 0 ]
+    [ "$(count changes)" -eq 0 ]
+}
+
+@test "回報 SUCCESS 但沒套用、舊 session 還有效時，不能誤報成功" {
+    touch "$T/sw/keep_old" "$T/sw/sticky_sid"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"新密碼登入成功"* ]]
+}
+
+@test "改密碼送出後回應中斷時結束碼 1,狀態不明，不重送、不再登入" {
+    touch "$T/sw/lost_change"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"不明"* ]]
+    [ "$(count changes)" -eq 1 ]
+    [ "$(count logins)" -eq 1 ]
+}
+
+@test "交換器回應反射送出的資料時，輸出不含密碼或 base64" {
+    touch "$T/sw/reflect"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"$(printf '%s' "$NEW" | base64 -w0)"* ]]
+    [[ "$output" != *"$(printf '%s' "$OLD" | base64 -w0)"* ]]
+    [[ "$output" != *"$NEW"* ]]
+}
+
+@test "dashboard 回 HTTP 錯誤時結束碼 1,不是密碼錯誤" {
+    touch "$T/sw/fail_dashboard.cgi"
+    run change
+    [ "$status" -eq 1 ]
+}
+
+@test "SUCCESS 中間夾換行不算成功" {
+    printf 'SUC\nCESS' > "$T/sw/success_text"
+    run change
+    [ "$status" -eq 1 ]
+    [ "$(count logins)" -eq 1 ]
+}
+
+@test "改密碼頁的 hash 和 dashboard 不同時用改密碼頁的" {
+    printf feedbeef0000 > "$T/sw/cp_hash"
+    run change
+    [ "$status" -eq 0 ]
+    [[ "$(sw changes)" == "hash=feedbeef0000&"* ]]
+}
+
+@test "改密碼頁不是改密碼表單時(例如回到登入頁)不送改密碼" {
+    touch "$T/sw/cp_login"
+    run change
+    [ "$status" -eq 1 ]
+    [ "$(count changes)" -eq 0 ]
+}
+
+@test "CHECK HASH FAILED 時結束碼 1,不重試、不再登入" {
+    echo 'CHECK HASH FAILED' > "$T/sw/change_resp"
+    run change
+    [ "$status" -eq 1 ]
+    [ "$(count changes)" -eq 1 ]
+    [ "$(count logins)" -eq 1 ]
+}
+
+@test "密碼檔含 NUL 或控制字元時結束碼 2,不連線" {
+    printf 'Dummy9\0Pass' > "$T/new"
+    run change
+    [ "$status" -eq 2 ]
+    printf 'Dummy9\tPass' > "$T/new"
+    run change
+    [ "$status" -eq 2 ]
+    printf 'Dummy9Pass\nxx' > "$T/new"
+    run change
+    [ "$status" -eq 2 ]
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "新密碼 8 與 20 字元、所有允許的符號都可以" {
+    pwfile new 'Abcdef1!'
+    run change
+    [ "$status" -eq 0 ]
+    printf '%s' 'Abcdef1!' > "$T/sw/pw"; pwfile old 'Abcdef1!'
+    pwfile new 'Aa1!@#$%^&*()bcdefgh'
+    run change
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = 'Aa1!@#$%^&*()bcdefgh' ]
+}
+
+@test "權限 400 與 CRLF 結尾的密碼檔可以用" {
+    printf '%s\r\n' "$NEW" > "$T/new"; chmod 400 "$T/new"
+    run change
+    [ "$status" -eq 0 ]
+    [ "$(sw pw)" = "$NEW" ]
+}
+
+@test "change 給 --pw-file、check 給 --old-pw-file 時結束碼 2" {
+    run bash "$SCRIPT" change --host switch --pw-file "$T/old"
+    [ "$status" -eq 2 ]
+    run bash "$SCRIPT" check --host switch --old-pw-file "$T/old"
+    [ "$status" -eq 2 ]
+    [ "$(count argv)" -eq 0 ]
+}
+
+@test "用 bash -x 執行也不會印出密碼" {
+    run bash -x "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-file "$T/new"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"$NEW"* ]]
+}

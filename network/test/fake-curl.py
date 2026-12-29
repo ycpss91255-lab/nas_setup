@@ -73,7 +73,7 @@ def dashboard():
 
 
 def cp_page():
-    h = "" if flag("cp_nohash") else "<input type=hidden name='hash' id='hash' value=\"" + rd("hash", "0123abcd4567ef89") + "\">"
+    h = "" if flag("cp_nohash") else "<input type=hidden name='hash' id='hash' value=\"" + rd("cp_hash", rd("hash", "0123abcd4567ef89")) + "\">"
     return "<div class=\"clearfix\"><input id=\"oldPasswd\" type=\"password\"><input id=\"newPasswd\" type=\"password\"><input id=\"repeatPasswd\" type=\"password\">" + h + "</div>\n"
 
 
@@ -93,7 +93,7 @@ def main():
         elif a in ("-c", "--cookie-jar"):
             jar_out = args[i + 1]
             i += 2
-        elif a in ("-m", "--max-time"):
+        elif a in ("-m", "--max-time", "--noproxy"):
             i += 2
         elif a in ("--data-binary", "--data", "-d"):
             data = args[i + 1]
@@ -108,6 +108,9 @@ def main():
         body = sys.stdin.read() if data == "@-" else data
     path = urllib.parse.urlparse(url).path
     add("requests", ("POST " if body is not None else "GET ") + path)
+    if flag("fail_" + path.strip("/")):
+        sys.stderr.write("curl: (22) The requested URL returned error: 500\n")
+        return 22
     sid = rd("sid")
     cookie_ok = bool(sid) and jar_in and os.path.exists(jar_in) and ("SID\t" + sid) in open(jar_in).read()
     out = ""
@@ -132,13 +135,13 @@ def main():
     elif path == "/dashboard.cgi":
         out = dashboard() if cookie_ok else login_page()
     elif path == "/changePassword.cgi":
-        out = cp_page() if cookie_ok else login_page()
+        out = cp_page() if cookie_ok and not flag("cp_login") else login_page()
     elif path == "/change_password.cgi":
         add("changes", body)
         q = urllib.parse.parse_qs(body)
         if not cookie_ok:
             out = "<html>" + login_page()
-        elif q.get("hash", [""])[0] != rd("hash", "0123abcd4567ef89"):
+        elif q.get("hash", [""])[0] != rd("cp_hash", rd("hash", "0123abcd4567ef89")):
             out = "CHECK HASH FAILED"
         elif rd("change_resp"):
             out = rd("change_resp")
@@ -147,11 +150,18 @@ def main():
         else:
             if not flag("keep_old"):
                 wr("pw", base64.b64decode(q.get("newPasswd", [""])[0]).decode())
-            wr("sid", "")
-            out = "SUCCESS"
+            if not flag("sticky_sid"):
+                wr("sid", "")
+            out = rd("success_text", "SUCCESS")
+            if flag("reflect"):
+                out = "<html>error " + body + "</html>"
     elif path == "/logout.cgi":
-        wr("sid", "")
+        if not flag("sticky_sid"):
+            wr("sid", "")
         out = login_page()
+    if path == "/change_password.cgi" and flag("lost_change"):
+        sys.stderr.write("curl: (52) Empty reply from server\n")
+        return 52
     sys.stdout.write(out)
     return 0
 
