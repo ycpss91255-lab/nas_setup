@@ -134,11 +134,11 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
     [ "$(count logins)" -eq 1 ]
 }
 
-@test "交換器鎖住登入時結束碼 3 並顯示交換器的訊息，不重試" {
+@test "交換器暫時鎖住登入時結束碼 4 並顯示交換器的訊息，不重試" {
     touch "$T/sw/locked"
     run change
-    [ "$status" -eq 3 ]
-    [[ "$output" == *"maximum number of attempts"* ]]
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"temporarily locked"* ]]
     [ "$(count logins)" -eq 1 ]
 }
 
@@ -168,11 +168,11 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
     [[ "$(sw changes)" == "hash=0123abcd4567ef89&"* ]]
 }
 
-@test "回報 SUCCESS 但新密碼登不進去時結束碼 1,提示 RESET" {
+@test "回報 SUCCESS 但新密碼登不進去時結束碼 1,提醒密碼應已改、不要重跑" {
     touch "$T/sw/keep_old"
     run change
     [ "$status" -eq 1 ]
-    [[ "$output" == *"RESET"* ]]
+    [[ "$output" == *"不要用舊密碼重跑 change"* ]]
     [ "$(count logins)" -eq 2 ]
 }
 
@@ -193,11 +193,11 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
 }
 
 @test "登入頁沒有 rand 時結束碼 1,不送密碼" {
-    cp "$T/bin/curl" "$T/real-fake"
-    printf '#!/bin/bash\nprintf "<html>hello</html>"\n' > "$T/bin/curl"
+    printf '#!/bin/bash\necho "$*" >> "%s/sw/argv"\ncat > /dev/null\nprintf "<html>hello</html>"\n' "$T" > "$T/bin/curl"
     run change
     [ "$status" -eq 1 ]
     [[ "$output" == *"rand"* ]]
+    [ "$(count argv)" -eq 1 ]
 }
 
 @test "沒給密碼檔時從終端機讀，新密碼要輸入兩次" {
@@ -362,4 +362,34 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
     run bash -x "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-file "$T/new"
     [ "$status" -eq 0 ]
     [[ "$output" != *"$NEW"* ]]
+}
+
+@test "登入人數已滿時結束碼 4" {
+    echo "The maximum number of sessions has been reached. Wait a few minutes and then try again." > "$T/sw/login_err"
+    run change
+    [ "$status" -eq 4 ]
+    [ "$(count logins)" -eq 1 ]
+}
+
+@test "登入後讀 dashboard 失敗時也會登出" {
+    touch "$T/sw/fail_dashboard.cgi"
+    run change
+    [ "$status" -eq 1 ]
+    [ "$(sw requests | tail -n1)" = "POST /logout.cgi" ]
+    [ -z "$(sw sid)" ]
+}
+
+@test "SUCCESS 之後連不到交換器時，提醒密碼應已改、不要重跑" {
+    touch "$T/sw/down_after_change"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"不要用舊密碼重跑 change"* ]]
+    [ "$(sw pw)" = "$NEW" ]
+}
+
+@test "改密碼回應是登入頁時說明沒有改" {
+    printf '<html><body>login</body></html>' > "$T/sw/change_resp"
+    run change
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"沒有改"* ]]
 }

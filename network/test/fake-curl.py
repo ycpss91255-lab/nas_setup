@@ -80,7 +80,7 @@ def cp_page():
 def main():
     args = sys.argv[1:]
     add("argv", " ".join(args))
-    if flag("down"):
+    if flag("down") or (flag("down_after_change") and rd("changes")):
         sys.stderr.write("curl: (7) Failed to connect\n")
         return 7
     jar_in = jar_out = data = url = None
@@ -122,7 +122,9 @@ def main():
         wr("rand", str(int(rand) + 7))
         sent = urllib.parse.parse_qs(body).get("password", [""])[0]
         if flag("locked"):
-            out = login_page("The maximum number of attempts has been reached.")
+            out = login_page("Your account is temporarily locked. Try again in 5 minutes.")
+        elif rd("login_err"):
+            out = login_page(rd("login_err").strip())
         elif sent == hashlib.md5(merge(rd("pw"), rand).encode()).hexdigest():
             new_sid = "sid%d" % len(rd("logins").splitlines())
             wr("sid", new_sid)
