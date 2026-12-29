@@ -34,7 +34,7 @@ mask() {
 DIR="" RUSER="" DRY=0 FAILED=0 ALLOW=""
 STAMP=$(date +%Y%m%d)
 LAB=/usr/local/sbin/lab-rootless-docker
-OLD=0 NEW=0 RUNNERS=0
+OLD=0 NEW=0 RUNNERS=0 TRUST=0
 IMAGES=() VOLUMES=() TREES=()
 
 parse() {
@@ -138,7 +138,9 @@ read_compose() {
         if [[ $key == image ]]; then [[ $value == *'$'* ]] || IMAGES+=("$value"); continue; fi
         IFS=: read -r host dest opts <<< "$value"
         case "$dest" in
-            /etc/gitlab-runner) CONF=$(realpath -m -- "$host") ;;
+            /etc/gitlab-runner)
+                [[ $host == /* || $host == .* ]] || die "掛 /etc/gitlab-runner 的是 named volume($host),不支援;請改成主機目錄的 bind mount"
+                CONF=$(realpath -m -- "$host") ;;
             /var/run/docker.sock)
                 case "$host" in
                     /var/run/docker.sock|/run/docker.sock) OLD=1 ;;
@@ -150,10 +152,11 @@ read_compose() {
     TOML=$CONF/config.toml
     [[ -f $TOML ]] || die "找不到 $TOML"
     ! system_path "$CONF" || die "設定目錄不能是系統目錄:$CONF"
-    TREES=("$DIR")
-    if [[ $CONF != "$DIR" && $CONF != "$DIR/"* ]]; then TREES+=("$CONF"); fi
-    if [[ $cmd == here && -n $(find "${TREES[@]}" -xdev -user 0 -type f -links +1 -print -quit) ]]; then
-        die "${TREES[*]} 裡有 root 擁有、有多個硬連結的檔案,不改擁有者"
+    TREES=("$CONF")
+    if [[ $cmd == here ]]; then
+        [[ -z $(find "$CONF" -xdev -user 0 -type f -links +1 -print -quit) ]] || die "$CONF 裡有 root 擁有、有多個硬連結的檔案,不改擁有者"
+        command -v getfacl >/dev/null 2>&1 || die "沒有 getfacl,先裝 acl 套件"
+        runuser -u "$RUSER" -- test -r "$COMPOSE" || die "$RUSER 讀不到 $COMPOSE"
     fi
     if (( NEW && ! OLD )); then
         ok "compose 使用 $RT/docker.sock"
@@ -201,9 +204,12 @@ system_path() {
     return 1
 }
 
+trusted() { [[ -n $(find "$1" -maxdepth 0 -user 0 ! -perm /022 2>/dev/null) ]]; }
+
 volume() {
     local host dest opts foreign
     IFS=: read -r host dest opts <<< "$1"
+    while [[ $host == */ && $host != / ]]; do host=${host%/}; done
     [[ $host == /* && -n $dest && ,$opts, != *,ro,* ]] || return 0
     if [[ $host == /var/run/docker.sock || $host == /run/docker.sock ]]; then
         bad "請把 $host 改成 $RT/docker.sock"
@@ -220,9 +226,15 @@ volume() {
         else
             bad "$host 不存在或擁有者不是 $RUSER"
         fi
-    elif [[ -e $host ]]; then
-        foreign=$(find "$host" -xdev ! -user 0 ! -uid "$U_ID" -print -quit)
-        [[ -z $foreign ]] || die "$host 含其他帳號的檔案"
+    else
+        if (( ! TRUST )) && { [[ ! -e $host ]] || [[ -n $(find "$host" -xdev ! -uid "$U_ID" -print -quit) ]]; }; then
+            die "$TOML 已經不是 root 擁有(之前搬過),不依它建立或改 $host 的擁有者;確認這個掛載是對的之後手動處理"
+        fi
+        if [[ -e $host ]]; then
+            foreign=$(find "$host" -xdev ! -user 0 ! -uid "$U_ID" -print -quit)
+            [[ -z $foreign ]] || die "$host 含其他帳號的檔案"
+            [[ -z $(find "$host" -xdev -user 0 -type f -links +1 -print -quit) ]] || die "$host 裡有 root 擁有、有多個硬連結的檔案,不改擁有者"
+        fi
     fi
     VOLUMES+=("$host")
 }
@@ -230,6 +242,7 @@ volume() {
 read_config() {
     local entries key value actual privileged=0 builds_ok=1
     entries=$(toml_entries) || die "無法解析 $TOML"
+    if trusted "$TOML"; then TRUST=1; else TRUST=0; fi
     while read -r key value; do
         case "$key" in
             runner) (( ++RUNNERS )) ;;
@@ -338,16 +351,18 @@ rewrite_socket() {
     if (( ! OLD )); then log "  compose 已經掛 $RT/docker.sock"; return 0; fi
     [[ -e $COMPOSE.bak-$STAMP ]] || cp -a "$COMPOSE" "$COMPOSE.bak-$STAMP"
     sed -Ei "s@^([[:space:]]*-[[:space:]]+[\"']?)(/var)?/run/docker\\.sock:(/var/run/docker\\.sock)([:\"'[:space:]]|$)@\\1$RT/docker.sock:\\3\\4@" "$COMPOSE"
+    if grep -Eq '(/var)?/run/docker\.sock:/var/run/docker\.sock' "$COMPOSE"; then
+        die "$COMPOSE 的 docker.sock 沒有改成功(rootful 已經 down);手動改成 $RT/docker.sock 後重跑"
+    fi
     log "  原檔留 $COMPOSE.bak-$STAMP"
 }
 
 ownership() {
-    local path pending
-    find "${TREES[@]}" -xdev -user 0 -exec chown -h "$RUSER:$GROUP" {} +
+    local path
+    find "${TREES[@]}" -xdev -user 0 ! -path "$COMPOSE" ! -path "$COMPOSE.bak-*" -exec chown -h "$RUSER:$GROUP" {} +
     for path in "${VOLUMES[@]}"; do
         if [[ -e $path ]]; then
-            pending=$(find "$path" -xdev \( ! -uid "$U_ID" -o ! -group "$GROUP" \) -print -quit)
-            if [[ -n $pending ]]; then chown -hR "$RUSER:$GROUP" "$path"; fi
+            find "$path" -xdev \( ! -uid "$U_ID" -o ! -group "$GROUP" \) -exec chown -h "$RUSER:$GROUP" {} +
         else
             install -d -o "$RUSER" -g "$GROUP" "$path"
         fi
@@ -387,7 +402,7 @@ here() {
 check() {
     local path owned ids
     for path in "${TREES[@]}"; do
-        if owned=$(find "$path" -xdev -user 0 -print -quit) && [[ -z $owned ]]; then
+        if owned=$(find "$path" -xdev -user 0 ! -path "$COMPOSE" ! -path "$COMPOSE.bak-*" -print -quit) && [[ -z $owned ]]; then
             ok "$path 沒有 root 擁有的項目"
         else
             bad "$path 仍有 root 擁有的項目或無法檢查"
@@ -397,6 +412,10 @@ check() {
         ok "rootful 容器已停止"
     else
         bad "rootful 容器仍在執行或無法查詢"
+    fi
+    if [[ ! -S $RT/docker.sock ]]; then
+        bad "沒有 $RT/docker.sock,rootless daemon 沒在跑(check 不會啟動它)"
+        return "$FAILED"
     fi
     if rootless info >/dev/null 2>&1; then ok "rootless daemon 有回應"; else bad "rootless daemon 沒有回應"; fi
     if ids=$(compose rootless ps -q 2>/dev/null) && [[ -n $ids ]]; then

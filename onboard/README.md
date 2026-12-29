@@ -309,10 +309,11 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet 192.0.2.0/24   #
 
 - 這台已經用 `ldap/install-rootless-docker.sh here` 裝好 rootless docker(PR #242),有 `/etc/systemd/user/docker.service` 與 `/usr/local/sbin/lab-rootless-docker`。
 - 帳號是 rootless 帳號(`lab-rootless-docker eligible` 通過)、不在本機 docker 群組、已開 linger(`install-rootless-docker.sh linger --user <帳號>`),`/run/user/<uid>/bus` 存在(user manager 在跑)。
-- compose 掛 `/etc/gitlab-runner` 的設定目錄，並掛 `/var/run/docker.sock:/var/run/docker.sock`(或已經改成 `/run/user/<uid>/docker.sock`)。
+- compose 只有 runner 一個 service,用短寫法(`- <主機路徑>:/etc/gitlab-runner`)把主機目錄掛到 `/etc/gitlab-runner`(named volume、`type: bind` 長寫法不支援),並掛 `/var/run/docker.sock:/var/run/docker.sock`(或已經改成 `/run/user/<uid>/docker.sock`)。
 - `config.toml` 沒有 `privileged = true`:rootless 的容器 root 只是這個帳號，不支援 privileged(docker-in-docker 等)。要用的 job 改用其他方式(例如 kaniko、buildah)或留在 rootful。
 - `builds_dir` 是實際路徑(不經過符號連結):job 開始前的清理會拒絕不是 canonical 的路徑。請改成 `realpath` 的結果。
-- `config.toml` 的 `[runners.docker] volumes` 不掛 rootful 的 `docker.sock`,會寫入的主機路徑不是系統目錄、不經過符號連結、裡面沒有其他帳號的檔案。
+- `config.toml` 的 `[runners.docker] volumes` 不掛 rootful 的 `docker.sock`,會寫入的主機路徑不是系統目錄、不經過符號連結、裡面沒有其他帳號的檔案或 root 擁有的硬連結。
+- 搬過一次後 `config.toml` 屬於帳號，帳號可以改它。所以重跑時不依 `config.toml` 建立目錄或改擁有者：新加的會寫入的 volume 還不是帳號擁有時停下，由管理員確認後手動處理。compose 檔一直保持 root 擁有。
 
 ```bash
 sudo bash onboard/migrate-runner-rootless.sh here  --dir <runner 目錄> --user <LDAP 帳號> --dry-run
@@ -323,28 +324,29 @@ sudo bash onboard/migrate-runner-rootless.sh check --dir <runner 目錄> --user 
 `here` 依序做(可以重複執行，已經做好的部分會略過):
 
 1. 檢查上面的前提。
-2. 備份到 `/root/onboard-backup/gitlab_runner-<日期>/`(0700;同一天再跑會另外開一個帶時間的目錄，不覆蓋第一次的):compose 檔、設定目錄、`image-allowlist.txt`、rootful 容器的掛載(只存 `Mounts`)、rootful 的映像清單與 `docker system df`、runner 目錄裡 root 擁有的檔案清單與 `getfacl`、會寫入的主機路徑的 `getfacl`。備份裡有 runner 的 token,不要複製出去。
+2. 備份到 `/root/onboard-backup/gitlab_runner-<日期>/`(0700;同一天再跑會另外開一個帶時間的目錄，不覆蓋第一次的):compose 檔、設定目錄、`image-allowlist.txt`、rootful 容器的掛載(只存 `Mounts`)、rootful 的映像清單與 `docker system df`、設定目錄裡 root 擁有的檔案清單與 `getfacl`、會寫入的主機路徑的 `getfacl`。備份裡有 runner 的 token,不要複製出去。
 3. 以帳號啟用並啟動 rootless daemon(`systemctl --user enable --now docker`),等它有回應。
 4. 搬映像:compose 的 `image`、`gitlab-runner-helper`(`gitlab/gitlab-runner-helper` 與 `registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper` 兩種名稱)、`image-allowlist.txt` 列的映像(萬用字元略過)、`config.toml` 的 `image`。rootless 已經有就略過，rootful 有就 `docker save | docker load`,兩邊都沒有只警告。rootful 的映像不刪。
 5. rootful 的 runner 還在時 `docker compose down`。
 6. compose 的 `/var/run/docker.sock:/var/run/docker.sock` 改成 `/run/user/<uid>/docker.sock:/var/run/docker.sock`,原檔留 `*.bak-<日期>`。
-7. runner 目錄(與設定目錄)裡 root 擁有的檔案改成帳號擁有(rootless 的容器 root 就是這個帳號，讀不到 root 600 的 `config.toml`);`config.toml` 會寫入的主機路徑(例如 `/var/cache/ci-cache`)整個改成帳號擁有，不存在就建立。`:ro` 的不動。
+7. 設定目錄裡 root 擁有的檔案改成帳號擁有(compose 檔與它的 `.bak` 不動)(rootless 的容器 root 就是這個帳號，讀不到 root 600 的 `config.toml`);`config.toml` 會寫入的主機路徑(例如 `/var/cache/ci-cache`)整個改成帳號擁有(不跨到底下的其他掛載點),不存在就建立。`:ro` 的不動。
 8. 以帳號 `docker compose up -d`,再 `gitlab-runner verify`,每個 `[[runners]]` 都要 `is valid`。輸出會遮掉 token。
 
-步驟 3、4 在 down 之前做：映像搬不過去或 daemon 起不來時 rootful 的 runner 還在跑，什麼都沒改。`check` 唯讀，逐項列出 `OK`/`NG`(含 verify)。
+步驟 3、4 在 down 之前做：映像搬不過去或 daemon 起不來時 rootful 的 runner 還在跑，什麼都沒改。`check` 唯讀，逐項列出 `OK`/`NG`(含 verify);帳號的 `docker.sock` 不在時直接列 NG,不會去啟動 daemon。
 
-還原(腳本不自動還原;`<備份>` 是這次的備份目錄):
+還原(腳本不自動還原;`<備份>` 是這次的備份目錄，`<設定目錄>` 是掛到 `/etc/gitlab-runner` 的目錄，`<volume>` 是步驟 7 改過的主機路徑)。帳號擁有的檔案都可能被帳號改過，所以先停掉帳號的 runner、把擁有者收回 root,再從 `/root` 裡的備份還原，不用 runner 目錄裡的 `.bak`:
 
 ```bash
 cd <runner 目錄>
 sudo runuser -u <帳號> -- env XDG_RUNTIME_DIR=/run/user/<uid> DOCKER_HOST=unix:///run/user/<uid>/docker.sock docker compose down
-sudo cp -a compose.yaml.bak-<日期> compose.yaml
-sudo setfacl --restore=<備份>/runner-dir.acl
+sudo chown -hR root:root <設定目錄> <volume>
+sudo cp -a <備份>/compose.yaml compose.yaml
+sudo rm -rf <設定目錄> && sudo cp -a <備份>/config <設定目錄>
 sudo setfacl --restore=<備份>/volumes.acl
 sudo docker compose up -d
 ```
 
-`setfacl --restore` 會把擁有者、群組、權限改回備份時的樣子;備份之後才新增的檔案不在清單裡，要另外處理。搬到 rootless 的映像留在帳號的 data-root(`/var/lib/rootless-docker/<uid>`),不用時以帳號用 `docker rmi <映像>` 逐一刪除。
+`setfacl --restore` 把 volume 的擁有者、群組、權限改回備份時的樣子;備份之後才新增的檔案不在清單裡，會留在 root。搬到 rootless 的映像留在帳號的 data-root(`/var/lib/rootless-docker/<uid>`),不用時以帳號用 `docker rmi <映像>` 逐一刪除。
 
 ## 還沒有腳本的步驟
 
