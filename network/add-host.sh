@@ -11,10 +11,12 @@ usage() {
 做完會逐項驗證:名稱查得到、dhcpd 設定檢查通過、ssh -G 讀得懂。
 
 用法:
-  bash add-host.sh add    <名稱> <MAC> [選項]
+  bash add-host.sh add    <名稱> <MAC> [<名稱> <MAC> ...] [選項]
+  bash add-host.sh add    --hosts 名稱=MAC,名稱=MAC,... [選項]
   bash add-host.sh remove <名稱> [選項]
 
 選項:
+  --hosts LIST          一次加多台，逗號分隔的 名稱=MAC;只登入 NAS 一次，IP 依序挑，逐台驗證
   --ip IP               不要自動挑，用這個 IP(仍會檢查有沒有人用)
   --dry-run             只列出會做什麼，不改任何東西，也不用密碼
   --yes                 不再確認
@@ -42,11 +44,14 @@ warn() { echo "警告:$*" >&2; }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY=(python3 "$HERE/hostcfg.py")
 ACTION=""; NAME=""; MAC=""; IP_ARG=""; CONFIG="${ADD_HOST_CONF:-}"; PW_FILE=""; OTP=""; DRY=0; YES=0
-WORK=""; SID=""; BASE=""; NAS_USER=""; STARTED=0
+WORK=""; SID="${ADD_HOST_SID:-}"; BASE="${ADD_HOST_BASE:-}"; NAS_USER="${ADD_HOST_USER:-}"; STARTED=0
+INHERIT=0; [ -z "$SID" ] || INHERIT=1
+unset ADD_HOST_SID ADD_HOST_BASE ADD_HOST_USER
+HOSTS_ARG=""
 declare -A C=()
 
 cleanup() {
-    if [ -n "$SID" ]; then qcurl 10 "${BASE}/cgi-bin/authLogout.cgi" "logout=1&del_client=1&user=${NAS_USER}&sid=${SID}" >/dev/null 2>&1 || true; fi
+    if [ -n "$SID" ] && [ "$INHERIT" = 0 ]; then qcurl 10 "${BASE}/cgi-bin/authLogout.cgi" "logout=1&del_client=1&user=${NAS_USER}&sid=${SID}" >/dev/null 2>&1 || true; fi
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -61,8 +66,10 @@ pos=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help)       usage 0 ;;
+        --hosts)         HOSTS_ARG="${2:?--hosts 要給值}"; shift 2 ;;
         --ip)            IP_ARG="${2:?--ip 要給值}"; shift 2 ;;
         --dry-run)       DRY=1; shift ;;
+        --check-only)    CHECK=1; shift ;;
         --yes)           YES=1; shift ;;
         --config)        CONFIG="${2:?--config 要給值}"; shift 2 ;;
         --password-file) PW_FILE="${2:?--password-file 要給值}"; shift 2 ;;
@@ -73,6 +80,28 @@ while [ $# -gt 0 ]; do
 done
 [ ${#pos[@]} -gt 0 ] || usage 1
 ACTION="${pos[0]}"
+if [ -n "$HOSTS_ARG" ]; then
+    [ "$ACTION" = add ] && [ ${#pos[@]} -eq 1 ] || die "--hosts 只能配 add,而且不能再另外給名稱和 MAC"
+    IFS=, read -ra hl <<< "$HOSTS_ARG"
+    for h in "${hl[@]}"; do
+        [[ "$h" == *=* ]] || die "--hosts 每一項要是 名稱=MAC:$h"
+        pos+=("${h%%=*}" "${h#*=}")
+    done
+fi
+MULTI=()
+if [ "$ACTION" = add ] && [ ${#pos[@]} -gt 3 ]; then
+    [ $(( (${#pos[@]} - 1) % 2 )) -eq 0 ] || die "add 要給成對的 <名稱> <MAC>"
+    [ -z "$IP_ARG" ] || die "一次加多台時不能用 --ip"
+    MULTI=("${pos[@]:1}")
+    for ((i=0; i<${#MULTI[@]}; i+=2)); do
+        bash "$0" add "${MULTI[i]}" "${MULTI[i+1]}" --check-only >/dev/null || exit 1
+        for ((j=0; j<i; j+=2)); do
+            [ "${MULTI[i]}" != "${MULTI[j]}" ] || die "名稱重複:${MULTI[i]}"
+            [ "$(tr 'A-F-' 'a-f:' <<< "${MULTI[i+1]}")" != "$(tr 'A-F-' 'a-f:' <<< "${MULTI[j+1]}")" ] || die "MAC 重複:${MULTI[i+1]}"
+        done
+    done
+    pos=(add "${MULTI[0]}" "${MULTI[1]}")
+fi
 case "$ACTION" in
     add)    [ ${#pos[@]} -eq 3 ] || die "add 要給 <名稱> <MAC>"; NAME="${pos[1]}"; MAC="${pos[2]}" ;;
     remove) [ ${#pos[@]} -eq 2 ] || die "remove 要給 <名稱>"; NAME="${pos[1]}" ;;
@@ -94,6 +123,7 @@ if [ "$ACTION" = add ]; then
     [ $((16#${MAC:0:2} & 1)) -eq 0 ] || die "MAC 是群播位址，不能當主機的 MAC:$MAC"
     [ "$MAC" != 00:00:00:00:00:00 ] || die "MAC 不能全是 0"
 fi
+[ "${CHECK:-0}" = 0 ] || exit 0
 [ -z "$IP_ARG" ] || valid_ip "$IP_ARG" || die "--ip 不正確:$IP_ARG"
 [ -z "$OTP" ] || [[ "$OTP" =~ ^[0-9]{4,10}$ ]] || die "--otp 只能是數字"
 [ "$ACTION" = add ] || [ -z "$IP_ARG" ] || die "remove 不接受 --ip,只看名稱"
@@ -554,6 +584,27 @@ report_fails() {
 }
 
 has() { [[ " ${NEED[*]} " == *" $1 "* ]]; }
+
+if [ ${#MULTI[@]} -gt 0 ]; then
+    sub=(--config "$CONFIG" --yes)
+    [ "$DRY" = 0 ] || sub+=(--dry-run)
+    log "一次處理 $(( ${#MULTI[@]} / 2 )) 台，依序挑 IP:"
+    for ((i=0; i<${#MULTI[@]}; i+=2)); do echo "  - ${MULTI[i]} ${MULTI[i+1]}"; done
+    if [ "$DRY" = 1 ]; then
+        log "--dry-run 是各台分開預覽，還沒寫入前面那台，所以 IP 可能相同;實際執行時會依序拿下一個空的號碼"
+    else
+        confirm
+        login
+        export ADD_HOST_SID="$SID" ADD_HOST_BASE="$BASE" ADD_HOST_USER="$NAS_USER"
+    fi
+    for ((i=0; i<${#MULTI[@]}; i+=2)); do
+        echo
+        log "[$(( i / 2 + 1 ))/$(( ${#MULTI[@]} / 2 ))] ${MULTI[i]}"
+        bash "$0" add "${MULTI[i]}" "${MULTI[i+1]}" "${sub[@]}" || { echo "錯誤:${MULTI[i]} 沒有完成，後面的主機沒有處理" >&2; exit 1; }
+    done
+    log "全部完成"
+    exit 0
+fi
 
 [ "$DRY" = 1 ] || lock
 fetch_nas
