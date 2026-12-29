@@ -102,7 +102,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.txt`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.txt`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有一行 `mode enforce` 的 `wifi-macs.txt`,等第 4 步容器建立並正常啟動後，再用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 `127.0.0.1`,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
    - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
      1. NAS 匯入自建 CA 簽的憑證(含 `127.0.0.1`),重新啟動 LDAP 伺服器。
@@ -306,7 +306,7 @@ bash radius/wifi-allow.sh sync-to-notion
 - 同一時間只能有一個修改:NAS 上的 `wifi-radius/.wifi-macs.lock` 是修改中的鎖，結束時自動刪除。NAS 突然斷電等情況留下這個資料夾時，確定沒有人在改再手動刪除。
 - 安全檢查：`wifi-radius` 和 `wifi-radius/backup` 要只有管理員能寫、不能是符號連結，否則停止，不寫入。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;找到的 `docker` 和它所在的資料夾其他帳號可寫時也停止。
 - 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。
-- 名單檔每行用 tab 分隔:`MAC 名稱 使用者 類別`(空的欄位寫 `-`)。舊的空白分隔格式(`MAC 名稱 [使用者]`)也讀得懂，下次修改時會換成 tab 格式。
+- 名單檔每行用 tab 分隔:`MAC 名稱 使用者 類別`(空的欄位寫 `-`,不能留空;連續 tab、開頭或結尾的 tab 會停止)。舊的空白分隔格式(`MAC 名稱 [使用者]`)也讀得懂，下次修改時會換成 tab 格式。
 - 只改本機的檔案、不連 NAS(測試用):加 `--file 檔案`。新建的檔案權限 600,已有的保留原本的權限。`sync-to-notion` 不能用 `--file`,一定從 NAS 的主檔同步。
 
 ### 同步到 Notion
@@ -338,7 +338,7 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
 1. Notion 打開設備總表的「Wi-Fi 白名單」檢視 → 右上角 `⋯` → 匯出 →「Markdown & CSV」,勾「只匯出目前檢視」。
 2. `bash radius/wifi-allow.sh import-csv --csv <匯出的 CSV>`
 
-- 只收有 MAC、Ethernet/Wi-Fi 是 Wi-Fi(或空白)的列;CSV 有密碼類欄位時停止；會移除超過 3 台時要加 `--allow-removed`。
+- 只收有 MAC、Ethernet/Wi-Fi 是 Wi-Fi(或空白)的列;CSV 有「Wi-Fi 白名單」欄時只收勾選的列(不小心匯出整張設備總表時，不會把已移出白名單的裝置加回來);匯入結果是 0 台時停止;CSV 有密碼類欄位時停止；會移除超過 3 台時要加 `--allow-removed`。
 - 舊的 `sync-from-csv` 已停用。匯出的 CSV 用完就刪，不要放進公開 repo。
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。

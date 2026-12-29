@@ -41,7 +41,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   使用者只是紀錄，可以不給;要給時只能有英數字、點、底線、減號，不能用 - 開頭。
   修改已有的裝置時沒給使用者就沿用原本的;要清空就給 -。
   --file 的名單檔新建時權限 600,已有的保留原本的權限。
-  名單檔每行用 tab 分隔:MAC 名稱 使用者 類別(空的欄位寫 -),另有一行 mode report 或 mode enforce。
+  名單檔每行用 tab 分隔:MAC 名稱 使用者 類別(空的欄位寫 -,不能留空),另有一行 mode report 或 mode enforce。
   mode report:不在名單的裝置照樣放行，只記一筆 notice。mode enforce:不在名單的裝置直接拒絕(預設)。
   ssh 用 BatchMode,不會問密碼；連不上或 NAS 上讀不到名單時停止，不會寫出不完整的名單。
   從讀取到寫回之間，NAS 上的名單被別人改過、或別人正在修改時停止，重跑一次即可。
@@ -54,6 +54,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   sync-to-notion 只寫名稱、類別、MAC、使用者、Ethernet/Wi-Fi 和「Wi-Fi 白名單」勾選，不會寫密碼。
     名單上的裝置會勾選「Wi-Fi 白名單」,不在名單的取消勾選(不刪除那一列)。
   import-csv 把 CSV 的名單整份匯入(取代 NAS 上的名單),之後一律用 add / remove。
+    CSV 有「Wi-Fi 白名單」欄時只收勾選的列;匯入結果是 0 台時停止。
 TXT
 }
 
@@ -142,8 +143,14 @@ load() {
         [[ "$line" =~ [^[:space:]] ]] || continue
         [[ "$line" =~ ^[[:space:]]*# ]] && continue
         if [[ "$line" == *$'\t'* ]]; then
+            [[ "$line" != *$'\t\t'* && "$line" != $'\t'* && "$line" != *$'\t' ]] || die "$FILE 第 $n 行:用 tab 分隔時，空的欄位要寫 -"
             IFS=$'\t' read -r -a f <<<"$line"
             [ ${#f[@]} -le 4 ] || die "$FILE 第 $n 行:最多 4 欄(MAC 名稱 使用者 類別)"
+            if [ "${f[0]}" = mode ]; then
+                [ ${#f[@]} -eq 2 ] || die "$FILE 第 $n 行:mode 只能是 report 或 enforce"
+                case "${f[1]}" in report | enforce) MODE="${f[1]}" ;; *) die "$FILE 第 $n 行:mode 只能是 report 或 enforce" ;; esac
+                continue
+            fi
             mac="${f[0]}" nm="${f[1]:--}" usr="${f[2]:--}" cat="${f[3]:--}"
         else
             read -r mac nm usr extra <<<"$line"
@@ -197,6 +204,7 @@ name_i = next((i for i, h in enumerate(head) if h in ("名稱", "Name")), 0)
 user_i = next((i for i, h in enumerate(head) if h == "使用者"), None)
 cat_i = next((i for i, h in enumerate(head) if h == "類別"), None)
 wifi_i = next((i for i, h in enumerate(low) if h == "ethernet/wi-fi"), None)
+wl_i = next((i for i, h in enumerate(low) if h == "wi-fi 白名單"), None)
 fmt = re.compile(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}")
 uid = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 for n, row in enumerate(rows[1:], 2):
@@ -205,6 +213,8 @@ for n, row in enumerate(rows[1:], 2):
     if not mac:
         continue
     if wifi_i is not None and cell(wifi_i) not in ("", "Wi-Fi"):
+        continue
+    if wl_i is not None and cell(wl_i).lower() not in ("yes", "true", "1", "✓", "☑", "checked"):
         continue
     name = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", cell(name_i))).strip()
     user = cell(user_i)
@@ -408,7 +418,11 @@ def call(method, path, body=None):
                 return json.load(r)
         except urllib.error.HTTPError as e:
             if e.code in (429, 529) or (e.code >= 500 and method == "GET"):
-                time.sleep(min(float(e.headers.get("Retry-After") or 2 ** attempt), 60))
+                try:
+                    wait = float(e.headers.get("Retry-After") or 2 ** attempt)
+                except ValueError:
+                    wait = 2 ** attempt
+                time.sleep(min(wait, 60) if wait >= 0 else 0)
                 continue
             detail = e.read().decode(errors="replace")[:300]
             fail(f"Notion API {method} {path.split('?')[0]} 回 {e.code}:{detail}")
@@ -561,6 +575,7 @@ case "$CMD" in
             NEWUSER[$mac]="$usr"
             NEWCAT[$mac]="$cat"
         done <<<"$rows"
+        [ ${#NEW[@]} -gt 0 ] || die "CSV 裡沒有要匯入的裝置(0 台),沒有修改。檢查是不是匯出了別的檢視"
         removed=()
         for m in ${ORDER[@]+"${ORDER[@]}"}; do [ -n "${NEWNAME[$m]+x}" ] || removed+=("$m ${NAME[$m]}"); done
         if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
