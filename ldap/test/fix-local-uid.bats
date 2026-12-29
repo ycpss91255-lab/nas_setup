@@ -195,3 +195,23 @@ run_here() {
     [ "$status" -eq 0 ]
     [ "$(uid_of /srv/work/a)" = 5000 ]
 }
+
+@test "併入 LDAP:本機與 LDAP 帳號大小寫不同時,linger 給 LDAP 的名稱" {
+    usermod -l OldUser olduser
+    mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/OldUser
+    in_script '
+        loginctl() { echo "$*" >> "$S/loginctl"; }
+        sss_cache() { echo "$*" >> "$S/sss_cache"; }
+        getent() {
+            [ "$1 $2" = "-s sss" ] || { command getent "$@"; return; }
+            [ "$4" = olduser ] && echo "olduser:*:1000001:1000000:x:/home/olduser:/bin/bash"
+        }
+        unset SUDO_USER
+        main here --merge-to-ldap olduser'
+    echo "$output"; cat "$S/loginctl" "$S/sss_cache"
+    rm -f /var/lib/systemd/linger/OldUser
+    [ "$status" -eq 0 ]
+    grep -qx "disable-linger OldUser" "$S/loginctl"
+    grep -qx "enable-linger olduser" "$S/loginctl"
+    grep -qx -- "-u olduser" "$S/sss_cache"
+}
