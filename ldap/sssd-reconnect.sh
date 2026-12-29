@@ -30,8 +30,8 @@ usage() {
                        因為不清快取,停擺期間沒人查詢過的主機可能還顯示 Online。
   -h, --help           顯示這個說明
 
-sudo 密碼:開始前問一次(不顯示),所有主機共用;只經由 ssh 的標準輸入交給 sudo -S,
-不會出現在命令列或畫面上。第一台回報密碼錯誤就停止,不會拿去試其他主機。
+sudo 密碼(登入帳號的):開始前問一次(不顯示);只經由 ssh 的標準輸入交給 sudo -S,
+不會出現在命令列或畫面上。密碼錯誤就停止,不再連其他主機。
 ssh 固定用 BatchMode(只用金鑰,不問密碼)、不配終端機;連線逾時 10 秒。
 
 結果欄位:
@@ -116,7 +116,7 @@ read_password() {
     if [ "$PW_STDIN" -eq 1 ]; then
         if [ -t 0 ]; then IFS= read -rs PW || true; echo >&2; else IFS= read -r PW || true; fi
     elif [ -t 0 ]; then
-        IFS= read -rs -p "sudo 密碼(所有主機共用):" PW || true; echo >&2
+        IFS= read -rs -p "${LOGIN:-登入帳號}${LOGIN:+ }的 sudo 密碼:" PW || true; echo >&2
     else
         die "沒有終端機可以問密碼;要從標準輸入給請加 --password-stdin"
     fi
