@@ -425,7 +425,7 @@ git switch main && git pull
    | `CA_SHA256` | CA 的 SHA-256 指紋。執行 `openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,把 `=` 後面那段貼上(整行貼也可以) |
    | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/CONNECT.md`,產生填好 Wi-Fi 名稱的 `連線說明.md` |
    | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
-   | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(桌面、隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
+   | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
 
    - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起。
    - 不要加引號。只有 `#` 開頭的整行算註解。
