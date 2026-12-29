@@ -26,7 +26,7 @@
 bash network/add-host.sh add node-05 02:00:00:00:00:05
 ```
 
-腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。過程中會問 NAS 管理員密碼(帳號開了兩步驟驗證時也會問驗證碼)。先看會做什麼加 `--dry-run`;移除用 `bash network/add-host.sh remove node-05`。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
+腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。過程中會問 NAS 帳號(直接按 Enter 用設定檔的預設帳號)、密碼(看不到)和兩步驟驗證碼(看得到)。先看會做什麼加 `--dry-run`;移除用 `bash network/add-host.sh remove node-05`。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
 
 ## Wi-Fi 路由器的設定、備份與還原
 

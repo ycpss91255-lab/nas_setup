@@ -21,7 +21,10 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 ```
 
 - 名稱用小寫英數字和 `-`,例如 `node-05`;MAC 用 `:` 或 `-` 分隔都可以。
-- 腳本會先列出挑到的 IP 和要做的事，確認後才改。過程中會問 NAS 管理員密碼(也可以在設定檔的 `NAS_PW_FILE` 指定權限 600 的密碼檔)。
+- 腳本會先列出挑到的 IP 和要做的事，確認後才改。過程中依序問 NAS 帳號、密碼、兩步驟驗證碼:
+  - 帳號：會顯示設定檔 `NAS_USER` 的值，例如 `NAS 帳號 [admin1]: `,直接按 Enter 就用它，要換帳號就輸入別的。
+  - 密碼：輸入時看不到(也可以在設定檔的 `NAS_PW_FILE` 指定權限 600 的密碼檔)。
+  - 兩步驟驗證碼：帳號有開才會問，輸入時看得到;不在終端機執行時改用 `--otp`。
 - 想先看會做什麼:加 `--dry-run`,不會改任何東西，也不用密碼。
 - 要指定 IP:加 `--ip 192.0.2.30`(一樣會檢查有沒有人用)。
 - 做完後，主機重開機或重新連線就會拿到這個 IP。
@@ -42,7 +45,7 @@ bash network/add-host.sh remove node-05
 | 項目 | 說明 |
 |---|---|
 | `NAS_SSH` | 連 NAS 用的 ssh 名稱(讀設定、改 DNS 用，不需要 root) |
-| `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、管理員帳號(空白就當場問)、密碼檔(空白就當場輸入) |
+| `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、登入時帳號提示的預設值(沒有終端機時直接用它)、密碼檔(空白就當場輸入) |
 | `NAS_CACERT`、`NAS_PIN` | 驗證 NAS 網頁憑證用的 CA 檔，或憑證公鑰指紋(`sha256//...`)。都沒填時不驗證憑證，見[限制](#限制) |
 | `DHCP_IF` | NAS 上發實驗室 IP 的網卡，例如 `eth0` |
 | `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、dhcpd 的 PID 檔、ARP 表;沒填就用 QNAP 的預設位置 |

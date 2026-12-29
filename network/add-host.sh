@@ -358,20 +358,24 @@ login() {
     [ -n "$BASE" ] || BASE="$(ssh -G "${C[NAS_SSH]}" 2>/dev/null | awk '$1=="hostname"{print $2; exit}')"
     [[ "$BASE" =~ ^[A-Za-z0-9._:-]+$ ]] || die "NAS 網頁位址不正確:$BASE"
     BASE="https://$BASE"
+    local typed
     NAS_USER="${C[NAS_USER]}"
-    [ -n "$NAS_USER" ] || NAS_USER="$(tty_read 'NAS 管理員帳號:' 0)" || die "設定檔沒有 NAS_USER,也沒有終端機可以問"
+    if typed="$(tty_read "NAS 帳號 [${NAS_USER}]: " 0)"; then
+        [ -z "$typed" ] || NAS_USER="$typed"
+    fi
+    [ -n "$NAS_USER" ] || die "設定檔沒有 NAS_USER,也沒有終端機可以問"
     [[ "$NAS_USER" =~ ^[A-Za-z0-9._-]+$ ]] || die "NAS 管理員帳號不正確:$NAS_USER"
     if [ -n "$PW_FILE" ]; then
         pw="$(head -n1 "$PW_FILE")"
     else
-        pw="$(tty_read "NAS 管理員 ${NAS_USER} 的密碼:" 1)" || die "沒有密碼檔，也沒有終端機可以輸入密碼"
+        pw="$(tty_read "NAS ${NAS_USER} 的密碼: " 1)" || die "沒有密碼檔，也沒有終端機可以輸入密碼"
     fi
     [ -n "$pw" ] || die "密碼是空的"
     resp="$(auth_request "$pw")"
     [ -n "$resp" ] || die "連不到 ${BASE}"
     if [ "$(xml_field "$resp" authPassed)" != 1 ] && { [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; }; then
         code="$OTP"
-        [ -n "$code" ] || code="$(tty_read '請輸入兩步驟驗證碼:' 1)" || die "需要兩步驟驗證碼，請加 --otp"
+        [ -n "$code" ] || code="$(tty_read '請輸入兩步驟驗證碼: ' 0)" || die "需要兩步驟驗證碼，請加 --otp"
         [[ "$code" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
         resp="$(auth_request "$pw" "$code")"
     fi
