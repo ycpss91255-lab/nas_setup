@@ -628,6 +628,21 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     rm -rf "$d"; rm -f /var/log/onboard/t20.*
 }
 
+@test "onboard here:--one-session 的網卡由 systemd-networkd 管理時,用 reconfigure 重新要 IP(renew 只續舊租約,換不到保留的 IP)" {
+    one_host_stubs
+    stub systemctl 'case "$*" in *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
+    stub networkctl 'case "$*" in "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
+    mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
+    run one_here --session-id t21 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)" /var/log/onboard/t21.*
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'networkctl reconfigure lo'
+    ! calls | grep -q '^networkctl renew'
+    grep -qx renew "$T/log/steps"
+}
+
 @test "onboard:--one-session 的 ssh 帶 ServerAlive,換 IP 後連線會在幾十秒內結束" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run one_remote --session-id t9 --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
