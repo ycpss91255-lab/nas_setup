@@ -147,7 +147,7 @@ teardown() { common_teardown; }
     grep -qx 'SUBSYSTEM=="drm", KERNEL=="renderD\*", SUBSYSTEMS=="host1x", MODE="0666"' "$f"
     [ "$(grep -c 'SUBSYSTEM=="drm"' "$f")" -eq 1 ]
     [ -z "$(grep -E 'card|controlD' "$f")" ]
-    calls | grep -qx 'udevadm trigger --action=change --subsystem-match=drm --sysname-match=renderD\*'
+    calls | grep -qx 'udevadm trigger --settle --action=change --subsystem-match=drm --sysname-match=renderD\*'
 }
 
 @test "Jetson here:不寫比對不到的 power 規則(power 節點的 subsystem 不同)" {
@@ -164,16 +164,31 @@ teardown() { common_teardown; }
     : > "$T/log/calls"
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
-    calls | grep -qx 'udevadm trigger --action=change --subsystem-match=drm --sysname-match=renderD\*'
+    calls | grep -qx 'udevadm trigger --settle --action=add --subsystem-match=drm --sysname-match=renderD\*'
     [ "$(calls | grep -n 'udevadm control --reload' | cut -d: -f1)" -lt "$(calls | grep -n 'sysname-match=renderD' | cut -d: -f1)" ]
-    [ "$(calls | tail -1)" = 'udevadm settle' ]
 }
 
-@test "Jetson here:trigger 之後等 udev 處理完(udevadm settle)" {
+@test "Jetson here/remove:每個 trigger 都只等自己的事件(--settle),不等全系統" {
     jetson_gpu; with_refresh_unit
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
-    [ "$(calls | grep '^udevadm' | tail -1)" = 'udevadm settle' ]
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    calls | grep -q '^udevadm trigger'
+    refute_calls '^udevadm trigger( --action| --name| --subsystem)'
+    refute_calls '^udevadm settle'
+}
+
+@test "Jetson check:host1x 不是第一個 render node 時也找得到" {
+    jetson_gpu; with_cdi_spec
+    mkdir -p "$R/sys/bus/host1x" "$R/sys/bus/platform" "$R/sys/class/drm/renderD128/device" "$R/sys/class/drm/renderD129/device"
+    ln -s "$R/sys/bus/platform" "$R/sys/class/drm/renderD128/device/subsystem"
+    ln -s "$R/sys/bus/host1x" "$R/sys/class/drm/renderD129/device/subsystem"
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
+    run "$SCRIPT" check --user alice
+    [ "$status" -eq 0 ]
+    calls | grep -q -- ' /dev/dri/renderD129$'
+    refute_calls 'renderD128'
 }
 
 @test "Jetson check:容器裡沒有 render node 時不會建出普通檔案而誤報 OK" {
@@ -189,6 +204,7 @@ teardown() { common_teardown; }
 @test "here 重跑時 state 不重複記錄" {
     jetson_gpu; with_refresh_unit
     run "$SCRIPT" here
+    [ "$status" -eq 0 ]
     rm -f "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules"
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
@@ -197,13 +213,40 @@ teardown() { common_teardown; }
 
 @test "沒有 spec 但 refresh 原本就開著時，不記成 here 開的(remove 不會關掉它)" {
     x86_gpu; with_refresh_unit
-    stub systemctl 'case "$*" in "is-enabled --quiet nvidia-cdi-refresh.path") exit 0 ;; *) exit 0 ;; esac'
+    stub systemctl 'case "$*" in "is-enabled nvidia-cdi-refresh.path") echo enabled ;; is-enabled*) exit 1 ;; esac'
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
+    refute_calls '^systemctl enable'
+    calls | grep -qx 'systemctl start nvidia-cdi-refresh.path'
+    ! grep -qx refresh "$R/var/lib/rootless-gpu/state"
     : > "$T/log/calls"
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
     refute_calls 'systemctl disable'
+}
+
+@test "refresh 只是 enabled-runtime 時當成沒開，永久啟用並記錄" {
+    x86_gpu; with_refresh_unit
+    stub systemctl 'case "$*" in "is-enabled nvidia-cdi-refresh.path") echo enabled-runtime ;; esac'
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'systemctl enable --now nvidia-cdi-refresh.path'
+    grep -qx refresh "$R/var/lib/rootless-gpu/state"
+}
+
+@test "enable 成功但產生 spec 失敗時也記下 refresh,重跑成功後 remove 會關掉它" {
+    x86_gpu; with_refresh_unit
+    stub systemctl 'case "$*" in is-enabled*) [ -e "'"$T"'/enabled" ] && echo enabled; exit 0 ;; "enable --now nvidia-cdi-refresh.path") : > "'"$T"'/enabled" ;; "start nvidia-cdi-refresh.service") [ -e "'"$T"'/svc-ok" ] || exit 1 ;; esac'
+    run "$SCRIPT" here
+    [ "$status" -ne 0 ]
+    : > "$T/svc-ok"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx refresh "$R/var/lib/rootless-gpu/state")" -eq 1 ]
+    : > "$T/log/calls"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'systemctl disable --now nvidia-cdi-refresh.path'
 }
 
 @test "Jetson check:nvidia-smi 成功但容器裡打不開 host1x render node 時回報 NG" {
