@@ -48,12 +48,44 @@ teardown() { common_teardown; }
     refute_calls 'nvidia-ctk cdi generate'
 }
 
+@test "here:cdi list 第一行是 nvidia.com/gpu=all、後面還有大量輸出時，不重新產生 spec" {
+    x86_gpu; with_refresh_unit
+    echo nvidia.com/gpu=all > "$T/cdi-list"
+    seq -f 'nvidia.com/gpu=%.0f' 20000 >> "$T/cdi-list"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    refute_calls '^systemctl (enable|start)'
+    refute_calls 'nvidia-ctk cdi generate'
+}
+
 @test "沒有 nvidia-cdi-refresh 的 toolkit:nvidia-ctk cdi generate 到 /etc/cdi(重開機後還在)" {
     x86_gpu
-    FAKE_CTK_VERSION=1.17.8 run "$SCRIPT" here
+    run "$SCRIPT" here
     [ "$status" -eq 0 ]
     calls | grep -q "nvidia-ctk cdi generate --output=$R/etc/cdi/nvidia.yaml"
     refute_calls "--output=$R/var/run/cdi"
+}
+
+@test "remove 還原 here 產生 spec 前原有的 /etc/cdi/nvidia.yaml" {
+    x86_gpu
+    printf 'cdiVersion: 0.7.0\nkind: custom.com/gpu\n' > "$R/etc/cdi/nvidia.yaml"
+    sha256sum "$R/etc/cdi/nvidia.yaml" > "$T/spec.sha"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    grep -qx generated "$R/etc/cdi/nvidia.yaml"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    sha256sum -c --quiet "$T/spec.sha"
+}
+
+@test "remove 拿掉 here 新建的 /etc/cdi/nvidia.yaml" {
+    x86_gpu
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ -s "$R/etc/cdi/nvidia.yaml" ]
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/etc/cdi/nvidia.yaml" ]
 }
 
 @test "here 不重啟、不 reload docker、containerd、k3s" {
@@ -88,10 +120,12 @@ teardown() { common_teardown; }
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
     [ -s "$R/var/lib/rootless-gpu/state" ]
+    echo generated > "$R/var/run/cdi/nvidia.yaml"
     : > "$T/log/calls"
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
     calls | grep -qx 'systemctl disable --now nvidia-cdi-refresh.path'
+    [ ! -e "$R/var/run/cdi/nvidia.yaml" ]
 }
 
 @test "remove 不刪原本就有的 CDI spec、不停原本就開的 refresh" {
@@ -112,6 +146,21 @@ teardown() { common_teardown; }
     calls | grep -q -- '--device nvidia.com/gpu=all'
     refute_calls ' --runtime( |=)'
     [[ "$output" == *"OK"* ]]
+}
+
+@test "check:docker info 第一行是 nvidia.com/gpu=all、後面還有大量輸出時，不誤報 NG" {
+    x86_gpu; with_cdi_spec
+    stub docker 'case "$*" in *info*) echo nvidia.com/gpu=all; seq -f "nvidia.com/gpu=%.0f" 20000 ;; *) echo "GPU 0: NVIDIA RTX 2000 Ada Generation" ;; esac'
+    run "$SCRIPT" check --user alice
+    [[ "$output" != *"看不到 nvidia.com/gpu=all"* ]]
+    [ "$status" -eq 0 ]
+    calls | grep -q -- '--device nvidia.com/gpu=all'
+}
+
+@test "check --user 沒給帳號時顯示用法並以 2 結束" {
+    run "$SCRIPT" check --user
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"用法"* ]]
 }
 
 @test "check:沒有 CDI spec 時回報 NG" {
@@ -220,10 +269,12 @@ teardown() { common_teardown; }
     refute_calls '^systemctl enable'
     calls | grep -qx 'systemctl start nvidia-cdi-refresh.path'
     ! grep -qx refresh "$R/var/lib/rootless-gpu/state"
+    echo generated > "$R/var/run/cdi/nvidia.yaml"
     : > "$T/log/calls"
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
     refute_calls 'systemctl disable'
+    [ -f "$R/var/run/cdi/nvidia.yaml" ]
 }
 
 @test "refresh 只是 enabled-runtime 時當成沒開，永久啟用並記錄" {

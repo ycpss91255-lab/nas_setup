@@ -13,7 +13,7 @@ common_setup() {
     stub systemd-tmpfiles
     stub runuser 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"'
     stub getent 'case "$*" in "passwd alice") echo "alice:x:5001:5001::/home/alice:/bin/bash" ;; *) exit 2 ;; esac'
-    stub nvidia-ctk 'case "$*" in --version) echo "NVIDIA Container Toolkit CLI version ${FAKE_CTK_VERSION:-1.20.0}" ;; "cdi list") cat "'"$T"'/cdi-list" 2>/dev/null ;; esac'
+    stub nvidia-ctk 'case "$*" in --version) echo "NVIDIA Container Toolkit CLI version ${FAKE_CTK_VERSION:-1.20.0}" ;; "cdi list") cat "'"$T"'/cdi-list" 2>/dev/null ;; "cdi generate --output="*) echo generated > "${3#--output=}" ;; esac'
     stub id 'case "$*" in -u) echo 0 ;; "-nG "*) echo "${FAKE_GROUPS:-users}" ;; *) /usr/bin/id "$@" ;; esac'
 }
 
