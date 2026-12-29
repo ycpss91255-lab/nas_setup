@@ -1,5 +1,3 @@
-# 連 NAS 的 LDAP:用查詢帳號找使用者與群組，再用使用者自己的密碼登入(bind)驗證。
-# 不讀取任何密碼雜湊。
 ldap {
 	server = "ldaps://$ENV{LDAP_HOST}"
 	identity = "uid=$ENV{LDAP_BIND_USER},ou=people,$ENV{LDAP_BASE_DN}"
@@ -14,7 +12,6 @@ ldap {
 		scope = 'one'
 	}
 
-	# QNAP LDAP 的群組是 posixGroup,成員記在 memberUid
 	group {
 		base_dn = "ou=group,${..base_dn}"
 		filter = '(objectClass=posixGroup)'
@@ -36,7 +33,6 @@ ldap {
 		ldap_debug = 0
 	}
 
-	# NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(連線仍加密)
 	tls {
 		require_cert = 'never'
 	}
