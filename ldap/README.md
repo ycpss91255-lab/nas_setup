@@ -218,9 +218,27 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 
 ## 主機改成驗證
 
+在主機上(有 repo 時):
+
 ```sh
 sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
 ```
+
+從管理電腦改已經上線的主機,一次一台,改完確認過再做下一台:
+
+1. 另外開一個 SSH 連線到主機並 `sudo -i` 留著,出問題時用它還原。
+2. 複製並安裝:
+   ```sh
+   scp ldap/install-ldap-ca.sh <ca.pem 路徑> <主機>:/tmp/
+   ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh install --ca /tmp/ca.pem
+   ```
+3. 確認:
+   ```sh
+   ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh check
+   ssh -o PubkeyAuthentication=no <LDAP 帳號>@<主機> id
+   ```
+   `check` 通過、LDAP 帳號用密碼登入得了才算完成。不通過就在留著的連線執行 `bash /tmp/install-ldap-ca.sh remove` 改回。
+4. 刪掉暫存檔:`ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem`。
 
 - 先用這張 CA 檢查 NAS 的憑證(openssl 與 ldapsearch,名稱要和 `ldap_uri` 相符),沒通過就停下,不修改任何東西。
 - CA 放到 `/etc/ssl/nas-ldap-ca.pem`,**不加進系統的 CA 清單**(只給 LDAP 用;`ca.key` 外流時影響範圍只有 LDAP)。已有 `/etc/ldap/ldap.conf` 時 `TLS_CACERT` 指向這張 CA、`TLS_REQCERT demand`;沒有就不建立(避免和套件的設定檔衝突)。
