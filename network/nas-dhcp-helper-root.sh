@@ -42,7 +42,11 @@ say() {
     if [ -n "$SYSLOG_HOST" ]; then
         ts="$(date '+%b %e %H:%M:%S')"
         host="$(hostname 2>/dev/null || uname -n)"
-        if { printf '<133>%s %s %s: %s\n' "$ts" "$host" "$TAG" "$1" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"; } 2>/dev/null; then
+        if command -v timeout >/dev/null 2>&1; then
+            if printf '<133>%s %s %s: %s\n' "$ts" "$host" "$TAG" "$1" | timeout 5 bash -c 'cat > "/dev/tcp/$0/$1"' "$SYSLOG_HOST" "$SYSLOG_PORT" 2>/dev/null; then
+                return 0
+            fi
+        elif { printf '<133>%s %s %s: %s\n' "$ts" "$host" "$TAG" "$1" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"; } 2>/dev/null; then
             return 0
         fi
     fi
@@ -83,8 +87,9 @@ DHCPD_BIN=${CF_DHCPD_BIN:-/usr/local/sbin/dhcpd}
 DHCPD_PID=${CF_DHCPD_PID:-/var/lib/dhcpd/${IFACE}.pid}
 PS_CMD=${CF_PS_CMD:-/bin/ps}
 CACHE_DIR=${CF_CACHE_DIR:-/var/cache/netmgr}
+PROC_DIR=${CF_PROC_DIR:-/proc}
 
-for v in DIR QS_UTIL NM_CONF DHCPD_CONF DHCPD_BIN DHCPD_PID PS_CMD CACHE_DIR; do
+for v in DIR QS_UTIL NM_CONF DHCPD_CONF DHCPD_BIN DHCPD_PID PS_CMD CACHE_DIR PROC_DIR; do
     [[ "${!v}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "$TAG: 設定檔的 $v 要是絕對路徑" >&2; exit 1; }
 done
 [[ "$IFACE" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$TAG: 設定檔的 IFACE 不正確" >&2; exit 1; }
@@ -119,10 +124,15 @@ done
 [ "$(stat -c %u "$REQ")" = "$REQ_UID" ] || fail "$REQ 的擁有者不是設定的帳號，不執行"
 
 take_lock() {
-    local p
+    local p age
     if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
     p=$(cat "$LOCK/pid" 2>/dev/null || true)
-    if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'nas-dhcp-helper-root\.sh'; then return 1; fi
+    if [[ "$p" =~ ^[0-9]+$ ]]; then
+        if kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'nas-dhcp-helper-root\.sh'; then return 1; fi
+    else
+        age=$(( $(date +%s) - $(stat -c %Y "$LOCK" 2>/dev/null || echo 0) ))
+        [ "$age" -ge 120 ] || return 1
+    fi
     rm -rf "$LOCK"
     mkdir "$LOCK" 2>/dev/null || return 1
     echo $$ > "$LOCK/pid"
@@ -130,7 +140,7 @@ take_lock() {
 
 sect() {
     awk -v ifc="$IFACE" '
-        function flush(  i) { if (ifn == ifc) for (i = 1; i <= c; i++) print L[i]; c = 0; ifn = "" }
+        function flush(  i) { if (ifn == ifc && hr) { cnt++; if (cnt == 1) for (i = 1; i <= c; i++) print L[i] } c = 0; ifn = ""; hr = 0 }
         /^\[/ { flush(); next }
         {
             if (match($0, /^[ \t]*[A-Za-z_]+[ \t]*=/)) {
@@ -138,15 +148,116 @@ sect() {
                 gsub(/[ \t=]/, "", k); sub(/^[ \t]+/, "", v); sub(/[ \t\r]+$/, "", v)
                 L[++c] = k "=" v
                 if (k == "ifname") ifn = v
+                if (k == "dhcp_ip_range_s") hr = 1
             }
         }
-        END { flush() }' "$NM_CONF"
+        END { flush(); if (cnt != 1) exit 3 }' "$NM_CONF"
+}
+
+SECT=""
+load_sect() {
+    SECT=$(sect) && [ -n "$SECT" ] || { WHY="DHCP 設定裡沒有唯一一份介面 $IFACE 的設定"; return 1; }
+    [ "$(printf '%s\n' "$SECT" | grep -c '^reserved_ip=')" -le 1 ] || { WHY="DHCP 設定裡 reserved_ip 不只一行"; return 1; }
+}
+
+val() { printf '%s\n' "$SECT" | sed -n "s/^$1=//p" | head -n1; }
+
+ipok() {
+    local re='^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$'
+    [[ "$1" =~ $re ]] || return 1
+    [ "${BASH_REMATCH[1]}" -le 255 ] && [ "${BASH_REMATCH[2]}" -le 255 ] && [ "${BASH_REMATCH[3]}" -le 255 ] && [ "${BASH_REMATCH[4]}" -le 255 ]
+}
+
+netcheck() {
+    local s e
+    [ "$(val ifname)" = "$IFACE" ] || { WHY="DHCP 設定裡沒有介面 $IFACE"; return 1; }
+    [ "$(val dhcp_status)" = enable ] || { WHY="NAS 的 DHCP 伺服器($IFACE)沒有啟用"; return 1; }
+    [ "$(val dhcp_mask)" = 255.255.255.0 ] || { WHY="NAS DHCP 的遮罩不是 /24"; return 1; }
+    s=$(val dhcp_ip_range_s); e=$(val dhcp_ip_range_e)
+    ipok "$s" && ipok "$e" || { WHY="讀不懂 NAS DHCP 的動態範圍"; return 1; }
+    [ "${s%.*}" = "$NET" ] && [ "${e%.*}" = "$NET" ] || { WHY="NAS DHCP 的動態範圍不在設定的網段 $NET.0/24(要重新 install?)"; return 1; }
+    [ "${s##*.}" -le "${e##*.}" ] || { WHY="NAS DHCP 的動態範圍起點大於終點"; return 1; }
 }
 
 reservations() {
-    sect | sed -n 's/^reserved_ip=//p' | grep -o '{[^}]*}' \
-        | sed -n 's/.*"Device_name":"\([^"]*\)".*"IP_address":"\([^"]*\)".*"MAC_address":"\([^"]*\)".*/\1|\3|\2/p' \
-        | awk -F'|' '{ print $1 "|" tolower($2) "|" $3 }'
+    val reserved_ip | awk -v ifc="$IFACE" '
+        function bad(m) { if (err == "") err = m; i = n + 1 }
+        function ws() { while (i <= n && index(" \t\r\n", substr(s, i, 1))) i++ }
+        function jstr(   c, o) {
+            if (substr(s, i, 1) != "\"") { bad("str"); return "" }
+            i++; o = ""
+            while (i <= n) {
+                c = substr(s, i, 1)
+                if (c == "\"") { i++; return o }
+                if (c == "\\") {
+                    c = substr(s, i + 1, 1)
+                    if (c == "\"" || c == "\\" || c == "/") { o = o c; i += 2; continue }
+                    bad("escape"); return ""
+                }
+                if (c < " ") { bad("ctrl"); return "" }
+                o = o c; i++
+            }
+            bad("unterminated"); return ""
+        }
+        function scalar(   st, tok) {
+            if (substr(s, i, 1) == "\"") return jstr()
+            st = i
+            while (i <= n && substr(s, i, 1) ~ /[A-Za-z0-9.+-]/) i++
+            tok = substr(s, st, i - st)
+            if (tok !~ /^(true|false|null|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)$/) bad("value")
+            return "\001"
+        }
+        function obj(   k, v, c) {
+            split("", K)
+            i++; ws()
+            if (substr(s, i, 1) == "}") { i++; return }
+            while (err == "") {
+                k = jstr(); if (err != "") return
+                if (k in K) { bad("dupkey"); return }
+                ws(); if (substr(s, i, 1) != ":") { bad("colon"); return }
+                i++; ws()
+                v = scalar(); if (err != "") return
+                K[k] = v
+                ws(); c = substr(s, i, 1)
+                if (c == ",") { i++; ws(); continue }
+                if (c == "}") { i++; return }
+                bad("objsep")
+            }
+        }
+        function item(   nm, mc, ip) {
+            if (!("Device_name" in K) || !("IP_address" in K) || !("MAC_address" in K)) { bad("missing"); return }
+            if (("ifname" in K) && K["ifname"] != ifc) return
+            nm = K["Device_name"]; mc = tolower(K["MAC_address"]); ip = K["IP_address"]
+            if (nm !~ /^[A-Za-z0-9._-]+$/) { bad("name"); return }
+            if (mc !~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/) { bad("mac"); return }
+            if (ip !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { bad("ip"); return }
+            out = out nm "|" mc "|" ip "\n"
+        }
+        { s = s $0 }
+        END {
+            n = length(s); i = 1; err = ""; out = ""
+            ws()
+            if (i <= n) {
+                if (substr(s, i, 1) != "[") bad("array")
+                else {
+                    i++; ws()
+                    if (substr(s, i, 1) == "]") i++
+                    else while (err == "") {
+                        if (substr(s, i, 1) != "{") { bad("obj"); break }
+                        obj(); if (err != "") break
+                        item(); if (err != "") break
+                        ws(); c = substr(s, i, 1)
+                        if (c == ",") { i++; ws(); continue }
+                        if (c == "]") { i++; break }
+                        bad("arrsep")
+                    }
+                }
+                ws()
+                if (err == "" && i <= n) bad("trailing")
+            }
+            if (err != "") exit 2
+            printf "%s", out
+        }'
 }
 
 dhcpd_has() {
@@ -162,18 +273,33 @@ dhcpd_has() {
         END { if (mode == "exact") exit f ? 0 : 1; exit a ? 0 : 1 }' "$DHCPD_CONF"
 }
 
-fix_modes() {
-    local f m
-    for f in "$NM_CONF" "$DHCPD_CONF"; do
-        [ -f "$f" ] && [ ! -L "$f" ] || continue
-        m=$(stat -c %a "$f" 2>/dev/null) || continue
-        [ "$m" = 644 ] || chmod 644 "$f"
-    done
+NM_MODE=""
+DH_MODE=""
+snap_modes() {
+    NM_MODE=$(stat -c %a "$NM_CONF" 2>/dev/null || true)
+    DH_MODE=$(stat -c %a "$DHCPD_CONF" 2>/dev/null || true)
 }
 
-netcfg() { sect | grep -E '^(dhcp_ip_range_s|dhcp_ip_range_e|dhcp_mask|dhcp_status|option_routers|DNS_primary|DNS_secondary|max_lease_time|domain_name)=' | sort; }
+fix_one() {
+    local f=$1 want=$2 m
+    [ -n "$want" ] || return 0
+    [ -f "$f" ] && [ ! -L "$f" ] || return 1
+    want=$(printf '%o' $(( 8#$want & ~8#022 )))
+    m=$(stat -c %a "$f" 2>/dev/null) || return 1
+    [ "$m" = "$want" ] || chmod "$want" "$f" 2>/dev/null || return 1
+    [ "$(stat -c %a "$f" 2>/dev/null)" = "$want" ]
+}
 
-dhcpd_pid() { tr -dc '0-9' < "$DHCPD_PID" 2>/dev/null || true; }
+fix_modes() {
+    local r=0
+    fix_one "$NM_CONF" "$NM_MODE" || r=1
+    fix_one "$DHCPD_CONF" "$DH_MODE" || r=1
+    return "$r"
+}
+
+netcfg() { printf '%s\n' "$SECT" | grep -E '^(dhcp_ip_range_s|dhcp_ip_range_e|dhcp_mask|dhcp_status|option_routers|DNS_primary|DNS_secondary|max_lease_time|domain_name)=' | sort; }
+
+dhcpd_pid() { tr -dc '0-9' 2>/dev/null < "$DHCPD_PID" || true; }
 
 result() {
     local id=$1 st=$2 rc=$3 msg=$4 extra=${5:-} t
@@ -190,12 +316,11 @@ octet_ok() {
     local ip=$1 o s e x
     o=${ip##*.}
     [ "$o" -ge "$MIN" ] && [ "$o" -le "$MAX" ] || { WHY="IP 不在保留範圍 $NET.$MIN~$NET.$MAX"; return 1; }
-    s=$(sect | sed -n 's/^dhcp_ip_range_s=//p' | head -n1)
-    e=$(sect | sed -n 's/^dhcp_ip_range_e=//p' | head -n1)
-    if [ "${s%.*}" = "$NET" ] && [ "${e%.*}" = "$NET" ] && [ "$o" -ge "${s##*.}" ] && [ "$o" -le "${e##*.}" ]; then
+    s=$(val dhcp_ip_range_s); e=$(val dhcp_ip_range_e)
+    if [ "$o" -ge "${s##*.}" ] && [ "$o" -le "${e##*.}" ]; then
         WHY="IP 在 DHCP 動態範圍"; return 1
     fi
-    for x in $(sect | sed -n 's/^\(option_routers\|DNS_primary\|DNS_secondary\)=//p'); do
+    for x in $(printf '%s\n' "$SECT" | sed -n 's/^\(option_routers\|DNS_primary\|DNS_secondary\)=//p'); do
         [ "$x" != "$ip" ] || { WHY="IP 是閘道或 DNS"; return 1; }
     done
     [[ ",$PROTECT," != *",$o,"* ]] || { WHY="IP 在保護清單"; return 1; }
@@ -203,35 +328,58 @@ octet_ok() {
 }
 
 verify() {
-    local act=$1 name=$2 mac=$3 ip=$4 i nm dh
+    local act=$1 name=$2 mac=$3 ip=$4 i nm dh rs
     for ((i = 0; i <= WAIT_SECONDS; i++)); do
         fix_modes
         nm=0; dh=0
-        if reservations | grep -qxF "$name|$mac|$ip"; then nm=1; fi
-        if [ "$act" = add ]; then
-            dhcpd_has exact "$name" "$mac" "$ip" && dh=1
-            [ "$nm" = 1 ] && [ "$dh" = 1 ] && return 0
-        else
-            reservations | awk -F'|' -v n="$name" -v m="$mac" -v i="$ip" '$1 == n || $2 == m || $3 == i { f = 1 } END { exit f ? 0 : 1 }' || nm=2
-            dhcpd_has any "$name" "$mac" "$ip" || dh=2
-            [ "$nm" = 2 ] && [ "$dh" = 2 ] && return 0
+        if load_sect && rs=$(reservations); then
+            if printf '%s\n' "$rs" | grep -qxF "$name|$mac|$ip"; then nm=1; fi
+            if [ "$act" = add ]; then
+                dhcpd_has exact "$name" "$mac" "$ip" && dh=1
+                [ "$nm" = 1 ] && [ "$dh" = 1 ] && return 0
+            else
+                printf '%s\n' "$rs" | awk -F'|' -v n="$name" -v m="$mac" -v i="$ip" '$1 == n || $2 == m || $3 == i { f = 1 } END { exit f ? 0 : 1 }' || nm=2
+                dhcpd_has any "$name" "$mac" "$ip" || dh=2
+                [ "$nm" = 2 ] && [ "$dh" = 2 ] && return 0
+            fi
         fi
         [ "$i" -lt "$WAIT_SECONDS" ] && sleep 1
     done
     return 1
 }
 
+dhcpd_live() {
+    local p
+    p=$(dhcpd_pid)
+    if [ -n "$p" ] && [ -r "$PROC_DIR/$p/cmdline" ] \
+        && tr '\0' '\n' < "$PROC_DIR/$p/cmdline" | awk -v c="$DHCPD_CONF" 'NR == 1 && $0 ~ /dhcpd$/ { d = 1 } prev == "-cf" && $0 == c { f = 1 } { prev = $0 } END { exit (d && f) ? 0 : 1 }'; then
+        return 0
+    fi
+    "$PS_CMD" w 2>/dev/null | grep -F -- "-cf $DHCPD_CONF" | grep -q dhcpd
+}
+
 dhcpd_up() {
     local i
     for ((i = 0; i <= WAIT_SECONDS; i++)); do
-        "$PS_CMD" 2>/dev/null | grep -F -- "-cf $DHCPD_CONF" | grep -q dhcpd && return 0
+        dhcpd_live && return 0
         [ "$i" -lt "$WAIT_SECONDS" ] && sleep 1
     done
     return 1
 }
 
+live_ok() {
+    local act=$1 name=$2 mac=$3 ip=$4
+    if [ "$act" = add ]; then
+        dhcpd_has exact "$name" "$mac" "$ip" || { WHY="DHCP 保留已經有，但 dhcpd 設定裡沒有對應的 host 區塊"; return 1; }
+    else
+        ! dhcpd_has any "$name" "$mac" "$ip" || { WHY="DHCP 保留已經沒有，但 dhcpd 設定裡還有"; return 1; }
+    fi
+    "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1 || { WHY="dhcpd 設定檢查沒過"; return 1; }
+    dhcpd_up || { WHY="dhcpd 沒有在跑"; return 1; }
+}
+
 handle() {
-    local id=$1 w=$2 body act name mac ip r rn rm ri hit verb rc oldpid newpid restarted tf others netcfg
+    local id=$1 w=$2 body act name mac ip r rn rm ri exact conflict verb rc oldpid newpid restarted tf others netcfg rs
     if [ -L "$w" ] || [ ! -f "$w" ]; then reject "$id" "不是一般檔案"; return; fi
     [ "$(stat -c %u "$w")" = "$REQ_UID" ] || { reject "$id" "檔案擁有者不對"; return; }
     [ "$(stat -c %h "$w")" = 1 ] || { reject "$id" "檔案有硬連結"; return; }
@@ -244,29 +392,33 @@ handle() {
     [ $((16#${mac:0:2} & 1)) -eq 0 ] || { reject "$id" "MAC 是群播位址"; return; }
     [ "$mac" != 00:00:00:00:00:00 ] || { reject "$id" "MAC 不能全是 0"; return; }
     WHY=""
-    octet_ok "$ip" || { reject "$id" "$WHY"; return; }
-    [ "$(sect | sed -n 's/^ifname=//p' | head -n1)" = "$IFACE" ] || { reject "$id" "DHCP 設定裡沒有介面 $IFACE"; return; }
-    hit=0
+    load_sect && netcheck && octet_ok "$ip" || { reject "$id" "$WHY"; return; }
+    rs=$(reservations) || { reject "$id" "NAS 的 DHCP 保留(reserved_ip)格式看不懂，不處理"; return; }
+    exact=0; conflict=0; r=""
     while IFS='|' read -r rn rm ri; do
         [ -n "$rn" ] || continue
-        if [ "$rn" = "$name" ] && [ "$rm" = "$mac" ] && [ "$ri" = "$ip" ]; then hit=2; continue; fi
-        if [ "$rn" = "$name" ] || [ "$rm" = "$mac" ] || [ "$ri" = "$ip" ]; then
-            [ "$hit" = 2 ] || hit=1
-            r="$rn $rm $ri"
-        fi
-    done <<< "$(reservations)"
-    if [ "$act" = add ]; then
-        [ "$hit" != 1 ] || { reject "$id" "名稱、MAC 或 IP 已經保留給別的項目($r)"; return; }
-        if [ "$hit" = 2 ]; then result "$id" ok 0 "已經有 $name $mac $ip,沒有變更"; say "add $name $mac $ip ok(已存在，沒有變更)"; return; fi
-        verb=POST
-    else
-        if [ "$hit" = 0 ]; then result "$id" ok 0 "沒有 $name 的保留，沒有變更"; say "del $name $mac $ip ok(本來就沒有)"; return; fi
-        [ "$hit" = 2 ] || { reject "$id" "名稱、MAC、IP 和現有保留不完全相同"; return; }
-        verb=DELETE
+        if [ "$rn" = "$name" ] && [ "$rm" = "$mac" ] && [ "$ri" = "$ip" ]; then exact=$((exact + 1)); continue; fi
+        if [ "$rn" = "$name" ] || [ "$rm" = "$mac" ] || [ "$ri" = "$ip" ]; then conflict=1; r="$rn $rm $ri"; fi
+    done <<< "$rs"
+    [ "$exact" -le 1 ] || { reject "$id" "NAS 的 DHCP 保留裡 $name 重複，請先在 NAS 網頁整理"; return; }
+    if [ "$conflict" = 1 ]; then
+        if [ "$act" = add ]; then reject "$id" "名稱、MAC 或 IP 已經保留給別的項目($r)"; else reject "$id" "名稱、MAC、IP 和現有保留不完全相同($r)"; fi
+        return
     fi
+    if [ "$act" = add ] && [ "$exact" = 1 ]; then
+        live_ok add "$name" "$mac" "$ip" || { result "$id" error "-" "已經有 $name $mac $ip,但 $WHY"; say "add $name $mac $ip 失敗:$WHY"; return; }
+        result "$id" ok 0 "已經有 $name $mac $ip,沒有變更"; say "add $name $mac $ip ok(已存在，沒有變更)"; return
+    fi
+    if [ "$act" = del ] && [ "$exact" = 0 ]; then
+        live_ok del "$name" "$mac" "$ip" || { result "$id" error "-" "沒有 $name 的保留，但 $WHY"; say "del $name $mac $ip 失敗:$WHY"; return; }
+        result "$id" ok 0 "沒有 $name 的保留，沒有變更"; say "del $name $mac $ip ok(本來就沒有)"; return
+    fi
+    verb=POST
+    [ "$act" = add ] || verb=DELETE
     oldpid=$(dhcpd_pid)
-    others=$(reservations | grep -vxF "$name|$mac|$ip" | sort)
+    others=$(printf '%s\n' "$rs" | grep -vxF "$name|$mac|$ip" | sort)
     netcfg=$(netcfg)
+    snap_modes
     tf="$CACHE_DIR/$(date +%s)$$_dhcp_set_reserved_ips_temp.json"
     if [ -e "$tf" ] || [ -L "$tf" ]; then reject "$id" "暫存檔已經存在"; return; fi
     if ! ( set -C; umask 077; printf '{"%s": [{"Device_name": "%s", "IP_address": "%s", "MAC_address": "%s", "ifname": "%s"}]}\n' "$verb" "$name" "$ip" "$mac" "$IFACE" > "$tf" ) 2>/dev/null; then
@@ -278,40 +430,50 @@ handle() {
     fix_modes
     if [ "$rc" != 0 ]; then
         rm -f "$tf"
-        result "$id" error "$rc" "qs_util 失敗" "perm=checked"
+        perm_result "$id" "$rc" "qs_util 失敗"
         say "$act $name $mac $ip 失敗:qs_util 結束碼 $rc"
         return
     fi
     if ! verify "$act" "$name" "$mac" "$ip"; then
         rm -f "$tf"
-        fix_modes
-        result "$id" error "$rc" "qs_util 回 0,但讀回設定不符" "perm=checked"
+        perm_result "$id" "$rc" "qs_util 回 0,但讀回設定不符"
         say "$act $name $mac $ip 失敗:qs_util 回 0 但讀回設定不符"
         return
     fi
     rm -f "$tf"
-    fix_modes
-    if [ "$(reservations | grep -vxF "$name|$mac|$ip" | sort)" != "$others" ] || [ "$(netcfg)" != "$netcfg" ]; then
-        result "$id" error "$rc" "其他保留或 DHCP 設定被改到，請對照備份檢查" "perm=checked"
+    if ! load_sect || ! rs=$(reservations) || [ "$(printf '%s\n' "$rs" | grep -vxF "$name|$mac|$ip" | sort)" != "$others" ] || [ "$(netcfg)" != "$netcfg" ]; then
+        perm_result "$id" "$rc" "其他保留或 DHCP 設定被改到，請對照備份檢查"
         say "$act $name $mac $ip 失敗:其他保留或 DHCP 設定被改到"
         return
     fi
     if ! "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1; then
-        result "$id" error "$rc" "dhcpd 設定檢查沒過" "perm=checked"
+        perm_result "$id" "$rc" "dhcpd 設定檢查沒過"
         say "$act $name $mac $ip 失敗:dhcpd 設定檢查沒過"
         return
     fi
     if ! dhcpd_up; then
-        result "$id" error "$rc" "dhcpd 沒有在跑" "perm=checked"
+        perm_result "$id" "$rc" "dhcpd 沒有在跑"
         say "$act $name $mac $ip 失敗:dhcpd 沒有在跑"
         return
     fi
     newpid=$(dhcpd_pid)
     restarted=no
     [ -n "$newpid" ] && [ "$newpid" != "$oldpid" ] && restarted=yes
-    fix_modes
+    if ! fix_modes; then
+        result "$id" error "$rc" "$act $name $mac $ip 已寫入，但沒辦法把設定檔權限恢復成寫入前" "restarted=$restarted"$'\n'"perm=failed"
+        say "$act $name $mac $ip 已寫入，但沒辦法恢復設定檔權限"
+        return
+    fi
     result "$id" ok "$rc" "$act $name $mac $ip 完成" "restarted=$restarted"$'\n'"perm=checked"
     say "$act $name $mac $ip ok(dhcpd 重新啟動:$restarted,已確認檔案權限)"
+}
+
+perm_result() {
+    if fix_modes; then
+        result "$1" error "$2" "$3" "perm=checked"
+    else
+        result "$1" error "$2" "$3;設定檔權限也沒辦法恢復" "perm=failed"
+    fi
 }
 
 process_all() {
@@ -336,7 +498,7 @@ process_all() {
 }
 
 take_lock || exit 0
-trap 'rm -rf "$LOCK"' EXIT
+trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" != "$$" ] || rm -rf "$LOCK"' EXIT
 END=$((SECONDS + LOOP_SECONDS))
 while :; do
     process_all
