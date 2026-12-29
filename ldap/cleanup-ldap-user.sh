@@ -102,11 +102,18 @@ survey_here() {
         ent="$(getent passwd "$u")" || grc=$?
         case "$grc" in
             0) uid="$(cut -d: -f3 <<< "$ent")" ;;
-            2) ;;
+            2) systemctl is-active --quiet sssd || { echo "sssd 沒在執行,無法確認 ${u} 有沒有留下東西,不處理"; return 1; } ;;
             *) echo "查詢 ${u} 的帳號資料失敗(getent 結束碼 ${grc}),不處理"; return 1 ;;
         esac
     fi
-    [ -n "$uid" ] || { echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2; }
+    if [ -z "$uid" ]; then
+        local f left=()
+        for f in "/var/mail/${u}" "/var/spool/cron/crontabs/${u}" "/var/lib/systemd/linger/${u}"; do
+            [ ! -e "$f" ] || left+=("$f")
+        done
+        [ ${#left[@]} -eq 0 ] || { echo "查不到 ${u} 的 uid,但還有 ${left[*]},請手動確認後處理"; return 1; }
+        echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2
+    fi
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
     local uent urc=0
     uent="$(getent passwd "$uid")" || urc=$?
