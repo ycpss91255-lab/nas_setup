@@ -25,7 +25,7 @@ case "$*" in
         elif [ -n "${EXIST_UUID:-}" ]; then echo "$EXIST_UUID"
         else exit 10; fi ;;
     "connection add "*) touch "$T/added" ;;
-    "connection delete "*) rm -f "$T/added"; unset EXIST_UUID ;;
+    "connection delete "*) [ -n "${NM_DOWN:-}" ] && exit 8; rm -f "$T/added"; unset EXIST_UUID ;;
     "connection edit "*)
         printf '%s\n' "${XDG_CACHE_HOME:-}" > "$T/edit-cache"
         [ -n "${INTERRUPT:-}" ] && { kill -TERM "$PPID"; exit 1; }
@@ -305,7 +305,6 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -ne 0 ]
     [ -e "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid" ]
     [ -e "$(ca_path)" ]
-    ! grep -q '^connection delete' "$T/calls"
 }
 
 @test "建立時 NetworkManager 沒回應就停止，不建立連線" {

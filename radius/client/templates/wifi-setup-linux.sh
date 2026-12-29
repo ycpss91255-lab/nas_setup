@@ -75,8 +75,17 @@ delete_own() {
 }
 
 if [ "$REMOVE" = 1 ]; then
-    check_own
-    delete_own
+    if [ -f "$RECORD" ]; then
+        rc=0
+        nmcli connection delete "$(cat "$RECORD")" >/dev/null 2>&1 || rc=$?
+        case "$rc" in
+            0) echo "已刪除連線「$CON_NAME」" ;;
+            10) ;;
+            *) die "NetworkManager 沒有回應(nmcli 結束代碼 $rc),什麼都沒改" ;;
+        esac
+    else
+        check_own
+    fi
     rm -f "$RECORD"
     if ! compgen -G "$STATE_DIR/*.uuid" >/dev/null; then
         rm -f "$CA_FILE"
@@ -158,7 +167,7 @@ fail_new() {
 if [ "$ASK" = 0 ]; then
     hist="$(mktemp -d)"
     trap 'rm -rf "$hist"' EXIT
-    trap 'exit 130' INT TERM HUP
+    trap 'fail_new "中斷了，已刪掉剛建立的連線"' INT TERM HUP
     printf 'set 802-1x.password %s\nsave persistent\nquit\n' "$PASSWORD" \
         | XDG_CACHE_HOME="$hist" nmcli connection edit uuid "$NEW_UUID" >/dev/null 2>&1 || fail_new "密碼存不進金鑰圈，可改用 --ask-every-time"
     rm -rf "$hist"
@@ -167,6 +176,7 @@ if [ "$ASK" = 0 ]; then
     [ "$stored" = "$PASSWORD" ] || { stored=""; fail_new "密碼沒有存進金鑰圈(沒有桌面登入或金鑰圈鎖著?),可改用 --ask-every-time"; }
     stored=""
     PASSWORD=""
+    trap - INT TERM HUP
 fi
 
 [ "$CONNECT" = 1 ] || exit 0
