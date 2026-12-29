@@ -3,7 +3,7 @@
 setup() {
     T="$(mktemp -d)"
     mkdir -p "$T/bin"
-    printf '#!/bin/sh\necho "docker $*" >> "%s/calls"\ncase "$1" in inspect) echo true ;; esac\n' "$T" > "$T/bin/docker"
+    printf '#!/bin/sh\necho "docker $*" >> "%s/calls"\ncase "$1" in inspect) echo "${FAKE_STATE:-running false 0}" ;; esac\n' "$T" > "$T/bin/docker"
     chmod +x "$T/bin/docker"
     export PATH="$T/bin:$PATH"
     C="$T/Corefile"
@@ -32,7 +32,7 @@ root_forward() { awk '/^\. \{/{r=1} r && /^[[:space:]]*forward /{print; exit}' "
 
 @test "set-upstream:位址格式不對時停下,檔案不變" {
     cp "$C" "$T/before"
-    for bad in "" "198.51.100" "198.51.100.300" "dns.example" "198.51.100.53;reboot"; do
+    for bad in "" "198.51.100" "198.51.100.300" "dns.example" "198.51.100.53;reboot" "198.51.100.053" "010.0.0.1" "*"; do
         run u --upstream "$bad"
         [ "$status" -ne 0 ]
         cmp "$T/before" "$C"
@@ -84,6 +84,39 @@ root_forward() { awk '/^\. \{/{r=1} r && /^[[:space:]]*forward /{print; exit}' "
     run u --upstream 198.51.100.53
     [ "$status" -eq 0 ]
     [ ! -e "$T/calls" ]
+}
+
+@test "set-upstream:根區塊的右括號有縮排、forward 有多個空白時,只改根區塊" {
+    printf '. {\n    bind 192.0.2.2\n    forward  .  192.0.2.1 {\n        max_concurrent 1000\n    }\n  }\n\ncorp.example {\n    forward . 192.0.2.7\n}\n' > "$C"
+    run u --upstream 198.51.100.53
+    echo "$output"; cat "$C"
+    [ "$status" -eq 0 ]
+    grep -qx '    forward . 198.51.100.53 {' "$C"
+    grep -qx '    forward . 192.0.2.7' "$C"
+    grep -qx '        max_concurrent 1000' "$C"
+}
+
+@test "set-upstream:forward 行的 { 後面有其他內容時保留" {
+    sed -i 's/^    forward \. 192\.0\.2\.1 192\.0\.2\.3 {$/    forward . 192.0.2.1 192.0.2.3 { # keep/' "$C"
+    run u --upstream 198.51.100.53
+    [ "$status" -eq 0 ]
+    grep -qx '    forward . 198.51.100.53 { # keep' "$C"
+}
+
+@test "set-upstream:同一秒改兩次,備份不會被蓋掉" {
+    cp "$C" "$T/first"
+    u --upstream 198.51.100.53
+    cp "$C" "$T/second"
+    u --upstream 203.0.113.53
+    [ "$(ls "$T"/Corefile.bak-* | wc -l)" -eq 2 ]
+    for b in "$T"/Corefile.bak-*; do cmp -s "$b" "$T/first" || cmp -s "$b" "$T/second"; done
+}
+
+@test "set-upstream:重新啟動後容器一直重啟時回報失敗" {
+    FAKE_STATE="restarting true 3" run u --upstream 198.51.100.53
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Corefile.bak-"* ]]
 }
 
 @test "dns 的設定檔、compose 和腳本沒有註解" {

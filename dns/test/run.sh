@@ -20,7 +20,7 @@ check() {
 }
 dig_status() { dc exec -T client dig +tries=1 +time=5 @192.0.2.2 "$@" | sed -n 's/.*status: \([A-Z]*\),.*/\1/p'; }
 dig_short() { dc exec -T client dig +short +tries=1 +time=5 @192.0.2.2 "$@"; }
-gateway_requests() { dc exec -T client curl -s 192.0.2.1:9153/metrics | awk '/^coredns_dns_requests_total/ {s += $2} END {print s + 0}'; }
+gateway_requests() { local g; for g in 192.0.2.1 192.0.2.3; do dc exec -T client curl -s "$g:9153/metrics"; done | awk '/^coredns_dns_requests_total/ {s += $2} END {print s + 0}'; }
 
 start() {
     rm -rf "$WORK/dns" "$WORK/gateway"
@@ -64,7 +64,7 @@ sh ../set-upstream.sh --corefile "$WORK/dns/Corefile" --upstream 192.0.2.9 --no-
 dc restart dns >/dev/null 2>&1
 sleep 3
 check "上游換成不通的位址後，公司網域仍可查" 192.0.2.81 "$(dig_short intra.corp.example)"
-check "上游換成不通的位址後，外部名稱查不到" "" "$(dig_short example.com || true)"
+check "上游換成不通的位址後，外部名稱回 SERVFAIL" SERVFAIL "$(dc exec -T client dig +tries=1 +time=15 @192.0.2.2 example.com | sed -n 's/.*status: \([A-Z]*\),.*/\1/p')"
 check "上游換成不通的位址後，實驗室名稱仍可查" 192.0.2.21 "$(dig_short node-01.lab.internal)"
 check "不是用 root 執行" 65532 "$(docker inspect -f '{{.State.Pid}}' nas-setup-dns-test | xargs -I{} awk '/^Uid:/ {print $2}' /proc/{}/status)"
 
