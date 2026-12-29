@@ -10,8 +10,9 @@ COL_MANAGED = "納管"
 SETTINGS = ("ADMIN_USER", "WIFI_GROUP", "EVERYONE_GROUP")
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+SEP = "\x1f"
 YES = {"yes", "true", "1", "y", "✓", "✔", "checked", "是"}
-NO = {"no", "false", "0", "n", "", "unchecked", "否"}
+NO = {"no", "false", "0", "n", "unchecked", "否"}
 
 
 def fail(msg):
@@ -42,7 +43,11 @@ def load_roles(path):
             if "=" not in line:
                 fail(f"角色對照檔第 {n} 行格式不對(角色=群組[,群組]):{line}")
             key, val = (norm(x) for x in line.split("=", 1))
+            if key in settings or key in roles:
+                fail(f"角色對照檔第 {n} 行的 {key} 重複")
             if key in SETTINGS:
+                if not val:
+                    fail(f"角色對照檔第 {n} 行的 {key} 是空的")
                 settings[key] = val
                 continue
             groups = split_multi(val)
@@ -54,6 +59,8 @@ def load_roles(path):
             roles[key] = groups
     if not roles:
         fail(f"角色對照檔沒有任何角色:{path}")
+    if "ADMIN_USER" not in settings or not NAME_RE.match(settings["ADMIN_USER"]):
+        fail("角色對照檔要有 ADMIN_USER(本機管理帳號名稱)")
     bad = {settings.get("WIFI_GROUP", "lab-wifi").lower(), settings.get("EVERYONE_GROUP", "Domain Users").lower()} - {""}
     for role, groups in roles.items():
         for g in groups:
@@ -63,10 +70,10 @@ def load_roles(path):
 
 
 def find_col(header, name):
-    for i, h in enumerate(header):
-        if norm(h).lower() == name.lower():
-            return i
-    return None
+    hits = [i for i, h in enumerate(header) if norm(h).lower() == name.lower()]
+    if len(hits) > 1:
+        fail(f"CSV 檔頭的「{name}」重複")
+    return hits[0] if hits else None
 
 
 def groups_for(roles, names, host, col):
@@ -83,9 +90,12 @@ def groups_for(roles, names, host, col):
 def main():
     if len(sys.argv) != 3:
         fail("用法:access-csv.py CSV ROLES")
-    roles, _ = load_roles(sys.argv[2])
-    with open(sys.argv[1], encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.reader(f))
+    roles, settings = load_roles(sys.argv[2])
+    try:
+        with open(sys.argv[1], encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f, strict=True))
+    except (csv.Error, UnicodeDecodeError) as e:
+        fail(f"CSV 格式錯誤:{e}")
     if not rows:
         fail(f"CSV 是空的:{sys.argv[1]}")
     header = rows[0]
@@ -97,11 +107,14 @@ def main():
         idx[col] = i
     for col in (COL_KEEP, COL_MANAGED):
         idx[col] = find_col(header, col)
+    print(SEP.join(["#ADMIN_USER", settings["ADMIN_USER"]]))
     seen = set()
     for n, row in enumerate(rows[1:], 2):
         cell = lambda c: row[idx[c]] if idx[c] is not None and idx[c] < len(row) else ""
         if not any(norm(x) for x in row):
             continue
+        if len(row) != len(header):
+            fail(f"CSV 第 {n} 列的欄位數是 {len(row)},檔頭是 {len(header)}")
         host = norm(cell(COL_HOST))
         if not host:
             fail(f"CSV 第 {n} 列沒有主機名稱")
@@ -115,7 +128,7 @@ def main():
             if m in NO:
                 continue
             if m not in YES:
-                fail(f"{host} 的「{COL_MANAGED}」看不懂:{cell(COL_MANAGED)}(要是 Yes 或 No)")
+                fail(f"{host} 的「{COL_MANAGED}」看不懂:{cell(COL_MANAGED) or '<空白>'}(要是 Yes 或 No)")
         allow_roles = split_multi(cell(COL_ALLOW))
         if not allow_roles:
             fail(f"{host} 的「{COL_ALLOW}」是空的。sssd 的 simple 規則清單空白等於所有人都能登入，至少要有一個角色")
@@ -129,7 +142,7 @@ def main():
         for k in keep:
             if not NAME_RE.match(k):
                 fail(f"{host} 的「{COL_KEEP}」帳號名稱不合規則:{k}")
-        print("\t".join([host, ",".join(allow), ",".join(sudo), ",".join(keep)]))
+        print(SEP.join([host, ",".join(allow), ",".join(sudo), ",".join(keep)]))
 
 
 main()

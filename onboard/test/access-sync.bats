@@ -14,6 +14,7 @@ echo "sssctl \$*" >> "$T/log/calls"
 f=/etc/sssd/sssd.conf
 while [ \$# -gt 0 ]; do case "\$1" in -c) f="\$2"; shift 2 ;; --config=*) f="\${1#--config=}"; shift ;; *) shift ;; esac; done
 n=0
+echo "Issues identified by validators: x"
 grep -q '^config_file_version' "\$f" && { echo "[rule/allowed_sssd_options]: Attribute 'config_file_version' is not allowed in section 'sssd'."; n=1; }
 grep -q 'group-broken' "\$f" && { echo "[rule/x]: group-broken is not valid"; n=1; }
 exit \$n
@@ -36,6 +37,7 @@ host="\${host#*@}"
 [ -d "$T/hosts/\$host" ] || { echo "ssh: connect to host \$host: No route to host" >&2; exit 255; }
 if [ "\$fresh" -eq 1 ] && [ -f "$T/hosts/\$host.verify-fail" ]; then echo "Permission denied" >&2; exit 255; fi
 export ACCESS_ROOT="$T/hosts/\$host"
+export SSH_CONNECTION="192.0.2.50 40000 192.0.2.1 22"
 exec bash -c "\$*"
 EOF
     cat > "$T/bin/sudo" <<'EOF'

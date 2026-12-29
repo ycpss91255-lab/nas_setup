@@ -18,6 +18,7 @@ usage() {
   --identity KEY       ssh 私鑰
   --sudo-pw-file FILE  登入帳號的 sudo 密碼檔(600);沒給就用 sudo -n
   --ssh-opt OPT        多給 ssh 的 -o 選項,可重複
+  --rollback-after SEC (apply)修改後這麼多秒內沒有確認就自動還原,預設 300,0 = 不排定
   -h, --help           顯示這份說明
 
 desired 印出 CSV 換算後每台的「登入群組、sudo 群組、保留本機帳號」,不連線。
@@ -37,7 +38,8 @@ log() { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 DIR="$(dirname "$SELF")"
 HOST_SCRIPT="$DIR/access-sync-host.sh"
-MODE=""; CSV=""; ROLES=""; HOSTS=""; DRY=0; LOGIN=""; IDENT=""; PWFILE=""; EXTRA=()
+MARK="ACCESS-SYNC-SCRIPT"
+MODE=""; CSV=""; ROLES=""; HOSTS=""; DRY=0; LOGIN=""; IDENT=""; PWFILE=""; EXTRA=(); WAIT=300; ADMIN=""
 WORK=""
 declare -A WANT_ALLOW=() WANT_SUDO=() WANT_KEEP=()
 ORDER=()
@@ -63,6 +65,7 @@ parse() {
             --identity)     IDENT="${2:?}"; shift 2 ;;
             --sudo-pw-file) PWFILE="${2:?}"; shift 2 ;;
             --ssh-opt)      EXTRA+=(-o "${2:?}"); shift 2 ;;
+            --rollback-after) WAIT="${2:?}"; shift 2 ;;
             -h|--help)      usage 0 ;;
             *)              die "不認得的參數:$1(請看 --help)" ;;
         esac
@@ -71,19 +74,24 @@ parse() {
     [ -r "$ROLES" ] || die "讀不到 --roles:${ROLES:-<沒給>}"
     [ -z "$LOGIN" ] || [[ "$LOGIN" =~ ^[A-Za-z0-9._-]+$ ]] || die "--login 不合規則:$LOGIN"
     if [ -n "$PWFILE" ]; then
-        [ -r "$PWFILE" ] || die "讀不到 --sudo-pw-file:$PWFILE"
+        [ -f "$PWFILE" ] && [ -r "$PWFILE" ] || die "讀不到 --sudo-pw-file:$PWFILE"
+        [ -n "$(head -n1 "$PWFILE")" ] || die "--sudo-pw-file 第一行是空的"
         case "$(stat -c %a "$PWFILE")" in 600|400) ;; *) die "--sudo-pw-file 的權限要是 600" ;; esac
     fi
     [ "$MODE" != apply ] || [ -n "$HOSTS" ] || die "apply 一定要用 --hosts 指定主機"
+    [[ "$WAIT" =~ ^[0-9]+$ ]] || die "--rollback-after 要是秒數"
+    local o
+    for o in "${EXTRA[@]}"; do
+        [[ "${o,,}" != control* && "${o,,}" != requesttty* && "${o,,}" != batchmode* ]] || die "--ssh-opt 不能改 ${o%%=*}(工具自己控制)"
+    done
 }
-
-setting() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ROLES" | sed 's/[[:space:]]*$//' | tail -1; }
 
 load_desired() {
     local out h a s k
     out="$(python3 -I "$DIR/access-csv.py" "$CSV" "$ROLES")" || exit 1
-    while IFS=$'\t' read -r h a s k; do
+    while IFS=$'\x1f' read -r h a s k; do
         [ -n "$h" ] || continue
+        if [ "$h" = "#ADMIN_USER" ]; then ADMIN="$a"; continue; fi
         WANT_ALLOW[$h]="$a"; WANT_SUDO[$h]="$s"; WANT_KEEP[$h]="$k"; ORDER+=("$h")
     done <<< "$out"
     if [ -n "$HOSTS" ]; then
@@ -92,14 +100,13 @@ load_desired() {
         for x in "${_hs[@]}"; do
             [ -n "$x" ] || continue
             [ -n "${WANT_ALLOW[$x]+x}" ] || die "--hosts 的 ${x} 不在 CSV 裡(或「納管」是 No)"
-            sel+=("$x")
+            [[ " ${sel[*]} " == *" $x "* ]] || sel+=("$x")
         done
         ORDER=("${sel[@]}")
     fi
     [ ${#ORDER[@]} -gt 0 ] || die "CSV 裡沒有要處理的主機"
 }
 
-sorted() { tr ',' '\n' <<< "$1" | grep -v '^$' | sort -u | paste -sd, - || true; }
 minus() { comm -23 <(tr ',' '\n' <<< "$1" | grep -v '^$' | sort -u) <(tr ',' '\n' <<< "$2" | grep -v '^$' | sort -u) | paste -sd, - || true; }
 inlist() { [[ ",$2," == *",$1,"* ]]; }
 
@@ -110,7 +117,7 @@ sudo_prefix() {
 }
 
 ssh_opts() {
-    local o=(-o BatchMode=yes -o ConnectTimeout=10)
+    local o=(-T -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes)
     [ -z "$IDENT" ] || o+=(-i "$IDENT" -o IdentitiesOnly=yes)
     [ -z "$LOGIN" ] || o+=(-l "$LOGIN")
     printf '%s\n' "${o[@]}" "${EXTRA[@]}"
@@ -119,37 +126,39 @@ ssh_opts() {
 remote() {
     local host="$1" ctl="$2"; shift 2
     local cmd o
-    mapfile -t o < <(ssh_opts)
-    [ -z "$ctl" ] || o+=(-o ControlMaster=auto -o "ControlPath=$ctl" -o ControlPersist=600)
-    cmd="$(sudo_prefix)bash -c 's=\"\$(cat)\"; eval \"\$s\"' access-sync-host $(printf '%q ' "$@")"
+    if [ -n "$ctl" ]; then o=(-o ControlMaster=auto -o "ControlPath=$ctl" -o ControlPersist=600); else o=(-o ControlMaster=no -o ControlPath=none); fi
+    mapfile -t -O "${#o[@]}" o < <(ssh_opts)
+    cmd="$(sudo_prefix)bash -c 'IFS= read -r m; [ \"\$m\" = ${MARK} ] || { echo 錯誤:sudo 沒有讀走密碼,不執行 >&2; exit 97; }; s=\"\$(cat)\"; eval \"\$s\"' access-sync-host $(printf '%q ' "$@")"
     [ "$1" != collect ] || cmd+=' "${SSH_CONNECTION%% *}"'
-    if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then { head -n1 "$PWFILE"; cat "$HOST_SCRIPT"; } | ssh "${o[@]}" "$host" "$cmd"
-    else ssh "${o[@]}" "$host" "$cmd" < "$HOST_SCRIPT"; fi
+    { if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then printf '%s\n' "$(head -n1 "$PWFILE")"; fi
+      echo "$MARK"; cat "$HOST_SCRIPT"; } | ssh "${o[@]}" "$host" "$cmd"
 }
 
 verify_login() {
-    local host="$1" o
-    mapfile -t o < <(ssh_opts)
-    o+=(-o ControlMaster=no -o ControlPath=none)
-    if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then head -n1 "$PWFILE" | ssh "${o[@]}" "$host" "$(sudo_prefix)true" >/dev/null 2>&1
+    local host="$1" o=(-o ControlMaster=no -o ControlPath=none)
+    mapfile -t -O 4 o < <(ssh_opts)
+    if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then printf '%s\n' "$(head -n1 "$PWFILE")" | ssh "${o[@]}" "$host" "$(sudo_prefix)true" >/dev/null 2>&1
     else ssh "${o[@]}" "$host" "$(sudo_prefix)true" < /dev/null >/dev/null 2>&1; fi
 }
 
 declare -A L=()
-LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=()
+LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=(); LIST_SNIP=(); LIST_INC=()
 
 parse_live() {
-    L=(); LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=()
+    L=(); LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=(); LIST_SNIP=(); LIST_INC=()
     local line k v begin=0 end=0
     while IFS= read -r line; do
         line="${line%$'\r'}"
         case "$line" in
-            ACCESS:begin) begin=1; continue ;;
-            ACCESS:end)   end=1; continue ;;
+            ACCESS:begin) [ "$begin" -eq 0 ] || return 1; begin=1; continue ;;
+            ACCESS:end)   [ "$begin" -eq 1 ] && [ "$end" -eq 0 ] || return 1; end=1; continue ;;
         esac
-        [ "$begin" -eq 1 ] && [[ "$line" == *=* ]] || continue
+        [ "$begin" -eq 1 ] && [ "$end" -eq 0 ] && [[ "$line" == *=* ]] || continue
         k="${line%%=*}"; v="${line#*=}"
         case "$k" in
+            sshd_allowgroups|sshd_allowusers|sshd_denygroups|sshd_denyusers) L[$k]="${L[$k]:+${L[$k]},}$v" ;;
+            snippet)     LIST_SNIP+=("$v") ;;
+            sudo_include) LIST_INC+=("$v") ;;
             sudo_rule)   LIST_RULE+=("$v") ;;
             nopasswd)    LIST_NOPW+=("$v") ;;
             ldap_sudo)   LIST_LSUDO+=("$v") ;;
@@ -165,12 +174,13 @@ FIX=(); MANUAL=(); SET_ALLOW=0; SET_SUDO=0; LIVE_SUDO=""
 
 compare() {
     local h="$1" want_a="${WANT_ALLOW[$1]}" want_s="${WANT_SUDO[$1]}" keep="${WANT_KEEP[$1]}"
-    local admin x g name live_a extra miss odd=0 ok_users
-    admin="$(setting ADMIN_USER)"
+    local x g name live_a extra miss odd=0 ok_users
     FIX=(); MANUAL=(); SET_ALLOW=0; SET_SUDO=0
-    ok_users="${admin}${keep:+,$keep}"
+    ok_users="${ADMIN}${keep:+,$keep}"
     if [ "${L[sssd]:-}" != present ]; then
         MANUAL+=("沒有 sssd 設定(這台還沒做 onboard 的 ldap 步驟)")
+    elif [ "${L[domains]:-0}" != 1 ]; then
+        MANUAL+=("sssd 有 ${L[domains]:-0} 個 domain,工具只處理剛好一個 domain 的設定")
     elif [ "${L[provider]:-}" != simple ]; then
         MANUAL+=("sssd 的 access_provider 是 ${L[provider]:-<沒設定>},不是 simple")
     else
@@ -186,6 +196,8 @@ compare() {
     [ -z "${L[allow_users]:-}" ] || MANUAL+=("sssd simple_allow_users 有帳號:${L[allow_users]}")
     [ -z "${L[deny_groups]:-}" ] || MANUAL+=("sssd simple_deny_groups 有群組:${L[deny_groups]}")
     [ -z "${L[deny_users]:-}" ] || MANUAL+=("sssd simple_deny_users 有帳號:${L[deny_users]}")
+    for x in "${LIST_SNIP[@]}"; do MANUAL+=("sssd conf.d 片段改了登入設定:${x/|/:}"); done
+    for x in "${LIST_INC[@]}"; do MANUAL+=("sudoers 另外 include:${x/|/:}"); done
     LIVE_SUDO=""
     for x in "${LIST_LSUDO[@]}"; do
         if [[ "$x" =~ ^%([A-Za-z0-9._-]+)[[:space:]]+ALL=\(ALL:ALL\)[[:space:]]+ALL$ ]]; then
@@ -198,13 +210,11 @@ compare() {
     [ -z "$extra" ] || { FIX+=("sudo 群組多出:${extra}"); SET_SUDO=1; }
     [ -z "$miss" ] || { FIX+=("sudo 群組缺少:${miss}"); SET_SUDO=1; }
     [ "$odd" -eq 0 ] || { FIX+=("sudoers.d/90-ldap-groups 有 onboard 格式以外的規則"); SET_SUDO=1; }
+    if [ -z "$want_s" ] && [ -n "${L[ldap_sudo_present]:-}" ] && [ "$SET_SUDO" -eq 0 ]; then FIX+=("CSV 沒有 sudo 角色,但還有 sudoers.d/90-ldap-groups"); SET_SUDO=1; fi
     for x in "${LIST_NOPW[@]}"; do
         [[ "$x" == */sudoers.d/90-ldap-groups\|* ]] || MANUAL+=("NOPASSWD 規則:${x/|/:}")
     done
-    for x in "${LIST_RULE[@]}"; do
-        g="${x#*|}"; name="${g%%[[:space:]]*}"
-        inlist "$name" "$ok_users" || MANUAL+=("其他 sudoers 規則:${x/|/:}")
-    done
+    for x in "${LIST_RULE[@]}"; do MANUAL+=("其他 sudoers 規則:${x/|/:}"); done
     for x in "${LIST_MEMBER[@]}"; do
         inlist "$x" "$ok_users" || MANUAL+=("本機 sudo 群組有 CSV 以外的帳號:${x}")
     done
@@ -217,6 +227,7 @@ compare() {
     for x in "${_k[@]}"; do
         [ -z "$x" ] || inlist "$x" "$names" || MANUAL+=("CSV 標了保留的本機帳號不存在或不能登入:${x}")
     done
+    [ "${L[sshd_ok]:-0}" = 1 ] || MANUAL+=("讀不到 sshd 的有效設定(sshd -T 失敗或沒有連線位址)")
     local ag="${L[sshd_allowgroups]:-}" au="${L[sshd_allowusers]:-}" dg="${L[sshd_denygroups]:-}" du="${L[sshd_denyusers]:-}"
     if [ -n "$ag" ]; then
         miss="$(minus "$want_a" "$ag")"; extra="$(minus "$ag" "$want_a")"
@@ -258,7 +269,7 @@ check_main() {
 }
 
 apply_host() {
-    local h="$1" ctl="$WORK/cm-$1" stamp out bdir x
+    local h="$1" ctl="$WORK/cm-$1" stamp out bdir x unit=""
     collect_host "$h" "$ctl" || return 3
     compare "$h"; report
     if [ "$SET_ALLOW" -eq 0 ] && [ "$SET_SUDO" -eq 0 ]; then
@@ -276,12 +287,21 @@ apply_host() {
         fi
     fi
     if [ "$DRY" -eq 1 ]; then echo "  (dry-run)沒有修改"; [ ${#MANUAL[@]} -eq 0 ] || return 2; return 0; fi
-    stamp="$(date +%Y%m%d-%H%M%S)"
-    out="$(remote "$h" "$ctl" apply "${WANT_ALLOW[$h]}" "${WANT_SUDO[$h]}" "$stamp" "$SET_ALLOW" "$SET_SUDO" 2>&1)" || {
-        echo "$out" | sed 's/^/  /'
-        echo "  修改失敗(主機上已還原)"; return 1; }
+    stamp="$(date +%Y%m%d-%H%M%S)-$$"
+    if ! out="$(remote "$h" "$ctl" apply "${WANT_ALLOW[$h]}" "${WANT_SUDO[$h]}" "$stamp" "$SET_ALLOW" "$SET_SUDO" "$WAIT" 2>&1)"; then
+        grep -vE '^(backup|watchdog|unchanged|rolled_back|rollback_failed)=' <<< "$out" | sed 's/^/  /'
+        if grep -qx 'rolled_back=1' <<< "$out"; then echo "  修改失敗,已還原"
+        elif grep -qx 'unchanged=1' <<< "$out"; then echo "  修改失敗,主機沒有被修改"
+        elif grep -qx 'rollback_failed=1' <<< "$out"; then echo "  修改失敗,還原也失敗:請用管理帳號登入,執行 /var/lib/onboard-access/${stamp}/restore.sh"
+        elif grep -q '^backup=' <<< "$out"; then echo "  修改失敗,狀態不明:請登入確認;逾時自動還原(若有排定)會在 ${WAIT} 秒內執行"
+        else echo "  修改失敗,主機沒有被修改"; fi
+        return 1
+    fi
     bdir="$(sed -n 's/^backup=//p' <<< "$out" | tail -1)"
-    echo "  已修改,備份在 ${bdir}"
+    unit="$(sed -n 's/^watchdog=//p' <<< "$out" | tail -1)"
+    grep -qx 'applied=1' <<< "$out" && [ -n "$bdir" ] || { echo "  修改結果不明(沒有收到完成訊息),請登入確認"; return 1; }
+    grep -E '^警告' <<< "$out" | sed 's/^/  /' || true
+    echo "  已修改,備份在 ${bdir}${unit:+;${WAIT} 秒內沒有確認就自動還原(${unit})}"
     local why=""
     verify_login "$h" || why="另開新連線登入或 sudo 失敗"
     if [ -z "$why" ]; then
@@ -294,8 +314,13 @@ apply_host() {
     fi
     if [ -n "$why" ]; then
         echo "  驗證失敗:${why},用保留的連線還原 ${bdir}"
-        if remote "$h" "$ctl" restore "$bdir" >/dev/null 2>&1; then echo "  已還原"
-        else echo "  還原失敗,請用管理帳號登入手動把 ${bdir} 的檔案放回"; fi
+        if remote "$h" "$ctl" restore "$stamp" 2>&1 | grep -qx 'restored=1'; then echo "  已還原"
+        elif [ -n "$unit" ]; then echo "  用保留的連線還原失敗,${WAIT} 秒內會由 ${unit} 自動還原"
+        else echo "  還原失敗,請用管理帳號登入執行 ${bdir}/restore.sh"; fi
+        return 1
+    fi
+    if [ -n "$unit" ] && ! remote "$h" "$ctl" commit "$stamp" 2>&1 | grep -qx 'committed=1'; then
+        echo "  驗證通過,但取消逾時自動還原失敗:${WAIT} 秒後會還原,請登入執行 systemctl stop ${unit}.timer"
         return 1
     fi
     echo "  驗證通過:新連線可登入與 sudo,sssd 與 sudoers 和 CSV 一致"
