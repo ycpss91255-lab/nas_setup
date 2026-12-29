@@ -177,30 +177,48 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 
 ## 2. add_user:新增使用者
 
-1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 建立。設定初始密碼，加入群組:
-   - 一般使用者:`lab-users`
-   - 要 sudo 的:`lab-admins`
-2. **你的電腦**:在 NAS 上建好家目錄(多個帳號用 `a,b,c`;不用該帳號的密碼,只問查詢帳號的密碼):
+> **不要用 QTS 網頁的「建立使用者」。** 2026-12-29 在 NAS 網頁建立使用者後,NAS 的 LDAP 伺服器被停用，所有節點與 Wi-Fi 登入都中斷到重新啟用為止。帳號一律用 `ldap-user.sh`。
+
+1. **你的電腦**(要有 `ldap-utils`、`python3`):
    ```sh
-   bash init-nas-home.sh --config <站點設定檔> --user <帳號>
+   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --home-ssh <NAS 的 ssh 名稱> \
+        add --user <帳號> --group <群組>,<群組>
    ```
-   NAS 建帳號時不會建家目錄,要等他第一次登入 NAS 才建;沒跑這步的話,在那之前節點上不會有 `~/nas-home`。
-3. **告訴使用者**:
+   - 先問 LDAP 管理員密碼，再問新帳號的初始密碼兩次(輸入時不顯示)。
+   - 群組：一般使用者給一般使用者群組，要 sudo 的再加管理員群組，要用 Wi-Fi 的加 Wi-Fi 群組。
+   - 建出來的帳號屬性和 QTS 建的一樣(NAS 網頁、節點、Wi-Fi 用同一組密碼)。
+   - 接著自動建立 NAS 家目錄(`init-nas-home.sh`);失敗時帳號仍會建好，照畫面上的指令重跑那一步。
+   - 帳號已經存在時不重建，只補群組;可以重跑。
+2. **告訴使用者**:
    - 用 LDAP 帳號和密碼 SSH 登入任何節點。
    - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 時，離線快取仍認舊密碼。節點上的 `passwd` 不能改。
    - 第一次登入 NAS 網頁會先出現 QNAP 使用條款，同意後才能進入。
    - SSH 公鑰每人自己放到各節點的 `~/.ssh/authorized_keys`。
 
-改群組(例如給 sudo):在 NAS 網頁改，使用者下次登入節點就生效。
+改群組(例如給 sudo)、忘記密碼:
+
+```sh
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> group-add --group <群組> --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> group-del --group <群組> --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> passwd --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> list
+```
+
+群組改了，節點要等 sssd 快取過期才會看到;要立即生效就在節點上執行 `sudo sss_cache -E`。
 
 ---
 
 ## 3. del_user:刪除使用者
 
-1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 刪除。連得到 NAS 的節點，從這一刻起不讓他重新登入。還會留下:
-   - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰沒有期限。見 [離線登入期限](README.md#離線登入期限)。
-   - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
-   - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
+1. **你的電腦**:
+   ```sh
+   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> del --user <帳號>
+   ```
+   - 先把帳號和它所在的群組匯出成 ldif(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊),再移出所有群組、刪除帳號。帳號不存在就跳過。
+   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。還會留下:
+     - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰沒有期限。見 [離線登入期限](README.md#離線登入期限)。
+     - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
+     - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
 2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
 3. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
@@ -211,6 +229,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
    ```
    - 帳號在 NAS 上還沒刪的話，腳本會停止。
    - 「沒有找到 <帳號> 留下的東西」= 他沒登入過那台，或已經清過。
+   - 用過 rootless docker 的節點，`/etc/subuid`、`/etc/subgid` 裡那個 uid 的一行與 `/var/lib/rootless-docker/<uid>` 目前要手動刪(`del` 結束時會印出 uid)。
 
 ---
 

@@ -14,6 +14,7 @@ teardown() {
     setup_ok || return 0
     restore "$T/sudoers.orig" /etc/sudoers
     rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
+    if [ -e "$T/rsyslog.orig" ]; then restore "$T/rsyslog.orig" /etc/rsyslog.d/90-nas-syslog.conf; elif [ -e "$T/rsyslog.made" ]; then rm -f /etc/rsyslog.d/90-nas-syslog.conf; fi
     userdel -r opsadmin 2>/dev/null || true
     userdel -r olduser 2>/dev/null || true
     common_teardown
@@ -206,4 +207,18 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" != *"憑證"* ]]
+}
+
+@test "verify:syslog 測試訊息用會轉送到 NAS 的 facility(auth.notice)" {
+    mkdir -p /etc/rsyslog.d
+    if [ -e /etc/rsyslog.d/90-nas-syslog.conf ]; then cp -a /etc/rsyslog.d/90-nas-syslog.conf "$T/rsyslog.orig"; else touch "$T/rsyslog.made"; fi
+    printf '# test\n' > /etc/rsyslog.d/90-nas-syslog.conf
+    stub systemctl 'exit 0'
+    stub logger 'exit 0'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,monitor,audit
+    echo "$output"
+    [ "$status" -eq 0 ]
+    line="$(calls | grep '^logger ')"
+    [[ "$line" == "logger -p auth.notice -t onboard-verify "* ]]
 }
