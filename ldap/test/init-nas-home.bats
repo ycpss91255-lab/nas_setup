@@ -9,6 +9,7 @@ setup() {
 #!/bin/bash
 args="$*"
 printf '%s\n' "$args" >> "$T/log/ssh-args"
+printf '%s %s\n' "$1" "$2" >> "$T/log/ssh-first"
 case "$args" in
     -G*) echo "hostname 10.0.0.9"; exit 0 ;;
 esac
@@ -98,7 +99,7 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q 'cfg-reader' "$T/log/ssh-args"
-    grep -q '^nas-from-conf ' "$T/log/ssh-args"
+    grep -q '^-T nas-from-conf$' "$T/log/ssh-first"
 }
 
 @test "init-nas-home:命令列參數優先於設定檔" {
@@ -107,7 +108,7 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
     [ "$status" -eq 0 ]
     grep -q 'cli-reader' "$T/log/ssh-args"
     ! grep -q 'cfg-reader' "$T/log/ssh-args"
-    grep -q '^nas1 ' "$T/log/ssh-args"
+    grep -q '^-T nas1$' "$T/log/ssh-first"
 }
 
 @test "init-nas-home:設定檔不會被當成腳本執行" {
@@ -184,7 +185,8 @@ S
 @test "init-nas-home:ssh 一律加 -T" {
     run run_init --user alice
     [ "$status" -eq 0 ]
-    ! grep -v -- '^-T ' "$T/log/ssh-args" | grep -q .
+    [ -s "$T/log/ssh-first" ]
+    ! grep -v -- '^-T ' "$T/log/ssh-first" | grep -q .
 }
 
 @test "init-nas-home:密碼檔其他人可讀就拒絕" {

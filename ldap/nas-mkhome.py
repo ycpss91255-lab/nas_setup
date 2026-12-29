@@ -8,9 +8,11 @@ USAGE = """用法:python3 nas-mkhome.py --homes DIR --entry NAME:UID:GID [--entr
 在 DIR 底下建立 NAME 的家目錄:擁有者 UID、群組 GID、權限 770,
 ACL 與 default ACL 都是 user::rwx user:UID:rwx group::--- group:0:rwx mask::rwx other::---。
 DIR/NAME 已經存在(包含符號連結、檔案)就不動。任何一個參數不正確就整批不做,結束碼 2。
+建立途中失敗會刪掉這次建的空目錄,結束碼 1。
 """
 
-NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+ID = re.compile(r"^(0|[1-9][0-9]{0,9})$")
 NOID = 0xFFFFFFFF
 
 
@@ -19,8 +21,17 @@ def die(msg):
     sys.exit(2)
 
 
+def parse_id(s, allow_zero):
+    if not ID.match(s):
+        return None
+    n = int(s)
+    if n >= NOID or (n == 0 and not allow_zero):
+        return None
+    return n
+
+
 def parse(argv):
-    homes, entries = None, []
+    homes, entries = None, {}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -37,14 +48,17 @@ def parse(argv):
         parts = v.split(":")
         if len(parts) != 3 or not NAME.match(parts[0]):
             die("帳號格式不正確:%s" % v)
-        if not (parts[1].isdigit() and parts[2].isdigit()) or int(parts[1]) == 0:
+        uid, gid = parse_id(parts[1], False), parse_id(parts[2], True)
+        if uid is None or gid is None:
             die("uid/gid 不正確:%s" % v)
-        entries.append((parts[0], int(parts[1]), int(parts[2])))
+        if entries.get(parts[0], (uid, gid)) != (uid, gid):
+            die("同一個帳號給了不同的 uid/gid:%s" % parts[0])
+        entries[parts[0]] = (uid, gid)
     if not homes or not os.path.isdir(homes):
         die("找不到家目錄資料夾:%s" % homes)
     if not entries:
         die("沒有帳號")
-    return homes, entries
+    return homes, [(n, u, g) for n, (u, g) in entries.items()]
 
 
 def acl(uid):
@@ -53,35 +67,59 @@ def acl(uid):
     return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in items)
 
 
-def make(homes, name, uid, gid):
-    p = os.path.join(homes, name)
-    if os.path.lexists(p):
+def make(hfd, name, uid, gid):
+    try:
+        os.lstat(name, dir_fd=hfd)
         print("exists %s" % name)
         return True
+    except FileNotFoundError:
+        pass
     blob = acl(uid)
     try:
-        os.mkdir(p, 0o700)
-        os.chown(p, uid, gid)
-        os.chmod(p, 0o770)
-        os.setxattr(p, "system.posix_acl_access", blob)
-        os.setxattr(p, "system.posix_acl_default", blob)
-        st = os.lstat(p)
-        ok = (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (uid, gid, 0o770)
-        ok = ok and os.getxattr(p, "system.posix_acl_access") == blob
-        ok = ok and os.getxattr(p, "system.posix_acl_default") == blob
+        os.mkdir(name, 0o700, dir_fd=hfd)
+    except FileExistsError:
+        print("exists %s" % name)
+        return True
     except OSError as e:
         sys.stderr.write("nas-mkhome: %s 建立失敗:%s\n" % (name, e))
         return False
-    if not ok:
-        sys.stderr.write("nas-mkhome: %s 建立後檢查不符\n" % name)
+    fd = None
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=hfd)
+        os.setxattr(fd, "system.posix_acl_default", blob)
+        os.setxattr(fd, "system.posix_acl_access", blob)
+        os.fchmod(fd, 0o770)
+        os.fchown(fd, uid, gid)
+        st = os.fstat(fd)
+        ok = (st.st_uid, st.st_gid, st.st_mode & 0o7777) == (uid, gid, 0o770)
+        ok = ok and os.getxattr(fd, "system.posix_acl_access") == blob
+        ok = ok and os.getxattr(fd, "system.posix_acl_default") == blob
+        if not ok:
+            raise OSError("建立後檢查不符")
+    except OSError as e:
+        sys.stderr.write("nas-mkhome: %s 建立失敗:%s\n" % (name, e))
+        if fd is not None:
+            os.close(fd)
+            fd = None
+        try:
+            os.rmdir(name, dir_fd=hfd)
+        except OSError as e2:
+            sys.stderr.write("nas-mkhome: %s 清不掉,請手動刪除:%s\n" % (name, e2))
         return False
+    finally:
+        if fd is not None:
+            os.close(fd)
     print("created %s" % name)
     return True
 
 
 def main():
     homes, entries = parse(sys.argv[1:])
-    results = [make(homes, *e) for e in entries]
+    hfd = os.open(homes, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        results = [make(hfd, *e) for e in entries]
+    finally:
+        os.close(hfd)
     sys.exit(0 if all(results) else 1)
 
 

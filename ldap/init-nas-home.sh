@@ -37,7 +37,9 @@ EOF
 
 die()  { echo "錯誤:$*" >&2; exit 2; }
 log()  { echo "==> $*"; }
-valid_name() { [[ "$1" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; }
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
+valid_id() { [[ "$1" =~ ^(0|[1-9][0-9]{0,9})$ ]] && [ "$1" -lt 4294967295 ]; }
+trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -66,21 +68,29 @@ if [ -n "$CONFIG" ]; then
 fi
 [ -n "$NAS" ] || NAS="$CFG_NAS"
 [ -n "$NAS" ] || die "要給 --nas"
-[[ "$NAS" =~ ^[A-Za-z0-9._@-]+$ ]] || die "NAS 位址不正確:$NAS"
+[[ "$NAS" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "NAS 位址不正確:$NAS"
 [ -n "$BIND_USER" ] || BIND_USER="$CFG_BIND_USER"
 valid_name "$BIND_USER" || die "查詢帳號名稱不正確:$BIND_USER"
 [ -n "$IMAGE" ] || IMAGE="$CFG_IMAGE"
-[[ "$IMAGE" =~ ^[A-Za-z0-9._/:@-]+$ ]] || die "映像名稱不正確:$IMAGE"
-entries=(); names=()
+[[ "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] || die "映像名稱不正確:$IMAGE"
+entries=(); names=(); declare -A seen=()
+add_entry() {
+    local n="$1" u="$2" g="$3"
+    if [ -n "${seen[$n]:-}" ]; then
+        [ "${seen[$n]}" = "$u:$g" ] || die "同一個帳號 $n 給了不同的 uid/gid(${seen[$n]} 與 $u:$g)"
+        return 0
+    fi
+    seen[$n]="$u:$g"; entries+=(--entry "$n:$u:$g"); names+=("$n")
+}
 for e in "${GIVEN[@]}"; do
     IFS=: read -r _n _u _g _x <<< "$e"
-    valid_name "$_n" && [[ "$_u" =~ ^[0-9]+$ ]] && [[ "$_g" =~ ^[0-9]+$ ]] && [ "$_u" != 0 ] && [ -z "$_x" ] \
+    valid_name "$_n" && valid_id "$_u" && valid_id "$_g" && [ "$_u" != 0 ] && [ -z "$_x" ] \
         || die "--entry 格式不正確:$e(要 帳號:uid:gid)"
-    entries+=(--entry "$_n:$_u:$_g"); names+=("$_n")
+    add_entry "$_n" "$_u" "$_g"
 done
 clean=()
 for u in "${USERS[@]}"; do
-    u="$(echo "$u" | xargs)"
+    u="$(trim "$u")"
     [ -n "$u" ] || continue
     valid_name "$u" || die "帳號名稱不正確:$u"
     clean+=("$u")
@@ -91,7 +101,8 @@ USERS=("${clean[@]}")
 bad=()
 if [ ${#USERS[@]} -gt 0 ]; then
     if [ -n "$PW_FILE" ]; then
-        [ -r "$PW_FILE" ] || die "讀不到 $PW_FILE"
+        [ -f "$PW_FILE" ] && [ -r "$PW_FILE" ] || die "讀不到 $PW_FILE"
+        [ "$(( 0$(stat -c %a "$PW_FILE") & 077 ))" -eq 0 ] || die "$PW_FILE 其他人可以讀,請 chmod 600"
         pw="$(head -n1 "$PW_FILE" | tr -d '\r\n')"
     else
         [ -t 0 ] || die "需要互動式終端機,或用 --bind-pw-file"
@@ -108,27 +119,31 @@ base=$(/sbin/getcfg "LDAP Server" base)
 [ -n "$base" ] || exit 4
 bu=$1; shift
 for u in "$@"; do
-    r=$(LDAPTLS_REQCERT=never ldapsearch -LLL -x -H ldaps://127.0.0.1 -D "uid=$bu,ou=people,$base" -y "$f" -b "ou=people,$base" "(uid=$u)" uidNumber gidNumber) || exit 3
+    r=$(LDAPTLS_REQCERT=never ldapsearch -LLL -x -H ldaps://127.0.0.1 -D "uid=$bu,ou=people,$base" -y "$f" -b "ou=people,$base" -s one "(&(objectClass=posixAccount)(uid=$u))" uid uidNumber gidNumber) || exit 3
+    n=$(printf "%s\n" "$r" | grep -c "^dn: " || true)
+    lu=$(printf "%s\n" "$r" | sed -n "s/^uid: //p")
     uid=$(printf "%s\n" "$r" | sed -n "s/^uidNumber: //p")
     gid=$(printf "%s\n" "$r" | sed -n "s/^gidNumber: //p")
-    echo "$u ${uid:--} ${gid:--}"
+    if [ "$n" = 1 ] && [ "$lu" = "$u" ]; then echo "$u ${uid:--} ${gid:--}"; else echo "$u - -"; fi
 done'
 
     log "在 ${NAS} 查詢 ${#USERS[@]} 個帳號的 uid"
-    if ! found="$(printf '%s\n' "$pw" | ssh "$NAS" "sh -c '$LOOKUP' lookup $BIND_USER ${USERS[*]}")"; then
+    if ! found="$(printf '%s\n' "$pw" | ssh -T "$NAS" "sh -c '$LOOKUP' lookup $BIND_USER ${USERS[*]}")"; then
         pw=""
         die "LDAP 查詢失敗(查詢帳號密碼錯誤、LDAP 伺服器沒有啟動,或 ssh 連不上)"
     fi
     pw=""
 
     for u in "${USERS[@]}"; do
-        read -r _n uid gid < <(awk -v u="$u" '$1==u {print; exit}' <<< "$found") || true
-        if [[ "${uid:-}" =~ ^[0-9]+$ ]] && [[ "${gid:-}" =~ ^[0-9]+$ ]] && [ "$uid" != 0 ]; then
-            entries+=(--entry "$u:$uid:$gid"); names+=("$u")
-        else
-            bad+=("$u:LDAP 找不到這個帳號")
-        fi
         uid=""; gid=""
+        while read -r _n _u _g; do
+            [ "$_n" = "$u" ] && { uid="$_u"; gid="$_g"; break; }
+        done <<< "$found"
+        if valid_id "$uid" && valid_id "$gid" && [ "$uid" != 0 ]; then
+            add_entry "$u" "$uid" "$gid"
+        else
+            bad+=("$u:LDAP 找不到這個帳號(或不只一筆、大小寫不同)")
+        fi
     done
 fi
 
@@ -143,16 +158,19 @@ H=$(readlink -f /share/homes)
 img=$1; shift
 exec "$D" run -i --rm --network none -v "$H:/h" "$img" python3 - --homes /h "$@"'
     log "在 ${NAS} 建立家目錄"
-    out="$(ssh "$NAS" "sh -c '$CREATE' create $IMAGE ${entries[*]}" < "$MKHOME")" || rc=$?
+    out="$(ssh -T "$NAS" "sh -c '$CREATE' create $IMAGE ${entries[*]}" < "$MKHOME")" || rc=$?
     [ -z "$out" ] || printf '%s\n' "$out"
 fi
 
 echo; log "結果"
 for u in "${names[@]}"; do
-    if grep -qx "created $u" <<< "$out"; then echo "  建立    $u"
-    elif grep -qx "exists $u" <<< "$out"; then echo "  已存在  $u"
+    if grep -Fqx -- "created $u" <<< "$out"; then echo "  建立    $u"
+    elif grep -Fqx -- "exists $u" <<< "$out"; then echo "  已存在  $u"
+    else bad+=("$u:NAS 沒有回報結果")
     fi
 done
 for x in "${bad[@]}"; do echo "  失敗    $x"; done
-[ "$rc" -eq 0 ] || echo "  失敗    建立家目錄的容器結束碼 $rc"
+if [ "$rc" -eq 255 ]; then echo "  失敗    ssh 連線失敗"
+elif [ "$rc" -ne 0 ]; then echo "  失敗    建立家目錄的容器結束碼 $rc"
+fi
 [ ${#bad[@]} -eq 0 ] && [ "$rc" -eq 0 ]
