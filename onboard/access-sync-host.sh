@@ -40,7 +40,7 @@ live_sudo_files() {
 sudo_lines() {
     [ -r "$1" ] || { echo "錯誤:讀不到 $1" >&2; return 1; }
     awk '{ sub(/[[:space:]]+$/, "") }
-         buf == "" && /^[[:space:]]*#/ && !/^[[:space:]]*#(%?[0-9]|include)/ { next }
+         buf == "" && /^[[:space:]]*#/ && !/^[[:space:]]*#([0-9]|include)/ { next }
          /\\$/ { sub(/\\$/, ""); buf = buf $0 " "; next }
          { $0 = buf $0; buf = ""; gsub(/[[:space:]]+/, " "); sub(/^ /, "") }
          /^$/ { next }
@@ -132,7 +132,7 @@ write_restore() {
     {
         echo '#!/bin/bash'
         echo 'rc=0'
-        printf 'if [ -z "${ACCESS_SYNC_LOCK_HELD:-}" ]; then exec 9>%q; flock -w 120 9 || { echo "等不到鎖,不還原" >&2; exit 4; }; fi\n' "$STATE/lock"
+        printf 'if [ -z "${ACCESS_SYNC_LOCK_HELD:-}" ]; then exec 9>%q; flock 9 || { echo "拿不到鎖,不還原" >&2; exit 4; }; fi\n' "$STATE/lock"
         printf 'if [ -f %q ] && ! sha256sum --status -c %q; then echo "檔案在這次 apply 之後又被改過,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; fi\n' "$dir/expected" "$dir/expected" "${UNIT_PREFIX}${stamp}.timer"
         printf 'if [ -f %q ]; then while IFS= read -r p; do [ ! -e "$p" ] || { echo "$p 在這次 apply 刪除後又被建立,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; }; done < %q; fi\n' "$dir/expected-absent" "${UNIT_PREFIX}${stamp}.timer" "$dir/expected-absent"
         for f in "$SSSD_CONF" "$SUDOERS_FILE"; do
@@ -185,7 +185,7 @@ schedule_rollback() {
 }
 
 apply() {
-    local f allow="$1" sudo_g="$2" stamp="$3" set_allow="$4" set_sudo="$5" wait="$6" tmp msg="" new g
+    local f allow="$1" sudo_g="$2" stamp="$3" set_allow="$4" set_sudo="$5" wait="$6" tmp msg="" new g pending
     [[ "$stamp" =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ ]] || die "時間戳記格式不對:$stamp"
     [[ "$wait" =~ ^[0-9]+$ ]] || die "逾時秒數不對:$wait"
     [ -n "$allow" ] || die "允許登入的群組是空的"
@@ -196,10 +196,14 @@ apply() {
     [ ! -e "$DIR" ] || die "備份目錄已經存在:$DIR"
     install -d -m0700 "$DIR"
     trap on_exit EXIT
-    [ -z "$(systemctl list-timers --all --no-legend "${UNIT_PREFIX}*" 2>/dev/null || true)" ] || die "還有未完成的逾時自動還原,先確認上一次 apply 的結果"
+    pending="$(systemctl list-units --all --no-legend --plain --state=active,activating,deactivating,reloading "${UNIT_PREFIX}*" 2>/dev/null)" || die "查不到逾時自動還原的狀態,不修改"
+    [ -z "$pending" ] || die "還有未完成的逾時自動還原,先確認上一次 apply 的結果:${pending%%$'\n'*}"
     if [ "$set_allow" = 1 ]; then
         [ ! -L "$SSSD_CONF" ] || die "$SSSD_CONF 是符號連結,不修改"
-        [ "$(grep -cE '^[[:space:]]*simple_allow_groups[[:space:]]*=' "$SSSD_CONF" || true)" -le 1 ] || die "simple_allow_groups 重複,不修改"
+        [ -z "$(grep -oE '^[[:space:]]*(access_provider|simple_[a-z_]+)[[:space:]]*=' "$SSSD_CONF" | tr -d ' \t=' | sort | uniq -d)" ] || die "sssd 有重複的 access_provider 或 simple_* 設定,不修改"
+        for f in "$SSSD_SNIPPETS"/*.conf; do
+            [ ! -f "$f" ] || ! grep -qE '^[[:space:]]*((access_provider|simple_[a-z_]+|domains)[[:space:]]*=|\[domain/)' "$f" || die "${f#"$R"} 覆寫了登入設定,不修改"
+        done
         [ "$(domain_count)" = 1 ] || die "sssd 有 $(domain_count) 個 domain,不修改"
         [ "$(sssd_get access_provider)" = simple ] || die "access_provider 不是 simple,不修改"
     fi

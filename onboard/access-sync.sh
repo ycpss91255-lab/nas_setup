@@ -196,7 +196,7 @@ compare() {
             [ -z "$extra" ] || { FIX+=("登入群組多出:${extra}"); SET_ALLOW=1; }
             [ -z "$miss" ] || { FIX+=("登入群組缺少:${miss}"); SET_ALLOW=1; }
         fi
-        if [ "$SET_ALLOW" -eq 1 ] && { [ "${L[allow_lines]:-1}" -gt 1 ] || [ ${#LIST_SNIP[@]} -gt 0 ]; }; then
+        if [ "$SET_ALLOW" -eq 1 ] && { [ "${L[allow_lines]:-1}" -gt 1 ] || [ -n "${L[dup_keys]:-}" ] || [ ${#LIST_SNIP[@]} -gt 0 ]; }; then
             MANUAL+=("登入群組和 CSV 不同，但 simple_allow_groups 重複或 conf.d 有覆寫，不自動修改:${FIX[*]}")
             FIX=(); SET_ALLOW=0
         fi
