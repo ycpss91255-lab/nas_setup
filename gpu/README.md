@@ -100,6 +100,8 @@ Jetson 的 udev 規則只開放 CUDA 會用到的節點:
 
 ## 限制
 
+- toolkit 沒有 `nvidia-cdi-refresh` 時，`here` 在 `/etc/cdi` 產生的 CDI spec 是靜態檔案。升級驅動程式後，請先執行 `remove`，再執行 `here` 重新產生。若 `/etc/cdi/nvidia.yaml` 已存在，`here` 會在覆寫前備份，`remove` 會還原原檔。
+- Jetson 分支只在使用 `nvgpu` 的 Jetson Orin(JetPack 7 / L4T R39)上驗證過，Jetson Thor 尚未驗證。
 - rootless 容器沒有裝置 cgroup 隔離，看得到主機上的全部 GPU,只靠檔案權限控管。
 - 已經在跑的 rootless dockerd,如果啟動時還沒有 `/run/cdi`,要請使用者執行 `systemctl --user restart docker`。
 - Jetson 的 `nvmap` 維持 0444(和 NVIDIA 預設給 `video` 群組的唯讀一樣),JetPack 7.2 實測 CUDA 可以用。其他 JetPack 版本沒測過。

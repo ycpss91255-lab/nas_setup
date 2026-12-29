@@ -57,7 +57,11 @@ host1x_render() {
     return 1
 }
 
-has_gpu_spec() { nvidia-ctk cdi list 2>/dev/null | grep -qx 'nvidia.com/gpu=all'; }
+has_gpu_spec() {
+    local out
+    out="$(nvidia-ctk cdi list 2>/dev/null)" || return 1
+    grep -qx 'nvidia.com/gpu=all' <<< "$out"
+}
 
 record() { did "$1" && return 0; mkdir -p "$STATE_DIR"; echo "$1" >> "$STATE"; }
 did() { [ -f "$STATE" ] && grep -qx "$1" "$STATE"; }
@@ -106,6 +110,11 @@ ensure_spec() {
         log "啟用 nvidia-cdi-refresh,spec 產生在 /var/run/cdi"
     else
         mkdir -p "$CDI_ETC"
+        if [ -f "$CDI_ETC/nvidia.yaml" ] && ! did spec-etc && ! did spec-etc-backup; then
+            mkdir -p "$STATE_DIR"
+            cp -p "$CDI_ETC/nvidia.yaml" "$STATE_DIR/nvidia.yaml"
+            record spec-etc-backup
+        fi
         nvidia-ctk cdi generate --output="$CDI_ETC/nvidia.yaml"
         record spec-etc
         log "產生 $CDI_ETC/nvidia.yaml"
@@ -145,7 +154,11 @@ remove_main() {
         rm -f "$CDI_RUN/nvidia.yaml"
     fi
     did refresh-service && systemctl disable nvidia-cdi-refresh.service
-    did spec-etc && rm -f "$CDI_ETC/nvidia.yaml"
+    if did spec-etc-backup; then
+        mv -f "$STATE_DIR/nvidia.yaml" "$CDI_ETC/nvidia.yaml"
+    elif did spec-etc; then
+        rm -f "$CDI_ETC/nvidia.yaml"
+    fi
     if did udev; then
         rm -f "$UDEV_RULE"
         udevadm control --reload
@@ -168,7 +181,7 @@ check_main() {
         runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
             docker -H "unix:///run/user/$uid/docker.sock" "$@"
     }
-    if ! as_user info 2>/dev/null | grep -q 'nvidia.com/gpu=all'; then
+    if ! out="$(as_user info 2>/dev/null)" || ! grep -q 'nvidia.com/gpu=all' <<< "$out"; then
         echo "  NG   $user 的 rootless docker 看不到 nvidia.com/gpu=all;請該使用者執行 systemctl --user restart docker"
         return 1
     fi
@@ -202,7 +215,7 @@ main() {
             local user=""
             while [ $# -gt 0 ]; do
                 case "$1" in
-                    --user) user="${2:-}"; shift 2 ;;
+                    --user) [ $# -ge 2 ] || usage 2; user="$2"; shift 2 ;;
                     *) usage 2 ;;
                 esac
             done
