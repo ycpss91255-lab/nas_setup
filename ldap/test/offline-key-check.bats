@@ -144,6 +144,7 @@ D=86400
     sed -i 's|^ldap_uri = .*|ldap_uri = ldap://192.0.2.10|' /etc/sssd/sssd.conf
     write_check
     run key_login
+    [ "$status" -eq 0 ]
     grep -q -- '-ZZ' "$T/ldapsearch.log"
 }
 
@@ -311,6 +312,7 @@ D=86400
     write_check; offline
     last_online 60
     run key_login Alice
+    [ "$status" -eq 0 ]
     grep -q '(name=alice@example.com)' "$T/ldbsearch.log"
 }
 
@@ -366,4 +368,24 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
     [ "$status" -ne 0 ]
     [ -z "$(grep disable "$T/systemctl.log" 2>/dev/null)" ]
     [ -e /etc/sssd/sssd.conf ]
+}
+
+@test "查詢帳號沒有密碼、密碼不是明文或沒有搜尋基底時，不送出查詢，照離線規則" {
+    write_check
+    last_online 60
+    sed -i 's/^ldap_default_authtok = .*/ldap_default_authtok =/' /etc/sssd/sssd.conf
+    run key_login
+    [ "$status" -eq 0 ]
+    conf 30
+    sed -i 's/^ldap_default_authtok_type = .*/ldap_default_authtok_type = obfuscated_password/' /etc/sssd/sssd.conf
+    run key_login
+    [ "$status" -eq 0 ]
+    conf 30
+    sed -i '/^ldap_search_base/d' /etc/sssd/sssd.conf
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/ldapsearch.log" ]
+    last_online $((40 * D))
+    run key_login
+    [ "$status" -ne 0 ]
 }
