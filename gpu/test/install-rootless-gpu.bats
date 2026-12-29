@@ -139,6 +139,61 @@ teardown() { common_teardown; }
     calls | grep -q '^udevadm trigger --action=change'
 }
 
+@test "Jetson here:開放 host1x 的 render node(CUDA 要用),display 的 render node 不動" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    f="$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules"
+    grep -qx 'SUBSYSTEM=="drm", KERNEL=="renderD\*", SUBSYSTEMS=="host1x", MODE="0666"' "$f"
+    [ "$(grep -c 'SUBSYSTEM=="drm"' "$f")" -eq 1 ]
+    [ -z "$(grep -E 'card|controlD' "$f")" ]
+    calls | grep -qx 'udevadm trigger --action=change --subsystem-match=drm --sysname-match=renderD\*'
+}
+
+@test "Jetson here:不寫比對不到的 power 規則(power 節點的 subsystem 不同)" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [ -z "$(grep power "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules")" ]
+}
+
+@test "Jetson remove:拿掉規則後也重新套用 render node 的權限" {
+    jetson_gpu; with_refresh_unit
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    : > "$T/log/calls"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'udevadm trigger --action=change --subsystem-match=drm --sysname-match=renderD\*'
+}
+
+@test "Jetson check:nvidia-smi 成功但容器裡打不開 host1x render node 時回報 NG" {
+    jetson_gpu; jetson_render_nodes; with_cdi_spec
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *"<>"*) echo "sh: 1: cannot open /dev/dri/renderD128: Permission denied"; exit 2 ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
+    run "$SCRIPT" check --user alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"* ]]
+    [[ "$output" == *"/dev/dri/renderD128"* ]]
+}
+
+@test "Jetson check:在使用者的 rootless 容器裡以讀寫開啟 host1x render node" {
+    jetson_gpu; jetson_render_nodes; with_cdi_spec
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
+    run "$SCRIPT" check --user alice
+    [ "$status" -eq 0 ]
+    calls | grep -q -- '--device nvidia.com/gpu=all .* sh -c : <> /dev/dri/renderD128$'
+    refute_calls 'renderD129'
+    [[ "$output" == *"OK"* ]]
+}
+
+@test "Jetson check:找不到 host1x render node 時回報 NG" {
+    jetson_gpu; with_cdi_spec
+    stub docker 'case "$*" in *info*) echo "cdi: nvidia.com/gpu=all" ;; *) echo "GPU 0: Orin (nvgpu)" ;; esac'
+    run "$SCRIPT" check --user alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"* ]]
+}
+
 @test "x86 here 不寫 udev 規則(/dev/nvidia* 本來就是 0666)" {
     x86_gpu; with_refresh_unit
     run "$SCRIPT" here

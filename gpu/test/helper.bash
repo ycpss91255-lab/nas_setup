@@ -33,6 +33,12 @@ jetson_gpu() {
     echo "# R39 (release), REVISION: 2.2" > "$R/etc/nv_tegra_release"
 }
 
+jetson_render_nodes() {
+    mkdir -p "$R/sys/bus/host1x" "$R/sys/bus/platform" "$R/sys/class/drm/renderD128/device" "$R/sys/class/drm/renderD129/device"
+    ln -s "$R/sys/bus/host1x" "$R/sys/class/drm/renderD128/device/subsystem"
+    ln -s "$R/sys/bus/platform" "$R/sys/class/drm/renderD129/device/subsystem"
+}
+
 with_refresh_unit() {
     mkdir -p "$R/usr/lib/systemd/system"
     : > "$R/usr/lib/systemd/system/nvidia-cdi-refresh.path"
