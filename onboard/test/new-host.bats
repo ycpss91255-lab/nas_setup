@@ -356,7 +356,26 @@ L
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q '^onboard ' "$T/log/steps"
-    ! grep -q -- '--stop-without-docker' "$T/log/steps"
+    ! grep -q -- '--stop-without-docker' "$T/log/steps" || false
+}
+
+@test "new-host:類別跳過 monitor 但沒跳過 rootless 時,仍帶 --stop-without-docker,結束碼 3 提示 --from rootless" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/CLASS_gpu_SKIP=docker,monitor/' "$T/onboard.conf"
+    echo "box-01 3" > "$T/onboard-rc"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep -q -- '--stop-without-docker' "$T/log/steps"
+    [[ "$output" == *"--from rootless"* ]]
+}
+
+@test "new-host:--from syslog 續跑時 rootless 不在範圍內,結束碼 3 提示 --from monitor" {
+    echo "box-01 3" > "$T/onboard-rc"
+    run two --from syslog
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"--from monitor"* ]]
+    ! grep -q -- '--from rootless' <<< "$output" || false
 }
 
 @test "new-host:--dry-run 不改東西、不登入 NAS、不登入主機" {

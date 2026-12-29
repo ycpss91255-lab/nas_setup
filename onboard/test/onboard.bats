@@ -626,6 +626,7 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
     echo 3 > "$T/rc"
     run one_remote --session-id t2 --stop-without-docker
     [ "$status" -eq 3 ]
+    [[ "$output" == *"--from rootless"* ]]
 }
 
 @test "onboard:--one-session 重新連線後 unit 已經結束卻沒有結束碼時停下,不一直等" {
@@ -702,13 +703,14 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     sed -i '/^SKIP=monitor$/d' "$T/onboard.conf"
     echo 'CLASS_cluster_ROOTLESS=no' >> "$T/onboard.conf"
     run h --class cluster --one-session --session-id t8 --bind-pw-file "$T/bind" --stop-without-docker
+    rc="$(cat /var/log/onboard/t8.rc)" || rc=""
     echo "$output"
+    rm -f /var/log/onboard/t8.*
     [ "$status" -eq 3 ]
     grep -q '^syslog/install-syslog.sh' "$T/log/steps"
-    ! grep -q 'install-node-exporter' "$T/log/steps"
-    [ "$(cat /var/log/onboard/t8.rc)" = 3 ]
+    ! grep -q 'install-node-exporter' "$T/log/steps" || false
+    [ "$rc" = 3 ]
     [[ "$output" == *"--from monitor"* ]]
-    rm -f /var/log/onboard/t8.*
 }
 
 @test "onboard here:--stop-without-docker 時主機沒有 docker,rootless 預設開啟,就在 rootless 前停下,結束碼 3" {
@@ -716,14 +718,16 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs; touch "$T/renewed"
     sed -i '/^SKIP=monitor$/d' "$T/onboard.conf"
     run h --class cluster --one-session --session-id t30 --bind-pw-file "$T/bind" --stop-without-docker
+    rc="$(cat /var/log/onboard/t30.rc)" || rc=""
     echo "$output"
-    [ "$status" -eq 3 ]
-    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps"
-    ! grep -q '^ldap/install-docker-access.sh' "$T/log/steps"
-    ! grep -q '^syslog/install-syslog.sh' "$T/log/steps"
-    [ "$(cat /var/log/onboard/t30.rc)" = 3 ]
-    [[ "$output" == *"--from rootless"* ]]
     rm -f /var/log/onboard/t30.*
+    [ "$status" -eq 3 ]
+    grep -q '^ldap/install-nas-folders.sh' "$T/log/steps"
+    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps" || false
+    ! grep -q '^ldap/install-docker-access.sh' "$T/log/steps" || false
+    ! grep -q '^syslog/install-syslog.sh' "$T/log/steps" || false
+    [ "$rc" = 3 ]
+    [[ "$output" == *"--from rootless"* ]]
 }
 
 @test "onboard here:--one-session 的密碼檔在上傳的暫存目錄時,搬走後刪掉,步驟照常拿到密碼" {
