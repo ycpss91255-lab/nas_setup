@@ -2,7 +2,7 @@
 
 setup() { cd /repo/jump; }
 
-@test "hygiene:jump/ 沒有註解行(shebang 除外),只用 RFC5737、loopback 與 0.0.0.0 的 IPv4" {
+@test "hygiene:jump/ 與 gateway/ 檢查註解、範例位址與測試遮罩" {
     run bash /repo/jump/test/hygiene.sh /repo
     echo "$output"
     [ "$status" -eq 0 ]

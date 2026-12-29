@@ -7,3 +7,5 @@ jump/split-routing.conf
 monitor/zabbix/alert.env
 backup/nas-root-cron.env
 kit.conf
+gateway/*.conf
+jump/jump-gateway.conf
