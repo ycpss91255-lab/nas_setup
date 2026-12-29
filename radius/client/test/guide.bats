@@ -29,7 +29,7 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     done
     run grep -rn 'YOUR_SSID' "$T/kit" --include='*.md'
     [ "$status" -eq 1 ]
-    grep -q 'Wi-Fi 名稱:`LabWiFi`' "$T/kit/連線說明.md"
+    grep -q 'Wi-Fi 名稱：`LabWiFi`' "$T/kit/連線說明.md"
     grep -q "ssid 'LabWiFi'" "$T/kit/Linux/連線說明-Linux.md"
     grep -qF '`LabWiFi.mobileconfig`' "$T/kit/macOS與iPhone/連線說明-macOS.md"
     grep -q 'YOUR_ACCOUNT' "$T/kit/Linux/連線說明-Linux.md"
@@ -263,23 +263,26 @@ CONF
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(每份 75 行以內),最上面有大綱，大綱連到同一份說明的標題" {
+@test "repo 的說明夠短(每份 80 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
-        [ "$(wc -l < "$GUIDE/$f")" -le 75 ] || { echo "$f 太長"; false; }
-        [[ "$(sed -n 3p "$GUIDE/$f")" == 大綱:* ]] || { echo "$f 第 3 行不是大綱"; false; }
+        [ "$(wc -l < "$GUIDE/$f")" -le 80 ] || { echo "$f 太長"; false; }
+        [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
+        toc="$(awk 'NR > 4 && /^$/ { exit } NR > 4' "$GUIDE/$f")"
         n=0
-        while IFS= read -r a; do
+        while IFS= read -r l; do
+            grep -qE '^- \[[^]]+\]\(#[^)]+\)$' <<< "$l" || { echo "$f 大綱這行格式不對:$l"; false; }
+            a="$(sed -E 's/^.*\(#(.*)\)$/\1/' <<< "$l")"
             n=$((n + 1))
             grep -qx "## $a" "$GUIDE/$f" || { echo "$f 的 #$a 沒有對應標題"; false; }
-        done < <(sed -n 3p "$GUIDE/$f" | grep -oE '\]\(#[^)]+\)' | sed -E 's/^\]\(#(.*)\)$/\1/')
-        [ "$n" -eq "$(grep -c '^## ' "$GUIDE/$f")" ] || { echo "$f 的大綱沒列出全部章節"; false; }
+        done <<< "$toc"
+        [ "$n" -eq "$(( $(grep -c '^## ' "$GUIDE/$f") - 1 ))" ] || { echo "$f 的大綱沒列出全部章節"; false; }
     done
 }
 
 @test "系統說明的章節順序是 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
     for f in $OS_DOCS; do
-        order="$(grep '^## ' "$GUIDE/$f" | sed 's/^## //' | tr '\n' ' ')"
+        order="$(grep '^## ' "$GUIDE/$f" | grep -vx '## 大綱' | sed 's/^## //' | tr '\n' ' ')"
         exp=""
         for h in 一鍵設定 圖形介面設定 用指令設定 連不上; do
             [[ " $order" == *" $h "* ]] && exp="$exp$h "
@@ -343,4 +346,34 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -ne 0 ]
     [ -z "$(ls -A "$T/elsewhere")" ]
+}
+
+@test "程式碼區塊不縮排在清單裡" {
+    run grep -rnE '^[[:space:]]+```' "$GUIDE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "說明文字用全形標點(程式碼和連結網址除外)" {
+    run python3 -I -c '
+import re, sys, pathlib
+TOKEN = re.compile(r"(`[^`]*`|\]\([^)]*\))")
+for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
+    fence = False
+    for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+        if line.startswith("```"):
+            fence = not fence
+            continue
+        if fence:
+            continue
+        for part in TOKEN.split(line):
+            if not TOKEN.fullmatch(part) and re.search(r"[,:;()]", part):
+                print(p, n, part)
+' "$GUIDE"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
+}
+
+@test "使用者說明裡沒有管理員用的東西(核對清單、密碼、管理員備註)" {
+    run grep -rnE 'SHA256SUMS|sha256sum|kit\.conf|build-kit|publish-kit|PUBLISH|管理員備註' "$GUIDE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
 }

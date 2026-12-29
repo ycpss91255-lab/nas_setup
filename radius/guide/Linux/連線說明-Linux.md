@@ -1,6 +1,11 @@
 # Linux
 
-大綱:[一鍵設定](#一鍵設定)、[圖形介面設定](#圖形介面設定)、[用指令設定](#用指令設定)、[連不上](#連不上)
+## 大綱
+
+- [一鍵設定](#一鍵設定)
+- [圖形介面設定](#圖形介面設定)
+- [用指令設定](#用指令設定)
+- [連不上](#連不上)
 
 先完成[登記裝置](../連線說明.md)。
 
@@ -8,13 +13,13 @@
 
 在這個資料夾按右鍵 →「在終端機中開啟」。
 
-1. 用這個資料夾的 `wifi-setup-linux.sh` 建立連線(不要加 sudo;會問 LDAP 帳號和密碼):
+1. 用這個資料夾的 `wifi-setup-linux.sh` 建立連線（不要加 sudo；會問 LDAP 帳號和密碼）：
 
 ```sh
 bash wifi-setup-linux.sh
 ```
 
-2. 改用裝置本身的 MAC,再重新連線:
+2. 改用裝置本身的 MAC，再重新連線：
 
 ```sh
 nmcli connection modify 'YOUR_SSID' 802-11-wireless.cloned-mac-address permanent
@@ -26,41 +31,41 @@ nmcli --ask connection up 'YOUR_SSID'
 一鍵設定失敗才用。
 
 1. 打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。
-2. 設定 → Wi-Fi → 點 `YOUR_SSID`,照下表填，按「連線」。
+2. 設定 → Wi-Fi → 點 `YOUR_SSID`，照下表填，按「連線」。
 3. 連上後點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的位址」選「永久」→ 套用。
 
 | 欄位 | 填 |
 |---|---|
 | 安全性 | WPA 與 WPA2 企業版 |
-| 驗證 | 穿隧式 TLS(Tunneled TLS) |
+| 驗證 | 穿隧式 TLS（Tunneled TLS） |
 | 匿名識別 | `anonymous` |
 | 網域 | `radius.wifi.lan` |
-| CA 憑證 | 選家目錄 `.cert` 裡的 `wifi-ca.pem`(放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`) |
+| CA 憑證 | 選家目錄 `.cert` 裡的 `wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |
 | 不需要 CA 憑證 | 不要勾 |
 | 內部驗證 | PAP |
 | 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
 
 ## 用指令設定
 
-1. 核對這個資料夾的 `wifi-ca.pem`,結果要是 `27:E0:7A:E9:71:22:F1:00:45:C4:54:95:EF:E4:61:7A:7E:ED:F1:45:3C:41:8A:38:D2:F0:CD:B3:BB:E7:F9:22`:
+1. 核對這個資料夾的 `wifi-ca.pem`，結果要是 `27:E0:7A:E9:71:22:F1:00:45:C4:54:95:EF:E4:61:7A:7E:ED:F1:45:3C:41:8A:38:D2:F0:CD:B3:BB:E7:F9:22`：
 
 ```sh
 openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
 ```
 
-2. 把憑證放到系統資料夾:
+2. 把憑證放到系統資料夾：
 
 ```sh
 sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem
 ```
 
-3. 建立連線(`YOUR_ACCOUNT` 換成 LDAP 帳號):
+3. 建立連線（`YOUR_ACCOUNT` 換成 LDAP 帳號）：
 
 ```sh
 nmcli connection add type wifi con-name lab-wifi ssid 'YOUR_SSID' wifi-sec.key-mgmt wpa-eap 802-1x.eap ttls 802-1x.phase2-auth pap 802-1x.identity 'YOUR_ACCOUNT' 802-1x.anonymous-identity anonymous 802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem 802-1x.domain-match radius.wifi.lan 802-1x.password-flags 1 802-11-wireless.cloned-mac-address permanent
 ```
 
-4. 連線(會問密碼):
+4. 連線（會問密碼）：
 
 ```sh
 nmcli --ask connection up lab-wifi
