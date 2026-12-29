@@ -678,7 +678,7 @@ mgr_systemctl() {
 *"-p Listen"*) echo "/run/docker.sock (Stream)" ;;
 "list-units --type=service --state=running --no-legend --plain user@*.service") for u in ${FAKE_RUNNING:-}; do echo "user@$u.service loaded active running User Manager for UID $u"; done ;;
 "is-active --quiet user@"*) u="${3#user@}"; u="${u%.service}"; [[ " ${FAKE_RUNNING:-} " == *" $u "* ]] ;;
-"--user -M "*"@ list-units"*) [ -z "${FAKE_BUSY_FAIL:-}" ] || exit 1; echo "dbus.service loaded active running D-Bus User Message Bus"; [[ " ${FAKE_BUSY:-} " != *" ${3%@} "* ]] || echo "app.service loaded active running App" ;;
+"--user -M "*"@ list-units"*) [ -z "${FAKE_BUSY_FAIL:-}" ] || exit 1; echo "init.scope loaded active running System and Service Manager"; echo "dbus.service loaded active running D-Bus User Message Bus"; [[ " ${FAKE_BUSY:-} " != *" ${3%@} "* ]] || echo "app.service loaded active running App"; [[ " ${FAKE_SCOPE:-} " != *" ${3%@} "* ]] || echo "run-r1.scope loaded active running tmux" ;;
 esac'
 }
 
@@ -743,4 +743,20 @@ esac'
     run s subid --user rlu6
     [ "$status" -eq 0 ]
     ! calls | grep -q "restart user@${U6}" || false
+}
+
+@test "rootless:here 遇到 user manager 底下有使用者開的 scope(例如 tmux)時不重啟" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 FAKE_SCOPE=rlu5 run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '1000005:2000327680:65536' /etc/subuid
+    calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
+    ! calls | grep -q "restart user@${U5}" || false
+}
+
+@test "rootless:here 查 user manager 時同時看 service 與 scope" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 run s here
+    calls | grep -q -- '--user -M rlu5@ list-units --type=service,scope --state=running'
 }
