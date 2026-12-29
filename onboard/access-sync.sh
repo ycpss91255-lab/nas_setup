@@ -92,7 +92,7 @@ load_desired() {
     while IFS=$'\x1f' read -r h a s k; do
         [ -n "$h" ] || continue
         if [ "$h" = "#ADMIN_USER" ]; then ADMIN="$a"; continue; fi
-        if [ "$h" = "#SSHD_MATCH" ]; then KNOWN_MATCH[$a]+="${s}"$'\n'; continue; fi
+        if [ "$h" = "#SSHD_MATCH" ]; then KNOWN_MATCH[${a,,}]+="${s}"$'\n'; continue; fi
         WANT_ALLOW[$h]="$a"; WANT_SUDO[$h]="$s"; WANT_KEEP[$h]="$k"; ORDER+=("$h")
     done <<< "$out"
     if [ -n "$HOSTS" ]; then
@@ -196,6 +196,10 @@ compare() {
             [ -z "$extra" ] || { FIX+=("登入群組多出:${extra}"); SET_ALLOW=1; }
             [ -z "$miss" ] || { FIX+=("登入群組缺少:${miss}"); SET_ALLOW=1; }
         fi
+        if [ "$SET_ALLOW" -eq 1 ] && { [ "${L[allow_lines]:-1}" -gt 1 ] || [ ${#LIST_SNIP[@]} -gt 0 ]; }; then
+            MANUAL+=("登入群組和 CSV 不同，但 simple_allow_groups 重複或 conf.d 有覆寫，不自動修改:${FIX[*]}")
+            FIX=(); SET_ALLOW=0
+        fi
     fi
     [ -z "${L[allow_users]:-}" ] || MANUAL+=("sssd simple_allow_users 有帳號:${L[allow_users]}")
     [ -z "${L[deny_groups]:-}" ] || MANUAL+=("sssd simple_deny_groups 有群組:${L[deny_groups]}")
@@ -215,6 +219,7 @@ compare() {
     [ -z "$miss" ] || { FIX+=("sudo 群組缺少:${miss}"); SET_SUDO=1; }
     [ "$odd" -eq 0 ] || { FIX+=("sudoers.d/90-ldap-groups 有 onboard 格式以外的規則"); SET_SUDO=1; }
     if [ -z "$want_s" ] && [ -n "${L[ldap_sudo_present]:-}" ] && [ "$SET_SUDO" -eq 0 ]; then FIX+=("CSV 沒有 sudo 角色,但還有 sudoers.d/90-ldap-groups"); SET_SUDO=1; fi
+    [ "${L[sudoers_d]:-1}" = 1 ] || MANUAL+=("/etc/sudoers 沒有載入 /etc/sudoers.d(@includedir),90-ldap-groups 不會生效")
     for x in "${LIST_NOPW[@]}"; do
         [[ "$x" == */sudoers.d/90-ldap-groups\|* ]] || MANUAL+=("免密碼 sudo(NOPASSWD 或 !authenticate):${x/|/:}")
     done
@@ -223,11 +228,12 @@ compare() {
         inlist "${x#*|}" "$ok_users" || MANUAL+=("本機 ${x%%|*} 群組(等同 root)有 CSV 以外的帳號:${x#*|}")
     done
     [ -z "${L[sss_priv]:-}" ] || MANUAL+=("LDAP 有和本機特權群組同名的群組(成員可能因此有 sudo 或 docker):${L[sss_priv]}")
+    [ -z "${L[dup_keys]:-}" ] || MANUAL+=("sssd 同一個設定寫了兩次以上(以最後一行為準):${L[dup_keys]}")
     [ "${L[allow_lines]:-1}" -le 1 ] || MANUAL+=("sssd 的 simple_allow_groups 寫了 ${L[allow_lines]} 次(重複)")
-    local known="${KNOWN_MATCH[$h]:-}" seen_m=$'\n'
+    local known="${KNOWN_MATCH[${h,,}]:-}" seen_m=$'\n'
     for x in "${LIST_MATCH[@]}"; do
         read -r _ g name _ <<< "$x"
-        if [ "${g,,}" = user ] && { [ "$name" = "$ADMIN" ] || [ "$name" = "*,!$ADMIN" ]; }; then continue; fi
+        if [ "${g,,}" = user ] && [ "$name" = "$ADMIN" ]; then continue; fi
         if [[ $'\n'"$known" == *$'\n'"$x"$'\n'* ]]; then KNOWN+=("已知的 sshd Match 區塊(角色對照檔有宣告):${x}"); seen_m+="${x}"$'\n'; continue; fi
         MANUAL+=("sshd 有只套用在部分帳號的 Match 區塊(工具看不到它的效果):${x}")
     done
@@ -252,6 +258,10 @@ compare() {
         [ -z "$extra" ] || MANUAL+=("sshd AllowGroups 多放了:${extra}")
     fi
     [ -z "$au" ] || MANUAL+=("sshd AllowUsers 有設定:${au}")
+    IFS=',' read -ra _pg <<< "${ag},${dg}"
+    for x in "${_pg[@]}"; do
+        [[ "$x" != *[*?]* ]] || MANUAL+=("sshd AllowGroups/DenyGroups 有萬用字元，工具無法判斷:${x}")
+    done
     if [ -n "$dg" ]; then
         miss="$(comm -12 <(tr ',' '\n' <<< "$dg" | sort -u) <(tr ',' '\n' <<< "$want_a" | sort -u) | paste -sd, - || true)"
         [ -z "$miss" ] || MANUAL+=("sshd DenyGroups 擋掉 CSV 的群組:${miss}")

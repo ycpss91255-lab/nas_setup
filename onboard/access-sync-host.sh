@@ -17,7 +17,8 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 sssd_get() {
     awk -v k="$1" '
         /^[[:space:]]*\[/ { d = ($0 ~ /^[[:space:]]*\[domain\//) }
-        d && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }
+        d && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); v = $0; f = 1 }
+        END { if (f) print v }
     ' "$SSSD_CONF"
 }
 
@@ -39,11 +40,12 @@ live_sudo_files() {
 sudo_lines() {
     [ -r "$1" ] || { echo "錯誤:讀不到 $1" >&2; return 1; }
     awk '{ sub(/[[:space:]]+$/, "") }
+         buf == "" && /^[[:space:]]*#/ && !/^[[:space:]]*#(%?[0-9]|include)/ { next }
          /\\$/ { sub(/\\$/, ""); buf = buf $0 " "; next }
          { $0 = buf $0; buf = ""; gsub(/[[:space:]]+/, " "); sub(/^ /, "") }
          /^$/ { next }
-         /^#/ && !/^#[0-9]/ && !/^#include/ { next }
-         { print }' "$1"
+         { print }
+         END { if (buf != "") { gsub(/[[:space:]]+/, " ", buf); sub(/^ /, "", buf); print buf } }' "$1"
 }
 
 collect() {
@@ -59,6 +61,7 @@ collect() {
         echo "provider=$(sssd_get access_provider)"
         echo "allow_groups=$(csv_norm "$(sssd_get simple_allow_groups)")"
         echo "allow_lines=$(grep -cE '^[[:space:]]*simple_allow_groups[[:space:]]*=' "$SSSD_CONF" || true)"
+        echo "dup_keys=$(grep -oE '^[[:space:]]*(access_provider|simple_[a-z_]+)[[:space:]]*=' "$SSSD_CONF" | tr -d ' \t=' | sort | uniq -d | paste -sd, - || true)"
         echo "allow_users=$(csv_norm "$(sssd_get simple_allow_users)")"
         echo "deny_groups=$(csv_norm "$(sssd_get simple_deny_groups)")"
         echo "deny_users=$(csv_norm "$(sssd_get simple_deny_users)")"
@@ -67,9 +70,10 @@ collect() {
     fi
     for f in "$SSSD_SNIPPETS"/*.conf; do
         [ -f "$f" ] || continue
-        while IFS= read -r l; do echo "snippet=${f#"$R"}|${l}"; done < <(grep -E '^[[:space:]]*(access_provider|simple_[a-z_]+|domains)[[:space:]]*=' "$f" || true)
+        while IFS= read -r l; do echo "snippet=${f#"$R"}|${l}"; done < <(grep -E '^[[:space:]]*((access_provider|simple_[a-z_]+|domains)[[:space:]]*=|\[domain/)' "$f" || true)
     done
     [ ! -e "$SUDOERS_FILE" ] || echo "ldap_sudo_present=1"
+    if [ -r "$SUDOERS" ] && grep -qE '^[[:space:]]*[@#]includedir[[:space:]]+/etc/sudoers\.d[[:space:]]*$' "$SUDOERS"; then echo "sudoers_d=1"; else echo "sudoers_d=0"; fi
     while IFS= read -r f; do
         rel="${f#"$R"}"
         out="$(sudo_lines "$f")"
@@ -77,10 +81,12 @@ collect() {
             [ -n "$l" ] || continue
             if [[ "$l" =~ ^[@#]include ]]; then
                 [[ "$l" =~ ^[@#]includedir[[:space:]]+/etc/sudoers\.d$ ]] || echo "sudo_include=${rel}|${l}"
+                [ "$f" != "$SUDOERS_FILE" ] || echo "ldap_sudo=${l}"
                 continue
             fi
             if [[ "$l" == Defaults* ]]; then
                 [[ "$l" != *'!authenticate'* ]] || echo "nopasswd=${rel}|${l}"
+                [ "$f" != "$SUDOERS_FILE" ] || echo "ldap_sudo=${l}"
                 continue
             fi
             [[ "$l" != *NOPASSWD* ]] || echo "nopasswd=${rel}|${l}"
@@ -96,7 +102,7 @@ collect() {
     done
     for f in "$R/etc/ssh/sshd_config" "$R/etc/ssh/sshd_config.d"/*.conf; do
         [ -f "$f" ] || continue
-        grep -hE '^[[:space:]]*Match[[:space:]]' "$f" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+/ /g; s/^/sshd_match=/' || true
+        grep -hiE '^[[:space:]]*match[[:space:]]' "$f" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g; s/^[Mm][Aa][Tt][Cc][Hh] /Match /; s/^/sshd_match=/' || true
     done
     awk -F: '($3>=1000 && $3!=65534) || ($3==0 && $1!="root") { print "local=" $1 "|" $3 "|" $7 }' "$PASSWD" \
         | grep -vE '\|(/usr)?/s?bin/(nologin|false|sync|halt|shutdown)$' || true
@@ -113,7 +119,7 @@ collect() {
 }
 
 config_issues() {
-    command -v sssctl >/dev/null 2>&1 || return 0
+    command -v sssctl >/dev/null 2>&1 || { echo "找不到 sssctl,無法驗證設定"; return 0; }
     local a b
     a="$(sssctl config-check -c "$2" 2>&1 || true)"
     b="$(sssctl config-check -c "$1" 2>&1 || true)"
@@ -126,7 +132,9 @@ write_restore() {
     {
         echo '#!/bin/bash'
         echo 'rc=0'
+        printf 'if [ -z "${ACCESS_SYNC_LOCK_HELD:-}" ]; then exec 9>%q; flock -w 120 9 || { echo "等不到鎖,不還原" >&2; exit 4; }; fi\n' "$STATE/lock"
         printf 'if [ -f %q ] && ! sha256sum --status -c %q; then echo "檔案在這次 apply 之後又被改過,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; fi\n' "$dir/expected" "$dir/expected" "${UNIT_PREFIX}${stamp}.timer"
+        printf 'if [ -f %q ]; then while IFS= read -r p; do [ ! -e "$p" ] || { echo "$p 在這次 apply 刪除後又被建立,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; }; done < %q; fi\n' "$dir/expected-absent" "${UNIT_PREFIX}${stamp}.timer" "$dir/expected-absent"
         for f in "$SSSD_CONF" "$SUDOERS_FILE"; do
             if [ -e "$dir/${f##*/}" ]; then printf 'cp -a %q %q || rc=1\n' "$dir/${f##*/}" "$f"
             else printf 'rm -f %q || rc=1\n' "$f"; fi
@@ -158,7 +166,7 @@ on_exit() {
     if [ "$MOD" -eq 0 ]; then
         [ -z "$UNIT" ] || [ "$UNIT" = none ] || systemctl stop "${UNIT}.timer" 2>/dev/null || true
         echo "unchanged=1"
-    elif bash "$DIR/restore.sh" >&2; then echo "rolled_back=1"
+    elif ACCESS_SYNC_LOCK_HELD=1 bash "$DIR/restore.sh" >&2; then echo "rolled_back=1"
     else echo "rollback_failed=1"; fi
     exit "$rc"
 }
@@ -188,7 +196,10 @@ apply() {
     [ ! -e "$DIR" ] || die "備份目錄已經存在:$DIR"
     install -d -m0700 "$DIR"
     trap on_exit EXIT
+    [ -z "$(systemctl list-timers --all --no-legend "${UNIT_PREFIX}*" 2>/dev/null || true)" ] || die "還有未完成的逾時自動還原,先確認上一次 apply 的結果"
     if [ "$set_allow" = 1 ]; then
+        [ ! -L "$SSSD_CONF" ] || die "$SSSD_CONF 是符號連結,不修改"
+        [ "$(grep -cE '^[[:space:]]*simple_allow_groups[[:space:]]*=' "$SSSD_CONF" || true)" -le 1 ] || die "simple_allow_groups 重複,不修改"
         [ "$(domain_count)" = 1 ] || die "sssd 有 $(domain_count) 個 domain,不修改"
         [ "$(sssd_get access_provider)" = simple ] || die "access_provider 不是 simple,不修改"
     fi
@@ -250,6 +261,7 @@ apply() {
         [ -z "$g" ] || getent group "$g" >/dev/null || die "修改後查不到群組 ${g}(NSS/sssd 解析不到)"
     done
     for f in "$SSSD_CONF" "$SUDOERS_FILE"; do [ ! -e "$f" ] || sha256sum "$f"; done > "$DIR/expected"
+    for f in "$SSSD_CONF" "$SUDOERS_FILE"; do [ -e "$f" ] || echo "$f"; done > "$DIR/expected-absent"
     trap - EXIT
     logger -p auth.notice -t onboard-access "access-sync: $(hostname)${msg}(備份 ${DIR})" || echo "警告:logger 失敗,這次修改沒有送 syslog" >&2
     echo "applied=1"

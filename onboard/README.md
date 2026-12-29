@@ -263,21 +263,23 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 
 以下由 onboard 其他步驟或人工決定，`apply` 不動，只列為「要手動處理」:
 
-- 沒有 sssd 設定、sssd 有不只一個 `[domain/...]`、`/etc/sssd/conf.d/*.conf` 有登入相關設定
-- sssd 的 `access_provider` 不是 `simple`、有 `simple_allow_users` / `simple_deny_*`、同一個 domain 寫了不只一次 `simple_allow_groups`
-- `90-ldap-groups` 以外的 sudoers 規則(`/etc/sudoers` 內建的 `root`、`%sudo`、`%admin` 除外;檔名有 `.` 或結尾 `~` 的檔案 sudo 不會讀，不算;`#1001` 這類數字 UID 規則、跨行規則都算)、`/etc/sudoers.d` 以外的 include、任何 `NOPASSWD` 或 `Defaults ... !authenticate`
+- 沒有 sssd 設定、sssd 有不只一個 `[domain/...]`、`/etc/sssd/conf.d/*.conf` 有登入相關設定或另外的 `[domain/...]`
+- sssd 的 `access_provider` 不是 `simple`、有 `simple_allow_users` / `simple_deny_*`、同一個 domain 寫了不只一次 `access_provider` 或 `simple_*`(sssd 以最後一行為準，工具也照這個讀);有重複或 conf.d 覆寫時，登入群組和表不同也不自動修改
+- `90-ldap-groups` 以外的 sudoers 規則(`/etc/sudoers` 內建的 `root`、`%sudo`、`%admin` 除外;檔名有 `.` 或結尾 `~` 的檔案 sudo 不會讀，不算;`#1001`、`#%1001` 這類數字 UID/GID 規則、跨行規則都算;註解行尾的 `\` 不會接到下一行)、`/etc/sudoers.d` 以外的 include、任何 `NOPASSWD` 或 `Defaults ... !authenticate`(在 `90-ldap-groups` 裡的由 `apply` 重寫清掉);`/etc/sudoers` 沒有 `@includedir /etc/sudoers.d`
 - 本機 `sudo`/`admin`/`wheel`/`docker`/`lxd` 群組的成員(含主要群組是這些群組的帳號)不是管理帳號也沒標保留;LDAP 有和這些群組同名的群組
 - 可登入的本機帳號(uid ≥ 1000,shell 不是 nologin/false)不是管理帳號也沒標保留;`apply` 不刪帳號
 - 表裡標了保留，主機上卻沒有這個帳號或不能登入
 - sshd 對一般帳號、從管理用電腦的位址實際生效(`sshd -T -C`,每個項目各一行也會合併)的 `AllowGroups`、`AllowUsers`、`DenyGroups`、`DenyUsers`(`root` 除外)擋掉或多放了表裡的群組;讀不到 sshd 有效設定也列出
-- sshd 設定裡只套用在部分帳號或群組的 `Match User` / `Match Group` 區塊(管理帳號自己的區塊除外):工具用一個不存在的探測帳號評估，看不到這些區塊的效果
+- sshd 設定裡只套用在部分帳號或群組的 `Match` 區塊(關鍵字不分大小寫;只有 `Match User <管理帳號>` 本身除外，沒在角色對照檔宣告的都算):工具用一個不存在的探測帳號評估，看不到這些區塊的效果;`AllowGroups`/`DenyGroups` 有 `*`、`?` 萬用字元
 
 ### 限制
 
 - 不檢查 PAM:account 堆疊裡 `pam_sss` 前面的 `sufficient` / `pam_permit`、`pam_access` 都可能改變誰能登入，要另外確認
 - sshd 的有效設定只代表「從管理用電腦的位址」連線時的結果，其他位址才會套用的 `Match Address` 看不到
 - `apply` 的驗證用登入帳號(本機管理帳號)另開連線，只保證管理帳號沒被鎖在外面;它不經過 sssd 與 `90-ldap-groups`。「允許的角色能登入、其他角色被拒」要另外用實際帳號測
-- 逾時自動還原只在修改真的開始前才排定;`restore.sh` 會先比對檔案是不是這次 apply 寫的，之後又被改過就不還原
+- 逾時自動還原只在修改真的開始前才排定;`restore.sh` 和 apply 共用同一把鎖，先比對檔案是不是這次 apply 寫的，之後又被改過、或這次刪掉的檔案又被建立，就不還原;還有沒結束的逾時自動還原時，不開始新的 apply
+- `sssd.conf` 是符號連結時不修改
+- 只掃 `sshd_config` 與 `sshd_config.d/*.conf` 的 `Match`,另外 `Include` 的路徑看不到
 
 ### CSV 欄位(Notion 資料庫屬性)
 
