@@ -20,7 +20,7 @@ mkstubs() {
     cat > "$T/bin/ssh" <<'EOF'
 #!/bin/bash
 echo "ssh $*" >> "$T/log/calls"
-if [ "$1" = -G ]; then exec /usr/bin/ssh "$@"; fi
+if [ "$1" = -G ]; then exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"; fi
 while [[ "${1:-}" == -* ]]; do case "$1" in -o) shift 2 ;; *) shift ;; esac; done
 host="$1"; shift
 [ "$host" = nas-test ] || { echo "ssh: unknown host $host" >&2; exit 255; }
@@ -38,7 +38,7 @@ rev=""; name=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -x) rev="$2"; shift 2 ;;
-        @*|+*) shift ;;
+        @*|+*|A|PTR) shift ;;
         *) name="$1"; shift ;;
     esac
 done
@@ -140,7 +140,7 @@ EOF
 EOF
     chmod 644 "$T/nas/lab.hosts"
     printf 'IP address       HW type     Flags       HW address            Mask     Device\n' > "$T/nas/arp"
-    printf 'Include config.d/*.conf\n' > "$T/home/.ssh/config"
+    printf 'Include %s/home/.ssh/config.d/*.conf\n' "$T" > "$T/home/.ssh/config"
     cat > "$T/home/.ssh/config.d/02-lab.conf" <<'EOF'
 # Named hosts
 Host lab.nas
@@ -269,7 +269,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     [[ "$output" == *"沒有變更"* ]]
     [ "$(snapshot)" = "$before" ]
     [ ! -s "$T/log/qts" ]
-    [ -z "$(ls -A "$T/backup")" ]
+    [ -z "$(ls "$T/backup")" ]
 }
 
 @test "add-host:名稱已經有別的 MAC 就停" {

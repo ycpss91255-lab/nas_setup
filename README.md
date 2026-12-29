@@ -40,6 +40,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
 | [`dhcp/`](dhcp/) | 實驗室 DHCP 改用 NAS 內建 DHCP 伺服器的步驟(導入中) |
+| [`network/`](network/) | 新增或移除一台主機的固定 IP 與名稱：只給 MAC 和名稱，自動挑 IP,寫好 NAS 的 DHCP 保留、DNS 與管理電腦的 hosts、ssh 設定並驗證 |
 | [`desktop/`](desktop/) | 只給有桌面(gdm3)的 Ubuntu 節點：從來源根治桌面服務每次登入、登出產生的 warning / DENIED / Failed 紀錄 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |

@@ -1,0 +1,27 @@
+NAS_SSH=lab.nas
+NAS_WEB=
+NAS_USER=
+NAS_PW_FILE=
+
+DHCP_IF=eth0
+DHCP_CONF=/etc/config/nm_dhcpd.conf
+DHCPD_CONF=/etc/dhcp/dhcpd_eth0.conf
+DHCPD_BIN=/usr/local/sbin/dhcpd
+NAS_ARP=/proc/net/arp
+
+DNS_HOSTS=/share/Container/dns/lab.hosts
+DNS_SERVER=192.0.2.2
+DOMAIN=lab.example
+
+POOLS=node-*=20-29 rpi-*=30-44 jetson-*=45-139 gpu-*=140-149 *=45-139
+EXCLUDE=3
+
+HOSTS_FILE=~/.config/hosts/hosts.d/02-lab.hosts
+HOSTS_PREFIX=ip.lab
+SSH_CONF=~/.ssh/config.d/02-lab.conf
+SSH_PREFIX=lab
+
+BACKUP_DIR=~/lab-workspace/backup/add-host
+SYSLOG_HOST=192.0.2.2
+SYSLOG_PORT=514
+WAIT_SECONDS=30

@@ -23,8 +23,8 @@ def read_sections(path):
             sections[cur] = []
             order.append(cur)
         elif cur is not None and raw.strip():
-            k, _, v = raw.partition(" = ")
-            sections[cur].append([k, v])
+            k, _, v = raw.partition("=")
+            sections[cur].append([k.strip(), v.strip()])
     return sections, order
 
 
@@ -33,7 +33,7 @@ def write_sections(path, sections, order):
     for s in order:
         out.append("[%s]" % s)
         for k, v in sections[s]:
-            out.append("%s = %s" % (k, v))
+            out.append(("%s = %s" % (k, v)).rstrip())
         out.append("")
     open(path, "w").write("\n".join(out) + "\n")
 
