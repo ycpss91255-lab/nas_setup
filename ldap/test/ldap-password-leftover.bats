@@ -100,7 +100,7 @@ signal_twice_during_cleanup() {
 }
 
 close_master_fails() {
-    stub ssh 'case "$*" in *"-O exit"*) exit 255 ;; esac'
+    stub ssh 'case "$*" in *"-O exit"*) touch "$T/closed"; exit 255 ;; esac'
     python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/work/cm-x"
     echo SECRETPW > "$T/work/bindpw"
     bash -c 'set -e; source "$1"; set -e; WORK="$T/work"; "$2"' _ "$1" "$2" || true
@@ -108,12 +108,14 @@ close_master_fails() {
 
 @test "關閉 SSH 共用連線失敗時,密碼暫存檔照樣刪掉(install-sssd-ldap)" {
     close_master_fails /repo/ldap/install-sssd-ldap.sh deploy_cleanup
+    [ -e "$T/closed" ]
     [ -z "$(leaked)" ]
     [ ! -e "$T/work" ]
 }
 
 @test "關閉 SSH 共用連線失敗時,密碼暫存檔照樣刪掉(cleanup-ldap-user)" {
     close_master_fails /repo/ldap/cleanup-ldap-user.sh cleanup
+    [ -e "$T/closed" ]
     [ -z "$(leaked)" ]
     [ ! -e "$T/work" ]
 }
