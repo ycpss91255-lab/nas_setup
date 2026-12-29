@@ -220,3 +220,24 @@ full_config() {
     [ "$status" != 0 ]
     [ ! -e ssh.log ]
 }
+
+@test "切換失敗後可從指定步驟續跑，不重做前面步驟" {
+    full_config
+    invoke cutover --yes
+    [ "$status" = 0 ]
+    rm ssh.log calls
+    touch calls
+    invoke cutover --from verify --yes
+    [ "$status" = 0 ]
+    [ "$(grep -c authLogin calls)" = 0 ]
+    ! grep -q 'sync --full' ssh.log
+    grep -q 'jump-gateway.sh confirm' ssh.log
+    invoke cutover --from bogus --yes
+    [ "$status" != 0 ]
+}
+
+@test "沒有交易時不得續跑" {
+    full_config
+    invoke cutover --from dns --yes
+    [ "$status" != 0 ]
+}
