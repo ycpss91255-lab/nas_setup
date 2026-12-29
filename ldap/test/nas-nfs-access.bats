@@ -388,6 +388,16 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ "$(grep -c 'node-21 (192.0.2.21)' <<< "$output")" -eq 3 ]
 }
 
+@test "nas-nfs-access:list 先用 NAS 的 DNS 反查名稱,查不到才用本機" {
+    stub dig 'case "$*" in *"-x 192.0.2.22"*"@192.0.2.10"*) echo "nas-22.lab.example." ;; *) exit 0 ;; esac'
+    stub getent 'case "$2" in 192.0.2.21) echo "192.0.2.21      node-21.lab.example" ;; 192.0.2.22) echo "192.0.2.22      ip.local-alias" ;; *) exit 2 ;; esac'
+    run_s list
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '  nas-22 (192.0.2.22)' <<< "$output"
+    grep -qx '  node-21 (192.0.2.21)' <<< "$output"
+}
+
 @test "nas-nfs-access:兩步驟驗證碼輸入時會顯示,密碼不顯示" {
     no grep -qE 'read -r?s[a-z]* code' "$S"
     grep -qE 'read -rsp? .*pw' "$S"
