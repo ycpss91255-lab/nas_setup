@@ -546,7 +546,7 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
 }
 
 one_host_stubs() {
-    stub systemd-run 'while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) export "${1#--setenv=}" ;; esac; shift; done; shift; "$@"'
+    stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
     stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; esac; exit 1'
     stub nmcli 'case "$*" in *"GENERAL.CON-UUID device show eth1") echo u-1 ;; *"ipv4.method connection show uuid u-1") cat "$T/method" 2>/dev/null || echo auto ;; "connection up uuid u-1 ifname eth1") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00"; echo "2: eth1: <BROADCAST> mtu 1500 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev eth1") if [ -f "$T/renewed" ]; then echo "2: eth1    inet 192.0.2.45/24 brd 192.0.2.255 scope global eth1"; else echo "2: eth1    inet 192.0.2.160/24 brd 192.0.2.255 scope global eth1"; fi ;; esac'
@@ -560,7 +560,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^systemd-run')" -eq 1 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh renew ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh renew ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
     [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
     grep -q 'renew' /var/log/onboard/t3.log
@@ -615,4 +615,31 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$(cat /var/log/onboard/t8.rc)" = 3 ]
     [[ "$output" == *"--from monitor"* ]]
     rm -f /var/log/onboard/t8.*
+}
+
+@test "onboard:--one-session 的 ssh 帶 ServerAlive,換 IP 後連線會在幾十秒內結束" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t9 --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    calls | grep sudo | grep -q 'ServerAliveInterval='
+    calls | grep sudo | grep -q 'ServerAliveCountMax='
+}
+
+@test "onboard:--one-session 的 ssh 被訊號結束(例如安裝帳號被登出)時也改成重新連線,不刪主機上的暫存目錄" {
+    echo 0 > "$T/rc"
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 129 ;; *"test -r /var/log/onboard/"*) exit 0 ;; *"tail -n"*) echo remote-log-line; exit 0 ;; *"cat /var/log/onboard/"*) cat "$T/rc"; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t10 --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    ! calls | grep -q 'rm -rf /tmp/onboard.rd'
+}
+
+@test "onboard:保留的 IP 連不上時,也試舊的 IP 讀主機上的結果" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 255 ;; esac; done; case "$*" in *HostName=192.0.2.160*"test -r /var/log/onboard/"*) exit 0 ;; *HostName=192.0.2.160*"tail -n"*) echo old-ip-log; exit 0 ;; *HostName=192.0.2.160*"cat /var/log/onboard/"*) echo 1; exit 0 ;; *"test -r /var/log/onboard/"*|*"tail -n"*|*"cat /var/log/onboard/"*) exit 255 ;; esac; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t11 --connect-ip 192.0.2.160 --host-key-alias ip.lab.node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"old-ip-log"* ]]
+    calls | grep 'cat /var/log/onboard/t11.rc' | grep -q 'HostKeyAlias=ip.lab.node-01'
 }
