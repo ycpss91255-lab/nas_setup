@@ -30,7 +30,7 @@ Options:
   --name <name>      NetworkManager connection name (default __WIFI_SSID__)
   --ifname <device>  Bind the connection to this Wi-Fi device
   --ask-every-time   Ask for the password on each connection without saving it
-  --no-connect       Leave autoconnect off. Run again without --no-connect to connect.
+  --no-connect       Create the connection only; do not connect or enable autoconnect. Run again without --no-connect to connect.
   --remove           Remove the connection and CA created by this script
 
 The password is read from the keyboard or stdin and saved in the login keyring
@@ -50,7 +50,7 @@ USAGE
   --name <名稱>      NetworkManager 連線名稱(預設 __WIFI_SSID__)
   --ifname <網卡>    只用這張無線網卡
   --ask-every-time   不存密碼，每次連線時詢問
-  --no-connect       只建立設定，不自動連線。要連線時拿掉 --no-connect 重跑
+  --no-connect       只建立設定，不連線也不啟用自動連線。要連線時拿掉 --no-connect 重跑
   --remove           刪除這個腳本建立的連線和 CA
 
 密碼只從鍵盤(或 stdin)讀，不放在指令參數。存在登入金鑰圈(GNOME Keyring / KWallet)。
@@ -78,8 +78,8 @@ USER_NAME=""; CON_NAME="$SSID"; IFNAME=""; ASK=0; CONNECT=1; REMOVE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --lang) shift 2 ;;
-        --user) [ $# -ge 2 ] || die "--user requires an account" "--user 要接帳號"; USER_NAME="$2"; shift 2 ;;
-        --name) [ $# -ge 2 ] || die "--name requires a connection name" "--name 要接名稱"; CON_NAME="$2"; shift 2 ;;
+        --user) [ -n "${2-}" ] || die "--user requires an account" "--user 要接帳號"; USER_NAME="$2"; shift 2 ;;
+        --name) [ -n "${2-}" ] || die "--name requires a connection name" "--name 要接名稱"; CON_NAME="$2"; shift 2 ;;
         --ifname) [ -n "${2-}" ] || die "--ifname requires a device" "--ifname 要接網卡"; IFNAME="$2"; shift 2 ;;
         --ask-every-time) ASK=1; shift ;;
         --no-connect) CONNECT=0; shift ;;
@@ -154,6 +154,9 @@ perm_mac() {
     fi
     link="$(ip link show dev "$1" 2>/dev/null || true)"
     for field in permaddr link/ether; do
+        if [ "$field" = link/ether ]; then
+            [ "$(cat "${LAB_WIFI_SYSFS:-/sys/class/net}/$1/addr_assign_type" 2>/dev/null)" = 0 ] || break
+        fi
         mac="$(awk -v key="$field" '{for (i=1; i<NF; i++) if ($i==key) {print $(i+1); exit}}' <<< "$link")"
         if valid_mac "$mac"; then
             echo "${mac,,}"
@@ -170,6 +173,10 @@ select_device() {
         die "Could not list Wi-Fi devices" "無法列出無線網卡"
     while IFS=: read -r dev type state; do
         [ "$type" = wifi ] || continue
+        if [ "$state" = unmanaged ]; then
+            [ "$dev" != "$IFNAME" ] || die "$dev is not managed by NetworkManager" "網卡 $dev 未由 NetworkManager 管理"
+            continue
+        fi
         devices+=("$dev")
         states+=("$state")
     done <<< "$rows"
@@ -286,9 +293,10 @@ fi
 
 connection_failed() {
     local mac line
-    say "Connection to $SSID failed. Check these possible causes:" "連線到 $SSID 失敗，請依序檢查："
+    nmcli connection down uuid "$NEW_UUID" >/dev/null 2>&1 || true
+    say "Connection to $SSID failed. Check these possible causes:" "連線到 $SSID 失敗，請依序檢查:"
     mac="$(perm_mac "$IFNAME")"
-    say "1. $IFNAME is not registered on the Wi-Fi allowlist or is using a random MAC. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC ($mac)。"
+    say "1. The Wi-Fi device $IFNAME is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC ($mac)。"
     say "2. Wrong account or password. Use your LDAP account, not the Wi-Fi name." "2. 帳號或密碼錯誤。請填 LDAP 帳號，不是 Wi-Fi 名稱。"
     say "3. Your account is not in the Wi-Fi group. Ask the administrator to add it." "3. 帳號不在 Wi-Fi 群組，請管理員加入。"
     say "4. You are out of range of $SSID." "4. 不在 $SSID 的訊號範圍內。"
@@ -304,7 +312,7 @@ connection_failed() {
 if [ "$ASK" = 1 ]; then
     nmcli --ask --wait 120 connection up uuid "$NEW_UUID" || connection_failed
 else
-    detail="$(LC_ALL=C nmcli --wait 30 connection up uuid "$NEW_UUID" 2>&1)" || connection_failed
+    detail="$(LC_ALL=C nmcli --wait 60 connection up uuid "$NEW_UUID" 2>&1)" || connection_failed
 fi
 if ! nmcli connection modify uuid "$NEW_UUID" connection.autoconnect yes >/dev/null 2>&1; then
     say "Warning: Could not enable autoconnect." "警告:無法啟用自動連線。" >&2

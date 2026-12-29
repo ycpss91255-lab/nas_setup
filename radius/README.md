@@ -485,10 +485,12 @@ bash wifi-setup-linux.sh --remove
 
 - 用自己的帳號執行，不要用 root 或 sudo(用 root 會停止)。
 - 預設顯示英文，指定 `--lang zh` 可切換成繁體中文。
-- 有多張無線網卡時，腳本會先列出網卡名稱、永久 MAC 和狀態。請輸入已登記網卡的編號，或用 `--ifname` 直接指定。只有一張時會自動選用。連線會綁定選好的網卡。
+- 腳本只列出由 NetworkManager 管理的無線網卡。有多張時會顯示網卡名稱、永久 MAC 和狀態。請輸入已登記網卡的編號，或用 `--ifname` 直接指定。只有一張時會自動選用。連線會綁定選好的網卡。
+- 非互動執行時，腳本從 stdin 逐行讀取網卡編號（有多張可用網卡且未指定 `--ifname` 時）、帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
+- 若 `ethtool -P` 和 `ip link` 的 `permaddr` 都無法提供永久 MAC，只有在核心確認目前位址是永久位址時才會顯示該位址，否則顯示 `unknown`。
 - 腳本把 `802-11-wireless.cloned-mac-address` 設成 `permanent`，讓網卡用永久 MAC 連線。
 - 第一次連線成功後才開啟自動連線，避免 NetworkManager 在密碼存好前就嘗試連線。
-- 連線失敗時會保留設定，依序提示檢查網卡 MAC 是否已登記或用了隨機 MAC、LDAP 帳號密碼是否正確、帳號是否在 Wi-Fi 群組、是否在訊號範圍內。修正後請重跑腳本。
+- 連線失敗時，腳本會中止連線、保留設定並維持自動連線關閉。接著依序提示檢查網卡 MAC 是否已登記或用了隨機 MAC、LDAP 帳號密碼是否正確、帳號是否在 Wi-Fi 群組、是否在訊號範圍內。修正後請重跑腳本。
 - 加密方式是 `wpa-eap`(WPA2 和 WPA3 Enterprise 都能用),PMF 設成 `optional`。
   - 2.4G 和 5G 用 WPA2 或 WPA3。
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
