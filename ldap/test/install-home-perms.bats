@@ -1,0 +1,124 @@
+#!/usr/bin/env bats
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T="$(mktemp -d)"
+    for f in /etc/pam.d/common-session /etc/nsswitch.conf /etc/group /etc/passwd /etc/shadow /etc/gshadow; do cp -a "$f" "$T/$(basename "$f").orig"; done
+    groupadd -g 5000 lab-everyone
+    groupadd -g 5001 lab-admins-x
+    groupadd -g 5002 lab-other
+    mkdir -p /var/lib/extrausers
+    cat > /var/lib/extrausers/passwd <<'P'
+ldapu:x:6001:5000::/home/ldapu:/bin/bash
+ldapo:x:6002:5000::/home/ldapo:/bin/bash
+ldapa:x:6003:5000::/home/ldapa:/bin/bash
+ldapn:x:6004:5000::/mnt/elsewhere/ldapn:/bin/bash
+P
+    cut -d: -f1 /var/lib/extrausers/passwd | sed 's/$/:*:19000:0:99999:7:::/' > /var/lib/extrausers/shadow
+    : > /var/lib/extrausers/group
+    sed -i 's/^lab-admins-x:x:5001:$/lab-admins-x:x:5001:ldapa/; s/^lab-other:x:5002:$/lab-other:x:5002:ldapo/' /etc/group
+    sed -i -E 's/^(passwd|group|shadow):.*/& extrausers/' /etc/nsswitch.conf
+    useradd -M -d /home/localu -s /bin/bash localu
+    install -d -m 0755 -o localu -g localu /home/localu
+}
+teardown() {
+    [ -n "${T:-}" ] || return 0
+    for f in common-session nsswitch.conf group passwd shadow gshadow; do
+        case "$f" in common-session) d=/etc/pam.d ;; *) d=/etc ;; esac
+        cp -a "$T/$f.orig" "$d/$f"
+    done
+    rm -rf /home/ldapu /home/ldapo /home/ldapa /home/localu /home/ldapl /var/lib/extrausers "$T"
+    rm -f /etc/nas-home-perms.conf /usr/local/sbin/nas-home-perms /usr/share/pam-configs/nas-home-perms
+}
+inst() { bash /repo/ldap/install-home-perms.sh install --admin-group lab-admins-x --yes; }
+mode() { stat -c '%a %U %G' "$1"; }
+login() { su - "$1" -c true </dev/null; }
+
+@test "install-home-perms:第一次登入建的家目錄是 0750、群組是管理員群組" {
+    run inst
+    [ "$status" -eq 0 ]
+    grep -q 'pam_mkhomedir.so umask=0077' /etc/pam.d/common-session
+    grep -q 'nas-home-perms' /etc/pam.d/common-session
+    [ ! -e /home/ldapu ]
+    login ldapu
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
+
+@test "install-home-perms:同主要群組的一般使用者進不去，管理員群組列得出內容" {
+    inst
+    login ldapu
+    su ldapu -c 'touch ~/f'
+    run su ldapo -c 'ls /home/ldapu' </dev/null
+    [ "$status" -ne 0 ]
+    run su ldapa -c 'ls /home/ldapu' </dev/null
+    [ "$status" -eq 0 ]
+    [ "$output" = f ]
+}
+
+@test "install-home-perms:家目錄裡的檔案權限不動" {
+    inst
+    login ldapu
+    su ldapu -c 'umask 022; touch ~/g'
+    [ "$(stat -c %a /home/ldapu/g)" = 644 ]
+    bash /repo/ldap/install-home-perms.sh apply
+    [ "$(stat -c '%a %G' /home/ldapu/g)" = "644 lab-everyone" ]
+}
+
+@test "install-home-perms:改過之後使用者自己 chmod 700,再登入不會被改回" {
+    inst
+    login ldapu
+    su ldapu -c 'chmod 700 ~'
+    login ldapu
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-admins-x" ]
+}
+
+@test "install-home-perms:apply 改現有的 LDAP 家目錄，本機帳號、連結、換過群組的不動" {
+    inst
+    install -d -m 0750 -o 6001 -g 5000 /home/ldapu
+    install -d -m 0700 -o 6002 -g 5002 /home/ldapo
+    ln -s /tmp /home/ldapa
+    run bash /repo/ldap/install-home-perms.sh apply
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapo)" = "700 ldapo lab-other" ]
+    [ -L /home/ldapa ]
+    [ "$(stat -c '%a %G' /tmp)" = "1777 root" ]
+    [ "$(mode /home/localu)" = "755 localu localu" ]
+    run bash /repo/ldap/install-home-perms.sh apply
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "install-home-perms:家目錄不在 /home 底下的不動" {
+    inst
+    mkdir -p /mnt/elsewhere
+    install -d -m 0750 -o 6004 -g 5000 /mnt/elsewhere/ldapn
+    bash /repo/ldap/install-home-perms.sh apply
+    [ "$(stat -c '%a %G' /mnt/elsewhere/ldapn)" = "750 lab-everyone" ]
+    rm -rf /mnt/elsewhere
+}
+
+@test "install-home-perms:管理員群組查不到時不改，登入照常" {
+    bash /repo/ldap/install-home-perms.sh install --admin-group no-such-group --yes
+    run login ldapu
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-everyone" ]
+}
+
+@test "install-home-perms:群組名稱不合規則就停止，不寫任何設定" {
+    run bash /repo/ldap/install-home-perms.sh install --admin-group 'a b' --yes
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/nas-home-perms.conf ]
+    ! grep -q nas-home-perms /etc/pam.d/common-session
+}
+
+@test "install-home-perms:remove 拿掉 PAM 設定，改過的家目錄不還原" {
+    inst
+    login ldapu
+    run bash /repo/ldap/install-home-perms.sh remove
+    [ "$status" -eq 0 ]
+    ! grep -q nas-home-perms /etc/pam.d/common-session
+    [ ! -e /usr/local/sbin/nas-home-perms ] && [ ! -e /etc/nas-home-perms.conf ] && [ ! -e /usr/share/pam-configs/nas-home-perms ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
