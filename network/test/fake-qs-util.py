@@ -59,8 +59,12 @@ for i, l in enumerate(lines):
         out.append("}")
 open(p, "w").write("\n".join(lines))
 open(T + "/nas/dhcpd_eth0.conf", "w").write("\n".join(out) + "\n")
-os.chmod(p, 0o640)
-os.chmod(T + "/nas/dhcpd_eth0.conf", 0o640)
+mode = int(open(T + "/qs-mode").read().strip(), 8) if os.path.exists(T + "/qs-mode") else 0o640
+os.chmod(p, mode)
+os.chmod(T + "/nas/dhcpd_eth0.conf", mode)
 pp = T + "/nas/eth0.pid"
 pid = int(open(pp).read()) if os.path.exists(pp) else 100
 open(pp, "w").write("%d\n" % (pid + 1))
+if os.path.exists(T + "/qs-term"):
+    import signal
+    os.kill(os.getppid(), signal.SIGTERM)

@@ -29,7 +29,7 @@ add-host.sh 讀回 ◀── results/<id>.res   status=ok|error、qs_util 結束
 
 1. add-host 用一般 ssh 把一行請求放進 `requests/`(先寫暫存名稱再改名，小幫手不會讀到寫一半的檔)。
 2. root 排程每分鐘啟動小幫手，一次最多跑約 55 秒、每 2 秒看一次有沒有新請求，所以通常幾秒內處理。
-3. 小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，並確認這兩個設定檔的權限符合預期。
+3. 小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，並把這兩個設定檔的權限恢復成呼叫前的樣子(只去掉群組與別人可寫;QTS 寫入後會變成 666;呼叫前檔案不存在就設成 644),讀回確認。寫入後被中斷(TERM、INT、HUP)時結束前也會修正。
 4. 結果寫到 `results/<id>.res`,每筆請求送一筆 syslog(local0.notice,不會觸發寄信的錯誤等級)。
 5. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、hosts、ssh。
 
@@ -43,18 +43,25 @@ bash network/nas-dhcp-helper.sh status      # 唯讀檢查，不用密碼
 bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 密碼)
 ```
 
+- sudo 執行的是一段固定的啟動指令：它先把 NAS 暫存資料夾裡的安裝腳本讀進記憶體，和這台電腦算的 sha256 比對，相同才執行讀進來的內容(等密碼時暫存檔被換掉也不會執行);腳本與 `helper.conf` 在安裝時也各自比對 sha256。
 - 沒給 `--sudo-password-file` 時，sudo 會在終端機問密碼(輸入時看不到)。密碼錯會失敗，不要一直重試，NAS 會記錄登入失敗。
-- `install` 先把 `/etc/config/crontab`、crond 的 spool、`nm_dhcpd.conf`、dhcpd 設定備份到 NAS 的 `/share/nas-backup/root-cron-backup/dhcp-helper-<時間>/`(只有 root 能讀)。
-- 同一份設定再跑一次 `install` 不改任何東西;腳本有更新時只換腳本，排程維持一行。
-- `status` 檢查:資料夾與檔案的擁有者和權限、腳本與 repo 相同、crontab 裡排程剛好一行、小幫手 3 分鐘內執行過。
+- `install` 與 `uninstall` 先把 `/etc/config/crontab`、crond 的 spool(`install` 再加 `nm_dhcpd.conf`、dhcpd 設定)備份到 NAS 的 `/share/nas-backup/root-cron-backup/dhcp-helper-<時間>.<亂數>/`(只有 root 能讀)。`root-cron-backup` 是符號連結、不是 root 的、別人可寫或有寫入 ACL 時不安裝，也不改它的權限;還沒有時建成 root 700(上一層要先存在)。
+- 同一份設定再跑一次 `install` 不改排程與腳本(每次仍會留一份備份);腳本有更新時只換腳本。排程行原地取代，其他排程的順序不變;`HELPER_DIR` 換了路徑時，舊路徑的那行也會拿掉，排程維持一行。
+- `HELPER_DIR` 已經存在時，只有看起來就是小幫手的資料夾(root 擁有、裡面只有小幫手的檔案、`helper.conf` 的 `DIR` 是它自己、`work`/`results` 是 root 的、`requests` 是設定的帳號)才接手更新;其他情況停下，不改它的擁有者和權限。上次只建了一半的資料夾可以續裝。
+- `uninstall` 先確認資料夾裡只有小幫手的檔案(包括執行中留下的請求、結果、鎖),有不認得的東西就整個停下，排程也不動;確認後才拿掉排程，等正在跑的小幫手結束，再逐一刪掉小幫手的檔案和空資料夾，不用 `rm -rf`。
+- crontab 和 spool 用「同資料夾寫暫存檔再換名」更新，權限與擁有者不變;寫入失敗就停下、不會說安裝完成，spool 失敗時會把已改的 crontab 還原。
+- NAS 回傳的暫存資料夾名稱格式不對時直接停下，不拿它去執行任何指令。
+- `status` 檢查:資料夾與檔案的擁有者和權限、上層資料夾只有 root 可寫、沒有寫入 ACL、腳本與 repo 相同、`helper.conf` 與這台電腦的設定檔算出來的相同、crontab 裡(不算註解)排程剛好一行、小幫手 3 分鐘內執行過。
+- `uninstall` 只處理檔名是英數字與 `._-` 的項目，遇到含換行、空白等特殊字元的檔名就停下，不刪任何東西。
+- `EXCLUDE` 的每一項要是 1~254 的數字，前導零照十進位處理(`046` 是 46)。
 - 排程和 [nas-root-cron](../backup/README.md) 一樣寫在 `/etc/config/crontab`(重開機後 QTS 會從這裡重建 crond 的 spool),同時更新 spool 並通知 crond 重新載入。
 
 設定檔項目:
 
 | 項目 | 說明 |
 |---|---|
-| `HELPER_DIR` | 小幫手在 NAS 上的資料夾。**上層每一層都要只有 root 可寫**(例如儲存池的根目錄),安裝時會檢查，不符合就不裝 |
-| `HELPER_NET` | 實驗室網段的前三段，例如 `192.0.2` |
+| `HELPER_DIR` | 小幫手在 NAS 上的資料夾。**上層每一層都要只有 root 可寫**(例如儲存池的根目錄),安裝時會檢查，不符合就不裝。直接上層不能是 `/tmp` 這類 sticky 的公用資料夾(重開機清空後別人可以搶先建同名資料夾),更上層的 sticky 資料夾(例如 `/share`)可以 |
+| `HELPER_NET` | 實驗室網段的前三段，例如 `192.0.2`。add-host 在 `helper` 模式也會用它和 `HELPER_RANGE` 先擋小幫手不會接受的 IP |
 | `HELPER_RANGE` | 可以保留的最後一段號碼範圍，例如 `4-149`。DHCP 動態範圍、閘道、DNS 不管在不在範圍內都不能保留 |
 | `EXCLUDE` | 和 add-host 同一個項目;這些號碼小幫手也拒絕 |
 | `DHCP_IF`、`DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID` | 和 add-host 相同 |
@@ -67,7 +74,7 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 - **root 留在小幫手裡**:add-host 和管理帳號不用拿到 root,也不用存 NAS 密碼或兩步驟驗證碼。以前用網頁 API 要登入一個完整的管理 session,那個 session 能改 NAS 的任何設定;現在交出去的只有一行文字。
 - **請求只能要求 DHCP 保留**:小幫手只認 `add|del 名稱 MAC IP` 這一種格式，每個欄位用白名單比對，不符合就拒絕，請求內容不會被當成指令執行，也不會原樣寫進結果或 syslog。最壞的情況是有人塞進或刪掉一筆範圍內的保留(刪除要名稱、MAC、IP 三個都對)。
 - **root 不寫使用者可寫的地方**:請求資料夾只有管理帳號能寫，小幫手先把請求檔搬進只有 root 能進的工作資料夾再讀;結果寫在只有 root 能寫的 `results/`。符號連結、硬連結、別人的檔案、過大的檔案都拒絕。
-- **小幫手本身換不掉**:腳本、設定檔與上層資料夾都只有 root 可寫;安裝與每次執行都會檢查，不符合就不執行。
+- **小幫手本身換不掉**:腳本、設定檔與上層資料夾都只有 root 可寫;安裝與每次執行都會檢查(擁有者、群組與別人可寫、寫入 ACL;每次執行先檢查腳本和設定檔才讀設定,`requests/` 也不能讓其他帳號寫),不符合就不執行。
 - **改的是 NAS 自己的工具**:實際修改交給 QTS 的 `qs_util`,而且用的是網頁「保留的 IP」同一條路，不自己編輯設定檔。
 - **只動一筆**:暫存檔裡只有這一筆的新增或刪除;改完後其他保留、動態範圍、閘道、DNS 都要和改之前完全相同，否則回 error 並在 syslog 記錄，讓管理者對照備份處理(小幫手不會自動改回去)。
 
@@ -92,6 +99,11 @@ del node-05 02:00:00:00:00:05 192.0.2.47
 - `add`:名稱、MAC、IP 任一個已經保留給別的項目就拒絕;三個都一樣就回 ok、不呼叫 `qs_util`。
 - `del`:三個都要和現有保留完全相同才刪;本來就沒有就回 ok。
 - `qs_util` 回 0 之後仍要讀回確認，設定沒變、其他保留或 DHCP 設定被改到、`dhcpd -t` 沒過或 dhcpd 沒在跑都回 error。
+- 「已經有」或「本來就沒有」而不呼叫 `qs_util` 時，也要 dhcpd 設定裡有(或沒有)對應的 host 區塊、`dhcpd -t` 通過、dhcpd 在跑才回 ok。
+- 每次處理前自己讀 `nm_dhcpd.conf`:`ifname` 是 `DHCP_IF` 而且有動態範圍的區段要剛好一份、DHCP 要啟用、遮罩要是 /24、動態範圍兩端都要在 `HELPER_NET` 網段內，不符合就拒絕(網段換了要重新 `install`)。
+- `reserved_ip` 用嚴格的 JSON 解析(欄位順序、空白不拘);看不懂的內容(跳脫字元、巢狀值、缺欄位、名稱有英數字與 `._-` 以外的字元)整筆拒絕，不會當成沒有保留。同時有完全相同與部分衝突的保留時也拒絕。
+- dhcpd 是否在跑，先用 PID 檔與 `/proc/<pid>/cmdline` 的完整命令列確認，不行再用 `ps w`(避免 busybox 的 `ps` 截斷)。
+- 同時只跑一個(鎖是 `work/lock/`);鎖裡沒有 PID 時當成別人剛建立，超過 2 分鐘才當成殘留清掉。
 
 結果檔 `results/<id>.res`:
 
@@ -103,7 +115,7 @@ restarted=yes
 perm=checked
 ```
 
-`rc` 是 `qs_util` 的結束碼(驗證就沒過時是 `-`);`restarted` 表示 dhcpd 的 PID 有沒有換;`perm` 表示寫入後已確認檔案權限。結果檔保留 7 天。
+`rc` 是 `qs_util` 的結束碼(驗證就沒過時是 `-`);`restarted` 表示 dhcpd 的 PID 有沒有換;`perm` 是 `checked` 表示寫入後已把檔案權限恢復成呼叫前的樣子並讀回確認，`failed` 表示沒辦法恢復(這時 status 一定是 error)。結果檔保留 7 天。
 
 ## NAS 上的檔案
 

@@ -38,3 +38,9 @@
     grep -qF 'ca_file = ${certdir}/ldap/ca.pem' <<<"$tls"
     ! grep -q "require_cert = 'never'" conf/mods/ldap
 }
+
+@test "端對端測試用 docker save 的設定 digest 比對 images.lock 的 Image ID(containerd 儲存也適用)" {
+    cd /repo/radius
+    grep -q 'tar_image_id' test/run.sh
+    ! grep -q "{{.Id}}" test/run.sh
+}

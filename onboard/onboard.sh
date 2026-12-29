@@ -295,6 +295,7 @@ nfs_allow() {
     fi
     ip_in_subnet "$TARGET_IP" "$(cfg SUBNET)" || die "這次 SSH 連到的目標 IP ${TARGET_IP:-<讀不到>} 不在 SUBNET $(cfg SUBNET)(例如走 tailscale 或 IPv6),不加進 NAS 的 NFS 允許名單。請從實驗室網段用 IPv4 連線,或先手動執行:bash ${cmd[*]} --user ${admin}"
     cmd+=(--user "$admin" --yes)
+    [ -z "$(cfg NAS_SSH)" ] || cmd+=(--ssh "$(cfg NAS_SSH)")
     [ -z "$NAS_PW_FILE" ] || cmd+=(--password-file "$NAS_PW_FILE")
     log "把 ${TARGET_IP} 加進 NAS 的 NFS 允許名單(${cmd[0]})"
     bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"

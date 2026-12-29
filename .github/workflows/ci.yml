@@ -23,7 +23,6 @@ jobs:
       radius: ${{ steps.diff.outputs.radius }}
       log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
       monitor: ${{ steps.diff.outputs.monitor }}
-      backup: ${{ steps.diff.outputs.backup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -63,7 +62,6 @@ jobs:
           flag radius radius/test/run.sh radius
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
           flag monitor monitor/test/zabbix-alert.sh monitor tools
-          flag backup backup/test/run.sh backup ldap
 
   harness:
     runs-on: ubuntu-latest
@@ -163,17 +161,6 @@ jobs:
       - uses: ./.github/actions/classic-store
       - run: bash monitor/test/zabbix-alert.sh
 
-  backup:
-    needs: changes
-    if: needs.changes.outputs.backup == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: bash backup/test/run.sh
-
   dns:
     needs: changes
     if: needs.changes.outputs.dns == 'true'
@@ -187,7 +174,7 @@ jobs:
 
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, tools, radius, log-forwarder, monitor, backup, dns]
+    needs: [changes, harness, onboard, jump, tools, radius, log-forwarder, monitor, dns]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

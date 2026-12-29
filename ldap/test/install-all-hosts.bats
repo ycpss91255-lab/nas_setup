@@ -46,3 +46,11 @@ all() {
     [ "$status" -ne 0 ]
     [[ "$output" != *"STEP"* ]]
 }
+
+@test "說明與提示用中性的空行沿用描述" {
+    run bash /repo/ldap/install-all.sh --help
+    [[ "$output" == *"第二台起空行 = 沿用前一個輸入"* ]]
+    [[ "$output" != *"跟上一台"* ]]
+    run grep -c "跟上一台" /repo/ldap/install-all.sh /repo/README.md
+    [ "$status" -eq 1 ]
+}

@@ -130,6 +130,8 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 - `CLASS_<類別>_SKIP` 原本有值時保留原本的值，用逗號加在後面，不要整個換掉。
 - `jump` 類別在範例裡是 `CLASS_jump_DOCKER=remove`(拿掉 LDAP 帳號的 docker 權限),不用跳過 `docker`。
 
+跳板機(`jump` 類別)要注意：一般使用者也能登入，關閉 SSH 轉送要另外跑 `jump/split-routing.sh here` 和 `confirm`(`split-routing.conf` 的 `ADMIN_USER` 要填，和 onboard 相同),onboard 不會做。跑過 `here` 之後重跑 onboard 要加 `--skip admin`,下面第 6 步「重跑一次 `admin`」在跳板機上也一樣要接著跑 `here` 和 `confirm`。順序和確認方式見 [README.md「機器類別」](README.md#機器類別)。
+
 ### 手邊要有的密碼
 
 | 密碼 | 用途 | 誰會問、在哪裡輸入 |
@@ -357,7 +359,7 @@ ssh <管理帳號>@<主機名稱> 'rm -rf ~/onboard-pr267'
 
 - 兩個 `check` 都沒有 NG。
 - 某個 LDAP 帳號能不能用自己的 rootless docker,要等那個帳號登入過一次才能檢查(登入時才配 subuid/subgid),放在第 7 步最後。
-- 標準：管理帳號在本機 docker 群組(它本來就有 sudo,docker 群組沒有多給權限)。`admin` 步驟只在 docker 群組已經存在時才把管理帳號加進去，所以 docker 裝好後，用 `--from admin --until admin` 重跑一次 `admin`,再用 `id <管理帳號>` 確認有 docker 群組。
+- 標準：管理帳號在本機 docker 群組(它本來就有 sudo,docker 群組沒有多給權限)。`admin` 步驟只在 docker 群組已經存在時才把管理帳號加進去，所以 docker 裝好後，用 `--from admin --until admin` 重跑一次 `admin`,再用 `id <管理帳號>` 確認有 docker 群組。已經跑過 `jump/split-routing.sh here` 的跳板機，這一步會打開 SSH 轉送後停下，要立刻再跑 `here` 和 `confirm`(見 [README.md「機器類別」](README.md#機器類別))。
 
 ### syslog
 
