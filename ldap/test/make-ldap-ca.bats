@@ -8,9 +8,14 @@ setup() {
     mkdir "$T/bin"
     cat > "$T/bin/docker" <<'STUB'
 #!/bin/bash
+if [ "$1" = info ]; then
+    [ "${FAKE_ROOTLESS:-0}" = 1 ] && echo '[name=seccomp,profile=builtin name=rootless name=cgroupns]' || echo '[name=seccomp,profile=builtin]'
+    exit 0
+fi
 vars=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        -u) echo "$2" > "$DOCKER_USER_LOG"; shift 2 ;;
         -e) vars+=("$2"); shift 2 ;;
         -v) rm -f /out; ln -s "${2%%:*}" /out; shift 2 ;;
         -c) script="$2"; shift 2 ;;
@@ -21,6 +26,7 @@ exec env "${vars[@]}" sh -c "$script"
 STUB
     chmod +x "$T/bin/docker"
     PATH="$T/bin:$PATH"
+    export DOCKER_USER_LOG="$T/docker-user"
 }
 
 teardown() {
@@ -30,6 +36,11 @@ teardown() {
 
 mk() { bash /repo/ldap/make-ldap-ca.sh --out "$OUT" "$@"; }
 san() { openssl x509 -in "$OUT/server.pem" -noout -ext subjectAltName | tail -n +2 | tr -d ' '; }
+
+fake_id() {
+    printf '#!/bin/bash\ncase "$1" in -u|-g) echo 1000000 ;; *) exec /usr/bin/id "$@" ;; esac\n' > "$T/bin/id"
+    chmod +x "$T/bin/id"
+}
 
 @test "make-ldap-ca:產生 CA 與伺服器憑證，名稱與 IP 都寫進 SAN 並通過驗證" {
     run mk --dns nas.example.org,nas --ip 192.0.2.10,127.0.0.1
@@ -127,4 +138,16 @@ san() { openssl x509 -in "$OUT/server.pem" -noout -ext subjectAltName | tail -n 
     [ "$status" -eq 0 ]
     [[ "$output" == *ca.key* ]]
     [[ "$output" == *--renew* ]]
+}
+
+@test "make-ldap-ca:一般 docker 時容器用執行者的 uid:gid" {
+    fake_id
+    mk --dns ldap
+    [ "$(cat "$DOCKER_USER_LOG")" = 1000000:1000000 ]
+}
+
+@test "make-ldap-ca:rootless docker 時容器用 0:0(對應回執行者)" {
+    fake_id; FAKE_ROOTLESS=1 mk --dns ldap
+    [ "$(cat "$DOCKER_USER_LOG")" = 0:0 ]
+    [ -s "$OUT/server.pem" ]
 }
