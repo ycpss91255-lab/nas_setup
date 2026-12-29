@@ -91,3 +91,44 @@ run_init() { bash /repo/ldap/init-nas-home.sh --nas nas1 --bind-pw-file "$T/pw" 
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-args" ] || ! grep -q ldapsearch "$T/log/ssh-args"
 }
+
+@test "init-nas-home:查詢帳號與 NAS 可以從站點設定檔(--config)讀" {
+    printf 'NAS=nas-from-conf\nSCAN_USER=cfg-reader\nLDAP_DOMAIN=example.org\n' > "$T/site.conf"
+    run bash /repo/ldap/init-nas-home.sh --config "$T/site.conf" --bind-pw-file "$T/pw" --user alice
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'cfg-reader' "$T/log/ssh-args"
+    grep -q '^nas-from-conf ' "$T/log/ssh-args"
+}
+
+@test "init-nas-home:命令列參數優先於設定檔" {
+    printf 'NAS=nas-from-conf\nSCAN_USER=cfg-reader\n' > "$T/site.conf"
+    run run_init --config "$T/site.conf" --bind-user cli-reader --user alice
+    [ "$status" -eq 0 ]
+    grep -q 'cli-reader' "$T/log/ssh-args"
+    ! grep -q 'cfg-reader' "$T/log/ssh-args"
+    grep -q '^nas1 ' "$T/log/ssh-args"
+}
+
+@test "init-nas-home:設定檔不會被當成腳本執行" {
+    printf 'SCAN_USER=$(touch %s/pwned)\nNAS=x;touch %s/pwned2\n' "$T" "$T" > "$T/site.conf"
+    run bash /repo/ldap/init-nas-home.sh --config "$T/site.conf" --nas nas1 --bind-pw-file "$T/pw" --user alice
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/pwned" ]
+    [ ! -e "$T/pwned2" ]
+}
+
+@test "init-nas-home:--entry 直接給 uid/gid 時不查 LDAP、不要密碼(給 ldap-user.sh 用)" {
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry alice:2001:1234 </dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q ldapsearch "$T/log/ssh-args"
+    grep -q -- '--entry alice:2001:1234' "$T/log/ssh-args"
+    [[ "$output" == *"created alice"* ]]
+}
+
+@test "init-nas-home:--entry 格式不正確就不連 NAS" {
+    run bash /repo/ldap/init-nas-home.sh --nas nas1 --entry 'alice:x:1234' </dev/null
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/ssh-args" ]
+}
