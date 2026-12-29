@@ -331,13 +331,32 @@ L
     [ ! -s "$T/log/steps" ]
 }
 
-@test "new-host:onboard 在 monitor 前檢查 docker,沒有就結束碼 3 並說明 --from monitor" {
+@test "new-host:onboard 在 rootless 前檢查 docker,沒有就結束碼 3 並說明 --from rootless" {
+    echo "box-01 3" > "$T/onboard-rc"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep -q -- '--stop-without-docker' "$T/log/steps"
+    [[ "$output" == *"--from rootless"* ]]
+}
+
+@test "new-host:類別跳過 rootless 時,收到結束碼 3 就提示 --from monitor" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/CLASS_gpu_SKIP=docker,rootless/' "$T/onboard.conf"
     echo "box-01 3" > "$T/onboard-rc"
     run nh --class gpu --yes box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 3 ]
     grep -q -- '--stop-without-docker' "$T/log/steps"
     [[ "$output" == *"--from monitor"* ]]
+}
+
+@test "new-host:類別跳過 rootless 和 monitor 時,不帶 --stop-without-docker" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/CLASS_gpu_SKIP=docker,rootless,monitor/' "$T/onboard.conf"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^onboard ' "$T/log/steps"
+    ! grep -q -- '--stop-without-docker' "$T/log/steps"
 }
 
 @test "new-host:--dry-run 不改東西、不登入 NAS、不登入主機" {

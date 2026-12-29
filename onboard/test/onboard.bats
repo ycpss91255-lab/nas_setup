@@ -700,6 +700,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     command -v docker >/dev/null 2>&1 && skip "測試容器有 docker"
     one_host_stubs; touch "$T/renewed"
     sed -i '/^SKIP=monitor$/d' "$T/onboard.conf"
+    echo 'CLASS_cluster_ROOTLESS=no' >> "$T/onboard.conf"
     run h --class cluster --one-session --session-id t8 --bind-pw-file "$T/bind" --stop-without-docker
     echo "$output"
     [ "$status" -eq 3 ]
@@ -708,6 +709,21 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$(cat /var/log/onboard/t8.rc)" = 3 ]
     [[ "$output" == *"--from monitor"* ]]
     rm -f /var/log/onboard/t8.*
+}
+
+@test "onboard here:--stop-without-docker 時主機沒有 docker,rootless 預設開啟,就在 rootless 前停下,結束碼 3" {
+    command -v docker >/dev/null 2>&1 && skip "測試容器有 docker"
+    one_host_stubs; touch "$T/renewed"
+    sed -i '/^SKIP=monitor$/d' "$T/onboard.conf"
+    run h --class cluster --one-session --session-id t30 --bind-pw-file "$T/bind" --stop-without-docker
+    echo "$output"
+    [ "$status" -eq 3 ]
+    ! grep -q '^ldap/install-rootless-docker.sh' "$T/log/steps"
+    ! grep -q '^ldap/install-docker-access.sh' "$T/log/steps"
+    ! grep -q '^syslog/install-syslog.sh' "$T/log/steps"
+    [ "$(cat /var/log/onboard/t30.rc)" = 3 ]
+    [[ "$output" == *"--from rootless"* ]]
+    rm -f /var/log/onboard/t30.*
 }
 
 @test "onboard here:--one-session 的密碼檔在上傳的暫存目錄時,搬走後刪掉,步驟照常拿到密碼" {
