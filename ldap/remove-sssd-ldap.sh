@@ -237,12 +237,18 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    local cmd="sh -c '[ -f $STATE_FILE ] || head -n1 $SSSD_CONF | grep -q \"^# Managed by install-sssd-ldap\"'"
+    local cmd="sh -c 'if [ -f $STATE_FILE ] || head -n1 $SSSD_CONF 2>/dev/null | grep -q \"^# Managed by install-sssd-ldap\"; then echo installed; else echo absent; fi'"
+    local out=""
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
-        r_ssh "$i" "$cmd" >/dev/null 2>&1
+        out="$(r_ssh "$i" "$cmd" 2>/dev/null)" || out=""
     else
-        r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" >/dev/null 2>&1
-    fi || { REASON="沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"; return 2; }
+        out="$(r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" 2>/dev/null)" || out=""
+    fi
+    case "$out" in
+        installed) return 0 ;;
+        absent) REASON="沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"; return 2 ;;
+        *) REASON="無法確認有沒有安裝(連線或 sudo 失敗)"; return 1 ;;
+    esac
 }
 
 run_on() {

@@ -78,6 +78,7 @@ read_secret() {
     printf -v "$1" '%s' "$_v"
 }
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
+NOTHING_MARK="cleanup-ldap-user: nothing-left"
 
 # --- on the target (root): survey / clean ------------------------------------
 # survey USER: prints "uid=N" plus what would be removed;
@@ -99,7 +100,7 @@ survey_here() {
         # no home: fall back to the sssd cache (may still know the uid)
         uid="$(getent passwd "$u" | cut -d: -f3 || true)"
     fi
-    [ -n "$uid" ] || { echo "沒有找到 ${u} 留下的東西"; return 2; }
+    [ -n "$uid" ] || { echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2; }
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
     if getent passwd "$uid" | grep -qv "^${u}:"; then
         echo "uid ${uid} 目前屬於其他使用者 $(getent passwd "$uid" | cut -d: -f1),不處理"; return 1
@@ -335,7 +336,9 @@ precheck() {
         T_INFO[i]="$out"
     else
         REASON="$(echo "$out" | tail -n1)"
-        [ "$rc" -eq 2 ] && return 2 || return 1
+        if [ "$rc" -eq 2 ] && grep -qxF "$NOTHING_MARK" <<<"$out"; then return 2; fi
+        [ "$rc" -ne 2 ] || REASON="無法確認 ${TARGET_USER} 留下的東西(${REASON})"
+        return 1
     fi
 }
 
