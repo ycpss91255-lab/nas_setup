@@ -2,6 +2,7 @@ NAS=192.0.2.10
 LDAP_DOMAIN=example.org
 SCAN_USER=ldap-reader
 TLS_REQCERT=allow
+LDAP_CA=
 SUBNET=192.0.2.0/24
 ADMIN_USER=opsadmin
 ADMIN_UID=5000

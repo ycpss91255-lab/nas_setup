@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage() {
+    cat <<'USAGE'
+產生 NAS LDAP 用的 CA 與伺服器憑證。在你的電腦執行,openssl 在 docker 裡跑。
+這個 CA 只給 LDAP 用,和 Wi-Fi(RADIUS)的 CA 分開。
+
+  bash make-ldap-ca.sh --out <資料夾> --dns <名稱,...> [--ip <IP,...>]
+  bash make-ldap-ca.sh --out <資料夾> --renew [--dns <名稱,...>] [--ip <IP,...>]
+
+  --dns LIST   伺服器憑證的名稱,逗號分隔;第一個也是 CN。要包含主機 ldap_uri 用的名稱
+  --ip LIST    伺服器憑證的 IP,逗號分隔(用 IP 連線的用戶端,例如 RADIUS 連 127.0.0.1)
+  --renew      沿用現有 CA,只換發伺服器憑證(主機不用重新安裝 CA);
+               沒給 --dns、--ip 就沿用原本的名稱與 IP
+
+產生:
+  ca.key      CA 私鑰:只留在你的電腦與加密備份,不要上傳到 NAS 或 GitHub
+  ca.pem      CA 憑證:裝到每台主機(install-ldap-ca.sh)與 RADIUS(certs/ldap-ca.pem)
+  server.key  伺服器私鑰(PKCS#8):匯入 NAS
+  server.pem  伺服器憑證:匯入 NAS
+USAGE
+}
+
+CFG_CA_DAYS=3650
+CFG_SERVER_DAYS=825
+IMAGE="freeradius/freeradius-server:3.2.11@sha256:41846934e7c38c17ac43be6a9e66413849a63d76d6457c1683822063f8392219"
+
+OUT=""; DNS=""; IPS=""; RENEW=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --out) OUT="${2:?}"; shift 2 ;;
+        --dns) DNS="${2:?}"; shift 2 ;;
+        --ip) IPS="${2:?}"; shift 2 ;;
+        --renew) RENEW=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "不認得的參數:$1" >&2; exit 1 ;;
+    esac
+done
+[ -n "$OUT" ] || { echo "要給 --out" >&2; exit 1; }
+[ "$RENEW" = 1 ] || [ -n "$DNS" ] || { echo "要給 --dns(主機連 NAS 用的名稱)" >&2; exit 1; }
+
+valid_ip() {
+    local IFS=. a b c d
+    [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+    read -r a b c d <<< "$1"
+    [ "$a" -le 255 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ]
+}
+SAN=""
+if [ -n "$DNS" ]; then
+    IFS=',' read -ra _d <<< "$DNS"
+    for n in "${_d[@]}"; do
+        [[ "$n" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*$ ]] || { echo "名稱格式不對:$n" >&2; exit 1; }
+        SAN+="${SAN:+,}DNS:$n"
+    done
+fi
+if [ -n "$IPS" ]; then
+    [ -n "$DNS" ] || { echo "--ip 要和 --dns 一起給" >&2; exit 1; }
+    IFS=',' read -ra _i <<< "$IPS"
+    for n in "${_i[@]}"; do
+        valid_ip "$n" || { echo "IP 格式不對:$n" >&2; exit 1; }
+        SAN+=",IP:$n"
+    done
+fi
+
+mkdir -p "$OUT"; chmod 700 "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+if [ "$RENEW" = 1 ]; then
+    [ -s "$OUT/ca.key" ] && [ -s "$OUT/ca.pem" ] || { echo "--renew 需要 $OUT 裡已有 ca.key、ca.pem" >&2; exit 1; }
+    [ -n "$SAN" ] || [ -s "$OUT/server.pem" ] || { echo "$OUT 裡沒有 server.pem,請給 --dns" >&2; exit 1; }
+else
+    for f in ca.key ca.pem server.key server.pem; do
+        [ ! -e "$OUT/$f" ] || { echo "$OUT/$f 已存在。換發伺服器憑證請加 --renew;要全部重做請先自己移走舊檔" >&2; exit 1; }
+    done
+fi
+
+docker run --rm --network none -u "$(id -u):$(id -g)" -v "$OUT:/out" --entrypoint sh \
+    -e SAN="$SAN" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
+    "$IMAGE" -c '
+set -eu
+cd /out
+umask 077
+T="$(mktemp -d .new.XXXXXX)"
+trap "rm -rf \"\$T\"" EXIT
+trap "exit 1" HUP INT TERM
+quiet() {
+    "$@" 2>"$T/error.log" || { cat "$T/error.log" >&2; exit 1; }
+}
+if [ "$RENEW" = 1 ] && [ -z "$SAN" ]; then
+    SAN="$(openssl x509 -in server.pem -noout -ext subjectAltName | tail -n +2 | tr -d " " | sed "s/IPAddress:/IP:/g")"
+    [ -n "$SAN" ] || { echo "讀不到 server.pem 的名稱" >&2; exit 1; }
+fi
+CN="$(printf %s "$SAN" | tr , "\n" | sed -n "s/^DNS://p" | head -1)"
+[ -n "$CN" ] || { echo "SAN 裡沒有名稱" >&2; exit 1; }
+if [ "$RENEW" = 1 ]; then
+    cp ca.key ca.pem "$T/"
+else
+    quiet openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days "$CA_DAYS" \
+        -keyout "$T/ca.key" -out "$T/ca.pem" -subj "/CN=NAS LDAP CA" \
+        -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign"
+fi
+quiet openssl req -newkey rsa:2048 -sha256 -nodes -keyout "$T/server.key" -out "$T/server.csr" -subj "/CN=$CN"
+printf "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n" "$SAN" > "$T/server.ext"
+quiet openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
+    -days "$SERVER_DAYS" -sha256 -extfile "$T/server.ext" -out "$T/server.pem"
+for e in $(printf %s "$SAN" | tr , " "); do
+    case "$e" in
+        DNS:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_hostname "${e#DNS:}" "$T/server.pem" ;;
+        IP:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_ip "${e#IP:}" "$T/server.pem" ;;
+    esac
+done
+[ "$(openssl x509 -in "$T/server.pem" -noout -pubkey)" = "$(openssl pkey -in "$T/server.key" -pubout)" ]
+chmod 600 "$T/ca.key" "$T/server.key"; chmod 644 "$T/ca.pem" "$T/server.pem"
+if [ "$RENEW" != 1 ]; then
+    mv -f "$T/ca.key" ca.key
+    mv -f "$T/ca.pem" ca.pem
+fi
+mv -f "$T/server.key" server.key
+mv -f "$T/server.pem" server.pem
+echo "伺服器憑證:$SAN"
+echo "伺服器憑證到期:$(openssl x509 -in server.pem -noout -enddate | cut -d= -f2)"
+echo "CA 到期:        $(openssl x509 -in ca.pem -noout -enddate | cut -d= -f2)"
+echo "CA SHA-256:     $(openssl x509 -in ca.pem -noout -fingerprint -sha256 | cut -d= -f2)"
+'
+echo "完成:$OUT"
+echo "匯入 NAS:server.pem、server.key;主機與 RADIUS:ca.pem;ca.key 不要上傳"

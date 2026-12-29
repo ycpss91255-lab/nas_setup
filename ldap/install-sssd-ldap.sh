@@ -41,7 +41,8 @@
 #   --sudo-groups LIST     可 sudo 的群組,"" = 不給。預設用選單勾選
 #   --merge-to-ldap LIST   這些同名本機帳號不中止,逗號分隔;要再用
 #                          fix-local-uid.sh --merge-to-ldap 併入 LDAP(install-all.sh 會自動做)
-#   --tls-reqcert MODE     never|allow|try|demand。預設 allow
+#   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
+#   --tls-cacert FILE      驗證 NAS 憑證用的 CA(目標機器上的路徑,見 install-ldap-ca.sh)
 #   --no-cache-credentials 關閉離線登入快取
 #   --yes                  跳過最後的確認
 #   --force                (install)連不到 NAS 也繼續
@@ -91,6 +92,7 @@ BIND_PW_FILE=""          # internal (deploy -> host)
 BIND_PW=""
 FROM_DEPLOY=0            # internal: install started by deploy on the PC
 TLS_REQCERT="allow"
+TLS_CACERT=""
 CACHE_CREDS="true"
 MIN_ID="1000000"
 DEFAULT_SHELL="/bin/bash"
@@ -172,6 +174,7 @@ parse_opts() {
             --sudo-groups)          SUDO_GROUPS="${2:-}"; SUDO_GROUPS_SET=1; shift 2 ;;
             --merge-to-ldap)        IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
             --tls-reqcert)          TLS_REQCERT="${2:?}"; shift 2 ;;
+            --tls-cacert)           TLS_CACERT="${2:?}"; shift 2 ;;
             --no-cache-credentials) CACHE_CREDS="false"; shift ;;
             --yes|-y)               ASSUME_YES=1; shift ;;
             --force)                FORCE=1; shift ;;
@@ -182,7 +185,8 @@ parse_opts() {
             *)                      die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    case "$TLS_REQCERT" in never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    [ -z "$TLS_CACERT" ] || [ -r "$TLS_CACERT" ] || die "讀不到 --tls-cacert:$TLS_CACERT"
     local _n; for _n in "${MERGE[@]}"; do valid_name "$_n" || die "--merge-to-ldap 名稱不正確:$_n"; done
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
 }
@@ -210,7 +214,9 @@ ldap_query_as() {
     local dn="$1" pw="$2"; shift 2
     local pwf rc=0; pwf="$(mktemp)"; chmod 600 "$pwf"
     printf '%s' "$pw" > "$pwf"
-    LDAPTLS_REQCERT="$TLS_REQCERT" ldapsearch -x -LLL -o ldif-wrap=no \
+    local tls=(LDAPTLS_REQCERT="$TLS_REQCERT")
+    [ -z "$TLS_CACERT" ] || tls+=(LDAPTLS_CACERT="$TLS_CACERT")
+    env "${tls[@]}" ldapsearch -x -LLL -o ldif-wrap=no \
         -H "ldaps://${LDAP_HOST}:${LDAP_PORT}" -D "$dn" -y "$pwf" "$@" || rc=$?
     rm -f "$pwf"
     return "$rc"
@@ -468,7 +474,8 @@ ldap_default_authtok_type = password
 ldap_default_authtok = ${BIND_PW}
 # allow = encrypted, server certificate not verified (see --tls-reqcert).
 ldap_tls_reqcert = ${TLS_REQCERT}
-
+${TLS_CACERT:+ldap_tls_cacert = ${TLS_CACERT}
+}
 min_id = ${MIN_ID}
 enumerate = false
 cache_credentials = ${CACHE_CREDS}
@@ -804,6 +811,7 @@ run_on() {
     cmd+=" --bind-dn $(printf '%q' "$BIND_DN")"
     cmd+=" --bind-pw-file $(printf '%q' "$rdir/bindpw")"
     cmd+=" --tls-reqcert $(printf '%q' "$TLS_REQCERT")"
+    [ -z "$TLS_CACERT" ] || cmd+=" --tls-cacert $(printf '%q' "$TLS_CACERT")"
     [ "$CACHE_CREDS" = "false" ] && cmd+=" --no-cache-credentials"
 
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
@@ -890,7 +898,7 @@ check_tool() {
     echo "--- 網域狀態";  sssctl domain-status "$SSSD_DOMAIN" 2>&1 | head -20 || true
     echo "--- getent passwd $u"; getent passwd "$u" || echo "(找不到)"
     echo "--- id $u";           id "$u" 2>&1 || true
-    echo "--- 登入限制";  grep -E "^(access_provider|simple_allow_groups|ldap_tls_reqcert|ldap_default_bind_dn)" "$SSSD_CONF" 2>/dev/null || echo "(沒有 $SSSD_CONF)"
+    echo "--- 登入限制";  grep -E "^(access_provider|simple_allow_groups|ldap_tls_reqcert|ldap_tls_cacert|ldap_default_bind_dn)" "$SSSD_CONF" 2>/dev/null || echo "(沒有 $SSSD_CONF)"
     echo "--- sudoers";        cat "$SUDOERS_FILE" 2>/dev/null || echo "(沒有)"
 }
 
