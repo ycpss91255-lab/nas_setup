@@ -20,7 +20,7 @@
 #   不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
 #
 # 執行前在 NAS 網頁先做:把新節點的 IP 加進 homes、lab-share、public-share 的 NFS 主機存取
-# (之後若改成整個節點網段,這步就不用每台做);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
+# (一台一台列節點的 IP,不要開放整個網段);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
 #
 # 用法(在你自己的電腦上執行):
 #   bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
@@ -31,7 +31,7 @@
 #   --scan-user NAME       查詢用的 LDAP 帳號,預設 ldap-reader(不用再問)
 #   --domain DOMAIN        LDAP 網域
 #   --host [USER@]IP       目標機器與本機管理員,可重複或用逗號 a,b,c
-#   --ldap-admin NAME      第 2、3 步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
+#   --ldap-admin NAME      第 2 步以後每一步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
 #                          只要能登入這些機器並有 sudo(屬於 --sudo-groups 的群組)
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組(交給 install-sssd-ldap.sh),預設用選單勾選
@@ -64,7 +64,7 @@ CFG_NAS=""                    # --nas,例如 192.168.1.10
 CFG_SCAN_USER="ldap-reader"    # --scan-user,查詢帳號
 CFG_DOMAIN=""                 # --domain,例如 example.com
 CFG_HOSTS=""                  # --host,本機管理員@IP,例如 admin@192.168.1.21,admin@192.168.1.22
-CFG_LDAP_ADMIN=""             # --ldap-admin,第 2、3 步登入用、有 sudo 的 LDAP 帳號
+CFG_LDAP_ADMIN=""             # --ldap-admin,第 2 步以後登入用、有 sudo 的 LDAP 帳號
 CFG_ALLOW_GROUPS=""           # --allow-groups,例如 lab-admins,lab-users;空白 = 選單
 CFG_SUDO_GROUPS=""            # --sudo-groups,例如 lab-admins;none = 不給;空白 = 選單
 CFG_TLS_REQCERT=""            # --tls-reqcert,例如 demand;空白 = install-sssd-ldap.sh 的預設
@@ -119,7 +119,8 @@ while [ $# -gt 0 ]; do
         --nas)          NAS="${2:?}"; shift 2 ;;
         --scan-user)    SCAN_USER="${2:?}"; shift 2 ;;
         --domain)       DOMAIN="${2:?}"; shift 2 ;;
-        --host)         IFS=',' read -ra _h <<< "${2:?}"; HOSTS+=("${_h[@]}"); shift 2 ;;
+        --host)         [[ "${2:?}" != *$'\n'* ]] || die "--host 不能含換行"
+                        IFS=',' read -ra _h <<< "$2"; HOSTS+=("${_h[@]}"); shift 2 ;;
         --ldap-admin)   LDAP_ADMIN="${2:?}"; shift 2 ;;
         --allow-groups) ALLOW_GROUPS="${2:?}"; shift 2 ;;
         --sudo-groups)  SUDO_GROUPS="${2:-}"; SUDO_SET=1; shift 2 ;;
@@ -145,7 +146,15 @@ done
 [ -n "$DOMAIN" ]       || DOMAIN="$CFG_DOMAIN"
 [ -n "$LDAP_ADMIN" ]   || LDAP_ADMIN="$CFG_LDAP_ADMIN"
 [ -n "$ALLOW_GROUPS" ] || ALLOW_GROUPS="$CFG_ALLOW_GROUPS"
+[[ "$CFG_HOSTS" != *$'\n'* ]] || die "CFG_HOSTS 不能含換行"
 if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
+_hosts=()
+for h in "${HOSTS[@]}"; do
+    h="${h#"${h%%[![:space:]]*}"}"; h="${h%"${h##*[![:space:]]}"}"
+    [[ "$h" != *[[:space:]]* ]] || die "--host 的項目中間有空白:$h"
+    [ -z "$h" ] || _hosts+=("$h")
+done
+HOSTS=("${_hosts[@]}")
 if [ "$SUDO_SET" -eq 0 ] && [ -n "$CFG_SUDO_GROUPS" ]; then
     SUDO_GROUPS="$CFG_SUDO_GROUPS"; [ "$SUDO_GROUPS" != "none" ] || SUDO_GROUPS=""; SUDO_SET=1
 fi
@@ -197,7 +206,7 @@ if [ ${#HOSTS[@]} -eq 0 ]; then
         read -rp "還要加其他機器嗎?[y/N] " a; [[ "$a" =~ ^[Yy]$ ]] || break
     done
 fi
-[ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2、3 步登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
+[ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2 步以後登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
 valid_name "$LDAP_ADMIN" || die "LDAP 帳號不正確:$LDAP_ADMIN"
 if [ -n "$MERGE" ]; then
     IFS=',' read -ra _mg <<< "$MERGE"
