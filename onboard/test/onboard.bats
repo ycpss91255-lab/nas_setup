@@ -57,6 +57,11 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep -q '^syslog/install-syslog.sh here --nas 192.0.2.10 --timezone Asia/Taipei --yes' "$T/log/steps"
 }
 
+@test "onboard:--help 的步驟清單和實際步驟一致" {
+    run bash /repo/onboard/onboard.sh --help
+    grep -q '^步驟:.* ldap homes folders ' <<< "$output"
+}
+
 @test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
     printf 'CLASS_multi_ALLOW=grp-a,grp-b\nCLASS_multi_SUDO=grp-b,grp-a\nCLASS_nosudo_ALLOW=grp-a\nCLASS_nosudo_SUDO=none\n' >> "$T/onboard.conf"
     run h --class multi
@@ -494,7 +499,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --merge-to-ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
     grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
     grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
 }

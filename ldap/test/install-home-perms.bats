@@ -122,3 +122,47 @@ login() { su - "$1" -c true </dev/null; }
     [ ! -e /usr/local/sbin/nas-home-perms ] && [ ! -e /etc/nas-home-perms.conf ] && [ ! -e /usr/share/pam-configs/nas-home-perms ]
     [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
+
+@test "install-home-perms:install 也會改現有的家目錄" {
+    install -d -m 0755 -o 6001 -g 5000 /home/ldapu
+    run inst
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
+
+@test "install-home-perms:家目錄上額外的 ACL 拿掉，其他人進不去" {
+    install -d -m 0750 -o 6001 -g 5000 /home/ldapu
+    setfacl -m u:ldapo:rx,g:lab-other:rx /home/ldapu
+    inst
+    run su ldapo -c 'ls /home/ldapu' </dev/null
+    [ "$status" -ne 0 ]
+    ! getfacl -cp /home/ldapu | grep -qE '^(user|group):[^:]+:'
+    run su ldapa -c 'ls /home/ldapu' </dev/null
+    [ "$status" -eq 0 ]
+}
+
+@test "install-home-perms:主要群組就是管理員群組的帳號，自己 chmod 700 後登入不會被改回" {
+    sed -i 's/^ldapa:x:6003:5000:/ldapa:x:6003:5001:/' /var/lib/extrausers/passwd
+    inst
+    login ldapa
+    su ldapa -c 'chmod 700 ~'
+    login ldapa
+    [ "$(stat -c %a /home/ldapa)" = 700 ]
+}
+
+@test "install-home-perms:管理員群組查不到時 apply 回報失敗" {
+    install -d -m 0750 -o 6001 -g 5000 /home/ldapu
+    bash /repo/ldap/install-home-perms.sh install --admin-group no-such-group --yes || true
+    run bash /repo/ldap/install-home-perms.sh apply
+    [ "$status" -ne 0 ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-everyone" ]
+}
+
+@test "install-home-perms:名稱含點的 LDAP 帳號不會被相近的本機帳號擋掉" {
+    printf 'a.b:x:6005:5000::/home/a.b:/bin/bash\n' >> /var/lib/extrausers/passwd
+    useradd -M -d /nonexistent axb
+    install -d -m 0750 -o 6005 -g 5000 /home/a.b
+    inst
+    [ "$(stat -c '%a %G' /home/a.b)" = "750 lab-admins-x" ]
+    rm -rf /home/a.b
+}
