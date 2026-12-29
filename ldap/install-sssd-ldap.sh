@@ -614,10 +614,12 @@ pwf=""
 trap '[ -z "$pwf" ] || rm -f "$pwf"' EXIT
 trap 'exit 1' HUP INT TERM
 online() {
-    local uri dn pw rq ca cd st e=() a
+    local uri dn pw rq ca cd st base attr res e=() a
     uri="$(ini "$sec" ldap_uri)"
     [ -n "$uri" ] || return 1
-    a=(-x -LLL -o nettimeout=5 -H "${uri//,/ }" -b "$(ini "$sec" ldap_search_base)" -s base 1.1)
+    base="$(ini "$sec" ldap_user_search_base)"; [ -n "$base" ] || base="$(ini "$sec" ldap_search_base)"
+    attr="$(ini "$sec" ldap_user_name)"; [ -n "$attr" ] || attr=uid
+    a=(-x -LLL -o nettimeout=5 -H "${uri//,/ }" -b "$base" "(${attr}=${u})" 1.1)
     st="$(ini "$sec" ldap_id_use_start_tls | tr '[:upper:]' '[:lower:]')"
     [ "$st" != true ] || a+=(-ZZ)
     dn="$(ini "$sec" ldap_default_bind_dn)"
@@ -631,9 +633,12 @@ online() {
     e=("LDAPTLS_REQCERT=${rq:-hard}")
     [ -z "$ca" ] || e+=("LDAPTLS_CACERT=$ca")
     [ -z "$cd" ] || e+=("LDAPTLS_CACERTDIR=$cd")
-    env "${e[@]}" timeout 15 ldapsearch "${a[@]}" >/dev/null 2>&1
+    res="$(env "${e[@]}" timeout 15 ldapsearch "${a[@]}" 2>/dev/null)" || return 1
+    grep -q '^dn:' <<< "$res" || return 2
 }
-online && exit 0
+orc=0; online || orc=$?
+[ "$orc" -ne 0 ] || exit 0
+[ "$orc" -ne 2 ] || deny "NAS 上已經沒有這個帳號"
 case "$(ini "$sec" cache_credentials | tr '[:upper:]' '[:lower:]')" in
     true) ;;
     *) deny "連不到 NAS,這台沒有開離線登入(cache_credentials)" ;;
