@@ -1041,13 +1041,14 @@ EOF
     [[ "$output" == *"hosts 已確認:ip.lab.box-02 -> 192.0.2.47"* ]]
 }
 
-@test "add-host:兩邊帳號相同、只有金鑰不同時，警告寫出金鑰而不是兩個一樣的帳號" {
+@test "add-host:共用 Host 行沒有金鑰、也沒有 Match 規則時，寫入前停下" {
     sed -i '/^Host node-0? box-01$/,$ { /IdentityFile/d }' "$T/home/.ssh/config.d/02-lab.conf"
+    before="$(snapshot)"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
-    [ "$status" -eq 0 ]
-    [[ "$output" != *"(lab-admin / lab-admin)"* ]]
-    [[ "$output" == *"金鑰不同"*"~/.ssh/key/lab-admin"* ]]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Match"* ]]
+    [ "$(snapshot)" = "$before" ]
 }
 
 @test "add-host:帳號與金鑰都一樣時不警告" {
@@ -1104,4 +1105,76 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"其他保留"* ]]
     ! grep -q 'box-02' "$T/nas/lab.hosts" || false
+}
+
+match_style() {
+    sed -i '/^Host node-0? box-01$/,$ { /IdentityFile/d }' "$T/home/.ssh/config.d/02-lab.conf"
+    cat >> "$T/home/.ssh/config.d/02-lab.conf" <<'EOF'
+
+Match originalhost lab.*,node-0?,box-01 user lab-admin,admin1
+    IdentityFile ~/.ssh/key/lab-admin
+
+Match originalhost lab.*,node-0?,box-01 user *,!lab-admin
+    IdentityFile ~/.ssh/key/other
+EOF
+}
+
+@test "add-host:新增時把短名稱加進給 lab-admin 金鑰的 Match 清單，先備份;重跑不重複加" {
+    match_style
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Match originalhost lab.\*,node-0?,box-01,box-02 user lab-admin,admin1' "$T/home/.ssh/config.d/02-lab.conf"
+    grep -qx 'Match originalhost lab.\*,node-0?,box-01 user \*,!lab-admin' "$T/home/.ssh/config.d/02-lab.conf"
+    ssh -G box-02 | grep -qx 'identityfile ~/.ssh/key/lab-admin'
+    [[ "$output" != *"不同"* ]]
+    bk="$(find "$T/backup" -name 02-lab.conf | head -n1)"
+    [ -n "$bk" ]
+    grep -qx 'Match originalhost lab.\*,node-0?,box-01 user lab-admin,admin1' "$bk"
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [ "$(grep -o 'box-02' <<< "$(grep '^Match' "$T/home/.ssh/config.d/02-lab.conf")" | wc -l)" = 1 ]
+}
+
+@test "add-host:已被 Match 清單的萬用字元涵蓋就不加" {
+    match_style
+    run ah add node-03 02:00:00:00:00:03
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Match originalhost lab.\*,node-0?,box-01 user lab-admin,admin1' "$T/home/.ssh/config.d/02-lab.conf"
+}
+
+@test "add-host:移除時把短名稱從 Match 清單拿掉;再移除一次不報錯" {
+    match_style
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    run ah remove box-02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'Match originalhost lab.\*,node-0?,box-01 user lab-admin,admin1' "$T/home/.ssh/config.d/02-lab.conf"
+    ! grep -q 'box-02' "$T/home/.ssh/config.d/02-lab.conf" || false
+    run ah remove box-02
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "add-host:有兩條給 lab-admin 金鑰的 Match 規則時不猜，寫入前停下" {
+    match_style
+    printf '\nMatch originalhost node-0? user lab-admin\n    IdentityFile ~/.ssh/key/lab-admin2\n' >> "$T/home/.ssh/config.d/02-lab.conf"
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Match"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:寫入後 ssh -G 的金鑰和前綴名稱不同就驗證沒過" {
+    match_style
+    f="$T/home/.ssh/config.d/02-lab.conf"
+    { sed -n '/^Match originalhost lab.\*,node-0?,box-01 user lab-admin/,+1p' "$f"; sed '/^Match originalhost lab.\*,node-0?,box-01 user lab-admin/,+1d' "$f"; } > "$f.x" && mv "$f.x" "$f"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"金鑰不同"*"~/.ssh/key/lab-admin"* ]]
 }
