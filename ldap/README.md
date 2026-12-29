@@ -31,6 +31,7 @@
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
   - [目標機器上做了什麼](#目標機器上做了什麼)
   - [移除](#移除-1)
+- [install-home-perms](#install-home-perms)
 - [fix-local-uid](#fix-local-uid)
   - [併入 LDAP(`--merge-to-ldap`)](#併入-ldap--merge-to-ldap)
   - [新節點的順序](#新節點的順序)
@@ -440,6 +441,26 @@ sudo bash remove-nas-folders.sh here
 停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結。**NAS 上的資料不動**,`nfs-common` 保留。
 
 ---
+
+# install-home-perms
+
+節點本機 `/home` 底下 LDAP 帳號的家目錄：擁有者是本人、群組是管理員群組、權限 `0750`。管理員群組的人進得去、列得出內容，其他使用者(包括同一個主要群組的人)進不去。只改家目錄那一層，裡面的檔案權限不動。不用 `0770`(讓管理員也能寫):家目錄群組可寫時，sshd(預設 `StrictModes yes`)會拒絕 `~/.ssh/authorized_keys`,SSH 公鑰登入會失敗。管理員要調整時用 sudo。NAS 上的家目錄(`~/nas-home`)不受影響。
+
+```sh
+sudo bash install-home-perms.sh install --admin-group <管理員群組>   # 新建的與現有的家目錄
+sudo bash install-home-perms.sh apply                               # 只改現有的(有改不成功的結束碼 1)
+sudo bash install-home-perms.sh remove                              # 拿掉 PAM 設定(改過的家目錄不還原)
+```
+
+`onboard.sh` 的 `homes` 步驟會用類別的第一個 `SUDO` 群組執行 `install`;類別 `SUDO=none` 時不做。已經上線的機器跑一次 `install` 就好。`remove-sssd-ldap.sh` 移除 LDAP 時會一起拿掉這裡的 PAM 設定。
+
+目標機器上做了什麼:
+
+- `/etc/nas-home-perms.conf`:管理員群組名稱。
+- `/usr/local/sbin/nas-home-perms`:登入時(PAM `open_session`)執行;`--all` 處理 `/home` 底下全部(`apply` 用這個)。
+- `/usr/share/pam-configs/nas-home-perms`(優先順序 1,排在系統的 mkhomedir 前面):`pam_mkhomedir.so umask=0077` 建家目錄(`0700`),接著 `pam_exec` 執行上面的程式：有 ACL 時先整個拿掉(含 default),再 `0700`、把群組改成管理員群組、最後 `0750`(最後一步失敗時嘗試把群組改回，停在 `0700`)。從 `/etc/skel` 複製進新家目錄的檔案(`.bashrc` 等)也套用 `umask=0077`,是 `0600`,管理員列得出但讀不到。
+
+只處理這樣的家目錄：帳號不在 `/etc/passwd`、`getent` 查得到;家目錄是 `/home/<一層>`、是資料夾不是連結、擁有者是本人、不在 NFS 上;群組還是帳號的主要群組(主要群組就是管理員群組的帳號不動)。登入時也會檢查，所以還沒改過的現有家目錄在下次登入時也會被改。改過一次之後就不再動，所以使用者之後自己 `chmod` 或換群組會保留(自己 `chmod 700 ~` 的話管理員也進不去)。管理員群組查不到(例如 NAS 斷線又沒有快取)時不改，下次登入再試，登入照常。
 
 # fix-local-uid
 
