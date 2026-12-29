@@ -399,7 +399,7 @@ def guard(cfg):
 def dns(cfg, target, backup, tx, save):
     path = cfg["DNS_HOSTS"]
     def root(*args):
-        return leases.ssh(cfg, cfg["NAS_SSH"], list(args), True)
+        return leases.ssh(cfg, cfg["NAS_SSH"], list(args))
     raw = root("cat", path)
     (backup / "hosts").write_text(raw)
     back = target == cfg["JUMP"]
@@ -518,9 +518,9 @@ STEPS = dict(cutover="sync preflight login apply dhcp nas renew dns verify stric
              rollback="strict-off nas dhcp dns rollback renew".split())
 
 
-def sequence(action, execute):
+def sequence(action, execute, steps=None):
     failures = []
-    for step in STEPS[action]:
+    for step in steps or STEPS[action]:
         print("執行", step, flush=True)
         try:
             execute(step)
@@ -533,10 +533,16 @@ def sequence(action, execute):
     check(not failures, "還原失敗項目 " + "、".join(failures))
 
 
-def operate(cfg, config, action, dry_run, yes):
+def operate(cfg, config, action, dry_run, yes, start=None):
     validate(cfg, action == "cutover")
+    steps = list(STEPS[action])
+    if start:
+        check(action == "cutover" and start in steps, "未知的續跑步驟")
+        steps = steps[steps.index(start):]
+        if {"dhcp", "nas"} & set(steps) and "login" not in steps:
+            steps.insert(0, "login")
     if dry_run:
-        print("預覽", " → ".join(STEPS[action]))
+        print("預覽", " → ".join(steps))
         return
     leases.credential(cfg)
     if action == "preflight":
@@ -554,7 +560,12 @@ def operate(cfg, config, action, dry_run, yes):
     current = backup.parent / "current.json"
     identity = [cfg[key] for key in ("NAS_SSH", "NAS_IP", "DHCP_IF", "GW", "JUMP", "DNS_HOSTS", "JUMP_SSH")]
     tx = {}
-    if current.exists():
+    if start:
+        check(current.exists(), "沒有切換交易，無法續跑")
+        tx = json.loads(current.read_text())
+        check(tx["identity"] == identity, "交易目標與設定不符")
+        print("從", start, "續跑")
+    elif current.exists():
         check(back, "已有切換交易，請先檢查或執行 rollback")
         tx = json.loads(current.read_text())
         check(tx["identity"] == identity, "交易目標與設定不符")
@@ -626,7 +637,7 @@ def operate(cfg, config, action, dry_run, yes):
         save()
 
     try:
-        sequence(action, execute)
+        sequence(action, execute, steps)
         (backup / "transaction.json").write_bytes(current.read_bytes())
         (backup / "transaction.json").chmod(0o600)
         if back:
@@ -641,7 +652,7 @@ def operate(cfg, config, action, dry_run, yes):
 
 def arguments(here):
     args = sys.argv[1:]
-    usage = "用法：cutover.sh [--config 設定檔] prepare | restore-lease --seconds N | status | preflight | cutover [--yes] | rollback [--dry-run]"
+    usage = "用法：cutover.sh [--config 設定檔] prepare | restore-lease --seconds N | status | preflight | cutover [--from 步驟] [--yes] | rollback [--dry-run]"
     config = here.parent.parent / "conf/cutover.conf"
     if "--config" in args:
         i = args.index("--config")
@@ -651,6 +662,10 @@ def arguments(here):
     if len(args) == 3 and args[:2] == ["restore-lease", "--seconds"]:
         check(args[2].isascii() and args[2].isdecimal() and 0 < int(args[2]) <= 2147483647, usage)
         return config, args[0], False
+    if args[:1] == ["cutover"] and "--from" in args:
+        i = args.index("--from")
+        check(i + 1 < len(args), usage)
+        del args[i:i + 2]
     if args and args[0] in STEPS:
         allowed = {"--dry-run", "--yes"} if args[0] == "cutover" else {"--dry-run"}
         check(set(args[1:]) <= allowed, usage)
@@ -665,7 +680,8 @@ def main():
     cfg = read_kv(config)
     if action in STEPS or action == "preflight":
         try:
-            return operate(cfg, config, action, dry_run, "--yes" in sys.argv)
+            start = sys.argv[sys.argv.index("--from") + 1] if action == "cutover" and "--from" in sys.argv else None
+            return operate(cfg, config, action, dry_run, "--yes" in sys.argv, start)
         finally:
             if action == "rollback":
                 print("要回到手機熱點，必須先把 SIM 插回手機。")
@@ -704,7 +720,7 @@ def main():
                                                      "lab-nohairpin.service", "corp-routes.timer"])
             print(units)
             check(units.split() == ["ActiveState=active"] * 2, "跳板機服務未啟用")
-            records = leases.ssh(cfg, cfg["NAS_SSH"], ["cat", cfg["DNS_HOSTS"]], True)
+            records = leases.ssh(cfg, cfg["NAS_SSH"], ["cat", cfg["DNS_HOSTS"]])
             check(move_alias(records, cfg["GW_ALIAS"], cfg["JUMP"], cfg["GW"]) == records, "DNS 別名位置錯誤")
             resolve_alias(cfg, cfg["GW"])
             check(router == cfg["GW"] == interface(data["nm.conf"], name)[0]["default_gateway"], "NAS 閘道不符")
