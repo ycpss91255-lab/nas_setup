@@ -45,9 +45,9 @@ def load_roles(path):
             key, val = (norm(x) for x in line.split("=", 1))
             if key.startswith("SSHD_MATCH:"):
                 mhost = key.split(":", 1)[1]
-                if not HOST_RE.match(mhost) or not val.startswith("Match "):
+                if not HOST_RE.match(mhost) or not val.lower().startswith("match "):
                     fail(f"角色對照檔第 {n} 行格式不對(SSHD_MATCH:主機=Match ...):{line}")
-                matches.append((n, mhost, val))
+                matches.append((n, mhost, "Match " + val.split(" ", 1)[1] if " " in val else val))
                 continue
             if key in settings or key in roles:
                 fail(f"角色對照檔第 {n} 行的 {key} 重複")

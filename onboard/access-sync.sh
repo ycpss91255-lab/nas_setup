@@ -196,8 +196,8 @@ compare() {
             [ -z "$extra" ] || { FIX+=("登入群組多出:${extra}"); SET_ALLOW=1; }
             [ -z "$miss" ] || { FIX+=("登入群組缺少:${miss}"); SET_ALLOW=1; }
         fi
-        if [ "$SET_ALLOW" -eq 1 ] && { [ "${L[allow_lines]:-1}" -gt 1 ] || [ -n "${L[dup_keys]:-}" ] || [ ${#LIST_SNIP[@]} -gt 0 ]; }; then
-            MANUAL+=("登入群組和 CSV 不同，但 simple_allow_groups 重複或 conf.d 有覆寫，不自動修改:${FIX[*]}")
+        if [ "$SET_ALLOW" -eq 1 ] && { [ "${L[sssd_symlink]:-0}" = 1 ] || [ "${L[allow_lines]:-1}" -gt 1 ] || [ -n "${L[dup_keys]:-}" ] || [ ${#LIST_SNIP[@]} -gt 0 ]; }; then
+            MANUAL+=("登入群組和 CSV 不同，但 sssd.conf 是符號連結、設定重複或 conf.d 有覆寫，不自動修改:${FIX[*]}")
             FIX=(); SET_ALLOW=0
         fi
     fi

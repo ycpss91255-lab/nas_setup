@@ -11,6 +11,7 @@ PASSWD="$R/etc/passwd"
 GROUP="$R/etc/group"
 STATE="$R/var/lib/onboard-access"
 UNIT_PREFIX="onboard-access-rollback-"
+INCLUDEDIR_RE='^[@#]includedir[[:space:]]+("/etc/sudoers\.d/?"|/etc/sudoers\.d/?)$'
 
 die() { echo "錯誤:$*" >&2; exit 1; }
 
@@ -42,10 +43,10 @@ sudo_lines() {
     awk '{ sub(/[[:space:]]+$/, "") }
          buf == "" && /^[[:space:]]*#/ && !/^[[:space:]]*#([0-9]|include)/ { next }
          /\\$/ { sub(/\\$/, ""); buf = buf $0 " "; next }
-         { $0 = buf $0; buf = ""; gsub(/[[:space:]]+/, " "); sub(/^ /, "") }
+         { $0 = buf $0; buf = ""; gsub(/[[:space:]]+/, " "); sub(/^ /, ""); sub(/ $/, "") }
          /^$/ { next }
          { print }
-         END { if (buf != "") { gsub(/[[:space:]]+/, " ", buf); sub(/^ /, "", buf); print buf } }' "$1"
+         END { if (buf != "") { gsub(/[[:space:]]+/, " ", buf); sub(/^ /, "", buf); sub(/ $/, "", buf); print buf } }' "$1"
 }
 
 collect() {
@@ -73,15 +74,16 @@ collect() {
         while IFS= read -r l; do echo "snippet=${f#"$R"}|${l}"; done < <(grep -E '^[[:space:]]*((access_provider|simple_[a-z_]+|domains)[[:space:]]*=|\[domain/)' "$f" || true)
     done
     [ ! -e "$SUDOERS_FILE" ] || echo "ldap_sudo_present=1"
-    if [ -r "$SUDOERS" ] && grep -qE '^[[:space:]]*[@#]includedir[[:space:]]+/etc/sudoers\.d[[:space:]]*$' "$SUDOERS"; then echo "sudoers_d=1"; else echo "sudoers_d=0"; fi
+    [ ! -L "$SSSD_CONF" ] || echo "sssd_symlink=1"
+    if [ -r "$SUDOERS" ] && sudo_lines "$SUDOERS" | grep -qE "$INCLUDEDIR_RE"; then echo "sudoers_d=1"; else echo "sudoers_d=0"; fi
     while IFS= read -r f; do
         rel="${f#"$R"}"
         out="$(sudo_lines "$f")"
         while IFS= read -r l; do
             [ -n "$l" ] || continue
             if [[ "$l" =~ ^[@#]include ]]; then
-                [[ "$l" =~ ^[@#]includedir[[:space:]]+/etc/sudoers\.d$ ]] || echo "sudo_include=${rel}|${l}"
-                [ "$f" != "$SUDOERS_FILE" ] || echo "ldap_sudo=${l}"
+                if [ "$f" = "$SUDOERS_FILE" ]; then echo "ldap_sudo=${l}"
+                elif ! [[ "$l" =~ $INCLUDEDIR_RE ]]; then echo "sudo_include=${rel}|${l}"; fi
                 continue
             fi
             if [[ "$l" == Defaults* ]]; then
@@ -134,7 +136,7 @@ write_restore() {
         echo 'rc=0'
         printf 'if [ -z "${ACCESS_SYNC_LOCK_HELD:-}" ]; then exec 9>%q; flock 9 || { echo "拿不到鎖,不還原" >&2; logger -p auth.notice -t onboard-access "access-sync: $(hostname) 拿不到鎖,沒有還原 %s" || true; exit 4; }; fi\n' "$STATE/lock" "$stamp"
         printf 'if [ -z "${ACCESS_SYNC_FORCE:-}" ] && [ -e %q ]; then echo "這次 apply 已經確認,不還原(要還原請用 restore)" >&2; exit 0; fi\n' "$dir/committed"
-        printf 'if [ -f %q ] && ! sha256sum --status -c %q; then echo "檔案在這次 apply 之後又被改過,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; fi\n' "$dir/expected" "$dir/expected" "${UNIT_PREFIX}${stamp}.timer"
+        printf 'if [ -s %q ] && ! sha256sum --status -c %q; then echo "檔案在這次 apply 之後又被改過,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; fi\n' "$dir/expected" "$dir/expected" "${UNIT_PREFIX}${stamp}.timer"
         printf 'if [ -f %q ]; then while IFS= read -r p; do [ ! -e "$p" ] || { echo "$p 在這次 apply 刪除後又被建立,不還原" >&2; systemctl stop %q 2>/dev/null; exit 3; }; done < %q; fi\n' "$dir/expected-absent" "${UNIT_PREFIX}${stamp}.timer" "$dir/expected-absent"
         for f in "$SSSD_CONF" "$SUDOERS_FILE"; do
             if [ -e "$dir/${f##*/}" ]; then printf 'cp -a %q %q || rc=1\n' "$dir/${f##*/}" "$f"
@@ -196,10 +198,10 @@ apply() {
     flock -n 9 || die "這台主機有另一個 access-sync 正在修改"
     DIR="$STATE/$stamp"
     [ ! -e "$DIR" ] || die "備份目錄已經存在:$DIR"
-    install -d -m0700 "$DIR"
-    trap on_exit EXIT
     pending="$(systemctl list-units --all --no-legend --plain --state=active,activating,deactivating,reloading "${UNIT_PREFIX}*" 2>/dev/null)" || die "查不到逾時自動還原的狀態,不修改"
     [ -z "$pending" ] || die "還有未完成的逾時自動還原,先確認上一次 apply 的結果:${pending%%$'\n'*}"
+    install -d -m0700 "$DIR"
+    trap on_exit EXIT
     if [ "$set_allow" = 1 ]; then
         [ ! -L "$SSSD_CONF" ] || die "$SSSD_CONF 是符號連結,不修改"
         [ -z "$(grep -oE '^[[:space:]]*(access_provider|simple_[a-z_]+)[[:space:]]*=' "$SSSD_CONF" | tr -d ' \t=' | sort | uniq -d)" ] || die "sssd 有重複的 access_provider 或 simple_* 設定,不修改"

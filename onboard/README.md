@@ -331,7 +331,8 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 - sshd 的有效設定只代表「從管理用電腦的位址」連線時的結果，其他位址才會套用的 `Match Address` 看不到
 - `apply` 的驗證用登入帳號(本機管理帳號)另開連線，只保證管理帳號沒被鎖在外面;它不經過 sssd 與 `90-ldap-groups`。「允許的角色能登入、其他角色被拒」要另外用實際帳號測
 - 逾時自動還原只在修改真的開始前才排定;`restore.sh` 和 apply 共用同一把鎖，先比對檔案是不是這次 apply 寫的，之後又被改過、或這次刪掉的檔案又被建立，就不還原;還有沒結束的逾時自動還原時，不開始新的 apply;確認(commit)也拿同一把鎖並留下標記，確認後才觸發的逾時還原不會改回，逾時還原已經執行過就不會回報確認
-- `sssd.conf` 是符號連結時不修改
+- `sssd.conf` 是符號連結時不修改(`check` 就列為手動)
+- 目標沒有 `sssctl` 時無法驗證 sssd 設定，要改登入群組的 `apply` 會失敗並還原
 - 只掃 `sshd_config` 與 `sshd_config.d/*.conf` 的 `Match`,另外 `Include` 的路徑看不到
 - `SSHD_MATCH` 宣告要和主機上的寫法一致：只有開頭的 `Match`、空白多寡與行尾空白不影響，條件關鍵字(`User`、`Group`、`Address`)大小寫不同會被列為未宣告
 - sudoers 行尾註解(規則後面的 `#`)裡的 `\` 仍會被當成接續下一行
