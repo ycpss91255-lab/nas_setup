@@ -19,7 +19,7 @@ kit_name_ok() {
 }
 
 kit_conf_load() {
-    local file="$1" base line key val n=0
+    local file="$1" base line key val n=0 prev=""
     [ -f "$file" ] || die "找不到設定檔:$file"
     base="$(cd "$(dirname "$file")" && pwd)"
     while IFS= read -r line || [ -n "$line" ]; do
@@ -28,6 +28,8 @@ kit_conf_load() {
         [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
         [[ "$line" =~ ^([A-Z0-9_]+)=(.*)$ ]] || die "設定檔第 $n 行看不懂:$line"
         key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+        [ "$key" != PUBLISH_BACKUP ] || [ "$prev" = PUBLISH ] || die "設定檔第 $n 行:PUBLISH_BACKUP 要緊接在 PUBLISH 下一行"
+        prev="$key"
         val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
         [ -n "$val" ] || die "設定檔第 $n 行:$key 沒有填值"
         case "$key" in

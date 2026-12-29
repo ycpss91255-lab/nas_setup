@@ -43,6 +43,7 @@ if [ ${#POS[@]} -gt 0 ]; then
     KIT="${POS[0]}"; DESTS=("${POS[@]:1}")
     for d in "${DESTS[@]}"; do BACKUPS+=("$BACKUP"); done
 elif [ -n "$CONFIG" ]; then
+    [ -z "$BACKUP" ] || die "用 --config 時，備份位置寫在設定檔的 PUBLISH_BACKUP,不要再給 --backup"
     kit_conf_load "$CONFIG"
     KIT="$CONF_OUT"; DESTS=("${KIT_PUBLISH[@]}"); BACKUPS=("${KIT_PUBLISH_BACKUP[@]}")
 else
@@ -51,8 +52,14 @@ fi
 [ -n "$KIT" ] || die "沒有指定成品資料夾"
 [ ${#DESTS[@]} -gt 0 ] || die "沒有指定目的地"
 for i in "${!DESTS[@]}"; do
+    b="${BACKUPS[$i]}"
+    while [ "${b%/}" != "$b" ]; do b="${b%/}"; done
     [ -n "${BACKUPS[$i]}" ] || die "沒有設定 ${DESTS[$i]} 的備份位置(--backup 或 PUBLISH_BACKUP)"
-    case "${BACKUPS[$i]}" in /*) ;; *) die "備份位置要寫完整路徑:${BACKUPS[$i]}" ;; esac
+    case "$b" in /?*) ;; *) die "備份位置要寫完整路徑，不能是 /:${BACKUPS[$i]}" ;; esac
+    dp="${DESTS[$i]}"; kit_remote "$dp" && dp="${dp#*:}"
+    while [ "${dp%/}" != "$dp" ]; do dp="${dp%/}"; done
+    case "$b/" in "$dp"/*) die "備份位置不能在目的地裡面(使用者會看到):${BACKUPS[$i]}" ;; esac
+    BACKUPS[i]="$b"
 done
 [ -f "$KIT/SHA256SUMS" ] || die "成品資料夾裡沒有 SHA256SUMS:$KIT"
 (cd "$KIT" && sha256sum -c SHA256SUMS >/dev/null) || die "成品的 SHA256SUMS 對不上，先重新產生"
@@ -80,8 +87,8 @@ for f in "$@"; do
         if [ "$f" != SHA256SUMS ]; then
             mkdir -p "$bdir"
             b="$bdir/$f"; n=0
-            [ ! -e "$b" ] || b="$bdir/$f.$hms"
-            while [ -e "$b" ]; do n=$((n + 1)); b="$bdir/$f.$hms-$n"; done
+            if [ -e "$b" ] || [ -L "$b" ]; then b="$bdir/$f.$hms"; fi
+            while [ -e "$b" ] || [ -L "$b" ]; do n=$((n + 1)); b="$bdir/$f.$hms-$n"; done
             cp "$f" "$b"
             echo "  備份 $b"
         fi
@@ -89,7 +96,7 @@ for f in "$@"; do
     mv -f "$tmp/$f" "$f"
 done
 sha256sum -c SHA256SUMS >/dev/null'
-CHECK='[ -d "$1" ] && [ -w "$1" ] && p="$(dirname "$2")" && [ -d "$p" ] && [ -w "$p" ] && { [ ! -e "$2-$3" ] || { [ -d "$2-$3" ] && [ -w "$2-$3" ]; }; }'
+CHECK='[ -d "$1" ] && [ -w "$1" ] && p="$(dirname "$2")" && [ -d "$p" ] && [ -w "$p" ] && [ ! -L "$2-$3" ] && { [ ! -e "$2-$3" ] || { [ -d "$2-$3" ] && [ -w "$2-$3" ]; }; }'
 
 run_at() {
     local d="$1" code="$2" host path args="" a
