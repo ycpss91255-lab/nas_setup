@@ -108,9 +108,11 @@ import sys
 text = re.sub(r"#[^\n]*", "", open(sys.argv[1], encoding="utf-8", errors="replace").read())
 octet = r"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 ipv4 = re.compile(octet + r"(\." + octet + r"){3}")
-for m in re.finditer(r"\bhost\s+(\S+)\s*\{", text):
+host_re = re.compile(r"\bhost\s+(\S+)\s*\{")
+for m in host_re.finditer(text):
     close = text.find("}", m.end())
-    if close < 0:
+    nxt = host_re.search(text, m.end())
+    if close < 0 or (nxt and nxt.start() < close):
         sys.stderr.write("錯誤:dhcpd 設定 host %s 的區塊沒有結尾 }\n" % m.group(1))
         sys.exit(2)
     mac, ip = "", None
@@ -120,7 +122,7 @@ for m in re.finditer(r"\bhost\s+(\S+)\s*\{", text):
             mac = w[2].lower()
         elif w and w[0] == "fixed-address":
             if len(w) != 2 or not ipv4.fullmatch(w[1]):
-                sys.stderr.write("錯誤:dhcpd 設定 host %s 的 fixed-address 不是單一 IPv4:%s\n" % (m.group(1), " ".join(w[1:])))
+                sys.stderr.write("錯誤:dhcpd 設定 host %s 的 fixed-address 不是單一 IPv4\n" % m.group(1))
                 sys.exit(2)
             if ip is not None:
                 sys.stderr.write("錯誤:dhcpd 設定 host %s 有兩個以上的 fixed-address\n" % m.group(1))
@@ -144,13 +146,15 @@ awk '
 
 IGNORE="$(awk -F'\t' -v ign="$IGNORE" '
     BEGIN {k = split(tolower(ign), a, ","); for (i = 1; i <= k; i++) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i]); if (a[i] != "") skip[a[i]] = 1}}
-    {ip[NR] = $1; nm[NR] = $2; if ($2 in skip) hit[$1] = 1}
+    FILENAME == ARGV[1] {rsv[$1] = 1; next}
+    $1 in rsv {ip[++m] = $1; nm[m] = $2; if ($2 in skip) hit[$1] = 1}
     END {
         for (n in skip) out[n] = 1
-        for (i = 1; i <= NR; i++) if (ip[i] in hit) out[nm[i]] = 1
+        for (i = 1; i <= m; i++) {tot[nm[i]]++; if (ip[i] in hit) h[nm[i]]++}
+        for (n in tot) if (h[n] == tot[n]) out[n] = 1
         for (n in out) printf "%s%s", (c++ ? "," : ""), n
     }
-' "$W/names")"
+' "$W/res" "$W/names")"
 
 awk -v pre="$SSH_PREFIX" -v ign="$IGNORE" '
     BEGIN {k = split(ign, a, ","); for (i = 1; i <= k; i++) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i]); skip[a[i]] = 1}}
