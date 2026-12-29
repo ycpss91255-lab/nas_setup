@@ -1,5 +1,6 @@
 #!/bin/bash
 set -u
+umask 077
 SRC=/share/nas-backup
 DEST=
 KEY=/share/nas-backup/keys/usb-backup.key
@@ -82,11 +83,13 @@ if ! { tar -czf - -C "$SRC" "$@" . | openssl enc -aes-256-cbc -salt -pbkdf2 -ite
 fi
 mv -f "$TMP" "$DEST/daily/$NAME"
 ( cd "$DEST/daily" && sha256sum "$NAME" > "$NAME.sha256" )
+chmod 600 "$DEST/daily/$NAME" "$DEST/daily/$NAME.sha256"
 log "完成 $DEST/daily/$NAME ($(wc -c < "$DEST/daily/$NAME") bytes)"
 
 if [ "$WEEKDAY" = 7 ]; then
     cp -f "$DEST/daily/$NAME" "$DEST/weekly/$NAME"
     cp -f "$DEST/daily/$NAME.sha256" "$DEST/weekly/$NAME.sha256"
+    chmod 600 "$DEST/weekly/$NAME" "$DEST/weekly/$NAME.sha256"
     log "另存每週備份 $DEST/weekly/$NAME"
 fi
 
