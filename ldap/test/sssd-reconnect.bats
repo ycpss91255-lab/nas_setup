@@ -368,7 +368,7 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [[ "$(row h2)" == *"連不上"* ]]
 }
 
-@test "sssd-reconnect:sudo 密碼錯誤就停,不再拿去試後面的主機" {
+@test "sssd-reconnect:sudo 密碼錯誤就停,不再連後面的主機" {
     host h1 Online; host h2 Online
     printf '%s' 'other' > "$T/pw"
     run reconnect h1 h2
@@ -410,4 +410,30 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     hcalls h1 | grep -qx 'h1 sss_cache -E'
     hcalls h1 | grep -qx 'h1 systemctl restart sssd'
+}
+
+@test "sssd-reconnect:說明與文件用中性的 sudo 密碼描述" {
+    run bash /repo/ldap/sssd-reconnect.sh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"共用"* ]]
+    sec="$(sed -n '/^# sssd-reconnect/,/^# /p' /repo/ldap/README.md | grep 'sudo 密碼')"
+    [ -n "$sec" ]
+    [[ "$sec" != *"共用"* ]]
+    [[ "$sec" != *"問一次"* ]]
+    [[ "$output" != *"拿去試其他主機"* ]]
+    [[ "$output" != *"問一次"* ]]
+}
+
+@test "sssd-reconnect:終端機提示寫出登入帳號" {
+    host h1 Online
+    run script -qec "bash /repo/ldap/sssd-reconnect.sh --user alice --login lab-admin --wait 3 h1" /dev/null <<< "$PW"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"lab-admin 的 sudo 密碼"* ]]
+    [[ "$output" != *"共用"* ]]
+    run script -qec "bash /repo/ldap/sssd-reconnect.sh --user alice --wait 3 h1" /dev/null <<< "$PW"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"登入帳號的 sudo 密碼"* ]]
+    [[ "$output" != *"共用"* ]]
 }

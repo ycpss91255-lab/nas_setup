@@ -14,8 +14,15 @@ kit_remote() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*: ]]; }
 
 kit_name_ok() {
     case "$1" in
-        ""|-*|.*|*/*|*[[:space:]]*|*"*"*|*"?"*|*:*|*"\\"*|*"["*|*"]"*) return 1 ;;
+        ""|-*|.*|*/*|*[[:space:]]*|*"*"*|*"?"*|*:*|*"\\"*|*"["*|*"]"*|*"#"*|*"%"*|*"("*|*")"*) return 1 ;;
     esac
+}
+
+kit_path_ok() {
+    local part parts
+    case "$1" in ""|/*|*/|*//*|*[[:space:]]*) return 1 ;; esac
+    IFS=/ read -r -a parts <<<"$1"
+    for part in "${parts[@]}"; do kit_name_ok "$part" || return 1; done
 }
 
 kit_conf_load() {

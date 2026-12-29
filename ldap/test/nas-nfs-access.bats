@@ -22,6 +22,27 @@ nfs_xml() {
     printf '<?xml version="1.0" encoding="UTF-8" ?>\n<QDocRoot version="1.0">\n%s\n<Result><![CDATA[0]]></Result></QDocRoot>\n' "$out" > "$T/nas/$share.xml"
 }
 
+fake_ssh() {
+    cat > "$T/bin/ssh" <<STUB
+#!/bin/bash
+N="$T/nas"
+printf 'ssh' >> "$T/log/calls"; printf ' %q' "\$@" >> "$T/log/calls"; echo >> "$T/log/calls"
+[ "\$1" != -G ] || exit 255
+[ ! -e "\$N/ssh-down" ] || exit 255
+cmd="\${@: -1}"
+[[ "\$cmd" == *"' rootacl "* ]] || exit 9
+read -ra w <<< "\${cmd##*\' rootacl }"
+cat > "\$N/rootacl-stdin"
+mode="\${w[0]}"
+for a in "\${w[@]:2}"; do
+    s="\${a%%=*}"
+    if [ "\$mode" = set ] && [ ! -e "\$N/ignore-acl-set" ]; then printf '%s' "\${a#*=}" > "\$N/\$s.acl"; fi
+    printf '%s=%s\\n' "\$s" "\$(cat "\$N/\$s.acl")"
+done
+STUB
+    chmod +x "$T/bin/ssh"
+}
+
 setup() {
     common_setup
     mkdir -p "$T/nas" "$T/bk"
@@ -56,6 +77,7 @@ case "\$url" in
         s="\${P[sharename]}"
         { for k in "\${!P[@]}"; do printf '%s=%s\n' "\$k" "\${P[\$k]}"; done; } | sort > "\$N/\$s.set"
         echo "\$s" >> "\$N/sets"
+        printf 'UVRT:UVRTRA==' > "\$N/\$s.acl"
         if [ ! -e "\$N/ignore-set" ]; then
             f="\$N/\$s.xml"; x="\$(cat "\$f")"
             for k in allowIp permission squash_option auth_sys krb5 krb5i krb5p; do
@@ -75,7 +97,8 @@ case "\$url" in
 esac
 STUB
     chmod +x "$T/bin/curl"
-    stub ssh 'exit 255'
+    for s in homes lab-share public-share; do printf 'T1JJRy0lcw==:REVG' > "$T/nas/$s.acl"; done
+    fake_ssh
     stub getent 'case "$2" in 192.0.2.21) echo "192.0.2.21      node-21.lab.example" ;; *) exit 2 ;; esac'
 }
 teardown() { common_teardown; }
@@ -218,7 +241,7 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
 
 @test "nas-nfs-access:沒有 --otp 時在終端機問兩步驟驗證碼" {
     printf '246810' > "$T/nas/need2sv"
-    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "246810"
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null < <(printf '\n246810\n')
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"請輸入兩步驟驗證碼:"* ]]
@@ -244,8 +267,107 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     run script -qec "bash $S list --nas 192.0.2.10 --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "opsnas"
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"NAS 管理員帳號:"* ]]
+    [[ "$output" == *"NAS 帳號: "* ]]
     grep -q '^user=opsnas&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:有終端機時問帳號,--user 是預設值,直接 Enter 就用它" {
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null <<< ""
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NAS 帳號 [admin]: "* ]]
+    grep -q '^user=admin&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:有預設帳號時輸入別的帳號會改用輸入的" {
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "opsnas"
+    [ "$status" -eq 0 ]
+    grep -q '^user=opsnas&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:沒有密碼檔時在終端機問密碼,不顯示密碼" {
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --backup-dir $T/bk" /dev/null < <(printf '\ntty-s3cret\n')
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NAS admin 的密碼: "* ]]
+    grep -qF "pwd=$(enc tty-s3cret)&" "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:沒有密碼檔也沒有終端機時停止,不連線" {
+    run bash "$S" list --nas 192.0.2.10 --user admin --backup-dir "$T/bk" < /dev/null
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
+}
+
+@test "nas-nfs-access:--config 讀 NAS_SSH 與 NAS_USER" {
+    stub ssh 'case "$*" in "-G nas-alias") echo "hostname 192.0.2.10" ;; *) exit 255 ;; esac'
+    printf 'NAS_SSH=nas-alias\nNAS_USER=cfgadmin\nOTHER=x\n' > "$T/site.conf"
+    run bash "$S" list --config "$T/site.conf" --password-file "$T/pw" --backup-dir "$T/bk" < /dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^user=cfgadmin&' "$T/nas/login-body"
+    grep -q 'https://192.0.2.10/cgi-bin/authLogin.cgi' "$T/log/calls"
+}
+
+@test "nas-nfs-access:--user 優先於設定檔的 NAS_USER" {
+    printf 'NAS_USER=cfgadmin\n' > "$T/site.conf"
+    run bash "$S" list --config "$T/site.conf" --nas 192.0.2.10 --user admin --password-file "$T/pw" --backup-dir "$T/bk" < /dev/null
+    [ "$status" -eq 0 ]
+    grep -q '^user=admin&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:一次加多個 --ip,只登入一次" {
+    run_s add --ip 192.0.2.25 --ip 192.0.2.26
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c authLogin.cgi "$T/log/calls")" -eq 1 ]
+    [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
+    for s in homes lab-share public-share; do
+        [ "$(field "$s" allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.25,192.0.2.26" ]
+        [ "$(field "$s" permission)" = "rw,rw,rw,rw" ]
+        [ "$(field "$s" squash_option)" = "root_squash,root_squash,root_squash,root_squash" ]
+        [ "$(field "$s" auth_sys)" = "1,1,1,1" ]
+    done
+}
+
+@test "nas-nfs-access:--ip 可以用逗號分隔,重複的只加一次" {
+    run_s add --ip 192.0.2.25,192.0.2.26 --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.25,192.0.2.26" ]
+}
+
+@test "nas-nfs-access:多個 --ip 裡已經在名單的不重複加" {
+    run_s add --ip 192.0.2.22 --ip 192.0.2.26
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.26" ]
+}
+
+@test "nas-nfs-access:多個 --ip 都已經在名單就不改" {
+    run_s add --ip 192.0.2.21 --ip 192.0.2.22
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:一次 remove 多個 --ip,其他主機的選項不變" {
+    nfs_xml homes TRUE 192.0.2.21,192.0.2.25,192.0.2.22,192.0.2.26 rw,rw,ro,rw
+    run_s remove --ip 192.0.2.25 --ip 192.0.2.26 --share homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,192.0.2.22" ]
+    [ "$(field homes permission)" = "rw,ro" ]
+}
+
+@test "nas-nfs-access:一次 remove 多個 --ip 會讓名單變空時停止" {
+    run_s remove --ip 192.0.2.21 --ip 192.0.2.22
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:多個 --ip 有一個格式不對就停止,不連線" {
+    run_s add --ip 192.0.2.25 --ip 192.0.2.300
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
 }
 
 @test "nas-nfs-access:密碼的 base64 含 + / = 時做 URL 編碼" {
@@ -399,8 +521,8 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
 }
 
 @test "nas-nfs-access:兩步驟驗證碼輸入時會顯示,密碼不顯示" {
-    no grep -qE 'read -r?s[a-z]* code' "$S"
-    grep -qE 'read -rsp? .*pw' "$S"
+    grep -qE "tty_read \"NAS \\\$\{USER_NAME\} 的密碼: \" 1" "$S"
+    grep -qE "tty_read '請輸入兩步驟驗證碼: ' 0" "$S"
 }
 
 @test "nas-nfs-access:shellcheck 沒有警告" {
@@ -412,4 +534,73 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
 @test "nas-nfs-access:腳本沒有註解行" {
     run grep -nE '^\s*#([^!]|$)' "$S"
     [ "$status" -ne 0 ]
+}
+
+@test "nas-nfs-access:存檔後三個資料夾根目錄的 ACL 改回存檔前的樣子" {
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for s in homes lab-share public-share; do [ "$(cat "$T/nas/$s.acl")" = 'T1JJRy0lcw==:REVG' ]; done
+    grep -q '^ssh -T 192.0.2.10 ' "$T/log/calls"
+    grep -q 'setxattr' "$T/nas/rootacl-stdin"
+}
+
+@test "nas-nfs-access:remove 後根目錄的 ACL 也改回存檔前的樣子" {
+    run_s remove --ip 192.0.2.22
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for s in homes lab-share public-share; do [ "$(cat "$T/nas/$s.acl")" = 'T1JJRy0lcw==:REVG' ]; done
+}
+
+@test "nas-nfs-access:存檔前的根目錄 ACL 存在備份資料夾(600)" {
+    run_s add --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    for s in homes lab-share public-share; do
+        f="$(ls "$T"/bk/*"-$s".root-acl)"
+        [ "$(cat "$f")" = "$s=T1JJRy0lcw==:REVG" ]
+        [ "$(stat -c %a "$f")" = 600 ]
+    done
+}
+
+@test "nas-nfs-access:讀不到根目錄 ACL(ssh 連不上)時全部都不改" {
+    touch "$T/nas/ssh-down"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+    [[ "$output" == *"根目錄"* ]]
+}
+
+@test "nas-nfs-access:改回後讀回來不一樣就停止" {
+    touch "$T/nas/ignore-acl-set"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/nas/sets")" = homes ]
+    [[ "$output" == *"根目錄"* ]]
+}
+
+@test "nas-nfs-access:--dry-run 和 list 不碰根目錄 ACL" {
+    run_s add --ip 192.0.2.25 --dry-run
+    [ "$status" -eq 0 ]
+    run_s list
+    [ "$status" -eq 0 ]
+    no grep -q 'rootacl' "$T/log/calls"
+}
+
+@test "nas-nfs-access:--ssh 與設定檔的 NAS_SSH 指定改根目錄 ACL 用的 ssh 名稱" {
+    run_s add --ip 192.0.2.25 --ssh nas-admin
+    [ "$status" -eq 0 ]
+    grep -q '^ssh -T nas-admin .*rootacl get' "$T/log/calls"
+    rm -f "$T/log/calls" "$T/nas/sets"
+    printf 'NAS_SSH=nas-cfg\n' > "$T/site.conf"
+    run_s add --ip 192.0.2.26 --config "$T/site.conf"
+    [ "$status" -eq 0 ]
+    grep -q '^ssh -T nas-cfg .*rootacl set' "$T/log/calls"
+}
+
+@test "nas-nfs-access:已經在名單裡、不用改時不碰根目錄 ACL" {
+    run_s add --ip 192.0.2.22
+    [ "$status" -eq 0 ]
+    no grep -q 'rootacl' "$T/log/calls"
 }

@@ -175,3 +175,12 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ ! -e "$WIFI_LOG_STATE/d-old" ]
     [ -e "$WIFI_LOG_STATE/a-recent" ]
 }
+
+@test "不在白名單:擋下時送 notice,只記錄時也送 notice,都不算失敗次數、不送 err" {
+    for i in 1 2 3 4 5 6 7; do log macdeny anonymous wifi_ap 02-00-00-00-00-0E; done
+    log macreport anonymous wifi_ap 02-00-00-00-00-0F
+    [ "$(sent | sed -n 1p)" = "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.notice -- Login rejected, device not in Wi-Fi allowlist: [anonymous] (client wifi_ap cli 02-00-00-00-00-0E)" ]
+    [ "$(sent | sed -n 8p)" = "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.notice -- Device not in Wi-Fi allowlist (report only, allowed): [anonymous] (client wifi_ap cli 02-00-00-00-00-0F)" ]
+    [ "$(alerts)" = 0 ]
+    [ ! -e "$T/state/lock" ]
+}

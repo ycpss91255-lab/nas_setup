@@ -31,17 +31,27 @@
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
   - [目標機器上做了什麼](#目標機器上做了什麼)
   - [移除](#移除-1)
+- [install-home-perms](#install-home-perms)
 - [fix-local-uid](#fix-local-uid)
   - [併入 LDAP(`--merge-to-ldap`)](#併入-ldap--merge-to-ldap)
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
 - [ldap-user](#ldap-user)
-- [fix-homes](#fix-homes)
 - [nas-nfs-access](#nas-nfs-access)
+  - [根目錄 ACL](#根目錄-acl)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
   - [已知限制](#已知限制-1)
   - [移除](#移除-2)
+- [install-rootless-docker](#install-rootless-docker)
+  - [設計](#設計)
+  - [套件來源](#套件來源)
+  - [subuid/subgid 怎麼配](#subuidsubgid-怎麼配)
+  - [daemon 什麼時候啟動、linger](#daemon-什麼時候啟動linger)
+  - [限制](#限制)
+  - [切換步驟](#切換步驟)
+  - [移除](#移除-3)
+  - [測試](#測試)
 - [sssd-reconnect](#sssd-reconnect)
 
 ## 用法:在你自己的電腦上執行,不帶參數
@@ -174,7 +184,7 @@ NAS 上刪掉使用者後,目標機器上還會留著他的家目錄等東西:
 bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 ```
 
-會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取;其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入),那台會列為失敗，連線恢復後再跑一次。
+會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取、公鑰離線期限用的登入時間;其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入),那台會列為失敗，連線恢復後再跑一次。
 
 **他用 docker 建的容器不會清，也不會列出來**:docker 不記錄容器是誰建的，腳本無法可靠判斷。容器由 root 的 dockerd 執行，`restart: always` 的在刪帳號、重開機後照樣會跑,`unless-stopped` 的只要沒被手動停掉也一樣。清除**之前**先在每台節點看有沒有掛載他家目錄的容器(這只找得到有掛載的，其他的要問本人或看映像檔、名稱):
 
@@ -206,7 +216,7 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
 | SMB | NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)不能用 SMB 登入 NAS(2026-12-29 實測)。NAS 網頁、節點 SSH、NFS 掛載的資料夾不受影響 |
-| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線密碼登入就加 `--no-cache-credentials`(SSH 公鑰不受影響) |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線登入就加 `--no-cache-credentials`,連不到 NAS 時密碼和 SSH 公鑰都登不進去 |
 
 ### 離線登入期限
 
@@ -215,8 +225,19 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 - 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
 - 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
 - 超過期限，密碼登不進去，NAS 恢復連線後才行。NAS 停機或節點離線超過 30 天時，用節點的本機管理帳號登入。
-- 期限只管密碼。放在 `~/.ssh/authorized_keys` 的 SSH 公鑰不受限，已刪除的帳號也一樣，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
-- 既有節點要重跑 `install-sssd-ldap.sh` 才會生效;之前登入過的人，照原本的上次登入時間算。
+- SSH 公鑰(`~/.ssh/authorized_keys`)用同一個期限:sshd 登入時連不到 NAS,從這個人上次在這台、連得到 NAS 時登入成功起算(密碼或公鑰都算，取比較新的那次),超過 `offline_credentials_expiration` 天就拒絕。密碼的時間讀 sssd 快取的 `lastOnlineAuth`;公鑰登入 sssd 不會記，由檢查程式在連得到 NAS、在 LDAP 查得到這個人時記在 `/var/lib/ldap-offline-key/<使用者>`(root 擁有，目錄 700、檔案 600;不是這樣的目錄或檔案不讀也不寫)。只有能登入這台的人才記：檢查程式照 sssd.conf 的 `access_provider = simple` 與 `simple_allow_*`、`simple_deny_*` 比對這個人和他的群組，不在可登入群組、在拒絕清單或查不到帳號的人不記(登入本來就會被 `pam_sss` 拒絕);`access_provider` 是 `simple`、`permit` 以外的種類時一律不記。規則和 sssd 一樣：拒絕清單優先於允許清單;群組只算 sssd 從 NAS 查到的群組(`getent -s sss`),這台本機 `/etc/group` 裡的同名群組不算;`case_sensitive` 是 `false` 或 `preserving` 時名稱不分大小寫，時間檔名用 NAS 上的帳號名稱(不是登入時打的大小寫),斷線時也用 sssd 快取查到的帳號名稱讀時間;清單裡寫成 `名稱@網域` 時，網域是 sssd.conf `domains` 的第一個才算。判斷不出來時一律不記(登入照樣由 `pam_sss` 決定):讀不到這些設定、檢查程式執行期間(含查詢 NAS 時)設定檔被換掉、sssd.conf 裡找不到這個網域的段落、拒絕清單裡有別的網域、有設 `simple_deny_groups` 但這個人的群組查不完整(有群組查不到名稱，或 sssd 沒回任何群組)。天數讀 sssd.conf 與 `/etc/sssd/conf.d/*.conf`(後者優先;和 sssd 一樣只讀 root 擁有、擁有者可讀、group 和其他人沒有權限的檔;片段有語法錯誤時 sssd 只用 sssd.conf,檢查程式不會跟著改);改了設定要重啟 sssd,兩邊才會一致。
+  - 規則和 sssd 的密碼一樣：期限是 0 或沒設定時不過期，但仍要有線上登入紀錄;`cache_credentials` 不是 `true` 時，連不到 NAS 就拒絕;天數格式看不懂(含前導零，sssd 會當成八進位)、讀不到設定或快取時拒絕。
+  - 只用公鑰的人不用另外打密碼：連得到 NAS 時用公鑰登入就會重新起算。從沒在這台連得到 NAS 時登入過(密碼、公鑰都沒有)的人，連不到 NAS 時登不進去。
+  - 公鑰重新起算只影響公鑰;sssd 的密碼期限仍只從上次線上密碼登入算，所以只用公鑰的人斷線時改用密碼會被拒。
+  - 公鑰離線登入不會延長期限(只在連得到 NAS 時記)。
+  - 連得到 NAS 時公鑰不受期限限制。「連得到」是用 sssd.conf 的查詢帳號與 TLS 設定真的在 LDAP 查得到這個人;NAS 上已經沒有這個帳號就拒絕。連不上、逾時、查詢帳號密碼不對算連不到;LDAP 回報其他錯誤，或 sssd.conf 的查詢帳號、密碼、搜尋基底、`ldap_uri` 不完整時拒絕。NAS 開著但查詢帳號密碼不對也算連不到。NAS 剛恢復、sssd 還沒重新連上的那段時間(最長約 1 小時),公鑰已經算連得到，密碼還在用離線規則。
+  - 只管 sshd(PAM 服務名稱是 `sshd`、`UsePAM yes`),SSH 的密碼登入也會經過同一個檢查，結果和 sssd 的密碼規則相同(LDAP 回報連線以外的錯誤時，密碼登入也會被拒);本機帳號、其他服務在 PAM 那層就跳過，檢查程式壞掉也不影響它們。cron 不受影響;sudo 要輸入密碼時，照密碼的期限。
+  - 查詢帳號的密碼不是明文(`ldap_default_authtok_type = obfuscated_password`)、沒設，或搜尋基底用了 `?` 語法時，LDAP 帳號的 SSH 登入全部拒絕。安裝腳本寫的設定不受影響。
+  - 天數超過 24855 時拒絕(sssd 計算會溢位)。
+  - 只看 sssd.conf 的第一個網域;登入名稱只接受英數字與 `._-`(第一個字不能是 `.`、`-`),不支援 `帳號@網域` 的寫法;`case_sensitive = preserving` 時，登入名稱大小寫要和 LDAP 一樣。
+  - 期限內已刪除的帳號仍可用公鑰登入，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
+  - 檢查程式是 `/usr/local/sbin/ldap-offline-key-check`,由 PAM(`/usr/share/pam-configs/ldap-offline-key`)呼叫;拒絕時寫進 auth log(`ldap-offline-key-check`)。`remove-sssd-ldap.sh` 會先停用 PAM 設定再刪掉它與 `/var/lib/ldap-offline-key`;`cleanup-ldap-user.sh` 會刪掉那個人的時間檔。
+- 既有節點要重跑 `install-sssd-ldap.sh` 才會生效(公鑰的檢查也是);之前登入過的人，照原本的上次登入時間算。
 
 ---
 
@@ -228,7 +249,7 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 
 ## 產生 CA 與 NAS 憑證
 
-在你的電腦執行(openssl 在 docker 裡跑):
+在你的電腦執行(openssl 在 docker 裡跑;rootless docker 也可以，產生的檔案都屬於執行者):
 
 ```sh
 bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名稱> --ip <NAS 的 IP>,127.0.0.1
@@ -382,7 +403,8 @@ sudo bash install-nas-folders.sh install --nas <NAS_IP> --personal homes:nas-hom
 - NAS 上沒有 `homes/<使用者>` 就試著用**該使用者的身分**建立(建立後設 700;root 在 NAS 端被 squash,不能代建)。NAS 的 `homes` 不讓一般使用者在最上層建立,所以實際上要先跑 [init-nas-home](#init-nas-home)
 - 建立連結 `~/nas-home -> /mnt/nas/homes/<使用者>`;已有同名檔案或資料夾就不動
 - 資料夾擁有者不是本人時不建連結(記錄在 `journalctl -t nas-folders`)
-- 已經建好連結的人登入時不碰 NAS;NAS 連不上時跳過(2 秒),下次登入再建,不會擋住登入
+- 已經建好連結的人登入時不碰 NAS;NAS 連不上時跳過(2 秒),下次登入再建
+- NAS 接受連線但 NFS 沒有反應時,還沒建好連結的人登入最多會多等 20 秒,之後照常登入
 
 **用 NAS 的 `homes`(網頁上的 home 就等於 `~/nas-home`)**:`--personal homes:nas-home`。NAS 只在帳號第一次登入 NAS 時建立 `homes/<使用者>`(節點沒有權限代建),所以建好新帳號後要跑一次 [init-nas-home](#init-nas-home)(不用該帳號的密碼),節點的 `~/nas-home` 才會出現;在那之前登入節點,`journalctl -t nas-folders` 會有提示。
 
@@ -429,6 +451,26 @@ sudo bash remove-nas-folders.sh here
 
 ---
 
+# install-home-perms
+
+節點本機 `/home` 底下 LDAP 帳號的家目錄：擁有者是本人、群組是管理員群組、權限 `0750`。管理員群組的人進得去、列得出內容，其他使用者(包括同一個主要群組的人)進不去。只改家目錄那一層，裡面的檔案權限不動。不用 `0770`(讓管理員也能寫):家目錄群組可寫時，sshd(預設 `StrictModes yes`)會拒絕 `~/.ssh/authorized_keys`,SSH 公鑰登入會失敗。管理員要調整時用 sudo。NAS 上的家目錄(`~/nas-home`)不受影響。
+
+```sh
+sudo bash install-home-perms.sh install --admin-group <管理員群組>   # 新建的與現有的家目錄
+sudo bash install-home-perms.sh apply                               # 只改現有的(有改不成功的結束碼 1)
+sudo bash install-home-perms.sh remove                              # 拿掉 PAM 設定(改過的家目錄不還原)
+```
+
+`onboard.sh` 的 `homes` 步驟會用類別的第一個 `SUDO` 群組執行 `install`;類別 `SUDO=none` 時不做。已經上線的機器跑一次 `install` 就好。`remove-sssd-ldap.sh` 移除 LDAP 時會一起拿掉這裡的 PAM 設定。
+
+目標機器上做了什麼:
+
+- `/etc/nas-home-perms.conf`:管理員群組名稱。
+- `/usr/local/sbin/nas-home-perms`:登入時(PAM `open_session`)執行;`--all` 處理 `/home` 底下全部(`apply` 用這個)。
+- `/usr/share/pam-configs/nas-home-perms`(優先順序 1,排在系統的 mkhomedir 前面):`pam_mkhomedir.so umask=0077` 建家目錄(`0700`),接著 `pam_exec` 執行上面的程式：有 ACL 時先整個拿掉(含 default),再 `0700`、把群組改成管理員群組、最後 `0750`(最後一步失敗時嘗試把群組改回，停在 `0700`)。從 `/etc/skel` 複製進新家目錄的檔案(`.bashrc` 等)也套用 `umask=0077`,是 `0600`,管理員列得出但讀不到。
+
+只處理這樣的家目錄：帳號不在 `/etc/passwd`、`getent` 查得到;家目錄是 `/home/<一層>`、是資料夾不是連結、擁有者是本人、不在 NFS 上;群組還是帳號的主要群組(主要群組就是管理員群組的帳號不動)。登入時也會檢查，所以還沒改過的現有家目錄在下次登入時也會被改。改過一次之後就不再動，所以使用者之後自己 `chmod` 或換群組會保留(自己 `chmod 700 ~` 的話管理員也進不去)。管理員群組查不到(例如 NAS 斷線又沒有快取)時不改，下次登入再試，登入照常。
+
 # fix-local-uid
 
 NFS(sec=sys)只看編號。NAS 本機帳號用 uid 1000 起,群組 100 是 everyone;Ubuntu 第一個帳號也是 uid 1000,而且會加入群組 100(users)。不改的話,節點的本機帳號經 NFS 會被 NAS 當成 NAS 上的本機帳號(例如管理員)。這支把撞號的本機帳號改號,`install-nas-folders.sh` 遇到撞號會停下來並提示用它。
@@ -441,7 +483,9 @@ bash fix-local-uid.sh check                            # 唯讀,只列出撞號�
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
 - 每個帳號:強制登出、`usermod -u`(家目錄一起改)、本地可寫磁碟上屬於舊編號的檔案改擁有者、linger 保留;改不了的檔案只警告
-- 略過清單:掃描本地磁碟時不進入 `CFG_SKIP_DIRS` 列的目錄(預設 `/var/lib/docker`、`/var/lib/containerd`,腳本最上面的預設值區塊,逗號分隔),掛在這些目錄底下的掛載點也略過。那裡是容器映像層與 volume,檔案屬於容器裡的使用者,不跟著主機帳號改號;併入 LDAP 時一樣略過
+- 不動容器的檔案:掃描本地磁碟時不進入 `CFG_SKIP_DIRS` 列的目錄(預設 `/var/lib/docker`、`/var/lib/containerd`、`/var/lib/rancher`(K3s 與它的 local-path volume)、`/var/lib/kubelet`;在腳本最上面的預設值區塊,逗號分隔),以及從設定讀到的 docker `data-root`、k3s `data-dir`,掛在這些目錄底下的掛載點也略過。那裡是映像層與 volume,檔案屬於容器裡的使用者,不跟著主機帳號改號;併入 LDAP 時一樣略過
+  - 其他位置的容器資料(bind mount 的來源、local-path 改到別的路徑)偵測不到,要自己加進 `CFG_SKIP_DIRS`;在家目錄裡的會被 `usermod -u` 一起改
+- 不動容器的程序:容器裡 uid 1000 的程序在主機上也是 uid 1000。依 cgroup 判斷,docker、K3s 等系統容器的程序不結束;使用者自己跑的 rootless 容器仍算他的程式
 - 之後新增的本機帳號也從 5000 起、不加入群組 100:`/etc/login.defs` 的 `UID_MIN`、`GID_MIN`(`useradd` 用),`/etc/adduser.conf` 的 `FIRST_UID`、`FIRST_GID`、`USERS_GID=-1`(`adduser` 用,兩個都要改)。原檔第一次修改前備份成 `<檔名>.bak-fix-local-uid`;已經設好或設得更大就不動
 - **登入用的帳號不能是要改號的帳號**(例如不能用本機管理員改它自己),請用另一個有 sudo 的帳號,例如有 sudo 的 LDAP 帳號
 
@@ -475,14 +519,14 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
      --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER>
 ```
 
-`install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,`--no-docker-access` 跳過)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
+`install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,#64 起預設是 `--remove`,拿掉 LDAP 群組的 rootful ACL(腳本最上面的 `CFG_DOCKER_ACCESS`:`remove` 預設、`1` 舊做法、`0` 不做;`--no-docker-access` 同 `0`);LDAP 帳號的 docker 改用 [install-rootless-docker](#install-rootless-docker),新節點建議用 `onboard/`)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
 2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP
 3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
-6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
+6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,預設拿掉 LDAP 群組的 rootful ACL;`CFG_DOCKER_ACCESS=1` 時才是舊做法(所有 LDAP 帳號直接用 docker,等同 root)
 
 任何一步有機器失敗或被跳過就停止，不做後面的步驟，結束碼不是 0。修好後用 `--from N` 重跑那一步(做過的機器重跑結果相同);暫時不處理的機器就從 `--host` 拿掉。單獨執行 `install-sssd-ldap.sh`、`remove-sssd-ldap.sh`、`cleanup-ldap-user.sh` 時，有機器失敗或被跳過結束碼也是 1;本來就不用處理的機器(沒裝過、他沒留下東西)不算。
 
@@ -508,7 +552,7 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設�
 - `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
-帳號之後第一次登入 NAS 時(實測過):NAS 保留這個目錄(擁有者、權限、內容不變,不會另外建),補上 `.Qsync`、`Qsync` 連結與資源回收筒,但會把 `group::` 改回 `rwx`(default 不變),所以仍要靠 [fix-homes](#fix-homes) 定期收緊。
+帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。`homes` 最上層照 QTS 的設定，網域使用者列得出所有帳號的家目錄名稱，但進不去;這裡不另外收緊。
 
 「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
 
@@ -541,47 +585,36 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 
 ---
 
-# fix-homes
-
-NAS 在使用者第一次登入時建立的 `homes/<帳號>`,ACL 的 `group::` 是 `rwx`,同一個主要群組的網域使用者可以互相讀寫家目錄。這支在 **NAS 上以 root 執行**,把第一層家目錄的 `group::` 與 `default:group::` 改成 `---`:
-
-```sh
-bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/homes] [--skip <帳號>]... [--syslog-host <NAS 區網 IP>]
-```
-
-- 只改第一層、群組是 `--gid` 的目錄,不遞迴;已經是 `---` 的不動,可以重複執行。
-- 一律跳過 `admin`,另外要跳過的本機帳號用 `--skip`(可重複);`@`、`.` 開頭、符號連結、一般檔案都跳過。
-- 只用 `setfacl` 改那兩條,`user:`、`group:0`、`mask`、`other` 都不變(不要用 `chmod`,`ls -l` 看到的 `rwx` 是 mask,不是 `group::`)。
-- 有修改或失敗才寫 syslog(tag `fix-homes`,內容含修改前的值,可據以還原);沒有修改時只在 stdout 印 `0 changed`。
-- QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host` 指定 NAS 的區網 IP,直接用 TCP 514 送。syslog 送不出去只在 stderr 警告,照樣修改。
-- 有家目錄修改失敗時結束碼 1,失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
-
-新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(預設每 15 分鐘)。部署、檢查都用 `backup/nas-root-cron.sh`(見 [backup/README.md 的部署到 NAS](../backup/README.md#部署到-nas)),它會產生這樣一行:
-
-```sh
-*/15 * * * * /bin/bash /share/nas-backup/scripts/fix-homes.sh --homes /share/homes --gid <gid> --skip <本機管理帳號> --syslog-host <NAS 區網 IP> >/dev/null 2>&1
-```
-
-腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本;`nas-root-cron.sh deploy` 會設好,`status` 會檢查。
-
----
-
 # nas-nfs-access
 
-把一台主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
+把主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單,一次可以給多個 IP,只登入一次。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
 
 ```sh
-bash nas-nfs-access.sh add    --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
-bash nas-nfs-access.sh remove --nas <NAS_IP> --ip <HOST_IP> --user <NAS 管理員>
-bash nas-nfs-access.sh list   --nas <NAS_IP> --user <NAS 管理員>
+bash nas-nfs-access.sh add    --config <站點設定檔> --ip <HOST_IP> [--ip <HOST_IP> ...]
+bash nas-nfs-access.sh remove --config <站點設定檔> --ip <HOST_IP> [--ip <HOST_IP> ...]
+bash nas-nfs-access.sh list   --config <站點設定檔>
+bash nas-nfs-access.sh add    --nas <NAS_IP> --user <NAS 管理員> --ip <HOST_IP>
+```
+
+執行時在終端機依序問(和 `network/add-host.sh` 一樣):
+
+```text
+NAS 帳號 [<預設帳號>]:
+NAS <帳號> 的密碼:
+請輸入兩步驟驗證碼: 123456
 ```
 
 | 參數 | 說明 |
 |---|---|
-| `--user <帳號>` | NAS 管理員帳號,沒有預設值;沒給就在終端機問 |
+| `--ip <IP>` | 主機 IP,可重複或用逗號 `a,b`;重複的只算一次 |
+| `--config <檔案>` | 站點設定檔(例如 `network/add-host.sh` 用的那份),讀 `NAS_SSH`(沒給 `--nas` 時,取 ssh 設定的 HostName)與 `NAS_USER`(預設帳號) |
+| `--nas <位址>` | NAS 位址或 ssh 設定名稱,優先於設定檔 |
+| `--user <帳號>` | 預設帳號,優先於設定檔的 `NAS_USER`;有終端機時仍會問,直接 Enter 就用預設值;沒有終端機時直接用它 |
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
-| `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就當場輸入 |
+| `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示) |
 | `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
+| `--ssh <名稱>` | 改回根目錄 ACL 用的 NAS ssh 名稱(要能執行 docker 的管理員帳號),預設是設定檔的 `NAS_SSH`,再來是 `--nas` |
+| `--image <映像>` | 改回根目錄 ACL 用的容器映像,預設 `python:3.13-alpine`(NAS 上要已經有,不會下載) |
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
 | `--yes` | 不再確認 |
@@ -605,17 +638,25 @@ lab-share(共 1 台):
   node-01 (192.0.2.21)
 ```
 
-- `add`:新的一筆照名單第一筆的選項(讀寫、Squash 僅根使用者、匿名 65534、`sys`);已經在名單裡就不改,可以重複執行。
-- `remove`:只拿掉那一筆,其他主機各自的選項不變;不在名單裡就不改;名單會變空時停止(空名單在 QTS 的意思不明,不冒險)。
+- `add`:新的每一筆照名單第一筆的選項(讀寫、Squash 僅根使用者、匿名 65534、`sys`);已經在名單裡的 IP 不改,可以重複執行。多個 IP 時每個資料夾只寫一次。
+- `remove`:只拿掉給的 IP,其他主機各自的選項不變;不在名單裡的不改;名單會變空時停止(空名單在 QTS 的意思不明,不冒險)。
 - 先讀出每個資料夾的設定並檢查,任何一個沒開 NFS、讀不到、各欄位筆數和 IP 數不同,全部都不改。
 - 改之前每個資料夾的設定存成 `<時間>-<NAS>-<程序編號>-<資料夾>.pre.xml`(600,不覆寫既有檔案);每改一個就讀回比對,不一致就停,後面的不改,印出已經改好的資料夾、狀態不明的那一個(可能已改了一部分),以及備份位置。改好的不會自動改回。
 - `remove` 的 IP 落在名單裡某個網段(例如 `/24`)時停止:只拿掉單一筆,主機仍可經由網段存取。
 - 讀回只比對 IP 名單和資料夾名稱,其他選項沒有逐一比對。
+
+### 根目錄 ACL
+
+QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本身(根目錄)的 ACL,蓋掉網頁上設不出來的權限。所以要改的資料夾,在存檔前先經由 `--ssh` 用一次性容器(`--rm --network none`,只掛這些資料夾)讀下根目錄的 POSIX ACL,存成 `<時間>-<NAS>-<程序編號>-<資料夾>.root-acl`(600);每個資料夾存檔後馬上寫回並讀回比對。
+
+- 讀不到(ssh 連不上、沒有 docker、映像不在 NAS 上)時,全部都不改。
+- 寫回或比對失敗時停止,後面的資料夾不改。這時 NFS 名單已經改了,根目錄要手動改回:`.root-acl` 的內容是 `<資料夾>=<access>:<default>`(base64 的 `system.posix_acl_access`、`system.posix_acl_default`),用一次性 root 容器寫回那兩個 xattr。
+- 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會連 ssh。
 - 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
 - 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
 - 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。
 - `remove` 會拿掉同一個 IP 的每一筆;名單裡的網段只認 `a.b.c.d/nn`,`*` 或遮罩寫法認不出來。
-- 帳號要是 NAS 管理員,沒有預設帳號。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
+- 帳號要是 NAS 管理員;腳本本身沒有預設帳號,預設值來自 `--user` 或設定檔的 `NAS_USER`,兩者都沒有又沒有終端機時停止。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼: 」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
 - 密碼(base64)和驗證碼只寫進 700 暫存目錄裡的 600 檔案送出,送完就刪,不出現在 curl 的命令列;結束時用 `authLogout.cgi` 登出。
 - 限制:NAS 是自簽憑證,連線有加密但不驗證憑證(curl `-k`),同網段被冒充時密碼會外洩;session 編號會出現在 curl 的命令列,同一台電腦的其他使用者看得到。只在自己用的管理電腦執行。
 - 還原:備份檔裡的 `allowIp` 等欄位就是改之前的值,用 `add`/`remove` 改回,或在網頁上照著填。
@@ -624,9 +665,11 @@ lab-share(共 1 台):
 
 # install-docker-access
 
+> **已停用(#64)。** 現在一般 LDAP 帳號改用 [rootless docker](#install-rootless-docker),rootful socket 只留給本機 `docker` 群組(管理帳號)與系統服務。這支只用 `remove` 拿掉舊的 ACL;`onboard` 的 `docker` 步驟、`install-all.sh` 第 6 步預設都改成 `remove`。
+
 讓所有 LDAP 帳號在節點上直接用 docker(不用 sudo)。先跑過 `install-sssd-ldap.sh`,機器上要已經有 docker。
 
-> **能連 docker socket 就等同 root 權限。** 設定後,所有能登入這台機器的 LDAP 帳號實質上都有這台的 root 權限。這是刻意的決定(見 issue #9)。
+> **能連 docker socket 就等同 root 權限。** 設定後,所有能登入這台機器的 LDAP 帳號實質上都有這台的 root 權限(#9 的做法)。
 
 ```sh
 bash install-docker-access.sh --host <SSH_USER>@<HOST_IP>   # 在你的電腦執行,可重複或用逗號 a,b,c
@@ -636,7 +679,7 @@ bash install-docker-access.sh check                         # 在目標機器上
 
 登入用的帳號要有 sudo(本機管理員或有 sudo 的 LDAP 帳號)。`--group <名稱>` 換成別的 LDAP 群組,預設 `Domain Users`(所有 LDAP 帳號的主要群組)。可以重複執行,結果相同,已設定的 drop-in 與 ACL 不再修改。有機器被跳過(例如沒有 docker)或失敗時結束碼是 1,`install-all.sh` 會停在第 6 步。
 
-`install-all.sh` 第 6 步會用預設群組執行這支;要換群組就單獨執行並加 `--group`。
+`install-all.sh` 第 6 步預設執行 `--remove`(`CFG_DOCKER_ACCESS=remove`);設成 1 才會用預設群組安裝。
 
 ## 做法
 
@@ -665,7 +708,145 @@ bash install-docker-access.sh --remove --host <SSH_USER>@<HOST_IP>
 sudo bash install-docker-access.sh remove
 ```
 
-刪除 drop-in、拿掉 socket 上的 ACL,同樣不重啟 docker。`acl` 套件保留。
+- 先拿掉 socket 上**所有**額外的使用者、群組 ACL(rootful socket 只應該是 `root:docker 0660`),沒有 drop-in 也會檢查,再確認拿乾淨了才刪 drop-in
+- ACL 拿不掉(`setfacl` 失敗或沒有)時停止、結束碼非零,drop-in 保留,修好後重跑 `remove`
+- `remove`(和遠端的 `--remove`)不接受 `--group`,給了就停止(拿掉的是全部額外 ACL);`install` 不接受 `--remove`
+- 讀不到 `docker.socket` 的路徑時檢查 `/run/docker.sock`;`getfacl` 失敗時停止,不刪 drop-in
+- drop-in 已刪但 systemd 還載入著(上次 `daemon-reload` 失敗)時,重跑會再 reload;reload 失敗就停
+- `daemon-reload` 之後重新讀 socket 路徑,再清一次 ACL(reload 前 `docker.socket` 被重建時,舊 drop-in 可能又加回 ACL),並確認 systemd 已不再載入 drop-in;讀不到載入的 drop-in 時當成還載入著,reload 後仍讀不到就停
+- 最後確認 socket 是 `root:docker 660`,不是就停、結束碼非零(沒有 drop-in 也沒有 ACL 時一樣檢查)
+- **只擋新的連線**:socket 的權限與 ACL 只在連線時檢查。已經連上 rootful docker 的連線(例如開著的 `docker events`、`docker attach`),以及之前用 rootful docker 建立的容器(含掛了主機目錄、`--privileged` 的)都不受影響,`check --user` 也證明不了它們已經不在。要完全撤權,另排維護時段:重啟 `docker.socket`/`docker`(斷掉既有連線,容器依 restart policy 重啟),並用管理帳號 `docker ps -a` 盤點 LDAP 帳號留下的容器
+- 同樣不重啟 docker。`acl` 套件保留
+
+---
+
+# install-rootless-docker
+
+讓一般 LDAP 帳號在節點上用**自己的** rootless docker daemon。rootful docker(`/run/docker.sock`,`root:docker 0660`)只留給本機 `docker` 群組的管理帳號與系統服務(nas-node-exporter)。決定見 #64,可行性實測見 #203,資源量測見 #65。
+
+```sh
+bash install-rootless-docker.sh remote --host <SSH_USER>@<HOST_IP>   # 從管理用電腦,可重複或用逗號
+sudo bash install-rootless-docker.sh here                           # 在目標機器上
+sudo bash install-rootless-docker.sh check [--user <LDAP 帳號>]       # 檢查
+sudo bash install-rootless-docker.sh subid --user <LDAP 帳號> [--restart]   # 現在就配 subuid/subgid
+sudo bash install-rootless-docker.sh linger --user <LDAP 帳號> [--off]
+sudo bash install-rootless-docker.sh remove
+```
+
+`onboard` 的 `rootless` 步驟就是 `here`;`verify` 會跑 `check`(有 `LDAP_CHECK_USER` 時帶 `--user`)。
+
+## 設計
+
+| 項目 | 做法 | 依據 |
+|---|---|---|
+| 誰用 rootless | uid 在 LDAP 範圍(1000000 起,上限見下)、不在本機 `docker` 群組、已配 subuid/subgid 的帳號 | #64 決定 |
+| rootful socket | 拿掉 #9 的 ACL(`install-docker-access.sh remove`),只剩 `root:docker 0660` | #64 決定 |
+| user unit | 直接部署 `/etc/systemd/user/docker.service`,**不用** `dockerd-rootless-setuptool.sh` | #203:Ubuntu `docker.io` 的 setuptool 在 `$BIN/docker version` 中止(`/usr/share/docker.io/contrib/docker: not found`),後面的 `enable` 沒執行 |
+| unit 內容 | 和 #65/#203 實測時 setuptool 產生的相同:`Type=notify`、`Delegate=yes`、`Restart=always`、`StartLimitBurst=3`;`DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns`、`PORT_DRIVER=builtin`(實測的 rootlesskit 參數);`ExecStart` 是套件裡的 `dockerd-rootless.sh`(`dpkg -L` 找) | #64、#65 實測 |
+| 誰會啟動 | unit 有 `ExecCondition=/usr/local/sbin/lab-rootless-docker eligible`,管理帳號、系統帳號就算誤啟動也會略過 | |
+| data-root | `/var/lib/rootless-docker/<uid>`(`--data-root`),上層 root `0711`、每人一層 `0700` 擁有者是本人 | 家目錄若是 NFS,不能放 overlay 儲存;放本機磁碟 |
+| cgroup 委派 | `/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf`:`Delegate=cpu cpuset io memory pids`,新的 user manager 才生效 | #64 決定 3、#203 沒有 cpuset/io |
+| `DOCKER_HOST` | `/etc/profile.d/rootless-docker.sh` 對 rootless 帳號設成 `unix:///run/user/<uid>/docker.sock`;已經有 `DOCKER_HOST` 時不動 | |
+| `docker` 指令 | `/usr/local/bin/docker` 連到 `/usr/local/sbin/lab-rootless-docker`:rootless 帳號沒設 `DOCKER_HOST`/`DOCKER_CONTEXT` 時指向自己的 socket,socket 不在就 `systemctl --user enable --now docker` 再等 socket;其他帳號(root、管理帳號)直接執行 `/usr/bin/docker` | |
+| GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86 實機 OK |
+| AppArmor | 不改。Ubuntu 26.04 的 `apparmor` 套件內建 `/etc/apparmor.d/rootlesskit`(路徑 `/usr/bin/rootlesskit`),`kernel.apparmor_restrict_unprivileged_userns=1` 時不用調整就能啟動;`check` 只回報狀態 | #64 實測 |
+
+## 套件來源
+
+- 先用 `dpkg -S "$(command -v dockerd)"` 判斷 docker 是哪個套件。#64/#65 查到節點是 Ubuntu `docker.io` 29.1.3。
+- **Ubuntu `docker.io`(優先)**:從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session acl`(已有的不再裝;`acl` 是 `check`/`verify` 讀 socket ACL 用的 `getfacl`)。`dockerd-rootless.sh` 在 `/usr/share/docker.io/contrib/`。實驗室機器經公司網路連得到 Ubuntu archive,不用準備。
+- **docker-ce**:`docker-ce-rootless-extras` 只在 download.docker.com,實驗室連不到。在管理用電腦下載**和 docker-ce 同版本**的 `docker-ce-rootless-extras_*.deb`,用 `--stage DIR` 帶過去(onboard 是 `--stage` 的 `rootless/` 子資料夾)。`here` 用 `dpkg-deb -f` 讀每個 deb 的 `Package`、`Version`、`Architecture`,只用 `Version` 等於已裝 `docker-ce`(含 epoch)、架構等於 `dpkg --print-architecture`(或 `all`)的那個,不看檔名排序;沒有就停止,不改任何檔案。相對路徑會換成絕對路徑給 `apt-get`。`uidmap slirp4netns dbus-user-session acl` 一樣從 Ubuntu archive 裝;這些都已經裝好時不跑 `apt-get update`(機器上若還留著連不到的 docker.com 來源,`update` 會失敗)。
+- 22.04 的 Ubuntu `rootlesskit` 是 0.14.6(26.04 是 2.0.2),搭配 docker 29 的 `dockerd-rootless.sh` 能不能動**未實測**,pilot 時要確認。
+
+## subuid/subgid 怎麼配
+
+- 公式:`start = 2000000000 + (uid − 1000000) × 65536`,長度 65536,subuid 和 subgid 相同,以 **uid** 當 key(例如 `1000005:2000327680:65536`)。
+- 範圍在所有 LDAP uid、gid(1000000 起)與本機常見的 `100000:65536` 之上,不會重疊;每台機器算出來都一樣,不用協調。
+- 上限:uid 最大 **1002247**(第 2248 個帳號,範圍結束在 2147324928)。範圍不碰 systemd `docs/UIDS-GIDS.md` 的 foreign UID 範圍(2147352576 起,v258)與 2^31 以上(有些程式把 uid 當有號數)。超過就拒絕,`check --user` 會列 NG。
+- **在每個帳號的 user manager 啟動前配**,不是由管理員給清單:`/etc/systemd/system/user@.service.d/rootless-docker-prepare.conf` 加 `ExecStartPre=+-/bin/bash -p /usr/local/sbin/lab-rootless-docker prepare %i`。
+  - 新的 LDAP 帳號第一次登入任何一台就能用,不用回頭在 11 台重跑腳本;ssh、桌面登入、linger 開機帶起的 user manager 都會經過 `user@.service`。
+  - 公式固定,所以「登入時才配」和「事先配」結果一樣。
+  - **不用 PAM(`pam_exec`)**:PAM 會把使用者能控制的環境(例如 gdm 的 `pam_env user_readenv=1` 讀 `~/.pam_environment`)交給以 root 執行的程式,`BASH_ENV`、`PATH`、`LD_PRELOAD` 都可能被利用(#242 審查 H3,已在容器重現)。`ExecStartPre=+` 由 systemd 以 root 執行,環境是 systemd 的,不含使用者的設定;另外用 `bash -p`(不讀 `BASH_ENV`/`ENV`),`prepare` 一開始就把 `PATH` 設成固定值。
+  - `-` 前綴:失敗也不會讓 user manager 起不來。
+  - subuid 與 subgid **一起判斷**:任一邊衝突就兩邊都不寫。同一個 uid 已經有**別的**範圍(例如之前手動測試留下的)或和別人重疊時不覆蓋,寫 syslog,`check --user` 列 NG。只有兩邊都是公式算出的那一行,才算 rootless 帳號。
+  - 鎖檔放在 root 專用的 `/run/rootless-docker/`(0700),一般使用者不能先建檔卡住(#242 審查 H4)。
+  - 讀 `/etc/subuid`、`/etc/subgid` 失敗(檔案不存在算空的)時兩邊都不寫;最後一行沒有換行時先補換行再加;寫完重新確認兩邊都有那一行。
+  - 不用 shadow 的 `/etc/subuid.lock`:`usermod --add-subuids` 只管本機 passwd 的帳號,LDAP 帳號不會經過它;萬一和 `useradd` 同時改檔把這行蓋掉,下次啟動 user manager 時會重新配。
+  - 同時建立 `/var/lib/rootless-docker/<uid>`(0700),並預設開 linger(見下節)。
+- 想事先配(例如要開 linger 的帳號)用 `subid --user`。
+- **安裝前就在跑的 user manager**(安裝時已登入或已開 linger 的帳號)不會經過 `ExecStartPre`。`here` 會列出正在跑的 `user@<uid>.service`(列不出來就停止),只處理 LDAP 範圍、不在 docker 群組、還沒有公式那一行或還沒有 data-root 的帳號:
+  - 補配 subuid/subgid、建 data-root;範圍衝突或建不起來時只警告,不碰那個 user manager。
+  - 對它 `daemon-reload`(讓它看到 docker 的 user unit),照預設開 linger。subuid 是 `newuidmap` 執行時才讀,所以不用重啟就能用 rootless docker。
+  - **不自動重啟**:有沒有程式在跑,從 unit 的狀態判斷不可靠(oneshot 在 `activating`、tmux 的 scope 是 `abandoned`、判斷完到重啟之間使用者還能開新的程式),重啟會停掉它底下所有的服務、scope、D-Bus 和容器。所以只提示:cgroup 委派(`--memory`、`--cpus` 等)要等 user manager 重新啟動才生效;開著 linger 時登出不會停掉它,要等重新開機,或管理員確認那個帳號沒有程式在跑後執行 `subid --user <帳號> --restart`。
+  - 已經配好的帳號(例如已經在用 rootless daemon 的人)不重啟,所以重跑 `here` 不會停掉別人的容器;只有 docker 的 user unit 內容有變(例如 `dockerd-rootless.sh` 換了位置)時對它 `daemon-reload`,讓它看到新的 unit。
+  - 對使用者的 user manager 執行的 `systemctl --user -M` 都有 10 秒 timeout,使用者自己卡住的 manager 不會讓 `here` 停住。
+  - 注意:`systemctl --user -M <帳號>@` 在對方的 user manager 沒在跑時會把它啟動(會經過 `prepare`、開 linger),不是唯讀的檢查。
+- `subid --user` 對單一帳號:數字 uid 會換成帳號名稱;user manager 正在跑時只 `daemon-reload` 並提示,不開 linger(要開用 `linger`)。`--restart` 才重啟,docker 群組的帳號、還沒執行過 `here` 的機器拒絕重啟。
+- `here` 每次都 `systemctl daemon-reload`(檔案沒變也做),上次 reload 失敗或中斷時重跑就能補上。`check` 對每個正在跑的 `user@<uid>.service` 確認 `DropInPaths` 有這兩個 drop-in、`NeedDaemonReload=no`,不符或列不出 user manager 時列 NG;沒有正在跑的 user manager 時只提示沒有確認。
+- `check` 的「本機 docker 群組沒有 LDAP 帳號」:docker 群組明列的成員查不到(例如 LDAP 暫時連不到)時列 NG,不當成沒有;sssd 是 `enumerate = false`,`getent passwd` 列不出所有 LDAP 帳號,所以主要群組改成確認 docker 群組的 gid 小於 `/etc/sssd/sssd.conf` 每個 domain 的 `min_id`(sssd 不接受 uid 或主要 gid 在範圍外的帳號;沒寫 `min_id` 算 1),做不到時列 NG。沒有 `sssd.conf` 時不檢查這項。`onboard/verify.sh` 的 docker 檢查用同樣的規則。
+- `check --user`:帳號還沒登入過這台(沒有 subuid 那一行、沒有 data-root、沒有 `/run/user/<uid>/bus`,也沒有衝突)時只提示,不列 NG;登入過但還沒用過 docker(沒有 `docker.sock`、`systemctl --user is-enabled docker.service` 明確回 `disabled`)時也只提示;enable 了卻沒有 socket,或查不到狀態(逾時、user manager 沒回應)時列 NG。
+- `check` 要用 root 執行(`runuser` 檢查別的帳號需要 root)。另外會確認 `/etc/pam.d` 沒有舊版留下、呼叫這支腳本的行,`getfacl` 讀得到 socket 的 ACL(讀不到列 NG,不當成沒有 ACL),有 `dbus-user-session`,`user.max_user_namespaces`、`kernel.unprivileged_userns_clone` 不是 0。
+- 舊版用 PAM 的機器重跑 `here`(或 `remove`)時,有 `/usr/share/pam-configs/rootless-docker` 就先 `pam-auth-update --remove rootless-docker`,再直接檢查 `/etc/pam.d/*` 的內容;不管 profile 在不在,只要還有呼叫 `lab-rootless-docker pam` 的行(例如 `pam-auth-update` 因本機修改沒有更新)就停止,不裝也不刪任何檔案,要手動刪掉那幾行再重跑(#242 再審 M-1)。
+- `check --user` 以該帳號身分執行 `docker info` 時,用 root 建的空 `DOCKER_CONFIG`(不執行帳號自己的 `~/.docker/cli-plugins`)、`setsid`(沒有管理者的終端機)、stdin 是 `/dev/null`、15 秒 timeout(假的 `docker.sock` 不會讓 `check`/`verify` 卡住)(#242 再審 H-1)。
+- `prepare` 配不到 subuid/subgid 時不建 data-root。
+- `check` 會唯讀確認 sssd 沒開 `ldap_id_mapping`、`max_id` 沒碰到 subuid 範圍(#242 審查);uid 超過上限的帳號 `check --user` 列 NG,`prepare` 寫 syslog,不會默默略過。
+
+## daemon 什麼時候啟動、linger
+
+- 不全域 enable,第一次執行 `docker` 時才 `systemctl --user --no-block enable --now docker`,再等 socket 最多 20 秒(unit 是 `TimeoutSec=0`,不加 `--no-block` 會一直等)。沒用過 docker 的人沒有常駐行程。用過之後,每次登入都會帶起 daemon。`docker --version`、`-v`、`--help`、`help`、不帶參數不會啟動 daemon。`sudo -u` 之類沒有 `XDG_RUNTIME_DIR` 時,包裝程式在要替 rootless 帳號啟動 daemon 時補上 `/run/user/<uid>`;root 與管理帳號不補。
+- Ubuntu 的 rootlesskit(2.0.2、0.14.6)早於 2.1.0,不支援 socket activation(#65),所以不用 `.socket`。
+- **linger 預設開**(#64 決定 2,owner 2026-12-23 確認:使用者多半跑長時間的工作):
+  - rootless 帳號的 user manager 啟動前,`prepare` 在背景執行 `loginctl enable-linger`,不等它完成,所以不會擋登入。已經開的不再呼叫,docker 群組、本機帳號不開。自動開的帳號記在 `/etc/rootless-docker/auto-linger`,`remove` 時關掉。
+  - 登出後 daemon 和容器繼續跑;開機時,用過 docker(已 enable)的人會自動啟動,沒用過的人只有 user manager。
+  - 成本:#65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB,user manager 等約 24 MiB),每個容器另加約 9 MiB。30Gi 的 NUC 上 20 人約 9.7%。
+  - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。`--user` 給數字 uid 時,先換成帳號名稱再記錄;清單照字面比對整行。
+  - `remove` 關掉自動開的 linger(`auto-linger`),管理員用 `linger --user` 手動開或關過的帳號會從 `auto-linger` 拿掉,`remove` 不動它。名單用 `/run/rootless-docker/linger.lock` 鎖住,登入時的 `prepare` 和管理指令不會互相蓋掉:`prepare` 拿到鎖後重新確認 `no-linger`,背景的 `enable-linger` 也在鎖裡再確認一次才執行;`linger --off` 在鎖裡關 linger,關成功(或 linger 已經不在)才從 `auto-linger` 拿掉,失敗就停止並保留,`remove` 之後還會再試。更新名單失敗就停止,不清空清單。
+  - 推論、需在 pilot 確認:sssd 還沒起來時,開機帶起 LDAP 帳號的 user manager 是否正常(#65 未測)。
+- 沒開 linger:最後一個 session 結束時 user manager 停止,`/run/user/<uid>` 刪除,容器跟著停(#65 實測)。
+
+## 限制
+
+| 項目 | 說明 |
+|---|---|
+| 1024 以下的 port | 開不了(#203 實測 80 不行、8080 可以) |
+| `--network host` | 進的是 RootlessKit 的 network namespace,看不到主機網卡(#64 實測:容器裡只看得到 RootlessKit 的 `tap0`,位址是 slirp4netns 內建的私有網段);docker 29.5 以前都是這樣 |
+| ROS 2 跨機器 | multicast discovery 不通;CycloneDDS `Peers` + `ExternalNetworkAddress` + 固定 `ParticipantIndex` + publish UDP port 才通(#64 實測) |
+| GPU | 用 `--device nvidia.com/gpu=all`;docker 29.2 以前的機器 `--gpus all` 不走 CDI,rootless 會失敗 |
+| 儲存 | 每人一份 image 與 overlay 儲存在 `/var/lib/rootless-docker/<uid>`,不和 rootful 或其他人共用(#65:`ros:jazzy` 每人約 1.24 GiB)。磁碟用量算在 `/var`,不在家目錄,用 `sudo du -sh /var/lib/rootless-docker/*` 看 |
+| `daemon.json` | 不要在 `~/.config/docker/daemon.json` 設 `data-root`:和 unit 的 `--data-root` 衝突,dockerd 會起不來 |
+| 自己跑過 setuptool | `~/.config/systemd/user/docker.service` 會蓋過系統的 unit(data-root 回到 `~/.local/share/docker`);刪掉那個檔案再 `systemctl --user daemon-reload` |
+| `DOCKER_HOST` | 只有 login shell 會讀 `/etc/profile.d`(已設 `DOCKER_HOST` 或 `DOCKER_CONTEXT` 時不動);fish、非 login shell、IDE 直接連 socket 的工具要自己設 `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`。`docker` 指令本身不受影響(包裝程式會設) |
+| 限制資源 | `--memory`、`--cpus` 要 cgroup 委派;委派設定在使用者下次啟動 user manager(全部登出再登入)後生效 |
+| 連續重啟 | 60 秒內 restart 超過 3 次會 `start-limit-hit`,先 `systemctl --user reset-failed docker`(#65) |
+| 未實測 | Jetson 的 GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
+
+## 切換步驟
+
+1. 先在一台 NUC pilot(獨立審查之後):`here`,用一個測試 LDAP 帳號登入 → `docker run --rm busybox true`、`docker compose`、`--memory`,`check --user` 全部 OK。
+2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。`monitor/client` 的 node-exporter 腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`(rootful),不會被包裝程式導到執行帳號的 rootless daemon(#242 審查 B-H4)。
+3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 用 `--device nvidia.com/gpu=all`、舊容器在 rootful 上(由管理員協助搬)。另外說明轉換空窗:第 5 步拿掉 ACL 後,已登入的人由 `here` 補 subuid,可以直接用 rootless docker;`--memory`、`--cpus` 要等他們的 user manager 重新啟動(重新開機,或管理員確認後 `subid --user <帳號> --restart`)。
+4. 每台執行 `here`(或 `onboard --from rootless --until docker`,onboard 先裝 rootless 再拿掉 ACL)。
+5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,LDAP 帳號不能再建立新的 rootful 連線,不用重新登入;**已經連上的連線與在 rootful 上的容器不受影響**,容器由管理帳號管理。要完全撤權,另排時段重啟 docker 並盤點容器(見 [install-docker-access 的移除](#install-docker-access))。
+6. `verify`(或 `check --user`)確認 LDAP 帳號碰不到 rootful socket、自己的 daemon 有回應。
+
+## 移除
+
+`remove`:
+- 先拿掉 profile.d、user unit、`user@.service` 的兩個 drop-in、`/usr/local/bin/docker` 並 `daemon-reload`(失敗就停),之後登入或執行 `docker` 不會再配 subuid、開 linger 或帶起 daemon。只刪這支腳本裝的檔案:`here` 記在 `/etc/rootless-docker/managed.sha256` 有紀錄的檔案,認雜湊相同,或內容和這一版用目前的 `dockerd-rootless.sh` 路徑產生的完全相同(`here` 寫完新檔、還沒更新雜湊就中斷時,重跑能接著做);沒有紀錄的(這個版本之前部署的)才比對內容是否和這支腳本產生的**完全相同**。管理員改過的保留並警告。
+- 再停掉每個 LDAP 帳號還在跑的 rootless daemon(`systemctl --user -M <帳號>@ stop docker.service`,**容器會停**),每個最多等 90 秒。只停 `FragmentPath` 是 `/etc/systemd/user/docker.service` 的;帳號自己裝的 `~/.config/systemd/user/docker.service` 保留並提示。查不到來源或停不下來時,其他步驟照做,最後結束碼非零,重跑 `remove` 會再試。
+- 關掉 `auto-linger` 記錄的 linger;關不掉(而且 `/var/lib/systemd/linger/<帳號>` 還在)的帳號留在 `auto-linger`,結束碼非零,重跑會再試。
+- 全部成功才刪 `/usr/local/sbin/lab-rootless-docker`。
+- `here` 也一樣:目標位置已經有別人的檔案(含斷掉的連結、內容和這支腳本產生的不同)時停止,不覆蓋(#242 審查 M8)。`/usr/local/sbin/lab-rootless-docker` 是這支腳本本身,舊版內容不同,只確認是這個專案的腳本就更新。
+- 保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件、`no-linger` 清單。要刪某個人的資料,由那個人執行 `rootlesskit rm -rf` 或管理員確認後手動刪。
+
+## 測試
+
+```sh
+ldap/test/run.sh                                         # 全部
+ldap/test/run.sh ldap/test/install-rootless-docker.bats  # 單一檔案
+```
+
+`ldap/test/run.sh` 轉給根目錄的 `test/run.sh`(映像檔有 `python3`,部分 ldap 測試要用),在沒有網路的容器裡執行,repo 唯讀掛載。`apt-get`、`dpkg`、`systemctl`、`loginctl`、`rootlesskit` 等用假指令代替;帳號、`/etc/subuid`、socket 的 ACL、`runuser` 是真的。容器裡跑不了 rootless daemon,daemon 本身的行為以 #64、#65、#203 的實機結果為準。
 
 # sssd-reconnect
 
@@ -679,7 +860,7 @@ bash sssd-reconnect.sh --user <LDAP 帳號> --inventory hosts.txt
 
 - 主機可以用參數、`--hosts a,b`、或 `--inventory` 清單檔(一行一台,`#` 後面是註解),名稱照 `~/.ssh/config` 的寫法。
 - ssh 固定用金鑰(BatchMode,不會停下來問 ssh 密碼)、不配終端機;`--login`、`--identity`、`--ssh-opt` 可以另外指定帳號、私鑰和其他選項。
-- sudo 密碼開始前問一次,所有主機共用;只經由 ssh 的標準輸入交給 `sudo -S`,不會出現在命令列。第一台回報密碼錯誤就停止,避免帳號被鎖。沒有終端機時用 `--password-stdin`。
+- 執行前輸入登入帳號(`--login`,沒給就是 ssh 設定的帳號)的 sudo 密碼;只經由 ssh 的標準輸入交給 `sudo -S`,不會出現在命令列。第一台回報密碼錯誤就停止,避免帳號被鎖。沒有終端機時用 `--password-stdin`。
 - `--user` 給一個應該查得到的 LDAP 帳號(不能是純數字),用 `getent -s sss passwd` 只查 sssd(本機帳號不算)。
 - `--dry-run` 照樣連線、查狀態和帳號,但不清任何快取、不重啟。先跑一次看哪些主機要重連。因為不清快取,停擺期間沒人查詢過的主機可能還顯示 Online;實際執行時會先清掉 `--user` 的快取再查一次,所以判斷比較準。
 - `--all`:Online 的主機也清快取並重啟。還原 LDAP 資料庫後用,讓各主機丟掉舊的帳號資料。

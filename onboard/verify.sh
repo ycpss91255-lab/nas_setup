@@ -21,10 +21,13 @@ usage() {
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --ldap-ca            LDAP 要用 CA 驗證 NAS 憑證(ldap/install-ldap-ca.sh check)
-  --docker MODE        install = LDAP 帳號可以用 docker,remove = 不可以,skip = 不檢查
+  --docker MODE        remove(預設)= LDAP 帳號不能用 rootful docker,install = 舊做法(socket ACL),skip = 不檢查
+  --rootless yes|no    yes(預設)= 用 ../ldap/install-rootless-docker.sh check 檢查(有 --ldap-user 時也檢查該帳號),
+                       no = 這台不該有 rootless 設定
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,monitor,audit
+  --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -39,7 +42,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=install; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -61,8 +64,10 @@ parse() {
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --ldap-ca)     LDAP_CA=1; shift ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
+            --rootless)    ROOTLESS="${2:?}"; shift 2 ;;
             --wifi-group)  WIFI_GROUP="${2:?}"; shift 2 ;;
             --everyone-group) EVERYONE_GROUP="${2:-}"; shift 2 ;;
+            --password-login-ok) PASSWORD_LOGIN_OK=",${2:-},"; shift 2 ;;
             --skip)        SKIP=",${2:-},"; shift 2 ;;
             -h|--help)     usage 0 ;;
             *)             die "不認得的參數:$1(請看 --help)" ;;
@@ -71,6 +76,7 @@ parse() {
     [[ "$ADMIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "要給 --admin"
     [[ "$SUBNET" =~ ^[0-9.]+/[0-9]+$ ]] || die "要給 --subnet(CIDR)"
     case "$DOCKER" in install|remove|skip) ;; *) die "--docker 只能是 install、remove、skip" ;; esac
+    case "$ROOTLESS" in yes|no) ;; *) die "--rootless 只能是 yes、no" ;; esac
 }
 
 ok() { echo "  OK   $*"; PASS=$((PASS+1)); }
@@ -96,7 +102,7 @@ outside_ip() {
 }
 
 audit_password_ssh() {
-    local u hash shell eff found=0 addr
+    local u hash shell eff found=0 kept=0 addr
     while IFS=: read -r u _ _ _ _ _ shell; do
         case "$shell" in ""|*/nologin|*/false|*/sync) continue ;; esac
         hash="$(awk -F: -v u="$u" '$1==u{print $2}' /etc/shadow 2>/dev/null)"
@@ -107,11 +113,12 @@ audit_password_ssh() {
             grep -Eq "^denyusers( .*)? ${u}( |$)" <<< "$eff" && continue
             if [ "$u" = root ] && ! grep -qx 'permitrootlogin yes' <<< "$eff"; then continue; fi
             if grep -Eqx '(passwordauthentication|kbdinteractiveauthentication) yes' <<< "$eff"; then
+                if [[ "$PASSWORD_LOGIN_OK" == *",$u,"* ]]; then ok "本機帳號 $u 可以用密碼 SSH 登入(設定為 owner 同意保留)"; kept=1; break; fi
                 ng "本機帳號 $u 有密碼,SSH 從 $addr 也接受密碼登入"; found=1; break
             fi
         done
     done < /etc/passwd
-    [ "$found" -eq 1 ] || ok "沒有可以用密碼 SSH 登入的本機帳號"
+    [ "$found" -eq 1 ] || [ "$kept" -eq 1 ] || ok "沒有可以用密碼 SSH 登入的本機帳號"
 }
 
 SEEN=","
@@ -314,17 +321,65 @@ check_folders() {
     fi
 }
 
+docker_issues() {
+    local dg u uid min
+    dg="$(getent group docker | cut -d: -f3)"; [ -n "$dg" ] || return 0
+    while read -r u; do
+        [ -n "$u" ] || continue
+        if ! uid="$(id -u "$u" 2>/dev/null)"; then echo "本機 docker 群組的成員 ${u} 查不到(LDAP 連不到?),無法確認它不是 LDAP 帳號"; continue; fi
+        [ "$uid" -lt 1000000 ] || echo "LDAP 帳號在本機 docker 群組(等同 root):$u"
+    done < <(getent group docker | cut -d: -f4 | tr ',' '\n' | sort -u)
+    while read -r u; do
+        [ -n "$u" ] && echo "LDAP 帳號的主要群組是本機 docker 群組(等同 root):$u"
+    done < <(getent passwd | awk -F: -v g="$dg" '$4 == g && $3 >= 1000000 {print $1}')
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    min="$(awk '/^[[:space:]]*\[domain\// { d++; c = d; has[d] = 0; next }
+         /^[[:space:]]*\[/ { c = 0; next }
+         c && /^[[:space:]]*min_id[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]].*$/, "", v); val[c] = v; has[c] = 1 }
+         END { m = ""; for (i = 1; i <= d; i++) { x = has[i] ? val[i] + 0 : 1; if (m == "" || x < m) m = x } print m }' /etc/sssd/sssd.conf)"
+    if [ -n "$min" ] && [ "$dg" -ge "$min" ]; then
+        echo "docker 群組的 gid ${dg} 在 sssd 的 LDAP id 範圍內(min_id ${min}),sssd 不列舉帳號,無法確認沒有 LDAP 帳號以它為主要群組"
+    fi
+}
+
 check_docker() {
-    local sock=/var/run/docker.sock
+    local sock=/var/run/docker.sock u bad=""
     case "$DOCKER" in
         install)
             [ -f "$DOCKER_CONF" ] || { ng "沒有 LDAP 帳號的 docker 權限設定"; return; }
             if getfacl -p "$sock" 2>/dev/null | grep -q '^group:[^:]'; then ok "docker socket 有 LDAP 群組的 ACL"; else ng "docker socket 沒有 LDAP 群組的 ACL"; fi ;;
         remove)
             if [ -f "$DOCKER_CONF" ]; then ng "還有 LDAP 帳號的 docker 權限設定 $DOCKER_CONF"
-            elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -q '^group:[^:]'; then ng "docker socket 還有額外群組的 ACL"
-            else ok "LDAP 帳號不能直接用 docker"; fi ;;
+            elif [ -S "$sock" ] && ! getfacl -p "$sock" >/dev/null 2>&1; then ng "getfacl 讀不到 docker socket 的 ACL(沒有 acl 套件?),無法確認"
+            elif [ -S "$sock" ] && getfacl -p "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]'; then ng "docker socket 還有額外使用者或群組的 ACL(install-docker-access.sh remove)"
+            else ok "LDAP 帳號不能直接用 docker"; fi
+            if [ -S "$sock" ]; then
+                if [ "$(stat -Lc '%U:%G %a' "$sock")" = "root:docker 660" ]; then ok "docker socket 是 root:docker 660"
+                else ng "docker socket 是 $(stat -Lc '%U:%G %a' "$sock"),應該是 root:docker 660"; fi
+            fi
+            bad="$(docker_issues)"
+            if [ -z "$bad" ]; then ok "本機 docker 群組沒有 LDAP 帳號"
+            else while IFS= read -r u; do ng "$u"; done <<< "$bad"; fi ;;
     esac
+}
+
+check_rootless() {
+    local line args=(check) rc=0 out
+    if [ "$ROOTLESS" = no ]; then
+        if [ -e /usr/local/sbin/lab-rootless-docker ]; then ng "這台不應該有 rootless docker 的設定(/usr/local/sbin/lab-rootless-docker)"
+        else ok "這台沒有 rootless docker 的設定"; fi
+        return
+    fi
+    [ -z "$LDAP_USER" ] || args+=(--user "$LDAP_USER")
+    out="$(bash "$DIR/../ldap/install-rootless-docker.sh" "${args[@]}" 2>&1)" || rc=$?
+    while IFS= read -r line; do
+        case "$line" in
+            "  OK   "*) ok "rootless:${line#  OK   }" ;;
+            "  NG   "*) ng "rootless:${line#  NG   }" ;;
+            "  --   "*) echo "  --   rootless:${line#  --   }" ;;
+        esac
+    done <<< "$out"
+    [ "$rc" -eq 0 ] || grep -q '^  NG   ' <<< "$out" || ng "rootless:check 失敗:$(tail -n1 <<< "$out")"
 }
 
 check_syslog() {
@@ -353,6 +408,7 @@ here() {
     skipped ldap    || check_ldap
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
+    skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped monitor || check_monitor
     skipped audit   || audit

@@ -1,14 +1,9 @@
-# network:Wi-Fi 路由器的設定、備份與還原
-
-實驗室的 Wi-Fi 路由器只當無線基地台(AP)。
-
-- 路由器的設定**不寫成腳本**:廠牌之後可能更換，各家網頁流程不同，所以只寫手冊，在路由器網頁上手動操作。
-- 第一部分是不分廠牌的「路由器要設定什麼」,換機或重設後照著逐項確認。
-- 第二部分是目前這台 ASUS 在網頁上的位置，以及設定檔的備份與還原。
-- Wi-Fi 帳號登入(RADIUS)的 NAS 端在 [radius/](../radius/README.md),IP 與 DHCP 在 [dhcp/](../dhcp/README.md),Syslog 在 [syslog/](../syslog/README.md)。
+# network:主機的固定 IP 與名稱、Wi-Fi 路由器、交換器
 
 ## 目錄
 
+- [新增主機(只要 MAC 和名稱)](#新增主機只要-mac-和名稱)
+- [Wi-Fi 路由器的設定、備份與還原](#wi-fi-路由器的設定備份與還原)
 - [路由器在網路中的角色](#路由器在網路中的角色)
 - [1. 路由器要設定什麼(不分廠牌)](#1-路由器要設定什麼不分廠牌)
   - [無線網路](#無線網路)
@@ -22,6 +17,33 @@
   - [各項目在網頁上的位置](#各項目在網頁上的位置)
   - [備份與還原設定檔](#備份與還原設定檔)
   - [換新機或換廠牌](#換新機或換廠牌)
+- [Netgear Plus 交換器的管理密碼](#netgear-plus-交換器的管理密碼)
+  - [改密碼](#改密碼)
+  - [檢查能不能登入、看各埠狀態](#檢查能不能登入看各埠狀態)
+  - [忘記密碼(RESET 鈕)](#忘記密碼reset-鈕)
+- [主機清單與 ssh 設定的一致性檢查](#主機清單與-ssh-設定的一致性檢查)
+- [測試](#測試)
+
+## 新增主機(只要 MAC 和名稱)
+
+實驗室的 IP 由 NAS 統一管理(DHCP 保留 + DNS),主機本身不設固定 IP。新增一台主機只要在管理用電腦(接在實驗室網段)上執行:
+
+```bash
+bash network/add-host.sh add node-05 02:00:00:00:00:05
+```
+
+腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。DHCP 保留交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(`bash network/nas-dhcp-helper.sh install` 裝一次),不用 NAS 密碼和兩步驟驗證碼;設定檔 `DHCP_MODE=api` 才改走網頁 API 並詢問帳密。一次加多台就接著寫 `名稱 MAC`。先看會做什麼加 `--dry-run`;移除用 `bash network/add-host.sh remove node-05`。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
+
+要上線的新主機，不用單獨跑 add-host:`bash onboard/new-host.sh` 會先做 add-host，再接著 NFS 允許名單、onboard(含換到保留的 IP)和驗證(見 [onboard 手冊「新主機上線」](../onboard/RUNBOOK.md#新主機上線一個指令))。
+
+## Wi-Fi 路由器的設定、備份與還原
+
+實驗室的 Wi-Fi 路由器只當無線基地台(AP)。
+
+- 路由器的設定**不寫成腳本**:廠牌之後可能更換，各家網頁流程不同，所以只寫手冊，在路由器網頁上手動操作。
+- 第一部分是不分廠牌的「路由器要設定什麼」,換機或重設後照著逐項確認。
+- 第二部分是目前這台 ASUS 在網頁上的位置，以及設定檔的備份與還原。
+- Wi-Fi 帳號登入(RADIUS)的 NAS 端在 [radius/](../radius/README.md),IP 與 DHCP 在 [dhcp/](../dhcp/README.md),Syslog 在 [syslog/](../syslog/README.md)。
 
 ## 路由器在網路中的角色
 
@@ -48,7 +70,7 @@
 
 - [ ] 開著的網路裡**沒有任何共用密碼(Personal/PSK)的網路**,包括隱藏的、備用的、廠商內建的介面。
 - [ ] WPS 關閉。
-- [ ] MAC 白名單關閉，誰能連改由 LDAP 群組決定(原因見 [radius/ 停用 MAC 白名單](../radius/README.md#5-停用-mac-白名單))。
+- [ ] 路由器的 MAC 白名單關閉，誰能連改由 LDAP 群組與 RADIUS 決定(原因見 [radius/ MAC 白名單](../radius/README.md#5-mac-白名單))。
 - [ ] 不使用 Mesh(多台串接)。目前的 ASUS 在 AiMesh 模式下不能用帳號登入(見 [radius/ 限制](../radius/README.md#限制)),換廠牌時要另外確認。
 
 ### RADIUS
@@ -198,3 +220,109 @@
 4. 照[第一部分](#1-路由器要設定什麼不分廠牌)逐項設定和勾選。IP 沒照保留拿到時，改 `wifi-radius` 的 `CLIENT_IP` 並重建容器(見 [RADIUS](#radius))。
 5. 照[驗證](#驗證)全部做一次。
 6. 匯出新機的設定檔。換了廠牌的話，在這份 README 補上新機在網頁上的位置。
+
+## Netgear Plus 交換器的管理密碼
+
+[`netgear-plus-passwd.sh`](netgear-plus-passwd.sh) 改 Netgear Plus 交換器(GS30x 系列，例如 GS308EPP)網頁管理介面的密碼。交換器只有密碼，沒有帳號。
+
+- 已確認的型號與韌體:GS308EPP V1.0.1.4。其他型號、韌體的網頁可能不同，要先確認。
+- 需要 Linux(GNU coreutils 的 `md5sum`、`base64`、`stat`)與 `curl`。
+
+- 在自己的電腦上執行，要連得到交換器。`HOST` 是交換器的 IP 或主機名稱。
+- 只改密碼，不動其他設定(VLAN、IP、Access Control 都不碰)。改密碼不會中斷交換功能。
+- 每次執行最多登入兩次(舊密碼一次、新密碼一次),失敗不重試，避免交換器鎖住登入。
+- 實機(GS308EPP V1.0.1.4)登入成功時回的是轉到 `index.cgi` 的頁面，沒先讀 `index.cgi` 的話 `dashboard.cgi` 只會回轉址頁;腳本登入後會先讀 `index.cgi`。
+- 還是原廠密碼時，交換器處在「強制改密碼」狀態(網頁跳出 Change Admin Password),改密碼要用 `changeDefPwdCk.cgi` 頁面裡的 hash,用一般頁面的 hash 會回 HTTP 404;腳本會自動判斷。2026-12-29 實機是經網頁的這個視窗改成功的;腳本這條路徑依網頁程式碼與實機的 404 推得，只在假交換器測過。
+- 管理介面是 HTTP,不是 HTTPS;密碼送出時只做可還原的編碼，只在實驗室網段內使用。
+- 密碼不會出現在指令參數裡(`ps` 看不到)。curl 不讀 `~/.curlrc`、不走 proxy。
+
+新密碼的規則(交換器網頁的規則，腳本送出前會先檢查):
+
+- 8 到 20 個字元。
+- 至少各一個大寫字母、小寫字母、數字。
+- 只能用英數字和 `! @ # $ % ^ & * ( )`,不能用 `-`、空白或其他符號。
+
+### 改密碼
+
+```bash
+bash network/netgear-plus-passwd.sh change --host HOST
+```
+
+依序輸入舊密碼、新密碼、再一次新密碼(輸入時不會顯示)。腳本會：
+
+1. 用舊密碼登入。
+2. 改成新密碼，交換器要回 `SUCCESS` 才算成功。
+3. 用新密碼重新登入確認，列出各埠的連線速度。
+4. 登出。
+
+不想在終端機輸入時，可以用密碼檔(權限要是 600 或 400,結尾換行不算密碼):
+
+```bash
+bash network/netgear-plus-passwd.sh change --host HOST --old-pw-file OLD_FILE --new-pw-file NEW_FILE
+```
+
+結束碼:
+
+| 結束碼 | 意思 |
+|---|---|
+| 0 | 成功 |
+| 1 | 連線或交換器回應錯誤，或改完後新密碼登不進去 |
+| 2 | 參數或密碼不合規則(完全沒有連線) |
+| 3 | 用給的密碼登入失敗(舊密碼，或 `check` 的密碼) |
+| 4 | 交換器暫時不讓登入(登入人數已滿或暫時鎖住),等幾分鐘再試 |
+
+交換器的回應與腳本的處理:
+
+- `INCORRECT`(舊密碼不對)、`CHECK HASH FAILED`、回到登入頁:**沒有改**,腳本直接停止。
+- 其他回應、沒有回應，或回 `SUCCESS` 後新密碼登不進去：腳本說「密碼狀態不明」。這時：
+  1. 不要重跑 `change`。
+  2. 等幾分鐘，用下面的 `check` 試新密碼一次，成功就結束。
+  3. 只有交換器明確回覆密碼不對時，才用 `check` 試舊密碼一次。
+  4. 兩個都不行，才用下面的 RESET 鈕。
+
+### 檢查能不能登入、看各埠狀態
+
+```bash
+bash network/netgear-plus-passwd.sh check --host HOST [--pw-file FILE]
+```
+
+用密碼登入、列出各埠連線速度(`1000M full`、`No Speed` 等)、登出，不改任何設定。密碼錯誤時結束碼 3,交換器暫時不讓登入時結束碼 4。
+
+### 忘記密碼(RESET 鈕)
+
+1. 用迴紋針按住交換器的 RESET 鈕超過 10 秒(或到所有埠的燈閃紅)再放開。
+2. 交換器恢復原廠設定並重開機，約 1 分鐘。這段時間**所有埠(含 PoE 供電)都會斷線**。
+3. 重開後密碼回到原廠預設(交換器底部標籤上的密碼),IP 改回 DHCP,VLAN 等其他設定也一起回到原廠。
+4. 用原廠密碼再跑一次 `change` 改掉。
+
+## 主機清單與 ssh 設定的一致性檢查
+
+批次工具(續租、部署)靠主機清單(一行「名稱 ssh 目標」)決定要處理哪些主機，再用這台電腦的 ssh 設定連過去。主機清單或 ssh 設定漏掉一台時，批次工具不會報錯，只會悄悄跳過那台。[`inventory-check.sh`](inventory-check.sh) 用來比對下面三份資料，對不上就報出來:
+
+- NAS DHCP 的保留，以及 NAS DNS 上對應的名稱
+- 主機清單
+- ssh 目標實際連到的 IP(`ssh -G` 拿 HostName,再查成 IP)
+
+```bash
+bash network/inventory-check.sh --hosts-list <主機清單> --nas-ssh <NAS 的 ssh 名稱> --ignore <不跑批次工具的設備,逗號分隔>
+```
+
+- 每台一行 `OK` 或 `NG`,`NG` 後面寫原因:NAS 有保留但主機清單沒有、主機清單有但 NAS 沒有保留、ssh 設定解析不到 IP、連到別的 IP 或解析到多個 IP、保留的 IP 在 DNS 沒有名稱、同一個 IP 保留兩次以上、同一個 DNS 名稱(含別名)對到多個保留 IP。
+- 結束碼:0 全部一致;1 有 `NG`;2 參數錯、主機清單格式錯(含同名兩筆)、讀不到主機清單或 NAS 的設定，dhcpd 設定的 host 區塊有問題(`fixed-address` 不是單一 IPv4、有兩個以上，或區塊沒有結尾 `}`)、找不到必要的工具(`ssh`、`getent`、`awk`、`python3` 等)或建不了暫存檔;比對時發生非預期錯誤也回 2,不會和「有 `NG`」混在一起。
+- dhcpd 設定只看 `host { ... }` 區塊裡的 `fixed-address`(單行區塊也可以),`#` 註解掉的不算。
+- DNS 的 hosts 檔接受 CRLF 換行、行內 `#` 註解，以及同一個 IP 有多個名稱(同行或多行);主機清單列了其中任一個名稱就算對上。名稱不分大小寫，不合法的網域名稱(例如 `a..b`)不算名稱。
+- 主機清單第一欄是不含 `.` 的短名稱，ssh 目標可以是「主機」或「帳號@主機」;格式錯誤時只報原檔的行號，不印出該行內容。
+- 讀不到 NAS 的設定時，錯誤訊息會附上 ssh 的錯誤原因(連線失敗或檔案不存在)。
+- 只讀：對 NAS 只用 `cat` 讀 dhcpd 設定與 DNS 的 hosts 檔，不改任何東西。設定檔路徑只接受 `/` 開頭、由英數字與 `. _ - /` 組成的路徑,`--nas-ssh` 不能以 `-` 開頭，不符合就不連 NAS。
+- 主機清單沒列、但 NAS 有保留的主機，預設直接用名稱當 ssh 目標去查;ssh 設定的 Host 名稱有共同前綴時，用 `--ssh-prefix <前綴>` 改成查 `<前綴>.<名稱>`。
+- 路由器、交換器這類有保留但不跑批次工具的設備，用 `--ignore` 排除(給同一個 IP 的任一個名稱都可以，該 IP 的名稱都一起排除，主機清單列的也一樣;但名稱同時也對到其他保留 IP 時不排除，照樣報撞名);排除的名稱也不做 ssh 設定解析。
+- 暫存檔在結束時刪除。
+- 加主機、跑批次工具之前都先跑一次。其他選項(設定檔路徑)看 `--help`。
+
+## 測試
+
+```bash
+test/run.sh network/test/netgear-plus-passwd.bats network/test/inventory-check.bats
+```
+
+測試在 docker 容器裡跑，用假的 `curl`([`test/fake-curl.py`](test/fake-curl.py))模擬交換器，不會連到真的交換器。一致性檢查用假的 `ssh`、`getent`([`test/fake-inventory-ssh.sh`](test/fake-inventory-ssh.sh)、[`test/fake-inventory-getent.sh`](test/fake-inventory-getent.sh))模擬 NAS 與 ssh 設定。
