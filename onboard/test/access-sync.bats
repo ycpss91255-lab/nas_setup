@@ -364,3 +364,134 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     run_sync check --csv "$T/a.csv"
     [ "$status" -eq 0 ]
 }
+
+@test "desired:資料列欄位數和檔頭不同是錯誤" {
+    printf '主機,允許登入,sudo\nhost-a,管理者\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"欄位數"* ]]
+}
+
+@test "desired:檔頭重複的欄位是錯誤" {
+    printf '主機,允許登入,sudo,SUDO\nhost-a,管理者,管理者,\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重複"* ]]
+}
+
+@test "desired:納管欄空白是錯誤(Notion 核取方塊一定是 Yes 或 No)" {
+    printf '主機,允許登入,sudo,納管\nhost-a,管理者,管理者,\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"納管"* ]]
+}
+
+@test "desired:角色對照檔角色重複、保留設定空白都是錯誤" {
+    printf 'ADMIN_USER=opsadmin\n管理者=group-admins\n管理者=group-users\n' > "$T/r1.conf"
+    run bash "$S" desired --csv "$FX/notion-export.csv" --roles "$T/r1.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重複"* ]]
+    printf 'ADMIN_USER=opsadmin\nWIFI_GROUP=\n管理者=group-admins\n' > "$T/r2.conf"
+    run bash "$S" desired --csv "$FX/notion-export.csv" --roles "$T/r2.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"WIFI_GROUP"* ]]
+}
+
+@test "check:sssd 有多個 domain 時列為手動，apply 不改" {
+    mkhost host-a "group-admins,group-users" group-admins
+    printf '\n[domain/other.example]\naccess_provider = simple\nsimple_allow_groups = x\n' >> "$T/hosts/host-a/etc/sssd/sssd.conf"
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"domain"* ]]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+}
+
+@test "check:sssd conf.d 片段覆寫登入設定時列為手動" {
+    mkhost host-a "group-admins" group-admins
+    mkdir -p "$T/hosts/host-a/etc/sssd/conf.d"
+    printf '[domain/example.org]\naccess_provider = permit\n' > "$T/hosts/host-a/etc/sssd/conf.d/10-x.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"conf.d"* ]]
+}
+
+@test "check:數字 UID 的 sudoers 規則、主要群組是 sudo 的帳號都列出" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    echo '#1001 ALL=(ALL) ALL' > "$r/etc/sudoers.d/50-uid"
+    printf 'carol:x:5005:27::/home/carol:/usr/sbin/nologin\n' >> "$r/etc/passwd"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"#1001"* ]]
+    [[ "$output" == *"sudo 群組"*"carol"* ]]
+}
+
+@test "check:sshd -T 失敗時列為手動，不當成沒有限制" {
+    mkhost host-a "group-admins" group-admins
+    printf '#!/bin/bash\nexit 255\n' > "$T/bin/sshd"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"sshd"* ]]
+}
+
+@test "apply:CSV 沒有 sudo 而 90-ldap-groups 只剩註解時也移除" {
+    mkhost host-a "group-admins" ""
+    echo '# Managed by install-sssd-ldap.sh' > "$T/hosts/host-a/etc/sudoers.d/90-ldap-groups"
+    printf '主機,允許登入,sudo\nhost-a,管理者,\n' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/hosts/host-a/etc/sudoers.d/90-ldap-groups" ]
+}
+
+@test "apply:sssd.conf 換好後 sudoers 寫入失敗，兩個檔案都還原並回報已還原" {
+    mkhost host-a "group-admins,group-users" group-admins
+    before="$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)"
+    printf '#!/bin/bash\n[[ "$*" == *90-ldap-groups* ]] && exit 1\nexit 0\n' > "$T/bin/chown"; chmod +x "$T/bin/chown"
+    csv 'host-a,"管理者, GPU 使用者","管理者, GPU 使用者",' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"已還原"* ]]
+    [ "$before" = "$(cd "$T/hosts/host-a" && find etc -type f -exec sha256sum {} + | sort)" ]
+}
+
+@test "apply:修改前排定逾時自動還原，驗證通過後取消" {
+    mkhost host-a "group-admins,group-users" group-admins
+    stub systemd-run
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    grep -q 'systemd-run .*--on-active' "$T/log/calls"
+    grep -q 'systemctl stop onboard-access-rollback-' "$T/log/calls"
+    ls "$T"/hosts/host-a/var/lib/onboard-access/*/restore.sh
+}
+
+@test "apply:sssctl config-check 本身執行失敗(沒有驗證結果)時不修改" {
+    mkhost host-a "group-admins,group-users" group-admins
+    printf '#!/bin/bash\necho "sssctl: cannot read config" >&2\nexit 3\n' > "$T/bin/sssctl"
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 1 ]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+}
+
+@test "check:--hosts 重複的主機只處理一次" {
+    mkhost host-a "group-admins" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv" --hosts host-a,host-a
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^== host-a' <<< "$output")" -eq 1 ]
+}
+
+@test "check:密碼檔沒有結尾換行也能用" {
+    mkhost host-a "group-admins" group-admins
+    printf 'pw' > "$T/pw3"; chmod 600 "$T/pw3"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run bash "$S" check --csv "$T/a.csv" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw3"
+    [ "$status" -eq 0 ]
+}
