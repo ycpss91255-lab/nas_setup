@@ -62,6 +62,7 @@ bash network/add-host.sh remove node-05
 | `EXCLUDE` | 已經決定給別的設備、還沒登記的 IP(最後一段數字，逗號分隔),自動挑號時跳過 |
 | `HOSTS_FILE`、`HOSTS_PREFIX` | 這台電腦的 hosts 檔(由 hosts 同步服務寫進 `/etc/hosts`)與名稱前綴，例如 `ip.lab` |
 | `SSH_CONF`、`SSH_PREFIX` | 這台電腦的 ssh 站點設定檔與名稱前綴，例如 `lab` |
+| `HOSTS_LIST` | 選填。批次工具(續租、部署)用的主機清單，一行 `<名稱> <SSH 前綴>.<名稱>`。有設定時 add 加一行、remove 拿掉那一行;沒設定就不碰 |
 | `BACKUP_DIR` | 改之前的備份位置 |
 | `SYSLOG_HOST`、`SYSLOG_PORT` | NAS syslog(TCP)。NAS 的 rsyslog 會丟掉 127.0.0.1 來的紀錄，所以由管理用電腦直接送 |
 | `WAIT_SECONDS` | 等 NAS 套用、DNS 重新載入、hosts 同步的秒數，預設 30 |
@@ -74,6 +75,7 @@ bash network/add-host.sh remove node-05
 | NAS DNS | `DNS_HOSTS` 依 IP 順序插入 `<IP> <名稱>.<網域>`,保留原本的權限;CoreDNS 每 10 秒自動重新載入 | 對 `DNS_SERVER` 查正解與反解 |
 | 這台電腦的 hosts | `HOSTS_FILE` 最後加一行 `<IP><Tab><前綴>.<名稱>` | `getent hosts <前綴>.<名稱>` |
 | 這台電腦的 ssh | `SSH_CONF` 加三處，照現有格式:名稱清單加 `Host <SSH 前綴>.<名稱>`、加 `Host <名稱>` 與 `HostKeyAlias <hosts 前綴>.<名稱>`、共用短名稱的 `Host` 行加上名稱(已被萬用字元涵蓋就不加) | `ssh -G <名稱>`、`ssh -G <SSH 前綴>.<名稱>` |
+| 主機清單(有設 `HOSTS_LIST` 時) | 沒有這個名稱就在最後加一行 `<名稱> <SSH 前綴>.<名稱>`;已經有同名但 ssh 目標不同就停，什麼都不改 | 讀回清單，確認那一行在(或已拿掉) |
 
 NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_util`)改。直接改設定檔會和 NAS 自己的狀態不同步，所以腳本與小幫手都不直接改檔。
 
