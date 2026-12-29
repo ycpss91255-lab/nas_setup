@@ -4,12 +4,14 @@ FILES=(/etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/
 EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
        /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud /etc/sssd /etc/chrony
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
+       /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
+       /etc/apt/preferences.d/docker-official /etc/apt/sources.list.d/zz-test-guard.sources
        /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /home/alice "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+TARGETS=(admin-account admin-key admin-password admin-rename docker-engine fleet fleet/hosts hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -44,6 +46,8 @@ setup() {
              /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud/cloud.cfg /etc/sssd/sssd.conf \
              /etc/chrony/chrony.conf /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d/guard.conf \
              /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
+             /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc \
+             /etc/apt/preferences.d/docker-official /etc/apt/sources.list.d/zz-test-guard.sources \
              /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \
@@ -97,6 +101,7 @@ guard() {
 @test "teardown 防護:admin-key.bats 在非容器環境不動真實檔案" { guard admin-key; }
 @test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
 @test "teardown 防護:admin-rename.bats 在非容器環境不動真實檔案" { guard admin-rename; }
+@test "teardown 防護:docker-engine.bats 在非容器環境不動真實檔案" { guard docker-engine; }
 @test "teardown 防護:hostname.bats 在非容器環境不動真實檔案" { guard hostname; }
 @test "teardown 防護:new-host.bats 在非容器環境不動真實檔案" { guard new-host; }
 @test "teardown 防護:nfs-access.bats 在非容器環境不動真實檔案" { guard nfs-access; }

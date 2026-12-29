@@ -753,9 +753,9 @@ sudo bash install-rootless-docker.sh remove
 
 ## 套件來源
 
-- 先用 `dpkg -S "$(command -v dockerd)"` 判斷 docker 是哪個套件。#64/#65 查到節點是 Ubuntu `docker.io` 29.1.3。
-- **Ubuntu `docker.io`(優先)**:從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session acl`(已有的不再裝;`acl` 是 `check`/`verify` 讀 socket ACL 用的 `getfacl`)。`dockerd-rootless.sh` 在 `/usr/share/docker.io/contrib/`。實驗室機器經公司網路連得到 Ubuntu archive,不用準備。
-- **docker-ce**:`docker-ce-rootless-extras` 只在 download.docker.com,實驗室連不到。在管理用電腦下載**和 docker-ce 同版本**的 `docker-ce-rootless-extras_*.deb`,用 `--stage DIR` 帶過去(onboard 是 `--stage` 的 `rootless/` 子資料夾)。`here` 用 `dpkg-deb -f` 讀每個 deb 的 `Package`、`Version`、`Architecture`,只用 `Version` 等於已裝 `docker-ce`(含 epoch)、架構等於 `dpkg --print-architecture`(或 `all`)的那個,不看檔名排序;沒有就停止,不改任何檔案。相對路徑會換成絕對路徑給 `apt-get`。`uidmap slirp4netns dbus-user-session acl` 一樣從 Ubuntu archive 裝;這些都已經裝好時不跑 `apt-get update`(機器上若還留著連不到的 docker.com 來源,`update` 會失敗)。
+- 先用 `dpkg -S "$(command -v dockerd)"` 判斷 docker 是哪個套件。節點統一用 Docker 官方的 docker-ce(#266,由 `onboard/docker-engine.sh` 安裝);Ubuntu `docker.io` 仍然支援。
+- **Ubuntu `docker.io`**:從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session acl`(已有的不再裝;`acl` 是 `check`/`verify` 讀 socket ACL 用的 `getfacl`)。`dockerd-rootless.sh` 在 `/usr/share/docker.io/contrib/`。實驗室機器經公司網路連得到 Ubuntu archive,不用準備。
+- **docker-ce**:`docker-ce-rootless-extras` 只在 download.docker.com,`onboard/docker-engine.sh` 會一起裝。連不到 docker.com 的機器,在管理用電腦下載**和 docker-ce 同版本**的 `docker-ce-rootless-extras_*.deb`,用 `--stage DIR` 帶過去(onboard 是 `--stage` 的 `rootless/` 子資料夾)。`here` 用 `dpkg-deb -f` 讀每個 deb 的 `Package`、`Version`、`Architecture`,只用 `Version` 等於已裝 `docker-ce`(含 epoch)、架構等於 `dpkg --print-architecture`(或 `all`)的那個,不看檔名排序;沒有就停止,不改任何檔案。相對路徑會換成絕對路徑給 `apt-get`。`uidmap slirp4netns dbus-user-session acl` 一樣從 Ubuntu archive 裝;這些都已經裝好時不跑 `apt-get update`(機器上若還留著連不到的 docker.com 來源,`update` 會失敗)。
 - 22.04 的 Ubuntu `rootlesskit` 是 0.14.6(26.04 是 2.0.2),搭配 docker 29 的 `dockerd-rootless.sh` 能不能動**未實測**,pilot 時要確認。
 
 ## subuid/subgid 怎麼配

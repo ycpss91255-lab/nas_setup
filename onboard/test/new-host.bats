@@ -94,6 +94,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"新主機上線"* ]]
     [[ "$output" == *"--from"* ]]
+    [[ "$output" == *"3. onboard"*"folders engine rootless"*"--from STEP"*"folders engine rootless"* ]]
 }
 
 @test "new-host:兩台依序 add-host、一次 NFS、每台一個 onboard session" {
@@ -465,14 +466,14 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
     grep -qx 'rootless yes' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
-    grep -q '^steps .* ldap uid homes folders' <<< "$output"
+    grep -q '^steps .* ldap uid homes folders engine' <<< "$output"
 }
 
 @test "onboard info:CLASS_<類別>_ROOTLESS=no 時顯示 rootless no" {

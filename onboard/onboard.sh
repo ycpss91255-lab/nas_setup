@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -49,7 +49,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -226,6 +226,7 @@ step_cmd() {
                    if [ "$personal" != none ]; then IFS=',' read -ra _pp <<< "$personal"; for p in "${_pp[@]}"; do CMD+=(--personal "$p"); done; fi
                    if [ "$shared" != none ];   then IFS=',' read -ra _pp <<< "$shared";   for p in "${_pp[@]}"; do CMD+=(--shared "$p"); done; fi
                    CMD+=(--yes) ;;
+        engine)    CMD=(onboard/docker-engine.sh here) ;;
         docker)    [ "$(cls DOCKER remove)" != remove ] || CMD=(ldap/install-docker-access.sh remove --yes) ;;
         rootless)  if [ "$(cls ROOTLESS yes)" = yes ]; then
                        CMD=(ldap/install-rootless-docker.sh here)
