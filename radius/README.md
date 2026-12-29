@@ -405,8 +405,8 @@ git switch main && git pull
 1. 第一次用：在自己放實驗室資料的工作資料夾裡建立設定檔(不要放在 repo 裡)。下面的 `<工作資料夾>` 換成那個資料夾:
 
    ```sh
-   cp radius/client/kit.conf.example <工作資料夾>/kit.conf
-   chmod 600 <工作資料夾>/kit.conf
+   cp radius/client/kit.conf.example "<工作資料夾>/kit.conf"
+   chmod 600 "<工作資料夾>/kit.conf"
    ```
 
    用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要連同下一行的 `PUBLISH_BACKUP` 一起刪掉:
@@ -419,16 +419,16 @@ git switch main && git pull
    | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/CONNECT.md`,產生填好 Wi-Fi 名稱的 `連線說明.md` |
    | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
    | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
-   | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡 |
+   | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
 
    - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起(NAS 上的路徑不會換)。
-   - 不要加引號。只有 `#` 開頭的整行算註解。
+   - 設定檔裡的值不要加引號(指令裡的路徑有空白時要加)。只有 `#` 開頭的整行算註解。
    - 設定檔裡沒有密碼。發佈到 NAS 時,ssh 會照平常的方式登入，會連兩次(先檢查、再複製);用密碼登入的話會問兩次。
 
 2. 產生成品:
 
    ```sh
-   bash radius/client/build-kit.sh --config <工作資料夾>/kit.conf
+   bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
    ```
 
    - 指紋不符、`CONNECT.md` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
@@ -437,7 +437,7 @@ git switch main && git pull
 3. 插上隨身碟，確認 NAS 連得到，然後發佈:
 
    ```sh
-   bash radius/client/publish-kit.sh --config <工作資料夾>/kit.conf
+   bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
    ```
 
    - 先核對成品的 `SHA256SUMS`。目的地和備份位置的上一層全部存在、可以寫入，才開始複製。
@@ -452,7 +452,7 @@ git switch main && git pull
 - 換 CA、換 SSID、改了範本或 `CONNECT.md`,都要重新產生再發佈。
 - `連線說明.md` 是從目前這份 repo 的 `CONNECT.md` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
 - 不用設定檔也可以直接給參數:
-  - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:有給的參數優先，沒給的照樣從設定檔讀。
+  - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
   - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
 
 產生的檔案:
