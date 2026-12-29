@@ -330,3 +330,13 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [[ "$output" == *"config-check"* ]]
     [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
 }
+
+@test "check:收集腳本從 stdin 送，ssh 命令列(sudo 會記錄)不含腳本內容;sudo 每次都驗密碼" {
+    mkhost host-a "group-admins" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 0 ]
+    ! grep -q 'SUDOERS_FILE' "$T/log/ssh"
+    grep -q 'sudo -S -k' "$T/log/ssh"
+    [ "$(wc -c < "$T/log/ssh")" -lt 2000 ]
+}
