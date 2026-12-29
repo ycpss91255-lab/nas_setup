@@ -176,27 +176,45 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 
 ## 2. add_user:新增使用者
 
-1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 建立。設定初始密碼，加入群組:
-   - 一般使用者:`lab-users`
-   - 要 sudo 的:`lab-admins`
-2. **你的電腦**:用初始密碼讓 NAS 建好家目錄(多個帳號用 `a,b,c`):
+> **不要用 QTS 網頁的「建立使用者」。** 2026-12-29 在 NAS 網頁建立使用者後,NAS 的 LDAP 伺服器被停用，所有節點與 Wi-Fi 登入都中斷到重新啟用為止。帳號一律用 `ldap-user.sh`。
+
+1. **你的電腦**(要有 `ldap-utils`、`python3`):
    ```sh
-   bash init-nas-home.sh --nas <NAS_IP> --user <帳號>
+   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --home-ssh <NAS 的 ssh 名稱> --bind-user <查詢帳號> \
+        add --user <帳號> --group <群組>,<群組>
    ```
-   沒跑這步的話，要等他第一次登入 NAS 網頁後，節點上才會有 `~/nas-home`。
-3. **告訴使用者**:
+   - 先問 LDAP 管理員密碼，再問新帳號的初始密碼兩次(輸入時不顯示)。
+   - 群組：一般使用者給一般使用者群組，要 sudo 的再加管理員群組，要用 Wi-Fi 的加 Wi-Fi 群組。
+   - 建出來的帳號屬性和 QTS 建的一樣(NAS 網頁、節點、Wi-Fi 用同一組密碼)。
+   - 接著自動建立 NAS 家目錄(`init-nas-home.sh`);失敗時帳號仍會建好，照畫面上的指令重跑那一步。
+   - 帳號已經存在時不重建，只補群組;可以重跑。
+2. **告訴使用者**:
    - 用 LDAP 帳號和密碼 SSH 登入任何節點。
    - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完節點上馬上生效。節點上的 `passwd` 不能改。
    - 第一次登入 NAS 網頁會先出現 QNAP 使用條款，同意後才能進入。
    - SSH 公鑰每人自己放到各節點的 `~/.ssh/authorized_keys`。
 
-改群組(例如給 sudo):在 NAS 網頁改，使用者下次登入節點就生效。
+改群組(例如給 sudo)、忘記密碼:
+
+```sh
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> group-add --group <群組> --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> group-del --group <群組> --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> passwd --user <帳號>
+bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> list
+```
+
+群組改了，使用者下次登入節點就生效(節點上 `sudo sss_cache -E` 可立即生效)。
 
 ---
 
 ## 3. del_user:刪除使用者
 
-1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 刪除。從這一刻起，節點都不讓他登入。
+1. **你的電腦**:
+   ```sh
+   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> del --user <帳號>
+   ```
+   - 先把帳號和它所在的群組匯出成 ldif(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊),再移出所有群組、刪除帳號。從這一刻起，節點與 Wi-Fi 都不讓他登入。
+   - 帳號不存在就跳過。
 2. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
 3. **你的電腦**:清掉節點上留下的家目錄、程式、cron、快取:
@@ -206,6 +224,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
    ```
    - 帳號在 NAS 上還沒刪的話，腳本會停止。
    - 「沒有找到 <帳號> 留下的東西」= 他沒登入過那台，或已經清過。
+   - 用過 rootless docker 的節點，`/etc/subuid`、`/etc/subgid` 裡那個 uid 的一行與 `/var/lib/rootless-docker/<uid>` 目前要手動刪(`del` 結束時會印出 uid)。
 
 ---
 
