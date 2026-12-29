@@ -7,7 +7,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob)
-TARGETS=(admin-account fleet fleet/hosts hostname onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+TARGETS=(admin-account fleet fleet/hosts hostname nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -89,6 +89,7 @@ guard() {
 
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
 @test "teardown 防護:hostname.bats 在非容器環境不動真實檔案" { guard hostname; }
+@test "teardown 防護:nfs-access.bats 在非容器環境不動真實檔案" { guard nfs-access; }
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
