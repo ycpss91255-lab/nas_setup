@@ -93,6 +93,8 @@
 | 5 | `../monitor/client/install-node-exporter.sh` | 同上 | 資源監控的 docker 容器 `nas-node-exporter` |
 | 6 | `install-docker-access.sh` | 同上 | 所有 LDAP 帳號(`Domain Users`)直接用 docker |
 
+`install-all.sh` 不改家目錄權限。做完後在節點上執行 `sudo bash install-home-perms.sh install --admin-group <sudo 群組>`(見 [README.md](README.md#install-home-perms);`onboard.sh` 的 `homes` 步驟會自動做)。
+
 ### 1-C. 已經在用的節點：本機帳號換成 LDAP 帳號
 
 節點在裝 LDAP 之前已經有人用本機帳號在用，就先把本機帳號處理掉，再照 [1-B](#1-b-新增節點每台做一次) 安裝。原因:
@@ -146,7 +148,7 @@ sudo install -d -o <LDAP uid> -g <LDAP gid> -m 0700 /home/<LDAP 帳號>
 sudo cp -a /etc/skel/. /home/<LDAP 帳號>/
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>
 sudo chmod 0700 /home/<LDAP 帳號>          # cp -a 會把權限改成和 /etc/skel 一樣
-sudo /usr/local/sbin/nas-home-perms --all   # 有裝 install-home-perms 的機器：改成管理員群組、0750
+sudo /usr/local/sbin/nas-home-perms --all   # 已經裝了 install-home-perms 的機器：改成管理員群組、0750(還沒裝的，之後 install 時會改)
 
 sudo mv /home/<舊帳號> /home/<LDAP 帳號>/from-<舊帳號>
 sudo chown -R <LDAP uid>:<LDAP gid> /home/<LDAP 帳號>/from-<舊帳號>

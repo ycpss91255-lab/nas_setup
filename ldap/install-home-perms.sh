@@ -5,7 +5,7 @@ usage() {
 節點本機 /home 底下 LDAP 帳號的家目錄：擁有者是使用者本人，群組改成管理員群組，權限 0750。
 管理員群組的人進得去、列得出內容；其他使用者進不去。只改家目錄那一層，裡面的檔案不動。
 
-  sudo bash install-home-perms.sh install --admin-group <群組>
+  sudo bash install-home-perms.sh install --admin-group <群組> [--yes]
   sudo bash install-home-perms.sh apply
   sudo bash install-home-perms.sh remove
 
@@ -36,27 +36,27 @@ CONF=/etc/nas-home-perms.conf
 say() { logger -t nas-home-perms -- "$*" 2>/dev/null || true; }
 fix_one() {
     local u="$1" ent uid pgid home grp agid fs extra
-    case "$u" in ""|*[!A-Za-z0-9._@-]*) return 0 ;; esac
+    case "$u" in ""|-*|*[!A-Za-z0-9._@-]*) return 0 ;; esac
     cut -d: -f1 /etc/passwd | grep -qxF -- "$u" && return 0
-    ent="$(getent passwd "$u")" || return 0
+    ent="$(getent passwd -- "$u")" || return 0
     IFS=: read -r _ _ uid pgid _ home _ <<<"$ent"
     case "$home" in /home/*/*|/home/.*) return 0 ;; /home/?*) ;; *) return 0 ;; esac
-    [ -d "$home" ] && [ ! -L "$home" ] || return 0
+    [ ! -L "$home" ] && [ -d "$home" ] || return 0
     [ "$(stat -c %u "$home")" = "$uid" ] || return 0
     fs="$(stat -f -c %T "$home")" || return 0
     case "$fs" in ""|nfs*|autofs|cifs|smb*|fuse*) return 0 ;; esac
     [ "$(stat -c %g "$home")" = "$pgid" ] || return 0
     grp="$(head -n1 "$CONF" 2>/dev/null)"
     [ -n "$grp" ] || return 0
-    agid="$(getent group "$grp" | cut -d: -f3)"
+    agid="$(getent group -- "$grp" | cut -s -d: -f3)"
     [ -n "$agid" ] || { say "$u: 查不到管理員群組 $grp,$home 先不改"; return 1; }
     [ "$agid" != "$pgid" ] || return 0
-    chmod 0700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
+    chmod 00700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
     if command -v getfacl >/dev/null 2>&1; then
         extra="$(getfacl -cpn "$home" 2>/dev/null | sed -n -E 's/^((user|group):[0-9]+):.*/\1/p' | paste -sd, -)"
         [ -z "$extra" ] || setfacl -x "$extra" "$home" || { say "$u: $home 拿掉額外的 ACL 失敗"; return 1; }
     fi
-    if chgrp -h "$agid" "$home" && chmod 0750 "$home"; then
+    if chgrp -h "$agid" "$home" && chmod 00750 "$home"; then
         say "$u: $home 改成群組 $grp、0750"
         echo "$home"
     else
@@ -67,7 +67,7 @@ fix_one() {
 if [ "${1:-}" = --all ]; then
     rc=0
     for d in /home/*; do
-        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        [ ! -L "$d" ] && [ -d "$d" ] || continue
         n="$(getent passwd "$(stat -c %u "$d")" | cut -d: -f1)" || continue
         [ "$(getent passwd "$n" | cut -d: -f6)" = "$d" ] || continue
         fix_one "$n" || rc=1
@@ -111,7 +111,7 @@ case "$cmd" in
                 *) usage >&2; exit 2 ;;
             esac
         done
-        [[ "$GROUP" =~ ^[A-Za-z0-9._-]+$ ]] || die "--admin-group 要給群組名稱(英數字、. _ -)"
+        [[ "$GROUP" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "--admin-group 要給群組名稱(英數字、. _ -,不能用 - 或 . 開頭)"
         need_root
         printf '%s\n' "$GROUP" > "$CONF.new"; chmod 644 "$CONF.new"; mv -f "$CONF.new" "$CONF"
         write_hook

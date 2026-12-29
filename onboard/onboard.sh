@@ -180,7 +180,8 @@ step_cmd() {
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
         homes)     [ -n "$sudo_g" ] || return 0
-                   CMD=(ldap/install-home-perms.sh install --admin-group "${sudo_g%%,*}" --yes) ;;
+                   p="${sudo_g%%,*}"; p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+                   CMD=(ldap/install-home-perms.sh install --admin-group "$p" --yes) ;;
         folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
                        [ ! -f "$FOLDERS_CONF" ] || CMD=(ldap/remove-nas-folders.sh here)
                        return 0
