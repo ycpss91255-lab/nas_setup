@@ -81,12 +81,16 @@ Describe 'wifi-setup-windows.ps1' {
         Select-LabAuthentication -DriverText 'WPA2-Enterprise CCMP WPA3-Personal CCMP' | Should -Be 'WPA2'
     }
 
+    It '中文 Windows 只支援 WPA3-企業 192 位元時選 WPA2' {
+        Select-LabAuthentication -DriverText "WPA2-企業 CCMP`nWPA3-企業 192 位元 GCMP-256" | Should -Be 'WPA2'
+    }
+
     It '只支援 WPA3-Enterprise 192 位元時選 WPA2' {
         Select-LabAuthentication -DriverText 'WPA2-Enterprise CCMP WPA3-Enterprise 192 Bits GCMP-256' | Should -Be 'WPA2'
     }
 
     It '中文 Windows 的 netsh 輸出也認得 WPA3-Enterprise' {
-        Select-LabAuthentication -DriverText "支援的驗證與加密:`n    WPA2-Enterprise       CCMP`n    WPA3-Enterprise       CCMP" | Should -Be 'WPA3ENT'
+        Select-LabAuthentication -DriverText "支援的驗證與加密:`n    WPA2-企業       CCMP`n    WPA3-企業       CCMP" | Should -Be 'WPA3ENT'
     }
 
     It '只支援 Windows 11:組建 <Build> 停止' -ForEach @(@{ Build = 19045 }, @{ Build = 17763 }) {

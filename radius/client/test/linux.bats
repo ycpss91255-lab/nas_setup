@@ -186,6 +186,8 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     c="$(cat "$T/edit-cache")"
     [ -n "$c" ]
     [ ! -e "$c" ]
+    grep -qx 'connection delete uuid-new' "$T/calls"
+    [ ! -e "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid" ]
 }
 
 @test "密碼前後有空白時停止(nmcli 會把空白去掉)" {
@@ -340,6 +342,15 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     EXIST_UUID=someone-else run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
     [[ "$output" == *"nmcli connection delete"* ]]
+}
+
+@test "--remove:連線被改名後，照紀錄的 UUID 刪掉" {
+    record LabWiFi uuid-renamed
+    mkdir -p "$HOME/.cert" && echo ca > "$(ca_path)"
+    run bash "$S" --remove
+    [ "$status" -eq 0 ]
+    grep -qx 'connection delete uuid-renamed' "$T/calls"
+    [ ! -e "$(ca_path)" ]
 }
 
 @test "--remove 時沒有連線也不算錯" {
