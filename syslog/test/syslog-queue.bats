@@ -10,8 +10,13 @@ setup() {
 case "$1" in restart|stop) ;; *) exit 0 ;; esac
 stop_rsyslog() {
     local p; p="$(cat /run/rsyslogd.pid 2>/dev/null)" || return 0
+    [ -n "$p" ] || return 0
     kill "$p" 2>/dev/null
-    for _ in $(seq 100); do [ -d "/proc/$p" ] || return 0; sleep 0.1; done
+    for _ in $(seq 100); do
+        [ -d "/proc/$p" ] || return 0
+        grep -q '^State:[[:space:]]*Z' "/proc/$p/status" 2>/dev/null && return 0
+        sleep 0.1
+    done
     echo "rsyslogd($p)停不掉" >&2
     return 1
 }
@@ -25,11 +30,13 @@ F
 }
 
 teardown() {
-    systemctl stop rsyslog
+    local rc=0
+    systemctl stop rsyslog || rc=$?
     rm -f /etc/rsyslog.d/90-nas-syslog.conf /var/spool/rsyslog/nas_fwd*
     if [ -d "$S/spool-orig" ]; then rmdir /var/spool/rsyslog; mv "$S/spool-orig" /var/spool/rsyslog; fi
     chown syslog:adm /var/spool/rsyslog
     rm -rf "$S"
+    return "$rc"
 }
 
 install_syslog() {
