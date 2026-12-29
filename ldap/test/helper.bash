@@ -1,4 +1,5 @@
 load ../../onboard/test/helper
+common_teardown() { [ -z "${T:-}" ] || rm -rf "$T"; }
 
 make_socket() {
     rm -f "$1"
