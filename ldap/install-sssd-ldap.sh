@@ -581,7 +581,7 @@ u="${PAM_USER:-}"
 say() { logger -p authpriv.notice -t ldap-offline-key-check -- "$u: $*" 2>/dev/null || true; }
 deny() { say "$*,拒絕"; exit 1; }
 FILES=("$CONF")
-for f in /etc/sssd/conf.d/*.conf; do [ ! -f "$f" ] || FILES+=("$f"); done
+while IFS= read -r f; do FILES+=("$f"); done < <(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root ! -perm /077 2>/dev/null | sort)
 ini() {
     awk -v sec="$1" -v key="$2" '
         FNR == 1 { s = "" }
@@ -671,6 +671,8 @@ EOF
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable ldap-offline-key
     grep -Eq "^[[:space:]]*account[[:space:]]+required[[:space:]]+pam_exec\.so[[:space:]]+quiet[[:space:]]+${KEY_CHECK}([[:space:]]|$)" /etc/pam.d/common-account \
         || die "pam-auth-update 沒有加進 /etc/pam.d/common-account"
+    grep -Eq "^[[:space:]]*account[[:space:]].*pam_succeed_if\.so[[:space:]]+quiet[[:space:]]+service[[:space:]]+!=[[:space:]]+sshd" /etc/pam.d/common-account \
+        || die "/etc/pam.d/common-account 沒有先略過非 sshd 的服務;檢查是否手動改過,再執行 pam-auth-update"
 }
 
 write_sudoers() {
