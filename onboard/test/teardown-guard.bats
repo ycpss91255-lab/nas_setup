@@ -4,6 +4,8 @@ FILES=(/etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/
 EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
        /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud /etc/sssd /etc/chrony
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
+       /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
+       /etc/apt/preferences.d/docker-official /etc/apt/sources.list.d/zz-test-guard.sources
        /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
@@ -44,6 +46,8 @@ setup() {
              /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud/cloud.cfg /etc/sssd/sssd.conf \
              /etc/chrony/chrony.conf /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d/guard.conf \
              /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
+             /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc \
+             /etc/apt/preferences.d/docker-official /etc/apt/sources.list.d/zz-test-guard.sources \
              /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \

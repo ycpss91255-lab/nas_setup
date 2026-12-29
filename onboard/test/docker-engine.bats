@@ -96,6 +96,62 @@ stub_apt_removals() {
     ! calls | grep -q '^apt-get .*install' || false
 }
 
+stub_extra_key() {
+    stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"
+        echo "fpr:::::::::'"$FPR"':"
+        echo "'"$1"':-:4096:1:0123456789ABCDEF:1487788586::::::e:"
+        echo "fpr:::::::::0123456789ABCDEF012345670123456789ABCDEF:"'
+}
+
+@test "docker-engine:here 金鑰檔多了一把主金鑰時停止,不寫金鑰、不裝套件" {
+    export FAKE_INSTALLED=ca-certificates,curl,gpg
+    stub_extra_key pub
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    [ ! -e "$KEY" ]
+    ! calls | grep -q '^apt-get .*install' || false
+}
+
+@test "docker-engine:here 接受 Docker 主金鑰後面不同指紋的子金鑰" {
+    export FAKE_INSTALLED=ca-certificates,curl,gpg
+    stub_extra_key sub
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(cat "$KEY")" = "fake key" ]
+}
+
+@test "docker-engine:here 用暫存目錄當 gpg 的 --homedir,不建立 ~/.gnupg" {
+    export HOME="$T/home"
+    mkdir -p "$HOME"
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    line="$(calls | grep '^gpg ')"
+    [[ "$line" =~ [[:space:]]--homedir[[:space:]]+(/[^[:space:]]+) ]]
+    [[ "${BASH_REMATCH[1]}" != "$HOME" && "${BASH_REMATCH[1]}" != "$HOME/"* ]]
+    [ ! -e "$HOME/.gnupg" ]
+}
+
+@test "docker-engine:here 下載金鑰前先裝缺少的 ca-certificates、curl、gpg" {
+    export FAKE_INSTALLED=
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    mapfile -t steps < <(calls | grep -E '^apt-get (.* )?install( |$)|^curl ')
+    [[ "${steps[0]}" == "apt-get "* ]]
+    for p in --no-install-recommends ca-certificates curl gpg; do
+        [[ " ${steps[0]} " == *" $p "* ]]
+    done
+    [[ " ${steps[0]} " != *" -s "* ]]
+    [[ "${steps[1]}" == "curl "* ]]
+}
+
+@test "docker-engine:here 已裝 ca-certificates、curl、gpg 時不重裝" {
+    export FAKE_INSTALLED=ca-certificates,curl,gpg
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    calls | grep -q '^curl .*https://download.docker.com/linux/ubuntu/gpg'
+    ! calls | grep -E '^apt-get (.* )?install ' | grep -Eq ' (ca-certificates|curl|gpg)( |$)' || false
+}
+
 @test "docker-engine:已經是官方套件時不移除任何套件" {
     export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
     run bash "$S" here
