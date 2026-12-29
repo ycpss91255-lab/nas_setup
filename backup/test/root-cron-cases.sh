@@ -404,6 +404,75 @@ OUT=$(nrc status 2>&1); RC=$?
 check "未來日期的備份檔讓 status 失敗" "1" "$RC"
 
 mkfake
+mkbackup 20261229
+mkdir -p /zz-top-$$ && : > /zz-top-$$/.nas-root-cron-restore
+OUT=$(nrc usb-restore-clean --to /zz-top-$$ 2>&1); RC=$?
+check "usb-restore-clean 拒絕第一層資料夾" "2" "$RC"
+check "第一層資料夾還在" "yes" "$([ -d /zz-top-$$ ] && echo yes || echo no)"
+rm -rf /zz-top-$$
+hasnt "不會把 / 掛進容器" "$(cat "$CALLS")" "-v /:/p"
+OUT=$(nrc usb-restore --date 20261229 --to "$B/home/r9/" 2>&1); RC=$?
+check "--to 結尾有 / 時拒絕" "2" "$RC"
+mkdir -p "$B/home/planted"
+: > "$B/home/planted/.nas-root-cron-restore"
+chown 1000:100 "$B/home/planted/.nas-root-cron-restore"
+OUT=$(nrc usb-restore-clean --to "$B/home/planted" 2>&1); RC=$?
+check "標記檔不是 root 擁有時拒絕刪除" "2" "$RC"
+check "拒絕時資料夾還在" "yes" "$([ -d "$B/home/planted" ] && echo yes || echo no)"
+
+mkfake
+mkbackup 20261229
+mkdir -p "$B/home/acl"
+setfacl -m d:u:1000:rwx,u:1000:rwx "$B/home/acl"
+echo junk >> "$B/usb/nas-backup/daily/nas-backup-20261229.tar.gz.enc"
+( cd "$B/usb/nas-backup/daily" && sha256sum nas-backup-20261229.tar.gz.enc > nas-backup-20261229.tar.gz.enc.sha256 )
+nrc usb-restore --date 20261229 --to "$B/home/acl/r" >/dev/null 2>&1; RC=$?
+check "解密失敗時 usb-restore 失敗" "1" "$RC"
+check "解密失敗時還原資料夾沒有繼承來的 ACL" "none" "$(acl_extra "$B/home/acl/r")"
+check "解密失敗時 data 沒有繼承來的 ACL" "none" "$([ -d "$B/home/acl/r/data" ] && acl_extra "$B/home/acl/r/data" || echo none)"
+check "還原資料夾擁有者是 root" "0:0" "$(stat -c %u:%g "$B/home/acl/r")"
+
+mkfake
+sed -i "s#^NAS_BACKUP=.*#NAS_BACKUP=$B/share/nas-backup/#" "$B/cfg.env"
+nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+check "NAS_BACKUP 結尾有 / 時拒絕" "2" "$RC"
+
+mkfake
+sed -i "s#^USB_DEST=.*#USB_DEST=usb/nas-backup#" "$B/cfg.env"
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
+check "USB_DEST 不是絕對路徑時拒絕" "2" "$RC"
+
+mkfake
+printf 'USB_MAX_AGE_DAYS=2d\n' >> "$B/cfg.env"
+nrc status >/dev/null 2>&1; RC=$?
+check "USB_MAX_AGE_DAYS 不是數字時拒絕" "2" "$RC"
+
+mkfake
+rm -f "$B/spool/admin"
+ln -s "$B/elsewhere" "$B/spool/admin"
+nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+check "spool 是符號連結時 deploy 失敗" "1" "$RC"
+check "不寫到符號連結指向的地方" "no" "$([ -e "$B/elsewhere" ] && echo yes || echo no)"
+
+mkfake
+nrc deploy all >/dev/null 2>&1
+mkdir -p "$B/x"
+mv "$B/spool" "$B/x/spool"
+chmod 777 "$B/x"
+sed -i "s#^SPOOL=.*#SPOOL=$B/x/spool#" "$B/cfg.env"
+OUT=$(nrc status 2>&1); RC=$?
+check "spool 的上層其他帳號可寫時 status 失敗" "1" "$RC"
+has "status 指出 spool 上層" "$OUT" "$B/x"
+
+mkfake
+nrc deploy all >/dev/null 2>&1
+mv "$B/share/nas-backup" "$B/real2"
+ln -s "$B/real2" "$B/share/nas-backup"
+chown -h 1000:100 "$B/share/nas-backup"
+OUT=$(nrc status 2>&1); RC=$?
+check "NAS_BACKUP 符號連結不是 root 擁有時 status 失敗" "1" "$RC"
+
+mkfake
 mkdir -p "$B/home/important"
 echo keep > "$B/home/important/f"
 OUT=$(nrc usb-restore-clean --to "$B/home/important" 2>&1); RC=$?
