@@ -67,3 +67,30 @@ query_interrupted() {
     [ -s "$T/seen" ]
     [ -z "$(leaked)" ]
 }
+
+signal_twice_during_cleanup() {
+    stub ldapsearch 'touch "$T/in-query"; sleep 30'
+    stub ssh 'case "$*" in *"-O exit"*) sleep 2 ;; esac'
+    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/work/cm-x"
+    setsid bash -c 'source "$1"; WORK="$T/work"; LDAP_HOST=192.0.2.10
+        trap "$2" EXIT
+        ldap_query_as uid=x SECRETPW -b dc=example,dc=com "(uid=x)"' _ "$1" "$2" &
+    local pid=$! n=0
+    until [ -e "$T/in-query" ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n+1)); done
+    kill -TERM -- "-$pid"; sleep 0.5; kill -TERM -- "-$pid" 2>/dev/null || true
+    wait "$pid" || true
+}
+
+@test "清理途中再收到一次中斷,密碼暫存檔照樣刪掉(install-sssd-ldap)" {
+    signal_twice_during_cleanup /repo/ldap/install-sssd-ldap.sh deploy_cleanup
+    [ -e "$T/in-query" ]
+    [ -z "$(leaked)" ]
+    [ ! -e "$T/work" ]
+}
+
+@test "清理途中再收到一次中斷,密碼暫存檔照樣刪掉(cleanup-ldap-user)" {
+    signal_twice_during_cleanup /repo/ldap/cleanup-ldap-user.sh cleanup
+    [ -e "$T/in-query" ]
+    [ -z "$(leaked)" ]
+    [ ! -e "$T/work" ]
+}
