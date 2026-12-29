@@ -176,7 +176,7 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 
    - `uid` 步驟會把 uid 和 NAS 撞號的本機帳號改號：先結束那個帳號所有的登入與程式(TERM,再 KILL),再改檔案擁有者。機器已經有人在用時，先通知本人存檔、停掉工作，並照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 檢查排程、linger、容器，備份後再執行。
    - 有和 LDAP 帳號同名的本機帳號時，`ldap` 步驟會停下(同名的本機帳號會蓋掉 LDAP 帳號)。
-     - 同一個人，要併入 LDAP:`--merge-to-ldap` 要等這台裝好 LDAP 才能做，但 `uid` 排在 `ldap` 前面，所以分三段:做到 `timesync`;`--from ldap --until ldap --merge-to-ldap <帳號>`;`--from uid --until uid --merge-to-ldap <帳號>`;確認 `id <帳號>` 是 LDAP 的 uid 後，再從 `folders` 繼續。這是依腳本內容推出的做法，還沒有實際跑過。
+     - 同一個人，要併入 LDAP:第 4 步的 `onboard.sh` 加 `--merge-to-ldap <帳號>`(分段做時每一段都要加)。有這個參數時 `onboard.sh` 會先做 `ldap` 再做 `uid`,所以新機器第一次執行就能併入。管理帳號不能放進名單。做完用 `id <帳號>` 確認是 LDAP 的 uid。
      - 不同人：先改名其中一邊。
    - 名稱不同的舊帳號留到第 8 步處理。
 
@@ -215,7 +215,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `--from <步驟>`、`--until <步驟>` | 從哪一步開始、做到哪一步 |
 | `--skip a,b` | 這次跳過的步驟 |
 | `--bind-pw-file <檔案>` | LDAP 查詢帳號的密碼檔(600) |
-| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號，併入 LDAP(見第 8 步) |
+| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號，併入 LDAP。有這個參數時 `ldap` 先做、`uid` 後做 |
 | `--nas-pw-file <檔案>` | (#283)NAS 管理員的密碼檔(600) |
 | `--dry-run` | 只列出會做什麼 |
 
@@ -244,7 +244,7 @@ PR 還沒合併時，分兩次執行，中間做第 5 步和第 6 步的 docker�
         --login <安裝時的帳號> --until ldap
    ```
 
-   成功的樣子：最後沒有「錯誤:」;換成管理帳號後還能繼續做(代表管理帳號的 key 登入可以用)。同名的本機帳號要併入 LDAP 時，照[第 3 步](#3-第一次連線與網路檢查)的分段做法。
+   成功的樣子：最後沒有「錯誤:」;換成管理帳號後還能繼續做(代表管理帳號的 key 登入可以用)。同名的本機帳號要併入 LDAP 時，兩段都加 `--merge-to-ldap <帳號>`(見[第 3 步](#3-第一次連線與網路檢查))。
 
 2. 做[第 5 步](#5-nas-的-nfs-允許名單)的 NFS 允許名單。
 3. 做[第 6 步](#6-dockersyslogzabbix)的 docker(docker-ce 與 rootless)。`monitor` 的 node-exporter 是 docker 容器，所以 docker 要在第二次之前裝好。
@@ -318,9 +318,8 @@ ssh <管理帳號>@<主機名稱> 'rm -rf ~/onboard-pr267'
 
 `onboard.sh` 的 `syslog` 步驟會設定轉送。節點只把 auth/authpriv 的全部紀錄，和其他類別 warning 以上的紀錄送到 NAS(見 [`../syslog/README.md`](../syslog/README.md))。
 
-確認方式：到 NAS 網頁的 Syslog 伺服器 → Syslog 檢視器，用主機名稱篩選，看得到這台的紀錄才算完成。例如 `syslog` 步驟送出的 `install-syslog:` 那一筆，或剛才管理帳號 SSH 登入、sudo 的紀錄。
+確認方式：到 NAS 網頁的 Syslog 伺服器 → Syslog 檢視器，用主機名稱篩選，看得到 `verify` 送出的 `onboard-verify` 那一筆才算完成。也可以看 `syslog` 步驟送出的 `install-syslog:`,或管理帳號 SSH 登入、sudo 的紀錄。
 
-- `verify` 送的 `onboard-verify` 測試訊息用的是 `user.notice`,不在轉送的範圍內，NAS 收不到。用它來確認會以為沒送到。
 
 ### Zabbix
 
@@ -372,7 +371,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 
 | 情況 | 怎麼做 |
 |---|---|
-| 和 LDAP 帳號同名、是同一個人 | `onboard.sh --merge-to-ldap <帳號>`(`uid`、`ldap` 兩步處理),見 [`../ldap/README.md`「同名的本機帳號」](../ldap/README.md#同名的本機帳號) |
+| 和 LDAP 帳號同名、是同一個人 | `onboard.sh --merge-to-ldap <帳號>`(`ldap`、`uid` 兩步處理,第 4 步就要加),見 [`../ldap/README.md`「同名的本機帳號」](../ldap/README.md#同名的本機帳號) |
 | 和 LDAP 帳號不同名 | 用 #245 的 `onboard/migrate-local-account.sh`(見下面);合併前也可以照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 手動做 |
 | 安裝時建立、沒有資料的帳號 | 確認家目錄沒有要留的東西後，在新機器上 `sudo userdel -r <帳號>` |
 
