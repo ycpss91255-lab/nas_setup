@@ -20,7 +20,7 @@ rootful docker 只留給本機 docker 群組(管理帳號)與系統服務(nas-no
   check    檢查設定;--user 另外檢查這個 LDAP 帳號碰不到 rootful socket、自己的 daemon 有沒有回應
   remove   拿掉系統設定;subuid/subgid 與 /var/lib/rootless-docker 的資料保留
   subid    現在就替這個 LDAP 帳號配 subuid/subgid(平常 user manager 啟動時自動配);
-           它的 user manager 已經在跑而且沒有其他服務時重啟,有服務在跑時只 daemon-reload 並提示
+           它的 user manager 已經在跑而且沒有其他服務或 scope 時重啟,有的話只 daemon-reload 並提示
   linger   替這個帳號開(或 --off 關,之後登入也不再自動開)linger
 
   --host LIST   目標機器,逗號分隔或重複
@@ -38,7 +38,7 @@ here 會做的事:
   - /etc/systemd/system/user@.service.d/rootless-docker-prepare.conf:每個帳號的 user manager 啟動前(root、systemd 的乾淨環境)
     配 subuid/subgid、建 data-root、預設開 linger(登出後容器繼續跑)
   - 安裝前就在跑的 user manager(還沒配 subuid/subgid 的 LDAP 帳號):現在補配、建 data-root;
-    沒有其他服務在跑就重啟它(套用 cgroup 委派),有的話只 daemon-reload 並提示,不中斷使用者的服務
+    沒有其他服務或 scope 在跑就重啟它(套用 cgroup 委派),有的話只 daemon-reload 並提示,不中斷使用者的程式
   - 不改 nvidia-container-toolkit 的設定;GPU 機器提示用法(已用 gpu/install-rootless-gpu.sh 設定:--device nvidia.com/gpu=all;還沒:請管理員設定)
 TXT
     exit "${1:-1}"
@@ -190,8 +190,8 @@ auto_linger() {
 
 manager_busy() {
     local out
-    out="$(systemctl --user -M "$1@" list-units --type=service --state=running --no-legend --plain 2>/dev/null)" || return 0
-    awk '$1 != "dbus.service"' <<< "$out" | grep -q .
+    out="$(systemctl --user -M "$1@" list-units --type=service,scope --state=running --no-legend --plain 2>/dev/null)" || return 0
+    awk '$1 != "dbus.service" && $1 != "init.scope"' <<< "$out" | grep -q .
 }
 
 refresh_manager() {
@@ -199,7 +199,7 @@ refresh_manager() {
     if manager_busy "$name"; then
         systemctl --user -M "${name}@" daemon-reload || true
         auto_linger "$name" "$uid"
-        warn "${name} 的 user manager 還有服務在跑,沒有重啟;subuid/subgid 已配,完整的 cgroup 委派等 ${name} 全部登出再登入,或管理員確認後 systemctl restart user@${uid}.service"
+        warn "${name} 的 user manager 還有服務或 scope 在跑,沒有重啟;subuid/subgid 已配,完整的 cgroup 委派等 ${name} 全部登出再登入,或管理員確認後 systemctl restart user@${uid}.service"
         return
     fi
     log "重啟 ${name} 的 user manager(user@${uid}.service),套用 subuid/subgid 與 cgroup 委派"
@@ -424,7 +424,7 @@ here_main() {
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
     esac
-    log "$(hostname) 完成。LDAP 帳號下次啟動 user manager(登入)時配 subuid/subgid、開 linger,第一次執行 docker 時啟動自己的 daemon;安裝前就在跑的 user manager 已補 subuid/subgid,沒有其他服務在跑的已重啟。"
+    log "$(hostname) 完成。LDAP 帳號下次啟動 user manager(登入)時配 subuid/subgid、開 linger,第一次執行 docker 時啟動自己的 daemon;安裝前就在跑的 user manager 已補 subuid/subgid,沒有其他服務或 scope 在跑的已重啟。"
     log "rootful socket 要另外用 install-docker-access.sh remove 拿掉 LDAP 群組的 ACL"
 }
 

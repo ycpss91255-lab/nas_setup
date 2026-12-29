@@ -429,8 +429,8 @@ sudo bash install-rootless-docker.sh remove
 - 想事先配(例如要開 linger 的帳號)用 `subid --user`。
 - **安裝前就在跑的 user manager**(安裝時已登入或已開 linger 的帳號)不會經過 `ExecStartPre`。`here` 會列出正在跑的 `user@<uid>.service`,只處理 LDAP 範圍、不在 docker 群組、還沒有公式那一行的帳號:
   - 補配 subuid/subgid、建 data-root;範圍衝突時只警告,不重啟。
-  - 那個 user manager 底下除了 `dbus.service` 沒有別的服務在跑:重啟它,套用 cgroup 委派(登入的 shell 在 session scope,不受影響)。
-  - 還有別的服務在跑,或讀不到服務清單:不重啟,只對它 `daemon-reload` 讓它看到 docker 的 user unit,並提示等那個帳號全部登出再登入,或管理員確認後重啟。
+  - 那個 user manager 底下除了 `init.scope`、`dbus.service` 沒有別的服務或 scope(例如 `systemd-run --user --scope` 開的 tmux、桌面的終端機)在跑:重啟它,套用 cgroup 委派(ssh 登入的 shell 在 session scope,不在 user manager 底下,不受影響)。
+  - 還有別的服務或 scope 在跑,或讀不到清單:不重啟,只對它 `daemon-reload` 讓它看到 docker 的 user unit,並提示等那個帳號全部登出再登入,或管理員確認後重啟。
   - 已經配好的帳號(例如已經在用 rootless daemon 的人)完全不碰,所以重跑 `here` 不會停掉別人的容器。
   - `subid --user` 對單一帳號做一樣的事:這次才補上、而且 user manager 正在跑時,依上面的規則重啟或只 `daemon-reload`。
 - `check` 要用 root 執行(`runuser` 檢查別的帳號需要 root)。另外會確認 `/etc/pam.d` 沒有舊版留下、呼叫這支腳本的行,`getfacl` 讀得到 socket 的 ACL(讀不到列 NG,不當成沒有 ACL),有 `dbus-user-session`,`user.max_user_namespaces`、`kernel.unprivileged_userns_clone` 不是 0。
