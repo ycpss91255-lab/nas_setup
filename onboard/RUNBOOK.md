@@ -31,10 +31,11 @@
 
 **事前準備(只做一次)**
 
-- 管理用電腦接在實驗室網段,repo 在 `~/Desktop/nas_setup_ws/src`,`git pull` 到最新。
+- 管理用電腦接在實驗室網段(和新主機在同一個網段),repo `git pull` 到最新。
 - 設定檔放在 repo 上一層的 `conf/`(不進 repo):`conf/onboard.conf`(格式見 `onboard/onboard.conf.example`)、`conf/add-host.conf`(見 `network/add-host.conf.example`)。`add-host.conf` 要是 `DHCP_MODE=helper`,`NAS_USER` 是 NAS 帳號的預設值。
 - NAS 上的 DHCP 小幫手已經裝好(`bash network/nas-dhcp-helper.sh status`,見 [`../network/nas-dhcp-helper.md`](../network/nas-dhcp-helper.md))。
 - 新主機的 MAC(機器標籤、BIOS,或在主控台 `ip link`)。
+- 新主機的實驗室網卡要是 DHCP,由 NetworkManager 或 systemd-networkd 管理(固定 IP 時會在一開始就停下,不改任何東西)。
 
 **執行**(在 repo 根目錄;一次可以給好幾台,同一個類別):
 
@@ -43,25 +44,27 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> --dry-run
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC> [<名稱> <MAC> ...]
 ```
 
-先用 `--dry-run` 看哪些步驟已經做好、哪些要做(不改任何東西,不登入 NAS)。正式執行時,先列出要做的事,回答 `y` 後依序做:
+管理帳號已經建好的主機不用加 `--login`。
+
+先用 `--dry-run` 看保留 IP、主機是不是已經在保留的 IP、NFS 允許名單(不改任何東西,不登入 NAS 網頁,也不登入主機;結束碼 `0` = 看得到的都已完成,`1` = 還有要做的)。onboard 各步有沒有做好,用它最後印出的 `--from verify` 指令確認(會登入主機、sudo 問一次)。正式執行時,先列出要做的事,回答 `y` 後依序做:
 
 | 步驟 | 做什麼 | 會問什麼 |
 |---|---|---|
 | `add-host` | NAS 的 DHCP 保留與 DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手) | 不問 |
-| `renew` | 從 NAS 的租約找到主機現在的 IP,登入讓它重新取得 IP,等它換到保留的 IP | 第一次連線的主機金鑰(先在主控台 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`,指紋一樣才回答 `yes`);sudo 問安裝時帳號的密碼 |
-| `hostname`~`ldap` | onboard 前半 | 見[第 4 步](#4-執行-onboardsh)的提示(管理帳號的新密碼、sudo、LDAP 查詢帳號密碼) |
 | `nfs` | 所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單 | **整個流程唯一一次 NAS 登入**:`NAS 帳號 [預設]: ` 直接 Enter、密碼(不顯示)、兩步驟驗證碼(會顯示)。名單裡已經有就不問 |
-| `folders`~`verify` | onboard 後半:掛 NAS 資料夾、syslog、監控、驗證 | sudo 問管理帳號的密碼 |
+| `hostname`~`verify` | 每台一個 SSH 連線做完 onboard 每一步。主機還不在保留的 IP 時,從 NAS 的租約找到它現在的 IP(先核對 MAC)連進去,在 `folders` 之前讓它重新取得 IP、換到保留的 IP | 第一次連線的主機金鑰(先在主控台 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`,指紋一樣才回答 `yes`);ssh 密碼(安裝時帳號沒有 key 時);**sudo 每台只問一次**;LDAP 查詢帳號密碼(沒給 `--bind-pw-file` 時,sudo 之後馬上問);`admin` 步驟設管理帳號的新密碼 |
+
+`hostname`、`admin` 在 SSH 連線裡直接做(`admin` 要設密碼);之後的步驟在主機的 systemd 暫時服務 `onboard-<編號>` 裡跑,記錄在主機的 `/var/log/onboard/<編號>.log`。換 IP 或安裝時的帳號在 `uid` 步驟被登出時,SSH 連線會中斷,這是預期的:管理用電腦會用管理帳號的 key 重新連線,接著顯示主機上的記錄(前面一段會重複)和結果。
 
 成功的樣子:最後印「全部完成:… 上線並驗證 0 個 NG」,結束碼 `0`。
 
 **停下來時**
 
-- 每一步都可以重複執行。照最後印出的指令(`--from <步驟>`)接著做,前面的不會再做;onboard 自己的訊息說從哪一步接著做時,那個步驟名稱也可以直接給 `--from`。
+- 每一步都可以重複執行。照最後印出的指令(`--from <步驟>`)接著做,前面的不會再做。只有一台時,onboard 自己的訊息說從哪一步接著做,那個步驟名稱也可以直接給 `--from`;好幾台一起做時照印出的指令,否則還沒做的主機會跳過前面的步驟。`--from` 在 `admin` 之後時不會再用 `--login` 的帳號登入。
 - 結束碼 `2`:步驟都做完,但驗證有 NG。只有「可以用密碼 SSH 登入的本機帳號」(安裝時建立的帳號)時是預期的,照[第 8 步](#8-移除舊的本機帳號)處理後,用印出的 `--from verify` 指令再驗證。
-- 結束碼 `3`:主機還沒有 docker(#242、#267 合併前,類別跳過 `docker`,但 `monitor` 需要它)。做到 `syslog` 先停;照[第 6 步](#6-dockersyslogzabbix)裝好 docker,再用印出的 `--from monitor` 指令接著做。
-- 「NAS 的租約找不到 … 現在的 IP」:主機沒開機、沒接網路,或網路設定是固定 IP(要先改成 DHCP,見第 3 步)。知道它現在的 IP 時加 `--current-ip <名稱>=<IP>`。
-- 「沒有換到保留的 IP」:在主控台看 `ip -4 addr`,修好後 `--from renew`。
+- 結束碼 `3`:主機還沒有 docker(onboard 不裝 docker,`monitor` 需要它)。做到 `monitor` 前先停;照[第 6 步](#6-dockersyslogzabbix)裝好 docker,再用印出的 `--from monitor` 指令接著做。
+- 「NAS 的租約找不到 … 現在的 IP」或「… 上看不到 … 的 MAC」:主機沒開機、沒接網路,或網路設定是固定 IP(要先改成 DHCP,見第 3 步)。知道它現在的 IP 時加 `--current-ip <名稱>=<IP>`。
+- 「沒有換到保留的 IP」:在主控台看 `ip -4 addr` 與 `/var/log/onboard/` 的記錄,修好後照印出的 `--from` 指令接著做。systemd-networkd 的網卡會先放掉原本的 IP 再重新要,DHCP 沒回應時主機可能沒有 IPv4,SSH 連不上,只能從主控台處理。
 
 做完還要做:Zabbix 加這台([第 6 步「Zabbix」](#zabbix))、要記錄什麼([第 9 步](#9-要記錄什麼))。
 

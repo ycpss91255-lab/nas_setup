@@ -60,7 +60,6 @@ case "\$a" in
     *"/etc/exports"*) cat $T/exports; exit 0 ;;
     *".leases"*) cat $T/leases; exit 0 ;;
     *"command -v docker"*) [ -f $T/nodocker ] && exit 1; echo /usr/bin/docker; exit 0 ;;
-    *sudo*) touch $T/renewed; exit 0 ;;
 esac
 exit 0
 STUB
@@ -68,11 +67,14 @@ STUB
 #!/bin/bash
 echo "ip \$*" >> $T/log/calls
 [ "\$1" = neigh ] || exit 0
-i="\${!#}"; m="\$(cat $T/mac.\$i 2>/dev/null)"
-if [ -n "\$m" ] && { [ -f $T/up.\$i ] || [ -f $T/renewed ]; }; then echo "\$i dev eth0 lladdr \$m REACHABLE"; fi
+i="\${!#}"; m="\$(cat $T/mac.\$i 2>/dev/null)"; st="\$(cat $T/state.\$i 2>/dev/null || echo REACHABLE)"
+if [ -n "\$m" ] && [ -f $T/up.\$i ]; then echo "\$i dev eth0 lladdr \$m \$st"; fi
 exit 0
 STUB
-    printf '#!/bin/bash\nexit 0\n' > "$T/bin/ping"
+    cat > "$T/bin/ping" <<STUB
+#!/bin/bash
+[ ! -f $T/noping.\${!#} ] && [ -f $T/up.\${!#} ]
+STUB
     cat > "$T/bin/getent" <<STUB
 #!/bin/bash
 awk -v n="\$2" '\$2==n{print \$1"  "\$2; f=1} END{exit !f}' $T/hosts
@@ -94,15 +96,27 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [[ "$output" == *"--from"* ]]
 }
 
-@test "new-host:兩台依序 add-host、onboard 前半、一次 NFS、onboard 後半" {
+@test "new-host:兩台依序 add-host、一次 NFS、每台一個 onboard session" {
     run two
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "add-host onboard onboard nfs onboard onboard " ]
+    [ "$(kinds)" = "add-host nfs onboard onboard " ]
     grep -q "^add-host add box-01 02:00:00:00:00:01 box-02 02:00:00:00:00:02 --config $T/add-host.conf --yes$" "$T/log/steps"
-    sed -n 2p "$T/log/steps" | grep -q -- '--host box-01 --class gpu --name box-01 --no-nfs-allow --until ldap'
-    sed -n 3p "$T/log/steps" | grep -q -- '--host box-02 '
-    sed -n 5p "$T/log/steps" | grep -q -- '--host box-01 --class gpu --name box-01 --no-nfs-allow --from folders'
+    sed -n 3p "$T/log/steps" | grep -q -- '--host box-01 --class gpu --name box-01 --no-nfs-allow --one-session'
+    sed -n 4p "$T/log/steps" | grep -q -- '--host box-02 '
+    ! grep -q -- '--until' "$T/log/steps"
+}
+
+@test "new-host:這支腳本自己不 ssh -t、不 sudo,sudo 只在 onboard 的單一 session" {
+    rm "$T/up.192.0.2.45"
+    printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.160"; touch "$T/up.192.0.2.160"
+    printf 'lease 192.0.2.160 {\n  binding state active;\n  hardware ethernet 02:00:00:00:00:01;\n}\n' > "$T/leases"
+    run nh --class gpu --yes --login installer box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q 'sudo' "$T/log/calls"
+    ! grep -q 'ssh -t' "$T/log/calls"
+    [ "$(grep -c '^onboard ' "$T/log/steps")" -eq 1 ]
 }
 
 @test "new-host:NFS 只登入一次,兩台的 IP 放在同一次,帳號預設用 add-host 設定檔" {
@@ -141,37 +155,46 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     ! grep -q '^nfs ' "$T/log/steps"
 }
 
-@test "new-host:--merge-to-ldap 時前半做到 uid(ldap 移到 uid 前面)" {
+@test "new-host:--merge-to-ldap 帶給 onboard" {
     run two --merge-to-ldap alice
     [ "$status" -eq 0 ]
-    sed -n 2p "$T/log/steps" | grep -q -- '--until uid --merge-to-ldap alice'
+    sed -n 3p "$T/log/steps" | grep -q -- '--merge-to-ldap alice'
 }
 
-@test "new-host:--login 只帶給前半段" {
+@test "new-host:--login 帶給 onboard" {
     run two --login installer
     [ "$status" -eq 0 ]
-    sed -n 2p "$T/log/steps" | grep -q -- '--login installer'
-    ! sed -n 5p "$T/log/steps" | grep -q -- '--login'
+    sed -n 3p "$T/log/steps" | grep -q -- '--login installer'
 }
 
-@test "new-host:--from nfs 跳過 add-host 與前半段" {
+@test "new-host:--from 在 admin 之後時不再用安裝帳號登入" {
+    run two --login installer --from ldap
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--login' "$T/log/steps"
+    grep -q -- '--from ldap' "$T/log/steps"
+    run two --login installer --from admin
+    grep -q -- '--login installer' "$T/log/steps"
+}
+
+@test "new-host:--from nfs 跳過 add-host" {
     run two --from nfs
     [ "$status" -eq 0 ]
     [ "$(kinds)" = "nfs onboard onboard " ]
 }
 
-@test "new-host:--from syslog 只做後半段的那一步之後,不做 NFS" {
+@test "new-host:--from syslog 只做 onboard 的那一步之後,不做 NFS" {
     run two --from syslog
     [ "$status" -eq 0 ]
     [ "$(kinds)" = "onboard onboard " ]
     grep -q -- '--from syslog' "$T/log/steps"
 }
 
-@test "new-host:--from admin 前半段從 admin 開始" {
+@test "new-host:--from admin 從 admin 開始" {
     run two --from admin
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "onboard onboard nfs onboard onboard " ]
-    sed -n 1p "$T/log/steps" | grep -q -- '--from admin --until ldap'
+    [ "$(kinds)" = "onboard onboard " ]
+    sed -n 1p "$T/log/steps" | grep -q -- '--from admin'
 }
 
 @test "new-host:不認得的 --from 時停止,什麼都不做" {
@@ -186,12 +209,22 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     run two
     echo "$output"
     [ "$status" -eq 1 ]
-    [ "$(kinds)" = "add-host onboard " ]
+    [ "$(kinds)" = "add-host nfs onboard " ]
     [[ "$output" == *"--from hostname"* ]]
 }
 
+@test "new-host:多台時不建議直接用 onboard 停下的那一步接著做" {
+    echo "box-02 4" > "$T/onboard-rc"
+    run two
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"也可以直接給 --from"* ]]
+    run nh --class gpu --yes box-02 02:00:00:00:00:02
+    [[ "$output" == *"也可以直接給 --from"* ]]
+}
+
 @test "new-host:驗證有 NG 時結束碼 2,不說全部完成" {
-    printf -- '--from 2\n' > "$T/onboard-rc"
+    printf -- '--one-session 2\n' > "$T/onboard-rc"
     run two
     echo "$output"
     [ "$status" -eq 2 ]
@@ -199,28 +232,87 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [[ "$output" == *"NG"* ]]
 }
 
-@test "new-host:主機還沒拿到保留 IP 時,從 NAS 租約找現在的 IP,用同一個主機金鑰別名續租,等到保留 IP" {
+@test "new-host:類別跳過 verify 時不說驗證 0 個 NG" {
+    sed -i 's/^CLASS_bare_SHARED=none$/CLASS_bare_SHARED=none\nCLASS_bare_SKIP=verify/' "$T/onboard.conf"
+    run nh --class bare --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"0 個 NG"* ]]
+}
+
+@test "new-host:主機還沒拿到保留 IP 時,從 NAS 租約找現在的 IP,交給 onboard 在同一個 session 續租" {
     rm "$T/up.192.0.2.45"
+    printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.160"; touch "$T/up.192.0.2.160"
     printf 'lease 192.0.2.160 {\n  binding state active;\n  hardware ethernet 02:00:00:00:00:01;\n}\n' > "$T/leases"
     run nh --class gpu --yes --login installer box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -q 'ssh -t -o HostName=192.0.2.160 -o HostKeyAlias=ip.lab.box-01 installer@box-01 sudo' "$T/log/calls"
-    [[ "$output" == *"192.0.2.45"* ]]
+    grep -q -- '--connect-ip 192.0.2.160 --host-key-alias ip.lab.box-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 2' "$T/log/steps"
 }
 
 @test "new-host:已經在保留 IP 上時不續租" {
     run two
     [ "$status" -eq 0 ]
-    ! grep -q 'ssh -t' "$T/log/calls"
+    ! grep -q -- '--renew-to' "$T/log/steps"
+}
+
+@test "new-host:ping 不通而 neighbor 只是 STALE 時不算已經在保留 IP" {
+    touch "$T/noping.192.0.2.45"; echo STALE > "$T/state.192.0.2.45"
+    printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.160"; touch "$T/up.192.0.2.160"
+    printf 'lease 192.0.2.160 {\n  binding state active;\n  hardware ethernet 02:00:00:00:00:01;\n}\n' > "$T/leases"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q -- '--renew-to 192.0.2.45' "$T/log/steps"
+}
+
+@test "new-host:擋 ping 但 ARP 確認 REACHABLE 時算已經在保留 IP" {
+    touch "$T/noping.192.0.2.45"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--renew-to' "$T/log/steps"
+}
+
+@test "new-host:租約取每個 IP 最後一筆,已釋放的不用" {
+    rm "$T/up.192.0.2.45"
+    printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.160"; touch "$T/up.192.0.2.160"
+    cat > "$T/leases" <<L
+lease 192.0.2.160 {
+  binding state active;
+  hardware ethernet 02:00:00:00:00:01;
+}
+lease 192.0.2.161 {
+  binding state active;
+  hardware ethernet 02:00:00:00:00:01;
+}
+lease 192.0.2.161 {
+  binding state free;
+  hardware ethernet 02:00:00:00:00:01;
+}
+L
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q -- '--connect-ip 192.0.2.160 ' "$T/log/steps"
+}
+
+@test "new-host:現在的 IP 上不是這台的 MAC 時停止,不登入主機" {
+    rm "$T/up.192.0.2.45"
+    printf '02:00:00:00:00:99\n' > "$T/mac.192.0.2.160"; touch "$T/up.192.0.2.160"
+    printf 'lease 192.0.2.160 {\n  binding state active;\n  hardware ethernet 02:00:00:00:00:01;\n}\n' > "$T/leases"
+    run nh --class gpu --yes box-01 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! grep -q '^onboard ' "$T/log/steps"
 }
 
 @test "new-host:租約找不到時用 --current-ip" {
     rm "$T/up.192.0.2.45"
+    printf '02:00:00:00:00:01\n' > "$T/mac.192.0.2.170"; touch "$T/up.192.0.2.170"
     run nh --class gpu --yes --current-ip box-01=192.0.2.170 box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -q 'HostName=192.0.2.170' "$T/log/calls"
+    grep -q -- '--connect-ip 192.0.2.170 ' "$T/log/steps"
 }
 
 @test "new-host:租約找不到也沒有 --current-ip 時停止並說明" {
@@ -231,14 +323,6 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     ! grep -q '^onboard ' "$T/log/steps"
 }
 
-@test "new-host:續租後等不到保留 IP 就停止" {
-    rm "$T/up.192.0.2.45" "$T/mac.192.0.2.45"
-    printf 'lease 192.0.2.160 {\n  binding state active;\n  hardware ethernet 02:00:00:00:00:01;\n}\n' > "$T/leases"
-    run nh --class gpu --yes box-01 02:00:00:00:00:01
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"--from renew"* ]]
-}
-
 @test "new-host:DHCP_MODE=api 會多一次 NAS 登入,停止" {
     sed -i 's/DHCP_MODE=helper/DHCP_MODE=api/' "$T/add-host.conf"
     run two
@@ -247,32 +331,52 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [ ! -s "$T/log/steps" ]
 }
 
-@test "new-host:目標沒有 docker 而類別跳過 docker 時,做到 syslog 停下,說明裝好後 --from monitor" {
-    touch "$T/nodocker"
+@test "new-host:onboard 在 monitor 前檢查 docker,沒有就結束碼 3 並說明 --from monitor" {
+    echo "box-01 3" > "$T/onboard-rc"
     run nh --class gpu --yes box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 3 ]
-    tail -n1 "$T/log/steps" | grep -q -- '--from folders --until syslog'
+    grep -q -- '--stop-without-docker' "$T/log/steps"
     [[ "$output" == *"--from monitor"* ]]
 }
 
-@test "new-host:--dry-run 不改東西、不登入 NAS、不續租,用 verify 檢查 onboard" {
+@test "new-host:--dry-run 不改東西、不登入 NAS、不登入主機" {
+    printf '"/share/D/homes" 192.0.2.45(rw)\n"/share/D/lab-share" 192.0.2.45(rw)\n' > "$T/exports"
     run nh --class gpu --dry-run box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(kinds)" = "add-host onboard " ]
+    [ "$(kinds)" = "add-host " ]
     grep -q -- '^add-host add box-01 02:00:00:00:00:01 --config .* --dry-run$' "$T/log/steps"
-    grep -q -- '--from verify' "$T/log/steps"
+    ! grep -q 'sudo' "$T/log/calls"
     ! grep -q 'ssh -t' "$T/log/calls"
-    [[ "$output" == *"已完成"* ]]
+    ! grep -q '^ssh .*box-01' "$T/log/calls"
+    [[ "$output" == *"--from verify"* ]]
 }
 
-@test "new-host:--dry-run 列出 NFS 要加哪些 IP,不呼叫 nas-nfs-access" {
+@test "new-host:--dry-run 還有要做的步驟時結束碼 1" {
     printf '"/share/D/homes" 192.0.2.45(rw)\n"/share/D/lab-share" 10.0.0.9(rw)\n' > "$T/exports"
     run nh --class gpu --dry-run box-01 02:00:00:00:00:01
-    [ "$status" -eq 0 ]
+    echo "$output"
+    [ "$status" -eq 1 ]
     ! grep -q '^nfs ' "$T/log/steps"
     [[ "$output" == *"lab-share"*"192.0.2.45"* ]]
+}
+
+@test "new-host:--dry-run 的 add-host 檢查失敗時結束碼不是 0" {
+    printf '"/share/D/homes" 192.0.2.45(rw)\n"/share/D/lab-share" 192.0.2.45(rw)\n' > "$T/exports"
+    printf '#!/bin/bash\necho "add-host $*" >> %s/log/steps\nexit 5\n' "$T" > "$R/network/add-host.sh"
+    run nh --class gpu --dry-run box-01 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+}
+
+@test "new-host:密碼檔放在 repo 裡時停止" {
+    printf 'x\n' > "$R/nas.secret"; chmod 600 "$R/nas.secret"
+    run nh --class gpu --yes --nas-pw-file "$R/nas.secret" box-01 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"repo"* ]]
+    run nh --class gpu --yes --bind-pw-file "$R/nas.secret" box-01 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
 }
 
 @test "new-host:沒有 --yes 也沒有終端機時不做任何事" {

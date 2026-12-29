@@ -32,10 +32,20 @@ usage() {
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
   --no-nfs-allow       不在 folders 之前改 NAS 的 NFS 允許名單(new-host.sh 已經一次處理好)
+  --one-session        整台只用一個 SSH 連線、sudo 只問一次:hostname、admin 在連線裡做,之後在目標機器的 systemd 暫時服務裡跑,
+                       記錄在目標機器的 /var/log/onboard/;連線中斷(換 IP、安裝帳號被登出)時,
+                       改用管理帳號的 key 重新連線接著看進度。沒給 --bind-pw-file 時 sudo 之後先問 LDAP 查詢帳號密碼
+  --connect-ip IP      (--one-session)這次從這個 IP 連線(主機還沒換到保留的 IP 時)
+  --host-key-alias A   (--one-session)和 --connect-ip 一起用的主機金鑰別名
+  --renew-to IP        (--one-session)在 folders 之前讓 --renew-mac 那張網卡重新取得 IP,等它換到這個 IP
+  --renew-mac MAC      (--one-session)要換 IP 的網卡 MAC
+  --renew-wait SEC     (--one-session)最多等幾秒換到 --renew-to,預設 180
+  --stop-without-docker (--one-session)做到 monitor 前主機還沒有 docker 就停下,結束碼 3
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
-結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,其他 = 某一步失敗
+結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker、停在 monitor 前(--stop-without-docker),
+        其他 = 某一步失敗
 
 步驟:hostname admin tailscale timesync uid ldapca ldap folders docker syslog monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
@@ -52,17 +62,22 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0
+RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FOLDERS_CONF="/etc/nas-folders.conf"
 
-cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; [ -z "${SECRETS:-}" ] || rm -rf "$SECRETS"; }
 trap cleanup EXIT
 
 parse() {
     case "${1:-}" in here|info) MODE="$1"; shift ;; esac
     while [ $# -gt 0 ]; do
+        case "$1" in
+            --bind-pw-file|--one-session|--in-unit) ;;
+            --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
+        esac
         case "$1" in
             --config)        CONFIG="${2:?}"; shift 2 ;;
             --host)          HOST="${2:?}"; shift 2 ;;
@@ -79,6 +94,15 @@ parse() {
             --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
             --stage)         STAGE="${2:?}"; shift 2 ;;
             --no-nfs-allow)  NO_NFS=1; shift ;;
+            --one-session)   ONE=1; shift ;;
+            --in-unit)       IN_UNIT=1; shift ;;
+            --session-id)    SESSION_ID="${2:?}"; shift 2 ;;
+            --connect-ip)    CONNECT_IP="${2:?}"; shift 2 ;;
+            --host-key-alias) KEY_ALIAS="${2:?}"; shift 2 ;;
+            --renew-to)      RENEW_TO="${2:?}"; shift 2 ;;
+            --renew-mac)     RENEW_MAC="${2:?}"; shift 2 ;;
+            --renew-wait)    RENEW_WAIT="${2:?}"; shift 2 ;;
+            --stop-without-docker) STOP_NO_DOCKER=1; shift ;;
             --dry-run)       DRY=1; shift ;;
             -h|--help)       usage 0 ;;
             *)               die "不認得的參數:$1(請看 --help)" ;;
@@ -285,19 +309,140 @@ plan_steps() {
     [ ${#todo[@]} -gt 0 ] || die "沒有要執行的步驟(檢查 --from、--until、--skip)"
 }
 
+check_one() {
+    [ "$ONE" -eq 1 ] || [ "$IN_UNIT" -eq 1 ] || return 0
+    [[ "$SESSION_ID" =~ ^[A-Za-z0-9-]{1,64}$ ]] || [ "$MODE" != here ] || die "--one-session 要給 --session-id(英數字與 -)"
+    [ -z "$CONNECT_IP" ] || [[ "$CONNECT_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--connect-ip 不正確:$CONNECT_IP"
+    [ -z "$KEY_ALIAS" ] || [[ "$KEY_ALIAS" =~ ^[A-Za-z0-9._-]+$ ]] || die "--host-key-alias 不正確:$KEY_ALIAS"
+    [[ "$RENEW_WAIT" =~ ^[0-9]{1,4}$ ]] || die "--renew-wait 要是秒數"
+    [ -z "$RENEW_TO" ] && [ -z "$RENEW_MAC" ] && return 0
+    [[ "$RENEW_TO" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--renew-to 不正確:${RENEW_TO:-<空白>}"
+    RENEW_MAC="${RENEW_MAC,,}"
+    [[ "$RENEW_MAC" =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || die "--renew-mac 不正確:${RENEW_MAC:-<空白>}"
+}
+
+has_ip() { ip -4 -o addr show dev "$1" 2>/dev/null | grep -qF " $2/"; }
+
+renew_check() {
+    local uuid method idx
+    RDEV="$(ip -o link show 2>/dev/null | awk -v m="$RENEW_MAC" '{for(i=1;i<NF;i++) if($i=="link/ether" && tolower($(i+1))==m){n=$2; sub(/:$/,"",n); sub(/@.*/,"",n); print n; exit}}')"
+    [ -n "$RDEV" ] || die "找不到 MAC 是 ${RENEW_MAC} 的網卡"
+    if has_ip "$RDEV" "$RENEW_TO"; then log "${RDEV} 已經是保留的 ${RENEW_TO},不用重新取得 IP"; RENEW_TO=""; return 0; fi
+    [ -z "$CONNECT_IP" ] || has_ip "$RDEV" "$CONNECT_IP" || die "這次 SSH 連到的 ${CONNECT_IP} 不在 ${RDEV}(${RENEW_MAC})上,不換 IP"
+    if systemctl is-active --quiet NetworkManager && uuid="$(nmcli -g GENERAL.CON-UUID device show "$RDEV" 2>/dev/null)" && [ -n "$uuid" ]; then
+        method="$(nmcli -g ipv4.method connection show uuid "$uuid" 2>/dev/null || true)"
+        [ "$method" = auto ] || die "${RDEV} 的 IPv4 設定是 ${method:-<讀不到>},不是 DHCP(auto);先改成 DHCP 再執行"
+        RENEW_CMD=(nmcli connection up uuid "$uuid" ifname "$RDEV")
+    elif systemctl is-active --quiet systemd-networkd && idx="$(cat "/sys/class/net/${RDEV}/ifindex" 2>/dev/null)" && [ -e "/run/systemd/netif/leases/${idx}" ]; then
+        RENEW_CMD=(networkctl reconfigure "$RDEV")
+    else
+        die "${RDEV} 不是由 NetworkManager 或 systemd-networkd 用 DHCP 管理,無法自動換到保留的 IP ${RENEW_TO}"
+    fi
+}
+
+renewed() {
+    systemctl is-active --quiet sssd || return 0
+    log "【renew】重新啟動 sssd(IP 換了,讓它馬上重新連 LDAP)"
+    systemctl try-restart sssd || log "  sssd 重新啟動失敗,繼續"
+}
+
+renew_now() {
+    local t rc=0
+    log "【renew】${RDEV} 重新取得 IP,換到保留的 ${RENEW_TO}(SSH 連線會中斷,管理用電腦會改用管理帳號重新連線)"
+    "${RENEW_CMD[@]}" || rc=$?
+    [ "$rc" -eq 0 ] || log "  ${RENEW_CMD[0]} 結束碼 ${rc},繼續等 ${RENEW_TO}"
+    for ((t=0; t<RENEW_WAIT; t++)); do
+        if has_ip "$RDEV" "$RENEW_TO"; then log "【renew】${RDEV} 已經是 ${RENEW_TO}"; RENEW_TO=""; renewed; return 0; fi
+        sleep 1
+    done
+    has_ip "$RDEV" "$RENEW_TO" && { RENEW_TO=""; renewed; return 0; }
+    die "${RDEV} 在 ${RENEW_WAIT} 秒內沒有換到 ${RENEW_TO}(在主控台看 ip -4 addr;DHCP 伺服器要回應這台的保留)"
+}
+
+share_log() {
+    local g f
+    g="$(id -gn "$(cfg ADMIN_USER)" 2>/dev/null)" || return 0
+    for f in "$LOGF" "$RCF"; do
+        [ -n "$f" ] && [ -f "$f" ] || continue
+        chgrp "$g" "$f" 2>/dev/null && chmod 640 "$f" || true
+    done
+}
+
+one_session_prepare() {
+    local w v
+    command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
+    [ -z "$RENEW_TO" ] || renew_check
+    w="$(mktemp -d /tmp/tmp.XXXXXXXXXX)"; chmod 700 "$w"; WORK="$w"
+    if [ -n "$BIND_FILE" ]; then
+        ( umask 077; head -n1 "$BIND_FILE" > "$w/bind" )
+        [[ "$(dirname "$BIND_FILE")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] && rm -f "$BIND_FILE"
+    elif [[ " ${todo[*]} " == *" ldap "* ]]; then
+        read -rsp "LDAP 查詢帳號 $(cfg SCAN_USER ldap-reader) 的密碼:" v || true; echo
+        [ -n "$v" ] || die "沒有輸入 LDAP 查詢帳號的密碼"
+        ( umask 077; printf '%s\n' "$v" > "$w/bind" ); v=""
+    fi
+    install -d -m 755 /var/log/onboard
+    LOGF="/var/log/onboard/${SESSION_ID}.log"; RCF="/var/log/onboard/${SESSION_ID}.rc"
+    rm -f "$RCF"; ( umask 077; : > "$LOGF" ); share_log
+    SECRETS="$w"; WORK=""; FG=1
+}
+
+one_session_launch() {
+    local w="$SECRETS" rc=0
+    SECRETS=""
+    log "接下來的步驟在 systemd 的暫時服務 onboard-${SESSION_ID} 裡跑(SSH 中斷也會繼續),記錄:${LOGF}"
+    systemd-run --quiet --collect --pipe --wait --unit "onboard-${SESSION_ID}" \
+        --setenv=INSTALL_ALL_SECRETS="$w" --setenv=ONBOARD_ROOT="$ROOT" --setenv=PATH="$PATH" \
+        -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
+    if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"
+    elif ! systemctl is-active --quiet "onboard-${SESSION_ID}"; then rm -rf "$w"; fi
+    exit "$rc"
+}
+
+unit_done() {
+    local rc="$1" rd
+    printf '%s\n' "$rc" > "$RCF"; share_log
+    cleanup
+    rd="$(dirname "$(dirname "$SELF")")"
+    [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] && rm -rf "$rd"
+    return 0
+}
+
+unit_start() {
+    LOGF="/var/log/onboard/${SESSION_ID}.log"; RCF="/var/log/onboard/${SESSION_ID}.rc"
+    trap '' HUP
+    exec > >(tee --output-error=warn -a "$LOGF") 2>&1
+    WORK="${INSTALL_ALL_SECRETS:-}"; unset INSTALL_ALL_SECRETS
+    [[ "$WORK" =~ ^/tmp/tmp\.[A-Za-z0-9]+$ ]] || WORK=""
+    trap 'unit_done $?' EXIT
+    [ -z "$RENEW_TO" ] || renew_check
+}
+
 here_main() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     load_config
+    check_one
     plan_steps
-    check_bind_file
-    if [ -n "$BIND_FILE" ]; then
-        WORK="$(mktemp -d)"; chmod 700 "$WORK"
-        ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
+    if [ "$IN_UNIT" -eq 1 ]; then unit_start
+    else
+        check_bind_file
+        [ "$ONE" -eq 0 ] || [ "$DRY" -eq 1 ] || one_session_prepare
+        if [ -n "$BIND_FILE" ] && [ "$FG" -eq 0 ]; then
+            WORK="$(mktemp -d)"; chmod 700 "$WORK"
+            ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
+        fi
     fi
     log "$(hostname) 上線:類別 ${CLASS},主機名稱 ${NAME},步驟 ${todo[*]}"
     local i=0 s rc
     for s in "${todo[@]}"; do
         i=$((i+1))
+        if [ "$FG" -eq 1 ] && [ "$(step_index "$s")" -gt "$(step_index admin)" ]; then one_session_launch; fi
+        if [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -le "$(step_index admin)" ]; then continue; fi
+        if [ -n "$RENEW_TO" ] && [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -ge "$(step_index folders)" ]; then renew_now; fi
+        if [ "$STOP_NO_DOCKER" -eq 1 ] && [ "$s" = monitor ] && ! command -v docker >/dev/null 2>&1; then
+            echo "錯誤:這台還沒有 docker,monitor 需要它。裝好 docker 後從 monitor 接著做(--from monitor)" >&2
+            exit 3
+        fi
         step_cmd "$s"
         if [ ${#CMD[@]} -eq 0 ]; then log "【${i}/${#todo[@]}】${s}:不用做"; continue; fi
         log "【${i}/${#todo[@]}】${s}:${CMD[0]}"
@@ -331,7 +476,10 @@ here_main() {
             exit 2
         fi
         [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
+        [ "$IN_UNIT" -eq 0 ] || share_log
     done
+    [ "$FG" -eq 0 ] || one_session_launch
+    [ -z "$RENEW_TO" ] || [ "$IN_UNIT" -eq 0 ] || renew_now
     log "完成:$(hostname)"
 }
 
@@ -407,6 +555,9 @@ phase_has() {
 run_phase() {
     local target="$1" from="$2" until="$3" key="$4" bind="$5" rd
     SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=600)
+    [ -z "$CONNECT_IP" ] || SSH_OPTS+=(-o "HostName=$CONNECT_IP")
+    [ -z "$KEY_ALIAS" ] || SSH_OPTS+=(-o "HostKeyAlias=$KEY_ALIAS")
+    [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
     local ts=0 mon=0 gpu=0 staged=0
     phase_has tailscale "$from" "$until" && ts=1
@@ -432,12 +583,56 @@ run_phase() {
     [ -z "$until" ] || args+=(--until "$until")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
     [ "$staged" -eq 0 ] || args+=(--stage "$rd/stage")
+    if [ "$ONE" -eq 1 ]; then
+        args+=(--one-session --session-id "$SESSION_ID" --renew-wait "$RENEW_WAIT")
+        [ -z "$RENEW_TO" ] || args+=(--renew-to "$RENEW_TO" --renew-mac "$RENEW_MAC")
+        [ -z "$RENEW_TO" ] || [ -z "$TARGET_IP" ] || args+=(--connect-ip "$TARGET_IP")
+        [ "$STOP_NO_DOCKER" -eq 0 ] || args+=(--stop-without-docker)
+    fi
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
     local rc=0
     ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
-    phase_cleanup
-    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "${HOST} 上線沒有完成,看上面的訊息"
+    if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
+        PHASE_DIR=""
+        ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
+        follow_session
+        rc="$FOLLOW_RC"
+    else
+        phase_cleanup
+    fi
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
+}
+
+follow_session() {
+    local admin o f t=0 lim n=0 r via
+    admin="$(cfg ADMIN_USER)"; f="/var/log/onboard/${SESSION_ID}"
+    o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+    [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    local -a vias=("")
+    [ -z "$CONNECT_IP" ] || vias+=("$CONNECT_IP")
+    lim=$((RENEW_WAIT + 180))
+    log "和 ${HOST} 的連線中斷了(換 IP 或安裝帳號被登出時是預期的),步驟在主機上繼續跑;改用 ${admin} 的 key 重新連線看進度"
+    : > "$WORK/follow"
+    while :; do
+        local -a vo=()
+        for via in "${vias[@]}"; do
+            vo=()
+            [ -z "$via" ] || { vo=(-o "HostName=$via"); [ -z "$KEY_ALIAS" ] || vo+=(-o "HostKeyAlias=$KEY_ALIAS"); }
+            if ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "test -r ${f}.log" </dev/null >/dev/null 2>&1; then via="ok:$via"; break; fi
+        done
+        if [[ "$via" != ok:* ]]; then
+            t=$((t + 5))
+            [ "$t" -lt "$lim" ] || die "${lim} 秒內沒辦法用 ${admin} 連回 ${HOST}${CONNECT_IP:+ 或 ${CONNECT_IP}} 讀進度;在主機主控台看 ${f}.log 與 ${f}.rc,修好後照上面的訊息用 --from 接著做"
+            sleep 5; continue
+        fi
+        [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
+        ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
+        n="$(wc -l < "$WORK/follow")"
+        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null | head -n1)" || r=""
+        if [[ "$r" =~ ^[0-9]+$ ]]; then FOLLOW_RC="$r"; return 0; fi
+        t=0
+    done
 }
 
 phase_cleanup() {
@@ -462,11 +657,15 @@ remote_main() {
     key="$(home_path "$(cfg ADMIN_PUBKEY)")"
     [ -r "$key" ] || die "讀不到 ADMIN_PUBKEY:$key"
     login="${LOGIN:-$admin}"
+    check_one
+    [ "$ONE" -eq 0 ] || [ -n "$SESSION_ID" ] || SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
     local ai fx ui split=0
     ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${UNTIL:-verify}")"
     [ "$login" = "$admin" ] || [ "$fx" -gt "$ai" ] || [ "$ui" -le "$ai" ] || split=1
+    [ "$ONE" -eq 0 ] || split=0
     if [ "$DRY" -eq 1 ]; then
-        if [ "$split" -eq 1 ]; then log "會用 ${login} 登入 ${HOST} 做到 admin,再用 ${admin} 做其餘步驟:${todo[*]}"
+        if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},一個連線、sudo 一次,依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
+        elif [ "$split" -eq 1 ]; then log "會用 ${login} 登入 ${HOST} 做到 admin,再用 ${admin} 做其餘步驟:${todo[*]}"
         else log "會用 ${login} 登入 ${HOST},依序執行:${todo[*]}"; fi
         return 0
     fi
@@ -478,6 +677,7 @@ remote_main() {
     else
         run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key" "$has_ldap"
     fi
+    if [ "${PHASE_RC:-0}" -eq 3 ]; then echo "錯誤:${HOST} 還沒有 docker,做到 monitor 前停下;裝好 docker 後加 --from monitor 接著做" >&2; exit 3; fi
     [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
     log "${HOST} 上線完成"
