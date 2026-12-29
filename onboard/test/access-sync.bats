@@ -611,3 +611,26 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -eq 2 ]
     [[ "$output" == *"兩次"* || "$output" == *"重複"* ]]
 }
+
+@test "check:角色對照檔宣告的 sshd Match 區塊列為已知，不算偏差;宣告了卻不存在算偏差" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    mkdir -p "$r/etc/ssh/sshd_config.d"
+    printf 'Match Group  group-gpu,!group-admins\n    ForceCommand /usr/sbin/nologin\n' > "$r/etc/ssh/sshd_config.d/60-jump-only.conf"
+    { cat "$FX/roles.conf"; echo 'SSHD_MATCH:host-a=Match Group group-gpu,!group-admins'; } > "$T/r.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run bash "$S" check --csv "$T/a.csv" --roles "$T/r.conf" --sudo-pw-file "$T/pw"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"已知"*"Match Group group-gpu,!group-admins"* ]]
+    rm "$r/etc/ssh/sshd_config.d/60-jump-only.conf"
+    run bash "$S" check --csv "$T/a.csv" --roles "$T/r.conf" --sudo-pw-file "$T/pw"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"宣告"*"Match Group group-gpu,!group-admins"* ]]
+}
+
+@test "desired:SSHD_MATCH 指到 CSV 裡沒有的主機是錯誤" {
+    { cat "$FX/roles.conf"; echo 'SSHD_MATCH:host-zz=Match Group group-gpu'; } > "$T/r.conf"
+    run bash "$S" desired --csv "$FX/notion-export.csv" --roles "$T/r.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"host-zz"* ]]
+}
