@@ -180,7 +180,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 
 1. **你的電腦**(要有 `ldap-utils`、`python3`):
    ```sh
-   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --home-ssh <NAS 的 ssh 名稱> --bind-user <查詢帳號> \
+   bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --home-ssh <NAS 的 ssh 名稱> \
         add --user <帳號> --group <群組>,<群組>
    ```
    - 先問 LDAP 管理員密碼，再問新帳號的初始密碼兩次(輸入時不顯示)。
