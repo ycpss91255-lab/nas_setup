@@ -353,7 +353,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
   - 每一台都會用 sudo 問管理帳號的密碼。
   - 在第 8 步之前跑，舊的本機帳號會列為「多出本機帳號」;`fleet.sh` 不讀類別的 `SKIP`,不裝 `monitor` 的類別會列「9100 沒有在聽」。這兩種是預期的。第 8 步做完再跑一次，結果留下來給第 9 步記錄。
   - 結束碼 `0` = 沒有偏差,`2` = 有偏差,`3` = 有主機連不上。
-  - 常見的偏差:sudoers 裡 Ubuntu 預設、指向不存在群組的 `%admin`(用 #245 的 `cleanup-orphans.sh` 清);管理帳號的 `authorized_keys` 和其他台不同(正本是管理用電腦上設定檔 `ADMIN_PUBKEY` 指的那把公鑰，`admin` 步驟只會加 key、不會拿掉多的 key,所以多出來的 key 先備份 `authorized_keys` 再手動刪掉,或用 `admin-key.sh`,見 [README.md](README.md));管理帳號不在 docker 群組(見第 6 步)。
+  - 常見的偏差:sudoers 裡 Ubuntu 預設、指向不存在群組的 `%admin`(用 #245 的 `cleanup-orphans.sh` 清);管理帳號的 `authorized_keys` 和其他台不同(正本是管理用電腦上設定檔 `ADMIN_PUBKEY` 指的那把公鑰，`admin` 步驟只會加 key、不會拿掉多的 key,所以多出來的 key 先備份 `authorized_keys` 再手動刪掉;`admin-key.sh rotate` 只換掉手上有私鑰的舊 key,清不掉多餘的公鑰);管理帳號不在 docker 群組(見第 6 步)。
 
 - 最後用一個可以登入這台的 LDAP 帳號實際登入:家目錄有 NAS 資料夾的連結，可以讀寫個人資料夾;能用 docker 的類別，`docker run --rm hello-world` 不用 sudo(要有映像檔)。登入後再用 #267 的 `install-rootless-docker.sh check --user <LDAP 帳號>`(帶到新機器的方式同第 6 步)確認這個帳號碰不到 rootful socket、自己的 daemon 有回應。
 
