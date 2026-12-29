@@ -53,7 +53,7 @@
 
 - [ ] 開著的網路裡**沒有任何共用密碼(Personal/PSK)的網路**,包括隱藏的、備用的、廠商內建的介面。
 - [ ] WPS 關閉。
-- [ ] MAC 白名單關閉，誰能連改由 LDAP 群組決定(原因見 [radius/ 停用 MAC 白名單](../radius/README.md#5-停用-mac-白名單))。
+- [ ] 路由器的 MAC 白名單關閉，誰能連改由 LDAP 群組與 RADIUS 決定(原因見 [radius/ MAC 白名單](../radius/README.md#5-mac-白名單))。
 - [ ] 不使用 Mesh(多台串接)。目前的 ASUS 在 AiMesh 模式下不能用帳號登入(見 [radius/ 限制](../radius/README.md#限制)),換廠牌時要另外確認。
 
 ### RADIUS
