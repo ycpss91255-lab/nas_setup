@@ -279,6 +279,9 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     [ "$status" -ne 0 ]
     run lu group-add --group 'x)(y' --user alice --yes
     [ "$status" -ne 0 ]
+    run lu group-add --group 'lab-gpu ' --user alice --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"群組名稱不合法"* ]]
 }
 
 @test "ldap-user:新增帳號時 curid 被別人改過就停止" {
