@@ -297,7 +297,7 @@ bash radius/wifi-allow.sh mode   report
 bash radius/wifi-allow.sh sync-to-notion
 ```
 
-- **新增裝置**:`add MAC 名稱 [使用者]`。名稱可以有空白(要加引號);使用者可以不給，只是紀錄。類別預設「個人裝置」,可用 `--category 網路孔`。同一個 MAC 再 `add` 一次就是修改。
+- **新增裝置**:`add MAC 名稱 [使用者]`。名稱可以有空白(要加引號);使用者可以不給，只是紀錄。類別預設「個人裝置」,可用 `--category 網路孔`。同一個 MAC 再 `add` 一次就是修改(沒給使用者、類別時沿用原本的;使用者給 `-` 才清空)。
 - **移除裝置**:`remove MAC`。
 - 每次修改：從 NAS 讀名單 → 修改 → 把 NAS 上的舊檔備份到 `wifi-radius/backup/` → 寫回 → 重新啟動容器，確認出現 `Ready to process requests`(沒有正常啟動就還原舊檔再啟動一次)→ 同步到 Notion。
 - 連不上 NAS 或讀不到名單時停止，不會寫出不完整的名單。讀取之後名單被別人改過時也停止，重跑一次即可。

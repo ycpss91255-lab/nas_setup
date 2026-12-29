@@ -39,6 +39,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   MAC 可以寫 aa:bb:cc:dd:ee:ff、AA-BB-CC-DD-EE-FF 或 aabb.ccdd.eeff,一律存成大寫加減號。
   名稱可以有空白;tab、換行等控制字元換成空白。
   使用者只是紀錄，可以不給;要給時只能有英數字、點、底線、減號，不能用 - 開頭。
+  修改已有的裝置時沒給使用者就沿用原本的;要清空就給 -。
   名單檔每行用 tab 分隔:MAC 名稱 使用者 類別(空的欄位寫 -),另有一行 mode report 或 mode enforce。
   mode report:不在名單的裝置照樣放行，只記一筆 notice。mode enforce:不在名單的裝置直接拒絕(預設)。
   ssh 用 BatchMode,不會問密碼；連不上或 NAS 上讀不到名單時停止，不會寫出不完整的名單。
@@ -381,12 +382,14 @@ case "$CMD" in
         [ ${#ARGS[@]} -ge 2 ] && [ ${#ARGS[@]} -le 3 ] || die "add 要給 MAC、名稱，可以再加使用者(看 --help)"
         mac="$(norm_mac "${ARGS[0]}")" || die "MAC 不合法:${ARGS[0]}"
         name="$(clean_name "${ARGS[1]}")"
-        usr="${ARGS[2]:--}"
+        usr="${ARGS[2]:-}"
         valid_user "$usr" || die "使用者不合法:$usr"
         if [ -n "${NAME[$mac]+x}" ]; then
+            usr="${usr:-${USER_OF[$mac]}}"
             cat="${CATEGORY:-${CAT[$mac]}}"
         else
             ORDER+=("$mac")
+            usr="${usr:--}"
             cat="${CATEGORY:-個人裝置}"
         fi
         NAME[$mac]="$name"
