@@ -20,15 +20,16 @@
                        root 排程每分鐘 ──▶ nas-dhcp-helper-root.sh
                                               │ 驗證通過才呼叫
                                               ▼
-                              qs_util -M dhcp -A add_reserved_ip|del_reserved_ip
-                              (NAS 網頁「保留的 IP」用的同一個後端)
+                    /var/cache/netmgr/<數字>_dhcp_set_reserved_ips_temp.json
+                    qs_util -M dhcp -A set_reserved_ips -I <網卡> --file_path <上面的檔>
+                              (NAS 網頁「保留的 IP」按套用時走的同一條路)
                                               │
 add-host.sh 讀回 ◀── results/<id>.res   status=ok|error、qs_util 結束碼
 ```
 
 1. add-host 用一般 ssh 把一行請求放進 `requests/`(先寫暫存名稱再改名，小幫手不會讀到寫一半的檔)。
 2. root 排程每分鐘啟動小幫手，一次最多跑約 55 秒、每 2 秒看一次有沒有新請求，所以通常幾秒內處理。
-3. 小幫手驗證請求，合法才呼叫 NAS 自己的 `qs_util`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，把這兩個設定檔權限改回 644(QTS 寫入後會變成任何人可寫)。
+3. 小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，把這兩個設定檔權限改回 644(QTS 寫入後會變成任何人可寫)。
 4. 結果寫到 `results/<id>.res`,每筆請求送一筆 syslog(local0.notice,不會觸發寄信的錯誤等級)。
 5. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、hosts、ssh。
 
@@ -64,10 +65,11 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 小幫手是用 root 執行沒錯，差別在於 **root 只做一件事，而且輸入由它自己檢查**:
 
 - **root 留在小幫手裡**:add-host 和管理帳號不用拿到 root,也不用存 NAS 密碼或兩步驟驗證碼。以前用網頁 API 要登入一個完整的管理 session,那個 session 能改 NAS 的任何設定;現在交出去的只有一行文字。
-- **請求只能要求 DHCP 保留**:小幫手只認 `add|del 名稱 MAC IP` 這一種格式，每個欄位用白名單比對，不符合就拒絕，請求內容不會被當成指令執行，也不會原樣寫進結果或 syslog。最壞的情況是有人塞進一筆範圍內、沒人用的保留。
+- **請求只能要求 DHCP 保留**:小幫手只認 `add|del 名稱 MAC IP` 這一種格式，每個欄位用白名單比對，不符合就拒絕，請求內容不會被當成指令執行，也不會原樣寫進結果或 syslog。最壞的情況是有人塞進或刪掉一筆範圍內的保留(刪除要名稱、MAC、IP 三個都對)。
 - **root 不寫使用者可寫的地方**:請求資料夾只有管理帳號能寫，小幫手先把請求檔搬進只有 root 能進的工作資料夾再讀;結果寫在只有 root 能寫的 `results/`。符號連結、硬連結、別人的檔案、過大的檔案都拒絕。
 - **小幫手本身換不掉**:腳本、設定檔與上層資料夾都只有 root 可寫;安裝與每次執行都會檢查，不符合就不執行。
-- **改的是 NAS 自己的工具**:實際修改交給 QTS 的 `qs_util`,不自己編輯設定檔，和網頁操作的結果一致。
+- **改的是 NAS 自己的工具**:實際修改交給 QTS 的 `qs_util`,而且用的是網頁「保留的 IP」同一條路，不自己編輯設定檔。
+- **只動一筆**:暫存檔裡只有這一筆的新增或刪除;改完後其他保留、動態範圍、閘道、DNS 都要和改之前完全相同，否則回 error 並在 syslog 記錄，讓管理者對照備份處理(小幫手不會自動改回去)。
 
 要注意的是：管理帳號本來就能用 sudo(要密碼)取得 root。小幫手不是用來限制這個帳號，而是讓 add-host 這條日常路徑不需要密碼和 root;帳號本身的保護仍然靠 SSH 金鑰與密碼。
 
@@ -89,7 +91,7 @@ del node-05 02:00:00:00:00:05 192.0.2.47
 
 - `add`:名稱、MAC、IP 任一個已經保留給別的項目就拒絕;三個都一樣就回 ok、不呼叫 `qs_util`。
 - `del`:三個都要和現有保留完全相同才刪;本來就沒有就回 ok。
-- `qs_util` 回 0 之後仍要讀回確認，設定沒變、`dhcpd -t` 沒過或 dhcpd 沒在跑都回 error。
+- `qs_util` 回 0 之後仍要讀回確認，設定沒變、其他保留或 DHCP 設定被改到、`dhcpd -t` 沒過或 dhcpd 沒在跑都回 error。
 
 結果檔 `results/<id>.res`:
 
@@ -120,7 +122,8 @@ modefix=nm_dhcpd.conf:666 dhcpd_eth0.conf:666
 - 處理時間最長約 1 分鐘(排程每分鐘一次);add-host 預設等 150 秒，等不到就收回請求並報錯。
 - 只處理一張網卡(`DHCP_IF`)與一個 /24 網段。
 - 安裝、更新、移除要用 sudo 一次。
-- `qs_util` 不是 QNAP 公開文件的指令(語法來自 NAS 的 netmgr API 定義檔),韌體更新後若行為改變，小幫手會在讀回確認時回 error,不會只看結束碼。
+- `qs_util` 不是 QNAP 公開文件的指令(語法來自 NAS 的 netmgr API 定義檔與網頁後端程式),韌體更新後若行為改變，小幫手會在讀回確認時回 error,不會只看結束碼。
+- QTS 的 `qs_util -A add_reserved_ip` 只接受 DHCP 動態範圍內的 IP,範圍外的會失敗但結束碼仍是 0,所以小幫手不用它，改走網頁的 `set_reserved_ips`(2026-12-29 在 QuTS hero 上確認)。
 
 ## 測試
 
