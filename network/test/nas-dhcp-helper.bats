@@ -304,3 +304,11 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
     [ -e "$H/results/.last-run" ]
     wait "$LPID"; LPID=""
 }
+
+@test "dhcp-helper:NAS 的 bash 是 3.2,root 端腳本不能用 bash 4 才有的語法" {
+    for f in /repo/network/nas-dhcp-helper-root.sh /repo/network/nas-dhcp-helper-install.sh; do
+        run grep -nE 'declare -A|local -A|typeset -A|mapfile|readarray|\$\{[A-Za-z_]+(,,|\^\^)|\|&|coproc|< <\(' "$f"
+        echo "$output"
+        [ "$status" -eq 1 ]
+    done
+}
