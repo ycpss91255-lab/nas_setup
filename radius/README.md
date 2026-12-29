@@ -29,6 +29,10 @@
   - [Apple 描述檔](#apple-描述檔)
   - [各系統實測狀態](#各系統實測狀態)
 - [5. MAC 白名單](#5-mac-白名單)
+  - [手機要關掉隨機 MAC](#手機要關掉隨機-mac)
+  - [管理白名單](#管理白名單)
+  - [第一次從 Notion 匯入(只用一次)](#第一次從-notion-匯入只用一次)
+  - [同步到 Notion](#同步到-notion)
 - [日常管理](#日常管理)
   - [看登入紀錄](#看登入紀錄)
 - [實測結果](#實測結果)
@@ -98,7 +102,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。**目前 NAS 上跑的是 #344 的設定(含 MAC 白名單)**:#344 合併前要重新部署，用 #344 分支的 `conf/`,並保留 NAS 上的白名單檔 `wifi-macs.txt`;用這裡的 `conf/` 會失去白名單檢查。
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.txt`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有一行 `mode enforce` 的 `wifi-macs.txt`,等第 4 步容器建立並正常啟動後，再用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 `127.0.0.1`,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
    - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
      1. NAS 匯入自建 CA 簽的憑證(含 `127.0.0.1`),重新啟動 LDAP 伺服器。
@@ -243,18 +247,108 @@ CONNECT.md 各系統步驟的參考:
 
 ## 5. MAC 白名單
 
-- **路由器**的 MAC 篩選關閉：名單要在路由器另外維護，誰能連由 LDAP 群組決定。所有頻段(含訪客網路)都只用 Enterprise。
-- **RADIUS** 的 MAC 白名單已啟用(2026-12-29 起，`enforce`):帳密正確**而且**裝置的 MAC 有登記才連得上，帳號密碼仍然要輸入。MAC 可以被複製，所以白名單只是多一道關卡，不能取代帳密。
-- 手機與電腦可能用隨機 MAC,使用者要對這個網路關掉。使用者的登記步驟見 [CONNECT.md 的「連線前：登記裝置」](CONNECT.md#連線前登記裝置)。
-- 名單主檔、管理工具與這一節的完整說明見 #344(尚未合併)。
+帳密正確**而且**裝置的 MAC 在白名單裡，才能連 Wi-Fi。只有帳密、或只有 MAC 都連不上：**密碼一定要輸入**,白名單不會取代帳密。
 
-第二組訪客網路那組停用的 Personal 網路如果要重新打開，密碼要只有管理員知道：知道密碼的人就都能連。
+- 白名單只決定「哪些裝置可以連」。名單上的裝置，用任何有效的 LDAP 帳號(在 Wi-Fi 群組)登入都可以;「使用者」欄只是紀錄這台是誰的，不限制登入的帳號。
+- 主檔在 NAS 的 `wifi-radius/wifi-macs.txt`,用 [`wifi-allow.sh`](#管理白名單) 改。Notion 設備總表是唯讀的鏡像，每次改完自動同步過去，不要在 Notion 改。
+- 檢查在 RADIUS 做，不在路由器：路由器的 MAC 篩選關著。
+- 不在白名單的裝置在第一個封包就被拒絕，不會去問 LDAP,也不算密碼錯誤次數。
+- 拒絕的紀錄送到 NAS Syslog,等級是 notice,不會寄信:
+  - 不在白名單:`Login rejected, device not in Wi-Fi allowlist: [anonymous] (client … cli MAC)`
+  - 容器紀錄是 `Login incorrect (device not in Wi-Fi allowlist)`。
+  - EAP 的拒絕不會把原因(`Reply-Message`)傳給裝置，裝置只會顯示連線失敗。
+- 白名單有兩種模式，寫在白名單檔的 `mode` 那一行:
+  - `enforce`(預設):不在名單就拒絕。
+  - `report`:照樣放行，只記一筆 `… (report only, allowed)` 的 notice。改名單前可以先切到 report 看會擋到誰。
+- MAC 可以被複製，所以白名單是多一道關卡，不能取代帳密。
+
+### 手機要關掉隨機 MAC
+
+iPhone、Android、Windows 預設對每個 Wi-Fi 用隨機的 MAC,白名單認不得，會被拒絕。連這個 SSID 前先關掉:
+
+- **iPhone / iPad**:設定 → Wi-Fi → 這個網路旁的 ⓘ →「私密 Wi-Fi 位址」改成「關閉」。
+- **Android**:設定 → 網路和網際網路 → Wi-Fi → 這個網路的齒輪 →「隱私權」或「MAC 位址類型」改成「使用裝置 MAC」。
+- **Windows 11**:設定 → 網路和網際網路 → Wi-Fi → 這個網路的內容 →「隨機硬體位址」改成「關閉」。
+- **macOS 15 以後**:系統設定 → Wi-Fi → 這個網路的「詳細資訊」→「私密 Wi-Fi 位址」改成「關閉」。
+- 關掉後要加進白名單的 MAC 是裝置本身的 MAC(關閉後在同一個畫面看得到)。
+- 各系統的選單名稱依官方說明整理，尚未逐一實測，版本不同時位置可能不一樣。
+
+### 管理白名單
+
+在自己的電腦用 `wifi-allow.sh` 改(說明：`bash radius/wifi-allow.sh --help`)。SSH 用金鑰登入 NAS,不會問密碼。
+
+第一次使用先寫設定檔 `~/.config/nas_setup/wifi-allow.conf`(或用環境變數 `WIFI_ALLOW_CONF` 指定位置):
+
+```sh
+NAS=<NAS 的 ssh 名稱>
+DIR=/share/Container/wifi-radius
+NOTION_TOKEN_FILE=<Notion token 檔，權限 600>
+NOTION_DATA_SOURCE=<設備總表的 data source ID>
+```
+
+日常操作:
+
+```sh
+bash radius/wifi-allow.sh list
+bash radius/wifi-allow.sh add    aa:bb:cc:dd:ee:ff "小明 筆電" xiaoming
+bash radius/wifi-allow.sh add    aa:bb:cc:dd:ee:01 印表機 --category 個人裝置
+bash radius/wifi-allow.sh remove aa:bb:cc:dd:ee:ff
+bash radius/wifi-allow.sh mode   report
+bash radius/wifi-allow.sh sync-to-notion
+```
+
+- **新增裝置**:`add MAC 名稱 [使用者]`。名稱可以有空白(要加引號);使用者可以不給，只是紀錄。類別預設「個人裝置」,可用 `--category 網路孔`。同一個 MAC 再 `add` 一次就是修改(沒給使用者、類別時沿用原本的;使用者給 `-` 才清空)。
+- **移除裝置**:`remove MAC`。
+- 每次修改：從 NAS 讀名單 → 修改 → 把 NAS 上的舊檔備份到 `wifi-radius/backup/`(權限 600)→ 寫回 → 重新啟動容器，確認容器真的重新啟動、而且新的紀錄出現 `Ready to process requests`(沒有正常啟動就還原舊檔再啟動一次)→ 同步到 Notion。
+- 連不上 NAS 或讀不到名單時停止，不會寫出不完整的名單。讀取之後名單被別人改過、或別人正在修改時也停止，重跑一次即可。
+- 新名單傳到 NAS 後先核對內容，傳送中斷、內容不完整時不寫入。
+- 寫入後、確認重新啟動前中斷(例如斷線)時,NAS 上會留下「還沒確認套用」的標記;重跑同一個指令會再重新啟動一次，確認後才同步 Notion。
+- 同一時間只能有一個修改:NAS 上的 `wifi-radius/.wifi-macs.lock` 是修改中的鎖，結束時自動刪除。NAS 突然斷電等情況留下這個資料夾時，確定沒有人在改再手動刪除。
+- 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.txt` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入(`sync-to-notion` 也檢查 `wifi-radius` 和 `wifi-macs.txt`,不符合就不同步)。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
+- 限制：只檢查上面這幾層，不檢查更上層的共用資料夾(例如 `Container`)。上層共用資料夾的權限由 NAS 管理者負責，不要讓一般帳號能寫。
+- 未套用標記(`wifi-radius/.wifi-macs.pending`)只記備份檔名;內容不對、指向的備份不存在、是符號連結或權限不對時停止，確認後刪除標記再重跑。
+- 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。
+- 名單檔每行用 tab 分隔:`MAC 名稱 使用者 類別`(空的欄位寫 `-`,不能留空;連續 tab、開頭或結尾的 tab 會停止)。舊的空白分隔格式(`MAC 名稱 [使用者]`)也讀得懂，下次修改時會換成 tab 格式。
+- 只改本機的檔案、不連 NAS(測試用):加 `--file 檔案`。新建的檔案權限 600,已有的保留原本的權限。`sync-to-notion` 不能用 `--file`,一定從 NAS 的主檔同步。
+
+### 第一次從 Notion 匯入(只用一次)
+
+名單改成 NAS 為主檔之前，來源是 Notion。第一次部署時，要在第一次 `sync-to-notion` **之前**把 Notion 的名單整份匯入 NAS(匯入需要 integration 時，先做[同步到 Notion](#同步到-notion)的建立 integration 第 1–4 步):
+
+1. Notion 打開設備總表的「Wi-Fi 白名單」檢視 → 右上角 `⋯` → 匯出 →「Markdown & CSV」,勾「只匯出目前檢視」。
+2. `bash radius/wifi-allow.sh import-csv --csv <匯出的 CSV>`
+
+- 只收有 MAC、Ethernet/Wi-Fi 是 Wi-Fi(或空白)的列;CSV 有「Wi-Fi 白名單」欄時只收勾選的列(不小心匯出整張設備總表時，不會把已移出白名單的裝置加回來);匯入結果是 0 台時停止;CSV 有密碼類欄位時停止；會移除超過 3 台時要加 `--allow-removed`。
+- 舊的 `sync-from-csv` 已停用。匯出的 CSV 用完就刪，不要放進公開 repo。
+
+### 同步到 Notion
+
+Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀，檢視名稱標示「由 NAS 同步，請勿在此修改」)。檢視只顯示勾選了「Wi-Fi 白名單」欄的列。
+
+- 每次 `add`、`remove`、`mode` 之後自動同步，也可以手動跑 `sync-to-notion`。
+- 同一時間只有一個同步(NAS 上的 `wifi-radius/.wifi-notion.lock`,別人正在同步時最多等 2 分鐘);拿到同步鎖後，再等正在進行的修改完成(`.wifi-macs.lock`)才讀 NAS 的名單，有還沒確認套用的修改時不同步。所以不會用舊的、或之後被還原的名單蓋掉 Notion。
+- 會取消超過 3 列的「Wi-Fi 白名單」勾選，或 NAS 名單是空的但 Notion 有勾選時，列出那些裝置並停止;確定要取消就加 `--allow-removed`。
+- 要同步的名單筆數和 NAS 上的不一致(例如本機暫存空間不足)時停止，不寫 Notion。
+- 只寫名稱、類別、MAC、使用者、Ethernet/Wi-Fi 和「Wi-Fi 白名單」勾選欄，**不會寫密碼**。
+- 名單上的裝置：用 MAC 找到那一列就更新，找不到就新增一列(Wi-Fi、勾選)。名單上沒寫類別時不改 Notion 的類別。
+- 不在名單的列只取消「Wi-Fi 白名單」勾選，不刪除(設備總表也記錄其他資訊)。
+- Notion 裡同 MAC 有好幾列(不論有線或無線)、或同 MAC 的那一列是有線(Ethernet)網卡時，那台不同步，列出來並回傳失敗。
+- Notion 同步失敗時,NAS 上的修改仍然有效;照提示修好後跑 `sync-to-notion`。
+- 用 Notion API(`Notion-Version: 2025-09-03`)與 internal integration 的 token。token 檔權限要是 600,由程式讀檔，不放在命令列。
+
+建立 integration(只做一次):
+
+1. 到 Notion 的 Developer portal(<https://app.notion.com/developers/connections>)新增 internal connection,選這個工作區。
+2. 在 Configuration → Capabilities 勾「Read content」「Update content」「Insert content」,不用勾使用者資訊。
+3. 複製 token,存成權限 600 的檔案，路徑寫進設定檔的 `NOTION_TOKEN_FILE`。
+4. Notion 打開設備總表 → 右上角 `⋯` →「Add connections」→ 選剛建立的 connection。沒加的話 API 會回 404。
+5. **先做完[第一次從 Notion 匯入](#第一次從-notion-匯入只用一次)**,再跑一次 `bash radius/wifi-allow.sh sync-to-notion` 確認。NAS 名單還是空的時同步會停止(不會把 Notion 的勾選全部取消)。
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 
 ## 日常管理
 
-- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組，再把他的裝置 MAC 加進 RADIUS 白名單(見[第 5 節](#5-mac-白名單))。
+- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組，再把他的裝置加進 [MAC 白名單](#5-mac-白名單)。
 - **停用人**:移出 Wi-Fi 群組或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
 - **換路由器**:新的路由器要支援 WPA2/WPA3-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
@@ -550,13 +644,15 @@ bash wifi-setup-linux.sh --remove
 | `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
 | `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
-| `conf/start.sh` | 容器啟動時把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
+| `conf/start.sh` | 容器啟動時檢查白名單 `wifi-macs.txt` 並轉成 FreeRADIUS 的格式(有不合法的行就停下，說明第幾行),把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
 | `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
-| `conf/policy/wifi` | 檢查：有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |
+| `conf/policy/wifi` | 檢查:MAC 在白名單、有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |
 | `conf/mods/wifi_syslog` | 每次登入結果呼叫 `wifi-log.sh`,不等結果，送不出去也不影響登入 |
 | `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
+| `conf/mods/wifi_macs` | MAC 白名單：外層用 MAC 查名單 |
+| `wifi-allow.sh` | 管理 MAC 白名單(主檔在 NAS):新增、移除、切換模式，寫回 NAS 並重新啟動容器，再同步到 Notion |
 | `conf/clients.conf` | 只接受路由器(`CLIENT_IP`),其他來源一律不回應 |
 | `client/build-kit.sh` | 產生用戶端一鍵設定檔(把 SSID 和 CA 填進範本) |
 | `client/templates/` | Linux、Windows 腳本範本 |
