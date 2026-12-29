@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load guide-helper.bash
+
 B=/repo/radius/client/build-kit.sh
 CA=/repo/radius/client/test/fixtures/test-ca.pem
 
@@ -158,4 +160,29 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
         [ "$status" -ne 0 ]
         [ -z "$(ls -A "$T/target")" ]
     done
+}
+
+@test "--guide 完整成品的檔案集合和預期清單完全相同" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    cat > "$T/expected" <<'FILES'
+.SHA256SUMS
+連線說明.md
+Android/wifi-ca.pem
+Android/連線說明-Android.md
+Linux/wifi-ca.pem
+Linux/wifi-setup-linux.sh
+Linux/連線說明-Linux.md
+Linux/images/00-wifi-list.png
+Linux/images/01-security.png
+Linux/images/02-identity.png
+Windows/wifi-ca.crt
+Windows/wifi-setup-windows.cmd
+Windows/wifi-setup-windows.ps1
+Windows/連線說明-Windows.md
+macOS與iPhone/LabWiFi.mobileconfig
+macOS與iPhone/連線說明-macOS.md
+macOS與iPhone/連線說明-iPhone.md
+FILES
+    diff -u <(sort "$T/expected") <(find "$T/kit" -type f -printf '%P\n' | sort)
 }

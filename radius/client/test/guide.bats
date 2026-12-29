@@ -2,20 +2,12 @@
 
 B=/repo/radius/client/build-kit.sh
 CA=/repo/radius/client/test/fixtures/test-ca.pem
-GUIDE=/repo/radius/guide
+load guide-helper.bash
 OS_DOCS="Windows/連線說明-Windows.md macOS與iPhone/連線說明-macOS.md macOS與iPhone/連線說明-iPhone.md Android/連線說明-Android.md Linux/連線說明-Linux.md"
 
 setup() { T="$(mktemp -d)"; export HOME="$T/home"; mkdir -p "$HOME"; }
 teardown() { rm -rf "$T"; }
 fp() { openssl x509 -in "$CA" -noout -fingerprint "-$1" | sed 's/.*=//'; }
-
-test_guide() {
-    real256="$(grep -rhoE '([0-9A-F]{2}:){31}[0-9A-F]{2}' "$GUIDE" | head -n1)"
-    real1="$(grep -rhoE '`[0-9A-F]{40}`' "$GUIDE" | head -n1 | tr -d '`')"
-    [ -n "$real256" ] && [ -n "$real1" ]
-    cp -r "$GUIDE" "$T/guide"
-    find "$T/guide" -name '*.md' -exec sed -i -e "s/$real256/$(fp sha256)/g" -e "s/$real1/$(fp sha1 | tr -d :)/g" {} +
-}
 
 links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep -v '://' || true; }
 
@@ -62,8 +54,10 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ -s "$T/kit/guide.md" ]
     [ ! -e "$T/kit/連線說明.md" ]
-    grep -qF '](../guide.md)' "$T/kit/Android/連線說明-Android.md"
-    run grep -rnF '](../連線說明.md)' "$T/kit"
+    for f in $OS_DOCS; do
+        grep -qF '先完成[登記裝置](../guide.md#登記裝置)' "$T/kit/$f"
+    done
+    run grep -rnF '](../連線說明.md' "$T/kit"
     [ "$status" -eq 1 ]
 }
 
@@ -276,7 +270,7 @@ check_refs() {
     done
     for f in 連線說明.md $OS_DOCS; do
         while IFS= read -r l; do
-            [ -f "$(dirname "$T/kit/$f")/$l" ] || { echo "$f 的連結 $l 連不到"; false; }
+            [ -f "$(dirname "$T/kit/$f")/${l%%#*}" ] || { echo "$f 的連結 $l 連不到"; false; }
         done < <(links "$T/kit/$f")
     done
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
@@ -339,23 +333,61 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
+check_settings() {
+    local doc="$1" cmd
+    case "$2" in
+        Windows)
+            grep -Fxq '| 網路名稱 | `YOUR_SSID` |' "$doc" &&
+            grep -Fxq '| EAP 方法 | EAP-TTLS |' "$doc" &&
+            grep -q '^| 驗證方法 | .*（PAP） |$' "$doc" &&
+            grep -Fxq '| 私人識別碼 | `anonymous` |' "$doc" &&
+            grep -Fxq '| 伺服器網域 | `radius.wifi.lan` |' "$doc" &&
+            grep -Fq '「隨機硬體位址」選「關閉」' "$doc"
+            ;;
+        Android)
+            grep -Fxq '| EAP 方法 | TTLS |' "$doc" &&
+            grep -Fxq '| 階段 2 驗證 | PAP |' "$doc" &&
+            grep -Fxq '| 匿名身分 | `anonymous` |' "$doc" &&
+            grep -Fxq '| 網域 | `radius.wifi.lan` |' "$doc" &&
+            grep -Fxq '| CA 憑證 | 剛才安裝的那張 |' "$doc" &&
+            grep -q '^| 隱私權 .* | 使用裝置 MAC |$' "$doc"
+            ;;
+        Linux)
+            cmd="$(sed -n '/^## 用指令設定$/,/^## 連不上$/p' "$doc" | grep '^nmcli connection add ')"
+            grep -Eq '^\| Authentication \| [^|]*(穿隧式 TLS|TTLS)' "$doc" &&
+            grep -Fxq '| Inner authentication | PAP |' "$doc" &&
+            grep -q '^| Anonymous identity | [^|]*anonymous' "$doc" &&
+            grep -q '^| 網域 | [^|]*radius\.wifi\.lan' "$doc" &&
+            grep -q '^| CA certificate | [^|]*wifi-ca\.pem' "$doc" &&
+            [[ " $cmd " == *" 802-11-wireless.cloned-mac-address permanent "* ]] &&
+            [[ " $cmd " == *" 802-1x.eap ttls "* ]] &&
+            [[ " $cmd " == *" 802-1x.phase2-auth pap "* ]]
+            ;;
+    esac
+}
+
+@test "設定值改成 PEAP 或隨機 MAC 時檢查失敗" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    check_settings "$doc" Linux
+    for change in 's/^| Authentication |.*/| Authentication | PEAP |/' '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/'; do
+        sed "$change" "$doc" > "$T/bad.md"
+        run check_settings "$T/bad.md" Linux
+        [ "$status" -ne 0 ]
+    done
+}
+
+@test "macOS 一直要密碼時依版本指引刪除描述檔" {
+    help="$(sed -n '/一直要密碼/,$p' "$GUIDE/macOS與iPhone/連線說明-macOS.md")"
+    [[ "$help" == *刪*描述檔* ]]
+    grep -q 'macOS 13、14.*系統設定 → 隱私權與安全性 → 描述檔' <<< "$help"
+    grep -q 'macOS 15 以上.*系統設定 → 一般 → 裝置管理' <<< "$help"
+}
+
 @test "說明沒有漏掉連線需要的設定值" {
     for os in Windows Android Linux; do
-        doc="$GUIDE/$os/連線說明-$os.md"
-        table="$(grep '^|' "$doc")"
-        case "$os" in
-            Windows) fields=(EAP-TTLS YOUR_SSID); grep -q 隨機硬體位址 "$doc" ;;
-            Android) fields=(TTLS '使用裝置 MAC' 'CA 憑證') ;;
-            Linux)
-                fields=('| Authentication |' '| Anonymous identity |' '| CA certificate |' '| Inner authentication |' wifi-ca.pem)
-                grep -q cloned-mac-address "$doc"
-                grep -q '失敗.*已知網路.*複製的 MAC 位址.*永久' "$doc"
-                ;;
-        esac
-        for v in PAP anonymous radius.wifi.lan "${fields[@]}"; do
-            [[ "$table" == *"$v"* ]] || { echo "$os 表格少了 $v"; false; }
-        done
+        check_settings "$GUIDE/$os/連線說明-$os.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
     done
+    grep -Fq '設定 → Wi-Fi →「已儲存的網路」→ 點 `YOUR_SSID` →「身分」分頁 →「複製的 MAC 位址」選「永久」→ 套用，再連一次' "$GUIDE/Linux/連線說明-Linux.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
         grep -q '私密 Wi-Fi 位址' "$doc"
@@ -366,13 +398,13 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 
 @test "說明資料夾裡的 PNG 圖片也放進成品，.SHA256SUMS 有列，連結連得到" {
     test_guide
-    mkdir -p "$T/guide/Linux/images"
-    printf '\x89PNG\r\n\x1a\n' > "$T/guide/Linux/images/x.png"
-    echo '![x](images/x.png)' >> "$T/guide/Linux/連線說明-Linux.md"
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    cmp "$T/guide/Linux/images/x.png" "$T/kit/Linux/images/x.png"
-    grep -q ' Linux/images/x.png$' "$T/kit/.SHA256SUMS"
+    for img in 00-wifi-list.png 01-security.png 02-identity.png; do
+        grep '^!\[' "$T/kit/Linux/連線說明-Linux.md" | grep -Fq "](images/$img)"
+        cmp "$T/guide/Linux/images/$img" "$T/kit/Linux/images/$img"
+        grep -Fq " Linux/images/$img" "$T/kit/.SHA256SUMS"
+    done
     [ "$(stat -c %a "$T/kit/Linux/images")" = 755 ]
 }
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load guide-helper.bash
+
 B=/repo/radius/client/build-kit.sh
 P=/repo/radius/client/publish-kit.sh
 CA=/repo/radius/client/test/fixtures/test-ca.pem
@@ -152,12 +154,8 @@ teardown() { rm -rf "$T"; }
 }
 
 @test "有說明副本、中文檔名的成品也能發佈到遠端" {
-    t="$(grep -rhoE '([0-9A-F]{2}:){31}[0-9A-F]{2}' /repo/radius/guide | head -n1)"
-    s1="$(grep -rhoE '`[0-9A-F]{40}`' /repo/radius/guide | head -n1 | tr -d '`')"
-    cp -r /repo/radius/guide "$T/g"
-    find "$T/g" -name '*.md' -exec sed -i -e "s/$t/$(openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//')/g" \
-        -e "s/$s1/$(openssl x509 -in "$CA" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')/g" {} +
-    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/g" >/dev/null
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
     mkdir -p "$T/共用 資源"
     PATH="$T/bin:$PATH" run bash "$P" --backup "$T/bk/old" "$T/kit" "nas:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -387,4 +385,32 @@ check_unmodified() {
     [ "$status" -eq 0 ]
     [ ! -e "$T/a/CONNECT.md" ]
     grep -qx current "$T/bk/next-$DAY/CONNECT.md"
+}
+
+@test "備份位置上一層可為指向共用資料夾的符號連結" {
+    ln -s "$T/bk" "$T/share"
+    echo old > "$T/a/Linux/wifi-setup-linux.sh"
+    bash "$P" --backup "$T/share/old" "$KIT" "$T/a"
+    grep -qx old "$T/bk/old-$DAY/Linux/wifi-setup-linux.sh"
+    cmp "$KIT/Linux/wifi-setup-linux.sh" "$T/a/Linux/wifi-setup-linux.sh"
+}
+
+@test "新清單有 connect.md 時不備份也不移除 CONNECT.md" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" --guide-name connect.md
+    echo old > "$T/a/CONNECT.md"
+    bash "$P" --backup "$T/bk/old" "$T/kit" "$T/a"
+    cmp "$T/kit/connect.md" "$T/a/connect.md"
+    grep -qx old "$T/a/CONNECT.md"
+    [ ! -e "$T/bk/old-$DAY/CONNECT.md" ]
+}
+
+@test "自訂首頁檔名時先備份再移除舊的頂層連線說明.md" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" --guide-name guide.md
+    echo old > "$T/a/連線說明.md"
+    bash "$P" --backup "$T/bk/old" "$T/kit" "$T/a"
+    grep -qx old "$T/bk/old-$DAY/連線說明.md"
+    [ ! -e "$T/a/連線說明.md" ]
+    cmp "$T/kit/guide.md" "$T/a/guide.md"
 }
