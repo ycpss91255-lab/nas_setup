@@ -95,6 +95,19 @@ check "暫存目錄不由 SSH 帳號建立(容器以 root 建立)" no "$([ -e "$
 check "第一次部署重建容器" "compose -f compose.yaml up -d --force-recreate" "$(grep '^compose' "$WORK/docker.log")"
 check "compose 用部署目錄" yes "$(grep -q "LOG_FORWARDER_DIR=$WORK/nas/log-forwarder" "$WORK/compose-env.log" && echo yes || echo no)"
 
+modes() { (cd "$WORK/nas/log-forwarder" && stat -c '%a' . compose.yaml fluent-bit.yaml docker-meta.lua .env | tr '\n' ' ' | sed 's/ $//'); }
+check "部署後目錄 755、設定檔 644、.env 600" "755 644 644 644 600" "$(modes)"
+
+chmod 777 "$WORK/nas/log-forwarder" "$WORK/nas/log-forwarder/compose.yaml" "$WORK/nas/log-forwarder/fluent-bit.yaml"
+chmod 666 "$WORK/nas/log-forwarder/.env"
+out="$(deploy --dry-run)"
+check "dry-run 列出權限要修正" yes "$(grep -q '權限：要修正' <<<"$out" && echo yes || echo no)"
+check "dry-run 不改權限" "777 777 777 644 666" "$(modes)"
+out="$(deploy -y)"
+check "內容沒變但權限被放寬：修回來" "755 644 644 644 600" "$(modes)"
+check "內容沒變但權限被放寬：不重建容器" 1 "$(ups)"
+check "內容沒變但權限被放寬：說明已修正" yes "$(grep -q '權限已修正' <<<"$out" && echo yes || echo no)"
+
 out="$(deploy -y)"
 check "重跑且沒有變更：不動容器" 1 "$(ups)"
 check "重跑且沒有變更：提示不需要變更" yes "$(grep -q '不需要變更' <<<"$out" && echo yes || echo no)"
