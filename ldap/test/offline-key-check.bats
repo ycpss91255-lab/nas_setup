@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     if [ "$1" = -y ]; then cp "$2" "$T/pw.captured"; stat -c %a "$2" > "$T/pw.mode"; echo "$2" > "$T/pw.path"; fi
     shift
 done
+if [ -e "$T/ldapsearch.out" ]; then cat "$T/ldapsearch.out"; else echo "dn: uid=alice,ou=people,dc=example,dc=com"; fi
 exit "$(cat "$T/ldapsearch.rc" 2>/dev/null || echo 0)"
 SH
     cat > "$T/bin/ldbsearch" <<'SH'
@@ -103,11 +104,20 @@ D=86400
     run key_login
     [ "$status" -eq 0 ]
     grep -q -- '-H ldaps://192.0.2.10:636' "$T/ldapsearch.log"
+    grep -q '(uid=alice)' "$T/ldapsearch.log"
     grep -q -- '-D uid=ldap-reader,ou=people,dc=example,dc=com' "$T/ldapsearch.log"
     [ -z "$(grep 'SECRET' "$T/ldapsearch.log")" ]
     [ "$(cat "$T/pw.captured")" = "SECRET pw=1" ]
     [ "$(cat "$T/pw.mode")" = 600 ]
     [ ! -e "$(cat "$T/pw.path")" ]
+}
+
+@test "連得到 NAS 但 NAS 上已經沒有這個帳號時拒絕" {
+    write_check
+    last_online 60
+    : > "$T/ldapsearch.out"
+    run key_login
+    [ "$status" -ne 0 ]
 }
 
 @test "TLS 設定照 sssd.conf;沒設 CA 時不蓋掉系統預設" {
