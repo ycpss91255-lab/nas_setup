@@ -59,7 +59,7 @@ jobs:
           flag radius radius/test/run.sh radius
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
           flag monitor monitor/test/zabbix-alert.sh monitor tools
-          flag backup backup/test/run.sh backup
+          flag backup backup/test/run.sh backup ldap
 
   harness:
     runs-on: ubuntu-latest
