@@ -442,3 +442,11 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
     [[ "$output" == *"Wi-Fi 白名單"* ]]
     [ "$(writes)" = 0 ]
 }
+
+@test "add:修改已有的裝置沒給使用者時沿用原本的，給 - 才清空" {
+    w add --file "$L" 02:00:00:00:00:01 a member
+    w add --file "$L" 02:00:00:00:00:01 b
+    has 02-00-00-00-00-01 b member 個人裝置
+    w add --file "$L" 02:00:00:00:00:01 b -
+    has 02-00-00-00-00-01 b - 個人裝置
+}
