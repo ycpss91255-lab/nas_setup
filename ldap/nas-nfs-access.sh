@@ -113,7 +113,10 @@ login() {
     resp="$(curl -sk --max-time 20 --data @"$WORK/body" "${BASE}/cgi-bin/authLogin.cgi" || true)"
     rm -f "$WORK/body"
     [ -n "$resp" ] || die "連不到 ${BASE}"
-    [ "$(xml_field "$resp" authPassed)" = 1 ] || die "登入 NAS 失敗(${USER_NAME})"
+    if [ "$(xml_field "$resp" authPassed)" != 1 ]; then
+        [ "$(xml_field "$resp" need_2sv)" != 1 ] || die "${USER_NAME} 開了兩步驟驗證,這支腳本不能登入;請用沒有開兩步驟驗證的 NAS 管理員帳號"
+        die "登入 NAS 失敗(${USER_NAME})"
+    fi
     SID="$(xml_field "$resp" authSid)"
     [[ "$SID" =~ ^[A-Za-z0-9]+$ ]] || die "NAS 沒有回傳 session"
     [ "$(xml_field "$resp" isAdmin)" = 1 ] || die "${USER_NAME} 不是 NAS 管理員"
