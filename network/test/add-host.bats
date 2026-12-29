@@ -25,6 +25,8 @@ if [ "$1" = -G ]; then exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"; fi
 while [[ "${1:-}" == -* ]]; do case "$1" in -o) shift 2 ;; *) shift ;; esac; done
 host="$1"; shift
 [ "$host" = nas-test ] || { echo "ssh: unknown host $host" >&2; exit 255; }
+if tr '\0' '\n' < /proc/$PPID/environ 2>/dev/null | grep -q '^ADD_HOST_SID='; then touch "$T/sid-in-env"; fi
+if [ -f "$T/ssh-down" ] && [[ "$*" == *"$T/helper/re"* ]] && [[ "$*" != *"cat >"* ]]; then exit 255; fi
 exec bash -c "$*"
 EOF
     cat > "$T/bin/curl" <<'EOF'
@@ -663,12 +665,12 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     grep -qx 'login user=admin1 ok' "$T/log/qts"
 }
 
-@test "add-host:沒有終端機時用設定檔的帳號，需要驗證碼就提示加 --otp" {
+@test "add-host:沒有終端機時用設定檔的帳號，需要驗證碼就提示加 --otp-stdin" {
     export FAKE_QTS_2SV=246810
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -ne 0 ]
-    [[ "$output" == *"--otp"* ]]
-    run ah add box-02 02:00:00:00:00:01 --otp 246810
+    [[ "$output" == *"--otp-stdin"* ]]
+    run ah add box-02 02:00:00:00:00:01 --otp-stdin <<< 246810
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'login user=admin1 ok' "$T/log/qts"
@@ -738,6 +740,7 @@ helper_mode() {
     cat > "$T/bin/qs_util" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$T/log/qs"
+[ ! -f "$T/qs-hook" ] || bash "$T/qs-hook"
 exec python3 /repo/network/test/fake-qs-util.py "$@"
 EOF
     chmod 755 "$T/bin/qs_util"
@@ -845,4 +848,175 @@ ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
     run ahh add new-01 02:00:00:00:02:01
     [ "$status" -ne 0 ]
     [[ "$output" == *"HELPER_DIR"* ]]
+}
+
+@test "add-host:remove 不改沒有被這個工具管理的名稱所在的共用 Host 行" {
+    c="$T/home/.ssh/config.d/02-lab.conf"
+    printf '\nHost foo-01 other-x\n    User someone\n' >> "$c"
+    run python3 /repo/network/hostcfg.py ssh-remove "$c" lab ip.lab other-x
+    [ "$status" -eq 0 ]
+    [ "$output" = "$(cat "$c")" ]
+}
+
+@test "add-host:remove 時同一個名稱出現在多行共用 Host 就停下" {
+    c="$T/home/.ssh/config.d/02-lab.conf"
+    printf '\nHost box-01 bar-01\n    User someone\n' >> "$c"
+    run python3 /repo/network/hostcfg.py ssh-remove "$c" lab ip.lab box-01
+    [ "$status" -ne 0 ]
+}
+
+@test "add-host:等小幫手期間 NAS DNS 被別人改了就不覆蓋" {
+    helper_mode
+    printf 'echo "192.0.2.99     other.lab.example" >> "$T/nas/lab.hosts"\n' > "$T/qs-hook"
+    run ahh add new-01 02:00:00:00:02:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重跑"* ]]
+    grep -q other.lab.example "$T/nas/lab.hosts"
+    ! grep -q new-01 "$T/nas/lab.hosts" || false
+}
+
+@test "add-host:等小幫手期間這台電腦的 hosts 被改了就不覆蓋" {
+    helper_mode
+    printf 'printf "192.0.2.98\\tip.lab.other\\n" >> "$T/home/hosts.d/02-lab.hosts"\n' > "$T/qs-hook"
+    run ahh add new-01 02:00:00:00:02:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q ip.lab.other "$T/home/hosts.d/02-lab.hosts"
+}
+
+@test "add-host:本機設定檔是符號連結時寫到真正的檔案，連結保留" {
+    mv "$T/home/hosts.d/02-lab.hosts" "$T/home/real.hosts"
+    ln -s "$T/home/real.hosts" "$T/home/hosts.d/02-lab.hosts"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -L "$T/home/hosts.d/02-lab.hosts" ]
+    grep -q ip.lab.box-02 "$T/home/real.hosts"
+}
+
+@test "add-host:NAS DNS 的暫存檔名稱固定時被搶先放了符號連結也不會寫到別處" {
+    echo keep > "$T/victim"
+    ln -s "$T/victim" "$T/nas/lab.hosts.add-host.tmp"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$(cat "$T/victim")" = keep ]
+    [ ! -L "$T/nas/lab.hosts" ]
+    grep -q box-02.lab.example "$T/nas/lab.hosts"
+}
+
+@test "add-host:api 模式預設驗證憑證;只設 NAS_PIN 才用 -k 加公鑰指紋;有 CA 用 --cacert" {
+    run ah add box-02 02:00:00:00:00:01 --dry-run
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    grep '^curl' "$T/log/calls" | grep -q .
+    ! grep '^curl' "$T/log/calls" | grep -qE '(^| )-k( |$)' || false
+    run ah remove box-02
+    : > "$T/log/calls"
+    echo 'NAS_PIN=sha256//AAAA' >> "$T/add-host.conf"
+    run ah add box-03 02:00:00:00:00:03
+    echo "$output"
+    grep '^curl' "$T/log/calls" | grep -qE ' -k --pinnedpubkey sha256//AAAA'
+    : > "$T/log/calls"
+    sed -i '/^NAS_PIN=/d' "$T/add-host.conf"
+    : > "$T/ca.pem"; echo "NAS_CACERT=$T/ca.pem" >> "$T/add-host.conf"
+    run ah remove box-03
+    grep '^curl' "$T/log/calls" | grep -q -- "--cacert $T/ca.pem"
+    ! grep '^curl' "$T/log/calls" | grep -qE '(^| )-k( |$)' || false
+}
+
+@test "add-host:curl 不讀 ~/.curlrc、不走 proxy" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    ! grep '^curl' "$T/log/calls" | grep -v '^curl -q ' | grep -q . || false
+    ! grep '^curl' "$T/log/calls" | grep -v -- "--noproxy \*" | grep -q . || false
+}
+
+@test "add-host:--otp 不接受命令列上的驗證碼" {
+    run ah add box-02 02:00:00:00:00:01 --otp 246810
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--otp-stdin"* ]]
+    ! grep -q '^curl' "$T/log/calls" || false
+}
+
+@test "add-host:API 錯誤只顯示錯誤碼，不原樣轉出回應內容" {
+    export FAKE_QTS_COMBO='[{"data":"sid=SECRETSID","err_code":"-2","desc":{"url":"/x?sid=SECRETSID"},"status_code":"200"}]'
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"-2"* ]]
+    [[ "$output" != *SECRETSID* ]]
+}
+
+@test "add-host:syslog 訊息不放在指令參數裡" {
+    cat > "$T/bin/timeout" <<'EOF'
+#!/bin/bash
+echo "timeout $*" >> "$T/log/timeout"
+exec /usr/bin/timeout "$@"
+EOF
+    chmod 755 "$T/bin/timeout"
+    sed -i 's/^SYSLOG_HOST=.*/SYSLOG_HOST=127.0.0.1\nSYSLOG_PORT=9/' "$T/add-host.conf"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -s "$T/log/timeout" ]
+    ! grep -q box-02 "$T/log/timeout" || false
+}
+
+@test "add-host:一次加多台時 NAS session 不放在環境變數傳給子程序" {
+    run ah add box-02 02:00:00:00:00:01 box-03 02:00:00:00:00:02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/sid-in-env" ]
+    [ "$(grep -c '^login ' "$T/log/qts")" -eq 1 ]
+}
+
+@test "add-host:helper 模式 --ip 在 EXCLUDE 或超出 HELPER_RANGE 就先停(--dry-run 也一樣)" {
+    NOHELPER=1 helper_mode
+    run ahh add new-01 02:00:00:00:02:01 --ip 192.0.2.46 --dry-run
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"EXCLUDE"* ]]
+    printf 'HELPER_NET=192.0.2\nHELPER_RANGE=4-60\n' >> "$T/add-host.conf"
+    run ahh add new-01 02:00:00:00:02:01 --ip 192.0.2.100 --dry-run
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"HELPER_RANGE"* ]]
+    run ahh add new-01 02:00:00:00:02:01 --ip 192.0.2.100
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/helper/requests")" ]
+    [ -z "$(ls "$T/backup")" ]
+}
+
+@test "add-host:helper 模式一次加多台，後面有名稱超過 32 字也全部不做" {
+    NOHELPER=1 helper_mode
+    before=$(snapshot)
+    run ahh add new-01 02:00:00:00:02:01 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 02:00:00:00:02:02
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"32"* ]]
+    [ "$(snapshot)" = "$before" ]
+    [ -z "$(ls -A "$T/helper/requests")" ]
+}
+
+@test "add-host:等小幫手時被中斷(TERM)會收回還沒處理的請求" {
+    NOHELPER=1 HWAIT=30 helper_mode
+    setsid bash /repo/network/add-host.sh add new-01 02:00:00:00:02:01 --config "$T/add-host.conf" --yes > "$T/log/out" 2>&1 &
+    P=$!
+    for _ in $(seq 100); do [ -n "$(ls -A "$T/helper/requests")" ] && break; sleep 0.1; done
+    [ -n "$(ls -A "$T/helper/requests")" ]
+    kill -TERM -- "-$P"
+    wait "$P" || true
+    cat "$T/log/out"
+    [ -z "$(ls -A "$T/helper/requests")" ]
+}
+
+@test "add-host:等小幫手時連線中斷、確認不了狀態就明講請求可能還在，不繼續做" {
+    NOHELPER=1 HWAIT=2 helper_mode
+    touch "$T/ssh-down"
+    run ahh add new-01 02:00:00:00:02:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"可能還在"* ]]
+    [[ "$output" != *"改用讀回"* ]]
 }
