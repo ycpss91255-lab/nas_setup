@@ -55,8 +55,48 @@ say() {
 
 fail() { echo "$TAG: $1" >&2; say "停止:$1"; exit 1; }
 
+root_only() {
+    local m o
+    [ -e "$1" ] && [ ! -L "$1" ] || return 1
+    o=$(stat -c %u "$1" 2>/dev/null) || return 1
+    m=$(stat -c %a "$1" 2>/dev/null) || return 1
+    [ "$o" = 0 ] || return 1
+    (( (8#$m & 8#022) == 0 )) || return 1
+    no_acl_w "$1"
+}
+
+no_acl_w() {
+    command -v getfacl >/dev/null 2>&1 || return 0
+    [ -z "$(getfacl -cpn "$1" 2>/dev/null | awk -F: '
+        /^default:/ { next }
+        $1 == "mask" { mask = substr($3, 1, 3) }
+        ($1 == "user" || $1 == "group") && $2 != "" { n++; p[n] = substr($3, 1, 3) }
+        END { for (i = 1; i <= n; i++) if (substr(p[i], 2, 1) == "w" && (mask == "" || substr(mask, 2, 1) == "w")) print i }')" ]
+}
+
+parents_ok() {
+    local d=$1 strict=1 o m
+    while [ "$d" != / ]; do
+        d=$(dirname "$d")
+        [ ! -L "$d" ] || return 1
+        o=$(stat -c %u "$d" 2>/dev/null) || return 1
+        m=$(stat -c %a "$d" 2>/dev/null) || return 1
+        [ "$o" = 0 ] || return 1
+        if (( (8#$m & 8#022) != 0 )) && { [ -n "$strict" ] || (( (8#$m & 8#1000) == 0 )); }; then return 1; fi
+        no_acl_w "$d" || return 1
+        strict=""
+    done
+}
+
+pre_fail() { echo "$TAG: $1" >&2; logger -t "$TAG" -p local0.notice "停止:$1" 2>/dev/null || true; exit 1; }
+
+SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
+root_only "$SELF" || pre_fail "$SELF 不是 root 擁有或其他帳號可寫，不執行"
+root_only "$(dirname "$SELF")" || pre_fail "$(dirname "$SELF") 不是 root 擁有或其他帳號可寫，不執行"
 for v in $(compgen -v CF_); do unset "$v"; done
 [ -f "$CONF" ] && [ ! -L "$CONF" ] || { echo "$TAG: 找不到設定檔 $CONF" >&2; exit 1; }
+root_only "$CONF" || pre_fail "$CONF 不是 root 擁有或其他帳號可寫，不執行"
+root_only "$(dirname "$CONF")" || pre_fail "$(dirname "$CONF") 不是 root 擁有或其他帳號可寫，不執行"
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
@@ -108,20 +148,15 @@ RES="$DIR/results"
 WORK="$DIR/work"
 LOCK="$WORK/lock"
 
-root_only() {
-    local m o
-    [ -e "$1" ] && [ ! -L "$1" ] || return 1
-    o=$(stat -c %u "$1" 2>/dev/null) || return 1
-    m=$(stat -c %a "$1" 2>/dev/null) || return 1
-    [ "$o" = 0 ] || return 1
-    (( (8#$m & 8#022) == 0 ))
-}
 
 for p in "$DIR" "$RES" "$WORK" "$CONF" "$CACHE_DIR"; do
     root_only "$p" || fail "$p 不是 root 擁有或其他帳號可寫，不執行"
 done
 [ -d "$REQ" ] && [ ! -L "$REQ" ] || fail "$REQ 不是資料夾，不執行"
 [ "$(stat -c %u "$REQ")" = "$REQ_UID" ] || fail "$REQ 的擁有者不是設定的帳號，不執行"
+m=$(stat -c %a "$REQ")
+(( (8#$m & 8#022) == 0 )) && no_acl_w "$REQ" || fail "$REQ 其他帳號可寫，不執行"
+parents_ok "$DIR" || fail "$DIR 的上層資料夾不是只有 root 可寫(直接上層也不能是 sticky 的公用資料夾),不執行"
 
 take_lock() {
     local p age
@@ -275,14 +310,16 @@ dhcpd_has() {
 
 NM_MODE=""
 DH_MODE=""
+WROTE=""
 snap_modes() {
     NM_MODE=$(stat -c %a "$NM_CONF" 2>/dev/null || true)
     DH_MODE=$(stat -c %a "$DHCPD_CONF" 2>/dev/null || true)
+    [[ "$NM_MODE" =~ ^[0-7]{3,4}$ ]] || NM_MODE=644
+    [[ "$DH_MODE" =~ ^[0-7]{3,4}$ ]] || DH_MODE=644
 }
 
 fix_one() {
     local f=$1 want=$2 m
-    [ -n "$want" ] || return 0
     [ -f "$f" ] && [ ! -L "$f" ] || return 1
     want=$(printf '%o' $(( 8#$want & ~8#022 )))
     m=$(stat -c %a "$f" 2>/dev/null) || return 1
@@ -424,6 +461,7 @@ handle() {
     if ! ( set -C; umask 077; printf '{"%s": [{"Device_name": "%s", "IP_address": "%s", "MAC_address": "%s", "ifname": "%s"}]}\n' "$verb" "$name" "$ip" "$mac" "$IFACE" > "$tf" ) 2>/dev/null; then
         reject "$id" "沒辦法寫暫存檔"; return
     fi
+    WROTE=1
     "$QS_UTIL" -M dhcp -A set_reserved_ips -I "$IFACE" --file_path "$tf" > "$WORK/qs.out" 2>&1
     rc=$?
     rm -f "$WORK/qs.out"
@@ -498,7 +536,14 @@ process_all() {
 }
 
 take_lock || exit 0
-trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" != "$$" ] || rm -rf "$LOCK"' EXIT
+on_exit() {
+    [ -z "$WROTE" ] || fix_modes || say "結束時沒辦法把設定檔權限修好"
+    [ "$(cat "$LOCK/pid" 2>/dev/null)" != "$$" ] || rm -rf "$LOCK"
+}
+trap on_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 END=$((SECONDS + LOOP_SECONDS))
 while :; do
     process_all

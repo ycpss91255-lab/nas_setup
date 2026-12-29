@@ -32,6 +32,7 @@ PS_CMD=$T/bin/ps
 CACHE_DIR=$T/cache
 EOF
     chmod 644 "$H/helper.conf"
+    install -m 644 /repo/network/nas-dhcp-helper-root.sh "$H/nas-dhcp-helper-root.sh"
 }
 
 teardown() {
@@ -100,7 +101,7 @@ EOF
 }
 
 req() { printf '%s\n' "$2" > "$H/requests/.$1.tmp"; mv "$H/requests/.$1.tmp" "$H/requests/$1.req"; }
-runh() { bash /repo/network/nas-dhcp-helper-root.sh --conf "$H/helper.conf" run; }
+runh() { bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run; }
 res() { cat "$H/results/$1.res"; }
 
 @test "dhcp-helper:--help 顯示中文說明" {

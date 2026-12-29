@@ -767,7 +767,8 @@ EOF
     sed -i 's/^DHCP_MODE=.*/DHCP_MODE=helper/' "$T/add-host.conf"
     printf 'HELPER_DIR=%s\nHELPER_WAIT=%s\n' "$H" "${HWAIT:-20}" >> "$T/add-host.conf"
     if [ "${NOHELPER:-0}" = 0 ]; then
-        bash /repo/network/nas-dhcp-helper-root.sh --conf "$H/helper.conf" run >/dev/null 2>&1 &
+        install -m 644 /repo/network/nas-dhcp-helper-root.sh "$H/nas-dhcp-helper-root.sh"
+        bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run >/dev/null 2>&1 &
         HPID=$!
     fi
 }
