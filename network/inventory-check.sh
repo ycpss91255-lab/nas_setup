@@ -34,8 +34,10 @@ usage() {
       - 同一個 IP 保留兩次以上，或同一個 DNS 名稱對到多個保留 IP
 
 結束碼:0 全部一致;1 有 NG;2 參數錯誤、主機清單格式錯誤(含同名兩筆)、
-讀不到主機清單或 NAS 的設定、dhcpd 設定的 fixed-address 不是單一 IPv4,
-或比對時發生非預期的錯誤。
+讀不到主機清單或 NAS 的設定、dhcpd 設定的 host 區塊有問題(fixed-address 不是
+單一 IPv4、有兩個以上，或區塊沒有結尾 })、找不到必要的工具(ssh、getent、awk、
+python3 等)、建不了暫存檔，或比對時發生非預期的錯誤。
+名稱不分大小寫。
 對 NAS 只執行 cat 讀設定檔;設定檔路徑只接受 / 開頭、由英數字與 . _ - / 組成。
 TXT
     exit "${1:-2}"
@@ -74,20 +76,25 @@ done
 [ -z "$SSH_PREFIX" ] || [[ "$SSH_PREFIX" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
     || die "--ssh-prefix 只能用英數字與 . _ -,且要以英數字開頭:$SSH_PREFIX"
 
-W="$(mktemp -d)"
+for c in ssh getent awk python3 mktemp head tr; do
+    command -v "$c" > /dev/null 2>&1 || die "找不到必要的工具 $c"
+done
+
+W="$(mktemp -d)" || die "建不了暫存目錄"
 trap 'rm -rf "$W"' EXIT
+trap 'exit 2' ERR
 
 awk -v re="$TARGET_RE" '
     {sub(/\r$/, "")}
     /^[[:space:]]*(#|$)/ {next}
     NF!=2 || $1 !~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ || $2 !~ re {bad=1; print "主機清單格式錯誤(第 " NR " 行):要是「短名稱 ssh 目標」兩欄，名稱不含 ." > "/dev/stderr"; next}
-    seen[$1]++ {bad=1; print "主機清單格式錯誤(第 " NR " 行):名稱 " $1 " 重複" > "/dev/stderr"; next}
-    {print $1, $2}
+    seen[tolower($1)]++ {bad=1; print "主機清單格式錯誤(第 " NR " 行):名稱 " $1 " 重複" > "/dev/stderr"; next}
+    {print tolower($1), $2}
     END {exit bad}
 ' < "$HOSTS_LIST" > "$W/list" || exit 2
 
 rcat() {
-    if ! ssh -n -o BatchMode=yes -o ConnectTimeout=10 -- "$NAS_SSH" "cat $1" > "$2" 2> "$W/err"; then
+    if ! ssh -T -n -o BatchMode=yes -o ConnectTimeout=10 -- "$NAS_SSH" "cat $1" > "$2" 2> "$W/err"; then
         die "讀不到 NAS 上的 $1(ssh:$(head -c 300 "$W/err" | tr '\r\n' '  '))"
     fi
 }
@@ -101,15 +108,22 @@ import sys
 text = re.sub(r"#[^\n]*", "", open(sys.argv[1], encoding="utf-8", errors="replace").read())
 octet = r"(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 ipv4 = re.compile(octet + r"(\." + octet + r"){3}")
-for m in re.finditer(r"\bhost\s+(\S+)\s*\{([^}]*)\}", text):
+for m in re.finditer(r"\bhost\s+(\S+)\s*\{", text):
+    close = text.find("}", m.end())
+    if close < 0:
+        sys.stderr.write("錯誤:dhcpd 設定 host %s 的區塊沒有結尾 }\n" % m.group(1))
+        sys.exit(2)
     mac, ip = "", None
-    for st in m.group(2).split(";"):
+    for st in text[m.end():close].split(";"):
         w = st.split()
         if len(w) >= 3 and w[0] == "hardware" and w[1] == "ethernet":
             mac = w[2].lower()
         elif w and w[0] == "fixed-address":
             if len(w) != 2 or not ipv4.fullmatch(w[1]):
                 sys.stderr.write("錯誤:dhcpd 設定 host %s 的 fixed-address 不是單一 IPv4:%s\n" % (m.group(1), " ".join(w[1:])))
+                sys.exit(2)
+            if ip is not None:
+                sys.stderr.write("錯誤:dhcpd 設定 host %s 有兩個以上的 fixed-address\n" % m.group(1))
                 sys.exit(2)
             ip = w[1]
     if ip:
@@ -118,8 +132,25 @@ PY
 
 awk '
     {sub(/\r$/, ""); sub(/#.*/, "")}
-    NF>=2 {for (i = 2; i <= NF; i++) {n = $i; sub(/\..*/, "", n); if (n ~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/ && !seen[$1 "\t" n]++) print $1 "\t" n}}
+    NF>=2 {
+        for (i = 2; i <= NF; i++) {
+            n = tolower($i)
+            if (n !~ /^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*\.?$/) continue
+            sub(/\..*/, "", n)
+            if (!seen[$1 "\t" n]++) print $1 "\t" n
+        }
+    }
 ' "$W/dns" > "$W/names"
+
+IGNORE="$(awk -F'\t' -v ign="$IGNORE" '
+    BEGIN {k = split(tolower(ign), a, ","); for (i = 1; i <= k; i++) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i]); if (a[i] != "") skip[a[i]] = 1}}
+    {ip[NR] = $1; nm[NR] = $2; if ($2 in skip) hit[$1] = 1}
+    END {
+        for (n in skip) out[n] = 1
+        for (i = 1; i <= NR; i++) if (ip[i] in hit) out[nm[i]] = 1
+        for (n in out) printf "%s%s", (c++ ? "," : ""), n
+    }
+' "$W/names")"
 
 awk -v pre="$SSH_PREFIX" -v ign="$IGNORE" '
     BEGIN {k = split(ign, a, ","); for (i = 1; i <= k; i++) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i]); skip[a[i]] = 1}}
