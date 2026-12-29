@@ -782,3 +782,28 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -eq 1 ]
     [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
 }
+
+@test "commit 與逾時還原互斥：已確認後 timer 觸發的 restore.sh 不還原;已還原後不能確認" {
+    mkhost host-a "group-admins,group-users" group-admins
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 0 ]
+    r="$T/hosts/host-a"
+    d="$(ls -d "$r"/var/lib/onboard-access/2*)"
+    st="${d##*/}"
+    H="$(dirname "$S")/access-sync-host.sh"
+    run env ACCESS_ROOT="$r" bash "$H" commit "$st"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"committed=1"* ]]
+    after="$(sha256sum "$r/etc/sssd/sssd.conf")"
+    run env ACCESS_ROOT="$r" bash "$d/restore.sh"
+    [ "$status" -eq 0 ]
+    [ "$after" = "$(sha256sum "$r/etc/sssd/sssd.conf")" ]
+    rm "$d/committed"
+    run env ACCESS_ROOT="$r" bash "$d/restore.sh"
+    [ "$status" -eq 0 ]
+    [ "$after" != "$(sha256sum "$r/etc/sssd/sssd.conf")" ]
+    run env ACCESS_ROOT="$r" bash "$H" commit "$st"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"committed=1"* ]]
+}
