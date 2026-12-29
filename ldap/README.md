@@ -648,7 +648,7 @@ NAS 密碼:                輸入時不顯示
 
 - 關閉的權限:AFP、FTP、SAMBA、WEBDAV、Qsync、Music Station、Multimedia Station、Photo Station、Download Station、Video Station、File Station。
 - 改完讀回來顯示,任何一項不是 0、讀不到或讀回是空的,都回傳失敗。可以重複執行。
-- 登入只做一次:密碼和驗證碼經 ssh 的標準輸入送到 NAS,在 NAS 上送給本機的登入服務,不出現在任何命令列。`qcli -l` 不支援兩步驟驗證碼,而且密碼要放在命令列,所以不用它登入;登入後把 session 帶給 `qcli_users`,結束時用 `qcli_admin -o` 登出。
+- 登入只做一次:密碼和驗證碼經 ssh 的標準輸入送到 NAS,在 NAS 上用 HTTPS 送給本機(127.0.0.1)的登入服務,不出現在任何命令列;登入服務回應不是預期格式時停止,不改任何設定。`qcli -l` 不支援兩步驟驗證碼,而且密碼要放在命令列,所以不用它登入;登入後把 session 帶給 `qcli_users`,結束時用 `qcli_admin -o` 登出。
 - `--remove-home`:要用和 ssh 相同的 NAS 帳號登入(`sudo` 只認 ssh 帳號的密碼),不同就在登入前停止。刪除用 `sudo -S`,密碼用剛輸入的那一組。家目錄不存在就說明後結束;家目錄是連結、或實際位置不在 `/share/homes` 底下時停止。
 - 使用者名稱只能用英數字 `.` `_` `-`,不能 `-` 開頭,也不能是 `.`、`..`。
 - 限制:session 編號會出現在 NAS 上 `qcli_users` 的命令列,NAS 上其他帳號在執行期間看得到。
