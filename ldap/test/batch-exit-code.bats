@@ -204,6 +204,7 @@ precheck_with() {
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" != *"nothing-left"* ]]
+    [[ "$output" == *"getent 結束碼 1"* ]]
 }
 
 remove_real_check() {
