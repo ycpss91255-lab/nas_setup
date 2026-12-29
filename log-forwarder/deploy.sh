@@ -71,6 +71,7 @@ case "$REMOTE_DIR" in
 esac
 case "$REMOTE_DIR" in
     *[!A-Za-z0-9._/-]*) echo "REMOTE_DIR 只能有英數字、點、底線、斜線、減號:$REMOTE_DIR" >&2; exit 1 ;;
+    */) echo "REMOTE_DIR 結尾不能有斜線:$REMOTE_DIR" >&2; exit 1 ;;
 esac
 case "$ROUTER_IP" in
     -* | *[!0-9.]*) echo "--router-ip 只能是 IPv4 位址:$ROUTER_IP" >&2; exit 1 ;;
@@ -143,11 +144,12 @@ if [ "$PERM_FIX" -eq 1 ] && [ "${#CHANGED[@]}" -lt "${#UPLOADS[@]}" ]; then
     CHANGED=("${UPLOADS[@]}")
 fi
 if [ "$(remote "command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1 && echo yes" || true)" != yes ]; then
-    echo "注意:NAS 上沒有 getfacl/setfacl,只檢查權限位元，沒辦法檢查與拿掉額外的 ACL" >&2
+    echo "NAS 上沒有 getfacl/setfacl,沒辦法檢查與拿掉額外的 ACL(上傳的檔案可能被其他帳號寫入),不部署" >&2
+    exit 1
 fi
 check_state() {
     local kind
-    kind="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; elif [ -d state ]; then [ \"\$(stat -c %u state)\" = 0 ] || echo 擁有者不是 root; m=\$(stat -c %a state); case \"\${m#\"\${m%???}\"}\" in [2367][0145][0145]) ;; *) echo 權限不對 ;; esac; fi" || echo err)"
+    kind="$(remote "cd '$REMOTE_DIR' 2>/dev/null || exit 0; if [ -L state ]; then echo link; elif [ -e state ] && [ ! -d state ]; then echo other; elif [ -d state ]; then [ \"\$(stat -c %u state)\" = 0 ] || echo 擁有者不是 root; m=\$(stat -c %a state); case \"\${m#\"\${m%???}\"}\" in 7[0145][0145]) ;; *) echo 權限不對 ;; esac; fi" || echo err)"
     [ -z "$kind" ] && return 0
     echo "$REMOTE_DIR/state 不安全($(printf '%s' "$kind" | tr '\n' ' ')),容器會把它當成可寫的暫存目錄掛進去。確認後手動刪掉再重跑" >&2
     return 1
