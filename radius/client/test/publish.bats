@@ -291,3 +291,32 @@ teardown() { rm -rf "$T"; }
     grep -lx old "$T/bk/old-$DAY"/SHA256SUMS.* >/dev/null
     (cd "$T/a" && sha256sum -c --quiet .SHA256SUMS)
 }
+
+@test "目的地已有的系統資料夾不能寫入時，什麼都不改就停止" {
+    [ "$(id -u)" -ne 0 ] || skip "root 不受資料夾權限限制"
+    mkdir -p "$T/c/Linux"
+    chmod 555 "$T/c/Linux"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
+    chmod 755 "$T/c/Linux"
+    [ "$status" -ne 0 ]
+    [ "$(cd "$T/c" && find . -mindepth 1 | sort | tr '\n' ' ')" = "./Linux " ]
+}
+
+@test "多層子資料夾的上層是符號連結時停止，不寫到別的地方" {
+    mkdir -p "$T/k2/Linux/images" "$T/elsewhere/images" "$T/c"
+    echo png > "$T/k2/Linux/images/x.png"
+    (cd "$T/k2" && sha256sum Linux/images/x.png > .SHA256SUMS)
+    ln -s "$T/elsewhere" "$T/c/Linux"
+    run bash "$P" --backup "$T/bk/old" "$T/k2" "$T/c"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere/images")" ]
+}
+
+@test "多層子資料夾沒有時逐層建立" {
+    mkdir -p "$T/k2/Linux/images" "$T/c"
+    echo png > "$T/k2/Linux/images/x.png"
+    (cd "$T/k2" && sha256sum Linux/images/x.png > .SHA256SUMS)
+    run bash "$P" --backup "$T/bk/old" "$T/k2" "$T/c"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(cat "$T/c/Linux/images/x.png")" = png ]
+}

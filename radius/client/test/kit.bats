@@ -49,7 +49,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 
 @test "資料夾大家都能進去、檔案大家都讀得到" {
     (umask 077; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null)
-    run find "$T/kit" -mindepth 1 \( -type d ! -perm -0555 \) -o \( -type f ! -perm -0444 \)
+    run find "$T/kit" \( -type d ! -perm -0555 \) -o \( -type f ! -perm -0444 \)
     [ "$status" -eq 0 ]
     [ -z "$output" ] || { echo "$output"; false; }
 }
