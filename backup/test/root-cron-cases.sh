@@ -144,6 +144,9 @@ cp "$B/etc/crontab" "$B/spool/admin"
 OUT=$(nrc deploy usb-backup 2>&1); RC=$?
 check "已有舊排程時 deploy usb-backup 成功" "0" "$RC"
 check "deploy usb-backup 原樣保留舊排程" "$old_line" "$(grep -F fix-homes.sh "$B/etc/crontab")"
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "已有舊排程時 status 通過" "0" "$RC"
 
 mkfake
 OUT=$(nrc deploy usb-backup 2>&1); RC=$?
@@ -323,10 +326,12 @@ rmdir "$B/share/nas-backup"
 ln -s "$B/real-nb" "$B/share/nas-backup"
 printf '*/15 * * * * /bin/bash %s/real-nb/scripts/nas-backup-to-usb.sh --old\n' "$B" >> "$B/etc/crontab"
 cp "$B/etc/crontab" "$B/spool/admin"
-nrc deploy usb-backup >/dev/null 2>&1
-check "實際路徑寫的舊排程也被取代" "1" "$(grep -c 'nas-backup-to-usb.sh' "$B/etc/crontab")"
-OUT=$(nrc status 2>&1)
-hasnt "實際路徑取代後 status 沒有排程 NG" "$(echo "$OUT" | grep NG | grep "nas-backup-to-usb.sh 排程")" "NG"
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
+check "實際路徑寫的舊排程取代時 deploy 成功" "0" "$RC"
+check "實際路徑寫的舊排程也被取代" "30 2 * * * /bin/bash $B/share/nas-backup/scripts/nas-backup-to-usb.sh --dest $B/usb/nas-backup --src $B/share/nas-backup --key $B/key --syslog-host 192.0.2.10 >/dev/null 2>&1" "$(grep -F nas-backup-to-usb.sh "$B/etc/crontab")"
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "實際路徑取代後 status 通過" "0" "$RC"
 
 mkfake
 printf '0 9 * * * /bin/true\n' > "$B/orig"
@@ -368,12 +373,17 @@ OUT=$(nrc status 2>&1)
 hasnt "spool 是連到 crontab 的符號連結時 status 沒有 spool NG" "$(echo "$OUT" | grep NG | grep -E 'spool|admin')" "NG"
 mkfake
 nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "spool 權限測試前 status 通過" "0" "$RC"
 chmod 644 "$B/spool/admin"
 OUT=$(nrc status 2>&1); RC=$?
 check "spool 權限不是 600 時 status 失敗" "1" "$RC"
 nrc fix-perms >/dev/null 2>&1
 check "fix-perms 修 spool 權限" "600 0:0" "$(stat -c '%a %u:%g' "$B/spool/admin")"
 echo secret > "$B/outside"; chmod 600 "$B/outside"
+OUT=$(nrc status 2>&1); RC=$?
+check "符號連結測試前 status 通過" "0" "$RC"
 ln -s "$B/outside" "$B/share/nas-backup/scripts/link.sh"
 OUT=$(nrc status 2>&1); RC=$?
 check "scripts 裡有符號連結時 status 失敗" "1" "$RC"
@@ -429,6 +439,13 @@ ln -s keys "$B/share/nas-backup/root-cron-backup"
 OUT=$(nrc deploy usb-backup 2>&1); RC=$?
 check "備份資料夾是符號連結時 deploy 失敗" "1" "$RC"
 check "不改符號連結指向的資料夾" "755 1000:100" "$(stat -c '%a %u:%g' "$B/share/nas-backup/keys")"
+rm -f "$B/share/nas-backup/root-cron-backup"
+nrc deploy usb-backup >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "備份資料夾符號連結測試前 status 通過" "0" "$RC"
+mv "$B/share/nas-backup/root-cron-backup" "$B/share/nas-backup/keys/rcb"
+ln -s keys/rcb "$B/share/nas-backup/root-cron-backup"
 OUT=$(nrc status 2>&1); RC=$?
 check "備份資料夾是符號連結時 status 失敗" "1" "$RC"
 rm -f "$B/share/nas-backup/root-cron-backup"
@@ -507,6 +524,13 @@ has "status 指出 spool 上層" "$OUT" "$B/x"
 
 mkfake
 nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+mv "$B/share/nas-backup" "$B/real2"
+ln -s "$B/real2" "$B/share/nas-backup"
+OUT=$(nrc status 2>&1); RC=$?
+check "NAS_BACKUP 是 root 的符號連結時 status 通過" "0" "$RC"
+rm -f "$B/share/nas-backup"
+mv "$B/real2" "$B/share/nas-backup"
 mv "$B/share/nas-backup" "$B/real2"
 ln -s "$B/real2" "$B/share/nas-backup"
 chown -h 1000:100 "$B/share/nas-backup"

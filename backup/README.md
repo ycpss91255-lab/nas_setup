@@ -66,7 +66,7 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
    | 設定 | 說明 |
    |---|---|
    | `SYSLOG_HOST` | NAS 的區網 IP(QNAP 會丟掉本機 `logger` 的紀錄，要用 TCP 送到區網 IP) |
-   | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
+   | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(必填:沒填時 `deploy all` 結束碼 2,`status` 失敗) |
    | 其他 | `USB_KEY`、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`TIGHTEN_NAS_BACKUP`(預設 `no`,見上面)、`ACCEPT_WRITABLE`(預設 `/tmp`,其他帳號可寫但已評估接受的上層資料夾，空白分隔，`status` 只印「注意」)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
 
    - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
