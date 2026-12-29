@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import renew_leases as leases
 import configparser
 import getpass
 import http.client
@@ -29,7 +31,7 @@ def check(ok, message):
 
 
 def read_kv(path):
-    allowed = "WAIT_SECONDS NAS_SSH NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
+    allowed = "GW JUMP LAB_NET DNS_HOSTS DNS_SERVER DOMAIN GW_ALIAS JUMP_SSH SUDO_PW_FILE TEST_HOST PROBE_IP CORP_PROBE HOSTS_LIST ROUTER_PW_FILE ROUTER_USER SYSLOG_HOST SYSLOG_PORT WAIT_SECONDS NAS_SSH NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
     cfg = dict.fromkeys(allowed, "")
     cfg["WAIT_SECONDS"] = "30"
     cfg["LEASE_SEC"] = "3600"
@@ -227,7 +229,7 @@ class NAS:
                                                         for r in reply), "NAS 回報 DHCP 設定失敗或回應不明")
 
 
-def verify(cfg, before, hosts):
+def verify(cfg, before, hosts, target=None):
     name = cfg["DHCP_IF"]
     old, reservations = before
     new, reserved = interface(remote(cfg, "cat /etc/config/nm_dhcpd.conf").decode(), name)
@@ -236,6 +238,10 @@ def verify(cfg, before, hosts):
     check(reserved == reservations, "保留位址讀回不符")
     actual = runtime(remote(cfg, f"cat /etc/dhcp/dhcpd_{name}.conf").decode())
     check(actual == (old["option_routers"], lease, lease, hosts), "dhcpd 閘道、租期或 host 數讀回不符")
+    if target:
+        for cmd in ("ip route", "ip route show table 20002"):
+            defaults = [line.split()[1:3] for line in remote(cfg, cmd).decode().splitlines() if line.startswith("default ")]
+            check(defaults == [["via", target]], f"{cmd} 預設閘道不符")
     return pid(cfg)
 
 
@@ -264,9 +270,224 @@ def record_pid(backup, stage, number):
     (backup / stage).write_text(number + "\n")
 
 
+def validate(cfg):
+    net = ipaddress.IPv4Network(cfg["LAB_NET"])
+    for key in ("GW", "JUMP"):
+        check(ipaddress.IPv4Address(cfg[key]) in net, f"{key} 不在實驗室網段")
+    check(cfg["GW"] != cfg["JUMP"], "閘道重複")
+    for key in ("TEST_HOST", "JUMP_SSH", "GW_ALIAS", "DOMAIN"):
+        check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@-]*", cfg[key]), f"{key} 格式錯誤")
+    check(re.fullmatch(r"/[\w./-]+", cfg["DNS_HOSTS"]), "DNS_HOSTS 格式錯誤")
+    addr, port = cfg["CORP_PROBE"].split(":")
+    check(port.isdigit() and 0 < int(port) <= 65535, "公司測試連接埠錯誤")
+    for ip in (addr, cfg["PROBE_IP"], cfg["DNS_SERVER"]):
+        ipaddress.IPv4Address(ip)
+
+
+def jump(cfg, action):
+    if action in ("sync", "status", "router-status"):
+        args = ["python3", "/etc/lab-split/corp_routes.py", action]
+    else:
+        args = ["/etc/lab-split/jump-gateway.sh", action]
+    print(leases.ssh(cfg, cfg["JUMP_SSH"], args, True, 600).strip(), flush=True)
+
+
+PROBE = r"""
+set -eu
+dst="$1/32"
+gw=$2
+port=$3
+unit=lab-probe-$$-$(date +%s)
+test -z "$(ip -4 route show exact "$dst")"
+systemd-run --collect --unit="$unit" --on-active=30 ip route del "$dst" via "$gw" metric 39
+cleanup() {
+    if ip route del "$dst" via "$gw" metric 39; then
+        systemctl stop "$unit.timer"
+    else
+        exit 1
+    fi
+}
+trap cleanup EXIT
+ip route add "$dst" via "$gw" metric 39
+ip route get "$1" | grep -F "via $gw "
+if test "$port" = web; then
+    curl --noproxy '*' -fsS -m 8 -o /dev/null "https://$1"
+else
+    timeout 8 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$port"
+fi
+"""
+
+
+def preflight(cfg):
+    jump(cfg, "router-status")
+    print("SIM OK")
+    for ip, port in [(cfg["PROBE_IP"], "web"), cfg["CORP_PROBE"].split(":")]:
+        try:
+            leases.ssh(cfg, cfg["TEST_HOST"], ["sh", "-c", PROBE, "_", ip, cfg["GW"], port], True)
+        except Exception:
+            print(ip, "NG")
+            raise
+        print(ip, "OK")
+
+
+def move_alias(raw, alias, src, dst):
+    lines = raw.splitlines(keepends=True)
+    addresses = {}
+    owners = []
+    for i, line in enumerate(lines):
+        tokens = line.partition("#")[0].split()
+        if not tokens:
+            continue
+        if tokens[0] in (src, dst):
+            check(tokens[0] not in addresses, "DNS 位址重複")
+            addresses[tokens[0]] = i
+        owners.extend([tokens[0]] * tokens[1:].count(alias))
+    check(owners in ([src], [dst]) and len(addresses) == 2, "找不到唯一 DNS 別名或位址")
+    if owners == [dst]:
+        return raw
+    for ip in (src, dst):
+        i = addresses[ip]
+        data, marker, comment = lines[i].partition("#")
+        if ip == src:
+            data = re.sub(r"\s+" + re.escape(alias) + r"(?=\s|$)", "", data, count=1)
+        else:
+            n = len(data.rstrip())
+            data = data[:n] + " " + alias + data[n:]
+        lines[i] = data + marker + comment
+    return "".join(lines)
+
+
+def dns(cfg, target, backup):
+    path = cfg["DNS_HOSTS"]
+    def root(*args):
+        return leases.ssh(cfg, cfg["NAS_SSH"], list(args), True)
+    raw = root("cat", path)
+    (backup / "hosts").write_text(raw)
+    src = cfg["JUMP"] if target == cfg["GW"] else cfg["GW"]
+    new = move_alias(raw, cfg["GW_ALIAS"], src, target)
+    if new != raw:
+        encoded = base64.b64encode(new.encode()).decode()
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        script = r"""
+set -eu
+test "$(sha256sum "$1" | cut -d' ' -f1)" = "$2"
+tmp="$1.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+cp -p "$1" "$tmp"
+printf %s "$3" | base64 -d > "$tmp"
+cat "$tmp" > "$1"
+"""
+        root("sh", "-c", script, "_", path, digest, encoded)
+        check(root("cat", path) == new, "DNS 檔案讀回不符")
+    name = cfg["GW_ALIAS"]
+    if "." not in name:
+        name += "." + cfg["DOMAIN"]
+    for _ in range(int(cfg["WAIT_SECONDS"]) + 1):
+        result = subprocess.run(["dig", "+short", "+tries=1", "+time=2", "@" + cfg["DNS_SERVER"],
+                                 name, "A"], capture_output=True, text=True)
+        if not result.returncode and result.stdout.split() == [target]:
+            return
+        time.sleep(1)
+    raise Failure("DNS 正解不符")
+
+
+def gateway_write(cfg, nas, target, step, backup):
+    name = cfg["DHCP_IF"]
+    folder = backup / step
+    folder.mkdir(mode=0o700)
+    data = snapshot(cfg, folder)
+    old, reservations = interface(data["nm_dhcpd.conf"], name)
+    hosts = runtime(data[f"dhcpd_{name}.conf"])[3]
+    actual = dict(cfg, LEASE_SEC=old["max_lease_time"])
+    expected = dict(old)
+    if step == "dhcp":
+        expected["option_routers"] = target
+    payload = combo(actual, expected)
+    if step == "nas":
+        current = interface(data["nm.conf"], name)[0]
+        current["default_gateway"]
+        payload["interface_setting"] = dict(dhcp_interface=name, interface=name, gw=target,
+            dns1=current["domain_name_server4_1"], dns2=current["domain_name_server4_2"],
+            dns_type=1, ip=current["ip"], ip4_type="STATIC", mask=current["subnet_mask"],
+            mtu=current["mtu"], speed=current["speed"])
+    record_pid(folder, "before", pid(cfg))
+    nas.apply(payload)
+    record_pid(folder, "after", wait_verify(actual, (expected, reservations), hosts,
+                                            target if step == "nas" else None))
+
+
+STEPS = dict(cutover="preflight sync apply dhcp nas renew dns verify strict".split(),
+             rollback="strict-off nas dhcp dns rollback renew".split())
+
+
+def sequence(action, execute):
+    failures = []
+    for step in STEPS[action]:
+        print("執行", step, flush=True)
+        try:
+            execute(step)
+            print(step, "OK")
+        except Exception as exc:
+            print(step, "NG", str(exc) if isinstance(exc, Failure) else type(exc).__name__, file=sys.stderr)
+            if action != "rollback":
+                raise
+            failures.append(step)
+    check(not failures, "還原失敗項目 " + "、".join(failures))
+
+
+def operate(cfg, config, action, dry_run, yes):
+    validate(cfg)
+    if dry_run:
+        print("預覽", " → ".join(STEPS[action]))
+        return
+    leases.credential(cfg)
+    if action == "preflight":
+        return preflight(cfg)
+    back = action == "rollback"
+    target = cfg["JUMP"] if back else cfg["GW"]
+    if not back:
+        leases.hosts(cfg)
+        if not yes:
+            check(tty_read(f"切換至 {target}？輸入 yes 確認：", False) == "yes", "取消切換")
+    backup = Path(cfg["BACKUP_DIR"]) / datetime.now().strftime("%Y%m%d-%H%M%S-%f-" + action)
+    backup.mkdir(parents=True, mode=0o700)
+    print("備份目錄", backup)
+    nas = NAS(cfg)
+    attempted = False
+
+    def execute(step):
+        nonlocal attempted
+        if step == "preflight":
+            preflight(cfg)
+        elif step in ("dhcp", "nas"):
+            if not attempted:
+                attempted = True
+                nas.login()
+            check(nas.sid, "NAS 尚未登入")
+            gateway_write(cfg, nas, target, step, backup)
+        elif step == "dns":
+            dns(cfg, target, backup)
+        elif step in ("renew", "verify"):
+            check(leases.batch(dict(cfg, GW=target), leases.hosts(cfg), step, back), "主機驗證失敗")
+        else:
+            jump(cfg, step)
+            if step == "strict":
+                jump(cfg, "confirm")
+
+    try:
+        sequence(action, execute)
+    except BaseException:
+        print("還原指令", shlex.join([str(Path(__file__).with_name("cutover.sh")), "--config", str(config), "rollback"]), file=sys.stderr)
+        raise
+    finally:
+        nas.logout()
+        if back:
+            print("要回到手機熱點，必須先把 SIM 插回手機。")
+
+
 def arguments(here):
     args = sys.argv[1:]
-    usage = "用法：cutover.sh [--config 設定檔] prepare [--dry-run] 或 status"
+    usage = "用法：cutover.sh [--config 設定檔] prepare | restore-lease --seconds N | status | preflight | cutover [--yes] | rollback [--dry-run]"
     config = here.parent.parent / "conf/cutover.conf"
     if "--config" in args:
         i = args.index("--config")
@@ -276,7 +497,11 @@ def arguments(here):
     if len(args) == 3 and args[:2] == ["restore-lease", "--seconds"]:
         check(args[2].isascii() and args[2].isdecimal() and 0 < int(args[2]) <= 2147483647, usage)
         return config, args[0], False
-    check(args in (["status"], ["prepare"], ["prepare", "--dry-run"]), usage)
+    if args and args[0] in STEPS:
+        allowed = {"--dry-run", "--yes"} if args[0] == "cutover" else {"--dry-run"}
+        check(set(args[1:]) <= allowed, usage)
+        return config, args[0], "--dry-run" in args
+    check(args in (["status"], ["preflight"], ["prepare"], ["prepare", "--dry-run"]), usage)
     return config, args[0], "--dry-run" in args
 
 
@@ -284,6 +509,8 @@ def main():
     here = Path(__file__).resolve().parent
     config, action, dry_run = arguments(here)
     cfg = read_kv(config)
+    if action in STEPS or action == "preflight":
+        return operate(cfg, config, action, dry_run, "--yes" in sys.argv)
     if action == "restore-lease":
         cfg["LEASE_SEC"] = str(int(sys.argv[sys.argv.index("--seconds") + 1]))
     name = cfg["DHCP_IF"]
@@ -302,6 +529,12 @@ def main():
         for table in ("route", "route-20002", "rule"):
             print(table, data[table].strip())
         print("dhcpd PID", pid(cfg))
+        if cfg["JUMP_SSH"]:
+            validate(cfg)
+            jump(cfg, "status")
+            print(leases.ssh(cfg, cfg["JUMP_SSH"], ["ip", "route", "show", "default"]))
+            print(leases.ssh(cfg, cfg["NAS_SSH"], ["cat", cfg["DNS_HOSTS"]], True))
+            leases.batch(cfg, leases.hosts(cfg), "verify")
         return
     payload = combo(cfg, old)
     check(router == old["option_routers"], "現行 dhcpd 閘道與 NAS 設定不一致")

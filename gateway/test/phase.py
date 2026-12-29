@@ -38,7 +38,7 @@ class Router(BaseHTTPRequestHandler):
                 else:
                     s.rows.append(json.loads(data))
         self.send_response(200)
-        self.send_header("Set-Cookie", "sid=ok")
+        self.send_header("Set-Cookie", "sid=ok; Path=/")
         self.end_headers()
         rows = [dict(row, Index=i) for i, row in enumerate(s.rows, 1)]
         self.wfile.write(json.dumps(dict(sessionkey=str(s.key), Object=rows)).encode())
