@@ -147,11 +147,11 @@ awk '
 IGNORE="$(awk -F'\t' -v ign="$IGNORE" '
     BEGIN {k = split(tolower(ign), a, ","); for (i = 1; i <= k; i++) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i]); if (a[i] != "") skip[a[i]] = 1}}
     FILENAME == ARGV[1] {rsv[$1] = 1; next}
-    $1 in rsv {ip[++m] = $1; nm[m] = $2; if ($2 in skip) hit[$1] = 1}
+    $1 in rsv {ip[++m] = $1; nm[m] = $2; tot[$2]++}
     END {
-        for (n in skip) out[n] = 1
-        for (i = 1; i <= m; i++) {tot[nm[i]]++; if (ip[i] in hit) h[nm[i]]++}
-        for (n in tot) if (h[n] == tot[n]) out[n] = 1
+        for (n in skip) if (!(n in tot)) out[n] = 1
+        for (i = 1; i <= m; i++) if ((nm[i] in skip) && tot[nm[i]] == 1) hit[ip[i]] = 1
+        for (i = 1; i <= m; i++) if ((ip[i] in hit) && tot[nm[i]] == 1) out[nm[i]] = 1
         for (n in out) printf "%s%s", (c++ ? "," : ""), n
     }
 ' "$W/res" "$W/names")"
