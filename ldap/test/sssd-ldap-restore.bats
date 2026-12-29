@@ -30,7 +30,7 @@ SH
     cat > "$T/bin/pam-auth-update" <<'SH'
 #!/bin/sh
 case "$*" in
-    *--enable*ldap-offline-key*) printf 'account [success=1 default=ignore] pam_succeed_if.so quiet service != sshd # ldap-offline-key-check\naccount required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check\n' >> /etc/pam.d/common-account ;;
+    *--enable*ldap-offline-key*) printf 'account [success=2 default=ignore] pam_localuser.so # ldap-offline-key-check\naccount [success=1 default=ignore] pam_succeed_if.so quiet service != sshd # ldap-offline-key-check\naccount required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check\n' >> /etc/pam.d/common-account ;;
     *--remove*ldap-offline-key*) sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account ;;
 esac
 SH

@@ -20,11 +20,15 @@ echo "$*" >> "$T/pam.log"
 case "$*" in
     *--enable*ldap-offline-key*)
         [ -e "$T/pam-broken" ] && exit 0
-        [ -e "$T/pam-old" ] || echo "account [success=1 default=ignore] pam_succeed_if.so quiet service != sshd" >> /etc/pam.d/common-account
+        if [ -e "$T/pam-order" ]; then
+            printf '%s\n' "account required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check" "account [success=1 default=ignore] pam_succeed_if.so quiet service != sshd" >> /etc/pam.d/common-account
+            exit 0
+        fi
+        [ -e "$T/pam-old" ] || printf '%s\n' "account [success=2 default=ignore] pam_localuser.so" "account [success=1 default=ignore] pam_succeed_if.so quiet service != sshd" >> /etc/pam.d/common-account
         echo "account required pam_exec.so quiet /usr/local/sbin/ldap-offline-key-check" >> /etc/pam.d/common-account ;;
     *--remove*ldap-offline-key*)
         [ -x /usr/local/sbin/ldap-offline-key-check ] && echo check-present >> "$T/pam.log"
-        [ -e "$T/pam-broken" ] || sed -i '/ldap-offline-key-check/d' /etc/pam.d/common-account ;;
+        [ -e "$T/pam-broken" ] || sed -i -e '/ldap-offline-key-check/d' -e '/service != sshd/d' -e '/success=2 default=ignore\] pam_localuser/d' /etc/pam.d/common-account ;;
 esac
 SH
     cat > "$T/bin/ldapsearch" <<'SH'
@@ -97,6 +101,12 @@ D=86400
 
 @test "common-account 裡沒有先略過非 sshd 的那一行時安裝失敗" {
     : > "$T/pam-old"
+    run write_check
+    [ "$status" -ne 0 ]
+}
+
+@test "common-account 裡三行順序不對時安裝失敗" {
+    : > "$T/pam-order"
     run write_check
     [ "$status" -ne 0 ]
 }
@@ -217,10 +227,12 @@ D=86400
 @test "取不到現在時間時拒絕" {
     write_check; offline
     last_online $((40 * D))
-    printf '#!/bin/sh\necho bad\n' > "$T/bin/date"; chmod +x "$T/bin/date"
     last_online 60
-    run key_login
-    [ "$status" -ne 0 ]
+    for body in 'echo bad' 'exit 1' 'echo 1700000000; exit 1'; do
+        printf '#!/bin/sh\n%s\n' "$body" > "$T/bin/date"; chmod +x "$T/bin/date"
+        run key_login
+        [ "$status" -ne 0 ]
+    done
 }
 
 @test "天數格式不對時拒絕" {
@@ -371,22 +383,28 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
     [ -e /etc/sssd/sssd.conf ]
 }
 
-@test "查詢帳號沒有密碼、密碼不是明文或沒有搜尋基底時，不送出查詢，照離線規則" {
+@test "查詢帳號或搜尋基底設定不完整、不支援時，不送出查詢並拒絕" {
     write_check
     last_online 60
-    sed -i 's/^ldap_default_authtok = .*/ldap_default_authtok =/' /etc/sssd/sssd.conf
-    run key_login
-    [ "$status" -eq 0 ]
-    conf 30
-    sed -i 's/^ldap_default_authtok_type = .*/ldap_default_authtok_type = obfuscated_password/' /etc/sssd/sssd.conf
-    run key_login
-    [ "$status" -eq 0 ]
-    conf 30
-    sed -i '/^ldap_search_base/d' /etc/sssd/sssd.conf
-    run key_login
-    [ "$status" -eq 0 ]
+    for edit in 's/^ldap_default_authtok = .*/ldap_default_authtok =/' \
+                's/^ldap_default_authtok_type = .*/ldap_default_authtok_type = obfuscated_password/' \
+                '/^ldap_default_bind_dn/d' \
+                's/^ldap_default_bind_dn = .*/ldap_default_bind_dn =/' \
+                '/^ldap_search_base/d' \
+                's/^ldap_search_base = \(.*\)/ldap_search_base = \1?sub?(objectClass=*)/' \
+                '/^ldap_uri/d'; do
+        conf 30
+        sed -i "$edit" /etc/sssd/sssd.conf
+        run key_login
+        [ "$status" -ne 0 ]
+    done
     [ ! -e "$T/ldapsearch.log" ]
-    last_online $((40 * D))
+}
+
+@test "列不出 /etc/sssd/conf.d 時拒絕" {
+    write_check; offline
+    last_online 60
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/find"; chmod +x "$T/bin/find"
     run key_login
     [ "$status" -ne 0 ]
 }
