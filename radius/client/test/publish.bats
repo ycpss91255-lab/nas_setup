@@ -152,11 +152,12 @@ teardown() { rm -rf "$T"; }
 }
 
 @test "有說明副本、中文檔名的成品也能發佈到遠端" {
-    t="$(grep -oE '([0-9A-F]{2}:){31}[0-9A-F]{2}' /repo/radius/CONNECT.md | head -n1)"
-    s1="$(grep -oE '`[0-9A-F]{40}`' /repo/radius/CONNECT.md | head -n1 | tr -d '`')"
-    sed -e "s/$t/$(openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//')/g" \
-        -e "s/$s1/$(openssl x509 -in "$CA" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')/g" /repo/radius/CONNECT.md > "$T/g.md"
-    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/g.md" >/dev/null
+    t="$(grep -rhoE '([0-9A-F]{2}:){31}[0-9A-F]{2}' /repo/radius/guide | head -n1)"
+    s1="$(grep -rhoE '`[0-9A-F]{40}`' /repo/radius/guide | head -n1 | tr -d '`')"
+    cp -r /repo/radius/guide "$T/g"
+    find "$T/g" -name '*.md' -exec sed -i -e "s/$t/$(openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//')/g" \
+        -e "s/$s1/$(openssl x509 -in "$CA" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')/g" {} +
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/g" >/dev/null
     mkdir -p "$T/共用 資源"
     PATH="$T/bin:$PATH" run bash "$P" --backup "$T/bk/old" "$T/kit" "nas:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -247,7 +248,7 @@ teardown() { rm -rf "$T"; }
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
     [ "$status" -ne 0 ]
     [ "$(cat "$T/c/Linux")" = x ]
-    [ ! -e "$T/c/SHA256SUMS" ]
+    [ "$(ls -A "$T/c")" = Linux ]
 }
 
 @test "備份位置裡的系統資料夾是符號連結時停止，不寫到別的地方" {
@@ -258,14 +259,26 @@ teardown() { rm -rf "$T"; }
     [ "$status" -ne 0 ]
     [ -z "$(ls -A "$T/elsewhere")" ]
     [ "$(cat "$T/a/Android/wifi-ca.pem")" = old ]
+    [ "$(cd "$T/a" && find . -mindepth 1 | sort | tr '\n' ' ')" = "./Android ./Android/wifi-ca.pem ./Linux " ]
 }
 
-@test "SHA256SUMS 的路徑有 ..、/ 開頭、空的一段時停止" {
-    for bad in '../x' '/x' 'Linux//x' 'Linux/../x' 'Linux/' './x'; do
-        rm -rf "$T/kit" "$T/x"; cp -r "$KIT" "$T/kit"; echo x > "$T/x"
-        printf '%s  %s\n' "$(sha256sum < "$T/x" | cut -d' ' -f1)" "$bad" >> "$T/kit/SHA256SUMS"
+@test "SHA256SUMS 的路徑有 ..、/ 開頭、空的一段時停止(檔案存在、雜湊也對)" {
+    for bad in '../x' "$T/x" 'Linux//wifi-ca.pem' 'Linux/../Windows/wifi-ca.pem' './SHA256SUMS.x' 'Linux/./wifi-ca.pem'; do
+        rm -rf "$T/kit" "$T/b"; mkdir -p "$T/b"; cp -r "$KIT" "$T/kit"; echo x > "$T/x"; echo y > "$T/kit/SHA256SUMS.x"
+        h="$(cd "$T/kit" && sha256sum < "$bad" | cut -d' ' -f1)"
+        printf '%s  %s\n' "$h" "$bad" >> "$T/kit/SHA256SUMS"
+        (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS) || { echo "前提不成立:$bad"; false; }
         run bash "$P" --backup "$T/bk/old" "$T/kit" "$T/b"
         [ "$status" -ne 0 ] || { echo "沒擋:$bad"; false; }
-        [ ! -e "$T/b/SHA256SUMS" ]
+        [[ "$output" == *檔名不對* ]] || { echo "$bad: $output"; false; }
+        [ -z "$(ls -A "$T/b")" ]
     done
+}
+
+@test "目的地本身是符號連結時停止，不寫到別的地方" {
+    mkdir -p "$T/elsewhere"
+    ln -s "$T/elsewhere" "$T/c"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
 }

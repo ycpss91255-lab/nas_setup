@@ -90,3 +90,43 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     [ "$status" -ne 0 ]
     [[ "$output" == *--out* ]]
 }
+
+@test "OUT 裡有不屬於這次成品的檔案(舊平放版)時，什麼都不寫就停止" {
+    mkdir -p "$T/kit"
+    echo old > "$T/kit/wifi-setup-linux.sh"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *wifi-setup-linux.sh* ]]
+    [ "$(ls -A "$T/kit")" = wifi-setup-linux.sh ]
+}
+
+@test "同一個 OUT 重新產生可以覆蓋自己上次的成品" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
+}
+
+@test "OUT 裡要寫的檔案是符號連結時停止，不改到外面的檔案" {
+    echo keep > "$T/outside"
+    for f in Linux/wifi-setup-linux.sh Windows/wifi-setup-windows.cmd macOS與iPhone/LabWiFi.mobileconfig SHA256SUMS; do
+        rm -rf "$T/kit"; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+        rm -f "$T/kit/$f"; ln -s "$T/outside" "$T/kit/$f"
+        run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+        [ "$status" -ne 0 ] || { echo "沒擋:$f"; false; }
+        [ "$(cat "$T/outside")" = keep ]
+    done
+}
+
+@test "OUT 裡的系統資料夾是符號連結或一般檔案時，什麼都不寫就停止" {
+    mkdir -p "$T/kit" "$T/elsewhere"
+    ln -s "$T/elsewhere" "$T/kit/Linux"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
+    [ "$(ls -A "$T/kit")" = Linux ]
+    rm "$T/kit/Linux"; echo x > "$T/kit/Linux"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -ne 0 ]
+    [ "$(ls -A "$T/kit")" = Linux ]
+}
