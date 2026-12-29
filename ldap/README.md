@@ -246,12 +246,12 @@ sudo bash install-nas-folders.sh install --nas <NAS_IP> --personal homes:nas-hom
 
 `--personal <NAS 資料夾>:<家目錄內路徑>`:NAS 的 `homes` 掛在 `/mnt/nas/homes`(第一次存取時自動掛載)。LDAP 使用者(經由 sssd 取得、不在 `/etc/passwd` 的帳號,不看 UID 範圍)每次登入時:
 
-- NAS 上沒有 `homes/<使用者>` 就試著用**該使用者的身分**建立(建立後設 700;root 在 NAS 端被 squash,不能代建)。NAS 的 `homes` 不讓一般使用者在最上層建立,所以實際上要等使用者先登入 NAS 網頁一次
+- NAS 上沒有 `homes/<使用者>` 就試著用**該使用者的身分**建立(建立後設 700;root 在 NAS 端被 squash,不能代建)。NAS 的 `homes` 不讓一般使用者在最上層建立,所以實際上要先跑 [init-nas-home](#init-nas-home)
 - 建立連結 `~/nas-home -> /mnt/nas/homes/<使用者>`;已有同名檔案或資料夾就不動
 - 資料夾擁有者不是本人時不建連結(記錄在 `journalctl -t nas-folders`)
 - 已經建好連結的人登入時不碰 NAS;NAS 連不上時跳過(2 秒),下次登入再建,不會擋住登入
 
-**用 NAS 的 `homes`(網頁上的 home 就等於 `~/nas-home`)**:`--personal homes:nas-home`。NAS 只在帳號第一次登入 NAS 時建立 `homes/<使用者>`(節點沒有權限代建),所以建好新帳號後要跑一次 `init-nas-home.sh`(或請他登入一次 NAS 網頁),節點的 `~/nas-home` 才會出現;在那之前登入節點,`journalctl -t nas-folders` 會有提示。
+**用 NAS 的 `homes`(網頁上的 home 就等於 `~/nas-home`)**:`--personal homes:nas-home`。NAS 只在帳號第一次登入 NAS 時建立 `homes/<使用者>`(節點沒有權限代建),所以建好新帳號後要跑一次 [init-nas-home](#init-nas-home)(不用該帳號的密碼),節點的 `~/nas-home` 才會出現;在那之前登入節點,`journalctl -t nas-folders` 會有提示。
 
 **撞號檢查**:NFS 只看編號。NAS 本機帳號用 uid 1000 起,群組 100 在 NAS 是 everyone、在 Ubuntu 是 users。安裝前若節點有 uid 1000–4999 的本機帳號,或群組 100 有成員,腳本會停止並提示:
 
@@ -357,15 +357,25 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 
 # init-nas-home
 
-新建的 LDAP 帳號,NAS 要等它第一次登入 NAS 才會建 `homes/<帳號>`。這支用該帳號的初始密碼透過 NAS 網頁的登入 API 登入一次、確認家目錄、再登出,不改任何 NAS 設定,也不碰節點:
+NAS 不會在建立 LDAP 帳號時建家目錄,要等帳號第一次登入 NAS(網頁等)才建 `homes/<帳號>`(NAS 事件記錄可以看到「建立使用者」和「建立家目錄」是分開的兩筆,從沒登入過的帳號一直沒有家目錄)。這支在建好帳號後直接替它建好,不需要該帳號的密碼:
 
 ```sh
-bash init-nas-home.sh --nas <NAS_IP> --user <帳號>     # 可重複或用逗號 a,b,c
+bash init-nas-home.sh --config <站點設定檔> --user <帳號>     # 可重複或用逗號 a,b,c
+bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設定檔
 ```
 
-密碼執行時輸入。「控制台 → 使用者 → 進階設定 → 使用者家目錄」必須啟用(重新套用這個設定不會替 LDAP 帳號建家目錄,實測過)。
+- ssh 目標與查詢帳號從站點設定檔(和 `onboard.sh` 用的同一份,格式見 [onboard.conf.example](../onboard/onboard.conf.example))的 `NAS_SSH`、`SCAN_USER` 讀;沒給 `--config` 但 `onboard/onboard.conf` 存在就讀它。設定檔的 `NAS` 是給節點連 LDAP/NFS 的位址,不拿來 ssh。命令列的 `--nas`、`--bind-user` 優先;都沒有時查詢帳號是 `ldap-reader`,沒有 ssh 目標就停止
+- 透過 SSH 登入 NAS(要能執行 docker 的管理員帳號),用查詢帳號在 NAS 本機的 LDAP 查出 uid、gid;查詢帳號密碼執行時輸入,或 `--bind-pw-file <檔案>`,只經由 SSH 的標準輸入傳到 NAS 的 600 暫存檔,用完刪除
+- 在 NAS 上跑一次性容器(`--rm --pull=never --network none`,只掛 `homes`,映像預設 `python:3.13-alpine`,NAS 上要已經有,不會自動下載),由 [`nas-mkhome.py`](nas-mkhome.py) 以 root 建立家目錄
+- 家目錄:擁有者是該帳號、群組是它的主要群組、`770`,ACL 與 default ACL 都是 `user::rwx user:<uid>:rwx group::--- group:0:rwx mask::rwx other::---`,也就是 NAS 自己建的樣子再把 `group::` 收緊
+- 已經存在(包含同名的檔案或連結)就不動,可以重複執行;擁有者不是該帳號時印警告。LDAP 查不到、不只一筆或大小寫不同的帳號列為失敗,其他照做
+- 建立過程以 root 擁有、700 開始,先設好 ACL 才交給該帳號;中途失敗會把這次建的空目錄刪掉
+- `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
+- 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
-新建的家目錄權限要再由 [fix-homes](#fix-homes) 收緊。
+帳號之後第一次登入 NAS 時(實測過):NAS 保留這個目錄(擁有者、權限、內容不變,不會另外建),補上 `.Qsync`、`Qsync` 連結與資源回收筒,但會把 `group::` 改回 `rwx`(default 不變),所以仍要靠 [fix-homes](#fix-homes) 定期收緊。
+
+「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
 
 ---
 

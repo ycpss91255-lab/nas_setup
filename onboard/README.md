@@ -83,6 +83,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | 鍵 | 用途 |
 |---|---|
 | `NAS` | NAS 的名稱或 IP(LDAP、NFS、校時、syslog) |
+| `NAS_SSH` | 登入 NAS 的 ssh 名稱(要能執行 docker 的管理員帳號);`onboard.sh` 不用,`ldap/init-nas-home.sh` 用 |
 | `LDAP_DOMAIN` | LDAP 網域 |
 | `SCAN_USER` | LDAP 查詢帳號,預設 `ldap-reader` |
 | `TLS_REQCERT` | 交給 `install-sssd-ldap.sh --tls-reqcert` |
