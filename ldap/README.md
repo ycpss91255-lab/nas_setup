@@ -199,7 +199,7 @@ bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
 
 | 資料夾 | 誰能用 | 說明 |
 |---|---|---|
-| 個人家目錄(`homes`) | 只有本人 | 別人看不到內容 |
+| 個人家目錄(`homes`) | 權限只給本人 | 一般使用者看不到內容;擋不住節點的 root 和能用 docker 的人(見下方說明) |
 | `lab-share` | 只有伺服器層(能登入實驗室主機的群組)與管理者,可讀寫 | 內部資料(連線設定、安裝腳本等);一般使用者在 SMB 列表上看不到這個資料夾 |
 | `public-share` | 所有 LDAP 使用者可讀寫 | 對外共用,不放內部資料 |
 
