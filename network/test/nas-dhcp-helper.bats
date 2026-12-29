@@ -6,7 +6,7 @@ setup() {
     chmod 755 "$T"
     export T
     H="$T/helper"
-    mkdir -p "$T/bin" "$T/log" "$T/nas" "$H/requests" "$H/results" "$H/work"
+    mkdir -p "$T/bin" "$T/log" "$T/nas" "$T/cache" "$H/requests" "$H/results" "$H/work"
     chmod 755 "$H" "$H/results"; chmod 700 "$H/work" "$H/requests"
     : > "$T/log/qs"
     mkfake
@@ -29,6 +29,7 @@ DHCPD_CONF=$T/nas/dhcpd_eth0.conf
 DHCPD_BIN=$T/bin/fake-dhcpd
 DHCPD_PID=$T/nas/eth0.pid
 PS_CMD=$T/bin/ps
+CACHE_DIR=$T/cache
 EOF
     chmod 644 "$H/helper.conf"
 }
@@ -112,7 +113,10 @@ res() { cat "$H/results/$1.res"; }
 @test "dhcp-helper:合法的 add 呼叫 qs_util、讀回確認、權限改回 644" {
     req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
     runh
-    [ "$(cat "$T/log/qs")" = "-M dhcp -A add_reserved_ip -I eth0 --device_name new-01 --reserved_ip 192.0.2.47 --reserved_mac 02:00:00:00:02:01" ]
+    [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
+    python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"POST": [{"Device_name": "new-01", "IP_address": "192.0.2.47", "MAC_address": "02:00:00:00:02:01", "ifname": "eth0"}]}' "$T/log/setfile"
+    [ -z "$(ls -A "$T/cache")" ]
+    grep -q '"Device_name":"node-01"' "$T/nas/nm_dhcpd.conf"
     run res r1
     [[ "$output" == *"status=ok"* ]]
     [[ "$output" == *"rc=0"* ]]
@@ -135,7 +139,8 @@ res() { cat "$H/results/$1.res"; }
 @test "dhcp-helper:del 要名稱、MAC、IP 完全符合才呼叫" {
     req r1 "del box-01 02:00:00:00:01:45 192.0.2.45"
     runh
-    [ "$(cat "$T/log/qs")" = "-M dhcp -A del_reserved_ip -I eth0 --device_name box-01 --reserved_ip 192.0.2.45 --reserved_mac 02:00:00:00:01:45" ]
+    [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
+    python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"DELETE": [{"Device_name": "box-01", "IP_address": "192.0.2.45", "MAC_address": "02:00:00:00:01:45", "ifname": "eth0"}]}' "$T/log/setfile"
     [[ "$(res r1)" == *"status=ok"* ]]
     ! grep -q box-01 "$T/nas/dhcpd_eth0.conf"
     : > "$T/log/qs"
@@ -311,4 +316,33 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
         echo "$output"
         [ "$status" -eq 1 ]
     done
+}
+
+@test "dhcp-helper:不在動態範圍的 IP 不能用 add_reserved_ip(QTS 會擋但回 0),要走 set_reserved_ips" {
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    ! grep -q add_reserved_ip "$T/log/qs"
+    grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
+}
+
+@test "dhcp-helper:其他保留項目被改到就回 error,權限仍改回 644" {
+    touch "$T/qs-clobber"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    run res r1
+    echo "$output"
+    [[ "$output" == *"status=error"* ]]
+    [[ "$output" == *"其他"* ]]
+    [ "$(stat -c %a "$T/nas/nm_dhcpd.conf")" = 644 ]
+    [ "$(stat -c %a "$T/nas/dhcpd_eth0.conf")" = 644 ]
+    [ -z "$(ls -A "$T/cache")" ]
+}
+
+@test "dhcp-helper:暫存檔位置已經有東西(例如符號連結)就不寫" {
+    ln -s /etc/passwd "$T/cache/x"
+    sed -i "s#^CACHE_DIR=.*#CACHE_DIR=$T/cache/x#" "$H/helper.conf"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    run runh
+    [ ! -s "$T/log/qs" ]
+    ! grep -q new-01 /etc/passwd
 }

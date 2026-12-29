@@ -732,7 +732,7 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
 
 helper_mode() {
     H="$T/helper"
-    mkdir -p "$H/requests" "$H/results" "$H/work"
+    mkdir -p "$H/requests" "$H/results" "$H/work" "$T/cache"
     chmod 755 "$T" "$H" "$H/results"; chmod 700 "$H/work" "$H/requests"
     : > "$T/log/qs"
     cat > "$T/bin/qs_util" <<'EOF'
@@ -758,6 +758,7 @@ DHCPD_CONF=$T/nas/dhcpd_eth0.conf
 DHCPD_BIN=$T/bin/fake-dhcpd
 DHCPD_PID=$T/nas/eth0.pid
 PS_CMD=$T/bin/ps
+CACHE_DIR=$T/cache
 EOF
     chmod 644 "$H/helper.conf"
     sed -i 's/^DHCP_MODE=.*/DHCP_MODE=helper/' "$T/add-host.conf"
@@ -776,7 +777,7 @@ ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
     echo "$output"
     [ "$status" -eq 0 ]
     ! grep -q '^curl' "$T/log/calls"
-    [ "$(cat "$T/log/qs")" = "-M dhcp -A add_reserved_ip -I eth0 --device_name new-01 --reserved_ip 192.0.2.47 --reserved_mac 02:00:00:00:02:01" ]
+    [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
     grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
     grep -q '#dev_name "new-01"' "$T/nas/dhcpd_eth0.conf"
     grep -q '^192.0.2.47 *new-01.lab.example' "$T/nas/lab.hosts"
@@ -789,7 +790,7 @@ ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
     run ahh remove box-01
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(cat "$T/log/qs")" = "-M dhcp -A del_reserved_ip -I eth0 --device_name box-01 --reserved_ip 192.0.2.45 --reserved_mac 02:00:00:00:01:45" ]
+    [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
     ! grep -q box-01 "$T/nas/nm_dhcpd.conf" "$T/nas/lab.hosts"
     ! grep -q '^curl' "$T/log/calls"
 }
