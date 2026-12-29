@@ -13,8 +13,10 @@ setup() {
     rm -rf /etc/systemd/system/docker.socket.d
     make_socket /run/docker.sock
     socket_systemctl
+    setup_done
 }
 teardown() {
+    setup_ok || return 0
     unset FAKE_NO_LISTEN FAKE_DROPIN_PATHS FAKE_RELOAD_RC
     rm -rf /etc/systemd/system/docker.socket.d /run/docker.sock
     common_teardown

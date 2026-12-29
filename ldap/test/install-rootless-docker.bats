@@ -39,8 +39,10 @@ setup() {
     printf '#!/bin/sh\necho "real-docker DOCKER_HOST=${DOCKER_HOST:-} $*"\n' > /usr/bin/docker; chmod 755 /usr/bin/docker
     make_socket /run/docker.sock
     if [ ! -e /usr/lib/systemd/user/dbus.socket ]; then mkdir -p /usr/lib/systemd/user; : > /usr/lib/systemd/user/dbus.socket; touch "$T/dbus.created"; fi
+    setup_done
 }
 teardown() {
+    setup_ok || return 0
     rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
     rm -rf /run/rootless-docker
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
