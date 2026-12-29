@@ -29,6 +29,6 @@ cmd="${args[*]:1}"
 echo "$cmd" >> "$FAKE_DIR/ssh-nas-called"
 [ -z "${FAKE_SLEEP:-}" ] || sleep "$FAKE_SLEEP"
 case "$cmd" in
-    "cat "*) f="${cmd#cat }"; cat "$FAKE_DIR$f" 2> >(sed "s#$FAKE_DIR##" >&2) ;;
+    "cat "*) f="${cmd#cat }"; { cat "$FAKE_DIR$f" 2>&1 1>&3 | sed "s#$FAKE_DIR##" >&2; } 3>&1 ;;
     *) exit 99 ;;
 esac
