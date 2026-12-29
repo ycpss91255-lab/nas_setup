@@ -441,7 +441,7 @@ users = sorted(x for e in parse(sys.argv[1]) for x in e.get("uid", []))
 groups = parse(sys.argv[2]); ev = sys.argv[3].lower()
 for u in users:
     gs = sorted(g["cn"][0] for g in groups if u in g.get("memberUid", []) and g["cn"][0].lower() != ev)
-    print(f"{u:<20} {",".join(gs)}")
+    print(u.ljust(20) + " " + ",".join(gs))
 ' "$us" "$gs" "$EVERYONE"
 }
 
