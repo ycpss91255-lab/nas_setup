@@ -36,6 +36,7 @@ log() { echo "==> $*"; }
 
 DRY=0
 DELETE=0
+SKIP_CHOWN=0
 OLD=""
 NEW=""
 STAMP="$(date +%Y%m%d)"
@@ -205,7 +206,9 @@ TXT
 
 own_note() {
     [ -f "$NOTE" ] && [ ! -L "$NOTE" ] && [ "$(stat -c %u "$NOTE")" = "$NEW_UID" ] || return 1
-    head -1 "$NOTE" | grep -qE "^# ${OLD//./\\.} 帳號交接\(.+\)$" && grep -qF "本機帳號 \`$OLD\`(uid " "$NOTE"
+    local src; src="$(latest "HANDOVER-from-$OLD.md")"
+    [ -n "$src" ] && [ -f "$src" ] || return 1
+    cmp -s -n "$(stat -c %s "$src")" "$src" "$NOTE"
 }
 note_locked() { [ -e "$NOTE" ] && ! [ -L "$NOTE" ] && ! own_note && { echo "警告:$NOTE 已經存在，不是這支腳本寫的，沒有寫交接說明" >&2; return 0; }; own_note || write_note "已鎖定(沒有刪除;要刪除請用 here --delete)"; }
 note_deleted() {
@@ -266,13 +269,17 @@ here() {
         post="$(latest "migrate-$OLD-manifest-post.txt")"
         [ -n "$pre" ] && [ -n "$post" ] || die "$OLD 的家目錄已經不在,但找不到搬移時的清單,請手動確認 $DEST"
         cmp -s "$pre" "$post" || die "上次搬移前後的清單不一致($pre、$post),請手動確認 $DEST"
-        if ! manifest "$DEST" | cmp -s "$pre" -; then
+        local cur
+        cur="$(manifest "$DEST")" || die "讀不到 $DEST 的檔案清單,請手動確認"
+        if [ "$cur" != "$(cat "$pre")" ]; then
             locked || die "$DEST 和上次搬移前的清單不一致,請手動確認"
-            echo "注意:$DEST 和搬移時的清單不一致($OLD 已鎖定，可能是 $NEW 改過):"
-            manifest "$DEST" | diff "$pre" - | head -20 || true
+            echo "注意:$DEST 和搬移時的清單不一致($OLD 已鎖定，可能是 $NEW 改過;不再 chown):"
+            diff "$pre" - <<<"$cur" | head -20 || true
+            SKIP_CHOWN=1
+        else
+            log "家目錄已經搬到 $DEST,內容和上次的清單一致,接著做"
         fi
-        [ "$DRY" -eq 0 ] || { echo "  (dry-run) 接著 chown、鎖定帳號$([ "$DELETE" -eq 0 ] || echo "、確認後 userdel、清理")"; return 0; }
-        log "家目錄已經搬到 $DEST,內容和上次的清單一致,接著做"
+        [ "$DRY" -eq 0 ] || { echo "  (dry-run) 接著$([ "$SKIP_CHOWN" -eq 1 ] || echo " chown、")鎖定帳號$([ "$DELETE" -eq 0 ] || echo "、確認後 userdel、清理")"; return 0; }
         BACKUP="$(dirname "$pre")"
         PRE="$pre"
         finish
@@ -337,8 +344,10 @@ confirm_delete() {
 }
 
 finish() {
-    log "內容一致,chown 成 $NEW"
-    chown -R -h "$NEW_UID:$NEW_GID" "$DEST"
+    if [ "$SKIP_CHOWN" -eq 0 ]; then
+        log "內容一致,chown 成 $NEW"
+        chown -R -h "$NEW_UID:$NEW_GID" "$DEST"
+    fi
     lock_account
     if [ "$DELETE" -eq 0 ]; then
         note_locked
