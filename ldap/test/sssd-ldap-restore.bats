@@ -1,0 +1,195 @@
+#!/usr/bin/env bats
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T="$(mktemp -d)"; mkdir "$T/bin"; export T
+    export PATH="$T/bin:$PATH"
+    rm -rf /etc/sssd /var/lib/install-sssd-ldap /etc/sudoers.d/90-ldap-groups /etc/nsswitch.conf.bak-*
+    printf 'passwd:         files\ngroup:          files\nshadow:         files\nhosts:          files dns\n' > /etc/nsswitch.conf
+    cat > "$T/bin/apt-get" <<'SH'
+#!/bin/sh
+case "$*" in *libnss-sss*) grep -q sss /etc/nsswitch.conf || sed -i -E 's/^((passwd|group|shadow):.*)$/\1 sss/' /etc/nsswitch.conf ;; esac
+SH
+    cat > "$T/bin/ldapsearch" <<'SH'
+#!/bin/sh
+printf 'dn: cn=lab-admins\ncn: lab-admins\n\n'
+SH
+    cat > "$T/bin/systemctl" <<'SH'
+#!/bin/sh
+echo "$*" >> "$T/systemctl.log"
+case "$1" in
+    is-enabled) [ -e "$T/enabled" ] && echo enabled || { echo disabled; exit 1; } ;;
+    cat) exit 1 ;;
+    enable) : > "$T/enabled" ;;
+    disable) rm -f "$T/enabled" ;;
+esac
+SH
+    printf '#!/bin/sh\n' > "$T/bin/pam-auth-update"; cp "$T/bin/pam-auth-update" "$T/bin/sss_cache"
+    chmod +x "$T/bin/"*
+}
+teardown() { rm -rf "$T"; }
+
+do_install() {
+    echo SECRETPW > "$T/bindpw"
+    bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { :; }; STAMP="$1"
+        install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
+            --sudo-groups lab-admins --bind-dn uid=ldap-reader,ou=people,dc=example,dc=com --bind-pw-file "$T/bindpw"' _ "$1"
+}
+do_remove() { bash /repo/ldap/remove-sssd-ldap.sh here; }
+leaked() { grep -rl SECRETPW /etc/sssd /var/lib/install-sssd-ldap 2>/dev/null; }
+
+@test "備份失敗就停止,不能覆寫原檔" {
+    mkdir -p /etc/sssd; echo '# original' > /etc/sssd/sssd.conf
+    printf '#!/bin/sh\necho "cp: No space left on device" >&2; exit 1\n' > "$T/bin/cp"; chmod +x "$T/bin/cp"
+    run do_install 1
+    [ "$status" -ne 0 ]
+    [ "$(cat /etc/sssd/sssd.conf)" = "# original" ]
+}
+
+@test "重跑安裝不能把自己寫的 sssd.conf 當成原檔備份" {
+    do_install 1; do_install 2
+    run ls /etc/sssd
+    [ "$output" = "sssd.conf" ]
+}
+
+@test "安裝兩次再移除,不留下查詢帳號密碼" {
+    do_install 1; do_install 2
+    [ -n "$(leaked)" ]
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ -z "$(leaked)" ]
+}
+
+@test "舊版安裝留下的密碼備份,移除時也要刪掉" {
+    do_install 1
+    cp -a /etc/sssd/sssd.conf /etc/sssd/sssd.conf.bak-sssd-ldap-0
+    echo /etc/sssd/sssd.conf.bak-sssd-ldap-0 >> /var/lib/install-sssd-ldap/state
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ -z "$(leaked)" ]
+}
+
+own_sssd() {
+    mkdir -p /etc/sssd; printf '[sssd]\ndomains = other.example\n' > /etc/sssd/sssd.conf
+    sed -i -E 's/^((passwd|group|shadow):.*)$/\1 sss/' /etc/nsswitch.conf
+}
+
+@test "沒有安裝紀錄、sssd.conf 也不是本工具寫的,移除不能動它" {
+    own_sssd
+    run do_remove
+    [ "$status" -eq 0 ]
+    grep -q other.example /etc/sssd/sssd.conf
+    grep -q '^passwd:.*sss' /etc/nsswitch.conf
+    [ ! -e "$T/systemctl.log" ]
+}
+
+@test "沒有安裝紀錄但 sssd.conf 是本工具寫的,照樣移除" {
+    do_install 1; rm -rf /var/lib/install-sssd-ldap
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/sssd/sssd.conf ]
+    [ "$(grep -c sss /etc/nsswitch.conf)" -eq 0 ]
+}
+
+@test "安裝前就有 sssd 設定,移除後要還原並重新啟用" {
+    own_sssd; : > "$T/enabled"
+    do_install 1; do_install 2
+    grep -q example.com /etc/sssd/sssd.conf
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/sssd/sssd.conf)" = "$(printf '[sssd]\ndomains = other.example')" ]
+    grep -q '^passwd:.*sss' /etc/nsswitch.conf
+    [ -e "$T/enabled" ]
+    [ -z "$(leaked)" ]
+}
+
+@test "安裝前的 sssd 沒有啟用,移除後不要啟用" {
+    own_sssd
+    do_install 1
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/enabled" ]
+}
+
+@test "原本沒有 sssd,移除後 nsswitch 沒有 sss" {
+    cp /etc/nsswitch.conf "$T/before"
+    do_install 1
+    grep -q '^passwd:.*sss' /etc/nsswitch.conf
+    do_remove
+    cmp /etc/nsswitch.conf "$T/before"
+}
+
+@test "安裝後別的套件對 nsswitch 的修改,移除後要留著" {
+    do_install 1
+    sed -i 's/^hosts:.*/hosts:          files mdns4_minimal dns/' /etc/nsswitch.conf
+    run do_remove
+    [ "$status" -eq 0 ]
+    grep -q '^hosts:.*mdns4_minimal' /etc/nsswitch.conf
+    [ "$(grep -c sss /etc/nsswitch.conf)" -eq 0 ]
+}
+
+@test "舊版的安裝紀錄也能移除乾淨" {
+    do_install 1
+    cp -a /etc/nsswitch.conf /etc/nsswitch.conf.bak-sssd-ldap-0
+    echo /etc/nsswitch.conf.bak-sssd-ldap-0 > /var/lib/install-sssd-ldap/state
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ "$(grep -c sss /etc/nsswitch.conf)" -eq 0 ]
+    [ ! -e /etc/sssd/sssd.conf ]
+    [ ! -e /var/lib/install-sssd-ldap ]
+}
+
+precheck() {
+    bash -c 'source /repo/ldap/remove-sssd-ldap.sh
+        WORK="$T"; echo pw > "$T/pw.0"; T_HOST=(node); T_USER=(""); T_SHOW=(admin@node); T_ROOT=(0)
+        r_open() { :; }
+        r_ssh() { shift; su nobody -s /bin/bash -c "$*"; }
+        r_ssh_in() { shift; bash -c "$*"; }
+        precheck 0 && echo OK || echo "NO $REASON"'
+}
+
+@test "移除到一半(只剩安裝紀錄)時,非 root 登入也要能再移除" {
+    do_install 1; rm -f /etc/sssd/sssd.conf
+    run precheck
+    [[ "$output" == *OK* ]]
+}
+
+@test "遠端檢查:不是本工具的 sssd.conf 列為不用移除" {
+    own_sssd
+    run precheck
+    [[ "$output" == *"NO "*"不需要移除"* ]]
+}
+
+@test "還原後 sssd 啟動失敗,再移除一次也不能刪掉原本的設定" {
+    own_sssd; : > "$T/enabled"
+    do_install 1
+    cp "$T/bin/systemctl" "$T/bin/systemctl.ok"
+    sed -i 's/^    enable) .*/    enable) exit 1 ;;/' "$T/bin/systemctl"
+    run do_remove
+    [ "$status" -ne 0 ]
+    mv "$T/bin/systemctl.ok" "$T/bin/systemctl"
+    run do_remove
+    [ "$status" -eq 0 ]
+    grep -q other.example /etc/sssd/sssd.conf
+    [ -e "$T/enabled" ]
+    [ ! -e /var/lib/install-sssd-ldap ]
+}
+
+@test "安裝後管理員自己換掉的 sssd.conf,移除時連同服務與 nsswitch 都保留" {
+    do_install 1
+    echo '# admin' > /etc/sssd/sssd.conf
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/sssd/sssd.conf)" = "# admin" ]
+    [[ "$output" == *"保留"* ]]
+    [ -e "$T/enabled" ]
+    grep -q '^passwd:.*sss' /etc/nsswitch.conf
+    [ ! -e /etc/sudoers.d/90-ldap-groups ]
+}
+
+@test "移除後不留下 nsswitch 的備份檔" {
+    do_install 1
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ "$(ls /etc | grep -c 'nsswitch.conf.bak-sssd-ldap')" -eq 0 ]
+}
