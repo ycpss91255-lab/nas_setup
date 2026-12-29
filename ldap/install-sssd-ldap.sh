@@ -312,7 +312,7 @@ nas_login() {
             u="${a:-$u}"
         fi
         if ! valid_name "$u"; then warn "帳號名稱不正確:$u"; u="$DEFAULT_SCAN_USER"; continue; fi
-        if [ "$u" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
+        if [ "${u,,}" = "admin" ]; then warn "不能用 admin(它的密碼會被存到每台機器上)"; u="$DEFAULT_SCAN_USER"; continue; fi
         BIND_DN="uid=${u},${USER_BASE}"
         if [ "$try" -eq 1 ] && preset_secret bind BIND_PW; then :; else read_secret BIND_PW "${u} 的密碼:"; fi
         [ -n "$BIND_PW" ] || { warn "密碼是空的"; continue; }
@@ -329,11 +329,33 @@ nas_login() {
 
 # The bind account's password sits on every host: it must not be able to log in.
 refuse_privileged() {
-    local u="$1" g bad=()
-    while IFS= read -r g; do
-        [ -n "$g" ] && ! is_excluded "$g" && bad+=("$g")
-    done < <(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" \
-                 "(&(objectClass=posixGroup)(memberUid=${u}))" cn 2>/dev/null | decode_cn)
+    local u="$1" users groups line cn="" gid="" hit=0 x bad=()
+    local -A ids=(["${u,,}"]=1)
+    users="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$BIND_DN" -s base "(objectClass=*)" uid gidNumber 2>/dev/null)" \
+        || die "查不到 ${u} 自己的資料,無法確認它沒有加入群組"
+    while IFS= read -r line; do
+        case "$line" in
+            "uid: "*)       x="${line#uid: }"; ids["${x,,}"]=1 ;;
+            "gidNumber: "*) gid="${line#gidNumber: }" ;;
+        esac
+    done <<< "$users"
+    [ -n "$gid" ] || die "查不到 ${u} 的主要群組,無法確認它沒有加入群組"
+    groups="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" "(objectClass=posixGroup)" cn gidNumber memberUid 2>/dev/null)" \
+        || die "查不到群組成員,無法確認 ${u} 沒有加入群組"
+    while IFS= read -r line; do
+        case "$line" in
+            "dn:"*)         cn=""; hit=0 ;;
+            "cn: "*|"cn:: "*) [ -n "$cn" ] || cn="$(decode_cn <<< "$line")" ;;
+            "gidNumber: "*) [ "${line#gidNumber: }" != "$gid" ] || hit=1 ;;
+            "memberUid: "*) x="${line#memberUid: }"; [ -z "${ids[${x,,}]:-}" ] || hit=1 ;;
+            "")
+                if [ "$hit" -eq 1 ]; then
+                    for x in "${EXCLUDED_GROUPS[@]}"; do [ "$cn" != "$x" ] || hit=0; done
+                    [ "$hit" -eq 0 ] || bad+=("$cn")
+                    hit=0
+                fi ;;
+        esac
+    done <<< "${groups}"$'\n'
     [ ${#bad[@]} -eq 0 ] || die "${u} 屬於群組:${bad[*]}。這個帳號的密碼會存在每台機器上,不能加入任何群組。請在 NAS 另建專用帳號(例如 ${DEFAULT_SCAN_USER})。"
 }
 
