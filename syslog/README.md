@@ -55,7 +55,7 @@
    - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(它在畫面上方清單看不到，但權限是完整讀寫)。
 2. **Syslog 伺服器**:控制台 → 應用服務 → Syslog 伺服器。
    - 啟用。
-   - 只開 TCP(埠 514),關掉 UDP。
+   - TCP 和 UDP 都開，埠都是 514。節點用 TCP;UDP 給只能送 UDP 的設備。2026-12-29 起開 UDP;Wi-Fi 路由器改送轉送容器的 UDP 5514(改紀錄等級，見 [network/](../network/README.md#syslog))。
    - 記錄檔放在 `syslog / messages`。
 
 3. **寄信通知**(選用):同一頁「電子郵件通知」→ 啟用，嚴重性選 **Err**。節點有 Err 以上的紀錄(硬碟讀寫錯誤、服務啟動失敗等)就寄信。
@@ -69,9 +69,14 @@
 在你的電腦執行:
 
 ```sh
-bash install-syslog.sh --nas <NAS_IP> --host <SSH_USER>@<HOST_IP>
+bash install-syslog.sh --nas <NAS_NAME> --host <SSH_USER>@<HOST_IP>
 ```
 
+- `--nas` 建議填 NAS 的 DNS 名稱(例如 `nas.example`),不要填 IP。
+  - 名稱原樣寫進節點的 rsyslog 設定，節點每次連線時才查 DNS;NAS 換 IP 或網段時只要改 DNS,節點不用重跑。
+  - 節點要查得到這個名稱(`getent hosts <NAS_NAME>` 有結果)。查不到時紀錄先暫存在節點，查得到後自動補送。
+  - 也可以填 IP,但 NAS 換 IP 後每台節點都要重跑。
+  - 填的是你電腦 `~/.ssh/config` 裡的 Host 名稱時，會換成它的 `HostName`;那裡寫的是 IP,節點設定就會是 IP。
 - 登入的帳號要能 sudo。
 - 多台機器:`--host a@IP1,a@IP2`。
 - 跑完會送出一則測試紀錄，可以到 NAS 的 Syslog 檢視器確認。
@@ -81,6 +86,14 @@ bash install-syslog.sh --nas <NAS_IP> --host <SSH_USER>@<HOST_IP>
 ```sh
 bash install-syslog.sh check
 ```
+
+在節點上直接設定這一台:
+
+```sh
+sudo bash install-syslog.sh here --nas <NAS_NAME>
+```
+
+已經用 IP 設定過的節點，改用名稱重跑一次即可，只會改寫 `90-nas-syslog.conf` 的目的地;還在暫存佇列裡的紀錄會送到新的目的地。
 
 移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留):
 
