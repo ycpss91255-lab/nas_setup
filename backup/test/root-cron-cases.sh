@@ -398,6 +398,10 @@ grep -v '^USB_' "$B/cfg.env" > "$B/empty.env"
 OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/empty.env" status 2>&1); RC=$?
 check "沒有任何項目時 status 失敗" "1" "$RC"
 has "status 指出 USB_DEST 沒填" "$OUT" "USB_DEST 沒填"
+nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "crontab 不存在測試前 status 通過" "0" "$RC"
 sed -i "s#^CRONTAB=.*#CRONTAB=$B/etc/missing#" "$B/cfg.env"
 OUT=$(nrc status 2>&1); RC=$?
 check "crontab 不存在時 status 失敗" "1" "$RC"
@@ -514,13 +518,17 @@ check "不寫到符號連結指向的地方" "no" "$([ -e "$B/elsewhere" ] && ec
 
 mkfake
 nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
 mkdir -p "$B/x"
 mv "$B/spool" "$B/x/spool"
-chmod 777 "$B/x"
+chmod 755 "$B/x"
 sed -i "s#^SPOOL=.*#SPOOL=$B/x/spool#" "$B/cfg.env"
 OUT=$(nrc status 2>&1); RC=$?
+check "spool 上層測試前 status 通過" "0" "$RC"
+chmod 777 "$B/x"
+OUT=$(nrc status 2>&1); RC=$?
 check "spool 的上層其他帳號可寫時 status 失敗" "1" "$RC"
-has "status 指出 spool 上層" "$OUT" "$B/x"
+has "status 指出 spool 上層" "$OUT" "NG  上層資料夾 $B/x "
 
 mkfake
 nrc deploy all >/dev/null 2>&1

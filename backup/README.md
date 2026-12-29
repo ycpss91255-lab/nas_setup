@@ -74,7 +74,18 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 
 ### 部署與檢查
 
-舊版部署過家目錄權限修正腳本的 NAS，要手動從 root crontab 刪掉執行 `scripts/fix-homes.sh` 的那一行，並把這支腳本移到 `root-cron-backup/`，`deploy` 不會自動刪除。
+舊版部署過 `scripts/fix-homes.sh` 的 NAS,`deploy` 和 `status` 都不會處理那一行排程(實驗室的 NAS 已在 2026-12-29 清掉，見 #239)。其他 NAS 要用一次性 root 容器清:先備份 crontab,刪掉那一行，把 spool 寫成和 crontab 相同，通知 crond 重新載入，再把腳本移到 `root-cron-backup/`:
+
+```sh
+D=$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)/bin/docker
+"$D" run --rm --network none -v /etc/config/crontab:/c -v /tmp/cron/crontabs:/s -v /share/nas-backup:/nb python:3.13-alpine sh -euc '
+t=$(date +%Y%m%d-%H%M%S)
+cp -p /c /nb/root-cron-backup/crontab.rmfixhomes-$t; chmod 600 /nb/root-cron-backup/crontab.rmfixhomes-$t
+grep -v "/share/nas-backup/scripts/fix-homes.sh " /c > /tmp/n || true
+cat /tmp/n > /c; cat /c > /s/admin; echo admin >> /s/cron.update
+mv /nb/scripts/fix-homes.sh /nb/root-cron-backup/fix-homes.sh.removed-$t'
+bash nas-root-cron.sh status
+```
 
 ```sh
 bash nas-root-cron.sh status

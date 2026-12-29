@@ -522,7 +522,7 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設�
 - `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
-帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。
+帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。`homes` 最上層照 QTS 的設定，網域使用者列得出所有帳號的家目錄名稱，但進不去;這裡不另外收緊。
 
 「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
 
