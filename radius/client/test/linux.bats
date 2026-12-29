@@ -36,11 +36,27 @@ case "$*" in
     "-s -t -f 802-1x.password connection show "*)
         [ -z "${BROKEN_STORE:-}" ] && sed 's/^/802-1x.password:/' "$T/stored" 2>/dev/null ;;
     "--version") echo "nmcli tool, version ${NM_VERSION:-1.46.0}" ;;
-    "connection up "*) exit "${UP_RC:-0}" ;;
+    "-t -f DEVICE,TYPE,STATE device") printf '%s\n' "${FAKE_DEVS:-wlan0:wifi:disconnected}" ;;
+    "--wait 30 connection up "*|"--ask --wait 120 connection up "*)
+        if [ "${UP_RC:-0}" != 0 ]; then
+            echo "Warning: password for '802-1x.identity' not given in 'passwd-file' and nmcli cannot ask without '--ask' option." >&2
+            echo "Error: Connection activation failed: fake" >&2
+        fi
+        exit "${UP_RC:-0}" ;;
+    "connection modify "*) exit "${MOD_RC:-0}" ;;
 esac
 exit 0
 EOF
-    chmod +x "$T/bin/nmcli"
+    cat > "$T/bin/ethtool" <<'EOF'
+#!/bin/bash
+[ -z "${FAKE_NO_ETHTOOL:-}" ] || exit 1
+printf '%s\n' "${FAKE_ETHTOOL_OUT:-Permanent address: 02:00:00:00:00:01}"
+EOF
+    cat > "$T/bin/ip" <<'EOF'
+#!/bin/bash
+printf '%s\n' "${FAKE_IP_OUT:-3: wlan0: <BROADCAST> mtu 1500 link/ether 02:00:00:00:00:09 brd ff:ff:ff:ff:ff:ff}"
+EOF
+    chmod +x "$T/bin/nmcli" "$T/bin/ethtool" "$T/bin/ip"
     cat > "$T/bin/id" <<'EOF'
 #!/bin/bash
 case "$*" in
@@ -128,7 +144,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     BROKEN_STORE=1 run bash "$S" --user alice <<< 'pw-secret'
     [ "$status" -ne 0 ]
     grep -qx 'connection delete uuid-new' "$T/calls"
-    ! grep -q '^connection up' "$T/calls"
+    ! grep -q 'connection up' "$T/calls"
     [[ "$output" != *pw-secret* ]]
 }
 
@@ -138,7 +154,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/stored")" = "$pw" ]
     ! grep -q '^connection delete' "$T/calls"
-    grep -qx 'connection up uuid uuid-new' "$T/calls"
+    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "NetworkManager 1.24 以上用 domain-match,較舊的用 domain-suffix-match" {
@@ -201,21 +217,21 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 @test "設定完會連線" {
     run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
-    grep -qx 'connection up uuid uuid-new' "$T/calls"
+    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--ifname 綁定網卡" {
-    run bash "$S" --user alice --ifname wlan9 <<< 'pw'
+    FAKE_DEVS=$'wlan0:wifi:connected\nwlan9:wifi:disconnected' run bash "$S" --user alice --ifname wlan9 <<< 'pw'
     [ "$status" -eq 0 ]
-    [[ "$(add_call)" == *"ifname wlan9"* ]]
-    grep -qx 'connection up uuid uuid-new ifname wlan9' "$T/calls"
+    [[ "$(add_call)" == *"connection.interface-name wlan9"* ]]
+    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--name 改連線名稱" {
     run bash "$S" --user alice --name wifi-tmp <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"con-name wifi-tmp"* ]]
-    grep -qx 'connection up uuid uuid-new' "$T/calls"
+    grep -qx -- '--wait 30 connection up uuid uuid-new' "$T/calls"
 }
 
 @test "--ask-every-time 不存密碼，也不讀密碼" {
@@ -223,7 +239,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"802-1x.password-flags 2"* ]]
     ! grep -q '^connection edit' "$T/calls"
-    ! grep -q '^connection up' "$T/calls"
+    ! grep -q 'connection up' "$T/calls"
 }
 
 @test "沒給 --user 時從輸入讀帳號" {
@@ -374,4 +390,145 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 
 @test "shellcheck 沒有警告" {
     shellcheck "$S"
+}
+
+@test "單張網卡綁定永久 MAC，存完密碼才連線，成功後才開啟自動連線" {
+    run bash "$S" --user alice <<< 'pw'
+    [ "$status" -eq 0 ]
+    a="$(add_call)"
+    [[ "$a" == *"connection.interface-name wlan0"* ]]
+    [[ "$a" == *"connection.autoconnect no"* ]]
+    [[ "$a" != *"connection.autoconnect yes"* ]]
+    [[ "$a" == *"802-11-wireless.cloned-mac-address permanent"* ]]
+    [ "$(grep -E 'connection (add|edit|up|modify) ' "$T/calls")" = "$a
+connection edit uuid uuid-new
+--wait 30 connection up uuid uuid-new
+connection modify uuid uuid-new connection.autoconnect yes" ]
+    [[ "$output" == *"Connected to LabWiFi on wlan0"* ]]
+}
+
+@test "連線失敗保留設定，不開自動連線，依序提示原因並只列出 nmcli 錯誤" {
+    UP_RC=4 run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [ "$(grep -c 'connection up' "$T/calls")" = 1 ]
+    ! grep -E 'connection (modify|delete)' "$T/calls"
+    [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
+    [[ "$output" == *"failed"*wlan0*allowlist*"random MAC"*administrator*02:00:00:00:00:01*"Wrong account or password"*"LDAP account"*"Wi-Fi group"*administrator*"out of range of LabWiFi"*"nmcli: Error: Connection activation failed: fake"*"After fixing it, run this script again."* ]]
+    [[ "$output" != *Warning:* ]]
+}
+
+@test "連線成功但開啟自動連線失敗時只警告" {
+    MOD_RC=1 run bash "$S" --user alice <<< 'pw'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *Warning:*"Connected to LabWiFi on wlan0"* ]]
+}
+
+@test "多張網卡選單列出每張永久 MAC 和狀態，選第二張後讀密碼" {
+    FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" --user alice <<< $'2\npw'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1) wlan0  02:00:00:00:00:01  connected"*"2) wlan1  02:00:00:00:00:01  disconnected"* ]]
+    [[ "$(add_call)" == *"connection.interface-name wlan1"* ]]
+    [ "$(cat "$T/stored")" = pw ]
+}
+
+@test "多張網卡依序讀編號、帳號和密碼" {
+    FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected' run bash "$S" <<< $'2\nbob\npw'
+    [ "$status" -eq 0 ]
+    [[ "$(add_call)" == *"connection.interface-name wlan1"*"802-1x.identity bob"* ]]
+    [ "$(cat "$T/stored")" = pw ]
+}
+
+@test "網卡編號錯誤、空白或輸入結束時停止，不回顯輸入也不動舊連線" {
+    export FAKE_DEVS=$'wlan0:wifi:connected\nwlan1:wifi:disconnected'
+    run bash "$S" --user alice </dev/null
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--ifname* ]]
+    expected="$output"
+    for choice in 9 abc 0 '' pw-secret; do
+        run bash "$S" --user alice <<< "$choice"$'\npw'
+        [ "$status" -ne 0 ]
+        [ "$output" = "$expected" ]
+    done
+    ! grep -E 'connection (show|add|delete)' "$T/calls"
+}
+
+@test "忽略 wifi-p2p，只有一張無線網卡就直接使用" {
+    FAKE_DEVS=$'p2p0:wifi-p2p:disconnected\nwlan1:wifi:connected' run bash "$S" --user alice <<< 'pw'
+    [ "$status" -eq 0 ]
+    [[ "$(add_call)" == *"connection.interface-name wlan1"* ]]
+    [[ "$output" != *p2p0* ]]
+}
+
+@test "--ifname 不在清單內時列出可用網卡並停止" {
+    run bash "$S" --user alice --ifname wlan9 <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *wlan0* ]]
+    ! grep -q 'connection add' "$T/calls"
+}
+
+@test "沒有無線網卡時停止" {
+    FAKE_DEVS=$'eth0:ethernet:connected\np2p0:wifi-p2p:disconnected' run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"No Wi-Fi device found"* ]]
+    ! grep -q 'connection add' "$T/calls"
+}
+
+@test "ethtool 不可用時先找 permaddr，再找 link/ether" {
+    export FAKE_NO_ETHTOOL=1 UP_RC=4
+    FAKE_IP_OUT='link/ether 02:00:00:00:00:09 permaddr 02:00:00:00:00:07' run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *02:00:00:00:00:07* ]]
+    run bash "$S" --user alice <<< 'pw'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *02:00:00:00:00:09* ]]
+}
+
+@test "ethtool 永久 MAC 未設定或全零時改用 ip" {
+    for mac in 'not set' 00:00:00:00:00:00; do
+        FAKE_ETHTOOL_OUT="Permanent address: $mac" UP_RC=4 run bash "$S" --user alice <<< 'pw'
+        [ "$status" -ne 0 ]
+        [[ "$output" == *02:00:00:00:00:09* ]]
+    done
+}
+
+@test "--no-connect 不連線也不開啟自動連線" {
+    run bash "$S" --user alice --no-connect <<< 'pw'
+    [ "$status" -eq 0 ]
+    [[ "$(add_call)" == *"connection.autoconnect no"* ]]
+    ! grep -E 'connection (up|modify)' "$T/calls"
+    [[ "$output" == *"Not connected"*"without --no-connect"* ]]
+}
+
+@test "--ask-every-time 互動連線等待 120 秒" {
+    run bash "$S" --user alice --ask-every-time </dev/null
+    [ "$status" -eq 0 ]
+    grep -qx -- '--ask --wait 120 connection up uuid uuid-new' "$T/calls"
+}
+
+@test "中文環境仍預設英文，指定英文也一樣" {
+    LANG=zh_TW.UTF-8 run bash "$S" --user alice <<< ''
+    [ "$status" -ne 0 ]
+    [ "$output" = "Error: Password cannot be empty" ]
+    run bash "$S" --lang en --user alice <<< ''
+    [ "$status" -ne 0 ]
+    [ "$output" = "Error: Password cannot be empty" ]
+}
+
+@test "--lang zh 讓用法和錯誤訊息顯示繁體中文" {
+    run bash "$S" --help --lang zh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *設定實驗室*--lang* ]]
+    run bash "$S" --bad --lang zh
+    [ "$status" -eq 2 ]
+    [[ "$output" == *設定實驗室* ]]
+    run bash "$S" --user alice --lang zh <<< ''
+    [ "$status" -ne 0 ]
+    [[ "$output" == *密碼不能空白* ]]
+}
+
+@test "--lang 無效或缺值時回傳 2" {
+    run bash "$S" --help --lang bad
+    [ "$status" -eq 2 ]
+    run bash "$S" --lang
+    [ "$status" -eq 2 ]
 }
