@@ -47,6 +47,11 @@ RENEWED="$(bash ../make-certs.sh --out "$WORK/certs" --renew)"
 check "換發沿用原本的伺服器名稱" yes "$([[ "$RENEWED" == *radius.wifi.lan* ]] && echo yes || echo no)"
 mkdir "$WORK/conf/certs"
 cp "$WORK/certs/ca.pem" "$WORK/certs/server.pem" "$WORK/certs/server.key" "$WORK/conf/certs/"
+bash ../../ldap/make-ldap-ca.sh --out "$WORK/ldap-ca" --dns ldap >/dev/null
+bash ../../ldap/make-ldap-ca.sh --out "$WORK/ldap-other" --dns ldap >/dev/null
+mkdir "$WORK/ldap-certs"
+cp "$WORK/ldap-ca/server.pem" "$WORK/ldap-ca/server.key" "$WORK/ldap-certs/"
+cp "$WORK/ldap-ca/ca.pem" "$WORK/conf/certs/ldap-ca.pem"
 mkdir "$WORK/conf/secrets"
 printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
 printf '%s\r\n' "$RADIUS_SECRET" > "$WORK/conf/secrets/radius_secret"
@@ -208,6 +213,12 @@ tty_login() {
 check "test-login.sh:從終端機輸入，密碼前後的空白保留" "SUCCESS 0" "$(tty_login spaced "$SPACED_PW")"
 check "test-login.sh:伺服器名稱含引號時停止" "伺服器名稱不能含引號、反斜線或換行 非0" "$(printf 'x\ny\n' | result tester --name 'radius.wifi.lan" phase2="auth=MSCHAPV2' --user member)"
 
+cp "$WORK/ldap-other/ca.pem" "$WORK/conf/certs/ldap-ca.pem"
+start_radius
+check "EAP-TTLS:LDAP 的憑證不是 LDAP CA 簽的" FAILURE "$(wifi member)"
+cp "$WORK/ldap-ca/ca.pem" "$WORK/conf/certs/ldap-ca.pem"
+start_radius
+check "EAP-TTLS:換回 LDAP CA 後可以登入" SUCCESS "$(wifi member)"
 dc stop ldap >/dev/null 2>&1
 check "EAP-TTLS:LDAP 連不上" FAILURE "$(wifi member)"
 dc start ldap >/dev/null 2>&1
