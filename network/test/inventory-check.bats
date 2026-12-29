@@ -97,7 +97,7 @@ check() {
     [[ "$output" == *"NG"*"router"* ]]
     run check
     [ "$status" -eq 0 ]
-    [[ "$output" != *"router"*"NG"* ]]
+    [[ "$output" != *"router"* ]]
 }
 
 @test "保留的 IP 在 DNS 沒有名稱：回報 NG" {
@@ -246,4 +246,85 @@ CONF
     [[ "$output" == *"NG"*"gpu-001"*"主機清單沒有"* ]]
     [[ "$output" != *"解析不到"* ]]
     grep -qx 'gpu-001' "$T/ssh-G-called"
+}
+
+@test "ssh -G 輸出很長時(真實 OpenSSH)仍抓得到 IP" {
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"解析不到"* ]]
+}
+
+@test "ssh 不讀這個腳本的標準輸入(不會吃掉迴圈要讀的資料)" {
+    run check <<< "stdin-data"
+    [ "$status" -eq 0 ]
+    [ ! -s "$T/ssh-stdin" ]
+}
+
+@test "lab.hosts 是 CRLF 換行、沒有網域尾碼也對得上" {
+    printf '192.0.2.21     node-001\r\n192.0.2.141    gpu-001\r\n192.0.2.250    router\r\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"node-001"*"192.0.2.21"* ]]
+}
+
+@test "lab.hosts 的行內註解不當成名稱" {
+    printf '192.0.2.21 # node-001.lab.example\n192.0.2.21 node-001.lab.example # old\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"#"* ]]
+}
+
+@test "lab.hosts 同一個 IP 有別名(同行或多行)時，主機清單列任一個名稱就算對上" {
+    printf '192.0.2.21 alias-a.lab.example node-001.lab.example\n192.0.2.141 alias-b.lab.example\n192.0.2.141 gpu-001.lab.example\n192.0.2.250 router.lab.example\n' > "$T/nas/lab.hosts"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"node-001"*"192.0.2.21"* ]]
+    [[ "$output" == *"OK"*"gpu-001"*"192.0.2.141"* ]]
+    [[ "$output" != *"alias-"* ]]
+}
+
+@test "dhcpd 設定是 CRLF、單行 host 區塊、行尾註解也解析得到" {
+    printf 'host a { hardware ethernet 02:00:00:00:00:21; fixed-address 192.0.2.21; }\r\nhost b {\r\nhardware ethernet 02:00:00:00:01:41;\r\nfixed-address 192.0.2.141;#note\r\n}\r\nhost c { fixed-address 192.0.2.250; }\r\n' > "$T/nas/dhcpd.conf"
+    run check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"node-001"*"192.0.2.21"* ]]
+    [[ "$output" == *"OK"*"gpu-001"*"192.0.2.141"* ]]
+}
+
+@test "--ssh-prefix 給空字串等於沒給" {
+    printf 'node-001 site.node-001\n' > "$T/hosts.list"
+    printf 'site.node-001 ip.site.node-001\ngpu-001 ip.gpu-001\n' > "$T/sshmap"
+    printf 'ip.site.node-001 192.0.2.21\nip.gpu-001 192.0.2.141\n' > "$T/dns"
+    run bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/dhcpd.conf --dns-hosts /nas/lab.hosts \
+        --hosts-list "$T/hosts.list" --ssh-prefix "" --ignore router
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"解析不到"* ]]
+    grep -qx 'gpu-001' "$T/ssh-G-called"
+}
+
+@test "讀不到 NAS 的設定時，錯誤訊息附上 ssh 的原因" {
+    run bash "$SCRIPT" --nas-ssh nas --dhcpd-conf /nas/missing.conf --dns-hosts /nas/lab.hosts \
+        --hosts-list "$T/hosts.list"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"No such file"* ]]
+}
+
+@test "主機清單格式錯誤時報原檔的行號" {
+    printf '# comment\n\nnode-001 site.node-001\nbad\n' > "$T/hosts.list"
+    run check
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"第 4 行"* ]]
+}
+
+@test "主機清單的 ssh 目標 user@host 格式要正確" {
+    for t in '@node-001' 'a@@node-001' 'member@-x'; do
+        printf 'node-001 %s\n' "$t" > "$T/hosts.list"
+        run check
+        [ "$status" -eq 2 ]
+    done
+    [ ! -e "$T/ssh-nas-called" ]
+    printf 'node-001 member@node-001\n' > "$T/hosts.list"
+    printf 'member@node-001 ip.site.node-001\n' > "$T/sshmap"
+    run check
+    [[ "$output" == *"OK"*"node-001"* ]]
 }
