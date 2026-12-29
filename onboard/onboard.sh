@@ -11,6 +11,8 @@ usage() {
 
 用法(在管理用電腦上):
   bash onboard.sh --config onboard.conf --host ADDR --class CLASS --name HOSTNAME [選項]
+列出類別的步驟與資料夾(給 new-host.sh 用,不連線):
+  bash onboard.sh info --config onboard.conf --class CLASS [--merge-to-ldap LIST]
 在目標機器上直接執行(已經把 repo 放到機器上時):
   sudo bash onboard.sh here --config onboard.conf --class CLASS --name HOSTNAME [選項]
 
@@ -29,6 +31,7 @@ usage() {
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
+  --no-nfs-allow       不在 folders 之前改 NAS 的 NFS 允許名單(new-host.sh 已經一次處理好)
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
@@ -49,7 +52,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -58,7 +61,7 @@ cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
 
 parse() {
-    [ "${1:-}" != here ] || { MODE=here; shift; }
+    case "${1:-}" in here|info) MODE="$1"; shift ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --config)        CONFIG="${2:?}"; shift 2 ;;
@@ -75,6 +78,7 @@ parse() {
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
             --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
             --stage)         STAGE="${2:?}"; shift 2 ;;
+            --no-nfs-allow)  NO_NFS=1; shift ;;
             --dry-run)       DRY=1; shift ;;
             -h|--help)       usage 0 ;;
             *)               die "不認得的參數:$1(請看 --help)" ;;
@@ -96,7 +100,7 @@ load_config() {
     [ -n "$CLASS" ] || die "要給 --class"
     [[ "$CLASS" =~ ^[a-z0-9]+$ ]] && [ -n "${C[CLASS_${CLASS}_ALLOW]:-}" ] || die "設定檔沒有類別 ${CLASS}(CLASS_${CLASS}_ALLOW)"
     [ -n "${C[CLASS_${CLASS}_SUDO]:-}" ] || die "設定檔缺少 CLASS_${CLASS}_SUDO(不給 sudo 就寫 none)"
-    [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "--name 不合規則:${NAME:-<空白>}"
+    [ "$MODE" = info ] || [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "--name 不合規則:${NAME:-<空白>}"
     [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
     [[ ",${MERGE,,}," != *",$(cfg ADMIN_USER | tr "[:upper:]" "[:lower:]"),"* ]] || die "--merge-to-ldap 不能包含管理帳號 $(cfg ADMIN_USER)"
     [ -z "$MERGE" ] || merge_order
@@ -258,6 +262,7 @@ folder_shares() {
 nfs_allow() {
     local admin cmd
     wants_folders || return 0
+    [ "$NO_NFS" -eq 0 ] || { log "NAS 的 NFS 允許名單由 new-host.sh 處理,這裡不改"; return 0; }
     admin="$(cfg NAS_NFS_ADMIN)"
     cmd=(ldap/nas-nfs-access.sh add --nas "$(cfg NAS)" --ip "${TARGET_IP:-<目標 IP>}" --share "$(folder_shares)")
     if [ -z "$admin" ]; then
@@ -491,5 +496,15 @@ client_checks() {
     [ "$bad" -eq 0 ] || PHASE_RC=2
 }
 
+info_main() {
+    load_config
+    echo "steps ${STEPS[*]}"
+    echo "shares $(if wants_folders; then folder_shares; fi)"
+    echo "admin $(cfg ADMIN_USER)"
+    echo "skip $(skip_set | tr -s ',' | sed 's/^,//; s/,$//')"
+    echo "docker $(cls DOCKER install)"
+    echo "gpu $(cls GPU no)"
+}
+
 parse "$@"
-if [ "$MODE" = here ]; then here_main; else remote_main; fi
+case "$MODE" in here) here_main ;; info) info_main ;; *) remote_main ;; esac
