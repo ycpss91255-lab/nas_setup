@@ -91,6 +91,11 @@ restore_files() {
     logger -p auth.notice -t onboard-access "access-sync: $(hostname) 還原 ${dir}" || true
 }
 
+config_issues() {
+    command -v sssctl >/dev/null 2>&1 || return 0
+    comm -13 <(sssctl config-check -c "$2" 2>&1 | grep '^\[' | sort -u) <(sssctl config-check -c "$1" 2>&1 | grep '^\[' | sort -u) | paste -sd';' - || true
+}
+
 sudoers_content() {
     local g
     IFS=',' read -ra _g <<< "$1"
@@ -108,13 +113,15 @@ apply() {
         [ "$(sssd_get access_provider)" = simple ] || die "access_provider 不是 simple,不修改"
         [ -n "$(sssd_get simple_allow_groups)" ] || die "$SSSD_CONF 沒有 simple_allow_groups,不修改"
         tmp="$(mktemp "${SSSD_CONF}.XXXXXX")"
+        cp -a "$SSSD_CONF" "$tmp"
         awk -v v="$allow" '
             /^[[:space:]]*\[/ { d = ($0 ~ /^[[:space:]]*\[domain\//) }
             d && /^[[:space:]]*simple_allow_groups[[:space:]]*=/ { print "simple_allow_groups = " v; next }
             { print }
         ' "$SSSD_CONF" > "$tmp"
-        chown root:root "$tmp" 2>/dev/null || true
-        chmod 600 "$tmp"
+        local new
+        new="$(config_issues "$tmp" "$SSSD_CONF")"
+        [ -z "$new" ] || { rm -f "$tmp"; die "sssctl config-check 在修改後多出問題,沒有修改:${new}"; }
         mv -f "$tmp" "$SSSD_CONF"
         msg+=" 登入群組=${allow}"
     fi
@@ -131,15 +138,10 @@ apply() {
             msg+=" sudo 群組=${sudo_g}"
         fi
     fi
-    if command -v sssctl >/dev/null 2>&1 && [ -z "$R" ]; then
-        sssctl config-check >/dev/null 2>&1 || { restore_files "$dir"; die "sssctl config-check 失敗,已還原"; }
-    fi
     if [ "$set_allow" = 1 ]; then
         systemctl restart sssd || { restore_files "$dir"; die "sssd 重新啟動失敗,已還原"; }
         sss_cache -E 2>/dev/null || true
-        if [ -z "$R" ]; then
-            systemctl is-active --quiet sssd || { restore_files "$dir"; die "sssd 沒有在執行,已還原"; }
-        fi
+        systemctl is-active --quiet sssd || { restore_files "$dir"; die "sssd 沒有在執行,已還原"; }
     fi
     logger -p auth.notice -t onboard-access "access-sync: $(hostname)${msg}(備份 ${dir})" || true
     echo "applied=1"
