@@ -57,8 +57,8 @@ cleanup() {
 trap cleanup EXIT
 
 qcurl() {
-    local t="$1" url="$2" data="${3:-}"
-    { printf 'url = "%s"\n' "$url"; [ -z "$data" ] || printf 'data-binary = "%s"\n' "$data"; } \
+    local t="$1" url="$2" data="${3:-}" ctype="${4:-}"
+    { printf 'url = "%s"\n' "$url"; [ -z "$data" ] || printf 'data-binary = "%s"\n' "$data"; [ -z "$ctype" ] || printf 'header = "Content-Type: %s"\n' "$ctype"; } \
         | curl -s "${CURL_TLS[@]}" --max-time "$t" -K -
 }
 
@@ -424,7 +424,8 @@ dhcp_apply() {
     login
     OLDPID="$(dhcpd_pid)"
     "${PY[@]}" combo-body "$act" "${C[DHCP_IF]}" "$NAME" "$mac" "$ip" > "$WORK/combo.json"
-    resp="$(qcurl 60 "${BASE}/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" "@$WORK/combo.json" || true)"
+    resp="$(qcurl 60 "${BASE}/netmgr/api.fcgi/api/dhcpd/combo?sid=${SID}" "@$WORK/combo.json" application/json || true)"
+    [[ "$resp" != *"Bad Request"* && "$resp" != *"<h1>"* ]] || die "NAS 拒絕這次 DHCP 請求(${resp//[<>\/]/ }),沒有寫入"
     rc=0; issue="$("${PY[@]}" issue-no <<< "$resp")" || rc=$?
     case "$rc" in
         0) ;;
