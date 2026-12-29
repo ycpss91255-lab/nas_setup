@@ -40,6 +40,8 @@ case "$url" in
     *authLogout.cgi*) echo "$body" >> "$N/logout-cgi"; echo '<QDocRoot/>' ;;
     *authLogin.cgi*)
         echo "$body" >> "$N/logins"
+        [[ "$url" == https://127.0.0.1* ]] || { echo '<html><title>302 Found</title></html>'; exit 0; }
+        [ ! -e "$N/html" ] || { echo '<html>oops</html>'; exit 0; }
         if [ -e "$N/need2sv" ] && [[ "$body" != *"security_code=$(cat "$N/need2sv")"* ]]; then
             echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed><need_2sv><![CDATA[1]]></need_2sv></QDocRoot>'; exit 0
         fi
@@ -67,6 +69,9 @@ case "$1" in
             table)
                 cut -d= -f1 "$N/priv" | tr '\n' ' '; echo
                 cut -d= -f2 "$N/priv" | tr '\n' ' '; echo ;;
+            utable)
+                printf 'Username '; cut -d= -f1 "$N/priv" | tr '\n' ' '; echo
+                printf 'wifi-only '; cut -d= -f2 "$N/priv" | tr '\n' ' '; echo ;;
             *) sed 's/=/: /' "$N/priv" ;;
         esac ;;
 esac
@@ -212,6 +217,25 @@ priv_of() { grep "^$1=" "$N/priv" | cut -d= -f2; }
     echo table > "$N/kfmt"
     run_s $'\n'"$PW"$'\n\n' --nas admin.nas.example wifi-only
     [ "$status" -eq 0 ]
+}
+
+@test "nas-user-restrict:讀回表格有使用者欄位也能判斷,仍要求 11 項都讀到" {
+    echo utable > "$N/kfmt"
+    run_s $'\n'"$PW"$'\n\n' --nas admin.nas.example wifi-only
+    [ "$status" -eq 0 ]
+    echo WFM > "$N/keep"; sed -i 's/^WFM=.*/WFM=1/' "$N/priv"
+    run_s $'\n'"$PW"$'\n\n' --nas admin.nas.example wifi-only
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"WFM=1"* ]]
+}
+
+@test "nas-user-restrict:登入服務回應不是預期格式時說明,不說成密碼錯誤" {
+    : > "$N/html"
+    run_s $'\n'"$PW"$'\n\n' --nas admin.nas.example wifi-only
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"不是預期"* ]]
+    [[ "$output" != *"密碼錯誤"* ]]
+    no grep -q '^qcli_users' "$T/log/calls"
 }
 
 @test "nas-user-restrict:可以重複執行" {
