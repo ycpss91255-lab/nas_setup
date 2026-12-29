@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 新節點一次設定完:LDAP 登入 -> 本機帳號改號 -> NAS 資料夾(~/nas-home、~/nas-share)
+# 新節點一次設定完:LDAP 登入 -> 本機帳號改號 -> NAS 資料夾(~/nas-home、~/nas-lab-share、~/nas-public-share)
 # -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)-> LDAP 帳號直接用 docker。
 # 依序執行下面六支腳本,參數由這裡轉過去:
 #   1. install-sssd-ldap.sh           用本機管理員登入(這時還沒有 LDAP)
@@ -19,7 +19,7 @@
 #              (userdel 保留家目錄、檔案改成 LDAP 的 uid/gid,詳見 fix-local-uid.sh --help)
 #   不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
 #
-# 執行前在 NAS 網頁先做:把新節點的 IP 加進 homes、share 的 NFS 主機存取
+# 執行前在 NAS 網頁先做:把新節點的 IP 加進 homes、lab-share、public-share 的 NFS 主機存取
 # (之後若改成整個節點網段,這步就不用每台做);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
 #
 # 用法(在你自己的電腦上執行):
@@ -38,7 +38,7 @@
 #   --merge-to-ldap LIST   同名本機帳號併入 LDAP,逗號分隔(交給第 1、2 步);
 #                          不能包含 --ldap-admin(第 2 步要用它登入)
 #   --personal F:P         預設 homes:nas-home(交給 install-nas-folders.sh),可重複
-#   --shared F:P           預設 share:nas-share(交給 install-nas-folders.sh),可重複
+#   --shared F:P           預設 lab-share:nas-lab-share 與 public-share:nas-public-share(交給 install-nas-folders.sh),可重複
 #   --no-syslog            不做第 4 步(syslog 與時區)
 #   --timezone ZONE        第 4 步設定的時區,預設 Asia/Taipei;none = 不改
 #   --no-monitor           不做第 5 步(資源監控)
@@ -66,7 +66,7 @@ CFG_LDAP_ADMIN=""             # --ldap-admin,第 2、3 步登入用、有 sudo �
 CFG_ALLOW_GROUPS=""           # --allow-groups,例如 lab-admins,lab-users;空白 = 選單
 CFG_SUDO_GROUPS=""            # --sudo-groups,例如 lab-admins;none = 不給;空白 = 選單
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
-CFG_SHARED="share:nas-share"  # --shared,多個用逗號
+CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,多個用逗號
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
 CFG_TIMEZONE="Asia/Taipei"    # --timezone,第 4 步設定的時區;none = 不改
 CFG_MONITOR=1                 # 1 = 做第 5 步(資源監控);0 = 不做(同 --no-monitor)
@@ -220,7 +220,7 @@ cat <<EOF
  第 6 步      :install-docker-access.sh $([ "$DOCKER_ACCESS" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,所有 LDAP 帳號(Domain Users)直接用 docker,等同 root 權限" || echo "(不做)")
  併入 LDAP    :${MERGE:-<無>}
  對應         :$(for p in "${PERSONAL[@]}"; do printf '%s(每人一個) ' "$p"; done)$(for p in "${SHARED[@]}"; do printf '%s(大家共用) ' "$p"; done)
- NAS 要先做   :這些機器的 IP 已加進 homes、share 的 NFS 主機存取$([ "$SYSLOG" = "1" ] && echo ";Syslog 伺服器已啟用 TCP")
+ NAS 要先做   :這些機器的 IP 已加進 homes、lab-share、public-share 的 NFS 主機存取$([ "$SYSLOG" = "1" ] && echo ";Syslog 伺服器已啟用 TCP")
 ======================================
 $([ ${#YES[@]} -gt 0 ] && echo "--yes:所有確認自動回答 y" || echo "每支腳本開始前還會各自顯示摘要並確認。")
 EOF
