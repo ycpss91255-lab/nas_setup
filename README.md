@@ -46,6 +46,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`network/`](network/) | Wi-Fi 路由器(AP 模式)要設定什麼、目前機型的網頁位置、設定檔備份與還原(手冊，不寫腳本) |
 | [`doc/`](doc/) | 架構圖(draw.io) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
+| [`network/`](network/) | 網路設備：Netgear Plus 交換器改管理密碼、忘記密碼時的 RESET |
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
 | [`dns/`](dns/) | 實驗室的機器名稱解析(NAS 上的 CoreDNS 容器) |
 | [`log-forwarder/`](log-forwarder/) | NAS 上 DNS、Zabbix 容器的紀錄送到 NAS 的 Syslog 伺服器(Fluent Bit 容器) |
@@ -62,6 +63,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 給節點的 NFS 資料夾(`homes`、`lab-share`、`public-share`) | NAS 內建 | 控制台 → 網路與檔案服務 → NFS 服務;控制台 → 權限 → 共用資料夾 | | [`ldap/`](ldap/) |
 | 快照 | NAS 內建 | 儲存與快照總管 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md) |
 | 備份(LDAP、系統設定) | NAS 內建 | LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md#備份) |
+| 備份加密複製到 USB | 自建腳本(NAS root 排程) | `/share/nas-backup/scripts/nas-backup-to-usb.sh` | 內建的 Hybrid Backup Sync 3 要先同意其隱私條款,實驗室不接受,所以不安裝 | [`backup/`](backup/) |
 | 節點紀錄集中(Syslog) | NAS 內建 | 控制台 → 應用服務 → Syslog 伺服器 | | [`syslog/`](syslog/) |
 | 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
 | 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |

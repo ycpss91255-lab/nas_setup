@@ -38,6 +38,7 @@ CFG_YES=0      # 1 = 最後的確認自動回答 y
 
 IMAGE="prom/node-exporter:v1.13.1"
 NAME="nas-node-exporter"
+FS_EXCLUDE='^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs|nfs4?)$'
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 WORK=""
@@ -87,7 +88,7 @@ install_here() {
         tdir="$(sed -nE 's#.*--collector\.textfile\.directory=/host(/[^ ]*).*#\1#p' <<<"$cur")"
         [ -z "$tdir" ] || log "$(hostname):沿用現有的 textfile 目錄 $tdir"
     fi
-    args=(--path.rootfs=/host --web.listen-address=":$port")
+    args=(--path.rootfs=/host --web.listen-address=":$port" "--collector.filesystem.fs-types-exclude=$FS_EXCLUDE")
     [ -z "$tdir" ] || args+=("--collector.textfile.directory=/host$tdir")
     if [ "$cur" = "$IMAGE ${args[*]} uts=host" ] \
        && [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
@@ -148,11 +149,19 @@ r_open() {
     if ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>/dev/null; then
         T_KEY[i]=1; return 0
     fi
+    check_ssh_version
     get_pw "$i" || return 1
     set_so "$i"
     SSH_ASKPASS="${WORK}/askpass" SSH_ASKPASS_REQUIRE=force PW_FILE="${WORK}/pw.$i" \
         ssh "${SO[@]}" -o "PreferredAuthentications=password,keyboard-interactive" -o NumberOfPasswordPrompts=1 \
             -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null
+}
+check_ssh_version() {
+    local v
+    v="$(ssh -V 2>&1)"
+    [[ "$v" =~ OpenSSH_([0-9]+)\.([0-9]+) ]] || die "看不懂 ssh 版本:$v"
+    { [ "${BASH_REMATCH[1]}" -gt 8 ] || { [ "${BASH_REMATCH[1]}" -eq 8 ] && [ "${BASH_REMATCH[2]}" -ge 4 ]; }; } \
+        || die "用密碼登入時,這台電腦需要 OpenSSH 8.4 以上(SSH_ASKPASS_REQUIRE),目前是 $v。也可以改用 SSH key"
 }
 get_pw() {
     local i="$1"
