@@ -719,6 +719,9 @@ sudo bash install-docker-access.sh remove
 - `remove`(和遠端的 `--remove`)不接受 `--group`,給了就停止(拿掉的是全部額外 ACL);`install` 不接受 `--remove`
 - 讀不到 `docker.socket` 的路徑時檢查 `/run/docker.sock`;`getfacl` 失敗時停止,不刪 drop-in
 - drop-in 已刪但 systemd 還載入著(上次 `daemon-reload` 失敗)時,重跑會再 reload;reload 失敗就停
+- `daemon-reload` 之後重新讀 socket 路徑,再清一次 ACL(reload 前 `docker.socket` 被重建時,舊 drop-in 可能又加回 ACL),並確認 systemd 已不再載入 drop-in;讀不到載入的 drop-in 時當成還載入著,reload 後仍讀不到就停
+- 最後確認 socket 是 `root:docker 660`,不是就停、結束碼非零(沒有 drop-in 也沒有 ACL 時一樣檢查)
+- **只擋新的連線**:socket 的權限與 ACL 只在連線時檢查。已經連上 rootful docker 的連線(例如開著的 `docker events`、`docker attach`),以及之前用 rootful docker 建立的容器(含掛了主機目錄、`--privileged` 的)都不受影響,`check --user` 也證明不了它們已經不在。要完全撤權,另排維護時段:重啟 `docker.socket`/`docker`(斷掉既有連線,容器依 restart policy 重啟),並用管理帳號 `docker ps -a` 盤點 LDAP 帳號留下的容器
 - 同樣不重啟 docker。`acl` 套件保留
 
 ---
@@ -824,7 +827,7 @@ sudo bash install-rootless-docker.sh remove
 2. 確認 rootful 沒受影響:管理帳號 `docker ps`、nas-node-exporter 的 9100、k3s 的 pod。`monitor/client` 的 node-exporter 腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`(rootful),不會被包裝程式導到執行帳號的 rootless daemon(#242 審查 B-H4)。
 3. 公告使用者:image 要重新 pull、port 要 ≥ 1024、GPU 用 `--device nvidia.com/gpu=all`、舊容器在 rootful 上(由管理員協助搬)。另外說明轉換空窗:第 5 步拿掉 ACL 後,已登入的人由 `here` 補 subuid,可以直接用 rootless docker;`--memory`、`--cpus` 要等他們的 user manager 重新啟動(重新開機,或管理員確認後 `subid --user <帳號> --restart`)。
 4. 每台執行 `here`(或 `onboard --from rootless --until docker`,onboard 先裝 rootless 再拿掉 ACL)。
-5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,已登入的 LDAP 帳號立刻不能用 rootful socket,不用重新登入;在 rootful 上的容器繼續跑,由管理帳號管理。
+5. 拿掉 rootful ACL:`install-docker-access.sh remove`(onboard 的 `docker` 步驟)。拿掉後,LDAP 帳號不能再建立新的 rootful 連線,不用重新登入;**已經連上的連線與在 rootful 上的容器不受影響**,容器由管理帳號管理。要完全撤權,另排時段重啟 docker 並盤點容器(見 [install-docker-access 的移除](#install-docker-access))。
 6. `verify`(或 `check --user`)確認 LDAP 帳號碰不到 rootful socket、自己的 daemon 有回應。
 
 ## 移除

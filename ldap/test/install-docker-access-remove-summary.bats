@@ -5,6 +5,8 @@ setup() {
     T="$(mktemp -d)"; mkdir "$T/bin"; export T PATH="$T/bin:$PATH"
     SOCK="$T/docker.sock"
     python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$SOCK"
+    getent group docker >/dev/null || groupadd docker
+    chown root:docker "$SOCK"; chmod 660 "$SOCK"
     printf '#!/bin/sh\ncase "$1" in show) echo "%s (Stream)" ;; esac\n' "$SOCK" > "$T/bin/systemctl"
     printf '#!/bin/sh\ncase "$2" in g1) echo "g1:*:1000001:" ;; *) exit 2 ;; esac\n' > "$T/bin/getent"
     chmod +x "$T/bin/"*
