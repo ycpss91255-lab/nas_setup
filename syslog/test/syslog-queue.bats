@@ -11,9 +11,11 @@ case "$1" in restart|stop) ;; *) exit 0 ;; esac
 stop_rsyslog() {
     local p; p="$(cat /run/rsyslogd.pid 2>/dev/null)" || return 0
     kill "$p" 2>/dev/null
-    for _ in $(seq 100); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    for _ in $(seq 100); do [ -d "/proc/$p" ] || return 0; sleep 0.1; done
+    echo "rsyslogd($p)停不掉" >&2
+    return 1
 }
-stop_rsyslog
+stop_rsyslog || exit 1
 [ "$1" = restart ] || exit 0
 rm -f /dev/log /run/rsyslogd.pid
 rsyslogd >/dev/null 2>&1 3>&-
@@ -68,6 +70,7 @@ queue_files() { ls /var/spool/rsyslog/nas_fwd* 2>/dev/null; }
 @test "測試用的 systemctl 停得掉 rsyslogd(rootless docker 下主機 AppArmor 不擋)" {
     install_syslog
     p="$(cat /run/rsyslogd.pid)"
-    systemctl stop rsyslog
-    ! kill -0 "$p" 2>/dev/null
+    run systemctl stop rsyslog
+    [ "$status" -eq 0 ]
+    [ ! -d "/proc/$p" ]
 }
