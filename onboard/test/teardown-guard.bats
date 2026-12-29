@@ -11,7 +11,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /home/alice "/etc/guard.bak-$(date +%Y%m%d)"
        /root/onboard-backup /home/rru /run/user/1000101 /etc/systemd/user/docker.service
        /usr/local/sbin/lab-rootless-docker /var/lib/systemd/linger/rru)
-TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname ldap-ca migrate-runner-rootless nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname lab-admin-passwd ldap-ca migrate-runner-rootless nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -111,3 +111,4 @@ guard() {
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
 @test "teardown 防護:ldap-ca.bats 在非容器環境不動真實檔案" { guard ldap-ca; }
 @test "teardown 防護:migrate-runner-rootless.bats 在非容器環境不動真實檔案" { guard migrate-runner-rootless; }
+@test "teardown 防護:lab-admin-passwd.bats 在非容器環境不動真實檔案" { guard lab-admin-passwd; }
