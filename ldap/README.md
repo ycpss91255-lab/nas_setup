@@ -24,6 +24,7 @@
   - [NAS 匯入](#nas-匯入)
   - [主機改成驗證](#主機改成驗證)
   - [換發與到期](#換發與到期)
+  - [讓瀏覽器信任實驗室 CA](#讓瀏覽器信任實驗室-ca)
 - [install-nas-folders](#install-nas-folders)
   - [三層資料夾](#三層資料夾)
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
@@ -241,6 +242,39 @@ sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
   ```
   再照[NAS 匯入](#nas-匯入)匯入。給 `--dns` 會取代全部名稱、給 `--ip` 會取代全部 IP,沒給的那一種沿用原本的(RADIUS 需要 `127.0.0.1`)。
 - 還沒有自動提醒。`install-ldap-ca.sh check` 在剩 30 天內會列為問題;產生時把到期日記下來,提早換。
+
+## 讓瀏覽器信任實驗室 CA
+
+NAS 換成這張憑證後,QTS 網頁(443)在還沒信任 CA 的瀏覽器會出現「連線不是私人連線」。在自己的電腦做一次就不會再警告。只匯入產生 CA 時的 `ca.pem`(CA 憑證),**不要匯入、也不要複製 `ca.key`**。
+
+匯入前先確認指紋和產生 CA 時記下的一致:
+
+```sh
+openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
+```
+
+**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。
+
+- 網頁操作:設定 → 隱私權和安全性(Edge:隱私權、搜尋與服務)→ 安全性 → 管理憑證。
+  - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
+  - 舊版介面:「授權單位」分頁 → 匯入,選同一個檔案,勾「信任此憑證以識別網站」→ 確定。
+  - 選檔視窗看不到隱藏資料夾時按 `Ctrl+H`。
+- 指令(要先 `sudo apt install libnss3-tools`,瀏覽器先關掉):
+  ```sh
+  certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "lab CA" -i <資料夾>/ca.pem
+  certutil -d sql:$HOME/.pki/nssdb -L | grep "lab CA"
+  ```
+  取消信任:`certutil -d sql:$HOME/.pki/nssdb -D -n "lab CA"`。
+
+**Firefox**:有自己的憑證清單,要另外匯入。
+
+- 設定 → 隱私權與安全性 → 憑證 → 檢視憑證 →「憑證機構」分頁 → 匯入,選 `ca.pem`,勾「信任由此憑證機構來識別網站」→ 確定。
+- snap 版 Firefox 讀不到隱藏資料夾裡的檔案:暫時把 `ca.pem` 複製到 `~/Downloads` 匯入,匯入後刪掉這份。
+
+**確認**:重新開啟瀏覽器,用憑證 SAN 裡有的名稱開 QTS(`https://<NAS 完整名稱>/`),網址列沒有警告、憑證檢視器顯示由這個 CA 簽發就完成。用 SAN 沒有的名稱或 IP 開還是會警告,這是正常的;SAN 清單用 `openssl x509 -in <資料夾>/server.pem -noout -ext subjectAltName` 查。
+
+- 這只影響你自己的瀏覽器,不影響主機的 LDAP 驗證(見[主機改成驗證](#主機改成驗證))。
+- 瀏覽器信任這個 CA 後,`ca.key` 外流時別人也能做出你的瀏覽器會相信的假網站,`ca.key` 的保管同上。
 
 ---
 
