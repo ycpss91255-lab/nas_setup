@@ -372,7 +372,7 @@ one_session_prepare() {
     local w v
     command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
     [ -z "$RENEW_TO" ] || renew_check
-    w="$(mktemp -d)"; chmod 700 "$w"; WORK="$w"
+    w="$(mktemp -d /tmp/tmp.XXXXXXXXXX)"; chmod 700 "$w"; WORK="$w"
     if [ -n "$BIND_FILE" ]; then
         ( umask 077; head -n1 "$BIND_FILE" > "$w/bind" )
         [[ "$(dirname "$BIND_FILE")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] && rm -f "$BIND_FILE"
@@ -394,7 +394,8 @@ one_session_launch() {
     systemd-run --quiet --collect --pipe --wait --unit "onboard-${SESSION_ID}" \
         --setenv=INSTALL_ALL_SECRETS="$w" --setenv=ONBOARD_ROOT="$ROOT" --setenv=PATH="$PATH" \
         -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
-    if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"; fi
+    if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"
+    elif ! systemctl is-active --quiet "onboard-${SESSION_ID}"; then rm -rf "$w"; fi
     exit "$rc"
 }
 
@@ -411,7 +412,7 @@ unit_start() {
     LOGF="/var/log/onboard/${SESSION_ID}.log"; RCF="/var/log/onboard/${SESSION_ID}.rc"
     trap '' HUP
     exec > >(tee --output-error=warn -a "$LOGF") 2>&1
-    WORK="${INSTALL_ALL_SECRETS:-}"
+    WORK="${INSTALL_ALL_SECRETS:-}"; unset INSTALL_ALL_SECRETS
     [[ "$WORK" =~ ^/tmp/tmp\.[A-Za-z0-9]+$ ]] || WORK=""
     trap 'unit_done $?' EXIT
     [ -z "$RENEW_TO" ] || renew_check
