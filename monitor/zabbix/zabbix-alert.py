@@ -2,6 +2,7 @@ import ipaddress
 import json
 import os
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -331,29 +332,60 @@ def section_nas(auth, conf):
 def cert_config(conf):
     (host,) = need(conf, "CERT_HOST")
     address = conf.get("CERT_ADDRESS", "")
-    for key, value in (("CERT_HOST", host), ("CERT_ADDRESS", address)):
-        if value and not re.fullmatch(r"[A-Za-z0-9.:-]+", value):
-            die(f"{key} must be a hostname or IP address")
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        if (len(host) > 253 or re.fullmatch(r"[0-9.]+", host)
+                or not all(re.fullmatch(label, part) for part in host.split("."))):
+            die("CERT_HOST must be a DNS name or IPv4 address")
+    if address:
+        try:
+            ipaddress.IPv4Address(address)
+        except ValueError:
+            die("CERT_ADDRESS must be an IPv4 address")
     ports = []
     for value in conf.get("CERT_PORTS", "636").split(","):
         value = value.strip()
         if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535 or int(value) in ports:
             die("CERT_PORTS must list distinct ports from 1 to 65535")
         ports.append(int(value))
-    days = conf.get("CERT_WARN_DAYS", "60")
-    if not re.fullmatch(r"[0-9]+", days) or int(days) < 1:
-        die("CERT_WARN_DAYS must be a positive integer")
+
+    def days(key, default):
+        value = conf.get(key, default)
+        if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+            die(f"{key} must be a positive integer")
+        return int(value)
+
+    warn = days("CERT_WARN_DAYS", "60")
+    crit = days("CERT_CRIT_DAYS", "14")
+    if crit >= warn:
+        die("CERT_CRIT_DAYS must be less than CERT_WARN_DAYS")
     delay = conf.get("CERT_INTERVAL", "1h")
     if seconds(delay, "CERT_INTERVAL") < 10:
         die("CERT_INTERVAL must be at least 10s for nodata over three intervals")
-    return host, address, ports, int(days), delay
+    return host, address, ports, warn, crit, days("CA_WARN_DAYS", "180"), delay
+
+
+def ca_expiry(path):
+    try:
+        with open(path, "rb") as f:
+            if b"PRIVATE KEY" in f.read():
+                die(f"CERT_CA_FILE {path} contains a private key")
+        cert = ssl._ssl._test_decode_cert(path)
+        return ssl.cert_time_to_seconds(cert["notAfter"])
+    except (OSError, ValueError, KeyError) as exc:
+        die(f"cannot read notAfter from CERT_CA_FILE {path}: {exc}")
 
 
 def section_cert(auth, conf):
-    host, address, ports, days, delay = cert_config(conf)
+    host, address, ports, warn, crit, ca_warn, delay = cert_config(conf)
+    ca_end = ca_expiry(conf.get("CERT_CA_FILE", "/run/zabbix/ldap-ca.pem"))
     nodata = 3 * seconds(delay, "CERT_INTERVAL")
     priority = max("4", SEVERITY.get(conf.get("ALERT_MIN_SEVERITY", "average").lower(), "4"))
-    hostid = ensure_host(auth, CERT_HOST, {"{$CERT_WARN_DAYS}": str(days)},
+    macros = {"{$CERT_WARN_DAYS}": str(warn), "{$CERT_CRIT_DAYS}": str(crit),
+              "{$CA_WARN_DAYS}": str(ca_warn), "{$CA_NOT_AFTER}": str(ca_end)}
+    hostid = ensure_host(auth, CERT_HOST, macros,
                          "TLS certificates checked by the zabbix-agent container, managed by zabbix-alert.")
     ifid = ensure_agent_interface(auth, hostid, conf.get("DNS_AGENT", "agent"), conf.get("DNS_AGENT_PORT", "10050"))
     items, triggers, dependencies = [], [], {}
@@ -371,17 +403,25 @@ def section_cert(auth, conf):
             items.append(dict(simple(f"Certificate {label} on {port}", key, kind, "0", units),
                               type="18", master_key=master, preprocessing=[
                                   {"type": "12", "params": path, "error_handler": "0", "error_handler_params": ""}]))
-        prefix = f"certificate on {port}"
+        prefix = f"{CERT_HOST}: {host}:{port}"
         missing = f"{prefix} has no data"
         expires = f"{prefix} expires in less than {{$CERT_WARN_DAYS}} days"
+        critical = f"{prefix} expires in less than {{$CERT_CRIT_DAYS}} days"
         invalid = f"{prefix} not valid for the lab CA"
         triggers.extend([
-            {"description": missing, "priority": priority, "expression": f"nodata({h}{master},{nodata}s)=1"},
+            {"description": missing, "priority": priority, "expression": f"nodata({h}{expiry},{nodata}s)=1"},
+            {"description": critical, "priority": priority,
+             "expression": f"last({h}{expiry})-now()<{{$CERT_CRIT_DAYS}}*86400"},
             {"description": expires, "priority": priority,
              "expression": f"last({h}{expiry})-now()<{{$CERT_WARN_DAYS}}*86400"},
             {"description": invalid, "priority": priority, "expression": f'last({h}{result})<>"valid"'},
         ])
-        dependencies.update({expires: missing, invalid: missing})
+        dependencies.update({expires: critical, critical: missing, invalid: missing})
+    triggers.append({
+        "description": "Lab certificates: CA expires in less than {$CA_WARN_DAYS} days",
+        "priority": priority,
+        "expression": f"{{$CA_NOT_AFTER}}-now()<{{$CA_WARN_DAYS}}*86400 and last({h}cert.not_after[{ports[0]}])>0",
+    })
     sync_items(auth, hostid, items)
     sync_triggers(auth, hostid, triggers)
     set_dependencies(auth, hostid, dependencies)
@@ -489,6 +529,8 @@ def section_syslog(auth, conf):
         if found and MANAGED in found[0]["tags"]:
             scope.append({"conditiontype": "1", "operator": "0", "value": found[0]["hostid"], "formulaid": letter})
             names.append(name)
+        elif found:
+            print(f"warning: syslog: {name} excluded, missing tag managed-by=zabbix-alert", file=sys.stderr)
     formula = " or ".join(c["formulaid"] for c in scope)
     action = {
         "eventsource": "0", "status": "0", "esc_period": "1h",
@@ -505,8 +547,10 @@ def section_syslog(auth, conf):
         "recovery_operations": [{"operationtype": "11", "opmessage": {"default_msg": "1"}}],
     }
     found = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION_NAME}}, auth)
-    if not found:
-        found = call("action.get", {"output": ["actionid"], "filter": {"name": LEGACY_ACTION_NAME}}, auth)
+    legacy = call("action.get", {"output": ["actionid"], "filter": {"name": LEGACY_ACTION_NAME}}, auth)
+    if found and legacy:
+        call("action.delete", [legacy[0]["actionid"]], auth)
+    found = found or legacy
     if found:
         call("action.update", dict(action, name=ACTION_NAME, actionid=found[0]["actionid"]), auth)
     else:
