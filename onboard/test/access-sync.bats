@@ -42,7 +42,7 @@ EOF
 #!/bin/bash
 while [ $# -gt 0 ]; do
     case "$1" in
-        -S) IFS= read -r _ || true; shift ;;
+        -S) [ -n "${FAKE_SUDO_NOPASSWD:-}" ] || IFS= read -r _ || true; shift ;;
         -p) shift 2 ;;
         -n|-k) shift ;;
         *) break ;;
@@ -339,4 +339,28 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     ! grep -q 'SUDOERS_FILE' "$T/log/ssh"
     grep -q 'sudo -S -k' "$T/log/ssh"
     [ "$(wc -c < "$T/log/ssh")" -lt 2000 ]
+}
+
+@test "desired:sudo 空白、保留本機帳號有值時欄位不會錯位" {
+    printf '主機,允許登入,sudo,保留本機帳號\nhost-a,管理者,,vendor\n' > "$T/a.csv"
+    run bash "$S" desired --csv "$T/a.csv" --roles "$FX/roles.conf"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "host-a	group-admins		vendor" ]
+}
+
+@test "check:目標的 sudo 沒有讀密碼(NOPASSWD)時不會把密碼當指令執行，也不會印出密碼" {
+    mkhost host-a "group-admins" group-admins
+    printf 'PWSECRET-123\n' > "$T/pw2"; chmod 600 "$T/pw2"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    FAKE_SUDO_NOPASSWD=1 run bash "$S" check --csv "$T/a.csv" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw2"
+    [ "$status" -eq 3 ]
+    [[ "$output" != *"PWSECRET"* ]]
+}
+
+@test "check:sshd -T 每個 AllowGroups 項目各一行時全部算進去" {
+    mkhost host-a "group-admins,group-users" group-admins
+    printf 'allowgroups group-admins\nallowgroups group-users\n' > "$T/hosts/host-a/sshd-T"
+    csv 'host-a,"管理者, 一般使用者",管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 0 ]
 }
