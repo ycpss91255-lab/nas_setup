@@ -142,10 +142,10 @@ verify_login() {
 }
 
 declare -A L=()
-LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=(); LIST_SNIP=(); LIST_INC=()
+LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=(); LIST_SNIP=(); LIST_INC=(); LIST_MATCH=()
 
 parse_live() {
-    L=(); LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=(); LIST_SNIP=(); LIST_INC=()
+    L=(); LIST_RULE=(); LIST_NOPW=(); LIST_LSUDO=(); LIST_MEMBER=(); LIST_LOCAL=(); LIST_SNIP=(); LIST_INC=(); LIST_MATCH=()
     local line k v begin=0 end=0
     while IFS= read -r line; do
         line="${line%$'\r'}"
@@ -162,7 +162,9 @@ parse_live() {
             sudo_rule)   LIST_RULE+=("$v") ;;
             nopasswd)    LIST_NOPW+=("$v") ;;
             ldap_sudo)   LIST_LSUDO+=("$v") ;;
-            sudo_member) LIST_MEMBER+=("$v") ;;
+            priv_member) LIST_MEMBER+=("$v") ;;
+            sss_priv_group) L[sss_priv]="${L[sss_priv]:+${L[sss_priv]},}$v" ;;
+            sshd_match)  LIST_MATCH+=("$v") ;;
             local)       LIST_LOCAL+=("$v") ;;
             loginable)   L[loginable]="${L[loginable]:+${L[loginable]},}$v" ;;
             *)           L[$k]="$v" ;;
@@ -217,7 +219,14 @@ compare() {
     done
     for x in "${LIST_RULE[@]}"; do MANUAL+=("其他 sudoers 規則:${x/|/:}"); done
     for x in "${LIST_MEMBER[@]}"; do
-        inlist "$x" "$ok_users" || MANUAL+=("本機 sudo 群組有 CSV 以外的帳號:${x}")
+        inlist "${x#*|}" "$ok_users" || MANUAL+=("本機 ${x%%|*} 群組(等同 root)有 CSV 以外的帳號:${x#*|}")
+    done
+    [ -z "${L[sss_priv]:-}" ] || MANUAL+=("LDAP 有和本機特權群組同名的群組(成員可能因此有 sudo 或 docker):${L[sss_priv]}")
+    [ "${L[allow_lines]:-1}" -le 1 ] || MANUAL+=("sssd 的 simple_allow_groups 寫了 ${L[allow_lines]} 次(重複)")
+    for x in "${LIST_MATCH[@]}"; do
+        read -r _ g name _ <<< "$x"
+        if [ "${g,,}" = user ] && { [ "$name" = "$ADMIN" ] || [ "$name" = "*,!$ADMIN" ]; }; then continue; fi
+        MANUAL+=("sshd 有只套用在部分帳號的 Match 區塊(工具看不到它的效果):${x}")
     done
     local names="${L[loginable]:-}"
     for x in "${LIST_LOCAL[@]}"; do
