@@ -218,7 +218,7 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
 
 @test "nas-nfs-access:沒有 --otp 時在終端機問兩步驟驗證碼" {
     printf '246810' > "$T/nas/need2sv"
-    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "246810"
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null < <(printf '\n246810\n')
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"請輸入兩步驟驗證碼:"* ]]
@@ -244,8 +244,107 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     run script -qec "bash $S list --nas 192.0.2.10 --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "opsnas"
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"NAS 管理員帳號:"* ]]
+    [[ "$output" == *"NAS 帳號: "* ]]
     grep -q '^user=opsnas&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:有終端機時問帳號,--user 是預設值,直接 Enter 就用它" {
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null <<< ""
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NAS 帳號 [admin]: "* ]]
+    grep -q '^user=admin&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:有預設帳號時輸入別的帳號會改用輸入的" {
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "opsnas"
+    [ "$status" -eq 0 ]
+    grep -q '^user=opsnas&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:沒有密碼檔時在終端機問密碼,不顯示密碼" {
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --backup-dir $T/bk" /dev/null < <(printf '\ntty-s3cret\n')
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NAS admin 的密碼: "* ]]
+    grep -qF "pwd=$(enc tty-s3cret)&" "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:沒有密碼檔也沒有終端機時停止,不連線" {
+    run bash "$S" list --nas 192.0.2.10 --user admin --backup-dir "$T/bk" < /dev/null
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
+}
+
+@test "nas-nfs-access:--config 讀 NAS_SSH 與 NAS_USER" {
+    stub ssh 'case "$*" in "-G nas-alias") echo "hostname 192.0.2.10" ;; *) exit 255 ;; esac'
+    printf 'NAS_SSH=nas-alias\nNAS_USER=cfgadmin\nOTHER=x\n' > "$T/site.conf"
+    run bash "$S" list --config "$T/site.conf" --password-file "$T/pw" --backup-dir "$T/bk" < /dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^user=cfgadmin&' "$T/nas/login-body"
+    grep -q 'https://192.0.2.10/cgi-bin/authLogin.cgi' "$T/log/calls"
+}
+
+@test "nas-nfs-access:--user 優先於設定檔的 NAS_USER" {
+    printf 'NAS_USER=cfgadmin\n' > "$T/site.conf"
+    run bash "$S" list --config "$T/site.conf" --nas 192.0.2.10 --user admin --password-file "$T/pw" --backup-dir "$T/bk" < /dev/null
+    [ "$status" -eq 0 ]
+    grep -q '^user=admin&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:一次加多個 --ip,只登入一次" {
+    run_s add --ip 192.0.2.25 --ip 192.0.2.26
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c authLogin.cgi "$T/log/calls")" -eq 1 ]
+    [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
+    for s in homes lab-share public-share; do
+        [ "$(field "$s" allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.25,192.0.2.26" ]
+        [ "$(field "$s" permission)" = "rw,rw,rw,rw" ]
+        [ "$(field "$s" squash_option)" = "root_squash,root_squash,root_squash,root_squash" ]
+        [ "$(field "$s" auth_sys)" = "1,1,1,1" ]
+    done
+}
+
+@test "nas-nfs-access:--ip 可以用逗號分隔,重複的只加一次" {
+    run_s add --ip 192.0.2.25,192.0.2.26 --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.25,192.0.2.26" ]
+}
+
+@test "nas-nfs-access:多個 --ip 裡已經在名單的不重複加" {
+    run_s add --ip 192.0.2.22 --ip 192.0.2.26
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.26" ]
+}
+
+@test "nas-nfs-access:多個 --ip 都已經在名單就不改" {
+    run_s add --ip 192.0.2.21 --ip 192.0.2.22
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:一次 remove 多個 --ip,其他主機的選項不變" {
+    nfs_xml homes TRUE 192.0.2.21,192.0.2.25,192.0.2.22,192.0.2.26 rw,rw,ro,rw
+    run_s remove --ip 192.0.2.25 --ip 192.0.2.26 --share homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,192.0.2.22" ]
+    [ "$(field homes permission)" = "rw,ro" ]
+}
+
+@test "nas-nfs-access:一次 remove 多個 --ip 會讓名單變空時停止" {
+    run_s remove --ip 192.0.2.21 --ip 192.0.2.22
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:多個 --ip 有一個格式不對就停止,不連線" {
+    run_s add --ip 192.0.2.25 --ip 192.0.2.300
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
 }
 
 @test "nas-nfs-access:密碼的 base64 含 + / = 時做 URL 編碼" {
@@ -399,8 +498,8 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
 }
 
 @test "nas-nfs-access:兩步驟驗證碼輸入時會顯示,密碼不顯示" {
-    no grep -qE 'read -r?s[a-z]* code' "$S"
-    grep -qE 'read -rsp? .*pw' "$S"
+    grep -qE "tty_read \"NAS \\\$\{USER_NAME\} 的密碼: \" 1" "$S"
+    grep -qE "tty_read '請輸入兩步驟驗證碼: ' 0" "$S"
 }
 
 @test "nas-nfs-access:shellcheck 沒有警告" {
