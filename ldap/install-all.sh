@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 新節點一次設定完:LDAP 登入 -> 本機帳號改號 -> NAS 資料夾(~/nas-home、~/nas-share)
+# 新節點一次設定完:LDAP 登入 -> 本機帳號改號 -> NAS 資料夾(~/nas-home、~/nas-lab-share、~/nas-public-share)
 # -> 系統紀錄送到 NAS(syslog)與時區 -> 資源監控(node_exporter 容器)-> LDAP 帳號直接用 docker。
 # 依序執行下面六支腳本,參數由這裡轉過去:
 #   1. install-sssd-ldap.sh           用本機管理員登入(這時還沒有 LDAP)
@@ -19,8 +19,8 @@
 #              (userdel 保留家目錄、檔案改成 LDAP 的 uid/gid,詳見 fix-local-uid.sh --help)
 #   不同人   -> 改名其中一邊(本機帳號或 LDAP 帳號)後重跑
 #
-# 執行前在 NAS 網頁先做:把新節點的 IP 加進 homes、share 的 NFS 主機存取
-# (之後若改成整個節點網段,這步就不用每台做);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
+# 執行前在 NAS 網頁先做:把新節點的 IP 加進 homes、lab-share、public-share 的 NFS 主機存取
+# (一台一台列節點的 IP,不要開放整個網段);第 4 步需要 NAS 的 Syslog 伺服器已啟用 TCP。
 #
 # 用法(在你自己的電腦上執行):
 #   bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
@@ -31,14 +31,16 @@
 #   --scan-user NAME       查詢用的 LDAP 帳號,預設 ldap-reader(不用再問)
 #   --domain DOMAIN        LDAP 網域
 #   --host [USER@]IP       目標機器與本機管理員,可重複或用逗號 a,b,c
-#   --ldap-admin NAME      第 2、3 步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
+#   --ldap-admin NAME      第 2 步以後每一步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
 #                          只要能登入這些機器並有 sudo(屬於 --sudo-groups 的群組)
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組(交給 install-sssd-ldap.sh),預設用選單勾選
+#   --tls-reqcert MODE     NAS 的 LDAP 憑證檢查(交給 install-sssd-ldap.sh):never|allow|try|demand,
+#                          沒給就用那支的預設(allow,有加密但不驗證憑證)
 #   --merge-to-ldap LIST   同名本機帳號併入 LDAP,逗號分隔(交給第 1、2 步);
 #                          不能包含 --ldap-admin(第 2 步要用它登入)
 #   --personal F:P         預設 homes:nas-home(交給 install-nas-folders.sh),可重複
-#   --shared F:P           預設 share:nas-share(交給 install-nas-folders.sh),可重複
+#   --shared F:P           預設 lab-share:nas-lab-share 與 public-share:nas-public-share(交給 install-nas-folders.sh),可重複
 #   --no-syslog            不做第 4 步(syslog 與時區)
 #   --timezone ZONE        第 4 步設定的時區,預設 Asia/Taipei;none = 不改
 #   --no-monitor           不做第 5 步(資源監控)
@@ -62,11 +64,12 @@ CFG_NAS=""                    # --nas,例如 192.168.1.10
 CFG_SCAN_USER="ldap-reader"    # --scan-user,查詢帳號
 CFG_DOMAIN=""                 # --domain,例如 example.com
 CFG_HOSTS=""                  # --host,本機管理員@IP,例如 admin@192.168.1.21,admin@192.168.1.22
-CFG_LDAP_ADMIN=""             # --ldap-admin,第 2、3 步登入用、有 sudo 的 LDAP 帳號
+CFG_LDAP_ADMIN=""             # --ldap-admin,第 2 步以後登入用、有 sudo 的 LDAP 帳號
 CFG_ALLOW_GROUPS=""           # --allow-groups,例如 lab-admins,lab-users;空白 = 選單
 CFG_SUDO_GROUPS=""            # --sudo-groups,例如 lab-admins;none = 不給;空白 = 選單
+CFG_TLS_REQCERT=""            # --tls-reqcert,例如 demand;空白 = install-sssd-ldap.sh 的預設
 CFG_PERSONAL="homes:nas-home" # --personal,多個用逗號;--personal/--shared 都沒給才用
-CFG_SHARED="share:nas-share"  # --shared,多個用逗號
+CFG_SHARED="lab-share:nas-lab-share,public-share:nas-public-share" # --shared,多個用逗號
 CFG_SYSLOG=1                  # 1 = 做第 4 步(syslog);0 = 不做(同 --no-syslog)
 CFG_TIMEZONE="Asia/Taipei"    # --timezone,第 4 步設定的時區;none = 不改
 CFG_MONITOR=1                 # 1 = 做第 5 步(資源監控);0 = 不做(同 --no-monitor)
@@ -82,7 +85,7 @@ WORK=""
 HOSTS=(); PERSONAL=(); SHARED=()
 ALLOW_GROUPS=""; SUDO_GROUPS=""; SUDO_SET=0
 FROM=1; YES=(); SYSLOG=""; TZONE=""; MONITOR=""; DOCKER_ACCESS=""; PW_STDIN=0
-MERGE=""
+MERGE=""; TLS_REQCERT=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
@@ -116,10 +119,12 @@ while [ $# -gt 0 ]; do
         --nas)          NAS="${2:?}"; shift 2 ;;
         --scan-user)    SCAN_USER="${2:?}"; shift 2 ;;
         --domain)       DOMAIN="${2:?}"; shift 2 ;;
-        --host)         IFS=',' read -ra _h <<< "${2:?}"; HOSTS+=("${_h[@]}"); shift 2 ;;
+        --host)         [[ "${2:?}" != *$'\n'* ]] || die "--host 不能含換行"
+                        IFS=',' read -ra _h <<< "$2"; HOSTS+=("${_h[@]}"); shift 2 ;;
         --ldap-admin)   LDAP_ADMIN="${2:?}"; shift 2 ;;
         --allow-groups) ALLOW_GROUPS="${2:?}"; shift 2 ;;
         --sudo-groups)  SUDO_GROUPS="${2:-}"; SUDO_SET=1; shift 2 ;;
+        --tls-reqcert)  TLS_REQCERT="${2:?}"; shift 2 ;;
         --merge-to-ldap) MERGE="${MERGE:+${MERGE},}${2:?}"; shift 2 ;;
         --personal)     PERSONAL+=("${2:?}"); shift 2 ;;
         --shared)       SHARED+=("${2:?}"); shift 2 ;;
@@ -141,7 +146,15 @@ done
 [ -n "$DOMAIN" ]       || DOMAIN="$CFG_DOMAIN"
 [ -n "$LDAP_ADMIN" ]   || LDAP_ADMIN="$CFG_LDAP_ADMIN"
 [ -n "$ALLOW_GROUPS" ] || ALLOW_GROUPS="$CFG_ALLOW_GROUPS"
+[[ "$CFG_HOSTS" != *$'\n'* ]] || die "CFG_HOSTS 不能含換行"
 if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
+_hosts=()
+for h in "${HOSTS[@]}"; do
+    h="${h#"${h%%[![:space:]]*}"}"; h="${h%"${h##*[![:space:]]}"}"
+    [[ "$h" != *[[:space:]]* ]] || die "--host 的項目中間有空白:$h"
+    [ -z "$h" ] || _hosts+=("$h")
+done
+HOSTS=("${_hosts[@]}")
 if [ "$SUDO_SET" -eq 0 ] && [ -n "$CFG_SUDO_GROUPS" ]; then
     SUDO_GROUPS="$CFG_SUDO_GROUPS"; [ "$SUDO_GROUPS" != "none" ] || SUDO_GROUPS=""; SUDO_SET=1
 fi
@@ -149,6 +162,8 @@ if [ ${#PERSONAL[@]} -eq 0 ] && [ ${#SHARED[@]} -eq 0 ]; then
     [ -z "$CFG_PERSONAL" ] || IFS=',' read -ra PERSONAL <<< "$CFG_PERSONAL"
     [ -z "$CFG_SHARED" ]   || IFS=',' read -ra SHARED   <<< "$CFG_SHARED"
 fi
+[ -n "$TLS_REQCERT" ]  || TLS_REQCERT="$CFG_TLS_REQCERT"
+case "$TLS_REQCERT" in ""|never|allow|try|demand) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
 [ "$CFG_YES" != "1" ] || YES=(--yes)
 [ -n "$SYSLOG" ] || SYSLOG="$CFG_SYSLOG"
 [ -n "$TZONE" ]  || TZONE="${CFG_TIMEZONE:-none}"
@@ -191,7 +206,7 @@ if [ ${#HOSTS[@]} -eq 0 ]; then
         read -rp "還要加其他機器嗎?[y/N] " a; [[ "$a" =~ ^[Yy]$ ]] || break
     done
 fi
-[ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2、3 步登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
+[ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2 步以後登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
 valid_name "$LDAP_ADMIN" || die "LDAP 帳號不正確:$LDAP_ADMIN"
 if [ -n "$MERGE" ]; then
     IFS=',' read -ra _mg <<< "$MERGE"
@@ -220,7 +235,7 @@ cat <<EOF
  第 6 步      :install-docker-access.sh $([ "$DOCKER_ACCESS" = "1" ] && echo "用 ${LDAP_ADMIN} 登入,所有 LDAP 帳號(Domain Users)直接用 docker,等同 root 權限" || echo "(不做)")
  併入 LDAP    :${MERGE:-<無>}
  對應         :$(for p in "${PERSONAL[@]}"; do printf '%s(每人一個) ' "$p"; done)$(for p in "${SHARED[@]}"; do printf '%s(大家共用) ' "$p"; done)
- NAS 要先做   :這些機器的 IP 已加進 homes、share 的 NFS 主機存取$([ "$SYSLOG" = "1" ] && echo ";Syslog 伺服器已啟用 TCP")
+ NAS 要先做   :這些機器的 IP 已加進 homes、lab-share、public-share 的 NFS 主機存取$([ "$SYSLOG" = "1" ] && echo ";Syslog 伺服器已啟用 TCP")
 ======================================
 $([ ${#YES[@]} -gt 0 ] && echo "--yes:所有確認自動回答 y" || echo "每支腳本開始前還會各自顯示摘要並確認。")
 EOF
@@ -255,6 +270,7 @@ SUB_IN=/dev/stdin; [ "$PW_STDIN" = "1" ] && SUB_IN=/dev/null
 if [ "$FROM" -le 1 ]; then
     echo; log "【第 1 步】LDAP 登入(install-sssd-ldap.sh)"
     args=(--nas "${SCAN_USER:+${SCAN_USER}@}${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
+    [ -z "$TLS_REQCERT" ] || args+=(--tls-reqcert "$TLS_REQCERT")
     [ -z "$ALLOW_GROUPS" ] || args+=(--allow-groups "$ALLOW_GROUPS")
     [ "$SUDO_SET" -eq 0 ] || args+=(--sudo-groups "$SUDO_GROUPS")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")

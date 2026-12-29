@@ -1,0 +1,134 @@
+#!/usr/bin/env bats
+
+setup() {
+    D="$BATS_TEST_TMPDIR"
+    mkdir -p "$D/secrets"
+    printf 'Quite-Long-Pw-98765' > "$D/secrets/admin_password"
+    printf 'bind' > "$D/secrets/ldap_bind_password"
+    export ACCESS_FILE="$D/access" NODES_FILE="$D/nodes.yml" SECRETS_DIR="$D/secrets"
+    export LDAP_HOST=192.0.2.10 LDAP_BASE_DN=dc=example,dc=com LDAP_BIND_USER=reader
+}
+
+run_setup() {
+    run python3 /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py "$D/out.json"
+}
+
+q() {
+    python3 -c "import json,sys
+d=json.load(open('$D/out.json'))
+calls=d['calls']
+def find(m, **kw):
+    return [c['params'] for c in calls if c['method']==m and all(c['params'].get(k)==v for k,v in kw.items())]
+def fields(widget, prefix):
+    return [f['value'] for f in widget['fields'] if f['name'].startswith(prefix)]
+$1"
+}
+
+write_team() {
+    printf 'admins lab-admins super\nlab lab-users node-.*\nteam team-a - dashboard\n' > "$ACCESS_FILE"
+    cat > "$NODES_FILE" <<'YML'
+- targets: ['192.0.2.21:9100']
+  labels: {host: node-1}
+- targets: ['192.0.2.22:9100']
+  labels: {host: big-1, gpu: nvidia, access: team}
+YML
+}
+
+@test "nodes.yml 的 access 標籤把主機放進 Nodes/<名稱>,不放 unassigned" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+g=d['groups']
+h=find('host.create', host='big-1')[0]
+assert [x['groupid'] for x in h['groups']]==[g['Nodes/team']], h['groups']
+h=find('host.create', host='node-1')[0]
+assert [x['groupid'] for x in h['groups']]==[g['Nodes/lab']], h['groups']"
+}
+
+@test "access 的主機欄是 - 時只靠 nodes.yml 標籤,user group 對該 host group 唯讀" {
+    write_team
+    run_setup
+    q "g=d['groups']
+u=find('usergroup.create', name='LDAP team')[0]
+assert u['hostgroup_rights']==[{'id': g['Nodes/team'], 'permission': '2'}], u
+m=[x for x in find('userdirectory.create')[0]['provision_groups'] if x['name']=='team-a']
+assert m and m[0]['user_groups']==[{'usrgrpid': d['usergroups']['LDAP team']}], m"
+}
+
+@test "dashboard 欄位建立該群組專屬、只分享唯讀給該 user group 的儀表板" {
+    write_team
+    run_setup
+    q "g=d['groups']
+ds=find('dashboard.create', name='Nodes: team')
+assert len(ds)==1, ds
+b=ds[0]
+assert b['private']=='1' and b['users']==[], b
+assert b['userGroups']==[{'usrgrpid': d['usergroups']['LDAP team'], 'permission': '2'}], b['userGroups']
+ws=b['pages'][0]['widgets']
+assert {w['type'] for w in ws}=={'tophosts','problems'}, ws
+for w in ws:
+    assert fields(w, 'groupids.')==[g['Nodes/team']], w['fields']
+top=[w for w in ws if w['type']=='tophosts'][0]
+items=set(fields(top, 'columns.') )
+for name in ('CPU utilization','Memory utilization','FS [/]: Space: Used, in %','GPU utilization','GPU temperature','GPU power'):
+    assert name in items, name"
+}
+
+@test "沒有 dashboard 欄位的群組不另外建立儀表板" {
+    write_team
+    run_setup
+    q "names=[p['name'] for p in find('dashboard.create')]
+assert names==['Nodes: team'], names"
+}
+
+@test "群組儀表板已存在時更新,不重複建立" {
+    write_team
+    export FAKE_DASHBOARDS='{"Nodes: team": "77"}'
+    run_setup
+    q "assert not find('dashboard.create'), find('dashboard.create')
+u=find('dashboard.update', dashboardid='77')
+assert len(u)==1 and u[0]['userGroups']==[{'usrgrpid': d['usergroups']['LDAP team'], 'permission': '2'}], u"
+}
+
+@test "總覽儀表板也包含只靠標籤的 host group" {
+    write_team
+    run_setup
+    q "g=d['groups']
+b=find('dashboard.update', dashboardid='1')[0]
+for w in b['pages'][0]['widgets']:
+    assert sorted(fields(w, 'groupids.'))==sorted([g['Nodes/lab'], g['Nodes/team']]), w['fields']"
+}
+
+@test "nodes.yml 的 access 標籤寫了不存在的名稱時停下" {
+    write_team
+    sed -i 's/access: team/access: nobody/' "$NODES_FILE"
+    run_setup
+    q "assert d['exit']==1, d['exit']
+assert not find('host.create')"
+    [[ "$output" == *nobody* ]]
+}
+
+@test "super 那行不能加 dashboard" {
+    write_team
+    printf 'admins lab-admins super dashboard\n' > "$ACCESS_FILE"
+    run_setup
+    q "assert d['exit']==1, d['exit']"
+}
+
+@test "access 原本三欄的寫法照舊" {
+    printf 'admins lab-admins super\nlab lab-users node-.*\n' > "$ACCESS_FILE"
+    printf -- "- targets: ['192.0.2.21:9100']\n  labels: {host: node-1}\n" > "$NODES_FILE"
+    run_setup
+    q "assert d['exit']==0, d['exit']
+g=d['groups']
+assert set(g)=={'Nodes/lab','Nodes/unassigned'}, g
+assert [p['name'] for p in find('dashboard.create')]==[]
+u=find('usergroup.create', name='LDAP admins')[0]
+assert u['hostgroup_rights']==[], u"
+}
+
+@test "zabbix 的測試檔沒有註解" {
+    found="$(grep -nE '(^|[[:space:]])#([[:space:]]|$)' /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py || true)"
+    [ -z "$found" ] || { echo "$found"; false; }
+}

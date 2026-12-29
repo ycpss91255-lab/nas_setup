@@ -20,6 +20,7 @@
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
 - [install-nas-folders](#install-nas-folders)
+  - [三層資料夾](#三層資料夾)
   - [NAS 端要先做(網頁)](#nas-端要先做網頁)
   - [目標機器上做了什麼](#目標機器上做了什麼)
   - [移除](#移除-1)
@@ -27,6 +28,7 @@
   - [併入 LDAP(`--merge-to-ldap`)](#併入-ldap--merge-to-ldap)
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
+- [fix-homes](#fix-homes)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
   - [已知限制](#已知限制-1)
@@ -51,22 +53,29 @@ bash install-sssd-ldap.sh
 
 ### 密碼怎麼處理
 
-- 單獨執行時所有密碼都是當下輸入;經 `install-all.sh` 執行時由它傳入(可用 `--password-stdin` 從標準輸入給)。都不寫進設定、不出現在命令列(`ps` 看不到)。
+- 單獨執行時所有密碼都是當下輸入;經 `install-all.sh` 執行時由它傳入(可用 `--password-stdin` 從標準輸入給)。都不出現在命令列(`ps` 看不到)。只有查詢帳號的密碼會寫進目標機器的 `sssd.conf`(見[帳號:`ldap-reader`](#帳號ldap-reader)),其他密碼不寫進設定。
 - SSH 透過 askpass 輔助程式從 600 暫存檔讀密碼;每台目標機器只建立一條連線、只認證一次,後續動作都共用。
 - sudo 密碼用 `sudo -S` 從 stdin 給。
-- 你電腦上的暫存目錄在結束時刪除(含中途失敗)。
+- 你電腦上的暫存目錄在結束時刪除(含中途失敗、Ctrl-C)。查詢帳號密碼用檔案傳到目標機器的私人暫存目錄，安裝腳本一開始讀完就刪;部署中斷時你的電腦會再連過去刪整個目錄。只有檔案剛傳完、安裝還沒開始時網路斷線會留下，腳本會印出路徑請你手動刪。
+- 按 Ctrl-C(或收到中斷訊號)會清理後停止整批，不會繼續做下一台;沒做完的機器用 `--host` 重跑。
 - 第一次連某台目標機器會自動接受它的 host key 並印出指紋(`accept-new`)。
 
 ## 帳號:`ldap-reader`
 
-查群組的帳號**同時是 sssd 平常查使用者用的 bind 帳號**,密碼會存在每台目標機器的 `/etc/sssd/sssd.conf`(600,只有 root 讀得到)。NAS 的 LDAP 不允許匿名查詢,所以需要這個帳號。
+查群組的帳號**同時是 sssd 平常查使用者用的 bind 帳號**,密碼會存在每台目標機器的 `/etc/sssd/sssd.conf`(只有 root 讀得到)。在開放 docker 的節點上，能用 docker 的人等同 root,**也讀得到**，所以要把這個密碼當成節點使用者都可能拿到，不要和其他帳號共用。NAS 的 LDAP 不允許匿名查詢,所以需要這個帳號。
 
 因為密碼會放在每台機器上,腳本會**拒絕**:
 
-- `admin`
-- 任何屬於群組的帳號(`Domain Users` 除外)
+- `admin`(不分大小寫)
+- 任何屬於群組的帳號(含主要群組，`Domain Users` 除外);群組查詢失敗也會停止，不會當成沒有群組
 
-這樣就算某台目標機器被拿到 root,外流的密碼也只能讀使用者清單,登不進任何機器。
+這樣密碼就算外流，也只能查 LDAP 目錄，登不進任何節點。NAS 上不要給它共用資料夾或應用程式的權限。
+
+密碼外流或要更換時，在 NAS 的 LDAP 伺服器改 `ldap-reader` 的密碼，再更新所有用到它的地方:
+
+1. 節點：對每台重跑 `install-sssd-ldap.sh`。改完到重跑之間，節點查不到 LDAP,只能用離線快取登入。
+2. Wi-Fi(RADIUS):改 `Container/wifi-radius/secrets/ldap_bind_pw`,再重新啟動 `wifi-radius` 容器(見 [radius/README.md](../radius/README.md))。沒改之前 Wi-Fi 都登不進去。
+3. Zabbix:改 `Container/monitor/zabbix/secrets/ldap_bind_password`,再重跑 `zabbix-setup`(見 [monitor/zabbix/README.md](../monitor/zabbix/README.md))。沒改之前 Zabbix 網頁的 LDAP 帳號登不進去。
 
 ## 執行前必須先做
 
@@ -90,6 +99,8 @@ bash install-sssd-ldap.sh
 |---|---|
 | 同一個人 | 加 `--merge-to-ldap <NAME>[,<NAME>]`:第 1 步放行這些帳號,第 2 步 `fix-local-uid.sh` 把本機帳號[併入 LDAP](#併入-ldap--merge-to-ldap) |
 | 不同人 | 改名其中一邊(本機帳號用 `usermod -l`,或在 NAS 改 LDAP 帳號)|
+
+名稱不同但是同一個人(資料搬到 LDAP 帳號)、或沒人用的本機帳號，見 [WORKFLOW.md 1-C](WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)。
 
 `--merge-to-ldap` 不能包含 `install-all.sh` 的 `--ldap-admin`(第 2 步要用它登入,登入後會是本機帳號,不能併入自己);這種情況改用另一個有 sudo 的 LDAP 帳號當 `--ldap-admin`。
 
@@ -139,7 +150,11 @@ bash remove-sssd-ldap.sh --host <SSH_USER>@<HOST_IP>   # 在你的電腦執行,�
 sudo bash remove-sssd-ldap.sh here                      # 或在目標機器上直接執行
 ```
 
-停用 sssd、還原 nsswitch、恢復安裝時停用的 sssd socket、拿掉 sudo 設定、刪除 `sssd.conf`(含查詢帳號密碼)與 sssd 快取(含離線登入用的密碼雜湊)。套件與家目錄保留。
+停用 sssd、拿掉安裝時在 nsswitch 加的 `sss`、恢復安裝時停用的 sssd socket、拿掉 sudo 設定、刪除 `sssd.conf`(含查詢帳號密碼，連同含密碼的備份)與 sssd 快取(含離線登入用的密碼雜湊)。套件與家目錄保留;PAM 裡的 `pam_sss` 屬於 `libpam-sss` 套件，一起保留，不影響本機帳號登入，`apt purge` 套件時會拿掉。
+
+- 安裝前就有別的 `sssd.conf`:移除時還原它，原本有啟用 sssd 就重新啟用，原本 nsswitch 就有的 `sss` 不動。
+- 沒有安裝紀錄，`sssd.conf` 也不是 `install-sssd-ldap.sh` 寫的:不動，直接結束。
+- 安裝後管理員自己換掉 `sssd.conf`:只拿掉 sudo 設定、mkhomedir 等，`sssd.conf`、sssd 服務與 nsswitch 都保留。
 
 ## 清除已刪除的 LDAP 使用者
 
@@ -149,7 +164,17 @@ NAS 上刪掉使用者後,目標機器上還會留著他的家目錄等東西:
 bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 ```
 
-會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取;其他地方屬於他的檔案不動。
+會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取;其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入),那台會列為失敗，連線恢復後再跑一次。
+
+**他用 docker 建的容器不會清，也不會列出來**:docker 不記錄容器是誰建的，腳本無法可靠判斷。容器由 root 的 dockerd 執行，`restart: always` 的在刪帳號、重開機後照樣會跑,`unless-stopped` 的只要沒被手動停掉也一樣。清除**之前**先在每台節點看有沒有掛載他家目錄的容器(這只找得到有掛載的，其他的要問本人或看映像檔、名稱):
+
+```sh
+sudo docker ps -aq | xargs -r sudo docker inspect \
+    -f '{{.Name}} restart={{.HostConfig.RestartPolicy.Name}} user={{.Config.User}}{{range .Mounts}} {{.Source}}{{end}}' \
+    | grep -E '/(home|homes)/<帳號>( |/|$)'
+```
+
+確認不要的用 `sudo docker rm -f <容器>` 刪掉。
 
 ## 腳本在目標機器上做了什麼
 
@@ -157,20 +182,20 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 - 寫 `/etc/sssd/sssd.conf`:`ldaps://NAS:636`、`ldap_schema = rfc2307`、`ou=people`/`ou=group`、`access_provider = simple` + `simple_allow_groups`、`default_shell = /bin/bash`、`min_id = 1000000`、`chpass_provider = none`
 - `nsswitch.conf` 的 passwd/group/shadow 加 `sss`(先備份)
 - `pam-auth-update --enable mkhomedir`(第一次登入自動建 `/home/<user>`)
-- `/etc/sudoers.d/90-ldap-groups`(`visudo` 檢查過才寫入)
+- `/etc/sudoers.d/90-ldap-groups`(`visudo` 檢查過才寫入);重跑時不給 sudo 群組就刪掉這個檔
 - 停用(mask)`sssd-nss.socket`、`sssd-pam.socket`、`sssd-pam-priv.socket`(有的話):`sssd.conf` 已由 sssd 自己提供 nss、pam,這些 socket 會在每次 sssd 啟動時報錯(Err,會觸發 NAS 寄信)。`sssd-pam-priv.socket` 只有 sssd 2.6~2.9 有(Ubuntu 22.04 / 24.04、Debian 12),沒有的版本會略過
-- 狀態與備份路徑記在 `/var/lib/install-sssd-ldap/state`,`remove-sssd-ldap.sh` 依此還原
+- 安裝前的狀態(哪些設定是安裝時加的、原檔備份在哪)記在 `/var/lib/install-sssd-ldap/state`,`remove-sssd-ldap.sh` 依此還原
 
 ## 已知限制
 
 | 項目 | 說明 |
 |---|---|
-| 憑證不驗證 | NAS 憑證是自簽、沒有 SAN 時 `demand` 會失敗。預設 `allow`:**有加密,但不驗證對方身分** |
+| 憑證不驗證 | NAS 憑證是自簽、沒有 SAN 時 `demand` 會失敗。預設 `allow`:**有加密,但不驗證對方身分**。憑證能驗證時加 `--tls-reqcert demand`(`install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh` 都有) |
 | host key | 第一次連線自動接受(`accept-new`),同網段可接受;之後 key 變了會拒絕 |
-| 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;節點登入馬上用新密碼 |
+| 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到時，離線快取仍認上次在那台登入成功的密碼 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
-| 離線登入 | `cache_credentials = true`,NAS 斷線時曾登入過的人仍可登入;不要的話加 `--no-cache-credentials` |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時曾登入過的人仍可登入，沒有期限:這段時間已刪除的帳號、已改掉的舊密碼也有效。刪帳號後要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者);完全不要離線登入就加 `--no-cache-credentials` |
 
 ---
 
@@ -179,16 +204,45 @@ bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 LDAP 使用者登入後,家目錄裡直接有 NAS 上的資料夾(NFS 4.1 即時存取,不是同步)。先跑過 `install-sssd-ldap.sh`,每台機器跑一次。
 
 ```sh
-bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home --shared share:nas-share \
+bash install-nas-folders.sh --nas <NAS_IP> --personal homes:nas-home \
+     --shared lab-share:nas-lab-share --shared public-share:nas-public-share \
      --host <SSH_USER>@<HOST_IP>
 ```
 
 | 參數 | 使用者看到的 | NAS 上 |
 |---|---|---|
-| `--personal homes:nas-home` | `~/nas-home`(只有本人能用,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
-| `--shared share:nas-share` | `~/nas-share`(大家共用) | `share` 本身,權限由 NAS 決定 |
+| `--personal homes:nas-home` | `~/nas-home`(權限只給本人,等於 NAS 網頁上的 home) | `homes/<使用者>`,使用者第一次登入 NAS 網頁時由 NAS 建立 |
+| `--shared lab-share:nas-lab-share` | `~/nas-lab-share`(伺服器使用者共用) | `lab-share` 本身,權限由 NAS 決定 |
+| `--shared public-share:nas-public-share` | `~/nas-public-share`(所有人共用) | `public-share` 本身,權限由 NAS 決定 |
+
+不帶 `--personal`/`--shared` 時預設就是上面三組,掛在 `/mnt/nas/homes`、`/mnt/nas/lab-share`、`/mnt/nas/public-share`。
+
+### 三層資料夾
+
+| 資料夾 | 誰能用 | 說明 |
+|---|---|---|
+| 個人家目錄(`homes`) | 權限只給本人 | 一般使用者看不到內容;擋不住節點的 root 和能用 docker 的人(見下方說明) |
+| `lab-share` | 只有伺服器層(能登入實驗室主機的群組)與管理者,可讀寫 | 內部資料(連線設定、安裝腳本等);一般使用者在 SMB 列表上看不到這個資料夾 |
+| `public-share` | 所有 LDAP 使用者可讀寫 | 對外共用,不放內部資料 |
+
+實際對應的群組只設定在 NAS 上,這裡不列。NFS 只看 uid/gid(`sec=sys`),所以伺服器上的權限靠 LDAP 群組編號與 NAS 的 ACL 一致。
+
+**舊的 `share` 改名成 `lab-share`**:NAS 上原本的 `share`(內部資料)原地改名為 `lab-share`,另外新建空的 `public-share`。主機上重跑:
+
+```sh
+sudo bash install-nas-folders.sh install --nas <NAS_IP> --personal homes:nas-home \
+     --shared lab-share:nas-lab-share --shared public-share:nas-public-share \
+     --extra-link lab-share:nas-share --remove-shared share --yes
+```
+
+- 卸載 `/mnt/nas/share`、從 fstab 拿掉,改掛三個資料夾。
+- `--extra-link lab-share:nas-share`:`~/nas-share` 暫時保留成相容連結,指到 `/mnt/nas/lab-share`(和 `~/nas-lab-share` 同一個地方,也就是原本 share 的內容),使用者下次登入時自動改指。不帶任何對應參數時預設就有這個連結。
+- 之後要拿掉相容連結:重跑時不給 `--extra-link`(要給其他對應參數),或 `remove-nas-folders.sh` 整組移除。
+- `--remove-shared <NAS 資料夾>` 一般用法:拿掉一個共用對應,卸載並從 fstab 拿掉,其他對應保留;使用者下次登入時刪除指向 `/mnt/nas/` 的舊連結。只給 `--remove-shared` 時不套用預設的對應。
 
 兩種都可以重複指定,家目錄內路徑可以多層(例如 `work/nas`)。
+
+> **「權限只給本人」擋不住節點的 root。** NFS 用 `sec=sys`,NAS 只看節點送來的 uid/gid,不驗證身分;Squash 只把 uid/gid 0(root)換成匿名身分。節點上的 root 可以切換成任何人的 uid,就讀寫得到他的 `~/nas-home`。[`install-docker-access.sh`](#install-docker-access) 讓所有 LDAP 帳號能用 docker,等同 root,所以每個能登入節點的人技術上都做得到。不要放敏感資料。
 
 `--personal <NAS 資料夾>:<家目錄內路徑>`:NAS 的 `homes` 掛在 `/mnt/nas/homes`(第一次存取時自動掛載)。LDAP 使用者(經由 sssd 取得、不在 `/etc/passwd` 的帳號,不看 UID 範圍)每次登入時:
 
@@ -208,22 +262,22 @@ sudo gpasswd -d <帳號> users
 
 **改對應**:再執行一次並給新的對應即可,同一個家目錄內路徑以新的為準;原本由腳本建立、指向 `/mnt/nas/` 下別處的連結,使用者下次登入時自動改指;不再使用的掛載會自動停用移除。
 
-`--shared` 只在登入時建立連結 `~/nas-share -> /mnt/nas/share`,不用碰 NAS,NAS 斷線時也照樣建立。
+`--shared` 只在登入時建立連結(例如 `~/nas-lab-share -> /mnt/nas/lab-share`),不用碰 NAS,NAS 斷線時也照樣建立。
 
 再執行一次可以加新的資料夾(原本的保留)或換 NAS 位址;NAS 只改允許的 IP 時不用重跑。
 
 ## NAS 端要先做(網頁)
 
-1. 建共用資料夾(`--personal` 用 NAS 內建的 `homes`,要先在控制台啟用家目錄;`--shared` 例如 `share`)
+1. 建共用資料夾(`--personal` 用 NAS 內建的 `homes`,要先在控制台啟用家目錄;`--shared` 例如 `lab-share`、`public-share`)
 2. NFS 主機存取:開放這些機器,`sys`、讀寫、Squash 僅根使用者
 3. `homes` 的屬性勾「目前僅允許管理者群組存取資源回收筒」(套用時檔案服務會短暫重啟),不然 `@Recycle` 經 NFS 所有人可讀寫
 4. NAS 本機帳號的家目錄(例如 `homes/<管理員>`)拿掉群組 `everyone`(編號 100)那條;它可以穿過去進到 `.Qsync`,而 `.Qsync` 預設所有人可讀寫。`homes` 最上層的 ACL 網頁不能改,所以節點上 `ls /mnt/nas/homes` 會看到大家的名稱(進不去)
-5. `--shared` 的資料夾:只給 `Domain Users`(所有 LDAP 使用者)讀寫,**刪掉預設的 Everyone**(獨立權限 → Windows 特殊權限;上方清單看不到它,預設是完整讀寫)
+5. `--shared` 的資料夾:依上面三層設定(`lab-share` 只給伺服器層的群組、隱藏;`public-share` 給所有 LDAP 使用者),**刪掉預設的 Everyone**(獨立權限 → Windows 特殊權限;上方清單看不到它,預設是完整讀寫)
 
 ## 目標機器上做了什麼
 
 - 安裝 `nfs-common`
-- `/etc/fstab` 加一段 `# BEGIN nas-folders` … `# END nas-folders`(`nfs4 vers=4.1,hard,_netdev,nofail,x-systemd.automount`)
+- `/etc/fstab` 加一段 `# BEGIN nas-folders` … `# END nas-folders`(`nfs4 vers=4.1,hard,nosuid,nodev,_netdev,nofail,x-systemd.automount`)
 - `/etc/nas-folders.conf`:對應設定
 - `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後)
 
@@ -281,7 +335,7 @@ bash install-all.sh ... --merge-to-ldap <NAME>               # 或整套流程,�
 
 ## 新節點的順序
 
-先在 NAS 網頁把新節點的 IP 加進 `homes`、`share` 的 NFS 主機存取,然後一次跑完:
+先在 NAS 網頁把新節點的 IP 加進 `homes`、`lab-share`、`public-share` 的 NFS 主機存取,然後一次跑完:
 
 ```sh
 bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
@@ -292,7 +346,7 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 
 1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
 2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP,這步失敗就停止
-3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared share:nas-share`
+3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share`
 4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
 5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
 6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,所有 LDAP 帳號(`Domain Users`)直接用 docker,等同這台的 root 權限(機器要已有 docker)
@@ -310,6 +364,33 @@ bash init-nas-home.sh --nas <NAS_IP> --user <帳號>     # 可重複或用逗號
 ```
 
 密碼執行時輸入。「控制台 → 使用者 → 進階設定 → 使用者家目錄」必須啟用(重新套用這個設定不會替 LDAP 帳號建家目錄,實測過)。
+
+新建的家目錄權限要再由 [fix-homes](#fix-homes) 收緊。
+
+---
+
+# fix-homes
+
+NAS 在使用者第一次登入時建立的 `homes/<帳號>`,ACL 的 `group::` 是 `rwx`,同一個主要群組的網域使用者可以互相讀寫家目錄。這支在 **NAS 上以 root 執行**,把第一層家目錄的 `group::` 與 `default:group::` 改成 `---`:
+
+```sh
+bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/homes] [--skip <帳號>]... [--syslog-host <NAS 區網 IP>]
+```
+
+- 只改第一層、群組是 `--gid` 的目錄,不遞迴;已經是 `---` 的不動,可以重複執行。
+- 一律跳過 `admin`,另外要跳過的本機帳號用 `--skip`(可重複);`@`、`.` 開頭、符號連結、一般檔案都跳過。
+- 只用 `setfacl` 改那兩條,`user:`、`group:0`、`mask`、`other` 都不變(不要用 `chmod`,`ls -l` 看到的 `rwx` 是 mask,不是 `group::`)。
+- 有修改或失敗才寫 syslog(tag `fix-homes`,內容含修改前的值,可據以還原);沒有修改時只在 stdout 印 `0 changed`。
+- QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host` 指定 NAS 的區網 IP,直接用 TCP 514 送。syslog 送不出去只在 stderr 警告,照樣修改。
+- 有家目錄修改失敗時結束碼 1,失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
+
+新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(`/etc/config/crontab`,改完要載入),例如每 15 分鐘:
+
+```sh
+*/15 * * * * /bin/bash <腳本路徑>/fix-homes.sh --gid <gid> --skip <本機管理帳號> --syslog-host <NAS 區網 IP> >/dev/null 2>&1
+```
+
+腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本。
 
 ---
 
@@ -345,6 +426,7 @@ bash install-docker-access.sh check                         # 在目標機器上
 | 項目 | 說明 |
 |---|---|
 | `id` 看不到 docker | 權限來自 socket 的 ACL,不是群組;`getfacl /run/docker.sock` 會看到 `group:Domain Users:rw-` |
+| 預設給所有 LDAP 帳號(`Domain Users`) | 用得到 docker 的前提是能登入這台主機，登入由 sssd 的 `simple_allow_groups` 決定。只在 Wi-Fi 群組的人登入不了，所以也用不到 docker。`onboard/verify.sh` 會檢查 `Domain Users` 不在登入、sudo 的設定 |
 | 只支援 systemd 的 docker.socket | dockerd 要用 `-H fd://`(Ubuntu 的 docker.io、docker-ce 預設如此);dockerd 自己建 socket 時不適用 |
 | gid 改了要重跑 | LDAP 群組的 gid 寫死在 drop-in;群組 gid 變了重跑一次即可(舊 gid 的 ACL 會拿掉) |
 
