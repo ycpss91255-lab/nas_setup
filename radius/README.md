@@ -31,8 +31,8 @@
 - [5. MAC 白名單](#5-mac-白名單)
   - [手機要關掉隨機 MAC](#手機要關掉隨機-mac)
   - [管理白名單](#管理白名單)
-  - [同步到 Notion](#同步到-notion)
   - [第一次從 Notion 匯入(只用一次)](#第一次從-notion-匯入只用一次)
+  - [同步到 Notion](#同步到-notion)
 - [日常管理](#日常管理)
   - [看登入紀錄](#看登入紀錄)
 - [實測結果](#實測結果)
@@ -304,17 +304,30 @@ bash radius/wifi-allow.sh sync-to-notion
 - 新名單傳到 NAS 後先核對內容，傳送中斷、內容不完整時不寫入。
 - 寫入後、確認重新啟動前中斷(例如斷線)時,NAS 上會留下「還沒確認套用」的標記;重跑同一個指令會再重新啟動一次，確認後才同步 Notion。
 - 同一時間只能有一個修改:NAS 上的 `wifi-radius/.wifi-macs.lock` 是修改中的鎖，結束時自動刪除。NAS 突然斷電等情況留下這個資料夾時，確定沒有人在改再手動刪除。
-- 安全檢查：`wifi-radius` 和 `wifi-radius/backup` 要只有管理員能寫、不能是符號連結，否則停止，不寫入。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;找到的 `docker` 和它所在的資料夾其他帳號可寫時也停止。
+- 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.txt` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
+- 限制：只檢查上面這幾層，不檢查更上層的共用資料夾(例如 `Container`)。上層共用資料夾的權限由 NAS 管理者負責，不要讓一般帳號能寫。
+- 未套用標記(`wifi-radius/.wifi-macs.pending`)只記備份檔名;內容不對、指向的備份不存在、是符號連結或權限不對時停止，確認後刪除標記再重跑。
 - 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。
 - 名單檔每行用 tab 分隔:`MAC 名稱 使用者 類別`(空的欄位寫 `-`,不能留空;連續 tab、開頭或結尾的 tab 會停止)。舊的空白分隔格式(`MAC 名稱 [使用者]`)也讀得懂，下次修改時會換成 tab 格式。
 - 只改本機的檔案、不連 NAS(測試用):加 `--file 檔案`。新建的檔案權限 600,已有的保留原本的權限。`sync-to-notion` 不能用 `--file`,一定從 NAS 的主檔同步。
+
+### 第一次從 Notion 匯入(只用一次)
+
+名單改成 NAS 為主檔之前，來源是 Notion。第一次部署時，要在第一次 `sync-to-notion` **之前**把 Notion 的名單整份匯入 NAS(匯入需要 integration 時，先做[同步到 Notion](#同步到-notion)的建立 integration 第 1–4 步):
+
+1. Notion 打開設備總表的「Wi-Fi 白名單」檢視 → 右上角 `⋯` → 匯出 →「Markdown & CSV」,勾「只匯出目前檢視」。
+2. `bash radius/wifi-allow.sh import-csv --csv <匯出的 CSV>`
+
+- 只收有 MAC、Ethernet/Wi-Fi 是 Wi-Fi(或空白)的列;CSV 有「Wi-Fi 白名單」欄時只收勾選的列(不小心匯出整張設備總表時，不會把已移出白名單的裝置加回來);匯入結果是 0 台時停止;CSV 有密碼類欄位時停止；會移除超過 3 台時要加 `--allow-removed`。
+- 舊的 `sync-from-csv` 已停用。匯出的 CSV 用完就刪，不要放進公開 repo。
 
 ### 同步到 Notion
 
 Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀，檢視名稱標示「由 NAS 同步，請勿在此修改」)。檢視只顯示勾選了「Wi-Fi 白名單」欄的列。
 
 - 每次 `add`、`remove`、`mode` 之後自動同步，也可以手動跑 `sync-to-notion`。
-- 同一時間只有一個同步(NAS 上的 `wifi-radius/.wifi-notion.lock`,別人正在同步時最多等 2 分鐘);拿到同步鎖後重新讀 NAS 的名單再同步，所以不會用舊的名單蓋掉別人剛同步的結果。
+- 同一時間只有一個同步(NAS 上的 `wifi-radius/.wifi-notion.lock`,別人正在同步時最多等 2 分鐘);拿到同步鎖後，再等正在進行的修改完成(`.wifi-macs.lock`)才讀 NAS 的名單，有還沒確認套用的修改時不同步。所以不會用舊的、或之後被還原的名單蓋掉 Notion。
+- 會取消超過 3 列的「Wi-Fi 白名單」勾選，或 NAS 名單是空的但 Notion 有勾選時，列出那些裝置並停止;確定要取消就加 `--allow-removed`。
 - 要同步的名單筆數和 NAS 上的不一致(例如本機暫存空間不足)時停止，不寫 Notion。
 - 只寫名稱、類別、MAC、使用者、Ethernet/Wi-Fi 和「Wi-Fi 白名單」勾選欄，**不會寫密碼**。
 - 名單上的裝置：用 MAC 找到那一列就更新，找不到就新增一列(Wi-Fi、勾選)。名單上沒寫類別時不改 Notion 的類別。
@@ -329,17 +342,7 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
 2. 在 Configuration → Capabilities 勾「Read content」「Update content」「Insert content」,不用勾使用者資訊。
 3. 複製 token,存成權限 600 的檔案，路徑寫進設定檔的 `NOTION_TOKEN_FILE`。
 4. Notion 打開設備總表 → 右上角 `⋯` →「Add connections」→ 選剛建立的 connection。沒加的話 API 會回 404。
-5. 跑一次 `bash radius/wifi-allow.sh sync-to-notion` 確認。
-
-### 第一次從 Notion 匯入(只用一次)
-
-名單改成 NAS 為主檔之前，來源是 Notion。要把 Notion 的名單整份匯入 NAS 時:
-
-1. Notion 打開設備總表的「Wi-Fi 白名單」檢視 → 右上角 `⋯` → 匯出 →「Markdown & CSV」,勾「只匯出目前檢視」。
-2. `bash radius/wifi-allow.sh import-csv --csv <匯出的 CSV>`
-
-- 只收有 MAC、Ethernet/Wi-Fi 是 Wi-Fi(或空白)的列;CSV 有「Wi-Fi 白名單」欄時只收勾選的列(不小心匯出整張設備總表時，不會把已移出白名單的裝置加回來);匯入結果是 0 台時停止;CSV 有密碼類欄位時停止；會移除超過 3 台時要加 `--allow-removed`。
-- 舊的 `sync-from-csv` 已停用。匯出的 CSV 用完就刪，不要放進公開 repo。
+5. **先做完[第一次從 Notion 匯入](#第一次從-notion-匯入只用一次)**,再跑一次 `bash radius/wifi-allow.sh sync-to-notion` 確認。NAS 名單還是空的時同步會停止(不會把 Notion 的勾選全部取消)。
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 

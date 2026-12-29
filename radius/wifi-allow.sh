@@ -16,7 +16,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   bash radius/wifi-allow.sh add MAC 名稱 [使用者] [--category 個人裝置|網路孔]
   bash radius/wifi-allow.sh remove MAC
   bash radius/wifi-allow.sh mode report|enforce
-  bash radius/wifi-allow.sh sync-to-notion
+  bash radius/wifi-allow.sh sync-to-notion [--allow-removed]
   bash radius/wifi-allow.sh import-csv --csv 匯出檔 [--allow-removed]
 
 選項:
@@ -25,7 +25,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   --file FILE       改本機的名單檔，不連 NAS(測試或離線用;不能和 sync-to-notion 一起用)
   --category 類別   個人裝置(預設)或網路孔;重新 add 同一個 MAC 沒給時沿用原本的
   --csv FILE        import-csv 用:Notion「Wi-Fi 白名單」檢視匯出的 CSV(只在第一次匯入時用)
-  --allow-removed   import-csv 會移除超過 3 筆時，確定要移除
+  --allow-removed   import-csv 會移除超過 3 筆、或同步 Notion 會取消超過 3 列(或 NAS 名單是空的)時，確定要做
   -h, --help        顯示這段說明
 
 設定檔:$CONF
@@ -50,7 +50,8 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   內容沒有變動時不寫檔、不重新啟動。重新啟動要確認容器真的重新啟動並出現 Ready,
     否則還原舊檔再啟動一次。寫入後還沒確認就中斷時，重跑同一個指令會再套用一次。
   Notion 同步失敗時 NAS 上的修改仍然有效，照提示修好後跑 sync-to-notion。
-  sync-to-notion 只從 NAS 上的主檔同步;同一時間只有一個同步，拿到同步鎖後重新讀 NAS 的名單。
+  sync-to-notion 只從 NAS 上的主檔同步;同一時間只有一個同步，拿到同步鎖、等修改完成後重新讀 NAS 的名單。
+    會取消超過 3 列的勾選、或 NAS 名單是空的但 Notion 有勾選時停止，要加 --allow-removed。
   sync-to-notion 只寫名稱、類別、MAC、使用者、Ethernet/Wi-Fi 和「Wi-Fi 白名單」勾選，不會寫密碼。
     名單上的裝置會勾選「Wi-Fi 白名單」,不在名單的取消勾選(不刪除那一列)。
   import-csv 把 CSV 的名單整份匯入(取代 NAS 上的名單),之後一律用 add / remove。
@@ -230,18 +231,23 @@ PY
 PUSH_SH="$(cat <<'SH'
 umask 077
 fail() { echo "錯誤:$*" >&2; exit 1; }
-myu="$(id -u)" myg="$(id -g)"
+myu="$(id -u)"
+mine() {
+    o="$(stat -c '%u' "$1" 2>/dev/null)" || return 1
+    case "$o" in 0 | "$myu") ;; *) return 1 ;; esac
+}
 safe() {
     o="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
     set -- $o
     case "$1" in 0 | "$myu") ;; *) return 1 ;; esac
     [ $((0$3 & 02)) -eq 0 ] || return 1
-    [ $((0$3 & 020)) -eq 0 ] || [ "$2" = 0 ] || [ "$2" = "$myg" ]
+    [ $((0$3 & 020)) -eq 0 ] || [ "$2" = 0 ]
 }
 [ -d "$d" ] && [ ! -L "$d" ] || fail "找不到設定資料夾 $d"
 safe "$d" || fail "設定資料夾 $d 不是管理員擁有，或其他帳號可寫，沒有寫入。請在 NAS 上把權限改成只有管理員能寫(例如 chmod 700 $d)"
 f="$d/wifi-macs.txt"
 [ -f "$f" ] && [ ! -L "$f" ] || fail "$f 不是一般檔案，沒有寫入"
+safe "$f" || fail "$f 不是管理員擁有，或其他帳號可寫，沒有寫入。請在 NAS 上 chmod 600 $f"
 lk="$d/.wifi-macs.lock"
 mkdir "$lk" 2>/dev/null || fail "另一個修改正在進行(鎖:$lk),沒有寫入。等對方完成後重跑;確定沒有人在改(例如上次中途斷線)時，在 NAS 上刪除這個資料夾再重跑"
 trap 'rm -rf "$lk"' EXIT
@@ -273,19 +279,26 @@ safe "$R" && safe "$(dirname "$R")" && safe "$(dirname "$D")" || fail "docker($D
 b="$d/backup"
 [ ! -L "$b" ] || fail "$b 是符號連結，沒有寫入"
 [ -d "$b" ] || mkdir "$b"
+mine "$b" || fail "$b 不是管理員擁有，沒有寫入"
 chmod 700 "$b"
 safe "$b" || fail "$b 不是管理員擁有，沒有寫入"
+good=""
+if [ -e "$p" ] || [ -L "$p" ]; then
+    [ -f "$p" ] && [ ! -L "$p" ] && safe "$p" || fail "未套用標記 $p 不是一般檔案或權限不對，沒有寫入。確認後刪除它再重跑"
+    o="$(cat "$p")"
+    o="${o#"$b"/}"
+    case "$o" in */* | *..* | '') fail "未套用標記 $p 的內容不對，沒有寫入。確認後刪除它再重跑" ;; esac
+    case "$o" in wifi-macs.txt.[0-9]*) ;; *) fail "未套用標記 $p 的內容不對，沒有寫入。確認後刪除它再重跑" ;; esac
+    [ -f "$b/$o" ] && [ ! -L "$b/$o" ] && safe "$b/$o" || fail "未套用標記指向的備份 $b/$o 不存在、是符號連結或權限不對，沒有寫入。確認後刪除 $p 再重跑"
+    good="$b/$o"
+fi
 bak="$b/wifi-macs.txt.$(date +%Y%m%d-%H%M%S).$$"
 cat "$f" > "$lk/bak"
 chmod 600 "$lk/bak"
 mv -f "$lk/bak" "$bak"
 echo "已備份 NAS 上的舊名單:$bak"
-good="$bak"
-if [ -f "$p" ] && [ ! -L "$p" ]; then
-    o="$(cat "$p")"
-    case "$o" in "$b"/wifi-macs.txt.*) [ ! -f "$o" ] || good="$o" ;; esac
-fi
-printf '%s\n' "$good" > "$lk/pending"
+[ -n "$good" ] || good="$bak"
+printf '%s\n' "${good##*/}" > "$lk/pending"
 chmod 600 "$lk/pending"
 mv -f "$lk/pending" "$p"
 mv -f "$lk/new" "$f"
@@ -334,15 +347,30 @@ $PUSH_SH" < "$WORK/new"
 LOCK_SH="$(cat <<'SH'
 umask 077
 lk="$d/.wifi-notion.lock"
-i=0
-while ! mkdir "$lk" 2>/dev/null; do
-    if [ "$i" -ge "$w" ]; then echo "busy $lk"; exit 0; fi
-    sleep 1
-    i=$((i + 1))
-done
-trap 'rm -rf "$lk"' EXIT
+ml="$d/.wifi-macs.lock"
+take() {
+    i=0
+    while ! mkdir "$1" 2>/dev/null; do
+        [ -e "$1" ] || [ -L "$1" ] || { echo "error 無法建立 $1"; exit 0; }
+        if [ "$i" -ge "$w" ]; then echo "$2 $1"; exit 0; fi
+        sleep 1
+        i=$((i + 1))
+    done
+}
+take "$lk" busy
+mh=0
+trap '[ "$mh" = 0 ] || rmdir "$ml" 2>/dev/null; rm -rf "$lk"' EXIT
 trap 'exit 1' HUP INT TERM PIPE
-if [ -e "$d/.wifi-macs.pending" ]; then echo pending; else echo locked; fi
+chmod 700 "$lk"
+take "$ml" editing
+mh=1
+if [ -e "$d/.wifi-macs.pending" ] || [ -L "$d/.wifi-macs.pending" ]; then echo pending; exit 0; fi
+cat "$d/wifi-macs.txt" > "$lk/snap" || { echo "error 讀不到 $d/wifi-macs.txt"; exit 0; }
+chmod 600 "$lk/snap"
+rmdir "$ml"
+mh=0
+echo "locked $(wc -c < "$lk/snap" | tr -d ' ')"
+cat "$lk/snap"
 cat > /dev/null
 SH
 )"
@@ -363,19 +391,23 @@ notion_sync() {
     [[ "$lockw" =~ ^[0-9]+$ ]] || { echo "WIFI_ALLOW_LOCK_WAIT 要是數字" >&2; return 1; }
     coproc SYNC_LOCK { ssh "${SSH_OPTS[@]}" -- "$NAS" "$(printf 'set -eu\nd=%q w=%q\n' "$DIR" "$lockw")
 $LOCK_SH" 2>&1; }
-    LOCK_PID="$SYNC_LOCK_PID" LOCK_OUT="${SYNC_LOCK[0]}" LOCK_IN="${SYNC_LOCK[1]}"
-    IFS= read -r -t $((lockw + 60)) st <&"$LOCK_OUT" || true
+    LOCK_PID="${SYNC_LOCK_PID:-}" LOCK_OUT="${SYNC_LOCK[0]:-}" LOCK_IN="${SYNC_LOCK[1]:-}"
+    [ -z "$LOCK_OUT" ] || IFS= read -r -t $((lockw + 60)) st <&"$LOCK_OUT" || true
     case "$st" in
-        locked) ;;
-        pending) echo "NAS 上的名單有還沒確認套用的修改(另一個修改正在進行，或上次中途中斷),沒有同步 Notion" >&2; sync_release; return 1 ;;
+        locked\ *) ;;
+        pending) echo "NAS 上的名單有還沒確認套用的修改(上次中途中斷，或重新啟動失敗),沒有同步 Notion。重跑上次的指令完成套用後再同步" >&2; sync_release; return 1 ;;
         busy\ *) echo "另一個 Notion 同步正在進行(鎖:${st#busy }),等了 $lockw 秒仍未結束。確定沒有人在同步時，在 NAS 上刪除這個資料夾再重跑" >&2; sync_release; return 1 ;;
+        editing\ *) echo "另一個修改正在進行(鎖:${st#editing }),等了 $lockw 秒仍未結束，沒有同步 Notion。等對方完成後跑 sync-to-notion" >&2; sync_release; return 1 ;;
+        error\ *) echo "NAS 上的同步失敗:${st#error }" >&2; sync_release; return 1 ;;
         *) echo "取得 NAS 上的同步鎖失敗:${st:-連不上 NAS}" >&2; sync_release; return 1 ;;
     esac
+    local len="${st#locked }"
+    [[ "$len" =~ ^[0-9]+$ ]] || { echo "NAS 回傳的名單長度不對:$len" >&2; sync_release; return 1; }
+    head -c "$len" <&"$LOCK_OUT" > "$WORK/sync.txt" || { sync_release; return 1; }
+    [ "$(wc -c < "$WORK/sync.txt")" -eq "$len" ] || { echo "從 NAS 讀到的名單不完整，沒有同步 Notion" >&2; sync_release; return 1; }
     (
         MODE=enforce ORDER=() FILE="$WORK/sync.txt"
         NAME=() USER_OF=() CAT=()
-        ssh "${SSH_OPTS[@]}" -n -- "$NAS" "cat $(printf %q "$DIR")/wifi-macs.txt" > "$FILE" \
-            || { echo "讀不到 NAS 上的名單 $DIR/wifi-macs.txt" >&2; exit 1; }
         load
         : > "$WORK/entries" || exit 1
         for m in ${ORDER[@]+"${ORDER[@]}"}; do
@@ -383,7 +415,7 @@ $LOCK_SH" 2>&1; }
         done
         printf '%s\n' "${#ORDER[@]}" > "$WORK/count" || exit 1
     ) || { sync_release; return 1; }
-    EXPECT="$(cat "$WORK/count")" NOTION_TOKEN_FILE="$tokfile" NOTION_DATA_SOURCE="$ds" NOTION_API="${CFG[NOTION_API]:-https://api.notion.com}" ENTRIES="$WORK/entries" python3 -I - <<'PY' || rc=$?
+    ALLOW_REMOVED="$ALLOW_REMOVED" EXPECT="$(cat "$WORK/count")" NOTION_TOKEN_FILE="$tokfile" NOTION_DATA_SOURCE="$ds" NOTION_API="${CFG[NOTION_API]:-https://api.notion.com}" ENTRIES="$WORK/entries" python3 -I - <<'PY' || rc=$?
 import json, os, re, stat, sys, time, urllib.error, urllib.request
 VERSION = "2025-09-03"
 WL = "Wi-Fi 白名單"
@@ -461,6 +493,11 @@ for p in pages:
     if m:
         by_mac.setdefault(m, []).append(p)
 listed = {w[0] for w in want}
+drop = [p for p in pages if (p["properties"].get(WL) or {}).get("checkbox") and norm(text(p["properties"].get("MAC"))) not in listed]
+if drop and (len(drop) > 3 or not want) and os.environ.get("ALLOW_REMOVED") != "1":
+    for p in drop:
+        print(f"  {text(p['properties'].get('MAC'))} {text(p['properties'].get('名稱'))}", file=sys.stderr)
+    fail(f"會取消 {len(drop)} 列的「Wi-Fi 白名單」勾選(" + ("NAS 名單是空的" if not want else "超過 3 列") + "),沒有寫入 Notion。確定要取消就加 --allow-removed;否則先檢查 NAS 上的名單")
 conflicts, created, updated, unchecked = [], 0, 0, 0
 for mac, name, user, cat in want:
     rows = by_mac.get(mac, [])
