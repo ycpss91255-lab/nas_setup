@@ -20,7 +20,7 @@ usage() {
 設定檔要有 NAS_SSH、HELPER_DIR(小幫手資料夾，上層要只有 root 可寫)、HELPER_NET(像 192.0.2)、
 HELPER_RANGE(可以保留的號碼範圍，像 4-149);EXCLUDE 的號碼不能保留。
 install 會先把 crontab 與 DHCP 設定備份到 NAS 的 /share/nas-backup/root-cron-backup/。
-同一份設定再跑一次 install 不會改任何東西。
+同一份設定再跑一次 install 不會改排程與腳本(每次仍會留一份備份)。
 TXT
     exit "${1:-1}"
 }

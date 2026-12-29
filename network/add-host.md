@@ -29,7 +29,7 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 - 設定檔改成 `DHCP_MODE=api` 時改走 NAS 網頁 API,過程中依序問 NAS 帳號、密碼、兩步驟驗證碼:
   - 帳號：會顯示設定檔 `NAS_USER` 的值，例如 `NAS 帳號 [admin1]: `,直接按 Enter 就用它，要換帳號就輸入別的。
   - 密碼：輸入時看不到(也可以在設定檔的 `NAS_PW_FILE` 指定權限 600 的密碼檔)。
-  - 兩步驟驗證碼：帳號有開才會問，輸入時看得到;不在終端機執行時改用 `--otp`。
+  - 兩步驟驗證碼：帳號有開才會問，輸入時看得到;不在終端機執行時用 `--otp-stdin` 從標準輸入給(例如 `printf '%s\n' 123456 | bash network/add-host.sh ... --otp-stdin`)。驗證碼不接受放在命令列參數，因為會留在 `ps` 與 shell 歷史。
 - 想先看會做什麼:加 `--dry-run`,不會改任何東西，也不用密碼。
 - 一次加多台：`add 名稱1 MAC1 名稱2 MAC2 ...`,或和其他腳本一樣用逗號分隔的 `--hosts 名稱1=MAC1,名稱2=MAC2`。只確認一次(`api` 模式只登入 NAS 一次),IP 依序挑，每台各自驗證;有一台名稱或 MAC 不合規則就全部不做，中途某台失敗就停，後面的不做。不能和 `--ip` 一起用。
 - 要指定 IP:加 `--ip 192.0.2.30`(一樣會檢查有沒有人用)。
@@ -54,7 +54,7 @@ bash network/add-host.sh remove node-05
 | `DHCP_MODE` | `helper`(預設，交給 DHCP 小幫手)或 `api`(NAS 網頁 API,要密碼與兩步驟驗證碼) |
 | `HELPER_DIR`、`HELPER_WAIT` | DHCP 小幫手在 NAS 上的資料夾、等它回報的秒數(預設 150)。`HELPER_NET`、`HELPER_RANGE` 是安裝小幫手用的，見 [nas-dhcp-helper.md](nas-dhcp-helper.md) |
 | `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | 只有 `api` 模式用:NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、登入時帳號提示的預設值(沒有終端機時直接用它)、密碼檔(空白就當場輸入) |
-| `NAS_CACERT`、`NAS_PIN` | 驗證 NAS 網頁憑證用的 CA 檔，或憑證公鑰指紋(`sha256//...`)。都沒填時不驗證憑證，見[限制](#限制) |
+| `NAS_CACERT`、`NAS_PIN` | 只有 `api` 模式用。驗證 NAS 網頁憑證用的 CA 檔，或憑證公鑰指紋(`sha256//...`)。都沒填時用系統的 CA 正常驗證;NAS 是自簽憑證時要填其中一個，否則連不上。只填 `NAS_PIN` 時不看 CA,只認這個公鑰 |
 | `DHCP_IF` | NAS 上發實驗室 IP 的網卡，例如 `eth0` |
 | `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、dhcpd 的 PID 檔、ARP 表;沒填就用 QNAP 的預設位置 |
 | `DNS_HOSTS`、`DNS_SERVER`、`DOMAIN` | CoreDNS 的 hosts 檔、DNS 伺服器 IP、網域 |
@@ -87,14 +87,17 @@ NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_uti
 - **重跑一定驗證**:就算四個地方都已經有了，也會重新檢查 dhcpd 設定、DNS、hosts、ssh,沒過就報錯，不會只因為檔案裡有就說成功。
 - **不刪基礎設施**:`remove` 遇到 DHCP 的閘道、DNS 伺服器，或連 NAS 用的名稱時拒絕。
 - NAS 網頁的 session 和密碼只經標準輸入交給 curl,不會出現在命令列或暫存檔(`api` 模式)。
-- **小幫手逾時就收回**:`HELPER_WAIT` 秒內沒有結果，就把還沒被拿走的請求刪掉再報錯，不會在報錯之後才偷偷生效;已經被拿走但沒回報時，改用讀回設定檔判斷。`helper` 模式不會自動改走 API。
+- **小幫手逾時就收回**:`HELPER_WAIT` 秒內沒有結果，就把還沒被拿走的請求刪掉再報錯，不會在報錯之後才偷偷生效;已經被拿走但沒回報時，改用讀回設定檔判斷。等待中被中斷(Ctrl+C、TERM)也會先收回請求。連線中斷而確認不了請求狀態時直接停下並說明請求可能還在 NAS 上，不會繼續往下做。`helper` 模式不會自動改走 API。
+- **helper 模式先擋小幫手不會接受的 IP**:`--ip` 在 `EXCLUDE`、不在 `HELPER_NET` 或超出 `HELPER_RANGE`(設定檔有填時)就在確認、備份之前停下，`--dry-run` 也一樣;自動挑號會跳過這些號碼。一次加多台時，所有名稱都先檢查 32 字上限。
+- **本機設定檔是符號連結時**寫到連結指向的真正檔案，連結本身保留。
+- **不外露機密**:多台模式的 NAS session 經檔案描述符交給子程序，不放環境變數;NAS API 的錯誤只顯示錯誤碼，不原樣轉出回應內容;送 syslog 的訊息走標準輸入，不出現在指令參數。
 
 ## 限制
 
 - 只支援 /24 網段。`helper` 模式的名稱最多 32 字，IP 要在小幫手安裝時設定的範圍內。
-- 沒填 `NAS_CACERT` 或 `NAS_PIN` 時不驗證 NAS 網頁的憑證(NAS 目前是自簽憑證),同網段被冒充時管理員密碼可能外洩。建議填 `NAS_PIN`。
+- `api` 模式一定驗證 NAS 網頁的憑證;NAS 目前是自簽憑證，要填 `NAS_PIN`(或 `NAS_CACERT`)才連得上。curl 不讀 `~/.curlrc`、不走 proxy。
 - 判斷 IP 有沒有人用是靠 ping 和 ARP;關機中、又沒有登記的固定 IP 設備偵測不到。這台電腦經 VPN 這類沒有 ARP 的介面連到實驗室時會停下。
-- 鎖只在這台電腦上;兩台管理電腦同時執行時，靠「修改前再讀一次」和讀回比對擋下。
+- 這台電腦的鎖只擋同一台電腦;兩台管理電腦同時執行時:NAS DNS 在 NAS 上用 `<DNS_HOSTS>.add-host.lock` 鎖住，鎖內比對內容和一開始讀到的相同才寫入;本機 hosts、ssh 設定也在各自寫入前再比對一次。等 DHCP 小幫手期間有人改過就停下、不覆蓋，DHCP 已完成的部分重跑會補完。鎖資料夾因為斷電之類原因留下來時，30 秒後會報錯，確認沒有人在跑就刪掉它。
 - NAS 內建 DHCP 的 API 不是 QNAP 公開文件的介面，是從 NAS 網頁的程式讀出來的;NAS 韌體更新後若失敗，腳本會在讀回比對時停下並報錯，不會只靠 API 的回應判斷成功。
 - 實驗室資源 repo 的 IP 表要另外更新。
 
