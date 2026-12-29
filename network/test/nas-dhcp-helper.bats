@@ -1,0 +1,337 @@
+#!/usr/bin/env bats
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T="$(mktemp -d)"
+    chmod 755 "$T"
+    export T
+    H="$T/helper"
+    mkdir -p "$T/bin" "$T/log" "$T/nas" "$H/requests" "$H/results" "$H/work"
+    chmod 755 "$H" "$H/results"; chmod 700 "$H/work" "$H/requests"
+    : > "$T/log/qs"
+    mkfake
+    mkconf
+    cat > "$H/helper.conf" <<EOF
+DIR=$H
+IFACE=eth0
+NET=192.0.2
+MIN=4
+MAX=149
+PROTECT=3,46
+REQ_UID=$(id -u)
+SYSLOG_HOST=
+LOOP_SECONDS=0
+INTERVAL=1
+WAIT_SECONDS=2
+QS_UTIL=$T/bin/qs_util
+NM_CONF=$T/nas/nm_dhcpd.conf
+DHCPD_CONF=$T/nas/dhcpd_eth0.conf
+DHCPD_BIN=$T/bin/fake-dhcpd
+DHCPD_PID=$T/nas/eth0.pid
+PS_CMD=$T/bin/ps
+EOF
+    chmod 644 "$H/helper.conf"
+}
+
+teardown() {
+    [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null
+    rm -rf "$T"
+}
+
+mkfake() {
+    cat > "$T/bin/qs_util" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$T/log/qs"
+[ -f "$T/qs-fail" ] && exit 3
+[ -f "$T/qs-noop" ] && exit 0
+exec python3 - "$@" <<'PY'
+import json, os, re, sys
+a = sys.argv[1:]
+act = a[a.index("-A") + 1]
+n = a[a.index("--device_name") + 1]
+ip = a[a.index("--reserved_ip") + 1]
+mac = a[a.index("--reserved_mac") + 1]
+T = os.environ["T"]
+p = T + "/nas/nm_dhcpd.conf"
+lines = open(p).read().split("\n")
+sec = None
+for i, l in enumerate(lines):
+    if l.startswith("["):
+        sec = l
+    if sec == "[interface0]" and l.startswith("reserved_ip"):
+        v = l.split("=", 1)[1].strip()
+        r = json.loads(v) if v else []
+        if act == "add_reserved_ip":
+            r.append({"Device_name": n, "IP_address": ip, "MAC_address": mac, "ifname": "eth0"})
+        else:
+            r = [x for x in r if not (x["Device_name"] == n and x["MAC_address"] == mac and x["IP_address"] == ip)]
+        lines[i] = "reserved_ip = " + json.dumps(r, separators=(",", ":"))
+        out = ["subnet 192.0.2.0 netmask 255.255.255.0{", 'interface "eth0";', "range 192.0.2.150 192.0.2.249;"]
+        for x in r:
+            out += ["host %s {" % x["IP_address"], '#dev_name "%s";' % x["Device_name"], "hardware ethernet %s;" % x["MAC_address"], "fixed-address %s;" % x["IP_address"], "}"]
+        out.append("}")
+open(p, "w").write("\n".join(lines))
+open(T + "/nas/dhcpd_eth0.conf", "w").write("\n".join(out) + "\n")
+os.chmod(p, 0o666)
+os.chmod(T + "/nas/dhcpd_eth0.conf", 0o666)
+open(T + "/nas/eth0.pid", "w").write("%d\n" % (int(open(T + "/nas/eth0.pid").read()) + 1))
+PY
+EOF
+    cat > "$T/bin/fake-dhcpd" <<'EOF'
+#!/bin/bash
+[ "$1" = -t ] && [ "$2" = -cf ] || exit 2
+grep -q "^}$" "$3"
+EOF
+    cat > "$T/bin/ps" <<'EOF'
+#!/bin/bash
+[ -f "$T/dhcpd-down" ] && exit 0
+echo "17845 admin 14504 S N /usr/local/sbin/dhcpd -cf $T/nas/dhcpd_eth0.conf -lf /var/state/dhcp/dhcpd_eth0.leases"
+EOF
+    chmod 755 "$T/bin/"*
+}
+
+mkconf() {
+    cat > "$T/nas/nm_dhcpd.conf" <<'EOF'
+[global]
+dbversion = 0.0.3
+
+[docker0]
+reserved_ip =
+ifname = docker0
+
+[interface0]
+option_routers = 192.0.2.4
+DNS_primary = 192.0.2.2
+dhcp_ip_range_s = 192.0.2.150
+dhcp_ip_range_e = 192.0.2.249
+dhcp_mask = 255.255.255.0
+dhcp_status = enable
+reserved_ip = [{"Device_name":"node-01","IP_address":"192.0.2.21","MAC_address":"02:00:00:00:01:01","ifname":"eth0"},{"Device_name":"box-01","IP_address":"192.0.2.45","MAC_address":"02:00:00:00:01:45","ifname":"eth0"}]
+ifname = eth0
+EOF
+    cat > "$T/nas/dhcpd_eth0.conf" <<'EOF'
+subnet 192.0.2.0 netmask 255.255.255.0{
+interface "eth0";
+range 192.0.2.150 192.0.2.249;
+host 192.0.2.21 {
+#dev_name "node-01";
+hardware ethernet 02:00:00:00:01:01;
+fixed-address 192.0.2.21;
+}
+host 192.0.2.45 {
+#dev_name "box-01";
+hardware ethernet 02:00:00:00:01:45;
+fixed-address 192.0.2.45;
+}
+}
+EOF
+    chmod 644 "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf"
+    echo 100 > "$T/nas/eth0.pid"
+}
+
+req() { printf '%s\n' "$2" > "$H/requests/.$1.tmp"; mv "$H/requests/.$1.tmp" "$H/requests/$1.req"; }
+runh() { bash /repo/network/nas-dhcp-helper-root.sh --conf "$H/helper.conf" run; }
+res() { cat "$H/results/$1.res"; }
+
+@test "dhcp-helper:--help 顯示中文說明" {
+    run bash /repo/network/nas-dhcp-helper-root.sh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"add|del"* ]]
+    [[ "$output" == *"保留"* ]]
+}
+
+@test "dhcp-helper:合法的 add 呼叫 qs_util、讀回確認、權限改回 644" {
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [ "$(cat "$T/log/qs")" = "-M dhcp -A add_reserved_ip -I eth0 --device_name new-01 --reserved_ip 192.0.2.47 --reserved_mac 02:00:00:00:02:01" ]
+    run res r1
+    [[ "$output" == *"status=ok"* ]]
+    [[ "$output" == *"rc=0"* ]]
+    [[ "$output" == *"restarted=yes"* ]]
+    [ "$(stat -c %a "$T/nas/nm_dhcpd.conf")" = 644 ]
+    [ "$(stat -c %a "$T/nas/dhcpd_eth0.conf")" = 644 ]
+    [ ! -e "$H/requests/r1.req" ]
+    [ -z "$(ls -A "$H/work")" ]
+    [ "$(stat -c '%u %a' "$H/results/r1.res")" = "0 644" ]
+}
+
+@test "dhcp-helper:已經一模一樣就回 ok,不呼叫 qs_util" {
+    req r1 "add box-01 02:00:00:00:01:45 192.0.2.45"
+    runh
+    [ ! -s "$T/log/qs" ]
+    run res r1
+    [[ "$output" == *"status=ok"* ]]
+}
+
+@test "dhcp-helper:del 要名稱、MAC、IP 完全符合才呼叫" {
+    req r1 "del box-01 02:00:00:00:01:45 192.0.2.45"
+    runh
+    [ "$(cat "$T/log/qs")" = "-M dhcp -A del_reserved_ip -I eth0 --device_name box-01 --reserved_ip 192.0.2.45 --reserved_mac 02:00:00:00:01:45" ]
+    [[ "$(res r1)" == *"status=ok"* ]]
+    ! grep -q box-01 "$T/nas/dhcpd_eth0.conf"
+    : > "$T/log/qs"
+    req r2 "del node-01 02:00:00:00:01:01 192.0.2.22"
+    runh
+    [ ! -s "$T/log/qs" ]
+    [[ "$(res r2)" == *"status=error"* ]]
+}
+
+@test "dhcp-helper:惡意或不合規則的請求一律拒絕，什麼都不執行" {
+    local bad=(
+        'add a;touch$IFS$T/pwned 02:00:00:00:02:01 192.0.2.47'
+        'add $(touch${IFS}/tmp/pwned) 02:00:00:00:02:01 192.0.2.47'
+        "add a'b 02:00:00:00:02:01 192.0.2.47"
+        'add -x 02:00:00:00:02:01 192.0.2.47'
+        'add new- 02:00:00:00:02:01 192.0.2.47'
+        'add New-01 02:00:00:00:02:01 192.0.2.47'
+        'add aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 02:00:00:00:02:01 192.0.2.47'
+        'add new-01 02:00:00:00:02 192.0.2.47'
+        'add new-01 02-00-00-00-02-01 192.0.2.47'
+        'add new-01 01:00:00:00:02:01 192.0.2.47'
+        'add new-01 00:00:00:00:00:00 192.0.2.47'
+        'add new-01 02:00:00:00:02:01 198.51.100.47'
+        'add new-01 02:00:00:00:02:01 192.0.2.150'
+        'add new-01 02:00:00:00:02:01 192.0.2.200'
+        'add new-01 02:00:00:00:02:01 192.0.2.3'
+        'add new-01 02:00:00:00:02:01 192.0.2.46'
+        'add new-01 02:00:00:00:02:01 192.0.2.2'
+        'add new-01 02:00:00:00:02:01 192.0.2.4'
+        'add new-01 02:00:00:00:02:01 192.0.2.1'
+        'add new-01 02:00:00:00:02:01 192.0.2.0'
+        'add new-01 02:00:00:00:02:01 192.0.2.047'
+        'add new-01 02:00:00:00:02:01 192.0.2.47 extra'
+        'add  new-01 02:00:00:00:02:01 192.0.2.47'
+        'rm new-01 02:00:00:00:02:01 192.0.2.47'
+        'add node-01 02:00:00:00:02:01 192.0.2.47'
+        'add new-01 02:00:00:00:01:01 192.0.2.47'
+        'add new-01 02:00:00:00:02:01 192.0.2.21'
+    )
+    local i=0 b
+    for b in "${bad[@]}"; do
+        i=$((i+1))
+        req "b$i" "$b"
+    done
+    printf 'add new-01 02:00:00:00:02:01\n192.0.2.47\n' > "$H/requests/nl.req"
+    printf 'add new-01 02:00:00:00:02:01 192.0.2.47\r\n' > "$H/requests/cr.req"
+    runh
+    [ ! -s "$T/log/qs" ]
+    [ ! -e "$T/pwned" ] && [ ! -e /tmp/pwned ]
+    for ((j=1; j<=i; j++)); do
+        [[ "$(res "b$j")" == *"status=error"* ]] || { echo "b$j 沒被拒絕:${bad[j-1]}"; false; }
+    done
+    [[ "$(res nl)" == *"status=error"* ]]
+    [[ "$(res cr)" == *"status=error"* ]]
+    [ -z "$(ls -A "$H/requests")" ]
+    ! grep -rq 'touch\|IFS' "$H/results"
+}
+
+@test "dhcp-helper:符號連結、硬連結、別人的檔案、太大的檔案、資料夾都拒絕" {
+    echo 'add new-01 02:00:00:00:02:01 192.0.2.47' > "$T/target"
+    ln -s "$T/target" "$H/requests/sl.req"
+    ln "$T/target" "$H/requests/hl.req"
+    echo 'add new-02 02:00:00:00:02:02 192.0.2.48' > "$H/requests/own.req"; chown 12345 "$H/requests/own.req"
+    { printf 'add new-03 02:00:00:00:02:03 192.0.2.49'; head -c 200 /dev/zero | tr '\0' ' '; } > "$H/requests/big.req"
+    mkdir "$H/requests/dir.req"
+    runh
+    [ ! -s "$T/log/qs" ]
+    for r in sl hl own big dir; do [[ "$(res "$r")" == *"status=error"* ]]; done
+    [ "$(cat "$T/target")" = 'add new-01 02:00:00:00:02:01 192.0.2.47' ]
+    [ -z "$(ls -A "$H/requests")" ]
+}
+
+@test "dhcp-helper:檔名不合規則的請求刪掉、不處理、不寫結果" {
+    req 'bad name' "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [ ! -s "$T/log/qs" ]
+    [ -z "$(ls -A "$H/results" | grep -v '^\.last-run$')" ]
+    [ ! -e "$H/requests/bad name.req" ]
+}
+
+@test "dhcp-helper:qs_util 失敗就回 error 和結束碼" {
+    touch "$T/qs-fail"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    run res r1
+    [[ "$output" == *"status=error"* ]]
+    [[ "$output" == *"rc=3"* ]]
+}
+
+@test "dhcp-helper:qs_util 回 0 但設定沒寫入就回 error" {
+    touch "$T/qs-noop"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    run res r1
+    [[ "$output" == *"status=error"* ]]
+    [[ "$output" == *"rc=0"* ]]
+}
+
+@test "dhcp-helper:dhcpd 沒在跑就回 error" {
+    touch "$T/dhcpd-down"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [[ "$(res r1)" == *"status=error"* ]]
+}
+
+@test "dhcp-helper:另一個在跑時不處理;殘留的鎖會清掉" {
+    sleep 30 & LPID=$!
+    mkdir "$H/work/lock"; echo "$LPID" > "$H/work/lock/pid"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [ -e "$H/requests/r1.req" ]
+    [ ! -s "$T/log/qs" ]
+    kill "$LPID"; wait "$LPID" 2>/dev/null || true; LPID=""
+    runh
+    [[ "$(res r1)" == *"status=ok"* ]]
+    [ ! -e "$H/work/lock" ]
+}
+
+@test "dhcp-helper:資料夾或設定檔別人可寫就拒絕執行" {
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    chmod 666 "$H/helper.conf"
+    run runh
+    [ "$status" -ne 0 ]
+    chmod 644 "$H/helper.conf"; chmod 777 "$H/results"
+    run runh
+    [ "$status" -ne 0 ]
+    chmod 755 "$H/results"; chown 12345 "$H/work"
+    run runh
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/qs" ]
+}
+
+@test "dhcp-helper:每筆請求用 local0.notice 送到 syslog,拒絕也不會是 err" {
+    python3 -c '
+import socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 5514)); s.listen(5)
+open(sys.argv[1] + "/log/ready", "w").close()
+s.settimeout(20)
+with open(sys.argv[1] + "/log/syslog", "ab") as f:
+    while True:
+        try:
+            c, _ = s.accept()
+        except Exception:
+            break
+        f.write(c.recv(4096)); f.flush(); c.close()
+' "$T" & LPID=$!
+    for _ in $(seq 50); do [ -e "$T/log/ready" ] && break; sleep 0.1; done
+    sed -i 's/^SYSLOG_HOST=.*/SYSLOG_HOST=127.0.0.1\nSYSLOG_PORT=5514/' "$H/helper.conf"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    req r2 'add a;b 02:00:00:00:02:01 192.0.2.47'
+    runh
+    sleep 0.5
+    grep -q '<133>.*nas-dhcp-helper.*add new-01 02:00:00:00:02:01 192.0.2.47.*ok' "$T/log/syslog"
+    grep -q '<133>.*nas-dhcp-helper.*r2.*拒絕' "$T/log/syslog"
+    ! grep -q '<1[0-9]>\|<12[0-9]>\|<13[0-2]>' "$T/log/syslog"
+    ! grep -q 'a;b' "$T/log/syslog"
+}
+
+@test "dhcp-helper:run 會在 LOOP_SECONDS 內持續處理新請求，並更新 .last-run" {
+    sed -i 's/^LOOP_SECONDS=.*/LOOP_SECONDS=4/' "$H/helper.conf"
+    runh & LPID=$!
+    sleep 1.5
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    for _ in $(seq 40); do [ -e "$H/results/r1.res" ] && break; sleep 0.1; done
+    [[ "$(res r1)" == *"status=ok"* ]]
+    [ -e "$H/results/.last-run" ]
+    wait "$LPID"; LPID=""
+}
