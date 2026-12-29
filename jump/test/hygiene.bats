@@ -2,7 +2,7 @@
 
 setup() { cd /repo/jump; }
 
-@test "hygiene:jump/ 沒有註解行(shebang 除外),只用 RFC5737、loopback 與 0.0.0.0 的 IPv4" {
+@test "hygiene:jump/ 與 gateway/ 檢查註解、範例位址與測試遮罩" {
     run bash /repo/jump/test/hygiene.sh /repo
     echo "$output"
     [ "$status" -eq 0 ]
@@ -27,4 +27,17 @@ setup() { cd /repo/jump; }
     [[ "$output" == *"leak.sh"* ]]
     [[ "$output" != *"$ip"* ]]
     rm -rf "$d"
+}
+
+@test "gateway 只排除站點設定，範例與程式仍受檢查" {
+    d="$BATS_TEST_TMPDIR"
+    mkdir "$d/jump" "$d/gateway"
+    cp /repo/.gitignore "$d/"
+    printf 'X=%s.%s.%s.%s\n' 10 9 8 7 > "$d/gateway/site.conf"
+    cp "$d/gateway/site.conf" "$d/jump/jump-gateway.conf"
+    bash /repo/jump/test/hygiene.sh "$d"
+    cp "$d/gateway/site.conf" "$d/gateway/site.conf.example"
+    run bash /repo/jump/test/hygiene.sh "$d"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *site.conf.example* ]]
 }

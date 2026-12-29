@@ -21,4 +21,6 @@ monitor/zabbix/alert.env
 backup/nas-root-cron.env
 backup/nas-root-cron.restore.env
 kit.conf
+gateway/*.conf
+jump/jump-gateway.conf
 /radius/test/.work.*/
