@@ -125,8 +125,7 @@ read_otp() {
     if [ -n "$OTP" ]; then printf '%s' "$OTP"; return 0; fi
     { exec 3<>/dev/tty; } 2>/dev/null || die "${USER_NAME} 開了兩步驟驗證,沒有終端機可以輸入驗證碼;請加 --otp <驗證碼>"
     printf '請輸入兩步驟驗證碼:' >&3
-    read -rs code <&3 || true
-    printf '\n' >&3
+    read -r code <&3 || true
     exec 3>&-
     [[ "$code" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
     printf '%s' "$code"
@@ -241,8 +240,40 @@ for s in "${SHARE_LIST[@]}"; do
     parse_share "$s" "${RAW[$s]}"
 done
 
+host_label() {
+    local name=""
+    valid_ip "$1" || { printf '%s' "$1"; return 0; }
+    if command -v dig >/dev/null 2>&1; then
+        name="$(dig +short +time=2 +tries=1 -x "$1" "@${NAS}" 2>/dev/null | awk 'NF{print; exit}' || true)"
+        name="${name%.}"
+    fi
+    [ -n "$name" ] || name="$(getent hosts "$1" 2>/dev/null | awk '{print $2; exit}' || true)"
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || name=""
+    if [ -n "$name" ] && [ "$name" != "$1" ]; then printf '%s (%s)' "${name%%.*}" "$1"; else printf '%s' "$1"; fi
+}
+
+print_hosts() {
+    local e a
+    IFS=',' read -ra a <<< "$1"
+    for e in "${a[@]}"; do printf '  %s\n' "$(host_label "$e")"; done
+}
+
 if [ "$ACTION" = list ]; then
-    for s in "${SHARE_LIST[@]}"; do printf '%s\t%s\n' "$s" "${V[$s.allowIp]}"; done
+    same=1
+    for s in "${SHARE_LIST[@]}"; do [ "${V[$s.allowIp]}" = "${V[${SHARE_LIST[0]}.allowIp]}" ] || same=0; done
+    first="${V[${SHARE_LIST[0]}.allowIp]}"
+    n=0; [ -z "$first" ] || n="$(count "$first")"
+    if [ "$same" -eq 1 ] && [ ${#SHARE_LIST[@]} -gt 1 ]; then
+        k="${#SHARE_LIST[@]} 個"; [ ${#SHARE_LIST[@]} -ne 3 ] || k="三個"
+        printf '%s資料夾的清單相同(%s),共 %s 台:\n' "$k" "$(IFS=、; echo "${SHARE_LIST[*]}")" "$n"
+        print_hosts "$first"
+    else
+        for s in "${SHARE_LIST[@]}"; do
+            n=0; [ -z "${V[$s.allowIp]}" ] || n="$(count "${V[$s.allowIp]}")"
+            printf '%s(共 %s 台):\n' "$s" "$n"
+            print_hosts "${V[$s.allowIp]}"
+        done
+    fi
     exit 0
 fi
 
