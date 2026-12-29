@@ -706,3 +706,53 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -eq 2 ]
     [[ "$output" == *"group-*"* ]]
 }
+
+@test "check:註解行尾的反斜線不吃掉下一行規則;#%gid 規則也列出" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    printf '# old note \\\nfrank ALL=(ALL) NOPASSWD: ALL\n#%%1500 ALL=(ALL) ALL\n' > "$r/etc/sudoers.d/50-frank"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"frank"* ]]
+    [[ "$output" == *"#%1500"* ]]
+}
+
+@test "check:90-ldap-groups 裡的 include 會被修正" {
+    mkhost host-a "group-admins" group-admins
+    echo '@include /etc/other-sudoers' >> "$T/hosts/host-a/etc/sudoers.d/90-ldap-groups"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"apply 會修正"*"90-ldap-groups"* ]]
+}
+
+@test "check:sssd 同一個設定寫兩次時以最後一行為準;access_provider 重複列為手動" {
+    mkhost host-a "group-admins" group-admins
+    sed -i 's/^access_provider = simple/&\naccess_provider = permit/' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"permit"* ]]
+}
+
+@test "check:conf.d 片段新增 domain 時列為手動" {
+    mkhost host-a "group-admins" group-admins
+    mkdir -p "$T/hosts/host-a/etc/sssd/conf.d"
+    printf '[domain/extra]\nid_provider = files\n' > "$T/hosts/host-a/etc/sssd/conf.d/20-extra.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync check --csv "$T/a.csv"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"domain/extra"* ]]
+}
+
+@test "check:宣告的 Match 比對不受行尾空白與主機名稱大小寫影響" {
+    mkhost host-a "group-admins" group-admins
+    r="$T/hosts/host-a"
+    mkdir -p "$r/etc/ssh/sshd_config.d"
+    printf 'Match Group group-gpu   \n    PermitTTY no\n' > "$r/etc/ssh/sshd_config.d/60.conf"
+    { cat "$FX/roles.conf"; echo 'SSHD_MATCH:HOST-A=Match Group group-gpu'; } > "$T/r.conf"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run bash "$S" check --csv "$T/a.csv" --roles "$T/r.conf" --sudo-pw-file "$T/pw"
+    [ "$status" -eq 0 ]
+}
