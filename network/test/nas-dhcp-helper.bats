@@ -357,3 +357,138 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
     [[ "$(res r1)" == *"status=ok"* ]]
     [ ! -e "$H/work/lock" ]
 }
+
+setres() { sed -i "s|^reserved_ip = \[{\"Device_name\":\"node-01\".*|reserved_ip = $1|" "$T/nas/nm_dhcpd.conf"; }
+
+@test "dhcp-helper:reserved_ip 欄位順序不同、有空白也看得懂，衝突照樣擋" {
+    setres '[ {"IP_address" : "192.0.2.21", "MAC_address": "02:00:00:00:01:01", "ifname": "eth0", "Device_name": "node-01"} , {"Device_name": "box-01", "IP_address": "192.0.2.45", "MAC_address": "02:00:00:00:01:45"} ]'
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.21"
+    req r2 "add new-02 02:00:00:00:01:45 192.0.2.48"
+    req r3 "add box-01 02:00:00:00:02:03 192.0.2.49"
+    runh
+    [ ! -s "$T/log/qs" ]
+    for r in r1 r2 r3; do [[ "$(res $r)" == *"status=error"* ]]; done
+    req r4 "del node-01 02:00:00:00:01:01 192.0.2.21"
+    runh
+    [ -s "$T/log/qs" ]
+    [[ "$(res r4)" == *"status=ok"* ]]
+    ! grep -q node-01 "$T/nas/nm_dhcpd.conf"
+}
+
+@test "dhcp-helper:reserved_ip 看不懂(跳脫字元、巢狀、名稱含特殊字元、缺欄位)就整筆拒絕" {
+    local bad=(
+        '[{"Device_name":"a\\u0041","IP_address":"192.0.2.21","MAC_address":"02:00:00:00:01:01","ifname":"eth0"}]'
+        '[{"Device_name":"node-01","IP_address":"192.0.2.21","MAC_address":"02:00:00:00:01:01","x":{"y":1}}]'
+        '[{"Device_name":"x}y","IP_address":"192.0.2.21","MAC_address":"02:00:00:00:01:01","ifname":"eth0"}]'
+        '[{"Device_name":"node-01","MAC_address":"02:00:00:00:01:01","ifname":"eth0"}]'
+        '[{"Device_name":"node-01","IP_address":"192.0.2.21","MAC_address":"02:00:00:00:01:01"'
+        'xx'
+    )
+    local i=0 b
+    for b in "${bad[@]}"; do
+        i=$((i+1))
+        mkconf
+        setres "$b"
+        req "b$i" "add new-01 02:00:00:00:02:01 192.0.2.47"
+        runh
+        [ ! -s "$T/log/qs" ] || { echo "b$i 呼叫了 qs_util:$b"; false; }
+        [[ "$(res "b$i")" == *"status=error"* ]] || { echo "b$i 沒被拒絕:$b"; false; }
+    done
+}
+
+@test "dhcp-helper:DHCP 沒啟用、不是 /24、動態範圍缺少或不在網段、介面設定不只一份都拒絕" {
+    local cases=(
+        's/^dhcp_status = .*/dhcp_status = disable/'
+        's/^dhcp_mask = .*/dhcp_mask = 255.255.0.0/'
+        '/^dhcp_ip_range_s/d'
+        's/^dhcp_ip_range_e = .*/dhcp_ip_range_e = /'
+        's/^dhcp_ip_range_s = .*/dhcp_ip_range_s = 198.51.100.150/; s/^dhcp_ip_range_e = .*/dhcp_ip_range_e = 198.51.100.249/'
+        's/^dhcp_ip_range_s = .*/dhcp_ip_range_s = 192.0.2.249/; s/^dhcp_ip_range_e = .*/dhcp_ip_range_e = 192.0.2.150/'
+        '$a [interface9]\ndhcp_ip_range_s = 192.0.2.10\ndhcp_ip_range_e = 192.0.2.20\nifname = eth0'
+    )
+    local i=0 c
+    for c in "${cases[@]}"; do
+        i=$((i+1))
+        mkconf
+        sed -i "$c" "$T/nas/nm_dhcpd.conf"
+        req "c$i" "add new-01 02:00:00:00:02:01 192.0.2.47"
+        runh
+        [ ! -s "$T/log/qs" ] || { echo "c$i 呼叫了 qs_util:$c"; false; }
+        [[ "$(res "c$i")" == *"status=error"* ]] || { echo "c$i 沒被拒絕:$c"; false; }
+    done
+}
+
+@test "dhcp-helper:寫入後的權限回到呼叫前的樣子(去掉別人可寫),不會放寬" {
+    chmod 600 "$T/nas/nm_dhcpd.conf"; chmod 640 "$T/nas/dhcpd_eth0.conf"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [[ "$(res r1)" == *"status=ok"* ]]
+    [ "$(stat -c %a "$T/nas/nm_dhcpd.conf")" = 600 ]
+    [ "$(stat -c %a "$T/nas/dhcpd_eth0.conf")" = 640 ]
+    mkconf; chmod 666 "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf"
+    req r2 "add new-02 02:00:00:00:02:02 192.0.2.48"
+    runh
+    [[ "$(res r2)" == *"status=ok"* ]]
+    [ "$(stat -c %a "$T/nas/nm_dhcpd.conf")" = 644 ]
+    [ "$(stat -c %a "$T/nas/dhcpd_eth0.conf")" = 644 ]
+}
+
+@test "dhcp-helper:鎖剛建立、還沒寫 PID 時當成有人在用;很久以前的空鎖才清掉" {
+    mkdir "$H/work/lock"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [ -e "$H/requests/r1.req" ]
+    [ ! -s "$T/log/qs" ]
+    touch -d '10 minutes ago' "$H/work/lock"
+    runh
+    [[ "$(res r1)" == *"status=ok"* ]]
+    [ ! -e "$H/work/lock" ]
+}
+
+@test "dhcp-helper:ps 沒加寬輸出會截斷時仍認得 dhcpd" {
+    cat > "$T/bin/ps" <<'EOF'
+#!/bin/bash
+l="17845 admin 14504 S N /usr/local/sbin/dhcpd -cf $T/nas/dhcpd_eth0.conf -lf /var/state/dhcp/dhcpd_eth0.leases"
+case "$1" in w|ww) echo "$l" ;; *) echo "${l:0:60}" ;; esac
+EOF
+    chmod 755 "$T/bin/ps"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [[ "$(res r1)" == *"status=ok"* ]]
+}
+
+@test "dhcp-helper:用 PID 檔與 /proc 的完整命令列確認 dhcpd" {
+    printf '#!/bin/bash\nexit 0\n' > "$T/bin/ps"
+    for p in 100 101 102; do mkdir -p "$T/proc/$p"; printf '/usr/local/sbin/dhcpd\0-cf\0%s\0-lf\0/x\0' "$T/nas/dhcpd_eth0.conf" > "$T/proc/$p/cmdline"; done
+    echo "PROC_DIR=$T/proc" >> "$H/helper.conf"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [[ "$(res r1)" == *"status=ok"* ]]
+}
+
+@test "dhcp-helper:已經有一樣的保留也要確認 dhcpd 設定與狀態才回 ok" {
+    touch "$T/dhcpd-down"
+    req r1 "add box-01 02:00:00:00:01:45 192.0.2.45"
+    runh
+    [[ "$(res r1)" == *"status=error"* ]]
+    rm "$T/dhcpd-down"
+    sed -i '/#dev_name "box-01"/,/^}/d; /^host 192.0.2.45 {/d' "$T/nas/dhcpd_eth0.conf"
+    req r2 "add box-01 02:00:00:00:01:45 192.0.2.45"
+    runh
+    [[ "$(res r2)" == *"status=error"* ]]
+    mkconf; touch "$T/dhcpd-down"
+    req r3 "del gone-01 02:00:00:00:09:09 192.0.2.99"
+    runh
+    [[ "$(res r3)" == *"status=error"* ]]
+    [ ! -s "$T/log/qs" ]
+}
+
+@test "dhcp-helper:同時有完全相同與部分衝突的保留時要拒絕，不能當成已存在" {
+    setres '[{"Device_name":"box-01","IP_address":"192.0.2.45","MAC_address":"02:00:00:00:01:45","ifname":"eth0"},{"Device_name":"dup-01","IP_address":"192.0.2.45","MAC_address":"02:00:00:00:03:45","ifname":"eth0"}]'
+    req r1 "add box-01 02:00:00:00:01:45 192.0.2.45"
+    req r2 "del box-01 02:00:00:00:01:45 192.0.2.45"
+    runh
+    [[ "$(res r1)" == *"status=error"* ]]
+    [[ "$(res r2)" == *"status=error"* ]]
+    [ ! -s "$T/log/qs" ]
+}
