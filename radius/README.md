@@ -304,7 +304,7 @@ bash radius/wifi-allow.sh sync-to-notion
 - 新名單傳到 NAS 後先核對內容，傳送中斷、內容不完整時不寫入。
 - 寫入後、確認重新啟動前中斷(例如斷線)時,NAS 上會留下「還沒確認套用」的標記;重跑同一個指令會再重新啟動一次，確認後才同步 Notion。
 - 同一時間只能有一個修改:NAS 上的 `wifi-radius/.wifi-macs.lock` 是修改中的鎖，結束時自動刪除。NAS 突然斷電等情況留下這個資料夾時，確定沒有人在改再手動刪除。
-- 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.txt` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
+- 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.txt` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入(`sync-to-notion` 也檢查 `wifi-radius` 和 `wifi-macs.txt`,不符合就不同步)。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
 - 限制：只檢查上面這幾層，不檢查更上層的共用資料夾(例如 `Container`)。上層共用資料夾的權限由 NAS 管理者負責，不要讓一般帳號能寫。
 - 未套用標記(`wifi-radius/.wifi-macs.pending`)只記備份檔名;內容不對、指向的備份不存在、是符號連結或權限不對時停止，確認後刪除標記再重跑。
 - 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。

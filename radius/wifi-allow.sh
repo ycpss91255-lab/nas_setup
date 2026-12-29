@@ -363,12 +363,23 @@ chmod 700 "$lk"
 take "$ml" editing
 mh=1
 if [ -e "$d/.wifi-macs.pending" ] || [ -L "$d/.wifi-macs.pending" ]; then echo pending; exit 0; fi
+myu="$(id -u)"
+safe() {
+    o="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
+    set -- $o
+    case "$1" in 0 | "$myu") ;; *) return 1 ;; esac
+    [ $((0$3 & 02)) -eq 0 ] || return 1
+    [ $((0$3 & 020)) -eq 0 ] || [ "$2" = 0 ]
+}
+[ ! -L "$d" ] && safe "$d" || { echo "error 設定資料夾 $d 不是管理員擁有，或其他帳號可寫"; exit 0; }
+[ -f "$d/wifi-macs.txt" ] && [ ! -L "$d/wifi-macs.txt" ] && safe "$d/wifi-macs.txt" || { echo "error 讀不到 $d/wifi-macs.txt,或它不是一般檔案、不是管理員擁有、其他帳號可寫"; exit 0; }
 cat "$d/wifi-macs.txt" > "$lk/snap" 2>/dev/null || { echo "error 讀不到 $d/wifi-macs.txt"; exit 0; }
 chmod 600 "$lk/snap"
 rmdir "$ml"
 mh=0
 echo "locked $(wc -c < "$lk/snap" | tr -d ' ')"
 cat "$lk/snap"
+echo __wifi-allow-end__
 cat > /dev/null
 SH
 )"
@@ -401,8 +412,21 @@ $LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
     esac
     local len="${st#locked }"
     [[ "$len" =~ ^[0-9]+$ ]] || { echo "NAS 回傳的名單長度不對:$len" >&2; sync_release; return 1; }
-    head -c "$len" <&"$LOCK_OUT" > "$WORK/sync.txt" || { sync_release; return 1; }
-    [ "$(wc -c < "$WORK/sync.txt")" -eq "$len" ] || { echo "從 NAS 讀到的名單不完整，沒有同步 Notion" >&2; sync_release; return 1; }
+    local rw="${WIFI_ALLOW_READ_WAIT:-30}"
+    [[ "$rw" =~ ^[0-9]+$ ]] || { echo "WIFI_ALLOW_READ_WAIT 要是數字" >&2; sync_release; return 1; }
+    local rd rrc=0
+    exec {rd}<&"$LOCK_OUT"
+    (
+        LC_ALL=C
+        data="" end=""
+        IFS= read -r -N "$len" -t "$rw" data <&"$rd" || exit 1
+        [ "${#data}" -eq "$len" ] || exit 1
+        IFS= read -r -t "$rw" end <&"$rd" || exit 1
+        [ "$end" = __wifi-allow-end__ ] || exit 1
+        printf '%s' "$data"
+    ) > "$WORK/sync.txt" || rrc=$?
+    exec {rd}<&-
+    [ "$rrc" = 0 ] || { echo "從 NAS 讀到的名單不完整(傳送中斷?),沒有同步 Notion" >&2; sync_release; return 1; }
     (
         MODE=enforce ORDER=() FILE="$WORK/sync.txt"
         NAME=() USER_OF=() CAT=()
