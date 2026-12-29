@@ -36,6 +36,7 @@ CFG_YES=0      # 1 = 最後的確認自動回答 y
 
 IMAGE="prom/node-exporter:v1.13.1"
 NAME="nas-node-exporter"
+FS_EXCLUDE='^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|erofs|sysfs|tracefs|nfs4?)$'
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 WORK=""
@@ -85,7 +86,7 @@ install_here() {
         tdir="$(sed -nE 's#.*--collector\.textfile\.directory=/host(/[^ ]*).*#\1#p' <<<"$cur")"
         [ -z "$tdir" ] || log "$(hostname):沿用現有的 textfile 目錄 $tdir"
     fi
-    args=(--path.rootfs=/host --web.listen-address=":$port")
+    args=(--path.rootfs=/host --web.listen-address=":$port" "--collector.filesystem.fs-types-exclude=$FS_EXCLUDE")
     [ -z "$tdir" ] || args+=("--collector.textfile.directory=/host$tdir")
     if [ "$cur" = "$IMAGE ${args[*]} uts=host" ] \
        && [ "$("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$NAME")" = true ]; then
