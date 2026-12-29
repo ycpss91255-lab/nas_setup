@@ -8,9 +8,11 @@ setup() {
     printf 'root ALL=(ALL:ALL) ALL\n%%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > /etc/sudoers
     rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
     useradd -m -s /bin/bash opsadmin
+    setup_done
 }
 teardown() {
-    cat "$T/sudoers.orig" > /etc/sudoers
+    setup_ok || return 0
+    restore "$T/sudoers.orig" /etc/sudoers
     rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
     userdel -r opsadmin 2>/dev/null || true
     userdel -r olduser 2>/dev/null || true
