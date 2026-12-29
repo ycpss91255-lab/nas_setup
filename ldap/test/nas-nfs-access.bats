@@ -76,6 +76,7 @@ esac
 STUB
     chmod +x "$T/bin/curl"
     stub ssh 'exit 255'
+    stub getent 'case "$2" in 192.0.2.21) echo "192.0.2.21      node-21.lab.example" ;; *) exit 2 ;; esac'
 }
 teardown() { common_teardown; }
 
@@ -365,12 +366,31 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [[ "$output" == *"homes"* ]]
 }
 
-@test "nas-nfs-access:list 列出每個資料夾的名單,不改" {
+@test "nas-nfs-access:list 三個資料夾相同時只列一次,每行一台,顯示主機名稱" {
     run_s list
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"lab-share"*"192.0.2.21,192.0.2.22"* ]]
+    [[ "$output" == *"三個資料夾的清單相同"* ]]
+    grep -qx '  node-21 (192.0.2.21)' <<< "$output"
+    grep -qx '  192.0.2.22' <<< "$output"
+    [ "$(grep -c '192.0.2.21' <<< "$output")" -eq 1 ]
     [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:list 資料夾清單不同時分開列,有中文標題" {
+    nfs_xml lab-share TRUE 192.0.2.21
+    run_s list
+    echo "$output"
+    [ "$status" -eq 0 ]
+    no grep -q '清單相同' <<< "$output"
+    grep -q '^homes(共 2 台)' <<< "$output"
+    grep -q '^lab-share(共 1 台)' <<< "$output"
+    [ "$(grep -c 'node-21 (192.0.2.21)' <<< "$output")" -eq 3 ]
+}
+
+@test "nas-nfs-access:兩步驟驗證碼輸入時會顯示,密碼不顯示" {
+    no grep -qE 'read -r?s[a-z]* code' "$S"
+    grep -qE 'read -rsp? .*pw' "$S"
 }
 
 @test "nas-nfs-access:shellcheck 沒有警告" {
