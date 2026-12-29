@@ -70,7 +70,8 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
    | `USB_DEST` | USB 上的備份資料夾，例如 `/share/external/<USB 名稱>/nas-backup`(沒填就不管 USB 備份) |
    | 其他 | `USB_KEY`、`FIX_HOMES_SCHEDULE`(預設每 15 分鐘)、`USB_SCHEDULE`(預設 02:30)、`USB_MAX_AGE_DAYS`(預設 2)、`NAS_BACKUP`、`CRONTAB`、`SPOOL`,預設值見 `bash nas-root-cron.sh --help` 與腳本開頭 |
 
-   值只能有英數字與 `. _ / : -`,其他字元(空白、引號、`%`、換行)會被拒絕，避免寫進 root crontab 的內容被改變意思。
+   - 設定檔會被當成 shell 檔載入，所以只能讓管理帳號自己讀寫(`600`),不要放別人能改的地方。
+   - 載入後會檢查：會寫進 root crontab 的值只能有英數字與 `. _ / : -`;路徑要是絕對路徑、不能結尾 `/` 或有 `//`;`USB_MAX_AGE_DAYS` 要是數字;排程每欄要是合法的 cron 寫法(數值範圍不檢查)。不合格就結束碼 2,什麼都不改。
 
 ### 部署與檢查
 
@@ -85,7 +86,7 @@ bash nas-root-cron.sh status
 - `USB_KEY`、`NAS_BACKUP` 不是預設值時，排程會帶 `--key`、`--src`。
 - 修改前的 crontab 與被取代的舊腳本存在 `/share/nas-backup/root-cron-backup/`(700 root)。
 - `status`(唯讀，有問題結束碼 1,印 `NG`):
-  - `/share/nas-backup` 本身和它的上層只有 root 可寫
+  - `/share/nas-backup` 本身、它的上層(設定的路徑和實際路徑兩條都看，路徑上的符號連結要是 root 的)、spool 與 crontab 的上層都只有 root 可寫(sticky 的資料夾例如 `/share` 算可以)
   - crontab 是 `644` root,spool 是 `600` root,兩者內容相同
   - 每支腳本的排程剛好一行，而且和設定檔算出來的一樣
   - 腳本和 repo 相同，只有 root 可寫(看擁有者、權限和 ACL)
@@ -93,6 +94,8 @@ bash nas-root-cron.sh status
   - USB 最新的每日備份不超過 `USB_MAX_AGE_DAYS` 天、`600` root、sha256 相符(`.sha256` 只能有一行，而且檔名就是這份備份)
   - 設定檔不存在時直接失敗;設定檔沒填任何項目時也算失敗
 - QNAP 安裝或移除套件時會改寫 crontab,之後跑一次 `status`。權限被改掉時跑 `fix-perms`,排程不見時重跑 `deploy all`。
+- `fix-perms` 遇到 `scripts/` 裡的符號連結、子資料夾，或 `root-cron-backup` 是符號連結時不會處理，結束碼 1,要確認後手動處理。
+- 上層是系統資料夾(例如 `/tmp`)而 `status` 報 NG 時，這支腳本不會改它，要另外評估。
 - 改 repo 裡的腳本後，重新複製 repo 到 NAS 再 `deploy`,`status` 才會通過。
 
 ## 還原
@@ -109,8 +112,8 @@ bash nas-root-cron.sh usb-restore-clean --to /share/homes/<管理帳號>/restore
 ```
 
 - `usb-verify`:用 root 容器檢查 sha256,讀出密文交給 NAS 本機的 `openssl` 解密(金鑰 `USB_KEY` 要是管理帳號讀得到的),列出筆數。不寫任何檔案。沒給日期用最新一份。
-- `usb-restore`:先檢查 sha256,解密後在 root 容器裡解開到 `--to/data`(`--to` 新建、`700`,最小 ACL)。用 `--numeric-owner` 保留原本的數字擁有者。`--to` 不能已經存在、不能是符號連結，也不能是 `/share/nas-backup`、它底下或它的上層(否則當晚會被打包進備份)。
-- 還原出來的東西含私鑰等機密，看完要用 `usb-restore-clean` 刪掉(檔案屬於 root,管理帳號自己刪不掉)。`usb-restore-clean` 只刪 `usb-restore` 建的資料夾(裡面有標記檔 `.nas-root-cron-restore`),其他資料夾一律拒絕。
+- `usb-restore`:先檢查 sha256,解密後在 root 容器裡解開到 `--to/data`(`--to` 新建、`700`,最小 ACL)。用 `--numeric-owner` 保留原本的數字擁有者。`--to` 不能已經存在、不能是符號連結、不能結尾 `/`,要放在使用者資料夾底下(不能直接在 `/`、`/share`、`/share/homes` 這類系統資料夾的第一層),也不能是 `/share/nas-backup`、它底下或它的上層(否則當晚會被打包進備份)。還原資料夾會改成 root 擁有。
+- 還原出來的東西含私鑰等機密，看完要用 `usb-restore-clean` 刪掉(檔案屬於 root,管理帳號自己刪不掉)。`usb-restore-clean` 只刪 `usb-restore` 建的資料夾(裡面有標記檔 `.nas-root-cron-restore`),標記檔與資料夾都要是 root 的，其他資料夾一律拒絕。
 - 要放回原位時，用一次性容器把需要的檔案複製回去，不要整包覆蓋。tar 沒有保存 ACL,放回後重跑 `deploy all` 或 `fix-perms`,其他資料夾的權限照原本的說明重設。
 
 ### NAS 壞掉

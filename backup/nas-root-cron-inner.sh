@@ -23,7 +23,12 @@ def fix(p):
         return
     m = st.st_mode & 0o777
     ents = ((1, (m >> 6) & 7), (4, (m >> 3) & 7), (0x20, m & 7))
-    os.setxattr(p, "system.posix_acl_access", struct.pack("<I", 2) + b"".join(struct.pack("<HHI", t, v, 0xffffffff) for t, v in ents), follow_symlinks=False)
+    try:
+        os.setxattr(p, "system.posix_acl_access", struct.pack("<I", 2) + b"".join(struct.pack("<HHI", t, v, 0xffffffff) for t, v in ents), follow_symlinks=False)
+    except OSError as e:
+        if e.errno != 95:
+            raise
+        return
     if stat.S_ISDIR(st.st_mode):
         try:
             os.removexattr(p, "system.posix_acl_default", follow_symlinks=False)
@@ -89,7 +94,8 @@ fix_perms() {
     chmod 755 "$NB"
     chmod 644 "$CFG"
     acl_min "$NB" "$CFG"
-    if [ -f "$SPOOLD/admin" ] && [ ! -L "$SPOOLD/admin" ]; then
+    [ -L "$SPOOLD/admin" ] && { echo "$SPOOLD/admin 是符號連結,不處理" >&2; exit 1; }
+    if [ -f "$SPOOLD/admin" ]; then
         chown 0:0 "$SPOOLD/admin"
         chmod 600 "$SPOOLD/admin"
         acl_min "$SPOOLD/admin"
@@ -99,9 +105,11 @@ fix_perms() {
     chown 0:0 "$SD"
     chmod 755 "$SD"
     acl_min "$SD"
+    skipped=0
     for f in "$SD"/* "$SD"/.[!.]* "$SD"/..?*; do
-        if [ -L "$f" ]; then echo "略過符號連結 $f(status 會一直報錯,確認後手動刪掉)" >&2; continue; fi
-        [ -f "$f" ] || continue
+        if [ -L "$f" ]; then echo "略過符號連結 $f(確認後手動刪掉)" >&2; skipped=1; continue; fi
+        [ -e "$f" ] || continue
+        if [ ! -f "$f" ]; then echo "略過不是一般檔案的 $f(確認後手動處理)" >&2; skipped=1; continue; fi
         chown 0:0 "$f"
         case "$f" in
             *.sh) chmod 755 "$f" ;;
@@ -109,11 +117,16 @@ fix_perms() {
         esac
         acl_min "$f"
     done
-    if [ -d "$BK" ] && [ ! -L "$BK" ]; then
+    if [ -L "$BK" ]; then
+        echo "$BK 是符號連結,不處理" >&2
+        skipped=1
+    elif [ -d "$BK" ]; then
         chown -R 0:0 "$BK"
         chmod 700 "$BK"
+        find "$BK" -type f -exec chmod 600 {} +
         acl_min -R "$BK"
     fi
+    [ "$skipped" = 0 ] || { echo "有項目沒有處理,見上面" >&2; return 1; }
 }
 
 install_script() {
@@ -146,6 +159,9 @@ matchawk='{ s = $0; sub(/^[ \t]+/, "", s); hit = (substr(s, 1, 1) != "#") && (in
 set_cron() {
     name=$1
     line=$2
+    for x in "$SPOOLD/admin" "$SPOOLD/cron.update"; do
+        [ -L "$x" ] && { echo "$x 是符號連結,不處理" >&2; exit 1; }
+    done
     tmp=$(mktemp)
     awk -v a="$MARK$name" -v b="$RMARK$name" -v l="$line" "$matchawk"' hit { if (!d) { print l; d = 1 } next } { print } END { if (!d) print l }' "$CFG" > "$tmp"
     if cmp -s "$tmp" "$CFG" && [ -f "$SPOOLD/admin" ] && cmp -s "$CFG" "$SPOOLD/admin"; then
@@ -240,14 +256,20 @@ status() {
 }
 
 untar() {
-    [ -d "$RESTORE" ] || exit 1
+    [ -d "$RESTORE" ] && [ ! -L "$RESTORE" ] || exit 1
+    chown 0:0 "$RESTORE"
+    chmod 700 "$RESTORE"
+    acl_min "$RESTORE"
     : > "$RESTORE/$FLAG"
     chmod 600 "$RESTORE/$FLAG"
-    chmod 700 "$RESTORE"
+    acl_min "$RESTORE/$FLAG"
     mkdir -m 700 "$RESTORE/data"
-    tar xzf - --numeric-owner -C "$RESTORE/data"
+    acl_min "$RESTORE/data"
+    rc=0
+    tar xzf - --numeric-owner -C "$RESTORE/data" || rc=1
     chmod 700 "$RESTORE/data"
     acl_min -R "$RESTORE"
+    [ "$rc" = 0 ] || { echo "解壓失敗" >&2; exit 1; }
     echo "還原完成:$(find "$RESTORE/data" | wc -l) 個項目"
 }
 
@@ -256,7 +278,10 @@ rm_restore() {
     case "$n" in ''|.|..|*/*) echo "不允許的名稱:$n" >&2; exit 3 ;; esac
     t="$PD/$n"
     if [ -L "$t" ] || [ ! -d "$t" ]; then echo "$n 不是資料夾" >&2; exit 3; fi
-    if [ ! -f "$t/$FLAG" ] || [ -L "$t/$FLAG" ]; then echo "$n 不是 usb-restore 建的(沒有 $FLAG)" >&2; exit 3; fi
+    if [ ! -f "$t/$FLAG" ] || [ -L "$t/$FLAG" ] || [ "$(stat -c %u:%g "$t/$FLAG")" != 0:0 ] || [ "$(stat -c %u "$t")" != 0 ]; then
+        echo "$n 不是 usb-restore 建的(沒有 root 的 $FLAG)" >&2
+        exit 3
+    fi
     rm -rf "$t"
 }
 
@@ -269,6 +294,7 @@ case "$op" in
     usb-latest) ls "$USBD/daily" 2>/dev/null | grep '^nas-backup-[0-9]\{8\}\.tar\.gz\.enc$' | sort | tail -1 ;;
     usb-sha) if sha_ok "$USBD/$1" "$2"; then echo "sha256 OK"; else echo "sha256 不符或檢查檔不對:$1/$2" >&2; exit 1; fi ;;
     usb-cat) cat "$USBD/$1/$2" ;;
+    usb-find) if [ -f "$USBD/daily/$1" ]; then echo daily; elif [ -f "$USBD/weekly/$1" ]; then echo weekly; else exit 1; fi ;;
     untar) untar ;;
     rm-restore) rm_restore "$1" ;;
     *) echo "不認得的內部指令:$op" >&2; exit 2 ;;
