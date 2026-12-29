@@ -18,7 +18,7 @@ setup() {
     mkdir -p /etc/freeradius/sites-enabled /etc/freeradius/mods-enabled /etc/freeradius/policy.d
     cp -r /repo/radius/conf/. /opt/wifi/
     mkdir /opt/wifi/certs /opt/wifi/secrets
-    for f in ca.pem server.pem server.key; do echo test > "/opt/wifi/certs/$f"; done
+    for f in ca.pem server.pem server.key ldap-ca.pem; do echo test > "/opt/wifi/certs/$f"; done
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
     echo 'auth = no' > /etc/freeradius/radiusd.conf
