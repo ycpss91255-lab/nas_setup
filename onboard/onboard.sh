@@ -25,7 +25,7 @@ usage() {
   --until STEP         做到這一步為止
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --nas-pw-file FILE   NAS 管理員(NAS_NFS_ADMIN)的密碼檔(600);沒給就當場輸入
-  --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號
+  --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 改在 uid 前面做)
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/
@@ -84,7 +84,7 @@ parse() {
 
 load_config() {
     [ -r "$CONFIG" ] || die "讀不到設定檔:${CONFIG:-<沒給 --config>}"
-    local line n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z]+)=([A-Za-z0-9._@:/,~ +%-]*)$'
+    local line n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z][A-Z_]*)=([A-Za-z0-9._@:/,~ +%-]*)$'
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n+1))
         [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -98,6 +98,8 @@ load_config() {
     [ -n "${C[CLASS_${CLASS}_SUDO]:-}" ] || die "設定檔缺少 CLASS_${CLASS}_SUDO(不給 sudo 就寫 none)"
     [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "--name 不合規則:${NAME:-<空白>}"
     [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
+    [[ ",${MERGE,,}," != *",$(cfg ADMIN_USER | tr "[:upper:]" "[:lower:]"),"* ]] || die "--merge-to-ldap 不能包含管理帳號 $(cfg ADMIN_USER)"
+    [ -z "$MERGE" ] || merge_order
     case "$(cls DOCKER install)" in install|remove|skip) ;; *) die "CLASS_${CLASS}_DOCKER 只能是 install、remove、skip" ;; esac
     check_wifi_group
     check_ldap_ca
@@ -201,6 +203,7 @@ step_cmd() {
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
+                   [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
     esac
@@ -325,6 +328,14 @@ here_main() {
         [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
     done
     log "完成:$(hostname)"
+}
+
+merge_order() {
+    local i out=()
+    for i in "${STEPS[@]}"; do
+        case "$i" in uid) ;; ldap) out+=(ldap uid) ;; *) out+=("$i") ;; esac
+    done
+    STEPS=("${out[@]}")
 }
 
 step_index() { local i; for i in "${!STEPS[@]}"; do [ "${STEPS[$i]}" = "$1" ] && { echo "$i"; return; }; done; echo -1; }

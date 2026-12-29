@@ -15,13 +15,12 @@
 - [單獨執行某一步](#單獨執行某一步)
 - [驗證](#驗證)
   - [多台主機一致性稽核](#多台主機一致性稽核)
-- [依 CSV 對齊登入與 sudo 權限](#依-csv-對齊登入與-sudo-權限)
 - [還沒有腳本的步驟](#還沒有腳本的步驟)
 - [測試](#測試)
 
 ## 步驟與腳本
 
-`onboard.sh` 依照下表的順序執行。每一步失敗就停下，修好後用 `--from <步驟>` 接著做。
+`onboard.sh` 依照下表的順序執行(有 `--merge-to-ldap` 時 `ldap` 在 `uid` 前面)。每一步失敗就停下，修好後用 `--from <步驟>` 接著做。
 
 | 步驟 | 做什麼 | 腳本 |
 |---|---|---|
@@ -39,6 +38,8 @@
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
 
 `timesync` 排在 `syslog` 前面，送到 NAS 的紀錄時間才會正確。
+
+有 `--merge-to-ldap` 時 `ldap` 改在 `uid` 前面做(見[常用參數](#一鍵上線))。
 
 實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
 
@@ -78,7 +79,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `--skip a,b` | 跳過步驟(可以給多次，會合併) |
 | `--from <步驟>` | 從這一步開始 |
 | `--until <步驟>` | 做到這一步為止 |
-| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步) |
+| `--merge-to-ldap <帳號>` | 和 LDAP 帳號同名的本機帳號併入 LDAP(交給 `uid`、`ldap` 兩步)。併入要先能查到 LDAP 帳號，所以有這個參數時 `ldap` 改在 `uid` 前面做,`--from`、`--until` 也照這個順序(例如 `--from ldap --until uid`)。`--until ldap` 不再包含 `uid`,不會併入;`uid` 失敗後重跑也要帶同樣的 `--merge-to-ldap`。管理帳號不能放進名單。跳過 `ldap`(`--skip ldap`、`--from uid`)時，這台要已經裝好 LDAP,否則 `uid` 會停下 |
 | `--nas-pw-file <檔案>` | NAS 管理員(`NAS_NFS_ADMIN`)的密碼檔,權限 600 |
 
 ## 設定檔
@@ -118,6 +119,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
+| `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
 
 範例設定檔有四個類別:
 
@@ -190,7 +192,7 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 
 ### 管理帳號的維護
 
-管理帳號建立之後的三個維護動作，各有一支腳本。範例裡的 `old-admin`、`admin-user`、`host-a` 換成實際的值。
+管理帳號建立之後的維護動作，各有一支腳本。範例裡的 `old-admin`、`admin-user`、`host-a` 換成實際的值。
 
 改名(在目標機器上用 root 執行，不要用要改名的帳號本人 sudo,會停掉自己的連線):
 
@@ -240,6 +242,33 @@ bash onboard/admin-password.sh check --host host-a --user admin-user --key ~/.ss
 - 設定後確認 `passwd -S` 是 `P`;輸入明碼時再確認 hash 對得上(`remote` 實際用新密碼 sudo 一次)。
 - 目前的 sudo 密碼輸入錯誤時 sudo 失敗、密碼不變;機器有 `pam_faillock` 時連續錯誤會暫時鎖住帳號。
 
+多台一起輪換 sudo 密碼(在管理用電腦執行,用 ssh-agent 或 `~/.ssh/config` 的 key 登入):
+
+```bash
+bash onboard/lab-admin-passwd.sh --dry-run host-a host-b
+bash onboard/lab-admin-passwd.sh host-a host-b
+bash onboard/lab-admin-passwd.sh --user admin-user --hosts-file ./hosts.txt
+```
+
+- 在終端機(`/dev/tty`)上詢問目前的密碼一次、新密碼兩次,都不顯示;`--dry-run` 只問目前的密碼。
+- 一次一台:先開一條 ssh 連線,看到 sudo 真的在要密碼才送出目前的密碼,起一個 root shell 保留著(記下目前的 hash,確認是 `/etc/passwd`、`/etc/shadow` 裡唯一的本機帳號),在裡面用 `chpasswd` 從 stdin 設新密碼;再開新的 ssh 連線(不共用 `ControlMaster`)確認新密碼可以 sudo,通過後才試一次目前的密碼,要被明確拒絕;兩項都通過才關掉保留的連線。
+- 驗證沒過時,保留的 root shell 把原來的 hash 寫回去並確認;保留的連線中斷、或 180 秒內沒收到確認時,遠端也會自己寫回。連線中斷時腳本會另開新連線檢查新密碼還能不能用,印出判斷結果。還原後 `/etc/shadow` 的「最後修改日」會是當天。
+- 第一台失敗就停下,印出已完成、失敗、未處理的主機;修好後只對失敗與未處理的主機重跑(已完成的主機目前的密碼已經是新的)。Ctrl-C 也會先還原當下那台再印出同樣的摘要。
+- 不用 `sudo -n` 探測;sudo 不需要密碼(`NOPASSWD`、`!authenticate`)時無法確認舊密碼失效,不改並停下。確認舊密碼失效那一次會在主機留下一筆 sudo 密碼錯誤紀錄,有 `pam_faillock` 時算一次失敗;新密碼驗證沒過時不會再試舊密碼。
+- 密碼只經過 ssh 的 stdin,不會出現在命令列參數、環境變數、遠端指令字串或檔案;遠端登入 shell 要是 bash。主機若開了 sudo 的 `log_input`,root shell 收到的新密碼會被記錄,這種主機不要用這支腳本。
+- `--dry-run` 檢查每台能用 key 登入、目前的密碼能 sudo、是本機帳號、不是 `NOPASSWD`,不改任何東西。
+
+#### 管理密碼的位置
+
+輪換管理密碼時,下列每個地方都要檢查,改完逐一用新密碼登入確認、確認舊密碼失效,再更新管理用電腦上的本機密碼檔(不放 GitHub):
+
+- 各主機的本機管理帳號(sudo 密碼):`onboard/lab-admin-passwd.sh`
+- NAS 的 LDAP 伺服器管理者(Root DN)密碼:QTS「控制台 → LDAP 伺服器」,只改密碼欄位後套用(不要按初始化);改完確認 Root DN 綁定、LDAPS 憑證、各主機 sssd 仍然在線
+- 實驗室交換器的網頁管理密碼:交換器網頁的「變更密碼」,或 `network/` 的交換器密碼腳本
+- 路由器的網頁管理密碼:路由器網頁「系統管理 → 系統設定」,改之前先匯出設定檔備份
+
+服務用的唯讀綁定帳號(RADIUS、監控、sssd 使用)是另一組密碼,不在這份清單裡。
+
 ## 驗證
 
 `verify` 這一步(或單獨執行 `verify.sh here`)逐項印出 `OK`/`NG`,有 `NG` 時結束碼非零:
@@ -254,6 +283,7 @@ bash onboard/admin-password.sh check --host host-a --user admin-user --key ~/.ss
 - 安全檢查(`verify.sh audit`):
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
   - 網段內或網段外的連線也算，只要接受密碼就列出
+    - 例外:`CLASS_<類別>_PASSWORD_LOGIN_OK` 列出的帳號(owner 同意保留密碼登入)只列出、不算問題
   - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
   - Wi-Fi 群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
@@ -298,90 +328,6 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet 192.0.2.0/24   #
 - 目前的限制:
   - 不讀類別的 `CLASS_<類別>_SKIP`、`SHARED=none`、`GPU`:跳過 monitor 的類別也會列出 9100 沒有在聽;GPU exporter 的埠只列在總表，不判斷
   - systemd-timesyncd 用 `timedatectl show-timesync` 的 `ServerName`,還沒連上伺服器時是空的(列為沒有校時來源),也看不到備用來源;要細查用 `verify.sh` 或 `time-sync.sh check`
-## 依 CSV 對齊登入與 sudo 權限
-
-`access-sync.sh` 以一份主機權限表(Notion 資料庫匯出的 CSV)為準，比對每台「誰可以登入、誰可以 sudo」,有偏差時改成和表一樣。表裡寫的是角色，角色對應到哪些 LDAP 群組寫在另一個對照檔。實際的表和對照檔含主機名稱與群組名稱，放私有 repo,不放這裡。
-
-```bash
-bash onboard/access-sync.sh desired --csv hosts.csv --roles roles.conf
-bash onboard/access-sync.sh check   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw
-bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a --dry-run
-bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw-file ~/.sudo-pw --hosts host-a
-```
-
-- `desired`:不連線，印出表換算後每台的登入群組、sudo 群組、保留的本機帳號
-- `check`:逐台用 ssh 登入，以 sudo 執行唯讀的收集腳本，印出偏差。結束碼 `0` 沒有偏差、`2` 有偏差、`3` 有主機連不上或收集失敗
-  - 腳本從 stdin 送過去，不在主機留檔;sudo 紀錄只有一行短命令
-  - 有密碼檔時 stdin 第一行是密碼(`sudo -S -k`,不用快取的認證),接著一行分隔記號，再來才是腳本;sudo 沒有讀走密碼(例如 NOPASSWD)時分隔記號對不上，目標不執行任何東西
-  - ssh 用 `StrictHostKeyChecking=yes`,不接受沒見過的主機金鑰
-- `apply`:一定要用 `--hosts` 指定主機。只改兩個地方，作法和 onboard 的 ldap 步驟相同:
-  - sssd.conf 的 `simple_allow_groups`(只改這一行;沒有這一行時補在 `access_provider` 後面;檔案原本的擁有者、群組、權限不變),之後重新啟動 sssd
-  - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`,同目錄暫存檔再 `mv` 換上);表裡沒有 sudo 角色時移除這個檔
-- `apply` 的安全措施:
-  - 每次修改都備份到 `/var/lib/onboard-access/<時間>-<pid>/`,同時產生 `restore.sh`;同一台主機同時只能有一個 apply(`flock`)
-  - 修改前用 `systemd-run` 排定逾時自動還原(預設 300 秒,`--rollback-after` 調整,0 = 不排定);驗證通過才取消。管理用電腦斷線或 sudo 被改壞時，主機自己會還原
-  - `sssctl config-check`:修改前後都跑，只擋修改後新增的問題(onboard 寫的 `config_file_version` 在新版 sssd 本來就有警告);沒有產生驗證結果時不修改
-  - 修改途中任何一步失敗，目標上的腳本立刻執行 `restore.sh`,回報「已還原」「沒有被修改」「還原也失敗」或「狀態不明」
-  - 重新啟動 sssd 後確認 sssd 在執行、表裡每個群組都查得到(`getent group`)
-  - 用一條保留的連線修改，改完另開新連線確認登入帳號仍可登入與 sudo,再收集一次確認和表一致;失敗就用保留的連線還原，保留的連線也不能用時由逾時自動還原處理
-  - 每次修改與還原用 `logger`(tag `onboard-access`)記錄，經 syslog 送到 NAS
-  - 重跑時沒有偏差就不修改、不備份、不重新啟動
-  - 結束碼 `0` 完成、`2` 還有要手動處理的偏差、`3` 有主機連不上、`1` 修改失敗(看訊息是已還原或狀態不明)
-- 連線選項:`--login`、`--identity`、`--ssh-opt`(不能改 Control*、RequestTTY、BatchMode)、`--sudo-pw-file`(600 或 400 的檔案;沒給就用 `sudo -n`)
-- 管理用電腦需要 Linux、bash 4 以上、GNU coreutils、python3
-
-### 只列出、不自動修正的偏差
-
-以下由 onboard 其他步驟或人工決定，`apply` 不動，只列為「要手動處理」:
-
-- 沒有 sssd 設定、sssd 有不只一個 `[domain/...]`、`/etc/sssd/conf.d/*.conf` 有登入相關設定或另外的 `[domain/...]`
-- sssd 的 `access_provider` 不是 `simple`、有 `simple_allow_users` / `simple_deny_*`、同一個 domain 寫了不只一次 `access_provider` 或 `simple_*`(sssd 以最後一行為準，工具也照這個讀);有重複或 conf.d 覆寫時，登入群組和表不同也不自動修改
-- `90-ldap-groups` 以外的 sudoers 規則(`/etc/sudoers` 內建的 `root`、`%sudo`、`%admin` 除外;檔名有 `.` 或結尾 `~` 的檔案 sudo 不會讀，不算;`#1001`、`%#1001` 這類數字 UID/GID 規則、跨行規則都算;註解行尾的 `\` 不會接到下一行)、`/etc/sudoers.d` 以外的 include、任何 `NOPASSWD` 或 `Defaults ... !authenticate`(在 `90-ldap-groups` 裡的由 `apply` 重寫清掉);`/etc/sudoers` 沒有 `@includedir /etc/sudoers.d`
-- 本機 `sudo`/`admin`/`wheel`/`docker`/`lxd` 群組的成員(含主要群組是這些群組的帳號)不是管理帳號也沒標保留;LDAP 有和這些群組同名的群組
-- 可登入的本機帳號(uid ≥ 1000,shell 不是 nologin/false)不是管理帳號也沒標保留;`apply` 不刪帳號
-- 表裡標了保留，主機上卻沒有這個帳號或不能登入
-- sshd 對一般帳號、從管理用電腦的位址實際生效(`sshd -T -C`,每個項目各一行也會合併)的 `AllowGroups`、`AllowUsers`、`DenyGroups`、`DenyUsers`(`root` 除外)擋掉或多放了表裡的群組;讀不到 sshd 有效設定也列出
-- sshd 設定裡只套用在部分帳號或群組的 `Match` 區塊(關鍵字不分大小寫;只有 `Match User <管理帳號>` 本身除外，沒在角色對照檔宣告的都算):工具用一個不存在的探測帳號評估，看不到這些區塊的效果;`AllowGroups`/`DenyGroups` 有 `*`、`?` 萬用字元
-
-### 限制
-
-- 不檢查 PAM:account 堆疊裡 `pam_sss` 前面的 `sufficient` / `pam_permit`、`pam_access` 都可能改變誰能登入，要另外確認
-- sshd 的有效設定只代表「從管理用電腦的位址」連線時的結果，其他位址才會套用的 `Match Address` 看不到
-- `apply` 的驗證用登入帳號(本機管理帳號)另開連線，只保證管理帳號沒被鎖在外面;它不經過 sssd 與 `90-ldap-groups`。「允許的角色能登入、其他角色被拒」要另外用實際帳號測
-- 逾時自動還原只在修改真的開始前才排定;`restore.sh` 和 apply 共用同一把鎖，先比對檔案是不是這次 apply 寫的，之後又被改過、或這次刪掉的檔案又被建立，就不還原;還有沒結束的逾時自動還原時，不開始新的 apply;確認(commit)也拿同一把鎖並留下標記，確認後才觸發的逾時還原不會改回，逾時還原已經執行過就不會回報確認
-- `sssd.conf` 是符號連結時不修改(`check` 就列為手動)
-- 目標沒有 `sssctl` 時無法驗證 sssd 設定，要改登入群組的 `apply` 會失敗並還原
-- 只掃 `sshd_config` 與 `sshd_config.d/*.conf` 的 `Match`,另外 `Include` 的路徑看不到
-- `SSHD_MATCH` 宣告要和主機上的寫法一致：只有開頭的 `Match`、空白多寡與行尾空白不影響，條件關鍵字(`User`、`Group`、`Address`)大小寫不同會被列為未宣告
-- sudoers 行尾註解(規則後面的 `#`)裡的 `\` 仍會被當成接續下一行
-- apply 寫入後、還沒確認前，若有別的程式重建被刪除或改過的檔案，逾時自動還原可能覆蓋它
-
-### CSV 欄位(Notion 資料庫屬性)
-
-| 欄位 | Notion 屬性類型 | 必要 | 說明 |
-|---|---|---|---|
-| `主機` | 標題(Title) | 是 | 主機名稱(可以是 FQDN),也是 ssh 連線名稱 |
-| `允許登入` | 多選(Multi-select) | 是 | 可登入的角色，不能空白 |
-| `sudo` | 多選(Multi-select) | 是(可空白) | 可 sudo 的角色，必須也在 `允許登入` 裡 |
-| `保留本機帳號` | 文字或多選 | 否 | 要保留的本機帳號(例如廠商帳號),逗號分隔 |
-| `納管` | 核取方塊(Checkbox) | 否 | `No` 的主機略過(例如還沒上線);有這欄時每列都要是 Yes 或 No |
-| `備註` 等其他欄位 | 任意 | 否 | 不讀 |
-
-解析方式(以 Python `csv` 讀，不依賴欄位順序):
-
-- 檔頭可以有 UTF-8 BOM,換行可以是 CRLF;儲存格前後的空白(含不換行空白、全形空白)會去掉，中間連續空白當成一個
-- 多選的值是同一格內以逗號分隔(`管理者, 一般使用者`),所以角色名稱不能含逗號
-- 核取方塊接受 `Yes`/`No`(也接受 `true`/`false`、`1`/`0`)
-- 欄位名稱比對不分大小寫;引號內的逗號與換行(例如備註)照 CSV 規則處理
-- 整列空白的列略過;Notion 匯出的格式細節沒有對照官方文件確認，以上是寬鬆處理
-
-以下情況直接報錯，不連任何主機:缺少必要欄位、檔頭欄位重複、資料列欄位數和檔頭不同、引號沒有成對、主機重複、`允許登入` 空白(sssd simple 規則清單空白等於所有人都能登入)、不認得的角色、sudo 角色不在 `允許登入`、角色對應到 Wi-Fi 群組或所有帳號都有的群組。
-
-### 角色對照檔
-
-格式見 [`access-roles.conf.example`](access-roles.conf.example):每行 `角色=LDAP 群組[,LDAP 群組]`,一個角色可以對應多個群組(例如群組改名的過渡期新舊並列)。角色名稱不能有逗號，同一個角色或設定不能寫兩次。`ADMIN_USER`(必要)、`WIFI_GROUP`、`EVERYONE_GROUP`(可以逗號分隔多個)是保留名稱，分別是每台共用的本機管理帳號(不算偏差)、Wi-Fi 專用群組與所有帳號都有的群組(不能放進登入或 sudo)。
-
-刻意的 sshd `Match` 區塊(例如跳板主機讓某些群組只能轉送、不能開 shell)用 `SSHD_MATCH:<主機>=<Match 那一行>` 宣告，一台可以寫多行。`check` 把宣告過的區塊列為「已知」,不算偏差;宣告了但主機上找不到，算偏差。比對的是 `Match` 那一行本身(連續空白當成一個),區塊內容不比對。主機要在 CSV 裡。
 
 ## 還沒有腳本的步驟
 
@@ -394,9 +340,10 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 onboard/test/run.sh                               # 全部
 onboard/test/run.sh onboard/test/time-sync.bats   # 單一檔案
 UBUNTU=22.04 onboard/test/run.sh                  # 換 Ubuntu 版本
+UBUNTU=26.04 SUDO_PKG=sudo-rs onboard/test/run.sh onboard/test/lab-admin-passwd.bats   # 用 sudo-rs
 onboard/test/fleet-run.sh                         # fleet.sh 的多台測試
 ```
 
-測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。
+測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。`lab-admin-passwd.bats` 用假的 `ssh`(在容器裡切換成各主機對應的本機帳號執行遠端指令,也能模擬連不上、驗證失敗、保留的連線中斷),實際跑 `sudo`、`chpasswd`,密碼用 `script` 經 pty 輸入;確認失敗就停、驗證沒過或連線中斷會還原、NOPASSWD 與 `!authenticate`(sudo-rs 沒有這個設定，跳過)不改、遠端指令沒有 `sudo -n`,也確認明碼沒有出現在參數、環境變數、`ps`(每 50 ms 取樣)、檔案與輸出。
 
 `fleet-run.sh` 起 3 台 sshd 容器當假主機(一台故意放偏差：多一個本機帳號、`NOPASSWD`、不存在的帳號、subuid 孤兒、不存在帳號的家目錄、`authorized_keys` 不同),再起一台 client 容器跑 `fleet.sh`。假主機用 `admin-account.sh` 建管理帳號,`systemctl`、`chronyc`、`ss`、`findmnt` 用假指令。網路、容器、volume、映像檔名稱都帶唯一後綴，結束時清掉，可以同時跑多份。`run.sh` 執行到 `onboard/test/fleet/hosts.bats` 時會跳過。

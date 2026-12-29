@@ -31,7 +31,8 @@ usage() {
   --everyone-group NAME 所有帳號都在的主要群組，預設 Domain Users
   --backup-dir DIR      del 的備份位置，預設 ~/.local/share/nas_setup/ldap-backup
   --home-ssh HOST       建家目錄時 SSH 到 NAS 用的名稱，預設同 --nas
-  --bind-user NAME      查詢用的 LDAP 帳號(建家目錄時用;add/del 不能動它),預設 ldap-reader
+  --bind-user NAME      查詢用的 LDAP 帳號,預設 ldap-reader。add 這個帳號時只放主要群組、
+                        不建家目錄、不能加群組，已經存在就不動;del 不能刪它
   --bind-pw-file FILE   查詢帳號的密碼檔(600);沒給就由家目錄步驟詢問
   --no-home             add 之後不建立 NAS 家目錄
   --port PORT           LDAPS 埠，預設 636
@@ -51,7 +52,7 @@ log()  { echo "==> $*"; }
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ACTION=""; NAS=""; DOMAIN=""; GROUP=""; USERS=(); GROUPS_ARG=(); ADMIN_DN=""; PW_FILE=""; UPW_FILE=""
 EVERYONE="Domain Users"; BACKUP_DIR="${HOME}/.local/share/nas_setup/ldap-backup"
-HOME_SSH=""; BIND_USER="ldap-reader"; BIND_PW_FILE=""; NO_HOME=0
+HOME_SSH=""; BIND_USER="ldap-reader"; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
 PORT=636; TLS=allow; DRY=0; YES=0; WORK=""
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
@@ -111,9 +112,14 @@ parse() {
     valid_group "$EVERYONE" || die "--everyone-group 不合法:$EVERYONE"
     valid_user "$BIND_USER" || die "--bind-user 不合法:$BIND_USER"
     if [ "$ACTION" = add ] || [ "$ACTION" = del ]; then
-        local r; for r in root admin administrator guest nobody "$BIND_USER"; do
-            [ "${USERS[0],,}" != "${r,,}" ] || die "${USERS[0]} 是保留名稱或查詢帳號，不能用 ${ACTION}"
+        local r; for r in root admin administrator guest nobody; do
+            [ "${USERS[0],,}" != "${r,,}" ] || die "${USERS[0]} 是保留名稱，不能用 ${ACTION}"
         done
+        if [ "${USERS[0],,}" = "${BIND_USER,,}" ]; then
+            [ "$ACTION" = add ] || die "${USERS[0]} 是查詢帳號，不能用 del"
+            [ ${#GROUPS_ARG[@]} -eq 0 ] || die "${USERS[0]} 是查詢帳號，不能加群組"
+            IS_BIND=1; NO_HOME=1
+        fi
     fi
 }
 
@@ -316,6 +322,10 @@ do_add() {
     local -a want=("$EVERYONE" "${GROUPS_ARG[@]}")
     for g in "${want[@]}"; do lookup_group "$g"; done
     lookup_user "$u"
+    if [ -n "$U_DN" ] && [ "$IS_BIND" = 1 ]; then
+        log "${U_UID} 已經存在，查詢帳號不動(要改密碼用 passwd)"
+        return 0
+    fi
     if [ -n "$U_DN" ]; then
         log "${U_UID} 已經存在，不重建，只確認群組(密碼不變;要改用 passwd)"
         missing_groups "$U_UID" "${want[@]}"

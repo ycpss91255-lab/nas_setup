@@ -9,7 +9,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /home/alice "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(access-sync admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname ldap-ca nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname lab-admin-passwd ldap-ca nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -93,7 +93,6 @@ guard() {
     done
 }
 
-@test "teardown 防護:access-sync.bats 在非容器環境不動真實檔案" { guard access-sync; }
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
 @test "teardown 防護:admin-key.bats 在非容器環境不動真實檔案" { guard admin-key; }
 @test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
@@ -109,3 +108,4 @@ guard() {
 @test "teardown 防護:fleet.bats 在非容器環境不動真實檔案" { guard fleet; }
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
 @test "teardown 防護:ldap-ca.bats 在非容器環境不動真實檔案" { guard ldap-ca; }
+@test "teardown 防護:lab-admin-passwd.bats 在非容器環境不動真實檔案" { guard lab-admin-passwd; }
