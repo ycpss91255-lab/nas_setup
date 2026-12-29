@@ -98,7 +98,13 @@ survey_here() {
     fi
     if [ -z "$uid" ]; then
         # no home: fall back to the sssd cache (may still know the uid)
-        uid="$(getent passwd "$u" | cut -d: -f3 || true)"
+        local ent grc=0
+        ent="$(getent passwd "$u")" || grc=$?
+        case "$grc" in
+            0) uid="$(cut -d: -f3 <<< "$ent")" ;;
+            2) ;;
+            *) echo "查詢 ${u} 的帳號資料失敗(getent 結束碼 ${grc}),不處理"; return 1 ;;
+        esac
     fi
     [ -n "$uid" ] || { echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2; }
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
