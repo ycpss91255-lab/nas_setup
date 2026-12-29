@@ -2,6 +2,7 @@
 
 setup() {
     S="$(mktemp -d)"; export S
+    cp /usr/sbin/rsyslogd "$S/rsyslogd"
     export PATH="$S:$PATH"
     mkdir -p /run/systemd/system
     cat > "$S/systemctl" <<'F'
