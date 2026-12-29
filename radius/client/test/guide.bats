@@ -355,7 +355,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 check_settings() {
-    local doc="$1" cmd quick
+    local doc="$1" cmd quick manual gui
     case "$2" in
         Windows)
             grep -Fxq '| 網路名稱 | `YOUR_SSID` |' "$doc" &&
@@ -374,16 +374,21 @@ check_settings() {
             grep -q '^| 隱私權 .* | 使用裝置 MAC |$' "$doc"
             ;;
         Linux)
-            cmd="$(sed -n '/^## 用指令設定$/,/^## 連不上$/p' "$doc" | grep '^nmcli connection add ')"
+            gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$doc")"
+            manual="$(sed -n '/^## 用指令設定$/,/^## 連不上$/p' "$doc")"
+            cmd="$(grep '^nmcli connection add ' <<< "$manual")"
             quick="$(sed -n '/^## 一鍵設定$/,/^## 圖形介面設定$/p' "$doc" | grep '^nmcli connection modify ')"
+            grep -q '^1\. .*`YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。$' <<< "$gui" &&
+            grep -Fxq 'sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem' <<< "$manual" &&
             grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
             grep -Fxq '| Authentication | 穿隧式 TLS |' "$doc" &&
             grep -Fxq '| Anonymous identity | `anonymous` |' "$doc" &&
             grep -Fxq '| 網域 | `radius.wifi.lan` |' "$doc" &&
-            grep -Fxq '| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |' "$doc" &&
+            grep -Fxq '| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |' <<< "$gui" &&
             grep -Fxq '| 不需要 CA 憑證 | 不要勾 |' "$doc" &&
             grep -Fxq '| Inner authentication | PAP（預設是 MSCHAPv2，要改） |' "$doc" &&
             grep -Fxq '| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |' "$doc" &&
+            [[ " $cmd " == *" wifi-sec.key-mgmt wpa-eap "* ]] &&
             [[ " $cmd " == *" 802-1x.eap ttls "* ]] &&
             [[ " $cmd " == *" 802-1x.phase2-auth pap "* ]] &&
             [[ " $cmd " == *" 802-1x.anonymous-identity anonymous "* ]] &&
