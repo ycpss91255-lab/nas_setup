@@ -37,14 +37,14 @@ inst() { bash /repo/ldap/install-home-perms.sh install --admin-group lab-admins-
 mode() { stat -c '%a %U %G' "$1"; }
 login() { su - "$1" -c true </dev/null; }
 
-@test "install-home-perms:第一次登入建的家目錄是 0770、群組是管理員群組" {
+@test "install-home-perms:第一次登入建的家目錄是 0750、群組是管理員群組" {
     run inst
     [ "$status" -eq 0 ]
     grep -q 'pam_mkhomedir.so umask=0077' /etc/pam.d/common-session
     grep -q 'nas-home-perms' /etc/pam.d/common-session
     [ ! -e /home/ldapu ]
     login ldapu
-    [ "$(mode /home/ldapu)" = "770 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
 
 @test "install-home-perms:同主要群組的一般使用者進不去，管理員群組列得出內容" {
@@ -57,7 +57,7 @@ login() { su - "$1" -c true </dev/null; }
     [ "$status" -eq 0 ]
     [ "$output" = f ]
     run su ldapa -c 'touch /home/ldapu/by-admin' </dev/null
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     run su ldapo -c 'touch /home/ldapu/by-other' </dev/null
     [ "$status" -ne 0 ]
 }
@@ -87,7 +87,7 @@ login() { su - "$1" -c true </dev/null; }
     run bash /repo/ldap/install-home-perms.sh apply
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(mode /home/ldapu)" = "770 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
     [ "$(mode /home/ldapo)" = "700 ldapo lab-other" ]
     [ -L /home/ldapa ]
     [ "$(stat -c '%a %G' /tmp)" = "1777 root" ]
@@ -127,14 +127,14 @@ login() { su - "$1" -c true </dev/null; }
     [ "$status" -eq 0 ]
     ! grep -q nas-home-perms /etc/pam.d/common-session
     [ ! -e /usr/local/sbin/nas-home-perms ] && [ ! -e /etc/nas-home-perms.conf ] && [ ! -e /usr/share/pam-configs/nas-home-perms ]
-    [ "$(mode /home/ldapu)" = "770 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
 
 @test "install-home-perms:install 也會改現有的家目錄" {
     install -d -m 0755 -o 6001 -g 5000 /home/ldapu
     run inst
     [ "$status" -eq 0 ]
-    [ "$(mode /home/ldapu)" = "770 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
 
 @test "install-home-perms:家目錄上額外的 ACL 拿掉，其他人進不去" {
@@ -170,14 +170,14 @@ login() { su - "$1" -c true </dev/null; }
     useradd -M -d /nonexistent axb
     install -d -m 0750 -o 6005 -g 5000 /home/a.b
     inst
-    [ "$(stat -c '%a %G' /home/a.b)" = "770 lab-admins-x" ]
+    [ "$(stat -c '%a %G' /home/a.b)" = "750 lab-admins-x" ]
     rm -rf /home/a.b
 }
 
 @test "install-home-perms:原本有 setgid 的家目錄，改完不留 setgid" {
     install -d -m 2755 -o 6001 -g 5000 /home/ldapu
     inst
-    [ "$(mode /home/ldapu)" = "770 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
 
 @test "install-home-perms:群組名稱不能用 - 開頭" {
@@ -195,7 +195,7 @@ login() { su - "$1" -c true </dev/null; }
     run su ldapo -c 'ls /home/ldapu' </dev/null
     [ "$status" -ne 0 ]
     [ "$(getfacl -cp /home/ldapu | grep -c .)" -eq 3 ]
-    [ "$(mode /home/ldapu)" = "770 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
 
 @test "install-home-perms:群組名稱不能是純數字" {
@@ -209,4 +209,17 @@ login() { su - "$1" -c true </dev/null; }
     install -d -m 0750 -o 6002 -g 5000 /home/ldapo
     PAM_TYPE=open_session PAM_USER=6002 /usr/local/sbin/nas-home-perms
     [ "$(mode /home/ldapo)" = "750 ldapo lab-everyone" ]
+}
+
+@test "install-home-perms:改完之後 SSH 公鑰登入照常(StrictModes)" {
+    inst
+    login ldapu
+    ssh-keygen -q -t ed25519 -N '' -f "$T/k"
+    install -d -m 700 -o 6001 -g 5000 /home/ldapu/.ssh
+    install -m 600 -o 6001 -g 5000 "$T/k.pub" /home/ldapu/.ssh/authorized_keys
+    mkdir -p /run/sshd; ssh-keygen -A >/dev/null
+    /usr/sbin/sshd -p 2299 -o PasswordAuthentication=no -o PidFile="$T/sshd.pid"
+    run ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$T/k" -p 2299 ldapu@127.0.0.1 true
+    kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
+    [ "$status" -eq 0 ]
 }
