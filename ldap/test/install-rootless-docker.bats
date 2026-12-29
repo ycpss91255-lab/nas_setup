@@ -444,12 +444,12 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     [ -z "$(runuser -u rlu5 -- env DOCKER_CONTEXT=x sh -c ". $PROFILE; echo \$DOCKER_HOST")" ]
 }
 
-@test "rootless:here 之後 /etc/pam.d 沒有任何一行會以 root 執行這支腳本(#242 Claude High-1)" {
+@test "rootless:here 之後 /etc/pam.d 沒有任何一行會以 root 執行這支腳本(#242 C-H1)" {
     s here
     ! grep -rq 'lab-rootless-docker\|install-rootless-docker' /etc/pam.d || false
 }
 
-@test "rootless:check 在 sssd 開了 id mapping 或 max_id 碰到 subuid 範圍時失敗(#242 Claude Medium-1)" {
+@test "rootless:check 在 sssd 開了 id mapping 或 max_id 碰到 subuid 範圍時失敗(#242 C-M1)" {
     gpasswd -d rladm docker >/dev/null
     s here
     mkdir -p /etc/sssd
@@ -469,7 +469,7 @@ wait_call() { local i; for i in $(seq 1 50); do calls | grep -q "$1" && return 0
     [[ "$output" == *"max_id"* ]]
 }
 
-@test "rootless:check --user 對超過上限的 uid 明確列 NG 並寫出上限(#242 Claude Medium-1)" {
+@test "rootless:check --user 對超過上限的 uid 明確列 NG 並寫出上限(#242 C-M1)" {
     s here
     run s check --user rlover
     [ "$status" -ne 0 ]
