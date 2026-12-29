@@ -181,7 +181,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
    - 要 sudo 的:`lab-admins`
 2. **你的電腦**:在 NAS 上建好家目錄(多個帳號用 `a,b,c`;不用該帳號的密碼,只問查詢帳號的密碼):
    ```sh
-   bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>
+   bash init-nas-home.sh --config <站點設定檔> --user <帳號>
    ```
    NAS 建帳號時不會建家目錄,要等他第一次登入 NAS 才建;沒跑這步的話,在那之前節點上不會有 `~/nas-home`。
 3. **告訴使用者**:

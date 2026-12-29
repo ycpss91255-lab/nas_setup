@@ -7,11 +7,12 @@ CFG_IMAGE="python:3.13-alpine"
 
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 MKHOME="$SELF_DIR/nas-mkhome.py"
-NAS=""; USERS=(); BIND_USER=""; PW_FILE=""; IMAGE=""
+NAS=""; USERS=(); BIND_USER=""; PW_FILE=""; IMAGE=""; CONFIG=""; GIVEN=()
 
 usage() {
     cat <<'EOF'
-用法:bash init-nas-home.sh --nas <NAS> --user <帳號>[,<帳號>...] [選項]
+用法:bash init-nas-home.sh [--config <站點設定檔>] [--nas <NAS>] --user <帳號>[,<帳號>...] [選項]
+      bash init-nas-home.sh --nas <NAS> --entry <帳號>:<uid>:<gid> [--entry ...]
 
 替 LDAP 帳號在 NAS 上建立家目錄(homes/<帳號>),不用該帳號的密碼,也不用等他登入 NAS。
 在你自己的電腦上執行,透過 SSH 登入 NAS(要能執行 docker 的 NAS 管理員帳號):
@@ -22,9 +23,12 @@ usage() {
 已經有家目錄的帳號不動,可以重複執行。
 
 選項
-  --nas HOST            NAS 的 ssh 名稱或位址
+  --config FILE         站點設定檔(格式同 onboard/onboard.conf.example),讀 NAS 與 SCAN_USER;
+                        沒給時有 onboard/onboard.conf 就讀它
+  --nas HOST            NAS 的 ssh 名稱或位址(優先於設定檔的 NAS)
   --user NAME           LDAP 帳號,可重複或用逗號 a,b,c
-  --bind-user NAME      查詢用的 LDAP 帳號(預設 ldap-reader)
+  --entry NAME:UID:GID  直接給 uid/gid,不查 LDAP、不問密碼(給其他腳本呼叫),可重複
+  --bind-user NAME      查詢用的 LDAP 帳號(優先於設定檔的 SCAN_USER,都沒有就是 ldap-reader)
   --bind-pw-file FILE   查詢帳號密碼檔(600);沒給就執行時輸入
   --image IMAGE         容器映像(預設 python:3.13-alpine,NAS 上要已經有)
   -h, --help            顯示這份說明
@@ -37,7 +41,9 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --config)       CONFIG="${2:?}"; shift 2 ;;
         --nas)          NAS="${2:?}"; shift 2 ;;
+        --entry)        GIVEN+=("${2:?}"); shift 2 ;;
         --user)         IFS=',' read -ra _u <<< "${2:?}"; USERS+=("${_u[@]}"); shift 2 ;;
         --bind-user)    BIND_USER="${2:?}"; shift 2 ;;
         --bind-pw-file) PW_FILE="${2:?}"; shift 2 ;;
@@ -47,7 +53,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r'; }
+
 [ -f "$MKHOME" ] || die "找不到 $MKHOME"
+if [ -z "$CONFIG" ] && [ -f "$SELF_DIR/../onboard/onboard.conf" ]; then
+    CONFIG="$SELF_DIR/../onboard/onboard.conf"
+fi
+if [ -n "$CONFIG" ]; then
+    [ -r "$CONFIG" ] || die "讀不到設定檔 $CONFIG"
+    [ -n "$NAS" ] || NAS="$(conf_get NAS)"
+    [ -n "$BIND_USER" ] || BIND_USER="$(conf_get SCAN_USER)"
+fi
 [ -n "$NAS" ] || NAS="$CFG_NAS"
 [ -n "$NAS" ] || die "要給 --nas"
 [[ "$NAS" =~ ^[A-Za-z0-9._@-]+$ ]] || die "NAS 位址不正確:$NAS"
@@ -55,7 +71,13 @@ done
 valid_name "$BIND_USER" || die "查詢帳號名稱不正確:$BIND_USER"
 [ -n "$IMAGE" ] || IMAGE="$CFG_IMAGE"
 [[ "$IMAGE" =~ ^[A-Za-z0-9._/:@-]+$ ]] || die "映像名稱不正確:$IMAGE"
-[ ${#USERS[@]} -gt 0 ] || die "要給 --user"
+entries=(); names=()
+for e in "${GIVEN[@]}"; do
+    IFS=: read -r _n _u _g _x <<< "$e"
+    valid_name "$_n" && [[ "$_u" =~ ^[0-9]+$ ]] && [[ "$_g" =~ ^[0-9]+$ ]] && [ "$_u" != 0 ] && [ -z "$_x" ] \
+        || die "--entry 格式不正確:$e(要 帳號:uid:gid)"
+    entries+=(--entry "$_n:$_u:$_g"); names+=("$_n")
+done
 clean=()
 for u in "${USERS[@]}"; do
     u="$(echo "$u" | xargs)"
@@ -63,19 +85,21 @@ for u in "${USERS[@]}"; do
     valid_name "$u" || die "帳號名稱不正確:$u"
     clean+=("$u")
 done
-[ ${#clean[@]} -gt 0 ] || die "沒有帳號"
+[ ${#clean[@]} -gt 0 ] || [ ${#entries[@]} -gt 0 ] || die "要給 --user 或 --entry"
 USERS=("${clean[@]}")
 
-if [ -n "$PW_FILE" ]; then
-    [ -r "$PW_FILE" ] || die "讀不到 $PW_FILE"
-    pw="$(head -n1 "$PW_FILE" | tr -d '\r\n')"
-else
-    [ -t 0 ] || die "需要互動式終端機,或用 --bind-pw-file"
-    read -rsp "${BIND_USER} 的密碼:" pw; echo
-fi
-[ -n "$pw" ] || die "查詢帳號密碼是空的"
+bad=()
+if [ ${#USERS[@]} -gt 0 ]; then
+    if [ -n "$PW_FILE" ]; then
+        [ -r "$PW_FILE" ] || die "讀不到 $PW_FILE"
+        pw="$(head -n1 "$PW_FILE" | tr -d '\r\n')"
+    else
+        [ -t 0 ] || die "需要互動式終端機,或用 --bind-pw-file"
+        read -rsp "${BIND_USER} 的密碼:" pw; echo
+    fi
+    [ -n "$pw" ] || die "查詢帳號密碼是空的"
 
-LOOKUP='set -eu
+    LOOKUP='set -eu
 umask 077
 f=$(mktemp)
 trap "rm -f \"$f\"" EXIT
@@ -90,23 +114,23 @@ for u in "$@"; do
     echo "$u ${uid:--} ${gid:--}"
 done'
 
-log "在 ${NAS} 查詢 ${#USERS[@]} 個帳號的 uid"
-if ! found="$(printf '%s\n' "$pw" | ssh "$NAS" "sh -c '$LOOKUP' lookup $BIND_USER ${USERS[*]}")"; then
-    pw=""
-    die "LDAP 查詢失敗(查詢帳號密碼錯誤、LDAP 伺服器沒有啟動,或 ssh 連不上)"
-fi
-pw=""
-
-entries=(); bad=()
-for u in "${USERS[@]}"; do
-    read -r _n uid gid < <(awk -v u="$u" '$1==u {print; exit}' <<< "$found") || true
-    if [[ "${uid:-}" =~ ^[0-9]+$ ]] && [[ "${gid:-}" =~ ^[0-9]+$ ]] && [ "$uid" != 0 ]; then
-        entries+=(--entry "$u:$uid:$gid")
-    else
-        bad+=("$u:LDAP 找不到這個帳號")
+    log "在 ${NAS} 查詢 ${#USERS[@]} 個帳號的 uid"
+    if ! found="$(printf '%s\n' "$pw" | ssh "$NAS" "sh -c '$LOOKUP' lookup $BIND_USER ${USERS[*]}")"; then
+        pw=""
+        die "LDAP 查詢失敗(查詢帳號密碼錯誤、LDAP 伺服器沒有啟動,或 ssh 連不上)"
     fi
-    uid=""; gid=""
-done
+    pw=""
+
+    for u in "${USERS[@]}"; do
+        read -r _n uid gid < <(awk -v u="$u" '$1==u {print; exit}' <<< "$found") || true
+        if [[ "${uid:-}" =~ ^[0-9]+$ ]] && [[ "${gid:-}" =~ ^[0-9]+$ ]] && [ "$uid" != 0 ]; then
+            entries+=(--entry "$u:$uid:$gid"); names+=("$u")
+        else
+            bad+=("$u:LDAP 找不到這個帳號")
+        fi
+        uid=""; gid=""
+    done
+fi
 
 out=""; rc=0
 if [ ${#entries[@]} -gt 0 ]; then
@@ -124,7 +148,7 @@ exec "$D" run -i --rm --network none -v "$H:/h" "$img" python3 - --homes /h "$@"
 fi
 
 echo; log "結果"
-for u in "${USERS[@]}"; do
+for u in "${names[@]}"; do
     if grep -qx "created $u" <<< "$out"; then echo "  建立    $u"
     elif grep -qx "exists $u" <<< "$out"; then echo "  已存在  $u"
     fi
