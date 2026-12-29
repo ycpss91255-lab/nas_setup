@@ -355,7 +355,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 check_settings() {
-    local doc="$1" cmd quick manual gui
+    local doc="$1" cmd quick manual gui ca_path
     case "$2" in
         Windows)
             grep -Fxq '| 網路名稱 | `YOUR_SSID` |' "$doc" &&
@@ -377,14 +377,18 @@ check_settings() {
             gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$doc")"
             manual="$(sed -n '/^## 用指令設定$/,/^## 連不上$/p' "$doc")"
             cmd="$(grep '^nmcli connection add ' <<< "$manual")"
-            quick="$(sed -n '/^## 一鍵設定$/,/^## 圖形介面設定$/p' "$doc" | grep '^nmcli connection modify ')"
+            quick="$(sed -n '/^## 一鍵設定$/,/^## 圖形介面設定$/p' "$doc")"
+            ca_path="$(sed -nE 's|^sudo install -m 644 wifi-ca\.pem (/[^[:space:]]+)$|\1|p' <<< "$manual")"
+            [[ "$quick" != *"nmcli connection modify"* && "$quick" != *"connection up"* ]] &&
+            [[ "$quick" == *$'```sh\nbash wifi-setup-linux.sh --lang zh\n```'* ]] &&
+            grep -Fq '重跑' <<< "$quick" &&
             grep -q '^1\. .*`YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。$' <<< "$gui" &&
-            grep -Fxq 'sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem' <<< "$manual" &&
+            [ -n "$ca_path" ] &&
             grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
             grep -Fxq '| Authentication | 穿隧式 TLS |' "$doc" &&
             grep -Fxq '| Anonymous identity | `anonymous` |' "$doc" &&
             grep -Fxq '| 網域 | `radius.wifi.lan` |' "$doc" &&
-            grep -Fxq '| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |' <<< "$gui" &&
+            grep -Fxq '| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `'"$ca_path"'`） |' <<< "$gui" &&
             grep -Fxq '| 不需要 CA 憑證 | 不要勾 |' "$doc" &&
             grep -Fxq '| Inner authentication | PAP（預設是 MSCHAPv2，要改） |' "$doc" &&
             grep -Fxq '| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |' "$doc" &&
@@ -392,12 +396,24 @@ check_settings() {
             [[ " $cmd " == *" 802-1x.eap ttls "* ]] &&
             [[ " $cmd " == *" 802-1x.phase2-auth pap "* ]] &&
             [[ " $cmd " == *" 802-1x.anonymous-identity anonymous "* ]] &&
-            [[ " $cmd " == *" 802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem "* ]] &&
+            [[ " $cmd " == *" 802-1x.ca-cert $ca_path "* ]] &&
             [[ " $cmd " == *" 802-1x.domain-match radius.wifi.lan "* ]] &&
-            [[ " $cmd " == *" 802-11-wireless.cloned-mac-address permanent "* ]] &&
-            [[ " $quick " == *" 802-11-wireless.cloned-mac-address permanent "* ]]
+            [[ " $cmd " == *" 802-11-wireless.cloned-mac-address permanent "* ]]
             ;;
     esac
+}
+
+@test "Linux 三處系統 CA 路徑一起改才通過" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    change='s|/etc/ssl/wifi-radius-ca\.pem|/opt/wifi/test-ca.pem|g'
+    sed "$change" "$doc" > "$T/moved.md"
+    grep -Fq '/opt/wifi/test-ca.pem' "$T/moved.md"
+    check_settings "$T/moved.md" Linux
+    for line in '^sudo install ' '^nmcli connection add ' '^| CA certificate |'; do
+        sed "/$line/$change" "$doc" > "$T/bad.md"
+        run check_settings "$T/bad.md" Linux
+        [ "$status" -ne 0 ]
+    done
 }
 
 @test "Linux 缺少刪除舊連線提示、驗證設定錯誤、CA 路徑不符或使用隨機 MAC 時檢查失敗" {
@@ -406,15 +422,17 @@ check_settings() {
     for change in \
         's/`YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。//' \
         '/^nmcli connection add /s/wifi-sec\.key-mgmt wpa-eap/wifi-sec.key-mgmt none/' \
-        '/^sudo install /s|/etc/ssl/wifi-radius-ca\.pem$|/etc/ssl/wifi-wrong.pem|' \
+        '/^bash wifi-setup-linux\.sh$/a nmcli connection modify lab-wifi' \
+        '/^bash wifi-setup-linux\.sh$/a nmcli --ask connection up lab-wifi' \
+        '/^bash wifi-setup-linux\.sh --lang zh$/d' \
+        '/^## 一鍵設定$/,/^## 圖形介面設定$/s/重跑//g' \
         's/^| Authentication |.*/| Authentication | PEAP |/' \
         '/^| Anonymous identity |/s/anonymous/anonymous2/' \
         '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity wrong/' \
         '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity anonymous2/' \
         '/^nmcli connection add /s/802-1x.ca-cert [^ ]* //' \
         '/^nmcli connection add /s/domain-match radius.wifi.lan/domain-match radius.wifi.lan2/' \
-        '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/' \
-        '/^nmcli connection modify /s/cloned-mac-address permanent/cloned-mac-address random/'; do
+        '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/'; do
         sed "$change" "$doc" > "$T/bad.md"
         run check_settings "$T/bad.md" Linux
         [ "$status" -ne 0 ]
