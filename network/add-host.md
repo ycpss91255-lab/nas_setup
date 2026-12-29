@@ -64,7 +64,7 @@ bash network/add-host.sh remove node-05
 | `SSH_CONF`、`SSH_PREFIX` | 這台電腦的 ssh 站點設定檔與名稱前綴，例如 `lab` |
 | `BACKUP_DIR` | 改之前的備份位置 |
 | `SYSLOG_HOST`、`SYSLOG_PORT` | NAS syslog(TCP)。NAS 的 rsyslog 會丟掉 127.0.0.1 來的紀錄，所以由管理用電腦直接送 |
-| `WAIT_SECONDS` | 等 NAS 套用、DNS 重新載入、hosts 同步的秒數，預設 30 |
+| `WAIT_SECONDS` | 等 NAS 套用、DNS 重新載入、hosts 同步的秒數，預設 30。等 hosts 同步時每 5 秒 `touch` 一次 `HOSTS_FILE`(內容不變),重新觸發同步服務，避免它漏掉第一次變更 |
 
 ## 會改哪些地方
 
@@ -72,7 +72,7 @@ bash network/add-host.sh remove node-05
 |---|---|---|
 | NAS DHCP 保留 | `helper`:把 `add\|del 名稱 MAC IP` 一行交給 NAS 的 DHCP 小幫手，小幫手驗證後呼叫 NAS 自己的 `qs_util -A set_reserved_ips`(和網頁「保留的 IP」同一條路)。`api`:NAS 網頁的「網路與虛擬交換器 → DHCP 伺服器 → 保留的 IP」用的同一個 API(`/netmgr/api.fcgi/api/dhcpd/combo`,只帶保留這一項),由 NAS 自己改設定並重啟 dhcpd | 送出前把新的 host 區塊加進現行 dhcpd 設定的暫存副本跑 `dhcpd -t`;送出後讀回 `DHCP_CONF`,除了這一筆以外都不能變;`DHCPD_CONF` 有這台的 host 區塊、`dhcpd -t` 通過、dhcpd 還在跑 |
 | NAS DNS | `DNS_HOSTS` 依 IP 順序插入 `<IP> <名稱>.<網域>`,保留原本的權限;CoreDNS 每 10 秒自動重新載入 | 對 `DNS_SERVER` 查正解與反解 |
-| 這台電腦的 hosts | `HOSTS_FILE` 最後加一行 `<IP><Tab><前綴>.<名稱>` | `getent hosts <前綴>.<名稱>` |
+| 這台電腦的 hosts | `HOSTS_FILE` 最後加一行 `<IP><Tab><前綴>.<名稱>` | `getent hosts <前綴>.<名稱>`;ssh 另外比對 `<名稱>` 和 `<SSH_PREFIX>.<名稱>` 的帳號與金鑰，不同時分別警告(金鑰不同通常是 Match 規則沒有涵蓋新名稱) |
 | 這台電腦的 ssh | `SSH_CONF` 加三處，照現有格式:名稱清單加 `Host <SSH 前綴>.<名稱>`、加 `Host <名稱>` 與 `HostKeyAlias <hosts 前綴>.<名稱>`、共用短名稱的 `Host` 行加上名稱(已被萬用字元涵蓋就不加) | `ssh -G <名稱>`、`ssh -G <SSH 前綴>.<名稱>` |
 
 NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_util`)改。直接改設定檔會和 NAS 自己的狀態不同步，所以腳本與小幫手都不直接改檔。
@@ -85,9 +85,9 @@ NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_uti
 - **紀錄**:成功或失敗都送到 NAS syslog(tag `add-host`)。
 - 同時只能跑一個(鎖檔在 `BACKUP_DIR`,讀設定之前就鎖)。確認之後、修改之前會再讀一次 NAS 和本機的檔案，確認期間有人改過就停下，請重跑。
 - **重跑一定驗證**:就算四個地方都已經有了，也會重新檢查 dhcpd 設定、DNS、hosts、ssh,沒過就報錯，不會只因為檔案裡有就說成功。
-- **不刪基礎設施**:`remove` 遇到 DHCP 的閘道、DNS 伺服器，或連 NAS 用的名稱時拒絕。
+- **不刪基礎設施**:`remove` 遇到 DHCP 的閘道、DNS 伺服器，或連 NAS 用的名稱(`NAS_SSH` 去掉 `帳號@`、`NAS_WEB` 去掉 `:連接埠` 後比對)時拒絕。
 - NAS 網頁的 session 和密碼只經標準輸入交給 curl,不會出現在命令列或暫存檔(`api` 模式)。
-- **小幫手逾時就收回**:`HELPER_WAIT` 秒內沒有結果，就把還沒被拿走的請求刪掉再報錯，不會在報錯之後才偷偷生效;已經被拿走但沒回報時，改用讀回設定檔判斷。等待中被中斷(Ctrl+C、TERM)也會先收回請求。連線中斷而確認不了請求狀態時直接停下並說明請求可能還在 NAS 上，不會繼續往下做。`helper` 模式不會自動改走 API。
+- **小幫手逾時就收回**:`HELPER_WAIT` 秒內沒有結果，就把還沒被拿走的請求刪掉再報錯，不會在報錯之後才偷偷生效;已經被拿走但沒回報時，再等最多 `HELPER_WAIT` 秒拿最後結果，照結果繼續或停下;還是沒有結果就停下，請先看 NAS 上的結果檔與 syslog。等待中被中斷(Ctrl+C、TERM)也會先收回請求。連線中斷而確認不了請求狀態時直接停下並說明請求可能還在 NAS 上，不會繼續往下做。`helper` 模式不會自動改走 API。
 - **helper 模式先擋小幫手不會接受的 IP**:`--ip` 在 `EXCLUDE`、不在 `HELPER_NET` 或超出 `HELPER_RANGE`(設定檔有填時)就在確認、備份之前停下，`--dry-run` 也一樣;自動挑號會跳過這些號碼。一次加多台時，所有名稱都先檢查 32 字上限。
 - **本機設定檔是符號連結時**寫到連結指向的真正檔案，連結本身保留。
 - **不外露機密**:多台模式的 NAS session 經檔案描述符交給子程序，不放環境變數;NAS API 的錯誤只顯示錯誤碼，不原樣轉出回應內容;送 syslog 的訊息走標準輸入，不出現在指令參數。

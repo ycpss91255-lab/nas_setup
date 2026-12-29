@@ -29,7 +29,7 @@ add-host.sh 讀回 ◀── results/<id>.res   status=ok|error、qs_util 結束
 
 1. add-host 用一般 ssh 把一行請求放進 `requests/`(先寫暫存名稱再改名，小幫手不會讀到寫一半的檔)。
 2. root 排程每分鐘啟動小幫手，一次最多跑約 55 秒、每 2 秒看一次有沒有新請求，所以通常幾秒內處理。
-3. 小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，並把這兩個設定檔的權限恢復成呼叫前的樣子(只去掉別人可寫;QTS 寫入後會變成 666)。
+3. 小幫手驗證請求，合法才照 NAS 網頁的做法寫一個只含這一筆的暫存檔(`{"POST"|"DELETE": [{名稱、IP、MAC、網卡}]}`),呼叫 NAS 自己的 `qs_util -A set_reserved_ips`,再讀回 `nm_dhcpd.conf`、產生出來的 dhcpd 設定，跑 `dhcpd -t`、確認 dhcpd 在跑，並把這兩個設定檔的權限恢復成呼叫前的樣子(只去掉群組與別人可寫;QTS 寫入後會變成 666;呼叫前檔案不存在就設成 644),讀回確認。寫入後被中斷(TERM、INT、HUP)時結束前也會修正。
 4. 結果寫到 `results/<id>.res`,每筆請求送一筆 syslog(local0.notice,不會觸發寄信的錯誤等級)。
 5. add-host 讀到結果後照原本的流程讀回驗證，再改 DNS、hosts、ssh。
 
@@ -43,6 +43,7 @@ bash network/nas-dhcp-helper.sh status      # 唯讀檢查，不用密碼
 bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 密碼)
 ```
 
+- sudo 執行的是一段固定的啟動指令：它先把 NAS 暫存資料夾裡的安裝腳本讀進記憶體，和這台電腦算的 sha256 比對，相同才執行讀進來的內容(等密碼時暫存檔被換掉也不會執行);腳本與 `helper.conf` 在安裝時也各自比對 sha256。
 - 沒給 `--sudo-password-file` 時，sudo 會在終端機問密碼(輸入時看不到)。密碼錯會失敗，不要一直重試，NAS 會記錄登入失敗。
 - `install` 與 `uninstall` 先把 `/etc/config/crontab`、crond 的 spool(`install` 再加 `nm_dhcpd.conf`、dhcpd 設定)備份到 NAS 的 `/share/nas-backup/root-cron-backup/dhcp-helper-<時間>.<亂數>/`(只有 root 能讀)。`root-cron-backup` 是符號連結、不是 root 的、別人可寫或有寫入 ACL 時不安裝，也不改它的權限;還沒有時建成 root 700(上一層要先存在)。
 - 同一份設定再跑一次 `install` 不改排程與腳本(每次仍會留一份備份);腳本有更新時只換腳本。排程行原地取代，其他排程的順序不變;`HELPER_DIR` 換了路徑時，舊路徑的那行也會拿掉，排程維持一行。
@@ -50,7 +51,9 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 - `uninstall` 先確認資料夾裡只有小幫手的檔案(包括執行中留下的請求、結果、鎖),有不認得的東西就整個停下，排程也不動;確認後才拿掉排程，等正在跑的小幫手結束，再逐一刪掉小幫手的檔案和空資料夾，不用 `rm -rf`。
 - crontab 和 spool 用「同資料夾寫暫存檔再換名」更新，權限與擁有者不變;寫入失敗就停下、不會說安裝完成，spool 失敗時會把已改的 crontab 還原。
 - NAS 回傳的暫存資料夾名稱格式不對時直接停下，不拿它去執行任何指令。
-- `status` 檢查:資料夾與檔案的擁有者和權限、上層資料夾只有 root 可寫、沒有寫入 ACL、腳本與 repo 相同、crontab 裡排程剛好一行、小幫手 3 分鐘內執行過。
+- `status` 檢查:資料夾與檔案的擁有者和權限、上層資料夾只有 root 可寫、沒有寫入 ACL、腳本與 repo 相同、`helper.conf` 與這台電腦的設定檔算出來的相同、crontab 裡(不算註解)排程剛好一行、小幫手 3 分鐘內執行過。
+- `uninstall` 只處理檔名是英數字與 `._-` 的項目，遇到含換行、空白等特殊字元的檔名就停下，不刪任何東西。
+- `EXCLUDE` 的每一項要是 1~254 的數字，前導零照十進位處理(`046` 是 46)。
 - 排程和 [nas-root-cron](../backup/README.md) 一樣寫在 `/etc/config/crontab`(重開機後 QTS 會從這裡重建 crond 的 spool),同時更新 spool 並通知 crond 重新載入。
 
 設定檔項目:
@@ -71,7 +74,7 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 - **root 留在小幫手裡**:add-host 和管理帳號不用拿到 root,也不用存 NAS 密碼或兩步驟驗證碼。以前用網頁 API 要登入一個完整的管理 session,那個 session 能改 NAS 的任何設定;現在交出去的只有一行文字。
 - **請求只能要求 DHCP 保留**:小幫手只認 `add|del 名稱 MAC IP` 這一種格式，每個欄位用白名單比對，不符合就拒絕，請求內容不會被當成指令執行，也不會原樣寫進結果或 syslog。最壞的情況是有人塞進或刪掉一筆範圍內的保留(刪除要名稱、MAC、IP 三個都對)。
 - **root 不寫使用者可寫的地方**:請求資料夾只有管理帳號能寫，小幫手先把請求檔搬進只有 root 能進的工作資料夾再讀;結果寫在只有 root 能寫的 `results/`。符號連結、硬連結、別人的檔案、過大的檔案都拒絕。
-- **小幫手本身換不掉**:腳本、設定檔與上層資料夾都只有 root 可寫;安裝與每次執行都會檢查，不符合就不執行。
+- **小幫手本身換不掉**:腳本、設定檔與上層資料夾都只有 root 可寫;安裝與每次執行都會檢查(擁有者、群組與別人可寫、寫入 ACL;每次執行先檢查腳本和設定檔才讀設定,`requests/` 也不能讓其他帳號寫),不符合就不執行。
 - **改的是 NAS 自己的工具**:實際修改交給 QTS 的 `qs_util`,而且用的是網頁「保留的 IP」同一條路，不自己編輯設定檔。
 - **只動一筆**:暫存檔裡只有這一筆的新增或刪除;改完後其他保留、動態範圍、閘道、DNS 都要和改之前完全相同，否則回 error 並在 syslog 記錄，讓管理者對照備份處理(小幫手不會自動改回去)。
 
