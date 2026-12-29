@@ -50,7 +50,7 @@ ssh <帳號>@<節點 IP>
 
 - 密碼就是 LDAP 帳號的密碼。
 - 節點清單與 IP 由管理員另外提供。
-- 第一次連到某台節點時會問 `Are you sure you want to continue connecting (yes/no/[fingerprint])?`。上面那行的 `SHA256:…` 是主機指紋：管理員有公告指紋時，核對相同才輸入 `yes`,不同就輸入 `no` 並找管理員。
+- 第一次連到某台節點時會問 `Are you sure you want to continue connecting (yes/no/[fingerprint])?`。上面那行的 `SHA256:…` 是主機指紋：先向管理員拿這台的指紋，核對相同才輸入 `yes`,不同就輸入 `no` 並找管理員。
 - 已經連過的節點出現 `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` 時不要繼續，也不要輸入密碼，找管理員(節點重灌過也會這樣，由管理員確認)。
 - 登入後 `id` 看得到自己的群組;`ls -ld ~/nas-home` 顯示 `~/nas-home -> /mnt/nas/…` 的連結，就是 NAS 上的個人資料夾(見[資料夾](#資料夾))。
 
@@ -58,7 +58,7 @@ ssh <帳號>@<節點 IP>
 
 用公鑰就不用每次打密碼。NAS 的 LDAP 不存公鑰，所以公鑰要放到**每一台**要用的節點。在自己的電腦(Linux、macOS、Windows 的 PowerShell 都可以)做:
 
-1. 先看自己的電腦有沒有金鑰：家目錄的 `.ssh` 資料夾裡有 `id_ed25519` 和 `id_ed25519.pub` 兩個檔就跳到第 2 步。只有 `id_ed25519`、沒有 `.pub` 時，用 `ssh-keygen -y -f ~/.ssh/id_ed25519 > ~/.ssh/id_ed25519.pub` 補回公鑰，**不要**重新產生(會蓋掉舊的私鑰)。兩個都沒有才產生:
+1. 先看自己的電腦有沒有金鑰：家目錄的 `.ssh` 資料夾裡有 `id_ed25519` 和 `id_ed25519.pub` 兩個檔就跳到第 2 步。只有 `id_ed25519`、沒有 `.pub` 時，用 `ssh-keygen -y -f ~/.ssh/id_ed25519 > ~/.ssh/id_ed25519.pub` 補回公鑰(Windows PowerShell 用 `ssh-keygen -y -f $env:USERPROFILE\.ssh\id_ed25519 | Out-File -Encoding ascii $env:USERPROFILE\.ssh\id_ed25519.pub`),**不要**重新產生(會蓋掉舊的私鑰)。兩個都沒有才產生:
    ```sh
    ssh-keygen -t ed25519
    ```
@@ -102,6 +102,8 @@ NAS 正常時，密碼和公鑰都照常用。NAS 連不上時(停機、網路�
 | 家目錄其他位置 | — | 自己 | **只存在這一台**,節點重灌會消失 |
 
 - 要留的資料放 `~/nas-home`、`~/nas-lab-share` 或 `~/nas-public-share`。
+- 從自己的電腦傳檔：用 `scp`、`sftp` 連到節點放進 `~/nas-home`,或用 NAS 網頁的 File Station。用 Windows 網路芳鄰、macOS 的 `smb://` 連 NAS 不能用 LDAP 帳號登入，不要一直重試(失敗太多次會被暫時封鎖)。
+- **第一次登入每台節點時執行一次 `chmod 700 ~`**:節點上新建的家目錄預設同群組的人讀得到。
 - **不要放敏感資料**(密碼、私鑰、個資)。`~/nas-home` 的權限一般擋得住其他使用者，但不保證每個時間點都擋得住(例如帳號第一次登入 NAS 網頁後的一小段時間),節點和 NAS 的管理員也讀得到。節點上的家目錄也一樣。
 - `~/nas-home`、`~/nas-lab-share`、`~/nas-public-share` 是連到 NAS 的連結(NFS 即時存取，不是同步),第一次登入節點時自動建立。
 - `~/nas-home` 不存在時，**不要自己建同名資料夾**(那只是這台的本機資料夾，不在 NAS 上)。新帳號在 NAS 建好個人資料夾之前，登入節點不會有 `~/nas-home`。一般由管理員處理;也可以自己登入 NAS 網頁一次，下次登入節點就會出現。還是沒有就找管理員。
@@ -122,21 +124,22 @@ docker run --rm hello-world
 用 NAS 上的資料(容器裡的 `/data` 就是 `~/nas-home`;只讀不寫時在 `dst=/data` 後面加 `,readonly`):
 
 ```sh
-docker run --rm -it --mount type=bind,src="$HOME/nas-home/",dst=/data ubuntu:24.04 ls /data
+docker run --rm --mount type=bind,src="$HOME/nas-home/",dst=/data ubuntu:24.04 ls /data
 ```
 
 - 每個人、每台節點的 image 和容器各自分開：其他使用者不能用自己的 docker 操作你的容器(節點管理員仍然可以);你也要在每台自己 `docker pull`。
 - image 存在節點的本機硬碟，不在家目錄、也不在 NAS。
+- 不要加 `-u $(id -u):$(id -g)`(帳號編號超出容器能用的範圍，會失敗)。映像檔預設不是 root、又要讀寫掛進去的 NAS 資料夾時，加 `--user 0:0`。
 - 容器裡的 root 對應到你自己的帳號，存取掛進去的檔案時大致等於你本人;容器裡用其他使用者(非 root)時，對應到的是另一組編號，可能沒有權限讀寫掛進去的檔案。容器裡也沒有你在節點上的其他群組，需要群組權限的共用資料夾可能讀不到。
 - 長時間的工作用 `docker run -d …` 在背景跑,`docker ps` 看狀態、`docker logs 容器名稱` 看輸出、`docker stop 容器名稱` 停止。預設登出後容器會繼續跑(管理員可能對個別帳號關掉)。
 - 不用的容器用 `docker rm 容器名稱` 刪除，不用的 image 用 `docker image rm image名稱` 刪除。
 - 限制:
   - 主機這邊的 port 要 1024 以上(例如 `-p 80:80` 不行，改用 `-p 8080:80`;容器裡的 port 不受限制)。
   - `--network host` 看不到節點真正的網卡;ROS 2 跨機器的自動探索(multicast)不通。
-  - 不要自己跑 `dockerd-rootless-setuptool.sh`,也不要在 `~/.config/docker/daemon.json` 設 `data-root`,會和節點的設定衝突，讓 docker 起不來。
-- 直接連 docker socket 的工具(VS Code 等 IDE、fish shell、程式庫)要自己設 `DOCKER_HOST`。先在節點執行一次 `docker info`(會啟動你的 docker),再設:
+  - 不要自己跑 `dockerd-rootless-setuptool.sh`(會用自己的設定蓋掉節點的，image 改存到家目錄;已經跑過就刪掉 `~/.config/systemd/user/docker.service` 再執行 `systemctl --user daemon-reload`,或找管理員),也不要在 `~/.config/docker/daemon.json` 設 `data-root`(docker 會起不來)。
+- 直接連 docker socket 的工具(VS Code 等 IDE、程式庫)要自己設 `DOCKER_HOST`;在終端機打 `docker` 指令(包括 fish)不用設。先在節點執行一次 `docker info`(會啟動你的 docker),再設:
   - bash / zsh:`export DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`
-  - fish:`set -gx DOCKER_HOST unix:///run/user/(id -u)/docker.sock`
+  - fish(給從 fish 啟動的工具用):`set -gx DOCKER_HOST unix:///run/user/(id -u)/docker.sock`
   - IDE 的設定欄位：把 `$(id -u)` 換成 `id -u` 印出的數字。
   - `docker` 指令本身不用設。
 - `id` 看不到 `docker` 群組是正常的。
@@ -151,10 +154,10 @@ docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L
 
 列出 `GPU 0: …` 就可以用了。自己的映像檔一樣加 `--device nvidia.com/gpu=all`;只用其中一張時改成 `--device nvidia.com/gpu=0`(編號看 `nvidia-smi -L`)。
 
-- **用 `--device nvidia.com/gpu=…`,不要用 `--gpus all`**:docker 29.2 以前(目前部分節點是這樣)`--gpus all` 會失敗，錯誤訊息有 `bpf_prog_query(BPF_CGROUP_DEVICE) failed: operation not permitted`。`docker version` 可看版本。
+- **用 `--device nvidia.com/gpu=…`,不要用 `--gpus all`**:docker 版本早於 29.2(例如 29.1,目前部分節點是這樣)時`--gpus all` 會失敗，錯誤訊息有 `bpf_prog_query(BPF_CGROUP_DEVICE) failed: operation not permitted`。`docker version` 可看版本。
 - 出現 `unresolvable CDI devices`:先確認自己沒有正在跑、不能中斷的容器，執行 `systemctl --user restart docker` 再試;還是不行就找管理員。
-- 容器看得到這台的全部 GPU,指定 `gpu=0` 也不是獨占，別人一樣能用同一張。用之前先 `nvidia-smi` 看哪張比較空。
-- Jetson 的 GPU 用法還沒確認，要用時先問管理員。
+- 指定 `gpu=0` 也不是獨占，別人一樣能用同一張。用之前先 `nvidia-smi` 看哪張比較空。
+- Jetson 的 GPU 用法還沒確認，要用時先問管理員。Jetson 上 `nvidia-smi` 看不到使用狀況，改用 `tegrastats`。
 - 哪幾台有 GPU、要在哪個群組才能登入 GPU 節點，以管理員公告為準。
 
 ## 監控網頁
@@ -180,6 +183,7 @@ docker run --rm --device nvidia.com/gpu=all ubuntu:24.04 nvidia-smi -L
 1. 瀏覽器登入 NAS 網頁(網址問管理員)。第一次登入會先出現 QNAP 使用條款，同意後才能進入。
 2. 右上角帳號 → **登入與安全性** → **密碼**。
 3. 改完後，節點登入馬上用新密碼。節點連不到 NAS 時例外:仍認你上次在那台登入成功的密碼。
+4. Wi-Fi 和監控網頁也用同一組密碼：手機、電腦存的 Wi-Fi 密碼要一起改(或把這個網路忘記再重新加入),否則一直用舊密碼重試，會被當成登入失敗。
 
 忘記密碼：找管理員重設。
 
