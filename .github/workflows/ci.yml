@@ -140,7 +140,7 @@ jobs:
       - uses: ./.github/actions/classic-store
       - run: bash monitor/test/zabbix-alert.sh
 
-  ci:
+  ci-rollup:
     if: always()
     needs: [changes, harness, onboard, tools, radius, log-forwarder, monitor]
     runs-on: ubuntu-latest
