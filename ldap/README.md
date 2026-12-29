@@ -838,7 +838,7 @@ sudo bash install-rootless-docker.sh remove
 ## 移除
 
 `remove`:
-- 先拿掉 profile.d、user unit、`user@.service` 的兩個 drop-in、`/usr/local/bin/docker` 並 `daemon-reload`(失敗就停),之後登入或執行 `docker` 不會再配 subuid、開 linger 或帶起 daemon。只刪這支腳本裝的檔案:`here` 記在 `/etc/rootless-docker/managed.sha256` 有紀錄的檔案,只認雜湊相同;沒有紀錄的(這個版本之前部署的)才比對內容是否和這支腳本產生的**完全相同**。管理員改過的保留並警告。
+- 先拿掉 profile.d、user unit、`user@.service` 的兩個 drop-in、`/usr/local/bin/docker` 並 `daemon-reload`(失敗就停),之後登入或執行 `docker` 不會再配 subuid、開 linger 或帶起 daemon。只刪這支腳本裝的檔案:`here` 記在 `/etc/rootless-docker/managed.sha256` 有紀錄的檔案,認雜湊相同,或內容和這一版用目前的 `dockerd-rootless.sh` 路徑產生的完全相同(`here` 寫完新檔、還沒更新雜湊就中斷時,重跑能接著做);沒有紀錄的(這個版本之前部署的)才比對內容是否和這支腳本產生的**完全相同**。管理員改過的保留並警告。
 - 再停掉每個 LDAP 帳號還在跑的 rootless daemon(`systemctl --user -M <帳號>@ stop docker.service`,**容器會停**),每個最多等 90 秒。只停 `FragmentPath` 是 `/etc/systemd/user/docker.service` 的;帳號自己裝的 `~/.config/systemd/user/docker.service` 保留並提示。查不到來源或停不下來時,其他步驟照做,最後結束碼非零,重跑 `remove` 會再試。
 - 關掉 `auto-linger` 記錄的 linger;關不掉(而且 `/var/lib/systemd/linger/<帳號>` 還在)的帳號留在 `auto-linger`,結束碼非零,重跑會再試。
 - 全部成功才刪 `/usr/local/sbin/lab-rootless-docker`。

@@ -76,7 +76,7 @@ LINGER_DIR=/var/lib/systemd/linger
 NO_LINGER="$STATE/no-linger"
 APT_LOG=/var/log/install-rootless-docker-apt.log
 
-HOSTS=(); STAGE=""; USER_NAME=""; OFF=0; RESTART=0
+HOSTS=(); STAGE=""; USER_NAME=""; OFF=0; RESTART=0; CUR_SH=""
 
 parse() {
     while [ $# -gt 0 ]; do
@@ -410,6 +410,16 @@ expected_text() {
     esac
 }
 
+current_text() {
+    case "$1" in
+        "$UNIT") [ -n "$CUR_SH" ] || return 1; unit_text "$CUR_SH" ;;
+        "$PROFILE") profile_text ;;
+        "$DELEGATE") delegate_text ;;
+        "$PREPARE") prepare_text ;;
+        *) return 1 ;;
+    esac
+}
+
 recorded() {
     local want
     [ -f "$MANAGED" ] || return 1
@@ -429,7 +439,9 @@ ours_file() {
     [ -e "$1" ] || [ -L "$1" ] || return 0
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
     if [ -f "$MANAGED" ] && awk -v f="$1" '$2 == f {found = 1} END {exit !found}' "$MANAGED"; then
-        recorded "$1"
+        recorded "$1" && return 0
+        want="$(current_text "$1")" || return 1
+        [ "$(cat "$1")" = "$want" ]
         return
     fi
     want="$(expected_text "$1")" || return 1
@@ -498,6 +510,7 @@ here_main() {
     local pkg want=() p missing=() deb="" sh foreign f unit_changed=0
     pkg="$(docker_pkg)" || die "$(hostname) 沒有 dockerd(先裝 docker)"
     [ -n "$pkg" ] || die "看不出 dockerd 屬於哪個套件"
+    CUR_SH="$(rootless_sh "$pkg" 2>/dev/null || true)"
     foreign="$(foreign_files)"
     remove_old_pam
     [ -z "$foreign" ] || die "這些檔案已經存在而且不是這支腳本裝的,先確認它們是什麼:${foreign//$'\n'/ }"
@@ -542,8 +555,10 @@ here_main() {
 
 remove_main() {
     need_root
-    local f s uid name frag fail=0 left=()
+    local f s uid name frag fail=0 left=() pkg
     remove_old_pam
+    pkg="$(docker_pkg 2>/dev/null || true)"
+    [ -z "$pkg" ] || CUR_SH="$(rootless_sh "$pkg" 2>/dev/null || true)"
     for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE"; do
         if ! ours_file "$f"; then
             warn "$f 不是這支腳本裝的(內容和這支腳本產生的不同),保留"
