@@ -464,6 +464,13 @@ login() {
 
 dhcpd_pid() { rssh "cat ${C[DHCPD_PID]}" 2>/dev/null | tr -dc '0-9' || true; }
 
+dhcpd_running() {
+    local pid
+    pid="$(dhcpd_pid)"
+    if [ -n "$pid" ] && rssh "tr '\\000' ' ' < /proc/$pid/cmdline" 2>/dev/null | grep -F -- "-cf ${C[DHCPD_CONF]}" | grep -q dhcpd; then return 0; fi
+    rssh "ps w" 2>/dev/null | grep -F -- "-cf ${C[DHCPD_CONF]}" | grep -q dhcpd
+}
+
 OLDPID=""
 helper_apply() {
     local act=add mac="$2" ip="$3" id r st msg rc chk D="${C[HELPER_DIR]}" HW="${C[HELPER_WAIT]}"
@@ -481,7 +488,12 @@ helper_apply() {
         case "$(head -n1 <<< "$chk")" in
             RES) r="$(tail -n +2 <<< "$chk")" ;;
             RETRACTED) PENDING=""; die "DHCP 小幫手 $HW 秒內沒有處理，已收回請求,DHCP 沒有改動(用 bash network/nas-dhcp-helper.sh status 檢查)" ;;
-            TAKEN) PENDING=""; warn "DHCP 小幫手已經拿走請求但還沒回報，改用讀回設定檔確認"; return 0 ;;
+            TAKEN)
+                PENDING=""
+                log "DHCP 小幫手已經拿走請求，再等它回報結果(最多 $HW 秒)"
+                r="$(rssh "i=0; while [ \$i -lt $HW ]; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; sleep 1; i=\$((i+1)); done; exit 1" 2>/dev/null)" || r=""
+                [ -n "$r" ] || die "DHCP 小幫手拿走請求後一直沒有回報結果,DHCP 可能已經改了;確認 NAS 上的 $D/results/$id.res 與 syslog 後再重跑"
+                ;;
             *) die "沒辦法確認 DHCP 請求的狀態(連線中斷?),請求可能還在 NAS 的 $D/requests/$id.req 等小幫手處理;確認 NAS 上的結果後再重跑" ;;
         esac
     fi
@@ -561,7 +573,7 @@ verify_dhcpd() {
     rssh "${C[DHCPD_BIN]} -t -cf ${C[DHCPD_CONF]} >/dev/null 2>&1" || die "NAS 的 dhcpd 設定檢查沒過(${C[DHCPD_CONF]})"
     ok=0
     for ((i=0; i<=WAITS; i++)); do
-        if rssh "ps w" 2>/dev/null | grep -F -- "-cf ${C[DHCPD_CONF]}" | grep -q dhcpd; then ok=1; break; fi
+        if dhcpd_running; then ok=1; break; fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
     [ "$ok" = 1 ] || die "NAS 上 ${C[DHCP_IF]} 的 dhcpd 沒有在跑"
@@ -640,15 +652,21 @@ wait_dns() {
 }
 
 wait_hosts() {
-    local want="$1" ip="$2" i got
+    local want="$1" ip="$2" i got real
+    real="$(readlink -f -- "${C[HOSTS_FILE]}" 2>/dev/null || true)"
     for ((i=0; i<=WAITS; i++)); do
         got="$(getent hosts "$WNAME" 2>/dev/null | awk '{print $1; exit}' || true)"
         if [ "$want" = present ]; then [ "$got" = "$ip" ] && { log "這台電腦的 hosts 已確認:$WNAME -> $ip"; return 0; }
         else [ -z "$got" ] && { log "這台電腦的 hosts 已確認沒有 $WNAME"; return 0; }; fi
-        [ "$i" -lt "$WAITS" ] && sleep 1
+        if [ "$i" -lt "$WAITS" ]; then
+            sleep 1
+            if [ $((i % 5)) = 0 ] && [ -n "$real" ] && [ -f "$real" ] && [ "$DRY" = 0 ]; then touch -c -- "$real" 2>/dev/null || true; fi
+        fi
     done
     FAILS+=("hosts:getent hosts $WNAME 得到「${got:-空}」(同步 /etc/hosts 的服務沒有更新?)")
 }
+
+ssh_ids() { awk '$1=="identityfile"{$1=""; sub(/^ /,""); printf "%s%s", (n++ ? "," : ""), $0}' <<< "$1"; }
 
 ssh_val() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$2"; }
 
@@ -658,8 +676,11 @@ check_ssh() {
         g="$(ssh -G "$NAME" 2>&1)" || { FAILS+=("ssh:ssh -G $NAME 失敗:$g"); return 0; }
         [ "$(ssh_val hostkeyalias "$g")" = "$WNAME" ] || { FAILS+=("ssh:ssh -G $NAME 的 hostkeyalias 不是 $WNAME"); return 0; }
         l="$(ssh -G "${C[SSH_PREFIX]}.$NAME" 2>&1)" || { FAILS+=("ssh:ssh -G ${C[SSH_PREFIX]}.$NAME 失敗:$l"); return 0; }
-        if [ "$(ssh_val user "$g")" != "$(ssh_val user "$l")" ] || [ "$(ssh_val identityfile "$g")" != "$(ssh_val identityfile "$l")" ]; then
-            warn "ssh 的 $NAME 和 ${C[SSH_PREFIX]}.$NAME 帳號或金鑰不同($(ssh_val user "$g") / $(ssh_val user "$l")),請確認"
+        if [ "$(ssh_val user "$g")" != "$(ssh_val user "$l")" ]; then
+            warn "ssh 的 $NAME 和 ${C[SSH_PREFIX]}.$NAME 帳號不同($(ssh_val user "$g") / $(ssh_val user "$l")),請確認"
+        fi
+        if [ "$(ssh_ids "$g")" != "$(ssh_ids "$l")" ]; then
+            warn "ssh 的 $NAME 和 ${C[SSH_PREFIX]}.$NAME 金鑰不同($(ssh_ids "$g") / $(ssh_ids "$l")),請確認(例如 Match 規則沒有涵蓋 $NAME)"
         fi
         log "ssh 設定已確認:$NAME(user $(ssh_val user "$g"),hostkeyalias $WNAME)"
     else
@@ -803,7 +824,9 @@ IP="$(head -n1 <<< "$IPS")"
 if [ -n "$IP" ]; then
     for u in "${USED_FIXED[@]}" "${C[DNS_SERVER]}"; do [ "$u" != "$IP" ] || die "$NAME($IP)是 NAS 或閘道這類基礎設施，不能用這支腳本移除"; done
 fi
-for u in "${C[NAS_SSH]}" "${C[NAS_WEB]}"; do
+nas_web="${C[NAS_WEB]}"; nas_web="${nas_web%:*}"
+for u in "${C[NAS_SSH]##*@}" "$nas_web"; do
+    [ -n "$u" ] || continue
     case "$u" in "$NAME"|"$FQDN"|"$WNAME"|"${C[SSH_PREFIX]}.$NAME") die "$NAME 是連 NAS 用的基礎設施名稱，不能用這支腳本移除" ;; esac
 done
 "${PY[@]}" dns-remove "$WORK/lab.hosts" "$FQDN" > "$WORK/lab.hosts.new" || die "NAS DNS 沒辦法自動拿掉 $FQDN"
