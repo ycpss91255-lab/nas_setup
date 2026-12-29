@@ -2,8 +2,8 @@
 set -euo pipefail
 usage() {
     cat <<'EOF'
-節點本機 /home 底下 LDAP 帳號的家目錄：擁有者是使用者本人，群組改成管理員群組，權限 0770。
-管理員群組的人可以讀寫家目錄那一層；其他使用者進不去。只改家目錄那一層，裡面的檔案不動。
+節點本機 /home 底下 LDAP 帳號的家目錄：擁有者是使用者本人，群組改成管理員群組，權限 0750。
+管理員群組的人進得去、列得出內容；其他使用者進不去。只改家目錄那一層，裡面的檔案不動。
 
   sudo bash install-home-perms.sh install --admin-group <群組> [--yes]
   sudo bash install-home-perms.sh apply
@@ -11,7 +11,7 @@ usage() {
 
 install  寫入 /etc/nas-home-perms.conf、登入時執行的 /usr/local/sbin/nas-home-perms,
          和 PAM 設定 nas-home-perms(pam_mkhomedir umask=0077 建家目錄，接著改群組和權限),
-         再把現有的家目錄一起改。之後新建的家目錄一建立就是 0770、管理員群組。
+         再把現有的家目錄一起改。之後新建的家目錄一建立就是 0750、管理員群組。
 apply    只改現有的家目錄(用 install 存的群組);有改不成功的結束碼 1。
 remove   拿掉 PAM 設定與登入程式。已經改過的家目錄不還原。
 
@@ -59,8 +59,8 @@ fix_one() {
     fi
     chmod 00700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
     chgrp -h "+$agid" "$home" || { say "$u: $home 改群組失敗"; return 1; }
-    if chmod 00770 "$home"; then
-        say "$u: $home 改成群組 $grp、0770"
+    if chmod 00750 "$home"; then
+        say "$u: $home 改成群組 $grp、0750"
         echo "$home"
     else
         chgrp -h "+$pgid" "$home" || true
@@ -120,7 +120,7 @@ case "$cmd" in
         printf '%s\n' "$GROUP" > "$CONF.new"; chmod 644 "$CONF.new"; mv -f "$CONF.new" "$CONF"
         write_hook
         write_pam
-        echo "==> 新建的家目錄：群組 $GROUP、0770。現有的家目錄："
+        echo "==> 新建的家目錄：群組 $GROUP、0750。現有的家目錄："
         "$HOOK" --all || echo "警告:有家目錄沒改成功(管理員群組查得到嗎?),修好後執行 apply" >&2
         ;;
     apply)
