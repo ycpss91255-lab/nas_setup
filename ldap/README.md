@@ -174,7 +174,7 @@ NAS 上刪掉使用者後,目標機器上還會留著他的家目錄等東西:
 bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 ```
 
-會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取;其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入),那台會列為失敗，連線恢復後再跑一次。
+會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取、公鑰離線期限用的登入時間;其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入),那台會列為失敗，連線恢復後再跑一次。
 
 **他用 docker 建的容器不會清，也不會列出來**:docker 不記錄容器是誰建的，腳本無法可靠判斷。容器由 root 的 dockerd 執行，`restart: always` 的在刪帳號、重開機後照樣會跑,`unless-stopped` 的只要沒被手動停掉也一樣。清除**之前**先在每台節點看有沒有掛載他家目錄的容器(這只找得到有掛載的，其他的要問本人或看映像檔、名稱):
 
@@ -215,16 +215,18 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 - 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
 - 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
 - 超過期限，密碼登不進去，NAS 恢復連線後才行。NAS 停機或節點離線超過 30 天時，用節點的本機管理帳號登入。
-- SSH 公鑰(`~/.ssh/authorized_keys`)用同一個期限、同一個起算點:sshd 登入時連不到 NAS,就讀 sssd 快取裡這個人上次線上密碼登入的時間，超過 `offline_credentials_expiration` 天就拒絕。天數讀 sssd.conf 與 `/etc/sssd/conf.d/*.conf`(後者優先;和 sssd 一樣只讀 root 擁有、擁有者可讀、group 和其他人沒有權限的檔;片段有語法錯誤時 sssd 只用 sssd.conf,檢查程式不會跟著改);改了設定要重啟 sssd,兩邊才會一致。
-  - 規則和 sssd 的密碼一樣：期限是 0 或沒設定時不過期，但仍要有線上密碼登入紀錄;`cache_credentials` 不是 `true` 時，連不到 NAS 就拒絕;天數格式看不懂(含前導零，sssd 會當成八進位)、讀不到設定或快取時拒絕。
-  - 只用公鑰、從沒在這台連得到 NAS 時用密碼登入過的人，連不到 NAS 時公鑰也登不進去。
+- SSH 公鑰(`~/.ssh/authorized_keys`)用同一個期限:sshd 登入時連不到 NAS,從這個人上次在這台、連得到 NAS 時登入成功起算(密碼或公鑰都算，取比較新的那次),超過 `offline_credentials_expiration` 天就拒絕。密碼的時間讀 sssd 快取的 `lastOnlineAuth`;公鑰登入 sssd 不會記，由檢查程式在連得到 NAS、登入通過時記在 `/var/lib/ldap-offline-key/<使用者>`(root 擁有，目錄 700、檔案 600;不是這樣的目錄或檔案不讀也不寫)。天數讀 sssd.conf 與 `/etc/sssd/conf.d/*.conf`(後者優先;和 sssd 一樣只讀 root 擁有、擁有者可讀、group 和其他人沒有權限的檔;片段有語法錯誤時 sssd 只用 sssd.conf,檢查程式不會跟著改);改了設定要重啟 sssd,兩邊才會一致。
+  - 規則和 sssd 的密碼一樣：期限是 0 或沒設定時不過期，但仍要有線上登入紀錄;`cache_credentials` 不是 `true` 時，連不到 NAS 就拒絕;天數格式看不懂(含前導零，sssd 會當成八進位)、讀不到設定或快取時拒絕。
+  - 只用公鑰的人不用另外打密碼：連得到 NAS 時用公鑰登入就會重新起算。從沒在這台連得到 NAS 時登入過(密碼、公鑰都沒有)的人，連不到 NAS 時登不進去。
+  - 公鑰重新起算只影響公鑰;sssd 的密碼期限仍只從上次線上密碼登入算，所以只用公鑰的人斷線時改用密碼會被拒。
+  - 公鑰離線登入不會延長期限(只在連得到 NAS 時記)。
   - 連得到 NAS 時公鑰不受期限限制。「連得到」是用 sssd.conf 的查詢帳號與 TLS 設定真的在 LDAP 查得到這個人;NAS 上已經沒有這個帳號就拒絕。連不上、逾時、查詢帳號密碼不對算連不到;LDAP 回報其他錯誤，或 sssd.conf 的查詢帳號、密碼、搜尋基底、`ldap_uri` 不完整時拒絕。NAS 開著但查詢帳號密碼不對也算連不到。NAS 剛恢復、sssd 還沒重新連上的那段時間(最長約 1 小時),公鑰已經算連得到，密碼還在用離線規則。
   - 只管 sshd(PAM 服務名稱是 `sshd`、`UsePAM yes`),SSH 的密碼登入也會經過同一個檢查，結果和 sssd 的密碼規則相同(LDAP 回報連線以外的錯誤時，密碼登入也會被拒);本機帳號、其他服務在 PAM 那層就跳過，檢查程式壞掉也不影響它們。cron 不受影響;sudo 要輸入密碼時，照密碼的期限。
   - 查詢帳號的密碼不是明文(`ldap_default_authtok_type = obfuscated_password`)、沒設，或搜尋基底用了 `?` 語法時，LDAP 帳號的 SSH 登入全部拒絕。安裝腳本寫的設定不受影響。
   - 天數超過 24855 時拒絕(sssd 計算會溢位)。
-  - 只看 sssd.conf 的第一個網域;登入名稱只接受英數字與 `._-`,不支援 `帳號@網域` 的寫法;`case_sensitive = preserving` 時，登入名稱大小寫要和 LDAP 一樣。
+  - 只看 sssd.conf 的第一個網域;登入名稱只接受英數字與 `._-`(第一個字不能是 `.`、`-`),不支援 `帳號@網域` 的寫法;`case_sensitive = preserving` 時，登入名稱大小寫要和 LDAP 一樣。
   - 期限內已刪除的帳號仍可用公鑰登入，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
-  - 檢查程式是 `/usr/local/sbin/ldap-offline-key-check`,由 PAM(`/usr/share/pam-configs/ldap-offline-key`)呼叫;拒絕時寫進 auth log(`ldap-offline-key-check`)。`remove-sssd-ldap.sh` 會先停用 PAM 設定再刪掉它。
+  - 檢查程式是 `/usr/local/sbin/ldap-offline-key-check`,由 PAM(`/usr/share/pam-configs/ldap-offline-key`)呼叫;拒絕時寫進 auth log(`ldap-offline-key-check`)。`remove-sssd-ldap.sh` 會先停用 PAM 設定再刪掉它與 `/var/lib/ldap-offline-key`;`cleanup-ldap-user.sh` 會刪掉那個人的時間檔。
 - 既有節點要重跑 `install-sssd-ldap.sh` 才會生效(公鑰的檢查也是);之前登入過的人，照原本的上次登入時間算。
 
 ---
