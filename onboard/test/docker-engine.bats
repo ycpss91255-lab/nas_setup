@@ -108,7 +108,8 @@ teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
 
 upgrade_setup() {
     export FAKE_INSTALLED="${1:-docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras}"
-    stub dpkg-query 'p="${@: -1}"; case "$*" in *Version*) if [ "$p" = containerd.io ]; then n=$(cat "'"$T"'/vq" 2>/dev/null || echo 0); echo $((n+1)) > "'"$T"'/vq"; if [ "$n" -eq 0 ] || [ -n "${FAKE_SAME:-}" ]; then echo 2.2.5; else echo 2.4.3; fi; else echo 1; fi; exit 0 ;; esac; case ",${FAKE_INSTALLED}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
+    stub dpkg-query 'p="${@: -1}"; case "$*" in *Version*) if [ "$p" = containerd.io ]; then n=$(cat "'"$T"'/vq" 2>/dev/null || echo 0); echo $((n+1)) > "'"$T"'/vq"; if [ "$n" -eq 0 ] || [ -n "${FAKE_SAME:-}" ]; then echo 2.2.5; else echo 2.4.3; fi; else echo 1; fi; exit 0 ;; esac; case ",${FAKE_INSTALLED}," in *",$p,"*) printf "install ok installed" ;; *) case ",${FAKE_HELD:-}," in *",$p,"*) printf "hold ok installed" ;; *) exit 1 ;; esac ;; esac'
+    stub apt-get "${3:-exit 0}"
     stub ps "${2:-exit 1}"
 }
 
@@ -180,6 +181,30 @@ upgrade_setup() {
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"rootful"*"nas-node-exporter"* ]]
+    d="$(calls | grep -n '^docker ps' | head -n1 | cut -d: -f1)"
+    i="$(calls | grep -n '^apt-get .*install' | head -n1 | cut -d: -f1)"
+    [ -n "$d" ] && [ -n "$i" ] && [ "$d" -lt "$i" ]
+}
+
+@test "docker-engine:upgrade 把 hold 住的套件當成已裝，交給 apt 處理 hold" {
+    export FAKE_HELD=docker-ce,nvidia-container-toolkit
+    upgrade_setup docker-ce-cli,containerd.io
+    run bash "$S" upgrade
+    echo "$output"
+    [ "$status" -eq 0 ]
+    line="$(calls | grep '^apt-get .*install')"
+    [[ " $line " == *" docker-ce "* ]]
+    [[ " $line " == *" nvidia-container-toolkit "* ]]
+}
+
+@test "docker-engine:upgrade apt 失敗但 containerd.io 已換版時，仍提示 rootless 重啟再回報失敗" {
+    upgrade_setup "" 'printf "alice\n"' 'case "$*" in *install*) exit 100 ;; esac'
+    run bash "$S" upgrade
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"alice"* ]]
+    [[ "$output" == *"systemctl --user restart docker"* ]]
+    [[ "$output" == *"失敗"* ]]
 }
 
 @test "docker-engine:upgrade 不是 root 時停止" {
