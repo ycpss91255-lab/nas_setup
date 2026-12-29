@@ -247,7 +247,8 @@ res() { cat "$H/results/$1.res"; }
 }
 
 @test "dhcp-helper:另一個在跑時不處理;殘留的鎖會清掉" {
-    sleep 30 & LPID=$!
+    bash -c 'exec -a /x/nas-dhcp-helper-root.sh sleep 30' & LPID=$!
+    sleep 0.3
     mkdir "$H/work/lock"; echo "$LPID" > "$H/work/lock/pid"
     req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
     runh
@@ -345,4 +346,13 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
     run runh
     [ ! -s "$T/log/qs" ]
     ! grep -q new-01 /etc/passwd
+}
+
+@test "dhcp-helper:鎖裡的 PID 被別的程式重用(例如停電重開)也當成殘留的鎖" {
+    sleep 30 & LPID=$!
+    mkdir "$H/work/lock"; echo "$LPID" > "$H/work/lock/pid"
+    req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
+    runh
+    [[ "$(res r1)" == *"status=ok"* ]]
+    [ ! -e "$H/work/lock" ]
 }
