@@ -193,7 +193,7 @@ check "MAC 白名單:名單上的 MAC,密碼錯誤仍拒絕" FAILURE "$(wifi_fro
 check "MAC 白名單:名單上的 MAC,不在 Wi-Fi 群組仍拒絕" FAILURE "$(wifi_from outsider 02:00:00:00:00:b2)"
 check "MAC 白名單:不在名單的 MAC,帳密正確也拒絕(用 tab 格式的名單)" FAILURE "$(wifi_from member 02:00:00:00:00:e3)"
 check "syslog:沒有「綁別的帳號」的紀錄" 0 "$(syslog_log | grep -cF 'bound to another user'; true)"
-check "容器紀錄:不在名單的拒絕寫明原因" yes "$(docker logs "$RADIUS" 2>&1 | grep -q 'device not in Wi-Fi allowlist.*cli 02-00-00-00-00-E1' && echo yes || echo no)"
+check "容器紀錄:不在名單的拒絕寫明原因" yes "$(grep -q 'device not in Wi-Fi allowlist.*cli 02-00-00-00-00-E1' <<<"$(docker logs "$RADIUS" 2>&1)" && echo yes || echo no)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=8192k.*nr_inodes=2048" && echo yes || echo no')"
 docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
@@ -250,5 +250,5 @@ check "MAC 白名單 report 模式:帳密錯誤仍拒絕" FAILURE "$(wifi_from w
 printf '02-00-00-00-00-01 x\nDEFAULT\n' > "$WORK/conf/wifi-macs.txt"
 up --force-recreate radius
 sleep 3
-check "白名單格式錯誤時容器停下並說明" yes "$(docker logs "$(dc ps -aq radius)" 2>&1 | grep -q '第 2 行' && echo yes || echo no)"
+check "白名單格式錯誤時容器停下並說明" yes "$(grep -q '第 2 行' <<<"$(docker logs "$(dc ps -aq radius)" 2>&1)" && echo yes || echo no)"
 exit "$FAILED"
