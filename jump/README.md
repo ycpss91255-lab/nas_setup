@@ -94,6 +94,8 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
    - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
    - 所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司那一側不能登入跳板機，也不能經跳板機進實驗室。
+   - 所有帳號(含管理帳號)都不能用 SSH 轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以 `ssh -J`、`-L`、`-D`、`-R` 經跳板機都不能用。實驗室主機在實驗室網路裡直接連。
+   - 真的要暫時開轉送時，有 sudo 的管理員在 `/etc/ssh/sshd_config.d/50-<帳號>.conf` 最後的 `Match all` 區塊把需要的那一項改成 `yes`,`sudo sshd -t` 通過後 `sudo systemctl reload ssh`;用完改回 `no` 再 reload。再跑一次 `here` 也會改回來。
 
    寫入後先跑 `sshd -t`,失敗就改回原本的檔案並還原整個套用;通過才 reload sshd。`remove` 不會移除這個檔案(避免管理帳號被鎖在外面)。onboard 的 `admin-account.sh` 也寫同一個檔名，之後再跑 onboard 的 `admin` 步驟會蓋掉它，要再跑一次 `here`。
 
