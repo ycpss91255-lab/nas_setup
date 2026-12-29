@@ -21,11 +21,12 @@ test_guide() {
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     g="$T/kit/連線說明.md"
     [ -s "$g" ]
-    ! grep -nE 'YOUR_SSID|管理員告訴你|問清楚 Wi-Fi 名稱|向管理員拿 CA' "$g"
+    ! grep -nE 'YOUR_SSID|管理員告訴你|問清楚 Wi-Fi 名稱|向管理員拿 CA|向管理員拿描述檔' "$g"
     grep -q "ssid 'LabWiFi'" "$g"
     grep -q '| Wi-Fi 名稱 `LabWiFi` |' "$g"
     grep -q 'CA 憑證檔 `wifi-ca.pem` 就在這份說明同一個資料夾' "$g"
-    grep -q '向管理員拿描述檔(Wi-Fi 名稱是 `LabWiFi`)' "$g"
+    [ "$(grep -c '1. 描述檔(副檔名 `.mobileconfig`)就在這份說明同一個資料夾(Wi-Fi 名稱是 `LabWiFi`)' "$g")" -eq 2 ]
+    ! grep -n '向管理員拿描述檔' "$g"
     grep -q 'YOUR_ACCOUNT' "$g"
     (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
     grep -q ' 連線說明.md$' "$T/kit/SHA256SUMS"
