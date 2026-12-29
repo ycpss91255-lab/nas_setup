@@ -33,6 +33,7 @@
   - [做法](#做法)
   - [已知限制](#已知限制-1)
   - [移除](#移除-2)
+- [sssd-reconnect](#sssd-reconnect)
 
 ## 用法:在你自己的電腦上執行,不帶參數
 
@@ -425,3 +426,32 @@ sudo bash install-docker-access.sh remove
 ```
 
 刪除 drop-in、拿掉 socket 上的 ACL,同樣不重啟 docker。`acl` 套件保留。
+
+# sssd-reconnect
+
+NAS 的 LDAP 停過再恢復後,各主機的 sssd 可能一直停在 Offline(只靠快取,新登入、改過的密碼都不能用)。這支在你自己的電腦上一次檢查多台,只對 Offline 的主機清快取並重啟 sssd。完整的停擺處理流程看 [WORKFLOW.md 的「LDAP 停了怎麼檢查與恢復」](WORKFLOW.md#ldap-停了怎麼檢查與恢復)。
+
+```sh
+bash sssd-reconnect.sh --user <LDAP 帳號> --dry-run <主機1> <主機2> ...
+bash sssd-reconnect.sh --user <LDAP 帳號> --inventory hosts.txt
+```
+
+- 主機可以用參數、`--hosts a,b`、或 `--inventory` 清單檔(一行一台,`#` 開頭是註解),名稱照 `~/.ssh/config` 的寫法。
+- ssh 用金鑰登入(BatchMode,不會停下來問密碼);`--login`、`--identity`、`--ssh-opt` 可以覆寫。
+- sudo 密碼開始前問一次,所有主機共用;只經由 ssh 的標準輸入交給 sudo,不會出現在命令列。沒有終端機時用 `--password-stdin`。
+- `--user` 給一個應該查得到的 LDAP 帳號,用 `getent -s sss passwd` 只查 sssd(本機帳號不算)。
+- `--dry-run` 照樣連線、查狀態和帳號,只是不清快取、不重啟。先跑一次 `--dry-run` 看哪些主機要重連。
+
+每台做的事:
+
+| 情況 | 做什麼 |
+|---|---|
+| sssd 沒在執行、沒有 `sssctl` | 只列出,不動作(這不是 LDAP 停擺造成的,要另外查) |
+| 每個網域都 Online | 不動作,只驗證帳號 |
+| 有網域 Offline | `sss_cache -E`(失敗也繼續)→ `systemctl restart sssd` → 最多等 `--wait` 秒(預設 30)回到 Online |
+
+最後每台印一列:`| 主機 | 之前 | 動作 | 之後 | 帳號 | 結果 |`。結果 `OK` = Online 而且查得到帳號。
+
+結束碼:0 全部 OK;2 有主機不是 OK(含 `--dry-run` 發現 Offline);3 有主機連不上或 sudo 失敗;1 參數錯誤。
+
+測試:`bash test/run.sh ldap/test/sssd-reconnect.bats`(ssh、sudo、sssctl、systemctl 都用假的指令,不連真的主機)。
