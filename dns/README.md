@@ -22,7 +22,7 @@
 | `Corefile.example` | `Corefile` | DNS 規則 | 換網段或閘道 |
 | `reverse.db.example` | `reverse.db` | 反查區域的 SOA(沒有任何紀錄) | 換網段 |
 | `compose.yaml` | 不用放，建立應用程式時上傳 | 容器設定與版本 | 升級 |
-| `set-upstream.sh` | NAS 上任一管理員可讀的位置(不要放進 `Container/dns`) 換上游 DNS 並重新啟動容器 | 上游 DNS 變了(例如換對外線路) |
+| `set-upstream.sh` | NAS 上任一管理員可讀的位置(不要放進 `Container/dns`) | 換上游 DNS 並重新啟動容器 | 上游 DNS 變了(例如換對外線路) |
 
 `Corefile` 裡四個不明顯的設定:
 
