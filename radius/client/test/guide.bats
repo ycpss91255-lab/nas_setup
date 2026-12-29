@@ -395,10 +395,13 @@ check_settings() {
     esac
 }
 
-@test "Linux 表格或指令的驗證設定錯誤、缺少 CA 或使用隨機 MAC 時檢查失敗" {
+@test "Linux 缺少刪除舊連線提示、驗證設定錯誤、CA 路徑不符或使用隨機 MAC 時檢查失敗" {
     doc="$GUIDE/Linux/連線說明-Linux.md"
     check_settings "$doc" Linux
     for change in \
+        's/`YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。//' \
+        '/^nmcli connection add /s/wifi-sec\.key-mgmt wpa-eap/wifi-sec.key-mgmt none/' \
+        '/^sudo install /s|/etc/ssl/wifi-radius-ca\.pem$|/etc/ssl/wifi-wrong.pem|' \
         's/^| Authentication |.*/| Authentication | PEAP |/' \
         '/^| Anonymous identity |/s/anonymous/anonymous2/' \
         '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity wrong/' \
