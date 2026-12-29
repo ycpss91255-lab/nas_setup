@@ -106,15 +106,23 @@ teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
     calls | grep '^apt-get .*install' | grep -q -- '--no-upgrade'
 }
 
-@test "docker-engine:upgrade 只用 --only-upgrade 升級已裝的 docker 套件與 toolkit,不改來源" {
-    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras,nvidia-container-toolkit,nvidia-container-toolkit-base,libnvidia-container1,libnvidia-container-tools
-    stub ps
+upgrade_setup() {
+    export FAKE_INSTALLED="${1:-docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras}"
+    stub dpkg-query 'p="${@: -1}"; case "$*" in *Version*) if [ "$p" = containerd.io ]; then n=$(cat "'"$T"'/vq" 2>/dev/null || echo 0); echo $((n+1)) > "'"$T"'/vq"; if [ "$n" -eq 0 ] || [ -n "${FAKE_SAME:-}" ]; then echo 2.2.5; else echo 2.4.3; fi; else echo 1; fi; exit 0 ;; esac; case ",${FAKE_INSTALLED}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
+    stub ps "${2:-exit 1}"
+}
+
+@test "docker-engine:upgrade 只用 --only-upgrade --no-remove 升級已裝的 docker 套件與 toolkit,不改來源" {
+    upgrade_setup docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras,nvidia-container-toolkit,nvidia-container-toolkit-base,libnvidia-container1,libnvidia-container-tools
     run bash "$S" upgrade
     echo "$output"
     [ "$status" -eq 0 ]
-    calls | grep -q '^apt-get .*update'
+    u="$(calls | grep -n '^apt-get .*update' | head -n1 | cut -d: -f1)"
+    i="$(calls | grep -n '^apt-get .*install' | head -n1 | cut -d: -f1)"
+    [ -n "$u" ] && [ -n "$i" ] && [ "$u" -lt "$i" ]
     line="$(calls | grep '^apt-get .*install')"
     [[ "$line" == *"--only-upgrade"* ]]
+    [[ "$line" == *"--no-remove"* ]]
     for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras \
              nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container1 libnvidia-container-tools; do
         [[ " $line " == *" $p "* ]]
@@ -124,36 +132,54 @@ teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
     ! calls | grep -q '^curl' || false
 }
 
-@test "docker-engine:upgrade 沒有 toolkit 的機器不帶 toolkit 套件" {
-    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
-    stub ps
+@test "docker-engine:upgrade 只帶已裝的套件(沒裝的 docker 套件與 toolkit 不帶)" {
+    upgrade_setup docker-ce,docker-ce-cli,containerd.io
     run bash "$S" upgrade
     [ "$status" -eq 0 ]
     line="$(calls | grep '^apt-get .*install')"
-    [[ "$line" != *nvidia* ]]
-    [[ "$line" != *libnvidia* ]]
+    for p in docker-ce docker-ce-cli containerd.io; do [[ " $line " == *" $p "* ]]; done
+    for p in docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras nvidia-container-toolkit libnvidia-container1; do
+        [[ " $line " != *" $p "* ]]
+    done
 }
 
 @test "docker-engine:upgrade 在還沒裝 docker-ce 時停止，提示先跑 here" {
-    export FAKE_INSTALLED=docker.io,containerd,runc
-    stub ps
+    upgrade_setup docker.io,containerd,runc
     run bash "$S" upgrade
     [ "$status" -ne 0 ]
     [[ "$output" == *"沒有 docker-ce"*"here"* ]]
     ! calls | grep -q '^apt-get .*install' || false
 }
 
-@test "docker-engine:upgrade 後列出在跑的 rootless daemon 要重啟，不自己重啟" {
-    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
-    stub ps 'printf "alice\nbob\nalice\n"'
+@test "docker-engine:upgrade 升級 containerd.io 後列出在跑的 rootless daemon 要重啟，不自己重啟" {
+    upgrade_setup "" 'printf "alice\nbob\nalice\n"'
     run bash "$S" upgrade
     echo "$output"
     [ "$status" -eq 0 ]
+    calls | grep -q '^ps -C rootlesskit -o user'
     [[ "$output" == *"alice"* ]]
     [[ "$output" == *"bob"* ]]
     [ "$(grep -o 'alice' <<<"$output" | wc -l)" -eq 1 ]
     [[ "$output" == *"systemctl --user restart docker"* ]]
+    [[ "$output" == *"停止"* ]]
     ! calls | grep -q '^systemctl .*restart' || false
+}
+
+@test "docker-engine:upgrade containerd.io 沒變時不要求重啟 rootless daemon" {
+    export FAKE_SAME=1
+    upgrade_setup "" 'printf "alice\n"'
+    run bash "$S" upgrade
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"systemctl --user restart docker"* ]]
+}
+
+@test "docker-engine:upgrade 先列出會跟著重啟的 rootful 容器" {
+    upgrade_setup
+    run bash "$S" upgrade
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rootful"*"nas-node-exporter"* ]]
 }
 
 @test "docker-engine:upgrade 不是 root 時停止" {
