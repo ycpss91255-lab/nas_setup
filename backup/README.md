@@ -78,14 +78,21 @@ bash nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 
 ```sh
 D=$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)/bin/docker
-"$D" run --rm --network none -v /etc/config/crontab:/c -v /tmp/cron/crontabs:/s -v /share/nas-backup:/nb python:3.13-alpine sh -euc '
+"$D" run --rm --network none -v "$(readlink -f /etc/config/crontab)":/c -v "$(readlink -f /tmp/cron/crontabs)":/s -v "$(readlink -f /share/nas-backup)":/nb python:3.13-alpine sh -euc '
 t=$(date +%Y%m%d-%H%M%S)
-cp -p /c /nb/root-cron-backup/crontab.rmfixhomes-$t; chmod 600 /nb/root-cron-backup/crontab.rmfixhomes-$t
-grep -v "/share/nas-backup/scripts/fix-homes.sh " /c > /tmp/n || true
-cat /tmp/n > /c; cat /c > /s/admin; echo admin >> /s/cron.update
+cp -p /c /nb/root-cron-backup/crontab.rmfixhomes-$t
+chmod 600 /nb/root-cron-backup/crontab.rmfixhomes-$t
+awk "substr(\$0,1,1) != \"#\" && index(\$0, \" /share/nas-backup/scripts/fix-homes.sh \") { next } { print }" /c > /tmp/n
+[ "$(wc -l < /tmp/n)" -eq "$(( $(wc -l < /c) - 1 ))" ] || { echo "要刪的排程不是剛好一行,沒有改"; exit 1; }
+cat /tmp/n > /c
+[ -L /s/admin ] || { cat /c > /s/admin; chmod 600 /s/admin; }
+echo admin >> /s/cron.update
 mv /nb/scripts/fix-homes.sh /nb/root-cron-backup/fix-homes.sh.removed-$t'
 bash nas-root-cron.sh status
 ```
+
+- 只刪沒有被註解、而且含 ` /share/nas-backup/scripts/fix-homes.sh `(前後有空白,固定字串比對)的那一行;符合的不是剛好一行時什麼都不改。
+- `cat` 寫回不改 crontab 的權限。spool 是連到 crontab 的符號連結(開機後的樣子)時不寫 spool,只通知 crond 重新載入。
 
 ```sh
 bash nas-root-cron.sh status

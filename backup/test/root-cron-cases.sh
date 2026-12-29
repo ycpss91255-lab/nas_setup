@@ -395,7 +395,12 @@ mkfake
 OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/nope.env" status 2>&1); RC=$?
 check "設定檔不存在時報錯" "2" "$RC"
 grep -v '^USB_' "$B/cfg.env" > "$B/empty.env"
+OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/empty.env" deploy all 2>&1); RC=$?
+check "沒填 USB_DEST 時 deploy all 結束碼 2" "2" "$RC"
+has "沒填 USB_DEST 時 deploy all 說明原因" "$OUT" "設定檔沒有任何要部署的項目"
+nrc fix-perms >/dev/null 2>&1
 OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/empty.env" status 2>&1); RC=$?
+check "沒填 USB_DEST 時其他檢查都是 ok" "" "$(echo "$OUT" | grep '^NG' | grep -v 'USB_DEST 沒填')"
 check "沒有任何項目時 status 失敗" "1" "$RC"
 has "status 指出 USB_DEST 沒填" "$OUT" "USB_DEST 沒填"
 nrc deploy all >/dev/null 2>&1
