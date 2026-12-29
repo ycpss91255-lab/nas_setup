@@ -345,6 +345,7 @@ bash install-docker-access.sh check                         # 在目標機器上
 | 項目 | 說明 |
 |---|---|
 | `id` 看不到 docker | 權限來自 socket 的 ACL,不是群組;`getfacl /run/docker.sock` 會看到 `group:Domain Users:rw-` |
+| 預設給所有 LDAP 帳號(`Domain Users`) | 用得到 docker 的前提是能登入這台主機，登入由 sssd 的 `simple_allow_groups` 決定。只在 Wi-Fi 群組的人登入不了，所以也用不到 docker。`onboard/verify.sh` 會檢查 `Domain Users` 不在登入、sudo 的設定 |
 | 只支援 systemd 的 docker.socket | dockerd 要用 `-H fd://`(Ubuntu 的 docker.io、docker-ce 預設如此);dockerd 自己建 socket 時不適用 |
 | gid 改了要重跑 | LDAP 群組的 gid 寫死在 drop-in;群組 gid 變了重跑一次即可(舊 gid 的 ACL 會拿掉) |
 
