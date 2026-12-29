@@ -29,7 +29,13 @@ echo "ldapmodify \$*" >> "$T/log/calls"
 pf=""; prev=""; for a; do [ "\$prev" = -y ] && pf="\$a"; [ "\$a" = -w ] && echo "PASSWORD ON CMDLINE" >> "$T/log/calls"; prev="\$a"; done
 [ -n "\$pf" ] && cat "\$pf" > "$T/log/pw"
 cat > "$T/log/ldif"
-exit "\${LDAPMODIFY_RC:-0}"
+rc="\${LDAPMODIFY_RC:-0}"; [ "\$rc" -eq 0 ] || exit "\$rc"
+g="\$(sed -n 's/^dn: cn=\([^,]*\),.*/\1/p' "$T/log/ldif")"
+op="\$(sed -n 's/^\(add\|delete\): memberUid\$/\1/p' "$T/log/ldif")"
+for m in \$(sed -n 's/^memberUid: //p' "$T/log/ldif"); do
+    if [ "\$op" = add ]; then echo "\$m" >> "$T/g/\$g"; else sed -i "/^\$m\\\$/d" "$T/g/\$g"; fi
+done
+exit 0
 EOF
     chmod +x "$T/bin/ldapsearch" "$T/bin/ldapmodify"
     : > "$T/g/lab-gpu"
