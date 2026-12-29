@@ -39,7 +39,8 @@ usage() {
 
 每一步都可以重複執行。中途停下時,照最後印出的指令加 --from 接著做。
 結束碼:0 = 全部完成且驗證 0 個 NG;2 = 步驟都做完但驗證有 NG;
-        3 = 主機還沒有 docker,做到 syslog 先停(裝好 docker 後照指示 --from monitor);其他 = 失敗。
+        3 = 主機還沒有 docker,停在第一個需要 docker 的步驟前。
+            裝好 docker 後照提示加 --from rootless 或 --from monitor 接著做。其他 = 失敗。
 --dry-run 的結束碼:0 = 看得到的步驟都已完成;1 = 還有要做的步驟或檢查失敗。
 TXT
     exit "${1:-1}"
@@ -282,6 +283,12 @@ fi
 s1=""
 for s in "${OB[@]}"; do if in_range "$s"; then s1="$s"; break; fi; done
 NG=(); NODOCKER=()
+DOCKER_STEP=""
+if ! skipped rootless; then
+    DOCKER_STEP=rootless
+elif ! skipped monitor; then
+    DOCKER_STEP=monitor
+fi
 if [ -n "$s1" ]; then
     hint=""; [ ${#NAMES[@]} -gt 1 ] || hint=";onboard 說的那一步也可以直接給 --from"
     for i in "${!NAMES[@]}"; do
@@ -289,7 +296,7 @@ if [ -n "$s1" ]; then
         a=(--one-session)
         [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
         if [ -n "$LOGIN" ] && [ "$(idx "$s1")" -le "$(idx admin)" ]; then a+=(--login "$LOGIN"); fi
-        if ! skipped monitor; then a+=(--stop-without-docker); fi
+        if [ -n "$DOCKER_STEP" ]; then a+=(--stop-without-docker); fi
         if at_ip "$ip" "$m"; then
             log "【onboard】$n 已經在保留的 IP $ip"
         else
@@ -319,7 +326,7 @@ for n in "${NAMES[@]}"; do
 done
 if [ ${#NODOCKER[@]} -gt 0 ]; then
     echo "還要做:在 ${NODOCKER[*]} 裝好 docker(見 onboard/RUNBOOK.md「docker」),再接著做:" >&2
-    resume monitor
+    resume "$DOCKER_STEP"
     exit 3
 fi
 if [ ${#NG[@]} -gt 0 ]; then

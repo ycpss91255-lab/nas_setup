@@ -90,7 +90,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 | `--one-session` | 整台一個 SSH 連線、sudo 只問一次:`hostname`、`admin` 在連線裡直接做，之後的步驟在目標機器的 systemd 暫時服務裡跑，記錄在 `/var/log/onboard/`;連線中斷時改用管理帳號的 key 重新連線看進度(`new-host.sh` 用) |
 | `--connect-ip`、`--host-key-alias` | `--one-session` 時從主機現在的 IP 連線，主機金鑰用保留 IP 那個名稱的別名 |
 | `--renew-to`、`--renew-mac`、`--renew-wait` | `--one-session` 時，在 `folders` 之前讓這個 MAC 的網卡重新取得 IP、等它換到保留的 IP(NetworkManager 用 `nmcli connection up`,systemd-networkd 用 `networkctl reconfigure`:`renew` 只續原本的租約,NAS 的 DHCP 不會回應，換不到保留的 IP),換好後重新啟動執行中的 sssd;網卡不是 DHCP 或連線的 IP 不在那張網卡上時，一開始就停下 |
-| `--stop-without-docker` | `--one-session` 時，做到 `monitor` 前主機還沒有 docker 就停下，結束碼 3 |
+| `--stop-without-docker` | `--one-session` 時,在第一個需要 docker 的步驟前檢查。預設在 `rootless` 前檢查,若跳過 `rootless` 或設為 `CLASS_<類別>_ROOTLESS=no`,則在執行 `monitor` 前檢查。主機沒有 docker 就停下,結束碼 3,並提示從該步驟續跑。 |
 
 ## 設定檔
 

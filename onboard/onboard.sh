@@ -41,11 +41,12 @@ usage() {
   --renew-to IP        (--one-session)在 folders 之前讓 --renew-mac 那張網卡重新取得 IP,等它換到這個 IP
   --renew-mac MAC      (--one-session)要換 IP 的網卡 MAC
   --renew-wait SEC     (--one-session)最多等幾秒換到 --renew-to,預設 180
-  --stop-without-docker (--one-session)做到 monitor 前主機還沒有 docker 就停下,結束碼 3
+  --stop-without-docker (--one-session)在第一個需要 docker 的步驟前檢查,沒有就停下,結束碼 3
+                        需要 docker 的步驟有 rootless(ROOTLESS=yes,預設)和 monitor
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
-結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker、停在 monitor 前(--stop-without-docker),
+結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
 步驟:hostname admin tailscale timesync uid ldapca ldap homes folders rootless docker syslog monitor gpu-exporter verify
@@ -320,6 +321,12 @@ plan_steps() {
     fi
     mapfile -t todo < <(selected_steps)
     [ ${#todo[@]} -gt 0 ] || die "沒有要執行的步驟(檢查 --from、--until、--skip)"
+    DOCKER_STEP=""
+    if [[ " ${todo[*]} " == *" rootless "* ]] && [ "$(cls ROOTLESS yes)" = yes ]; then
+        DOCKER_STEP=rootless
+    elif [[ " ${todo[*]} " == *" monitor "* ]]; then
+        DOCKER_STEP=monitor
+    fi
 }
 
 check_one() {
@@ -461,8 +468,8 @@ here_main() {
         if [ "$FG" -eq 1 ] && [ "$(step_index "$s")" -gt "$(step_index admin)" ]; then one_session_launch; fi
         if [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -le "$(step_index admin)" ]; then continue; fi
         if [ -n "$RENEW_TO" ] && [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -ge "$(step_index folders)" ]; then renew_now; fi
-        if [ "$STOP_NO_DOCKER" -eq 1 ] && [ "$s" = monitor ] && ! command -v docker >/dev/null 2>&1; then
-            echo "錯誤:這台還沒有 docker,monitor 需要它。裝好 docker 後從 monitor 接著做(--from monitor)" >&2
+        if [ "$STOP_NO_DOCKER" -eq 1 ] && [ "$s" = "$DOCKER_STEP" ] && ! command -v docker >/dev/null 2>&1; then
+            echo "錯誤:這台還沒有 docker,${s} 需要它。裝好 docker 後從 ${s} 接著做(--from ${s})" >&2
             exit 3
         fi
         step_cmd "$s"
@@ -707,7 +714,10 @@ remote_main() {
     else
         run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key" "$has_ldap"
     fi
-    if [ "${PHASE_RC:-0}" -eq 3 ]; then echo "錯誤:${HOST} 還沒有 docker,做到 monitor 前停下;裝好 docker 後加 --from monitor 接著做" >&2; exit 3; fi
+    if [ "${PHASE_RC:-0}" -eq 3 ]; then
+        echo "錯誤:${HOST} 還沒有 docker,${DOCKER_STEP} 需要它。裝好 docker 後從 ${DOCKER_STEP} 接著做(--from ${DOCKER_STEP})" >&2
+        exit 3
+    fi
     [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
     log "${HOST} 上線完成"
