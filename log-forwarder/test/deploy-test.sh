@@ -409,6 +409,8 @@ check "state 擁有者不是 root 時部署失敗" "1 yes" "$rc $(grep -q 'state
 echo 0 > "$WORK/state-uid"
 chmod 555 "$WORK/nas/log-forwarder/state"
 check "state 擁有者自己不能寫時部署失敗" 1 "$(deploy -y >/dev/null 2>&1; echo $?)"
+chmod 655 "$WORK/nas/log-forwarder/state"
+check "state 擁有者沒有進入權限時部署失敗" 1 "$(deploy -y >/dev/null 2>&1; echo $?)"
 chmod 755 "$WORK/nas/log-forwarder/state"
 
 chmod 2775 "$WORK/nas/log-forwarder"
@@ -466,13 +468,13 @@ c=\$(printf '%s' "\$*" | sed "s#stat -c %u state#cat $WORK/state-uid#g")
 PATH="$WORK/noacl-bin" exec sh -c "\$c"
 STUB
 chmod +x "$WORK/bin/noacl-ssh"
-chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
-out="$(SSH="$WORK/bin/noacl-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
-check "NAS 沒有 ACL 工具且權限被放寬時也警告" yes "$(grep -q '沒有 getfacl/setfacl' <<<"$out" && echo yes || echo no)"
-check "NAS 沒有 ACL 工具時仍修權限位元" "755 644 644 644 600" "$(modes)"
+echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
 before_ups="$(ups)"
-out="$(SSH="$WORK/bin/noacl-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)"
-check "NAS 沒有 ACL 工具、修好後重跑不變動" "yes $before_ups" "$(grep -q '不需要變更' <<<"$out" && echo yes || echo no) $(ups)"
+before_files="$(nas_files)"
+rc=0; out="$(SSH="$WORK/bin/noacl-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y 2>&1)" || rc=$?
+check "NAS 沒有 ACL 工具時不部署" "1 yes" "$rc $(grep -q '沒有 getfacl/setfacl' <<<"$out" && echo yes || echo no)"
+check "NAS 沒有 ACL 工具時不上傳、不動容器" "$before_files $before_ups" "$(nas_files) $(ups)"
+deploy -y >/dev/null 2>&1 || true
 
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
