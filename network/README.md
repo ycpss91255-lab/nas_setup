@@ -1,14 +1,9 @@
-# network:實驗室網路設備(Wi-Fi 路由器、交換器)
-
-實驗室的 Wi-Fi 路由器只當無線基地台(AP)。
-
-- 路由器的設定**不寫成腳本**:廠牌之後可能更換，各家網頁流程不同，所以只寫手冊，在路由器網頁上手動操作。
-- 第一部分是不分廠牌的「路由器要設定什麼」,換機或重設後照著逐項確認。
-- 第二部分是目前這台 ASUS 在網頁上的位置，以及設定檔的備份與還原。
-- Wi-Fi 帳號登入(RADIUS)的 NAS 端在 [radius/](../radius/README.md),IP 與 DHCP 在 [dhcp/](../dhcp/README.md),Syslog 在 [syslog/](../syslog/README.md)。
+# network:主機的固定 IP 與名稱、Wi-Fi 路由器、交換器
 
 ## 目錄
 
+- [新增主機(只要 MAC 和名稱)](#新增主機只要-mac-和名稱)
+- [Wi-Fi 路由器的設定、備份與還原](#wi-fi-路由器的設定備份與還原)
 - [路由器在網路中的角色](#路由器在網路中的角色)
 - [1. 路由器要設定什麼(不分廠牌)](#1-路由器要設定什麼不分廠牌)
   - [無線網路](#無線網路)
@@ -28,6 +23,25 @@
   - [忘記密碼(RESET 鈕)](#忘記密碼reset-鈕)
 - [主機清單與 ssh 設定的一致性檢查](#主機清單與-ssh-設定的一致性檢查)
 - [測試](#測試)
+
+## 新增主機(只要 MAC 和名稱)
+
+實驗室的 IP 由 NAS 統一管理(DHCP 保留 + DNS),主機本身不設固定 IP。新增一台主機只要在管理用電腦(接在實驗室網段)上執行:
+
+```bash
+bash network/add-host.sh add node-05 02:00:00:00:00:05
+```
+
+腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。DHCP 保留交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(`bash network/nas-dhcp-helper.sh install` 裝一次),不用 NAS 密碼和兩步驟驗證碼;設定檔 `DHCP_MODE=api` 才改走網頁 API 並詢問帳密。一次加多台就接著寫 `名稱 MAC`。先看會做什麼加 `--dry-run`;移除用 `bash network/add-host.sh remove node-05`。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
+
+## Wi-Fi 路由器的設定、備份與還原
+
+實驗室的 Wi-Fi 路由器只當無線基地台(AP)。
+
+- 路由器的設定**不寫成腳本**:廠牌之後可能更換，各家網頁流程不同，所以只寫手冊，在路由器網頁上手動操作。
+- 第一部分是不分廠牌的「路由器要設定什麼」,換機或重設後照著逐項確認。
+- 第二部分是目前這台 ASUS 在網頁上的位置，以及設定檔的備份與還原。
+- Wi-Fi 帳號登入(RADIUS)的 NAS 端在 [radius/](../radius/README.md),IP 與 DHCP 在 [dhcp/](../dhcp/README.md),Syslog 在 [syslog/](../syslog/README.md)。
 
 ## 路由器在網路中的角色
 
