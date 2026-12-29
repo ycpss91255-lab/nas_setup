@@ -111,8 +111,25 @@ function runas(s,   o, m, q, inner, c, pre, post) {
     }
     return o s
 }
+function ws(c) { return c == " " || c == "\t" }
+function ulen(s,   i, j, n, e) {
+    n = length(s); i = 1
+    while (i <= n && ws(substr(s, i, 1))) i++
+    e = 0
+    while (i <= n && !ws(substr(s, i, 1)) && substr(s, i, 1) != ",") {
+        while (i <= n && !ws(substr(s, i, 1)) && substr(s, i, 1) != ",") i++
+        e = i - 1; j = i
+        while (j <= n && ws(substr(s, j, 1))) j++
+        if (substr(s, j, 1) != ",") break
+        j++
+        while (j <= n && ws(substr(s, j, 1))) j++
+        i = j
+    }
+    return e
+}
 function users(s,   k, u) {
-    if (match(s, /^[ \t]*[^ \t,]+([ \t]*,[ \t]*[^ \t,]+)*/)) { k = RLENGTH; u = substr(s, 1, k); return list(u, 0) substr(s, k + 1) }
+    k = ulen(s)
+    if (k) { u = substr(s, 1, k); return list(u, 0) substr(s, k + 1) }
     return s
 }
 function aliases(s,   n, a, i, o, e) {
@@ -134,7 +151,8 @@ function aliases(s,   n, a, i, o, e) {
     print aliases($0); next
 }
 {
-    if (match($0, /^[ \t]*[^ \t,]+([ \t]*,[ \t]*[^ \t,]+)*/)) { k = RLENGTH; u = list(substr($0, 1, k), 0); print u runas(substr($0, k + 1)) }
+    k = ulen($0)
+    if (k) { u = list(substr($0, 1, k), 0); print u runas(substr($0, k + 1)) }
     else print
 }' "$1"
 }
