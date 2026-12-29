@@ -11,6 +11,7 @@ setup() {
 
 teardown() {
     [ ! -f "$T/notion.pid" ] || kill "$(cat "$T/notion.pid")" 2>/dev/null || true
+    [ ! -f "$T/share" ] || rm -rf "$(cat "$T/share")"
     rm -rf "$T"
 }
 
@@ -207,15 +208,33 @@ n=\$((n + 1))
 echo \$n > "$T/ssh.count"
 [ ! -f "$T/ssh.fail" ] || exit 255
 [ ! -f "$T/ssh.before.\$n" ] || sh "$T/ssh.before.\$n"
-cd "$T/nas" && exec sh -c "\$*"
+cd "$T/nas" || exit 1
+if [ -f "$T/ssh.truncate.\$n" ]; then head -n 2 | sh -c "\$*"; exit \$?; fi
+exec sh -c "\$*"
 SH
     cat > "$T/bin/docker" <<SH
 #!/bin/sh
 echo "\$*" >> "$T/docker.log"
 case "\$1" in
-    restart) [ ! -f "$T/break" ] || : > "$T/broken"; exit 0 ;;
+    restart)
+        [ ! -f "$T/hook" ] || { mv "$T/hook" "$T/hook.run"; sh "$T/hook.run"; }
+        [ ! -f "$T/restart.hup" ] || { rm "$T/restart.hup"; kill -HUP \$PPID; }
+        [ ! -f "$T/restart.fail" ] || exit 1
+        [ ! -f "$T/break" ] || : > "$T/broken"
+        [ -f "$T/norestart" ] || echo \$((\$(cat "$T/started" 2>/dev/null || echo 0) + 1)) > "$T/started"
+        exit 0
+        ;;
     logs) [ -f "$T/broken" ] && echo "缺少白名單" || echo "Ready to process requests" ;;
-    inspect) [ -f "$T/broken" ] && echo exited || echo running ;;
+    inspect)
+        st=running
+        [ ! -f "$T/broken" ] || st=exited
+        at="2026-01-01T00:00:00.\$(cat "$T/started" 2>/dev/null || echo 0)Z"
+        case "\$3" in
+            *Status*StartedAt*) echo "\$st \$at" ;;
+            *StartedAt*) echo "\$at" ;;
+            *) echo "\$st" ;;
+        esac
+        ;;
 esac
 SH
     chmod +x "$T/bin/ssh" "$T/bin/docker"
@@ -449,4 +468,209 @@ writes() { grep -cv '"/v1/data_sources/' "$T/notion.log" || true; }
     has 02-00-00-00-00-01 b member 個人裝置
     w add --file "$L" 02:00:00:00:00:01 b -
     has 02-00-00-00-00-01 b - 個人裝置
+}
+
+@test "NAS:docker 只從 PATH 或 Container Station 套件設定找，不搜尋共用資料夾" {
+    fake_nas
+    unset WIFI_ALLOW_DOCKER
+    mv "$T/bin/docker" "$T/docker.real"
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    SHARE="/share/wifi-allow-test-$$"
+    echo "$SHARE" > "$T/share"
+    mkdir -p "$SHARE/.qpkg/container-station/bin"
+    printf '#!/bin/sh\n: > %s/planted.ran\nexec %s/docker.real "$@"\n' "$T" "$T" > "$SHARE/.qpkg/container-station/bin/docker"
+    chmod +x "$SHARE/.qpkg/container-station/bin/docker"
+    run w add 02:00:00:00:00:01 a
+    rm -rf "$SHARE"
+    [ ! -e "$T/planted.ran" ]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"docker"* ]]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+}
+
+@test "NAS:從 Container Station 套件設定找到 docker;docker 所在資料夾其他人可寫時停止" {
+    fake_nas
+    unset WIFI_ALLOW_DOCKER
+    mkdir -p "$T/qpkg/container-station/bin"
+    mv "$T/bin/docker" "$T/qpkg/container-station/bin/docker"
+    printf '#!/bin/sh\n[ "$*" = "container-station Install_Path -f /etc/config/qpkg.conf" ] && echo %s/qpkg/container-station\n' "$T" > "$T/bin/getcfg"
+    chmod +x "$T/bin/getcfg"
+    printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -eq 0 ]
+    grep -q '02-00-00-00-00-01' "$T/nas/wifi-macs.txt"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    chmod 777 "$T/qpkg/container-station/bin"
+    run w add 02:00:00:00:00:02 b
+    [ "$status" -ne 0 ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+}
+
+@test "NAS:寫入不跟隨預先放好的符號連結，備份檔權限 600" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    chmod 644 "$T/nas/wifi-macs.txt"
+    printf 'victim\n' > "$T/victim"
+    chmod 644 "$T/victim"
+    ln -s "$T/victim" "$T/nas/.wifi-macs.txt.new"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/victim")" = victim ]
+    [ "$(stat -c %a "$T/victim")" = 644 ]
+    grep -q '02-00-00-00-00-01' "$T/nas/wifi-macs.txt"
+    [ "$(stat -c %a "$T/nas/wifi-macs.txt")" = 600 ]
+    for b in "$T/nas/backup/"*; do [ "$(stat -c %a "$b")" = 600 ]; done
+    [ "$(stat -c %a "$T/nas/backup")" = 700 ]
+}
+
+@test "NAS:backup 是符號連結、設定資料夾其他人可寫時停止，不寫入" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    mkdir "$T/elsewhere"
+    ln -s "$T/elsewhere" "$T/nas/backup"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    rm "$T/nas/backup"
+    chmod 777 "$T/nas"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/nas"* ]]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "NAS:另一個修改還在進行(重啟中)時停止，不會被對方的還原蓋掉" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/old"
+    printf 'bash %s add 02:00:00:00:00:02 b > %s/b.out 2>&1; echo $? > %s/b.status; : > %s/broken\n' "$S" "$T" "$T" "$T" > "$T/hook"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/b.status")" -ne 0 ]
+    grep -q '正在進行' "$T/b.out"
+    cmp "$T/nas/wifi-macs.txt" "$T/old"
+}
+
+@test "NAS:傳送新名單時中斷(只收到一部分)時不寫入" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n02-00-00-00-00-08\told2\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/before"
+    touch "$T/ssh.truncate.2"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    cmp "$T/nas/wifi-macs.txt" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "NAS:docker restart 失敗時不算成功，還原舊檔" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/old"
+    touch "$T/restart.fail"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"還原"* ]]
+    cmp "$T/nas/wifi-macs.txt" "$T/old"
+}
+
+@test "NAS:restart 回成功但容器沒有重新啟動(只有舊的 Ready 紀錄)時不算成功" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    cp "$T/nas/wifi-macs.txt" "$T/old"
+    touch "$T/norestart"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    cmp "$T/nas/wifi-macs.txt" "$T/old"
+}
+
+@test "NAS:寫入後、確認重啟前中斷，重跑同一個指令會重新啟動並完成" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-09\told\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    touch "$T/restart.hup"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -ne 0 ]
+    grep -q '02-00-00-00-00-01' "$T/nas/wifi-macs.txt"
+    : > "$T/docker.log"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -eq 0 ]
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+    : > "$T/docker.log"
+    run w add 02:00:00:00:00:01 a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有變動"* ]]
+    [ ! -s "$T/docker.log" ]
+}
+
+@test "sync-to-notion 不能用 --file(只從 NAS 主檔同步)" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    run w sync-to-notion --file "$T/missing.txt"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--file"* ]]
+    [ "$(writes)" = 0 ]
+    [ "$(notion_page p-phone)" = "phone-b|個人裝置|02-00-00-00-00-0b|olduser|Wi-Fi|True|keep|False" ]
+}
+
+@test "sync-to-notion:要送出的名單不完整時不寫 Notion" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n02-00-00-00-00-0A\tnuc-a_wlan0\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    real="$(command -v python3)"
+    printf '#!/bin/sh\nif [ -n "${ENTRIES:-}" ] && [ -s "$ENTRIES" ]; then sed -i "$ d" "$ENTRIES"; fi\nexec %s "$@"\n' "$real" > "$T/bin/python3"
+    chmod +x "$T/bin/python3"
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [ "$(writes)" = 0 ]
+}
+
+@test "sync-to-notion:Notion 同 MAC 有一列有線、一列無線時不動，回傳失敗" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0E\tx\tusera\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    python3 - "$T/notion.json" <<'PY'
+import copy, json, sys
+s = json.load(open(sys.argv[1]))
+p = copy.deepcopy(next(x for x in s["pages"] if x["id"] == "p-eth"))
+p["id"] = "p-eth-wifi"
+p["properties"]["Ethernet/Wi-Fi"]["select"] = {"name": "Wi-Fi"}
+s["pages"].append(p)
+json.dump(s, open(sys.argv[1], "w"), ensure_ascii=False)
+PY
+    run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"02-00-00-00-00-0E"* ]]
+    ! grep -q 'p-eth-wifi' <(grep -v '"/v1/data_sources/' "$T/notion.log")
+}
+
+@test "sync-to-notion:取得同步鎖後重新讀 NAS 名單;別人正在同步時等候，逾時停止" {
+    fake_nas
+    printf 'mode enforce\n02-00-00-00-00-0B\tphone-b\tuserb\t個人裝置\n' > "$T/nas/wifi-macs.txt"
+    fake_notion
+    printf 'printf "02-00-00-00-00-F1\\tnew\\tusera\\t個人裝置\\n" >> "%s/nas/wifi-macs.txt"\n' "$T" > "$T/ssh.before.4"
+    run w sync-to-notion
+    [ "$status" -eq 0 ]
+    [ "$(notion_page 02-00-00-00-00-F1)" = "new|個人裝置|02-00-00-00-00-F1|usera|Wi-Fi|True||False" ]
+    : > "$T/notion.log"
+    rm -f "$T/ssh.count" "$T/ssh.before.4"
+    printf 'mode enforce\n' > "$T/nas/wifi-macs.txt"
+    mkdir "$T/nas/.wifi-notion.lock"
+    WIFI_ALLOW_LOCK_WAIT=1 run w sync-to-notion
+    [ "$status" -ne 0 ]
+    [[ "$output" == *".wifi-notion.lock"* ]]
+    [ "$(writes)" = 0 ]
+    [ -d "$T/nas/.wifi-notion.lock" ]
+}
+
+@test "--file:新檔權限 600,已有的檔案保留原本的權限" {
+    w add --file "$L" 02:00:00:00:00:01 a
+    [ "$(stat -c %a "$L")" = 600 ]
+    chmod 640 "$L"
+    w add --file "$L" 02:00:00:00:00:02 b
+    [ "$(stat -c %a "$L")" = 640 ]
 }
