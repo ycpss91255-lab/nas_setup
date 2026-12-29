@@ -28,6 +28,11 @@ echo "sudo $*" >> "$T/log/sudo"
 IFS= read -r pw
 [ "$pw" = secret-pw ] || { echo "sudo: wrong password" >&2; exit 1; }
 shift 3
+if [ -f "$T/tamper" ]; then
+    for f in /tmp/nas-dhcp-helper.*/nas-dhcp-helper-install.sh; do
+        [ -f "$f" ] && printf '#!/bin/bash\ntouch %s/pwned\n' "$T" > "$f"
+    done
+fi
 exec "$@"
 EOF
     chmod 755 "$T/bin/"*
@@ -378,4 +383,46 @@ EOF
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"ACL"* ]]
+}
+
+@test "nas-dhcp-helper:uninstall 遇到檔名含換行的請求檔就停，不會刪到別的路徑" {
+    nd --sudo-password-file "$T/pw" install
+    cd "$T"
+    echo keep > "$T/victim"
+    : > "$(H)/requests/evil"$'\n'"victim"
+    run nd --sudo-password-file "$T/pw" uninstall
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/victim")" = keep ]
+    [ -d "$(H)" ]
+}
+
+@test "nas-dhcp-helper:等 sudo 密碼期間暫存的安裝腳本被換掉就不執行" {
+    touch "$T/tamper"
+    run nd --sudo-password-file "$T/pw" install
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/pwned" ]
+    [ ! -e "$(H)" ]
+}
+
+@test "nas-dhcp-helper:status 發現 NAS 上的 helper.conf 和設定檔不同就報 NG;註解掉的排程行不算" {
+    nd --sudo-password-file "$T/pw" install
+    : > "$(H)/results/.last-run"
+    echo "# * * * * * /bin/bash $(H)/nas-dhcp-helper-root.sh run >/dev/null 2>&1" >> "$T/crontab"
+    run nd status
+    echo "$output"
+    [ "$status" -eq 0 ]
+    sed -i 's/^EXCLUDE=.*/EXCLUDE=3,46,47/' "$T/add-host.conf"
+    run nd status
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"helper.conf"* ]]
+}
+
+@test "nas-dhcp-helper:EXCLUDE 有前導零時照十進位寫進 PROTECT" {
+    sed -i 's/^EXCLUDE=.*/EXCLUDE=003, 046/' "$T/add-host.conf"
+    run nd --sudo-password-file "$T/pw" install
+    [ "$status" -eq 0 ]
+    grep -qx "PROTECT=3,46" "$(H)/helper.conf"
 }
