@@ -676,87 +676,119 @@ U6=1000006
 mgr_systemctl() {
     stub systemctl 'case "$*" in
 *"-p Listen"*) echo "/run/docker.sock (Stream)" ;;
-"list-units --type=service --state=running --no-legend --plain user@*.service") for u in ${FAKE_RUNNING:-}; do echo "user@$u.service loaded active running User Manager for UID $u"; done ;;
+"list-units --type=service --state=running --no-legend --plain user@*.service") [ -z "${FAKE_LIST_FAIL:-}" ] || exit 1; for u in ${FAKE_RUNNING:-}; do echo "user@$u.service loaded active running User Manager for UID $u"; done ;;
 "is-active --quiet user@"*) u="${3#user@}"; u="${u%.service}"; [[ " ${FAKE_RUNNING:-} " == *" $u "* ]] ;;
-"--user -M "*"@ list-units"*) [ -z "${FAKE_BUSY_FAIL:-}" ] || exit 1; echo "init.scope loaded active running System and Service Manager"; echo "dbus.service loaded active running D-Bus User Message Bus"; [[ " ${FAKE_BUSY:-} " != *" ${3%@} "* ]] || echo "app.service loaded active running App"; [[ " ${FAKE_SCOPE:-} " != *" ${3%@} "* ]] || echo "run-r1.scope loaded active running tmux" ;;
+"--user -M "*"@ daemon-reload") [ -z "${FAKE_RELOAD_FAIL:-}" ] || exit 1 ;;
 esac'
 }
 
-@test "rootless:here 替安裝前就在跑的 user manager 補 subuid/subgid 並重啟;已配的、本機帳號、docker 群組不動" {
+@test "rootless:here 替安裝前就在跑的 user manager 補 subuid/subgid、data-root 並 daemon-reload,不自動重啟" {
     mgr_systemctl
-    printf '1000006:2000393216:65536\n' > /etc/subuid; printf '1000006:2000393216:65536\n' > /etc/subgid
-    FAKE_RUNNING="1000005 1000006 1000007 1500" run s here
+    FAKE_RUNNING="1000005 1000007 1500" run s here
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx '1000005:2000327680:65536' /etc/subuid
     grep -qx '1000005:2000327680:65536' /etc/subgid
-    ! grep -q '^1000007:' /etc/subuid || false
-    [ "$(grep -c '^1000006:' /etc/subuid)" -eq 1 ]
     [ "$(stat -c '%a %u' /var/lib/rootless-docker/1000005)" = "700 1000005" ]
-    calls | grep -qx "systemctl restart user@${U5}.service"
-    ! calls | grep -E 'restart user@(1000006|1000007|1500)\.service' || false
-}
-
-@test "rootless:here 遇到還有服務在跑的 user manager 不重啟,只 daemon-reload 並提示" {
-    mgr_systemctl
-    FAKE_RUNNING=1000005 FAKE_BUSY=rlu5 run s here
-    echo "$output"
-    [ "$status" -eq 0 ]
-    grep -qx '1000005:2000327680:65536' /etc/subuid
     calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
-    ! calls | grep -q "restart user@${U5}" || false
-    [[ "$output" == *rlu5* ]]
+    ! calls | grep -q 'restart user@' || false
+    [[ "$output" == *"subid --user rlu5 --restart"* ]]
+    ! grep -q '^1000007:' /etc/subuid || false
+    ! calls | grep -qE -- '-M (rladm|rllocal)@' || false
 }
 
-@test "rootless:here 讀不到 user manager 的服務清單時不重啟" {
+@test "rootless:here 不碰已經配好 subuid 與 data-root 的帳號" {
     mgr_systemctl
-    FAKE_RUNNING=1000005 FAKE_BUSY_FAIL=1 run s here
+    printf '1000006:2000393216:65536\n' > /etc/subuid; printf '1000006:2000393216:65536\n' > /etc/subgid
+    install -d -m0711 /var/lib/rootless-docker; install -d -m0700 -o 1000006 /var/lib/rootless-docker/1000006
+    FAKE_RUNNING=1000006 run s here
     [ "$status" -eq 0 ]
-    ! calls | grep -q "restart user@${U5}" || false
+    ! calls | grep -q -- '-M rlu6@' || false
+    [[ "$output" != *"subid --user rlu6"* ]]
 }
 
-@test "rootless:here 遇到 subuid 範圍衝突時只警告,不重啟" {
+@test "rootless:here 重跑時補上次沒建好的 data-root" {
+    mgr_systemctl
+    printf '1000006:2000393216:65536\n' > /etc/subuid; printf '1000006:2000393216:65536\n' > /etc/subgid
+    FAKE_RUNNING=1000006 run s here
+    [ "$status" -eq 0 ]
+    [ "$(stat -c '%a %u' /var/lib/rootless-docker/1000006)" = "700 1000006" ]
+    calls | grep -qx 'systemctl --user -M rlu6@ daemon-reload'
+}
+
+@test "rootless:here 遇到 subuid 範圍衝突時只警告,不 reload" {
     mgr_systemctl
     printf 'rlu5:300000:65536\n' > /etc/subuid
     FAKE_RUNNING=1000005 run s here
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(cat /etc/subuid)" = "rlu5:300000:65536" ]
-    ! calls | grep -q "restart user@${U5}" || false
-    [[ "$output" == *rlu5* ]]
+    ! calls | grep -q -- '-M rlu5@' || false
+    [[ "$output" == *"rlu5 的 subuid/subgid 沒有配"* ]]
 }
 
-@test "rootless:here 重跑時不再重啟已補好的 user manager" {
+@test "rootless:here 列不出正在跑的 user manager 時失敗" {
     mgr_systemctl
-    FAKE_RUNNING=1000005 s here
-    FAKE_RUNNING=1000005 s here
-    [ "$(calls | grep -c "restart user@${U5}.service")" -eq 1 ]
+    FAKE_LIST_FAIL=1 run s here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"列不出正在跑的 user manager"* ]]
 }
 
-@test "rootless:subid 替在跑的 user manager 補好後重啟,沒在跑的不重啟" {
+@test "rootless:here 的 daemon-reload 失敗時警告" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 FAKE_RELOAD_FAIL=1 run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rlu5 的 user manager daemon-reload 失敗"* ]]
+}
+
+@test "rootless:subid 對在跑的 user manager 只 daemon-reload,加 --restart 才重啟" {
     mgr_systemctl
     FAKE_RUNNING=1000005 run s subid --user rlu5
     [ "$status" -eq 0 ]
-    calls | grep -qx "systemctl restart user@${U5}.service"
-    FAKE_RUNNING=1000005 run s subid --user rlu5
-    [ "$(calls | grep -c "restart user@${U5}.service")" -eq 1 ]
-    run s subid --user rlu6
+    calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
+    ! calls | grep -q 'restart user@' || false
+    s here >/dev/null
+    FAKE_RUNNING=1000005 run s subid --user rlu5 --restart
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c "^systemctl restart user@${U5}.service$")" -eq 1 ]
+    run s subid --user rlu6 --restart
     [ "$status" -eq 0 ]
     ! calls | grep -q "restart user@${U6}" || false
 }
 
-@test "rootless:here 遇到 user manager 底下有使用者開的 scope(例如 tmux)時不重啟" {
+@test "rootless:subid --restart 不重啟 docker 群組帳號的 user manager" {
     mgr_systemctl
-    FAKE_RUNNING=1000005 FAKE_SCOPE=rlu5 run s here
-    echo "$output"
-    [ "$status" -eq 0 ]
-    grep -qx '1000005:2000327680:65536' /etc/subuid
-    calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
-    ! calls | grep -q "restart user@${U5}" || false
+    s here >/dev/null
+    FAKE_RUNNING=1000007 run s subid --user rladm --restart
+    [ "$status" -ne 0 ]
+    ! calls | grep -q 'restart user@' || false
 }
 
-@test "rootless:here 查 user manager 時同時看 service 與 scope" {
+@test "rootless:subid 給數字 uid 時用帳號名稱,不會繞過 no-linger" {
     mgr_systemctl
+    install -d -m0755 /etc/rootless-docker; echo rlu5 > /etc/rootless-docker/no-linger
+    FAKE_RUNNING=1000005 run s subid --user 1000005
+    [ "$status" -eq 0 ]
+    sleep 1
+    calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
+    ! calls | grep -q 'enable-linger' || false
+}
+
+@test "rootless:對使用者 user manager 的 systemctl 有 timeout,卡住的 manager 不會讓 here 停住" {
+    mgr_systemctl
+    stub timeout 'shift 3; exec "$@"'
     FAKE_RUNNING=1000005 run s here
-    calls | grep -q -- '--user -M rlu5@ list-units --type=service,scope --state=running'
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'timeout -k 3 10 systemctl --user -M rlu5@ daemon-reload'
+}
+
+@test "rootless:subid --restart 在還沒執行 here(沒有 cgroup 委派設定)時不重啟" {
+    mgr_systemctl
+    FAKE_RUNNING=1000005 run s subid --user rlu5 --restart
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! calls | grep -q 'restart user@' || false
+    [[ "$output" == *"先執行 here"* ]]
 }

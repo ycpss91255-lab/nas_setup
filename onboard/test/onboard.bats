@@ -418,6 +418,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [ "$status" -eq 0 ]
     [[ "$output" == *"install-rootless-docker.sh here"* ]]
     [[ "$output" != *"install-rootless-docker.sh remove"* ]]
+    [[ "$output" == *"install-docker-access.sh remove"* ]]
 }
 
 @test "onboard:範例設定的 jump 類別讓管理者與一般使用者登入,只有管理者有 sudo" {
