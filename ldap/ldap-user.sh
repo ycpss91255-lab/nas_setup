@@ -290,17 +290,22 @@ pw_ldif() {
 }
 
 run_home() {
-    local u="$1"
+    local u="$1" uidn="$2" gid="$3"
     [ "$NO_HOME" -eq 0 ] || { log "略過 NAS 家目錄(--no-home)"; return 0; }
     local h="$SELF_DIR/init-nas-home.sh"
     if [ ! -f "$h" ]; then
         warn "找不到 init-nas-home.sh,NAS 家目錄沒有建立;之後手動建立"
         return 0
     fi
-    local args=(--nas "$HOME_SSH" --user "$u")
-    if bash "$h" --help 2>/dev/null | grep -q -- '--bind-user'; then
-        args+=(--bind-user "$BIND_USER")
+    local help; help="$(bash "$h" --help 2>/dev/null || true)"
+    local args=(--nas "$HOME_SSH")
+    if grep -q -- '--entry' <<< "$help"; then
+        args+=(--entry "${u}:${uidn}:${gid}")
+    elif grep -q -- '--bind-user' <<< "$help"; then
+        args+=(--user "$u" --bind-user "$BIND_USER")
         [ -z "$BIND_PW_FILE" ] || args+=(--bind-pw-file "$BIND_PW_FILE")
+    else
+        args+=(--user "$u")
     fi
     log "建立 NAS 家目錄:bash init-nas-home.sh ${args[*]}"
     bash "$h" "${args[@]}" || warn "NAS 家目錄沒有建立成功，帳號已建立;修好後重跑:bash ${h} ${args[*]}"
@@ -363,7 +368,7 @@ do_add() {
     missing_groups "$u" "${want[@]}"
     add_missing "$u"
     log "完成：已建立 ${u}"
-    run_home "$u"
+    run_home "$u" "$uidn" "$egid"
 }
 
 do_del() {
