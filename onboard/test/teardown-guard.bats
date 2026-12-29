@@ -7,8 +7,10 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
-       /etc/sudoers.d/99-guard /etc/nsswitch.conf /root/backup-guard /home/alice /srv/old-admin /var/lib/systemd/linger)
-TARGETS=(admin-account cleanup-orphans fleet fleet/hosts hostname migrate-local-account onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+       /etc/sudoers.d/99-guard /etc/nsswitch.conf /root/backup-guard /srv/old-admin /var/lib/systemd/linger
+       /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
+       /home/alice "/etc/guard.bak-$(date +%Y%m%d)")
+TARGETS=(admin-account admin-key admin-password admin-rename cleanup-orphans fleet fleet/hosts hostname migrate-local-account onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -46,7 +48,9 @@ setup() {
              /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \
-             /etc/sudoers.d/99-guard /root/backup-guard/guard /home/alice/guard /srv/old-admin/guard \
+             /root/.ssh/config /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf \
+             /var/spool/cron/crontabs/old-admin /home/alice/guard "/etc/guard.bak-$(date +%Y%m%d)" \
+             /etc/sudoers.d/99-guard /root/backup-guard/guard /srv/old-admin/guard \
              /var/lib/systemd/linger/old-admin; do
         mkdir -p "$(dirname "$p")"
         printf 'guard %s\n' "$p" > "$p"
@@ -94,6 +98,9 @@ guard() {
 }
 
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
+@test "teardown 防護:admin-key.bats 在非容器環境不動真實檔案" { guard admin-key; }
+@test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
+@test "teardown 防護:admin-rename.bats 在非容器環境不動真實檔案" { guard admin-rename; }
 @test "teardown 防護:hostname.bats 在非容器環境不動真實檔案" { guard hostname; }
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
