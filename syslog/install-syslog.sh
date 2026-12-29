@@ -118,6 +118,7 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
    and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
         or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection"))
    and not (\$programname == "dhcpd" and \$msg contains "no free leases")
+   and not (\$programname == "kernel" and \$msg contains "brcmf_set_channel: set chanspec" and \$msg contains "fail, reason -52")
    and not ((\$programname == "sshd" or \$programname == "sshd-session") and \$msg contains "connect_to " and \$msg contains "unknown host")
    and not (\$syslogseverity >= 4 and (
         (\$programname == "systemd-xdg-autostart-generator" and (\$msg contains "Assignment outside of section" or \$msg contains "is marked executable"))
@@ -155,6 +156,8 @@ set_timezone() {
     return 0
 }
 
+clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
+
 restart_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl enable rsyslog >/dev/null 2>&1 || true
@@ -162,6 +165,13 @@ restart_rsyslog() {
     else
         warn "沒有 systemd,請自行重新啟動 rsyslog"
     fi
+}
+
+make_spool() {
+    local u g
+    u="$(awk '$1=="$PrivDropToUser" {print $2}' /etc/rsyslog.conf 2>/dev/null || true)"
+    g="$(awk '$1=="$PrivDropToGroup" {print $2}' /etc/rsyslog.conf 2>/dev/null || true)"
+    install -d -m 700 -o "${u:-root}" -g "${g:-root}" "$SPOOL"
 }
 
 # --- install on THIS machine (root) -----------------------------------------
@@ -175,7 +185,7 @@ install_here() {
         apt_q update
         apt_q install rsyslog
     fi
-    install -d -m 700 "$SPOOL"
+    make_spool
 
     local tz_changed=0
     if set_timezone "$TZONE"; then tz_changed=1; fi
@@ -200,6 +210,9 @@ install_here() {
         log "寫入 $CONF"
         restart_rsyslog
     fi
+    if [ "$(clock_synced || true)" = no ]; then
+        warn "$(hostname) 的系統時間沒有和校時伺服器同步,送到 NAS 的紀錄時間可能不準。請用 timedatectl 查看並處理(腳本不會改校時設定)"
+    fi
     logger -p auth.notice -t nas-syslog "install-syslog: $(hostname) 開始送紀錄到 ${NAS_HOST}:${PORT}"
     log "$(hostname) 完成,已送出一則測試紀錄(auth.notice)"
 }
@@ -208,6 +221,7 @@ check_tool() {
     echo "--- 設定檔";  if [ -f "$CONF" ]; then cat "$CONF"; else echo "(沒有 $CONF)"; fi
     echo "--- rsyslog"; systemctl is-active rsyslog 2>/dev/null || echo "(無法查詢)"
     echo "--- 時區"; timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo "(無法查詢)"
+    echo "--- 時間同步"; clock_synced || echo "(無法查詢)"
     echo "--- 暫存佇列(NAS 連不上時才會有檔案)"
     local q found=0
     for q in "$SPOOL/$QUEUE_NAME".*; do [ -e "$q" ] && { ls -la "$q"; found=1; }; done

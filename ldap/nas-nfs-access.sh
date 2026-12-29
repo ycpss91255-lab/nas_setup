@@ -5,25 +5,29 @@ usage() {
     cat <<'TXT'
 把一台主機的 IP 加進或移出 NAS(QTS)共用資料夾的 NFS 主機存取名單。
 在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API,和網頁上「NFS 主機存取」是同一個設定。
+一次可以給多個 IP,只登入一次。
 
 用法:
-  bash nas-nfs-access.sh add    --nas NAS --ip IP [選項]
-  bash nas-nfs-access.sh remove --nas NAS --ip IP [選項]
+  bash nas-nfs-access.sh add    --nas NAS --ip IP [--ip IP ...] [選項]
+  bash nas-nfs-access.sh remove --nas NAS --ip IP [--ip IP ...] [選項]
   bash nas-nfs-access.sh list   --nas NAS [選項]
 
   --nas NAS             NAS 位址,可用 ssh 設定名稱(只取 HostName)
-  --ip IP               主機的 IPv4 位址
+  --ip IP               主機的 IPv4 位址,可重複或用逗號 a,b
+  --config FILE         站點設定檔,讀 NAS_SSH(沒給 --nas 時)與 NAS_USER(預設帳號)
   --share LIST          資料夾,逗號分隔,預設 homes,lab-share,public-share
-  --user NAME           NAS 管理員帳號(沒有預設值);沒給就在終端機問
-  --password-file FILE  管理員密碼檔(權限 600);沒給就當場輸入
+  --user NAME           NAS 管理員帳號的預設值(優先於設定檔);有終端機時會問
+                        「NAS 帳號 [預設]: 」,直接 Enter 就用預設值
+  --password-file FILE  管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示)
   --otp CODE            兩步驟驗證碼(不用終端機時);沒給而帳號開了兩步驟驗證時,在終端機問
   --backup-dir DIR      改之前的設定存在這裡,預設 ~/.local/state/nas-nfs-access
   --dry-run             只列出會改什麼
   --yes                 不再確認
   -h, --help            顯示這份說明
 
-add:新的一筆照名單第一筆的選項(rw、root_squash 等);已經在名單裡就不改。
-remove:拿掉那一筆,其他主機的選項不變;不在名單裡就不改;名單會變空時停止。
+add:新的每一筆照名單第一筆的選項(rw、root_squash 等);已經在名單裡的 IP 不改。
+remove:拿掉這些 IP,其他主機的選項不變;不在名單裡的不改;名單會變空時停止。
+帳號、密碼、兩步驟驗證碼都在終端機問:帳號顯示預設值,密碼不顯示,驗證碼會顯示。
 改之前每個資料夾的設定都存成 <時間>-<資料夾>.pre.xml(600),改完讀回來比對。
 任何資料夾沒開 NFS、讀不到或欄位筆數不一致時,全部都不改。
 套用時有一個資料夾沒改成功就停,印出已經改好的資料夾(那些不會自動改回)。
@@ -35,7 +39,7 @@ TXT
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 
-ACTION=""; NAS=""; IP=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
+ACTION=""; NAS=""; IPS=(); CONFIG=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
 OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""; BASE=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
@@ -54,7 +58,8 @@ esac
 while [ $# -gt 0 ]; do
     case "$1" in
         --nas)           NAS="${2:?}"; shift 2 ;;
-        --ip)            IP="${2:?}"; shift 2 ;;
+        --ip)            IFS=',' read -ra _ips <<< "${2:?}"; IPS+=("${_ips[@]}"); shift 2 ;;
+        --config)        CONFIG="${2:?}"; shift 2 ;;
         --share)         SHARES="${2:?}"; shift 2 ;;
         --user)          USER_NAME="${2:?}"; shift 2 ;;
         --password-file) PW_FILE="${2:?}"; shift 2 ;;
@@ -74,19 +79,35 @@ valid_ip() {
     for o in "${a[@]}"; do [ "$((10#$o))" -le 255 ] || return 1; done
 }
 
-[ -n "$NAS" ] || die "要給 --nas"
-[[ "$NAS" =~ ^[A-Za-z0-9._-]+$ ]] || die "NAS 位址不正確:$NAS"
-if [ -z "$USER_NAME" ]; then
-    { exec 4<>/dev/tty; } 2>/dev/null || die "要給 --user(NAS 管理員帳號)"
-    printf 'NAS 管理員帳號:' >&4
-    read -r USER_NAME <&4 || true
-    exec 4>&-
-    [ -n "$USER_NAME" ] || die "要給 --user(NAS 管理員帳號)"
+tty_read() {
+    local prompt="$1" secret="$2" v
+    { exec 3<>/dev/tty; } 2>/dev/null || return 1
+    printf '%s' "$prompt" >&3
+    if [ "$secret" = 1 ]; then read -rs v <&3 || true; printf '\n' >&3; else read -r v <&3 || true; fi
+    exec 3>&-
+    printf '%s' "$v"
+}
+
+conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r'; }
+
+if [ -n "$CONFIG" ]; then
+    [ -r "$CONFIG" ] || die "讀不到設定檔:$CONFIG"
+    [ -n "$NAS" ] || NAS="$(conf_get NAS_SSH)"
+    [ -n "$USER_NAME" ] || USER_NAME="$(conf_get NAS_USER)"
 fi
-[[ "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "帳號不正確:$USER_NAME"
+[ -n "$NAS" ] || die "要給 --nas,或在 --config 的設定檔寫 NAS_SSH"
+[[ "$NAS" =~ ^[A-Za-z0-9._-]+$ ]] || die "NAS 位址不正確:$NAS"
+[ -z "$USER_NAME" ] || [[ "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "帳號不正確:$USER_NAME"
+IP_LIST=()
 if [ "$ACTION" != list ]; then
-    [ -n "$IP" ] || die "要給 --ip"
-    valid_ip "$IP" || die "IP 不正確:$IP"
+    declare -A _seen=()
+    for ip in "${IPS[@]}"; do
+        [ -n "$ip" ] || continue
+        valid_ip "$ip" || die "IP 不正確:$ip"
+        [ -z "${_seen[$ip]:-}" ] || continue
+        _seen[$ip]=1; IP_LIST+=("$ip")
+    done
+    [ ${#IP_LIST[@]} -gt 0 ] || die "要給 --ip"
 fi
 IFS=',' read -ra SHARE_LIST <<< "$SHARES"
 [ ${#SHARE_LIST[@]} -gt 0 ] || die "沒有資料夾"
@@ -97,6 +118,18 @@ if [ -n "$PW_FILE" ]; then
     case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "--password-file 的權限要是 600(chmod 600 $PW_FILE)" ;; esac
 fi
 command -v curl >/dev/null || die "找不到 curl"
+if prompt_user="$(tty_read "NAS 帳號${USER_NAME:+ [${USER_NAME}]}: " 0)"; then
+    [ -z "$prompt_user" ] || USER_NAME="$prompt_user"
+fi
+[ -n "$USER_NAME" ] || die "要給 --user(NAS 管理員帳號),或在 --config 的設定檔寫 NAS_USER"
+[[ "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "帳號不正確:$USER_NAME"
+PW=""
+if [ -n "$PW_FILE" ]; then
+    PW="$(head -n1 "$PW_FILE")"
+else
+    PW="$(tty_read "NAS ${USER_NAME} 的密碼: " 1)" || die "沒有 --password-file,也沒有終端機可以輸入密碼"
+fi
+[ -n "$PW" ] || die "密碼是空的"
 
 r="$(ssh -G "$NAS" 2>/dev/null | awk '$1=="hostname"{print $2; exit}' || true)"
 [ -z "$r" ] || [ "$r" = "$NAS" ] || { log "NAS ${NAS} -> ${r}(來自 ssh 設定)"; NAS="$r"; }
@@ -123,23 +156,14 @@ auth_request() {
 read_otp() {
     local code
     if [ -n "$OTP" ]; then printf '%s' "$OTP"; return 0; fi
-    { exec 3<>/dev/tty; } 2>/dev/null || die "${USER_NAME} 開了兩步驟驗證,沒有終端機可以輸入驗證碼;請加 --otp <驗證碼>"
-    printf '請輸入兩步驟驗證碼:' >&3
-    read -r code <&3 || true
-    exec 3>&-
+    code="$(tty_read '請輸入兩步驟驗證碼: ' 0)" || die "${USER_NAME} 開了兩步驟驗證,沒有終端機可以輸入驗證碼;請加 --otp <驗證碼>"
     [[ "$code" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
     printf '%s' "$code"
 }
 
 login() {
-    local pw resp code
-    if [ -n "$PW_FILE" ]; then
-        pw="$(head -n1 "$PW_FILE")"
-    else
-        [ -t 0 ] || die "沒有 --password-file 時需要互動式終端機"
-        read -rsp "NAS 管理員 ${USER_NAME} 的密碼:" pw; echo
-    fi
-    [ -n "$pw" ] || die "密碼是空的"
+    local pw="$PW" resp code
+    PW=""
     resp="$(auth_request "$pw")"
     [ -n "$resp" ] || die "連不到 ${BASE}"
     if [ "$(xml_field "$resp" authPassed)" != 1 ] && { [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; }; then
@@ -205,15 +229,20 @@ covering_net() {
 }
 
 new_lists() {
-    local s="$1" k i j a out idx=()
+    local s="$1" k i j a ip out idx=() add=()
     declare -gA NEW=()
     IFS=',' read -ra a <<< "${V[$s.allowIp]}"
-    for i in "${!a[@]}"; do [ "${a[$i]}" != "$IP" ] || idx+=("$i"); done
+    for ip in "${IP_LIST[@]}"; do
+        for i in "${!a[@]}"; do [ "${a[$i]}" != "$ip" ] || idx+=("$i"); done
+        has_ip "$s" "$ip" || add+=("$ip")
+    done
     for i in "${!LISTS[@]}"; do
         k="${LISTS[$i]}"
         IFS=',' read -ra a <<< "${V[$s.$k]}"
         if [ "$ACTION" = add ]; then
-            if [ "$k" = allowIp ]; then a+=("$IP"); elif [ ${#a[@]} -gt 0 ]; then a+=("${a[0]}"); else a+=("${DEFAULTS[$i]}"); fi
+            for ip in "${add[@]}"; do
+                if [ "$k" = allowIp ]; then a+=("$ip"); elif [ ${#a[@]} -gt 0 ]; then a+=("${a[0]}"); else a+=("${DEFAULTS[$i]}"); fi
+            done
         else
             for j in "${idx[@]}"; do unset "a[$j]"; done
         fi
@@ -278,17 +307,25 @@ if [ "$ACTION" = list ]; then
 fi
 
 todo=(); covered=()
+IP_TEXT="$(IFS=,; echo "${IP_LIST[*]}")"
 for s in "${SHARE_LIST[@]}"; do
-    if [ "$ACTION" = add ] && has_ip "$s" "$IP"; then log "${s}:已經有 ${IP},不改"; continue; fi
-    if [ "$ACTION" = remove ] && net="$(covering_net "$s" "$IP")"; then covered+=("${s}(${net})"); fi
-    if [ "$ACTION" = remove ] && ! has_ip "$s" "$IP"; then log "${s}:沒有 ${IP} 這一筆,不改"; continue; fi
+    change=0
+    for ip in "${IP_LIST[@]}"; do
+        if [ "$ACTION" = add ]; then
+            if has_ip "$s" "$ip"; then log "${s}:已經有 ${ip},不改"; else change=1; fi
+        else
+            if net="$(covering_net "$s" "$ip")"; then covered+=("${s}:${ip}(${net})"); fi
+            if has_ip "$s" "$ip"; then change=1; else log "${s}:沒有 ${ip} 這一筆,不改"; fi
+        fi
+    done
+    [ "$change" -eq 1 ] || continue
     if [ "$ACTION" = remove ]; then
         new_lists "$s"
-        [ -n "${NEW[allowIp]}" ] || die "${s} 拿掉 ${IP} 後名單會變空,全部都不改"
+        [ -n "${NEW[allowIp]}" ] || die "${s} 拿掉 ${IP_TEXT} 後名單會變空,全部都不改"
     fi
     todo+=("$s")
 done
-[ ${#covered[@]} -eq 0 ] || die "${IP} 還在這些資料夾名單的網段裡,拿掉單一筆也還能存取:${covered[*]}。要先在網頁上拆開網段,全部都不改"
+[ ${#covered[@]} -eq 0 ] || die "這些 IP 還在資料夾名單的網段裡,拿掉單一筆也還能存取:${covered[*]}。要先在網頁上拆開網段,全部都不改"
 [ ${#todo[@]} -gt 0 ] || { log "不用改"; exit 0; }
 
 for s in "${todo[@]}"; do

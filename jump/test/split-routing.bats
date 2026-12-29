@@ -60,7 +60,7 @@ s() { bash "$SR" "$@"; }
     grep -q '"labx0"' "$T/out/lab-split.nft"
     grep -q '"up0"' "$T/out/lab-split.nft"
     grep -q '"up0"' "$T/out/lab-guard.nft"
-    grep -q 'dport { 22, 9100 }' "$T/out/lab-guard.nft"
+    grep -q '"corp0"' "$T/out/lab-guard.nft"
     grep -q '02:00:00:00:00:01' "$T/out/90-lab-split"
 }
 
@@ -555,24 +555,32 @@ TXT
     [ -x "$T/target.sh" ]
 }
 
-ssh_conf() {
-    set_conf CORP_SSH_SRC 198.51.100.0/24
-    set_conf ADMIN_USER admin-user
-}
+ssh_conf() { set_conf ADMIN_USER admin-user; }
 sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192.0.2.1,lport=22"; }
 
-@test "split-routing:lab_guard 放行公司指定來源的 SSH(限速),排在公司側 drop 之前" {
-    ssh_conf
+@test "split-routing:lab_guard 公司側只收已建立的連線與 DHCP 回覆,其他新連線一律丟掉" {
     s render --config "$CONF" --out "$T/out"
     g="$T/out/lab-guard.nft"
-    rule='iifname "corp0" ip saddr 198.51.100.0/24 tcp dport 22 ct state new limit rate 10/minute burst 20 packets counter accept'
-    a="$(grep -nF "$rule" "$g" | cut -d: -f1)"
-    d="$(grep -nF 'iifname "corp0" tcp dport { 22, 9100 } counter drop' "$g" | cut -d: -f1)"
-    [ -n "$a" ] && [ -n "$d" ] && [ "$a" -lt "$d" ]
+    mapfile -t rules < <(grep -F 'iifname "corp0"' "$g" | sed 's/^[[:space:]]*//')
+    [ "${#rules[@]}" -eq 3 ]
+    [ "${rules[0]}" = 'iifname "corp0" ct state established,related accept' ]
+    [ "${rules[1]}" = 'iifname "corp0" udp sport 67 udp dport 68 accept' ]
+    [ "${rules[2]}" = 'iifname "corp0" counter drop' ]
+    if grep -q 'dport 22' "$g"; then false; fi
     nft -c -f "$g"
 }
 
-@test "split-routing:sshd drop-in:管理帳號只用 key,只接受公司指定來源與實驗室,其他帳號只限實驗室" {
+@test "split-routing:設定檔還有已移除的公司端登入或黑名單鍵時停止" {
+    for k in CORP_SSH_SRC=198.51.100.0/24 CORP_LOGIN_GROUPS=ops-users CORP_LOGIN_HOSTS=host-a.example.com=192.0.2.10 GUARD_TCP_PORTS=22 GUARD_UDP_PORTS=123; do
+        write_conf
+        echo "$k" >> "$CONF"
+        run s render --config "$CONF" --out "$T/out"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"${k%%=*}"* ]]
+    done
+}
+
+@test "split-routing:sshd drop-in:管理帳號只用 key,所有帳號只接受實驗室網段" {
     ssh_conf
     s render --config "$CONF" --out "$T/out"
     f="$T/out/sshd-50-admin-user.conf"
@@ -584,15 +592,31 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     grep -qx 'kbdinteractiveauthentication no' <<< "$out"
     grep -qx 'authenticationmethods publickey' <<< "$out"
     if grep -q '^denyusers' <<< "$out"; then false; fi
-    out="$(sshd_T admin-user 198.51.100.7)"
-    grep -qx 'maxauthtries 3' <<< "$out"
-    grep -qx 'x11forwarding no' <<< "$out"
-    grep -qx 'allowagentforwarding no' <<< "$out"
-    grep -qx 'allowtcpforwarding yes' <<< "$out"
-    if grep -q '^denyusers' <<< "$out"; then false; fi
-    grep -qx 'denyusers admin-user' <<< "$(sshd_T admin-user 203.0.113.200)"
-    grep -qx 'denyusers \*' <<< "$(sshd_T alice 198.51.100.7)"
     if grep -q '^denyusers' <<< "$(sshd_T alice 192.0.2.5)"; then false; fi
+    for a in 198.51.100.7 203.0.113.2 203.0.113.200 198.51.100.200; do
+        grep -qx 'denyusers admin-user' <<< "$(sshd_T admin-user "$a")"
+        grep -qx 'denyusers \*' <<< "$(sshd_T alice "$a")"
+    done
+    if grep -qiE 'PermitOpen|AllowGroups|PasswordAuthentication yes' "$f"; then false; fi
+}
+
+@test "split-routing:sshd drop-in:所有帳號(含管理帳號)都不能轉送,實驗室來源仍可登入" {
+    ssh_conf
+    s render --config "$CONF" --out "$T/out"
+    f="$T/out/sshd-50-admin-user.conf"
+    printf 'Include %s\nX11Forwarding yes\nAllowTcpForwarding yes\nAllowStreamLocalForwarding yes\nPermitTunnel yes\nAllowAgentForwarding yes\n' "$f" > "$T/sshd_config"
+    sshd -t -f "$T/sshd_config"
+    for u in admin-user alice; do
+        for a in 192.0.2.5 198.51.100.7; do
+            out="$(sshd_T "$u" "$a")"
+            grep -qx 'allowtcpforwarding no' <<< "$out"
+            grep -qx 'allowstreamlocalforwarding no' <<< "$out"
+            grep -qx 'permittunnel no' <<< "$out"
+            grep -qx 'x11forwarding no' <<< "$out"
+            grep -qx 'allowagentforwarding no' <<< "$out"
+        done
+        if grep -q '^denyusers' <<< "$(sshd_T "$u" 192.0.2.5)"; then false; fi
+    done
 }
 
 @test "split-routing:here 安裝 sshd drop-in,通過 sshd -t 後重新載入" {
@@ -623,45 +647,4 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     run s render --config "$CONF" --out "$T/out"
     [ "$status" -ne 0 ]
     [[ "$output" == *"SRC_TABLE"* ]]
-}
-
-ldap_conf() {
-    ssh_conf
-    set_conf CORP_LOGIN_GROUPS "ops-admins ops-users"
-    set_conf CORP_LOGIN_HOSTS host-a.example.com=192.0.2.10,host-b.example.com=192.0.2.11
-}
-
-@test "split-routing:sshd drop-in:公司來源的群組成員可以用密碼登入,只能轉送到站點主機的 22" {
-    ldap_conf
-    s render --config "$CONF" --out "$T/out"
-    f="$T/out/sshd-50-admin-user.conf"
-    printf 'Include %s\n' "$f" > "$T/sshd_config"
-    sshd -t -f "$T/sshd_config"
-    out="$(sshd_T alice 198.51.100.7)"
-    grep -qx 'passwordauthentication yes' <<< "$out"
-    grep -qx 'allowgroups ops-admins' <<< "$out"
-    grep -qx 'allowgroups ops-users' <<< "$out"
-    grep -qx 'allowtcpforwarding local' <<< "$out"
-    grep -qx 'allowstreamlocalforwarding no' <<< "$out"
-    grep -qx 'maxauthtries 3' <<< "$out"
-    grep -qx 'permitopen 192.0.2.10:22 host-a.example.com:22 192.0.2.11:22 host-b.example.com:22' <<< "$out"
-    if grep -q '^denyusers' <<< "$out"; then false; fi
-    out="$(sshd_T alice 192.0.2.5)"
-    if grep -q '^denyusers\|^allowgroups' <<< "$out"; then false; fi
-    grep -qx 'denyusers \*' <<< "$(sshd_T alice 203.0.113.200)"
-    out="$(sshd_T admin-user 198.51.100.7)"
-    grep -qx 'authenticationmethods publickey' <<< "$out"
-    grep -qx 'passwordauthentication no' <<< "$out"
-}
-
-@test "split-routing:沒有群組或主機清單時,不產生公司來源的密碼登入區塊" {
-    ssh_conf
-    set_conf CORP_LOGIN_GROUPS none
-    set_conf CORP_LOGIN_HOSTS host-a.example.com=192.0.2.10
-    s render --config "$CONF" --out "$T/out"
-    if grep -q 'PasswordAuthentication yes' "$T/out/sshd-50-admin-user.conf"; then false; fi
-    set_conf CORP_LOGIN_GROUPS ops-users
-    set_conf CORP_LOGIN_HOSTS none
-    s render --config "$CONF" --out "$T/out"
-    if grep -q 'PasswordAuthentication yes' "$T/out/sshd-50-admin-user.conf"; then false; fi
 }

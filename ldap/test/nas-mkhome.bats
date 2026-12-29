@@ -112,3 +112,13 @@ P
     [[ "$output" == *"exists erin"* ]]
     [[ "$output" == *"擁有者"* ]]
 }
+
+@test "nas-mkhome:NAS 的 chmod 會改 group:: 項目時也建得出 group 是 --- 的家目錄" {
+    run python3 /repo/ldap/test/qnap-chmod.py /repo/ldap/nas-mkhome.py --homes "$H" --entry erin:2021:1234
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"created erin"* ]]
+    [ "$(stat -c '%u %g %a' "$H/erin")" = "2021 1234 770" ]
+    [ "$(acl erin group)" = "$(printf 'group::---\ngroup:0:rwx')" ]
+    [ "$(acl erin default:group)" = "$(printf 'default:group::---\ndefault:group:0:rwx')" ]
+}

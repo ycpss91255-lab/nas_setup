@@ -205,20 +205,34 @@ def parse_nodes():
             text = f.read()
     except (FileNotFoundError, IsADirectoryError):
         die(f"{NODES} not found")
-    entries = []
+    items = []
+    indent = None
     for line in text.splitlines():
-        line = line.split("#", 1)[0]
-        m = re.search(r"targets:\s*\[\s*['\"]?([^'\",\]\s]+)", line)
-        if m:
-            entries.append({"target": m.group(1)})
+        line = re.sub(r"(^|\s)#.*", "", line).rstrip()
+        if not line or line == "---":
             continue
-        if entries:
-            for key, value in re.findall(r"\b(host|gpu|gpu_port|access):\s*['\"]?([A-Za-z0-9_.-]+)", line):
-                entries[-1].setdefault(key, value)
+        dash = re.match(r"(\s*)-(?:\s|$)", line)
+        if dash and (indent is None or len(dash.group(1)) <= indent):
+            indent = len(dash.group(1))
+            items.append(line)
+        elif items:
+            items[-1] += "\n" + line
+    entries = []
+    for item in items:
+        m = re.search(r"\btargets:\s*(?:\[\s*|-\s+)['\"]?([^'\",\]\s]+)", item)
+        if not m:
+            die(f"{NODES}: entry without targets: {' '.join(item.split())}")
+        entry = {"target": m.group(1)}
+        for key, value in re.findall(r"\b(host|gpu|gpu_port|access):\s*['\"]?([A-Za-z0-9_.-]+)", item):
+            entry.setdefault(key, value)
+        entries.append(entry)
     nodes = []
     for e in entries:
         if "host" not in e:
+            log(f"warning: {NODES}: {e['target']} has no host label, skipped")
             continue
+        if any(n["host"] == e["host"] for n in nodes):
+            die(f"{NODES}: host {e['host']} is duplicated")
         addr, _, port = e["target"].rpartition(":")
         if not addr:
             addr, port = e["target"], "9100"
@@ -503,7 +517,7 @@ def ensure_directory(auth, mappings):
             die(f"{label} is not set")
     params = {
         "idp_type": "1",
-        "host": "ldaps://" + LDAP_HOST if LDAP_PORT == "636" else "ldap://" + LDAP_HOST,
+        "host": "ldaps://" + LDAP_HOST,
         "port": LDAP_PORT,
         "base_dn": "ou=people," + LDAP_BASE_DN,
         "search_attribute": "uid",
