@@ -414,17 +414,21 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
+| `CLASS_<類別>_OFFLINE_DAYS` | 連不到 NAS 時 LDAP 帳號離線登入的期限天數(交給 `install-sssd-ldap.sh --offline-days`)。沒設 = 30 天,`0` = 不過期(場域主機) |
 | `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
 
-範例設定檔有五個類別:
+範例設定檔有六個類別:
 
 | 類別 | 用途 | 可登入 | docker | NAS 資料夾 | 監控 |
 |---|---|---|---|---|---|
 | `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
+| `field` | 帶到場域、長時間離線的 Jetson | 同 `jetson` | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
 | `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)），廠商本機帳號 `dgx` 留在 docker 群組 | 個人、共用 | node-exporter、GPU exporter |
+
+`field` 類別和 `jetson` 一樣，只多了 `OFFLINE_DAYS=0`:離線多久都讓之前在這台登入過的 LDAP 使用者登入，在 NAS 停用的帳號在這台連回 NAS 前也還能用。帶出去前的檢查清單見 [場域主機:離線不過期](../ldap/README.md#場域主機離線不過期)。
 
 跳板機的 SSH 轉送由[分流腳本](../jump/README.md)關閉。先限制 `CLASS_jump_ALLOW` 只准管理者，兩份設定檔的 `ADMIN_USER` 要一致。直接在跳板機操作，於還原計時器到期前確認。
 

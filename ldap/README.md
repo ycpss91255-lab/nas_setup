@@ -20,6 +20,7 @@
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
     - [離線登入期限](#離線登入期限)
+    - [場域主機:離線不過期](#場域主機離線不過期)
 - [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
   - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
   - [NAS 匯入](#nas-匯入)
@@ -224,11 +225,11 @@ sudo docker rm -f <容器>
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
 | SMB | NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)不能用 SMB 登入 NAS(2026-12-29 實測)。NAS 網頁、節點 SSH、NFS 掛載的資料夾不受影響 |
-| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線登入就加 `--no-cache-credentials`,連不到 NAS 時密碼和 SSH 公鑰都登不進去 |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線登入就加 `--no-cache-credentials`,連不到 NAS 時密碼和 SSH 公鑰都登不進去。期限用 `--offline-days N` 改,`0` = 不過期(場域主機，見[場域主機:離線不過期](#場域主機離線不過期)) |
 
 ### 離線登入期限
 
-`[pam]` 的 `offline_credentials_expiration = 30`,單位是天。節點連不到 NAS 時:
+`[pam]` 的 `offline_credentials_expiration = 30`,單位是天(`--offline-days N` 可改,`0` = 不過期)。節點連不到 NAS 時:
 
 - 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
 - 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
@@ -246,6 +247,26 @@ sudo docker rm -f <容器>
   - 期限內已刪除的帳號仍可用公鑰登入，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
   - 檢查程式是 `/usr/local/sbin/ldap-offline-key-check`,由 PAM(`/usr/share/pam-configs/ldap-offline-key`)呼叫;拒絕時寫進 auth log(`ldap-offline-key-check`)。`remove-sssd-ldap.sh` 會先停用 PAM 設定再刪掉它與 `/var/lib/ldap-offline-key`;`cleanup-ldap-user.sh` 會刪掉那個人的時間檔。
 - 既有節點要重跑 `install-sssd-ldap.sh` 才會生效(公鑰的檢查也是);之前登入過的人，照原本的上次登入時間算。
+
+### 場域主機:離線不過期
+
+帶到場域、長時間連不到 NAS 的主機(例如 Jetson)用 `--offline-days 0`。onboard 用 `field` 類別(`CLASS_field_OFFLINE_DAYS=0`,見 [onboard 的機器類別](../onboard/README.md#機器類別)),其他主機維持 30 天。
+
+- `offline_credentials_expiration = 0`:sssd 的密碼與 SSH 公鑰的離線檢查都不過期。連不到 NAS 時，**之前在這台、連得到 NAS 時登入過的 LDAP 使用者**(密碼或公鑰)可以一直登入，不管離線多久。
+- 從沒在這台連得到 NAS 時登入過的人，離線時仍然登不進去(沒有快取、也沒有公鑰登入時間)。
+- **在 NAS 停用或刪除的帳號、改掉的舊密碼，在這台重新連上 NAS 之前都還能用。** 連回實驗室網路後，sssd 恢復 Online 才會照 NAS 的現況;刪帳號要再對這台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
+- 本機管理帳號(onboard 的 `ADMIN_USER`)不受離線期限影響，但它的 SSH 只接受 `SUBNET`(實驗室網段)連入([onboard 的 admin](../onboard/README.md))。場域的網段不同時，只能接螢幕鍵盤登入，或從實驗室網段的機器連。LDAP 帳號沒有網段限制。
+- 重跑 `install-sssd-ldap.sh` 時要再帶 `--offline-days 0`(onboard 用 `field` 類別會自動帶),沒帶會改回 30 天。`install-all.sh` 不會帶這個參數，場域主機不要用它重跑，改用 onboard 的 `field` 類別。
+
+**帶出去之前的檢查清單**(在實驗室、連得到 NAS 時做):
+
+1. 用 `field` 類別跑完 onboard,`verify` 通過。
+2. 確認 `/etc/sssd/sssd.conf` 的 `[pam]` 是 `offline_credentials_expiration = 0`。
+3. 到場域要用這台的人，每個人都先用**自己的帳號**在這台登入一次。用公鑰登入的人，公鑰要先放進這台的 `~/.ssh/authorized_keys`(新機器上還沒有，先用密碼登入再放)。離線時要用密碼登入或要 `sudo` 的人，這次一定要用密碼登入(只用公鑰登入不會留下密碼快取)。
+4. 確認每個人在這台有線上登入紀錄：公鑰登入過的人有 `/var/lib/ldap-offline-key/<使用者>`;密碼登入過的人，sssd 快取裡有 `lastOnlineAuth`(`sudo ldbsearch -H /var/lib/sss/db/cache_<網域>.ldb -b cn=users,cn=<網域>,cn=sysdb '(name=<使用者>@<網域>)' lastOnlineAuth`)。
+5. 確認本機管理帳號的 SSH key 登入可用。它只接受實驗室網段連入，場域要用它就準備螢幕鍵盤。
+6. 需要的 docker 映像檔、套件先下載好(離線時抓不到)。NAS 資料夾(家目錄的 NAS 資料夾、共用資料夾)離線時不能用，要用的資料先複製到本機。
+7. syslog 離線時存在本機的暫存佇列(上限 200 MB,見 [syslog](../syslog/README.md)),連回實驗室後自動補送。
 
 ---
 
