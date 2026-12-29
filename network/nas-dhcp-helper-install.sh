@@ -196,20 +196,20 @@ put() {
 
 owner_is() { [ "$(stat -c %u "$1")" = "$2" ]; }
 
-entries() {
-    local f
-    for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-        if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\n' "$f"; fi
-    done
+okname() {
+    case "${1##*/}" in
+        *[!A-Za-z0-9._-]*) BAD="$(dirname -- "$1") 裡有檔名含特殊字元(換行、空白等)的項目"; return 1 ;;
+    esac
 }
 
 BAD=""
 layout_ok() {
-    local d=$1 uid=$2 f b
+    local d=$1 uid=$2 f b g
     BAD=""
     owner_is "$d" 0 || { BAD="$d 不是 root 擁有"; return 1; }
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
+    for f in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        okname "$f" || return 1
         b=${f##*/}
         case "$b" in
             "$ROOT"|helper.conf|"$ROOT.tmp"|helper.conf.tmp)
@@ -221,38 +221,44 @@ layout_ok() {
                 [ -z "$uid" ] || owner_is "$f" "$uid" || { BAD="$f 的擁有者不是設定的帳號"; return 1; } ;;
             *) BAD="$f 不是小幫手的檔案"; return 1 ;;
         esac
-    done <<< "$(entries "$d")"
+    done
     if [ -f "$d/helper.conf" ]; then
         [ "$(sed -n 's/^DIR=//p' "$d/helper.conf" | head -n1)" = "$d" ] || { BAD="$d/helper.conf 的 DIR 不是 $d"; return 1; }
     fi
     if [ -d "$d/work" ]; then
-        while IFS= read -r f; do
-            [ -n "$f" ] || continue
+        for f in "$d/work"/* "$d/work"/.[!.]* "$d/work"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            okname "$f" || return 1
             b=${f##*/}
             case "$b" in
                 lock)
                     [ -d "$f" ] && [ ! -L "$f" ] || { BAD="$f 不是資料夾"; return 1; }
-                    [ -z "$(entries "$f" | grep -v '/pid$' || true)" ] || { BAD="$f 裡有不認得的檔案"; return 1; } ;;
+                    for g in "$f"/* "$f"/.[!.]* "$f"/..?*; do
+                        [ -e "$g" ] || [ -L "$g" ] || continue
+                        [ "${g##*/}" = pid ] || { BAD="$f 裡有不認得的檔案"; return 1; }
+                    done ;;
                 req.*|qs.out) [ ! -d "$f" ] || [ -L "$f" ] || { BAD="$f 是資料夾"; return 1; } ;;
                 *) BAD="$f 不是小幫手的檔案"; return 1 ;;
             esac
-        done <<< "$(entries "$d/work")"
+        done
     fi
     if [ -d "$d/results" ]; then
-        while IFS= read -r f; do
-            [ -n "$f" ] || continue
+        for f in "$d/results"/* "$d/results"/.[!.]* "$d/results"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            okname "$f" || return 1
             b=${f##*/}
             case "$b" in
                 *.res|.*.tmp|.last-run) [ ! -d "$f" ] || [ -L "$f" ] || { BAD="$f 是資料夾"; return 1; } ;;
                 *) BAD="$f 不是小幫手的檔案"; return 1 ;;
             esac
-        done <<< "$(entries "$d/results")"
+        done
     fi
     if [ -d "$d/requests" ]; then
-        while IFS= read -r f; do
-            [ -n "$f" ] || continue
+        for f in "$d/requests"/* "$d/requests"/.[!.]* "$d/requests"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            okname "$f" || return 1
             [ ! -d "$f" ] || [ -L "$f" ] || { BAD="$f 是資料夾"; return 1; }
-        done <<< "$(entries "$d/requests")"
+        done
     fi
     return 0
 }
@@ -307,11 +313,12 @@ helper_running() {
 
 rmfiles() {
     local f
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
+    for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        okname "$f" || return 1
         if [ -d "$f" ] && [ ! -L "$f" ]; then continue; fi
         rm -f -- "$f" || return 1
-    done <<< "$(entries "$1")"
+    done
 }
 
 uninstall() {
@@ -362,7 +369,7 @@ st() {
 }
 
 status() {
-    local dir=$1 sha_root=$2 uid=$3 line n age why p a
+    local dir=$1 sha_root=$2 uid=$3 sha_conf=${4:-} line n age why p a
     apath DIR "$dir"
     line=$(cronline "$dir")
     if [ ! -d "$dir" ]; then ng "沒有安裝($dir 不存在)"; echo "有問題，見上面 NG"; exit 1; fi
@@ -378,7 +385,10 @@ status() {
         [ -z "$a" ] || ng "$p 有寫入 ACL:$a"
     done
     if [ "$(sha256sum < "$dir/$ROOT" 2>/dev/null | cut -d' ' -f1)" = "$sha_root" ]; then ok "$ROOT 與 repo 相同"; else ng "$ROOT 與 repo 不同(重新 install)"; fi
-    n=$(grep -cF "/$ROOT run" "$CRONTAB" || true)
+    if [ -n "$sha_conf" ]; then
+        if [ "$(sha256sum < "$dir/helper.conf" 2>/dev/null | cut -d' ' -f1)" = "$sha_conf" ]; then ok "helper.conf 與設定檔相同"; else ng "helper.conf 與設定檔算出來的不同(改過設定檔要重新 install)"; fi
+    fi
+    n=$(grep -v '^[[:space:]]*#' "$CRONTAB" | grep -cF "/$ROOT run" || true)
     if [ "$n" = 1 ] && grep -qxF "$line" "$CRONTAB"; then ok "排程:$line"; else ng "$CRONTAB 的排程有 $n 行或內容不對，應該是:$line"; fi
     if [ -f "$dir/results/.last-run" ]; then
         age=$(( $(date +%s) - $(stat -c %Y "$dir/results/.last-run") ))
@@ -394,6 +404,6 @@ op=${1:-}
 case "$op" in
     install) [ $# -eq 4 ] || die "用法:install 暫存資料夾 sha256(腳本) sha256(設定)" 2; install "$2" "$3" "$4" ;;
     uninstall) [ $# -eq 2 ] || die "用法:uninstall 資料夾" 2; uninstall "$2" ;;
-    status) [ $# -eq 4 ] || die "用法:status 資料夾 sha256(腳本) uid" 2; status "$2" "$3" "$4" ;;
+    status) [ $# -eq 4 ] || [ $# -eq 5 ] || die "用法:status 資料夾 sha256(腳本) uid [sha256(設定)]" 2; status "$2" "$3" "$4" "${5:-}" ;;
     *) die "不認得的指令:$op(install|uninstall|status)" 2 ;;
 esac
