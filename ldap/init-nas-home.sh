@@ -12,7 +12,7 @@ NAS=""; USERS=(); BIND_USER=""; PW_FILE=""; IMAGE=""; CONFIG=""; GIVEN=()
 usage() {
     cat <<'EOF'
 用法:bash init-nas-home.sh [--config <站點設定檔>] [--nas <NAS>] --user <帳號>[,<帳號>...] [選項]
-      bash init-nas-home.sh --nas <NAS> --entry <帳號>:<uid>:<gid> [--entry ...]
+      bash init-nas-home.sh [--config <站點設定檔>] [--nas <NAS>] --entry <帳號>:<uid>:<gid> [--entry ...]
 
 替 LDAP 帳號在 NAS 上建立家目錄(homes/<帳號>),不用該帳號的密碼,也不用等他登入 NAS。
 在你自己的電腦上執行,透過 SSH 登入 NAS(要能執行 docker 的 NAS 管理員帳號):
@@ -41,15 +41,19 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 valid_id() { [[ "$1" =~ ^(0|[1-9][0-9]{0,9})$ ]] && [ "$1" -lt 4294967295 ]; }
 trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
 
+need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 要給值"; }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --config)       CONFIG="${2:?}"; shift 2 ;;
-        --nas)          NAS="${2:?}"; shift 2 ;;
-        --entry)        GIVEN+=("${2:?}"); shift 2 ;;
-        --user)         IFS=',' read -ra _u <<< "${2:?}"; USERS+=("${_u[@]}"); shift 2 ;;
-        --bind-user)    BIND_USER="${2:?}"; shift 2 ;;
-        --bind-pw-file) PW_FILE="${2:?}"; shift 2 ;;
-        --image)        IMAGE="${2:?}"; shift 2 ;;
+        --config|--nas|--entry|--user|--bind-user|--bind-pw-file|--image) need "$@" ;;
+    esac
+    case "$1" in
+        --config)       CONFIG="$2"; shift 2 ;;
+        --nas)          NAS="$2"; shift 2 ;;
+        --entry)        GIVEN+=("$2"); shift 2 ;;
+        --user)         IFS=',' read -ra _u <<< "$2"; USERS+=("${_u[@]}"); shift 2 ;;
+        --bind-user)    BIND_USER="$2"; shift 2 ;;
+        --bind-pw-file) PW_FILE="$2"; shift 2 ;;
+        --image)        IMAGE="$2"; shift 2 ;;
         -h|--help)      usage; exit 0 ;;
         *)              die "不認得的參數:$1(請看 --help)" ;;
     esac
@@ -116,7 +120,9 @@ if [ ${#USERS[@]} -gt 0 ]; then
     LOOKUP='set -eu
 umask 077
 f=$(mktemp)
-trap "rm -f \"$f\"" EXIT
+cleanup() { rm -f "$f"; }
+trap cleanup EXIT
+trap "cleanup; exit 130" INT TERM HUP
 head -n1 | tr -d "\r\n" > "$f"
 base=$(/sbin/getcfg "LDAP Server" base)
 [ -n "$base" ] || exit 4
