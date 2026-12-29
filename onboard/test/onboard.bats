@@ -489,8 +489,8 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 
 @test "onboard:範例設定的 dgx 類別不跳過 docker 與 rootless" {
     grep -q '^CLASS_dgx_ALLOW=' /repo/onboard/onboard.conf.example
-    ! grep -E '^CLASS_dgx_SKIP=' /repo/onboard/onboard.conf.example | grep -Eq '(=|,)(docker|rootless)(,|$)'
-    ! grep -Eq '^CLASS_dgx_(DOCKER=skip|ROOTLESS=no)$' /repo/onboard/onboard.conf.example
+    ! grep -E '^CLASS_dgx_SKIP=' /repo/onboard/onboard.conf.example | grep -Eq '(=|,)(docker|rootless)(,|$)' || false
+    ! grep -Eq '^CLASS_dgx_(DOCKER=skip|ROOTLESS=no)$' /repo/onboard/onboard.conf.example || false
 }
 
 @test "onboard:範例設定的 jump 類別讓管理者與一般使用者登入,只有管理者有 sudo" {

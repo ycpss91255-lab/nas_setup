@@ -152,7 +152,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 - 轉送曾被打開過(空窗期或上面重跑 `admin` 的情況),跑完 `here` 和 `confirm` 後還要關掉這段時間建立的 SSH 連線(含 ControlMaster):reload sshd 不會切斷已經建立的連線，下面的 `sshd -T` 也看不到它們。可以用 `who`、`sudo ss -tnp state established '( sport = :22 )'` 找出連線，用 `sudo loginctl terminate-user <帳號>` 或結束該連線的 `sshd` 行程。
 - 確認方式：在跳板機執行 `sudo sshd -T -C user=<一般使用者>,addr=<實驗室 IP>,host=x,laddr=<跳板機位址>,lport=22`,`allowtcpforwarding`、`allowstreamlocalforwarding`、`permittunnel`、`x11forwarding`、`allowagentforwarding` 都要是 `no`。
 
-`dgx` 類別不再跳過 docker:`rootless` 步驟照樣執行，`docker` 步驟拿掉 LDAP 群組的 rootful 權限。廠商本機帳號 `dgx`(uid 小於 LDAP 範圍)不受影響，仍在本機 docker 群組;它的密碼登入例外照站點設定檔的 `CLASS_<類別>_PASSWORD_LOGIN_OK` 處理，不在這裡改。
+`dgx` 類別不跳過 docker:`rootless` 步驟照樣執行，`docker` 步驟拿掉 LDAP 群組的 rootful 權限。廠商本機帳號 `dgx`(uid 小於 LDAP 範圍)不受影響，仍在本機 docker 群組;它的密碼登入例外照站點設定檔的 `CLASS_<類別>_PASSWORD_LOGIN_OK` 處理，不在這裡改。
 
 `onboard.sh` 本身沒有任何一步會改防火牆。`jump` 類別的分流路由(實驗室一般上網走上行、只有公司網段走公司側、fail-closed)在一鍵上線完成後另外執行,見 [`../jump/README.md`](../jump/README.md):
 
