@@ -1097,3 +1097,67 @@ rm_setup() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"NG"*"rootless daemon"* ]]
 }
+
+@test "rootless:沒有 docker 群組時 check 不會中途結束(#242 R2-A1)" {
+    s here
+    chown root:root /run/docker.sock
+    groupdel docker
+    run s check
+    groupadd docker
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"/etc/pam.d"* ]]
+}
+
+@test "rootless:check --user 查不到 docker.service 狀態(逾時等)時列 NG,只有明確 disabled 才提示(#242 R2-C1)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    s prepare 1000005
+    install -d -m700 -o rlu5 /run/user/1000005
+    make_socket /run/user/1000005/bus
+    stub systemctl 'case "$*" in *"-p Listen"*) echo "/run/docker.sock (Stream)" ;; *"is-enabled docker.service"*) exit 124 ;; esac; exit 0'
+    run s check --user rlu5
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"docker.service"* ]]
+}
+
+@test "rootless:prepare 等鎖期間帳號被 linger --off,拿到鎖後不再開 linger(#242 R2-C2)" {
+    s subid --user rlu5
+    install -d -m0700 /run/rootless-docker
+    ( exec 8>/run/rootless-docker/linger.lock; flock 8; sleep 3 ) &
+    sleep 0.5
+    s prepare 1000005 &
+    p=$!
+    sleep 1
+    mkdir -p /etc/rootless-docker; echo rlu5 > /etc/rootless-docker/no-linger
+    wait "$p"
+    wait
+    sleep 1
+    ! calls | grep -q 'enable-linger rlu5' || false
+    ! grep -qx rlu5 /etc/rootless-docker/auto-linger 2>/dev/null || false
+}
+
+@test "rootless:linger --off 時 disable-linger 失敗,帳號留在 auto-linger(#242 R2-C3)" {
+    s here
+    s subid --user rlu5
+    mkdir -p /etc/rootless-docker /var/lib/systemd/linger
+    echo rlu5 > /etc/rootless-docker/auto-linger
+    : > /var/lib/systemd/linger/rlu5
+    printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\nexit 1\n' "$T" > "$T/bin/loginctl"
+    run s linger --user rlu5 --off
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -qx rlu5 /etc/rootless-docker/auto-linger
+}
+
+@test "rootless:有雜湊紀錄時,改過 ExecStart 的 unit 不算這支腳本的(#242 R2-C4)" {
+    s here
+    printf '#!/bin/sh\n' > "$T/contrib/custom.sh"; chmod 755 "$T/contrib/custom.sh"
+    sed -i "s#^ExecStart=$T/contrib/dockerd-rootless.sh #ExecStart=$T/contrib/custom.sh #" "$UNIT"
+    grep -q custom.sh "$UNIT"
+    run s remove
+    echo "$output"
+    [ -e "$UNIT" ]
+    grep -q custom.sh "$UNIT"
+}

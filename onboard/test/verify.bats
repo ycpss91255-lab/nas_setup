@@ -248,6 +248,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"ACL"* ]]
+    [[ "$output" == *"驗證結果"* ]]
 }
 
 @test "verify:rootful socket 的群組不是 docker 時列為問題" {
@@ -259,6 +260,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"root:root"* ]]
+    [[ "$output" == *"驗證結果"* ]]
 }
 
 @test "verify:LDAP 範圍的帳號在本機 docker 群組時列為問題" {
@@ -362,4 +364,16 @@ add_ghost() {
     vdocker_run
     [ "$status" -ne 0 ]
     [[ "$output" == *"NG"*"min_id"* ]]
+}
+
+@test "verify:沒有 docker 群組的節點 docker remove 檢查不會中途結束(#242 R2-A1)" {
+    cp -a /etc/group "$T/group.orig"; cp -a /etc/gshadow "$T/gshadow.orig" 2>/dev/null || true
+    ! getent group docker >/dev/null || groupdel docker
+    rm -f /run/docker.sock
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
+    cat "$T/group.orig" > /etc/group; [ ! -e "$T/gshadow.orig" ] || cat "$T/gshadow.orig" > /etc/gshadow
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"驗證結果"* ]]
 }

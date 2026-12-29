@@ -4,7 +4,7 @@ PATHS=(/usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/rootless-docker /
        /etc/nvidia-container-runtime /etc/rootless-docker /etc/systemd/system/docker.socket.d
        /etc/systemd/system/user@.service.d /etc/systemd/user/docker.service /etc/profile.d/rootless-docker.sh
        /usr/local/sbin/lab-rootless-docker /usr/local/bin/docker /var/lib/systemd/linger/rlu5)
-TARGETS=(install-rootless-docker install-docker-access)
+TARGETS=(install-rootless-docker install-docker-access install-docker-access-remove-summary install-docker-access-acl)
 
 snap() {
     local p
@@ -59,3 +59,5 @@ guard() {
 
 @test "ldap teardown 防護:install-rootless-docker.bats 在非容器環境不動真實檔案" { guard install-rootless-docker; }
 @test "ldap teardown 防護:install-docker-access.bats 在非容器環境不動真實檔案" { guard install-docker-access; }
+@test "ldap teardown 防護:install-docker-access-remove-summary.bats 在非容器環境不動真實檔案" { guard install-docker-access-remove-summary; }
+@test "ldap teardown 防護:install-docker-access-acl.bats 在非容器環境不動真實檔案" { guard install-docker-access-acl; }
