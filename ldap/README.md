@@ -570,6 +570,7 @@ bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/hom
 - 有修改或失敗才寫 syslog(tag `fix-homes`,內容含修改前的值,可據以還原);沒有修改時只在 stdout 印 `0 changed`。
 - QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host` 指定 NAS 的區網 IP,直接用 TCP 514 送。syslog 送不出去只在 stderr 警告,照樣修改。
 - `--homes` 資料夾本身有 `group:<gid>` 而且不是 `--x` 時改回 `--x`(只能穿越,列不出別人的家目錄),記成 `user.notice`。QTS 存共用資料夾的 NFS 或權限設定時會把它改回網頁上的唯讀;沒有這一項時不動。
+- `--homes` 先用 `readlink -f` 換成實際路徑再讀寫 ACL:`/share/homes` 是符號連結,NAS 的 `getfacl`/`setfacl`(acl 2.2.49)遇到指向資料夾的符號連結會連第一層一起處理。根目錄只看 `getfacl` 輸出的第一個物件。
 - 有家目錄修改失敗時結束碼 1,失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
 
 新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(預設每 15 分鐘)。部署、檢查都用 `backup/nas-root-cron.sh`(見 [backup/README.md 的部署到 NAS](../backup/README.md#部署到-nas)),它會產生這樣一行:

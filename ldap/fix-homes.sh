@@ -15,6 +15,7 @@ usage() {
 
 把 DIR(預設 /share/homes)第一層、群組是 GID 的家目錄,ACL 的 group:: 與 default:group:: 改成 ---。
 已經是 --- 的不動,可以重複執行。不遞迴。
+DIR 先換成實際路徑(readlink -f),符號連結不直接交給 getfacl/setfacl。
 DIR 本身有 group:GID 而且不是 --x 時改回 --x(只能穿越,列不出別人的家目錄);
 QTS 存共用資料夾的 NFS 或權限設定時會把它改回網頁上的唯讀(r-x)。
 跳過:admin、--skip 指定的帳號(可重複)、@ 或 . 開頭、符號連結、一般檔案、群組不是 GID 的。
@@ -43,6 +44,8 @@ log() {
 
 perm() { printf '%s\n' "$1" | sed -n "s/^$2::\([-rwx]\{3\}\).*/\1/p"; }
 
+rootacl() { getfacl -pnE -- "$HOMES" 2>/dev/null | awk '/^$/ {exit} NR > 1 && /^# file:/ {exit} {print}'; }
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --gid)         GID="${2:-}"; shift 2 || die "--gid 要給值" ;;
@@ -58,13 +61,14 @@ done
 case "$GID" in ''|*[!0-9]*) die "--gid 要給數字 gid" ;; esac
 case "$SYSLOG_PORT" in ''|*[!0-9]*) die "--syslog-port 要是數字" ;; esac
 [ -d "$HOMES" ] || die "找不到家目錄資料夾 $HOMES"
+HOMES="$(readlink -f "$HOMES")" && [ -d "$HOMES" ] && [ ! -L "$HOMES" ] || die "找不到家目錄資料夾的實際路徑"
 
 changed=0
 failed=0
-ra="$(getfacl -cpnE -- "$HOMES" 2>/dev/null || true)"
+ra="$(rootacl)"
 rg="$(printf '%s\n' "$ra" | sed -n "s/^group:$GID:\([-rwx]\{3\}\).*/\1/p")"
 if [ -n "$rg" ] && [ "$rg" != --x ]; then
-    if setfacl -m "g:$GID:--x" -- "$HOMES" 2>/dev/null && getfacl -cpnE -- "$HOMES" 2>/dev/null | grep -qx "group:$GID:--x"; then
+    if setfacl -m "g:$GID:--x" -- "$HOMES" 2>/dev/null && rootacl | grep -qx "group:$GID:--x"; then
         changed=$((changed + 1))
         echo "fixed root: group:$GID:$rg -> --x"
         log notice "fixed root $HOMES: group:$GID:$rg -> --x"
