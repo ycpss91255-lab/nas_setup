@@ -239,7 +239,7 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 
 ## 產生 CA 與 NAS 憑證
 
-在你的電腦執行(openssl 在 docker 裡跑):
+在你的電腦執行(openssl 在 docker 裡跑;rootless docker 也可以，產生的檔案都屬於執行者):
 
 ```sh
 bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名稱> --ip <NAS 的 IP>,127.0.0.1
