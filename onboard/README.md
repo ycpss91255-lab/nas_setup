@@ -336,9 +336,10 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet 192.0.2.0/24   #
 onboard/test/run.sh                               # 全部
 onboard/test/run.sh onboard/test/time-sync.bats   # 單一檔案
 UBUNTU=22.04 onboard/test/run.sh                  # 換 Ubuntu 版本
+UBUNTU=26.04 SUDO_PKG=sudo-rs onboard/test/run.sh onboard/test/lab-admin-passwd.bats   # 用 sudo-rs
 onboard/test/fleet-run.sh                         # fleet.sh 的多台測試
 ```
 
-測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。`lab-admin-passwd.bats` 用假的 `ssh`(在容器裡切換成各主機對應的本機帳號執行遠端指令,也能模擬連不上、驗證失敗、保留的連線中斷),實際跑 `sudo`、`chpasswd`,密碼用 `script` 經 pty 輸入;確認失敗就停、驗證沒過或連線中斷會還原、NOPASSWD 與 `!authenticate` 不改、遠端指令沒有 `sudo -n`,也確認明碼沒有出現在參數、環境變數、`ps`(每 50 ms 取樣)、檔案與輸出。
+測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。`lab-admin-passwd.bats` 用假的 `ssh`(在容器裡切換成各主機對應的本機帳號執行遠端指令,也能模擬連不上、驗證失敗、保留的連線中斷),實際跑 `sudo`、`chpasswd`,密碼用 `script` 經 pty 輸入;確認失敗就停、驗證沒過或連線中斷會還原、NOPASSWD 與 `!authenticate`(sudo-rs 沒有這個設定，跳過)不改、遠端指令沒有 `sudo -n`,也確認明碼沒有出現在參數、環境變數、`ps`(每 50 ms 取樣)、檔案與輸出。
 
 `fleet-run.sh` 起 3 台 sshd 容器當假主機(一台故意放偏差：多一個本機帳號、`NOPASSWD`、不存在的帳號、subuid 孤兒、不存在帳號的家目錄、`authorized_keys` 不同),再起一台 client 容器跑 `fleet.sh`。假主機用 `admin-account.sh` 建管理帳號,`systemctl`、`chronyc`、`ss`、`findmnt` 用假指令。網路、容器、volume、映像檔名稱都帶唯一後綴，結束時清掉，可以同時跑多份。`run.sh` 執行到 `onboard/test/fleet/hosts.bats` 時會跳過。

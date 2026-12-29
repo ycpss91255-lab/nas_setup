@@ -200,6 +200,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
 }
 
 @test "lab-admin-passwd:sudo 不要密碼(!authenticate)時不送密碼、不改" {
+    if sudo --version | grep -q sudo-rs; then skip "sudo-rs 不支援 !authenticate"; fi
     echo 'Defaults:h1 !authenticate' > /etc/sudoers.d/90-h1
     chmod 440 /etc/sudoers.d/90-h1
     run_s "$(three)" h1

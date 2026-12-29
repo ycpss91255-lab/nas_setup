@@ -74,7 +74,7 @@ exit 94'
 ASK_PROMPT="LAP ASK"
 remote_session() { printf 'exec 2>&1; LC_ALL=C sudo -k -S -p "%s\n" bash -c %q lap %s' "$ASK_PROMPT" "$ROOT_SH" "$1"; }
 REMOTE_VERIFY='IFS= read -r p; e="$(printf "%s\n" "$p" | LC_ALL=C sudo -k -S -p "" true 2>&1 >/dev/null)"; r=$?; p=""
-case "$e" in *"incorrect password"*|*"try again"*) b=1 ;; *) b=0 ;; esac
+case "$e" in *"incorrect"*|*"try again"*|*"Authentication failed"*) b=1 ;; *) b=0 ;; esac
 echo "SUDO_RC=$r BADPW=$b"'
 
 parse() {
@@ -150,8 +150,8 @@ expect_lap() {
         fi
         line="${line%$'\r'}"
         case "$line" in
-            "LAP "*) LAP="${line#LAP }"; return 0 ;;
-            "") ;;
+            *"LAP "*) LAP="${line##*LAP }"; LAP="${LAP%%[!A-Z]*}"; return 0 ;;
+            ""|"] Password: "|"] Password:") ;;
             *) printf '    遠端:%s\n' "${line:0:200}" >&2 ;;
         esac
     done
