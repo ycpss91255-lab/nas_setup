@@ -232,6 +232,7 @@ render_sshd() {
     printf 'Match User %s\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' "$ADMIN_USER"
     printf 'Match User %s Address *,%s\n    DenyUsers %s\n' "$ADMIN_USER" "$(neg "$LAB_NET")" "$ADMIN_USER"
     printf 'Match User *,!%s Address *,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$LAB_NET")"
+    printf 'Match all\n    AllowTcpForwarding no\n    AllowStreamLocalForwarding no\n    AllowAgentForwarding no\n    PermitTunnel no\n    X11Forwarding no\n'
 }
 
 render_guard() {
