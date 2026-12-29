@@ -105,3 +105,61 @@ teardown() { rm -f "$SRC" "$KEY"; common_teardown; }
     [ "$status" -eq 0 ]
     calls | grep '^apt-get .*install' | grep -q -- '--no-upgrade'
 }
+
+@test "docker-engine:upgrade 只用 --only-upgrade 升級已裝的 docker 套件與 toolkit,不改來源" {
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras,nvidia-container-toolkit,nvidia-container-toolkit-base,libnvidia-container1,libnvidia-container-tools
+    stub ps
+    run bash "$S" upgrade
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q '^apt-get .*update'
+    line="$(calls | grep '^apt-get .*install')"
+    [[ "$line" == *"--only-upgrade"* ]]
+    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras \
+             nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container1 libnvidia-container-tools; do
+        [[ " $line " == *" $p "* ]]
+    done
+    [[ "$line" != *"- "* ]]
+    [ ! -e "$SRC" ]
+    ! calls | grep -q '^curl' || false
+}
+
+@test "docker-engine:upgrade 沒有 toolkit 的機器不帶 toolkit 套件" {
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
+    stub ps
+    run bash "$S" upgrade
+    [ "$status" -eq 0 ]
+    line="$(calls | grep '^apt-get .*install')"
+    [[ "$line" != *nvidia* ]]
+    [[ "$line" != *libnvidia* ]]
+}
+
+@test "docker-engine:upgrade 在還沒裝 docker-ce 時停止，提示先跑 here" {
+    export FAKE_INSTALLED=docker.io,containerd,runc
+    stub ps
+    run bash "$S" upgrade
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"沒有 docker-ce"*"here"* ]]
+    ! calls | grep -q '^apt-get .*install' || false
+}
+
+@test "docker-engine:upgrade 後列出在跑的 rootless daemon 要重啟，不自己重啟" {
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
+    stub ps 'printf "alice\nbob\nalice\n"'
+    run bash "$S" upgrade
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"alice"* ]]
+    [[ "$output" == *"bob"* ]]
+    [ "$(grep -o 'alice' <<<"$output" | wc -l)" -eq 1 ]
+    [[ "$output" == *"systemctl --user restart docker"* ]]
+    ! calls | grep -q '^systemctl .*restart' || false
+}
+
+@test "docker-engine:upgrade 不是 root 時停止" {
+    stub id 'echo 1000'
+    run bash "$S" upgrade
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root"* ]]
+    ! calls | grep -q '^apt-get' || false
+}
