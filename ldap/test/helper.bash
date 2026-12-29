@@ -7,5 +7,5 @@ make_socket() {
     chown root:docker "$1"; chmod 660 "$1"
 }
 socket_systemctl() {
-    stub systemctl 'case "$*" in *"-p Listen"*) [ -n "${FAKE_NO_LISTEN:-}" ] || echo "/run/docker.sock (Stream)" ;; *"-p DropInPaths"*) echo "${FAKE_DROPIN_PATHS:-}" ;; daemon-reload) exit "${FAKE_RELOAD_RC:-0}" ;; esac; exit 0'
+    stub systemctl 'case "$*" in *"-p Listen"*) [ -n "${FAKE_NO_LISTEN:-}" ] || echo "/run/docker.sock (Stream)" ;; *"-p DropInPaths"*) [ -z "${FAKE_DROPIN_FAIL:-}" ] || exit 1; [ -e "$T/reloaded" ] || echo "${FAKE_DROPIN_PATHS:-}" ;; daemon-reload) [ -z "${FAKE_READD_ACL:-}" ] || setfacl -m "$FAKE_READD_ACL" /run/docker.sock; [ "${FAKE_RELOAD_RC:-0}" -ne 0 ] || touch "$T/reloaded"; exit "${FAKE_RELOAD_RC:-0}" ;; esac; exit 0'
 }
