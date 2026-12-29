@@ -20,6 +20,8 @@
   - 已確認的情況:Jetson 開著 USB 裝置模式時，會在 USB 網路上跑 dhcpd,且只配一個位址。另一台機器用 USB 線接上後會看到兩張網卡(RNDIS、CDC NCM),RNDIS 拿走唯一的位址後，NetworkManager 會讓 NCM 那張每隔幾秒要一次位址，每次都記一筆 Err,轉送到 NAS 就是每筆一封信。
   - 根本處理在接 USB 的那台機器:讓 NetworkManager 不管理 NCM 那張網卡(`/etc/NetworkManager/conf.d/` 的 `[keyfile]` `unmanaged-devices=mac:<NCM 的 MAC>`)。
   - NAS 的寄信條件維持 Err,不因此放寬。
+- 內建 Wi-Fi 驅動(brcmfmac)切換頻道失敗的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `brcmf_set_channel: set chanspec` 和 `fail, reason -52`。kernel 的其他錯誤照常送。
+  - 已確認的情況:Raspberry Pi 的 wlan0 沒有連線、在背景掃描時，掃到驅動不支援的頻道就記一筆，大約每 2 分鐘 7 筆(每小時約 210 筆)，轉送到 NAS 就是每筆一封信。這不影響網路功能，wlan0 的設定維持不動。
 - sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息同時含 `connect_to ` 和 `unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
   - 已確認的情況:SSH 跳板節點替使用者轉接(`ssh -J`、`-W`)時，使用者打錯名稱、目標空白，或目標名稱在跳板上解析不到，每次都記一筆 Err,轉送到 NAS 就是每筆一封信，看起來像跳板壞了。問題在用戶端設定，但不是每個使用者都會更新，所以在節點端擋。
   - 只擋 unknown host;轉接時連不上目標(`connect_to … failed`、`Connection refused`)照常送。
@@ -60,7 +62,7 @@
 
 3. **寄信通知**(選用):同一頁「電子郵件通知」→ 啟用，嚴重性選 **Err**。節點有 Err 以上的紀錄(硬碟讀寫錯誤、服務啟動失敗等)就寄信。
    - NAS 不是收到就馬上寄，會定期批次寄出。
-   - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),所以每次改 Syslog 設定都會收到一封信，屬正常。
+   - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),但只留在節點本機，不送 NAS,所以改 Syslog 設定不會因此收到信。用舊版腳本裝的節點還會送，重跑腳本就會更新。
 
 紀錄檔到 50 MB 會改名成 `messages_日期` 另存，**舊檔不會自動刪除**。資料夾的配額滿了就要手動清掉舊檔。
 
@@ -95,7 +97,7 @@ sudo bash install-syslog.sh here --nas <NAS_NAME>
 
 已經用 IP 設定過的節點，改用名稱重跑一次即可，只會改寫 `90-nas-syslog.conf` 的目的地;還在暫存佇列裡的紀錄會送到新的目的地。
 
-移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留):
+移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留)。安裝時改過的時區**不會還原**,要改回就執行 `sudo timedatectl set-timezone <原本的時區>`:
 
 ```sh
 bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
