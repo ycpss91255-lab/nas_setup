@@ -18,30 +18,32 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     [[ "$output" == *--expect-sha256* ]]
 }
 
-@test "產生全部檔案，依系統分資料夾，沒有留下未填的值，SHA256SUMS 對得上" {
+@test "產生全部檔案，依系統分資料夾，沒有留下未填的值，.SHA256SUMS 對得上" {
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
     [ "$status" -eq 0 ]
-    for f in Linux/wifi-setup-linux.sh Linux/wifi-ca.pem Windows/wifi-setup-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-ca.pem macOS與iPhone/LabWiFi.mobileconfig Android/wifi-ca.pem SHA256SUMS; do
+    for f in Linux/wifi-setup-linux.sh Linux/wifi-ca.pem Windows/wifi-setup-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-ca.crt macOS與iPhone/LabWiFi.mobileconfig Android/wifi-ca.pem .SHA256SUMS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
     done
     run grep -rl '__WIFI_' "$T/kit"
     [ "$status" -eq 1 ]
-    (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
+    (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS)
     [ -x "$T/kit/Linux/wifi-setup-linux.sh" ]
 }
 
-@test "最上層只有 SHA256SUMS 和系統資料夾,SHA256SUMS 列出全部檔案(相對路徑)" {
+@test "最上層只有 .SHA256SUMS 和系統資料夾,.SHA256SUMS 列出全部檔案(相對路徑)" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
-    [ "$(cd "$T/kit" && ls -A | sort | tr '\n' ' ')" = "Android Linux SHA256SUMS Windows macOS與iPhone " ]
-    [ "$(cd "$T/kit" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$T/kit/SHA256SUMS" | sort)" ]
+    [ "$(cd "$T/kit" && ls -A | LC_ALL=C sort | tr '\n' ' ')" = ".SHA256SUMS Android Linux Windows macOS與iPhone " ]
+    [ "$(cd "$T/kit" && find . -type f ! -name .SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$T/kit/.SHA256SUMS" | sort)" ]
 }
 
 @test "需要 CA 的資料夾各有一份一樣的 CA,Apple 的資料夾只有描述檔" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
-    for d in Windows Android Linux; do
+    for d in Android Linux; do
         [ "$(openssl x509 -in "$T/kit/$d/wifi-ca.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ] || { echo "$d"; false; }
-        cmp "$T/kit/Windows/wifi-ca.pem" "$T/kit/$d/wifi-ca.pem"
+        cmp "$T/kit/Android/wifi-ca.pem" "$T/kit/$d/wifi-ca.pem"
     done
+    [ "$(openssl x509 -inform DER -in "$T/kit/Windows/wifi-ca.crt" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ]
+    [ ! -e "$T/kit/Windows/wifi-ca.pem" ]
     [ "$(ls -A "$T/kit/macOS與iPhone")" = LabWiFi.mobileconfig ]
 }
 
@@ -104,12 +106,12 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
+    (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS)
 }
 
 @test "OUT 裡要寫的檔案是符號連結時停止，不改到外面的檔案" {
     echo keep > "$T/outside"
-    for f in Linux/wifi-setup-linux.sh Windows/wifi-setup-windows.cmd macOS與iPhone/LabWiFi.mobileconfig SHA256SUMS; do
+    for f in Linux/wifi-setup-linux.sh Windows/wifi-setup-windows.cmd macOS與iPhone/LabWiFi.mobileconfig .SHA256SUMS; do
         rm -rf "$T/kit"; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
         rm -f "$T/kit/$f"; ln -s "$T/outside" "$T/kit/$f"
         run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
@@ -129,4 +131,12 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
     [ "$status" -ne 0 ]
     [ "$(ls -A "$T/kit")" = Linux ]
+}
+
+@test "核對清單是隱藏檔 .SHA256SUMS,使用者看得到的地方沒有 SHA256SUMS" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    [ -s "$T/kit/.SHA256SUMS" ]
+    [ ! -e "$T/kit/SHA256SUMS" ]
+    run grep -rln 'SHA256SUMS' /repo/radius/guide
+    [ "$status" -eq 1 ]
 }

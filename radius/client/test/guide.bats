@@ -17,15 +17,15 @@ test_guide() {
     find "$T/guide" -name '*.md' -exec sed -i -e "s/$real256/$(fp sha256)/g" -e "s/$real1/$(fp sha1 | tr -d :)/g" {} +
 }
 
-links() { grep -oE '\]\([^)]+\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep -v '://' || true; }
+links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep -v '://' || true; }
 
-@test "--guide 產生最上層說明和每個系統資料夾裡的說明，都加進 SHA256SUMS" {
+@test "--guide 產生最上層說明和每個系統資料夾裡的說明，都加進 .SHA256SUMS" {
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for f in 連線說明.md $OS_DOCS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
-        grep -q " $f\$" "$T/kit/SHA256SUMS" || { echo "SHA256SUMS 沒有 $f"; false; }
+        grep -q " $f\$" "$T/kit/.SHA256SUMS" || { echo ".SHA256SUMS 沒有 $f"; false; }
     done
     run grep -rn 'YOUR_SSID' "$T/kit" --include='*.md'
     [ "$status" -eq 1 ]
@@ -33,7 +33,7 @@ links() { grep -oE '\]\([^)]+\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep -v ':
     grep -q "ssid 'LabWiFi'" "$T/kit/Linux/連線說明-Linux.md"
     grep -qF '`LabWiFi.mobileconfig`' "$T/kit/macOS與iPhone/連線說明-macOS.md"
     grep -q 'YOUR_ACCOUNT' "$T/kit/Linux/連線說明-Linux.md"
-    (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
+    (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS)
 }
 
 @test "說明副本除了 Wi-Fi 名稱以外，和 repo 的說明一樣" {
@@ -212,13 +212,16 @@ CONF
     [[ "$output" != *找不到說明* ]]
 }
 
-@test "說明有 #錨點連結時停止(Obsidian 等編輯器不會跳轉)" {
-    test_guide
-    echo '[登記](#登記裝置)' >> "$T/guide/連線說明.md"
-    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *錨點* ]]
-    [ ! -e "$T/kit" ]
+@test "大綱連結指到不存在或不能跳轉的標題時停止" {
+    for l in '#nope' '#Windows 11' '#連不上 '; do
+        rm -rf "$T/guide" "$T/kit"; test_guide
+        echo "[x]($l)" >> "$T/guide/連線說明.md"
+        echo "## Windows 11" >> "$T/guide/連線說明.md"
+        run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+        [ "$status" -ne 0 ] || { echo "沒擋:$l"; false; }
+        [[ "$output" == *大綱連結* ]]
+        [ ! -e "$T/kit" ]
+    done
 }
 
 @test "說明的連結指到不存在的檔案或說明資料夾外面時停止" {
@@ -249,7 +252,7 @@ CONF
         while IFS= read -r x; do
             n=$((n + 1))
             [ -f "$d/$x" ] || { echo "$f 提到的 $x 不在同一個資料夾"; false; }
-        done < <(grep -oE '`[A-Za-z0-9_.-]+\.(pem|sh|cmd|ps1|mobileconfig)`' "$T/kit/$f" | tr -d '`' | sort -u)
+        done < <(grep -oE '`[A-Za-z0-9_.-]+\.(pem|crt|sh|cmd|ps1|mobileconfig)`' "$T/kit/$f" | tr -d '`' | sort -u)
         [ "$n" -ge 1 ] || { echo "$f 沒提到任何檔案"; false; }
     done
     for f in 連線說明.md $OS_DOCS; do
@@ -260,13 +263,29 @@ CONF
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(每份 70 行以內),沒有 #錨點連結" {
+@test "repo 的說明夠短(每份 75 行以內),最上面有大綱，大綱連到同一份說明的標題" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
-        [ "$(wc -l < "$GUIDE/$f")" -le 70 ] || { echo "$f 太長"; false; }
+        [ "$(wc -l < "$GUIDE/$f")" -le 75 ] || { echo "$f 太長"; false; }
+        [[ "$(sed -n 3p "$GUIDE/$f")" == 大綱:* ]] || { echo "$f 第 3 行不是大綱"; false; }
+        n=0
+        while IFS= read -r a; do
+            n=$((n + 1))
+            grep -qx "## $a" "$GUIDE/$f" || { echo "$f 的 #$a 沒有對應標題"; false; }
+        done < <(sed -n 3p "$GUIDE/$f" | grep -oE '\]\(#[^)]+\)' | sed -E 's/^\]\(#(.*)\)$/\1/')
+        [ "$n" -eq "$(grep -c '^## ' "$GUIDE/$f")" ] || { echo "$f 的大綱沒列出全部章節"; false; }
     done
-    run grep -rnF '](#' "$GUIDE"
-    [ "$status" -eq 1 ]
+}
+
+@test "系統說明的章節順序是 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
+    for f in $OS_DOCS; do
+        order="$(grep '^## ' "$GUIDE/$f" | sed 's/^## //' | tr '\n' ' ')"
+        exp=""
+        for h in 一鍵設定 圖形介面設定 用指令設定 連不上; do
+            [[ " $order" == *" $h "* ]] && exp="$exp$h "
+        done
+        [ "$order" = "$exp" ] || { echo "$f: $order"; false; }
+    done
 }
 
 @test "指令都放在獨立的程式碼區塊，不夾在句子裡" {
@@ -302,4 +321,26 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     for v in YOUR_SSID TTLS PAP anonymous radius.wifi.lan wifi-ca.pem cloned-mac-address 'Wi-Fi RADIUS CA' '使用裝置 MAC' '隨機硬體位址' '私密 Wi-Fi 位址' '永久'; do
         [[ "$all" == *"$v"* ]] || { echo "少了 $v"; false; }
     done
+}
+
+@test "說明資料夾裡的 PNG 圖片也放進成品，.SHA256SUMS 有列，連結連得到" {
+    test_guide
+    mkdir -p "$T/guide/Linux/images"
+    printf '\x89PNG\r\n\x1a\n' > "$T/guide/Linux/images/x.png"
+    echo '![x](images/x.png)' >> "$T/guide/Linux/連線說明-Linux.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$T/guide/Linux/images/x.png" "$T/kit/Linux/images/x.png"
+    grep -q ' Linux/images/x.png$' "$T/kit/.SHA256SUMS"
+    [ "$(stat -c %a "$T/kit/Linux/images")" = 755 ]
+}
+
+@test "說明圖片的資料夾在 OUT 裡是符號連結時停止，不寫到外面" {
+    test_guide
+    mkdir -p "$T/guide/Linux/images" "$T/elsewhere" "$T/kit/Linux"
+    printf '\x89PNG\r\n\x1a\n' > "$T/guide/Linux/images/x.png"
+    ln -s "$T/elsewhere" "$T/kit/Linux/images"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
 }

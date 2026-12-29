@@ -33,15 +33,15 @@ teardown() { rm -rf "$T"; }
     ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$P"
     run bash "$P" --help
     [ "$status" -eq 0 ]
-    [[ "$output" == *SHA256SUMS* ]]
+    [[ "$output" == *.SHA256SUMS* ]]
 }
 
-@test "複製 SHA256SUMS 列的檔案到每個資料夾，並核對" {
+@test "複製 .SHA256SUMS 列的檔案到每個資料夾，並核對" {
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a" "$T/b"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for d in a b; do
-        (cd "$T/$d" && sha256sum -c --quiet SHA256SUMS)
-        [ -s "$T/$d/SHA256SUMS" ]
+        (cd "$T/$d" && sha256sum -c --quiet .SHA256SUMS)
+        [ -s "$T/$d/.SHA256SUMS" ]
     done
 }
 
@@ -77,7 +77,7 @@ teardown() { rm -rf "$T"; }
     [[ "$output" == *"$T/nope"* ]]
 }
 
-@test "成品的 SHA256SUMS 對不上時停止，不發佈" {
+@test "成品的 .SHA256SUMS 對不上時停止，不發佈" {
     cp -r "$KIT" "$T/kit"
     echo x >> "$T/kit/Linux/wifi-setup-linux.sh"
     run bash "$P" --backup "$T/bk/old" "$T/kit" "$T/a"
@@ -91,7 +91,7 @@ teardown() { rm -rf "$T"; }
     PATH="$T/bin:$PATH" run bash "$P" --backup "$T/bk/old" "$KIT" "nas-host:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -qx nas-host "$T/ssh-hosts"
-    (cd "$T/共用 資源" && sha256sum -c --quiet SHA256SUMS)
+    (cd "$T/共用 資源" && sha256sum -c --quiet .SHA256SUMS)
     [ "$(cat "$T/bk/old-$DAY/Android/wifi-ca.pem")" = old ]
     ! find "$T/共用 資源" -name '*.bak*' | grep .
 }
@@ -102,19 +102,19 @@ teardown() { rm -rf "$T"; }
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\n' "$KIT" "$T/a" "$T/bk/a" "$T/b" "$T/bk2/b" > "$T/kit.conf"
     run bash "$P" --config "$T/kit.conf"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ -s "$T/a/SHA256SUMS" ] && [ -s "$T/b/SHA256SUMS" ]
+    [ -s "$T/a/.SHA256SUMS" ] && [ -s "$T/b/.SHA256SUMS" ]
     [ "$(cat "$T/bk/a-$DAY/Android/wifi-ca.pem")" = olda ]
     [ "$(cat "$T/bk2/b-$DAY/Android/wifi-ca.pem")" = oldb ]
 }
 
-@test "內容相同的檔案不重寫,SHA256SUMS 不留備份" {
+@test "內容相同的檔案不重寫,.SHA256SUMS 不留備份" {
     bash "$P" --backup "$T/bk/old" "$KIT" "$T/a" >/dev/null
     touch -d '2000-01-01' "$T/a/Android/wifi-ca.pem"
-    echo old > "$T/a/SHA256SUMS"
+    echo old > "$T/a/.SHA256SUMS"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
     [ "$status" -eq 0 ]
     [ "$(stat -c %Y "$T/a/Android/wifi-ca.pem")" = "$(date -d 2000-01-01 +%s)" ]
-    [ ! -e "$T/bk/old-$DAY/SHA256SUMS" ]
+    [ ! -e "$T/bk/old-$DAY/.SHA256SUMS" ]
 }
 
 @test "同一天再發佈，已經有的備份不覆蓋" {
@@ -169,7 +169,7 @@ teardown() { rm -rf "$T"; }
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\n' "$KIT" "$T/a" "$T/bk/old" > "$T/home/.config/lab-wifi/kit.conf"
     run bash "$P"
     [ "$status" -ne 0 ]
-    [ ! -e "$T/a/SHA256SUMS" ]
+    [ ! -e "$T/a/.SHA256SUMS" ]
 }
 
 @test "備份位置結尾有 / 也放在 <位置>-<日期>/" {
@@ -212,16 +212,16 @@ teardown() { rm -rf "$T"; }
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\n' "$KIT" "$T/a" "$T/bk/a" > "$T/kit.conf"
     run bash "$P" --config "$T/kit.conf" --backup "$T/bk/x"
     [ "$status" -ne 0 ]
-    [ ! -e "$T/a/SHA256SUMS" ]
+    [ ! -e "$T/a/.SHA256SUMS" ]
 }
 
-@test "目的地還沒有系統資料夾時自動建立，SHA256SUMS 列的檔案都放進去" {
+@test "目的地還沒有系統資料夾時自動建立，.SHA256SUMS 列的檔案都放進去" {
     mkdir -p "$T/c"
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for d in Windows macOS與iPhone Android Linux; do [ -d "$T/c/$d" ] || { echo "$d"; false; }; done
-    (cd "$T/c" && sha256sum -c --quiet SHA256SUMS)
-    [ "$(cd "$T/c" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$KIT/SHA256SUMS" | sort)" ]
+    (cd "$T/c" && sha256sum -c --quiet .SHA256SUMS)
+    [ "$(cd "$T/c" && find . -type f ! -name .SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$KIT/.SHA256SUMS" | sort)" ]
 }
 
 @test "子資料夾裡內容不同的舊檔備份到 <位置>-<日期>/<資料夾>/,遠端也一樣" {
@@ -230,7 +230,7 @@ teardown() { rm -rf "$T"; }
     PATH="$T/bin:$PATH" run bash "$P" --backup "$T/bk/old" "$KIT" "nas:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/bk/old-$DAY/Windows/wifi-setup-windows.ps1")" = old ]
-    (cd "$T/共用 資源" && sha256sum -c --quiet SHA256SUMS)
+    (cd "$T/共用 資源" && sha256sum -c --quiet .SHA256SUMS)
 }
 
 @test "目的地的系統資料夾是符號連結時停止，什麼都不改" {
@@ -262,12 +262,12 @@ teardown() { rm -rf "$T"; }
     [ "$(cd "$T/a" && find . -mindepth 1 | sort | tr '\n' ' ')" = "./Android ./Android/wifi-ca.pem ./Linux " ]
 }
 
-@test "SHA256SUMS 的路徑有 ..、/ 開頭、空的一段時停止(檔案存在、雜湊也對)" {
-    for bad in '../x' "$T/x" 'Linux//wifi-ca.pem' 'Linux/../Windows/wifi-ca.pem' './SHA256SUMS.x' 'Linux/./wifi-ca.pem'; do
+@test ".SHA256SUMS 的路徑有 ..、/ 開頭、空的一段時停止(檔案存在、雜湊也對)" {
+    for bad in '../x' "$T/x" 'Linux//wifi-ca.pem' 'Linux/../Windows/wifi-ca.crt' './SHA256SUMS.x' 'Linux/./wifi-ca.pem'; do
         rm -rf "$T/kit" "$T/b"; mkdir -p "$T/b"; cp -r "$KIT" "$T/kit"; echo x > "$T/x"; echo y > "$T/kit/SHA256SUMS.x"
         h="$(cd "$T/kit" && sha256sum < "$bad" | cut -d' ' -f1)"
-        printf '%s  %s\n' "$h" "$bad" >> "$T/kit/SHA256SUMS"
-        (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS) || { echo "前提不成立:$bad"; false; }
+        printf '%s  %s\n' "$h" "$bad" >> "$T/kit/.SHA256SUMS"
+        (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS) || { echo "前提不成立:$bad"; false; }
         run bash "$P" --backup "$T/bk/old" "$T/kit" "$T/b"
         [ "$status" -ne 0 ] || { echo "沒擋:$bad"; false; }
         [[ "$output" == *檔名不對* ]] || { echo "$bad: $output"; false; }
@@ -281,4 +281,13 @@ teardown() { rm -rf "$T"; }
     run bash "$P" --backup "$T/bk/old" "$KIT" "$T/c"
     [ "$status" -ne 0 ]
     [ -z "$(ls -A "$T/elsewhere")" ]
+}
+
+@test "目的地還有舊版看得到的 SHA256SUMS 時，備份後刪掉" {
+    echo old > "$T/a/SHA256SUMS"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ ! -e "$T/a/SHA256SUMS" ]
+    grep -lx old "$T/bk/old-$DAY"/SHA256SUMS.* >/dev/null
+    (cd "$T/a" && sha256sum -c --quiet .SHA256SUMS)
 }
