@@ -690,22 +690,39 @@ in_list() {
     return 1
 }
 allowed() {
-    local au ag du dg gs g ci=0
-    case "$(ini "$sec" case_sensitive | tr '[:upper:]' '[:lower:]')" in false) ci=1 ;; esac
-    case "$(ini "$sec" access_provider | tr '[:upper:]' '[:lower:]')" in
+    local v ci au ag du dg pw k pg line g unk=0 f=() gids=() gs=()
+    v="$(ini "$sec" case_sensitive)" || return 1
+    case "${v,,}" in ""|true) ci=0 ;; false|preserving) ci=1 ;; *) return 1 ;; esac
+    v="$(ini "$sec" access_provider)" || return 1
+    au="$(ini "$sec" simple_allow_users)" || return 1
+    ag="$(ini "$sec" simple_allow_groups)" || return 1
+    du="$(ini "$sec" simple_deny_users)" || return 1
+    dg="$(ini "$sec" simple_deny_groups)" || return 1
+    case "${v,,}" in
         ""|permit) return 0 ;;
         simple) ;;
         *) return 1 ;;
     esac
-    au="$(ini "$sec" simple_allow_users)"; ag="$(ini "$sec" simple_allow_groups)"
-    du="$(ini "$sec" simple_deny_users)"; dg="$(ini "$sec" simple_deny_groups)"
-    gs="$(id -Gnz -- "$u" 2>/dev/null | tr '\0' '\n')" || return 1
-    [ -n "$gs" ] || return 1
+    pw="$(getent -s sss passwd "$u" 2>/dev/null)" || return 1
+    IFS=: read -r k _ _ pg _ <<< "$pw"
+    [ "$(norm "$k")" = "$(norm "$u")" ] && [[ "$pg" =~ ^[0-9]+$ ]] || return 1
+    gids=("$pg")
+    if line="$(getent -s sss initgroups "$u" 2>/dev/null)" && read -r -a f <<< "$line" && [ "${#f[@]}" -ge 1 ]; then
+        for k in "${f[@]:1}"; do
+            if [[ "$k" =~ ^[0-9]+$ ]]; then gids+=("$k"); else unk=1; fi
+        done
+    else
+        unk=1
+    fi
+    for k in "${gids[@]}"; do
+        if line="$(getent -s sss group "$k" 2>/dev/null)" && [ -n "${line%%:*}" ]; then gs+=("${line%%:*}"); else unk=1; fi
+    done
     in_list "$du" "$u" && return 1
-    while IFS= read -r g; do [ -z "$g" ] || ! in_list "$dg" "$g" || return 1; done <<< "$gs"
+    for g in "${gs[@]}"; do ! in_list "$dg" "$g" || return 1; done
+    [ -z "$dg" ] || [ "$unk" = 0 ] || return 1
     [ -n "$au$ag" ] || return 0
     in_list "$au" "$u" && return 0
-    while IFS= read -r g; do [ -z "$g" ] || ! in_list "$ag" "$g" || return 0; done <<< "$gs"
+    for g in "${gs[@]}"; do ! in_list "$ag" "$g" || return 0; done
     return 1
 }
 orc=0; online || orc=$?
