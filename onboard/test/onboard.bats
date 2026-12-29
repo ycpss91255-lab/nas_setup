@@ -645,6 +645,16 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     grep -qx renew "$T/log/steps"
 }
 
+@test "onboard here:--one-session 換到保留的 IP 後重新啟動執行中的 sssd,驗證時 LDAP 不會因為剛換 IP 而離線" {
+    one_host_stubs
+    stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "is-active --quiet sssd") exit 0 ;; "try-restart sssd") echo sssd-restart >> "$T/log/steps"; exit 0 ;; esac; exit 1'
+    run one_here --session-id t22 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f /var/log/onboard/t22.*
+    [ "$status" -eq 0 ]
+    [ "$(steps | grep -E '^(renew|sssd-restart|ldap/install-nas-folders.sh)$' | tr '\n' ' ')" = "renew sssd-restart ldap/install-nas-folders.sh " ]
+}
+
 @test "onboard:--one-session 的 ssh 帶 ServerAlive,換 IP 後連線會在幾十秒內結束" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run one_remote --session-id t9 --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
