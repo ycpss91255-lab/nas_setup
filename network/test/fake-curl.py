@@ -116,12 +116,17 @@ def main():
     out = ""
     if path == "/login.cgi" and body is None:
         out = login_page()
+        add("rands", rd("rand", "1667968378"))
     elif path == "/login.cgi":
         add("logins", body)
         rand = rd("rand", "1667968378")
         wr("rand", str(int(rand) + 7))
+        if rd("rands").splitlines()[-1:] != [rand]:
+            out = login_page("stale rand")
         sent = urllib.parse.parse_qs(body).get("password", [""])[0]
-        if flag("locked"):
+        if out:
+            pass
+        elif flag("locked"):
             out = login_page("Your account is temporarily locked. Try again in 5 minutes.")
         elif rd("login_err"):
             out = login_page(rd("login_err").strip())
@@ -133,7 +138,7 @@ def main():
                     f.write("# Netscape HTTP Cookie File\nswitch\tFALSE\t/\tFALSE\t0\tSID\t" + new_sid + "\n")
             out = "<!DOCTYPE html>\n<html class=\"home_html\"></html>\n"
         else:
-            out = login_page("The password is invalid.")
+            out = login_page("Invalid Password")
     elif path == "/dashboard.cgi":
         out = dashboard() if cookie_ok else login_page()
     elif path == "/changePassword.cgi":

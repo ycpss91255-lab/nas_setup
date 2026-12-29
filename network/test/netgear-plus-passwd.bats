@@ -129,7 +129,7 @@ change() { bash "$SCRIPT" change --host switch --old-pw-file "$T/old" --new-pw-f
     printf '%s' 'Other1pw' > "$T/sw/pw"
     run change
     [ "$status" -eq 3 ]
-    [[ "$output" == *"The password is invalid."* ]]
+    [[ "$output" == *"Invalid Password"* ]]
     [ "$(count changes)" -eq 0 ]
     [ "$(count logins)" -eq 1 ]
 }
