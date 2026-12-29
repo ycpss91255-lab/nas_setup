@@ -80,6 +80,7 @@ dirs_ok() {
     up="$(dirname "$2")"
     while [ "$up" != . ]; do
         if [ -L "$1/$up" ] || { [ -e "$1/$up" ] && [ ! -d "$1/$up" ]; }; then echo "錯誤:$1/$up 不是資料夾，不動它" >&2; exit 1; fi
+        if [ -d "$1/$up" ] && { [ ! -w "$1/$up" ] || [ ! -x "$1/$up" ]; }; then echo "錯誤:$1/$up 不能寫入，不動它" >&2; exit 1; fi
         up="$(dirname "$up")"
     done
 }

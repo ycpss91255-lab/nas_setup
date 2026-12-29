@@ -129,7 +129,7 @@ if [ -d "$OUT" ]; then
     [ -z "$stray" ] || die "$OUT 裡有不屬於這次成品的檔案(例如舊的平放版或舊 SSID 的描述檔),先移走再產生:
 $stray"
 fi
-mkdir -p "$OUT"
+[ -d "$OUT" ] || install -d -m 755 "$OUT"
 for d in "$WIN" "$APPLE" "$ANDROID" "$LINUX"; do install -d -m 755 "$OUT/$d"; done
 fill "$HERE/templates/wifi-setup-linux.sh" "$OUT/$LINUX/wifi-setup-linux.sh"
 chmod 755 "$OUT/$LINUX/wifi-setup-linux.sh"
