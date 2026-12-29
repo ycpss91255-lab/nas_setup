@@ -608,12 +608,12 @@ db="$1"; shift
 gid() { echo $((2000 + $(grep -nxF -- "$1" "$T/groups" | head -n1 | cut -d: -f1))); }
 case "$db" in
     passwd)
-        [ "$1" = alice ] || exit 2
+        [ "${1,,}" = alice ] || exit 2
         if [ -e "$T/unresolved-primary" ]; then p=2998; else p="$(gid "$(head -n1 "$T/groups")")"; fi
         echo "alice:*:1000:$p:Alice:/home/alice:/bin/bash" ;;
     initgroups)
         printf '%-21s' "$1"
-        [ "$1" = alice ] || { echo; exit 0; }
+        [ "${1,,}" = alice ] || { echo; exit 0; }
         tail -n +2 "$T/groups" | while IFS= read -r g; do printf ' %s' "$(gid "$g")"; done
         [ ! -e "$T/unresolved" ] || printf ' 2999'
         if [ "$sss" = 0 ] && [ -e "$T/local-groups" ]; then
@@ -735,7 +735,7 @@ local_groups() { printf '%s\n' "$@" > "$T/local-groups"; }
 
 fail_ini_on() {
     local real; real="$(PATH=/usr/bin:/bin command -v awk)"
-    printf '#!/bin/bash\nfor a in "$@"; do [ "$a" = "key=%s" ] && exit 2; done\nexec %s "$@"\n' "$1" "$real" > "$T/bin/awk"
+    printf '#!/bin/bash\nfor a in "$@"; do case "$a" in *%s*) exit 2 ;; esac; done\nexec %s "$@"\n' "$1" "$real" > "$T/bin/awk"
     chmod +x "$T/bin/awk"
 }
 
@@ -761,6 +761,7 @@ fail_ini_on() {
     for k in case_sensitive access_provider; do
         fail_ini_on "$k"
         run key_login
+        [ "$status" -eq 0 ]
         [ ! -e "$STAMPS/alice" ] || { echo "$k"; false; }
     done
 }
@@ -810,4 +811,92 @@ fail_ini_on() {
     run key_login
     [ "$status" -eq 0 ]
     [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_deny_users 寫成帳號@網域時也不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = alice@example.com')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_deny_groups 寫成群組@網域時也不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked@example.com')"
+    groups_of group-users group-blocked
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "拒絕清單有看不懂的網域時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = alice@other')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_allow_users 寫成帳號@網域時記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_users = alice@EXAMPLE.COM')"
+    groups_of group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "讀授權設定時設定檔被換掉，不把新舊設定混在一起判斷" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_users = bob')"
+    cp /etc/sssd/sssd.conf "$T/sssd.conf.new"
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins')"
+    groups_of group-wifi
+    write_check
+    real="$(PATH=/usr/bin:/bin command -v awk)"
+    cat > "$T/bin/awk" <<SH
+#!/bin/bash
+t=0
+for a in "\$@"; do case "\$a" in *simple_allow_users*) t=1 ;; esac; done
+$real "\$@"; rc=\$?
+if [ "\$t" = 1 ] && [ ! -e "$T/swapped" ]; then
+    : > "$T/swapped"; cp "$T/sssd.conf.new" /etc/sssd/sssd.conf.tmp && mv -f /etc/sssd/sssd.conf.tmp /etc/sssd/sssd.conf
+fi
+exit \$rc
+SH
+    chmod +x "$T/bin/awk"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -e "$T/swapped" ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時 simple_allow_users 不分大小寫" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_users = Alice')"
+    groups_of group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時 simple_deny_users 不分大小寫" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = ALICE')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時用不同大小寫登入，時間記在 NAS 上的帳號名稱" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-users
+    write_check
+    run key_login Alice
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+    [ ! -e "$STAMPS/Alice" ]
 }
