@@ -95,6 +95,11 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
    - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 `127.0.0.1`,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
+   - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
+     1. NAS 匯入自建 CA 簽的憑證(含 `127.0.0.1`),重新啟動 LDAP 伺服器。
+     2. 在 NAS 上確認:`openssl s_client -connect 127.0.0.1:636 -CAfile ldap-ca.pem -verify_ip 127.0.0.1 </dev/null` 是 `Verify return code: 0 (ok)`。
+     3. 上傳 `certs/ldap-ca.pem`,再換新的 `start.sh`、`mods/ldap`,重建容器。
+     4. 用 `test-login.sh` 或一台裝置實際登入一次(LDAP 連線是用到才建立,容器 Ready 不代表 LDAP 正常)。失敗就換回舊的 `start.sh`、`mods/ldap` 重建。
    - 在 `wifi-radius` 裡建立 `secrets`,放兩個純文字檔，每個檔案只有一行密碼:
 
      | 檔案 | 內容 |

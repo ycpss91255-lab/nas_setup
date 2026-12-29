@@ -42,7 +42,8 @@
 #   --merge-to-ldap LIST   這些同名本機帳號不中止,逗號分隔;要再用
 #                          fix-local-uid.sh --merge-to-ldap 併入 LDAP(install-all.sh 會自動做)
 #   --tls-reqcert MODE     never|allow|try|demand|hard。預設 allow
-#   --tls-cacert FILE      驗證 NAS 憑證用的 CA(目標機器上的路徑,見 install-ldap-ca.sh)
+#   --tls-cacert FILE      (install)驗證 NAS 憑證用的 CA,目標機器上的路徑(見 install-ldap-ca.sh)。
+#                          已裝 LDAP CA(/etc/ssl/nas-ldap-ca.pem)又沒給 --tls-reqcert 時,自動沿用 hard 與這張 CA
 #   --no-cache-credentials 關閉離線登入快取
 #   --yes                  跳過最後的確認
 #   --force                (install)連不到 NAS 也繼續
@@ -92,7 +93,9 @@ BIND_PW_FILE=""          # internal (deploy -> host)
 BIND_PW=""
 FROM_DEPLOY=0            # internal: install started by deploy on the PC
 TLS_REQCERT="allow"
+TLS_REQCERT_SET=0
 TLS_CACERT=""
+NAS_LDAP_CA="/etc/ssl/nas-ldap-ca.pem"
 CACHE_CREDS="true"
 MIN_ID="1000000"
 DEFAULT_SHELL="/bin/bash"
@@ -173,7 +176,7 @@ parse_opts() {
             --allow-groups)         ALLOW_GROUPS="${2:?}"; shift 2 ;;
             --sudo-groups)          SUDO_GROUPS="${2:-}"; SUDO_GROUPS_SET=1; shift 2 ;;
             --merge-to-ldap)        IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
-            --tls-reqcert)          TLS_REQCERT="${2:?}"; shift 2 ;;
+            --tls-reqcert)          TLS_REQCERT="${2:?}"; TLS_REQCERT_SET=1; shift 2 ;;
             --tls-cacert)           TLS_CACERT="${2:?}"; shift 2 ;;
             --no-cache-credentials) CACHE_CREDS="false"; shift ;;
             --yes|-y)               ASSUME_YES=1; shift ;;
@@ -186,9 +189,16 @@ parse_opts() {
         esac
     done
     case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
-    [ -z "$TLS_CACERT" ] || [ -r "$TLS_CACERT" ] || die "讀不到 --tls-cacert:$TLS_CACERT"
     local _n; for _n in "${MERGE[@]}"; do valid_name "$_n" || die "--merge-to-ldap 名稱不正確:$_n"; done
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
+}
+
+check_tls_cacert() { [ -z "$TLS_CACERT" ] || [ -r "$TLS_CACERT" ] || die "讀不到 --tls-cacert:$TLS_CACERT"; }
+
+keep_tls() {
+    [ "$TLS_REQCERT_SET" -eq 0 ] && [ -z "$TLS_CACERT" ] && [ -r "$NAS_LDAP_CA" ] || return 0
+    TLS_REQCERT="hard"; TLS_CACERT="$NAS_LDAP_CA"
+    log "這台已裝 LDAP CA,沿用 ldap_tls_reqcert = hard、ldap_tls_cacert = $NAS_LDAP_CA"
 }
 
 # apply_defaults: fill what the options did not give from the CFG_* block
@@ -472,7 +482,7 @@ ldap_group_search_base = ${GROUP_BASE}
 ldap_default_bind_dn = ${BIND_DN}
 ldap_default_authtok_type = password
 ldap_default_authtok = ${BIND_PW}
-# allow = encrypted, server certificate not verified (see --tls-reqcert).
+# allow = encrypted, not verified; hard = verified with ldap_tls_cacert (see --tls-reqcert).
 ldap_tls_reqcert = ${TLS_REQCERT}
 ${TLS_CACERT:+ldap_tls_cacert = ${TLS_CACERT}
 }
@@ -571,6 +581,8 @@ mask_sssd_sockets() {
 install_tool() {
     parse_opts "$@"
     command -v apt-get >/dev/null || die "只支援 Debian/Ubuntu(apt)"
+    keep_tls
+    check_tls_cacert
 
     ask_nas
     if ! check_nas; then
@@ -810,7 +822,7 @@ run_on() {
     cmd+=" --sudo-groups $(printf '%q' "$SUDO_GROUPS")"
     cmd+=" --bind-dn $(printf '%q' "$BIND_DN")"
     cmd+=" --bind-pw-file $(printf '%q' "$rdir/bindpw")"
-    cmd+=" --tls-reqcert $(printf '%q' "$TLS_REQCERT")"
+    [ "$TLS_REQCERT_SET" -eq 0 ] || cmd+=" --tls-reqcert $(printf '%q' "$TLS_REQCERT")"
     [ -z "$TLS_CACERT" ] || cmd+=" --tls-cacert $(printf '%q' "$TLS_CACERT")"
     [ "$CACHE_CREDS" = "false" ] && cmd+=" --no-cache-credentials"
 
@@ -827,6 +839,7 @@ run_on() {
 deploy_tool() {
     parse_opts "$@"
     [ "$FROM_DEPLOY" -eq 0 ] || die "--from-deploy 是內部用參數"
+    [ -z "$TLS_CACERT" ] || die "從這台電腦設定多台時不支援 --tls-cacert:先在每台用 install-ldap-ca.sh 裝 CA,再用 install 模式或 onboard"
     [ "$(id -u)" -ne 0 ] || warn "在這台電腦執行不需要 root"
     [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機"
     command -v ldapsearch >/dev/null || die "這台電腦沒有 ldapsearch:sudo apt install ldap-utils"

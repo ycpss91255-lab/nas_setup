@@ -30,7 +30,7 @@ STUB
     stub update-ca-certificates
     stub sss_cache
     stub systemctl '[ "$1 $2" = "restart sssd" ] && [ -e "$T/restart-fail" ] && { n=$(cat "$T/restart-fail"); echo $((n-1)) > "$T/restart-fail"; [ "$n" -gt 0 ] && exit 1; }; exit 0'
-    stub ldapsearch 'echo "LDAPTLS_CACERT=$LDAPTLS_CACERT LDAPTLS_REQCERT=$LDAPTLS_REQCERT LDAPNOINIT=${LDAPNOINIT-}" >> "$T/log/env"; exit "${LDAPSEARCH_RC:-32}"'
+    stub ldapsearch 'echo "LDAPTLS_CACERT=$LDAPTLS_CACERT LDAPTLS_REQCERT=$LDAPTLS_REQCERT LDAPNOINIT=${LDAPNOINIT-}" >> '"$T"'/log/env; exit "$(cat '"$T"'/ldaprc 2>/dev/null || echo 32)"'
     stub getent '[ "$1" = ahosts ] && { echo "192.0.2.10 STREAM nas.example.org"; exit 0; }; [ -e "$T/lookup-fail" ] && exit 2; exit 0'
     stub sssctl 'if [ -e "$T/offline" ]; then echo "Online status: Offline"; else echo "Online status: Online"; fi'
     stub ss 'echo "0 0 192.0.2.21:50000 ${SS_PEER:-192.0.2.10}:636 users:((\"sssd_be\",pid=1,fd=1))"'
@@ -129,7 +129,8 @@ unchanged() { cmp /etc/sssd/sssd.conf "$T/sssd.orig" && cmp /etc/ldap/ldap.conf 
 
 @test "install-ldap-ca:ldapsearch 沒有收到 LDAP 回應時不修改任何東西" {
     for rc in 255 124 127 1; do
-        LDAPSEARCH_RC=$rc run ica install --ca "$T/ca/ca.pem"
+        echo "$rc" > "$T/ldaprc"
+        run ica install --ca "$T/ca/ca.pem"
         [ "$status" -ne 0 ]
         unchanged
     done

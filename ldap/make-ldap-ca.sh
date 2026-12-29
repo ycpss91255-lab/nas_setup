@@ -11,7 +11,7 @@ usage() {
   --dns LIST   伺服器憑證的名稱,逗號分隔;第一個也是 CN。要包含主機 ldap_uri 用的名稱
   --ip LIST    伺服器憑證的 IP,逗號分隔(用 IP 連線的用戶端,例如 RADIUS 連 127.0.0.1)
   --renew      沿用現有 CA,只換發伺服器憑證(主機不用重新安裝 CA);
-               沒給 --dns、--ip 就沿用原本的名稱與 IP
+               沒給 --dns 就沿用原本的名稱,沒給 --ip 就沿用原本的 IP
 
 產生:
   ca.key      CA 私鑰:只留在你的電腦與加密備份,不要上傳到 NAS 或 GitHub
@@ -45,20 +45,20 @@ valid_ip() {
     read -r a b c d <<< "$1"
     [ "$a" -le 255 ] && [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ]
 }
-SAN=""
+SAN_DNS=""; SAN_IP=""
 if [ -n "$DNS" ]; then
     IFS=',' read -ra _d <<< "$DNS"
     for n in "${_d[@]}"; do
         [[ "$n" =~ ^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*$ ]] || { echo "名稱格式不對:$n" >&2; exit 1; }
-        SAN+="${SAN:+,}DNS:$n"
+        SAN_DNS+="${SAN_DNS:+,}DNS:$n"
     done
 fi
 if [ -n "$IPS" ]; then
-    [ -n "$DNS" ] || { echo "--ip 要和 --dns 一起給" >&2; exit 1; }
+    [ "$RENEW" = 1 ] || [ -n "$DNS" ] || { echo "--ip 要和 --dns 一起給" >&2; exit 1; }
     IFS=',' read -ra _i <<< "$IPS"
     for n in "${_i[@]}"; do
         valid_ip "$n" || { echo "IP 格式不對:$n" >&2; exit 1; }
-        SAN+=",IP:$n"
+        SAN_IP+="${SAN_IP:+,}IP:$n"
     done
 fi
 
@@ -66,7 +66,7 @@ mkdir -p "$OUT"; chmod 700 "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 if [ "$RENEW" = 1 ]; then
     [ -s "$OUT/ca.key" ] && [ -s "$OUT/ca.pem" ] || { echo "--renew 需要 $OUT 裡已有 ca.key、ca.pem" >&2; exit 1; }
-    [ -n "$SAN" ] || [ -s "$OUT/server.pem" ] || { echo "$OUT 裡沒有 server.pem,請給 --dns" >&2; exit 1; }
+    [ -n "$SAN_DNS" ] || [ -s "$OUT/server.pem" ] || { echo "$OUT 裡沒有 server.pem,請給 --dns" >&2; exit 1; }
 else
     for f in ca.key ca.pem server.key server.pem; do
         [ ! -e "$OUT/$f" ] || { echo "$OUT/$f 已存在。換發伺服器憑證請加 --renew;要全部重做請先自己移走舊檔" >&2; exit 1; }
@@ -74,7 +74,7 @@ else
 fi
 
 docker run --rm --network none -u "$(id -u):$(id -g)" -v "$OUT:/out" --entrypoint sh \
-    -e SAN="$SAN" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
+    -e SAN_DNS="$SAN_DNS" -e SAN_IP="$SAN_IP" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
     "$IMAGE" -c '
 set -eu
 cd /out
@@ -85,10 +85,12 @@ trap "exit 1" HUP INT TERM
 quiet() {
     "$@" 2>"$T/error.log" || { cat "$T/error.log" >&2; exit 1; }
 }
-if [ "$RENEW" = 1 ] && [ -z "$SAN" ]; then
-    SAN="$(openssl x509 -in server.pem -noout -ext subjectAltName | tail -n +2 | tr -d " " | sed "s/IPAddress:/IP:/g")"
-    [ -n "$SAN" ] || { echo "讀不到 server.pem 的名稱" >&2; exit 1; }
+if [ "$RENEW" = 1 ] && [ -s server.pem ]; then
+    OLD="$(openssl x509 -in server.pem -noout -ext subjectAltName | tail -n +2 | tr -d " " | sed "s/IPAddress:/IP:/g" | tr , "\n")"
+    [ -n "$SAN_DNS" ] || SAN_DNS="$(printf "%s\n" "$OLD" | grep "^DNS:" | paste -sd, -)"
+    [ -n "$SAN_IP" ] || SAN_IP="$(printf "%s\n" "$OLD" | grep "^IP:" | paste -sd, -)"
 fi
+SAN="$SAN_DNS${SAN_IP:+,$SAN_IP}"
 CN="$(printf %s "$SAN" | tr , "\n" | sed -n "s/^DNS://p" | head -1)"
 [ -n "$CN" ] || { echo "SAN 裡沒有名稱" >&2; exit 1; }
 if [ "$RENEW" = 1 ]; then
@@ -115,8 +117,18 @@ if [ "$RENEW" != 1 ]; then
     mv -f "$T/ca.key" ca.key
     mv -f "$T/ca.pem" ca.pem
 fi
-mv -f "$T/server.key" server.key
-mv -f "$T/server.pem" server.pem
+if [ "$RENEW" = 1 ]; then
+    for f in server.key server.pem; do
+        if [ -e "$f" ]; then cp -p "$f" "$T/old.$f"; fi
+    done
+fi
+if ! { mv -f "$T/server.key" server.key && mv -f "$T/server.pem" server.pem; }; then
+    for f in server.key server.pem; do
+        if [ -e "$T/old.$f" ]; then mv -f "$T/old.$f" "$f"; else rm -f "$f"; fi
+    done
+    echo "換上新的伺服器憑證失敗,已改回原本的檔案" >&2
+    exit 1
+fi
 echo "伺服器憑證:$SAN"
 echo "伺服器憑證到期:$(openssl x509 -in server.pem -noout -enddate | cut -d= -f2)"
 echo "CA 到期:        $(openssl x509 -in ca.pem -noout -enddate | cut -d= -f2)"

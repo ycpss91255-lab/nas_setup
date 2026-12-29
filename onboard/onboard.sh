@@ -170,7 +170,7 @@ step_cmd() {
         ldap)      CMD=(ldap/install-sssd-ldap.sh install --nas "$(cfg SCAN_USER ldap-reader)@$(cfg NAS)" --domain "$(cfg LDAP_DOMAIN)"
                         --allow-groups "$(cls ALLOW)" --sudo-groups "$sudo_g")
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
-                   [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /usr/local/share/ca-certificates/nas-ldap-ca.crt)
+                   [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
         folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
@@ -343,7 +343,7 @@ run_phase() {
     log "複製腳本到 ${target}:${rd}"
     local extra=()
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")

@@ -201,6 +201,7 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 - `127.0.0.1`:RADIUS 容器用 `ldaps://127.0.0.1` 連 NAS 自己。
 - 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
 - **`ca.key` 不能上傳到 NAS、主機或 GitHub**。只留在你的電腦與加密備份,換發 NAS 憑證要用它。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
+- 產生的資料夾要放在 repo 外面(onboard 複製腳本時會排除 `*.key`,但不要依賴這點)。
 
 ## NAS 匯入
 
@@ -221,10 +222,12 @@ sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
 ```
 
 - 先用這張 CA 檢查 NAS 的憑證(openssl 與 ldapsearch,名稱要和 `ldap_uri` 相符),沒通過就停下,不修改任何東西。
-- CA 放到 `/usr/local/share/ca-certificates/nas-ldap-ca.crt` 並更新系統 CA 清單;`/etc/ldap/ldap.conf` 設 `TLS_REQCERT demand`。
-- `sssd.conf` 只改 `ldap_tls_cacert`、`ldap_tls_reqcert`(預設 `hard`),其他設定不動。清快取、重新啟動 sssd,確認 sssd 連得上 NAS;連不上就自動改回原本的設定。
-- `check`:唯讀檢查(有設 CA、是 hard/demand、NAS 憑證驗證通過、30 天內不會到期)。onboard 的驗證會跑它。
-- `remove`:改回 `allow` 並拿掉 CA,憑證出問題時的退路。
+- CA 放到 `/etc/ssl/nas-ldap-ca.pem`,**不加進系統的 CA 清單**(只給 LDAP 用;`ca.key` 外流時影響範圍只有 LDAP)。已有 `/etc/ldap/ldap.conf` 時 `TLS_CACERT` 指向這張 CA、`TLS_REQCERT demand`;沒有就不建立(避免和套件的設定檔衝突)。
+- `sssd.conf` 只改 `ldap_tls_cacert`、`ldap_tls_reqcert`(預設 `hard`),其他設定不動。清快取、重新啟動 sssd,確認查得到帳號、`sssctl domain-status` 是 Online、`sssd_be` 連著 NAS(連續兩次);沒有、重新啟動失敗或被中斷,就自動改回原本的設定。備份在 `/var/lib/install-ldap-ca/`。
+- 只處理一個 `[domain/...]` 的 `sssd.conf`;有多個,或 `/etc/sssd/conf.d/` 也設了 `ldap_uri`、`ldap_tls_*`,就停下不改。
+- `check`:唯讀檢查(要 root;有設 CA、是 hard/demand、Online、NAS 憑證用 openssl 與 ldapsearch 驗證通過、30 天內不會到期)。onboard 的驗證會跑它。
+- `remove`:改回 `allow`、拿掉 CA、`ldap.conf` 還原成第一次安裝前的內容,憑證出問題時的退路。
+- 之後重跑 `install-sssd-ldap.sh install` 沒給 `--tls-reqcert` 時,會沿用 `hard` 與這張 CA,不會悄悄改回 `allow`。從管理電腦一次設定多台(deploy)不支援 `--tls-cacert`。
 - onboard 設定檔加 `LDAP_CA=<ca.pem 路徑>`、`TLS_REQCERT=hard`,新機器上線時自動做,見 [onboard](../onboard/README.md)。
 - 改之前每台主機要有能用的本機管理帳號,而且已經校時(時間不準時憑證檢查會失敗)。
 - 只看 `id`、能不能登入不夠:sssd 有離線快取,NAS 連不上時也可能照樣登入。要看 `sssctl domain-status -o <網域>` 是 `Online`。
@@ -236,7 +239,7 @@ sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
   ```sh
   bash ldap/make-ldap-ca.sh --out <資料夾> --renew
   ```
-  再照[NAS 匯入](#nas-匯入)匯入。要加名稱就加 `--dns`、`--ip`。
+  再照[NAS 匯入](#nas-匯入)匯入。給 `--dns` 會取代全部名稱、給 `--ip` 會取代全部 IP,沒給的那一種沿用原本的(RADIUS 需要 `127.0.0.1`)。
 - 還沒有自動提醒。`install-ldap-ca.sh check` 在剩 30 天內會列為問題;產生時把到期日記下來,提早換。
 
 ---
