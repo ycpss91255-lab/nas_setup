@@ -595,7 +595,8 @@ done
 CONF=/etc/sssd/sssd.conf
 [ "${PAM_SERVICE:-}" = sshd ] || exit 0
 u="${PAM_USER:-}"
-[[ "$u" =~ ^[A-Za-z0-9._-]+$ ]] || exit 1
+[[ "$u" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || exit 1
+STAMPS=/var/lib/ldap-offline-key
 say() { logger -p authpriv.notice -t ldap-offline-key-check -- "$u: $*" 2>/dev/null || true; }
 deny() { say "$*,拒絕"; exit 1; }
 FILES=("$CONF")
@@ -632,7 +633,8 @@ dom="${dom%%,*}"; dom="${dom//[[:space:]]/}"
 sec="domain/${dom}"
 case "$(ini "$sec" case_sensitive | tr '[:upper:]' '[:lower:]')" in false) u="$(tr '[:upper:]' '[:lower:]' <<< "$u")" ;; esac
 pwf=""
-trap '[ -z "$pwf" ] || rm -f "$pwf"' EXIT
+tmp=""
+trap '[ -z "$pwf" ] || rm -f "$pwf"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 online() {
     local uri dn pw rq ca cd st base attr res e=() a
@@ -666,9 +668,21 @@ online() {
     esac
     grep -q '^dn:' <<< "$res" || return 2
 }
+stamps_ok() { [ -d "$STAMPS" ] && [ ! -L "$STAMPS" ] && [ "$(stat -c '%u %a' "$STAMPS" 2>/dev/null)" = "0 700" ]; }
+record_online() {
+    local now
+    now="$(date +%s)" && [[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || return 0
+    if [ ! -e "$STAMPS" ] && [ ! -L "$STAMPS" ]; then mkdir -m 700 "$STAMPS" 2>/dev/null || return 0; fi
+    stamps_ok || { say "$STAMPS 不是 root 擁有、權限 700 的目錄，不記錄線上登入時間"; return 0; }
+    [ ! -d "$STAMPS/$u" ] || return 0
+    tmp="$(umask 077; mktemp "$STAMPS/.new.XXXXXX")" || return 0
+    if printf '%s\n' "$now" > "$tmp"; then mv -f "$tmp" "$STAMPS/$u" || rm -f "$tmp"; else rm -f "$tmp"; fi
+    tmp=""
+    return 0
+}
 orc=0; online || orc=$?
 case "$orc" in
-    0) exit 0 ;;
+    0) record_online; exit 0 ;;
     1) ;;
     2) deny "NAS 上已經沒有這個帳號" ;;
     *) deny "查詢 NAS 的設定不完整，或發生連線以外的錯誤" ;;
@@ -682,11 +696,18 @@ db="/var/lib/sss/db/cache_${dom}.ldb"
 out="$(ldbsearch -H "$db" -b "cn=users,cn=${dom},cn=sysdb" "(name=${u}@${dom})" lastOnlineAuth 2>/dev/null)" \
     || deny "連不到 NAS,也讀不到 sssd 快取"
 last="$(sed -n 's/^lastOnlineAuth: //p' <<< "$out" | head -n1)"
-[[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || deny "連不到 NAS,快取裡沒有在這台連得到 NAS 時用密碼登入的紀錄"
+[[ "$last" =~ ^[1-9][0-9]{0,11}$ ]] || last=""
+klast=""
+if stamps_ok && [ -f "$STAMPS/$u" ] && [ ! -L "$STAMPS/$u" ] && [ "$(stat -c '%u %a' "$STAMPS/$u" 2>/dev/null)" = "0 600" ]; then
+    klast="$(head -n1 "$STAMPS/$u" 2>/dev/null)"
+    [[ "$klast" =~ ^[1-9][0-9]{0,11}$ ]] || klast=""
+fi
+if [ -n "$klast" ] && { [ -z "$last" ] || [ "$klast" -gt "$last" ]; }; then last="$klast"; fi
+[ -n "$last" ] || deny "連不到 NAS,沒有在這台連得到 NAS 時登入的紀錄"
 now="$(date +%s)" || deny "取不到現在時間"
 [[ "$now" =~ ^[1-9][0-9]{0,11}$ ]] || deny "取不到現在時間"
 if [ "$days" -gt 0 ] && [ $((last + days * 86400)) -lt "$now" ]; then
-    deny "連不到 NAS,上次在這台連得到 NAS 時用密碼登入已超過 ${days} 天"
+    deny "連不到 NAS,上次在這台連得到 NAS 時登入已超過 ${days} 天"
 fi
 exit 0
 EOF

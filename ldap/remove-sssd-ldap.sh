@@ -43,6 +43,7 @@ STATE_FILE="${STATE_DIR}/state"
 SSS_CACHE_DIRS=(/var/lib/sss/db /var/lib/sss/mc)
 KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
 KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
+KEY_STAMPS="/var/lib/ldap-offline-key"
 
 ASSUME_YES=0
 ARG_HOSTS=()
@@ -79,13 +80,14 @@ is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-l
 remove_key_check() {
     local rc=0
     grep -qF "$KEY_CHECK" /etc/pam.d/common-account 2>/dev/null || rc=$?
-    [ "$rc" -ne 1 ] || [ -e "$KEY_PROFILE" ] || [ -e "$KEY_CHECK" ] || return 0
+    [ "$rc" -ne 1 ] || [ -e "$KEY_PROFILE" ] || [ -e "$KEY_CHECK" ] || { rm -rf "$KEY_STAMPS"; return 0; }
     log "停用 SSH 公鑰的離線期限"
     DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
     rc=0
     grep -qF "$KEY_CHECK" /etc/pam.d/common-account || rc=$?
     [ "$rc" -eq 1 ] || die "PAM 公鑰離線期限停用失敗(或讀不到 /etc/pam.d/common-account),停止;修好後再執行一次"
     rm -f "$KEY_PROFILE" "$KEY_CHECK"
+    rm -rf "$KEY_STAMPS"
 }
 
 remove_here() {

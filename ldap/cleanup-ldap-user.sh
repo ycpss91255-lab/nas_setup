@@ -17,6 +17,7 @@
 #   - mail spool /var/mail/<使用者>
 #   - cron 排程 /var/spool/cron/crontabs/<使用者>、at 排程
 #   - systemd linger 設定
+#   - 公鑰離線期限用的線上登入時間 /var/lib/ldap-offline-key/<使用者>
 #   - sssd 快取中這個使用者的資料
 # 其他地方屬於他的檔案不會動。
 #
@@ -108,7 +109,7 @@ survey_here() {
     fi
     if [ -z "$uid" ]; then
         local f left=()
-        for f in "/var/mail/${u}" "/var/spool/cron/crontabs/${u}" "/var/lib/systemd/linger/${u}"; do
+        for f in "/var/mail/${u}" "/var/spool/cron/crontabs/${u}" "/var/lib/systemd/linger/${u}" "/var/lib/ldap-offline-key/${u}"; do
             [ ! -e "$f" ] || left+=("$f")
         done
         [ ${#left[@]} -eq 0 ] || { echo "查不到 ${u} 的 uid,但還有 ${left[*]},請手動確認後處理"; return 1; }
@@ -134,6 +135,7 @@ survey_here() {
     n="$(find /var/spool/cron/atjobs -maxdepth 1 -type f -uid "$uid" 2>/dev/null | wc -l || true)"
     [ "$n" -gt 0 ] && echo "  at       ${n} 個排程"
     [ -e "/var/lib/systemd/linger/${u}" ] && echo "  linger   /var/lib/systemd/linger/${u}"
+    [ -e "/var/lib/ldap-offline-key/${u}" ] && echo "  公鑰時間 /var/lib/ldap-offline-key/${u}"
     echo "  sssd     快取中的 ${u}"
     return 0
 }
@@ -169,6 +171,9 @@ clean_here() {
     fi
     if [ -e "/var/lib/systemd/linger/${u}" ]; then
         log "刪除 systemd linger"; rm -f -- "/var/lib/systemd/linger/${u}"
+    fi
+    if [ -e "/var/lib/ldap-offline-key/${u}" ] || [ -L "/var/lib/ldap-offline-key/${u}" ]; then
+        log "刪除公鑰登入時間"; rm -f -- "/var/lib/ldap-offline-key/${u}"
     fi
     if command -v sss_cache >/dev/null; then
         log "清除 sssd 快取中的 ${u}"
