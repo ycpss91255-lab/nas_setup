@@ -143,7 +143,11 @@ done
 [ -n "$ALLOW_GROUPS" ] || ALLOW_GROUPS="$CFG_ALLOW_GROUPS"
 if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
 _hosts=()
-for h in "${HOSTS[@]}"; do h="${h//[[:space:]]/}"; [ -z "$h" ] || _hosts+=("$h"); done
+for h in "${HOSTS[@]}"; do
+    h="${h#"${h%%[![:space:]]*}"}"; h="${h%"${h##*[![:space:]]}"}"
+    [[ "$h" != *[[:space:]]* ]] || die "--host 的項目中間有空白:$h"
+    [ -z "$h" ] || _hosts+=("$h")
+done
 HOSTS=("${_hosts[@]}")
 if [ "$SUDO_SET" -eq 0 ] && [ -n "$CFG_SUDO_GROUPS" ]; then
     SUDO_GROUPS="$CFG_SUDO_GROUPS"; [ "$SUDO_GROUPS" != "none" ] || SUDO_GROUPS=""; SUDO_SET=1
