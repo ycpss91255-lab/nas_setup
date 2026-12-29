@@ -21,11 +21,12 @@ test_guide() {
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     g="$T/kit/連線說明.md"
     [ -s "$g" ]
-    ! grep -nE 'YOUR_SSID|管理員告訴你|問清楚 Wi-Fi 名稱|向管理員拿 CA' "$g"
+    run grep -nE 'YOUR_SSID|管理員告訴你|問清楚 Wi-Fi 名稱|向管理員拿 CA|向管理員拿描述檔' "$g"
+    [ "$status" -eq 1 ]
     grep -q "ssid 'LabWiFi'" "$g"
     grep -q '| Wi-Fi 名稱 `LabWiFi` |' "$g"
     grep -q 'CA 憑證檔 `wifi-ca.pem` 就在這份說明同一個資料夾' "$g"
-    grep -q '向管理員拿描述檔(Wi-Fi 名稱是 `LabWiFi`)' "$g"
+    [ "$(grep -Fc '1. 描述檔(副檔名 `.mobileconfig`)就在這份說明同一個資料夾(Wi-Fi 名稱是 `LabWiFi`)' "$g")" -eq 2 ]
     grep -q 'YOUR_ACCOUNT' "$g"
     (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
     grep -q ' 連線說明.md$' "$T/kit/SHA256SUMS"
@@ -104,12 +105,17 @@ CONF
     [ -s "$T/home/kit/LabWiFi.mobileconfig" ]
 }
 
-@test "沒給 --config 時讀 ~/.config/lab-wifi/kit.conf" {
+@test "沒給 --config 時不讀家目錄裡的任何設定檔" {
     mkdir -p "$T/home/.config/lab-wifi"
     printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\n' "$CA" "$T/kit" > "$T/home/.config/lab-wifi/kit.conf"
     run bash "$B"
-    [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ -s "$T/kit/LabWiFi.mobileconfig" ]
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/kit" ]
+    ! grep -rn 'config/lab-wifi' /repo/radius/client/*.sh /repo/radius/client/kit.conf.example /repo/radius/README.md
+}
+
+@test "設定檔範例每個發佈位置都有備份位置" {
+    [ "$(grep -c '^PUBLISH=' /repo/radius/client/kit.conf.example)" -eq "$(grep -c '^PUBLISH_BACKUP=' /repo/radius/client/kit.conf.example)" ]
 }
 
 @test "repo 裡只有設定檔範例，沒有真的設定檔" {
@@ -178,4 +184,20 @@ CONF
 
 @test ".gitignore 排除任何位置的 kit.conf" {
     grep -qx 'kit.conf' /repo/.gitignore
+}
+
+@test "PUBLISH_BACKUP 要緊接在 PUBLISH 下一行" {
+    printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\nPUBLISH=%s\nSSID=LabWiFi\nPUBLISH_BACKUP=/x\n' "$CA" "$T/kit" "$T/a" > "$T/kit.conf"
+    run bash "$B" --config "$T/kit.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *PUBLISH_BACKUP* ]]
+}
+
+@test "說明裡還留著「向管理員拿描述檔」時停止" {
+    test_guide
+    echo '向管理員拿描述檔。' >> "$T/guide.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide.md"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *向管理員拿描述檔* ]]
+    [ ! -e "$T/kit" ]
 }

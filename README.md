@@ -43,6 +43,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`desktop/`](desktop/) | 只給有桌面(gdm3)的 Ubuntu 節點：從來源根治桌面服務每次登入、登出產生的 warning / DENIED / Failed 紀錄 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
+| [`network/`](network/) | Wi-Fi 路由器(AP 模式)要設定什麼、目前機型的網頁位置、設定檔備份與還原(手冊，不寫腳本) |
 | [`doc/`](doc/) | 架構圖(draw.io) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
@@ -79,7 +80,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 
 ## 新增節點(完整流程)
 
-一個指令做完全部步驟(含管理帳號、校時與驗證)請看 [`onboard/`](onboard/);下面是只用 `ldap/install-all.sh` 的流程。
+一個指令做完全部步驟(含管理帳號、校時與驗證)請看 [`onboard/`](onboard/),從頭到尾的順序看 [新機器上線手冊](onboard/RUNBOOK.md);下面是只用 `ldap/install-all.sh` 的流程。
 
 1. **NAS 網頁**:`homes`、`lab-share`、`public-share` 的「編輯權限 → NFS 主機存取」加上新節點的 IP。
    - 設定:`sys`、讀寫、secure、Squash 僅根使用者。
@@ -116,6 +117,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 - LDAP 帳號的新增、刪除，節點移除：[ldap/WORKFLOW.md](ldap/WORKFLOW.md)
 - LDAP 腳本細節：[ldap/README.md](ldap/README.md)
 - 讓 LDAP 帳號直接用 docker(不用 sudo):[ldap/README.md](ldap/README.md#install-docker-access)
+- LDAP 停了(Wi-Fi、新登入失敗)怎麼檢查與恢復、各主機重連 sssd:[ldap/WORKFLOW.md](ldap/WORKFLOW.md#ldap-停了怎麼檢查與恢復)
 - syslog 細節、移除、看紀錄：[syslog/README.md](syslog/README.md)
 - 桌面節點的紀錄雜訊修正(只有裝 gdm3 的機器需要):[desktop/README.md](desktop/README.md)
 - 資源監控(NAS 部署、加機器、權限):[monitor/README.md](monitor/README.md)
