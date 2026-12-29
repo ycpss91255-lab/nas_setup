@@ -205,3 +205,27 @@ precheck_with() {
     [ "$status" -eq 1 ]
     [[ "$output" != *"nothing-left"* ]]
 }
+
+remove_real_check() {
+    bash -c '
+        source /repo/ldap/remove-sssd-ldap.sh
+        WORK="$T"; : > "$T/pw.0"
+        STATE_FILE="$T/state"; SSSD_CONF="$T/sssd.conf"
+        T_HOST=(h0); T_SHOW=(admin@h0); T_ROOT=(1); T_USER=(admin); T_INFO=("")
+        r_open() { :; }
+        r_ssh() { case "$2" in "id -u") echo 0 ;; *) bash -c "$2" ;; esac; }
+        rc=0; precheck 0 || rc=$?; echo "RC=$rc"; echo "$REASON"
+    '
+}
+
+@test "remove-sssd-ldap:實際的遠端檢查分得出有裝、沒裝、讀不到" {
+    printf '# Managed by install-sssd-ldap.sh\n' > "$T/sssd.conf"
+    run remove_real_check; echo "$output"; [[ "$output" == *"RC=0"* ]]
+    printf '[sssd]\n' > "$T/sssd.conf"
+    run remove_real_check; echo "$output"; [[ "$output" == *"RC=2"* ]]
+    rm "$T/sssd.conf"
+    run remove_real_check; echo "$output"; [[ "$output" == *"RC=2"* ]]
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/head"; chmod +x "$T/bin/head"
+    printf '# Managed by install-sssd-ldap.sh\n' > "$T/sssd.conf"
+    run remove_real_check; echo "$output"; [[ "$output" == *"RC=1"* ]]
+}
