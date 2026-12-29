@@ -57,7 +57,7 @@
 
 1. **NAS 網頁**:`homes`、`lab-share`、`public-share` 各自的「編輯權限 → NFS 主機存取」加上新節點的 IP。
    - 設定:`sys`、讀寫、secure、Squash 僅根使用者。
-   - 之後改成整個節點網段的話，這步就不用每台做。
+   - 一台一台列節點的 IP。不要改成開放整個網段:同網段的其他裝置，以及經 NAT 進來、來源變成路由器 IP 的裝置(例如 Wi-Fi)會一起放行，而 NFS(`sec=sys`)只看節點送來的 uid/gid,不驗證身分。
 2. **節點本身**:Ubuntu / Debian,能用密碼 SSH 登入，有一個能 sudo 的本機管理員。
 3. **你的電腦**:
    ```sh
@@ -179,11 +179,11 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 建立。設定初始密碼，加入群組:
    - 一般使用者:`lab-users`
    - 要 sudo 的:`lab-admins`
-2. **你的電腦**:用初始密碼讓 NAS 建好家目錄(多個帳號用 `a,b,c`):
+2. **你的電腦**:在 NAS 上建好家目錄(多個帳號用 `a,b,c`;不用該帳號的密碼,只問查詢帳號的密碼):
    ```sh
-   bash init-nas-home.sh --nas <NAS_IP> --user <帳號>
+   bash init-nas-home.sh --config <站點設定檔> --user <帳號>
    ```
-   沒跑這步的話，要等他第一次登入 NAS 網頁後，節點上才會有 `~/nas-home`。
+   NAS 建帳號時不會建家目錄,要等他第一次登入 NAS 才建;沒跑這步的話,在那之前節點上不會有 `~/nas-home`。
 3. **告訴使用者**:
    - 用 LDAP 帳號和密碼 SSH 登入任何節點。
    - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 時，離線快取仍認舊密碼。節點上的 `passwd` 不能改。
@@ -197,12 +197,13 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd   # 應該是空的
 ## 3. del_user:刪除使用者
 
 1. **NAS 網頁**:LDAP 伺服器 → 使用者 → 刪除。連得到 NAS 的節點，從這一刻起不讓他重新登入。還會留下:
-   - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，目前沒有期限。
+   - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰沒有期限。見 [離線登入期限](README.md#離線登入期限)。
    - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
-   - 所以第 3 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
-2. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
+   - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
+2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
+3. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
-3. **你的電腦**:清掉節點上留下的家目錄、程式、cron、快取:
+4. **你的電腦**:清掉節點上留下的家目錄、程式、cron、快取:
    ```sh
    bash cleanup-ldap-user.sh --user <帳號> --nas <NAS_IP> --domain <LDAP_DOMAIN> \
         --host <SSH_USER>@<HOST_IP>,...
@@ -272,7 +273,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 | 東西 | 在哪裡 | 說明 |
 |---|---|---|
 | 帳號、群組 | NAS「LDAP 伺服器」 | 所有節點共用同一套帳號 |
-| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，只有本人能用;等於 NAS 網頁上的 `home` |
+| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，但擋不住節點的 root 和能用 docker 的人(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
 | `~/nas-lab-share` | NAS `lab-share` | 伺服器使用者共用 |
 | `~/nas-public-share` | NAS `public-share` | 所有 LDAP 帳號共用 |
 | 節點上的設定 | sssd、`/etc/fstab`、PAM | 由腳本安裝，NFS 4.1 自動掛載到 `/mnt/nas/` |
@@ -303,7 +304,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 ### NAS 重開機或斷線
 
 - 節點上讀寫 `~/nas-home` 與共用資料夾的程式會停住，NAS 回來後自動繼續，資料不會壞。
-- 本機帳號照常登入;LDAP 帳號多等幾秒，用離線快取登入(曾經登入過的人才行)。
+- 本機帳號照常登入;LDAP 帳號多等幾秒，用離線快取登入(最近 30 天內曾在那台、連得到 NAS 時用密碼登入過的人才行)。過了期限就用節點的本機管理帳號，見 [離線登入期限](README.md#離線登入期限)。
 
 ### 疑難排解(在節點上執行)
 
