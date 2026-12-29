@@ -181,3 +181,21 @@ login() { su - "$1" -c true </dev/null; }
     [ "$status" -ne 0 ]
     [ ! -e /etc/nas-home-perms.conf ]
 }
+
+@test "install-home-perms:0700 加上具名 ACL 的家目錄，改完管理員進得去、其他人進不去" {
+    install -d -m 0700 -o 6001 -g 5000 /home/ldapu
+    setfacl -m u:ldapo:rx,d:u:ldapo:rwx /home/ldapu
+    inst
+    run su ldapa -c 'ls /home/ldapu' </dev/null
+    [ "$status" -eq 0 ]
+    run su ldapo -c 'ls /home/ldapu' </dev/null
+    [ "$status" -ne 0 ]
+    [ "$(getfacl -cp /home/ldapu | grep -c .)" -eq 3 ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
+
+@test "install-home-perms:群組名稱不能是純數字" {
+    run bash /repo/ldap/install-home-perms.sh install --admin-group 5001 --yes
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/nas-home-perms.conf ]
+}

@@ -43,3 +43,12 @@ teardown() { rm -rf "$T" /usr/share/pam-configs/nas-home-perms /usr/local/sbin/n
     [ "$(grep -c pam_mkhomedir /etc/pam.d/common-session)" -eq 0 ]
     [ ! -e /usr/share/pam-configs/nas-home-perms ]
 }
+
+@test "沒有 LDAP 安裝紀錄時，nas-home-perms 一樣會被拿掉" {
+    rm -f /var/lib/install-sssd-ldap/state /etc/sssd/sssd.conf
+    bash /repo/ldap/install-home-perms.sh install --admin-group root --yes
+    run bash /repo/ldap/remove-sssd-ldap.sh here
+    [ "$status" -eq 0 ]
+    ! grep -q nas-home-perms /etc/pam.d/common-session
+    [ ! -e /usr/share/pam-configs/nas-home-perms ]
+}
