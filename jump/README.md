@@ -94,10 +94,11 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
    - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
    - 所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司那一側不能登入跳板機，也不能經跳板機進實驗室。
-   - 所有帳號(含管理帳號)都不能用 SSH 轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以 `ssh -J`、`-L`、`-D`、`-R` 經跳板機都不能用。實驗室主機在實驗室網路裡直接連。
-   - 真的要暫時開轉送時，有 sudo 的管理員在 `/etc/ssh/sshd_config.d/50-<帳號>.conf` 最後的 `Match all` 區塊把需要的那一項改成 `yes`,`sudo sshd -t` 通過後 `sudo systemctl reload ssh`;用完改回 `no` 再 reload。再跑一次 `here` 也會改回來。
+   - 所有帳號(含管理帳號)都不能用 sshd 內建的轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`AllowAgentForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以經跳板機的 `ssh -J`、`-W`、`-L`、`-D`、`-R`、`-A`、`-X` 都不能用。實驗室主機在實驗室網路裡直接連。這只關掉 SSH 協定層的轉送；能登入跳板機 shell 的帳號，仍可以在 shell 裡自己再連線。
+   - 這些設定寫在檔案最後的 `Match all`。sshd 對每個設定採用第一個符合的值，所以檔名排在前面的其他 drop-in 如果在 `Match` 區塊裡設了同一項，會蓋過這裡;用 `sudo sshd -T -C user=<帳號>,addr=<來源>,host=x,laddr=<跳板機位址>,lport=22` 確認實際結果(不加 `-C` 不會套用 `Match`)。
+   - 真的要暫時開轉送時，有 sudo 的管理員在 `/etc/ssh/sshd_config.d/50-<帳號>.conf` 的 `Match all` 區塊把需要的那一項改成 `yes`,`sudo sshd -t` 通過後 `sudo systemctl reload ssh`。用完改回 `no` 再 reload;reload 不會切斷已經建立的連線(含 ControlMaster),要馬上收回就把那些連線也關掉。再跑一次 `here` 也會改回來。
 
-   寫入後先跑 `sshd -t`,失敗就改回原本的檔案並還原整個套用;通過才 reload sshd。`remove` 不會移除這個檔案(避免管理帳號被鎖在外面)。onboard 的 `admin-account.sh` 也寫同一個檔名，之後再跑 onboard 的 `admin` 步驟會蓋掉它，要再跑一次 `here`。
+   寫入後先跑 `sshd -t`,失敗就改回原本的檔案並還原整個套用;通過才 reload sshd。`remove` 不會移除這個檔案(避免管理帳號被鎖在外面)。onboard 的 `admin-account.sh` 與 `admin-rename.sh` 也寫同一個檔名，之後再跑 onboard 的 `admin` 步驟或改管理帳號名稱，會蓋掉它(連同拒絕非實驗室來源與關閉轉送的區塊)，要再跑一次 `here`。
 
 任一步失敗就立刻執行 `remove` 還原。驗證沒問題後在還原期限內執行:
 
