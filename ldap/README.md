@@ -69,7 +69,11 @@ bash install-sssd-ldap.sh
 
 這樣密碼就算外流，也只能查 LDAP 目錄，登不進任何節點。NAS 上不要給它共用資料夾或應用程式的權限。
 
-密碼外流或要更換時:在 NAS 的 LDAP 伺服器改 `ldap-reader` 的密碼，再對每台重跑 `install-sssd-ldap.sh`(改完到重跑之間，節點查不到 LDAP,只能用離線快取登入)。
+密碼外流或要更換時，在 NAS 的 LDAP 伺服器改 `ldap-reader` 的密碼，再更新所有用到它的地方:
+
+1. 節點：對每台重跑 `install-sssd-ldap.sh`。改完到重跑之間，節點查不到 LDAP,只能用離線快取登入。
+2. Wi-Fi(RADIUS):改 `Container/wifi-radius/secrets/ldap_bind_pw`,再重新啟動 `wifi-radius` 容器(見 [radius/README.md](../radius/README.md))。沒改之前 Wi-Fi 都登不進去。
+3. Zabbix:改 `Container/monitor/zabbix/secrets/ldap_bind_password`,再重跑 `zabbix-setup`(見 [monitor/zabbix/README.md](../monitor/zabbix/README.md))。沒改之前 Zabbix 網頁的 LDAP 帳號登不進去。
 
 ## 執行前必須先做
 
