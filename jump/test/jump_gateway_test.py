@@ -5,6 +5,33 @@ import jump_gateway as j
 
 
 class Jump(unittest.TestCase):
+    def setUp(self):
+        self.cfg = j.config(j.Path(j.__file__).with_name("jump-gateway.conf.example"))
+        self.cfg.update(LAB_IF="lab", CORP_NETPLAN="none")
+
+    def test_shared(self):
+        cfg = self.cfg
+        raw = j.run("nmcli", "--offline", "con", "add", "type", "ethernet", "ifname", "lab",
+                    "ipv4.method", "shared", "ipv4.addresses", "192.0.2.1/24", *j.options(j.target(cfg)))
+        self.assertIn(cfg["GW"], raw)
+        self.assertIn("route-metric=40", raw)
+        self.assertIsNone(j.run("nmcli", "--offline", "con", "modify", "ipv4.dns", cfg["JUMP_DNS"],
+                                data=raw, optional=True))
+
+    def test_metric_and_link(self):
+        with patch.object(j, "run", return_value="default via 192.0.2.4 dev lab metric 400"):
+            with self.assertRaises(ValueError):
+                j.default(self.cfg)
+            with self.assertRaises(ValueError):
+                j.names(self.cfg)
+
+    def test_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(j, "NETPLAN", j.Path(tmp)), patch.object(j, "run", return_value=""), patch.object(j, "settings", side_effect=lambda con, key: con):
+            for name in ("lab", "mobile", "other"):
+                (j.NETPLAN / f"90-NM-{name}.yaml").touch()
+            keys = j.protected(self.cfg)
+            self.assertEqual([j.Path(k).name for k in keys if k.endswith(".yaml")], ["90-NM-other.yaml"])
+
     def test_policy(self):
         mark = dict(mark=1, table=216)
         other = dict(to="default", table=216)
@@ -44,7 +71,7 @@ class Jump(unittest.TestCase):
             path.write_text(original)
             def command(*args, **kwargs):
                 if args[:2] == ("ip", "rule"):
-                    return "215: from all lookup 217" if path.read_text() == original else ""
+                    return "215: from 198.51.100.3 lookup 217" if path.read_text() == original else ""
                 if args[:2] == ("ip", "route"):
                     return "default table 217" if path.read_text() == original else ""
                 if args[0] == "nft":
@@ -52,7 +79,7 @@ class Jump(unittest.TestCase):
                 if args[0] == "sshd":
                     self.assertEqual(args[1:], ("-T",))
                 return ""
-            with patch.multiple(j, STATE=root/"state", NETPLAN=root, SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit"), patch.object(j, "run", side_effect=command):
+            with patch.multiple(j, RESOLVED=root/"resolved", STATE=root/"state", NETPLAN=root, SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit"), patch.object(j, "run", side_effect=command):
                 j.snapshot(cfg)
                 directory = j.STATE.resolve()
                 j.netplan(cfg)
@@ -60,7 +87,19 @@ class Jump(unittest.TestCase):
                 self.assertIn("216", path.read_text())
                 j.snapshot(cfg)
                 self.assertEqual(directory, j.STATE.resolve())
-                j.rollback(cfg)
+                state = j.json.loads((j.STATE/"state").read_text())
+                state["active"] = True
+                (j.STATE/"state").write_text(j.json.dumps(state))
+                j.RESOLVED.touch()
+                def timeout(*args, **kwargs):
+                    if args[-1] == "mobile" and "up" in args:
+                        self.assertFalse(j.RESOLVED.exists())
+                        raise j.subprocess.TimeoutExpired(args, 75)
+                    return command(*args, **kwargs)
+                with patch.object(j, "run", side_effect=timeout):
+                    with self.assertRaisesRegex(ValueError, "等待手機熱點"):
+                        j.rollback(cfg)
+                self.assertTrue(j.STATE.exists())
                 self.assertEqual(path.read_text(), original)
 
     def test_normalize(self):
