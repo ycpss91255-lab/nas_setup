@@ -6,7 +6,7 @@ setup() {
     cp /etc/passwd "$T/passwd"
     mkdir -p /home/a.b; chown 1000005 /home/a.b
 }
-teardown() { cp "$T/passwd" /etc/passwd; rm -rf "$T" /home/a.b; }
+teardown() { [ -f /.dockerenv ] || return 0; cp "$T/passwd" /etc/passwd; rm -rf "$T" /home/a.b; }
 
 survey() { bash /repo/ldap/cleanup-ldap-user.sh survey a.b; }
 clean()  { bash /repo/ldap/cleanup-ldap-user.sh clean a.b 1000005; }
