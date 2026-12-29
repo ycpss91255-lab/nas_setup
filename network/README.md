@@ -291,11 +291,14 @@ bash network/netgear-plus-passwd.sh check --host HOST [--pw-file FILE]
 bash network/inventory-check.sh --hosts-list <主機清單> --nas-ssh <NAS 的 ssh 名稱> --ignore <不跑批次工具的設備,逗號分隔>
 ```
 
-- 每台一行 `OK` 或 `NG`,`NG` 後面寫原因:NAS 有保留但主機清單沒有、主機清單有但 NAS 沒有保留、ssh 設定解析不到 IP 或連到別的 IP、保留的 IP 在 DNS 沒有名稱。
-- 結束碼:0 全部一致;1 有 `NG`;2 參數錯、主機清單格式錯，或讀不到 NAS 的設定。
-- 只讀：對 NAS 只用 `cat` 讀 dhcpd 設定與 DNS 的 hosts 檔，不改任何東西。
-- 路由器、交換器這類有保留但不跑批次工具的設備，用 `--ignore` 排除。
-- 加主機、跑批次工具之前都先跑一次。其他選項(設定檔路徑、ssh 前綴)看 `--help`。
+- 每台一行 `OK` 或 `NG`,`NG` 後面寫原因:NAS 有保留但主機清單沒有、主機清單有但 NAS 沒有保留、ssh 設定解析不到 IP 或連到別的 IP、保留的 IP 在 DNS 沒有名稱、同一個 IP 保留兩次以上、同一個 DNS 名稱對到多個保留 IP。
+- 結束碼:0 全部一致;1 有 `NG`;2 參數錯、主機清單格式錯(含同名兩筆)、讀不到主機清單或 NAS 的設定，或 dhcpd 設定的 `fixed-address` 不是單一 IPv4。
+- dhcpd 設定只看 `host { ... }` 區塊裡的 `fixed-address`,`#` 註解掉的不算。
+- 只讀：對 NAS 只用 `cat` 讀 dhcpd 設定與 DNS 的 hosts 檔，不改任何東西。設定檔路徑只接受 `/` 開頭、由英數字與 `. _ - /` 組成的路徑,`--nas-ssh` 不能以 `-` 開頭，不符合就不連 NAS。
+- 主機清單沒列、但 NAS 有保留的主機，預設直接用名稱當 ssh 目標去查;ssh 設定的 Host 名稱有共同前綴時，用 `--ssh-prefix <前綴>` 改成查 `<前綴>.<名稱>`。
+- 路由器、交換器這類有保留但不跑批次工具的設備，用 `--ignore` 排除;排除的名稱也不做 ssh 設定解析。
+- 暫存檔在結束時刪除。
+- 加主機、跑批次工具之前都先跑一次。其他選項(設定檔路徑)看 `--help`。
 
 ## 測試
 
