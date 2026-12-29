@@ -162,7 +162,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 路由器要設定的完整清單、網頁位置和設定檔備份還原，見 [network/](../network/README.md)。這裡只列 Wi-Fi 帳號登入相關的欄位。
 
-「網路」頁的「主網路」,安全性設定選「RADIUS 設定」,2.4G、5G-1、5G-2、6G 四個頻段都設成(目前開著 Smart Connect):
+「網路」頁編輯現有的「主網路」,2.4G、5G-1、5G-2、6G 四個頻段都設成(目前開著 Smart Connect;畫面細節見 [network/](../network/README.md#2-目前的-asus-路由器)):
 
 | 欄位 | 值 |
 |---|---|
