@@ -103,8 +103,17 @@ else
 fi
 quiet openssl req -newkey rsa:2048 -sha256 -nodes -keyout "$T/server.key" -out "$T/server.csr" -subj "/CN=$CN"
 printf "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n" "$SAN" > "$T/server.ext"
+expiry() {
+    end="$(openssl x509 -in "$1" -noout -enddate)"
+    date -u -d "${end#*=}" +%s
+}
+ca_end="$(expiry "$T/ca.pem")"
+remaining=$(( (ca_end - $(date +%s)) / 86400 ))
+[ "$remaining" -ge 90 ] || { echo "CA 剩不到 90 天，請建立新的 CA" >&2; exit 1; }
+if [ "$remaining" -lt "$SERVER_DAYS" ]; then SERVER_DAYS="$remaining"; fi
 quiet openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
     -days "$SERVER_DAYS" -sha256 -extfile "$T/server.ext" -out "$T/server.pem"
+[ "$(expiry "$T/server.pem")" -le "$ca_end" ] || { echo "伺服器憑證期限超過 CA，請重試" >&2; exit 1; }
 for e in $(printf %s "$SAN" | tr , " "); do
     case "$e" in
         DNS:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_hostname "${e#DNS:}" "$T/server.pem" >/dev/null ;;

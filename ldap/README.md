@@ -286,13 +286,13 @@ sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
 
 ## 換發與到期
 
-- NAS 憑證 825 天、CA 10 年。到期後所有主機的 LDAP 都會連不上(只剩離線快取)。
+- CA 10 年。NAS 憑證最長 825 天，簽發和換發都取 825 天與 CA 剩餘完整天數中較短的期限。CA 剩不到 90 天就不能換發，要另建 CA，並更新所有主機、RADIUS 和 Zabbix 信任的 CA。到期後所有主機的 LDAP 都會連不上(只剩離線快取)。
 - 換發 NAS 憑證(沿用 CA 與名稱,主機不用重裝):
   ```sh
   bash ldap/make-ldap-ca.sh --out <資料夾> --renew
   ```
   再照[NAS 匯入](#nas-匯入)匯入。給 `--dns` 會取代全部名稱、給 `--ip` 會取代全部 IP,沒給的那一種沿用原本的(RADIUS 需要 `127.0.0.1`)。
-- 還沒有自動提醒。`install-ldap-ca.sh check` 在剩 30 天內會列為問題;產生時把到期日記下來,提早換。
+- 設定 [Zabbix 憑證告警](../monitor/zabbix/README.md#告警與服務檢查zabbix-alert)後，預設每小時檢查 NAS 的 LDAPS(636)，剩不到 60 天、驗證失敗或 3 個間隔沒資料就經 NAS Syslog(Err)寄信。監看的是 NAS 實際送出的憑證。因為新簽的憑證不會晚於 CA 到期，這個提醒也涵蓋 CA。舊憑證若比 CA 晚到期，請先換發。收到提醒時也要看 CA 到期日。`install-ldap-ca.sh check` 在剩 30 天內會列為問題。
 
 ## 讓瀏覽器信任實驗室 CA
 
