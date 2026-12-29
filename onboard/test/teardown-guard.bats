@@ -8,8 +8,10 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
-       /home/alice "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname ldap-ca nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+       /home/alice "/etc/guard.bak-$(date +%Y%m%d)"
+       /root/onboard-backup /home/rru /run/user/1000101 /etc/systemd/user/docker.service
+       /usr/local/sbin/lab-rootless-docker /var/lib/systemd/linger/rru)
+TARGETS=(admin-account admin-key admin-password admin-rename fleet fleet/hosts hostname ldap-ca migrate-runner-rootless nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -24,7 +26,7 @@ snap() {
             echo "missing $p"
         fi
     done
-    getent passwd opsadmin olduser admin-user bob alice old-admin | cut -d: -f1
+    getent passwd opsadmin olduser admin-user bob alice old-admin rru | cut -d: -f1
     getent group docker "$W" admin-user bob alice old-admin | cut -d: -f1
 }
 
@@ -108,3 +110,4 @@ guard() {
 @test "teardown 防護:fleet.bats 在非容器環境不動真實檔案" { guard fleet; }
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
 @test "teardown 防護:ldap-ca.bats 在非容器環境不動真實檔案" { guard ldap-ca; }
+@test "teardown 防護:migrate-runner-rootless.bats 在非容器環境不動真實檔案" { guard migrate-runner-rootless; }
