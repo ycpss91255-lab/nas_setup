@@ -8,6 +8,7 @@ usage() {
 
 用法:
   sudo bash docker-engine.sh here     設定官方來源並安裝(可以重複執行)
+  sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
   sudo bash docker-engine.sh check    檢查是不是官方套件
 TXT
     exit "${1:-1}"
@@ -24,7 +25,7 @@ PKGS=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-
 UBUNTU_PKGS=(docker.io docker-compose-v2 docker-buildx docker-compose docker-doc podman-docker containerd runc rootlesskit)
 
 need_root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"; }
-installed() { [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" = "install ok installed" ]; }
+installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *" ok installed" ]]; }
 codename() { ( . /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" ); }
 
 sources_text() {
@@ -78,6 +79,34 @@ here_main() {
     log "$(hostname) 完成:docker-ce(官方套件)"
 }
 
+upgrade_main() {
+    need_root
+    installed docker-ce || die "沒有 docker-ce,請先執行 sudo bash docker-engine.sh here"
+    local p users before after apt_status=0 pkgs=()
+    apt-get update -q || die "apt-get update 失敗"
+    for p in "${PKGS[@]}" nvidia-container-toolkit nvidia-container-toolkit-base libnvidia-container1 libnvidia-container-tools; do
+        if installed "$p"; then pkgs+=("$p"); fi
+    done
+    before="$(dpkg-query -W -f='${Version}' containerd.io 2>/dev/null || true)"
+    log "升級期間 rootful Docker 可能會重啟一次"
+    log "目前在跑的 rootful 容器:$(docker ps --format '{{.Names}}' 2>/dev/null | tr '\n' ' ')"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --only-upgrade --no-remove -o Dpkg::Options::=--force-confold "${pkgs[@]}" </dev/null \
+        || apt_status=$?
+    after="$(dpkg-query -W -f='${Version}' containerd.io 2>/dev/null || true)"
+    if [ "$before" != "$after" ]; then
+        users="$(ps -C rootlesskit -o user:32= 2>/dev/null | sort -u || true)"
+        if [ -n "$users" ]; then
+            log "請以下 rootless Docker 使用者在工作可中斷時各自執行 systemctl --user restart docker"
+            echo "$users"
+            log "重啟前可能因 containerd shim 版本不相容而無法啟動新容器"
+            log "重啟會停止該使用者正在執行的容器"
+        fi
+    fi
+    [ "$apt_status" -eq 0 ] || die "升級 Docker 套件失敗"
+    log "docker-ce $(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null || true)"
+    log "containerd.io $after"
+}
+
 check_main() {
     local p fail=0
     for p in "${PKGS[@]}"; do
@@ -90,8 +119,11 @@ check_main() {
     return "$fail"
 }
 
+[ $# -le 1 ] || die "不認得的參數:$2(請看 --help)"
+
 case "${1:-}" in
     here)  here_main ;;
+    upgrade) upgrade_main ;;
     check) check_main ;;
     -h|--help) usage 0 ;;
     *) usage ;;
