@@ -25,6 +25,7 @@ P
 }
 teardown() {
     [ -f /.dockerenv ] && [ -n "${T:-}" ] && [ -d "$T/pam.orig" ] || return 0
+    [ ! -s "$T/sshd.pid" ] || kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     rm -rf /var/lib/pam && cp -a "$T/pam.orig" /var/lib/pam
     for f in common-session nsswitch.conf group passwd shadow gshadow; do
         case "$f" in common-session) d=/etc/pam.d ;; *) d=/etc ;; esac
@@ -219,6 +220,7 @@ login() { su - "$1" -c true </dev/null; }
     install -m 600 -o 6001 -g 5000 "$T/k.pub" /home/ldapu/.ssh/authorized_keys
     mkdir -p /run/sshd; ssh-keygen -A >/dev/null
     /usr/sbin/sshd -p 2299 -o PasswordAuthentication=no -o PidFile="$T/sshd.pid"
+    for _ in $(seq 50); do [ -s "$T/sshd.pid" ] && break; sleep 0.1; done
     run ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$T/k" -p 2299 ldapu@127.0.0.1 true
     kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     [ "$status" -eq 0 ]
