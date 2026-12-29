@@ -172,3 +172,20 @@ corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp
     ip route get 203.0.113.200 | grep -q 'dev up0'
     ip route get 203.0.113.200 from 192.0.2.21 iif labx0 | grep -q 'dev up0'
 }
+
+corpconn() { ip netns exec corp timeout 3 bash -c "exec 3<>/dev/tcp/203.0.113.2/$1" 2>/dev/null; }
+guarddrops() { nft list chain inet lab_guard input | sed -n 's/.*iifname "corp0" counter packets \([0-9]*\) .*drop.*/\1/p'; }
+
+@test "forward:公司側連跳板機本身的新連線(SSH 與其他埠)都被丟掉,跳板機自己往公司側的連線回程正常" {
+    run corpconn 2222
+    [ "$status" -ne 124 ]
+    nft -f "$T/out/lab-guard.nft"
+    before="$(guarddrops)"
+    for p in 22 2222 53; do
+        run corpconn "$p"
+        [ "$status" -eq 124 ]
+    done
+    after="$(guarddrops)"
+    [ "${after:-0}" -gt "${before:-0}" ]
+    selfping 203.0.113.1
+}
