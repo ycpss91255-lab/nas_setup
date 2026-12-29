@@ -54,9 +54,11 @@
 
 ### 升級 Docker (`engine`)
 
-`here` 不升級已裝的套件。`sudo bash onboard/docker-engine.sh upgrade` 依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。
+`here` 不升級已裝的套件。`sudo bash onboard/docker-engine.sh upgrade` 依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。升級期間 rootful Docker 會重啟一次。
 
-升級後，列出的 rootless Docker 使用者都要各自執行 `systemctl --user restart docker`。新版 containerd shim 與仍在執行的舊版 containerd 不相容，現有容器不受影響，重啟前無法啟動新容器。
+待升級的套件若已用 `apt-mark hold` 鎖定，升級會停止，請先用 `apt-mark showhold` 檢查。
+
+若 containerd.io 版本變更，列出的 rootless Docker 使用者請在工作可中斷時各自執行 `systemctl --user restart docker`。重啟前現有容器會繼續執行，但因 containerd shim 版本不相容，無法啟動新容器。重啟會停止該使用者正在執行的容器。
 
 若廠商的 Docker 套件來源優先順序較高(如 NVIDIA DGX OS 為 600)，先加上 `here` 使用的 Docker 官方來源，並在 `/etc/apt/preferences.d/docker-official` 只指定這六個套件:
 
