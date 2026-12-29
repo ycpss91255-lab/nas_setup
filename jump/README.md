@@ -200,6 +200,7 @@ bash jump/split-routing.sh render --config jump/split-routing.conf --out /tmp/la
 
 ## 已知限制
 
+- 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 只跑 24.04。
 - 全實驗室的一般上網都經過跳板機與上行,任一個壞掉一般上網就斷;公司網段與實驗室內部不受影響。
 - `corp_dyn` 沒有逾時,跳板機重開機或重載 `lab_egress` 時清空;在 DNS 快取到期前,不在 `CORP_NETS` 內的公司位址會暫時連不到。
 - 跳板機自己經 resolved 查到的公司位址不會寫入 `corp_dyn`,所以跳板機自己只連得到 `CORP_NETS` 與實驗室查過的位址。
