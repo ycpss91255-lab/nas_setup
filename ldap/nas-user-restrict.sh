@@ -73,7 +73,7 @@ die() { echo "錯誤:$*"; exit 1; }
 logout() {
     [ -n "$SID" ] || return 0
     qcli_admin -o "logoutsid=$SID" >/dev/null 2>&1 || true
-    printf 'logout=1&del_client=1&user=%s&sid=%s' "$ACC" "$SID" | curl -s --max-time 10 --data @- "$WEB/cgi-bin/authLogout.cgi" >/dev/null 2>&1 || true
+    printf 'logout=1&del_client=1&user=%s&sid=%s' "$ACC" "$SID" | curl -sk --max-time 10 --data @- "$WEB/cgi-bin/authLogout.cgi" >/dev/null 2>&1 || true
     echo "==> 已登出 NAS"
 }
 trap logout EXIT
@@ -90,13 +90,14 @@ if [ "$RM" = 1 ]; then
 fi
 for c in curl base64 qcli_users qcli_admin; do command -v "$c" >/dev/null 2>&1 || die "NAS 上找不到 $c"; done
 [ "$RM" = 0 ] || command -v sudo >/dev/null 2>&1 || die "NAS 上找不到 sudo"
-PORT="$(getcfg System "Web Access Port" -d 8080 2>/dev/null || echo 8080)"
-[[ "$PORT" =~ ^[0-9]+$ ]] || PORT=8080
-WEB="http://127.0.0.1:$PORT"
+PORT="$(getcfg Stunnel Port -d 443 2>/dev/null || echo 443)"
+[[ "$PORT" =~ ^[0-9]+$ ]] || PORT=443
+WEB="https://127.0.0.1:$PORT"
 B64="$(printf '%s' "$PW" | base64 | tr -d '\n' | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g')"
-resp="$( { printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$ACC" "$B64"; [ -z "$OTP" ] || printf '&%s=%s' "$OTP_KEY" "$OTP"; } | curl -s --max-time 20 --data @- "$WEB/cgi-bin/authLogin.cgi" || true)"
+resp="$( { printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$ACC" "$B64"; [ -z "$OTP" ] || printf '&%s=%s' "$OTP_KEY" "$OTP"; } | curl -sk --max-time 20 --data @- "$WEB/cgi-bin/authLogin.cgi" || true)"
 B64=""; OTP=""
 [ -n "$resp" ] || die "連不到 NAS 的登入服務($WEB)"
+[[ "$resp" == *"<authPassed>"* ]] || die "NAS 登入服務的回應不是預期的格式($WEB),沒有改任何設定"
 if [ "$(xml_field "$resp" authPassed)" != 1 ]; then
     if [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; then
         die "${ACC} 開了兩步驟驗證,驗證碼沒輸入、錯誤或已過期,登入 NAS 失敗"
@@ -122,15 +123,14 @@ vals=""
 prev=""
 while IFS= read -r line; do
     set -- $prev
-    hdr=1; n=$#
-    [ "$n" -ge 2 ] || hdr=0
-    for h in "$@"; do case " $FIELDS " in *" $h "*) ;; *) hdr=0 ;; esac; done
-    if [ "$hdr" -eq 1 ]; then
-        set -- $line
-        if [ "$#" -eq "$n" ]; then
-            set -- $prev; hs="$*"; set -- $line
-            for h in $hs; do vals="$vals $h=$1"; shift; done
-        fi
+    hs="$*"; n=$#; known=0
+    for h in "$@"; do case " $FIELDS " in *" $h "*) known=$((known + 1)) ;; esac; done
+    set -- $line
+    if [ "$known" -ge 2 ] && [ "$#" -eq "$n" ]; then
+        for h in $hs; do
+            case " $FIELDS " in *" $h "*) vals="$vals $h=$1" ;; esac
+            shift
+        done
     fi
     for f in $FIELDS; do
         re="(^|[^A-Za-z_])${f}[[:space:]]*[:=][[:space:]]*([0-9]+)([^0-9]|$)"
