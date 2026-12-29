@@ -61,6 +61,7 @@ class Phase(unittest.TestCase):
         Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32)
         self.cfg["GW"] = "http://127.0.0.1:" + str(server.server_port)
         with patch.object(r, "secret", return_value="test"), patch.object(r, "log"):
             with r.Router(self.cfg) as api:
@@ -78,6 +79,7 @@ class Phase(unittest.TestCase):
             self.assertIn(ip + "/32", r.desired(self.cfg, seen, [], 5))
             self.assertEqual(set(r.desired(self.cfg, seen, [newer], 6)), {newer + "/32", "198.51.100.0/24"})
             self.assertTrue(log.called)
+            self.assertIn(ip, log.call_args.args[0])
             self.assertEqual(r.desired(self.cfg, seen, [], 4000), ["198.51.100.0/24"])
 
     def test_failure(self):
@@ -96,7 +98,8 @@ class Phase(unittest.TestCase):
         state = dict(seen={ip: dict(first=5, last=10)})
         with patch("subprocess.check_output", return_value=empty), patch("subprocess.run") as nft, patch.object(r, "Router") as router, patch.object(r, "reconcile"):
             r.sync(self.cfg, state, 11)
-            nft.assert_called_once_with(["nft", "add", "element", *r.SET, "{", ip, "}"], check=True)
+            nft.assert_not_called()
+            self.assertIn(ip + "/32", state["signature"][-1])
             r.sync(self.cfg, state, 12)
             self.assertEqual(router.call_count, 1)
             r.sync(self.cfg, state, 3611)
@@ -104,6 +107,21 @@ class Phase(unittest.TestCase):
             self.assertFalse(state["seen"])
             r.sync(self.cfg, state, 7212)
             self.assertEqual(router.call_count, 3)
+            r.sync(self.cfg, state, 7213, full=True)
+            self.assertEqual(router.call_count, 4)
+
+    def test_trust(self):
+        self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="")
+        with self.assertRaises(ValueError):
+            r.Router(self.cfg)
+        self.cfg["ROUTER_FPR"] = ":".join(["ab"] * 32)
+        from unittest.mock import MagicMock
+        sock = MagicMock()
+        with patch("http.client.HTTPSConnection.connect", lambda con: setattr(con, "sock", sock)):
+            sock.getpeercert.return_value = b"wrong"
+            with self.assertRaises((r.ssl.SSLError, OSError)):
+                r.Router(self.cfg).call("POST", body={"password":"test"})
+            sock.sendall.assert_not_called()
 
     def test_recovery(self):
         with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync"), patch("subprocess.run") as run:
