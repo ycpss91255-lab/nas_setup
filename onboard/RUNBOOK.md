@@ -172,7 +172,7 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 
    - `uid` 步驟會把 uid 和 NAS 撞號的本機帳號改號：先結束那個帳號所有的登入與程式(TERM,再 KILL),再改檔案擁有者。機器已經有人在用時，先通知本人存檔、停掉工作，並照 [`../ldap/WORKFLOW.md`](../ldap/WORKFLOW.md) 的 1-C 檢查排程、linger、容器，備份後再執行。
    - 有和 LDAP 帳號同名的本機帳號時，`ldap` 步驟會停下(同名的本機帳號會蓋掉 LDAP 帳號)。
-     - 同一個人，要併入 LDAP:第 4 步的 `onboard.sh` 加 `--merge-to-ldap <帳號>`(分段做時每一段都要加)。有這個參數時 `onboard.sh` 會先做 `ldap` 再做 `uid`,所以新機器第一次執行就能併入。管理帳號不能放進名單。做完用 `id <帳號>` 確認是 LDAP 的 uid。
+     - 同一個人，要併入 LDAP:第 4 步的 `onboard.sh` 加 `--merge-to-ldap <帳號>`(分段做時，加在含 `uid`、`ldap` 的第一段)。有這個參數時 `onboard.sh` 會先做 `ldap` 再做 `uid`,所以新機器第一次執行就能併入。管理帳號不能放進名單。做完用 `id <帳號>` 確認是 LDAP 的 uid。
      - 不同人：先改名其中一邊。
    - 名稱不同的舊帳號留到第 8 步處理。
 
@@ -201,7 +201,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 1. ssh 問安裝時帳號的密碼(那個帳號沒有 key 時)。
 2. sudo 問安裝時帳號的密碼。
 3. `admin` 步驟：設定管理帳號的密碼，輸入兩次。
-4. 換成管理帳號之後、在新機器上執行之前，管理用電腦先問 NAS 管理員的密碼，再問兩步驟驗證碼(設定檔有 `NAS_NFS_ADMIN`、這一段含 `folders` 時才會問)。
+4. 換成管理帳號之後、在新機器上執行之前，管理用電腦先問 NAS 管理員的密碼，帳號有開兩步驟驗證時再問驗證碼(設定檔有 `NAS_NFS_ADMIN`、這一段含 `folders` 時才會問)。
 5. sudo 問剛才設的管理帳號密碼。
 6. `ldap` 步驟:LDAP 查詢帳號的密碼(用了 `--bind-pw-file` 就不問)。
 
@@ -242,7 +242,7 @@ docker 的 PR 還沒合併，分兩次執行，中間做第 6 步的 docker。�
         --login <安裝時的帳號> --until folders
    ```
 
-   成功的樣子：最後沒有「錯誤:」;換成管理帳號後還能繼續做(代表管理帳號的 key 登入可以用)。同名的本機帳號要併入 LDAP 時，兩段都加 `--merge-to-ldap <帳號>`(見[第 3 步](#3-第一次連線與網路檢查))。
+   成功的樣子：最後沒有「錯誤:」;換成管理帳號後還能繼續做(代表管理帳號的 key 登入可以用)。同名的本機帳號要併入 LDAP 時，這一段加 `--merge-to-ldap <帳號>`(見[第 3 步](#3-第一次連線與網路檢查))。
 
 2. 做[第 6 步](#6-dockersyslogzabbix)的 docker(docker-ce 與 rootless)。`monitor` 的 node-exporter 是 docker 容器，所以 docker 要在第二次之前裝好。
 3. 第二次，從 `syslog` 做到最後(不用再給 `--login`):
@@ -265,7 +265,7 @@ docker 的 PR 還沒合併，分兩次執行，中間做第 6 步的 docker。�
 - 會問 NAS 管理員的密碼(或用 `--nas-pw-file <檔案>`,權限 600);帳號有開兩步驟驗證時再問「請輸入兩步驟驗證碼:」,輸入驗證器 App 上的數字。驗證碼會過期，問到時再看 App;每次重跑都會再問。
 - SSH 連到的 IP 不在 `SUBNET` 時停止(例如走 tailscale 或 IPv6)。
 - 沒有 `NAS_NFS_ADMIN` 時不改 NAS,只印出要手動執行的指令。
-- `--user` 要是一個啟用中的 NAS 管理員帳號。
+- `NAS_NFS_ADMIN` 要是一個啟用中的 NAS 管理員帳號。
 
 **手動用腳本**,在管理用電腦執行:
 
@@ -278,7 +278,7 @@ bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <N
 - 密碼用 `--password-file <檔案>`(600)或當場輸入。
 - 沒加 `--dry-run`、而且有要改的資料夾時，會列出變更並問「套用到 …?[y/N]」,確認後輸入 `y`。
 - 預設處理 `homes`、`lab-share`、`public-share`,別的資料夾用 `--share a,b`。`jump` 這種只掛個人資料夾的類別用 `--share homes`。
-- 每個指令都會重新登入，各問一次驗證碼。同一組驗證碼可能不能重複用，被拒時等 App 換下一組再輸入。
+- 每個指令都會重新登入;有開兩步驟驗證時各問一次驗證碼。同一組驗證碼可能不能重複用，被拒時等 App 換下一組再輸入。
 - 新的一筆照名單第一筆的選項。改之前的設定備份在 `~/.local/state/nas-nfs-access/`。
 
 **用 NAS 網頁(腳本不能用時)**:控制台 → 共用資料夾 → 每個資料夾的「編輯權限 → NFS 主機存取」,加新機器的 IP,選項和名單上其他主機相同(讀寫、`sys`、secure、Squash 僅根使用者)。
