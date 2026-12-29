@@ -136,7 +136,17 @@ def main():
         import base64
         import urllib.parse
         got = base64.b64decode(urllib.parse.unquote(m.group(1))).decode() if m else ""
-        log("login %s" % ("ok" if got == pw_ok else "bad"))
+        u = re.search(r"user=([^&]*)", data)
+        log("login user=%s %s" % (u.group(1) if u else "", "ok" if got == pw_ok else "bad"))
+        otp = os.environ.get("FAKE_QTS_2SV", "")
+        c = re.search(r"security_code=([^&]*)", data)
+        if got == pw_ok and otp and not c:
+            print("<QDocRoot><authPassed><![CDATA[0]]></authPassed><need_2sv><![CDATA[1]]></need_2sv></QDocRoot>")
+            return
+        if got == pw_ok and otp and c.group(1) != otp:
+            log("login otp-bad")
+            print("<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>")
+            return
         if got == pw_ok:
             print("<QDocRoot><authPassed><![CDATA[1]]></authPassed><authSid><![CDATA[sid0001]]></authSid>"
                   "<isAdmin><![CDATA[1]]></isAdmin></QDocRoot>")

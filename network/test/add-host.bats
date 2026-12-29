@@ -633,3 +633,41 @@ PY
     [ "$status" -eq 0 ]
     [[ "$output" == *"192.0.2.47"* ]]
 }
+
+tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/add-host.sh add box-02 02:00:00:00:00:01 --config "$T/add-host.conf" --yes; }
+
+@test "add-host:先問帳號並顯示設定檔預設值，直接 Enter 就用預設" {
+    run tty_ah 'NAS 帳號 [admin1]: ' '\r' '密碼' 'secret\r'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'login user=admin1 ok' "$T/log/qts"
+    [[ "$output" != *secret* ]]
+}
+
+@test "add-host:帳號提示可以改輸入別的帳號" {
+    run tty_ah 'NAS 帳號 [admin1]: ' 'admin2\r' '密碼' 'secret\r'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'login user=admin2 ok' "$T/log/qts"
+}
+
+@test "add-host:兩步驟驗證碼輸入時看得到，密碼看不到" {
+    export FAKE_QTS_2SV=246810
+    run tty_ah 'NAS 帳號 [admin1]: ' '\r' '密碼' 'secret\r' '驗證碼' '246810\r'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"驗證碼"*"246810"* ]]
+    [[ "$output" != *secret* ]]
+    grep -qx 'login user=admin1 ok' "$T/log/qts"
+}
+
+@test "add-host:沒有終端機時用設定檔的帳號，需要驗證碼就提示加 --otp" {
+    export FAKE_QTS_2SV=246810
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--otp"* ]]
+    run ah add box-02 02:00:00:00:00:01 --otp 246810
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'login user=admin1 ok' "$T/log/qts"
+}
