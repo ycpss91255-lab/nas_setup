@@ -7,12 +7,14 @@ usage() {
 在管理用電腦(接在實驗室網段)上執行,依序:
 
   1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
-  2. renew      主機重新取得 IP(從 NAS 租約找到它現在的 IP,ssh 進去重新連線),等它換到保留的 IP
-  3. onboard 前半:hostname admin tailscale timesync uid ldapca ldap
-  4. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
+  2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示,兩步驟驗證碼會顯示);
                 名單裡已經有就不登入
-  5. onboard 後半:folders docker syslog monitor gpu-exporter verify
+  3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap
+                folders docker syslog monitor gpu-exporter verify。
+                主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
+                在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
+                SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
 
 用法:
   bash onboard/new-host.sh --class CLASS [選項] <名稱> <MAC> [<名稱> <MAC> ...]
@@ -21,24 +23,24 @@ usage() {
   --class CLASS            機器類別(onboard.conf 的 CLASS_<類別>_*),一次執行的主機都用同一個類別
   --login USER             第一次登入用的帳號(安裝系統時建立的);管理帳號已經建好時不用給
   --from STEP              從這一步接著做,前面的不再做。步驟:
-                           add-host renew hostname admin tailscale timesync uid ldapca ldap nfs
+                           add-host nfs hostname admin tailscale timesync uid ldapca ldap
                            folders docker syslog monitor gpu-exporter verify
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
-  --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600),沒給就在 ldap 那一步當場輸入
-  --nas-pw-file FILE       NAS 管理員的密碼檔(600),沒給就在 nfs 那一步當場輸入
+  --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
+  --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 那一步當場輸入
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
-  --renew-wait SEC         續租後最多等幾秒換到保留的 IP,預設 180
-  --dry-run                只檢查每一步是不是已經做好,不改任何東西,也不登入 NAS。
-                           主機已經在保留的 IP 上時,會在主機上跑一次只讀的 verify
-                           (sudo 會問管理帳號的密碼,NAS 的 syslog 會多一筆 onboard-verify)
+  --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
+  --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
+                           不登入 NAS 網頁,也不登入主機;onboard 各步要用印出的 --from verify 指令確認
   --yes                    開始前不再確認
   -h, --help               顯示這份說明
 
-每一步都可以重複執行,已經做好的不會再改。中途停下時,照最後印出的指令加 --from 接著做。
+每一步都可以重複執行。中途停下時,照最後印出的指令加 --from 接著做。
 結束碼:0 = 全部完成且驗證 0 個 NG;2 = 步驟都做完但驗證有 NG;
         3 = 主機還沒有 docker,做到 syslog 先停(裝好 docker 後照指示 --from monitor);其他 = 失敗。
+--dry-run 的結束碼:0 = 看得到的步驟都已完成;1 = 還有要做的步驟或檢查失敗。
 TXT
     exit "${1:-1}"
 }
@@ -63,7 +65,7 @@ while [ $# -gt 0 ]; do
         --class)           CLASS="${2:?--class 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --login)           LOGIN="${2:?--login 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --from)            FROM="${2:?--from 要給值}"; shift 2 ;;
-        --current-ip)      v="${2:?--current-ip 要給值}"; [[ "$v" == *=* ]] || die "--current-ip 要寫成 名稱=IP:$v"
+        --current-ip)      v="${2:?--current-ip 要給值}"; [[ "$v" =~ ^[^=]+=.+$ ]] || die "--current-ip 要寫成 名稱=IP:$v"
                            CUR["${v%%=*}"]="${v#*=}"; KEEP+=("$1" "$2"); shift 2 ;;
         --config)          CONFIG="${2:?--config 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --add-host-config) AH_CONF="${2:?--add-host-config 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
@@ -96,6 +98,9 @@ done
 for f in "$BIND" "$NAS_PW"; do
     [ -n "$f" ] || continue
     [ -r "$f" ] || die "讀不到密碼檔:$f"
+    for d in "$REPO" "$ROOT"; do
+        case "$(readlink -f "$f")/" in "$(readlink -f "$d")"/*) die "密碼檔不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
+    done
     case "$(stat -c %a "$f")" in 600|400) ;; *) die "密碼檔的權限要是 600(chmod 600 $f)" ;; esac
 done
 
@@ -119,15 +124,10 @@ info_args=(info --config "$CONFIG" --class "$CLASS")
 INFO="$(bash "$ROOT/onboard/onboard.sh" "${info_args[@]}")" || die "onboard.sh 讀不了設定檔或類別(看上面的訊息)"
 field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
 read -ra OB <<< "$(field steps)"
-SHARES="$(field shares)"; ADMIN="$(field admin)"; SKIPS=",$(field skip),"; DOCKER="$(field docker)"
+SHARES="$(field shares)"; ADMIN="$(field admin)"; SKIPS=",$(field skip),"
 [ ${#OB[@]} -gt 0 ] && [ -n "$ADMIN" ] || die "onboard.sh info 的輸出不對"
 
-PRE=(); POST=(); seen=0
-for s in "${OB[@]}"; do
-    [ "$s" != folders ] || seen=1
-    if [ "$seen" = 0 ]; then PRE+=("$s"); else POST+=("$s"); fi
-done
-ALL=(add-host renew "${PRE[@]}" nfs "${POST[@]}")
+ALL=(add-host nfs "${OB[@]}")
 idx() { local i; for i in "${!ALL[@]}"; do [ "${ALL[$i]}" != "$1" ] || { echo "$i"; return 0; }; done; echo -1; }
 FI=0
 if [ -n "$FROM" ]; then
@@ -151,18 +151,20 @@ stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步�
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
 reserved_ip() { getent hosts "${A[HOSTS_PREFIX]}.$1" 2>/dev/null | awk '{print $1; exit}' || true; }
 at_ip() {
-    local ip="$1" mac="$2" seen
-    ping -c1 -W1 "$ip" >/dev/null 2>&1 || true
-    seen="$(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print tolower($(i+1)); exit}}')"
-    [ "$seen" = "$2" ] && [ -n "$mac" ]
+    local ip="$1" mac="$2" ok=0 seen st
+    [ -n "$ip" ] && [ -n "$mac" ] || return 1
+    ping -c1 -W1 "$ip" >/dev/null 2>&1 && ok=1
+    read -r seen st < <(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print tolower($(i+1)), $NF; exit}}') || true
+    [ "${seen:-}" = "$mac" ] || return 1
+    [ "$ok" = 1 ] || [ "${st:-}" = REACHABLE ]
 }
 lease_ip() {
     rssh "cat $LEASES" 2>/dev/null | awk -v m="$1" '
         $1=="lease"{ip=$2; st=""; hw=""}
         $1=="binding" && $2=="state"{st=$3; sub(/;$/,"",st)}
         $1=="hardware" && $2=="ethernet"{hw=tolower($3); sub(/;$/,"",hw)}
-        $1=="}"{if(hw==m && st=="active") last=ip}
-        END{if(last!="") print last}' || true
+        $1=="}" && ip!=""{n++; S[ip]=st; H[ip]=hw; O[ip]=n; ip=""}
+        END{best=""; bo=0; for(k in S) if(H[k]==m && S[k]=="active" && O[k]>bo){best=k; bo=O[k]} if(best!="") print best}' || true
 }
 key_alias() {
     local a
@@ -193,28 +195,15 @@ ob() {
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
 }
 
-RENEW='set -eu
-dev=$(ip -4 route show default | awk '"'"'NR==1 {for(i=1;i<NF;i++) if($i=="dev")print $(i+1)}'"'"')
-test -n "$dev"
-if systemctl is-active --quiet NetworkManager && con=$(nmcli -e no -g GENERAL.CONNECTION device show "$dev") && test -n "$con" && test "$con" != --; then
-    set -- nmcli connection up "$con"
-elif systemctl is-active --quiet systemd-networkd; then
-    set -- networkctl renew "$dev"
-else
-    echo 無支援的網路管理程式 >&2
-    exit 1
-fi
-systemd-run --collect --unit="renew-$(date +%s)-$$" --on-active=2 "$@"'
-
 dry_run() {
     local i n ip rc s todo=0 lack=()
-    log "檢查(--dry-run,不改任何東西,不登入 NAS)"
+    log "檢查(--dry-run,不改任何東西,不登入 NAS 網頁,不登入主機)"
     if in_range add-host; then
         log "add-host(--dry-run)"
         rc=0; bash "$ROOT/network/add-host.sh" add "${pos[@]}" --config "$AH_CONF" --dry-run || rc=$?
         [ "$rc" -eq 0 ] || { warn "add-host 檢查失敗(結束碼 $rc)"; todo=1; }
     fi
-    if [ -n "$SHARES" ] && in_range nfs; then EXPORTS="$(rssh 'cat /etc/exports' 2>/dev/null)" || warn "讀不到 NAS 的 /etc/exports"; fi
+    if [ -n "$SHARES" ] && in_range nfs; then EXPORTS="$(rssh 'cat /etc/exports' 2>/dev/null)" || { warn "讀不到 NAS 的 /etc/exports"; todo=1; }; fi
     for i in "${!NAMES[@]}"; do
         n="${NAMES[i]}"; ip="$(reserved_ip "$n")"
         echo
@@ -222,9 +211,9 @@ dry_run() {
         if [ -z "$ip" ]; then echo "  要做   add-host:還沒有保留 IP,之後的步驟都還沒做"; todo=1; continue; fi
         echo "  已完成 保留 IP:$ip"
         if at_ip "$ip" "${MACS[i]}"; then
-            echo "  已完成 renew:主機已經在 $ip"
+            echo "  已完成 主機已經在 $ip"
         else
-            echo "  要做   renew:主機不在 $ip(現在的 IP:${CUR[$n]:-$(lease_ip "${MACS[i]}")})"; todo=1; continue
+            echo "  要做   主機不在 $ip(現在的 IP:${CUR[$n]:-$(lease_ip "${MACS[i]}")}),onboard 時會換過去"; todo=1
         fi
         if [ -n "$SHARES" ] && in_range nfs; then
             lack=()
@@ -233,17 +222,14 @@ dry_run() {
             if [ ${#lack[@]} -eq 0 ]; then echo "  已完成 nfs:$SHARES 都有 $ip"
             else echo "  要做   nfs:${lack[*]} 的 NFS 允許名單還沒有 $ip"; todo=1; fi
         fi
-        log "  在 $n 跑只讀的 verify(sudo 會問管理帳號的密碼)"
-        rc=0; ob "$n" --from verify || rc=$?
-        case "$rc" in
-            0) echo "  已完成 onboard:verify 0 個 NG" ;;
-            2) echo "  要做   onboard:verify 有 NG(看上面)"; todo=1 ;;
-            *) echo "  要做   onboard:verify 沒有跑完(結束碼 $rc)"; todo=1 ;;
-        esac
     done
     echo
-    if [ "$todo" = 0 ]; then log "全部都已完成,沒有要改的"; else log "還有要做的步驟(見上面「要做」),去掉 --dry-run 執行"; fi
-    exit 0
+    log "onboard 各步做好了沒,要登入主機跑只讀的 verify 才知道(sudo 會問一次密碼,NAS 的 syslog 會多一筆 onboard-verify):"
+    q="$(printf '%q ' "${KEEP[@]}" "${pos[@]}")"
+    echo "  bash onboard/new-host.sh ${q}--from verify"
+    if [ "$todo" = 0 ]; then log "看得到的步驟都已完成"; exit 0; fi
+    log "還有要做的步驟(見上面「要做」),去掉 --dry-run 執行"
+    exit 1
 }
 
 [ "$DRY" = 0 ] || dry_run
@@ -270,46 +256,12 @@ for n in "${NAMES[@]}"; do
     [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n);add-host 做完了嗎?"
 done
 
-if in_range renew; then
-    for i in "${!NAMES[@]}"; do
-        n="${NAMES[i]}"; m="${MACS[i]}"; ip="${RIP[$n]}"
-        if at_ip "$ip" "$m"; then log "【renew】$n 已經在保留的 IP $ip"; continue; fi
-        cur="${CUR[$n]:-$(lease_ip "$m")}"
-        [ -n "$cur" ] || stop_at renew "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
-        user="${LOGIN:-$ADMIN}"
-        log "【renew】$n 現在是 $cur,用 $user 登入讓它重新取得 IP(第一次連線會問主機金鑰,請比對主控台上的指紋;sudo 會問 $user 的密碼)"
-        rc=0; ssh -t -o "HostName=$cur" -o "HostKeyAlias=$(key_alias "$n")" "$user@$n" "sudo sh -c $(printf '%q' "$RENEW")" || rc=$?
-        [ "$rc" -eq 0 ] || warn "續租指令結束碼 $rc(網路切換時連線會斷),繼續等 $ip"
-        ok=0
-        for ((t=0; t<WAIT; t++)); do
-            if at_ip "$ip" "$m"; then ok=1; break; fi
-            sleep 1
-        done
-        [ "$ok" = 1 ] || stop_at renew "$n 在 $WAIT 秒內沒有換到保留的 IP $ip(在主機上看 ip -4 addr;網路設定若是固定 IP 要先改成 DHCP)"
-        log "【renew】$n 已經在 $ip"
-    done
-fi
-
-s1=""
-for s in "${PRE[@]}"; do if in_range "$s"; then s1="$s"; break; fi; done
-if [ -n "$s1" ]; then
-    for n in "${NAMES[@]}"; do
-        log "【onboard 前半】$n:$s1 到 ${PRE[-1]}"
-        a=()
-        [ "$s1" = "${PRE[0]}" ] || a+=(--from "$s1")
-        a+=(--until "${PRE[-1]}")
-        [ -z "$LOGIN" ] || a+=(--login "$LOGIN")
-        rc=0; ob "$n" "${a[@]}" || rc=$?
-        [ "$rc" -eq 0 ] || stop_at "$s1" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息;onboard 說的那一步也可以直接給 --from"
-    done
-fi
-
 if in_range nfs; then
     if [ -z "$SHARES" ]; then
         log "【nfs】類別 $CLASS 不掛 NAS 資料夾,不用改 NFS 允許名單"
     else
         ips=(); for n in "${NAMES[@]}"; do ips+=("${RIP[$n]}"); done
-        EXPORTS="$(rssh 'cat /etc/exports' 2>/dev/null)" || EXPORTS=""
+        EXPORTS="$(rssh 'cat /etc/exports' 2>/dev/null)" || { warn "讀不到 NAS 的 /etc/exports,當作名單裡都還沒有"; EXPORTS=""; }
         mapfile -t miss < <(nfs_missing "${ips[@]}" | grep . || true)
         if [ ${#miss[@]} -eq 0 ]; then
             log "【nfs】NAS 的 NFS 允許名單已經有 ${ips[*]}($SHARES),不用登入 NAS"
@@ -327,31 +279,33 @@ if in_range nfs; then
     fi
 fi
 
-s2=""
-for s in "${POST[@]}"; do if in_range "$s"; then s2="$s"; break; fi; done
+s1=""
+for s in "${OB[@]}"; do if in_range "$s"; then s1="$s"; break; fi; done
 NG=(); NODOCKER=()
-if [ -n "$s2" ]; then
-    for n in "${NAMES[@]}"; do
-        until_=""
-        if [ "$(idx monitor)" -ge "$(idx "$s2")" ] && ! skipped monitor && { [ "$DOCKER" != install ] || skipped docker; }; then
-            rc=0; ssh -o BatchMode=yes -o ConnectTimeout=10 "$ADMIN@$n" 'command -v docker' >/dev/null 2>&1 || rc=$?
-            [ "$rc" -ne 255 ] || stop_at "$s2" "用 $ADMIN 連不上 $n"
-            if [ "$rc" -ne 0 ]; then
-                NODOCKER+=("$n")
-                until_="$(prev=""; for s in "${POST[@]}"; do [ "$s" != monitor ] || break; prev="$s"; done; echo "$prev")"
-                warn "$n 還沒有 docker(這個類別不在 onboard 裡裝),monitor 需要它;這次做到 $until_"
-                [ "$(idx "$until_")" -ge "$(idx "$s2")" ] || continue
-            fi
+if [ -n "$s1" ]; then
+    hint=""; [ ${#NAMES[@]} -gt 1 ] || hint=";onboard 說的那一步也可以直接給 --from"
+    for i in "${!NAMES[@]}"; do
+        n="${NAMES[i]}"; m="${MACS[i]}"; ip="${RIP[$n]}"
+        a=(--one-session)
+        [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
+        if [ -n "$LOGIN" ] && [ "$(idx "$s1")" -le "$(idx admin)" ]; then a+=(--login "$LOGIN"); fi
+        if ! skipped monitor; then a+=(--stop-without-docker); fi
+        if at_ip "$ip" "$m"; then
+            log "【onboard】$n 已經在保留的 IP $ip"
+        else
+            cur="${CUR[$n]:-$(lease_ip "$m")}"
+            [ -n "$cur" ] || stop_at "$s1" "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
+            at_ip "$cur" "$m" || stop_at "$s1" "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"
+            log "【onboard】$n 現在是 $cur,先從這個 IP 連進去,folders 之前換到保留的 IP $ip"
+            a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "$m" --renew-wait "$WAIT")
         fi
-        log "【onboard 後半】$n:從 $s2${until_:+ 到 $until_}"
-        a=()
-        a+=(--from "$s2")
-        [ -z "$until_" ] || a+=(--until "$until_")
+        log "【onboard】$n:從 $s1 開始,一個 SSH 連線、sudo 只問一次(第一次連線會問主機金鑰,請比對主控台上的指紋)"
         rc=0; ob "$n" "${a[@]}" || rc=$?
         case "$rc" in
             0) ;;
             2) NG+=("$n") ;;
-            *) stop_at "$s2" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息;onboard 說的那一步也可以直接給 --from" ;;
+            3) NODOCKER+=("$n") ;;
+            *) stop_at "$s1" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息${hint}" ;;
         esac
     done
 fi
@@ -373,4 +327,5 @@ if [ ${#NG[@]} -gt 0 ]; then
     resume verify
     exit 2
 fi
-log "全部完成:${NAMES[*]} 上線並驗證 0 個 NG"
+if skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
+else log "全部完成:${NAMES[*]} 上線並驗證 0 個 NG"; fi
