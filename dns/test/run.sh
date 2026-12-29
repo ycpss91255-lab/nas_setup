@@ -38,6 +38,7 @@ start() {
 ANSWERING='. {
     hosts {
         192.0.2.80 example.com
+        192.0.2.81 intra.corp.example
         fallthrough
     }
     prometheus 0.0.0.0:9153
@@ -58,6 +59,13 @@ check "不存在的反查" NXDOMAIN "$(dig_status -x 192.0.2.99)"
 check "不存在的反查帶 SOA(權威回覆)" yes "$(dc exec -T client dig +tries=1 +time=5 @192.0.2.2 -x 192.0.2.98 +noall +authority | grep -q 'IN[[:space:]]*SOA' && echo yes || echo no)"
 check "不存在的反查不記錯誤" 0 "$(docker logs nas-setup-dns-test 2>&1 | grep -c 'no next plugin found' || true)"
 check "外部名稱轉給閘道" 192.0.2.80 "$(dig_short example.com)"
+check "公司網域轉給公司 DNS" 192.0.2.81 "$(dig_short intra.corp.example)"
+sh ../set-upstream.sh --corefile "$WORK/dns/Corefile" --upstream 192.0.2.9 --no-restart >/dev/null
+dc restart dns >/dev/null 2>&1
+sleep 3
+check "上游換成不通的位址後，公司網域仍可查" 192.0.2.81 "$(dig_short intra.corp.example)"
+check "上游換成不通的位址後，外部名稱查不到" "" "$(dig_short example.com || true)"
+check "上游換成不通的位址後，實驗室名稱仍可查" 192.0.2.21 "$(dig_short node-01.lab.internal)"
 check "不是用 root 執行" 65532 "$(docker inspect -f '{{.State.Pid}}' nas-setup-dns-test | xargs -I{} awk '/^Uid:/ {print $2}' /proc/{}/status)"
 
 start "$ANSWERING" 000
