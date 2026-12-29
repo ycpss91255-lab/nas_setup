@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+把一台主機的 IP 加進或移出 NAS(QTS)共用資料夾的 NFS 主機存取名單。
+在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API,和網頁上「NFS 主機存取」是同一個設定。
+
+用法:
+  bash nas-nfs-access.sh add    --nas NAS --ip IP [選項]
+  bash nas-nfs-access.sh remove --nas NAS --ip IP [選項]
+  bash nas-nfs-access.sh list   --nas NAS [選項]
+
+  --nas NAS             NAS 位址,可用 ssh 設定名稱(只取 HostName)
+  --ip IP               主機的 IPv4 位址
+  --share LIST          資料夾,逗號分隔,預設 homes,lab-share,public-share
+  --user NAME           NAS 管理員帳號(沒有預設值);沒給就在終端機問
+  --password-file FILE  管理員密碼檔(權限 600);沒給就當場輸入
+  --otp CODE            兩步驟驗證碼(不用終端機時);沒給而帳號開了兩步驟驗證時,在終端機問
+  --backup-dir DIR      改之前的設定存在這裡,預設 ~/.local/state/nas-nfs-access
+  --dry-run             只列出會改什麼
+  --yes                 不再確認
+  -h, --help            顯示這份說明
+
+add:新的一筆照名單第一筆的選項(rw、root_squash 等);已經在名單裡就不改。
+remove:拿掉那一筆,其他主機的選項不變;不在名單裡就不改;名單會變空時停止。
+改之前每個資料夾的設定都存成 <時間>-<資料夾>.pre.xml(600),改完讀回來比對。
+任何資料夾沒開 NFS、讀不到或欄位筆數不一致時,全部都不改。
+套用時有一個資料夾沒改成功就停,印出已經改好的資料夾(那些不會自動改回)。
+remove 的 IP 落在名單某個網段裡時停止,全部都不改。
+TXT
+    exit "${1:-1}"
+}
+
+die()  { echo "錯誤:$*" >&2; exit 1; }
+log()  { echo "==> $*"; }
+
+ACTION=""; NAS=""; IP=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
+OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""; BASE=""
+LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
+DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
+
+cleanup() {
+    if [ -n "$SID" ]; then curl -sk --max-time 10 --data "logout=1&del_client=1&user=${USER_NAME}&sid=${SID}" "${BASE}/cgi-bin/authLogout.cgi" >/dev/null 2>&1 || true; fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+case "${1:-}" in
+    add|remove|list) ACTION="$1"; shift ;;
+    -h|--help) usage 0 ;;
+    *) usage 1 ;;
+esac
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --nas)           NAS="${2:?}"; shift 2 ;;
+        --ip)            IP="${2:?}"; shift 2 ;;
+        --share)         SHARES="${2:?}"; shift 2 ;;
+        --user)          USER_NAME="${2:?}"; shift 2 ;;
+        --password-file) PW_FILE="${2:?}"; shift 2 ;;
+        --otp)           OTP="${2:?}"; shift 2 ;;
+        --backup-dir)    BACKUP_DIR="${2:?}"; shift 2 ;;
+        --dry-run)       DRY=1; shift ;;
+        --yes)           YES=1; shift ;;
+        -h|--help)       usage 0 ;;
+        *)               die "不認得的參數:$1(請看 --help)" ;;
+    esac
+done
+
+valid_ip() {
+    local IFS=. o a
+    [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+    read -ra a <<< "$1"
+    for o in "${a[@]}"; do [ "$((10#$o))" -le 255 ] || return 1; done
+}
+
+[ -n "$NAS" ] || die "要給 --nas"
+[[ "$NAS" =~ ^[A-Za-z0-9._-]+$ ]] || die "NAS 位址不正確:$NAS"
+if [ -z "$USER_NAME" ]; then
+    { exec 4<>/dev/tty; } 2>/dev/null || die "要給 --user(NAS 管理員帳號)"
+    printf 'NAS 管理員帳號:' >&4
+    read -r USER_NAME <&4 || true
+    exec 4>&-
+    [ -n "$USER_NAME" ] || die "要給 --user(NAS 管理員帳號)"
+fi
+[[ "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "帳號不正確:$USER_NAME"
+if [ "$ACTION" != list ]; then
+    [ -n "$IP" ] || die "要給 --ip"
+    valid_ip "$IP" || die "IP 不正確:$IP"
+fi
+IFS=',' read -ra SHARE_LIST <<< "$SHARES"
+[ ${#SHARE_LIST[@]} -gt 0 ] || die "沒有資料夾"
+for s in "${SHARE_LIST[@]}"; do [[ "$s" =~ ^[A-Za-z0-9._-]+$ ]] || die "資料夾名稱不正確:$s"; done
+[ -z "$OTP" ] || [[ "$OTP" =~ ^[0-9]{4,10}$ ]] || die "--otp 只能是數字"
+if [ -n "$PW_FILE" ]; then
+    [ -r "$PW_FILE" ] || die "讀不到 --password-file:$PW_FILE"
+    case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "--password-file 的權限要是 600(chmod 600 $PW_FILE)" ;; esac
+fi
+command -v curl >/dev/null || die "找不到 curl"
+
+r="$(ssh -G "$NAS" 2>/dev/null | awk '$1=="hostname"{print $2; exit}' || true)"
+[ -z "$r" ] || [ "$r" = "$NAS" ] || { log "NAS ${NAS} -> ${r}(來自 ssh 設定)"; NAS="$r"; }
+BASE="https://${NAS}"
+WORK="$(mktemp -d)"; chmod 700 "$WORK"
+
+xml_field() {
+    local v
+    v="$(sed -n "s/.*<$2>\(.*\)<\/$2>.*/\1/p" <<< "$1" | head -n1)"
+    v="${v#<![CDATA[}"; printf '%s' "${v%]]>}"
+}
+
+form_b64() { base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g'; }
+
+auth_request() {
+    local pw="$1" code="${2:-}"
+    ( umask 077
+      printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$USER_NAME" "$(printf '%s' "$pw" | form_b64)" > "$WORK/body"
+      [ -z "$code" ] || printf '&security_code=%s' "$code" >> "$WORK/body" )
+    curl -sk --max-time 20 --data @"$WORK/body" "${BASE}/cgi-bin/authLogin.cgi" || true
+    rm -f "$WORK/body"
+}
+
+read_otp() {
+    local code
+    if [ -n "$OTP" ]; then printf '%s' "$OTP"; return 0; fi
+    { exec 3<>/dev/tty; } 2>/dev/null || die "${USER_NAME} 開了兩步驟驗證,沒有終端機可以輸入驗證碼;請加 --otp <驗證碼>"
+    printf '請輸入兩步驟驗證碼:' >&3
+    read -r code <&3 || true
+    exec 3>&-
+    [[ "$code" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
+    printf '%s' "$code"
+}
+
+login() {
+    local pw resp code
+    if [ -n "$PW_FILE" ]; then
+        pw="$(head -n1 "$PW_FILE")"
+    else
+        [ -t 0 ] || die "沒有 --password-file 時需要互動式終端機"
+        read -rsp "NAS 管理員 ${USER_NAME} 的密碼:" pw; echo
+    fi
+    [ -n "$pw" ] || die "密碼是空的"
+    resp="$(auth_request "$pw")"
+    [ -n "$resp" ] || die "連不到 ${BASE}"
+    if [ "$(xml_field "$resp" authPassed)" != 1 ] && { [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; }; then
+        code="$(read_otp)"
+        resp="$(auth_request "$pw" "$code")"
+        code=""
+        [ "$(xml_field "$resp" authPassed)" = 1 ] || { pw=""; die "兩步驟驗證碼錯誤或已過期,登入 NAS 失敗(${USER_NAME})"; }
+    fi
+    pw=""
+    [ "$(xml_field "$resp" authPassed)" = 1 ] || die "登入 NAS 失敗(${USER_NAME})"
+    SID="$(xml_field "$resp" authSid)"
+    [[ "$SID" =~ ^[A-Za-z0-9]+$ ]] || die "NAS 沒有回傳 session"
+    [ "$(xml_field "$resp" isAdmin)" = 1 ] || die "${USER_NAME} 不是 NAS 管理員"
+}
+
+api_url() { printf '%s/cgi-bin/priv/privWizard.cgi?sid=%s&wiz_func=share_nfs_control' "$BASE" "$SID"; }
+
+get_share() {
+    curl -sk --max-time 20 --data "action=get_share_nfs_control&sharename=$1" "$(api_url)&count=0.1" || true
+}
+
+declare -A V=()
+declare -A RAW=()
+
+count() { local a; IFS=',' read -ra a <<< "$1"; echo "${#a[@]}"; }
+
+clean_list() { [ -z "$1" ] || [[ "$1" =~ ^[^,]+(,[^,]+)*$ ]]; }
+
+parse_share() {
+    local s="$1" x="$2" k n
+    [ "$(xml_field "$x" Result)" = 0 ] && [[ "$x" == *"<shareNFS>"* ]] || die "讀不到 ${s} 的 NFS 設定"
+    [ "$(xml_field "$x" shareName)" = "$s" ] || die "${s} 的回應是別的資料夾($(xml_field "$x" shareName)),全部都不改"
+    [ "$(xml_field "$x" access)" = TRUE ] || die "${s} 沒有開 NFS 主機存取,全部都不改"
+    for k in "${LISTS[@]}" sync wdelay secure; do
+        [[ "$x" == *"<$k>"* ]] || die "${s} 的回應缺少 ${k},全部都不改"
+        V["$s.$k"]="$(xml_field "$x" "$k")"
+        clean_list "${V[$s.$k]}" || die "${s} 的 ${k} 有空的欄位,全部都不改"
+    done
+    n="$(count "${V[$s.allowIp]}")"
+    [ -z "${V[$s.allowIp]}" ] && n=0
+    for k in "${LISTS[@]}"; do
+        if [ "$n" -eq 0 ]; then [ -z "${V[$s.$k]}" ] || die "${s} 的 ${k} 和 IP 筆數不同,全部都不改"; continue; fi
+        [ "$(count "${V[$s.$k]}")" -eq "$n" ] || die "${s} 的 ${k} 筆數和 IP 筆數不同,全部都不改"
+    done
+    for k in sync wdelay secure; do [[ "${V[$s.$k]}" =~ ^[01]$ ]] || die "${s} 的 ${k} 不正確:${V[$s.$k]}"; done
+}
+
+has_ip() { [[ ",${V[$1.allowIp]}," == *",$2,"* ]]; }
+
+ip_int() { local IFS=. a b c d; read -r a b c d <<< "$1"; echo $(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d )); }
+
+covering_net() {
+    local e a bits net mask
+    IFS=',' read -ra a <<< "${V[$1.allowIp]}"
+    for e in "${a[@]}"; do
+        [[ "$e" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})/([0-9]{1,2})$ ]] || continue
+        net="${BASH_REMATCH[1]}"; bits="${BASH_REMATCH[3]}"
+        [ "$bits" -le 32 ] || continue
+        mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
+        if [ $(( $(ip_int "$2") & mask )) -eq $(( $(ip_int "$net") & mask )) ]; then printf '%s' "$e"; return 0; fi
+    done
+    return 1
+}
+
+new_lists() {
+    local s="$1" k i j a out idx=()
+    declare -gA NEW=()
+    IFS=',' read -ra a <<< "${V[$s.allowIp]}"
+    for i in "${!a[@]}"; do [ "${a[$i]}" != "$IP" ] || idx+=("$i"); done
+    for i in "${!LISTS[@]}"; do
+        k="${LISTS[$i]}"
+        IFS=',' read -ra a <<< "${V[$s.$k]}"
+        if [ "$ACTION" = add ]; then
+            if [ "$k" = allowIp ]; then a+=("$IP"); elif [ ${#a[@]} -gt 0 ]; then a+=("${a[0]}"); else a+=("${DEFAULTS[$i]}"); fi
+        else
+            for j in "${idx[@]}"; do unset "a[$j]"; done
+        fi
+        out="$(IFS=,; echo "${a[*]}")"
+        NEW["$k"]="$out"
+    done
+}
+
+set_share() {
+    local s="$1"
+    curl -sk --max-time 30 "$(api_url)&action=set_share_nfs_control&count=0.3" \
+        --data-urlencode "sharename=$s" --data-urlencode access=TRUE \
+        --data-urlencode "allowIp=${NEW[allowIp]}" --data-urlencode "permission=${NEW[permission]}" \
+        --data-urlencode "squash_option=${NEW[squash_option]}" \
+        --data-urlencode "anonymous_user=${NEW[anonymous_uid]}" --data-urlencode "anonymous_group=${NEW[anonymous_gid]}" \
+        --data-urlencode "auth_sys=${NEW[auth_sys]}" --data-urlencode "krb5=${NEW[krb5]}" \
+        --data-urlencode "krb5i=${NEW[krb5i]}" --data-urlencode "krb5p=${NEW[krb5p]}" \
+        --data-urlencode "sync=${V[$s.sync]}" --data-urlencode "wdelay=${V[$s.wdelay]}" --data-urlencode "secure=${V[$s.secure]}" || true
+}
+
+login
+for s in "${SHARE_LIST[@]}"; do
+    RAW[$s]="$(get_share "$s")"
+    parse_share "$s" "${RAW[$s]}"
+done
+
+host_label() {
+    local name=""
+    valid_ip "$1" || { printf '%s' "$1"; return 0; }
+    if command -v dig >/dev/null 2>&1; then
+        name="$(dig +short +time=2 +tries=1 -x "$1" "@${NAS}" 2>/dev/null | awk 'NF{print; exit}' || true)"
+        name="${name%.}"
+    fi
+    [ -n "$name" ] || name="$(getent hosts "$1" 2>/dev/null | awk '{print $2; exit}' || true)"
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || name=""
+    if [ -n "$name" ] && [ "$name" != "$1" ]; then printf '%s (%s)' "${name%%.*}" "$1"; else printf '%s' "$1"; fi
+}
+
+print_hosts() {
+    local e a
+    IFS=',' read -ra a <<< "$1"
+    for e in "${a[@]}"; do printf '  %s\n' "$(host_label "$e")"; done
+}
+
+if [ "$ACTION" = list ]; then
+    same=1
+    for s in "${SHARE_LIST[@]}"; do [ "${V[$s.allowIp]}" = "${V[${SHARE_LIST[0]}.allowIp]}" ] || same=0; done
+    first="${V[${SHARE_LIST[0]}.allowIp]}"
+    n=0; [ -z "$first" ] || n="$(count "$first")"
+    if [ "$same" -eq 1 ] && [ ${#SHARE_LIST[@]} -gt 1 ]; then
+        k="${#SHARE_LIST[@]} 個"; [ ${#SHARE_LIST[@]} -ne 3 ] || k="三個"
+        printf '%s資料夾的清單相同(%s),共 %s 台:\n' "$k" "$(IFS=、; echo "${SHARE_LIST[*]}")" "$n"
+        print_hosts "$first"
+    else
+        for s in "${SHARE_LIST[@]}"; do
+            n=0; [ -z "${V[$s.allowIp]}" ] || n="$(count "${V[$s.allowIp]}")"
+            printf '%s(共 %s 台):\n' "$s" "$n"
+            print_hosts "${V[$s.allowIp]}"
+        done
+    fi
+    exit 0
+fi
+
+todo=(); covered=()
+for s in "${SHARE_LIST[@]}"; do
+    if [ "$ACTION" = add ] && has_ip "$s" "$IP"; then log "${s}:已經有 ${IP},不改"; continue; fi
+    if [ "$ACTION" = remove ] && net="$(covering_net "$s" "$IP")"; then covered+=("${s}(${net})"); fi
+    if [ "$ACTION" = remove ] && ! has_ip "$s" "$IP"; then log "${s}:沒有 ${IP} 這一筆,不改"; continue; fi
+    if [ "$ACTION" = remove ]; then
+        new_lists "$s"
+        [ -n "${NEW[allowIp]}" ] || die "${s} 拿掉 ${IP} 後名單會變空,全部都不改"
+    fi
+    todo+=("$s")
+done
+[ ${#covered[@]} -eq 0 ] || die "${IP} 還在這些資料夾名單的網段裡,拿掉單一筆也還能存取:${covered[*]}。要先在網頁上拆開網段,全部都不改"
+[ ${#todo[@]} -gt 0 ] || { log "不用改"; exit 0; }
+
+for s in "${todo[@]}"; do
+    new_lists "$s"
+    log "${s}:${V[$s.allowIp]} -> ${NEW[allowIp]}"
+done
+[ "$DRY" -eq 0 ] || { log "(dry-run)沒有改"; exit 0; }
+if [ "$YES" -eq 0 ]; then
+    [ -t 0 ] || die "沒有 --yes 時需要互動式終端機確認"
+    read -rp "套用到 ${NAS}?[y/N] " a
+    [ "${a,,}" = y ] || die "取消"
+fi
+
+( umask 077; mkdir -p "$BACKUP_DIR" )
+ts="$(date +%Y%m%d-%H%M%S)-${NAS}-$$"
+for s in "${todo[@]}"; do
+    f="$BACKUP_DIR/${ts}-${s}.pre.xml"
+    [ ! -e "$f" ] || die "備份檔已經存在:$f"
+    ( umask 077; set -o noclobber; printf '%s\n' "${RAW[$s]}" > "$f" )
+done
+log "改之前的設定:${BACKUP_DIR}/${ts}-*.pre.xml"
+
+done_list=()
+for s in "${todo[@]}"; do
+    new_lists "$s"
+    want="${NEW[allowIp]}"
+    resp="$(set_share "$s")"
+    x="$(get_share "$s")"
+    got="$(xml_field "$x" allowIp)"
+    if [ "$(xml_field "$resp" Result)" != 0 ] || [ "$(xml_field "$x" Result)" != 0 ] || [ "$(xml_field "$x" shareName)" != "$s" ] || [ "$got" != "$want" ]; then
+        die "${s} 狀態不明(可能已經改了一部分;讀回 ${got:-<空白>},應該是 ${want}),後面的資料夾不改。已經改好的:${done_list[*]:-<無>};改之前的設定在 ${BACKUP_DIR}/${ts}-*.pre.xml"
+    fi
+    log "${s}:完成"; done_list+=("$s")
+done
