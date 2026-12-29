@@ -622,10 +622,11 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     d="$(mktemp -d /tmp/onboard.XXXXXX)"; cp "$T/bind" "$d/bind"; chmod 600 "$d/bind"
     run one_here --session-id t20 --bind-pw-file "$d/bind"
     echo "$output"
+    left=0; [ ! -e "$d/bind" ] || left=1
+    rm -rf "$d"; rm -f /var/log/onboard/t20.*
     [ "$status" -eq 0 ]
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
-    [ ! -e "$d/bind" ]
-    rm -rf "$d"; rm -f /var/log/onboard/t20.*
+    [ "$left" -eq 0 ]
 }
 
 @test "onboard here:--one-session 的網卡由 systemd-networkd 管理時,用 reconfigure 重新要 IP(renew 只續舊租約,換不到保留的 IP)" {
@@ -639,7 +640,8 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     rm -f "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)" /var/log/onboard/t21.*
     [ "$status" -eq 0 ]
     calls | grep -qx 'networkctl reconfigure lo'
-    ! calls | grep -q '^networkctl renew'
+    run grep -q '^networkctl renew' "$T/log/calls"
+    [ "$status" -ne 0 ]
     grep -qx renew "$T/log/steps"
 }
 
