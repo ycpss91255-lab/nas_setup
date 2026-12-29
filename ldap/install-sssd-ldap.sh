@@ -605,18 +605,19 @@ if [ -e /etc/sssd/conf.d ]; then
     while IFS= read -r f; do [ -z "$f" ] || FILES+=("$f"); done < <(sort <<< "$snips")
 fi
 ini() {
-    awk -v sec="$1" -v key="$2" '
+    awk -v sec="$1" -v keys="$2" '
+        BEGIN { n = split(keys, K, " ") }
         FNR == 1 { s = "" }
         /^[[:space:]]*\[/ { s = $0; sub(/^[[:space:]]*\[[[:space:]]*/, "", s); sub(/[[:space:]]*\].*$/, "", s); next }
         s == sec {
             l = $0; sub(/^[[:space:]]+/, "", l)
             i = index(l, "=")
             if (i > 0) {
-                k = substr(l, 1, i - 1); sub(/[[:space:]]+$/, "", k)
-                if (tolower(k) == key) { r = substr(l, i + 1); sub(/^[[:space:]]+/, "", r); sub(/[[:space:]]+$/, "", r); v = r }
+                k = tolower(substr(l, 1, i - 1)); sub(/[[:space:]]+$/, "", k)
+                for (j = 1; j <= n; j++) if (k == K[j]) { r = substr(l, i + 1); sub(/^[[:space:]]+/, "", r); sub(/[[:space:]]+$/, "", r); V[j] = r }
             }
         }
-        END { print v }' "${FILES[@]}"
+        END { for (j = 1; j <= n; j++) print V[j] }' "${FILES[@]}"
 }
 [ -r "$CONF" ] || deny "讀不到 $CONF"
 pd="$(ini pam offline_credentials_expiration)" || deny "無法解析 sssd 設定"
@@ -680,50 +681,92 @@ record_online() {
     tmp=""
     return 0
 }
-norm() { if [ "$ci" = 1 ]; then tr '[:upper:]' '[:lower:]' <<< "$1"; else printf '%s\n' "$1"; fi; }
-in_list() {
-    local x
-    while IFS= read -r x; do
+snap() {
+    local l=""
+    if [ -e /etc/sssd/conf.d ]; then
+        l="$(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' -user root -group root -perm -0400 ! -perm /7077 2>/dev/null | sort)" || return 1
+    fi
+    [ "$l" = "$(printf '%s\n' "${FILES[@]:1}")" ] || return 1
+    stat -L -c '%n %d %i %s %.9Y %.9Z' -- "${FILES[@]}"
+}
+canon() {
+    local x="$1" d
+    REPLY=""
+    if [[ "$x" == *@* ]]; then
+        d="${x##*@}"; x="${x%@*}"
+        [ -n "$x" ] && [ "${d,,}" = "${dom,,}" ] || return 1
+    fi
+    [ "$ci" = 0 ] || x="${x,,}"
+    REPLY="$x"
+}
+split_list() {
+    local -n o="$2"
+    local x p=() bad=0
+    o=()
+    IFS=, read -r -a p <<< "$1"
+    for x in "${p[@]}"; do
         x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"
-        [ -n "$x" ] && [ "$(norm "$x")" = "$(norm "$2")" ] && return 0
-    done < <(tr ',' '\n' <<< "$1")
+        [ -n "$x" ] || continue
+        if canon "$x"; then o+=("$REPLY"); else bad=1; fi
+    done
+    return "$bad"
+}
+has() {
+    local x n="$1"; shift
+    for x in "$@"; do [ "$x" != "$n" ] || return 0; done
     return 1
 }
 allowed() {
-    local v ci au ag du dg pw k pg line g unk=0 f=() gids=() gs=()
-    v="$(ini "$sec" case_sensitive)" || return 1
-    case "${v,,}" in ""|true) ci=0 ;; false|preserving) ci=1 ;; *) return 1 ;; esac
-    v="$(ini "$sec" access_provider)" || return 1
-    au="$(ini "$sec" simple_allow_users)" || return 1
-    ag="$(ini "$sec" simple_allow_groups)" || return 1
-    du="$(ini "$sec" simple_deny_users)" || return 1
-    dg="$(ini "$sec" simple_deny_groups)" || return 1
-    case "${v,,}" in
-        ""|permit) return 0 ;;
+    local c v ci pres=0 pw nm pg out line g cu unk=0 cfg=() f=() gids=() gs=() au=() ag=() du=() dg=()
+    c="$(snap)" || return 1
+    out="$(ini "$sec" "case_sensitive access_provider simple_allow_users simple_allow_groups simple_deny_users simple_deny_groups" && echo .)" || return 1
+    mapfile -t cfg <<< "$out"
+    [ "${#cfg[@]}" -eq 7 ] && [ "${cfg[6]}" = . ] || return 1
+    case "${cfg[0],,}" in ""|true) ci=0 ;; false) ci=1 ;; preserving) ci=1; pres=1 ;; *) return 1 ;; esac
+    split_list "${cfg[4]}" du || return 1
+    split_list "${cfg[5]}" dg || return 1
+    split_list "${cfg[2]}" au || true
+    split_list "${cfg[3]}" ag || true
+    case "${cfg[1],,}" in
+        ""|permit) [ "$pres" = 1 ] || { [ "$(snap)" = "$c" ] || return 1; return 0; } ;;
         simple) ;;
         *) return 1 ;;
     esac
     pw="$(getent -s sss passwd "$u" 2>/dev/null)" || return 1
-    IFS=: read -r k _ _ pg _ <<< "$pw"
-    [ "$(norm "$k")" = "$(norm "$u")" ] && [[ "$pg" =~ ^[0-9]+$ ]] || return 1
-    gids=("$pg")
-    if line="$(getent -s sss initgroups "$u" 2>/dev/null)" && read -r -a f <<< "$line" && [ "${#f[@]}" -ge 1 ]; then
-        for k in "${f[@]:1}"; do
-            if [[ "$k" =~ ^[0-9]+$ ]]; then gids+=("$k"); else unk=1; fi
-        done
-    else
-        unk=1
+    IFS=: read -r nm _ _ pg _ <<< "$pw"
+    [[ "$nm" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] && [[ "$pg" =~ ^[0-9]+$ ]] || return 1
+    canon "$nm" || return 1; cu="$REPLY"
+    canon "$u" && [ "$REPLY" = "$cu" ] || return 1
+    if [ "${cfg[1],,}" = simple ]; then
+        gids=("$pg")
+        if line="$(getent -s sss initgroups "$u" 2>/dev/null)" && read -r -a f <<< "$line" && [ "${#f[@]}" -ge 1 ]; then
+            for g in "${f[@]:1}"; do
+                if [[ "$g" =~ ^[0-9]+$ ]]; then gids+=("$g"); else unk=1; fi
+            done
+        else
+            unk=1
+        fi
+        out="$(getent -s sss group "${gids[@]}" 2>/dev/null)" || unk=1
+        f=()
+        while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            g="${line%%:*}"
+            if [ -n "$g" ] && canon "$g"; then gs+=("$REPLY"); f+=(x); else unk=1; fi
+        done <<< "$out"
+        [ "${#f[@]}" -ge "${#gids[@]}" ] || unk=1
+        ! has "$cu" "${du[@]}" || return 1
+        for g in "${gs[@]}"; do ! has "$g" "${dg[@]}" || return 1; done
+        [ "${#dg[@]}" -eq 0 ] || [ "$unk" = 0 ] || return 1
+        if [ "${#au[@]}" -gt 0 ] || [ "${#ag[@]}" -gt 0 ] || [ -n "${cfg[2]}${cfg[3]}" ]; then
+            v=1
+            ! has "$cu" "${au[@]}" || v=0
+            for g in "${gs[@]}"; do ! has "$g" "${ag[@]}" || v=0; done
+            [ "$v" = 0 ] || return 1
+        fi
     fi
-    for k in "${gids[@]}"; do
-        if line="$(getent -s sss group "$k" 2>/dev/null)" && [ -n "${line%%:*}" ]; then gs+=("${line%%:*}"); else unk=1; fi
-    done
-    in_list "$du" "$u" && return 1
-    for g in "${gs[@]}"; do ! in_list "$dg" "$g" || return 1; done
-    [ -z "$dg" ] || [ "$unk" = 0 ] || return 1
-    [ -n "$au$ag" ] || return 0
-    in_list "$au" "$u" && return 0
-    for g in "${gs[@]}"; do ! in_list "$ag" "$g" || return 0; done
-    return 1
+    [ "$(snap)" = "$c" ] || return 1
+    u="$nm"
+    return 0
 }
 orc=0; online || orc=$?
 case "$orc" in
