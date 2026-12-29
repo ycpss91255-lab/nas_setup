@@ -82,8 +82,9 @@ DHCPD_CONF=${CF_DHCPD_CONF:-/etc/dhcp/dhcpd_${IFACE}.conf}
 DHCPD_BIN=${CF_DHCPD_BIN:-/usr/local/sbin/dhcpd}
 DHCPD_PID=${CF_DHCPD_PID:-/var/lib/dhcpd/${IFACE}.pid}
 PS_CMD=${CF_PS_CMD:-/bin/ps}
+CACHE_DIR=${CF_CACHE_DIR:-/var/cache/netmgr}
 
-for v in DIR QS_UTIL NM_CONF DHCPD_CONF DHCPD_BIN DHCPD_PID PS_CMD; do
+for v in DIR QS_UTIL NM_CONF DHCPD_CONF DHCPD_BIN DHCPD_PID PS_CMD CACHE_DIR; do
     [[ "${!v}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "$TAG: 設定檔的 $v 要是絕對路徑" >&2; exit 1; }
 done
 [[ "$IFACE" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$TAG: 設定檔的 IFACE 不正確" >&2; exit 1; }
@@ -111,7 +112,7 @@ root_only() {
     (( (8#$m & 8#022) == 0 ))
 }
 
-for p in "$DIR" "$RES" "$WORK" "$CONF"; do
+for p in "$DIR" "$RES" "$WORK" "$CONF" "$CACHE_DIR"; do
     root_only "$p" || fail "$p 不是 root 擁有或其他帳號可寫，不執行"
 done
 [ -d "$REQ" ] && [ ! -L "$REQ" ] || fail "$REQ 不是資料夾，不執行"
@@ -170,6 +171,8 @@ fix_modes() {
     done
 }
 
+netcfg() { sect | grep -E '^(dhcp_ip_range_s|dhcp_ip_range_e|dhcp_mask|dhcp_status|option_routers|DNS_primary|DNS_secondary|max_lease_time|domain_name)=' | sort; }
+
 dhcpd_pid() { tr -dc '0-9' < "$DHCPD_PID" 2>/dev/null || true; }
 
 result() {
@@ -202,6 +205,7 @@ octet_ok() {
 verify() {
     local act=$1 name=$2 mac=$3 ip=$4 i nm dh
     for ((i = 0; i <= WAIT_SECONDS; i++)); do
+        fix_modes
         nm=0; dh=0
         if reservations | grep -qxF "$name|$mac|$ip"; then nm=1; fi
         if [ "$act" = add ]; then
@@ -227,7 +231,7 @@ dhcpd_up() {
 }
 
 handle() {
-    local id=$1 w=$2 body act name mac ip r rn rm ri hit qa rc oldpid newpid restarted
+    local id=$1 w=$2 body act name mac ip r rn rm ri hit verb rc oldpid newpid restarted tf others netcfg
     if [ -L "$w" ] || [ ! -f "$w" ]; then reject "$id" "不是一般檔案"; return; fi
     [ "$(stat -c %u "$w")" = "$REQ_UID" ] || { reject "$id" "檔案擁有者不對"; return; }
     [ "$(stat -c %h "$w")" = 1 ] || { reject "$id" "檔案有硬連結"; return; }
@@ -254,30 +258,45 @@ handle() {
     if [ "$act" = add ]; then
         [ "$hit" != 1 ] || { reject "$id" "名稱、MAC 或 IP 已經保留給別的項目($r)"; return; }
         if [ "$hit" = 2 ]; then result "$id" ok 0 "已經有 $name $mac $ip,沒有變更"; say "add $name $mac $ip ok(已存在，沒有變更)"; return; fi
-        qa=add_reserved_ip
+        verb=POST
     else
         if [ "$hit" = 0 ]; then result "$id" ok 0 "沒有 $name 的保留，沒有變更"; say "del $name $mac $ip ok(本來就沒有)"; return; fi
         [ "$hit" = 2 ] || { reject "$id" "名稱、MAC、IP 和現有保留不完全相同"; return; }
-        qa=del_reserved_ip
+        verb=DELETE
     fi
     oldpid=$(dhcpd_pid)
-    "$QS_UTIL" -M dhcp -A "$qa" -I "$IFACE" --device_name "$name" --reserved_ip "$ip" --reserved_mac "$mac" > "$WORK/qs.out" 2>&1
+    others=$(reservations | grep -vxF "$name|$mac|$ip" | sort)
+    netcfg=$(netcfg)
+    tf="$CACHE_DIR/$(date +%s)$$_dhcp_set_reserved_ips_temp.json"
+    if [ -e "$tf" ] || [ -L "$tf" ]; then reject "$id" "暫存檔已經存在"; return; fi
+    if ! ( set -C; umask 077; printf '{"%s": [{"Device_name": "%s", "IP_address": "%s", "MAC_address": "%s", "ifname": "%s"}]}\n' "$verb" "$name" "$ip" "$mac" "$IFACE" > "$tf" ) 2>/dev/null; then
+        reject "$id" "沒辦法寫暫存檔"; return
+    fi
+    "$QS_UTIL" -M dhcp -A set_reserved_ips -I "$IFACE" --file_path "$tf" > "$WORK/qs.out" 2>&1
     rc=$?
     rm -f "$WORK/qs.out"
     MODEFIX=""
+    fix_modes
     if [ "$rc" != 0 ]; then
-        fix_modes
+        rm -f "$tf"
         result "$id" error "$rc" "qs_util 失敗" "modefix=${MODEFIX# }"
         say "$act $name $mac $ip 失敗:qs_util 結束碼 $rc"
         return
     fi
     if ! verify "$act" "$name" "$mac" "$ip"; then
+        rm -f "$tf"
         fix_modes
         result "$id" error "$rc" "qs_util 回 0,但讀回設定不符" "modefix=${MODEFIX# }"
         say "$act $name $mac $ip 失敗:qs_util 回 0 但讀回設定不符"
         return
     fi
+    rm -f "$tf"
     fix_modes
+    if [ "$(reservations | grep -vxF "$name|$mac|$ip" | sort)" != "$others" ] || [ "$(netcfg)" != "$netcfg" ]; then
+        result "$id" error "$rc" "其他保留或 DHCP 設定被改到，請對照備份檢查" "modefix=${MODEFIX# }"
+        say "$act $name $mac $ip 失敗:其他保留或 DHCP 設定被改到"
+        return
+    fi
     if ! "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1; then
         result "$id" error "$rc" "dhcpd 設定檢查沒過" "modefix=${MODEFIX# }"
         say "$act $name $mac $ip 失敗:dhcpd 設定檢查沒過"
