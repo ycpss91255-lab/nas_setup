@@ -707,15 +707,16 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [[ "$output" == *"group-*"* ]]
 }
 
-@test "check:註解行尾的反斜線不吃掉下一行規則;#%gid 規則也列出" {
+@test "check:註解行尾的反斜線不吃掉下一行規則;%#gid 規則列出,#% 開頭是註解" {
     mkhost host-a "group-admins" group-admins
     r="$T/hosts/host-a"
-    printf '# old note \\\nfrank ALL=(ALL) NOPASSWD: ALL\n#%%1500 ALL=(ALL) ALL\n' > "$r/etc/sudoers.d/50-frank"
+    printf '# old note \\\nfrank ALL=(ALL) NOPASSWD: ALL\n%%#1500 ALL=(ALL) ALL\n#%%1600 ALL=(ALL) ALL\n' > "$r/etc/sudoers.d/50-frank"
     csv 'host-a,管理者,管理者,' > "$T/a.csv"
     run_sync check --csv "$T/a.csv"
     [ "$status" -eq 2 ]
     [[ "$output" == *"frank"* ]]
-    [[ "$output" == *"#%1500"* ]]
+    [[ "$output" == *"%#1500"* ]]
+    [[ "$output" != *"1600"* ]]
 }
 
 @test "check:90-ldap-groups 裡的 include 會被修正" {
@@ -755,4 +756,29 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     csv 'host-a,管理者,管理者,' > "$T/a.csv"
     run bash "$S" check --csv "$T/a.csv" --roles "$T/r.conf" --sudo-pw-file "$T/pw"
     [ "$status" -eq 0 ]
+}
+
+@test "apply:access_provider 重複時登入群組不同也不自動修改" {
+    mkhost host-a "group-admins,group-users" group-admins
+    sed -i 's/^access_provider = simple/access_provider = permit\n&/' "$T/hosts/host-a/etc/sssd/sssd.conf"
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 2 ]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+}
+
+@test "apply:還有執行中或排定的逾時還原時不修改;查詢失敗也不修改" {
+    mkhost host-a "group-admins,group-users" group-admins
+    before="$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")"
+    csv 'host-a,管理者,管理者,' > "$T/a.csv"
+    printf '#!/bin/bash\necho "systemctl $*" >> "%s"\n[ "$1" = list-units ] && echo "onboard-access-rollback-x.service loaded activating start"\nexit 0\n' "$T/log/calls" > "$T/bin/systemctl"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"逾時自動還原"* ]]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
+    printf '#!/bin/bash\n[ "$1" = list-units ] && exit 1\nexit 0\n' > "$T/bin/systemctl"
+    run_sync apply --csv "$T/a.csv" --hosts host-a
+    [ "$status" -eq 1 ]
+    [ "$before" = "$(sha256sum "$T/hosts/host-a/etc/sssd/sssd.conf")" ]
 }
