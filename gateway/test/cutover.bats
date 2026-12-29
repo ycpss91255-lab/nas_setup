@@ -113,7 +113,7 @@ invoke() {
 @test "從終端機問帳密及兩步驟驗證碼" {
     sed -i '/^NAS_USER=/d;/^NAS_PW_FILE=/d' conf
     echo otp > mode
-    run python3 "$BATS_TEST_DIRNAME/tty.py" "$tool"
+    run python3 "$BATS_TEST_DIRNAME/terminal.py" "$tool"
     [ "$status" = 0 ]
     [ -f logout ]
     [ ! -e leak ]

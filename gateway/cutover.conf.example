@@ -1,0 +1,8 @@
+NAS_SSH=nas.example.net
+NAS_WEB=https://nas.example.net
+NAS_USER=
+NAS_PW_FILE=
+NAS_CACERT=
+DHCP_IF=eth0
+LEASE_SEC=3600
+BACKUP_DIR=/var/backups/gateway
