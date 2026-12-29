@@ -284,9 +284,9 @@ s1=""
 for s in "${OB[@]}"; do if in_range "$s"; then s1="$s"; break; fi; done
 NG=(); NODOCKER=()
 DOCKER_STEP=""
-if ! skipped rootless; then
+if in_range rootless && ! skipped rootless; then
     DOCKER_STEP=rootless
-elif ! skipped monitor; then
+elif in_range monitor && ! skipped monitor; then
     DOCKER_STEP=monitor
 fi
 if [ -n "$s1" ]; then
