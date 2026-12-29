@@ -12,7 +12,7 @@
 
 ## 行為
 
-- 來源預設是 `/share/nas-backup`。`@Recycle` 和縮圖資料夾不打包。
+- 來源預設是 `/share/nas-backup`。`@Recycle`、縮圖資料夾和加密金鑰本身不打包(金鑰放進加密檔裡也解不開，沒有用處)。
 - 備份檔輸出到 `<USB>/nas-backup/daily/nas-backup-YYYYMMDD.tar.gz.enc`,同一個資料夾裡另有一個 `.sha256` 檢查檔。
 - 週日那份會另外複製到 `weekly/`。
 - 預設保留 7 份每日、4 份每週備份，可以用 `--keep-daily`、`--keep-weekly` 調整。
@@ -30,7 +30,9 @@ sh nas-backup-to-usb.sh --init-key /share/nas-backup/keys/usb-backup.key
 ```
 
 - 金鑰已經存在時不會覆蓋。
-- 金鑰存在 NAS 上。如果 NAS 整台壞掉,USB 上的備份要有這把金鑰才能解開，所以要另外把金鑰抄一份存在離線的地方，例如密碼管理器。
+- 金鑰存在 NAS 上，而且不會被打包進 USB 備份。如果 NAS 整台壞掉,USB 上的備份要有這把金鑰才能解開，所以要另外把金鑰抄一份存在離線的地方，例如密碼管理器。
+- 離線那份要和備份 USB 分開放。金鑰和加密備份放在同一支 USB 上，撿到 USB 的人就能解開，等於沒加密。
+- 目前備份 USB 上暫時放了一份金鑰，等管理者移到離線的地方後刪除。
 
 ## 排程
 

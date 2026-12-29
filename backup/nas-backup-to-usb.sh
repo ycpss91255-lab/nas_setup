@@ -54,7 +54,12 @@ mkdir -p "$DEST/daily" "$DEST/weekly" || die "無法建立 $DEST"
 TMP="$DEST/daily/.$NAME.tmp"
 rm -f "$TMP"
 
-if ! { tar -czf - -C "$SRC" --exclude=./@Recycle --exclude=./.@__thumb . | openssl enc -aes-256-cbc -salt -pbkdf2 -iter "$ITER" -pass file:"$KEY" -out "$TMP"; }; then
+set -- --exclude=./@Recycle --exclude=./.@__thumb
+case "$KEY" in
+    "$SRC"/*) set -- "$@" "--exclude=./${KEY#"$SRC"/}" ;;
+esac
+
+if ! { tar -czf - -C "$SRC" "$@" . | openssl enc -aes-256-cbc -salt -pbkdf2 -iter "$ITER" -pass file:"$KEY" -out "$TMP"; }; then
     rm -f "$TMP"
     die "備份失敗"
 fi
