@@ -18,7 +18,7 @@ code = "`" + ssid + "`"
 for old, new in (
     ("1. 向管理員拿 CA 憑證檔 `wifi-ca.pem`(", "1. CA 憑證檔 `wifi-ca.pem` 就在這份說明同一個資料夾("),
     ("| Wi-Fi 名稱(管理員告訴你) |", "| Wi-Fi 名稱 " + code + " |"),
-    ("向管理員拿描述檔，並問清楚 Wi-Fi 名稱。", "向管理員拿描述檔(Wi-Fi 名稱是 " + code + ")。"),
+    ("1. 向管理員拿描述檔(副檔名 `.mobileconfig`),並問清楚 Wi-Fi 名稱。", "1. 描述檔(副檔名 `.mobileconfig`)就在這份說明同一個資料夾(Wi-Fi 名稱是 " + code + ")。"),
     ("(Wi-Fi 名稱管理員告訴你)", "(Wi-Fi 名稱 " + code + ")"),
     ("把 `YOUR_SSID` 換成 Wi-Fi 名稱(管理員告訴你)、`YOUR_ACCOUNT`", "把 `YOUR_ACCOUNT`"),
     ("ssid 'YOUR_SSID'", "ssid '" + ssid + "'"),
@@ -26,7 +26,7 @@ for old, new in (
     if old not in text:
         sys.exit("錯誤:說明裡找不到要替換的「" + old + "」" + HINT)
     text = text.replace(old, new)
-left = sorted(set(re.findall(r"YOUR_SSID|管理員告訴你|問清楚 Wi-Fi 名稱|向管理員拿 CA", text)))
+left = sorted(set(re.findall(r"YOUR_SSID|管理員告訴你|問清楚 Wi-Fi 名稱|向管理員拿 CA|向管理員拿描述檔", text)))
 if left:
     sys.exit("錯誤:說明裡還有沒填到的地方:" + "、".join(left) + HINT)
 open(dst, "w", encoding="utf-8").write(text)
