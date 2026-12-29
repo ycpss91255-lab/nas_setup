@@ -593,7 +593,7 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     grep -qx 'authenticationmethods publickey' <<< "$out"
     if grep -q '^denyusers' <<< "$out"; then false; fi
     if grep -q '^denyusers' <<< "$(sshd_T alice 192.0.2.5)"; then false; fi
-    for a in 198.51.100.7 203.0.113.2 203.0.113.200 10.9.9.9; do
+    for a in 198.51.100.7 203.0.113.2 203.0.113.200 198.51.100.200; do
         grep -qx 'denyusers admin-user' <<< "$(sshd_T admin-user "$a")"
         grep -qx 'denyusers \*' <<< "$(sshd_T alice "$a")"
     done

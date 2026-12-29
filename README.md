@@ -6,7 +6,7 @@ NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian /
 - 登入用的密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。例外是查詢帳號 `ldap-reader`:它的密碼會存在每台節點的 `/etc/sssd/sssd.conf`。
 - NAS 的設定只能在 NAS 網頁上手動做，所以寫成文件，不寫成腳本。
 
-**一般使用者**(登入節點、從外部連入、資料夾、docker、監控網頁、改密碼)看 [USAGE.md](USAGE.md)。
+**一般使用者**(登入節點、資料夾、docker、監控網頁、改密碼)看 [USAGE.md](USAGE.md)。
 
 ## 目錄
 
@@ -36,7 +36,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | 目錄 | 用途 |
 |---|---|
 | [`onboard/`](onboard/) | 新機器一鍵上線：主機名稱、管理帳號、校時、LDAP、NAS 資料夾、docker、syslog,最後驗證;每一步也能單獨執行 |
-| [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、從外部連入、資料夾、docker、監控網頁、改密碼 |
+| [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
 | [`dhcp/`](dhcp/) | 實驗室 DHCP 改用 NAS 內建 DHCP 伺服器的步驟(導入中) |
