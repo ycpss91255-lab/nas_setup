@@ -90,6 +90,41 @@ class Phase(unittest.TestCase):
             for call in run.call_args_list:
                 self.assertIn(call.args[0][-2], ("daemon.info", "daemon.warning"))
 
+    def test_cached_and_forced_sync(self):
+        empty = json.dumps({"nftables": [{"set": {"elem": []}}]})
+        ip = str(r.IP(0x0a000001))
+        state = dict(seen={ip: dict(first=5, last=10)})
+        with patch("subprocess.check_output", return_value=empty), patch("subprocess.run") as nft, patch.object(r, "Router") as router, patch.object(r, "reconcile"):
+            r.sync(self.cfg, state, 11)
+            nft.assert_called_once_with(["nft", "add", "element", *r.SET, "{", ip, "}"], check=True)
+            r.sync(self.cfg, state, 12)
+            self.assertEqual(router.call_count, 1)
+            r.sync(self.cfg, state, 3611)
+            self.assertEqual(router.call_count, 2)
+            self.assertFalse(state["seen"])
+            r.sync(self.cfg, state, 7212)
+            self.assertEqual(router.call_count, 3)
+
+    def test_recovery(self):
+        with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync"), patch("subprocess.run") as run:
+            r.STATE.write_text('{"failures": 5}')
+            r.track(self.cfg)
+            self.assertIn("daemon.info", run.call_args.args[0])
+            self.assertIn("corp_routes_sync_ok 1", r.METRIC.read_text())
+            self.assertIn("corp_routes_consecutive_failures 0", r.METRIC.read_text())
+
+    def test_sudo(self):
+        key = self.tmp / "sudo"
+        key.write_text("password-test")
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b""
+            l.ssh(dict(SUDO_PW_FILE=key), "test", ["sh", "-c", l.RENEW], True)
+            command = run.call_args.args[0]
+            self.assertNotIn("password-test", str(command))
+            self.assertIn("sudo -k -S -p ''", command[-1])
+            self.assertEqual(run.call_args.kwargs["input"], b"password-test\n")
+
     def test_alias(self):
         raw = "192.0.2.1 gw2 gw # gw\n192.0.2.4 sim\n"
         result = c.move_alias(raw, "gw", "192.0.2.1", "192.0.2.4")
