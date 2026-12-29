@@ -28,6 +28,7 @@ setup() {
     chown -R old-admin:old-admin "$H"
     (cd "$H" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$T/pre.sha"
     SETUP_DONE=1
+    setup_done
 }
 teardown() {
     [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0

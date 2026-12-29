@@ -13,6 +13,7 @@ setup() {
     grep -q '^alice:' /etc/subuid || echo 'alice:200000:65536' >> /etc/subuid
     grep -q '^alice:' /etc/subgid || echo 'alice:200000:65536' >> /etc/subgid
     SETUP_DONE=1
+    setup_done
 }
 teardown() {
     [ "${SETUP_DONE:-}" = 1 ] && [ -n "${T:-}" ] && [ -d "$T" ] || return 0
