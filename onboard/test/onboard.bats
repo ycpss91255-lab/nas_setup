@@ -42,8 +42,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -q '^ldap/install-home-perms.sh install --admin-group grp-a --yes' "$T/log/steps"
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-nas-folders.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:參數照設定檔與類別帶入" {
@@ -54,6 +53,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     grep -q '^onboard/time-sync.sh here --server 192.0.2.10' "$T/log/steps"
     grep -q '^ldap/install-sssd-ldap.sh install --nas reader@192.0.2.10 --domain example.org --allow-groups grp-a,grp-b --sudo-groups grp-a' "$T/log/steps"
     grep -q '^ldap/install-nas-folders.sh install --nas 192.0.2.10 --personal homes:nas-home --shared share:nas-share' "$T/log/steps"
+    grep -q '^ldap/install-home-perms.sh install --admin-group grp-a --yes' "$T/log/steps"
     grep -q '^ldap/install-docker-access.sh remove --yes' "$T/log/steps"
     grep -q '^ldap/install-rootless-docker.sh here' "$T/log/steps"
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--docker remove .*--rootless yes'
