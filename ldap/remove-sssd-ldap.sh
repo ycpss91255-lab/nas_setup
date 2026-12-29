@@ -239,7 +239,7 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    local cmd="sh -c 'if [ -f $STATE_FILE ] || head -n1 $SSSD_CONF 2>/dev/null | grep -q \"^# Managed by install-sssd-ldap\"; then echo installed; else echo absent; fi'"
+    local cmd="sh -c 'if [ -f $STATE_FILE ]; then echo installed; elif [ ! -e $SSSD_CONF ]; then echo absent; elif l=\$(head -n1 $SSSD_CONF); then case \"\$l\" in \"# Managed by install-sssd-ldap\"*) echo installed ;; *) echo absent ;; esac; fi'"
     local out=""
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         out="$(r_ssh "$i" "$cmd" 2>/dev/null)" || out=""
