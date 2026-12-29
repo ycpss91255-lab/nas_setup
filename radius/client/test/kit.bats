@@ -33,7 +33,9 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 @test "最上層只有 .SHA256SUMS 和系統資料夾,.SHA256SUMS 列出全部檔案(相對路徑)" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
     [ "$(cd "$T/kit" && ls -A | LC_ALL=C sort | tr '\n' ' ')" = ".SHA256SUMS Android Linux Windows macOS與iPhone " ]
-    [ "$(cd "$T/kit" && find . -type f ! -name .SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$T/kit/.SHA256SUMS" | sort)" ]
+    expected="$(printf '%s\n' Android/wifi-ca.pem Linux/wifi-ca.pem Linux/wifi-setup-linux.sh Windows/wifi-ca.crt Windows/wifi-setup-windows.cmd Windows/wifi-setup-windows.ps1 macOS與iPhone/LabWiFi.mobileconfig | sort)"
+    [ "$(cd "$T/kit" && find . -mindepth 2 -type f -printf '%P\n' | sort)" = "$expected" ]
+    [ "$(cut -c67- "$T/kit/.SHA256SUMS" | sort)" = "$expected" ]
 }
 
 @test "需要 CA 的資料夾各有一份一樣的 CA,Apple 的資料夾只有描述檔" {
@@ -48,7 +50,14 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 }
 
 @test "資料夾大家都能進去、檔案大家都讀得到" {
-    (umask 077; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null)
+    mkdir -p "$T/guide/Linux/images"
+    printf 'YOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
+    echo Linux > "$T/guide/Linux/連線說明-Linux.md"
+    printf '\x89PNG\r\n\x1a\n' > "$T/guide/Linux/images/x.png"
+    (umask 077; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null)
+    for f in 連線說明.md Linux/連線說明-Linux.md Linux/images/x.png; do
+        [ -s "$T/kit/$f" ]
+    done
     run find "$T/kit" \( -type d ! -perm -0555 \) -o \( -type f ! -perm -0444 \)
     [ "$status" -eq 0 ]
     [ -z "$output" ] || { echo "$output"; false; }
@@ -139,4 +148,14 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     [ ! -e "$T/kit/SHA256SUMS" ]
     run grep -rln 'SHA256SUMS' /repo/radius/guide
     [ "$status" -eq 1 ]
+}
+
+@test "OUT 是結尾帶斜線的符號連結時拒絕寫入" {
+    mkdir "$T/target"
+    ln -s "$T/target" "$T/link"
+    for suffix in / // ///; do
+        run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/link$suffix"
+        [ "$status" -ne 0 ]
+        [ -z "$(ls -A "$T/target")" ]
+    done
 }

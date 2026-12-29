@@ -320,3 +320,71 @@ teardown() { rm -rf "$T"; }
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/c/Linux/images/x.png")" = png ]
 }
+
+@test "舊 SHA256SUMS 同秒備份不覆蓋原檔也不寫穿符號連結" {
+    printf '#!/bin/sh\nif [ "$1" = +%%H%%M%%S ]; then echo 123456; else exec /bin/date "$@"; fi\n' > "$T/bin/date"
+    chmod +x "$T/bin/date"
+    dir="$T/bk/old-$DAY"
+    mkdir "$dir"
+    echo keep > "$dir/SHA256SUMS.123456"
+    echo secret > "$T/other"
+    ln -s "$T/other" "$dir/SHA256SUMS.123456-1"
+    echo old > "$T/a/SHA256SUMS"
+    PATH="$T/bin:$PATH" run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
+    [ "$status" -eq 0 ]
+    grep -qx keep "$dir/SHA256SUMS.123456"
+    grep -qx secret "$T/other"
+    [ -L "$dir/SHA256SUMS.123456-1" ]
+    grep -qx old "$dir/SHA256SUMS.123456-2"
+}
+
+@test "目的地符號連結結尾有多個斜線也拒絕寫入" {
+    mkdir "$T/target"
+    ln -s "$T/target" "$T/link"
+    for suffix in // ///; do
+        run bash "$P" --backup "$T/bk/old" "$KIT" "$T/link$suffix"
+        [ "$status" -ne 0 ]
+        [ -z "$(ls -A "$T/target")" ]
+    done
+}
+
+check_unmodified() {
+    echo original > "$T/a/Linux/wifi-ca.pem"
+    cp -a "$T/a" "$T/before"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a" "$T/b"
+    [ "$status" -ne 0 ]
+    diff -r "$T/before" "$T/a"
+    [ -z "$(ls -A "$T/bk")" ]
+}
+
+@test "第二個目的地的 Linux 是符號連結時第一個目的地保持原樣" {
+    ln -s "$T/home" "$T/b/Linux"
+    check_unmodified
+}
+
+@test "第二個目的地的 Linux 不可寫時第一個目的地保持原樣" {
+    mkdir -m 555 "$T/b/Linux"
+    [ ! -w "$T/b/Linux" ] || skip "目前帳號仍能寫入"
+    check_unmodified
+}
+
+@test "備份並移除頂層舊平放版檔案，保留清單內和其他檔案" {
+    cp -r "$KIT" "$T/kit"
+    echo current > "$T/kit/CONNECT.md"
+    (cd "$T/kit" && sha256sum CONNECT.md >> .SHA256SUMS)
+    old=(wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-ca.pem wifi-ca.crt Old.mobileconfig Other.mobileconfig)
+    for f in "${old[@]}" CONNECT.md other.md Linux/Old.mobileconfig; do echo old > "$T/a/$f"; done
+    run bash "$P" --backup "$T/bk/old" "$T/kit" "$T/a"
+    [ "$status" -eq 0 ]
+    grep -qx current "$T/a/CONNECT.md"
+    grep -qx old "$T/a/other.md"
+    grep -qx old "$T/a/Linux/Old.mobileconfig"
+    for f in "${old[@]}"; do
+        [ ! -e "$T/a/$f" ]
+        grep -qx old "$T/bk/old-$DAY/$f"
+    done
+    run bash "$P" --backup "$T/bk/next" "$KIT" "$T/a"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/a/CONNECT.md" ]
+    grep -qx current "$T/bk/next-$DAY/CONNECT.md"
+}

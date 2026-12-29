@@ -51,7 +51,9 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     run grep -rn 'radius.wifi.lan' "$T/kit" --include='*.md'
     [ "$status" -eq 1 ]
     grep -q 'domain-match radius.example.org' "$T/kit/Linux/連線說明-Linux.md"
-    grep -qF '`radius.example.org`' "$T/kit/Android/連線說明-Android.md"
+    for os in Android Windows Linux; do
+        grep '^|' "$T/kit/$os/連線說明-$os.md" | grep -qF '`radius.example.org`' || { echo "$os"; false; }
+    done
 }
 
 @test "--guide-name 改最上層說明的檔名，系統說明的連結也跟著改" {
@@ -148,7 +150,7 @@ CONF
 
 @test "--guide-name 不能有空白、萬用字元、- 開頭" {
     test_guide
-    for n in 'a b.md' 'a*.md' '-x.md' '.x.md' 'a:b.md' 'a\b.md'; do
+    for n in 'a b.md' 'a*.md' '-x.md' '.x.md' 'a:b.md' 'a\b.md' 'a#b.md' 'a?b.md' 'a%b.md' 'a(b.md' 'a)b.md' 'a[b.md' 'a]b.md'; do
         run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" --guide-name "$n"
         [ "$status" -ne 0 ] || { echo "沒擋:$n"; false; }
     done
@@ -243,17 +245,34 @@ CONF
     [[ "$output" == *不認得的資料夾* ]]
 }
 
+check_refs() {
+    local doc="$1" x n=0
+    while IFS= read -r x; do
+        case "$x" in /*|"~"*) continue ;; esac
+        n=$((n + 1))
+        if [[ "/$x/" == */../* ]] || [ ! -f "$(dirname "$doc")/$x" ]; then
+            echo "$doc 找不到 $x"
+            return 1
+        fi
+    done < <(grep -oE '`[^`]+\.(pem|crt|sh|cmd|ps1|mobileconfig)`' "$doc" | tr -d '`')
+    [ "$n" -gt 0 ]
+}
+
+@test "Linux 說明即使有正確的檔案引用，也要抓出錯誤的相對路徑" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
+    doc="$T/kit/Linux/連線說明-Linux.md"
+    sed -i '0,/`wifi-ca.pem`/s|`wifi-ca.pem`|`Windows/wifi-ca.pem`|' "$doc"
+    run check_refs "$doc"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *Windows/wifi-ca.pem* ]]
+}
+
 @test "每份系統說明提到的檔案都在同一個資料夾，連結都連得到" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
     for f in $OS_DOCS; do
-        d="$(dirname "$T/kit/$f")"
-        n=0
-        while IFS= read -r x; do
-            n=$((n + 1))
-            [ -f "$d/$x" ] || { echo "$f 提到的 $x 不在同一個資料夾"; false; }
-        done < <(grep -oE '`[A-Za-z0-9_.-]+\.(pem|crt|sh|cmd|ps1|mobileconfig)`' "$T/kit/$f" | tr -d '`' | sort -u)
-        [ "$n" -ge 1 ] || { echo "$f 沒提到任何檔案"; false; }
+        check_refs "$T/kit/$f" || return 1
     done
     for f in 連線說明.md $OS_DOCS; do
         while IFS= read -r l; do
@@ -268,6 +287,7 @@ CONF
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
         [ "$(wc -l < "$GUIDE/$f")" -le 80 ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
+        awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
         toc="$(awk 'NR > 4 && /^$/ { exit } NR > 4' "$GUIDE/$f")"
         n=0
         while IFS= read -r l; do
@@ -320,9 +340,27 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 }
 
 @test "說明沒有漏掉連線需要的設定值" {
-    all="$(cat "$GUIDE"/*.md "$GUIDE"/*/*.md)"
-    for v in YOUR_SSID TTLS PAP anonymous radius.wifi.lan wifi-ca.pem cloned-mac-address 'Wi-Fi RADIUS CA' '使用裝置 MAC' '隨機硬體位址' '私密 Wi-Fi 位址' '永久'; do
-        [[ "$all" == *"$v"* ]] || { echo "少了 $v"; false; }
+    for os in Windows Android Linux; do
+        doc="$GUIDE/$os/連線說明-$os.md"
+        table="$(grep '^|' "$doc")"
+        case "$os" in
+            Windows) fields=(EAP-TTLS YOUR_SSID); grep -q 隨機硬體位址 "$doc" ;;
+            Android) fields=(TTLS '使用裝置 MAC' 'CA 憑證') ;;
+            Linux)
+                fields=('| Authentication |' '| Anonymous identity |' '| CA certificate |' '| Inner authentication |' wifi-ca.pem)
+                grep -q cloned-mac-address "$doc"
+                grep -q '失敗.*已知網路.*複製的 MAC 位址.*永久' "$doc"
+                ;;
+        esac
+        for v in PAP anonymous radius.wifi.lan "${fields[@]}"; do
+            [[ "$table" == *"$v"* ]] || { echo "$os 表格少了 $v"; false; }
+        done
+    done
+    for doc in "$GUIDE"/macOS與iPhone/*.md; do
+        grep -q 'Wi-Fi RADIUS CA' "$doc"
+        grep -q '私密 Wi-Fi 位址' "$doc"
+        run grep -F '用這個資料夾的描述檔設定。' "$doc"
+        [ "$status" -eq 1 ]
     done
 }
 
