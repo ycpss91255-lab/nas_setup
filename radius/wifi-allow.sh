@@ -268,8 +268,8 @@ else
     fi
 fi
 [ -n "$D" ] && [ -x "$D" ] || fail 'NAS 上找不到 docker(Container Station 沒有安裝或沒有啟動?),沒有寫入'
-D="$(readlink -f "$D")"
-safe "$D" && safe "$(dirname "$D")" || fail "docker($D)或它所在的資料夾不是管理員擁有，或其他帳號可寫，不執行、沒有寫入"
+R="$(readlink -f "$D")"
+safe "$R" && safe "$(dirname "$R")" && safe "$(dirname "$D")" || fail "docker($D → $R)或它所在的資料夾不是管理員擁有，或其他帳號可寫，不執行、沒有寫入"
 b="$d/backup"
 [ ! -L "$b" ] || fail "$b 是符號連結，沒有寫入"
 [ -d "$b" ] || mkdir "$b"
@@ -286,6 +286,7 @@ if [ -f "$p" ] && [ ! -L "$p" ]; then
     case "$o" in "$b"/wifi-macs.txt.*) [ ! -f "$o" ] || good="$o" ;; esac
 fi
 printf '%s\n' "$good" > "$lk/pending"
+chmod 600 "$lk/pending"
 mv -f "$lk/pending" "$p"
 mv -f "$lk/new" "$f"
 ready() {
