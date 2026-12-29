@@ -1,8 +1,10 @@
 #!/usr/bin/env bats
 
 setup() {
+    unset T
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"
+    cp -a /var/lib/pam "$T/pam.orig"
     for f in /etc/pam.d/common-session /etc/nsswitch.conf /etc/group /etc/passwd /etc/shadow /etc/gshadow; do cp -a "$f" "$T/$(basename "$f").orig"; done
     groupadd -g 5000 lab-everyone
     groupadd -g 5001 lab-admins-x
@@ -22,7 +24,8 @@ P
     install -d -m 0755 -o localu -g localu /home/localu
 }
 teardown() {
-    [ -n "${T:-}" ] || return 0
+    [ -f /.dockerenv ] && [ -n "${T:-}" ] && [ -d "$T/pam.orig" ] || return 0
+    rm -rf /var/lib/pam && cp -a "$T/pam.orig" /var/lib/pam
     for f in common-session nsswitch.conf group passwd shadow gshadow; do
         case "$f" in common-session) d=/etc/pam.d ;; *) d=/etc ;; esac
         cp -a "$T/$f.orig" "$d/$f"
@@ -165,4 +168,16 @@ login() { su - "$1" -c true </dev/null; }
     inst
     [ "$(stat -c '%a %G' /home/a.b)" = "750 lab-admins-x" ]
     rm -rf /home/a.b
+}
+
+@test "install-home-perms:原本有 setgid 的家目錄，改完不留 setgid" {
+    install -d -m 2755 -o 6001 -g 5000 /home/ldapu
+    inst
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
+
+@test "install-home-perms:群組名稱不能用 - 開頭" {
+    run bash /repo/ldap/install-home-perms.sh install --admin-group -x --yes
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/nas-home-perms.conf ]
 }
