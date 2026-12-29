@@ -181,10 +181,20 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ ! -e "$T/nas/sets" ]
 }
 
-@test "nas-nfs-access:套用後讀回來不對時失敗" {
+@test "nas-nfs-access:套用後讀回來不對時失敗,後面的資料夾不改" {
     : > "$T/nas/ignore-set"
     run_s add --ip 192.0.2.25
     [ "$status" -ne 0 ]
+    [ "$(wc -l < "$T/nas/sets")" -eq 1 ]
+}
+
+@test "nas-nfs-access:remove 的 IP 還在名單的網段裡時失敗並說明" {
+    nfs_xml homes TRUE 192.0.2.0/24
+    run_s remove --ip 192.0.2.25 --share homes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"網段"* ]]
+    [ ! -e "$T/nas/sets" ]
 }
 
 @test "nas-nfs-access:密碼不出現在 curl 參數,登入後登出" {

@@ -45,7 +45,22 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(order)" = "ldap/nas-nfs-access.sh REMOTE " ]
-    grep -q '^ldap/nas-nfs-access.sh add --nas 192.0.2.10 --ip 192.0.2.25 --user nasadmin --yes' "$T/log/steps"
+    grep -q '^ldap/nas-nfs-access.sh add --nas 192.0.2.10 --ip 192.0.2.25 --share homes,lab-share --user nasadmin --yes' "$T/log/steps"
+}
+
+@test "onboard nfs:只加類別要掛的資料夾" {
+    printf 'CLASS_solo_ALLOW=grp-a\nCLASS_solo_SUDO=grp-a\nCLASS_solo_SHARED=none\n' >> "$T/onboard.conf"
+    CLS=solo run ob
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep '^ldap/nas-nfs-access.sh' "$T/log/steps" | grep -q -- '--share homes --user'
+}
+
+@test "onboard nfs:IP 不在 SUBNET 時提示改用實驗室網段連線或手動執行" {
+    IP=100.100.1.2 run ob --skip tailscale
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"實驗室網段"* ]]
+    [[ "$output" == *"nas-nfs-access.sh add"* ]]
 }
 
 @test "onboard nfs:分兩段登入時只在做 folders 的那一段之前加一次" {
@@ -69,7 +84,7 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     run ob --nas-pw-file "$T/naspw"
     [ "$status" -ne 0 ]
     [[ "$output" == *"600"* ]]
-    [ ! -e "$T/log/calls" ]
+    ! grep -q 'REMOTE\|nas-nfs-access' "$T/log/steps" 2>/dev/null
 }
 
 @test "onboard nfs:跳過 folders 或沒做到 folders 時不改 NAS" {
@@ -115,7 +130,8 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
 }
 
 @test "onboard nfs:here 模式不改 NAS" {
-    run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01
+    run bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --class cluster --name node-01 --skip verify
     echo "$output"
+    [ "$status" -eq 0 ]
     ! grep -q '^ldap/nas-nfs-access.sh' "$T/log/steps"
 }
