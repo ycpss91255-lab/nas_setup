@@ -36,7 +36,6 @@
   - [新節點的順序](#新節點的順序)
 - [init-nas-home](#init-nas-home)
 - [ldap-user](#ldap-user)
-- [fix-homes](#fix-homes)
 - [nas-nfs-access](#nas-nfs-access)
   - [根目錄 ACL](#根目錄-acl)
 - [install-docker-access](#install-docker-access)
@@ -523,7 +522,7 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設�
 - `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
-帳號之後第一次登入 NAS 時(實測過):NAS 保留這個目錄(擁有者、權限、內容不變,不會另外建),補上 `.Qsync`、`Qsync` 連結與資源回收筒,但會把 `group::` 改回 `rwx`(default 不變),所以仍要靠 [fix-homes](#fix-homes) 定期收緊。
+帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。`homes` 最上層照 QTS 的設定，網域使用者列得出所有帳號的家目錄名稱，但進不去;這裡不另外收緊。
 
 「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
 
@@ -553,32 +552,6 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
 - TLS 預設 `allow`(連線加密但不驗證 NAS 憑證，和 install-sssd-ldap 相同),NAS 換成實驗室 CA 簽的憑證後可用 `--tls-reqcert demand`。
 - 完整參數:`bash ldap-user.sh --help`。
-
----
-
-# fix-homes
-
-NAS 在使用者第一次登入時建立的 `homes/<帳號>`,ACL 的 `group::` 是 `rwx`,同一個主要群組的網域使用者可以互相讀寫家目錄。這支在 **NAS 上以 root 執行**,把第一層家目錄的 `group::` 與 `default:group::` 改成 `---`:
-
-```sh
-bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/homes] [--skip <帳號>]... [--syslog-host <NAS 區網 IP>]
-```
-
-- 只改第一層、群組是 `--gid` 的目錄,不遞迴;已經是 `---` 的不動,可以重複執行。
-- 一律跳過 `admin`,另外要跳過的本機帳號用 `--skip`(可重複);`@`、`.` 開頭、符號連結、一般檔案都跳過。
-- 只用 `setfacl` 改那兩條,`user:`、`group:0`、`mask`、`other` 都不變(不要用 `chmod`,`ls -l` 看到的 `rwx` 是 mask,不是 `group::`)。
-- 有修改或失敗才寫 syslog(tag `fix-homes`,內容含修改前的值,可據以還原);沒有修改時只在 stdout 印 `0 changed`。
-- QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host` 指定 NAS 的區網 IP,直接用 TCP 514 送。syslog 送不出去只在 stderr 警告,照樣修改。
-- `--homes` 資料夾本身有 `group:<gid>` 而且不是 `--x` 時改回 `--x`(只能穿越,列不出別人的家目錄),記成 `user.notice`。QTS 存共用資料夾的 NFS 或權限設定時會把它改回網頁上的唯讀;沒有這一項時不動。
-- 有家目錄修改失敗時結束碼 1,失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
-
-新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(預設每 15 分鐘)。部署、檢查都用 `backup/nas-root-cron.sh`(見 [backup/README.md 的部署到 NAS](../backup/README.md#部署到-nas)),它會產生這樣一行:
-
-```sh
-*/15 * * * * /bin/bash /share/nas-backup/scripts/fix-homes.sh --homes /share/homes --gid <gid> --skip <本機管理帳號> --syslog-host <NAS 區網 IP> >/dev/null 2>&1
-```
-
-腳本所在的資料夾與檔案只能讓 root 寫入,否則 cron 會以 root 執行被替換過的腳本;`nas-root-cron.sh deploy` 會設好,`status` 會檢查。
 
 ---
 
@@ -647,7 +620,7 @@ lab-share(共 1 台):
 QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本身(根目錄)的 ACL,蓋掉網頁上設不出來的權限。所以要改的資料夾,在存檔前先經由 `--ssh` 用一次性容器(`--rm --network none`,只掛這些資料夾)讀下根目錄的 POSIX ACL,存成 `<時間>-<NAS>-<程序編號>-<資料夾>.root-acl`(600);每個資料夾存檔後馬上寫回並讀回比對。
 
 - 讀不到(ssh 連不上、沒有 docker、映像不在 NAS 上)時,全部都不改。
-- 寫回或比對失敗時停止,後面的資料夾不改。這時 NFS 名單已經改了,根目錄要手動改回:`.root-acl` 的內容是 `<資料夾>=<access>:<default>`(base64 的 `system.posix_acl_access`、`system.posix_acl_default`),用一次性 root 容器寫回那兩個 xattr;`homes` 也可以等 [fix-homes](#fix-homes) 的排程修正。
+- 寫回或比對失敗時停止,後面的資料夾不改。這時 NFS 名單已經改了,根目錄要手動改回:`.root-acl` 的內容是 `<資料夾>=<access>:<default>`(base64 的 `system.posix_acl_access`、`system.posix_acl_default`),用一次性 root 容器寫回那兩個 xattr。
 - 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會連 ssh。
 - 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
 - 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。

@@ -89,8 +89,6 @@ NAS_BACKUP=$B/share/nas-backup
 CRONTAB=$B/etc/crontab
 SPOOL=$B/spool
 SYSLOG_HOST=192.0.2.10
-FIX_HOMES_GID=1000000
-FIX_HOMES_SKIP="localadmin"
 USB_DEST=$B/usb/nas-backup
 USB_KEY=$B/key
 EOF
@@ -116,20 +114,53 @@ check "--help 結束碼 0" "0" "$RC"
 has "--help 是中文並列出指令" "$OUT" "status"
 has "--help 列出 deploy" "$OUT" "deploy"
 has "--help 列出 usb-restore" "$OUT" "usb-restore"
+hasnt "--help 不列出舊項目" "$OUT" "fix-homes"
 
 mkfake
+cp "$B/etc/crontab" "$B/before"
+scripts="$B/share/nas-backup/scripts"
+before_acl=$(acl_extra "$scripts")
 OUT=$(nrc deploy fix-homes 2>&1); RC=$?
-check "deploy fix-homes 成功" "0" "$RC"
-FH="$B/share/nas-backup/scripts/fix-homes.sh"
-check "fix-homes 腳本內容與 repo 相同" "$(sha256sum < $R/ldap/fix-homes.sh)" "$(sha256sum < "$FH" 2>/dev/null)"
-check "fix-homes 腳本 root 擁有 755" "755 0:0" "$(stat -c '%a %u:%g' "$FH" 2>/dev/null)"
+check "deploy fix-homes 結束碼 2" "2" "$RC"
+has "拒絕舊項目" "$OUT" "不認得的 deploy 項目"
+check "拒絕舊項目時 crontab 不變" "same" "$(cmp -s "$B/before" "$B/etc/crontab" && echo same || echo diff)"
+check "拒絕舊項目時 crontab 權限不變" "666" "$(stat -c %a "$B/etc/crontab")"
+check "拒絕舊項目時 scripts 仍是空的" "" "$(ls -A "$scripts")"
+check "拒絕舊項目時 scripts 權限不變" "777 1000:100" "$(stat -c '%a %u:%g' "$scripts")"
+check "拒絕舊項目時 scripts ACL 不變" "$before_acl" "$(acl_extra "$scripts")"
+
+mkfake
+printf 'FIX_HOMES_GID=1000000\n' >> "$B/cfg.env"
+OUT=$(nrc deploy all 2>&1); RC=$?
+check "舊設定不影響 deploy all" "0" "$RC"
+check "deploy all 只部署 USB 備份腳本" "nas-backup-to-usb.sh" "$(ls -A "$B/share/nas-backup/scripts")"
+check "deploy all 有 USB 備份排程" "1" "$(grep -cF nas-backup-to-usb.sh "$B/etc/crontab")"
+hasnt "deploy all 不加入舊排程" "$(cat "$B/etc/crontab")" "fix-homes.sh"
+
+mkfake
+old_line="*/15 * * * * /bin/bash $B/share/nas-backup/scripts/fix-homes.sh --homes /share/homes --gid 1000000 --syslog-host 192.0.2.10 >/dev/null 2>&1"
+echo "$old_line" >> "$B/etc/crontab"
+cp "$B/etc/crontab" "$B/spool/admin"
+OUT=$(nrc deploy usb-backup 2>&1); RC=$?
+check "已有舊排程時 deploy usb-backup 成功" "0" "$RC"
+check "deploy usb-backup 原樣保留舊排程" "$old_line" "$(grep -F fix-homes.sh "$B/etc/crontab")"
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "已有舊排程時 status 通過" "0" "$RC"
+
+mkfake
+OUT=$(nrc deploy usb-backup 2>&1); RC=$?
+check "deploy usb-backup 成功" "0" "$RC"
+UB="$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
+check "usb-backup 腳本內容與 repo 相同" "$(sha256sum < $R/backup/nas-backup-to-usb.sh)" "$(sha256sum < "$UB" 2>/dev/null)"
+check "usb-backup 腳本 root 擁有 755" "755 0:0" "$(stat -c '%a %u:%g' "$UB" 2>/dev/null)"
 check "scripts 資料夾改成 root 755" "755 0:0" "$(stat -c '%a %u:%g' "$B/share/nas-backup/scripts")"
 check "scripts 資料夾沒有多餘 ACL" "none" "$(acl_extra "$B/share/nas-backup/scripts")"
-check "fix-homes 腳本沒有多餘 ACL" "none" "$(acl_extra "$FH")"
+check "usb-backup 腳本沒有多餘 ACL" "none" "$(acl_extra "$UB")"
 check "crontab 改成 644" "644 0:0" "$(stat -c '%a %u:%g' "$B/etc/crontab")"
-LINE_FH="*/15 * * * * /bin/bash $B/share/nas-backup/scripts/fix-homes.sh --homes /share/homes --gid 1000000 --skip localadmin --syslog-host 192.0.2.10 >/dev/null 2>&1"
-check "crontab 有 fix-homes 一行" "$LINE_FH" "$(grep -F fix-homes.sh "$B/etc/crontab")"
-check "原本的排程保留且順序不變" "0 3 * * * /sbin/qfstrim|0 4 * * * /sbin/hwclock -s" "$(grep -v fix-homes "$B/etc/crontab" | paste -sd'|')"
+LINE_UB="30 2 * * * /bin/bash $UB --dest $B/usb/nas-backup --src $B/share/nas-backup --key $B/key --syslog-host 192.0.2.10 >/dev/null 2>&1"
+check "crontab 有 usb-backup 一行" "$LINE_UB" "$(grep -F nas-backup-to-usb.sh "$B/etc/crontab")"
+check "原本的排程保留且順序不變" "0 3 * * * /sbin/qfstrim|0 4 * * * /sbin/hwclock -s" "$(grep -vF nas-backup-to-usb.sh "$B/etc/crontab" | paste -sd'|')"
 check "spool 與 crontab 相同" "same" "$(cmp -s "$B/etc/crontab" "$B/spool/admin" && echo same || echo diff)"
 check "spool 保持 600" "600" "$(stat -c %a "$B/spool/admin")"
 check "有通知 crond 重新載入" "admin" "$(cat "$B/spool/cron.update" 2>/dev/null)"
@@ -140,45 +171,37 @@ hasnt "docker 不掛整個根目錄" "$(cat "$CALLS")" "-v /:"
 
 cp "$B/etc/crontab" "$B/before"
 rm -f "$B/spool/cron.update"
-OUT=$(nrc deploy fix-homes 2>&1); RC=$?
+OUT=$(nrc deploy usb-backup 2>&1); RC=$?
 check "重跑 deploy 成功" "0" "$RC"
 check "重跑 crontab 不變" "same" "$(cmp -s "$B/before" "$B/etc/crontab" && echo same || echo diff)"
 check "重跑沒有變動就不通知 crond" "no" "$([ -e "$B/spool/cron.update" ] && echo yes || echo no)"
 has "重跑印出沒有變動" "$OUT" "排程不變"
 
-sed -i 's#--skip localadmin#--skip other#' "$B/etc/crontab"
+sed -i 's#--syslog-host 192.0.2.10#--syslog-host 192.0.2.11#' "$B/etc/crontab"
 printf '0 5 * * * /bin/true\n' >> "$B/etc/crontab"
 cp "$B/etc/crontab" "$B/spool/admin"
-nrc deploy fix-homes >/dev/null 2>&1
-check "設定改了就原地取代舊行" "0 3 * * * /sbin/qfstrim|0 4 * * * /sbin/hwclock -s|$LINE_FH|0 5 * * * /bin/true" "$(paste -sd'|' "$B/etc/crontab")"
+nrc deploy usb-backup >/dev/null 2>&1
+check "設定改了就原地取代舊行" "0 3 * * * /sbin/qfstrim|0 4 * * * /sbin/hwclock -s|$LINE_UB|0 5 * * * /bin/true" "$(paste -sd'|' "$B/etc/crontab")"
 
 mkfake
-OUT=$(nrc deploy usb-backup 2>&1); RC=$?
-check "deploy usb-backup 成功" "0" "$RC"
-UB="$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
-check "usb 腳本與 repo 相同" "$(sha256sum < $R/backup/nas-backup-to-usb.sh)" "$(sha256sum < "$UB" 2>/dev/null)"
-check "usb 腳本 root 擁有 755" "755 0:0" "$(stat -c '%a %u:%g' "$UB" 2>/dev/null)"
-check "crontab 有 usb-backup 一行" "30 2 * * * /bin/bash $UB --dest $B/usb/nas-backup --src $B/share/nas-backup --key $B/key --syslog-host 192.0.2.10 >/dev/null 2>&1" "$(grep -F nas-backup-to-usb.sh "$B/etc/crontab")"
-
-mkfake
-echo old > "$B/share/nas-backup/scripts/fix-homes.sh"
-nrc deploy fix-homes >/dev/null 2>&1
-check "取代前的舊腳本有備份(600)" "600 old" "$(f=$(ls "$B/share/nas-backup/root-cron-backup/"fix-homes.sh.* 2>/dev/null | head -1); [ -n "$f" ] && echo "$(stat -c %a "$f") $(cat "$f")")"
+echo old > "$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
+nrc deploy usb-backup >/dev/null 2>&1
+check "取代前的舊腳本有備份(600)" "600 old" "$(f=$(ls "$B/share/nas-backup/root-cron-backup/"nas-backup-to-usb.sh.* 2>/dev/null | head -1); [ -n "$f" ] && echo "$(stat -c %a "$f") $(cat "$f")")"
 
 mkfake
 sed -i 's/^SYSLOG_HOST=.*/SYSLOG_HOST="1.2.3.4 ; rm -rf x"/' "$B/cfg.env"
-nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
 check "syslog host 含空白分號時拒絕" "2" "$RC"
 check "拒絕時 crontab 不變" "0 3 * * * /sbin/qfstrim|0 4 * * * /sbin/hwclock -s" "$(paste -sd'|' "$B/etc/crontab")"
 
 mkfake
-sed -i 's/^FIX_HOMES_GID=.*/FIX_HOMES_GID=abc/' "$B/cfg.env"
-nrc deploy fix-homes >/dev/null 2>&1; RC=$?
-check "gid 不是數字時拒絕" "2" "$RC"
+printf 'USB_MAX_AGE_DAYS=abc\n' >> "$B/cfg.env"
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
+check "USB_MAX_AGE_DAYS 不是數字時拒絕 deploy" "2" "$RC"
 
 mkfake
-printf 'FIX_HOMES_SCHEDULE="*/15 * * * * %%"\n' >> "$B/cfg.env"
-nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+printf 'USB_SCHEDULE="*/15 * * * * %%"\n' >> "$B/cfg.env"
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
 check "排程格式錯誤時拒絕" "2" "$RC"
 
 mkfake
@@ -187,7 +210,6 @@ nrc deploy usb-backup >/dev/null 2>&1; RC=$?
 check "沒設 USB_DEST 時拒絕" "2" "$RC"
 
 mkfake
-nrc deploy fix-homes >/dev/null 2>&1
 nrc deploy usb-backup >/dev/null 2>&1
 mkbackup "$(date +%Y%m%d)"
 OUT=$(nrc status 2>&1); RC=$?
@@ -197,10 +219,10 @@ has "status 檢查 crond" "$OUT" "crond"
 has "status 檢查 USB 備份" "$OUT" "nas-backup-$(date +%Y%m%d).tar.gz.enc"
 
 cp "$B/etc/crontab" "$B/good"
-grep -v fix-homes "$B/good" > "$B/etc/crontab"
+grep -vF nas-backup-to-usb.sh "$B/good" > "$B/etc/crontab"
 OUT=$(nrc status 2>&1); RC=$?
 check "排程被刪掉時 status 失敗" "1" "$RC"
-has "status 指出 fix-homes 排程" "$OUT" "NG"
+has "status 指出 usb-backup 排程" "$OUT" "NG  nas-backup-to-usb.sh 排程有 0 行"
 cat "$B/good" > "$B/etc/crontab"
 
 chmod 666 "$B/etc/crontab"
@@ -213,15 +235,15 @@ OUT=$(nrc status 2>&1); RC=$?
 check "spool 與 crontab 不同時 status 失敗" "1" "$RC"
 cp "$B/etc/crontab" "$B/spool/admin"
 
-echo "# x" >> "$B/share/nas-backup/scripts/fix-homes.sh"
+echo "# x" >> "$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
 OUT=$(nrc status 2>&1); RC=$?
 check "腳本內容與 repo 不同時 status 失敗" "1" "$RC"
-cp $R/ldap/fix-homes.sh "$B/share/nas-backup/scripts/fix-homes.sh"
+cp $R/backup/nas-backup-to-usb.sh "$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
 
-setfacl -m u:1000:rwx "$B/share/nas-backup/scripts/fix-homes.sh"
+setfacl -m u:1000:rwx "$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
 OUT=$(nrc status 2>&1); RC=$?
 check "腳本有其他帳號可寫的 ACL 時 status 失敗" "1" "$RC"
-setfacl -b "$B/share/nas-backup/scripts/fix-homes.sh"
+setfacl -b "$B/share/nas-backup/scripts/nas-backup-to-usb.sh"
 
 chown 1000:100 "$B/share/nas-backup/scripts"
 OUT=$(nrc status 2>&1); RC=$?
@@ -243,7 +265,6 @@ OUT=$(nrc status 2>&1); RC=$?
 check "恢復後 status 再次通過" "0" "$RC"
 
 mkfake
-nrc deploy fix-homes >/dev/null 2>&1
 nrc deploy usb-backup >/dev/null 2>&1
 mkbackup 20200101
 OUT=$(nrc status 2>&1); RC=$?
@@ -291,24 +312,26 @@ check "usb-restore-clean 成功" "0" "$RC"
 check "usb-restore-clean 刪掉還原資料夾" "no" "$([ -e "$B/home/restore-test" ] && echo yes || echo no)"
 
 mkfake
-printf '# 0 1 * * * /bin/bash %s/share/nas-backup/scripts/fix-homes.sh --disabled\n0 2 * * * /bin/bash %s/share/nas-backup/scripts/fix-homes.sh.old --x\n' "$B" "$B" >> "$B/etc/crontab"
+printf '# 0 1 * * * /bin/bash %s/share/nas-backup/scripts/nas-backup-to-usb.sh --disabled\n0 2 * * * /bin/bash %s/share/nas-backup/scripts/nas-backup-to-usb.sh.old --x\n' "$B" "$B" >> "$B/etc/crontab"
 cp "$B/etc/crontab" "$B/spool/admin"
-nrc deploy fix-homes >/dev/null 2>&1
-check "註解掉的排程保留" "1" "$(grep -c '^# 0 1 .*fix-homes.sh --disabled' "$B/etc/crontab")"
-check "名稱相似的排程保留" "1" "$(grep -c 'fix-homes.sh.old --x' "$B/etc/crontab")"
-check "fix-homes 排程只有一行" "1" "$(grep -v '^#' "$B/etc/crontab" | grep -c 'fix-homes.sh --')"
+nrc deploy usb-backup >/dev/null 2>&1
+check "註解掉的排程保留" "1" "$(grep -c '^# 0 1 .*nas-backup-to-usb.sh --disabled' "$B/etc/crontab")"
+check "名稱相似的排程保留" "1" "$(grep -c 'nas-backup-to-usb.sh.old --x' "$B/etc/crontab")"
+check "usb-backup 排程只有一行" "1" "$(grep -v '^#' "$B/etc/crontab" | grep -c 'nas-backup-to-usb.sh --')"
 
 mkfake
 mkdir -p "$B/real-nb"
 mv "$B/share/nas-backup/scripts" "$B/real-nb/"
 rmdir "$B/share/nas-backup"
 ln -s "$B/real-nb" "$B/share/nas-backup"
-printf '*/15 * * * * /bin/bash %s/real-nb/scripts/fix-homes.sh --old\n' "$B" >> "$B/etc/crontab"
+printf '*/15 * * * * /bin/bash %s/real-nb/scripts/nas-backup-to-usb.sh --old\n' "$B" >> "$B/etc/crontab"
 cp "$B/etc/crontab" "$B/spool/admin"
-nrc deploy fix-homes >/dev/null 2>&1
-check "實際路徑寫的舊排程也被取代" "1" "$(grep -c 'fix-homes.sh' "$B/etc/crontab")"
-OUT=$(nrc status 2>&1)
-hasnt "實際路徑取代後 status 沒有排程 NG" "$(echo "$OUT" | grep NG | grep "fix-homes.sh 排程")" "NG"
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
+check "實際路徑寫的舊排程取代時 deploy 成功" "0" "$RC"
+check "實際路徑寫的舊排程也被取代" "30 2 * * * /bin/bash $B/share/nas-backup/scripts/nas-backup-to-usb.sh --dest $B/usb/nas-backup --src $B/share/nas-backup --key $B/key --syslog-host 192.0.2.10 >/dev/null 2>&1" "$(grep -F nas-backup-to-usb.sh "$B/etc/crontab")"
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "實際路徑取代後 status 通過" "0" "$RC"
 
 mkfake
 printf '0 9 * * * /bin/true\n' > "$B/orig"
@@ -341,21 +364,26 @@ mkfake
 rm -f "$B/spool/admin"
 ln -s "$B/etc/crontab" "$B/spool/admin"
 chmod 644 "$B/etc/crontab"
-OUT=$(nrc deploy fix-homes 2>&1); RC=$?
+OUT=$(nrc deploy usb-backup 2>&1); RC=$?
 check "開機後 spool 是連到 crontab 的符號連結時 deploy 成功" "0" "$RC"
 check "符號連結保留" "yes" "$([ -L "$B/spool/admin" ] && echo yes || echo no)"
-check "crontab 有新排程" "1" "$(grep -c fix-homes.sh "$B/etc/crontab")"
+check "crontab 有新排程" "1" "$(grep -c nas-backup-to-usb.sh "$B/etc/crontab")"
 check "仍通知 crond 重新載入" "admin" "$(cat "$B/spool/cron.update" 2>/dev/null)"
 OUT=$(nrc status 2>&1)
 hasnt "spool 是連到 crontab 的符號連結時 status 沒有 spool NG" "$(echo "$OUT" | grep NG | grep -E 'spool|admin')" "NG"
 mkfake
 nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "spool 權限測試前 status 通過" "0" "$RC"
 chmod 644 "$B/spool/admin"
 OUT=$(nrc status 2>&1); RC=$?
 check "spool 權限不是 600 時 status 失敗" "1" "$RC"
 nrc fix-perms >/dev/null 2>&1
 check "fix-perms 修 spool 權限" "600 0:0" "$(stat -c '%a %u:%g' "$B/spool/admin")"
 echo secret > "$B/outside"; chmod 600 "$B/outside"
+OUT=$(nrc status 2>&1); RC=$?
+check "符號連結測試前 status 通過" "0" "$RC"
 ln -s "$B/outside" "$B/share/nas-backup/scripts/link.sh"
 OUT=$(nrc status 2>&1); RC=$?
 check "scripts 裡有符號連結時 status 失敗" "1" "$RC"
@@ -366,9 +394,19 @@ rm -f "$B/share/nas-backup/scripts/link.sh"
 mkfake
 OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/nope.env" status 2>&1); RC=$?
 check "設定檔不存在時報錯" "2" "$RC"
-grep -vE '^(FIX_HOMES|USB)_' "$B/cfg.env" > "$B/empty.env"
+grep -v '^USB_' "$B/cfg.env" > "$B/empty.env"
+OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/empty.env" deploy all 2>&1); RC=$?
+check "沒填 USB_DEST 時 deploy all 結束碼 2" "2" "$RC"
+has "沒填 USB_DEST 時 deploy all 說明原因" "$OUT" "設定檔沒有任何要部署的項目"
+nrc fix-perms >/dev/null 2>&1
 OUT=$(PATH="$B/bin:$PATH" bash "$S" --config "$B/empty.env" status 2>&1); RC=$?
+check "沒填 USB_DEST 時其他檢查都是 ok" "" "$(echo "$OUT" | grep '^NG' | grep -v 'USB_DEST 沒填')"
 check "沒有任何項目時 status 失敗" "1" "$RC"
+has "status 指出 USB_DEST 沒填" "$OUT" "USB_DEST 沒填"
+nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "crontab 不存在測試前 status 通過" "0" "$RC"
 sed -i "s#^CRONTAB=.*#CRONTAB=$B/etc/missing#" "$B/cfg.env"
 OUT=$(nrc status 2>&1); RC=$?
 check "crontab 不存在時 status 失敗" "1" "$RC"
@@ -380,8 +418,8 @@ nrc deploy usb-backup >/dev/null 2>&1
 has "自訂金鑰時排程帶 --key" "$(cat "$B/etc/crontab")" "--key $B/other.key"
 
 mkfake
-printf 'FIX_HOMES_SCHEDULE="*/0 * * * *"\n' >> "$B/cfg.env"
-nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+printf 'USB_SCHEDULE="*/0 * * * *"\n' >> "$B/cfg.env"
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
 check "間隔 0 的排程拒絕" "2" "$RC"
 
 mkfake
@@ -407,9 +445,16 @@ mkfake
 mkdir -p "$B/share/nas-backup/keys"
 chown 1000:100 "$B/share/nas-backup/keys"; chmod 755 "$B/share/nas-backup/keys"
 ln -s keys "$B/share/nas-backup/root-cron-backup"
-OUT=$(nrc deploy fix-homes 2>&1); RC=$?
+OUT=$(nrc deploy usb-backup 2>&1); RC=$?
 check "備份資料夾是符號連結時 deploy 失敗" "1" "$RC"
 check "不改符號連結指向的資料夾" "755 1000:100" "$(stat -c '%a %u:%g' "$B/share/nas-backup/keys")"
+rm -f "$B/share/nas-backup/root-cron-backup"
+nrc deploy usb-backup >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+OUT=$(nrc status 2>&1); RC=$?
+check "備份資料夾符號連結測試前 status 通過" "0" "$RC"
+mv "$B/share/nas-backup/root-cron-backup" "$B/share/nas-backup/keys/rcb"
+ln -s keys/rcb "$B/share/nas-backup/root-cron-backup"
 OUT=$(nrc status 2>&1); RC=$?
 check "備份資料夾是符號連結時 status 失敗" "1" "$RC"
 rm -f "$B/share/nas-backup/root-cron-backup"
@@ -456,7 +501,7 @@ check "還原資料夾擁有者是 root" "0:0" "$(stat -c %u:%g "$B/home/acl/r")
 
 mkfake
 sed -i "s#^NAS_BACKUP=.*#NAS_BACKUP=$B/share/nas-backup/#" "$B/cfg.env"
-nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
 check "NAS_BACKUP 結尾有 / 時拒絕" "2" "$RC"
 
 mkfake
@@ -472,22 +517,33 @@ check "USB_MAX_AGE_DAYS 不是數字時拒絕" "2" "$RC"
 mkfake
 rm -f "$B/spool/admin"
 ln -s "$B/elsewhere" "$B/spool/admin"
-nrc deploy fix-homes >/dev/null 2>&1; RC=$?
+nrc deploy usb-backup >/dev/null 2>&1; RC=$?
 check "spool 是符號連結時 deploy 失敗" "1" "$RC"
 check "不寫到符號連結指向的地方" "no" "$([ -e "$B/elsewhere" ] && echo yes || echo no)"
 
 mkfake
 nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
 mkdir -p "$B/x"
 mv "$B/spool" "$B/x/spool"
-chmod 777 "$B/x"
+chmod 755 "$B/x"
 sed -i "s#^SPOOL=.*#SPOOL=$B/x/spool#" "$B/cfg.env"
 OUT=$(nrc status 2>&1); RC=$?
+check "spool 上層測試前 status 通過" "0" "$RC"
+chmod 777 "$B/x"
+OUT=$(nrc status 2>&1); RC=$?
 check "spool 的上層其他帳號可寫時 status 失敗" "1" "$RC"
-has "status 指出 spool 上層" "$OUT" "$B/x"
+has "status 指出 spool 上層" "$OUT" "NG  上層資料夾 $B/x "
 
 mkfake
 nrc deploy all >/dev/null 2>&1
+mkbackup "$(date +%Y%m%d)"
+mv "$B/share/nas-backup" "$B/real2"
+ln -s "$B/real2" "$B/share/nas-backup"
+OUT=$(nrc status 2>&1); RC=$?
+check "NAS_BACKUP 是 root 的符號連結時 status 通過" "0" "$RC"
+rm -f "$B/share/nas-backup"
+mv "$B/real2" "$B/share/nas-backup"
 mv "$B/share/nas-backup" "$B/real2"
 ln -s "$B/real2" "$B/share/nas-backup"
 chown -h 1000:100 "$B/share/nas-backup"
