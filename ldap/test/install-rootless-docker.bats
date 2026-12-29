@@ -286,6 +286,7 @@ s() { bash "$S" "$@"; }
     s prepare 1000005
     install -d -m700 -o rlu5 /run/user/1000005
     make_socket /run/user/1000005/docker.sock
+    stub systemctl 'case "$*" in *"show -p FragmentPath --value docker.service"*) echo /etc/systemd/user/docker.service ;; esac; exit 0'
     run s remove
     echo "$output"
     [ "$status" -eq 0 ]
@@ -921,4 +922,178 @@ esac'
     grep -q "^ExecStart=$T/bin/dockerd-rootless.sh " "$UNIT"
     calls | grep -qx 'systemctl --user -M rlu5@ daemon-reload'
     ! calls | grep -q -- '-M rladm@' || false
+}
+
+rm_systemctl() {
+    stub systemctl 'case "$*" in
+*"-p Listen"*) echo "/run/docker.sock (Stream)" ;;
+*"show -p FragmentPath --value docker.service"*) [ -z "${FAKE_FRAG_FAIL:-}" ] || exit 1; echo "${FAKE_FRAG-/etc/systemd/user/docker.service}" ;;
+*"stop docker.service"*) [ ! -e /etc/systemd/system/user@.service.d/rootless-docker-prepare.conf ] || echo "prep-present" >> '"$T"'/log/calls; exit "${FAKE_STOP_RC:-0}" ;;
+esac; exit 0'
+}
+rm_setup() {
+    s here
+    s prepare 1000005
+    install -d -m700 -o rlu5 /run/user/1000005
+    make_socket /run/user/1000005/docker.sock
+    rm_systemctl
+}
+
+@test "rootless:remove 先拿掉設定再停 daemon,停的時候有 timeout(#242 C-6 C-A3)" {
+    rm_setup
+    stub timeout 'shift 3; exec "$@"'
+    run s remove
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q '^timeout .* systemctl --user -M rlu5@ stop docker.service'
+    ! calls | grep -q prep-present || false
+}
+
+@test "rootless:remove 不停使用者自己的 docker.service(#242 C-6)" {
+    rm_setup
+    FAKE_FRAG=/home/rlu5/.config/systemd/user/docker.service run s remove
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! calls | grep -q 'stop docker.service' || false
+    [[ "$output" == *"rlu5"*"保留"* ]]
+}
+
+@test "rootless:remove 停不下 daemon 或查不到 unit 來源時結束碼非零,重跑會再試(#242 C-6)" {
+    rm_setup
+    FAKE_STOP_RC=1 run s remove
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"已移除系統設定"* ]]
+    FAKE_FRAG_FAIL=1 run s remove
+    [ "$status" -ne 0 ]
+    run s remove
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c 'rlu5@ stop docker.service')" -ge 2 ]
+}
+
+@test "rootless:remove 關不掉的 linger 留在 auto-linger,結束碼非零;linger 已經不在的算完成(#242 C-6)" {
+    s here
+    mkdir -p /etc/rootless-docker /var/lib/systemd/linger
+    printf 'rlu5\nrladm\nrllocal\n' > /etc/rootless-docker/auto-linger
+    : > /var/lib/systemd/linger/rlu5; : > /var/lib/systemd/linger/rladm
+    printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\ncase "$2" in rlu5|rllocal) exit 1 ;; rladm) rm -f /var/lib/systemd/linger/rladm ;; esac\n' "$T" > /usr/bin/loginctl
+    run s remove
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat /etc/rootless-docker/auto-linger)" = rlu5 ]
+}
+
+@test "rootless:linger 手動開或關都從 auto-linger 拿掉,remove 不再關它(#242 C-11 C-A8)" {
+    s here
+    s subid --user rlu5
+    s subid --user rlu6
+    mkdir -p /etc/rootless-docker
+    printf 'rlu5\nrlu6\n' > /etc/rootless-docker/auto-linger
+    run s linger --user rlu5
+    [ "$status" -eq 0 ]
+    [ "$(cat /etc/rootless-docker/auto-linger)" = rlu6 ]
+    run s linger --user rlu6 --off
+    [ "$status" -eq 0 ]
+    ! grep -qx rlu6 /etc/rootless-docker/auto-linger || false
+}
+
+@test "rootless:linger 更新 no-linger 時 grep 失敗就停止,不清空清單(#242 C-A8)" {
+    s here
+    s subid --user rlu5
+    mkdir -p /etc/rootless-docker
+    printf 'other\nrlu5\n' > /etc/rootless-docker/no-linger
+    stub grep 'case "$1" in -vxF) exit 2 ;; esac; exec /usr/bin/grep "$@"'
+    run s linger --user rlu5
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat /etc/rootless-docker/no-linger)" = "$(printf 'other\nrlu5')" ]
+}
+
+@test "rootless:delegate、profile、unit 內容和這支腳本產生的不同時不覆蓋也不刪(#242 C-12)" {
+    mkdir -p "$(dirname "$DELEGATE")"
+    printf '[Service]\nDelegate=cpu cpuset io memory pids\nMemoryMax=1G\n' > "$DELEGATE"
+    run s here
+    [ "$status" -ne 0 ]
+    grep -qx 'MemoryMax=1G' "$DELEGATE"
+    rm -f "$DELEGATE"
+    s here
+    printf '\nexport FOO=1\n' >> "$PROFILE"
+    printf 'Environment=FOO=1\n' >> "$UNIT"
+    run s remove
+    [ -e "$PROFILE" ]
+    [ -e "$UNIT" ]
+}
+
+@test "rootless:已部署的檔案與舊版腳本,重跑新的 here 成功且不重啟 user manager(#242 C-12 相容)" {
+    mkdir -p /etc/systemd/user /etc/systemd/system/user@.service.d /etc/profile.d /usr/local/sbin /var/lib/rootless-docker
+    printf '%s\n' '[Unit]' 'Description=Docker Application Container Engine (Rootless)' 'Documentation=https://docs.docker.com/go/rootless/' '' '[Service]' \
+        "Environment=PATH=$T/contrib:/usr/sbin:/usr/bin:/sbin:/bin" 'Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns' \
+        'Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_PORT_DRIVER=builtin' 'ExecCondition=/usr/local/sbin/lab-rootless-docker eligible' \
+        "ExecStart=$T/contrib/dockerd-rootless.sh --data-root /var/lib/rootless-docker/%U" 'ExecReload=/bin/kill -s HUP $MAINPID' \
+        'TimeoutSec=0' 'RestartSec=2' 'Restart=always' 'StartLimitBurst=3' 'StartLimitInterval=60s' 'LimitNOFILE=infinity' 'LimitNPROC=infinity' \
+        'LimitCORE=infinity' 'TasksMax=infinity' 'Delegate=yes' 'Type=notify' 'NotifyAccess=all' 'KillMode=mixed' '' '[Install]' 'WantedBy=default.target' > "$UNIT"
+    printf '[Service]\nDelegate=cpu cpuset io memory pids\n' > "$DELEGATE"
+    printf '[Service]\nExecStartPre=+-/bin/bash -p /usr/local/sbin/lab-rootless-docker prepare %%i\n' > "$PREP"
+    printf '%s\n' 'if [ -z "${DOCKER_HOST:-}" ] && [ -z "${DOCKER_CONTEXT:-}" ] && [ -x /usr/local/sbin/lab-rootless-docker ] && /usr/local/sbin/lab-rootless-docker eligible 2>/dev/null; then' \
+        '    DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"' '    export DOCKER_HOST' 'fi' > "$PROFILE"
+    printf '#!/usr/bin/env bash\nSELF_DST=/usr/local/sbin/lab-rootless-docker\necho old\n' > "$SELFDST"; chmod 755 "$SELFDST"
+    ln -s "$SELFDST" "$WRAP"
+    mkdir -p /etc/rootless-docker; echo rlu5 > /etc/rootless-docker/auto-linger
+    printf '1000005:2000327680:65536\n' > /etc/subuid; printf '1000005:2000327680:65536\n' > /etc/subgid
+    install -d -m0700 -o 1000005 /var/lib/rootless-docker/1000005
+    cp "$UNIT" "$T/unit.before"
+    mgr_systemctl
+    FAKE_RUNNING=1000005 run s here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp "$S" "$SELFDST"
+    cmp "$UNIT" "$T/unit.before"
+    ! calls | grep -q 'restart user@' || false
+    [ "$(cat /etc/rootless-docker/auto-linger)" = rlu5 ]
+    rm_systemctl
+    s remove
+    [ ! -e "$UNIT" ]; [ ! -e "$DELEGATE" ]; [ ! -e "$PREP" ]; [ ! -e "$PROFILE" ]
+}
+
+@test "rootless:check 在 docker 群組有查不到的成員、或 docker gid 在 sssd 的 LDAP id 範圍內時列 NG(#242 C-7)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    run s check
+    [ "$status" -eq 0 ]
+    cp -a /etc/group "$T/group.orig"
+    sed -i 's/^\(docker:[^:]*:[^:]*:\)\(.*\)$/\1\2,ghostmember/; s/^\(docker:[^:]*:[^:]*:\),/\1/' /etc/group
+    run s check
+    cat "$T/group.orig" > /etc/group
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"ghostmember"* ]]
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nmin_id = 1\n' > /etc/sssd/sssd.conf
+    run s check
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"min_id"* ]]
+}
+
+@test "rootless:check --user 對還沒登入過的帳號、還沒用過 docker 的帳號只提示,不列 NG(#242 C-A1)" {
+    gpasswd -d rladm docker >/dev/null
+    s here
+    run s check --user rlu5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rlu5"*"還沒登入"* ]]
+    s prepare 1000005
+    install -d -m700 -o rlu5 /run/user/1000005
+    make_socket /run/user/1000005/bus
+    stub systemctl 'case "$*" in *"-p Listen"*) echo "/run/docker.sock (Stream)" ;; *"is-enabled docker.service"*) echo disabled; exit 1 ;; esac; exit 0'
+    run s check --user rlu5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rlu5"*"還沒用過 docker"* ]]
+    stub systemctl 'case "$*" in *"-p Listen"*) echo "/run/docker.sock (Stream)" ;; *"is-enabled docker.service"*) echo enabled ;; esac; exit 0'
+    printf '#!/bin/sh\nexit 1\n' > /usr/bin/docker
+    run s check --user rlu5
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"rootless daemon"* ]]
 }

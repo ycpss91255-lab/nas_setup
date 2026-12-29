@@ -325,3 +325,41 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     line="$(calls | grep '^logger ')"
     [[ "$line" == "logger -p auth.notice -t onboard-verify "* ]]
 }
+
+vdocker() {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    getent group docker >/dev/null || groupadd docker
+    chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
+    cp -a /etc/group "$T/group.orig"
+}
+vdocker_run() {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
+    rm -f /run/docker.sock; cat "$T/group.orig" > /etc/group; rm -rf /etc/sssd
+    echo "$output"
+}
+add_ghost() {
+    sed -i 's/^\(docker:[^:]*:[^:]*:\)\(.*\)$/\1\2,ghostmember/; s/^\(docker:[^:]*:[^:]*:\),/\1/' /etc/group
+}
+
+@test "verify:docker 群組有查不到的成員時列 NG,不當成沒有 LDAP 帳號(#242 C-7)" {
+    vdocker
+    add_ghost
+    vdocker_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"ghostmember"* ]]
+}
+
+@test "verify:docker 群組的 gid 在 sssd 的 LDAP id 範圍內時列 NG,範圍外時通過(#242 C-7)" {
+    vdocker
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nmin_id = 1000000\n' > /etc/sssd/sssd.conf
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
+    echo "$output"
+    [ "$status" -eq 0 ]
+    printf '[domain/x]\nmin_id = 1\n' > /etc/sssd/sssd.conf
+    vdocker_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"min_id"* ]]
+}

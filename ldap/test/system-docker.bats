@@ -39,3 +39,8 @@ only_rootful() {
     echo "$output"
     [ "$status" -eq 0 ]
 }
+
+@test "ldap:ldap/test/run.sh 用有 python3 的 test 映像檔(#242 C-A6)" {
+    ! grep -q 'onboard/test' /repo/ldap/test/run.sh || false
+    grep -q 'test/run.sh' /repo/ldap/test/run.sh
+}
