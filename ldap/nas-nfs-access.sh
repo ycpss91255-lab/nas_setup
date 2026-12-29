@@ -16,6 +16,7 @@ usage() {
   --share LIST          資料夾,逗號分隔,預設 homes,lab-share,public-share
   --user NAME           NAS 管理員帳號,預設 admin
   --password-file FILE  管理員密碼檔(權限 600);沒給就當場輸入
+  --otp CODE            兩步驟驗證碼(不用終端機時);沒給而帳號開了兩步驟驗證時,在終端機問
   --backup-dir DIR      改之前的設定存在這裡,預設 ~/.local/state/nas-nfs-access
   --dry-run             只列出會改什麼
   --yes                 不再確認
@@ -35,7 +36,7 @@ die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 
 ACTION=""; NAS=""; IP=""; SHARES="homes,lab-share,public-share"; USER_NAME="admin"; PW_FILE=""
-BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""; BASE=""
+OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""; BASE=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
 
@@ -57,6 +58,7 @@ while [ $# -gt 0 ]; do
         --share)         SHARES="${2:?}"; shift 2 ;;
         --user)          USER_NAME="${2:?}"; shift 2 ;;
         --password-file) PW_FILE="${2:?}"; shift 2 ;;
+        --otp)           OTP="${2:?}"; shift 2 ;;
         --backup-dir)    BACKUP_DIR="${2:?}"; shift 2 ;;
         --dry-run)       DRY=1; shift ;;
         --yes)           YES=1; shift ;;
@@ -82,6 +84,7 @@ fi
 IFS=',' read -ra SHARE_LIST <<< "$SHARES"
 [ ${#SHARE_LIST[@]} -gt 0 ] || die "沒有資料夾"
 for s in "${SHARE_LIST[@]}"; do [[ "$s" =~ ^[A-Za-z0-9._-]+$ ]] || die "資料夾名稱不正確:$s"; done
+[ -z "$OTP" ] || [[ "$OTP" =~ ^[0-9]{4,10}$ ]] || die "--otp 只能是數字"
 if [ -n "$PW_FILE" ]; then
     [ -r "$PW_FILE" ] || die "讀不到 --password-file:$PW_FILE"
     case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "--password-file 的權限要是 600(chmod 600 $PW_FILE)" ;; esac
@@ -99,8 +102,29 @@ xml_field() {
     v="${v#<![CDATA[}"; printf '%s' "${v%]]>}"
 }
 
+auth_request() {
+    local pw="$1" code="${2:-}"
+    ( umask 077
+      printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$USER_NAME" "$(printf '%s' "$pw" | base64 -w0)" > "$WORK/body"
+      [ -z "$code" ] || printf '&security_code=%s' "$code" >> "$WORK/body" )
+    curl -sk --max-time 20 --data @"$WORK/body" "${BASE}/cgi-bin/authLogin.cgi" || true
+    rm -f "$WORK/body"
+}
+
+read_otp() {
+    local code
+    if [ -n "$OTP" ]; then printf '%s' "$OTP"; return 0; fi
+    { exec 3<>/dev/tty; } 2>/dev/null || die "${USER_NAME} 開了兩步驟驗證,沒有終端機可以輸入驗證碼;請加 --otp <驗證碼>"
+    printf '請輸入兩步驟驗證碼:' >&3
+    read -rs code <&3 || true
+    printf '\n' >&3
+    exec 3>&-
+    [[ "$code" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
+    printf '%s' "$code"
+}
+
 login() {
-    local pw resp
+    local pw resp code
     if [ -n "$PW_FILE" ]; then
         pw="$(head -n1 "$PW_FILE")"
     else
@@ -108,15 +132,16 @@ login() {
         read -rsp "NAS 管理員 ${USER_NAME} 的密碼:" pw; echo
     fi
     [ -n "$pw" ] || die "密碼是空的"
-    ( umask 077; printf 'user=%s&pwd=%s&remme=0' "$USER_NAME" "$(printf '%s' "$pw" | base64 -w0)" > "$WORK/body" )
-    pw=""
-    resp="$(curl -sk --max-time 20 --data @"$WORK/body" "${BASE}/cgi-bin/authLogin.cgi" || true)"
-    rm -f "$WORK/body"
+    resp="$(auth_request "$pw")"
     [ -n "$resp" ] || die "連不到 ${BASE}"
-    if [ "$(xml_field "$resp" authPassed)" != 1 ]; then
-        [ "$(xml_field "$resp" need_2sv)" != 1 ] || die "${USER_NAME} 開了兩步驟驗證,這支腳本不能登入;請用沒有開兩步驟驗證的 NAS 管理員帳號"
-        die "登入 NAS 失敗(${USER_NAME})"
+    if [ "$(xml_field "$resp" authPassed)" != 1 ] && [ "$(xml_field "$resp" need_2sv)" = 1 ]; then
+        code="$(read_otp)"
+        resp="$(auth_request "$pw" "$code")"
+        code=""
+        [ "$(xml_field "$resp" authPassed)" = 1 ] || { pw=""; die "兩步驟驗證碼錯誤或已過期,登入 NAS 失敗(${USER_NAME})"; }
     fi
+    pw=""
+    [ "$(xml_field "$resp" authPassed)" = 1 ] || die "登入 NAS 失敗(${USER_NAME})"
     SID="$(xml_field "$resp" authSid)"
     [[ "$SID" =~ ^[A-Za-z0-9]+$ ]] || die "NAS 沒有回傳 session"
     [ "$(xml_field "$resp" isAdmin)" = 1 ] || die "${USER_NAME} 不是 NAS 管理員"
