@@ -184,3 +184,10 @@ CONF
 @test ".gitignore 排除任何位置的 kit.conf" {
     grep -qx 'kit.conf' /repo/.gitignore
 }
+
+@test "PUBLISH_BACKUP 要緊接在 PUBLISH 下一行" {
+    printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\nPUBLISH=%s\nSSID=LabWiFi\nPUBLISH_BACKUP=/x\n' "$CA" "$T/kit" "$T/a" > "$T/kit.conf"
+    run bash "$B" --config "$T/kit.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *PUBLISH_BACKUP* ]]
+}

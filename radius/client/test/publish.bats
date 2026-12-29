@@ -165,3 +165,46 @@ teardown() { rm -rf "$T"; }
     [ "$status" -ne 0 ]
     [ ! -e "$T/a/SHA256SUMS" ]
 }
+
+@test "備份位置結尾有 / 也放在 <位置>-<日期>/" {
+    echo old > "$T/a/wifi-ca.pem"
+    run bash "$P" --backup "$T/bk/old/" "$KIT" "$T/a"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(cat "$T/bk/old-$DAY/wifi-ca.pem")" = old ]
+}
+
+@test "備份位置不能是 / 或在目的地裡面" {
+    echo old > "$T/a/wifi-ca.pem"
+    for b in / "$T/a/old" "$T/a/"; do
+        run bash "$P" --backup "$b" "$KIT" "$T/a"
+        [ "$status" -ne 0 ] || { echo "沒擋:$b"; false; }
+    done
+    [ "$(cat "$T/a/wifi-ca.pem")" = old ]
+}
+
+@test "日期備份資料夾是符號連結時停止" {
+    mkdir -p "$T/elsewhere"
+    ln -s "$T/elsewhere" "$T/bk/old-$DAY"
+    echo old > "$T/a/wifi-ca.pem"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
+    [ "$(cat "$T/a/wifi-ca.pem")" = old ]
+}
+
+@test "備份檔名被懸空的符號連結佔住時不寫進去" {
+    mkdir -p "$T/bk/old-$DAY"
+    ln -s "$T/nowhere" "$T/bk/old-$DAY/wifi-ca.pem"
+    echo old > "$T/a/wifi-ca.pem"
+    run bash "$P" --backup "$T/bk/old" "$KIT" "$T/a"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ ! -e "$T/nowhere" ]
+    grep -lx old "$T/bk/old-$DAY"/wifi-ca.pem.* >/dev/null
+}
+
+@test "--config 和 --backup 一起給、沒有目的地參數時停止" {
+    printf 'OUT=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\n' "$KIT" "$T/a" "$T/bk/a" > "$T/kit.conf"
+    run bash "$P" --config "$T/kit.conf" --backup "$T/bk/x"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/a/SHA256SUMS" ]
+}
