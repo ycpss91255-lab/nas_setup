@@ -122,7 +122,7 @@ take_lock() {
     local p
     if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
     p=$(cat "$LOCK/pid" 2>/dev/null || true)
-    if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null; then return 1; fi
+    if [[ "$p" =~ ^[0-9]+$ ]] && kill -0 "$p" 2>/dev/null && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'nas-dhcp-helper-root\.sh'; then return 1; fi
     rm -rf "$LOCK"
     mkdir "$LOCK" 2>/dev/null || return 1
     echo $$ > "$LOCK/pid"
