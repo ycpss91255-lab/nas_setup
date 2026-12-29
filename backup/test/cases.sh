@@ -12,6 +12,7 @@ setup() {
     echo junk > "$T/src/@Recycle/old"
     head -c 48 /dev/urandom | base64 > "$T/src/keys/usb-backup.key"
     chmod 600 "$T/src/keys/usb-backup.key"
+    echo other > "$T/src/keys/other"
 }
 run() { NOW="$1" sh "$S" --src "$T/src" --dest "$T/usb/nas-backup" --key "$T/src/keys/usb-backup.key" "${@:2}"; }
 
@@ -23,6 +24,8 @@ OUT=$(mktemp -d)
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:"$T/src/keys/usb-backup.key" -in "$T/usb/nas-backup/daily/nas-backup-20261223.tar.gz.enc" | tar xzf - -C "$OUT"
 check "用金鑰可以還原內容" "data" "$(cat "$OUT/ldap/a.exp" 2>/dev/null)"
 check "不備份 @Recycle" "no" "$([ -e "$OUT/@Recycle" ] && echo yes || echo no)"
+check "不備份加密金鑰本身" "no" "$([ -e "$OUT/keys/usb-backup.key" ] && echo yes || echo no)"
+check "keys 內其他檔案照常備份" "other" "$(cat "$OUT/keys/other" 2>/dev/null)"
 check "有 sha256 檔且相符" "OK" "$(cd "$T/usb/nas-backup/daily" && sha256sum -c nas-backup-20261223.tar.gz.enc.sha256 2>/dev/null | awk '{print $2}')"
 check "週三不產生每週檔" "0" "$(ls "$T/usb/nas-backup/weekly" 2>/dev/null | wc -l)"
 check "不留暫存檔" "0" "$(find "$T/usb" -name '*.tmp*' | wc -l)"
