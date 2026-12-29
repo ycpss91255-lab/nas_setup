@@ -105,7 +105,7 @@ inlist() { [[ ",$2," == *",$1,"* ]]; }
 
 sudo_prefix() {
     if [ "${LOGIN:-}" = root ]; then printf ''
-    elif [ -n "$PWFILE" ]; then printf 'sudo -S -p "" '
+    elif [ -n "$PWFILE" ]; then printf 'sudo -S -k -p "" '
     else printf 'sudo -n '; fi
 }
 
@@ -118,22 +118,20 @@ ssh_opts() {
 
 remote() {
     local host="$1" ctl="$2"; shift 2
-    local b64 cmd o
+    local cmd o
     mapfile -t o < <(ssh_opts)
-    if [ "$ctl" = fresh ]; then o+=(-o ControlMaster=no -o ControlPath=none)
-    elif [ -n "$ctl" ]; then o+=(-o ControlMaster=auto -o "ControlPath=$ctl" -o ControlPersist=600); fi
-    b64="$(base64 -w0 "$HOST_SCRIPT")"
-    cmd="$(sudo_prefix)bash -c \"\$(printf %s ${b64} | base64 -d)\" access-sync-host $(printf '%q ' "$@")"
+    [ -z "$ctl" ] || o+=(-o ControlMaster=auto -o "ControlPath=$ctl" -o ControlPersist=600)
+    cmd="$(sudo_prefix)bash -c 's=\"\$(cat)\"; eval \"\$s\"' access-sync-host $(printf '%q ' "$@")"
     [ "$1" != collect ] || cmd+=' "${SSH_CONNECTION%% *}"'
-    if [ -n "$PWFILE" ]; then ssh "${o[@]}" "$host" "$cmd" < "$PWFILE"
-    else ssh "${o[@]}" "$host" "$cmd" < /dev/null; fi
+    if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then { head -n1 "$PWFILE"; cat "$HOST_SCRIPT"; } | ssh "${o[@]}" "$host" "$cmd"
+    else ssh "${o[@]}" "$host" "$cmd" < "$HOST_SCRIPT"; fi
 }
 
 verify_login() {
     local host="$1" o
     mapfile -t o < <(ssh_opts)
     o+=(-o ControlMaster=no -o ControlPath=none)
-    if [ -n "$PWFILE" ]; then ssh "${o[@]}" "$host" "$(sudo_prefix)true" < "$PWFILE" >/dev/null 2>&1
+    if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then head -n1 "$PWFILE" | ssh "${o[@]}" "$host" "$(sudo_prefix)true" >/dev/null 2>&1
     else ssh "${o[@]}" "$host" "$(sudo_prefix)true" < /dev/null >/dev/null 2>&1; fi
 }
 

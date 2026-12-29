@@ -204,7 +204,7 @@ bash onboard/access-sync.sh apply   --csv hosts.csv --roles roles.conf --sudo-pw
 ```
 
 - `desired`:不連線，印出表換算後每台的登入群組、sudo 群組、保留的本機帳號
-- `check`:逐台用 ssh 登入，以 sudo 執行唯讀的收集腳本(以命令參數送過去，不在主機留檔),印出偏差。結束碼 `0` 沒有偏差、`2` 有偏差、`3` 有主機連不上或收集失敗
+- `check`:逐台用 ssh 登入，以 sudo 執行唯讀的收集腳本(從 stdin 送過去，不在主機留檔，sudo 紀錄只有一行短命令;有密碼檔時第一行是密碼，`sudo -S -k` 每次都驗),印出偏差。結束碼 `0` 沒有偏差、`2` 有偏差、`3` 有主機連不上或收集失敗
 - `apply`:一定要用 `--hosts` 指定主機。只改兩個地方，作法和 onboard 的 ldap 步驟相同:
   - sssd.conf 的 `simple_allow_groups`(只改這一行，其他設定與權限 600 不動),之後重新啟動 sssd
   - `/etc/sudoers.d/90-ldap-groups`(`%群組 ALL=(ALL:ALL) ALL`,先過 `visudo -c`);表裡沒有 sudo 角色時移除這個檔

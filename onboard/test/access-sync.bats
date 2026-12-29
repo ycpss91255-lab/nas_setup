@@ -44,7 +44,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -S) IFS= read -r _ || true; shift ;;
         -p) shift 2 ;;
-        -n) shift ;;
+        -n|-k) shift ;;
         *) break ;;
     esac
 done
