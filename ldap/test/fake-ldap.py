@@ -152,6 +152,8 @@ def read_ldif(text):
 
 def kv(line):
     k, v = line.split(":", 1)
+    if v.startswith(":"):
+        return k.strip(), base64.b64decode(v[1:].strip()).decode()
     return k.strip(), v.strip()
 
 

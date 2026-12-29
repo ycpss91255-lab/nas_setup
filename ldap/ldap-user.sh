@@ -31,7 +31,7 @@ usage() {
   --everyone-group NAME 所有帳號都在的主要群組，預設 Domain Users
   --backup-dir DIR      del 的備份位置，預設 ~/.local/share/nas_setup/ldap-backup
   --home-ssh HOST       建家目錄時 SSH 到 NAS 用的名稱，預設同 --nas
-  --bind-user NAME      建家目錄時查詢用的 LDAP 帳號，預設 ldap-reader
+  --bind-user NAME      查詢用的 LDAP 帳號(建家目錄時用;add/del 不能動它),預設 ldap-reader
   --bind-pw-file FILE   查詢帳號的密碼檔(600);沒給就由家目錄步驟詢問
   --no-home             add 之後不建立 NAS 家目錄
   --port PORT           LDAPS 埠，預設 636
@@ -108,6 +108,13 @@ parse() {
     PEOPLE="ou=people,${BASE}"; GROUPS_OU="ou=group,${BASE}"
     [ -n "$ADMIN_DN" ] || ADMIN_DN="cn=admin,${BASE}"
     [ -n "$HOME_SSH" ] || HOME_SSH="$NAS"
+    valid_group "$EVERYONE" || die "--everyone-group 不合法:$EVERYONE"
+    valid_user "$BIND_USER" || die "--bind-user 不合法:$BIND_USER"
+    if [ "$ACTION" = add ] || [ "$ACTION" = del ]; then
+        local r; for r in root admin administrator guest nobody "$BIND_USER"; do
+            [ "${USERS[0],,}" != "${r,,}" ] || die "${USERS[0]} 是保留名稱或查詢帳號，不能用 ${ACTION}"
+        done
+    fi
 }
 
 check_file() {
@@ -117,7 +124,7 @@ check_file() {
 
 read_secret() {
     local _v
-    read -rsp "$2" _v || true; echo >&2
+    IFS= read -rsp "$2" _v || die "沒有讀到密碼"; echo >&2
     _v="${_v//$'\e[I'/}"; _v="${_v//$'\e[O'/}"
     printf -v "$1" '%s' "$_v"
 }
@@ -147,14 +154,32 @@ prepare_user_pw() {
         ( umask 077; printf '%s' "$a" > "$WORK/upw" ); unset a b
     fi
     [ -s "$WORK/upw" ] || die "密碼不能是空的"
-    mapfile -t HASH < <(python3 -I "$SELF_DIR/ldap-hash.py" < "$WORK/upw") || die "算不出密碼雜湊"
+    local h; h="$(python3 -I "$SELF_DIR/ldap-hash.py" < "$WORK/upw")" || die "算不出密碼雜湊"
+    mapfile -t HASH <<< "$h"
     [ ${#HASH[@]} -eq 2 ] || die "算不出密碼雜湊"
 }
 
 ld() { local c="$1"; shift; LDAPTLS_REQCERT="$TLS" "$c" -x -H "ldaps://${NAS}:${PORT}" -D "$ADMIN_DN" -y "$WORK/apw" "$@"; }
-search() { ld ldapsearch -LLL -o ldif-wrap=no "$@"; }
+q() { local o; o="$(ld ldapsearch -LLL -o ldif-wrap=no "$@")" || die "查詢 LDAP 失敗(連線中斷或權限不足),沒有修改"; printf '%s\n' "$o"; }
 modify() { [ "$DRY" -eq 1 ] && return 0; ld ldapmodify >/dev/null; }
-attr_of() { sed -n "s/^$1: //p"; }
+
+vals() {
+    local a="$1" l
+    while IFS= read -r l; do
+        case "$l" in
+            "$a: "*)  printf '%s\n' "${l#"$a: "}" ;;
+            "$a:: "*) printf '%s' "${l#"$a:: "}" | base64 -d || return 1; echo ;;
+        esac
+    done
+}
+
+ldif_line() {
+    if [[ "$2" =~ ^[[:print:]]*$ ]] && [[ "$2" != [\ :\<]* ]] && LC_ALL=C grep -q '^[ -~]*$' <<< "$2"; then
+        printf '%s: %s\n' "$1" "$2"
+    else
+        printf '%s:: %s\n' "$1" "$(printf '%s' "$2" | base64 -w0)"
+    fi
+}
 
 confirm() {
     echo "$1"
@@ -164,59 +189,86 @@ confirm() {
     [ "$a" = y ] || die "已取消，沒有修改"
 }
 
-check_bind() { search -b "$BASE" -s base "(objectClass=*)" dn >/dev/null 2>&1 || die "LDAP 登入失敗(管理員密碼錯誤或連不到 ${NAS}:${PORT})"; }
+check_bind() { ld ldapsearch -LLL -b "$BASE" -s base "(objectClass=*)" dn >/dev/null 2>&1 || die "LDAP 登入失敗(管理員密碼錯誤或連不到 ${NAS}:${PORT})"; }
 
-user_dn() { search -b "$PEOPLE" "(&(objectClass=posixAccount)(uid=$1))" dn | sed -n 's/^dn: //p' | head -n1; }
-group_entry() { search -b "$GROUPS_OU" "(&(objectClass=posixGroup)(cn=$1))" dn memberUid; }
-group_dn_of() { group_entry "$1" | sed -n 's/^dn: //p' | head -n1; }
-group_has() { group_entry "$1" | attr_of memberUid | grep -qxF "$2"; }
-need_group() { [ -n "$(group_dn_of "$1")" ] || die "LDAP 沒有群組 $1"; }
-user_groups() { search -b "$GROUPS_OU" "(&(objectClass=posixGroup)(memberUid=$1))" cn | attr_of cn; }
+lookup_user() {
+    local o n
+    o="$(q -b "$PEOPLE" "(&(objectClass=posixAccount)(uid=$1))" dn uid uidNumber)"
+    n="$(vals dn <<< "$o" | grep -c . || true)"
+    [ "$n" -le 1 ] || die "帳號 $1 對到不只一筆"
+    U_DN="$(vals dn <<< "$o")"; U_UID="$(vals uid <<< "$o" | head -n1)"; U_NUM="$(vals uidNumber <<< "$o" | head -n1)"
+}
+
+lookup_group() {
+    local o n
+    o="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(cn=$1))" dn memberUid gidNumber)"
+    n="$(vals dn <<< "$o" | grep -c . || true)"
+    [ "$n" -eq 1 ] || die "LDAP 沒有群組 $1(或對到不只一筆)"
+    G_DN="$(vals dn <<< "$o")"
+    G_GID="$(vals gidNumber <<< "$o" | head -n1)"
+    G_MEMBERS="$(vals memberUid <<< "$o")"
+}
+
+in_list() { grep -qxF -- "$2" <<< "$1"; }
 
 member_change() {
-    local op="$1" g="$2"; shift 2
-    local dn; dn="$(group_dn_of "$g")"
-    { echo "dn: ${dn}"; echo "changetype: modify"; echo "${op}: memberUid"
-      local u; for u in "$@"; do echo "memberUid: ${u}"; done; } | modify || die "修改群組 ${g} 失敗"
+    local op="$1" dn="$2" label="$3"; shift 3
+    { ldif_line dn "$dn"; echo "changetype: modify"; echo "${op}: memberUid"
+      local u; for u in "$@"; do echo "memberUid: ${u}"; done; } | modify || die "修改群組 ${label} 失敗"
 }
 
 do_group() {
     local op="$1" g="$GROUP" u todo=()
-    need_group "$g"
     if [ "$op" = delete ] && [ "${g,,}" = "${EVERYONE,,}" ]; then
         die "${g} 是所有帳號都在的主要群組，不能移出;要停用帳號請用 del"
     fi
+    lookup_group "$g"
     for u in "${USERS[@]}"; do
+        lookup_user "$u"
+        if [ -z "$U_DN" ]; then
+            [ "$op" = add ] && die "LDAP 沒有帳號 ${u}"
+            if in_list "$G_MEMBERS" "$u"; then todo+=("$u"); else log "${u} 不在 ${g},跳過"; fi
+            continue
+        fi
         if [ "$op" = add ]; then
-            [ -n "$(user_dn "$u")" ] || die "LDAP 沒有帳號 ${u}"
-            if group_has "$g" "$u"; then log "${u} 已經在 ${g},跳過"; else todo+=("$u"); fi
+            if in_list "$G_MEMBERS" "$U_UID"; then log "${U_UID} 已經在 ${g},跳過"; else todo+=("$U_UID"); fi
         else
-            if group_has "$g" "$u"; then todo+=("$u"); else log "${u} 不在 ${g},跳過"; fi
+            if in_list "$G_MEMBERS" "$U_UID"; then todo+=("$U_UID"); else log "${U_UID} 不在 ${g},跳過"; fi
         fi
     done
     [ ${#todo[@]} -gt 0 ] || { log "沒有要改的"; return 0; }
     local verb; [ "$op" = add ] && verb="加進" || verb="移出"
     confirm "將把 ${todo[*]} ${verb}群組 ${g}"
-    member_change "$op" "$g" "${todo[@]}"
+    member_change "$op" "$G_DN" "$g" "${todo[@]}"
+    lookup_group "$g"
     for u in "${todo[@]}"; do
-        if [ "$op" = add ]; then group_has "$g" "$u" || die "${u} 沒有出現在 ${g}"
-        else ! group_has "$g" "$u" || die "${u} 仍在 ${g}"; fi
+        if [ "$op" = add ]; then in_list "$G_MEMBERS" "$u" || die "${u} 沒有出現在 ${g}"
+        else ! in_list "$G_MEMBERS" "$u" || die "${u} 仍在 ${g}"; fi
     done
     log "完成:${todo[*]} 已${verb} ${g}。節點上執行 sudo sss_cache -E 可立即生效"
 }
 
-ensure_groups() {
+missing_groups() {
     local u="$1" g; shift
+    MISSING=(); MISSING_DN=()
     for g in "$@"; do
-        if group_has "$g" "$u"; then log "${u} 已經在 ${g}"
-        else member_change add "$g" "$u"; log "${u} 加進 ${g}"; fi
+        lookup_group "$g"
+        in_list "$G_MEMBERS" "$u" || { MISSING+=("$g"); MISSING_DN+=("$G_DN"); }
+    done
+}
+
+add_missing() {
+    local u="$1" i
+    for i in "${!MISSING[@]}"; do
+        member_change add "${MISSING_DN[$i]}" "${MISSING[$i]}" "$u"
+        log "${u} 加進 ${MISSING[$i]}"
     done
 }
 
 next_free() {
     local n="$1"; shift
     local -A used=(); local x
-    for x in "$@"; do used[$x]=1; done
+    for x in "$@"; do [ -z "$x" ] || used[$x]=1; done
     while [ -n "${used[$n]:-}" ]; do n=$((n + 1)); done
     echo "$n"
 }
@@ -224,26 +276,17 @@ next_free() {
 cas() {
     local dn="$1" a="$2" old="$3" new="$4"
     printf 'dn: %s\nchangetype: modify\ndelete: %s\n%s: %s\n-\nadd: %s\n%s: %s\n' "$dn" "$a" "$a" "$old" "$a" "$a" "$new" \
-        | modify || die "${dn} 的 ${a} 被別人改過(可能同時有人在 QTS 建帳號),沒有建立帳號，請重跑"
+        | modify || die "更新 ${dn} 的 ${a} 失敗(可能同時有人在建帳號，也可能是權限或連線問題),沒有建立帳號，請重跑"
 }
 
 pw_ldif() {
-    local dn="$1" has_lm="$2" now days
+    local dn="$1" now days
     now="$(date +%s)"; days=$((now / 86400))
-    echo "dn: ${dn}"; echo "changetype: modify"
+    ldif_line dn "$dn"; echo "changetype: modify"
     echo "replace: sambaNTPassword"; echo "sambaNTPassword: ${HASH[0]}"; echo "-"
-    if [ "${HASH[1]}" != "-" ]; then echo "replace: sambaLMPassword"; echo "sambaLMPassword: ${HASH[1]}"; echo "-"
-    elif [ "$has_lm" = 1 ]; then echo "delete: sambaLMPassword"; echo "-"; fi
+    echo "replace: sambaLMPassword"; [ "${HASH[1]}" = "-" ] || echo "sambaLMPassword: ${HASH[1]}"; echo "-"
     echo "replace: sambaPwdLastSet"; echo "sambaPwdLastSet: ${now}"; echo "-"
     echo "replace: shadowLastChange"; echo "shadowLastChange: ${days}"
-}
-
-set_password() {
-    local dn="$1" has_lm=0
-    search -b "$dn" -s base "(objectClass=*)" sambaLMPassword | grep -q '^sambaLMPassword:' && has_lm=1
-    [ "$DRY" -eq 1 ] && return 0
-    ld ldappasswd -T "$WORK/upw" "$dn" >/dev/null || die "設定登入密碼失敗"
-    pw_ldif "$dn" "$has_lm" | modify || die "設定 SMB 密碼失敗"
 }
 
 run_home() {
@@ -254,41 +297,50 @@ run_home() {
         warn "找不到 init-nas-home.sh,NAS 家目錄沒有建立;之後手動建立"
         return 0
     fi
-    local args=(--nas "$HOME_SSH" --user "$u" --bind-user "$BIND_USER")
-    [ -z "$BIND_PW_FILE" ] || args+=(--bind-pw-file "$BIND_PW_FILE")
+    local args=(--nas "$HOME_SSH" --user "$u")
+    if bash "$h" --help 2>/dev/null | grep -q -- '--bind-user'; then
+        args+=(--bind-user "$BIND_USER")
+        [ -z "$BIND_PW_FILE" ] || args+=(--bind-pw-file "$BIND_PW_FILE")
+    fi
     log "建立 NAS 家目錄:bash init-nas-home.sh ${args[*]}"
     bash "$h" "${args[@]}" || warn "NAS 家目錄沒有建立成功，帳號已建立;修好後重跑:bash ${h} ${args[*]}"
 }
 
 do_add() {
     local u="${USERS[0]}" g
-    need_group "$EVERYONE"
-    for g in "${GROUPS_ARG[@]}"; do need_group "$g"; done
-    local dn; dn="$(user_dn "$u")"
-    if [ -n "$dn" ]; then
-        log "${u} 已經存在，不重建，只確認群組"
-        [ ${#GROUPS_ARG[@]} -eq 0 ] || confirm "將確認 ${u} 在群組:${GROUPS_ARG[*]}"
-        ensure_groups "$u" "$EVERYONE" "${GROUPS_ARG[@]}"
+    local -a want=("$EVERYONE" "${GROUPS_ARG[@]}")
+    for g in "${want[@]}"; do lookup_group "$g"; done
+    lookup_user "$u"
+    if [ -n "$U_DN" ]; then
+        log "${U_UID} 已經存在，不重建，只確認群組(密碼不變;要改用 passwd)"
+        missing_groups "$U_UID" "${want[@]}"
+        [ ${#MISSING[@]} -gt 0 ] || { log "群組都已經在了"; return 0; }
+        confirm "將把 ${U_UID} 加進群組:${MISSING[*]}"
+        add_missing "$U_UID"
         return 0
     fi
-    local egid; egid="$(search -b "$GROUPS_OU" "(&(objectClass=posixGroup)(cn=${EVERYONE}))" gidNumber | attr_of gidNumber | head -n1)"
+    lookup_group "$EVERYONE"
+    local egid="$G_GID"
     [[ "$egid" =~ ^[0-9]+$ ]] || die "讀不到 ${EVERYONE} 的 gidNumber"
     prepare_user_pw "$u"
-    local cur_dn="cn=curid,ou=idpoolconf,${BASE}" cur
-    cur="$(search -b "$cur_dn" -s base "(objectClass=*)" uidNumber | attr_of uidNumber)"
+    local cur_dn="cn=curid,ou=idpoolconf,${BASE}" o cur
+    o="$(q -b "$cur_dn" -s base "(objectClass=*)" uidNumber)"
+    cur="$(vals uidNumber <<< "$o")"
     [[ "$cur" =~ ^[0-9]+$ ]] || die "讀不到 ${cur_dn} 的 uidNumber"
-    local -a uids; mapfile -t uids < <(search -b "$PEOPLE" "(objectClass=posixAccount)" uidNumber | attr_of uidNumber)
+    o="$(q -b "$PEOPLE" "(objectClass=posixAccount)" uidNumber)"
+    local -a uids; mapfile -t uids < <(vals uidNumber <<< "$o")
     local uidn; uidn="$(next_free "$cur" "${uids[@]}")"
-    local dom; dom="$(search -b "$BASE" "(objectClass=sambaDomain)" sambaSID sambaNextUserRid)"
-    local dom_dn sid rid0
-    dom_dn="$(sed -n 's/^dn: //p' <<< "$dom" | head -n1)"
-    sid="$(attr_of sambaSID <<< "$dom" | head -n1)"
-    rid0="$(attr_of sambaNextUserRid <<< "$dom" | head -n1)"
-    if [ -z "$dom_dn" ] || [ -z "$sid" ] || ! [[ "$rid0" =~ ^[0-9]+$ ]]; then die "讀不到 sambaDomain 的 SID 與 sambaNextUserRid"; fi
-    local -a rids; mapfile -t rids < <(search -b "$BASE" "(sambaSID=${sid}-*)" sambaSID | attr_of sambaSID | sed -n "s/^${sid}-//p")
+    local dom dom_dn sid rid0
+    dom="$(q -b "$BASE" "(objectClass=sambaDomain)" sambaSID sambaNextUserRid)"
+    dom_dn="$(vals dn <<< "$dom" | head -n1)"
+    sid="$(vals sambaSID <<< "$dom" | head -n1)"
+    rid0="$(vals sambaNextUserRid <<< "$dom" | head -n1)"
+    if [ -z "$dom_dn" ] || ! [[ "$sid" =~ ^S-[0-9-]+$ ]] || ! [[ "$rid0" =~ ^[0-9]+$ ]]; then die "讀不到 sambaDomain 的 SID 與 sambaNextUserRid"; fi
+    o="$(q -b "$BASE" "(sambaSID=${sid}-*)" sambaSID)"
+    local -a rids; mapfile -t rids < <(vals sambaSID <<< "$o" | sed -n "s/^${sid}-//p")
     local rid; rid="$(next_free "$rid0" "${rids[@]}")"
-    dn="uid=${u},${PEOPLE}"
-    confirm "將建立 ${u}(uid ${uidn}、SID ${sid}-${rid}),群組:${EVERYONE}${GROUPS_ARG[*]:+ ${GROUPS_ARG[*]}}"
+    local dn="uid=${u},${PEOPLE}"
+    confirm "將建立 ${u}(uid ${uidn}、SID ${sid}-${rid}),群組:${want[*]}"
     cas "$cur_dn" uidNumber "$cur" "$((uidn + 1))"
     cas "$dom_dn" sambaNextUserRid "$rid0" "$((rid + 1))"
     local now days; now="$(date +%s)"; days=$((now / 86400))
@@ -305,57 +357,87 @@ do_add() {
         [ "${HASH[1]}" = "-" ] || echo "sambaLMPassword: ${HASH[1]}"
         echo "sambaPasswordHistory: 0000000000000000000000000000000000000000000000000000000000000000"
         echo "sambaPwdLastSet: ${now}"; echo "sambaAcctFlags: [U          ]"; echo "sambaKickoffTime: 0"
-    } | ld ldapadd >/dev/null || die "建立帳號失敗(uid/RID 計數已往後推，不影響其他帳號)"
-    ld ldappasswd -T "$WORK/upw" "$dn" >/dev/null || die "帳號已建立但登入密碼沒設好，請執行 passwd 重設"
-    ensure_groups "$u" "$EVERYONE" "${GROUPS_ARG[@]}"
+    } | ld ldapadd >/dev/null || die "建立帳號失敗(uid ${uidn}、RID ${rid} 已用掉，不影響其他帳號),沒有建立 ${u}"
+    ld ldappasswd -T "$WORK/upw" "$dn" >/dev/null || die "${u} 已建立但登入密碼沒設好：執行 passwd --user ${u} 重設，再重跑 add 補群組"
+    rm -f "$WORK/upw"
+    missing_groups "$u" "${want[@]}"
+    add_missing "$u"
     log "完成：已建立 ${u}"
     run_home "$u"
 }
 
 do_del() {
-    local u="${USERS[0]}" dn
-    dn="$(user_dn "$u")"
-    [ -n "$dn" ] || { log "${u} 不存在，跳過"; return 0; }
-    local uidn; uidn="$(search -b "$dn" -s base "(objectClass=*)" uidNumber | attr_of uidNumber)"
-    local -a gs; mapfile -t gs < <(user_groups "$u")
-    confirm "將刪除 ${u}(${dn}),並移出群組:${gs[*]:-無}"
+    local u="${USERS[0]}"
+    lookup_user "$u"
+    [ -n "$U_DN" ] || { log "${u} 不存在，跳過"; return 0; }
+    local name="$U_UID" dn="$U_DN" uidn="$U_NUM" ue ge
+    ue="$(q -b "$dn" -s base "(objectClass=*)" '*')"
+    ge="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(memberUid=${name}))" '*')"
+    local -a gdn gcn
+    mapfile -t gdn < <(vals dn <<< "$ge")
+    mapfile -t gcn < <(vals cn <<< "$ge")
+    [ "${#gdn[@]}" -eq "${#gcn[@]}" ] || die "群組資料解析不一致，沒有刪除"
+    [ -n "${gdn[0]:-}" ] || gdn=()
+    [ -n "${gcn[0]:-}" ] || gcn=()
+    confirm "將刪除 ${name}(${dn}),並移出群組:${gcn[*]:-無}"
     ( umask 077; mkdir -p "$BACKUP_DIR" ) 2>/dev/null || die "無法建立備份資料夾 ${BACKUP_DIR},沒有刪除"
-    local f; f="${BACKUP_DIR}/${u}-$(date +%Y%m%d-%H%M%S).ldif"
-    ( umask 077
-      { search -b "$dn" -s base "(objectClass=*)" '*'
-        search -b "$GROUPS_OU" "(&(objectClass=posixGroup)(memberUid=${u}))" cn memberUid; } > "$f" ) 2>/dev/null \
-        || die "無法寫入備份 ${f},沒有刪除"
-    grep -q "^dn: ${dn}\$" "$f" || die "備份內容不完整，沒有刪除"
+    local f; f="$(umask 077; mktemp "${BACKUP_DIR}/${name}-$(date +%Y%m%d-%H%M%S)-XXXX.ldif" 2>/dev/null)" || die "無法在 ${BACKUP_DIR} 建立備份檔，沒有刪除"
+    printf '%s\n\n%s\n' "$ue" "$ge" > "$f" || die "無法寫入備份 ${f},沒有刪除"
+    [ "$(vals dn < "$f" | grep -cxF -- "$dn")" -eq 1 ] || die "備份內容不完整，沒有刪除"
     log "備份:${f}"
-    local g; for g in "${gs[@]}"; do member_change delete "$g" "$u"; done
+    local i; for i in "${!gdn[@]}"; do member_change delete "${gdn[$i]}" "${gcn[$i]}" "$name"; done
+    ge="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(memberUid=${name}))" dn)"
+    [ -z "$(vals dn <<< "$ge")" ] || die "${name} 還在某些群組裡(可能同時有人加入),沒有刪除帳號;重跑 del"
     ld ldapdelete "$dn" || die "刪除帳號失敗(已移出群組，備份在 ${f})"
-    log "完成：已刪除 ${u}(uid ${uidn})。NAS 家目錄沒有動"
+    log "完成：已刪除 ${name}(uid ${uidn})。NAS 家目錄沒有動"
     log "節點上的家目錄、linger 等請用 cleanup-ldap-user.sh 清除;rootless docker 的 /etc/subuid、/etc/subgid 那一行與 /var/lib/rootless-docker/${uidn} 目前要手動刪除"
 }
 
 do_passwd() {
-    local u="${USERS[0]}" dn
-    dn="$(user_dn "$u")"
-    [ -n "$dn" ] || die "LDAP 沒有帳號 ${u}"
-    prepare_user_pw "$u"
-    confirm "將重設 ${u} 的密碼"
-    set_password "$dn"
-    log "完成:${u} 的密碼已更新"
+    local u="${USERS[0]}"
+    lookup_user "$u"
+    [ -n "$U_DN" ] || die "LDAP 沒有帳號 ${u}"
+    prepare_user_pw "$U_UID"
+    confirm "將重設 ${U_UID} 的密碼"
+    ld ldappasswd -T "$WORK/upw" "$U_DN" >/dev/null || die "設定登入密碼失敗，密碼沒有改"
+    pw_ldif "$U_DN" | modify || die "登入密碼已更新，但 SMB 雜湊沒有更新;用同一個密碼重跑 passwd"
+    log "完成:${U_UID} 的密碼已更新"
 }
 
 do_list() {
     if [ -n "$GROUP" ]; then
-        need_group "$GROUP"
-        local -a m; mapfile -t m < <(group_entry "$GROUP" | attr_of memberUid)
+        lookup_group "$GROUP"
+        local -a m=(); [ -z "$G_MEMBERS" ] || mapfile -t m <<< "$G_MEMBERS"
         log "群組 ${GROUP} 的成員(${#m[@]} 人)"
         [ ${#m[@]} -eq 0 ] || printf '  %s\n' "${m[@]}"
         return 0
     fi
-    local -a us; mapfile -t us < <(search -b "$PEOPLE" "(objectClass=posixAccount)" uid | attr_of uid | sort)
-    local u
-    for u in "${us[@]}"; do
-        printf '%-20s %s\n' "$u" "$(user_groups "$u" | grep -vixF "$EVERYONE" | sort | paste -sd, -)"
-    done
+    local us gs
+    us="$(q -b "$PEOPLE" "(objectClass=posixAccount)" uid)"
+    gs="$(q -b "$GROUPS_OU" "(objectClass=posixGroup)" cn memberUid)"
+    python3 -I -c '
+import base64, sys
+def parse(t):
+    out = []; e = None
+    for l in t.splitlines():
+        if not l.strip():
+            e = None; continue
+        k, _, v = l.partition(":")
+        if v.startswith(":"):
+            v = base64.b64decode(v[1:].strip()).decode()
+        else:
+            v = v.strip()
+        if k == "dn":
+            e = {}; out.append(e)
+        if e is not None:
+            e.setdefault(k, []).append(v)
+    return out
+users = sorted(x for e in parse(sys.argv[1]) for x in e.get("uid", []))
+groups = parse(sys.argv[2]); ev = sys.argv[3].lower()
+for u in users:
+    gs = sorted(g["cn"][0] for g in groups if u in g.get("memberUid", []) and g["cn"][0].lower() != ev)
+    print(f"{u:<20} {",".join(gs)}")
+' "$us" "$gs" "$EVERYONE"
 }
 
 main() {

@@ -173,19 +173,16 @@ def nt_hash(pw):
 
 
 def lm_hash(pw):
-    try:
-        raw = pw.upper().encode("ascii")
-    except UnicodeEncodeError:
+    if not pw.isascii() or len(pw) > 14:
         return None
-    if len(raw) > 14:
-        return None
+    raw = pw.upper().encode("ascii")
     raw = raw.ljust(14, b"\0")
     magic = b"KGS!@#$%"
     return (des_encrypt(_key7(raw[:7]), magic) + des_encrypt(_key7(raw[7:]), magic)).hex().upper()
 
 
 def main():
-    pw = sys.stdin.read()
+    pw = sys.stdin.buffer.read().decode("utf-8")
     if pw.endswith("\n"):
         pw = pw[:-1]
     lm = lm_hash(pw)
