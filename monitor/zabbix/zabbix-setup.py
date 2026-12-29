@@ -29,6 +29,7 @@ TOKEN_NAME = "provision"
 DIRECTORY_NAME = "LDAP"
 DASHBOARD_ID = "1"
 DASHBOARD_NAME = "Nodes overview"
+DASHBOARD_NAME_PREFIX = "Nodes: "
 DEFAULT_ADMIN_PASSWORD = "zabbix"
 SUPER_ADMIN_ROLE_ID = "3"
 USER_ROLE_ID = "1"
@@ -165,9 +166,10 @@ def parse_access():
         if not line or line.startswith("#"):
             continue
         parts = line.split()
-        if len(parts) != 3:
-            die(f"{ACCESS}:{n}: expected '<name> <ldap groups> <host regex|super>'")
-        name, groups, hosts = parts
+        if len(parts) not in (3, 4) or (len(parts) == 4 and parts[3] != "dashboard"):
+            die(f"{ACCESS}:{n}: expected '<name> <ldap groups> <host regex|-|super> [dashboard]'")
+        name, groups, hosts = parts[:3]
+        dashboard = len(parts) == 4
         if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
             die(f"{ACCESS}:{n}: bad name {name}")
         if name in names or name == "unassigned":
@@ -176,15 +178,18 @@ def parse_access():
         ldap_groups = [g for g in groups.split(",") if g]
         if not ldap_groups:
             die(f"{ACCESS}:{n}: no LDAP group")
-        if hosts == "super":
+        if hosts == "super" and dashboard:
+            die(f"{ACCESS}:{n}: a super line has no dashboard")
+        if hosts in ("super", "-"):
             pattern = None
         else:
             try:
                 pattern = re.compile(hosts)
             except re.error as e:
                 die(f"{ACCESS}:{n}: bad regex: {e}")
-        entries.append({"name": name, "ldap": ldap_groups, "pattern": pattern})
-    if not any(e["pattern"] is None for e in entries):
+        entries.append({"name": name, "ldap": ldap_groups, "pattern": pattern,
+                        "super": hosts == "super", "dashboard": dashboard})
+    if not any(e["super"] for e in entries):
         die(f"{ACCESS}: needs one 'super' line")
     return entries
 
@@ -203,7 +208,7 @@ def parse_nodes():
             entries.append({"target": m.group(1)})
             continue
         if entries:
-            for key, value in re.findall(r"\b(host|gpu|gpu_port):\s*['\"]?([A-Za-z0-9_.-]+)", line):
+            for key, value in re.findall(r"\b(host|gpu|gpu_port|access):\s*['\"]?([A-Za-z0-9_.-]+)", line):
                 entries[-1].setdefault(key, value)
     nodes = []
     for e in entries:
@@ -219,7 +224,8 @@ def parse_nodes():
         if gpu_port is not None and (gpu is None or not gpu_port.isdigit()):
             die(f"{NODES}: host {e['host']}: gpu_port needs gpu and must be a number")
         nodes.append({"host": e["host"], "addr": addr, "port": port, "gpu": gpu,
-                      "gpu_port": gpu_port or (GPU_KINDS[gpu]["port"] if gpu else None)})
+                      "gpu_port": gpu_port or (GPU_KINDS[gpu]["port"] if gpu else None),
+                      "access": [e["access"]] if "access" in e else []})
     if not nodes:
         die(f"{NODES} has no node")
     return nodes
@@ -362,8 +368,8 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     for node in nodes:
         name = node["host"]
         seen.add(name)
-        wanted = [groupids[GROUP_PREFIX + e["name"]] for e in entries
-                  if e["pattern"] is not None and e["pattern"].fullmatch(name)]
+        wanted = [groupids[GROUP_PREFIX + e["name"]] for e in entries if not e["super"] and (
+            e["name"] in node["access"] or (e["pattern"] is not None and e["pattern"].fullmatch(name)))]
         if not wanted:
             wanted = [groupids[UNASSIGNED]]
             unassigned.append(name)
@@ -416,6 +422,14 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     if unassigned:
         log(f"warning: {len(unassigned)} host(s) in {UNASSIGNED}, not matched by any access regex "
             f"and not on the Nodes overview: {', '.join(unassigned)}")
+
+
+def check_node_access(entries, nodes):
+    names = {e["name"] for e in entries if not e["super"]}
+    for node in nodes:
+        for a in node["access"]:
+            if a not in names:
+                die(f"{NODES}: host {node['host']}: access '{a}' is not a non-super name in {ACCESS}")
 
 
 def ui_names(auth, roleid):
@@ -540,7 +554,29 @@ def ensure_service_user(auth):
     log(f"provision token written to {path}")
 
 
-def widget_fields(groupids):
+OVERVIEW_COLUMNS = [
+    ("CPU %", "CPU utilization", "2", True),
+    ("Memory %", "Memory utilization", "2", True),
+    ("Swap %", "Swap utilization", "2", True),
+    ("Root FS %", "FS [/]: Space: Used, in %", "2", True),
+    ("GPU %", "GPU utilization", "2", True),
+    ("Load 1m", "Load average (1m avg)", "1", False),
+    ("Uptime", "System uptime", "1", False),
+]
+GROUP_COLUMNS = [
+    ("CPU %", "CPU utilization", "2", True),
+    ("Memory %", "Memory utilization", "2", True),
+    ("Root FS %", "FS [/]: Space: Used, in %", "2", True),
+    ("GPU %", "GPU utilization", "2", True),
+    ("GPU temp", "GPU temperature", "1", False),
+    ("GPU power", "GPU power", "1", False),
+    ("GPU memory", "GPU memory used", "1", False),
+    ("Load 1m", "Load average (1m avg)", "1", False),
+    ("Uptime", "System uptime", "1", False),
+]
+
+
+def widget_fields(groupids, cols=OVERVIEW_COLUMNS):
     fields = [
         {"type": "0", "name": "show_lines", "value": "100"},
         {"type": "0", "name": "column", "value": "0"},
@@ -548,15 +584,6 @@ def widget_fields(groupids):
         {"type": "0", "name": "rf_rate", "value": "60"},
         {"type": "1", "name": "columns.0.name", "value": "Host"},
         {"type": "0", "name": "columns.0.data", "value": "2"},
-    ]
-    cols = [
-        ("CPU %", "CPU utilization", "2", True),
-        ("Memory %", "Memory utilization", "2", True),
-        ("Swap %", "Swap utilization", "2", True),
-        ("Root FS %", "FS [/]: Space: Used, in %", "2", True),
-        ("GPU %", "GPU utilization", "2", True),
-        ("Load 1m", "Load average (1m avg)", "1", False),
-        ("Uptime", "System uptime", "1", False),
     ]
     for i, (label, item, display, percent) in enumerate(cols, 1):
         fields += [
@@ -578,38 +605,60 @@ def widget_fields(groupids):
     return fields
 
 
-def sync_dashboard(auth, groupids):
+def dashboard_pages(groupids, cols=OVERVIEW_COLUMNS):
     problems = [{"type": "2", "name": f"groupids.{i}", "value": g} for i, g in enumerate(groupids)]
+    return [{"widgets": [
+        {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
+         "fields": widget_fields(groupids, cols)},
+        {"type": "problems", "name": "Problems", "x": "0", "y": "8", "width": "72", "height": "5",
+         "fields": problems},
+    ]}]
+
+
+def sync_dashboard(auth, groupids):
     call("dashboard.update", {
         "dashboardid": DASHBOARD_ID,
         "name": DASHBOARD_NAME,
         "private": "0",
         "users": [],
         "userGroups": [],
-        "pages": [{"widgets": [
-            {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
-             "fields": widget_fields(groupids)},
-            {"type": "problems", "name": "Problems", "x": "0", "y": "8", "width": "72", "height": "5",
-             "fields": problems},
-        ]}],
+        "pages": dashboard_pages(groupids),
     }, auth)
+
+
+def sync_group_dashboard(auth, name, groupid, usrgrpid):
+    title = DASHBOARD_NAME_PREFIX + name
+    params = {
+        "private": "1",
+        "users": [],
+        "userGroups": [{"usrgrpid": usrgrpid, "permission": "2"}],
+        "pages": dashboard_pages([groupid], GROUP_COLUMNS),
+    }
+    found = call("dashboard.get", {"output": ["dashboardid"], "filter": {"name": title}}, auth)
+    if found:
+        call("dashboard.update", dict(params, dashboardid=found[0]["dashboardid"]), auth)
+        return
+    call("dashboard.create", dict(params, name=title), auth)
+    log(f"dashboard created: {title}")
 
 
 def main():
     entries = parse_access()
     nodes = parse_nodes()
+    check_node_access(entries, nodes)
     version = wait_api()
     log(f"Zabbix API {version}")
     auth = admin_login()
-    names = [GROUP_PREFIX + e["name"] for e in entries if e["pattern"] is not None] + [UNASSIGNED]
+    names = [GROUP_PREFIX + e["name"] for e in entries if not e["super"]] + [UNASSIGNED]
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth), ensure_extra_template(auth))
     all_ui = ui_names(auth, USER_ROLE_ID)
     roleid = ensure_role(auth, READONLY_ROLE, "1",
                          role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS))
     mappings = []
+    usrgrpids = {}
     for e in entries:
-        if e["pattern"] is None:
+        if e["super"]:
             grpid = ensure_usergroup(auth, USERGROUP_PREFIX + e["name"],
                                      {"gui_access": "0", "users_status": "0", "hostgroup_rights": []})
             role = SUPER_ADMIN_ROLE_ID
@@ -619,6 +668,7 @@ def main():
                 "hostgroup_rights": [{"id": groupids[GROUP_PREFIX + e["name"]], "permission": "2"}],
             })
             role = roleid
+        usrgrpids[e["name"]] = grpid
         for g in e["ldap"]:
             mappings.append({"name": g, "roleid": role, "user_groups": [{"usrgrpid": grpid}]})
     dirid = ensure_directory(auth, mappings)
@@ -636,7 +686,10 @@ def main():
     call("housekeeping.update", {"hk_history_global": "1", "hk_history": HISTORY,
                                  "hk_trends_global": "1", "hk_trends": TRENDS}, auth)
     ensure_service_user(auth)
-    sync_dashboard(auth, [groupids[GROUP_PREFIX + e["name"]] for e in entries if e["pattern"] is not None])
+    sync_dashboard(auth, [groupids[GROUP_PREFIX + e["name"]] for e in entries if not e["super"]])
+    for e in entries:
+        if e["dashboard"]:
+            sync_group_dashboard(auth, e["name"], groupids[GROUP_PREFIX + e["name"]], usrgrpids[e["name"]])
     log(f"setup done: {len(nodes)} hosts ({sum(1 for n in nodes if n['gpu'])} with gpu), {len(entries)} access entries")
 
 

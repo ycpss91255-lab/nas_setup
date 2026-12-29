@@ -1,0 +1,183 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    cp -a /etc/sudoers "$T/sudoers.orig"
+    printf 'root ALL=(ALL:ALL) ALL\n%%sudo ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n' > /etc/sudoers
+    rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
+    useradd -m -s /bin/bash opsadmin
+}
+teardown() {
+    cat "$T/sudoers.orig" > /etc/sudoers
+    rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
+    userdel -r opsadmin 2>/dev/null || true
+    userdel -r olduser 2>/dev/null || true
+    common_teardown
+}
+a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
+
+@test "verify audit:乾淨的設定通過" {
+    run a
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify audit:NOPASSWD 列為問題" {
+    printf 'opsadmin ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/90-test
+    run a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NOPASSWD"* ]]
+}
+
+@test "verify audit:sudoers 指向不存在的帳號列為問題" {
+    printf 'ghostuser ALL=(ALL) ALL\n' > /etc/sudoers.d/90-test
+    run a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ghostuser"* ]]
+}
+
+@test "verify audit:sudoers 指向不是管理用的帳號或群組列為問題" {
+    useradd -m olduser
+    printf 'olduser ALL=(ALL) ALL\n%%users ALL=(ALL) ALL\n' > /etc/sudoers.d/90-test
+    run a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"olduser"* ]]
+    [[ "$output" == *"%users"* ]]
+}
+
+@test "verify audit:設定的 sudo 群組不算問題" {
+    groupadd -f lab-sudo
+    printf '%%lab-sudo ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/90-test
+    run a --sudo-groups lab-sudo
+    groupdel lab-sudo
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify audit:本機帳號有密碼且 SSH 接受密碼時列為問題" {
+    useradd -m -s /bin/bash olduser
+    echo 'olduser:Pw-123456' | chpasswd
+    run a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"olduser"* ]]
+}
+
+@test "verify audit:只能用 key 的本機帳號不算問題" {
+    echo 'opsadmin:Pw-123456' | chpasswd
+    printf 'Match User opsadmin\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/50-opsadmin.conf
+    run a
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:可登入群組和類別不同時列為問題" {
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nsimple_allow_groups = grp-a, grp-b\n' > /etc/sssd/sssd.conf
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a \
+        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"grp-a"* ]]
+}
+
+@test "verify:可登入群組和類別相同時通過" {
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nsimple_allow_groups = grp-b,grp-a\n' > /etc/sssd/sssd.conf
+    stub systemctl
+    stub getent 'exit 0'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
+        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:不該有共用資料夾卻還有時列為問題" {
+    printf 'personal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-shared \
+        --skip hostname,admin,tailscale,timesync,ldap,docker,syslog,monitor,audit
+    rm -f /etc/nas-folders.conf
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"共用資料夾"* ]]
+}
+
+@test "verify audit:網段外的連線接受密碼時也列為問題" {
+    useradd -m -s /bin/bash olduser
+    echo 'olduser:Pw-123456' | chpasswd
+    printf 'PasswordAuthentication no\nMatch Address 198.51.100.0/24\n    PasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/05-test.conf
+    run a
+    rm -f /etc/ssh/sshd_config.d/05-test.conf
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"olduser"* ]]
+}
+
+@test "verify audit:Defaults !authenticate 列為問題" {
+    printf 'Defaults !authenticate\n' > /etc/sudoers.d/90-test
+    run a
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"authenticate"* ]]
+}
+
+@test "verify audit:User_Alias 展開後檢查" {
+    printf 'User_Alias OPS = opsadmin, ghostuser\nOPS ALL=(ALL) ALL\n' > /etc/sudoers.d/90-test
+    run a
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ghostuser"* ]]
+}
+
+@test "verify audit:跟著 #include 與 @includedir 讀" {
+    mkdir -p "$T/inc"
+    printf 'ghostuser ALL=(ALL) ALL\n' > "$T/inc/extra"
+    printf '#includedir %s/inc\n' "$T" >> /etc/sudoers
+    run a
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ghostuser"* ]]
+}
+
+@test "verify:個人與共用資料夾都不掛時,沒有 NAS 資料夾算通過" {
+    stub findmnt 'exit 1'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-folders \
+        --skip hostname,admin,tailscale,timesync,ldap,docker,syslog,monitor,audit
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:monitor 與 GPU exporter 的埠沒有回應時列為問題" {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --gpu-exporter \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"9100"* ]]
+    [[ "$output" == *"9835"* ]]
+}
+
+@test "verify:monitor 跳過時不檢查 9100" {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit,monitor
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify audit:乾淨的 User_Alias 通過,別名裡的 !名稱 是排除不是授權" {
+    printf 'User_Alias OPS = opsadmin, !ghostuser\nOPS ALL=(ALL:ALL) ALL\nRunas_Alias RA = root\nHost_Alias HA = localhost\nCmnd_Alias CA = /bin/true\n' > /etc/sudoers.d/90-test
+    run a
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify audit:跟著有引號、含空白路徑的 @include 讀" {
+    mkdir -p "$T/in c"
+    printf 'ghostuser ALL=(ALL) ALL\n' > "$T/in c/extra"
+    printf '@include "%s/in c/extra"\n' "$T" >> /etc/sudoers
+    run a
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ghostuser"* ]]
+}
