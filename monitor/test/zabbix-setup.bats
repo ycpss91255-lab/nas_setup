@@ -34,6 +34,17 @@ write_team() {
 YML
 }
 
+@test "LDAP_PORT 改成 10636 仍用 LDAPS,不開 StartTLS" {
+    write_team
+    export LDAP_PORT=10636
+    run_setup
+    [ "$status" -eq 0 ]
+    q "directory=find('userdirectory.create')[0]
+assert directory['host']=='ldaps://192.0.2.10', directory['host']
+assert directory['port']=='10636', directory['port']
+assert directory['start_tls']=='0', directory['start_tls']"
+}
+
 @test "nodes.yml 的 access 標籤把主機放進 Nodes/<名稱>,不放 unassigned" {
     write_team
     run_setup

@@ -20,6 +20,7 @@ usage() {
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
+  --ldap-ca            LDAP 要用 CA 驗證 NAS 憑證(ldap/install-ldap-ca.sh check)
   --docker MODE        remove(預設)= LDAP 帳號不能用 rootful docker,install = 舊做法(socket ACL),skip = 不檢查
   --rootless yes|no    yes(預設)= 用 ../ldap/install-rootless-docker.sh check 檢查(有 --ldap-user 時也檢查該帳號),
                        no = 這台不該有 rootless 設定
@@ -40,7 +41,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0
+NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -60,6 +61,7 @@ parse() {
             --no-folders)  NO_FOLDERS=1; shift ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
+            --ldap-ca)     LDAP_CA=1; shift ;;
             --docker)      DOCKER="${2:?}"; shift 2 ;;
             --rootless)    ROOTLESS="${2:?}"; shift 2 ;;
             --wifi-group)  WIFI_GROUP="${2:?}"; shift 2 ;;
@@ -295,6 +297,7 @@ check_ldap() {
         getent group "$first" >/dev/null 2>&1 && ok "查得到 LDAP 群組 $first" || ng "查不到 LDAP 群組 $first"
     fi
     [ -z "$LDAP_USER" ] || { getent passwd "$LDAP_USER" >/dev/null && ok "查得到 LDAP 帳號 $LDAP_USER" || ng "查不到 LDAP 帳號 $LDAP_USER"; }
+    if [ "$LDAP_CA" -eq 1 ]; then r="$(result bash "$DIR/../ldap/install-ldap-ca.sh" check)" && ok "$r" || ng "$r"; fi
 }
 
 check_folders() {
@@ -368,7 +371,7 @@ check_rootless() {
 check_syslog() {
     [ -f /etc/rsyslog.d/90-nas-syslog.conf ] || { ng "沒有 syslog 轉送設定"; return; }
     systemctl is-active --quiet rsyslog 2>/dev/null || { ng "rsyslog 沒有在執行"; return; }
-    logger -p user.notice -t onboard-verify "onboard verify $(hostname) $(date +%FT%T%z)"
+    logger -p auth.notice -t onboard-verify "onboard verify $(hostname) $(date +%FT%T%z)"
     ok "syslog 已送出測試訊息(tag onboard-verify),請到 NAS 的紀錄確認收到"
 }
 

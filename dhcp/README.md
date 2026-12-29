@@ -1,5 +1,7 @@
 # dhcp:實驗室網段的 DHCP 改由 NAS 內建 DHCP 伺服器提供
 
+**現況(2026-12-29 確認)**:實驗室網段的 DHCP 由 NAS 內建 DHCP 伺服器提供，2026-12-22 換網段時啟用。NAS 上執行的是內建的 `dhcpd`,設定檔由網頁設定(`/etc/config/nm_dhcpd.conf`)產生;沒有 DHCP 容器。內建 DHCP 只能設定閘道、DNS、網域、租期、WINS、TFTP 等欄位，沒有自訂 option(例如 option 121 的無類別靜態路由);手動改產生出來的設定檔，下次在網頁套用時會被蓋掉。
+
 依 owner 於 2026-12-16 的決定:NAS 有內建功能就優先使用，除非官方不支援。因此實驗室網段的 DHCP 從路由器移到 QNAP 網頁內建的 DHCP 伺服器，不用容器。
 
 **這份只適用於同網段交接**:網段不變，只把 DHCP 從路由器換到 NAS。換網段時不能照填，尤其是「DNS 指向閘道」和「DNS 尾碼空白」，要改用新網段的值，見 [#70](https://github.com/ycpss91255-lab/nas_setup/issues/70)。
