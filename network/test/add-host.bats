@@ -671,3 +671,40 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     [ "$status" -eq 0 ]
     grep -qx 'login user=admin1 ok' "$T/log/qts"
 }
+
+@test "add-host:一次加多台，只登入一次，IP 依序分配並逐台驗證" {
+    run ah add box-02 02:00:00:00:00:01 box-03 02:00:00:00:00:02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '"Device_name": *"box-02", *"IP_address": *"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
+    grep -q '"Device_name": *"box-03", *"IP_address": *"192.0.2.48"' "$T/nas/nm_dhcpd.conf"
+    [ "$(grep -c '^login ' "$T/log/qts")" -eq 1 ]
+    [ "$(grep -cx 'logout' "$T/log/qts")" -eq 1 ]
+    grep -q 'box-03.lab.example' "$T/nas/lab.hosts"
+    ssh -G box-03 | grep -qx 'hostkeyalias ip.lab.box-03'
+}
+
+@test "add-host:--hosts 用逗號分隔 名稱=MAC,和其他腳本一樣" {
+    run ah add --hosts box-02=02:00:00:00:00:01,box-03=02:00:00:00:00:02
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '"Device_name": *"box-03", *"IP_address": *"192.0.2.48"' "$T/nas/nm_dhcpd.conf"
+    [ "$(grep -c '^login ' "$T/log/qts")" -eq 1 ]
+}
+
+@test "add-host:多台時有一台不合規則，全部都不做" {
+    before="$(snapshot)"
+    run ah add box-02 02:00:00:00:00:01 Bad_Name 02:00:00:00:00:02
+    [ "$status" -ne 0 ]
+    [ "$(snapshot)" = "$before" ]
+    ! grep -q '^login' "$T/log/qts" 2>/dev/null
+}
+
+@test "add-host:多台時中途失敗就停，後面的不做" {
+    run ah add box-02 02:00:00:00:00:01 box-01 02:00:00:00:00:09 box-04 02:00:00:00:00:04
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q '"Device_name": *"box-02"' "$T/nas/nm_dhcpd.conf"
+    ! grep -q 'box-04' "$T/nas/nm_dhcpd.conf"
+    [ "$(grep -cx 'logout' "$T/log/qts")" -eq 1 ]
+}
