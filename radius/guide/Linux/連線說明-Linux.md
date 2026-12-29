@@ -27,26 +27,26 @@ nmcli --ask connection up 'YOUR_SSID'
 ## 圖形介面設定
 
 1. 一鍵設定失敗時，打開檔案管理員，按 Ctrl+H 顯示隱藏資料夾，在家目錄建立 `.cert` 資料夾，把這個資料夾的 `wifi-ca.pem` 複製進去。共用電腦或家目錄在 NAS 上時，改用[用指令設定](#用指令設定)第 2 步的指令。
-2. 設定 → Wi-Fi → 點 `YOUR_SSID`，照下表填，按「連線」。
-
-![在 Wi-Fi 清單選取網路](images/00-wifi-list.png)
-
-![填寫企業版 Wi-Fi 安全性設定](images/01-security.png)
-
-3. 設定 → Wi-Fi →「已儲存的網路」→ 點 `YOUR_SSID` →「身分」分頁 →「複製的 MAC 位址」選「永久」→ 套用，再連一次。
-
-![在身分分頁選擇永久 MAC 位址](images/02-identity.png)
+2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填，按「連線」。
 
 | 欄位 | 填 |
 |---|---|
-| 安全性 | WPA 與 WPA2 企業版 |
+| Wi-Fi security | WPA & WPA2 企業版 |
 | Authentication | 穿隧式 TLS |
 | Anonymous identity | `anonymous` |
 | 網域 | `radius.wifi.lan` |
-| CA certificate | 選家目錄 `.cert` 裡的 `wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |
+| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |
 | 不需要 CA 憑證 | 不要勾 |
-| Inner authentication | PAP |
+| Inner authentication | PAP（預設是 MSCHAPv2，要改） |
 | 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
+
+![在首次連線的驗證視窗填寫設定](images/01a-connect.png)
+
+3. 回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。
+
+![點選 Wi-Fi 網路旁的齒輪](images/00-wifi-list.png)
+
+![在身分分頁選擇永久 MAC 位址](images/02-identity.png)
 
 ## 用指令設定
 

@@ -31,26 +31,31 @@ for f in sorted(set(re.findall(r"`([0-9A-Fa-f]{40})`", everything))):
 if "YOUR_SSID" not in everything:
     sys.exit("錯誤:說明裡找不到要填 Wi-Fi 名稱的 YOUR_SSID" + HINT)
 out = {}
+headings = {}
 for rel, text in docs.items():
     text = text.replace("YOUR_SSID", ssid).replace("radius.wifi.lan", server)
     if top != TOP:
         for suffix in (")", "#"):
             text = text.replace("](../" + TOP + suffix, "](../" + top + suffix)
-    heads = set(re.findall(r"^#+ (.+?)\s*$", text, re.M))
+    name = top if rel == TOP else rel
+    headings[name] = set(re.findall(r"^#+ (.+?)\s*$", text, re.M))
     for anchor in re.findall(r"\]\(#([^)]*)\)", text):
-        if anchor not in heads or not re.fullmatch(r"\w+", anchor) or anchor != anchor.lower():
+        if anchor not in headings[name] or not re.fullmatch(r"\w+", anchor) or anchor != anchor.lower():
             sys.exit("錯誤:" + rel + " 的大綱連結 #" + anchor + " 要連到同一份說明裡只有中文或小寫英數字的標題(GitHub 和 Obsidian 才都跳得過去)" + HINT)
     if "管理員告訴你" in text:
         sys.exit("錯誤:" + rel + " 還有沒填到的 Wi-Fi 名稱:管理員告訴你" + HINT)
-    out[top if rel == TOP else rel] = text
+    out[name] = text
 for rel, text in out.items():
     base = os.path.dirname(rel)
     for link in re.findall(r"\]\(([^)#][^)]*)\)", text):
         if "://" in link:
             continue
-        target = os.path.normpath(os.path.join(base, link.partition("#")[0]))
+        path, separator, anchor = link.partition("#")
+        target = os.path.normpath(os.path.join(base, path))
         if target.startswith("..") or (target not in out and target not in images):
             sys.exit("錯誤:" + rel + " 的連結 " + link + " 不是說明裡的檔案" + HINT)
+        if separator and anchor not in headings.get(target, ()):
+            sys.exit("錯誤:" + rel + " 的連結 " + link + " 找不到對應標題" + HINT)
 for rel, text in out.items():
     os.makedirs(os.path.join(dst, os.path.dirname(rel)), exist_ok=True)
     open(os.path.join(dst, rel), "w", encoding="utf-8").write(text)
