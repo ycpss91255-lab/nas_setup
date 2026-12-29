@@ -51,36 +51,37 @@ say() {
 
 fail() { echo "$TAG: $1" >&2; say "停止:$1"; exit 1; }
 
+for v in $(compgen -v CF_); do unset "$v"; done
 [ -f "$CONF" ] && [ ! -L "$CONF" ] || { echo "$TAG: 找不到設定檔 $CONF" >&2; exit 1; }
-declare -A K=()
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
     [[ "$line" =~ ^([A-Z][A-Z_]*)=([A-Za-z0-9._/,:-]*)$ ]] || { echo "$TAG: 設定檔第 $n 行格式不對" >&2; exit 1; }
-    K[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+    printf -v "CF_${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
 done < "$CONF"
 for k in DIR IFACE NET MIN MAX REQ_UID; do
-    [ -n "${K[$k]:-}" ] || { echo "$TAG: 設定檔缺少 $k" >&2; exit 1; }
+    v="CF_$k"
+    [ -n "${!v:-}" ] || { echo "$TAG: 設定檔缺少 $k" >&2; exit 1; }
 done
-DIR=${K[DIR]}
-IFACE=${K[IFACE]}
-NET=${K[NET]}
-MIN=${K[MIN]}
-MAX=${K[MAX]}
-REQ_UID=${K[REQ_UID]}
-PROTECT=${K[PROTECT]:-}
-SYSLOG_HOST=${K[SYSLOG_HOST]:-}
-SYSLOG_PORT=${K[SYSLOG_PORT]:-514}
-LOOP_SECONDS=${K[LOOP_SECONDS]:-55}
-INTERVAL=${K[INTERVAL]:-2}
-WAIT_SECONDS=${K[WAIT_SECONDS]:-30}
-QS_UTIL=${K[QS_UTIL]:-/sbin/qs_util}
-NM_CONF=${K[NM_CONF]:-/etc/config/nm_dhcpd.conf}
-DHCPD_CONF=${K[DHCPD_CONF]:-/etc/dhcp/dhcpd_${IFACE}.conf}
-DHCPD_BIN=${K[DHCPD_BIN]:-/usr/local/sbin/dhcpd}
-DHCPD_PID=${K[DHCPD_PID]:-/var/lib/dhcpd/${IFACE}.pid}
-PS_CMD=${K[PS_CMD]:-/bin/ps}
+DIR=${CF_DIR:-}
+IFACE=${CF_IFACE:-}
+NET=${CF_NET:-}
+MIN=${CF_MIN:-}
+MAX=${CF_MAX:-}
+REQ_UID=${CF_REQ_UID:-}
+PROTECT=${CF_PROTECT:-}
+SYSLOG_HOST=${CF_SYSLOG_HOST:-}
+SYSLOG_PORT=${CF_SYSLOG_PORT:-514}
+LOOP_SECONDS=${CF_LOOP_SECONDS:-55}
+INTERVAL=${CF_INTERVAL:-2}
+WAIT_SECONDS=${CF_WAIT_SECONDS:-30}
+QS_UTIL=${CF_QS_UTIL:-/sbin/qs_util}
+NM_CONF=${CF_NM_CONF:-/etc/config/nm_dhcpd.conf}
+DHCPD_CONF=${CF_DHCPD_CONF:-/etc/dhcp/dhcpd_${IFACE}.conf}
+DHCPD_BIN=${CF_DHCPD_BIN:-/usr/local/sbin/dhcpd}
+DHCPD_PID=${CF_DHCPD_PID:-/var/lib/dhcpd/${IFACE}.pid}
+PS_CMD=${CF_PS_CMD:-/bin/ps}
 
 for v in DIR QS_UTIL NM_CONF DHCPD_CONF DHCPD_BIN DHCPD_PID PS_CMD; do
     [[ "${!v}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "$TAG: 設定檔的 $v 要是絕對路徑" >&2; exit 1; }
@@ -249,7 +250,7 @@ handle() {
             [ "$hit" = 2 ] || hit=1
             r="$rn $rm $ri"
         fi
-    done < <(reservations)
+    done <<< "$(reservations)"
     if [ "$act" = add ]; then
         [ "$hit" != 1 ] || { reject "$id" "名稱、MAC 或 IP 已經保留給別的項目($r)"; return; }
         if [ "$hit" = 2 ]; then result "$id" ok 0 "已經有 $name $mac $ip,沒有變更"; say "add $name $mac $ip ok(已存在，沒有變更)"; return; fi
