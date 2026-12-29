@@ -542,7 +542,7 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ "$status" -eq 0 ]
     for s in homes lab-share public-share; do [ "$(cat "$T/nas/$s.acl")" = 'T1JJRy0lcw==:REVG' ]; done
     grep -q '^ssh -T 192.0.2.10 ' "$T/log/calls"
-    grep -q 'python3' "$T/nas/rootacl-stdin"
+    grep -q 'setxattr' "$T/nas/rootacl-stdin"
 }
 
 @test "nas-nfs-access:remove 後根目錄的 ACL 也改回存檔前的樣子" {

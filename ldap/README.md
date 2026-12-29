@@ -38,6 +38,7 @@
 - [ldap-user](#ldap-user)
 - [fix-homes](#fix-homes)
 - [nas-nfs-access](#nas-nfs-access)
+  - [根目錄 ACL](#根目錄-acl)
 - [install-docker-access](#install-docker-access)
   - [做法](#做法)
   - [已知限制](#已知限制-1)
@@ -568,6 +569,7 @@ bash fix-homes.sh --gid <網域使用者主要群組的 gid> [--homes /share/hom
 - 只用 `setfacl` 改那兩條,`user:`、`group:0`、`mask`、`other` 都不變(不要用 `chmod`,`ls -l` 看到的 `rwx` 是 mask,不是 `group::`)。
 - 有修改或失敗才寫 syslog(tag `fix-homes`,內容含修改前的值,可據以還原);沒有修改時只在 stdout 印 `0 changed`。
 - QNAP 的 syslog 伺服器會丟掉來自 `127.0.0.1` 的紀錄(本機 `logger` 也算),所以在 NAS 上要用 `--syslog-host` 指定 NAS 的區網 IP,直接用 TCP 514 送。syslog 送不出去只在 stderr 警告,照樣修改。
+- `--homes` 資料夾本身有 `group:<gid>` 而且不是 `--x` 時改回 `--x`(只能穿越,列不出別人的家目錄),記成 `user.notice`。QTS 存共用資料夾的 NFS 或權限設定時會把它改回網頁上的唯讀;沒有這一項時不動。
 - 有家目錄修改失敗時結束碼 1,失敗記成 `user.err`(會觸發 syslog 的寄信通知)。
 
 新帳號的家目錄隨時可能出現,所以放進 NAS 的 root crontab 定期執行(預設每 15 分鐘)。部署、檢查都用 `backup/nas-root-cron.sh`(見 [backup/README.md 的部署到 NAS](../backup/README.md#部署到-nas)),它會產生這樣一行:
@@ -608,6 +610,8 @@ NAS <帳號> 的密碼:
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
 | `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示) |
 | `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
+| `--ssh <名稱>` | 改回根目錄 ACL 用的 NAS ssh 名稱(要能執行 docker 的管理員帳號),預設是設定檔的 `NAS_SSH`,再來是 `--nas` |
+| `--image <映像>` | 改回根目錄 ACL 用的容器映像,預設 `python:3.13-alpine`(NAS 上要已經有,不會下載) |
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
 | `--yes` | 不再確認 |
@@ -637,6 +641,14 @@ lab-share(共 1 台):
 - 改之前每個資料夾的設定存成 `<時間>-<NAS>-<程序編號>-<資料夾>.pre.xml`(600,不覆寫既有檔案);每改一個就讀回比對,不一致就停,後面的不改,印出已經改好的資料夾、狀態不明的那一個(可能已改了一部分),以及備份位置。改好的不會自動改回。
 - `remove` 的 IP 落在名單裡某個網段(例如 `/24`)時停止:只拿掉單一筆,主機仍可經由網段存取。
 - 讀回只比對 IP 名單和資料夾名稱,其他選項沒有逐一比對。
+
+### 根目錄 ACL
+
+QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本身(根目錄)的 ACL,蓋掉網頁上設不出來的權限。所以要改的資料夾,在存檔前先經由 `--ssh` 用一次性容器(`--rm --network none`,只掛這些資料夾)讀下根目錄的 POSIX ACL,存成 `<時間>-<NAS>-<程序編號>-<資料夾>.root-acl`(600);每個資料夾存檔後馬上寫回並讀回比對。
+
+- 讀不到(ssh 連不上、沒有 docker、映像不在 NAS 上)時,全部都不改。
+- 寫回或比對失敗時停止,後面的資料夾不改。這時 NFS 名單已經改了,根目錄要手動改回:`.root-acl` 的內容是 `<資料夾>=<access>:<default>`(base64 的 `system.posix_acl_access`、`system.posix_acl_default`),用一次性 root 容器寫回那兩個 xattr;`homes` 也可以等 [fix-homes](#fix-homes) 的排程修正。
+- 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會連 ssh。
 - 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
 - 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
 - 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。

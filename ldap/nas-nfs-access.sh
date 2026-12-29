@@ -14,7 +14,10 @@ usage() {
 
   --nas NAS             NAS 位址,可用 ssh 設定名稱(只取 HostName)
   --ip IP               主機的 IPv4 位址,可重複或用逗號 a,b
-  --config FILE         站點設定檔,讀 NAS_SSH(沒給 --nas 時)與 NAS_USER(預設帳號)
+  --config FILE         站點設定檔,讀 NAS_SSH(沒給 --nas 時,也當 --ssh 的預設值)與 NAS_USER(預設帳號)
+  --ssh HOST            改回根目錄 ACL 用的 NAS ssh 名稱(要能執行 docker 的管理員帳號),
+                        預設是設定檔的 NAS_SSH,再來是 --nas
+  --image IMAGE         改回根目錄 ACL 用的容器映像,預設 python:3.13-alpine(NAS 上要已經有)
   --share LIST          資料夾,逗號分隔,預設 homes,lab-share,public-share
   --user NAME           NAS 管理員帳號的預設值(優先於設定檔);有終端機時會問
                         「NAS 帳號 [預設]: 」,直接 Enter 就用預設值
@@ -29,6 +32,10 @@ add:新的每一筆照名單第一筆的選項(rw、root_squash 等);已經在�
 remove:拿掉這些 IP,其他主機的選項不變;不在名單裡的不改;名單會變空時停止。
 帳號、密碼、兩步驟驗證碼都在終端機問:帳號顯示預設值,密碼不顯示,驗證碼會顯示。
 改之前每個資料夾的設定都存成 <時間>-<資料夾>.pre.xml(600),改完讀回來比對。
+QTS 存 NFS 設定時會照網頁上的共用資料夾權限重寫資料夾本身(根目錄)的 ACL,
+蓋掉在網頁上設不出來的權限(例如 homes 只給網域使用者穿越)。所以改之前先透過 ssh
+用一次性容器(--rm --network none)讀下根目錄 ACL,存成 <時間>-<資料夾>.root-acl(600),
+每個資料夾存檔後馬上寫回去並讀回比對;讀不到就全部都不改。
 任何資料夾沒開 NFS、讀不到或欄位筆數不一致時,全部都不改。
 套用時有一個資料夾沒改成功就停,印出已經改好的資料夾(那些不會自動改回)。
 remove 的 IP 落在名單某個網段裡時停止,全部都不改。
@@ -40,6 +47,7 @@ die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 
 ACTION=""; NAS=""; IPS=(); CONFIG=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
+SSH_HOST=""; IMAGE="python:3.13-alpine"; declare -A ROOTACL=()
 OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""; BASE=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
@@ -60,6 +68,8 @@ while [ $# -gt 0 ]; do
         --nas)           NAS="${2:?}"; shift 2 ;;
         --ip)            IFS=',' read -ra _ips <<< "${2:?}"; IPS+=("${_ips[@]}"); shift 2 ;;
         --config)        CONFIG="${2:?}"; shift 2 ;;
+        --ssh)           SSH_HOST="${2:?}"; shift 2 ;;
+        --image)         IMAGE="${2:?}"; shift 2 ;;
         --share)         SHARES="${2:?}"; shift 2 ;;
         --user)          USER_NAME="${2:?}"; shift 2 ;;
         --password-file) PW_FILE="${2:?}"; shift 2 ;;
@@ -93,10 +103,14 @@ conf_get() { sed -n "s/^$1=//p" "$CONFIG" | tail -n1 | tr -d '\r'; }
 if [ -n "$CONFIG" ]; then
     [ -r "$CONFIG" ] || die "讀不到設定檔:$CONFIG"
     [ -n "$NAS" ] || NAS="$(conf_get NAS_SSH)"
+    [ -n "$SSH_HOST" ] || SSH_HOST="$(conf_get NAS_SSH)"
     [ -n "$USER_NAME" ] || USER_NAME="$(conf_get NAS_USER)"
 fi
 [ -n "$NAS" ] || die "要給 --nas,或在 --config 的設定檔寫 NAS_SSH"
 [[ "$NAS" =~ ^[A-Za-z0-9._-]+$ ]] || die "NAS 位址不正確:$NAS"
+[ -n "$SSH_HOST" ] || SSH_HOST="$NAS"
+[[ "$SSH_HOST" =~ ^[A-Za-z0-9._@-]+$ ]] || die "--ssh 不正確:$SSH_HOST"
+[[ "$IMAGE" =~ ^[A-Za-z0-9._/:@-]+$ ]] || die "--image 不正確:$IMAGE"
 [ -z "$USER_NAME" ] || [[ "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "帳號不正確:$USER_NAME"
 IP_LIST=()
 if [ "$ACTION" != list ]; then
@@ -263,6 +277,52 @@ set_share() {
         --data-urlencode "sync=${V[$s.sync]}" --data-urlencode "wdelay=${V[$s.wdelay]}" --data-urlencode "secure=${V[$s.secure]}" || true
 }
 
+ROOTACL_REMOTE='set -eu
+mode=$1; img=$2; shift 2
+D=$(command -v docker 2>/dev/null || true)
+[ -n "$D" ] || for c in /share/*/.qpkg/container-station/bin/docker; do [ -x "$c" ] && D=$c && break; done
+[ -n "$D" ] || { echo "找不到 docker" >&2; exit 5; }
+v=""; i=0
+for a in "$@"; do
+    p=$(readlink -f "/share/${a%%=*}") && [ -d "$p" ] || { echo "找不到 /share/${a%%=*}" >&2; exit 6; }
+    v="$v -v $p:/t$i"; i=$((i + 1))
+done
+exec "$D" run --rm -i --network none $v "$img" python3 - "$mode" "$@"'
+
+ROOTACL_PY='import base64, os, sys
+mode = sys.argv[1]
+A, D = "system.posix_acl_access", "system.posix_acl_default"
+def get(t, n):
+    try:
+        return base64.b64encode(os.getxattr(t, n)).decode()
+    except OSError:
+        return ""
+for i, arg in enumerate(sys.argv[2:]):
+    t = "/t%d" % i
+    s, _, v = arg.partition("=")
+    if mode == "set":
+        acc, _, dft = v.partition(":")
+        os.setxattr(t, A, base64.b64decode(acc))
+        if dft:
+            os.setxattr(t, D, base64.b64decode(dft))
+        elif get(t, D):
+            os.removexattr(t, D)
+    print("%s=%s:%s" % (s, get(t, A), get(t, D)))'
+
+rootacl() {
+    local mode="$1" out line s
+    shift
+    printf '%s\n' "$ROOTACL_PY" > "$WORK/rootacl.py"
+    out="$(ssh -T "$SSH_HOST" "sh -c '$ROOTACL_REMOTE' rootacl $mode $IMAGE $*" < "$WORK/rootacl.py" 2>"$WORK/rootacl.err")" || return 1
+    declare -gA GOT=()
+    while IFS= read -r line; do
+        s="${line%%=*}"
+        [[ "${line#*=}" =~ ^[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]*$ ]] || return 1
+        GOT[$s]="${line#*=}"
+    done <<< "$out"
+    for s in "$@"; do [ -n "${GOT[${s%%=*}]:-}" ] || return 1; done
+}
+
 login
 for s in "${SHARE_LIST[@]}"; do
     RAW[$s]="$(get_share "$s")"
@@ -346,7 +406,15 @@ for s in "${todo[@]}"; do
     [ ! -e "$f" ] || die "備份檔已經存在:$f"
     ( umask 077; set -o noclobber; printf '%s\n' "${RAW[$s]}" > "$f" )
 done
-log "改之前的設定:${BACKUP_DIR}/${ts}-*.pre.xml"
+if ! rootacl get "${todo[@]}"; then
+    die "讀不到資料夾根目錄的 ACL(ssh ${SSH_HOST} 要能執行 docker,映像 ${IMAGE} 要已經在 NAS 上;$(head -c 300 "$WORK/rootacl.err" 2>/dev/null)),全部都不改"
+fi
+for s in "${todo[@]}"; do
+    ROOTACL[$s]="${GOT[$s]}"
+    f="$BACKUP_DIR/${ts}-${s}.root-acl"
+    ( umask 077; set -o noclobber; printf '%s=%s\n' "$s" "${ROOTACL[$s]}" > "$f" )
+done
+log "改之前的設定:${BACKUP_DIR}/${ts}-*.pre.xml、${ts}-*.root-acl"
 
 done_list=()
 for s in "${todo[@]}"; do
@@ -355,8 +423,11 @@ for s in "${todo[@]}"; do
     resp="$(set_share "$s")"
     x="$(get_share "$s")"
     got="$(xml_field "$x" allowIp)"
+    if ! rootacl set "${s}=${ROOTACL[$s]}" || [ "${GOT[$s]}" != "${ROOTACL[$s]}" ]; then
+        die "${s} 的 NFS 設定已經存了,但根目錄 ACL 沒有改回存檔前的樣子(QTS 可能已經改寫);存檔前的值在 ${BACKUP_DIR}/${ts}-${s}.root-acl,照 README「根目錄 ACL」手動改回。後面的資料夾不改。已經改好的:${done_list[*]:-<無>}"
+    fi
     if [ "$(xml_field "$resp" Result)" != 0 ] || [ "$(xml_field "$x" Result)" != 0 ] || [ "$(xml_field "$x" shareName)" != "$s" ] || [ "$got" != "$want" ]; then
         die "${s} 狀態不明(可能已經改了一部分;讀回 ${got:-<空白>},應該是 ${want}),後面的資料夾不改。已經改好的:${done_list[*]:-<無>};改之前的設定在 ${BACKUP_DIR}/${ts}-*.pre.xml"
     fi
-    log "${s}:完成"; done_list+=("$s")
+    log "${s}:完成(根目錄 ACL 已改回)"; done_list+=("$s")
 done
