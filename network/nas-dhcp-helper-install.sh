@@ -27,22 +27,29 @@ conf_dir() {
 
 cronline() { echo "* * * * * /bin/bash $1/$ROOT run >/dev/null 2>&1"; }
 
-dir_safe() {
-    local d=$1 o m acl
+dir_check() {
+    local d=$1 strict=${2:-} o m acl
     while :; do
-        [ ! -L "$d" ] || die "$d 是符號連結，不安裝"
+        [ ! -L "$d" ] || { echo "$d 是符號連結"; return 1; }
         o=$(stat -c %u "$d") m=$(stat -c %a "$d")
-        [ "$o" = 0 ] || die "上層資料夾 $d 不是 root 擁有，擁有者可以換掉它，不安裝"
-        if (( (8#$m & 8#022) != 0 )) && (( (8#$m & 8#1000) == 0 )); then
-            die "上層資料夾 $d 是 $m,其他帳號可寫，不安裝"
+        [ "$o" = 0 ] || { echo "上層資料夾 $d 不是 root 擁有，擁有者可以換掉它"; return 1; }
+        if (( (8#$m & 8#022) != 0 )) && { [ -n "$strict" ] || (( (8#$m & 8#1000) == 0 )); }; then
+            echo "上層資料夾 $d 是 $m,其他帳號可寫"
+            return 1
         fi
         if command -v getfacl >/dev/null 2>&1; then
             acl=$(getfacl -cpn "$d" 2>/dev/null | grep -E '^(user|group):[0-9]+:.w' || true)
-            [ -z "$acl" ] || die "上層資料夾 $d 有寫入 ACL,不安裝"
+            [ -z "$acl" ] || { echo "上層資料夾 $d 有寫入 ACL"; return 1; }
         fi
+        strict=""
         [ "$d" != / ] || break
         d=$(dirname "$d")
     done
+}
+
+dir_safe() {
+    local why
+    why=$(dir_check "$@") || die "$why,不安裝"
 }
 
 noacl() { if command -v setfacl >/dev/null 2>&1; then setfacl -b "$@" 2>/dev/null || true; fi; }
@@ -75,9 +82,10 @@ edit_cron() {
     [ -n "$tmpd" ] || tmpd=$(dirname -- "$real")
     new=$(mktemp "$tmpd/.nas-dhcp-helper-new.XXXXXX") || return 2
     if ! awk -v key="/$ROOT run" -v d="$dir/" -v l="$want" '
-        index($0, d) && index($0, key) { next }
+        l == "" && index($0, d) && index($0, key) { next }
+        l != "" && $0 !~ /^[ \t]*#/ && index($0, key) { if (!done) print l; done = 1; next }
         { print }
-        END { if (l != "") print l }' "$real" > "$new"; then
+        END { if (l != "" && !done) print l }' "$real" > "$new"; then
         rm -f "$new"
         return 2
     fi
@@ -159,6 +167,7 @@ backup() {
             done
         fi
         chmod 600 ./* || exit 8
+        noacl . ./*
         pwd -P
     ) || rc=$?
     case "$rc" in
@@ -273,7 +282,7 @@ install() {
     dh=$(sed -n 's/^DHCPD_CONF=//p' "$st/helper.conf" | head -n1)
     [ -f "$CRONTAB" ] || die "找不到 $CRONTAB"
     [ -d "$SPOOL" ] || die "找不到 $SPOOL"
-    dir_safe "$(dirname "$dir")"
+    dir_safe "$(dirname "$dir")" strict
     [ ! -L "$dir" ] || die "$dir 是符號連結，不安裝"
     if [ -e "$dir" ]; then
         [ -d "$dir" ] || die "$dir 不是資料夾，不安裝"
@@ -353,7 +362,7 @@ st() {
 }
 
 status() {
-    local dir=$1 sha_root=$2 uid=$3 line n age
+    local dir=$1 sha_root=$2 uid=$3 line n age why p a
     apath DIR "$dir"
     line=$(cronline "$dir")
     if [ ! -d "$dir" ]; then ng "沒有安裝($dir 不存在)"; echo "有問題，見上面 NG"; exit 1; fi
@@ -363,6 +372,11 @@ status() {
     st "$dir/work" "0 700"
     st "$dir/results" "0 755"
     st "$dir/requests" "$uid 700"
+    if why=$(dir_check "$(dirname "$dir")" strict); then ok "上層資料夾只有 root 可寫"; else ng "$why"; fi
+    for p in "$dir" "$dir/$ROOT" "$dir/helper.conf" "$dir/work" "$dir/results"; do
+        a=$(acl_w "$p" | tr '\n' ' ')
+        [ -z "$a" ] || ng "$p 有寫入 ACL:$a"
+    done
     if [ "$(sha256sum < "$dir/$ROOT" 2>/dev/null | cut -d' ' -f1)" = "$sha_root" ]; then ok "$ROOT 與 repo 相同"; else ng "$ROOT 與 repo 不同(重新 install)"; fi
     n=$(grep -cF "/$ROOT run" "$CRONTAB" || true)
     if [ "$n" = 1 ] && grep -qxF "$line" "$CRONTAB"; then ok "排程:$line"; else ng "$CRONTAB 的排程有 $n 行或內容不對，應該是:$line"; fi
