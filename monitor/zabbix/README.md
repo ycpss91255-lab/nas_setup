@@ -80,9 +80,21 @@
      - 權限只給管理員(建立精靈的預設就是只有管理員,不用改);不開資源回收筒;隱藏網路磁碟。
    - `monitor-data/zabbix`(資料庫)。
    - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
-2. **上傳**:把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`。
-   - 實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)上傳成 `Container/monitor/zabbix/ldap-ca.pem`。zabbix-web 用它驗證 NAS 的 LDAP 憑證(`TLS_REQCERT demand`),`LDAP_HOST` 要是 NAS 憑證裡有的名稱或 IP,見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
-   - **已經在跑的 Zabbix 改成驗證**:先備份 `ldap.conf`;先上傳 `ldap-ca.pem`,再換 `ldap.conf`,最後更新 compose(順序反了 Docker 會把不存在的 `ldap-ca.pem` 建成資料夾,LDAP 登入全部失敗)。更新後用一個 LDAP 帳號登入網頁確認;失敗就換回舊的 `ldap.conf` 再更新一次。
+2. **上傳**。先準備實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA),見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
+   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
+   - **已經在跑的 Zabbix 改成驗證**請照以下順序操作。
+
+     1. 確認內建 Admin 能用本機密碼登入。
+     2. 備份 NAS 上的 `ldap.conf` 和 Container Station 裡這個應用程式的 compose。
+     3. 把 CA 上傳成 `Container/monitor/zabbix/ldap-ca.pem`,確認是一般檔案、權限 0644,`zabbix-web` 的執行帳號讀得到。先改 compose 的話,Docker 會把不存在的路徑建成資料夾。
+     4. 在 Container Station 更新 compose,照 [compose.yaml](compose.yaml) 讓 `web` 唯讀掛入 `ldap-ca.pem`。這時仍用舊的 `ldap.conf`,驗證方式不變。
+     5. 把 NAS 上的 `ldap.conf` 換成這個資料夾的版本。
+     6. 強制重建 `zabbix-web`。例如在 Container Station 的應用程式資料夾執行 `docker compose -p zabbix up -d --no-deps --force-recreate web`,`-p` 後面填 Container Station 實際使用的專案名稱。
+     7. 用 LDAP 帳號登入網頁,再確認下一次 `zabbix-provision` 的 log 有 `provisioned ...` 且沒有錯誤。
+
+     單一檔案用 bind mount 掛入時,直接覆寫內容會立即影響執行中的容器,用新檔改名取代則可能仍讀到舊檔。所以要先掛好 CA 才換設定,換完一定要重建 `web`。
+
+     **回復舊設定**時還原備份的 `ldap.conf` 和 compose,再照第 6 步強制重建 `zabbix-web`。回到 `TLS_REQCERT allow` 會停用憑證驗證。
 3. **私有檔**(只放在 NAS,不進 repo):
    - `Container/monitor/zabbix/access`:照[誰能看](#誰能看)寫。
    - `Container/monitor/zabbix/secrets/db_password`:資料庫密碼(隨機字串)。
@@ -104,7 +116,8 @@
    - `labels` 的 `gpu`(有 GPU 才加):`nvidia` 或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
    - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`access`、`gpu`、`gpu_port`,`#` 之後當註解略過。
 5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),改 `setup` 的:
-   - `LDAP_HOST`:NAS 的 IP。
+   - `LDAP_HOST` 填 NAS 憑證 SAN 裡的名稱或 IP,用名稱時要能在 `zabbix-web` 容器裡解析到 NAS。
+   - `LDAP_PORT` 填 NAS 的 LDAPS 埠(預設 636)。改用其他埠仍走 `ldaps://`,不開 StartTLS。
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `LDAP_BIND_USER`:查詢帳號(DN 是 `uid=<這個值>,ou=people,<base DN>`)。
    - 先按「驗證」,看到綠勾再按「建立」。第一次會下載映像檔。
@@ -311,6 +324,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 - 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
 - LDAP 連不上時，只有內建 Admin 能登入。
 - LDAP 憑證:`ldap.conf` 用 `ldap-ca.pem` 驗證(`TLS_REQCERT demand`)。NAS 憑證到期、換了不是這張 CA 簽的憑證，或 `LDAP_HOST` 不在憑證名稱裡，LDAP 帳號都登不進去，只剩內建 Admin。
+  - 沿用同一張 CA 只換發 NAS 伺服器憑證時,Zabbix 不用改。換新 CA 時要更新 `Container/monitor/zabbix/ldap-ca.pem` 並強制重建 `zabbix-web`,見[換發與到期](../../ldap/README.md#換發與到期)。
 - `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]`)都有。
 - `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 輪流試 `admin_password` 和預設密碼，每次之間等 35 秒(各最多 10 次):Admin 已經失敗 5 次以上時，每次失敗都會再鎖 30 秒，連著試第二個密碼一定被拒。第一次部署會因此多等 35 秒。`LOGIN_RETRY_DELAY` 要大於 Zabbix 的鎖定時間(「使用者 → 驗證」的 login_block,預設 30 秒),改大鎖定時間時要一起改。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
 - `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
