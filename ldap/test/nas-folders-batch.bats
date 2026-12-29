@@ -17,9 +17,10 @@ r_ssh_in() { :; }
 r_ssh() {
     case "$*" in
         *"id -u"*) echo 0 ;;
-        *"[ -f "*) [ "$PRE" != absent ] || [ "$1" != 1 ] || return 1
-                   [ "$PRE" != lost ] || [ "$1" != 1 ] || return 255
-                   [ "$PRE" != err ] || [ "$1" != 1 ] || return 2 ;;
+        *"$CONF"*) if [ "$1" = 1 ]; then
+                       case "$PRE" in absent) echo absent; return 0 ;; lost) return 255 ;; err) return 2 ;; esac
+                   fi
+                   echo installed ;;
         *"/etc/passwd"*) ;;
     esac
 }

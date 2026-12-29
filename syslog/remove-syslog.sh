@@ -167,8 +167,19 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    r_ssh "$i" "[ -f '$CONF' ]" >/dev/null 2>&1 || rc=$?
-    case "$rc" in 0) ;; 1) return 2 ;; 255) REASON="SSH 連線中斷"; return 1 ;; *) REASON="無法確認有沒有安裝過(檢查指令結束碼 ${rc})"; return 1 ;; esac
+    local out="" cmd
+    cmd="sh -c $(printf '%q' "if [ -f '$CONF' ]; then echo installed; else r=\$?; [ \$r -ne 1 ] || echo absent; fi")"
+    if [ "${T_ROOT[$i]}" -eq 1 ]; then
+        out="$(r_ssh "$i" "$cmd" 2>/dev/null)" || rc=$?
+    else
+        out="$(r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" 2>/dev/null)" || rc=$?
+    fi
+    [ "$rc" -ne 255 ] || { REASON="SSH 連線中斷"; return 1; }
+    case "$out" in
+        installed) return 0 ;;
+        absent) return 2 ;;
+        *) REASON="無法確認有沒有安裝過(連線、sudo 或檢查指令失敗)"; return 1 ;;
+    esac
 }
 
 run_on() {
