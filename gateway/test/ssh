@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$T/ssh.log"
+case "${!#}" in
+    'cat /etc/config/nm_dhcpd.conf') cat "$T/nm_dhcpd.conf" ;;
+    'cat /etc/config/nm.conf') echo '[interface0]'; echo 'default_gateway = 192.0.2.1' ;;
+    'cat /etc/dhcp/dhcpd_eth0.conf') cat "$T/dhcpd_eth0.conf" ;;
+    'ip route'|'ip route show table 20002') echo 'default via 192.0.2.1 dev eth0' ;;
+    'ip rule') echo 'from 192.0.2.2 lookup 20002' ;;
+    'pidof dhcpd') [ ! -e "$T/down" ] && echo 123 ;;
+    *) exit 2 ;;
+esac

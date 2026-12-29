@@ -1,0 +1,140 @@
+setup() {
+    export T="$BATS_TEST_TMPDIR" PATH="$BATS_TEST_DIRNAME:$PATH"
+    cd "$T"
+    tool="$BATS_TEST_DIRNAME/../cutover.sh"
+    touch mode
+    python3 "$BATS_TEST_DIRNAME/fake-nas.py" 3>&- &
+    server=$!
+    for i in {1..100}; do [ ! -s port ] || break; sleep .03; done
+    [ -s port ]
+    echo pw+xyz > pw
+    chmod 600 pw
+    cat > conf <<CFG
+NAS_SSH=nas.example.net
+NAS_WEB=http://127.0.0.1:$(cat port)
+NAS_USER=owner
+NAS_PW_FILE=$T/pw
+DHCP_IF=eth0
+BACKUP_DIR=$T/backups
+CFG
+    fixture
+}
+
+fixture() {
+    cat > nm_dhcpd.conf <<'CFG'
+[interface1]
+ifname = eth1
+reserved_ip = other
+[interface0]
+ifname = eth0
+dhcp_ip_range_s = 192.0.2.20
+dhcp_ip_range_e = 192.0.2.90
+dhcp_mask = 255.255.255.0
+option_routers = 192.0.2.1
+DNS_primary = 192.0.2.2
+DNS_secondary = 192.0.2.3
+max_lease_time = 86400
+domain_name = example.net
+next_server = 192.0.2.8
+file_name = boot
+netbios_name_servers = 192.0.2.9
+reserved_ip = []
+extra = keep
+CFG
+    printf 'option routers 192.0.2.1;\ndefault-lease-time 86400;\nmax-lease-time 86400;\nhost node { }\n' > dhcpd_eth0.conf
+}
+
+teardown() {
+    kill "$server" || true
+    wait "$server" || true
+}
+
+invoke() {
+    run "$tool" --config conf "$@"
+    [[ "$output" != *pw+xyz* && "$output" != *sidSecret* && ! -e leak ]]
+}
+
+@test "拒絕未知鍵、特殊字元與不合法值" {
+    for bad in 'X=y' 'NAS_USER=$x' 'NAS_USER="x"' 'NAS_USER=x;y' 'NAS_USER=x\y' 'LEASE_SEC=0' 'DHCP_IF=../x' 'NAS_SSH=-V'; do
+        echo "$bad" >> conf
+        invoke prepare --dry-run
+        [ "$status" != 0 ]
+        sed -i '$d' conf
+    done
+    [ ! -e ssh.log ]
+}
+
+@test "預覽不需要密碼，不登入或備份" {
+    rm pw
+    invoke prepare --dry-run
+    [ "$status" = 0 ]
+    [[ "$output" == *dhcp_leaseTime*3600* && "$output" == *reserved_ip* && "$output" == *dhcpd* ]]
+    [ ! -e calls ] && [ ! -e backups ]
+}
+
+@test "現況唯讀" {
+    rm pw
+    invoke status
+    [ "$status" = 0 ]
+    [[ "$output" == *86400* && "$output" == *192.0.2.1* && "$output" == *20002* ]]
+    [ ! -e calls ] && [ ! -e backups ]
+}
+
+@test "備份、完整 PUT 只改租期、輪詢與登出" {
+    echo LEASE_SEC=7200 >> conf
+    invoke prepare
+    [ "$status" = 0 ]
+    [ "$(xargs < calls)" = 'authLogin.cgi combo asd asd authLogout.cgi' ]
+    [ -f logout ]
+    jq -e '. == {interface_setting:{},vswitch_dhcpd:{},enable_dhcpd:{},reserved_ip:[],clear_client:{},dhcpd:{
+        action:"PUT",dhcp_interface:"eth0",dhcp_ipRange_s:"192.0.2.20",dhcp_ipRange_e:"192.0.2.90",
+        dhcp_WINSserver:"192.0.2.9",dhcp_TFTPserver:"192.0.2.8",dhcp_gateway:"192.0.2.1",
+        dhcp_mask:"255.255.255.0",dhcp_DNS:"192.0.2.2,192.0.2.3",dhcp_leaseTime:7200,
+        dhcp_DNSsuffix:"example.net",dhcp_bootFile:"boot"}}' put
+    [ "$(stat -c %a backups/*-prepare)" = 700 ]
+    [ "$(find backups -type f -perm 600 | wc -l)" = 6 ]
+    grep -q 86400 backups/*/nm_dhcpd.conf
+}
+
+@test "密碼檔權限不符就停" {
+    chmod 644 pw
+    invoke prepare
+    [ "$status" != 0 ]
+    [ ! -e calls ]
+}
+
+@test "登入失敗不重試" {
+    echo deny > mode
+    invoke prepare
+    [ "$status" != 0 ]
+    [ "$(cat calls)" = authLogin.cgi ]
+}
+
+@test "從終端機問帳密及兩步驟驗證碼" {
+    sed -i '/^NAS_USER=/d;/^NAS_PW_FILE=/d' conf
+    echo otp > mode
+    run python3 "$BATS_TEST_DIRNAME/tty.py" "$tool"
+    [ "$status" = 0 ]
+    [ -f logout ]
+    [ ! -e leak ]
+    [ "$(grep -c authLogin calls)" = 2 ]
+}
+
+@test "非目標鍵、其他介面保留、host、閘道、租期、程序或 API 異常都停止並提示還原" {
+    for m in key reservation host router lease down error; do
+        fixture
+        rm -f logout down
+        echo "$m" > mode
+        invoke prepare
+        [ "$status" != 0 ]
+        [[ "$output" == *還原* ]]
+        [ -f logout ]
+    done
+}
+
+@test "欄位不完整不得寫入" {
+    sed -i '/^file_name/d' nm_dhcpd.conf
+    invoke prepare
+    [ "$status" != 0 ]
+    [ ! -e calls ]
+}
