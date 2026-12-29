@@ -1,5 +1,3 @@
-# 只提供 EAP-TTLS(裡面用 PAP 傳密碼)。
-# PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開。
 eap {
 	default_eap_type = ttls
 	timer_expire = 60

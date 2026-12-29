@@ -41,7 +41,7 @@
 權限全部由 LDAP 群組決定，看得到哪些機器跟能登入哪些機器一致。對應寫在 NAS 上的私有檔 `access`,一行一種存取:
 
 ```
-<名稱> <LDAP 群組,可多個用逗號分隔> <主機正規式 | super>
+<名稱> <LDAP 群組,可多個用逗號分隔> <主機正規式 | - | super> [dashboard]
 ```
 
 範例見 [`access.example`](access.example)。
@@ -50,10 +50,16 @@
 |---|---|---|
 | `<名稱> <群組> super` | user group `LDAP <名稱>` | 角色 Super admin,看得到全部 |
 | `<名稱> <群組> <正規式>` | host group `Nodes/<名稱>`(正規式完整比對主機名稱)、user group `LDAP <名稱>`(對該 host group 唯讀) | 角色 `Read-only user`,只看得到該 host group 的機器 |
+| `<名稱> <群組> -` | 同上，但 host group 裡只有 `nodes.yml` 標了 `access: <名稱>` 的機器 | 同上 |
+| 行尾加 `dashboard` | 另外建立該群組專屬的儀表板 `Nodes: <名稱>`(見[畫面](#畫面)) | 多一個只有自己群組看得到的儀表板 |
 
 - 至少要有一行 `super`。
 - 同時在多個群組的人，會同時加入多個 user group,看得到的是聯集;在 `super` 群組的人一律是 Super admin。
 - 一台機器可以符合多行，同時屬於多個 host group。
+- 機器名稱沒有共同規則、要個別指定給某一行時(例如某個團隊自己的伺服器),那一行的主機欄寫 `-`,在 `nodes.yml` 那台機器的 `labels` 加 `access: <名稱>`。之後加同一團隊的機器只要在 `nodes.yml` 加一筆帶同樣標籤的機器。
+  - `access` 標籤只能寫一個名稱，要是 `access` 裡非 `super` 的名稱，寫錯時 `zabbix-setup` 會停下，不改任何東西。
+  - 有標籤的機器也照樣比對其他行的正規式。
+- `dashboard` 只能加在非 `super` 的行。
 - 不符合任何正規式的機器放進 `Nodes/unassigned`,只有 Super admin 看得到。
 - 不在任何對應群組的 LDAP 帳號：第一次登入被拒;已經建立過的帳號會被移到 `Disabled` 群組，不能登入。
 - `Read-only user` 角色:
@@ -89,8 +95,9 @@
 4. **機器清單**:把 [`nodes.yml.example`](nodes.yml.example) 複製成 NAS 上的 `Container/monitor/zabbix/nodes.yml`(私有檔,不進 repo),每台一筆:
    - `targets`:`<IP>:<node-exporter 的埠>`(預設 9100)。
    - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
+   - `labels` 的 `access`(要個別指定給 `access` 某一行時才加):那一行的名稱，見[誰能看](#誰能看)。
    - `labels` 的 `gpu`(有 GPU 才加):`nvidia` 或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
-   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`gpu`、`gpu_port`,`#` 之後當註解略過。
+   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`access`、`gpu`、`gpu_port`,`#` 之後當註解略過。
 5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),改 `setup` 的:
    - `LDAP_HOST`:NAS 的 IP。
    - `LDAP_BASE_DN`:LDAP 的 base DN。
@@ -117,11 +124,12 @@
 ## 加減機器、改權限
 
 - 改了 `nodes.yml` 或 `access`:Container Station → 容器 → `zabbix-setup` 的齒輪 → 啟動(跑完會自己停)。重新啟動整個應用程式也會重跑。
-  - 新機器:建立 host、連結範本、放進符合的 host group。
+  - 新機器:建立 host、連結範本、放進符合的 host group(正規式或 `access` 標籤)。
   - 正規式改了：機器換 host group。
   - **從 `nodes.yml` 拿掉的機器不會自動刪除**(log 會有 `warning: host ... is not in nodes.yml`)。要刪就在網頁「資料收集 → 主機」刪除，歷史資料一起刪。
   - `access` 拿掉一行：對應的 host group / user group 不會自動刪，LDAP 對應會拿掉。要刪就在網頁刪除。
-- 由 `zabbix-setup` 管理的設定(主機群組、`Read-only user` 角色、`LDAP *` user group、LDAP 設定、認證設定、`Nodes overview` 儀表板)在網頁改了，下次重跑會被蓋回去。要長期改就改 repo 或私有檔。
+  - 拿掉一行的 `dashboard`:已建立的 `Nodes: <名稱>` 儀表板不會自動刪，要刪就在網頁刪除。
+- 由 `zabbix-setup` 管理的設定(主機群組、`Read-only user` 角色、`LDAP *` user group、LDAP 設定、認證設定、`Nodes overview` 與 `Nodes: <名稱>` 儀表板)在網頁改了，下次重跑會被蓋回去。要長期改就改 repo 或私有檔。
 - 改 compose(版本、埠、LDAP 參數):Container Station → 應用程式 `zabbix` → 編輯 → 更新。資料在 `monitor-data`,重建不會遺失。
 
 ## 權限多久更新(provision)
@@ -154,6 +162,10 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 兩個 widget 的 host group 選的是 `access` 裡每一個 `Nodes/<名稱>`,**不能選 `Nodes/unassigned` 或 All 之類一般使用者沒有權限的群組**,否則一般使用者看到的是空表(試做時實測)。
   - 所以 `Nodes/unassigned` 的機器不會出現在這裡(Super admin 也一樣)。機器不在表上時，代表 `access` 的正規式沒涵蓋它的主機名稱:`zabbix-setup` 跑完會印出 `warning: N host(s) in Nodes/unassigned ...` 並列出主機名稱，補上正規式後重跑。
   - 一般使用者只會看到自己 host group 的機器。
+- **Nodes: <名稱>**(`access` 那行加了 `dashboard` 才有):
+  - 只放該行的 host group `Nodes/<名稱>`:上方 Top hosts 一台一列：主機、CPU %、Memory %、Root FS %、GPU %、GPU temp、GPU power、GPU memory、Load 1m、Uptime;下方是這些機器的 Problems。
+  - 私人儀表板(擁有者 Admin),只分享唯讀給 user group `LDAP <名稱>`。其他一般使用者看不到;Super admin 看得到全部儀表板。
+  - 由 `zabbix-setup` 依名稱維護，網頁上改了下次重跑會蓋回去。
 - **單台**:點主機名稱 → 「儀表板」→「Linux Dashboard」(範本內建:CPU、記憶體、磁碟、網路圖)。
 - 「監測 → 主機」也是一台一列。
 - HTTP agent 的主機沒有 interface,「可用性」欄是空的;抓不到 node-exporter 時看 Problems。
@@ -217,7 +229,8 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 |---|---|
 | `compose.yaml` | Container Station 用:db、server、web、setup、provision |
 | `ldap.conf` | 掛進 zabbix-web:LDAP 自簽憑證不驗證 |
-| `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽儀表板 |
+| `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽與群組儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
 | `nodes.yml.example` | `nodes.yml` 的範例(實際的 `nodes.yml` 只放在 NAS) |
+| `../test/zabbix-setup.bats`、`../test/zabbix-fake.py` | 用假的 Zabbix API 跑 `zabbix-setup.py`,檢查 host group、權限、儀表板的呼叫(`test/run.sh monitor/test/zabbix-setup.bats`) |
