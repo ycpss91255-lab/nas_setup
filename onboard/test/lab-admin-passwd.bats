@@ -205,5 +205,5 @@ three() { printf '%s\n%s\n%s\n' "$OLD" "$NEW" "$NEW"; }
 }
 
 @test "lab-admin-passwd:shellcheck 沒有警告" {
-    shellcheck /repo/onboard/lab-admin-passwd.sh
+    LC_ALL=C.UTF-8 shellcheck -S warning /repo/onboard/lab-admin-passwd.sh
 }

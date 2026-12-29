@@ -189,7 +189,7 @@ sudo bash onboard/verify.sh here --admin <帳號> --subnet 192.0.2.0/24 --nas <N
 
 ### 管理帳號的維護
 
-管理帳號建立之後的三個維護動作，各有一支腳本。範例裡的 `old-admin`、`admin-user`、`host-a` 換成實際的值。
+管理帳號建立之後的維護動作，各有一支腳本。範例裡的 `old-admin`、`admin-user`、`host-a` 換成實際的值。
 
 改名(在目標機器上用 root 執行，不要用要改名的帳號本人 sudo,會停掉自己的連線):
 
@@ -238,6 +238,32 @@ bash onboard/admin-password.sh check --host host-a --user admin-user --key ~/.ss
 - `--hash-file` 用現成的 hash(`openssl passwd -6` 或 `mkpasswd` 產生,格式要完整),檔案權限要是 600 或 400,擁有者是執行者;用 sudo 執行時可以是執行 sudo 的人自己的檔案。
 - 設定後確認 `passwd -S` 是 `P`;輸入明碼時再確認 hash 對得上(`remote` 實際用新密碼 sudo 一次)。
 - 目前的 sudo 密碼輸入錯誤時 sudo 失敗、密碼不變;機器有 `pam_faillock` 時連續錯誤會暫時鎖住帳號。
+
+多台一起輪換 sudo 密碼(在管理用電腦執行,用 ssh-agent 或 `~/.ssh/config` 的 key 登入):
+
+```bash
+bash onboard/lab-admin-passwd.sh --dry-run host-a host-b
+bash onboard/lab-admin-passwd.sh host-a host-b
+bash onboard/lab-admin-passwd.sh --user admin-user --hosts-file ./hosts.txt
+```
+
+- 在終端機(`/dev/tty`)上詢問目前的密碼一次、新密碼兩次,都不顯示;`--dry-run` 只問目前的密碼。
+- 一次一台:先開一條 ssh 連線,用目前的密碼 `sudo -S` 起一個 root shell 保留著(記下目前的 hash),在裡面用 `chpasswd` 從 stdin 設新密碼;再開新的 ssh 連線(不共用 `ControlMaster`)確認新密碼可以 sudo、目前的密碼不行,各試一次;兩項都通過才關掉保留的連線。
+- 驗證沒過或保留的連線中斷時,保留的 root shell 把原來的 hash 寫回去,密碼回到原本的值。
+- 第一台失敗就停下,印出已完成、失敗、未處理的主機;修好後只對失敗與未處理的主機重跑(已完成的主機目前的密碼已經是新的)。
+- 不用 `sudo -n` 探測;帳號是 `NOPASSWD: ALL` 時無法確認舊密碼失效,不改並停下。確認舊密碼失效那一次會在主機留下一筆 sudo 密碼錯誤紀錄。
+- 密碼只經過 ssh 的 stdin,不會出現在命令列參數、環境變數、遠端指令字串或檔案。`--dry-run` 檢查每台能用 key 登入、目前的密碼能 sudo、不是 `NOPASSWD: ALL`,不改任何東西。
+
+#### 管理密碼的位置
+
+輪換管理密碼時,下列每個地方都要檢查,改完逐一用新密碼登入確認、確認舊密碼失效,再更新管理用電腦上的本機密碼檔(不放 GitHub):
+
+- 各主機的本機管理帳號(sudo 密碼):`onboard/lab-admin-passwd.sh`
+- NAS 的 LDAP 伺服器管理者(Root DN)密碼:QTS「控制台 → LDAP 伺服器」,只改密碼欄位後套用(不要按初始化);改完確認 Root DN 綁定、LDAPS 憑證、各主機 sssd 仍然在線
+- 實驗室交換器的網頁管理密碼:`network/netgear-plus-passwd.sh`
+- 路由器的網頁管理密碼:路由器網頁「系統管理 → 系統設定」,改之前先匯出設定檔備份
+
+服務用的唯讀綁定帳號(RADIUS、監控、sssd 使用)是另一組密碼,不在這份清單裡。
 
 ## 驗證
 
@@ -312,6 +338,6 @@ UBUNTU=22.04 onboard/test/run.sh                  # 換 Ubuntu 版本
 onboard/test/fleet-run.sh                         # fleet.sh 的多台測試
 ```
 
-測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。
+測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。`lab-admin-passwd.bats` 用假的 `ssh`(在容器裡切換成各主機對應的本機帳號執行遠端指令),實際跑 `sudo`、`chpasswd`,確認失敗就停、驗證沒過會還原、NOPASSWD 不改、遠端指令沒有 `sudo -n`,也確認明碼沒有出現在參數、環境變數、`ps` 與檔案。
 
 `fleet-run.sh` 起 3 台 sshd 容器當假主機(一台故意放偏差：多一個本機帳號、`NOPASSWD`、不存在的帳號、subuid 孤兒、不存在帳號的家目錄、`authorized_keys` 不同),再起一台 client 容器跑 `fleet.sh`。假主機用 `admin-account.sh` 建管理帳號,`systemctl`、`chronyc`、`ss`、`findmnt` 用假指令。網路、容器、volume、映像檔名稱都帶唯一後綴，結束時清掉，可以同時跑多份。`run.sh` 執行到 `onboard/test/fleet/hosts.bats` 時會跳過。
