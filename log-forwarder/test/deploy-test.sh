@@ -111,6 +111,13 @@ check "只換位址時只上傳 .env" yes "$(grep -q '要上傳的檔案:.env$' 
 check "只換位址時重建容器" "3 compose -f compose.yaml up -d --force-recreate" "$(ups) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
 check "只換位址時 .env 更新" "SYSLOG_HOST=192.0.2.20" "$(cat "$WORK/nas/log-forwarder/.env" 2>/dev/null)"
 
+deploy --router-ip 192.0.2.30 -y >/dev/null 2>&1 || true
+check "給 --router-ip 時 .env 加上路由器位址" "SYSLOG_HOST=$NAS_IP ROUTER_IP=192.0.2.30" "$(tr '\n' ' ' < "$WORK/nas/log-forwarder/.env" | sed 's/ $//')"
+check "給 --router-ip 時重建容器" 4 "$(ups)"
+check "--router-ip 有不允許的字元時部署失敗" 1 "$(deploy --router-ip '1.2.3.4;x' -y >/dev/null 2>&1; echo $?)"
+check "--router-ip 沒給值時結束碼 2" 2 "$(deploy -y --router-ip >/dev/null 2>&1; echo $?)"
+deploy -y >/dev/null
+
 rm -f "$WORK/running"
 deploy -y >/dev/null
 check "容器沒在跑時重新啟動(不強制重建)" "compose -f compose.yaml up -d" "$(grep '^compose' "$WORK/docker.log" | tail -n1)"

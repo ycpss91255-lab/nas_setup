@@ -17,6 +17,7 @@ services:
       SYSLOG_HOST: ${SYSLOG_HOST:-}
       SYSLOG_PORT: "514"
       INCLUDE_PROJECTS: "dns zabbix"
+      ROUTER_IP: ${ROUTER_IP:-}
       BUFFER_LIMIT: 500M
     volumes:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro

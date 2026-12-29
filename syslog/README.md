@@ -55,7 +55,7 @@
    - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(它在畫面上方清單看不到，但權限是完整讀寫)。
 2. **Syslog 伺服器**:控制台 → 應用服務 → Syslog 伺服器。
    - 啟用。
-   - TCP 和 UDP 都開，埠都是 514。節點用 TCP;UDP 給只能送 UDP 的設備(Wi-Fi 路由器，見 [network/](../network/README.md#syslog))。2026-12-29 起開 UDP。
+   - TCP 和 UDP 都開，埠都是 514。節點用 TCP;UDP 給只能送 UDP 的設備。2026-12-29 起開 UDP;Wi-Fi 路由器改送轉送容器的 UDP 5514(改紀錄等級，見 [network/](../network/README.md#syslog))。
    - 記錄檔放在 `syslog / messages`。
 
 3. **寄信通知**(選用):同一頁「電子郵件通知」→ 啟用，嚴重性選 **Err**。節點有 Err 以上的紀錄(硬碟讀寫錯誤、服務啟動失敗等)就寄信。
