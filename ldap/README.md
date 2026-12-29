@@ -19,6 +19,7 @@
   - [清除已刪除的 LDAP 使用者](#清除已刪除的-ldap-使用者)
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
+    - [離線登入期限](#離線登入期限)
 - [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
   - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
   - [NAS 匯入](#nas-匯入)
@@ -201,7 +202,17 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 | 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到時，離線快取仍認上次在那台登入成功的密碼 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
-| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時曾登入過的人仍可登入，沒有期限:這段時間已刪除的帳號、已改掉的舊密碼也有效。刪帳號後要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者);完全不要離線登入就加 `--no-cache-credentials` |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線密碼登入就加 `--no-cache-credentials`(SSH 公鑰不受影響) |
+
+### 離線登入期限
+
+`[pam]` 的 `offline_credentials_expiration = 30`,單位是天。節點連不到 NAS 時:
+
+- 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
+- 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
+- 超過期限，密碼登不進去，NAS 恢復連線後才行。NAS 停機或節點離線超過 30 天時，用節點的本機管理帳號登入。
+- 期限只管密碼。放在 `~/.ssh/authorized_keys` 的 SSH 公鑰不受限，已刪除的帳號也一樣，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
+- 既有節點要重跑 `install-sssd-ldap.sh` 才會生效;之前登入過的人，照原本的上次登入時間算。
 
 ---
 
