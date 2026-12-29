@@ -91,9 +91,20 @@ remove_key_check() {
     rm -rf "$KEY_STAMPS"
 }
 
+remove_home_perms() {
+    if [ -f /usr/share/pam-configs/nas-home-perms ]; then
+        log "拿掉 nas-home-perms(install-home-perms.sh)的 PAM 設定"
+        DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true
+        ! grep -q nas-home-perms /etc/pam.d/common-session \
+            || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
+        rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
+    fi
+}
+
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
     remove_key_check
+    remove_home_perms
     if [ ! -f "$STATE_FILE" ] && ! is_managed "$SSSD_CONF"; then
         log "$(hostname) 沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"
         return 0
@@ -121,14 +132,6 @@ remove_here() {
 
     log "刪除 $SUDOERS_FILE"
     rm -f "$SUDOERS_FILE"
-
-    if [ -f /usr/share/pam-configs/nas-home-perms ]; then
-        log "拿掉 nas-home-perms(install-home-perms.sh)的 PAM 設定"
-        DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true
-        ! grep -q nas-home-perms /etc/pam.d/common-session \
-            || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
-        rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
-    fi
 
     if [ -f "$STATE_FILE" ] && grep -q "mkhomedir_enabled_by_us=1" "$STATE_FILE"; then
         log "停用 PAM mkhomedir(當初是安裝腳本啟用的)"

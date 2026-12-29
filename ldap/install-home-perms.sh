@@ -16,7 +16,7 @@ apply    只改現有的家目錄(用 install 存的群組);有改不成功的�
 remove   拿掉 PAM 設定與登入程式。已經改過的家目錄不還原。
 
 只處理：不在 /etc/passwd、getent 查得到的帳號，家目錄是 /home/<一層>、是資料夾不是連結、
-擁有者是本人、不在 NFS 上，而且群組還是帳號的主要群組(沒改過)。家目錄那一層額外的 ACL 會拿掉。
+擁有者是本人、不在 NFS 上，而且群組還是帳號的主要群組(沒改過)。家目錄那一層的 ACL(含 default)會拿掉。
 已經改過、或使用者自己換過群組的家目錄不動；主要群組就是管理員群組的帳號也不動。
 管理員群組查不到時不改，登入照常，下次登入再試。
 EOF
@@ -35,7 +35,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/nas-home-perms.conf
 say() { logger -t nas-home-perms -- "$*" 2>/dev/null || true; }
 fix_one() {
-    local u="$1" ent uid pgid home grp agid fs extra
+    local u="$1" ent uid pgid home grp agid fs
     case "$u" in ""|-*|*[!A-Za-z0-9._@-]*) return 0 ;; esac
     cut -d: -f1 /etc/passwd | grep -qxF -- "$u" && return 0
     ent="$(getent passwd -- "$u")" || return 0
@@ -51,16 +51,18 @@ fix_one() {
     agid="$(getent group -- "$grp" | cut -s -d: -f3)"
     [ -n "$agid" ] || { say "$u: 查不到管理員群組 $grp,$home 先不改"; return 1; }
     [ "$agid" != "$pgid" ] || return 0
-    chmod 00700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
-    if command -v getfacl >/dev/null 2>&1; then
-        extra="$(getfacl -cpn "$home" 2>/dev/null | sed -n -E 's/^((user|group):[0-9]+):.*/\1/p' | paste -sd, -)"
-        [ -z "$extra" ] || setfacl -x "$extra" "$home" || { say "$u: $home 拿掉額外的 ACL 失敗"; return 1; }
+    if [ "$(ls -ld -- "$home" | cut -c11)" = + ]; then
+        command -v setfacl >/dev/null 2>&1 || { say "$u: $home 有 ACL 但沒有 setfacl,先不改"; return 1; }
+        setfacl -b "$home" || { say "$u: $home 拿掉 ACL 失敗"; return 1; }
     fi
-    if chgrp -h "$agid" "$home" && chmod 00750 "$home"; then
+    chmod 00700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
+    chgrp -h "$agid" "$home" || { say "$u: $home 改群組失敗"; return 1; }
+    if chmod 00750 "$home"; then
         say "$u: $home 改成群組 $grp、0750"
         echo "$home"
     else
-        say "$u: $home 改群組或權限失敗"
+        chgrp -h "$pgid" "$home" || true
+        say "$u: $home 改權限失敗，群組改回"
         return 1
     fi
 }
@@ -111,7 +113,7 @@ case "$cmd" in
                 *) usage >&2; exit 2 ;;
             esac
         done
-        [[ "$GROUP" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "--admin-group 要給群組名稱(英數字、. _ -,不能用 - 或 . 開頭)"
+        [[ "$GROUP" =~ ^[A-Za-z_][A-Za-z0-9._-]*$ ]] || die "--admin-group 要給群組名稱(英數字、. _ -,要用英文字母或 _ 開頭)"
         need_root
         printf '%s\n' "$GROUP" > "$CONF.new"; chmod 644 "$CONF.new"; mv -f "$CONF.new" "$CONF"
         write_hook
