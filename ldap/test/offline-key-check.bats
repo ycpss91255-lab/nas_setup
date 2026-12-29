@@ -218,6 +218,7 @@ D=86400
     write_check; offline
     last_online $((40 * D))
     printf '#!/bin/sh\necho bad\n' > "$T/bin/date"; chmod +x "$T/bin/date"
+    last_online 60
     run key_login
     [ "$status" -ne 0 ]
 }
@@ -388,4 +389,35 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
     last_online $((40 * D))
     run key_login
     [ "$status" -ne 0 ]
+}
+
+@test "StartTLS 連不到 NAS 時(ldapsearch 回 1)照離線規則" {
+    conf 30 true 'ldap_id_use_start_tls = true'
+    sed -i 's|^ldap_uri = .*|ldap_uri = ldap://192.0.2.10|' /etc/sssd/sssd.conf
+    write_check
+    echo 1 > "$T/ldapsearch.rc"
+    last_online 60
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+@test "天數大到 sssd 會溢位時拒絕" {
+    write_check; offline; conf 24856
+    last_online 60
+    run key_login
+    [ "$status" -ne 0 ]
+    conf 24855
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+@test "conf.d 裡擁有者讀不到或有特殊權限位元的檔案不讀" {
+    write_check; offline
+    printf '[pam]\noffline_credentials_expiration = 7\n' > /etc/sssd/conf.d/50-short.conf
+    last_online $((8 * D))
+    for m in 0200 4600; do
+        chmod "$m" /etc/sssd/conf.d/50-short.conf
+        run key_login
+        [ "$status" -eq 0 ]
+    done
 }
