@@ -2,6 +2,8 @@
 
 實驗室的 IP 由 NAS 統一管理(DHCP 保留 + DNS),主機本身不設固定 IP。這個資料夾的腳本把「新增一台主機」要改的地方一次做完。相關議題:[#70](https://github.com/ycpss91255-lab/nas_setup/issues/70)、[#292](https://github.com/ycpss91255-lab/nas_setup/issues/292)。
 
+DHCP 保留預設交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(先用 `nas-dhcp-helper.sh install` 裝一次),add-host 本身不用 NAS 密碼、兩步驟驗證碼，也不用 root。
+
 ## 目錄
 
 - [新增主機(只要 MAC 和名稱)](#新增主機只要-mac-和名稱)
@@ -12,6 +14,8 @@
 - [限制](#限制)
 - [測試](#測試)
 
+DHCP 小幫手(安裝、安全設計)另見 [nas-dhcp-helper.md](nas-dhcp-helper.md)。
+
 ## 新增主機(只要 MAC 和名稱)
 
 在管理用電腦(接在實驗室網段)上執行:
@@ -21,12 +25,13 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 ```
 
 - 名稱用小寫英數字和 `-`,例如 `node-05`;MAC 用 `:` 或 `-` 分隔都可以。
-- 腳本會先列出挑到的 IP 和要做的事，確認後才改。過程中依序問 NAS 帳號、密碼、兩步驟驗證碼:
+- 腳本會先列出挑到的 IP 和要做的事，確認後才改。用 DHCP 小幫手(預設)時不問任何密碼;DHCP 保留交給小幫手後最多等 `HELPER_WAIT` 秒(小幫手每分鐘執行，通常幾秒內完成)。
+- 設定檔改成 `DHCP_MODE=api` 時改走 NAS 網頁 API,過程中依序問 NAS 帳號、密碼、兩步驟驗證碼:
   - 帳號：會顯示設定檔 `NAS_USER` 的值，例如 `NAS 帳號 [admin1]: `,直接按 Enter 就用它，要換帳號就輸入別的。
   - 密碼：輸入時看不到(也可以在設定檔的 `NAS_PW_FILE` 指定權限 600 的密碼檔)。
   - 兩步驟驗證碼：帳號有開才會問，輸入時看得到;不在終端機執行時改用 `--otp`。
 - 想先看會做什麼:加 `--dry-run`,不會改任何東西，也不用密碼。
-- 一次加多台：`add 名稱1 MAC1 名稱2 MAC2 ...`,或和其他腳本一樣用逗號分隔的 `--hosts 名稱1=MAC1,名稱2=MAC2`。只確認一次、只登入 NAS 一次，IP 依序挑，每台各自驗證;有一台名稱或 MAC 不合規則就全部不做，中途某台失敗就停，後面的不做。不能和 `--ip` 一起用。
+- 一次加多台：`add 名稱1 MAC1 名稱2 MAC2 ...`,或和其他腳本一樣用逗號分隔的 `--hosts 名稱1=MAC1,名稱2=MAC2`。只確認一次(`api` 模式只登入 NAS 一次),IP 依序挑，每台各自驗證;有一台名稱或 MAC 不合規則就全部不做，中途某台失敗就停，後面的不做。不能和 `--ip` 一起用。
 - 要指定 IP:加 `--ip 192.0.2.30`(一樣會檢查有沒有人用)。
 - 做完後，主機重開機或重新連線就會拿到這個 IP。
 - 同一個名稱和 MAC 再跑一次不會改任何東西;上次中途失敗時，再跑一次會補完缺的部分。
@@ -45,8 +50,10 @@ bash network/add-host.sh remove node-05
 
 | 項目 | 說明 |
 |---|---|
-| `NAS_SSH` | 連 NAS 用的 ssh 名稱(讀設定、改 DNS 用，不需要 root) |
-| `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、登入時帳號提示的預設值(沒有終端機時直接用它)、密碼檔(空白就當場輸入) |
+| `NAS_SSH` | 連 NAS 用的 ssh 名稱(讀設定、改 DNS、交請求給 DHCP 小幫手用，不需要 root) |
+| `DHCP_MODE` | `helper`(預設，交給 DHCP 小幫手)或 `api`(NAS 網頁 API,要密碼與兩步驟驗證碼) |
+| `HELPER_DIR`、`HELPER_WAIT` | DHCP 小幫手在 NAS 上的資料夾、等它回報的秒數(預設 150)。`HELPER_NET`、`HELPER_RANGE` 是安裝小幫手用的，見 [nas-dhcp-helper.md](nas-dhcp-helper.md) |
+| `NAS_WEB`、`NAS_USER`、`NAS_PW_FILE` | 只有 `api` 模式用:NAS 網頁位址(空白就用 `NAS_SSH` 的 HostName)、登入時帳號提示的預設值(沒有終端機時直接用它)、密碼檔(空白就當場輸入) |
 | `NAS_CACERT`、`NAS_PIN` | 驗證 NAS 網頁憑證用的 CA 檔，或憑證公鑰指紋(`sha256//...`)。都沒填時不驗證憑證，見[限制](#限制) |
 | `DHCP_IF` | NAS 上發實驗室 IP 的網卡，例如 `eth0` |
 | `DHCP_CONF`、`DHCPD_CONF`、`DHCPD_BIN`、`DHCPD_PID`、`NAS_ARP` | NAS 內建 DHCP 的設定檔、產生出來的 dhcpd 設定、dhcpd 程式、dhcpd 的 PID 檔、ARP 表;沒填就用 QNAP 的預設位置 |
@@ -63,12 +70,12 @@ bash network/add-host.sh remove node-05
 
 | 地方 | 做法 | 驗證 |
 |---|---|---|
-| NAS DHCP 保留 | NAS 網頁的「網路與虛擬交換器 → DHCP 伺服器 → 保留的 IP」用的同一個 API(`/netmgr/api.fcgi/api/dhcpd/combo`,只帶保留這一項),由 NAS 自己改設定並重啟 dhcpd | 送出前把新的 host 區塊加進現行 dhcpd 設定的暫存副本跑 `dhcpd -t`;送出後讀回 `DHCP_CONF`,除了這一筆以外都不能變;`DHCPD_CONF` 有這台的 host 區塊、`dhcpd -t` 通過、dhcpd 還在跑 |
+| NAS DHCP 保留 | `helper`:把 `add\|del 名稱 MAC IP` 一行交給 NAS 的 DHCP 小幫手，小幫手驗證後呼叫 NAS 自己的 `qs_util`(和網頁同一個後端)。`api`:NAS 網頁的「網路與虛擬交換器 → DHCP 伺服器 → 保留的 IP」用的同一個 API(`/netmgr/api.fcgi/api/dhcpd/combo`,只帶保留這一項),由 NAS 自己改設定並重啟 dhcpd | 送出前把新的 host 區塊加進現行 dhcpd 設定的暫存副本跑 `dhcpd -t`;送出後讀回 `DHCP_CONF`,除了這一筆以外都不能變;`DHCPD_CONF` 有這台的 host 區塊、`dhcpd -t` 通過、dhcpd 還在跑 |
 | NAS DNS | `DNS_HOSTS` 依 IP 順序插入 `<IP> <名稱>.<網域>`,保留原本的權限;CoreDNS 每 10 秒自動重新載入 | 對 `DNS_SERVER` 查正解與反解 |
 | 這台電腦的 hosts | `HOSTS_FILE` 最後加一行 `<IP><Tab><前綴>.<名稱>` | `getent hosts <前綴>.<名稱>` |
 | 這台電腦的 ssh | `SSH_CONF` 加三處，照現有格式:名稱清單加 `Host <SSH 前綴>.<名稱>`、加 `Host <名稱>` 與 `HostKeyAlias <hosts 前綴>.<名稱>`、共用短名稱的 `Host` 行加上名稱(已被萬用字元涵蓋就不加) | `ssh -G <名稱>`、`ssh -G <SSH 前綴>.<名稱>` |
 
-NAS 內建 DHCP 的設定只能透過網頁或它的 API 改。直接改設定檔會和 NAS 自己的狀態不同步，所以腳本不直接改檔。
+NAS 內建 DHCP 的設定只能透過 NAS 自己的工具(網頁、API、`qs_util`)改。直接改設定檔會和 NAS 自己的狀態不同步，所以腳本與小幫手都不直接改檔。
 
 ## 安全機制
 
@@ -79,11 +86,12 @@ NAS 內建 DHCP 的設定只能透過網頁或它的 API 改。直接改設定�
 - 同時只能跑一個(鎖檔在 `BACKUP_DIR`,讀設定之前就鎖)。確認之後、修改之前會再讀一次 NAS 和本機的檔案，確認期間有人改過就停下，請重跑。
 - **重跑一定驗證**:就算四個地方都已經有了，也會重新檢查 dhcpd 設定、DNS、hosts、ssh,沒過就報錯，不會只因為檔案裡有就說成功。
 - **不刪基礎設施**:`remove` 遇到 DHCP 的閘道、DNS 伺服器，或連 NAS 用的名稱時拒絕。
-- NAS 網頁的 session 和密碼只經標準輸入交給 curl,不會出現在命令列或暫存檔。
+- NAS 網頁的 session 和密碼只經標準輸入交給 curl,不會出現在命令列或暫存檔(`api` 模式)。
+- **小幫手逾時就收回**:`HELPER_WAIT` 秒內沒有結果，就把還沒被拿走的請求刪掉再報錯，不會在報錯之後才偷偷生效;已經被拿走但沒回報時，改用讀回設定檔判斷。`helper` 模式不會自動改走 API。
 
 ## 限制
 
-- 只支援 /24 網段。
+- 只支援 /24 網段。`helper` 模式的名稱最多 32 字，IP 要在小幫手安裝時設定的範圍內。
 - 沒填 `NAS_CACERT` 或 `NAS_PIN` 時不驗證 NAS 網頁的憑證(NAS 目前是自簽憑證),同網段被冒充時管理員密碼可能外洩。建議填 `NAS_PIN`。
 - 判斷 IP 有沒有人用是靠 ping 和 ARP;關機中、又沒有登記的固定 IP 設備偵測不到。這台電腦經 VPN 這類沒有 ARP 的介面連到實驗室時會停下。
 - 鎖只在這台電腦上;兩台管理電腦同時執行時，靠「修改前再讀一次」和讀回比對擋下。
@@ -93,7 +101,7 @@ NAS 內建 DHCP 的設定只能透過網頁或它的 API 改。直接改設定�
 ## 測試
 
 ```bash
-test/run.sh network/test/add-host.bats
+test/run.sh network/test/add-host.bats network/test/nas-dhcp-helper.bats network/test/nas-dhcp-helper-install.bats
 ```
 
-ssh、NAS 網頁 API、dig、ping 都用假指令代替，不會連到 NAS。
+ssh、sudo、NAS 網頁 API、`qs_util`、dig、ping 都用假指令代替，不會連到 NAS。
