@@ -36,7 +36,7 @@ sudo gpu/install-rootless-gpu.sh remove
 CDI spec 的規則:
 
 1. 已經有 `nvidia.com/gpu=all` 就不動。
-2. 沒有的話，啟用 `nvidia-cdi-refresh` 的 `.path` 與 `.service`(`/var/run/cdi` 是 tmpfs,開機要靠 `.service` 重新產生),spec 產生在 `/var/run/cdi`。跑完還是沒有 spec 就報錯。若原本只有 `.service` 永久啟用，`remove` 會停用這次啟用的 `.path`，保留 `/var/run/cdi/nvidia.yaml`。
+2. 沒有的話，啟用 `nvidia-cdi-refresh` 的 `.path` 與 `.service`（`/var/run/cdi` 位於 tmpfs，開機要靠 `.service` 重新產生），spec 產生在 `/var/run/cdi`。跑完還是沒有 spec 就報錯。若原本只有 `.service` 永久啟用，`remove` 會停用這次啟用的 `.path`，保留 `/var/run/cdi/nvidia.yaml`。
 3. toolkit 沒有這個服務的話，用 `nvidia-ctk cdi generate` 產生到 `/etc/cdi`。
 
 Jetson 的 udev 規則只開放 CUDA 會用到的節點:
@@ -59,7 +59,7 @@ Jetson 的 udev 規則只開放 CUDA 會用到的節點:
 - docker 29.2 起,`--gpus all` 會先走 CDI(moby#50228)。rootless dockerd 會從這幾個目錄找 spec:`/etc/cdi`、`/var/run/cdi`、`~/.config/cdi`、`$XDG_RUNTIME_DIR/cdi`(moby#48541、#51624)。
 - 走 CDI 就不會呼叫 `nvidia-container-cli`,所以不需要 `no-cgroups`。在 user namespace 裡,runc 會略過裝置 cgroup 的錯誤，裝置節點用 bind mount 掛進容器。
 - 沒有 CDI spec 時,`--gpus` 會退回 legacy hook。rootless 下會失敗，錯誤是 `bpf_prog_query(BPF_CGROUP_DEVICE) failed: operation not permitted`(NVIDIA/nvidia-container-toolkit#1487)。
-- rootlesskit 啟動時，用 copy-up 的方式把主機的 `/run` 掛進來。啟動當下不存在的 `/run/cdi`,之後才建立也看不到，所以用 tmpfiles.d 讓它開機就存在。
+- rootlesskit 啟動時，用 copy-up 的方式把主機的 `/run` 掛進來。啟動當下不存在的 `/run/cdi`，之後才建立也看不到。`here` 會保留既有 CDI 目錄的權限。為相容於 Ubuntu 22.04，開機時由 tmpfiles.d 套用 `d /run/cdi 0755 root root -`，即使目錄已存在，也會設定其權限與擁有者。
 - Jetson 的 GPU 節點原本分別限 `video`、`render` 群組使用，但 runc 在 rootless 下會洗掉使用者原本的群組。依照決定，能登入的人都能用 GPU,所以直接放寬節點權限，不另外管群組。
 
 ## 實測結果
@@ -105,7 +105,7 @@ Jetson 的 udev 規則只開放 CUDA 會用到的節點:
 - `--gpus all` 需要 Docker 29.2 或更新版本，舊版請用 `--device nvidia.com/gpu=all`。
 - `check` 需要使用者的 rootless dockerd 正在執行，且 `/run/user/<uid>/docker.sock` 必須是 socket。檢查時使用乾淨的環境和暫存的 Docker 設定目錄。
 - toolkit 沒有 `nvidia-cdi-refresh` 時，`here` 在 `/etc/cdi` 產生的 CDI spec 是靜態檔案。升級驅動程式後，請先執行 `remove`，再執行 `here` 重新產生。若 `/etc/cdi/nvidia.yaml` 已存在，`here` 會在覆寫前備份，`remove` 會還原原檔。若備份遺失，`remove` 會警告、保留現有檔案並繼續清理。
-- Jetson 分支只在使用 `nvgpu` 的 Jetson Orin(JetPack 7 / L4T R39)上驗證過，Jetson Thor（OpenRM）尚未驗證。
+- Jetson 分支只在使用 `nvgpu` 的 Jetson Orin（JetPack 7／L4T R39）上驗證過，Jetson Thor（OpenRM）尚未驗證。
 - rootless 容器沒有裝置 cgroup 隔離，看得到主機上的全部 GPU,只靠檔案權限控管。
 - 已經在跑的 rootless dockerd,如果啟動時還沒有 `/run/cdi`,要請使用者執行 `systemctl --user restart docker`。
 - Jetson 的 `nvmap` 維持 0444(和 NVIDIA 預設給 `video` 群組的唯讀一樣),JetPack 7.2 實測 CUDA 可以用。其他 JetPack 版本沒測過。

@@ -47,7 +47,7 @@ dgx_source() {
             }
             /^#/ { next }
             /^[^[:space:]]/ { uris = (tolower($0) ~ /^uris:/) }
-            tolower($0) ~ /^enabled:[[:space:]]*no[[:space:]]*$/ { disabled = 1 }
+            tolower($0) ~ /^enabled:[[:space:]]*(no|false|0|off|disable|without)[[:space:]]*$/ { disabled = 1 }
             uris && /^[^#]*repo\.download\.nvidia\.com\/baseos/ { dgx = 1 }
             END { exit !(found || (dgx && !disabled)) }
         ' "$f"; then
@@ -90,6 +90,7 @@ move_legacy_lists() {
         is_legacy_list "$f" || continue
         [ -n "$bak" ] || { bak="/var/backups/docker-apt-$(date +%Y%m%d-%H%M%S)"; install -m0700 -d "$bak"; }
         mv "$f" "$bak/"
+        trap 'echo "警告：舊來源已移走，Docker 來源可能暫時無法使用。排除錯誤後請重跑 sudo bash onboard/docker-engine.sh here。" >&2' EXIT
         log "舊格式的來源 $f 移到 $bak/"
     done
 }
@@ -106,6 +107,7 @@ here_main() {
     fetch_key
     sources_text > "$SRC"
     chmod 0644 "$SRC"
+    trap - EXIT
     log "寫入 $KEY、$SRC"
     if dgx_source && ! cmp -s "$PIN" <(pin_text); then
         pin_text > "$PIN"
@@ -168,23 +170,20 @@ check_main() {
     for p in "${UBUNTU_PKGS[@]}"; do
         if installed "$p"; then echo "  NG   還有 Ubuntu 的 $p"; fail=1; fi
     done
-    if [ -f "$SRC" ] && grep -Fxq "URIs: $URL" "$SRC"; then
-        echo "  OK   apt 來源 $SRC"
-    else
-        local f legacy=""
-        if [ ! -f "$SRC" ]; then
-            for f in /etc/apt/sources.list.d/*.list; do
-                is_legacy_list "$f" || continue
-                legacy="$f"
-                break
-            done
-        fi
-        if [ -n "$legacy" ]; then
-            echo "  NG   舊格式 $legacy，執行 sudo bash docker-engine.sh here 轉成 docker.sources"
+    local f legacy=0
+    for f in /etc/apt/sources.list.d/*.list; do
+        is_legacy_list "$f" || continue
+        echo "  NG   舊格式 $f，執行 sudo bash onboard/docker-engine.sh here 轉成 docker.sources"
+        legacy=1
+        fail=1
+    done
+    if [ "$legacy" -eq 0 ]; then
+        if [ -f "$SRC" ] && grep -Fxq "URIs: $URL" "$SRC"; then
+            echo "  OK   apt 來源 $SRC"
         else
             echo "  NG   沒有官方 apt 來源 $SRC"
+            fail=1
         fi
-        fail=1
     fi
     if dgx_source; then
         if cmp -s "$PIN" <(pin_text); then echo "  OK   apt pin $PIN"; else echo "  NG   apt pin $PIN"; fail=1; fi

@@ -55,7 +55,7 @@
 
 ### 升級 Docker (`engine`)
 
-若 `check` 提示 Docker 來源仍是舊格式的 `.list`，請執行 `sudo bash onboard/docker-engine.sh here`，將舊檔移到 `/var/backups/docker-apt-*` 並建立 `docker.sources`。
+只要還有舊格式的 Docker `.list`，即使已有 `docker.sources`，`check` 也會逐一列出舊檔並回報 NG。請在專案根目錄執行 `sudo bash onboard/docker-engine.sh here`。腳本會在首次更新套件清單前將舊檔移到 `/var/backups/docker-apt-*`，再建立 `docker.sources`。若中途失敗，Docker 來源可能暫時無法使用。排除錯誤後，重跑同一指令即可重建來源。
 
 `here` 不升級已裝的套件。`sudo bash onboard/docker-engine.sh upgrade` 依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。升級期間 rootful Docker 可能會重啟一次。
 
@@ -63,7 +63,7 @@
 
 若 containerd.io 版本變更，列出的 rootless Docker 使用者請在工作可中斷時各自執行 `systemctl --user restart docker`。重啟前可能因 containerd shim 版本不相容而無法啟動新容器。重啟會停止該使用者正在執行的容器。
 
-有啟用 NVIDIA DGX OS 來源的主機執行 `here` 時會自動寫入 `/etc/apt/preferences.d/docker-official`。接著執行 `upgrade`，將已裝的 Docker 套件升級到官方版本。deb822 來源檔中標示 `Enabled: no` 的段落會略過。若缺少此 pin 檔或內容不符，`check` 會顯示 NG。
+有啟用 NVIDIA DGX OS 來源的主機執行 `here` 時會自動寫入 `/etc/apt/preferences.d/docker-official`。接著執行 `upgrade`，將已裝的 Docker 套件升級到官方版本。deb822 來源檔的 `Enabled` 值若為 `no`、`false`、`0`、`off`、`disable` 或 `without`，該段落會略過。比對時忽略大小寫與值前後的空白。若缺少此 pin 檔或內容不符，`check` 會顯示 NG。
 
 ```text
 Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras

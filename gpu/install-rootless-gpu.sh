@@ -94,7 +94,7 @@ ensure_cdi_dir() {
 }
 
 ensure_run_cdi() {
-    if write_if_changed "$TMPFILES" 'd /run/cdi :0755 :root :root -'; then
+    if write_if_changed "$TMPFILES" 'd /run/cdi 0755 root root -'; then
         record tmpfiles
         log "寫入 $TMPFILES"
     fi
