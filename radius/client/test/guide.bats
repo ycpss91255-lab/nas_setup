@@ -452,6 +452,12 @@ check_settings() {
     [[ "${help%%垃圾桶*}" == *一直要密碼*永久* ]]
 }
 
+@test "macOS 先把網卡位址交給管理者段落說明 Gatekeeper 擋下時的處理" {
+    section="$(awk '/^## 先把網卡位址交給管理者$/ {found=1; next} /^## / && found {exit} found' "$GUIDE/macOS與iPhone/連線說明-macOS.md")"
+    [[ "$section" == *無法驗證開發者*隱私權與安全性*強制打開*"Open Anyway"*終端機* ]]
+    [[ "$section" == *"https://support.apple.com/zh-tw/102445"* ]]
+}
+
 @test "macOS 一直要密碼時依版本指引刪除描述檔" {
     help="$(sed -n '/一直要密碼/,$p' "$GUIDE/macOS與iPhone/連線說明-macOS.md")"
     [[ "$help" == *刪*描述檔* ]]
