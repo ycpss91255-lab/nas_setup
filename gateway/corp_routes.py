@@ -57,8 +57,8 @@ def fixed(cfg):
     return sorted({Net(n) for k in ("CORP_NETS", "EXTRA_ROUTES") for n in cfg[k].split(",") if n})
 
 
-def log(message, warning=False):
-    subprocess.run(["logger", "-t", "corp-routes", "-p", "daemon.warning" if warning else "daemon.info", message], check=True)
+def log(message, level="info"):
+    subprocess.run(["logger", "-t", "corp-routes", "-p", f"daemon.{level}", message], check=True)
 
 
 def secret(path):
@@ -155,7 +155,7 @@ class Router:
         try:
             self.call("POST")
         except Exception:
-            log("路由器登出失敗", True)
+            log("路由器登出失敗", "warning")
 
 
 def reconcile(api, cfg, targets):
@@ -211,7 +211,7 @@ def desired(cfg, seen, live, now):
     recent = sorted(seen, key=lambda ip: (-seen[ip]["last"], ip))
     limit = int(cfg["MAX_ROUTES"]) - len(nets)
     if len(recent) > limit:
-        log("超過路由上限，略過較舊位址 " + ", ".join(recent[limit:]), True)
+        log("超過路由上限，略過較舊位址 " + ", ".join(recent[limit:]), "warning")
     return [str(n) for n in nets] + sorted(ip + "/32" for ip in recent[:limit])
 
 
@@ -236,8 +236,11 @@ def write(path, text, mode):
         path.parent.mkdir(parents=True, mode=0o755)
         path.parent.chmod(0o755)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(text)
-    tmp.chmod(mode)
+    with tmp.open("w") as f:
+        f.write(text)
+        f.flush()
+        os.fchmod(f.fileno(), mode)
+        os.fsync(f.fileno())
     tmp.replace(path)
 
 
@@ -245,18 +248,53 @@ class SyncFailure(ValueError):
     pass
 
 
+def read_state():
+    def nonnegative(value):
+        return type(value) is int and value >= 0
+
+    state = json.loads(STATE.read_text())
+    if not isinstance(state, dict) or not nonnegative(state.get("failures")):
+        raise ValueError
+    alerted = state.get("alerted", False)
+    if type(alerted) is not bool or (alerted and state["failures"] == 0):
+        raise ValueError
+    if not all(nonnegative(state.get(key, 0)) for key in ("count", "success")):
+        raise ValueError
+    seen = state.get("seen", {})
+    if not isinstance(seen, dict):
+        raise ValueError
+    for ip, item in seen.items():
+        IP(ip)
+        if not isinstance(item, dict) or not nonnegative(item.get("last")):
+            raise ValueError
+        if not all(nonnegative(item.get(key, 0)) for key in ("first", "missing")):
+            raise ValueError
+    return state
+
+
 def track(cfg, full=False):
-    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    try:
+        state = read_state()
+    except FileNotFoundError:
+        state = {}
+    except (OSError, ValueError):
+        state = {}
+        log("狀態檔損毀已重建", "warning")
     failures = state.get("failures", 0)
+    state.setdefault("alerted", False)
     try:
         sync(cfg, state, int(time.time()), full)
     except Exception:
-        state["failures"] = failures + 1
-        alert = state["failures"] == int(cfg["FAIL_ALERT"])
-        log("同步連續失敗達警戒值" if alert else "路由同步失敗", alert)
+        failures += 1
+        state["failures"] = failures
+        level = "info"
+        if failures >= int(cfg["FAIL_ALERT"]) and not state["alerted"]:
+            level = "err"
+            state["alerted"] = True
+        log(f"路由同步連續失敗 {failures} 次", level)
         raise SyncFailure from None
     else:
-        state["failures"] = 0
+        state.update(failures=0, alerted=False)
         if failures:
             log("路由同步已恢復")
     finally:
