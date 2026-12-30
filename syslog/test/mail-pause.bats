@@ -154,24 +154,41 @@ pause_mail() {
          END {if (!seen) exit 1}' "$S/log"
 }
 
-@test "mail-pause:滿一分鐘才自動恢復寄信並移除排程" {
+cron_job() {
+    sed -nE '/nas_setup-mail-pause/s/^([^[:space:]]+[[:space:]]+){5}//p' "$S/loaded_crontab" | sed 's/\\%/%/g'
+}
+
+@test "mail-pause:到期前一秒不恢復、到期當下恢復並重新載入排程" {
     set_password secret
-    echo >> "$cron"
-    start=1800000000
+    start=1800000030
     echo "$start" > "$S/now"
     pause_mail 1
-    job=$(sed -nE '/nas_setup-mail-pause/s/^([^[:space:]]+[[:space:]]+){5}//p' "$S/loaded_crontab")
+    job=$(cron_job)
     [ -n "$job" ]
-    echo "$((start + 60 - 1))" > "$S/now"
+    echo "$((start + 89))" > "$S/now"
     sh -c "$job"
     [ "$(alert_mail)" = FALSE ]
     grep -q nas_setup-mail-pause "$cron"
     : > "$S/log"
-    echo 2000000000 > "$S/now"
+    echo "$((start + 90))" > "$S/now"
     sh -c "$job"
     [ "$(alert_mail)" = TRUE ]
     ! grep -q nas_setup-mail-pause "$cron" || false
+    ! grep -q nas_setup-mail-pause "$S/loaded_crontab" || false
+    grep -Fxq '0 3 * * * /bin/true' "$S/loaded_crontab"
     grep -qx restart "$S/log"
+}
+
+@test "mail-pause:自動恢復失敗時保留排程" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    printf '#!/bin/sh\nexit 1\n' > "$S/bin/rsyslog.sh"
+    sh -c "$job"
+    grep -q nas_setup-mail-pause "$cron"
+    grep -q nas_setup-mail-pause "$S/loaded_crontab"
 }
 
 @test "mail-pause:密碼錯誤時不改設定也不建立備份" {
@@ -194,17 +211,25 @@ pause_mail() {
     done
 }
 
-@test "mail-pause:透過 sudo 執行備份指令" {
+@test "mail-pause:透過 sudo 執行每個備份指令" {
     set_password secret
     pause_mail 5
-    grep -Eq '^sudo (.*/)?(mkdir|cp|install)$' "$S/log"
+    for c in mktemp chmod cp; do
+        grep -qx "sudo $c" "$S/log"
+    done
+    ! grep -qx 'sudo setfacl' "$S/log" || false
 }
 
-@test "mail-pause:同一秒內可重複暫停" {
+@test "mail-pause:同一秒內重複暫停會建立不同的備份目錄" {
     set_password secret
     echo 1800000000 > "$S/now"
     pause_mail 5
     pause_mail 5
+    dirs=("$backups"/*/)
+    [ "${#dirs[@]}" -eq 2 ]
+    for d in "${dirs[@]}"; do
+        [ -f "${d}crontab" ]
+    done
 }
 
 @test "mail-pause:resume 開回寄信並移除排程" {
