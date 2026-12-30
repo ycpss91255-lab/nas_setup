@@ -220,12 +220,12 @@ check "LAB_DNS_EXPECT 不是 IPv4 時報錯" grep -q 'error: LAB_DNS_EXPECT must
 write_env 192.0.2.99
 alert dns >/dev/null
 check "答案不對時 trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 1 120
-WRONG='實驗室 DNS 回答錯誤,'
-RESTORED='實驗室 DNS 回答恢復正常,'
+WRONG='Lab DNS wrong answer: incorrect records since '
+RESTORED='Lab DNS fixed: correct answers again since '
 check "觸發後 syslog 收到 PROBLEM" wait_syslog "$WRONG" 120
 LINE="$(syslog_lines | grep -E "$WRONG" || true)"; echo "    $LINE"
 check "一個 PROBLEM 只有一行" test "$(syslog_count "$WRONG")" = 1
-check "這行是 daemon.err、和其他節點一樣的 RFC 3164、主機名稱 zabbix、tag zabbix-alert:" grep -qE '^<27>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-alert: 實驗室 DNS 回答錯誤,[0-9]{2}:[0-9]{2} 起$' <<<"$LINE"
+check "這行是 daemon.err、和其他節點一樣的 RFC 3164、主機名稱 zabbix、tag zabbix-alert:" grep -qE '^<27>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-alert: Lab DNS wrong answer: incorrect records since [0-9]{2}:[0-9]{2}\.$' <<<"$LINE"
 HOURS="$(for d in 0 3600; do date -u -d "@$(( $(date +%s) + 28800 - d ))" +%H; done | paste -sd'|')"
 check "時間是 SYSLOG_TZ(+08:00)的當地時間" grep -qE "^<27>[A-Z][a-z]{2} [ 1-3][0-9] ($HOURS):" <<<"$LINE"
 write_env 192.0.2.10
@@ -263,16 +263,16 @@ zcheck wait-poll "Lab DNS" "$UDP_KEY" 90 || true
 syslog_clear
 STOPPED=$SECONDS
 docker stop -t 1 "$P-agent" >/dev/null
-check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'DNS 檢查程式離線,' 240
+check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'DNS checker offline: cannot check Lab DNS since ' 240
 while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
-check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog '實驗室 DNS 沒有回應\('
+check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'Lab DNS down: no answer over '
 
 RESTARTED="$(date +%s)"
 docker start "$P-agent" >/dev/null
 check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
 check "agent 回來後 DNS item 有新值(晚於重啟)" zcheck healthy "Lab DNS" 240 "--since=$RESTARTED" "$UDP_KEY=1" "$TCP_KEY=1"
 sleep 60
-check "agent 回來的過程中也不送 no answer" no_syslog '實驗室 DNS 沒有回應\('
+check "agent 回來的過程中也不送 no answer" no_syslog 'Lab DNS down: no answer over '
 
 write_env 192.0.2.10
 alert dns >/dev/null

@@ -429,7 +429,7 @@ EOF
     local line
     line="$(cat "$T/alerts")"
     [[ "$line" =~ $header ]]
-    [ "${line#*nas-crit-change: }" = "重要設定被修改:${BASH_REMATCH[2]} 的 /etc/sudoers.d,帳號 $4,時間 ${BASH_REMATCH[1]}。5 分鐘內同主機的其他修改只記錄不寄信" ]
+    [ "${line#*nas-crit-change: }" = "Critical config changed on ${BASH_REMATCH[2]}: /etc/sudoers.d by $4 at ${BASH_REMATCH[1]}. Further changes on this host within 5 min are logged without mail." ]
 }
 
 audit_events() {

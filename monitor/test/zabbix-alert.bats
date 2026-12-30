@@ -86,13 +86,13 @@ check_line() {
 
 @test "Host down: PROBLEM 用 since 顯示下線時間和檢查頻率" {
     send_event PROBLEM 1704067200 1704067380
-    check_line "主機下線:$node,08:00 確認下線，已連續 3 次(每 30 分鐘一次)沒有回應"
+    check_line "Host down: $node has not responded since 08:00 (3 checks, 90 min)."
 }
 
 @test "Host down: RECOVERY 用 recovered 顯示恢復時間並依指定時區跨日" {
     send_event PROBLEM 1704067200 0 -03:30
     send_event RECOVERY 1704067200 1704067380 -03:30
-    check_line "主機恢復:$node,20:33 恢復回應"
+    check_line "Host up: $node responding again since 20:33."
 }
 
 check_now() {
@@ -106,18 +106,18 @@ check_now() {
 }
 
 @test "Host down: since 非數字時用現在時間" {
-    check_now PROBLEM "主機下線:$node,HH:MM 確認下線，已連續 3 次(每 30 分鐘一次)沒有回應" unknown 1704067380
+    check_now PROBLEM "Host down: $node has not responded since HH:MM (3 checks, 90 min)." unknown 1704067380
 }
 
 @test "Host down: recovered 非數字時用現在時間" {
     send_event PROBLEM 1704067200 0
-    check_now RECOVERY "主機恢復:$node,HH:MM 恢復回應" 1704067200 unknown
+    check_now RECOVERY "Host up: $node responding again since HH:MM." 1704067200 unknown
 }
 
 @test "非主機下線事件的 since 或 recovered 非數字時也用現在時間" {
     trigger="Lab DNS: wrong answer"
-    check_now PROBLEM "實驗室 DNS 回答錯誤,HH:MM 起" unknown 1704067380
-    check_now RECOVERY "實驗室 DNS 回答恢復正常,HH:MM" 1704067200 unknown
+    check_now PROBLEM "Lab DNS wrong answer: incorrect records since HH:MM." unknown 1704067380
+    check_now RECOVERY "Lab DNS fixed: correct answers again since HH:MM." 1704067200 unknown
 }
 
 @test "Host down: rate limit 內重複事件與對應恢復都不送" {
@@ -140,52 +140,52 @@ check_messages() {
 }
 
 @test "實驗室對外線路中斷與恢復" {
-    check_messages "Lab uplink down" "實驗室對外線路中斷:$node,08:00 起連不到外網" "實驗室對外線路恢復:$node,08:03 恢復"
+    check_messages "Lab uplink down" "Lab uplink down: $node cannot reach the internet since 08:00." "Lab uplink up: $node reaching the internet again since 08:03."
 }
 
 @test "DNS UDP 沒有回應與恢復" {
-    check_messages "Lab DNS: no answer over UDP" "實驗室 DNS 沒有回應(一般查詢),08:00 起" "實驗室 DNS 恢復回應(一般查詢),08:03"
+    check_messages "Lab DNS: no answer over UDP" "Lab DNS down: no answer over UDP since 08:00." "Lab DNS up: answering over UDP again since 08:03."
 }
 
 @test "DNS TCP 沒有回應與恢復" {
-    check_messages "Lab DNS: no answer over TCP" "實驗室 DNS 沒有回應(備援查詢),08:00 起" "實驗室 DNS 恢復回應(備援查詢),08:03"
+    check_messages "Lab DNS: no answer over TCP" "Lab DNS down: no answer over TCP since 08:00." "Lab DNS up: answering over TCP again since 08:03."
 }
 
 @test "DNS 回答錯誤與恢復" {
-    check_messages "Lab DNS: wrong answer" "實驗室 DNS 回答錯誤,08:00 起" "實驗室 DNS 回答恢復正常,08:03"
+    check_messages "Lab DNS: wrong answer" "Lab DNS wrong answer: incorrect records since 08:00." "Lab DNS fixed: correct answers again since 08:03."
 }
 
 @test "DNS 檢查程式離線與恢復" {
-    check_messages "Lab DNS: checker agent unavailable" "DNS 檢查程式離線,08:00 起無法檢查 DNS" "DNS 檢查程式恢復,08:03"
+    check_messages "Lab DNS: checker agent unavailable" "DNS checker offline: cannot check Lab DNS since 08:00." "DNS checker online: checking Lab DNS again since 08:03."
 }
 
 @test "Host down: 出現在中間時使用未知事件的告警與恢復訊息" {
     trigger="Other Host down: check"
-    check_messages "$trigger" "監控告警:主機 $node 有未分類的異常，事件編號 101,請到監控網頁查看" "監控恢復:主機 $node 的異常(事件編號 101)已恢復,08:03"
+    check_messages "$trigger" "Monitoring alert: $node has an unclassified problem (event 101), see the monitoring web page." "Monitoring recovered: $node problem (event 101) resolved at 08:03."
 }
 
 @test "對外線路中斷名稱帶後綴也能辨識" {
-    check_messages "Lab uplink down: no route" "實驗室對外線路中斷:$node,08:00 起連不到外網" "實驗室對外線路恢復:$node,08:03 恢復"
+    check_messages "Lab uplink down: no route" "Lab uplink down: $node cannot reach the internet since 08:00." "Lab uplink up: $node reaching the internet again since 08:03."
 }
 
 @test "憑證檢查沒有資料與恢復" {
-    check_messages "Lab certificates: node-01:443 has no data" "憑證檢查沒有資料:node-01:443,08:00 起拿不到憑證資訊" "憑證檢查恢復:node-01:443,08:03 恢復取得資料"
+    check_messages "Lab certificates: node-01:443 has no data" "Certificate check failed: no data for node-01:443 since 08:00." "Certificate check recovered: data for node-01:443 again since 08:03."
 }
 
 @test "憑證快到期與更新" {
-    check_messages "Lab certificates: node-01:443 expires in less than 30 days" "憑證快到期:node-01:443 的憑證剩不到 30 天,08:00 發現" "憑證到期提醒解除:node-01:443 的憑證已更新,08:03"
+    check_messages "Lab certificates: node-01:443 expires in less than 30 days" "Certificate expiring: node-01:443 expires in less than 30 days (seen 08:00)." "Certificate renewed: node-01:443 no longer expiring soon (08:03)."
 }
 
 @test "憑證無效與恢復有效" {
-    check_messages "Lab certificates: node-01:443 not valid for the lab CA" "憑證無效:node-01:443 的憑證不是實驗室憑證簽發中心簽發或已失效,08:00 起" "憑證恢復有效:node-01:443,08:03"
+    check_messages "Lab certificates: node-01:443 not valid for the lab CA" "Certificate invalid: node-01:443 is not signed by the lab CA or has expired since 08:00." "Certificate valid: node-01:443 is valid again since 08:03."
 }
 
 @test "實驗室憑證簽發中心快到期與提醒解除" {
-    check_messages "Lab certificates: CA expires in less than 90 days" "實驗室憑證簽發中心快到期：剩不到 90 天,08:00 發現" "實驗室憑證簽發中心到期提醒解除,08:03"
+    check_messages "Lab certificates: CA expires in less than 90 days" "Lab CA expiring: expires in less than 90 days (seen 08:00)." "Lab CA renewed: no longer expiring soon (08:03)."
 }
 
 @test "所有已知告警與恢復都不使用未分類訊息或夾帶原始欄位" {
-    local forbidden='監控告警:|監控恢復:|trigger=|PROBLEM|RECOVERY|Lab |host=|severity=|event=|CA'
+    local forbidden='Monitoring alert:|Monitoring recovered:|trigger=|PROBLEM|RECOVERY|host=|severity=|event='
     for trigger in \
         "Host down: no response for 3 checks" \
         "Lab uplink down" "Lab uplink down: no route" \
