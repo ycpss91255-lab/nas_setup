@@ -49,7 +49,7 @@ for dir in "$here" "$HOME/Desktop" "$HOME"; do
     [ -d "$dir" ] && [ ! -L "$path" ] || continue
     if printf '%s\n' "$report" 2>/dev/null > "$path"; then
         if [ "$UI_LANG" = zh ]; then
-            sed '1s/^Hostname: /主機名稱：/;s/(Wired) MAC:/（有線）MAC：/;s/  Permanent MAC: /  永久 MAC：/' <<< "$report"
+            sed '1s/^Hostname: /主機名稱：/;s/ (Wi-Fi) MAC: / （無線網卡）MAC 位址：/;s/ (Wired) MAC: / （有線）MAC 位址：/;s/  Permanent MAC: unknown/  永久 MAC 位址：未知/;s/  Permanent MAC: /  永久 MAC 位址：/;s/  <== Wi-Fi$/  <== 無線網卡/' <<< "$report"
         else
             printf '%s\n' "$report"
         fi
