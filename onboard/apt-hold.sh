@@ -58,7 +58,7 @@ case "$cmd" in
         log "寫入 $FILE"
         tmp=
         trap 'rm -f "$tmp"' EXIT
-        if [ ! -e "$ORIG" ] && [ ! -e "$ABSENT" ]; then
+        if [ ! -e "$ORIG" ] && [ ! -L "$ORIG" ] && [ ! -e "$ABSENT" ]; then
             if [ -e "$FILE" ]; then
                 tmp="$(mktemp "$STATE/.$NAME.XXXXXX")"
                 cp -a "$FILE" "$tmp"
@@ -67,7 +67,7 @@ case "$cmd" in
                 : > "$ABSENT"
             fi
         fi
-        tmp="$(mktemp --suffix=.dpkg-tmp "$DIR/.$NAME.XXXXXX")"
+        tmp="$(mktemp "$STATE/.$NAME.XXXXXX")"
         expected > "$tmp"
         chmod 0644 "$tmp"
         mv "$tmp" "$FILE" ;;
@@ -76,7 +76,7 @@ case "$cmd" in
         cmp -s "$FILE" <(expected) || die "$FILE 內容不符"
         log "$FILE 內容正確" ;;
     remove)
-        if [ -e "$ORIG" ]; then
+        if [ -e "$ORIG" ] || [ -L "$ORIG" ]; then
             log "還原 $FILE"
             mv "$ORIG" "$FILE"
         elif [ -e "$ABSENT" ]; then
