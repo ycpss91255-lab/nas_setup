@@ -41,7 +41,8 @@ apt_q() {
 }
 
 install_history() {
-    cat > "$PROFILE" <<'PROFILE'
+    local content
+    content="$(cat <<'PROFILE'
 if [ -n "${BASH_VERSION:-}" ]; then
     case $- in
         *i*)
@@ -56,7 +57,11 @@ if [ -n "${BASH_VERSION:-}" ]; then
     esac
 fi
 PROFILE
-    chmod 644 "$PROFILE"
+)"
+    if ! cmp -s "$PROFILE" <<< "$content"; then
+        printf '%s\n' "$content" > "$PROFILE"
+        chmod 644 "$PROFILE"
+    fi
     if ! grep -Fxqs "$SOURCE_LINE" "$BASHRC"; then
         if [ -s "$BASHRC" ] && [ -n "$(tail -c 1 "$BASHRC")" ]; then printf '\n' >> "$BASHRC"; fi
         printf '%s\n' "$SOURCE_LINE" >> "$BASHRC"
@@ -67,9 +72,10 @@ watch_paths() {
     local key="$1" path resolved
     shift
     for path; do
-        if [ "$key" = crit ]; then
+        if [ "$key" = crit ] || { [ "$key" = critdir ] && [ -d "$path" ]; }; then
             [ -e "$path" ] || [ -d "${path%/*}" ] || continue
-            resolved="$(readlink -f "$path")"
+            resolved="$(readlink -f "$path")" || continue
+            [ -d "${resolved%/*}" ] || continue
             printf '%s\n' "-w $resolved -p wa -k crit-$resolved"
         elif [ -e "$path" ]; then
             printf '%s\n' "-w $(readlink -f "$path") -p wa -k $key"
@@ -78,11 +84,15 @@ watch_paths() {
 }
 
 render_rules() {
+    render_all_rules | awk '$1 != "-w" || !seen[$2]++'
+}
+
+render_all_rules() {
     echo '-b 8192'
     echo '-a always,exclude -F msgtype=BPF'
     local name uid home shell
-    watch_paths crit /etc/{sudoers,sudoers.d,passwd,shadow,group,gshadow,ssh/sshd_config,ssh/sshd_config.d} \
-        /etc/{pam.d,sssd,nsswitch.conf,nftables.conf,nftables.d,audit}
+    watch_paths crit /etc/{sudoers,passwd,shadow,group,gshadow,ssh/sshd_config,nsswitch.conf,nftables.conf}
+    watch_paths critdir /etc/{sudoers.d,ssh/sshd_config.d,pam.d,sssd,nftables.d,audit}
     while IFS=: read -r name _ uid _ _ home shell; do
         if [[ "$name" = root || ( "$uid" -ge 1000 && "${shell##*/}" != nologin && "${shell##*/}" != false ) ]]; then
             watch_paths crit "$home/.ssh/authorized_keys"
@@ -135,7 +145,7 @@ render_filter() {
 template(name="nas-crit-change" type="string"
     string="<83>%TIMESTAMP% %HOSTNAME% nas-crit-change: path=%$!path% auid=%$!auid% exe=%$!exe% comm=%$!comm% audit=%$!auditTime% 5 分鐘內同主機其他重要異動只記錄不寄信，請查 NAS 紀錄")
 if ($programname == "audispd" or $programname == "audisp-syslog")
-    and re_match($msg, "(^| )type=SYSCALL ")
+    and re_match($msg, "^ ?type=SYSCALL ")
     and re_match($msg, " success=yes ")
     and re_match($msg, " key=\"?crit-") then {
     set $!path = re_extract($msg, " key=\"?crit-([^\" ]+)", 0, 1, "");
