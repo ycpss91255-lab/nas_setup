@@ -588,3 +588,31 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     run grep -nF '點「刪除」' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
+
+@test "Android 說明安裝憑證的選單路徑照 Google 目前的名稱" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
+    sec="$(grep -nE '^ +[0-9]+\. 打開設定 → 安全性與隱私權。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    more="$(grep -nE '^ +[0-9]+\. 點「其他安全性設定」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    enc="$(grep -nE '^ +[0-9]+\. 點「加密和憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    [ -n "$sec" ]
+    [ -n "$more" ]
+    [ -n "$enc" ]
+    [ "$more" -eq "$((sec + 1))" ]
+    [ "$enc" -eq "$((more + 1))" ]
+}
+
+@test "Android 說明每個編號步驟只有一個動作：不用逗號、頓號或句號串接" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|、|；|。.|然後|並且'" _ "$doc"
+    [ -z "$output" ] || { echo "$output"; false; }
+}
+
+@test "Android 說明的線上憑證狀態維持在密碼之後，不改動 #474 沒要求的欄位順序" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    pw="$(grep -nFx '| 密碼 | LDAP 密碼 |' "$doc" | cut -d: -f1)"
+    ocsp="$(grep -nFx '| 線上憑證狀態 | 維持預設 |' "$doc" | cut -d: -f1)"
+    [ -n "$pw" ]
+    [ -n "$ocsp" ]
+    [ "$ocsp" -eq "$((pw + 1))" ]
+}
