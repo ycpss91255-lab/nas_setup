@@ -70,6 +70,7 @@ SH
 }
 
 teardown() {
+    [ ! -e /.dockerenv.noise ] || mv /.dockerenv.noise /.dockerenv
     [ -z "${ROOT:-}" ] || rm -rf "$ROOT"
 }
 
@@ -324,10 +325,14 @@ TXT
 @test "非容器環境跳過時不刪除外部已設定的 ROOT" {
     keep="$(mktemp -d)"
     touch "$keep/keep"
+    [ ! -e /.dockerenv.noise ]
     mv /.dockerenv /.dockerenv.noise
     run env ROOT="$keep" bats -f '有未完成的相依服務' "$BATS_TEST_FILENAME"
-    mv /.dockerenv.noise /.dockerenv
+    [ -e /.dockerenv ] || mv /.dockerenv.noise /.dockerenv
     echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"1..1"* ]]
+    [[ "$output" == *"# skip"* ]]
     [ -f "$keep/keep" ]
     rm -rf "$keep"
 }
