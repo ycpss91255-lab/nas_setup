@@ -27,6 +27,16 @@ host="${1#*@}"; shift
 [ "$host" = nas-test ] || [ "$host" = "${SSH_ALT:-nas-test}" ] || { echo "ssh: unknown host $host" >&2; exit 255; }
 if tr '\0' '\n' < /proc/$PPID/environ 2>/dev/null | grep -q '^ADD_HOST_SID='; then touch "$T/sid-in-env"; fi
 if [ -f "$T/ssh-down" ] && [[ "$*" == *"$T/helper/re"* ]] && [[ "$*" != *"cat >"* ]]; then exit 255; fi
+if [ -f "$T/poll-count" ] && [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
+    if [ "$(cat "$T/poll-count")" = 0 ]; then
+        bash "$T/helper/nas-dhcp-helper-root.sh" --conf "$T/helper/helper.conf" run >> "$T/log/helper" 2>&1 || exit 1
+    fi
+    sleep() {
+        echo "$(( $(cat "$T/poll-count") + 1 ))" > "$T/poll-count"
+        command sleep "$@"
+    }
+    export -f sleep
+fi
 exec bash -c "$*"
 EOF
     cat > "$T/bin/curl" <<'EOF'
@@ -1272,10 +1282,14 @@ EOF
 }
 
 @test "add-host:第二輪等待的最後一秒才出現的結果也收得到" {
-    HWAIT=3 helper_mode
+    NOHELPER=1 HLOOP=0 HWAIT=3 helper_mode
+    install -m 644 /repo/network/nas-dhcp-helper-root.sh "$H/nas-dhcp-helper-root.sh"
+    echo 0 > "$T/poll-count"
     printf 'sleep 5.5\n' > "$T/qs-hook"
     run ahh add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
+    [ "$(cat "$T/poll-count")" -eq 6 ]
+    [[ "$output" == *"再等它回報結果"* ]]
     [[ "$output" == *"DHCP 小幫手:add box-02"*"完成"* ]]
 }
