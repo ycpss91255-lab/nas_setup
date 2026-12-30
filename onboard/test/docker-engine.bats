@@ -553,6 +553,16 @@ assert_pin_unchanged_on_rerun() {
     ! calls | grep -Eq '^apt-get (.* )?(remove|purge) ' || false
 }
 
+@test "docker-engine:原本是 docker.io 時 restore 不移除 docker-ce" {
+    export FAKE_INSTALLED=docker.io,containerd,runc
+    bash "$S" here
+    official_installed
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    ! calls | grep -Eq '^apt-get (.* )?(remove|purge) ' || false
+}
+
 @test "docker-engine:restore 移除新裝的 Docker 和新增的設定" {
     export FAKE_INSTALLED=
     bash "$S" here
@@ -563,5 +573,9 @@ assert_pin_unchanged_on_rerun() {
     [ ! -e "$SRC" ]
     [ ! -e "$KEY" ]
     [ ! -e "$PIN" ]
-    calls | grep -E '^apt-get (.* )?(remove|purge) ' | grep -Eq ' docker-ce( |$)'
+    ! calls | grep -q purge || false
+    line="$(calls | grep -E '^apt-get (.* )?remove ' | grep -v '^apt-get -s ')"
+    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras; do
+        [[ " $line " == *" $p "* ]]
+    done
 }

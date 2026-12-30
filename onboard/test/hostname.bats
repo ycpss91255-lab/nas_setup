@@ -99,3 +99,10 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ "$(cat "$T/hn")" = node-01 ]
     cmp "$T/after" /etc/hosts
 }
+
+@test "hostname:非 root 執行 restore 要求 root" {
+    stub id 'echo 1000'
+    run s restore
+    [ "$status" -ne 0 ]
+    [[ "$output" == *root* ]]
+}

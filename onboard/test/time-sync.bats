@@ -173,3 +173,24 @@ chrony_box() {
     calls | grep -Eq 'timedatectl set-ntp false|systemctl disable .*systemd-timesyncd'
     calls | grep -Eq 'timedatectl set-ntp false|systemctl (stop|disable --now) .*systemd-timesyncd'
 }
+
+@test "time-sync:非 root 執行 restore 要求 root" {
+    stub id 'echo 1000'
+    run s restore
+    [ "$status" -ne 0 ]
+    [[ "$output" == *root* ]]
+}
+
+@test "time-sync:只有 chronyd.service 時 restore 操作 chronyd" {
+    chrony_box
+    stub systemctl 'case "$1" in
+        show) [ "${@: -1}" = chrony ] && echo not-found || echo loaded ;;
+        is-active) [ "${@: -1}" = chronyd ] || exit 3 ;;
+        restart|stop|start) [ "${@: -1}" = chronyd ] || exit 5 ;;
+    esac'
+    s here --server 192.0.2.10
+    : > "$T/log/calls"
+    run s restore
+    [ "$status" -eq 0 ]
+    calls | grep -q '^systemctl restart chronyd'
+}

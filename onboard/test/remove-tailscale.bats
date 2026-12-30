@@ -87,3 +87,34 @@ installed() {
     [[ "$output" =~ 重新(加入|登入|認證|授權|驗證) ]]
     ! calls | grep -q '^tailscale up' || false
 }
+
+@test "remove-tailscale:restore 還原來源、先 update 再安裝並啟動,重跑 here 不覆蓋首次備份" {
+    installed
+    cp /etc/apt/sources.list.d/tailscale.list "$T/list"
+    s here
+    stub dpkg-query 'exit 1'
+    s here
+    : > "$T/log/calls"
+    run s restore
+    [ "$status" -eq 0 ]
+    cmp "$T/list" /etc/apt/sources.list.d/tailscale.list
+    u="$(calls | grep -n '^apt-get .*update' | head -1 | cut -d: -f1)"
+    i="$(calls | grep -n '^apt-get .*install .*tailscale' | head -1 | cut -d: -f1)"
+    [ -n "$u" ] && [ -n "$i" ] && [ "$u" -lt "$i" ]
+    calls | grep -q '^systemctl enable --now tailscaled'
+}
+
+@test "remove-tailscale:原本沒安裝時 restore 不安裝" {
+    s here
+    : > "$T/log/calls"
+    run s restore
+    [ "$status" -eq 0 ]
+    ! calls | grep -q '^apt-get ' || false
+}
+
+@test "remove-tailscale:非 root 執行 restore 要求 root" {
+    stub id 'echo 1000'
+    run s restore
+    [ "$status" -ne 0 ]
+    [[ "$output" == *root* ]]
+}
