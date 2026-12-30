@@ -473,6 +473,9 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             if args.action == "strict-off":
                 return strict_off()
+            if (args.action == "confirm" and (STATE / "applied").exists() and
+                    run("systemctl", "is-active", TIMER + ".timer", optional=True) != "active"):
+                return (STATE / "confirmed").touch()
             applied()
             if args.action == "applied":
                 return
