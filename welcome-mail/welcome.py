@@ -94,6 +94,7 @@ class Consumer:
             return
         uid = attrs["uid"][0].decode()
         cn = attrs.get("cn", [b""])[0].decode() or uid
+        self.save()
         try:
             self.send(address, uid, cn)
         except (OSError, ValueError):
