@@ -59,7 +59,7 @@ case "$cmd" in
         tmp=
         trap 'rm -f "$tmp"' EXIT
         if [ ! -e "$ORIG" ] && [ ! -L "$ORIG" ] && [ ! -e "$ABSENT" ]; then
-            if [ -e "$FILE" ] || [ -L "$FILE" ]; then
+            if [ -e "$FILE" ]; then
                 tmp="$(mktemp "$STATE/.$NAME.XXXXXX")"
                 cp -a "$FILE" "$tmp"
                 mv "$tmp" "$ORIG"
