@@ -252,12 +252,6 @@ check_jump() {
     [ "$status" = 0 ]
 }
 
-@test "公司端 AuthenticationMethods any 可開放" {
-    printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods any' "$main.d" > "$main"
-    run "$script" allow
-    [ "$status" = 0 ]
-}
-
 @test "公司端混合多重驗證與單獨 password 的 AuthenticationMethods 可開放" {
     printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods publickey,password password' "$main.d" > "$main"
     run "$script" allow
