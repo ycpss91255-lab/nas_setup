@@ -25,7 +25,8 @@ check_report() {
     mv "$file" "$T/english"
     run bash "$script" --lang zh
     [ "$status" = 0 ]
-    [[ "$output" == *"$file"*把這個檔案交給管理者* ]]
+    [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"<== 無線網卡"*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理者* ]]
+    [[ "$output" != *"MAC:"* && "$output" != *"(Wi-Fi)"* && "$output" != *"<== Wi-Fi"* && "$output" != *Wired* && "$output" != *Permanent* && "$output" != *Hostname* ]]
     cmp "$T/english" "$file"
     [ ! -e "$desktop_file" ]
 

@@ -197,6 +197,8 @@ Describe 'wifi-mac-windows' {
         Remove-Item $file
         $screen = & $scriptPath --lang zh | Out-String
         $screen | Should -Match '把這個檔案交給管理者'
+        $screen | Should -Match '(?s)主機名稱.*Radio （無線網卡）MAC 位址：.*永久 MAC 位址：.*<== 無線網卡.*LAN （有線）MAC 位址：'
+        $screen | Should -Not -Match 'MAC:|\(Wi-Fi\)|<== Wi-Fi|Wired|Permanent|Hostname'
         $screen | Should -Match ([regex]::Escape($file))
         Get-Content -Raw $file | Should -Be $report
         $desktopFile | Should -Not -Exist
