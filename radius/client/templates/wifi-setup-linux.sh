@@ -39,7 +39,7 @@ USAGE
         return
     fi
     cat <<'USAGE'
-設定實驗室 Wi-Fi（__WIFI_SSID__,WPA2/WPA3-Enterprise,EAP-TTLS + PAP）。用 NetworkManager。
+設定實驗室 Wi-Fi（__WIFI_SSID__，WPA2/WPA3-Enterprise，EAP-TTLS + PAP）。用 NetworkManager。
 
   bash wifi-setup-linux.sh [--user <LDAP 帳號>] [選項]
   bash wifi-setup-linux.sh --remove [--name <連線名稱>] [--lang en|zh]
@@ -196,7 +196,7 @@ select_device() {
         dev="${devices[i]}"
         printf '%d) %s  %s  %s\n' "$((i+1))" "$dev" "$(perm_mac "$dev")" "${states[i]}" >&2
     done
-    [ -t 0 ] && t "Choose the Wi-Fi device [1-$count]: " "請選擇無線網卡 [1-$count]:" >&2
+    [ -t 0 ] && t "Choose the Wi-Fi device [1-$count]: " "請選擇無線網卡 [1-$count]：" >&2
     if IFS= read -r choice; then
         for i in "${!devices[@]}"; do
             if [ "$choice" = "$((i+1))" ]; then
@@ -280,7 +280,7 @@ if [ "$ASK" = 0 ]; then
     rm -rf "$hist"
     stored="$(nmcli -s -t -f 802-1x.password connection show uuid "$NEW_UUID" 2>/dev/null || true)"
     stored="${stored#802-1x.password:}"
-    [ "$stored" = "$PASSWORD" ] || { stored=""; fail_new "Could not verify the saved password. Check your desktop login and keyring or use --ask-every-time" "密碼沒有存進金鑰圈（沒有桌面登入或金鑰圈鎖著?），可改用 --ask-every-time"; }
+    [ "$stored" = "$PASSWORD" ] || { stored=""; fail_new "Could not verify the saved password. Check your desktop login and keyring or use --ask-every-time" "密碼沒有存進金鑰圈（沒有桌面登入或金鑰圈鎖著？），可改用 --ask-every-time"; }
     stored=""
     PASSWORD=""
     trap - INT TERM HUP
@@ -296,7 +296,7 @@ connection_failed() {
     nmcli connection down uuid "$NEW_UUID" >/dev/null 2>&1 || true
     say "Connection to $SSID failed. Check these possible causes:" "連線到 $SSID 失敗，請依序檢查："
     mac="$(perm_mac "$IFNAME")"
-    say "1. The Wi-Fi device $IFNAME is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC ($mac)。"
+    say "1. The Wi-Fi device $IFNAME is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC（$mac）。"
     say "2. Wrong account or password. Use your LDAP account, not the Wi-Fi name." "2. 帳號或密碼錯誤。請填 LDAP 帳號，不是 Wi-Fi 名稱。"
     say "3. Your account is not in the Wi-Fi group. Ask the administrator to add it." "3. 帳號不在 Wi-Fi 群組，請管理員加入。"
     say "4. You are out of range of $SSID." "4. 不在 $SSID 的訊號範圍內。"
