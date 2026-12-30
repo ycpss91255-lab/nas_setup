@@ -321,7 +321,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[連線說明](guide/連線說明.md#選你的系統)中的 [Linux「連不上」](guide/Linux/連線說明-Linux.md#連不上) |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[連線說明](guide/連線說明.md#登記裝置)中的 [Linux「連不上」](guide/Linux/連線說明-Linux.md#連不上) |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
