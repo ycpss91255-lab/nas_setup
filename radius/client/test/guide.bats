@@ -549,9 +549,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ "$mac_step" -lt "$save" ]
     grep -Fxq '| 安全性 | WPA2-Enterprise |' "$doc"
     grep -Fxq '| 隱藏的網路 | 是 |' "$doc"
-    grep -Fq '外層只送出 `anonymous`' "$doc"
-    grep -Fq '真正的 LDAP 帳號在加密通道裡傳送' "$doc"
-    grep -Fq '不會在空中以明文傳送' "$doc"
+    grep -Fxq '「匿名身分」填 `anonymous`，大家都填一樣沒問題。外層只送出 `anonymous`，真正的 LDAP 帳號在加密通道裡傳送，不會在空中以明文傳送。' "$doc"
     run grep -nE '(^|[^不])會在空中以明文傳送' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     grep -q '大家都填.*沒問題' "$doc"
@@ -561,7 +559,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 
 @test "Android 說明一行一個動作：含箭頭的行只能是編號的「打開設定 → 某頁」" {
     doc="$GUIDE/Android/連線說明-Android.md"
-    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'; grep -n '→' \"\$1\" | grep -F '，'" _ "$doc"
+    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'; grep -n '→' \"\$1\" | grep -F -e '，' -e '、' -e '點' -e '後'; grep -n '→' \"\$1\" | grep -E '。.'" _ "$doc"
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
@@ -580,7 +578,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ -n "$name" ]
     [ -n "$confirm" ]
     [ "$name" -eq "$((pick + 1))" ]
-    [ "$confirm" -gt "$name" ]
+    [ "$confirm" -eq "$((name + 1))" ]
 }
 
 @test "Android 連不上的排障用 Google 的「清除」" {
