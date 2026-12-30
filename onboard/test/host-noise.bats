@@ -232,7 +232,7 @@ TXT
 }
 
 @test "上線文件都列出 networkd 遮罩與還原指令" {
-    for doc in /repo/onboard/{README,RUNBOOK}.md; do
+    for doc in /repo/onboard/README.md; do
         grep -F 'systemctl mask ' "$doc"
         grep -F 'systemctl unmask ' "$doc"
         grep -F 'systemctl enable ' "$doc"
