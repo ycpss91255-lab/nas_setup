@@ -51,7 +51,9 @@ umask 077
 mkdir -p $dir/state
 cd $dir
 test -f /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
+test \"\$(stat -c %a /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw)\" = 600
 test -f /share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender
+test \"\$(stat -c %a /share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender)\" = 600
 test -f '$LDAP_CA_FILE'
 test -f '$LDAP_PASSWORD_FILE'
 tar -xf -
