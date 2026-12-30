@@ -239,8 +239,8 @@ def write(path, text, mode):
     with tmp.open("w") as f:
         f.write(text)
         f.flush()
+        os.fchmod(f.fileno(), mode)
         os.fsync(f.fileno())
-    tmp.chmod(mode)
     tmp.replace(path)
 
 
@@ -248,11 +248,33 @@ class SyncFailure(ValueError):
     pass
 
 
+def read_state():
+    def nonnegative(value):
+        return type(value) is int and value >= 0
+
+    state = json.loads(STATE.read_text())
+    if not isinstance(state, dict) or not nonnegative(state.get("failures")):
+        raise ValueError
+    alerted = state.get("alerted", False)
+    if type(alerted) is not bool or (alerted and state["failures"] == 0):
+        raise ValueError
+    if not all(nonnegative(state.get(key, 0)) for key in ("count", "success")):
+        raise ValueError
+    seen = state.get("seen", {})
+    if not isinstance(seen, dict):
+        raise ValueError
+    for ip, item in seen.items():
+        IP(ip)
+        if not isinstance(item, dict) or not nonnegative(item.get("last")):
+            raise ValueError
+        if not all(nonnegative(item.get(key, 0)) for key in ("first", "missing")):
+            raise ValueError
+    return state
+
+
 def track(cfg, full=False):
     try:
-        state = json.loads(STATE.read_text())
-        if not isinstance(state, dict) or type(state.get("failures")) is not int or state["failures"] < 0:
-            raise ValueError
+        state = read_state()
     except FileNotFoundError:
         state = {}
     except (OSError, ValueError):
