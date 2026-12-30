@@ -105,7 +105,7 @@ install_filter() {
         cp -a "$FILTER" "$old"
     fi
     cat > "$FILTER" <<'CONF'
-if $programname == "audisp-syslog" and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
+if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
 CONF
     chmod 644 "$FILTER"
     if ! rsyslogd -N1; then
@@ -155,7 +155,7 @@ here() {
     render_rules > "$RULES"
     systemctl enable --now auditd
     restart_auditd
-    augenrules --load || die "載入稽核規則失敗"
+    augenrules --load || { sleep 2; augenrules --load; } || die "載入稽核規則失敗"
     check_keys
     install_history
     log "已設定主機稽核與 Bash 歷史紀錄(syslog 轉送 $1)"
