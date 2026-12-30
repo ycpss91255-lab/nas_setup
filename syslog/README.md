@@ -23,6 +23,7 @@
 - 內建 Wi-Fi 驅動(brcmfmac)切換頻道失敗的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `brcmf_set_channel: set chanspec` 和 `fail, reason -52`。kernel 的其他錯誤照常送。
   - 已確認的情況:Raspberry Pi 的 wlan0 沒有連線、在背景掃描時，掃到驅動不支援的頻道就記一筆，大約每 2 分鐘 7 筆(每小時約 210 筆)，轉送到 NAS 就是每筆一封信。這不影響網路功能，wlan0 的設定維持不動。
 - BIOS 的 ACPI 錯誤 `AE_ALREADY_EXISTS`(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `ACPI` 和 `AE_ALREADY_EXISTS`。kernel 的其他錯誤(含其他 ACPI 錯誤)照常送。
+  - `kernel` 內容是空白的紀錄也只留本機，包括 ACPI 錯誤前後的空行，其中部分以 Err 等級送出。空白紀錄沒有資訊，任何等級都不送 NAS。
   - 已確認的情況:某台 GPU 主機的 BIOS 在 ACPI 表中重複定義 `_DSM` 裡的物件，每次開機都記多筆 `ACPI BIOS Error (bug): Failure creating named object ... AE_ALREADY_EXISTS`、`ACPI Error: Aborting method ... (AE_ALREADY_EXISTS)`，轉送到 NAS 就是每筆一封信。這是 BIOS 的已知問題，不影響運作，要根治得更新 BIOS。
   - 限制:同樣含 `AE_ALREADY_EXISTS` 的 ACPI 錯誤若來自其他原因，也不會送到 NAS，只能在本機用 `journalctl -k` 查看。
   - NAS 的寄信條件維持 Err,不因此放寬。
