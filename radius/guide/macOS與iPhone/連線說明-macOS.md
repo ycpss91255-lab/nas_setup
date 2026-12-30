@@ -9,6 +9,7 @@
 ## 先把 MAC 交給管理者
 
 雙擊 `wifi-mac-macos.command`，或在這個資料夾開啟終端機，執行以下任一指令（第一個英文，第二個繁中）。將畫面指定的 `mac-<hostname>.txt` 交給管理者。
+
 ```sh
 bash wifi-mac-macos.command
 ```

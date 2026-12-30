@@ -30,7 +30,11 @@ adapters() {
         [ "$dev" != lo ] && [ -e "$sys/$dev/device" ] || continue
         type=Wired
         if [ -d "$sys/$dev/wireless" ]; then type=Wi-Fi; fi
-        row "$dev" "$type" "$current" "${permanent:-$current}"
+        if [ -z "$permanent" ]; then
+            permanent="$current"
+            if [ "$(cat "$sys/$dev/addr_assign_type" 2>/dev/null || echo 0)" != 0 ]; then permanent=unknown; fi
+        fi
+        row "$dev" "$type" "$current" "$permanent"
     done
 }
 
@@ -50,7 +54,7 @@ for dir in "$here" "$HOME/Desktop" "$HOME"; do
     [ -d "$dir" ] && [ ! -L "$path" ] || continue
     if printf '%s\n' "$report" 2>/dev/null > "$path"; then
         if [ "$UI_LANG" = zh ]; then
-            sed '1s/^Hostname: /主機名稱：/;s/(Wired) MAC:/（有線）MAC：/;s/  Permanent MAC: /  永久 MAC：/' <<< "$report"
+            sed '1s/^Hostname: /主機名稱：/;s/(Wired) MAC:/（有線）MAC：/;s/  Permanent MAC: unknown/  永久 MAC：未知/;s/  Permanent MAC: /  永久 MAC：/' <<< "$report"
         else
             printf '%s\n' "$report"
         fi
