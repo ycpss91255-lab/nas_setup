@@ -144,7 +144,7 @@ class Phase(unittest.TestCase):
         for key in ("failures", "count", "success"):
             invalid.extend(json.dumps({"failures": 1, key: value}) for value in bad_numbers)
         invalid.extend(json.dumps(dict(failures=1, alerted=value)) for value in (0, 1, "false", None))
-        ip = "10.0.0.1"
+        ip = "192.0.2.1"
         for seen in (None, [], {"invalid": {"last": 1}}, {"::1": {"last": 1}}, {ip: []}, {ip: {}}):
             invalid.append(json.dumps(dict(failures=1, seen=seen)))
         for key in ("last", "first", "missing"):
@@ -162,7 +162,7 @@ class Phase(unittest.TestCase):
     def test_valid_state(self):
         state = self.tmp/"state"
         data = dict(failures=0, alerted=False, count=0, success=0,
-                    seen={"10.0.0.1": dict(last=0), "10.0.0.2": dict(first=0, last=1, missing=2)})
+                    seen={"192.0.2.1": dict(last=0), "192.0.2.2": dict(first=0, last=1, missing=2)})
         state.write_text(json.dumps(data))
         self.check_sequence([(2, 0, None)])
         self.assertEqual(json.loads(state.read_text()), data)
