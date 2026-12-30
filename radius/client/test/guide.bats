@@ -536,7 +536,9 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     grep -q '^1\. .*關於手機' <<< "$mac"
     run grep -nE '^ *[0-9]+\. .*→.*→' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
-    grep -Eq '^ *[0-9]+\. .*新增網路' "$doc"
+    add="$(grep -nE '^ *[0-9]+\. .*新增網路' "$doc" | head -n1 | cut -d: -f1)"
+    mac_step="$(grep -nE '^ *[0-9]+\. .*使用裝置 MAC' "$doc" | head -n1 | cut -d: -f1)"
+    [ -n "$add" ] && [ -n "$mac_step" ] && [ "$add" -lt "$mac_step" ]
     grep -Fxq '| 安全性 | WPA2-Enterprise |' "$doc"
     grep -Fxq '| 隱藏的網路 | 是 |' "$doc"
     grep -q 'anonymous.*明文' "$doc"
