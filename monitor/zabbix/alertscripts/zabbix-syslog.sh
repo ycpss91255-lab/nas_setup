@@ -68,25 +68,19 @@ case "$trigger" in
     "Lab DNS: checker agent unavailable")
         problem="DNS 檢查程式離線,$time 起無法檢查 DNS"
         recovery="DNS 檢查程式恢復,$time" ;;
-    "NAS: no ICMP reply")
-        problem="NAS 沒有回應連線測試,$time 起"
-        recovery="NAS 恢復回應連線測試,$time" ;;
     *)
-        if [[ "$trigger" =~ ^NAS:\ TCP\ ([0-9]+)\ not\ answering$ ]]; then
-            problem="NAS 的 ${BASH_REMATCH[1]} 埠沒有回應,$time 起"
-            recovery="NAS 的 ${BASH_REMATCH[1]} 埠恢復回應,$time"
-        elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ has\ no\ data$ ]]; then
+        if [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ has\ no\ data$ ]]; then
             problem="憑證檢查沒有資料:${BASH_REMATCH[1]},$time 起拿不到憑證資訊"
             recovery="憑證檢查恢復:${BASH_REMATCH[1]},$time 恢復取得資料"
         elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ expires\ in\ less\ than\ ([0-9]+)\ days$ ]]; then
             problem="憑證快到期:${BASH_REMATCH[1]} 的憑證剩不到 ${BASH_REMATCH[2]} 天,$time 發現"
             recovery="憑證到期提醒解除:${BASH_REMATCH[1]} 的憑證已更新,$time"
         elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ not\ valid\ for\ the\ lab\ CA$ ]]; then
-            problem="憑證無效:${BASH_REMATCH[1]} 的憑證不是實驗室 CA 簽發或已失效,$time 起"
+            problem="憑證無效:${BASH_REMATCH[1]} 的憑證不是實驗室憑證簽發中心簽發或已失效,$time 起"
             recovery="憑證恢復有效:${BASH_REMATCH[1]},$time"
         elif [[ "$trigger" =~ ^Lab\ certificates:\ CA\ expires\ in\ less\ than\ ([0-9]+)\ days$ ]]; then
-            problem="實驗室 CA 快到期：剩不到 ${BASH_REMATCH[1]} 天,$time 發現"
-            recovery="實驗室 CA 到期提醒解除,$time"
+            problem="實驗室憑證簽發中心快到期：剩不到 ${BASH_REMATCH[1]} 天,$time 發現"
+            recovery="實驗室憑證簽發中心到期提醒解除,$time"
         else
             problem="監控告警:主機 $zhost 有未分類的異常，事件編號 $event,請到監控網頁查看"
             recovery="監控恢復:主機 $zhost 的異常(事件編號 $event)已恢復,$time"
