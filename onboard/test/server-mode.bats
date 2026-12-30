@@ -81,9 +81,11 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
         [[ "${name%%:*}" == @($patterns) ]]
     done
     [[ gdm3 != @($patterns) ]]
-    for name in ca-certificates nfs-common acl chrony systemd-timesyncd wpasupplicant 'tensorrt*' 'libnvinfer*' 'libnvonnxparsers*' 'libnvparsers*' 'vpi*' 'deepstream-*' 'jetson-*'; do
-        ! grep -Fxq "keep,$name" "$csv" || false
+    for name in wpasupplicant ca-certificates nfs-common acl chrony systemd-timesyncd \
+                'tensorrt*' 'libnvinfer*' 'libnvonnxparsers*' 'libnvparsers*' 'vpi*' 'deepstream-*'; do
+        grep -Fxq "keep,$name" "$csv"
     done
+    ! grep -Fxq 'keep,jetson-*' "$csv" || false
 }
 
 @test "server-mode:here 移除清單上有裝的套件與 snap,設成 multi-user.target" {
