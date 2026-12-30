@@ -13,7 +13,6 @@ setup() {
 
 teardown() {
     [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null
-    [ -n "${HPID:-}" ] && kill "$HPID" 2>/dev/null
     rm -rf "$T"
 }
 
@@ -27,13 +26,29 @@ host="${1#*@}"; shift
 [ "$host" = nas-test ] || [ "$host" = "${SSH_ALT:-nas-test}" ] || { echo "ssh: unknown host $host" >&2; exit 255; }
 if tr '\0' '\n' < /proc/$PPID/environ 2>/dev/null | grep -q '^ADD_HOST_SID='; then touch "$T/sid-in-env"; fi
 if [ -f "$T/ssh-down" ] && [[ "$*" == *"$T/helper/re"* ]] && [[ "$*" != *"cat >"* ]]; then exit 255; fi
-if [ -f "$T/poll-count" ] && [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
-    if [ "$(cat "$T/poll-count")" = 0 ]; then
-        bash "$T/helper/nas-dhcp-helper-root.sh" --conf "$T/helper/helper.conf" run >> "$T/log/helper" 2>&1 || exit 1
-    fi
+if [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
+    H="$T/helper"
+    for req in "$H"/requests/*.req; do
+        [ -f "$req" ] || continue
+        if [ -n "${TERM_GROUP:-}" ]; then
+            touch "$T/interrupted"
+            kill -TERM -- "-$TERM_GROUP"
+            exit 1
+        fi
+        [ -f "$H/nas-dhcp-helper-root.sh" ] || continue
+        bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run >> "$T/log/helper" 2>&1 || exit 1
+        if [ -f "$T/release-at" ]; then
+            id=${req##*/}
+            mv "$H/results/${id%.req}.res" "$T/" || exit 1
+        fi
+    done
     sleep() {
-        echo "$(( $(cat "$T/poll-count") + 1 ))" > "$T/poll-count"
-        command sleep "$@"
+        [ "$1" = 1 ] || exit 1
+        local tick=$(( $(cat "$T/poll-count") + 1 ))
+        echo "$tick" > "$T/poll-count"
+        if [ -f "$T/release-at" ] && [ "$tick" -eq "$(cat "$T/release-at")" ]; then
+            mv "$T"/*.res "$T/helper/results/" || exit 1
+        fi
     }
     export -f sleep
 fi
@@ -97,14 +112,7 @@ EOF
 [ "$1" = hosts ] || exit 2
 [ -f "$T/nogetent" ] && exit 2
 src="$T/home/hosts.d/02-lab.hosts"
-if [ -f "$T/sync-base" ]; then
-    cur="$(stat -c %y "$src")"
-    if [ "$cur" != "$(cat "$T/sync-base")" ]; then
-        if [ ! -f "$T/sync-missed" ]; then echo "$cur" > "$T/sync-missed"
-        elif [ "$cur" != "$(cat "$T/sync-missed")" ]; then cp "$src" "$T/etc-hosts"; echo "$cur" > "$T/sync-base"; fi
-    fi
-    src="$T/etc-hosts"
-fi
+if [ -f "$T/etc-hosts" ]; then src="$T/etc-hosts"; fi
 awk -v n="$2" '{for(i=2;i<=NF;i++) if($i==n){print $1" "n; found=1}} END{exit found?0:2}' "$src"
 EOF
     cat > "$T/bin/ps" <<'EOF'
@@ -486,20 +494,23 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
 }
 
 @test "add-host:結果用 TCP 送到 syslog" {
-    python3 -c '
-import socket,sys
-s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("127.0.0.1",0)); s.listen(5)
-print(s.getsockname()[1], flush=True)
-out=open(sys.argv[1],"ab")
-while True:
-    c,_=s.accept(); out.write(c.recv(65536)); out.flush(); c.close()
-' "$T/log/syslog" > "$T/port" &
-    LPID=$!
-    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.2; done
-    sed -i "s/^SYSLOG_HOST=.*/SYSLOG_HOST=127.0.0.1\nSYSLOG_PORT=$(cat "$T/port")/" "$T/add-host.conf"
-    run ah add box-02 02:00:00:00:00:01
-    [ "$status" -eq 0 ]
-    sleep 0.3
+    export -f ah
+    python3 - "$T" <<'PYTHON'
+import pathlib, socket, subprocess, sys
+
+root = pathlib.Path(sys.argv[1])
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    config = root / "add-host.conf"
+    config.write_text(config.read_text().replace("SYSLOG_HOST=", f"SYSLOG_HOST=127.0.0.1\nSYSLOG_PORT={port}"))
+    subprocess.run(["bash", "-c", "ah add box-02 02:00:00:00:00:01"], check=True)
+    listener.setblocking(False)
+    conn, _ = listener.accept()
+    with conn, conn.makefile("rb") as stream:
+        (root / "log/syslog").write_bytes(stream.read())
+PYTHON
     grep -q 'add-host: .*box-02.*02:00:00:00:00:01.*192.0.2.47' "$T/log/syslog"
 }
 
@@ -553,15 +564,15 @@ PY
 }
 
 @test "add-host:另一個 add-host 正在執行時，讀設定前就停" {
-    ( exec 9>"$T/backup/.lock"; flock 9; sleep 3 ) &
-    sleep 0.5
+    exec {lock_fd}>"$T/backup/.lock"
+    flock "$lock_fd"
     : > "$T/log/calls"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"正在執行"* ]]
     ! grep -q 'nm_dhcpd' "$T/log/calls"
-    wait
+    exec {lock_fd}>&-
 }
 
 @test "add-host:NAS 立刻回錯誤時馬上停，不送出其他設定" {
@@ -772,7 +783,7 @@ MIN=4
 MAX=${HMAX:-149}
 PROTECT=3,46
 REQ_UID=$(id -u)
-LOOP_SECONDS=${HLOOP:-25}
+LOOP_SECONDS=0
 INTERVAL=0.2
 WAIT_SECONDS=2
 QS_UTIL=$T/bin/qs_util
@@ -788,9 +799,13 @@ EOF
     printf 'HELPER_DIR=%s\nHELPER_WAIT=%s\n' "$H" "${HWAIT:-20}" >> "$T/add-host.conf"
     if [ "${NOHELPER:-0}" = 0 ]; then
         install -m 644 /repo/network/nas-dhcp-helper-root.sh "$H/nas-dhcp-helper-root.sh"
-        bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run >/dev/null 2>&1 &
-        HPID=$!
     fi
+    echo 0 > "$T/poll-count"
+}
+
+delayed_helper() {
+    HWAIT=3 helper_mode
+    echo "$1" > "$T/release-at"
 }
 
 ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
@@ -1092,14 +1107,11 @@ EOF
 }
 
 @test "add-host:等小幫手時被中斷(TERM)會收回還沒處理的請求" {
-    NOHELPER=1 HWAIT=30 helper_mode
-    setsid bash /repo/network/add-host.sh add new-01 02:00:00:00:02:01 --config "$T/add-host.conf" --yes > "$T/log/out" 2>&1 &
-    P=$!
-    for _ in $(seq 100); do [ -n "$(ls -A "$T/helper/requests")" ] && break; sleep 0.1; done
-    [ -n "$(ls -A "$T/helper/requests")" ]
-    kill -TERM -- "-$P"
-    wait "$P" || true
-    cat "$T/log/out"
+    NOHELPER=1 helper_mode
+    run setsid --wait bash -c 'export TERM_GROUP=$$; exec bash /repo/network/add-host.sh add new-01 02:00:00:00:02:01 --config "$T/add-host.conf" --yes'
+    echo "$output"
+    [ "$status" -eq 143 ]
+    [ -f "$T/interrupted" ]
     [ -z "$(ls -A "$T/helper/requests")" ]
 }
 
@@ -1115,7 +1127,12 @@ EOF
 
 @test "add-host:同步 /etc/hosts 的服務漏掉第一次變更時，重新觸發後驗證通過" {
     cp "$T/home/hosts.d/02-lab.hosts" "$T/etc-hosts"
-    stat -c %y "$T/home/hosts.d/02-lab.hosts" > "$T/sync-base"
+    cat > "$T/bin/touch" <<'EOF'
+#!/bin/bash
+/usr/bin/touch "$@" || exit 1
+if [ "$*" = "-c -- $T/home/hosts.d/02-lab.hosts" ]; then cp "$3" "$T/etc-hosts"; fi
+EOF
+    chmod 755 "$T/bin/touch"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
@@ -1140,7 +1157,8 @@ EOF
 }
 
 @test "add-host:ps 輸出被截斷時用 PID 檔與 /proc 的命令列確認 dhcpd" {
-    bash -c 'sleep 30; :' dhcpd -cf "$T/nas/dhcpd_eth0.conf" & LPID=$!
+    mkfifo "$T/dhcpd-stop"
+    bash -c 'read -r _ < "$T/dhcpd-stop"' dhcpd -cf "$T/nas/dhcpd_eth0.conf" & LPID=$!
     echo "$LPID" > "$T/nas/eth0.pid"
     echo "DHCPD_PID=$T/nas/eth0.pid" >> "$T/add-host.conf"
     touch "$T/ps-trunc"
@@ -1168,21 +1186,23 @@ EOF
 }
 
 @test "add-host:小幫手已拿走請求但逾時沒回報時，繼續等最後結果，不會只寫一半" {
-    HWAIT=3 helper_mode
-    printf 'sleep 4\n' > "$T/qs-hook"
+    delayed_helper 4
     run ahh add box-02 02:00:00:00:00:01
     echo "$output"
+    [ "$(cat "$T/poll-count")" -eq 4 ]
+    [[ "$output" == *"再等它回報結果"* ]]
     [ "$status" -eq 0 ]
     [[ "$output" == *"DHCP 小幫手:add box-02"*"完成"* ]]
     grep -q '^192.0.2.47 *box-02.lab.example' "$T/nas/lab.hosts"
 }
 
 @test "add-host:小幫手已拿走請求、等到最後結果是失敗時就停" {
-    HWAIT=3 helper_mode
-    printf 'sleep 4\n' > "$T/qs-hook"
+    delayed_helper 4
     touch "$T/qs-clobber"
     run ahh add box-02 02:00:00:00:00:01
     echo "$output"
+    [ "$(cat "$T/poll-count")" -eq 4 ]
+    [[ "$output" == *"再等它回報結果"* ]]
     [ "$status" -ne 0 ]
     [[ "$output" == *"其他保留"* ]]
     ! grep -q 'box-02' "$T/nas/lab.hosts" || false
@@ -1282,10 +1302,7 @@ EOF
 }
 
 @test "add-host:第二輪等待的最後一秒才出現的結果也收得到" {
-    NOHELPER=1 HLOOP=0 HWAIT=3 helper_mode
-    install -m 644 /repo/network/nas-dhcp-helper-root.sh "$H/nas-dhcp-helper-root.sh"
-    echo 0 > "$T/poll-count"
-    printf 'sleep 5.5\n' > "$T/qs-hook"
+    delayed_helper 6
     run ahh add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
