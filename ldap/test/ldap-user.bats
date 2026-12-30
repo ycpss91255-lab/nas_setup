@@ -469,3 +469,77 @@ EOF2
     run lu del --user ldap-reader --backup-dir "$T/bak" --yes
     [ "$status" -ne 0 ]
 }
+
+mail_setup() {
+    printf 'smtp-pw' > "$T/spw"; chmod 600 "$T/spw"
+    cat > "$T/bin/curl" <<'SH'
+#!/bin/bash
+printf '%s\n' "$@" > "$T/curl.args"
+prev=""; for a in "$@"; do [ "$prev" = --upload-file ] && cat "$a" > "$T/curl.mail"; prev="$a"; done
+exit "${FAKE_CURL_RC:-0}"
+SH
+    chmod +x "$T/bin/curl"
+    export T
+}
+lm() { lu --smtp-user sender@example.org --smtp-pw-file "$T/spw" "$@"; }
+
+@test "ldap-user:add --mail 建好帳號後寄中文歡迎信" {
+    mail_setup
+    run lm add --user bob --mail bob@example.org --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    has_dn "uid=bob,ou=people,$B"
+    grep -qx 'smtps://smtp.gmail.com:465' "$T/curl.args"
+    grep -qx '<bob@example.org>' "$T/curl.args"
+    not grep -q 'smtp-pw' "$T/curl.args"
+    grep -q '^To: bob@example.org' "$T/curl.mail"
+    grep -q 'bob' "$T/curl.mail"
+    grep -q 'password' "$T/curl.mail"
+    grep -q 'passwd' "$T/curl.mail"
+    grep -q '管理者' "$T/curl.mail"
+    [[ "$output" == *"已寄出"* ]]
+}
+
+@test "ldap-user:寄信失敗帳號仍建立但明確報錯" {
+    mail_setup
+    FAKE_CURL_RC=67 run lm add --user bob --mail bob@example.org --password-file "$T/upw" --yes
+    echo "$output"
+    has_dn "uid=bob,ou=people,$B"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"歡迎信沒有寄出"* ]]
+}
+
+@test "ldap-user:--dry-run 只印信件不寄出，不印密碼" {
+    mail_setup
+    run lm add --user bob --mail bob@example.org --password-file "$T/upw" --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/curl.args" ]
+    not has_dn "uid=bob,ou=people,$B"
+    [[ "$output" == *"To: bob@example.org"* ]]
+    [[ "$output" == *"passwd"* ]]
+    not grep -qx '.*: password' <<< "$output"
+}
+
+@test "ldap-user:passwd --mail 寄新密碼通知" {
+    mail_setup
+    run lm passwd --user alice --mail alice@example.org --password-file "$T/upw" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^To: alice@example.org' "$T/curl.mail"
+    grep -q 'password' "$T/curl.mail"
+}
+
+@test "ldap-user:--mail 沒給寄件帳號就停止，不修改" {
+    run lu add --user bob --mail bob@example.org --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--smtp-user"* ]]
+    not has_dn "uid=bob,ou=people,$B"
+}
+
+@test "ldap-user:--mail 信箱格式不對就停止" {
+    mail_setup
+    run lm add --user bob --mail 'bad addr' --password-file "$T/upw" --yes
+    [ "$status" -ne 0 ]
+    not has_dn "uid=bob,ou=people,$B"
+}
