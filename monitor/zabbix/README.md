@@ -233,7 +233,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`(固定每 10 秒);agent item 的 timeout 6 秒(`net.dns` 最多 2 次 x 2 秒);trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只送那一則) |
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只算一則) |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
-| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink`(主機 `Lab DNS` 或 trigger 名稱含 `Lab uplink down` 或 `Host down:`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
+| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink`(主機 `Lab DNS` 或 trigger 名稱含 `Lab uplink down`，或事件標籤 `lab-mail` 等於 `host-down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
 | `all` | 上面四項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
 
 - DNS 由 compose 裡的 `zabbix-agent`(Zabbix agent 2)去查，不用節點上的 agent，也不是 server 的 simple check:
@@ -270,12 +270,14 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 | 事件 | Syslog 訊息內容 |
 |---|---|
-| 下線 | `Host down: node-01 has not responded since 08:00 (3 checks, 90 min).` |
-| 恢復 | `Host up: node-01 responding again since 08:30.` |
+| 下線 | `Host down: node-01 has not responded since about 08:00 (3 checks, 90 min).` |
+| 恢復 | `Host up: node-01 responding again since 09:30.` |
+
+下線時間是觸發時間往前推兩次檢查(60 分鐘)的估算值，檢查若曾延遲會有誤差。
 
 所有告警使用 `since`，恢復使用 `recovered`，依 `SYSLOG_TZ` 換算為 `HH:MM`。收到非數字時間戳時改用目前時間。
 
-Zabbix 專屬的部分包括 `Node extras by Prom` 範本的 `Node exporter TCP` item 和 `Host down: no response for 3 checks` trigger(High)、action 的名稱包含 `Host down:` 條件，以及 `Lab syslog` 呼叫 `alertscripts/zabbix-syslog.sh` 將名稱以 `Host down:` 開頭的事件轉成上述格式。換監控工具時，替換這些檢查和轉送邏輯，送相同格式的 `daemon.err` syslog 到 NAS 即可，寄信設定不用改。
+`Node extras by Prom` 範本的 `Host down: no response for 3 checks` trigger(High)使用 `Node exporter TCP` item，並帶有事件標籤 `lab-mail=host-down`。action 依這個標籤篩選事件，請先執行 `zabbix-setup` 加上標籤再執行 `zabbix-alert`。`Lab syslog` 呼叫 `alertscripts/zabbix-syslog.sh` 將名稱完全符合 `Host down: no response for 3 checks` 的事件轉成上述格式。換監控工具時，替換這些檢查和轉送邏輯，送相同格式的 `daemon.err` syslog 到 NAS 即可，寄信設定不用改。
 
 限制是只看 TCP 埠是否回應，node-exporter 停掉也算下線。同一台機器在 `SYSLOG_RATE_LIMIT` 內重複下線不重寄，對應的恢復也不寄。
 

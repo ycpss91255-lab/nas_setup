@@ -58,7 +58,7 @@ time="$(date -u -d "@$((10#$stamp - delay + offset))" '+%H:%M')"
 
 case "$trigger" in
     "$host_down")
-        problem="Host down: $zhost has not responded since $time (3 checks, 90 min)."
+        problem="Host down: $zhost has not responded since about $time (3 checks, 90 min)."
         recovery="Host up: $zhost responding again since $time." ;;
     "Lab uplink down"*)
         problem="Lab uplink down: $zhost cannot reach the internet since $time."

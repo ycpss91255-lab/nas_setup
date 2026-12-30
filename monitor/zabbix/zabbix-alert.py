@@ -22,7 +22,7 @@ OLD_MEDIA_NAME = "Lab mail"
 OLD_ACTION_NAME = "Lab mail: Average and above"
 SYSLOG_SCRIPT = "zabbix-syslog.sh"
 UPLINK_EVENT = "Lab uplink down"
-HOST_DOWN_EVENT = "Host down: no response for 3 checks"
+HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVERITY}\n"
                   "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}\n"
                   "since={EVENT.TIMESTAMP}\nrecovered={EVENT.RECOVERY.TIMESTAMP}")
@@ -420,7 +420,8 @@ def section_syslog(auth, conf):
     }]}, auth)
     dns = call("host.get", {"output": ["hostid"], "filter": {"host": DNS_HOST}}, auth)
     scope = [{"conditiontype": "3", "operator": "2", "value": UPLINK_EVENT, "formulaid": "B"},
-             {"conditiontype": "3", "operator": "0", "value": HOST_DOWN_EVENT, "formulaid": "E"}]
+             {"conditiontype": "26", "operator": "0", "value": HOST_DOWN_TAG["value"],
+              "value2": HOST_DOWN_TAG["tag"], "formulaid": "E"}]
     if dns:
         scope.append({"conditiontype": "1", "operator": "0", "value": dns[0]["hostid"], "formulaid": "A"})
     action = {

@@ -16,6 +16,7 @@ LDAP_PORT = os.environ.get("LDAP_PORT", "636")
 LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "")
 LDAP_BIND_USER = os.environ.get("LDAP_BIND_USER", "")
 TEMPLATE = os.environ.get("ZBX_TEMPLATE", "Linux by Prom")
+HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 HISTORY = os.environ.get("ZBX_HISTORY", "7d")
 TRENDS = os.environ.get("ZBX_TRENDS", "365d")
 GROUP_PREFIX = "Nodes/"
@@ -274,8 +275,10 @@ def sync_items(auth, tplid, wanted):
     return current
 
 
-def ensure_template_trigger(auth, tplid, desc, expression, priority, *old_names):
+def ensure_template_trigger(auth, tplid, desc, expression, priority, *old_names, tags=None):
     params = {"description": desc, "expression": expression, "priority": priority}
+    if tags is not None:
+        params["tags"] = tags
     for name in (desc, *old_names):
         trig = call("trigger.get", {"output": ["triggerid"], "templateids": [tplid], "inherited": False,
                                     "filter": {"description": name}}, auth)
@@ -351,7 +354,7 @@ def ensure_extra_template(auth):
         call("item.delete", stale, auth)
     ensure_template_trigger(auth, tplid, "Host down: no response for 3 checks",
                             f'count(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},#3,"eq",0)=3', "4",
-                            "Host down: no response for 3m")
+                            "Host down: no response for 3m", tags=[HOST_DOWN_TAG])
     return tplid
 
 
