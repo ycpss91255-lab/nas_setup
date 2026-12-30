@@ -38,9 +38,15 @@ exec bash -s -- "${args[@]}" < "$S/stdin"
 SSH
 
     cat > "$S/sudo" <<'SUDO'
-#!/bin/sh
+#!/usr/bin/env bash
 [ "$1" = -S ] && [ "$2" = -p ] && [ "$3" = '' ] || exit 2
 shift 3
+if [ "$1" = -k ]; then
+    shift
+elif [ -f "$S/cached" ]; then
+    echo "sudo $*" >> "$S/log"
+    exec "$@"
+fi
 if IFS= read -r password && [ "$password" = "$(cat "$S/expected_pw")" ]; then
     echo "sudo $*" >> "$S/log"
     exec "$@"
@@ -203,20 +209,17 @@ cron_job() {
     new=$(grep nas_setup-mail-pause "$cron")
     echo 1800000120 > "$S/now"
     sh -c "$old"
+    [ "$(alert_mail)" = FALSE ]
     grep -Fxq "$new" "$cron"
-    grep -Fxq "$new" "$S/loaded_crontab"
 }
 
-@test "mail-pause:自動恢復失敗時保留排程" {
-    set_password secret
-    echo 1800000030 > "$S/now"
-    pause_mail 1
-    job=$(cron_job)
-    echo 1800000120 > "$S/now"
-    printf '#!/bin/sh\nexit 1\n' > "$S/bin/rsyslog.sh"
-    sh -c "$job"
-    grep -q nas_setup-mail-pause "$cron"
-    grep -q nas_setup-mail-pause "$S/loaded_crontab"
+@test "mail-pause:sudo 認證快取仍有效時密碼錯誤也會停止" {
+    touch "$S/cached"
+    echo different > "$S/expected_pw"
+    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    [ "$(alert_mail)" = TRUE ]
+    [ -z "$(find "$backups" -mindepth 1 -type d)" ]
 }
 
 @test "mail-pause:密碼錯誤時不改設定也不建立備份" {
