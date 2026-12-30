@@ -157,16 +157,34 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from engine --until engine
 ```
 
-若新主機已有 repo，也可在該機的 repo 根目錄安裝並檢查。
+若新主機已有 repo，也可在該機的 repo 根目錄手動依序執行。任一步失敗就先停下，修好後從該步重跑。
 
 ```bash
 sudo bash onboard/docker-engine.sh here
-sudo bash onboard/docker-engine.sh check
 ```
 
-`here` 不會升級已安裝的套件。若已預裝舊版 Docker，接著執行 `sudo bash onboard/docker-engine.sh upgrade`，見[升級 Docker](#升級-docker-engine)。
+`CLASS_<類別>_ROOTLESS=yes`（預設）時執行下列指令。設為 `no` 且 `/usr/local/sbin/lab-rootless-docker` 存在時，改用 `remove`；不存在時略過。
 
-`CLASS_<類別>_ROOTLESS=no` 時，`rootless` 步驟改用 `install-rootless-docker.sh` 的 `remove` 模式。略過手動使用者檢查，`verify` 仍確認 rootless 設定已移除。只在啟用 rootless Docker 時執行 `sudo bash ldap/install-rootless-docker.sh check`；若略過清理且 rootful socket 仍有額外 ACL，這項檢查會失敗，請先確認是否應保留這些權限。
+```bash
+sudo bash ldap/install-rootless-docker.sh here
+```
+
+`CLASS_<類別>_DOCKER=remove`（預設）時清理 rootful socket 的額外 ACL，設為 `skip` 時略過。
+
+```bash
+sudo bash ldap/install-docker-access.sh remove --yes
+```
+
+最後檢查。rootless 的檢查只在啟用 rootless Docker 時執行，而且要在上面的清理之後；若略過清理且 rootful socket 仍有額外 ACL，這項檢查會失敗，請先確認是否應保留這些權限。
+
+```bash
+sudo bash onboard/docker-engine.sh check
+sudo bash ldap/install-rootless-docker.sh check
+```
+
+原先從廠商套件庫安裝 `docker-ce` 或已裝舊版 `docker-ce` 的主機，接著執行 `sudo bash onboard/docker-engine.sh upgrade`，見[升級 Docker](#升級-docker-engine)。
+
+`CLASS_<類別>_ROOTLESS=no` 時略過手動使用者檢查，`verify` 仍確認 rootless 設定已移除。
 
 上線流程不會設定 rootless Docker 的 GPU 存取。需要時依 [GPU 設定](../gpu/README.md)備妥腳本，在目標機執行。
 
@@ -223,6 +241,8 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 ### 移除舊的本機帳號
 
+`dgx` 類別須保留廠商本機帳號 `dgx`，並讓它留在本機 `docker` 群組（見[機器類別](#機器類別)），其餘照下面處理。
+
 先確認管理帳號能用金鑰登入和 sudo、LDAP 帳號能登入，再取得本人同意。備份帳號檔及家目錄。同名同一人走[併入 LDAP](../ldap/README.md#併入-ldap--merge-to-ldap)，不同名依 [LDAP 搬移流程](../ldap/WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)搬移並比對檔案數與雜湊。尚不能刪除的帳號先停用。
 
 只有確認安裝帳號已無資料要保留，才在目標主機連同家目錄刪除。
@@ -267,7 +287,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
 | `folders` | 掛載類別指定的 NAS 資料夾 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
-| `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
+| `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
@@ -408,7 +428,7 @@ systemctl --user restart docker
 
 所有主機執行 `here` 時都會設定 `/etc/apt/preferences.d/docker-official`。當廠商或 Ubuntu 的套件庫也提供同名套件時，apt 會優先從 `download.docker.com` 取得下列六個 Docker 套件。例如，Jetson 上 NVIDIA 對 *.nvidia.com 來源設的優先權為 600，低於此 pin 的 700。`here` 不會修改其他 apt preferences 檔案，包括 Jetson 上的 NVIDIA 設定。若缺少此 pin 檔或內容不符，`check` 會顯示 NG。
 
-`here` 不會升級已安裝的套件。只有原先從廠商套件庫安裝 `docker-ce` 或已裝舊版 `docker-ce` 的主機，才需要接著執行 `upgrade` 升級到官方版本。
+只有原先從廠商套件庫安裝 `docker-ce` 或已裝舊版 `docker-ce` 的主機，才需要接著執行 `upgrade` 升級到官方版本。
 
 ```text
 Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
