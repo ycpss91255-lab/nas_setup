@@ -109,6 +109,7 @@ guard() {
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
+@test "teardown 防護:host-audit.bats 在非容器環境不動真實檔案" { guard host-audit; }
 @test "teardown 防護:verify.bats 在非容器環境不動真實檔案" { guard verify; }
 @test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }
 @test "teardown 防護:sshd-glob.bats 在非容器環境不動真實檔案" { guard sshd-glob; }

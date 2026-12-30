@@ -27,7 +27,7 @@ setup() {
 teardown() {
     setup_ok || return 0
     restore "$T/bashrc" /etc/bash.bashrc
-    rm -f "$filter" "$rules" "$plugin" "$plugin.bak-nas" "$history_file"
+    rm -f "$filter" "$rules" "$plugin" /etc/audit/syslog.conf.bak-nas "$history_file"
     common_teardown
 }
 
@@ -79,7 +79,8 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
 @test "hostaudit:啟用轉送,保留原始設定,重新啟動被拒時用 service" {
     s here
     s here
-    cmp "$plugin.bak-nas" "$T/original"
+    cmp /etc/audit/syslog.conf.bak-nas "$T/original"
+    [ ! -e "$plugin.bak-nas" ]
     grep -qx 'active = yes' "$plugin"
     grep -Fxq 'path = /sbin/audisp-syslog' "$plugin"
     grep -qx 'args = LOG_INFO LOG_AUTHPRIV interpret' "$plugin"
