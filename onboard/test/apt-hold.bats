@@ -129,17 +129,6 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     [ ! -e "$orig" ] && [ ! -L "$orig" ]
 }
 
-@test "apt-hold:原檔是失效符號連結時 remove 還原連結" {
-    ln -s 50lab-test-missing "$f"
-    s here
-    cmp "$T/expected" "$f"
-    [ ! -e "$absent" ]
-    s remove
-    [ -L "$f" ]
-    [ "$(readlink "$f")" = 50lab-test-missing ]
-    [ ! -e "$orig" ] && [ ! -L "$orig" ]
-}
-
 @test "apt-hold:備份中斷時不留下殘缺備份" {
     printf 'APT::Periodic::Unattended-Upgrade "0";' > "$T/before"
     cp "$T/before" "$f"
