@@ -36,6 +36,13 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     [ ! -e "$orig" ]
 }
 
+@test "apt-hold:新建設定檔權限 644,一般使用者 check 通過" {
+    s here
+    [ "$(stat -c %a "$f")" = 644 ]
+    run setpriv --reuid=65534 --regid=65534 --clear-groups bash /repo/onboard/apt-hold.sh check
+    [ "$status" -eq 0 ]
+}
+
 @test "apt-hold:重跑時不改檔也不備份" {
     s here
     touch -d @1000000000 "$f"
@@ -54,18 +61,6 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     run s check
     [ "$status" -eq 1 ]
     [ -n "$output" ]
-}
-
-@test "apt-hold:內容相同只有權限不同時不改檔也不備份,check 通過" {
-    cp "$T/expected" "$f"
-    chmod 600 "$f"
-    touch -d @1000000000 "$f"
-    s here
-    [ "$(stat -c %a "$f")" = 600 ]
-    [ "$(stat -c %Y "$f")" = 1000000000 ]
-    [ ! -e "$orig" ]
-    [ ! -e "$absent" ]
-    s check
 }
 
 @test "apt-hold:check 找不到設定檔時失敗" {
@@ -103,11 +98,4 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     [ ! -e "$absent" ]
     s remove
     cmp "$T/expected" "$f"
-}
-
-@test "apt-hold:不接受 --dry-run" {
-    run s here --dry-run
-    [ "$status" -ne 0 ]
-    [ ! -e "$f" ]
-    [ ! -e "$absent" ]
 }

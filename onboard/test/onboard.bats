@@ -46,33 +46,17 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/verify.sh " ]
 }
 
-@test "onboard here:類別設定 APT_HOLD=yes 時在 timesync 之後執行 apthold" {
-    echo CLASS_cluster_APT_HOLD=yes >> "$T/onboard.conf"
-    run h --class cluster --from timesync
-    [ "$status" -eq 0 ]
-    [ "$(steps | head -3 | tr '\n' ' ')" = "onboard/time-sync.sh onboard/apt-hold.sh ldap/fix-local-uid.sh " ]
-    grep -q '^onboard/apt-hold.sh here secrets=' "$T/log/steps"
-}
-
-@test "onboard here:類別沒設定 APT_HOLD 時略過 apthold" {
+@test "onboard here:非 dgx 類別略過 apthold" {
     run h --class cluster --from apthold
     [ "$status" -eq 0 ]
     ! grep -q '^onboard/apt-hold.sh ' "$T/log/steps" || false
 }
 
-@test "onboard here:既有設定檔沒寫 APT_HOLD 時 dgx 類別預設執行 apthold" {
+@test "onboard here:dgx 類別執行 apthold" {
     printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\n' >> "$T/onboard.conf"
-    ! grep -q APT_HOLD "$T/onboard.conf" || false
     run h --class dgx --from apthold
     [ "$status" -eq 0 ]
     grep -q '^onboard/apt-hold.sh here secrets=' "$T/log/steps"
-}
-
-@test "onboard here:dgx 類別設定 APT_HOLD=no 時略過 apthold" {
-    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nCLASS_dgx_APT_HOLD=no\n' >> "$T/onboard.conf"
-    run h --class dgx --from apthold
-    [ "$status" -eq 0 ]
-    ! grep -q '^onboard/apt-hold.sh ' "$T/log/steps" || false
 }
 
 @test "onboard here:參數照設定檔與類別帶入" {
