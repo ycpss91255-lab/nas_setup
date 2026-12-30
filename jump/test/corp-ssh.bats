@@ -383,11 +383,11 @@ check_jump() {
 @test "公司網段不可與實驗室或 loopback 重疊，實驗室網段過大與缺少群組都拒絕" {
     base=(install --dry-run --corp-if corp0 --admin-user operator)
     "$script" "${base[@]}" --lab-net 192.0.2.0/24 --corp-group corpgrp
-    for nets in 192.0.2.0/25 192.0.2.0/23 127.0.0.0/8 198.51.100.0/25,192.0.2.128/25; do
+    for nets in 192.0.2.0/25 192.0.0.0/16 127.0.0.0/8 198.51.100.0/25,192.0.2.128/25; do
         run "$script" "${base[@]}" --lab-net 192.0.2.0/24 --corp-group corpgrp --corp-nets "$nets"
         [ "$status" != 0 ]
     done
-    run "$script" "${base[@]}" --lab-net 0.0.0.0/8 --corp-group corpgrp
+    run "$script" "${base[@]}" --lab-net 192.0.0.0/21 --corp-group corpgrp
     [ "$status" != 0 ]
     run "$script" "${base[@]}" --lab-net 192.0.2.0/24
     [ "$status" != 0 ]
