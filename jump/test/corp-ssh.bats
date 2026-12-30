@@ -37,6 +37,7 @@ CORP_IF=corp0
 CORP_SSH_NETS=198.51.100.0/25,203.0.113.0/28
 ADMIN_USER=operator
 LAB_NET=192.0.2.0/24
+CORP_GROUP=corpgrp
 SSHD_DROPIN=/etc/ssh/sshd_config.d/50-operator.conf
 TXT
     cat > "$R/etc/nftables.d/lab-guard.nft" <<'TXT'
@@ -65,7 +66,20 @@ TXT
     sshd -t -f "$main"
 }
 
-teardown() { common_teardown; }
+teardown() {
+    local p
+    for p in "${T:-/nonexistent}"/*.pid; do
+        [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null || true
+    done
+    common_teardown
+}
+
+lab_open() {
+    local i
+    printf 'permitopen'
+    for i in $(seq 1 254); do printf ' 192.0.2.%s:22' "$i"; done
+    echo
+}
 
 unchanged() {
     nft list chain inet lab_guard forward
@@ -82,7 +96,8 @@ check_jump() {
     effective guest "$1" > "$T/result"
     [[ $(cat "$T/result") != *"denyusers "* ]]
     grep -Fx 'allowtcpforwarding local' "$T/result"
-    grep -Fx 'permitopen *:22' "$T/result"
+    grep -Fx "$(lab_open)" "$T/result"
+    grep -Fx 'allowgroups corpgrp' "$T/result"
     grep -Fx 'permittunnel no' "$T/result"
     grep -Fx 'allowagentforwarding no' "$T/result"
     grep -Fx 'allowstreamlocalforwarding no' "$T/result"
@@ -91,6 +106,11 @@ check_jump() {
     grep -Fx 'passwordauthentication yes' "$T/result"
     grep -Fx 'pubkeyauthentication yes' "$T/result"
     effective guest 192.0.2.8 | grep -Fx 'allowtcpforwarding no'
+    for addr in 127.0.0.1 ::1 fe80::1; do
+        effective guest "$addr" > "$T/result"
+        grep -Fx 'denyusers *' "$T/result"
+        grep -Fx 'allowtcpforwarding no' "$T/result"
+    done
 }
 
 @test "重複開放只新增一條規則，一般使用者可從指定網段跳板，管理者不行，關閉後完整還原" {
@@ -103,6 +123,8 @@ check_jump() {
     grep -F 'iifname "corp0" ip saddr != 192.0.2.0/24 tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
     [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
     grep -F 'iifname "corp0" icmp type echo-request accept comment "corp-ping"' "$T/input"
+    [ "$(grep -c 'comment "corp-lo"' "$T/input")" = 1 ]
+    grep -F 'iifname "lo" tcp dport 22 ct state new reject with tcp reset comment "corp-lo"' "$T/input"
     diff "$T/others" <(unchanged)
     diff "$T/lab" <(effective operator 192.0.2.8)
     for addr in 198.51.100.8 203.0.113.8; do
@@ -162,7 +184,7 @@ check_jump() {
 
 @test "預覽安裝不寫入檔案也不啟用服務" {
     rm "$R/etc/lab-corp-ssh.conf"
-    run "$script" install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user operator --lab-net 192.0.2.0/24
+    run "$script" install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user operator --lab-net 192.0.2.0/24 --corp-group corpgrp
     [ "$status" = 0 ]
     [[ "$output" == *lab-corp-ssh-restore.service* ]]
     [[ "$output" == *"$completion"* ]]
@@ -174,7 +196,7 @@ check_jump() {
 }
 
 @test "安裝依帳號選檔，接受指定路徑，拒絕缺檔或管理者條件不唯一" {
-    args=(install --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user root --lab-net 192.0.2.0/24)
+    args=(install --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user root --lab-net 192.0.2.0/24 --corp-group corpgrp)
     run "$script" "${args[@]}"
     [ "$status" != 0 ]
     cp "$drop" "$main.d/50-root.conf"
@@ -224,7 +246,7 @@ check_jump() {
     for pattern in '^Match User [*]' '^Match all'; do
         for action in d p; do
             sed "/$pattern/$action" "$T/original" > "$drop"
-            run "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24
+            run "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24 --corp-group corpgrp
             [ "$status" != 0 ]
         done
     done
@@ -314,7 +336,7 @@ check_jump() {
     drop="$main.d/50-root.conf"
     mv "$main.d/50-operator.conf" "$drop"
     cp "$drop" "$T/original"
-    args=(install --corp-if corp0 --corp-nets '198.51.100.0/25,203.0.113.0/28' --admin-user root --lab-net 192.0.2.0/24)
+    args=(install --corp-if corp0 --corp-nets '198.51.100.0/25,203.0.113.0/28' --admin-user root --lab-net 192.0.2.0/24 --corp-group corpgrp)
     "$script" allow
     rm -f "$mode"
     old="$R/etc/systemd/system/lab-corp-ssh-reset.service"
@@ -354,24 +376,105 @@ check_jump() {
     cmp "$T/original" "$drop"
 }
 
-@test "allow 將舊版 saddr 規則替換成唯一的介面規則" {
-    nft 'insert rule inet lab_guard input iifname "corp0" ip saddr { 198.51.100.0/25, 203.0.113.0/28 } tcp dport 22 ct state new accept comment "corp-ssh"'
-    "$script" allow
-    "$script" allow
-    nft list chain inet lab_guard input > "$T/input"
-    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
-    grep -F 'iifname "corp0" ip saddr != 192.0.2.0/24 tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
-    "$script" status
-}
-
 @test "install 省略公司網段時預設 any" {
-    "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24
+    "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24 --corp-group corpgrp
 }
 
-@test "allow 將不排除實驗室來源的介面規則替換成排除 LAB_NET 的規則" {
-    nft 'insert rule inet lab_guard input iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"'
+@test "公司網段不可與實驗室或 loopback 重疊，實驗室網段過大與缺少群組都拒絕" {
+    base=(install --dry-run --corp-if corp0 --admin-user operator)
+    "$script" "${base[@]}" --lab-net 192.0.2.0/24 --corp-group corpgrp
+    for nets in 192.0.2.0/25 192.0.0.0/16 127.0.0.0/8 198.51.100.0/25,192.0.2.128/25; do
+        run "$script" "${base[@]}" --lab-net 192.0.2.0/24 --corp-group corpgrp --corp-nets "$nets"
+        [ "$status" != 0 ]
+    done
+    run "$script" "${base[@]}" --lab-net 192.0.0.0/21 --corp-group corpgrp
+    [ "$status" != 0 ]
+    run "$script" "${base[@]}" --lab-net 192.0.2.0/24
+    [ "$status" != 0 ]
+    run "$script" "${base[@]}" --lab-net 192.0.2.0/24 --corp-group 'bad group'
+    [ "$status" != 0 ]
+}
+
+@test "前面的設定關掉密碼登入時開放失敗並還原，無關的 DenyUsers 不影響" {
+    printf 'Match all\n    PasswordAuthentication no\n' > "$main.d/10-cloud.conf"
+    run "$script" allow
+    [ "$status" != 0 ]
+    cmp "$T/original" "$drop"
+    diff "$T/before" <(nft list ruleset)
+    rm "$main.d/10-cloud.conf"
+    printf 'PasswordAuthentication no\n' > "$main.d/10-cloud.conf"
+    sed -i '1i DenyUsers otheruser' "$main"
     "$script" allow
-    nft list chain inet lab_guard input > "$T/input"
-    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
-    grep -F 'iifname "corp0" ip saddr != 192.0.2.0/24 tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
+    effective guest 198.51.100.8 | grep -Fx 'passwordauthentication yes'
+    "$script" deny
+    cmp "$T/original" "$drop"
+}
+
+@test "any 也只解除 IPv4 公司來源，loopback 與 IPv6 仍全擋" {
+    sed -i 's/^CORP_SSH_NETS=.*/CORP_SSH_NETS=any/' "$R/etc/lab-corp-ssh.conf"
+    "$script" allow
+    check_jump 198.51.100.200
+    "$script" deny
+}
+
+@test "實際連線：公司端只有群組成員能登入並跳到實驗室主機" {
+    ip link del corp0
+    ip link del labx0
+    ip netns add corp
+    ip netns add lab
+    ip link add corp0 type veth peer name c0 netns corp
+    ip link add labx0 type veth peer name l0 netns lab
+    ip addr add 203.0.113.2/28 dev corp0
+    ip link set corp0 up
+    ip addr add 192.0.2.1/24 dev labx0
+    ip link set labx0 up
+    nsx corp ip addr add 203.0.113.5/28 dev c0
+    nsx corp ip link set c0 up
+    nsx corp ip link set lo up
+    nsx lab ip addr add 192.0.2.9/24 dev l0
+    nsx lab ip link set l0 up
+    nsx lab ip link set lo up
+    getent group corpgrp >/dev/null || groupadd corpgrp
+    for u in corpuser localuser operator; do
+        id "$u" >/dev/null 2>&1 || useradd -m -N -s /bin/bash "$u"
+    done
+    usermod -aG corpgrp corpuser
+    usermod -p '*' operator
+    printf 'corpuser:Corp-pass-1\nlocaluser:Local-pass-1\n' | chpasswd
+    ssh-keygen -q -t ed25519 -N '' -f "$T/id"
+    for u in corpuser localuser operator root; do
+        h="$(getent passwd "$u" | cut -d: -f6)"
+        mkdir -p "$h/.ssh"
+        cp "$T/id.pub" "$h/.ssh/authorized_keys"
+        chown -R "$u:" "$h/.ssh"
+        chmod 700 "$h/.ssh"
+        chmod 600 "$h/.ssh/authorized_keys"
+    done
+    printf '#!/bin/sh\necho "$PW"\n' > "$T/askpass"
+    chmod +x "$T/askpass"
+    "$script" allow
+    /usr/sbin/sshd -f "$main" -o PidFile="$T/sshd.pid" -E "$T/sshd.log"
+    nsx lab /usr/sbin/sshd -o PidFile="$T/lab.pid" -E "$T/lab.log"
+    sleep 1
+    opts=(-F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5)
+    key() { nsx "$1" timeout 15 ssh "${opts[@]}" -o BatchMode=yes -i "$T/id" "${@:2}"; }
+    pass() { PW="$2" SSH_ASKPASS="$T/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=x nsx corp timeout 15 ssh "${opts[@]}" -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 "$1" true; }
+    hop() { key corp -W "$1" corpuser@203.0.113.2 < /dev/null > "$T/hop" 2> "$T/hop.err" || true; head -c 7 "$T/hop"; }
+    key corp corpuser@203.0.113.2 true
+    pass corpuser@203.0.113.2 Corp-pass-1
+    ! pass localuser@203.0.113.2 Local-pass-1
+    ! key corp root@203.0.113.2 true
+    ! key corp localuser@203.0.113.2 true
+    ! key corp operator@203.0.113.2 true
+    key lab operator@192.0.2.1 true
+    [ "$(hop 192.0.2.9:22)" = SSH-2.0 ]
+    [ "$(hop 192.0.2.1:22)" != SSH-2.0 ]
+    [ "$(hop 127.0.0.1:22)" != SSH-2.0 ]
+    [ "$(hop 198.51.100.9:22)" != SSH-2.0 ]
+    grep -q 'prohibited' "$T/hop.err"
+    "$script" deny
+    kill -HUP "$(cat "$T/sshd.pid")"
+    sleep 1
+    ! key corp corpuser@203.0.113.2 true
+    key lab operator@192.0.2.1 true
 }
