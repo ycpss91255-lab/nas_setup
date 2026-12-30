@@ -96,7 +96,7 @@ git worktree add ../pr-<N> pr-<N>
 - 有這個 repo,`git pull` 到最新的 main。
 - 在實驗室網段上，直接連得到新機器(不要經過 tailscale)。
 - 要準備 node-exporter 映像檔，所以電腦要有 docker(見 [README.md「步驟與腳本」](README.md#步驟與腳本))。
-- 新機器要連得到 Ubuntu 的 apt 來源(`ldap`、`folders`、`syslog` 會裝 sssd、nfs-common、rsyslog 等套件);第 6 步的 docker-ce 另外要連得到 Docker 官方的 apt 來源。
+- 第 4 步預設就會安裝 Docker。新機器要連得到 Ubuntu 的 apt 來源，供 `ldap`、`folders`、`syslog`、`rootless` 安裝 sssd、nfs-common、rsyslog、uidmap 等套件。`engine` 安裝 `docker-ce` 還需要連得到 Docker 官方的 apt 來源。
 
 ### 設定檔與類別
 
@@ -230,7 +230,7 @@ hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless 
 
 - `ldapca` 只在設定檔有 `LDAP_CA` 時做(見 [README.md「設定檔」](README.md#設定檔))。
 - 有 `--merge-to-ldap` 時 `ldap` 在 `uid` 前面。
-- 預設先由 `engine` 安裝 Docker，再執行 `rootless`。若 `rootless` 失敗，流程會停下，保留原有的 rootful socket 權限（見[第 6 步](#docker)）。
+- 預設依序由 `engine` 安裝 Docker、`rootless` 設定 rootless Docker、`docker` 移除 rootful socket 上的額外 ACL。若 `rootless` 失敗，流程會在 `docker` 前停下，保留原有的 socket 權限（見[第 6 步](#docker)）。
 
 先看會做什麼:
 
@@ -308,42 +308,49 @@ bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <N
 
 ### docker
 
-#267 的 Docker 官方套件安裝流程已由 #387 取代。直接使用 main 的腳本即可。`onboard.sh` 預設依序執行以下步驟：
+`onboard.sh` 預設依序執行以下步驟：
 
-1. `engine` 從 Docker 官方 apt 來源安裝 docker-ce。
-2. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，若已有 rootless 設定就移除設定，保留使用者資料。
-3. `docker` 執行時一律使用 `remove`，移除 rootful Docker socket 上的 LDAP 群組 ACL。這不影響本機 docker 群組的成員。
+1. `engine` 從 Docker 官方 apt 來源安裝 `docker-ce`。
+2. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，只有在 `/usr/local/sbin/lab-rootless-docker` 存在時才移除系統設定，保留使用者資料。
+3. `docker` 預設為 `CLASS_<類別>_DOCKER=remove`。無論是否啟用 rootless Docker、是否有 drop-in，都會執行 `ldap/install-docker-access.sh remove --yes`。設為 `skip` 時略過清理。
+
+`remove --yes` 會刪除既有的 `ldap-docker-access.conf`，清除 rootful socket 上所有額外的具名使用者與群組 ACL，並檢查 socket 權限是否為 `root:docker 660`。本機 `docker` 群組成員仍可連線，既有連線和 rootful 容器也不會中斷。
 
 若要手動執行，請在新機器的 repo 根目錄依序操作。任一步失敗就先停下，修好後從該步重跑。
 
-- 安裝並檢查 Docker Engine。
+先安裝 Docker Engine：
 
 ```bash
 sudo bash onboard/docker-engine.sh here
-sudo bash onboard/docker-engine.sh check
 ```
 
-- 預設安裝並檢查 rootless Docker。
+`here` 不會升級已安裝的套件。有 NVIDIA DGX OS 套件來源的主機執行 `here` 時會寫入 `/etc/apt/preferences.d/docker-official`。若已預裝舊版 Docker，請接著執行 `sudo bash onboard/docker-engine.sh upgrade`，升級到官方版本。其他主機日後要統一版本時也可使用此指令。升級可能會重啟 Docker，詳見 [README.md「升級 Docker」](README.md#升級-docker-engine)。
 
-```bash
-sudo bash ldap/install-rootless-docker.sh here
-sudo bash ldap/install-rootless-docker.sh check
-```
+接著依 `CLASS_<類別>_ROOTLESS` 選擇操作：
 
-- 若設定為 `CLASS_<類別>_ROOTLESS=no`，略過上面的 rootless 安裝與檢查。僅在已有 rootless 設定時執行下列指令。
+- `yes`（預設）時執行 `sudo bash ldap/install-rootless-docker.sh here`。
+- `no` 時，若 `/usr/local/sbin/lab-rootless-docker` 存在，執行 `sudo bash ldap/install-rootless-docker.sh remove`。移除時會停止受管的 rootless daemon 和容器。
 
-```bash
-sudo bash ldap/install-rootless-docker.sh remove
-```
-
-- 無論是否啟用 rootless Docker，最後都要移除 rootful socket 上的 LDAP 群組 ACL。
+若 `CLASS_<類別>_DOCKER=remove`（預設），執行下列清理指令。設為 `skip` 或已跳過 `docker` 步驟時，略過這行。
 
 ```bash
 sudo bash ldap/install-docker-access.sh remove --yes
 ```
 
-- LDAP 帳號第一次登入時才會分配 subuid/subgid，登入後再照[第 7 步](#7-驗證)檢查個別帳號。GPU 機器的 rootless 另見 #265。
-- `here` 不會升級已安裝的套件。日後要統一版本時，執行 `sudo bash onboard/docker-engine.sh upgrade`。升級可能會重啟 Docker，詳見 [README.md「升級 Docker」](README.md#升級-docker-engine)。
+最後檢查 Docker Engine：
+
+```bash
+sudo bash onboard/docker-engine.sh check
+```
+
+僅在啟用 rootless Docker 時執行下列檢查。若略過清理且 rootful socket 仍有額外 ACL，檢查會失敗，請先確認是否應保留這些權限。
+
+```bash
+sudo bash ldap/install-rootless-docker.sh check
+```
+
+- 若要讓 rootless Docker 使用 GPU，請依 [GPU 設定說明](../gpu/README.md) 執行 `sudo bash gpu/install-rootless-gpu.sh here`。
+- LDAP 帳號第一次登入時才會分配 subuid／subgid，登入後再照[第 7 步](#7-驗證)檢查個別帳號。
 - 標準：管理帳號在本機 docker 群組(它本來就有 sudo,docker 群組沒有多給權限)。`admin` 步驟只在 docker 群組已經存在時才把管理帳號加進去，所以 docker 裝好後，用 `--from admin --until admin` 重跑一次 `admin`,再用 `id <管理帳號>` 確認有 docker 群組。已經跑過 `jump/split-routing.sh here` 的跳板機，這一步會打開 SSH 轉送後停下，要立刻再跑 `here` 和 `confirm`(見 [README.md「機器類別」](README.md#機器類別))。
 
 ### syslog
@@ -389,7 +396,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 
 ## 8. 移除舊的本機帳號
 
-新機器只留管理帳號。安裝時建立的帳號，和之前有人在用的本機帳號，照下面做。
+新機器原則上只留管理帳號。`dgx` 類別須保留廠商本機帳號 `dgx`，並讓它留在本機 `docker` 群組（見 [README.md「機器類別」](README.md#機器類別)）。其餘安裝時建立的帳號和之前有人在用的本機帳號，照下面做。
 
 先確認(都要成立才動帳號):
 
