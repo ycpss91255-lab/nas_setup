@@ -15,8 +15,15 @@ setup() {
 case "$1" in
     is-active) echo "${ACTIVE:-active}" ;;
     is-enabled) echo "${STATE:-enabled}" ;;
-    list-unit-files) echo 'once.service enabled enabled'; echo 'other.service enabled enabled' ;;
-    show) echo systemd-networkd.service ;;
+    list-unit-files)
+        [ "${TEMPLATE:-}" != 1 ] || echo 'getty@.service enabled'
+        echo 'once.service enabled enabled'
+        echo 'other.service enabled enabled'
+        ;;
+    show)
+        [ "$2" != getty@.service ] || exit 1
+        echo systemd-networkd.service
+        ;;
     cat) echo '[Unit]'; echo "ConditionPathExists=!/${2%.service}" ;;
     *) echo "$*" >> "$ROOT/actions" ;;
 esac
@@ -47,6 +54,13 @@ TXT
     [ "$status" = 0 ]
     [[ "$output" == *已處理* ]]
     [ "$(wc -l < "$ROOT/actions")" = 5 ]
+}
+
+@test "啟用清單含範本單元時仍處理相依服務並停用及遮罩 networkd" {
+    TEMPLATE=1 noise here
+    grep -Fx 'disable once.service' "$ROOT/actions"
+    grep -F 'disable --now systemd-networkd.socket systemd-networkd.service' "$ROOT/actions"
+    grep -F 'mask systemd-networkd.socket systemd-networkd.service' "$ROOT/actions"
 }
 
 @test "有未完成的相依服務時全部保留，仍處理重複設定" {
