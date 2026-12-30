@@ -33,7 +33,7 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(alerts)" = 0 ]
     fail member 02-00-00-00-00-06
     [ "$(alerts)" = 1 ]
-    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：帳號 member 在 10 分鐘內失敗 6 次(AP wifi_ap,裝置 02-00-00-00-00-06)"
+    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：帳號 member 在 10 分鐘內失敗 6 次(基地台 wifi_ap,裝置 02-00-00-00-00-06)"
     fail member 02-00-00-00-00-07
     fail member 02-00-00-00-00-08
     [ "$(alerts)" = 1 ]
@@ -61,7 +61,7 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(alerts)" = 0 ]
     fail a7
     [ "$(alerts)" = 1 ]
-    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-01 在 10 分鐘內失敗 6 次，最後試的帳號 a7(AP wifi_ap)"
+    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-01 在 10 分鐘內失敗 6 次，最後試的帳號 a7(基地台 wifi_ap)"
     fail a8
     [ "$(alerts)" = 1 ]
 }
@@ -183,4 +183,11 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(sent | sed -n 8p)" = "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.notice -- Device not in Wi-Fi allowlist (report only, allowed): [anonymous] (client wifi_ap cli 02-00-00-00-00-0F)" ]
     [ "$(alerts)" = 0 ]
     [ ! -e "$T/state/lock" ]
+}
+
+@test "裝置或帳號無法辨識時，信裡寫無法辨識" {
+    for i in 1 2 3 4 5 6; do log fail member wifi_ap '<invalid>'; done
+    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：帳號 member 在 10 分鐘內失敗 6 次(基地台 wifi_ap,裝置 無法辨識)"
+    for i in 1 2 3 4 5 6; do log fail '<invalid>' wifi_ap 02-00-00-00-00-0a; done
+    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-0a 在 10 分鐘內失敗 6 次，最後試的帳號 無法辨識(基地台 wifi_ap)"
 }
