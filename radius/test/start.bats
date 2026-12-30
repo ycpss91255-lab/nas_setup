@@ -21,7 +21,7 @@ setup() {
     for f in ca.pem server.pem server.key ldap-ca.pem; do echo test > "/opt/wifi/certs/$f"; done
     printf 'reader-pw\n' > /opt/wifi/secrets/ldap_bind_pw
     printf 'shared-secret\n' > /opt/wifi/secrets/radius_secret
-    printf 'mode enforce\n02-00-00-00-00-01 a\n' > /opt/wifi/wifi-macs.txt
+    printf 'MAC,名稱,使用者,類別\n02-00-00-00-00-01,a,,\n' > /opt/wifi/wifi-macs.csv
     echo 'auth = no' > /etc/freeradius/radiusd.conf
     mkdir -p /usr/share/zoneinfo/Asia /usr/share/zoneinfo/Europe
     touch /usr/share/zoneinfo/Asia/Taipei /usr/share/zoneinfo/Europe/Paris
@@ -237,46 +237,55 @@ start() { sh /opt/wifi/start.sh; }
 
 macs_out() { cat /etc/freeradius/mods-config/files/wifi_macs; }
 
-@test "白名單換成 FreeRADIUS 的格式，MAC 統一成大寫加減號" {
-    printf '# 註解\r\n\nmode report\n02:00:00:00:00:0a 筆電\naabb.ccdd.ee0b\n' > /opt/wifi/wifi-macs.txt
+@test "CSV 接受 BOM、CRLF、引號和跨行名稱，只輸出正規化的 MAC" {
+    printf '\357\273\277MAC,名稱,使用者,類別\r\n02:00:00:00:00:0a,"測試, ""筆電""\r\n02-00-00-00-00-FF",usera,個人裝置\r\n0200.0000.000b,,,\r\n' > /opt/wifi/wifi-macs.csv
+    printf 'WIFI_MAC_MODE=report\n' > /opt/wifi/wifi-mode.conf
     start
-    [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\nAA-BB-CC-DD-EE-0B')" ]
+    [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\n02-00-00-00-00-0B')" ]
     [ "$(cat "$T/macmode")" = report ]
+    [ ! -e /etc/freeradius/mods-config/files/wifi_mac_users ]
+    run grep -q wifi_mac_user /etc/freeradius/sites-enabled/inner-tunnel /etc/freeradius/policy.d/wifi /etc/freeradius/mods-enabled/wifi_macs
+    [ "$status" -eq 1 ]
 }
 
-@test "沒寫 mode 時是 enforce" {
-    printf '02-00-00-00-00-01 a\n' > /opt/wifi/wifi-macs.txt
+@test "只有表頭時名單為空，沒有設定檔時預設 enforce，忽略舊檔" {
+    printf 'MAC,名稱,使用者,類別\n' > /opt/wifi/wifi-macs.csv
+    printf 'mode report\n02-00-00-00-00-01 a\n' > /opt/wifi/wifi-macs.txt
     start
     [ "$(cat "$T/macmode")" = enforce ]
+    [ -f /etc/freeradius/mods-config/files/wifi_macs ]
+    [ -z "$(macs_out)" ]
 }
 
-@test "沒有白名單檔時停止" {
-    rm /opt/wifi/wifi-macs.txt
-    run start
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"wifi-macs.txt"* ]]
-}
-
-@test "白名單有不合法的行時停止，並說明是哪一行" {
-    for bad in 'DEFAULT' '02-00-00-00-00' 'mode off' '02-00-00-00-00-01 Auth-Type := Accept'; do
-        printf '02-00-00-00-00-01 a\n%s\n' "$bad" > /opt/wifi/wifi-macs.txt
+@test "mode 設定錯誤時停止，不執行內容" {
+    for bad in '' 'WIFI_MAC_MODE=off' $'WIFI_MAC_MODE=report\nWIFI_MAC_MODE=enforce' 'WIFI_MAC_MODE=report; touch "$T/executed"'; do
+        printf '%s\n' "$bad" > /opt/wifi/wifi-mode.conf
         run start
         [ "$status" -ne 0 ]
-        [[ "$output" == *"第 2 行"* ]]
+        [[ "$output" == *wifi-mode.conf* ]]
+        [ ! -e "$T/executed" ]
     done
 }
 
-@test "只看 MAC:使用者和類別只是紀錄，不產生帳號綁定" {
-    printf '02:00:00:00:00:0a 筆電 member\n02-00-00-00-00-0B host\n02-00-00-00-00-0C\tws-a 工作站 內建 Wi-Fi\tusera\t個人裝置\n02-00-00-00-00-0D\t-\t-\t-\n' > /opt/wifi/wifi-macs.txt
-    start
-    [ "$(macs_out)" = "$(printf '02-00-00-00-00-0A\n02-00-00-00-00-0B\n02-00-00-00-00-0C\n02-00-00-00-00-0D')" ]
-    [ ! -e /etc/freeradius/mods-config/files/wifi_mac_users ]
-    ! grep -q wifi_mac_user /etc/freeradius/sites-enabled/inner-tunnel /etc/freeradius/policy.d/wifi /etc/freeradius/mods-enabled/wifi_macs
+@test "沒有 CSV 時即使有舊名單也停止" {
+    rm /opt/wifi/wifi-macs.csv
+    printf 'mode enforce\n' > /opt/wifi/wifi-macs.txt
+    run start
+    [ "$status" -ne 0 ]
+    [[ "$output" == *wifi-macs.csv* ]]
 }
 
-@test "用 tab 分隔的行最多 4 欄，MAC 不合法或欄位太多時停止" {
-    for bad in "$(printf '02-00-00-00-00-0Z\ta')" "$(printf '02-00-00-00-00-01\ta\tb\tc\td')" "$(printf 'DEFAULT\ta\tb')"; do
-        printf '02-00-00-00-00-01 a\n%s\n' "$bad" > /opt/wifi/wifi-macs.txt
+@test "CSV 必須有固定表頭" {
+    for header in '' '名稱,MAC,使用者,類別' '02-00-00-00-00-01,a,,'; do
+        printf '%s\n' "$header" > /opt/wifi/wifi-macs.csv
+        run start
+        [ "$status" -ne 0 ]
+    done
+}
+
+@test "CSV 的 MAC、使用者、欄數或引號不合法時指出行號" {
+    for bad in 'DEFAULT,a,,' '02-00-00-00-00,a,,' 'mode report' '02-00-00-00-00-01 Auth-Type := Accept,a,,' '02-00-00-00-00-01,a,b c,' '02-00-00-00-00-01,a,b,c,d' '02-00-00-00-00-01,a,b' '02-00-00-00-00-01,"a,,'; do
+        printf 'MAC,名稱,使用者,類別\n%s\n' "$bad" > /opt/wifi/wifi-macs.csv
         run start
         [ "$status" -ne 0 ]
         [[ "$output" == *"第 2 行"* ]]
@@ -284,14 +293,8 @@ macs_out() { cat /etc/freeradius/mods-config/files/wifi_macs; }
 }
 
 @test "同一個 MAC 寫兩行時停止" {
-    printf '02-00-00-00-00-01 a member\n02:00:00:00:00:01\tb\n' > /opt/wifi/wifi-macs.txt
+    printf 'MAC,名稱,使用者,類別\n02-00-00-00-00-01,a,member,\n02:00:00:00:00:01,b,,\n' > /opt/wifi/wifi-macs.csv
     run start
     [ "$status" -ne 0 ]
-    [[ "$output" == *"第 2 行"*"重複"* ]]
-}
-
-@test "只有空白的行和縮排的註解略過" {
-    printf '02-00-00-00-00-01 a\n   \n  # 註解\n\t\n' > /opt/wifi/wifi-macs.txt
-    start
-    [ "$(macs_out)" = 02-00-00-00-00-01 ]
+    [[ "$output" == *"第 3 行"*"重複"* ]]
 }
