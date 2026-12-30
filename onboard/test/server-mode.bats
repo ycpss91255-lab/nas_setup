@@ -44,7 +44,7 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
 }
 
 @test "server-mode:模擬會移除保留套件時停下,什麼都不改" {
-    printf 'Remv gdm3 [1]\nRemv nvidia-driver-550 [1]\n' > "$T/sim"
+    printf 'Purg gdm3 [1]\nPurg nvidia-driver-550 [1]\n' > "$T/sim"
     run s here
     [ "$status" -ne 0 ]
     [[ "$output" == *"nvidia-driver-550"* ]]
