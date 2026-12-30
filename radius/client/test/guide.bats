@@ -549,7 +549,11 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ "$mac_step" -lt "$save" ]
     grep -Fxq '| 安全性 | WPA2-Enterprise |' "$doc"
     grep -Fxq '| 隱藏的網路 | 是 |' "$doc"
-    grep -q 'anonymous.*明文' "$doc"
+    grep -Fq '外層只送出 `anonymous`' "$doc"
+    grep -Fq '真正的 LDAP 帳號在加密通道裡傳送' "$doc"
+    grep -Fq '不會在空中以明文傳送' "$doc"
+    run grep -nE '(^|[^不])會在空中以明文傳送' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
     grep -q '大家都填.*沒問題' "$doc"
     grep -q '除了.*安裝實驗室憑證.*選「否」.*管理員' "$doc"
     grep -q '假的 Wi-Fi' "$doc"
@@ -557,11 +561,32 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 
 @test "Android 說明一行一個動作：含箭頭的行只能是編號的「打開設定 → 某頁」" {
     doc="$GUIDE/Android/連線說明-Android.md"
-    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'" _ "$doc"
-    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'; grep -n '→' \"\$1\" | grep -F '，'" _ "$doc"
+    [ -z "$output" ] || { echo "$output"; false; }
 }
 
 @test "Android 說明不加 #474 沒要求的 CA 憑證選項句子" {
     run grep -nF '不要選「不驗證」' "$GUIDE/Android/連線說明-Android.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明安裝憑證時要替憑證命名再按確定" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
+    pick="$(grep -nE '^ +[0-9]+\. 選 `wifi-ca\.pem`。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    name="$(grep -nE '^ +[0-9]+\. 輸入憑證名稱' <<< "$gui" | head -n1 | cut -d: -f1)"
+    confirm="$(grep -nE '^ +[0-9]+\. 點「確定」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    [ -n "$pick" ]
+    [ -n "$name" ]
+    [ -n "$confirm" ]
+    [ "$name" -eq "$((pick + 1))" ]
+    [ "$confirm" -gt "$name" ]
+}
+
+@test "Android 連不上的排障用 Google 的「清除」" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    help="$(sed -n '/^## 連不上$/,$p' "$doc")"
+    grep -qE '^ +[0-9]+\. 點「清除」。$' <<< "$help"
+    run grep -nF '點「刪除」' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
