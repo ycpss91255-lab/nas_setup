@@ -200,8 +200,13 @@ def rules():
     return result
 
 
+def expected_rule(c, tag):
+    source = f' ip saddr != {c["LAB_NET"]}' if tag == "corp-ssh" else ""
+    return f'iifname "{c["CORP_IF"]}"{source} {filters[tag]}'
+
+
 def matches_rule(existing, c, tag):
-    return list(existing.values()) == [f'iifname "{c["CORP_IF"]}" {filters[tag]}']
+    return list(existing.values()) == [expected_rule(c, tag)]
 
 
 def legacy_ssh_rule(existing, c):
@@ -210,6 +215,8 @@ def legacy_ssh_rule(existing, c):
     prefix = f'iifname "{c["CORP_IF"]}" ip saddr '
     suffix = " " + filters["corp-ssh"]
     line = next(iter(existing.values()))
+    if line == f'iifname "{c["CORP_IF"]}"{suffix}':
+        return True
     if not line.startswith(prefix) or not line.endswith(suffix):
         return False
     sources = line[len(prefix):-len(suffix)].strip()
@@ -381,7 +388,7 @@ def allow():
         write(drop, original, mode)
         raise
     for tag, existing in rules().items():
-        rule = f'iifname "{c["CORP_IF"]}" {filters[tag]}'
+        rule = expected_rule(c, tag)
         if not existing:
             run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
         elif tag == "corp-ssh" and legacy_ssh_rule(existing, c):
