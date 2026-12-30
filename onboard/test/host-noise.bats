@@ -16,6 +16,7 @@ case "$1" in
     is-active) echo "${ACTIVE:-active}" ;;
     is-enabled) echo "${STATE:-enabled}" ;;
     list-unit-files)
+        if [ "${EXTRA:-}" = 1 ]; then echo "systemd-networkd-resolve-hook.socket masked enabled"; fi
         [ "${TEMPLATE:-}" != 1 ] || echo 'getty@.service enabled'
         echo 'once.service enabled enabled'
         echo 'other.service enabled enabled'
@@ -32,7 +33,11 @@ case "$1" in
         [ "$2" != getty@.service ] || exit 1
         echo systemd-networkd.service
         ;;
-    cat) echo '[Unit]'; echo "ConditionPathExists=!/${2%.service}" ;;
+    cat) case "$2" in
+             systemd-networkd-varlink.socket) [ "${EXTRA:-}" = 1 ] || exit 1 ;;
+             systemd-networkd-resolve-hook.socket) exit 1 ;;
+         esac
+         echo '[Unit]'; echo "ConditionPathExists=!/${2%.service}" ;;
     *) echo "$*" >> "$ROOT/actions" ;;
 esac
 SH
@@ -194,4 +199,15 @@ TXT
     SHOW_FAIL=1 run noise here
     [[ "$output" == *警告*systemd-networkd.socket* ]]
     [ ! -s "$ROOT/actions" ]
+}
+
+@test "從 cat 與清單找到額外 socket，顯示狀態並排除自身相依" {
+    export EXTRA=1 SOCKET_USERS="systemd-networkd-varlink.socket systemd-networkd-resolve-hook.socket"
+    run noise check
+    for unit in $SOCKET_USERS; do
+        [[ "$output" == *"$unit is-enabled="* ]]
+    done
+    noise here
+    grep -F "disable --now " "$ROOT/actions" | grep -F "$SOCKET_USERS"
+    grep -F "mask " "$ROOT/actions" | grep -F "$SOCKET_USERS"
 }
