@@ -21,7 +21,6 @@ offset=$(( (10#${BASH_REMATCH[2]} * 3600 + 10#${BASH_REMATCH[3]} * 60) * (${BASH
 field() { printf '%s\n' "$body" | sed -n "s/^$1=//p" | head -n 1 | tr -d '\r"' ; }
 zhost="$(field host)"
 trigger="$(field trigger)"
-severity="$(field severity)"
 event="$(field event)"
 triggerid="$(field trigger_id)"
 [[ "$event" =~ ^[0-9]+$ ]] && [[ "$triggerid" =~ ^[0-9]+$ ]] || { echo "message has no event / trigger_id" >&2; exit 1; }
@@ -43,20 +42,44 @@ case "$status" in
     *) echo "unknown status '$status'" >&2; exit 1 ;;
 esac
 
-if [[ "$trigger" == "Host down:"* ]]; then
-    if [ "$status" = PROBLEM ]; then
-        kind=host-down
-        stamp="$(field since)"
-    else
-        kind=host-up
-        stamp="$(field recovered)"
-    fi
-    [[ "$stamp" =~ ^[0-9]+$ ]] || stamp="$now"
-    since="$(date -u -d "@$((10#$stamp + offset))" '+%Y-%m-%dT%H:%M:%S')$tz"
-    message="$kind host=$zhost since=$since"
+if [ "$status" = PROBLEM ]; then
+    stamp="$(field since)"
 else
-    message="$status host=\"$zhost\" trigger=\"$trigger\" severity=$severity event=$event"
+    stamp="$(field recovered)"
 fi
+[[ "$stamp" =~ ^[0-9]+$ ]] || stamp="$now"
+time="$(date -u -d "@$((10#$stamp + offset))" '+%H:%M')"
+
+case "$trigger" in
+    "Host down:"*)
+        problem="主機下線:$zhost,$time 起連續 3 次檢查(每 30 分鐘一次)都沒有回應"
+        recovery="主機恢復:$zhost,$time 恢復回應" ;;
+    "Lab uplink down")
+        problem="實驗室對外線路中斷:$zhost,$time 起連不到外網"
+        recovery="實驗室對外線路恢復:$zhost,$time 恢復" ;;
+    "Lab DNS: no answer over UDP" | "Lab DNS: no answer over TCP")
+        problem="實驗室 DNS 沒有回應(${trigger##* }),$time 起"
+        recovery="實驗室 DNS 恢復回應(${trigger##* }),$time" ;;
+    "Lab DNS: wrong answer")
+        problem="實驗室 DNS 回答錯誤,$time 起"
+        recovery="實驗室 DNS 回答恢復正常,$time" ;;
+    "Lab DNS: checker agent unavailable")
+        problem="DNS 檢查程式離線,$time 起無法檢查 DNS"
+        recovery="DNS 檢查程式恢復,$time" ;;
+    "NAS: no ICMP reply")
+        problem="NAS 沒有回應 ping,$time 起"
+        recovery="NAS 恢復回應 ping,$time" ;;
+    *)
+        if [[ "$trigger" =~ ^NAS:\ TCP\ ([0-9]+)\ not\ answering$ ]]; then
+            problem="NAS 的 ${BASH_REMATCH[1]} 埠沒有回應,$time 起"
+            recovery="NAS 的 ${BASH_REMATCH[1]} 埠恢復回應,$time"
+        else
+            problem="監控告警:$zhost 發生「$trigger」,$time 起"
+            recovery="監控恢復:$zhost 的「$trigger」已恢復,$time"
+        fi ;;
+esac
+message="$problem"
+[ "$status" = RECOVERY ] && message="$recovery"
 line="<27>$(date -u -d "@$((now + offset))" '+%b %e %H:%M:%S') zabbix zabbix-alert: $message"
 timeout 10 bash -c 'printf "%s\n" "$1" > "/dev/tcp/$2/$3"' _ "$line" "$host" "$port" || { echo "cannot send to $host:$port" >&2; exit 1; }
 

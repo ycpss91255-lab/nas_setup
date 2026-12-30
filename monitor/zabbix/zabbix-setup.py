@@ -42,7 +42,7 @@ SWAP_TOTAL = "last(//system.swap.total[node_exporter])"
 SWAP_FREE = "last(//system.swap.free[node_exporter])"
 NODE_TCP_KEY = "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"
 EXTRA_ITEMS = [{
-    "name": "Node exporter TCP", "key_": NODE_TCP_KEY, "type": "3", "value_type": "3", "delay": "1m",
+    "name": "Node exporter TCP", "key_": NODE_TCP_KEY, "type": "3", "value_type": "3", "delay": "30m",
 }, {
     "name": "Swap utilization", "key_": "system.swap.pused", "type": "15", "value_type": "0",
     "units": "%", "delay": "1m",
@@ -274,10 +274,13 @@ def sync_items(auth, tplid, wanted):
     return current
 
 
-def ensure_template_trigger(auth, tplid, desc, expression, priority):
+def ensure_template_trigger(auth, tplid, desc, expression, priority, *old_names):
     params = {"description": desc, "expression": expression, "priority": priority}
-    trig = call("trigger.get", {"output": ["triggerid"], "templateids": [tplid], "inherited": False,
-                                "filter": {"description": desc}}, auth)
+    for name in (desc, *old_names):
+        trig = call("trigger.get", {"output": ["triggerid"], "templateids": [tplid], "inherited": False,
+                                    "filter": {"description": name}}, auth)
+        if trig:
+            break
     if trig:
         call("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
     else:
@@ -346,8 +349,9 @@ def ensure_extra_template(auth):
     stale = [i for k, i in ids.items() if k not in keys]
     if stale:
         call("item.delete", stale, auth)
-    ensure_template_trigger(auth, tplid, "Host down: no response for 3m",
-                            f"max(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},3m)=0", "4")
+    ensure_template_trigger(auth, tplid, "Host down: no response for 3 checks",
+                            f"max(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},#3)=0", "4",
+                            "Host down: no response for 3m")
     return tplid
 
 
