@@ -102,11 +102,16 @@ for i in "${!LOCK_REFS[@]}"; do
     ref="${LOCK_REFS[$i]}"
     id="$(stage_id "$ref")"
     if [ "$MODE" = remove ]; then
+        [ -z "$id" ] || backup_id="$(stage_id "$ref-before-stage")"
         if [ "$id" != "${LOCK_IDS[$i]}" ]; then
-            echo "NAS 上 $ref 的 Image ID 和 lock 不同，跳過"
+            if [ -n "$id" ] && [ "$id" = "$backup_id" ]; then
+                echo "要清理:$ref"
+                TODO+=("$i")
+            else
+                echo "NAS 上 $ref 的 Image ID 和 lock 不同，跳過"
+            fi
             continue
         fi
-        backup_id="$(stage_id "$ref-before-stage")"
         staged_id="$(stage_id "$ref-staged")"
         staging_id="$(stage_id "$ref-staging")"
         if [ -n "$backup_id" ]; then
@@ -145,15 +150,17 @@ for i in "${TODO[@]}"; do
     backup="$ref-before-stage"
     if [ "$MODE" = remove ]; then
         id="$(stage_id "$ref")"
-        if [ "$id" != "$want" ]; then
+        [ -z "$id" ] || backup_id="$(stage_id "$backup")"
+        if [ -z "$id" ] || { [ "$id" != "$want" ] && [ "$id" != "$backup_id" ]; }; then
             echo "NAS 上 $ref 的 Image ID 和 lock 不同，跳過"
             continue
         fi
-        backup_id="$(stage_id "$backup")"
         staged_id="$(stage_id "$ref-staged")"
         staging_id="$(stage_id "$ref-staging")"
         if [ -n "$backup_id" ]; then
-            remote "$(printf '%q tag %q %q' "$DOCKER" "$backup" "$ref")"
+            if [ "$id" = "$want" ]; then
+                remote "$(printf '%q tag %q %q' "$DOCKER" "$backup" "$ref")"
+            fi
         elif [ "$id" = "$staged_id" ] || [ "$id" = "$staging_id" ]; then
             remote "$(printf '%q rmi %q' "$DOCKER" "$ref")"
         else

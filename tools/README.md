@@ -103,7 +103,7 @@ tools/stage-image.sh remove --nas <SSH 目標> --dry-run <功能>/images.lock
 tools/stage-image.sh remove --nas <SSH 目標> <功能>/images.lock
 ```
 
-確認後(加 `-y` 不詢問)，只處理 NAS 上 Image ID 和 lock 相同的 tag。有 `name:tag-before-stage` 就還原，沒有備份時只移除 ID 符合 `name:tag-staged` 或 `name:tag-staging` 標記的正式 tag。還原或移除後先清掉標記，最後才刪備份 tag。ID 不同或找不到的會提示並跳過。
+確認後(加 `-y` 不詢問)，只還原或移除 NAS 上 Image ID 和 lock 相同的 tag。有 `name:tag-before-stage` 就還原，沒有備份時只移除 ID 符合 `name:tag-staged` 或 `name:tag-staging` 標記的正式 tag。還原或移除後先清掉標記，最後才刪備份 tag。正式 tag 已是備份的 ID(上次還原後中斷)時只清掉標記和備份 tag。其他 ID 不同或找不到的會提示並跳過。
 
 ### 部署前檢查
 
