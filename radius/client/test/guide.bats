@@ -468,6 +468,9 @@ check_settings() {
         for phrase in anonymous 不在空中明文傳送帳號 '管理員會檢查是否有假的 Wi-Fi' 不在訊號範圍內; do
             grep -Fq "$phrase" "$doc" || { echo "$doc 少了 $phrase"; false; }
         done
+        trust="$(grep -F '信任這個憑證' "$doc")" || { echo "$doc"; false; }
+        [[ "$trust" != *$'\n'* && "$trust" == *"不是實驗室 Wi-Fi"*"選「取消」"*"告訴管理員"* &&
+            "$trust" != *"選「信任」"* ]] || { echo "$doc"; false; }
         first="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 一鍵設定$/p' "$doc")"
         quick="$(sed -n '/^## 一鍵設定$/,/^## 連不上$/p' "$doc")"
         confirm="$(grep -nFm1 '確認內容只有 Wi-Fi 和憑證' <<< "$quick" | cut -d: -f1)"
@@ -475,12 +478,16 @@ check_settings() {
         [ "$confirm" -lt "$install" ]
         case "$doc" in
             *-iPhone.md)
+                copy="$(grep -nEm1 '^[0-9]+\. 抄下「Wi-Fi 位址」。$' <<< "$first" | cut -d: -f1)"
+                [ -n "$copy" ]
+                tail -n "+$((copy + 1))" <<< "$first" | grep -Eq '^[0-9]+\. 把位址交給管理者。$'
                 [[ "$first" != *"私密 Wi-Fi 位址"* && "$first" != *"專用 Wi-Fi 位址"* ]]
-                [[ "$quick" == *"私密 Wi-Fi 位址"* ]]
-                [[ "${quick%%私密 Wi-Fi 位址*}" == *"點「安裝」"* ]]
                 edit="$(grep -nm1 '點.*「編輯」' <<< "$quick" | cut -d: -f1)"
                 info="$(grep -nFm1 'ⓘ' <<< "$quick" | cut -d: -f1)"
-                address="$(grep -nFm1 '私密 Wi-Fi 位址' <<< "$quick" | cut -d: -f1)"
+                address="$(grep -nEm1 '^[0-9]+\. 點「專用 Wi-Fi 位址」。$' <<< "$quick" | cut -d: -f1)"
+                [ -n "$address" ]
+                sed -n "$((address + 1))p" <<< "$quick" | grep -Eq '^[0-9]+\. 選「關閉」。$'
+                tail -n "+$((address + 2))" <<< "$quick" | grep -Eq '^iOS 17 以前.*「私密 Wi-Fi 位址」.*開關.*關閉'
                 [ "$edit" -lt "$info" ]
                 [ "$info" -lt "$address" ]
                 run grep -nE '^[0-9]+\. .*抄下.*交給' "$doc"
