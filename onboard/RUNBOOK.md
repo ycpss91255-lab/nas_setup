@@ -228,7 +228,18 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog noise monitor gpu-exporter verify
 ```
 
-`desktop` 在目標機器有 gdm3 時套用桌面修正。合併帳號時先連續完成 `ldap`、`uid`，再做 `desktop`。`noise` 會檢查閒置的 networkd 和重複的 cloud-init 輪替設定，詳見[主機降噪與還原方式](README.md#主機降噪)。
+`desktop` 在目標機器執行 `desktop/install-desktop-fixes.sh check`，回傳 0 才套用，回傳 2 會列出原因並跳過。合併帳號時先連續完成 `ldap`、`uid`，再做 `desktop`。
+
+`noise` 會清理重複的 cloud-init 輪替設定，確認 networkd 閒置後會停止、停用並用 `systemctl mask systemd-networkd.service` 等指令遮罩下列單元，以及機器上存在的 `systemd-networkd-varlink.socket`、`systemd-networkd-resolve-hook.socket`。
+
+執行前請保存 `bash onboard/host-noise.sh check` 的輸出。還原時用 root 解除本次新增的遮罩，再啟用原本已啟用的單元。若以下三個單元原本都已啟用且需要立即啟動，可執行
+
+```bash
+systemctl unmask systemd-networkd.socket systemd-networkd.service systemd-networkd-wait-online.service
+systemctl enable --now systemd-networkd.socket systemd-networkd.service systemd-networkd-wait-online.service
+```
+
+額外的 socket 也依原狀加入對應指令。相依服務和輪替設定的復原詳見[主機降噪與還原方式](README.md#主機降噪)。
 
 - `ldapca` 只在設定檔有 `LDAP_CA` 時做(見 [README.md「設定檔」](README.md#設定檔))。
 - 有 `--merge-to-ldap` 時 `ldap` 在 `uid` 前面。

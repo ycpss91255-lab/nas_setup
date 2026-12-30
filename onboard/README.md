@@ -33,7 +33,7 @@
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
-| `desktop` | 在目標機器確認已安裝 gdm3 才套用桌面修正 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
+| `desktop` | 在目標機器執行 `check`，適用才套用桌面修正 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
 | `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
 | `folders` | NAS 資料夾;遠端模式先在管理用電腦把目標 IP 加進 NAS 的 NFS 允許名單 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
@@ -404,17 +404,20 @@ onboard/test/fleet-run.sh                         # fleet.sh 的多台測試
 
 ## 主機降噪
 
-在目標機器用 `bash onboard/host-noise.sh check` 查看三個單元的啟用與執行狀態及兩項判斷結果。用 root 執行 `bash onboard/host-noise.sh here --dry-run` 預演，拿掉 `--dry-run` 套用。不符合條件的項目會列出原因並跳過。
+在目標機器用 `bash onboard/host-noise.sh check` 查看各單元的啟用與執行狀態及兩項判斷結果。用 root 執行 `bash onboard/host-noise.sh here --dry-run` 預演，拿掉 `--dry-run` 套用。不符合條件的項目會列出原因並跳過。
 
-- **networkd** 需要 NetworkManager 正在執行，且 `/etc/netplan/*.yaml` 明確指定 NetworkManager、未指定 networkd。`/etc/systemd/network` 與 `/run/systemd/network` 都不能有 `*.network` 或 `*.netdev`。若 networkd 在執行且有 networkctl，每個介面的 SETUP 都必須是 unmanaged。
-- 對已啟用且 Requires 包含 systemd-networkd.service 的單元，只有在 `ConditionPathExists=!X` 指向的 X 已存在時才視為完成。只要有一個無法確認，就警告並跳過整項。全部通過後，先停用已完成的單元，再停止、停用並遮罩 networkd 的通訊端、服務與等待網路就緒的服務。
+- **networkd** 需要 NetworkManager 正在執行。`/etc/systemd/network` 與 `/run/systemd/network` 都不能有 `*.network` 或 `*.netdev`。若 networkd 在執行，必須能用 `networkctl` 確認每個介面的 SETUP 都是 unmanaged。
+- 腳本用 Python 3 和 PyYAML 讀取 `/lib/netplan`、`/usr/lib/netplan`、`/etc/netplan`、`/run/netplan` 下所有 `*.yaml`。至少一處要指定 NetworkManager，任何一處指定 networkd 都會跳過。`ethernets`、`wifis`、`bridges`、`bonds`、`vlans` 每個介面都要在本檔的 `network.renderer` 或介面本身指定 NetworkManager。缺少工具或解析失敗會跳過。
+- 腳本查詢 `systemd-networkd.service` 和 `systemd-networkd.socket` 的 `RequiredBy`、`BoundBy`，排除本次要遮罩的單元。其餘單元都必須有 `ConditionPathExists=!X` 且 X 已存在，否則整項跳過。全部通過後，先停用已完成的相依單元，再對 networkd 相關單元執行 `systemctl disable --now` 和 `systemctl mask systemd-networkd.service` 等指令，避免再次被啟動。
 - **cloudinit-logrotate** 只有在 dpkg 將 `/etc/logrotate.d/cloud-init` 標為 obsolete，而且它和同目錄的 `cloud-init-base` 內容相同時，才會把舊檔移到 `/var/backups/nas-setup/logrotate.d-cloud-init.bak-<日期>`。若 `logrotate --debug /etc/logrotate.conf` 失敗，腳本會還原並報錯。
 
-還原 networkd 時先解除遮罩，再依執行前的 check 結果，只啟用原本有啟用的單元。若三個都要恢復，可用 root 執行下列指令。另依腳本輸出對原先啟用的一次性服務執行 `systemctl enable`。
+還原 networkd 時先解除遮罩，再依執行前的 check 結果，只啟用原本有啟用的單元。若下列三個原本都已啟用且要立即啟動，可用 root 執行下列指令。另依腳本輸出對原先啟用的一次性服務執行 `systemctl enable`。
 
 ```bash
 systemctl unmask systemd-networkd.socket systemd-networkd.service systemd-networkd-wait-online.service
 systemctl enable --now systemd-networkd.socket systemd-networkd.service systemd-networkd-wait-online.service
 ```
+
+若 `check` 列出 `systemd-networkd-varlink.socket` 或 `systemd-networkd-resolve-hook.socket`，`noise` 也會停止、停用並遮罩它們。還原時將本次新增遮罩的 socket 名稱加到 `systemctl unmask`，只將原本已啟用的加到 `systemctl enable`。原本未執行的單元請分開啟用並省略 `--now`。
 
 要還原輪替設定，將腳本列出的備份檔用 `mv` 放回 `/etc/logrotate.d/cloud-init`。若新版設定仍在，可能再次出現重複規則，請重跑上述 logrotate 檢查。
