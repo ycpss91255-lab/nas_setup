@@ -239,6 +239,15 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [ "$status" -eq 0 ]
 }
 
+@test "verify:docker socket 所在的 /run 支援 POSIX ACL" {
+    local probe
+    probe="$(mktemp /run/verify-acl.XXXXXX)"
+    run setfacl -m g:1000000:rw "$probe"
+    rm -f "$probe"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "verify:--docker 預設是 remove,socket 有 LDAP 群組 ACL 時列為問題" {
     perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
     setfacl -m g:1000000:rw /run/docker.sock
