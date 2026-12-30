@@ -70,3 +70,14 @@ SH
     chmod +x "$T/networksetup" "$T/ifconfig"
     check_report wifi-mac-macos.command en0 en1
 }
+
+@test "Linux 沒有 permaddr 而且目前是隨機位址時，標示永久 MAC 未知" {
+    mkdir -p "$LAB_WIFI_SYSFS"/wlan0/{device,wireless}
+    echo 3 > "$LAB_WIFI_SYSFS/wlan0/addr_assign_type"
+    printf '#!/bin/sh\necho "2: wlan0: <UP> link/ether 02:00:00:00:00:09 brd ff:ff:ff:ff:ff:ff"\n' > "$T/ip"
+    chmod +x "$T/ip"
+    cp "$BATS_TEST_DIRNAME/../templates/wifi-mac-linux.sh" "$T/s.sh"
+    run bash "$T/s.sh"
+    [ "$status" = 0 ]
+    grep -q 'wlan0 (Wi-Fi) MAC: 02:00:00:00:00:09  Permanent MAC: unknown' "$file"
+}
