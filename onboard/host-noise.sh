@@ -52,10 +52,11 @@ networkd_ready() {
     local plans=("$ROOT"/etc/netplan/*.yaml)
     [ -f "${plans[0]}" ] || { echo "找不到 netplan 設定"; return 1; }
     renderers="$(sed -E "s/#.*//; s/['\"]//g" "${plans[@]}")" || { echo "無法讀取 netplan"; return 1; }
-    if grep -Eq '(^|[[:space:]{,])renderer:[[:space:]]*networkd([[:space:]},]|$)' <<< "$renderers"; then
+    local key='(^|[[:space:]{,])renderer[[:space:]]*:[[:space:]]*' end='([[:space:]},]|$)'
+    if [[ "$renderers" =~ ${key}networkd${end} ]]; then
         echo "netplan 使用 networkd"; return 1
     fi
-    grep -Eq '^[[:space:]]*renderer:[[:space:]]*NetworkManager[[:space:]]*$' <<< "$renderers" || { echo "netplan 未指定 NetworkManager"; return 1; }
+    [[ "$renderers" =~ ${key}NetworkManager${end} ]] || { echo "netplan 未指定 NetworkManager"; return 1; }
 
     files="$(systemctl list-unit-files --state=enabled,enabled-runtime --no-legend --no-pager)" || { echo "警告：無法列出啟用的單元"; return 1; }
     while read -r unit state rest; do
