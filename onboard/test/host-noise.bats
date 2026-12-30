@@ -2,7 +2,8 @@
 
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
-    export ROOT="$BATS_TEST_TMPDIR"
+    ROOT="$(mktemp -d)"
+    export ROOT
     export PATH="$ROOT/bin:$PATH"
     mkdir -p "$ROOT"/{bin,etc/netplan,etc/logrotate.d,etc/systemd/network,run/systemd/network}
     plan="$ROOT/etc/netplan/main.yaml"
@@ -65,6 +66,10 @@ SH
     printf '%s\n' '#!/bin/bash' 'echo " /etc/logrotate.d/cloud-init hash ${FLAG-obsolete}"' > "$ROOT/bin/dpkg-query"
     printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$ROOT/actions"' 'exit "${FAIL:-0}"' > "$ROOT/bin/logrotate"
     chmod +x "$ROOT/bin/"*
+}
+
+teardown() {
+    [ -z "${ROOT:-}" ] || rm -rf "$ROOT"
 }
 
 noise() { bash /repo/onboard/host-noise.sh "$@"; }
