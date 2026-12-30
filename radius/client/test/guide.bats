@@ -367,6 +367,16 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ "$(grep -n '^| 伺服器網域 |' "$f" | cut -d: -f1)" -lt "$(grep -n '^| 受信任的伺服器憑證指紋 |' "$f" | cut -d: -f1)" ]
     ! grep -nE '^[0-9]+\. .*。.+' "$f" || false
     ! grep -n '→' "$f" || false
+    for h in '## 圖形介面設定' '## 用指令設定'; do
+        n=$(awk -v h="$h" '
+            $0 == h { s = 1; next }
+            s && /^## / { s = 0 }
+            s && /^[0-9]+\. / { if (!inlist) ok = (prev == ""); if (ok) c++; inlist = 1; prev = $0; next }
+            { inlist = 0; prev = $0 }
+            END { print c + 0 }
+        ' "$f")
+        [ "$n" -ge 3 ] || { echo "$h 的手動步驟只有 $n 行是編號清單"; false; }
+    done
 }
 
 @test "Windows 說明的步驟都是會渲染成編號清單的 1. 2. 3.,標題前後與清單前有空行" {
