@@ -68,17 +68,21 @@ TXT
     done
     echo '  renderer: "networkd"' >> "$plan"
     noise here
+    printf '%s\n' 'network:' '  renderer: NetworkManager' '  ethernets:' '    eth:' '      renderer :' '        networkd' > "$plan"
+    noise here
     echo '# renderer: NetworkManager' > "$plan"
     noise here
     [ ! -s "$ROOT/actions" ]
 }
 
 @test "檢查與預演不修改" {
+    echo 'network: {version: 2, renderer: "NetworkManager"}' > "$plan"
     run noise check
     [ "$status" = 0 ]
     for unit in systemd-networkd.{service,socket} systemd-networkd-wait-online.service; do
         [[ "$output" == *"$unit"*enabled*active* ]]
     done
+    [[ "$output" == *"networkd 適用"* ]]
     noise here --dry-run
     [ -f "$old" ]
     [ ! -s "$ROOT/actions" ]
