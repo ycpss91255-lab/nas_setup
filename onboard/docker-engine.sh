@@ -76,7 +76,7 @@ move_legacy_lists() {
 
 save_state() {
     [ -d "$BACKUP" ] && return 0
-    local tmp f p
+    local tmp f p unit enabled active
     mkdir -p "${BACKUP%/*}"
     tmp="$(mktemp -d "$BACKUP.XXXXXX")"
     for f in "$KEY" "$SRC" "$PIN"; do
@@ -94,13 +94,24 @@ save_state() {
     for p in "${PKGS[@]}"; do
         installed "$p" || echo "$p" >> "$tmp/packages"
     done
+    : > "$tmp/helpers"
+    for p in ca-certificates curl gpg; do
+        installed "$p" || echo "$p" >> "$tmp/helpers"
+    done
+    for unit in docker.socket docker.service; do
+        [ "$(systemctl show -p LoadState --value "$unit")" != not-found ] || continue
+        enabled=no active=no
+        if systemctl is-enabled --quiet "$unit"; then enabled=yes; fi
+        if systemctl is-active --quiet "$unit"; then active=yes; fi
+        echo "$enabled $active" > "$tmp/$unit"
+    done
     mv -T "$tmp" "$BACKUP"
 }
 
 restore_main() {
     need_root
     [ -f "$BACKUP/packages" ] || die "找不到 Docker 備份"
-    local f p simulation rm=() args=()
+    local f p unit enabled active simulation rm=() args=()
     log "還原 Docker 的 apt 來源、金鑰與 pin"
     for f in "$KEY" "$SRC" "$PIN"; do
         if [ -f "$BACKUP/${f##*/}" ]; then cp -a "$BACKUP/${f##*/}" "$f"
@@ -109,9 +120,12 @@ restore_main() {
     for f in "$BACKUP"/*.list; do
         [ ! -f "$f" ] || cp -a "$f" /etc/apt/sources.list.d/
     done
-    while read -r p; do
-        if installed "$p"; then rm+=("$p"); fi
-    done < "$BACKUP/packages"
+    for f in "$BACKUP/packages" "$BACKUP/helpers"; do
+        [ -f "$f" ] || continue
+        while read -r p; do
+            if installed "$p"; then rm+=("$p"); fi
+        done < "$f"
+    done
     if [ -s "$BACKUP/ubuntu" ]; then
         apt-get update -q || die "apt-get update 失敗"
         mapfile -t args < "$BACKUP/ubuntu"
@@ -119,14 +133,20 @@ restore_main() {
         args=(install -y -q "${args[@]}")
     elif [ "${#rm[@]}" -gt 0 ]; then
         args=(remove -y -q "${rm[@]}")
-    else
-        return 0
     fi
-    simulation="$(apt-get -s "${args[@]}")" || die "模擬還原 Docker 套件失敗"
-    while read -r p; do
-        [[ " ${rm[*]} " == *" $p "* ]] || die "會連帶移除 $p,停止"
-    done < <(awk '/^Remv / {print $2}' <<< "$simulation")
-    DEBIAN_FRONTEND=noninteractive apt-get "${args[@]}" </dev/null || die "還原 Docker 套件失敗"
+    if [ "${#args[@]}" -gt 0 ]; then
+        simulation="$(apt-get -s "${args[@]}")" || die "模擬還原 Docker 套件失敗"
+        while read -r p; do
+            [[ " ${rm[*]} " == *" $p "* ]] || die "會連帶移除 $p,停止"
+        done < <(awk '/^Remv / {print $2}' <<< "$simulation")
+        DEBIAN_FRONTEND=noninteractive apt-get "${args[@]}" </dev/null || die "還原 Docker 套件失敗"
+    fi
+    for unit in docker.socket docker.service; do
+        [ -f "$BACKUP/$unit" ] || continue
+        read -r enabled active < "$BACKUP/$unit"
+        [ "$enabled" = yes ] || systemctl disable "$unit"
+        [ "$active" = yes ] || systemctl stop "$unit"
+    done
 }
 
 here_main() {

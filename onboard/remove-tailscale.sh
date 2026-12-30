@@ -44,7 +44,8 @@ save_state() {
     mkdir -p "${BACKUP%/*}"
     tmp="$(mktemp -d "$BACKUP.XXXXXX")"
     for f in "$LIST" "$LIST.save"; do
-        [ ! -f "$f" ] || cp -a "$f" "$tmp/"
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        cp -aP "$f" "$tmp/"
     done
     printf '%s\n' "$1" > "$tmp/installed"
     mv -T "$tmp" "$BACKUP"
@@ -53,10 +54,13 @@ save_state() {
 restore() {
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -f "$BACKUP/installed" ] || die "找不到 tailscale 備份"
-    local f
+    local f b
     log "還原 tailscale 套件來源"
     for f in "$LIST" "$LIST.save"; do
-        [ ! -f "$BACKUP/${f##*/}" ] || cp -a "$BACKUP/${f##*/}" "$f"
+        b="$BACKUP/${f##*/}"
+        [ -e "$b" ] || [ -L "$b" ] || continue
+        rm -f "$f"
+        cp -aP "$b" "$f"
     done
     [ "$(cat "$BACKUP/installed")" = yes ] || return 0
     apt-get update -q

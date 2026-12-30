@@ -71,7 +71,7 @@ chrony_files() {
 }
 
 save_state() {
-    local dir="$BACKUP/$IMPL" service="$1" tmp f active=stop enabled=disable
+    local dir="$BACKUP/$IMPL" service="$1" tmp f target active=stop enabled=disable
     [ -d "$dir" ] && return 0
     shift
     install -d -m0700 "$BACKUP"
@@ -79,7 +79,13 @@ save_state() {
     for f in "$@"; do
         [ -f "$f" ] || continue
         mkdir -p "$tmp${f%/*}"
-        cp -aL "$f" "$tmp$f"
+        if [ -L "$f" ]; then
+            target="$(readlink -f "$f")"
+            mkdir -p "$tmp/content${target%/*}"
+            cp -a "$target" "$tmp/content$target"
+            printf '%s\0' "$target" >> "$tmp/targets"
+        fi
+        cp -aP "$f" "$tmp$f"
         printf '%s\0' "$f" >> "$tmp/files"
     done
     if [ "$service" = chrony ] && [ "$(systemctl show -p LoadState --value chrony 2>/dev/null)" = not-found ]; then
@@ -104,10 +110,16 @@ restore() {
         service="$(cat "$dir/service")"
         log "還原 $service 設定與服務狀態"
         if [ "$dir" = "$BACKUP/chrony" ]; then f="$CHRONY_DIR/nas.sources"; else f="$TSD_FILE"; fi
-        [ -f "$dir$f" ] || rm -f "$f"
+        [ -L "$dir$f" ] || [ -f "$dir$f" ] || rm -f "$f"
+        if [ -f "$dir/targets" ]; then
+            while IFS= read -r -d '' f; do
+                cp -a "$dir/content$f" "$f"
+            done < "$dir/targets"
+        fi
         if [ -f "$dir/files" ]; then
             while IFS= read -r -d '' f; do
-                cp -a "$dir$f" "$f"
+                [ ! -L "$dir$f" ] || rm -f "$f"
+                cp -aP "$dir$f" "$f"
             done < "$dir/files"
         fi
         [ ! -f "$dir/enabled" ] || systemctl "$(cat "$dir/enabled")" "$service"
