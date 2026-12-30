@@ -463,6 +463,10 @@ L
 }
 
 @test "onboard info:列出步驟、資料夾、管理帳號、跳過的步驟" {
+    run bash /repo/onboard/new-host.sh --help
+    [ "$status" = 0 ]
+    [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog noise monitor" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
