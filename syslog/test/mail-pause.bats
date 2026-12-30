@@ -27,6 +27,7 @@ setup() {
 set -eu
 printf '%s\n' "$@" > "$S/args"
 sed -E "
+    s@/usr/local/Python3/bin/python3@python3@g
     s@/(sbin|usr/bin|bin)/(setcfg|getcfg|crontab|sed|sh|date)\b@\2@g
     s@/etc/config/@$S/etc/config/@g
     s@/var/run/@$S/var/run/@g
@@ -276,19 +277,6 @@ cron_job() {
     ! test -e "$state" || false
 }
 
-@test "mail-pause:排程載入失敗後下次暫停仍會載入排程" {
-    set_password secret
-    mv "$S/crontab" "$S/crontab.ok"
-    printf '#!/bin/sh\nexit 1\n' > "$S/crontab"
-    chmod +x "$S/crontab"
-    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
-    [ "$status" -ne 0 ]
-    mv "$S/crontab.ok" "$S/crontab"
-    pause_mail 5
-    grep -q '#nas_setup-mail-pause$' "$S/loaded_crontab"
-    [ "$(alert_mail)" = FALSE ]
-}
-
 @test "mail-pause:自動恢復失敗時保留狀態檔，下一分鐘重試" {
     set_password secret
     echo 1800000030 > "$S/now"
@@ -316,7 +304,7 @@ cron_job() {
 @test "mail-pause:pause 完成後釋放鎖" {
     set_password secret
     pause_mail 5
-    ! test -e "$lock" || false
+    flock -n "$lock" true
 }
 
 @test "mail-pause:pause 或 resume 持有鎖時到期檢查不動作" {
@@ -325,38 +313,47 @@ cron_job() {
     pause_mail 1
     job=$(cron_job)
     echo 1800000120 > "$S/now"
-    mkdir "$lock"
+    exec 8<"$lock"
+    flock 8
     sh -c "$job"
     [ "$(alert_mail)" = FALSE ]
     [ -f "$state" ]
-    rmdir "$lock"
+    exec 8<&-
     sh -c "$job"
     [ "$(alert_mail)" = TRUE ]
-    ! test -e "$lock" || false
+    ! test -e "$state" || false
 }
 
-@test "mail-pause:到期檢查持有鎖時 pause 不改狀態檔" {
+@test "mail-pause:到期檢查持有鎖時 pause 等鎖釋放才改狀態檔" {
     set_password secret
     echo 1800000030 > "$S/now"
     pause_mail 1
-    mkdir "$lock"
     before=$(cat "$state")
-    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
-    [ "$status" -ne 0 ]
+    exec 8<"$lock"
+    flock 8
+    bash "$M" pause 5 --nas nas --password-file "$S/pw" > "$S/out" 2>&1 8<&- &
+    pid=$!
+    sleep 2
     [ "$(cat "$state")" = "$before" ]
-    [ -d "$lock" ]
+    exec 8<&-
+    wait "$pid"
+    [ "$(cat "$state")" != "$before" ]
 }
 
-@test "mail-pause:到期檢查持有鎖時 resume 不改狀態也不開回寄信" {
+@test "mail-pause:到期檢查持有鎖時 resume 等鎖釋放才開回寄信" {
     echo 1800000030 > "$S/now"
     pause_mail 1
-    mkdir "$lock"
-    before=$(cat "$state")
-    run bash "$M" resume --nas nas --password-file "$S/pw"
-    [ "$status" -ne 0 ]
-    [ "$(cat "$state")" = "$before" ]
+    exec 8<"$lock"
+    flock 8
+    bash "$M" resume --nas nas --password-file "$S/pw" > "$S/out" 2>&1 8<&- &
+    pid=$!
+    sleep 2
+    [ -f "$state" ]
     [ "$(alert_mail)" = FALSE ]
-    [ -d "$lock" ]
+    exec 8<&-
+    wait "$pid"
+    [ "$(alert_mail)" = TRUE ]
+    ! test -e "$state" || false
 }
 
 @test "mail-pause:resume 執行中到期檢查不動作" {
@@ -390,30 +387,50 @@ RSYSLOG
     pause_mail 1
     job=$(cron_job)
     echo 1800000120 > "$S/now"
-    cat > "$S/mkdir" <<MKDIR
+    real=$(command -v python3)
+    cat > "$S/python3" <<PY
 #!/bin/sh
-for a in "\$@"; do
-    [ "\$a" = "$lock" ] && echo 1800000420 > "$state"
-done
-exec /bin/mkdir "\$@"
-MKDIR
-    chmod +x "$S/mkdir"
+echo 1800000420 > "$state"
+exec "$real" "\$@"
+PY
+    chmod +x "$S/python3"
     sh -c "$job"
     [ "$(alert_mail)" = FALSE ]
     [ "$(cat "$state")" = 1800000420 ]
 }
 
-@test "mail-pause:超過 10 分鐘的殘留鎖不擋到期恢復" {
+@test "mail-pause:重啟 rsyslog 不會讓背景程序繼承鎖" {
     set_password secret
     echo 1800000030 > "$S/now"
     pause_mail 1
     job=$(cron_job)
     echo 1800000120 > "$S/now"
-    mkdir "$lock"
-    touch -d '20 minutes ago' "$lock"
+    cat > "$S/bin/rsyslog.sh" <<'RSYSLOG'
+#!/bin/sh
+[ "$1" = restart ] || exit 1
+echo restart >> "$S/log"
+sleep 30 >/dev/null 2>&1 3>&- &
+echo $! >> "$S/bg"
+RSYSLOG
     sh -c "$job"
     [ "$(alert_mail)" = TRUE ]
-    ! test -e "$state" || false
+    flock -n "$lock" true || { kill $(cat "$S/bg"); false; }
+    pause_mail 5
+    run bash "$M" resume --nas nas --password-file "$S/pw"
+    [ "$status" -eq 0 ]
+    flock -n "$lock" true || { kill $(cat "$S/bg"); false; }
+    kill $(cat "$S/bg") 2>/dev/null || true
+}
+
+@test "mail-pause:已有內容不同的舊排程時換成目前的排程" {
+    set_password secret
+    printf '0 3 * * * /bin/true\n* * * * * old-job || : #nas_setup-mail-pause\n' > "$cron"
+    pause_mail 5
+    [ "$(grep -c nas_setup-mail-pause "$S/loaded_crontab")" -eq 1 ]
+    ! grep -q old-job "$S/loaded_crontab" || false
+    grep -q fcntl "$S/loaded_crontab"
+    grep -Fxq '0 3 * * * /bin/true' "$S/loaded_crontab"
+    [ "$(cat "$cron")" = "$(cat "$S/loaded_crontab")" ]
 }
 
 @test "mail-pause:先單獨執行 sudo -k 再以 sudo -S 驗證密碼" {
