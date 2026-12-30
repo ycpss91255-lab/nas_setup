@@ -3,6 +3,7 @@ import pty
 import select
 import signal
 import sys
+import termios
 import time
 
 
@@ -15,8 +16,8 @@ def main():
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp(cmd[0], cmd)
-    out, pos, sent, deadline = b"", 0, 0, time.time() + 20
-    while time.time() < deadline:
+    out, pos, sent, deadline = b"", 0, 0, time.monotonic() + 120
+    while time.monotonic() < deadline:
         r, _, _ = select.select([fd], [], [], 0.2)
         if r:
             try:
@@ -27,13 +28,15 @@ def main():
                 break
             out += chunk
         if sent < len(pairs):
-            at = out.find(pairs[sent][0], pos)
+            prompt, reply = pairs[sent]
+            at = out.find(prompt, pos)
             if at >= 0:
-                pos = at + len(pairs[sent][0])
-                time.sleep(0.1)
-                os.write(fd, pairs[sent][1])
+                if "密碼".encode() in prompt and termios.tcgetattr(fd)[3] & termios.ECHO:
+                    continue
+                pos = at + len(prompt)
+                os.write(fd, reply)
                 sent += 1
-    if time.time() >= deadline:
+    if time.monotonic() >= deadline:
         os.kill(pid, signal.SIGKILL)
         out += b"\n[tty-drive] timeout\n"
     _, st = os.waitpid(pid, 0)
