@@ -100,7 +100,7 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     [ "$(alerts)" = 0 ]
     module 02-00-00-00-02-00
     [ "$(alerts)" = 1 ]
-    grep -qF -- "--priority authpriv.err -- Wi-Fi 登入連續失敗：帳號 member 在 $window 分鐘內失敗 $((limit + 1)) 次(基地台 wifi_ap,裝置 02-00-00-00-02-00)" "$T/sent"
+    grep -qF -- "--priority authpriv.err -- 無線網路登入連續失敗：帳號 member 在 $window 分鐘內失敗 $((limit + 1)) 次(基地台 wifi_ap,裝置 02-00-00-00-02-00)" "$T/sent"
 }
 
 @test "次數和分鐘數換成和預設不同的值，也經 start.sh、wifi_syslog 交給 wifi-log.sh 使用" {
@@ -112,7 +112,7 @@ alerts() { grep -c -- '--priority authpriv.err' "$T/sent" 2>/dev/null || true; }
     [ "$(alerts)" = 0 ]
     module 02-00-00-00-03-03
     [ "$(alerts)" = 1 ]
-    grep -qF -- "--priority authpriv.err -- Wi-Fi 登入連續失敗：帳號 member 在 3 分鐘內失敗 3 次(基地台 wifi_ap,裝置 02-00-00-00-03-03)" "$T/sent"
+    grep -qF -- "--priority authpriv.err -- 無線網路登入連續失敗：帳號 member 在 3 分鐘內失敗 3 次(基地台 wifi_ap,裝置 02-00-00-00-03-03)" "$T/sent"
 }
 
 @test "setup 跳過時,teardown 不動真實位置的檔案" {

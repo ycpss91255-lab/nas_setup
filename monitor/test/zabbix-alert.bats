@@ -39,7 +39,7 @@ for dns in (True, False):
     action, = [args[1] for args, kw in calls if args[0] == "action.create"]
     f = action["filter"]
     assert f["evaltype"] == "3" and all(c["conditiontype"] != "0" for c in f["conditions"]), f
-    scope = [("3", "2", "Lab uplink down"), ("3", "2", "Host down:")]
+    scope = [("3", "2", "Lab uplink down"), ("3", "2", "Host down:"), ("3", "2", "Lab certificates:")]
     if dns:
         scope.append(("1", "0", "42"))
     keys = scope + [("4", "5", "3"), ("16", "11", "")]
@@ -116,8 +116,8 @@ check_now() {
 
 @test "非主機下線事件的 since 或 recovered 非數字時也用現在時間" {
     trigger="Lab DNS: wrong answer"
-    check_now PROBLEM "實驗室 DNS 回答錯誤,HH:MM 起" unknown 1704067380
-    check_now RECOVERY "實驗室 DNS 回答恢復正常,HH:MM" 1704067200 unknown
+    check_now PROBLEM "實驗室網域名稱服務回答錯誤,HH:MM 起" unknown 1704067380
+    check_now RECOVERY "實驗室網域名稱服務回答恢復正常,HH:MM" 1704067200 unknown
 }
 
 @test "Host down: rate limit 內重複事件與對應恢復都不送" {
@@ -144,19 +144,19 @@ check_messages() {
 }
 
 @test "DNS UDP 沒有回應與恢復" {
-    check_messages "Lab DNS: no answer over UDP" "實驗室 DNS 沒有回應(一般查詢),08:00 起" "實驗室 DNS 恢復回應(一般查詢),08:03"
+    check_messages "Lab DNS: no answer over UDP" "實驗室網域名稱服務沒有回應(一般查詢),08:00 起" "實驗室網域名稱服務恢復回應(一般查詢),08:03"
 }
 
 @test "DNS TCP 沒有回應與恢復" {
-    check_messages "Lab DNS: no answer over TCP" "實驗室 DNS 沒有回應(備援查詢),08:00 起" "實驗室 DNS 恢復回應(備援查詢),08:03"
+    check_messages "Lab DNS: no answer over TCP" "實驗室網域名稱服務沒有回應(備援查詢),08:00 起" "實驗室網域名稱服務恢復回應(備援查詢),08:03"
 }
 
 @test "DNS 回答錯誤與恢復" {
-    check_messages "Lab DNS: wrong answer" "實驗室 DNS 回答錯誤,08:00 起" "實驗室 DNS 回答恢復正常,08:03"
+    check_messages "Lab DNS: wrong answer" "實驗室網域名稱服務回答錯誤,08:00 起" "實驗室網域名稱服務回答恢復正常,08:03"
 }
 
-@test "DNS 檢查程式離線與恢復" {
-    check_messages "Lab DNS: checker agent unavailable" "DNS 檢查程式離線,08:00 起無法檢查 DNS" "DNS 檢查程式恢復,08:03"
+@test "網域名稱服務檢查程式離線與恢復" {
+    check_messages "Lab DNS: checker agent unavailable" "網域名稱服務檢查程式離線,08:00 起無法檢查網域名稱服務" "網域名稱服務檢查程式恢復,08:03"
 }
 
 @test "Host down: 出現在中間時使用未知事件的告警與恢復訊息" {
