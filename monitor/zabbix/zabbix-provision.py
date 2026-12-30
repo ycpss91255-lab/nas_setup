@@ -9,12 +9,19 @@ URL = os.environ.get("ZBX_URL", "http://web:8080/api_jsonrpc.php")
 TOKEN_FILE = os.environ.get("TOKEN_FILE", "/run/zabbix/provision/token")
 INTERVAL = int(os.environ.get("PROVISION_INTERVAL", "3600"))
 RETRY = 60
+DIRECTORY_NAME = "LDAP"
+LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "10"))
 DEFAULT_ADMIN_PASSWORD = "zabbix"
 LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "35"))
 
 
 class ApiError(Exception):
     pass
+
+
+def die(msg):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(1)
 
 
 def log(msg):
@@ -63,17 +70,49 @@ def provision_all(token):
     return ok == len(ldap_users)
 
 
-def remove():
+def wait_api():
+    for _ in range(120):
+        try:
+            return call("apiinfo.version", {})
+        except (urllib.error.URLError, ConnectionError, TimeoutError, ApiError, ValueError):
+            time.sleep(5)
+    die(f"{URL} not reachable")
+
+
+def admin_login():
     directory = os.environ.get("SECRETS_DIR", "/run/zabbix/secrets")
-    with open(os.path.join(directory, "admin_password")) as f:
-        password = f.read().strip()
+    path = os.path.join(directory, "admin_password")
     try:
-        auth = call("user.login", {"username": "Admin", "password": password})
-    except ApiError:
-        time.sleep(LOGIN_RETRY_DELAY)
-        auth = call("user.login", {"username": "Admin", "password": DEFAULT_ADMIN_PASSWORD})
-    users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
-    ids = [u["userid"] for u in users if u["userdirectoryid"] != "0"]
+        with open(path) as f:
+            password = f.read().strip()
+    except FileNotFoundError:
+        password = ""
+    except IsADirectoryError:
+        die(f"{path} is a directory, not a file (docker creates one when the file is missing at "
+            f"container start); remove it and put the Admin password file there")
+    if not password:
+        die(f"{path} is missing or empty")
+    for attempt in range(LOGIN_TRIES):
+        if attempt:
+            time.sleep(LOGIN_RETRY_DELAY)
+        candidate = DEFAULT_ADMIN_PASSWORD if attempt % 2 else password
+        try:
+            return call("user.login", {"username": "Admin", "password": candidate})
+        except ApiError:
+            continue
+    die("Admin login failed with admin_password and with the default password")
+
+
+def remove():
+    wait_api()
+    auth = admin_login()
+    directories = call("userdirectory.get", {"output": ["userdirectoryid"],
+                                              "filter": {"name": DIRECTORY_NAME}}, auth)
+    ids = []
+    if directories:
+        directory_id = directories[0]["userdirectoryid"]
+        users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+        ids = [u["userid"] for u in users if u["userdirectoryid"] == directory_id]
     if ids:
         call("user.delete", ids, auth)
     log(f"removed {len(ids)} LDAP users")

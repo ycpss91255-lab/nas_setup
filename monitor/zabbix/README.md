@@ -351,10 +351,10 @@ docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py re
 ```
 
 - `alert remove` 刪除 Lab syslog 動作與媒體類型。只刪除帶有 `managed-by=zabbix-alert` 標籤的 `Lab DNS` 和 `NAS`，再刪除已清空的 `Services` 群組。保留 `Zabbix server` 上的 `Zabbix server health`，只在缺少 `SELF_UNLINK` 指定的範本（預設 `Linux by Zabbix agent`）時重新連結。
-- `setup remove` 不讀取 `access` 或 `nodes.yml`。先切回內部驗證、停用 LDAP 和 JIT，清除預設目錄與停用帳號群組的指定，再刪除 **所有目錄帳號**（`userdirectoryid` 非 0，包含其他目錄的帳號）及名為 `LDAP` 的目錄。LDAP 伺服器上的資料不受影響。
+- `setup remove` 不讀取 `access` 或 `nodes.yml`。先切回內部驗證、停用 LDAP 和 LDAP JIT，清除預設 LDAP 目錄的指定，再刪除名為 `LDAP` 的目錄所屬帳號及該目錄。只有在其餘目錄都未啟用佈建且 SAML JIT 未啟用時，才清除停用帳號群組的指定。LDAP 伺服器上的資料不受影響。
 - `setup remove` 也會刪除服務帳號、token 與其檔案、`API service` 和 `LDAP ` 開頭的使用者群組、兩個自訂角色、`Nodes: ` 開頭的群組儀表板、`Nodes/` 群組及其所有主機、Node extras 和兩個 GPU 範本。**同時屬於其他群組的主機也會被刪除。** ID 1 的 `Nodes overview` 會還原為簡化版 `Global view`，顯示系統資訊、主機可用性與問題。歷程與趨勢資料的保留期限改回由各監控項目決定。
 
-完整移除時不需要執行 `provision remove`。若只要刪除所有目錄帳號，可單獨掛載 Admin 密碼執行下列指令。這個操作保留本機帳號與驗證設定，若 JIT 仍啟用，使用者再次登入時會重建帳號。
+完整移除時不需要執行 `provision remove`。若只要刪除名為 `LDAP` 的目錄所屬帳號，可單獨掛載 Admin 密碼執行下列指令。這個操作保留本機帳號、其他目錄的帳號與驗證設定，若 JIT 仍啟用，使用者再次登入時會重建帳號。
 
 ```sh
 docker compose -p zabbix run --rm -v /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro provision python -u /opt/zabbix/zabbix-provision.py remove

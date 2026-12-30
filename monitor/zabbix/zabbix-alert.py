@@ -122,13 +122,16 @@ def admin_login(allow_default=False):
             f"container start); remove it and put the Admin password file there")
     if not password:
         die(f"{path} is missing or empty")
-    for _ in range(LOGIN_TRIES):
-        try:
-            return call("user.login", {"username": "Admin", "password": password})
-        except ApiError:
+    for attempt in range(LOGIN_TRIES):
+        if attempt:
             time.sleep(LOGIN_RETRY_DELAY)
-            if allow_default:
-                return call("user.login", {"username": "Admin", "password": DEFAULT_ADMIN_PASSWORD})
+        candidate = DEFAULT_ADMIN_PASSWORD if allow_default and attempt % 2 else password
+        try:
+            return call("user.login", {"username": "Admin", "password": candidate})
+        except ApiError:
+            continue
+    if allow_default:
+        die("Admin login failed with admin_password and with the default password")
     die("Admin login failed with admin_password (zabbix-setup has not run yet?)")
 
 

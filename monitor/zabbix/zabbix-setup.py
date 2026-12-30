@@ -683,11 +683,16 @@ def remove(auth):
         return [r[key] for r in rows if r["name"] in names or (prefix and r["name"].startswith(prefix))]
 
     call("authentication.update", {"authentication_type": "0", "ldap_auth_enabled": "0",
-                                   "ldap_jit_status": "0", "ldap_userdirectoryid": "0",
-                                   "disabled_usrgrpid": "0"}, auth)
-    users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
-    delete("user", [u["userid"] for u in users if u["userdirectoryid"] != "0"])
-    delete("userdirectory", named("userdirectory", "userdirectoryid", [DIRECTORY_NAME]))
+                                   "ldap_jit_status": "0", "ldap_userdirectoryid": "0"}, auth)
+    directories = named("userdirectory", "userdirectoryid", [DIRECTORY_NAME])
+    if directories:
+        users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+        delete("user", [u["userid"] for u in users if u["userdirectoryid"] in directories])
+        delete("userdirectory", directories)
+    remaining = call("userdirectory.get", {"output": ["provision_status"]}, auth)
+    settings = call("authentication.get", {"output": ["saml_jit_status"]}, auth)
+    if settings["saml_jit_status"] != "1" and not any(d["provision_status"] == "1" for d in remaining):
+        call("authentication.update", {"disabled_usrgrpid": "0"}, auth)
     call("housekeeping.update", {"hk_history_global": "0", "hk_trends_global": "0"}, auth)
     dashboards = call("dashboard.get", {"output": ["dashboardid", "name"]}, auth)
     if any(d["dashboardid"] == DASHBOARD_ID and d["name"] == DASHBOARD_NAME for d in dashboards):
