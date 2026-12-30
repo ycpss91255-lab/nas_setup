@@ -25,7 +25,7 @@ $1"
 }
 
 write_team() {
-    printf 'admins testusers super\nlab lab-users node-.*\nteam team-a - dashboard\n' > "$ACCESS_FILE"
+    printf 'admins lab-admins super\nlab lab-users node-.*\nteam team-a - dashboard\n' > "$ACCESS_FILE"
     cat > "$NODES_FILE" <<'YML'
 - targets: ['192.0.2.21:9100']
   labels: {host: node-1}
@@ -122,13 +122,13 @@ assert not find('host.create')"
 
 @test "super 那行不能加 dashboard" {
     write_team
-    printf 'admins testusers super dashboard\n' > "$ACCESS_FILE"
+    printf 'admins lab-admins super dashboard\n' > "$ACCESS_FILE"
     run_setup
     q "assert d['exit']==1, d['exit']"
 }
 
 @test "access 原本三欄的寫法照舊" {
-    printf 'admins testusers super\nlab lab-users node-.*\n' > "$ACCESS_FILE"
+    printf 'admins lab-admins super\nlab lab-users node-.*\n' > "$ACCESS_FILE"
     printf -- "- targets: ['192.0.2.21:9100']\n  labels: {host: node-1}\n" > "$NODES_FILE"
     run_setup
     q "assert d['exit']==0, d['exit']

@@ -426,13 +426,13 @@ EOF
 }
 
 audit_events() {
-    interpreted='type=SYSCALL msg=audit(12/30/26 12:41:26) : arch=x86_64 syscall=openat success=yes exit=3 auid=testuser uid=root comm=touch exe=/usr/bin/touch subj=unconfined key=crit-/etc/sudoers.d'
+    interpreted='type=SYSCALL msg=audit(12/30/26 12:41:26) : arch=x86_64 syscall=openat success=yes exit=3 auid=lab-admin uid=root comm=touch exe=/usr/bin/touch subj=unconfined key=crit-/etc/sudoers.d'
     raw='type=SYSCALL msg=audit(1798605686.366:2514): arch=c000003e syscall=257 success=yes exit=3 auid=5003 uid=0 comm="touch" exe="/usr/bin/touch" subj=unconfined key="crit-/etc/sudoers.d"'
 }
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 4 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}" testuser
+    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}" lab-admin
 }
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 3 重要通知,保留全部 info" {
@@ -442,7 +442,7 @@ audit_events() {
 
 @test "hostaudit:重要通知優先使用 enriched AUID 的帳號名稱" {
     audit_events
-    exercise_filter audispd "$raw AUID=\"testuser\" UID=\"root\"" "$interpreted" testuser
+    exercise_filter audispd "$raw AUID=\"lab-admin\" UID=\"root\"" "$interpreted" lab-admin
 }
 
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
