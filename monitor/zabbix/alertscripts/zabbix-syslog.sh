@@ -60,14 +60,14 @@ case "$trigger" in
     "Lab DNS: no answer over UDP" | "Lab DNS: no answer over TCP")
         query=一般查詢
         [[ "$trigger" == *TCP ]] && query=備援查詢
-        problem="實驗室 DNS 沒有回應($query),$time 起"
-        recovery="實驗室 DNS 恢復回應($query),$time" ;;
+        problem="實驗室網域名稱服務沒有回應($query),$time 起"
+        recovery="實驗室網域名稱服務恢復回應($query),$time" ;;
     "Lab DNS: wrong answer")
-        problem="實驗室 DNS 回答錯誤,$time 起"
-        recovery="實驗室 DNS 回答恢復正常,$time" ;;
+        problem="實驗室網域名稱服務回答錯誤,$time 起"
+        recovery="實驗室網域名稱服務回答恢復正常,$time" ;;
     "Lab DNS: checker agent unavailable")
-        problem="DNS 檢查程式離線,$time 起無法檢查 DNS"
-        recovery="DNS 檢查程式恢復,$time" ;;
+        problem="網域名稱服務檢查程式離線,$time 起無法檢查網域名稱服務"
+        recovery="網域名稱服務檢查程式恢復,$time" ;;
     *)
         if [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ has\ no\ data$ ]]; then
             problem="憑證檢查沒有資料:${BASH_REMATCH[1]},$time 起拿不到憑證資訊"

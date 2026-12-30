@@ -74,7 +74,7 @@ flush() {
         if [ "$extra" -gt 0 ]; then
             names=
             [ ! -f "$state/g-$1-names" ] || names="$(tr '\n' ' ' < "$state/g-$1-names" | cut -c1-300)"
-            add_alert "Wi-Fi 登入失敗摘要：過去 $window 分鐘有 $extra 筆$(category "$1")類通知沒寄出:${names% }"
+            add_alert "無線網路登入失敗摘要：過去 $window 分鐘有 $extra 筆$(category "$1")類通知沒寄出:${names% }"
         fi
         rm -f "$state/g-$1" "$state/g-$1-names"
     fi
@@ -88,7 +88,7 @@ budget() {
         count=$((count + 1))
     else
         if [ "$extra" = 0 ]; then
-            add_alert "Wi-Fi 登入失敗通知太多,$(category "$1")類通知暫停到 $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null)(每 $window 分鐘最多 $max 封)"
+            add_alert "無線網路登入失敗通知太多,$(category "$1")類通知暫停到 $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null)(每 $window 分鐘最多 $max 封)"
         fi
         extra=$((extra + 1))
         if [ -n "$3" ] && [ "$(wc -l < "$state/g-$1-names" 2>/dev/null || echo 0)" -lt 5 ]; then
@@ -110,13 +110,13 @@ if [ "$kind" = ok ]; then
 else
     if [ "$kind" = fail ] && [ "$name" != '<invalid>' ]; then
         bump "$account"
-        [ "$fire" = 0 ] || budget account "Wi-Fi 登入連續失敗：帳號 $name 在 $window 分鐘內失敗 $count 次(基地台 $client,裝置 $(shown "$cli"))" "$name"
+        [ "$fire" = 0 ] || budget account "無線網路登入連續失敗：帳號 $name 在 $window 分鐘內失敗 $count 次(基地台 $client,裝置 $(shown "$cli"))" "$name"
     fi
     case "$cli" in
         '' | '<invalid>') ;;
         *)
             bump "$device"
-            [ "$fire" = 0 ] || budget device "Wi-Fi 登入連續失敗：裝置 $cli 在 $window 分鐘內失敗 $count 次，最後試的帳號 $(shown "$name")(基地台 $client)" "$cli"
+            [ "$fire" = 0 ] || budget device "無線網路登入連續失敗：裝置 $cli 在 $window 分鐘內失敗 $count 次，最後試的帳號 $(shown "$name")(基地台 $client)" "$cli"
             ;;
     esac
 fi
