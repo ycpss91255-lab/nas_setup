@@ -157,10 +157,27 @@ class Jump(unittest.TestCase):
     def test_confirm_backfills_marker_when_timer_inactive(self):
         j.STATE.mkdir()
         (j.STATE / "applied").touch()
-        with patch.object(j, "run", return_value="inactive") as run:
-            self.run_confirm(self.cfg)
+        with patch.object(j, "run", return_value="inactive"), patch.object(j, "verify") as verify:
+            j.backfill(self.cfg)
+        verify.assert_called_once_with(self.cfg, False)
         self.assertTrue((j.STATE / "confirmed").exists())
-        run.assert_called_once_with("systemctl", "is-active", j.TIMER + ".timer", optional=True)
+
+    def test_confirm_backfill_refuses_when_live_state_not_applied(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        with patch.object(j, "run", return_value="inactive"), \
+                patch.object(j, "verify", side_effect=ValueError("預設路由沒有生效")):
+            with self.assertRaisesRegex(ValueError, "預設路由"):
+                j.backfill(self.cfg)
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_confirm_backfill_requires_applied_marker(self):
+        j.STATE.mkdir()
+        with patch.object(j, "run", return_value="inactive"), patch.object(j, "verify") as verify:
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                j.backfill(self.cfg)
+        verify.assert_not_called()
+        self.assertFalse((j.STATE / "confirmed").exists())
 
     def test_confirm_requires_applied_marker(self):
         j.STATE.mkdir()
