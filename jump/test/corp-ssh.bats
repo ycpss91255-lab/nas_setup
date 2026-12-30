@@ -78,29 +78,22 @@ effective() {
 }
 
 check_jump() {
-    local user
-    for user in operator guest; do
-        effective "$user" "$1" > "$T/result"
-        [[ $(cat "$T/result") != *"denyusers "* ]]
-        grep -Fx 'allowtcpforwarding local' "$T/result"
-        grep -Fx 'permitopen *:22' "$T/result"
-        grep -Fx 'permittunnel no' "$T/result"
-        grep -Fx 'allowagentforwarding no' "$T/result"
-        grep -Fx 'allowstreamlocalforwarding no' "$T/result"
-        grep -Fx 'x11forwarding no' "$T/result"
-        if [[ $user == operator ]]; then
-            grep -Fx 'authenticationmethods publickey' "$T/result"
-            grep -Fx 'passwordauthentication no' "$T/result"
-        else
-            grep -Fx 'authenticationmethods any' "$T/result"
-            grep -Fx 'passwordauthentication yes' "$T/result"
-            grep -Fx 'pubkeyauthentication yes' "$T/result"
-        fi
-    done
+    effective operator "$1" | grep -Fx 'denyusers operator'
+    effective guest "$1" > "$T/result"
+    [[ $(cat "$T/result") != *"denyusers "* ]]
+    grep -Fx 'allowtcpforwarding local' "$T/result"
+    grep -Fx 'permitopen *:22' "$T/result"
+    grep -Fx 'permittunnel no' "$T/result"
+    grep -Fx 'allowagentforwarding no' "$T/result"
+    grep -Fx 'allowstreamlocalforwarding no' "$T/result"
+    grep -Fx 'x11forwarding no' "$T/result"
+    grep -Fx 'authenticationmethods any' "$T/result"
+    grep -Fx 'passwordauthentication yes' "$T/result"
+    grep -Fx 'pubkeyauthentication yes' "$T/result"
     effective guest 192.0.2.8 | grep -Fx 'allowtcpforwarding no'
 }
 
-@test "重複開放只新增一條規則，管理者和一般使用者可從指定網段跳板，關閉後完整還原" {
+@test "重複開放只新增一條規則，一般使用者可從指定網段跳板，管理者不行，關閉後完整還原" {
     effective operator 192.0.2.8 > "$T/lab"
     effective operator 198.51.100.8 | grep -Fx 'denyusers operator'
     "$script" allow
@@ -351,7 +344,7 @@ check_jump() {
     cmp "$T/original" "${mode%/*}/original"
 }
 
-@test "any 允許管理者和一般使用者從非實驗室來源使用跳板" {
+@test "any 允許一般使用者從非實驗室來源使用跳板，管理者仍被拒絕" {
     sed -i 's/^CORP_SSH_NETS=.*/CORP_SSH_NETS=any/' "$R/etc/lab-corp-ssh.conf"
     "$script" allow
     "$script" status
