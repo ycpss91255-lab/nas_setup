@@ -10,7 +10,7 @@ setup() {
 }
 
 run_setup() {
-    run python3 /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py "$D/out.json"
+    run python3 /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py "$D/out.json" "$@"
 }
 
 q() {
@@ -142,4 +142,42 @@ assert u['hostgroup_rights']==[], u"
 @test "zabbix 的測試檔沒有註解" {
     found="$(grep -nE '(^|[[:space:]])#([[:space:]]|$)' /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py || true)"
     [ -z "$found" ] || { echo "$found"; false; }
+}
+
+@test "setup remove 不需 access 或 nodes.yml,只刪除建立的物件並恢復內部驗證" {
+    export FAKE_OBJECTS='{
+        "dashboard":[{"dashboardid":"1","name":"Nodes overview"},{"dashboardid":"11","name":"Nodes: lab"}],
+        "token":[{"tokenid":"12","name":"provision"},{"tokenid":"90","name":"other"}],
+        "user":[{"userid":"13","username":"zbx-provision"},{"userid":"1","username":"Admin"}],
+        "usergroup":[{"usrgrpid":"14","name":"API service"},{"usrgrpid":"15","name":"LDAP lab"},{"usrgrpid":"9","name":"Disabled"}],
+        "userdirectory":[{"userdirectoryid":"16","name":"LDAP"},{"userdirectoryid":"91","name":"other"}],
+        "role":[{"roleid":"17","name":"Provisioner"},{"roleid":"18","name":"Read-only user"},{"roleid":"3","name":"Super admin"}],
+        "hostgroup":[{"groupid":"19","name":"Nodes/lab"},{"groupid":"92","name":"Services"}],
+        "host":[{"hostid":"20","host":"node-1","hostgroups":[{"groupid":"19"}]},
+                {"hostid":"93","host":"NAS","hostgroups":[{"groupid":"92"}]}],
+        "template":[{"templateid":"21","host":"Node extras by Prom"},{"templateid":"22","host":"GPU NVIDIA by Prom"},
+                    {"templateid":"23","host":"GPU Jetson by Prom"},{"templateid":"94","host":"Linux by Prom"}]
+    }'
+    run_setup remove
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d
+assert find('user.login', username='Admin')
+expected={'dashboard':['11'], 'token':['12'], 'user':['13'], 'usergroup':['14','15'],
+          'userdirectory':['16'], 'role':['17','18'], 'host':['20'], 'hostgroup':['19'], 'template':['21','22','23']}
+for obj, ids in expected.items():
+    deleted=sorted(i for batch in find(obj+'.delete') for i in batch)
+    assert deleted==ids, (obj, deleted)
+assert find('authentication.update', authentication_type='0', ldap_auth_enabled='0')
+methods=[c['method'] for c in calls]
+assert methods.index('authentication.update') < methods.index('userdirectory.delete')
+assert not find('user.update') and not find('housekeeping.update')"
+    [[ "$output" == *"remove done" ]]
+}
+
+@test "setup remove 在尚未套用設定時不建立任何物件" {
+    write_team
+    run_setup remove
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+assert not [c for c in calls if c['method'].endswith('.create')]"
 }

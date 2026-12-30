@@ -15,6 +15,11 @@ calls = []
 state = {"hostgroup": {}, "usergroup": {"Disabled": "9"}, "dashboard": {}}
 existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
 state["dashboard"].update(existing)
+seed = json.loads(os.environ.get("FAKE_OBJECTS", "{}"))
+
+
+def values(value):
+    return value if isinstance(value, list) else [value]
 
 
 def fake_call(method, params, auth=None):
@@ -26,6 +31,19 @@ def fake_call(method, params, auth=None):
         return "token"
     if method == "token.generate":
         return [{"token": "generated"}]
+    if verb == "get" and obj in seed:
+        rows = seed[obj]
+        for key, value in params.get("filter", {}).items():
+            rows = [r for r in rows if r[key] in values(value)]
+        for key, value in params.get("search", {}).items():
+            rows = [r for r in rows if r[key].startswith(value)]
+        if obj == "host" and "groupids" in params:
+            rows = [r for r in rows if any(g["groupid"] in values(params["groupids"]) for g in r["hostgroups"])]
+        return str(len(rows)) if params.get("countOutput") else rows
+    if method == "host.delete" and "host" in seed:
+        seed["host"] = [r for r in seed["host"] if r["hostid"] not in params]
+    if method == "user.provision":
+        return {}
     if method in ("template.get", "templategroup.get"):
         return [{"templateid": "10", "groupid": "1"}]
     if method == "role.get":
@@ -50,7 +68,9 @@ def fake_call(method, params, auth=None):
 
 
 def main():
-    spec = importlib.util.spec_from_file_location("zabbix_setup", sys.argv[1])
+    script, output, *args = sys.argv[1:]
+    sys.argv = [script] + args
+    spec = importlib.util.spec_from_file_location("zabbix_setup", script)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.call = fake_call
@@ -59,7 +79,7 @@ def main():
         mod.main()
     except SystemExit as e:
         code = e.code or 0
-    with open(sys.argv[2], "w") as f:
+    with open(output, "w") as f:
         json.dump({"exit": code, "calls": calls, "groups": state["hostgroup"],
                    "usergroups": state["usergroup"]}, f)
 
