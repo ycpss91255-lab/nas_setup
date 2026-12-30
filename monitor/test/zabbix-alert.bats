@@ -39,7 +39,7 @@ for dns in (True, False):
     action, = [args[1] for args, kw in calls if args[0] == "action.create"]
     f = action["filter"]
     assert f["evaltype"] == "3" and all(c["conditiontype"] != "0" for c in f["conditions"]), f
-    scope = [("3", "2", "Lab uplink down"), ("3", "2", "Host down:")]
+    scope = [("3", "2", "Lab uplink down"), ("3", "0", "Host down: no response for 3 checks")]
     if dns:
         scope.append(("1", "0", "42"))
     keys = scope + [("4", "5", "3"), ("16", "11", "")]
@@ -50,11 +50,20 @@ for dns in (True, False):
         expr = re.sub(r"[A-Z]+", lambda m: str(flags[m[0]]), f["formula"])
         assert re.fullmatch(r"(True|False|and|or|[ ()])+", expr), expr
         assert eval(expr, {"__builtins__": {}}) == (any(values[:-2]) and all(values[-2:])), (f, flags)
+    if sys.argv[2] == "unrelated":
+        ops = {"0": lambda n, v: n == v, "2": lambda n, v: v in n}
+        for name in ("Other Host down: check", "Host down: something else"):
+            hit = [c for c in f["conditions"] if c["conditiontype"] == "3" and ops[c["operator"]](name, c["value"])]
+            assert not hit, (name, hit)
 PY
 }
 
 @test "syslog action 有無 DNS 都以 OR 加入 contains Host down: 且不加入 host group" {
     check_syslog action
+}
+
+@test "名稱含 Host down: 的其他 trigger 不寄信" {
+    check_syslog unrelated
 }
 
 @test "Lab syslog 的 PROBLEM 與 RECOVERY 都傳送 since 和 recovered" {
@@ -84,8 +93,8 @@ check_line() {
     [ "${output#*zabbix-alert: }" = "$1" ]
 }
 
-@test "Host down: PROBLEM 用 since 顯示下線時間和檢查頻率" {
-    send_event PROBLEM 1704067200 1704067380
+@test "Host down: PROBLEM 顯示第一次失敗時間(觸發時間往前兩次檢查)" {
+    send_event PROBLEM 1704070800 1704070980
     check_line "Host down: $node has not responded since 08:00 (3 checks, 90 min)."
 }
 
