@@ -25,7 +25,7 @@ teardown() {
     common_teardown
 }
 v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor "$@"; }
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor "$@"; }
 
 @test "wifi:compose 有 WIFI_GROUP" {
     [ -n "$W" ]

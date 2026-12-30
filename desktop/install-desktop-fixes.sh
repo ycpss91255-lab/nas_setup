@@ -271,6 +271,10 @@ status_line() {
 
 check_here() {
     local r it extra=""
+    if [ "$(systemctl get-default)" = multi-user.target ]; then
+        echo "$(hostname):server 模式(multi-user.target),桌面修正不適用"
+        return 0
+    fi
     check_src
     r="$(platform_reason)"
     if [ -n "$r" ]; then

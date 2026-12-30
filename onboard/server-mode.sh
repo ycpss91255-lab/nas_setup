@@ -13,7 +13,7 @@ usage() {
 here 依 server-mode.csv 移除桌面套件,改用文字模式開機。
 --dry-run 只預覽變更,不需要 root。
 check 檢查開機模式和剩餘的桌面套件。
-remove 依移除記錄重裝套件,沒有記錄時安裝預設桌面。
+remove 安裝預設桌面並重裝移除記錄中的套件。
 TXT
     exit "${1:-1}"
 }
@@ -36,7 +36,7 @@ MANUAL=()
 kept() {
     local pattern
     for pattern in "${KEEP[@]}"; do
-        [[ "$1" == @($pattern) ]] && return 0
+        [[ "${1%%:*}" == @($pattern) ]] && return 0
     done
     return 1
 }
@@ -62,14 +62,15 @@ inspect() {
     local -A installed=() available=()
     local -a apt_matches=() snap_matches=()
     TARGET="$(systemctl get-default)"
-    packages="$(dpkg-query -W -f='${Package} ${Status}\n')"
+    packages="$(dpkg-query -W -f='${binary:Package} ${Status}\n')"
     while read -r name status; do
         [ "$status" = 'install ok installed' ] || continue
         installed[$name]=1
+        installed[${name%%:*}]=1
         if kept "$name"; then MANUAL+=("$name"); fi
     done <<< "$packages"
     if command -v snap >/dev/null 2>&1; then
-        snaps="$(snap list | awk 'NR > 1 && NF {print $1}')"
+        snaps="$({ snap list 2>/dev/null || true; } | awk 'NR > 1 && NF {print $1}')"
         while read -r name; do
             [ -n "$name" ] || continue
             available[$name]=1
@@ -86,14 +87,12 @@ inspect() {
 }
 
 simulate() {
-    local purge autoremove name
+    local purge name
     local -a conflicts=()
-    purge="$(apt-get -s purge --autoremove "${APTS[@]}")"
-    autoremove="$(apt-get -s autoremove --purge)"
+    purge="$(apt-get -s purge --autoremove "${APTS[@]}" "${MANUAL[@]/%/+}")"
     while read -r name; do
-        if kept "${name%%:*}"; then conflicts+=("$name"); fi
-    done < <(awk '/^(Remv|Purg) [^[:space:]]/ && !seen[$2]++ {print $2}' <<< "$purge
-$autoremove")
+        if kept "$name"; then conflicts+=("$name"); fi
+    done < <(awk '/^(Remv|Purg) [^[:space:]]/ && !seen[$2]++ {print $2}' <<< "$purge")
     [ "${#conflicts[@]}" -eq 0 ] || die "模擬會移除保留套件:${conflicts[*]}"
 }
 
@@ -123,8 +122,8 @@ here() {
         log "已是伺服器模式,不用修改"
         return 0
     fi
-    if [ "${#MANUAL[@]}" -gt 0 ]; then run apt-mark manual "${MANUAL[@]}"; fi
     simulate
+    if [ "${#MANUAL[@]}" -gt 0 ]; then run apt-mark manual "${MANUAL[@]}"; fi
     record
     for name in "${SNAPS[@]}"; do run snap remove --purge "$name"; done
     if [ "${#APTS[@]}" -gt 0 ]; then run "${APT[@]}" purge -y "${APTS[@]}"; fi
@@ -153,9 +152,9 @@ remove() {
                 *) die "不認得的套件類型:$kind" ;;
             esac
         done < "$RECORD"
-    else
-        apts=("${DEFAULTS[@]}")
     fi
+    mapfile -t apts < <(printf '%s\n' "${apts[@]}" "${DEFAULTS[@]}" | awk 'NF && !seen[$0]++')
+    "${APT[@]}" update
     if [ "${#apts[@]}" -gt 0 ]; then "${APT[@]}" install -y "${apts[@]}"; fi
     for name in "${snaps[@]}"; do snap install "$name"; done
     systemctl set-default graphical.target

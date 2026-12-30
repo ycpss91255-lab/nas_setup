@@ -143,7 +143,7 @@ sudo bash desktop/remove-desktop-fixes.sh here      # 移除這一台
 - systemd 246 以上(`ConditionEnvironment` 需要)。
 - 已安裝 gdm3,而且 display manager 是 gdm3:看 `/etc/systemd/system/display-manager.service`,沒有時看 `/etc/X11/default-display-manager`。
 
-不符合時,`check` 結束碼是 2,`here` 直接拒絕，不修改任何東西。
+預設開機目標是 `multi-user.target` 時，`check` 只顯示桌面修正不適用，結束碼是 0。其他條件不符合時,`check` 結束碼是 2,`here` 直接拒絕，不修改任何東西。
 
 每一項:
 

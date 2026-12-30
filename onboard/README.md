@@ -294,6 +294,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
+| `servermode` | 移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
@@ -413,11 +414,14 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 ### 伺服器改成純 server 模式
 
-所有 server 不留桌面:移除桌面、遊戲與內建不需要的軟體,開機進 `multi-user.target`。套件清單在 [`server-mode.csv`](server-mode.csv)(`remove-apt`、`remove-snap` 要移除,`keep` 是一定保留的套件樣式,`restore-default` 是沒有紀錄時恢復用的桌面套件)。
+所有類別預設都會執行 `servermode`。要保留桌面，請將 `servermode` 加入 `CLASS_<類別>_SKIP`，驗證時也會跳過這項檢查。
 
-- 保留:openssh、sssd/LDAP、docker、NVIDIA 驅動與 CUDA(含 Jetson 的 `nvidia-l4t-*`)、rsyslog、auditd、校時。
-- 移除前先用 `apt-get -s` 模擬,只要會移除到 `keep` 的套件就停下,不做任何修改。
-- 移除的套件記錄在 `/var/lib/server-mode/removed.csv`,`remove` 依紀錄重裝並設回 `graphical.target`。
+`servermode` 會移除桌面、遊戲與內建不需要的軟體,開機進 `multi-user.target`。套件清單在 [`server-mode.csv`](server-mode.csv)(`remove-apt`、`remove-snap` 要移除,`keep` 是一定保留的套件樣式,`restore-default` 是恢復時一律安裝的桌面套件)。
+
+- 保留:網路設定、CA 憑證、NFS、ACL、openssh、sssd/LDAP、docker（含 rootless）、NVIDIA 驅動與 CUDA(含 Jetson 的 `nvidia-l4t-*`)、rsyslog、auditd、校時。
+- 移除前先用 `apt-get -s` 模擬,只要會移除到 `keep` 的套件就停下,不做任何修改。正式執行時，模擬通過後才把保留套件標為手動安裝。
+- 若 `snap list` 失敗，會略過 snap，仍檢查開機目標與 apt 套件。
+- 移除的套件記錄在 `/var/lib/server-mode/removed.csv`,`remove` 會先更新 apt 套件索引，再安裝預設桌面與 gdm3、重裝紀錄中的套件並設回 `graphical.target`。
 - 改成 server 模式後沒有 gdm3,[desktop/](../desktop/) 的桌面紀錄修正對 server 不適用,不用再套用。
 
 在目標機器上執行(整個 `onboard/` 目錄要在機器上):
