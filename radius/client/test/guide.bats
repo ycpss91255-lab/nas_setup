@@ -525,3 +525,22 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     run grep -rnE 'SHA256SUMS|sha256sum|kit\.conf|build-kit|publish-kit|PUBLISH|管理員備註' "$GUIDE"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
+
+@test "Android 說明照 #474 共通原則：一行一個動作、先新增網路、WPA2-E、白話說明、不放外部連結" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run grep -nE '\]\(https?://|!\[' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    mac="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 圖形介面設定$/p' "$doc")"
+    run grep -F 'YOUR_SSID' <<< "$mac"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    grep -q '^1\. .*關於手機' <<< "$mac"
+    run grep -nE '^ *[0-9]+\. .*→.*→' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    grep -Eq '^ *[0-9]+\. .*新增網路' "$doc"
+    grep -Fxq '| 安全性 | WPA2-Enterprise |' "$doc"
+    grep -Fxq '| 隱藏的網路 | 是 |' "$doc"
+    grep -q 'anonymous.*明文' "$doc"
+    grep -q '大家都填.*沒問題' "$doc"
+    grep -q '除了.*安裝實驗室憑證.*選「否」.*管理員' "$doc"
+    grep -q '假的 Wi-Fi' "$doc"
+}
