@@ -322,7 +322,7 @@ class WelcomeTest(unittest.TestCase):
         listen.assert_not_called()
         self.send.assert_not_called()
         self.error.assert_called_once()
-        self.assertRegex(self.error.call_args.args[0], r"[一-鿿]")
+        self.assertRegex(self.error.call_args.args[0], r"^[A-Z][A-Za-z ,'-]*\.$")
         self.assertEqual(self.state.read_text(), "{")
 
     def test_corrupt_state_restarted_many_times_reports_once(self):
@@ -377,16 +377,16 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual(self.consume(listen), 0)
         self.assertEqual(self.send.call_count, 2)
         self.error.assert_called_once()
-        self.assertRegex(self.error.call_args.args[0], r"[一-鿿]")
+        self.assertRegex(self.error.call_args.args[0], r"^[A-Z][A-Za-z ,'-]*\.$")
 
     def test_fatal_exception(self):
         crash = Mock(side_effect=RuntimeError())
         for _ in range(3):
             self.assertNotEqual(self.consume(crash), 0)
         self.error.assert_called_once()
-        self.assertRegex(self.error.call_args.args[0], r"[一-鿿]")
+        self.assertRegex(self.error.call_args.args[0], r"^[A-Z][A-Za-z ,'-]*\.$")
 
-    def test_all_err_messages_are_chinese_and_report_passes_through(self):
+    def test_all_err_messages_are_english_and_report_passes_through(self):
         from ldap import SERVER_DOWN
 
         self.state.write_text("{")
@@ -398,7 +398,7 @@ class WelcomeTest(unittest.TestCase):
         self.consume(Mock(side_effect=RuntimeError()))
         self.assertEqual(self.error.call_count, 3)
         for call in self.error.call_args_list:
-            self.assertRegex(call.args[0], r"^[^A-Za-z]*[一-鿿][^A-Za-z]*。$")
+            self.assertRegex(call.args[0], r"^[A-Z][A-Za-z ,'-]*\.$")
         with patch.dict("os.environ", {"SYSLOG_HOST": "h"}), patch.object(self.app, "syslog_err") as err:
             for call in self.error.call_args_list:
                 self.app.report(call.args[0])
@@ -518,7 +518,7 @@ class WelcomeTest(unittest.TestCase):
 
     def test_syslog_err_datagram(self):
         host = uuid4().hex
-        message = "帳號通知服務連線失敗。"
+        message = "Welcome mail service cannot connect."
         with patch("socket.socket") as udp:
             self.app.syslog_err(host, message)
         udp.assert_called_once_with(socket.AF_INET, socket.SOCK_DGRAM)
