@@ -22,6 +22,10 @@
   - NAS 的寄信條件維持 Err,不因此放寬。
 - 內建 Wi-Fi 驅動(brcmfmac)切換頻道失敗的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `brcmf_set_channel: set chanspec` 和 `fail, reason -52`。kernel 的其他錯誤照常送。
   - 已確認的情況:Raspberry Pi 的 wlan0 沒有連線、在背景掃描時，掃到驅動不支援的頻道就記一筆，大約每 2 分鐘 7 筆(每小時約 210 筆)，轉送到 NAS 就是每筆一封信。這不影響網路功能，wlan0 的設定維持不動。
+- BIOS 的 ACPI 錯誤 `AE_ALREADY_EXISTS`(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `ACPI` 和 `AE_ALREADY_EXISTS`。kernel 的其他錯誤(含其他 ACPI 錯誤)照常送。
+  - 已確認的情況:某台 GPU 主機的 BIOS 在 ACPI 表中重複定義 `_DSM` 裡的物件，每次開機都記多筆 `ACPI BIOS Error (bug): Failure creating named object ... AE_ALREADY_EXISTS`、`ACPI Error: Aborting method ... (AE_ALREADY_EXISTS)`，轉送到 NAS 就是每筆一封信。這是 BIOS 的已知問題，不影響運作，要根治得更新 BIOS。
+  - 限制:同樣含 `AE_ALREADY_EXISTS` 的 ACPI 錯誤若來自其他原因，也不會送到 NAS，只能在本機用 `journalctl -k` 查看。
+  - NAS 的寄信條件維持 Err,不因此放寬。
 - sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息同時含 `connect_to ` 和 `unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
   - 已確認的情況:SSH 跳板節點替使用者轉接(`ssh -J`、`-W`)時，使用者打錯名稱、目標空白，或目標名稱在跳板上解析不到，每次都記一筆 Err,轉送到 NAS 就是每筆一封信，看起來像跳板壞了。問題在用戶端設定，但不是每個使用者都會更新，所以在節點端擋。
   - 只擋 unknown host;轉接時連不上目標(`connect_to … failed`、`Connection refused`)照常送。
