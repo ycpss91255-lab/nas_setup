@@ -62,6 +62,17 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     [ -n "$output" ]
 }
 
+@test "apt-hold:內容相同但權限錯誤時 here 修正權限並備份原檔" {
+    cp "$T/expected" "$f"
+    chmod 600 "$f"
+    s here
+    [ "$(stat -c %a "$f")" = 644 ]
+    [ "$(stat -c %a "$orig")" = 600 ]
+    s check
+    s remove
+    [ "$(stat -c %a "$f")" = 600 ]
+}
+
 @test "apt-hold:check 找不到設定檔時失敗" {
     run s check
     [ "$status" -eq 1 ]
