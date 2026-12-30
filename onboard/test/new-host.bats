@@ -5,7 +5,7 @@ load helper
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
-    mkdir -p "$R/network" "$R/ldap" "$R/onboard" "$R/syslog" "$R/monitor/client"
+    mkdir -p "$R/network" "$R/ldap" "$R/onboard" "$R/syslog" "$R/desktop" "$R/monitor/client"
     printf '#!/bin/bash\necho "add-host $*" >> %s/log/steps\n' "$T" > "$R/network/add-host.sh"
     printf '#!/bin/bash\necho "nfs $*" >> %s/log/steps\n' "$T" > "$R/ldap/nas-nfs-access.sh"
     cat > "$R/onboard/onboard.sh" <<STUB
@@ -463,17 +463,21 @@ L
 }
 
 @test "onboard info:列出步驟、資料夾、管理帳號、跳過的步驟" {
+    run bash /repo/onboard/new-host.sh --help
+    [ "$status" = 0 ]
+    [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog hostaudit noise monitor" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog hostaudit servermode monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit servermode noise monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
     grep -qx 'rootless yes' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
-    grep -q '^steps .* ldap uid homes folders engine' <<< "$output"
+    grep -q '^steps .* ldap uid desktop homes folders engine' <<< "$output"
 }
 
 @test "onboard info:CLASS_<類別>_ROOTLESS=no 時顯示 rootless no" {
