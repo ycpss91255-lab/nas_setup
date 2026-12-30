@@ -130,9 +130,110 @@ class WelcomeTest(unittest.TestCase):
         self.assertRegex(self.error.call_args.args[0], r"[一-鿿]")
         self.assertEqual(self.state.read_text(), "{")
 
-    def test_fatal_exception(self):
-        self.assertNotEqual(self.consume(Mock(side_effect=RuntimeError())), 0)
+    def test_corrupt_state_restarted_many_times_reports_once(self):
+        self.state.write_text("{")
+        for _ in range(5):
+            self.assertNotEqual(self.consume(Mock()), 0)
         self.error.assert_called_once()
+        self.state.write_text("{}")
+        self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
+        self.state.write_text("{")
+        self.assertNotEqual(self.consume(Mock()), 0)
+        self.assertEqual(self.error.call_count, 2)
+
+    def test_state_content_is_validated(self):
+        for content in ('{"bad": false}', '[]', json.dumps({self.key: 1}), json.dumps({self.key.upper(): True})):
+            self.state.write_text(content)
+            (self.directory / "fault").unlink(missing_ok=True)
+            listen = Mock()
+            self.assertNotEqual(self.consume(listen), 0)
+            listen.assert_not_called()
+            with self.assertRaises(ValueError):
+                self.app.load_state(self.state)
+        self.send.assert_not_called()
+        self.state.write_text(json.dumps({self.key: True}))
+        self.assertEqual(self.app.load_state(self.state), {self.key: True})
+
+    def test_repeated_disconnects_each_reconnect_no_err(self):
+        from ldap import SERVER_DOWN
+
+        calls = []
+
+        def listen(sync):
+            calls.append(1)
+            sync.syncrepl_refreshdone()
+            if len(calls) < 6:
+                raise SERVER_DOWN()
+
+        self.state.write_text("{}")
+        self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(len(calls), 6)
+        self.error.assert_not_called()
+
+    def test_delivery_failures_report_once(self):
+        self.state.write_text("{}")
+        self.send.side_effect = smtplib.SMTPException()
+
+        def listen(sync):
+            sync.syncrepl_refreshdone()
+            entry(sync, self.key, self.address)
+            entry(sync, str(uuid4()), self.address)
+
+        self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(self.send.call_count, 2)
+        self.error.assert_called_once()
+        self.assertRegex(self.error.call_args.args[0], r"[一-鿿]")
+
+    def test_fatal_exception(self):
+        crash = Mock(side_effect=RuntimeError())
+        for _ in range(3):
+            self.assertNotEqual(self.consume(crash), 0)
+        self.error.assert_called_once()
+        self.assertRegex(self.error.call_args.args[0], r"[一-鿿]")
+
+    def test_all_err_messages_are_chinese_and_report_passes_through(self):
+        from ldap import SERVER_DOWN
+
+        self.state.write_text("{")
+        self.consume(Mock())
+        (self.directory / "fault").unlink()
+        self.state.write_text("{}")
+        self.consume(Mock(side_effect=SERVER_DOWN()))
+        (self.directory / "fault").unlink()
+        self.consume(Mock(side_effect=RuntimeError()))
+        self.assertEqual(self.error.call_count, 3)
+        for call in self.error.call_args_list:
+            self.assertRegex(call.args[0], r"^[^A-Za-z]*[一-鿿][^A-Za-z]*。$")
+        with patch.dict("os.environ", {"SYSLOG_HOST": "h"}), patch.object(self.app, "syslog_err") as err:
+            for call in self.error.call_args_list:
+                self.app.report(call.args[0])
+        self.assertEqual([c.args[1] for c in err.call_args_list],
+                         [c.args[0] for c in self.error.call_args_list])
+
+    def test_listen_binds_reader_with_ca_and_persist(self):
+        import ldap
+        from ldap.ldapobject import SimpleLDAPObject
+        from ldap.syncrepl import SyncreplConsumer
+
+        base = f"dc={uuid4().hex}"
+        opts = {}
+        with patch.dict("os.environ", {"LDAP_BASE": base, "LDAP_URI": "ldaps://x"}), \
+                patch.object(SimpleLDAPObject, "__init__", return_value=None), \
+                patch.object(SimpleLDAPObject, "set_option", lambda self, k, v: opts.__setitem__(k, v)), \
+                patch.object(SimpleLDAPObject, "simple_bind_s") as bind, \
+                patch.object(SimpleLDAPObject, "unbind_s"), \
+                patch.object(SyncreplConsumer, "syncrepl_search", return_value=1) as search, \
+                patch.object(SyncreplConsumer, "syncrepl_poll", return_value=False), \
+                patch("pathlib.Path.read_text", return_value="pw\n"):
+            with self.assertRaises(ldap.SERVER_DOWN):
+                self.app.listen(Mock())
+        bind.assert_called_once_with(f"uid=ldap-reader,ou=people,{base}", "pw")
+        self.assertEqual(opts[ldap.OPT_X_TLS_CACERTFILE], "/run/ldap-ca.pem")
+        self.assertEqual(opts[ldap.OPT_X_TLS_REQUIRE_CERT], ldap.OPT_X_TLS_DEMAND)
+        self.assertEqual(search.call_args.args[0], f"ou=people,{base}")
+        self.assertEqual(search.call_args.kwargs["mode"], "refreshAndPersist")
+        self.assertIn("mail", search.call_args.kwargs["attrlist"])
+
 
     def test_outage_survives_restart_until_recovery(self):
         from ldap import SERVER_DOWN
@@ -188,7 +289,7 @@ class WelcomeTest(unittest.TestCase):
                               sender=sender, password_file=path, template=template)
         self.assertNotIn(secret, output.getvalue())
         smtp.assert_called_once()
-        self.assertEqual(smtp.call_args.args[1], 465)
+        self.assertEqual(smtp.call_args.args[:2], ("smtp.gmail.com", 465))
         client.login.assert_called_once_with(sender, secret)
         client.send_message.assert_called_once()
         message = client.send_message.call_args.args[0]
