@@ -274,10 +274,6 @@ def install(path, remove):
     service = SYSTEM / "corp-routes.service"
     script = ROOT / "corp_routes.py"
     if remove:
-        if timer.exists():
-            subprocess.run(["systemctl", "disable", "--now", timer.name], check=True)
-        if service.exists():
-            subprocess.run(["systemctl", "stop", service.name], check=True)
         for item in (timer, service, script):
             item.unlink(missing_ok=True)
     else:
@@ -294,13 +290,20 @@ def install(path, remove):
 
 
 def uninstall(cfg):
-    install(CONF, True)
+    timer = SYSTEM / "corp-routes.timer"
+    service = SYSTEM / "corp-routes.service"
+    if timer.exists():
+        subprocess.run(["systemctl", "disable", "--now", timer.name], check=True)
+    if service.exists():
+        subprocess.run(["systemctl", "stop", service.name], check=True)
     with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with Router(cfg) as api:
             reconcile(api, cfg, [])
         STATE.unlink(missing_ok=True)
-        log("已移除受管路由與狀態檔")
+        METRIC.unlink(missing_ok=True)
+        install(CONF, True)
+        log("已移除受管路由、狀態檔與 metric")
 
 
 def main():
