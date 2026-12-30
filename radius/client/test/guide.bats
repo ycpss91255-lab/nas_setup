@@ -506,7 +506,7 @@ PY
         [ "$status" -eq 1 ] || { echo "$output"; false; }
         run multi_action_steps "$doc"
         [ "$status" -eq 1 ] || { echo "$output"; false; }
-        run grep -nF -e '描述檔安裝完成就設定好了' -e '私密 Wi-Fi 位址' "$doc"
+        run grep -nF -e '描述檔安裝完成就設定好了' -e '私密' "$doc"
         [ "$status" -eq 1 ] || { echo "$output"; false; }
         for phrase in anonymous 不在空中明文傳送帳號 '管理員會檢查是否有假的 Wi-Fi' 不在訊號範圍內; do
             grep -Fq "$phrase" "$doc" || { echo "$doc 少了 $phrase"; false; }
@@ -524,7 +524,7 @@ PY
                 copy="$(grep -nEm1 '^[0-9]+\. 抄下「Wi-Fi 位址」。$' <<< "$first" | cut -d: -f1)"
                 [ -n "$copy" ]
                 tail -n "+$((copy + 1))" <<< "$first" | grep -Eq '^[0-9]+\. 把位址交給管理者。$'
-                [[ "$first" != *"私密 Wi-Fi 位址"* && "$first" != *"專用 Wi-Fi 位址"* ]]
+                [[ "$first" != *"專用 Wi-Fi 位址"* ]]
                 edit="$(grep -nm1 '點.*「編輯」' <<< "$quick" | cut -d: -f1)"
                 info="$(grep -nFm1 'ⓘ' <<< "$quick" | cut -d: -f1)"
                 address="$(grep -nEm1 '^[0-9]+\. 點「專用 Wi-Fi 位址」。$' <<< "$quick" | cut -d: -f1)"
@@ -554,12 +554,14 @@ PY
         done_line="$(grep -nEm1 '^專用 Wi-Fi 位址關閉後才算設定好' <<< "$quick" | cut -d: -f1)"
         [ -n "$done_line" ] || { echo "$doc 沒說關掉專用 Wi-Fi 位址才算設定好"; false; }
         [ "$address" -lt "$done_line" ]
+        last_step="$(grep -nE '^[0-9]+\. ' <<< "$quick" | tail -n1 | cut -d: -f1)"
+        [ "$last_step" -lt "$done_line" ] || { echo "$doc 完成句不在最後一步之後"; false; }
         [ "$(grep -c '設定好' <<< "$quick")" -eq 1 ]
     done
 }
 
 @test "一行一個動作的檢查擋下一行寫兩個動作的步驟" {
-    for bad in '1. 點 A，點 B。' '1. 點 A、點 B。' '1. 點 A 再點 B。' '1. 點 A 然後點 B。' '1. 點 A → B。' '1. 點 A。點 B。' '1. 點 A 點 B。' '1. 打開 A 並點 B。'; do
+    for bad in '1. 點 A，點 B。' '1. 點 A、點 B。' '1. 點 A 再點 B。' '1. 點 A 然後點 B。' '1. 點 A → B。' '1. 點 A。點 B。' '1. 點 A 點 B。' '1. 打開 A 並點 B。' '1. 打開 A, 選 B。' '1. 還沒連上時點 A。'; do
         printf '%s\n' "$bad" > "$T/bad.md"
         run multi_action_steps "$T/bad.md"
         [ "$status" -eq 0 ] || { echo "沒擋下：$bad"; false; }
@@ -578,7 +580,7 @@ PY
     grep -Fxq -- '- 除了安裝實驗室憑證那一次，之後連線若再跳出「信任這個憑證」，代表連到的可能不是實驗室 Wi-Fi，選「否」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
-        grep -qE '(私密|專用) Wi-Fi 位址' "$doc"
+        grep -qF '專用 Wi-Fi 位址' "$doc"
         run grep -F '用這個資料夾的描述檔設定。' "$doc"
         [ "$status" -eq 1 ]
     done
