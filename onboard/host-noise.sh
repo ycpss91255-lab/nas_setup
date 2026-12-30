@@ -61,7 +61,7 @@ def renderers(node):
             yield from renderers(value)
 
 
-found = False
+effective = {}
 for directory in ("lib", "usr/lib", "etc", "run"):
     folder = Path(sys.argv[1] or "/") / directory / "netplan"
     try:
@@ -71,23 +71,29 @@ for directory in ("lib", "usr/lib", "etc", "run"):
     for path in paths:
         if path.suffix != ".yaml":
             continue
-        try:
-            data = yaml.safe_load(path.read_text())
-            if data is None:
+        effective[path.name] = path
+
+found = False
+for path in effective.values():
+    try:
+        data = yaml.safe_load(path.read_text())
+        if data is None:
+            continue
+        for renderer in renderers(data):
+            if renderer == "networkd":
+                sys.exit(f"{path} 使用 networkd")
+            if renderer == "NetworkManager":
+                found = True
+        network = data["network"]
+        default = network.get("renderer")
+        for key, group in network.items():
+            if key in ("version", "renderer") or not isinstance(group, dict):
                 continue
-            for renderer in renderers(data):
-                if renderer == "networkd":
-                    sys.exit(f"{path} 使用 networkd")
-                if renderer == "NetworkManager":
-                    found = True
-            network = data["network"]
-            default = network.get("renderer")
-            for group in ("ethernets", "wifis", "bridges", "bonds", "vlans"):
-                for name, device in network.get(group, {}).items():
-                    if device.get("renderer", default) != "NetworkManager":
-                        sys.exit(f"{path} 的 {name} 未指定 NetworkManager")
-        except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError, AttributeError, RecursionError):
-            sys.exit(f"無法解析 {path}")
+            for name, device in group.items():
+                if device.get("renderer", default) != "NetworkManager":
+                    sys.exit(f"{path} 的 {name} 未指定 NetworkManager")
+    except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError, AttributeError, RecursionError):
+        sys.exit(f"無法解析 {path}")
 if not found:
     sys.exit("netplan 未指定 NetworkManager")
 PYTHON
