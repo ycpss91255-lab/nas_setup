@@ -163,8 +163,22 @@ def snapshot(auth):
             return items if field == "pages" else sorted(items, key=lambda v: json.dumps(v, sort_keys=True))
         return value
 
-    return {obj: normalize(call(obj + ".get", dict({"output": "extend"}, **query), auth))
-            for obj, query in queries.items()}
+    refs = {"4": ("item", "itemids", "key_"), "5": ("itemprototype", "itemids", "key_"),
+            "6": ("graph", "graphids", "name"), "7": ("graphprototype", "graphids", "name")}
+
+    def reference(field):
+        obj, ids, key = refs[field["type"]]
+        rows = call(obj + ".get", {"output": [key], "selectHosts": ["host"], ids: [field["value"]]}, auth)
+        return [[h["host"] for h in r["hosts"]] + [r[key]] for r in rows]
+
+    data = {obj: call(obj + ".get", dict({"output": "extend"}, **query), auth) for obj, query in queries.items()}
+    for dashboard in data["dashboard"]:
+        for page in dashboard["pages"]:
+            for widget in page["widgets"]:
+                for field in widget.get("fields", []):
+                    if field["type"] in refs:
+                        field["value"] = reference(field)
+    return {obj: normalize(rows) for obj, rows in data.items()}
 
 
 def check_config(auth):
