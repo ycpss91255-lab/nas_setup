@@ -1,4 +1,5 @@
 NAS_SSH=nas.example.net
+HELPER_DIR=/share/DATA_POOL/nas-dhcp-helper
 NAS_WEB=https://nas.example.net
 NAS_USER=
 NAS_PW_FILE=
