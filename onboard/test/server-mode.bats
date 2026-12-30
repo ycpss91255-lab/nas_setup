@@ -156,6 +156,14 @@ reject_plan() {
     reject_plan
 }
 
+@test "server-mode:模擬只新安裝替代套件時照常移除" {
+    complete_plan
+    echo 'Inst xterm (407-1ubuntu1 Ubuntu:24.04 [amd64])' >> "$T/sim"
+    run s here
+    [ "$status" -eq 0 ]
+    calls | grep -q '^apt-get .* purge -y --autoremove ubuntu-desktop gdm3 gnome-mines$'
+}
+
 @test "server-mode:模擬沒有輸出時中止" {
     : > "$T/sim"
     reject_plan
