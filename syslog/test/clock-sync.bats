@@ -76,3 +76,20 @@ UNIT
     bash /repo/syslog/remove-syslog.sh here
     [ ! -e "$file" ]
 }
+
+@test "移除說明列出網路就緒設定" {
+    run bash /repo/syslog/remove-syslog.sh --help
+    [ "$status" = 0 ]
+    [[ "$output" == *"/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf"* ]]
+}
+
+@test "只移除 drop-in 也清理佇列和空目錄並顯示完成" {
+    local dir=/etc/systemd/system/rsyslog.service.d
+    mkdir -p "$dir" /var/spool/rsyslog
+    touch "$dir/10-nas-network-online.conf" /var/spool/rsyslog/nas_fwd.qi
+    run bash /repo/syslog/remove-syslog.sh here
+    [ "$status" = 0 ]
+    [ ! -e /var/spool/rsyslog/nas_fwd.qi ]
+    [ ! -d "$dir" ]
+    [[ "$output" == *移除完成* ]]
+}
