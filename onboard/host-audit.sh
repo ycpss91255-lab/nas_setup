@@ -137,7 +137,9 @@ configure_plugin() {
     [ -f "$PLUGIN" ] || die "找不到 audisp-syslog 設定檔 $PLUGIN"
     [ -e /etc/audit/syslog.conf.bak-nas ] || cp -a "$PLUGIN" /etc/audit/syslog.conf.bak-nas
     sed -i -E '/^[[:space:]]*(active|args)[[:space:]]*=/d' "$PLUGIN"
-    printf 'active = %s\nargs = LOG_INFO LOG_AUTHPRIV interpret\n' "$active" >> "$PLUGIN"
+    local args='LOG_INFO LOG_AUTHPRIV'
+    [[ "$(auditctl -v 2>/dev/null)" =~ version[[:space:]]+([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 4 ] && args+=' interpret'
+    printf 'active = %s\nargs = %s\n' "$active" "$args" >> "$PLUGIN"
 }
 
 restart_auditd() {
