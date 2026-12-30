@@ -364,7 +364,8 @@ openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
   - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
   - 舊版介面:「授權單位」分頁 → 匯入,選同一個檔案,勾「信任此憑證以識別網站」→ 確定。
   - 選檔視窗看不到隱藏資料夾時按 `Ctrl+H`。
-先關閉瀏覽器並安裝工具，再以自己的帳號匯入及確認。
+
+指令操作:先關閉瀏覽器並安裝工具，再以自己的帳號匯入及確認。
 
 ```sh
 sudo apt install libnss3-tools
@@ -609,6 +610,7 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
 - TLS 預設 `allow`(連線加密但不驗證 NAS 憑證，和 install-sssd-ldap 相同),NAS 換成實驗室 CA 簽的憑證後可用 `--tls-reqcert demand`。
+
 查看完整參數。
 
 ```sh

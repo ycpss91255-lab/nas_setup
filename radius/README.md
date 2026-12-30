@@ -199,7 +199,7 @@ bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
 4. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `SYSLOG_HOST`:**NAS 的區網 IP**(登入紀錄送到 NAS 內建的 Syslog 伺服器)。
-     - 不能填 IPv4 回送位址、這類本機名稱或位址:NAS 內建的 Syslog 伺服器會**丟掉來源是 IPv4 回送位址的紀錄**(實測),容器裡的 `logger` 仍回報成功，看不出來。
+     - 不能填 IPv4 回送位址或 `localhost` 這類本機位址:NAS 內建的 Syslog 伺服器會**丟掉來源是 IPv4 回送位址的紀錄**(實測),容器裡的 `logger` 仍回報成功，看不出來。
      - 沒填或填本機位址時，容器會停下並說明。
    - `CLIENT_IP`:**NAS 看到的**路由器 IP。
      - 路由器和 NAS 在同一段網路：填路由器的 IP。
@@ -240,7 +240,7 @@ bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radi
 ```
 
 - 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
-- 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱與預設值不同 時加 `--name <名稱>`。
+- 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱與預設值不同時加 `--name <名稱>`。
 - 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
 - 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
 - 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
@@ -319,7 +319,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見連線說明 |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[連線說明](guide/連線說明.md#選你的系統)中的 [Linux「連不上」](guide/Linux/連線說明-Linux.md#連不上) |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
@@ -637,6 +637,7 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
 - 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
+
 不用設定檔時可直接指定參數。產生時若也給 `--config`，只從設定檔補上未指定的參數。
 
 ```bash
