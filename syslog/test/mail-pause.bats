@@ -1,18 +1,107 @@
 #!/usr/bin/env bats
 
-setup() {
-    S="$(mktemp -d)"; export S
-    export PATH="$S:$PATH"
-    printf '#!/bin/sh\necho "$@" > "$S/args"\ncat > "$S/stdin"\necho ok\n' > "$S/ssh"; chmod +x "$S/ssh"
-    printf 'pw-secret\n' > "$S/pw"; chmod 600 "$S/pw"
-    M=/repo/syslog/mail-pause.sh
+set_password() {
+    printf '%s\n' "$1" > "$S/pw"
+    chmod 600 "$S/pw"
+    cp "$S/pw" "$S/expected_pw"
 }
+
+setup() {
+    S="$(mktemp -d)"
+    export S PATH="$S:$PATH"
+    M="${BATS_TEST_DIRNAME}/../mail-pause.sh"
+    cron="$S/etc/config/crontab"
+    config="$S/etc/config/syslog_server.conf"
+    backups="$S/share/nas-backup"
+    mkdir -p "$S/bin" "$S/etc/config" "$backups"
+    printf '[Global]\nalert mail = TRUE\n' > "$config"
+    printf '0 3 * * * /bin/true' > "$cron"
+    printf 'some content\n' > "$S/etc/rsyslog.conf"
+    set_password '  pw secret  '
+    : > "$S/log"
+
+    cat > "$S/ssh" <<'SSH'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" > "$S/args"
+sed -E "
+    s@/(sbin|usr/bin|bin)/(setcfg|getcfg|crontab|sed|sh|date)\b@\2@g
+    s@/etc/config/@$S/etc/config/@g
+    s@/etc/rsyslog\.conf@$S/etc/rsyslog.conf@g
+    s@/etc/init\.d/rsyslog\.sh@$S/bin/rsyslog.sh@g
+    s@/share/nas-backup@$S/share/nas-backup@g
+" > "$S/stdin"
+remote=${!#}
+[[ $remote == 'bash -s -- '* ]] || exit 1
+read -ra args <<< "${remote#bash -s -- }"
+exec bash -s -- "${args[@]}" < "$S/stdin"
+SSH
+
+    cat > "$S/sudo" <<'SUDO'
+#!/bin/sh
+[ "$1" = -S ] && [ "$2" = -p ] && [ "$3" = '' ] || exit 2
+shift 3
+if IFS= read -r password && [ "$password" = "$(cat "$S/expected_pw")" ]; then
+    echo "sudo $1" >> "$S/log"
+    exec "$@"
+fi
+echo sudo-fail >> "$S/log"
+exit 1
+SUDO
+
+    cat > "$S/setcfg" <<'SETCFG'
+#!/bin/sh
+[ "$1" = Global ] && [ "$2" = 'alert mail' ] && [ "$4" = -f ] || exit 1
+echo "setcfg $3" >> "$S/log"
+sed -i "/^\[Global\]$/,/^\[/s/^alert mail = .*/alert mail = $3/" "$5"
+SETCFG
+
+    cat > "$S/getcfg" <<'GETCFG'
+#!/bin/sh
+[ "$1" = Global ] && [ "$2" = 'alert mail' ] && [ "$3" = -f ] || exit 1
+sed -n '/^\[Global\]$/,/^\[/s/^alert mail = //p' "$4"
+GETCFG
+
+    cat > "$S/crontab" <<'CRON'
+#!/bin/sh
+cp "$1" "$S/loaded_crontab" || exit 1
+echo crontab >> "$S/log"
+CRON
+
+    cat > "$S/bin/rsyslog.sh" <<'RSYSLOG'
+#!/bin/sh
+[ "$1" = restart ] || exit 1
+echo restart >> "$S/log"
+RSYSLOG
+
+    cat > "$S/date" <<'DATE'
+#!/bin/sh
+if [ "$*" = +%s ] && [ -f "$S/now" ]; then
+    cat "$S/now"
+elif [ "$*" = +%Y%m%d-%H%M%S ]; then
+    echo 20261230-123456
+else
+    exec /bin/date "$@"
+fi
+DATE
+    chmod +x "$S"/{ssh,sudo,setcfg,getcfg,crontab,date,bin/rsyslog.sh}
+}
+
 teardown() { rm -rf "$S"; }
+
+alert_mail() {
+    getcfg Global 'alert mail' -f "$config"
+}
+
+pause_mail() {
+    run bash "$M" pause "$@" --nas nas --password-file "$S/pw"
+    [ "$status" -eq 0 ]
+}
 
 @test "mail-pause:沒有動作時顯示用法並回傳非零" {
     run bash "$M"
     [ "$status" -ne 0 ]
-    [ ! -e "$S/args" ]
+    ! test -e "$S/args" || false
 }
 
 @test "mail-pause:分鐘數超出 1~120 或不是數字就停止" {
@@ -20,59 +109,122 @@ teardown() { rm -rf "$S"; }
         run bash "$M" pause "$m" --nas nas --password-file "$S/pw"
         [ "$status" -ne 0 ]
     done
-    [ ! -e "$S/args" ]
-}
-
-@test "mail-pause:pause 預設 30 分鐘、關寄信並排程自動恢復" {
-    run bash "$M" pause --nas nas --password-file "$S/pw"
-    [ "$status" -eq 0 ]
-    [[ "$(cat "$S/args")" == nas*pause*30* ]]
-    grep -q 'FALSE' "$S/stdin"
-    grep -q 'crontab' "$S/stdin"
-    grep -q 'TRUE' "$S/stdin"
-    grep -q 'rsyslog.sh restart' "$S/stdin"
-    grep -q 'nas-backup' "$S/stdin"
-}
-
-@test "mail-pause:pause 可指定 120 分鐘" {
-    run bash "$M" pause 120 --nas nas --password-file "$S/pw"
-    [ "$status" -eq 0 ]
-    [[ "$(cat "$S/args")" == *pause*120* ]]
-}
-
-@test "mail-pause:密碼只從 stdin 傳,不在 ssh 參數裡" {
-    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
-    [ "$status" -eq 0 ]
-    ! grep -q pw-secret "$S/args"
-    grep -q pw-secret "$S/stdin"
-}
-
-@test "mail-pause:resume 開回寄信並移除排程" {
-    run bash "$M" resume --nas nas --password-file "$S/pw"
-    [ "$status" -eq 0 ]
-    [[ "$(cat "$S/args")" == *resume* ]]
-    grep -q 'TRUE' "$S/stdin"
-    grep -q 'crontab' "$S/stdin"
-    grep -q 'rsyslog.sh restart' "$S/stdin"
-}
-
-@test "mail-pause:status 不需要密碼" {
-    run bash "$M" status --nas nas
-    [ "$status" -eq 0 ]
-    [[ "$(cat "$S/args")" == *status* ]]
-    grep -q 'getcfg' "$S/stdin"
-    ! grep -q pw-secret "$S/stdin"
+    ! test -e "$S/args" || false
 }
 
 @test "mail-pause:密碼檔權限不是 600 就停止" {
     chmod 644 "$S/pw"
     run bash "$M" pause --nas nas --password-file "$S/pw"
     [ "$status" -ne 0 ]
-    [ ! -e "$S/args" ]
+    ! test -e "$S/args" || false
 }
 
-@test "mail-pause:恢復時間進位到下一個整分,暫停至少滿指定分鐘" {
-    run bash "$M" pause 1 --nas nas --password-file "$S/pw"
+@test "mail-pause:pause 預設 30 分鐘" {
+    set_password secret
+    pause_mail
+    grep -q 'pause 30 ' "$S/args"
+}
+
+@test "mail-pause:pause 可指定 120 分鐘" {
+    set_password secret
+    pause_mail 120
+    grep -q 'pause 120 ' "$S/args"
+}
+
+@test "mail-pause:pause 保留密碼前後空白且密碼不出現在 ssh 參數" {
+    pause_mail 5
+    ! grep -q 'pw secret' "$S/args" || false
+    ! grep -qx sudo-fail "$S/log" || false
+    [ "$(alert_mail)" = FALSE ]
+}
+
+@test "mail-pause:保留原排程並另起一行每分鐘檢查到期時間" {
+    set_password secret
+    pause_mail 5
+    [ "$(alert_mail)" = FALSE ]
+    grep -Fxq '0 3 * * * /bin/true' "$S/loaded_crontab"
+    grep -Eq '^\* \* \* \* \* .*nas_setup-mail-pause' "$S/loaded_crontab"
+}
+
+@test "mail-pause:先載入排程才關閉寄信" {
+    set_password secret
+    pause_mail 5
+    awk '$0 == "crontab" {loaded=1}
+         $0 == "setcfg FALSE" {seen=1; if (!loaded) exit 1}
+         END {if (!seen) exit 1}' "$S/log"
+}
+
+@test "mail-pause:滿一分鐘才自動恢復寄信並移除排程" {
+    set_password secret
+    echo >> "$cron"
+    start=1800000000
+    echo "$start" > "$S/now"
+    pause_mail 1
+    job=$(sed -nE '/nas_setup-mail-pause/s/^([^[:space:]]+[[:space:]]+){5}//p' "$S/loaded_crontab")
+    [ -n "$job" ]
+    echo "$((start + 60 - 1))" > "$S/now"
+    sh -c "$job"
+    [ "$(alert_mail)" = FALSE ]
+    grep -q nas_setup-mail-pause "$cron"
+    : > "$S/log"
+    echo 2000000000 > "$S/now"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+    ! grep -q nas_setup-mail-pause "$cron" || false
+    grep -qx restart "$S/log"
+}
+
+@test "mail-pause:密碼錯誤時不改設定也不建立備份" {
+    echo different > "$S/expected_pw"
+    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    grep -qx sudo-fail "$S/log"
+    [ "$(alert_mail)" = TRUE ]
+    [ -z "$(find "$backups" -mindepth 1 -type d)" ]
+}
+
+@test "mail-pause:備份目錄權限為 700 且檔案權限為 600" {
+    set_password secret
+    pause_mail 5
+    dirs=("$backups"/*/)
+    [ "${#dirs[@]}" -eq 1 ]
+    [ "$(stat -c %a "${dirs[0]}")" = 700 ]
+    for file in syslog_server.conf rsyslog.conf crontab; do
+        [ "$(stat -c %a "${dirs[0]}$file")" = 600 ]
+    done
+}
+
+@test "mail-pause:透過 sudo 執行備份指令" {
+    set_password secret
+    pause_mail 5
+    grep -Eq '^sudo (.*/)?(mkdir|cp|install)$' "$S/log"
+}
+
+@test "mail-pause:同一秒內可重複暫停" {
+    set_password secret
+    echo 1800000000 > "$S/now"
+    pause_mail 5
+    pause_mail 5
+}
+
+@test "mail-pause:resume 開回寄信並移除排程" {
+    set_password secret
+    pause_mail 5
+    [ "$(alert_mail)" = FALSE ]
+    grep -q nas_setup-mail-pause "$cron"
+    : > "$S/log"
+    run bash "$M" resume --nas nas --password-file "$S/pw"
     [ "$status" -eq 0 ]
-    grep -q 'now / 60 + minutes + 1' "$S/stdin"
+    [ "$(alert_mail)" = TRUE ]
+    ! grep -q nas_setup-mail-pause "$cron" || false
+    ! grep -q nas_setup-mail-pause "$S/loaded_crontab" || false
+    grep -qx restart "$S/log"
+}
+
+@test "mail-pause:status 不需要密碼並顯示寄信狀態和排程" {
+    run bash "$M" status --nas nas
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"alert mail"*TRUE* ]]
+    [[ "$output" == *沒有排程* ]]
+    ! grep -q 'pw secret' "$S/args" || false
 }
