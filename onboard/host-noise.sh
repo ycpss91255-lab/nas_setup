@@ -39,24 +39,72 @@ completed() {
     return 1
 }
 
+netplan_ready() {
+    python3 -I - "$ROOT" <<'PYTHON' || { echo "無法確認 netplan 由 NetworkManager 管理"; return 1; }
+import sys
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("缺少 python3-yaml")
+
+
+def renderers(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "renderer":
+                yield value
+            yield from renderers(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from renderers(value)
+
+
+found = False
+for directory in ("lib", "usr/lib", "etc", "run"):
+    folder = Path(sys.argv[1] or "/") / directory / "netplan"
+    try:
+        paths = list(folder.iterdir())
+    except FileNotFoundError:
+        continue
+    for path in paths:
+        if path.suffix != ".yaml":
+            continue
+        try:
+            data = yaml.safe_load(path.read_text())
+            if data is None:
+                continue
+            for renderer in renderers(data):
+                if renderer == "networkd":
+                    sys.exit(f"{path} 使用 networkd")
+                if renderer == "NetworkManager":
+                    found = True
+            network = data["network"]
+            default = network.get("renderer")
+            for group in ("ethernets", "wifis", "bridges", "bonds", "vlans"):
+                for name, device in network.get(group, {}).items():
+                    if device.get("renderer", default) != "NetworkManager":
+                        sys.exit(f"{path} 的 {name} 未指定 NetworkManager")
+        except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError, AttributeError, RecursionError):
+            sys.exit(f"無法解析 {path}")
+if not found:
+    sys.exit("netplan 未指定 NetworkManager")
+PYTHON
+}
+
 networkd_ready() {
-    local f renderers links files unit state rest requires
+    local f links files unit state rest requires
     [ "$(systemctl is-active NetworkManager)" = active ] || { echo "NetworkManager 未執行"; return 1; }
     for f in "$ROOT"/{etc,run}/systemd/network/*.{network,netdev}; do
         [ ! -f "$f" ] || { echo "有 $f"; return 1; }
     done
-    if command -v networkctl >/dev/null && [ "$(systemctl is-active systemd-networkd.service)" = active ]; then
+    if [ "$(systemctl is-active systemd-networkd.service)" = active ]; then
+        command -v networkctl >/dev/null || { echo "找不到 networkctl"; return 1; }
         links="$(networkctl list --no-legend)" || { echo "無法查詢介面"; return 1; }
         awk 'NF && $NF != "unmanaged" {exit 1}' <<< "$links" || { echo "有介面的 SETUP 不是 unmanaged"; return 1; }
     fi
-    local plans=("$ROOT"/etc/netplan/*.yaml)
-    [ -f "${plans[0]}" ] || { echo "找不到 netplan 設定"; return 1; }
-    renderers="$(sed -E "s/#.*//; s/['\"]//g" "${plans[@]}")" || { echo "無法讀取 netplan"; return 1; }
-    local key='(^|[[:space:]{,])renderer[[:space:]]*:[[:space:]]*' end='([[:space:]},]|$)'
-    if [[ "$renderers" =~ ${key}networkd${end} ]]; then
-        echo "netplan 使用 networkd"; return 1
-    fi
-    [[ "$renderers" =~ ${key}NetworkManager${end} ]] || { echo "netplan 未指定 NetworkManager"; return 1; }
+    netplan_ready || return 1
 
     files="$(systemctl list-unit-files --state=enabled,enabled-runtime --no-legend --no-pager)" || { echo "警告：無法列出啟用的單元"; return 1; }
     while read -r unit state rest; do
