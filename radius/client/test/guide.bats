@@ -491,7 +491,7 @@ check_settings() {
                 run grep -nE '^[0-9]+\. macOS' <<< "$quick"
                 [ "$status" -eq 1 ] || { echo "$output"; false; }
                 note="$(grep -nm1 '^macOS 15 以上.*訊號範圍內' <<< "$quick" | cut -d: -f1)"
-                address="$(grep -nFm1 '專用 Wi-Fi 位址' <<< "$quick" | cut -d: -f1)"
+                address="$(grep -nEm1 '^[0-9]+\. .*專用 Wi-Fi 位址' <<< "$quick" | cut -d: -f1)"
                 [ "$install" -lt "$note" ]
                 [ "$note" -lt "$address" ]
                 sed -n "${address}p" <<< "$quick" | grep -Eq '^[0-9]+\. .*關閉'
@@ -510,7 +510,7 @@ check_settings() {
     grep -Fxq -- '- 除了照步驟安裝實驗室憑證的那一次，連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」，並通知實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
-        grep -q '私密 Wi-Fi 位址' "$doc"
+        grep -qE '(私密|專用) Wi-Fi 位址' "$doc"
         run grep -F '用這個資料夾的描述檔設定。' "$doc"
         [ "$status" -eq 1 ]
     done
