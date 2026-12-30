@@ -3,7 +3,7 @@
 setup() {
     export ZABBIX_SYSLOG_STATE="$BATS_TEST_TMPDIR/state"
     script="$BATS_TEST_DIRNAME/../zabbix/alertscripts/zabbix-syslog.sh"
-    trigger="Host down: no response for 3m"
+    trigger="Host down: no response for 3 checks"
     node="test-$$"
 }
 
@@ -84,36 +84,40 @@ check_line() {
     [ "${output#*zabbix-alert: }" = "$1" ]
 }
 
-@test "Host down: PROBLEM 用 since 送 host-down" {
+@test "Host down: PROBLEM 用 since 顯示下線時間和檢查頻率" {
     send_event PROBLEM 1704067200 1704067380
-    check_line "host-down host=$node since=2024-01-01T08:00:00+08:00"
+    check_line "主機下線:$node,08:00 起連續 3 次檢查(每 30 分鐘一次)都沒有回應"
 }
 
-@test "Host down: RECOVERY 用 recovered 送 host-up 並依指定時區跨日" {
+@test "Host down: RECOVERY 用 recovered 顯示恢復時間並依指定時區跨日" {
     send_event PROBLEM 1704067200 0 -03:30
     send_event RECOVERY 1704067200 1704067380 -03:30
-    check_line "host-up host=$node since=2023-12-31T20:33:00-03:30"
+    check_line "主機恢復:$node,20:33 恢復回應"
 }
 
 check_now() {
-    local before after stamp epoch
-    before="$(date +%s)"
+    local before after stamp
+    before="$(TZ=UTC-8 date +%H:%M)"
     send_event "$1" "$3" "$4"
-    after="$(date +%s)"
-    stamp="${output##*since=}"
-    check_line "$2 host=$node since=$stamp"
-    [[ "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+08:00$ ]]
-    epoch="$(date -d "$stamp" +%s)"
-    (( before <= epoch && epoch <= after ))
+    after="$(TZ=UTC-8 date +%H:%M)"
+    stamp="$(awk '{print substr($3,1,5)}' <<< "$output")"
+    [[ "$stamp" == "$before" || "$stamp" == "$after" ]]
+    check_line "${2/HH:MM/$stamp}"
 }
 
 @test "Host down: since 非數字時用現在時間" {
-    check_now PROBLEM host-down unknown 1704067380
+    check_now PROBLEM "主機下線:$node,HH:MM 起連續 3 次檢查(每 30 分鐘一次)都沒有回應" unknown 1704067380
 }
 
 @test "Host down: recovered 非數字時用現在時間" {
     send_event PROBLEM 1704067200 0
-    check_now RECOVERY host-up 1704067200 unknown
+    check_now RECOVERY "主機恢復:$node,HH:MM 恢復回應" 1704067200 unknown
+}
+
+@test "非主機下線事件的 since 或 recovered 非數字時也用現在時間" {
+    trigger="NAS: no ICMP reply"
+    check_now PROBLEM "NAS 沒有回應 ping,HH:MM 起" unknown 1704067380
+    check_now RECOVERY "NAS 恢復回應 ping,HH:MM" 1704067200 unknown
 }
 
 @test "Host down: rate limit 內重複事件與對應恢復都不送" {
@@ -127,10 +131,43 @@ check_now() {
     [[ "$output" == "suppressed recovery of event 102:"* ]]
 }
 
-@test "Host down: 出現在中間時 PROBLEM 和 RECOVERY 維持原格式" {
+check_messages() {
+    trigger="$1"
+    send_event PROBLEM 1704067200 1704067380
+    check_line "$2"
+    send_event RECOVERY 1704067200 1704067380
+    check_line "$3"
+}
+
+@test "實驗室對外線路中斷與恢復" {
+    check_messages "Lab uplink down" "實驗室對外線路中斷:$node,08:00 起連不到外網" "實驗室對外線路恢復:$node,08:03 恢復"
+}
+
+@test "DNS UDP 沒有回應與恢復" {
+    check_messages "Lab DNS: no answer over UDP" "實驗室 DNS 沒有回應(UDP),08:00 起" "實驗室 DNS 恢復回應(UDP),08:03"
+}
+
+@test "DNS TCP 沒有回應與恢復" {
+    check_messages "Lab DNS: no answer over TCP" "實驗室 DNS 沒有回應(TCP),08:00 起" "實驗室 DNS 恢復回應(TCP),08:03"
+}
+
+@test "DNS 回答錯誤與恢復" {
+    check_messages "Lab DNS: wrong answer" "實驗室 DNS 回答錯誤,08:00 起" "實驗室 DNS 回答恢復正常,08:03"
+}
+
+@test "DNS 檢查程式離線與恢復" {
+    check_messages "Lab DNS: checker agent unavailable" "DNS 檢查程式離線,08:00 起無法檢查 DNS" "DNS 檢查程式恢復,08:03"
+}
+
+@test "NAS ping 沒有回應與恢復" {
+    check_messages "NAS: no ICMP reply" "NAS 沒有回應 ping,08:00 起" "NAS 恢復回應 ping,08:03"
+}
+
+@test "NAS TCP 沒有回應與恢復都顯示埠號" {
+    check_messages "NAS: TCP 8443 not answering" "NAS 的 8443 埠沒有回應,08:00 起" "NAS 的 8443 埠恢復回應,08:03"
+}
+
+@test "Host down: 出現在中間時使用未知事件的告警與恢復訊息" {
     trigger="Other Host down: check"
-    for state in PROBLEM RECOVERY; do
-        send_event "$state" 1704067200 1704067380
-        check_line "$state host=\"$node\" trigger=\"$trigger\" severity=High event=101"
-    done
+    check_messages "$trigger" "監控告警:$node 發生「$trigger」,08:00 起" "監控恢復:$node 的「$trigger」已恢復,08:03"
 }

@@ -61,7 +61,7 @@ not() { ! "$@"; }
 run_s() {
     local input="$1"; shift
     local q; q="$(printf '%q ' "$@")"
-    run bash -c 'feed() { sleep 0.5; while IFS= read -r l || [ -n "$l" ]; do printf "%s\n" "$l"; sleep 0.4; done; sleep 0.3; }; feed | script -qec "$1" /dev/null' _ "bash /repo/onboard/lab-admin-passwd.sh $q" <<< "$input"
+    run bash -c 'feed() { sleep 0.5; while IFS= read -r l || [ -n "$l" ]; do printf "%s\n" "$l"; sleep 0.4; done; sleep 0.3; }; feed | script -qec "$1" /dev/null' _ "bash /repo/onboard/testuser-passwd.sh $q" <<< "$input"
 }
 sudo_ok() { printf '%s\n' "$2" | runuser -u "$1" -- bash -c 'sudo -k -S -p "" true' 2>/dev/null; }
 leaked() {
@@ -71,27 +71,27 @@ leaked() {
 three() { printf '%s\n%s\n%s' "$OLD" "$NEW" "$NEW"; }
 nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/etc/sudoers.d/90-$1"; }
 
-@test "lab-admin-passwd:--help 是中文說明,結束碼 0" {
-    run bash /repo/onboard/lab-admin-passwd.sh --help
+@test "testuser-passwd:--help 是中文說明,結束碼 0" {
+    run bash /repo/onboard/testuser-passwd.sh --help
     [ "$status" -eq 0 ]
     [[ "$output" == *用法* ]]
     [[ "$output" == *--dry-run* ]]
 }
 
-@test "lab-admin-passwd:沒有主機時失敗" {
+@test "testuser-passwd:沒有主機時失敗" {
     run_s "$(three)"
     [ "$status" -ne 0 ]
     [[ "$output" == *主機* ]]
 }
 
-@test "lab-admin-passwd:沒有終端機時不讀密碼、不連線" {
-    run setsid bash /repo/onboard/lab-admin-passwd.sh h1 < /dev/null
+@test "testuser-passwd:沒有終端機時不讀密碼、不連線" {
+    run setsid bash /repo/onboard/testuser-passwd.sh h1 < /dev/null
     [ "$status" -ne 0 ]
     [[ "$output" == */dev/tty* ]]
     [ ! -s "$T/log/ssh-hosts" ]
 }
 
-@test "lab-admin-passwd:每台都改成新密碼,舊密碼 sudo 失敗" {
+@test "testuser-passwd:每台都改成新密碼,舊密碼 sudo 失敗" {
     run_s "$(three)" h1 h2 h3
     echo "$output"
     [ "$status" -eq 0 ]
@@ -102,7 +102,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [[ "$output" == *全部完成*h3* ]]
 }
 
-@test "lab-admin-passwd:--hosts-file 讀主機清單,略過空行與 # 註解" {
+@test "testuser-passwd:--hosts-file 讀主機清單,略過空行與 # 註解" {
     printf '# list\nh1\n\n  h2  # second\n' > "$T/hosts"
     run_s "$(three)" --hosts-file "$T/hosts"
     echo "$output"
@@ -112,33 +112,33 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     sudo_ok h3 "$OLD"
 }
 
-@test "lab-admin-passwd:--hosts-file 一行兩台時失敗,不連線" {
+@test "testuser-passwd:--hosts-file 一行兩台時失敗,不連線" {
     printf 'h1 h2\n' > "$T/hosts"
     run_s "$(three)" --hosts-file "$T/hosts"
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-hosts" ]
 }
 
-@test "lab-admin-passwd:兩次新密碼不一樣時不連任何主機" {
+@test "testuser-passwd:兩次新密碼不一樣時不連任何主機" {
     run_s "$(printf '%s\n%s\n%s' "$OLD" "$NEW" "${NEW}x")" h1
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-hosts" ]
     sudo_ok h1 "$OLD"
 }
 
-@test "lab-admin-passwd:新密碼和舊密碼一樣時不連任何主機" {
+@test "testuser-passwd:新密碼和舊密碼一樣時不連任何主機" {
     run_s "$(printf '%s\n%s\n%s' "$OLD" "$OLD" "$OLD")" h1
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-hosts" ]
 }
 
-@test "lab-admin-passwd:空白密碼時不連任何主機" {
+@test "testuser-passwd:空白密碼時不連任何主機" {
     run_s "$(printf '%s\n\n' "$OLD")" h1
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-hosts" ]
 }
 
-@test "lab-admin-passwd:第二台舊密碼不對時停下,只試一次,第三台不碰,列出已完成與未處理" {
+@test "testuser-passwd:第二台舊密碼不對時停下,只試一次,第三台不碰,列出已完成與未處理" {
     printf 'h2:%s\n' "Other$RANDOM-x9X" | chpasswd
     run_s "$(three)" h1 h2 h3
     echo "$output"
@@ -153,7 +153,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [[ "$output" == *未處理*h3* ]]
 }
 
-@test "lab-admin-passwd:連不上時停下,後面的主機不碰" {
+@test "testuser-passwd:連不上時停下,後面的主機不碰" {
     touch "$T/down-h2"
     run_s "$(three)" h1 h2 h3
     echo "$output"
@@ -163,7 +163,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     not grep -qx h3 "$T/log/ssh-hosts"
 }
 
-@test "lab-admin-passwd:新密碼驗證失敗時用保留的 session 還原,不再試舊密碼" {
+@test "testuser-passwd:新密碼驗證失敗時用保留的 session 還原,不再試舊密碼" {
     touch "$T/break-verify-h1"
     run_s "$(three)" h1 h2
     echo "$output"
@@ -175,7 +175,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [ "$(grep -c SUDO_RC "$T/log/ssh-cmds")" -eq 1 ]
 }
 
-@test "lab-admin-passwd:舊密碼也還能 sudo 時(指令限定 NOPASSWD)還原,停下" {
+@test "testuser-passwd:舊密碼也還能 sudo 時(指令限定 NOPASSWD)還原,停下" {
     nopw h1 /usr/bin/true
     run_s "$(three)" h1 h2
     echo "$output"
@@ -187,7 +187,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [[ "$output" == *還原* ]]
 }
 
-@test "lab-admin-passwd:NOPASSWD: ALL 的主機不改,停下" {
+@test "testuser-passwd:NOPASSWD: ALL 的主機不改,停下" {
     nopw h1 ALL
     run_s "$(three)" h1 h2
     echo "$output"
@@ -199,7 +199,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     sudo_ok h2 "$OLD"
 }
 
-@test "lab-admin-passwd:sudo 不要密碼(!authenticate)時不送密碼、不改" {
+@test "testuser-passwd:sudo 不要密碼(!authenticate)時不送密碼、不改" {
     if sudo --version | grep -q sudo-rs; then skip "sudo-rs 不支援 !authenticate"; fi
     echo 'Defaults:h1 !authenticate' > /etc/sudoers.d/90-h1
     chmod 440 /etc/sudoers.d/90-h1
@@ -210,7 +210,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     sudo_ok h1 "$OLD"
 }
 
-@test "lab-admin-passwd:保留的 session 在改完後中斷,遠端自動還原,回報狀態" {
+@test "testuser-passwd:保留的 session 在改完後中斷,遠端自動還原,回報狀態" {
     touch "$T/drop-h1"
     run_s "$(three)" h1 h2
     echo "$output"
@@ -223,7 +223,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [[ "$output" == *未處理*h2* ]]
 }
 
-@test "lab-admin-passwd:sudo lecture 不影響流程" {
+@test "testuser-passwd:sudo lecture 不影響流程" {
     echo 'Defaults lecture=always' > /etc/sudoers.d/90-h1
     chmod 440 /etc/sudoers.d/90-h1
     run_s "$(three)" h1
@@ -233,7 +233,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     sudo_ok h1 "$NEW"
 }
 
-@test "lab-admin-passwd:--dry-run 只檢查登入與舊密碼 sudo,不改 shadow,不問新密碼" {
+@test "testuser-passwd:--dry-run 只檢查登入與舊密碼 sudo,不改 shadow,不問新密碼" {
     before="$(getent shadow h1 h2)"
     run_s "$(printf '%s' "$OLD")" --dry-run h1 h2
     echo "$output"
@@ -243,13 +243,13 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [[ "$output" != *新密碼* ]]
 }
 
-@test "lab-admin-passwd:--dry-run 舊密碼不對時失敗" {
+@test "testuser-passwd:--dry-run 舊密碼不對時失敗" {
     run_s "$(printf '%s' "Wrong$RANDOM-c3C")" --dry-run h1
     [ "$status" -ne 0 ]
     sudo_ok h1 "$OLD"
 }
 
-@test "lab-admin-passwd:每次 ssh 都是新連線(不共用 ControlMaster),從不使用 sudo -n" {
+@test "testuser-passwd:每次 ssh 都是新連線(不共用 ControlMaster),從不使用 sudo -n" {
     run_s "$(three)" h1
     [ "$status" -eq 0 ]
     [ "$(grep -cx h1 "$T/log/ssh-hosts")" -eq 3 ]
@@ -261,7 +261,7 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     not grep -qE 'sudo( +-[a-zA-Z]+)* +-[a-zA-Z]*n' "$T/log/ssh-cmds"
 }
 
-@test "lab-admin-passwd:明碼不出現在參數、環境變數、ps、遠端指令、檔案或輸出" {
+@test "testuser-passwd:明碼不出現在參數、環境變數、ps、遠端指令、檔案或輸出" {
     export OLD_PW=x NEW_PW=y
     run_s "$(three)" h1 h2
     [ "$status" -eq 0 ]
@@ -271,18 +271,18 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
     [[ "$output" != *"$NEW"* ]]
 }
 
-@test "lab-admin-passwd:不認得的參數時失敗" {
+@test "testuser-passwd:不認得的參數時失敗" {
     run_s "$(three)" --bogus h1
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-hosts" ]
 }
 
-@test "lab-admin-passwd:主機名稱不合規則時不連" {
+@test "testuser-passwd:主機名稱不合規則時不連" {
     run_s "$(three)" 'h1;rm'
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/ssh-hosts" ]
 }
 
-@test "lab-admin-passwd:shellcheck 沒有警告" {
-    LC_ALL=C.UTF-8 shellcheck -S warning /repo/onboard/lab-admin-passwd.sh
+@test "testuser-passwd:shellcheck 沒有警告" {
+    LC_ALL=C.UTF-8 shellcheck -S warning /repo/onboard/testuser-passwd.sh
 }

@@ -25,7 +25,7 @@ $1"
 }
 
 write_team() {
-    printf 'admins lab-admins super\nlab lab-users node-.*\nteam team-a - dashboard\n' > "$ACCESS_FILE"
+    printf 'admins testusers super\nlab lab-users node-.*\nteam team-a - dashboard\n' > "$ACCESS_FILE"
     cat > "$NODES_FILE" <<'YML'
 - targets: ['192.0.2.21:9100']
   labels: {host: node-1}
@@ -122,13 +122,13 @@ assert not find('host.create')"
 
 @test "super 那行不能加 dashboard" {
     write_team
-    printf 'admins lab-admins super dashboard\n' > "$ACCESS_FILE"
+    printf 'admins testusers super dashboard\n' > "$ACCESS_FILE"
     run_setup
     q "assert d['exit']==1, d['exit']"
 }
 
 @test "access 原本三欄的寫法照舊" {
-    printf 'admins lab-admins super\nlab lab-users node-.*\n' > "$ACCESS_FILE"
+    printf 'admins testusers super\nlab lab-users node-.*\n' > "$ACCESS_FILE"
     printf -- "- targets: ['192.0.2.21:9100']\n  labels: {host: node-1}\n" > "$NODES_FILE"
     run_setup
     q "assert d['exit']==0, d['exit']
@@ -144,14 +144,14 @@ assert u['hostgroup_rights']==[], u"
     [ -z "$found" ] || { echo "$found"; false; }
 }
 
-@test "Node extras by Prom 每 1m 用 simple check 檢查 Node exporter TCP" {
+@test "Node extras by Prom 每 30 分鐘用 simple check 檢查 Node exporter TCP" {
     write_team
     run_setup
     [ "$status" -eq 0 ]
     q 'items=find("item.create", hostid="11", key_="net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]")
 assert len(items)==1, items
 item=items[0]
-assert item["name"]=="Node exporter TCP" and int(item["type"])==3 and item["delay"]=="1m", item'
+assert item["name"]=="Node exporter TCP" and int(item["type"])==3 and item["delay"]=="30m", item'
 }
 
 @test "Node extras by Prom 預設 NODE_EXPORTER_PORT 為 9100" {
@@ -167,15 +167,15 @@ check_host_down_trigger() {
     q "triggers=$1
 assert len(triggers)==1, triggers
 t=triggers[0]
-assert t['description']=='Host down: no response for 3m' and int(t['priority'])==4, t
-assert t['expression']=='max(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EXPORTER_HOST},{\$NODE_EXPORTER_PORT}],3m)=0', t"
+assert t['description']=='Host down: no response for 3 checks' and int(t['priority'])==4, t
+assert t['expression']=='max(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EXPORTER_HOST},{\$NODE_EXPORTER_PORT}],#3)=0', t"
 }
 
-@test "Node extras by Prom 連續 3m 無回應建立 High 的 Host down trigger" {
+@test "Node extras by Prom 連續 3 次無回應建立 High 的 Host down trigger" {
     write_team
     run_setup
     [ "$status" -eq 0 ]
-    check_host_down_trigger "find('trigger.create', description='Host down: no response for 3m')"
+    check_host_down_trigger "find('trigger.create', description='Host down: no response for 3 checks')"
 }
 
 @test "重跑沿用範本自訂 port 並更新原本的 TCP item 和 Host down trigger" {
@@ -189,7 +189,7 @@ assert t['expression']=='max(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EX
 assert not find("usermacro.create", hostid="11", macro="{$NODE_EXPORTER_PORT}")
 assert not find("usermacro.update", hostmacroid="81") and not find("usermacro.delete")
 assert not find("item.delete") and not find("item.create", hostid="11", name="Node exporter TCP")
-assert len(find("item.update", itemid="82", name="Node exporter TCP"))==1
-assert not find("trigger.create", description="Host down: no response for 3m")'
+assert len(find("item.update", itemid="82", name="Node exporter TCP", delay="30m"))==1
+assert not any(t["description"].startswith("Host down:") for t in find("trigger.create"))'
     check_host_down_trigger "find('trigger.update', triggerid='83')"
 }
