@@ -97,7 +97,7 @@ if [[ $action != status ]]; then
     if [[ $action == pause ]]; then
         state=FALSE
         now=$(date +%s)
-        schedule=$(date -d "@$((now + minutes * 60))" '+%M %H %d %m')
+        schedule=$(date -d "@$(( (now / 60 + minutes + 1) * 60 ))" '+%M %H %d %m')
     fi
     admin /sbin/setcfg Global "alert mail" "$state" -f "$config"
     admin /bin/sed -i '/nas_setup-mail-pause/d' "$cron"
