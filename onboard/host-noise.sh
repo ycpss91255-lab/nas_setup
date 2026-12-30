@@ -127,6 +127,12 @@ networkd_ready() {
 networkd() {
     local unit state active masked=1
     local -a DONE=()
+    for unit in systemd-networkd-varlink.socket systemd-networkd-resolve-hook.socket; do
+        if systemctl cat "$unit" >/dev/null 2>&1 ||
+            systemctl list-unit-files "$unit" --no-legend --no-pager | awk -v name="$unit" '$1 == name { found=1 } END { exit !found }'; then
+            UNITS+=("$unit")
+        fi
+    done
     for unit in "${UNITS[@]}"; do
         state="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
         active="$(systemctl is-active "$unit" 2>/dev/null || true)"
