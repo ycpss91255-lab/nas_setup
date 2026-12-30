@@ -99,21 +99,22 @@ if [[ $action != status ]]; then
     if [[ $action == resume ]]; then
         admin /sbin/setcfg Global "alert mail" TRUE -f "$config"
         admin rm -f "$state"
+        admin /etc/init.d/rsyslog.sh restart
     else
-        now=$(date +%s)
-        epoch=$(( (now / 60 + minutes + 1) * 60 ))
-        admin sh -c 'printf "%s\n" "$1" > "$2"' sh "$epoch" "$state"
-        job="* * * * * [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && { /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; rm -f $state; } || : #nas_setup-mail-pause"
+        job="* * * * * [ -f $state ] && v=\$(cat $state) && [ \"\$(date +\%s)\" -ge \"\$v\" ] && /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 && [ \"\$(cat $state)\" = \"\$v\" ] && rm -f $state || : #nas_setup-mail-pause"
         if ! admin grep -q "#nas_setup-mail-pause$" "$cron"; then
             admin sh -c '
                 if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
                 printf "%s\n" "$1" >> "$2"
             ' sh "$job" "$cron"
-            admin /usr/bin/crontab "$cron" || { admin cp "$backup/crontab" "$cron"; exit 1; }
+            admin /usr/bin/crontab "$cron"
         fi
+        now=$(date +%s)
+        epoch=$(( (now / 60 + minutes + 1) * 60 ))
+        admin sh -c 'printf "%s\n" "$1" > "$2"' sh "$epoch" "$state"
         admin /sbin/setcfg Global "alert mail" FALSE -f "$config"
+        admin /etc/init.d/rsyslog.sh restart
     fi
-    admin /etc/init.d/rsyslog.sh restart
 fi
 
 value=$(/sbin/getcfg Global "alert mail" -f "$config")
