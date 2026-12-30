@@ -487,7 +487,7 @@ multi_action_steps() {
 import re, sys
 try:
     lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-except OSError:
+except (OSError, UnicodeDecodeError):
     sys.exit(2)
 bad = [l for l in lines
        if re.match(r"\d+\. ", l) and re.search(r"[，,、；→]|再|然後|並|接著|還沒|。.|點.*點",
