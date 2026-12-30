@@ -106,7 +106,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     grep -qx 'args = LOG_INFO LOG_AUTHPRIV interpret' "$plugin"
     calls | grep -q 'systemctl enable --now auditd'
     calls | grep -q 'service auditd restart'
-    ! calls | grep -q 'augenrules --load'
+    ! calls | grep -q 'augenrules --load' || false
     calls | grep -q 'apt-get .*install audispd-plugins'
 }
 
