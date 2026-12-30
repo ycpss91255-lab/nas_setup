@@ -42,11 +42,12 @@ cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 | cutover.conf 鍵 | 設定 |
 | --- | --- |
 | GW、JUMP、LAB_NET | SIM 路由器、跳板機實驗室 IPv4、實驗室 CIDR |
-| NAS_IP、NAS_DNS、NAS_DNS2 | NAS 預期 IPv4 與主要 DNS 各自預設為 DNS_SERVER。CoreDNS 僅監聽 NAS 實驗室位址，請勿填回送位址。NAS_DNS2 必填可用的公網備援 DNS |
+| NAS_IP、NAS_DNS、NAS_DNS2 | NAS 預期 IPv4 與主要 DNS 各自預設為 DNS_SERVER。CoreDNS 僅監聽 NAS 實驗室位址，請勿填回送位址。NAS_DNS2 可留空或填備援 DNS 的 IPv4 位址 |
 | CORP_NAME、PROBE_NAME | 公司與公網完整名稱，與跳板機設定一致。受管主機須可用 getent ahostsv4 解析公司名稱 |
 | MAIL_TEST_CMD | 由 NAS_SSH 帳號在 NAS 執行一次的測試寄信指令，成功須回傳 0。建議填已設好收件人的腳本路徑，勿放密碼。空白會提醒 owner 手動測試 |
-| NAS_SSH、NAS_WEB、NAS_CACERT | SSH 別名、HTTPS 主機或網址與可驗證主機名稱的 CA 檔。CA 必填，僅回送位址的 HTTP 測試例外 |
-| NAS_USER、NAS_PW_FILE | 帳號一律在終端機詢問，NAS_USER 為預設值（直接 Enter 採用）；兩步驟驗證碼輸入時會顯示，密碼不顯示。NAS_PW_FILE 留空時從終端機詢問，密碼檔須為 600。兩步驟驗證碼只從終端機輸入，失敗不重試 |
+| NAS_SSH、NAS_WEB、NAS_CACERT | SSH 別名、HTTPS 主機或網址與可驗證主機名稱的 CA 檔。restore-lease 不需要網頁網址或 CA。其他指令須提供 CA，回送位址的 HTTP 測試例外 |
+| HELPER_DIR | restore-lease 使用的 NAS 小幫手絕對路徑，例如 `/share/DATA_POOL/nas-dhcp-helper`，須與 add-host 設定一致 |
+| NAS_USER、NAS_PW_FILE | 使用網頁 API 時，帳號在終端機詢問，NAS_USER 為預設值（直接 Enter 採用）；兩步驟驗證碼輸入時會顯示，密碼不顯示。NAS_PW_FILE 留空時從終端機詢問，密碼檔須為 600。兩步驟驗證碼只從終端機輸入，失敗不重試 |
 | DHCP_IF、LEASE_SEC、WAIT_SECONDS | NAS 介面、準備租期秒數（3600）、讀回重試秒數（30） |
 | BACKUP_DIR | 管理電腦可寫的絕對路徑，目錄 700、備份 600 |
 | DNS_HOSTS、DNS_SERVER、DOMAIN、GW_ALIAS | NAS 上 hosts 絕對路徑、DNS 位址、網域、精確名稱。兩個 IP 各須有一行，別名只出現一次。短名稱查詢時會加網域 |
@@ -94,7 +95,15 @@ bash corp-routes.sh --config corp-routes.conf install
 1. 暫停其他 DHCP 編輯。執行 `gateway/cutover.sh status`，記下原租期、閘道、host 數與兩張預設路由。完整設定也會查路由器與主機，切換前主機閘道仍是 JUMP 時會回傳非零。
 2. 執行 `gateway/cutover.sh prepare --dry-run`，對照 DHCP 範圍、DNS、網域、WINS、TFTP、開機檔。只有租期應變動。
 3. 執行 `gateway/cutover.sh prepare`，依提示登入。記下備份目錄，確認寫入前後 PID、租期與閘道。保留至少原租期長度的時間讓舊租約更新。
-4. 若只要恢復原租期，執行 `gateway/cutover.sh restore-lease --seconds 86400`，將秒數換成備份的實際值。此指令沿用登入和完整讀回驗證。
+4. 若只要恢復原租期，執行 `gateway/cutover.sh restore-lease --seconds 86400`，將秒數換成備份的實際值。接受 600 到 604800 秒，請勿加前導零。
+
+### 用 SSH 還原租期
+
+先依 [DHCP 小幫手說明](../network/nas-dhcp-helper.md) 安裝或更新 NAS 上的 root 排程腳本。確認 `cutover.conf` 的 `NAS_SSH` 使用可寫入請求的帳號，並核對 `HELPER_DIR` 和 `DHCP_IF`。管理電腦須保留 repo 的 `network/nas-dhcp-client.sh`。
+
+`restore-lease` 先在 `BACKUP_DIR` 保存快照，再以 SSH 金鑰送出 `lease N`，最多輪詢約 120 秒。收到 `status=ok` 後仍會讀回比對 DHCP 閘道、保留、其他介面欄位、兩個租期值、host 數與 dhcpd 程序。逾時或失敗時先核對備份、結果檔和 syslog，避免重複送件。
+
+還原租期無須 NAS 網頁帳密或兩步驟驗證碼。`prepare` 縮短租期，以及 `cutover` 和 `rollback` 變更閘道，仍使用 NAS 網頁 API。
 
 ### SIM 移到路由器後
 

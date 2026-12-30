@@ -52,8 +52,8 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q install-ldap-ca "$T/log/steps"
-    ! grep -q -- '--tls-cacert' "$T/log/steps"
+    ! grep -q install-ldap-ca "$T/log/steps" || false
+    ! grep -q -- '--tls-cacert' "$T/log/steps" || false
     ! grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--ldap-ca'
 }
 

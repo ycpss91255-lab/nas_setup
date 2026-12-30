@@ -149,6 +149,54 @@ class Jump(unittest.TestCase):
             with self.assertRaises(ValueError):
                 j.names(self.cfg)
 
+    def run_confirm(self, cfg):
+        with patch("sys.argv", ["jump-gateway", "confirm"]), patch.object(j, "config", return_value=cfg), \
+                patch.object(j.os, "geteuid", return_value=0), patch("builtins.open"), patch.object(j.fcntl, "flock"):
+            j.main()
+
+    def test_confirm_backfills_marker_when_timer_inactive(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        with patch.object(j, "run", return_value="inactive"), patch.object(j, "verify") as verify:
+            j.backfill(self.cfg)
+        verify.assert_called_once_with(self.cfg, False)
+        self.assertTrue((j.STATE / "confirmed").exists())
+
+    def test_confirm_backfill_refuses_when_live_state_not_applied(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        with patch.object(j, "run", return_value="inactive"), \
+                patch.object(j, "verify", side_effect=ValueError("預設路由沒有生效")):
+            with self.assertRaisesRegex(ValueError, "預設路由"):
+                j.backfill(self.cfg)
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_confirm_backfill_refuses_while_rollback_runs(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        state = {j.TIMER + ".timer": "inactive", j.TIMER + ".service": "activating"}
+        with patch.object(j, "run", side_effect=lambda *a, **k: state[a[-1]] if a[:2] == ("systemctl", "is-active") else ""), \
+                patch.object(j, "verify") as verify:
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                j.backfill(self.cfg)
+        verify.assert_not_called()
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_confirm_backfill_requires_applied_marker(self):
+        j.STATE.mkdir()
+        with patch.object(j, "run", return_value="inactive"), patch.object(j, "verify") as verify:
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                j.backfill(self.cfg)
+        verify.assert_not_called()
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_confirm_requires_applied_marker(self):
+        j.STATE.mkdir()
+        with patch.object(j, "run", return_value="inactive"):
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                self.run_confirm(self.cfg)
+        self.assertFalse((j.STATE / "confirmed").exists())
+
     def test_protected_before_confirm_after_confirm_and_reapply(self):
         self.check_reapply(rollback=True)
 
@@ -185,9 +233,7 @@ class Jump(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "受保護"):
                 j.verify(cfg)
             j.UPLINK.unlink()
-            with patch("sys.argv", ["jump-gateway", "confirm"]), patch.object(j, "config", return_value=cfg), \
-                    patch.object(j.os, "geteuid", return_value=0), patch("builtins.open"), patch.object(j.fcntl, "flock"):
-                j.main()
+            self.run_confirm(cfg)
             j.UPLINK.write_text("OTHER=value")
             j.verify(cfg)
             self.assertTrue(marker.exists())
