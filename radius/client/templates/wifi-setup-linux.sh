@@ -251,6 +251,7 @@ args=(connection add type wifi con-name "$CON_NAME" ssid "$SSID"
     connection.permissions "user:$(id -un)"
     connection.autoconnect no
     802-11-wireless.cloned-mac-address permanent
+    802-11-wireless.hidden yes
     wifi-sec.key-mgmt wpa-eap
     wifi-sec.pmf optional
     802-1x.eap ttls
@@ -296,7 +297,7 @@ connection_failed() {
     nmcli connection down uuid "$NEW_UUID" >/dev/null 2>&1 || true
     if [ "$ASK" = 0 ] &&
         [[ "$detail" == *"The Wi-Fi network could not be found"* || "$detail" == *"No network with SSID"* ]] &&
-        nmcli connection modify uuid "$NEW_UUID" connection.autoconnect yes >/dev/null 2>&1; then
+        nmcli connection modify uuid "$NEW_UUID" connection.autoconnect yes connection.autoconnect-retries 1 >/dev/null 2>&1; then
         say "$SSID was not found. Settings are saved and it will connect automatically when in range." "找不到 $SSID。設定已寫入，進入訊號範圍後會自動連線。"
         exit 0
     fi
