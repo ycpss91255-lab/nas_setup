@@ -653,7 +653,7 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
     [[ "$output" == *"remote-log-line"* ]]
     [ "$(calls | grep -c sudo)" -eq 1 ]
     calls | grep 'tail -n' | grep -q 'BatchMode=yes.*opsadmin@node-01'
-    ! calls | grep -q 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -q 'rm -rf /tmp/onboard.rd' || false
     echo 2 > "$T/rc"; : > "$T/log/calls"
     run one_remote --session-id t2 --login installer --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1
     [ "$status" -eq 2 ]
@@ -692,7 +692,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
     [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
     grep -q 'renew' /var/log/onboard/t3.log
-    ! grep -q 's3cret-pw' /var/log/onboard/t3.log
+    ! grep -q 's3cret-pw' /var/log/onboard/t3.log || false
     rm -f /var/log/onboard/t3.*
 }
 
@@ -710,7 +710,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs; touch "$T/renewed"
     run one_here --session-id t5 --bind-pw-file "$T/bind"
     [ "$status" -eq 0 ]
-    ! grep -qx renew "$T/log/steps"
+    ! grep -qx renew "$T/log/steps" || false
     rm -f /var/log/onboard/t5.*
 }
 
