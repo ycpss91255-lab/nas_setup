@@ -226,8 +226,7 @@ check_jump() {
             sed "/$pattern/$action" "$T/original" > "$drop"
             run "$script" install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user operator --lab-net 192.0.2.0/24
             [ "$status" != 0 ]
-            [[ "$output" != *"Missing or unknown configuration keys"* ]]
-            [[ "$output" != *"設定項目不完整或有未知的鍵"* ]]
+            [[ "$output" == *"Expected exactly one Match"* || "$output" == *"找不到唯一"*"Match"* ]]
         done
     done
 }
