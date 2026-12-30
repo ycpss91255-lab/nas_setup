@@ -22,6 +22,11 @@
   - NAS 的寄信條件維持 Err,不因此放寬。
 - 內建 Wi-Fi 驅動(brcmfmac)切換頻道失敗的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `brcmf_set_channel: set chanspec` 和 `fail, reason -52`。kernel 的其他錯誤照常送。
   - 已確認的情況:Raspberry Pi 的 wlan0 沒有連線、在背景掃描時，掃到驅動不支援的頻道就記一筆，大約每 2 分鐘 7 筆(每小時約 210 筆)，轉送到 NAS 就是每筆一封信。這不影響網路功能，wlan0 的設定維持不動。
+- BIOS 的 ACPI 錯誤 `AE_ALREADY_EXISTS`(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `ACPI` 和 `AE_ALREADY_EXISTS`。kernel 的其他錯誤(含其他 ACPI 錯誤)照常送。
+  - `kernel` 內容是空白的紀錄也只留本機，包括 ACPI 錯誤前後的空行，其中部分以 Err 等級送出。空白紀錄沒有資訊，任何等級都不送 NAS。
+  - 已確認的情況:某台 GPU 主機的 BIOS 在 ACPI 表中重複定義 `_DSM` 裡的物件，每次開機都記多筆 `ACPI BIOS Error (bug): Failure creating named object ... AE_ALREADY_EXISTS`、`ACPI Error: Aborting method ... (AE_ALREADY_EXISTS)`，轉送到 NAS 就是每筆一封信。這是 BIOS 的已知問題，不影響運作，要根治得更新 BIOS。
+  - 限制:同樣含 `AE_ALREADY_EXISTS` 的 ACPI 錯誤若來自其他原因，也不會送到 NAS，只能在本機用 `journalctl -k` 查看。
+  - NAS 的寄信條件維持 Err,不因此放寬。
 - sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息同時含 `connect_to ` 和 `unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
   - 已確認的情況:SSH 跳板節點替使用者轉接(`ssh -J`、`-W`)時，使用者打錯名稱、目標空白，或目標名稱在跳板上解析不到，每次都記一筆 Err,轉送到 NAS 就是每筆一封信，看起來像跳板壞了。問題在用戶端設定，但不是每個使用者都會更新，所以在節點端擋。
   - 只擋 unknown host;轉接時連不上目標(`connect_to … failed`、`Connection refused`)照常送。
@@ -107,7 +112,7 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 ## 腳本做了什麼
 
 - 沒有 rsyslog 就先安裝。
-- 只寫一個檔案:`/etc/rsyslog.d/90-nas-syslog.conf`。移除時也只刪這個檔和暫存佇列。
+- 寫入 `/etc/rsyslog.d/90-nas-syslog.conf` 和下方的 systemd drop-in。移除時會刪除這兩個檔案和暫存佇列。
 - 寫入後先用 `rsyslogd -N1` 檢查。檢查沒過就還原，不會把節點本身的紀錄弄壞。
 - 重跑時設定沒變就不會修改。
 - 系統時間沒有和校時伺服器同步時顯示警告，不會改校時設定。用 `timedatectl` 查看原因。
@@ -116,6 +121,14 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 
 - **NAS 網頁**:Syslog 伺服器 → Syslog 檢視器。
 - **SSH 到 NAS**:`/share/<磁碟區>/syslog/messages`,用 `grep 主機名稱` 篩選某台節點。
+
+## 開機順序與已知限制
+
+安裝時會比對並更新 `/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf`，讓 rsyslog 要求並排在 `network-online.target` 之後啟動。`check` 會顯示內容，移除腳本會刪除它。有 systemd 時，寫入或刪除後都會重新載入設定。
+
+只有啟用 wait-online 服務（例如 NetworkManager-wait-online）的主機才會真的等網路就緒。否則開機或 apt 升級時仍可能解析失敗。rsyslogd 的重試錯誤（含 `cannot resolve hostname` 和 8.2312 的 `seems to have closed connection`）只留本機，NAS 仍會收到 suspended 和 resumed。
+
+rasdaemon 的 extlog 是 x86 功能，ARM 不支援。rasdaemon 沒有逐事件開關，因此只排除 `Can't get traces from ras:extlog_mem_event` 和 `Can't get ras:extlog_mem_event traces`，mc_event、aer_event 照常轉送。
 
 ## 會寄信的事件
 
