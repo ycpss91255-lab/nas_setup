@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-    unset ROOT
+    unset ROOT HOST_NOISE_MOVED
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     ROOT="$(mktemp -d)"
     export ROOT
@@ -329,7 +329,7 @@ TXT
     [ ! -e /.dockerenv.noise ]
     HOST_NOISE_MOVED=1
     mv /.dockerenv /.dockerenv.noise
-    run env ROOT="$keep" HOST_NOISE_MOVED=1 bats -f '有未完成的相依服務' "$BATS_TEST_FILENAME"
+    run env ROOT="$keep" bats -f '有未完成的相依服務' "$BATS_TEST_FILENAME"
     [ -e /.dockerenv ] || mv /.dockerenv.noise /.dockerenv
     echo "$output"
     [ "$status" -eq 0 ]
