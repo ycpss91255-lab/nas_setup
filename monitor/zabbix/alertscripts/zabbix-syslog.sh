@@ -103,4 +103,4 @@ if [ "$status" = PROBLEM ]; then
 else
     rm -f "$state/event-$event"
 fi
-find "$state" -type f -mmin +10080 -delete 2>/dev/null || true
+find "$state" -type f -name 'trigger-*' -mmin +10080 -delete 2>/dev/null || true

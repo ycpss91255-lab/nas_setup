@@ -31,13 +31,24 @@ legal_ops = {
     "4": {"0", "1", "5", "6"}, "6": {"4", "7"}, "13": {"0", "1"}, "16": {"10", "11"},
     "25": {"0", "1", "2", "3"}, "26": {"0", "1", "2", "3"},
 }
+managed = [{"tag": "managed-by", "value": "zabbix-alert"}]
 for dns in (True, False):
     results = {
         "user.get": [{"userid": "1", "medias": []}],
-        "host.get": [{"hostid": "42"}] if dns else [],
         "mediatype.create": {"mediatypeids": ["7"]},
     }
-    alert.call = Mock(side_effect=lambda method, params, auth: results.get(method, []))
+
+    def fake(method, params, auth):
+        if method == "host.get":
+            name = params["filter"]["host"]
+            if name == "Lab DNS" and dns:
+                return [{"hostid": "42", "tags": managed}]
+            if name == "Lab certificates":
+                return [{"hostid": "43", "tags": managed}]
+            return []
+        return results.get(method, [])
+
+    alert.call = Mock(side_effect=fake)
     alert.section_syslog(None, {"SYSLOG_HOST": "test"})
     calls = alert.call.call_args_list
     media, = [args[1] for args, kw in calls if args[0] == "mediatype.create"]
@@ -53,7 +64,7 @@ for dns in (True, False):
     f = action["filter"]
     assert f["evaltype"] == "3" and all(c["conditiontype"] != "0" for c in f["conditions"]), f
     host_down = ("26", "0", "host-down", "lab-mail")
-    scope = [("3", "2", "Lab uplink down", ""), host_down]
+    scope = [("3", "2", "Lab uplink down", ""), host_down, ("1", "0", "43", "")]
     if dns:
         scope.append(("1", "0", "42", ""))
     keys = scope + [("4", "5", "3", ""), ("16", "11", "", "")]
@@ -65,7 +76,7 @@ for dns in (True, False):
             assert c.get("value2"), c
         ids[kind, op, c.get("value", ""), c.get("value2", "")] = c["formulaid"]
     assert set(ids) == set(keys), ids
-    assert ids[host_down] == "E", ids
+    assert ids[host_down] == "F", ids
     for values in itertools.product((False, True), repeat=len(keys)):
         flags = dict(zip((ids[k] for k in keys), values))
         expr = re.sub(r"[A-Z]+", lambda m: str(flags[m[0]]), f["formula"])
@@ -84,7 +95,7 @@ for dns in (True, False):
 
         assert not hits("Host down: something else", [])
         assert not hits("Other Host down: check", [])
-        assert hits("Host down: no response for 3 checks", [{"tag": "lab-mail", "value": "host-down"}]) == {"E"}
+        assert hits("Host down: no response for 3 checks", [{"tag": "lab-mail", "value": "host-down"}]) == {"F"}
 PY
 }
 
