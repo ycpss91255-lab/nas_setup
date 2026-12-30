@@ -52,14 +52,16 @@ time="$(date -u -d "@$((10#$stamp + offset))" '+%H:%M')"
 
 case "$trigger" in
     "Host down:"*)
-        problem="主機下線:$zhost,$time 起連續 3 次檢查(每 30 分鐘一次)都沒有回應"
+        problem="主機下線:$zhost,$time 確認下線，已連續 3 次(每 30 分鐘一次)沒有回應"
         recovery="主機恢復:$zhost,$time 恢復回應" ;;
-    "Lab uplink down")
+    "Lab uplink down"*)
         problem="實驗室對外線路中斷:$zhost,$time 起連不到外網"
         recovery="實驗室對外線路恢復:$zhost,$time 恢復" ;;
     "Lab DNS: no answer over UDP" | "Lab DNS: no answer over TCP")
-        problem="實驗室 DNS 沒有回應(${trigger##* }),$time 起"
-        recovery="實驗室 DNS 恢復回應(${trigger##* }),$time" ;;
+        query=一般查詢
+        [[ "$trigger" == *TCP ]] && query=備援查詢
+        problem="實驗室 DNS 沒有回應($query),$time 起"
+        recovery="實驗室 DNS 恢復回應($query),$time" ;;
     "Lab DNS: wrong answer")
         problem="實驗室 DNS 回答錯誤,$time 起"
         recovery="實驗室 DNS 回答恢復正常,$time" ;;
@@ -67,15 +69,27 @@ case "$trigger" in
         problem="DNS 檢查程式離線,$time 起無法檢查 DNS"
         recovery="DNS 檢查程式恢復,$time" ;;
     "NAS: no ICMP reply")
-        problem="NAS 沒有回應 ping,$time 起"
-        recovery="NAS 恢復回應 ping,$time" ;;
+        problem="NAS 沒有回應連線測試,$time 起"
+        recovery="NAS 恢復回應連線測試,$time" ;;
     *)
         if [[ "$trigger" =~ ^NAS:\ TCP\ ([0-9]+)\ not\ answering$ ]]; then
             problem="NAS 的 ${BASH_REMATCH[1]} 埠沒有回應,$time 起"
             recovery="NAS 的 ${BASH_REMATCH[1]} 埠恢復回應,$time"
+        elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ has\ no\ data$ ]]; then
+            problem="憑證檢查沒有資料:${BASH_REMATCH[1]},$time 起拿不到憑證資訊"
+            recovery="憑證檢查恢復:${BASH_REMATCH[1]},$time 恢復取得資料"
+        elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ expires\ in\ less\ than\ ([0-9]+)\ days$ ]]; then
+            problem="憑證快到期:${BASH_REMATCH[1]} 的憑證剩不到 ${BASH_REMATCH[2]} 天,$time 發現"
+            recovery="憑證到期提醒解除:${BASH_REMATCH[1]} 的憑證已更新,$time"
+        elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ not\ valid\ for\ the\ lab\ CA$ ]]; then
+            problem="憑證無效:${BASH_REMATCH[1]} 的憑證不是實驗室 CA 簽發或已失效,$time 起"
+            recovery="憑證恢復有效:${BASH_REMATCH[1]},$time"
+        elif [[ "$trigger" =~ ^Lab\ certificates:\ CA\ expires\ in\ less\ than\ ([0-9]+)\ days$ ]]; then
+            problem="實驗室 CA 快到期：剩不到 ${BASH_REMATCH[1]} 天,$time 發現"
+            recovery="實驗室 CA 到期提醒解除,$time"
         else
-            problem="監控告警:$zhost 發生「$trigger」,$time 起"
-            recovery="監控恢復:$zhost 的「$trigger」已恢復,$time"
+            problem="監控告警:主機 $zhost 有未分類的異常，事件編號 $event,請到監控網頁查看"
+            recovery="監控恢復:主機 $zhost 的異常(事件編號 $event)已恢復,$time"
         fi ;;
 esac
 message="$problem"

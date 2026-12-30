@@ -350,7 +350,7 @@ def ensure_extra_template(auth):
     if stale:
         call("item.delete", stale, auth)
     ensure_template_trigger(auth, tplid, "Host down: no response for 3 checks",
-                            f"max(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},#3)=0", "4",
+                            f'count(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},#3,"eq",0)=3', "4",
                             "Host down: no response for 3m")
     return tplid
 
