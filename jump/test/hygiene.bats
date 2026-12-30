@@ -41,3 +41,9 @@ setup() { cd /repo/jump; }
     [ "$status" -ne 0 ]
     [[ "$output" == *site.conf.example* ]]
 }
+
+@test "網路命名空間測試不得使用會重新掛載的指令" {
+    run grep -rEn --include='*.bats' --include='*.bash' 'ip[[:space:]]+netns[[:space:]]+exec' test
+    echo "$output"
+    [ "$status" -eq 1 ]
+}
