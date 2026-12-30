@@ -237,7 +237,7 @@ check_jump() {
 }
 
 @test "公司端一般使用者無法用密碼或 key 登入時開放失敗並還原" {
-    for setting in 'PasswordAuthentication no' 'PubkeyAuthentication no' 'AuthenticationMethods publickey,password'; do
+    for setting in 'PasswordAuthentication no' 'PubkeyAuthentication no' 'AuthenticationMethods publickey,password' 'AuthenticationMethods password'; do
         printf '%s\nInclude %s/*.conf\n' "$setting" "$main.d" > "$main"
         run "$script" allow
         [ "$status" != 0 ]
@@ -248,6 +248,12 @@ check_jump() {
 
 @test "公司端以空格分隔擇一的 AuthenticationMethods 可開放" {
     printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods publickey password' "$main.d" > "$main"
+    run "$script" allow
+    [ "$status" = 0 ]
+}
+
+@test "公司端 AuthenticationMethods any 可開放" {
+    printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods any' "$main.d" > "$main"
     run "$script" allow
     [ "$status" = 0 ]
 }
