@@ -25,6 +25,7 @@ PROFILE=/etc/profile.d/nas-history.sh
 BASHRC=/etc/bash.bashrc
 SOURCE_LINE=". $PROFILE"
 PLUGIN=/etc/audit/plugins.d/syslog.conf
+FILTER=/etc/rsyslog.d/40-nas-audit-filter.conf
 
 apt_q() {
     if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
@@ -68,6 +69,7 @@ watch_paths() {
 
 render_rules() {
     echo '-b 8192'
+    echo '-a always,exclude -F msgtype=BPF'
     watch_paths sudoers-change /etc/sudoers /etc/sudoers.d
     watch_paths sshd-change /etc/ssh/sshd_config /etc/ssh/sshd_config.d
     watch_paths account-change /etc/passwd /etc/shadow /etc/group /etc/gshadow
@@ -89,6 +91,34 @@ find_plugin() {
     if [ ! -f "$PLUGIN" ] && [ -f /etc/audisp/plugins.d/syslog.conf ]; then
         PLUGIN=/etc/audisp/plugins.d/syslog.conf
     fi
+}
+
+install_filter() {
+    local old=''
+    if ! command -v rsyslogd >/dev/null; then
+        log "未安裝 rsyslogd,略過稽核轉送過濾設定"
+        return 0
+    fi
+    mkdir -p /etc/rsyslog.d
+    if [ -f "$FILTER" ]; then
+        old="$(mktemp)"
+        cp -a "$FILTER" "$old"
+    fi
+    cat > "$FILTER" <<'CONF'
+if $programname == "audisp-syslog" and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
+CONF
+    chmod 644 "$FILTER"
+    if ! rsyslogd -N1; then
+        if [ -n "$old" ]; then
+            cp -a "$old" "$FILTER"
+            rm -f "$old"
+        else
+            rm -f "$FILTER"
+        fi
+        die "rsyslog 設定檢查失敗,已還原"
+    fi
+    [ -z "$old" ] || rm -f "$old"
+    systemctl restart rsyslog
 }
 
 configure_plugin() {
@@ -119,6 +149,7 @@ here() {
     status="$(auditctl -s 2>/dev/null)" || die "核心不支援稽核或無法讀取狀態(auditctl -s)"
     grep -Eq '^enabled[[:space:]]+[12]([[:space:]]|$)' <<< "$status" || die "核心不支援稽核或尚未啟用"
     find_plugin
+    install_filter
     configure_plugin "$1"
     mkdir -p /etc/audit/rules.d
     render_rules > "$RULES"
@@ -136,6 +167,7 @@ check() {
     find_plugin
     grep -Eqs '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes[[:space:]]*$' "$PLUGIN" || die "稽核轉送未啟用"
     pgrep -x audisp-syslog >/dev/null 2>&1 || die "audisp-syslog 沒有在執行"
+    [ -f "$FILTER" ] || die "缺少 $FILTER"
     [ -f "$PROFILE" ] || die "缺少 $PROFILE"
     grep -Fxqs "$SOURCE_LINE" "$BASHRC" || die "$BASHRC 缺少 Bash 歷史紀錄設定"
     echo "主機稽核規則、syslog 轉送與 Bash 歷史紀錄設定正常"
@@ -150,6 +182,10 @@ remove() {
     if [ -f "$PLUGIN" ]; then
         configure_plugin no
         if systemctl is-active --quiet auditd; then restart_auditd; fi
+    fi
+    if [ -f "$FILTER" ]; then
+        rm -f "$FILTER"
+        if command -v rsyslogd >/dev/null; then systemctl restart rsyslog; fi
     fi
     if [ -f "$RULES" ]; then
         rm -f "$RULES"
