@@ -51,7 +51,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
 
 @test "hostaudit:轉送前驗證並載入稽核過濾設定,缺檔時檢查失敗" {
     s here
-    grep -Fxq 'if $programname == "audisp-syslog" and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop' "$filter"
+    grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop' "$filter"
     if [ -n "$real_rsyslogd" ]; then
         printf 'include(file="%s")\n*.* %s/messages\n' "$filter" "$T" > "$T/rsyslog.conf"
         "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
@@ -168,4 +168,11 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     [ "$status" -ne 0 ]
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --skip "$skip_list,hostaudit"
     [ "$status" -eq 0 ]
+}
+
+@test "hostaudit:auditd 剛重新啟動時載入規則失敗會再試一次" {
+    stub augenrules "if [ -e '$T/augenrules-once' ]; then exit 0; fi; : > '$T/augenrules-once'; exit 1"
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c 'augenrules --load')" -ge 2 ]
 }
