@@ -10,6 +10,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
+       /etc/rsyslog.d/40-nas-audit-filter.conf
        /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
 TARGETS=(admin-account admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 

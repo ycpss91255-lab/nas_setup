@@ -4,6 +4,9 @@ load helper
 
 setup() {
     common_setup
+    filter=/etc/rsyslog.d/40-nas-audit-filter.conf
+    real_rsyslogd="$(command -v rsyslogd || true)"
+    stub rsyslogd
     rules=/etc/audit/rules.d/50-nas-audit.rules
     plugin=/etc/audit/plugins.d/syslog.conf
     history_file=/etc/profile.d/nas-history.sh
@@ -12,7 +15,7 @@ setup() {
     printf 'active = no\npath = /sbin/audisp-syslog\nargs = LOG_INFO\n' > "$plugin"
     cp "$plugin" "$T/original"
     stub apt-get
-    stub systemctl '[ "$1" != restart ]'
+    stub systemctl '[ "$*" != "restart auditd" ]'
     stub service
     stub augenrules
     stub auditctl 'case "$1" in -s) echo "enabled 1";; -l) cat /etc/audit/rules.d/50-nas-audit.rules;; esac'
@@ -24,7 +27,7 @@ setup() {
 teardown() {
     setup_ok || return 0
     restore "$T/bashrc" /etc/bash.bashrc
-    rm -f "$rules" "$plugin" "$plugin.bak-nas" "$history_file"
+    rm -f "$filter" "$rules" "$plugin" "$plugin.bak-nas" "$history_file"
     common_teardown
 }
 
@@ -32,7 +35,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
 
 @test "hostaudit:只監看存在的路徑,特定規則排在 /etc 前面" {
     s here
-    grep -qx -- '-b 8192' "$rules"
+    [ "$(head -n 2 "$rules")" = $'-b 8192\n-a always,exclude -F msgtype=BPF' ]
     for key in sudoers sshd account systemd; do
         sed '/-k etc-change/,$d' "$rules" | grep -q -- "-k $key-change$"
     done
@@ -44,6 +47,33 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
         grep -Fxq -- "-w $(readlink -f /lib/systemd/system) -p wa -k systemd-change" "$rules"
     fi
     ! grep -Eq -- 'execve|-e 2' "$rules" || false
+}
+
+@test "hostaudit:轉送前驗證並載入稽核過濾設定,缺檔時檢查失敗" {
+    s here
+    grep -Fxq 'if $programname == "audisp-syslog" and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop' "$filter"
+    if [ -n "$real_rsyslogd" ]; then
+        printf 'include(file="%s")\n*.* %s/messages\n' "$filter" "$T" > "$T/rsyslog.conf"
+        "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
+    fi
+    [[ "$(calls)" == *"rsyslogd -N1"*"systemctl restart rsyslog"*"systemctl enable --now auditd"* ]]
+    rm "$filter"
+    run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$filter"* ]]
+}
+
+@test "hostaudit:過濾設定驗證失敗時還原且不啟用轉送" {
+    stub rsyslogd 'exit 1'
+    run s here
+    [ "$status" -ne 0 ]
+    [ ! -e "$filter" ]
+    echo 'stop' > "$filter"
+    run s here
+    [ "$status" -ne 0 ]
+    [ "$(cat "$filter")" = stop ]
+    cmp "$plugin" "$T/original"
+    [[ "$(calls)" != *"systemctl restart rsyslog"* ]]
 }
 
 @test "hostaudit:啟用轉送,保留原始設定,重新啟動被拒時用 service" {
@@ -88,6 +118,8 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     [ "$(grep -Fc "$history_file" /etc/bash.bashrc)" -eq 1 ]
     : > "$T/log/calls"
     s remove
+    [ ! -e "$filter" ]
+    calls | grep -qx "systemctl restart rsyslog"
     [ ! -e "$history_file" ]
     [ ! -e "$rules" ]
     cmp "$T/bashrc" /etc/bash.bashrc
