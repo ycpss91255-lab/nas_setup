@@ -121,7 +121,7 @@ sudo bash jump/split-routing.sh confirm
 
 ## 公司端 SSH 切換
 
-- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且 `Match User <ADMIN_USER> Address *,!<LAB_NET>`、`Match User *,!<ADMIN_USER> Address *,!<LAB_NET>` 和 `Match all` 各須恰好一行。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。
+- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且 `Match User <ADMIN_USER> Address *,!<LAB_NET>`、`Match User *,!<ADMIN_USER> Address *,!<LAB_NET>` 和 `Match all` 各須恰好一行。請換成現場的網卡、IPv4 網段和帳號。`--corp-nets` 必填，可填 `any`（公司端任何來源）或逗號分隔的 IPv4 CIDR 清單。所有網段的前綴長度須至少為 8。
 - 請把 `corp-ssh.sh` 和 `lab-corp-ssh.bash-completion` 放在同一目錄。先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf`。
 
 ```bash
@@ -132,7 +132,7 @@ jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25,2
 - 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。從只允許管理者登入的舊版升級或變更設定前，請先從實驗室端執行 `deny`，安裝完成後再視需要執行 `allow`。舊版已開放 SSH 時，升級後可再執行一次 `allow` 補上 ping 規則，或等下次開機自動還原。
 - 指令安裝於 `/usr/local/sbin/lab-corp-ssh`，並在管理者的 `~/bin` 建立連結。`/usr/local/sbin` 也在 `PATH` 中。`~/.profile` 只會在登入時將已存在的 `~/bin` 加入 `PATH`，舊的 shell 請重新登入，或先用完整路徑執行。
 - 安裝程式將 Bash 補全檔寫入 `/usr/share/bash-completion/completions/lab-corp-ssh`。啟用 bash-completion 後，按 Tab 可補全子指令、安裝選項及語言。預設顯示英文，`--lang en` 或 `--lang zh` 可放在子指令前後，例如 `lab-corp-ssh status --lang zh` 顯示繁體中文。
-- `allow` 期間，nft 對從 `CORP_IF` 進入且來源屬於 `CORP_SSH_NETS` 的封包放行 TCP 22 新連線；從 `CORP_IF` 進入的 IPv4 ICMP echo-request（ping）不限來源一律放行。`--corp-nets` 為必填，指定多個 IPv4 CIDR 時以逗號分隔，請避開 `LAB_NET`。
+- `allow` 期間，nft 對從 `CORP_IF` 進入且來源符合 `CORP_SSH_NETS` 的封包放行 TCP 22 新連線；從 `CORP_IF` 進入的 IPv4 ICMP echo-request（ping）不限來源一律放行。指定公司網段時請避開 `LAB_NET`。
 - 管理帳號（`ADMIN_USER`）即使在 `allow` 期間也不能從公司端登入，只能從 `LAB_NET` 登入。一般帳號（含 LDAP 使用者）沿用跳板機的認證設定，可用密碼或 SSH 公鑰登入。
 - 公司端只開放 SSH 的 `direct-tcpip` 到 `*:22`（`AllowTcpForwarding local` 和 `PermitOpen *:22`）。可用 `ssh -J` 連到跳板機可達的任一主機 TCP 22。實驗室來源仍禁止 TCP 轉送。遠端轉送、隧道、Agent、StreamLocal 與 X11 轉送都維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
