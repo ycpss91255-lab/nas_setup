@@ -169,9 +169,16 @@ invoke() {
 }
 
 @test "還原租期重新讀回並檢查程序" {
+    rm pw
+    sed -i "/^NAS_WEB=/d" conf
+    echo "HELPER_DIR=$T/helper" >> conf
     invoke restore-lease --seconds 7200
     [ "$status" = 0 ]
     grep -q 7200 nm_dhcpd.conf
+    [ ! -e calls ]
+    grep -q 86400 backups/*-restore-lease/nm_dhcpd.conf
+    grep -q "BatchMode=yes.*requests/.*tmp.*mv " ssh.log
+    grep -qx "lease 7200" helper/requests/*.req
     [ "$(grep -c /proc/123/cmdline ssh.log)" = 2 ]
 }
 
@@ -244,4 +251,85 @@ full_config() {
     full_config
     invoke cutover --from dns --yes
     [ "$status" != 0 ]
+}
+
+@test "小幫手回錯或回成功但閘道變動都停止" {
+    echo "HELPER_DIR=$T/helper" >> conf
+    for m in error router; do
+        echo "$m" > mode
+        invoke restore-lease --seconds 7200
+        [ "$status" != 0 ]
+        [[ "$output" == *還原* ]]
+        [ ! -e calls ]
+    done
+}
+
+@test "備援 DNS 可空，無效位址與缺少連接埠回中文錯誤" {
+    full_config
+    echo NAS_DNS2= >> conf
+    invoke cutover --dry-run
+    [ "$status" = 0 ]
+    for bad in NAS_DNS=x NAS_DNS2=x PROBE_IP=x DNS_SERVER=x CORP_PROBE=x:53 CORP_PROBE=192.0.2.8; do
+        echo "$bad" >> conf
+        invoke cutover --dry-run
+        [ "$status" != 0 ]
+        [[ "$output" == *錯誤*"${bad%%=*}"* ]]
+        sed -i '$d' conf
+    done
+}
+
+@test "還原租期拒絕不安全的路徑和超出範圍的秒數" {
+    echo 'HELPER_DIR=/tmp/a&b' >> conf
+    invoke restore-lease --seconds 600
+    [ "$status" != 0 ]
+    echo "HELPER_DIR=$T/helper" >> conf
+    for n in 599 604801 0600; do
+        invoke restore-lease --seconds "$n"
+        [ "$status" != 0 ]
+    done
+    [ ! -e ssh.log ]
+}
+
+@test "獨立租期 client 收到 INT 或 TERM 就收回等待中的請求" {
+    touch pending
+    python3 - <<'PY'
+import pathlib, signal, subprocess, time
+for sig in (signal.SIGINT, signal.SIGTERM):
+    ready = pathlib.Path("waiting")
+    ready.unlink(missing_ok=True)
+    with subprocess.Popen(["bash", "/repo/network/nas-dhcp-client.sh", "nas.example.net",
+                           str(pathlib.Path.cwd() / "helper"), "7200"]) as client:
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.01)
+        assert ready.exists()
+        client.send_signal(sig)
+        assert client.wait(timeout=2) == 128 + sig
+        assert not list(pathlib.Path("helper/requests").glob("*.req"))
+PY
+}
+
+@test "還原租期逾時會送 TERM 並等 client 收回請求" {
+    echo "HELPER_DIR=$T/helper" >> conf
+    touch pending
+    cat > sitecustomize.py <<'PY'
+import pathlib, subprocess, time
+wait = subprocess.Popen.wait
+def expire(proc, timeout=None):
+    if "nas-dhcp-client.sh" in str(proc.args) and timeout is not None and timeout >= 100:
+        pathlib.Path("timeout").write_text(str(int(timeout)))
+        for _ in range(200):
+            if pathlib.Path("waiting").exists():
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            time.sleep(.01)
+    return wait(proc, timeout)
+subprocess.Popen.wait = expire
+PY
+    export PYTHONPATH="$T"
+    invoke restore-lease --seconds 7200
+    [ "$status" != 0 ]
+    [ -f waiting ]
+    [ "$(cat timeout)" -ge 180 ]
+    [ -z "$(compgen -G 'helper/requests/*.req')" ]
 }

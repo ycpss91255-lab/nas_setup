@@ -1,10 +1,10 @@
 # install-sssd-ldap
 
-> 日常操作流程(新增節點、新增/刪除使用者、備份等)看 [WORKFLOW.md](WORKFLOW.md)。
+> 新節點用 [`onboard/new-host.sh` 一個指令上線](../onboard/README.md#一個指令上線)。新增或刪除使用者、備份等操作見 [WORKFLOW.md](WORKFLOW.md)。
 
 讓 Debian/Ubuntu 機器(CI runner 主機、叢集節點等)用 **NAS 內建 LDAP** 的帳號登入(sssd)。
 
-## 目錄
+## 大綱
 
 - [install-sssd-ldap](#install-sssd-ldap)
   - [用法:在你自己的電腦上執行,不帶參數](#用法在你自己的電腦上執行不帶參數)
@@ -69,7 +69,11 @@ bash install-sssd-ldap.sh
 5. 逐台檢查:密碼 SSH 能登入、sudo 可用、**目標機器自己連得到 NAS:636**。不通的列為 SKIP,不會被修改。
 6. 顯示摘要,輸入 `y` 後全自動:複製腳本到目標機器的私人暫存目錄、用 sudo 安裝設定、刪除暫存目錄。
 
-你的電腦需要:`ldap-utils`(`sudo apt install ldap-utils`)、OpenSSH ≥ 8.4。不需要 root,**目標機器不需要 SSH 金鑰**。
+管理端需要 OpenSSH ≥ 8.4 和 `ldap-utils`。執行腳本不需要 root，目標機器不需要 SSH 金鑰。
+
+```sh
+sudo apt install ldap-utils
+```
 
 ### 密碼怎麼處理
 
@@ -87,7 +91,7 @@ bash install-sssd-ldap.sh
 因為密碼會放在每台機器上,腳本會**拒絕**:
 
 - `admin`(不分大小寫)
-- 任何屬於群組的帳號(含主要群組，`Domain Users` 除外);群組查詢失敗也會停止，不會當成沒有群組
+- 任何屬於群組的帳號(含主要群組，所有帳號的主要群組除外);群組查詢失敗也會停止，不會當成沒有群組
 
 這樣密碼就算外流，也只能查 LDAP 目錄，登不進任何節點。NAS 上不要給它共用資料夾或應用程式的權限。
 
@@ -117,32 +121,32 @@ bash install-sssd-ldap.sh
 
 | 情況 | 處理 |
 |---|---|
-| 同一個人 | 加 `--merge-to-ldap <NAME>[,<NAME>]`:第 1 步放行這些帳號,第 2 步 `fix-local-uid.sh` 把本機帳號[併入 LDAP](#併入-ldap--merge-to-ldap) |
+| 同一個人 | 加 `--merge-to-ldap <NAME>[,<NAME>]`:`ldap` 放行這些帳號，`uid` 用 `fix-local-uid.sh` 把本機帳號[併入 LDAP](#併入-ldap--merge-to-ldap) |
 | 不同人 | 改名其中一邊(本機帳號用 `usermod -l`,或在 NAS 改 LDAP 帳號)|
 
 名稱不同但是同一個人(資料搬到 LDAP 帳號)、或沒人用的本機帳號，見 [WORKFLOW.md 1-C](WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)。
 
-`--merge-to-ldap` 不能包含 `install-all.sh` 的 `--ldap-admin`(第 2 步要用它登入,登入後會是本機帳號,不能併入自己);這種情況改用另一個有 sudo 的 LDAP 帳號當 `--ldap-admin`。
+上線時不能把管理帳號列入 `--merge-to-ldap`。
 
 ## 群組建議
 
 | 機器類型 | 可登入 | sudo |
 |---|---|---|
-| runner 機器 | `lab-admins` | `lab-admins` |
-| 一般叢集節點 | `lab-admins`, `lab-users` | `lab-admins` |
-| GPU 機器 | `lab-admins`, `lab-gpu` | `lab-admins` |
-| K3s master | `lab-admins` | `lab-admins` |
+| runner 機器 | `<管理群組>` | `<管理群組>` |
+| 一般叢集節點 | `<管理群組>`, `<使用者群組>` | `<管理群組>` |
+| GPU 機器 | `<管理群組>`, `<GPU群組>` | `<管理群組>` |
+| K3s master | `<管理群組>` | `<管理群組>` |
 
-`Domain Users`(所有人都在裡面)和名稱有空格的群組不會列出。
+所有帳號的主要群組(所有人都在裡面)和名稱有空格的群組不會列出。
 
 ## 帶參數(跳過對應的問題;單獨執行時密碼一律當下輸入)
 
-單獨執行時沒有密碼參數，要在終端機當下輸入。不用終端機(自動化、批次)時改用 `install-all.sh --password-stdin -y`,密碼從標準輸入給(見[新節點的順序](#新節點的順序))。
+單獨執行時請在終端機輸入密碼。
 
 ```sh
 bash install-sssd-ldap.sh --nas <SCAN_USER>@<NAS_IP> --domain <LDAP_DOMAIN> \
      --host <SSH_USER>@<HOST_IP>,<SSH_HOST_ALIAS> \
-     --allow-groups lab-admins --sudo-groups lab-admins
+     --allow-groups <管理群組> --sudo-groups <管理群組>
 ```
 
 | 參數 | 說明 |
@@ -159,15 +163,15 @@ NAS 位址與網域**沒有寫死在腳本裡**,沒給參數就會詢問。
 ## 其他用法(在目標機器上直接執行)
 
 ```sh
-bash install-sssd-ldap.sh install       # 同樣的問題,只裝這一台
-bash install-sssd-ldap.sh check <使用者> # 唯讀檢查
+bash install-sssd-ldap.sh install
+bash install-sssd-ldap.sh check <使用者>
 ```
 
 ## 移除
 
 ```sh
-bash remove-sssd-ldap.sh --host <SSH_USER>@<HOST_IP>   # 在你的電腦執行,流程同安裝
-sudo bash remove-sssd-ldap.sh here                      # 或在目標機器上直接執行
+bash remove-sssd-ldap.sh --host <SSH_USER>@<HOST_IP>
+sudo bash remove-sssd-ldap.sh here
 ```
 
 停用 sssd、拿掉安裝時在 nsswitch 加的 `sss`、恢復安裝時停用的 sssd socket、拿掉 sudo 設定、刪除 `sssd.conf`(含查詢帳號密碼，連同含密碼的備份)與 sssd 快取(含離線登入用的密碼雜湊)。套件與家目錄保留;PAM 裡的 `pam_sss` 屬於 `libpam-sss` 套件，一起保留，不影響本機帳號登入，`apt purge` 套件時會拿掉。
@@ -194,7 +198,11 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
     | grep -E '/(home|homes)/<帳號>( |/|$)'
 ```
 
-確認不要的用 `sudo docker rm -f <容器>` 刪掉。
+確認容器不再需要後才刪除。
+
+```sh
+sudo docker rm -f <容器>
+```
 
 ## 腳本在目標機器上做了什麼
 
@@ -252,11 +260,11 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
 在你的電腦執行(openssl 在 docker 裡跑;rootless docker 也可以，產生的檔案都屬於執行者):
 
 ```sh
-bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名稱> --ip <NAS 的 IP>,127.0.0.1
+bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名稱> --ip <NAS 的 IP>,<IPv4回送位址>
 ```
 
 - `--dns`、`--ip` 要包含**所有用戶端連 NAS 時用的名稱與 IP**(主機 `sssd.conf` 的 `ldap_uri`、管理腳本用的名稱)。沒寫進去的名稱,驗證會失敗。
-- `127.0.0.1`:RADIUS 容器用 `ldaps://127.0.0.1` 連 NAS 自己。
+- IPv4 回送位址:RADIUS 容器用 `ldaps://<IPv4回送位址>` 連 NAS 自己。
 - 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
 - **`ca.key` 不能上傳到 NAS、主機或 GitHub**。只留在你的電腦與加密備份,換發 NAS 憑證要用它。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
 - 產生的資料夾要放在 repo 外面(onboard 複製腳本時會排除 `*.key`,但不要依賴這點)。
@@ -266,10 +274,12 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 - 在 QTS 的「SSL 憑證與私鑰」匯入 `server.pem`、`server.key`(選項位置依 QTS 版本不同)。
 - 這張憑證同時用在 QTS 網頁(443)、LDAPS(636)、LDAP StartTLS(389):QNAP 的 LDAP 伺服器(slapd)讀的是同一個憑證檔。
 - 匯入後 slapd 不一定馬上換新,要重新啟動 LDAP 伺服器。確認三個連接埠都換成新憑證:
-  ```sh
-  openssl s_client -connect <NAS>:636 -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
-  openssl s_client -connect <NAS>:389 -starttls ldap -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
-  ```
+
+```sh
+openssl s_client -connect <NAS>:636 -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
+openssl s_client -connect <NAS>:389 -starttls ldap -CAfile ca.pem -verify_hostname <NAS 名稱> </dev/null
+```
+
   看到 `Verify return code: 0 (ok)` 才算完成。
 - 主機還是 `allow` 時換憑證不影響登入,所以先換 NAS,再改主機。
 
@@ -283,19 +293,37 @@ sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
 
 從管理電腦改已經上線的主機,一次一台,改完確認過再做下一台:
 
-1. 另外開一個 SSH 連線到主機並 `sudo -i` 留著,出問題時用它還原。
+1. 另開 SSH 連線到主機，保留 root shell 供還原。
+
+```sh
+sudo -i
+```
+
 2. 複製並安裝:
-   ```sh
-   scp ldap/install-ldap-ca.sh <ca.pem 路徑> <主機>:/tmp/
-   ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh install --ca /tmp/ca.pem
-   ```
+
+```sh
+scp ldap/install-ldap-ca.sh <ca.pem 路徑> <主機>:/tmp/
+ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh install --ca /tmp/ca.pem
+```
+
 3. 確認:
-   ```sh
-   ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh check
-   ssh -o PubkeyAuthentication=no <LDAP 帳號>@<主機> id
-   ```
-   `check` 通過、LDAP 帳號用密碼登入得了才算完成。不通過就在留著的連線執行 `bash /tmp/install-ldap-ca.sh remove` 改回。
-4. 刪掉暫存檔:`ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem`。
+
+```sh
+ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh check
+ssh -o PubkeyAuthentication=no <LDAP 帳號>@<主機> id
+```
+
+`check` 通過且 LDAP 帳號能用密碼登入才算完成。失敗時在保留的 root shell 還原。
+
+```sh
+bash /tmp/install-ldap-ca.sh remove
+```
+
+4. 回到管理端刪除遠端暫存檔。
+
+```sh
+ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem
+```
 
 - 先用這張 CA 檢查 NAS 的憑證(openssl 與 ldapsearch,名稱要和 `ldap_uri` 相符),沒通過就停下,不修改任何東西。
 - CA 放到 `/etc/ssl/nas-ldap-ca.pem`,**不加進系統的 CA 清單**(只給 LDAP 用;`ca.key` 外流時影響範圍只有 LDAP)。已有 `/etc/ldap/ldap.conf` 時 `TLS_CACERT` 指向這張 CA、`TLS_REQCERT demand`;沒有就不建立(避免和套件的設定檔衝突)。
@@ -312,10 +340,12 @@ sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
 
 - NAS 憑證 825 天、CA 10 年。到期後所有主機的 LDAP 都會連不上(只剩離線快取)。
 - 換發 NAS 憑證(沿用 CA 與名稱,主機不用重裝):
-  ```sh
-  bash ldap/make-ldap-ca.sh --out <資料夾> --renew
-  ```
-  再照[NAS 匯入](#nas-匯入)匯入。給 `--dns` 會取代全部名稱、給 `--ip` 會取代全部 IP,沒給的那一種沿用原本的(RADIUS 需要 `127.0.0.1`)。
+
+```sh
+bash ldap/make-ldap-ca.sh --out <資料夾> --renew
+```
+
+  再照[NAS 匯入](#nas-匯入)匯入。給 `--dns` 會取代全部名稱、給 `--ip` 會取代全部 IP,沒給的那一種沿用原本的(RADIUS 需要 IPv4 回送位址)。
 - 還沒有自動提醒。`install-ldap-ca.sh check` 在剩 30 天內會列為問題;產生時把到期日記下來,提早換。
 
 ## 讓瀏覽器信任實驗室 CA
@@ -334,12 +364,23 @@ openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
   - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
   - 舊版介面:「授權單位」分頁 → 匯入,選同一個檔案,勾「信任此憑證以識別網站」→ 確定。
   - 選檔視窗看不到隱藏資料夾時按 `Ctrl+H`。
-- 指令(要先 `sudo apt install libnss3-tools`,瀏覽器先關掉):
-  ```sh
-  certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "lab CA" -i <資料夾>/ca.pem
-  certutil -d sql:$HOME/.pki/nssdb -L | grep "lab CA"
-  ```
-  取消信任:`certutil -d sql:$HOME/.pki/nssdb -D -n "lab CA"`。
+
+指令操作:先關閉瀏覽器並安裝工具，再以自己的帳號匯入及確認。
+
+```sh
+sudo apt install libnss3-tools
+```
+
+```sh
+certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "lab CA" -i <資料夾>/ca.pem
+certutil -d sql:$HOME/.pki/nssdb -L | grep "lab CA"
+```
+
+要取消信任時執行下列指令。
+
+```sh
+certutil -d sql:$HOME/.pki/nssdb -D -n "lab CA"
+```
 
 **Firefox**:有自己的憑證清單,要另外匯入。
 
@@ -410,8 +451,10 @@ sudo bash install-nas-folders.sh install --nas <NAS_IP> --personal homes:nas-hom
 
 **撞號檢查**:NFS 只看編號。NAS 本機帳號用 uid 1000 起,群組 100 在 NAS 是 everyone、在 Ubuntu 是 users。安裝前若節點有 uid 1000–4999 的本機帳號,或群組 100 有成員,腳本會停止並提示:
 
+先讓帳號登出，確認新 UID 未使用，再依衝突類型處理。
+
 ```sh
-sudo usermod -u 5000 <帳號>     # 帳號先登出;家目錄檔案會一起改
+sudo usermod -u 5000 <帳號>
 sudo gpasswd -d <帳號> users
 ```
 
@@ -437,7 +480,7 @@ sudo gpasswd -d <帳號> users
 - `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後)
 
 ```sh
-bash install-nas-folders.sh check <使用者>   # 在目標機器上唯讀檢查
+bash install-nas-folders.sh check <使用者>
 ```
 
 ## 移除
@@ -455,10 +498,12 @@ sudo bash remove-nas-folders.sh here
 
 節點本機 `/home` 底下 LDAP 帳號的家目錄：擁有者是本人、群組是管理員群組、權限 `0750`。管理員群組的人進得去、列得出內容，其他使用者(包括同一個主要群組的人)進不去。只改家目錄那一層，裡面的檔案權限不動。不用 `0770`(讓管理員也能寫):家目錄群組可寫時，sshd(預設 `StrictModes yes`)會拒絕 `~/.ssh/authorized_keys`,SSH 公鑰登入會失敗。管理員要調整時用 sudo。NAS 上的家目錄(`~/nas-home`)不受影響。
 
+依需求擇一執行。`install` 設定新舊家目錄，`apply` 只調整現有目錄，`remove` 移除 PAM 設定。
+
 ```sh
-sudo bash install-home-perms.sh install --admin-group <管理員群組>   # 新建的與現有的家目錄
-sudo bash install-home-perms.sh apply                               # 只改現有的(有改不成功的結束碼 1)
-sudo bash install-home-perms.sh remove                              # 拿掉 PAM 設定(改過的家目錄不還原)
+sudo bash install-home-perms.sh install --admin-group <管理員群組>
+sudo bash install-home-perms.sh apply
+sudo bash install-home-perms.sh remove
 ```
 
 `onboard.sh` 的 `homes` 步驟會用類別的第一個 `SUDO` 群組執行 `install`;類別 `SUDO=none` 時不做。已經上線的機器跑一次 `install` 就好。`remove-sssd-ldap.sh` 移除 LDAP 時會一起拿掉這裡的 PAM 設定。
@@ -476,9 +521,9 @@ sudo bash install-home-perms.sh remove                              # 拿掉 PAM
 NFS(sec=sys)只看編號。NAS 本機帳號用 uid 1000 起,群組 100 是 everyone;Ubuntu 第一個帳號也是 uid 1000,而且會加入群組 100(users)。不改的話,節點的本機帳號經 NFS 會被 NAS 當成 NAS 上的本機帳號(例如管理員)。這支把撞號的本機帳號改號,`install-nas-folders.sh` 遇到撞號會停下來並提示用它。
 
 ```sh
-bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>   # 在你的電腦執行
-sudo bash fix-local-uid.sh here                        # 或在目標機器上直接執行
-bash fix-local-uid.sh check                            # 唯讀,只列出撞號的帳號
+bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
+sudo bash fix-local-uid.sh here
+bash fix-local-uid.sh check
 ```
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
@@ -495,10 +540,10 @@ bash fix-local-uid.sh check                            # 唯讀,只列出撞號�
 
 ```sh
 bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP> --merge-to-ldap <NAME>[,<NAME>]
-sudo bash fix-local-uid.sh here --merge-to-ldap <NAME>       # 或在目標機器上直接執行
-bash install-all.sh ... --merge-to-ldap <NAME>               # 或整套流程,第 1、2 步都會收到
+sudo bash fix-local-uid.sh here --merge-to-ldap <NAME>
 ```
 
+新機器用 [`onboard/new-host.sh`](../onboard/README.md#一個指令上線) 加 `--merge-to-ldap <帳號>`，腳本會先設定 LDAP 再處理 UID。
 每個列出的帳號:
 
 - 檢查(都在修改之前):本機 `/etc/passwd` 有這個帳號(不分大小寫;這台沒有就跳過)、`getent -s sss passwd` 查得到 LDAP 帳號、不是登入用的帳號、本機家目錄和 LDAP 的 `homeDirectory` 不同時 LDAP 的路徑還不存在。不通過的機器跳過,不修改
@@ -512,25 +557,9 @@ bash install-all.sh ... --merge-to-ldap <NAME>               # 或整套流程,�
 
 ## 新節點的順序
 
-先用 [`nas-nfs-access.sh add`](#nas-nfs-access) 把新節點的 IP 加進 `homes`、`lab-share`、`public-share` 的 NFS 主機存取,然後一次跑完:
+依[新機器上線手冊](../onboard/README.md#一個指令上線)執行 `onboard/new-host.sh`。它會先處理 DHCP、DNS 和 NFS 允許名單，再依[步驟表](../onboard/README.md#步驟與腳本)設定並驗證節點。
 
-```sh
-bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
-     --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER>
-```
-
-`install-all.sh` 依序執行下面六支(也可以分開跑;第 4 步是 `../syslog/install-syslog.sh`,`--no-syslog` 跳過;第 5 步是 `../monitor/client/install-node-exporter.sh`,`--no-monitor` 跳過;第 6 步是 `install-docker-access.sh`,#64 起預設是 `--remove`,拿掉 LDAP 群組的 rootful ACL(腳本最上面的 `CFG_DOCKER_ACCESS`:`remove` 預設、`1` 舊做法、`0` 不做;`--no-docker-access` 同 `0`);LDAP 帳號的 docker 改用 [install-rootless-docker](#install-rootless-docker),新節點建議用 `onboard/`)。密碼在開頭一次問完(查詢帳號 `--scan-user`、每台的本機管理員、`--ldap-admin` 的 LDAP 帳號),放在 700 暫存資料夾給各支共用,結束時刪除;`-y` 讓所有確認自動回答 y;中途失敗修好後用 `--from N` 從第 N 步續跑:
-
-1. `install-sssd-ldap.sh`:用本機管理員登入(這時還沒有 LDAP)
-2. `fix-local-uid.sh`:用有 sudo 的 LDAP 帳號登入(不能用要改號的帳號改自己);有 `--merge-to-ldap` 時先把列出的同名本機帳號併入 LDAP
-3. `install-nas-folders.sh`:用同一個 LDAP 帳號登入,預設 `--personal homes:nas-home --shared lab-share:nas-lab-share --shared public-share:nas-public-share`
-4. `../syslog/install-syslog.sh`:用同一個 LDAP 帳號登入,重要紀錄送到 NAS、時區(預設 Asia/Taipei,`--timezone` 可改)
-5. `../monitor/client/install-node-exporter.sh`:用同一個 LDAP 帳號登入,啟動資源監控的 docker 容器(機器要已有 docker)
-6. [`install-docker-access.sh`](#install-docker-access):用同一個 LDAP 帳號登入,預設拿掉 LDAP 群組的 rootful ACL;`CFG_DOCKER_ACCESS=1` 時才是舊做法(所有 LDAP 帳號直接用 docker,等同 root)
-
-任何一步有機器失敗或被跳過就停止，不做後面的步驟，結束碼不是 0。修好後用 `--from N` 重跑那一步(做過的機器重跑結果相同);暫時不處理的機器就從 `--host` 拿掉。單獨執行 `install-sssd-ldap.sh`、`remove-sssd-ldap.sh`、`cleanup-ldap-user.sh` 時，有機器失敗或被跳過結束碼也是 1;本來就不用處理的機器(沒裝過、他沒留下東西)不算。
-
-不用終端機時(自動化、批次)加 `--password-stdin -y`:密碼從標準輸入逐行讀，順序同上;`--from 2` 以後只讀 LDAP 帳號。
+既有主機若只需設定 LDAP、UID、NAS 資料夾、Syslog 和 node-exporter，並移除 LDAP 群組的 rootful Docker socket ACL，可用 [`install-all.sh`](install-all.sh)。它不處理網路保留、管理帳號、校時、Docker Engine 安裝或整機驗證。
 
 ---
 
@@ -539,8 +568,8 @@ bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 NAS 不會在建立 LDAP 帳號時建家目錄,要等帳號第一次登入 NAS(網頁等)才建 `homes/<帳號>`(NAS 事件記錄可以看到「建立使用者」和「建立家目錄」是分開的兩筆,從沒登入過的帳號一直沒有家目錄)。這支在建好帳號後直接替它建好,不需要該帳號的密碼:
 
 ```sh
-bash init-nas-home.sh --config <站點設定檔> --user <帳號>     # 可重複或用逗號 a,b,c
-bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>    # 不用設定檔
+bash init-nas-home.sh --config <站點設定檔> --user <帳號>
+bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>
 ```
 
 - ssh 目標與查詢帳號從站點設定檔(和 `onboard.sh` 用的同一份,格式見 [onboard.conf.example](../onboard/onboard.conf.example))的 `NAS_SSH`、`SCAN_USER` 讀;沒給 `--config` 但 `onboard/onboard.conf` 存在就讀它。設定檔的 `NAS` 是給節點連 LDAP/NFS 的位址,不拿來 ssh。命令列的 `--nas`、`--bind-user` 優先;都沒有時查詢帳號是 `ldap-reader`,沒有 ssh 目標就停止
@@ -577,11 +606,16 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
   - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
 - `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
-- 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設 `Domain Users`)。
+- 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設為所有帳號的主要群組)。
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
 - TLS 預設 `allow`(連線加密但不驗證 NAS 憑證，和 install-sssd-ldap 相同),NAS 換成實驗室 CA 簽的憑證後可用 `--tls-reqcert demand`。
-- 完整參數:`bash ldap-user.sh --help`。
+
+查看完整參數。
+
+```sh
+bash ldap-user.sh --help
+```
 
 ---
 
@@ -623,19 +657,19 @@ NAS <帳號> 的密碼:
 
 ```text
 三個資料夾的清單相同(homes、lab-share、public-share),共 3 台:
-  node-01 (192.0.2.21)
-  node-02 (192.0.2.22)
-  192.0.2.23
+  <主機一> (<位址一>)
+  <主機二> (<位址二>)
+  <位址三>
 ```
 
 清單不同時，每個資料夾分開列：
 
 ```text
 homes(共 2 台):
-  node-01 (192.0.2.21)
-  node-02 (192.0.2.22)
+  <主機一> (<位址一>)
+  <主機二> (<位址二>)
 lab-share(共 1 台):
-  node-01 (192.0.2.21)
+  <主機一> (<位址一>)
 ```
 
 - `add`:新的每一筆照名單第一筆的選項(讀寫、Squash 僅根使用者、匿名 65534、`sys`);已經在名單裡的 IP 不改,可以重複執行。多個 IP 時每個資料夾只寫一次。
@@ -672,12 +706,12 @@ QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本�
 > **能連 docker socket 就等同 root 權限。** 設定後,所有能登入這台機器的 LDAP 帳號實質上都有這台的 root 權限(#9 的做法)。
 
 ```sh
-bash install-docker-access.sh --host <SSH_USER>@<HOST_IP>   # 在你的電腦執行,可重複或用逗號 a,b,c
-sudo bash install-docker-access.sh install                  # 或在目標機器上直接執行
-bash install-docker-access.sh check                         # 在目標機器上唯讀檢查
+bash install-docker-access.sh --host <SSH_USER>@<HOST_IP>
+sudo bash install-docker-access.sh install
+bash install-docker-access.sh check
 ```
 
-登入用的帳號要有 sudo(本機管理員或有 sudo 的 LDAP 帳號)。`--group <名稱>` 換成別的 LDAP 群組,預設 `Domain Users`(所有 LDAP 帳號的主要群組)。可以重複執行,結果相同,已設定的 drop-in 與 ACL 不再修改。有機器被跳過(例如沒有 docker)或失敗時結束碼是 1,`install-all.sh` 會停在第 6 步。
+登入用的帳號要有 sudo(本機管理員或有 sudo 的 LDAP 帳號)。`--group <名稱>` 換成別的 LDAP 群組,預設為所有帳號的主要群組。可以重複執行,結果相同,已設定的 drop-in 與 ACL 不再修改。有機器被跳過(例如沒有 docker)或失敗時結束碼是 1,`install-all.sh` 會停在第 6 步。
 
 `install-all.sh` 第 6 步預設執行 `--remove`(`CFG_DOCKER_ACCESS=remove`);設成 1 才會用預設群組安裝。
 
@@ -696,8 +730,8 @@ bash install-docker-access.sh check                         # 在目標機器上
 
 | 項目 | 說明 |
 |---|---|
-| `id` 看不到 docker | 權限來自 socket 的 ACL,不是群組;`getfacl /run/docker.sock` 會看到 `group:Domain Users:rw-` |
-| 預設給所有 LDAP 帳號(`Domain Users`) | 用得到 docker 的前提是能登入這台主機，登入由 sssd 的 `simple_allow_groups` 決定。只在 Wi-Fi 群組的人登入不了，所以也用不到 docker。`onboard/verify.sh` 會檢查 `Domain Users` 不在登入、sudo 的設定 |
+| `id` 看不到 docker | 權限來自 socket 的 ACL,不是群組;`getfacl /run/docker.sock` 會看到 `group:<所有帳號的主要群組>:rw-` |
+| 預設給所有 LDAP 帳號(所有帳號的主要群組) | 用得到 docker 的前提是能登入這台主機，登入由 sssd 的 `simple_allow_groups` 決定。只在 Wi-Fi 群組的人登入不了，所以也用不到 docker。`onboard/verify.sh` 會檢查所有帳號的主要群組不在登入、sudo 的設定 |
 | 只支援 systemd 的 docker.socket | dockerd 要用 `-H fd://`(Ubuntu 的 docker.io、docker-ce 預設如此);dockerd 自己建 socket 時不適用 |
 | gid 改了要重跑 | LDAP 群組的 gid 寫死在 drop-in;群組 gid 變了重跑一次即可(舊 gid 的 ACL 會拿掉) |
 
@@ -725,10 +759,10 @@ sudo bash install-docker-access.sh remove
 讓一般 LDAP 帳號在節點上用**自己的** rootless docker daemon。rootful docker(`/run/docker.sock`,`root:docker 0660`)只留給本機 `docker` 群組的管理帳號與系統服務(nas-node-exporter)。決定見 #64,可行性實測見 #203,資源量測見 #65。
 
 ```sh
-bash install-rootless-docker.sh remote --host <SSH_USER>@<HOST_IP>   # 從管理用電腦,可重複或用逗號
-sudo bash install-rootless-docker.sh here                           # 在目標機器上
-sudo bash install-rootless-docker.sh check [--user <LDAP 帳號>]       # 檢查
-sudo bash install-rootless-docker.sh subid --user <LDAP 帳號> [--restart]   # 現在就配 subuid/subgid
+bash install-rootless-docker.sh remote --host <SSH_USER>@<HOST_IP>
+sudo bash install-rootless-docker.sh here
+sudo bash install-rootless-docker.sh check [--user <LDAP 帳號>]
+sudo bash install-rootless-docker.sh subid --user <LDAP 帳號> [--restart]
 sudo bash install-rootless-docker.sh linger --user <LDAP 帳號> [--off]
 sudo bash install-rootless-docker.sh remove
 ```
@@ -748,7 +782,7 @@ sudo bash install-rootless-docker.sh remove
 | cgroup 委派 | `/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf`:`Delegate=cpu cpuset io memory pids`,新的 user manager 才生效 | #64 決定 3、#203 沒有 cpuset/io |
 | `DOCKER_HOST` | `/etc/profile.d/rootless-docker.sh` 對 rootless 帳號設成 `unix:///run/user/<uid>/docker.sock`;已經有 `DOCKER_HOST` 時不動 | |
 | `docker` 指令 | `/usr/local/bin/docker` 連到 `/usr/local/sbin/lab-rootless-docker`:rootless 帳號沒設 `DOCKER_HOST`/`DOCKER_CONTEXT` 時指向自己的 socket,socket 不在就 `systemctl --user enable --now docker` 再等 socket;其他帳號(root、管理帳號)直接執行 `/usr/bin/docker` | |
-| GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86 實機 OK |
+| GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86、Jetson 實機 OK |
 | AppArmor | 不改。Ubuntu 26.04 的 `apparmor` 套件內建 `/etc/apparmor.d/rootlesskit`(路徑 `/usr/bin/rootlesskit`),`kernel.apparmor_restrict_unprivileged_userns=1` 時不用調整就能啟動;`check` 只回報狀態 | #64 實測 |
 
 ## 套件來源
@@ -818,7 +852,10 @@ sudo bash install-rootless-docker.sh remove
 | `DOCKER_HOST` | 只有 login shell 會讀 `/etc/profile.d`(已設 `DOCKER_HOST` 或 `DOCKER_CONTEXT` 時不動);fish、非 login shell、IDE 直接連 socket 的工具要自己設 `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`。`docker` 指令本身不受影響(包裝程式會設) |
 | 限制資源 | `--memory`、`--cpus` 要 cgroup 委派;委派設定在使用者下次啟動 user manager(全部登出再登入)後生效 |
 | 連續重啟 | 60 秒內 restart 超過 3 次會 `start-limit-hit`,先 `systemctl --user reset-failed docker`(#65) |
-| 未實測 | Jetson 的 GPU、k3s 同機的互動、22.04 與 arm64(Jetson)、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
+| 掛載檔案的擁有者 | 容器內 root 對應到使用者本人，在掛載目錄建立的檔案由本人擁有。其他 UID（例如 `--user 1000:1000`）對應到 subuid，寫入只有本人可寫的目錄會遇到 `permission denied`。需要時用容器內 root 或調整目錄權限。 |
+| `--privileged` | 容器取得 user namespace 內的全部 capability，看得到主機的 `/dev` 裝置節點，也能修改容器自己的網路。存取主機檔案仍只有使用者本人的權限，讀不到 `/etc/shadow`、寫不進 `/etc`，不會變成主機 root。 |
+| 已實測 | 上述兩項於 2026-12-30 在 NUC 上以 LDAP 帳號實測。Jetson 的 arm64 與 GPU 也已[實測](../gpu/README.md#jetson)。 |
+| 未實測 | k3s 同機的互動、22.04、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 
@@ -842,8 +879,8 @@ sudo bash install-rootless-docker.sh remove
 ## 測試
 
 ```sh
-ldap/test/run.sh                                         # 全部
-ldap/test/run.sh ldap/test/install-rootless-docker.bats  # 單一檔案
+ldap/test/run.sh
+ldap/test/run.sh ldap/test/install-rootless-docker.bats
 ```
 
 `ldap/test/run.sh` 轉給根目錄的 `test/run.sh`(映像檔有 `python3`,部分 ldap 測試要用),在沒有網路的容器裡執行,repo 唯讀掛載。`apt-get`、`dpkg`、`systemctl`、`loginctl`、`rootlesskit` 等用假指令代替;帳號、`/etc/subuid`、socket 的 ACL、`runuser` 是真的。容器裡跑不了 rootless daemon,daemon 本身的行為以 #64、#65、#203 的實機結果為準。
@@ -877,4 +914,8 @@ bash sssd-reconnect.sh --user <LDAP 帳號> --inventory hosts.txt
 
 結束碼:0 全部 OK;3 有主機連不上、密碼錯誤或 sudo 失敗;2 其他不是 OK 的情況(含 `--dry-run` 發現要重連);1 參數錯誤。同時有 3 和 2 時回 3。
 
-測試(在 repo 根目錄):`bash test/run.sh ldap/test/sssd-reconnect.bats`(ssh、sudo、sssctl、systemctl 都用假的指令,不連真的主機)。
+在 repo 根目錄測試，ssh、sudo、sssctl、systemctl 都用模擬指令，不連線到主機。
+
+```sh
+bash test/run.sh ldap/test/sssd-reconnect.bats
+```

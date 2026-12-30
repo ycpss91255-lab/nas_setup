@@ -237,6 +237,17 @@ layout_ok() {
                         [ -e "$g" ] || [ -L "$g" ] || continue
                         [ "${g##*/}" = pid ] || { BAD="$f 裡有不認得的檔案"; return 1; }
                     done ;;
+                backup-*)
+                    [[ "$b" =~ ^backup-[0-9]{8}-[0-9]{6}-[A-Za-z0-9]{6}$ ]] &&
+                        [ -d "$f" ] && [ ! -L "$f" ] && owner_is "$f" 0 ||
+                        { BAD="$f 不是 root 的租期備份資料夾"; return 1; }
+                    for g in "$f"/* "$f"/.[!.]* "$f"/..?*; do
+                        [ -e "$g" ] || [ -L "$g" ] || continue
+                        okname "$g" || return 1
+                        [[ ${g##*/} == nm_dhcpd.conf || ${g##*/} == dhcpd_*.conf ]] &&
+                            [ -f "$g" ] && [ ! -L "$g" ] ||
+                            { BAD="$g 不是租期備份檔案"; return 1; }
+                    done ;;
                 req.*|qs.out) [ ! -d "$f" ] || [ -L "$f" ] || { BAD="$f 是資料夾"; return 1; } ;;
                 *) BAD="$f 不是小幫手的檔案"; return 1 ;;
             esac
@@ -354,6 +365,10 @@ uninstall() {
     if [ -d "$dir/work/lock" ]; then
         rmfiles "$dir/work/lock" && rmdir -- "${dir:?}/work/lock" || die "刪不掉 $dir/work/lock,排程已拿掉;確認後手動處理"
     fi
+    for i in "$dir/work"/backup-*; do
+        [ -d "$i" ] || continue
+        rmfiles "$i" && rmdir -- "$i" || die "刪不掉 $i"
+    done
     rmfiles "$dir/requests" && rmfiles "$dir/results" && rmfiles "$dir/work" && rmfiles "$dir" \
         || die "刪除 $dir 裡的檔案失敗，排程已拿掉;確認後手動處理"
     for i in requests results work; do

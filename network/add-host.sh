@@ -484,38 +484,15 @@ dhcpd_running() {
     rssh "ps w" 2>/dev/null | grep -F -- "-cf ${C[DHCPD_CONF]}" | grep -q dhcpd
 }
 
+source "$HERE/nas-dhcp-client.sh"
+
 OLDPID=""
 helper_apply() {
-    local act=add mac="$2" ip="$3" id r st msg rc chk D="${C[HELPER_DIR]}" HW="${C[HELPER_WAIT]}"
+    local act=add mac="$2" ip="$3" id
     [ "$1" = POST ] || act=del
     OLDPID="$(dhcpd_pid)"
     id="ah-$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
-    printf '%s %s %s %s\n' "$act" "$NAME" "$mac" "$ip" \
-        | rssh "umask 077 && cat > $D/requests/.$id.tmp && mv -f $D/requests/.$id.tmp $D/requests/$id.req" \
-        || die "沒辦法把請求放進 NAS 的 $D/requests(DHCP 小幫手裝好了嗎?bash network/nas-dhcp-helper.sh status)"
-    PENDING="$D/requests/$id.req"
-    log "已把 DHCP 請求交給 NAS 的 DHCP 小幫手，等它處理(最多 $HW 秒)"
-    r="$(rssh "i=0; while [ \$i -lt $HW ]; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; sleep 1; i=\$((i+1)); done; exit 1" 2>/dev/null)" || r=""
-    if [ -z "$r" ]; then
-        chk="$(rssh "if [ -f $D/results/$id.res ]; then echo RES; cat $D/results/$id.res; elif rm $D/requests/$id.req 2>/dev/null; then echo RETRACTED; elif [ -e $D/requests/$id.req ]; then echo STUCK; else echo TAKEN; fi" 2>/dev/null)" || chk=""
-        case "$(head -n1 <<< "$chk")" in
-            RES) r="$(tail -n +2 <<< "$chk")" ;;
-            RETRACTED) PENDING=""; die "DHCP 小幫手 $HW 秒內沒有處理，已收回請求,DHCP 沒有改動(用 bash network/nas-dhcp-helper.sh status 檢查)" ;;
-            TAKEN)
-                PENDING=""
-                log "DHCP 小幫手已經拿走請求，再等它回報結果(最多 $HW 秒)"
-                r="$(rssh "i=0; while :; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; [ \$i -lt $HW ] || exit 1; sleep 1; i=\$((i+1)); done" 2>/dev/null)" || r=""
-                [ -n "$r" ] || die "DHCP 小幫手拿走請求後一直沒有回報結果,DHCP 可能已經改了;確認 NAS 上的 $D/results/$id.res 與 syslog 後再重跑"
-                ;;
-            *) die "沒辦法確認 DHCP 請求的狀態(連線中斷?),請求可能還在 NAS 的 $D/requests/$id.req 等小幫手處理;確認 NAS 上的結果後再重跑" ;;
-        esac
-    fi
-    PENDING=""
-    st="$(sed -n 's/^status=//p' <<< "$r" | head -n1)"
-    msg="$(sed -n 's/^msg=//p' <<< "$r" | head -n1 | tr -d '\000-\037')"
-    rc="$(sed -n 's/^rc=//p' <<< "$r" | head -n1 | tr -dc '0-9-')"
-    [ "$st" = ok ] || die "NAS 的 DHCP 小幫手沒有完成:${msg:-沒有說明}(qs_util 結束碼 ${rc:--})"
-    log "DHCP 小幫手:$msg"
+    helper_request "${C[HELPER_DIR]}" "${C[HELPER_WAIT]}" "$id" "$act $NAME $mac $ip" yes
 }
 
 dhcp_apply() {
