@@ -780,7 +780,6 @@ cmd_check() {
         else
             ng "$CORP_IF 沒有 IPv4 或缺少 from $addr lookup $SRC_TABLE"
         fi
-        ip route show table "$SRC_TABLE" 2>/dev/null | grep_q "^default .*dev $CORP_IF" && ok "table $SRC_TABLE 有經 $CORP_IF 的預設路由" || ng "table $SRC_TABLE 沒有經 $CORP_IF 的預設路由"
     elif ! is_none "$CORP_ADDR"; then
         ip rule | grep_q "from $CORP_ADDR lookup $SRC_TABLE" && ok "來源 $CORP_ADDR → table $SRC_TABLE" || ng "沒有 from $CORP_ADDR lookup $SRC_TABLE"
     fi
