@@ -176,18 +176,40 @@ Describe 'wifi-mac-windows' {
             [pscustomobject]@{ Name='LAN'; PhysicalMediaType='802.3'; MacAddress='02-00-00-00-00-03'; PermanentAddress='020000000003' }
         }
         $scriptPath = Join-Path $TestDrive 'wifi-mac-windows.ps1'
-        Copy-Item (Join-Path $Kit 'wifi-mac-windows.ps1') $scriptPath
-        $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-        if (!$desktop) { $desktop = $HOME }
-        $file = Join-Path $desktop 'mac-sample.txt'
-        (& $scriptPath | Out-String) | Should -Match 'Give this file to the lab administrator'
+        $testHome = Join-Path $TestDrive 'home'
+        $testDesktop = Join-Path $testHome 'Desktop'
+        New-Item -ItemType Directory -Path $testDesktop -Force | Out-Null
+        $source = Get-Content -Raw (Join-Path $Kit 'wifi-mac-windows.ps1')
+        $source = $source.Replace("[Environment]::GetFolderPath('DesktopDirectory')", '$testDesktop').Replace('$HOME', '$testHome')
+        Set-Content -LiteralPath $scriptPath -Value $source -Encoding utf8BOM
+        $file = Join-Path $TestDrive 'mac-sample.txt'
+        $desktopFile = Join-Path $testDesktop 'mac-sample.txt'
+        $homeFile = Join-Path $testHome 'mac-sample.txt'
+
+        $screen = & $scriptPath | Out-String
+        $screen | Should -Match 'Give this file to the lab administrator'
+        $screen | Should -Match ([regex]::Escape($file))
         Should -Invoke Get-NetAdapter -ParameterFilter { $Physical } -Times 1
-        Join-Path $TestDrive 'mac-sample.txt' | Should -Not -Exist
+        $desktopFile | Should -Not -Exist
         $report = Get-Content -Raw $file
         $report | Should -Match '(?s)sample.*Radio.*Wi-Fi.*02-00-00-00-00-01.*Permanent.*02-00-00-00-00-02.*<== Wi-Fi.*LAN.*Wired'
         ([regex]::Matches($report, '02-00-00-00-00-03')).Count | Should -Be 1
         Remove-Item $file
-        (& $scriptPath --lang zh | Out-String) | Should -Match '把這個檔案交給管理者'
+        $screen = & $scriptPath --lang zh | Out-String
+        $screen | Should -Match '把這個檔案交給管理者'
+        $screen | Should -Match ([regex]::Escape($file))
         Get-Content -Raw $file | Should -Be $report
+        $desktopFile | Should -Not -Exist
+
+        Remove-Item $file
+        New-Item -ItemType Directory -Path $file | Out-Null
+        (& $scriptPath | Out-String) | Should -Match ([regex]::Escape($desktopFile))
+        Get-Content -Raw $desktopFile | Should -Be $report
+        $homeFile | Should -Not -Exist
+
+        Remove-Item -Recurse $testDesktop
+        $testDesktop = ''
+        (& $scriptPath | Out-String) | Should -Match ([regex]::Escape($homeFile))
+        Get-Content -Raw $homeFile | Should -Be $report
     }
 }
