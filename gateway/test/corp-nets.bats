@@ -130,3 +130,20 @@ teardown() {
     "$tool" sync-to-notion --allow-removed
     jq -e 'all(.pages[]; .in_trash)' state
 }
+
+@test "Notion API 拒絕寫入後可重試，跳板機首次套用失敗不殘留新檔" {
+    echo invalid > token
+    run "$tool" add --net 203.0.113.2 --date 2026-01-01
+    [ "$status" -ne 0 ]
+    [[ "$output" == *sync-to-notion* ]]
+    grep -F 2026-01-01 "$installed"
+    cmp "$master" "$installed"
+    cp key token
+    "$tool" sync-to-notion
+    jq -e '.pages|length == 2' state
+    rm "$installed"
+    touch fail
+    run "$tool" apply
+    [ "$status" -ne 0 ]
+    [ ! -e "$installed" ]
+}

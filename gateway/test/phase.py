@@ -52,6 +52,7 @@ class Phase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         self.csv = self.tmp / "nets.csv"
+        self.csv.touch(mode=0o600)
         self.header = "網段,用途,申請人,日期,備註\r\n"
         self.csv.write_text(self.header + "198.51.100.0/24,,,,\n")
         self.conf = self.tmp / "conf"
