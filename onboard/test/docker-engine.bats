@@ -605,3 +605,30 @@ assert_pin_unchanged_on_rerun() {
         [[ " $line " == *" $p "* ]]
     done
 }
+
+@test "docker-engine:原本 Docker 服務停用且停止時 restore 停用並停止服務" {
+    official_installed
+    stub systemctl 'case "$1" in is-enabled|is-active) exit 1 ;; show) echo loaded ;; esac'
+    bash "$S" here
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    calls | grep -Eq '^systemctl disable (.* )?docker.service'
+    calls | grep -Eq '^systemctl disable (.* )?docker.socket'
+    calls | grep -Eq '^systemctl stop (.* )?docker.service'
+    calls | grep -Eq '^systemctl stop (.* )?docker.socket'
+}
+
+@test "docker-engine:restore 移除 here 另外裝的 ca-certificates、curl、gpg" {
+    export FAKE_INSTALLED=
+    bash "$S" here
+    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras,ca-certificates,curl,gpg
+    stub apt-get 'case "$*" in *" -s "*|"-s "*) printf "Remv %s\n" ca-certificates curl gpg ;; esac'
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    line="$(calls | grep -E '^apt-get (.* )?remove ' | grep -v '^apt-get -s ')"
+    for p in ca-certificates curl gpg docker-ce; do
+        [[ " $line " == *" $p "* ]]
+    done
+}

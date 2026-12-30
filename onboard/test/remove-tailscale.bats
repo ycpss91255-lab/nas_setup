@@ -118,3 +118,15 @@ installed() {
     [ "$status" -ne 0 ]
     [[ "$output" == *root* ]]
 }
+
+@test "remove-tailscale:來源是相對路徑符號連結時 restore 還原連結" {
+    installed
+    mv /etc/apt/sources.list.d/tailscale.list /etc/apt/sources.list.d/tailscale.list.real
+    ln -s tailscale.list.real /etc/apt/sources.list.d/tailscale.list
+    s here
+    mv /etc/apt/sources.list.d/tailscale.list.bak-* "$T/" 2>/dev/null || true
+    run s restore
+    [ "$status" -eq 0 ]
+    [ -L /etc/apt/sources.list.d/tailscale.list ]
+    [ "$(readlink /etc/apt/sources.list.d/tailscale.list)" = tailscale.list.real ]
+}

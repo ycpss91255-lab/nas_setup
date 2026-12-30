@@ -203,5 +203,7 @@ chrony_box() {
     s here --server 192.0.2.10
     run s restore
     [ "$status" -eq 0 ]
-    cmp "$T/before" "$T/real-chrony.conf"
+    [ -L /etc/chrony/chrony.conf ]
+    [ "$(readlink /etc/chrony/chrony.conf)" = "$T/real-chrony.conf" ]
+    cmp "$T/before" /etc/chrony/chrony.conf
 }
