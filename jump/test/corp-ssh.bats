@@ -246,6 +246,12 @@ check_jump() {
     done
 }
 
+@test "公司端以空格分隔擇一的 AuthenticationMethods 可開放" {
+    printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods publickey password' "$main.d" > "$main"
+    run "$script" allow
+    [ "$status" = 0 ]
+}
+
 @test "單一來源網段可重複開放並辨識狀態" {
     sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/25|' "$R/etc/lab-corp-ssh.conf"
     "$script" allow
