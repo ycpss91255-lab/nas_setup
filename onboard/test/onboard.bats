@@ -191,7 +191,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "測試中途的否定斷言必須明確處理失敗" {
-    find "$BATS_TEST_DIRNAME" -name '*.bats' -exec awk -f "$BATS_TEST_DIRNAME/check-negations.awk" {} +
+    find "$BATS_TEST_DIRNAME" \( -name '*.bats' -o -name '*.bash' \) -exec awk -f "$BATS_TEST_DIRNAME/check-negations.awk" {} +
 }
 
 @test "否定斷言掃描會抓出中途未處理失敗或吞掉失敗的命令" {
@@ -230,6 +230,119 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
         '@test "右側" { a && ! b || return 1; next_cmd; }' \
         'helper() { next_cmd; ! cmd; }' > "$sample"
     awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
+}
+
+@test "否定區塊、條件群組和內層函式結束後仍會掃描" {
+    local sample="$BATS_TEST_TMPDIR/groups.bash"
+    cat > "$sample" <<'SAMPLE'
+function outer {
+    ! { a | b; }; next_cmd
+    ! after_group; next_cmd
+    if { a; }; then x; elif { b; }; then y; fi
+    while { a; }; do x; done
+    until { b; }; do y; done
+    ! after_condition; next_cmd
+    f() {
+        ! nested; next_cmd
+    }
+    function g { ! inside; next_cmd; }
+    ! after_function; next_cmd
+    cmd || ! rhs; next_cmd
+}
+h1() { true; }; h2() { ! second; next_cmd; }
+SAMPLE
+    printf '%s\n' '@test "一" { true; }; @test "二" { ! second_test; next_cmd; }' >> "$sample"
+    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
+    [ "$status" -eq 1 ]
+    [ "${#lines[@]}" -eq 9 ]
+    local n
+    for n in 2 3 7 9 11 12 13 15 16; do
+        [[ "$output" == *"$sample:$n:"* ]]
+    done
+}
+
+@test "群組結尾可接重導向、管線、失敗分支或子殼層結尾" {
+    local sample="$BATS_TEST_TMPDIR/groups.bats"
+    printf '%s\n' '@test "群組" {' > "$sample"
+    cat >> "$sample" <<'SAMPLE'
+    { a; b; } 2>/dev/null
+    { a; }>"$T/out"
+    { a; }| grep x
+    { a; } || return 1
+    ({ a; })
+    ! last
+}
+helper() { ! middle; next_cmd; }
+SAMPLE
+    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
+    [ "$status" -eq 1 ]
+    [ "${#lines[@]}" -eq 1 ]
+    [[ "$output" == "$sample:9:"* ]]
+}
+
+@test "條件內的否定、受保護的否定和末行否定區塊都合法" {
+    local sample="$BATS_TEST_TMPDIR/conditions.bats"
+    printf '%s\n' '@test "條件" {' > "$sample"
+    cat >> "$sample" <<'SAMPLE'
+    if a && ! b; then x; elif c && ! d; then y; fi
+    while a && ! b; do x; done
+    until c && ! d; do y; done
+    if ! { a; }; then x; fi
+    cmd || ! a || false; next_cmd
+    ! { a; b; } || false; next_cmd
+    ! { c; } || return 1; next_cmd
+    f() {
+        ! last
+    }
+    function g { ! last; }
+    ! { a | b; }
+}
+function helper() { ! last; }
+SAMPLE
+    awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
+}
+
+@test "heredoc 完整分隔符後恢復掃描" {
+    local sample="$BATS_TEST_TMPDIR/words.bats"
+    printf '%s\n' '@test "完整分隔符" {' > "$sample"
+    cat >> "$sample" <<'SAMPLE'
+    cat <<'END-TAG'
+END
+! ignored; next_cmd
+END-TAG
+    cat <<EOF-1
+}
+EOF-1
+    cat <<"END.TAG 2"
+}
+END.TAG 2
+    cat <<\END.3
+}
+END.3
+    ! after; next_cmd
+}
+SAMPLE
+    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
+    [ "$status" -eq 1 ]
+    [ "${#lines[@]}" -eq 1 ]
+    [[ "$output" == "$sample:15:"* ]]
+}
+
+@test "切換檔案和掃描結束都會回報未閉合的大括號與 heredoc" {
+    local sample="$BATS_TEST_TMPDIR/incomplete.bash" good="$BATS_TEST_TMPDIR/valid.bats"
+    printf '%s\n' '@test "合法" { ! last; }' > "$good"
+    local bad
+    for bad in 'helper() {' 'cat <<END-TAG'; do
+        printf '%s\n' "$bad" > "$sample"
+        run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample" "$good"
+        [ "$status" -eq 1 ]
+        [ "${#lines[@]}" -eq 1 ]
+        [[ "$output" == "$sample:"* ]]
+        run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$good" "$sample"
+        [ "$status" -eq 1 ]
+        [ "${#lines[@]}" -eq 1 ]
+        [[ "$output" == "$sample:"* ]]
+    done
 }
 
 @test "onboard:shellcheck 沒有警告" {
