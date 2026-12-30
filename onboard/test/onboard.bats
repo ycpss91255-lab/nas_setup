@@ -190,6 +190,23 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! calls | grep -q ssh || false
 }
 
+@test "測試中途的否定斷言必須明確處理失敗" {
+    awk '
+        /^[[:space:]]*@test[[:space:]]/ { in_test = 1; next }
+        !in_test || /^[[:space:]]*(#|$)/ { next }
+        /^}[[:space:]]*(#|$)/ { in_test = 0; pending = ""; next }
+        pending {
+            print pending
+            failed = 1
+            pending = ""
+        }
+        /^[[:space:]]*![[:space:]]/ && !/\|\|[[:space:]]/ {
+            pending = FILENAME ":" FNR ":" $0
+        }
+        END { exit failed }
+    ' "$BATS_TEST_DIRNAME"/*.bats
+}
+
 @test "onboard:shellcheck 沒有警告" {
     LC_ALL=C.UTF-8 run shellcheck -S warning -x /repo/onboard/*.sh
     echo "$output"
