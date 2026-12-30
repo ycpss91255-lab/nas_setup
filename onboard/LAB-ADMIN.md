@@ -14,7 +14,7 @@
 
 - 私鑰放在管理用電腦的 `~/.ssh/key/`，不要上傳到 GitHub。各台授權的公鑰以 `onboard.conf` 的 `ADMIN_PUBKEY` 指向的檔案為正本。
 - 有多位管理者時，`ADMIN_PUBKEY` 另存成獨立的多行檔案(例如 `~/.ssh/key/admin-keys.pub`);每把私鑰旁的同名 `.pub` 只放自己那一把，`admin-key.sh` 只讀 `.pub` 第一行。
-- 在 `~/.ssh/config` 設定主機別名和 `IdentityFile`。詳見[管理用電腦的準備工作](RUNBOOK.md#管理用電腦)與[主機別名範例](RUNBOOK.md#2-ip-與名稱)。
+- 在 `~/.ssh/config` 設定主機別名和 `IdentityFile`。詳見[管理用電腦的準備工作](README.md#事前準備)與[主機別名的寫法](../network/add-host.md)。
 
 從實驗室網段直接連線，將範例中的 `admin-user` 和 `host-a` 換成管理帳號與主機別名。
 

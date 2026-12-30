@@ -5,7 +5,7 @@
 - **server(NAS 上的 Zabbix)**:部署、權限、畫面、資料保留都在 [`zabbix/README.md`](zabbix/README.md)。
 - **client(每台機器)**:這份文件。
 
-## 目錄
+## 大綱
 
 - [架構](#架構)
 - [client:每台機器的 node-exporter](#client每台機器的-node-exporter)
@@ -37,7 +37,7 @@
 
 ## client:每台機器的 node-exporter
 
-新節點用 `ldap/install-all.sh` 的話,第 5 步就會裝好,不用另外跑。已經設定好的機器單獨裝:
+新節點使用 [`onboard/new-host.sh`](../onboard/README.md#一個指令上線) 時，`monitor` 步驟會安裝 node-exporter，跳過該步驟的類別除外。既有主機可單獨安裝。
 
 ```sh
 bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]

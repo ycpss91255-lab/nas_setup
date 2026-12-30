@@ -1,6 +1,6 @@
 # network:主機的固定 IP 與名稱、Wi-Fi 路由器、交換器
 
-## 目錄
+## 大綱
 
 - [新增主機(只要 MAC 和名稱)](#新增主機只要-mac-和名稱)
 - [Wi-Fi 路由器的設定、備份與還原](#wi-fi-路由器的設定備份與還原)
@@ -29,12 +29,16 @@
 實驗室的 IP 由 NAS 統一管理(DHCP 保留 + DNS),主機本身不設固定 IP。新增一台主機只要在管理用電腦(接在實驗室網段)上執行:
 
 ```bash
-bash network/add-host.sh add node-05 02:00:00:00:00:05
+bash network/add-host.sh add <名稱> <MAC>
 ```
 
-腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。DHCP 保留交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(`bash network/nas-dhcp-helper.sh install` 裝一次),不用 NAS 密碼和兩步驟驗證碼;設定檔 `DHCP_MODE=api` 才改走網頁 API 並詢問帳密。一次加多台就接著寫 `名稱 MAC`。先看會做什麼加 `--dry-run`;移除用 `bash network/add-host.sh remove node-05`。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
+腳本會自動挑一個沒人用的 IP,寫好 NAS 的 DHCP 保留和 DNS,以及管理電腦的 hosts、ssh 設定，再逐項驗證。DHCP 保留交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)（首次使用先安裝）,不用 NAS 密碼和兩步驟驗證碼;設定檔 `DHCP_MODE=api` 才改走網頁 API 並詢問帳密。一次加多台就接著寫 `名稱 MAC`。先看會做什麼加 `--dry-run`;移除方式見下方。設定檔、安全機制、限制見 [add-host.md](add-host.md)。
 
-要上線的新主機，不用單獨跑 add-host:`bash onboard/new-host.sh` 會先做 add-host，再接著 NFS 允許名單、onboard(含換到保留的 IP)和驗證(見 [onboard 手冊「新主機上線」](../onboard/RUNBOOK.md#新主機上線一個指令))。
+```bash
+bash network/add-host.sh remove <名稱>
+```
+
+新主機要完整上線，直接用 [`onboard/new-host.sh` 一個指令上線](../onboard/README.md#一個指令上線)。它會先執行 `add-host`，再處理 NFS 允許名單、換到保留位址、設定主機並驗證。
 
 ## Wi-Fi 路由器的設定、備份與還原
 
@@ -63,10 +67,10 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 - [ ] 所有開著的無線網路都用**同一個** Wi-Fi 名稱(SSID,以下寫 `<SSID>`)和同樣的帳號登入設定，每個頻段都有，而且不隱藏。
 - [ ] 每個頻段都是 Enterprise(802.1X):
 
-  | 頻段 | 驗證方式 | 加密 | 受保護的管理訊框(PMF) |
-  |---|---|---|---|
-  | 2.4G、5G | WPA2/WPA3-Enterprise | AES | 選用(capable) |
-  | 6G | 只有 WPA3-Enterprise | AES | 必要(required) |
+| 頻段 | 驗證方式 | 加密 | 受保護的管理訊框(PMF) |
+|---|---|---|---|
+| 2.4G、5G | WPA2/WPA3-Enterprise | AES | 選用(capable) |
+| 6G | 只有 WPA3-Enterprise | AES | 必要(required) |
 
 - [ ] 開著的網路裡**沒有任何共用密碼(Personal/PSK)的網路**,包括隱藏的、備用的、廠商內建的介面。
 - [ ] WPS 關閉。
@@ -119,9 +123,9 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 
 1. **每個頻段都用帳號登入一次**。同一個 SSID 時裝置會自己挑頻段，連上後看實際的頻率(Linux:`iw dev <介面> link` 的 `freq`),每個頻段各記一次;手邊裝置不支援的頻段記成「未驗證」。NAS 的 Syslog 要看到:
 
-   ```
-   wifi-radius: Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)
-   ```
+```
+wifi-radius: Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)
+```
 
    - 用錯的密碼再試一次，要看到 `Login incorrect`。
    - Syslog 看不到紀錄時，先看 Container Station 裡 `wifi-radius` 的容器紀錄：容器有登入結果，是紀錄沒送到 Syslog;容器什麼都沒收到或寫 `unknown client`,再檢查路由器的 RADIUS IP、埠、連線密碼，以及 NAS 的 `CLIENT_IP`。
@@ -164,16 +168,16 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 
 - 目前開著 Smart Connect(所有頻段共用一個名稱)。2.4G、5G-1、5G-2、6G 四個頻段的結果都要是:
 
-  | 欄位 | 值 |
-  |---|---|
-  | 網路名稱（SSID） | `<SSID>` |
-  | 隱藏 SSID | 否 |
-  | 授權方式 | 2.4G、5G-1、5G-2 是 WPA2/WPA3-Enterprise;6G 只能是 WPA3-Enterprise |
-  | 加密 | AES |
-  | 受保護的管理訊框 | 2.4G、5G-1、5G-2 選用;6G 必要 |
-  | 伺服器 IP 位址 | NAS 的 IP |
-  | 伺服器通訊埠 | `1812` |
-  | 連線密碼 | NAS 上 `secrets/radius_secret` 的內容 |
+| 欄位 | 值 |
+|---|---|
+| 網路名稱（SSID） | `<SSID>` |
+| 隱藏 SSID | 否 |
+| 授權方式 | 2.4G、5G-1、5G-2 是 WPA2/WPA3-Enterprise;6G 只能是 WPA3-Enterprise |
+| 加密 | AES |
+| 受保護的管理訊框 | 2.4G、5G-1、5G-2 選用;6G 必要 |
+| 伺服器 IP 位址 | NAS 的 IP |
+| 伺服器通訊埠 | `1812` |
+| 連線密碼 | NAS 上 `secrets/radius_secret` 的內容 |
 
 - 在「網路」頁，四個頻段的授權方式都顯示 Enterprise 才按套用;沒有顯示 Enterprise,或看不出各頻段的設定時，先不要套用，用[驗證](#驗證)確認現況。
 - 套用後照[驗證](#驗證)第 3 項，用掃描和路由器網頁確認沒有出現共用密碼的網路。重設或還原後也要做這個確認。
@@ -192,9 +196,9 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 3. 按儲存。
 4. 檔案放在管理電腦上、**這個 git repo 以外**的工作區(以下寫 `<工作區>`,不是 repo 根目錄，也不要放進 repo 的 `test/`):
 
-   ```
-   <工作區>/test/router-bak-<YYYYMMDD-HHMMSS>.cfg
-   ```
+```
+<工作區>/test/router-bak-<YYYYMMDD-HHMMSS>.cfg
+```
 
    - 設定檔裡有 Wi-Fi、RADIUS 連線密碼和管理密碼，而且能還原回來。權限設成 600(`chmod 600 <檔案>`)。
    - **不進 git、不上傳**到任何 repo 或雲端。

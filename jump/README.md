@@ -291,7 +291,7 @@ SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/R
 | apply | 先排自動還原，首次保存快照，套用實驗室預設路由、DNS、公司來源規則調整、熱點停用、監控與 send_redirects。驗證失敗立即還原 |
 | check | 唯讀驗證 GW、外網、公司路由、DNS，有快照且 `confirm` 尚未成功時，比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
 | strict、strict-off | 啟用或拆除獨立 lab_nohairpin 表和開機服務。開機依 MAC 找實驗室介面，找不到時記錄警告並正常結束。92-lab-nohairpin dispatcher 在相同 MAC 的介面 up 時重載服務，支援 USB 網卡改名。strict-off 和 rollback 都會移除 dispatcher |
-| confirm | 取消自動還原計時器，管理端在 strict 成功後執行。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
+| confirm | 取消自動還原計時器，管理端在 strict 成功後執行。舊版已確認且計時器已停止時，重跑會先執行 `check` 的路由與 DNS 驗證（不比對雜湊），通過才補寫 `confirmed` 標記。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
 | rollback | 清除確認標記並離線還原本機設定。熱點無法上線時確認 SIM 已插回手機 |
 
 `confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
