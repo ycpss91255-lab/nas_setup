@@ -348,4 +348,29 @@ fi'
     done
     ! grep -Exq 'network-manager|nvidia-l4t-core|cuda-toolkit-12-6' "$T/removed" || false
     ! grep -q '^Inst ' "$T/resolver" || false
+    run /usr/bin/apt-mark showauto
+    [ "$status" -eq 0 ]
+    for name in network-manager nvidia-l4t-core cuda-toolkit-12-6; do
+        grep -Fxq "$name" <<< "$output"
+    done
+    run /usr/bin/apt-mark showhold
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "server-mode:真實 APT 遇到 hold 的 gdm3 時中止,保留 hold 且不 purge" {
+    setup_resolver
+    sed -i '/^Package: gdm3$/,/^$/s/^Status: install ok installed$/Status: hold ok installed/' "$T/state/status"
+    cp "$T/state/status" "$T/status.before"
+    run bash "$T/sm/server-mode.sh" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *gdm3* ]]
+    [[ "$output" == *"apt-mark unhold"* ]]
+    run /usr/bin/apt-mark showhold
+    [ "$status" -eq 0 ]
+    grep -Fxq gdm3 <<< "$output"
+    cmp "$T/status.before" "$T/state/status"
+    if [ -e "$T/resolver" ]; then
+        ! grep -Eq '^(Purg|Remv) ' "$T/resolver" || false
+    fi
 }
