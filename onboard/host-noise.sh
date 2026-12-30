@@ -94,7 +94,9 @@ PYTHON
 }
 
 networkd_ready() {
-    local f links files unit state rest requires
+    local f links target unit users
+    local -a row
+    local -A seen=()
     [ "$(systemctl is-active NetworkManager)" = active ] || { echo "NetworkManager 未執行"; return 1; }
     for f in "$ROOT"/{etc,run}/systemd/network/*.{network,netdev}; do
         [ ! -f "$f" ] || { echo "有 $f"; return 1; }
@@ -106,15 +108,20 @@ networkd_ready() {
     fi
     netplan_ready || return 1
 
-    files="$(systemctl list-unit-files --state=enabled,enabled-runtime --no-legend --no-pager)" || { echo "警告：無法列出啟用的單元"; return 1; }
-    while read -r unit state rest; do
-        [[ "$state" == enabled || "$state" == enabled-runtime ]] || continue
-        [[ "$unit" == *@.* ]] && continue
-        requires="$(systemctl show "$unit" -p Requires --value)" || { echo "警告：無法確認 $unit 的相依性"; return 1; }
-        [[ " $requires " == *" systemd-networkd.service "* ]] || continue
-        completed "$unit" || { echo "警告：$unit 仍需要 networkd，無法確認已完成"; return 1; }
-        DONE+=("$unit")
-    done <<< "$files"
+    for unit in "${UNITS[@]}"; do seen[$unit]=1; done
+    for target in systemd-networkd.service systemd-networkd.socket; do
+        users="$(systemctl show "$target" -p RequiredBy,BoundBy --value)" || {
+            echo "警告：無法確認 $target 的反向相依性"; return 1
+        }
+        while read -r -a row; do
+            for unit in "${row[@]}"; do
+                [ -z "${seen[$unit]:-}" ] || continue
+                seen[$unit]=1
+                completed "$unit" || { echo "警告：$unit 仍需要 networkd，無法確認已完成"; return 1; }
+                DONE+=("$unit")
+            done
+        done <<< "$users"
+    done
 }
 
 networkd() {
