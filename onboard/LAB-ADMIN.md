@@ -82,9 +82,9 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 
 `jump/corp-ssh.sh` 安裝在 `/usr/local/sbin/lab-corp-ssh`,管理帳號的 `~/bin/lab-corp-ssh` 是指向它的連結。用管理帳號登入跳板機後執行下列指令，執行時會詢問管理帳號的 sudo 密碼。
 
-執行 `allow` 後，公司網卡接受 ping，符合 `--corp-nets` 的公司端來源可登入跳板機。預設 `any` 涵蓋防火牆放行的所有非實驗室來源。管理帳號不能從公司端登入，只能從實驗室端登入。公司端只允許安裝時指定的 LDAP 群組成員登入，可用密碼或 SSH 公鑰。root 和其他本機帳號會被拒絕。
+執行 `allow` 後，公司網卡接受 ping，符合 `--corp-nets` 的公司端來源可登入跳板機。預設 `any` 涵蓋防火牆放行的所有非實驗室來源。管理帳號不能從公司端登入，只能從實驗室端登入。一般帳號（含 LDAP 使用者）可依跳板機設定使用密碼或 SSH 公鑰。
 
-公司端可用 [`ssh -J` 連進實驗室](../jump/README.md#從公司連進實驗室)。只開放 `direct-tcpip` 到實驗室網段各主機 IP 的 22 port，不能跳到實驗室以外的主機，也不能跳回跳板機自己。實驗室來源仍禁止 TCP 轉送。隧道、Agent、StreamLocal 和 X11 轉送維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
+公司端可用 [`ssh -J` 連進實驗室](../jump/README.md#從公司連進實驗室)。只開放 `direct-tcpip` 到 `*:22`，實驗室來源仍禁止 TCP 轉送。隧道、Agent、StreamLocal 和 X11 轉送維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
 ```bash
 ~/bin/lab-corp-ssh allow

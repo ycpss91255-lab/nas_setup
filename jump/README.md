@@ -121,20 +121,20 @@ sudo bash jump/split-routing.sh confirm
 
 ## 公司端 SSH 切換
 
-- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且 `Match User <ADMIN_USER> Address *,!<LAB_NET>`、`Match User *,!<ADMIN_USER> Address *,!<LAB_NET>` 和 `Match all` 各須恰好一行。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。`LAB_NET` 最多 1024 個位址，指定的公司網段不可與 `LAB_NET` 或 `127.0.0.0/8` 重疊。`--corp-group` 必填，填 LDAP 的登入群組，不可使用本機也有的同名群組。
+- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且 `Match User <ADMIN_USER> Address *,!<LAB_NET>`、`Match User *,!<ADMIN_USER> Address *,!<LAB_NET>` 和 `Match all` 各須恰好一行。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。
 - 請把 `corp-ssh.sh` 和 `lab-corp-ssh.bash-completion` 放在同一目錄。先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf`。
 
 ```bash
-jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user operator --lab-net 192.0.2.0/24 --corp-group <LDAP 群組>
+jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user operator --lab-net 192.0.2.0/24
 ```
 
 - **開放狀態會跨重開機保留。** `allow` 或 `deny` 成功後會將狀態寫入 `/var/lib/lab-corp-ssh/mode`。開機時 `lab-corp-ssh-restore.service` 在 `lab-guard.service` 之後、SSH 啟動前執行 `lab-corp-ssh restore`。只有讀到 `allow` 才開放，檔案不存在或內容無效時一律關閉。還原結果會以 `lab-corp-ssh` 標籤記入 syslog。
-- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。升級或變更設定時，先從實驗室端執行 `deny`，再重新安裝，之後視需要執行 `allow`。舊版設定檔沒有 `CORP_GROUP`，未重新安裝前 `allow` 會失敗並保持關閉。
+- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。從只允許管理者登入的舊版升級或變更設定前，請先從實驗室端執行 `deny`，安裝完成後再視需要執行 `allow`。沿用舊網段設定升級後，重跑 `allow` 會就地替換舊的 `ip saddr` 規則並補上缺少的 ping 規則。若要改用 `any`，先執行 `deny`，再重新安裝並執行 `allow`。
 - 指令安裝於 `/usr/local/sbin/lab-corp-ssh`，並在管理者的 `~/bin` 建立連結。`/usr/local/sbin` 也在 `PATH` 中。`~/.profile` 只會在登入時將已存在的 `~/bin` 加入 `PATH`，舊的 shell 請重新登入，或先用完整路徑執行。
 - 安裝程式將 Bash 補全檔寫入 `/usr/share/bash-completion/completions/lab-corp-ssh`。啟用 bash-completion 後，按 Tab 可補全子指令、安裝選項及語言。預設顯示英文，`--lang en` 或 `--lang zh` 可放在子指令前後，例如 `lab-corp-ssh status --lang zh` 顯示繁體中文。
-- `allow` 期間，nft 在 `CORP_IF` 上只放行來源不屬於 `LAB_NET` 的 IPv4 TCP 22 新連線，IPv4 ping 規則不變。`--corp-nets` 只限制 sshd 的登入與轉送來源。預設 `any` 涵蓋所有能通過防火牆的非 `LAB_NET`、非 loopback IPv4 來源，IPv6 來源仍全擋。指定多個 IPv4 CIDR 時以逗號分隔。指定網段以外的非實驗室來源仍無法登入。
-- 管理帳號（`ADMIN_USER`）即使在 `allow` 期間也不能從公司端登入，只能從 `LAB_NET` 登入。公司端只允許 `CORP_GROUP` 成員登入，可用密碼或 SSH 公鑰。root 和其他不在群組的本機帳號都會被拒絕。
-- 公司端只開放 SSH 的 `direct-tcpip` 到 `LAB_NET` 各主機 IP 的 TCP 22（`AllowTcpForwarding local`，`PermitOpen` 列出每個位址）。目的地要寫 IP，寫主機名稱會被拒絕。`allow` 期間 nft 另以 `corp-lo` 規則拒絕經 `lo` 的 SSH 新連線，避免跳回跳板機自己的實驗室位址冒用實驗室來源。實驗室來源仍禁止 TCP 轉送。遠端轉送、隧道、Agent、StreamLocal 與 X11 轉送都維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
+- `allow` 期間，nft 在 `CORP_IF` 上只放行來源不屬於 `LAB_NET` 的 IPv4 TCP 22 新連線，IPv4 ping 規則不變。`--corp-nets` 只限制 sshd 的登入與轉送來源。預設 `any` 涵蓋所有能通過防火牆的非 `LAB_NET` 來源。指定多個 IPv4 CIDR 時以逗號分隔，請避開 `LAB_NET`。指定網段以外的非實驗室來源仍無法登入。
+- 管理帳號（`ADMIN_USER`）即使在 `allow` 期間也不能從公司端登入，只能從 `LAB_NET` 登入。一般帳號（含 LDAP 使用者）沿用跳板機的認證設定，可用密碼或 SSH 公鑰登入。
+- 公司端只開放 SSH 的 `direct-tcpip` 到 `*:22`（`AllowTcpForwarding local` 和 `PermitOpen *:22`）。可用 `ssh -J` 連到跳板機可達的任一主機 TCP 22。實驗室來源仍禁止 TCP 轉送。遠端轉送、隧道、Agent、StreamLocal 與 X11 轉送都維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
 ```bash
 ~/bin/lab-corp-ssh allow
@@ -158,7 +158,7 @@ jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user 
 管理者執行 `lab-corp-ssh allow` 後，在公司端電腦執行下列指令。請替換帳號和尖括號內的值，並移除尖括號。跳板機和目標主機會分別驗證登入身分，兩邊可以使用不同帳號。
 
 ```bash
-ssh -J 帳號@<跳板機公司 IP> 帳號@<實驗室主機 IP>
+ssh -J 帳號@<跳板機公司 IP> 帳號@<實驗室主機>
 ```
 
 常用的連線可以寫進公司端電腦的 `~/.ssh/config`。`lab-jump` 和 `lab-target` 是本機自訂的別名。
@@ -169,7 +169,7 @@ Host lab-jump
     User <跳板機帳號>
 
 Host lab-target
-    HostName <實驗室主機 IP>
+    HostName <實驗室主機>
     User <實驗室帳號>
     ProxyJump lab-jump
 ```
