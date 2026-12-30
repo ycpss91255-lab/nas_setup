@@ -150,6 +150,15 @@ class Jump(unittest.TestCase):
                 j.names(self.cfg)
 
     def test_protected_before_confirm_after_confirm_and_reapply(self):
+        self.check_reapply(rollback=True)
+
+    def test_reapply_after_confirm_without_rollback(self):
+        self.check_reapply(rollback=False)
+
+    def test_reapply_after_rollback_waiting_for_hotspot(self):
+        self.check_reapply(rollback=True, hotspot=True)
+
+    def check_reapply(self, rollback, hotspot=False):
         cfg = dict(self.cfg, SETTLE_SEC="0")
         marker = j.STATE / "confirmed"
 
@@ -168,6 +177,9 @@ class Jump(unittest.TestCase):
         with patch.object(j, "run", side_effect=command), patch.object(j, "settings", return_value="no"), \
                 patch.object(j, "default"), patch.object(j, "profiles"), patch.object(j, "names"), \
                 patch.object(j, "global_dns", return_value=dns):
+            with patch.object(j, "active", return_value=hotspot):
+                j.snapshot(cfg)
+            snapshot = j.STATE.resolve()
             j.apply(cfg)
             j.UPLINK.write_text("OTHER=value")
             with self.assertRaisesRegex(ValueError, "受保護"):
@@ -179,10 +191,21 @@ class Jump(unittest.TestCase):
             j.UPLINK.write_text("OTHER=value")
             j.verify(cfg)
             self.assertTrue(marker.exists())
-            j.rollback(cfg)
-            self.assertFalse(j.UPLINK.exists())
-            self.assertFalse(marker.exists())
+            if rollback:
+                if hotspot:
+                    with self.assertRaisesRegex(ValueError, "等待手機熱點"):
+                        j.rollback(cfg)
+                    self.assertEqual(j.STATE.resolve(), snapshot)
+                else:
+                    j.rollback(cfg)
+                    self.assertFalse(j.STATE.exists())
+                self.assertFalse(j.UPLINK.exists())
+                self.assertFalse((snapshot / "confirmed").exists())
+            else:
+                j.UPLINK.unlink()
             j.apply(cfg)
+            if hotspot or not rollback:
+                self.assertEqual(j.STATE.resolve(), snapshot)
             self.assertFalse(marker.exists())
             j.UPLINK.write_text("OTHER=value")
             with self.assertRaisesRegex(ValueError, "受保護"):
