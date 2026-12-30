@@ -33,7 +33,7 @@ class WelcomeTest(unittest.TestCase):
         self.directory = Path(tmp.name)
         self.state = self.directory / "notified.json"
         self.key = str(uuid4())
-        self.address = f"student@{uuid4().hex}"
+        self.address = f"student-{uuid4().hex[:8]}@example.com"
         self.send = Mock()
         self.error = Mock()
 
@@ -145,6 +145,38 @@ class WelcomeTest(unittest.TestCase):
         sleep.assert_called_once_with(3600)
         self.assertEqual(self.state.read_text(), "{}")
         self.assertFalse((self.directory / "fault").exists())
+
+    def test_read_only_state_dir_does_not_resend_pending_account(self):
+        for existing_fault in (None, "state"):
+            with self.subTest(existing_fault=existing_fault):
+                self.directory.chmod(0o755)
+                self.state.write_text("{}")
+                fault = self.directory / "fault"
+                fault.unlink(missing_ok=True)
+                if existing_fault:
+                    fault.write_text(existing_fault)
+                send = Mock()
+                self.directory.chmod(0o555)
+                self.addCleanup(self.directory.chmod, 0o755)
+                if os.geteuid() == 0:
+                    os.seteuid(65534)
+
+                def listen(sync):
+                    entry(sync, self.key, self.address)
+                    sync.syncrepl_refreshdone()
+
+                try:
+                    for _ in range(3):
+                        self.app._unwritten_faults.clear()
+                        self.assertEqual(self.app.run(state_dir=self.directory, listen=listen,
+                                                      send=send, report_err=self.error,
+                                                      sleep=Mock(), max_attempts=3), 1)
+                finally:
+                    if os.getuid() == 0:
+                        os.seteuid(0)
+                    self.app._unwritten_faults.clear()
+                self.assertLessEqual(send.call_count, 1)
+                self.assertEqual(self.state.read_text(), "{}")
 
     def test_corrupt_state_at_refresh_done(self):
         self.state.write_text("{}")
