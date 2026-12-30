@@ -22,7 +22,11 @@ case "\$1" in
     image)
         [ "\$*" = "image inspect -f {{.Id}} $LOCK_IMAGE" ] || exit 1
         cat "$WORK/image-id" 2>/dev/null || exit 1 ;;
-    compose) [ ! -e "$WORK/compose-fail" ] || exit 1; echo true > "$WORK/running"; echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log" ;;
+    compose)
+        [ ! -e "$WORK/compose-fail" ] || exit 1
+        echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log"
+        cat compose.yaml >> "$WORK/compose-files" || exit 1
+        case "\$4" in down) rm -f "$WORK/running" ;; up) echo true > "$WORK/running" ;; esac ;;
 esac
 STUB
 cat > "$WORK/bin/fake-ssh" <<STUB
@@ -478,5 +482,58 @@ deploy -y >/dev/null 2>&1 || true
 
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
+
+dir="$WORK/nas/fresh"
+remove() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$dir" bash ../deploy.sh remove --nas nas "$@"; }
+check "第一次部署前沒有目錄就不建備份" no "$([ -e "$dir.before-deploy" ] && echo yes || echo no)"
+mkdir "$dir/state"
+touch "$dir/.redeploy-pending" "$dir/.compose.yaml.new" "$dir/..env.new"
+: > "$WORK/docker.log"
+rc=0; out="$(remove --dry-run 2>&1)" || rc=$?
+check "remove dry-run 列出要停止的服務" "0 yes" "$rc $(grep -Eq 'down|停止|停掉' <<<"$out" && echo yes || echo no)"
+check "remove 回答 n 時取消" 1 "$(echo n | remove >/dev/null 2>&1; echo $?)"
+check "remove dry-run 和取消時不動容器和檔案" "0 8" "$(ups) $(ls -A "$dir" | wc -l)"
+check "remove 不需要 --syslog-host" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
+check "remove 沒備份時只執行 down" "compose -f compose.yaml down" "$(grep '^compose' "$WORK/docker.log")"
+check "remove 清掉已知檔案、暫存檔和空目錄" no "$([ -e "$dir" ] && echo yes || echo no)"
+
+dir="$WORK/nas/partial"
+mkdir -p "$dir/state"
+echo keep > "$dir/state/data"
+echo keep > "$dir/extra"
+touch "$dir/.env" "$dir/.redeploy-pending" "$dir/.other.new"
+: > "$WORK/docker.log"
+rc=0; out="$(remove -y 2>&1)" || rc=$?
+check "remove 沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 extra state" "$rc $(ups) $(ls -A "$dir" | xargs)"
+for f in state extra; do
+    check "remove 提示保留 $f" yes "$(grep -q "$f" <<<"$out" && echo yes || echo no)"
+done
+check "remove 保留非空的 state 和不認得的檔案" "keep keep" "$(cat "$dir/state/data" 2>/dev/null) $(cat "$dir/extra" 2>/dev/null)"
+
+dir="$WORK/nas/log-forwarder"
+bak="$dir.before-deploy"
+rm -rf "$dir" "$bak"
+mkdir "$dir" "$WORK/original"
+for f in compose.yaml fluent-bit.yaml docker-meta.lua .env; do
+    echo "old $f" > "$WORK/original/$f"
+done
+cp -a "$WORK/original/." "$dir/"
+touch "$dir/extra" "$dir/.redeploy-pending"
+deploy --dry-run >/dev/null 2>&1
+echo n | deploy >/dev/null 2>&1 || true
+check "部署 dry-run 和取消時不建立備份" no "$([ -e "$bak" ] && echo yes || echo no)"
+deploy -y >/dev/null 2>&1
+check "部署前只備份四個已知設定檔" yes "$(diff -qr "$WORK/original" "$bak" >/dev/null 2>&1 && echo yes || echo no)"
+rm -f "$dir/extra"
+NAS_IP=192.0.2.11 deploy -y >/dev/null
+check "再次部署不蓋掉最初的備份" yes "$(diff -qr "$WORK/original" "$bak" >/dev/null 2>&1 && echo yes || echo no)"
+: > "$WORK/docker.log"
+: > "$WORK/compose-env.log"
+: > "$WORK/compose-files"
+check "remove 有備份時成功" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
+check "remove 先 down 再啟動舊設定" $'compose -f compose.yaml down\ncompose -f compose.yaml up -d' "$(grep '^compose' "$WORK/docker.log")"
+check "down 和 up 都帶部署目錄" 2 "$(grep -cxF "LOG_FORWARDER_DIR=$dir" "$WORK/compose-env.log")"
+check "down 時用目前設定，up 時用舊設定" yes "$(cat ../compose.yaml "$WORK/original/compose.yaml" | cmp -s - "$WORK/compose-files" && echo yes || echo no)"
+check "remove 搬回原設定並刪除備份目錄" yes "$([ ! -e "$bak" ] && diff -qr "$WORK/original" "$dir" >/dev/null && echo yes || echo no)"
 
 exit "$FAILED"

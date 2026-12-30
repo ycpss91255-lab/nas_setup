@@ -52,6 +52,13 @@ set -e
 echo "\$*" >> "$WORK/nas.log"
 key() { printf '%s' "\$1" | tr '/:@' '___'; }
 case "\$1" in
+    tag)
+        case "\$2" in
+            sha256:*) grep -qxF "\$2" "$WORK/nas/"* || exit 1; echo "\$2" > "$WORK/nas/\$(key "\$3")" ;;
+            *) cp "$WORK/nas/\$(key "\$2")" "$WORK/nas/\$(key "\$3")" ;;
+        esac ;;
+    rmi)
+        rm "$WORK/nas/\$(key "\$2")" ;;
     load)
         [ ! -e "$WORK/nas-load-fail" ] || { echo "load error" >&2; exit 1; }
         s="\$(mktemp -d)"

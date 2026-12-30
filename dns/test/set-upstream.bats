@@ -124,3 +124,69 @@ root_forward() { awk '/^\. \{/{r=1} r && /^[[:space:]]*forward /{print; exit}' "
     found="$(grep -nE '^[[:space:]]*#' Corefile.example compose.yaml set-upstream.sh test/compose.test.yaml | grep -v ':1:#!' || true)"
     [ -z "$found" ] || { echo "$found"; false; }
 }
+
+restore_corefile() { sh /repo/dns/set-upstream.sh restore --corefile "$C" "$@"; }
+
+@test "set-upstream:用法列出 restore" {
+    run u --help
+    [[ "$output" == *"set-upstream.sh restore"* ]]
+}
+
+@test "set-upstream:restore 依檔名從最後一份逐次還原,保留目前權限" {
+    first="$C.bak-20260101-000000-aaaaaa"
+    last="$C.bak-20260101-000000-zzzzzz"
+    cp "$C" "$T/original"
+    u --upstream 198.51.100.53 --no-restart
+    mv "$C".bak-* "$first"
+    cp "$C" "$last"
+    cp "$C" "$T/second"
+    touch -t 202001010000 "$last"
+    sed -i 's/198\.51\.100\.53/203.0.113.53/' "$C"
+    chmod 0600 "$C"
+    run restore_corefile --container test-dns
+    [ "$status" -eq 0 ]
+    [ "$(root_forward)" = "    forward . 198.51.100.53 {" ]
+    cmp "$C" "$T/second"
+    [ "$(stat -c %a "$C")" = 600 ]
+    [ ! -e "$last" ]
+    cmp "$first" "$T/original"
+    grep -qx 'docker restart test-dns' "$T/calls"
+    grep -q '^docker inspect .* test-dns$' "$T/calls"
+    rm "$T/calls"
+    run restore_corefile --no-restart
+    [ "$status" -eq 0 ]
+    cmp "$C" "$T/original"
+    [ ! -e "$T/calls" ]
+    [ -z "$(ls "$C".bak-* 2>/dev/null)" ]
+}
+
+@test "set-upstream:restore 沒有備份時報錯,不改檔也不重啟" {
+    cp "$C" "$T/before"
+    run restore_corefile
+    [ "$status" -eq 1 ]
+    [[ "$output" == *備份* ]]
+    cmp "$C" "$T/before"
+    [ ! -e "$T/calls" ]
+}
+
+@test "set-upstream:restore --dry-run 只顯示差異,保留備份" {
+    cp "$C" "$T/original"
+    u --upstream 198.51.100.53 --no-restart
+    cp "$C" "$T/before"
+    run restore_corefile --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"198.51.100.53"* ]]
+    [[ "$output" == *"192.0.2.1 192.0.2.3"* ]]
+    cmp "$C" "$T/before"
+    cmp "$T/original" "$C".bak-*
+    [ ! -e "$T/calls" ]
+}
+
+@test "set-upstream:restore 重啟後容器異常時保留備份" {
+    cp "$C" "$T/original"
+    u --upstream 198.51.100.53 --no-restart
+    FAKE_STATE="restarting true 3" run restore_corefile
+    [ "$status" -ne 0 ]
+    grep -qx 'docker restart dns' "$T/calls"
+    cmp "$T/original" "$C".bak-*
+}
