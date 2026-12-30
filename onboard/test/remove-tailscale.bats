@@ -2,15 +2,18 @@
 
 load helper
 
+STATE=/var/lib/onboard/restore/remove-tailscale
+
 setup() {
     common_setup
+    rm -rf "$STATE"
     stub systemctl
     stub apt-get
     stub dpkg-query 'exit 1'
     rm -rf /etc/apt/sources.list.d/tailscale.list* /var/lib/tailscale*
     setup_done
 }
-teardown() { setup_ok || return 0; rm -rf /etc/apt/sources.list.d/tailscale.list* /var/lib/tailscale*; common_teardown; }
+teardown() { setup_ok || return 0; rm -rf "$STATE"; rm -rf /etc/apt/sources.list.d/tailscale.list* /var/lib/tailscale*; common_teardown; }
 s() { bash /repo/onboard/remove-tailscale.sh "$@"; }
 installed() {
     stub dpkg-query 'echo "install ok installed"'
@@ -52,4 +55,35 @@ installed() {
     installed
     run s check
     [ "$status" -ne 0 ]
+}
+
+@test "remove-tailscale:restore 沒有備份時失敗並說明原因" {
+    run s restore
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+}
+
+@test "remove-tailscale:here 建立 restore 備份但不保存節點金鑰" {
+    installed
+    echo fake-node-key > /var/lib/tailscale/tailscaled.state
+    s here
+    [ -n "$(find "$STATE" -type f -print -quit)" ]
+    ! grep -rq fake-node-key "$STATE" || false
+}
+
+@test "remove-tailscale:restore 重裝並提示用 tailscale up 重新加入" {
+    installed
+    s here
+    stub dpkg-query 'exit 1'
+    : > "$T/log/calls"
+    run s restore --dry-run
+    [ "$status" -eq 0 ]
+    [ ! -e /etc/apt/sources.list.d/tailscale.list ]
+    ! calls | grep -q '^apt-get ' || false
+    run s restore
+    [ "$status" -eq 0 ]
+    calls | grep -Eq '^apt-get (.* )?install (.* )?tailscale( |$)'
+    [[ "$output" == *"tailscale up"* ]]
+    [[ "$output" =~ 重新(加入|登入|認證|授權|驗證) ]]
+    ! calls | grep -q '^tailscale up' || false
 }

@@ -2,6 +2,8 @@
 
 load helper
 
+STATE=/var/lib/onboard/restore/docker-engine
+
 S=/repo/onboard/docker-engine.sh
 SRC=/etc/apt/sources.list.d/docker.sources
 KEY=/etc/apt/keyrings/docker.asc
@@ -14,6 +16,7 @@ Pin-Priority: 700'
 
 setup() {
     common_setup
+    rm -rf "$STATE"
     rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN"
     stub curl 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo "fake key" > "$2"; fi; shift; done'
     stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"; echo "fpr:::::::::${FAKE_FPR:-'"$FPR"'}:"'
@@ -26,6 +29,7 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
+    rm -rf "$STATE"
     rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN" /etc/apt/sources.list.d/zz-test-*
     rm -rf "/var/backups/docker-apt-${T##*/}"
     common_teardown
@@ -519,4 +523,45 @@ assert_pin_unchanged_on_rerun() {
     [ "$status" -eq 0 ]
     run bash "$S" check
     [ "$status" -eq 0 ]
+}
+
+@test "docker-engine:restore 沒有備份時失敗並說明原因" {
+    run bash "$S" restore
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+}
+
+@test "docker-engine:here 建立 restore 備份，重跑後還原最初的來源、金鑰與 pin，保留既有套件" {
+    official_installed
+    mkdir -p /etc/apt/keyrings /etc/apt/preferences.d
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$legacy"
+    cp "$legacy" "$T/legacy"
+    echo old-source > "$SRC"
+    echo old-key > "$KEY"
+    echo old-pin > "$PIN"
+    bash "$S" here
+    [ -n "$(find "$STATE" -type f -print -quit)" ]
+    bash "$S" here
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    cmp "$T/legacy" "$legacy"
+    [ "$(cat "$SRC")" = old-source ]
+    [ "$(cat "$KEY")" = old-key ]
+    [ "$(cat "$PIN")" = old-pin ]
+    ! calls | grep -Eq '^apt-get (.* )?(remove|purge) ' || false
+}
+
+@test "docker-engine:restore 移除新裝的 Docker 和新增的設定" {
+    export FAKE_INSTALLED=
+    bash "$S" here
+    official_installed
+    : > "$T/log/calls"
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    [ ! -e "$SRC" ]
+    [ ! -e "$KEY" ]
+    [ ! -e "$PIN" ]
+    calls | grep -E '^apt-get (.* )?(remove|purge) ' | grep -Eq ' docker-ce( |$)'
 }

@@ -2,14 +2,17 @@
 
 load helper
 
+STATE=/var/lib/onboard/restore/time-sync
+
 setup() {
     common_setup
+    rm -rf "$STATE"
     rm -rf /etc/chrony /etc/systemd/timesyncd.conf.d /etc/systemd/timesyncd.conf
     stub systemctl
     stub timedatectl
     setup_done
 }
-teardown() { setup_ok || return 0; rm -rf /etc/chrony /etc/systemd/timesyncd.conf.d /etc/systemd/timesyncd.conf; common_teardown; }
+teardown() { setup_ok || return 0; rm -rf "$STATE"; rm -rf /etc/chrony /etc/systemd/timesyncd.conf.d /etc/systemd/timesyncd.conf; common_teardown; }
 s() { bash /repo/onboard/time-sync.sh "$@"; }
 chrony_box() {
     mkdir -p /etc/chrony/sources.d
@@ -127,4 +130,46 @@ chrony_box() {
     [ "$status" -eq 0 ]
     ! grep -Eq '^pool[[:space:]]' /etc/chrony/conf.d/10-pool.conf || false
     ls /etc/chrony/conf.d/10-pool.conf.bak-* >/dev/null
+}
+
+@test "time-sync:restore 沒有備份時失敗並說明原因" {
+    run s restore
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+}
+
+@test "time-sync:here 建立 restore 備份，重跑後仍還原最初的 chrony 設定與來源" {
+    chrony_box
+    cp -a /etc/chrony "$T/before"
+    s here --server 192.0.2.10
+    [ -n "$(find "$STATE" -type f -print -quit)" ]
+    s here --server 192.0.2.11
+    : > "$T/log/calls"
+    run s restore
+    [ "$status" -eq 0 ]
+    cmp "$T/before/chrony.conf" /etc/chrony/chrony.conf
+    cmp "$T/before/sources.d/lab.sources" /etc/chrony/sources.d/lab.sources
+    [ ! -e /etc/chrony/sources.d/nas.sources ]
+    calls | grep -q 'systemctl restart chrony'
+}
+
+@test "time-sync:restore 移除新增的設定，讓 timesyncd 回到停用且停止的狀態" {
+    stub systemctl 'case "$1" in
+        is-active) echo inactive; exit 3 ;;
+        is-enabled) echo disabled; exit 1 ;;
+    esac'
+    stub timedatectl 'if [ "$1" = show ]; then echo no; fi'
+    s here --server 192.0.2.10 --impl timesyncd
+    f=/etc/systemd/timesyncd.conf.d/zz-nas.conf
+    [ -f "$f" ]
+    : > "$T/log/calls"
+    run s restore --dry-run
+    [ "$status" -eq 0 ]
+    [ -f "$f" ]
+    ! calls | grep -Eq 'set-ntp|systemctl (disable|stop)' || false
+    run s restore
+    [ "$status" -eq 0 ]
+    [ ! -e "$f" ]
+    calls | grep -Eq 'timedatectl set-ntp false|systemctl disable .*systemd-timesyncd'
+    calls | grep -Eq 'timedatectl set-ntp false|systemctl (stop|disable --now) .*systemd-timesyncd'
 }

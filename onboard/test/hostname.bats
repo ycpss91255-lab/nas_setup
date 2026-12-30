@@ -2,8 +2,11 @@
 
 load helper
 
+STATE=/var/lib/onboard/restore/hostname
+
 setup() {
     common_setup
+    rm -rf "$STATE"
     cp -a /etc/hosts "$T/hosts.orig"
     rm -rf /etc/cloud
     printf 'old-name\n' > "$T/hn"
@@ -11,7 +14,7 @@ setup() {
     printf '127.0.0.1 localhost\n127.0.1.1 old-name\n::1 localhost\n' > /etc/hosts
     setup_done
 }
-teardown() { setup_ok || return 0; restore "$T/hosts.orig" /etc/hosts; rm -f /etc/hosts.bak-*; rm -rf /etc/cloud; common_teardown; }
+teardown() { setup_ok || return 0; rm -rf "$STATE"; restore "$T/hosts.orig" /etc/hosts; rm -f /etc/hosts.bak-*; rm -rf /etc/cloud; common_teardown; }
 s() { bash /repo/onboard/hostname.sh "$@"; }
 
 @test "hostname:設定名稱並改掉 127.0.1.1 那行" {
@@ -66,4 +69,33 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     s here --name node-01
     run s check --name node-01
     [ "$status" -eq 0 ]
+}
+
+@test "hostname:restore 沒有備份時失敗並說明原因" {
+    run s restore
+    [ "$status" -ne 0 ]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+}
+
+@test "hostname:here 建立 restore 備份，重跑後仍還原最初的名稱和檔案" {
+    cp /etc/hosts "$T/before"
+    mkdir -p /etc/cloud/cloud.cfg.d
+    : > /etc/cloud/cloud.cfg
+    s here --name node-01
+    [ -n "$(find "$STATE" -type f -print -quit)" ]
+    s here --name node-02
+    run s restore
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/hn")" = old-name ]
+    cmp "$T/before" /etc/hosts
+    [ ! -e /etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg ]
+}
+
+@test "hostname:restore --dry-run 保留目前的名稱和檔案" {
+    s here --name node-01
+    cp /etc/hosts "$T/after"
+    run s restore --dry-run
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/hn")" = node-01 ]
+    cmp "$T/after" /etc/hosts
 }
