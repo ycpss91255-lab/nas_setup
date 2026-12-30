@@ -47,19 +47,19 @@ check_paths() {
     ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$P"
     run bash "$P" --help
     [ "$status" -eq 0 ]
-    [[ "$output" == *.SHA256SUMS* ]]
+    [[ "$output" == *管理員用/SHA256SUMS* ]]
     [[ "$output" == *"publish-kit.sh --config <設定檔>"* ]]
     [[ "$output" == *"publish-kit.sh <成品資料夾> <目的地>..."* ]]
     [[ "$output" != *--backup* ]]
     [[ "$output" != *PUBLISH_BACKUP* ]]
 }
 
-@test "複製 .SHA256SUMS 列的檔案到每個資料夾，並核對" {
+@test "複製 管理員用/SHA256SUMS 列的檔案到每個資料夾，並核對" {
     run bash "$P" "$KIT" "$T/a" "$T/b"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for d in a b; do
-        (cd "$T/$d" && sha256sum -c --quiet .SHA256SUMS)
-        [ -s "$T/$d/.SHA256SUMS" ]
+        (cd "$T/$d" && sha256sum -c --quiet 管理員用/SHA256SUMS)
+        [ -s "$T/$d/管理員用/SHA256SUMS" ]
     done
 }
 
@@ -81,7 +81,7 @@ check_paths() {
     [ "$status" -ne 0 ]
     [[ "$output" == *不再備份* ]]
     [ "$(cat "$T/a/Linux/wifi-setup-linux.sh")" = old ]
-    [ ! -e "$T/a/.SHA256SUMS" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
 }
 
 @test "設定檔含 PUBLISH_BACKUP 時提示刪掉且不發佈" {
@@ -90,7 +90,7 @@ check_paths() {
     [ "$status" -ne 0 ]
     [[ "$output" == *PUBLISH_BACKUP* ]]
     [[ "$output" == *刪掉* ]]
-    [ ! -e "$T/a/.SHA256SUMS" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
 }
 
 @test "資料夾不存在時停止(隨身碟沒插、NAS 沒掛上)" {
@@ -99,7 +99,7 @@ check_paths() {
     [[ "$output" == *"$T/nope"* ]]
 }
 
-@test "成品的 .SHA256SUMS 對不上時停止，不發佈" {
+@test "成品的 管理員用/SHA256SUMS 對不上時停止，不發佈" {
     cp -r "$KIT" "$T/kit"
     echo x >> "$T/kit/Linux/wifi-setup-linux.sh"
     run bash "$P" "$T/kit" "$T/a"
@@ -113,7 +113,7 @@ check_paths() {
     PATH="$T/bin:$PATH" run bash "$P" "$KIT" "nas-host:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -qx nas-host "$T/ssh-hosts"
-    (cd "$T/共用 資源" && sha256sum -c --quiet .SHA256SUMS)
+    (cd "$T/共用 資源" && sha256sum -c --quiet 管理員用/SHA256SUMS)
 }
 
 @test "--config 的 PUBLISH 列出發佈位置,OUT 是成品" {
@@ -122,20 +122,20 @@ check_paths() {
     run bash "$P" --config "$T/kit.conf"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for d in a b; do
-        cmp "$KIT/.SHA256SUMS" "$T/$d/.SHA256SUMS"
+        cmp "$KIT/管理員用/SHA256SUMS" "$T/$d/管理員用/SHA256SUMS"
         cmp "$KIT/Android/wifi-ca.pem" "$T/$d/Android/wifi-ca.pem"
     done
 }
 
-@test "內容相同的檔案不重寫,.SHA256SUMS 不留備份" {
+@test "內容相同的檔案不重寫,管理員用/SHA256SUMS 不留備份" {
     save_parent_paths
     bash "$P" "$KIT" "$T/a" >/dev/null
     touch -d '2000-01-01' "$T/a/Android/wifi-ca.pem"
-    echo old > "$T/a/.SHA256SUMS"
+    echo old > "$T/a/管理員用/SHA256SUMS"
     run bash "$P" "$KIT" "$T/a"
     [ "$status" -eq 0 ]
     [ "$(stat -c %Y "$T/a/Android/wifi-ca.pem")" = "$(date -d 2000-01-01 +%s)" ]
-    cmp "$KIT/.SHA256SUMS" "$T/a/.SHA256SUMS"
+    cmp "$KIT/管理員用/SHA256SUMS" "$T/a/管理員用/SHA256SUMS"
     check_paths "$KIT" "$T/a"
 }
 
@@ -145,7 +145,7 @@ check_paths() {
     [ "$status" -ne 0 ]
     [[ "$output" == *wifi-ca.pem*不是一般檔案* ]]
     [ -d "$T/a/Android/wifi-ca.pem" ]
-    [ ! -e "$T/a/.SHA256SUMS" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
 }
 
 @test "目的地的檔案是符號連結時停止，不寫到別的地方" {
@@ -186,7 +186,7 @@ check_paths() {
     printf 'OUT=%s\nPUBLISH=%s\n' "$KIT" "$T/a" > "$T/home/.config/lab-wifi/kit.conf"
     run bash "$P"
     [ "$status" -ne 0 ]
-    [ ! -e "$T/a/.SHA256SUMS" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
 }
 
 @test "--config 和 --backup 一起給、沒有目的地參數時停止" {
@@ -194,28 +194,28 @@ check_paths() {
     run bash "$P" --config "$T/kit.conf" --backup "$T/old"
     [ "$status" -ne 0 ]
     [[ "$output" == *不再備份* ]]
-    [ ! -e "$T/a/.SHA256SUMS" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
 }
 
-@test "目的地還沒有系統資料夾時自動建立，.SHA256SUMS 列的檔案都放進去" {
+@test "目的地還沒有系統資料夾時自動建立，管理員用/SHA256SUMS 列的檔案都放進去" {
     mkdir -p "$T/c"
     run bash "$P" "$KIT" "$T/c"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for d in Windows macOS與iPhone Android Linux; do [ -d "$T/c/$d" ] || { echo "$d"; false; }; done
-    (cd "$T/c" && sha256sum -c --quiet .SHA256SUMS)
-    [ "$(cd "$T/c" && find . -type f ! -name .SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$KIT/.SHA256SUMS" | sort)" ]
+    (cd "$T/c" && sha256sum -c --quiet 管理員用/SHA256SUMS)
+    [ "$(cd "$T/c" && find . -type f ! -path ./管理員用/SHA256SUMS | sed 's|^\./||' | sort)" = "$(sed -E 's/^[0-9a-f]{64}  //' "$KIT/管理員用/SHA256SUMS" | sort)" ]
 }
 
 @test "遠端子資料夾的舊檔直接換新，不留備份" {
-    mkdir -p "$T/共用 資源/Windows"
-    echo old > "$T/共用 資源/Windows/wifi-setup-windows.ps1"
+    mkdir -p "$T/共用 資源/Windows/scripts"
+    echo old > "$T/共用 資源/Windows/scripts/wifi-setup-windows.ps1"
     touch "$T/ssh-hosts"
     save_parent_paths
     PATH="$T/bin:$PATH" run bash "$P" "$KIT" "nas:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    cmp "$KIT/Windows/wifi-setup-windows.ps1" "$T/共用 資源/Windows/wifi-setup-windows.ps1"
+    cmp "$KIT/Windows/scripts/wifi-setup-windows.ps1" "$T/共用 資源/Windows/scripts/wifi-setup-windows.ps1"
     check_paths "$KIT" "$T/共用 資源"
-    (cd "$T/共用 資源" && sha256sum -c --quiet .SHA256SUMS)
+    (cd "$T/共用 資源" && sha256sum -c --quiet 管理員用/SHA256SUMS)
 }
 
 @test "目的地的系統資料夾是符號連結時停止，什麼都不改" {
@@ -236,12 +236,12 @@ check_paths() {
     [ "$(ls -A "$T/c")" = Linux ]
 }
 
-@test ".SHA256SUMS 的路徑有 ..、/ 開頭、空的一段時停止(檔案存在、雜湊也對)" {
+@test "管理員用/SHA256SUMS 的路徑有 ..、/ 開頭、空的一段時停止(檔案存在、雜湊也對)" {
     for bad in '../x' "$T/x" 'Linux//wifi-ca.pem' 'Linux/../Windows/wifi-ca.crt' './SHA256SUMS.x' 'Linux/./wifi-ca.pem'; do
         rm -rf "$T/kit" "$T/b"; mkdir -p "$T/b"; cp -r "$KIT" "$T/kit"; echo x > "$T/x"; echo y > "$T/kit/SHA256SUMS.x"
         h="$(cd "$T/kit" && sha256sum < "$bad" | cut -d' ' -f1)"
-        printf '%s  %s\n' "$h" "$bad" >> "$T/kit/.SHA256SUMS"
-        (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS) || { echo "前提不成立:$bad"; false; }
+        printf '%s  %s\n' "$h" "$bad" >> "$T/kit/管理員用/SHA256SUMS"
+        (cd "$T/kit" && sha256sum -c --quiet 管理員用/SHA256SUMS) || { echo "前提不成立:$bad"; false; }
         run bash "$P" "$T/kit" "$T/b"
         [ "$status" -ne 0 ] || { echo "沒擋:$bad"; false; }
         [[ "$output" == *檔名不對* ]] || { echo "$bad: $output"; false; }
@@ -257,6 +257,15 @@ check_paths() {
     [ -z "$(ls -A "$T/elsewhere")" ]
 }
 
+@test "發佈後刪除舊版隱藏清單和 Windows 資料夾裡的舊腳本" {
+    mkdir "$T/a/Windows"
+    old=(.SHA256SUMS Windows/wifi-{setup,mac}-windows.{ps1,cmd})
+    for f in "${old[@]}"; do echo old > "$T/a/$f"; done
+    bash "$P" "$KIT" "$T/a"
+    for f in "${old[@]}"; do [ ! -e "$T/a/$f" ]; done
+    (cd "$T/a" && sha256sum -c --quiet 管理員用/SHA256SUMS)
+}
+
 @test "目的地還有舊版看得到的 SHA256SUMS 時，直接刪掉不備份" {
     echo old > "$T/a/SHA256SUMS"
     save_parent_paths
@@ -264,7 +273,7 @@ check_paths() {
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ ! -e "$T/a/SHA256SUMS" ]
     check_paths "$KIT" "$T/a"
-    (cd "$T/a" && sha256sum -c --quiet .SHA256SUMS)
+    (cd "$T/a" && sha256sum -c --quiet 管理員用/SHA256SUMS)
 }
 
 @test "目的地已有的系統資料夾不能寫入時，什麼都不改就停止" {
@@ -278,9 +287,9 @@ check_paths() {
 }
 
 @test "多層子資料夾的上層是符號連結時停止，不寫到別的地方" {
-    mkdir -p "$T/k2/Linux/images" "$T/elsewhere/images" "$T/c"
+    mkdir -p "$T/k2/管理員用" "$T/k2/Linux/images" "$T/elsewhere/images" "$T/c"
     echo png > "$T/k2/Linux/images/x.png"
-    (cd "$T/k2" && sha256sum Linux/images/x.png > .SHA256SUMS)
+    (cd "$T/k2" && sha256sum Linux/images/x.png > 管理員用/SHA256SUMS)
     ln -s "$T/elsewhere" "$T/c/Linux"
     run bash "$P" "$T/k2" "$T/c"
     [ "$status" -ne 0 ]
@@ -288,9 +297,9 @@ check_paths() {
 }
 
 @test "多層子資料夾沒有時逐層建立" {
-    mkdir -p "$T/k2/Linux/images" "$T/c"
+    mkdir -p "$T/k2/管理員用" "$T/k2/Linux/images" "$T/c"
     echo png > "$T/k2/Linux/images/x.png"
-    (cd "$T/k2" && sha256sum Linux/images/x.png > .SHA256SUMS)
+    (cd "$T/k2" && sha256sum Linux/images/x.png > 管理員用/SHA256SUMS)
     run bash "$P" "$T/k2" "$T/c"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/c/Linux/images/x.png")" = png ]
@@ -328,7 +337,7 @@ check_unmodified() {
 @test "直接移除頂層舊平放版檔案，保留清單內和其他檔案" {
     cp -r "$KIT" "$T/kit"
     echo current > "$T/kit/CONNECT.md"
-    (cd "$T/kit" && sha256sum CONNECT.md >> .SHA256SUMS)
+    (cd "$T/kit" && sha256sum CONNECT.md >> 管理員用/SHA256SUMS)
     old=(連線說明.md wifi-mac-linux.sh wifi-mac-macos.command wifi-mac-windows.cmd wifi-mac-windows.ps1 wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-ca.pem wifi-ca.crt Old.mobileconfig Other.mobileconfig)
     for f in "${old[@]}" CONNECT.md other.md Linux/Old.mobileconfig; do echo old > "$T/a/$f"; done
     save_parent_paths

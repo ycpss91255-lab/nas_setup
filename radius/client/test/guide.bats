@@ -11,13 +11,13 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint "-$1" | sed 's/.*=//'; }
 
 links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep -v '://' || true; }
 
-@test "--guide 產生最上層說明和每個系統資料夾裡的說明，都加進 .SHA256SUMS" {
+@test "--guide 產生最上層說明和每個系統資料夾裡的說明，都加進 管理員用/SHA256SUMS" {
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for f in 連線說明.md $OS_DOCS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
-        grep -q " $f\$" "$T/kit/.SHA256SUMS" || { echo ".SHA256SUMS 沒有 $f"; false; }
+        grep -q " $f\$" "$T/kit/管理員用/SHA256SUMS" || { echo "管理員用/SHA256SUMS 沒有 $f"; false; }
     done
     run grep -rn 'YOUR_SSID' "$T/kit" --include='*.md'
     [ "$status" -eq 1 ]
@@ -25,7 +25,7 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     grep -q "ssid 'LabWiFi'" "$T/kit/Linux/連線說明-Linux.md"
     grep -qF '`LabWiFi.mobileconfig`' "$T/kit/macOS與iPhone/連線說明-macOS.md"
     grep -q 'YOUR_ACCOUNT' "$T/kit/Linux/連線說明-Linux.md"
-    (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS)
+    (cd "$T/kit" && sha256sum -c --quiet 管理員用/SHA256SUMS)
 }
 
 @test "說明副本除了 Wi-Fi 名稱以外，和 repo 的說明一樣" {
@@ -357,10 +357,40 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
+@test "Windows 說明照 owner 實測意見:先新增網路再關隨機位址、網域在指紋前、不教 WPA3、每行一個動作" {
+    f="$GUIDE/Windows/連線說明-Windows.md"
+    ! grep -n 'microsoft\.com' "$f" || false
+    ! grep -n 'WPA3' "$f" || false
+    grep -Fq '「即使此網路未廣播，還是進行連線」' "$f"
+    grep -Fq '`anonymous` 是為了不在空中明文傳送帳號，大家都填一樣沒問題' "$f"
+    [ "$(grep -n '^### 新增網路$' "$f" | cut -d: -f1)" -lt "$(grep -n '^### 關閉隨機硬體位址$' "$f" | cut -d: -f1)" ]
+    [ "$(grep -n '^| 伺服器網域 |' "$f" | cut -d: -f1)" -lt "$(grep -n '^| 受信任的伺服器憑證指紋 |' "$f" | cut -d: -f1)" ]
+    ! grep -nE '^[0-9]+\. .*。.+' "$f" || false
+    ! grep -n '→' "$f" || false
+    for h in '## 圖形介面設定' '## 用指令設定'; do
+        n=$(awk -v h="$h" '
+            $0 == h { s = 1; prev = $0; next }
+            s && /^## / { s = 0 }
+            s && /^[0-9]+\. / { k = $0 + 0; if (!inlist) { ok = (prev == "" && k == 1); e = 1 } else if (k != ++e) ok = 0; if (ok) c++; else bad = 1; inlist = 1; prev = $0; next }
+            { inlist = 0; prev = $0 }
+            END { print bad ? 0 : c + 0 }
+        ' "$f")
+        [ "$n" -ge 3 ] || { echo "$h 的手動步驟只有 $n 行是編號清單"; false; }
+    done
+}
+
+@test "README 的 Windows 移除指令用 Bypass 執行，不教 -Security Auto/WPA3ENT" {
+    r=/repo/radius/README.md
+    grep -Fq 'powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifi-setup-windows.ps1 -Remove' "$r"
+    ! grep -nE -- '-Security (Auto|WPA3ENT)' "$r" || false
+}
+
 check_settings() {
     local doc="$1" cmd quick manual gui ca_path
     case "$2" in
         Windows)
+            grep -Fq '`wifi-windows.cmd`' "$doc" &&
+            grep -Fxq '| 安全性類型 | WPA2-Enterprise AES |' "$doc" &&
             grep -Fxq '| 網路名稱 | `YOUR_SSID` |' "$doc" &&
             grep -Fxq '| EAP 方法 | EAP-TTLS |' "$doc" &&
             grep -q '^| 驗證方法 | .*（PAP） |$' "$doc" &&
@@ -519,7 +549,7 @@ check_settings() {
     done
     grep -Fxq '2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填。GNOME 要先按「連線」存檔，齒輪才會出現。' "$GUIDE/Linux/連線說明-Linux.md"
     grep -Fxq '3. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。' "$GUIDE/Linux/連線說明-Linux.md"
-    grep -Fxq -- '- 除了照步驟安裝實驗室憑證的那一次，連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」，並通知實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi。' "$GUIDE/連線說明.md"
+    grep -Fxq -- '- 除了安裝實驗室憑證那一次，之後連線若再跳出「信任這個憑證」，代表連到的可能不是實驗室 Wi-Fi，選「否」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
         grep -qE '(私密|專用) Wi-Fi 位址' "$doc"
@@ -528,14 +558,14 @@ check_settings() {
     done
 }
 
-@test "說明資料夾裡的 PNG 圖片也放進成品，.SHA256SUMS 有列，連結連得到" {
+@test "說明資料夾裡的 PNG 圖片也放進成品，管理員用/SHA256SUMS 有列，連結連得到" {
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for img in 00-wifi-list.png 01a-connect.png 02-identity.png; do
         grep '^!\[' "$T/kit/Linux/連線說明-Linux.md" | grep -Fq "](images/$img)"
         cmp "$T/guide/Linux/images/$img" "$T/kit/Linux/images/$img"
-        grep -Fq " Linux/images/$img" "$T/kit/.SHA256SUMS"
+        grep -Fq " Linux/images/$img" "$T/kit/管理員用/SHA256SUMS"
     done
     [ "$(stat -c %a "$T/kit/Linux/images")" = 755 ]
 }
