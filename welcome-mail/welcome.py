@@ -14,7 +14,7 @@ import ldap
 
 
 _unwritten_faults = {}
-STATE_ERROR = "帳號通知服務無法讀寫狀態或設定檔。"
+STATE_ERROR = "Welcome mail service cannot read or write its state or config files."
 
 
 def send_mail(address, uid, cn, *, nas_url, sender_file, password_file, template):
@@ -98,7 +98,7 @@ class Consumer:
         try:
             self.send(address, uid, cn)
         except (OSError, ValueError):
-            self.report_err("mail", "帳號通知信寄送失敗。")
+            self.report_err("mail", "Welcome mail delivery failed.")
             return
         self.notified[uuid] = True
         self.save()
@@ -130,12 +130,12 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
                 failures = 0 if consumer.refreshed else failures + 1
                 if failures < max_attempts:
                     sleep(2 ** max(0, failures - 1))
-        report_once("ldap", "帳號通知服務連不上目錄伺服器。")
+        report_once("ldap", "Welcome mail service cannot reach the LDAP server.")
     except (ValueError, OSError):
         report_once("state", STATE_ERROR)
     except Exception as exc:
         print(type(exc).__name__, file=sys.stderr)
-        report_once("crash", "帳號通知服務異常停止。")
+        report_once("crash", "Welcome mail service stopped unexpectedly.")
     return 1
 
 
