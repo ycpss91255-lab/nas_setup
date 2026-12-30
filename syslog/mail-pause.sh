@@ -92,11 +92,7 @@ if [[ $action != status ]]; then
     backup=$(admin mktemp -d "/share/nas-backup/syslog-mail-$action-$3-XXXXXX")
     admin chmod 700 "$backup"
     admin cp "$config" /etc/rsyslog.conf "$cron" "$backup/"
-    files=("$backup/syslog_server.conf" "$backup/rsyslog.conf" "$backup/crontab")
-    if command -v setfacl >/dev/null; then
-        admin setfacl -b "${files[@]}"
-    fi
-    admin chmod 600 "${files[@]}"
+    admin chmod 600 "$backup/syslog_server.conf" "$backup/rsyslog.conf" "$backup/crontab"
 
     if [[ $action == resume ]]; then
         admin /sbin/setcfg Global "alert mail" TRUE -f "$config"
@@ -105,7 +101,7 @@ if [[ $action != status ]]; then
     if [[ $action == pause ]]; then
         now=$(date +%s)
         epoch=$(( (now + minutes * 60 + 59) / 60 * 60 ))
-        job="* * * * * [ \"\$(date +\%s)\" -ge $epoch ] && { /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; /bin/sed -i '/nas_setup-mail-pause/d' $cron; exec /usr/bin/crontab $cron; } || : #nas_setup-mail-pause"
+        job="* * * * * [ \"\$(date +\%s)\" -ge $epoch ] && { /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 && /bin/sed -i '/nas_setup-mail-pause/d' $cron && exec /usr/bin/crontab $cron; } || : #nas_setup-mail-pause"
         admin sh -c '
             if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
             printf "%s\n" "$1" >> "$2"
