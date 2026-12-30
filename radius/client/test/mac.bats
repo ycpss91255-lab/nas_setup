@@ -6,7 +6,8 @@ setup() {
     mkdir "$HOME"
     printf '#!/bin/sh\necho sample\n' > "$T/hostname"
     chmod +x "$T/hostname"
-    file="$T/mac-sample.txt"
+    mkdir "$HOME/Desktop"
+    file="$HOME/Desktop/mac-sample.txt"
 }
 
 check_report() {
@@ -19,12 +20,12 @@ check_report() {
     [[ "$report" == *sample*"$2"*Wi-Fi*"02:00:00:00:00:01"*Permanent*"02:00:00:00:00:02"*"$3"*Wired*"02:00:00:00:00:03"* ]]
     [[ "$report" != *virtual* && "$report" != *:04* ]]
     [ "$(grep -o ':03' "$file" | wc -l)" = 1 ]
+    [ ! -e "$T/mac-sample.txt" ]
     mv "$file" "$T/english"
-    mkdir "$file" "$HOME/Desktop"
     run bash "$script" --lang zh
     [ "$status" = 0 ]
-    [[ "$output" == *"$HOME/Desktop/mac-sample.txt"*把這個檔案交給管理者* ]]
-    cmp "$T/english" "$HOME/Desktop/mac-sample.txt"
+    [[ "$output" == *"$file"*把這個檔案交給管理者* ]]
+    cmp "$T/english" "$file"
     rm -r "$HOME/Desktop"
     bash "$script"
     cmp "$T/english" "$HOME/mac-sample.txt"

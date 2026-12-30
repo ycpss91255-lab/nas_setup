@@ -177,9 +177,12 @@ Describe 'wifi-mac-windows' {
         }
         $scriptPath = Join-Path $TestDrive 'wifi-mac-windows.ps1'
         Copy-Item (Join-Path $Kit 'wifi-mac-windows.ps1') $scriptPath
-        $file = Join-Path $TestDrive 'mac-sample.txt'
+        $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+        if (!$desktop) { $desktop = $HOME }
+        $file = Join-Path $desktop 'mac-sample.txt'
         (& $scriptPath | Out-String) | Should -Match 'Give this file to the lab administrator'
         Should -Invoke Get-NetAdapter -ParameterFilter { $Physical } -Times 1
+        Join-Path $TestDrive 'mac-sample.txt' | Should -Not -Exist
         $report = Get-Content -Raw $file
         $report | Should -Match '(?s)sample.*Radio.*Wi-Fi.*02-00-00-00-00-01.*Permanent.*02-00-00-00-00-02.*<== Wi-Fi.*LAN.*Wired'
         ([regex]::Matches($report, '02-00-00-00-00-03')).Count | Should -Be 1
