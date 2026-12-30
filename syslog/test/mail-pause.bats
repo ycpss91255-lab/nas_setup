@@ -13,6 +13,7 @@ setup() {
     cron="$S/etc/config/crontab"
     config="$S/etc/config/syslog_server.conf"
     backups="$S/share/nas-backup"
+    state="$S/etc/config/nas_setup-mail-pause.until"
     mkdir -p "$S/bin" "$S/etc/config" "$backups"
     printf '[Global]\nalert mail = TRUE\n' > "$config"
     printf '0 3 * * * /bin/true' > "$cron"
@@ -165,7 +166,7 @@ cron_job() {
     sed -nE '/nas_setup-mail-pause/s/^([^[:space:]]+[[:space:]]+){5}//p' "$S/loaded_crontab" | sed 's/\\%/%/g'
 }
 
-@test "mail-pause:到期前一秒不恢復、到期當下恢復並重新載入排程" {
+@test "mail-pause:到期前一秒不恢復、到期當下恢復並刪除狀態檔" {
     set_password secret
     start=1800000030
     echo "$start" > "$S/now"
@@ -175,15 +176,16 @@ cron_job() {
     echo "$((start + 89))" > "$S/now"
     sh -c "$job"
     [ "$(alert_mail)" = FALSE ]
-    grep -q nas_setup-mail-pause "$cron"
+    [ -f "$state" ]
     : > "$S/log"
     echo "$((start + 90))" > "$S/now"
     sh -c "$job"
     [ "$(alert_mail)" = TRUE ]
-    ! grep -q nas_setup-mail-pause "$cron" || false
-    ! grep -q nas_setup-mail-pause "$S/loaded_crontab" || false
-    grep -Fxq '0 3 * * * /bin/true' "$S/loaded_crontab"
+    ! test -e "$state" || false
     grep -qx restart "$S/log"
+    : > "$S/log"
+    sh -c "$job"
+    ! grep -q setcfg "$S/log" || false
 }
 
 @test "mail-pause:整分開始暫停時於下下分鐘恢復" {
@@ -200,17 +202,27 @@ cron_job() {
     [ "$(alert_mail)" = TRUE ]
 }
 
-@test "mail-pause:舊排程執行時不移除新的暫停排程" {
+@test "mail-pause:先暫停 1 分再暫停 5 分，第 1 分鐘到期時仍不寄信" {
     set_password secret
     echo 1800000030 > "$S/now"
     pause_mail 1
-    old=$(cron_job)
     pause_mail 5
-    new=$(grep nas_setup-mail-pause "$cron")
+    job=$(cron_job)
     echo 1800000120 > "$S/now"
-    sh -c "$old"
+    sh -c "$job"
     [ "$(alert_mail)" = FALSE ]
-    grep -Fxq "$new" "$cron"
+    [ -f "$state" ]
+    echo 1800000360 > "$S/now"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+}
+
+@test "mail-pause:重複暫停只保留一條固定的每分鐘檢查排程" {
+    set_password secret
+    pause_mail 1
+    pause_mail 5
+    [ "$(grep -c nas_setup-mail-pause "$cron")" -eq 1 ]
+    grep -Fxq '0 3 * * * /bin/true' "$cron"
 }
 
 @test "mail-pause:sudo 認證快取仍有效時密碼錯誤也會停止" {
@@ -265,17 +277,16 @@ cron_job() {
     done
 }
 
-@test "mail-pause:resume 開回寄信並移除排程" {
+@test "mail-pause:resume 開回寄信並刪除狀態檔" {
     set_password secret
     pause_mail 5
     [ "$(alert_mail)" = FALSE ]
-    grep -q nas_setup-mail-pause "$cron"
+    [ -f "$state" ]
     : > "$S/log"
     run bash "$M" resume --nas nas --password-file "$S/pw"
     [ "$status" -eq 0 ]
     [ "$(alert_mail)" = TRUE ]
-    ! grep -q nas_setup-mail-pause "$cron" || false
-    ! grep -q nas_setup-mail-pause "$S/loaded_crontab" || false
+    ! test -e "$state" || false
     grep -qx restart "$S/log"
 }
 
@@ -283,7 +294,7 @@ cron_job() {
     run bash "$M" status --nas nas
     [ "$status" -eq 0 ]
     [[ "$output" == *"alert mail"*TRUE* ]]
-    [[ "$output" == *沒有排程* ]]
+    [[ "$output" == *沒有暫停* ]]
     ! grep -q 'pw secret' "$S/args" || false
     ! grep -q 'pw secret' "$S/stdin" || false
 }
