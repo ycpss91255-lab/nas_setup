@@ -7,7 +7,7 @@ usage() {
 原本是 Ubuntu 的 docker.io 時,在同一次 apt 交易裡換掉(不 purge,/var/lib/docker 保留,docker 重啟一次)。
 
 用法:
-  sudo bash docker-engine.sh here     設定官方來源並安裝(可以重複執行)
+  sudo bash docker-engine.sh here     設定官方來源與 apt pin 並安裝(可以重複執行)
   sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
   sudo bash docker-engine.sh check    檢查官方套件、來源與 pin
 TXT
@@ -32,10 +32,6 @@ codename() { ( . /etc/os-release; echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}" )
 sources_text() {
     printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: stable\nArchitectures: %s\nSigned-By: %s\n' \
         "$URL" "$(codename)" "$(dpkg --print-architecture)" "$KEY"
-}
-
-dgx_source() {
-    grep -qsE '^[^#]*repo\.download\.nvidia\.com/baseos' /etc/apt/sources.list /etc/apt/sources.list.d/*.{list,sources}
 }
 
 pin_text() {
@@ -84,7 +80,7 @@ here_main() {
     sources_text > "$SRC"
     chmod 0644 "$SRC"
     log "寫入 $KEY、$SRC"
-    if dgx_source && ! cmp -s "$PIN" <(pin_text); then
+    if ! cmp -s "$PIN" <(pin_text); then
         pin_text > "$PIN"
         chmod 0644 "$PIN"
         log "寫入 $PIN"
@@ -146,9 +142,7 @@ check_main() {
         if installed "$p"; then echo "  NG   還有 Ubuntu 的 $p"; fail=1; fi
     done
     if [ -f "$SRC" ] && grep -qx "URIs: $URL" "$SRC"; then echo "  OK   apt 來源 $SRC"; else echo "  NG   沒有官方 apt 來源 $SRC"; fail=1; fi
-    if dgx_source; then
-        if cmp -s "$PIN" <(pin_text); then echo "  OK   apt pin $PIN"; else echo "  NG   apt pin $PIN"; fail=1; fi
-    fi
+    if cmp -s "$PIN" <(pin_text); then echo "  OK   apt pin $PIN"; else echo "  NG   apt pin $PIN"; fail=1; fi
     return "$fail"
 }
 

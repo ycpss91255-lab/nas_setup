@@ -300,7 +300,7 @@ bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <N
 
 ### docker
 
-`onboard.sh` 依序執行 `engine`、`rootless`、`docker`，先從 Docker 官方 apt 來源安裝 docker-ce，再讓 LDAP 帳號各自使用 rootless Docker，最後移除 rootful Docker socket 上的 LDAP 群組 ACL。
+`onboard.sh` 依序執行 `engine`、`rootless`、`docker`，其中 `engine` 會在所有主機上寫入 apt pin（`/etc/apt/preferences.d/docker-official`），並從 Docker 官方 apt 來源安裝 docker-ce。接著讓 LDAP 帳號各自使用 rootless Docker，最後移除 rootful Docker socket 上的 LDAP 群組 ACL。
 
 要單獨執行這三步時，在新機器的 repo 根目錄依序執行。每一步都可以重跑。
 
