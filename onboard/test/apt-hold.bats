@@ -111,10 +111,10 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
 @test "apt-hold:備份中斷時不留下殘缺備份" {
     printf 'APT::Periodic::Unattended-Upgrade "0";' > "$T/before"
     cp "$T/before" "$f"
-    mkdir -p "$T/bin"
-    printf '#!/bin/sh\nfor a; do d=$a; done\nprintf x > "$d"\nexit 1\n' > "$T/bin/cp"
-    chmod +x "$T/bin/cp"
-    run env PATH="$T/bin:$PATH" bash /repo/onboard/apt-hold.sh here
+    mkdir -p "$T/failcp"
+    printf '#!/bin/sh\nfor a; do d=$a; done\nprintf x > "$d"\nexit 1\n' > "$T/failcp/cp"
+    chmod +x "$T/failcp/cp"
+    run env PATH="$T/failcp:$PATH" bash /repo/onboard/apt-hold.sh here
     [ "$status" -ne 0 ]
     [ ! -e "$orig" ]
     cmp "$T/before" "$f"
