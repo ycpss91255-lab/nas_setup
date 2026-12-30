@@ -35,7 +35,26 @@ sources_text() {
 }
 
 dgx_source() {
-    grep -qsE '^[^#]*repo\.download\.nvidia\.com/baseos' /etc/apt/sources.list /etc/apt/sources.list.d/*.{list,sources}
+    local f
+    grep -qsE '^[^#]*repo\.download\.nvidia\.com/baseos' /etc/apt/sources.list /etc/apt/sources.list.d/*.list && return 0
+    for f in /etc/apt/sources.list.d/*.sources; do
+        [ -f "$f" ] || continue
+        if awk '
+            /^[[:space:]]*$/ {
+                if (dgx && !disabled) { found = 1; exit }
+                dgx = disabled = uris = 0
+                next
+            }
+            /^#/ { next }
+            /^[^[:space:]]/ { uris = (tolower($0) ~ /^uris:/) }
+            tolower($0) ~ /^enabled:[[:space:]]*no[[:space:]]*$/ { disabled = 1 }
+            uris && /^[^#]*repo\.download\.nvidia\.com\/baseos/ { dgx = 1 }
+            END { exit !(found || (dgx && !disabled)) }
+        ' "$f"; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 pin_text() {
@@ -61,10 +80,14 @@ fetch_key() (
     install -m0644 "$tmp" "$KEY"
 )
 
+is_legacy_list() {
+    [ -f "$1" ] && grep -q 'download\.docker\.com' "$1"
+}
+
 move_legacy_lists() {
     local f bak=""
     for f in /etc/apt/sources.list.d/*.list; do
-        [ -f "$f" ] && grep -q 'download\.docker\.com' "$f" || continue
+        is_legacy_list "$f" || continue
         [ -n "$bak" ] || { bak="/var/backups/docker-apt-$(date +%Y%m%d-%H%M%S)"; install -m0700 -d "$bak"; }
         mv "$f" "$bak/"
         log "舊格式的來源 $f 移到 $bak/"
@@ -74,13 +97,13 @@ move_legacy_lists() {
 here_main() {
     need_root
     local p rm=()
+    move_legacy_lists
     if ! installed ca-certificates || ! installed curl || ! installed gpg; then
         apt-get update -q || die "apt-get update 失敗"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl gpg </dev/null \
             || die "安裝 ca-certificates、curl、gpg 失敗"
     fi
     fetch_key
-    move_legacy_lists
     sources_text > "$SRC"
     chmod 0644 "$SRC"
     log "寫入 $KEY、$SRC"
@@ -145,7 +168,24 @@ check_main() {
     for p in "${UBUNTU_PKGS[@]}"; do
         if installed "$p"; then echo "  NG   還有 Ubuntu 的 $p"; fail=1; fi
     done
-    if [ -f "$SRC" ] && grep -qx "URIs: $URL" "$SRC"; then echo "  OK   apt 來源 $SRC"; else echo "  NG   沒有官方 apt 來源 $SRC"; fail=1; fi
+    if [ -f "$SRC" ] && grep -Fxq "URIs: $URL" "$SRC"; then
+        echo "  OK   apt 來源 $SRC"
+    else
+        local f legacy=""
+        if [ ! -f "$SRC" ]; then
+            for f in /etc/apt/sources.list.d/*.list; do
+                is_legacy_list "$f" || continue
+                legacy="$f"
+                break
+            done
+        fi
+        if [ -n "$legacy" ]; then
+            echo "  NG   舊格式 $legacy，執行 sudo bash docker-engine.sh here 轉成 docker.sources"
+        else
+            echo "  NG   沒有官方 apt 來源 $SRC"
+        fi
+        fail=1
+    fi
     if dgx_source; then
         if cmp -s "$PIN" <(pin_text); then echo "  OK   apt pin $PIN"; else echo "  NG   apt pin $PIN"; fail=1; fi
     fi
