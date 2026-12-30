@@ -8,7 +8,7 @@ usage() {
 
 用法:
   sudo bash docker-engine.sh here     設定官方來源與 apt pin 並安裝(可以重複執行)
-  sudo bash docker-engine.sh restore  還原 apt 設定與原本的 Docker 套件
+  sudo bash docker-engine.sh restore  還原 apt 來源、金鑰與 pin(不動套件)
   sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
   sudo bash docker-engine.sh check    檢查官方套件、來源與 pin
 TXT
@@ -76,76 +76,37 @@ move_legacy_lists() {
 
 save_state() {
     [ -d "$BACKUP" ] && return 0
-    local tmp f p unit enabled active
+    local tmp f
     mkdir -p "${BACKUP%/*}"
     tmp="$(mktemp -d "$BACKUP.XXXXXX")"
     for f in "$KEY" "$SRC" "$PIN"; do
-        [ ! -f "$f" ] || cp -aL "$f" "$tmp/"
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        cp -a "$f" "$tmp/"
+        [ ! -L "$f" ] || [ ! -f "$f" ] || cp -L "$f" "$tmp/${f##*/}.content"
     done
     for f in /etc/apt/sources.list.d/*.list; do
         is_legacy_list "$f" || continue
-        cp -aL "$f" "$tmp/"
-    done
-    : > "$tmp/ubuntu"
-    for p in "${UBUNTU_PKGS[@]}"; do
-        if installed "$p"; then echo "$p" >> "$tmp/ubuntu"; fi
-    done
-    : > "$tmp/packages"
-    for p in "${PKGS[@]}"; do
-        installed "$p" || echo "$p" >> "$tmp/packages"
-    done
-    : > "$tmp/helpers"
-    for p in ca-certificates curl gpg; do
-        installed "$p" || echo "$p" >> "$tmp/helpers"
-    done
-    for unit in docker.socket docker.service; do
-        [ "$(systemctl show -p LoadState --value "$unit")" != not-found ] || continue
-        enabled=no active=no
-        if systemctl is-enabled --quiet "$unit"; then enabled=yes; fi
-        if systemctl is-active --quiet "$unit"; then active=yes; fi
-        echo "$enabled $active" > "$tmp/$unit"
+        cp -a "$f" "$tmp/"
     done
     mv -T "$tmp" "$BACKUP"
 }
 
 restore_main() {
     need_root
-    [ -f "$BACKUP/packages" ] || die "找不到 Docker 備份"
-    local f p unit enabled active simulation rm=() args=()
+    [ -d "$BACKUP" ] || die "找不到 Docker 備份"
+    local f b
     log "還原 Docker 的 apt 來源、金鑰與 pin"
     for f in "$KEY" "$SRC" "$PIN"; do
-        if [ -f "$BACKUP/${f##*/}" ]; then cp -a "$BACKUP/${f##*/}" "$f"
-        else rm -f "$f"; fi
+        b="$BACKUP/${f##*/}"
+        rm -f "$f"
+        [ -e "$b" ] || [ -L "$b" ] || continue
+        cp -a "$b" "$f"
+        [ ! -f "$b.content" ] || cat "$b.content" > "$f"
     done
     for f in "$BACKUP"/*.list; do
-        [ ! -f "$f" ] || cp -a "$f" /etc/apt/sources.list.d/
-    done
-    for f in "$BACKUP/packages" "$BACKUP/helpers"; do
-        [ -f "$f" ] || continue
-        while read -r p; do
-            if installed "$p"; then rm+=("$p"); fi
-        done < "$f"
-    done
-    if [ -s "$BACKUP/ubuntu" ]; then
-        apt-get update -q || die "apt-get update 失敗"
-        mapfile -t args < "$BACKUP/ubuntu"
-        for p in "${rm[@]}"; do args+=("$p-"); done
-        args=(install -y -q "${args[@]}")
-    elif [ "${#rm[@]}" -gt 0 ]; then
-        args=(remove -y -q "${rm[@]}")
-    fi
-    if [ "${#args[@]}" -gt 0 ]; then
-        simulation="$(apt-get -s "${args[@]}")" || die "模擬還原 Docker 套件失敗"
-        while read -r p; do
-            [[ " ${rm[*]} " == *" $p "* ]] || die "會連帶移除 $p,停止"
-        done < <(awk '/^Remv / {print $2}' <<< "$simulation")
-        DEBIAN_FRONTEND=noninteractive apt-get "${args[@]}" </dev/null || die "還原 Docker 套件失敗"
-    fi
-    for unit in docker.socket docker.service; do
-        [ -f "$BACKUP/$unit" ] || continue
-        read -r enabled active < "$BACKUP/$unit"
-        [ "$enabled" = yes ] || systemctl disable "$unit"
-        [ "$active" = yes ] || systemctl stop "$unit"
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        rm -f "/etc/apt/sources.list.d/${f##*/}"
+        cp -a "$f" /etc/apt/sources.list.d/
     done
 }
 

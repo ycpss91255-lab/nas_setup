@@ -50,6 +50,7 @@ save_state() {
     mkdir -p "${BACKUP%/*}"
     tmp="$(mktemp -d "$BACKUP.XXXXXX")"
     printf '%s\n' "$1" > "$tmp/name"
+    if command -v hostnamectl >/dev/null 2>&1; then hostnamectl --pretty > "$tmp/pretty" 2>/dev/null || true; fi
     cp -aL "$HOSTS_FILE" "$tmp/hosts"
     [ ! -f "$CLOUD_DROPIN" ] || cp -aL "$CLOUD_DROPIN" "$tmp/cloud"
     mv -T "$tmp" "$BACKUP"
@@ -60,6 +61,7 @@ restore() {
     [ -f "$BACKUP/name" ] || die "找不到主機名稱備份"
     log "還原主機名稱、$HOSTS_FILE 與 cloud-init 設定"
     set_name "$(cat "$BACKUP/name")"
+    if command -v hostnamectl >/dev/null 2>&1 && [ -f "$BACKUP/pretty" ]; then hostnamectl set-hostname --pretty "$(cat "$BACKUP/pretty")"; fi
     cat "$BACKUP/hosts" > "$HOSTS_FILE"
     if [ -f "$BACKUP/cloud" ]; then cp -a "$BACKUP/cloud" "$CLOUD_DROPIN"
     else rm -f "$CLOUD_DROPIN"; fi

@@ -316,7 +316,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 |---|---|
 | `sudo bash onboard/hostname.sh restore` | 原本的主機名稱、`/etc/hosts` 與 cloud-init 設定 |
 | `sudo bash onboard/time-sync.sh restore` | chrony 或 systemd-timesyncd 的設定、校時來源與服務狀態 |
-| `sudo bash onboard/docker-engine.sh restore` | 還原 apt 來源、金鑰、pin 與原本的套件。重裝被換掉的 Ubuntu `docker.io` 等套件，移除新裝的 Docker CE 套件，保留 `/var/lib/docker` |
+| `sudo bash onboard/docker-engine.sh restore` | 還原 apt 來源、金鑰、pin 與舊格式 `.list`。不動套件與服務；要換回原本的套件需另外處理 |
 | `sudo bash onboard/remove-tailscale.sh restore` | 還原 apt 來源，原先有安裝時重裝 Tailscale 並啟動服務 |
 
 **移除 Tailscale 會永久刪除節點金鑰。** 備份不含金鑰，重裝後須手動執行 `sudo tailscale up` 重新認證並加入網路。
