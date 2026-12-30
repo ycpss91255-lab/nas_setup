@@ -237,7 +237,7 @@ check_jump() {
 }
 
 @test "公司端一般使用者無法用密碼或 key 登入時開放失敗並還原" {
-    for setting in 'PasswordAuthentication no' 'PubkeyAuthentication no' 'AuthenticationMethods publickey,password' 'AuthenticationMethods password'; do
+    for setting in 'PasswordAuthentication no' 'PubkeyAuthentication no' 'AuthenticationMethods publickey,password'; do
         printf '%s\nInclude %s/*.conf\n' "$setting" "$main.d" > "$main"
         run "$script" allow
         [ "$status" != 0 ]
@@ -262,6 +262,14 @@ check_jump() {
     printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods publickey,password password' "$main.d" > "$main"
     run "$script" allow
     [ "$status" = 0 ]
+}
+
+@test "公司端有單獨 password 的 AuthenticationMethods 可開放" {
+    for setting in 'AuthenticationMethods password' 'AuthenticationMethods password,publickey password'; do
+        printf '%s\nInclude %s/*.conf\n' "$setting" "$main.d" > "$main"
+        run "$script" allow
+        [ "$status" = 0 ]
+    done
 }
 
 @test "單一來源網段可重複開放並辨識狀態" {
