@@ -82,8 +82,8 @@ tools/stage-image.sh --nas <SSH 目標> <功能>/images.lock
 1. NAS 上 `name:tag` 的 Image ID 已經和 lock 相同的跳過，所以重複執行是安全的。
 2. 在管理電腦依 digest 拉下，標成 `name:tag`,`docker save` 成暫存檔。
 3. 暫存檔裡的 Image ID 和 lock 不同就停止，不搬。
-4. NAS 上已有同名 tag 且 Image ID 不同時，先把舊 ID 標成 `name:tag-before-stage`(已有備份就不覆蓋)，再用 `ssh <NAS> docker load` 載入。
-5. 再查一次 NAS 上的 Image ID,和 lock 不同就失敗。
+4. NAS 上已有同名 tag 且 Image ID 不同時，先把舊 ID 標成 `name:tag-before-stage`(已有備份就不覆蓋，正式 tag 的 ID 符合 `-staging` 或 `-staged` 標記時視為已搬入，不備份)，再用 `ssh <NAS> docker load` 載入。
+5. 載入後先標成 `name:tag-staging`，再設定 `name:tag`，最後標成 `name:tag-staged` 並移除 `-staging`。每次設定 tag 後都確認 Image ID 和 lock 相同。
 
 - 執行前會列出要搬的映像檔並詢問,`-y` 不詢問,`--dry-run` 只列出、不拉也不改 NAS。
 - 可以一次給多個 lock 檔。
@@ -103,7 +103,7 @@ tools/stage-image.sh remove --nas <SSH 目標> --dry-run <功能>/images.lock
 tools/stage-image.sh remove --nas <SSH 目標> <功能>/images.lock
 ```
 
-確認後(加 `-y` 不詢問)，只處理 NAS 上 Image ID 和 lock 相同的 tag。若有 `name:tag-before-stage` 就把它標回 `name:tag` 並移除備份 tag，沒有備份就只移除帶有 `name:tag-staged` 標記的 `name:tag`。載入後先加上標記並確認，再設定 `name:tag`，還原或移除後會清掉標記。ID 不同或找不到的會提示並跳過。
+確認後(加 `-y` 不詢問)，只處理 NAS 上 Image ID 和 lock 相同的 tag。有 `name:tag-before-stage` 就還原，沒有備份時只移除 ID 符合 `name:tag-staged` 或 `name:tag-staging` 標記的正式 tag。還原或移除後先清掉標記，最後才刪備份 tag。ID 不同或找不到的會提示並跳過。
 
 ### 部署前檢查
 

@@ -107,13 +107,14 @@ for i in "${!LOCK_REFS[@]}"; do
             continue
         fi
         backup_id="$(stage_id "$ref-before-stage")"
-        marker_id="$(stage_id "$ref-staged")"
+        staged_id="$(stage_id "$ref-staged")"
+        staging_id="$(stage_id "$ref-staging")"
         if [ -n "$backup_id" ]; then
             echo "要還原:$ref"
-        elif [ -n "$marker_id" ]; then
+        elif [ "$id" = "$staged_id" ] || [ "$id" = "$staging_id" ]; then
             echo "要移除:$ref"
         else
-            echo "$ref 沒有備份或標記，跳過"
+            echo "$ref 沒有備份或屬於這次搬入的標記，跳過"
             continue
         fi
         TODO+=("$i")
@@ -149,13 +150,20 @@ for i in "${TODO[@]}"; do
             continue
         fi
         backup_id="$(stage_id "$backup")"
-        marker_id="$(stage_id "$ref-staged")"
+        staged_id="$(stage_id "$ref-staged")"
+        staging_id="$(stage_id "$ref-staging")"
         if [ -n "$backup_id" ]; then
             remote "$(printf '%q tag %q %q' "$DOCKER" "$backup" "$ref")"
-        elif [ -n "$marker_id" ]; then
+        elif [ "$id" = "$staged_id" ] || [ "$id" = "$staging_id" ]; then
             remote "$(printf '%q rmi %q' "$DOCKER" "$ref")"
+        else
+            echo "$ref 沒有備份或屬於這次搬入的標記，跳過"
+            continue
         fi
-        if [ -n "$marker_id" ]; then
+        if [ -n "$staging_id" ]; then
+            remote "$(printf '%q rmi %q' "$DOCKER" "$ref-staging")"
+        fi
+        if [ -n "$staged_id" ]; then
             remote "$(printf '%q rmi %q' "$DOCKER" "$ref-staged")"
         fi
         if [ -n "$backup_id" ]; then
@@ -170,25 +178,28 @@ for i in "${TODO[@]}"; do
     fi
     old="$(stage_id "$ref")"
     [ "$old" != "$want" ] || continue
-    if [ -n "$old" ]; then
-        backup_id="$(stage_id "$backup")"
-        marker_id="$(stage_id "$ref-staged")"
-        if [ -z "$backup_id" ] && [ -z "$marker_id" ]; then
-            remote "$(printf '%q tag %q %q' "$DOCKER" "$old" "$backup")"
+    staged_id="$(stage_id "$ref-staged")"
+    staging_id="$(stage_id "$ref-staging")"
+    if [ -n "$old" ] && [ "$old" != "$staged_id" ]; then
+        if [ "$old" = "$staging_id" ]; then
+            remote "$(printf '%q tag %q %q' "$DOCKER" "$old" "$ref-staged")" || { echo "$ref 在 NAS 上加標記失敗" >&2; exit 1; }
+        else
+            backup_id="$(stage_id "$backup")"
+            if [ -z "$backup_id" ]; then
+                remote "$(printf '%q tag %q %q' "$DOCKER" "$old" "$backup")"
+            fi
         fi
     fi
     remote_load < "$TMP/image.tar" >/dev/null || { echo "$ref 在 NAS 上 docker load 失敗" >&2; exit 1; }
     rm -f "$TMP/image.tar"
-    remote "$(printf '%q tag %q %q' "$DOCKER" "$want" "$ref-staged")" || { echo "$ref 在 NAS 上加標記失敗" >&2; exit 1; }
-    if [ "$(stage_id "$ref-staged")" != "$want" ]; then
-        echo "NAS 上 $ref-staged 的 Image ID 和 lock 的 $want 不同" >&2
-        exit 1
-    fi
-    remote "$(printf '%q tag %q %q' "$DOCKER" "$want" "$ref")" || { echo "$ref 在 NAS 上設定 tag 失敗" >&2; exit 1; }
-    got="$(stage_id "$ref")"
-    if [ "$got" != "$want" ]; then
-        echo "NAS 上 $ref 的 Image ID 是 ${got:-(沒有)},和 lock 的 $want 不同" >&2
-        exit 1
-    fi
+    for target in "$ref-staging" "$ref" "$ref-staged"; do
+        remote "$(printf '%q tag %q %q' "$DOCKER" "$want" "$target")" || { echo "$target 在 NAS 上設定 tag 失敗" >&2; exit 1; }
+        got="$(stage_id "$target")"
+        if [ "$got" != "$want" ]; then
+            echo "NAS 上 $target 的 Image ID 是 ${got:-(沒有)},和 lock 的 $want 不同" >&2
+            exit 1
+        fi
+    done
+    remote "$(printf '%q rmi %q' "$DOCKER" "$ref-staging")" || { echo "$ref 在 NAS 上移除搬入標記失敗" >&2; exit 1; }
     echo "已搬到 NAS:$ref"
 done

@@ -134,18 +134,47 @@ if [ "$REMOVE" -eq 1 ]; then
     remote "set -e
         dir='$REMOTE_DIR'
         bak='$BACKUP'
-        if [ ! -e \"\$bak\" ] && [ ! -L \"\$bak\" ] && [ -d \"\$bak.removing\" ] && [ ! -L \"\$bak.removing\" ] && [ -O \"\$bak.removing\" ]; then
-            rm -rf \"\$bak.removing\"
-            exit 0
-        fi
-        if [ -e \"\$bak.removing\" ] || [ -L \"\$bak.removing\" ]; then
-            echo '$BACKUP.removing 已存在，不移除' >&2
+        cleanup() {
+            for f in ${UPLOADS[*]} .absent; do
+                rm -f \"\$bak.removing/\$f\"
+            done
+            rm -f \"\$bak.removing/.deploy-backup\"
+            rmdir \"\$bak.removing\"
+        }
+        reject_removing() {
+            echo '$BACKUP.removing 已存在且不是 remove 留下的，不移除' >&2
             exit 1
+        }
+        if [ -e \"\$bak.removing\" ] || [ -L \"\$bak.removing\" ]; then
+            if [ ! -d \"\$bak.removing\" ] || [ -L \"\$bak.removing\" ] || [ ! -O \"\$bak.removing\" ]; then
+                reject_removing
+            fi
+            if [ ! -f \"\$bak.removing/.deploy-backup\" ] || [ -L \"\$bak.removing/.deploy-backup\" ]; then
+                for f in \"\$bak.removing\"/* \"\$bak.removing\"/.[!.]* \"\$bak.removing\"/..?*; do
+                    [ -e \"\$f\" ] || [ -L \"\$f\" ] || continue
+                    reject_removing
+                done
+            fi
+            cleanup
+            if [ ! -e \"\$bak\" ] && [ ! -L \"\$bak\" ]; then
+                exit 0
+            fi
         fi
         if [ -L \"\$bak\" ] || [ ! -d \"\$bak\" ] || [ ! -O \"\$bak\" ]; then
             echo '無法確認備份目錄 $BACKUP,不移除' >&2
             exit 1
         fi
+        for path in \"\$bak\"/* \"\$bak\"/.[!.]* \"\$bak\"/..?*; do
+            [ -e \"\$path\" ] || [ -L \"\$path\" ] || continue
+            name=\"\${path##*/}\"
+            if [ -f \"\$path\" ] && [ ! -L \"\$path\" ]; then
+                for f in ${UPLOADS[*]} .absent .deploy-backup; do
+                    [ \"\$name\" != \"\$f\" ] || continue 2
+                done
+            fi
+            echo \"\$bak 裡有不認得的檔案 \$name,不移除\" >&2
+            exit 1
+        done
         if [ -d \"\$dir\" ]; then
             cd \"\$dir\"
             if [ -f compose.yaml ] && [ ! -L compose.yaml ]; then
@@ -163,10 +192,7 @@ if [ "$REMOVE" -eq 1 ]; then
             cd /
             rmdir \"\$dir\" 2>/dev/null || true
         fi
-        if [ -f \"\$bak/.absent\" ]; then
-            mv \"\$bak\" \"\$bak.removing\"
-            rm -rf \"\$bak.removing\"
-        else
+        if [ ! -f \"\$bak/.absent\" ]; then
             mkdir -p \"\$dir\"
             cd \"\$dir\"
             [ -O . ] || { echo '$REMOTE_DIR 不是 SSH 帳號擁有的，不還原' >&2; exit 1; }
@@ -179,9 +205,13 @@ if [ "$REMOVE" -eq 1 ]; then
             if [ -f compose.yaml ]; then
                 LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d
             fi
-            mv \"\$bak\" \"\$bak.removing\"
-            rm -rf \"\$bak.removing\"
-        fi"
+        fi
+        : > \"\$bak/.deploy-backup\"
+        if [ -e \"\$bak.removing\" ] || [ -L \"\$bak.removing\" ]; then
+            reject_removing
+        fi
+        mv \"\$bak\" \"\$bak.removing\"
+        cleanup"
     exit 0
 fi
 
