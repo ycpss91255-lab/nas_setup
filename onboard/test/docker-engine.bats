@@ -18,7 +18,8 @@ setup() {
     stub dpkg-query 'p="${@: -1}"; case ",${FAKE_INSTALLED:-}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
     setup_done
 }
-teardown() { setup_ok || return 0; rm -f "$SRC" "$KEY" "$PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
+teardown() { setup_ok || return 0; rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
+NVIDIA_PIN=/etc/apt/preferences.d/nvidia-test
 PIN=/etc/apt/preferences.d/docker-official
 PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
 Pin: origin download.docker.com
@@ -355,8 +356,16 @@ upgrade_setup() {
     [ "$(stat -c %a "$PIN")" = 644 ]
 }
 
-@test "docker-engine:here 重跑時 pin 不變" {
-    official_installed; dgx_source; rm -f "$PIN"
+@test "docker-engine:here 在沒有 NVIDIA 來源的機器寫入 Docker 官方 pin" {
+    official_installed; rm -f "$PIN"
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    cmp "$PIN" <(printf '%s\n' "$PIN_TEXT")
+    [ "$(stat -c %a "$PIN")" = 644 ]
+}
+
+assert_pin_unchanged_on_rerun() {
+    official_installed; rm -f "$PIN"
     run bash "$S" here
     [ "$status" -eq 0 ]
     m1="$(stat -c %Y.%i "$PIN")"
@@ -367,14 +376,45 @@ upgrade_setup() {
     [ "$(cat "$PIN")" = "$PIN_TEXT" ]
 }
 
-@test "docker-engine:here 在 Jetson、nvidia.github.io、註解掉的 DGX 來源不寫 pin" {
-    official_installed; rm -f "$PIN"; mkdir -p /etc/apt/sources.list.d
+@test "docker-engine:here 在有 DGX OS 來源的機器重跑時 pin 不變" {
+    dgx_source
+    assert_pin_unchanged_on_rerun
+}
+
+@test "docker-engine:here 在沒有 NVIDIA 來源的機器重跑時 pin 不變" {
+    assert_pin_unchanged_on_rerun
+}
+
+@test "docker-engine:here 在 Jetson 寫入 Docker 官方 pin,保留既有的 NVIDIA pin" {
+    official_installed; rm -f "$PIN"; mkdir -p /etc/apt/sources.list.d /etc/apt/preferences.d
     echo 'deb https://repo.download.nvidia.com/jetson/common r39.2 main' > /etc/apt/sources.list.d/zz-test-jetson.list
-    echo 'deb [signed-by=/usr/share/keyrings/x.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /' > /etc/apt/sources.list.d/zz-test-nct.list
-    echo '# deb https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/ noble common' > /etc/apt/sources.list.d/zz-test-old.list
+    printf 'Package: *\nPin: origin repo.download.nvidia.com\nPin-Priority: 600\n' > "$T/nvidia-test"
+    cp "$T/nvidia-test" "$NVIDIA_PIN"
     run bash "$S" here
     [ "$status" -eq 0 ]
-    [ ! -e "$PIN" ]
+    cmp "$T/nvidia-test" "$NVIDIA_PIN"
+    cmp "$PIN" <(printf '%s\n' "$PIN_TEXT")
+    [ "$(stat -c %a "$PIN")" = 644 ]
+}
+
+@test "docker-engine:check 在沒有 NVIDIA 來源的機器沒有 pin 時列 NG" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    rm -f "$PIN"
+    run bash "$S" check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"docker-official"* ]]
+}
+
+@test "docker-engine:check 在沒有 NVIDIA 來源的機器 pin 正確時 OK" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$PIN_TEXT" > "$PIN"
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"docker-official"* ]]
 }
 
 @test "docker-engine:check 在 DGX OS 來源的機器沒有 pin 時列 NG" {
