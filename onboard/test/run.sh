@@ -13,7 +13,8 @@ fi
 for f in "${files[@]}"; do
     [ -n "$f" ] || { echo "測試檔的參數是空的" >&2; exit 1; }
 done
-docker run --rm --network none -v "$PWD:/repo:ro" "$IMAGE" bash -euc '
+docker run --rm --network none --tmpfs /run:mode=755 -v "$PWD:/repo:ro" "$IMAGE" bash -euc '
+    mkdir -p /run/sshd
     n="$(bats --count "$@")"
     [ "$n" -gt 0 ] || { echo "沒有找到任何測試" >&2; exit 1; }
     exec bats "$@"

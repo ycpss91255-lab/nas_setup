@@ -440,3 +440,32 @@ EOF
     [ ! -e "$T/pool/elsewhere" ]
     [ ! -e "$(H)" ]
 }
+
+@test "租期備份在重裝時保留，解除安裝時一併移除" {
+    nd --sudo-password-file "$T/pw" install
+    b="$(H)/work/backup-20260101-123456-a1B2c3"
+    mkdir "$b"
+    cp "$T/nas/"*.conf "$b/"
+    nd --sudo-password-file "$T/pw" install
+    cmp "$b/nm_dhcpd.conf" "$T/nas/nm_dhcpd.conf"
+    nd --sudo-password-file "$T/pw" uninstall
+    [ ! -e "$(H)" ]
+}
+
+@test "租期備份拒絕非白名單名稱、擁有者與內容" {
+    nd --sudo-password-file "$T/pw" install
+    b="$(H)/work/backup-20260101-123456-a1B2c3"
+    mkdir "$b"
+    touch "$b/nm_dhcpd.conf"
+    for bad in name owner extra link; do
+        case "$bad" in
+            name) mkdir "$b-x" ;;
+            owner) rmdir "$b-x"; chown 12345 "$b" ;;
+            extra) chown 0 "$b"; touch "$b/.other" ;;
+            link) rm "$b/.other"; ln -s "$b/nm_dhcpd.conf" "$b/dhcpd_test.conf" ;;
+        esac
+        run nd --sudo-password-file "$T/pw" uninstall
+        [ "$status" != 0 ]
+        [ -f "$b/nm_dhcpd.conf" ]
+    done
+}

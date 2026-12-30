@@ -7,6 +7,7 @@
 - [設計](#設計)
 - [設定檔](#設定檔)
 - [使用](#使用)
+- [公司端 SSH 切換](#公司端-ssh-切換)
 - [從手動安裝接手](#從手動安裝接手)
 - [還原](#還原)
 - [檢查](#檢查)
@@ -23,7 +24,7 @@
 |---|---|---|
 | `inet lab_egress` | 開機,NetworkManager 之前 | 從 `UPLINK_IF`、`CORP_IF` 進來的轉送只放行已建立的連線;其他只看「要從 `CORP_IF` 出去」的封包:回應方向放行;舊網段拒絕;`corp_static`(`CORP_NETS`)與 `corp_dyn` 放行;其他 TCP 回 reset,其他回 admin-prohibited。`output` 另外放行 DHCP、廣播/多播、ICMPv6。只用 `CORP_IF` 這個名稱,不依賴其他網卡 |
 | `inet lab_split` | `lab-split.service`、網卡換名時 | 只看從實驗室網卡進來的轉送:已建立的連線、實驗室內互轉放行;IPv6、舊網段拒絕;往 `CORP_IF` 只放行 `corp_static` 或有 `MARK` 的封包;往 `UPLINK_IF` 放行;其他拒絕 |
-| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 與 `UPLINK_IF` 都只收已建立的連線與 DHCP 回覆，其他新連線(含 SSH)一律丟掉;兩邊都只支援 IPv4,ICMPv6 鄰居探索與 DHCPv6 也會被丟掉;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
+| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 與 `UPLINK_IF` 都只收已建立的連線與 DHCP 回覆，其他新連線(含 SSH)一律丟掉。例外見[公司端 SSH 切換](#公司端-ssh-切換);兩邊都只支援 IPv4,ICMPv6 鄰居探索與 DHCPv6 也會被丟掉;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
 
 - `lab-egress.service` 失敗時(例如規則檔壞掉)由 `OnFailure=` 啟動 `lab-egress-failsafe.service`:載入最小的 `inet lab_failsafe`,所有往 `CORP_IF` 的轉送與本機封包都丟掉(只放行 DHCP);連這個都載入失敗就把 `CORP_IF` 關掉。這時公司網段也連不到，修好後重跑 `here`:會停掉備援 unit、刪掉 `lab_failsafe`,之後 `lab_egress` 再失敗時備援仍會觸發。
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
@@ -70,7 +71,7 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
 
-公司那一側連入跳板機的選項已經移除：設定檔裡還有 `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS`、`GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` 時會直接停止，刪掉這幾行再執行。以前開過公司端登入的跳板機，另外確認 `/etc/ssh/sshd_config.d/` 沒有其他檔案還留著公司來源的 `Match` 區塊(例如換過 `ADMIN_USER`,舊的 `50-<帳號>.conf` 不會被覆寫)。
+分流設定檔中控制公司端登入的舊選項已經移除：設定檔裡還有 `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS`、`GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` 時會直接停止，刪掉這幾行再執行。以前開過公司端登入的跳板機，另外確認 `/etc/ssh/sshd_config.d/` 沒有其他檔案還留著公司來源的 `Match` 區塊(例如換過 `ADMIN_USER`,舊的 `50-<帳號>.conf` 不會被覆寫)。
 
 ## 使用
 
@@ -115,6 +116,38 @@ sudo bash jump/split-routing.sh confirm
 - 節點查公司網域有結果,連得上;跳板機上 `nft list set inet lab_egress corp_dyn` 有這個位址。
 - 上行斷線(`nmcli connection down <上行>`)時,節點的一般上網立刻失敗,公司網段仍然可以連;測完重新連上。
 - 公司側仍然連不進實驗室與跳板機。
+
+## 公司端 SSH 切換
+
+- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且只有一行 `Match User <ADMIN_USER> Address *,!<LAB_NET>` 符合安裝參數。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。
+- 請把 `corp-ssh.sh` 和 `lab-corp-ssh.bash-completion` 放在同一目錄。先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf`。
+
+```bash
+jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25,203.0.113.0/28 --admin-user operator --lab-net 192.0.2.0/24
+```
+
+- **開放狀態會跨重開機保留。** `allow` 或 `deny` 成功後會將狀態寫入 `/var/lib/lab-corp-ssh/mode`。開機時 `lab-corp-ssh-restore.service` 在 `lab-guard.service` 之後、SSH 啟動前執行 `lab-corp-ssh restore`。只有讀到 `allow` 才開放，檔案不存在或內容無效時一律關閉。還原結果會以 `lab-corp-ssh` 標籤記入 syslog。
+- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。開放期間可用相同設定升級，若要變更設定請先執行 `deny`。舊版已開放 SSH 時，升級後可再執行一次 `allow` 補上 ping 規則，或等下次開機自動還原。
+- 指令安裝於 `/usr/local/sbin/lab-corp-ssh`，並在管理者的 `~/bin` 建立連結。`/usr/local/sbin` 也在 `PATH` 中。`~/.profile` 只會在登入時將已存在的 `~/bin` 加入 `PATH`，舊的 shell 請重新登入，或先用完整路徑執行。
+- 安裝程式將 Bash 補全檔寫入 `/usr/share/bash-completion/completions/lab-corp-ssh`。啟用 bash-completion 後，按 Tab 可補全子指令、安裝選項及語言。預設顯示英文，`--lang en` 或 `--lang zh` 可放在子指令前後，例如 `lab-corp-ssh status --lang zh` 顯示繁體中文。
+- `allow` 期間，nft 對從 `CORP_IF` 進入且來源屬於 `CORP_SSH_NETS` 的封包放行 TCP 22 新連線；從 `CORP_IF` 進入的 IPv4 ICMP echo-request（ping）不限來源一律放行。sshd 只讓指定公司網段的管理者用公鑰登入跳板機本機。網路轉送規則維持原樣，SSH 轉送仍關閉。登入者仍可從跳板機的 shell 再連到實驗室。
+
+```bash
+~/bin/lab-corp-ssh allow
+```
+
+- `allow` 期間不要重跑 `split-routing.sh here`、`split-routing.sh confirm`、`admin-account.sh` 或 `admin-rename.sh`。請先執行 `deny`。
+- `deny` 移除 SSH 與 ping 的放行規則，關閉新登入，既有 SSH 連線會保留。
+
+```bash
+~/bin/lab-corp-ssh deny
+```
+
+- `status` 分別顯示 SSH 防火牆規則（`nft`）、ping 規則（`icmp`）和登入設定（`sshd`）。三者不一致時會回傳非零結束碼，請執行 `deny`。連線清單依公司網卡的本機位址篩選，非對稱路由下可能無法準確判斷入站介面。
+
+```bash
+~/bin/lab-corp-ssh status
+```
 
 ## 從手動安裝接手
 
@@ -228,10 +261,14 @@ SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/R
 | --- | --- |
 | apply --dry-run | 只驗證設定並列出預定連線與公司檔案 |
 | apply | 先排自動還原，首次保存快照，套用實驗室預設路由、DNS、公司來源規則調整、熱點停用、監控與 send_redirects。驗證失敗立即還原 |
-| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照時比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
+| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照且 `confirm` 尚未成功時，比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
 | strict、strict-off | 啟用或拆除獨立 lab_nohairpin 表和開機服務。開機依 MAC 找實驗室介面，找不到時記錄警告並正常結束。92-lab-nohairpin dispatcher 在相同 MAC 的介面 up 時重載服務，支援 USB 網卡改名。strict-off 和 rollback 都會移除 dispatcher |
-| confirm | 取消自動還原計時器，管理端在 strict 成功後執行 |
-| rollback | 離線還原連線欄位、熱點狀態、公司 YAML 原檔、監控與 sysctl。熱點無法上線時確認 SIM 已插回手機 |
+| confirm | 取消自動還原計時器，管理端在 strict 成功後執行。舊版已確認且計時器已停止時，重跑會先執行 `check` 的路由與 DNS 驗證（不比對雜湊），通過才補寫 `confirmed` 標記。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
+| rollback | 清除確認標記並離線還原本機設定。熱點無法上線時確認 SIM 已插回手機 |
+
+`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
+
+跳板機的 `rollback` 還原實驗室連線欄位、熱點自動連線與啟用狀態、指定的公司 YAML、`/etc/default/lab-split`、監控與 sysctl，並移除切換時新增的全域 DNS 設定。它不會從快照還原 sshd、上述三張 nft 表或其他 netplan 檔案。
 
 首次快照位於 `/var/lib/lab-split/jump-gw-時間/`，重跑沿用同一份，成功還原後保留歷史目錄。公司 YAML 須以 CORP_IF 作為 ethernets 鍵。只移除指定 table 的 default 及符合 CORP_ADDR、table、priority 的來源規則，重新產生 netplan、重新載入 NM 並 reapply，失敗才 connection up。套用與還原都檢查規則和路由表。切換期間不要同時重跑 split-routing 安裝或修改連線設定。
 
@@ -239,6 +276,6 @@ LAB_CON 保持 shared，透過 never-default=no、gateway 和 route-metric 設�
 
 apply 和 rollback 暫停 lab-uplink-probe.timer，穩定後恢復。apply 只在監控服務的 drop-in 設定 `Environment=UPLINK_IF=<實驗室介面>`，保留 `/etc/default/lab-split` 原樣，避免 lab-split.service 重啟時因上行與實驗室介面相同而失敗。管理端用 applied 確認切換完成且自動還原計時器仍在等候。
 
-rollback 移除 drop-in、停用 corp-routes.timer 並停止同步服務。尚未安裝的計時器與同步服務會略過。下次 apply 重新啟用計時器。若舊版曾改動 `/etc/default/lab-split`，rollback 只在檔案與快照不同時還原，接著重啟 lab-split.service 並以 `nft list table inet lab_split` 確認表存在。
+rollback 移除 drop-in、停用 corp-routes.timer 並停止同步服務。尚未安裝的計時器與同步服務會略過。下次 apply 重新啟用計時器。若 `/etc/default/lab-split` 的內容或存在狀態與快照不同，rollback 會還原該檔案的原始狀態，接著重啟 lab-split.service 並以 `nft list table inet lab_split` 確認表存在。
 
 還原先處理本機，再連回原本啟用的熱點。重新連線後預設路由只比對 via、dev、metric，允許 DHCP 重新分配來源位址。若 SIM 留在路由器，監控可能寄出 DOWN 告警。熱點無法連線時回傳非零並保留快照，插回 SIM 並開啟熱點後重跑 rollback。測試映像內以 nmcli --offline 驗證 shared 拒絕設定 ipv4.dns，並確認 manual 接受同一指令。

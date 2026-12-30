@@ -6,23 +6,30 @@ S=/repo/onboard/docker-engine.sh
 SRC=/etc/apt/sources.list.d/docker.sources
 KEY=/etc/apt/keyrings/docker.asc
 FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+NVIDIA_PIN=/etc/apt/preferences.d/nvidia-test
+PIN=/etc/apt/preferences.d/docker-official
+PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
+Pin: origin download.docker.com
+Pin-Priority: 700'
 
 setup() {
     common_setup
-    rm -f "$SRC" "$KEY"
+    rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN"
     stub curl 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo "fake key" > "$2"; fi; shift; done'
     stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"; echo "fpr:::::::::${FAKE_FPR:-'"$FPR"'}:"'
+    stub date 'echo "${T##*/}"'
     stub apt-get
     stub systemctl
     stub docker 'echo nas-node-exporter'
     stub dpkg-query 'p="${@: -1}"; case ",${FAKE_INSTALLED:-}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
     setup_done
 }
-teardown() { setup_ok || return 0; rm -f "$SRC" "$KEY" "$PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
-PIN=/etc/apt/preferences.d/docker-official
-PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
-Pin: origin download.docker.com
-Pin-Priority: 700'
+teardown() {
+    setup_ok || return 0
+    rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN" /etc/apt/sources.list.d/zz-test-*
+    rm -rf "/var/backups/docker-apt-${T##*/}"
+    common_teardown
+}
 dgx_source() { mkdir -p /etc/apt/sources.list.d; printf 'Types: deb\nURIs: https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/\nSuites: noble\nComponents: common\n' > /etc/apt/sources.list.d/zz-test-dgx.sources; }
 official_installed() { export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras; }
 
@@ -188,18 +195,17 @@ stub_extra_key() {
     ! calls | grep -q '^apt-get' || false
 }
 
-@test "docker-engine:舊格式的 docker.list 移到 /var/backups,只留 deb822 的來源" {
+@test "docker-engine：舊格式的 zz-test-docker.list 移到 /var/backups，只留 deb822 的來源" {
     export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
-    echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu jammy stable' > /etc/apt/sources.list.d/docker.list
-    echo 'deb https://example.org/other stable main' > /etc/apt/sources.list.d/other.list
+    echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu jammy stable' > /etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://example.org/other stable main' > /etc/apt/sources.list.d/zz-test-other.list
     run bash "$S" here
     echo "$output"
     [ "$status" -eq 0 ]
-    [ ! -e /etc/apt/sources.list.d/docker.list ]
-    [ -e /etc/apt/sources.list.d/other.list ]
-    ls /var/backups/docker-apt-*/docker.list
+    [ ! -e /etc/apt/sources.list.d/zz-test-docker.list ]
+    [ -e /etc/apt/sources.list.d/zz-test-other.list ]
+    [ -f "/var/backups/docker-apt-${T##*/}/zz-test-docker.list" ]
     [ -f "$SRC" ]
-    rm -rf /etc/apt/sources.list.d/other.list /var/backups/docker-apt-*
 }
 
 @test "docker-engine:重跑時不升級已經裝好的套件(不重啟 docker)" {
@@ -355,8 +361,16 @@ upgrade_setup() {
     [ "$(stat -c %a "$PIN")" = 644 ]
 }
 
-@test "docker-engine:here 重跑時 pin 不變" {
-    official_installed; dgx_source; rm -f "$PIN"
+@test "docker-engine:here 在沒有 NVIDIA 來源的機器寫入 Docker 官方 pin" {
+    official_installed; rm -f "$PIN"
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    cmp "$PIN" <(printf '%s\n' "$PIN_TEXT")
+    [ "$(stat -c %a "$PIN")" = 644 ]
+}
+
+assert_pin_unchanged_on_rerun() {
+    official_installed; rm -f "$PIN"
     run bash "$S" here
     [ "$status" -eq 0 ]
     m1="$(stat -c %Y.%i "$PIN")"
@@ -367,14 +381,60 @@ upgrade_setup() {
     [ "$(cat "$PIN")" = "$PIN_TEXT" ]
 }
 
-@test "docker-engine:here 在 Jetson、nvidia.github.io、註解掉的 DGX 來源不寫 pin" {
-    official_installed; rm -f "$PIN"; mkdir -p /etc/apt/sources.list.d
+@test "docker-engine:here 在有 DGX OS 來源的機器重跑時 pin 不變" {
+    dgx_source
+    assert_pin_unchanged_on_rerun
+}
+
+@test "docker-engine:here 在沒有 NVIDIA 來源的機器重跑時 pin 不變" {
+    assert_pin_unchanged_on_rerun
+}
+
+@test "docker-engine:here 在 Jetson 寫入 Docker 官方 pin,保留既有的 NVIDIA pin" {
+    official_installed; rm -f "$PIN"; mkdir -p /etc/apt/sources.list.d /etc/apt/preferences.d
     echo 'deb https://repo.download.nvidia.com/jetson/common r39.2 main' > /etc/apt/sources.list.d/zz-test-jetson.list
-    echo 'deb [signed-by=/usr/share/keyrings/x.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /' > /etc/apt/sources.list.d/zz-test-nct.list
-    echo '# deb https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/ noble common' > /etc/apt/sources.list.d/zz-test-old.list
+    printf 'Package: *\nPin: origin repo.download.nvidia.com\nPin-Priority: 600\n' > "$T/nvidia-test"
+    cp "$T/nvidia-test" "$NVIDIA_PIN"
     run bash "$S" here
     [ "$status" -eq 0 ]
-    [ ! -e "$PIN" ]
+    cmp "$T/nvidia-test" "$NVIDIA_PIN"
+    cmp "$PIN" <(printf '%s\n' "$PIN_TEXT")
+    [ "$(stat -c %a "$PIN")" = 644 ]
+}
+
+@test "docker-engine:check 在沒有 NVIDIA 來源的機器沒有 pin 時列 NG" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    rm -f "$PIN"
+    run bash "$S" check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"docker-official"* ]]
+}
+
+@test "docker-engine:check 在沒有 NVIDIA 來源的機器 pin 正確時 OK" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"docker-official"* ]]
+}
+
+@test "docker-engine:check 在 pin 優先權錯誤時列 NG，here 修正後再檢查為 OK" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    printf '%s\n' "${PIN_TEXT/700/500}" > "$PIN"
+    run bash "$S" check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"docker-official"* ]]
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    cmp "$PIN" <(printf '%s\n' "$PIN_TEXT")
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"docker-official"* ]]
 }
 
 @test "docker-engine:check 在 DGX OS 來源的機器沒有 pin 時列 NG" {
@@ -395,4 +455,68 @@ upgrade_setup() {
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK"*"docker-official"* ]]
+}
+
+@test "docker-engine：只有舊版 Docker 來源時，check 提示轉換，執行 here 後通過" {
+    official_installed
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$legacy"
+    run bash "$S" check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"舊格式"*"$legacy"*"sudo bash onboard/docker-engine.sh here"*"docker.sources"* ]]
+    [[ "$output" != *"沒有官方 apt 來源"* ]]
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK   apt 來源 $SRC"* ]]
+}
+
+@test "docker-engine：缺少前置套件時，首次 apt-get update 前移走舊來源" {
+    export FAKE_INSTALLED=
+    export LEGACY=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$LEGACY"
+    stub apt-get 'if [ "$1" = update ] && [ -e "$LEGACY" ]; then exit 100; fi'
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^apt-get update')" -eq 2 ]
+    [[ "$output" == *"$LEGACY"*"/var/backups/docker-apt-"* ]]
+}
+
+@test "docker-engine：新舊來源並存時，check 列出所有舊檔，執行 here 後通過" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    sed -n 's/^URIs: /deb /p' "$SRC" > "$legacy"
+    cp "$legacy" "${legacy%.list}-extra.list"
+    for state in valid broken; do
+        if [ "$state" = broken ]; then : > "$SRC"; fi
+        run bash "$S" check
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"NG   舊格式 $legacy，執行 sudo bash onboard/docker-engine.sh here"* ]]
+        [[ "$output" == *"NG   舊格式 ${legacy%.list}-extra.list"* ]]
+        [[ "$output" != *"OK   apt 來源"* ]]
+    done
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+}
+
+@test "docker-engine：移走舊來源後更新失敗，提示重跑 here 並可恢復" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    mv "$SRC" /etc/apt/sources.list.d/zz-test-docker.list
+    stub apt-get 'exit 100'
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重跑 sudo bash onboard/docker-engine.sh here"* ]]
+    [ ! -e "$SRC" ]
+    stub apt-get
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
 }

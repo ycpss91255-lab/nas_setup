@@ -29,6 +29,14 @@ if act in ("add_reserved_ip", "del_reserved_ip"):
     if act == "add_reserved_ip" and not lo <= int(ip.rsplit(".", 1)[1]) <= hi:
         sys.exit(0)
     ops = [("POST" if act == "add_reserved_ip" else "DELETE", {"Device_name": n, "IP_address": ip, "MAC_address": mac, "ifname": "eth0"})]
+elif act == "edit":
+    lease = a[a.index("--max_lease_time") + 1]
+    for key in ("dhcp_ip_range_s", "dhcp_ip_range_e", "dhcp_mask", "next_server", "file_name",
+                "domain_name", "netbios_name_servers", "option_routers"):
+        assert a[a.index("--" + key) + 1] == kv.get(key, "")
+    dns = ",".join(filter(None, (kv.get("DNS_primary"), kv.get("DNS_secondary"))))
+    assert a[a.index("--domain_name_servers") + 1] == dns
+    lines[lines.index("max_lease_time = " + kv["max_lease_time"])] = "max_lease_time = " + lease
 elif act == "set_reserved_ips":
     f = a[a.index("--file_path") + 1]
     if not re.match(r"\d+_dhcp_set_reserved_ips_temp\.json\Z", os.path.basename(f)) or os.path.islink(f):
@@ -54,6 +62,8 @@ for i, l in enumerate(lines):
             r = r[1:]
         lines[i] = "reserved_ip = " + json.dumps(r, separators=(",", ":"))
         out = ["subnet %s.0 netmask 255.255.255.0{" % net, 'interface "eth0";', "range %s.%d %s.%d;" % (net, lo, net, hi)]
+        if act == "edit":
+            out += [f"default-lease-time {lease};", f"max-lease-time {lease};"]
         for x in r:
             out += ["host %s {" % x["IP_address"], '#dev_name "%s";' % x["Device_name"], "hardware ethernet %s;" % x["MAC_address"], "fixed-address %s;" % x["IP_address"], "}"]
         out.append("}")
