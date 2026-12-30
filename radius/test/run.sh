@@ -168,25 +168,25 @@ local_time() {
 check "syslog:時間是台北時間" yes "$(local_time)"
 pri() { syslog_count "$1" >/dev/null; syslog_log | grep -F -- "$1" | cut -c1-4 | sort -u | tr '\n' ' '; }
 check "syslog:成功是 info、失敗是 notice" "<86> <85> " "$(pri 'Login OK: [member]')$(pri 'Login incorrect: [outsider]')"
-check "syslog:同一台裝置連續失敗超過 5 次，送一筆 err" "<83> " "$(pri 'repeated login failures from device: cli ')"
+check "syslog:同一台裝置連續失敗超過 5 次，送一筆 err" "<83> " "$(pri 'Wi-Fi 登入連續失敗：裝置 ')"
 for _ in 1 2 3 4 5; do wifi outsider >/dev/null || true; done
-check "syslog:同一帳號連續失敗第 6 次，送一筆 err" "<83> " "$(pri 'wifi-radius: repeated login failures: [outsider] count=6 within 10m (client ')"
+check "syslog:同一帳號連續失敗第 6 次，送一筆 err" "<83> " "$(pri 'wifi-radius: Wi-Fi 登入連續失敗：帳號 outsider 在 10 分鐘內失敗 6 次(AP ')"
 wifi outsider >/dev/null || true
 sleep 2
-check "syslog:之後的失敗不再送 err" 1 "$(syslog_log | grep -cF 'repeated login failures: [outsider]')"
+check "syslog:之後的失敗不再送 err" 1 "$(syslog_log | grep -cF 'Wi-Fi 登入連續失敗：帳號 outsider')"
 wifi member >/dev/null || true
 for _ in 1 2 3 4 5; do wifi wrong-password >/dev/null || true; done
 wifi member >/dev/null || true
 wifi wrong-password >/dev/null || true
 sleep 2
-check "syslog:成功登入後重新計算，不送 err" 0 "$(syslog_log | grep -cF 'repeated login failures: [member]' || true)"
+check "syslog:成功登入後重新計算，不送 err" 0 "$(syslog_log | grep -cF 'Wi-Fi 登入連續失敗：帳號 member' || true)"
 check "EAP-TTLS:不存在的帳號連續 7 次都是 FAILURE" "FAILURE FAILURE FAILURE FAILURE FAILURE FAILURE FAILURE " "$(for _ in 1 2 3 4 5 6 7; do wifi_from unknown 02:00:00:00:00:77; done | tr '\n' ' ')"
-syslog_count 'cli 02-00-00-00-00-77 count=6 within 10m (client ' >/dev/null
+syslog_count 'Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-77 在 10 分鐘內失敗 6 次，最後試的帳號 nobody(AP ' >/dev/null
 sleep 2
 unknown_log="$(syslog_log)"
 check "syslog:不存在的帳號用 EAP-TTLS 連續失敗 7 次，每次都記一筆(含裝置 MAC)" 7 "$(grep -F 'wifi-radius: Login incorrect: [nobody] (client ' <<<"$unknown_log" | grep -cF 'cli 02-00-00-00-00-77)'; true)"
-check "syslog:不存在的帳號連續失敗 7 次，送一筆裝置的 err" "<83> " "$(grep -F 'wifi-radius: repeated login failures from device: cli 02-00-00-00-00-77 count=6 within 10m (client ' <<<"$unknown_log" | grep -F 'last [nobody])' | cut -c1-4 | sort -u | tr '\n' ' ')"
-check "syslog:同一份紀錄裡裝置的 err 只有一筆、沒有帳號的 err" "1 0" "$(grep -cF 'repeated login failures from device: cli 02-00-00-00-00-77' <<<"$unknown_log"; true) $(grep -cF 'repeated login failures: [nobody]' <<<"$unknown_log"; true)"
+check "syslog:不存在的帳號連續失敗 7 次，送一筆裝置的 err" "<83> " "$(grep -F 'wifi-radius: Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-77 在 10 分鐘內失敗 6 次，最後試的帳號 nobody(AP ' <<<"$unknown_log" | cut -c1-4 | sort -u | tr '\n' ' ')"
+check "syslog:同一份紀錄裡裝置的 err 只有一筆、沒有帳號的 err" "1 0" "$(grep -cF 'Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-77' <<<"$unknown_log"; true) $(grep -cF 'Wi-Fi 登入連續失敗：帳號 nobody' <<<"$unknown_log"; true)"
 check "MAC 白名單:不在名單的裝置，帳密正確也拒絕" FAILURE "$(wifi_from member 02:00:00:00:00:e1)"
 check "MAC 白名單:MAC 用小寫冒號送來也認得" SUCCESS "$(wifi_from member 02:00:00:00:00:01)"
 check "syslog:不在名單的拒絕記一筆 notice" "<85> " "$(pri 'Login rejected, device not in Wi-Fi allowlist: [anonymous] (client wifi_ap cli 02-00-00-00-00-E1)')"
@@ -202,7 +202,7 @@ check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=8192k.*nr_inodes=2048" && echo yes || echo no')"
 docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
 for _ in 1 2 3 4 5 6; do wifi quoted-wrong >/dev/null || true; done
-check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: repeated login failures: [quoted] count=6 within 10m (client ')"
+check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: Wi-Fi 登入連續失敗：帳號 quoted 在 10 分鐘內失敗 6 次(AP ')"
 proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"
 check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"

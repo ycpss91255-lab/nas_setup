@@ -168,7 +168,7 @@ check_host_down_trigger() {
 assert len(triggers)==1, triggers
 t=triggers[0]
 assert t['description']=='Host down: no response for 3 checks' and int(t['priority'])==4, t
-assert t['expression']=='max(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EXPORTER_HOST},{\$NODE_EXPORTER_PORT}],#3)=0', t"
+assert t['expression']=='count(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EXPORTER_HOST},{\$NODE_EXPORTER_PORT}],#3,\"eq\",0)=3', t"
 }
 
 @test "Node extras by Prom 連續 3 次無回應建立 High 的 Host down trigger" {
@@ -176,6 +176,23 @@ assert t['expression']=='max(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EX
     run_setup
     [ "$status" -eq 0 ]
     check_host_down_trigger "find('trigger.create', description='Host down: no response for 3 checks')"
+}
+
+@test "Host down 只在最近 3 筆檢查都失敗時觸發" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'import re
+triggers = find("trigger.create") + find("trigger.update")
+expr, = [t["expression"] for t in triggers if t["description"] == "Host down: no response for 3 checks"]
+match = re.fullmatch(r"count\(.+,#(\d+),\"eq\",(\d+)\)=(\d+)", expr)
+assert match, expr
+size, value, threshold = map(int, match.groups())
+def fired(history):
+    return history[-size:].count(value) == threshold
+assert not fired([0]) and not fired([0, 0])
+assert fired([0, 0, 0]) and fired([1, 0, 0, 0])
+assert not fired([0, 1, 0])'
 }
 
 @test "重跑沿用範本自訂 port 並更新原本的 TCP item 和 Host down trigger" {

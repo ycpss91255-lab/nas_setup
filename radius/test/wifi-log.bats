@@ -33,7 +33,7 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(alerts)" = 0 ]
     fail member 02-00-00-00-00-06
     [ "$(alerts)" = 1 ]
-    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- repeated login failures: [member] count=6 within 10m (client wifi_ap cli 02-00-00-00-00-06)"
+    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：帳號 member 在 10 分鐘內失敗 6 次(AP wifi_ap,裝置 02-00-00-00-00-06)"
     fail member 02-00-00-00-00-07
     fail member 02-00-00-00-00-08
     [ "$(alerts)" = 1 ]
@@ -61,7 +61,7 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(alerts)" = 0 ]
     fail a7
     [ "$(alerts)" = 1 ]
-    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- repeated login failures from device: cli 02-00-00-00-00-01 count=6 within 10m (client wifi_ap last [a7])"
+    sent | grep -qxF -- "--rfc3164 --tcp --server 192.0.2.9 --port 514 --tag wifi-radius --priority authpriv.err -- Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-01 在 10 分鐘內失敗 6 次，最後試的帳號 a7(AP wifi_ap)"
     fail a8
     [ "$(alerts)" = 1 ]
 }
@@ -80,7 +80,7 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     for i in $(seq 12); do fail member "02-00-00-00-01-$(printf %02d "$i")" & done
     wait
     [ "$(sent | grep -c 'Login incorrect: \[member\]')" = 12 ]
-    [ "$(sent | grep -c 'repeated login failures: \[member\]')" = 1 ]
+    [ "$(sent | grep -c 'Wi-Fi 登入連續失敗：帳號 member 在 ')" = 1 ]
 }
 
 @test "記錄次數的資料夾不能寫時，照樣送一般紀錄，不會失敗" {
@@ -103,7 +103,7 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     [ "$(sent | grep -c 'Login incorrect: \[nobody\]')" = 7 ]
     for i in 1 2 3 4 5 6; do log unknown "nobody$i" wifi_ap 02-00-00-00-00-aa; done
     [ "$(alerts)" = 1 ]
-    sent | grep -qF 'repeated login failures from device: cli 02-00-00-00-00-aa count=6'
+    sent | grep -qF 'Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-aa 在 10 分鐘內失敗 6 次'
 }
 
 @test "帳號是 <invalid> 時不算帳號次數" {
@@ -115,32 +115,32 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     for u in u1 u2 u3 u4 u5; do
         for i in 1 2 3 4 5 6; do fail "$u" "02-00-00-00-$u-0$i"; done
     done
-    [ "$(sent | grep -c 'repeated login failures: \[')" = 3 ]
-    [ "$(sent | grep -- '--priority authpriv.err' | grep -c 'further account alerts suppressed until ')" = 1 ]
+    [ "$(sent | grep -c 'Wi-Fi 登入連續失敗：帳號 ')" = 3 ]
+    [ "$(sent | grep -- '--priority authpriv.err' | grep -c 'Wi-Fi 登入失敗通知太多,帳號類通知暫停到 ')" = 1 ]
     [ "$(alerts)" = 4 ]
     WIFI_LOG_NOW=$((1000000 + 601)) log ok someone wifi_ap 02-00-00-00-00-99
-    sent | grep -- '--priority authpriv.err' | grep -qF 'suppressed 2 account alerts in the last 10m: [u4] [u5]'
+    sent | grep -- '--priority authpriv.err' | grep -qF 'Wi-Fi 登入失敗摘要：過去 10 分鐘有 2 筆帳號類通知沒寄出:[u4] [u5]'
     [ "$(alerts)" = 5 ]
     for i in 1 2 3 4 5 6; do WIFI_LOG_NOW=$((1000000 + 602)) fail u6 "02-00-00-00-u6-0$i"; done
     [ "$(alerts)" = 6 ]
-    sent | grep -qF 'repeated login failures: [u6]'
+    sent | grep -qF 'Wi-Fi 登入連續失敗：帳號 u6'
 }
 
 @test "裝置的 err 另外計算，不會用掉帳號的額度" {
     for m in 1 2 3 4; do
         for i in 1 2 3 4 5 6; do log unknown "x$m$i" wifi_ap "02-00-00-00-0$m-aa"; done
     done
-    [ "$(sent | grep -c 'repeated login failures from device: ')" = 3 ]
-    [ "$(sent | grep -c 'further device alerts suppressed until ')" = 1 ]
+    [ "$(sent | grep -c 'Wi-Fi 登入連續失敗：裝置 ')" = 3 ]
+    [ "$(sent | grep -c 'Wi-Fi 登入失敗通知太多,裝置類通知暫停到 ')" = 1 ]
     for i in 1 2 3 4 5 6 7; do fail realuser "02-00-00-00-77-0$i"; done
-    sent | grep -- '--priority authpriv.err' | grep -qF 'repeated login failures: [realuser] count=6'
+    sent | grep -- '--priority authpriv.err' | grep -qF 'Wi-Fi 登入連續失敗：帳號 realuser 在 10 分鐘內失敗 6 次'
 }
 
 @test "裝置的計數檔太多時先刪最舊的，帳號還是能送 err" {
     mkdir -p "$WIFI_LOG_STATE"
     (cd "$WIFI_LOG_STATE" && seq 2000 | sed 's/^/d-/' | xargs touch -d '-1 min')
     for i in 1 2 3 4 5 6; do fail member "02-00-00-00-00-0$i"; done
-    sent | grep -- '--priority authpriv.err' | grep -qF 'repeated login failures: [member] count=6'
+    sent | grep -- '--priority authpriv.err' | grep -qF 'Wi-Fi 登入連續失敗：帳號 member 在 10 分鐘內失敗 6 次'
     [ "$(find "$WIFI_LOG_STATE" -name 'd-*' | wc -l)" -le 1500 ]
 }
 
