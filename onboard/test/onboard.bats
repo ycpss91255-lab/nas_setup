@@ -5,7 +5,7 @@ load helper
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
-    for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
+    for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
              onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
@@ -46,6 +46,19 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/verify.sh " ]
 }
 
+@test "onboard here:非 dgx 類別略過 apthold" {
+    run h --class cluster --from apthold
+    [ "$status" -eq 0 ]
+    ! grep -q '^onboard/apt-hold.sh ' "$T/log/steps" || false
+}
+
+@test "onboard here:dgx 類別執行 apthold" {
+    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\n' >> "$T/onboard.conf"
+    run h --class dgx --from apthold
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/apt-hold.sh here secrets=' "$T/log/steps"
+}
+
 @test "onboard here:參數照設定檔與類別帶入" {
     run h --class cluster
     [ "$status" -eq 0 ]
@@ -64,7 +77,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
-    grep -q '^步驟:.* ldap desktop homes folders engine ' <<< "$output"
+    grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes folders engine ' <<< "$output"
 }
 
 @test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
