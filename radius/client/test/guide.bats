@@ -462,7 +462,7 @@ check_settings() {
     done
     grep -Fxq '2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填。GNOME 要先按「連線」存檔，齒輪才會出現。' "$GUIDE/Linux/連線說明-Linux.md"
     grep -Fxq '3. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。' "$GUIDE/Linux/連線說明-Linux.md"
-    grep -Fxq -- '- 連線時（安裝憑證時除外）跳出「信任憑證」或「繼續連線」：選否，找實驗室管理員。' "$GUIDE/連線說明.md"
+    grep -Fxq -- '- 除了照步驟安裝實驗室憑證的那一次，連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」，並通知實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
         grep -q '私密 Wi-Fi 位址' "$doc"
