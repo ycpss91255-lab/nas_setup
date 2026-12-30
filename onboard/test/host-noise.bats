@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
+    unset ROOT
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     ROOT="$(mktemp -d)"
     export ROOT
