@@ -198,13 +198,13 @@ remove() {
     fi
     rm -f "$PROFILE"
     rm -f "$RULES"
-    rm -f "$DROPIN"
-    systemctl daemon-reload
     find_plugin
     if [ -f "$PLUGIN" ]; then
         configure_plugin no
         if systemctl is-active --quiet auditd; then restart_auditd; settle_rules; fi
     fi
+    rm -f "$DROPIN"
+    systemctl daemon-reload
     if [ -f "$FILTER" ]; then
         rm -f "$FILTER"
         if command -v rsyslogd >/dev/null; then systemctl restart rsyslog; fi
