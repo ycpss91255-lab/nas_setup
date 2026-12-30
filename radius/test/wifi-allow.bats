@@ -989,6 +989,10 @@ restore_nas() {
     run w restore "$backup"
     [ "$status" -ne 0 ]
     [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    run w restore
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"$backup"* ]]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
     cmp "$L" "$T/before"
     [ ! -e "$T/docker.log" ]
 }
