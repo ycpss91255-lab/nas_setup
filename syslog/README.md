@@ -169,4 +169,4 @@ bash syslog/mail-pause.sh status --nas <NAS ssh 名稱>
 
 暫停時，腳本會將恢復時間進位到下一個整分，以 Unix 時間戳記（秒）寫入單一狀態檔 `/etc/config/nas_setup-mail-pause.until`。重複暫停會覆寫到期時間。
 
-腳本在 `/etc/config/crontab` 沒有與目前版本完全相同的排程時，會刪除所有帶有 `#nas_setup-mail-pause` 標記的舊排程，再新增目前的排程。排程每分鐘檢查一次，與暫停、恢復操作共用 `/var/run/nas_setup-mail-pause.lock` 的檔案鎖（NAS 沒有 `flock` 指令，以內建 Python3 的 `fcntl.flock` 取得鎖）。排程取得鎖後會重讀狀態檔，到期且恢復寄信與重啟 rsyslog 都成功後才刪除狀態檔，失敗則於下一分鐘重試。手動或自動恢復後都會保留這條排程。
+暫停時會在 `/etc/config/crontab` 加入每分鐘檢查到期的排程，NAS 上若有舊版排程會換成目前版本；排程載入失敗時不會暫停寄信。到期且恢復寄信成功後才刪除狀態檔，失敗則下一分鐘重試；手動或自動恢復後都會保留這條排程。暫停、恢復與到期檢查不會同時執行(NAS 沒有 `flock` 指令，改用內建 Python3 的 `fcntl.flock` 鎖住 `/var/run/nas_setup-mail-pause.lock`)。
