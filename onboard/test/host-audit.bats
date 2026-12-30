@@ -270,6 +270,21 @@ EOF
     grep -Eq 'set[[:space:]]+\$![^ ]+[[:space:]]*=[[:space:]]*re_extract\(' <<< "$before_stop"
 }
 
+@test "hostaudit:缺 NAS 設定時仍可使用 --no-forward" {
+    rm "$nas"
+    s here --no-forward
+}
+
+@test "hostaudit:未安裝 rsyslogd 時略過過濾設定" {
+    rm "$nas" "$T/bin/rsyslogd"
+    PATH="$T/bin:/usr/bin:/bin"
+    ! command -v rsyslogd || false
+    run s here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"未安裝 rsyslogd"* ]]
+    [ ! -e "$filter" ]
+}
+
 @test "hostaudit:缺 NAS 目的地或埠即失敗,不可沿用過濾設定自身的 omfwd" {
     s here
     cp "$nas" "$T/nas"
@@ -294,13 +309,13 @@ EOF
     done
 }
 
-@test "hostaudit:規則已載入時重跑不寫入三個設定檔也不重啟服務" {
+@test "hostaudit:規則已載入時重跑不寫入四個設定檔也不重啟服務" {
     s here
-    touch -t 200101010000 "$rules" "$plugin" "$filter"
-    before="$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter")"
+    touch -t 200101010000 "$rules" "$plugin" "$filter" "$dropin"
+    before="$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin")"
     : > "$T/log/calls"
     s here
-    [ "$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter")" = "$before" ]
+    [ "$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin")" = "$before" ]
     ! calls | grep -E 'systemctl restart (auditd|rsyslog)|service auditd restart|auditctl --signal reload|augenrules --load' || false
 }
 
