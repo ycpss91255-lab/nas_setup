@@ -22,12 +22,12 @@ state = root / "var/lib/lab-corp-ssh"
 backup = state / "original"
 target = "/usr/local/sbin/lab-corp-ssh"
 unit = "lab-corp-ssh-reset.service"
-default_drop = "/etc/ssh/sshd_config.d/50-lab-admin.conf"
 chain = ["inet", "lab_guard", "input"]
 options = {"--corp-if": "CORP_IF", "--corp-nets": "CORP_SSH_NETS",
-           "--admin-user": "ADMIN_USER", "--lab-net": "LAB_NET"}
+           "--admin-user": "ADMIN_USER", "--lab-net": "LAB_NET",
+           "--sshd-dropin": "SSHD_DROPIN"}
 usage = """用法：lab-corp-ssh allow|deny|status
-      lab-corp-ssh install --corp-if 網卡 --corp-nets 公司網段 --admin-user 管理者 --lab-net 實驗室網段 [--dry-run]"""
+      lab-corp-ssh install --corp-if 網卡 --corp-nets 公司網段 --admin-user 管理者 --lab-net 實驗室網段 [--sshd-dropin 路徑] [--dry-run]"""
 errors = (ValueError, OSError, KeyError, subprocess.CalledProcessError)
 
 
@@ -36,7 +36,7 @@ def run(*args):
 
 
 def validate(c):
-    if set(c) != set(options.values()) | {"SSHD_DROPIN"}:
+    if set(c) != set(options.values()):
         raise ValueError("設定項目不完整或有未知的鍵")
     for key, pattern in (
         ("CORP_IF", r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}"),
@@ -49,9 +49,10 @@ def validate(c):
         try:
             if not re.fullmatch(r"[0-9.]+/[0-9]{1,2}", net):
                 raise ValueError
-            ipaddress.IPv4Network(net)
+            if ipaddress.IPv4Network(net).prefixlen < 8:
+                raise ValueError
         except ValueError:
-            raise ValueError("網段必須是有效的 IPv4 CIDR") from None
+            raise ValueError("網段必須是前綴長度至少為 8 的有效 IPv4 CIDR") from None
     return c
 
 
@@ -65,22 +66,20 @@ def read_config():
     return validate(c)
 
 
-def write(path, data, mode=0o644, check=False):
+def write(path, data, mode=0o644):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         name = Path(tmp.name)
         try:
             tmp.write(data)
             tmp.flush()
             os.fchmod(tmp.fileno(), mode)
-            if check:
-                run("sshd", "-t", "-f", name)
             name.replace(path)
         finally:
             name.unlink(missing_ok=True)
 
 
 def install(args):
-    c = {"SSHD_DROPIN": default_drop}
+    c = {}
     dry = False
     while args:
         flag = args.pop(0)
@@ -90,8 +89,10 @@ def install(args):
             c[options[flag]] = args.pop(0)
         else:
             raise ValueError(usage)
-    validate(c)
     user = c["ADMIN_USER"]
+    c.setdefault("SSHD_DROPIN", f"/etc/ssh/sshd_config.d/50-{user}.conf")
+    validate(c)
+    changed((root / c["SSHD_DROPIN"][1:]).read_bytes(), c)
     print(f"安裝 {target}（root，0755），建立 ~{user}/bin/lab-corp-ssh 連結")
     print(f"寫入 {config}（0644），安裝並啟用 {unit}")
     if dry:
@@ -114,8 +115,9 @@ def install(args):
         run(*prefix, "ln", "-sT", target, link)
     write(root / "etc/systemd/system" / unit, f"""[Unit]
 Description=開機關閉公司端 SSH 登入
-After=lab-guard.service
-Before=ssh.service
+DefaultDependencies=no
+After=sysinit.target lab-guard.service
+Before=ssh.service ssh.socket
 
 [Service]
 Type=oneshot
@@ -142,7 +144,26 @@ def rules():
 
 
 def rule(c):
-    return f'iifname "{c["CORP_IF"]}" tcp dport 22 ct state new accept'
+    nets = ", ".join(c["CORP_SSH_NETS"].split(","))
+    return f'iifname "{c["CORP_IF"]}" ip saddr {{ {nets} }} tcp dport 22 ct state new accept'
+
+
+def matches_rule(existing, c):
+    if len(existing) != 1:
+        return False
+    prefix = f'iifname "{c["CORP_IF"]}" ip saddr '
+    suffix = " tcp dport 22 ct state new accept"
+    line = next(iter(existing.values()))
+    if not line.startswith(prefix) or not line.endswith(suffix):
+        return False
+    sources = line[len(prefix):-len(suffix)].strip()
+    if sources.startswith("{") and sources.endswith("}"):
+        sources = sources[1:-1]
+    try:
+        actual = {ipaddress.IPv4Network(net.strip()) for net in sources.split(",")}
+    except ValueError:
+        return False
+    return actual == {ipaddress.IPv4Network(net) for net in c["CORP_SSH_NETS"].split(",")}
 
 
 def changed(original, c):
@@ -155,13 +176,44 @@ def changed(original, c):
     return data
 
 
-def reload_ssh():
+def verify_access(c):
+    admin = c["ADMIN_USER"]
+    addr = next(ipaddress.IPv4Network(c["CORP_SSH_NETS"].split(",")[0]).hosts())
+
+    def effective(user):
+        context = f"user={user},addr={addr},host=x,laddr=127.0.0.1,lport=22"
+        return run("sshd", "-T", "-f", main, "-C", context).splitlines()
+
+    lines = effective(admin)
+    if any(line.startswith("denyusers ") for line in lines):
+        raise ValueError("管理者仍受 DenyUsers 限制")
+    if "allowtcpforwarding no" not in lines or "permittunnel no" not in lines:
+        raise ValueError("SSH 轉送或隧道未關閉")
+    while True:
+        probe = "corp-probe-" + os.urandom(8).hex()
+        if probe == admin:
+            continue
+        try:
+            pwd.getpwnam(probe)
+        except KeyError:
+            break
+    if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in effective(probe)):
+        raise ValueError("其他使用者未被 DenyUsers * 拒絕")
+
+
+def reload_ssh(c=None):
     boot = os.environ.get("LAB_CORP_SSH_BOOT") == "1"
     if boot:
         (root / "run/sshd").mkdir(mode=0o755, exist_ok=True)
     run("sshd", "-t", "-f", main)
+    if c is not None:
+        verify_access(c)
     if not boot:
-        run("systemctl", "reload", "ssh")
+        active = subprocess.run(["systemctl", "is-active", "--quiet", "ssh.service"])
+        if active.returncode == 0:
+            run("systemctl", "reload", "ssh")
+        elif active.returncode != 3:
+            active.check_returncode()
 
 
 def audit(action):
@@ -180,16 +232,22 @@ def deny():
             run("nft", "delete", "rule", *chain, "handle", handle)
     except errors as exc:
         failures.append(exc)
-    if backup.exists():
-        drop = root / "etc/ssh/sshd_config.d" / (state / "filename").read_text()
-        write(drop, backup.read_bytes(), drop.stat().st_mode & 0o777 if drop.exists() else 0o644)
-    else:
-        c = read_config()
-        changed((root / c["SSHD_DROPIN"][1:]).read_bytes(), c)
+    try:
+        if backup.exists():
+            name = (state / "filename").read_text()
+            if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.conf", name):
+                raise ValueError("備份檔名無效")
+            drop = root / "etc/ssh/sshd_config.d" / name
+            write(drop, backup.read_bytes(), drop.stat().st_mode & 0o777 if drop.exists() else 0o644)
+        else:
+            c = read_config()
+            changed((root / c["SSHD_DROPIN"][1:]).read_bytes(), c)
+    except errors as exc:
+        failures.append(exc)
     reload_ssh()
-    backup.unlink(missing_ok=True)
     if failures:
         raise failures[0]
+    backup.unlink(missing_ok=True)
 
 
 def allow():
@@ -208,12 +266,17 @@ def allow():
     elif (state / "filename").read_text() != drop.name:
         raise ValueError("管理者設定路徑已變更")
     run("sshd", "-t", "-f", main)
-    write(drop, candidate, drop.stat().st_mode & 0o777, check=True)
-    reload_ssh()
+    mode = drop.stat().st_mode & 0o777
+    write(drop, candidate, mode)
+    try:
+        reload_ssh(c)
+    except errors:
+        write(drop, original, mode)
+        raise
     existing = rules()
     if not existing:
         run("nft", "insert", "rule", *chain, rule(c), 'comment "corp-ssh"')
-    elif list(existing.values()) != [rule(c)]:
+    elif not matches_rule(existing, c):
         raise ValueError("公司端 SSH 規則重複或內容不符")
 
 
@@ -222,10 +285,10 @@ def status():
     iface = c["CORP_IF"]
     nft = ssh = "未知"
     try:
-        existing = list(rules().values())
+        existing = rules()
         if not existing:
             nft = "deny"
-        elif existing == [rule(c)]:
+        elif matches_rule(existing, c):
             nft = "allow"
     except errors:
         print("無法確認防火牆規則", file=sys.stderr)

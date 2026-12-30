@@ -119,19 +119,20 @@ sudo bash jump/split-routing.sh confirm
 
 ## 公司端 SSH 切換
 
-- 先確認 `lab-guard.service` 已載入，且 `50-lab-admin.conf` 的管理者和實驗室網段與安裝參數相同。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。
+- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且只有一行 `Match User <ADMIN_USER> Address *,!<LAB_NET>` 符合安裝參數。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。
 - 先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf` 並啟用開機自動執行 `deny` 的服務。
 
 ```bash
 jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25,203.0.113.0/28 --admin-user operator --lab-net 192.0.2.0/24
 ```
 
-- `allow` 只讓指定公司網段的管理者用公鑰登入跳板機本機。網路轉送規則維持原樣，SSH 轉送仍關閉。登入者仍可從跳板機的 shell 再連到實驗室。
+- `allow` 期間，nft 只放行從 `CORP_IF` 進入、來源屬於 `CORP_SSH_NETS` 的 TCP 22 新連線。sshd 只讓指定公司網段的管理者用公鑰登入跳板機本機。網路轉送規則維持原樣，SSH 轉送仍關閉。登入者仍可從跳板機的 shell 再連到實驗室。
 
 ```bash
 ~/bin/lab-corp-ssh allow
 ```
 
+- `allow` 期間不要重跑 `split-routing.sh here`、`split-routing.sh confirm`、`admin-account.sh` 或 `admin-rename.sh`。請先執行 `deny`。
 - `deny` 關閉新登入，既有 SSH 連線會保留。
 
 ```bash
