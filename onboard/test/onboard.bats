@@ -59,6 +59,21 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! grep -q '^onboard/apt-hold.sh ' "$T/log/steps" || false
 }
 
+@test "onboard here:既有設定檔沒寫 APT_HOLD 時 dgx 類別預設執行 apthold" {
+    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\n' >> "$T/onboard.conf"
+    ! grep -q APT_HOLD "$T/onboard.conf" || false
+    run h --class dgx --from apthold
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/apt-hold.sh here secrets=' "$T/log/steps"
+}
+
+@test "onboard here:dgx 類別設定 APT_HOLD=no 時略過 apthold" {
+    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nCLASS_dgx_APT_HOLD=no\n' >> "$T/onboard.conf"
+    run h --class dgx --from apthold
+    [ "$status" -eq 0 ]
+    ! grep -q '^onboard/apt-hold.sh ' "$T/log/steps" || false
+}
+
 @test "onboard here:參數照設定檔與類別帶入" {
     run h --class cluster
     [ "$status" -eq 0 ]
