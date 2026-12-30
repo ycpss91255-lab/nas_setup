@@ -85,7 +85,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     grep -qx 'args = LOG_INFO LOG_AUTHPRIV interpret' "$plugin"
     calls | grep -q 'systemctl enable --now auditd'
     calls | grep -q 'service auditd restart'
-    calls | grep -q 'augenrules --load'
+    ! calls | grep -q 'augenrules --load'
     calls | grep -q 'apt-get .*install audispd-plugins'
 }
 
@@ -124,7 +124,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     [ ! -e "$rules" ]
     cmp "$T/bashrc" /etc/bash.bashrc
     grep -qx 'active = no' "$plugin"
-    calls | grep -q 'augenrules --load'
+    ! calls | grep -q 'augenrules --load'
 }
 
 @test "hostaudit:檢查程序與核心規則,漏掉 key 時安裝也失敗" {
@@ -170,9 +170,13 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     [ "$status" -eq 0 ]
 }
 
-@test "hostaudit:auditd 剛重新啟動時載入規則失敗會再試一次" {
-    stub augenrules "if [ -e '$T/augenrules-once' ]; then exit 0; fi; : > '$T/augenrules-once'; exit 1"
+@test "hostaudit:重新啟動後規則沒載入時才自己載入,並檢查 BPF 排除規則" {
+    stub augenrules ": > '$T/loaded'"
+    stub auditctl "case \"\$1\" in -s) echo 'enabled 1';; -l) [ ! -e '$T/loaded' ] || cat $rules;; esac"
     run s here
     [ "$status" -eq 0 ]
-    [ "$(calls | grep -c 'augenrules --load')" -ge 2 ]
+    [ "$(calls | grep -c 'augenrules --load')" -eq 1 ]
+    stub auditctl "case \"\$1\" in -s) echo 'enabled 1';; -l) grep -v msgtype=BPF $rules;; esac"
+    run s check
+    [ "$status" -eq 1 ]
 }
