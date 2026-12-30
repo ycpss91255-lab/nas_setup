@@ -50,11 +50,7 @@ cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date +%Y%m%d-%H%M%S)
 cat ~/admin-new.pub >> ~/.ssh/authorized_keys
 ```
 
-跳板機的管理帳號改名:先 `~/bin/lab-corp-ssh deny`;`admin-rename.sh` 產生的是一般主機的 sshd 設定，改名後要把 `split-routing.conf` 的 `ADMIN_USER` 改成新名稱、刪掉舊的 `50-<舊帳號>.conf`,重跑 `jump/split-routing.sh here` 與 `confirm` 重新產生 drop-in,最後重裝切換腳本:
-
-```bash
-sudo bash jump/corp-ssh.sh install --corp-if <公司網卡> --corp-nets 198.51.100.0/24 --admin-user <新帳號> --lab-net 192.0.2.0/24
-```
+跳板機的管理帳號不要用 `admin-rename.sh` 改名(會覆寫跳板機的 sshd 設定，切換 SIM 閘道後也無法重跑 `split-routing.sh here` 復原);需要改名時另開 issue 規劃。
 
 ### 輪換
 
