@@ -378,7 +378,7 @@ bash radius/wifi-allow.sh remove <MAC>
 bash radius/wifi-allow.sh mode <report或enforce>
 ```
 
-執行 `bash radius/wifi-allow.sh restore` 會由新到舊列出 NAS 上的備份檔名，並以非 0 結束。選好後只填檔名，不含路徑，會一起還原名單和模式。備份沒有裝置時會停止。若會移除超過 3 台，會先列出裝置並停止，確認後再加 `--allow-removed` 重跑。
+執行 `bash radius/wifi-allow.sh restore` 會由新到舊列出 NAS 上的備份檔名，並以非 0 結束。選好後只填檔名，不含路徑，會一起還原名單和模式。備份沒有裝置而現行名單有裝置時會停止，確定要清空再加 `--allow-removed`。若會移除超過 3 台，會先列出裝置並停止，確認後再加 `--allow-removed` 重跑。
 
 ```bash
 bash radius/wifi-allow.sh restore wifi-macs.csv.20261230-101500.1234

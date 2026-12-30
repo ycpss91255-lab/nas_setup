@@ -60,7 +60,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   import-csv 把 CSV 的名單整份匯入(取代 NAS 上的名單),之後一律用 add / remove。
     CSV 有「Wi-Fi 白名單」欄時只收勾選的列;匯入結果是 0 台時停止。
   restore 從 NAS 的 DIR/backup/ 還原名單和模式。省略檔名時只列出備份(由新到舊)，回傳非 0。
-    只接受 wifi-macs.csv.20261230-101500.1234 這類檔名，不含路徑。備份是 0 台時停止。
+    只接受 wifi-macs.csv.20261230-101500.1234 這類檔名，不含路徑。備份是 0 台而現行名單有裝置時停止，要加 --allow-removed。
 TXT
 }
 
@@ -766,6 +766,9 @@ case "$CMD" in
         FILE="$current"
         removed=()
         for m in ${OLD[@]+"${OLD[@]}"}; do [ -n "${NAME[$m]+x}" ] || removed+=("$m ${OLDNAME[$m]}"); done
+        if [ ${#ORDER[@]} -eq 0 ] && [ ${#removed[@]} -gt 0 ] && [ "$ALLOW_REMOVED" = 0 ]; then
+            die "備份是 0 台，還原會清空名單(現有 ${#removed[@]} 台)。確定要清空就加 --allow-removed"
+        fi
         if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
             printf '錯誤:會移除 %s 台(超過 3 台):\n' "${#removed[@]}" >&2
             printf '  %s\n' "${removed[@]}" >&2

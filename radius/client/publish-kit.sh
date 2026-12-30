@@ -149,6 +149,8 @@ tmp="$(mktemp -d ./.publish.XXXXXX)"
 trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
 (cd "$tmp" && sha256sum -c .SHA256SUMS >/dev/null)
+prev=""
+if [ -f .SHA256SUMS ] && [ ! -L .SHA256SUMS ]; then prev="$(sed -E "s/^[0-9a-f]{64} [ *]//" .SHA256SUMS)"; fi
 for f in "$@"; do
     chmod a+r "$tmp/$f" 2>/dev/null || true
     if [ -e "$f" ]; then
@@ -161,6 +163,14 @@ for f in "$@"; do
     mv -f "$tmp/$f" "$f"
 done
 for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 *.mobileconfig; do
+    if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
+        backup "$f"
+        rm "./$f"
+    fi
+done
+printf "%s\n" "$prev" | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in /* | ../* | */../* | */.. | ..) continue ;; esac
     if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
         backup "$f"
         rm "./$f"
