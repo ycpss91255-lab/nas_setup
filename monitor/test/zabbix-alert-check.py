@@ -114,6 +114,24 @@ def snapshot(auth):
     return out
 
 
+def check_removed(auth):
+    errors = []
+    for obj, name in (("action", ACTION), ("mediatype", "Lab syslog")):
+        if call(obj + ".get", {"output": ["name"], "filter": {"name": name}}, auth):
+            errors.append(f"{obj} {name} still exists")
+    for name in ("Lab DNS", "NAS"):
+        if host(auth, name):
+            errors.append(f"host {name} still exists")
+    srv = host(auth, "Zabbix server")
+    if not srv:
+        return errors + ["Zabbix server missing"]
+    linked = {t["name"] for t in srv["parentTemplates"]}
+    for name in ("Zabbix server health", "Linux by Zabbix agent"):
+        if name not in linked:
+            errors.append(f"{name} not linked")
+    return errors
+
+
 def check_config(auth):
     errors = []
     dns = host(auth, "Lab DNS")
@@ -357,8 +375,8 @@ def main():
         return
     if cmd == "group-absent":
         sys.exit(1 if group_exists(auth, sys.argv[2]) else 0)
-    if cmd == "config":
-        errors = check_config(auth)
+    if cmd in ("config", "removed"):
+        errors = check_config(auth) if cmd == "config" else check_removed(auth)
         for e in errors:
             print(e)
         sys.exit(1 if errors else 0)

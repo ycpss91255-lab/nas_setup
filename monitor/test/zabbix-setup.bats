@@ -148,7 +148,10 @@ assert u['hostgroup_rights']==[], u"
     export FAKE_OBJECTS='{
         "dashboard":[{"dashboardid":"1","name":"Nodes overview"},{"dashboardid":"11","name":"Nodes: lab"}],
         "token":[{"tokenid":"12","name":"provision"},{"tokenid":"90","name":"other"}],
-        "user":[{"userid":"13","username":"zbx-provision"},{"userid":"1","username":"Admin"}],
+        "user":[{"userid":"13","username":"zbx-provision","userdirectoryid":"0"},
+                {"userid":"1","username":"Admin","userdirectoryid":"0"},
+                {"userid":"24","username":"alice","userdirectoryid":"16"},
+                {"userid":"25","username":"bob","userdirectoryid":"91"}],
         "usergroup":[{"usrgrpid":"14","name":"API service"},{"usrgrpid":"15","name":"LDAP lab"},{"usrgrpid":"9","name":"Disabled"}],
         "userdirectory":[{"userdirectoryid":"16","name":"LDAP"},{"userdirectoryid":"91","name":"other"}],
         "role":[{"roleid":"17","name":"Provisioner"},{"roleid":"18","name":"Read-only user"},{"roleid":"3","name":"Super admin"}],
@@ -162,15 +165,19 @@ assert u['hostgroup_rights']==[], u"
     [ "$status" -eq 0 ]
     q "assert d['exit']==0, d
 assert find('user.login', username='Admin')
-expected={'dashboard':['11'], 'token':['12'], 'user':['13'], 'usergroup':['14','15'],
+expected={'dashboard':['11'], 'token':['12'], 'user':['13','24','25'], 'usergroup':['14','15'],
           'userdirectory':['16'], 'role':['17','18'], 'host':['20'], 'hostgroup':['19'], 'template':['21','22','23']}
 for obj, ids in expected.items():
     deleted=sorted(i for batch in find(obj+'.delete') for i in batch)
     assert deleted==ids, (obj, deleted)
-assert find('authentication.update', authentication_type='0', ldap_auth_enabled='0')
+disable=find('authentication.update', authentication_type='0', ldap_auth_enabled='0', ldap_jit_status='0')[0]
 methods=[c['method'] for c in calls]
-assert methods.index('authentication.update') < methods.index('userdirectory.delete')
-assert not find('user.update') and not find('housekeeping.update')"
+start=calls.index({'method':'authentication.update','params':disable})
+reads=[i for i,c in enumerate(calls) if c['method']=='user.get' and 'username' not in c['params'].get('filter', {})]
+deletes=[i for i,c in enumerate(calls) if c['method']=='user.delete' and set(c['params']) & {'24','25'}]
+assert any(start < i < min(deletes) for i in reads), methods
+assert max(deletes) < methods.index('userdirectory.delete') < methods.index('usergroup.delete') < methods.index('role.delete'), methods
+assert not find('user.update')"
     [[ "$output" == *"remove done" ]]
 }
 
@@ -180,4 +187,46 @@ assert not find('user.update') and not find('housekeeping.update')"
     [ "$status" -eq 0 ]
     q "assert d['exit']==0, d['exit']
 assert not [c for c in calls if c['method'].endswith('.create')]"
+}
+
+@test "setup remove 即使沒有 LDAP 目錄也重設驗證與歷程資料設定" {
+    run_setup remove
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0
+assert not find('userdirectory.delete')
+assert find('authentication.update', authentication_type='0', ldap_auth_enabled='0',
+            ldap_jit_status='0', ldap_userdirectoryid='0', disabled_usrgrpid='0')
+assert find('housekeeping.update', hk_history_global='0', hk_trends_global='0')"
+}
+
+@test "setup remove 刪除 provision token 檔案" {
+    mkdir -p "$SECRETS_DIR/provision"
+    printf generated > "$SECRETS_DIR/provision/token"
+    run_setup remove
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0"
+    [ ! -e "$SECRETS_DIR/provision/token" ]
+}
+
+@test "setup 套用再移除後還原 Global view、驗證與歷程資料設定" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0
+before, applied, after=d['initial'], d['applied'], d['state']
+def names(state):
+    return {b['dashboardid']: b['name'] for b in state['dashboards']}
+assert names(before)=={'1':'Global view'}
+assert names(applied)['1']=='Nodes overview' and 'Nodes: team' in names(applied).values()
+assert names(after)==names(before), names(after)
+for section in ('authentication','housekeeping'):
+    assert applied[section]!=before[section]
+    assert after[section]==before[section], after[section]
+assert not before['token_exists'] and applied['token_exists'] and not after['token_exists']
+for page in after['dashboards'][0]['pages']:
+    for widget in page['widgets']:
+        for f in widget.get('fields', []):
+            assert not f['name'].startswith(('groupids.', 'templateids.')), f"
+    [ ! -e "$SECRETS_DIR/provision/token" ]
 }

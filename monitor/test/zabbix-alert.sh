@@ -300,6 +300,8 @@ check "alert.env 是資料夾時警告但繼續" bash -c "grep -q 'warning: /tmp
 : > "$Z/alert.env"
 OUT="$(alert syslog || true)"
 check "單獨跑 syslog 但沒有設定時報錯" grep -q 'error: syslog: SYSLOG_HOST not set' <<<"$OUT"
+check "alert remove 執行成功" alert remove
+check "動作、媒體類型與受管主機已移除，伺服器保留兩個原始範本" zcheck removed
 check "不需要任何帳密(程式、範例、README 都沒有 SMTP 帳密)" bash -c "! grep -rqE 'SMTP_(USER|PASSWORD)' '$REPO/monitor/zabbix'"
 check "server 掛載 alertscripts(唯讀)" bash -c "sed -n '/^  server:/,/^  [a-z]/p' '$REPO/monitor/zabbix/compose.yaml' | grep -q 'alertscripts:/usr/lib/zabbix/alertscripts:ro'"
 check "zabbix 沒有掛 docker socket" sh -c "! grep -q docker.sock '$REPO/monitor/zabbix/compose.yaml'"
