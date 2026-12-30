@@ -14,7 +14,24 @@ setup() {
 #!/bin/bash
 case "$1" in
     is-active) echo "${ACTIVE:-active}" ;;
-    is-enabled) echo "${STATE:-enabled}" ;;
+    is-enabled)
+        if [ "${STATE:-}" = masked ]; then echo masked; exit 0; fi
+        if [ -f "$ROOT/$2.disabled" ]; then
+            if [ "$2" = other.service ]; then echo "${AFTER:-disabled}"; else echo disabled; fi
+            exit 1
+        fi
+        if [ "$2" = other.service ]; then echo "${BEFORE:-enabled}"; else echo "${STATE:-enabled}"; fi ;;
+    disable)
+        echo "$*" >> "$ROOT/actions"
+        shift
+        if [ "$1" = --now ]; then shift; fi
+        for unit in "$@"; do
+            touch "$ROOT/$unit.disabled"
+            [ "$unit" != "${FAIL_UNIT:-}" ] || exit 1
+        done ;;
+    enable)
+        echo "$*" >> "$ROOT/actions"
+        rm -f "$ROOT/$2.disabled" ;;
     list-unit-files)
         if [ "${EXTRA:-}" = 1 ]; then echo "systemd-networkd-resolve-hook.socket masked enabled"; fi
         [ "${TEMPLATE:-}" != 1 ] || echo 'getty@.service enabled'
@@ -22,10 +39,12 @@ case "$1" in
         echo 'other.service enabled enabled'
         ;;
     show)
-        if [ "$3 $4 $5" = "-p RequiredBy,BoundBy --value" ]; then
+        if [[ "$3 $4 $5" = "-p RequiredBy,RequisiteOf,BoundBy --value" || "$3 $4 $5" = "-p RequiredBy,BoundBy --value" ]]; then
+            if [[ "$4" == *RequisiteOf* && "$2" = "${REQUIRED_TARGET:-}" ]]; then echo pending.service; fi
             case "$2" in
                 systemd-networkd.service) echo "once.service other.service"; echo "${BOUND:-}" ;;
                 systemd-networkd.socket) [ "${SHOW_FAIL:-}" != 1 ] || exit 1; echo "systemd-networkd.service ${SOCKET_USERS:-}" ;;
+                systemd-networkd-wait-online.service|systemd-networkd-*.socket) ;;
                 *) exit 1 ;;
             esac
             exit 0
@@ -248,4 +267,50 @@ TXT
     echo 'network: {renderer: NetworkManager}' > "$ROOT/etc/netplan/extra.yaml"
     run noise check
     [[ "$output" == *"跳過 networkd"* ]]
+}
+
+@test "每個遮罩目標都要檢查 RequisiteOf" {
+    export EXTRA=1
+    for target in systemd-networkd.{service,socket} systemd-networkd-wait-online.service systemd-networkd-{varlink,resolve-hook}.socket; do
+        REQUIRED_TARGET="$target" run noise check
+        [ "$status" = 0 ]
+        [[ "$output" == *pending.service*"跳過 networkd"* ]]
+    done
+}
+
+@test "static 或發行版與執行期 wants 拉起的相依服務在停用前跳過" {
+    rm "$old"
+    BEFORE=static run noise here
+    [[ "$output" == *other.service*static*"跳過 networkd"* ]]
+    for dir in usr/lib lib run; do
+        wants="$ROOT/$dir/systemd/system/multi-user.target.wants"
+        mkdir -p "$wants"
+        ln -s ../other.service "$wants/other.service"
+        run noise here
+        [[ "$output" == *other.service*"跳過 networkd"* ]]
+        rm "$wants/other.service"
+    done
+    [ ! -s "$ROOT/actions" ]
+}
+
+@test "相依服務停用後仍可拉起就還原並跳過遮罩" {
+    for state in enabled enabled-runtime static indirect alias; do
+        AFTER="$state" run noise here
+        [ "$status" = 0 ]
+        [[ "$output" == *other.service*"$state"*"跳過 networkd"* ]]
+        [ ! -e "$ROOT/once.service.disabled" ]
+    done
+    ! grep -E '^(disable --now|mask )' "$ROOT/actions"
+}
+
+@test "相依服務或 networkd 批次停用中途失敗要還原並繼續處理輪替" {
+    for unit in other.service systemd-networkd.service; do
+        cp "$old-base" "$old"
+        FAIL_UNIT="$unit" run noise here
+        [ "$status" = 0 ]
+        [[ "$output" == *失敗*"跳過 networkd"* ]]
+        [ ! -e "$old" ]
+        [ -z "$(find "$ROOT" -name '*.disabled')" ]
+        [ "$(grep -c '^mask ' "$ROOT/actions")" = 0 ]
+    done
 }
