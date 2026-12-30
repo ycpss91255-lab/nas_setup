@@ -51,8 +51,50 @@ class Phase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=os.getcwd())
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        self.cfg = r.config(Path(r.__file__).with_name("corp-routes.conf.example"))
-        self.cfg.update(MAX_ROUTES="2", EXTRA_ROUTES="")
+        self.csv = self.tmp / "nets.csv"
+        self.csv.touch(mode=0o600)
+        self.header = "網段,用途,申請人,日期,備註\r\n"
+        self.csv.write_text(self.header + "198.51.100.0/24,,,,\n")
+        self.conf = self.tmp / "conf"
+        example = Path(r.__file__).with_name("corp-routes.conf.example").read_text()
+        self.conf.write_text(example.replace("/etc/lab-split/corp-nets.csv", str(self.csv)))
+        self.cfg = r.config(self.conf)
+        self.cfg.update(MAX_ROUTES="2")
+
+    def test_csv(self):
+        self.csv.write_text(self.header + '192.0.2.1,"a,b",,,\r\n', encoding="utf-8-sig")
+        cfg = r.config(self.conf)
+        self.csv.unlink()
+        self.assertEqual(r.fixed(cfg), [r.Net("192.0.2.1/32")])
+        with self.assertRaises((ValueError, OSError)):
+            r.config(self.conf)
+        self.csv.mkdir()
+        with self.assertRaises((ValueError, OSError)):
+            r.config(self.conf)
+        self.csv.rmdir()
+        row = "192.0.2.1,,,,\n"
+        for raw in ("", row, self.header, self.header + ",,,,", self.header + "192.0.2.1,,,",
+                    self.header + "192.0.2.1,,,,,", self.header + "192.0.2.1/24,,,,",
+                    self.header + row + "192.0.2.1/32,,,,",
+                    self.header + "".join(f"192.0.2.{i},,,,\n" for i in range(61))):
+            self.csv.write_text(raw)
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                r.config(self.conf)
+        self.csv.write_text(self.header + row)
+        for mode in (0o620, 0o602):
+            self.csv.chmod(mode)
+            with self.assertRaises(ValueError):
+                r.config(self.conf)
+
+    def test_csv_keys(self):
+        base = self.conf.read_text()
+        for key in ("CORP_NETS", "EXTRA_ROUTES"):
+            self.conf.write_text(base + key + "=\n")
+            with self.assertRaisesRegex(ValueError, "CORP_NETS/EXTRA_ROUTES 已改用 CORP_NETS_FILE"):
+                r.config(self.conf)
+        self.conf.write_text(base.replace(str(self.csv), "nets.csv"))
+        with self.assertRaises(ValueError):
+            r.config(self.conf)
 
     def test_http(self):
         server = HTTPServer(("127.0.0.1", 0), Router)
@@ -99,7 +141,7 @@ class Phase(unittest.TestCase):
 
     def test_service(self):
         with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, CONF=self.tmp/"installed"), patch("subprocess.run"):
-            r.install(Path(r.__file__).with_name("corp-routes.conf.example"), False)
+            r.install(self.conf, False)
             self.assertIn("SuccessExitStatus=75", (self.tmp/"corp-routes.service").read_text())
 
     def logger_call(self, level, message):

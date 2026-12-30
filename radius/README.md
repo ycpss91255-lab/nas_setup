@@ -154,7 +154,7 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.txt`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有一行 `mode enforce` 的 `wifi-macs.txt`,等第 4 步容器建立並正常啟動後，再依[初始設定](#第一次使用-wifi-allowsh)用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.csv`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有表頭 `MAC,名稱,使用者,類別` 的 `wifi-macs.csv`,等第 4 步容器建立並正常啟動後，再依[初始設定](#第一次使用-wifi-allowsh)用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 IPv4 回送位址,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
 
 **既有 RADIUS 改用 LDAP 憑證驗證**時，請依序操作，避免中斷 Wi-Fi 登入。
@@ -336,14 +336,14 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 帳密正確**而且**裝置的 MAC 在白名單裡，才能連 Wi-Fi。只有帳密、或只有 MAC 都連不上：**密碼一定要輸入**,白名單不會取代帳密。
 
 - 白名單只決定「哪些裝置可以連」。名單上的裝置，用任何有效的 LDAP 帳號(在 Wi-Fi 群組)登入都可以;「使用者」欄只是紀錄這台是誰的，不限制登入的帳號。
-- 主檔在 NAS 的 `wifi-radius/wifi-macs.txt`,用 [`wifi-allow.sh`](#管理白名單) 改。Notion 設備總表是唯讀的鏡像，每次改完自動同步過去，不要在 Notion 改。
+- 主檔在 NAS 的 `wifi-radius/wifi-macs.csv`,用 [`wifi-allow.sh`](#管理白名單) 改。Notion 設備總表是唯讀的鏡像，每次改完自動同步過去，不要在 Notion 改。
 - 檢查在 RADIUS 做，不在路由器：路由器的 MAC 篩選關著。
 - 不在白名單的裝置在第一個封包就被拒絕，不會去問 LDAP,也不算密碼錯誤次數。
 - 拒絕的紀錄送到 NAS Syslog,等級是 notice,不會寄信:
   - 不在白名單:`Login rejected, device not in Wi-Fi allowlist: [anonymous] (client … cli MAC)`
   - 容器紀錄是 `Login incorrect (device not in Wi-Fi allowlist)`。
   - EAP 的拒絕不會把原因(`Reply-Message`)傳給裝置，裝置只會顯示連線失敗。
-- 白名單有兩種模式，寫在白名單檔的 `mode` 那一行:
+- 白名單有兩種模式，放在同目錄的 `wifi-mode.conf`。只接受一行 `WIFI_MAC_MODE=enforce` 或 `WIFI_MAC_MODE=report`。缺檔時採用 enforce，內容不合法就停止。
   - `enforce`(預設):不在名單就拒絕。
   - `report`:照樣放行，只記一筆 `… (report only, allowed)` 的 notice。改名單前可以先切到 report 看會擋到誰。
 - MAC 可以被複製，所以白名單是多一道關卡，不能取代帳密。
@@ -371,7 +371,7 @@ bash radius/wifi-allow.sh list
 
 請使用者執行 Wi-Fi 套件裡的 MAC 腳本並交回 `mac-<hostname>.txt`。
 
-先完成[初始設定](#第一次使用-wifi-allowsh)。新增或修改見[新成員連 Wi-Fi](#新成員連-wi-fi)。使用者可省略，新裝置預設為個人裝置，可加 `--category 網路孔`。重複新增同一 MAC 會更新名稱，未指定的使用者與類別沿用舊值，使用者填 `-` 才會清空。
+在自己的電腦安裝 Bash 及 Python 3，先完成[初始設定](#第一次使用-wifi-allowsh)。新增或修改見[新成員連 Wi-Fi](#新成員連-wi-fi)。使用者可省略，新裝置預設為個人裝置，可加 `--category 網路孔`。重複新增同一 MAC 會更新名稱，未指定的使用者與類別沿用舊值，使用者填 `-` 才會清空。
 
 移除裝置或切換模式時，擇一執行。
 
@@ -380,16 +380,21 @@ bash radius/wifi-allow.sh remove <MAC>
 bash radius/wifi-allow.sh mode <report或enforce>
 ```
 
-- 每次修改：從 NAS 讀名單 → 修改 → 把 NAS 上的舊檔備份到 `wifi-radius/backup/`(權限 600)→ 寫回 → 重新啟動容器，確認容器真的重新啟動、而且新的紀錄出現 `Ready to process requests`(沒有正常啟動就還原舊檔再啟動一次)→ 同步到 Notion。
+**從舊版升級**。先完成舊版未套用的修改，確認沒有其他人正在編輯。把新版 `conf/start.sh` 上傳至 NAS 設定資料夾，先不要重啟。執行 `bash radius/wifi-allow.sh migrate`，將舊的 `wifi-macs.txt` 轉為同目錄的 `wifi-macs.csv` 和 `wifi-mode.conf`，並重啟確認。舊檔保留，舊格式的 `-` 轉成空欄。已有 CSV 就停止。若寫入 CSV 後斷線，可用 `list` 確認模式，再執行一次相同模式的 `mode` 完成套用。若啟動失敗已還原成只有舊名單，需修正問題後重新遷移，或換回舊版啟動腳本。
+
+離線轉換可執行 `bash radius/wifi-allow.sh migrate --file ./wifi-macs.txt`，產物放在舊檔所在目錄。新版容器只讀 CSV，請將兩個新檔與新版啟動腳本一起部署。
+
+- 每次修改：從 NAS 讀名單 → 修改 → 把名單和模式設定以相同時間戳備份到 `wifi-radius/backup/`(權限 600)→ 寫回 → 重新啟動容器，確認容器真的重新啟動、而且新的紀錄出現 `Ready to process requests`(沒有正常啟動就還原舊檔再啟動一次)→ 同步到 Notion。
 - 連不上 NAS 或讀不到名單時停止，不會寫出不完整的名單。讀取之後名單被別人改過、或別人正在修改時也停止，重跑一次即可。
 - 新名單傳到 NAS 後先核對內容，傳送中斷、內容不完整時不寫入。
 - 寫入後、確認重新啟動前中斷(例如斷線)時,NAS 上會留下「還沒確認套用」的標記;重跑同一個指令會再重新啟動一次，確認後才同步 Notion。
 - 同一時間只能有一個修改:NAS 上的 `wifi-radius/.wifi-macs.lock` 是修改中的鎖，結束時自動刪除。NAS 突然斷電等情況留下這個資料夾時，確定沒有人在改再手動刪除。
-- 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.txt` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入(`sync-to-notion` 也檢查 `wifi-radius` 和 `wifi-macs.txt`,不符合就不同步)。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
+- 安全檢查:`wifi-radius`、`wifi-radius/backup`、`wifi-macs.csv`、`wifi-mode.conf` 要是 root 或自己擁有、不能是符號連結，其他帳號不能寫，群組可寫只接受 gid 0(QNAP 的 administrators);不符合就停止，不寫入(`sync-to-notion` 也檢查 `wifi-radius` 和這兩個檔案，不符合就不同步)。`docker` 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找;執行時用原本的路徑，檢查原本路徑所在的資料夾、實際的程式和它的資料夾，不符合也停止。
 - 限制：只檢查上面這幾層，不檢查更上層的共用資料夾(例如 `Container`)。上層共用資料夾的權限由 NAS 管理者負責，不要讓一般帳號能寫。
 - 未套用標記(`wifi-radius/.wifi-macs.pending`)只記備份檔名;內容不對、指向的備份不存在、是符號連結或權限不對時停止，確認後刪除標記再重跑。
 - 重新啟動約幾秒，期間新的連線會失敗，已經連著的裝置不受影響。內容沒變時不寫檔、不重新啟動。
-- 名單檔每行用 tab 分隔:`MAC 名稱 使用者 類別`(空的欄位寫 `-`,不能留空;連續 tab、開頭或結尾的 tab 會停止)。舊的空白分隔格式(`MAC 名稱 [使用者]`)也讀得懂，下次修改時會換成 tab 格式。
+- 容器從 `/opt/wifi/wifi-macs.csv` 讀取名單。第一列固定為 `MAC,名稱,使用者,類別`，沒有裝置時只留表頭。空欄留空。含逗號、雙引號或換行的欄位用雙引號包住，欄內的雙引號寫成兩個。讀取接受 UTF-8 有無 BOM、CRLF 或 LF，寫出使用 UTF-8 BOM 和 CRLF，方便用 Excel 開啟。
+- `mode` 只改同目錄的 `wifi-mode.conf`。如果原本沒有模式檔，NAS 會用空的模式備份代表缺檔，還原時移除新建的模式檔。
 - 只改本機的檔案、不連 NAS(測試用):加 `--file 檔案`。新建的檔案權限 600,已有的保留原本的權限。`sync-to-notion` 不能用 `--file`,一定從 NAS 的主檔同步。
 
 ### 第一次從 Notion 匯入(只用一次)
@@ -754,7 +759,7 @@ bash wifi-setup-linux.sh --remove
 | `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
 | `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
-| `conf/start.sh` | 容器啟動時檢查白名單 `wifi-macs.txt` 並轉成 FreeRADIUS 的格式(有不合法的行就停下，說明第幾行),把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
+| `conf/start.sh` | 容器啟動時讀取 `wifi-mode.conf`，檢查白名單 `wifi-macs.csv` 並轉成 FreeRADIUS 的格式(有不合法的行就停下，說明第幾行),把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
 | `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
 | `conf/policy/wifi` | 檢查:MAC 在白名單、有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |

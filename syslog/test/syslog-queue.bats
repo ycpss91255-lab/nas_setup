@@ -32,7 +32,7 @@ F
 teardown() {
     local rc=0
     systemctl stop rsyslog || rc=$?
-    rm -f /etc/rsyslog.d/90-nas-syslog.conf /var/spool/rsyslog/nas_fwd*
+    rm -f /etc/rsyslog.d/90-nas-syslog.conf /etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf /var/spool/rsyslog/nas_fwd*
     if [ -d "$S/spool-orig" ]; then rm -rf /var/spool/rsyslog; mv "$S/spool-orig" /var/spool/rsyslog; fi
     chown syslog:adm /var/spool/rsyslog
     rm -rf "$S"
