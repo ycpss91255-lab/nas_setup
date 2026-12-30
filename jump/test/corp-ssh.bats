@@ -81,7 +81,7 @@ effective() {
     "$script" allow
     nft list chain inet lab_guard input > "$T/input"
     [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
-    grep -F 'iifname "corp0" ip saddr { 198.51.100.0/25, 203.0.113.0/28 } tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
+    grep -F 'iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
     [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
     grep -F 'iifname "corp0" icmp type echo-request accept comment "corp-ping"' "$T/input"
     diff "$T/others" <(unchanged)
@@ -207,7 +207,7 @@ effective() {
     sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/25|' "$R/etc/lab-corp-ssh.conf"
     "$script" allow
     "$script" allow
-    nft list chain inet lab_guard input | grep -F 'ip saddr 198.51.100.0/25 tcp dport 22'
+    nft list chain inet lab_guard input | grep -F 'iifname "corp0" tcp dport 22'
     run "$script" status
     [ "$status" = 0 ]
     [[ "$output" == *nft*allow*sshd*allow* ]]
@@ -315,4 +315,32 @@ effective() {
     diff "$T/allowed" <(nft list ruleset)
     cmp "$T/current" "$drop"
     cmp "$T/original" "${mode%/*}/original"
+}
+
+@test "any 允許管理者從其他網段登入，保留其他使用者與轉送限制" {
+    sed -i 's/^CORP_SSH_NETS=.*/CORP_SSH_NETS=any/' "$R/etc/lab-corp-ssh.conf"
+    "$script" allow
+    "$script" status
+    effective operator 198.51.100.200 > "$T/result"
+    ! grep '^denyusers ' "$T/result"
+    grep -Fx 'allowtcpforwarding no' "$T/result"
+    grep -Fx 'permittunnel no' "$T/result"
+    effective guest 198.51.100.200 | grep -Fx 'denyusers *'
+    diff "$T/others" <(unchanged)
+    "$script" deny
+    cmp "$T/original" "$drop"
+}
+
+@test "allow 將舊版 saddr 規則替換成唯一的介面規則" {
+    nft 'insert rule inet lab_guard input iifname "corp0" ip saddr { 198.51.100.0/25, 203.0.113.0/28 } tcp dport 22 ct state new accept comment "corp-ssh"'
+    "$script" allow
+    "$script" allow
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
+    grep -F 'iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
+    "$script" status
+}
+
+@test "install 省略公司網段時預設 any" {
+    "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24
 }
