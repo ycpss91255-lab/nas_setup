@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     export ROOT="$BATS_TEST_TMPDIR"
     export PATH="$ROOT/bin:$PATH"
     mkdir -p "$ROOT"/{bin,etc/netplan,etc/logrotate.d,etc/systemd/network,run/systemd/network}
