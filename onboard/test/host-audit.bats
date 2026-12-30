@@ -44,12 +44,13 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     [[ "$output" == *"$dropin"* ]]
 }
 
-@test "hostaudit:移除 KillMode 設定後先重新載入 systemd 再重啟 auditd" {
+@test "hostaudit:移除時先在 KillMode=mixed 下重啟 auditd,再刪除設定" {
     s here
     : > "$T/log/calls"
     s remove
     [ ! -e "$dropin" ]
-    [[ "$(calls)" == *"systemctl daemon-reload"*"systemctl restart auditd"* ]]
+    [[ "$(calls)" == *"systemctl restart auditd"*"systemctl daemon-reload"* ]]
+    [[ "$(calls)" != *"systemctl daemon-reload"*"systemctl restart auditd"* ]]
 }
 
 @test "hostaudit:只監看存在的路徑,特定規則排在 /etc 前面" {
