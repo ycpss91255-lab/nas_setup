@@ -66,7 +66,7 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `UPLINK_DNS_PRIORITY`、`CORP_DNS_PRIORITY` | 上行、公司側連線的 `ipv4.dns-priority`(數字小的拿到 `~.`,要正數) | `50`、`200` |
 | `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
-| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP**(要先在公司那一側固定下來);來源是這個位址的封包固定經公司側送出,`none` = 不加 | `none` |
+| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP 或 DHCP 保留位址**(要先在公司那一側固定下來，不支援會變動的 DHCP 位址);來源是這個位址的封包固定經公司側送出,`none` = 不加 | `none` |
 | `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，不能和 `TABLE` 相同 | `217`、`215` |
 | `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |

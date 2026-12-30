@@ -272,9 +272,15 @@ def verify_access(c):
             pwd.getpwnam(probe)
         except KeyError:
             break
-    required = {"allowtcpforwarding local", "permitopen *:22", "permittunnel no"}
-    addresses = [next(net.hosts()) for net in nets] or [outside_address([lab])]
-    for addr in addresses:
+    required = {
+        "allowtcpforwarding local",
+        "permitopen *:22",
+        "permittunnel no",
+        "passwordauthentication yes",
+        "pubkeyauthentication yes",
+        "authenticationmethods any",
+    }
+    for addr in [next(net.hosts()) for net in nets]:
         if f"denyusers {admin}" not in effective(admin, addr):
             raise ValueError(t("Administrator can log in from corporate network", "管理帳號可從公司端登入"))
         lines = effective(probe, addr)
@@ -284,10 +290,9 @@ def verify_access(c):
             raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
     if "allowtcpforwarding no" not in effective(probe, next(lab.hosts())):
         raise ValueError(t("Lab SSH forwarding is enabled", "實驗室來源的 SSH 轉送未關閉"))
-    if nets:
-        lines = effective(probe, outside_address([lab, *nets]))
-        if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in lines):
-            raise ValueError(t("DenyUsers * missing outside corporate networks", "指定網段外未套用 DenyUsers *"))
+    lines = effective(probe, outside_address([lab, *nets]))
+    if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in lines):
+        raise ValueError(t("DenyUsers * missing outside corporate networks", "指定網段外未套用 DenyUsers *"))
 
 
 def reload_ssh(c=None):
