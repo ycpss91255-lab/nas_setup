@@ -358,7 +358,7 @@ docker compose -p zabbix run --rm provision python -u /opt/zabbix/zabbix-provisi
 docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py remove
 ```
 
-- alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
+- alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。alert 解除範本時會清除該範本的監控項與歷史資料，`remove` 重新連結範本後無法還原歷史資料，儀表板會改指向新建立的監控項。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
 - provision 只呼叫 `user.provision` 同步帳號。其 `remove` 只印說明，不呼叫 API，已同步的角色與群組無法還原。
 - setup 先還原驗證與資料保留設定，再還原儀表板頁面、元件、分享權限及其他既有物件。既有主機會保留，只撤銷套用造成的群組與範本變更。只有 setup 新建的 LDAP 目錄及其所屬 JIT 帳號會被刪除。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
 - Zabbix API 不回傳 LDAP bind 密碼，既有同名目錄被覆寫的密碼需手動重設。套用時已清除的舊監控項目、舊郵件告警及歷史資料也無法由狀態檔復原。

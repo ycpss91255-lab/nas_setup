@@ -690,7 +690,7 @@ def main():
         log(f"Zabbix API {wait_api()}")
         auth = admin_login(change_password=False)
         restore(call, auth, data, ("dashboard", "token", "user", "userdirectory", "usergroup",
-                                   "role", "host", "trigger", "item", "template", "hostgroup"))
+                                   "role", "host", "trigger", "item", "template", "hostgroup"), log)
         if "token_digest" in data:
             try:
                 with open(TOKEN_FILE, "rb") as f:

@@ -63,6 +63,58 @@ def original(obj, row, params):
     return clean(fields(row, params.keys() - {"bind_password", "templates_clear", "passwd"}))
 
 
+DASHBOARD_REFS = {
+    "4": ("item", "itemid", "key_"),
+    "5": ("itemprototype", "itemid", "name"),
+    "6": ("graph", "graphid", "name"),
+    "7": ("graphprototype", "graphid", "name"),
+}
+
+
+def dashboard_fields(params):
+    for page in params.get("pages", []):
+        for widget in page["widgets"]:
+            for field in widget.get("fields", []):
+                target = DASHBOARD_REFS.get(str(field["type"]))
+                if target:
+                    yield target, widget, field
+
+
+def dashboard_refs(call, auth, params):
+    ids = {}
+    for target, _, field in dashboard_fields(params):
+        ids.setdefault(target, set()).add(str(field["value"]))
+    refs = {}
+    for (obj, key, label), values in ids.items():
+        query = {key + "s": list(values), "output": [key, label]}
+        if key == "graphid":
+            query["selectHosts"] = ["hostid"]
+        else:
+            query["output"].append("hostid")
+        refs[obj] = {}
+        for row in call(obj + ".get", query, auth):
+            hosts = row["hosts"] if key == "graphid" else [row]
+            refs[obj][row[key]] = ([h["hostid"] for h in hosts], row[label])
+    return refs
+
+
+def restore_dashboard(call, auth, params, refs, log):
+    current = dashboard_refs(call, auth, params)
+    for (obj, key, label), widget, field in list(dashboard_fields(params)):
+        ident = str(field["value"])
+        if ident in current[obj]:
+            continue
+        saved = refs.get(obj, {}).get(ident)
+        if saved and saved[0]:
+            hosts, value = saved
+            rows = call(obj + ".get", {"hostids": hosts, "filter": {label: value}, "output": [key]}, auth)
+            if len(rows) == 1:
+                field["value"] = rows[0][key]
+                continue
+        widget["fields"].remove(field)
+        log(f"warning: dashboard {params['dashboardid']} removed field {field['name']}, {obj} {ident} unavailable")
+
+
 class State:
     def __init__(self, path, call, log, legacy):
         self.path = path
@@ -118,6 +170,8 @@ class State:
                     row = self.call(obj + ".get", {key + "s": [ident], "output": "extend",
                                                    **SELECT.get(obj, {})}, auth)[0]
                     old = original(obj, row, params)
+                    if obj == "dashboard" and "pages" in missing:
+                        self.data.setdefault("dashboard_refs", {})[ident] = dashboard_refs(self.call, auth, old)
                     saved[ident] = {key: ident, **old, **saved.get(ident, {})}
                     if obj == "host":
                         for field in ("groups", "templates"):
@@ -147,7 +201,7 @@ class State:
         return result
 
 
-def restore(call, auth, data, order):
+def restore(call, auth, data, order, log=print):
     before = data["before"]
     for obj in ("authentication", "housekeeping"):
         if obj in before:
@@ -185,6 +239,8 @@ def restore(call, auth, data, order):
                             params[field].extend(v for v in extra if v not in added.get(field, []))
                             if field == "templates":
                                 params["templates_clear"] = [t for t in extra if t in added.get(field, [])]
+                if obj == "dashboard":
+                    restore_dashboard(call, auth, params, data.get("dashboard_refs", {}).get(ident, {}), log)
                 call(obj + ".update", params, auth)
         existing = [i for i in created if i in rows]
         if existing:
