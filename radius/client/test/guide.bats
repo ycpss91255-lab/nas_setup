@@ -357,9 +357,8 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
-@test "Windows 說明照 owner 實測意見:先新增網路再關隨機位址、網域在指紋前、不教 WPA3 和自動連線" {
+@test "Windows 說明照 owner 實測意見:先新增網路再關隨機位址、網域在指紋前、不教 WPA3、每行一個動作" {
     f="$GUIDE/Windows/連線說明-Windows.md"
-    ! grep -n '自動連線' "$f" || false
     ! grep -n 'microsoft\.com' "$f" || false
     ! grep -n 'WPA3' "$f" || false
     grep -Fq '「即使此網路未廣播，還是進行連線」' "$f"
@@ -367,12 +366,14 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ "$(grep -n '^### 新增網路$' "$f" | cut -d: -f1)" -lt "$(grep -n '^### 關閉隨機硬體位址$' "$f" | cut -d: -f1)" ]
     [ "$(grep -n '^| 伺服器網域 |' "$f" | cut -d: -f1)" -lt "$(grep -n '^| 受信任的伺服器憑證指紋 |' "$f" | cut -d: -f1)" ]
     ! grep -nE '^[0-9]+\. .*。.+' "$f" || false
+    ! grep -n '→' "$f" || false
 }
 
 @test "README 的 Windows 移除指令用 Bypass 執行，不教 -Security Auto/WPA3ENT" {
     r=/repo/radius/README.md
     grep -Fq 'powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifi-setup-windows.ps1 -Remove' "$r"
     ! grep -nE -- '-Security (Auto|WPA3ENT)' "$r" || false
+    grep -Fq '(guide/連線說明.md#登記裝置)' "$r"
 }
 
 check_settings() {

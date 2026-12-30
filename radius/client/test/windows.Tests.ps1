@@ -154,19 +154,36 @@ Describe 'Install-LabProfile' {
     }
 }
 
-Describe '連線要求失敗' {
+Describe '一鍵設定的結束碼' {
     BeforeAll {
-        $src = Get-Content -Raw $Ps1
-        $tail = $src.Substring($src.IndexOf('netsh wlan connect'))
-        $script:Connect = Join-Path $TestDrive 'connect.ps1'
-        Set-Content -LiteralPath $Connect -Value ("`$Ssid = 'LabWiFi'`n" + $tail) -Encoding utf8BOM
-        function global:netsh { $global:LASTEXITCODE = 1; 'The network specified by profile "LabWiFi" is not available to connect.' }
+        $src = (Get-Content -Raw $Ps1).
+            Replace("[Environment]::OSVersion.Platform -ne 'Win32NT'", '$false').
+            Replace('Assert-LabWindows -Build ([Environment]::OSVersion.Version.Build)', 'Assert-LabWindows -Build 26100').
+            Replace("[System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')", '[pscustomobject]@{ Certificates = @([pscustomobject]@{ Thumbprint = $CaSha1 }) } | Add-Member ScriptMethod Open { } -PassThru | Add-Member ScriptMethod Close { } -PassThru')
+        $script:Full = Join-Path $TestDrive 'full.ps1'
+        Set-Content -LiteralPath $Full -Value $src -Encoding utf8BOM
+        function global:netsh {
+            $line = $args -join ' '
+            $global:LASTEXITCODE = 0
+            if ($line -match '^wlan add profile' -and $global:AddFails) { $global:LASTEXITCODE = 1 }
+            if ($line -match '^wlan connect') { $global:LASTEXITCODE = 1; 'The network specified by profile "LabWiFi" is not available to connect.' }
+        }
     }
-    AfterAll { Remove-Item function:global:netsh -ErrorAction SilentlyContinue }
+    AfterAll {
+        Remove-Item function:global:netsh -ErrorAction SilentlyContinue
+        Remove-Variable -Scope Global AddFails -ErrorAction SilentlyContinue
+    }
 
-    It '設定已寫入時只提示手動連線，結束碼 0' {
-        { $script:Screen = & $Connect *>&1 | Out-String } | Should -Not -Throw
+    It '寫入設定失敗時停止，不回傳 0' {
+        $global:AddFails = $true
+        { & $Full *>&1 | Out-Null } | Should -Throw '*加入 Wi-Fi 設定失敗*'
+    }
+
+    It '寫入成功但連線要求失敗時只提示手動連線，結束碼 0' {
+        $global:AddFails = $false
+        { $script:Screen = & $Full *>&1 | Out-String } | Should -Not -Throw
         $LASTEXITCODE | Should -Be 0
+        $Screen | Should -Match '已加入 LabWiFi 的設定\(WPA2\)'
         $Screen | Should -Match '設定已寫入'
         $Screen | Should -Match '從右下角 Wi-Fi 清單點 LabWiFi 連線'
     }
