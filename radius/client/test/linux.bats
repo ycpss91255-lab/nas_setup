@@ -335,9 +335,12 @@ connection down uuid uuid-new" ]
 }
 
 @test "--lang zh 連線失敗時依序顯示四項中文提示和重跑說明" {
+    local mac
+    mac="$(ethtool -P wlan1 | awk '{print $3}')"
     FAKE_DEVS=wlan1:wifi:disconnected UP_RC=4 run bash "$S" --lang zh --user alice <<< 'pw'
     [ "$status" -ne 0 ]
-    [[ "$output" == *"連線到 LabWiFi 失敗，請依序檢查："*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC (02:00:00:00:00:02)"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"修正後請重跑這個腳本。"* ]]
+    assert_zh_punctuation
+    [[ "$output" == *"連線到 LabWiFi 失敗，請依序檢查："*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC（$mac）"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"修正後請重跑這個腳本。"* ]]
 }
 
 @test "--remove 刪掉自己的連線和 CA" {
@@ -609,16 +612,66 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
 assert_zh_punctuation() {
     python3 -I -c '
 import re, sys
+mac = re.compile(r"\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b")
 for line in sys.stdin:
-    if re.search(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef][,:;()]|[,:;()][\u4e00-\u9fff]", line):
+    if re.search(r"[\u4e00-\u9fff]", line) and re.search(r"[,:;()?!]", mac.sub("", line)):
         sys.exit(line.rstrip())
 ' <<< "$output"
+}
+
+@test "Linux 範本的中文用法與提示使用全形標點" {
+    output="$(python3 -I - "$TPL" <<'PYTHON'
+import re, sys
+from pathlib import Path
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+for usage in re.findall(r"<<'USAGE'\n(.*?)\nUSAGE", source, re.S):
+    print(usage)
+for quote in ('"', "'"):
+    for message in re.findall(f"{quote}([^{quote}\\n]*){quote}", source):
+        if not message.startswith("$(t "):
+            print(message)
+PYTHON
+)"
+    [[ "$output" == *設定實驗室*請選擇無線網卡*"LDAP 帳號："* ]]
+    [[ "$output" == *"LDAP 密碼："* ]]
+    assert_zh_punctuation
+}
+
+@test "--lang zh 金鑰圈讀回失敗時使用全形標點" {
+    BROKEN_STORE=1 run bash "$S" --lang zh --user alice <<< "$RANDOM"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"金鑰圈鎖著？）"* ]]
+    assert_zh_punctuation
+}
+
+@test "--lang zh 自動連線警告使用全形標點" {
+    MOD_RC=1 run bash "$S" --lang zh --user alice --ask-every-time </dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告：無法啟用自動連線。"* ]]
+    assert_zh_punctuation
+}
+
+@test "--lang zh 網路家目錄與連線檢查錯誤使用全形標點" {
+    FAKE_FSTYPE=nfs run bash "$S" --lang zh --user alice --ask-every-time </dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *家目錄在網路磁碟上* ]]
+    assert_zh_punctuation
+
+    EXIST_UUID=other run bash "$S" --lang zh --user alice --ask-every-time </dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *不是這個腳本建立的* ]]
+    assert_zh_punctuation
+
+    NM_DOWN=1 run bash "$S" --lang zh --user alice --ask-every-time </dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NetworkManager 沒有回應（nmcli 結束代碼 8）"* ]]
+    assert_zh_punctuation
 }
 
 @test "--lang zh 的用法使用全形標點" {
     run bash "$S" --lang zh --help
     [ "$status" -eq 0 ]
-    [[ "$output" == *設定實驗室*選項* ]]
+    [[ "$output" == *"設定實驗室 Wi-Fi（LabWiFi，WPA2/WPA3-Enterprise，EAP-TTLS + PAP）。"*選項* ]]
     assert_zh_punctuation
 }
 
