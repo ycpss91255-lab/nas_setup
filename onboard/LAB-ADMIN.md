@@ -10,9 +10,10 @@
 
 ## 登入管理帳號
 
-管理帳號只接受來自實驗室網段的 SSH key 登入。其他網段的連線一律拒絕，即使有正確的私鑰也一樣。
+管理帳號只接受來自實驗室網段的 SSH key 登入。其他網段的連線一律拒絕，即使有正確的私鑰也一樣(唯一例外是跳板機執行 `allow` 期間，見最後一節)。
 
 - 私鑰放在管理用電腦的 `~/.ssh/key/`，不要上傳到 GitHub。各台授權的公鑰以 `onboard.conf` 的 `ADMIN_PUBKEY` 指向的檔案為正本。
+- 有多位管理者時，`ADMIN_PUBKEY` 另存成獨立的多行檔案(例如 `~/.ssh/key/admin-keys.pub`);每把私鑰旁的同名 `.pub` 只放自己那一把，`admin-key.sh` 只讀 `.pub` 第一行。
 - 在 `~/.ssh/config` 設定主機別名和 `IdentityFile`。詳見[管理用電腦的準備工作](RUNBOOK.md#管理用電腦)與[主機別名範例](RUNBOOK.md#2-ip-與名稱)。
 
 從實驗室網段直接連線，將範例中的 `admin-user` 和 `host-a` 換成管理帳號與主機別名。
@@ -29,19 +30,17 @@ ssh admin-user@host-a
 
 ## 新增、輪換與撤銷 SSH key
 
-逐台操作，確認保留的 key 能另開連線後再登出。以下腳本都從所在機器的 repo 根目錄執行。
+逐台操作，確認保留的 key 能另開連線後再登出。
 
 ### 新增
 
-將新管理者的公鑰加入公鑰正本，每行一把。只將公鑰檔複製到目標主機，例如放在管理帳號的 `~/admin-keys.pub`。
-
-**跳板機要先看[機器類別](README.md#機器類別)。** 新增 key 或用 `admin-rename.sh` 改名會覆寫跳板機的 sshd 設定，操作後須立即依該節重跑 `here` 和 `confirm`，恢復來源與轉送限制。
-
-在目標主機上將範例網段換成 `onboard.conf` 的 `SUBNET` 再執行。腳本只補上缺少的 key，保留原有的 key。
+將新管理者的公鑰加入 `ADMIN_PUBKEY` 正本(每行一把)。一般主機從管理用電腦重跑 `admin` 步驟，腳本只補上缺少的 key，保留原有的 key。
 
 ```bash
-sudo bash onboard/admin-account.sh here --user admin-user --pubkey ~/admin-keys.pub --subnet 192.0.2.0/24
+bash onboard/onboard.sh --config onboard.conf --host host-a --class <類別> --name <主機名稱> --from admin --until admin
 ```
+
+**跳板機:** 先執行 `~/bin/lab-corp-ssh deny`,再看[機器類別](README.md#機器類別)。新增 key 或改名會覆寫跳板機的 sshd 設定，必須立即依該節重跑 `here` 和 `confirm`,恢復來源與轉送限制。
 
 ### 輪換
 
