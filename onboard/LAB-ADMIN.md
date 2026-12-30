@@ -1,0 +1,107 @@
+每台機器都有同名的本機管理帳號，LDAP 故障時仍可登入，並用 sudo 維護主機。
+
+## 大綱
+
+- [登入管理帳號](#登入管理帳號)
+- [保管與更換 sudo 密碼](#保管與更換-sudo-密碼)
+- [新增、輪換與撤銷 SSH key](#新增輪換與撤銷-ssh-key)
+- [場域主機](#場域主機)
+- [跳板機的公司端 SSH 切換](#跳板機的公司端-ssh-切換)
+
+## 登入管理帳號
+
+管理帳號只接受來自實驗室網段的 SSH key 登入。其他網段的連線一律拒絕，即使有正確的私鑰也一樣(唯一例外是跳板機執行 `allow` 期間，見最後一節)。
+
+- 私鑰放在管理用電腦的 `~/.ssh/key/`，不要上傳到 GitHub。各台授權的公鑰以 `onboard.conf` 的 `ADMIN_PUBKEY` 指向的檔案為正本。
+- 有多位管理者時，`ADMIN_PUBKEY` 另存成獨立的多行檔案(例如 `~/.ssh/key/admin-keys.pub`);每把私鑰旁的同名 `.pub` 只放自己那一把，`admin-key.sh` 只讀 `.pub` 第一行。
+- 在 `~/.ssh/config` 設定主機別名和 `IdentityFile`。詳見[管理用電腦的準備工作](RUNBOOK.md#管理用電腦)與[主機別名範例](RUNBOOK.md#2-ip-與名稱)。
+
+從實驗室網段直接連線，將範例中的 `admin-user` 和 `host-a` 換成管理帳號與主機別名。
+
+```bash
+ssh admin-user@host-a
+```
+
+## 保管與更換 sudo 密碼
+
+密碼用於 sudo 和主控台登入。正式副本存放在 NAS 的管理者專用備份資料夾，只有擁有者可讀。工作站只留執行時需要讀取的密碼檔。
+
+單台用 `admin-password.sh`，多台共用相同舊密碼時用 `lab-admin-passwd.sh`。操作與失敗處理見[管理帳號的維護](README.md#管理帳號的維護)。改完依各台結果更新 NAS 備份及工作站需要的密碼檔。
+
+## 新增、輪換與撤銷 SSH key
+
+逐台操作，確認保留的 key 能另開連線後再登出。
+
+### 新增
+
+將新管理者的公鑰加入 `ADMIN_PUBKEY` 正本(每行一把)。一般主機從管理用電腦重跑 `admin` 步驟，腳本只補上缺少的 key，保留原有的 key。
+
+```bash
+bash onboard/onboard.sh --config onboard/onboard.conf --host host-a --class <類別> --name <主機名稱> --from admin --until admin
+```
+
+**跳板機:** 不要重跑 `admin` 步驟(會覆寫跳板機的 sshd 設定)。用管理帳號登入跳板機，備份後把新公鑰加到 `~/.ssh/authorized_keys` 最後一行，再用下面[撤銷](#撤銷)一節的 `admin-key.sh check` 確認。
+
+```bash
+cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date +%Y%m%d-%H%M%S)
+```
+
+```bash
+cat ~/admin-new.pub >> ~/.ssh/authorized_keys
+```
+
+跳板機的管理帳號不要用 `admin-rename.sh` 改名(會覆寫跳板機的 sshd 設定，切換 SIM 閘道後也無法重跑 `split-routing.sh here` 復原);需要改名時另開 issue 規劃。
+
+### 輪換
+
+在持有新舊私鑰的管理用電腦上，依[管理帳號的維護](README.md#管理帳號的維護)執行 `admin-key.sh rotate`。腳本確認新 key 能登入才移除指定的舊 key。換完同步更新公鑰正本及指向舊私鑰的 `SSH_IDENTITY`、`IdentityFile`。
+
+### 撤銷
+
+先從公鑰正本移除要撤銷的 key，避免下次上線時加回。用要保留的 key 登入每台目標主機，先備份，再比對公鑰內容，只刪除要撤銷的那一行。
+
+```bash
+cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date +%Y%m%d-%H%M%S)
+```
+
+```bash
+vi ~/.ssh/authorized_keys
+```
+
+回到管理用電腦，用保留的私鑰驗證。下例只保留一把，私鑰旁須有同名的 `.pub`。若保留多把，每把各用一個 `--expect` 指定單把公鑰檔，腳本會比對完整的指紋清單。
+
+```bash
+bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key/admin --expect ~/.ssh/key/admin.pub
+```
+
+## 場域主機
+
+場域類別（`field`）主機預計另設專用的本機管理帳號，SSH 只能用 key 登入（issue #371，尚未實作）。實驗室管理帳號仍只接受實驗室網段的連線。
+
+## 跳板機的公司端 SSH 切換
+
+`jump/corp-ssh.sh` 安裝在 `/usr/local/sbin/lab-corp-ssh`,管理帳號的 `~/bin/lab-corp-ssh` 是指向它的連結。用管理帳號登入跳板機後執行下列指令，執行時會詢問管理帳號的 sudo 密碼。
+
+允許公司端 SSH 連到跳板機本機，同時允許從公司網卡 ping 跳板機。不開放 SSH 轉送。
+
+```bash
+~/bin/lab-corp-ssh allow
+```
+
+查看目前狀態。
+
+```bash
+~/bin/lab-corp-ssh status
+```
+
+用完立即關閉公司端 SSH。
+
+```bash
+~/bin/lab-corp-ssh deny
+```
+
+重開機後會依照上次的 `allow` 或 `deny` 自動還原，還原結果也會寫入 syslog。開啟、關閉和還原都會記錄到本機 syslog(authpriv,已設定轉送的主機會送到 NAS)。輸出預設為英文，加上 `--lang zh` 改為中文。
+
+輸入 `lab-corp-ssh ` 後按 Tab 可補全 `allow`、`deny`、`status`。`~/bin` 是登入時由 `~/.profile` 加入 PATH,建立 `~/bin` 之前就登入的終端機要重新登入才找得到指令與補全。
+
+詳見[公司端 SSH 切換](../jump/README.md#公司端-ssh-切換)。

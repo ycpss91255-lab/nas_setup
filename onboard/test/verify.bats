@@ -12,6 +12,7 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
+    rm -f /run/docker.sock /run/verify-acl.*
     restore "$T/sudoers.orig" /etc/sudoers
     rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
     if [ -e "$T/rsyslog.orig" ]; then restore "$T/rsyslog.orig" /etc/rsyslog.d/90-nas-syslog.conf; elif [ -e "$T/rsyslog.made" ]; then rm -f /etc/rsyslog.d/90-nas-syslog.conf; fi
@@ -239,9 +240,18 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [ "$status" -eq 0 ]
 }
 
-@test "verify:--docker 預設是 remove,socket 有 LDAP 群組 ACL 時列為問題" {
+@test "verify:docker socket 所在的 /run 支援 POSIX ACL" {
+    local probe
+    probe="$(mktemp /run/verify-acl.XXXXXX)"
+    run setfacl -m g:4242:rw "$probe"
+    rm -f "$probe"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:--docker 預設是 remove,socket 有額外群組 ACL 時列為問題" {
     perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
-    setfacl -m g:1000000:rw /run/docker.sock
+    setfacl -m g:4242:rw /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
         --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
     rm -f /run/docker.sock
@@ -368,7 +378,7 @@ add_ghost() {
 
 @test "verify:沒有 docker 群組的節點 docker remove 檢查不會中途結束(#242 R2-A1)" {
     cp -a /etc/group "$T/group.orig"; cp -a /etc/gshadow "$T/gshadow.orig" 2>/dev/null || true
-    ! getent group docker >/dev/null || groupdel docker
+    if getent group docker >/dev/null; then groupdel docker; fi
     rm -f /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
         --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
