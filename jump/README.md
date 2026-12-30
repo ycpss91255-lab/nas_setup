@@ -228,10 +228,14 @@ SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/R
 | --- | --- |
 | apply --dry-run | 只驗證設定並列出預定連線與公司檔案 |
 | apply | 先排自動還原，首次保存快照，套用實驗室預設路由、DNS、公司來源規則調整、熱點停用、監控與 send_redirects。驗證失敗立即還原 |
-| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照時比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
+| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照且 `confirm` 尚未成功時，比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
 | strict、strict-off | 啟用或拆除獨立 lab_nohairpin 表和開機服務。開機依 MAC 找實驗室介面，找不到時記錄警告並正常結束。92-lab-nohairpin dispatcher 在相同 MAC 的介面 up 時重載服務，支援 USB 網卡改名。strict-off 和 rollback 都會移除 dispatcher |
-| confirm | 取消自動還原計時器，管理端在 strict 成功後執行 |
-| rollback | 離線還原連線欄位、熱點狀態、公司 YAML 原檔、監控與 sysctl。熱點無法上線時確認 SIM 已插回手機 |
+| confirm | 取消自動還原計時器，管理端在 strict 成功後執行。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
+| rollback | 清除確認標記並離線還原本機設定。熱點無法上線時確認 SIM 已插回手機 |
+
+`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
+
+跳板機的 `rollback` 還原實驗室連線欄位、熱點自動連線與啟用狀態、指定的公司 YAML、`/etc/default/lab-split`、監控與 sysctl，並移除切換時新增的全域 DNS 設定。它不會從快照還原 sshd、上述三張 nft 表或其他 netplan 檔案。
 
 首次快照位於 `/var/lib/lab-split/jump-gw-時間/`，重跑沿用同一份，成功還原後保留歷史目錄。公司 YAML 須以 CORP_IF 作為 ethernets 鍵。只移除指定 table 的 default 及符合 CORP_ADDR、table、priority 的來源規則，重新產生 netplan、重新載入 NM 並 reapply，失敗才 connection up。套用與還原都檢查規則和路由表。切換期間不要同時重跑 split-routing 安裝或修改連線設定。
 
@@ -239,6 +243,6 @@ LAB_CON 保持 shared，透過 never-default=no、gateway 和 route-metric 設�
 
 apply 和 rollback 暫停 lab-uplink-probe.timer，穩定後恢復。apply 只在監控服務的 drop-in 設定 `Environment=UPLINK_IF=<實驗室介面>`，保留 `/etc/default/lab-split` 原樣，避免 lab-split.service 重啟時因上行與實驗室介面相同而失敗。管理端用 applied 確認切換完成且自動還原計時器仍在等候。
 
-rollback 移除 drop-in、停用 corp-routes.timer 並停止同步服務。尚未安裝的計時器與同步服務會略過。下次 apply 重新啟用計時器。若舊版曾改動 `/etc/default/lab-split`，rollback 只在檔案與快照不同時還原，接著重啟 lab-split.service 並以 `nft list table inet lab_split` 確認表存在。
+rollback 移除 drop-in、停用 corp-routes.timer 並停止同步服務。尚未安裝的計時器與同步服務會略過。下次 apply 重新啟用計時器。若 `/etc/default/lab-split` 的內容或存在狀態與快照不同，rollback 會還原該檔案的原始狀態，接著重啟 lab-split.service 並以 `nft list table inet lab_split` 確認表存在。
 
 還原先處理本機，再連回原本啟用的熱點。重新連線後預設路由只比對 via、dev、metric，允許 DHCP 重新分配來源位址。若 SIM 留在路由器，監控可能寄出 DOWN 告警。熱點無法連線時回傳非零並保留快照，插回 SIM 並開啟熱點後重跑 rollback。測試映像內以 nmcli --offline 驗證 shared 拒絕設定 ipv4.dns，並確認 manual 接受同一指令。
