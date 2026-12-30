@@ -19,7 +19,7 @@ scan_lang "$@"
 usage() {
     if [ "$UI_LANG" = en ]; then
         cat <<'USAGE'
-Set up lab Wi-Fi (__WIFI_SSID__, WPA2-Enterprise, EAP-TTLS + PAP) with NetworkManager.
+Set up lab Wi-Fi (__WIFI_SSID__, WPA2-Enterprise AES, EAP-TTLS + PAP) with NetworkManager.
 
   bash wifi-setup-linux.sh [--user <LDAP account>] [options]
   bash wifi-setup-linux.sh --remove [--name <name>] [--lang en|zh]
@@ -39,7 +39,7 @@ USAGE
         return
     fi
     cat <<'USAGE'
-設定實驗室 Wi-Fi（__WIFI_SSID__，WPA2-Enterprise，EAP-TTLS + PAP）。用 NetworkManager。
+設定實驗室 Wi-Fi（__WIFI_SSID__，WPA2-Enterprise AES，EAP-TTLS + PAP）。用 NetworkManager。
 
   bash wifi-setup-linux.sh [--user <LDAP 帳號>] [選項]
   bash wifi-setup-linux.sh --remove [--name <連線名稱>] [--lang en|zh]
@@ -251,8 +251,10 @@ args=(connection add type wifi con-name "$CON_NAME" ssid "$SSID"
     connection.permissions "user:$(id -un)"
     connection.autoconnect no
     802-11-wireless.cloned-mac-address permanent
-    802-11-wireless.hidden yes
     wifi-sec.key-mgmt wpa-eap
+    wifi-sec.proto rsn
+    wifi-sec.pairwise ccmp
+    wifi-sec.group ccmp
     wifi-sec.pmf optional
     802-1x.eap ttls
     802-1x.phase2-auth pap
@@ -295,12 +297,6 @@ fi
 connection_failed() {
     local mac line
     nmcli connection down uuid "$NEW_UUID" >/dev/null 2>&1 || true
-    if [ "$ASK" = 0 ] &&
-        [[ "$detail" == *"The Wi-Fi network could not be found"* || "$detail" == *"No network with SSID"* ]] &&
-        nmcli connection modify uuid "$NEW_UUID" connection.autoconnect yes connection.autoconnect-retries 1 >/dev/null 2>&1; then
-        say "$SSID was not found. Settings are saved and it will connect automatically when in range." "找不到 $SSID。設定已寫入，進入訊號範圍後會自動連線。"
-        exit 0
-    fi
     say "Settings for $SSID are saved, but it is not connected yet. Possible causes:" "已寫入 $SSID 的設定，但還沒連上。可能原因："
     mac="$(perm_mac "$IFNAME")"
     say "1. The Wi-Fi device $IFNAME is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC（$mac）。"
