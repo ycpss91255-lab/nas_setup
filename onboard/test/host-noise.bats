@@ -326,7 +326,8 @@ TXT
     keep="$BATS_TEST_TMPDIR/keep"
     mkdir "$keep"
     touch "$keep/keep"
-    [ ! -e /.dockerenv.noise ] && [ ! -L /.dockerenv.noise ]
+    [ ! -e /.dockerenv.noise ]
+    [ ! -L /.dockerenv.noise ]
     HOST_NOISE_MOVED=1
     mv /.dockerenv /.dockerenv.noise
     run env ROOT="$keep" bats -f '有未完成的相依服務' "$BATS_TEST_FILENAME"
