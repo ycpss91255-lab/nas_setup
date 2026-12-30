@@ -42,7 +42,7 @@ SSH
 [ "$1" = -S ] && [ "$2" = -p ] && [ "$3" = '' ] || exit 2
 shift 3
 if IFS= read -r password && [ "$password" = "$(cat "$S/expected_pw")" ]; then
-    echo "sudo $1" >> "$S/log"
+    echo "sudo $*" >> "$S/log"
     exec "$@"
 fi
 echo sudo-fail >> "$S/log"
@@ -122,6 +122,7 @@ pause_mail() {
 @test "mail-pause:pause 預設 30 分鐘" {
     set_password secret
     pause_mail
+    [ "$(head -n 1 "$S/args")" = nas ]
     grep -q 'pause 30 ' "$S/args"
 }
 
@@ -179,6 +180,33 @@ cron_job() {
     grep -qx restart "$S/log"
 }
 
+@test "mail-pause:整分開始暫停時於下下分鐘恢復" {
+    set_password secret
+    start=1800000000
+    echo "$start" > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo "$((start + 119))" > "$S/now"
+    sh -c "$job"
+    [ "$(alert_mail)" = FALSE ]
+    echo "$((start + 120))" > "$S/now"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+}
+
+@test "mail-pause:舊排程執行時不移除新的暫停排程" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    old=$(cron_job)
+    pause_mail 5
+    new=$(grep nas_setup-mail-pause "$cron")
+    echo 1800000120 > "$S/now"
+    sh -c "$old"
+    grep -Fxq "$new" "$cron"
+    grep -Fxq "$new" "$S/loaded_crontab"
+}
+
 @test "mail-pause:自動恢復失敗時保留排程" {
     set_password secret
     echo 1800000030 > "$S/now"
@@ -214,10 +242,12 @@ cron_job() {
 @test "mail-pause:透過 sudo 執行每個備份指令" {
     set_password secret
     pause_mail 5
-    for c in mktemp chmod cp; do
-        grep -qx "sudo $c" "$S/log"
-    done
-    ! grep -qx 'sudo setfacl' "$S/log" || false
+    dirs=("$backups"/*/)
+    d=${dirs[0]%/}
+    grep -Eq "^sudo mktemp -d $backups/syslog-mail-pause-[^ ]+-XXXXXX\$" "$S/log"
+    grep -Fxq "sudo chmod 700 $d" "$S/log"
+    grep -Fxq "sudo cp $config $S/etc/rsyslog.conf $cron $d/" "$S/log"
+    grep -Fxq "sudo chmod 600 $d/syslog_server.conf $d/rsyslog.conf $d/crontab" "$S/log"
 }
 
 @test "mail-pause:同一秒內重複暫停會建立不同的備份目錄" {
@@ -252,4 +282,5 @@ cron_job() {
     [[ "$output" == *"alert mail"*TRUE* ]]
     [[ "$output" == *沒有排程* ]]
     ! grep -q 'pw secret' "$S/args" || false
+    ! grep -q 'pw secret' "$S/stdin" || false
 }
