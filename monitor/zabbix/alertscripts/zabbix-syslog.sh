@@ -60,7 +60,7 @@ case "$trigger" in
     "$host_down")
         problem="Host down: $zhost has not responded since about $time (3 checks, 90 min)."
         recovery="Host up: $zhost responding again since $time." ;;
-    "Lab uplink down"*)
+    *"Lab uplink down"*)
         problem="Lab uplink down: $zhost cannot reach the internet since $time."
         recovery="Lab uplink up: $zhost reaching the internet again since $time." ;;
     "Lab DNS: no answer over UDP" | "Lab DNS: no answer over TCP")
