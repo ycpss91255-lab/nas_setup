@@ -25,8 +25,8 @@ chrony_box() {
     [ "$(cat /etc/chrony/sources.d/nas.sources)" = "server 192.0.2.10 iburst" ]
     [ ! -e /etc/chrony/sources.d/lab.sources ]
     ls /etc/chrony/sources.d/lab.sources.bak-* >/dev/null
-    ! grep -Eq '^(pool|server|peer)[[:space:]]' /etc/chrony/chrony.conf
-    ! grep -q '^sourcedir /run/chrony-dhcp' /etc/chrony/chrony.conf
+    ! grep -Eq '^(pool|server|peer)[[:space:]]' /etc/chrony/chrony.conf || false
+    ! grep -q '^sourcedir /run/chrony-dhcp' /etc/chrony/chrony.conf || false
     grep -q '^sourcedir /etc/chrony/sources.d' /etc/chrony/chrony.conf
     ls /etc/chrony/chrony.conf.bak-* >/dev/null
     calls | grep -q 'systemctl restart chrony'
@@ -125,6 +125,6 @@ chrony_box() {
     run s here --server 192.0.2.10
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -Eq '^pool[[:space:]]' /etc/chrony/conf.d/10-pool.conf
+    ! grep -Eq '^pool[[:space:]]' /etc/chrony/conf.d/10-pool.conf || false
     ls /etc/chrony/conf.d/10-pool.conf.bak-* >/dev/null
 }

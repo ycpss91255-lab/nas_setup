@@ -25,7 +25,8 @@
 #
 # 再執行一次:結果相同(已設定的不再修改);換 --group 會拿掉舊群組的 ACL。
 # 有機器被跳過(例如沒有 docker)或失敗時,結束碼是 1。
-# 移除:加 --remove(刪 drop-in、拿掉 ACL,同樣不重啟 docker)。
+# 移除:加 --remove(刪 drop-in、拿掉 ACL,同樣不重啟 docker)。只擋新的連線,已經連上的連線
+# 與之前建立的容器不受影響。
 #
 # 在單一機器上直接執行:
 #   bash install-docker-access.sh install [參數]   # 只設定這一台
@@ -58,6 +59,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 DEFAULT_GROUP="Domain Users"
 GROUP=""
 ARG_GROUP=""
+GROUP_SET=0
 ARG_HOSTS=()
 ASSUME_YES=0
 FROM_DEPLOY=0
@@ -115,7 +117,7 @@ ssh_resolve() {
 parse_opts() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --group)       ARG_GROUP="${2:?}"; shift 2 ;;
+            --group)       ARG_GROUP="${2:?}"; GROUP_SET=1; shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
             --remove)      REMOVE=1; shift ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
@@ -123,6 +125,7 @@ parse_opts() {
             *)             die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    [ "$REMOVE" -eq 0 ] || [ "$GROUP_SET" -eq 0 ] || die "remove 不接受 --group(拿掉的是全部額外 ACL)"
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
     GROUP="${ARG_GROUP:-$DEFAULT_GROUP}"
     valid_group "$GROUP" || die "群組名稱不正確:$GROUP"
@@ -184,6 +187,7 @@ confirm() {
 
 install_tool() {
     parse_opts "$@"
+    [ "$REMOVE" -eq 0 ] || die "install 不接受 --remove,移除請用 remove 子命令"
     node_check
     local gid sock old setfacl want
     gid="$(group_gid "$GROUP")" || die "$(hostname) 查不到群組 ${GROUP}(LDAP 設好了嗎?)"
@@ -226,27 +230,80 @@ install_tool() {
     log "$(hostname) 完成。群組 ${GROUP} 的成員現在就能用 docker,不用重新登入。"
 }
 
+named_acl() {
+    [ -n "$1" ] && [ -S "$1" ] || return 0
+    local out
+    if command -v getfacl >/dev/null; then
+        out="$(getfacl -cpn "$1" 2>/dev/null)" || { echo "(getfacl 讀不到 $1)"; return 0; }
+        grep -E '^(user|group):[^:]+:' <<< "$out" || true
+    elif [[ "$(ls -ld "$1")" =~ ^.{10}\+ ]]; then
+        echo "(沒有 getfacl,看不到內容)"
+    fi
+}
+
+clear_acl() {
+    local sock="$1" extra left gid
+    extra="$(named_acl "$sock")"
+    [ -n "$extra" ] || return 0
+    log "拿掉 ${sock} 上額外的 ACL:${extra//$'\n'/ }"
+    gid="$(dropin_gid || true)"
+    if [ -n "$gid" ]; then
+        command -v setfacl >/dev/null || die "沒有 setfacl,拿不掉 ${sock} 的 ACL;先執行 apt install acl"
+        drop_acl "$gid" "$sock"
+    fi
+    if command -v setfacl >/dev/null && command -v getfacl >/dev/null; then setfacl -b "$sock" || true; fi
+    left="$(named_acl "$sock")"
+    [ -z "$left" ] || die "${sock} 的 ACL 沒有拿掉(${left//$'\n'/ }),${DROPIN} 保留;修好 setfacl 後重跑 remove"
+}
+
+socket_mode_ok() {
+    local v
+    [ -S "$1" ] || return 0
+    v="$(stat -Lc '%U:%G %a' "$1")" || die "讀不到 $1 的擁有者與權限"
+    [ "$v" = "root:docker 660" ] || die "$1 是 ${v},應該是 root:docker 660(docker 群組以外的帳號可能還連得上);ACL 已處理,權限請管理員確認後修正"
+}
+
 remove_tool() {
     parse_opts "$@"
-    local gid sock
+    [ "$GROUP_SET" -eq 0 ] || die "remove 不接受 --group(拿掉的是全部額外 ACL)"
+    REMOVE=1
+    local sock extra paths loaded=0
     sock="$(socket_path || true)"
-    gid="$(dropin_gid || true)"
-    if [ ! -f "$DROPIN" ]; then
-        log "$(hostname) 沒有 ${DROPIN},不用移除"
+    if [ -z "$sock" ]; then
+        sock=/run/docker.sock
+        warn "讀不到 ${UNIT} 的 socket 路徑,檢查 ${sock}"
+    fi
+    extra="$(named_acl "$sock")"
+    if paths="$(systemctl show "$UNIT" -p DropInPaths --value 2>/dev/null)"; then
+        ! grep -qF "$DROPIN" <<< "$paths" || loaded=1
+    else
+        warn "讀不到 ${UNIT} 載入的 drop-in,當成還載入著"
+        loaded=1
+    fi
+    if [ ! -f "$DROPIN" ] && [ -z "$extra" ] && [ "$loaded" -eq 0 ]; then
+        socket_mode_ok "$sock"
+        log "$(hostname) 沒有 ${DROPIN},docker socket 也沒有額外的 ACL,不用移除"
         return 0
     fi
     [ "$FROM_DEPLOY" -eq 1 ] || confirm "$(hostname)"
-    if [ -n "$gid" ] && [ -n "$sock" ] && [ -S "$sock" ]; then
-        command -v setfacl >/dev/null || die "沒有 setfacl,拿不掉 ${sock} 的 ACL;先執行 apt install acl"
-        log "拿掉 ${sock} 上 gid ${gid} 的 ACL"
-        drop_acl "$gid" "$sock"
-        getfacl -cpn "$sock" 2>/dev/null | grep -qE '^(user|group):[^:]+:' || setfacl -b "$sock" || true
+    clear_acl "$sock"
+    if [ -f "$DROPIN" ]; then
+        log "刪除 ${DROPIN}"
+        rm -f "$DROPIN"
+        rmdir "$DROPIN_DIR" 2>/dev/null || true
+        loaded=1
     fi
-    log "刪除 ${DROPIN}"
-    rm -f "$DROPIN"
-    rmdir "$DROPIN_DIR" 2>/dev/null || true
-    systemctl daemon-reload
-    log "$(hostname) 已移除。"
+    if [ "$loaded" -eq 1 ]; then
+        systemctl daemon-reload || die "systemctl daemon-reload 失敗,systemd 還載入著舊的 drop-in;修好後重跑 remove"
+        paths="$(systemctl show "$UNIT" -p DropInPaths --value 2>/dev/null)" || die "daemon-reload 後讀不到 ${UNIT} 載入的 drop-in,無法確認;修好後重跑 remove"
+        ! grep -qF "$DROPIN" <<< "$paths" || die "daemon-reload 後 systemd 還載入著 ${DROPIN};修好後重跑 remove"
+        sock="$(socket_path || true)"
+        [ -n "$sock" ] || sock=/run/docker.sock
+        clear_acl "$sock"
+    fi
+    socket_mode_ok "$sock"
+    log "$(hostname) 已移除。docker socket 是 root:docker 660、沒有額外的 ACL:之後的新連線只有 root 與本機 docker 群組能建立。"
+    log "已經連上 rootful docker 的連線,以及之前用 rootful docker 建立的容器不受影響;要完全撤權請另外排時間重啟 docker 並盤點容器(見 README)。"
 }
 
 check_tool() {
@@ -428,7 +485,7 @@ main() {
         ""|deploy)      deploy_tool "$@" ;;
         -*)             deploy_tool "$cmd" "$@" ;;
         install)        require_root install "$@"; install_tool "$@" ;;
-        remove)         require_root remove "$@";  remove_tool "$@" ;;
+        remove)         require_root remove "$@";  REMOVE=1; remove_tool "$@" ;;
         check)          check_tool ;;
         *)              usage ;;
     esac

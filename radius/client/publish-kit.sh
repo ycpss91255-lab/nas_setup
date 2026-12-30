@@ -18,10 +18,13 @@ PUBLISH_BACKUP(寫在每個 PUBLISH 下一行，那個目的地的備份位置)�
 備份位置和目的地在同一台機器上(NAS 的目的地就備份在 NAS 上)。
 實際的備份資料夾是 <備份位置>-<日期>,目的地裡不會留下備份檔。
 
-會先核對成品的 SHA256SUMS。目的地和備份位置的上一層要先存在。
-SHA256SUMS 列的檔案和 SHA256SUMS 本身會被複製過去。
-內容相同的不動;不同的舊檔先複製到備份資料夾(SHA256SUMS 不備份),
-再換成新的。不在 SHA256SUMS 裡的檔案不動。換完在目的地再核對一次。
+會先核對成品的 .SHA256SUMS(隱藏檔)。目的地和備份位置的上一層要先存在。
+.SHA256SUMS 列的檔案(可以在子資料夾裡，例如 Linux/wifi-setup-linux.sh)
+和 .SHA256SUMS 本身會被複製過去，沒有的子資料夾會建立。
+目的地最上層未列入新清單的舊版 SHA256SUMS 和已知平放版檔案會先備份再刪掉。
+內容相同的不動;不同的舊檔先複製到備份資料夾的同一個相對位置
+(.SHA256SUMS 不備份),再換成新的。其他不在 .SHA256SUMS 裡的檔案不動。
+換完在目的地再核對一次。
 USAGE
 }
 die() { echo "錯誤:$*" >&2; exit 1; }
@@ -56,47 +59,90 @@ for i in "${!DESTS[@]}"; do
     while [ "${b%/}" != "$b" ]; do b="${b%/}"; done
     [ -n "${BACKUPS[$i]}" ] || die "沒有設定 ${DESTS[$i]} 的備份位置(--backup 或 PUBLISH_BACKUP)"
     case "$b" in /?*) ;; *) die "備份位置要寫完整路徑，不能是 /:${BACKUPS[$i]}" ;; esac
-    dp="${DESTS[$i]}"; kit_remote "$dp" && dp="${dp#*:}"
-    while [ "${dp%/}" != "$dp" ]; do dp="${dp%/}"; done
+    d="${DESTS[$i]}"
+    while [[ "$d" == */ ]]; do d="${d%/}"; done
+    DESTS[i]="$d"
+    dp="$d"; kit_remote "$dp" && dp="${dp#*:}"
+    [ -n "$dp" ] || die "目的地不能是空值或 /"
     case "$b/" in "$dp"/*) die "備份位置不能在目的地裡面(使用者會看到):${BACKUPS[$i]}" ;; esac
     BACKUPS[i]="$b"
 done
-[ -f "$KIT/SHA256SUMS" ] || die "成品資料夾裡沒有 SHA256SUMS:$KIT"
-(cd "$KIT" && sha256sum -c SHA256SUMS >/dev/null) || die "成品的 SHA256SUMS 對不上，先重新產生"
-grep -qvE '^[0-9a-f]{64} [ *][^/]+$' "$KIT/SHA256SUMS" && die "SHA256SUMS 的格式不對"
-mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/SHA256SUMS")
-FILES+=(SHA256SUMS)
-for f in "${FILES[@]}"; do kit_name_ok "$f" || die "SHA256SUMS 裡的檔名不對:$f"; done
+[ -f "$KIT/.SHA256SUMS" ] || die "成品資料夾裡沒有 .SHA256SUMS:$KIT"
+grep -qvE '^[0-9a-f]{64} [ *].+$' "$KIT/.SHA256SUMS" && die ".SHA256SUMS 的格式不對"
+mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/.SHA256SUMS")
+for f in "${FILES[@]}"; do kit_path_ok "$f" || die ".SHA256SUMS 裡的檔名不對:$f"; done
+FILES+=(.SHA256SUMS)
+(cd "$KIT" && sha256sum -c .SHA256SUMS >/dev/null) || die "成品的 .SHA256SUMS 對不上，先重新產生"
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 DAY="$(date +%Y%m%d)"; HMS="$(date +%H%M%S)"
-SCRIPT='set -e
+CHECK='set -e
 dir="$1"; bdir="$2-$3"; hms="$4"; shift 4
+writable_dir() {
+    [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]
+}
+writable_dir "$dir" || exit 1
+parent="$(dirname "$bdir")"
+[ -d "$parent" ] && [ -w "$parent" ] && [ -x "$parent" ] || exit 1
+if [ -e "$bdir" ] || [ -L "$bdir" ]; then writable_dir "$bdir" || exit 1; fi
 cd "$dir"
+dirs_ok() {
+    up="$(dirname "$2")"
+    while [ "$up" != . ]; do
+        if [ -e "$1/$up" ] || [ -L "$1/$up" ]; then
+            writable_dir "$1/$up" || { echo "錯誤:$1/$up 不是可寫入的資料夾" >&2; exit 1; }
+        fi
+        up="$(dirname "$up")"
+    done
+}
 for f in "$@"; do
+    dirs_ok . "$f"
+    if [ -e "$bdir" ]; then dirs_ok "$bdir" "$f"; fi
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "錯誤:$dir/$f 不是一般檔案，不動它" >&2; exit 1; fi
-done
+done'
+SCRIPT="$CHECK"'
+mkd() {
+    [ -d "$1" ] && return 0
+    mkd "$(dirname "$1")"
+    mkdir "$1"
+    chmod a+rx "$1" 2>/dev/null || true
+}
+backup() {
+    mkdir -p "$bdir"
+    dirs_ok "$bdir" "$1"
+    mkdir -p "$(dirname "$bdir/$1")"
+    b="$bdir/$1"; n=0
+    if [ "$1" = SHA256SUMS ] || [ -e "$b" ] || [ -L "$b" ]; then b="$bdir/$1.$hms"; fi
+    while [ -e "$b" ] || [ -L "$b" ]; do n=$((n + 1)); b="$bdir/$1.$hms-$n"; done
+    cp "./$1" "$b"
+    echo "  備份 $b"
+}
+listed() {
+    name="$1"; shift
+    printf "%s\n" "$@" | grep -Fix -e "$name" >/dev/null
+}
 tmp="$(mktemp -d ./.publish.XXXXXX)"
 trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
-(cd "$tmp" && sha256sum -c SHA256SUMS >/dev/null)
+(cd "$tmp" && sha256sum -c .SHA256SUMS >/dev/null)
 for f in "$@"; do
     chmod a+r "$tmp/$f" 2>/dev/null || true
     if [ -e "$f" ]; then
         if cmp -s "$f" "$tmp/$f"; then continue; fi
-        if [ "$f" != SHA256SUMS ]; then
-            mkdir -p "$bdir"
-            b="$bdir/$f"; n=0
-            if [ -e "$b" ] || [ -L "$b" ]; then b="$bdir/$f.$hms"; fi
-            while [ -e "$b" ] || [ -L "$b" ]; do n=$((n + 1)); b="$bdir/$f.$hms-$n"; done
-            cp "$f" "$b"
-            echo "  備份 $b"
+        if [ "$f" != .SHA256SUMS ]; then
+            backup "$f"
         fi
     fi
+    mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
 done
-sha256sum -c SHA256SUMS >/dev/null'
-CHECK='[ -d "$1" ] && [ -w "$1" ] && p="$(dirname "$2")" && [ -d "$p" ] && [ -w "$p" ] && [ ! -L "$2-$3" ] && { [ ! -e "$2-$3" ] || { [ -d "$2-$3" ] && [ -w "$2-$3" ]; }; }'
+for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 *.mobileconfig; do
+    if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
+        backup "$f"
+        rm "./$f"
+    fi
+done
+sha256sum -c .SHA256SUMS >/dev/null'
 
 run_at() {
     local d="$1" code="$2" host path args="" a
@@ -113,7 +159,7 @@ run_at() {
 for i in "${!DESTS[@]}"; do
     d="${DESTS[$i]}"
     case "$d" in -*) die "目的地不能用 - 開頭:$d" ;; esac
-    run_at "$d" "$CHECK" "${BACKUPS[$i]}" "$DAY" </dev/null || die "目的地或備份位置不存在、不能寫入(隨身碟有插嗎?NAS 連得到嗎?):$d(備份 ${BACKUPS[$i]})"
+    run_at "$d" "$CHECK" "${BACKUPS[$i]}" "$DAY" "$HMS" "${FILES[@]}" </dev/null || die "目的地或備份位置不存在、不能寫入(隨身碟有插嗎?NAS 連得到嗎?):$d(備份 ${BACKUPS[$i]})"
 done
 for i in "${!DESTS[@]}"; do
     d="${DESTS[$i]}"
