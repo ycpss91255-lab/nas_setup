@@ -67,9 +67,17 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
 @test "hostaudit:重要路徑各有獨立 key,排在一般規則之前,一般規則只監看存在的路徑" {
     s here
     [ "$(head -n 2 "$rules")" = $'-b 8192\n-a always,exclude -F msgtype=BPF' ]
-    for path in /etc/{sudoers,sudoers.d,passwd,shadow,group,gshadow,ssh/sshd_config,ssh/sshd_config.d,pam.d,sssd,nsswitch.conf,nftables.conf,nftables.d,audit}; do
+    for path in /etc/{sudoers,passwd,shadow,group,gshadow,ssh/sshd_config,nsswitch.conf,nftables.conf}; do
         path="$(readlink -f "$path")"
         [ "$(grep -Fxc -- "-w $path -p wa -k crit-$path" "$rules")" -eq 1 ]
+    done
+    for path in /etc/{sudoers.d,ssh/sshd_config.d,pam.d,sssd,nftables.d,audit}; do
+        if [ -d "$path" ]; then
+            path="$(readlink -f "$path")"
+            [ "$(grep -Fxc -- "-w $path -p wa -k crit-$path" "$rules")" -eq 1 ]
+        else
+            ! grep -Fq -- "-w $path " "$rules" || false
+        fi
     done
     ! grep -Eq -- '-k (sudoers|sshd|account)-change' "$rules" || false
     awk '$1=="-w" {if ($NF !~ /^crit-/) ordinary=1; else if (ordinary) exit 1}' "$rules"
@@ -114,6 +122,25 @@ EOF
     done
     awk '/authorized_keys$/ {keys=1} keys && /-k crit-/ && !/authorized_keys$/ {exit 1}' "$rules"
     sed '/-k etc-change/,$d' "$rules" | grep -Fq "crit-$T/real/.ssh/authorized_keys"
+}
+
+@test "hostaudit:兩個帳號共用家目錄時規則檔的監看路徑不重複" {
+    cp /etc/passwd "$T/passwd"
+    mkdir -p "$T/shared/.ssh"
+    printf '%s:x:%s:5003::%s:/bin/bash\n' first 5003 "$T/shared" second 5004 "$T/shared" >> /etc/passwd
+    s here
+    path="$T/shared/.ssh/authorized_keys"
+    grep -Fxq -- "-w $path -p wa -k crit-$path" "$rules"
+    awk '$1=="-w" && seen[$2]++ {exit 1}' "$rules"
+}
+
+@test "hostaudit:authorized_keys 連到不存在的目錄時 here 仍成功且不產生空路徑" {
+    cp /etc/passwd "$T/passwd"
+    mkdir -p "$T/home/.ssh"
+    ln -s "$T/missing/authorized_keys" "$T/home/.ssh/authorized_keys"
+    echo "broken:x:5003:5003::$T/home:/bin/bash" >> /etc/passwd
+    s here
+    awk '$1=="-w" && $2 !~ /^\// {exit 1}' "$rules"
 }
 
 @test "hostaudit:轉送前驗證並載入稽核過濾設定,缺檔時檢查失敗" {
@@ -309,13 +336,13 @@ EOF
     done
 }
 
-@test "hostaudit:規則已載入時重跑不寫入四個設定檔也不重啟服務" {
+@test "hostaudit:規則已載入時重跑不寫入五個設定檔也不重啟服務" {
     s here
-    touch -t 200101010000 "$rules" "$plugin" "$filter" "$dropin"
-    before="$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin")"
+    touch -t 200101010000 "$rules" "$plugin" "$filter" "$dropin" "$history_file"
+    before="$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin" "$history_file")"
     : > "$T/log/calls"
     s here
-    [ "$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin")" = "$before" ]
+    [ "$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin" "$history_file")" = "$before" ]
     ! calls | grep -E 'systemctl restart (auditd|rsyslog)|service auditd restart|auditctl --signal reload|augenrules --load' || false
 }
 
@@ -350,6 +377,7 @@ exercise_filter() {
 ${invalid/success=yes/success=no}
 ${invalid/type=SYSCALL/type=CONFIG_CHANGE}
 ${invalid/type=SYSCALL/type=PROCTITLE}
+type=PROCTITLE msg=audit(1.000:1): proctitle="echo type=SYSCALL success=yes comm=forged exe=/usr/bin/forged key=crit-/etc/sudoers.d"
 ${first/crit-\/etc\/sudoers.d/etc-change}
 $first
 $second
@@ -375,7 +403,7 @@ EOF
     syslog_pid=$!
     for _ in {1..100}; do
         kill -0 "$syslog_pid"
-        if [ -f "$T/info" ] && [ "$(wc -l < "$T/info")" -ge 6 ]; then
+        if [ -f "$T/info" ] && [ "$(wc -l < "$T/info")" -ge 7 ]; then
             if [ "$tag" = unrelated ] || [ -s "$T/alerts" ]; then break; fi
         fi
         sleep 0.05
@@ -392,6 +420,7 @@ EOF
     [ "$(wc -l < "$T/alerts")" -eq 1 ]
     grep -Eq '^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ nas-crit-change:' "$T/alerts"
     grep -Fq '/etc/sudoers.d' "$T/alerts"
+    ! grep -Fq "forged" "$T/alerts" || false
     grep -Fq '/usr/bin/touch' "$T/alerts"
     grep -Eq '(^|[[:space:]="])touch([^[:alnum:]]|$)' "$T/alerts"
     grep -q '5 分鐘內同主機其他重要異動只記錄不寄信，請查 NAS 紀錄$' "$T/alerts"
@@ -411,7 +440,7 @@ audit_events() {
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 3 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audispd "$raw" "${interpreted/sudoers.d/passwd}"
+    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}"
     grep -Fq '5003' "$T/alerts"
     grep -Fq '1798605686.366:2514' "$T/alerts"
 }
