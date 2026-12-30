@@ -258,6 +258,19 @@ cron_job() {
     ! test -e "$state" || false
 }
 
+@test "mail-pause:排程載入失敗後下次暫停仍會載入排程" {
+    set_password secret
+    mv "$S/crontab" "$S/crontab.ok"
+    printf '#!/bin/sh\nexit 1\n' > "$S/crontab"
+    chmod +x "$S/crontab"
+    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    mv "$S/crontab.ok" "$S/crontab"
+    pause_mail 5
+    grep -q '#nas_setup-mail-pause$' "$S/loaded_crontab"
+    [ "$(alert_mail)" = FALSE ]
+}
+
 @test "mail-pause:到期恢復時 setcfg 失敗就保留狀態檔" {
     set_password secret
     echo 1800000030 > "$S/now"
