@@ -13,11 +13,11 @@ setup() {
     ip addr add 192.0.2.1/24 dev labx0; ip link set labx0 up
     ip addr add 203.0.113.70/28 dev up0; ip link set up0 up
     ip addr add 203.0.113.2/28 dev corp0; ip link set corp0 up
-    for n in lab up corp; do ip -n "$n" link set lo up; ip -n "$n" link set p0 up; done
-    ip -n lab addr add 192.0.2.21/24 dev p0; ip -n lab route add default via 192.0.2.1
-    ip -n up addr add 203.0.113.65/28 dev p0; ip -n up addr add 203.0.113.200/32 dev lo
-    ip -n corp addr add 203.0.113.1/28 dev p0
-    for a in 198.51.100.10 198.51.100.70 203.0.113.150 203.0.113.200; do ip -n corp addr add "$a/32" dev lo; done
+    for n in lab up corp; do nsx "$n" ip link set lo up; nsx "$n" ip link set p0 up; done
+    nsx lab ip addr add 192.0.2.21/24 dev p0; nsx lab ip route add default via 192.0.2.1
+    nsx up ip addr add 203.0.113.65/28 dev p0; nsx up ip addr add 203.0.113.200/32 dev lo
+    nsx corp ip addr add 203.0.113.1/28 dev p0
+    for a in 198.51.100.10 198.51.100.70 203.0.113.150 203.0.113.200; do nsx corp ip addr add "$a/32" dev lo; done
     nsx corp nft -f - <<'NFT'
 table inet t {
     chain in {
@@ -105,8 +105,8 @@ phoneping() { nsx up ping -c1 -W1 "$1" >/dev/null 2>&1; }
     s load --config "$CONF"
     uplink_up
     nft add element inet lab_egress corp_dyn '{ 203.0.113.150 }'
-    ip -n up route add default via 203.0.113.70
-    ip -n corp route add default via 203.0.113.2
+    nsx up ip route add default via 203.0.113.70
+    nsx corp ip route add default via 203.0.113.2
     run phoneping 198.51.100.10
     [ "$status" -ne 0 ]
     run phoneping 203.0.113.150
@@ -139,7 +139,7 @@ corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp
 @test "forward:公司側主機連不進實驗室,實驗室連公司仍正常" {
     nft -f "$T/out/lab-egress.nft"
     s load --config "$CONF"
-    ip -n corp route add 192.0.2.0/24 via 203.0.113.2
+    nsx corp ip route add 192.0.2.0/24 via 203.0.113.2
     labping 198.51.100.10
     before="$(corpdrops)"
     run nsx corp ping -c1 -W1 -I 198.51.100.10 192.0.2.21
