@@ -474,7 +474,7 @@ check_settings() {
                 [[ "$first" != *"私密 Wi-Fi 位址"* && "$first" != *"專用 Wi-Fi 位址"* ]]
                 quick="$(sed -n '/^## 一鍵設定$/,/^## 連不上$/p' "$doc")"
                 [[ "$quick" == *"私密 Wi-Fi 位址"* ]]
-                [[ "${quick%%私密 Wi-Fi 位址*}" == *安裝* ]]
+                [[ "${quick%%私密 Wi-Fi 位址*}" == *"點「安裝」"* ]]
                 ;;
             *-macOS.md)
                 [ "$(grep -cx '```sh' <<< "$first")" -eq 1 ]
