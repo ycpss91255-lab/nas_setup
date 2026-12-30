@@ -53,11 +53,77 @@ class WelcomeTest(unittest.TestCase):
             entry(sync, other, uid="other")
             self.assertFalse(self.state.exists())
             sync.syncrepl_refreshdone()
+            self.assertEqual(self.keys(), {self.key})
+            self.send.assert_not_called()
+            entry(sync, other, self.address, uid="other")
+            self.send.assert_called_once_with(self.address, "other", "other")
             self.assertEqual(self.keys(), {self.key, other})
 
         self.assertEqual(self.consume(initial), 0)
-        self.send.assert_not_called()
         self.error.assert_not_called()
+
+    def test_mail_fault_survives_resync_until_delivery(self):
+        self.state.write_text("{}")
+        self.send.side_effect = smtplib.SMTPException()
+
+        def listen(sync):
+            sync.syncrepl_refreshdone()
+            entry(sync, self.key, self.address)
+
+        for _ in range(3):
+            self.consume(listen)
+        self.error.assert_called_once()
+        self.assertTrue((self.directory / "fault").exists())
+
+    def test_fail_succeed_fail_reports_twice(self):
+        self.state.write_text("{}")
+
+        def listen(sync):
+            sync.syncrepl_refreshdone()
+            self.send.side_effect = smtplib.SMTPException()
+            entry(sync, str(uuid4()), self.address)
+            self.send.side_effect = None
+            entry(sync, str(uuid4()), self.address)
+            self.assertFalse((self.directory / "fault").exists())
+            self.send.side_effect = smtplib.SMTPException()
+            entry(sync, str(uuid4()), self.address)
+
+        self.consume(listen)
+        self.assertEqual(self.error.call_count, 2)
+
+    def test_other_error_during_mail_fault_is_reported(self):
+        self.state.write_text("{}")
+        self.send.side_effect = smtplib.SMTPException()
+
+        def listen(sync):
+            sync.syncrepl_refreshdone()
+            entry(sync, self.key, self.address)
+            raise RuntimeError()
+
+        self.assertNotEqual(self.consume(listen), 0)
+        self.assertEqual(self.error.call_count, 2)
+
+    def test_unwritable_fault_holds_instead_of_restarting(self):
+        (self.directory / "fault").mkdir()
+        sleep = Mock(side_effect=KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            self.app.run(state_dir=self.directory, listen=Mock(side_effect=RuntimeError()),
+                         send=self.send, report_err=self.error, sleep=sleep, max_attempts=3)
+        self.error.assert_called_once()
+        sleep.assert_called_once()
+
+    def test_state_corrupted_while_running_stops_without_sending(self):
+        self.state.write_text("{}")
+
+        def listen(sync):
+            sync.syncrepl_refreshdone()
+            self.state.write_text("{")
+            entry(sync, self.key, self.address)
+
+        self.assertNotEqual(self.consume(listen), 0)
+        self.send.assert_not_called()
+        self.assertEqual(self.state.read_text(), "{")
+        self.error.assert_called_once()
 
     def test_empty_baseline_then_mail_added(self):
         def listen(sync):

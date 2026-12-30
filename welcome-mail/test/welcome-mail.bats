@@ -42,13 +42,28 @@ setup() {
     [[ "$cmd" == *"test ! -e state/fault"* ]]
 }
 
-@test "remove 刪除容器、映像與整個部署目錄" {
+@test "remove 只刪 install 建立的檔案並還原原狀" {
+    root="$BATS_TEST_TMPDIR/root"
+    mkdir -p "$root/bin" "$root/share/Container/welcome-mail/state"
+    printf '#!/bin/sh\n' > "$root/bin/docker"
+    chmod +x "$root/bin/docker"
+    echo keep > "$root/share/Container/welcome-mail/own.txt"
+    echo keep > "$root/share/Container/welcome-mail/state/own.txt"
+    before=$(cd "$root/share" && find . | sort)
+    cd "$root/share/Container/welcome-mail"
+    touch welcome.py template.txt Dockerfile compose.yaml .env state/notified.json state/notified.tmp state/fault
+    cd - >/dev/null
     run bash "$script" remove --nas "$target"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
     [[ "$cmd" == *"docker compose down --rmi local"* ]]
-    [[ "$cmd" == *"rm -rf /share/Container/welcome-mail"* ]]
     [[ "$cmd" != *"$pw"* ]]
+    [[ "$cmd" != *"rm -rf"* ]]
+    PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
+    [ "$(cd "$root/share" && find . | sort)" == "$before" ]
+    rm "$root/share/Container/welcome-mail/own.txt" "$root/share/Container/welcome-mail/state/own.txt"
+    PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
+    [ ! -e "$root/share/Container/welcome-mail" ]
 }
 
 @test "沒有 --dry-run" {
