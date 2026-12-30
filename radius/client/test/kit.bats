@@ -35,12 +35,12 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 @test "最上層只有 .SHA256SUMS 和系統資料夾,.SHA256SUMS 列出全部檔案(相對路徑)" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
     [ "$(cd "$T/kit" && ls -A | LC_ALL=C sort | tr '\n' ' ')" = ".SHA256SUMS Android Linux Windows macOS與iPhone " ]
-    expected="$(printf '%s\n' Android/wifi-ca.pem Linux/wifi-ca.pem Linux/wifi-setup-linux.sh Windows/wifi-ca.crt Windows/wifi-setup-windows.cmd Windows/wifi-setup-windows.ps1 macOS與iPhone/LabWiFi.mobileconfig | sort)"
+    expected="$(printf '%s\n' Android/wifi-ca.pem Linux/wifi-ca.pem Linux/wifi-setup-linux.sh Linux/wifi-mac-linux.sh macOS與iPhone/wifi-mac-macos.command Windows/wifi-mac-windows.cmd Windows/wifi-mac-windows.ps1 Windows/wifi-ca.crt Windows/wifi-setup-windows.cmd Windows/wifi-setup-windows.ps1 macOS與iPhone/LabWiFi.mobileconfig | sort)"
     [ "$(cd "$T/kit" && find . -mindepth 2 -type f -printf '%P\n' | sort)" = "$expected" ]
     [ "$(cut -c67- "$T/kit/.SHA256SUMS" | sort)" = "$expected" ]
 }
 
-@test "需要 CA 的資料夾各有一份一樣的 CA,Apple 的資料夾只有描述檔" {
+@test "需要 CA 的資料夾各有一份一樣的 CA,Apple 的資料夾有描述檔和 MAC 腳本" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
     for d in Android Linux; do
         [ "$(openssl x509 -in "$T/kit/$d/wifi-ca.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ] || { echo "$d"; false; }
@@ -48,7 +48,9 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     done
     [ "$(openssl x509 -inform DER -in "$T/kit/Windows/wifi-ca.crt" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ]
     [ ! -e "$T/kit/Windows/wifi-ca.pem" ]
-    [ "$(ls -A "$T/kit/macOS與iPhone")" = LabWiFi.mobileconfig ]
+    [ -s "$T/kit/macOS與iPhone/LabWiFi.mobileconfig" ]
+    [ "$(stat -c %a "$T/kit/macOS與iPhone/wifi-mac-macos.command")" = 755 ]
+    [ "$(stat -c %a "$T/kit/Linux/wifi-mac-linux.sh")" = 755 ]
 }
 
 @test "資料夾大家都能進去、檔案大家都讀得到" {
@@ -122,7 +124,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 
 @test "OUT 裡要寫的檔案是符號連結時停止，不改到外面的檔案" {
     echo keep > "$T/outside"
-    for f in Linux/wifi-setup-linux.sh Windows/wifi-setup-windows.cmd macOS與iPhone/LabWiFi.mobileconfig .SHA256SUMS; do
+    for f in Linux/wifi-setup-linux.sh Linux/wifi-mac-linux.sh macOS與iPhone/wifi-mac-macos.command Windows/wifi-mac-windows.cmd Windows/wifi-mac-windows.ps1 Windows/wifi-setup-windows.cmd macOS與iPhone/LabWiFi.mobileconfig .SHA256SUMS; do
         rm -rf "$T/kit"; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
         rm -f "$T/kit/$f"; ln -s "$T/outside" "$T/kit/$f"
         run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
@@ -171,6 +173,10 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 Android/wifi-ca.pem
 Android/連線說明-Android.md
 Linux/wifi-ca.pem
+Linux/wifi-mac-linux.sh
+Windows/wifi-mac-windows.cmd
+Windows/wifi-mac-windows.ps1
+macOS與iPhone/wifi-mac-macos.command
 Linux/wifi-setup-linux.sh
 Linux/連線說明-Linux.md
 Linux/images/00-wifi-list.png

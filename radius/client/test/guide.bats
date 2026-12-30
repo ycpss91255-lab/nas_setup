@@ -55,7 +55,7 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     [ -s "$T/kit/guide.md" ]
     [ ! -e "$T/kit/連線說明.md" ]
     for f in $OS_DOCS; do
-        grep -qF '先完成[登記裝置](../guide.md#登記裝置)' "$T/kit/$f"
+        grep -qF '[登記裝置](../guide.md#登記裝置)' "$T/kit/$f"
     done
     run grep -rnF '](../連線說明.md' "$T/kit"
     [ "$status" -eq 1 ]
@@ -248,7 +248,7 @@ check_refs() {
             echo "$doc 找不到 $x"
             return 1
         fi
-    done < <(grep -oE '`[^`]+\.(pem|crt|sh|cmd|ps1|mobileconfig)`' "$doc" | tr -d '`')
+    done < <(grep -oE '`[^`]+\.(pem|crt|sh|cmd|ps1|command|mobileconfig)`' "$doc" | tr -d '`')
     [ "$n" -gt 0 ]
 }
 
@@ -268,7 +268,7 @@ check_links() {
         target="$(dirname "$doc")/${link%%#*}"
         [ -f "$target" ] || { echo "$doc 的連結 $link 連不到"; return 1; }
         if [[ "$link" == *#* ]]; then
-            sed -nE 's/^#+ (.*)$/\1/p' "$target" | grep -Fxq -- "${link#*#}" || { echo "$doc 找不到 $link 的標題"; return 1; }
+            sed -nE 's/^#+ (.*)$/\1/p' "$target" | tr " A-Z" "-a-z" | grep -Fxq -- "${link#*#}" || { echo "$doc 找不到 $link 的標題"; return 1; }
         fi
     done < <(links "$doc")
 }
@@ -309,16 +309,17 @@ check_links() {
             grep -qE '^- \[[^]]+\]\(#[^)]+\)$' <<< "$l" || { echo "$f 大綱這行格式不對:$l"; false; }
             a="$(sed -E 's/^.*\(#(.*)\)$/\1/' <<< "$l")"
             n=$((n + 1))
-            grep -qx "## $a" "$GUIDE/$f" || { echo "$f 的 #$a 沒有對應標題"; false; }
+            tr " A-Z" "-a-z" < "$GUIDE/$f" | grep -Fxq "##-$a" || { echo "$f 的 #$a 沒有對應標題"; false; }
         done <<< "$toc"
         [ "$n" -eq "$(( $(grep -c '^## ' "$GUIDE/$f") - 1 ))" ] || { echo "$f 的大綱沒列出全部章節"; false; }
     done
 }
 
-@test "系統說明的章節順序是 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
+@test "系統說明的章節順序是 先把 MAC 交給管理者 → 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
     for f in $OS_DOCS; do
         order="$(grep '^## ' "$GUIDE/$f" | grep -vx '## 大綱' | sed 's/^## //' | tr '\n' ' ')"
-        exp=""
+        exp="先把 MAC 交給管理者 "
+        grep -Fq "($f#先把-mac-交給管理者)" "$GUIDE/連線說明.md"
         for h in 一鍵設定 圖形介面設定 用指令設定 連不上; do
             [[ " $order" == *" $h "* ]] && exp="$exp$h "
         done

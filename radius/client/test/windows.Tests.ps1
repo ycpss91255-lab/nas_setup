@@ -164,3 +164,27 @@ Describe 'wifi-setup-windows.cmd' {
         $c | Should -Match 'exit /b %rc%'
     }
 }
+
+Describe 'wifi-mac-windows' {
+    BeforeAll {
+        function Get-NetAdapter { param([switch]$Physical) }
+        function hostname { 'sample' }
+    }
+    It '列出實體卡，中文模式仍交回英文檔案' {
+        Mock Get-NetAdapter {
+            [pscustomobject]@{ Name='Radio'; PhysicalMediaType='Native 802.11'; MacAddress='02-00-00-00-00-01'; PermanentAddress='020000000002' }
+            [pscustomobject]@{ Name='LAN'; PhysicalMediaType='802.3'; MacAddress='02-00-00-00-00-03'; PermanentAddress='020000000003' }
+        }
+        $scriptPath = Join-Path $TestDrive 'wifi-mac-windows.ps1'
+        Copy-Item (Join-Path $Kit 'wifi-mac-windows.ps1') $scriptPath
+        $file = Join-Path $TestDrive 'mac-sample.txt'
+        (& $scriptPath | Out-String) | Should -Match 'Give this file to the lab administrator'
+        Should -Invoke Get-NetAdapter -ParameterFilter { $Physical } -Times 1
+        $report = Get-Content -Raw $file
+        $report | Should -Match '(?s)sample.*Radio.*Wi-Fi.*02-00-00-00-00-01.*Permanent.*02-00-00-00-00-02.*<== Wi-Fi.*LAN.*Wired'
+        ([regex]::Matches($report, '02-00-00-00-00-03')).Count | Should -Be 1
+        Remove-Item $file
+        (& $scriptPath --lang zh | Out-String) | Should -Match '把這個檔案交給管理者'
+        Get-Content -Raw $file | Should -Be $report
+    }
+}
