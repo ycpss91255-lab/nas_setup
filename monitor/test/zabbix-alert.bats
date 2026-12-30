@@ -211,6 +211,10 @@ check_messages() {
     check_messages "Lab uplink down: no route" "Lab uplink down: $node cannot reach the internet since 08:00." "Lab uplink up: $node reaching the internet again since 08:03."
 }
 
+@test "對外線路中斷名稱帶前綴也能辨識" {
+    check_messages "WAN: Lab uplink down" "Lab uplink down: $node cannot reach the internet since 08:00." "Lab uplink up: $node reaching the internet again since 08:03."
+}
+
 @test "憑證檢查沒有資料與恢復" {
     check_messages "Lab certificates: node-01:443 has no data" "Certificate check failed: no data for node-01:443 since 08:00." "Certificate check recovered: data for node-01:443 again since 08:03."
 }
