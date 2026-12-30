@@ -56,8 +56,7 @@ fetch() {
     docker pull --platform "$PLATFORM" "$1@$2" >/dev/null &&
         docker tag "$1@$2" "$1" &&
         if [ "$MODE" = stage ]; then
-            docker tag "$1" "$1-staged" &&
-                docker save "$1" "$1-staged"
+            docker save "$(docker image inspect -f '{{.Id}}' "$1")"
         else
             docker save "$1"
         fi > "$TMP/image.tar" &&
@@ -180,6 +179,12 @@ for i in "${TODO[@]}"; do
     fi
     remote_load < "$TMP/image.tar" >/dev/null || { echo "$ref 在 NAS 上 docker load 失敗" >&2; exit 1; }
     rm -f "$TMP/image.tar"
+    remote "$(printf '%q tag %q %q' "$DOCKER" "$want" "$ref-staged")" || { echo "$ref 在 NAS 上加標記失敗" >&2; exit 1; }
+    if [ "$(stage_id "$ref-staged")" != "$want" ]; then
+        echo "NAS 上 $ref-staged 的 Image ID 和 lock 的 $want 不同" >&2
+        exit 1
+    fi
+    remote "$(printf '%q tag %q %q' "$DOCKER" "$want" "$ref")" || { echo "$ref 在 NAS 上設定 tag 失敗" >&2; exit 1; }
     got="$(stage_id "$ref")"
     if [ "$got" != "$want" ]; then
         echo "NAS 上 $ref 的 Image ID 是 ${got:-(沒有)},和 lock 的 $want 不同" >&2

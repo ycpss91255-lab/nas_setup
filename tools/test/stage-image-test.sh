@@ -50,7 +50,7 @@ check "搬完後 NAS 上 $R1 的 ID 正確" "$I1" "$(nas_id "$R1")"
 check "搬完後 NAS 上 $R2 的 ID 正確" "$I2" "$(nas_id "$R2")"
 check "依 digest 拉" 1 "$(count "pull --platform linux/amd64 $R1@$D1" "$WORK/local.log")"
 check "拉完標成 name:tag 再 save" 1 "$(count "tag $R1@$D1 $R1" "$WORK/local.log")"
-check "save 用 name:tag" 1 "$(count "save $R1" "$WORK/local.log")"
+check "save 用 Image ID,不帶 tag" 1 "$(count "save $I1" "$WORK/local.log")"
 check "搬完不留暫存檔" 0 "$(ls -A "$WORK/tmp" | wc -l)"
 
 rm -f "$WORK/local.log" "$WORK/nas.log"
