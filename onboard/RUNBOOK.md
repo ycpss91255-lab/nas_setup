@@ -114,12 +114,20 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 | `gpu` | GPU 伺服器 |
 | `jetson` | Jetson |
 | `jump` | 跳板機 |
+| `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 |
 
 類別決定誰能登入、誰能 sudo、要不要掛 NAS 資料夾、要不要裝 GPU exporter(見 [README.md「機器類別」](README.md#機器類別))。
 
-`CLASS_<類別>_GPU=yes` 的類別(範例裡是 `gpu`、`jetson`)會裝 GPU exporter,要先準備好:`gpu` 要先裝好 NVIDIA 驅動(`nvidia-smi` 能用);`jetson` 要先裝好 jetson-stats,`jtop` 服務在執行。還沒準備好就先加 `--skip gpu-exporter`,之後再補做(見 [`../monitor/README.md`「GPU」](../monitor/README.md#gpu))。
+`CLASS_<類別>_GPU=yes` 的類別會安裝 GPU exporter。範例設定的準備方式如下：
 
-各類別預設都用 rootless Docker。沿用舊設定檔時，從 `CLASS_<類別>_SKIP` 移除 `docker`，保留其他要跳過的步驟。若有 `CLASS_<類別>_DOCKER=install`，刪掉這行或改成 `remove`。
+- `gpu`、`dgx`：先確認 NVIDIA 驅動已安裝，且能執行 `nvidia-smi`。
+- `jetson`：先安裝 jetson-stats，確認 `jtop` 服務正在執行。
+- 尚未準備好時，先加 `--skip gpu-exporter`，之後再補做（見 [monitor 說明的「GPU」](../monitor/README.md#gpu)）。
+
+各類別預設都用 rootless Docker，不必跳過 `docker`。沿用舊設定檔時，請檢查兩項設定：
+
+- 從 `CLASS_<類別>_SKIP` 移除 `docker`，保留其他要跳過的步驟。
+- 若 `CLASS_<類別>_DOCKER` 設為 `install` 或 `skip`，刪掉這行或改成預設值 `remove`。`install` 會讓腳本停止，`skip` 會略過移除權限的操作。
 
 跳板機(`jump` 類別)要注意：一般使用者也能登入，關閉 SSH 轉送要另外跑 `jump/split-routing.sh here` 和 `confirm`(`split-routing.conf` 的 `ADMIN_USER` 要填，和 onboard 相同),onboard 不會做。跑過 `here` 之後重跑 onboard 要加 `--skip admin`,下面第 6 步「重跑一次 `admin`」在跳板機上也一樣要接著跑 `here` 和 `confirm`。順序和確認方式見 [README.md「機器類別」](README.md#機器類別)。
 
@@ -222,7 +230,7 @@ hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless 
 
 - `ldapca` 只在設定檔有 `LDAP_CA` 時做(見 [README.md「設定檔」](README.md#設定檔))。
 - 有 `--merge-to-ldap` 時 `ldap` 在 `uid` 前面。
-- `engine` 安裝 Docker，`rootless` 設定好之後，`docker` 才移除 LDAP 帳號對 rootful socket 的存取權限(見[第 6 步](#docker))。
+- 預設先由 `engine` 安裝 Docker，再執行 `rootless`。若 `rootless` 失敗，流程會停下，保留原有的 rootful socket 權限（見[第 6 步](#docker)）。
 
 先看會做什麼:
 
@@ -300,24 +308,40 @@ bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <N
 
 ### docker
 
-`onboard.sh` 依序執行 `engine`、`rootless`、`docker`，先從 Docker 官方 apt 來源安裝 docker-ce，再讓 LDAP 帳號各自使用 rootless Docker，最後移除 rootful Docker socket 上的 LDAP 群組 ACL。
+#267 的 Docker 官方套件安裝流程已由 #387 取代。直接使用 main 的腳本即可。`onboard.sh` 預設依序執行以下步驟：
 
-要單獨執行這三步時，在新機器的 repo 根目錄依序執行。每一步都可以重跑。
+1. `engine` 從 Docker 官方 apt 來源安裝 docker-ce。
+2. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，若已有 rootless 設定就移除設定，保留使用者資料。
+3. `docker` 執行時一律使用 `remove`，移除 rootful Docker socket 上的 LDAP 群組 ACL。這不影響本機 docker 群組的成員。
+
+若要手動執行，請在新機器的 repo 根目錄依序操作。任一步失敗就先停下，修好後從該步重跑。
+
+- 安裝並檢查 Docker Engine。
 
 ```bash
 sudo bash onboard/docker-engine.sh here
-sudo bash ldap/install-rootless-docker.sh here
-sudo bash ldap/install-docker-access.sh remove --yes
+sudo bash onboard/docker-engine.sh check
 ```
 
-用以下指令檢查，兩項都應該沒有 `NG`。
+- 預設安裝並檢查 rootless Docker。
 
 ```bash
-sudo bash onboard/docker-engine.sh check
+sudo bash ldap/install-rootless-docker.sh here
 sudo bash ldap/install-rootless-docker.sh check
 ```
 
-- 如果類別設定為 `CLASS_<類別>_ROOTLESS=no`，第二個安裝指令改用 `sudo bash ldap/install-rootless-docker.sh remove`，略過 rootless 的檢查。
+- 若設定為 `CLASS_<類別>_ROOTLESS=no`，略過上面的 rootless 安裝與檢查。僅在已有 rootless 設定時執行下列指令。
+
+```bash
+sudo bash ldap/install-rootless-docker.sh remove
+```
+
+- 無論是否啟用 rootless Docker，最後都要移除 rootful socket 上的 LDAP 群組 ACL。
+
+```bash
+sudo bash ldap/install-docker-access.sh remove --yes
+```
+
 - LDAP 帳號第一次登入時才會分配 subuid/subgid，登入後再照[第 7 步](#7-驗證)檢查個別帳號。GPU 機器的 rootless 另見 #265。
 - `here` 不會升級已安裝的套件。日後要統一版本時，執行 `sudo bash onboard/docker-engine.sh upgrade`。升級可能會重啟 Docker，詳見 [README.md「升級 Docker」](README.md#升級-docker-engine)。
 - 標準：管理帳號在本機 docker 群組(它本來就有 sudo,docker 群組沒有多給權限)。`admin` 步驟只在 docker 群組已經存在時才把管理帳號加進去，所以 docker 裝好後，用 `--from admin --until admin` 重跑一次 `admin`,再用 `id <管理帳號>` 確認有 docker 群組。已經跑過 `jump/split-routing.sh here` 的跳板機，這一步會打開 SSH 轉送後停下，要立刻再跑 `here` 和 `confirm`(見 [README.md「機器類別」](README.md#機器類別))。
