@@ -64,6 +64,7 @@ case "$cmd" in
         tmp="$(mktemp "$DIR/.$NAME.XXXXXX")"
         trap 'rm -f "$tmp"' EXIT
         expected > "$tmp"
+        chmod 0644 "$tmp"
         mv "$tmp" "$FILE" ;;
     check)
         [ -f "$FILE" ] || die "找不到 $FILE"
