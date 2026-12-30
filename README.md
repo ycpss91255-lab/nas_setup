@@ -88,7 +88,8 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 
 新節點先完成[事前準備](onboard/README.md#事前準備)，再從管理用電腦用 [`onboard/new-host.sh` 一個指令上線](onboard/README.md#一個指令上線)。腳本會處理 DHCP 保留、DNS、NFS、管理帳號、LDAP、Docker、監控與驗證。最後照[逐步處理](onboard/README.md#逐步處理)確認紀錄、加入 Zabbix 並處理舊帳號。
 
-只裝 LDAP 部分時才用 [`ldap/install-all.sh`](ldap/install-all.sh)。
+既有主機若只需設定 LDAP、UID、NAS 資料夾、Syslog 和 node-exporter，並移除 LDAP 群組的 rootful Docker socket ACL，可用 [`ldap/install-all.sh`](ldap/install-all.sh)。它不處理網路保留、管理帳號、校時、Docker Engine 安裝或整機驗證。
+
 ## 其他操作
 
 - LDAP 帳號的新增、刪除，節點移除：[ldap/WORKFLOW.md](ldap/WORKFLOW.md)

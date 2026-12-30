@@ -69,7 +69,11 @@ bash install-sssd-ldap.sh
 5. 逐台檢查:密碼 SSH 能登入、sudo 可用、**目標機器自己連得到 NAS:636**。不通的列為 SKIP,不會被修改。
 6. 顯示摘要,輸入 `y` 後全自動:複製腳本到目標機器的私人暫存目錄、用 sudo 安裝設定、刪除暫存目錄。
 
-你的電腦需要:`ldap-utils`(`sudo apt install ldap-utils`)、OpenSSH ≥ 8.4。不需要 root,**目標機器不需要 SSH 金鑰**。
+管理端需要 OpenSSH ≥ 8.4 和 `ldap-utils`。執行腳本不需要 root，目標機器不需要 SSH 金鑰。
+
+```sh
+sudo apt install ldap-utils
+```
 
 ### 密碼怎麼處理
 
@@ -87,7 +91,7 @@ bash install-sssd-ldap.sh
 因為密碼會放在每台機器上,腳本會**拒絕**:
 
 - `admin`(不分大小寫)
-- 任何屬於群組的帳號(含主要群組，所有帳號的主要群組 除外);群組查詢失敗也會停止，不會當成沒有群組
+- 任何屬於群組的帳號(含主要群組，所有帳號的主要群組除外);群組查詢失敗也會停止，不會當成沒有群組
 
 這樣密碼就算外流，也只能查 LDAP 目錄，登不進任何節點。NAS 上不要給它共用資料夾或應用程式的權限。
 
@@ -194,7 +198,11 @@ sudo docker ps -aq | xargs -r sudo docker inspect \
     | grep -E '/(home|homes)/<帳號>( |/|$)'
 ```
 
-確認不要的用 `sudo docker rm -f <容器>` 刪掉。
+確認容器不再需要後才刪除。
+
+```sh
+sudo docker rm -f <容器>
+```
 
 ## 腳本在目標機器上做了什麼
 
@@ -285,7 +293,12 @@ sudo bash ldap/install-ldap-ca.sh install --ca ca.pem
 
 從管理電腦改已經上線的主機,一次一台,改完確認過再做下一台:
 
-1. 另外開一個 SSH 連線到主機並 `sudo -i` 留著,出問題時用它還原。
+1. 另開 SSH 連線到主機，保留 root shell 供還原。
+
+```sh
+sudo -i
+```
+
 2. 複製並安裝:
 
 ```sh
@@ -300,8 +313,17 @@ ssh -t <主機> sudo bash /tmp/install-ldap-ca.sh check
 ssh -o PubkeyAuthentication=no <LDAP 帳號>@<主機> id
 ```
 
-   `check` 通過、LDAP 帳號用密碼登入得了才算完成。不通過就在留著的連線執行 `bash /tmp/install-ldap-ca.sh remove` 改回。
-4. 刪掉暫存檔:`ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem`。
+`check` 通過且 LDAP 帳號能用密碼登入才算完成。失敗時在保留的 root shell 還原。
+
+```sh
+bash /tmp/install-ldap-ca.sh remove
+```
+
+4. 回到管理端刪除遠端暫存檔。
+
+```sh
+ssh <主機> rm -f /tmp/install-ldap-ca.sh /tmp/ca.pem
+```
 
 - 先用這張 CA 檢查 NAS 的憑證(openssl 與 ldapsearch,名稱要和 `ldap_uri` 相符),沒通過就停下,不修改任何東西。
 - CA 放到 `/etc/ssl/nas-ldap-ca.pem`,**不加進系統的 CA 清單**(只給 LDAP 用;`ca.key` 外流時影響範圍只有 LDAP)。已有 `/etc/ldap/ldap.conf` 時 `TLS_CACERT` 指向這張 CA、`TLS_REQCERT demand`;沒有就不建立(避免和套件的設定檔衝突)。
@@ -342,14 +364,22 @@ openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
   - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
   - 舊版介面:「授權單位」分頁 → 匯入,選同一個檔案,勾「信任此憑證以識別網站」→ 確定。
   - 選檔視窗看不到隱藏資料夾時按 `Ctrl+H`。
-- 指令(要先 `sudo apt install libnss3-tools`,瀏覽器先關掉):
+先關閉瀏覽器並安裝工具，再以自己的帳號匯入及確認。
+
+```sh
+sudo apt install libnss3-tools
+```
 
 ```sh
 certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "lab CA" -i <資料夾>/ca.pem
 certutil -d sql:$HOME/.pki/nssdb -L | grep "lab CA"
 ```
 
-  取消信任:`certutil -d sql:$HOME/.pki/nssdb -D -n "lab CA"`。
+要取消信任時執行下列指令。
+
+```sh
+certutil -d sql:$HOME/.pki/nssdb -D -n "lab CA"
+```
 
 **Firefox**:有自己的憑證清單,要另外匯入。
 
@@ -526,7 +556,10 @@ sudo bash fix-local-uid.sh here --merge-to-ldap <NAME>
 
 ## 新節點的順序
 
-依[新機器上線手冊](../onboard/README.md#一個指令上線)執行 `onboard/new-host.sh`。它會先處理 DHCP、DNS 和 NFS 允許名單，再依[步驟表](../onboard/README.md#步驟與腳本)設定並驗證節點。只裝 LDAP 部分時才用 [`install-all.sh`](install-all.sh)。
+依[新機器上線手冊](../onboard/README.md#一個指令上線)執行 `onboard/new-host.sh`。它會先處理 DHCP、DNS 和 NFS 允許名單，再依[步驟表](../onboard/README.md#步驟與腳本)設定並驗證節點。
+
+既有主機若只需設定 LDAP、UID、NAS 資料夾、Syslog 和 node-exporter，並移除 LDAP 群組的 rootful Docker socket ACL，可用 [`install-all.sh`](install-all.sh)。它不處理網路保留、管理帳號、校時、Docker Engine 安裝或整機驗證。
+
 ---
 
 # init-nas-home
@@ -576,7 +609,11 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
 - TLS 預設 `allow`(連線加密但不驗證 NAS 憑證，和 install-sssd-ldap 相同),NAS 換成實驗室 CA 簽的憑證後可用 `--tls-reqcert demand`。
-- 完整參數:`bash ldap-user.sh --help`。
+查看完整參數。
+
+```sh
+bash ldap-user.sh --help
+```
 
 ---
 
@@ -691,8 +728,8 @@ bash install-docker-access.sh check
 
 | 項目 | 說明 |
 |---|---|
-| `id` 看不到 docker | 權限來自 socket 的 ACL,不是群組;`getfacl /run/docker.sock` 會看到 `group:所有帳號的主要群組:rw-` |
-| 預設給所有 LDAP 帳號(所有帳號的主要群組) | 用得到 docker 的前提是能登入這台主機，登入由 sssd 的 `simple_allow_groups` 決定。只在 Wi-Fi 群組的人登入不了，所以也用不到 docker。`onboard/verify.sh` 會檢查 所有帳號的主要群組 不在登入、sudo 的設定 |
+| `id` 看不到 docker | 權限來自 socket 的 ACL,不是群組;`getfacl /run/docker.sock` 會看到 `group:<所有帳號的主要群組>:rw-` |
+| 預設給所有 LDAP 帳號(所有帳號的主要群組) | 用得到 docker 的前提是能登入這台主機，登入由 sssd 的 `simple_allow_groups` 決定。只在 Wi-Fi 群組的人登入不了，所以也用不到 docker。`onboard/verify.sh` 會檢查所有帳號的主要群組不在登入、sudo 的設定 |
 | 只支援 systemd 的 docker.socket | dockerd 要用 `-H fd://`(Ubuntu 的 docker.io、docker-ce 預設如此);dockerd 自己建 socket 時不適用 |
 | gid 改了要重跑 | LDAP 群組的 gid 寫死在 drop-in;群組 gid 變了重跑一次即可(舊 gid 的 ACL 會拿掉) |
 
@@ -743,7 +780,7 @@ sudo bash install-rootless-docker.sh remove
 | cgroup 委派 | `/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf`:`Delegate=cpu cpuset io memory pids`,新的 user manager 才生效 | #64 決定 3、#203 沒有 cpuset/io |
 | `DOCKER_HOST` | `/etc/profile.d/rootless-docker.sh` 對 rootless 帳號設成 `unix:///run/user/<uid>/docker.sock`;已經有 `DOCKER_HOST` 時不動 | |
 | `docker` 指令 | `/usr/local/bin/docker` 連到 `/usr/local/sbin/lab-rootless-docker`:rootless 帳號沒設 `DOCKER_HOST`/`DOCKER_CONTEXT` 時指向自己的 socket,socket 不在就 `systemctl --user enable --now docker` 再等 socket;其他帳號(root、管理帳號)直接執行 `/usr/bin/docker` | |
-| GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86 實機 OK |
+| GPU | **不改** `/etc/nvidia-container-runtime/config.toml`(全域設定,改 `no-cgroups` 會影響 rootful 與 k3s 的 GPU);rootless 的 GPU 由 `gpu/install-rootless-gpu.sh`(CDI)設定;有 GPU 的機器 `here`/`check` 依有沒有設定好(`/etc/tmpfiles.d/nas-rootless-gpu.conf` 加上 `/etc/cdi` 或 `/var/run/cdi` 有 `nvidia.com/gpu` 的 spec)提示 `--device nvidia.com/gpu=all`,或提示管理員執行該腳本 | x86、Jetson 實機 OK |
 | AppArmor | 不改。Ubuntu 26.04 的 `apparmor` 套件內建 `/etc/apparmor.d/rootlesskit`(路徑 `/usr/bin/rootlesskit`),`kernel.apparmor_restrict_unprivileged_userns=1` 時不用調整就能啟動;`check` 只回報狀態 | #64 實測 |
 
 ## 套件來源
@@ -875,4 +912,8 @@ bash sssd-reconnect.sh --user <LDAP 帳號> --inventory hosts.txt
 
 結束碼:0 全部 OK;3 有主機連不上、密碼錯誤或 sudo 失敗;2 其他不是 OK 的情況(含 `--dry-run` 發現要重連);1 參數錯誤。同時有 3 和 2 時回 3。
 
-測試(在 repo 根目錄):`bash test/run.sh ldap/test/sssd-reconnect.bats`(ssh、sudo、sssctl、systemctl 都用假的指令,不連真的主機)。
+在 repo 根目錄測試，ssh、sudo、sssctl、systemctl 都用模擬指令，不連線到主機。
+
+```sh
+bash test/run.sh ldap/test/sssd-reconnect.bats
+```

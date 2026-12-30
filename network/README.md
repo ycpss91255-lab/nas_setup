@@ -52,7 +52,6 @@ bash network/add-host.sh remove <名稱>
 ## 路由器在網路中的角色
 
 ```
-
 手機/電腦 ──Wi-Fi──> 路由器(AP 模式)──有線──> 實驗室交換器 ── NAS、節點、閘道
 ```
 
@@ -125,7 +124,6 @@ bash network/add-host.sh remove <名稱>
 1. **每個頻段都用帳號登入一次**。同一個 SSID 時裝置會自己挑頻段，連上後看實際的頻率(Linux:`iw dev <介面> link` 的 `freq`),每個頻段各記一次;手邊裝置不支援的頻段記成「未驗證」。NAS 的 Syslog 要看到:
 
 ```
-
 wifi-radius: Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)
 ```
 
@@ -199,7 +197,6 @@ wifi-radius: Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)
 4. 檔案放在管理電腦上、**這個 git repo 以外**的工作區(以下寫 `<工作區>`,不是 repo 根目錄，也不要放進 repo 的 `test/`):
 
 ```
-
 <工作區>/test/router-bak-<YYYYMMDD-HHMMSS>.cfg
 ```
 

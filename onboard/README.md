@@ -41,9 +41,20 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 | `3` | [補裝 Docker](#docker)，照提示從 `rootless` 或 `monitor` 續跑 |
 | 其他 | 修正錯誤後照最後印出的指令[續跑](#主機設定與續跑) |
 
+若要讓 rootless Docker 使用 GPU，上線後另做 [Docker 的 GPU 設定](#docker)。
+
 ## 事前準備
 
 管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS，管理帳號的私鑰要可用。需要監控時，管理端還要有 Docker。目標機要能連到系統與 Docker 的 apt 來源。
+
+管理端先更新 repo 的 main 分支，把管理帳號私鑰載入 ssh-agent 並確認。設定 `SSH_IDENTITY` 時，腳本用 `IdentitiesOnly=yes` 限定 SSH 使用設定的金鑰。
+
+```bash
+git switch main
+git pull --ff-only
+ssh-add <私鑰路徑>
+ssh-add -l
+```
 
 首次使用從範例建立私有設定檔，已有設定就直接核對，避免覆寫。預設位置在 repo 上一層。
 
@@ -60,7 +71,15 @@ cp -n network/add-host.conf.example ../conf/add-host.conf
 bash network/nas-dhcp-helper.sh status
 ```
 
+不要沿用其他主機的特例設定。核對 `PERSONAL=none`、`SHARED=none` 和額外跳過的步驟，否則 `folders` 可能移除既有掛載設定，`verify` 也可能少檢查。
+
 在新主機主控台確認實驗室網卡由 NetworkManager 或 systemd-networkd 管理，使用 DHCP 和 NAS 的 DNS，SSH 已開啟。記下網卡 MAC，首次 SSH 提示時比對主機金鑰指紋。固定網路設定或多餘的共用連線先備份再調整。
+
+使用 NetworkManager 時先列出連線。
+
+```bash
+nmcli con show
+```
 
 ```bash
 ip link
@@ -70,6 +89,18 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
 已有使用者的主機先[盤點帳號與備份](../ldap/WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)。改 UID 會結束相關登入與程式。與 LDAP 同名時，同一人用 `--merge-to-ldap`，不同人先改名。
+
+啟用 `CLASS_<類別>_GPU=yes` 時，Jetson 先安裝 `jetson-stats` 並確認 `jtop` 服務執行中。`gpu`、`dgx` 先裝好 NVIDIA 驅動，再用下列指令確認。
+
+```bash
+nvidia-smi
+```
+
+尚未就緒時，在這台專用的設定檔中將 `gpu-exporter` 加入 `CLASS_<類別>_SKIP`。準備好後移除該項，在管理端補跑。
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from gpu-exporter --until gpu-exporter
+```
 
 ### 密碼
 
@@ -87,6 +118,8 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ### 網路與 NFS
 
 `add-host` 交給 [add-host.sh](../network/add-host.sh) 更新 DHCP、DNS、管理端 hosts 和 SSH 設定。`nfs` 透過 NAS SSH 查 `/etc/exports`，只為類別要掛載的資料夾批次加入缺少的保留位址，最多登入一次 NAS 網頁 API。不要放行整個網段。
+
+修改前的名單預設備份在管理端 `~/.local/state/nas-nfs-access/`，設定 `XDG_STATE_HOME` 時改用其下的 `nas-nfs-access/`。
 
 名單更新失敗時從 `nfs` 續跑。掛載失敗時可先在管理端查各資料夾是否已列出保留位址。
 
@@ -108,11 +141,25 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### Docker
 
-正常順序為 `engine`、`rootless`、`docker`。若跳過 `engine` 而收到結束碼 `3`，在新主機補裝並檢查，再從提示的步驟續跑。
+正常順序為 `engine`、`rootless`、`docker`。跳過 `engine` 而收到結束碼 `3` 時，先從設定檔的跳過清單移除 `engine`，在管理端補裝，再依提示續跑。
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from engine --until engine
+```
+
+若新主機已有 repo，也可在該機的 repo 根目錄安裝並檢查。
 
 ```bash
 sudo bash onboard/docker-engine.sh here
 sudo bash onboard/docker-engine.sh check
+```
+
+`CLASS_<類別>_ROOTLESS=no` 時，`rootless` 步驟改用 `install-rootless-docker.sh` 的 `remove` 模式。略過手動使用者檢查，`verify` 仍確認 rootless 設定已移除。
+
+上線流程不會設定 rootless Docker 的 GPU 存取。需要時依 [GPU 設定](../gpu/README.md)備妥腳本，在目標機執行。
+
+```bash
+sudo bash gpu/install-rootless-gpu.sh here
 ```
 
 管理帳號建立時若還沒有本機 docker 群組，裝好後用上方單步指令重跑 `admin`，再重新登入確認群組。跳板機先看[SSH 轉送限制](#機器類別)。
@@ -159,7 +206,7 @@ id <管理帳號>
 實際用 LDAP 帳號登入，確認 NAS 連結與個人資料夾讀寫。啟用 rootless Docker 時，首次登入分配 subuid/subgid 後，由管理帳號在目標主機檢查。
 
 ```bash
-sudo bash ldap/install-rootless-docker.sh check --user <LDAP帳號>
+sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 ```
 
 ### 移除舊的本機帳號
@@ -172,7 +219,13 @@ sudo bash ldap/install-rootless-docker.sh check --user <LDAP帳號>
 sudo userdel -r <安裝帳號>
 ```
 
-檢查 sudoers、`/etc/subuid`、`/etc/subgid` 是否殘留舊帳號。回到管理端，將上線指令加上 `--from verify`，確認零 NG，再做[一致性稽核](#多台主機一致性稽核)。
+檢查 sudoers、`/etc/subuid`、`/etc/subgid` 是否殘留舊帳號，手動清理 sudoers 後檢查語法。
+
+```bash
+sudo visudo -c
+```
+
+回到管理端，將上線指令加上 `--from verify`，確認零 NG，再做[一致性稽核](#多台主機一致性稽核)。
 
 ### 上線紀錄
 
@@ -230,11 +283,21 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
 | `--dry-run`、`--yes` | 預覽，或正式執行時略過開始確認 |
 
-下列控制選項直接交給 `onboard.sh`。單獨遠端執行含 `folders` 的階段時，會先以 `NAS_NFS_ADMIN` 處理 NFS 名單，未設定時只提示手動處理。若在這裡失敗，從該階段開頭續跑。
+下表供直接執行 `onboard.sh`（例如[單步補跑](#主機設定與續跑)）使用。`new-host.sh` 只接受上表參數，不轉傳其他選項。單台要跳步，請用專用設定檔的 `SKIP` 或 `CLASS_<類別>_SKIP`。
 
-| 參數 | 用途 |
+遠端階段含 `folders` 時，管理端會先用 `NAS_NFS_ADMIN` 更新 NFS 名單，未設定時只提示手動處理。更新失敗要從該階段開頭續跑。
+
+首次用非管理帳號遠端執行全程且未加 `--one-session` 時，先做到 `admin`，再換管理帳號從 `tailscale` 開始。若第二段停在更新名單，`tailscale` 到 `homes` 都還沒做。修好後移除 `--login`，用 `--from tailscale` 續跑，勿照錯誤訊息用 `--from folders`。
+
+| onboard.sh 參數 | 用途 |
 |---|---|
-| `--stage DIR` | 遠端可帶入 `rootless/` 的離線套件 |
+| `--config`、`--class`、`--name` | 遠端與 `here` 必填設定檔、類別、主機名稱 |
+| `--host`、`--login` | 遠端必填目標位址或 SSH 別名，登入帳號預設為 `ADMIN_USER` |
+| `--bind-pw-file`、`--nas-pw-file` | LDAP 查詢、NAS 管理員密碼檔 |
+| `--merge-to-ldap` | 要併入 LDAP 的同名本機帳號清單 |
+| `--dry-run` | 只列出預定步驟 |
+| `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
+| `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |
@@ -291,7 +354,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
-| `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless,和其他類別一樣;廠商本機帳號 `dgx` 留在 docker 群組 | 個人、共用 | node-exporter、GPU exporter |
+| `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)），廠商本機帳號 `dgx` 留在 docker 群組 | 個人、共用 | node-exporter、GPU exporter |
 
 跳板機的 SSH 轉送由[分流腳本](../jump/README.md)關閉。先限制 `CLASS_jump_ALLOW` 只准管理者，兩份設定檔的 `ADMIN_USER` 要一致。直接在跳板機操作，於還原計時器到期前確認。
 
@@ -394,8 +457,8 @@ bash onboard/admin-password.sh check --host <主機一> --user <管理帳號> --
 多台一起輪換 sudo 密碼(在管理用電腦執行,用 ssh-agent 或 `~/.ssh/config` 的 key 登入):
 
 ```bash
-bash onboard/lab-admin-passwd.sh --dry-run <主機一> <主機二>
-bash onboard/lab-admin-passwd.sh <主機一> <主機二>
+bash onboard/lab-admin-passwd.sh --user <管理帳號> --dry-run <主機一> <主機二>
+bash onboard/lab-admin-passwd.sh --user <管理帳號> <主機一> <主機二>
 bash onboard/lab-admin-passwd.sh --user <管理帳號> --hosts-file ./hosts.txt
 ```
 

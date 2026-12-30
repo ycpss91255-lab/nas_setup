@@ -21,7 +21,7 @@
 每支腳本的細節看 `README.md`,或用 `--help`。
 
 - 腳本都在**你自己的電腦**上執行，透過 SSH 設定目標機器。
-- 登入用的密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。例外是查詢帳號 `ldap-reader`:它的密碼會存在每台節點的 `/etc/sssd/sssd.conf`。
+- 新節點用 [`onboard/new-host.sh`](../onboard/README.md#一個指令上線)，登入密碼依提示輸入。LDAP 查詢密碼會保存在各節點的 `/etc/sssd/sssd.conf`。
 - 常用的值(NAS IP、網域、機器等)可以填在每支腳本最上面的「預設值」區塊。優先順序：命令列參數 → 預設值 → 都沒有才問。
 
 ---
@@ -53,7 +53,7 @@ bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-rea
    - 屬性:勾「目前僅允許管理者群組存取資源回收筒」。需要重啟檔案服務。
    - NAS 管理員自己的家目錄：拿掉群組 `everyone` 那一條。
 8. **`lab-share`、`public-share`**:建立這兩個共用資料夾，放在 HDD 鏡像的儲存池，開快照;`lab-share` 只給伺服器層、隱藏,`public-share` 給所有 LDAP 使用者(見 [README 三層資料夾](README.md#三層資料夾))。
-   - 通訊協定權限:administrators 讀寫、所有帳號的主要群組 讀寫、guest 禁止。
+   - 通訊協定權限:administrators 讀寫、所有帳號的主要群組讀寫、guest 禁止。
    - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone。它在畫面上方清單看不到，但權限是完整讀寫。
 9. **隱藏快照資料夾**:儲存與快照總管 → 快照 → 全域設定，關閉「各共用資料夾中的快照資料夾」。
 10. **備份**(排程見[附錄](#備份)):

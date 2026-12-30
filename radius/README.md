@@ -13,7 +13,6 @@
 給使用者的連線步驟:[guide/連線說明.md](guide/連線說明.md)(各系統一份，放在 `guide/<系統>/`)。
 
 ```
-
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
 ```
 
@@ -47,35 +46,48 @@
 
 在管理用電腦的 repo 根目錄執行。第一次操作白名單先完成[初始設定](#第一次使用-wifi-allowsh)。
 
-1. 用 [ldap-user.sh](../ldap/README.md#ldap-user) 開 LDAP 帳號。已有帳號就跳過第一行。
-2. 加入 [Wi-Fi 群組](#ldap-群組)。只需連 Wi-Fi 的成員不用加入主機登入群組。
+1. 用 [ldap-user.sh](../ldap/README.md#ldap-user) 建立帳號並加入 [Wi-Fi 群組](#ldap-群組)。只連 Wi-Fi 不需主機登入群組，若也不建 NAS 家目錄，以 `--no-home` 取代 `--home-ssh` 及其值。
 
 ```bash
-bash ldap/ldap-user.sh --nas <NAS> --domain <網域> add --user <帳號>
+bash ldap/ldap-user.sh --nas <NAS> --domain <網域> --home-ssh <NAS的SSH別名> add --user <帳號> --group "<Wi-Fi 群組>"
+```
+
+已有帳號只執行下列指令。
+
+```bash
 bash ldap/ldap-user.sh --nas <NAS> --domain <網域> group-add --group "<Wi-Fi 群組>" --user <帳號>
 ```
 
-3. 取得每台裝置的 **Wi-Fi 硬體 MAC**。針對實驗室網路關閉隨機 MAC 或私人位址，避免連線時送出不同位址。選單依版本略有差異。
+2. 取得每台裝置的 **Wi-Fi 硬體 MAC**。針對實驗室網路關閉隨機 MAC 或私人位址，避免連線時送出不同位址。選單依版本略有差異。
 
 | 系統 | 查看硬體位址 | 這個網路的設定 |
 |---|---|---|
-| Windows | 設定 → 網路和網際網路 → Wi-Fi → 硬體內容 → 實體位址 | Wi-Fi → 管理已知網路 → 選取網路 → 關閉隨機硬體位址 |
+| Windows | 用下方 PowerShell 指令看 Wi-Fi 的 `PermanentAddress` | Wi-Fi → 管理已知網路 → 選取網路 → 關閉隨機硬體位址 |
 | macOS | 系統設定 → 網路 → Wi-Fi → 進階 → Wi-Fi MAC 位址 | Wi-Fi → 詳細資訊 → 關閉私密 Wi-Fi 位址 |
 | iPhone | 設定 → 一般 → 關於本機 → Wi-Fi 位址 | 設定 → Wi-Fi → ⓘ → 關閉私密 Wi-Fi 位址 |
 | Android | 設定 → 關於手機 → 裝置 Wi-Fi MAC 位址 | 網路和網際網路 → 網路旁的齒輪 → 隱私權 → 使用裝置 MAC |
-| Linux | 網路設定 → Wi-Fi → 網卡資訊，或用下方指令查無線介面的永久位址 | NetworkManager 連線設定 → Wi-Fi → 複製的 MAC 位址選永久位址（permanent） |
+| Linux | 用下方 Linux 指令查 `TYPE` 為 `wifi` 的介面 | NetworkManager 連線設定 → Wi-Fi → 複製的 MAC 位址選永久位址（permanent） |
 
-```bash
+Windows（PowerShell）
+
+```powershell
+Get-NetAdapter | Select-Object Name, PermanentAddress
+```
+
+Linux
+
+```sh
+nmcli device
 ethtool -P <無線介面>
 ```
 
-4. 每台裝置各加一次，確認[白名單](#管理白名單)已套用。使用者欄位只供紀錄。
+3. 每台裝置各加一次，確認[白名單](#管理白名單)已套用。使用者欄位只供紀錄。
 
 ```bash
 bash radius/wifi-allow.sh add <MAC> "<裝置名稱>" <帳號>
 ```
 
-5. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 `Windows`、`macOS與iPhone`、`Android` 或 `Linux` 資料夾。請成員依內附說明用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。
+4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 `Windows`、`macOS與iPhone`、`Android` 或 `Linux` 資料夾。請成員依內附說明用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。
 
 ## 為什麼不用 NAS 內建的 RADIUS
 
@@ -142,17 +154,35 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
    - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.txt`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有一行 `mode enforce` 的 `wifi-macs.txt`,等第 4 步容器建立並正常啟動後，再依[初始設定](#第一次使用-wifi-allowsh)用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
    - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 IPv4 回送位址,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
-   - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
-     1. NAS 匯入自建 CA 簽的憑證(含 IPv4 回送位址),重新啟動 LDAP 伺服器。
-     2. 在 NAS 上確認:`openssl s_client -connect <IPv4回送位址>:636 -CAfile ldap-ca.pem -verify_ip <IPv4回送位址> </dev/null` 是 `Verify return code: 0 (ok)`。
-     3. 先把 NAS 上原本的 `start.sh`、`mods/ldap` 複製一份到別的資料夾(還原用)。上傳 `certs/ldap-ca.pem`,再換新的 `start.sh`、`mods/ldap`,重建容器(在 NAS 上 Container Station 的 `wifi-radius` 應用程式資料夾執行 `docker compose -p wifi-radius -f docker-compose.yml -f docker-compose.resource.yml up -d --force-recreate`)。
-     4. 用 `test-login.sh` 或一台裝置實際登入一次(LDAP 連線是用到才建立,容器 Ready 不代表 LDAP 正常)。失敗就換回舊的 `start.sh`、`mods/ldap` 重建。
-   - 在 `wifi-radius` 裡建立 `secrets`,放兩個純文字檔，每個檔案只有一行密碼:
+
+**既有 RADIUS 改用 LDAP 憑證驗證**時，請依序操作，避免中斷 Wi-Fi 登入。
+
+先在 NAS 匯入自建 CA 簽發的伺服器憑證（須含 IPv4 回送位址），重新啟動 LDAP。於 NAS 上存放 `ldap-ca.pem` 的目錄執行下列指令，確認出現 `Verify return code: 0 (ok)`。
+
+```sh
+openssl s_client -connect <IPv4回送位址>:636 -CAfile ldap-ca.pem -verify_ip <IPv4回送位址> </dev/null
+```
+
+備份原本的 `start.sh`、`mods/ldap`，先上傳 `certs/ldap-ca.pem` 再更新這兩個檔案。在 NAS 的 Container Station 應用程式 `wifi-radius` 目錄重建容器。
+
+```sh
+docker compose -p wifi-radius -f docker-compose.yml -f docker-compose.resource.yml up -d --force-recreate
+```
+
+用第 6 步的 `test-login.sh` 或裝置實際登入，容器 Ready 時還沒連 LDAP。登入失敗就換回備份的兩個檔案再重建。
+
+**首次部署**在 `wifi-radius` 裡建立 `secrets`，放兩個純文字檔，每個檔案只有一行密碼。
 
 | 檔案 | 內容 |
 |---|---|
 | `ldap_bind_pw` | `ldap-reader` 的密碼 |
-| `radius_secret` | 自己產生的一組長的隨機字串，例如 `openssl rand -base64 24`。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
+| `radius_secret` | 自己產生的一組長的隨機字串。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
+
+可用下列指令產生隨機字串。
+
+```sh
+openssl rand -base64 24
+```
 
    - **權限**:`wifi-radius` 資料夾只給管理員讀寫，其他人都不能存取，包含裡面的檔案和子資料夾。裡面有私鑰和密碼，`start.sh` 還會用 root 執行。容器用 root 讀檔，不需要開放給其他人。
      - 只設這個子資料夾，不要改上層 `Container`。別的服務(例如 `dns`)需要自己的資料夾可讀。
@@ -189,7 +219,11 @@ bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
 
    - `tmpfs`:連續失敗的次數放在容器裡的 `/run/wifi-radius`,大小 8 MB、最多 2048 個檔案(每個計數檔至少佔 4 KB,8 MB 剛好放得下 2048 個),只有 FreeRADIUS 能寫(群組 101 = 映像檔裡的 `freerad`)。裝置的計數檔超過 1500 個時先刪最舊的，帳號的計數和 Err 額度一定寫得進去。
      - Container Station 3.1.4(Docker 27.1.2、Compose 5.1.1)實測：這些 tmpfs 選項都有效(`/proc/mounts` 有 `size=8192k,nr_inodes=2048,mode=770,gid=101`,資料夾擁有者 0:101),`pull_policy: never` 也接受。
-     - `gid=101` 綁定目前映像檔裡 `freerad` 的群組。換映像檔時用 `docker exec wifi-radius getent group freerad` 重新確認。
+     - `gid=101` 對應目前映像檔裡的 `freerad` 群組。換映像檔時重新確認。
+
+```sh
+docker exec wifi-radius getent group freerad
+```
 
    - 其他設定的原因:
      - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面 `LDAP_HOST` 的 IPv4 回送位址是 NAS 自己(LDAP 沒有 Syslog 那種限制)。
@@ -205,11 +239,11 @@ bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
 bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radius-certs/ca.pem
 ```
 
-     - 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
-     - 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱不是 `radius.wifi.lan` 時加 `--name <名稱>`。
-     - 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
-   - 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
-   - 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
+- 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
+- 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱與預設值不同 時加 `--name <名稱>`。
+- 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
+- 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
+- 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
 
 ## 3. 路由器(ASUS)
 
@@ -248,7 +282,13 @@ bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radi
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
 - 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 `guide/` 的說明裡，換 CA 時要一起改。
-- Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
+- Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。
+
+需要移除 CA 時，在 PowerShell 執行下列指令。
+
+```powershell
+certutil -user -delstore Root "Wi-Fi RADIUS CA"
+```
 
 ### Apple 描述檔
 
@@ -437,7 +477,12 @@ bash radius/wifi-allow.sh sync-to-notion
   - 只送登入結果。路由器 IP 或連線密碼不對(請求被忽略)、容器啟動錯誤只在容器紀錄。
   - NAS 上實測:`SYSLOG_HOST` 填 NAS 的區網 IP 時收得到，主機名稱欄位是 NAS 的名稱、程式名稱欄位是 `wifi-radius`。填 IPv4 回送位址時 NAS 的 Syslog 伺服器會丟掉，檢視器看不到。
   - 時間用 `TZ` 的時區(預設台北時間)送出，格式不含時區(和節點的 rsyslog 一樣)。待確認：檢視器顯示的時間和節點的紀錄一致，沒有差 8 小時。
-- **容器紀錄**(細節、啟動錯誤):Container Station → `wifi-radius` → 紀錄，或在 NAS 上 `docker logs wifi-radius`。
+- **容器紀錄**（細節、啟動錯誤）可從 Container Station → `wifi-radius` → 紀錄查看，或在 NAS 執行下列指令。
+
+```sh
+docker logs wifi-radius
+```
+
   - 一次登入會有兩行。**看有 `via TLS tunnel` 的那行**,那才是真正驗證過的帳號;另一行是匿名身分，可以亂填。
   - 成功：`Login OK: [帳號]`。
   - 失敗:`Login incorrect` / `Invalid user`(不存在或不在群組)。
@@ -548,11 +593,17 @@ chmod 600 "<工作資料夾>/kit.conf"
 |---|---|
 | `SSID` | Wi-Fi 名稱 |
 | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
-| `CA_SHA256` | CA 的 SHA-256 指紋。執行 `openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,把 `=` 後面那段貼上(整行貼也可以) |
+| `CA_SHA256` | CA 的 SHA-256 指紋，可貼下方指令輸出的整行或 `=` 後面的值 |
 | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
 | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
 | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
 | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
+
+查詢 CA 指紋。
+
+```sh
+openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
+```
 
    - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起(NAS 上的路徑不會換)。
    - 設定檔裡的值不要加引號(指令裡的路徑有空白時要加)。只有 `#` 開頭的整行算註解。
@@ -586,9 +637,17 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
 - 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
-- 不用設定檔也可以直接給參數:
-  - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
-  - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
+不用設定檔時可直接指定參數。產生時若也給 `--config`，只從設定檔補上未指定的參數。
+
+```bash
+bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo
+```
+
+發佈時指定目的地就不讀設定檔，所有目的地都備份到 `--backup` 指定的完整路徑。
+
+```bash
+bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...
+```
 
 產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
 
@@ -709,4 +768,14 @@ bash wifi-setup-linux.sh --remove
 | `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(備份舊檔、核對 SHA-256) |
 | `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
 
-官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。
+更換官方映像檔版本時，查出 `Digest`，同步更新 `compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`，包含 `@sha256:…`。
+
+```sh
+docker buildx imagetools inspect freeradius/freeradius-server:<版本>
+```
+
+改完後執行測試。
+
+```sh
+bash radius/test/run.sh
+```
