@@ -11,6 +11,7 @@ setup() {
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
+    sed -i '2i if [ "$1" = check ]; then echo "desktop check"; exit "${DESKTOP_RC:-2}"; fi' "$R/desktop/install-desktop-fixes.sh"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     cat > "$T/onboard.conf" <<CONF
 NAS=192.0.2.10
@@ -1130,7 +1131,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 }
 
 @test "桌面修正在 ldap 之後，主機降噪在 syslog 之後" {
-    stub dpkg-query 'echo installed'
+    export DESKTOP_RC=0
     run h --class cluster --dry-run
     [ "$status" = 0 ]
     [[ "$output" == *install-sssd-ldap.sh*"desktop/install-desktop-fixes.sh here --yes"*install-home-perms.sh*install-syslog.sh*"onboard/host-noise.sh here"*verify.sh* ]]
@@ -1142,4 +1143,25 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$status" = 0 ]
     [[ "$output" == *desktop*不用做* ]]
     [ ! -e "$T/log/steps" ]
+}
+
+@test "有 gdm3 但桌面檢查不適用就顯示原因並繼續" {
+    stub dpkg-query 'echo installed'
+    sed -i 's/desktop check/不是 Ubuntu/' "$R/desktop/install-desktop-fixes.sh"
+    run h --class cluster --from desktop --until homes
+    [ "$status" = 0 ]
+    [[ "$output" == *"不是 Ubuntu"*不用做* ]]
+    [ "$(steps)" = ldap/install-home-perms.sh ]
+}
+
+@test "桌面檢查成功才執行 here，其他錯誤中止" {
+    export DESKTOP_RC=1
+    run h --class cluster --from desktop --until desktop
+    [ "$status" = 1 ]
+    [ ! -e "$T/log/steps" ]
+    export DESKTOP_RC=0
+    run h --class cluster --from desktop --until desktop
+    [ "$status" = 0 ]
+    [[ "$output" == *"desktop check"* ]]
+    grep -F 'desktop/install-desktop-fixes.sh here --yes' "$T/log/steps"
 }
