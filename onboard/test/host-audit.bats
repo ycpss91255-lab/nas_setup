@@ -276,11 +276,11 @@ EOF
     [ "$status" -eq 1 ]
 }
 
-@test "hostaudit:auditd 3.x 外掛也啟用 interpret,讓帳號與時間可讀" {
+@test "hostaudit:auditd 3.x 外掛也啟用 interpret,讓帳號與時間可讀且最多兩個參數" {
     stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 3.1.2";; -l) cat /etc/audit/rules.d/50-nas-audit.rules;; esac'
     run s here
     [ "$status" -eq 0 ]
-    grep -qx 'args = LOG_INFO LOG_AUTHPRIV interpret' "$plugin"
+    grep -qx 'args = LOG_AUTHPRIV interpret' "$plugin"
 }
 
 @test "hostaudit:auditd 2.x 的外掛只給兩個參數" {
