@@ -132,7 +132,7 @@ gateway/cutover.sh rollback
 
 - 跳板機 `/etc/lab-split/corp-routes.sh` 支援 install、sync、sync --full、sync --dry-run、status、router-status、uninstall。預覽只列固定路由和上限。每分鐘同步，期望未變且上次成功時只在 FULL_SEC 到期重新登入比對。--full 略過快取讀取全部靜態路由。只管理指定前綴，由大到小刪 Index，每次寫入更新工作階段金鑰。
 - `/var/lib/lab-split/corp-routes.json` 保存首次、最近看見與首次確認缺席的時間。僅採用 RFC1918 且未被固定網段涵蓋的動態 IP，超量優先保留固定及最近看到的項目。超量時以 warning 列出捨棄的 IP。corp_dyn 沒有 timeout。仍在集合的位址不因時間過期，首次確認缺席後滿 GRACE_SEC 才移除，再出現就取消倒數。全程不寫 nft。
-- 日誌標籤 corp-routes，只用 daemon.info 與 daemon.warning。檢查 `/var/lib/node-exporter-textfile/corp_routes.prom` 的 corp_routes_sync_ok、corp_routes_consecutive_failures、corp_routes_count、corp_routes_last_success_timestamp_seconds。同步失敗累計達 FAIL_ALERT 時記 warning，恢復記 info。同步失敗的退出碼 75 由 systemd 視為成功，手動同步與切換仍會因非零退出碼停止。uninstall 移除服務、timer 和已安裝的 Python 同步程式，保留設定、狀態與路由。
+- 日誌標籤 corp-routes，同步結果使用 daemon.info 與 daemon.err。檢查 `/var/lib/node-exporter-textfile/corp_routes.prom` 的 corp_routes_sync_ok、corp_routes_consecutive_failures、corp_routes_count、corp_routes_last_success_timestamp_seconds。每次同步失敗都記錄連續失敗次數。每段連續失敗僅在次數剛好達到 FAIL_ALERT 時記一次 daemon.err，讓 NAS 寄信，其餘失敗記 daemon.info。同步恢復時以 daemon.info 記錄「路由同步已恢復」，並將次數歸零。同步失敗的退出碼 75 由 systemd 視為成功，手動同步與切換仍會因非零退出碼停止。uninstall 移除服務、timer 和已安裝的 Python 同步程式，保留設定、狀態與路由。
 
 ## 限制與測試
 

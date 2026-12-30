@@ -57,8 +57,8 @@ def fixed(cfg):
     return sorted({Net(n) for k in ("CORP_NETS", "EXTRA_ROUTES") for n in cfg[k].split(",") if n})
 
 
-def log(message, warning=False):
-    subprocess.run(["logger", "-t", "corp-routes", "-p", "daemon.warning" if warning else "daemon.info", message], check=True)
+def log(message, level="info"):
+    subprocess.run(["logger", "-t", "corp-routes", "-p", f"daemon.{level}", message], check=True)
 
 
 def secret(path):
@@ -155,7 +155,7 @@ class Router:
         try:
             self.call("POST")
         except Exception:
-            log("路由器登出失敗", True)
+            log("路由器登出失敗", "warning")
 
 
 def reconcile(api, cfg, targets):
@@ -211,7 +211,7 @@ def desired(cfg, seen, live, now):
     recent = sorted(seen, key=lambda ip: (-seen[ip]["last"], ip))
     limit = int(cfg["MAX_ROUTES"]) - len(nets)
     if len(recent) > limit:
-        log("超過路由上限，略過較舊位址 " + ", ".join(recent[limit:]), True)
+        log("超過路由上限，略過較舊位址 " + ", ".join(recent[limit:]), "warning")
     return [str(n) for n in nets] + sorted(ip + "/32" for ip in recent[:limit])
 
 
@@ -251,9 +251,10 @@ def track(cfg, full=False):
     try:
         sync(cfg, state, int(time.time()), full)
     except Exception:
-        state["failures"] = failures + 1
-        alert = state["failures"] == int(cfg["FAIL_ALERT"])
-        log("同步連續失敗達警戒值" if alert else "路由同步失敗", alert)
+        failures += 1
+        state["failures"] = failures
+        level = "err" if failures == int(cfg["FAIL_ALERT"]) else "info"
+        log(f"路由同步連續失敗 {failures} 次", level)
         raise SyncFailure from None
     else:
         state["failures"] = 0
