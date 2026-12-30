@@ -103,14 +103,21 @@ class Phase(unittest.TestCase):
             self.assertIn("SuccessExitStatus=75", (self.tmp/"corp-routes.service").read_text())
 
     def test_failure(self):
-        with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
-            for _ in range(5):
-                with self.assertRaises(ValueError):
+        threshold = int(self.cfg["FAIL_ALERT"])
+        outcomes = [ValueError] * 7 + [None] + [ValueError] * threshold
+        with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync", side_effect=outcomes), patch("subprocess.run") as run:
+            expected = []
+            for count in [*range(1, 8), 0, *range(1, threshold + 1)]:
+                if count:
+                    with self.assertRaises(r.SyncFailure):
+                        r.track(self.cfg)
+                    level = "daemon.err" if count == threshold else "daemon.info"
+                    expected.append([level, f"路由同步連續失敗 {count} 次"])
+                else:
                     r.track(self.cfg)
-            self.assertIn("corp_routes_consecutive_failures 5", r.METRIC.read_text())
-            self.assertEqual(sum("daemon.warning" in call.args[0] for call in run.call_args_list), 1)
-            for call in run.call_args_list:
-                self.assertIn(call.args[0][-2], ("daemon.info", "daemon.warning"))
+                    expected.append(["daemon.info", "路由同步已恢復"])
+                self.assertIn(f"corp_routes_consecutive_failures {count}\n", r.METRIC.read_text())
+            self.assertEqual([call.args[0][-2:] for call in run.call_args_list], expected)
 
     def test_cached_and_forced_sync(self):
         empty = json.dumps({"nftables": [{"set": {"elem": []}}]})
