@@ -5,7 +5,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlsplit
 import corp_routes as r
 import cutover as c
@@ -139,8 +139,17 @@ class Phase(unittest.TestCase):
         self.check_sequence([(1, 1, "err"), (3, 2, "info"), (3, 3, "info")])
 
     def test_corrupt_state(self):
-        invalid = ["{", "[]", "{}"] + [json.dumps(dict(failures=value, alerted=True, count=9))
-                                      for value in (-1, True, 1.5, "1", None)]
+        bad_numbers = (-1, True, 1.5, "1", None)
+        invalid = ["{", "[]", "{}", '{"failures": 0, "alerted": true}']
+        for key in ("failures", "count", "success"):
+            invalid.extend(json.dumps({"failures": 1, key: value}) for value in bad_numbers)
+        invalid.extend(json.dumps(dict(failures=1, alerted=value)) for value in (0, 1, "false", None))
+        ip = "10.0.0.1"
+        for seen in (None, [], {"invalid": {"last": 1}}, {"::1": {"last": 1}}, {ip: []}, {ip: {}}):
+            invalid.append(json.dumps(dict(failures=1, seen=seen)))
+        for key in ("last", "first", "missing"):
+            for value in bad_numbers:
+                invalid.append(json.dumps(dict(failures=1, seen={ip: {"last": 1, key: value}})))
         with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"):
             for raw in invalid:
                 with self.subTest(raw=raw), patch.object(r, "sync") as sync, patch("subprocess.run") as run:
@@ -149,6 +158,43 @@ class Phase(unittest.TestCase):
                     sync.assert_called_once()
                     self.assertEqual(run.call_args_list, [self.logger_call("warning", "狀態檔損毀已重建")])
                     self.assertEqual(json.loads(r.STATE.read_text()), dict(failures=0, alerted=False))
+
+    def test_valid_state(self):
+        state = self.tmp/"state"
+        data = dict(failures=0, alerted=False, count=0, success=0,
+                    seen={"10.0.0.1": dict(last=0), "10.0.0.2": dict(first=0, last=1, missing=2)})
+        state.write_text(json.dumps(data))
+        self.check_sequence([(2, 0, None)])
+        self.assertEqual(json.loads(state.read_text()), data)
+
+    def test_alert_after_rebuild(self):
+        self.cfg["FAIL_ALERT"] = "2"
+        with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
+            r.STATE.write_text('{"failures": 0, "alerted": true}')
+            for _ in range(2):
+                with self.assertRaises(r.SyncFailure):
+                    r.track(self.cfg)
+            self.assertEqual(run.call_args_list, [
+                self.logger_call("warning", "狀態檔損毀已重建"),
+                self.logger_call("info", "路由同步連續失敗 1 次"),
+                self.logger_call("err", "路由同步連續失敗 2 次"),
+            ])
+
+    def test_legacy_state(self):
+        state = self.tmp/"state"
+        state.write_text('{"failures": 5}')
+        self.check_sequence([(2, 6, "err")])
+        self.assertIs(json.loads(state.read_text())["alerted"], True)
+
+    def test_write_order(self):
+        path = self.tmp/"state"
+        calls = Mock()
+        with patch("os.fchmod", calls.fchmod), patch("os.fsync", calls.fsync), patch("os.replace", calls.replace):
+            r.write(path, "{}", 0o600)
+        fd = calls.fsync.call_args.args[0]
+        self.assertEqual(calls.mock_calls, [
+            call.fchmod(fd, 0o600), call.fsync(fd), call.replace(path.with_suffix(".tmp"), path),
+        ])
 
     def test_state_read_error(self):
         with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync") as sync, patch("subprocess.run") as run:
