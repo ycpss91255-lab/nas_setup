@@ -493,7 +493,7 @@ check "remove dry-run 列出要停止的服務" "0 yes" "$rc $(grep -Eq 'down|�
 check "remove 回答 n 時取消" 1 "$(echo n | remove >/dev/null 2>&1; echo $?)"
 check "remove dry-run 和取消時不動容器和檔案" "0 8" "$(ups) $(ls -A "$dir" | wc -l)"
 check "remove 不需要 --syslog-host" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
-check "remove 沒備份時只執行 down" "compose -f compose.yaml down" "$(grep '^compose' "$WORK/docker.log")"
+check "remove 備份標示原本沒有部署時只執行 down" "compose -f compose.yaml down" "$(grep '^compose' "$WORK/docker.log")"
 check "remove 清掉已知檔案、暫存檔和空目錄" no "$([ -e "$dir" ] && echo yes || echo no)"
 
 dir="$WORK/nas/fresh2"
@@ -508,10 +508,16 @@ dir="$WORK/nas/partial"
 mkdir -p "$dir/state"
 echo keep > "$dir/state/data"
 echo keep > "$dir/extra"
-touch "$dir/.env" "$dir/.redeploy-pending" "$dir/.other.new"
+mkdir "$dir.before-deploy"
+touch "$dir.before-deploy/.absent" "$dir/.env" "$dir/.redeploy-pending"
+for f in compose.yaml fluent-bit.yaml docker-meta.lua .env; do
+    touch "$dir/.$f.new"
+done
+echo keep > "$dir/.other.new"
 : > "$WORK/docker.log"
 rc=0; out="$(remove -y 2>&1)" || rc=$?
-check "remove 沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 extra state" "$rc $(ups) $(ls -A "$dir" | xargs)"
+check "remove 沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 .other.new extra state" "$rc $(ups) $(ls -A "$dir" | xargs)"
+check "remove 保留使用者的 .other.new" keep "$(cat "$dir/.other.new" 2>/dev/null)"
 for f in state extra; do
     check "remove 提示保留 $f" yes "$(grep -q "$f" <<<"$out" && echo yes || echo no)"
 done
@@ -542,6 +548,12 @@ check "remove 先 down 再啟動舊設定" $'compose -f compose.yaml down\ncompo
 check "down 和 up 都帶部署目錄" 2 "$(grep -cxF "LOG_FORWARDER_DIR=$dir" "$WORK/compose-env.log")"
 check "down 時用目前設定，up 時用舊設定" yes "$(cat ../compose.yaml "$WORK/original/compose.yaml" | cmp -s - "$WORK/compose-files" && echo yes || echo no)"
 check "remove 搬回原設定並刪除備份目錄" yes "$([ ! -e "$bak" ] && diff -qr "$WORK/original" "$dir" >/dev/null && echo yes || echo no)"
+
+: > "$WORK/docker.log"
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "再次 remove 沒有備份時失敗" 1 "$rc"
+check "再次 remove 沒有備份時不動容器" 0 "$(ups)"
+check "再次 remove 沒有備份時保留還原的設定檔" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
 
 rm -rf "$dir" "$bak"
 mkdir "$dir"

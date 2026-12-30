@@ -141,8 +141,17 @@ check "ID 相同時不備份" none "$(nas_id "$R2-before-stage")"
 
 reset_nas
 echo "$I1" > "$WORK/nas/$(key "$R1")"
+stage --nas nas -y "$WORK/locks/a.lock" >/dev/null
+check "stage 跳過原本 ID 相同的 tag，只標記實際 load 的 tag" "none $I2" "$(nas_id "$R1-staged") $(nas_id "$R2-staged")"
+check "混合跳過和新搬的 tag 時 remove 成功" 0 "$(stage remove --nas nas -y "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
+check "remove 保留 stage 跳過的 tag" "$I1" "$(nas_id "$R1")"
+check "remove 清掉新搬的 tag 和標記" "none none" "$(nas_id "$R2") $(nas_id "$R2-staged")"
+
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
 echo "$old" > "$WORK/nas/$(key "$R1-before-stage")"
 echo "$I2" > "$WORK/nas/$(key "$R2")"
+echo "$I2" > "$WORK/nas/$(key "$R2-staged")"
 printf '%s %s %s\n' "$R2" "$D2" "$I2" > "$WORK/locks/two.lock"
 out="$(stage remove --nas nas --dry-run "$WORK/locks/a.lock" 2>&1)"; rc=$?
 check "remove dry-run 列出兩個映像檔" "0 yes yes" "$rc $(has "$R1" "$out") $(has "$R2" "$out")"
@@ -150,15 +159,55 @@ check "remove 回答 n 時取消" 1 "$(echo n | stage remove --nas nas "$WORK/lo
 check "remove dry-run 和取消時不 tag 也不 rmi" "0 0" "$(count 'tag ' "$WORK/nas.log") $(count 'rmi ' "$WORK/nas.log")"
 check "remove 可指定多份 lock" 0 "$(stage remove --nas nas -y "$WORK/locks/one.lock" "$WORK/locks/two.lock" >/dev/null 2>&1; echo $?)"
 check "remove 有備份時還原舊 ID 並刪除備份 tag" "$old none" "$(nas_id "$R1") $(nas_id "$R1-before-stage")"
-check "remove 沒備份時刪除原 tag" none "$(nas_id "$R2")"
+check "remove 只有標記時刪除原 tag 和標記" "none none" "$(nas_id "$R2") $(nas_id "$R2-staged")"
 check "remove 不拉映像檔也不 load" "0 0" "$(count pull "$WORK/local.log") $(count load "$WORK/nas.log")"
 
 reset_nas
 echo "$old" > "$WORK/nas/$(key "$R1")"
 echo "$I2" > "$WORK/nas/$(key "$R1-before-stage")"
 echo "$I2" > "$WORK/nas/$(key "$R2")"
+echo "$I2" > "$WORK/nas/$(key "$R2-staged")"
 out="$(stage remove --nas nas -y "$WORK/locks/a.lock" 2>&1)"; rc=$?
 check "remove ID 不符時提示跳過哪個映像檔" "0 yes yes" "$rc $(has "$R1" "$out") $(has 跳過 "$out")"
 check "remove ID 不符時保留原 tag 和備份，繼續處理下一個" "$old $I2 none" "$(nas_id "$R1") $(nas_id "$R1-before-stage") $(nas_id "$R2")"
+
+cat > "$WORK/bin/qfail-ssh" <<STUB
+#!/bin/sh
+case "\$*" in
+    *"image inspect"*) exit 255 ;;
+esac
+exec "$WORK/bin/fake-ssh" "\$@"
+STUB
+cat > "$WORK/bin/qfail-docker" <<STUB
+#!/bin/sh
+if [ "\$1" = image ] && [ "\$2" = inspect ] && [ ! -e "$WORK/query-failed" ]; then
+    touch "$WORK/query-failed"
+    echo "Cannot connect to the Docker daemon" >&2
+    exit 1
+fi
+exec "$WORK/qpkg/bin/docker" "\$@"
+STUB
+chmod +x "$WORK/bin/qfail-ssh" "$WORK/bin/qfail-docker"
+for failure in ssh docker; do
+    ssh_cmd="$WORK/bin/fake-ssh"
+    docker_cmd="$WORK/qpkg/bin/docker"
+    if [ "$failure" = ssh ]; then
+        ssh_cmd="$WORK/bin/qfail-ssh"
+    else
+        docker_cmd="$WORK/bin/qfail-docker"
+    fi
+    reset_nas
+    SSH="$ssh_cmd" DOCKER="$docker_cmd" bash ../stage-image.sh --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1; rc=$?
+    check "stage 查詢 ID 遇到 $failure 錯誤時失敗" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+    check "stage 查詢 ID 遇到 $failure 錯誤時不拉也不 load" "0 0" "$(count pull "$WORK/local.log") $(count load "$WORK/nas.log")"
+
+    reset_nas
+    rm -f "$WORK/query-failed"
+    echo "$I1" > "$WORK/nas/$(key "$R1")"
+    echo "$I1" > "$WORK/nas/$(key "$R1-staged")"
+    SSH="$ssh_cmd" DOCKER="$docker_cmd" bash ../stage-image.sh remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1; rc=$?
+    check "remove 查詢 ID 遇到 $failure 錯誤時失敗" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+    check "remove 查詢 ID 遇到 $failure 錯誤時不 tag 也不 rmi" "0 0" "$(count 'tag ' "$WORK/nas.log") $(count 'rmi ' "$WORK/nas.log")"
+done
 
 exit "$FAILED"
