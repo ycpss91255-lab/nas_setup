@@ -684,6 +684,8 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     run s check --config "$CONF"
     [ "$status" != 0 ]
     "$d" corp0 dhcp4-change
+    [ "$(ip rule show pref 214 | wc -l)" = 1 ]
+    ip rule show pref 214 | grep -F 'from 203.0.113.3 lookup 218'
     "$d" corp0 up
     [ "$(ip rule show pref 214 | wc -l)" = 1 ]
     ip rule show pref 214 | grep -F 'from 203.0.113.3 lookup 218'
