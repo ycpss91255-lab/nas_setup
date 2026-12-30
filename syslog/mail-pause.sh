@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+用法：
+  bash syslog/mail-pause.sh pause [分鐘] --nas SSH名稱 [--password-file FILE]
+  bash syslog/mail-pause.sh resume --nas SSH名稱 [--password-file FILE]
+  bash syslog/mail-pause.sh status --nas SSH名稱
+  bash syslog/mail-pause.sh -h | --help
+
+pause 暫停寄信 1 至 120 分鐘，預設 30 分鐘，到期自動恢復。
+resume 立即恢復寄信並取消排程。status 查詢寄信狀態與排程。
+暫停或恢復時，請在終端機輸入管理員密碼，或提供權限為 600 或 400 的密碼檔。
+HELP
+}
+
+die() {
+    printf '錯誤：%s\n' "$1" >&2
+    exit 1
+}
+
+invalid() {
+    usage >&2
+    die "$1"
+}
+
+action=${1-}
+minutes=30
+case "$action" in
+    -h|--help) usage; exit 0 ;;
+    pause|resume|status) shift ;;
+    *) invalid '請指定有效的動作' ;;
+esac
+
+if [[ $action == pause && $# -gt 0 && ${1-} != --* ]]; then
+    [[ $1 =~ ^0*([1-9][0-9]?|1[01][0-9]|120)$ ]] || invalid '分鐘必須是 1 至 120 的整數'
+    minutes=${BASH_REMATCH[1]}
+    shift
+fi
+
+nas=
+password_file=
+while (( $# )); do
+    [[ $# -ge 2 && -n $2 && $2 != --* ]] || invalid '選項或參數有誤'
+    case "$1" in
+        --nas)
+            [[ -z $nas ]] || invalid '請勿重複指定 NAS'
+            nas=$2 ;;
+        --password-file)
+            [[ $action != status && -z $password_file ]] || invalid '密碼檔選項使用錯誤'
+            password_file=$2 ;;
+        *) invalid '未知的選項' ;;
+    esac
+    shift 2
+done
+[[ $nas =~ ^[A-Za-z0-9._@-]+$ && $nas != -* ]] || invalid '請指定有效的 NAS SSH 名稱'
+
+if [[ $action != status ]]; then
+    password=
+    if [[ -n $password_file ]]; then
+        [[ -f $password_file && -r $password_file ]] || die '無法讀取密碼檔'
+        mode=$(stat -Lc '%a' -- "$password_file") || die '無法取得密碼檔權限'
+        [[ $mode == 600 || $mode == 400 ]] || die '密碼檔權限必須是 600 或 400'
+        IFS= read -r password < "$password_file" || [[ -n $password ]] || die '無法讀取密碼'
+    else
+        IFS= read -rs -p 'NAS 管理員密碼：' password </dev/tty || die '無法從終端機讀取密碼，請使用 --password-file'
+        printf '\n' >&2
+    fi
+    [[ -n $password ]] || die '密碼不可空白'
+fi
+
+timestamp=$(date +%Y%m%d-%H%M%S)
+ssh_args=("$nas" "bash -s -- $action $minutes $timestamp")
+{
+    if [[ $action != status ]]; then
+        printf 'read -r PW\n%s\n' "$password"
+    fi
+    cat <<'REMOTE'
+set -euo pipefail
+action=$1
+minutes=$2
+config=/etc/config/syslog_server.conf
+cron=/etc/config/crontab
+
+admin() {
+    printf '%s\n' "$PW" | sudo -S -p '' "$@"
+}
+
+if [[ $action != status ]]; then
+    backup=/share/nas-backup/syslog-mail-$action-$3
+    mkdir "$backup"
+    chmod 700 "$backup"
+    cp "$config" /etc/rsyslog.conf "$cron" "$backup/"
+
+    state=TRUE
+    if [[ $action == pause ]]; then
+        state=FALSE
+        now=$(date +%s)
+        schedule=$(date -d "@$((now + minutes * 60))" '+%M %H %d %m')
+    fi
+    admin /sbin/setcfg Global "alert mail" "$state" -f "$config"
+    admin /bin/sed -i '/nas_setup-mail-pause/d' "$cron"
+    if [[ $action == pause ]]; then
+        job="$schedule * /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; /bin/sed -i '/nas_setup-mail-pause/d' $cron; /usr/bin/crontab $cron #nas_setup-mail-pause"
+        admin sh -c 'printf "%s\n" "$1" >> "$2"' sh "$job" "$cron"
+    fi
+    admin /usr/bin/crontab "$cron"
+    admin /etc/init.d/rsyslog.sh restart
+fi
+
+value=$(/sbin/getcfg Global "alert mail" -f "$config")
+printf 'alert mail：%s\n' "$value"
+awk 'index($0, "?mailDirFile") {n++} END {print "?mailDirFile 行數：" n+0}' /etc/rsyslog.conf
+awk '/nas_setup-mail-pause/ {print; found=1} END {if (!found) print "沒有排程"}' "$cron"
+REMOTE
+} | ssh "${ssh_args[@]}"
