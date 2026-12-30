@@ -76,12 +76,11 @@ GETCFG
 
     cat > "$S/crontab" <<'CRON'
 #!/bin/sh
-if [ "$1" = -l ]; then
-    cat "$S/loaded_crontab" 2>/dev/null
-    exit
+echo crontab >> "$S/log"
+if [ -e "$S/etc/config/nas_setup-mail-pause.until" ]; then
+    echo state-at-load >> "$S/log"
 fi
 cp "$1" "$S/loaded_crontab" || exit 1
-echo crontab >> "$S/log"
 CRON
 
     cat > "$S/bin/rsyslog.sh" <<'RSYSLOG'
@@ -161,6 +160,12 @@ pause_mail() {
     [ "$(alert_mail)" = FALSE ]
     grep -Fxq '0 3 * * * /bin/true' "$S/loaded_crontab"
     grep -Eq '^\* \* \* \* \* .*nas_setup-mail-pause' "$S/loaded_crontab"
+}
+
+@test "mail-pause:首次暫停載入排程時還沒有狀態檔" {
+    pause_mail 5
+    ! grep -qx state-at-load "$S/log" || false
+    grep -qx crontab "$S/log"
 }
 
 @test "mail-pause:先載入排程才關閉寄信" {
@@ -261,7 +266,9 @@ cron_job() {
     mv "$S/setcfg" "$S/setcfg.ok"
     printf '#!/bin/sh\nexit 1\n' > "$S/setcfg"
     chmod +x "$S/setcfg"
+    : > "$S/log"
     sh -c "$job"
+    ! grep -qx restart "$S/log" || false
     [ -f "$state" ]
     mv "$S/setcfg.ok" "$S/setcfg"
     sh -c "$job"
@@ -338,6 +345,43 @@ cron_job() {
     [ "$status" -ne 0 ]
     [ "$(cat "$state")" = "$before" ]
     [ -d "$lock" ]
+}
+
+@test "mail-pause:到期檢查持有鎖時 resume 不改狀態也不開回寄信" {
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    mkdir "$lock"
+    before=$(cat "$state")
+    run bash "$M" resume --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$state")" = "$before" ]
+    [ "$(alert_mail)" = FALSE ]
+    [ -d "$lock" ]
+}
+
+@test "mail-pause:resume 執行中到期檢查不動作" {
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    printf '%s\n' "$job" > "$S/hook"
+    cat > "$S/bin/rsyslog.sh" <<'RSYSLOG'
+#!/bin/sh
+[ "$1" = restart ] || exit 1
+echo restart >> "$S/log"
+if [ -f "$S/hook" ]; then
+    mv "$S/hook" "$S/hook.run" || exit 1
+    sh -c "$(cat "$S/hook.run")"
+fi
+RSYSLOG
+    : > "$S/log"
+    run bash "$M" resume --nas nas --password-file "$S/pw"
+    [ "$status" -eq 0 ]
+    [ -f "$S/hook.run" ]
+    [ "$(grep -cx 'setcfg TRUE' "$S/log")" -eq 1 ]
+    [ "$(grep -cx restart "$S/log")" -eq 1 ]
+    [ "$(alert_mail)" = TRUE ]
+    ! test -e "$state" || false
 }
 
 @test "mail-pause:到期檢查取得鎖後重讀狀態檔到期時間" {
