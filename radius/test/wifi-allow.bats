@@ -929,3 +929,91 @@ PY
     grep -q 'ServerAliveInterval=10' "$T/ssh.log"
     grep -q 'ServerAliveCountMax=3' "$T/ssh.log"
 }
+
+restore_nas() {
+    fake_nas
+    L="$T/nas/wifi-macs.txt"
+    backup=wifi-macs.txt.20261230-101500.1234
+    mkdir "$T/nas/backup"
+    printf 'mode enforce\n02-00-00-00-00-09\tcurrent\t-\t-\n' > "$L"
+    cp "$L" "$T/before"
+    printf 'mode report\n02-00-00-00-00-01\told\tmember\t網路孔\n' > "$T/nas/backup/$backup"
+}
+
+@test "restore:還原名單和 mode,備份現行名單並重啟" {
+    restore_nas
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    cmp "$T/before" "$(find "$T/nas/backup" -name 'wifi-macs.txt.*' ! -name "$backup")"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+}
+
+@test "restore:沒給檔名時從新到舊列出備份，不寫、不重啟" {
+    restore_nas
+    older=wifi-macs.txt.20261229-101500.1234
+    cp "$L" "$T/nas/backup/$older"
+    touch -d 2026-12-29 "$T/nas/backup/$older"
+    touch -d 2026-12-30 "$T/nas/backup/$backup"
+    run w restore
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$backup"*"$older"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "restore:檔名不合法、備份不存在或是符號連結時不寫、不重啟" {
+    restore_nas
+    for bad in "../$backup" "wifi-macs.txt.bad.1" "wifi-macs.txt.20261230-101500.x"; do
+        cp "$T/nas/backup/$backup" "$T/nas/backup/$bad"
+        run w restore "$bad"
+        [ "$status" -ne 0 ]
+    done
+    missing=wifi-macs.txt.20261230-101500.5678
+    run w restore "$missing"
+    [ "$status" -ne 0 ]
+    ln -s "$backup" "$T/nas/backup/$missing"
+    run w restore "$missing"
+    [ "$status" -ne 0 ]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "restore:重啟後沒有 Ready 時退回還原前的名單" {
+    restore_nas
+    touch "$T/break"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    cmp "$L" "$T/before"
+    [ "$(grep -cx 'restart wifi-radius' "$T/docker.log")" = 2 ]
+}
+
+@test "restore:會移除超過 3 台時列出裝置，要 --allow-removed 才寫入" {
+    restore_nas
+    for i in 2 3 4; do printf '02-00-00-00-00-0%s old%s\n' "$i" "$i" >> "$L"; done
+    cp "$L" "$T/before"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--allow-removed"* ]]
+    for i in 2 3 4 9; do [[ "$output" == *"02-00-00-00-00-0$i"* ]]; done
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+    w restore "$backup" --allow-removed
+    cmp "$L" "$T/nas/backup/$backup"
+}
+
+@test "restore:不能和 --file 一起用" {
+    restore_nas
+    cp "$L" "$T/local"
+    run w restore "$backup" --file "$T/local"
+    [ "$status" -ne 0 ]
+    cmp "$L" "$T/before"
+    cmp "$T/local" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "--help 列出 restore" {
+    run w --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *restore* ]]
+}

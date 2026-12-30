@@ -414,3 +414,57 @@ check_unmodified() {
     [ ! -e "$T/a/連線說明.md" ]
     cmp "$T/kit/guide.md" "$T/a/guide.md"
 }
+
+restore_repo() {
+    repo="$T/repo"
+    B="$repo/radius/client/build-kit.sh"
+    P="$repo/radius/client/publish-kit.sh"
+    conf="$T/kit.conf"
+    git init -q "$repo"
+    cp -r /repo/radius "$repo/"
+    git -C "$repo" add radius
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qm v1
+    first="$(git -C "$repo" rev-parse HEAD)"
+    printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\nPUBLISH=%s\nPUBLISH_BACKUP=%s\n' "$CA" "$T/out" "$T/a" "$T/bk/a" "$T/b" "$T/bk/b" > "$conf"
+    bash "$B" --config "$conf" --out "$T/first"
+    echo 'echo v2' >> "$repo/radius/client/templates/wifi-setup-linux.sh"
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qam v2
+    bash "$B" --config "$conf"
+    bash "$P" --config "$conf"
+    cp -r "$T/out" "$T/second"
+    for d in a b; do
+        diff -r "$T/second" "$T/$d"
+        grep -qx 'echo v2' "$T/$d/Linux/wifi-setup-linux.sh"
+    done
+    sed -i '$d' "$conf"
+}
+
+@test "restore:用第一版重新產生並發佈到每個目的地，不備份、不改 OUT" {
+    restore_repo
+    echo old > "$T/a/wifi-setup-linux.sh"
+    run bash "$P" restore --config "$conf" "$first"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    for d in a b; do
+        diff -r "$T/first" "$T/$d"
+        (cd "$T/$d" && sha256sum -c --quiet .SHA256SUMS)
+    done
+    [ -z "$(ls -A "$T/bk")" ]
+    diff -r "$T/second" "$T/out"
+}
+
+@test "restore:git 版本不存在時停止，目的地不變" {
+    restore_repo
+    echo old > "$T/a/wifi-setup-linux.sh"
+    cp -r "$T/a" "$T/before"
+    run bash "$P" restore --config "$conf" no-such-version
+    [ "$status" -ne 0 ]
+    diff -r "$T/before" "$T/a"
+    diff -r "$T/second" "$T/b"
+    [ -z "$(ls -A "$T/bk")" ]
+}
+
+@test "publish-kit.sh --help 列出 restore" {
+    run bash "$P" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *restore* ]]
+}
