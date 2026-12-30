@@ -88,7 +88,7 @@ admin() {
 }
 
 if [[ $action != status ]]; then
-    admin true
+    printf '%s\n' "$PW" | sudo -k -S -p '' true
     backup=$(admin mktemp -d "/share/nas-backup/syslog-mail-$action-$3-XXXXXX")
     admin chmod 700 "$backup"
     admin cp "$config" /etc/rsyslog.conf "$cron" "$backup/"
@@ -101,8 +101,7 @@ if [[ $action != status ]]; then
     if [[ $action == pause ]]; then
         now=$(date +%s)
         epoch=$(( (now / 60 + minutes + 1) * 60 ))
-        id=${backup##*/}
-        job="* * * * * [ \"\$(date +\%s)\" -ge $epoch ] && { /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 && /bin/sed -i '/nas_setup-mail-pause $id\$/d' $cron && exec /usr/bin/crontab $cron; } || : #nas_setup-mail-pause $id"
+        job="* * * * * [ \"\$(date +\%s)\" -ge $epoch ] && grep -q 'nas_setup-mail-pause $epoch\$' $cron && { /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; /bin/sed -i '/nas_setup-mail-pause/d' $cron; /usr/bin/crontab $cron; } || : #nas_setup-mail-pause $epoch"
         admin sh -c '
             if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
             printf "%s\n" "$1" >> "$2"

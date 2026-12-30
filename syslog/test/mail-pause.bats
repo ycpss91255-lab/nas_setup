@@ -39,11 +39,11 @@ SSH
 
     cat > "$S/sudo" <<'SUDO'
 #!/usr/bin/env bash
+k=
+[ "$1" = -k ] && { k=1; shift; }
 [ "$1" = -S ] && [ "$2" = -p ] && [ "$3" = '' ] || exit 2
 shift 3
-if [ "$1" = -k ]; then
-    shift
-elif [ -f "$S/cached" ]; then
+if [ -z "$k" ] && [ -f "$S/cached" ]; then
     echo "sudo $*" >> "$S/log"
     exec "$@"
 fi
