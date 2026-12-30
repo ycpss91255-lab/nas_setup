@@ -19,8 +19,9 @@ log() { echo "==> $*"; }
 DIR=/etc/apt/apt.conf.d
 NAME=99zz-lab-auto-upgrades
 FILE="$DIR/$NAME"
-ORIG="$DIR/.$NAME.onboard-orig"
-ABSENT="$DIR/.$NAME.onboard-absent"
+STATE=/var/lib/onboard/apt-hold
+ORIG="$STATE/$NAME.orig"
+ABSENT="$STATE/$NAME.absent"
 
 expected() {
     cat <<'CONF'
@@ -49,20 +50,24 @@ esac
 
 case "$cmd" in
     here)
+        mkdir -p "$STATE"
         if cmp -s "$FILE" <(expected); then
             log "$FILE 內容相同,不用改"
             exit 0
         fi
         log "寫入 $FILE"
+        tmp=
+        trap 'rm -f "$tmp"' EXIT
         if [ ! -e "$ORIG" ] && [ ! -e "$ABSENT" ]; then
             if [ -e "$FILE" ]; then
-                cp -a "$FILE" "$ORIG"
+                tmp="$(mktemp "$STATE/.$NAME.XXXXXX")"
+                cp -a "$FILE" "$tmp"
+                mv "$tmp" "$ORIG"
             else
                 : > "$ABSENT"
             fi
         fi
-        tmp="$(mktemp "$DIR/.$NAME.XXXXXX")"
-        trap 'rm -f "$tmp"' EXIT
+        tmp="$(mktemp --suffix=.dpkg-tmp "$DIR/.$NAME.XXXXXX")"
         expected > "$tmp"
         chmod 0644 "$tmp"
         mv "$tmp" "$FILE" ;;
