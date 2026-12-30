@@ -10,7 +10,8 @@ setup() {
     cp -a /etc/hosts "$T/hosts.orig"
     rm -rf /etc/cloud
     printf 'old-name\n' > "$T/hn"
-    stub hostnamectl 'case "$1" in set-hostname) printf "%s\n" "$2" > '"$T"'/hn ;; *) cat '"$T"'/hn ;; esac'
+    : > "$T/pretty"
+    stub hostnamectl 'case "$1 $2" in "set-hostname --pretty") printf "%s\n" "$3" > '"$T"'/pretty ;; set-hostname*) printf "%s\n" "$2" > '"$T"'/hn; : > '"$T"'/pretty ;; --pretty*) cat '"$T"'/pretty ;; *) cat '"$T"'/hn ;; esac'
     printf '127.0.0.1 localhost\n127.0.1.1 old-name\n::1 localhost\n' > /etc/hosts
     setup_done
 }
@@ -89,6 +90,15 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ "$(cat "$T/hn")" = old-name ]
     cmp "$T/before" /etc/hosts
     [ ! -e /etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg ]
+}
+
+@test "hostname:restore 還原原本的 pretty 主機名稱" {
+    printf 'Old Pretty\n' > "$T/pretty"
+    s here --name node-01
+    run s restore
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/hn")" = old-name ]
+    [ "$(cat "$T/pretty")" = 'Old Pretty' ]
 }
 
 @test "hostname:restore 不接受 --dry-run,不修改" {

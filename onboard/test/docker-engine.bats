@@ -553,18 +553,15 @@ assert_pin_unchanged_on_rerun() {
     ! calls | grep -Eq '^apt-get (.* )?(remove|purge) ' || false
 }
 
-@test "docker-engine:原本是 docker.io 時 restore 換回原本的套件" {
+@test "docker-engine:原本是 docker.io 時 restore 只還原 apt 設定，不動套件與服務" {
     export FAKE_INSTALLED=docker.io,containerd,runc
     bash "$S" here
     official_installed
     : > "$T/log/calls"
     run bash "$S" restore
     [ "$status" -eq 0 ]
-    line="$(calls | grep -E '^apt-get (.* )?install ' | grep -v '^apt-get -s ')"
-    for p in docker.io containerd runc docker-ce- docker-ce-cli- containerd.io- docker-buildx-plugin- docker-compose-plugin- docker-ce-rootless-extras-; do
-        [[ " $line " == *" $p "* ]]
-    done
-    ! calls | grep -q purge || false
+    ! calls | grep -Eq '^apt-get ' || false
+    ! calls | grep -Eq '^systemctl ' || false
 }
 
 @test "docker-engine:restore 不接受多餘參數，不移除套件" {
@@ -589,7 +586,7 @@ assert_pin_unchanged_on_rerun() {
     [ "$(cat "$T/real-pin")" = old-pin ]
 }
 
-@test "docker-engine:restore 移除新裝的 Docker 和新增的設定" {
+@test "docker-engine:restore 移除新增的設定，不移除套件、不動服務" {
     export FAKE_INSTALLED=
     bash "$S" here
     official_installed
@@ -599,36 +596,24 @@ assert_pin_unchanged_on_rerun() {
     [ ! -e "$SRC" ]
     [ ! -e "$KEY" ]
     [ ! -e "$PIN" ]
-    ! calls | grep -q purge || false
-    line="$(calls | grep -E '^apt-get (.* )?remove ' | grep -v '^apt-get -s ')"
-    for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras; do
-        [[ " $line " == *" $p "* ]]
-    done
+    ! calls | grep -Eq '^apt-get ' || false
+    ! calls | grep -Eq '^systemctl ' || false
 }
 
-@test "docker-engine:原本 Docker 服務停用且停止時 restore 停用並停止服務" {
+@test "docker-engine:金鑰與舊版來源是符號連結時 restore 還原連結與內容" {
     official_installed
-    stub systemctl 'case "$1" in is-enabled|is-active) exit 1 ;; show) echo loaded ;; esac'
+    mkdir -p /etc/apt/keyrings
+    echo old-key > "$T/real-key"
+    ln -sfn "$T/real-key" "$KEY"
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$T/real-list"
+    ln -sfn "$T/real-list" "$legacy"
     bash "$S" here
-    : > "$T/log/calls"
     run bash "$S" restore
     [ "$status" -eq 0 ]
-    calls | grep -Eq '^systemctl disable (.* )?docker.service'
-    calls | grep -Eq '^systemctl disable (.* )?docker.socket'
-    calls | grep -Eq '^systemctl stop (.* )?docker.service'
-    calls | grep -Eq '^systemctl stop (.* )?docker.socket'
-}
-
-@test "docker-engine:restore 移除 here 另外裝的 ca-certificates、curl、gpg" {
-    export FAKE_INSTALLED=
-    bash "$S" here
-    export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras,ca-certificates,curl,gpg
-    stub apt-get 'case "$*" in *" -s "*|"-s "*) printf "Remv %s\n" ca-certificates curl gpg ;; esac'
-    : > "$T/log/calls"
-    run bash "$S" restore
-    [ "$status" -eq 0 ]
-    line="$(calls | grep -E '^apt-get (.* )?remove ' | grep -v '^apt-get -s ')"
-    for p in ca-certificates curl gpg docker-ce; do
-        [[ " $line " == *" $p "* ]]
-    done
+    [ -L "$KEY" ]
+    [ "$(readlink "$KEY")" = "$T/real-key" ]
+    [ "$(cat "$T/real-key")" = old-key ]
+    [ -L "$legacy" ]
+    [ "$(readlink "$legacy")" = "$T/real-list" ]
 }
