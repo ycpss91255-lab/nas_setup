@@ -86,13 +86,3 @@ masked() { [ "$(readlink "$MASK")" = /dev/null ]; }
     masked
     [[ "$output" == *"unmask $(basename "$MASK")"* ]]
 }
-
-@test "check:multi-user.target 時桌面修正不適用" {
-    fake systemctl <<'F'
-[ "$1" = get-default ] && echo multi-user.target
-F
-    run bash /repo/desktop/install-desktop-fixes.sh check
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"server 模式(multi-user.target),桌面修正不適用"* ]]
-    [[ "$output" != *"待套用"* ]]
-}
