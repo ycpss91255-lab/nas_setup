@@ -30,8 +30,8 @@ def check(ok, message):
         raise Failure(message)
 
 
-def read_kv(path):
-    allowed = "NAS_IP NAS_DNS NAS_DNS2 PROBE_NAME MAIL_TEST_CMD CORP_NAME GW JUMP LAB_NET DNS_HOSTS DNS_SERVER DOMAIN GW_ALIAS JUMP_SSH SUDO_PW_FILE TEST_HOST PROBE_IP CORP_PROBE HOSTS_LIST ROUTER_PW_FILE ROUTER_USER SYSLOG_HOST SYSLOG_PORT WAIT_SECONDS NAS_SSH NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
+def read_kv(path, restore=False):
+    allowed = "NAS_IP NAS_DNS NAS_DNS2 PROBE_NAME MAIL_TEST_CMD CORP_NAME GW JUMP LAB_NET DNS_HOSTS DNS_SERVER DOMAIN GW_ALIAS JUMP_SSH SUDO_PW_FILE TEST_HOST PROBE_IP CORP_PROBE HOSTS_LIST ROUTER_PW_FILE ROUTER_USER SYSLOG_HOST SYSLOG_PORT WAIT_SECONDS NAS_SSH HELPER_DIR NAS_WEB NAS_USER NAS_PW_FILE NAS_CACERT DHCP_IF LEASE_SEC BACKUP_DIR".split()
     cfg = dict.fromkeys(allowed, "")
     cfg["WAIT_SECONDS"] = "30"
     cfg["LEASE_SEC"] = "3600"
@@ -52,6 +52,9 @@ def read_kv(path):
     }.items():
         check(re.fullmatch(pattern, cfg[key]), f"{key} 設定錯誤")
     check(int(cfg["LEASE_SEC"]) <= 2147483647, "LEASE_SEC 過大")
+    if restore:
+        check(re.fullmatch(r"/[A-Za-z0-9._/-]+", cfg["HELPER_DIR"]), "HELPER_DIR 須為 NAS 上的絕對路徑")
+        return cfg
     web = cfg["NAS_WEB"].rstrip("/")
     if "://" not in web:
         web = "https://" + web
@@ -290,24 +293,34 @@ def record_pid(backup, stage, number):
     (backup / stage).write_text(number + "\n")
 
 
+def ipv4(key, value):
+    try:
+        return ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        check(False, f"{key} 須為 IPv4 位址")
+
+
 def validate(cfg, switching=False):
     cfg["NAS_IP"] = cfg["NAS_IP"] or cfg["DNS_SERVER"]
     cfg["NAS_DNS"] = cfg["NAS_DNS"] or cfg["DNS_SERVER"]
     if switching:
-        for key in ("NAS_DNS", "NAS_DNS2"):
-            ipaddress.IPv4Address(cfg[key])
+        ipv4("NAS_DNS", cfg["NAS_DNS"])
+        if cfg["NAS_DNS2"]:
+            ipv4("NAS_DNS2", cfg["NAS_DNS2"])
         check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", cfg["PROBE_NAME"]), "PROBE_NAME 格式錯誤")
     net = ipaddress.IPv4Network(cfg["LAB_NET"])
     for key in ("GW", "JUMP", "NAS_IP"):
-        check(ipaddress.IPv4Address(cfg[key]) in net, f"{key} 不在實驗室網段")
+        check(ipv4(key, cfg[key]) in net, f"{key} 不在實驗室網段")
     check(cfg["GW"] != cfg["JUMP"], "閘道重複")
     for key in ("CORP_NAME", "TEST_HOST", "JUMP_SSH", "GW_ALIAS", "DOMAIN"):
         check(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@-]*", cfg[key]), f"{key} 格式錯誤")
     check(re.fullmatch(r"/[\w./-]+", cfg["DNS_HOSTS"]), "DNS_HOSTS 格式錯誤")
-    addr, port = cfg["CORP_PROBE"].split(":")
-    check(port.isdigit() and 0 < int(port) <= 65535, "公司測試連接埠錯誤")
-    for ip in (addr, cfg["PROBE_IP"], cfg["DNS_SERVER"]):
-        ipaddress.IPv4Address(ip)
+    addr, sep, port = cfg["CORP_PROBE"].partition(":")
+    check(sep and re.fullmatch("[0-9]{1,5}", port) and 0 < int(port) <= 65535,
+          "CORP_PROBE 須為 IPv4 位址加冒號與連接埠")
+    ipv4("CORP_PROBE", addr)
+    for key in ("PROBE_IP", "DNS_SERVER"):
+        ipv4(key, cfg[key])
 
 
 def jump(cfg, action):
@@ -664,7 +677,8 @@ def arguments(here):
         config = Path(args[i + 1])
         del args[i:i + 2]
     if len(args) == 3 and args[:2] == ["restore-lease", "--seconds"]:
-        check(args[2].isascii() and args[2].isdecimal() and 0 < int(args[2]) <= 2147483647, usage)
+        check(re.fullmatch("[1-9][0-9]{2,5}", args[2]) and 600 <= int(args[2]) <= 604800,
+              "還原租期須為 600 到 604800 秒")
         return config, args[0], False
     if args[:1] == ["cutover"] and "--from" in args:
         i = args.index("--from")
@@ -681,7 +695,8 @@ def arguments(here):
 def main():
     here = Path(__file__).resolve().parent
     config, action, dry_run = arguments(here)
-    cfg = read_kv(config)
+    restore = action == "restore-lease"
+    cfg = read_kv(config, restore)
     if action in STEPS or action == "preflight":
         try:
             start = sys.argv[sys.argv.index("--from") + 1] if action == "cutover" and "--from" in sys.argv else None
@@ -689,7 +704,7 @@ def main():
         finally:
             if action == "rollback":
                 print("要回到手機熱點，必須先把 SIM 插回手機。")
-    if action == "restore-lease":
+    if restore:
         cfg["LEASE_SEC"] = str(int(sys.argv[sys.argv.index("--seconds") + 1]))
     name = cfg["DHCP_IF"]
     backup = None
@@ -730,21 +745,28 @@ def main():
             check(router == cfg["GW"] == interface(data["nm.conf"], name)[0]["default_gateway"], "NAS 閘道不符")
         print("dhcpd PID", verify(dict(cfg, LEASE_SEC=old["max_lease_time"]), before, hosts, router))
         return
-    payload = combo(cfg, old)
+    payload = None if restore else combo(cfg, old)
     check(router == old["option_routers"], "現行 dhcpd 閘道與 NAS 設定不一致")
     if dry_run:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         print("寫入後檢查 API 結果、介面除 max_lease_time 外所有鍵、所有 reserved_ip、"
               "dhcpd 的 option routers、default-lease-time、max-lease-time、host 數及程序")
         return
-    nas = NAS(cfg)
+    nas = None if restore else NAS(cfg)
     try:
-        nas.login()
+        if nas:
+            nas.login()
         check(interface(remote(cfg, "cat /etc/config/nm_dhcpd.conf").decode(), name) == before,
-              "登入期間設定已變動，停止寫入")
+              "寫入前設定已變動，停止寫入")
         try:
             record_pid(backup, "before", pid(cfg))
-            nas.apply(payload)
+            if restore:
+                client = here.parent / "network" / "nas-dhcp-client.sh"
+                result = subprocess.run(["bash", str(client), cfg["NAS_SSH"], cfg["HELPER_DIR"],
+                                         cfg["LEASE_SEC"]], timeout=135)
+                check(result.returncode == 0, "DHCP 小幫手未成功還原租期")
+            else:
+                nas.apply(payload)
             record_pid(backup, "after", wait_verify(cfg, before, hosts))
         except (Exception, KeyboardInterrupt):
             print(f"請先依備份 {backup} 核對其他欄位。僅還原原租期可執行", file=sys.stderr)
@@ -753,7 +775,8 @@ def main():
                   file=sys.stderr)
             raise
     finally:
-        nas.logout()
+        if nas:
+            nas.logout()
     print(f"讀回驗證通過，租期 {cfg['LEASE_SEC']} 秒，閘道維持 {router}")
 
 
