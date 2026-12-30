@@ -43,3 +43,24 @@ install_with() { export SYNC="$1"; run bash /repo/syslog/install-syslog.sh here 
     echo "$output"
     [[ "$output" == *"時間同步"*$'\n'"no"* ]]
 }
+
+@test "網路就緒設定只在寫入與移除時重新載入" {
+    local file=/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf
+    rm -f "$file"
+    mkdir -p /run/systemd/system
+    printf 'echo "$*" >> "$S/units"\n' >> "$S/systemctl"
+    sed -i '/exit 0/d' "$S/systemctl"
+    install_with yes
+    [ "$status" -eq 0 ]
+    diff - "$file" <<'UNIT'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+UNIT
+    install_with yes
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx daemon-reload "$S/units")" = 1 ]
+    bash /repo/syslog/remove-syslog.sh here
+    [ ! -e "$file" ]
+    [ "$(grep -cx daemon-reload "$S/units")" = 2 ]
+}

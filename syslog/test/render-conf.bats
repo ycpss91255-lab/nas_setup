@@ -15,3 +15,16 @@ render() {
     [[ "$output" != *'not ($programname == "kernel")'* ]]
     [[ "$output" == *'$syslogseverity <= 4'* ]]
 }
+
+@test "重試錯誤只留本機，保留恢復與無限重試" {
+    render
+    [[ "$output" == *'not ($programname == "rsyslogd" and ('*'$msg contains "cannot resolve hostname"'*'$msg contains "seems to have closed connection"'* ]]
+    [[ "$output" == *"omfwd' resumed"*'action.resumeRetryCount="-1"'* ]]
+    [[ "$output" != *reportSuspension* ]]
+}
+
+@test "rasdaemon 只排除兩種 extlog 訊息" {
+    render
+    [[ "$output" == *'not ($programname == "rasdaemon" and ('*"Can't get traces from ras:extlog_mem_event"*'or $msg contains '*"Can't get ras:extlog_mem_event traces\"))"* ]]
+    [[ "$output" != *mc_event* && "$output" != *aer_event* ]]
+}
