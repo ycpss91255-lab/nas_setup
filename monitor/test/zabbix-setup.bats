@@ -180,6 +180,27 @@ assert methods.index('authentication.update') < methods.index('userdirectory.del
     [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
+@test "setup remove 將儀表板改指向同主機重建的監控項與圖形" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{
+      "item":[{"itemid":"21","hostid":"11","key_":"system.uptime"}],
+      "graph":[{"graphid":"22","hosts":[{"hostid":"11"}],"name":"CPU"}],
+      "dashboard":[{"dashboardid":"1","name":"Global view","pages":[{"name":"Original","widgets":[
+        {"type":"item","fields":[{"type":"4","name":"itemid.0","value":"21"},{"type":"0","name":"rf_rate","value":"60"}]},
+        {"type":"graph","fields":[{"type":"6","name":"graphid.0","value":"22"}]}]}]}]}'
+    export FAKE_REPLACE='{
+      "item":[{"itemid":"30","hostid":"12","key_":"system.uptime"},{"itemid":"31","hostid":"11","key_":"system.uptime"}],
+      "graph":[{"graphid":"32","hosts":[{"hostid":"11"}],"name":"CPU"},{"graphid":"33","hosts":[{"hostid":"12"}],"name":"CPU"}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "expected=d['initial']['dashboard']
+widgets=expected[0]['pages'][0]['widgets']
+widgets[0]['fields'][0]['value']='31'
+widgets[1]['fields'][0]['value']='32'
+assert d['exit']==0 and d['state']['dashboard']==expected, d['state']['dashboard']"
+}
+
 @test "setup 失敗後可以還原已寫入的部分" {
     write_team
     export FAKE_ROUNDTRIP=1 FAKE_FAIL=dashboard.create

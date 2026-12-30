@@ -10,7 +10,7 @@ IDS = {
     "trigger": "triggerids", "role": "roleids", "usergroup": "usrgrpids",
     "userdirectory": "userdirectoryids", "user": "userids", "token": "tokenids",
     "dashboard": "dashboardids", "action": "actionids", "mediatype": "mediatypeids",
-    "usermacro": "hostmacroids",
+    "usermacro": "hostmacroids", "itemprototype": "itemids", "graph": "graphids", "graphprototype": "graphids",
 }
 counter = itertools.count(100)
 calls = []
@@ -106,7 +106,9 @@ def fake_call(method, params, auth=None):
         key = IDS[obj]
         if key in params:
             rows = [r for r in rows if r[key[:-1]] in values(params[key])]
-        if obj in ("item", "trigger"):
+        if obj in ("graph", "graphprototype") and "hostids" in params:
+            rows = [r for r in rows if any(h["hostid"] in params["hostids"] for h in r["hosts"])]
+        if obj in ("item", "itemprototype", "trigger"):
             for field in ("hostids", "templateids"):
                 if field in params:
                     rows = [r for r in rows if r["hostid"] in params[field]]
@@ -159,6 +161,14 @@ def fake_call(method, params, auth=None):
         rows = seed.setdefault(obj, [])
         rows[:] = [r for r in rows if r[key] not in params]
         return {}
+    if method == "dashboard.update":
+        refs = {"4": "item", "5": "itemprototype", "6": "graph", "7": "graphprototype"}
+        for page in params.get("pages", []):
+            for widget in page["widgets"]:
+                for field in widget.get("fields", []):
+                    target = refs.get(str(field["type"]))
+                    if target and not any(r[IDS[target][:-1]] == field["value"] for r in seed[target]):
+                        raise mod.ApiError(f'{target} with ID "{field["value"]}" is not available')
     if verb == "update":
         key = IDS[obj][:-1]
         rows = seed[obj]
@@ -198,6 +208,7 @@ def main():
                     raise
                 result["failure"] = str(e)
             result["applied"] = snapshot()
+            seed.update(json.loads(os.environ.get("FAKE_REPLACE", "{}")))
             if os.environ.get("FAKE_JIT"):
                 directory = next(d for d in seed["userdirectory"] if d["name"] == "LDAP")
                 seed["user"].append(dict(userid="88", username="jit", userdirectoryid=directory["userdirectoryid"]))
