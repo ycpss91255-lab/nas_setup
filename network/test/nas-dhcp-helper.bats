@@ -544,3 +544,67 @@ EOF
     [ "$status" -eq 0 ]
     [[ "$(res r1)" == *"status=ok"* ]]
 }
+
+lease_fixture() {
+    mkconf
+    cat >> "$T/nas/nm_dhcpd.conf" <<'CFG'
+max_lease_time = 3600
+DNS_secondary = 192.0.2.3
+next_server = 192.0.2.8
+file_name = boot/start_1.img
+domain_name = example.net
+netbios_name_servers = 192.0.2.9
+CFG
+}
+
+@test "租期只改秒數，備份、恢復權限並接受上下限與單一 DNS" {
+    lease_fixture
+    echo 666 > "$T/qs-mode"
+    req low 'lease 600'
+    runh
+    [[ "$(res low)" == *status=ok* ]]
+    grep -Fq -- '-A edit -I eth0 --max_lease_time 600' "$T/log/qs"
+    grep -Fq -- '--domain_name_servers 192.0.2.2,192.0.2.3' "$T/log/qs"
+    grep -q 'max_lease_time = 3600' "$H"/work/backup-*/nm_dhcpd.conf
+    [ "$(find "$H/work" -type f -perm 600 | wc -l)" = 2 ]
+    [ "$(stat -c %a "$T/nas/"*.conf | xargs)" = '644 644' ]
+    req same 'lease 600'
+    runh
+    [[ "$(res same)" == *status=ok*沒有變更* ]]
+    [ "$(wc -l < "$T/log/qs")" = 1 ]
+    sed -i 's/^DNS_secondary.*/DNS_secondary =/' "$T/nas/nm_dhcpd.conf"
+    req high 'lease 604800'
+    runh
+    [[ "$(res high)" == *status=ok* ]]
+    grep -q -- '--domain_name_servers 192.0.2.2 ' "$T/log/qs"
+    [ "$(grep -Ec '^(default|max)-lease-time 604800;' "$T/nas/dhcpd_eth0.conf")" = 2 ]
+}
+
+@test "拒絕租期格式、範圍與不安全的現有設定" {
+    lease_fixture
+    for n in 599 604801 0600 '600 ' '600;id' '600 0' $'600\n'; do
+        req bad "lease $n"
+        runh
+        [[ "$(res bad)" == *status=error* ]]
+    done
+    for field in file_name domain_name DNS_secondary next_server option_routers netbios_name_servers; do
+        lease_fixture
+        sed -i "s|^$field .*|$field = bad;id|" "$T/nas/nm_dhcpd.conf"
+        req unsafe 'lease 600'
+        runh
+        [[ "$(res unsafe)" == *status=error*"$field"* ]]
+    done
+    [ ! -s "$T/log/qs" ]
+}
+
+@test "租期寫入失敗、讀回不符、保留遭刪或程序停止均回報錯誤" {
+    for mode in qs-fail qs-noop qs-clobber dhcpd-down; do
+        lease_fixture
+        touch "$T/$mode"
+        req fail 'lease 7200'
+        runh
+        [[ "$(res fail)" == *status=error* ]]
+        rm "$T/$mode"
+    done
+    [ "$(wc -l < "$T/log/qs")" = 4 ]
+}

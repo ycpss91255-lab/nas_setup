@@ -4,6 +4,21 @@ echo "$*" >> "$T/ssh.log"
 gw=192.0.2.1
 if [ -f "$T/gateway" ]; then gw=$(cat "$T/gateway"); fi
 case "${!#}" in
+    *"$T/helper/requests/"*".tmp"*)
+        mkdir -p "$T/helper/requests"
+        bash -c "${!#}" ;;
+    *"$T/helper/results/"*".res"*)
+        file=$(ls -t "$T"/helper/requests/*.req | head -1)
+        [[ "${!#}" == *"$(basename "$file" .req).res"* ]]
+        read -r action seconds < "$file"
+        [ "$action" = lease ]
+        sed -i "s/^max_lease_time = .*/max_lease_time = $seconds/" nm_dhcpd.conf
+        sed -i "s/lease-time [0-9]*/lease-time $seconds/" dhcpd_eth0.conf
+        case "$(cat mode)" in
+            error) echo status=error; exit ;;
+            router) sed -i 's/^option_routers = .*/option_routers = 192.0.2.4/' nm_dhcpd.conf ;;
+        esac
+        echo status=ok ;;
     sudo*)
         read -r pw
         [ "$pw" = "$(cat "$T/pw")" ]
