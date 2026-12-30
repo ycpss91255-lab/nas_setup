@@ -452,6 +452,20 @@ restore_repo() {
     diff -r "$T/second" "$T/out"
 }
 
+@test "restore:舊版產生器只產生 SHA256SUMS 時也能還原" {
+    restore_repo
+    sed -i 's/\.SHA256SUMS/SHA256SUMS/g' "$B"
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qam legacy
+    legacy="$(git -C "$repo" rev-parse HEAD)"
+    git -C "$repo" checkout -q HEAD~1 -- radius/client/build-kit.sh
+    run bash "$P" restore --config "$conf" "$legacy"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    for d in a b; do
+        (cd "$T/$d" && sha256sum -c --quiet .SHA256SUMS)
+        grep -qx 'echo v2' "$T/$d/Linux/wifi-setup-linux.sh"
+    done
+}
+
 @test "restore:git 版本不存在時停止，目的地不變" {
     restore_repo
     echo old > "$T/a/wifi-setup-linux.sh"

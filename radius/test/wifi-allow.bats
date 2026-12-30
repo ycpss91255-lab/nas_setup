@@ -1096,14 +1096,22 @@ restore_nas() {
     [ "$(notion_page 02-00-00-00-00-01)" = "old|網路孔|02-00-00-00-00-01|member|Wi-Fi|True||False" ]
 }
 
-@test "restore:備份是 0 台時停止，不寫、不重啟" {
+@test "restore:備份是 0 台時照樣還原(加 --allow-removed)" {
     restore_nas
     printf '\357\273\277MAC,名稱,使用者,類別\r\n' > "$T/nas/backup/$backup"
+    run w restore "$backup" --allow-removed
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+}
+
+@test "restore:備份的模式檔是空的時移除模式檔" {
+    restore_nas
+    : > "$T/nas/backup/$mode_backup"
     run w restore "$backup"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"0 台"* ]]
-    cmp "$L" "$T/before"
-    [ ! -e "$T/docker.log" ]
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    [ ! -e "$M" ]
 }
 
 @test "restore:備份檔或 backup 資料夾其他人可寫、backup 是符號連結時停止，內容相同也不寫入" {
