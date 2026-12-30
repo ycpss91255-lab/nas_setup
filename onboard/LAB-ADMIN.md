@@ -1,0 +1,94 @@
+每台機器都有同名的本機管理帳號，LDAP 故障時仍可登入，並用 sudo 維護主機。
+
+## 大綱
+
+- [登入管理帳號](#登入管理帳號)
+- [保管與更換 sudo 密碼](#保管與更換-sudo-密碼)
+- [新增、輪換與撤銷 SSH key](#新增輪換與撤銷-ssh-key)
+- [場域主機](#場域主機)
+- [跳板機的公司端 SSH 切換](#跳板機的公司端-ssh-切換)
+
+## 登入管理帳號
+
+管理帳號只接受來自實驗室網段的 SSH key 登入。其他網段的連線一律拒絕，即使有正確的私鑰也一樣。
+
+- 私鑰放在管理用電腦的 `~/.ssh/key/`，不要上傳到 GitHub。各台授權的公鑰以 `onboard.conf` 的 `ADMIN_PUBKEY` 指向的檔案為正本。
+- 在 `~/.ssh/config` 設定主機別名和 `IdentityFile`。詳見[管理用電腦的準備工作](RUNBOOK.md#管理用電腦)與[主機別名範例](RUNBOOK.md#2-ip-與名稱)。
+
+從實驗室網段直接連線，將範例中的 `admin-user` 和 `host-a` 換成管理帳號與主機別名。
+
+```bash
+ssh admin-user@host-a
+```
+
+## 保管與更換 sudo 密碼
+
+密碼用於 sudo 和主控台登入。正式副本存放在 NAS 的管理者專用備份資料夾，只有擁有者可讀。工作站只留執行時需要讀取的密碼檔。
+
+單台用 `admin-password.sh`，多台共用相同舊密碼時用 `lab-admin-passwd.sh`。操作與失敗處理見[管理帳號的維護](README.md#管理帳號的維護)。改完依各台結果更新 NAS 備份及工作站需要的密碼檔。
+
+## 新增、輪換與撤銷 SSH key
+
+逐台操作，確認保留的 key 能另開連線後再登出。以下腳本都從所在機器的 repo 根目錄執行。
+
+### 新增
+
+將新管理者的公鑰加入公鑰正本，每行一把。只將公鑰檔複製到目標主機，例如放在管理帳號的 `~/admin-keys.pub`。
+
+**跳板機要先看[機器類別](README.md#機器類別)。** 新增 key 或用 `admin-rename.sh` 改名會覆寫跳板機的 sshd 設定，操作後須立即依該節重跑 `here` 和 `confirm`，恢復來源與轉送限制。
+
+在目標主機上將範例網段換成 `onboard.conf` 的 `SUBNET` 再執行。腳本只補上缺少的 key，保留原有的 key。
+
+```bash
+sudo bash onboard/admin-account.sh here --user admin-user --pubkey ~/admin-keys.pub --subnet 192.0.2.0/24
+```
+
+### 輪換
+
+在持有新舊私鑰的管理用電腦上，依[管理帳號的維護](README.md#管理帳號的維護)執行 `admin-key.sh rotate`。腳本確認新 key 能登入才移除指定的舊 key。換完同步更新公鑰正本及指向舊私鑰的 `SSH_IDENTITY`、`IdentityFile`。
+
+### 撤銷
+
+先從公鑰正本移除要撤銷的 key，避免下次上線時加回。用要保留的 key 登入每台目標主機，先備份，再比對公鑰內容，只刪除要撤銷的那一行。
+
+```bash
+cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date +%Y%m%d-%H%M%S)
+```
+
+```bash
+vi ~/.ssh/authorized_keys
+```
+
+回到管理用電腦，用保留的私鑰驗證。下例只保留一把，私鑰旁須有同名的 `.pub`。若保留多把，每把各用一個 `--expect` 指定單把公鑰檔，腳本會比對完整的指紋清單。
+
+```bash
+bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key/admin --expect ~/.ssh/key/admin.pub
+```
+
+## 場域主機
+
+場域類別（`field`）主機預計另設專用的本機管理帳號，SSH 只能用 key 登入（issue #371，尚未實作）。實驗室管理帳號仍只接受實驗室網段的連線。
+
+## 跳板機的公司端 SSH 切換
+
+`jump/corp-ssh.sh` 安裝在管理帳號的 `~/bin/lab-corp-ssh`。用管理帳號登入跳板機後執行下列指令，執行時會詢問管理帳號的 sudo 密碼。
+
+暫時允許公司端 SSH 連到跳板機本機，不開放 SSH 轉送。
+
+```bash
+~/bin/lab-corp-ssh allow
+```
+
+查看目前狀態。
+
+```bash
+~/bin/lab-corp-ssh status
+```
+
+用完立即關閉公司端 SSH。
+
+```bash
+~/bin/lab-corp-ssh deny
+```
+
+每次開機自動回到 `deny`。開啟和關閉都會記錄到 NAS syslog，詳見[公司端 SSH 切換](../jump/README.md#公司端-ssh-切換)。
