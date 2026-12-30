@@ -233,7 +233,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`(固定每 10 秒);agent item 的 timeout 6 秒(`net.dns` 最多 2 次 x 2 秒);trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只送那一則) |
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只算一則) |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
-| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink`(主機 `Lab DNS` 或名稱含 `Lab uplink down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
+| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink`(主機 `Lab DNS` 或 trigger 名稱含 `Lab uplink down` 或 `Host down:`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
 | `all` | 上面四項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
 
 - DNS 由 compose 裡的 `zabbix-agent`(Zabbix agent 2)去查，不用節點上的 agent，也不是 server 的 simple check:
@@ -251,11 +251,11 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 ### 告警怎麼送(NAS Syslog)
 
 - 不用 Gmail / SMTP,也不需要任何帳密。告警送到 NAS 內建的 Syslog 伺服器，由 NAS 既有的 Syslog 通知(Err 等級以上)寄信。
-- `zabbix-server` 執行 `zabbix-syslog.sh`,用 TCP 送一行 RFC 3164(和 log-forwarder、wifi-radius 一樣):facility `daemon`、severity `err`(PROBLEM 與 RECOVERY 都是),主機名稱 `zabbix`,tag `zabbix-alert`,內容 `PROBLEM host="<主機>" trigger="<trigger>" severity=<嚴重性> event=<event id>`。
+- `zabbix-server` 執行 `zabbix-syslog.sh`,用 TCP 送一行 RFC 3164(和 log-forwarder、wifi-radius 一樣):facility `daemon`、severity `err`(PROBLEM 與 RECOVERY 都是),主機名稱 `zabbix`,tag `zabbix-alert`,一般告警內容 `PROBLEM host="<主機>" trigger="<trigger>" severity=<嚴重性> event=<event id>`。
   - 不用 RFC 5424:NAS 的 Syslog 伺服器收到 5424 時會把訊息存成 `zabbix-alert- PROBLEM …`(多一個 `-`),收到 3164 時存成 `zabbix-alert: PROBLEM …`,和其他節點一致(實測)。
   - RFC 3164 的時間沒有時區,NAS 當成自己的當地時間。server 容器是 UTC,所以時間用 `SYSLOG_TZ` 換算成 NAS 的當地時間(固定差距，不處理夏令時間)。
 - 一次性執行的 `zabbix-alert`(`docker compose run`)本身的輸出也會被 log-forwarder 送進 Syslog,tag 是容器名稱 `zabbix-alert-run-<亂碼>`,等級 info,不會寄信。
-- 範圍：主機 `Lab DNS`(DNS 檢查、checker agent unavailable)與 uplink down,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的問題不送。
+- 範圍：主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、uplink down 與機器下線,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
 - 避免洗信:
   - 每個問題只送一次(一個 escalation step),恢復時再送一則。
   - 同一個 trigger 在 `SYSLOG_RATE_LIMIT` 秒內只送一次 PROBLEM;被略過的那次也不送 RECOVERY。紀錄放在 server 容器的 `/tmp`,容器重建後重新計算。
@@ -263,6 +263,21 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - symptom、維護期間被抑制的問題不送(`pause_symptoms`、`pause_suppressed`)。
 - `SYSLOG_HOST` 要填 NAS 的區網 IP:NAS 的 Syslog 伺服器會丟掉來源是 127.0.0.1 的紀錄，填本機位址時 `zabbix-alert` 會停下。
 - 送不出去時 Zabbix 重試 3 次(間隔 10 秒),結果在網頁「報表 → 動作紀錄」。
+
+### 機器下線告警(可替換監控工具)
+
+沿用 `zabbix-setup` 從 `nodes.yml` 匯入的主機清單。每分鐘檢查一次 node-exporter 的 TCP 埠(預設 9100)，最近 3 分鐘的檢查全部失敗就判定下線，再次連得上就判定恢復。兩種事件都由 NAS 寄信。
+
+| 事件 | Syslog 訊息內容 |
+|---|---|
+| 下線 | `host-down host=<名稱> since=<時間>` |
+| 恢復 | `host-up host=<名稱> since=<時間>` |
+
+`since` 分別是下線或恢復的事件時間，依 `SYSLOG_TZ` 換算，格式為 `YYYY-MM-DDTHH:MM:SS+08:00`。收到非數字時間戳時改用目前時間。
+
+Zabbix 專屬的部分包括 `Node extras by Prom` 範本的 `Node exporter TCP` item 和 `Host down: no response for 3m` trigger(High)、action 的名稱包含 `Host down:` 條件，以及 `Lab syslog` 呼叫 `alertscripts/zabbix-syslog.sh` 將名稱以 `Host down:` 開頭的事件轉成上述格式。換監控工具時，替換這些檢查和轉送邏輯，送相同格式的 `daemon.err` syslog 到 NAS 即可，寄信設定不用改。
+
+限制是只看 TCP 埠是否回應，node-exporter 停掉也算下線。同一台機器在 `SYSLOG_RATE_LIMIT` 內重複下線不重寄，對應的恢復也不寄。
 
 ### 設定檔 `alert.env`(私有檔，不進 repo)
 

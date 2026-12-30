@@ -43,7 +43,21 @@ case "$status" in
     *) echo "unknown status '$status'" >&2; exit 1 ;;
 esac
 
-line="<27>$(date -u -d "@$((now + offset))" '+%b %e %H:%M:%S') zabbix zabbix-alert: $status host=\"$zhost\" trigger=\"$trigger\" severity=$severity event=$event"
+if [[ "$trigger" == "Host down:"* ]]; then
+    if [ "$status" = PROBLEM ]; then
+        kind=host-down
+        stamp="$(field since)"
+    else
+        kind=host-up
+        stamp="$(field recovered)"
+    fi
+    [[ "$stamp" =~ ^[0-9]+$ ]] || stamp="$now"
+    since="$(date -u -d "@$((10#$stamp + offset))" '+%Y-%m-%dT%H:%M:%S')$tz"
+    message="$kind host=$zhost since=$since"
+else
+    message="$status host=\"$zhost\" trigger=\"$trigger\" severity=$severity event=$event"
+fi
+line="<27>$(date -u -d "@$((now + offset))" '+%b %e %H:%M:%S') zabbix zabbix-alert: $message"
 timeout 10 bash -c 'printf "%s\n" "$1" > "/dev/tcp/$2/$3"' _ "$line" "$host" "$port" || { echo "cannot send to $host:$port" >&2; exit 1; }
 
 if [ "$status" = PROBLEM ]; then
