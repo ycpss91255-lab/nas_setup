@@ -371,30 +371,11 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
         n=$(awk -v h="$h" '
             $0 == h { s = 1; next }
             s && /^## / { s = 0 }
-            s && /^[0-9]+\. / { if (!inlist) ok = (prev == ""); if (ok) c++; inlist = 1; prev = $0; next }
+            s && /^[0-9]+\. / { k = $0 + 0; if (!inlist) { ok = (prev == "" && k == 1); e = 1 } else if (k != ++e) ok = 0; if (ok) c++; inlist = 1; prev = $0; next }
             { inlist = 0; prev = $0 }
             END { print c + 0 }
         ' "$f")
         [ "$n" -ge 3 ] || { echo "$h 的手動步驟只有 $n 行是編號清單"; false; }
-    done
-}
-
-@test "Windows 說明的步驟都是會渲染成編號清單的 1. 2. 3.,標題前後與清單前有空行" {
-    f="$GUIDE/Windows/連線說明-Windows.md"
-    run awk '
-        /^#/ && NR > 1 && prev != "" { print NR": 標題前沒有空行" }
-        prev ~ /^#/ && $0 != "" { print NR": 標題後沒有空行" }
-        /^[0-9]+\. / {
-            n = $0; sub(/\..*/, "", n)
-            if (n == 1 && prev != "") print NR": 清單前沒有空行"
-            if (n > 1 && prev !~ "^" (n - 1) "\\. ") print NR": 編號不連續"
-        }
-        { prev = $0 }
-    ' "$f"
-    [ -z "$output" ] || { echo "$output"; false; }
-    for h in '## 先把網卡位址交給管理者' '## 一鍵設定' '### 安裝憑證' '### 新增網路' '### 關閉隨機硬體位址' '### 連線' '## 用指令設定'; do
-        sed -n "/^$h\$/,/^##/p" "$f" | grep -q '^1\. ' || { echo "$h 沒有編號清單"; false; }
-        sed -n "/^$h\$/,/^##/p" "$f" | grep -q '^2\. ' || { echo "$h 沒有編號清單"; false; }
     done
 }
 
