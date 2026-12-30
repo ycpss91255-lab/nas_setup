@@ -422,11 +422,12 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 `servermode` 會移除桌面、遊戲與內建不需要的軟體,開機進 `multi-user.target`。套件清單在 [`server-mode.csv`](server-mode.csv)(`remove-apt`、`remove-snap` 要移除,`keep` 是一定保留的套件樣式,`restore-default` 是恢復時一律安裝的桌面套件)。
 
-- 保留:網路設定、CA 憑證、NFS、ACL、openssh、sssd/LDAP、docker（含 rootless）、NVIDIA 驅動與 CUDA(含 Jetson 的 `nvidia-l4t-*`)、rsyslog、auditd、校時。
-- 移除前先用 `apt-get -s purge --autoremove` 模擬，若會移除 `keep` 套件就調整指令再模擬一次，仍會移除保留套件時就停下，不做任何修改。
-- `autoremove` 會一起移除的保留套件（例如 Jetson 上的 `network-manager`、`netplan.io`）會在同一個 apt 指令中以 `+` 留下，因此會被標成手動安裝，`remove` 不會改回。
+- 保留網路設定、OpenSSH、SSSD/LDAP、Docker（含 rootless）、NVIDIA 驅動與 CUDA（含 Jetson 的 `nvidia-l4t-*`）、rsyslog、auditd。
+- 若要移除的套件被 hold，`here` 會中止，請先執行 `apt-mark unhold <套件>`。
+- 移除前先模擬一次。若會移除保留套件、升降級已安裝套件，或有指定移除的套件未列入移除清單，就中止，不做任何修改。
+- 模擬通過後，將 `keep` 樣式寫入 `/etc/apt/apt.conf.d/90-server-mode-keep`，用 `APT::NeverAutoRemove` 防止自動移除保留套件，不改手動安裝標記，也不升級套件。
 - 若 `snap list` 失敗，`here` 會中止，`check` 會回報問題。
-- `remove` 會更新 apt 套件索引，只安裝 `restore-default` 清單中的套件並設回 `graphical.target`。
+- `remove` 會刪除上述設定檔、更新 apt 套件索引，只裝回 `restore-default` 的預設桌面並設回 `graphical.target`，不還原遊戲、LibreOffice 與 snap。
 
 在目標機器上執行(整個 `onboard/` 目錄要在機器上):
 

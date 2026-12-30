@@ -22,7 +22,10 @@ log() { echo "==> $*"; }
 
 LIST="$(dirname "${BASH_SOURCE[0]}")/server-mode.csv"
 APT=(env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120)
+KEEP_CONF=/etc/apt/apt.conf.d/90-server-mode-keep
 KEEP=()
+KEEP_OPTS=()
+HELD=()
 DEFAULTS=()
 APTS=()
 SNAPS=()
@@ -30,20 +33,25 @@ SNAPS=()
 kept() {
     local pattern
     for pattern in "${KEEP[@]}"; do
-        [[ "${1%%:*}" == @($pattern) ]] && return 0
+        [[ "${1%%:*}" =~ $pattern ]] && return 0
     done
     return 1
 }
 
 read_list() {
-    local action name
+    local action name regex
     {
         read -r _
         while IFS=, read -r action name; do
             case "$action" in
                 remove-apt) APTS+=("$name") ;;
                 remove-snap) SNAPS+=("$name") ;;
-                keep) KEEP+=("$name") ;;
+                keep)
+                    regex="${name//./[.]}"
+                    regex="^${regex//\*/.*}$"
+                    KEEP+=("$regex")
+                    KEEP_OPTS+=(-o "APT::NeverAutoRemove::=$regex")
+                    ;;
                 restore-default) DEFAULTS+=("$name") ;;
                 *) die "不認得的動作:$action" ;;
             esac
@@ -52,15 +60,19 @@ read_list() {
 }
 
 inspect() {
-    local packages snaps name status
-    local -A installed=() available=()
+    local packages snaps name want status
+    local -A installed=() held=() available=()
     local -a apt_matches=() snap_matches=()
     TARGET="$(systemctl get-default)"
     packages="$(dpkg-query -W -f='${binary:Package} ${Status}\n')"
-    while read -r name _ _ status; do
+    while read -r name want _ status; do
         [ "$status" = installed ] || continue
         installed[$name]=1
         installed[${name%%:*}]=1
+        if [ "$want" = hold ]; then
+            held[$name]=1
+            held[${name%%:*}]=1
+        fi
     done <<< "$packages"
     if command -v snap >/dev/null 2>&1; then
         snaps="$(snap list | awk 'NR > 1 && NF {print $1}')" || die "snap list 失敗"
@@ -71,6 +83,7 @@ inspect() {
     fi
     for name in "${APTS[@]}"; do
         if [[ -v installed[$name] ]]; then apt_matches+=("$name"); fi
+        if [[ -v held[$name] ]]; then HELD+=("$name"); fi
     done
     for name in "${SNAPS[@]}"; do
         if [[ -v available[$name] ]]; then snap_matches+=("$name"); fi
@@ -80,17 +93,24 @@ inspect() {
 }
 
 simulate() {
-    local purge name attempt
-    local -a conflicts
-    for attempt in 1 2; do
-        conflicts=()
-        purge="$(apt-get -s purge --autoremove "${APTS[@]}")"
-        while read -r name; do
-            if kept "$name"; then conflicts+=("$name"); fi
-        done < <(awk '/^(Remv|Purg) [^[:space:]]/ && !seen[$2]++ {print $2}' <<< "$purge")
-        [ "${#conflicts[@]}" -eq 0 ] && return 0
-        [ "$attempt" -eq 1 ] || die "模擬會移除保留套件:${conflicts[*]}"
-        APTS+=("${conflicts[@]/%/+}")
+    local plan verb name details
+    local -A removed=()
+    plan="$(apt-get "${KEEP_OPTS[@]}" -s -y purge --autoremove "${APTS[@]}")" || die "模擬失敗"
+    while read -r verb name details; do
+        case "$verb" in
+            Remv|Purg)
+                [ -n "${name%%:*}" ] || die "無法解析模擬結果"
+                if kept "$name"; then die "模擬會移除保留套件:$name"; fi
+                removed[${name%%:*}]=1
+                ;;
+            Inst)
+                [[ "$details" == "["* ]] && die "模擬會變更已安裝套件版本:$name"
+                [[ -n "$name" && "$details" == "("* ]] || die "無法解析模擬結果"
+                ;;
+        esac
+    done <<< "$plan"
+    for name in "${APTS[@]}"; do
+        [[ -v removed[$name] ]] || die "模擬未移除套件:$name"
     done
 }
 
@@ -102,8 +122,10 @@ here() {
         return 0
     fi
     if [ "${#APTS[@]}" -gt 0 ]; then
+        [ "${#HELD[@]}" -eq 0 ] || die "套件被 hold,請先執行 apt-mark unhold ${HELD[*]}"
         simulate
-        "${APT[@]}" purge -y --autoremove "${APTS[@]}"
+        printf 'APT::NeverAutoRemove:: "%s";\n' "${KEEP[@]}" > "$KEEP_CONF"
+        "${APT[@]}" "${KEEP_OPTS[@]}" purge -y --autoremove "${APTS[@]}"
     fi
     for name in "${SNAPS[@]}"; do snap remove "$name"; done
     systemctl set-default multi-user.target
@@ -120,6 +142,7 @@ check() {
 }
 
 remove() {
+    rm -f "$KEEP_CONF"
     "${APT[@]}" update
     "${APT[@]}" install -y "${DEFAULTS[@]}"
     systemctl set-default graphical.target

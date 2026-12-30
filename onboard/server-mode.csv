@@ -45,9 +45,6 @@ keep,openssh-server
 keep,network-manager
 keep,netplan.io
 keep,wpasupplicant
-keep,ca-certificates
-keep,nfs-common
-keep,acl
 keep,openssh-client
 keep,sssd*
 keep,libsss*
@@ -92,7 +89,5 @@ keep,deepstream-*
 keep,rsyslog
 keep,auditd
 keep,audispd-plugins
-keep,chrony
-keep,systemd-timesyncd
 restore-default,ubuntu-desktop-minimal
 restore-default,gdm3
