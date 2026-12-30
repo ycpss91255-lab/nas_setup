@@ -211,3 +211,13 @@ TXT
     grep -F "disable --now " "$ROOT/actions" | grep -F "$SOCKET_USERS"
     grep -F "mask " "$ROOT/actions" | grep -F "$SOCKET_USERS"
 }
+
+@test "上線文件都列出 networkd 遮罩與還原指令" {
+    for doc in /repo/onboard/{README,RUNBOOK}.md; do
+        grep -F 'systemctl mask ' "$doc"
+        grep -F 'systemctl unmask ' "$doc"
+        grep -F 'systemctl enable ' "$doc"
+        grep -F 'systemd-networkd-varlink.socket' "$doc"
+        grep -F 'systemd-networkd-resolve-hook.socket' "$doc"
+    done
+}
