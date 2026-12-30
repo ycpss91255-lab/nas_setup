@@ -152,9 +152,16 @@ if [ "$REMOVE" -eq 1 ]; then
             cd /
             rmdir \"\$dir\" 2>/dev/null || true
         fi
-        if [ -d \"\$bak\" ]; then
+        if [ -d \"\$bak\" ] && [ -f \"\$bak/.absent\" ]; then
+            rm -f \"\$bak/.absent\"
+            rmdir \"\$bak\"
+        elif [ -d \"\$bak\" ]; then
             mkdir -p \"\$dir\"
             cd \"\$dir\"
+            [ -O . ] || { echo '$REMOTE_DIR 不是 SSH 帳號擁有的，不還原' >&2; exit 1; }
+            { ! command -v setfacl >/dev/null 2>&1 || setfacl -b .; }
+            chmod 755 .
+            chmod ug-s,-t .
             for f in ${UPLOADS[*]}; do
                 if [ -f \"\$bak/\$f\" ]; then mv \"\$bak/\$f\" .; fi
             done
@@ -267,6 +274,14 @@ if [ "$DIR_KIND" = ok ]; then
         fi"
 fi
 prep_dir || { echo "無法建立或收緊 $REMOTE_DIR(目錄要是 SSH 帳號擁有的)" >&2; exit 1; }
+if [ "$DIR_KIND" = missing ]; then
+    remote "set -e
+        if [ ! -e '$BACKUP' ] && [ ! -L '$BACKUP' ]; then
+            tmp=\$(mktemp -d '$BACKUP.XXXXXX')
+            : > \"\$tmp/.absent\"
+            mv \"\$tmp\" '$BACKUP'
+        fi"
+fi
 if [ "${#CHANGED[@]}" -gt 0 ]; then
     remote "umask 077 && rm -f '$REMOTE_DIR/.redeploy-pending' && set -C && : > '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }
     PENDING=yes

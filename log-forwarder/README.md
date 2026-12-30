@@ -165,7 +165,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 恢復原狀
 
-部署要變更 NAS 時，若部署目錄已存在，先把裡面的 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 和 `.env` 備份到同層的 `log-forwarder.before-deploy/`。已有備份就不覆蓋，部署目錄不存在就不建備份。
+部署要變更 NAS 時，若部署目錄已存在，先把裡面的 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 和 `.env` 備份到同層的 `log-forwarder.before-deploy/`。已有備份就不覆蓋，部署目錄原本不存在時，備份目錄只記下「原本沒有目錄」，`remove` 會整個移除、不啟動舊設定。還原時目錄權限設為 755 並拿掉額外的 ACL。
 
 在管理電腦執行，不用給 `--syslog-host`。部署時有改 `REMOTE_DIR` 就用同一路徑。
 
