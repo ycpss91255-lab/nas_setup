@@ -45,7 +45,7 @@ case "$*" in
     "--wait 60 connection up "*|"--ask --wait 120 connection up "*)
         if [ "${UP_RC:-0}" != 0 ]; then
             echo "Warning: password for '802-1x.identity' not given in 'passwd-file' and nmcli cannot ask without '--ask' option." >&2
-            echo "Error: Connection activation failed: fake" >&2
+            echo "Error: Connection activation failed: ${UP_ERR:-fake}" >&2
         fi
         exit "${UP_RC:-0}" ;;
     "connection modify "*) exit "${MOD_RC:-0}" ;;
@@ -335,6 +335,7 @@ connection down uuid uuid-new" ]
     check_down '--ask --wait 120'
     [[ "$output" == *"1. The Wi-Fi device"*allowlist*"2. Wrong account or password"*"3. Your account is not in the Wi-Fi group"*"4. You are out of range of LabWiFi."* ]]
     [[ "$output" != *nmcli:* && "$output" != *"unbound variable"* ]]
+    [[ "$output" == *"Fix the problem or move into range of LabWiFi, then run this script again."* && "$output" != *"Wi-Fi list"* ]]
 }
 
 @test "--lang zh 連線失敗時依序顯示四項中文提示和重跑說明" {
@@ -343,7 +344,32 @@ connection down uuid uuid-new" ]
     FAKE_DEVS=wlan1:wifi:disconnected UP_RC=4 run bash "$S" --lang zh --user alice <<< 'pw'
     [ "$status" -eq 0 ]
     assert_zh_punctuation
-    [[ "$output" == *"已寫入 LabWiFi 的設定，但還沒連上。可能原因："*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC（$mac）"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"不在訊號範圍內的話，到範圍內再從 Wi-Fi 清單點 LabWiFi 連線；其他原因修正後請重跑這個腳本。"* ]]
+    [[ "$output" == *"已寫入 LabWiFi 的設定，但還沒連上。可能原因："*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC（$mac）"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"修正問題或移到 LabWiFi 的訊號範圍內後，請重跑這個腳本。"* ]]
+    [[ "$output" != *"Wi-Fi 清單"* ]]
+}
+
+@test "找不到 Wi-Fi 時中止連線後開啟自動連線並說明會自動連上" {
+    for err in "The Wi-Fi network could not be found" "No network with SSID 'LabWiFi' found."; do
+        rm -f "$T/calls" "$T/added"
+        UP_ERR="$err" UP_RC=10 run bash "$S" --user alice <<< 'pw'
+        [ "$status" -eq 0 ]
+        [ "$(tail -n 3 "$T/calls")" = "--wait 60 connection up uuid uuid-new
+connection down uuid uuid-new
+connection modify uuid uuid-new connection.autoconnect yes" ]
+        [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
+        [[ "$output" == *"LabWiFi was not found. Settings are saved and it will connect automatically when in range."* ]]
+        [[ "$output" != *"run this script again"* && "$output" != *"Wi-Fi list"* && "$output" != *"Possible causes"* ]]
+    done
+    UP_ERR="The Wi-Fi network could not be found" UP_RC=10 run bash "$S" --lang zh --user alice <<< 'pw'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"找不到 LabWiFi。設定已寫入，進入訊號範圍後會自動連線。"* ]]
+}
+
+@test "找不到 Wi-Fi 但開啟自動連線失敗時改提示重跑" {
+    UP_ERR="The Wi-Fi network could not be found" MOD_RC=1 UP_RC=10 run bash "$S" --user alice <<< 'pw'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Possible causes:"*"Fix the problem or move into range of LabWiFi, then run this script again."* ]]
+    [[ "$output" != *"connect automatically"* ]]
 }
 
 @test "--remove 刪掉自己的連線和 CA" {
@@ -465,7 +491,8 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     UP_RC=4 run bash "$S" --user alice <<< 'pw'
     check_down '--wait 60'
     [ "$(grep -c 'connection up' "$T/calls")" = 1 ]
-    [[ "$output" == *"Settings for LabWiFi are saved, but it is not connected yet. Possible causes:"*"1. The Wi-Fi device wlan0 is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC (02:00:00:00:00:01)."*"Wrong account or password"*"LDAP account"*"Wi-Fi group"*administrator*"out of range of LabWiFi"*"nmcli: Error: Connection activation failed: fake"*"If you are out of range, connect to LabWiFi from the Wi-Fi list when in range. Otherwise fix the problem and run this script again."* ]]
+    [[ "$output" == *"Settings for LabWiFi are saved, but it is not connected yet. Possible causes:"*"1. The Wi-Fi device wlan0 is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC (02:00:00:00:00:01)."*"Wrong account or password"*"LDAP account"*"Wi-Fi group"*administrator*"out of range of LabWiFi"*"nmcli: Error: Connection activation failed: fake"*"Fix the problem or move into range of LabWiFi, then run this script again."* ]]
+    [[ "$output" != *"Wi-Fi list"* ]]
     [[ "$output" != *Warning:* ]]
 }
 
