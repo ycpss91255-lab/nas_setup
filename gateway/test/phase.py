@@ -102,6 +102,22 @@ class Phase(unittest.TestCase):
             r.install(Path(r.__file__).with_name("corp-routes.conf.example"), False)
             self.assertIn("SuccessExitStatus=75", (self.tmp/"corp-routes.service").read_text())
 
+    def test_uninstall_removes_routes(self):
+        server = HTTPServer(("127.0.0.1", 0), Router)
+        server.rows = [dict(Name=n) for n in ("corp-old", "other", "corp-old2")]
+        server.deleted, server.key, server.done = [], 1, False
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32)
+        self.cfg["GW"] = "http://127.0.0.1:" + str(server.server_port)
+        (self.tmp/"state").write_text("{}")
+        with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, STATE=self.tmp/"state"), patch.object(r, "secret", return_value="test"), patch.object(r, "log"), patch("subprocess.run") as run:
+            r.uninstall(self.cfg)
+        self.assertEqual([row["Name"] for row in server.rows], ["other"])
+        self.assertIn("disable", run.call_args_list[0].args[0])
+        self.assertFalse((self.tmp/"state").exists())
+
     def test_failure(self):
         with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
             for _ in range(5):
