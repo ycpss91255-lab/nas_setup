@@ -64,3 +64,15 @@ UNIT
     [ ! -e "$file" ]
     [ "$(grep -cx daemon-reload "$S/units")" = 2 ]
 }
+
+@test "只剩網路就緒設定時仍能檢查及移除" {
+    local file=/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf
+    install_with yes
+    [ "$status" = 0 ]
+    rm /etc/rsyslog.d/90-nas-syslog.conf
+    run bash /repo/syslog/install-syslog.sh check
+    [ "$status" = 0 ]
+    [[ "$output" == *"$file"*After=network-online.target* ]]
+    bash /repo/syslog/remove-syslog.sh here
+    [ ! -e "$file" ]
+}
