@@ -1,6 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
 $zh = $args.Count -eq 2 -and $args[0] -eq '--lang' -and $args[1] -eq 'zh'
-if ($args.Count -and !$zh -and ($args -join ' ') -ne '--lang en') { throw 'Usage: wifi-mac-windows.cmd [--lang en|zh]' }
+if ($args.Count -and !$zh -and ($args -join ' ') -ne '--lang en') { throw 'Usage: wifi-mac-windows.ps1 [--lang en|zh]' }
 
 function Format-Mac([string]$address) {
     ($address -replace '[:-]', '' -replace '(..)(?=.)', '$1-').ToUpperInvariant()
@@ -22,14 +22,14 @@ foreach ($adapter in Get-NetAdapter -Physical) {
     $screen += $line.Replace(' (Wi-Fi) MAC: ', ' （無線網卡）MAC 位址：').Replace(' (Wired) MAC: ', ' （有線）MAC 位址：').Replace('  Permanent MAC: ', '  永久 MAC 位址：').Replace('  <== Wi-Fi', '  <== 無線網卡')
 }
 
-foreach ($dir in $PSScriptRoot, [Environment]::GetFolderPath('DesktopDirectory'), $HOME) {
+foreach ($dir in (Split-Path -Parent $PSScriptRoot), [Environment]::GetFolderPath('DesktopDirectory'), $HOME) {
     if (!$dir) { continue }
     $path = Join-Path $dir "mac-$name.txt"
     try {
         Set-Content -LiteralPath $path -Value $report -Encoding UTF8
         if ($zh) { $screen; $path; '把這個檔案交給管理者' }
         else { $report; $path; 'Give this file to the lab administrator' }
-        return
+        exit 0
     } catch {
         if ($dir -eq $HOME) { throw }
     }

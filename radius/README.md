@@ -633,11 +633,13 @@ bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
 bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
 ```
 
-   - 先核對成品的 `.SHA256SUMS`，再預檢所有目的地和現有的系統子資料夾。資料夾必須可寫入、可進入。全部通過才開始複製。
-   - 每個目的地都會更新 `.SHA256SUMS` 列的檔案和 `.SHA256SUMS` 本身。
+   - 先核對成品的 `管理員用/SHA256SUMS`，再預檢所有目的地和現有的系統子資料夾。資料夾必須可寫入、可進入。全部通過才開始複製。
+   - 每個目的地都會更新 `管理員用/SHA256SUMS` 列的檔案和 `管理員用/SHA256SUMS` 本身。
      - 內容相同的檔案不動。
      - 內容不同的檔案直接換新，不另做備份。
-     - 最上層的舊版 `SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1` 若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
+     - 未列入新清單的下列舊檔會直接刪除，其他檔案保留。
+       - 最上層的 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`連線說明.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-mac-linux.sh`、`wifi-mac-macos.command`。
+       - 最上層和 `Windows/` 裡的 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1`。
      - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
    - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
@@ -662,14 +664,17 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
-| `Windows/wifi-setup-windows.cmd` + `Windows/wifi-setup-windows.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
+| `Windows/wifi-windows.cmd` | Windows 11 | 點兩下開啟選單 |
+| `Windows/scripts/wifi-windows.ps1` | Windows 11 | 依選項執行查詢或設定腳本 |
+| `Windows/scripts/wifi-mac-windows.ps1` | Windows 11 | 查 MAC，報告優先存到 `Windows/`，失敗再試桌面、家目錄 |
+| `Windows/scripts/wifi-setup-windows.ps1` | Windows 11 | 匯入 CA 到目前使用者、加入 Wi-Fi 設定、嘗試連線 |
 | `Windows/wifi-ca.crt` | Windows 11 | CA(DER),圖形介面設定時點兩下匯入 |
 | `macOS與iPhone/<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
 | `Android/wifi-ca.pem` | Android | 手動安裝用 |
 | `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `Linux/wifi-ca.pem` | Linux | 手動設定用 |
 | `連線說明.md`、`<系統>/連線說明-<系統>.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和選系統，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
-| `.SHA256SUMS` | 管理員(隱藏檔，使用者看不到) | 列出全部檔案(相對路徑)。發佈時用來核對;自己複製的話在最上層執行 `sha256sum -c .SHA256SUMS` 確認 |
+| `管理員用/SHA256SUMS` | 管理員 | 列出全部檔案(相對於成品最上層)。發佈時用來核對。自己複製的話在最上層執行 `sha256sum -c 管理員用/SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
@@ -718,18 +723,17 @@ bash wifi-setup-linux.sh --remove
 
 **Windows**
 
-- 點兩下 `Windows` 資料夾裡的 `wifi-setup-windows.cmd`(旁邊的 `.ps1` 要在)。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
+- 點兩下 `Windows` 資料夾裡的 `wifi-windows.cmd`，輸入 `1` 查網卡位址。登記完成後再開一次，輸入 `2` 設定 Wi-Fi。請保留 `scripts` 子資料夾。只有執行這次選單時使用 `ExecutionPolicy Bypass`，不會改系統設定。
 - 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。按「否」時腳本會停止，不加入 Wi-Fi 設定。
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
 - 只支援 Windows 11,其他版本會停止。
-- 驗證方式:
-  - 網卡支援 WPA3-Enterprise(`netsh wlan show drivers` 有 `WPA3-Enterprise CCMP`,中文版是 `WPA3-企業`):用 `WPA3ENT`。中文版的字樣還沒在實機確認。
-  - 其他情況用 `WPA2`,只能連 2.4G 和 5G。比對不到 `netsh` 的輸出時，也是用 `WPA2`。
-  - 用 `WPA3ENT` 加入失敗時(較舊的網卡或驅動程式),自動改用 `WPA2`。
-  - 原本已有同名的 Wi-Fi 設定時，先匯出備份;全部加入失敗就把原本的設定放回去。
-  - 也可以自己指定，例如 `wifi-setup-windows.ps1 -Security WPA2`。
-- 移除:`wifi-setup-windows.cmd -Remove`。
+- 預設使用 `WPA2`，只能連 2.4G 和 5G。在 `Windows` 資料夾開啟 PowerShell，可執行 `.\scripts\wifi-setup-windows.ps1 -Security Auto` 或指定 `-Security WPA3ENT`。
+  - `Auto` 會檢查 `netsh wlan show drivers`。有 `WPA3-Enterprise CCMP` 或中文版的 `WPA3-企業 CCMP` 時用 `WPA3ENT`，否則用 `WPA2`。中文版的字樣還沒在實機確認。
+  - 只有 `Auto` 在加入 `WPA3ENT` 失敗時會改用 `WPA2`。
+  - 原本已有同名的 Wi-Fi 設定時，先匯出備份。全部加入失敗就把原本的設定放回去。
+- 設定寫入成功就回傳 0。若連線要求失敗，腳本會提示在訊號範圍內從右下角 Wi-Fi 清單手動連線。
+- 移除時執行 `.\scripts\wifi-setup-windows.ps1 -Remove`。
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
   - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
 - 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
