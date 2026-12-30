@@ -123,3 +123,25 @@ setup() {
     [[ "$output" == *syslog-host* ]]
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
+
+@test "install 要求 vault 寄件者檔與密碼檔權限為 600" {
+    root="$BATS_TEST_TMPDIR/root"
+    vault="$root$(dirname "$pw")"
+    mkdir -p "$root/bin" "$vault" "$root/share/ca"
+    printf '#!/bin/sh\n' > "$root/bin/docker"
+    chmod +x "$root/bin/docker"
+    touch "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/ca.pem" "$root/share/ca/reader"
+    args[11]=/share/ca/ca.pem
+    args[13]=/share/ca/reader
+    run bash "$script" install "${args[@]}"
+    [ "$status" -eq 0 ]
+    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
+    for file in mail-app-pw mail-sender; do
+        chmod 600 "$vault/mail-app-pw" "$vault/mail-sender"
+        run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
+        [ "$status" -eq 0 ]
+        chmod 644 "$vault/$file"
+        run env PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
+        [ "$status" -ne 0 ]
+    done
+}

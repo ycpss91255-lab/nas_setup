@@ -9,7 +9,7 @@ import smtplib
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 
@@ -125,13 +125,24 @@ class WelcomeTest(unittest.TestCase):
         if os.geteuid() == 0:
             os.seteuid(65534)
             self.addCleanup(os.seteuid, 0)
+        sleeps = []
         for _ in range(2):
-            sleep = Mock(side_effect=[None, AssertionError("repeated backoff")])
+            sleep = Mock()
             self.assertEqual(self.app.run(state_dir=self.directory,
                                           listen=lambda sync: sync.syncrepl_refreshdone(),
                                           send=self.send, report_err=self.error,
                                           sleep=sleep, max_attempts=3), 1)
             self.error.assert_called_once_with(self.app.STATE_ERROR)
+            sleeps.append(sleep.call_args_list)
+        self.assertEqual(sleeps, [[call(3600)], []])
+        self.app._unwritten_faults.clear()
+        sleep = Mock()
+        self.assertEqual(self.app.run(state_dir=self.directory,
+                                      listen=lambda sync: sync.syncrepl_refreshdone(),
+                                      send=self.send, report_err=self.error,
+                                      sleep=sleep, max_attempts=3), 1)
+        self.assertEqual(self.error.call_count, 2)
+        sleep.assert_called_once_with(3600)
         self.assertEqual(self.state.read_text(), "{}")
         self.assertFalse((self.directory / "fault").exists())
 
@@ -404,7 +415,7 @@ class WelcomeTest(unittest.TestCase):
 
     def test_template_and_smtps(self):
         url = f"https://{uuid4().hex}"
-        sender = "sender@example.com"
+        sender = f"s{uuid4().hex}@example.com"
         sender_file = self.directory / "mail-sender"
         sender_file.write_text(sender + "\n")
         secret = secrets.token_hex(8)
