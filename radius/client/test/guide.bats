@@ -459,29 +459,45 @@ check_settings() {
     grep -q 'macOS 15 以上.*系統設定 → 一般 → 裝置管理' <<< "$help"
 }
 
-@test "macOS 與 iPhone 說明：沒有外部連結和圖片、編號步驟一行一個動作、iPhone 先查位址後關私密位址、說明 anonymous 與信任憑證" {
+@test "macOS 與 iPhone 說明：沒有外部連結和圖片、編號步驟一行一個動作、確認內容先於安裝、macOS 15 才關專用位址、iPhone 先查位址後關私密位址、說明 anonymous 與信任憑證" {
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         run grep -nF -e '://' -e '![' "$doc"
         [ "$status" -eq 1 ] || { echo "$output"; false; }
-        run grep -nE '^[0-9]+\. .* → ' "$doc"
+        run grep -nE '^[0-9]+\. .*( → |。.+|，再|還沒)' "$doc"
         [ "$status" -eq 1 ] || { echo "$output"; false; }
         for phrase in anonymous 不在空中明文傳送帳號 '管理員會檢查是否有假的 Wi-Fi' 不在訊號範圍內; do
             grep -Fq "$phrase" "$doc" || { echo "$doc 少了 $phrase"; false; }
         done
         first="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 一鍵設定$/p' "$doc")"
+        quick="$(sed -n '/^## 一鍵設定$/,/^## 連不上$/p' "$doc")"
+        confirm="$(grep -nFm1 '確認內容只有 Wi-Fi 和憑證' <<< "$quick" | cut -d: -f1)"
+        install="$(grep -nFm1 '點「安裝」' <<< "$quick" | cut -d: -f1)"
+        [ "$confirm" -lt "$install" ]
         case "$doc" in
             *-iPhone.md)
                 [[ "$first" != *"私密 Wi-Fi 位址"* && "$first" != *"專用 Wi-Fi 位址"* ]]
-                quick="$(sed -n '/^## 一鍵設定$/,/^## 連不上$/p' "$doc")"
                 [[ "$quick" == *"私密 Wi-Fi 位址"* ]]
                 [[ "${quick%%私密 Wi-Fi 位址*}" == *"點「安裝」"* ]]
+                edit="$(grep -nm1 '點.*「編輯」' <<< "$quick" | cut -d: -f1)"
+                info="$(grep -nFm1 'ⓘ' <<< "$quick" | cut -d: -f1)"
+                address="$(grep -nFm1 '私密 Wi-Fi 位址' <<< "$quick" | cut -d: -f1)"
+                [ "$edit" -lt "$info" ]
+                [ "$info" -lt "$address" ]
                 ;;
             *-macOS.md)
                 [ "$(grep -cx '```sh' <<< "$first")" -eq 1 ]
                 block="$(sed -n '/^```sh$/,/^```$/p' <<< "$first")"
                 [ "$block" = $'```sh\nbash wifi-mac-macos.command --lang zh\n```' ]
+                run grep -nE '^[0-9]+\. macOS' <<< "$quick"
+                [ "$status" -eq 1 ] || { echo "$output"; false; }
+                note="$(grep -nm1 '^macOS 15 以上.*訊號範圍內' <<< "$quick" | cut -d: -f1)"
+                address="$(grep -nFm1 '專用 Wi-Fi 位址' <<< "$quick" | cut -d: -f1)"
+                [ "$install" -lt "$note" ]
+                [ "$note" -lt "$address" ]
+                sed -n "${address}p" <<< "$quick" | grep -Eq '^[0-9]+\. .*關閉'
                 ;;
         esac
+        [ "$install" -lt "$address" ]
     done
 }
 
