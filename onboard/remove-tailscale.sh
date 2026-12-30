@@ -7,7 +7,7 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash remove-tailscale.sh here [--dry-run]
-  sudo bash remove-tailscale.sh restore [--dry-run]  還原套件來源並重裝,須用 tailscale up 重新認證
+  sudo bash remove-tailscale.sh restore  還原套件來源並重裝,須用 tailscale up 重新認證
   bash remove-tailscale.sh      check
 
 會做的事:tailscale down、停用 tailscaled、apt purge tailscale,
@@ -51,17 +51,17 @@ save_state() {
 }
 
 restore() {
-    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -f "$BACKUP/installed" ] || die "找不到 tailscale 備份"
     local f
     log "還原 tailscale 套件來源"
     for f in "$LIST" "$LIST.save"; do
-        [ ! -f "$BACKUP/${f##*/}" ] || run cp -a "$BACKUP/${f##*/}" "$f"
+        [ ! -f "$BACKUP/${f##*/}" ] || cp -a "$BACKUP/${f##*/}" "$f"
     done
     [ "$(cat "$BACKUP/installed")" = yes ] || return 0
-    run apt-get update -q
-    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y tailscale
-    run systemctl enable --now tailscaled
+    apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y tailscale
+    systemctl enable --now tailscaled
     log "節點金鑰無法還原,請執行 sudo tailscale up 重新認證並加入網路。"
 }
 
@@ -96,6 +96,7 @@ check() {
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
+[ "$cmd" != restore ] || [ $# -eq 0 ] || die "不認得的參數:$1(請看 --help)"
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY=1; shift ;;

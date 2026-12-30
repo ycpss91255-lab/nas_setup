@@ -7,7 +7,7 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash time-sync.sh here  --server NAS [--impl chrony|timesyncd] [--dry-run]
-  sudo bash time-sync.sh restore [--dry-run]  還原校時設定與服務狀態
+  sudo bash time-sync.sh restore  還原校時設定與服務狀態
   bash time-sync.sh      check --server NAS
 
   --server NAS   NAS 的名稱或 IP
@@ -50,7 +50,6 @@ parse() {
             *)         die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    [ "$cmd" != restore ] || return 0
     [ -n "$SERVER" ] || die "要給 --server"
     [[ "$SERVER" =~ ^[A-Za-z0-9.:-]+$ ]] || die "--server 不合規則:$SERVER"
     if [ -z "$IMPL" ]; then
@@ -80,7 +79,7 @@ save_state() {
     for f in "$@"; do
         [ -f "$f" ] || continue
         mkdir -p "$tmp${f%/*}"
-        cp -a "$f" "$tmp$f"
+        cp -aL "$f" "$tmp$f"
         printf '%s\0' "$f" >> "$tmp/files"
     done
     if [ "$service" = chrony ] && [ "$(systemctl show -p LoadState --value chrony 2>/dev/null)" = not-found ]; then
@@ -98,13 +97,12 @@ save_state() {
 
 restore() {
     local dir f service
-    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -f "$BACKUP/chrony/service" ] || [ -f "$BACKUP/timesyncd/service" ] || die "找不到校時備份"
     for dir in "$BACKUP/chrony" "$BACKUP/timesyncd"; do
         [ -f "$dir/service" ] || continue
         service="$(cat "$dir/service")"
         log "還原 $service 設定與服務狀態"
-        [ "$DRY" -eq 0 ] || continue
         if [ "$dir" = "$BACKUP/chrony" ]; then f="$CHRONY_DIR/nas.sources"; else f="$TSD_FILE"; fi
         [ -f "$dir$f" ] || rm -f "$f"
         if [ -f "$dir/files" ]; then
@@ -214,12 +212,13 @@ timesyncd_check() {
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
+[ "$cmd" != restore ] || [ $# -eq 0 ] || die "不認得的參數:$1(請看 --help)"
 case "$cmd" in
     here)
         parse "$@"
         [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
         "${IMPL}_here" ;;
-    restore) parse "$@"; restore ;;
+    restore) restore ;;
     check) parse "$@"; "${IMPL}_check" ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;

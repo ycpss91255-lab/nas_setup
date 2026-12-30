@@ -8,7 +8,7 @@ usage() {
 
 用法:
   sudo bash docker-engine.sh here     設定官方來源與 apt pin 並安裝(可以重複執行)
-  sudo bash docker-engine.sh restore  還原 apt 設定,原先沒有 Docker 時移除新裝的 Docker 套件
+  sudo bash docker-engine.sh restore  還原 apt 設定與原本的 Docker 套件
   sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
   sudo bash docker-engine.sh check    檢查官方套件、來源與 pin
 TXT
@@ -80,35 +80,27 @@ save_state() {
     mkdir -p "${BACKUP%/*}"
     tmp="$(mktemp -d "$BACKUP.XXXXXX")"
     for f in "$KEY" "$SRC" "$PIN"; do
-        [ ! -f "$f" ] || cp -a "$f" "$tmp/"
+        [ ! -f "$f" ] || cp -aL "$f" "$tmp/"
     done
     for f in /etc/apt/sources.list.d/*.list; do
         is_legacy_list "$f" || continue
-        cp -a "$f" "$tmp/"
+        cp -aL "$f" "$tmp/"
+    done
+    : > "$tmp/ubuntu"
+    for p in "${UBUNTU_PKGS[@]}"; do
+        if installed "$p"; then echo "$p" >> "$tmp/ubuntu"; fi
     done
     : > "$tmp/packages"
-    if ! installed docker.io && ! installed docker-ce; then
-        for p in "${PKGS[@]}"; do
-            installed "$p" || echo "$p" >> "$tmp/packages"
-        done
-    fi
+    for p in "${PKGS[@]}"; do
+        installed "$p" || echo "$p" >> "$tmp/packages"
+    done
     mv -T "$tmp" "$BACKUP"
 }
 
 restore_main() {
     need_root
     [ -f "$BACKUP/packages" ] || die "找不到 Docker 備份"
-    local f p simulation rm=()
-    while read -r p; do
-        if installed "$p"; then rm+=("$p"); fi
-    done < "$BACKUP/packages"
-    if [ "${#rm[@]}" -gt 0 ]; then
-        simulation="$(apt-get -s remove "${rm[@]}")" || die "模擬移除 Docker 失敗"
-        while read -r p; do
-            [[ " ${rm[*]} " == *" $p "* ]] || die "會連帶移除 $p,停止"
-        done < <(awk '/^Remv / {print $2}' <<< "$simulation")
-        DEBIAN_FRONTEND=noninteractive apt-get remove -y -q "${rm[@]}" </dev/null || die "移除 Docker 失敗"
-    fi
+    local f p simulation rm=() args=()
     log "還原 Docker 的 apt 來源、金鑰與 pin"
     for f in "$KEY" "$SRC" "$PIN"; do
         if [ -f "$BACKUP/${f##*/}" ]; then cp -a "$BACKUP/${f##*/}" "$f"
@@ -117,6 +109,24 @@ restore_main() {
     for f in "$BACKUP"/*.list; do
         [ ! -f "$f" ] || cp -a "$f" /etc/apt/sources.list.d/
     done
+    while read -r p; do
+        if installed "$p"; then rm+=("$p"); fi
+    done < "$BACKUP/packages"
+    if [ -s "$BACKUP/ubuntu" ]; then
+        apt-get update -q || die "apt-get update 失敗"
+        mapfile -t args < "$BACKUP/ubuntu"
+        for p in "${rm[@]}"; do args+=("$p-"); done
+        args=(install -y -q "${args[@]}")
+    elif [ "${#rm[@]}" -gt 0 ]; then
+        args=(remove -y -q "${rm[@]}")
+    else
+        return 0
+    fi
+    simulation="$(apt-get -s "${args[@]}")" || die "模擬還原 Docker 套件失敗"
+    while read -r p; do
+        [[ " ${rm[*]} " == *" $p "* ]] || die "會連帶移除 $p,停止"
+    done < <(awk '/^Remv / {print $2}' <<< "$simulation")
+    DEBIAN_FRONTEND=noninteractive apt-get "${args[@]}" </dev/null || die "還原 Docker 套件失敗"
 }
 
 here_main() {

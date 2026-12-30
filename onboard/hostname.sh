@@ -7,7 +7,7 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash hostname.sh here  --name NAME [--dry-run]
-  sudo bash hostname.sh restore [--dry-run]  還原原本的主機名稱與設定檔
+  sudo bash hostname.sh restore  還原原本的主機名稱與設定檔
   bash hostname.sh      check --name NAME
 
   --name NAME   主機名稱(英數字與 -,開頭結尾不能是 -)
@@ -50,16 +50,15 @@ save_state() {
     mkdir -p "${BACKUP%/*}"
     tmp="$(mktemp -d "$BACKUP.XXXXXX")"
     printf '%s\n' "$1" > "$tmp/name"
-    cp -a "$HOSTS_FILE" "$tmp/hosts"
-    [ ! -f "$CLOUD_DROPIN" ] || cp -a "$CLOUD_DROPIN" "$tmp/cloud"
+    cp -aL "$HOSTS_FILE" "$tmp/hosts"
+    [ ! -f "$CLOUD_DROPIN" ] || cp -aL "$CLOUD_DROPIN" "$tmp/cloud"
     mv -T "$tmp" "$BACKUP"
 }
 
 restore() {
-    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -f "$BACKUP/name" ] || die "找不到主機名稱備份"
     log "還原主機名稱、$HOSTS_FILE 與 cloud-init 設定"
-    [ "$DRY" -eq 1 ] && return 0
     set_name "$(cat "$BACKUP/name")"
     cat "$BACKUP/hosts" > "$HOSTS_FILE"
     if [ -f "$BACKUP/cloud" ]; then cp -a "$BACKUP/cloud" "$CLOUD_DROPIN"
@@ -75,7 +74,6 @@ parse() {
             *)         die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
-    [ "$cmd" != restore ] || return 0
     [ -n "$NAME" ] || die "要給 --name"
     [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "主機名稱不合規則:$NAME"
 }
@@ -123,9 +121,10 @@ check() {
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
+[ "$cmd" != restore ] || [ $# -eq 0 ] || die "不認得的參數:$1(請看 --help)"
 case "$cmd" in
     here)  parse "$@"; here ;;
-    restore) parse "$@"; restore ;;
+    restore) restore ;;
     check) parse "$@"; check ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
