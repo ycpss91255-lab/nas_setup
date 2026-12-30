@@ -91,8 +91,8 @@ check_keys() {
 rules_loaded() { ( check_keys ) >/dev/null 2>&1; }
 
 settle_rules() {
-    local i
-    for i in $(seq 30); do
+    local _
+    for _ in $(seq 30); do
         [ "$(systemctl show -p ActiveState --value audit-rules 2>/dev/null)" = activating ] || return 0
         sleep 1
     done
@@ -135,7 +135,7 @@ CONF
 configure_plugin() {
     local active="$1"
     [ -f "$PLUGIN" ] || die "找不到 audisp-syslog 設定檔 $PLUGIN"
-    [ -e "$PLUGIN.bak-nas" ] || cp -a "$PLUGIN" "$PLUGIN.bak-nas"
+    [ -e /etc/audit/syslog.conf.bak-nas ] || cp -a "$PLUGIN" /etc/audit/syslog.conf.bak-nas
     sed -i -E '/^[[:space:]]*(active|args)[[:space:]]*=/d' "$PLUGIN"
     printf 'active = %s\nargs = LOG_INFO LOG_AUTHPRIV interpret\n' "$active" >> "$PLUGIN"
 }
