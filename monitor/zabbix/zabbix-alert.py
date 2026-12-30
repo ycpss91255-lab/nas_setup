@@ -375,10 +375,10 @@ def syslog_host(conf):
 def remove_old_mail(auth):
     for a in call("action.get", {"output": ["actionid"], "filter": {"name": OLD_ACTION_NAME}}, auth):
         state.write("action.delete", [a["actionid"]], auth)
-        log(f"syslog: removed old action {OLD_ACTION_NAME}")
+        log(f"syslog: disabled old action {OLD_ACTION_NAME}")
     for m in call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": OLD_MEDIA_NAME}}, auth):
         state.write("mediatype.delete", [m["mediatypeid"]], auth)
-        log(f"syslog: removed old media type {OLD_MEDIA_NAME}")
+        log(f"syslog: disabled old media type {OLD_MEDIA_NAME}")
 
 
 def section_syslog(auth, conf):
@@ -479,6 +479,15 @@ def previously_applied(auth):
 
 
 def main():
+    from zabbix_state import StateError
+
+    try:
+        run()
+    except StateError as e:
+        die(str(e))
+
+
+def run():
     from zabbix_state import State, read, restore
 
     global state
@@ -489,8 +498,10 @@ def main():
             log(f"No alert state at {path}, nothing to remove")
             return
         log(f"Zabbix API {wait_api()}")
-        restore(call, remove_login(), data, ("action", "user", "mediatype", "trigger", "item",
-                                             "usermacro", "host", "hostgroup"))
+        problems = restore(call, remove_login(), data, ("action", "user", "mediatype", "trigger", "item",
+                                                        "usermacro", "host", "hostgroup"))
+        if problems:
+            die("\n".join(problems))
         os.unlink(path)
         log("alert remove done")
         return

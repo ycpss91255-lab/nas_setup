@@ -61,7 +61,8 @@ def provision_all(token):
 
 def main():
     if sys.argv[1:] == ["remove"]:
-        log("Provision only synchronizes users. Accounts are handled by setup remove.")
+        log("Provision has a read-only mount and its role only allows user.get and user.provision. "
+            "setup remove resynchronizes LDAP roles and groups using the restored directory mappings.")
         return
     log(f"start: every {INTERVAL}s, token file {TOKEN_FILE}")
     while True:

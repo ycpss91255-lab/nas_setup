@@ -29,6 +29,7 @@ SERVICE_USER = "zbx-provision"
 TOKEN_NAME = "provision"
 TOKEN_FILE = os.path.join(SECRETS, "provision", "token")
 DIRECTORY_NAME = "LDAP"
+BIND_DN = f"uid={LDAP_BIND_USER},ou=people,{LDAP_BASE_DN}"
 DASHBOARD_ID = "1"
 DASHBOARD_NAME = "Nodes overview"
 DASHBOARD_NAME_PREFIX = "Nodes: "
@@ -355,7 +356,7 @@ def admin_login(change_password=True):
             time.sleep(LOGIN_RETRY_DELAY)
         if attempt % 2 == 0:
             try:
-                return call("user.login", {"username": "Admin", "password": password})
+                return call("user.login", {"username": "Admin", "password": password}), None
             except ApiError:
                 continue
         try:
@@ -365,8 +366,10 @@ def admin_login(change_password=True):
             pass
     if not auth:
         die("Admin login failed with admin_password and with the default password")
-    if not change_password:
-        return auth
+    return auth, password
+
+
+def change_admin_password(auth, password):
     admin = call("user.get", {"output": ["userid"], "filter": {"username": "Admin"}}, auth)[0]
     call("user.update", {"userid": admin["userid"], "current_passwd": DEFAULT_ADMIN_PASSWORD,
                          "passwd": password}, auth)
@@ -393,7 +396,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     managed = set(groupids.values())
     current = {h["host"]: h for h in call("host.get", {
         "output": ["hostid", "host"], "selectHostGroups": ["groupid"],
-        "selectParentTemplates": ["templateid"], "selectMacros": ["hostmacroid", "macro", "value"],
+        "selectParentTemplates": ["templateid"], "selectMacros": ["hostmacroid", "macro", "value", "type", "description"],
     }, auth)}
     seen = set()
     unassigned = []
@@ -428,9 +431,11 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
         old_templates = {t["templateid"] for t in host["parentTemplates"]}
         templates = (old_templates - gpu_managed) | base | gpu_tpl
         clear = (old_templates & gpu_managed) - gpu_tpl
-        old_macros = {m["macro"]: m["value"] for m in host["macros"]}
+        old_macros = {m["macro"]: m for m in host["macros"]}
         new_macros = dict(old_macros)
-        new_macros.update(macros)
+        for key, value in macros.items():
+            if old_macros.get(key, {}).get("value") != value:
+                new_macros[key] = {"macro": key, "value": value}
         if node["port"] == "9100":
             new_macros.pop("{$NODE_EXPORTER_PORT}", None)
         if not custom_gpu_port:
@@ -442,7 +447,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
             "hostid": host["hostid"],
             "groups": [{"groupid": g} for g in groups],
             "templates": [{"templateid": t} for t in sorted(templates)],
-            "macros": [{"macro": k, "value": v} for k, v in new_macros.items()],
+            "macros": list(new_macros.values()),
         }
         if clear:
             params["templates_clear"] = [{"templateid": t} for t in sorted(clear)]
@@ -514,7 +519,7 @@ def ensure_usergroup(auth, name, params):
     return grpid
 
 
-def ensure_directory(auth, mappings):
+def ensure_directory(auth, mappings, found):
     for value, label in ((LDAP_HOST, "LDAP_HOST"), (LDAP_BASE_DN, "LDAP_BASE_DN"),
                          (LDAP_BIND_USER, "LDAP_BIND_USER")):
         if not value:
@@ -525,7 +530,7 @@ def ensure_directory(auth, mappings):
         "port": LDAP_PORT,
         "base_dn": "ou=people," + LDAP_BASE_DN,
         "search_attribute": "uid",
-        "bind_dn": f"uid={LDAP_BIND_USER},ou=people,{LDAP_BASE_DN}",
+        "bind_dn": BIND_DN,
         "bind_password": read_secret("ldap_bind_password"),
         "start_tls": "0",
         "group_basedn": "ou=group," + LDAP_BASE_DN,
@@ -536,8 +541,6 @@ def ensure_directory(auth, mappings):
         "provision_status": "1",
         "provision_groups": mappings,
     }
-    found = [d for d in call("userdirectory.get", {"output": ["userdirectoryid", "name"]}, auth)
-             if d["name"] == DIRECTORY_NAME]
     if found:
         dirid = found[0]["userdirectoryid"]
         state.write("userdirectory.update", dict(params, userdirectoryid=dirid), auth)
@@ -583,9 +586,8 @@ def ensure_service_user(auth):
     tokenid = state.write("token.create", {"name": TOKEN_NAME, "userid": userid}, auth)["tokenids"][0]
     token = state.write("token.generate", [tokenid], auth)[0]["token"]
     write_secret(path, token)
-    if state.path:
-        state.data["token_digest"] = hashlib.sha256(token.encode()).hexdigest()
-        state.save()
+    state.data["token_digest"] = hashlib.sha256(token.encode()).hexdigest()
+    state.save()
     log(f"provision token written to {path}")
 
 
@@ -678,6 +680,15 @@ def sync_group_dashboard(auth, name, groupid, usrgrpid):
 
 
 def main():
+    from zabbix_state import StateError
+
+    try:
+        run()
+    except StateError as e:
+        die(str(e))
+
+
+def run():
     from zabbix_state import State, read, restore
 
     global state
@@ -688,9 +699,14 @@ def main():
             log(f"No setup state at {path}, nothing to remove")
             return
         log(f"Zabbix API {wait_api()}")
-        auth = admin_login(change_password=False)
-        restore(call, auth, data, ("dashboard", "token", "user", "userdirectory", "usergroup",
-                                   "role", "host", "trigger", "item", "template", "hostgroup"), log)
+        auth, _ = admin_login(change_password=False)
+        if data["before"].get("userdirectory"):
+            password = read_secret("ldap_bind_password", required=False)
+            if password:
+                for directory in data["before"]["userdirectory"].values():
+                    directory["bind_password"] = password
+        problems = restore(call, auth, data, ("dashboard", "token", "user", "userdirectory", "usergroup",
+                                              "role", "host", "trigger", "item", "template", "hostgroup"), log)
         if "token_digest" in data:
             try:
                 with open(TOKEN_FILE, "rb") as f:
@@ -699,6 +715,8 @@ def main():
                     os.unlink(TOKEN_FILE)
             except FileNotFoundError:
                 pass
+        if problems:
+            die("\n".join(problems))
         os.unlink(path)
         log("setup remove done")
         return
@@ -707,14 +725,22 @@ def main():
     check_node_access(entries, nodes)
     version = wait_api()
     log(f"Zabbix API {version}")
-    auth = admin_login()
+    auth, password = admin_login()
     if "SETUP_STATE" not in os.environ:
         try:
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         except OSError as e:
-            log(f"warning: {e}")
+            die(str(e))
     state = State(path, call, log, lambda: call("user.get", {
-        "output": ["userid"], "filter": {"username": SERVICE_USER}}, auth))
+        "output": ["userid"], "filter": {"username": SERVICE_USER}}, auth), setup_auth=auth)
+    found = [d for d in call("userdirectory.get", {"output": ["userdirectoryid", "name", "bind_dn"]}, auth)
+             if d["name"] == DIRECTORY_NAME]
+    if (found and found[0]["userdirectoryid"] not in state.data["created"].get("userdirectory", [])
+            and found[0].get("bind_dn") != BIND_DN):
+        die("LDAP bind_dn differs. The API cannot read the old bind password and remove cannot restore it. "
+            "Set the existing bind_dn to the configured value or rename the directory first.")
+    if password:
+        auth = change_admin_password(auth, password)
     names = [GROUP_PREFIX + e["name"] for e in entries if not e["super"]] + [UNASSIGNED]
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth), ensure_extra_template(auth))
@@ -737,7 +763,7 @@ def main():
         usrgrpids[e["name"]] = grpid
         for g in e["ldap"]:
             mappings.append({"name": g, "roleid": role, "user_groups": [{"usrgrpid": grpid}]})
-    dirid = ensure_directory(auth, mappings)
+    dirid = ensure_directory(auth, mappings, found)
     disabled = call("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": "Disabled"}}, auth)
     if not disabled:
         die("user group Disabled not found")

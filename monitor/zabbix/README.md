@@ -233,7 +233,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`(固定每 10 秒);agent item 的 timeout 6 秒(`net.dns` 最多 2 次 x 2 秒);trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只送那一則) |
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只算一則) |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
-| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink`(主機 `Lab DNS` 或名稱含 `Lab uplink down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
+| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink`(主機 `Lab DNS` 或名稱含 `Lab uplink down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會停用舊版的 `Lab mail` media type 與 action |
 | `all` | 上面四項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
 
 - DNS 由 compose 裡的 `zabbix-agent`(Zabbix agent 2)去查，不用節點上的 agent，也不是 server 的 simple check:
@@ -246,7 +246,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 - `Services` host group 只有 Super admin 看得到。
 - `Lab DNS`、`NAS` 建立時加 tag `managed-by=zabbix-alert`。已經有同名主機但沒有這個 tag 時，`zabbix-alert` 停止並報錯，不會接管別人建的主機;確定要交給它管，就在那台主機加上這個 tag。
 - `zabbix-alert` 開始前先檢查這次要管的主機(`dns` → `Lab DNS`、`nas` → `NAS`),有一台沒有 tag 就什麼都不做。
-- 有 tag 的主機由 `zabbix-alert` 全權管理：主機上不是從範本繼承的 item / trigger 都會同步成 `zabbix-alert` 的設定，**手動建在這台主機上的 item / trigger 會被刪掉**。手動連結的範本和它們的 item / trigger、其他介面，以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。要加自己的檢查，放在範本裡再連結。
+- 有 tag 的主機由 `zabbix-alert` 全權管理：主機上不是從範本繼承的 item / trigger 都會同步成 `zabbix-alert` 的設定，**套用前手動建立且不在設定中的 item / trigger 會被停用**。手動連結的範本和它們的 item / trigger、其他介面，以及不是 `zabbix-alert` 設定的 macro(含 secret macro)都保留。要加自己的檢查，放在範本裡再連結。
 
 ### 告警怎麼送(NAS Syslog)
 
@@ -347,7 +347,11 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 - setup 預設寫到 `$SECRETS_DIR/state/setup.json`（NAS 上的 `secrets/state/setup.json`），可用 `SETUP_STATE` 指定檔案。
 - alert 預設寫到 `/run/zabbix/state/alert.json`，可用 `ALERT_STATE` 指定檔案。請先建立 NAS 上的 `/share/Container/monitor/zabbix/state` 並讓 alert 容器可寫入。自訂路徑也要有可寫的持久掛載，移除時使用相同路徑。
 
-狀態檔無法寫入時，套用仍會繼續並印出警告，可能無法完整還原。若缺少狀態檔，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。**舊版已套用的環境無法自動還原，請使用套用前的資料庫備份。** 偵測到舊版服務帳號、受管服務主機或含上行中斷條件的既有告警動作時，缺少狀態檔的腳本會警告並略過記錄。
+狀態檔寫入失敗時，腳本會停止套用。若一開始就無法寫入，腳本不會變更 Zabbix 設定。缺少狀態檔時，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。
+
+**舊版環境升級前請先停止 provision。** 若偵測到舊版已套用但沒有狀態檔，腳本會警告並以新版第一次套用前的狀態為還原點。若既有 `LDAP` 目錄的 `bind_dn` 與設定不同，setup 會拒絕套用，因為 API 讀不回原密碼。請先手動調整 `bind_dn` 或將目錄改名。還原既有目錄時，setup 會使用 `secrets/ldap_bind_password`，請確認該密碼仍適用。
+
+套用時會停用並保留既有的過時監控項、觸發條件、舊郵件動作與媒體類型。需要替換的同名 token 也會停用並改名。`remove` 會恢復這些物件，並保留管理者在套用後新增的通知媒體與巨集。
 
 保持 web 和資料庫運作，在 NAS 的 Compose 專案目錄依序執行，專案名稱以 Container Station 為準。確認每一步成功後再繼續。各腳本只在還原成功後刪除自己的狀態檔，失敗時可排除原因後重試。
 
@@ -359,9 +363,9 @@ docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py re
 ```
 
 - alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。alert 解除範本時會清除該範本的監控項與歷史資料，`remove` 重新連結範本後無法還原歷史資料，儀表板會改指向新建立的監控項。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
-- provision 只呼叫 `user.provision` 同步帳號。其 `remove` 只印說明，不呼叫 API，已同步的角色與群組無法還原。
-- setup 先還原驗證與資料保留設定，再還原儀表板頁面、元件、分享權限及其他既有物件。既有主機會保留，只撤銷套用造成的群組與範本變更。只有 setup 新建的 LDAP 目錄及其所屬 JIT 帳號會被刪除。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
-- Zabbix API 不回傳 LDAP bind 密碼，既有同名目錄被覆寫的密碼需手動重設。套用時已清除的舊監控項目、舊郵件告警及歷史資料也無法由狀態檔復原。
+- provision 使用唯讀掛載，服務角色只能呼叫 `user.get` 和 `user.provision`。其 `remove` 只印說明，不呼叫 API。
+- setup 先還原驗證與資料保留設定，再還原儀表板頁面、元件、分享權限及其他既有物件。若儀表板引用找不到唯一對應，會暫時移除該欄位，完成其餘還原後回報失敗並保留狀態檔，供修正後重試。
+- setup 會保留既有主機，只撤銷套用造成的群組與範本變更。還原 LDAP 目錄後，setup 會刪除新建目錄下套用後才出現的 JIT 帳號，依還原後的目錄對應重新同步既有佈建帳號的角色與群組，再刪除新建目錄。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
 
 ### 刪除整個應用程式
 

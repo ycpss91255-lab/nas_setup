@@ -3,6 +3,10 @@ import os
 import tempfile
 
 KEYS = {"hostgroup": "groupid", "usergroup": "usrgrpid", "usermacro": "hostmacroid"}
+COLLECTION_FIELDS = {
+    "macros": ("macro", "value", "description", "type"),
+    "medias": ("mediatypeid", "sendto", "active", "severity", "period"),
+}
 SELECT = {
     "host": {"selectHostGroups": ["groupid"], "selectParentTemplates": ["templateid"],
              "selectMacros": "extend", "selectInterfaces": "extend"},
@@ -49,11 +53,9 @@ def original(obj, row, params):
         interface = ("interfaceid", "type", "main", "useip", "ip", "dns", "port")
         row["interfaces"] = [fields(i, interface + (("details",) if i["type"] == "2" else ()))
                              for i in row.get("interfaces", [])]
-    if obj in ("template", "host"):
-        row["macros"] = [fields(m, ("macro", "value", "description", "type")) for m in row["macros"]]
-    if obj == "user":
-        row["medias"] = [fields(m, ("mediatypeid", "sendto", "active", "severity", "period"))
-                         for m in row["medias"]]
+    for field, allowed in COLLECTION_FIELDS.items():
+        if field in params:
+            row[field] = [fields(v, allowed) for v in row[field]]
     if obj == "dashboard":
         params = dict(params, name=None)
     if obj == "action" and row["filter"]["evaltype"] != "3":
@@ -65,7 +67,7 @@ def original(obj, row, params):
 
 DASHBOARD_REFS = {
     "4": ("item", "itemid", "key_"),
-    "5": ("itemprototype", "itemid", "name"),
+    "5": ("itemprototype", "itemid", "key_"),
     "6": ("graph", "graphid", "name"),
     "7": ("graphprototype", "graphid", "name"),
 }
@@ -98,7 +100,7 @@ def dashboard_refs(call, auth, params):
     return refs
 
 
-def restore_dashboard(call, auth, params, refs, log):
+def restore_dashboard(call, auth, params, refs, problems):
     current = dashboard_refs(call, auth, params)
     for (obj, key, label), widget, field in list(dashboard_fields(params)):
         ident = str(field["value"])
@@ -112,29 +114,30 @@ def restore_dashboard(call, auth, params, refs, log):
                 field["value"] = rows[0][key]
                 continue
         widget["fields"].remove(field)
-        log(f"warning: dashboard {params['dashboardid']} removed field {field['name']}, {obj} {ident} unavailable")
+        problems.append(f"dashboard {params['dashboardid']} removed field {field['name']}, {obj} {ident} unavailable")
+
+
+class StateError(Exception):
+    pass
 
 
 class State:
-    def __init__(self, path, call, log, legacy):
+    def __init__(self, path, call, log, legacy, setup_auth=None):
         self.path = path
         self.call = call
         self.log = log
         try:
             self.data = read(path)
-            if self.data is None:
-                if legacy():
-                    log(f"warning: previous installation without {path}, cannot restore automatically")
-                    self.path = None
-                    return
-                self.data = {"created": {}, "before": {}, "links": {}}
-                self.save()
         except OSError as e:
-            self.disable(e)
-
-    def disable(self, error):
-        self.log(f"warning: cannot save {self.path}: {error}, automatic restore unavailable")
-        self.path = None
+            raise StateError(f"cannot read {path}: {e}") from e
+        if self.data is None:
+            self.data = {"created": {}, "before": {}, "links": {}}
+            if setup_auth:
+                users = call("user.get", {"output": ["userid", "userdirectoryid"]}, setup_auth)
+                self.data["users"] = {u["userid"]: u["userdirectoryid"] for u in users}
+            if legacy():
+                log(f"warning: previous installation without {path}, remove will restore to the state before this run")
+        self.save()
 
     def save(self):
         try:
@@ -147,16 +150,28 @@ class State:
                 os.unlink(tmp)
                 raise
         except OSError as e:
-            self.disable(e)
+            raise StateError(f"cannot save {self.path}: {e}") from e
 
     def write(self, method, params, auth):
-        if not self.path:
-            return self.call(method, params, auth)
         obj, verb = method.split(".")
         key = KEYS.get(obj, obj + "id")
         created = self.data["created"].setdefault(obj, [])
         before = self.data["before"]
-        additions = {}
+        if verb == "delete":
+            remove = [i for i in params if i in created]
+            if remove:
+                self.call(method, remove, auth)
+                created[:] = [i for i in created if i not in remove]
+                self.save()
+            for ident in params:
+                if ident in remove:
+                    continue
+                update = {key: ident, "status": "1"}
+                if obj == "token":
+                    token = self.call("token.get", {"tokenids": [ident], "output": ["name"]}, auth)[0]
+                    update["name"] = f"{token['name']}-disabled-{ident}"
+                self.write(obj + ".update", update, auth)
+            return {key + "s": params}
         if verb == "update":
             if obj in ("authentication", "housekeeping"):
                 if obj not in before:
@@ -176,18 +191,14 @@ class State:
                     if obj == "host":
                         for field in ("groups", "templates"):
                             if field in params:
-                                additions[field] = [v for v in params[field] if v not in old[field]]
-                    self.save()
-        result = self.call(method, params, auth)
-        if not self.path:
-            return result
-        if additions:
-            added = self.data.setdefault("added", {}).setdefault(ident, {})
-            for field, values in additions.items():
-                known = added.setdefault(field, [])
-                known.extend(v for v in values if v not in known)
-        if verb == "create":
-            created.extend(result[key + "s"])
+                                added = self.data.setdefault("added", {}).setdefault(ident, {})
+                                known = added.setdefault(field, [])
+                                known.extend(v for v in params[field] if v not in old[field] and v not in known)
+                for field in COLLECTION_FIELDS:
+                    if field in params:
+                        applied = self.data.setdefault("applied", {}).setdefault(obj, {})
+                        applied.setdefault(ident, {})[field] = params[field]
+                self.save()
         elif verb in ("massadd", "massremove"):
             add = verb == "massadd"
             host = params["hosts"][0]["hostid"] if add else params["hostids"][0]
@@ -197,11 +208,53 @@ class State:
                 del links[tpl]
             else:
                 links[tpl] = add
-        self.save()
+            self.save()
+        result = self.call(method, params, auth)
+        if verb == "create":
+            ids = result[key + "s"]
+            created.extend(ids)
+            try:
+                self.save()
+            except StateError:
+                try:
+                    self.call(obj + ".delete", ids, auth)
+                except Exception as e:
+                    self.log(f"warning: cannot delete {obj} {ids}: {e}")
+                raise
         return result
 
 
+def merge_collection(field, saved, applied, current):
+    def key(entry):
+        if field == "macros":
+            return entry["macro"]
+        return entry["mediatypeid"], entry["sendto"]
+
+    known = [key(v) for v in saved + applied]
+    saved.extend(fields(v, COLLECTION_FIELDS[field]) for v in current if key(v) not in known)
+    if field == "macros":
+        ids = {m["macro"]: m["hostmacroid"] for m in current if "hostmacroid" in m}
+        for macro in saved:
+            if "value" not in macro and macro["macro"] in ids:
+                macro["hostmacroid"] = ids[macro["macro"]]
+
+
+def restore_users(call, auth, baseline, directories, log):
+    users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+    jit = [u["userid"] for u in users if u["userdirectoryid"] in directories and u["userid"] not in baseline]
+    if jit:
+        call("user.delete", jit, auth)
+    for user in users:
+        ident = user["userid"]
+        if ident in baseline and user["userdirectoryid"] != "0":
+            try:
+                call("user.provision", [ident], auth)
+            except Exception as e:
+                log(f"warning: cannot provision user {ident}: {e}")
+
+
 def restore(call, auth, data, order, log=print):
+    problems = []
     before = data["before"]
     for obj in ("authentication", "housekeeping"):
         if obj in before:
@@ -220,16 +273,25 @@ def restore(call, auth, data, order, log=print):
         saved = before.get(obj, {})
         created = data["created"].get(obj, [])
         ids = list(saved) + created
-        if not ids:
+        if not ids and obj != "userdirectory":
             continue
         key = KEYS.get(obj, obj + "id")
         query = {key + "s": ids, "output": [key]}
         if obj == "host":
             query["selectParentTemplates"] = ["templateid"]
             query["selectHostGroups"] = ["groupid"]
-        rows = {r[key]: r for r in call(obj + ".get", query, auth)}
+        applied = data.get("applied", {}).get(obj, {})
+        if applied:
+            query["selectMedias" if obj == "user" else "selectMacros"] = "extend"
+        rows = {r[key]: r for r in call(obj + ".get", query, auth)} if ids else {}
+        existing = [i for i in created if i in rows]
+        if obj == "token" and existing:
+            call("token.delete", existing, auth)
+            existing = []
         for ident, params in saved.items():
             if ident in rows:
+                for field, values in applied.get(ident, {}).items():
+                    merge_collection(field, params[field], values, rows[ident][field])
                 if obj == "host":
                     added = data.get("added", {}).get(ident, {})
                     for field, source in (("templates", "parentTemplates"), ("groups", "hostgroups")):
@@ -240,13 +302,10 @@ def restore(call, auth, data, order, log=print):
                             if field == "templates":
                                 params["templates_clear"] = [t for t in extra if t in added.get(field, [])]
                 if obj == "dashboard":
-                    restore_dashboard(call, auth, params, data.get("dashboard_refs", {}).get(ident, {}), log)
+                    restore_dashboard(call, auth, params, data.get("dashboard_refs", {}).get(ident, {}), problems)
                 call(obj + ".update", params, auth)
-        existing = [i for i in created if i in rows]
+        if obj == "userdirectory" and (existing or "users" in data):
+            restore_users(call, auth, data.get("users", {}), existing, log)
         if existing:
-            if obj == "userdirectory":
-                users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
-                jit = [u["userid"] for u in users if u["userdirectoryid"] in existing]
-                if jit:
-                    call("user.delete", jit, auth)
             call(obj + ".delete", existing, auth)
+    return problems
