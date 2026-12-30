@@ -102,23 +102,54 @@ class Phase(unittest.TestCase):
             r.install(Path(r.__file__).with_name("corp-routes.conf.example"), False)
             self.assertIn("SuccessExitStatus=75", (self.tmp/"corp-routes.service").read_text())
 
-    def test_uninstall_removes_routes(self):
+    def router(self, rows):
         server = HTTPServer(("127.0.0.1", 0), Router)
-        server.rows = [dict(Name=n) for n in ("corp-old", "other", "corp-old2")]
+        server.rows = [dict(Name=n) for n in rows]
         server.deleted, server.key, server.done = [], 1, False
         Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32)
         self.cfg["GW"] = "http://127.0.0.1:" + str(server.server_port)
-        (self.tmp/"corp-routes.timer").touch()
-        (self.tmp/"corp-routes.service").touch()
-        (self.tmp/"state").write_text("{}")
-        with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, LOCK=self.tmp/"lock", STATE=self.tmp/"state"), patch.object(r, "secret", return_value="test"), patch.object(r, "log"), patch("subprocess.run") as run:
-            r.uninstall(self.cfg)
+        return server
+
+    def uninstall(self):
+        names = ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric")
+        with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, CONF=self.tmp/"conf", LOCK=self.tmp/"lock", STATE=self.tmp/"state", METRIC=self.tmp/"metric"), \
+                patch.object(r, "config", return_value=self.cfg), patch.object(r, "secret", return_value="test"), patch.object(r, "log"), \
+                patch.object(r.os, "geteuid", return_value=0), patch.object(r.sys, "argv", ["corp_routes.py", "uninstall"]), patch("subprocess.run") as run:
+            try:
+                r.main()
+            finally:
+                self.left = [n for n in names if (self.tmp/n).exists()]
+        return [call.args[0] for call in run.call_args_list]
+
+    def test_uninstall_after_sync(self):
+        server = self.router(["corp-old", "other", "corp-old2"])
+        for name in ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric"):
+            (self.tmp/name).write_text("{}")
+        calls = self.uninstall()
         self.assertEqual([row["Name"] for row in server.rows], ["other"])
-        self.assertIn("disable", run.call_args_list[0].args[0])
-        self.assertFalse((self.tmp/"state").exists())
+        self.assertTrue(server.done)
+        self.assertEqual(self.left, [])
+        self.assertIn("disable", calls[0])
+        self.assertIn("daemon-reload", calls[-1])
+
+    def test_uninstall_router_down_keeps_script(self):
+        self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32, GW="http://127.0.0.1:9")
+        for name in ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric"):
+            (self.tmp/name).write_text("{}")
+        with self.assertRaises(Exception):
+            self.uninstall()
+        self.assertIn("corp_routes.py", self.left)
+        self.assertIn("state", self.left)
+
+    def test_uninstall_idempotent(self):
+        server = self.router(["other"])
+        calls = self.uninstall()
+        self.assertEqual([row["Name"] for row in server.rows], ["other"])
+        self.assertEqual(self.left, [])
+        self.assertEqual(calls, [["systemctl", "daemon-reload"]])
 
     def test_failure(self):
         with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
