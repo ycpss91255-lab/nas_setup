@@ -149,6 +149,45 @@ class Jump(unittest.TestCase):
             with self.assertRaises(ValueError):
                 j.names(self.cfg)
 
+    def test_protected_before_confirm_after_confirm_and_reapply(self):
+        cfg = dict(self.cfg, SETTLE_SEC="0")
+        marker = j.STATE / "confirmed"
+
+        def command(*args, **kwargs):
+            if args[:3] == ("ip", "route", "get"):
+                if args[-1] == cfg["PROBE_IP"]:
+                    return f"via {cfg['GW']} dev {cfg['LAB_IF']}"
+                return "dev " + cfg["CORP_IF"]
+            if args[:2] == ("systemctl", "is-active"):
+                return "active"
+            if args[:2] == ("systemctl", "show"):
+                return "waiting" if "SubState" in args else "0"
+            return ""
+
+        dns = ["Global: " + cfg["JUMP_DNS"], "Global: ~."]
+        with patch.object(j, "run", side_effect=command), patch.object(j, "settings", return_value="no"), \
+                patch.object(j, "default"), patch.object(j, "profiles"), patch.object(j, "names"), \
+                patch.object(j, "global_dns", return_value=dns):
+            j.apply(cfg)
+            j.UPLINK.write_text("OTHER=value")
+            with self.assertRaisesRegex(ValueError, "受保護"):
+                j.verify(cfg)
+            j.UPLINK.unlink()
+            with patch("sys.argv", ["jump-gateway", "confirm"]), patch.object(j, "config", return_value=cfg), \
+                    patch.object(j.os, "geteuid", return_value=0), patch("builtins.open"), patch.object(j.fcntl, "flock"):
+                j.main()
+            j.UPLINK.write_text("OTHER=value")
+            j.verify(cfg)
+            self.assertTrue(marker.exists())
+            j.rollback(cfg)
+            self.assertFalse(j.UPLINK.exists())
+            self.assertFalse(marker.exists())
+            j.apply(cfg)
+            self.assertFalse(marker.exists())
+            j.UPLINK.write_text("OTHER=value")
+            with self.assertRaisesRegex(ValueError, "受保護"):
+                j.verify(cfg)
+
     def test_hashes(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(j, "NETPLAN", j.Path(tmp)), patch.object(j, "run", return_value=""), patch.object(j, "settings", side_effect=lambda con, key: con):
             for name in ("lab", "mobile", "other"):
