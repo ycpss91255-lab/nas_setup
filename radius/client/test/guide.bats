@@ -483,6 +483,8 @@ check_settings() {
                 address="$(grep -nFm1 '私密 Wi-Fi 位址' <<< "$quick" | cut -d: -f1)"
                 [ "$edit" -lt "$info" ]
                 [ "$info" -lt "$address" ]
+                run grep -nE '^[0-9]+\. .*抄下.*交給' "$doc"
+                [ "$status" -eq 1 ] || { echo "$output"; false; }
                 ;;
             *-macOS.md)
                 [ "$(grep -cx '```sh' <<< "$first")" -eq 1 ]
@@ -495,6 +497,9 @@ check_settings() {
                 [ "$install" -lt "$note" ]
                 [ "$note" -lt "$address" ]
                 sed -n "${address}p" <<< "$quick" | grep -Eq '^[0-9]+\. .*關閉'
+                done_line="$(grep -nFm1 '描述檔安裝完成就設定好了' <<< "$quick" | cut -d: -f1)"
+                [ "$address" -lt "$done_line" ]
+                grep -Eq '^[0-9]+\. 點兩下描述檔' <<< "$quick"
                 ;;
         esac
         [ "$install" -lt "$address" ]
