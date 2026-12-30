@@ -537,12 +537,31 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     run grep -nE '^ *[0-9]+\. .*→.*→' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     add="$(grep -nE '^ *[0-9]+\. .*新增網路' "$doc" | head -n1 | cut -d: -f1)"
+    adv="$(grep -nE '^ *[0-9]+\. .*進階選項' "$doc" | head -n1 | cut -d: -f1)"
     mac_step="$(grep -nE '^ *[0-9]+\. .*使用裝置 MAC' "$doc" | head -n1 | cut -d: -f1)"
-    [ -n "$add" ] && [ -n "$mac_step" ] && [ "$add" -lt "$mac_step" ]
+    save="$(grep -nE '^ *[0-9]+\. .*儲存' "$doc" | head -n1 | cut -d: -f1)"
+    [ -n "$add" ]
+    [ -n "$adv" ]
+    [ -n "$mac_step" ]
+    [ -n "$save" ]
+    [ "$add" -lt "$adv" ]
+    [ "$adv" -lt "$mac_step" ]
+    [ "$mac_step" -lt "$save" ]
     grep -Fxq '| 安全性 | WPA2-Enterprise |' "$doc"
     grep -Fxq '| 隱藏的網路 | 是 |' "$doc"
     grep -q 'anonymous.*明文' "$doc"
     grep -q '大家都填.*沒問題' "$doc"
     grep -q '除了.*安裝實驗室憑證.*選「否」.*管理員' "$doc"
     grep -q '假的 Wi-Fi' "$doc"
+}
+
+@test "Android 說明一行一個動作：含箭頭的行只能是編號的「打開設定 → 某頁」" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'" _ "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明不加 #474 沒要求的 CA 憑證選項句子" {
+    run grep -nF '不要選「不驗證」' "$GUIDE/Android/連線說明-Android.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
