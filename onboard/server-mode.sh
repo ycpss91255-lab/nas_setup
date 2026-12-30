@@ -92,7 +92,7 @@ simulate() {
     autoremove="$(apt-get -s autoremove --purge)"
     while read -r name; do
         if kept "${name%%:*}"; then conflicts+=("$name"); fi
-    done < <(awk '/^Remv [^[:space:]]/ && !seen[$2]++ {print $2}' <<< "$purge
+    done < <(awk '/^(Remv|Purg) [^[:space:]]/ && !seen[$2]++ {print $2}' <<< "$purge
 $autoremove")
     [ "${#conflicts[@]}" -eq 0 ] || die "模擬會移除保留套件:${conflicts[*]}"
 }
