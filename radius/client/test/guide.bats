@@ -386,7 +386,7 @@ check_settings() {
             [[ "$quick" == *$'```sh\nbash wifi-setup-linux.sh --lang zh\n```'* ]] &&
             grep -Fq '重跑' <<< "$quick" &&
             grep -q '^[0-9]\+\. `YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。$' <<< "$gui" &&
-            grep -q '^`anonymous` .*加密' <<< "$gui" &&
+            grep -q '^`anonymous` 是.*外部身分.*加密.*不會明文.*大家都填 `anonymous` 沒有問題' <<< "$gui" &&
             [ -n "$ca_path" ] &&
             grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
             grep -Fxq '| Authentication | 穿隧式 TLS |' "$doc" &&
@@ -397,6 +397,9 @@ check_settings() {
             grep -Fxq '| Inner authentication | PAP（預設是 MSCHAPv2，要改） |' "$doc" &&
             grep -Fxq '| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |' "$doc" &&
             [[ " $cmd " == *" wifi-sec.key-mgmt wpa-eap "* ]] &&
+            [[ " $cmd " == *" wifi-sec.proto rsn "* ]] &&
+            [[ " $cmd " == *" wifi-sec.pairwise ccmp "* ]] &&
+            [[ " $cmd " == *" wifi-sec.group ccmp "* ]] &&
             [[ " $cmd " == *" 802-1x.eap ttls "* ]] &&
             [[ " $cmd " == *" 802-1x.phase2-auth pap "* ]] &&
             [[ " $cmd " == *" 802-1x.anonymous-identity anonymous "* ]] &&
@@ -439,6 +442,9 @@ check_settings() {
         '/^nmcli connection add /s/domain-match radius.wifi.lan/domain-match radius.wifi.lan2/' \
         '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/' \
         '/^nmcli connection add /s/ 802-11-wireless.hidden yes//' \
+        '/^nmcli connection add /s/ wifi-sec.proto rsn//' \
+        '/^nmcli connection add /s/ wifi-sec.pairwise ccmp//' \
+        '/^nmcli connection add /s/ wifi-sec.group ccmp//' \
         '/^`anonymous` /d'; do
         sed "$change" "$doc" > "$T/bad.md"
         run check_settings "$T/bad.md" Linux
@@ -462,9 +468,23 @@ check_settings() {
     [[ "$step" != *已建立連線* && "$step" != *"Wi-Fi 清單"* ]]
     grep -Fxq '5. 看腳本最後的訊息：' "$doc"
     grep -Fxq '   - 「已用 … 連上 `YOUR_SSID`」：完成。' "$doc"
-    grep -Fxq '   - 「找不到 `YOUR_SSID`。設定已寫入，進入訊號範圍後會自動連線。」：完成，到訊號範圍內會自動連上。' "$doc"
-    grep -Fxq '   - 「已寫入 `YOUR_SSID` 的設定，但還沒連上」：照畫面列出的原因修正，或移到訊號範圍內，再重跑腳本。' "$doc"
-    grep -Fxq '   - 其他錯誤訊息：沒有完成，照訊息處理後重跑腳本。' "$doc"
+    [[ "$step" != *自動連線* ]]
+    grep -Fxq '   - 其他訊息：還沒連上，照畫面列出的原因修正或移到訊號範圍內，再重跑腳本，不要手動連線。' "$doc"
+}
+
+@test "Linux 說明寫出網卡位址檔存在哪裡，一行一個動作" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    step="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## /p' "$doc")"
+    grep -Fxq '3. 畫面會顯示 `mac-<hostname>.txt` 存在哪裡：腳本所在的資料夾；資料夾無法寫入時改存桌面，沒有桌面就存家目錄。' <<< "$step"
+    grep -Fxq '4. 把這個檔案交給管理者，等[登記裝置](../連線說明.md#登記裝置)完成。' <<< "$step"
+}
+
+@test "Linux 圖形介面與指令設定都說明之後跳出信任憑證要選否並告訴管理員" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    warn='連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」並告訴實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi，管理員會檢查附近有沒有假的 Wi-Fi。'
+    for sec in '/^## 圖形介面設定$/,/^## 用指令設定$/p' '/^## 用指令設定$/,/^## 連不上$/p'; do
+        sed -n "$sec" "$doc" | grep -Fxq "$warn"
+    done
 }
 
 @test "macOS 一直要密碼時依版本指引刪除描述檔" {
@@ -479,12 +499,23 @@ check_settings() {
         check_settings "$GUIDE/$os/連線說明-$os.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
     done
     linux="$GUIDE/Linux/連線說明-Linux.md"
-    grep -Fxq '4. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`。' "$linux"
-    grep -Fxq '5. 在「Wi-Fi 網路連線需要驗證」視窗照下表填，按「連線」存檔。GNOME 要先存檔，齒輪才會出現。' "$linux"
-    grep -Fxq '6. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。' "$linux"
-    grep -Fxq '7. 回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪，開「身分」分頁。' "$linux"
-    grep -Fxq '8. 「複製的 MAC 位址」選「永久」，按「套用」。' "$linux"
-    grep -Fxq '9. 再點 `YOUR_SSID` 連線。' "$linux"
+    gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$linux")"
+    [ "$(grep -E '^[0-9]+\. ' <<< "$gui")" = '1. 打開檔案管理員。
+2. 按 Ctrl+H 顯示隱藏資料夾。
+3. 在家目錄建立 `.cert` 資料夾。
+4. 把這個資料夾的 `wifi-ca.pem` 複製到 `.cert`。
+5. `YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。
+6. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`。
+7. 在「Wi-Fi 網路連線需要驗證」視窗照下表填。
+8. 按「連線」存檔。GNOME 要先存檔，齒輪才會出現。
+9. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。
+10. 回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪。
+11. 開「身分」分頁。
+12. 「複製的 MAC 位址」選「永久」。
+13. 按「套用」。
+14. 再點 `YOUR_SSID` 連線。' ]
+    grep -Fxq '一鍵設定無法使用時才用。共用電腦或家目錄在 NAS 上時，跳過第 1 到 4 步，改執行[用指令設定](#用指令設定)第 2 步的指令。' <<< "$gui"
+    [[ "$gui" != *清單看不到* ]]
     grep -Fxq -- '- 除了照步驟安裝實驗室憑證的那一次，連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」，並通知實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"

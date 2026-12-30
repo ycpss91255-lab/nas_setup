@@ -102,9 +102,9 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -eq 0 ]
     [[ "$output" == *--user* ]]
     [[ "$output" == *--remove* ]]
-    [[ "$output" == *WPA2-Enterprise* && "$output" != *WPA3* ]]
+    [[ "$output" == *"WPA2-Enterprise AES"* && "$output" != *WPA3* ]]
     run bash "$S" --help --lang zh
-    [[ "$output" == *WPA2-Enterprise* && "$output" != *WPA3* ]]
+    [[ "$output" == *"WPA2-Enterprise AES"* && "$output" != *WPA3* ]]
 }
 
 @test "範本沒有註解，也沒有寫死 SSID 或 CA" {
@@ -348,28 +348,15 @@ connection down uuid uuid-new" ]
     [[ "$output" != *"Wi-Fi 清單"* ]]
 }
 
-@test "找不到 Wi-Fi 時中止連線後開啟自動連線並說明會自動連上" {
+@test "找不到 Wi-Fi 時也只保留設定並提示，不開自動連線" {
     for err in "The Wi-Fi network could not be found" "No network with SSID 'LabWiFi' found."; do
         rm -f "$T/calls" "$T/added"
         UP_ERR="$err" UP_RC=10 run bash "$S" --user alice <<< 'pw'
-        [ "$status" -eq 0 ]
-        [ "$(tail -n 3 "$T/calls")" = "--wait 60 connection up uuid uuid-new
-connection down uuid uuid-new
-connection modify uuid uuid-new connection.autoconnect yes connection.autoconnect-retries 1" ]
+        check_down '--wait 60'
         [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
-        [[ "$output" == *"LabWiFi was not found. Settings are saved and it will connect automatically when in range."* ]]
-        [[ "$output" != *"run this script again"* && "$output" != *"Wi-Fi list"* && "$output" != *"Possible causes"* ]]
+        [[ "$output" == *"Possible causes:"*"Fix the problem or move into range of LabWiFi, then run this script again."* ]]
+        [[ "$output" != *"connect automatically"* ]]
     done
-    UP_ERR="The Wi-Fi network could not be found" UP_RC=10 run bash "$S" --lang zh --user alice <<< 'pw'
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"找不到 LabWiFi。設定已寫入，進入訊號範圍後會自動連線。"* ]]
-}
-
-@test "找不到 Wi-Fi 但開啟自動連線失敗時改提示重跑" {
-    UP_ERR="The Wi-Fi network could not be found" MOD_RC=1 UP_RC=10 run bash "$S" --user alice <<< 'pw'
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"Possible causes:"*"Fix the problem or move into range of LabWiFi, then run this script again."* ]]
-    [[ "$output" != *"connect automatically"* ]]
 }
 
 @test "--remove 刪掉自己的連線和 CA" {
@@ -480,7 +467,11 @@ connection modify uuid uuid-new connection.autoconnect yes connection.autoconnec
     [[ "$a" == *"connection.autoconnect no"* ]]
     [[ "$a" != *"connection.autoconnect yes"* ]]
     [[ "$a" == *"802-11-wireless.cloned-mac-address permanent"* ]]
-    [[ " $a " == *" 802-11-wireless.hidden yes "* ]]
+    [[ " $a " != *" 802-11-wireless.hidden "* ]]
+    [[ " $a " == *" wifi-sec.key-mgmt wpa-eap "* ]]
+    [[ " $a " == *" wifi-sec.proto rsn "* ]]
+    [[ " $a " == *" wifi-sec.pairwise ccmp "* ]]
+    [[ " $a " == *" wifi-sec.group ccmp "* ]]
     [ "$(grep -E 'connection (add|edit|up|modify) ' "$T/calls")" = "$a
 connection edit uuid uuid-new
 --wait 60 connection up uuid uuid-new
@@ -702,7 +693,7 @@ PYTHON
 @test "--lang zh 的用法使用全形標點" {
     run bash "$S" --lang zh --help
     [ "$status" -eq 0 ]
-    [[ "$output" == *"設定實驗室 Wi-Fi（LabWiFi，WPA2-Enterprise，EAP-TTLS + PAP）。"*選項* ]]
+    [[ "$output" == *"設定實驗室 Wi-Fi（LabWiFi，WPA2-Enterprise AES，EAP-TTLS + PAP）。"*選項* ]]
     assert_zh_punctuation
 }
 
