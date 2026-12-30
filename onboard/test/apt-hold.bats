@@ -11,11 +11,16 @@ setup() {
     absent="$state/99zz-lab-auto-upgrades.absent"
     mkdir -p "$dir"
     rm -rf "$state"
-    find "$dir" -mindepth 1 -delete
+    rm -f "$f"
     cp /repo/onboard/test/fixtures/99zz-lab-auto-upgrades "$T/expected"
     setup_done
 }
-teardown() { setup_ok || return 0; rm -rf "$state"; find "$dir" -mindepth 1 -delete; common_teardown; }
+teardown() {
+    setup_ok || return 0
+    rm -rf "$state"
+    rm -f "$f" "$dir"/.99zz-lab-auto-upgrades.* "$dir/10lab-test-other" "$dir/50lab-test-target"
+    common_teardown
+}
 s() { bash /repo/onboard/apt-hold.sh "$@"; }
 
 @test "apt-hold:新建設定檔並留下空白標記" {
@@ -90,10 +95,38 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     cmp "$T/expected" "$f"
 }
 
-@test "apt-hold:原檔不同時 apt.conf.d 只留設定檔" {
+@test "apt-hold:原檔不同時 apt.conf.d 只多出設定檔,其他檔案不變" {
+    printf 'other\n' > "$dir/10lab-test-other"
+    before="$(ls -A "$dir")"
+    find -L "$dir" -maxdepth 1 -type f -exec sha256sum {} + > "$T/checksums"
     printf 'APT::Periodic::Unattended-Upgrade "0";' > "$f"
     s here
-    [ "$(ls -A "$dir")" = 99zz-lab-auto-upgrades ]
+    [ "$(ls -A "$dir")" = "$(printf '%s\n' "$before" 99zz-lab-auto-upgrades | sort)" ]
+    sha256sum -c "$T/checksums"
+}
+
+@test "apt-hold:寫入中被強制中止時 apt.conf.d 不留暫存檔" {
+    printf 'APT::Periodic::Unattended-Upgrade "0";' > "$f"
+    before="$(ls -A "$dir")"
+    stub chmod 'kill -9 $PPID'
+    run s here
+    [ "$status" -ne 0 ]
+    [ "$(ls -A "$dir")" = "$before" ]
+}
+
+@test "apt-hold:原檔是相對符號連結時 remove 還原連結" {
+    printf 'APT::Periodic::Unattended-Upgrade "0";' > "$dir/50lab-test-target"
+    cp "$dir/50lab-test-target" "$T/target"
+    ln -s 50lab-test-target "$f"
+    s here
+    cmp "$T/expected" "$f"
+    printf '\n' >> "$f"
+    s here
+    s remove
+    [ -L "$f" ]
+    [ "$(readlink "$f")" = 50lab-test-target ]
+    cmp "$T/target" "$dir/50lab-test-target"
+    [ ! -e "$orig" ] && [ ! -L "$orig" ]
 }
 
 @test "apt-hold:備份中斷時不留下殘缺備份" {
