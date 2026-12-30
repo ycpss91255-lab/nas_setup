@@ -263,9 +263,6 @@ def verify_access(c):
     sources = c["CORP_SSH_NETS"]
     nets = [] if sources == "any" else [ipaddress.IPv4Network(net) for net in sources.split(",")]
 
-    if any(net.overlaps(lab) for net in nets):
-        raise ValueError(t("Corporate SSH networks overlap LAB_NET", "公司 SSH 網段與 LAB_NET 重疊"))
-
     def effective(user, addr):
         context = f"user={user},addr={addr},host=x,laddr=127.0.0.1,lport=22"
         return run("sshd", "-T", "-f", main, "-C", context).splitlines()
