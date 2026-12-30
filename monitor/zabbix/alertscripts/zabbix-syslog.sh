@@ -52,38 +52,38 @@ time="$(date -u -d "@$((10#$stamp + offset))" '+%H:%M')"
 
 case "$trigger" in
     "Host down:"*)
-        problem="主機下線:$zhost,$time 確認下線，已連續 3 次(每 30 分鐘一次)沒有回應"
-        recovery="主機恢復:$zhost,$time 恢復回應" ;;
+        problem="Host down: $zhost has not responded since $time (3 checks, 90 min)."
+        recovery="Host up: $zhost responding again since $time." ;;
     "Lab uplink down"*)
-        problem="實驗室對外線路中斷:$zhost,$time 起連不到外網"
-        recovery="實驗室對外線路恢復:$zhost,$time 恢復" ;;
+        problem="Lab uplink down: $zhost cannot reach the internet since $time."
+        recovery="Lab uplink up: $zhost reaching the internet again since $time." ;;
     "Lab DNS: no answer over UDP" | "Lab DNS: no answer over TCP")
-        query=一般查詢
-        [[ "$trigger" == *TCP ]] && query=備援查詢
-        problem="實驗室 DNS 沒有回應($query),$time 起"
-        recovery="實驗室 DNS 恢復回應($query),$time" ;;
+        query=UDP
+        [[ "$trigger" == *TCP ]] && query=TCP
+        problem="Lab DNS down: no answer over $query since $time."
+        recovery="Lab DNS up: answering over $query again since $time." ;;
     "Lab DNS: wrong answer")
-        problem="實驗室 DNS 回答錯誤,$time 起"
-        recovery="實驗室 DNS 回答恢復正常,$time" ;;
+        problem="Lab DNS wrong answer: incorrect records since $time."
+        recovery="Lab DNS fixed: correct answers again since $time." ;;
     "Lab DNS: checker agent unavailable")
-        problem="DNS 檢查程式離線,$time 起無法檢查 DNS"
-        recovery="DNS 檢查程式恢復,$time" ;;
+        problem="DNS checker offline: cannot check Lab DNS since $time."
+        recovery="DNS checker online: checking Lab DNS again since $time." ;;
     *)
         if [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ has\ no\ data$ ]]; then
-            problem="憑證檢查沒有資料:${BASH_REMATCH[1]},$time 起拿不到憑證資訊"
-            recovery="憑證檢查恢復:${BASH_REMATCH[1]},$time 恢復取得資料"
+            problem="Certificate check failed: no data for ${BASH_REMATCH[1]} since $time."
+            recovery="Certificate check recovered: data for ${BASH_REMATCH[1]} again since $time."
         elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ expires\ in\ less\ than\ ([0-9]+)\ days$ ]]; then
-            problem="憑證快到期:${BASH_REMATCH[1]} 的憑證剩不到 ${BASH_REMATCH[2]} 天,$time 發現"
-            recovery="憑證到期提醒解除:${BASH_REMATCH[1]} 的憑證已更新,$time"
+            problem="Certificate expiring: ${BASH_REMATCH[1]} expires in less than ${BASH_REMATCH[2]} days (seen $time)."
+            recovery="Certificate renewed: ${BASH_REMATCH[1]} no longer expiring soon ($time)."
         elif [[ "$trigger" =~ ^Lab\ certificates:\ (.+:[0-9]+)\ not\ valid\ for\ the\ lab\ CA$ ]]; then
-            problem="憑證無效:${BASH_REMATCH[1]} 的憑證不是實驗室憑證簽發中心簽發或已失效,$time 起"
-            recovery="憑證恢復有效:${BASH_REMATCH[1]},$time"
+            problem="Certificate invalid: ${BASH_REMATCH[1]} is not signed by the lab CA or has expired since $time."
+            recovery="Certificate valid: ${BASH_REMATCH[1]} is valid again since $time."
         elif [[ "$trigger" =~ ^Lab\ certificates:\ CA\ expires\ in\ less\ than\ ([0-9]+)\ days$ ]]; then
-            problem="實驗室憑證簽發中心快到期：剩不到 ${BASH_REMATCH[1]} 天,$time 發現"
-            recovery="實驗室憑證簽發中心到期提醒解除,$time"
+            problem="Lab CA expiring: expires in less than ${BASH_REMATCH[1]} days (seen $time)."
+            recovery="Lab CA renewed: no longer expiring soon ($time)."
         else
-            problem="監控告警:主機 $zhost 有未分類的異常，事件編號 $event,請到監控網頁查看"
-            recovery="監控恢復:主機 $zhost 的異常(事件編號 $event)已恢復,$time"
+            problem="Monitoring alert: $zhost has an unclassified problem (event $event), see the monitoring web page."
+            recovery="Monitoring recovered: $zhost problem (event $event) resolved at $time."
         fi ;;
 esac
 message="$problem"

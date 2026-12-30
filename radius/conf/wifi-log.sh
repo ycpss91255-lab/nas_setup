@@ -63,8 +63,8 @@ bump() {
 
 category() {
     case "$1" in
-        account) printf 帳號 ;;
-        device) printf 裝置 ;;
+        account) printf account ;;
+        device) printf device ;;
     esac
 }
 
@@ -74,7 +74,7 @@ flush() {
         if [ "$extra" -gt 0 ]; then
             names=
             [ ! -f "$state/g-$1-names" ] || names="$(tr '\n' ' ' < "$state/g-$1-names" | cut -c1-300)"
-            add_alert "Wi-Fi 登入失敗摘要：過去 $window 分鐘有 $extra 筆$(category "$1")類通知沒寄出:${names% }"
+            add_alert "Wi-Fi alert summary: $extra $(category "$1") alerts suppressed in the last $window min: ${names% }"
         fi
         rm -f "$state/g-$1" "$state/g-$1-names"
     fi
@@ -88,7 +88,7 @@ budget() {
         count=$((count + 1))
     else
         if [ "$extra" = 0 ]; then
-            add_alert "Wi-Fi 登入失敗通知太多,$(category "$1")類通知暫停到 $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null)(每 $window 分鐘最多 $max 封)"
+            add_alert "Wi-Fi alerts paused: further $(category "$1") alerts suppressed until $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null) (limit $max per $window min)."
         fi
         extra=$((extra + 1))
         if [ -n "$3" ] && [ "$(wc -l < "$state/g-$1-names" 2>/dev/null || echo 0)" -lt 5 ]; then
@@ -101,7 +101,7 @@ budget() {
 flush account
 flush device
 
-shown() { case "$1" in '' | '<invalid>') printf 無法辨識 ;; *) printf %s "$1" ;; esac; }
+shown() { case "$1" in '' | '<invalid>') printf unknown ;; *) printf %s "$1" ;; esac; }
 
 account="$state/a-$(key "$name")"
 device="$state/d-$(key "$cli")"
@@ -110,13 +110,13 @@ if [ "$kind" = ok ]; then
 else
     if [ "$kind" = fail ] && [ "$name" != '<invalid>' ]; then
         bump "$account"
-        [ "$fire" = 0 ] || budget account "Wi-Fi 登入連續失敗：帳號 $name 在 $window 分鐘內失敗 $count 次(基地台 $client,裝置 $(shown "$cli"))" "$name"
+        [ "$fire" = 0 ] || budget account "Wi-Fi login failures: account $name failed $count times in $window min (AP $client, device $(shown "$cli"))." "$name"
     fi
     case "$cli" in
         '' | '<invalid>') ;;
         *)
             bump "$device"
-            [ "$fire" = 0 ] || budget device "Wi-Fi 登入連續失敗：裝置 $cli 在 $window 分鐘內失敗 $count 次，最後試的帳號 $(shown "$name")(基地台 $client)" "$cli"
+            [ "$fire" = 0 ] || budget device "Wi-Fi login failures: device $cli failed $count times in $window min, last account $(shown "$name") (AP $client)." "$cli"
             ;;
     esac
 fi

@@ -143,7 +143,7 @@ render_filter() {
     fi
     cat <<'CONF'
 template(name="nas-crit-change" type="string"
-    string="<83>%TIMESTAMP% %HOSTNAME% nas-crit-change: 重要設定被修改:%HOSTNAME% 的 %$!path%,帳號 %$!auid%,時間 %TIMESTAMP:8:12:%。5 分鐘內同主機的其他修改只記錄不寄信")
+    string="<83>%TIMESTAMP% %HOSTNAME% nas-crit-change: Critical config changed on %HOSTNAME%: %$!path% by %$!auid% at %TIMESTAMP:8:12:%. Further changes on this host within 5 min are logged without mail.")
 if ($programname == "audispd" or $programname == "audisp-syslog")
     and re_match($msg, "^ ?type=SYSCALL ")
     and re_match($msg, " success=yes ")
