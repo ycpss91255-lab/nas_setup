@@ -9,7 +9,8 @@ setup() {
     nas=/etc/rsyslog.d/90-nas-syslog.conf
     mkdir -p /etc/rsyslog.d
     printf '%s\n' '    action(type="omfwd" target="127.0.0.1" port="16514" protocol="tcp"' '           queue.type="LinkedList" queue.filename="nas_fwd")' > "$nas"
-    real_rsyslogd="$(command -v rsyslogd || true)"
+    real_rsyslogd=""
+    if command -v rsyslogd >/dev/null; then cp "$(command -v rsyslogd)" "$T/rsyslogd-test"; real_rsyslogd="$T/rsyslogd-test"; fi
     stub rsyslogd
     rules=/etc/audit/rules.d/50-nas-audit.rules
     plugin=/etc/audit/plugins.d/syslog.conf

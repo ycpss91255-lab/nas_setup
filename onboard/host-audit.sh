@@ -60,20 +60,30 @@ PROFILE
 }
 
 watch_paths() {
-    local key="$1" path
+    local key="$1" path resolved
     shift
     for path; do
-        [ -e "$path" ] || continue
-        printf '%s\n' "-w $(readlink -f "$path") -p wa -k $key"
+        if [ "$key" = crit ]; then
+            [ -e "$path" ] || [ -d "${path%/*}" ] || continue
+            resolved="$(readlink -f "$path")"
+            printf '%s\n' "-w $resolved -p wa -k crit-$resolved"
+        elif [ -e "$path" ]; then
+            printf '%s\n' "-w $(readlink -f "$path") -p wa -k $key"
+        fi
     done
 }
 
 render_rules() {
     echo '-b 8192'
     echo '-a always,exclude -F msgtype=BPF'
-    watch_paths sudoers-change /etc/sudoers /etc/sudoers.d
-    watch_paths sshd-change /etc/ssh/sshd_config /etc/ssh/sshd_config.d
-    watch_paths account-change /etc/passwd /etc/shadow /etc/group /etc/gshadow
+    local name uid home shell
+    watch_paths crit /etc/{sudoers,sudoers.d,passwd,shadow,group,gshadow,ssh/sshd_config,ssh/sshd_config.d} \
+        /etc/{pam.d,sssd,nsswitch.conf,nftables.conf,nftables.d,audit}
+    while IFS=: read -r name _ uid _ _ home shell; do
+        if [[ "$name" = root || ( "$uid" -ge 1000 && "${shell##*/}" != nologin && "${shell##*/}" != false ) ]]; then
+            watch_paths crit "$home/.ssh/authorized_keys"
+        fi
+    done < /etc/passwd
     watch_paths systemd-change /etc/systemd /lib/systemd/system
     watch_paths cron-change /etc/crontab /etc/cron.{d,daily,hourly,weekly,monthly} /var/spool/cron
     watch_paths etc-change /etc
@@ -82,9 +92,13 @@ render_rules() {
 check_keys() {
     local loaded key
     loaded="$(auditctl -l 2>/dev/null)" || die "auditctl -l 讀不到核心稽核規則"
+    local keys
+    keys="$(awk '{for (i=1; i<=NF; i++) {
+        if ($i=="-k") print $(i+1)
+        if ($i ~ /^key=/) print substr($i,5)
+    }}' <<< "$loaded")"
     while read -r key; do
-        grep -Eq -- "(^|[[:space:]])(-k[[:space:]]+|key=)$key([[:space:]]|$)" <<< "$loaded" \
-            || die "核心稽核規則缺少 $key"
+        grep -Fxq -- "$key" <<< "$keys" || die "核心稽核規則缺少 $key"
     done < <(render_rules | awk '$1=="-w" && !seen[$NF]++ {print $NF}')
     grep -Eq -- 'msgtype=BPF' <<< "$loaded" || die "核心稽核規則缺少 BPF 排除規則"
 }
@@ -105,20 +119,42 @@ find_plugin() {
     fi
 }
 
+render_filter() {
+    local destination
+    destination="$(sed -nE 's/^[[:space:]]*action\(type="omfwd" (target="[^"]+" port="[0-9]+").*/\1/p' /etc/rsyslog.d/90-nas-syslog.conf)" || return 1
+    [[ -n "$destination" && "$destination" != *$'\n'* ]] || return 1
+    cat <<'CONF'
+template(name="nas-crit-change" type="string"
+    string="<83>%TIMESTAMP% %HOSTNAME% nas-crit-change: path=%$!path% auid=%$!auid% exe=%$!exe% comm=%$!comm% audit=%$!auditTime% 5 分鐘內同主機其他重要異動只記錄不寄信，請查 NAS 紀錄")
+if ($programname == "audispd" or $programname == "audisp-syslog")
+    and re_match($msg, "(^| )type=SYSCALL ")
+    and re_match($msg, " success=yes ")
+    and re_match($msg, " key=\"?crit-") then {
+    set $!path = re_extract($msg, " key=\"?crit-([^\" ]+)", 0, 1, "");
+    set $!auid = re_extract($msg, " auid=([^ ]+)", 0, 1, "");
+    set $!exe = re_extract($msg, " exe=\"?([^\" ]+)", 0, 1, "");
+    set $!comm = re_extract($msg, " comm=\"?([^\" ]+)", 0, 1, "");
+    set $!auditTime = re_extract($msg, "msg=audit[(]([^)]+)[)]", 0, 1, "");
+CONF
+    printf '    action(type="omfwd" %s protocol="tcp" template="nas-crit-change"\n' "$destination"
+    cat <<'CONF'
+           action.execOnlyOnceEveryInterval="300"
+           queue.type="LinkedList" queue.filename="nas-crit-change"
+           queue.saveOnShutdown="on" action.resumeRetryCount="-1")
+}
+if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
+CONF
+}
+
 install_filter() {
-    local old=''
-    if ! command -v rsyslogd >/dev/null; then
-        log "未安裝 rsyslogd,略過稽核轉送過濾設定"
-        return 0
-    fi
-    mkdir -p /etc/rsyslog.d
+    local old='' content
+    content="$(render_filter)" || die "讀不到 NAS syslog 目的地或連接埠"
+    if cmp -s "$FILTER" <<< "$content"; then return 0; fi
     if [ -f "$FILTER" ]; then
         old="$(mktemp)"
         cp -a "$FILTER" "$old"
     fi
-    cat > "$FILTER" <<'CONF'
-if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
-CONF
+    printf '%s\n' "$content" > "$FILTER"
     chmod 644 "$FILTER"
     if ! rsyslogd -N1; then
         if [ -n "$old" ]; then
@@ -134,13 +170,20 @@ CONF
 }
 
 configure_plugin() {
-    local active="$1"
+    local active="$1" content
     [ -f "$PLUGIN" ] || die "找不到 audisp-syslog 設定檔 $PLUGIN"
     [ -e /etc/audit/syslog.conf.bak-nas ] || cp -a "$PLUGIN" /etc/audit/syslog.conf.bak-nas
-    sed -i -E '/^[[:space:]]*(active|args)[[:space:]]*=/d' "$PLUGIN"
     local args='LOG_INFO LOG_AUTHPRIV'
     [[ "$(auditctl -v 2>/dev/null)" =~ version[[:space:]]+([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 4 ] && args+=' interpret'
-    printf 'active = %s\nargs = %s\n' "$active" "$args" >> "$PLUGIN"
+    content="$(
+        sed -E '/^[[:space:]]*(active|args)[[:space:]]*=/d' "$PLUGIN"
+        printf 'active = %s\nargs = %s\n' "$active" "$args"
+    )"
+    plugin_changed=no
+    if ! cmp -s "$PLUGIN" <<< "$content"; then
+        printf '%s\n' "$content" > "$PLUGIN"
+        plugin_changed=yes
+    fi
 }
 
 restart_auditd() {
@@ -149,7 +192,7 @@ restart_auditd() {
 }
 
 here() {
-    local cmdline status
+    local cmdline status rules plugin_changed
     cmdline="$(cat /proc/cmdline)"
     [[ ! "$cmdline" =~ (^|[[:space:]])audit=0([[:space:]]|$) ]] || die "核心不支援稽核(audit=0)"
     if ! command -v auditctl >/dev/null || { [ ! -x /usr/sbin/audisp-syslog ] && [ ! -x /sbin/audisp-syslog ]; }; then
@@ -166,12 +209,13 @@ here() {
     install_filter
     configure_plugin "$1"
     mkdir -p /etc/audit/rules.d
-    render_rules > "$RULES"
+    rules="$(render_rules)"
+    cmp -s "$RULES" <<< "$rules" || printf '%s\n' "$rules" > "$RULES"
     mkdir -p "$(dirname "$DROPIN")"
     printf '[Service]\nKillMode=mixed\n' > "$DROPIN"
     systemctl daemon-reload
     systemctl enable --now auditd
-    restart_auditd
+    if [ "$plugin_changed" = yes ] || ! rules_loaded; then restart_auditd; fi
     settle_rules
     rules_loaded || augenrules --load || die "載入稽核規則失敗"
     check_keys
@@ -187,6 +231,10 @@ check() {
     pgrep -x audisp-syslog >/dev/null 2>&1 || die "audisp-syslog 沒有在執行"
     [ -f "$DROPIN" ] || die "缺少 $DROPIN"
     [ -f "$FILTER" ] || die "缺少 $FILTER"
+    awk '/action\(type="omfwd".*template="nas-crit-change"/ {alert=1}
+         alert && /action\.execOnlyOnceEveryInterval="300"/ {found=1}
+         /\)/ {alert=0}
+         END {exit !found}' "$FILTER" || die "$FILTER 缺少重要異動轉送或五分鐘限流"
     [ -f "$PROFILE" ] || die "缺少 $PROFILE"
     grep -Fxqs "$SOURCE_LINE" "$BASHRC" || die "$BASHRC 缺少 Bash 歷史紀錄設定"
     echo "主機稽核規則、syslog 轉送與 Bash 歷史紀錄設定正常"
@@ -209,7 +257,7 @@ remove() {
         rm -f "$FILTER"
         if command -v rsyslogd >/dev/null; then systemctl restart rsyslog; fi
     fi
-    if auditctl -l 2>/dev/null | grep -Eq -- '-k (sudoers|sshd|account|systemd|cron|etc)-change'; then
+    if auditctl -l 2>/dev/null | grep -Eq -- '(-k[[:space:]]+|key=)(crit-|(sudoers|sshd|account|systemd|cron|etc)-change)'; then
         augenrules --load || die "重新載入稽核規則失敗"
     fi
     log "已移除主機稽核設定"
