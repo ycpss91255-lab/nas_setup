@@ -231,7 +231,10 @@ def changed(original, c):
     for user in (admin, f"*,!{admin}"):
         pattern = rb"(?m)^([ \t]*Match[ \t]+User[ \t]+" + re.escape(user.encode())
         pattern += rb"[ \t]+Address[ \t]+\*,!" + re.escape(lab.encode()) + rb")([ \t]*\r?)$"
-        data, count = re.subn(pattern, rb"\1" + extra + rb"\2", data)
+        if user == admin:
+            count = len(re.findall(pattern, data))
+        else:
+            data, count = re.subn(pattern, rb"\1" + extra + rb"\2", data)
         if count != 1:
             raise ValueError(t(f"Expected exactly one Match User {user} Address directive",
                                f"找不到唯一符合設定的 Match User {user} Address 條件"))
@@ -278,12 +281,13 @@ def verify_access(c):
     required = {"allowtcpforwarding local", "permitopen *:22", "permittunnel no"}
     addresses = [next(net.hosts()) for net in nets] or [outside_address([lab])]
     for addr in addresses:
-        for user in (admin, probe):
-            lines = effective(user, addr)
-            if any(line.startswith("denyusers ") for line in lines):
-                raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
-            if not required.issubset(lines):
-                raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
+        if f"denyusers {admin}" not in effective(admin, addr):
+            raise ValueError(t("Administrator can log in from corporate network", "管理帳號可從公司端登入"))
+        lines = effective(probe, addr)
+        if any(line.startswith("denyusers ") for line in lines):
+            raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
+        if not required.issubset(lines):
+            raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
     if "allowtcpforwarding no" not in effective(probe, next(lab.hosts())):
         raise ValueError(t("Lab SSH forwarding is enabled", "實驗室來源的 SSH 轉送未關閉"))
     if nets:

@@ -133,7 +133,7 @@ jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user 
 - 指令安裝於 `/usr/local/sbin/lab-corp-ssh`，並在管理者的 `~/bin` 建立連結。`/usr/local/sbin` 也在 `PATH` 中。`~/.profile` 只會在登入時將已存在的 `~/bin` 加入 `PATH`，舊的 shell 請重新登入，或先用完整路徑執行。
 - 安裝程式將 Bash 補全檔寫入 `/usr/share/bash-completion/completions/lab-corp-ssh`。啟用 bash-completion 後，按 Tab 可補全子指令、安裝選項及語言。預設顯示英文，`--lang en` 或 `--lang zh` 可放在子指令前後，例如 `lab-corp-ssh status --lang zh` 顯示繁體中文。
 - `allow` 期間，nft 依入站介面放行 `CORP_IF` 的 TCP 22 新連線與 IPv4 ping。`--corp-nets` 只限制 sshd 的登入與轉送來源。預設 `any` 涵蓋所有能通過防火牆的非 `LAB_NET` 來源。指定多個 IPv4 CIDR 時以逗號分隔，請避開 `LAB_NET`。指定網段以外的非實驗室來源仍無法登入。
-- 符合來源條件的管理帳號（`ADMIN_USER`）仍限公鑰登入。一般帳號（含 LDAP 使用者）沿用跳板機的認證設定，可用密碼或 SSH 公鑰登入。
+- 管理帳號（`ADMIN_USER`）即使在 `allow` 期間也不能從公司端登入，只能從 `LAB_NET` 登入。一般帳號（含 LDAP 使用者）沿用跳板機的認證設定，可用密碼或 SSH 公鑰登入。
 - 公司端只開放 SSH 的 `direct-tcpip` 到 `*:22`（`AllowTcpForwarding local` 和 `PermitOpen *:22`）。可用 `ssh -J` 連到跳板機可達的任一主機 TCP 22。實驗室來源仍禁止 TCP 轉送。遠端轉送、隧道、Agent、StreamLocal 與 X11 轉送都維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
 ```bash
