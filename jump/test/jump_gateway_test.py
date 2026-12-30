@@ -171,6 +171,17 @@ class Jump(unittest.TestCase):
                 j.backfill(self.cfg)
         self.assertFalse((j.STATE / "confirmed").exists())
 
+    def test_confirm_backfill_refuses_while_rollback_runs(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        state = {j.TIMER + ".timer": "inactive", j.TIMER + ".service": "activating"}
+        with patch.object(j, "run", side_effect=lambda *a, **k: state[a[-1]] if a[:2] == ("systemctl", "is-active") else ""), \
+                patch.object(j, "verify") as verify:
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                j.backfill(self.cfg)
+        verify.assert_not_called()
+        self.assertFalse((j.STATE / "confirmed").exists())
+
     def test_confirm_backfill_requires_applied_marker(self):
         j.STATE.mkdir()
         with patch.object(j, "run", return_value="inactive"), patch.object(j, "verify") as verify:
