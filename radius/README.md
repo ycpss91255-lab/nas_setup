@@ -16,8 +16,9 @@
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
 ```
 
-## 目錄
+## 大綱
 
+- [新成員連 Wi-Fi](#新成員連-wi-fi)
 - [為什麼不用 NAS 內建的 RADIUS](#為什麼不用-nas-內建的-radius)
 - [限制](#限制)
 - [1. 準備(在你的電腦)](#1-準備在你的電腦)
@@ -29,7 +30,7 @@
   - [Apple 描述檔](#apple-描述檔)
   - [各系統實測狀態](#各系統實測狀態)
 - [5. MAC 白名單](#5-mac-白名單)
-  - [手機要關掉隨機 MAC](#手機要關掉隨機-mac)
+  - [第一次使用 wifi-allow.sh](#第一次使用-wifi-allowsh)
   - [管理白名單](#管理白名單)
   - [第一次從 Notion 匯入(只用一次)](#第一次從-notion-匯入只用一次)
   - [同步到 Notion](#同步到-notion)
@@ -40,6 +41,55 @@
 - [用戶端一鍵設定檔](#用戶端一鍵設定檔)
   - [產生和發佈(管理員)](#產生和發佈管理員)
 - [檔案說明](#檔案說明)
+
+## 新成員連 Wi-Fi
+
+在管理用電腦的 repo 根目錄執行。第一次操作白名單先完成[初始設定](#第一次使用-wifi-allowsh)。
+
+1. 用 [ldap-user.sh](../ldap/README.md#ldap-user) 建立帳號並加入 [Wi-Fi 群組](#ldap-群組)。只連 Wi-Fi 不需主機登入群組，若也不建 NAS 家目錄，以 `--no-home` 取代 `--home-ssh` 及其值。
+
+```bash
+bash ldap/ldap-user.sh --nas <NAS> --domain <網域> --home-ssh <NAS的SSH別名> add --user <帳號> --group "<Wi-Fi 群組>"
+```
+
+已有帳號只執行下列指令。
+
+```bash
+bash ldap/ldap-user.sh --nas <NAS> --domain <網域> group-add --group "<Wi-Fi 群組>" --user <帳號>
+```
+
+2. 取得每台裝置的 **Wi-Fi 硬體 MAC**：請使用者執行 USB 套件裡對應系統的 MAC 腳本（`wifi-mac-*`），並交回 `mac-<hostname>.txt`。腳本只有 Windows、macOS、Linux 版，iPhone、Android 一律查下表。
+
+   備案：腳本無法執行時，依下表手動查。針對實驗室網路關閉隨機 MAC 或私人位址，避免連線時送出不同位址。選單依版本略有差異。
+
+| 系統 | 查看硬體位址 | 這個網路的設定 |
+|---|---|---|
+| Windows | 用下方 PowerShell 指令看 Wi-Fi 的 `PermanentAddress` | Wi-Fi → 管理已知網路 → 選取網路 → 關閉隨機硬體位址 |
+| macOS | 系統設定 → 網路 → Wi-Fi → 進階 → Wi-Fi MAC 位址 | Wi-Fi → 詳細資訊 → 關閉私密 Wi-Fi 位址 |
+| iPhone | 設定 → 一般 → 關於本機 → Wi-Fi 位址 | 設定 → Wi-Fi → ⓘ → 關閉私密 Wi-Fi 位址 |
+| Android | 設定 → 關於手機 → 裝置 Wi-Fi MAC 位址 | 網路和網際網路 → 網路旁的齒輪 → 隱私權 → 使用裝置 MAC |
+| Linux | 用下方 Linux 指令查 `TYPE` 為 `wifi` 的介面 | NetworkManager 連線設定 → Wi-Fi → 複製的 MAC 位址選永久位址（permanent） |
+
+Windows（PowerShell）
+
+```powershell
+Get-NetAdapter | Select-Object Name, PermanentAddress
+```
+
+Linux
+
+```sh
+nmcli device
+ethtool -P <無線介面>
+```
+
+3. 每台裝置各加一次，確認[白名單](#管理白名單)已套用。使用者欄位只供紀錄。
+
+```bash
+bash radius/wifi-allow.sh add <MAC> "<裝置名稱>" <帳號>
+```
+
+4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 `Windows`、`macOS與iPhone`、`Android` 或 `Linux` 資料夾。請成員依內附說明用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。
 
 ## 為什麼不用 NAS 內建的 RADIUS
 
@@ -77,9 +127,11 @@ bash make-certs.sh --out ~/wifi-radius-certs
 - 伺服器名稱預設是 `radius.wifi.lan`。要用別的名稱，第一次產生時加 `--name <名稱>`。
 - `ca.key` 外流的話，別人可以做出裝置會相信的假 Wi-Fi。要全部重做憑證，每台裝置也要換 CA。
 - **伺服器憑證 825 天後到期**(Apple 裝置接受的上限),到期後所有人都連不上。到期前換發:
-  ```sh
-  bash make-certs.sh --out ~/wifi-radius-certs --renew
-  ```
+
+```sh
+bash make-certs.sh --out ~/wifi-radius-certs --renew
+```
+
   再把新的 `server.pem`、`server.key` 上傳，然後重新啟動容器。CA 和伺服器名稱都沒換，手機和電腦不用重新設定。
   - 伺服器名稱會從現有的 `server.pem` 讀。`--name` 和它不同就會停下。
   - 換發失敗時，原本的憑證和私鑰不會變。
@@ -102,33 +154,54 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 
 1. **確認內建 RADIUS 關閉**:控制台 → 應用服務 → RADIUS 伺服器 →「啟用 RADIUS 伺服器」不勾。
 2. **上傳設定**:File Station → `Container` → 建立資料夾 `wifi-radius`。
-   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.csv`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有表頭 `MAC,名稱,使用者,類別` 的 `wifi-macs.csv`,等第 4 步容器建立並正常啟動後，再用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
-   - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 `127.0.0.1`,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
-   - **已經在跑的 RADIUS 改成驗證 LDAP 憑證**,順序不能反,否則 Wi-Fi 全部登不進去:
-     1. NAS 匯入自建 CA 簽的憑證(含 `127.0.0.1`),重新啟動 LDAP 伺服器。
-     2. 在 NAS 上確認:`openssl s_client -connect 127.0.0.1:636 -CAfile ldap-ca.pem -verify_ip 127.0.0.1 </dev/null` 是 `Verify return code: 0 (ok)`。
-     3. 先把 NAS 上原本的 `start.sh`、`mods/ldap` 複製一份到別的資料夾(還原用)。上傳 `certs/ldap-ca.pem`,再換新的 `start.sh`、`mods/ldap`,重建容器(在 NAS 上 Container Station 的 `wifi-radius` 應用程式資料夾執行 `docker compose -p wifi-radius -f docker-compose.yml -f docker-compose.resource.yml up -d --force-recreate`)。
-     4. 用 `test-login.sh` 或一台裝置實際登入一次(LDAP 連線是用到才建立,容器 Ready 不代表 LDAP 正常)。失敗就換回舊的 `start.sh`、`mods/ldap` 重建。
-   - 在 `wifi-radius` 裡建立 `secrets`,放兩個純文字檔，每個檔案只有一行密碼:
+   - 把 [`conf/`](conf/) **裡面的東西**上傳進去(`start.sh`、`wifi-log.sh`、`clients.conf`、`mods/`、`sites/`、`policy/`),再放白名單檔 `wifi-macs.csv`(見 [MAC 白名單](#5-mac-白名單);沒有這個檔容器不會啟動)。第一次部署時先放只有表頭 `MAC,名稱,使用者,類別` 的 `wifi-macs.csv`,等第 4 步容器建立並正常啟動後，再依[初始設定](#第一次使用-wifi-allowsh)用 `wifi-allow.sh` 新增或匯入裝置(`wifi-allow.sh` 每次修改都要重新啟動容器並確認成功，容器還沒建立時會還原舊檔)。
+   - 在 `wifi-radius` 裡建立 `certs`,上傳 `ca.pem`、`server.pem`、`server.key`,以及 LDAP 的 CA 憑證,檔名改成 `ldap-ca.pem`(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA)。RADIUS 用它驗證 NAS 的 LDAP 憑證(`require_cert = 'demand'`),NAS 憑證要包含 IPv4 回送位址,見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca)。
 
-     | 檔案 | 內容 |
-     |---|---|
-     | `ldap_bind_pw` | `ldap-reader` 的密碼 |
-     | `radius_secret` | 自己產生的一組長的隨機字串，例如 `openssl rand -base64 24`。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
+**既有 RADIUS 改用 LDAP 憑證驗證**時，請依序操作，避免中斷 Wi-Fi 登入。
+
+先在 NAS 匯入自建 CA 簽發的伺服器憑證（須含 IPv4 回送位址），重新啟動 LDAP。於 NAS 上存放 `ldap-ca.pem` 的目錄執行下列指令，確認出現 `Verify return code: 0 (ok)`。
+
+```sh
+openssl s_client -connect <IPv4回送位址>:636 -CAfile ldap-ca.pem -verify_ip <IPv4回送位址> </dev/null
+```
+
+備份原本的 `start.sh`、`mods/ldap`，先上傳 `certs/ldap-ca.pem` 再更新這兩個檔案。在 NAS 的 Container Station 應用程式 `wifi-radius` 目錄重建容器。
+
+```sh
+docker compose -p wifi-radius -f docker-compose.yml -f docker-compose.resource.yml up -d --force-recreate
+```
+
+用第 6 步的 `test-login.sh` 或裝置實際登入，容器 Ready 時還沒連 LDAP。登入失敗就換回備份的兩個檔案再重建。
+
+**首次部署**在 `wifi-radius` 裡建立 `secrets`，放兩個純文字檔，每個檔案只有一行密碼。
+
+| 檔案 | 內容 |
+|---|---|
+| `ldap_bind_pw` | `ldap-reader` 的密碼 |
+| `radius_secret` | 自己產生的一組長的隨機字串。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
+
+可用下列指令產生隨機字串。
+
+```sh
+openssl rand -base64 24
+```
+
    - **權限**:`wifi-radius` 資料夾只給管理員讀寫，其他人都不能存取，包含裡面的檔案和子資料夾。裡面有私鑰和密碼，`start.sh` 還會用 root 執行。容器用 root 讀檔，不需要開放給其他人。
      - 只設這個子資料夾，不要改上層 `Container`。別的服務(例如 `dns`)需要自己的資料夾可讀。
 3. **搬映像檔**:NAS 沒有外網也能部署。在管理電腦(repo 根目錄)執行:
-   ```sh
-   bash tools/stage-image.sh --nas <NAS 的 SSH 目標> radius/images.lock
-   bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
-   ```
+
+```sh
+bash tools/stage-image.sh --nas <NAS 的 SSH 目標> radius/images.lock
+bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
+```
+
    - 第一行依 `images.lock` 的 digest 在管理電腦拉下映像檔，搬到 NAS,並確認 Image ID。NAS 上已經是正確版本就跳過。
    - 第二行只檢查，通過(結束代碼 0)才往下建立容器。
    - `compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`,NAS 上沒有這個映像檔時不會去拉，直接失敗。版本由 `images.lock` 固定，做法見 [tools/](../tools/README.md#離線部署映像檔)。
 4. **建立容器**:Container Station → 應用程式 → 建立，名稱 `wifi-radius`,貼上 [`compose.yaml`](compose.yaml) 的內容，然後改這些值:
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `SYSLOG_HOST`:**NAS 的區網 IP**(登入紀錄送到 NAS 內建的 Syslog 伺服器)。
-     - 不能填 `127.0.0.1`、`localhost` 這類本機位址:NAS 內建的 Syslog 伺服器會**丟掉來源是 127.0.0.1 的紀錄**(實測),容器裡的 `logger` 仍回報成功，看不出來。
+     - 不能填 IPv4 回送位址或 `localhost` 這類本機位址:NAS 內建的 Syslog 伺服器會**丟掉來源是 IPv4 回送位址的紀錄**(實測),容器裡的 `logger` 仍回報成功，看不出來。
      - 沒填或填本機位址時，容器會停下並說明。
    - `CLIENT_IP`:**NAS 看到的**路由器 IP。
      - 路由器和 NAS 在同一段網路：填路由器的 IP。
@@ -136,21 +209,26 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
      - 不確定時，先填路由器的 IP,用手機連一次。IP 不對的話，容器紀錄會寫 `Ignoring request … from unknown client <IP>`,改填那個 IP。
    - 其他值通常不用改:
 
-     | 值 | 意思 |
-     |---|---|
-     | `LDAP_HOST` | LDAP 伺服器。預設 `127.0.0.1` = NAS 自己 |
-     | `LDAP_BIND_USER` | 查詢 LDAP 用的帳號(和節點 sssd 用的同一個),密碼在 `secrets/ldap_bind_pw` |
-     | `WIFI_GROUP` | 只有這個 LDAP 群組的人能連 Wi-Fi |
-     | `SYSLOG_PORT` | Syslog 伺服器(TCP)的埠，預設 `514` = NAS 內建的 Syslog 伺服器，見[看登入紀錄](#看登入紀錄)。要是 1-65535,填錯容器會停下並說明。`SYSLOG_HOST` 只能填英數字、點、冒號、減號 |
-     | `TZ` | 紀錄用的時區。預設 `Asia/Taipei`,和節點、NAS 一致(容器映像檔本身是 UTC)。填不存在的時區容器會停下並說明 |
-     | `WIFI_FAIL_LIMIT`、`WIFI_FAIL_WINDOW` | 連續登入失敗超過幾次、在幾分鐘內，就送一筆 Err 通知。預設 `5`、`10`。要是 1-99999 的整數，填錯容器會停下並說明 |
-     | `WIFI_ALERT_MAX` | 每段時間(`WIFI_FAIL_WINDOW` 分鐘)最多送幾筆 Err。帳號和裝置各自計算，各有這麼多筆。預設 `3`。規則同上 |
+| 值 | 意思 |
+|---|---|
+| `LDAP_HOST` | LDAP 伺服器。預設 IPv4 回送位址 = NAS 自己 |
+| `LDAP_BIND_USER` | 查詢 LDAP 用的帳號(和節點 sssd 用的同一個),密碼在 `secrets/ldap_bind_pw` |
+| `WIFI_GROUP` | 只有這個 LDAP 群組的人能連 Wi-Fi |
+| `SYSLOG_PORT` | Syslog 伺服器(TCP)的埠，預設 `514` = NAS 內建的 Syslog 伺服器，見[看登入紀錄](#看登入紀錄)。要是 1-65535,填錯容器會停下並說明。`SYSLOG_HOST` 只能填英數字、點、冒號、減號 |
+| `TZ` | 紀錄用的時區。預設 `Asia/Taipei`,和節點、NAS 一致(容器映像檔本身是 UTC)。填不存在的時區容器會停下並說明 |
+| `WIFI_FAIL_LIMIT`、`WIFI_FAIL_WINDOW` | 連續登入失敗超過幾次、在幾分鐘內，就送一筆 Err 通知。預設 `5`、`10`。要是 1-99999 的整數，填錯容器會停下並說明 |
+| `WIFI_ALERT_MAX` | 每段時間(`WIFI_FAIL_WINDOW` 分鐘)最多送幾筆 Err。帳號和裝置各自計算，各有這麼多筆。預設 `3`。規則同上 |
+
    - `tmpfs`:連續失敗的次數放在容器裡的 `/run/wifi-radius`,大小 8 MB、最多 2048 個檔案(每個計數檔至少佔 4 KB,8 MB 剛好放得下 2048 個),只有 FreeRADIUS 能寫(群組 101 = 映像檔裡的 `freerad`)。裝置的計數檔超過 1500 個時先刪最舊的，帳號的計數和 Err 額度一定寫得進去。
      - Container Station 3.1.4(Docker 27.1.2、Compose 5.1.1)實測：這些 tmpfs 選項都有效(`/proc/mounts` 有 `size=8192k,nr_inodes=2048,mode=770,gid=101`,資料夾擁有者 0:101),`pull_policy: never` 也接受。
-     - `gid=101` 綁定目前映像檔裡 `freerad` 的群組。換映像檔時用 `docker exec wifi-radius getent group freerad` 重新確認。
+     - `gid=101` 對應目前映像檔裡的 `freerad` 群組。換映像檔時重新確認。
+
+```sh
+docker exec wifi-radius getent group freerad
+```
 
    - 其他設定的原因:
-     - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面 `LDAP_HOST` 的 `127.0.0.1` 是 NAS 自己(LDAP 沒有 Syslog 那種限制)。
+     - `network_mode: host`:容器直接用 NAS 的網路，路由器送來的請求來源 IP 才不會被 docker 改掉，`CLIENT_IP` 的檢查才有效。所以上面 `LDAP_HOST` 的 IPv4 回送位址是 NAS 自己(LDAP 沒有 Syslog 那種限制)。
      - `/share/Container/wifi-radius` 掛成唯讀，就是上一步上傳的資料夾。
      - `cap_drop`、`no-new-privileges`:只留 `start.sh` 複製設定和切換成一般使用者需要的權限。
 5. **確認啟動**:容器的紀錄最後一行是 `Ready to process requests`。
@@ -158,14 +236,16 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
 6. **改路由器前先測**:用一台有線電腦假裝路由器，現在的 Wi-Fi 不受影響。
    - 暫時把 `CLIENT_IP` 改成這台電腦的 IP(NAS 看到的),重建容器。
    - 在這台電腦執行(需要 docker、這個 repo 和 `ca.pem`):
-     ```sh
-     bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radius-certs/ca.pem
-     ```
-     - 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
-     - 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱不是 `radius.wifi.lan` 時加 `--name <名稱>`。
-     - 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
-   - 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
-   - 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
+
+```sh
+bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radius-certs/ca.pem
+```
+
+- 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
+- 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱與預設值不同時加 `--name <名稱>`。
+- 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
+- 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
+- 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
 
 ## 3. 路由器(ASUS)
 
@@ -204,7 +284,13 @@ NAS 網頁 → LDAP 伺服器 → 群組 → 建立 Wi-Fi 群組,把要用 Wi-Fi
   - 帳密錯誤或不在群組時不受影響，`via TLS tunnel` 那行仍是真正的帳號。
   - 填 `名稱@網域` 的話，網域要有點(例如 `anonymous@example.com`),不然會被拒絕。
 - 發給使用者的 CA 檔是 `ca.pem` 改名成 `wifi-ca.pem`(只有 CA,不含私鑰)。CA 是 `Wi-Fi RADIUS CA`,2036 年到期。指紋寫在 `guide/` 的說明裡，換 CA 時要一起改。
-- Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。移除 CA:`certutil -user -delstore Root "Wi-Fi RADIUS CA"`。
+- Windows 11 手動設定時要先用 `certutil` 匯入 CA(一鍵設定檔會自己匯入):只填根 CA 指紋時，這張 CA 必須已在信任的根憑證存放區。再填 SHA-1 指紋(不含空格或冒號)和伺服器名稱。
+
+需要移除 CA 時，在 PowerShell 執行下列指令。
+
+```powershell
+certutil -user -delstore Root "Wi-Fi RADIUS CA"
+```
 
 ### Apple 描述檔
 
@@ -235,7 +321,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:`nmcli connection delete lab-wifi` |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[連線說明](guide/連線說明.md#選你的系統)中的 [Linux「連不上」](guide/Linux/連線說明-Linux.md#連不上) |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
@@ -262,47 +348,40 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
   - `report`:照樣放行，只記一筆 `… (report only, allowed)` 的 notice。改名單前可以先切到 report 看會擋到誰。
 - MAC 可以被複製，所以白名單是多一道關卡，不能取代帳密。
 
-### 手機要關掉隨機 MAC
+### 第一次使用 wifi-allow.sh
 
-iPhone、Android、Windows 預設對每個 Wi-Fi 用隨機的 MAC,白名單認不得，會被拒絕。連這個 SSID 前先關掉:
+管理用電腦要能用 SSH 金鑰登入 NAS。先在 [Notion Developer portal](https://app.notion.com/developers/connections) 為工作區建立 internal connection，開啟 Read content、Update content、Insert content。在設備總表的「⋯ → Add connections」加入這個連線，取得資料來源 ID。把 token 單獨存到 repo 外的檔案，權限設為 600。
 
-- **iPhone / iPad**:設定 → Wi-Fi → 這個網路旁的 ⓘ →「私密 Wi-Fi 位址」改成「關閉」。
-- **Android**:設定 → 網路和網際網路 → Wi-Fi → 這個網路的齒輪 →「隱私權」或「MAC 位址類型」改成「使用裝置 MAC」。
-- **Windows 11**:設定 → 網路和網際網路 → Wi-Fi → 這個網路的內容 →「隨機硬體位址」改成「關閉」。
-- **macOS 15 以後**:系統設定 → Wi-Fi → 這個網路的「詳細資訊」→「私密 Wi-Fi 位址」改成「關閉」。
-- 關掉後要加進白名單的 MAC 是裝置本身的 MAC(關閉後在同一個畫面看得到)。
-- 各系統的選單名稱依官方說明整理，尚未逐一實測，版本不同時位置可能不一樣。
+腳本優先讀 `WIFI_ALLOW_CONF` 指定的檔案，否則讀 `${XDG_CONFIG_HOME:-$HOME/.config}/nas_setup/wifi-allow.conf`。每行一個設定，值不加引號，token 檔填絕對路徑。
+
+```text
+NAS=<NAS的SSH別名>
+DIR=/share/Container/wifi-radius
+NOTION_TOKEN_FILE=<token檔的絕對路徑>
+NOTION_DATA_SOURCE=<設備總表的資料來源ID>
+```
+
+`DIR` 預設如上，`NOTION_API` 預設為 `https://api.notion.com`。先列出 NAS 名單。若首次部署要沿用 Notion 的舊資料，先[匯入](#第一次從-notion-匯入只用一次)再[同步](#同步到-notion)。
+
+```bash
+bash radius/wifi-allow.sh list
+```
 
 ### 管理白名單
 
-在自己的電腦安裝 Bash 及 Python 3，用 `wifi-allow.sh` 改(說明：`bash radius/wifi-allow.sh --help`)。SSH 用金鑰登入 NAS,不會問密碼。
+在自己的電腦安裝 Bash 及 Python 3，先完成[初始設定](#第一次使用-wifi-allowsh)。新增或修改見[新成員連 Wi-Fi](#新成員連-wi-fi)。使用者可省略，新裝置預設為個人裝置，可加 `--category 網路孔`。重複新增同一 MAC 會更新名稱，未指定的使用者與類別沿用舊值，使用者填 `-` 才會清空。
 
-第一次使用先寫設定檔 `~/.config/nas_setup/wifi-allow.conf`(或用環境變數 `WIFI_ALLOW_CONF` 指定位置):
+移除裝置或切換模式時，擇一執行。
 
-```sh
-NAS=<NAS 的 ssh 名稱>
-DIR=/share/Container/wifi-radius
-NOTION_TOKEN_FILE=<Notion token 檔，權限 600>
-NOTION_DATA_SOURCE=<設備總表的 data source ID>
+```bash
+bash radius/wifi-allow.sh remove <MAC>
+bash radius/wifi-allow.sh mode <report或enforce>
 ```
 
 **從舊版升級**。先完成舊版未套用的修改，確認沒有其他人正在編輯。把新版 `conf/start.sh` 上傳至 NAS 設定資料夾，先不要重啟。執行 `bash radius/wifi-allow.sh migrate`，將舊的 `wifi-macs.txt` 轉為同目錄的 `wifi-macs.csv` 和 `wifi-mode.conf`，並重啟確認。舊檔保留，舊格式的 `-` 轉成空欄。已有 CSV 就停止。若寫入 CSV 後斷線，可用 `list` 確認模式，再執行一次相同模式的 `mode` 完成套用。若啟動失敗已還原成只有舊名單，需修正問題後重新遷移，或換回舊版啟動腳本。
 
 離線轉換可執行 `bash radius/wifi-allow.sh migrate --file ./wifi-macs.txt`，產物放在舊檔所在目錄。新版容器只讀 CSV，請將兩個新檔與新版啟動腳本一起部署。
 
-日常操作:
-
-```sh
-bash radius/wifi-allow.sh list
-bash radius/wifi-allow.sh add    02:00:00:00:00:01 "測試 筆電" member
-bash radius/wifi-allow.sh add    02:00:00:00:00:02 印表機 --category 個人裝置
-bash radius/wifi-allow.sh remove 02:00:00:00:00:01
-bash radius/wifi-allow.sh mode   report
-bash radius/wifi-allow.sh sync-to-notion
-```
-
-- **新增裝置**:`add MAC 名稱 [使用者]`。名稱可以有空白(要加引號);使用者可以不給，只是紀錄。類別預設「個人裝置」,可用 `--category 網路孔`。同一個 MAC 再 `add` 一次就是修改(沒給使用者、類別時沿用原本的;使用者給 `-` 才清空)。
-- **移除裝置**:`remove MAC`。
 - 每次修改：從 NAS 讀名單 → 修改 → 把名單和模式設定以相同時間戳備份到 `wifi-radius/backup/`(權限 600)→ 寫回 → 重新啟動容器，確認容器真的重新啟動、而且新的紀錄出現 `Ready to process requests`(沒有正常啟動就還原舊檔再啟動一次)→ 同步到 Notion。
 - 連不上 NAS 或讀不到名單時停止，不會寫出不完整的名單。讀取之後名單被別人改過、或別人正在修改時也停止，重跑一次即可。
 - 新名單傳到 NAS 後先核對內容，傳送中斷、內容不完整時不寫入。
@@ -318,10 +397,11 @@ bash radius/wifi-allow.sh sync-to-notion
 
 ### 第一次從 Notion 匯入(只用一次)
 
-名單改成 NAS 為主檔之前，來源是 Notion。第一次部署時，要在第一次 `sync-to-notion` **之前**把 Notion 的名單整份匯入 NAS(匯入需要 integration 時，先做[同步到 Notion](#同步到-notion)的建立 integration 第 1–4 步):
+從 Notion 遷移時先完成[初始設定](#第一次使用-wifi-allowsh)。匯入會取代 NAS 名單。從設備總表的「Wi-Fi 白名單」檢視選「⋯ → 匯出 → Markdown & CSV」，勾「只匯出目前檢視」。
 
-1. Notion 打開設備總表的「Wi-Fi 白名單」檢視 → 右上角 `⋯` → 匯出 →「Markdown & CSV」,勾「只匯出目前檢視」。
-2. `bash radius/wifi-allow.sh import-csv --csv <匯出的 CSV>`
+```bash
+bash radius/wifi-allow.sh import-csv --csv <匯出的CSV>
+```
 
 - 只收有 MAC、Ethernet/Wi-Fi 是 Wi-Fi(或空白)的列;CSV 有「Wi-Fi 白名單」欄時只收勾選的列(不小心匯出整張設備總表時，不會把已移出白名單的裝置加回來);匯入結果是 0 台時停止;CSV 有密碼類欄位時停止；會移除超過 3 台時要加 `--allow-removed`。
 - 舊的 `sync-from-csv` 已停用。匯出的 CSV 用完就刪，不要放進公開 repo。
@@ -339,21 +419,18 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
 - 不在名單的列只取消「Wi-Fi 白名單」勾選，不刪除(設備總表也記錄其他資訊)。
 - Notion 裡同 MAC 有好幾列(不論有線或無線)、或同 MAC 的那一列是有線(Ethernet)網卡時，那台不同步，列出來並回傳失敗。
 - Notion 同步失敗時,NAS 上的修改仍然有效;照提示修好後跑 `sync-to-notion`。
-- 用 Notion API(`Notion-Version: 2025-09-03`)與 internal integration 的 token。token 檔權限要是 600,由程式讀檔，不放在命令列。
 
-建立 integration(只做一次):
+手動同步前確認已完成[初始設定](#第一次使用-wifi-allowsh)。
 
-1. 到 Notion 的 Developer portal(<https://app.notion.com/developers/connections>)新增 internal connection,選這個工作區。
-2. 在 Configuration → Capabilities 勾「Read content」「Update content」「Insert content」,不用勾使用者資訊。
-3. 複製 token,存成權限 600 的檔案，路徑寫進設定檔的 `NOTION_TOKEN_FILE`。
-4. Notion 打開設備總表 → 右上角 `⋯` →「Add connections」→ 選剛建立的 connection。沒加的話 API 會回 404。
-5. **先做完[第一次從 Notion 匯入](#第一次從-notion-匯入只用一次)**,再跑一次 `bash radius/wifi-allow.sh sync-to-notion` 確認。NAS 名單還是空的時同步會停止(不會把 Notion 的勾選全部取消)。
+```bash
+bash radius/wifi-allow.sh sync-to-notion
+```
 
 決定與進度見 [#79](https://github.com/ycpss91255-lab/nas_setup/issues/79)。
 
 ## 日常管理
 
-- **新增人**:LDAP 網頁把他加進 Wi-Fi 群組，再把他的裝置加進 [MAC 白名單](#5-mac-白名單)。
+- 新增成員見[新成員連 Wi-Fi](#新成員連-wi-fi)。
 - **停用人**:移出 Wi-Fi 群組或刪除 LDAP 帳號。已經連著的裝置下次重新連線時才會被擋。
 - **看登入紀錄**:見下面的[看登入紀錄](#看登入紀錄)。
 - **換路由器**:新的路由器要支援 WPA2/WPA3-Enterprise(外部 RADIUS)。照[第 3 節](#3-路由器asus)填同樣的值;NAS 看到的來源 IP 變了，就改 `CLIENT_IP` 再重建容器。手機和電腦不用改。
@@ -366,16 +443,16 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
 - **NAS 網頁**:Syslog 伺服器 → Syslog 檢視器，搜尋 `wifi-radius`。
   - 等級:
 
-    | 紀錄 | 等級 | 寄信 |
-    |---|---|---|
-    | `Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)` | Info | 不寄 |
-    | `Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)` | Notice | 不寄 |
-    | `repeated login failures: [帳號] count=6 within 10m (client wifi_ap cli <裝置 MAC>)` | **Err** | 寄 |
-    | `repeated login failures from device: cli <裝置 MAC> count=6 within 10m (client wifi_ap last [帳號])` | **Err** | 寄 |
-    | `further account alerts suppressed until <時:分> (limit 3 per 10m)`(裝置是 `device`) | **Err** | 寄 |
-    | `suppressed <筆數> account alerts in the last 10m: [帳號] …`(裝置是 `device`) | **Err** | 寄 |
-    | `login failure counter skipped: [帳號] (…)` | Notice | 不寄 |
-    | `login failure counter storage full: [帳號] (…)` | Notice | 不寄 |
+| 紀錄 | 等級 | 寄信 |
+|---|---|---|
+| `Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)` | Info | 不寄 |
+| `Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)` | Notice | 不寄 |
+| `repeated login failures: [帳號] count=6 within 10m (client wifi_ap cli <裝置 MAC>)` | **Err** | 寄 |
+| `repeated login failures from device: cli <裝置 MAC> count=6 within 10m (client wifi_ap last [帳號])` | **Err** | 寄 |
+| `further account alerts suppressed until <時:分> (limit 3 per 10m)`(裝置是 `device`) | **Err** | 寄 |
+| `suppressed <筆數> account alerts in the last 10m: [帳號] …`(裝置是 `device`) | **Err** | 寄 |
+| `login failure counter skipped: [帳號] (…)` | Notice | 不寄 |
+| `login failure counter storage full: [帳號] (…)` | Notice | 不寄 |
 
   - 成功:`wifi-radius: Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)`,等級 Info。
   - 失敗:`wifi-radius: Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)`,等級 Notice。密碼錯誤、帳號不存在、不在群組都是這行。
@@ -405,9 +482,14 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
   - NAS 的 Syslog 伺服器沒開或連不上時，**Wi-Fi 登入照常**,只是那段時間的紀錄不會送到 NAS(不會暫存補送);容器紀錄裡仍有。
   - 要送到別台 Syslog 伺服器：改 `compose.yaml` 的 `SYSLOG_HOST`、`SYSLOG_PORT`,重建容器。
   - 只送登入結果。路由器 IP 或連線密碼不對(請求被忽略)、容器啟動錯誤只在容器紀錄。
-  - NAS 上實測:`SYSLOG_HOST` 填 NAS 的區網 IP 時收得到，主機名稱欄位是 NAS 的名稱、程式名稱欄位是 `wifi-radius`。填 `127.0.0.1` 時 NAS 的 Syslog 伺服器會丟掉，檢視器看不到。
+  - NAS 上實測:`SYSLOG_HOST` 填 NAS 的區網 IP 時收得到，主機名稱欄位是 NAS 的名稱、程式名稱欄位是 `wifi-radius`。填 IPv4 回送位址時 NAS 的 Syslog 伺服器會丟掉，檢視器看不到。
   - 時間用 `TZ` 的時區(預設台北時間)送出，格式不含時區(和節點的 rsyslog 一樣)。待確認：檢視器顯示的時間和節點的紀錄一致，沒有差 8 小時。
-- **容器紀錄**(細節、啟動錯誤):Container Station → `wifi-radius` → 紀錄，或在 NAS 上 `docker logs wifi-radius`。
+- **容器紀錄**（細節、啟動錯誤）可從 Container Station → `wifi-radius` → 紀錄查看，或在 NAS 執行下列指令。
+
+```sh
+docker logs wifi-radius
+```
+
   - 一次登入會有兩行。**看有 `via TLS tunnel` 的那行**,那才是真正驗證過的帳號;另一行是匿名身分，可以亂填。
   - 成功：`Login OK: [帳號]`。
   - 失敗:`Login incorrect` / `Invalid user`(不存在或不在群組)。
@@ -466,8 +548,8 @@ Notion 設備總表的「Wi-Fi 白名單」檢視是 NAS 名單的鏡像(唯讀�
 | 300 個字元的帳號 | 照常計次 |
 | 鎖不到 | 送一筆 Notice,登入照常 |
 | `SYSLOG_HOST`、`SYSLOG_PORT` 填錯 | 容器停下並說明是哪個值 |
-| `SYSLOG_HOST` 沒填、填 `127.0.0.1`、`localhost`、`::1` | 容器停下，說明要填 NAS 的區網 IP |
-| NAS 實測(2026-12-23):送到 NAS 的 Syslog 伺服器 | 從 `127.0.0.1` 送的被丟掉;從 NAS 的區網 IP 送的收到，主機名稱、程式名稱欄位正確 |
+| `SYSLOG_HOST` 沒填、填 IPv4 回送位址、本機名稱、IPv6 回送位址 | 容器停下，說明要填 NAS 的區網 IP |
+| NAS 實測(2026-12-23):送到 NAS 的 Syslog 伺服器 | 從 IPv4 回送位址送的被丟掉;從 NAS 的區網 IP 送的收到，主機名稱、程式名稱欄位正確 |
 | NAS 實測：帳號大小寫不同 | 拒絕(`Invalid user`) |
 | NAS 實測:Container Station 的 tmpfs 選項、`pull_policy: never` | 都有效 |
 
@@ -507,22 +589,28 @@ git switch main && git pull
 
 1. 第一次用：在自己放實驗室資料的工作資料夾裡建立設定檔(不要放在 repo 裡)。下面的 `<工作資料夾>` 換成那個資料夾:
 
-   ```sh
-   cp radius/client/kit.conf.example "<工作資料夾>/kit.conf"
-   chmod 600 "<工作資料夾>/kit.conf"
-   ```
+```sh
+cp radius/client/kit.conf.example "<工作資料夾>/kit.conf"
+chmod 600 "<工作資料夾>/kit.conf"
+```
 
    用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要連同下一行的 `PUBLISH_BACKUP` 一起刪掉:
 
-   | 欄位 | 填什麼 |
-   |---|---|
-   | `SSID` | Wi-Fi 名稱 |
-   | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
-   | `CA_SHA256` | CA 的 SHA-256 指紋。執行 `openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem`,把 `=` 後面那段貼上(整行貼也可以) |
-   | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
-   | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
-   | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
-   | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
+| 欄位 | 填什麼 |
+|---|---|
+| `SSID` | Wi-Fi 名稱 |
+| `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
+| `CA_SHA256` | CA 的 SHA-256 指紋，可貼下方指令輸出的整行或 `=` 後面的值 |
+| `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
+| `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
+| `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
+| `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
+
+查詢 CA 指紋。
+
+```sh
+openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
+```
 
    - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起(NAS 上的路徑不會換)。
    - 設定檔裡的值不要加引號(指令裡的路徑有空白時要加)。只有 `#` 開頭的整行算註解。
@@ -530,9 +618,9 @@ git switch main && git pull
 
 2. 產生成品:
 
-   ```sh
-   bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
-   ```
+```sh
+bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
+```
 
    - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
    - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
@@ -540,9 +628,9 @@ git switch main && git pull
 
 3. 插上隨身碟，確認 NAS 連得到，然後發佈:
 
-   ```sh
-   bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
-   ```
+```sh
+bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
+```
 
    - 先核對成品的 `.SHA256SUMS`，再預檢所有目的地、備份位置的上一層和現有的備份及系統子資料夾。資料夾必須可寫入、可進入，只有備份位置的上一層可以是符號連結。全部通過才開始複製。
    - 每個目的地都會更新 `.SHA256SUMS` 列的檔案和 `.SHA256SUMS` 本身。
@@ -556,9 +644,18 @@ git switch main && git pull
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
 - 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
-- 不用設定檔也可以直接給參數:
-  - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
-  - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
+
+不用設定檔時可直接指定參數。產生時若也給 `--config`，只從設定檔補上未指定的參數。
+
+```bash
+bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo
+```
+
+發佈時指定目的地就不讀設定檔，所有目的地都備份到 `--backup` 指定的完整路徑。
+
+```bash
+bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...
+```
 
 產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
 
@@ -578,11 +675,11 @@ git switch main && git pull
 **Linux**(在 `Linux` 資料夾裡執行)
 
 ```sh
-bash wifi-setup-linux.sh                  # 詢問帳號密碼，建立連線並連上
-bash wifi-setup-linux.sh --lang zh        # 顯示繁體中文
-bash wifi-setup-linux.sh --ifname wlan0   # 只用這張網卡
-bash wifi-setup-linux.sh --ask-every-time # 不存密碼
-bash wifi-setup-linux.sh --no-connect     # 只建立設定，不自動連線。要連線時拿掉 --no-connect 重跑
+bash wifi-setup-linux.sh
+bash wifi-setup-linux.sh --lang zh
+bash wifi-setup-linux.sh --ifname wlan0
+bash wifi-setup-linux.sh --ask-every-time
+bash wifi-setup-linux.sh --no-connect
 bash wifi-setup-linux.sh --remove
 ```
 
@@ -679,4 +776,14 @@ bash wifi-setup-linux.sh --remove
 | `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(備份舊檔、核對 SHA-256) |
 | `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
 
-官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。
+更換官方映像檔版本時，查出 `Digest`，同步更新 `compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`，包含 `@sha256:…`。
+
+```sh
+docker buildx imagetools inspect freeradius/freeradius-server:<版本>
+```
+
+改完後執行測試。
+
+```sh
+bash radius/test/run.sh
+```
