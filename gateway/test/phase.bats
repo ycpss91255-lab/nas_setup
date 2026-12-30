@@ -9,7 +9,8 @@
     for action in cutover rollback; do
         ./cutover.sh --config "$BATS_TEST_TMPDIR/conf" "$action" --dry-run
     done
-    ./corp-routes.sh --config corp-routes.conf.example sync --dry-run
+    sed "s|^CORP_NETS_FILE=.*|CORP_NETS_FILE=$PWD/corp-nets.csv.example|" corp-routes.conf.example > "$BATS_TEST_TMPDIR/routes"
+    ./corp-routes.sh --config "$BATS_TEST_TMPDIR/routes" sync --dry-run | grep -F 198.51.100.0/24
 }
 
 @test "切換交易與還原" {
