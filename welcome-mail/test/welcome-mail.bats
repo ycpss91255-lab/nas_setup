@@ -52,6 +52,39 @@ setup() {
     [[ "$cmd" == *"test ! -e state/fault"* ]]
 }
 
+@test "check 在狀態目錄唯讀時失敗" {
+    root="$BATS_TEST_TMPDIR/root"
+    state="$root/share/Container/welcome-mail/state"
+    mkdir -p "$root/bin" "$root/app" "$state"
+    cp "$BATS_TEST_DIRNAME/../welcome.py" "$root/app/"
+    echo '{}' > "$state/notified.json"
+    run bash "$script" check --nas "$target"
+    [ "$status" -eq 0 ]
+    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
+    cmd=${cmd//\/share\//$root/share/}
+    drop=
+    if [ "$(id -u)" -eq 0 ]; then
+        drop="setpriv --reuid=65534 --regid=65534 --clear-groups"
+        chown -R 65534:65534 "$state" "$root/app"
+        p=$root
+        while [ "$p" != / ]; do chmod o+x "$p"; p=$(dirname "$p"); done
+    fi
+    cat > "$root/bin/docker" <<EOF
+#!/bin/sh
+[ "\$1 \$2 \$3 \$4" = "exec welcome-mail python3 -c" ] || exit 1
+code=\$(printf %s "\$5" | sed "s#/state#$state#g")
+PYTHONPATH="$root/app" PYTHONDONTWRITEBYTECODE=1 exec $drop python3 -c "\$code"
+EOF
+    chmod +x "$root/bin/docker"
+    PATH="$root/bin:$PATH" bash -c "$cmd"
+    [ "$(ls -A "$state")" = notified.json ]
+    chmod 555 "$state"
+    run env PATH="$root/bin:$PATH" bash -c "$cmd"
+    chmod 755 "$state"
+    [ "$status" -ne 0 ]
+    [ "$(ls -A "$state")" = notified.json ]
+}
+
 @test "remove 只刪 install 建立的檔案並還原原狀" {
     root="$BATS_TEST_TMPDIR/root"
     mkdir -p "$root/bin" "$root/share/Container/welcome-mail/state"
