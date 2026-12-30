@@ -40,11 +40,14 @@ SSH
 
     cat > "$S/sudo" <<'SUDO'
 #!/usr/bin/env bash
-k=
-[ "$1" = -k ] && { k=1; shift; }
+if [ "$#" -eq 1 ] && [ "$1" = -k ]; then
+    rm -f "$S/cached"
+    echo sudo-k >> "$S/log"
+    exit 0
+fi
 [ "$1" = -S ] && [ "$2" = -p ] && [ "$3" = '' ] || exit 2
 shift 3
-if [ -z "$k" ] && [ -f "$S/cached" ]; then
+if [ -f "$S/cached" ]; then
     echo "sudo $*" >> "$S/log"
     exec "$@"
 fi
@@ -223,6 +226,71 @@ cron_job() {
     pause_mail 5
     [ "$(grep -c nas_setup-mail-pause "$cron")" -eq 1 ]
     grep -Fxq '0 3 * * * /bin/true' "$cron"
+}
+
+@test "mail-pause:自動恢復失敗時保留狀態檔，下一分鐘重試" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    printf '#!/bin/sh\nexit 1\n' > "$S/bin/rsyslog.sh"
+    sh -c "$job"
+    [ -f "$state" ]
+    printf '#!/bin/sh\necho restart >> "$S/log"\n' > "$S/bin/rsyslog.sh"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+    ! test -e "$state" || false
+}
+
+@test "mail-pause:resume 恢復失敗時保留狀態檔" {
+    set_password secret
+    pause_mail 5
+    printf '#!/bin/sh\nexit 1\n' > "$S/bin/rsyslog.sh"
+    run bash "$M" resume --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    [ -f "$state" ]
+}
+
+@test "mail-pause:pause 或 resume 進行中時到期檢查不動作" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    mkdir "$S/etc/config/nas_setup-mail-pause.lock"
+    sh -c "$job"
+    [ "$(alert_mail)" = FALSE ]
+    [ -f "$state" ]
+    rmdir "$S/etc/config/nas_setup-mail-pause.lock"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+}
+
+@test "mail-pause:到期檢查進行中時 pause 不改狀態檔" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    mkdir "$S/etc/config/nas_setup-mail-pause.lock"
+    before=$(cat "$state")
+    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$state")" = "$before" ]
+}
+
+@test "mail-pause:重複暫停只安裝一次排程且內容不變" {
+    set_password secret
+    pause_mail 1
+    first=$(cat "$cron")
+    pause_mail 5
+    [ "$(grep -cx crontab "$S/log")" -eq 1 ]
+    [ "$(cat "$cron")" = "$first" ]
+}
+
+@test "mail-pause:先單獨執行 sudo -k 再以 sudo -S 驗證密碼" {
+    set_password secret
+    pause_mail 5
+    awk '$0 == "sudo-k" {k=NR} $0 == "sudo true" {t=NR} END {if (!k || !t || k > t) exit 1}' "$S/log"
 }
 
 @test "mail-pause:sudo 認證快取仍有效時密碼錯誤也會停止" {
