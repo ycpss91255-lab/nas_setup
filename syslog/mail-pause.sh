@@ -114,14 +114,13 @@ if [[ $action != status ]]; then
     else
         job="* * * * * find $lock -maxdepth 0 -mmin +10 -exec rmdir {} \; 2>/dev/null; mkdir $lock 2>/dev/null && { [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 && rm -f $state; rmdir $lock; } || : #nas_setup-mail-pause"
         if ! admin grep -q "#nas_setup-mail-pause$" "$cron"; then
+            admin cp "$cron" "$backup/crontab.new"
             admin sh -c '
                 if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
                 printf "%s\n" "$1" >> "$2"
-            ' sh "$job" "$cron"
-        fi
-        loaded=$(admin /usr/bin/crontab -l 2>/dev/null || :)
-        if ! grep -q "#nas_setup-mail-pause$" <<< "$loaded"; then
-            admin /usr/bin/crontab "$cron"
+            ' sh "$job" "$backup/crontab.new"
+            admin /usr/bin/crontab "$backup/crontab.new"
+            admin sh -c 'cat "$1" > "$2"' sh "$backup/crontab.new" "$cron"
         fi
         now=$(date +%s)
         epoch=$(( (now / 60 + minutes + 1) * 60 ))
