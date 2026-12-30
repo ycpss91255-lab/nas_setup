@@ -25,7 +25,7 @@ bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
 bash welcome-mail.sh check --nas admin@nas
 ```
 
-安裝會上傳到 `/share/Container/welcome-mail`，建置映像並啟動容器。首次同步完成後再執行 `check`，確認容器可執行命令、狀態檔是以小寫標準 UUID 為鍵、值皆為 `true` 的 JSON 物件，且沒有 `state/fault`。修改範本後重跑安裝，原有狀態會保留。
+安裝會上傳到 `/share/Container/welcome-mail`，建置映像並啟動容器。首次同步完成後再執行 `check`，確認容器可執行命令、狀態目錄可寫入、狀態檔是以小寫標準 UUID 為鍵、值皆為 `true` 的 JSON 物件，且沒有 `state/fault`。修改範本後重跑安裝，原有狀態會保留。
 
 LDAP 連線失敗會等 1 秒、2 秒再試，連續三次未完成同步才回報錯誤並由容器自動重啟。每次完成同步都會重設重試計數。
 
