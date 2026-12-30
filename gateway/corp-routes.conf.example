@@ -1,8 +1,7 @@
 GW=192.0.2.4
 JUMP=192.0.2.1
 LAB_NET=192.0.2.0/24
-CORP_NETS=198.51.100.0/24
-EXTRA_ROUTES=
+CORP_NETS_FILE=/etc/lab-split/corp-nets.csv
 ROUTER_USER=owner
 ROUTER_PW_FILE=/etc/lab-split/router.pw
 ROUTER_CACERT=/etc/lab-split/router-ca.pem
