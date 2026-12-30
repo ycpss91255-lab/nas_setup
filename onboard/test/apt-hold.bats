@@ -12,19 +12,7 @@ setup() {
     mkdir -p "$dir"
     rm -rf "$state"
     find "$dir" -mindepth 1 -delete
-    cat > "$T/expected" <<'CONF'
-APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "1";
-Unattended-Upgrade::Package-Blacklist {
-    "nvidia-";
-    "libnvidia-";
-    "xserver-xorg-video-nvidia";
-    "cuda";
-    "linux-";
-    "docker";
-    "containerd";
-};
-CONF
+    cp /repo/onboard/test/fixtures/99zz-lab-auto-upgrades "$T/expected"
     setup_done
 }
 teardown() { setup_ok || return 0; rm -rf "$state"; find "$dir" -mindepth 1 -delete; common_teardown; }
