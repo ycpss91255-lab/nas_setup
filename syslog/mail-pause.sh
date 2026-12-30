@@ -10,7 +10,7 @@ usage() {
   bash syslog/mail-pause.sh -h | --help
 
 pause 暫停寄信 1 至 120 分鐘，預設 30 分鐘，到期自動恢復。
-resume 立即恢復寄信並取消排程。status 查詢寄信狀態與排程。
+resume 立即恢復寄信並刪除暫停狀態檔。status 查詢寄信狀態與自動恢復時間。
 暫停或恢復時，請在終端機輸入管理員密碼，或提供權限為 600 或 400 的密碼檔。
 HELP
 }
@@ -82,6 +82,7 @@ action=$1
 minutes=$2
 config=/etc/config/syslog_server.conf
 cron=/etc/config/crontab
+state=/etc/config/nas_setup-mail-pause.until
 
 admin() {
     printf '%s\n' "$PW" | sudo -S -p '' "$@"
@@ -96,19 +97,18 @@ if [[ $action != status ]]; then
 
     if [[ $action == resume ]]; then
         admin /sbin/setcfg Global "alert mail" TRUE -f "$config"
-    fi
-    admin /bin/sed -i '/nas_setup-mail-pause/d' "$cron"
-    if [[ $action == pause ]]; then
+        admin rm -f "$state"
+    else
         now=$(date +%s)
         epoch=$(( (now / 60 + minutes + 1) * 60 ))
-        job="* * * * * [ \"\$(date +\%s)\" -ge $epoch ] && grep -q 'nas_setup-mail-pause $epoch\$' $cron && { /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; /bin/sed -i '/nas_setup-mail-pause/d' $cron; /usr/bin/crontab $cron; } || : #nas_setup-mail-pause $epoch"
+        admin sh -c 'printf "%s\n" "$1" > "$2"' sh "$epoch" "$state"
+        job="* * * * * [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && { /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; rm -f $state; } || : #nas_setup-mail-pause"
         admin sh -c '
+            if grep -q "#nas_setup-mail-pause$" "$2"; then exit 0; fi
             if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
             printf "%s\n" "$1" >> "$2"
         ' sh "$job" "$cron"
-    fi
-    admin /usr/bin/crontab "$cron"
-    if [[ $action == pause ]]; then
+        admin /usr/bin/crontab "$cron"
         admin /sbin/setcfg Global "alert mail" FALSE -f "$config"
     fi
     admin /etc/init.d/rsyslog.sh restart
@@ -117,6 +117,11 @@ fi
 value=$(/sbin/getcfg Global "alert mail" -f "$config")
 printf 'alert mail：%s\n' "$value"
 awk 'index($0, "?mailDirFile") {n++} END {print "?mailDirFile 行數：" n+0}' /etc/rsyslog.conf
-awk '/nas_setup-mail-pause/ {print; found=1} END {if (!found) print "沒有排程"}' "$cron"
+if [[ -f $state ]]; then
+    until_date=$(date -d "@$(<"$state")")
+    printf '自動恢復時間：%s\n' "$until_date"
+else
+    printf '沒有暫停\n'
+fi
 REMOTE
 } | ssh "${ssh_args[@]}"
