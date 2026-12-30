@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -18,8 +19,10 @@ def log(msg):
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
-def call(method, params, token):
-    headers = {"Content-Type": "application/json-rpc", "Authorization": "Bearer " + token}
+def call(method, params, token=None):
+    headers = {"Content-Type": "application/json-rpc"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     body = json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}).encode()
     req = urllib.request.Request(URL, body, headers)
     with urllib.request.urlopen(req, timeout=60) as resp:
@@ -58,7 +61,21 @@ def provision_all(token):
     return ok == len(ldap_users)
 
 
+def remove():
+    directory = os.environ.get("SECRETS_DIR", "/run/zabbix/secrets")
+    with open(os.path.join(directory, "admin_password")) as f:
+        auth = call("user.login", {"username": "Admin", "password": f.read().strip()})
+    users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+    ids = [u["userid"] for u in users if u["userdirectoryid"] != "0"]
+    if ids:
+        call("user.delete", ids, auth)
+    log(f"removed {len(ids)} LDAP users")
+
+
 def main():
+    if sys.argv[1:] == ["remove"]:
+        remove()
+        return
     log(f"start: every {INTERVAL}s, token file {TOKEN_FILE}")
     while True:
         token = read_token()

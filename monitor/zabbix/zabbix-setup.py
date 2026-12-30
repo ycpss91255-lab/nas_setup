@@ -670,7 +670,47 @@ def sync_group_dashboard(auth, name, groupid, usrgrpid):
     log(f"dashboard created: {title}")
 
 
+def remove(auth):
+    def delete(obj, ids):
+        if ids:
+            call(obj + ".delete", ids, auth)
+
+    def named(obj, key, names=(), prefix=""):
+        rows = call(obj + ".get", {"output": [key, "name"]}, auth)
+        return [r[key] for r in rows if r["name"] in names or (prefix and r["name"].startswith(prefix))]
+
+    dashboards = named("dashboard", "dashboardid", prefix=DASHBOARD_NAME_PREFIX)
+    delete("dashboard", [i for i in dashboards if i != DASHBOARD_ID])
+    users = call("user.get", {"output": ["userid"], "filter": {"username": SERVICE_USER}}, auth)
+    if users:
+        ids = [u["userid"] for u in users]
+        tokens = call("token.get", {"output": ["tokenid"], "userids": ids,
+                                    "filter": {"name": TOKEN_NAME}}, auth)
+        delete("token", [t["tokenid"] for t in tokens])
+        delete("user", ids)
+    directories = named("userdirectory", "userdirectoryid", [DIRECTORY_NAME])
+    if directories:
+        call("authentication.update", {"authentication_type": "0", "ldap_auth_enabled": "0",
+                                       "ldap_jit_status": "0", "ldap_userdirectoryid": "0"}, auth)
+        delete("userdirectory", directories)
+    delete("usergroup", named("usergroup", "usrgrpid", [SERVICE_GROUP], USERGROUP_PREFIX))
+    delete("role", named("role", "roleid", [SERVICE_ROLE, READONLY_ROLE]))
+    groups = named("hostgroup", "groupid", prefix=GROUP_PREFIX)
+    if groups:
+        hosts = call("host.get", {"output": ["hostid"], "groupids": groups}, auth)
+        delete("host", [h["hostid"] for h in hosts])
+        delete("hostgroup", groups)
+    names = [EXTRA_TEMPLATE] + [k["template"] for k in GPU_KINDS.values()]
+    templates = call("template.get", {"output": ["templateid", "host"], "filter": {"host": names}}, auth)
+    delete("template", [t["templateid"] for t in templates if t.get("host") in names])
+    log("remove done")
+
+
 def main():
+    if sys.argv[1:] == ["remove"]:
+        log(f"Zabbix API {wait_api()}")
+        remove(call("user.login", {"username": "Admin", "password": read_secret("admin_password")}))
+        return
     entries = parse_access()
     nodes = parse_nodes()
     check_node_access(entries, nodes)

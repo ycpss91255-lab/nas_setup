@@ -340,6 +340,23 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ## 移除
 
+### 保留資料庫，移除腳本建立的設定
+
+先備份資料庫並確認內建 Admin 可以登入。保持 web 和資料庫運作，在 NAS 的 Compose 專案目錄依序執行，專案名稱以 Container Station 為準。每一步成功後再執行下一步，期間暫停 LDAP 使用者登入，避免 JIT 重建帳號。
+
+```sh
+docker compose -p zabbix stop provision
+docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py remove
+docker compose -p zabbix run --rm -v /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro provision python -u /opt/zabbix/zabbix-provision.py remove
+docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py remove
+```
+
+- `alert remove` 刪除 Lab syslog 動作與媒體類型。只刪除帶有 `managed-by=zabbix-alert` 標籤的 `Lab DNS` 和 `NAS`，再刪除已清空的 `Services` 群組。從 `Zabbix server` 解除並清除 `Zabbix server health`，重新連結 `SELF_UNLINK` 指定的範本（預設 `Linux by Zabbix agent`）。
+- `provision remove` 一次刪除 Zabbix 中所有目錄帳號（`userdirectoryid` 非 0），印出數量後結束。保留本機帳號與 LDAP 伺服器上的資料。常駐 token 沒有刪除權限，所以這次單獨掛載 Admin 密碼。
+- `setup remove` 不讀取 `access` 或 `nodes.yml`。找到 `LDAP` 目錄時會切回內部驗證、停用 LDAP 和 JIT，再刪除該目錄。也會刪除服務帳號與 token、`API service` 和 `LDAP ` 開頭的使用者群組、兩個自訂角色、`Nodes: ` 開頭的群組儀表板、`Nodes/` 群組及其所有主機、Node extras 和兩個 GPU 範本。**同時屬於其他群組的主機也會被刪除。** 保留 ID 1 的總覽儀表板、Admin 密碼與資料保留設定。
+
+### 刪除整個應用程式
+
 1. Container Station → 應用程式 `zabbix` → 停止 → 刪除。
 2. File Station 刪除 `Container/monitor/zabbix`(含 `secrets`)。
 3. 不要資料的話刪除 `monitor-data/zabbix`。資料庫檔案的擁有者是容器裡的 postgres(uid 70),File Station 刪不掉時用 SSH `sudo rm -rf`。

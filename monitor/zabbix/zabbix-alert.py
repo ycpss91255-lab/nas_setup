@@ -444,12 +444,67 @@ def section_syslog(auth, conf):
         f"{'Lab DNS and ' if dns else ''}uplink down, rate limit {window}s")
 
 
+def restore_self(auth, conf):
+    hosts = call("host.get", {"output": ["hostid"], "selectParentTemplates": ["templateid"],
+                              "filter": {"host": SELF_HOST}}, auth)
+    if not hosts:
+        return
+    hostid = hosts[0]["hostid"]
+    linked = [t["templateid"] for t in hosts[0]["parentTemplates"]]
+    health = template_id(auth, SELF_TEMPLATE)
+    unlink = conf.get("SELF_UNLINK", SELF_UNLINK)
+    agent = template_id(auth, unlink) if unlink else None
+    if health in linked:
+        try:
+            call("host.massremove", {"hostids": [hostid], "templateids_clear": [health]}, auth)
+        except (ApiError, RuntimeError) as e:
+            log(f"self: {e}, retrying with host.update")
+            keep = [{"templateid": i} for i in linked if i != health]
+            call("host.update", {"hostid": hostid, "templates": keep,
+                                 "templates_clear": [{"templateid": health}]}, auth)
+        linked.remove(health)
+    if agent and agent not in linked:
+        try:
+            call("host.massadd", {"hosts": [{"hostid": hostid}], "templates": [{"templateid": agent}]}, auth)
+        except (ApiError, RuntimeError) as e:
+            log(f"self: {e}, retrying with host.update")
+            templates = [{"templateid": i} for i in linked + [agent]]
+            call("host.update", {"hostid": hostid, "templates": templates}, auth)
+
+
+def remove(auth, conf):
+    for obj, name in (("action", ACTION_NAME), ("mediatype", MEDIA_NAME)):
+        key = obj + "id"
+        rows = call(obj + ".get", {"output": [key], "filter": {"name": name}}, auth)
+        if rows:
+            call(obj + ".delete", [r[key] for r in rows], auth)
+    hosts = call("host.get", {"output": ["hostid", "host"], "selectTags": ["tag", "value"],
+                              "filter": {"host": [DNS_HOST, NAS_HOST]}}, auth)
+    for host in hosts:
+        if MANAGED in host.get("tags", []):
+            call("host.delete", [host["hostid"]], auth)
+        else:
+            log(f"skipping unmanaged host {host['host']}")
+    groups = call("hostgroup.get", {"output": ["groupid"], "filter": {"name": GROUP}}, auth)
+    for group in groups:
+        ids = [group["groupid"]]
+        if not int(call("host.get", {"groupids": ids, "countOutput": True}, auth)):
+            call("hostgroup.delete", ids, auth)
+    restore_self(auth, conf)
+    log("alert remove done")
+
+
 def main():
     args = sys.argv[1:] or ["all"]
+    if args == ["remove"]:
+        conf = read_config()
+        log(f"Zabbix API {wait_api()}")
+        remove(admin_login(), conf)
+        return
     wanted = SECTIONS if args == ["all"] else args
     for a in wanted:
         if a not in SECTIONS:
-            die(f"usage: zabbix-alert.py [all | {' | '.join(SECTIONS)} ...]")
+            die(f"usage: zabbix-alert.py [remove | all | {' | '.join(SECTIONS)} ...]")
     conf = read_config()
     log(f"Zabbix API {wait_api()}")
     auth = admin_login()
