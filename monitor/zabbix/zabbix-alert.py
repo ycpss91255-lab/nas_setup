@@ -26,6 +26,7 @@ SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVER
                   "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}")
 SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
 SECTIONS = ("dns", "nas", "self", "syslog")
+DEFAULT_ADMIN_PASSWORD = "zabbix"
 LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
 LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 AVAILABILITY_DELAY = 10
@@ -109,7 +110,7 @@ def wait_api():
     die(f"{URL} not reachable")
 
 
-def admin_login():
+def admin_login(allow_default=False):
     path = os.path.join(SECRETS, "admin_password")
     try:
         with open(path) as f:
@@ -126,6 +127,8 @@ def admin_login():
             return call("user.login", {"username": "Admin", "password": password})
         except ApiError:
             time.sleep(LOGIN_RETRY_DELAY)
+            if allow_default:
+                return call("user.login", {"username": "Admin", "password": DEFAULT_ADMIN_PASSWORD})
     die("Admin login failed with admin_password (zabbix-setup has not run yet?)")
 
 
@@ -451,25 +454,10 @@ def restore_self(auth, conf):
         return
     hostid = hosts[0]["hostid"]
     linked = [t["templateid"] for t in hosts[0]["parentTemplates"]]
-    health = template_id(auth, SELF_TEMPLATE)
     unlink = conf.get("SELF_UNLINK", SELF_UNLINK)
     agent = template_id(auth, unlink) if unlink else None
-    if health in linked:
-        try:
-            call("host.massremove", {"hostids": [hostid], "templateids_clear": [health]}, auth)
-        except (ApiError, RuntimeError) as e:
-            log(f"self: {e}, retrying with host.update")
-            keep = [{"templateid": i} for i in linked if i != health]
-            call("host.update", {"hostid": hostid, "templates": keep,
-                                 "templates_clear": [{"templateid": health}]}, auth)
-        linked.remove(health)
     if agent and agent not in linked:
-        try:
-            call("host.massadd", {"hosts": [{"hostid": hostid}], "templates": [{"templateid": agent}]}, auth)
-        except (ApiError, RuntimeError) as e:
-            log(f"self: {e}, retrying with host.update")
-            templates = [{"templateid": i} for i in linked + [agent]]
-            call("host.update", {"hostid": hostid, "templates": templates}, auth)
+        call("host.massadd", {"hosts": [{"hostid": hostid}], "templates": [{"templateid": agent}]}, auth)
 
 
 def remove(auth, conf):
@@ -499,7 +487,7 @@ def main():
     if args == ["remove"]:
         conf = read_config()
         log(f"Zabbix API {wait_api()}")
-        remove(admin_login(), conf)
+        remove(admin_login(allow_default=True), conf)
         return
     wanted = SECTIONS if args == ["all"] else args
     for a in wanted:

@@ -9,6 +9,8 @@ URL = os.environ.get("ZBX_URL", "http://web:8080/api_jsonrpc.php")
 TOKEN_FILE = os.environ.get("TOKEN_FILE", "/run/zabbix/provision/token")
 INTERVAL = int(os.environ.get("PROVISION_INTERVAL", "3600"))
 RETRY = 60
+DEFAULT_ADMIN_PASSWORD = "zabbix"
+LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "35"))
 
 
 class ApiError(Exception):
@@ -64,7 +66,12 @@ def provision_all(token):
 def remove():
     directory = os.environ.get("SECRETS_DIR", "/run/zabbix/secrets")
     with open(os.path.join(directory, "admin_password")) as f:
-        auth = call("user.login", {"username": "Admin", "password": f.read().strip()})
+        password = f.read().strip()
+    try:
+        auth = call("user.login", {"username": "Admin", "password": password})
+    except ApiError:
+        time.sleep(LOGIN_RETRY_DELAY)
+        auth = call("user.login", {"username": "Admin", "password": DEFAULT_ADMIN_PASSWORD})
     users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
     ids = [u["userid"] for u in users if u["userdirectoryid"] != "0"]
     if ids:
@@ -76,6 +83,9 @@ def main():
     if sys.argv[1:] == ["remove"]:
         remove()
         return
+    if sys.argv[1:]:
+        print("usage: zabbix-provision.py [remove]", file=sys.stderr)
+        sys.exit(1)
     log(f"start: every {INTERVAL}s, token file {TOKEN_FILE}")
     while True:
         token = read_token()

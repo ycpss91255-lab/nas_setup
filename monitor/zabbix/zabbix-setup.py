@@ -26,6 +26,7 @@ SERVICE_ROLE = "Provisioner"
 SERVICE_GROUP = "API service"
 SERVICE_USER = "zbx-provision"
 TOKEN_NAME = "provision"
+TOKEN_FILE = os.path.join(SECRETS, "provision", "token")
 DIRECTORY_NAME = "LDAP"
 DASHBOARD_ID = "1"
 DASHBOARD_NAME = "Nodes overview"
@@ -342,9 +343,9 @@ def wait_api():
     die(f"{URL} not reachable")
 
 
-def admin_login():
+def admin_login(change_password=True):
     password = read_secret("admin_password")
-    if len(password) < 16:
+    if change_password and len(password) < 16:
         die("admin_password must be at least 16 characters")
     auth = None
     for attempt in range(LOGIN_TRIES * 2):
@@ -363,6 +364,8 @@ def admin_login():
             pass
     if not auth:
         die("Admin login failed with admin_password and with the default password")
+    if not change_password:
+        return auth
     admin = call("user.get", {"output": ["userid"], "filter": {"username": "Admin"}}, auth)[0]
     call("user.update", {"userid": admin["userid"], "current_passwd": DEFAULT_ADMIN_PASSWORD,
                          "passwd": password}, auth)
@@ -560,7 +563,7 @@ def ensure_service_user(auth):
             "usrgrps": [{"usrgrpid": grpid}],
         }, auth)["userids"][0]
         log(f"service user created: {SERVICE_USER}")
-    path = os.path.join(SECRETS, "provision", "token")
+    path = TOKEN_FILE
     try:
         with open(path) as f:
             token = f.read().strip()
@@ -679,8 +682,26 @@ def remove(auth):
         rows = call(obj + ".get", {"output": [key, "name"]}, auth)
         return [r[key] for r in rows if r["name"] in names or (prefix and r["name"].startswith(prefix))]
 
-    dashboards = named("dashboard", "dashboardid", prefix=DASHBOARD_NAME_PREFIX)
-    delete("dashboard", [i for i in dashboards if i != DASHBOARD_ID])
+    call("authentication.update", {"authentication_type": "0", "ldap_auth_enabled": "0",
+                                   "ldap_jit_status": "0", "ldap_userdirectoryid": "0",
+                                   "disabled_usrgrpid": "0"}, auth)
+    users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+    delete("user", [u["userid"] for u in users if u["userdirectoryid"] != "0"])
+    delete("userdirectory", named("userdirectory", "userdirectoryid", [DIRECTORY_NAME]))
+    call("housekeeping.update", {"hk_history_global": "0", "hk_trends_global": "0"}, auth)
+    dashboards = call("dashboard.get", {"output": ["dashboardid", "name"]}, auth)
+    if any(d["dashboardid"] == DASHBOARD_ID and d["name"] == DASHBOARD_NAME for d in dashboards):
+        call("dashboard.update", {
+            "dashboardid": DASHBOARD_ID,
+            "name": "Global view",
+            "pages": [{"widgets": [
+                {"type": "systeminfo", "x": "0", "y": "0", "width": "36", "height": "6"},
+                {"type": "hostavail", "x": "36", "y": "0", "width": "36", "height": "6"},
+                {"type": "problems", "x": "0", "y": "6", "width": "72", "height": "6"},
+            ]}],
+        }, auth)
+    delete("dashboard", [d["dashboardid"] for d in dashboards
+                         if d["dashboardid"] != DASHBOARD_ID and d["name"].startswith(DASHBOARD_NAME_PREFIX)])
     users = call("user.get", {"output": ["userid"], "filter": {"username": SERVICE_USER}}, auth)
     if users:
         ids = [u["userid"] for u in users]
@@ -688,11 +709,10 @@ def remove(auth):
                                     "filter": {"name": TOKEN_NAME}}, auth)
         delete("token", [t["tokenid"] for t in tokens])
         delete("user", ids)
-    directories = named("userdirectory", "userdirectoryid", [DIRECTORY_NAME])
-    if directories:
-        call("authentication.update", {"authentication_type": "0", "ldap_auth_enabled": "0",
-                                       "ldap_jit_status": "0", "ldap_userdirectoryid": "0"}, auth)
-        delete("userdirectory", directories)
+    try:
+        os.unlink(TOKEN_FILE)
+    except FileNotFoundError:
+        pass
     delete("usergroup", named("usergroup", "usrgrpid", [SERVICE_GROUP], USERGROUP_PREFIX))
     delete("role", named("role", "roleid", [SERVICE_ROLE, READONLY_ROLE]))
     groups = named("hostgroup", "groupid", prefix=GROUP_PREFIX)
@@ -709,8 +729,10 @@ def remove(auth):
 def main():
     if sys.argv[1:] == ["remove"]:
         log(f"Zabbix API {wait_api()}")
-        remove(call("user.login", {"username": "Admin", "password": read_secret("admin_password")}))
+        remove(admin_login(change_password=False))
         return
+    if sys.argv[1:]:
+        die("usage: zabbix-setup.py [remove]")
     entries = parse_access()
     nodes = parse_nodes()
     check_node_access(entries, nodes)
