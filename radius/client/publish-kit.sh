@@ -66,10 +66,12 @@ else
 fi
 if [ -n "$COMMIT" ]; then
     WORK="$(mktemp -d)"
-    trap 'rm -rf "$WORK"' EXIT
+    RCONF="$(mktemp "$(dirname "$CONFIG")/.restore.XXXXXX")"
+    trap 'rm -rf "$WORK" "$RCONF"' EXIT
+    sed -E 's/^[[:space:]]*PUBLISH_BACKUP=.*$//' "$CONFIG" > "$RCONF"
     git -C "$HERE/../.." archive "$COMMIT" radius | tar -xf - -C "$WORK"
     KIT="$WORK/kit"
-    bash "$WORK/radius/client/build-kit.sh" --config "$CONFIG" --out "$KIT"
+    bash "$WORK/radius/client/build-kit.sh" --config "$RCONF" --out "$KIT"
     [ -f "$KIT/.SHA256SUMS" ] || [ ! -f "$KIT/SHA256SUMS" ] || mv "$KIT/SHA256SUMS" "$KIT/.SHA256SUMS"
 fi
 [ -n "$KIT" ] || die "沒有指定成品資料夾"
@@ -98,7 +100,7 @@ FILES+=(.SHA256SUMS)
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 DAY="$(date +%Y%m%d)"; HMS="$(date +%H%M%S)"
 CHECK='set -e
-dir="$1"; bdir="${2:+$2-$3}"; hms="$4"; shift 4
+dir="$1"; bdir="${2:+$2-$3}"; hms="$4"; restore="$5"; shift 5
 writable_dir() {
     [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]
 }
@@ -150,7 +152,7 @@ trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
 (cd "$tmp" && sha256sum -c .SHA256SUMS >/dev/null)
 prev=""
-if [ -f .SHA256SUMS ] && [ ! -L .SHA256SUMS ]; then prev="$(sed -E "s/^[0-9a-f]{64} [ *]//" .SHA256SUMS)"; fi
+if [ -n "$restore" ] && [ -f .SHA256SUMS ] && [ ! -L .SHA256SUMS ]; then prev="$(sed -nE "s/^[0-9a-f]{64} [ *](.+)$/\\1/p" .SHA256SUMS)"; fi
 for f in "$@"; do
     chmod a+r "$tmp/$f" 2>/dev/null || true
     if [ -e "$f" ]; then
@@ -171,6 +173,12 @@ done
 printf "%s\n" "$prev" | while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in /* | ../* | */../* | */.. | ..) continue ;; esac
+    up="$(dirname "$f")"; safe=1
+    while [ "$up" != . ]; do
+        if [ -L "$up" ] || [ ! -d "$up" ]; then safe=""; fi
+        up="$(dirname "$up")"
+    done
+    [ -n "$safe" ] || continue
     if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
         backup "$f"
         rm "./$f"
@@ -193,12 +201,12 @@ run_at() {
 for i in "${!DESTS[@]}"; do
     d="${DESTS[$i]}"
     case "$d" in -*) die "目的地不能用 - 開頭:$d" ;; esac
-    run_at "$d" "$CHECK" "${BACKUPS[$i]}" "$DAY" "$HMS" "${FILES[@]}" </dev/null || die "目的地或備份位置不存在、不能寫入(隨身碟有插嗎?NAS 連得到嗎?):$d(備份 ${BACKUPS[$i]})"
+    run_at "$d" "$CHECK" "${BACKUPS[$i]}" "$DAY" "$HMS" "$COMMIT" "${FILES[@]}" </dev/null || die "目的地或備份位置不存在、不能寫入(隨身碟有插嗎?NAS 連得到嗎?):$d(備份 ${BACKUPS[$i]})"
 done
 for i in "${!DESTS[@]}"; do
     d="${DESTS[$i]}"
     echo "發佈到 $d"
-    (cd "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$SCRIPT" "${BACKUPS[$i]}" "$DAY" "$HMS" "${FILES[@]}" || die "發佈到 $d 失敗"
+    (cd "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$SCRIPT" "${BACKUPS[$i]}" "$DAY" "$HMS" "$COMMIT" "${FILES[@]}" || die "發佈到 $d 失敗"
     kit_remote "$d" || sync
     echo "  核對完成"
 done
