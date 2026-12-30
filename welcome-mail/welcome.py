@@ -44,6 +44,13 @@ def load_state(path):
     return state
 
 
+def read_fault(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
 class Consumer:
     def __init__(self, directory, send, report_err):
         self.state = directory / "notified.json"
@@ -63,38 +70,43 @@ class Consumer:
         if self.initial:
             self.save()
             self.initial = False
-        self.fault.unlink(missing_ok=True)
+        if read_fault(self.fault) != "mail":
+            self.fault.unlink(missing_ok=True)
         self.refreshed = True
 
     def syncrepl_entry(self, dn, attrs, uuid):
+        if not self.initial:
+            self.notified = load_state(self.state)
+        address = (attrs.get("mail") or [b""])[0].decode().strip()
+        if not address or uuid in self.notified:
+            return
         if self.initial:
             self.notified[uuid] = True
-            return
-        address = attrs.get("mail", [b""])[0].decode().strip()
-        if uuid in self.notified or not address:
             return
         uid = attrs["uid"][0].decode()
         cn = attrs.get("cn", [b""])[0].decode() or uid
         try:
             self.send(address, uid, cn)
         except (OSError, ValueError):
-            self.report_err("帳號通知信寄送失敗。")
+            self.report_err("mail", "帳號通知信寄送失敗。")
             return
         self.notified[uuid] = True
         self.save()
+        self.fault.unlink(missing_ok=True)
 
 
 def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3):
     fault = state_dir / "fault"
 
-    def report_once(message):
-        if fault.exists():
+    def report_once(kind, message):
+        if read_fault(fault) == kind:
             return
         report_err(message)
         try:
-            fault.touch()
+            fault.write_text(kind)
         except OSError:
-            pass
+            while True:
+                sleep(3600)
 
     failures = 0
     try:
@@ -107,12 +119,12 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
                 failures = 0 if consumer.refreshed else failures + 1
                 if failures < max_attempts:
                     sleep(2 ** max(0, failures - 1))
-        report_once("帳號通知服務連不上目錄伺服器。")
+        report_once("ldap", "帳號通知服務連不上目錄伺服器。")
     except (ValueError, OSError):
-        report_once(STATE_ERROR)
+        report_once("state", STATE_ERROR)
     except Exception as exc:
         print(type(exc).__name__, file=sys.stderr)
-        report_once("帳號通知服務異常停止。")
+        report_once("crash", "帳號通知服務異常停止。")
     return 1
 
 

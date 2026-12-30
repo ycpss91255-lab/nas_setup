@@ -1,6 +1,6 @@
 # LDAP 新帳號歡迎信
 
-服務透過 LDAPS 持續接收 LDAP 變更事件。第一次完整同步結束時，服務會把現有帳號的 UUID 寫入 `state/notified.json`，即使沒有信箱也會記錄，避免補寄給舊帳號。首次同步中斷會重新開始。
+服務透過 LDAPS 持續接收 LDAP 變更事件。第一次完整同步結束時，服務只將 `mail` 非空的現有帳號 UUID 寫入 `state/notified.json`，作為首次同步基準。沒有信箱的帳號日後補上信箱時也會收到歡迎信。首次同步中斷會重新開始。
 
 之後新增的帳號有 `mail` 就寄出[歡迎信](template.txt)，沒有信箱就等補上。信中包含帳號和 NAS 改密碼網址，不含密碼。寄送成功後才以新檔取代狀態檔。相同 UUID 改名或重播事件都不重寄，刪除再建立同名帳號會有新 UUID。若 SMTP 已收信但狀態尚未寫入就中斷，重連時可能重寄。
 
@@ -27,10 +27,12 @@ bash welcome-mail.sh check --nas admin@nas
 
 安裝會上傳到 `/share/Container/welcome-mail`，建置映像並啟動容器。首次同步完成後再執行 `check`，確認容器可執行命令、狀態檔是以小寫標準 UUID 為鍵、值皆為 `true` 的 JSON 物件，且沒有 `state/fault`。修改範本後重跑安裝，原有狀態會保留。
 
-LDAP 連線失敗會等 1 秒、2 秒再試，連續三次未完成同步才回報錯誤並由容器自動重啟。每次完成同步都會重設重試計數並清除 `state/fault`。所有錯誤共用這個標記，送出第一則中文 Err 後就建立標記，直到下次完成同步前，即使重啟或發生其他錯誤也不再通知。
+LDAP 連線失敗會等 1 秒、2 秒再試，連續三次未完成同步才回報錯誤並由容器自動重啟。每次完成同步都會重設重試計數。
+
+`state/fault` 記錄最近一次告警的故障種類（`ldap`、`mail`、`state`、`crash`）。只有標記不存在或種類改變時，服務才會送出中文 Err 並寫入新種類。同步完成會清除 `mail` 以外的標記。寄信成功並寫入狀態後會清除任何標記。若標記寫入失敗，服務會在告警後持續休眠，避免容器重啟時反覆告警。
 
 寄送失敗時先檢查信箱與寄件設定，修正後在 NAS 執行 `docker restart welcome-mail`，重新同步會重試。狀態檔損壞時服務停止處理，請從備份還原後重新啟動。
 
 ## 移除
 
-`bash welcome-mail.sh remove --nas admin@nas` 會移除容器、本機建置的映像和整個 `/share/Container/welcome-mail` 目錄（含設定與狀態），完全還原部署前的環境。外部密碼檔不受影響。重新安裝後會重新建立首次同步基準。
+`bash welcome-mail.sh remove --nas admin@nas` 會移除容器和本機建置的映像，再刪除部署檔案、`.env`、`state/notified.json`、`state/notified.tmp` 和 `state/fault`。其他檔案會保留，`state` 和部署目錄 `/share/Container/welcome-mail` 各自為空時才會移除。重新安裝後會重新建立首次同步基準。

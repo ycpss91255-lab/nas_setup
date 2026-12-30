@@ -71,5 +71,7 @@ test ! -e state/fault" ;;
         remote "$setup
 cd $dir
 docker compose down --rmi local
-rm -rf $dir" ;;
+rm -f welcome.py template.txt Dockerfile compose.yaml .env state/notified.json state/notified.tmp state/fault
+cd ..
+rmdir $dir/state $dir 2>/dev/null || true" ;;
 esac
