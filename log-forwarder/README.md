@@ -176,7 +176,7 @@ bash log-forwarder/deploy.sh remove --nas <SSH 目標>
 
 缺少 `<部署目錄>.before-deploy` 時會報錯停止，不停容器也不刪檔。確認後(加 `-y` 不詢問)，有 `compose.yaml` 就先執行 `docker compose down`，再清掉部署檔案、標記、已知上傳檔的 `.<檔名>.new` 和空目錄。刪不掉的 `state/` 和不認得的檔案會保留並列出。有備份就把設定搬回、刪除備份目錄，有舊的 `compose.yaml` 就用 `docker compose up -d` 啟動。
 
-`remove` 用 `.deploy-backup` 標記待刪目錄 `<部署目錄>.before-deploy.removing/`，中斷後重跑會先清掉它。若待刪目錄不是 `remove` 留下的，或備份目錄有不認得的檔案，就報錯停止。
+`remove` 用 `.deploy-backup` 標記待刪目錄 `<部署目錄>.before-deploy.removing/`，中斷後重跑會先清掉它。待刪目錄沒有 `.deploy-backup` 標記時，即使是空目錄也會報錯停止。備份目錄裡有不認得的檔案時，仍會還原設定，把不認得的檔案留在待刪目錄裡。`remove` 會因刪不掉目錄而報錯結束，請擁有者確認後手動刪掉。
 
 ## 移除與還原
 

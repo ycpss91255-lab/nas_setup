@@ -150,10 +150,7 @@ if [ "$REMOVE" -eq 1 ]; then
                 reject_removing
             fi
             if [ ! -f \"\$bak.removing/.deploy-backup\" ] || [ -L \"\$bak.removing/.deploy-backup\" ]; then
-                for f in \"\$bak.removing\"/* \"\$bak.removing\"/.[!.]* \"\$bak.removing\"/..?*; do
-                    [ -e \"\$f\" ] || [ -L \"\$f\" ] || continue
-                    reject_removing
-                done
+                reject_removing
             fi
             cleanup
             if [ ! -e \"\$bak\" ] && [ ! -L \"\$bak\" ]; then
@@ -164,17 +161,6 @@ if [ "$REMOVE" -eq 1 ]; then
             echo '無法確認備份目錄 $BACKUP,不移除' >&2
             exit 1
         fi
-        for path in \"\$bak\"/* \"\$bak\"/.[!.]* \"\$bak\"/..?*; do
-            [ -e \"\$path\" ] || [ -L \"\$path\" ] || continue
-            name=\"\${path##*/}\"
-            if [ -f \"\$path\" ] && [ ! -L \"\$path\" ]; then
-                for f in ${UPLOADS[*]} .absent .deploy-backup; do
-                    [ \"\$name\" != \"\$f\" ] || continue 2
-                done
-            fi
-            echo \"\$bak 裡有不認得的檔案 \$name,不移除\" >&2
-            exit 1
-        done
         if [ -d \"\$dir\" ]; then
             cd \"\$dir\"
             if [ -f compose.yaml ] && [ ! -L compose.yaml ]; then
