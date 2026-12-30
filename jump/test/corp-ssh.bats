@@ -252,6 +252,12 @@ check_jump() {
     [ "$status" = 0 ]
 }
 
+@test "公司端混合多重驗證與單獨 password 的 AuthenticationMethods 可開放" {
+    printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods publickey,password password' "$main.d" > "$main"
+    run "$script" allow
+    [ "$status" = 0 ]
+}
+
 @test "單一來源網段可重複開放並辨識狀態" {
     sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/25|' "$R/etc/lab-corp-ssh.conf"
     "$script" allow
