@@ -28,3 +28,9 @@ render() {
     [[ "$output" == *'not ($programname == "rasdaemon" and ('*"Can't get traces from ras:extlog_mem_event"*'or $msg contains '*"Can't get ras:extlog_mem_event traces\"))"* ]]
     [[ "$output" != *mc_event* && "$output" != *aer_event* ]]
 }
+
+@test "kernel 的 ACPI AE_ALREADY_EXISTS 只留本機，其他 ACPI 錯誤照常送" {
+    render
+    [[ "$output" == *'not ($programname == "kernel" and $msg contains "ACPI" and $msg contains "AE_ALREADY_EXISTS")'* ]]
+    [[ "$output" != *'not ($programname == "kernel" and $msg contains "ACPI")'* ]]
+}
