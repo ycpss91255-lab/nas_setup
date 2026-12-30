@@ -26,11 +26,12 @@ unit = "lab-corp-ssh-restore.service"
 old_unit = "lab-corp-ssh-reset.service"
 completion = root / "usr/share/bash-completion/completions/lab-corp-ssh"
 filters = {"corp-ssh": "tcp dport 22 ct state new accept",
-           "corp-ping": "icmp type echo-request accept"}
+           "corp-ping": "icmp type echo-request accept",
+           "corp-lo": "tcp dport 22 ct state new reject with tcp reset"}
 chain = ["inet", "lab_guard", "input"]
 options = {"--corp-if": "CORP_IF", "--corp-nets": "CORP_SSH_NETS",
            "--admin-user": "ADMIN_USER", "--lab-net": "LAB_NET",
-           "--sshd-dropin": "SSHD_DROPIN"}
+           "--corp-group": "CORP_GROUP", "--sshd-dropin": "SSHD_DROPIN"}
 lang = "en"
 os.environ["LC_ALL"] = "C"
 errors = (ValueError, OSError, KeyError, subprocess.CalledProcessError)
@@ -52,9 +53,9 @@ def scan_lang(args):
 
 def usage():
     return t("""Usage: lab-corp-ssh allow|deny|status|restore [--lang en|zh]
-       lab-corp-ssh install --corp-if IFACE [--corp-nets any|CIDRS] --admin-user USER --lab-net CIDR [--sshd-dropin PATH] [--dry-run] [--lang en|zh]""",
+       lab-corp-ssh install --corp-if IFACE [--corp-nets any|CIDRS] --admin-user USER --lab-net CIDR --corp-group GROUP [--sshd-dropin PATH] [--dry-run] [--lang en|zh]""",
              """用法：lab-corp-ssh allow|deny|status|restore [--lang en|zh]
-      lab-corp-ssh install --corp-if 網卡 [--corp-nets any|公司網段] --admin-user 管理者 --lab-net 實驗室網段 [--sshd-dropin 路徑] [--dry-run] [--lang en|zh]""")
+      lab-corp-ssh install --corp-if 網卡 [--corp-nets any|公司網段] --admin-user 管理者 --lab-net 實驗室網段 --corp-group 公司群組 [--sshd-dropin 路徑] [--dry-run] [--lang en|zh]""")
 
 
 def run(*args):
@@ -66,6 +67,7 @@ def validate(c):
         raise ValueError(t("Missing or unknown configuration keys", "設定項目不完整或有未知的鍵"))
     for key, pattern in (
         ("CORP_IF", r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}"),
+        ("CORP_GROUP", r"[a-z_][a-z0-9_.-]{0,31}"),
         ("ADMIN_USER", r"[a-zA-Z_][a-zA-Z0-9_-]{0,31}"),
         ("SSHD_DROPIN", r"/etc/ssh/sshd_config\.d/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.conf"),
     ):
@@ -81,6 +83,13 @@ def validate(c):
                 raise ValueError
         except ValueError:
             raise ValueError(t("Expected valid IPv4 CIDRs with prefix lengths of at least 8", "網段必須是前綴長度至少為 8 的有效 IPv4 CIDR")) from None
+    lab = ipaddress.IPv4Network(c["LAB_NET"])
+    if lab.num_addresses > 1024:
+        raise ValueError(t("LAB_NET exceeds 1024 addresses", "LAB_NET 超過 1024 個位址"))
+    loopback = ipaddress.IPv4Network("127.0.0.0/8")
+    for net in map(ipaddress.IPv4Network, nets):
+        if net.overlaps(lab) or net.overlaps(loopback):
+            raise ValueError(t("Corporate network overlaps LAB_NET or loopback", "公司網段與 LAB_NET 或回送網段重疊"))
     return c
 
 
@@ -202,38 +211,23 @@ def rules():
 
 def expected_rule(c, tag):
     source = f' ip saddr != {c["LAB_NET"]}' if tag == "corp-ssh" else ""
-    return f'iifname "{c["CORP_IF"]}"{source} {filters[tag]}'
+    iface = "lo" if tag == "corp-lo" else c["CORP_IF"]
+    return f'iifname "{iface}"{source} {filters[tag]}'
 
 
 def matches_rule(existing, c, tag):
     return list(existing.values()) == [expected_rule(c, tag)]
 
 
-def legacy_ssh_rule(existing, c):
-    if len(existing) != 1:
-        return False
-    prefix = f'iifname "{c["CORP_IF"]}" ip saddr '
-    suffix = " " + filters["corp-ssh"]
-    line = next(iter(existing.values()))
-    if line == f'iifname "{c["CORP_IF"]}"{suffix}':
-        return True
-    if not line.startswith(prefix) or not line.endswith(suffix):
-        return False
-    sources = line[len(prefix):-len(suffix)].strip()
-    if sources.startswith("{") and sources.endswith("}"):
-        sources = sources[1:-1]
-    try:
-        actual = {ipaddress.IPv4Network(net.strip()) for net in sources.split(",")}
-    except ValueError:
-        return False
-    return c["CORP_SSH_NETS"] == "any" or actual == {ipaddress.IPv4Network(net) for net in c["CORP_SSH_NETS"].split(",")}
+def permit_open(lab):
+    return " ".join(f"{host}:22" for host in lab.hosts())
 
 
 def changed(original, c):
     admin = c["ADMIN_USER"]
     lab = c["LAB_NET"]
     sources = c["CORP_SSH_NETS"]
-    extra = b",!*" if sources == "any" else (",!" + sources.replace(",", ",!")).encode()
+    extra = b",!0.0.0.0/0" if sources == "any" else (",!" + sources.replace(",", ",!")).encode()
     data = original
     for user in (admin, f"*,!{admin}"):
         pattern = rb"(?m)^([ \t]*Match[ \t]+User[ \t]+" + re.escape(user.encode())
@@ -245,8 +239,16 @@ def changed(original, c):
         if count != 1:
             raise ValueError(t(f"Expected exactly one Match User {user} Address directive",
                                f"找不到唯一符合設定的 Match User {user} Address 條件"))
-    addresses = f"*,!{lab}" if sources == "any" else sources
-    block = f"Match Address {addresses}\n    AllowTcpForwarding local\n    PermitOpen *:22\n".encode()
+    addresses = f"0.0.0.0/0,!{lab},!127.0.0.0/8" if sources == "any" else sources
+    block = f"""Match Address 127.0.0.0/8
+    DenyUsers *
+Match Address {addresses}
+    AllowGroups {c["CORP_GROUP"]}
+    PasswordAuthentication yes
+    PubkeyAuthentication yes
+    AllowTcpForwarding local
+    PermitOpen {permit_open(ipaddress.IPv4Network(lab))}
+""".encode()
     data, count = re.subn(rb"(?m)^[ \t]*Match[ \t]+all[ \t]*\r?$", block + rb"\g<0>", data)
     if count != 1:
         raise ValueError(t("Expected exactly one Match all directive", "找不到唯一的 Match all 條件"))
@@ -285,21 +287,30 @@ def verify_access(c):
             pwd.getpwnam(probe)
         except KeyError:
             break
-    required = {"allowtcpforwarding local", "permitopen *:22", "permittunnel no"}
-    addresses = [next(net.hosts()) for net in nets] or [outside_address([lab])]
+
+    def denied(lines):
+        return any(line.startswith("denyusers ") and {"*", probe}.intersection(line.split()[1:]) for line in lines)
+
+    required = {"allowtcpforwarding local", "permittunnel no", "passwordauthentication yes",
+                "pubkeyauthentication yes", f'allowgroups {c["CORP_GROUP"]}', f"permitopen {permit_open(lab)}"}
+    addresses = [next(iter(net.hosts())) for net in nets] or [outside_address([lab])]
     for addr in addresses:
         if f"denyusers {admin}" not in effective(admin, addr):
             raise ValueError(t("Administrator can log in from corporate network", "管理帳號可從公司端登入"))
         lines = effective(probe, addr)
-        if any(line.startswith("denyusers ") for line in lines):
+        if denied(lines):
             raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
         if not required.issubset(lines):
             raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
-    if "allowtcpforwarding no" not in effective(probe, next(lab.hosts())):
+    for addr in ("127.0.0.1", "::1", "fe80::1"):
+        lines = effective(probe, addr)
+        if not denied(lines) or "allowtcpforwarding no" not in lines:
+            raise ValueError(t(f"Unexpected SSH access from {addr}", f"來自 {addr} 的 SSH 存取設定不符"))
+    if "allowtcpforwarding no" not in effective(probe, next(iter(lab.hosts()))):
         raise ValueError(t("Lab SSH forwarding is enabled", "實驗室來源的 SSH 轉送未關閉"))
     if nets:
         lines = effective(probe, outside_address([lab, *nets]))
-        if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in lines):
+        if not denied(lines):
             raise ValueError(t("DenyUsers * missing outside corporate networks", "指定網段外未套用 DenyUsers *"))
 
 
@@ -391,8 +402,6 @@ def allow():
         rule = expected_rule(c, tag)
         if not existing:
             run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
-        elif tag == "corp-ssh" and legacy_ssh_rule(existing, c):
-            run("nft", "replace", "rule", *chain, "handle", next(iter(existing)), rule, f'comment "{tag}"')
         elif not matches_rule(existing, c, tag):
             raise ValueError(t(f"Duplicate or mismatched {tag} rule", f"{tag} 規則重複或內容不符"))
     save_mode("allow")
