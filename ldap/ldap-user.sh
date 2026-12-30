@@ -28,6 +28,11 @@ usage() {
   --admin-dn DN         LDAP 管理員 DN,預設 cn=admin,<網域的 dc>
   --admin-pw-file FILE  管理員密碼檔(權限 600);沒給就執行時輸入
   --password-file FILE  帳號的新密碼檔(權限 600);沒給就執行時輸入兩次
+  --mail EMAIL          add 建立新帳號或 passwd 重設密碼後寄歡迎信，--dry-run 只預覽
+  --smtp-user EMAIL     寄件 Gmail 帳號
+  --smtp-pw-file FILE   Gmail 應用程式密碼檔(權限 600)
+  --smtp-url URL        預設 smtps://smtp.gmail.com:465
+  --mail-template FILE  預設為腳本目錄下的 templates/welcome-mail.txt
   --everyone-group NAME 所有帳號都在的主要群組，預設 Domain Users
   --backup-dir DIR      del 的備份位置，預設 ~/.local/share/nas_setup/ldap-backup
   --home-ssh HOST       建家目錄時 SSH 到 NAS 用的名稱，預設同 --nas
@@ -53,6 +58,8 @@ SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ACTION=""; NAS=""; DOMAIN=""; GROUP=""; USERS=(); GROUPS_ARG=(); ADMIN_DN=""; PW_FILE=""; UPW_FILE=""
 EVERYONE="Domain Users"; BACKUP_DIR="${HOME}/.local/share/nas_setup/ldap-backup"
 HOME_SSH=""; BIND_USER="ldap-reader"; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
+MAIL_TO=""; SMTP_USER=""; SMTP_PW_FILE=""; SMTP_URL="smtps://smtp.gmail.com:465"
+MAIL_TEMPLATE="$SELF_DIR/templates/welcome-mail.txt"
 PORT=636; TLS=allow; DRY=0; YES=0; WORK=""
 
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
@@ -74,6 +81,11 @@ parse() {
             --admin-dn)       ADMIN_DN="${2:?--admin-dn 要給值}"; shift 2 ;;
             --admin-pw-file)  PW_FILE="${2:?--admin-pw-file 要給值}"; shift 2 ;;
             --password-file)  UPW_FILE="${2:?--password-file 要給值}"; shift 2 ;;
+            --mail)           MAIL_TO="${2:?--mail 要給值}"; shift 2 ;;
+            --smtp-user)      SMTP_USER="${2:?--smtp-user 要給值}"; shift 2 ;;
+            --smtp-pw-file)   SMTP_PW_FILE="${2:?--smtp-pw-file 要給值}"; shift 2 ;;
+            --smtp-url)       SMTP_URL="${2:?--smtp-url 要給值}"; shift 2 ;;
+            --mail-template)  MAIL_TEMPLATE="${2:?--mail-template 要給值}"; shift 2 ;;
             --everyone-group) EVERYONE="${2:?--everyone-group 要給值}"; shift 2 ;;
             --backup-dir)     BACKUP_DIR="${2:?--backup-dir 要給值}"; shift 2 ;;
             --home-ssh)       HOME_SSH="${2:?--home-ssh 要給值}"; shift 2 ;;
@@ -93,6 +105,16 @@ parse() {
     [ -n "$DOMAIN" ] || die "要給 --domain"
     [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port 要是數字"
     case "$TLS" in never|allow|try|demand) ;; *) die "--tls-reqcert 只能是 never|allow|try|demand" ;; esac
+    if [ -n "$MAIL_TO" ]; then
+        [[ "$ACTION" = add || "$ACTION" = passwd ]] || die "--mail 只能用於 add 或 passwd"
+        [[ "$MAIL_TO" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "--mail 信箱格式不對"
+        [[ "$SMTP_USER" != *[[:space:]]* ]] || die "--smtp-user 不能包含空白字元"
+        if [ "$DRY" -eq 0 ]; then
+            [ -n "$SMTP_USER" ] && [ -n "$SMTP_PW_FILE" ] || die "寄信要給 --smtp-user 與 --smtp-pw-file"
+            check_file "$SMTP_PW_FILE"
+        fi
+        [ -f "$MAIL_TEMPLATE" ] && [ -r "$MAIL_TEMPLATE" ] || die "讀不到歡迎信範本:$MAIL_TEMPLATE"
+    fi
     local u g
     for u in "${USERS[@]}"; do valid_user "$u" || die "帳號名稱只能有英數字和 . _ -:$u"; done
     for g in "${GROUPS_ARG[@]}"; do valid_group "$g" || die "群組名稱不合法:$g"; done
@@ -163,6 +185,47 @@ prepare_user_pw() {
     local h; h="$(python3 -I "$SELF_DIR/ldap-hash.py" < "$WORK/upw")" || die "算不出密碼雜湊"
     mapfile -t HASH <<< "$h"
     [ ${#HASH[@]} -eq 2 ] || die "算不出密碼雜湊"
+    if [ -n "$MAIL_TO" ]; then prepare_mail "$1"; fi
+}
+
+prepare_mail() {
+    local body action pw auth
+    body="$(<"$MAIL_TEMPLATE")"
+    if [ "$ACTION" = add ]; then action="新帳號已建立"; else action="密碼已重設"; fi
+    if [ "$DRY" -eq 1 ]; then
+        pw="(初始密碼，實際寄出時填入)"
+    else
+        pw="$(<"$WORK/upw")"
+        auth="$(head -n1 "$SMTP_PW_FILE" | tr -d '\r\n')"
+        [ -n "$auth" ] || die "應用程式密碼不能是空的"
+        auth="$SMTP_USER:$auth"
+        auth="${auth//\\/\\\\}"
+        ( umask 077; printf 'user = "%s"\n' "${auth//\"/\\\"}" > "$WORK/curl.conf" )
+    fi
+    body="${body//\{\{USER\}\}/"$1"}"
+    body="${body//\{\{ACTION\}\}/"$action"}"
+    body="${body//\{\{PASSWORD\}\}/"$pw"}"
+    ( umask 077; : > "$WORK/mail" )
+    cat > "$WORK/mail" <<EOF
+From: $SMTP_USER
+To: $MAIL_TO
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+$body
+EOF
+    if [ "$DRY" -eq 1 ]; then
+        log "--dry-run:歡迎信內容(不寄出)"
+        cat "$WORK/mail"
+    fi
+}
+
+send_mail() {
+    [ -n "$MAIL_TO" ] || return 0
+    curl -q -sS -K "$WORK/curl.conf" --ssl-reqd --url "$SMTP_URL" \
+        --mail-from "<$SMTP_USER>" --mail-rcpt "<$MAIL_TO>" --upload-file "$WORK/mail" \
+        || die "歡迎信沒有寄出(帳號已建立/密碼已改),請檢查 SMTP 設定"
+    log "歡迎信已寄出到 $MAIL_TO"
 }
 
 ld() { local c="$1"; shift; LDAPTLS_REQCERT="$TLS" "$c" -x -H "ldaps://${NAS}:${PORT}" -D "$ADMIN_DN" -y "$WORK/apw" "$@"; }
@@ -379,6 +442,7 @@ do_add() {
     add_missing "$u"
     log "完成：已建立 ${u}"
     run_home "$u" "$uidn" "$egid"
+    send_mail
 }
 
 do_del() {
@@ -417,6 +481,7 @@ do_passwd() {
     ld ldappasswd -T "$WORK/upw" "$U_DN" >/dev/null || die "設定登入密碼失敗，密碼沒有改"
     pw_ldif "$U_DN" | modify || die "登入密碼已更新，但 SMB 雜湊沒有更新;用同一個密碼重跑 passwd"
     log "完成:${U_UID} 的密碼已更新"
+    send_mail
 }
 
 do_list() {

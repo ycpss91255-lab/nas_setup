@@ -606,6 +606,15 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - `del`:先匯出 ldif 備份(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊;帳號 entry 與它所在群組的完整 entry),再移出所有群組、確認沒有殘留後刪除帳號。NAS 家目錄與節點上的資料不動，節點用 [cleanup-ldap-user](#清除已刪除的-ldap-使用者) 清。
   - 還原：用 `ldapadd` 加回備份裡的帳號 entry,再用 `group-add` 把帳號加回備份裡列出的群組(群組 entry 本身沒有被刪)。
 - `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
+- 寄通知信:`add`、`passwd` 加 `--mail <使用者信箱> --smtp-user <寄件 Gmail> --smtp-pw-file <應用程式密碼檔>`(權限 600),帳號建好或密碼改好後寄一封中文信給使用者，內容有帳號名稱、密碼、用 `passwd` 改密碼的方法、使用說明位置與聯絡管理者。寄件帳號用 NAS 通知中心已設定的 Gmail,應用程式密碼從 vault 取得，不放進 repo。
+  - 信件內容在 [`templates/welcome-mail.txt`](templates/welcome-mail.txt),可直接修改;`{{USER}}`、`{{PASSWORD}}`、`{{ACTION}}` 會換成帳號、密碼、「新帳號已建立」或「密碼已重設」。
+  - `--dry-run` 只印出信件(密碼不顯示),不寄出。帳號已經存在的 `add` 不寄信。
+  - 寄信失敗不影響帳號建立或密碼修改，但會印出「歡迎信沒有寄出」並以非 0 結束。
+
+```sh
+bash ldap-user.sh --nas <NAS_IP> --domain <網域> add --user <帳號> --mail <使用者信箱> --smtp-user <寄件 Gmail> --smtp-pw-file <應用程式密碼檔>
+```
+
 - 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設為所有帳號的主要群組)。
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
