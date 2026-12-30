@@ -286,7 +286,7 @@ def verify_access(c):
         if any(line.startswith("denyusers ") for line in lines):
             raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
         methods = next((line.split()[1:] for line in lines if line.startswith("authenticationmethods ")), [])
-        if not required.issubset(lines) or (methods != ["any"] and "password" not in methods):
+        if not required.issubset(lines) or (methods != ["any"] and not ("password" in methods and any(m == "publickey" or m.startswith("publickey,") for m in methods))):
             raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
     if "allowtcpforwarding no" not in effective(probe, next(lab.hosts())):
         raise ValueError(t("Lab SSH forwarding is enabled", "實驗室來源的 SSH 轉送未關閉"))
