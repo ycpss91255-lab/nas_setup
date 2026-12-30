@@ -191,20 +191,30 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 }
 
 @test "測試中途的否定斷言必須明確處理失敗" {
-    awk '
-        /^[[:space:]]*@test[[:space:]]/ { in_test = 1; next }
-        !in_test || /^[[:space:]]*(#|$)/ { next }
-        /^}[[:space:]]*(#|$)/ { in_test = 0; pending = ""; next }
-        pending {
-            print pending
-            failed = 1
-            pending = ""
-        }
-        /^[[:space:]]*![[:space:]]/ && !/\|\|[[:space:]]/ {
-            pending = FILENAME ":" FNR ":" $0
-        }
-        END { exit failed }
-    ' "$BATS_TEST_DIRNAME"/*.bats
+    find "$BATS_TEST_DIRNAME" -name '*.bats' -exec awk -f "$BATS_TEST_DIRNAME/check-negations.awk" {} +
+}
+
+@test "否定斷言掃描會抓出中途未處理失敗或吞掉失敗的命令" {
+    local sample="$BATS_TEST_TMPDIR/bad.bats"
+    printf '%s\n' '@test "中途" {' '    ! cmd' '    next_cmd' '}' \
+        '@test "單行" { ! cmd; next_cmd; }' \
+        '@test "清理" { ! cmd || cleanup; next_cmd; }' \
+        '@test "成功" { ! cmd || return 0; next_cmd; }' \
+        '@test "非行尾" { ! cmd || false || true; next_cmd; }' > "$sample"
+    run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
+    [ "$status" -eq 1 ]
+    [ "${#lines[@]}" -eq 5 ]
+    [[ "${lines[0]}" == "$sample:2:"* ]]
+}
+
+@test "否定斷言掃描允許末行、續行和明確回報失敗的分支" {
+    local sample="$BATS_TEST_TMPDIR/good.bats"
+    printf '%s\n' '@test "末行" {' '    ! cmd' '    }' \
+        '@test "單行" { cmd; ! cmd; }' \
+        '@test "中途" { ! cmd || false; next_cmd; }' \
+        '@test "續行" {' '    ! cmd \' '        || return 1' \
+        '    ! cmd || exit 2' '    next_cmd' '}' > "$sample"
+    awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
 }
 
 @test "onboard:shellcheck 沒有警告" {

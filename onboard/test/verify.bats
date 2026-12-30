@@ -378,7 +378,7 @@ add_ghost() {
 
 @test "verify:沒有 docker 群組的節點 docker remove 檢查不會中途結束(#242 R2-A1)" {
     cp -a /etc/group "$T/group.orig"; cp -a /etc/gshadow "$T/gshadow.orig" 2>/dev/null || true
-    ! getent group docker >/dev/null || groupdel docker
+    if getent group docker >/dev/null; then groupdel docker; fi
     rm -f /run/docker.sock
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
         --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,monitor,audit
