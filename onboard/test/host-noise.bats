@@ -150,7 +150,7 @@ TXT
 }
 
 @test "各檔介面都要有本檔或自身的 NetworkManager 設定" {
-    for group in ethernets wifis bridges bonds vlans; do
+    for group in ethernets wifis bridges bonds vlans tunnels vrfs dummy-devices virtual-ethernets modems custom; do
         f="$ROOT/etc/netplan/extra.yaml"
         echo "network: {$group: {a: {renderer: NetworkManager}, b: {}}}" > "$f"
         run noise check
@@ -220,4 +220,32 @@ TXT
         grep -F 'systemd-networkd-varlink.socket' "$doc"
         grep -F 'systemd-networkd-resolve-hook.socket' "$doc"
     done
+}
+
+@test "netplan 同名檔只解析最高順位的版本" {
+    mkdir -p "$ROOT"/{lib,usr/lib,run}/netplan
+    echo 'network: [' > "$ROOT/lib/netplan/main.yaml"
+    echo 'network: {renderer: networkd}' > "$ROOT/usr/lib/netplan/main.yaml"
+    run noise check
+    [[ "$output" == *"networkd 適用"* ]]
+    mv "$plan" "$ROOT/run/netplan/main.yaml"
+    echo 'network: [' > "$plan"
+    run noise check
+    [[ "$output" == *"networkd 適用"* ]]
+}
+
+@test "空檔和指向 /dev/null 的連結也遮蔽低順位 netplan" {
+    mkdir -p "$ROOT/run/netplan"
+    echo 'network: {renderer: networkd}' > "$ROOT/etc/netplan/extra.yaml"
+    f="$ROOT/run/netplan/extra.yaml"
+    touch "$f"
+    run noise check
+    [[ "$output" == *"networkd 適用"* ]]
+    ln -sf /dev/null "$f"
+    run noise check
+    [[ "$output" == *"networkd 適用"* ]]
+    rm "$plan"
+    echo 'network: {renderer: NetworkManager}' > "$ROOT/etc/netplan/extra.yaml"
+    run noise check
+    [[ "$output" == *"跳過 networkd"* ]]
 }
