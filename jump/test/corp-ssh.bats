@@ -357,6 +357,7 @@ check_jump() {
     cmp /repo/jump/lab-corp-ssh.bash-completion "$completion"
     [ "$(stat -c %a "$completion")" = 644 ]
     bash -c 'source "$1" && complete -p lab-corp-ssh' bash "$completion"
+    bash -c 'source "$1"; COMP_WORDS=(lab-corp-ssh install --corp-g); COMP_CWORD=2; _lab_corp_ssh; printf "%s\n" "${COMPREPLY[@]}"' bash "$completion" | grep -Fx -- --corp-group
     args[2]=corp1
     run "$script" "${args[@]}"
     [ "$status" != 0 ]
@@ -459,14 +460,17 @@ check_jump() {
     opts=(-F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5)
     key() { nsx "$1" timeout 15 ssh "${opts[@]}" -o BatchMode=yes -i "$T/id" "${@:2}"; }
     pass() { PW="$2" SSH_ASKPASS="$T/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=x nsx corp timeout 15 ssh "${opts[@]}" -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 "$1" true; }
+    refused() { [ "$status" = 255 ] && [[ "$output" == *"Permission denied"* ]]; }
     hop() { key corp -W "$1" corpuser@203.0.113.2 < /dev/null > "$T/hop" 2> "$T/hop.err" || true; head -c 7 "$T/hop"; }
     key corp corpuser@203.0.113.2 true
     pass corpuser@203.0.113.2 Corp-pass-1
-    ! pass localuser@203.0.113.2 Local-pass-1
-    ! key corp root@203.0.113.2 true
-    ! key corp localuser@203.0.113.2 true
-    ! key corp operator@203.0.113.2 true
-    key lab operator@192.0.2.1 true
+    run pass localuser@203.0.113.2 Local-pass-1
+    refused
+    for u in root localuser operator; do
+        run key corp "$u@203.0.113.2" true
+        refused
+        key lab "$u@192.0.2.1" true
+    done
     [ "$(hop 192.0.2.9:22)" = SSH-2.0 ]
     [ "$(hop 192.0.2.1:22)" != SSH-2.0 ]
     [ "$(hop 127.0.0.1:22)" != SSH-2.0 ]
@@ -475,6 +479,8 @@ check_jump() {
     "$script" deny
     kill -HUP "$(cat "$T/sshd.pid")"
     sleep 1
-    ! key corp corpuser@203.0.113.2 true
+    run key corp -o ConnectTimeout=3 corpuser@203.0.113.2 true
+    [ "$status" = 255 ]
+    [[ "$output" == *"timed out"* ]]
     key lab operator@192.0.2.1 true
 }
