@@ -90,7 +90,7 @@ MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 ACTION = "Lab syslog: DNS, agent, uplink"
 
 
-def snapshot(auth):
+def alert_snapshot(auth):
     out = {}
     for name in ("Lab DNS", "NAS"):
         h = host(auth, name)
@@ -114,43 +114,57 @@ def snapshot(auth):
     return out
 
 
-def check_removed(auth, media_id):
-    errors = []
-    admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
-                              "filter": {"username": "Admin"}}, auth)[0]
-    if any(m["mediatypeid"] == media_id for m in admin["medias"]):
-        errors.append("Admin still has Lab syslog media")
-    for group in call("hostgroup.get", {"output": ["name"]}, auth):
-        if group["name"] == "Services" or group["name"].startswith("Nodes/"):
-            errors.append(f"host group {group['name']} still exists")
-    fields = ["authentication_type", "ldap_auth_enabled", "ldap_jit_status", "ldap_userdirectoryid",
-              "disabled_usrgrpid"]
-    settings = call("authentication.get", {"output": fields}, auth)
-    for field in fields:
-        if settings[field] != "0":
-            errors.append(f"{field} was not reset")
-    for obj, field, names in (
-        ("userdirectory", "name", ["LDAP"]),
-        ("user", "username", ["zbx-provision"]),
-        ("role", "name", ["Provisioner", "Read-only user"]),
-        ("template", "host", ["Node extras by Prom", "GPU NVIDIA by Prom", "GPU Jetson by Prom"]),
-    ):
-        for row in call(obj + ".get", {"output": [field], "filter": {field: names}}, auth):
-            errors.append(f"{obj} {row[field]} still exists")
-    for obj, name in (("action", ACTION), ("mediatype", "Lab syslog")):
-        if call(obj + ".get", {"output": ["name"], "filter": {"name": name}}, auth):
-            errors.append(f"{obj} {name} still exists")
-    for name in ("Lab DNS", "NAS"):
-        if host(auth, name):
-            errors.append(f"host {name} still exists")
-    srv = host(auth, "Zabbix server")
-    if not srv:
-        return errors + ["Zabbix server missing"]
-    linked = {t["name"] for t in srv["parentTemplates"]}
-    for name in ("Zabbix server health", "Linux by Zabbix agent"):
-        if name not in linked:
-            errors.append(f"{name} not linked")
-    return errors
+def seed():
+    for attempt in range(120):
+        try:
+            auth = call("user.login", {"username": "Admin", "password": "zabbix"})
+            break
+        except (urllib.error.URLError, ConnectionError, ApiError, ValueError):
+            if attempt == 119:
+                raise
+            time.sleep(3)
+    groups = [{"groupid": call("hostgroup.create", {"name": name}, auth)["groupids"][0]}
+              for name in ("Nodes/lab", "Other", "Services")]
+    call("host.create", {"host": "node-1", "groups": groups[:2]}, auth)
+    guest = call("user.get", {"output": ["userid"], "filter": {"username": "guest"}}, auth)[0]
+    group = call("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": "Guests"}}, auth)[0]
+    call("dashboard.update", {"dashboardid": "1", "name": "Custom view", "private": "1",
+                              "users": [dict(guest, permission="2")],
+                              "userGroups": [dict(group, permission="2")]}, auth)
+    return auth
+
+
+def snapshot(auth):
+    queries = {
+        "authentication": {"output": ["ldap_auth_enabled", "ldap_userdirectoryid", "ldap_jit_status",
+                                      "jit_provision_interval", "disabled_usrgrpid", "authentication_type"]},
+        "housekeeping": {"output": ["hk_history_global", "hk_history", "hk_trends_global", "hk_trends"]},
+        "hostgroup": {}, "template": {"output": ["templateid", "host"], "selectMacros": "extend"},
+        "host": {"output": ["hostid", "host", "description"], "selectHostGroups": ["groupid"],
+                 "selectParentTemplates": ["templateid"], "selectMacros": "extend", "selectTags": "extend"},
+        "dashboard": {"selectPages": "extend", "selectUsers": "extend", "selectUserGroups": "extend"},
+        "userdirectory": {"selectProvisionGroups": "extend"},
+        "user": {"output": ["userid", "username", "userdirectoryid", "roleid"],
+                 "selectUsrgrps": ["usrgrpid"], "selectMedias": "extend"},
+        "usergroup": {"selectHostGroupRights": "extend"},
+        "role": {"selectRules": "extend"}, "token": {"output": ["tokenid", "name", "userid"]},
+        "action": {"selectFilter": "extend", "selectOperations": "extend",
+                   "selectRecoveryOperations": "extend", "selectUpdateOperations": "extend"},
+        "mediatype": {"selectMessageTemplates": "extend"},
+    }
+
+    def normalize(value, field=""):
+        if isinstance(value, dict):
+            return {k: normalize(v, k) for k, v in value.items() if k not in (
+                "dashboard_pageid", "pageid", "widgetid", "widget_fieldid", "dashboard_userid",
+                "dashboard_usrgrpid", "hostmacroid")}
+        if isinstance(value, list):
+            items = [normalize(v) for v in value]
+            return items if field == "pages" else sorted(items, key=lambda v: json.dumps(v, sort_keys=True))
+        return value
+
+    return {obj: normalize(call(obj + ".get", dict({"output": "extend"}, **query), auth))
+            for obj, query in queries.items()}
 
 
 def check_config(auth):
@@ -368,6 +382,9 @@ def rename_group(auth, old, new):
 
 def main():
     cmd = sys.argv[1]
+    if cmd in ("seed", "snapshot"):
+        print(json.dumps(snapshot(seed() if cmd == "seed" else login()), sort_keys=True, indent=2))
+        return
     if cmd == "ldaps":
         return check_ldaps(*sys.argv[2:])
     if cmd == "lock":
@@ -396,16 +413,13 @@ def main():
         return
     if cmd == "group-absent":
         sys.exit(1 if group_exists(auth, sys.argv[2]) else 0)
-    if cmd == "syslog-id":
-        print(call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab syslog"}}, auth)[0]["mediatypeid"])
-        return
-    if cmd in ("config", "removed"):
-        errors = check_config(auth) if cmd == "config" else check_removed(auth, sys.argv[2])
+    if cmd == "config":
+        errors = check_config(auth)
         for e in errors:
             print(e)
         sys.exit(1 if errors else 0)
-    if cmd == "snapshot":
-        print(json.dumps(snapshot(auth), sort_keys=True))
+    if cmd == "alert-snapshot":
+        print(json.dumps(alert_snapshot(auth), sort_keys=True))
         return
     if cmd == "trigger":
         hostname, description, want, timeout = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])

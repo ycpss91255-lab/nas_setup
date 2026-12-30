@@ -144,110 +144,91 @@ assert u['hostgroup_rights']==[], u"
     [ -z "$found" ] || { echo "$found"; false; }
 }
 
-@test "setup remove 不需 access 或 nodes.yml,只刪除建立的物件並恢復內部驗證" {
+@test "setup 未套用時 remove 零寫入" {
+    run_setup remove
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and not calls"
+}
+
+@test "setup 重跑後還原完整設定，只刪新目錄的 JIT 帳號" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_JIT=1
     export FAKE_OBJECTS='{
-        "dashboard":[{"dashboardid":"1","name":"Nodes overview"},{"dashboardid":"11","name":"Nodes: lab"}],
-        "token":[{"tokenid":"12","userid":"13","name":"provision"},{"tokenid":"90","userid":"1","name":"other"}],
-        "user":[{"userid":"13","username":"zbx-provision","userdirectoryid":"0"},
-                {"userid":"1","username":"Admin","userdirectoryid":"0"},
-                {"userid":"24","username":"alice","userdirectoryid":"16"},
-                {"userid":"25","username":"bob","userdirectoryid":"91"}],
-        "usergroup":[{"usrgrpid":"14","name":"API service"},{"usrgrpid":"15","name":"LDAP lab"},{"usrgrpid":"9","name":"Disabled"}],
-        "userdirectory":[{"userdirectoryid":"16","name":"LDAP"},{"userdirectoryid":"91","name":"other","provision_status":"0"}],
-        "role":[{"roleid":"17","name":"Provisioner"},{"roleid":"18","name":"Read-only user"},{"roleid":"3","name":"Super admin"}],
-        "hostgroup":[{"groupid":"19","name":"Nodes/lab"},{"groupid":"92","name":"Services"}],
-        "host":[{"hostid":"20","host":"node-1","hostgroups":[{"groupid":"19"}]},
-                {"hostid":"93","host":"NAS","hostgroups":[{"groupid":"92"}]}],
-        "template":[{"templateid":"21","host":"Node extras by Prom"},{"templateid":"22","host":"GPU NVIDIA by Prom"},
-                    {"templateid":"23","host":"GPU Jetson by Prom"},{"templateid":"94","host":"Linux by Prom"}]
-    }'
-    run_setup remove
+      "hostgroup":[{"groupid":"11","name":"Nodes/lab"},{"groupid":"12","name":"Other"}],
+      "host":[{"hostid":"13","host":"node-1","hostgroups":[{"groupid":"11"},{"groupid":"12"}],
+               "parentTemplates":[{"templateid":"14"}],"macros":[{"macro":"{$NODE_EXPORTER_HOST}","value":"old"}]},
+              {"hostid":"15","host":"untouched","hostgroups":[{"groupid":"11"}],"parentTemplates":[],"macros":[]}],
+      "userdirectory":[{"userdirectoryid":"16","name":"Other"}],
+      "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},{"userid":"17","username":"other","userdirectoryid":"16"}],
+      "authentication":{"ldap_auth_enabled":"1","ldap_userdirectoryid":"16","disabled_usrgrpid":"9","jit_provision_interval":"8h"},
+      "housekeeping":{"hk_history_global":"1","hk_history":"20d","hk_trends":"180d"},
+      "dashboard":[{"dashboardid":"1","name":"Custom","private":"1","users":[{"userid":"17","permission":"2"}],
+        "userGroups":[{"usrgrpid":"9","permission":"2"}],"pages":[{"name":"Original","widgets":[{"type":"clock","fields":[{"name":"time_type","type":"0","value":"1"}]}]}]},
+        {"dashboardid":"18","name":"Nodes: manual"},{"dashboardid":"19","name":"Nodes: team","pages":[{"widgets":[]}]}],
+      "usergroup":[{"usrgrpid":"9","name":"Disabled"},{"usrgrpid":"20","name":"LDAP manual"},
+        {"usrgrpid":"21","name":"LDAP team","gui_access":"2","users_status":"1","hostgroup_rights":[]}],
+      "role":[{"roleid":"22","name":"Read-only user","type":"1","rules":{"api.access":"1"}}]}'
+    run_setup
     [ "$status" -eq 0 ]
-    q "assert d['exit']==0, d
-assert find('user.login', username='Admin')
-expected={'dashboard':['11'], 'token':['12'], 'user':['13','24'], 'usergroup':['14','15'],
-          'userdirectory':['16'], 'role':['17','18'], 'host':['20'], 'hostgroup':['19'], 'template':['21','22','23']}
-for obj, ids in expected.items():
-    deleted=sorted(i for batch in find(obj+'.delete') for i in batch)
-    assert deleted==ids, (obj, deleted)
-disable=find('authentication.update', authentication_type='0', ldap_auth_enabled='0', ldap_jit_status='0')[0]
-assert disable['ldap_userdirectoryid']=='0' and 'disabled_usrgrpid' not in disable
-assert find('authentication.update')==[disable, {'disabled_usrgrpid':'0'}]
-methods=[c['method'] for c in calls]
-end=methods.index('userdirectory.delete')
-reset=calls.index({'method':'authentication.update','params':{'disabled_usrgrpid':'0'}})
-for method, field in [('userdirectory.get','provision_status'), ('authentication.get','saml_jit_status')]:
-    assert any(c['method']==method and field in c['params']['output'] for c in calls[end+1:reset])
-start=calls.index({'method':'authentication.update','params':disable})
-reads=[i for i,c in enumerate(calls) if c['method']=='user.get' and 'username' not in c['params'].get('filter', {})]
-deletes=[i for i,c in enumerate(calls) if c['method']=='user.delete' and set(c['params']) & {'24','25'}]
-assert any(start < i < min(deletes) for i in reads), methods
-assert max(deletes) < methods.index('userdirectory.delete') < methods.index('usergroup.delete') < methods.index('role.delete'), methods
-assert not find('user.update')"
-    [[ "$output" == *"remove done" ]]
+    q "assert d['exit']==0 and len(find('authentication.update'))==3
+assert d['initial']==d['state'], d['state']
+assert d['applied']['dashboard'][0]['name']=='Nodes overview'
+assert d['applied']['token_exists']
+assert ['88'] in find('user.delete')
+methods=[c['method'] for c in calls[d['remove_start']:]]
+assert methods.index('authentication.update') < methods.index('userdirectory.delete')"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
-@test "setup remove 在尚未套用設定時不建立任何物件" {
+@test "setup 失敗後可以還原已寫入的部分" {
     write_team
-    run_setup remove
+    export FAKE_ROUNDTRIP=1 FAKE_FAIL=dashboard.create
+    run_setup
     [ "$status" -eq 0 ]
-    q "assert d['exit']==0, d['exit']
-assert not [c for c in calls if c['method'].endswith('.create')]"
+    q "assert d['failure']=='injected failure' and d['applied']!=d['initial']
+assert d['state']==d['initial'] and d['exit']==0"
 }
 
-@test "setup remove 即使沒有 LDAP 目錄也重設驗證與歷程資料設定" {
-    run_setup remove
-    [ "$status" -eq 0 ]
-    q "assert d['exit']==0
-assert not find('userdirectory.delete')
-assert find('authentication.update', authentication_type='0', ldap_auth_enabled='0',
-            ldap_jit_status='0', ldap_userdirectoryid='0')
-assert find('authentication.update')[-1]=={'disabled_usrgrpid':'0'}
-assert find('housekeeping.update', hk_history_global='0', hk_trends_global='0')"
-}
-
-@test "setup remove 刪除 provision token 檔案" {
-    mkdir -p "$SECRETS_DIR/provision"
-    printf generated > "$SECRETS_DIR/provision/token"
-    run_setup remove
-    [ "$status" -eq 0 ]
-    q "assert d['exit']==0"
-    [ ! -e "$SECRETS_DIR/provision/token" ]
-}
-
-@test "setup 套用再移除後還原 Global view、驗證與歷程資料設定" {
+@test "setup 舊版已套用時不建立基準，remove 零寫入" {
     write_team
+    export FAKE_OBJECTS='{"user":[{"username":"zbx-provision","userid":"7","userdirectoryid":"0"}]}'
     export FAKE_ROUNDTRIP=1
     run_setup
     [ "$status" -eq 0 ]
-    q "assert d['exit']==0
-before, applied, after=d['initial'], d['applied'], d['state']
-def names(state):
-    return {b['dashboardid']: b['name'] for b in state['dashboards']}
-assert names(before)=={'1':'Global view'}
-assert names(applied)['1']=='Nodes overview' and 'Nodes: team' in names(applied).values()
-assert names(after)==names(before), names(after)
-for section in ('authentication','housekeeping','hostgroup','host','template','role','usergroup',
-                'user','token','userdirectory'):
-    assert applied[section]!=before[section]
-    assert after[section]==before[section], after[section]
-assert not before['token_exists'] and applied['token_exists'] and not after['token_exists']
-for page in after['dashboards'][0]['pages']:
-    for widget in page['widgets']:
-        for f in widget.get('fields', []):
-            assert not f['name'].startswith(('groupids.', 'templateids.')), f"
-    [ ! -e "$SECRETS_DIR/provision/token" ]
+    [[ "$output" == *warning* ]]
+    q "assert d['exit']==0 and not calls[d['remove_start']:]"
 }
 
-@test "setup remove 其他目錄仍佈建或 SAML JIT 啟用時保留停用帳號群組" {
-    for FAKE_OBJECTS in \
-        '{"authentication":{"disabled_usrgrpid":"9"},"userdirectory":[{"userdirectoryid":"91","name":"other","provision_status":"1"}]}' \
-        '{"authentication":{"disabled_usrgrpid":"9","saml_jit_status":"1"}}'; do
-        export FAKE_OBJECTS
-        run_setup remove
-        [ "$status" -eq 0 ]
-        q "assert d['exit']==0
-assert d['state']['authentication']['disabled_usrgrpid']=='9'
-assert all('disabled_usrgrpid' not in p for p in find('authentication.update'))"
-    done
+@test "setup 未知參數照常套用並以 0600 記錄" {
+    write_team
+    run_setup unknown
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and find('dashboard.update')"
+    [ "$(stat -c %a "$SECRETS_DIR/state/setup.json")" = 600 ]
+}
+
+@test "setup 還原既有同名目錄，不刪除其帳號" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{
+      "userdirectory":[{"userdirectoryid":"16","name":"LDAP","idp_type":"1","host":"ldaps://example.test",
+        "port":"636","base_dn":"dc=example","search_attribute":"cn","bind_dn":"cn=reader,dc=example",
+        "start_tls":"0","group_basedn":"dc=example","group_name":"cn","group_member":"member",
+        "group_filter":"(member=%{user})","user_username":"uid","provision_status":"1",
+        "provision_groups":[{"name":"example","roleid":"1","user_groups":[{"usrgrpid":"9"}]}]}],
+      "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},{"userid":"17","username":"other","userdirectoryid":"16"}]}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0 and d['initial']==d['state']
+assert len(find('userdirectory.update'))==3 and not find('userdirectory.delete')
+assert 'bind_password' not in find('userdirectory.update')[-1]"
+}
+
+@test "setup remove 失敗保留原始狀態檔" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_FAIL=token.delete SETUP_STATE="$D/custom.json"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1 and find('token.delete')"
+    [ -s "$SETUP_STATE" ]
 }

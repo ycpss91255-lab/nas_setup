@@ -79,8 +79,8 @@ ${2:-}
 ENV
 }
 
-mkdir -p "$Z/secrets/provision" "$WORK/share/monitor-data/zabbix" "$WORK/dns"
-cp "$REPO"/monitor/zabbix/{ldap.conf,zabbix-setup.py,zabbix-provision.py,zabbix-alert.py} "$Z/"
+mkdir -p "$Z/state" "$Z/secrets/provision" "$WORK/share/monitor-data/zabbix" "$WORK/dns"
+cp "$REPO"/monitor/zabbix/{ldap.conf,zabbix_state.py,zabbix-setup.py,zabbix-provision.py,zabbix-alert.py} "$Z/"
 mkdir -p "$Z/alertscripts" "$WORK/syslog"
 cp "$REPO"/monitor/zabbix/alertscripts/* "$Z/alertscripts/" 2>/dev/null || true
 cat > "$WORK/syslog/recv.py" <<'RECV'
@@ -155,6 +155,8 @@ YAML
 for i in "$DNS_IMAGE" "$PY" $(awk 'NF && $1 !~ /^#/ {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
 
 compose build ldap
+compose up -d db server web ldap dns syslog agent >/dev/null 2>&1
+zcheck seed > "$WORK/before.json"
 compose up -d >/dev/null 2>&1
 check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
 check "設定檔是空的時只做 self、其他略過" wait_log "$P-alert" 'alert done: self (skipped dns, nas, syslog)'
@@ -178,9 +180,9 @@ write_env 192.0.2.10
 OUT="$(alert all || true)"; echo "$OUT" | sed 's/^/    /'
 check "zabbix-alert all 跑完四項" grep -q 'alert done: dns, nas, self, syslog$' <<<"$OUT"
 check "item / trigger / media / action 都建好" zcheck config
-BEFORE="$(zcheck snapshot)"
+BEFORE="$(zcheck alert-snapshot)"
 alert all >/dev/null
-AFTER="$(zcheck snapshot)"
+AFTER="$(zcheck alert-snapshot)"
 check "重跑結果不變" test "$BEFORE" = "$AFTER"
 OUT="$(alert dns || true)"
 check "可以只跑單一項(dns)" grep -q 'alert done: dns$' <<<"$OUT"
@@ -300,13 +302,11 @@ check "alert.env 是資料夾時警告但繼續" bash -c "grep -q 'warning: /tmp
 : > "$Z/alert.env"
 OUT="$(alert syslog || true)"
 check "單獨跑 syslog 但沒有設定時報錯" grep -q 'error: syslog: SYSLOG_HOST not set' <<<"$OUT"
-MEDIA_ID="$(zcheck syslog-id)"
 check "alert remove 執行成功" alert remove
+check "provision remove 執行成功" compose run --rm --no-deps provision python -u /opt/zabbix/zabbix-provision.py remove
 check "setup remove 執行成功" compose run --rm --no-deps setup python -u /opt/zabbix/zabbix-setup.py remove
-check "provision remove 執行成功" compose run --rm --no-deps \
-    -v "$Z/secrets/admin_password:/run/zabbix/secrets/admin_password:ro" \
-    provision python -u /opt/zabbix/zabbix-provision.py remove
-check "動作、媒體類型與受管主機已移除，伺服器保留兩個原始範本" zcheck removed "$MEDIA_ID"
+zcheck snapshot > "$WORK/after.json"
+check "移除後完整設定與首次套用前相同" diff -u "$WORK/before.json" "$WORK/after.json"
 check "不需要任何帳密(程式、範例、README 都沒有 SMTP 帳密)" bash -c "! grep -rqE 'SMTP_(USER|PASSWORD)' '$REPO/monitor/zabbix'"
 check "server 掛載 alertscripts(唯讀)" bash -c "sed -n '/^  server:/,/^  [a-z]/p' '$REPO/monitor/zabbix/compose.yaml' | grep -q 'alertscripts:/usr/lib/zabbix/alertscripts:ro'"
 check "zabbix 沒有掛 docker socket" sh -c "! grep -q docker.sock '$REPO/monitor/zabbix/compose.yaml'"
