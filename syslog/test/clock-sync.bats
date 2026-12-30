@@ -16,7 +16,7 @@ F
     mkdir -p /etc/rsyslog.d
 }
 
-teardown() { rm -rf "$S"; rm -f /etc/rsyslog.d/90-nas-syslog.conf; }
+teardown() { rm -rf "$S"; rm -f /etc/rsyslog.d/90-nas-syslog.conf /etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf /var/spool/rsyslog/nas_fwd.qi; }
 
 install_with() { export SYNC="$1"; run bash /repo/syslog/install-syslog.sh here --nas 192.0.2.10 --timezone none; echo "$output"; }
 

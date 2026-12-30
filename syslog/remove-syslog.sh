@@ -12,7 +12,7 @@
 # 在目標機器上直接執行:
 #   sudo bash remove-syslog.sh here
 #
-# 會做的事:刪除 /etc/rsyslog.d/90-nas-syslog.conf 與還沒送出的暫存佇列,重新啟動 rsyslog。
+# 會做的事:刪除 /etc/rsyslog.d/90-nas-syslog.conf、/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf 與還沒送出的暫存佇列,重新啟動 rsyslog。
 # 不會做的事:移除 rsyslog、刪除 NAS 上已收到的紀錄、動到機器本身的紀錄。
 #
 # 參數
@@ -76,18 +76,20 @@ remove_here() {
     fi
     if [ -f "$DROPIN" ]; then
         rm -f "$DROPIN"
+        rmdir --ignore-fail-on-non-empty "${DROPIN%/*}"
         log "刪除 $DROPIN"
         if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
             systemctl daemon-reload
         fi
     fi
-    [ -f "$CONF" ] || return 0
-    rm -f "$CONF"
-    log "刪除 $CONF"
-    if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
-        systemctl restart rsyslog
-    else
-        warn "沒有 systemd,請自行重新啟動 rsyslog"
+    if [ -f "$CONF" ]; then
+        rm -f "$CONF"
+        log "刪除 $CONF"
+        if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+            systemctl restart rsyslog
+        else
+            warn "沒有 systemd,請自行重新啟動 rsyslog"
+        fi
     fi
     rm -f "$SPOOL/$QUEUE_NAME".* "$SPOOL/$QUEUE_NAME".qi 2>/dev/null || true
     log "$(hostname) 移除完成。rsyslog 保留,NAS 上已收到的紀錄沒有動。"
