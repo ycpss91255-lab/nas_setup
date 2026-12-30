@@ -415,7 +415,8 @@ def verify(cfg, protect=True):
 
 def backfill(cfg):
     require((STATE / "applied").exists() and
-            run("systemctl", "is-active", TIMER + ".timer", optional=True) != "active",
+            run("systemctl", "is-active", TIMER + ".timer", optional=True) != "active" and
+            run("systemctl", "show", "-p", "ActiveState", "--value", TIMER + ".service") in ("inactive", "failed"),
             "跳板機已還原或計時器異常，請執行 rollback")
     verify(cfg, False)
     (STATE / "confirmed").touch()
