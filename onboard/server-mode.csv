@@ -44,7 +44,6 @@ remove-snap,snap-store
 keep,openssh-server
 keep,network-manager
 keep,netplan.io
-keep,wpasupplicant
 keep,openssh-client
 keep,sssd*
 keep,libsss*
@@ -78,14 +77,7 @@ keep,libnvjitlink*
 keep,libnvfatbin*
 keep,libnvjpeg*
 keep,libnccl*
-keep,libnvinfer*
-keep,libnvonnxparsers*
-keep,libnvparsers*
-keep,tensorrt*
 keep,nvidia-l4t-*
-keep,jetson-*
-keep,vpi*
-keep,deepstream-*
 keep,rsyslog
 keep,auditd
 keep,audispd-plugins
