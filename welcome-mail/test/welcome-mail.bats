@@ -8,30 +8,40 @@ setup() {
     unset MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE
     args=(--nas "$target" --syslog-host "s$RANDOM" --ldap-base "dc=d$RANDOM"
           --ldap-uri "ldaps://l$RANDOM" --nas-url "https://$target"
-          --ldap-ca-file /vault/ca.pem --ldap-password-file /vault/reader
-          --mail-sender "m$RANDOM@example.com")
+          --ldap-ca-file /vault/ca.pem --ldap-password-file /vault/reader)
     pw=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
+    sender=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender
 }
 
-@test "install 上傳檔案、確認 vault 密碼檔並建置啟動" {
+@test "install 上傳檔案、確認 vault 密碼檔與寄件者檔並建置啟動" {
     run bash "$script" install "${args[@]}"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
     [[ "$cmd" == *"test -f $pw"* ]]
+    [[ "$cmd" == *"test -f $sender"* ]]
     [[ "$cmd" == *"docker compose up -d --build"* ]]
     [[ "$cmd" != *"mail.env"* ]]
     list=$(tar -tf "$BATS_TEST_TMPDIR/stdin")
     for file in welcome.py template.txt Dockerfile compose.yaml .env; do
         grep -qx "$file" <<< "$list"
     done
-    tar -xOf "$BATS_TEST_TMPDIR/stdin" .env | grep -qx "MAIL_SENDER='${args[15]}'"
+    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
+    [[ "$env_file" != *MAIL_SENDER* ]]
 }
 
-@test "compose 唯讀掛載 vault 密碼檔並固定寄件者" {
+@test "拒絕 --mail-sender" {
+    run bash "$script" install "${args[@]}" --mail-sender "m$RANDOM@example.com"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"Unknown option --mail-sender"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+}
+
+@test "compose 唯讀掛載 vault 密碼檔與寄件者檔" {
     grep -qx -- "      - $pw:/run/mail-app-pw:ro" "$compose"
+    grep -qx -- "      - $sender:/run/mail-sender:ro" "$compose"
     grep -qx -- "      - \${LDAP_CA_FILE}:/run/ldap-ca.pem:ro" "$compose"
     grep -qx -- "      - \${LDAP_PASSWORD_FILE}:/run/ldap-password:ro" "$compose"
-    grep -qx -- "      MAIL_SENDER: \${MAIL_SENDER}" "$compose"
+    [[ "$(< "$compose")" != *MAIL_SENDER* ]]
 }
 
 @test "check 驗證狀態檔內容與故障標記" {
@@ -47,21 +57,23 @@ setup() {
     mkdir -p "$root/bin" "$root/share/Container/welcome-mail/state"
     printf '#!/bin/sh\n' > "$root/bin/docker"
     chmod +x "$root/bin/docker"
-    echo keep > "$root/share/Container/welcome-mail/own.txt"
-    echo keep > "$root/share/Container/welcome-mail/state/own.txt"
+    dir="$root/share/Container/welcome-mail"
+    echo keep > "$dir/own.txt"
+    echo keep > "$dir/state/own.txt"
+    touch "$dir/state/"{notified.json,notified.tmp,fault}
     before=$(cd "$root/share" && find . | sort)
-    cd "$root/share/Container/welcome-mail"
-    touch welcome.py template.txt Dockerfile compose.yaml .env state/notified.json state/notified.tmp state/fault
-    cd - >/dev/null
+    touch "$dir/"{welcome.py,template.txt,Dockerfile,compose.yaml,.env}
     run bash "$script" remove --nas "$target"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
     [[ "$cmd" == *"docker compose down --rmi local"* ]]
     [[ "$cmd" != *"$pw"* ]]
+    [[ "$cmd" != *"$sender"* ]]
     [[ "$cmd" != *"rm -rf"* ]]
     PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
     [ "$(cd "$root/share" && find . | sort)" == "$before" ]
-    rm "$root/share/Container/welcome-mail/own.txt" "$root/share/Container/welcome-mail/state/own.txt"
+    rm "$dir/own.txt" "$dir/state/"{own.txt,notified.json,notified.tmp,fault}
+    touch "$dir/"{welcome.py,template.txt,Dockerfile,compose.yaml,.env}
     PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
     [ ! -e "$root/share/Container/welcome-mail" ]
 }

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import re
 import secrets
 import socket
@@ -50,6 +51,7 @@ class WelcomeTest(unittest.TestCase):
 
         def initial(sync):
             entry(sync, self.key, self.address)
+            entry(sync, str(uuid4()), "")
             entry(sync, other, uid="other")
             self.assertFalse(self.state.exists())
             sync.syncrepl_refreshdone()
@@ -103,27 +105,74 @@ class WelcomeTest(unittest.TestCase):
         self.assertNotEqual(self.consume(listen), 0)
         self.assertEqual(self.error.call_count, 2)
 
-    def test_unwritable_fault_holds_instead_of_restarting(self):
-        (self.directory / "fault").mkdir()
-        sleep = Mock(side_effect=KeyboardInterrupt())
-        with self.assertRaises(KeyboardInterrupt):
-            self.app.run(state_dir=self.directory, listen=Mock(side_effect=RuntimeError()),
-                         send=self.send, report_err=self.error, sleep=sleep, max_attempts=3)
-        self.error.assert_called_once()
-        sleep.assert_called_once()
+    def test_unwritable_fault_backs_off_and_remembers_kind(self):
+        crash = Mock(side_effect=RuntimeError())
+        with patch.object(Path, "write_text", side_effect=OSError()):
+            for _ in range(2):
+                sleep = Mock(side_effect=[None, AssertionError("repeated backoff")])
+                self.assertEqual(self.app.run(state_dir=self.directory, listen=crash,
+                                              send=self.send, report_err=self.error,
+                                              sleep=sleep, max_attempts=3), 1)
+                self.error.assert_called_once()
+                if crash.call_count == 1:
+                    sleep.assert_called_once_with(3600)
+        self.assertEqual(crash.call_count, 2)
+
+    def test_read_only_state_dir_reports_once_and_backs_off(self):
+        self.state.write_text("{}")
+        self.directory.chmod(0o555)
+        self.addCleanup(self.directory.chmod, 0o755)
+        if os.geteuid() == 0:
+            os.seteuid(65534)
+            self.addCleanup(os.seteuid, 0)
+        for _ in range(2):
+            sleep = Mock(side_effect=[None, AssertionError("repeated backoff")])
+            self.assertEqual(self.app.run(state_dir=self.directory,
+                                          listen=lambda sync: sync.syncrepl_refreshdone(),
+                                          send=self.send, report_err=self.error,
+                                          sleep=sleep, max_attempts=3), 1)
+            self.error.assert_called_once_with(self.app.STATE_ERROR)
+        self.assertEqual(self.state.read_text(), "{}")
+        self.assertFalse((self.directory / "fault").exists())
+
+    def test_corrupt_state_at_refresh_done(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault"
+        fault.write_text("ldap")
+
+        def listen(sync):
+            self.state.write_bytes(b"{")
+            sync.syncrepl_refreshdone()
+
+        self.error.side_effect = lambda message: self.assertEqual(fault.read_text(), "ldap")
+        self.assertEqual(self.consume(listen), 1)
+        self.assertEqual(self.state.read_bytes(), b"{")
+        self.error.assert_called_once_with(self.app.STATE_ERROR)
+        self.assertTrue(fault.exists())
+
+    def test_refresh_save_failure_preserves_fault(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault"
+        fault.write_text("ldap")
+        sync = self.app.Consumer(self.directory, self.send, self.error)
+        with patch.object(sync, "save", side_effect=OSError()):
+            with self.assertRaises(OSError):
+                sync.syncrepl_refreshdone()
+        self.assertEqual(fault.read_text(), "ldap")
 
     def test_state_corrupted_while_running_stops_without_sending(self):
         self.state.write_text("{}")
 
         def listen(sync):
             sync.syncrepl_refreshdone()
+            entry(sync, str(uuid4()))
             self.state.write_text("{")
             entry(sync, self.key, self.address)
 
         self.assertNotEqual(self.consume(listen), 0)
         self.send.assert_not_called()
         self.assertEqual(self.state.read_text(), "{")
-        self.error.assert_called_once()
+        self.error.assert_called_once_with(self.app.STATE_ERROR)
 
     def test_empty_baseline_then_mail_added(self):
         def listen(sync):
@@ -301,10 +350,20 @@ class WelcomeTest(unittest.TestCase):
         self.assertIn("mail", search.call_args.kwargs["attrlist"])
 
 
-    def test_outage_survives_restart_until_recovery(self):
+    def test_outage_survives_three_runs(self):
         from ldap import SERVER_DOWN
 
         down = Mock(side_effect=SERVER_DOWN())
+        for attempt in range(1, 4):
+            self.assertEqual(self.consume(down), 1)
+            self.assertEqual(down.call_count, 3 * attempt)
+            self.error.assert_called_once()
+
+    def test_outage_recurs_after_successful_refresh(self):
+        from ldap import SERVER_DOWN
+
+        down = Mock(side_effect=SERVER_DOWN())
+        self.state.write_text("{}")
         sleep = Mock()
         self.assertNotEqual(self.app.run(state_dir=self.directory, listen=down,
                                         send=self.send, report_err=self.error,
@@ -314,10 +373,15 @@ class WelcomeTest(unittest.TestCase):
         self.assertGreater(first.args[0], 0)
         self.assertGreater(second.args[0], first.args[0])
         self.error.assert_called_once()
-        self.assertNotEqual(self.consume(down), 0)
-        self.error.assert_called_once()
-        self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
-        self.assertNotEqual(self.consume(down), 0)
+        fault = self.directory / "fault"
+        self.assertEqual(fault.read_text(), "ldap")
+        original = self.state.stat().st_ino
+        with self.state.open():
+            self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
+            self.assertNotEqual(self.state.stat().st_ino, original)
+        self.assertFalse(fault.exists())
+        self.assertEqual(self.consume(down), 1)
+        self.assertEqual(down.call_count, 6)
         self.assertEqual(self.error.call_count, 2)
 
     def test_interrupted_first_refresh_restarts_without_sending(self):
@@ -340,7 +404,9 @@ class WelcomeTest(unittest.TestCase):
 
     def test_template_and_smtps(self):
         url = f"https://{uuid4().hex}"
-        sender = f"sender@{uuid4().hex}"
+        sender = "sender@example.com"
+        sender_file = self.directory / "mail-sender"
+        sender_file.write_text(sender + "\n")
         secret = secrets.token_hex(8)
         path = self.directory / "mail-app-pw"
         path.write_text(secret)
@@ -352,7 +418,7 @@ class WelcomeTest(unittest.TestCase):
             client = smtp.return_value.__enter__.return_value
             client.send_message.return_value = {}
             self.app.send_mail(self.address, "student", "小明", nas_url=url,
-                              sender=sender, password_file=path, template=template)
+                              sender_file=sender_file, password_file=path, template=template)
         self.assertNotIn(secret, output.getvalue())
         smtp.assert_called_once()
         self.assertEqual(smtp.call_args.args[:2], ("smtp.gmail.com", 465))
