@@ -746,10 +746,6 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     [[ "$output" == *"install-docker-access.sh remove"* ]]
 }
 
-@test "onboard:範例設定的 dgx 類別啟用 apthold" {
-    grep -qx 'CLASS_dgx_APT_HOLD=yes' /repo/onboard/onboard.conf.example
-}
-
 @test "onboard:範例設定的 dgx 類別也裝 rootless docker,拿掉 LDAP 群組的 rootful 權限" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class dgx --name node-01 --dry-run
     echo "$output"

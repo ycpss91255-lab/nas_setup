@@ -204,7 +204,9 @@ step_cmd() {
                    [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
         tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
-        apthold)   [ "$(cls APT_HOLD no)" = yes ] || return 0
+        apthold)   local default_hold=no
+                   [ "$CLASS" != dgx ] || default_hold=yes
+                   [ "$(cls APT_HOLD "$default_hold")" = yes ] || return 0
                    CMD=(onboard/apt-hold.sh here) ;;
         uid)       CMD=(ldap/fix-local-uid.sh here --yes)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE") ;;

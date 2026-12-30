@@ -36,4 +36,3 @@ CLASS_dgx_SUDO=group-admins
 CLASS_dgx_DOCKER=remove
 CLASS_dgx_ROOTLESS=yes
 CLASS_dgx_GPU=yes
-CLASS_dgx_APT_HOLD=yes
