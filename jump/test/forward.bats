@@ -13,12 +13,12 @@ setup() {
     ip addr add 192.0.2.1/24 dev labx0; ip link set labx0 up
     ip addr add 203.0.113.70/28 dev up0; ip link set up0 up
     ip addr add 203.0.113.2/28 dev corp0; ip link set corp0 up
-    for n in lab up corp; do ip -n "$n" link set lo up; ip -n "$n" link set p0 up; done
-    ip -n lab addr add 192.0.2.21/24 dev p0; ip -n lab route add default via 192.0.2.1
-    ip -n up addr add 203.0.113.65/28 dev p0; ip -n up addr add 203.0.113.200/32 dev lo
-    ip -n corp addr add 203.0.113.1/28 dev p0
-    for a in 198.51.100.10 198.51.100.70 203.0.113.150 203.0.113.200; do ip -n corp addr add "$a/32" dev lo; done
-    ip netns exec corp nft -f - <<'NFT'
+    for n in lab up corp; do nsx "$n" ip link set lo up; nsx "$n" ip link set p0 up; done
+    nsx lab ip addr add 192.0.2.21/24 dev p0; nsx lab ip route add default via 192.0.2.1
+    nsx up ip addr add 203.0.113.65/28 dev p0; nsx up ip addr add 203.0.113.200/32 dev lo
+    nsx corp ip addr add 203.0.113.1/28 dev p0
+    for a in 198.51.100.10 198.51.100.70 203.0.113.150 203.0.113.200; do nsx corp ip addr add "$a/32" dev lo; done
+    nsx corp nft -f - <<'NFT'
 table inet t {
     chain in {
         type filter hook input priority 0; policy accept;
@@ -38,9 +38,9 @@ NFT
 teardown() { common_teardown; }
 uplink_up() { ip route replace default via 203.0.113.65 dev up0 metric 50; }
 uplink_down() { ip route del default via 203.0.113.65 dev up0 metric 50 2>/dev/null || true; }
-labping() { ip netns exec lab ping -c1 -W1 "$1" >/dev/null 2>&1; }
+labping() { nsx lab ping -c1 -W1 "$1" >/dev/null 2>&1; }
 selfping() { ping -c1 -W1 "$1" >/dev/null 2>&1; }
-leaked() { ip netns exec corp nft list chain inet t in | grep -oE 'packets [0-9]+' | awk '{print $2}'; }
+leaked() { nsx corp nft list chain inet t in | grep -oE 'packets [0-9]+' | awk '{print $2}'; }
 
 @test "forward:沒有規則、上行斷線時，實驗室的一般流量會從公司側漏出去(對照組)" {
     labping 203.0.113.200
@@ -98,15 +98,15 @@ leaked() { ip netns exec corp nft list chain inet t in | grep -oE 'packets [0-9]
     [ "$(leaked)" -eq 0 ]
 }
 
-phoneping() { ip netns exec up ping -c1 -W1 "$1" >/dev/null 2>&1; }
+phoneping() { nsx up ping -c1 -W1 "$1" >/dev/null 2>&1; }
 
 @test "forward:從上行那一側進來的新連線到不了公司網段、corp_dyn 與實驗室" {
     nft -f "$T/out/lab-egress.nft"
     s load --config "$CONF"
     uplink_up
     nft add element inet lab_egress corp_dyn '{ 203.0.113.150 }'
-    ip -n up route add default via 203.0.113.70
-    ip -n corp route add default via 203.0.113.2
+    nsx up ip route add default via 203.0.113.70
+    nsx corp ip route add default via 203.0.113.2
     run phoneping 198.51.100.10
     [ "$status" -ne 0 ]
     run phoneping 203.0.113.150
@@ -139,10 +139,10 @@ corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp
 @test "forward:公司側主機連不進實驗室,實驗室連公司仍正常" {
     nft -f "$T/out/lab-egress.nft"
     s load --config "$CONF"
-    ip -n corp route add 192.0.2.0/24 via 203.0.113.2
+    nsx corp ip route add 192.0.2.0/24 via 203.0.113.2
     labping 198.51.100.10
     before="$(corpdrops)"
-    run ip netns exec corp ping -c1 -W1 -I 198.51.100.10 192.0.2.21
+    run nsx corp ping -c1 -W1 -I 198.51.100.10 192.0.2.21
     [ "$status" -ne 0 ]
     after="$(corpdrops)"
     [ "${after:-0}" -gt "${before:-0}" ]
@@ -172,7 +172,7 @@ corpdrops() { nft list chain inet lab_egress forward | sed -n 's/.*iifname "corp
     ip route get 203.0.113.200 from 192.0.2.21 iif labx0 | grep -q 'dev up0'
 }
 
-corpconn() { ip netns exec corp timeout 3 bash -c "exec 3<>/dev/tcp/203.0.113.2/$1" 2>/dev/null; }
+corpconn() { nsx corp timeout 3 bash -c "exec 3<>/dev/tcp/203.0.113.2/$1" 2>/dev/null; }
 guarddrops() { nft list chain inet lab_guard input | sed -n 's/.*iifname "corp0" counter packets \([0-9]*\) .*drop.*/\1/p'; }
 
 @test "forward:公司側連跳板機本身的新連線(SSH 與其他埠)都被丟掉,跳板機自己往公司側的連線回程正常" {
@@ -195,8 +195,8 @@ guarddrops() { nft list chain inet lab_guard input | sed -n 's/.*iifname "corp0"
     nft -f "$T/out/lab-guard.nft"
     labping 198.51.100.10
     before="$(guarddrops)"
-    ip netns exec corp bash -c 'echo x > /dev/udp/203.0.113.2/53' || true
-    ip netns exec corp bash -c 'echo x > /dev/udp/203.0.113.2/5353' || true
+    nsx corp bash -c 'echo x > /dev/udp/203.0.113.2/53' || true
+    nsx corp bash -c 'echo x > /dev/udp/203.0.113.2/5353' || true
     after="$(guarddrops)"
     [ "$((after - before))" -ge 2 ]
     labping 198.51.100.10
