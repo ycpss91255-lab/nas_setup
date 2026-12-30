@@ -616,4 +616,50 @@ rc=0; remove -y >/dev/null 2>&1 || rc=$?
 check "remove 不刪除既有的非目錄同名待刪路徑" keep "$(cat "$bak.removing" 2>/dev/null)"
 rm -f "$bak.removing"
 
+rm -rf "$dir" "$bak" "$bak.removing"
+mkdir "$dir"
+cp -a "$WORK/original/." "$dir/"
+mkdir "$bak.removing"
+echo keep > "$bak.removing/user"
+: > "$WORK/docker.log"
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "沒有備份且有外來的待刪目錄時 remove 失敗" 1 "$rc"
+check "remove 保留外來待刪目錄的檔案" keep "$(cat "$bak.removing/user" 2>/dev/null)"
+check "有外來待刪目錄時不跑 compose" 0 "$(ups)"
+check "有外來待刪目錄時保留原設定" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
+
+rm -rf "$dir" "$bak" "$bak.removing"
+mkdir "$dir"
+cp -a "$WORK/original/." "$dir/"
+deploy -y >/dev/null 2>&1
+cat > "$WORK/bin/rm" <<STUB
+#!/bin/sh
+for arg do
+    case "\$arg" in
+        "$bak/fluent-bit.yaml"|"$bak".*) exit 1 ;;
+    esac
+done
+exec "$(command -v rm)" "\$@"
+STUB
+chmod +x "$WORK/bin/rm"
+remove -y >/dev/null 2>&1 || true
+rm -f "$WORK/bin/rm"
+deploy -y >/dev/null 2>&1
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "清理中斷後重新部署，再次 remove 成功" 0 "$rc"
+check "清理中斷後重新部署，remove 還原原設定" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
+check "清理中斷後重新部署，remove 清掉所有備份" no "$(ls -d "$bak"* 2>/dev/null | grep -q . && echo yes || echo no)"
+
+rm -rf "$dir" "$bak" "$bak.removing"
+mkdir "$dir"
+cp -a "$WORK/original/." "$dir/"
+deploy -y >/dev/null 2>&1
+echo keep > "$bak/note"
+: > "$WORK/docker.log"
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "備份含使用者檔案時 remove 失敗" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+check "remove 保留備份中的使用者檔案" keep "$(cat "$bak/note" 2>/dev/null)"
+check "備份含使用者檔案時不跑 compose" 0 "$(ups)"
+rm -f "$bak/note"
+
 exit "$FAILED"

@@ -247,4 +247,46 @@ reset_nas
 stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
 check "stage 不在管理電腦上新增標記 tag" no "$(grep -q -- '-staged' "$WORK/local.log" && echo yes || echo no)"
 
+D3="sha256:$(printf '3%.0s' $(seq 64))"
+I3="sha256:$(printf 'e%.0s' $(seq 64))"
+registry_add "$D3" "$I3"
+printf '%s %s %s\n' "$R1" "$D3" "$I3" > "$WORK/locks/third.lock"
+
+reset_nas
+echo "$R1" > "$WORK/nas-fail-tag"
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1 || true
+rm -f "$WORK/nas-fail-tag"
+echo "$old" > "$WORK/nas/$(key "$R1")"
+stage --nas nas -y "$WORK/locks/up.lock" >/dev/null
+check "首次設定正式 tag 失敗後，升級前備份外部部署的映像" "$old" "$(nas_id "$R1-before-stage")"
+stage remove --nas nas -y "$WORK/locks/up.lock" >/dev/null
+check "remove 還原外部部署的映像" "$old" "$(nas_id "$R1")"
+check "還原外部部署後清掉備份和標記" "none none none" "$(nas_id "$R1-before-stage") $(nas_id "$R1-staged") $(nas_id "$R1-staging")"
+
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/nas/$(key "$R1-staged")"
+stage remove --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "沒有備份且標記 ID 不符時 remove 保留正式 tag" "$I1" "$(nas_id "$R1")"
+
+reset_nas
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+echo "$R1" > "$WORK/nas-fail-tag"
+stage --nas nas -y "$WORK/locks/up.lock" >/dev/null 2>&1 || true
+rm -f "$WORK/nas-fail-tag"
+stage --nas nas -y "$WORK/locks/up.lock" >/dev/null
+check "設定正式 tag 失敗後重試升級，不備份舊版" none "$(nas_id "$R1-before-stage")"
+check "重試升級後正式 tag 指向新版" "$I2" "$(nas_id "$R1")"
+
+reset_nas
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+echo "$R1-staged" > "$WORK/nas-fail-tag"
+stage --nas nas -y "$WORK/locks/up.lock" >/dev/null 2>&1 || true
+echo "$R1" > "$WORK/nas-fail-tag"
+stage --nas nas -y "$WORK/locks/third.lock" >/dev/null 2>&1 || true
+rm -f "$WORK/nas-fail-tag"
+stage --nas nas -y "$WORK/locks/third.lock" >/dev/null
+check "標記和正式 tag 先後失敗，重試時不備份舊版" none "$(nas_id "$R1-before-stage")"
+check "兩次中斷後重試，正式 tag 指向第三版" "$I3" "$(nas_id "$R1")"
+
 exit "$FAILED"
