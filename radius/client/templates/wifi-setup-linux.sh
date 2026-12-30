@@ -8,7 +8,7 @@ scan_lang() {
         if [ "$1" = --lang ]; then
             case "${2-}" in
                 en|zh) UI_LANG="$2" ;;
-                *) t "Error: --lang requires en or zh" "錯誤:--lang 要接 en 或 zh" >&2; echo >&2; exit 2 ;;
+                *) t "Error: --lang requires en or zh" "錯誤：--lang 要接 en 或 zh" >&2; echo >&2; exit 2 ;;
             esac
         fi
         shift
@@ -39,21 +39,21 @@ USAGE
         return
     fi
     cat <<'USAGE'
-設定實驗室 Wi-Fi(__WIFI_SSID__,WPA2/WPA3-Enterprise,EAP-TTLS + PAP)。用 NetworkManager。
+設定實驗室 Wi-Fi（__WIFI_SSID__,WPA2/WPA3-Enterprise,EAP-TTLS + PAP）。用 NetworkManager。
 
   bash wifi-setup-linux.sh [--user <LDAP 帳號>] [選項]
   bash wifi-setup-linux.sh --remove [--name <連線名稱>] [--lang en|zh]
 
-選項:
-  --lang en|zh       英文(預設)或繁體中文
-  --user <帳號>      LDAP 帳號;沒給就詢問
-  --name <名稱>      NetworkManager 連線名稱(預設 __WIFI_SSID__)
+選項：
+  --lang en|zh       英文（預設）或繁體中文
+  --user <帳號>      LDAP 帳號；沒給就詢問
+  --name <名稱>      NetworkManager 連線名稱（預設 __WIFI_SSID__）
   --ifname <網卡>    只用這張無線網卡
   --ask-every-time   不存密碼，每次連線時詢問
   --no-connect       只建立設定，不連線也不啟用自動連線。要連線時拿掉 --no-connect 重跑
   --remove           刪除這個腳本建立的連線和 CA
 
-密碼只從鍵盤(或 stdin)讀，不放在指令參數。存在登入金鑰圈(GNOME Keyring / KWallet)。
+密碼只從鍵盤（或 stdin）讀，不放在指令參數。存在登入金鑰圈（GNOME Keyring / KWallet）。
 USAGE
 }
 
@@ -65,7 +65,7 @@ STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/lab-wifi"
 CERT_DIR="$HOME/.cert"
 CA_FILE="$CERT_DIR/lab-wifi-ca.pem"
 
-die() { t "Error: " "錯誤:" >&2; say "$1" "$2" >&2; exit 1; }
+die() { t "Error: " "錯誤：" >&2; say "$1" "$2" >&2; exit 1; }
 unset PASSWORD stored
 
 ca_pem() {
@@ -90,7 +90,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" != 0 ] || die "Run as your own user without root or sudo" "不要用 root 或 sudo 執行，用自己的帳號執行"
-command -v nmcli >/dev/null 2>&1 || die "nmcli was not found. NetworkManager is required" "找不到 nmcli,這台電腦要用 NetworkManager 管理網路"
+command -v nmcli >/dev/null 2>&1 || die "nmcli was not found. NetworkManager is required" "找不到 nmcli，這台電腦要用 NetworkManager 管理網路"
 [[ "$CON_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "Use only letters, digits, dots, underscores and hyphens in the connection name" "連線名稱只能有英數字、點、底線、減號"
 RECORD="$STATE_DIR/$CON_NAME.uuid"
 
@@ -100,9 +100,9 @@ check_own() {
     local uuid rc=0
     uuid="$(current_uuid)" || rc=$?
     if [ "$rc" = 10 ]; then OWN_UUID=""; return 0; fi
-    [ "$rc" = 0 ] || die "NetworkManager did not respond (nmcli exit code $rc). Nothing changed" "NetworkManager 沒有回應(nmcli 結束代碼 $rc),什麼都沒改"
+    [ "$rc" = 0 ] || die "NetworkManager did not respond (nmcli exit code $rc). Nothing changed" "NetworkManager 沒有回應（nmcli 結束代碼 $rc），什麼都沒改"
     if [ ! -f "$RECORD" ] || [ "$(cat "$RECORD")" != "$uuid" ]; then
-        die "Connection '$CON_NAME' already exists and is not managed by this script. To replace it, run nmcli connection delete '$CON_NAME' and try again, or choose another name with --name" "已經有一個叫「$CON_NAME」的連線，不是這個腳本建立的，不動它。要換成這個腳本的設定，先執行 nmcli connection delete '$CON_NAME' 再重跑;或用 --name 換名稱"
+        die "Connection '$CON_NAME' already exists and is not managed by this script. To replace it, run nmcli connection delete '$CON_NAME' and try again, or choose another name with --name" "已經有一個叫「$CON_NAME」的連線，不是這個腳本建立的，不動它。要換成這個腳本的設定，先執行 nmcli connection delete '$CON_NAME' 再重跑；或用 --name 換名稱"
     fi
     OWN_UUID="$uuid"
 }
@@ -120,7 +120,7 @@ if [ "$REMOVE" = 1 ]; then
         case "$rc" in
             0) say "Deleted connection '$CON_NAME'" "已刪除連線「$CON_NAME」" ;;
             10) ;;
-            *) die "NetworkManager did not respond (nmcli exit code $rc). Nothing changed" "NetworkManager 沒有回應(nmcli 結束代碼 $rc),什麼都沒改" ;;
+            *) die "NetworkManager did not respond (nmcli exit code $rc). Nothing changed" "NetworkManager 沒有回應（nmcli 結束代碼 $rc），什麼都沒改" ;;
         esac
     else
         check_own
@@ -210,7 +210,7 @@ select_device() {
 select_device
 
 if [ -z "$USER_NAME" ]; then
-    [ -t 0 ] && t "LDAP account: " "LDAP 帳號:" >&2
+    [ -t 0 ] && t "LDAP account: " "LDAP 帳號：" >&2
     IFS= read -r USER_NAME || true
 fi
 [[ "$USER_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die "Use only letters, digits, dots, underscores and hyphens in the account name" "帳號只能有英數字、點、底線、減號"
@@ -218,7 +218,7 @@ fi
 PASSWORD=""
 if [ "$ASK" = 0 ]; then
     if [ -t 0 ]; then
-        IFS= read -rsp "$(t 'LDAP password: ' 'LDAP 密碼:')" PASSWORD || true
+        IFS= read -rsp "$(t 'LDAP password: ' 'LDAP 密碼：')" PASSWORD || true
         echo >&2
     else
         IFS= read -r PASSWORD || true
@@ -232,7 +232,7 @@ check_own
 
 case "$(stat -f -c %T "$HOME" 2>/dev/null || true)" in
     nfs*|cifs|smb*|ceph|afs|9p)
-        die "NetworkManager cannot read the CA from a network home directory. Follow the manual setup instructions and put the CA in /etc/ssl/wifi-radius-ca.pem" "家目錄在網路磁碟上,NetworkManager 讀不到這裡的 CA。請照連線說明手動設定(CA 放 /etc/ssl/wifi-radius-ca.pem)" ;;
+        die "NetworkManager cannot read the CA from a network home directory. Follow the manual setup instructions and put the CA in /etc/ssl/wifi-radius-ca.pem" "家目錄在網路磁碟上，NetworkManager 讀不到這裡的 CA。請照連線說明手動設定（CA 放 /etc/ssl/wifi-radius-ca.pem）" ;;
 esac
 mkdir -p "$STATE_DIR" "$CERT_DIR"
 umask 022
@@ -263,7 +263,7 @@ args=(connection add type wifi con-name "$CON_NAME" ssid "$SSID"
 nmcli "${args[@]}" >/dev/null
 NEW_UUID="$(current_uuid)" || die "Failed to create the connection" "建立連線失敗"
 printf '%s\n' "$NEW_UUID" > "$RECORD"
-say "Created connection '$CON_NAME' for $USER_NAME on $IFNAME" "已建立連線「$CON_NAME」(帳號 $USER_NAME，網卡 $IFNAME)"
+say "Created connection '$CON_NAME' for $USER_NAME on $IFNAME" "已建立連線「$CON_NAME」（帳號 $USER_NAME，網卡 $IFNAME）"
 
 fail_new() {
     nmcli connection delete "$NEW_UUID" >/dev/null 2>&1 || true
@@ -280,7 +280,7 @@ if [ "$ASK" = 0 ]; then
     rm -rf "$hist"
     stored="$(nmcli -s -t -f 802-1x.password connection show uuid "$NEW_UUID" 2>/dev/null || true)"
     stored="${stored#802-1x.password:}"
-    [ "$stored" = "$PASSWORD" ] || { stored=""; fail_new "Could not verify the saved password. Check your desktop login and keyring or use --ask-every-time" "密碼沒有存進金鑰圈(沒有桌面登入或金鑰圈鎖著?),可改用 --ask-every-time"; }
+    [ "$stored" = "$PASSWORD" ] || { stored=""; fail_new "Could not verify the saved password. Check your desktop login and keyring or use --ask-every-time" "密碼沒有存進金鑰圈（沒有桌面登入或金鑰圈鎖著?），可改用 --ask-every-time"; }
     stored=""
     PASSWORD=""
     trap - INT TERM HUP
@@ -294,7 +294,7 @@ fi
 connection_failed() {
     local mac line
     nmcli connection down uuid "$NEW_UUID" >/dev/null 2>&1 || true
-    say "Connection to $SSID failed. Check these possible causes:" "連線到 $SSID 失敗，請依序檢查:"
+    say "Connection to $SSID failed. Check these possible causes:" "連線到 $SSID 失敗，請依序檢查："
     mac="$(perm_mac "$IFNAME")"
     say "1. The Wi-Fi device $IFNAME is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC ($mac)。"
     say "2. Wrong account or password. Use your LDAP account, not the Wi-Fi name." "2. 帳號或密碼錯誤。請填 LDAP 帳號，不是 Wi-Fi 名稱。"
@@ -315,6 +315,6 @@ else
     detail="$(LC_ALL=C nmcli --wait 60 connection up uuid "$NEW_UUID" 2>&1)" || connection_failed
 fi
 if ! nmcli connection modify uuid "$NEW_UUID" connection.autoconnect yes >/dev/null 2>&1; then
-    say "Warning: Could not enable autoconnect." "警告:無法啟用自動連線。" >&2
+    say "Warning: Could not enable autoconnect." "警告：無法啟用自動連線。" >&2
 fi
 say "Connected to $SSID on $IFNAME" "已用 $IFNAME 連上 $SSID"

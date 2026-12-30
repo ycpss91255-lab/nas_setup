@@ -337,7 +337,7 @@ connection down uuid uuid-new" ]
 @test "--lang zh 連線失敗時依序顯示四項中文提示和重跑說明" {
     FAKE_DEVS=wlan1:wifi:disconnected UP_RC=4 run bash "$S" --lang zh --user alice <<< 'pw'
     [ "$status" -ne 0 ]
-    [[ "$output" == *"連線到 LabWiFi 失敗，請依序檢查:"*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC (02:00:00:00:00:02)"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"修正後請重跑這個腳本。"* ]]
+    [[ "$output" == *"連線到 LabWiFi 失敗，請依序檢查："*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC (02:00:00:00:00:02)"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"修正後請重跑這個腳本。"* ]]
 }
 
 @test "--remove 刪掉自己的連線和 CA" {
