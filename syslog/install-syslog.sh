@@ -123,6 +123,8 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
         or \$msg contains "Can't get ras:extlog_mem_event traces"))
    and not (\$programname == "dhcpd" and \$msg contains "no free leases")
    and not (\$programname == "kernel" and \$msg contains "brcmf_set_channel: set chanspec" and \$msg contains "fail, reason -52")
+   and not (\$programname == "kernel" and \$msg contains "ACPI" and \$msg contains "AE_ALREADY_EXISTS")
+   and not (\$programname == "kernel" and ltrim(\$msg) == "")
    and not ((\$programname == "sshd" or \$programname == "sshd-session") and \$msg contains "connect_to " and \$msg contains "unknown host")
    and not (\$syslogseverity >= 4 and (
         (\$programname == "systemd-xdg-autostart-generator" and (\$msg contains "Assignment outside of section" or \$msg contains "is marked executable"))
