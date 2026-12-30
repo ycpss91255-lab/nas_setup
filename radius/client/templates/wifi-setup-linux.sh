@@ -294,6 +294,12 @@ fi
 connection_failed() {
     local mac line
     nmcli connection down uuid "$NEW_UUID" >/dev/null 2>&1 || true
+    if [ "$ASK" = 0 ] &&
+        [[ "$detail" == *"The Wi-Fi network could not be found"* || "$detail" == *"No network with SSID"* ]] &&
+        nmcli connection modify uuid "$NEW_UUID" connection.autoconnect yes >/dev/null 2>&1; then
+        say "$SSID was not found. Settings are saved and it will connect automatically when in range." "找不到 $SSID。設定已寫入，進入訊號範圍後會自動連線。"
+        exit 0
+    fi
     say "Settings for $SSID are saved, but it is not connected yet. Possible causes:" "已寫入 $SSID 的設定，但還沒連上。可能原因："
     mac="$(perm_mac "$IFNAME")"
     say "1. The Wi-Fi device $IFNAME is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC（$mac）。"
@@ -305,7 +311,7 @@ connection_failed() {
             [[ "$line" == Error:* ]] && printf 'nmcli: %s\n' "$line"
         done <<< "$detail"
     fi
-    say "If you are out of range, connect to $SSID from the Wi-Fi list when in range. Otherwise fix the problem and run this script again." "不在訊號範圍內的話，到範圍內再從 Wi-Fi 清單點 $SSID 連線；其他原因修正後請重跑這個腳本。"
+    say "Fix the problem or move into range of $SSID, then run this script again." "修正問題或移到 $SSID 的訊號範圍內後，請重跑這個腳本。"
     exit 0
 } >&2
 
