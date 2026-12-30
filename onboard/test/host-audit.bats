@@ -6,7 +6,11 @@ setup() {
     common_setup
     dropin=/etc/systemd/system/auditd.service.d/nas-killmode.conf
     filter=/etc/rsyslog.d/40-nas-audit-filter.conf
-    real_rsyslogd="$(command -v rsyslogd || true)"
+    nas=/etc/rsyslog.d/90-nas-syslog.conf
+    mkdir -p /etc/rsyslog.d
+    printf '%s\n' '    action(type="omfwd" target="127.0.0.1" port="16514" protocol="tcp"' '           queue.type="LinkedList" queue.filename="nas_fwd")' > "$nas"
+    real_rsyslogd=""
+    if command -v rsyslogd >/dev/null; then cp "$(command -v rsyslogd)" "$T/rsyslogd-test"; real_rsyslogd="$T/rsyslogd-test"; fi
     stub rsyslogd
     rules=/etc/audit/rules.d/50-nas-audit.rules
     plugin=/etc/audit/plugins.d/syslog.conf
@@ -27,6 +31,13 @@ setup() {
 
 teardown() {
     setup_ok || return 0
+    if [ -n "${syslog_pid:-}" ]; then
+        kill "$syslog_pid" 2>/dev/null || true
+        wait "$syslog_pid" || true
+    fi
+    if [ -f "$T/passwd" ]; then restore "$T/passwd" /etc/passwd; fi
+    if [ -f "$T/root-ssh-created" ]; then rmdir /root/.ssh; fi
+    rm -f "$nas"
     restore "$T/bashrc" /etc/bash.bashrc
     rm -f "$dropin" "$filter" "$rules" "$plugin" /etc/audit/syslog.conf.bak-nas "$history_file"
     common_teardown
@@ -53,27 +64,90 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     [[ "$(calls)" != *"systemctl daemon-reload"*"systemctl restart auditd"* ]]
 }
 
-@test "hostaudit:只監看存在的路徑,特定規則排在 /etc 前面" {
+@test "hostaudit:重要路徑各有獨立 key,排在一般規則之前,一般規則只監看存在的路徑" {
     s here
     [ "$(head -n 2 "$rules")" = $'-b 8192\n-a always,exclude -F msgtype=BPF' ]
-    for key in sudoers sshd account systemd; do
-        sed '/-k etc-change/,$d' "$rules" | grep -q -- "-k $key-change$"
+    for path in /etc/{sudoers,passwd,shadow,group,gshadow,ssh/sshd_config,nsswitch.conf,nftables.conf}; do
+        path="$(readlink -f "$path")"
+        [ "$(grep -Fxc -- "-w $path -p wa -k crit-$path" "$rules")" -eq 1 ]
     done
+    for path in /etc/{sudoers.d,ssh/sshd_config.d,pam.d,sssd,nftables.d,audit}; do
+        if [ -d "$path" ]; then
+            path="$(readlink -f "$path")"
+            [ "$(grep -Fxc -- "-w $path -p wa -k crit-$path" "$rules")" -eq 1 ]
+        else
+            ! grep -Fq -- "-w $path " "$rules" || false
+        fi
+    done
+    ! grep -Eq -- '-k (sudoers|sshd|account)-change' "$rules" || false
+    awk '$1=="-w" {if ($NF !~ /^crit-/) ordinary=1; else if (ordinary) exit 1}' "$rules"
+    sed '/-k etc-change/,$d' "$rules" | grep -q -- '-k systemd-change$'
     grep -qx -- '-w /etc -p wa -k etc-change' "$rules"
-    while read -r flag path rest; do
-        [ "$flag" != -w ] || [ -e "$path" ]
+    while read -r flag path _ _ _ key; do
+        [ "$flag" != -w ] || [[ "$key" == crit-* ]] || [ -e "$path" ]
     done < "$rules"
-    if [ -d /lib/systemd/system ]; then
-        grep -Fxq -- "-w $(readlink -f /lib/systemd/system) -p wa -k systemd-change" "$rules"
-    fi
+    for path in /etc/systemd /lib/systemd/system /etc/crontab /etc/cron.{d,daily,hourly,weekly,monthly} /var/spool/cron; do
+        [ -e "$path" ] || continue
+        key=cron-change
+        if [[ "$path" == */systemd* ]]; then key=systemd-change; fi
+        grep -Fxq -- "-w $(readlink -f "$path") -p wa -k $key" "$rules"
+    done
     ! grep -Eq -- 'execve|-e 2' "$rules" || false
+}
+
+@test "hostaudit:重要規則末尾監看 root 和可登入本機帳號的 authorized_keys,只需父目錄存在" {
+    cp /etc/passwd "$T/passwd"
+    if [ ! -d /root/.ssh ]; then
+        mkdir /root/.ssh
+        touch "$T/root-ssh-created"
+    fi
+    mkdir -p "$T"/{real,existing,system,blocked,disabled}/.ssh "$T/missing"
+    ln -s "$T/real" "$T/home"
+    touch "$T/existing/.ssh/authorized_keys"
+    cat >> /etc/passwd <<EOF
+boundary:x:1000:1000::$T/home:/bin/bash
+existing:x:5003:5003::$T/existing:/bin/sh
+system:x:999:999::$T/system:/bin/bash
+blocked:x:5004:5004::$T/blocked:/usr/sbin/nologin
+disabled:x:5005:5005::$T/disabled:/bin/false
+missing:x:5006:5006::$T/missing:/bin/bash
+EOF
+    s here
+    for path in /root "$T/real" "$T/existing"; do
+        path="$path/.ssh/authorized_keys"
+        grep -Fxq -- "-w $path -p wa -k crit-$path" "$rules"
+    done
+    for path in system blocked disabled missing; do
+        ! grep -Fq "$T/$path/" "$rules" || false
+    done
+    awk '/authorized_keys$/ {keys=1} keys && /-k crit-/ && !/authorized_keys$/ {exit 1}' "$rules"
+    sed '/-k etc-change/,$d' "$rules" | grep -Fq "crit-$T/real/.ssh/authorized_keys"
+}
+
+@test "hostaudit:兩個帳號共用家目錄時規則檔的監看路徑不重複" {
+    cp /etc/passwd "$T/passwd"
+    mkdir -p "$T/shared/.ssh"
+    printf '%s:x:%s:5003::%s:/bin/bash\n' first 5003 "$T/shared" second 5004 "$T/shared" >> /etc/passwd
+    s here
+    path="$T/shared/.ssh/authorized_keys"
+    grep -Fxq -- "-w $path -p wa -k crit-$path" "$rules"
+    awk '$1=="-w" && seen[$2]++ {exit 1}' "$rules"
+}
+
+@test "hostaudit:authorized_keys 連到不存在的目錄時 here 仍成功且不產生空路徑" {
+    cp /etc/passwd "$T/passwd"
+    mkdir -p "$T/home/.ssh"
+    ln -s "$T/missing/authorized_keys" "$T/home/.ssh/authorized_keys"
+    echo "broken:x:5003:5003::$T/home:/bin/bash" >> /etc/passwd
+    s here
+    awk '$1=="-w" && $2 !~ /^\// {exit 1}' "$rules"
 }
 
 @test "hostaudit:轉送前驗證並載入稽核過濾設定,缺檔時檢查失敗" {
     s here
     grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop' "$filter"
     if [ -n "$real_rsyslogd" ]; then
-        printf 'include(file="%s")\n*.* %s/messages\n' "$filter" "$T" > "$T/rsyslog.conf"
+        printf 'global(workDirectory="%s")\ninclude(file="%s")\n*.* %s/messages\n' "$T" "$filter" "$T" > "$T/rsyslog.conf"
         "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
     fi
     [[ "$(calls)" == *"rsyslogd -N1"*"systemctl restart rsyslog"*"systemctl enable --now auditd"* ]]
@@ -106,7 +180,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     grep -qx 'args = LOG_INFO LOG_AUTHPRIV interpret' "$plugin"
     calls | grep -q 'systemctl enable --now auditd'
     calls | grep -q 'service auditd restart'
-    ! calls | grep -q 'augenrules --load' || false
+    [[ "$(calls)" != *"augenrules --load"* ]]
     calls | grep -q 'apt-get .*install audispd-plugins'
 }
 
@@ -145,7 +219,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     [ ! -e "$rules" ]
     cmp "$T/bashrc" /etc/bash.bashrc
     grep -qx 'active = no' "$plugin"
-    ! calls | grep -q 'augenrules --load'
+    [[ "$(calls)" != *"augenrules --load"* ]]
 }
 
 @test "hostaudit:檢查程序與核心規則,漏掉 key 時安裝也失敗" {
@@ -157,11 +231,11 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     run s check
     [ "$status" -eq 1 ]
     stub pgrep
-    stub auditctl 'if [ "$1" = -s ]; then echo "enabled 1"; else sed /account-change/d /etc/audit/rules.d/50-nas-audit.rules; fi'
+    stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 4.1.2";; -l) grep -Fv "crit-/etc/shadow" /etc/audit/rules.d/50-nas-audit.rules;; esac'
     for cmd in check here; do
         run s "$cmd"
         [ "$status" -eq 1 ]
-        [[ "$output" == *account-change* ]]
+        [[ "$output" == *crit-/etc/shadow* ]]
     done
 }
 
@@ -207,4 +281,171 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     run s here
     [ "$status" -eq 0 ]
     grep -qx 'args = LOG_INFO LOG_AUTHPRIV' "$plugin"
+}
+
+@test "hostaudit:從 NAS 設定讀取目的地,使用獨立持久佇列與五分鐘限流" {
+    sed -i 's/127.0.0.1/192.0.2.77/;s/16514/2514/' "$nas"
+    s here
+    before_stop="$(sed '/then stop/,$d' "$filter")"
+    for field in 'type="omfwd"' 'target="192.0.2.77"' 'port="2514"' 'protocol="tcp"' \
+        'action.execOnlyOnceEveryInterval="300"' 'queue.type="LinkedList"' \
+        'queue.saveOnShutdown="on"' 'action.resumeRetryCount="-1"' 'nas-crit-change' '%HOSTNAME%'; do
+        grep -Fiq "$field" <<< "$before_stop"
+    done
+    grep -Eq 'queue.filename="[^"]+"' <<< "$before_stop"
+    [[ "$before_stop" != *'queue.filename="nas_fwd"'* ]]
+    grep -Eq 'set[[:space:]]+\$![^ ]+[[:space:]]*=[[:space:]]*re_extract\(' <<< "$before_stop"
+}
+
+@test "hostaudit:缺 NAS 設定時仍可使用 --no-forward" {
+    rm "$nas"
+    s here --no-forward
+}
+
+@test "hostaudit:未安裝 rsyslogd 時略過過濾設定" {
+    rm "$nas" "$T/bin/rsyslogd"
+    PATH="$T/bin:/usr/bin:/bin"
+    ! command -v rsyslogd || false
+    run s here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"未安裝 rsyslogd"* ]]
+    [ ! -e "$filter" ]
+}
+
+@test "hostaudit:缺 NAS 目的地或埠即失敗,不可沿用過濾設定自身的 omfwd" {
+    s here
+    cp "$nas" "$T/nas"
+    for field in port target; do
+        sed -E "s/$field=\"[^\"]*\"//" "$T/nas" > "$nas"
+        run s here
+        [ "$status" -ne 0 ]
+    done
+    rm "$nas"
+    run s here
+    [ "$status" -ne 0 ]
+}
+
+@test "hostaudit:check 拒絕缺少重要通知、omfwd 或五分鐘限流的設定" {
+    s here
+    s check
+    cp "$filter" "$T/filter"
+    for change in 's/nas-crit-change/unrelated/g' 's/omfwd/omfile/g' 's/execOnlyOnceEveryInterval="300"/execOnlyOnceEveryInterval="30"/g'; do
+        sed "$change" "$T/filter" > "$filter"
+        run s check
+        [ "$status" -eq 1 ]
+    done
+}
+
+@test "hostaudit:規則已載入時重跑不寫入五個設定檔也不重啟服務" {
+    s here
+    touch -t 200101010000 "$rules" "$plugin" "$filter" "$dropin" "$history_file"
+    before="$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin" "$history_file")"
+    : > "$T/log/calls"
+    s here
+    [ "$(stat -c '%n %i %y %z' "$rules" "$plugin" "$filter" "$dropin" "$history_file")" = "$before" ]
+    ! calls | grep -E 'systemctl restart (auditd|rsyslog)|service auditd restart|auditctl --signal reload|augenrules --load' || false
+}
+
+@test "hostaudit:只改 NAS 目的埠只重啟 rsyslog,只改外掛只重啟 auditd" {
+    s here
+    : > "$T/log/calls"
+    sed -i 's/16514/26514/' "$nas"
+    s here
+    grep -Fq 'port="26514"' "$filter"
+    calls | grep -Fxq 'systemctl restart rsyslog'
+    [[ "$(calls)" != *'restart auditd'* && "$(calls)" != *'service auditd restart'* ]]
+    : > "$T/log/calls"
+    s here --no-forward
+    calls | grep -Fxq 'service auditd restart'
+    [[ "$(calls)" != *'restart rsyslog'* ]]
+}
+
+@test "hostaudit:移除時核心只剩 crit 規則也要重新載入" {
+    s here
+    stub auditctl 'if [ "$1" = -l ]; then echo "-w /etc/group -p wa -k crit-/etc/group"; fi'
+    : > "$T/log/calls"
+    s remove
+    calls | grep -Fxq 'augenrules --load'
+}
+
+exercise_filter() {
+    local tag="$1" first="$2" second="$3" invalid
+    [ -n "$real_rsyslogd" ] || skip "容器未安裝 rsyslogd"
+    s here
+    invalid="${first/sudoers.d/group}"
+    cat > "$T/input" <<EOF
+${invalid/success=yes/success=no}
+${invalid/type=SYSCALL/type=CONFIG_CHANGE}
+${invalid/type=SYSCALL/type=PROCTITLE}
+type=PROCTITLE msg=audit(1.000:1): proctitle="echo type=SYSCALL success=yes comm=forged exe=/usr/bin/forged key=crit-/etc/sudoers.d"
+${first/crit-\/etc\/sudoers.d/etc-change}
+$first
+$second
+EOF
+    cat > "$T/rsyslog.conf" <<EOF
+global(workDirectory="$T")
+module(load="imfile")
+module(load="imtcp")
+template(name="wire" type="string" string="%rawmsg%\\n")
+template(name="original" type="string" string="%msg%\\n")
+ruleset(name="nas") {
+    action(type="omfile" file="$T/alerts" template="wire")
+}
+input(type="imtcp" address="127.0.0.1" port="16514" ruleset="nas")
+input(type="imfile" File="$T/input" Tag="$tag:" Facility="authpriv" Severity="info")
+include(file="$filter")
+if (\$programname == "$tag" and \$syslogseverity == 6) then {
+    action(type="omfile" file="$T/info" template="original")
+}
+EOF
+    "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
+    "$real_rsyslogd" -n -i "$T/rsyslog.pid" -f "$T/rsyslog.conf" 3>&- &
+    syslog_pid=$!
+    for _ in {1..100}; do
+        kill -0 "$syslog_pid"
+        if [ -f "$T/info" ] && [ "$(wc -l < "$T/info")" -ge 7 ]; then
+            if [ "$tag" = unrelated ] || [ -s "$T/alerts" ]; then break; fi
+        fi
+        sleep 0.05
+    done
+    sleep 0.5
+    kill "$syslog_pid"
+    wait "$syslog_pid"
+    unset syslog_pid
+    cmp "$T/input" "$T/info"
+    if [ "$tag" = unrelated ]; then
+        [ ! -s "$T/alerts" ]
+        return
+    fi
+    [ "$(wc -l < "$T/alerts")" -eq 1 ]
+    grep -Eq '^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ nas-crit-change:' "$T/alerts"
+    grep -Fq '/etc/sudoers.d' "$T/alerts"
+    ! grep -Fq "forged" "$T/alerts" || false
+    grep -Fq '/usr/bin/touch' "$T/alerts"
+    grep -Eq '(^|[[:space:]="])touch([^[:alnum:]]|$)' "$T/alerts"
+    grep -q '5 分鐘內同主機其他重要異動只記錄不寄信，請查 NAS 紀錄$' "$T/alerts"
+}
+
+audit_events() {
+    interpreted='type=SYSCALL msg=audit(12/30/26 12:41:26) : arch=x86_64 syscall=openat success=yes exit=3 auid=lab-admin uid=root comm=touch exe=/usr/bin/touch subj=unconfined key=crit-/etc/sudoers.d'
+    raw='type=SYSCALL msg=audit(1798605686.366:2514): arch=c000003e syscall=257 success=yes exit=3 auid=5003 uid=0 comm="touch" exe="/usr/bin/touch" subj=unconfined key="crit-/etc/sudoers.d"'
+}
+
+@test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 4 重要通知,保留全部 info" {
+    audit_events
+    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}"
+    grep -Fq 'lab-admin' "$T/alerts"
+    grep -Fq '12/30/26 12:41:26' "$T/alerts"
+}
+
+@test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 3 重要通知,保留全部 info" {
+    audit_events
+    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}"
+    grep -Fq '5003' "$T/alerts"
+    grep -Fq '1798605686.366:2514' "$T/alerts"
+}
+
+@test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
+    audit_events
+    exercise_filter unrelated "$raw" "$interpreted"
 }
