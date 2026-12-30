@@ -19,6 +19,7 @@
   - [設定檔](#設定檔)
   - [機器類別](#機器類別)
 - [維護](#維護)
+  - [伺服器改成純 server 模式](#伺服器改成純-server-模式)
   - [升級 Docker](#升級-docker-engine)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
@@ -409,6 +410,35 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 已分流的跳板機重跑 `onboard.sh` 要加 `--skip admin`。重做 `admin` 可能重新開放轉送後才停止。此時立即重套上方分流設定並確認，關閉空窗期間建立的 SSH 連線（含 ControlMaster）。管理帳號改名也要更新分流設定並重套。改為只掛個人資料夾時，先用 [remove-nas-folders.sh](../ldap/remove-nas-folders.sh) 移除舊掛載設定再做 `folders`。
 
 ## 維護
+
+### 伺服器改成純 server 模式
+
+所有 server 不留桌面:移除桌面、遊戲與內建不需要的軟體,開機進 `multi-user.target`。套件清單在 [`server-mode.csv`](server-mode.csv)(`remove-apt`、`remove-snap` 要移除,`keep` 是一定保留的套件樣式,`restore-default` 是沒有紀錄時恢復用的桌面套件)。
+
+- 保留:openssh、sssd/LDAP、docker、NVIDIA 驅動與 CUDA(含 Jetson 的 `nvidia-l4t-*`)、rsyslog、auditd、校時。
+- 移除前先用 `apt-get -s` 模擬,只要會移除到 `keep` 的套件就停下,不做任何修改。
+- 移除的套件記錄在 `/var/lib/server-mode/removed.csv`,`remove` 依紀錄重裝並設回 `graphical.target`。
+- 改成 server 模式後沒有 gdm3,[desktop/](../desktop/) 的桌面紀錄修正對 server 不適用,不用再套用。
+
+在目標機器上執行(整個 `onboard/` 目錄要在機器上):
+
+```sh
+sudo bash onboard/server-mode.sh here --dry-run
+```
+
+```sh
+sudo bash onboard/server-mode.sh here
+```
+
+```sh
+bash onboard/server-mode.sh check
+```
+
+恢復桌面:
+
+```sh
+sudo bash onboard/server-mode.sh remove
+```
 
 ### 主機稽核 (`hostaudit`)
 

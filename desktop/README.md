@@ -4,6 +4,7 @@
 
 這個目錄從根本處理這些訊息的來源，**不停用桌面**。[syslog/](../syslog/) 的過濾只是讓 NAS 收不到;這裡是讓節點本身不再產生。
 
+- server 一律改成純 server 模式(見 [onboard/README.md](../onboard/README.md#伺服器改成純-server-模式)),不套用這裡的修正。
 - **只適用有桌面的 Ubuntu 機器**:裝了 gdm3,而且 display manager 是 gdm3。伺服器、Raspberry Pi、Jetson 等沒有 gdm3 的機器不需要，腳本會拒絕並說明原因。
   - Jetson 的 pipewire 問題是 Jetson 專屬的，不在這裡處理。
 - 實測環境:Ubuntu 26.04(systemd 259、gdm3 50.3)的實體桌面機。

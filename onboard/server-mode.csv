@@ -60,3 +60,4 @@ keep,rsyslog
 keep,auditd
 keep,chrony
 keep,systemd-timesyncd
+restore-default,ubuntu-desktop-minimal
