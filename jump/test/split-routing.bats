@@ -676,6 +676,10 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     ip rule show pref 214 | grep -F 'from 203.0.113.2 lookup 218'
     ip addr del 203.0.113.2/28 dev corp0
     ip addr add 203.0.113.3/28 dev corp0
+    ip route replace default via 203.0.113.1 dev corp0 metric 100
+    ip route replace 198.51.100.0/25 via 203.0.113.1 dev corp0
+    ip route replace default via 203.0.113.1 dev corp0 table 217
+    ip route replace default via 203.0.113.1 dev corp0 table 218
     "$d" up0 up
     run s check --config "$CONF"
     [ "$status" != 0 ]
