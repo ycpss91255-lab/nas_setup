@@ -278,7 +278,6 @@ def verify_access(c):
         "permittunnel no",
         "passwordauthentication yes",
         "pubkeyauthentication yes",
-        "authenticationmethods any",
     }
     for addr in [next(net.hosts()) for net in nets]:
         if f"denyusers {admin}" not in effective(admin, addr):
@@ -286,7 +285,8 @@ def verify_access(c):
         lines = effective(probe, addr)
         if any(line.startswith("denyusers ") for line in lines):
             raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
-        if not required.issubset(lines):
+        methods = next((line.split()[1:] for line in lines if line.startswith("authenticationmethods ")), [])
+        if not required.issubset(lines) or (methods != ["any"] and not {"publickey", "password"}.issubset(methods)):
             raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
     if "allowtcpforwarding no" not in effective(probe, next(lab.hosts())):
         raise ValueError(t("Lab SSH forwarding is enabled", "實驗室來源的 SSH 轉送未關閉"))
