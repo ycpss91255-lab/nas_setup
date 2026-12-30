@@ -589,23 +589,33 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
-@test "Android 說明安裝憑證的選單路徑照 Google 目前的名稱" {
+@test "Android 說明安裝憑證的主路徑用設定裡的搜尋，不寫各廠牌不同的選單名稱" {
     doc="$GUIDE/Android/連線說明-Android.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
-    sec="$(grep -nE '^ +[0-9]+\. 打開設定 → 安全性與隱私權。$' <<< "$gui" | head -n1 | cut -d: -f1)"
-    more="$(grep -nE '^ +[0-9]+\. 點「其他安全性設定」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
-    enc="$(grep -nE '^ +[0-9]+\. 點「加密和憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
-    [ -n "$sec" ]
-    [ -n "$more" ]
-    [ -n "$enc" ]
-    [ "$more" -eq "$((sec + 1))" ]
-    [ "$enc" -eq "$((more + 1))" ]
+    open="$(grep -nE '^ +[0-9]+\. 打開設定。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    search="$(grep -nE '^ +[0-9]+\. 搜尋「憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    inst="$(grep -nE '^ +[0-9]+\. 點「安裝憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    wifi="$(grep -nE '^ +[0-9]+\. 選「Wi-Fi 憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    [ -n "$open" ]
+    [ -n "$search" ]
+    [ -n "$inst" ]
+    [ -n "$wifi" ]
+    [ "$search" -eq "$((open + 1))" ]
+    [ "$inst" -eq "$((search + 1))" ]
+    [ "$wifi" -eq "$((inst + 1))" ]
+    run grep -nF -e '安全性與隱私權' -e '其他安全性設定' -e '加密和憑證' -e '找不到選單' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
-@test "Android 說明每個編號步驟只有一個動作：不用逗號、頓號或句號串接" {
+@test "Android 說明每個編號步驟只有一個動作：不用逗號、頓號、句號或「並」串接，也不能有兩個動詞" {
     doc="$GUIDE/Android/連線說明-Android.md"
-    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|、|；|。.|然後|並且'" _ "$doc"
+    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|、|；|。.|然後|並'" _ "$doc"
     [ -z "$output" ] || { echo "$output"; false; }
+    while IFS= read -r line; do
+        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（[^）]*）//g' <<< "$line")"
+        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|清除|關掉|關閉|開啟|改成|按' <<< "$body" | wc -l)"
+        [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; false; }
+    done < <(grep -E '^ *[0-9]+\. ' "$doc")
 }
 
 @test "Android 說明的線上憑證狀態維持在密碼之後，不改動 #474 沒要求的欄位順序" {
