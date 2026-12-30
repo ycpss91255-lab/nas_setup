@@ -228,17 +228,52 @@ cron_job() {
     grep -Fxq '0 3 * * * /bin/true' "$cron"
 }
 
-@test "mail-pause:排程載入失敗時還原 crontab,下次暫停重新安裝" {
+@test "mail-pause:重複暫停只安裝一次排程且內容不變" {
+    set_password secret
+    pause_mail 1
+    first=$(cat "$cron")
+    pause_mail 5
+    [ "$(grep -cx crontab "$S/log")" -eq 1 ]
+    [ "$(cat "$cron")" = "$first" ]
+}
+
+@test "mail-pause:排程載入失敗時不留下狀態檔也不關閉寄信" {
     set_password secret
     printf '#!/bin/sh\nexit 1\n' > "$S/crontab"
     run bash "$M" pause 5 --nas nas --password-file "$S/pw"
     [ "$status" -ne 0 ]
     [ "$(alert_mail)" = TRUE ]
-    ! grep -q '#nas_setup-mail-pause$' "$cron" || false
-    printf '#!/bin/sh\ncp "$1" "$S/loaded_crontab" || exit 1\necho crontab >> "$S/log"\n' > "$S/crontab"
-    pause_mail 5
-    grep -q '#nas_setup-mail-pause$' "$S/loaded_crontab"
-    [ "$(alert_mail)" = FALSE ]
+    ! test -e "$state" || false
+}
+
+@test "mail-pause:到期恢復時 setcfg 失敗就保留狀態檔" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    mv "$S/setcfg" "$S/setcfg.ok"
+    printf '#!/bin/sh\nexit 1\n' > "$S/setcfg"
+    chmod +x "$S/setcfg"
+    sh -c "$job"
+    [ -f "$state" ]
+    mv "$S/setcfg.ok" "$S/setcfg"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+    ! test -e "$state" || false
+}
+
+@test "mail-pause:到期檢查期間狀態檔被新暫停覆寫時不刪除" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    mv "$S/setcfg" "$S/setcfg.ok"
+    printf '#!/bin/sh\n"$S/setcfg.ok" "$@"\necho 1800000420 > "%s"\n' "$state" > "$S/setcfg"
+    chmod +x "$S/setcfg"
+    sh -c "$job"
+    [ "$(cat "$state")" = 1800000420 ]
 }
 
 @test "mail-pause:先單獨執行 sudo -k 再以 sudo -S 驗證密碼" {
