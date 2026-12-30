@@ -396,3 +396,52 @@ upgrade_setup() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK"*"docker-official"* ]]
 }
+
+@test "docker-engine：只有舊版 Docker 來源時，check 提示轉換，執行 here 後通過" {
+    official_installed
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$legacy"
+    run bash "$S" check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"舊格式"*"$legacy"*"sudo bash docker-engine.sh here"*"docker.sources"* ]]
+    [[ "$output" != *"沒有官方 apt 來源"* ]]
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK   apt 來源 $SRC"* ]]
+}
+
+@test "docker-engine：缺少前置套件時，首次 apt-get update 前移走舊來源" {
+    export FAKE_INSTALLED=
+    export LEGACY=/etc/apt/sources.list.d/zz-test-docker.list
+    echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$LEGACY"
+    stub apt-get 'if [ "$1" = update ] && [ -e "$LEGACY" ]; then exit 100; fi'
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^apt-get update')" -eq 2 ]
+    [[ "$output" == *"$LEGACY"*"/var/backups/docker-apt-"* ]]
+}
+
+@test "docker-engine：忽略 Enabled 為 no 的 DGX 段落" {
+    official_installed
+    dgx_source
+    printf 'Enabled: no\n\nTypes: deb\nURIs: https://download.docker.com/linux/ubuntu\nEnabled: yes\n' >> /etc/apt/sources.list.d/zz-test-dgx.sources
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    [ ! -e "$PIN" ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+}
+
+@test "docker-engine：停用段落不影響後續 Enabled 為 yes 或未指定的 DGX 段落" {
+    official_installed
+    for enabled in 'Enabled: yes' ''; do
+        dgx_source
+        printf 'Enabled: no\n\nTypes: deb\nURIs: https://repo.download.nvidia.com/baseos/ubuntu/\n%s\n' "$enabled" >> /etc/apt/sources.list.d/zz-test-dgx.sources
+        run bash "$S" here
+        [ "$status" -eq 0 ]
+        [ "$(cat "$PIN")" = "$PIN_TEXT" ]
+        rm "$PIN"
+    done
+}

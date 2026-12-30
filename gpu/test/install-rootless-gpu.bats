@@ -341,7 +341,7 @@ teardown() { common_teardown; }
     rmdir "$R/var/run/cdi"
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
-    grep -qx 'd /run/cdi 0755 root root -' "$R/etc/tmpfiles.d/nas-rootless-gpu.conf"
+    grep -qx 'd /run/cdi :0755 :root :root -' "$R/etc/tmpfiles.d/nas-rootless-gpu.conf"
     [ -d "$R/var/run/cdi" ]
 }
 
@@ -542,4 +542,41 @@ teardown() { common_teardown; }
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
     [ "$(stat -c %a "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules")" = 644 ]
+}
+
+@test "CDI：保留既有目錄及其權限" {
+    x86_gpu
+    chmod 0700 "$R/etc/cdi"
+    chmod 0750 "$R/var/run/cdi"
+    for action in here remove; do
+        run "$SCRIPT" "$action"
+        [ "$status" -eq 0 ]
+        [ "$(stat -c %a "$R/etc/cdi")" = 700 ]
+        [ "$(stat -c %a "$R/var/run/cdi")" = 750 ]
+    done
+}
+
+@test "CDI：remove 只移除 here 新建的空目錄" {
+    x86_gpu
+    rmdir "$R/etc/cdi" "$R/var/run/cdi"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    touch "$R/var/run/cdi/other.yaml"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/etc/cdi" ]
+    [ -f "$R/var/run/cdi/other.yaml" ]
+}
+
+@test "CDI：備份遺失時警告並繼續清理" {
+    x86_gpu
+    echo original > "$R/etc/cdi/nvidia.yaml"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    rm "$R/var/lib/rootless-gpu/nvidia.yaml"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告"*"/var/lib/rootless-gpu/nvidia.yaml"* ]]
+    [ ! -e "$R/etc/tmpfiles.d/nas-rootless-gpu.conf" ]
+    [ ! -e "$R/var/lib/rootless-gpu/state" ]
 }
