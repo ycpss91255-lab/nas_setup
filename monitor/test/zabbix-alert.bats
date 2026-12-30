@@ -260,3 +260,88 @@ check_messages() {
         done
     done
 }
+
+replace_action() {
+    python3 - "$BATS_TEST_DIRNAME/../zabbix/zabbix-alert.py" "$1" <<'PY'
+import importlib.util
+import sys
+from unittest.mock import Mock
+
+spec = importlib.util.spec_from_file_location("alert", sys.argv[1])
+alert = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(alert)
+assert alert.ACTION_NAME == "Lab syslog: DNS, agent, uplink, certificates"
+existing = {alert.LEGACY_ACTION_NAME: "11"}
+if sys.argv[2] == "both":
+    existing[alert.ACTION_NAME] = "12"
+results = {"user.get": [{"userid": "1", "medias": []}], "mediatype.create": {"mediatypeids": ["7"]}}
+
+
+def fake(method, params, auth):
+    if method == "action.get":
+        name = params["filter"]["name"]
+        return [{"actionid": existing[name]}] if name in existing else []
+    return results.get(method, [])
+
+
+alert.call = Mock(side_effect=fake)
+alert.section_syslog(None, {"SYSLOG_HOST": "test"})
+calls = [(args[0], args[1]) for args, kw in alert.call.call_args_list if args[0].startswith("action.")
+         and args[0] != "action.get"]
+assert not [c for c in calls if c[0] == "action.create"], calls
+updates = [p for m, p in calls if m == "action.update"]
+deletes = [p for m, p in calls if m == "action.delete"]
+assert len(updates) == 1 and updates[0]["name"] == alert.ACTION_NAME, updates
+if sys.argv[2] == "both":
+    assert updates[0]["actionid"] == "12" and deletes == [["11"]], calls
+else:
+    assert updates[0]["actionid"] == "11" and not deletes, calls
+PY
+}
+
+@test "syslog:只有舊名稱 action 時改名沿用，不另建第二個" {
+    replace_action legacy
+}
+
+@test "syslog:新舊名稱 action 並存時刪掉舊的，只留一個" {
+    replace_action both
+}
+
+@test "zabbix-alert 建立的憑證 trigger 名稱都對應到英文文案" {
+    names="$(python3 - "$BATS_TEST_DIRNAME/../zabbix/zabbix-alert.py" <<'PY'
+import importlib.util
+import sys
+from unittest.mock import Mock
+
+spec = importlib.util.spec_from_file_location("alert", sys.argv[1])
+alert = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(alert)
+got = []
+alert.ca_expiry = Mock(return_value=2000000000)
+alert.ensure_host = Mock(return_value="1")
+alert.ensure_agent_interface = Mock(return_value="2")
+alert.sync_items = Mock()
+alert.sync_triggers = Mock(side_effect=lambda auth, hostid, triggers: got.extend(triggers))
+alert.set_dependencies = Mock()
+alert.log = Mock()
+alert.section_cert(None, {"CERT_HOST": "nas.example.test", "CERT_PORTS": "636"})
+macros = {"{$CERT_WARN_DAYS}": "60", "{$CERT_CRIT_DAYS}": "14", "{$CA_WARN_DAYS}": "180"}
+for t in got:
+    name = t["description"]
+    for k, v in macros.items():
+        name = name.replace(k, v)
+    print(name)
+PY
+)"
+    [ "$(wc -l <<<"$names")" -eq 5 ]
+    local n=0
+    while IFS= read -r trigger; do
+        n=$((n + 1))
+        for state in PROBLEM RECOVERY; do
+            send_event "$state" 1704067200 1704067380 +08:00 "$n"
+            [[ "$output" =~ zabbix-alert:\ (Certificate|Lab\ CA)\  ]]
+            [[ ! "$output" =~ Monitoring|trigger=|host= ]]
+        done
+        rm -f "$ZABBIX_SYSLOG_STATE/trigger-12"
+    done <<<"$names"
+}

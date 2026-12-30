@@ -226,6 +226,8 @@ def check_config(auth):
             errors.append("action does not cover Lab certificates")
         if ("3", "2", "Lab uplink down") not in conds:
             errors.append("action does not cover the uplink down trigger")
+        if ("26", "0", "host-down") not in conds:
+            errors.append("action does not cover the host down event tag")
         if ("16", "11", "") not in conds:
             errors.append("action does not skip suppressed problems")
         if not act[0]["recovery_operations"]:
