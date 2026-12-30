@@ -324,7 +324,7 @@ bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <N
 sudo bash onboard/docker-engine.sh here
 ```
 
-`here` 不會升級已安裝的套件。有 NVIDIA DGX OS 套件來源的主機執行 `here` 時會寫入 `/etc/apt/preferences.d/docker-official`。若已預裝舊版 Docker，請接著執行 `sudo bash onboard/docker-engine.sh upgrade`，升級到官方版本。其他主機日後要統一版本時也可使用此指令。升級可能會重啟 Docker，詳見 [README.md「升級 Docker」](README.md#升級-docker-engine)。
+`here` 不會升級已安裝的套件。所有主機執行 `here` 時都會寫入 `/etc/apt/preferences.d/docker-official`。若已預裝舊版 Docker，請接著執行 `sudo bash onboard/docker-engine.sh upgrade`，升級到官方版本。日後要升級版本時也可使用此指令。升級可能會重啟 Docker，詳見 [README.md「升級 Docker」](README.md#升級-docker-engine)。
 
 接著依 `CLASS_<類別>_ROOTLESS` 選擇操作：
 
