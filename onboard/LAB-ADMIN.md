@@ -82,7 +82,7 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 
 `jump/corp-ssh.sh` 安裝在 `/usr/local/sbin/lab-corp-ssh`,管理帳號的 `~/bin/lab-corp-ssh` 是指向它的連結。用管理帳號登入跳板機後執行下列指令，執行時會詢問管理帳號的 sudo 密碼。
 
-暫時允許公司端 SSH 連到跳板機本機，不開放 SSH 轉送。
+允許公司端 SSH 連到跳板機本機，同時允許從公司網卡 ping 跳板機。不開放 SSH 轉送。
 
 ```bash
 ~/bin/lab-corp-ssh allow
@@ -100,4 +100,8 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 ~/bin/lab-corp-ssh deny
 ```
 
-每次開機自動回到 `deny`。開啟和關閉都會記錄到本機 syslog(authpriv,已設定轉送的主機會送到 NAS)，詳見[公司端 SSH 切換](../jump/README.md#公司端-ssh-切換)。
+重開機後會依照上次的 `allow` 或 `deny` 自動還原，還原結果也會寫入 syslog。開啟、關閉和還原都會記錄到本機 syslog(authpriv,已設定轉送的主機會送到 NAS)。輸出預設為英文，加上 `--lang zh` 改為中文。
+
+輸入 `lab-corp-ssh ` 後按 Tab 可補全 `allow`、`deny`、`status`。`~/bin` 是登入時由 `~/.profile` 加入 PATH,建立 `~/bin` 之前就登入的終端機要重新登入才找得到指令與補全。
+
+詳見[公司端 SSH 切換](../jump/README.md#公司端-ssh-切換)。
