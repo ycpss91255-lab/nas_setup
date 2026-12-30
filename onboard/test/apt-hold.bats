@@ -6,10 +6,12 @@ setup() {
     common_setup
     dir=/etc/apt/apt.conf.d
     f="$dir/99zz-lab-auto-upgrades"
-    orig="$dir/.99zz-lab-auto-upgrades.onboard-orig"
-    absent="$dir/.99zz-lab-auto-upgrades.onboard-absent"
+    state=/var/lib/onboard/apt-hold
+    orig="$state/99zz-lab-auto-upgrades.orig"
+    absent="$state/99zz-lab-auto-upgrades.absent"
     mkdir -p "$dir"
-    rm -f "$f" "$orig" "$absent"
+    rm -rf "$state"
+    find "$dir" -mindepth 1 -delete
     cat > "$T/expected" <<'CONF'
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -25,7 +27,7 @@ Unattended-Upgrade::Package-Blacklist {
 CONF
     setup_done
 }
-teardown() { setup_ok || return 0; rm -f "$f" "$orig" "$absent"; common_teardown; }
+teardown() { setup_ok || return 0; rm -rf "$state"; find "$dir" -mindepth 1 -delete; common_teardown; }
 s() { bash /repo/onboard/apt-hold.sh "$@"; }
 
 @test "apt-hold:新建設定檔並留下空白標記" {
@@ -98,4 +100,24 @@ s() { bash /repo/onboard/apt-hold.sh "$@"; }
     [ ! -e "$absent" ]
     s remove
     cmp "$T/expected" "$f"
+}
+
+@test "apt-hold:原檔不同時 apt.conf.d 只留設定檔" {
+    printf 'APT::Periodic::Unattended-Upgrade "0";' > "$f"
+    s here
+    [ "$(ls -A "$dir")" = 99zz-lab-auto-upgrades ]
+}
+
+@test "apt-hold:備份中斷時不留下殘缺備份" {
+    printf 'APT::Periodic::Unattended-Upgrade "0";' > "$T/before"
+    cp "$T/before" "$f"
+    mkdir -p "$T/bin"
+    printf '#!/bin/sh\nfor a; do d=$a; done\nprintf x > "$d"\nexit 1\n' > "$T/bin/cp"
+    chmod +x "$T/bin/cp"
+    run env PATH="$T/bin:$PATH" bash /repo/onboard/apt-hold.sh here
+    [ "$status" -ne 0 ]
+    [ ! -e "$orig" ]
+    cmp "$T/before" "$f"
+    s here
+    cmp "$T/before" "$orig"
 }
