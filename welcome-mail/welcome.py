@@ -13,10 +13,12 @@ from pathlib import Path
 import ldap
 
 
+_unwritten_faults = {}
 STATE_ERROR = "帳號通知服務無法讀寫狀態或設定檔。"
 
 
-def send_mail(address, uid, cn, *, nas_url, sender, password_file, template):
+def send_mail(address, uid, cn, *, nas_url, sender_file, password_file, template):
+    sender = sender_file.read_text().strip()
     subject, body = template.read_text().split("\n", 1)
     message = EmailMessage()
     message["From"] = sender
@@ -45,6 +47,8 @@ def load_state(path):
 
 
 def read_fault(path):
+    if path in _unwritten_faults:
+        return _unwritten_faults[path]
     try:
         return path.read_text().strip()
     except OSError:
@@ -66,12 +70,17 @@ class Consumer:
         tmp.write_text(json.dumps(self.notified))
         tmp.replace(self.state)
 
+    def clear_fault(self):
+        self.fault.unlink(missing_ok=True)
+        _unwritten_faults.pop(self.fault, None)
+
     def syncrepl_refreshdone(self):
-        if self.initial:
-            self.save()
-            self.initial = False
+        if not self.initial:
+            self.notified = load_state(self.state)
+        self.save()
+        self.initial = False
         if read_fault(self.fault) != "mail":
-            self.fault.unlink(missing_ok=True)
+            self.clear_fault()
         self.refreshed = True
 
     def syncrepl_entry(self, dn, attrs, uuid):
@@ -92,7 +101,7 @@ class Consumer:
             return
         self.notified[uuid] = True
         self.save()
-        self.fault.unlink(missing_ok=True)
+        self.clear_fault()
 
 
 def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3):
@@ -105,8 +114,10 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
         try:
             fault.write_text(kind)
         except OSError:
-            while True:
-                sleep(3600)
+            _unwritten_faults[fault] = kind
+            sleep(3600)
+        else:
+            _unwritten_faults.pop(fault, None)
 
     failures = 0
     try:
@@ -162,6 +173,7 @@ def report(message):
 
 
 if __name__ == "__main__":
-    send = partial(send_mail, nas_url=os.environ["NAS_URL"], sender=os.environ["MAIL_SENDER"],
+    send = partial(send_mail, nas_url=os.environ["NAS_URL"],
+                   sender_file=Path("/run/mail-sender"),
                    password_file=Path("/run/mail-app-pw"), template=Path("/app/template.txt"))
     sys.exit(run(state_dir=Path("/state"), listen=listen, send=send, report_err=report))

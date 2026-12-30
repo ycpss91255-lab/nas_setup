@@ -8,9 +8,9 @@ services:
       LDAP_BASE: ${LDAP_BASE}
       LDAP_URI: ${LDAP_URI}
       NAS_URL: ${NAS_URL}
-      MAIL_SENDER: ${MAIL_SENDER}
     volumes:
       - ./state:/state
       - /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw:/run/mail-app-pw:ro
+      - /share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender:/run/mail-sender:ro
       - ${LDAP_CA_FILE}:/run/ldap-ca.pem:ro
       - ${LDAP_PASSWORD_FILE}:/run/ldap-password:ro

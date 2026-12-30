@@ -8,11 +8,11 @@ case "$action" in
 esac
 required=(nas)
 if [[ $action == install ]]; then
-    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file mail-sender)
+    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file)
 fi
 while (($#)); do
     case "$1" in
-        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file|--mail-sender)
+        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file)
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
@@ -51,6 +51,7 @@ umask 077
 mkdir -p $dir/state
 cd $dir
 test -f /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
+test -f /share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender
 test -f '$LDAP_CA_FILE'
 test -f '$LDAP_PASSWORD_FILE'
 tar -xf -
@@ -58,7 +59,7 @@ docker compose up -d --build"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE MAIL_SENDER; do
+        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
         tar -cf - "${files[@]}" -C "$tmp" .env | remote "$command" ;;
@@ -71,7 +72,7 @@ test ! -e state/fault" ;;
         remote "$setup
 cd $dir
 docker compose down --rmi local
-rm -f welcome.py template.txt Dockerfile compose.yaml .env state/notified.json state/notified.tmp state/fault
+rm -f welcome.py template.txt Dockerfile compose.yaml .env
 cd ..
 rmdir $dir/state $dir 2>/dev/null || true" ;;
 esac

@@ -9,30 +9,30 @@
 - NAS 需有 Container Station、Docker Compose，以及可執行 Docker 的 SSH 帳號。
 - LDAP 伺服器需支援 RFC 4533 的 `refreshAndPersist`。確認 `uid=ldap-reader,ou=people,<LDAP_BASE>` 能同步 `ou=people` 下的 `posixAccount`，並讀取 `uid`、`cn`、`mail`。LDAPS 網址要符合憑證名稱。
 - 在 NAS 準備 LDAP CA 憑證和查詢帳號密碼檔。下方兩個檔案參數都填 NAS 上的絕對路徑。
-- 安裝時用 `--mail-sender` 指定 Gmail 寄件帳號，腳本會將它寫入 `.env` 的 `MAIL_SENDER`。在 NAS 的 `/share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw` 只放該帳號的應用程式密碼。安裝時會確認檔案存在，容器以唯讀方式掛載。服務使用 `smtp.gmail.com` 的 SMTPS 465。
+- 寄件地址從 NAS 保管庫的 `/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender` 讀取。檔案權限設為 `600`，內容只有一行，例如 `sender@example.com`。同一目錄下的 `mail-app-pw` 只存放該帳號的應用程式密碼。安裝時會確認這兩個檔案都存在，容器會以唯讀方式掛載這兩個檔案。服務透過 SMTPS 連線至 `smtp.gmail.com` 的 465 連接埠。
 - 啟用 [NAS Syslog 的 UDP 514 和 Err 通知](../syslog/README.md)。`--syslog-host` 填 NAS 區網 IP。
 
 ## 安裝與檢查
 
-在本目錄執行。
+在本目錄執行。以下以 `nas` 為 SSH 主機別名。
 
 ```sh
-bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
+bash welcome-mail.sh install --nas nas --syslog-host 192.0.2.1 \
   --ldap-base dc=example,dc=com --ldap-uri ldaps://ldap.example.com \
   --nas-url https://nas.example.com --ldap-ca-file /vault/ca.pem \
-  --ldap-password-file /vault/reader --mail-sender sender@example.com
+  --ldap-password-file /vault/reader
 
-bash welcome-mail.sh check --nas admin@nas
+bash welcome-mail.sh check --nas nas
 ```
 
 安裝會上傳到 `/share/Container/welcome-mail`，建置映像並啟動容器。首次同步完成後再執行 `check`，確認容器可執行命令、狀態檔是以小寫標準 UUID 為鍵、值皆為 `true` 的 JSON 物件，且沒有 `state/fault`。修改範本後重跑安裝，原有狀態會保留。
 
 LDAP 連線失敗會等 1 秒、2 秒再試，連續三次未完成同步才回報錯誤並由容器自動重啟。每次完成同步都會重設重試計數。
 
-`state/fault` 記錄最近一次告警的故障種類（`ldap`、`mail`、`state`、`crash`）。只有標記不存在或種類改變時，服務才會送出中文 Err 並寫入新種類。同步完成會清除 `mail` 以外的標記。寄信成功並寫入狀態後會清除任何標記。若標記寫入失敗，服務會在告警後持續休眠，避免容器重啟時反覆告警。
+`state/fault` 記錄最近一次告警的故障種類（`ldap`、`mail`、`state`、`crash`）。只有標記不存在或種類改變時，服務才會送出中文 Err 並寫入新種類。首次同步完成時，服務會寫入基準。後續每次同步完成時，服務會先重新讀取並驗證狀態檔，再寫回狀態。寫入成功後才會清除 `mail` 以外的標記。寄信成功並寫入狀態後會清除任何標記。若標記寫入失敗，服務會在記憶體中記住故障種類，並只等待一次（3600 秒）。若是致命錯誤，服務會在等待結束後以狀態碼 1 結束。
 
 寄送失敗時先檢查信箱與寄件設定，修正後在 NAS 執行 `docker restart welcome-mail`，重新同步會重試。狀態檔損壞時服務停止處理，請從備份還原後重新啟動。
 
 ## 移除
 
-`bash welcome-mail.sh remove --nas admin@nas` 會移除容器和本機建置的映像，再刪除部署檔案、`.env`、`state/notified.json`、`state/notified.tmp` 和 `state/fault`。其他檔案會保留，`state` 和部署目錄 `/share/Container/welcome-mail` 各自為空時才會移除。重新安裝後會重新建立首次同步基準。
+`bash welcome-mail.sh remove --nas nas` 會移除容器和本機建置的映像，接著只刪除 `welcome.py`、`template.txt`、`Dockerfile`、`compose.yaml` 和 `.env`。`state/` 內的所有檔案及其他自訂檔案都會保留，`state` 和部署目錄 `/share/Container/welcome-mail` 各自為空時才會移除。重新安裝後會沿用原有的同步基準。
