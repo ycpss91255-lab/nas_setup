@@ -224,9 +224,21 @@ check_jump() {
     for pattern in '^Match User [*]' '^Match all'; do
         for action in d p; do
             sed "/$pattern/$action" "$T/original" > "$drop"
-            run "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24
+            run "$script" install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user operator --lab-net 192.0.2.0/24
             [ "$status" != 0 ]
+            [[ "$output" != *"Missing or unknown configuration keys"* ]]
+            [[ "$output" != *"設定項目不完整或有未知的鍵"* ]]
         done
+    done
+}
+
+@test "公司端一般使用者無法用密碼或 key 登入時開放失敗並還原" {
+    for setting in 'PasswordAuthentication no' 'PubkeyAuthentication no' 'AuthenticationMethods publickey,password'; do
+        printf '%s\nInclude %s/*.conf\n' "$setting" "$main.d" > "$main"
+        run "$script" allow
+        [ "$status" != 0 ]
+        cmp "$T/original" "$drop"
+        diff "$T/before" <(nft list ruleset)
     done
 }
 
