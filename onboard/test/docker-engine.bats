@@ -6,10 +6,15 @@ S=/repo/onboard/docker-engine.sh
 SRC=/etc/apt/sources.list.d/docker.sources
 KEY=/etc/apt/keyrings/docker.asc
 FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+NVIDIA_PIN=/etc/apt/preferences.d/nvidia-test
+PIN=/etc/apt/preferences.d/docker-official
+PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
+Pin: origin download.docker.com
+Pin-Priority: 700'
 
 setup() {
     common_setup
-    rm -f "$SRC" "$KEY"
+    rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN"
     stub curl 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo "fake key" > "$2"; fi; shift; done'
     stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"; echo "fpr:::::::::${FAKE_FPR:-'"$FPR"'}:"'
     stub apt-get
@@ -19,11 +24,6 @@ setup() {
     setup_done
 }
 teardown() { setup_ok || return 0; rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
-NVIDIA_PIN=/etc/apt/preferences.d/nvidia-test
-PIN=/etc/apt/preferences.d/docker-official
-PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
-Pin: origin download.docker.com
-Pin-Priority: 700'
 dgx_source() { mkdir -p /etc/apt/sources.list.d; printf 'Types: deb\nURIs: https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/\nSuites: noble\nComponents: common\n' > /etc/apt/sources.list.d/zz-test-dgx.sources; }
 official_installed() { export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras; }
 
@@ -411,7 +411,22 @@ assert_pin_unchanged_on_rerun() {
     official_installed
     run bash "$S" here
     [ "$status" -eq 0 ]
-    printf '%s\n' "$PIN_TEXT" > "$PIN"
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK"*"docker-official"* ]]
+}
+
+@test "docker-engine:check 在 pin 優先權錯誤時列 NG，here 修正後再檢查為 OK" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    printf '%s\n' "${PIN_TEXT/700/500}" > "$PIN"
+    run bash "$S" check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"docker-official"* ]]
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    cmp "$PIN" <(printf '%s\n' "$PIN_TEXT")
     run bash "$S" check
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK"*"docker-official"* ]]
