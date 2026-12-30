@@ -485,7 +485,6 @@ check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)
 
 dir="$WORK/nas/fresh"
 remove() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$dir" bash ../deploy.sh remove --nas nas "$@"; }
-check "第一次部署前沒有目錄就不建備份" no "$([ -e "$dir.before-deploy" ] && echo yes || echo no)"
 mkdir "$dir/state"
 touch "$dir/.redeploy-pending" "$dir/.compose.yaml.new" "$dir/..env.new"
 : > "$WORK/docker.log"
@@ -496,6 +495,14 @@ check "remove dry-run 和取消時不動容器和檔案" "0 8" "$(ups) $(ls -A "
 check "remove 不需要 --syslog-host" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
 check "remove 沒備份時只執行 down" "compose -f compose.yaml down" "$(grep '^compose' "$WORK/docker.log")"
 check "remove 清掉已知檔案、暫存檔和空目錄" no "$([ -e "$dir" ] && echo yes || echo no)"
+
+dir="$WORK/nas/fresh2"
+fresh() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$dir" bash ../deploy.sh --nas nas --syslog-host "$1" -y; }
+fresh "$NAS_IP" >/dev/null 2>&1
+fresh 192.0.2.12 >/dev/null 2>&1
+: > "$WORK/docker.log"
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "全新環境部署兩次後 remove 完全移除、不啟動舊設定" "0 no no compose -f compose.yaml down" "$rc $([ -e "$dir" ] && echo yes || echo no) $([ -e "$dir.before-deploy" ] && echo yes || echo no) $(grep '^compose' "$WORK/docker.log" | xargs)"
 
 dir="$WORK/nas/partial"
 mkdir -p "$dir/state"
@@ -535,5 +542,17 @@ check "remove 先 down 再啟動舊設定" $'compose -f compose.yaml down\ncompo
 check "down 和 up 都帶部署目錄" 2 "$(grep -cxF "LOG_FORWARDER_DIR=$dir" "$WORK/compose-env.log")"
 check "down 時用目前設定，up 時用舊設定" yes "$(cat ../compose.yaml "$WORK/original/compose.yaml" | cmp -s - "$WORK/compose-files" && echo yes || echo no)"
 check "remove 搬回原設定並刪除備份目錄" yes "$([ ! -e "$bak" ] && diff -qr "$WORK/original" "$dir" >/dev/null && echo yes || echo no)"
+
+rm -rf "$dir" "$bak"
+mkdir "$dir"
+cp -a "$WORK/original/." "$dir/"
+deploy -y >/dev/null 2>&1
+acl=no
+setfacl -d -m o::rwx "$WORK/nas" 2>/dev/null && acl=yes
+rc=0; (umask 000; remove -y >/dev/null 2>&1) || rc=$?
+extra=""
+[ "$acl" = no ] || extra="$(getfacl -s -p "$dir" 2>/dev/null | grep -c '^# file' || true)"
+[ "$acl" = no ] || setfacl -k "$WORK/nas"
+check "remove 還原後目錄是 755 且沒有額外 ACL" "0 755 $([ "$acl" = no ] || echo 0)" "$rc $(stat -c %a "$dir") $extra"
 
 exit "$FAILED"
