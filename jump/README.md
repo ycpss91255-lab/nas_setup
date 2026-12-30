@@ -228,9 +228,9 @@ SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/R
 | --- | --- |
 | apply --dry-run | 只驗證設定並列出預定連線與公司檔案 |
 | apply | 先排自動還原，首次保存快照，套用實驗室預設路由、DNS、公司來源規則調整、熱點停用、監控與 send_redirects。驗證失敗立即還原 |
-| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照時比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
+| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照且`confirm` 尚未成功時，比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
 | strict、strict-off | 啟用或拆除獨立 lab_nohairpin 表和開機服務。開機依 MAC 找實驗室介面，找不到時記錄警告並正常結束。92-lab-nohairpin dispatcher 在相同 MAC 的介面 up 時重載服務，支援 USB 網卡改名。strict-off 和 rollback 都會移除 dispatcher |
-| confirm | 取消自動還原計時器，管理端在 strict 成功後執行 |
+| confirm | 取消自動還原計時器，管理端在 strict 成功後執行。確認前若受保護設定改變，`check` 會失敗。確認後不再比對雜湊，可重新部署 split-routing 或修改 sshd。rollback 仍依原快照還原 |
 | rollback | 離線還原連線欄位、熱點狀態、公司 YAML 原檔、監控與 sysctl。熱點無法上線時確認 SIM 已插回手機 |
 
 首次快照位於 `/var/lib/lab-split/jump-gw-時間/`，重跑沿用同一份，成功還原後保留歷史目錄。公司 YAML 須以 CORP_IF 作為 ethernets 鍵。只移除指定 table 的 default 及符合 CORP_ADDR、table、priority 的來源規則，重新產生 netplan、重新載入 NM 並 reapply，失敗才 connection up。套用與還原都檢查規則和路由表。切換期間不要同時重跑 split-routing 安裝或修改連線設定。

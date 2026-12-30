@@ -408,7 +408,7 @@ def verify(cfg):
     dns = global_dns()
     require("Global: " + cfg["JUMP_DNS"] in dns and "Global: ~." in dns, "全域 DNS 不符")
     names(cfg)
-    if STATE.exists():
+    if STATE.exists() and not (STATE / "confirmed").exists():
         require(protected(cfg) == json.loads((STATE / "state").read_text())["hashes"], "受保護的設定檔、防火牆或 sshd 改變")
 
 
@@ -474,7 +474,9 @@ def main():
             applied()
             if args.action == "applied":
                 return
-            return confirm()
+            confirm()
+            (STATE / "confirmed").touch()
+            return
     devices = [p.parent.name for p in Path("/sys/class/net").glob("*/address")
                if p.read_text().strip().lower() == cfg["LAB_MAC"].lower()]
     if args.action == "load" and not devices:
