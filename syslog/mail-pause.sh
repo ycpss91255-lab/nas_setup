@@ -108,12 +108,14 @@ if [[ $action != status ]]; then
     else
         job="* * * * * [ -f $state ] && { touch $lock && ( $py -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null && [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 9<&- && rm -f $state ) 9<$lock; } || : #nas_setup-mail-pause"
         if ! admin grep -Fxq -- "$job" "$cron"; then
-            admin sed -i '/#nas_setup-mail-pause$/d' "$cron"
+            admin cp "$cron" "$backup/crontab.new"
+            admin sed -i '/#nas_setup-mail-pause$/d' "$backup/crontab.new"
             admin sh -c '
                 if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
                 printf "%s\n" "$1" >> "$2"
-            ' sh "$job" "$cron"
-            admin /usr/bin/crontab "$cron"
+            ' sh "$job" "$backup/crontab.new"
+            admin /usr/bin/crontab "$backup/crontab.new"
+            admin sh -c 'cat "$1" > "$2"' sh "$backup/crontab.new" "$cron"
         fi
         now=$(date +%s)
         epoch=$(( (now / 60 + minutes + 1) * 60 ))
