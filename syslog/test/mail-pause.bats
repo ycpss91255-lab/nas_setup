@@ -70,3 +70,9 @@ teardown() { rm -rf "$S"; }
     [ "$status" -ne 0 ]
     [ ! -e "$S/args" ]
 }
+
+@test "mail-pause:恢復時間進位到下一個整分,暫停至少滿指定分鐘" {
+    run bash "$M" pause 1 --nas nas --password-file "$S/pw"
+    [ "$status" -eq 0 ]
+    grep -q 'now / 60 + minutes + 1' "$S/stdin"
+}
