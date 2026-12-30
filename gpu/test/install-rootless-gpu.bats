@@ -336,7 +336,7 @@ teardown() { common_teardown; }
     refute_calls '^udevadm'
 }
 
-@test "here 用 tmpfiles.d 讓 /run/cdi 開機就存在(rootless dockerd 啟動時沒有這個目錄就看不到 spec)" {
+@test "here 使用相容於 Ubuntu 22.04 的 tmpfiles.d 規則，開機建立 /run/cdi" {
     x86_gpu; with_refresh_unit
     rmdir "$R/var/run/cdi"
     run "$SCRIPT" here
@@ -542,4 +542,44 @@ teardown() { common_teardown; }
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
     [ "$(stat -c %a "$R/etc/udev/rules.d/99-zz-nas-gpu-all-users.rules")" = 644 ]
+}
+
+@test "CDI：保留既有目錄及其權限" {
+    x86_gpu
+    chmod 0700 "$R/etc/cdi"
+    chmod 0750 "$R/var/run/cdi"
+    for action in here remove; do
+        run "$SCRIPT" "$action"
+        [ "$status" -eq 0 ]
+        [ "$(stat -c %a "$R/etc/cdi")" = 700 ]
+        [ "$(stat -c %a "$R/var/run/cdi")" = 750 ]
+    done
+}
+
+@test "CDI：remove 只移除 here 新建的空目錄" {
+    x86_gpu
+    rmdir "$R/etc/cdi" "$R/var/run/cdi"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    touch "$R/var/run/cdi/other.yaml"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/etc/cdi" ]
+    [ -f "$R/var/run/cdi/other.yaml" ]
+}
+
+@test "CDI：備份遺失時警告並繼續清理" {
+    x86_gpu
+    echo original > "$R/etc/cdi/nvidia.yaml"
+    run "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    rm "$R/var/lib/rootless-gpu/nvidia.yaml"
+    cp "$R/etc/cdi/nvidia.yaml" "$T/current.yaml"
+    run "$SCRIPT" remove
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告"*"/var/lib/rootless-gpu/nvidia.yaml"* ]]
+    [ -s "$R/etc/cdi/nvidia.yaml" ]
+    cmp "$T/current.yaml" "$R/etc/cdi/nvidia.yaml"
+    [ ! -e "$R/etc/tmpfiles.d/nas-rootless-gpu.conf" ]
+    [ ! -e "$R/var/lib/rootless-gpu/state" ]
 }

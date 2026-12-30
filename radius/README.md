@@ -58,7 +58,9 @@ bash ldap/ldap-user.sh --nas <NAS> --domain <網域> --home-ssh <NAS的SSH別名
 bash ldap/ldap-user.sh --nas <NAS> --domain <網域> group-add --group "<Wi-Fi 群組>" --user <帳號>
 ```
 
-2. 取得每台裝置的 **Wi-Fi 硬體 MAC**。針對實驗室網路關閉隨機 MAC 或私人位址，避免連線時送出不同位址。選單依版本略有差異。
+2. 取得每台裝置的 **Wi-Fi 硬體 MAC**：請使用者執行 USB 套件裡對應系統的 MAC 腳本（`wifi-mac-*`），並交回 `mac-<hostname>.txt`。
+
+   備案：腳本無法執行時，依下表手動查。針對實驗室網路關閉隨機 MAC 或私人位址，避免連線時送出不同位址。選單依版本略有差異。
 
 | 系統 | 查看硬體位址 | 這個網路的設定 |
 |---|---|---|

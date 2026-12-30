@@ -45,7 +45,7 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 ## 事前準備
 
-管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS，管理帳號的私鑰要可用。需要監控時，管理端還要有 Docker。目標機要能連到系統與 Docker 的 apt 來源。
+管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS，管理帳號的私鑰要可用。需要監控時，管理端還要有 Docker。目標機要能連到 Ubuntu 的 apt 來源，供 `ldap`、`folders`、`syslog`、`rootless` 安裝 sssd、nfs-common、rsyslog、uidmap 等套件。`engine` 安裝 `docker-ce` 還需要連得到 Docker 官方的 apt 來源。
 
 管理端先更新 repo 的 main 分支，把管理帳號私鑰載入 ssh-agent 並確認。設定 `SSH_IDENTITY` 時，腳本用 `IdentitiesOnly=yes` 限定 SSH 使用設定的金鑰。
 
@@ -141,7 +141,17 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### Docker
 
-正常順序為 `engine`、`rootless`、`docker`。跳過 `engine` 而收到結束碼 `3` 時，先從設定檔的跳過清單移除 `engine`，在管理端補裝，再依提示續跑。
+正常順序為 `engine`、`rootless`、`docker`：
+
+1. `engine` 在所有主機寫入 apt pin（`/etc/apt/preferences.d/docker-official`），並從 Docker 官方 apt 來源安裝 `docker-ce`。
+2. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，只有在 `/usr/local/sbin/lab-rootless-docker` 存在時才移除系統設定，保留使用者資料。移除時會停止受管的 rootless daemon 和容器。
+3. `docker` 預設為 `CLASS_<類別>_DOCKER=remove`。無論是否啟用 rootless Docker、是否有 drop-in，都會執行 `ldap/install-docker-access.sh remove --yes`。設為 `skip` 時略過清理。
+
+若 `rootless` 失敗，流程會在 `docker` 前停下，保留原有的 socket 權限。`remove --yes` 會刪除既有的 `ldap-docker-access.conf`，清除 rootful socket 上所有額外的具名使用者與群組 ACL，並檢查 socket 權限是否為 `root:docker 660`。本機 `docker` 群組成員仍可連線，既有連線和 rootful 容器也不會中斷。
+
+沿用舊設定檔時，從 `CLASS_<類別>_SKIP` 移除 `docker`。若 `CLASS_<類別>_DOCKER` 設為 `install` 或 `skip`，刪掉這行或改成預設值 `remove`。`install` 會讓腳本停止，`skip` 會略過移除權限的操作。
+
+跳過 `engine` 而收到結束碼 `3` 時，先從設定檔的跳過清單移除 `engine`，在管理端補裝，再依提示續跑。
 
 ```bash
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from engine --until engine
@@ -154,7 +164,9 @@ sudo bash onboard/docker-engine.sh here
 sudo bash onboard/docker-engine.sh check
 ```
 
-`CLASS_<類別>_ROOTLESS=no` 時，`rootless` 步驟改用 `install-rootless-docker.sh` 的 `remove` 模式。略過手動使用者檢查，`verify` 仍確認 rootless 設定已移除。
+`here` 不會升級已安裝的套件。若已預裝舊版 Docker，接著執行 `sudo bash onboard/docker-engine.sh upgrade`，見[升級 Docker](#升級-docker-engine)。
+
+`CLASS_<類別>_ROOTLESS=no` 時，`rootless` 步驟改用 `install-rootless-docker.sh` 的 `remove` 模式。略過手動使用者檢查，`verify` 仍確認 rootless 設定已移除。只在啟用 rootless Docker 時執行 `sudo bash ldap/install-rootless-docker.sh check`；若略過清理且 rootful socket 仍有額外 ACL，這項檢查會失敗，請先確認是否應保留這些權限。
 
 上線流程不會設定 rootless Docker 的 GPU 存取。需要時依 [GPU 設定](../gpu/README.md)備妥腳本，在目標機執行。
 
@@ -377,6 +389,8 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 ### 升級 Docker (`engine`)
 
+只要還有舊格式的 Docker `.list`，即使已有 `docker.sources`，`check` 也會逐一列出舊檔並回報 NG。請在專案根目錄執行 `sudo bash onboard/docker-engine.sh here`。腳本會在首次更新套件清單前將舊檔移到 `/var/backups/docker-apt-*`，再建立 `docker.sources`。若中途失敗，Docker 來源可能暫時無法使用。排除錯誤後，重跑同一指令即可重建來源。
+
 `here` 不升級已裝的套件。升級時依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。升級期間 rootful Docker 可能會重啟一次。
 
 先檢查鎖定清單。待升級套件若已鎖定，升級會停止。
@@ -392,7 +406,9 @@ sudo bash onboard/docker-engine.sh upgrade
 systemctl --user restart docker
 ```
 
-有 NVIDIA DGX OS 來源的主機執行 `here` 時會自動寫入 `/etc/apt/preferences.d/docker-official`。接著執行 `upgrade`，將已裝的 Docker 套件升級到官方版本。若缺少此檔或內容不符，`check` 會顯示 NG。
+所有主機執行 `here` 時都會設定 `/etc/apt/preferences.d/docker-official`。當廠商或 Ubuntu 的套件庫也提供同名套件時，apt 會優先從 `download.docker.com` 取得下列六個 Docker 套件。例如，Jetson 上 NVIDIA 對 *.nvidia.com 來源設的優先權為 600，低於此 pin 的 700。`here` 不會修改其他 apt preferences 檔案，包括 Jetson 上的 NVIDIA 設定。若缺少此 pin 檔或內容不符，`check` 會顯示 NG。
+
+`here` 不會升級已安裝的套件。只有原先從廠商套件庫安裝 `docker-ce` 或已裝舊版 `docker-ce` 的主機，才需要接著執行 `upgrade` 升級到官方版本。
 
 ```text
 Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras

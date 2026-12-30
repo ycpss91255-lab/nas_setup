@@ -333,6 +333,7 @@ def rollback(cfg):
         lab, up = cfg["LAB_CON"], cfg["UPLINK_CON"]
         attempt(manage_if_installed, PROBE_TIMER, "stop")
         attempt(lambda: (STATE / "applied").unlink(missing_ok=True))
+        attempt(lambda: (STATE / "confirmed").unlink(missing_ok=True))
         attempt(strict_off)
         attempt(run, "nmcli", "connection", "modify", lab, *options(state["fields"]))
         attempt(reapply, cfg["LAB_IF"], lab)
@@ -408,7 +409,7 @@ def verify(cfg):
     dns = global_dns()
     require("Global: " + cfg["JUMP_DNS"] in dns and "Global: ~." in dns, "全域 DNS 不符")
     names(cfg)
-    if STATE.exists():
+    if STATE.exists() and not (STATE / "confirmed").exists():
         require(protected(cfg) == json.loads((STATE / "state").read_text())["hashes"], "受保護的設定檔、防火牆或 sshd 改變")
 
 
@@ -427,6 +428,7 @@ def apply(cfg):
         "/usr/bin/python3", str(Path(__file__).resolve()), "--config", cfg["path"], "rollback")
     try:
         snapshot(cfg)
+        (STATE / "confirmed").unlink(missing_ok=True)
         lab, dev, up = cfg["LAB_CON"], cfg["LAB_IF"], cfg["UPLINK_CON"]
         run("systemctl", "stop", PROBE_TIMER)
         run("systemctl", "stop", cfg["PROBE_UNIT"])
@@ -474,7 +476,9 @@ def main():
             applied()
             if args.action == "applied":
                 return
-            return confirm()
+            confirm()
+            (STATE / "confirmed").touch()
+            return
     devices = [p.parent.name for p in Path("/sys/class/net").glob("*/address")
                if p.read_text().strip().lower() == cfg["LAB_MAC"].lower()]
     if args.action == "load" and not devices:

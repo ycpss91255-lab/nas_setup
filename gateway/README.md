@@ -22,7 +22,7 @@ QTS 內建 DHCP 沒有 option 121，無法直接發公司路由，所以在 Zyxe
 
 最後才啟用獨立的 `inet lab_nohairpin`。forward 鏈 priority 為 filter - 20，拒絕從實驗室介面進又從同介面出、目的地在實驗室網段以外的封包。這可防止 GW 的 /32 與 corp_dyn 不同步時形成迴圈，也阻止主機經 JUMP 上網。切換後尚未續租的裝置可能失去外網，需重新連線。
 
-公司主動連入實驗室已取消。唯一主動編輯的 netplan 是指定的公司檔，移除 table 217 的 default 與指定公司來源、priority 215 的規則。保留 table 216、mark 及其他設定。跳板機比對其他 netplan、sshd -T 和三張既有 nft 表，忽略封包計數及 corp_dyn 元素。路由同步唯讀 corp_dyn。比對時排除 LAB_CON 和 UPLINK_CON 的 UUID 對應 90-NM 檔，另讀回 LAB_CON 的 never-default、gateway、route-metric 及 UPLINK_CON 的 autoconnect。
+公司主動連入實驗室已取消。唯一主動編輯的 netplan 是指定的公司檔，移除 table 217 的 default 與指定公司來源、priority 215 的規則。保留 table 216、mark 及其他設定。有快照且 `confirm` 尚未成功時，跳板機比對其他 netplan、`sshd -T`、`/etc/default/lab-split` 和三張既有 nft 表的雜湊，忽略封包計數及 corp_dyn 元素。路由同步唯讀 corp_dyn。比對時排除 LAB_CON 和 UPLINK_CON 的 UUID 對應 90-NM 檔，另讀回 LAB_CON 的 never-default、gateway、route-metric 及 UPLINK_CON 的 autoconnect。
 
 ## 部署與設定
 
@@ -42,11 +42,12 @@ cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 | cutover.conf 鍵 | 設定 |
 | --- | --- |
 | GW、JUMP、LAB_NET | SIM 路由器、跳板機實驗室 IPv4、實驗室 CIDR |
-| NAS_IP、NAS_DNS、NAS_DNS2 | NAS 預期 IPv4 與主要 DNS 各自預設為 DNS_SERVER。CoreDNS 僅監聽 NAS 實驗室位址，請勿填回送位址。NAS_DNS2 必填可用的公網備援 DNS |
+| NAS_IP、NAS_DNS、NAS_DNS2 | NAS 預期 IPv4 與主要 DNS 各自預設為 DNS_SERVER。CoreDNS 僅監聽 NAS 實驗室位址，請勿填回送位址。NAS_DNS2 可留空或填備援 DNS 的 IPv4 位址 |
 | CORP_NAME、PROBE_NAME | 公司與公網完整名稱，與跳板機設定一致。受管主機須可用 getent ahostsv4 解析公司名稱 |
 | MAIL_TEST_CMD | 由 NAS_SSH 帳號在 NAS 執行一次的測試寄信指令，成功須回傳 0。建議填已設好收件人的腳本路徑，勿放密碼。空白會提醒 owner 手動測試 |
-| NAS_SSH、NAS_WEB、NAS_CACERT | SSH 別名、HTTPS 主機或網址與可驗證主機名稱的 CA 檔。CA 必填，僅回送位址的 HTTP 測試例外 |
-| NAS_USER、NAS_PW_FILE | 帳號一律在終端機詢問，NAS_USER 為預設值（直接 Enter 採用）；兩步驟驗證碼輸入時會顯示，密碼不顯示。NAS_PW_FILE 留空時從終端機詢問，密碼檔須為 600。兩步驟驗證碼只從終端機輸入，失敗不重試 |
+| NAS_SSH、NAS_WEB、NAS_CACERT | SSH 別名、HTTPS 主機或網址與可驗證主機名稱的 CA 檔。restore-lease 不需要網頁網址或 CA。其他指令須提供 CA，回送位址的 HTTP 測試例外 |
+| HELPER_DIR | restore-lease 使用的 NAS 小幫手絕對路徑，例如 `/share/DATA_POOL/nas-dhcp-helper`，須與 add-host 設定一致 |
+| NAS_USER、NAS_PW_FILE | 使用網頁 API 時，帳號在終端機詢問，NAS_USER 為預設值（直接 Enter 採用）；兩步驟驗證碼輸入時會顯示，密碼不顯示。NAS_PW_FILE 留空時從終端機詢問，密碼檔須為 600。兩步驟驗證碼只從終端機輸入，失敗不重試 |
 | DHCP_IF、LEASE_SEC、WAIT_SECONDS | NAS 介面、準備租期秒數（3600）、讀回重試秒數（30） |
 | BACKUP_DIR | 管理電腦可寫的絕對路徑，目錄 700、備份 600 |
 | DNS_HOSTS、DNS_SERVER、DOMAIN、GW_ALIAS | NAS 上 hosts 絕對路徑、DNS 位址、網域、精確名稱。兩個 IP 各須有一行，別名只出現一次。短名稱查詢時會加網域 |
@@ -94,7 +95,15 @@ bash corp-routes.sh --config corp-routes.conf install
 1. 暫停其他 DHCP 編輯。執行 `gateway/cutover.sh status`，記下原租期、閘道、host 數與兩張預設路由。完整設定也會查路由器與主機，切換前主機閘道仍是 JUMP 時會回傳非零。
 2. 執行 `gateway/cutover.sh prepare --dry-run`，對照 DHCP 範圍、DNS、網域、WINS、TFTP、開機檔。只有租期應變動。
 3. 執行 `gateway/cutover.sh prepare`，依提示登入。記下備份目錄，確認寫入前後 PID、租期與閘道。保留至少原租期長度的時間讓舊租約更新。
-4. 若只要恢復原租期，執行 `gateway/cutover.sh restore-lease --seconds 86400`，將秒數換成備份的實際值。此指令沿用登入和完整讀回驗證。
+4. 若只要恢復原租期，執行 `gateway/cutover.sh restore-lease --seconds 86400`，將秒數換成備份的實際值。接受 600 到 604800 秒，請勿加前導零。
+
+### 用 SSH 還原租期
+
+先依 [DHCP 小幫手說明](../network/nas-dhcp-helper.md) 安裝或更新 NAS 上的 root 排程腳本。確認 `cutover.conf` 的 `NAS_SSH` 使用可寫入請求的帳號，並核對 `HELPER_DIR` 和 `DHCP_IF`。管理電腦須保留 repo 的 `network/nas-dhcp-client.sh`。
+
+`restore-lease` 先在 `BACKUP_DIR` 保存快照，再以 SSH 金鑰送出 `lease N`，最多輪詢約 120 秒。收到 `status=ok` 後仍會讀回比對 DHCP 閘道、保留、其他介面欄位、兩個租期值、host 數與 dhcpd 程序。逾時或失敗時先核對備份、結果檔和 syslog，避免重複送件。
+
+還原租期無須 NAS 網頁帳密或兩步驟驗證碼。`prepare` 縮短租期，以及 `cutover` 和 `rollback` 變更閘道，仍使用 NAS 網頁 API。
 
 ### SIM 移到路由器後
 
@@ -102,7 +111,11 @@ bash corp-routes.sh --config corp-routes.conf install
 2. 執行 `gateway/cutover.sh preflight`。確認 SIM 與介面 Up，測試機的 HTTPS 與公司 TCP 都 OK。兩條暫時 /32 逐一建立與移除，有 30 秒 systemd 計時器兜底。既有同目的地 /32 會阻止探測。
 3. 執行 `gateway/cutover.sh cutover --dry-run` 核對順序。執行 `gateway/cutover.sh cutover` 並輸入 yes，`--yes` 可略過確認。工具先保存交易與 SSH 基準，執行 `sync --full`、重做 preflight、登入 NAS（含驗證碼），成功後才切換跳板機。接著用同一工作階段先改 DHCP，再一次寫入 NAS 自己的閘道、主要與備援 DNS（dns_type=1）。兩次寫入都保留目前租期。
 4. 等候主機續租、DNS 搬移、再次驗證。每次 NAS 寫入和 strict、confirm 前確認跳板機已套用且計時器仍在等待。TEST_HOST 和原本 SSH 成功的每台主機都須通過。工具經 NAS_SSH 分別執行 `getent hosts` 查 CORP_NAME 和 PROBE_NAME，兩者都須成功，再執行 MAIL_TEST_CMD。解析或寄信指令失敗即停止。最後啟用 strict，再由管理端執行 confirm 停止跳板機計時器。任一步 NG 即停，保留輸出與備份。排除問題後，可用 `gateway/cutover.sh cutover --from 步驟` 續跑同一筆交易。起點必須是第一個未完成的步驟，之前的步驟都須有完成紀錄，起點及後續步驟都不能已完成。已有任何 rollback 紀錄或已完成 confirm 的交易無法續跑。若 strict 成功但 confirm 失敗，可用 `--from confirm`。續跑範圍包含 dhcp 或 nas 時會自動補登入 NAS。計時器只回復跳板機，不會回復 NAS。
-5. 執行 `gateway/cutover.sh status` 和 `gateway/renew-leases.sh verify`。依下表驗收。切換完成後若重新部署 split-routing 或修改 sshd，跳板機 status 會回報受保護設定改變（見 #391）。
+5. 執行 `gateway/cutover.sh status` 和 `gateway/renew-leases.sh verify`。依下表驗收。`confirm` 前若受保護設定改變，跳板機檢查會失敗。`confirm` 成功後，`status` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。重跑跳板機的 `apply` 後，會重新比對原快照，直到再次確認成功。
+
+可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
+
+跳板機的 `rollback` 還原實驗室連線欄位、熱點自動連線與啟用狀態、指定的公司 YAML、`/etc/default/lab-split`、監控與 sysctl，並移除切換時新增的全域 DNS 設定。它不會從快照還原 sshd、上述三張 nft 表或其他 netplan 檔案。
 
 | 項目 | 通過條件 |
 | --- | --- |

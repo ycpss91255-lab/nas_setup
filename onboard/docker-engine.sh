@@ -7,7 +7,7 @@ usage() {
 原本是 Ubuntu 的 docker.io 時,在同一次 apt 交易裡換掉(不 purge,/var/lib/docker 保留,docker 重啟一次)。
 
 用法:
-  sudo bash docker-engine.sh here     設定官方來源並安裝(可以重複執行)
+  sudo bash docker-engine.sh here     設定官方來源與 apt pin 並安裝(可以重複執行)
   sudo bash docker-engine.sh upgrade  依現有 apt 來源升級已裝的 Docker 套件與 NVIDIA Container Toolkit
   sudo bash docker-engine.sh check    檢查官方套件、來源與 pin
 TXT
@@ -34,10 +34,6 @@ sources_text() {
         "$URL" "$(codename)" "$(dpkg --print-architecture)" "$KEY"
 }
 
-dgx_source() {
-    grep -qsE '^[^#]*repo\.download\.nvidia\.com/baseos' /etc/apt/sources.list /etc/apt/sources.list.d/*.{list,sources}
-}
-
 pin_text() {
     printf 'Package: %s\nPin: origin download.docker.com\nPin-Priority: 700\n' "${PKGS[*]}"
 }
@@ -61,12 +57,17 @@ fetch_key() (
     install -m0644 "$tmp" "$KEY"
 )
 
+is_legacy_list() {
+    [ -f "$1" ] && grep -q 'download\.docker\.com' "$1"
+}
+
 move_legacy_lists() {
     local f bak=""
     for f in /etc/apt/sources.list.d/*.list; do
-        [ -f "$f" ] && grep -q 'download\.docker\.com' "$f" || continue
+        is_legacy_list "$f" || continue
         [ -n "$bak" ] || { bak="/var/backups/docker-apt-$(date +%Y%m%d-%H%M%S)"; install -m0700 -d "$bak"; }
         mv "$f" "$bak/"
+        trap 'echo "警告：舊來源已移走，Docker 來源可能暫時無法使用。排除錯誤後請重跑 sudo bash onboard/docker-engine.sh here。" >&2' EXIT
         log "舊格式的來源 $f 移到 $bak/"
     done
 }
@@ -74,17 +75,18 @@ move_legacy_lists() {
 here_main() {
     need_root
     local p rm=()
+    move_legacy_lists
     if ! installed ca-certificates || ! installed curl || ! installed gpg; then
         apt-get update -q || die "apt-get update 失敗"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends ca-certificates curl gpg </dev/null \
             || die "安裝 ca-certificates、curl、gpg 失敗"
     fi
     fetch_key
-    move_legacy_lists
     sources_text > "$SRC"
     chmod 0644 "$SRC"
+    trap - EXIT
     log "寫入 $KEY、$SRC"
-    if dgx_source && ! cmp -s "$PIN" <(pin_text); then
+    if ! cmp -s "$PIN" <(pin_text); then
         pin_text > "$PIN"
         chmod 0644 "$PIN"
         log "寫入 $PIN"
@@ -145,10 +147,22 @@ check_main() {
     for p in "${UBUNTU_PKGS[@]}"; do
         if installed "$p"; then echo "  NG   還有 Ubuntu 的 $p"; fail=1; fi
     done
-    if [ -f "$SRC" ] && grep -qx "URIs: $URL" "$SRC"; then echo "  OK   apt 來源 $SRC"; else echo "  NG   沒有官方 apt 來源 $SRC"; fail=1; fi
-    if dgx_source; then
-        if cmp -s "$PIN" <(pin_text); then echo "  OK   apt pin $PIN"; else echo "  NG   apt pin $PIN"; fail=1; fi
+    local f legacy=0
+    for f in /etc/apt/sources.list.d/*.list; do
+        is_legacy_list "$f" || continue
+        echo "  NG   舊格式 $f，執行 sudo bash onboard/docker-engine.sh here 轉成 docker.sources"
+        legacy=1
+        fail=1
+    done
+    if [ "$legacy" -eq 0 ]; then
+        if [ -f "$SRC" ] && grep -Fxq "URIs: $URL" "$SRC"; then
+            echo "  OK   apt 來源 $SRC"
+        else
+            echo "  NG   沒有官方 apt 來源 $SRC"
+            fail=1
+        fi
     fi
+    if cmp -s "$PIN" <(pin_text); then echo "  OK   apt pin $PIN"; else echo "  NG   apt pin $PIN"; fail=1; fi
     return "$fail"
 }
 
