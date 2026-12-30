@@ -14,10 +14,10 @@ usage() {
 --config 讀設定檔的 OUT(成品)和 PUBLISH(目的地，可以有多行)。
 直接指定成品資料夾和目的地時，不讀設定檔。
 
-會先核對成品的 .SHA256SUMS(隱藏檔)。目的地要先存在。
-.SHA256SUMS 列的檔案(可以在子資料夾裡，例如 Linux/wifi-setup-linux.sh)
-和 .SHA256SUMS 本身會被複製過去，沒有的子資料夾會建立。
-目的地最上層未列入新清單的舊版 SHA256SUMS 和已知平放版檔案會直接刪掉。
+會先核對成品的 管理員用/SHA256SUMS。目的地要先存在。
+管理員用/SHA256SUMS 列的檔案(可以在子資料夾裡，例如 Linux/wifi-setup-linux.sh)
+和 管理員用/SHA256SUMS 本身會被複製過去，沒有的子資料夾會建立。
+未列入新清單的舊版核對清單、已知平放版檔案和 Windows 資料夾裡的舊腳本會直接刪掉。
 內容相同的不動，內容不同的直接換新，不再備份。其他未列入清單的檔案不動。
 換完在目的地再核對一次。
 USAGE
@@ -54,12 +54,12 @@ for i in "${!DESTS[@]}"; do
     dp="$d"; kit_remote "$dp" && dp="${dp#*:}"
     [ -n "$dp" ] || die "目的地不能是空值或 /"
 done
-[ -f "$KIT/.SHA256SUMS" ] || die "成品資料夾裡沒有 .SHA256SUMS:$KIT"
-grep -qvE '^[0-9a-f]{64} [ *].+$' "$KIT/.SHA256SUMS" && die ".SHA256SUMS 的格式不對"
-mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/.SHA256SUMS")
-for f in "${FILES[@]}"; do kit_path_ok "$f" || die ".SHA256SUMS 裡的檔名不對:$f"; done
-FILES+=(.SHA256SUMS)
-(cd "$KIT" && sha256sum -c .SHA256SUMS >/dev/null) || die "成品的 .SHA256SUMS 對不上，先重新產生"
+[ -f "$KIT/管理員用/SHA256SUMS" ] || die "成品資料夾裡沒有 管理員用/SHA256SUMS:$KIT"
+grep -qvE '^[0-9a-f]{64} [ *].+$' "$KIT/管理員用/SHA256SUMS" && die "管理員用/SHA256SUMS 的格式不對"
+mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/管理員用/SHA256SUMS")
+for f in "${FILES[@]}"; do kit_path_ok "$f" || die "管理員用/SHA256SUMS 裡的檔名不對:$f"; done
+FILES+=(管理員用/SHA256SUMS)
+(cd "$KIT" && sha256sum -c 管理員用/SHA256SUMS >/dev/null) || die "成品的 管理員用/SHA256SUMS 對不上，先重新產生"
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 CHECK='set -e
@@ -93,19 +93,20 @@ listed() {
 tmp="$(mktemp -d ./.publish.XXXXXX)"
 trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
-(cd "$tmp" && sha256sum -c .SHA256SUMS >/dev/null)
+(cd "$tmp" && sha256sum -c 管理員用/SHA256SUMS >/dev/null)
 for f in "$@"; do
     chmod a+r "$tmp/$f" 2>/dev/null || true
     if [ -e "$f" ] && cmp -s "$f" "$tmp/$f"; then continue; fi
     mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
 done
-for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-mac-linux.sh wifi-mac-macos.command wifi-mac-windows.cmd wifi-mac-windows.ps1 *.mobileconfig; do
+for f in SHA256SUMS .SHA256SUMS Windows/wifi-setup-windows.ps1 Windows/wifi-mac-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-mac-windows.cmd CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-mac-linux.sh wifi-mac-macos.command wifi-mac-windows.cmd wifi-mac-windows.ps1 *.mobileconfig; do
+    case "$f" in Windows/*) [ ! -L Windows ] || continue ;; esac
     if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
         rm "./$f"
     fi
 done
-sha256sum -c .SHA256SUMS >/dev/null'
+sha256sum -c 管理員用/SHA256SUMS >/dev/null'
 
 run_at() {
     local d="$1" code="$2" host path args="" a
