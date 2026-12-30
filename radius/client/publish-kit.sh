@@ -70,6 +70,7 @@ if [ -n "$COMMIT" ]; then
     git -C "$HERE/../.." archive "$COMMIT" radius | tar -xf - -C "$WORK"
     KIT="$WORK/kit"
     bash "$WORK/radius/client/build-kit.sh" --config "$CONFIG" --out "$KIT"
+    [ -f "$KIT/.SHA256SUMS" ] || [ ! -f "$KIT/SHA256SUMS" ] || mv "$KIT/SHA256SUMS" "$KIT/.SHA256SUMS"
 fi
 [ -n "$KIT" ] || die "沒有指定成品資料夾"
 [ ${#DESTS[@]} -gt 0 ] || die "沒有指定目的地"

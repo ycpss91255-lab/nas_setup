@@ -397,8 +397,10 @@ mv -f "$lk/pending" "$p"
 case "$cmd" in
     mode) mv -f "$lk/new" "$m" ;;
     migrate | restore)
-        printf 'WIFI_MAC_MODE=%s\n' "$mode" > "$lk/mode"
-        mv -f "$lk/mode" "$m"
+        if [ "$mode" = missing ]; then rm -f "$m"; else
+            printf 'WIFI_MAC_MODE=%s\n' "$mode" > "$lk/mode"
+            mv -f "$lk/mode" "$m"
+        fi
         mv -f "$lk/new" "$f"
         ;;
     *) mv -f "$lk/new" "$f" ;;
@@ -754,7 +756,7 @@ case "$CMD" in
                 [ \$((0\$3 & 02)) -eq 0 ] || exit 1
                 [ \$((0\$3 & 020)) -eq 0 ] || [ \"\$2\" = 0 ] || exit 1
             done
-            if [ -s \"\$m\" ]; then read_mode \"\$m\" || exit 1; else echo enforce; fi
+            if [ -s \"\$m\" ]; then read_mode \"\$m\" || exit 1; else echo missing; fi
             cat \"\$f\"" > "$WORK/input" || die "讀不到 NAS 上的備份:${ARGS[0]}"
         current="$FILE"
         FILE="$WORK/backup"
@@ -762,7 +764,6 @@ case "$CMD" in
         ORDER=() NAME=() USER_OF=() CAT=()
         load
         FILE="$current"
-        [ ${#ORDER[@]} -gt 0 ] || die "備份裡沒有裝置(0 台),沒有修改"
         removed=()
         for m in ${OLD[@]+"${OLD[@]}"}; do [ -n "${NAME[$m]+x}" ] || removed+=("$m ${OLDNAME[$m]}"); done
         if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
