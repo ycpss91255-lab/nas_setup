@@ -575,6 +575,14 @@ PY
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
+@test "一行一個動作的檢查讀不到檔案或不是 UTF-8 時回 2，不當成通過" {
+    run multi_action_steps "$T/missing.md"
+    [ "$status" -eq 2 ]
+    printf '1. \xff\n' > "$T/bin.md"
+    run multi_action_steps "$T/bin.md"
+    [ "$status" -eq 2 ]
+}
+
 @test "說明沒有漏掉連線需要的設定值" {
     for os in Windows Android Linux; do
         check_settings "$GUIDE/$os/連線說明-$os.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
