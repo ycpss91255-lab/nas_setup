@@ -154,6 +154,24 @@ Describe 'Install-LabProfile' {
     }
 }
 
+Describe '連線要求失敗' {
+    BeforeAll {
+        $src = Get-Content -Raw $Ps1
+        $tail = $src.Substring($src.IndexOf('netsh wlan connect'))
+        $script:Connect = Join-Path $TestDrive 'connect.ps1'
+        Set-Content -LiteralPath $Connect -Value ("`$Ssid = 'LabWiFi'`n" + $tail) -Encoding utf8BOM
+        function global:netsh { $global:LASTEXITCODE = 1; 'The network specified by profile "LabWiFi" is not available to connect.' }
+    }
+    AfterAll { Remove-Item function:global:netsh -ErrorAction SilentlyContinue }
+
+    It '設定已寫入時只提示手動連線，結束碼 0' {
+        { $script:Screen = & $Connect *>&1 | Out-String } | Should -Not -Throw
+        $LASTEXITCODE | Should -Be 0
+        $Screen | Should -Match '設定已寫入'
+        $Screen | Should -Match '從右下角 Wi-Fi 清單點 LabWiFi 連線'
+    }
+}
+
 Describe 'wifi-windows.cmd' {
     It '只對這個腳本用 Bypass,並把參數傳過去' {
         $c = Get-Content -Raw (Join-Path $Kit 'wifi-windows.cmd')
