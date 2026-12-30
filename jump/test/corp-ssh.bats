@@ -276,6 +276,41 @@ check_jump() {
     [[ "$output" == *nft*allow*sshd*allow* ]]
 }
 
+@test "設定為 any 時 status/allow/deny/restore 都正常" {
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=any|' "$R/etc/lab-corp-ssh.conf"
+    run "$script" status
+    [ "$status" = 0 ]
+    [[ "$output" == *"nft deny"*"icmp deny"*"sshd deny"* ]]
+    "$script" allow
+    "$script" allow
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
+    grep -F 'iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
+    [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
+    diff "$T/others" <(unchanged)
+    for addr in 198.51.100.200 203.0.113.200; do
+        check_jump "$addr"
+    done
+    run "$script" status
+    [ "$status" = 0 ]
+    [[ "$output" == *"nft allow"*"icmp allow"*"sshd allow"* ]]
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
+    cmp "$T/original" "$drop"
+    grep -Fx deny "$mode"
+    run "$script" status
+    [ "$status" = 0 ]
+    [[ "$output" == *"nft deny"*"icmp deny"*"sshd deny"* ]]
+    "$script" allow
+    nft flush chain inet lab_guard input
+    : > "$T/log/calls"
+    LAB_CORP_SSH_BOOT=1 "$script" restore
+    calls | grep -Fx 'logger -t lab-corp-ssh -p authpriv.notice restore state=allow result=ok'
+    run "$script" status
+    [ "$status" = 0 ]
+    [[ "$output" == *"nft allow"*"icmp allow"*"sshd allow"* ]]
+}
+
 @test "遺失備份檔名仍刪除規則並重新載入，保留備份供修復" {
     "$script" allow
     rm "$R/var/lib/lab-corp-ssh/filename"
