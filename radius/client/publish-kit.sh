@@ -136,7 +136,7 @@ for f in "$@"; do
     mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
 done
-for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 *.mobileconfig; do
+for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-mac-linux.sh wifi-mac-macos.command wifi-mac-windows.cmd wifi-mac-windows.ps1 *.mobileconfig; do
     if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
         backup "$f"
         rm "./$f"

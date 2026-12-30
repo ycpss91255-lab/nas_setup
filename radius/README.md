@@ -275,6 +275,8 @@ iPhone、Android、Windows 預設對每個 Wi-Fi 用隨機的 MAC,白名單認�
 
 ### 管理白名單
 
+請使用者執行 Wi-Fi 套件裡的 MAC 腳本並交回 `mac-<hostname>.txt`。
+
 在自己的電腦用 `wifi-allow.sh` 改(說明：`bash radius/wifi-allow.sh --help`)。SSH 用金鑰登入 NAS,不會問密碼。
 
 第一次使用先寫設定檔 `~/.config/nas_setup/wifi-allow.conf`(或用環境變數 `WIFI_ALLOW_CONF` 指定位置):

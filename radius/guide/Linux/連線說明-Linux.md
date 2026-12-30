@@ -2,21 +2,28 @@
 
 ## 大綱
 
+- [先把 MAC 交給管理者](#先把-mac-交給管理者)
 - [一鍵設定](#一鍵設定)
 - [圖形介面設定](#圖形介面設定)
 - [用指令設定](#用指令設定)
 - [連不上](#連不上)
 
-先完成[登記裝置](../連線說明.md#登記裝置)。
+## 先把 MAC 交給管理者
+
+在這個資料夾開啟終端機，執行以下任一指令（第一個英文，第二個繁中）。將畫面指定的 `mac-<hostname>.txt` 交給管理者，等[登記裝置](../連線說明.md#登記裝置)完成。
+```sh
+bash wifi-mac-linux.sh
+```
+```sh
+bash wifi-mac-linux.sh --lang zh
+```
 
 ## 一鍵設定
 
 在這個資料夾按右鍵 →「在終端機中開啟」。以下指令擇一執行，不要加 sudo。第一個指令預設顯示英文，第二個指令顯示繁體中文。
-
 ```sh
 bash wifi-setup-linux.sh
 ```
-
 ```sh
 bash wifi-setup-linux.sh --lang zh
 ```
@@ -44,36 +51,30 @@ bash wifi-setup-linux.sh --lang zh
 3. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。
 
 ![點選 Wi-Fi 網路旁的齒輪](images/00-wifi-list.png)
-
 ![在身分分頁選擇永久 MAC 位址](images/02-identity.png)
 
 ## 用指令設定
 
 1. 核對這個資料夾的 `wifi-ca.pem`，結果要是 `27:E0:7A:E9:71:22:F1:00:45:C4:54:95:EF:E4:61:7A:7E:ED:F1:45:3C:41:8A:38:D2:F0:CD:B3:BB:E7:F9:22`：
-
 ```sh
 openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
 ```
 
 2. 把憑證放到系統資料夾：
-
 ```sh
 sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem
 ```
 
 3. 建立連線（`YOUR_ACCOUNT` 換成 LDAP 帳號）：
-
 ```sh
 nmcli connection add type wifi con-name lab-wifi ssid 'YOUR_SSID' wifi-sec.key-mgmt wpa-eap 802-1x.eap ttls 802-1x.phase2-auth pap 802-1x.identity 'YOUR_ACCOUNT' 802-1x.anonymous-identity anonymous 802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem 802-1x.domain-match radius.wifi.lan 802-1x.password-flags 1 802-11-wireless.cloned-mac-address permanent
 ```
 
 4. 連線（會問密碼）：
-
 ```sh
 nmcli --ask connection up lab-wifi
 ```
 
 ## 連不上
 
-- 確認裝置已登記。一直要密碼時，先確認「複製的 MAC 位址」是「永久」，再重新連線。
-- 手動設定填錯時，才到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉重設。用一鍵設定的話，直接重跑腳本。還是不行就找實驗室管理員。
+- 確認裝置已登記。一直要密碼時，先確認「複製的 MAC 位址」是「永久」，再重新連線。手動設定填錯時，才到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉重設。用一鍵設定的話，直接重跑腳本。還是不行就找實驗室管理員。

@@ -2,12 +2,24 @@
 
 ## 大綱
 
+- [先把 MAC 交給管理者](#先把-mac-交給管理者)
 - [一鍵設定](#一鍵設定)
 - [圖形介面設定](#圖形介面設定)
 - [用指令設定](#用指令設定)
 - [連不上](#連不上)
 
-先完成[登記裝置](../連線說明.md#登記裝置)。
+## 先把 MAC 交給管理者
+
+雙擊 `wifi-mac-windows.cmd`，或在這個資料夾開啟 PowerShell，執行以下任一指令（第一個英文，第二個繁中）。將畫面指定的 `mac-<hostname>.txt` 交給管理者。
+```powershell
+.\wifi-mac-windows.cmd
+```
+
+```powershell
+.\wifi-mac-windows.cmd --lang zh
+```
+
+[登記裝置](../連線說明.md#登記裝置)完成後再連線。
 
 ## 一鍵設定
 
