@@ -5,6 +5,7 @@ import socket
 import ssl
 import sys
 import time
+import uuid
 from email.message import EmailMessage
 from functools import partial
 from pathlib import Path
@@ -34,16 +35,24 @@ def syslog_err(host, message):
         udp.sendto(packet.encode(), (host, 514))
 
 
+def load_state(path):
+    state = json.loads(Path(path).read_text())
+    if not isinstance(state, dict) or any(
+        value is not True or str(uuid.UUID(key)) != key for key, value in state.items()
+    ):
+        raise ValueError("Invalid notified.json")
+    return state
+
+
 class Consumer:
     def __init__(self, directory, send, report_err):
         self.state = directory / "notified.json"
-        self.outage = directory / "ldap-down"
+        self.fault = directory / "fault"
+        self.refreshed = False
         self.send = send
         self.report_err = report_err
         self.initial = not self.state.exists()
-        self.notified = {} if self.initial else json.loads(self.state.read_text())
-        if not isinstance(self.notified, dict):
-            raise ValueError("Invalid notified.json")
+        self.notified = {} if self.initial else load_state(self.state)
 
     def save(self):
         tmp = self.state.with_suffix(".tmp")
@@ -54,7 +63,8 @@ class Consumer:
         if self.initial:
             self.save()
             self.initial = False
-        self.outage.unlink(missing_ok=True)
+        self.fault.unlink(missing_ok=True)
+        self.refreshed = True
 
     def syncrepl_entry(self, dn, attrs, uuid):
         if self.initial:
@@ -68,30 +78,41 @@ class Consumer:
         try:
             self.send(address, uid, cn)
         except (OSError, ValueError):
-            self.report_err("Welcome mail delivery failed for a new lab account.")
+            self.report_err("帳號通知信寄送失敗。")
             return
         self.notified[uuid] = True
         self.save()
 
 
 def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3):
+    fault = state_dir / "fault"
+
+    def report_once(message):
+        if fault.exists():
+            return
+        report_err(message)
+        try:
+            fault.touch()
+        except OSError:
+            pass
+
+    failures = 0
     try:
-        for attempt in range(max_attempts):
-            consumer = Consumer(state_dir, send, report_err)
+        while failures < max_attempts:
+            consumer = Consumer(state_dir, send, report_once)
             try:
                 listen(consumer)
                 return 0
             except (ldap.SERVER_DOWN, ldap.TIMEOUT):
-                if attempt + 1 < max_attempts:
-                    sleep(2 ** attempt)
-        if not consumer.outage.exists():
-            report_err("Welcome mail cannot connect to the LDAP server.")
-            consumer.outage.touch()
+                failures = 0 if consumer.refreshed else failures + 1
+                if failures < max_attempts:
+                    sleep(2 ** max(0, failures - 1))
+        report_once("帳號通知服務連不上目錄伺服器。")
     except (ValueError, OSError):
-        report_err(STATE_ERROR)
+        report_once(STATE_ERROR)
     except Exception as exc:
         print(type(exc).__name__, file=sys.stderr)
-        report_err("The welcome mail service stopped unexpectedly.")
+        report_once("帳號通知服務異常停止。")
     return 1
 
 
@@ -125,9 +146,6 @@ def listen(consumer):
 
 
 def report(message):
-    if message == STATE_ERROR:
-        print(message, file=sys.stderr)
-        message = "Welcome mail cannot read or write its state or configuration."
     syslog_err(os.environ["SYSLOG_HOST"], message)
 
 

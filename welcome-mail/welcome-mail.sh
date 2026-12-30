@@ -4,17 +4,15 @@ set -euo pipefail
 action=${1:-}
 case "$action" in
     install|check|remove) shift ;;
-    *) echo "Usage: $0 install|check|remove --nas HOST [options] [--dry-run]" >&2; exit 2 ;;
+    *) echo "Usage: $0 install|check|remove --nas HOST [options]" >&2; exit 2 ;;
 esac
-dry=0
 required=(nas)
 if [[ $action == install ]]; then
-    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file)
+    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file mail-sender)
 fi
 while (($#)); do
     case "$1" in
-        --dry-run) dry=1; shift; continue ;;
-        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file)
+        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file|--mail-sender)
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
@@ -34,11 +32,7 @@ done
 dir=/share/Container/welcome-mail
 read -ra ssh_cmd <<< "${SSH:-ssh}"
 remote() {
-    if ((dry)); then
-        echo "$NAS $1"
-    else
-        "${ssh_cmd[@]}" "$NAS" "$1"
-    fi
+    "${ssh_cmd[@]}" "$NAS" "$1"
 }
 setup=$(cat <<'EOF'
 set -e
@@ -47,7 +41,6 @@ if ! command -v docker >/dev/null; then
 fi
 EOF
 )
-compose="docker compose --env-file .env --env-file ../mail.env"
 case "$action" in
     install)
         [[ $LDAP_URI == ldaps://?* ]] || { echo "--ldap-uri requires ldaps://" >&2; exit 1; }
@@ -57,32 +50,26 @@ case "$action" in
 umask 077
 mkdir -p $dir/state
 cd $dir
-test -f ../mail-app-pw && test \"\$(stat -c %a ../mail-app-pw)\" = 600 || exit 1
+test -f /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
 test -f '$LDAP_CA_FILE'
 test -f '$LDAP_PASSWORD_FILE'
 tar -xf -
-$compose up -d --build"
-        if ((dry)); then
-            echo "Upload ${files[*]} .env"
-            remote "$command"
-        else
-            cd "$(dirname "$0")"
-            tmp=$(mktemp -d)
-            trap 'rm -rf "$tmp"' EXIT
-            for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE; do
-                printf "%s='%s'\n" "$key" "${!key}"
-            done > "$tmp/.env"
-            tar -cf - "${files[@]}" -C "$tmp" .env | remote "$command"
-        fi ;;
+docker compose up -d --build"
+        cd "$(dirname "$0")"
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE MAIL_SENDER; do
+            printf "%s='%s'\n" "$key" "${!key}"
+        done > "$tmp/.env"
+        tar -cf - "${files[@]}" -C "$tmp" .env | remote "$command" ;;
     check)
         remote "$setup
 cd $dir
-test \"\$(stat -c %a ../mail-app-pw)\" = 600
-docker exec welcome-mail python3 -c 'import json,sys; sys.exit(not isinstance(json.load(open(\"/state/notified.json\")), dict))'
-test ! -e state/ldap-down" ;;
+docker exec welcome-mail python3 -c 'import welcome; welcome.load_state(\"/state/notified.json\")'
+test ! -e state/fault" ;;
     remove)
         remote "$setup
 cd $dir
-$compose down
-rm -f $dir/welcome.py template.txt Dockerfile compose.yaml .env" ;;
+docker compose down --rmi local
+rm -rf $dir" ;;
 esac
