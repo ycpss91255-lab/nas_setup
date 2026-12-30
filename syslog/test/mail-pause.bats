@@ -14,7 +14,8 @@ setup() {
     config="$S/etc/config/syslog_server.conf"
     backups="$S/share/nas-backup"
     state="$S/etc/config/nas_setup-mail-pause.until"
-    mkdir -p "$S/bin" "$S/etc/config" "$backups"
+    lock="$S/var/run/nas_setup-mail-pause.lock"
+    mkdir -p "$S/bin" "$S/etc/config" "$S/var/run" "$backups"
     printf '[Global]\nalert mail = TRUE\n' > "$config"
     printf '0 3 * * * /bin/true' > "$cron"
     printf 'some content\n' > "$S/etc/rsyslog.conf"
@@ -28,6 +29,7 @@ printf '%s\n' "$@" > "$S/args"
 sed -E "
     s@/(sbin|usr/bin|bin)/(setcfg|getcfg|crontab|sed|sh|date)\b@\2@g
     s@/etc/config/@$S/etc/config/@g
+    s@/var/run/@$S/var/run/@g
     s@/etc/rsyslog\.conf@$S/etc/rsyslog.conf@g
     s@/etc/init\.d/rsyslog\.sh@$S/bin/rsyslog.sh@g
     s@/share/nas-backup@$S/share/nas-backup@g
@@ -74,6 +76,10 @@ GETCFG
 
     cat > "$S/crontab" <<'CRON'
 #!/bin/sh
+if [ "$1" = -l ]; then
+    cat "$S/loaded_crontab" 2>/dev/null
+    exit
+fi
 cp "$1" "$S/loaded_crontab" || exit 1
 echo crontab >> "$S/log"
 CRON
@@ -263,17 +269,107 @@ cron_job() {
     ! test -e "$state" || false
 }
 
-@test "mail-pause:到期檢查期間狀態檔被新暫停覆寫時不刪除" {
+@test "mail-pause:排程載入失敗後下次暫停仍會載入排程" {
+    set_password secret
+    mv "$S/crontab" "$S/crontab.ok"
+    printf '#!/bin/sh\nexit 1\n' > "$S/crontab"
+    chmod +x "$S/crontab"
+    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    mv "$S/crontab.ok" "$S/crontab"
+    pause_mail 5
+    grep -q '#nas_setup-mail-pause$' "$S/loaded_crontab"
+    [ "$(alert_mail)" = FALSE ]
+}
+
+@test "mail-pause:自動恢復失敗時保留狀態檔，下一分鐘重試" {
     set_password secret
     echo 1800000030 > "$S/now"
     pause_mail 1
     job=$(cron_job)
     echo 1800000120 > "$S/now"
-    mv "$S/setcfg" "$S/setcfg.ok"
-    printf '#!/bin/sh\n"$S/setcfg.ok" "$@"\necho 1800000420 > "%s"\n' "$state" > "$S/setcfg"
-    chmod +x "$S/setcfg"
+    printf '#!/bin/sh\nexit 1\n' > "$S/bin/rsyslog.sh"
     sh -c "$job"
+    [ -f "$state" ]
+    printf '#!/bin/sh\necho restart >> "$S/log"\n' > "$S/bin/rsyslog.sh"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+    ! test -e "$state" || false
+}
+
+@test "mail-pause:resume 恢復失敗時保留狀態檔" {
+    set_password secret
+    pause_mail 5
+    printf '#!/bin/sh\nexit 1\n' > "$S/bin/rsyslog.sh"
+    run bash "$M" resume --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    [ -f "$state" ]
+}
+
+@test "mail-pause:pause 完成後釋放鎖" {
+    set_password secret
+    pause_mail 5
+    ! test -e "$lock" || false
+}
+
+@test "mail-pause:pause 或 resume 持有鎖時到期檢查不動作" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    mkdir "$lock"
+    sh -c "$job"
+    [ "$(alert_mail)" = FALSE ]
+    [ -f "$state" ]
+    rmdir "$lock"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+    ! test -e "$lock" || false
+}
+
+@test "mail-pause:到期檢查持有鎖時 pause 不改狀態檔" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    mkdir "$lock"
+    before=$(cat "$state")
+    run bash "$M" pause 5 --nas nas --password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$state")" = "$before" ]
+    [ -d "$lock" ]
+}
+
+@test "mail-pause:到期檢查取得鎖後重讀狀態檔到期時間" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    cat > "$S/mkdir" <<MKDIR
+#!/bin/sh
+for a in "\$@"; do
+    [ "\$a" = "$lock" ] && echo 1800000420 > "$state"
+done
+exec /bin/mkdir "\$@"
+MKDIR
+    chmod +x "$S/mkdir"
+    sh -c "$job"
+    [ "$(alert_mail)" = FALSE ]
     [ "$(cat "$state")" = 1800000420 ]
+}
+
+@test "mail-pause:超過 10 分鐘的殘留鎖不擋到期恢復" {
+    set_password secret
+    echo 1800000030 > "$S/now"
+    pause_mail 1
+    job=$(cron_job)
+    echo 1800000120 > "$S/now"
+    mkdir "$lock"
+    touch -d '20 minutes ago' "$lock"
+    sh -c "$job"
+    [ "$(alert_mail)" = TRUE ]
+    ! test -e "$state" || false
 }
 
 @test "mail-pause:先單獨執行 sudo -k 再以 sudo -S 驗證密碼" {
