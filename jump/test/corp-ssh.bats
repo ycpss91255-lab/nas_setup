@@ -222,11 +222,16 @@ check_jump() {
 
 @test "一般使用者的 Match 條件與 Match all 都必須唯一" {
     for pattern in '^Match User [*]' '^Match all'; do
+        if [ "$pattern" = '^Match all' ]; then
+            en='Expected exactly one Match all directive'; zh='找不到唯一的 Match all 條件'
+        else
+            en='Expected exactly one Match User *,!operator Address directive'; zh='找不到唯一符合設定的 Match User *,!operator Address 條件'
+        fi
         for action in d p; do
             sed "/$pattern/$action" "$T/original" > "$drop"
             run "$script" install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user operator --lab-net 192.0.2.0/24
             [ "$status" != 0 ]
-            [[ "$output" == *"Expected exactly one Match"* || "$output" == *"找不到唯一"*"Match"* ]]
+            [[ "$output" == *"$en"* || "$output" == *"$zh"* ]]
         done
     done
 }
