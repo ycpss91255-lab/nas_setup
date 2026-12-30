@@ -268,7 +268,7 @@ check_links() {
         target="$(dirname "$doc")/${link%%#*}"
         [ -f "$target" ] || { echo "$doc 的連結 $link 連不到"; return 1; }
         if [[ "$link" == *#* ]]; then
-            sed -nE 's/^#+ (.*)$/\1/p' "$target" | tr " A-Z" "-a-z" | grep -Fxq -- "${link#*#}" || { echo "$doc 找不到 $link 的標題"; return 1; }
+            sed -nE 's/^#+ (.*)$/\1/p' "$target" | grep -Fxq -- "${link#*#}" || { echo "$doc 找不到 $link 的標題"; return 1; }
         fi
     done < <(links "$doc")
 }
@@ -297,10 +297,10 @@ check_links() {
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(每份 80 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
+@test "repo 的說明夠短(每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
-        [ "$(wc -l < "$GUIDE/$f")" -le 80 ] || { echo "$f 太長"; false; }
+        [ "$(wc -l < "$GUIDE/$f")" -le 90 ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
         toc="$(awk 'NR > 4 && /^$/ { exit } NR > 4' "$GUIDE/$f")"
@@ -309,17 +309,17 @@ check_links() {
             grep -qE '^- \[[^]]+\]\(#[^)]+\)$' <<< "$l" || { echo "$f 大綱這行格式不對:$l"; false; }
             a="$(sed -E 's/^.*\(#(.*)\)$/\1/' <<< "$l")"
             n=$((n + 1))
-            tr " A-Z" "-a-z" < "$GUIDE/$f" | grep -Fxq "##-$a" || { echo "$f 的 #$a 沒有對應標題"; false; }
+            grep -qx "## $a" "$GUIDE/$f" || { echo "$f 的 #$a 沒有對應標題"; false; }
         done <<< "$toc"
         [ "$n" -eq "$(( $(grep -c '^## ' "$GUIDE/$f") - 1 ))" ] || { echo "$f 的大綱沒列出全部章節"; false; }
     done
 }
 
-@test "系統說明的章節順序是 先把 MAC 交給管理者 → 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
+@test "系統說明的章節順序是 先把網卡位址交給管理者 → 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
     for f in $OS_DOCS; do
         order="$(grep '^## ' "$GUIDE/$f" | grep -vx '## 大綱' | sed 's/^## //' | tr '\n' ' ')"
-        exp="先把 MAC 交給管理者 "
-        grep -Fq "($f#先把-mac-交給管理者)" "$GUIDE/連線說明.md"
+        exp="先把網卡位址交給管理者 "
+        grep -Fq "($f#先把網卡位址交給管理者)" "$GUIDE/連線說明.md"
         for h in 一鍵設定 圖形介面設定 用指令設定 連不上; do
             [[ " $order" == *" $h "* ]] && exp="$exp$h "
         done

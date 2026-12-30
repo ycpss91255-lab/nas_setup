@@ -38,10 +38,10 @@ for rel, text in docs.items():
         for suffix in (")", "#"):
             text = text.replace("](../" + TOP + suffix, "](../" + top + suffix)
     name = top if rel == TOP else rel
-    headings[name] = {h.lower().replace(" ", "-") for h in re.findall(r"^#+ (.+?)\s*$", text, re.M)}
+    headings[name] = set(re.findall(r"^#+ (.+?)\s*$", text, re.M))
     for anchor in re.findall(r"\]\(#([^)]*)\)", text):
-        if anchor not in headings[name] or not re.fullmatch(r"[\w-]+", anchor) or anchor != anchor.lower():
-            sys.exit("錯誤:" + rel + " 的大綱連結 #" + anchor + " 要連到同一份說明裡的標題，英文用小寫、空格改成連字號(GitHub 和 Obsidian 才都跳得過去)" + HINT)
+        if anchor not in headings[name] or not re.fullmatch(r"\w+", anchor) or anchor != anchor.lower():
+            sys.exit("錯誤:" + rel + " 的大綱連結 #" + anchor + " 要連到同一份說明裡只有中文或小寫英數字的標題(GitHub 和 Obsidian 才都跳得過去)" + HINT)
     if "管理員告訴你" in text:
         sys.exit("錯誤:" + rel + " 還有沒填到的 Wi-Fi 名稱:管理員告訴你" + HINT)
     out[name] = text
