@@ -148,6 +148,15 @@ check "remove 保留 stage 跳過的 tag" "$I1" "$(nas_id "$R1")"
 check "remove 清掉新搬的 tag 和標記" "none none" "$(nas_id "$R2") $(nas_id "$R2-staged")"
 
 reset_nas
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "首次 stage 新 tag 並標記 A" "$I1 $I1" "$(nas_id "$R1") $(nas_id "$R1-staged")"
+stage --nas nas -y "$WORK/locks/dup.lock" >/dev/null
+check "換 lock 後 tag 和標記更新為 B" "$I2 $I2" "$(nas_id "$R1") $(nas_id "$R1-staged")"
+check "原本沒有 tag 時不備份先前 stage 的 A" none "$(nas_id "$R1-before-stage")"
+check "換 lock 後 remove 成功" 0 "$(stage remove --nas nas -y "$WORK/locks/dup.lock" >/dev/null 2>&1; echo $?)"
+check "remove 刪除新 tag 和標記，不還原 A" "none none" "$(nas_id "$R1") $(nas_id "$R1-staged")"
+
+reset_nas
 echo "$I1" > "$WORK/nas/$(key "$R1")"
 echo "$old" > "$WORK/nas/$(key "$R1-before-stage")"
 echo "$I2" > "$WORK/nas/$(key "$R2")"

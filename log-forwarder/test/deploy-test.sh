@@ -567,4 +567,22 @@ extra=""
 [ "$acl" = no ] || setfacl -k "$WORK/nas"
 check "remove 還原後目錄是 755 且沒有額外 ACL" "0 755 $([ "$acl" = no ] || echo 0)" "$rc $(stat -c %a "$dir") $extra"
 
+deploy -y >/dev/null 2>&1
+for cmd in cp mv; do
+    cat > "$WORK/bin/$cmd" <<STUB
+#!/bin/sh
+for arg do
+    if [ "\$arg" = "$bak/fluent-bit.yaml" ]; then
+        touch "$WORK/restore-failed"
+        exit 1
+    fi
+done
+exec "$(command -v "$cmd")" "\$@"
+STUB
+    chmod +x "$WORK/bin/$cmd"
+done
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "remove 還原 fluent-bit.yaml 時失敗" yes "$([ -e "$WORK/restore-failed" ] && [ "$rc" -ne 0 ] && echo yes || echo no)"
+check "remove 還原中途失敗時完整保留備份目錄與所有檔案" yes "$(diff -qr "$WORK/original" "$bak" >/dev/null 2>&1 && echo yes || echo no)"
+
 exit "$FAILED"
