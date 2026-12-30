@@ -129,5 +129,5 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 容器紀錄 | [`log-forwarder/`](../log-forwarder/) | 訊息開頭是 `[ERROR]`、`ERROR:`、`error:`、`Traceback`、`<字> failed:` | CoreDNS 的 `[ERROR] plugin/errors:` 降成 Warning;Traceback 只有第一行算 Err |
 | Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次 | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
 | 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線、對外線路中斷等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average);恢復也寄 | 每個問題只送一次;同一 trigger 在 `SYSLOG_RATE_LIMIT`(預設 600 秒)內只送一次 |
-| 跳板公司路由同步 | [`gateway/`](../gateway/) | 同步連續失敗達 `FAIL_ALERT`(預設 5)次(功能合併後生效) | 每段連續失敗只寄一次，恢復時歸零 |
+| 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |
