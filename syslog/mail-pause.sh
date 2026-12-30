@@ -88,17 +88,9 @@ admin() {
     printf '%s\n' "$PW" | sudo -S -p '' "$@"
 }
 
-lock=/etc/config/nas_setup-mail-pause.lock
-
 if [[ $action != status ]]; then
     sudo -k
     printf '%s\n' "$PW" | sudo -S -p '' true
-    tries=0
-    until admin mkdir "$lock" 2>/dev/null; do
-        (( ++tries < 5 )) || { echo '錯誤：到期檢查進行中，請稍後再試' >&2; exit 1; }
-        sleep 1
-    done
-    trap 'admin rmdir "$lock"' EXIT
     backup=$(admin mktemp -d "/share/nas-backup/syslog-mail-$action-$3-XXXXXX")
     admin chmod 700 "$backup"
     admin cp "$config" /etc/rsyslog.conf "$cron" "$backup/"
@@ -106,23 +98,22 @@ if [[ $action != status ]]; then
 
     if [[ $action == resume ]]; then
         admin /sbin/setcfg Global "alert mail" TRUE -f "$config"
-        admin /etc/init.d/rsyslog.sh restart
         admin rm -f "$state"
     else
         now=$(date +%s)
         epoch=$(( (now / 60 + minutes + 1) * 60 ))
         admin sh -c 'printf "%s\n" "$1" > "$2"' sh "$epoch" "$state"
-        job="* * * * * mkdir $lock 2>/dev/null && { [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 && rm -f $state; rmdir $lock; } || : #nas_setup-mail-pause"
+        job="* * * * * [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && { /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; rm -f $state; } || : #nas_setup-mail-pause"
         if ! admin grep -q "#nas_setup-mail-pause$" "$cron"; then
             admin sh -c '
                 if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
                 printf "%s\n" "$1" >> "$2"
             ' sh "$job" "$cron"
-            admin /usr/bin/crontab "$cron"
+            admin /usr/bin/crontab "$cron" || { admin cp "$backup/crontab" "$cron"; exit 1; }
         fi
         admin /sbin/setcfg Global "alert mail" FALSE -f "$config"
-        admin /etc/init.d/rsyslog.sh restart
     fi
+    admin /etc/init.d/rsyslog.sh restart
 fi
 
 value=$(/sbin/getcfg Global "alert mail" -f "$config")

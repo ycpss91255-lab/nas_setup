@@ -145,7 +145,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |
 
-部署或測試時可用 [`mail-pause.sh`](mail-pause.sh) 暫停 NAS 寄信(紀錄照常保存),到期由 NAS 排程自動恢復:
+部署或測試時可用 [`mail-pause.sh`](mail-pause.sh) 暫停 NAS 寄信，紀錄照常保存，到期自動恢復。
 
 - 暫停(分鐘預設 30,上限 120):
 
@@ -153,7 +153,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 bash syslog/mail-pause.sh pause 30 --nas <NAS ssh 名稱>
 ```
 
-- 立即恢復並刪除暫停狀態檔:
+- 立即恢復並刪除暫停狀態檔
 
 ```bash
 bash syslog/mail-pause.sh resume --nas <NAS ssh 名稱>
@@ -165,6 +165,8 @@ bash syslog/mail-pause.sh resume --nas <NAS ssh 名稱>
 bash syslog/mail-pause.sh status --nas <NAS ssh 名稱>
 ```
 
-暫停與恢復要輸入 NAS 管理員密碼(或加 `--password-file`,權限 600)。改的是 NAS 的 `alert mail` 設定,並把到期時間寫進狀態檔 `/etc/config/nas_setup-mail-pause.until`;改之前的設定備份在 `/share/nas-backup/syslog-mail-<動作>-<時間>/`。恢復時間進位到下一個整分。
+暫停與恢復都會修改 NAS 的 `alert mail` 設定，需輸入 NAS 管理員密碼，或用 `--password-file` 指定權限為 600 或 400 的密碼檔。修改前的設定會備份到 `/share/nas-backup/syslog-mail-<動作>-<時間>-<隨機字串>/`。
 
-`/etc/config/crontab` 只在第一次暫停時安裝一條固定的每分鐘檢查，狀態檔已到期才恢復寄信，恢復成功才刪狀態檔。重複暫停直接覆寫到期時間。檢查與暫停、恢復互斥，進行中時另一方不動作。
+暫停時，腳本會將恢復時間進位到下一個整分，以 Unix 時間戳記（秒）寫入單一狀態檔 `/etc/config/nas_setup-mail-pause.until`。重複暫停會覆寫到期時間。
+
+腳本只在 `/etc/config/crontab` 缺少 `#nas_setup-mail-pause` 標記時新增一條固定排程。NAS 每分鐘檢查一次，狀態檔存在且已到期時才恢復寄信並刪除狀態檔。手動或自動恢復後都會保留這條排程。
