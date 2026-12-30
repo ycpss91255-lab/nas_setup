@@ -61,6 +61,7 @@ networkd_ready() {
     files="$(systemctl list-unit-files --state=enabled,enabled-runtime --no-legend --no-pager)" || { echo "警告：無法列出啟用的單元"; return 1; }
     while read -r unit state rest; do
         [[ "$state" == enabled || "$state" == enabled-runtime ]] || continue
+        [[ "$unit" == *@.* ]] && continue
         requires="$(systemctl show "$unit" -p Requires --value)" || { echo "警告：無法確認 $unit 的相依性"; return 1; }
         [[ " $requires " == *" systemd-networkd.service "* ]] || continue
         completed "$unit" || { echo "警告：$unit 仍需要 networkd，無法確認已完成"; return 1; }
