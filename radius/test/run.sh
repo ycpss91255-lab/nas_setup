@@ -59,7 +59,8 @@ cp "$WORK/ldap-ca/ca.pem" "$WORK/conf/certs/ldap-ca.pem"
 mkdir "$WORK/conf/secrets"
 printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
 printf '%s\r\n' "$RADIUS_SECRET" > "$WORK/conf/secrets/radius_secret"
-printf 'mode enforce\n02-00-00-00-00-01 eapol_test\n02-00-00-00-00-77 unknown-test\n02-00-00-00-00-B1\tlisted for quoted\tquoted\t個人裝置\n02-00-00-00-00-B2\tlisted-no-user\t-\t-\n' > "$WORK/conf/wifi-macs.txt"
+printf '\357\273\277MAC,名稱,使用者,類別\r\n02-00-00-00-00-01,eapol_test,,\r\n02-00-00-00-00-77,unknown-test,,\r\n02-00-00-00-00-B1,"測試, ""筆電""\r\n第二行",quoted,個人裝置\r\n02-00-00-00-00-B2,listed-no-user,,\r\n' > "$WORK/conf/wifi-macs.csv"
+printf 'WIFI_MAC_MODE=enforce\n' > "$WORK/conf/wifi-mode.conf"
 chmod 700 "$WORK/conf/secrets"
 chmod 600 "$WORK/conf/secrets/"*
 cp "$WORK/other/ca.pem" "$WORK/client/other.pem"
@@ -195,7 +196,7 @@ check "MAC 白名單:名單上記錄的使用者是別人，其他有效帳號�
 check "MAC 白名單:沒記錄使用者的 MAC,有效帳號能連" SUCCESS "$(wifi_from member 02:00:00:00:00:b2)"
 check "MAC 白名單:名單上的 MAC,密碼錯誤仍拒絕" FAILURE "$(wifi_from wrong-password 02:00:00:00:00:b1)"
 check "MAC 白名單:名單上的 MAC,不在 Wi-Fi 群組仍拒絕" FAILURE "$(wifi_from outsider 02:00:00:00:00:b2)"
-check "MAC 白名單:不在名單的 MAC,帳密正確也拒絕(用 tab 格式的名單)" FAILURE "$(wifi_from member 02:00:00:00:00:e3)"
+check "MAC 白名單:不在名單的 MAC,帳密正確也拒絕(CSV 含跨行名稱)" FAILURE "$(wifi_from member 02:00:00:00:00:e3)"
 check "syslog:沒有「綁別的帳號」的紀錄" 0 "$(syslog_log | grep -cF 'bound to another user'; true)"
 check "容器紀錄:不在名單的拒絕寫明原因" yes "$(grep -q 'device not in Wi-Fi allowlist.*cli 02-00-00-00-00-E1' <<<"$(docker logs "$RADIUS" 2>&1)" && echo yes || echo no)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
@@ -246,12 +247,12 @@ dc stop syslog >/dev/null 2>&1
 start_radius
 check "EAP-TTLS:恢復後可以登入(NAS syslog 停止時也可以)" SUCCESS "$(wifi member)"
 dc start syslog >/dev/null 2>&1
-sed -i 's/^mode enforce$/mode report/' "$WORK/conf/wifi-macs.txt"
+printf 'WIFI_MAC_MODE=report\n' > "$WORK/conf/wifi-mode.conf"
 start_radius
 check "MAC 白名單 report 模式:不在名單也放行" SUCCESS "$(wifi_from member 02:00:00:00:00:e2)"
 check "syslog:report 模式記一筆 notice" "<85> " "$(pri 'Device not in Wi-Fi allowlist (report only, allowed): [anonymous] (client wifi_ap cli 02-00-00-00-00-E2)')"
 check "MAC 白名單 report 模式:帳密錯誤仍拒絕" FAILURE "$(wifi_from wrong-password 02:00:00:00:00:e2)"
-printf '02-00-00-00-00-01 x\nDEFAULT\n' > "$WORK/conf/wifi-macs.txt"
+printf 'MAC,名稱,使用者,類別\nDEFAULT,x,,\n' > "$WORK/conf/wifi-macs.csv"
 up --force-recreate radius
 sleep 3
 check "白名單格式錯誤時容器停下並說明" yes "$(grep -q '第 2 行' <<<"$(docker logs "$(dc ps -aq radius)" 2>&1)" && echo yes || echo no)"

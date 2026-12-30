@@ -1,4 +1,5 @@
 import argparse
+import csv
 import hashlib
 import http.client
 import base64
@@ -30,12 +31,14 @@ SET = ["inet", "lab_egress", "corp_dyn"]
 
 def config(path):
     cfg = dict(ROUTE_PREFIX="corp-", GRACE_SEC="3600", MAX_ROUTES="60", FULL_SEC="3600",
-               FAIL_ALERT="5", EXTRA_ROUTES="", ROUTER_CACERT="", ROUTER_FPR="")
-    allowed = set(cfg).union("GW JUMP LAB_NET CORP_NETS ROUTER_USER ROUTER_PW_FILE".split())
+               FAIL_ALERT="5", CORP_NETS_FILE="/etc/lab-split/corp-nets.csv", ROUTER_CACERT="", ROUTER_FPR="")
+    allowed = set(cfg).union("GW JUMP LAB_NET ROUTER_USER ROUTER_PW_FILE".split())
     for line in path.read_text().splitlines():
         if not line.strip():
             continue
         k, sep, v = line.partition("=")
+        if k in ("CORP_NETS", "EXTRA_ROUTES"):
+            raise ValueError("CORP_NETS/EXTRA_ROUTES 已改用 CORP_NETS_FILE")
         if not sep or k not in allowed or re.search(r"""["'`$;\\\x00-\x1f]""", v):
             raise ValueError("設定檔格式錯誤")
         cfg[k] = v
@@ -47,14 +50,39 @@ def config(path):
             raise ValueError(k)
     if not re.fullmatch(r"[\w-]+", cfg["ROUTE_PREFIX"]) or not cfg["ROUTER_USER"] or not Path(cfg["ROUTER_PW_FILE"]).is_absolute():
         raise ValueError("路由名稱或帳密設定錯誤")
-    if not cfg["CORP_NETS"] or len(fixed(cfg)) > int(cfg["MAX_ROUTES"]):
-        raise ValueError("固定路由數量錯誤")
+    cfg["networks"] = read_networks(Path(cfg["CORP_NETS_FILE"]), int(cfg["MAX_ROUTES"]))
     trust(cfg)
     return cfg
 
 
+def read_networks(path, limit):
+    if not path.is_absolute():
+        raise ValueError("CORP_NETS_FILE 必須是絕對路徑")
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, encoding="utf-8-sig", newline="") as f:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode) or mode & 0o022:
+            raise ValueError("公司網段必須是一般檔案且群組與其他人不可寫")
+        rows = csv.reader(f, strict=True)
+        if next(rows, None) != ["網段", "用途", "申請人", "日期", "備註"]:
+            raise ValueError("公司網段 CSV 表頭錯誤")
+        nets = set()
+        for row in rows:
+            if len(row) != 5:
+                raise ValueError(f"第 {rows.line_num} 行欄數錯誤")
+            net = Net(row[0])
+            if net in nets:
+                raise ValueError(f"網段重複 {net}")
+            nets.add(net)
+            if len(nets) > limit:
+                raise ValueError("固定路由超過 MAX_ROUTES")
+        if not nets:
+            raise ValueError("公司網段名單不可為空")
+        return sorted(nets)
+
+
 def fixed(cfg):
-    return sorted({Net(n) for k in ("CORP_NETS", "EXTRA_ROUTES") for n in cfg[k].split(",") if n})
+    return cfg["networks"]
 
 
 def log(message, level="info"):
@@ -335,7 +363,10 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--full", action="store_true")
     args = p.parse_args()
-    cfg = config(args.config)
+    try:
+        cfg = config(args.config)
+    except (ValueError, csv.Error, OSError, KeyError) as exc:
+        sys.exit(f"設定錯誤（{exc}）")
     if args.dry_run:
         print("預覽固定路由", *fixed(cfg), "動態路由合計上限", cfg["MAX_ROUTES"])
         return
