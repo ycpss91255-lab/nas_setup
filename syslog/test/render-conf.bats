@@ -34,3 +34,8 @@ render() {
     [[ "$output" == *'not ($programname == "kernel" and $msg contains "ACPI" and $msg contains "AE_ALREADY_EXISTS")'* ]]
     [[ "$output" != *'not ($programname == "kernel" and $msg contains "ACPI")'* ]]
 }
+
+@test "kernel 內容是空白的紀錄只留本機" {
+    render
+    [[ "$output" == *'not ($programname == "kernel" and ltrim($msg) == "")'* ]]
+}
