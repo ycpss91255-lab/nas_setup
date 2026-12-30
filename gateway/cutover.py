@@ -762,8 +762,14 @@ def main():
             record_pid(backup, "before", pid(cfg))
             if restore:
                 client = here.parent / "network" / "nas-dhcp-client.sh"
-                result = subprocess.run(["bash", str(client), cfg["NAS_SSH"], cfg["HELPER_DIR"],
-                                         cfg["LEASE_SEC"]], timeout=135)
+                result = subprocess.Popen(["bash", str(client), cfg["NAS_SSH"], cfg["HELPER_DIR"],
+                                           cfg["LEASE_SEC"]])
+                try:
+                    result.wait(timeout=200)
+                except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                    result.terminate()
+                    result.wait()
+                    raise
                 check(result.returncode == 0, "DHCP 小幫手未成功還原租期")
             else:
                 nas.apply(payload)

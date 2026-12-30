@@ -614,6 +614,23 @@ process_all() {
     done
 }
 
+prune_backups() {
+    local d f mtime cutoff
+    cutoff=$(( $(date +%s) - 30 * 86400 ))
+    for d in "$WORK"/backup-*; do
+        [[ ${d##*/} =~ ^backup-[0-9]{8}-[0-9]{6}-[A-Za-z0-9]{6}$ ]] || continue
+        [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c %u "$d")" = 0 ] || continue
+        mtime=$(stat -c %Y "$d") || continue
+        [ "$mtime" -lt "$cutoff" ] || continue
+        for f in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            [[ ${f##*/} =~ ^(nm_dhcpd|dhcpd_[A-Za-z0-9._-]*)[.]conf$ ]] &&
+                [ -f "$f" ] && [ ! -L "$f" ] || continue 2
+        done
+        rm -f "$d/nm_dhcpd.conf" "$d"/dhcpd_*.conf && rmdir "$d"
+    done
+}
+
 take_lock || exit 0
 on_exit() {
     [ -z "$WROTE" ] || fix_modes || say "結束時沒辦法把設定檔權限修好"
@@ -623,6 +640,7 @@ trap on_exit EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
+prune_backups
 END=$((SECONDS + LOOP_SECONDS))
 while :; do
     process_all

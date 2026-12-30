@@ -2,12 +2,12 @@
 
 helper_request() {
     local D=$1 HW=$2 id=$3 body=$4 retry=$5 r st msg rc chk
+    PENDING="$D/requests/$id.req"
     printf '%s\n' "$body" \
         | rssh "umask 077 && cat > $D/requests/.$id.tmp && mv -f $D/requests/.$id.tmp $D/requests/$id.req" \
         || die "沒辦法把請求放進 NAS 的 $D/requests(DHCP 小幫手裝好了嗎?bash network/nas-dhcp-helper.sh status)"
-    PENDING="$D/requests/$id.req"
     log "已把 DHCP 請求交給 NAS 的 DHCP 小幫手，等它處理(最多 $HW 秒)"
-    r="$(rssh "i=0; while [ \$i -lt $HW ]; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; sleep 1; i=\$((i+1)); done; exit 1" 2>/dev/null)" || r=""
+    wait_result "i=0; while [ \$i -lt $HW ]; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; sleep 1; i=\$((i+1)); done; exit 1"
     if [ -z "$r" ]; then
         chk="$(rssh "if [ -f $D/results/$id.res ]; then echo RES; cat $D/results/$id.res; elif rm $D/requests/$id.req 2>/dev/null; then echo RETRACTED; elif [ -e $D/requests/$id.req ]; then echo STUCK; else echo TAKEN; fi" 2>/dev/null)" || chk=""
         case "$(head -n1 <<< "$chk")" in
@@ -31,15 +31,37 @@ helper_request() {
     log "DHCP 小幫手:$msg"
 }
 
-if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+    wait_result() {
+        r="$(rssh "$1" 2>/dev/null)" || r=""
+    }
+else
     set -eu
-    rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$@"; }
+    rssh() { "${ssh_cmd[@]}" "$@"; }
+    wait_result() {
+        local fd
+        exec {fd}< <(exec "${ssh_cmd[@]}" "$1" 2>/dev/null)
+        poll=$!
+        IFS= read -r -d '' r <&"$fd" || true
+        exec {fd}<&-
+        wait "$poll" || r=""
+        poll=""
+    }
+    cleanup() {
+        if [ -n "$poll" ]; then kill "$poll" 2>/dev/null || true; fi
+        if [ -n "$PENDING" ]; then rssh "rm -f $PENDING" >/dev/null 2>&1 || true; fi
+    }
     log() { echo "$1"; }
     die() { echo "$1" >&2; exit 1; }
     [ "$#" = 3 ] || die "請提供 NAS_SSH、HELPER_DIR 和租期秒數"
     [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "NAS_SSH 格式錯誤"
     [[ "$2" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "HELPER_DIR 格式錯誤"
     [[ "$3" =~ ^[1-9][0-9]{2,5}$ ]] && (( $3 >= 600 && $3 <= 604800 )) || die "租期須為 600 到 604800 秒"
-    host=$1
+    ssh_cmd=(ssh -o BatchMode=yes -o ConnectTimeout=10 "$1")
+    PENDING=""
+    poll=""
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     helper_request "$2" 120 "lease-$(date +%s)-$$-$RANDOM" "lease $3" no
 fi
