@@ -37,8 +37,8 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   NOTION_DATA_SOURCE=設備總表的 data source ID
 
 說明:
-  MAC 可以寫 02:00:00:00:00:0a、02-00-00-00-00-0A 或 0200.0000.000a,一律存成大寫加減號。
-  名稱可以有空白、逗號、雙引號和換行。
+  MAC 可以寫 aa:bb:cc:dd:ee:ff、AA-BB-CC-DD-EE-FF 或 aabb.ccdd.eeff,一律存成大寫加減號。
+  名稱可以有空白、逗號、雙引號;tab、換行等控制字元換成空白。
   使用者只是紀錄，可以不給;要給時只能有英數字、點、底線、減號，不能用 - 開頭。
   修改已有的裝置時沒給使用者就沿用原本的;要清空就給 -。
   --file 的名單檔新建時權限 600,已有的保留原本的權限。
@@ -113,6 +113,13 @@ norm_mac() {
 }
 
 valid_user() { [ -z "$1" ] || [ "$1" = - ] || [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; }
+
+clean_name() {
+    local n="${1//[[:cntrl:]]/ }"
+    n="${n#"${n%%[![:space:]]*}"}"
+    n="${n%"${n##*[![:space:]]}"}"
+    printf %s "${n:--}"
+}
 
 read_mode() {
     if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo missing; return; fi
@@ -230,7 +237,7 @@ PY
 render() {
     local m v sep
     printf '\357\273\277MAC,名稱,使用者,類別\r\n'
-    for m in "${ORDER[@]}"; do
+    for m in ${ORDER[@]+"${ORDER[@]}"}; do
         sep=""
         for v in "$m" "${NAME[$m]}" "${USER_OF[$m]}" "${CAT[$m]}"; do
             case "$v" in
@@ -295,8 +302,8 @@ umask 077
 fail() { echo "錯誤:$*" >&2; exit 1; }
 myu="$(id -u)"
 safe() {
-    file_stat="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
-    set -- $file_stat
+    o="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
+    set -- $o
     case "$1" in 0 | "$myu") ;; *) return 1 ;; esac
     [ $((0$3 & 02)) -eq 0 ] || return 1
     [ $((0$3 & 020)) -eq 0 ] || [ "$2" = 0 ]
@@ -356,9 +363,9 @@ if [ -e "$p" ] || [ -L "$p" ]; then
     o="${o#"$b"/}"
     case "$o" in */* | *..* | '') fail "未套用標記 $p 的內容不對，沒有寫入。確認後刪除它再重跑" ;; esac
     case "$o" in wifi-macs.csv.[0-9]* | wifi-macs.txt.[0-9]*) ;; *) fail "未套用標記 $p 的內容不對，沒有寫入。確認後刪除它再重跑" ;; esac
-    regular "$b/$o" || fail "未套用標記指向的備份 $b/$o 不存在、是符號連結或權限不對，沒有寫入。確認後刪除 $p 再重跑"
     good="$b/$o"
     gm="$b/wifi-mode.conf.${o#wifi-macs.???.}"
+    regular "$good" || fail "未套用標記指向的備份 $good 不存在、是符號連結或權限不對，沒有寫入。確認後刪除 $p 再重跑"
     regular "$gm" || fail "未套用標記指向的模式備份 $gm 不存在或權限不對"
 fi
 stamp="$(date +%Y%m%d-%H%M%S).$$"
@@ -456,8 +463,8 @@ mh=1
 if [ -e "$d/.wifi-macs.pending" ] || [ -L "$d/.wifi-macs.pending" ]; then echo pending; exit 0; fi
 myu="$(id -u)"
 safe() {
-    file_stat="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
-    set -- $file_stat
+    o="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
+    set -- $o
     case "$1" in 0 | "$myu") ;; *) return 1 ;; esac
     [ $((0$3 & 02)) -eq 0 ] || return 1
     [ $((0$3 & 020)) -eq 0 ] || [ "$2" = 0 ]
@@ -680,7 +687,8 @@ case "$CMD" in
     add)
         [ ${#ARGS[@]} -ge 2 ] && [ ${#ARGS[@]} -le 3 ] || die "add 要給 MAC、名稱，可以再加使用者(看 --help)"
         mac="$(norm_mac "${ARGS[0]}")" || die "MAC 不合法:${ARGS[0]}"
-        name="${ARGS[1]}"
+        name="$(clean_name "${ARGS[1]}")"
+        [ "$name" != - ] || name=""
         usr="${ARGS[2]:-}"
         valid_user "$usr" || die "使用者不合法:$usr"
         if [ -n "${NAME[$mac]+x}" ]; then
@@ -742,7 +750,7 @@ case "$CMD" in
         for r in ${removed[@]+"${removed[@]}"}; do echo "移除:$r"; done
         ORDER=(${NEW[@]+"${NEW[@]}"})
         NAME=() USER_OF=() CAT=()
-        for m in "${NEW[@]}"; do
+        for m in ${NEW[@]+"${NEW[@]}"}; do
             NAME[$m]="${NEWNAME[$m]}"
             USER_OF[$m]="${NEWUSER[$m]}"
             CAT[$m]="${NEWCAT[$m]}"
@@ -781,7 +789,7 @@ else
 fi
 if [ "$unchanged" = 1 ]; then
     rc=10
-    if [ -n "$SUM" ]; then rc=0; push 1 || rc=$?; fi
+    [ -z "$SUM" ] || push 1 || rc=$?
     case "$rc" in
         10) echo "名單沒有變動" ;;
         0) echo "名單沒有變動，上次中斷的修改已重新套用" ;;
