@@ -489,6 +489,51 @@ SH
     done
 }
 
+@test "一般發佈保留舊清單有、新清單沒有的檔案" {
+    bash "$P" --backup "$T/bk/a" "$KIT" "$T/a"
+    echo extra > "$T/a/Linux/extra.sh"
+    (cd "$T/a" && sha256sum Linux/extra.sh >> .SHA256SUMS)
+    bash "$P" --backup "$T/bk/a" "$KIT" "$T/a"
+    grep -qx extra "$T/a/Linux/extra.sh"
+}
+
+@test "restore:舊清單格式不對或上層是符號連結時，不刪目的地以外與未列入的檔案" {
+    restore_repo
+    cat > "$B" <<'SH'
+#!/bin/bash
+set -e
+while [ $# -gt 0 ]; do case "$1" in --out) OUT="$2"; shift 2 ;; *) shift ;; esac; done
+mkdir -p "$OUT"
+echo legacy-linux > "$OUT/wifi-setup-linux.sh"
+(cd "$OUT" && sha256sum wifi-setup-linux.sh > SHA256SUMS)
+SH
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qam flat
+    flat="$(git -C "$repo" rev-parse HEAD)"
+    git -C "$repo" checkout -q HEAD~1 -- radius/client/build-kit.sh
+    mkdir -p "$T/outside"
+    cp "$T/a/Linux/wifi-setup-linux.sh" "$T/outside/"
+    rm -rf "$T/a/Linux"
+    ln -s "$T/outside" "$T/a/Linux"
+    echo keep > "$T/a/keep.txt"
+    echo keep.txt >> "$T/a/.SHA256SUMS"
+    run bash "$P" restore --config "$conf" "$flat"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -f "$T/outside/wifi-setup-linux.sh" ]
+    grep -qx keep "$T/a/keep.txt"
+}
+
+@test "restore:設定檔有 PUBLISH_BACKUP 時，不認得它的舊版產生器也能還原" {
+    restore_repo
+    grep -q PUBLISH_BACKUP "$conf"
+    sed -i 's/^            SSID) /            PUBLISH_BACKUP) die "設定檔第 $n 行:不認得 $key" ;;\n            SSID) /' "$repo/radius/client/kit-conf.sh"
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qam old-conf
+    old="$(git -C "$repo" rev-parse HEAD)"
+    git -C "$repo" checkout -q HEAD~1 -- radius/client/kit-conf.sh
+    run bash "$P" restore --config "$conf" "$old"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -z "$(find "$T" -maxdepth 1 -name '.restore.*')" ]
+}
+
 @test "restore:git 版本不存在時停止，目的地不變" {
     restore_repo
     echo old > "$T/a/wifi-setup-linux.sh"
