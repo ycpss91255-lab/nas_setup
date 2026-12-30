@@ -466,6 +466,29 @@ restore_repo() {
     done
 }
 
+@test "restore:還原到目錄結構不同的舊版時，不留下新版的受管檔案" {
+    restore_repo
+    cat > "$B" <<'SH'
+#!/bin/bash
+set -e
+while [ $# -gt 0 ]; do case "$1" in --out) OUT="$2"; shift 2 ;; *) shift ;; esac; done
+mkdir -p "$OUT"
+echo legacy-linux > "$OUT/wifi-setup-linux.sh"
+echo legacy-ca > "$OUT/wifi-ca.pem"
+(cd "$OUT" && sha256sum wifi-setup-linux.sh wifi-ca.pem > SHA256SUMS)
+SH
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qam flat
+    flat="$(git -C "$repo" rev-parse HEAD)"
+    git -C "$repo" checkout -q HEAD~1 -- radius/client/build-kit.sh
+    run bash "$P" restore --config "$conf" "$flat"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    for d in a b; do
+        [ "$(cd "$T/$d" && find . -type f | sort | tr '\n' ' ')" = "./.SHA256SUMS ./wifi-ca.pem ./wifi-setup-linux.sh " ]
+        grep -qx legacy-linux "$T/$d/wifi-setup-linux.sh"
+        (cd "$T/$d" && sha256sum -c --quiet .SHA256SUMS)
+    done
+}
+
 @test "restore:git 版本不存在時停止，目的地不變" {
     restore_repo
     echo old > "$T/a/wifi-setup-linux.sh"

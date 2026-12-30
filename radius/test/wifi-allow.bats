@@ -1105,6 +1105,17 @@ restore_nas() {
     grep -qx 'restart wifi-radius' "$T/docker.log"
 }
 
+@test "restore:備份是 0 台但現行名單有裝置時，沒加 --allow-removed 就停止" {
+    restore_nas
+    printf '\357\273\277MAC,名稱,使用者,類別\r\n' > "$T/nas/backup/$backup"
+    cp "$L" "$T/before-run"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--allow-removed"* ]]
+    cmp "$L" "$T/before-run"
+    ! grep -q '^restart' "$T/docker.log"
+}
+
 @test "restore:備份的模式檔是空的時移除模式檔" {
     restore_nas
     : > "$T/nas/backup/$mode_backup"
