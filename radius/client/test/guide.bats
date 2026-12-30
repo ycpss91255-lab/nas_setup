@@ -555,3 +555,104 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     run grep -rnE 'SHA256SUMS|sha256sum|kit\.conf|build-kit|publish-kit|PUBLISH|管理員備註' "$GUIDE"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
+
+@test "Android 說明照 #474 共通原則：一行一個動作、先新增網路、WPA2-E、白話說明、不放外部連結" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run grep -nE '\]\(https?://|!\[' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    mac="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 圖形介面設定$/p' "$doc")"
+    run grep -F 'YOUR_SSID' <<< "$mac"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    grep -q '^1\. .*關於手機' <<< "$mac"
+    run grep -nE '^ *[0-9]+\. .*→.*→' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    add="$(grep -nE '^ *[0-9]+\. .*新增網路' "$doc" | head -n1 | cut -d: -f1)"
+    adv="$(grep -nE '^ *[0-9]+\. .*進階選項' "$doc" | head -n1 | cut -d: -f1)"
+    mac_step="$(grep -nE '^ *[0-9]+\. .*使用裝置 MAC' "$doc" | head -n1 | cut -d: -f1)"
+    save="$(grep -nE '^ *[0-9]+\. .*儲存' "$doc" | head -n1 | cut -d: -f1)"
+    [ -n "$add" ]
+    [ -n "$adv" ]
+    [ -n "$mac_step" ]
+    [ -n "$save" ]
+    [ "$add" -lt "$adv" ]
+    [ "$adv" -lt "$mac_step" ]
+    [ "$mac_step" -lt "$save" ]
+    grep -Fxq '| 安全性 | WPA2-Enterprise |' "$doc"
+    grep -Fxq '| 隱藏的網路 | 是 |' "$doc"
+    grep -Fxq '「匿名身分」填 `anonymous`，大家都填一樣沒問題。外層只送出 `anonymous`，真正的 LDAP 帳號在加密通道裡傳送，不會在空中以明文傳送。' "$doc"
+    run grep -nE '(^|[^不])會在空中以明文傳送' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    grep -q '大家都填.*沒問題' "$doc"
+    grep -q '除了.*安裝實驗室憑證.*選「否」.*管理員' "$doc"
+    grep -q '假的 Wi-Fi' "$doc"
+}
+
+@test "Android 說明一行一個動作：含箭頭的行只能是編號的「打開設定 → 某頁」" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'; grep -n '→' \"\$1\" | grep -F -e '，' -e '、' -e '點' -e '後'; grep -n '→' \"\$1\" | grep -E '。.'" _ "$doc"
+    [ -z "$output" ] || { echo "$output"; false; }
+}
+
+@test "Android 說明不加 #474 沒要求的 CA 憑證選項句子" {
+    run grep -nF '不要選「不驗證」' "$GUIDE/Android/連線說明-Android.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明安裝憑證時要替憑證命名再按確定" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
+    pick="$(grep -nE '^ +[0-9]+\. 選 `wifi-ca\.pem`。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    name="$(grep -nE '^ +[0-9]+\. 輸入憑證名稱' <<< "$gui" | head -n1 | cut -d: -f1)"
+    confirm="$(grep -nE '^ +[0-9]+\. 點「確定」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    [ -n "$pick" ]
+    [ -n "$name" ]
+    [ -n "$confirm" ]
+    [ "$name" -eq "$((pick + 1))" ]
+    [ "$confirm" -eq "$((name + 1))" ]
+}
+
+@test "Android 連不上的排障用 Google 的「清除」" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    help="$(sed -n '/^## 連不上$/,$p' "$doc")"
+    grep -qE '^ +[0-9]+\. 點「清除」。$' <<< "$help"
+    run grep -nF '點「刪除」' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明安裝憑證的主路徑用設定裡的搜尋，不寫各廠牌不同的選單名稱" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
+    open="$(grep -nE '^ +[0-9]+\. 打開設定。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    search="$(grep -nE '^ +[0-9]+\. 搜尋「憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    inst="$(grep -nE '^ +[0-9]+\. 點「安裝憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    wifi="$(grep -nE '^ +[0-9]+\. 選「Wi-Fi 憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    [ -n "$open" ]
+    [ -n "$search" ]
+    [ -n "$inst" ]
+    [ -n "$wifi" ]
+    [ "$search" -eq "$((open + 1))" ]
+    [ "$inst" -eq "$((search + 1))" ]
+    [ "$wifi" -eq "$((inst + 1))" ]
+    run grep -nF -e '安全性與隱私權' -e '其他安全性設定' -e '加密和憑證' -e '找不到選單' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明每個編號步驟只有一個動作：不用逗號、頓號、句號或「並」串接，也不能有兩個動詞" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|,|、|；|;|。.|然後|並|再|後|接著'" _ "$doc"
+    [ -z "$output" ] || { echo "$output"; false; }
+    while IFS= read -r line; do
+        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（這樣就會[^）]*）//g' <<< "$line")"
+        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動' <<< "$body" | wc -l)"
+        [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; false; }
+    done < <(grep -E '^ *[0-9]+\. ' "$doc")
+}
+
+@test "Android 說明的線上憑證狀態維持在密碼之後，不改動 #474 沒要求的欄位順序" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    pw="$(grep -nFx '| 密碼 | LDAP 密碼 |' "$doc" | cut -d: -f1)"
+    ocsp="$(grep -nFx '| 線上憑證狀態 | 維持預設 |' "$doc" | cut -d: -f1)"
+    [ -n "$pw" ]
+    [ -n "$ocsp" ]
+    [ "$ocsp" -eq "$((pw + 1))" ]
+}
