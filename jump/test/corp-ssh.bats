@@ -100,7 +100,7 @@ check_jump() {
     "$script" allow
     nft list chain inet lab_guard input > "$T/input"
     [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
-    grep -F 'iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
+    grep -F 'iifname "corp0" ip saddr != 192.0.2.0/24 tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
     [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
     grep -F 'iifname "corp0" icmp type echo-request accept comment "corp-ping"' "$T/input"
     diff "$T/others" <(unchanged)
@@ -234,7 +234,7 @@ check_jump() {
     sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/25|' "$R/etc/lab-corp-ssh.conf"
     "$script" allow
     "$script" allow
-    nft list chain inet lab_guard input | grep -F 'iifname "corp0" tcp dport 22'
+    nft list chain inet lab_guard input | grep -F 'iifname "corp0" ip saddr != 192.0.2.0/24 tcp dport 22'
     run "$script" status
     [ "$status" = 0 ]
     [[ "$output" == *nft*allow*sshd*allow* ]]
@@ -360,10 +360,18 @@ check_jump() {
     "$script" allow
     nft list chain inet lab_guard input > "$T/input"
     [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
-    grep -F 'iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
+    grep -F 'iifname "corp0" ip saddr != 192.0.2.0/24 tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
     "$script" status
 }
 
 @test "install 省略公司網段時預設 any" {
     "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24
+}
+
+@test "allow 將不排除實驗室來源的介面規則替換成排除 LAB_NET 的規則" {
+    nft 'insert rule inet lab_guard input iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"'
+    "$script" allow
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
+    grep -F 'iifname "corp0" ip saddr != 192.0.2.0/24 tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
 }
