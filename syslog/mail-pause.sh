@@ -83,6 +83,7 @@ minutes=$2
 config=/etc/config/syslog_server.conf
 cron=/etc/config/crontab
 state=/etc/config/nas_setup-mail-pause.until
+py=/usr/local/Python3/bin/python3
 lock=/var/run/nas_setup-mail-pause.lock
 
 admin() {
@@ -92,16 +93,9 @@ admin() {
 if [[ $action != status ]]; then
     sudo -k
     printf '%s\n' "$PW" | sudo -S -p '' true
-    retries=0
-    until admin mkdir "$lock" 2>/dev/null; do
-        if (( retries == 5 )); then
-            printf '錯誤：到期檢查進行中，請稍後再試\n' >&2
-            exit 1
-        fi
-        sleep 1
-        (( ++retries ))
-    done
-    trap 'admin rmdir "$lock"' EXIT
+    admin touch "$lock"
+    exec 9<"$lock"
+    "$py" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
     backup=$(admin mktemp -d "/share/nas-backup/syslog-mail-$action-$3-XXXXXX")
     admin chmod 700 "$backup"
     admin cp "$config" /etc/rsyslog.conf "$cron" "$backup/"
@@ -109,24 +103,23 @@ if [[ $action != status ]]; then
 
     if [[ $action == resume ]]; then
         admin /sbin/setcfg Global "alert mail" TRUE -f "$config"
-        admin /etc/init.d/rsyslog.sh restart
+        admin /etc/init.d/rsyslog.sh restart 9<&-
         admin rm -f "$state"
     else
-        job="* * * * * find $lock -maxdepth 0 -mmin +10 -exec rmdir {} \; 2>/dev/null; mkdir $lock 2>/dev/null && { [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 && rm -f $state; rmdir $lock; } || : #nas_setup-mail-pause"
-        if ! admin grep -q "#nas_setup-mail-pause$" "$cron"; then
-            admin cp "$cron" "$backup/crontab.new"
+        job="* * * * * [ -f $state ] && { touch $lock && ( $py -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null && [ -f $state ] && [ \"\$(date +\%s)\" -ge \"\$(cat $state)\" ] && /sbin/setcfg Global \"alert mail\" TRUE -f $config && /etc/init.d/rsyslog.sh restart >/dev/null 2>&1 9<&- && rm -f $state ) 9<$lock; } || : #nas_setup-mail-pause"
+        if ! admin grep -Fxq -- "$job" "$cron"; then
+            admin sed -i '/#nas_setup-mail-pause$/d' "$cron"
             admin sh -c '
                 if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
                 printf "%s\n" "$1" >> "$2"
-            ' sh "$job" "$backup/crontab.new"
-            admin /usr/bin/crontab "$backup/crontab.new"
-            admin sh -c 'cat "$1" > "$2"' sh "$backup/crontab.new" "$cron"
+            ' sh "$job" "$cron"
+            admin /usr/bin/crontab "$cron"
         fi
         now=$(date +%s)
         epoch=$(( (now / 60 + minutes + 1) * 60 ))
         admin sh -c 'printf "%s\n" "$1" > "$2"' sh "$epoch" "$state"
         admin /sbin/setcfg Global "alert mail" FALSE -f "$config"
-        admin /etc/init.d/rsyslog.sh restart
+        admin /etc/init.d/rsyslog.sh restart 9<&-
     fi
 fi
 
