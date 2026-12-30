@@ -6,9 +6,9 @@ _lab_corp_ssh() {
     else
         for ((i=1; i<COMP_CWORD; i++)); do
             case ${COMP_WORDS[i]} in
-                install) choices='--corp-if --corp-nets --admin-user --lab-net --sshd-dropin --dry-run --lang' ;;
+                install) choices='--corp-if --corp-nets --admin-user --lab-net --corp-group --sshd-dropin --dry-run --lang' ;;
                 allow|deny|status|restore) choices='--lang' ;;
-                --lang|--corp-if|--corp-nets|--admin-user|--lab-net|--sshd-dropin) ((i+=1)) ;;
+                --lang|--corp-if|--corp-nets|--admin-user|--lab-net|--corp-group|--sshd-dropin) ((i+=1)) ;;
             esac
         done
     fi
