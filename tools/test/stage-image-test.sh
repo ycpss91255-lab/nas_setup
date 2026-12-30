@@ -291,9 +291,34 @@ check "兩次中斷後重試，正式 tag 指向第三版" "$I3" "$(nas_id "$R1"
 
 reset_nas
 echo "$old" > "$WORK/nas/$(key "$R1")"
+echo "$old" > "$WORK/nas/$(key "$R1-before-stage")"
+echo "$I1" > "$WORK/nas/$(key "$R1-staged")"
+echo "$I1" > "$WORK/nas/$(key "$R1-staging")"
+stage remove --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "正式 tag 和備份 ID 相同但和 lock 不同時 remove 不動任何 tag" "$old $old $I1 $I1" "$(nas_id "$R1") $(nas_id "$R1-before-stage") $(nas_id "$R1-staged") $(nas_id "$R1-staging")"
+check "正式 tag 和備份 ID 相同但和 lock 不同時 remove 不執行 tag" 0 "$(count 'tag ' "$WORK/nas.log")"
+check "正式 tag 和備份 ID 相同但和 lock 不同時 remove 不執行 rmi" 0 "$(count 'rmi ' "$WORK/nas.log")"
+
+reset_nas
+echo "$old" > "$WORK/nas/$(key "$R1")"
+echo "$old" > "$WORK/nas/$(key "$R1-staging")"
 stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
-STOP_AT="rmi $(printf %q "$R1-before-stage")" SSH="$WORK/bin/stop-ssh" bash ../stage-image.sh remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
-stage remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
-check "remove 還原後刪備份前中斷，重跑清掉殘留備份並保留還原的 tag" "$old none" "$(nas_id "$R1") $(nas_id "$R1-before-stage")"
+check "使用者的 -staging 和正式 tag 指向同一映像時 stage 保留 -staging" "$old" "$(nas_id "$R1-staging")"
+check "使用者的 -staging 和正式 tag 指向同一映像時 stage 仍備份原映像" "$old" "$(nas_id "$R1-before-stage")"
+
+reset_nas
+echo "$old" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/nas/$(key "$R1-staging")"
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "使用者的 -staging 指向其他映像時 stage 保留 -staging" "$I2" "$(nas_id "$R1-staging")"
+
+reset_nas
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+STOP_AT="rmi $(printf %q "$R1-staged")" SSH="$WORK/bin/stop-ssh" bash ../stage-image.sh remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1 || true
+stage remove --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "沒有備份時 remove 刪除正式 tag 後中斷，重跑清掉殘留標記" none "$(nas_id "$R1-staged")"
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+stage remove --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "清掉殘留標記後再次 remove 保留外部部署的相同 ID 映像" "$I1" "$(nas_id "$R1")"
 
 exit "$FAILED"

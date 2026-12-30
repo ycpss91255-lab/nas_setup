@@ -631,6 +631,17 @@ check "有外來待刪目錄時保留原設定" yes "$(diff -qr "$WORK/original"
 rm -rf "$dir" "$bak" "$bak.removing"
 mkdir "$dir"
 cp -a "$WORK/original/." "$dir/"
+mkdir "$bak.removing"
+: > "$WORK/docker.log"
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "待刪目錄為空且沒有備份標記時 remove 失敗" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+check "remove 保留沒有備份標記的空待刪目錄" yes "$([ -d "$bak.removing" ] && echo yes || echo no)"
+check "待刪目錄為空且沒有備份標記時不跑 compose" 0 "$(ups)"
+rm -rf "$bak.removing"
+
+rm -rf "$dir" "$bak" "$bak.removing"
+mkdir "$dir"
+cp -a "$WORK/original/." "$dir/"
 deploy -y >/dev/null 2>&1
 cat > "$WORK/bin/rm" <<STUB
 #!/bin/sh
@@ -658,8 +669,8 @@ echo keep > "$bak/note"
 : > "$WORK/docker.log"
 rc=0; remove -y >/dev/null 2>&1 || rc=$?
 check "備份含使用者檔案時 remove 失敗" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
-check "remove 保留備份中的使用者檔案" keep "$(cat "$bak/note" 2>/dev/null)"
-check "備份含使用者檔案時不跑 compose" 0 "$(ups)"
-rm -f "$bak/note"
+check "備份含使用者檔案時 remove 仍還原原設定" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
+check "remove 在待刪目錄中保留使用者檔案" keep "$(cat "$bak.removing/note" 2>/dev/null)"
+rm -rf "$bak" "$bak.removing"
 
 exit "$FAILED"
