@@ -442,8 +442,8 @@ bash radius/wifi-allow.sh sync-to-notion
 |---|---|---|
 | `Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)` | Info | 不寄 |
 | `Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)` | Notice | 不寄 |
-| `Wi-Fi 登入連續失敗：帳號 user01 在 10 分鐘內失敗 6 次(AP 192.0.2.1,裝置 02-00-00-00-00-01)` | **Err** | 寄 |
-| `Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-01 在 10 分鐘內失敗 6 次，最後試的帳號 user01(AP 192.0.2.1)` | **Err** | 寄 |
+| `Wi-Fi 登入連續失敗：帳號 user01 在 10 分鐘內失敗 6 次(基地台 192.0.2.1,裝置 02-00-00-00-00-01)` | **Err** | 寄 |
+| `Wi-Fi 登入連續失敗：裝置 02-00-00-00-00-01 在 10 分鐘內失敗 6 次，最後試的帳號 user01(基地台 192.0.2.1)` | **Err** | 寄 |
 | `Wi-Fi 登入失敗通知太多,帳號類通知暫停到 08:10(每 10 分鐘最多 3 封)` | **Err** | 寄 |
 | `Wi-Fi 登入失敗摘要：過去 10 分鐘有 2 筆帳號類通知沒寄出:[user04] [user05]` | **Err** | 寄 |
 | `login failure counter skipped: [帳號] (…)` | Notice | 不寄 |

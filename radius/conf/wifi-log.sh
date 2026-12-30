@@ -101,6 +101,8 @@ budget() {
 flush account
 flush device
 
+shown() { case "$1" in '' | '<invalid>') printf 無法辨識 ;; *) printf %s "$1" ;; esac; }
+
 account="$state/a-$(key "$name")"
 device="$state/d-$(key "$cli")"
 if [ "$kind" = ok ]; then
@@ -108,13 +110,13 @@ if [ "$kind" = ok ]; then
 else
     if [ "$kind" = fail ] && [ "$name" != '<invalid>' ]; then
         bump "$account"
-        [ "$fire" = 0 ] || budget account "Wi-Fi 登入連續失敗：帳號 $name 在 $window 分鐘內失敗 $count 次(AP $client,裝置 $cli)" "$name"
+        [ "$fire" = 0 ] || budget account "Wi-Fi 登入連續失敗：帳號 $name 在 $window 分鐘內失敗 $count 次(基地台 $client,裝置 $(shown "$cli"))" "$name"
     fi
     case "$cli" in
         '' | '<invalid>') ;;
         *)
             bump "$device"
-            [ "$fire" = 0 ] || budget device "Wi-Fi 登入連續失敗：裝置 $cli 在 $window 分鐘內失敗 $count 次，最後試的帳號 $name(AP $client)" "$cli"
+            [ "$fire" = 0 ] || budget device "Wi-Fi 登入連續失敗：裝置 $cli 在 $window 分鐘內失敗 $count 次，最後試的帳號 $(shown "$name")(基地台 $client)" "$cli"
             ;;
     esac
 fi

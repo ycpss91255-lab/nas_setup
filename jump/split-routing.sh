@@ -678,7 +678,7 @@ do_remove() {
         [ -z "$bk" ] || rm -f "$STATE/backup"
     else
         warn "$UPLINK_CON 改回原設定失敗,保留 $STATE/backup"
-        try logger -t lab-split -p user.err "還原:$UPLINK_CON 改回原設定失敗"
+        try logger -t lab-split -p user.err "跳板網路還原失敗:$UPLINK_CON 無法改回原設定"
         REMOVE_RC=1
     fi
     try nmcli connection up "$CORP_CON"
@@ -695,7 +695,7 @@ do_remove() {
     elif nft list table inet lab_egress >/dev/null 2>&1; then
         try logger -t lab-split "已還原,保留 lab_egress:公司側只出公司(備份 ${bk:-無})"
     else
-        try logger -t lab-split -p user.err "已還原,但 lab_egress 沒有載入"
+        try logger -t lab-split -p user.err "跳板網路已還原，但對外連線規則沒有載入"
         warn "lab_egress 沒有載入"
         REMOVE_RC=1
     fi
