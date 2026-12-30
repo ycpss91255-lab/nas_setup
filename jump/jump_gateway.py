@@ -333,6 +333,7 @@ def rollback(cfg):
         lab, up = cfg["LAB_CON"], cfg["UPLINK_CON"]
         attempt(manage_if_installed, PROBE_TIMER, "stop")
         attempt(lambda: (STATE / "applied").unlink(missing_ok=True))
+        attempt(lambda: (STATE / "confirmed").unlink(missing_ok=True))
         attempt(strict_off)
         attempt(run, "nmcli", "connection", "modify", lab, *options(state["fields"]))
         attempt(reapply, cfg["LAB_IF"], lab)
@@ -427,6 +428,7 @@ def apply(cfg):
         "/usr/bin/python3", str(Path(__file__).resolve()), "--config", cfg["path"], "rollback")
     try:
         snapshot(cfg)
+        (STATE / "confirmed").unlink(missing_ok=True)
         lab, dev, up = cfg["LAB_CON"], cfg["LAB_IF"], cfg["UPLINK_CON"]
         run("systemctl", "stop", PROBE_TIMER)
         run("systemctl", "stop", cfg["PROBE_UNIT"])
