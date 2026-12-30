@@ -454,7 +454,7 @@ check_settings() {
 
 @test "macOS 先把網卡位址交給管理者段落說明 Gatekeeper 擋下時的處理" {
     section="$(awk '/^## 先把網卡位址交給管理者$/ {found=1; next} /^## / && found {exit} found' "$GUIDE/macOS與iPhone/連線說明-macOS.md")"
-    [[ "$section" == *無法驗證開發者*隱私權與安全性*強制打開*"Open Anyway"*終端機* ]]
+    [[ "$section" != *無法打開* && "$section" == *無法驗證開發者*系統設定*隱私權與安全性*強制打開*"Open Anyway"*終端機* ]]
     [[ "$section" == *"https://support.apple.com/zh-tw/102445"* ]]
 }
 
