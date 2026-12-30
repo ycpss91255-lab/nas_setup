@@ -289,4 +289,11 @@ stage --nas nas -y "$WORK/locks/third.lock" >/dev/null
 check "標記和正式 tag 先後失敗，重試時不備份舊版" none "$(nas_id "$R1-before-stage")"
 check "兩次中斷後重試，正式 tag 指向第三版" "$I3" "$(nas_id "$R1")"
 
+reset_nas
+echo "$old" > "$WORK/nas/$(key "$R1")"
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+STOP_AT="rmi $(printf %q "$R1-before-stage")" SSH="$WORK/bin/stop-ssh" bash ../stage-image.sh remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
+stage remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
+check "remove 還原後刪備份前中斷，重跑清掉殘留備份並保留還原的 tag" "$old none" "$(nas_id "$R1") $(nas_id "$R1-before-stage")"
+
 exit "$FAILED"
