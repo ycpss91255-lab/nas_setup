@@ -7,6 +7,7 @@
 - [設計](#設計)
 - [設定檔](#設定檔)
 - [使用](#使用)
+- [公司端 SSH 切換](#公司端-ssh-切換)
 - [從手動安裝接手](#從手動安裝接手)
 - [還原](#還原)
 - [檢查](#檢查)
@@ -23,7 +24,7 @@
 |---|---|---|
 | `inet lab_egress` | 開機,NetworkManager 之前 | 從 `UPLINK_IF`、`CORP_IF` 進來的轉送只放行已建立的連線;其他只看「要從 `CORP_IF` 出去」的封包:回應方向放行;舊網段拒絕;`corp_static`(`CORP_NETS`)與 `corp_dyn` 放行;其他 TCP 回 reset,其他回 admin-prohibited。`output` 另外放行 DHCP、廣播/多播、ICMPv6。只用 `CORP_IF` 這個名稱,不依賴其他網卡 |
 | `inet lab_split` | `lab-split.service`、網卡換名時 | 只看從實驗室網卡進來的轉送:已建立的連線、實驗室內互轉放行;IPv6、舊網段拒絕;往 `CORP_IF` 只放行 `corp_static` 或有 `MARK` 的封包;往 `UPLINK_IF` 放行;其他拒絕 |
-| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 與 `UPLINK_IF` 都只收已建立的連線與 DHCP 回覆，其他新連線(含 SSH)一律丟掉;兩邊都只支援 IPv4,ICMPv6 鄰居探索與 DHCPv6 也會被丟掉;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
+| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 與 `UPLINK_IF` 都只收已建立的連線與 DHCP 回覆，其他新連線(含 SSH)一律丟掉。臨時例外見[公司端 SSH 切換](#公司端-ssh-切換);兩邊都只支援 IPv4,ICMPv6 鄰居探索與 DHCPv6 也會被丟掉;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
 
 - `lab-egress.service` 失敗時(例如規則檔壞掉)由 `OnFailure=` 啟動 `lab-egress-failsafe.service`:載入最小的 `inet lab_failsafe`,所有往 `CORP_IF` 的轉送與本機封包都丟掉(只放行 DHCP);連這個都載入失敗就把 `CORP_IF` 關掉。這時公司網段也連不到，修好後重跑 `here`:會停掉備援 unit、刪掉 `lab_failsafe`,之後 `lab_egress` 再失敗時備援仍會觸發。
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
@@ -115,6 +116,34 @@ sudo bash jump/split-routing.sh confirm
 - 節點查公司網域有結果,連得上;跳板機上 `nft list set inet lab_egress corp_dyn` 有這個位址。
 - 上行斷線(`nmcli connection down <上行>`)時,節點的一般上網立刻失敗,公司網段仍然可以連;測完重新連上。
 - 公司側仍然連不進實驗室與跳板機。
+
+## 公司端 SSH 切換
+
+- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且只有一行 `Match User <ADMIN_USER> Address *,!<LAB_NET>` 符合安裝參數。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。
+- 先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf` 並啟用開機自動執行 `deny` 的服務。
+
+```bash
+jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25,203.0.113.0/28 --admin-user operator --lab-net 192.0.2.0/24
+```
+
+- `allow` 期間，nft 只放行從 `CORP_IF` 進入、來源屬於 `CORP_SSH_NETS` 的 TCP 22 新連線。sshd 只讓指定公司網段的管理者用公鑰登入跳板機本機。網路轉送規則維持原樣，SSH 轉送仍關閉。登入者仍可從跳板機的 shell 再連到實驗室。
+
+```bash
+~/bin/lab-corp-ssh allow
+```
+
+- `allow` 期間不要重跑 `split-routing.sh here`、`split-routing.sh confirm`、`admin-account.sh` 或 `admin-rename.sh`。請先執行 `deny`。
+- `deny` 關閉新登入，既有 SSH 連線會保留。
+
+```bash
+~/bin/lab-corp-ssh deny
+```
+
+- `status` 顯示 nft 規則和 sshd 設定，兩層不一致時請執行 `deny`。連線清單依公司網卡的本機位址篩選，非對稱路由下可能無法準確判斷入站介面。
+
+```bash
+~/bin/lab-corp-ssh status
+```
 
 ## 從手動安裝接手
 
