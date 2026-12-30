@@ -55,7 +55,12 @@ trap 'rm -rf "$TMP"' EXIT
 fetch() {
     docker pull --platform "$PLATFORM" "$1@$2" >/dev/null &&
         docker tag "$1@$2" "$1" &&
-        docker save "$1" > "$TMP/image.tar" &&
+        if [ "$MODE" = stage ]; then
+            docker tag "$1" "$1-staged" &&
+                docker save "$1" "$1-staged"
+        else
+            docker save "$1"
+        fi > "$TMP/image.tar" &&
         tar_image_id "$TMP/image.tar"
 }
 
@@ -148,12 +153,14 @@ for i in "${TODO[@]}"; do
         marker_id="$(stage_id "$ref-staged")"
         if [ -n "$backup_id" ]; then
             remote "$(printf '%q tag %q %q' "$DOCKER" "$backup" "$ref")"
-            remote "$(printf '%q rmi %q' "$DOCKER" "$backup")"
         elif [ -n "$marker_id" ]; then
             remote "$(printf '%q rmi %q' "$DOCKER" "$ref")"
         fi
         if [ -n "$marker_id" ]; then
             remote "$(printf '%q rmi %q' "$DOCKER" "$ref-staged")"
+        fi
+        if [ -n "$backup_id" ]; then
+            remote "$(printf '%q rmi %q' "$DOCKER" "$backup")"
         fi
         continue
     fi
@@ -178,6 +185,5 @@ for i in "${TODO[@]}"; do
         echo "NAS 上 $ref 的 Image ID 是 ${got:-(沒有)},和 lock 的 $want 不同" >&2
         exit 1
     fi
-    remote "$(printf '%q tag %q %q' "$DOCKER" "$got" "$ref-staged")"
     echo "已搬到 NAS:$ref"
 done

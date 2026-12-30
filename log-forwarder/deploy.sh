@@ -134,6 +134,7 @@ if [ "$REMOVE" -eq 1 ]; then
     remote "set -e
         dir='$REMOTE_DIR'
         bak='$BACKUP'
+        if [ -e \"\$bak.removing\" ]; then rm -rf \"\$bak.removing\"; fi
         if [ -L \"\$bak\" ] || [ ! -d \"\$bak\" ] || [ ! -O \"\$bak\" ]; then
             echo '無法確認備份目錄 $BACKUP,不移除' >&2
             exit 1
@@ -156,8 +157,8 @@ if [ "$REMOVE" -eq 1 ]; then
             rmdir \"\$dir\" 2>/dev/null || true
         fi
         if [ -f \"\$bak/.absent\" ]; then
-            rm -f \"\$bak/.absent\"
-            rmdir \"\$bak\"
+            mv \"\$bak\" \"\$bak.removing\"
+            rm -rf \"\$bak.removing\"
         else
             mkdir -p \"\$dir\"
             cd \"\$dir\"
@@ -168,10 +169,8 @@ if [ "$REMOVE" -eq 1 ]; then
             for f in ${UPLOADS[*]}; do
                 if [ -f \"\$bak/\$f\" ]; then cp -p \"\$bak/\$f\" .; fi
             done
-            for f in ${UPLOADS[*]}; do
-                rm -f \"\$bak/\$f\"
-            done
-            rmdir \"\$bak\"
+            mv \"\$bak\" \"\$bak.removing\"
+            rm -rf \"\$bak.removing\"
             if [ -f compose.yaml ]; then
                 LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d
             fi
