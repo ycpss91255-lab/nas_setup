@@ -947,6 +947,59 @@ restore_nas() {
     cmp "$L" "$T/nas/backup/$backup"
     cmp "$T/before" "$(find "$T/nas/backup" -name 'wifi-macs.txt.*' ! -name "$backup")"
     grep -qx 'restart wifi-radius' "$T/docker.log"
+    grep -q '^logs' "$T/docker.log"
+    grep -q '^inspect' "$T/docker.log"
+    [ ! -e "$T/nas/.wifi-macs.pending" ]
+}
+
+@test "restore:還原後同步 Notion" {
+    restore_nas
+    fake_notion
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(notion_page 02-00-00-00-00-01)" = "old|網路孔|02-00-00-00-00-01|member|Wi-Fi|True||False" ]
+}
+
+@test "restore:備份是 0 台時停止，不寫、不重啟" {
+    restore_nas
+    printf 'mode report\n' > "$T/nas/backup/$backup"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"0 台"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "restore:備份檔或 backup 資料夾其他人可寫、backup 是符號連結時停止，內容相同也不寫入" {
+    restore_nas
+    cp "$L" "$T/nas/backup/$backup"
+    chmod 700 "$T/nas/backup"
+    chmod 666 "$T/nas/backup/$backup"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    chmod 600 "$T/nas/backup/$backup"
+    chmod 777 "$T/nas/backup"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    mv "$T/nas/backup" "$T/real-backup"
+    chmod 700 "$T/real-backup"
+    ln -s "$T/real-backup" "$T/nas/backup"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+}
+
+@test "restore:現行名單格式壞掉時仍能還原" {
+    restore_nas
+    printf 'mode enforce\n02-00-00-00-00-09 a\n02-00-00-00-00-09 b\nzz bad\n' > "$L"
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
 }
 
 @test "restore:沒給檔名時從新到舊列出備份，不寫、不重啟" {
@@ -968,13 +1021,16 @@ restore_nas() {
         cp "$T/nas/backup/$backup" "$T/nas/backup/$bad"
         run w restore "$bad"
         [ "$status" -ne 0 ]
+        [[ "$output" == *"合法的備份檔名"* ]]
     done
     missing=wifi-macs.txt.20261230-101500.5678
     run w restore "$missing"
     [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
     ln -s "$backup" "$T/nas/backup/$missing"
     run w restore "$missing"
     [ "$status" -ne 0 ]
+    [[ "$output" == *"讀不到 NAS 上的備份"* ]]
     cmp "$L" "$T/before"
     [ ! -e "$T/docker.log" ]
 }
@@ -1007,6 +1063,7 @@ restore_nas() {
     cp "$L" "$T/local"
     run w restore "$backup" --file "$T/local"
     [ "$status" -ne 0 ]
+    [[ "$output" == *--file* ]]
     cmp "$L" "$T/before"
     cmp "$T/local" "$T/before"
     [ ! -e "$T/docker.log" ]

@@ -458,8 +458,34 @@ restore_repo() {
     cp -r "$T/a" "$T/before"
     run bash "$P" restore --config "$conf" no-such-version
     [ "$status" -ne 0 ]
+    [[ "$output" == *"找不到 git 版本"* ]]
     diff -r "$T/before" "$T/a"
     diff -r "$T/second" "$T/b"
+    [ -z "$(ls -A "$T/bk")" ]
+}
+
+@test "restore:GUIDE=repo 用該版本的 radius/guide,遠端「主機:/資料夾」也能還原" {
+    restore_repo
+    test_guide
+    rm -rf "$repo/radius/guide"
+    cp -r "$T/guide" "$repo/radius/guide"
+    git -C "$repo" add -A radius/guide
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qm guide
+    printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\nGUIDE=repo\nPUBLISH=nas-host:%s\n' "$CA" "$T/out" "$T/b" > "$conf"
+    bash "$B" --config "$conf" --out "$T/first-guide"
+    first="$(git -C "$repo" rev-parse HEAD)"
+    echo 'v2 guide' >> "$repo/radius/guide/連線說明.md"
+    git -C "$repo" -c user.name=t -c user.email=t@t commit -qam v3
+    bash "$B" --config "$conf"
+    PATH="$T/bin:$PATH" bash "$P" --backup "$T/bk/b" "$T/out" "nas-host:$T/b"
+    rm -rf "$T/bk"/*
+    grep -q 'v2 guide' "$T/b/連線說明.md"
+    PATH="$T/bin:$PATH" run bash "$P" restore --config "$conf" "$first"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    grep -qx nas-host "$T/ssh-hosts"
+    ! grep -q 'v2 guide' "$T/b/連線說明.md"
+    for f in $(cd "$T/first-guide" && find . -type f); do cmp "$T/first-guide/$f" "$T/b/$f"; done
+    (cd "$T/b" && sha256sum -c --quiet .SHA256SUMS)
     [ -z "$(ls -A "$T/bk")" ]
 }
 
