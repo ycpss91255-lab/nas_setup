@@ -6,7 +6,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
        /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
        /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources
-       /var/lib/tailscale /var/lib/server-mode /etc/systemd/system/docker.socket.d /run/docker.sock /etc/nas-folders.conf /home/opsadmin /home/olduser
+       /var/lib/tailscale /etc/apt/apt.conf.d/90-server-mode-keep /etc/systemd/system/docker.socket.d /run/docker.sock /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs

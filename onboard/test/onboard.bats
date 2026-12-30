@@ -489,6 +489,16 @@ SAMPLE
     [[ "$second" == *"--from tailscale"* ]]
 }
 
+@test "server-mode:範例設定每個有 ALLOW 的類別都設 SERVER=yes" {
+    local conf=/repo/onboard/onboard.conf.example c
+    local -a classes
+    mapfile -t classes < <(sed -n 's/^CLASS_\(.*\)_ALLOW=.*/\1/p' "$conf")
+    [ "${#classes[@]}" -gt 0 ]
+    for c in "${classes[@]}"; do
+        grep -Fxq "CLASS_${c}_SERVER=yes" "$conf"
+    done
+}
+
 @test "onboard:onboard.conf.example 每個類別都讀得進來" {
     for c in cluster gpu jetson jump dgx; do
         run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
