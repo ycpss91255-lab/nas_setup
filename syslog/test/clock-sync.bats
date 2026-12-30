@@ -16,7 +16,7 @@ F
     mkdir -p /etc/rsyslog.d
 }
 
-teardown() { rm -rf "$S"; rm -f /etc/rsyslog.d/90-nas-syslog.conf; }
+teardown() { rm -rf "$S"; rm -f /etc/rsyslog.d/90-nas-syslog.conf /etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf /var/spool/rsyslog/nas_fwd.qi; }
 
 install_with() { export SYNC="$1"; run bash /repo/syslog/install-syslog.sh here --nas 192.0.2.10 --timezone none; echo "$output"; }
 
@@ -42,4 +42,54 @@ install_with() { export SYNC="$1"; run bash /repo/syslog/install-syslog.sh here 
     run bash /repo/syslog/install-syslog.sh check
     echo "$output"
     [[ "$output" == *"時間同步"*$'\n'"no"* ]]
+}
+
+@test "網路就緒設定只在寫入與移除時重新載入" {
+    local file=/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf
+    rm -f "$file"
+    mkdir -p /run/systemd/system
+    printf 'echo "$*" >> "$S/units"\n' >> "$S/systemctl"
+    sed -i '/exit 0/d' "$S/systemctl"
+    install_with yes
+    [ "$status" -eq 0 ]
+    diff - "$file" <<'UNIT'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+UNIT
+    install_with yes
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx daemon-reload "$S/units")" = 1 ]
+    bash /repo/syslog/remove-syslog.sh here
+    [ ! -e "$file" ]
+    [ "$(grep -cx daemon-reload "$S/units")" = 2 ]
+}
+
+@test "只剩網路就緒設定時仍能檢查及移除" {
+    local file=/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf
+    install_with yes
+    [ "$status" = 0 ]
+    rm /etc/rsyslog.d/90-nas-syslog.conf
+    run bash /repo/syslog/install-syslog.sh check
+    [ "$status" = 0 ]
+    [[ "$output" == *"$file"*After=network-online.target* ]]
+    bash /repo/syslog/remove-syslog.sh here
+    [ ! -e "$file" ]
+}
+
+@test "移除說明列出網路就緒設定" {
+    run bash /repo/syslog/remove-syslog.sh --help
+    [ "$status" = 0 ]
+    [[ "$output" == *"/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf"* ]]
+}
+
+@test "只移除 drop-in 也清理佇列和空目錄並顯示完成" {
+    local dir=/etc/systemd/system/rsyslog.service.d
+    mkdir -p "$dir" /var/spool/rsyslog
+    touch "$dir/10-nas-network-online.conf" /var/spool/rsyslog/nas_fwd.qi
+    run bash /repo/syslog/remove-syslog.sh here
+    [ "$status" = 0 ]
+    [ ! -e /var/spool/rsyslog/nas_fwd.qi ]
+    [ ! -d "$dir" ]
+    [[ "$output" == *移除完成* ]]
 }
