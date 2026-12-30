@@ -21,6 +21,14 @@ case "$1" in
         echo 'other.service enabled enabled'
         ;;
     show)
+        if [ "$3 $4 $5" = "-p RequiredBy,BoundBy --value" ]; then
+            case "$2" in
+                systemd-networkd.service) echo "once.service other.service"; echo "${BOUND:-}" ;;
+                systemd-networkd.socket) [ "${SHOW_FAIL:-}" != 1 ] || exit 1; echo "systemd-networkd.service ${SOCKET_USERS:-}" ;;
+                *) exit 1 ;;
+            esac
+            exit 0
+        fi
         [ "$2" != getty@.service ] || exit 1
         echo systemd-networkd.service
         ;;
@@ -162,4 +170,28 @@ TXT
     rm "$ROOT/bin/networkctl"
     run noise check
     [[ "$output" == *networkctl*"跳過 networkd"* ]]
+}
+
+@test "反向相依包含綁定與 socket 的範本實例，重複只停用一次" {
+    rm "$old"
+    export BOUND=task@x_1.service SOCKET_USERS="once.service job@y_2.service"
+    run noise here
+    [[ "$output" == *task@x_1.service* ]]
+    [ ! -s "$ROOT/actions" ]
+    touch "$ROOT/task@x_1"
+    run noise here
+    [[ "$output" == *job@y_2.service* ]]
+    [ ! -s "$ROOT/actions" ]
+    touch "$ROOT/job@y_2"
+    noise here
+    grep -Fx 'disable task@x_1.service' "$ROOT/actions"
+    grep -Fx 'disable job@y_2.service' "$ROOT/actions"
+    [ "$(grep -Fxc 'disable once.service' "$ROOT/actions")" = 1 ]
+}
+
+@test "無法查詢 socket 反向相依就不做任何停用" {
+    rm "$old"
+    SHOW_FAIL=1 run noise here
+    [[ "$output" == *警告*systemd-networkd.socket* ]]
+    [ ! -s "$ROOT/actions" ]
 }
