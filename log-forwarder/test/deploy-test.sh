@@ -600,9 +600,20 @@ done
 exec "$(command -v rm)" "\$@"
 STUB
 chmod +x "$WORK/bin/rm"
-remove -y >/dev/null 2>&1 || true
+: > "$WORK/docker.log"
+rc1=0; remove -y >/dev/null 2>&1 || rc1=$?
 rm -f "$WORK/bin/rm"
-remove -y >/dev/null 2>&1 || true
-check "remove 清理備份時中斷，重跑後保留已還原的設定並清掉備份" "yes no" "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no) $(ls -d "$bak"* 2>/dev/null | grep -q . && echo yes || echo no)"
+rc2=0; remove -y >/dev/null 2>&1 || rc2=$?
+check "remove 清理備份時中斷，重跑成功、保留已還原的設定並清掉備份" "fail 0 yes no" "$([ "$rc1" -ne 0 ] && echo fail || echo ok) $rc2 $(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no) $(ls -d "$bak"* 2>/dev/null | grep -q . && echo yes || echo no)"
+check "remove 清理備份前已用舊設定啟動服務" yes "$(grep -q '^compose -f compose.yaml up -d$' "$WORK/docker.log" && echo yes || echo no)"
+
+rm -rf "$dir" "$bak" "$bak.removing"
+mkdir "$dir"
+cp -a "$WORK/original/." "$dir/"
+deploy -y >/dev/null 2>&1
+echo keep > "$bak.removing"
+rc=0; remove -y >/dev/null 2>&1 || rc=$?
+check "remove 不刪除既有的非目錄同名待刪路徑" keep "$(cat "$bak.removing" 2>/dev/null)"
+rm -f "$bak.removing"
 
 exit "$FAILED"

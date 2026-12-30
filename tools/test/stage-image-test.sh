@@ -230,7 +230,10 @@ chmod +x "$WORK/bin/stop-ssh"
 printf '%s %s %s\n' "$R1" "$D2" "$I2" > "$WORK/locks/up.lock"
 
 reset_nas
-STOP_AT="$R1-staged" SSH="$WORK/bin/stop-ssh" bash ../stage-image.sh --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
+echo "$R1-staged" > "$WORK/nas-fail-tag"
+rc=0; stage --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1 || rc=$?
+rm -f "$WORK/nas-fail-tag"
+check "首次 stage 在寫入標記時中斷" "yes none" "$([ "$rc" -ne 0 ] && echo yes || echo no) $(nas_id "$R1-staged")"
 stage --nas nas -y "$WORK/locks/up.lock" >/dev/null 2>&1
 check "首次 stage 在打標記前中斷後升級，不把自己搬入的映像當原有映像備份" none "$(nas_id "$R1-before-stage")"
 
@@ -239,5 +242,9 @@ echo "$old" > "$WORK/nas/$(key "$R1")"
 stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
 STOP_AT="rmi $(printf %q "$R1-before-stage")" SSH="$WORK/bin/stop-ssh" bash ../stage-image.sh remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
 check "remove 刪備份前中斷時已清掉標記，原 tag 是舊映像" "none $old" "$(nas_id "$R1-staged") $(nas_id "$R1")"
+
+reset_nas
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+check "stage 不在管理電腦上新增標記 tag" no "$(grep -q -- '-staged' "$WORK/local.log" && echo yes || echo no)"
 
 exit "$FAILED"
