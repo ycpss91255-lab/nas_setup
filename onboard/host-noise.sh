@@ -100,7 +100,7 @@ PYTHON
 }
 
 networkd_ready() {
-    local f links target unit users
+    local f links target unit users incomplete=0
     local -a row
     local -A seen=()
     [ "$(systemctl is-active NetworkManager)" = active ] || { echo "NetworkManager 未執行"; return 1; }
@@ -115,24 +115,64 @@ networkd_ready() {
     netplan_ready || return 1
 
     for unit in "${UNITS[@]}"; do seen[$unit]=1; done
-    for target in systemd-networkd.service systemd-networkd.socket; do
-        users="$(systemctl show "$target" -p RequiredBy,BoundBy --value)" || {
+    for target in "${UNITS[@]}"; do
+        users="$(systemctl show "$target" -p RequiredBy,RequisiteOf,BoundBy --value)" || {
             echo "警告：無法確認 $target 的反向相依性"; return 1
         }
         while read -r -a row; do
             for unit in "${row[@]}"; do
                 [ -z "${seen[$unit]:-}" ] || continue
                 seen[$unit]=1
-                completed "$unit" || { echo "警告：$unit 仍需要 networkd，無法確認已完成"; return 1; }
+                if ! completed "$unit"; then
+                    echo "警告：$unit 仍需要 networkd，無法確認已完成"
+                    incomplete=1
+                    continue
+                fi
                 DONE+=("$unit")
             done
         done <<< "$users"
+    done
+    [ "$incomplete" = 0 ]
+}
+
+unit_state() {
+    systemctl is-enabled "$1" 2>/dev/null || true
+}
+
+disable_ready() {
+    local unit link state
+    for unit in "${DONE[@]}"; do
+        for link in "$ROOT"/{usr/lib,lib,run}/systemd/system/*.wants/"$unit"; do
+            if [ -L "$link" ] || [ -e "$link" ]; then
+                log "$unit 由 $link 拉起"
+                return 1
+            fi
+        done
+        state="$(unit_state "$unit")"
+        case "$state" in
+            enabled|disabled|masked) original[$unit]="$state" ;;
+            *) log "$unit is-enabled=${state:-未知}，無法確認可停用"; return 1 ;;
+        esac
+    done
+}
+
+restore_units() {
+    local unit
+    for unit in "${attempted[@]}"; do
+        case "${original[$unit]}" in
+            enabled) systemctl enable "$unit" || log "警告：還原 $unit 失敗" ;;
+            enabled-runtime) systemctl enable --runtime "$unit" || log "警告：還原 $unit 失敗" ;;
+        esac
+    done
+    for unit in "$@"; do
+        systemctl start "$unit" || log "警告：重啟 $unit 失敗"
     done
 }
 
 networkd() {
     local unit state active masked=1
-    local -a DONE=()
+    local -a DONE=() attempted=() running=()
+    local -A original=()
     for unit in systemd-networkd-varlink.socket systemd-networkd-resolve-hook.socket; do
         if systemctl cat "$unit" >/dev/null 2>&1 ||
             systemctl list-unit-files "$unit" --no-legend --no-pager | awk -v name="$unit" '$1 == name { found=1 } END { exit !found }'; then
@@ -140,20 +180,42 @@ networkd() {
         fi
     done
     for unit in "${UNITS[@]}"; do
-        state="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+        state="$(unit_state "$unit")"
+        original[$unit]="$state"
         active="$(systemctl is-active "$unit" 2>/dev/null || true)"
+        [ "$active" != active ] || running+=("$unit")
         log "$unit is-enabled=${state:-未知} is-active=${active:-未知}"
         [ "$state" = masked ] || masked=0
     done
     if [ "$masked" = 1 ]; then log "networkd 已處理"; return; fi
-    if ! networkd_ready; then log "跳過 networkd"; return; fi
+    if ! networkd_ready || ! disable_ready; then log "跳過 networkd"; return; fi
     for unit in "${DONE[@]}"; do
+        [ "${original[$unit]}" = enabled ] || continue
         log "停用已完成的 $unit"
-        [ "$DRY" = 1 ] || systemctl disable "$unit"
+        [ "$DRY" = 0 ] || continue
+        attempted+=("$unit")
+        if ! systemctl disable "$unit"; then
+            restore_units
+            log "停用 $unit 失敗，跳過 networkd"
+            return
+        fi
+        state="$(unit_state "$unit")"
+        case "$state" in
+            disabled|masked) ;;
+            *)
+                restore_units
+                log "$unit 停用後 is-enabled=${state:-未知}，跳過 networkd"
+                return ;;
+        esac
     done
     log "networkd 適用，停用並遮罩 ${UNITS[*]}"
     if [ "$DRY" = 0 ]; then
-        systemctl disable --now "${UNITS[@]}"
+        if ! systemctl disable --now "${UNITS[@]}"; then
+            attempted+=("${UNITS[@]}")
+            restore_units "${running[@]}"
+            log "停用 networkd 失敗，跳過 networkd"
+            return
+        fi
         systemctl mask "${UNITS[@]}"
     fi
 }
