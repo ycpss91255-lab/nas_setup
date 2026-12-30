@@ -252,10 +252,26 @@ cron_job() {
 @test "mail-pause:排程載入失敗時不留下狀態檔也不關閉寄信" {
     set_password secret
     printf '#!/bin/sh\nexit 1\n' > "$S/crontab"
+    cp "$cron" "$S/cron.before"
     run bash "$M" pause 5 --nas nas --password-file "$S/pw"
     [ "$status" -ne 0 ]
     [ "$(alert_mail)" = TRUE ]
     ! test -e "$state" || false
+    cmp "$cron" "$S/cron.before"
+    ! test -e "$cron.new" || false
+}
+
+@test "mail-pause:寫回排程與狀態檔時以新檔替換不原地覆寫" {
+    set_password secret
+    ln "$cron" "$S/cron.old"
+    pause_mail 1
+    [ "$(cat "$S/cron.old")" = '0 3 * * * /bin/true' ]
+    grep -q '#nas_setup-mail-pause$' "$cron"
+    before=$(cat "$state")
+    ln "$state" "$S/state.old"
+    pause_mail 5
+    [ "$(cat "$S/state.old")" = "$before" ]
+    [ "$(cat "$state")" != "$before" ]
 }
 
 @test "mail-pause:排程載入失敗後下次暫停仍會載入排程" {
