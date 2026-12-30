@@ -43,7 +43,7 @@ setup() { cd /repo/jump; }
 }
 
 @test "網路命名空間測試不得使用會重新掛載的指令" {
-    run grep -rEn --include='*.bats' --include='*.bash' 'ip[[:space:]]+netns[[:space:]]+exec' test
+    run grep -rEn --include='*.bats' --include='*.bash' 'ip[[:space:]]+(netns[[:space:]]+exec|-n[[:space:]]|--?netns[[:space:]])' test
     echo "$output"
     [ "$status" -eq 1 ]
 }
