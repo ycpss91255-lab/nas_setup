@@ -19,7 +19,7 @@ scan_lang "$@"
 usage() {
     if [ "$UI_LANG" = en ]; then
         cat <<'USAGE'
-Set up lab Wi-Fi (__WIFI_SSID__, WPA2/WPA3-Enterprise, EAP-TTLS + PAP) with NetworkManager.
+Set up lab Wi-Fi (__WIFI_SSID__, WPA2-Enterprise, EAP-TTLS + PAP) with NetworkManager.
 
   bash wifi-setup-linux.sh [--user <LDAP account>] [options]
   bash wifi-setup-linux.sh --remove [--name <name>] [--lang en|zh]
@@ -39,7 +39,7 @@ USAGE
         return
     fi
     cat <<'USAGE'
-設定實驗室 Wi-Fi（__WIFI_SSID__，WPA2/WPA3-Enterprise，EAP-TTLS + PAP）。用 NetworkManager。
+設定實驗室 Wi-Fi（__WIFI_SSID__，WPA2-Enterprise，EAP-TTLS + PAP）。用 NetworkManager。
 
   bash wifi-setup-linux.sh [--user <LDAP 帳號>] [選項]
   bash wifi-setup-linux.sh --remove [--name <連線名稱>] [--lang en|zh]
@@ -294,7 +294,7 @@ fi
 connection_failed() {
     local mac line
     nmcli connection down uuid "$NEW_UUID" >/dev/null 2>&1 || true
-    say "Connection to $SSID failed. Check these possible causes:" "連線到 $SSID 失敗，請依序檢查："
+    say "Settings for $SSID are saved, but it is not connected yet. Possible causes:" "已寫入 $SSID 的設定，但還沒連上。可能原因："
     mac="$(perm_mac "$IFNAME")"
     say "1. The Wi-Fi device $IFNAME is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC ($mac)." "1. 網卡 $IFNAME 不在 Wi-Fi 白名單，或用了隨機 MAC。請管理員登記這張網卡的永久 MAC（$mac）。"
     say "2. Wrong account or password. Use your LDAP account, not the Wi-Fi name." "2. 帳號或密碼錯誤。請填 LDAP 帳號，不是 Wi-Fi 名稱。"
@@ -305,8 +305,8 @@ connection_failed() {
             [[ "$line" == Error:* ]] && printf 'nmcli: %s\n' "$line"
         done <<< "$detail"
     fi
-    say "After fixing it, run this script again." "修正後請重跑這個腳本。"
-    exit 1
+    say "If you are out of range, connect to $SSID from the Wi-Fi list when in range. Otherwise fix the problem and run this script again." "不在訊號範圍內的話，到範圍內再從 Wi-Fi 清單點 $SSID 連線；其他原因修正後請重跑這個腳本。"
+    exit 0
 } >&2
 
 if [ "$ASK" = 1 ]; then
