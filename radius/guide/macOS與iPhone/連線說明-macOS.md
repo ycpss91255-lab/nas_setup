@@ -8,11 +8,10 @@
 
 ## 先把網卡位址交給管理者
 
-雙擊 `wifi-mac-macos.command`，或在這個資料夾開啟終端機，執行以下任一指令（第一個英文，第二個繁中）。檔案 `mac-<hostname>.txt` 會存在腳本所在的資料夾（資料夾無法寫入時改存桌面，沒有桌面就存家目錄），畫面會顯示位置，把它交給管理者。
+1. 點兩下這個資料夾的 `wifi-mac-macos.command`。
+2. 畫面會顯示檔案 `mac-<hostname>.txt` 的位置，把這個檔案交給管理者。
 
-```sh
-bash wifi-mac-macos.command
-```
+點兩下被系統擋下時，在這個資料夾開啟終端機，執行下面指令。
 
 ```sh
 bash wifi-mac-macos.command --lang zh
@@ -23,9 +22,22 @@ bash wifi-mac-macos.command --lang zh
 ## 一鍵設定
 
 1. 打開這個資料夾的 `YOUR_SSID.mobileconfig`。
-2. 系統設定 → 一般 → 裝置管理（macOS 13、14 是 隱私權與安全性 → 描述檔）→ 點描述檔 → 安裝。內容只有 Wi-Fi 和憑證 `Wi-Fi RADIUS CA`。畫面說明見 [Apple：在 Mac 上安裝描述檔](https://support.apple.com/zh-tw/guide/mac-help/mh35561/mac)。
-3. 輸入 LDAP 帳號和密碼。
-4. macOS 15 以後：系統設定 → Wi-Fi → `YOUR_SSID` 的「詳細資訊」→「私密 Wi-Fi 位址」選「關閉」。
+2. 開啟「系統設定」。
+3. 點「一般」（macOS 13、14 改點「隱私權與安全性」）。
+4. 點「裝置管理」（macOS 13、14 改點「描述檔」）。
+5. 點描述檔。
+6. 點「安裝」。
+7. 確認內容只有 Wi-Fi 和憑證 `Wi-Fi RADIUS CA`。
+8. 輸入 LDAP 帳號和密碼。
+9. macOS 15 以上：在「系統設定」裡點「Wi-Fi」。
+10. 點 `YOUR_SSID` 的「詳細資訊」。
+11. 「私密 Wi-Fi 位址」選「關閉」。
+
+描述檔安裝完成就設定好了；不在訊號範圍內連不上沒關係，到範圍內會自動連線。
+
+描述檔已填好外部身分 `anonymous`，用途是不在空中明文傳送帳號，大家都一樣沒問題。
+
+之後連線若跳出「信任這個憑證」或要你驗證憑證，代表連到的可能不是實驗室 Wi-Fi，選「取消」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。
 
 ## 連不上
 
