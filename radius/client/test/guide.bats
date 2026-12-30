@@ -485,8 +485,12 @@ check_settings() {
 multi_action_steps() {
     python3 -I - "$1" <<'PY'
 import re, sys
-bad = [l for l in open(sys.argv[1], encoding="utf-8").read().splitlines()
-       if re.match(r"\d+\. ", l) and re.search(r"[，、；→]|再|然後|並|接著|。.|點.*點",
+try:
+    lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+except OSError:
+    sys.exit(2)
+bad = [l for l in lines
+       if re.match(r"\d+\. ", l) and re.search(r"[，,、；→]|再|然後|並|接著|還沒|。.|點.*點",
                                               re.sub(r"`[^`]*`|（[^）]*）", "", l))]
 print("\n".join(bad))
 sys.exit(0 if bad else 1)
