@@ -45,7 +45,6 @@ NETPLAN_DIR="$R/etc/netplan"
 NETPLAN_FILE="$NETPLAN_DIR/60-lab-split.yaml"
 DNSMASQ_DIR="$R/etc/NetworkManager/dnsmasq-shared.d"
 DNS_FILE="$DNSMASQ_DIR/corp-dns.conf"
-SRC_DISPATCHER="$R/etc/NetworkManager/dispatcher.d/91-lab-corp-src"
 DISPATCHER="$R/etc/NetworkManager/dispatcher.d/90-lab-split"
 RUN_NFT="$R/run/lab-split.nft"
 SSHD_MAIN="$R/etc/ssh/sshd_config"
@@ -123,7 +122,7 @@ validate() {
     [[ "$MARK" =~ ^0x[0-9a-f]{1,8}$ ]] || die "MARK 要是 0x 開頭的小寫十六進位:$MARK"
     is_int "$TABLE" && [ "$TABLE" -ge 1 ] && [ "$TABLE" -le 252 ] || die "TABLE 要是 1-252:$TABLE"
     if ! is_none "$CORP_ADDR"; then
-        [ "$CORP_ADDR" = auto ] || is_ip "$CORP_ADDR" || die "CORP_ADDR 要是 none、auto 或公司側網卡的固定 IP:$CORP_ADDR"
+        is_ip "$CORP_ADDR" || die "CORP_ADDR 要是公司側網卡的固定 IP:$CORP_ADDR"
         is_int "$SRC_TABLE" && [ "$SRC_TABLE" -ge 1 ] && [ "$SRC_TABLE" -le 252 ] || die "SRC_TABLE 要是 1-252:$SRC_TABLE"
         [ "$SRC_TABLE" != "$TABLE" ] || die "SRC_TABLE 不能和 TABLE 相同"
         is_int "$SRC_PRIORITY" && [ "$SRC_PRIORITY" != "$TABLE" ] || die "SRC_PRIORITY 要是數字，而且不能和 TABLE 相同"
@@ -278,7 +277,7 @@ render_netplan() {
     printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$TABLE"
     is_none "$CORP_ADDR" || printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$SRC_TABLE"
     printf '      routing-policy:\n        - from: 0.0.0.0/0\n          mark: %s\n          table: %s\n          priority: %s\n' "$((MARK))" "$TABLE" "$TABLE"
-    is_none "$CORP_ADDR" || [ "$CORP_ADDR" = auto ] || printf '        - from: %s\n          table: %s\n          priority: %s\n' "$CORP_ADDR" "$SRC_TABLE" "$SRC_PRIORITY"
+    is_none "$CORP_ADDR" || printf '        - from: %s\n          table: %s\n          priority: %s\n' "$CORP_ADDR" "$SRC_TABLE" "$SRC_PRIORITY"
     printf '      networkmanager:\n        passthrough:\n          ipv4.dns-priority: "%s"\n' "$CORP_DNS_PRIORITY"
 }
 
@@ -287,10 +286,6 @@ render_dns() {
     printf 'no-resolv\n'
     is_none "$NAS_IP" || printf 'server=%s\n' "$NAS_IP"
     while read -r d; do printf 'server=/%s/%s\nnftset=/%s/4#inet#lab_egress#corp_dyn\n' "$d" "$CORP_DNS" "$d"; done < <(split "$CORP_DOMAIN")
-}
-
-corp_ipv4() {
-    ip -4 -o addr show dev "$1" scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}'
 }
 
 render_units() {
@@ -366,27 +361,6 @@ grep -q "\"\$1\"" $RUN_NFT 2>/dev/null && nft list table inet lab_split >/dev/nu
 logger -t lab-split "實驗室網卡現在是 \$1,重新載入"
 systemctl restart lab-split.service
 DISP
-    if [ "$CORP_ADDR" = auto ]; then
-        {
-            printf '#!/bin/bash\nset -euo pipefail\n'
-            declare -f corp_ipv4
-            cat <<DISP
-[ "\$1" = "$CORP_IF" ] || exit 0
-case "\$2" in
-    up|dhcp4-change|down) ;;
-    *) exit 0 ;;
-esac
-exec 9<"\$0"
-flock 9
-while ip -4 rule del pref "$SRC_PRIORITY" lookup "$SRC_TABLE" 2>/dev/null; do :; done
-[ "\$2" != down ] || exit 0
-addr="\$(corp_ipv4 "\$1")"
-[ -n "\$addr" ] || exit 1
-ip -4 rule add pref "$SRC_PRIORITY" from "\$addr" lookup "$SRC_TABLE"
-DISP
-        } > "$1/91-lab-corp-src"
-        chmod 0755 "$1/91-lab-corp-src"
-    fi
 }
 
 render_all() {
@@ -624,12 +598,6 @@ cmd_here() {
     put "$tmp/lab-egress-failsafe.nft" "$NFT_DIR/lab-egress-failsafe.nft" 0644
     for f in lab-egress.service lab-egress-failsafe.service lab-guard.service lab-split.service; do put "$tmp/$f" "$UNIT_DIR/$f" 0644; done
     put "$tmp/90-lab-split" "$DISPATCHER" 0755
-    if [ "$CORP_ADDR" = auto ]; then
-        put "$tmp/91-lab-corp-src" "$SRC_DISPATCHER" 0755
-    elif [ -x "$SRC_DISPATCHER" ]; then
-        "$SRC_DISPATCHER" "$CORP_IF" down
-        rm -f "$SRC_DISPATCHER"
-    fi
     systemctl daemon-reload
     set -E
     trap 'apply_failed "套用途中有指令失敗"' ERR
@@ -654,7 +622,6 @@ cmd_here() {
     nmcli connection modify "$UPLINK_CON" "$@"
     nmcli connection up "$UPLINK_CON"
     sleep "$SETTLE_SEC"
-    [ "$CORP_ADDR" != auto ] || "$SRC_DISPATCHER" "$CORP_IF" up
     post_checks
     ( cmd_load ) || apply_failed "載入 lab_split 失敗"
     systemctl start lab-split.service
@@ -695,7 +662,7 @@ do_remove() {
         nft -f "$NFT_DIR/lab-egress.nft" >/dev/null 2>&1 || warn "lab_egress 載入失敗"
         try systemctl enable lab-egress.service
     fi
-    rm -f "$DNS_FILE" "$DISPATCHER" "$SRC_DISPATCHER" "$RUN_NFT" "$NETPLAN_FILE"
+    rm -f "$DNS_FILE" "$DISPATCHER" "$RUN_NFT" "$NETPLAN_FILE"
     if [ -n "$bk" ] && [ -d "$bk/netplan" ]; then
         for f in "$bk"/netplan/*.yaml; do
             [ -e "$f" ] || continue
@@ -770,17 +737,7 @@ cmd_check() {
     if [ -n "$lab_ip" ] && ip route get "$dns1" from "$lab_peer" iif "$lab" 2>/dev/null | grep_q "dev $UPLINK_IF"; then ok "實驗室轉送的一般流量經 $UPLINK_IF"; else ng "實驗室轉送的一般流量沒有經 $UPLINK_IF"; fi
     ip route get "$corp_probe" 2>/dev/null | grep_q "dev $CORP_IF" && ok "公司網段($corp_probe)經 $CORP_IF" || ng "公司網段($corp_probe)沒有經 $CORP_IF"
     ip route get "$dns1" mark "$MARK" 2>/dev/null | grep_q "dev $CORP_IF" && ok "有 mark 的流量經 $CORP_IF" || ng "有 mark 的流量沒有經 $CORP_IF"
-    if [ "$CORP_ADDR" = auto ]; then
-        local addr
-        addr="$(corp_ipv4 "$CORP_IF" 2>/dev/null || true)"
-        if [ -n "$addr" ] && ip -4 rule show pref "$SRC_PRIORITY" | awk -v addr="$addr" -v table="$SRC_TABLE" '
-            $2 == "from" && $3 == addr && $4 == "lookup" && $5 == table {found=1}
-            END {exit !(found && NR == 1)}'; then
-            ok "來源 $addr → table $SRC_TABLE"
-        else
-            ng "$CORP_IF 沒有 IPv4 或缺少 from $addr lookup $SRC_TABLE"
-        fi
-    elif ! is_none "$CORP_ADDR"; then
+    if ! is_none "$CORP_ADDR"; then
         ip rule | grep_q "from $CORP_ADDR lookup $SRC_TABLE" && ok "來源 $CORP_ADDR → table $SRC_TABLE" || ng "沒有 from $CORP_ADDR lookup $SRC_TABLE"
     fi
     ip rule | grep_q "fwmark $MARK lookup $TABLE" && ok "fwmark $MARK → table $TABLE" || ng "沒有 fwmark $MARK lookup $TABLE"

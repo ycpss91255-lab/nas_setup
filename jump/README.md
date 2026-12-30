@@ -34,8 +34,7 @@
 - `corp_dyn` 的目的地在 prerouting(從 `CORP_IF`、`UPLINK_IF` 進來的不打)與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
 - DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
-- 公司側使用 DHCP 時，設 `CORP_ADDR=auto`。即使對方不在 `CORP_NETS`，本機以公司側位址回覆 ping 或 SSH 時也會經 `CORP_IF` 送出。一般未綁定來源的流量與實驗室轉送沿用原本的分流規則，無須擴大 `CORP_NETS`。
-- 固定 IPv4 和 `auto` 都由 netplan 在 `SRC_TABLE` 加入 `default via CORP_GW`。固定 IPv4 的來源規則也由 netplan 管理。`auto` 則由 `here` 立即執行一次 dispatcher，之後每逢 `CORP_IF` 的 `up` 或 `dhcp4-change`，讀取第一個 scope global IPv4，以 `SRC_PRIORITY` 更新 `from <目前位址> lookup SRC_TABLE`。`down` 時刪除規則。`check` 會核對目前位址、優先順序和路由表，沒有位址也會報錯。
+- 依來源選路由:設了 `CORP_ADDR` 時，netplan 多一條 `table SRC_TABLE` 的 `default via CORP_GW`,以及 `from CORP_ADDR → SRC_TABLE`(priority `SRC_PRIORITY`)。來源位址是 `CORP_ADDR` 的封包固定經 `CORP_IF` 送出;沒有綁定來源的流量與實驗室轉送仍走上行，fail-closed 不變。netplan 改完用 `netplan generate`、`nmcli connection reload`、`nmcli device reapply <CORP_IF>` 套用，網卡不會斷線(`reapply` 失敗才改用 `connection up`)。
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
 - 不要 enable `nftables.service`:它的 `/etc/nftables.conf` 通常第一行是 `flush ruleset`。
 
@@ -67,8 +66,8 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `UPLINK_DNS_PRIORITY`、`CORP_DNS_PRIORITY` | 上行、公司側連線的 `ipv4.dns-priority`(數字小的拿到 `~.`,要正數) | `50`、`200` |
 | `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
-| `CORP_ADDR` | `none` 停用來源路由，`auto` 追蹤公司側 DHCP 位址，也可填固定 IPv4 | `none` |
-| `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，請保留給這條規則專用，兩者都不能和 `TABLE` 相同 | `217`、`215` |
+| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP**(要先在公司那一側固定下來);來源是這個位址的封包固定經公司側送出,`none` = 不加 | `none` |
+| `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，不能和 `TABLE` 相同 | `217`、`215` |
 | `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
@@ -125,14 +124,14 @@ sudo bash jump/split-routing.sh confirm
 - 請把 `corp-ssh.sh` 和 `lab-corp-ssh.bash-completion` 放在同一目錄。先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf`。
 
 ```bash
-jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user operator --lab-net 192.0.2.0/24
+jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25,203.0.113.0/28 --admin-user operator --lab-net 192.0.2.0/24
 ```
 
 - **開放狀態會跨重開機保留。** `allow` 或 `deny` 成功後會將狀態寫入 `/var/lib/lab-corp-ssh/mode`。開機時 `lab-corp-ssh-restore.service` 在 `lab-guard.service` 之後、SSH 啟動前執行 `lab-corp-ssh restore`。只有讀到 `allow` 才開放，檔案不存在或內容無效時一律關閉。還原結果會以 `lab-corp-ssh` 標籤記入 syslog。
-- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。從只允許管理者登入的舊版升級或變更設定前，請先從實驗室端執行 `deny`，安裝完成後再視需要執行 `allow`。沿用舊網段設定升級後，重跑 `allow` 會就地替換舊的 `ip saddr` 規則並補上缺少的 ping 規則。若要改用 `any`，先執行 `deny`，再重新安裝並執行 `allow`。
+- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。從只允許管理者登入的舊版升級或變更設定前，請先從實驗室端執行 `deny`，安裝完成後再視需要執行 `allow`。舊版已開放 SSH 時，升級後可再執行一次 `allow` 補上 ping 規則，或等下次開機自動還原。
 - 指令安裝於 `/usr/local/sbin/lab-corp-ssh`，並在管理者的 `~/bin` 建立連結。`/usr/local/sbin` 也在 `PATH` 中。`~/.profile` 只會在登入時將已存在的 `~/bin` 加入 `PATH`，舊的 shell 請重新登入，或先用完整路徑執行。
 - 安裝程式將 Bash 補全檔寫入 `/usr/share/bash-completion/completions/lab-corp-ssh`。啟用 bash-completion 後，按 Tab 可補全子指令、安裝選項及語言。預設顯示英文，`--lang en` 或 `--lang zh` 可放在子指令前後，例如 `lab-corp-ssh status --lang zh` 顯示繁體中文。
-- `allow` 期間，nft 依入站介面放行 `CORP_IF` 的 TCP 22 新連線與 IPv4 ping。`--corp-nets` 只限制 sshd 的登入與轉送來源。預設 `any` 涵蓋所有能通過防火牆的非 `LAB_NET` 來源。指定多個 IPv4 CIDR 時以逗號分隔，請避開 `LAB_NET`。指定網段以外的非實驗室來源仍無法登入。
+- `allow` 期間，nft 對從 `CORP_IF` 進入且來源屬於 `CORP_SSH_NETS` 的封包放行 TCP 22 新連線；從 `CORP_IF` 進入的 IPv4 ICMP echo-request（ping）不限來源一律放行。`--corp-nets` 為必填，指定多個 IPv4 CIDR 時以逗號分隔，請避開 `LAB_NET`。
 - 管理帳號（`ADMIN_USER`）即使在 `allow` 期間也不能從公司端登入，只能從 `LAB_NET` 登入。一般帳號（含 LDAP 使用者）沿用跳板機的認證設定，可用密碼或 SSH 公鑰登入。
 - 公司端只開放 SSH 的 `direct-tcpip` 到 `*:22`（`AllowTcpForwarding local` 和 `PermitOpen *:22`）。可用 `ssh -J` 連到跳板機可達的任一主機 TCP 22。實驗室來源仍禁止 TCP 轉送。遠端轉送、隧道、Agent、StreamLocal 與 X11 轉送都維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
@@ -207,7 +206,7 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf         
 sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full   # 連 lab_egress 一起移除
 ```
 
-- 移除 `lab_split`、netplan 檔、公司網域的 dnsmasq 設定、dispatcher,刪掉 fwmark 規則與 table。啟用來源路由時也刪除 `SRC_PRIORITY` 規則並清空 `SRC_TABLE`。
+- 移除 `lab_split`、netplan 檔、公司網域的 dnsmasq 設定、dispatcher,刪掉 fwmark 規則與 table。
 - 上行連線改回備份裡的 never-default、metric、DNS 設定;`/etc/netplan` 裡和備份不同的檔案換回備份。
 - 預設保留 `lab_egress`(沒載入就重新載入),公司側仍然只出公司;`--full` 才移除它和它的服務。
 - `lab_guard` 不會被移除。
@@ -232,7 +231,6 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full  
 | `/etc/systemd/system/lab-egress.service`、`lab-guard.service`、`lab-split.service` | 開機載入 |
 | `/run/lab-split.nft` | 目前載入的 `lab_split`(依當下的實驗室網卡名稱產生) |
 | `/etc/NetworkManager/dispatcher.d/90-lab-split` | 實驗室網卡換名時重載 |
-| `/etc/NetworkManager/dispatcher.d/91-lab-corp-src` | 僅 `CORP_ADDR=auto` 安裝，追蹤公司側 IPv4 |
 | `/etc/netplan/60-lab-split.yaml` | 公司側路由、table、fwmark 規則、搜尋網域 |
 | `/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf` | 公司網域轉給 `CORP_DNS`,寫入 `corp_dyn` |
 
