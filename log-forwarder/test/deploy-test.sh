@@ -516,7 +516,7 @@ done
 echo keep > "$dir/.other.new"
 : > "$WORK/docker.log"
 rc=0; out="$(remove -y 2>&1)" || rc=$?
-check "remove 沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 .other.new extra state" "$rc $(ups) $(ls -A "$dir" | xargs)"
+check "remove 沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 .other.new extra state" "$rc $(ups) $(LC_ALL=C ls -A "$dir" | xargs)"
 check "remove 保留使用者的 .other.new" keep "$(cat "$dir/.other.new" 2>/dev/null)"
 for f in state extra; do
     check "remove 提示保留 $f" yes "$(grep -q "$f" <<<"$out" && echo yes || echo no)"
