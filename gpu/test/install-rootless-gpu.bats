@@ -336,12 +336,12 @@ teardown() { common_teardown; }
     refute_calls '^udevadm'
 }
 
-@test "here 用 tmpfiles.d 讓 /run/cdi 開機就存在(rootless dockerd 啟動時沒有這個目錄就看不到 spec)" {
+@test "here 使用相容於 Ubuntu 22.04 的 tmpfiles.d 規則，開機建立 /run/cdi" {
     x86_gpu; with_refresh_unit
     rmdir "$R/var/run/cdi"
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
-    grep -qx 'd /run/cdi :0755 :root :root -' "$R/etc/tmpfiles.d/nas-rootless-gpu.conf"
+    grep -qx 'd /run/cdi 0755 root root -' "$R/etc/tmpfiles.d/nas-rootless-gpu.conf"
     [ -d "$R/var/run/cdi" ]
 }
 
@@ -574,9 +574,12 @@ teardown() { common_teardown; }
     run "$SCRIPT" here
     [ "$status" -eq 0 ]
     rm "$R/var/lib/rootless-gpu/nvidia.yaml"
+    cp "$R/etc/cdi/nvidia.yaml" "$T/current.yaml"
     run "$SCRIPT" remove
     [ "$status" -eq 0 ]
     [[ "$output" == *"警告"*"/var/lib/rootless-gpu/nvidia.yaml"* ]]
+    [ -s "$R/etc/cdi/nvidia.yaml" ]
+    cmp "$T/current.yaml" "$R/etc/cdi/nvidia.yaml"
     [ ! -e "$R/etc/tmpfiles.d/nas-rootless-gpu.conf" ]
     [ ! -e "$R/var/lib/rootless-gpu/state" ]
 }

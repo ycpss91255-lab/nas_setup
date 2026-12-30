@@ -12,13 +12,19 @@ setup() {
     rm -f "$SRC" "$KEY"
     stub curl 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo "fake key" > "$2"; fi; shift; done'
     stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"; echo "fpr:::::::::${FAKE_FPR:-'"$FPR"'}:"'
+    stub date 'echo "${T##*/}"'
     stub apt-get
     stub systemctl
     stub docker 'echo nas-node-exporter'
     stub dpkg-query 'p="${@: -1}"; case ",${FAKE_INSTALLED:-}," in *",$p,"*) printf "install ok installed" ;; *) exit 1 ;; esac'
     setup_done
 }
-teardown() { setup_ok || return 0; rm -f "$SRC" "$KEY" "$PIN" /etc/apt/sources.list.d/zz-test-*; common_teardown; }
+teardown() {
+    setup_ok || return 0
+    rm -f "$SRC" "$KEY" "$PIN" /etc/apt/sources.list.d/zz-test-*
+    rm -rf "/var/backups/docker-apt-${T##*/}"
+    common_teardown
+}
 PIN=/etc/apt/preferences.d/docker-official
 PIN_TEXT='Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
 Pin: origin download.docker.com
@@ -197,9 +203,9 @@ stub_extra_key() {
     [ "$status" -eq 0 ]
     [ ! -e /etc/apt/sources.list.d/docker.list ]
     [ -e /etc/apt/sources.list.d/other.list ]
-    ls /var/backups/docker-apt-*/docker.list
+    [ -f "/var/backups/docker-apt-${T##*/}/docker.list" ]
     [ -f "$SRC" ]
-    rm -rf /etc/apt/sources.list.d/other.list /var/backups/docker-apt-*
+    rm -f /etc/apt/sources.list.d/other.list
 }
 
 @test "docker-engine:重跑時不升級已經裝好的套件(不重啟 docker)" {
@@ -403,7 +409,7 @@ upgrade_setup() {
     echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$legacy"
     run bash "$S" check
     [ "$status" -ne 0 ]
-    [[ "$output" == *"NG"*"舊格式"*"$legacy"*"sudo bash docker-engine.sh here"*"docker.sources"* ]]
+    [[ "$output" == *"NG"*"舊格式"*"$legacy"*"sudo bash onboard/docker-engine.sh here"*"docker.sources"* ]]
     [[ "$output" != *"沒有官方 apt 來源"* ]]
     run bash "$S" here
     [ "$status" -eq 0 ]
@@ -423,15 +429,55 @@ upgrade_setup() {
     [[ "$output" == *"$LEGACY"*"/var/backups/docker-apt-"* ]]
 }
 
-@test "docker-engine：忽略 Enabled 為 no 的 DGX 段落" {
+@test "docker-engine：新舊來源並存時，check 列出所有舊檔，執行 here 後通過" {
     official_installed
-    dgx_source
-    printf 'Enabled: no\n\nTypes: deb\nURIs: https://download.docker.com/linux/ubuntu\nEnabled: yes\n' >> /etc/apt/sources.list.d/zz-test-dgx.sources
     run bash "$S" here
     [ "$status" -eq 0 ]
-    [ ! -e "$PIN" ]
+    legacy=/etc/apt/sources.list.d/zz-test-docker.list
+    sed -n 's/^URIs: /deb /p' "$SRC" > "$legacy"
+    cp "$legacy" "${legacy%.list}-extra.list"
+    for state in valid broken; do
+        if [ "$state" = broken ]; then : > "$SRC"; fi
+        run bash "$S" check
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"NG   舊格式 $legacy，執行 sudo bash onboard/docker-engine.sh here"* ]]
+        [[ "$output" == *"NG   舊格式 ${legacy%.list}-extra.list"* ]]
+        [[ "$output" != *"OK   apt 來源"* ]]
+    done
+    run bash "$S" here
+    [ "$status" -eq 0 ]
     run bash "$S" check
     [ "$status" -eq 0 ]
+}
+
+@test "docker-engine：移走舊來源後更新失敗，提示重跑 here 並可恢復" {
+    official_installed
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    mv "$SRC" /etc/apt/sources.list.d/zz-test-docker.list
+    stub apt-get 'exit 100'
+    run bash "$S" here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"重跑 sudo bash onboard/docker-engine.sh here"* ]]
+    [ ! -e "$SRC" ]
+    stub apt-get
+    run bash "$S" here
+    [ "$status" -eq 0 ]
+    run bash "$S" check
+    [ "$status" -eq 0 ]
+}
+
+@test "docker-engine：忽略 APT 停用的 DGX 段落，允許大小寫與值前後空白" {
+    official_installed
+    for value in No FALSE 0 oFf Disable WITHOUT; do
+        dgx_source
+        printf 'eNaBlEd: \t%s \t\n\nTypes: deb\nEnabled: yes\n' "$value" >> /etc/apt/sources.list.d/zz-test-dgx.sources
+        run bash "$S" here
+        [ "$status" -eq 0 ]
+        [ ! -e "$PIN" ]
+        run bash "$S" check
+        [ "$status" -eq 0 ]
+    done
 }
 
 @test "docker-engine：停用段落不影響後續 Enabled 為 yes 或未指定的 DGX 段落" {
