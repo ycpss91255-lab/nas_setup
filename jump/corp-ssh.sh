@@ -52,9 +52,9 @@ def scan_lang(args):
 
 def usage():
     return t("""Usage: lab-corp-ssh allow|deny|status|restore [--lang en|zh]
-       lab-corp-ssh install --corp-if IFACE --corp-nets CIDRS --admin-user USER --lab-net CIDR [--sshd-dropin PATH] [--dry-run] [--lang en|zh]""",
+       lab-corp-ssh install --corp-if IFACE [--corp-nets any|CIDRS] --admin-user USER --lab-net CIDR [--sshd-dropin PATH] [--dry-run] [--lang en|zh]""",
              """用法：lab-corp-ssh allow|deny|status|restore [--lang en|zh]
-      lab-corp-ssh install --corp-if 網卡 --corp-nets 公司網段 --admin-user 管理者 --lab-net 實驗室網段 [--sshd-dropin 路徑] [--dry-run] [--lang en|zh]""")
+      lab-corp-ssh install --corp-if 網卡 [--corp-nets any|公司網段] --admin-user 管理者 --lab-net 實驗室網段 [--sshd-dropin 路徑] [--dry-run] [--lang en|zh]""")
 
 
 def run(*args):
@@ -71,7 +71,9 @@ def validate(c):
     ):
         if not re.fullmatch(pattern, c[key]):
             raise ValueError(t(f"Invalid {key} format", f"{key} 格式錯誤"))
-    for net in [c["LAB_NET"], *c["CORP_SSH_NETS"].split(",")]:
+    sources = c["CORP_SSH_NETS"]
+    nets = [] if sources == "any" else sources.split(",")
+    for net in [c["LAB_NET"], *nets]:
         try:
             if not re.fullmatch(r"[0-9.]+/[0-9]{1,2}", net):
                 raise ValueError
@@ -120,6 +122,7 @@ def install(args):
     if "ADMIN_USER" not in c:
         raise ValueError(usage())
     user = c["ADMIN_USER"]
+    c.setdefault("CORP_SSH_NETS", "any")
     c.setdefault("SSHD_DROPIN", f"/etc/ssh/sshd_config.d/50-{user}.conf")
     validate(c)
     current = (root / c["SSHD_DROPIN"][1:]).read_bytes()
@@ -198,12 +201,14 @@ def rules():
 
 
 def matches_rule(existing, c, tag):
+    return list(existing.values()) == [f'iifname "{c["CORP_IF"]}" {filters[tag]}']
+
+
+def legacy_ssh_rule(existing, c):
     if len(existing) != 1:
         return False
-    if tag == "corp-ping":
-        return next(iter(existing.values())) == f'iifname "{c["CORP_IF"]}" {filters[tag]}'
     prefix = f'iifname "{c["CORP_IF"]}" ip saddr '
-    suffix = " " + filters[tag]
+    suffix = " " + filters["corp-ssh"]
     line = next(iter(existing.values()))
     if not line.startswith(prefix) or not line.endswith(suffix):
         return False
@@ -214,13 +219,14 @@ def matches_rule(existing, c, tag):
         actual = {ipaddress.IPv4Network(net.strip()) for net in sources.split(",")}
     except ValueError:
         return False
-    return actual == {ipaddress.IPv4Network(net) for net in c["CORP_SSH_NETS"].split(",")}
+    return c["CORP_SSH_NETS"] == "any" or actual == {ipaddress.IPv4Network(net) for net in c["CORP_SSH_NETS"].split(",")}
 
 
 def changed(original, c):
     pattern = rb"(?m)^([ \t]*Match[ \t]+User[ \t]+" + re.escape(c["ADMIN_USER"].encode())
     pattern += rb"[ \t]+Address[ \t]+\*,!" + re.escape(c["LAB_NET"].encode()) + rb")([ \t]*\r?)$"
-    extra = (",!" + c["CORP_SSH_NETS"].replace(",", ",!")).encode()
+    sources = c["CORP_SSH_NETS"]
+    extra = b",!*" if sources == "any" else (",!" + sources.replace(",", ",!")).encode()
     data, count = re.subn(pattern, rb"\1" + extra + rb"\2", original)
     if count != 1:
         raise ValueError(t("Expected exactly one matching administrator Match directive", "找不到唯一符合設定的管理者 Match 條件"))
@@ -229,7 +235,12 @@ def changed(original, c):
 
 def verify_access(c):
     admin = c["ADMIN_USER"]
-    addr = next(ipaddress.IPv4Network(c["CORP_SSH_NETS"].split(",")[0]).hosts())
+    sources = c["CORP_SSH_NETS"]
+    if sources == "any":
+        lab = ipaddress.IPv4Network(c["LAB_NET"])
+        addr = next(a for a in ("198.51.100.1", "203.0.113.1") if ipaddress.IPv4Address(a) not in lab)
+    else:
+        addr = next(ipaddress.IPv4Network(sources.split(",")[0]).hosts())
 
     def effective(user):
         context = f"user={user},addr={addr},host=x,laddr=127.0.0.1,lport=22"
@@ -336,12 +347,12 @@ def allow():
     except errors:
         write(drop, original, mode)
         raise
-    nets = ", ".join(c["CORP_SSH_NETS"].split(","))
     for tag, existing in rules().items():
+        rule = f'iifname "{c["CORP_IF"]}" {filters[tag]}'
         if not existing:
-            source = "" if tag == "corp-ping" else f"ip saddr {{ {nets} }} "
-            rule = f'iifname "{c["CORP_IF"]}" {source}{filters[tag]}'
             run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
+        elif tag == "corp-ssh" and legacy_ssh_rule(existing, c):
+            run("nft", "replace", "rule", *chain, "handle", next(iter(existing)), rule, f'comment "{tag}"')
         elif not matches_rule(existing, c, tag):
             raise ValueError(t(f"Duplicate or mismatched {tag} rule", f"{tag} 規則重複或內容不符"))
     save_mode("allow")
