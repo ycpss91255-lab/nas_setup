@@ -47,11 +47,17 @@ if [ "$status" = PROBLEM ]; then
 else
     stamp="$(field recovered)"
 fi
-[[ "$stamp" =~ ^[0-9]+$ ]] || stamp="$now"
-time="$(date -u -d "@$((10#$stamp + offset))" '+%H:%M')"
+host_down="Host down: no response for 3 checks"
+delay=0
+if ! [[ "$stamp" =~ ^[0-9]+$ ]]; then
+    stamp="$now"
+elif [[ "$status" == PROBLEM && "$trigger" == "$host_down" ]]; then
+    delay=3600
+fi
+time="$(date -u -d "@$((10#$stamp - delay + offset))" '+%H:%M')"
 
 case "$trigger" in
-    "Host down:"*)
+    "$host_down")
         problem="Host down: $zhost has not responded since $time (3 checks, 90 min)."
         recovery="Host up: $zhost responding again since $time." ;;
     "Lab uplink down"*)
