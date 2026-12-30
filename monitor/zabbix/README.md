@@ -260,7 +260,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 不用 RFC 5424:NAS 的 Syslog 伺服器收到 5424 時會把訊息存成 `zabbix-alert- …`(多一個 `-`),收到 3164 時存成 `zabbix-alert: …`,和其他節點一致(實測)。
   - RFC 3164 的時間沒有時區,NAS 當成自己的當地時間。server 容器是 UTC,所以時間用 `SYSLOG_TZ` 換算成 NAS 的當地時間(固定差距，不處理夏令時間)。
 - 一次性執行的 `zabbix-alert`(`docker compose run`)本身的輸出也會被 log-forwarder 送進 Syslog,tag 是容器名稱 `zabbix-alert-run-<亂碼>`,等級 info,不會寄信。
-- 範圍：有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、`Lab certificates`、uplink down 與機器下線,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
+- 範圍：有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、`Lab certificates`,以及 uplink down、機器下線,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
 - 避免洗信:
   - 每個問題只送一次(一個 escalation step),恢復時再送一則。
   - 同一個 trigger 在 `SYSLOG_RATE_LIMIT` 秒內只送一次 PROBLEM;被略過的那次也不送 RECOVERY。限流紀錄保留 7 天，已送出的事件紀錄等 RECOVERY 送出才刪除。紀錄放在 server 容器的 `/tmp`,容器重建後重新計算。

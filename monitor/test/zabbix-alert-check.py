@@ -218,6 +218,8 @@ def check_config(auth):
         errors.append("action missing or disabled")
     else:
         conds = {(c["conditiontype"], c["operator"], c["value"]) for c in act[0]["filter"]["conditions"]}
+        tagged = {(c["conditiontype"], c["operator"], c["value"], c.get("value2", ""))
+                  for c in act[0]["filter"]["conditions"]}
         if ("4", "5", "3") not in conds:
             errors.append("action has no severity >= Average condition")
         if ("1", "0", dns["hostid"]) not in conds:
@@ -226,7 +228,7 @@ def check_config(auth):
             errors.append("action does not cover Lab certificates")
         if ("3", "2", "Lab uplink down") not in conds:
             errors.append("action does not cover the uplink down trigger")
-        if ("26", "0", "host-down") not in conds:
+        if ("26", "0", "host-down", "lab-mail") not in tagged:
             errors.append("action does not cover the host down event tag")
         if ("16", "11", "") not in conds:
             errors.append("action does not skip suppressed problems")
