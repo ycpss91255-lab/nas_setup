@@ -47,6 +47,7 @@
 - [節點端](#節點端)
 - [腳本做了什麼](#腳本做了什麼)
 - [看紀錄](#看紀錄)
+- [會寄信的事件](#會寄信的事件)
 
 ## NAS 端(網頁，只做一次)
 
@@ -115,3 +116,18 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 
 - **NAS 網頁**:Syslog 伺服器 → Syslog 檢視器。
 - **SSH 到 NAS**:`/share/<磁碟區>/syslog/messages`,用 `grep 主機名稱` 篩選某台節點。
+
+## 會寄信的事件
+
+NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有合併或限流設定，頻率由各來源自己控制。
+
+| 類別 | 路徑 | 寄信條件 | 合併規則 |
+|---|---|---|---|
+| 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 節點 Err 以上的紀錄(例如硬碟錯誤、服務啟動失敗) | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
+| 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動)) | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
+| 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
+| 容器紀錄 | [`log-forwarder/`](../log-forwarder/) | 訊息開頭是 `[ERROR]`、`ERROR:`、`error:`、`Traceback`、`<字> failed:` | CoreDNS 的 `[ERROR] plugin/errors:` 降成 Warning;Traceback 只有第一行算 Err |
+| Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次 | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
+| 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線、對外線路中斷等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average);恢復也寄 | 每個問題只送一次;同一 trigger 在 `SYSLOG_RATE_LIMIT`(預設 600 秒)內只送一次 |
+| 跳板公司路由同步 | [`gateway/`](../gateway/) | 同步連續失敗達 `FAIL_ALERT`(預設 5)次(功能合併後生效) | 每段連續失敗只寄一次，恢復時歸零 |
+| 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |
