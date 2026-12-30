@@ -96,7 +96,7 @@ git worktree add ../pr-<N> pr-<N>
 - 有這個 repo,`git pull` 到最新的 main。
 - 在實驗室網段上，直接連得到新機器(不要經過 tailscale)。
 - 要準備 node-exporter 映像檔，所以電腦要有 docker(見 [README.md「步驟與腳本」](README.md#步驟與腳本))。
-- 新機器要連得到 Ubuntu 的 apt 來源(`ldap`、`folders`、`syslog` 會裝 sssd、nfs-common、rsyslog 等套件);第 6 步的 docker-ce 另外要連得到 Docker 官方的 apt 來源。
+- 新機器要連得到 Ubuntu 的 apt 來源(`ldap`、`folders`、`syslog`、`hostaudit` 會裝 sssd、nfs-common、rsyslog、auditd 等套件);第 6 步的 docker-ce 另外要連得到 Docker 官方的 apt 來源。
 
 ### 設定檔與類別
 
@@ -217,7 +217,7 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 `onboard.sh` 在管理用電腦執行，透過 SSH 依序做這些步驟(各步驟做什麼見 [README.md「步驟與腳本」](README.md#步驟與腳本)):
 
 ```text
-hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify
+hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog hostaudit monitor gpu-exporter verify
 ```
 
 - `ldapca` 只在設定檔有 `LDAP_CA` 時做(見 [README.md「設定檔」](README.md#設定檔))。
@@ -257,7 +257,7 @@ bash onboard/onboard.sh --config onboard/onboard.conf \
 
 ### 一次做完
 
-各類別都不用跳過 `docker`。設定檔填好 `NAS_NFS_ADMIN` 後，執行下列指令就能一次完成第 4~6 步的 NFS 允許名單、Docker、syslog 和監控程式安裝。
+各類別都不用跳過 `docker`。設定檔填好 `NAS_NFS_ADMIN` 後，執行下列指令就能一次完成第 4~6 步的 NFS 允許名單、Docker、syslog、主機稽核和監控程式安裝。
 
 ```bash
 bash onboard/onboard.sh --config onboard/onboard.conf \
@@ -325,6 +325,8 @@ sudo bash ldap/install-rootless-docker.sh check
 ### syslog
 
 `onboard.sh` 的 `syslog` 步驟會設定轉送。節點只把 auth/authpriv 的全部紀錄，和其他類別 warning 以上的紀錄送到 NAS(見 [`../syslog/README.md`](../syslog/README.md))。
+
+接著 `hostaudit` 會啟用 auditd，把檔案異動事件以 `authpriv.info` 轉送到 NAS。在節點執行 `sudo bash onboard/host-audit.sh check` 可確認本機設定與程序。新開的互動式 Bash 會顯示歷史紀錄時間，zsh 和 fish 不適用。若 `~/.bashrc` 重新指定 `PROMPT_COMMAND`，會覆蓋自動寫入歷史檔的設定。
 
 確認方式：到 NAS 網頁的 Syslog 伺服器 → Syslog 檢視器，用主機名稱篩選，看得到 `verify` 送出的 `onboard-verify` 那一筆才算完成。也可以看 `syslog` 步驟送出的 `install-syslog:`,或管理帳號 SSH 登入、sudo 的紀錄。
 
