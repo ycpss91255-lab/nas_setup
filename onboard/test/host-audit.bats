@@ -18,7 +18,7 @@ setup() {
     stub systemctl '[ "$*" != "restart auditd" ]'
     stub service
     stub augenrules
-    stub auditctl 'case "$1" in -s) echo "enabled 1";; -l) cat /etc/audit/rules.d/50-nas-audit.rules;; esac'
+    stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 4.1.2";; -l) cat /etc/audit/rules.d/50-nas-audit.rules;; esac'
     stub pgrep
     stub cat 'if [ "$1" = /proc/cmdline ]; then echo "audit=1"; else exec /bin/cat "$@"; fi'
     setup_done
@@ -180,4 +180,11 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
     stub auditctl "case \"\$1\" in -s) echo 'enabled 1';; -l) grep -v msgtype=BPF $rules;; esac"
     run s check
     [ "$status" -eq 1 ]
+}
+
+@test "hostaudit:auditd 3.x 的外掛只給兩個參數" {
+    stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 3.1.2";; -l) cat /etc/audit/rules.d/50-nas-audit.rules;; esac'
+    run s here
+    [ "$status" -eq 0 ]
+    grep -qx 'args = LOG_INFO LOG_AUTHPRIV' "$plugin"
 }
