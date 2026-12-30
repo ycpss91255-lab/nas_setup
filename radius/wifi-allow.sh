@@ -580,7 +580,11 @@ PY
     return "$rc"
 }
 
-if [ "$CMD" != restore ] || (load) >/dev/null 2>&1; then load; fi
+if [ "$CMD" != restore ] || (load) >/dev/null 2>&1; then
+    load
+elif [ "$ALLOW_REMOVED" = 0 ]; then
+    die "現行名單格式有誤，無法計算會移除幾台;確定要還原就加 --allow-removed"
+fi
 case "$CMD" in
     list)
         echo "模式:$MODE(共 ${#ORDER[@]} 台)"
@@ -695,7 +699,7 @@ case "$CMD" in
 esac
 
 render > "$WORK/new"
-if [ -f "$FILE" ] && cmp -s "$WORK/new" "$FILE"; then
+if [ "$CMD" != restore ] && [ -f "$FILE" ] && cmp -s "$WORK/new" "$FILE"; then
     rc=10
     [ -z "$SUM" ] || push 1 || rc=$?
     case "$rc" in
