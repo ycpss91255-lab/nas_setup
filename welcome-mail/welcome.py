@@ -59,6 +59,7 @@ class Consumer:
     def __init__(self, directory, send, report_err):
         self.state = directory / "notified.json"
         self.fault = directory / "fault"
+        self.mail_fault = directory / "fault-mail"
         self.refreshed = False
         self.send = send
         self.report_err = report_err
@@ -70,17 +71,16 @@ class Consumer:
         tmp.write_text(json.dumps(self.notified))
         tmp.replace(self.state)
 
-    def clear_fault(self):
-        self.fault.unlink(missing_ok=True)
-        _unwritten_faults.pop(self.fault, None)
+    def clear_fault(self, path):
+        path.unlink(missing_ok=True)
+        _unwritten_faults.pop(path, None)
 
     def syncrepl_refreshdone(self):
         if not self.initial:
             self.notified = load_state(self.state)
         self.save()
         self.initial = False
-        if read_fault(self.fault) != "mail":
-            self.clear_fault()
+        self.clear_fault(self.fault)
         self.refreshed = True
 
     def syncrepl_entry(self, dn, attrs, uuid):
@@ -102,13 +102,12 @@ class Consumer:
             return
         self.notified[uuid] = True
         self.save()
-        self.clear_fault()
+        self.clear_fault(self.mail_fault)
 
 
 def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3):
-    fault = state_dir / "fault"
-
     def report_once(kind, message):
+        fault = state_dir / ("fault-mail" if kind == "mail" else "fault")
         if read_fault(fault) == kind:
             return
         report_err(message)
