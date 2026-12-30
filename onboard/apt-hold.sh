@@ -58,8 +58,8 @@ done
 
 case "$cmd" in
     here)
-        if cmp -s "$FILE" <(expected); then
-            log "$FILE 內容相同,不用改"
+        if cmp -s "$FILE" <(expected) && [ "$(stat -c %a "$FILE")" = 644 ]; then
+            log "$FILE 內容與權限相同,不用改"
             exit 0
         fi
         log "寫入 $FILE"
