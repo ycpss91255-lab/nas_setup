@@ -19,7 +19,7 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ "$status" -eq 0 ]
     [ "$(cat "$T/hn")" = node-01 ]
     grep -qx '127.0.1.1 node-01' /etc/hosts
-    ! grep -q old-name /etc/hosts
+    ! grep -q old-name /etc/hosts || false
     ls /etc/hosts.bak-* >/dev/null
 }
 

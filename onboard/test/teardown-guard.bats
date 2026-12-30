@@ -1,17 +1,18 @@
 #!/usr/bin/env bats
 
-FILES=(/etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/shadow /etc/group /etc/gshadow)
+FILES=(/etc/bash.bashrc /etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/shadow /etc/group /etc/gshadow)
 EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
        /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud /etc/sssd /etc/chrony
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
        /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
        /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources
-       /var/lib/tailscale /etc/systemd/system/docker.socket.d /etc/nas-folders.conf /home/opsadmin /home/olduser
+       /var/lib/tailscale /etc/systemd/system/docker.socket.d /run/docker.sock /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
-       /home/alice "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account admin-key admin-password admin-rename docker-engine fleet fleet/hosts hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+       /etc/rsyslog.d/40-nas-audit-filter.conf
+       /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
+TARGETS=(admin-account admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -48,7 +49,7 @@ setup() {
              /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
              /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc \
              /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources \
-             /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /etc/nas-folders.conf \
+             /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /run/docker.sock /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \
              /root/.ssh/config /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf \
@@ -108,6 +109,7 @@ guard() {
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
+@test "teardown 防護:host-audit.bats 在非容器環境不動真實檔案" { guard host-audit; }
 @test "teardown 防護:verify.bats 在非容器環境不動真實檔案" { guard verify; }
 @test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }
 @test "teardown 防護:sshd-glob.bats 在非容器環境不動真實檔案" { guard sshd-glob; }

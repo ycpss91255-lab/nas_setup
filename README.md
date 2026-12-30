@@ -3,12 +3,12 @@
 NAS 相關的設定流程與腳本。以 QNAP(QuTS hero)為主，搭配 Debian / Ubuntu 節點。
 
 - 腳本都在**你自己的電腦**上執行，透過 SSH 設定目標機器。
-- 登入用的密碼在執行時輸入，不會存下來;`install-all.sh` 不用終端機時可加 `--password-stdin -y` 從標準輸入給。例外是查詢帳號 `ldap-reader`:它的密碼會存在每台節點的 `/etc/sssd/sssd.conf`。
+- 密碼依提示輸入。節點的 LDAP 查詢密碼保存在 `/etc/sssd/sssd.conf`。
 - 除 gateway 的 DHCP 與閘道操作外，NAS 初始設定請依文件在網頁上完成。
 
 **一般使用者**(登入節點、資料夾、docker、監控網頁、改密碼)看 [USAGE.md](USAGE.md)。
 
-## 目錄
+## 大綱
 
 - [使用說明(一般使用者)](USAGE.md)
 - [架構圖](#架構圖)
@@ -36,7 +36,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | 目錄 | 用途 |
 |---|---|
 | [`gateway/`](gateway/) | 實驗室 SIM 閘道切換、NAS 雙 DNS 與寄信驗證、公司路由同步、主機續租與[還原手冊](gateway/README.md#還原) |
-| [`onboard/`](onboard/) | 新機器一鍵上線：主機名稱、管理帳號、校時、LDAP、NAS 資料夾、docker、syslog,最後驗證;每一步也能單獨執行 |
+| [`onboard/`](onboard/) | 新機器一鍵上線：主機名稱、管理帳號、校時、LDAP、NAS 資料夾、docker、syslog、主機稽核(hostaudit)與監控,最後驗證;每一步也能單獨執行 |
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
@@ -81,48 +81,20 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 
 | 項目 | 詳細步驟 |
 |---|---|
-| LDAP 伺服器、群組、查詢帳號、使用者家目錄、NFS、`homes`、`lab-share`、`public-share`、備份 | [ldap/WORKFLOW.md 1-A](ldap/WORKFLOW.md#1-a-nas-第一次設定整套只做一次全部在-nas-網頁) |
+| LDAP 伺服器、群組、查詢帳號、使用者家目錄、NFS、`homes`、`lab-share`、`public-share`、備份 | [ldap/WORKFLOW.md 1-A](ldap/WORKFLOW.md#1-a-nas-第一次設定整套只做一次除了查詢帳號都在-nas-網頁) |
 | `syslog` 共用資料夾、Syslog 伺服器(只開 TCP)、寄信通知 | [syslog/README.md「NAS 端」](syslog/README.md#nas-端網頁只做一次) |
 
 ## 新增節點(完整流程)
 
-一個指令做完全部步驟(含管理帳號、校時與驗證)請看 [`onboard/`](onboard/),從頭到尾的順序看 [新機器上線手冊](onboard/RUNBOOK.md);下面是只用 `ldap/install-all.sh` 的流程。
+新節點先完成[事前準備](onboard/README.md#事前準備)，再從管理用電腦用 [`onboard/new-host.sh` 一個指令上線](onboard/README.md#一個指令上線)。腳本會處理 DHCP 保留、DNS、NFS、管理帳號、LDAP、Docker、監控與驗證。最後照[逐步處理](onboard/README.md#逐步處理)確認紀錄、加入 Zabbix 並處理舊帳號。
 
-1. **NAS 網頁**:`homes`、`lab-share`、`public-share` 的「編輯權限 → NFS 主機存取」加上新節點的 IP。
-   - 設定:`sys`、讀寫、secure、Squash 僅根使用者。
-   - 一台一台列節點的 IP。不要改成開放整個網段:同網段的其他裝置，以及經 NAT 進來、來源變成路由器 IP 的裝置(例如 Wi-Fi)會一起放行。
-2. **節點本身**:Ubuntu / Debian,能用密碼 SSH 登入，有一個能 sudo 的本機帳號。
-3. **你的電腦**:一條指令做完全部:
-   ```sh
-   bash ldap/install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
-        --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER> \
-        --allow-groups lab-admins,lab-users --sudo-groups lab-admins -y
-   ```
-   - 開頭一次問完密碼:`ldap-reader`、每台的本機帳號、`--ldap-admin` 的帳號。之後全部自動。
-   - 多台機器:`--host a@IP1,a@IP2`。
-   - 中途失敗，修好後加 `--from 2` ~ `--from 6` 接著跑。
-   - 節點有和 LDAP 使用者同名的本機帳號時，第 1 步中止、不修改任何機器(本機帳號會蓋掉 LDAP 帳號)。同一個人 → 加 `--merge-to-ldap <NAME>`,第 2 步把本機帳號併入 LDAP(家目錄保留、檔案改成 LDAP 的 uid/gid);不同人 → 改名其中一邊。詳見 [ldap/README.md「同名的本機帳號」](ldap/README.md#同名的本機帳號)。
-   - 不用終端機(自動化、批次):加 `--password-stdin -y`,密碼從標準輸入逐行給，順序同上(本機管理員第二台起空行 = 沿用前一個輸入);這時 `--allow-groups`、`--sudo-groups` 也要用參數給。
-4. **確認**:用 LDAP 帳號登入新節點，家目錄裡有 `nas-home`、`nas-lab-share`、`nas-public-share`,`docker ps` 不用 sudo;NAS 的 Syslog 檢視器看得到這台的紀錄;把這台加進 NAS 的 `Container/monitor/zabbix/nodes.yml`、重跑 `zabbix-setup` 容器後，監控網頁看得到它(見 [monitor/README.md「加減機器」](monitor/README.md#加減機器))。
-
-`install-all.sh` 依序做六步:
-
-| 步驟 | 腳本 | 做什麼 |
-|---|---|---|
-| 1 | `ldap/install-sssd-ldap.sh` | LDAP 登入、可登入群組、sudo 群組 |
-| 2 | `ldap/fix-local-uid.sh` | `--merge-to-ldap` 列出的同名本機帳號併入 LDAP;本機帳號改號，之後新增的本機帳號從 5000 起 |
-| 3 | `ldap/install-nas-folders.sh` | `~/nas-home`、`~/nas-lab-share`、`~/nas-public-share` |
-| 4 | `syslog/install-syslog.sh` | 重要紀錄送到 NAS、時區設成 Asia/Taipei(`--no-syslog` 跳過,`--timezone` 改時區) |
-| 5 | `monitor/client/install-node-exporter.sh` | 資源監控的 docker 容器(機器要已有 docker;`--no-monitor` 跳過) |
-| 6 | `ldap/install-docker-access.sh` | 預設拿掉 LDAP 群組在 rootful docker socket 的 ACL(#64;LDAP 帳號改用 `ldap/install-rootless-docker.sh` 的 rootless docker;`--no-docker-access` 跳過) |
-
-常用的值(NAS IP、網域、機器等)可以填在每支腳本最上面的「預設值」區塊，之後就不用每次輸入。
+既有主機若只需設定 LDAP、UID、NAS 資料夾、Syslog 和 node-exporter，並移除 LDAP 群組的 rootful Docker socket ACL，可用 [`ldap/install-all.sh`](ldap/install-all.sh)。它不處理網路保留、管理帳號、校時、Docker Engine 安裝或整機驗證。
 
 ## 其他操作
 
 - LDAP 帳號的新增、刪除，節點移除：[ldap/WORKFLOW.md](ldap/WORKFLOW.md)
 - LDAP 腳本細節：[ldap/README.md](ldap/README.md)
-- 讓 LDAP 帳號直接用 docker(不用 sudo):[ldap/README.md](ldap/README.md#install-docker-access)
+- [LDAP 帳號使用 rootless Docker](ldap/README.md#install-rootless-docker)
 - LDAP 停了(Wi-Fi、新登入失敗)怎麼檢查與恢復、各主機重連 sssd:[ldap/WORKFLOW.md](ldap/WORKFLOW.md#ldap-停了怎麼檢查與恢復)
 - syslog 細節、移除、看紀錄：[syslog/README.md](syslog/README.md)
 - 桌面節點的紀錄雜訊修正(只有裝 gdm3 的機器需要):[desktop/README.md](desktop/README.md)

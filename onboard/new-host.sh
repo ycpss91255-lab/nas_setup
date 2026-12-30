@@ -11,7 +11,7 @@ usage() {
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示,兩步驟驗證碼會顯示);
                 名單裡已經有就不登入
   3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap homes
-                folders engine rootless docker syslog monitor gpu-exporter verify。
+                folders engine rootless docker syslog hostaudit monitor gpu-exporter verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
@@ -24,7 +24,7 @@ usage() {
   --login USER             第一次登入用的帳號(安裝系統時建立的);管理帳號已經建好時不用給
   --from STEP              從這一步接著做,前面的不再做。步驟:
                            add-host nfs hostname admin tailscale timesync uid ldapca ldap homes
-                           folders engine rootless docker syslog monitor gpu-exporter verify
+                           folders engine rootless docker syslog hostaudit monitor gpu-exporter verify
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
@@ -326,12 +326,12 @@ for n in "${NAMES[@]}"; do
     printf '  %-20s %-15s %s\n' "$n" "${RIP[$n]}" "$st"
 done
 if [ ${#NODOCKER[@]} -gt 0 ]; then
-    echo "還要做:在 ${NODOCKER[*]} 裝好 docker(見 onboard/RUNBOOK.md「docker」),再接著做:" >&2
+    echo "還要做:在 ${NODOCKER[*]} 裝好 docker(見 onboard/README.md#docker),再接著做:" >&2
     resume "$DOCKER_STEP"
     exit 3
 fi
 if [ ${#NG[@]} -gt 0 ]; then
-    echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/RUNBOOK.md「移除舊的本機帳號」處理後,再驗證:" >&2
+    echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/README.md#移除舊的本機帳號 處理後,再驗證:" >&2
     resume verify
     exit 2
 fi

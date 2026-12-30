@@ -25,7 +25,7 @@ teardown() {
     common_teardown
 }
 v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,monitor "$@"; }
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,monitor "$@"; }
 
 @test "wifi:compose 有 WIFI_GROUP" {
     [ -n "$W" ]
@@ -155,7 +155,7 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
 @test "wifi:verify 同時在叢集群組的人不受影響(不用 DenyGroups)" {
     run v
     [ "$status" -eq 0 ]
-    ! grep -rqi 'DenyGroups' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null
+    ! grep -rqi 'DenyGroups' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/ 2>/dev/null || false
     ! grep -qi 'DenyGroups' /repo/onboard/verify.sh /repo/onboard/onboard.sh
 }
 

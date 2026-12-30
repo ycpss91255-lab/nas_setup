@@ -12,10 +12,11 @@ NAS 的 DHCP 小幫手(root 排程每分鐘執行，由 nas-dhcp-helper.sh insta
 
 從 <DIR>/requests/ 讀管理帳號放進來的請求檔(<id>.req,一行):
   add|del <名稱> <MAC> <IP>
-只接受這一種格式:名稱是小寫英數字與 -(1~32 字，開頭結尾不能是 -),
+  lease <秒數>（600 到 604800）
+名稱是小寫英數字與 -(1~32 字，開頭結尾不能是 -),
 MAC 是 aa:bb:cc:dd:ee:ff,IP 要在設定的網段與保留範圍內，不能是動態範圍、閘道、DNS、
 保護清單裡的位址。其他內容、符號連結、別人的檔案、太大的檔案一律拒絕。
-合法的請求才呼叫 QTS 自己的 qs_util 新增或刪除 DHCP 保留，讀回 nm_dhcpd.conf 與 dhcpd 設定、
+合法的請求才呼叫 QTS 自己的 qs_util 新增或刪除 DHCP 保留、調整租期，讀回 nm_dhcpd.conf 與 dhcpd 設定、
 確認 dhcpd 在跑、寫入後確認檔案權限，結果寫到 <DIR>/results/<id>.res。
 每筆請求以 local0.notice 送 syslog。同時只會有一個在執行。
 TXT
@@ -415,15 +416,93 @@ live_ok() {
     dhcpd_up || { WHY="dhcpd 沒有在跑"; return 1; }
 }
 
+lease_settings() {
+    netcfg | grep -v '^max_lease_time='
+    printf '%s\n' "$SECT" | grep -E '^(next_server|file_name|netbios_name_servers)=' | sort
+    awk '/^\[/ { section=$0 } /^[ \t]*reserved_ip[ \t]*=/ { print section, $0 }' "$NM_CONF"
+}
+
+lease_matches() {
+    [ "$(val max_lease_time)" = "$1" ] && awk -v n="$1" '
+        { sub(/#.*/, "") }
+        $1 == "default-lease-time" || $1 == "max-lease-time" {
+            count[$1]++
+            if ($0 !~ ("^[ \t]*" $1 "[ \t]+" n "[ \t]*;[ \t]*$")) bad=1
+        }
+        END { exit (bad || count["default-lease-time"] != 1 || count["max-lease-time"] != 1) }
+    ' "$DHCPD_CONF"
+}
+
+edit_lease() {
+    local id=$1 n=$2 key v dns before after backup="" rc=0 i msg="沒有變更" err=""
+    local -a args
+    (( n >= 600 && n <= 604800 )) || { reject "$id" "租期須為 600 到 604800 秒"; return; }
+    load_sect && netcheck || { reject "$id" "$WHY"; return; }
+    args=(-M dhcp -A edit -I "$IFACE" --max_lease_time "$n")
+    for key in dhcp_ip_range_s dhcp_ip_range_e dhcp_mask next_server file_name domain_name netbios_name_servers DNS_primary DNS_secondary option_routers; do
+        v=$(val "$key")
+        case "$key" in
+            file_name) [[ "$v" =~ ^[A-Za-z0-9._/-]*$ ]] ;;
+            domain_name) [[ "$v" =~ ^[A-Za-z0-9.-]*$ ]] ;;
+            *) [ -z "$v" ] || ipok "$v" ;;
+        esac || { reject "$id" "$key 格式不符"; return; }
+        case "$key" in
+            DNS_primary) dns=$v ;;
+            DNS_secondary)
+                [ -z "$v" ] || dns="${dns:+$dns,}$v"
+                args+=(--domain_name_servers "$dns") ;;
+            *) args+=("--$key" "$v") ;;
+        esac
+    done
+    before=$(lease_settings) || { reject "$id" "無法讀取保留"; return; }
+    if [ "$(val max_lease_time)" != "$n" ]; then
+        backup=$(mktemp -d "$WORK/backup-$(date +%Y%m%d-%H%M%S)-XXXXXX") &&
+            (umask 077; cp "$NM_CONF" "$DHCPD_CONF" "$backup/" && chmod 600 "$backup"/*) ||
+            { reject "$id" "無法備份 DHCP 設定"; return; }
+        snap_modes
+        WROTE=1
+        "$QS_UTIL" "${args[@]}" >/dev/null 2>&1
+        rc=$?
+        msg="租期已改為 $n 秒"
+        for ((i = 0; i <= WAIT_SECONDS; i++)); do
+            fix_modes
+            [ "$rc" = 0 ] || break
+            load_sect && lease_matches "$n" && break
+            [ "$i" -lt "$WAIT_SECONDS" ] && sleep 1
+        done
+        [ "$rc" = 0 ] || err="qs_util 失敗"
+    fi
+    if [ -z "$err" ]; then
+        if ! load_sect || ! lease_matches "$n"; then err="租期讀回不符"
+        elif ! after=$(lease_settings) || [ "$after" != "$before" ]; then err="其他 DHCP 設定或保留被改到"
+        elif ! "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1; then err="dhcpd 設定檢查沒過"
+        elif ! dhcpd_up; then err="dhcpd 沒有在跑"
+        fi
+    fi
+    if [ -n "$backup" ] && ! fix_modes; then err="沒辦法恢復設定檔權限"; fi
+    if [ -n "$err" ]; then
+        result "$id" error "$rc" "$err"
+        say "lease $n 失敗:$err"
+    else
+        result "$id" ok 0 "$msg"
+        say "lease $n ok($msg)"
+    fi
+}
+
 handle() {
     local id=$1 w=$2 body act name mac ip r rn rm ri exact conflict verb rc oldpid newpid restarted tf others netcfg rs
     if [ -L "$w" ] || [ ! -f "$w" ]; then reject "$id" "不是一般檔案"; return; fi
     [ "$(stat -c %u "$w")" = "$REQ_UID" ] || { reject "$id" "檔案擁有者不對"; return; }
     [ "$(stat -c %h "$w")" = 1 ] || { reject "$id" "檔案有硬連結"; return; }
     [ "$(stat -c %s "$w")" -le 128 ] || { reject "$id" "檔案太大"; return; }
-    body=$(head -c 128 "$w")
+    if IFS= read -r -n 129 -d '' body < "$w"; then reject "$id" "請求過長或含有空字元"; return; fi
+    body=${body%$'\n'}
+    if [[ "$body" =~ ^lease\ ([1-9][0-9]{2,5})$ ]]; then
+        edit_lease "$id" "${BASH_REMATCH[1]}"
+        return
+    fi
     [[ "$body" =~ ^(add|del)\ ([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)\ ([0-9a-f]{2}(:[0-9a-f]{2}){5})\ ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.(0|[1-9][0-9]{0,2}))$ ]] \
-        || { reject "$id" "格式不對(只接受 add|del 名稱 MAC IP)"; return; }
+        || { reject "$id" "格式不對(只接受 add|del 名稱 MAC IP 或 lease 秒數)"; return; }
     act=${BASH_REMATCH[1]}; name=${BASH_REMATCH[2]}; mac=${BASH_REMATCH[4]}; ip=${BASH_REMATCH[6]}
     [ "${ip%.*}" = "$NET" ] || { reject "$id" "IP 不在網段 $NET.0/24"; return; }
     [ $((16#${mac:0:2} & 1)) -eq 0 ] || { reject "$id" "MAC 是群播位址"; return; }
@@ -535,6 +614,23 @@ process_all() {
     done
 }
 
+prune_backups() {
+    local d f mtime cutoff
+    cutoff=$(( $(date +%s) - 30 * 86400 ))
+    for d in "$WORK"/backup-*; do
+        [[ ${d##*/} =~ ^backup-[0-9]{8}-[0-9]{6}-[A-Za-z0-9]{6}$ ]] || continue
+        [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c %u "$d")" = 0 ] || continue
+        mtime=$(stat -c %Y "$d") || continue
+        [ "$mtime" -lt "$cutoff" ] || continue
+        for f in "$d"/* "$d"/.[!.]* "$d"/..?*; do
+            [ -e "$f" ] || [ -L "$f" ] || continue
+            [[ ${f##*/} =~ ^(nm_dhcpd|dhcpd_[A-Za-z0-9._-]*)[.]conf$ ]] &&
+                [ -f "$f" ] && [ ! -L "$f" ] || continue 2
+        done
+        rm -f "$d/nm_dhcpd.conf" "$d"/dhcpd_*.conf && rmdir "$d"
+    done
+}
+
 take_lock || exit 0
 on_exit() {
     [ -z "$WROTE" ] || fix_modes || say "結束時沒辦法把設定檔權限修好"
@@ -544,6 +640,7 @@ trap on_exit EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
+prune_backups
 END=$((SECONDS + LOOP_SECONDS))
 while :; do
     process_all

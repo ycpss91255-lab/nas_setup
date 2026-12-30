@@ -149,6 +149,114 @@ class Jump(unittest.TestCase):
             with self.assertRaises(ValueError):
                 j.names(self.cfg)
 
+    def run_confirm(self, cfg):
+        with patch("sys.argv", ["jump-gateway", "confirm"]), patch.object(j, "config", return_value=cfg), \
+                patch.object(j.os, "geteuid", return_value=0), patch("builtins.open"), patch.object(j.fcntl, "flock"):
+            j.main()
+
+    def test_confirm_backfills_marker_when_timer_inactive(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        with patch.object(j, "run", return_value="inactive"), patch.object(j, "verify") as verify:
+            j.backfill(self.cfg)
+        verify.assert_called_once_with(self.cfg, False)
+        self.assertTrue((j.STATE / "confirmed").exists())
+
+    def test_confirm_backfill_refuses_when_live_state_not_applied(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        with patch.object(j, "run", return_value="inactive"), \
+                patch.object(j, "verify", side_effect=ValueError("預設路由沒有生效")):
+            with self.assertRaisesRegex(ValueError, "預設路由"):
+                j.backfill(self.cfg)
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_confirm_backfill_refuses_while_rollback_runs(self):
+        j.STATE.mkdir()
+        (j.STATE / "applied").touch()
+        state = {j.TIMER + ".timer": "inactive", j.TIMER + ".service": "activating"}
+        with patch.object(j, "run", side_effect=lambda *a, **k: state[a[-1]] if a[:2] == ("systemctl", "is-active") else ""), \
+                patch.object(j, "verify") as verify:
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                j.backfill(self.cfg)
+        verify.assert_not_called()
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_confirm_backfill_requires_applied_marker(self):
+        j.STATE.mkdir()
+        with patch.object(j, "run", return_value="inactive"), patch.object(j, "verify") as verify:
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                j.backfill(self.cfg)
+        verify.assert_not_called()
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_confirm_requires_applied_marker(self):
+        j.STATE.mkdir()
+        with patch.object(j, "run", return_value="inactive"):
+            with self.assertRaisesRegex(ValueError, "跳板機已還原或計時器異常"):
+                self.run_confirm(self.cfg)
+        self.assertFalse((j.STATE / "confirmed").exists())
+
+    def test_protected_before_confirm_after_confirm_and_reapply(self):
+        self.check_reapply(rollback=True)
+
+    def test_reapply_after_confirm_without_rollback(self):
+        self.check_reapply(rollback=False)
+
+    def test_reapply_after_rollback_waiting_for_hotspot(self):
+        self.check_reapply(rollback=True, hotspot=True)
+
+    def check_reapply(self, rollback, hotspot=False):
+        cfg = dict(self.cfg, SETTLE_SEC="0")
+        marker = j.STATE / "confirmed"
+
+        def command(*args, **kwargs):
+            if args[:3] == ("ip", "route", "get"):
+                if args[-1] == cfg["PROBE_IP"]:
+                    return f"via {cfg['GW']} dev {cfg['LAB_IF']}"
+                return "dev " + cfg["CORP_IF"]
+            if args[:2] == ("systemctl", "is-active"):
+                return "active"
+            if args[:2] == ("systemctl", "show"):
+                return "waiting" if "SubState" in args else "0"
+            return ""
+
+        dns = ["Global: " + cfg["JUMP_DNS"], "Global: ~."]
+        with patch.object(j, "run", side_effect=command), patch.object(j, "settings", return_value="no"), \
+                patch.object(j, "default"), patch.object(j, "profiles"), patch.object(j, "names"), \
+                patch.object(j, "global_dns", return_value=dns):
+            with patch.object(j, "active", return_value=hotspot):
+                j.snapshot(cfg)
+            snapshot = j.STATE.resolve()
+            j.apply(cfg)
+            j.UPLINK.write_text("OTHER=value")
+            with self.assertRaisesRegex(ValueError, "受保護"):
+                j.verify(cfg)
+            j.UPLINK.unlink()
+            self.run_confirm(cfg)
+            j.UPLINK.write_text("OTHER=value")
+            j.verify(cfg)
+            self.assertTrue(marker.exists())
+            if rollback:
+                if hotspot:
+                    with self.assertRaisesRegex(ValueError, "等待手機熱點"):
+                        j.rollback(cfg)
+                    self.assertEqual(j.STATE.resolve(), snapshot)
+                else:
+                    j.rollback(cfg)
+                    self.assertFalse(j.STATE.exists())
+                self.assertFalse(j.UPLINK.exists())
+                self.assertFalse((snapshot / "confirmed").exists())
+            else:
+                j.UPLINK.unlink()
+            j.apply(cfg)
+            if hotspot or not rollback:
+                self.assertEqual(j.STATE.resolve(), snapshot)
+            self.assertFalse(marker.exists())
+            j.UPLINK.write_text("OTHER=value")
+            with self.assertRaisesRegex(ValueError, "受保護"):
+                j.verify(cfg)
+
     def test_hashes(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(j, "NETPLAN", j.Path(tmp)), patch.object(j, "run", return_value=""), patch.object(j, "settings", side_effect=lambda con, key: con):
             for name in ("lab", "mobile", "other"):

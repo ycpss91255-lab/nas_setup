@@ -87,12 +87,18 @@ SUBSYSTEM=="drm", KERNEL=="renderD*", SUBSYSTEMS=="host1x", MODE="0666"
 EOF
 }
 
+ensure_cdi_dir() {
+    [ -d "$1" ] && return 0
+    mkdir -m 0755 "$1"
+    record "$2"
+}
+
 ensure_run_cdi() {
     if write_if_changed "$TMPFILES" 'd /run/cdi 0755 root root -'; then
         record tmpfiles
         log "寫入 $TMPFILES"
     fi
-    install -d -m 0755 "$CDI_RUN"
+    ensure_cdi_dir "$CDI_RUN" dir-run
 }
 
 enable_unit() {
@@ -116,7 +122,7 @@ ensure_spec() {
         if [ -f "$CDI_RUN/nvidia.yaml" ]; then chmod 0644 "$CDI_RUN/nvidia.yaml"; fi
         log "啟用 nvidia-cdi-refresh,spec 產生在 /var/run/cdi"
     else
-        install -d -m 0755 "$CDI_ETC"
+        ensure_cdi_dir "$CDI_ETC" dir-etc
         if [ -f "$CDI_ETC/nvidia.yaml" ] && ! did spec-etc && ! did spec-etc-backup; then
             mkdir -p "$STATE_DIR"
             cp -p "$CDI_ETC/nvidia.yaml" "$STATE_DIR/nvidia.yaml"
@@ -166,9 +172,19 @@ remove_main() {
         did spec-run && rm -f "$CDI_RUN/nvidia.yaml"
     fi
     if did spec-etc-backup; then
-        mv -f "$STATE_DIR/nvidia.yaml" "$CDI_ETC/nvidia.yaml"
+        if [ -f "$STATE_DIR/nvidia.yaml" ]; then
+            mv -f "$STATE_DIR/nvidia.yaml" "$CDI_ETC/nvidia.yaml"
+        else
+            echo "警告：找不到備份 $STATE_DIR/nvidia.yaml，保留現有的 $CDI_ETC/nvidia.yaml，繼續清理。" >&2
+        fi
     elif did spec-etc; then
         rm -f "$CDI_ETC/nvidia.yaml"
+    fi
+    if did dir-etc && [ -d "$CDI_ETC" ]; then
+        rmdir --ignore-fail-on-non-empty "$CDI_ETC"
+    fi
+    if did dir-run && [ -d "$CDI_RUN" ]; then
+        rmdir --ignore-fail-on-non-empty "$CDI_RUN"
     fi
     if did udev; then
         rm -f "$UDEV_RULE"
