@@ -399,3 +399,20 @@ onboard/test/fleet-run.sh                         # fleet.sh 的多台測試
 測試在 docker 容器裡執行，容器沒有網路,repo 以唯讀掛載;`systemctl`、`chronyc`、`ssh` 等用假指令代替,`sshd -t`、`sshd -T` 用容器裡真的 sshd 檢查。`admin-key.bats`、`admin-password.bats` 在容器裡的 `127.0.0.1` 另外起一個真的 sshd,實際用 key 登入;`admin-password.bats` 執行期間持續記錄 `ps`,並包裝 `ssh`、`openssl`、`chpasswd` 記下參數與環境變數，確認裡面沒有明碼。`lab-admin-passwd.bats` 用假的 `ssh`(在容器裡切換成各主機對應的本機帳號執行遠端指令,也能模擬連不上、驗證失敗、保留的連線中斷),實際跑 `sudo`、`chpasswd`,密碼用 `script` 經 pty 輸入;確認失敗就停、驗證沒過或連線中斷會還原、NOPASSWD 與 `!authenticate`(sudo-rs 沒有這個設定，跳過)不改、遠端指令沒有 `sudo -n`,也確認明碼沒有出現在參數、環境變數、`ps`(每 50 ms 取樣)、檔案與輸出。
 
 `fleet-run.sh` 起 3 台 sshd 容器當假主機(一台故意放偏差：多一個本機帳號、`NOPASSWD`、不存在的帳號、subuid 孤兒、不存在帳號的家目錄、`authorized_keys` 不同),再起一台 client 容器跑 `fleet.sh`。假主機用 `admin-account.sh` 建管理帳號,`systemctl`、`chronyc`、`ss`、`findmnt` 用假指令。網路、容器、volume、映像檔名稱都帶唯一後綴，結束時清掉，可以同時跑多份。`run.sh` 執行到 `onboard/test/fleet/hosts.bats` 時會跳過。
+
+## 主機降噪
+
+在目標機器用 `bash onboard/host-noise.sh check` 查看三個單元的啟用與執行狀態及兩項判斷結果。用 root 執行 `bash onboard/host-noise.sh here --dry-run` 預演，拿掉 `--dry-run` 套用。不符合條件的項目會列出原因並跳過。
+
+- **networkd** 需要 NetworkManager 正在執行，且 `/etc/netplan/*.yaml` 明確指定 NetworkManager、未指定 networkd。`/etc/systemd/network` 與 `/run/systemd/network` 都不能有 `*.network` 或 `*.netdev`。若 networkd 在執行且有 networkctl，每個介面的 SETUP 都必須是 unmanaged。
+- 對已啟用且 Requires 包含 systemd-networkd.service 的單元，只有在 `ConditionPathExists=!X` 指向的 X 已存在時才視為完成。只要有一個無法確認，就警告並跳過整項。全部通過後，先停用已完成的單元，再停止、停用並遮罩 networkd 的通訊端、服務與等待網路就緒的服務。
+- **cloudinit-logrotate** 只有在 dpkg 將 `/etc/logrotate.d/cloud-init` 標為 obsolete，而且它和同目錄的 `cloud-init-base` 內容相同時，才會把舊檔移到 `/var/backups/nas-setup/logrotate.d-cloud-init.bak-<日期>`。若 `logrotate --debug /etc/logrotate.conf` 失敗，腳本會還原並報錯。
+
+還原 networkd 時先解除遮罩，再依執行前的 check 結果，只啟用原本有啟用的單元。若三個都要恢復，可用 root 執行下列指令。另依腳本輸出對原先啟用的一次性服務執行 `systemctl enable`。
+
+```bash
+systemctl unmask systemd-networkd.socket systemd-networkd.service systemd-networkd-wait-online.service
+systemctl enable --now systemd-networkd.socket systemd-networkd.service systemd-networkd-wait-online.service
+```
+
+要還原輪替設定，將腳本列出的備份檔用 `mv` 放回 `/etc/logrotate.d/cloud-init`。若新版設定仍在，可能再次出現重複規則，請重跑上述 logrotate 檢查。
