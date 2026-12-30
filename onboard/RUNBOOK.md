@@ -310,7 +310,7 @@ bash ldap/nas-nfs-access.sh add  --nas <NAS_IP> --ip <新機器的 IP> --user <N
 
 `onboard.sh` 預設依序執行以下步驟：
 
-1. `engine` 從 Docker 官方 apt 來源安裝 `docker-ce`。
+1. `engine` 在所有主機寫入 apt pin（`/etc/apt/preferences.d/docker-official`），並從 Docker 官方 apt 來源安裝 `docker-ce`。
 2. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，只有在 `/usr/local/sbin/lab-rootless-docker` 存在時才移除系統設定，保留使用者資料。
 3. `docker` 預設為 `CLASS_<類別>_DOCKER=remove`。無論是否啟用 rootless Docker、是否有 drop-in，都會執行 `ldap/install-docker-access.sh remove --yes`。設為 `skip` 時略過清理。
 
