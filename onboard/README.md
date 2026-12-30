@@ -45,7 +45,7 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 ## 事前準備
 
-管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS，管理帳號的私鑰要可用。需要監控時，管理端還要有 Docker。目標機要能連到 Ubuntu 的 apt 來源，供 `ldap`、`folders`、`syslog`、`rootless` 安裝 sssd、nfs-common、rsyslog、uidmap 等套件。`engine` 安裝 `docker-ce` 還需要連得到 Docker 官方的 apt 來源。
+管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS，管理帳號的私鑰要可用。需要監控時，管理端還要有 Docker。目標機要能連到 Ubuntu 的 apt 來源，供 `ldap`、`folders`、`syslog`、`hostaudit`、`rootless` 安裝 sssd、nfs-common、rsyslog、auditd、uidmap 等套件。`engine` 安裝 `docker-ce` 還需要連得到 Docker 官方的 apt 來源。
 
 管理端先更新 repo 的 main 分支，把管理帳號私鑰載入 ssh-agent 並確認。設定 `SSH_IDENTITY` 時，腳本用 `IdentitiesOnly=yes` 限定 SSH 使用設定的金鑰。
 
@@ -202,6 +202,8 @@ id <管理帳號>
 
 在 NAS 的 Syslog 檢視器用主機名稱篩選，確認收到 `verify` 送出的 `onboard-verify`。轉送規則見 [syslog](../syslog/README.md)。
 
+`hostaudit` 會啟用 auditd，把檔案異動事件以 `authpriv.info` 轉送到 NAS。在節點執行 `sudo bash onboard/host-audit.sh check` 可確認本機設定。
+
 不裝 `monitor` 的類別跳過以下 Zabbix 設定。`monitor`(與 `CLASS_<類別>_GPU=yes` 類別的 `gpu-exporter`)裝好 exporter 後，要把這台加進 Zabbix(見 [`../monitor/zabbix/README.md`](../monitor/zabbix/README.md)「加減機器、改權限」):
 
 1. 先備份，再改 NAS 上的 `Container/monitor/zabbix/nodes.yml`,加一筆:`targets` 是 `<IP>:9100`,`labels` 的 `host` 是主機名稱;GPU 機器另加 `gpu`(`nvidia` 或 `jetson`)。
@@ -290,6 +292,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
+| `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
@@ -406,6 +409,16 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 已分流的跳板機重跑 `onboard.sh` 要加 `--skip admin`。重做 `admin` 可能重新開放轉送後才停止。此時立即重套上方分流設定並確認，關閉空窗期間建立的 SSH 連線（含 ControlMaster）。管理帳號改名也要更新分流設定並重套。改為只掛個人資料夾時，先用 [remove-nas-folders.sh](../ldap/remove-nas-folders.sh) 移除舊掛載設定再做 `folders`。
 
 ## 維護
+
+### 主機稽核 (`hostaudit`)
+
+`syslog` 設定完成後，`hostaudit` 用 auditd 監看 sudoers、SSH 設定、帳號檔案、systemd、cron 和其他 `/etc` 內容的寫入與屬性變更。只監看安裝時存在的路徑。稽核事件透過 `audisp-syslog` 以 `authpriv.info` 送到本機 rsyslog。rsyslog 只將檔案異動相關紀錄（有鍵名的 `SYSCALL`、`PATH`、`CWD`、`PROCTITLE`）及稽核設定與服務事件（`CONFIG_CHANGE`、`DAEMON_*`）轉送到 NAS。核心會排除 `BPF` 紀錄，本機與 NAS 都不保留。其餘完整稽核紀錄保存在本機 `/var/log/audit/audit.log`。核心停用稽核時，這一步會停止，不會自行重新開機。
+
+`hostaudit` 會在 `/etc/systemd/system/auditd.service.d/nas-killmode.conf` 設定 `KillMode=mixed`，讓 auditd 在重啟時自行關閉 `audisp-syslog`，避免誤報外掛意外終止。
+
+新開的互動式 Bash 會顯示歷史紀錄時間，每次顯示提示符號前把新指令追加到使用者的歷史檔。這項設定只適用於 Bash，zsh 和 fish 不受影響。使用者的 `~/.bashrc` 若稍後重新指定 `PROMPT_COMMAND`，會覆蓋自動追加的設定。Bash 歷史紀錄留在本機。
+
+在目標機器上執行 `sudo bash onboard/host-audit.sh here --no-forward` 可先量測本機紀錄量。此時 `check` 會回報轉送未啟用。執行 `sudo bash onboard/host-audit.sh here` 開啟轉送，再用 `sudo bash onboard/host-audit.sh check` 檢查。`sudo bash onboard/host-audit.sh remove` 會移除本步驟的規則、上述 systemd 設定檔與 Bash 設定、停用稽核轉送，保留套件與原始外掛設定備份 `/etc/audit/syslog.conf.bak-nas`。
 
 ### 升級 Docker (`engine`)
 

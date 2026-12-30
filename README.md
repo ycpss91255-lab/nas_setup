@@ -36,7 +36,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | 目錄 | 用途 |
 |---|---|
 | [`gateway/`](gateway/) | 實驗室 SIM 閘道切換、NAS 雙 DNS 與寄信驗證、公司路由同步、主機續租與[還原手冊](gateway/README.md#還原) |
-| [`onboard/`](onboard/) | 新機器一鍵上線：主機名稱、管理帳號、校時、LDAP、NAS 資料夾、docker、syslog,最後驗證;每一步也能單獨執行 |
+| [`onboard/`](onboard/) | 新機器一鍵上線：主機名稱、管理帳號、校時、LDAP、NAS 資料夾、docker、syslog、主機稽核(hostaudit)與監控,最後驗證;每一步也能單獨執行 |
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
