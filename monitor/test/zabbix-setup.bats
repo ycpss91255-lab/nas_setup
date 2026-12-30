@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-    D="$BATS_TEST_TMPDIR"
+    D="$(mktemp -d)"
     mkdir -p "$D/secrets"
     printf 'Quite-Long-Pw-98765' > "$D/secrets/admin_password"
     printf 'bind' > "$D/secrets/ldap_bind_password"

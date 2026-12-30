@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-    D="$BATS_TEST_TMPDIR"
+    D="$(mktemp -d)"
     export LOGIN_RETRY_DELAY=0 LOGIN_TRIES=2
     export ALERT_STATE="$D/alert.json"
     export SECRETS_DIR="$D" TOKEN_FILE="$D/token" ALERT_CONFIG="$D/alert.env"
