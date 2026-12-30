@@ -80,13 +80,18 @@ inspect() {
 }
 
 simulate() {
-    local purge name
-    local -a conflicts=()
-    purge="$(apt-get -s purge --autoremove "${APTS[@]}")"
-    while read -r name; do
-        if kept "$name"; then conflicts+=("$name"); fi
-    done < <(awk '/^(Remv|Purg) [^[:space:]]/ && !seen[$2]++ {print $2}' <<< "$purge")
-    [ "${#conflicts[@]}" -eq 0 ] || die "模擬會移除保留套件:${conflicts[*]}"
+    local purge name attempt
+    local -a conflicts
+    for attempt in 1 2; do
+        conflicts=()
+        purge="$(apt-get -s purge --autoremove "${APTS[@]}")"
+        while read -r name; do
+            if kept "$name"; then conflicts+=("$name"); fi
+        done < <(awk '/^(Remv|Purg) [^[:space:]]/ && !seen[$2]++ {print $2}' <<< "$purge")
+        [ "${#conflicts[@]}" -eq 0 ] && return 0
+        [ "$attempt" -eq 1 ] || die "模擬會移除保留套件:${conflicts[*]}"
+        APTS+=("${conflicts[@]/%/+}")
+    done
 }
 
 here() {
