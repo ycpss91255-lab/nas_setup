@@ -10,8 +10,21 @@ setup() {
     cp -a /etc/hosts "$T/hosts.orig"
     rm -rf /etc/cloud
     printf 'old-name\n' > "$T/hn"
-    : > "$T/pretty"
-    stub hostnamectl 'case "$1 $2" in "set-hostname --pretty") printf "%s\n" "$3" > '"$T"'/pretty ;; set-hostname*) printf "%s\n" "$2" > '"$T"'/hn; : > '"$T"'/pretty ;; --pretty*) cat '"$T"'/pretty ;; *) cat '"$T"'/hn ;; esac'
+    printf 'old-transient\n' > "$T/tn"
+    printf 'Old Pretty\n' > "$T/pretty"
+    stub hostnamectl 'case "$1" in
+        set-hostname)
+            if [ "$2" = --pretty ]; then
+                printf "%s\n" "$3" > "'"$T"'/pretty"
+            else
+                printf "%s\n" "$2" > "'"$T"'/hn"
+                printf "%s\n" "$2" > "'"$T"'/tn"
+                : > "'"$T"'/pretty"
+            fi ;;
+        --static) cat "'"$T"'/hn" ;;
+        --pretty) cat "'"$T"'/pretty" ;;
+        --transient|*) cat "'"$T"'/tn" ;;
+    esac'
     printf '127.0.0.1 localhost\n127.0.1.1 old-name\n::1 localhost\n' > /etc/hosts
     setup_done
 }
