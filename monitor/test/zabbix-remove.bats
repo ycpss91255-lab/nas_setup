@@ -16,7 +16,7 @@ run_remove() {
 q() {
     python3 -c "import json
 d=json.load(open('$D/out.json'))
-assert d['exit']==0, d['exit']
+assert d['exit']==${2:-0}, d['exit']
 def find(m):
     return [c['params'] for c in d['calls'] if c['method']==m]
 $1"
@@ -59,15 +59,19 @@ assert link['hosts']==[{'hostid':'18'}] and link['templates']==[{'templateid':'2
 
 @test "provision remove 只刪除 LDAP 使用者並在執行一次後結束" {
     export FAKE_OBJECTS='{
+        "userdirectory":[{"userdirectoryid":"4","name":"LDAP"},{"userdirectoryid":"7","name":"other"}],
         "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},
                 {"userid":"21","username":"alice","userdirectoryid":"4","role":{},"usrgrps":[]},
                 {"userid":"22","username":"bob","userdirectoryid":"7","role":{},"usrgrps":[]},
                 {"userid":"23","username":"zbx-provision","userdirectoryid":"0"}]
     }'
     run_remove provision
-    q "assert sorted(i for batch in find('user.delete') for i in batch)==['21','22']
+    q "assert sorted(i for batch in find('user.delete') for i in batch)==['21']
+assert find('userdirectory.get')[0]['filter']=={'name':'LDAP'}
+methods=[c['method'] for c in d['calls']]
+assert methods.index('apiinfo.version') < methods.index('user.login')
 assert not find('user.provision')"
-    [[ "$output" =~ (^|[^0-9])2([^0-9]|$) ]]
+    [[ "$output" == *"removed 1 LDAP"* ]]
 }
 
 @test "alert remove 已連結兩個範本時不改動伺服器" {
@@ -102,7 +106,7 @@ assert find('$2')"
 }
 
 @test "provision remove 尚未套用時改用預設密碼登入且不改密碼" {
-    check_default_login provision user.get
+    check_default_login provision userdirectory.get
 }
 
 check_bad_args() {
@@ -126,4 +130,42 @@ assert d['exit']!=0 and not d['calls'], d"
     check_bad_args provision remvoe
     check_bad_args provision --help
     check_bad_args provision remove extra
+}
+
+check_login_retries() {
+    export LOGIN_TRIES=4 FAKE_LOGIN_FAILS=2
+    FAKE_PASSWORDS="$(python3 -c "import json; print(json.dumps([open('$D/admin_password').read()]))")"
+    export FAKE_PASSWORDS
+    run_remove "$1"
+    q "attempts=[p['password'] for p in find('user.login')]
+assert len(attempts)==3 and attempts[0]==attempts[2]!=attempts[1]"
+    export FAKE_PASSWORDS='[]'
+    run_remove "$1"
+    [[ "$output" == *"error: Admin login failed"* && "$output" != *Traceback* ]]
+    q "attempts=[p['password'] for p in find('user.login')]
+assert len(attempts)==4 and attempts==attempts[:2]*2 and attempts[0]!=attempts[1]" 1
+}
+
+@test "alert remove 鎖定解除後重試登入，達上限時報錯" {
+    check_login_retries alert
+}
+
+@test "provision remove 鎖定解除後重試登入，達上限時報錯" {
+    check_login_retries provision
+}
+
+check_secret_error() {
+    run_remove provision
+    [[ "$output" == *"error: $D/admin_password is $1"* && "$output" != *Traceback* ]]
+    q "assert not find('user.login')" 1
+}
+
+@test "provision remove 缺少密碼、空檔或目錄時報錯" {
+    rm "$D/admin_password"
+    check_secret_error "missing or empty"
+    : > "$D/admin_password"
+    check_secret_error "missing or empty"
+    rm "$D/admin_password"
+    mkdir "$D/admin_password"
+    check_secret_error "a directory, not a file"
 }

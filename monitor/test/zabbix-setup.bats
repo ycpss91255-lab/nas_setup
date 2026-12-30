@@ -147,13 +147,13 @@ assert u['hostgroup_rights']==[], u"
 @test "setup remove 不需 access 或 nodes.yml,只刪除建立的物件並恢復內部驗證" {
     export FAKE_OBJECTS='{
         "dashboard":[{"dashboardid":"1","name":"Nodes overview"},{"dashboardid":"11","name":"Nodes: lab"}],
-        "token":[{"tokenid":"12","name":"provision"},{"tokenid":"90","name":"other"}],
+        "token":[{"tokenid":"12","userid":"13","name":"provision"},{"tokenid":"90","userid":"1","name":"other"}],
         "user":[{"userid":"13","username":"zbx-provision","userdirectoryid":"0"},
                 {"userid":"1","username":"Admin","userdirectoryid":"0"},
                 {"userid":"24","username":"alice","userdirectoryid":"16"},
                 {"userid":"25","username":"bob","userdirectoryid":"91"}],
         "usergroup":[{"usrgrpid":"14","name":"API service"},{"usrgrpid":"15","name":"LDAP lab"},{"usrgrpid":"9","name":"Disabled"}],
-        "userdirectory":[{"userdirectoryid":"16","name":"LDAP"},{"userdirectoryid":"91","name":"other"}],
+        "userdirectory":[{"userdirectoryid":"16","name":"LDAP"},{"userdirectoryid":"91","name":"other","provision_status":"0"}],
         "role":[{"roleid":"17","name":"Provisioner"},{"roleid":"18","name":"Read-only user"},{"roleid":"3","name":"Super admin"}],
         "hostgroup":[{"groupid":"19","name":"Nodes/lab"},{"groupid":"92","name":"Services"}],
         "host":[{"hostid":"20","host":"node-1","hostgroups":[{"groupid":"19"}]},
@@ -165,13 +165,19 @@ assert u['hostgroup_rights']==[], u"
     [ "$status" -eq 0 ]
     q "assert d['exit']==0, d
 assert find('user.login', username='Admin')
-expected={'dashboard':['11'], 'token':['12'], 'user':['13','24','25'], 'usergroup':['14','15'],
+expected={'dashboard':['11'], 'token':['12'], 'user':['13','24'], 'usergroup':['14','15'],
           'userdirectory':['16'], 'role':['17','18'], 'host':['20'], 'hostgroup':['19'], 'template':['21','22','23']}
 for obj, ids in expected.items():
     deleted=sorted(i for batch in find(obj+'.delete') for i in batch)
     assert deleted==ids, (obj, deleted)
 disable=find('authentication.update', authentication_type='0', ldap_auth_enabled='0', ldap_jit_status='0')[0]
+assert disable['ldap_userdirectoryid']=='0' and 'disabled_usrgrpid' not in disable
+assert find('authentication.update')==[disable, {'disabled_usrgrpid':'0'}]
 methods=[c['method'] for c in calls]
+end=methods.index('userdirectory.delete')
+reset=calls.index({'method':'authentication.update','params':{'disabled_usrgrpid':'0'}})
+for method, field in [('userdirectory.get','provision_status'), ('authentication.get','saml_jit_status')]:
+    assert any(c['method']==method and field in c['params']['output'] for c in calls[end+1:reset])
 start=calls.index({'method':'authentication.update','params':disable})
 reads=[i for i,c in enumerate(calls) if c['method']=='user.get' and 'username' not in c['params'].get('filter', {})]
 deletes=[i for i,c in enumerate(calls) if c['method']=='user.delete' and set(c['params']) & {'24','25'}]
@@ -195,7 +201,8 @@ assert not [c for c in calls if c['method'].endswith('.create')]"
     q "assert d['exit']==0
 assert not find('userdirectory.delete')
 assert find('authentication.update', authentication_type='0', ldap_auth_enabled='0',
-            ldap_jit_status='0', ldap_userdirectoryid='0', disabled_usrgrpid='0')
+            ldap_jit_status='0', ldap_userdirectoryid='0')
+assert find('authentication.update')[-1]=={'disabled_usrgrpid':'0'}
 assert find('housekeeping.update', hk_history_global='0', hk_trends_global='0')"
 }
 
@@ -220,7 +227,8 @@ def names(state):
 assert names(before)=={'1':'Global view'}
 assert names(applied)['1']=='Nodes overview' and 'Nodes: team' in names(applied).values()
 assert names(after)==names(before), names(after)
-for section in ('authentication','housekeeping'):
+for section in ('authentication','housekeeping','hostgroup','host','template','role','usergroup',
+                'user','token','userdirectory'):
     assert applied[section]!=before[section]
     assert after[section]==before[section], after[section]
 assert not before['token_exists'] and applied['token_exists'] and not after['token_exists']
@@ -229,4 +237,17 @@ for page in after['dashboards'][0]['pages']:
         for f in widget.get('fields', []):
             assert not f['name'].startswith(('groupids.', 'templateids.')), f"
     [ ! -e "$SECRETS_DIR/provision/token" ]
+}
+
+@test "setup remove 其他目錄仍佈建或 SAML JIT 啟用時保留停用帳號群組" {
+    for FAKE_OBJECTS in \
+        '{"authentication":{"disabled_usrgrpid":"9"},"userdirectory":[{"userdirectoryid":"91","name":"other","provision_status":"1"}]}' \
+        '{"authentication":{"disabled_usrgrpid":"9","saml_jit_status":"1"}}'; do
+        export FAKE_OBJECTS
+        run_setup remove
+        [ "$status" -eq 0 ]
+        q "assert d['exit']==0
+assert d['state']['authentication']['disabled_usrgrpid']=='9'
+assert all('disabled_usrgrpid' not in p for p in find('authentication.update'))"
+    done
 }

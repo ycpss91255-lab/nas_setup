@@ -114,8 +114,29 @@ def snapshot(auth):
     return out
 
 
-def check_removed(auth):
+def check_removed(auth, media_id):
     errors = []
+    admin = call("user.get", {"output": ["userid"], "selectMedias": "extend",
+                              "filter": {"username": "Admin"}}, auth)[0]
+    if any(m["mediatypeid"] == media_id for m in admin["medias"]):
+        errors.append("Admin still has Lab syslog media")
+    for group in call("hostgroup.get", {"output": ["name"]}, auth):
+        if group["name"] == "Services" or group["name"].startswith("Nodes/"):
+            errors.append(f"host group {group['name']} still exists")
+    fields = ["authentication_type", "ldap_auth_enabled", "ldap_jit_status", "ldap_userdirectoryid",
+              "disabled_usrgrpid"]
+    settings = call("authentication.get", {"output": fields}, auth)
+    for field in fields:
+        if settings[field] != "0":
+            errors.append(f"{field} was not reset")
+    for obj, field, names in (
+        ("userdirectory", "name", ["LDAP"]),
+        ("user", "username", ["zbx-provision"]),
+        ("role", "name", ["Provisioner", "Read-only user"]),
+        ("template", "host", ["Node extras by Prom", "GPU NVIDIA by Prom", "GPU Jetson by Prom"]),
+    ):
+        for row in call(obj + ".get", {"output": [field], "filter": {field: names}}, auth):
+            errors.append(f"{obj} {row[field]} still exists")
     for obj, name in (("action", ACTION), ("mediatype", "Lab syslog")):
         if call(obj + ".get", {"output": ["name"], "filter": {"name": name}}, auth):
             errors.append(f"{obj} {name} still exists")
@@ -375,8 +396,11 @@ def main():
         return
     if cmd == "group-absent":
         sys.exit(1 if group_exists(auth, sys.argv[2]) else 0)
+    if cmd == "syslog-id":
+        print(call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab syslog"}}, auth)[0]["mediatypeid"])
+        return
     if cmd in ("config", "removed"):
-        errors = check_config(auth) if cmd == "config" else check_removed(auth)
+        errors = check_config(auth) if cmd == "config" else check_removed(auth, sys.argv[2])
         for e in errors:
             print(e)
         sys.exit(1 if errors else 0)
