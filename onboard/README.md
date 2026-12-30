@@ -303,7 +303,22 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 - `rootless`:`engine` 步驟裝好官方的 `docker-ce-rootless-extras` 後不用準備。`engine` 跳過、又連不到 docker.com 的 docker-ce 機器,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
-失敗時不會自動回復前面完成的步驟。修改前留存的 `*.bak-<日期>` 可供手動還原。移除 Tailscale 會直接刪除節點金鑰，不留備份。
+失敗時不會自動回復前面完成的步驟。修改前留存的 `*.bak-<日期>` 可供手動還原。
+
+### 還原單一步驟
+
+以下腳本執行 `here` 前會自動備份到目標機器的 `/var/lib/onboard/restore/<腳本名不含 .sh>/`。重跑不會覆蓋首次備份，`restore` 也會保留備份。沒有備份時，`restore` 會報錯並停止。
+
+| 在目標機器執行 | 還原範圍 |
+|---|---|
+| `sudo bash onboard/hostname.sh restore` | 原本的主機名稱、`/etc/hosts` 與 cloud-init 設定 |
+| `sudo bash onboard/time-sync.sh restore` | chrony 或 systemd-timesyncd 的設定、校時來源與服務狀態 |
+| `sudo bash onboard/docker-engine.sh restore` | apt 來源、金鑰與 pin。原先沒有 Docker 時移除新裝的 Docker 套件，保留 `/var/lib/docker`。不會自動換回 Ubuntu 的 `docker.io` |
+| `sudo bash onboard/remove-tailscale.sh restore` | 還原 apt 來源，原先有安裝時重裝 Tailscale 並啟動服務 |
+
+除 `docker-engine.sh` 外，可在 `restore` 後加 `--dry-run` 預覽。
+
+**移除 Tailscale 會永久刪除節點金鑰。** 備份不含金鑰，重裝後須手動執行 `sudo tailscale up` 重新認證並加入網路。
 
 ### 參數
 

@@ -7,6 +7,7 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash time-sync.sh here  --server NAS [--impl chrony|timesyncd] [--dry-run]
+  sudo bash time-sync.sh restore [--dry-run]  還原校時設定與服務狀態
   bash time-sync.sh      check --server NAS
 
   --server NAS   NAS 的名稱或 IP
@@ -31,6 +32,7 @@ die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 warn() { echo "警告:$*" >&2; }
 
+BACKUP=/var/lib/onboard/restore/time-sync
 SERVER=""; IMPL=""; DRY=0
 STAMP="$(date +%Y%m%d)"
 CHRONY_CONF="/etc/chrony/chrony.conf"
@@ -48,8 +50,9 @@ parse() {
             *)         die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    [ "$cmd" != restore ] || return 0
     [ -n "$SERVER" ] || die "要給 --server"
-    [[ "$SERVER" =~ ^[A-Za-z0-9.:-]+$ ]] || die "--server 不合規則:$SERVER"
+    [[ "$SERVER" =~ ^[A-Za-z0-9.:-]+$ ]] || die "--server 不合規則"
     if [ -z "$IMPL" ]; then
         if [ -f "$CHRONY_CONF" ] || command -v chronyd >/dev/null 2>&1; then IMPL=chrony
         elif [ -f /etc/systemd/timesyncd.conf ] || [ -d "$TSD_DIR" ] || command -v timedatectl >/dev/null 2>&1; then IMPL=timesyncd
@@ -68,14 +71,62 @@ chrony_files() {
     done < <(awk '$1=="confdir"{for(i=2;i<=NF;i++) print $i}' "$CHRONY_CONF")
 }
 
+save_state() {
+    local dir="$BACKUP/$IMPL" service="$1" tmp f active=stop enabled=disable
+    [ -d "$dir" ] && return 0
+    shift
+    install -d -m0700 "$BACKUP"
+    tmp="$(mktemp -d "$dir.XXXXXX")"
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        mkdir -p "$tmp${f%/*}"
+        cp -a "$f" "$tmp$f"
+        printf '%s\0' "$f" >> "$tmp/files"
+    done
+    if systemctl is-active --quiet "$service"; then active=restart
+    elif [ "$?" -eq 4 ] && [ "$service" = chrony ]; then
+        service=chronyd
+        if systemctl is-active --quiet "$service"; then active=restart; fi
+    fi
+    if [ "$IMPL" = timesyncd ]; then
+        if systemctl is-enabled --quiet "$service"; then enabled=enable; fi
+        echo "$enabled" > "$tmp/enabled"
+    fi
+    echo "$service" > "$tmp/service"
+    echo "$active" > "$tmp/active"
+    mv -T "$tmp" "$dir"
+}
+
+restore() {
+    local dir f service
+    [ -f "$BACKUP/chrony/service" ] || [ -f "$BACKUP/timesyncd/service" ] || die "找不到校時備份"
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    for dir in "$BACKUP/chrony" "$BACKUP/timesyncd"; do
+        [ -f "$dir/service" ] || continue
+        service="$(cat "$dir/service")"
+        log "還原 $service 設定與服務狀態"
+        [ "$DRY" -eq 0 ] || continue
+        if [ "$dir" = "$BACKUP/chrony" ]; then f="$CHRONY_DIR/nas.sources"; else f="$TSD_FILE"; fi
+        [ -f "$dir$f" ] || rm -f "$f"
+        if [ -f "$dir/files" ]; then
+            while IFS= read -r -d '' f; do
+                cp -a "$dir$f" "$f"
+            done < "$dir/files"
+        fi
+        [ ! -f "$dir/enabled" ] || systemctl "$(cat "$dir/enabled")" "$service"
+        systemctl "$(cat "$dir/active")" "$service"
+    done
+}
+
 chrony_here() {
     [ -f "$CHRONY_CONF" ] || die "找不到 $CHRONY_CONF"
     mapfile -t confs < <(chrony_files)
     grep -Eqs "^[[:space:]]*sourcedir[[:space:]]+${CHRONY_DIR}/?([[:space:]]|$)" "${confs[@]}" \
         || die "$CHRONY_CONF(含 confdir)沒有讀 ${CHRONY_DIR}(sourcedir),請手動改成只向 NAS 校時"
+    [ "$DRY" -eq 1 ] || save_state chrony "${confs[@]}" "$CHRONY_DIR"/*.sources
     local changed=0 f want="server ${SERVER} iburst"
     if [ "$(cat "$CHRONY_DIR/nas.sources" 2>/dev/null)" != "$want" ]; then
-        log "寫入 $CHRONY_DIR/nas.sources:$want"
+        log "寫入 $CHRONY_DIR/nas.sources"
         [ "$DRY" -eq 1 ] || { install -d -m0755 "$CHRONY_DIR"; printf '%s\n' "$want" > "$CHRONY_DIR/nas.sources"; }
         changed=1
     fi
@@ -99,17 +150,18 @@ chrony_here() {
         log "重新啟動 chrony"
         [ "$DRY" -eq 1 ] || systemctl restart chrony 2>/dev/null || systemctl restart chronyd
     else
-        log "chrony 已經只向 ${SERVER} 校時,不用改"
+        log "chrony 已經只向 NAS 校時,不用改"
     fi
 }
 
 timesyncd_here() {
+    [ "$DRY" -eq 1 ] || save_state systemd-timesyncd "$TSD_FILE"
     local want; want="$(printf '[Time]\nNTP=\nNTP=%s\nFallbackNTP=\nFallbackNTP=%s' "$SERVER" "$SERVER")"
     if [ "$(cat "$TSD_FILE" 2>/dev/null)" = "$want" ]; then
-        log "systemd-timesyncd 已經只向 ${SERVER} 校時,不用改"
+        log "systemd-timesyncd 已經只向 NAS 校時,不用改"
         return 0
     fi
-    log "寫入 $TSD_FILE(NTP、FallbackNTP 都是 ${SERVER})"
+    log "寫入 $TSD_FILE(NTP、FallbackNTP 都是 NAS)"
     [ "$DRY" -eq 1 ] && return 0
     install -d -m0755 "$TSD_DIR"
     [ ! -e "$TSD_FILE" ] || backup_once "$TSD_FILE"
@@ -130,9 +182,9 @@ chrony_check() {
     n="$(grep -cE '^[\^=#][*+?x~ -]' <<< "$out" || true)"
     sel="$(awk '/^\^\*/{print $2; exit}' <<< "$out")"
     [ -n "$sel" ] || { echo "chrony 還沒有選定來源"; return 1; }
-    grep -qxF "$sel" <(server_ips) || { echo "chrony 的來源是 ${sel},不是 ${SERVER}"; return 1; }
-    [ "$n" -eq 1 ] || { echo "chrony 有 ${n} 個來源,應該只有 ${SERVER}"; return 1; }
-    echo "chrony 已向 ${SERVER}(${sel})同步,沒有其他來源"
+    grep -qxF "$sel" <(server_ips) || { echo "chrony 的來源不是 NAS"; return 1; }
+    [ "$n" -eq 1 ] || { echo "chrony 有 ${n} 個來源,應該只有 NAS"; return 1; }
+    echo "chrony 已向 NAS同步,沒有其他來源"
 }
 
 only_server() {
@@ -142,24 +194,24 @@ only_server() {
 
 timesyncd_check() {
     local addr="" sync="" lists sys fb link
-    grep -qx "NTP=${SERVER}" "$TSD_FILE" 2>/dev/null || { echo "$TSD_FILE 沒有設定 NTP=${SERVER}"; return 1; }
+    grep -qx "NTP=${SERVER}" "$TSD_FILE" 2>/dev/null || { echo "$TSD_FILE 沒有設定指定的 NTP 來源"; return 1; }
     lists="$(timedatectl show-timesync -p SystemNTPServers -p FallbackNTPServers -p LinkNTPServers -p ServerAddress 2>/dev/null || true)"
     if [ -n "$lists" ]; then
         sys="$(sed -n 's/^SystemNTPServers=//p' <<< "$lists")"
         fb="$(sed -n 's/^FallbackNTPServers=//p' <<< "$lists")"
         link="$(sed -n 's/^LinkNTPServers=//p' <<< "$lists")"
         addr="$(sed -n 's/^ServerAddress=//p' <<< "$lists")"
-        [ -n "$sys" ] && only_server "$sys" || { echo "systemd-timesyncd 的來源是 ${sys:-<空白>},應該只有 ${SERVER}"; return 1; }
-        only_server "$fb" || { echo "systemd-timesyncd 的備用來源有 ${fb}"; return 1; }
-        only_server "$link" || { echo "systemd-timesyncd 有網卡(DHCP)給的來源 ${link}"; return 1; }
+        if [ -z "$sys" ] || ! only_server "$sys"; then echo "systemd-timesyncd 的來源不符"; return 1; fi
+        only_server "$fb" || { echo "systemd-timesyncd 的備用來源不符"; return 1; }
+        only_server "$link" || { echo "systemd-timesyncd 有網卡(DHCP)給的來源"; return 1; }
     else
         addr="$(timedatectl timesync-status 2>/dev/null | awk '$1=="Server:"{print $2; exit}' || true)"
     fi
     sync="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
     [ -n "$sync" ] || { timedatectl status 2>/dev/null | grep -q 'synchronized: yes' && sync=yes; }
     [ "$sync" = yes ] || { echo "systemd-timesyncd 還沒有同步"; return 1; }
-    if [ -n "$addr" ] && ! grep -qxF "$addr" <(server_ips); then echo "systemd-timesyncd 的來源是 ${addr},不是 ${SERVER}"; return 1; fi
-    echo "systemd-timesyncd 已同步,來源 ${addr:-${SERVER}}"
+    if [ -n "$addr" ] && ! grep -qxF "$addr" <(server_ips); then echo "systemd-timesyncd 的來源不是 NAS"; return 1; fi
+    echo "systemd-timesyncd 已向 NAS 同步"
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
@@ -168,6 +220,7 @@ case "$cmd" in
         parse "$@"
         [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
         "${IMPL}_here" ;;
+    restore) parse "$@"; restore ;;
     check) parse "$@"; "${IMPL}_check" ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;

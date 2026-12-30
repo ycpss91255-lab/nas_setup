@@ -7,12 +7,13 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash remove-tailscale.sh here [--dry-run]
+  sudo bash remove-tailscale.sh restore [--dry-run]  還原套件來源並重裝,須用 tailscale up 重新認證
   bash remove-tailscale.sh      check
 
 會做的事:tailscale down、停用 tailscaled、apt purge tailscale,
 套件來源 /etc/apt/sources.list.d/tailscale.list 改名為 *.bak-<日期>;
 /var/lib/tailscale(含這台的節點金鑰)直接刪除,不留備份。
-沒有安裝時什麼都不做。
+沒有安裝時只處理套件來源。
 TXT
     exit "${1:-1}"
 }
@@ -24,6 +25,7 @@ DRY=0
 STAMP="$(date +%Y%m%d)"
 LIST="/etc/apt/sources.list.d/tailscale.list"
 STATE="/var/lib/tailscale"
+BACKUP=/var/lib/onboard/restore/remove-tailscale
 
 installed() { dpkg-query -W -f='${Status}' tailscale 2>/dev/null | grep -q 'install ok installed'; }
 
@@ -36,9 +38,39 @@ move_aside() {
     run mv "$1" "$dst"
 }
 
+save_state() {
+    [ -d "$BACKUP" ] && return 0
+    local tmp f
+    mkdir -p "${BACKUP%/*}"
+    tmp="$(mktemp -d "$BACKUP.XXXXXX")"
+    for f in "$LIST" "$LIST.save"; do
+        [ ! -f "$f" ] || cp -a "$f" "$tmp/"
+    done
+    printf '%s\n' "$1" > "$tmp/installed"
+    mv -T "$tmp" "$BACKUP"
+}
+
+restore() {
+    [ -f "$BACKUP/installed" ] || die "找不到 tailscale 備份"
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    local f
+    log "還原 tailscale 套件來源"
+    for f in "$LIST" "$LIST.save"; do
+        [ ! -f "$BACKUP/${f##*/}" ] || run cp -a "$BACKUP/${f##*/}" "$f"
+    done
+    [ "$(cat "$BACKUP/installed")" = yes ] || return 0
+    run apt-get update -q
+    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y tailscale
+    run systemctl enable --now tailscaled
+    log "節點金鑰無法還原,請執行 sudo tailscale up 重新認證並加入網路。"
+}
+
 here() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-    if ! installed; then
+    local was_installed=no
+    if installed; then was_installed=yes; fi
+    [ "$DRY" -eq 1 ] || save_state "$was_installed"
+    if [ "$was_installed" = no ]; then
         log "tailscale 沒有安裝,不用移除"
         for f in "$LIST" "$LIST.save"; do move_aside "$f"; done
         return 0
@@ -73,6 +105,7 @@ while [ $# -gt 0 ]; do
 done
 case "$cmd" in
     here)  here ;;
+    restore) restore ;;
     check) check ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
