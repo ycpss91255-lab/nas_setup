@@ -25,6 +25,7 @@ PROFILE=/etc/profile.d/nas-history.sh
 BASHRC=/etc/bash.bashrc
 SOURCE_LINE=". $PROFILE"
 PLUGIN=/etc/audit/plugins.d/syslog.conf
+DROPIN=/etc/systemd/system/auditd.service.d/nas-killmode.conf
 FILTER=/etc/rsyslog.d/40-nas-audit-filter.conf
 
 apt_q() {
@@ -166,6 +167,9 @@ here() {
     configure_plugin "$1"
     mkdir -p /etc/audit/rules.d
     render_rules > "$RULES"
+    mkdir -p "$(dirname "$DROPIN")"
+    printf '[Service]\nKillMode=mixed\n' > "$DROPIN"
+    systemctl daemon-reload
     systemctl enable --now auditd
     restart_auditd
     settle_rules
@@ -181,6 +185,7 @@ check() {
     find_plugin
     grep -Eqs '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes[[:space:]]*$' "$PLUGIN" || die "稽核轉送未啟用"
     pgrep -x audisp-syslog >/dev/null 2>&1 || die "audisp-syslog 沒有在執行"
+    [ -f "$DROPIN" ] || die "缺少 $DROPIN"
     [ -f "$FILTER" ] || die "缺少 $FILTER"
     [ -f "$PROFILE" ] || die "缺少 $PROFILE"
     grep -Fxqs "$SOURCE_LINE" "$BASHRC" || die "$BASHRC 缺少 Bash 歷史紀錄設定"
@@ -198,6 +203,8 @@ remove() {
         configure_plugin no
         if systemctl is-active --quiet auditd; then restart_auditd; settle_rules; fi
     fi
+    rm -f "$DROPIN"
+    systemctl daemon-reload
     if [ -f "$FILTER" ]; then
         rm -f "$FILTER"
         if command -v rsyslogd >/dev/null; then systemctl restart rsyslog; fi
