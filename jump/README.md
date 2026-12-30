@@ -125,7 +125,7 @@ sudo bash jump/split-routing.sh confirm
 - 請把 `corp-ssh.sh` 和 `lab-corp-ssh.bash-completion` 放在同一目錄。先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf`。
 
 ```bash
-jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user operator --lab-net 192.0.2.0/24 --corp-group corpgrp
+jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user operator --lab-net 192.0.2.0/24 --corp-group <LDAP 群組>
 ```
 
 - **開放狀態會跨重開機保留。** `allow` 或 `deny` 成功後會將狀態寫入 `/var/lib/lab-corp-ssh/mode`。開機時 `lab-corp-ssh-restore.service` 在 `lab-guard.service` 之後、SSH 啟動前執行 `lab-corp-ssh restore`。只有讀到 `allow` 才開放，檔案不存在或內容無效時一律關閉。還原結果會以 `lab-corp-ssh` 標籤記入 syslog。
