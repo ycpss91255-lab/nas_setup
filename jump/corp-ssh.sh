@@ -223,34 +223,53 @@ def legacy_ssh_rule(existing, c):
 
 
 def changed(original, c):
-    pattern = rb"(?m)^([ \t]*Match[ \t]+User[ \t]+" + re.escape(c["ADMIN_USER"].encode())
-    pattern += rb"[ \t]+Address[ \t]+\*,!" + re.escape(c["LAB_NET"].encode()) + rb")([ \t]*\r?)$"
+    admin = c["ADMIN_USER"]
+    lab = c["LAB_NET"]
     sources = c["CORP_SSH_NETS"]
     extra = b",!*" if sources == "any" else (",!" + sources.replace(",", ",!")).encode()
-    data, count = re.subn(pattern, rb"\1" + extra + rb"\2", original)
+    data = original
+    for user in (admin, f"*,!{admin}"):
+        pattern = rb"(?m)^([ \t]*Match[ \t]+User[ \t]+" + re.escape(user.encode())
+        pattern += rb"[ \t]+Address[ \t]+\*,!" + re.escape(lab.encode()) + rb")([ \t]*\r?)$"
+        data, count = re.subn(pattern, rb"\1" + extra + rb"\2", data)
+        if count != 1:
+            raise ValueError(t(f"Expected exactly one Match User {user} Address directive",
+                               f"找不到唯一符合設定的 Match User {user} Address 條件"))
+    addresses = f"*,!{lab}" if sources == "any" else sources
+    block = f"Match Address {addresses}\n    AllowTcpForwarding local\n    PermitOpen *:22\n".encode()
+    data, count = re.subn(rb"(?m)^[ \t]*Match[ \t]+all[ \t]*\r?$", block + rb"\g<0>", data)
     if count != 1:
-        raise ValueError(t("Expected exactly one matching administrator Match directive", "找不到唯一符合設定的管理者 Match 條件"))
+        raise ValueError(t("Expected exactly one Match all directive", "找不到唯一的 Match all 條件"))
     return data
+
+
+def outside_address(networks):
+    for example in ("198.51.100.1", "203.0.113.1", "192.0.2.1"):
+        addr = ipaddress.IPv4Address(example)
+        if all(addr not in net for net in networks):
+            return addr
+    addr = ipaddress.IPv4Address(0)
+    for net in sorted(networks):
+        if addr < net.network_address:
+            break
+        if addr in net:
+            addr = net.broadcast_address + 1
+    return addr
 
 
 def verify_access(c):
     admin = c["ADMIN_USER"]
+    lab = ipaddress.IPv4Network(c["LAB_NET"])
     sources = c["CORP_SSH_NETS"]
-    if sources == "any":
-        lab = ipaddress.IPv4Network(c["LAB_NET"])
-        addr = next(a for a in ("198.51.100.1", "203.0.113.1") if ipaddress.IPv4Address(a) not in lab)
-    else:
-        addr = next(ipaddress.IPv4Network(sources.split(",")[0]).hosts())
+    nets = [] if sources == "any" else [ipaddress.IPv4Network(net) for net in sources.split(",")]
 
-    def effective(user):
+    if any(net.overlaps(lab) for net in nets):
+        raise ValueError(t("Corporate SSH networks overlap LAB_NET", "公司 SSH 網段與 LAB_NET 重疊"))
+
+    def effective(user, addr):
         context = f"user={user},addr={addr},host=x,laddr=127.0.0.1,lport=22"
         return run("sshd", "-T", "-f", main, "-C", context).splitlines()
 
-    lines = effective(admin)
-    if any(line.startswith("denyusers ") for line in lines):
-        raise ValueError(t("DenyUsers still restricts the administrator", "管理者仍受 DenyUsers 限制"))
-    if "allowtcpforwarding no" not in lines or "permittunnel no" not in lines:
-        raise ValueError(t("SSH forwarding or tunneling is enabled", "SSH 轉送或隧道未關閉"))
     while True:
         probe = "corp-probe-" + os.urandom(8).hex()
         if probe == admin:
@@ -259,8 +278,21 @@ def verify_access(c):
             pwd.getpwnam(probe)
         except KeyError:
             break
-    if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in effective(probe)):
-        raise ValueError(t("DenyUsers * does not block other users", "其他使用者未被 DenyUsers * 拒絕"))
+    required = {"allowtcpforwarding local", "permitopen *:22", "permittunnel no"}
+    addresses = [next(net.hosts()) for net in nets] or [outside_address([lab])]
+    for addr in addresses:
+        for user in (admin, probe):
+            lines = effective(user, addr)
+            if any(line.startswith("denyusers ") for line in lines):
+                raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
+            if not required.issubset(lines):
+                raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
+    if "allowtcpforwarding no" not in effective(probe, next(lab.hosts())):
+        raise ValueError(t("Lab SSH forwarding is enabled", "實驗室來源的 SSH 轉送未關閉"))
+    if nets:
+        lines = effective(probe, outside_address([lab, *nets]))
+        if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in lines):
+            raise ValueError(t("DenyUsers * missing outside corporate networks", "指定網段外未套用 DenyUsers *"))
 
 
 def reload_ssh(c=None):
