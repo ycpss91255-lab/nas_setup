@@ -128,8 +128,9 @@ CONF
     ! grep -rn 'config/lab-wifi' /repo/radius/client/*.sh /repo/radius/client/kit.conf.example /repo/radius/README.md
 }
 
-@test "設定檔範例每個發佈位置都有備份位置" {
-    [ "$(grep -c '^PUBLISH=' /repo/radius/client/kit.conf.example)" -eq "$(grep -c '^PUBLISH_BACKUP=' /repo/radius/client/kit.conf.example)" ]
+@test "設定檔範例沒有 PUBLISH_BACKUP" {
+    grep -q '^PUBLISH=' /repo/radius/client/kit.conf.example
+    ! grep -q 'PUBLISH_BACKUP' /repo/radius/client/kit.conf.example
 }
 
 @test "repo 裡只有設定檔範例，沒有真的設定檔" {
@@ -176,11 +177,12 @@ CONF
     grep -qx 'kit.conf' /repo/.gitignore
 }
 
-@test "PUBLISH_BACKUP 要緊接在 PUBLISH 下一行" {
+@test "設定檔有 PUBLISH_BACKUP 時停止並提示刪掉" {
     printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\nPUBLISH=%s\nSSID=LabWiFi\nPUBLISH_BACKUP=/x\n' "$CA" "$T/kit" "$T/a" > "$T/kit.conf"
     run bash "$B" --config "$T/kit.conf"
     [ "$status" -ne 0 ]
     [[ "$output" == *PUBLISH_BACKUP* ]]
+    [[ "$output" == *刪掉* ]]
 }
 
 
