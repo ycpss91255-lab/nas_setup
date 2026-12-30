@@ -9,6 +9,9 @@ setup() {
     stub logger
     dummy_ifaces
     script=/repo/jump/corp-ssh.sh
+    mode="$R/var/lib/lab-corp-ssh/mode"
+    completion="$R/usr/share/bash-completion/completions/lab-corp-ssh"
+    unit="$R/etc/systemd/system/lab-corp-ssh-restore.service"
     main="$R/etc/ssh/sshd_config"
     drop="$main.d/50-operator.conf"
     mkdir -p "$main.d"
@@ -79,6 +82,8 @@ effective() {
     nft list chain inet lab_guard input > "$T/input"
     [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
     grep -F 'iifname "corp0" ip saddr { 198.51.100.0/25, 203.0.113.0/28 } tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
+    [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
+    grep -F 'iifname "corp0" icmp type echo-request accept comment "corp-ping"' "$T/input"
     diff "$T/others" <(unchanged)
     diff "$T/lab" <(effective operator 192.0.2.8)
     for addr in 198.51.100.8 203.0.113.8; do
@@ -109,7 +114,7 @@ effective() {
     nft flush chain inet lab_guard input
     run "$script" status
     [ "$status" != 0 ]
-    [[ "$output" == *不一致*deny* ]]
+    [[ "$output" == *Inconsistent*deny* ]]
 }
 
 @test "已開放時驗證失敗也會關閉兩層" {
@@ -142,7 +147,10 @@ effective() {
     rm "$R/etc/lab-corp-ssh.conf"
     run "$script" install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user operator --lab-net 192.0.2.0/24
     [ "$status" = 0 ]
-    [[ "$output" == *lab-corp-ssh-reset.service* ]]
+    [[ "$output" == *lab-corp-ssh-restore.service* ]]
+    [[ "$output" == *"$completion"* ]]
+    [ ! -e "$completion" ]
+    [ ! -e "$mode" ]
     [ ! -e "$R/etc/lab-corp-ssh.conf" ]
     [ ! -e "$R/usr/local/sbin/lab-corp-ssh" ]
     [ -z "$(calls)" ]
@@ -158,7 +166,8 @@ effective() {
     sed 's/operator/root/g' "$drop" > "$main.d/50-root.conf"
     "$script" "${args[@]}"
     grep -Fx 'SSHD_DROPIN=/etc/ssh/sshd_config.d/50-root.conf' "$R/etc/lab-corp-ssh.conf"
-    grep -E '^Before=.*ssh\.socket' "$R/etc/systemd/system/lab-corp-ssh-reset.service"
+    grep -E '^Before=.*ssh\.socket' "$unit"
+    grep -Fx deny "$mode"
     mv "$main.d/50-root.conf" "$main.d/custom.conf"
     args+=(--sshd-dropin /etc/ssh/sshd_config.d/custom.conf)
     "$script" "${args[@]}"
@@ -213,4 +222,97 @@ effective() {
     calls | grep -Fx 'systemctl reload ssh'
     diff "$T/before" <(nft list ruleset)
     cmp "$T/original" "$R/var/lib/lab-corp-ssh/original"
+}
+
+@test "restore reapplies saved access after guard reload and defaults to deny" {
+    "$script" allow
+    grep -Fx allow "$mode"
+    [ "$(stat -c '%u:%g %a' "$mode")" = '0:0 644' ]
+    [ "$(stat -c '%u:%g %a' "${mode%/*}")" = '0:0 700' ]
+    nft flush chain inet lab_guard input
+    : > "$T/log/calls"
+    LAB_CORP_SSH_BOOT=1 "$script" restore
+    calls | grep -Fx 'logger -t lab-corp-ssh -p authpriv.notice restore state=allow result=ok'
+    [[ "$(calls)" != *systemctl* ]]
+    run "$script" status
+    [ "$status" = 0 ]
+    [[ "$output" == *"icmp allow"* ]]
+    for value in deny invalid missing; do
+        "$script" allow
+        case "$value" in
+            deny) "$script" deny; grep -Fx deny "$mode" ;;
+            invalid) echo invalid > "$mode" ;;
+            missing) rm "$mode" ;;
+        esac
+        "$script" restore
+        grep -Fx deny "$mode"
+        cmp "$T/original" "$drop"
+        run "$script" status
+        [ "$status" = 0 ]
+        [[ "$output" == *"icmp deny"* ]]
+    done
+    calls | grep -Fx 'logger -t lab-corp-ssh -p authpriv.notice restore state=deny result=ok'
+}
+
+@test "failed allow restore logs failure and saves successful fallback deny" {
+    "$script" allow
+    echo 'invalid' >> "$R/etc/lab-corp-ssh.conf"
+    run "$script" restore
+    [ "$status" != 0 ]
+    calls | grep -Fx 'logger -t lab-corp-ssh -p authpriv.notice restore state=allow result=failed'
+    grep -Fx deny "$mode"
+    diff "$T/before" <(nft list ruleset)
+    cmp "$T/original" "$drop"
+}
+
+@test "status detects missing ping and supports either language anywhere" {
+    "$script" allow
+    handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-ping"/ {print $NF}')
+    nft delete rule inet lab_guard input handle "$handle"
+    run "$script" status
+    [ "$status" = 1 ]
+    [[ "$output" == *"icmp deny"*Inconsistent* ]]
+    run "$script" --lang zh status
+    [ "$status" = 1 ]
+    [[ "$output" == *不一致* ]]
+    run "$script" invalid --lang en
+    [[ "$output" == *Error*Usage* ]]
+    run "$script" status --lang bad
+    [ "$status" != 0 ]
+    [[ "$output" == *"--lang"* ]]
+}
+
+@test "upgrade while allowed preserves live settings and installs restore and completion" {
+    sed -i 's/operator/root/g' "$drop" "$R/etc/lab-corp-ssh.conf"
+    drop="$main.d/50-root.conf"
+    mv "$main.d/50-operator.conf" "$drop"
+    cp "$drop" "$T/original"
+    args=(install --corp-if corp0 --corp-nets '198.51.100.0/25,203.0.113.0/28' --admin-user root --lab-net 192.0.2.0/24)
+    "$script" allow
+    rm -f "$mode"
+    old="$R/etc/systemd/system/lab-corp-ssh-reset.service"
+    touch "$old"
+    nft list ruleset > "$T/allowed"
+    cp "$drop" "$T/current"
+    "$script" "${args[@]}" --lang en
+    grep -Fx allow "$mode"
+    [ ! -e "$old" ]
+    calls | grep -Fx 'systemctl disable lab-corp-ssh-reset.service'
+    calls | grep -Fx 'systemctl daemon-reload'
+    calls | grep -Fx 'systemctl enable lab-corp-ssh-restore.service'
+    grep -Fx 'DefaultDependencies=no' "$unit"
+    grep -Fx 'After=sysinit.target lab-guard.service' "$unit"
+    grep -Fx 'Before=ssh.service ssh.socket' "$unit"
+    grep -Fx 'Environment=LAB_CORP_SSH_BOOT=1' "$unit"
+    grep -Fx 'ExecStart=/usr/local/sbin/lab-corp-ssh restore' "$unit"
+    cmp /repo/jump/lab-corp-ssh.bash-completion "$completion"
+    [ "$(stat -c %a "$completion")" = 644 ]
+    bash -c 'source "$1" && complete -p lab-corp-ssh' bash "$completion"
+    args[2]=corp1
+    run "$script" "${args[@]}"
+    [ "$status" != 0 ]
+    grep -Fx CORP_IF=corp0 "$R/etc/lab-corp-ssh.conf"
+    diff "$T/allowed" <(nft list ruleset)
+    cmp "$T/current" "$drop"
+    cmp "$T/original" "${mode%/*}/original"
 }

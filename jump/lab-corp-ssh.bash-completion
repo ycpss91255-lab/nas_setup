@@ -1,0 +1,17 @@
+_lab_corp_ssh() {
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
+    local choices='allow deny status restore install --lang' i
+    if [[ $prev == --lang ]]; then
+        choices='en zh'
+    else
+        for ((i=1; i<COMP_CWORD; i++)); do
+            case ${COMP_WORDS[i]} in
+                install) choices='--corp-if --corp-nets --admin-user --lab-net --sshd-dropin --dry-run --lang' ;;
+                allow|deny|status|restore) choices='--lang' ;;
+                --lang|--corp-if|--corp-nets|--admin-user|--lab-net|--sshd-dropin) ((i+=1)) ;;
+            esac
+        done
+    fi
+    mapfile -t COMPREPLY < <(compgen -W "$choices" -- "$cur")
+}
+complete -F _lab_corp_ssh lab-corp-ssh
