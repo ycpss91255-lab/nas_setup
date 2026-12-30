@@ -129,7 +129,9 @@ SUM=""
 if [ "$CMD" = restore ]; then
     [ -z "$FILE" ] || die "restore 不能和 --file 一起用"
     if [ ${#ARGS[@]} -eq 0 ]; then
-        ssh "${SSH_OPTS[@]}" -n -- "$NAS" "cd $(printf %q "$DIR/backup") && ls -1dt wifi-macs.txt.*"
+        q="$(printf %q "$DIR/backup")"
+        ssh "${SSH_OPTS[@]}" -n -- "$NAS" "[ -d $q ] && [ ! -L $q ] && cd $q && ls -1dt wifi-macs.txt.*" \
+            || die "讀不到 NAS 上的備份"
         exit 1
     fi
     [[ ${#ARGS[@]} -eq 1 && ${ARGS[0]} =~ ^wifi-macs\.txt\.[0-9-]+\.[0-9]+$ ]] || die "restore 要給一個合法的備份檔名(不含路徑)"
