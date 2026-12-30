@@ -553,14 +553,40 @@ assert_pin_unchanged_on_rerun() {
     ! calls | grep -Eq '^apt-get (.* )?(remove|purge) ' || false
 }
 
-@test "docker-engine:原本是 docker.io 時 restore 不移除 docker-ce" {
+@test "docker-engine:原本是 docker.io 時 restore 換回原本的套件" {
     export FAKE_INSTALLED=docker.io,containerd,runc
     bash "$S" here
     official_installed
     : > "$T/log/calls"
     run bash "$S" restore
     [ "$status" -eq 0 ]
-    ! calls | grep -Eq '^apt-get (.* )?(remove|purge) ' || false
+    line="$(calls | grep -E '^apt-get (.* )?install ' | grep -v '^apt-get -s ')"
+    for p in docker.io containerd runc docker-ce- docker-ce-cli- containerd.io- docker-buildx-plugin- docker-compose-plugin- docker-ce-rootless-extras-; do
+        [[ " $line " == *" $p "* ]]
+    done
+    ! calls | grep -q purge || false
+}
+
+@test "docker-engine:restore 不接受多餘參數，不移除套件" {
+    export FAKE_INSTALLED=
+    bash "$S" here
+    official_installed
+    : > "$T/log/calls"
+    run bash "$S" restore --dry-run
+    [ "$status" -ne 0 ]
+    ! calls | grep -Eq '^apt-get ' || false
+    [ -e "$SRC" ]
+}
+
+@test "docker-engine:pin 是符號連結時 restore 還原原本內容" {
+    official_installed
+    mkdir -p /etc/apt/preferences.d
+    echo old-pin > "$T/real-pin"
+    ln -sfn "$T/real-pin" "$PIN"
+    bash "$S" here
+    run bash "$S" restore
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/real-pin")" = old-pin ]
 }
 
 @test "docker-engine:restore 移除新裝的 Docker 和新增的設定" {

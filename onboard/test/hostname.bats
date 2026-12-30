@@ -91,13 +91,24 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ ! -e /etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg ]
 }
 
-@test "hostname:restore --dry-run 保留目前的名稱和檔案" {
+@test "hostname:restore 不接受 --dry-run,不修改" {
     s here --name node-01
     cp /etc/hosts "$T/after"
     run s restore --dry-run
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [ "$(cat "$T/hn")" = node-01 ]
     cmp "$T/after" /etc/hosts
+}
+
+@test "hostname:cloud-init 設定是符號連結時 restore 還原原本內容" {
+    mkdir -p /etc/cloud/cloud.cfg.d
+    : > /etc/cloud/cloud.cfg
+    printf 'preserve_hostname: false\n' > "$T/real-cloud"
+    ln -s "$T/real-cloud" /etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg
+    s here --name node-01
+    run s restore
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/real-cloud")" = 'preserve_hostname: false' ]
 }
 
 @test "hostname:非 root 執行 restore 要求 root" {

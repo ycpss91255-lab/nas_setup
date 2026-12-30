@@ -77,7 +77,7 @@ installed() {
     stub dpkg-query 'exit 1'
     : > "$T/log/calls"
     run s restore --dry-run
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [ ! -e /etc/apt/sources.list.d/tailscale.list ]
     ! calls | grep -q '^apt-get ' || false
     run s restore

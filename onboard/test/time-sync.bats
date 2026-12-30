@@ -164,7 +164,7 @@ chrony_box() {
     [ -f "$f" ]
     : > "$T/log/calls"
     run s restore --dry-run
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [ -f "$f" ]
     ! calls | grep -Eq 'set-ntp|systemctl (disable|stop)' || false
     run s restore
@@ -193,4 +193,15 @@ chrony_box() {
     run s restore
     [ "$status" -eq 0 ]
     calls | grep -q '^systemctl restart chronyd'
+}
+
+@test "time-sync:chrony.conf 是符號連結時 restore 還原原本內容" {
+    chrony_box
+    mv /etc/chrony/chrony.conf "$T/real-chrony.conf"
+    cp "$T/real-chrony.conf" "$T/before"
+    ln -s "$T/real-chrony.conf" /etc/chrony/chrony.conf
+    s here --server 192.0.2.10
+    run s restore
+    [ "$status" -eq 0 ]
+    cmp "$T/before" "$T/real-chrony.conf"
 }
