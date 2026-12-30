@@ -1,0 +1,16 @@
+services:
+  welcome-mail:
+    build: .
+    container_name: welcome-mail
+    restart: unless-stopped
+    environment:
+      SYSLOG_HOST: ${SYSLOG_HOST}
+      LDAP_BASE: ${LDAP_BASE}
+      LDAP_URI: ${LDAP_URI}
+      NAS_URL: ${NAS_URL}
+      MAIL_SENDER: ${MAIL_SENDER:?Set MAIL_SENDER in mail.env}
+    volumes:
+      - ./state:/state
+      - ../mail-app-pw:/run/mail-app-pw:ro
+      - ${LDAP_CA_FILE}:/run/ldap-ca.pem:ro
+      - ${LDAP_PASSWORD_FILE}:/run/ldap-password:ro
