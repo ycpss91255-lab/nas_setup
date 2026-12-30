@@ -55,6 +55,8 @@
 
 ### 升級 Docker (`engine`)
 
+只要還有舊格式的 Docker `.list`，即使已有 `docker.sources`，`check` 也會逐一列出舊檔並回報 NG。請在專案根目錄執行 `sudo bash onboard/docker-engine.sh here`。腳本會在首次更新套件清單前將舊檔移到 `/var/backups/docker-apt-*`，再建立 `docker.sources`。若中途失敗，Docker 來源可能暫時無法使用。排除錯誤後，重跑同一指令即可重建來源。
+
 `here` 不升級已裝的套件。`sudo bash onboard/docker-engine.sh upgrade` 依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。升級期間 rootful Docker 可能會重啟一次。
 
 待升級的套件若已用 `apt-mark hold` 鎖定，升級會停止，請先用 `apt-mark showhold` 檢查。
