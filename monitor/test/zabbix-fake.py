@@ -14,6 +14,8 @@ IDS = {
 }
 counter = itertools.count(100)
 calls = []
+fail_save = False
+members = json.loads(os.environ.get("FAKE_MEMBERS", "{}"))
 existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
 seed = json.loads(os.environ.get("FAKE_OBJECTS", "{}"))
 seed.setdefault("usergroup", [{"name": "Disabled", "usrgrpid": "9"}])
@@ -24,6 +26,9 @@ dashboards = seed.setdefault("dashboard", [{"dashboardid": "1", "name": "Global 
 dashboards.extend({"dashboardid": i, "name": name} for name, i in existing.items())
 for obj in IDS:
     seed.setdefault(obj, [])
+for obj in ("token", "item", "trigger"):
+    for row in seed[obj]:
+        row.setdefault("status", "0")
 for d in dashboards:
     for k, v in dict(private="0", users=[], userGroups=[], pages=[]).items():
         d.setdefault(k, v)
@@ -50,8 +55,26 @@ def snapshot():
 
 def update(row, obj, params):
     params = copy.deepcopy(params)
-    if obj == "userdirectory":
-        params.pop("bind_password", None)
+    if obj == "userdirectory" and row.get("bind_password") and "bind_password" not in params:
+        if "host" in params and params["host"] != row.get("host"):
+            raise mod.ApiError("bind_password is missing")
+    if obj == "user" and row.get("userdirectoryid", "0") != "0":
+        for field in ("roleid", "usrgrps", "medias", "username"):
+            if field in params and params[field] != row.get(field):
+                raise mod.ApiError(f"{field} is read-only")
+    if obj == "token":
+        token = {**row, **params}
+        if any(t is not row and t["userid"] == token["userid"] and t["name"] == token["name"]
+               for t in seed["token"]):
+            raise mod.ApiError("duplicate token name")
+    if obj in ("host", "template"):
+        for macro in params.get("macros", []):
+            if macro.get("type") == "1" and "value" not in macro:
+                old = next((m for m in row.get("macros", []) if m.get("hostmacroid")
+                            and m["hostmacroid"] == macro.get("hostmacroid")), None)
+                if not old:
+                    raise mod.ApiError("secret macro requires hostmacroid")
+                macro["value"] = old["value"]
     if obj == "host":
         for k, field in (("groups", "hostgroups"), ("templates", "parentTemplates")):
             if k in params:
@@ -68,7 +91,16 @@ def values(value):
 
 
 def fake_call(method, params, auth=None):
-    calls.append({"method": method, "params": params})
+    global fail_save
+    calls.append({"method": method, "params": copy.deepcopy(params)})
+    result = api(method, params)
+    if method == os.environ.get("FAKE_SAVE_FAIL"):
+        fail_save = True
+        del os.environ["FAKE_SAVE_FAIL"]
+    return result
+
+
+def api(method, params):
     if method == os.environ.get("FAKE_FAIL"):
         del os.environ["FAKE_FAIL"]
         raise mod.ApiError("injected failure")
@@ -122,13 +154,19 @@ def fake_call(method, params, auth=None):
             rows = [r for r in rows if any(g["groupid"] in values(params["groupids"]) for g in r.get("hostgroups", []))]
         if params.get("countOutput"):
             return str(len(rows))
+        rows = copy.deepcopy(rows)
+        for row in rows:
+            if obj == "userdirectory":
+                row.pop("bind_password", None)
+            for macro in [row] if obj == "usermacro" else row.get("macros", []):
+                if macro.get("type") == "1":
+                    macro.pop("value", None)
         if isinstance(params.get("output"), list):
             fields = set(params["output"])
             fields.update(k[6].lower() + k[7:] for k in params if k.startswith("select"))
             if "selectHostGroups" in params:
                 fields.add("hostgroups")
             return [{k: v for k, v in r.items() if k in fields} for r in rows]
-        rows = copy.deepcopy(rows)
         if method == "dashboard.get" and "selectPages" in params:
             for d in rows:
                 for page in d["pages"]:
@@ -137,13 +175,23 @@ def fake_call(method, params, auth=None):
                         widget["widgetid"] = "31"
         return rows
     if method == "user.provision":
-        return {}
+        for userid in params:
+            user = next(u for u in seed["user"] if u["userid"] == userid)
+            directory = next(d for d in seed["userdirectory"] if d["userdirectoryid"] == user["userdirectoryid"])
+            groups = [g for g in directory.get("provision_groups", [])
+                      if g["name"] in members.get(user["username"], [])]
+            if groups:
+                ids = dict.fromkeys(g["usrgrpid"] for mapping in groups for g in mapping["user_groups"])
+                user.update(roleid=groups[0]["roleid"], usrgrps=[{"usrgrpid": i} for i in ids])
+        return {"userids": params}
     if verb == "get":
         return []
     if verb == "create":
         new = str(next(counter))
         row = {IDS[obj][:-1]: new}
         update(row, obj, params)
+        if obj in ("token", "item", "trigger"):
+            row.setdefault("status", "0")
         if obj == "host":
             for k in ("hostgroups", "parentTemplates", "macros", "interfaces", "tags"):
                 row.setdefault(k, [])
@@ -195,6 +243,22 @@ def main():
         if script.endswith("provision.py"):
             raise SystemExit(0)
 
+    inject_save = os.environ.get("FAKE_SAVE_FAIL")
+    if script.endswith("setup.py"):
+        path = os.environ.get("SETUP_STATE", os.path.join(mod.SECRETS, "state", "setup.json"))
+    else:
+        path = os.environ.get("ALERT_STATE", "/run/zabbix/state/alert.json")
+    replace = os.replace
+
+    def save(src, dst):
+        global fail_save
+        if fail_save and dst == path:
+            fail_save = False
+            raise OSError("injected save failure")
+        replace(src, dst)
+
+    if inject_save:
+        os.replace = save
     mod.time.sleep = sleep
     code = 0
     try:
@@ -207,7 +271,24 @@ def main():
                 if str(e) != "injected failure":
                     raise
                 result["failure"] = str(e)
+            except SystemExit as e:
+                if not inject_save:
+                    raise
+                result["apply_exit"] = e.code or 0
             result["applied"] = snapshot()
+            if os.path.isfile(path):
+                with open(path) as f:
+                    result["saved"] = json.load(f)
+            for obj, edits in json.loads(os.environ.get("FAKE_EDIT", "{}")).items():
+                for ident, fields in edits.items():
+                    row = next(r for r in seed[obj] if r[IDS[obj][:-1]] == ident)
+                    for field, entries in fields.items():
+                        row[field].extend(entries)
+            if os.environ.get("FAKE_PROVISION"):
+                for user in seed["user"]:
+                    if user["userdirectoryid"] != "0":
+                        fake_call("user.provision", [user["userid"]])
+                result["provisioned"] = snapshot()
             seed.update(json.loads(os.environ.get("FAKE_REPLACE", "{}")))
             if os.environ.get("FAKE_JIT"):
                 directory = next(d for d in seed["userdirectory"] if d["name"] == "LDAP")

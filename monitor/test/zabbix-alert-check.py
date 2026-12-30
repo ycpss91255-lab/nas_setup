@@ -141,13 +141,14 @@ def snapshot(auth):
         "housekeeping": {"output": ["hk_history_global", "hk_history", "hk_trends_global", "hk_trends"]},
         "hostgroup": {}, "template": {"output": ["templateid", "host"], "selectMacros": "extend"},
         "host": {"output": ["hostid", "host", "description"], "selectHostGroups": ["groupid"],
-                 "selectParentTemplates": ["templateid"], "selectMacros": "extend", "selectTags": "extend"},
+                 "selectParentTemplates": ["templateid"], "selectMacros": "extend", "selectTags": "extend",
+                 "selectInterfaces": ["type", "main", "useip", "ip", "dns", "port", "details"]},
         "dashboard": {"selectPages": "extend", "selectUsers": "extend", "selectUserGroups": "extend"},
         "userdirectory": {"selectProvisionGroups": "extend"},
         "user": {"output": ["userid", "username", "userdirectoryid", "roleid"],
                  "selectUsrgrps": ["usrgrpid"], "selectMedias": "extend"},
         "usergroup": {"selectHostGroupRights": "extend"},
-        "role": {"selectRules": "extend"}, "token": {"output": ["tokenid", "name", "userid"]},
+        "role": {"selectRules": "extend"}, "token": {"output": ["name", "status", "userid"]},
         "action": {"selectFilter": "extend", "selectOperations": "extend",
                    "selectRecoveryOperations": "extend", "selectUpdateOperations": "extend"},
         "mediatype": {"selectMessageTemplates": "extend"},
@@ -172,6 +173,23 @@ def snapshot(auth):
         return [[h["host"] for h in r["hosts"]] + [r[key]] for r in rows]
 
     data = {obj: call(obj + ".get", dict({"output": "extend"}, **query), auth) for obj, query in queries.items()}
+    users = {u["userid"]: u["username"] for u in data["user"]}
+    data["token"] = [{"name": t["name"], "status": t["status"], "userid": users[t["userid"]]}
+                     for t in data["token"]]
+    managed = {"GPU NVIDIA by Prom", "GPU Jetson by Prom", "Node extras by Prom",
+               "Zabbix server health", "Linux by Zabbix agent"}
+    owners = {h["hostid"]: h["host"] for h in data["host"]}
+    owners.update({t["templateid"]: t["host"] for t in data["template"] if t["host"] in managed})
+    for host in data["host"]:
+        for interface in host["interfaces"]:
+            interface.pop("interfaceid", None)
+            interface.pop("hostid", None)
+    items = call("item.get", {"hostids": list(owners), "output": ["hostid", "key_", "status"]}, auth)
+    data["item"] = [{"host": owners[i["hostid"]], "key_": i["key_"], "status": i["status"]} for i in items]
+    triggers = call("trigger.get", {"hostids": list(owners), "output": ["description", "status"],
+                                    "selectHosts": ["host"]}, auth)
+    data["trigger"] = [{"hosts": [h["host"] for h in t["hosts"]], "description": t["description"],
+                        "status": t["status"]} for t in triggers]
     for dashboard in data["dashboard"]:
         for page in dashboard["pages"]:
             for widget in page["widgets"]:
@@ -250,8 +268,8 @@ def check_config(auth):
         if {(t["recovery"], t["subject"]) for t in m["message_templates"] if t["eventsource"] == "0"} != {
                 ("0", "PROBLEM"), ("1", "RECOVERY")}:
             errors.append(f"media type Lab syslog message templates: {m['message_templates']}")
-    if call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail"}}, auth):
-        errors.append("old media type Lab mail still exists")
+    if call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail", "status": "0"}}, auth):
+        errors.append("old media type Lab mail is still enabled")
     act = call("action.get", {"output": ["status", "pause_symptoms", "pause_suppressed"], "selectFilter": "extend",
                               "selectOperations": "extend", "selectRecoveryOperations": "extend",
                               "filter": {"name": ACTION}}, auth)

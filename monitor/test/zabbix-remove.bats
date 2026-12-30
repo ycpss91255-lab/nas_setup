@@ -30,11 +30,13 @@ run_script() {
     [ "$status" -eq 0 ]
 }
 
-@test "alert 和 provision 未套用就 remove 不呼叫 API" {
-    for script in alert provision; do
-        run_remove "$script"
-        q "assert not d['calls']"
-    done
+@test "alert 和 provision 未套用就 remove 不呼叫 API，provision 說明由 setup remove 重新同步角色與群組" {
+    run_remove alert
+    q "assert not d['calls']"
+    run_remove provision
+    q "assert not d['calls']"
+    [[ "$output" == *"setup remove"* && "$output" == *user.get* && "$output" == *user.provision* ]]
+    [[ "$output" == *role* && "$output" == *group* ]]
 }
 
 @test "alert 重跑後還原既有動作、媒體、空群組及未連 agent 的主機" {
@@ -63,21 +65,22 @@ assert not find('hostgroup.delete')"
     q "assert len(find('host.massremove'))==1 and d['initial']==d['state']"
 }
 
-@test "alert 舊版已套用時不建立基準，remove 零寫入" {
+@test "alert 舊版已套用仍警告並建立基準，移除後還原" {
     export FAKE_ROUNDTRIP=1
-    export FAKE_OBJECTS='{"action":[{"actionid":"9","name":"Lab syslog: DNS, agent, uplink","filter":{"conditions":[{"value":"Lab uplink down"}]}}]}'
+    export FAKE_OBJECTS='{"action":[{"actionid":"9","name":"Lab syslog: DNS, agent, uplink","eventsource":"0","status":"1",
+      "esc_period":"2h","pause_symptoms":"0","pause_suppressed":"0","operations":[],"recovery_operations":[],
+      "filter":{"evaltype":"0","conditions":[{"conditiontype":"3","operator":"2","value":"Lab uplink down"}]}}]}'
     printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
     run_script alert syslog
-    [[ "$output" == *warning* ]]
-    q "assert not d['calls'][d['remove_start']:]"
+    [[ "$output" == *"warning: previous installation without"* ]]
+    q "assert d['saved'] and d['initial']!=d['applied'] and d['initial']==d['state']"
 }
 
-@test "alert 缺少狀態目錄仍完成套用" {
+@test "alert 缺少狀態目錄時失敗且零寫入" {
     export ALERT_STATE="$D/missing/state.json"
     printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
     run_script alert syslog
-    [[ "$output" == *warning* ]]
-    q "assert find('action.create')"
+    q "assert all(c['method'].endswith(('.get','.login','.version')) for c in d['calls'])" 1
     [ ! -e "$ALERT_STATE" ]
 }
 
@@ -99,4 +102,50 @@ assert not find('hostgroup.delete')"
     q "assert d['failure']=='injected failure'
 assert find('mediatype.delete') and not find('action.delete')
 assert d['initial']==d['state']"
+}
+
+@test "alert 建立主機後存檔失敗立即刪除主機，保留先前紀錄供移除" {
+    export FAKE_ROUNDTRIP=1 FAKE_SAVE_FAIL=host.create
+    printf 'NAS_ADDRESS=192.0.2.2\n' > "$ALERT_CONFIG"
+    run_script alert nas
+    q "assert d['apply_exit']!=0 and d['initial']==d['state']
+assert d['saved']['created']['hostgroup']==[d['applied']['hostgroup'][0]['groupid']]
+assert not d['applied']['host']
+writes=[c for c in d['calls'][:d['remove_start']] if not c['method'].endswith(('.get','.login','.version'))]
+assert [c['method'] for c in writes]==['hostgroup.create','host.create','host.delete']
+assert len(writes[-1]['params'])==1 and find('hostgroup.delete')"
+}
+
+@test "alert 停用既有過時監控項、觸發條件、舊郵件動作與媒體，移除後還原" {
+    export FAKE_ROUNDTRIP=1
+    printf 'NAS_ADDRESS=192.0.2.2\nSYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{
+      "hostgroup":[{"groupid":"5","name":"Services"}],
+      "host":[{"hostid":"6","host":"NAS","description":"old","hostgroups":[{"groupid":"5"}],"parentTemplates":[],
+        "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[{"macro":"{$NAS_ADDRESS}","hostmacroid":"11","value":"192.0.2.3"}]}],
+      "item":[{"itemid":"7","hostid":"6","key_":"old.ping","status":"0"}],
+      "trigger":[{"triggerid":"8","hostid":"6","description":"Old ping","status":"0"}],
+      "action":[{"actionid":"9","name":"Lab mail: Average and above","status":"0","filter":{"evaltype":"0","conditions":[]}}],
+      "mediatype":[{"mediatypeid":"10","name":"Lab mail","status":"0"}]}'
+    run_script alert nas syslog
+    q "for obj in ('item','trigger','action','mediatype'):
+    old=d['initial'][obj][0]
+    assert dict(old,status='1') in d['applied'][obj], obj
+    assert all(old[obj+'id'] not in ids for ids in find(obj+'.delete')), obj
+assert d['initial']==d['state'], d['state']"
+}
+
+@test "alert 移除後保留管理者新增的 Admin 通知媒體" {
+    export FAKE_ROUNDTRIP=1
+    printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"mediatype":[{"mediatypeid":"7","name":"Email","status":"0"}],
+      "user":[{"username":"Admin","userid":"1","userdirectoryid":"0","medias":[
+        {"mediatypeid":"7","sendto":"first-admin","active":"0","severity":"63","period":"1-7,00:00-24:00"}]}]}'
+    export FAKE_EDIT='{"user":{"1":{"medias":[
+      {"mediatypeid":"7","sendto":"second-admin","active":"0","severity":"63","period":"1-7,00:00-24:00"}]}}}'
+    run_script alert syslog
+    q "import os
+expected=d['initial']
+expected['user'][0]['medias'].extend(json.loads(os.environ['FAKE_EDIT'])['user']['1']['medias'])
+assert d['state']==expected, d['state']['user']"
 }
