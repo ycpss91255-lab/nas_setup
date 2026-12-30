@@ -87,6 +87,17 @@ no_changes() {
     no_changes
 }
 
+@test "server-mode:autoremove 會帶走的保留套件加上 + 留下,模擬與正式指令相同" {
+    printf 'network-manager install ok installed\n' >> "$T/dpkg"
+    stub apt-get '[ "$1" = -s ] && [[ " $* " != *" network-manager+ "* ]] && echo "Purg network-manager [1]"; exit 0'
+    run s here
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep '^apt-get ' | sed 's/ -o DPkg::Lock::Timeout=120//')" = 'apt-get -s purge --autoremove ubuntu-desktop gdm3 gnome-mines
+apt-get -s purge --autoremove ubuntu-desktop gdm3 gnome-mines network-manager+
+apt-get purge -y --autoremove ubuntu-desktop gdm3 gnome-mines network-manager+' ]
+    ! calls | grep -q '^apt-mark ' || false
+}
+
 @test "server-mode:模擬出現 Purg libcufft 時中止,什麼都不改" {
     echo 'Purg libcufft-13-1 [1]' > "$T/sim"
     run s here
