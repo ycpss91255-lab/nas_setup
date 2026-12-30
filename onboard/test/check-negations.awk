@@ -7,8 +7,32 @@ function guarded(cmd,    branch) {
     return branch % 256 != 0
 }
 
-FNR == 1 { in_test = 0; prefix = ""; pending = "" }
-!in_test && !/^[[:space:]]*@test[[:space:]]/ { next }
+function mask(line,    result, token) {
+    while (match(line, /"([^"\\]|\\.)*"|'[^']*'|(^|[[:space:]])#.*|<<<|<<-?[[:blank:]]*['"\\]?[[:alnum:]_]+['"]?/)) {
+        result = result substr(line, 1, RSTART - 1)
+        token = substr(line, RSTART, RLENGTH)
+        line = substr(line, RSTART + RLENGTH)
+        if (token ~ /^[[:space:]]*#/) return result
+        if (token ~ /^<</ && token != "<<<") {
+            strip_tabs = token ~ /^<<-/
+            sub(/^<<-?[[:blank:]]*['"\\]?/, "", token)
+            sub(/['"]$/, "", token)
+            delimiter = token
+        }
+        result = result "Q"
+    }
+    return result line
+}
+
+FNR == 1 {
+    depth = strip_tabs = 0
+    prefix = pending = delimiter = ""
+}
+delimiter != "" {
+    if (strip_tabs) sub(/^\t+/, "")
+    if ($0 == delimiter) delimiter = ""
+    next
+}
 {
     if (prefix == "") start = FNR
     line = prefix $0
@@ -18,20 +42,25 @@ FNR == 1 { in_test = 0; prefix = ""; pending = "" }
     }
     prefix = ""
     original = line
-    gsub(/"([^"\\]|\\.)*"|'[^']*'/, "Q", line)
-    sub(/(^|[[:space:]])#.*/, "", line)
-    if (!in_test) {
-        if (!sub(/^[[:space:]]*@test[^{]*\{/, "", line)) next
-        in_test = 1
+    line = mask(line)
+    if (!depth) {
+        if (!sub(/^[[:space:]]*@test[[:space:]][^{]*\{/, "", line) &&
+            !sub(/^[[:space:]]*[[:alpha:]_][[:alnum:]_]*[[:space:]]*\([[:space:]]*\)[[:space:]]*\{/, "", line)) next
+        depth = 1
     }
-    n = split(line, commands, ";")
+    gsub(/\|\|?[[:space:]]*[{]([[:space:]]|$)/, ";{ ", line)
+    n = split(line, commands, /;|&&/)
     for (i = 1; i <= n; i++) {
         cmd = commands[i]
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", cmd)
+        while (cmd != "") {
+            if (sub(/^[{]([[:space:]]+|$)/, "", cmd)) depth++
+            else if (!sub(/^(then|else|do)([[:space:]]+|$)|^\([[:space:]]*/, "", cmd)) break
+        }
         if (cmd == "") continue
         if (cmd == "}") {
+            if (--depth) continue
             pending = ""
-            in_test = 0
             break
         }
         if (pending != "") {
@@ -39,6 +68,7 @@ FNR == 1 { in_test = 0; prefix = ""; pending = "" }
             failed = 1
             pending = ""
         }
+        sub(/[[:space:]]*[)]+$/, "", cmd)
         if (cmd ~ /^![[:space:]]/ && !guarded(cmd))
             pending = FILENAME ":" start ":" original
     }

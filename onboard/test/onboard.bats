@@ -200,10 +200,19 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
         '@test "單行" { ! cmd; next_cmd; }' \
         '@test "清理" { ! cmd || cleanup; next_cmd; }' \
         '@test "成功" { ! cmd || return 0; next_cmd; }' \
-        '@test "非行尾" { ! cmd || false || true; next_cmd; }' > "$sample"
+        '@test "非行尾" { ! cmd || false || true; next_cmd; }' \
+        '@test "heredoc" {' '    cat <<- "TAG"' '}' $'\tTAG' '    ! cmd' '    next_cmd' '}' \
+        '@test "內層區塊" { a || { cleanup; return 1; }; ! cmd; next_cmd; }' \
+        '@test "分支" { if a; then ! cmd; else ! cmd; fi; }' \
+        '@test "迴圈" { while a; do ! cmd; done; }' \
+        '@test "群組" { { ! cmd; }; next_cmd; }' \
+        '@test "子殼層" { ( ! cmd ); next_cmd; }' \
+        '@test "右側" { a && ! b; next_cmd; }' \
+        '@test "here-string" {' '    cat <<< value' '    ! cmd' '    next_cmd' '}' \
+        'helper() { ! cmd; next_cmd; }' > "$sample"
     run awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
     [ "$status" -eq 1 ]
-    [ "${#lines[@]}" -eq 5 ]
+    [ "${#lines[@]}" -eq 15 ]
     [[ "${lines[0]}" == "$sample:2:"* ]]
 }
 
@@ -213,7 +222,13 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
         '@test "單行" { cmd; ! cmd; }' \
         '@test "中途" { ! cmd || false; next_cmd; }' \
         '@test "續行" {' '    ! cmd \' '        || return 1' \
-        '    ! cmd || exit 2' '    next_cmd' '}' > "$sample"
+        '    ! cmd || exit 2' '    next_cmd' '}' \
+        '@test "heredoc" {' "    cat <<'TAG'" '}' '! ignored' 'next_cmd' 'TAG' '    ! cmd' '}' \
+        '@test "內層區塊" { a || { cleanup; return 1; }; ! cmd; }' \
+        '@test "分支" { if a; then ! cmd || false; fi; }' \
+        '@test "子殼層" { ( ! cmd || false ); next_cmd; }' \
+        '@test "右側" { a && ! b || return 1; next_cmd; }' \
+        'helper() { next_cmd; ! cmd; }' > "$sample"
     awk -f "$BATS_TEST_DIRNAME/check-negations.awk" "$sample"
 }
 
