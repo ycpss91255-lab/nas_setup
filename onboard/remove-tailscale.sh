@@ -13,7 +13,7 @@ usage() {
 會做的事:tailscale down、停用 tailscaled、apt purge tailscale,
 套件來源 /etc/apt/sources.list.d/tailscale.list 改名為 *.bak-<日期>;
 /var/lib/tailscale(含這台的節點金鑰)直接刪除,不留備份。
-沒有安裝時只處理套件來源。
+沒有安裝時什麼都不做。
 TXT
     exit "${1:-1}"
 }
@@ -51,8 +51,8 @@ save_state() {
 }
 
 restore() {
-    [ -f "$BACKUP/installed" ] || die "找不到 tailscale 備份"
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+    [ -f "$BACKUP/installed" ] || die "找不到 tailscale 備份"
     local f
     log "還原 tailscale 套件來源"
     for f in "$LIST" "$LIST.save"; do

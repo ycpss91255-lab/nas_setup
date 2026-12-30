@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'TXT'
-設定這台機器的主機名稱,並更新 /etc/hosts 的本機對應。
+設定這台機器的主機名稱,並讓 /etc/hosts 的 127.0.1.1 那行指向新名稱。
 
 用法(在目標機器上,用 root 執行):
   sudo bash hostname.sh here  --name NAME [--dry-run]
@@ -37,6 +37,8 @@ hosts_ok() { grep -Eq "^127\.0\.1\.1[[:space:]]+${NAME}([[:space:]]|$)" "$HOSTS_
 
 backup_once() { [ -e "$1.bak-$STAMP" ] || cp -a "$1" "$1.bak-$STAMP"; }
 
+run() { if [ "$DRY" -eq 1 ]; then echo "  (dry-run) $*"; else "$@"; fi; }
+
 set_name() {
     if command -v hostnamectl >/dev/null 2>&1; then hostnamectl set-hostname "$1"
     else printf '%s\n' "$1" > /etc/hostname; fi
@@ -54,10 +56,10 @@ save_state() {
 }
 
 restore() {
+    [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -f "$BACKUP/name" ] || die "找不到主機名稱備份"
     log "還原主機名稱、$HOSTS_FILE 與 cloud-init 設定"
     [ "$DRY" -eq 1 ] && return 0
-    [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     set_name "$(cat "$BACKUP/name")"
     cat "$BACKUP/hosts" > "$HOSTS_FILE"
     if [ -f "$BACKUP/cloud" ]; then cp -a "$BACKUP/cloud" "$CLOUD_DROPIN"
@@ -75,7 +77,7 @@ parse() {
     done
     [ "$cmd" != restore ] || return 0
     [ -n "$NAME" ] || die "要給 --name"
-    [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "主機名稱不合規則"
+    [[ "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "主機名稱不合規則:$NAME"
 }
 
 write_hosts() {
@@ -91,12 +93,13 @@ here() {
     old="$(current_name)"
     [ "$DRY" -eq 1 ] || save_state "$old"
     if [ "$old" != "$NAME" ]; then
-        log "設定主機名稱"
-        [ "$DRY" -eq 1 ] || set_name "$NAME"
+        log "主機名稱 $old -> $NAME"
+        if command -v hostnamectl >/dev/null 2>&1; then run hostnamectl set-hostname "$NAME"
+        else [ "$DRY" -eq 1 ] || printf '%s\n' "$NAME" > /etc/hostname; fi
         changed=1
     fi
     if ! hosts_ok; then
-        log "$HOSTS_FILE 更新本機對應(原檔備份 ${HOSTS_FILE}.bak-$STAMP)"
+        log "$HOSTS_FILE 的 127.0.1.1 改成 $NAME(原檔備份 ${HOSTS_FILE}.bak-$STAMP)"
         [ "$DRY" -eq 1 ] || write_hosts
         changed=1
     fi
@@ -108,14 +111,14 @@ here() {
         fi
         changed=1
     fi
-    [ "$changed" -eq 1 ] || log "主機名稱已符合設定,不用改"
+    [ "$changed" -eq 1 ] || log "主機名稱已經是 $NAME,不用改"
 }
 
 check() {
     local bad=0
-    [ "$(current_name)" = "$NAME" ] || { echo "主機名稱不符"; bad=1; }
-    hosts_ok || { echo "$HOSTS_FILE 的本機對應不符"; bad=1; }
-    [ "$bad" -eq 0 ] && echo "主機名稱正確"
+    [ "$(current_name)" = "$NAME" ] || { echo "主機名稱是 $(current_name),不是 $NAME"; bad=1; }
+    hosts_ok || { echo "$HOSTS_FILE 的 127.0.1.1 沒有指向 $NAME"; bad=1; }
+    [ "$bad" -eq 0 ] && echo "主機名稱 $NAME 正確"
     return "$bad"
 }
 

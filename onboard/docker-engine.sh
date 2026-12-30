@@ -156,7 +156,7 @@ here_main() {
     DEBIAN_FRONTEND=noninteractive apt-get "${args[@]}" </dev/null \
         || die "安裝 docker-ce 失敗"
     systemctl enable --now docker.socket docker.service || die "docker 啟動失敗"
-    log "完成:docker-ce(官方套件)"
+    log "$(hostname) 完成:docker-ce(官方套件)"
 }
 
 upgrade_main() {
