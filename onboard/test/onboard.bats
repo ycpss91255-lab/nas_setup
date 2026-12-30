@@ -5,12 +5,13 @@ load helper
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
-    for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
+    for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
              onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
-             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh monitor/client/install-node-exporter.sh; do
+             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh monitor/client/install-node-exporter.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
+    sed -i '2i if [ "$1" = check ]; then echo "desktop check"; exit "${DESKTOP_RC:-2}"; fi' "$R/desktop/install-desktop-fixes.sh"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     cat > "$T/onboard.conf" <<CONF
 NAS=192.0.2.10
@@ -42,7 +43,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:類別設定 APT_HOLD=yes 時在 timesync 之後執行 apthold" {
@@ -92,7 +93,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
-    grep -q '^步驟:.* timesync apthold uid ldapca ldap homes folders engine ' <<< "$output"
+    grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes folders engine ' <<< "$output"
 }
 
 @test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
@@ -118,7 +119,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 @test "onboard here:--skip 與 --from" {
     run h --class cluster --from ldap --skip syslog,engine,docker,rootless
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/host-audit.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:不認得的步驟或類別時停止,不執行任何步驟" {
@@ -773,7 +774,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 @test "onboard here:--skip 給多次時合併" {
     run h --class cluster --skip syslog --skip engine --skip docker --skip rootless --from folders
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/host-audit.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/verify.sh " ]
 }
 
 @test "onboard:install-gpu-exporter.sh 沒有 MODE=remote 時停止,不 source" {
@@ -850,7 +851,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class cluster --merge-to-ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/verify.sh " ]
     grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
     grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
 }
@@ -939,7 +940,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^systemd-run')" -eq 1 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/verify.sh " ]
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
     [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
     grep -q 'renew' /var/log/onboard/t3.log
@@ -1156,4 +1157,40 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$status" -ne 0 ]
     [[ "$output" == *"old-ip-log"* ]]
     calls | grep 'cat /var/log/onboard/t11.rc' | grep -q 'HostKeyAlias=ip.lab.node-01'
+}
+
+@test "桌面修正在 ldap 之後，主機降噪在 syslog 之後" {
+    export DESKTOP_RC=0
+    run h --class cluster --dry-run
+    [ "$status" = 0 ]
+    [[ "$output" == *install-sssd-ldap.sh*"desktop/install-desktop-fixes.sh here --yes"*install-home-perms.sh*install-syslog.sh*"onboard/host-noise.sh here"*verify.sh* ]]
+}
+
+@test "沒有 gdm3 時跳過桌面修正" {
+    stub dpkg-query 'exit 1'
+    run h --class cluster --from desktop --until desktop
+    [ "$status" = 0 ]
+    [[ "$output" == *desktop*不用做* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "有 gdm3 但桌面檢查不適用就顯示原因並繼續" {
+    stub dpkg-query 'echo installed'
+    sed -i 's/desktop check/不是 Ubuntu/' "$R/desktop/install-desktop-fixes.sh"
+    run h --class cluster --from desktop --until homes
+    [ "$status" = 0 ]
+    [[ "$output" == *"不是 Ubuntu"*不用做* ]]
+    [ "$(steps)" = ldap/install-home-perms.sh ]
+}
+
+@test "桌面檢查成功才執行 here，其他錯誤中止" {
+    export DESKTOP_RC=1
+    run h --class cluster --from desktop --until desktop
+    [ "$status" = 1 ]
+    [ ! -e "$T/log/steps" ]
+    export DESKTOP_RC=0
+    run h --class cluster --from desktop --until desktop
+    [ "$status" = 0 ]
+    [[ "$output" == *"desktop check"* ]]
+    grep -F 'desktop/install-desktop-fixes.sh here --yes' "$T/log/steps"
 }
