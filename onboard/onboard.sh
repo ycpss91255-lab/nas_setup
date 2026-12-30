@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog noise monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -49,7 +49,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog noise monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -214,6 +214,9 @@ step_cmd() {
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
+        desktop)   if [ -x /usr/sbin/gdm3 ] || [ "$(dpkg-query -W -f='${db:Status-Status}' gdm3 2>/dev/null)" = installed ]; then
+                       CMD=(desktop/install-desktop-fixes.sh here --yes)
+                   fi ;;
         homes)     [ -n "$sudo_g" ] || return 0
                    p="${sudo_g%%,*}"; p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
                    CMD=(ldap/install-home-perms.sh install --admin-group "$p" --yes) ;;
@@ -235,6 +238,7 @@ step_cmd() {
                        CMD=(ldap/install-rootless-docker.sh remove)
                    fi ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
+        noise)     CMD=(onboard/host-noise.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
         gpu-exporter)
                    [ "$(cls GPU no)" = yes ] || return 0
@@ -608,7 +612,7 @@ run_phase() {
     log "複製腳本到 ${target}:${rd}"
     local extra=()
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")

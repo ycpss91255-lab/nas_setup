@@ -225,8 +225,10 @@ cp onboard/onboard.conf.example onboard/onboard.conf
 `onboard.sh` 在管理用電腦執行，透過 SSH 依序做這些步驟(各步驟做什麼見 [README.md「步驟與腳本」](README.md#步驟與腳本)):
 
 ```text
-hostname admin tailscale timesync uid ldapca ldap homes folders engine rootless docker syslog monitor gpu-exporter verify
+hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog noise monitor gpu-exporter verify
 ```
+
+`desktop` 在目標機器有 gdm3 時套用桌面修正。合併帳號時先連續完成 `ldap`、`uid`，再做 `desktop`。`noise` 會檢查閒置的 networkd 和重複的 cloud-init 輪替設定，詳見[主機降噪與還原方式](README.md#主機降噪)。
 
 - `ldapca` 只在設定檔有 `LDAP_CA` 時做(見 [README.md「設定檔」](README.md#設定檔))。
 - 有 `--merge-to-ldap` 時 `ldap` 在 `uid` 前面。
