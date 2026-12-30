@@ -22,8 +22,10 @@ OLD_MEDIA_NAME = "Lab mail"
 OLD_ACTION_NAME = "Lab mail: Average and above"
 SYSLOG_SCRIPT = "zabbix-syslog.sh"
 UPLINK_EVENT = "Lab uplink down"
+HOST_DOWN_EVENT = "Host down:"
 SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVERITY}\n"
-                  "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}")
+                  "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}\n"
+                  "since={EVENT.TIMESTAMP}\nrecovered={EVENT.RECOVERY.TIMESTAMP}")
 SEVERITY = {"information": "1", "warning": "2", "average": "3", "high": "4", "disaster": "5"}
 SECTIONS = ("dns", "nas", "self", "syslog")
 LOGIN_TRIES = int(os.environ.get("LOGIN_TRIES", "30"))
@@ -417,14 +419,15 @@ def section_syslog(auth, conf):
         "period": "1-7,00:00-24:00",
     }]}, auth)
     dns = call("host.get", {"output": ["hostid"], "filter": {"host": DNS_HOST}}, auth)
-    scope = [{"conditiontype": "3", "operator": "2", "value": UPLINK_EVENT, "formulaid": "B"}]
+    scope = [{"conditiontype": "3", "operator": "2", "value": UPLINK_EVENT, "formulaid": "B"},
+             {"conditiontype": "3", "operator": "2", "value": HOST_DOWN_EVENT, "formulaid": "E"}]
     if dns:
         scope.append({"conditiontype": "1", "operator": "0", "value": dns[0]["hostid"], "formulaid": "A"})
     action = {
         "eventsource": "0", "status": "0", "esc_period": "1h",
         "pause_symptoms": "1", "pause_suppressed": "1",
         "filter": {"evaltype": "3",
-                   "formula": ("(A or B)" if dns else "B") + " and C and D",
+                   "formula": ("(A or B or E)" if dns else "(B or E)") + " and C and D",
                    "conditions": scope + [
                        {"conditiontype": "4", "operator": "5", "value": SEVERITY[severity], "formulaid": "C"},
                        {"conditiontype": "16", "operator": "11", "formulaid": "D"},
@@ -441,7 +444,7 @@ def section_syslog(auth, conf):
         call("action.create", dict(action, name=ACTION_NAME), auth)
         log(f"syslog: action created: {ACTION_NAME}")
     log(f"syslog: {host}:{port} tcp, severity >= {severity}, "
-        f"{'Lab DNS and ' if dns else ''}uplink down, rate limit {window}s")
+        f"{'Lab DNS, ' if dns else ''}uplink down and host down, rate limit {window}s")
 
 
 def main():
