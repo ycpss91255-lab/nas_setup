@@ -74,7 +74,7 @@ timestamp=$(date +%Y%m%d-%H%M%S)
 ssh_args=("$nas" "bash -s -- $action $minutes $timestamp")
 {
     if [[ $action != status ]]; then
-        printf 'read -r PW\n%s\n' "$password"
+        printf 'IFS= read -r PW\n%s\n' "$password"
     fi
     cat <<'REMOTE'
 set -euo pipefail
@@ -88,24 +88,33 @@ admin() {
 }
 
 if [[ $action != status ]]; then
-    backup=/share/nas-backup/syslog-mail-$action-$3
-    mkdir "$backup"
-    chmod 700 "$backup"
-    cp "$config" /etc/rsyslog.conf "$cron" "$backup/"
-
-    state=TRUE
-    if [[ $action == pause ]]; then
-        state=FALSE
-        now=$(date +%s)
-        schedule=$(date -d "@$(( (now / 60 + minutes + 1) * 60 ))" '+%M %H %d %m')
+    admin true
+    backup=$(admin mktemp -d "/share/nas-backup/syslog-mail-$action-$3-XXXXXX")
+    admin chmod 700 "$backup"
+    admin cp "$config" /etc/rsyslog.conf "$cron" "$backup/"
+    files=("$backup/syslog_server.conf" "$backup/rsyslog.conf" "$backup/crontab")
+    if command -v setfacl >/dev/null; then
+        admin setfacl -b "${files[@]}"
     fi
-    admin /sbin/setcfg Global "alert mail" "$state" -f "$config"
+    admin chmod 600 "${files[@]}"
+
+    if [[ $action == resume ]]; then
+        admin /sbin/setcfg Global "alert mail" TRUE -f "$config"
+    fi
     admin /bin/sed -i '/nas_setup-mail-pause/d' "$cron"
     if [[ $action == pause ]]; then
-        job="$schedule * /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; /bin/sed -i '/nas_setup-mail-pause/d' $cron; /usr/bin/crontab $cron #nas_setup-mail-pause"
-        admin sh -c 'printf "%s\n" "$1" >> "$2"' sh "$job" "$cron"
+        now=$(date +%s)
+        epoch=$(( (now + minutes * 60 + 59) / 60 * 60 ))
+        job="* * * * * [ \"\$(date +\%s)\" -ge $epoch ] && { /sbin/setcfg Global \"alert mail\" TRUE -f $config; /etc/init.d/rsyslog.sh restart >/dev/null 2>&1; /bin/sed -i '/nas_setup-mail-pause/d' $cron; exec /usr/bin/crontab $cron; } || : #nas_setup-mail-pause"
+        admin sh -c '
+            if [ -n "$(tail -c 1 "$2")" ]; then printf "\n" >> "$2"; fi
+            printf "%s\n" "$1" >> "$2"
+        ' sh "$job" "$cron"
     fi
     admin /usr/bin/crontab "$cron"
+    if [[ $action == pause ]]; then
+        admin /sbin/setcfg Global "alert mail" FALSE -f "$config"
+    fi
     admin /etc/init.d/rsyslog.sh restart
 fi
 
