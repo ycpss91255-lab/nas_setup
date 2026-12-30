@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 
-FILES=(/etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/shadow /etc/group /etc/gshadow)
+FILES=(/etc/bash.bashrc /etc/sudoers /etc/hosts /etc/fstab /etc/ssh/sshd_config /etc/passwd /etc/shadow /etc/group /etc/gshadow)
 EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
        /etc/ssh/sshd_config.d/10-test.conf /etc/hosts.bak-guard /etc/cloud /etc/sssd /etc/chrony
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
@@ -10,8 +10,8 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
-       /home/alice "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account admin-key admin-password admin-rename docker-engine fleet fleet/hosts hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
+       /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
+TARGETS=(admin-account admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 

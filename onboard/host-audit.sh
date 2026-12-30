@@ -36,7 +36,6 @@ apt_q() {
 
 install_history() {
     cat > "$PROFILE" <<'PROFILE'
-# managed by host-audit.sh (nas_setup)
 if [ -n "${BASH_VERSION:-}" ]; then
     case $- in
         *i*)
