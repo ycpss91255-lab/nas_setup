@@ -6,7 +6,7 @@ setup() {
     export PATH="$ROOT/bin:$PATH"
     mkdir -p "$ROOT"/{bin,etc/netplan,etc/logrotate.d,etc/systemd/network,run/systemd/network}
     plan="$ROOT/etc/netplan/main.yaml"
-    echo 'renderer: NetworkManager' > "$plan"
+    echo 'network: {renderer: NetworkManager}' > "$plan"
     old="$ROOT/etc/logrotate.d/cloud-init"
     echo sample | tee "$old" > "$old-base"
     touch "$ROOT/actions"
@@ -120,4 +120,46 @@ TXT
     [ "$status" != 0 ]
     [[ "$output" == *還原* ]]
     cmp "$old" "$old-base"
+}
+
+@test "讀取發行版預設與各目錄的 networkd 設定" {
+    mkdir -p "$ROOT"/{lib,usr/lib,run}/netplan
+    mv "$plan" "$ROOT/usr/lib/netplan/00-network-manager-all.yaml"
+    run noise check
+    [[ "$output" == *"networkd 適用"* ]]
+    for dir in lib usr/lib etc run; do
+        f="$ROOT/$dir/netplan/other.yaml"
+        echo 'network: {renderer: networkd}' > "$f"
+        run noise check
+        [[ "$output" == *"跳過 networkd"* ]]
+        rm "$f"
+    done
+}
+
+@test "各檔介面都要有本檔或自身的 NetworkManager 設定" {
+    for group in ethernets wifis bridges bonds vlans; do
+        f="$ROOT/etc/netplan/extra.yaml"
+        echo "network: {$group: {a: {renderer: NetworkManager}, b: {}}}" > "$f"
+        run noise check
+        [[ "$output" == *"跳過 networkd"* ]]
+        echo "network: {$group: {a: {renderer: NetworkManager}}}" > "$f"
+        run noise check
+        [[ "$output" == *"networkd 適用"* ]]
+    done
+}
+
+@test "無法解析 yaml 或沒有解析器就保留 networkd" {
+    echo 'network: [' > "$ROOT/etc/netplan/bad.yaml"
+    run noise check
+    [[ "$output" == *"跳過 networkd"* ]]
+    rm "$ROOT/etc/netplan/bad.yaml"
+    ln -s /bin/false "$ROOT/bin/python3"
+    run noise check
+    [[ "$output" == *"跳過 networkd"* ]]
+}
+
+@test "networkd 執行中但找不到 networkctl 時保留" {
+    rm "$ROOT/bin/networkctl"
+    run noise check
+    [[ "$output" == *networkctl*"跳過 networkd"* ]]
 }
