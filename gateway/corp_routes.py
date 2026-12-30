@@ -236,7 +236,10 @@ def write(path, text, mode):
         path.parent.mkdir(parents=True, mode=0o755)
         path.parent.chmod(0o755)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(text)
+    with tmp.open("w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
     tmp.chmod(mode)
     tmp.replace(path)
 
@@ -246,18 +249,30 @@ class SyncFailure(ValueError):
 
 
 def track(cfg, full=False):
-    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    try:
+        state = json.loads(STATE.read_text())
+        if not isinstance(state, dict) or type(state.get("failures")) is not int or state["failures"] < 0:
+            raise ValueError
+    except FileNotFoundError:
+        state = {}
+    except (OSError, ValueError):
+        state = {}
+        log("狀態檔損毀已重建", "warning")
     failures = state.get("failures", 0)
+    state.setdefault("alerted", False)
     try:
         sync(cfg, state, int(time.time()), full)
     except Exception:
         failures += 1
         state["failures"] = failures
-        level = "err" if failures == int(cfg["FAIL_ALERT"]) else "info"
+        level = "info"
+        if failures >= int(cfg["FAIL_ALERT"]) and not state["alerted"]:
+            level = "err"
+            state["alerted"] = True
         log(f"路由同步連續失敗 {failures} 次", level)
         raise SyncFailure from None
     else:
-        state["failures"] = 0
+        state.update(failures=0, alerted=False)
         if failures:
             log("路由同步已恢復")
     finally:
