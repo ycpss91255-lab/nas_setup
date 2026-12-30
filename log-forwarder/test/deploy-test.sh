@@ -585,4 +585,24 @@ rc=0; remove -y >/dev/null 2>&1 || rc=$?
 check "remove 還原 fluent-bit.yaml 時失敗" yes "$([ -e "$WORK/restore-failed" ] && [ "$rc" -ne 0 ] && echo yes || echo no)"
 check "remove 還原中途失敗時完整保留備份目錄與所有檔案" yes "$(diff -qr "$WORK/original" "$bak" >/dev/null 2>&1 && echo yes || echo no)"
 
+rm -f "$WORK/bin/cp" "$WORK/bin/mv"
+rm -rf "$dir" "$bak"
+mkdir "$dir"
+cp -a "$WORK/original/." "$dir/"
+deploy -y >/dev/null 2>&1
+cat > "$WORK/bin/rm" <<STUB
+#!/bin/sh
+for arg do
+    case "\$arg" in
+        "$bak/fluent-bit.yaml"|"$bak".*) exit 1 ;;
+    esac
+done
+exec "$(command -v rm)" "\$@"
+STUB
+chmod +x "$WORK/bin/rm"
+remove -y >/dev/null 2>&1 || true
+rm -f "$WORK/bin/rm"
+remove -y >/dev/null 2>&1 || true
+check "remove 清理備份時中斷，重跑後保留已還原的設定並清掉備份" "yes no" "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no) $(ls -d "$bak"* 2>/dev/null | grep -q . && echo yes || echo no)"
+
 exit "$FAILED"

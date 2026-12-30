@@ -33,8 +33,14 @@ case "\$1" in
         f="$WORK/local/\$(key "\$2")"
         [ -f "\$f" ] || exit 1
         id="\$(cat "\$f")"
+        tags=""
+        shift
+        for t in "\$@"; do
+            [ "\$(cat "$WORK/local/\$(key "\$t")" 2>/dev/null)" = "\$id" ] || exit 1
+            tags="\$tags\${tags:+,}\"\$t\""
+        done
         s="\$(mktemp -d)"
-        printf '[{"Config":"blobs/sha256/%s","RepoTags":["%s"],"Layers":[]}]' "\${id#sha256:}" "\$2" > "\$s/manifest.json"
+        printf '[{"Config":"blobs/sha256/%s","RepoTags":[%s],"Layers":[]}]' "\${id#sha256:}" "\$tags" > "\$s/manifest.json"
         tar -C "\$s" -cf - manifest.json
         rm -rf "\$s" ;;
     *) exit 1 ;;
@@ -66,10 +72,11 @@ case "\$1" in
         m="\$(cat "\$s/manifest.json")"
         rm -rf "\$s"
         hex="\$(printf '%s' "\$m" | sed 's/.*"Config":"[^"]*\([0-9a-f]\{64\}\)[^"]*".*/\1/')"
-        ref="\$(printf '%s' "\$m" | sed 's/.*"RepoTags":\["\([^"]*\)"\].*/\1/')"
         [ ! -e "$WORK/nas-corrupt" ] || hex="\$(printf 'f%.0s' \$(seq 64))"
-        echo "sha256:\$hex" > "$WORK/nas/\$(key "\$ref")"
-        echo "Loaded image: \$ref" ;;
+        for ref in \$(printf '%s' "\$m" | sed 's/.*"RepoTags":\[\([^]]*\)\].*/\1/' | tr -d '"' | tr ',' ' '); do
+            echo "sha256:\$hex" > "$WORK/nas/\$(key "\$ref")"
+            echo "Loaded image: \$ref"
+        done ;;
     image)
         [ "\$2" = inspect ] || exit 1
         ref="\${@: -1}"

@@ -219,4 +219,25 @@ for failure in ssh docker; do
     check "remove 查詢 ID 遇到 $failure 錯誤時不 tag 也不 rmi" "0 0" "$(count 'tag ' "$WORK/nas.log") $(count 'rmi ' "$WORK/nas.log")"
 done
 
+cat > "$WORK/bin/stop-ssh" <<STUB
+#!/bin/sh
+case "\$*" in
+    *"\$STOP_AT"*) exit 1 ;;
+esac
+exec "$WORK/bin/fake-ssh" "\$@"
+STUB
+chmod +x "$WORK/bin/stop-ssh"
+printf '%s %s %s\n' "$R1" "$D2" "$I2" > "$WORK/locks/up.lock"
+
+reset_nas
+STOP_AT="$R1-staged" SSH="$WORK/bin/stop-ssh" bash ../stage-image.sh --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
+stage --nas nas -y "$WORK/locks/up.lock" >/dev/null 2>&1
+check "首次 stage 在打標記前中斷後升級，不把自己搬入的映像當原有映像備份" none "$(nas_id "$R1-before-stage")"
+
+reset_nas
+echo "$old" > "$WORK/nas/$(key "$R1")"
+stage --nas nas -y "$WORK/locks/one.lock" >/dev/null
+STOP_AT="rmi $(printf %q "$R1-before-stage")" SSH="$WORK/bin/stop-ssh" bash ../stage-image.sh remove --nas nas -y "$WORK/locks/one.lock" >/dev/null 2>&1
+check "remove 刪備份前中斷時已清掉標記，原 tag 是舊映像" "none $old" "$(nas_id "$R1-staged") $(nas_id "$R1")"
+
 exit "$FAILED"
