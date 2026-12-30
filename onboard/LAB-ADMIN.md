@@ -37,10 +37,20 @@ ssh admin-user@host-a
 將新管理者的公鑰加入 `ADMIN_PUBKEY` 正本(每行一把)。一般主機從管理用電腦重跑 `admin` 步驟，腳本只補上缺少的 key，保留原有的 key。
 
 ```bash
-bash onboard/onboard.sh --config onboard.conf --host host-a --class <類別> --name <主機名稱> --from admin --until admin
+bash onboard/onboard.sh --config onboard/onboard.conf --host host-a --class <類別> --name <主機名稱> --from admin --until admin
 ```
 
-**跳板機:** 先執行 `~/bin/lab-corp-ssh deny`,再看[機器類別](README.md#機器類別)。新增 key 或改名會覆寫跳板機的 sshd 設定，必須立即依該節重跑 `here` 和 `confirm`,恢復來源與轉送限制。
+**跳板機:** 不要重跑 `admin` 步驟(會覆寫跳板機的 sshd 設定)。用管理帳號登入跳板機，備份後把新公鑰加到 `~/.ssh/authorized_keys` 最後一行，再用下面[撤銷](#撤銷)一節的 `admin-key.sh check` 確認。
+
+```bash
+cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date +%Y%m%d-%H%M%S)
+```
+
+```bash
+cat ~/admin-new.pub >> ~/.ssh/authorized_keys
+```
+
+跳板機的管理帳號改名後，要重新執行 `jump/corp-ssh.sh install`(`--admin-user` 帶新名稱),公司端 SSH 切換才會對到新的 sshd 設定檔。
 
 ### 輪換
 
@@ -90,4 +100,4 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 ~/bin/lab-corp-ssh deny
 ```
 
-每次開機自動回到 `deny`。開啟和關閉都會記錄到 NAS syslog，詳見[公司端 SSH 切換](../jump/README.md#公司端-ssh-切換)。
+每次開機自動回到 `deny`。開啟和關閉都會記錄到本機 syslog(authpriv,已設定轉送的主機會送到 NAS)，詳見[公司端 SSH 切換](../jump/README.md#公司端-ssh-切換)。
