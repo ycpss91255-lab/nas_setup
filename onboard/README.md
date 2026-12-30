@@ -63,7 +63,9 @@
 
 若 containerd.io 版本變更，列出的 rootless Docker 使用者請在工作可中斷時各自執行 `systemctl --user restart docker`。重啟前可能因 containerd shim 版本不相容而無法啟動新容器。重啟會停止該使用者正在執行的容器。
 
-有啟用 NVIDIA DGX OS 來源的主機執行 `here` 時會自動寫入 `/etc/apt/preferences.d/docker-official`。接著執行 `upgrade`，將已裝的 Docker 套件升級到官方版本。deb822 來源檔的 `Enabled` 值若為 `no`、`false`、`0`、`off`、`disable` 或 `without`，該段落會略過。比對時忽略大小寫與值前後的空白。若缺少此 pin 檔或內容不符，`check` 會顯示 NG。
+所有主機執行 `here` 時都會設定 `/etc/apt/preferences.d/docker-official`。當廠商或 Ubuntu 的套件庫也提供同名套件時，apt 會優先從 `download.docker.com` 取得下列六個 Docker 套件。例如，Jetson 上 NVIDIA 對 *.nvidia.com 來源設的優先權為 600，低於此 pin 的 700。`here` 不會修改其他 apt preferences 檔案，包括 Jetson 上的 NVIDIA 設定。若缺少此 pin 檔或內容不符，`check` 會顯示 NG。
+
+`here` 不會升級已安裝的套件。只有原先從廠商套件庫安裝 `docker-ce` 或已裝舊版 `docker-ce` 的主機，才需要接著執行 `upgrade` 升級到官方版本。
 
 ```text
 Package: docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
