@@ -85,6 +85,17 @@ check_keys() {
         grep -Eq -- "(^|[[:space:]])(-k[[:space:]]+|key=)$key([[:space:]]|$)" <<< "$loaded" \
             || die "核心稽核規則缺少 $key"
     done < <(render_rules | awk '$1=="-w" && !seen[$NF]++ {print $NF}')
+    grep -Eq -- 'msgtype=BPF' <<< "$loaded" || die "核心稽核規則缺少 BPF 排除規則"
+}
+
+rules_loaded() { ( check_keys ) >/dev/null 2>&1; }
+
+settle_rules() {
+    local i
+    for i in $(seq 30); do
+        [ "$(systemctl show -p ActiveState --value audit-rules 2>/dev/null)" = activating ] || return 0
+        sleep 1
+    done
 }
 
 find_plugin() {
@@ -155,7 +166,8 @@ here() {
     render_rules > "$RULES"
     systemctl enable --now auditd
     restart_auditd
-    augenrules --load || { sleep 2; augenrules --load; } || die "載入稽核規則失敗"
+    settle_rules
+    rules_loaded || augenrules --load || die "載入稽核規則失敗"
     check_keys
     install_history
     log "已設定主機稽核與 Bash 歷史紀錄(syslog 轉送 $1)"
@@ -178,17 +190,17 @@ remove() {
         sed -i '\|^\. /etc/profile\.d/nas-history\.sh$|d' "$BASHRC"
     fi
     rm -f "$PROFILE"
+    rm -f "$RULES"
     find_plugin
     if [ -f "$PLUGIN" ]; then
         configure_plugin no
-        if systemctl is-active --quiet auditd; then restart_auditd; fi
+        if systemctl is-active --quiet auditd; then restart_auditd; settle_rules; fi
     fi
     if [ -f "$FILTER" ]; then
         rm -f "$FILTER"
         if command -v rsyslogd >/dev/null; then systemctl restart rsyslog; fi
     fi
-    if [ -f "$RULES" ]; then
-        rm -f "$RULES"
+    if auditctl -l 2>/dev/null | grep -Eq -- '-k (sudoers|sshd|account|systemd|cron|etc)-change'; then
         augenrules --load || die "重新載入稽核規則失敗"
     fi
     log "已移除主機稽核設定"
