@@ -102,6 +102,9 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     [ "$status" -eq 0 ]
     [[ "$output" == *--user* ]]
     [[ "$output" == *--remove* ]]
+    [[ "$output" == *WPA2-Enterprise* && "$output" != *WPA3* ]]
+    run bash "$S" --help --lang zh
+    [[ "$output" == *WPA2-Enterprise* && "$output" != *WPA3* ]]
 }
 
 @test "範本沒有註解，也沒有寫死 SSID 或 CA" {
@@ -315,7 +318,7 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 }
 
 check_down() {
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
     [ "$(tail -n 2 "$T/calls")" = "$1 connection up uuid uuid-new
 connection down uuid uuid-new" ]
     [[ ! "$(calls)" =~ connection\ (modify|delete) ]]
@@ -338,9 +341,9 @@ connection down uuid uuid-new" ]
     local mac
     mac="$(ethtool -P wlan1 | awk '{print $3}')"
     FAKE_DEVS=wlan1:wifi:disconnected UP_RC=4 run bash "$S" --lang zh --user alice <<< 'pw'
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
     assert_zh_punctuation
-    [[ "$output" == *"連線到 LabWiFi 失敗，請依序檢查："*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC（$mac）"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"修正後請重跑這個腳本。"* ]]
+    [[ "$output" == *"已寫入 LabWiFi 的設定，但還沒連上。可能原因："*"1. 網卡 wlan1 不在 Wi-Fi 白名單"*"永久 MAC（$mac）"*"2. 帳號或密碼錯誤。"*"3. 帳號不在 Wi-Fi 群組"*"4. 不在 LabWiFi 的訊號範圍內。"*"不在訊號範圍內的話，到範圍內再從 Wi-Fi 清單點 LabWiFi 連線；其他原因修正後請重跑這個腳本。"* ]]
 }
 
 @test "--remove 刪掉自己的連線和 CA" {
@@ -462,7 +465,7 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     UP_RC=4 run bash "$S" --user alice <<< 'pw'
     check_down '--wait 60'
     [ "$(grep -c 'connection up' "$T/calls")" = 1 ]
-    [[ "$output" == *"failed"*"1. The Wi-Fi device wlan0 is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC (02:00:00:00:00:01)."*"Wrong account or password"*"LDAP account"*"Wi-Fi group"*administrator*"out of range of LabWiFi"*"nmcli: Error: Connection activation failed: fake"*"After fixing it, run this script again."* ]]
+    [[ "$output" == *"Settings for LabWiFi are saved, but it is not connected yet. Possible causes:"*"1. The Wi-Fi device wlan0 is not on the Wi-Fi allowlist, or it is using a random MAC address. Ask the administrator to register its permanent MAC (02:00:00:00:00:01)."*"Wrong account or password"*"LDAP account"*"Wi-Fi group"*administrator*"out of range of LabWiFi"*"nmcli: Error: Connection activation failed: fake"*"If you are out of range, connect to LabWiFi from the Wi-Fi list when in range. Otherwise fix the problem and run this script again."* ]]
     [[ "$output" != *Warning:* ]]
 }
 
@@ -544,10 +547,10 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
 @test "ethtool 不可用時先找 permaddr，再找 link/ether" {
     export FAKE_NO_ETHTOOL=1 UP_RC=4
     FAKE_IP_OUT='link/ether 02:00:00:00:00:09 permaddr 02:00:00:00:00:07' run bash "$S" --user alice <<< 'pw'
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
     [[ "$output" == *02:00:00:00:00:07* ]]
     FAKE_IP_OUT='link/ether 02:00:00:00:00:09' run bash "$S" --user alice <<< 'pw'
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
     [[ "$output" == *02:00:00:00:00:09* ]]
 }
 
@@ -569,7 +572,7 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
 @test "ethtool 永久 MAC 未設定或全零時改用 ip" {
     for mac in 'not set' 00:00:00:00:00:00; do
         FAKE_ETHTOOL_OUT="Permanent address: $mac" UP_RC=4 run bash "$S" --user alice <<< 'pw'
-        [ "$status" -ne 0 ]
+        [ "$status" -eq 0 ]
         [[ "$output" == *02:00:00:00:00:01* ]]
     done
 }
@@ -671,7 +674,7 @@ PYTHON
 @test "--lang zh 的用法使用全形標點" {
     run bash "$S" --lang zh --help
     [ "$status" -eq 0 ]
-    [[ "$output" == *"設定實驗室 Wi-Fi（LabWiFi，WPA2/WPA3-Enterprise，EAP-TTLS + PAP）。"*選項* ]]
+    [[ "$output" == *"設定實驗室 Wi-Fi（LabWiFi，WPA2-Enterprise，EAP-TTLS + PAP）。"*選項* ]]
     assert_zh_punctuation
 }
 

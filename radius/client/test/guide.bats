@@ -385,7 +385,8 @@ check_settings() {
             [[ "$quick" != *"nmcli connection modify"* && "$quick" != *"connection up"* ]] &&
             [[ "$quick" == *$'```sh\nbash wifi-setup-linux.sh --lang zh\n```'* ]] &&
             grep -Fq '重跑' <<< "$quick" &&
-            grep -q '^1\. .*`YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。$' <<< "$gui" &&
+            grep -q '^[0-9]\+\. `YOUR_SSID` 旁已有齒輪時，先到「已儲存的網路」按 `YOUR_SSID` 的垃圾桶刪掉。$' <<< "$gui" &&
+            grep -q '^`anonymous` .*加密' <<< "$gui" &&
             [ -n "$ca_path" ] &&
             grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
             grep -Fxq '| Authentication | 穿隧式 TLS |' "$doc" &&
@@ -401,7 +402,8 @@ check_settings() {
             [[ " $cmd " == *" 802-1x.anonymous-identity anonymous "* ]] &&
             [[ " $cmd " == *" 802-1x.ca-cert $ca_path "* ]] &&
             [[ " $cmd " == *" 802-1x.domain-match radius.wifi.lan "* ]] &&
-            [[ " $cmd " == *" 802-11-wireless.cloned-mac-address permanent "* ]]
+            [[ " $cmd " == *" 802-11-wireless.cloned-mac-address permanent "* ]] &&
+            [[ " $cmd " == *" 802-11-wireless.hidden yes "* ]]
             ;;
     esac
 }
@@ -435,7 +437,9 @@ check_settings() {
         '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity anonymous2/' \
         '/^nmcli connection add /s/802-1x.ca-cert [^ ]* //' \
         '/^nmcli connection add /s/domain-match radius.wifi.lan/domain-match radius.wifi.lan2/' \
-        '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/'; do
+        '/^nmcli connection add /s/cloned-mac-address permanent/cloned-mac-address random/' \
+        '/^nmcli connection add /s/ 802-11-wireless.hidden yes//' \
+        '/^`anonymous` /d'; do
         sed "$change" "$doc" > "$T/bad.md"
         run check_settings "$T/bad.md" Linux
         [ "$status" -ne 0 ]
@@ -444,9 +448,9 @@ check_settings() {
 
 @test "Linux 首次連線失敗時取消並保留網路，一直要密碼時先確認永久 MAC 再考慮刪除" {
     doc="$GUIDE/Linux/連線說明-Linux.md"
-    step3="$(sed -n '/^## 圖形介面設定$/,/^## /{ /^3\. /p; }' "$doc")"
-    [[ "$step3" == *取消* ]]
-    [[ "$step3" == *不要刪* ]]
+    step="$(sed -n '/^## 圖形介面設定$/,/^## /{ /^[0-9]\+\. .*取消/p; }' "$doc")"
+    [ -n "$step" ]
+    [[ "$step" == *不要刪* ]]
     help="$(sed -n '/^## 連不上$/,/^## /p' "$doc")"
     [[ "$help" == *垃圾桶* ]]
     [[ "${help%%垃圾桶*}" == *一直要密碼*永久* ]]
@@ -463,8 +467,13 @@ check_settings() {
     for os in Windows Android Linux; do
         check_settings "$GUIDE/$os/連線說明-$os.md" "$os" || { echo "$os 設定值錯誤"; return 1; }
     done
-    grep -Fxq '2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填。GNOME 要先按「連線」存檔，齒輪才會出現。' "$GUIDE/Linux/連線說明-Linux.md"
-    grep -Fxq '3. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。' "$GUIDE/Linux/連線說明-Linux.md"
+    linux="$GUIDE/Linux/連線說明-Linux.md"
+    grep -Fxq '4. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`。' "$linux"
+    grep -Fxq '5. 在「Wi-Fi 網路連線需要驗證」視窗照下表填，按「連線」存檔。GNOME 要先存檔，齒輪才會出現。' "$linux"
+    grep -Fxq '6. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。' "$linux"
+    grep -Fxq '7. 回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪，開「身分」分頁。' "$linux"
+    grep -Fxq '8. 「複製的 MAC 位址」選「永久」，按「套用」。' "$linux"
+    grep -Fxq '9. 再點 `YOUR_SSID` 連線。' "$linux"
     grep -Fxq -- '- 除了照步驟安裝實驗室憑證的那一次，連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」，並通知實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
