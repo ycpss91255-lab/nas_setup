@@ -26,7 +26,10 @@ Match User *,!operator Address *,!192.0.2.0/24
     DenyUsers *
 Match all
     AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
     PermitTunnel no
+    X11Forwarding no
 TXT
     cp "$drop" "$T/original"
     cat > "$R/etc/lab-corp-ssh.conf" <<'TXT'
@@ -74,7 +77,30 @@ effective() {
     sshd -T -f "$main" -C "user=$1,addr=$2,host=x,laddr=203.0.113.2,lport=22"
 }
 
-@test "重複開放只新增一條規則，限管理者從指定網段登入，關閉後完整還原" {
+check_jump() {
+    local user
+    for user in operator guest; do
+        effective "$user" "$1" > "$T/result"
+        [[ $(cat "$T/result") != *"denyusers "* ]]
+        grep -Fx 'allowtcpforwarding local' "$T/result"
+        grep -Fx 'permitopen *:22' "$T/result"
+        grep -Fx 'permittunnel no' "$T/result"
+        grep -Fx 'allowagentforwarding no' "$T/result"
+        grep -Fx 'allowstreamlocalforwarding no' "$T/result"
+        grep -Fx 'x11forwarding no' "$T/result"
+        if [[ $user == operator ]]; then
+            grep -Fx 'authenticationmethods publickey' "$T/result"
+            grep -Fx 'passwordauthentication no' "$T/result"
+        else
+            grep -Fx 'authenticationmethods any' "$T/result"
+            grep -Fx 'passwordauthentication yes' "$T/result"
+            grep -Fx 'pubkeyauthentication yes' "$T/result"
+        fi
+    done
+    effective guest 192.0.2.8 | grep -Fx 'allowtcpforwarding no'
+}
+
+@test "重複開放只新增一條規則，管理者和一般使用者可從指定網段跳板，關閉後完整還原" {
     effective operator 192.0.2.8 > "$T/lab"
     effective operator 198.51.100.8 | grep -Fx 'denyusers operator'
     "$script" allow
@@ -87,15 +113,13 @@ effective() {
     diff "$T/others" <(unchanged)
     diff "$T/lab" <(effective operator 192.0.2.8)
     for addr in 198.51.100.8 203.0.113.8; do
-        effective operator "$addr" > "$T/result"
-        ! grep '^denyusers ' "$T/result"
-        grep -Fx 'authenticationmethods publickey' "$T/result"
-        grep -Fx 'allowtcpforwarding no' "$T/result"
-        effective guest "$addr" | grep -Fx 'denyusers *'
+        check_jump "$addr"
     done
     effective operator 198.51.100.200 | grep -Fx 'denyusers operator'
+    effective guest 198.51.100.200 | grep -Fx 'denyusers *'
     "$script" deny
     "$script" deny
+    effective guest 198.51.100.8 | grep -Fx 'denyusers *'
     diff "$T/before" <(nft list ruleset)
     cmp "$T/original" "$drop"
     calls | grep -Fx 'systemctl reload ssh'
@@ -194,13 +218,23 @@ effective() {
     diff "$T/before" <(nft list ruleset)
 }
 
-@test "其他使用者未被拒絕時開放失敗並還原" {
+@test "指定網段外的一般使用者未被拒絕時開放失敗並還原" {
     sed -i '/DenyUsers [*]/d' "$drop"
     cp "$drop" "$T/original"
     run "$script" allow
     [ "$status" != 0 ]
     cmp "$T/original" "$drop"
     diff "$T/before" <(nft list ruleset)
+}
+
+@test "一般使用者的 Match 條件與 Match all 都必須唯一" {
+    for pattern in '^Match User [*]' '^Match all'; do
+        for action in d p; do
+            sed "/$pattern/$action" "$T/original" > "$drop"
+            run "$script" install --dry-run --corp-if corp0 --admin-user operator --lab-net 192.0.2.0/24
+            [ "$status" != 0 ]
+        done
+    done
 }
 
 @test "單一來源網段可重複開放並辨識狀態" {
@@ -317,15 +351,11 @@ effective() {
     cmp "$T/original" "${mode%/*}/original"
 }
 
-@test "any 允許管理者從其他網段登入，保留其他使用者與轉送限制" {
+@test "any 允許管理者和一般使用者從非實驗室來源使用跳板" {
     sed -i 's/^CORP_SSH_NETS=.*/CORP_SSH_NETS=any/' "$R/etc/lab-corp-ssh.conf"
     "$script" allow
     "$script" status
-    effective operator 198.51.100.200 > "$T/result"
-    ! grep '^denyusers ' "$T/result"
-    grep -Fx 'allowtcpforwarding no' "$T/result"
-    grep -Fx 'permittunnel no' "$T/result"
-    effective guest 198.51.100.200 | grep -Fx 'denyusers *'
+    check_jump 198.51.100.200
     diff "$T/others" <(unchanged)
     "$script" deny
     cmp "$T/original" "$drop"
