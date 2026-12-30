@@ -13,11 +13,24 @@ import importlib.util
 import itertools
 import re
 import sys
+from pathlib import Path
 from unittest.mock import Mock
 
 spec = importlib.util.spec_from_file_location("alert", sys.argv[1])
 alert = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(alert)
+if sys.argv[2] == "tag":
+    spec = importlib.util.spec_from_file_location("setup", Path(sys.argv[1]).with_name("zabbix-setup.py"))
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    assert alert.HOST_DOWN_TAG == setup.HOST_DOWN_TAG == {"tag": "lab-mail", "value": "host-down"}
+    sys.exit()
+
+legal_ops = {
+    "0": {"0", "1"}, "1": {"0", "1"}, "2": {"0", "1"}, "3": {"2", "3"},
+    "4": {"0", "1", "5", "6"}, "6": {"4", "7"}, "13": {"0", "1"}, "16": {"10", "11"},
+    "25": {"0", "1", "2", "3"}, "26": {"0", "1", "2", "3"},
+}
 for dns in (True, False):
     results = {
         "user.get": [{"userid": "1", "medias": []}],
@@ -39,31 +52,52 @@ for dns in (True, False):
     action, = [args[1] for args, kw in calls if args[0] == "action.create"]
     f = action["filter"]
     assert f["evaltype"] == "3" and all(c["conditiontype"] != "0" for c in f["conditions"]), f
-    scope = [("3", "2", "Lab uplink down"), ("3", "0", "Host down: no response for 3 checks")]
+    host_down = ("26", "0", "host-down", "lab-mail")
+    scope = [("3", "2", "Lab uplink down", ""), host_down]
     if dns:
-        scope.append(("1", "0", "42"))
-    keys = scope + [("4", "5", "3"), ("16", "11", "")]
-    ids = {(c["conditiontype"], c["operator"], c.get("value", "")): c["formulaid"] for c in f["conditions"]}
+        scope.append(("1", "0", "42", ""))
+    keys = scope + [("4", "5", "3", ""), ("16", "11", "", "")]
+    ids = {}
+    for c in f["conditions"]:
+        kind, op = c["conditiontype"], c["operator"]
+        assert op in legal_ops[kind], c
+        if kind == "26":
+            assert c.get("value2"), c
+        ids[kind, op, c.get("value", ""), c.get("value2", "")] = c["formulaid"]
     assert set(ids) == set(keys), ids
+    assert ids[host_down] == "E", ids
     for values in itertools.product((False, True), repeat=len(keys)):
         flags = dict(zip((ids[k] for k in keys), values))
         expr = re.sub(r"[A-Z]+", lambda m: str(flags[m[0]]), f["formula"])
         assert re.fullmatch(r"(True|False|and|or|[ ()])+", expr), expr
         assert eval(expr, {"__builtins__": {}}) == (any(values[:-2]) and all(values[-2:])), (f, flags)
     if sys.argv[2] == "unrelated":
-        ops = {"0": lambda n, v: n == v, "2": lambda n, v: v in n}
-        for name in ("Other Host down: check", "Host down: something else"):
-            hit = [c for c in f["conditions"] if c["conditiontype"] == "3" and ops[c["operator"]](name, c["value"])]
-            assert not hit, (name, hit)
+        def hits(name, tags):
+            hit = set()
+            for key, formulaid in ids.items():
+                kind, op, value, value2 = key
+                if kind == "3" and ((op == "2" and value in name) or (op == "3" and value not in name)):
+                    hit.add(formulaid)
+                if kind == "26" and op == "0" and any(t["tag"] == value2 and t["value"] == value for t in tags):
+                    hit.add(formulaid)
+            return hit
+
+        assert not hits("Host down: something else", [])
+        assert not hits("Other Host down: check", [])
+        assert hits("Host down: no response for 3 checks", [{"tag": "lab-mail", "value": "host-down"}]) == {"E"}
 PY
 }
 
-@test "syslog action 有無 DNS 都以 OR 加入 contains Host down: 且不加入 host group" {
+@test "syslog action 有無 DNS 都以 OR 加入 Host down 事件標籤且不加入 host group" {
     check_syslog action
 }
 
-@test "名稱含 Host down: 的其他 trigger 不寄信" {
+@test "沒有 Host down 事件標籤的 trigger 不寄信" {
     check_syslog unrelated
+}
+
+@test "syslog action 與 Host down trigger 使用相同的事件標籤" {
+    check_syslog tag
 }
 
 @test "Lab syslog 的 PROBLEM 與 RECOVERY 都傳送 since 和 recovered" {
@@ -93,9 +127,9 @@ check_line() {
     [ "${output#*zabbix-alert: }" = "$1" ]
 }
 
-@test "Host down: PROBLEM 顯示第一次失敗時間(觸發時間往前兩次檢查)" {
+@test "Host down: PROBLEM 顯示估算的第一次失敗時間(觸發時間往前兩次檢查)" {
     send_event PROBLEM 1704070800 1704070980
-    check_line "Host down: $node has not responded since 08:00 (3 checks, 90 min)."
+    check_line "Host down: $node has not responded since about 08:00 (3 checks, 90 min)."
 }
 
 @test "Host down: RECOVERY 用 recovered 顯示恢復時間並依指定時區跨日" {
@@ -115,7 +149,7 @@ check_now() {
 }
 
 @test "Host down: since 非數字時用現在時間" {
-    check_now PROBLEM "Host down: $node has not responded since HH:MM (3 checks, 90 min)." unknown 1704067380
+    check_now PROBLEM "Host down: $node has not responded since about HH:MM (3 checks, 90 min)." unknown 1704067380
 }
 
 @test "Host down: recovered 非數字時用現在時間" {

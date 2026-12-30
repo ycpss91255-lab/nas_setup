@@ -167,6 +167,7 @@ check_host_down_trigger() {
     q "triggers=$1
 assert len(triggers)==1, triggers
 t=triggers[0]
+assert t['tags']==[{'tag':'lab-mail','value':'host-down'}], t
 assert t['description']=='Host down: no response for 3 checks' and int(t['priority'])==4, t
 assert t['expression']=='count(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EXPORTER_HOST},{\$NODE_EXPORTER_PORT}],#3,\"eq\",0)=3', t"
 }
