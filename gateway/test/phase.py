@@ -111,8 +111,10 @@ class Phase(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32)
         self.cfg["GW"] = "http://127.0.0.1:" + str(server.server_port)
+        (self.tmp/"corp-routes.timer").touch()
+        (self.tmp/"corp-routes.service").touch()
         (self.tmp/"state").write_text("{}")
-        with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, STATE=self.tmp/"state"), patch.object(r, "secret", return_value="test"), patch.object(r, "log"), patch("subprocess.run") as run:
+        with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, LOCK=self.tmp/"lock", STATE=self.tmp/"state"), patch.object(r, "secret", return_value="test"), patch.object(r, "log"), patch("subprocess.run") as run:
             r.uninstall(self.cfg)
         self.assertEqual([row["Name"] for row in server.rows], ["other"])
         self.assertIn("disable", run.call_args_list[0].args[0])

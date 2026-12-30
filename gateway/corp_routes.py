@@ -22,6 +22,7 @@ Net = ipaddress.IPv4Network
 PRIVATE = [Net((n, bits)) for n, bits in [(0x0a000000, 8), (0xac100000, 12), (0xc0a80000, 16)]]
 ROOT = Path("/etc/lab-split")
 CONF = ROOT / "corp-routes.conf"
+LOCK = Path("/run/corp-routes.lock")
 STATE = Path("/var/lib/lab-split/corp-routes.json")
 METRIC = Path("/var/lib/node-exporter-textfile/corp_routes.prom")
 SYSTEM = Path("/etc/systemd/system")
@@ -273,8 +274,10 @@ def install(path, remove):
     service = SYSTEM / "corp-routes.service"
     script = ROOT / "corp_routes.py"
     if remove:
-        subprocess.run(["systemctl", "disable", "--now", timer.name], check=True)
-        subprocess.run(["systemctl", "stop", service.name], check=True)
+        if timer.exists():
+            subprocess.run(["systemctl", "disable", "--now", timer.name], check=True)
+        if service.exists():
+            subprocess.run(["systemctl", "stop", service.name], check=True)
         for item in (timer, service, script):
             item.unlink(missing_ok=True)
     else:
@@ -290,6 +293,16 @@ def install(path, remove):
         subprocess.run(["systemctl", "enable", "--now", timer.name], check=True)
 
 
+def uninstall(cfg):
+    install(CONF, True)
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with Router(cfg) as api:
+            reconcile(api, cfg, [])
+        STATE.unlink(missing_ok=True)
+        log("已移除受管路由與狀態檔")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("action", choices=["sync", "status", "router-status", "install", "uninstall"])
@@ -303,10 +316,11 @@ def main():
         return
     if os.geteuid():
         sys.exit("需要 root")
-    if args.action in ("install", "uninstall"):
-        install(args.config, args.action == "uninstall")
-        return
-    with open("/run/corp-routes.lock", "a") as lock:
+    if args.action == "install":
+        return install(args.config, False)
+    if args.action == "uninstall":
+        return uninstall(cfg)
+    with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.action == "sync":
             track(cfg, args.full)
