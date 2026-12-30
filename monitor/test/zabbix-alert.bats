@@ -115,9 +115,9 @@ check_now() {
 }
 
 @test "非主機下線事件的 since 或 recovered 非數字時也用現在時間" {
-    trigger="NAS: no ICMP reply"
-    check_now PROBLEM "NAS 沒有回應連線測試,HH:MM 起" unknown 1704067380
-    check_now RECOVERY "NAS 恢復回應連線測試,HH:MM" 1704067200 unknown
+    trigger="Lab DNS: wrong answer"
+    check_now PROBLEM "實驗室 DNS 回答錯誤,HH:MM 起" unknown 1704067380
+    check_now RECOVERY "實驗室 DNS 回答恢復正常,HH:MM" 1704067200 unknown
 }
 
 @test "Host down: rate limit 內重複事件與對應恢復都不送" {
@@ -159,14 +159,6 @@ check_messages() {
     check_messages "Lab DNS: checker agent unavailable" "DNS 檢查程式離線,08:00 起無法檢查 DNS" "DNS 檢查程式恢復,08:03"
 }
 
-@test "NAS ping 沒有回應與恢復" {
-    check_messages "NAS: no ICMP reply" "NAS 沒有回應連線測試,08:00 起" "NAS 恢復回應連線測試,08:03"
-}
-
-@test "NAS TCP 沒有回應與恢復都顯示埠號" {
-    check_messages "NAS: TCP 8443 not answering" "NAS 的 8443 埠沒有回應,08:00 起" "NAS 的 8443 埠恢復回應,08:03"
-}
-
 @test "Host down: 出現在中間時使用未知事件的告警與恢復訊息" {
     trigger="Other Host down: check"
     check_messages "$trigger" "監控告警:主機 $node 有未分類的異常，事件編號 101,請到監控網頁查看" "監控恢復:主機 $node 的異常(事件編號 101)已恢復,08:03"
@@ -185,21 +177,20 @@ check_messages() {
 }
 
 @test "憑證無效與恢復有效" {
-    check_messages "Lab certificates: node-01:443 not valid for the lab CA" "憑證無效:node-01:443 的憑證不是實驗室 CA 簽發或已失效,08:00 起" "憑證恢復有效:node-01:443,08:03"
+    check_messages "Lab certificates: node-01:443 not valid for the lab CA" "憑證無效:node-01:443 的憑證不是實驗室憑證簽發中心簽發或已失效,08:00 起" "憑證恢復有效:node-01:443,08:03"
 }
 
-@test "實驗室 CA 快到期與提醒解除" {
-    check_messages "Lab certificates: CA expires in less than 90 days" "實驗室 CA 快到期：剩不到 90 天,08:00 發現" "實驗室 CA 到期提醒解除,08:03"
+@test "實驗室憑證簽發中心快到期與提醒解除" {
+    check_messages "Lab certificates: CA expires in less than 90 days" "實驗室憑證簽發中心快到期：剩不到 90 天,08:00 發現" "實驗室憑證簽發中心到期提醒解除,08:03"
 }
 
 @test "所有已知告警與恢復都不使用未分類訊息或夾帶原始欄位" {
-    local forbidden='監控告警:|監控恢復:|trigger=|PROBLEM|RECOVERY|Lab |host=|severity=|event='
+    local forbidden='監控告警:|監控恢復:|trigger=|PROBLEM|RECOVERY|Lab |host=|severity=|event=|CA'
     for trigger in \
         "Host down: no response for 3 checks" \
         "Lab uplink down" "Lab uplink down: no route" \
         "Lab DNS: no answer over UDP" "Lab DNS: no answer over TCP" \
         "Lab DNS: wrong answer" "Lab DNS: checker agent unavailable" \
-        "NAS: no ICMP reply" "NAS: TCP 8443 not answering" \
         "Lab certificates: node-01:443 has no data" \
         "Lab certificates: node-01:443 expires in less than 30 days" \
         "Lab certificates: node-01:443 not valid for the lab CA" \
