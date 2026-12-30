@@ -608,3 +608,17 @@ CFG
     done
     [ "$(wc -l < "$T/log/qs")" = 4 ]
 }
+
+@test "租期備份每次執行只清除超過三十天且內容合法的目錄" {
+    old="$H/work/backup-20260101-123456-a1B2c3"
+    new="$H/work/backup-20260101-123456-a1B2c4"
+    bad="$H/work/backup-20260101-123456-a1B2c5"
+    mkdir "$old" "$new" "$bad"
+    cp "$T/nas/"*.conf "$old/"
+    touch "$bad/.other" "$bad/nm_dhcpd.conf"
+    touch -d '721 hours ago' "$old" "$bad"
+    runh
+    [ ! -e "$old" ]
+    [ -d "$new" ]
+    [ -f "$bad/nm_dhcpd.conf" ]
+}

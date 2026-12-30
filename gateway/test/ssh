@@ -4,10 +4,12 @@ echo "$*" >> "$T/ssh.log"
 gw=192.0.2.1
 if [ -f "$T/gateway" ]; then gw=$(cat "$T/gateway"); fi
 case "${!#}" in
+    "rm -f $T/helper/requests/"*.req) exec bash -c "${!#}" ;;
     *"$T/helper/requests/"*".tmp"*)
         mkdir -p "$T/helper/requests"
         bash -c "${!#}" ;;
     *"$T/helper/results/"*".res"*)
+        if [ -f pending ]; then touch waiting; exec sleep 5; fi
         file=$(ls -t "$T"/helper/requests/*.req | head -1)
         [[ "${!#}" == *"$(basename "$file" .req).res"* ]]
         read -r action seconds < "$file"

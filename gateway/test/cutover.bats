@@ -289,3 +289,47 @@ full_config() {
     done
     [ ! -e ssh.log ]
 }
+
+@test "獨立租期 client 收到 INT 或 TERM 就收回等待中的請求" {
+    touch pending
+    python3 - <<'PY'
+import pathlib, signal, subprocess, time
+for sig in (signal.SIGINT, signal.SIGTERM):
+    ready = pathlib.Path("waiting")
+    ready.unlink(missing_ok=True)
+    with subprocess.Popen(["bash", "/repo/network/nas-dhcp-client.sh", "nas.example.net",
+                           str(pathlib.Path.cwd() / "helper"), "7200"]) as client:
+        for _ in range(200):
+            if ready.exists():
+                break
+            time.sleep(.01)
+        assert ready.exists()
+        client.send_signal(sig)
+        assert client.wait(timeout=2) == 128 + sig
+        assert not list(pathlib.Path("helper/requests").glob("*.req"))
+PY
+}
+
+@test "還原租期逾時會送 TERM 並等 client 收回請求" {
+    echo "HELPER_DIR=$T/helper" >> conf
+    touch pending
+    cat > sitecustomize.py <<'PY'
+import pathlib, subprocess, time
+wait = subprocess.Popen.wait
+def expire(proc, timeout=None):
+    if "nas-dhcp-client.sh" in str(proc.args) and timeout is not None and timeout >= 100:
+        pathlib.Path("timeout").write_text(str(int(timeout)))
+        for _ in range(200):
+            if pathlib.Path("waiting").exists():
+                raise subprocess.TimeoutExpired(proc.args, timeout)
+            time.sleep(.01)
+    return wait(proc, timeout)
+subprocess.Popen.wait = expire
+PY
+    export PYTHONPATH="$T"
+    invoke restore-lease --seconds 7200
+    [ "$status" != 0 ]
+    [ -f waiting ]
+    [ "$(cat timeout)" -ge 180 ]
+    [ -z "$(compgen -G 'helper/requests/*.req')" ]
+}
