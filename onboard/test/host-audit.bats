@@ -258,7 +258,7 @@ EOF
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class cluster --name node-01 --dry-run
     [ "$status" -eq 0 ]
     [[ "$output" == *syslog/install-syslog.sh*onboard/host-audit.sh* ]]
-    skip_list=hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,servermode,monitor,audit
+    skip_list=hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,monitor,audit
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --skip "$skip_list"
     [ "$status" -ne 0 ]
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --skip "$skip_list,hostaudit"
