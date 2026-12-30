@@ -174,7 +174,7 @@ bash log-forwarder/deploy.sh remove --nas <SSH 目標> --dry-run
 bash log-forwarder/deploy.sh remove --nas <SSH 目標>
 ```
 
-確認後(加 `-y` 不詢問)，有 `compose.yaml` 就先執行 `docker compose down`，再清掉部署檔案、標記、暫存檔和空目錄。刪不掉的 `state/` 和不認得的檔案會保留並列出。有備份就把設定搬回、刪除備份目錄，有舊的 `compose.yaml` 就用 `docker compose up -d` 啟動。
+缺少 `<部署目錄>.before-deploy` 時會報錯停止，不停容器也不刪檔。確認後(加 `-y` 不詢問)，有 `compose.yaml` 就先執行 `docker compose down`，再清掉部署檔案、標記、已知上傳檔的 `.<檔名>.new` 和空目錄。刪不掉的 `state/` 和不認得的檔案會保留並列出。有備份就把設定搬回、刪除備份目錄，有舊的 `compose.yaml` 就用 `docker compose up -d` 啟動。
 
 ## 移除與還原
 

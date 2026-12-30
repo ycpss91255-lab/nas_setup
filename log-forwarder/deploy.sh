@@ -129,12 +129,12 @@ case "$DIR_KIND" in
 esac
 if [ "$REMOVE" -eq 1 ]; then
     echo "停止並移除 $NAS 上的 log-forwarder,清理 $REMOTE_DIR 裡的部署檔案"
-    echo "有 $BACKUP 就還原，若有 compose.yaml 就啟動舊設定"
+    echo "需要 $BACKUP 才能移除並還原，若有 compose.yaml 就啟動舊設定"
     confirm
     remote "set -e
         dir='$REMOTE_DIR'
         bak='$BACKUP'
-        if [ -L \"\$bak\" ] || { [ -e \"\$bak\" ] && { [ ! -d \"\$bak\" ] || [ ! -O \"\$bak\" ]; }; }; then
+        if [ -L \"\$bak\" ] || [ ! -d \"\$bak\" ] || [ ! -O \"\$bak\" ]; then
             echo '無法確認備份目錄 $BACKUP,不移除' >&2
             exit 1
         fi
@@ -143,7 +143,10 @@ if [ "$REMOVE" -eq 1 ]; then
             if [ -f compose.yaml ] && [ ! -L compose.yaml ]; then
                 LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml down
             fi
-            rm -f ${UPLOADS[*]} .redeploy-pending .*.new
+            rm -f .redeploy-pending
+            for f in ${UPLOADS[*]}; do
+                rm -f \"\$f\" \".\$f.new\"
+            done
             rmdir state 2>/dev/null || true
             for f in * .[!.]* ..?*; do
                 [ -e \"\$f\" ] || [ -L \"\$f\" ] || continue
@@ -152,10 +155,10 @@ if [ "$REMOVE" -eq 1 ]; then
             cd /
             rmdir \"\$dir\" 2>/dev/null || true
         fi
-        if [ -d \"\$bak\" ] && [ -f \"\$bak/.absent\" ]; then
+        if [ -f \"\$bak/.absent\" ]; then
             rm -f \"\$bak/.absent\"
             rmdir \"\$bak\"
-        elif [ -d \"\$bak\" ]; then
+        else
             mkdir -p \"\$dir\"
             cd \"\$dir\"
             [ -O . ] || { echo '$REMOTE_DIR 不是 SSH 帳號擁有的，不還原' >&2; exit 1; }
