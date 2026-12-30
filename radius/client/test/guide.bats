@@ -460,7 +460,11 @@ check_settings() {
     doc="$GUIDE/Linux/連線說明-Linux.md"
     step="$(sed -n '/^## 一鍵設定$/,/^## /p' "$doc")"
     [[ "$step" != *已建立連線* && "$step" != *"Wi-Fi 清單"* ]]
-    grep -Fxq '5. 最後顯示「已用 … 連上 `YOUR_SSID`」或「找不到 `YOUR_SSID`。設定已寫入，進入訊號範圍後會自動連線。」就完成；其他訊息照畫面列出的原因修正，或移到訊號範圍內，再重跑腳本。' "$doc"
+    grep -Fxq '5. 看腳本最後的訊息：' "$doc"
+    grep -Fxq '   - 「已用 … 連上 `YOUR_SSID`」：完成。' "$doc"
+    grep -Fxq '   - 「找不到 `YOUR_SSID`。設定已寫入，進入訊號範圍後會自動連線。」：完成，到訊號範圍內會自動連上。' "$doc"
+    grep -Fxq '   - 「已寫入 `YOUR_SSID` 的設定，但還沒連上」：照畫面列出的原因修正，或移到訊號範圍內，再重跑腳本。' "$doc"
+    grep -Fxq '   - 其他錯誤訊息：沒有完成，照訊息處理後重跑腳本。' "$doc"
 }
 
 @test "macOS 一直要密碼時依版本指引刪除描述檔" {

@@ -355,7 +355,7 @@ connection down uuid uuid-new" ]
         [ "$status" -eq 0 ]
         [ "$(tail -n 3 "$T/calls")" = "--wait 60 connection up uuid uuid-new
 connection down uuid uuid-new
-connection modify uuid uuid-new connection.autoconnect yes" ]
+connection modify uuid uuid-new connection.autoconnect yes connection.autoconnect-retries 1" ]
         [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
         [[ "$output" == *"LabWiFi was not found. Settings are saved and it will connect automatically when in range."* ]]
         [[ "$output" != *"run this script again"* && "$output" != *"Wi-Fi list"* && "$output" != *"Possible causes"* ]]
@@ -480,6 +480,7 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     [[ "$a" == *"connection.autoconnect no"* ]]
     [[ "$a" != *"connection.autoconnect yes"* ]]
     [[ "$a" == *"802-11-wireless.cloned-mac-address permanent"* ]]
+    [[ " $a " == *" 802-11-wireless.hidden yes "* ]]
     [ "$(grep -E 'connection (add|edit|up|modify) ' "$T/calls")" = "$a
 connection edit uuid uuid-new
 --wait 60 connection up uuid uuid-new
