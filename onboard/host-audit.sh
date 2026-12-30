@@ -27,6 +27,10 @@ SOURCE_LINE=". $PROFILE"
 PLUGIN=/etc/audit/plugins.d/syslog.conf
 DROPIN=/etc/systemd/system/auditd.service.d/nas-killmode.conf
 FILTER=/etc/rsyslog.d/40-nas-audit-filter.conf
+STOP_LINE="$(cat <<'CONF'
+if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
+CONF
+)"
 
 apt_q() {
     if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
@@ -121,8 +125,12 @@ find_plugin() {
 
 render_filter() {
     local destination
-    destination="$(sed -nE 's/^[[:space:]]*action\(type="omfwd" (target="[^"]+" port="[0-9]+").*/\1/p' /etc/rsyslog.d/90-nas-syslog.conf)" || return 1
-    [[ -n "$destination" && "$destination" != *$'\n'* ]] || return 1
+    destination="$(sed -nE 's/^[[:space:]]*action\(type="omfwd" (target="[^"]+" port="[0-9]+").*/\1/p' /etc/rsyslog.d/90-nas-syslog.conf 2>/dev/null)" || destination=''
+    if [[ -z "$destination" || "$destination" == *$'\n'* ]]; then
+        [ "$1" = no ] || return 1
+        printf '%s\n' "$STOP_LINE"
+        return 0
+    fi
     cat <<'CONF'
 template(name="nas-crit-change" type="string"
     string="<83>%TIMESTAMP% %HOSTNAME% nas-crit-change: path=%$!path% auid=%$!auid% exe=%$!exe% comm=%$!comm% audit=%$!auditTime% 5 分鐘內同主機其他重要異動只記錄不寄信，請查 NAS 紀錄")
@@ -142,13 +150,18 @@ CONF
            queue.type="LinkedList" queue.filename="nas-crit-change"
            queue.saveOnShutdown="on" action.resumeRetryCount="-1")
 }
-if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop
 CONF
+    printf '%s\n' "$STOP_LINE"
 }
 
 install_filter() {
     local old='' content
-    content="$(render_filter)" || die "讀不到 NAS syslog 目的地或連接埠"
+    if ! command -v rsyslogd >/dev/null; then
+        log "未安裝 rsyslogd,略過稽核轉送過濾設定"
+        return 0
+    fi
+    mkdir -p /etc/rsyslog.d
+    content="$(render_filter "$1")" || die "讀不到 NAS syslog 目的地或連接埠"
     if cmp -s "$FILTER" <<< "$content"; then return 0; fi
     if [ -f "$FILTER" ]; then
         old="$(mktemp)"
@@ -206,13 +219,13 @@ here() {
     status="$(auditctl -s 2>/dev/null)" || die "核心不支援稽核或無法讀取狀態(auditctl -s)"
     grep -Eq '^enabled[[:space:]]+[12]([[:space:]]|$)' <<< "$status" || die "核心不支援稽核或尚未啟用"
     find_plugin
-    install_filter
+    install_filter "$1"
     configure_plugin "$1"
     mkdir -p /etc/audit/rules.d
     rules="$(render_rules)"
     cmp -s "$RULES" <<< "$rules" || printf '%s\n' "$rules" > "$RULES"
     mkdir -p "$(dirname "$DROPIN")"
-    printf '[Service]\nKillMode=mixed\n' > "$DROPIN"
+    [ "$(cat "$DROPIN" 2>/dev/null)" = $'[Service]\nKillMode=mixed' ] || printf '[Service]\nKillMode=mixed\n' > "$DROPIN"
     systemctl daemon-reload
     systemctl enable --now auditd
     if [ "$plugin_changed" = yes ] || ! rules_loaded; then restart_auditd; fi
