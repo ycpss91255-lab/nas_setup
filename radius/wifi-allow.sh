@@ -8,13 +8,14 @@ usage() {
 Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳號和密碼登入，才能連 Wi-Fi。
 密碼一定要輸入；名單只決定「哪些裝置可以連」,使用者只是紀錄(誰的裝置),不限制用哪個帳號登入。
 
-名單的主檔在 NAS 上(DIR/wifi-macs.txt)。每次修改都是：從 NAS 讀名單 → 修改 → 寫回 NAS
+名單的主檔在 NAS 上(DIR/wifi-macs.csv)。每次修改都是：從 NAS 讀名單 → 修改 → 寫回 NAS
 (先備份舊檔)→ 重新啟動 wifi-radius → 同步到 Notion 設備總表(唯讀的鏡像)。
 
 用法:
   bash radius/wifi-allow.sh list
   bash radius/wifi-allow.sh add MAC 名稱 [使用者] [--category 個人裝置|網路孔]
   bash radius/wifi-allow.sh remove MAC
+  bash radius/wifi-allow.sh migrate [--file 舊名單路徑]
   bash radius/wifi-allow.sh mode report|enforce
   bash radius/wifi-allow.sh sync-to-notion [--allow-removed]
   bash radius/wifi-allow.sh import-csv --csv 匯出檔 [--allow-removed]
@@ -36,12 +37,13 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   NOTION_DATA_SOURCE=設備總表的 data source ID
 
 說明:
-  MAC 可以寫 aa:bb:cc:dd:ee:ff、AA-BB-CC-DD-EE-FF 或 aabb.ccdd.eeff,一律存成大寫加減號。
-  名稱可以有空白;tab、換行等控制字元換成空白。
+  MAC 可以寫 02:00:00:00:00:0a、02-00-00-00-00-0A 或 0200.0000.000a,一律存成大寫加減號。
+  名稱可以有空白、逗號、雙引號和換行。
   使用者只是紀錄，可以不給;要給時只能有英數字、點、底線、減號，不能用 - 開頭。
   修改已有的裝置時沒給使用者就沿用原本的;要清空就給 -。
   --file 的名單檔新建時權限 600,已有的保留原本的權限。
-  名單檔每行用 tab 分隔:MAC 名稱 使用者 類別(空的欄位寫 -,不能留空),另有一行 mode report 或 mode enforce。
+  CSV 表頭為 MAC,名稱,使用者,類別，空欄留空。模式另存於同目錄的 wifi-mode.conf。
+  migrate 保留 wifi-macs.txt，轉出同目錄的 wifi-macs.csv 和 wifi-mode.conf，已有 CSV 就停止。
   mode report:不在名單的裝置照樣放行，只記一筆 notice。mode enforce:不在名單的裝置直接拒絕(預設)。
   ssh 用 BatchMode,不會問密碼；連不上或 NAS 上讀不到名單時停止，不會寫出不完整的名單。
   從讀取到寫回之間，NAS 上的名單被別人改過、或別人正在修改時停止，重跑一次即可。
@@ -64,7 +66,7 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 CMD="${1:-}"
 case "$CMD" in
     -h | --help) usage; exit 0 ;;
-    list | add | remove | mode | sync-to-notion | import-csv) shift ;;
+    list | add | remove | migrate | mode | sync-to-notion | import-csv) shift ;;
     sync-from-csv) die "sync-from-csv 已停用：名單的主檔改在 NAS 上。第一次匯入請用 import-csv,之後用 add / remove(看 --help)" ;;
     '') usage >&2; exit 1 ;;
     *) die "不認得的指令:$CMD(看 --help)" ;;
@@ -112,30 +114,43 @@ norm_mac() {
 
 valid_user() { [ -z "$1" ] || [ "$1" = - ] || [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; }
 
-clean_name() {
-    local n="${1//[[:cntrl:]]/ }"
-    n="${n#"${n%%[![:space:]]*}"}"
-    n="${n%"${n##*[![:space:]]}"}"
-    printf %s "${n:--}"
+read_mode() {
+    if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo missing; return; fi
+    [ -f "$1" ] && [ ! -L "$1" ] && awk '
+        { sub(/\r$/, "") }
+        NR == 1 && /^WIFI_MAC_MODE=(report|enforce)$/ { split($0, a, "="); mode=a[2] }
+        END { if (NR != 1 || !mode) exit 1; print mode }
+    ' "$1" || { echo "wifi-mode.conf 只能寫一行 WIFI_MAC_MODE=report 或 WIFI_MAC_MODE=enforce" >&2; return 1; }
 }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 SSH_OPTS=(-o BatchMode=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
 SUM=""
-if [ -z "$FILE" ] && [ "$CMD" != sync-to-notion ]; then
-    FILE="$WORK/wifi-macs.txt"
-    q="$(printf %q "$DIR")"
-    ssh "${SSH_OPTS[@]}" -n -- "$NAS" "cat $q/wifi-macs.txt" > "$FILE" \
-        || die "讀不到 NAS($NAS)上的名單 $DIR/wifi-macs.txt,沒有修改任何東西"
-    SUM="$(cksum < "$FILE")"
-fi
-
 MODE=enforce
+SOURCE=wifi-macs.csv
+if [ "$CMD" = migrate ]; then
+    [ ${#ARGS[@]} -eq 0 ] || die "migrate 不用其他參數"
+    SOURCE=wifi-macs.txt
+fi
+if [ -z "$FILE" ] && [ "$CMD" != sync-to-notion ]; then
+    FILE="$WORK/$SOURCE"
+    ssh "${SSH_OPTS[@]}" -n -- "$NAS" "$(printf 'set -eu\nd=%q source=%q\n' "$DIR" "$SOURCE")
+$(declare -f read_mode)
+read_mode \"\$d/wifi-mode.conf\"
+cat \"\$d/\$source\"" > "$WORK/input" || die "讀不到 NAS($NAS)上的 $DIR/$SOURCE,沒有修改任何東西"
+    { IFS= read -r OLD_MODE; cat > "$FILE"; } < "$WORK/input"
+    SUM="$(cksum < "$FILE")"
+elif [ -n "$FILE" ]; then
+    MODE_FILE="$(dirname -- "$FILE")/wifi-mode.conf"
+    OLD_MODE="$(read_mode "$MODE_FILE")" || exit 1
+fi
+if [ "$CMD" != sync-to-notion ] && [ "$CMD" != migrate ] && [ "$OLD_MODE" != missing ]; then MODE="$OLD_MODE"; fi
+
 ORDER=()
 declare -A NAME=() USER_OF=() CAT=()
-load() {
-    [ -e "$FILE" ] || return 0
+load_legacy() {
+    [ -f "$FILE" ] || die "讀不到舊名單 $FILE"
     local n=0 line mac nm usr cat extra f
     while IFS= read -r line || [ -n "$line" ]; do
         n=$((n + 1))
@@ -167,17 +182,64 @@ load() {
         valid_user "$usr" || die "$FILE 第 $n 行:使用者不合法"
         [ -z "${NAME[$mac]+x}" ] || die "$FILE 第 $n 行:MAC $mac 重複"
         ORDER+=("$mac")
+        [ "$nm" != - ] || nm=""
+        [ "$usr" != - ] || usr=""
+        [ "$cat" != - ] || cat=""
         NAME[$mac]="$nm"
         USER_OF[$mac]="$usr"
         CAT[$mac]="$cat"
     done < "$FILE"
 }
 
+load() {
+    [ -e "$FILE" ] || return 0
+    python3 -I - "$FILE" > "$WORK/fields" <<'PY' || die "無法讀取 $FILE"
+import csv, re, sys
+with open(sys.argv[1], encoding="utf-8-sig", newline="") as f:
+    lines = f.readlines()
+reader = csv.reader(lines, strict=True)
+field = r'(?:[^",\r\n]*|"(?:[^"]|"")*")'
+record = re.compile(','.join([field]*4) + r'(?:\r?\n)?')
+start = 0
+for row in reader:
+    raw = ''.join(lines[start:reader.line_num])
+    if not record.fullmatch(raw) or '\0' in raw:
+        sys.exit(f"第 {start+1} 行:欄數或引號不合法")
+    if start == 0:
+        if row != ["MAC", "名稱", "使用者", "類別"]:
+            sys.exit("CSV 表頭不正確")
+    else:
+        sys.stdout.buffer.write(('\0'.join([str(start+1), *row])+'\0').encode())
+    start = reader.line_num
+if not start:
+    sys.exit("CSV 缺少表頭")
+PY
+    local n raw mac nm usr cat
+    while IFS= read -r -d '' n; do
+        IFS= read -r -d '' raw && IFS= read -r -d '' nm && IFS= read -r -d '' usr && IFS= read -r -d '' cat || die "CSV 資料不完整"
+        mac="$(norm_mac "$raw")" || die "$FILE 第 $n 行:MAC 不合法"
+        [ "$usr" != - ] && valid_user "$usr" || die "$FILE 第 $n 行:使用者不合法"
+        [ -z "${NAME[$mac]+x}" ] || die "$FILE 第 $n 行:MAC $mac 重複"
+        ORDER+=("$mac")
+        NAME[$mac]="$nm"
+        USER_OF[$mac]="$usr"
+        CAT[$mac]="$cat"
+    done < "$WORK/fields"
+}
+
 render() {
-    printf 'mode %s\n' "$MODE"
-    local m
-    for m in ${ORDER[@]+"${ORDER[@]}"}; do
-        printf '%s\t%s\t%s\t%s\n' "$m" "${NAME[$m]}" "${USER_OF[$m]}" "${CAT[$m]}"
+    local m v sep
+    printf '\357\273\277MAC,名稱,使用者,類別\r\n'
+    for m in "${ORDER[@]}"; do
+        sep=""
+        for v in "$m" "${NAME[$m]}" "${USER_OF[$m]}" "${CAT[$m]}"; do
+            case "$v" in
+                *,*|*\"*|*$'\r'*|*$'\n'*) v="\"${v//\"/\"\"}\"" ;;
+            esac
+            printf '%s%s' "$sep" "$v"
+            sep=,
+        done
+        printf '\r\n'
     done
 }
 
@@ -233,24 +295,31 @@ umask 077
 fail() { echo "錯誤:$*" >&2; exit 1; }
 myu="$(id -u)"
 safe() {
-    o="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
-    set -- $o
+    file_stat="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
+    set -- $file_stat
     case "$1" in 0 | "$myu") ;; *) return 1 ;; esac
     [ $((0$3 & 02)) -eq 0 ] || return 1
     [ $((0$3 & 020)) -eq 0 ] || [ "$2" = 0 ]
 }
 [ -d "$d" ] && [ ! -L "$d" ] || fail "找不到設定資料夾 $d"
 safe "$d" || fail "設定資料夾 $d 不是管理員擁有，或其他帳號可寫，沒有寫入。請在 NAS 上把權限改成只有管理員能寫(例如 chmod 700 $d)"
-f="$d/wifi-macs.txt"
-[ -f "$f" ] && [ ! -L "$f" ] || fail "$f 不是一般檔案，沒有寫入"
-safe "$f" || fail "$f 不是管理員擁有，或其他帳號可寫，沒有寫入。請在 NAS 上 chmod 600 $f"
+f="$d/wifi-macs.csv"
+m="$d/wifi-mode.conf"
+src="$d/$source"
 lk="$d/.wifi-macs.lock"
 mkdir "$lk" 2>/dev/null || fail "另一個修改正在進行(鎖:$lk),沒有寫入。等對方完成後重跑;確定沒有人在改(例如上次中途斷線)時，在 NAS 上刪除這個資料夾再重跑"
 trap 'rm -rf "$lk"' EXIT
 trap 'exit 1' HUP INT TERM PIPE
 chmod 700 "$lk"
 [ -z "$(ls -A "$lk")" ] || fail "鎖 $lk 裡有不明的檔案，沒有寫入"
-[ "$(cksum < "$f")" = "$sum" ] || { echo '錯誤:讀取之後 NAS 上的名單被改過，沒有寫入。請重跑一次' >&2; exit 3; }
+regular() { [ -f "$1" ] && [ ! -L "$1" ] && safe "$1"; }
+regular "$src" || fail "$src 不是一般檔案或權限不對，沒有寫入"
+if [ "$cmd" = migrate ]; then
+    [ ! -e "$f" ] && [ ! -L "$f" ] || fail "$f 已存在"
+fi
+if [ -e "$m" ] || [ -L "$m" ]; then regular "$m" || fail "$m 權限不對"; fi
+current="$(read_mode "$m")" || exit 1
+[ "$current" = "$oldmode" ] && [ "$(cksum < "$src")" = "$sum" ] || { echo '錯誤:讀取之後 NAS 上的名單被改過，沒有寫入。請重跑一次' >&2; exit 3; }
 p="$d/.wifi-macs.pending"
 if [ "$only_pending" = 1 ] && [ ! -e "$p" ] && [ ! -L "$p" ]; then exit 10; fi
 cat > "$lk/new"
@@ -286,20 +355,34 @@ if [ -e "$p" ] || [ -L "$p" ]; then
     o="$(cat "$p")"
     o="${o#"$b"/}"
     case "$o" in */* | *..* | '') fail "未套用標記 $p 的內容不對，沒有寫入。確認後刪除它再重跑" ;; esac
-    case "$o" in wifi-macs.txt.[0-9]*) ;; *) fail "未套用標記 $p 的內容不對，沒有寫入。確認後刪除它再重跑" ;; esac
-    [ -f "$b/$o" ] && [ ! -L "$b/$o" ] && safe "$b/$o" || fail "未套用標記指向的備份 $b/$o 不存在、是符號連結或權限不對，沒有寫入。確認後刪除 $p 再重跑"
+    case "$o" in wifi-macs.csv.[0-9]* | wifi-macs.txt.[0-9]*) ;; *) fail "未套用標記 $p 的內容不對，沒有寫入。確認後刪除它再重跑" ;; esac
+    regular "$b/$o" || fail "未套用標記指向的備份 $b/$o 不存在、是符號連結或權限不對，沒有寫入。確認後刪除 $p 再重跑"
     good="$b/$o"
+    gm="$b/wifi-mode.conf.${o#wifi-macs.???.}"
+    regular "$gm" || fail "未套用標記指向的模式備份 $gm 不存在或權限不對"
 fi
-bak="$b/wifi-macs.txt.$(date +%Y%m%d-%H%M%S).$$"
-cat "$f" > "$lk/bak"
-chmod 600 "$lk/bak"
+stamp="$(date +%Y%m%d-%H%M%S).$$"
+bak="$b/$source.$stamp"
+mbak="$b/wifi-mode.conf.$stamp"
+cat "$src" > "$lk/bak"
+if [ "$current" = missing ]; then : > "$lk/mbak"; else cat "$m" > "$lk/mbak"; fi
+chmod 600 "$lk/bak" "$lk/mbak"
 mv -f "$lk/bak" "$bak"
-echo "已備份 NAS 上的舊名單:$bak"
-[ -n "$good" ] || good="$bak"
+mv -f "$lk/mbak" "$mbak"
+echo "已備份 NAS 上的舊名單與模式:$bak $mbak"
+if [ -z "$good" ]; then good="$bak"; gm="$mbak"; fi
 printf '%s\n' "${good##*/}" > "$lk/pending"
 chmod 600 "$lk/pending"
 mv -f "$lk/pending" "$p"
-mv -f "$lk/new" "$f"
+case "$cmd" in
+    mode) mv -f "$lk/new" "$m" ;;
+    migrate)
+        printf 'WIFI_MAC_MODE=%s\n' "$mode" > "$lk/mode"
+        mv -f "$lk/mode" "$m"
+        mv -f "$lk/new" "$f"
+        ;;
+    *) mv -f "$lk/new" "$f" ;;
+esac
 ready() {
     before="$("$D" inspect -f '{{.State.StartedAt}}' wifi-radius 2>/dev/null || true)"
     "$D" restart wifi-radius >/dev/null || return 1
@@ -323,7 +406,14 @@ if ready; then
     exit 0
 fi
 "$D" logs --tail 5 wifi-radius 2>&1 | sed 's/^/  /' >&2 || true
-{ cat "$good" > "$lk/restore" && chmod 600 "$lk/restore" && mv -f "$lk/restore" "$f"; } || fail "新的名單啟動失敗，還原舊檔($good)也失敗，請在 NAS 上手動還原"
+restore() {
+    cat "$1" > "$lk/restore" && chmod 600 "$lk/restore" && mv -f "$lk/restore" "$2"
+}
+if [ -s "$gm" ]; then restore "$gm" "$m" || fail "還原 $gm 失敗"; else rm -f "$m"; fi
+case "${good##*/}" in
+    wifi-macs.txt.*) rm -f "$f" ;;
+    *) restore "$good" "$f" || fail "新的名單啟動失敗，還原舊檔($good)也失敗，請在 NAS 上手動還原" ;;
+esac
 if ready; then
     rm -f "$p"
     echo '錯誤:新的名單啟動失敗，已還原舊檔並重新啟動' >&2
@@ -338,7 +428,8 @@ push() {
     local only="$1" docker="${WIFI_ALLOW_DOCKER:-}" wait="${WIFI_ALLOW_WAIT:-30}" newsum
     [[ "$wait" =~ ^[0-9]+$ ]] || die "WIFI_ALLOW_WAIT 要是數字"
     newsum="$(cksum < "$WORK/new")"
-    ssh "${SSH_OPTS[@]}" -- "$NAS" "$(printf 'set -eu\nd=%q sum=%q newsum=%q only_pending=%q D=%q wait=%q\n' "$DIR" "$SUM" "$newsum" "$only" "$docker" "$wait")
+    ssh "${SSH_OPTS[@]}" -- "$NAS" "$(printf 'set -eu\nd=%q sum=%q newsum=%q only_pending=%q D=%q wait=%q source=%q cmd=%q oldmode=%q mode=%q\n' "$DIR" "$SUM" "$newsum" "$only" "$docker" "$wait" "$SOURCE" "$CMD" "$OLD_MODE" "$MODE")
+$(declare -f read_mode)
 $PUSH_SH" < "$WORK/new"
 }
 
@@ -365,15 +456,18 @@ mh=1
 if [ -e "$d/.wifi-macs.pending" ] || [ -L "$d/.wifi-macs.pending" ]; then echo pending; exit 0; fi
 myu="$(id -u)"
 safe() {
-    o="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
-    set -- $o
+    file_stat="$(stat -c '%u %g %a' "$1" 2>/dev/null)" || return 1
+    set -- $file_stat
     case "$1" in 0 | "$myu") ;; *) return 1 ;; esac
     [ $((0$3 & 02)) -eq 0 ] || return 1
     [ $((0$3 & 020)) -eq 0 ] || [ "$2" = 0 ]
 }
 [ ! -L "$d" ] && safe "$d" || { echo "error 設定資料夾 $d 不是管理員擁有，或其他帳號可寫"; exit 0; }
-[ -f "$d/wifi-macs.txt" ] && [ ! -L "$d/wifi-macs.txt" ] && safe "$d/wifi-macs.txt" || { echo "error 讀不到 $d/wifi-macs.txt,或它不是一般檔案、不是管理員擁有、其他帳號可寫"; exit 0; }
-cat "$d/wifi-macs.txt" > "$lk/snap" 2>/dev/null || { echo "error 讀不到 $d/wifi-macs.txt"; exit 0; }
+[ -f "$d/wifi-macs.csv" ] && [ ! -L "$d/wifi-macs.csv" ] && safe "$d/wifi-macs.csv" || { echo "error 讀不到 $d/wifi-macs.csv,或它不是一般檔案、不是管理員擁有、其他帳號可寫"; exit 0; }
+if [ -e "$d/wifi-mode.conf" ] || [ -L "$d/wifi-mode.conf" ]; then
+    safe "$d/wifi-mode.conf" && read_mode "$d/wifi-mode.conf" >/dev/null 2>&1 || { echo "error wifi-mode.conf 格式或權限不對"; exit 0; }
+fi
+cat "$d/wifi-macs.csv" > "$lk/snap" 2>/dev/null || { echo "error 讀不到 $d/wifi-macs.csv"; exit 0; }
 chmod 600 "$lk/snap"
 rmdir "$ml"
 mh=0
@@ -403,6 +497,7 @@ notion_sync() {
     local lockw="${WIFI_ALLOW_LOCK_WAIT:-120}" st="" rc=0
     [[ "$lockw" =~ ^[0-9]+$ ]] || { echo "WIFI_ALLOW_LOCK_WAIT 要是數字" >&2; return 1; }
     coproc SYNC_LOCK { ssh "${SSH_OPTS[@]}" -- "$NAS" "$(printf 'set -eu\nd=%q w=%q\n' "$DIR" "$lockw")
+$(declare -f read_mode)
 $LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
     LOCK_PID="${SYNC_LOCK_PID:-}" LOCK_OUT="${SYNC_LOCK[0]:-}" LOCK_IN="${SYNC_LOCK[1]:-}"
     [ -z "$LOCK_OUT" ] || IFS= read -r -t $((lockw + 60)) st <&"$LOCK_OUT" || true
@@ -428,17 +523,14 @@ $LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
         IFS= read -r -t "$rw" end <&"$rd" || exit 1
         [ "$end" = __wifi-allow-end__ ] || exit 1
         printf '%s' "$data"
-    ) > "$WORK/sync.txt" || rrc=$?
+    ) > "$WORK/sync.csv" || rrc=$?
     exec {rd}<&-
     [ "$rrc" = 0 ] || { echo "從 NAS 讀到的名單不完整(傳送中斷?),沒有同步 Notion" >&2; sync_release kill; return 1; }
     (
-        MODE=enforce ORDER=() FILE="$WORK/sync.txt"
+        ORDER=() FILE="$WORK/sync.csv"
         NAME=() USER_OF=() CAT=()
         load
-        : > "$WORK/entries" || exit 1
-        for m in ${ORDER[@]+"${ORDER[@]}"}; do
-            printf '%s\t%s\t%s\t%s\n' "$m" "${NAME[$m]}" "${USER_OF[$m]}" "${CAT[$m]}" >> "$WORK/entries" || exit 1
-        done
+        render > "$WORK/entries" || exit 1
         printf '%s\n' "${#ORDER[@]}" > "$WORK/count" || exit 1
     ) || { sync_release; return 1; }
     ALLOW_REMOVED="$ALLOW_REMOVED" EXPECT="$(cat "$WORK/count")" NOTION_TOKEN_FILE="$tokfile" NOTION_DATA_SOURCE="$ds" NOTION_API="${CFG[NOTION_API]:-https://api.notion.com}" ENTRIES="$WORK/entries" python3 -I - <<'PY' || rc=$?
@@ -457,16 +549,13 @@ if os.stat(tokfile).st_mode & 0o077:
 token = open(tokfile, encoding="utf-8").read().strip()
 if not token:
     fail(f"Notion token 檔是空的:{tokfile}")
-lines = open(os.environ["ENTRIES"], encoding="utf-8").read().splitlines()
-if not os.environ.get("EXPECT", "").isdigit() or len(lines) != int(os.environ["EXPECT"]):
-    fail(f"要同步的名單不完整(預期 {os.environ.get('EXPECT')} 台，實際 {len(lines)} 台),沒有寫入 Notion")
-want = []
-for line in lines:
-    parts = line.split("\t")
-    if len(parts) != 4:
-        fail("要同步的名單格式不對，沒有寫入 Notion")
-    mac, name, user, cat = parts
-    want.append((mac, "" if name == "-" else name, "" if user == "-" else user, "" if cat == "-" else cat))
+import csv
+with open(os.environ["ENTRIES"], encoding="utf-8-sig", newline="") as f:
+    reader = csv.reader(f, strict=True)
+    next(reader)
+    want = list(reader)
+if not os.environ.get("EXPECT", "").isdigit() or len(want) != int(os.environ["EXPECT"]) or any(len(row) != 4 for row in want):
+    fail("要同步的名單不完整，沒有寫入 Notion")
 def call(method, path, body=None):
     data = None if body is None else json.dumps(body).encode()
     for attempt in range(6):
@@ -569,7 +658,14 @@ PY
     return "$rc"
 }
 
-load
+if [ "$CMD" = migrate ]; then
+    target="$(dirname -- "$FILE")/wifi-macs.csv"
+    [ ! -e "$target" ] && [ ! -L "$target" ] || die "$target 已存在"
+    load_legacy
+    FILE="$target"
+elif [ "$CMD" != sync-to-notion ]; then
+    load
+fi
 case "$CMD" in
     list)
         echo "模式:$MODE(共 ${#ORDER[@]} 台)"
@@ -584,7 +680,7 @@ case "$CMD" in
     add)
         [ ${#ARGS[@]} -ge 2 ] && [ ${#ARGS[@]} -le 3 ] || die "add 要給 MAC、名稱，可以再加使用者(看 --help)"
         mac="$(norm_mac "${ARGS[0]}")" || die "MAC 不合法:${ARGS[0]}"
-        name="$(clean_name "${ARGS[1]}")"
+        name="${ARGS[1]}"
         usr="${ARGS[2]:-}"
         valid_user "$usr" || die "使用者不合法:$usr"
         if [ -n "${NAME[$mac]+x}" ]; then
@@ -592,10 +688,10 @@ case "$CMD" in
             cat="${CATEGORY:-${CAT[$mac]}}"
         else
             ORDER+=("$mac")
-            usr="${usr:--}"
             cat="${CATEGORY:-個人裝置}"
         fi
         NAME[$mac]="$name"
+        [ "$usr" != - ] || usr=""
         USER_OF[$mac]="$usr"
         CAT[$mac]="$cat"
         ;;
@@ -646,24 +742,58 @@ case "$CMD" in
         for r in ${removed[@]+"${removed[@]}"}; do echo "移除:$r"; done
         ORDER=(${NEW[@]+"${NEW[@]}"})
         NAME=() USER_OF=() CAT=()
-        for m in ${NEW[@]+"${NEW[@]}"}; do NAME[$m]="${NEWNAME[$m]}"; USER_OF[$m]="${NEWUSER[$m]}"; CAT[$m]="${NEWCAT[$m]}"; done
+        for m in "${NEW[@]}"; do
+            NAME[$m]="${NEWNAME[$m]}"
+            USER_OF[$m]="${NEWUSER[$m]}"
+            CAT[$m]="${NEWCAT[$m]}"
+            [ "${NAME[$m]}" != - ] || NAME[$m]=""
+            [ "${USER_OF[$m]}" != - ] || USER_OF[$m]=""
+            [ "${CAT[$m]}" != - ] || CAT[$m]=""
+        done
         ;;
 esac
 
-render > "$WORK/new"
-if [ -f "$FILE" ] && cmp -s "$WORK/new" "$FILE"; then
+write_local() {
+    local tmp
+    tmp="$(mktemp "$2.XXXXXX")"
+    if [ "$CMD" = migrate ] && [ "$2" = "$FILE" ]; then
+        if ! cat "$1" > "$tmp" || ! ln "$tmp" "$2"; then
+            rm -f "$tmp"
+            die "無法建立 $2，不覆蓋已有的名單"
+        fi
+        rm -f "$tmp"
+    else
+        [ ! -e "$2" ] || cp -p "$2" "$tmp"
+        cat "$1" > "$tmp"
+        mv -f "$tmp" "$2"
+    fi
+}
+
+printf 'WIFI_MAC_MODE=%s\n' "$MODE" > "$WORK/mode"
+if [ "$CMD" = mode ]; then
+    cp "$WORK/mode" "$WORK/new"
+    unchanged=0
+    [ "$MODE" != "$OLD_MODE" ] || unchanged=1
+else
+    render > "$WORK/new"
+    unchanged=0
+    if [ -f "$FILE" ] && cmp -s "$WORK/new" "$FILE"; then unchanged=1; fi
+fi
+if [ "$unchanged" = 1 ]; then
     rc=10
-    [ -z "$SUM" ] || push 1 || rc=$?
+    if [ -n "$SUM" ]; then rc=0; push 1 || rc=$?; fi
     case "$rc" in
         10) echo "名單沒有變動" ;;
         0) echo "名單沒有變動，上次中斷的修改已重新套用" ;;
         *) exit 1 ;;
     esac
 elif [ -z "$SUM" ]; then
-    tmp="$(mktemp "$FILE.XXXXXX")"
-    [ ! -e "$FILE" ] || cp -p "$FILE" "$tmp"
-    cat "$WORK/new" > "$tmp"
-    mv -f "$tmp" "$FILE"
+    if [ "$CMD" = mode ]; then
+        write_local "$WORK/new" "$MODE_FILE"
+    else
+        write_local "$WORK/new" "$FILE"
+        [ "$CMD" != migrate ] || write_local "$WORK/mode" "$MODE_FILE"
+    fi
     echo "已更新名單:$FILE(模式 $MODE,共 ${#ORDER[@]} 台)"
 else
     push 0 || exit 1
