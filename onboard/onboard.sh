@@ -193,7 +193,7 @@ selected_steps() {
 }
 
 step_cmd() {
-    local sudo_g personal shared p
+    local sudo_g personal shared p rc=0
     sudo_g="$(cls SUDO)"; [ "$sudo_g" != none ] || sudo_g=""
     personal="$(cls PERSONAL "$(cfg PERSONAL homes:nas-home)")"
     shared="$(cls SHARED "$(cfg SHARED lab-share:nas-lab-share,public-share:nas-public-share)")"
@@ -214,9 +214,12 @@ step_cmd() {
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
-        desktop)   if [ -x /usr/sbin/gdm3 ] || [ "$(dpkg-query -W -f='${db:Status-Status}' gdm3 2>/dev/null)" = installed ]; then
-                       CMD=(desktop/install-desktop-fixes.sh here --yes)
-                   fi ;;
+        desktop)   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
+                   case "$rc" in
+                       0) CMD=(desktop/install-desktop-fixes.sh here --yes) ;;
+                       2) return 0 ;;
+                       *) return "$rc" ;;
+                   esac ;;
         homes)     [ -n "$sudo_g" ] || return 0
                    p="${sudo_g%%,*}"; p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
                    CMD=(ldap/install-home-perms.sh install --admin-group "$p" --yes) ;;
