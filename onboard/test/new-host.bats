@@ -115,8 +115,8 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     run nh --class gpu --yes --login installer box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q 'sudo' "$T/log/calls"
-    ! grep -q 'ssh -t' "$T/log/calls"
+    ! grep -q 'sudo' "$T/log/calls" || false
+    ! grep -q 'ssh -t' "$T/log/calls" || false
     [ "$(grep -c '^onboard ' "$T/log/steps")" -eq 1 ]
 }
 
@@ -138,7 +138,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     run two
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^nfs ' "$T/log/steps"
+    ! grep -q '^nfs ' "$T/log/steps" || false
     [[ "$output" == *"NFS"*"已經"* ]]
 }
 
@@ -172,7 +172,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     run two --login installer --from ldap
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q -- '--login' "$T/log/steps"
+    ! grep -q -- '--login' "$T/log/steps" || false
     grep -q -- '--from ldap' "$T/log/steps"
     run two --login installer --from admin
     grep -q -- '--login installer' "$T/log/steps"
@@ -406,9 +406,9 @@ L
     [ "$status" -eq 0 ]
     [ "$(kinds)" = "add-host " ]
     grep -q -- '^add-host add box-01 02:00:00:00:00:01 --config .* --dry-run$' "$T/log/steps"
-    ! grep -q 'sudo' "$T/log/calls"
-    ! grep -q 'ssh -t' "$T/log/calls"
-    ! grep -q '^ssh .*box-01' "$T/log/calls"
+    ! grep -q 'sudo' "$T/log/calls" || false
+    ! grep -q 'ssh -t' "$T/log/calls" || false
+    ! grep -q '^ssh .*box-01' "$T/log/calls" || false
     [[ "$output" == *"--from verify"* ]]
 }
 
@@ -417,7 +417,7 @@ L
     run nh --class gpu --dry-run box-01 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 1 ]
-    ! grep -q '^nfs ' "$T/log/steps"
+    ! grep -q '^nfs ' "$T/log/steps" || false
     [[ "$output" == *"lab-share"*"192.0.2.45"* ]]
 }
 
