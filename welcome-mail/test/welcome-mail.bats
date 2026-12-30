@@ -50,6 +50,7 @@ setup() {
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
     [[ "$cmd" == *"docker exec welcome-mail"*"load_state"*"/state/notified.json"* ]]
     [[ "$cmd" == *"test ! -e state/fault"* ]]
+    [[ "$cmd" == *"test ! -e state/fault-mail"* ]]
 }
 
 @test "check 在狀態目錄唯讀時失敗" {
@@ -93,7 +94,7 @@ EOF
     dir="$root/share/Container/welcome-mail"
     echo keep > "$dir/own.txt"
     echo keep > "$dir/state/own.txt"
-    touch "$dir/state/"{notified.json,notified.tmp,fault}
+    touch "$dir/state/"{notified.json,notified.tmp,fault,fault-mail}
     before=$(cd "$root/share" && find . | sort)
     touch "$dir/"{welcome.py,template.txt,Dockerfile,compose.yaml,.env}
     run bash "$script" remove --nas "$target"
@@ -105,7 +106,7 @@ EOF
     [[ "$cmd" != *"rm -rf"* ]]
     PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
     [ "$(cd "$root/share" && find . | sort)" == "$before" ]
-    rm "$dir/own.txt" "$dir/state/"{own.txt,notified.json,notified.tmp,fault}
+    rm "$dir/own.txt" "$dir/state/"{own.txt,notified.json,notified.tmp,fault,fault-mail}
     touch "$dir/"{welcome.py,template.txt,Dockerfile,compose.yaml,.env}
     PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
     [ ! -e "$root/share/Container/welcome-mail" ]

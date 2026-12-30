@@ -75,7 +75,8 @@ class WelcomeTest(unittest.TestCase):
         for _ in range(3):
             self.consume(listen)
         self.error.assert_called_once()
-        self.assertTrue((self.directory / "fault").exists())
+        self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
+        self.assertFalse((self.directory / "fault").exists())
 
     def test_fail_succeed_fail_reports_twice(self):
         self.state.write_text("{}")
@@ -86,12 +87,48 @@ class WelcomeTest(unittest.TestCase):
             entry(sync, str(uuid4()), self.address)
             self.send.side_effect = None
             entry(sync, str(uuid4()), self.address)
-            self.assertFalse((self.directory / "fault").exists())
+            self.assertFalse((self.directory / "fault-mail").exists())
             self.send.side_effect = smtplib.SMTPException()
             entry(sync, str(uuid4()), self.address)
 
         self.consume(listen)
         self.assertEqual(self.error.call_count, 2)
+
+    def test_mail_fault_survives_other_fault_recovery(self):
+        from ldap import SERVER_DOWN
+
+        self.state.write_text("{}")
+        self.send.side_effect = smtplib.SMTPException()
+
+        def failing_mail(sync):
+            sync.syncrepl_refreshdone()
+            entry(sync, str(uuid4()), self.address)
+
+        self.consume(failing_mail)
+        self.assertEqual(self.consume(Mock(side_effect=SERVER_DOWN())), 1)
+        self.assertEqual(self.error.call_count, 2)
+        self.consume(lambda sync: sync.syncrepl_refreshdone())
+        self.assertFalse((self.directory / "fault").exists())
+        self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
+        self.consume(failing_mail)
+        self.assertEqual(self.error.call_count, 2)
+
+    def test_delivery_success_keeps_other_fault(self):
+        from ldap import SERVER_DOWN
+
+        self.state.write_text("{}")
+        down = Mock(side_effect=SERVER_DOWN())
+        self.assertEqual(self.consume(down), 1)
+        self.error.assert_called_once()
+
+        def deliver_then_drop(sync):
+            entry(sync, self.key, self.address)
+            raise SERVER_DOWN()
+
+        self.assertEqual(self.consume(deliver_then_drop), 1)
+        self.send.assert_called_once()
+        self.assertEqual((self.directory / "fault").read_text(), "ldap")
+        self.error.assert_called_once()
 
     def test_other_error_during_mail_fault_is_reported(self):
         self.state.write_text("{}")
