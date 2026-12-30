@@ -29,6 +29,7 @@ CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 CONF="/etc/rsyslog.d/90-nas-syslog.conf"
+DROPIN="/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf"
 SPOOL="/var/spool/rsyslog"
 QUEUE_NAME="nas_fwd"
 MARK="# managed by install-syslog.sh"
@@ -67,11 +68,20 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 # --- remove on THIS machine (root) ------------------------------------------
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
-    if [ ! -f "$CONF" ]; then
+    if [ -f "$CONF" ]; then
+        grep -qF "$MARK" "$CONF" || die "$CONF 不是 install-syslog.sh 建立的,沒有修改"
+    elif [ ! -f "$DROPIN" ]; then
         log "$(hostname) 沒有安裝過,不需要移除"
         return 0
     fi
-    grep -qF "$MARK" "$CONF" || die "$CONF 不是 install-syslog.sh 建立的,沒有修改"
+    if [ -f "$DROPIN" ]; then
+        rm -f "$DROPIN"
+        log "刪除 $DROPIN"
+        if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+    fi
+    [ -f "$CONF" ] || return 0
     rm -f "$CONF"
     log "刪除 $CONF"
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
@@ -168,7 +178,7 @@ precheck() {
         REASON="${T_SHOW[$i]%@*} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
     local out="" cmd
-    cmd="sh -c $(printf '%q' "if [ -f '$CONF' ]; then echo installed; else r=\$?; [ \$r -ne 1 ] || echo absent; fi")"
+    cmd="sh -c $(printf '%q' "if [ -f '$CONF' ] || [ -f '$DROPIN' ]; then echo installed; else r=\$?; [ \$r -ne 1 ] || echo absent; fi")"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         out="$(r_ssh "$i" "$cmd" 2>/dev/null)" || rc=$?
     else
@@ -232,7 +242,7 @@ remote_main() {
 
 ================ 摘要 ================
  目標機器 :${names[*]}
- 會移除   :${CONF} 與還沒送出的暫存佇列(停止送紀錄到 NAS)
+ 會移除   :${CONF}、${DROPIN} 與還沒送出的暫存佇列(停止送紀錄到 NAS)
  不會動   :rsyslog 套件、NAS 上已收到的紀錄
 ======================================
 EOF

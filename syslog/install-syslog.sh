@@ -46,6 +46,7 @@ CFG_YES=0             # 1 = 所有確認自動回答 y
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 CONF="/etc/rsyslog.d/90-nas-syslog.conf"
+DROPIN="/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf"
 SPOOL="/var/spool/rsyslog"
 QUEUE_NAME="nas_fwd"
 QUEUE_MAX="200m"
@@ -116,7 +117,10 @@ $MARK
 if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$syslogseverity <= 4
         or (\$programname == "rsyslogd" and \$msg contains "omfwd' resumed"))
    and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
+        or \$msg contains "cannot resolve hostname" or \$msg contains "seems to have closed connection"
         or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection"))
+   and not (\$programname == "rasdaemon" and (\$msg contains "Can't get traces from ras:extlog_mem_event"
+        or \$msg contains "Can't get ras:extlog_mem_event traces"))
    and not (\$programname == "dhcpd" and \$msg contains "no free leases")
    and not (\$programname == "kernel" and \$msg contains "brcmf_set_channel: set chanspec" and \$msg contains "fail, reason -52")
    and not ((\$programname == "sshd" or \$programname == "sshd-session") and \$msg contains "connect_to " and \$msg contains "unknown host")
@@ -175,6 +179,24 @@ make_spool() {
 }
 
 # --- install on THIS machine (root) -----------------------------------------
+install_dropin() {
+    local tmp
+    tmp="$(mktemp)"
+    cat > "$tmp" <<'UNIT'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+UNIT
+    if ! cmp -s "$tmp" "$DROPIN"; then
+        install -D -m 644 "$tmp" "$DROPIN"
+        log "寫入 $DROPIN"
+        if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+    fi
+    rm -f "$tmp"
+}
+
 install_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here --nas <NAS_NAME>"
     [ -n "$NAS_HOST" ] || die "需要 --nas"
@@ -210,6 +232,7 @@ install_here() {
         log "寫入 $CONF"
         restart_rsyslog
     fi
+    install_dropin
     if [ "$(clock_synced || true)" = no ]; then
         warn "$(hostname) 的系統時間沒有和校時伺服器同步,送到 NAS 的紀錄時間可能不準。請用 timedatectl 查看並處理(腳本不會改校時設定)"
     fi
@@ -218,6 +241,7 @@ install_here() {
 }
 
 check_tool() {
+    echo "--- $DROPIN"; if [ -f "$DROPIN" ]; then cat "$DROPIN"; else echo "(沒有)"; fi
     echo "--- 設定檔";  if [ -f "$CONF" ]; then cat "$CONF"; else echo "(沒有 $CONF)"; fi
     echo "--- rsyslog"; systemctl is-active rsyslog 2>/dev/null || echo "(無法查詢)"
     echo "--- 時區"; timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo "(無法查詢)"
@@ -380,7 +404,7 @@ remote_main() {
  送出內容 :auth、authpriv 全部;其他程式(含 kern)warning 以上
  斷線時   :暫存在 ${SPOOL}(最多 ${QUEUE_MAX}),連回來後補送
  時區     :${TZONE}
- 會修改   :${CONF}(沒有 rsyslog 會先安裝)、時區
+ 會修改   :${CONF}、${DROPIN}(沒有 rsyslog 會先安裝)、時區
 ======================================
 EOF
     if [ "$ASSUME_YES" -eq 0 ]; then

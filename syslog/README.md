@@ -115,3 +115,11 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 
 - **NAS 網頁**:Syslog 伺服器 → Syslog 檢視器。
 - **SSH 到 NAS**:`/share/<磁碟區>/syslog/messages`,用 `grep 主機名稱` 篩選某台節點。
+
+## 開機順序與已知限制
+
+安裝時會比對並更新 `/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf`，讓 rsyslog 要求並排在 `network-online.target` 之後啟動。`check` 會顯示內容，移除腳本會刪除它。有 systemd 時，寫入或刪除後都會重新載入設定。
+
+只有啟用 wait-online 服務（例如 NetworkManager-wait-online）的主機才會真的等網路就緒。否則開機或 apt 升級時仍可能解析失敗。rsyslogd 的重試錯誤（含 `cannot resolve hostname` 和 8.2312 的 `seems to have closed connection`）只留本機，NAS 仍會收到 suspended 和 resumed。
+
+rasdaemon 的 extlog 是 x86 功能，ARM 不支援。rasdaemon 沒有逐事件開關，因此只排除 `Can't get traces from ras:extlog_mem_event` 和 `Can't get ras:extlog_mem_event traces`，mc_event、aer_event 照常轉送。
