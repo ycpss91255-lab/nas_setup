@@ -6,6 +6,11 @@ usage() {
 
   bash publish-kit.sh --config <設定檔>
   bash publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...
+  bash publish-kit.sh restore --config <設定檔> <git 版本>
+
+restore 用指定版本的 build-kit.sh 在暫存資料夾重新產生並發佈到所有 PUBLISH。
+不改 OUT，不需要也不使用 PUBLISH_BACKUP，不另做備份。
+設定、CA 等不在 git 的檔案要回到舊版時，用 NAS 快照還原。
 
 目的地:
   /本機/資料夾        例如隨身碟 /run/media/<帳號>/<隨身碟>/wifi-guide
@@ -32,6 +37,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/kit-conf.sh"
 
 CONFIG=""; BACKUP=""; POS=()
+COMMIT=""
+if [ "${1:-}" = restore ]; then
+    [ $# -eq 4 ] && [ "$2" = --config ] && [ -n "$3" ] && [ -n "$4" ] || { usage >&2; exit 2; }
+    COMMIT="$(git -C "$HERE" rev-parse --verify --end-of-options "$4^{commit}")" || die "找不到 git 版本:$4"
+    CONFIG="$3"
+    shift 4
+fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --config) [ $# -ge 2 ] || die "--config 要接一個值"; CONFIG="$2"; shift 2 ;;
@@ -52,18 +64,26 @@ elif [ -n "$CONFIG" ]; then
 else
     usage >&2; exit 2
 fi
+if [ -n "$COMMIT" ]; then
+    WORK="$(mktemp -d)"
+    trap 'rm -rf "$WORK"' EXIT
+    git -C "$HERE/../.." archive "$COMMIT" radius | tar -xf - -C "$WORK"
+    KIT="$WORK/kit"
+    bash "$WORK/radius/client/build-kit.sh" --config "$CONFIG" --out "$KIT"
+fi
 [ -n "$KIT" ] || die "沒有指定成品資料夾"
 [ ${#DESTS[@]} -gt 0 ] || die "沒有指定目的地"
 for i in "${!DESTS[@]}"; do
-    b="${BACKUPS[$i]}"
-    while [ "${b%/}" != "$b" ]; do b="${b%/}"; done
-    [ -n "${BACKUPS[$i]}" ] || die "沒有設定 ${DESTS[$i]} 的備份位置(--backup 或 PUBLISH_BACKUP)"
-    case "$b" in /?*) ;; *) die "備份位置要寫完整路徑，不能是 /:${BACKUPS[$i]}" ;; esac
     d="${DESTS[$i]}"
     while [[ "$d" == */ ]]; do d="${d%/}"; done
     DESTS[i]="$d"
     dp="$d"; kit_remote "$dp" && dp="${dp#*:}"
     [ -n "$dp" ] || die "目的地不能是空值或 /"
+    if [ -n "$COMMIT" ]; then BACKUPS[i]=""; continue; fi
+    b="${BACKUPS[$i]}"
+    while [ "${b%/}" != "$b" ]; do b="${b%/}"; done
+    [ -n "${BACKUPS[$i]}" ] || die "沒有設定 ${DESTS[$i]} 的備份位置(--backup 或 PUBLISH_BACKUP)"
+    case "$b" in /?*) ;; *) die "備份位置要寫完整路徑，不能是 /:${BACKUPS[$i]}" ;; esac
     case "$b/" in "$dp"/*) die "備份位置不能在目的地裡面(使用者會看到):${BACKUPS[$i]}" ;; esac
     BACKUPS[i]="$b"
 done
@@ -76,15 +96,18 @@ FILES+=(.SHA256SUMS)
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 DAY="$(date +%Y%m%d)"; HMS="$(date +%H%M%S)"
-CHECK='set -e
-dir="$1"; bdir="$2-$3"; hms="$4"; shift 4
+CHECK="$(cat <<'SH'
+set -e
+dir="$1"; bdir="${2:+$2-$3}"; hms="$4"; shift 4
 writable_dir() {
     [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]
 }
 writable_dir "$dir" || exit 1
-parent="$(dirname "$bdir")"
-[ -d "$parent" ] && [ -w "$parent" ] && [ -x "$parent" ] || exit 1
-if [ -e "$bdir" ] || [ -L "$bdir" ]; then writable_dir "$bdir" || exit 1; fi
+if [ -n "$bdir" ]; then
+    parent="$(dirname "$bdir")"
+    [ -d "$parent" ] && [ -w "$parent" ] && [ -x "$parent" ] || exit 1
+    if [ -e "$bdir" ] || [ -L "$bdir" ]; then writable_dir "$bdir" || exit 1; fi
+fi
 cd "$dir"
 dirs_ok() {
     up="$(dirname "$2")"
@@ -99,8 +122,11 @@ for f in "$@"; do
     dirs_ok . "$f"
     if [ -e "$bdir" ]; then dirs_ok "$bdir" "$f"; fi
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "錯誤:$dir/$f 不是一般檔案，不動它" >&2; exit 1; fi
-done'
-SCRIPT="$CHECK"'
+done
+SH
+)"
+SCRIPT="$CHECK
+$(cat <<'SH'
 mkd() {
     [ -d "$1" ] && return 0
     mkd "$(dirname "$1")"
@@ -108,6 +134,7 @@ mkd() {
     chmod a+rx "$1" 2>/dev/null || true
 }
 backup() {
+    [ -n "$bdir" ] || return 0
     mkdir -p "$bdir"
     dirs_ok "$bdir" "$1"
     mkdir -p "$(dirname "$bdir/$1")"
@@ -142,7 +169,9 @@ for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setu
         rm "./$f"
     fi
 done
-sha256sum -c .SHA256SUMS >/dev/null'
+sha256sum -c .SHA256SUMS >/dev/null
+SH
+)"
 
 run_at() {
     local d="$1" code="$2" host path args="" a

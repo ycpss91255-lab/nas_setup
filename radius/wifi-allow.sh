@@ -18,14 +18,15 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   bash radius/wifi-allow.sh mode report|enforce
   bash radius/wifi-allow.sh sync-to-notion [--allow-removed]
   bash radius/wifi-allow.sh import-csv --csv 匯出檔 [--allow-removed]
+  bash radius/wifi-allow.sh restore [備份檔名] [--allow-removed]
 
 選項:
   --nas HOST        NAS 的 ssh 主機名稱(預設讀設定檔的 NAS=)
   --dir DIR         NAS 上的設定資料夾(預設讀設定檔的 DIR=,沒有就是 /share/Container/wifi-radius)
-  --file FILE       改本機的名單檔，不連 NAS(測試或離線用;不能和 sync-to-notion 一起用)
+  --file FILE       改本機的名單檔，不連 NAS(測試或離線用;不能和 sync-to-notion 或 restore 一起用)
   --category 類別   個人裝置(預設)或網路孔;重新 add 同一個 MAC 沒給時沿用原本的
   --csv FILE        import-csv 用:Notion「Wi-Fi 白名單」檢視匯出的 CSV(只在第一次匯入時用)
-  --allow-removed   import-csv 會移除超過 3 筆、或同步 Notion 會取消超過 3 列(或 NAS 名單是空的)時，確定要做
+  --allow-removed   import-csv 或 restore 會移除超過 3 筆、或同步 Notion 會取消超過 3 列(或 NAS 名單是空的)時，確定要做
   -h, --help        顯示這段說明
 
 設定檔:$CONF
@@ -56,6 +57,8 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
     名單上的裝置會勾選「Wi-Fi 白名單」,不在名單的取消勾選(不刪除那一列)。
   import-csv 把 CSV 的名單整份匯入(取代 NAS 上的名單),之後一律用 add / remove。
     CSV 有「Wi-Fi 白名單」欄時只收勾選的列;匯入結果是 0 台時停止。
+  restore 從 NAS 的 DIR/backup/ 還原名單和模式。省略檔名時只列出備份(由新到舊)，回傳非 0。
+    只接受 wifi-macs.txt.20261230-101500.1234 這類檔名，不含路徑。備份是 0 台時停止。
 TXT
 }
 
@@ -64,7 +67,7 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 CMD="${1:-}"
 case "$CMD" in
     -h | --help) usage; exit 0 ;;
-    list | add | remove | mode | sync-to-notion | import-csv) shift ;;
+    list | add | remove | mode | sync-to-notion | import-csv | restore) shift ;;
     sync-from-csv) die "sync-from-csv 已停用：名單的主檔改在 NAS 上。第一次匯入請用 import-csv,之後用 add / remove(看 --help)" ;;
     '') usage >&2; exit 1 ;;
     *) die "不認得的指令:$CMD(看 --help)" ;;
@@ -123,6 +126,14 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 SSH_OPTS=(-o BatchMode=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
 SUM=""
+if [ "$CMD" = restore ]; then
+    [ -z "$FILE" ] || die "restore 不能和 --file 一起用"
+    if [ ${#ARGS[@]} -eq 0 ]; then
+        ssh "${SSH_OPTS[@]}" -n -- "$NAS" "cd $(printf %q "$DIR/backup") && ls -1dt wifi-macs.txt.*"
+        exit 1
+    fi
+    [[ ${#ARGS[@]} -eq 1 && ${ARGS[0]} =~ ^wifi-macs\.txt\.[0-9-]+\.[0-9]+$ ]] || die "restore 要給一個合法的備份檔名(不含路徑)"
+fi
 if [ -z "$FILE" ] && [ "$CMD" != sync-to-notion ]; then
     FILE="$WORK/wifi-macs.txt"
     q="$(printf %q "$DIR")"
@@ -171,6 +182,12 @@ load() {
         USER_OF[$mac]="$usr"
         CAT[$mac]="$cat"
     done < "$FILE"
+}
+
+reload() {
+    local FILE="$1"
+    MODE=enforce ORDER=() NAME=() USER_OF=() CAT=()
+    load
 }
 
 render() {
@@ -432,9 +449,7 @@ $LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
     exec {rd}<&-
     [ "$rrc" = 0 ] || { echo "從 NAS 讀到的名單不完整(傳送中斷?),沒有同步 Notion" >&2; sync_release kill; return 1; }
     (
-        MODE=enforce ORDER=() FILE="$WORK/sync.txt"
-        NAME=() USER_OF=() CAT=()
-        load
+        reload "$WORK/sync.txt"
         : > "$WORK/entries" || exit 1
         for m in ${ORDER[@]+"${ORDER[@]}"}; do
             printf '%s\t%s\t%s\t%s\n' "$m" "${NAME[$m]}" "${USER_OF[$m]}" "${CAT[$m]}" >> "$WORK/entries" || exit 1
@@ -570,6 +585,11 @@ PY
 }
 
 load
+if [ "$CMD" = restore ] || [ "$CMD" = import-csv ]; then
+    OLD=("${ORDER[@]}")
+    declare -A OLDNAME=()
+    for m in "${OLD[@]}"; do OLDNAME[$m]="${NAME[$m]}"; done
+fi
 case "$CMD" in
     list)
         echo "模式:$MODE(共 ${#ORDER[@]} 台)"
@@ -616,6 +636,13 @@ case "$CMD" in
         [ ${#ARGS[@]} -eq 1 ] || die "mode 要給 report 或 enforce"
         case "${ARGS[0]}" in report | enforce) MODE="${ARGS[0]}" ;; *) die "mode 只能是 report 或 enforce:${ARGS[0]}" ;; esac
         ;;
+    restore)
+        backup="$q/backup/${ARGS[0]}"
+        ssh "${SSH_OPTS[@]}" -n -- "$NAS" "[ -f $backup ] && [ ! -L $backup ] && cat $backup" > "$WORK/backup" \
+            || die "讀不到 NAS 上的備份:${ARGS[0]}"
+        reload "$WORK/backup"
+        [ ${#ORDER[@]} -gt 0 ] || die "備份裡沒有裝置(0 台),沒有修改"
+        ;;
     import-csv)
         [ -n "$CSV" ] || die "import-csv 要給 --csv"
         [ -r "$CSV" ] || die "讀不到 --csv:$CSV"
@@ -636,19 +663,23 @@ case "$CMD" in
             NEWCAT[$mac]="$cat"
         done <<<"$rows"
         [ ${#NEW[@]} -gt 0 ] || die "CSV 裡沒有要匯入的裝置(0 台),沒有修改。檢查是不是匯出了別的檢視"
-        removed=()
-        for m in ${ORDER[@]+"${ORDER[@]}"}; do [ -n "${NEWNAME[$m]+x}" ] || removed+=("$m ${NAME[$m]}"); done
-        if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
-            printf '錯誤:會移除 %s 台(超過 3 台):\n' "${#removed[@]}" >&2
-            printf '  %s\n' "${removed[@]}" >&2
-            die "確定要移除就加 --allow-removed;否則檢查 CSV 是不是匯出了別的檢視或少了列"
-        fi
-        for r in ${removed[@]+"${removed[@]}"}; do echo "移除:$r"; done
         ORDER=(${NEW[@]+"${NEW[@]}"})
         NAME=() USER_OF=() CAT=()
         for m in ${NEW[@]+"${NEW[@]}"}; do NAME[$m]="${NEWNAME[$m]}"; USER_OF[$m]="${NEWUSER[$m]}"; CAT[$m]="${NEWCAT[$m]}"; done
         ;;
 esac
+
+if [ "$CMD" = restore ] || [ "$CMD" = import-csv ]; then
+    removed=()
+    for m in ${OLD[@]+"${OLD[@]}"}; do [ -n "${NAME[$m]+x}" ] || removed+=("$m ${OLDNAME[$m]}"); done
+    if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
+        printf '錯誤:會移除 %s 台(超過 3 台):\n' "${#removed[@]}" >&2
+        printf '  %s\n' "${removed[@]}" >&2
+        [ "$CMD" != restore ] || die "確定要移除就加 --allow-removed"
+        die "確定要移除就加 --allow-removed;否則檢查 CSV 是不是匯出了別的檢視或少了列"
+    fi
+    for r in ${removed[@]+"${removed[@]}"}; do echo "移除:$r"; done
+fi
 
 render > "$WORK/new"
 if [ -f "$FILE" ] && cmp -s "$WORK/new" "$FILE"; then

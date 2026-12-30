@@ -378,6 +378,12 @@ bash radius/wifi-allow.sh remove <MAC>
 bash radius/wifi-allow.sh mode <report或enforce>
 ```
 
+執行 `bash radius/wifi-allow.sh restore` 會由新到舊列出 NAS 上的備份檔名，並以非 0 結束。選好後只填檔名，不含路徑，會一起還原名單和模式。備份沒有裝置時會停止。若會移除超過 3 台，會先列出裝置並停止，確認後再加 `--allow-removed` 重跑。
+
+```bash
+bash radius/wifi-allow.sh restore wifi-macs.txt.20261230-101500.1234
+```
+
 - 每次修改：從 NAS 讀名單 → 修改 → 把 NAS 上的舊檔備份到 `wifi-radius/backup/`(權限 600)→ 寫回 → 重新啟動容器，確認容器真的重新啟動、而且新的紀錄出現 `Ready to process requests`(沒有正常啟動就還原舊檔再啟動一次)→ 同步到 Notion。
 - 連不上 NAS 或讀不到名單時停止，不會寫出不完整的名單。讀取之後名單被別人改過、或別人正在修改時也停止，重跑一次即可。
 - 新名單傳到 NAS 後先核對內容，傳送中斷、內容不完整時不寫入。
@@ -639,6 +645,12 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
 - 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
+
+要重新發佈舊版，指定這份 repo 的 git 版本。工具會在暫存資料夾用該版本的 `build-kit.sh` 重新產生、核對並發佈到所有 `PUBLISH` 目的地。還原不改 `OUT`，也不使用 `PUBLISH_BACKUP` 或另做備份。設定、CA 等不在 git 的檔案要回到舊版時，用 NAS 快照還原。
+
+```bash
+bash radius/client/publish-kit.sh restore --config "<工作資料夾>/kit.conf" <git版本>
+```
 
 不用設定檔時可直接指定參數。產生時若也給 `--config`，只從設定檔補上未指定的參數。
 
