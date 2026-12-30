@@ -993,10 +993,16 @@ restore_nas() {
     [ ! -e "$T/docker.log" ]
 }
 
-@test "restore:現行名單格式壞掉時仍能還原" {
+@test "restore:現行名單格式壞掉時要 --allow-removed 才還原" {
     restore_nas
     printf 'mode enforce\n02-00-00-00-00-09 a\n02-00-00-00-00-09 b\nzz bad\n' > "$L"
+    cp "$L" "$T/before"
     run w restore "$backup"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--allow-removed"* ]]
+    cmp "$L" "$T/before"
+    [ ! -e "$T/docker.log" ]
+    run w restore "$backup" --allow-removed
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     cmp "$L" "$T/nas/backup/$backup"
     grep -qx 'restart wifi-radius' "$T/docker.log"
@@ -1035,11 +1041,22 @@ restore_nas() {
     [ ! -e "$T/docker.log" ]
 }
 
+@test "restore:備份與現行名單相同時仍重啟並確認 Ready" {
+    restore_nas
+    cp "$T/nas/backup/$backup" "$L"
+    run w restore "$backup"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$L" "$T/nas/backup/$backup"
+    grep -qx 'restart wifi-radius' "$T/docker.log"
+    [[ "$output" == *"Ready to process requests"* ]]
+}
+
 @test "restore:重啟後沒有 Ready 時退回還原前的名單" {
     restore_nas
     touch "$T/break"
     run w restore "$backup"
     [ "$status" -ne 0 ]
+    [[ "$output" == *"新的名單啟動失敗，已還原舊檔"* ]]
     cmp "$L" "$T/before"
     [ "$(grep -cx 'restart wifi-radius' "$T/docker.log")" = 2 ]
 }
