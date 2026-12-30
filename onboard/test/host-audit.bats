@@ -4,6 +4,7 @@ load helper
 
 setup() {
     common_setup
+    dropin=/etc/systemd/system/auditd.service.d/nas-killmode.conf
     filter=/etc/rsyslog.d/40-nas-audit-filter.conf
     real_rsyslogd="$(command -v rsyslogd || true)"
     stub rsyslogd
@@ -27,11 +28,29 @@ setup() {
 teardown() {
     setup_ok || return 0
     restore "$T/bashrc" /etc/bash.bashrc
-    rm -f "$filter" "$rules" "$plugin" /etc/audit/syslog.conf.bak-nas "$history_file"
+    rm -f "$dropin" "$filter" "$rules" "$plugin" /etc/audit/syslog.conf.bak-nas "$history_file"
     common_teardown
 }
 
 s() { bash /repo/onboard/host-audit.sh "$@"; }
+
+@test "hostaudit:啟動 auditd 前載入 KillMode=mixed,缺檔時檢查失敗" {
+    s here
+    [ "$(cat "$dropin")" = $'[Service]\nKillMode=mixed' ]
+    [[ "$(calls)" == *"systemctl daemon-reload"*"systemctl enable --now auditd"*"systemctl restart auditd"* ]]
+    rm "$dropin"
+    run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$dropin"* ]]
+}
+
+@test "hostaudit:移除 KillMode 設定後先重新載入 systemd 再重啟 auditd" {
+    s here
+    : > "$T/log/calls"
+    s remove
+    [ ! -e "$dropin" ]
+    [[ "$(calls)" == *"systemctl daemon-reload"*"systemctl restart auditd"* ]]
+}
 
 @test "hostaudit:只監看存在的路徑,特定規則排在 /etc 前面" {
     s here
