@@ -8,6 +8,7 @@
 - [設定檔](#設定檔)
 - [使用](#使用)
 - [公司端 SSH 切換](#公司端-ssh-切換)
+  - [從公司連進實驗室](#從公司連進實驗室)
 - [從手動安裝接手](#從手動安裝接手)
 - [還原](#還原)
 - [檢查](#檢查)
@@ -95,8 +96,8 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 
 8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
    - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
-   - 所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司那一側不能登入跳板機，也不能經跳板機進實驗室。
-   - 所有帳號(含管理帳號)都不能用 sshd 內建的轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`AllowAgentForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以經跳板機的 `ssh -J`、`-W`、`-L`、`-D`、`-R`、`-A`、`-X` 都不能用。實驗室主機在實驗室網路裡直接連。這只關掉 SSH 協定層的轉送；能登入跳板機 shell 的帳號，仍可以在 shell 裡自己再連線。
+   - 預設所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司端例外見[公司端 SSH 切換](#公司端-ssh-切換)。
+   - 預設所有帳號(含管理帳號)都不能用 sshd 內建的轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`AllowAgentForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以經跳板機的 `ssh -J`、`-W`、`-L`、`-D`、`-R`、`-A`、`-X` 都不能用。實驗室主機在實驗室網路裡直接連。這只關掉 SSH 協定層的轉送；能登入跳板機 shell 的帳號，仍可以在 shell 裡自己再連線。
    - 這些設定寫在檔案最後的 `Match all`。sshd 對每個設定採用第一個符合的值，所以檔名排在前面的其他 drop-in 如果在 `Match` 區塊裡設了同一項，會蓋過這裡;用 `sudo sshd -T -C user=<帳號>,addr=<來源>,host=x,laddr=<跳板機位址>,lport=22` 確認實際結果(不加 `-C` 不會套用 `Match`)。
    - 真的要暫時開轉送時，有 sudo 的管理員在 `/etc/ssh/sshd_config.d/50-<帳號>.conf` 的 `Match all` 區塊把需要的那一項改成 `yes`,`sudo sshd -t` 通過後 `sudo systemctl reload ssh`。用完改回 `no` 再 reload;reload 不會切斷已經建立的連線(含 ControlMaster),要馬上收回就把那些連線也關掉。再跑一次 `here` 也會改回來。
 
@@ -116,11 +117,11 @@ sudo bash jump/split-routing.sh confirm
 - 節點連公開網站、`docker pull` 正常,對外位址是上行業者的,不是公司的。
 - 節點查公司網域有結果,連得上;跳板機上 `nft list set inet lab_egress corp_dyn` 有這個位址。
 - 上行斷線(`nmcli connection down <上行>`)時,節點的一般上網立刻失敗,公司網段仍然可以連;測完重新連上。
-- 公司側仍然連不進實驗室與跳板機。
+- 預設公司側無法連進實驗室與跳板機。
 
 ## 公司端 SSH 切換
 
-- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且只有一行 `Match User <ADMIN_USER> Address *,!<LAB_NET>` 符合安裝參數。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。
+- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且 `Match User <ADMIN_USER> Address *,!<LAB_NET>`、`Match User *,!<ADMIN_USER> Address *,!<LAB_NET>` 和 `Match all` 各須恰好一行。請換成現場的網卡、IPv4 網段和帳號。公司網段可用逗號分隔。所有網段的前綴長度須至少為 8。
 - 請把 `corp-ssh.sh` 和 `lab-corp-ssh.bash-completion` 放在同一目錄。先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf`。
 
 ```bash
@@ -128,18 +129,19 @@ jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user 
 ```
 
 - **開放狀態會跨重開機保留。** `allow` 或 `deny` 成功後會將狀態寫入 `/var/lib/lab-corp-ssh/mode`。開機時 `lab-corp-ssh-restore.service` 在 `lab-guard.service` 之後、SSH 啟動前執行 `lab-corp-ssh restore`。只有讀到 `allow` 才開放，檔案不存在或內容無效時一律關閉。還原結果會以 `lab-corp-ssh` 標籤記入 syslog。
-- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。開放期間可用相同設定升級，若要變更設定請先執行 `deny`。沿用舊網段設定升級後，重跑 `allow` 會就地替換舊的 `ip saddr` 規則並補上缺少的 ping 規則。若要改用 `any`，先執行 `deny`，再重新安裝並執行 `allow`。
+- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。從只允許管理者登入的舊版升級或變更設定前，請先從實驗室端執行 `deny`，安裝完成後再視需要執行 `allow`。沿用舊網段設定升級後，重跑 `allow` 會就地替換舊的 `ip saddr` 規則並補上缺少的 ping 規則。若要改用 `any`，先執行 `deny`，再重新安裝並執行 `allow`。
 - 指令安裝於 `/usr/local/sbin/lab-corp-ssh`，並在管理者的 `~/bin` 建立連結。`/usr/local/sbin` 也在 `PATH` 中。`~/.profile` 只會在登入時將已存在的 `~/bin` 加入 `PATH`，舊的 shell 請重新登入，或先用完整路徑執行。
 - 安裝程式將 Bash 補全檔寫入 `/usr/share/bash-completion/completions/lab-corp-ssh`。啟用 bash-completion 後，按 Tab 可補全子指令、安裝選項及語言。預設顯示英文，`--lang en` 或 `--lang zh` 可放在子指令前後，例如 `lab-corp-ssh status --lang zh` 顯示繁體中文。
-- `allow` 期間，nft 依入站介面放行 `CORP_IF` 的 TCP 22 新連線與 IPv4 ping，不檢查來源網段。`--corp-nets` 只控制 sshd 的管理者來源限制。省略時寫入 `CORP_SSH_NETS=any`，管理者可從任何能通過防火牆的來源以公鑰登入本機。若填入逗號分隔的 IPv4 CIDR，管理者仍限實驗室及指定網段。其他帳號仍受實驗室以外的 `DenyUsers *` 限制。
-- SSH 轉送與隧道維持關閉，nft 的 forward 規則不變。登入者仍可從跳板機的 shell 再連到實驗室。
+- `allow` 期間，nft 依入站介面放行 `CORP_IF` 的 TCP 22 新連線與 IPv4 ping。`--corp-nets` 只限制 sshd 的登入與轉送來源。預設 `any` 涵蓋所有能通過防火牆的非 `LAB_NET` 來源。指定多個 IPv4 CIDR 時以逗號分隔，請避開 `LAB_NET`。指定網段以外的非實驗室來源仍無法登入。
+- 符合來源條件的管理帳號（`ADMIN_USER`）仍限公鑰登入。一般帳號（含 LDAP 使用者）沿用跳板機的認證設定，可用密碼或 SSH 公鑰登入。
+- 公司端只開放 SSH 的 `direct-tcpip` 到 `*:22`（`AllowTcpForwarding local` 和 `PermitOpen *:22`）。可用 `ssh -J` 連到跳板機可達的任一主機 TCP 22。實驗室來源仍禁止 TCP 轉送。遠端轉送、隧道、Agent、StreamLocal 與 X11 轉送都維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
 ```bash
 ~/bin/lab-corp-ssh allow
 ```
 
 - `allow` 期間不要重跑 `split-routing.sh here`、`split-routing.sh confirm`、`admin-account.sh` 或 `admin-rename.sh`。請先執行 `deny`。
-- `deny` 移除 SSH 與 ping 的放行規則，關閉新登入，既有 SSH 連線會保留。
+- `deny` 移除 SSH 與 ping 的放行規則，從備份還原 sshd 設定，拒絕所有帳號從公司端新登入。既有 SSH 連線（含 ControlMaster）會保留。
 
 ```bash
 ~/bin/lab-corp-ssh deny
@@ -150,6 +152,29 @@ jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets any --admin-user 
 ```bash
 ~/bin/lab-corp-ssh status
 ```
+
+### 從公司連進實驗室
+
+管理者執行 `lab-corp-ssh allow` 後，在公司端電腦執行下列指令。請替換帳號和尖括號內的值，並移除尖括號。跳板機和目標主機會分別驗證登入身分，兩邊可以使用不同帳號。
+
+```bash
+ssh -J 帳號@<跳板機公司 IP> 帳號@<實驗室主機>
+```
+
+常用的連線可以寫進公司端電腦的 `~/.ssh/config`。`lab-jump` 和 `lab-target` 是本機自訂的別名。
+
+```sshconfig
+Host lab-jump
+    HostName <跳板機公司 IP>
+    User <跳板機帳號>
+
+Host lab-target
+    HostName <實驗室主機>
+    User <實驗室帳號>
+    ProxyJump lab-jump
+```
+
+存檔後執行 `ssh lab-target`。使用公鑰時，私鑰留在公司端電腦即可。
 
 ## 從手動安裝接手
 
