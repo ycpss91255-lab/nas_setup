@@ -42,9 +42,8 @@ row() {
 
 name="$(hostname)"
 report="$(printf 'Hostname: %s\n' "$name"; adapters)"
-here="$(cd "$(dirname "$0")" && pwd)"
 umask 077
-for dir in "$here" "$HOME/Desktop" "$HOME"; do
+for dir in "$HOME/Desktop" "$HOME"; do
     path="$dir/mac-$name.txt"
     [ -d "$dir" ] && [ ! -L "$path" ] || continue
     if printf '%s\n' "$report" 2>/dev/null > "$path"; then

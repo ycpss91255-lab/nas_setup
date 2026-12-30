@@ -22,7 +22,7 @@ foreach ($adapter in Get-NetAdapter -Physical) {
     $screen += $line.Replace('Permanent MAC:', '永久 MAC：').Replace('(Wired)', '（有線）')
 }
 
-foreach ($dir in $PSScriptRoot, [Environment]::GetFolderPath('DesktopDirectory'), $HOME) {
+foreach ($dir in [Environment]::GetFolderPath('DesktopDirectory'), $HOME) {
     if (!$dir) { continue }
     $path = Join-Path $dir "mac-$name.txt"
     try {
