@@ -369,11 +369,11 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     ! grep -n '→' "$f" || false
     for h in '## 圖形介面設定' '## 用指令設定'; do
         n=$(awk -v h="$h" '
-            $0 == h { s = 1; next }
+            $0 == h { s = 1; prev = $0; next }
             s && /^## / { s = 0 }
-            s && /^[0-9]+\. / { k = $0 + 0; if (!inlist) { ok = (prev == "" && k == 1); e = 1 } else if (k != ++e) ok = 0; if (ok) c++; inlist = 1; prev = $0; next }
+            s && /^[0-9]+\. / { k = $0 + 0; if (!inlist) { ok = (prev == "" && k == 1); e = 1 } else if (k != ++e) ok = 0; if (ok) c++; else bad = 1; inlist = 1; prev = $0; next }
             { inlist = 0; prev = $0 }
-            END { print c + 0 }
+            END { print bad ? 0 : c + 0 }
         ' "$f")
         [ "$n" -ge 3 ] || { echo "$h 的手動步驟只有 $n 行是編號清單"; false; }
     done
