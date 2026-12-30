@@ -606,6 +606,38 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     [[ "$output" == *密碼不能空白* ]]
 }
 
+assert_zh_punctuation() {
+    python3 -I -c '
+import re, sys
+for line in sys.stdin:
+    if re.search(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef][,:;()]|[,:;()][\u4e00-\u9fff]", line):
+        sys.exit(line.rstrip())
+' <<< "$output"
+}
+
+@test "--lang zh 的用法使用全形標點" {
+    run bash "$S" --lang zh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *設定實驗室*選項* ]]
+    assert_zh_punctuation
+}
+
+@test "--lang zh 後指定無效語言的錯誤訊息使用全形標點" {
+    run bash "$S" --lang zh --lang bad
+    [ "$status" -eq 2 ]
+    [[ "$output" == *錯誤*--lang* ]]
+    assert_zh_punctuation
+}
+
+@test "--lang zh 選項缺值的錯誤訊息使用全形標點" {
+    for opt in --user --name --ifname; do
+        run bash "$S" --lang zh "$opt"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *錯誤*"$opt"* ]]
+        assert_zh_punctuation
+    done
+}
+
 @test "--lang 無效或缺值時回傳 2" {
     run bash "$S" --help --lang bad
     [ "$status" -eq 2 ]
