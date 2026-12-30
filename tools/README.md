@@ -10,6 +10,7 @@
   - [compose 的寫法](#compose-的寫法)
   - [產生 lock 的一行](#產生-lock-的一行)
   - [搬到 NAS](#搬到-nas)
+  - [恢復原狀](#恢復原狀)
   - [部署前檢查](#部署前檢查)
   - [升級映像檔](#升級映像檔)
   - [限制與前提](#限制與前提)
@@ -81,7 +82,7 @@ tools/stage-image.sh --nas <SSH 目標> <功能>/images.lock
 1. NAS 上 `name:tag` 的 Image ID 已經和 lock 相同的跳過，所以重複執行是安全的。
 2. 在管理電腦依 digest 拉下，標成 `name:tag`,`docker save` 成暫存檔。
 3. 暫存檔裡的 Image ID 和 lock 不同就停止，不搬。
-4. `ssh <NAS> docker load` 載入。
+4. NAS 上已有同名 tag 且 Image ID 不同時，先把舊 ID 標成 `name:tag-before-stage`(已有備份就不覆蓋)，再用 `ssh <NAS> docker load` 載入。
 5. 再查一次 NAS 上的 Image ID,和 lock 不同就失敗。
 
 - 執行前會列出要搬的映像檔並詢問,`-y` 不詢問,`--dry-run` 只列出、不拉也不改 NAS。
@@ -92,6 +93,17 @@ tools/stage-image.sh --nas <SSH 目標> <功能>/images.lock
 - 暫存檔放在 `mktemp -d` 的目錄，結束或失敗時刪除。
 - 管理電腦上的 `name:tag` 會被改指向 lock 的那一版。中途失敗時，已經拉下、改過 tag 的映像檔會留在管理電腦，不會還原。
 - 結束碼:0 成功,1 失敗(拉不到、ID 不符、load 失敗、找不到 Container Station),2 參數或 lock 檔錯誤,3 SSH 連不到 NAS。
+
+### 恢復原狀
+
+在管理電腦指定搬映像檔時用的 lock 檔，可以一次給多份。
+
+```bash
+tools/stage-image.sh remove --nas <SSH 目標> --dry-run <功能>/images.lock
+tools/stage-image.sh remove --nas <SSH 目標> <功能>/images.lock
+```
+
+確認後(加 `-y` 不詢問)，只處理 NAS 上 Image ID 和 lock 相同的 tag。若有 `name:tag-before-stage` 就把它標回 `name:tag` 並移除備份 tag，沒有備份就移除 `name:tag`。ID 不同或找不到的會提示並跳過。
 
 ### 部署前檢查
 

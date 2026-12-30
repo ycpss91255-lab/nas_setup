@@ -10,14 +10,17 @@ read -r -a SSH_CMD <<<"${SSH:-ssh}"
 FILES=(compose.yaml fluent-bit.yaml docker-meta.lua)
 YES=0
 DRY_RUN=0
+REMOVE=0
 
 usage() {
     cat <<EOF
 用法:[SSH="ssh <選項>"] $(basename "$0") --nas <SSH 目標> --syslog-host <NAS 的區網 IP> [--router-ip <IP>] [-y] [--dry-run]
+      $(basename "$0") remove --nas <SSH 目標> [-y] [--dry-run]
 
 把 log-forwarder 的設定上傳到 NAS 的 $REMOTE_DIR,再用 Container Station 的 docker compose 啟動。
 重複執行是安全的：檔案沒變、權限正確、上次部署有完成，就不重建容器。
 
+  remove           停止並移除部署，有備份就還原舊設定
   --nas <SSH 目標>  NAS 的 SSH 目標(可用 ~/.ssh/config 的名稱)
   --syslog-host <IP>
                    紀錄送到哪：填 NAS 自己的區網 IP(也可用環境變數 SYSLOG_HOST)。
@@ -30,6 +33,7 @@ usage() {
 EOF
 }
 
+[ "${1:-}" != remove ] || { REMOVE=1; shift; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --nas) [ $# -ge 2 ] || { usage >&2; exit 2; }; NAS="$2"; shift 2 ;;
@@ -42,7 +46,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$NAS" ] || { usage >&2; exit 2; }
-[ -n "$SYSLOG_HOST" ] || { echo "缺少 --syslog-host:請填 NAS 的區網 IP" >&2; usage >&2; exit 2; }
+if [ "$REMOVE" -eq 1 ]; then SYSLOG_HOST=""; ROUTER_IP=""; fi
+[ "$REMOVE" -eq 1 ] || [ -n "$SYSLOG_HOST" ] || { echo "缺少 --syslog-host:請填 NAS 的區網 IP" >&2; usage >&2; exit 2; }
 
 local_address() {
     local h n
@@ -81,25 +86,38 @@ if local_address "$SYSLOG_HOST"; then
     exit 1
 fi
 
-cd "$(dirname "$0")"
-for f in "${FILES[@]}" images.lock; do
-    [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
-done
-
-ENV_FILE="$(mktemp)"
-trap 'rm -f "$ENV_FILE"' EXIT
-printf 'SYSLOG_HOST=%s\n' "$SYSLOG_HOST" > "$ENV_FILE"
-[ -z "$ROUTER_IP" ] || printf 'ROUTER_IP=%s\n' "$ROUTER_IP" >> "$ENV_FILE"
 UPLOADS=("${FILES[@]}" .env)
-source_of() { if [ "$1" = .env ]; then echo "$ENV_FILE"; else echo "$1"; fi; }
-
+BACKUP="$REMOTE_DIR.before-deploy"
+confirm() {
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo "(--dry-run,未變更 NAS)"
+        exit 0
+    fi
+    if [ "$YES" -ne 1 ]; then
+        read -r -p "確定執行?[y/N] " ans
+        case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
+    fi
+}
 remote() { "${SSH_CMD[@]}" "$NAS" "$@" </dev/null; }
 upload() { "${SSH_CMD[@]}" "$NAS" "$@"; }
 
 DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)"; [ -n "$p" ] && [ -x "$p/bin/docker" ] && echo "$p/bin/docker"')" || true
 [ -n "$DOCKER" ] || { echo "NAS 上找不到 Container Station 的 docker,請先安裝 Container Station" >&2; exit 1; }
 
-SSH="${SSH:-ssh}" DOCKER="$DOCKER" bash ../tools/check-images.sh --nas "$NAS" images.lock || exit 1
+if [ "$REMOVE" -eq 0 ]; then
+    cd "$(dirname "$0")"
+    for f in "${FILES[@]}" images.lock; do
+        [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
+    done
+
+    ENV_FILE="$(mktemp)"
+    trap 'rm -f "$ENV_FILE"' EXIT
+    printf 'SYSLOG_HOST=%s\n' "$SYSLOG_HOST" > "$ENV_FILE"
+    [ -z "$ROUTER_IP" ] || printf 'ROUTER_IP=%s\n' "$ROUTER_IP" >> "$ENV_FILE"
+    source_of() { if [ "$1" = .env ]; then echo "$ENV_FILE"; else echo "$1"; fi; }
+
+    SSH="${SSH:-ssh}" DOCKER="$DOCKER" bash ../tools/check-images.sh --nas "$NAS" images.lock || exit 1
+fi
 
 DIR_KIND="$(remote "if [ -L '$REMOTE_DIR' ]; then echo link; elif [ ! -e '$REMOTE_DIR' ]; then echo missing; elif [ ! -d '$REMOTE_DIR' ]; then echo other; elif cd '$REMOTE_DIR' && [ -O . ]; then echo ok; else echo notmine; fi" || true)"
 case "$DIR_KIND" in
@@ -109,6 +127,45 @@ case "$DIR_KIND" in
     other) echo "$REMOTE_DIR 不是資料夾，不部署" >&2; exit 1 ;;
     *) echo "查不到 $REMOTE_DIR 的狀態，不部署" >&2; exit 1 ;;
 esac
+if [ "$REMOVE" -eq 1 ]; then
+    echo "停止並移除 $NAS 上的 log-forwarder,清理 $REMOTE_DIR 裡的部署檔案"
+    echo "有 $BACKUP 就還原，若有 compose.yaml 就啟動舊設定"
+    confirm
+    remote "set -e
+        dir='$REMOTE_DIR'
+        bak='$BACKUP'
+        if [ -L \"\$bak\" ] || { [ -e \"\$bak\" ] && { [ ! -d \"\$bak\" ] || [ ! -O \"\$bak\" ]; }; }; then
+            echo '無法確認備份目錄 $BACKUP,不移除' >&2
+            exit 1
+        fi
+        if [ -d \"\$dir\" ]; then
+            cd \"\$dir\"
+            if [ -f compose.yaml ] && [ ! -L compose.yaml ]; then
+                LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml down
+            fi
+            rm -f ${UPLOADS[*]} .redeploy-pending .*.new
+            rmdir state 2>/dev/null || true
+            for f in * .[!.]* ..?*; do
+                [ -e \"\$f\" ] || [ -L \"\$f\" ] || continue
+                echo \"保留 \$dir/\$f\"
+            done
+            cd /
+            rmdir \"\$dir\" 2>/dev/null || true
+        fi
+        if [ -d \"\$bak\" ]; then
+            mkdir -p \"\$dir\"
+            cd \"\$dir\"
+            for f in ${UPLOADS[*]}; do
+                if [ -f \"\$bak/\$f\" ]; then mv \"\$bak/\$f\" .; fi
+            done
+            rmdir \"\$bak\"
+            if [ -f compose.yaml ]; then
+                LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml up -d
+            fi
+        fi"
+    exit 0
+fi
+
 CHANGED=()
 for f in "${UPLOADS[@]}"; do
     local_sum="$(sha256sum "$(source_of "$f")" | cut -d' ' -f1)"
@@ -196,15 +253,19 @@ if [ "${#CHANGED[@]}" -eq 0 ] && [ "$RUNNING" = "true" ] && [ "$PERM_FIX" -eq 0 
     echo "不需要變更"
     exit 0
 fi
-if [ "$DRY_RUN" -eq 1 ]; then
-    echo "(--dry-run,未變更 NAS)"
-    exit 0
-fi
-if [ "$YES" -ne 1 ]; then
-    read -r -p "確定執行?[y/N] " ans
-    case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
-fi
+confirm
 
+if [ "$DIR_KIND" = ok ]; then
+    remote "set -e
+        if [ ! -e '$BACKUP' ] && [ ! -L '$BACKUP' ]; then
+            cd '$REMOTE_DIR'
+            tmp=\$(mktemp -d '$BACKUP.XXXXXX')
+            for f in ${UPLOADS[*]}; do
+                if [ -f \"\$f\" ] && [ ! -L \"\$f\" ]; then cp -p \"\$f\" \"\$tmp/\"; fi
+            done
+            mv \"\$tmp\" '$BACKUP'
+        fi"
+fi
 prep_dir || { echo "無法建立或收緊 $REMOTE_DIR(目錄要是 SSH 帳號擁有的)" >&2; exit 1; }
 if [ "${#CHANGED[@]}" -gt 0 ]; then
     remote "umask 077 && rm -f '$REMOTE_DIR/.redeploy-pending' && set -C && : > '$REMOTE_DIR/.redeploy-pending'" || { echo "無法在 $REMOTE_DIR 建立標記檔" >&2; exit 1; }

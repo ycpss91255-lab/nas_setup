@@ -12,6 +12,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - [路由器的紀錄](#路由器的紀錄)
 - [時間與格式](#時間與格式)
 - [部署後確認](#部署後確認)
+- [恢復原狀](#恢復原狀)
 - [移除與還原](#移除與還原)
 - [加減要轉送的容器](#加減要轉送的容器)
 - [測試](#測試)
@@ -161,6 +162,19 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
    - 一般訊息是 Info;沒有 `wifi-radius`、`log-forwarder` 的紀錄從這裡重複送出。
 3. 暫存補送(選做):Syslog 伺服器停用一分鐘再啟用，停用期間的紀錄啟用後會出現。
    - 每台節點都會因此記一筆「remote server closed connection」(Err)並寄信，屬正常(見 [syslog/README.md](../syslog/README.md#nas-端網頁只做一次))。
+
+## 恢復原狀
+
+部署要變更 NAS 時，若部署目錄已存在，先把裡面的 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 和 `.env` 備份到同層的 `log-forwarder.before-deploy/`。已有備份就不覆蓋，部署目錄不存在就不建備份。
+
+在管理電腦執行，不用給 `--syslog-host`。部署時有改 `REMOTE_DIR` 就用同一路徑。
+
+```bash
+bash log-forwarder/deploy.sh remove --nas <SSH 目標> --dry-run
+bash log-forwarder/deploy.sh remove --nas <SSH 目標>
+```
+
+確認後(加 `-y` 不詢問)，有 `compose.yaml` 就先執行 `docker compose down`，再清掉部署檔案、標記、暫存檔和空目錄。刪不掉的 `state/` 和不認得的檔案會保留並列出。有備份就把設定搬回、刪除備份目錄，有舊的 `compose.yaml` 就用 `docker compose up -d` 啟動。
 
 ## 移除與還原
 

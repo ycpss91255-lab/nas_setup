@@ -14,20 +14,22 @@ usage() {
 用法:
   $(basename "$0") lock [--platform <平台>] <name:tag@sha256:digest>...
   [SSH="ssh <選項>"] [DOCKER=<NAS 上 docker 的路徑>] $(basename "$0") --nas <SSH 目標> [--platform <平台>] [-y] [--dry-run] <images.lock>...
+  $(basename "$0") remove --nas <SSH 目標> [-y] [--dry-run] <images.lock>...
 
+remove   還原 NAS 上的舊 tag,沒有備份就移除和 lock 相符的 tag
 lock     依 digest 拉下映像檔，印出 lock 檔的一行:<name:tag> <digest> <image id>
 --nas    把 lock 檔列的映像檔搬到 NAS:依 digest 拉下、確認 Image ID、docker save | ssh docker load、
          再確認 NAS 上的 Image ID。NAS 上 ID 已正確的跳過，重複執行是安全的。
 
   --platform <平台>  預設 linux/amd64
   -y                 不詢問，直接執行
-  --dry-run          只列出要搬的映像檔，不拉也不改 NAS
+  --dry-run          只列出要做的事，不拉也不改 NAS
 
 結束碼:0 成功,1 失敗,2 參數或 lock 檔錯誤,3 SSH 連不到 NAS
 EOF
 }
 
-[ "${1:-}" != lock ] || { MODE=lock; shift; }
+case "${1:-}" in lock|remove) MODE="$1"; shift ;; esac
 while [ $# -gt 0 ]; do
     case "$1" in
         --nas) NAS="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
@@ -80,8 +82,21 @@ find_remote_docker || exit 1
 
 TODO=()
 for i in "${!LOCK_REFS[@]}"; do
-    if [ "$(remote_id "${LOCK_REFS[$i]}")" = "${LOCK_IDS[$i]}" ]; then
-        echo "已在 NAS:${LOCK_REFS[$i]}"
+    ref="${LOCK_REFS[$i]}"
+    id="$(remote_id "$ref")"
+    if [ "$MODE" = remove ]; then
+        if [ "$id" != "${LOCK_IDS[$i]}" ]; then
+            echo "NAS 上 $ref 的 Image ID 和 lock 不同，跳過"
+            continue
+        fi
+        TODO+=("$i")
+        if [ -n "$(remote_id "$ref-before-stage")" ]; then
+            echo "要還原:$ref"
+        else
+            echo "要移除:$ref"
+        fi
+    elif [ "$id" = "${LOCK_IDS[$i]}" ]; then
+        echo "已在 NAS:$ref"
     else
         TODO+=("$i")
         echo "要搬到 NAS:${LOCK_REFS[$i]}($PLATFORM)"
@@ -104,10 +119,26 @@ for i in "${TODO[@]}"; do
     ref="${LOCK_REFS[$i]}"
     digest="${LOCK_DIGESTS[$i]}"
     want="${LOCK_IDS[$i]}"
+    backup="$ref-before-stage"
+    if [ "$MODE" = remove ]; then
+        if [ "$(remote_id "$ref")" != "$want" ]; then
+            echo "NAS 上 $ref 的 Image ID 和 lock 不同，跳過"
+        elif [ -n "$(remote_id "$backup")" ]; then
+            remote "$(printf '%q tag %q %q' "$DOCKER" "$backup" "$ref")"
+            remote "$(printf '%q rmi %q' "$DOCKER" "$backup")"
+        else
+            remote "$(printf '%q rmi %q' "$DOCKER" "$ref")"
+        fi
+        continue
+    fi
     got="$(fetch "$ref" "$digest")" || { echo "拉不到 $ref@$digest" >&2; exit 1; }
     if [ "$got" != "$want" ]; then
         echo "$ref 拉下來的 Image ID 是 $got,和 lock 的 $want 不同，不搬" >&2
         exit 1
+    fi
+    old="$(remote_id "$ref")"
+    if [ -n "$old" ] && [ "$old" != "$want" ] && [ -z "$(remote_id "$backup")" ]; then
+        remote "$(printf '%q tag %q %q' "$DOCKER" "$old" "$backup")"
     fi
     remote_load < "$TMP/image.tar" >/dev/null || { echo "$ref 在 NAS 上 docker load 失敗" >&2; exit 1; }
     rm -f "$TMP/image.tar"

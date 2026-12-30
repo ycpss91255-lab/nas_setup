@@ -11,6 +11,7 @@
 - [部署(NAS 網頁)](#部署nas-網頁)
 - [維護](#維護)
 - [換上游 DNS](#換上游-dns)
+- [恢復原狀](#恢復原狀)
 - [還原](#還原)
 - [實測(docker)](#實測docker)
 
@@ -110,7 +111,17 @@ sh set-upstream.sh --upstream "198.51.100.53 203.0.113.53"
 - 改之前留 `Corefile.bak-<日期-時間>-<亂碼>`,新檔整份寫好才換上去，權限不變;位址格式不對(含前導零)、`.` 區塊的 `forward` 不是剛好一行時停下，不改檔。上游已經是這個值時不改也不重啟。
 - 重新啟動後確認容器在跑、沒有反覆重啟;不是的話會印出備份路徑並以錯誤結束。重新啟動期間(幾秒)所有名稱都查不到。
 - 改完在別台機器 `dig +short @<NAS_IP> example.com` 確認，並把同樣的改動補到私有 repo 的 `Corefile`。
-- 還原:把備份複製回 `Corefile`,在 Container Station 重新啟動 `dns`。
+
+## 恢復原狀
+
+在 NAS 上先看差異，再還原換上游前的整份 `Corefile`。
+
+```sh
+sh set-upstream.sh restore --dry-run
+sh set-upstream.sh restore
+```
+
+每次取檔名排序最後一份 `Corefile.bak-*`,保留目前的檔案權限。重新啟動容器並確認成功後才刪除用掉的備份，可連續執行逐次退回。沒有備份時結束碼為 1。換上游時有指定 `--corefile` 或 `--container` 就帶同樣的參數。加 `--no-restart` 會在寫回成功後刪除備份，需自行重新啟動容器。
 
 ## 還原
 

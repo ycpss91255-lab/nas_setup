@@ -9,7 +9,9 @@ usage() {
 
 用法(在 NAS 上，用管理員執行):
   sh set-upstream.sh --upstream "<IP> [<IP>...]" [--corefile <檔案>] [--container <名稱>] [--no-restart] [--dry-run]
+  sh set-upstream.sh restore [--corefile <檔案>] [--container <名稱>] [--no-restart] [--dry-run]
 
+  restore        還原檔名排序最後一份備份，成功後刪除該份備份
   --upstream     新的上游 DNS,可以多個(用空白隔開)
   --corefile     預設 /share/Container/dns/Corefile
   --container    預設 dns
@@ -27,6 +29,8 @@ UPSTREAM=""
 RESTART=1
 DRY=0
 HAVE_UP=0
+RESTORE=0
+[ "${1:-}" != restore ] || { RESTORE=1; shift; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --upstream) [ $# -ge 2 ] || die "--upstream 要給值"; UPSTREAM="$2"; HAVE_UP=1; shift 2 ;;
@@ -38,7 +42,51 @@ while [ $# -gt 0 ]; do
         *) die "不認得的參數:$1(請看 --help)" ;;
     esac
 done
-[ "$HAVE_UP" -eq 1 ] || usage
+[ "$RESTORE" -ne "$HAVE_UP" ] || usage
+case "$CONTAINER" in *[!A-Za-z0-9_.-]*|"") die "容器名稱不合法:$CONTAINER" ;; esac
+[ -f "$COREFILE" ] || die "找不到 $COREFILE"
+
+replace_corefile() {
+    cp -p "$COREFILE" "$2"
+    cat "$1" > "$2"
+    mv -f "$2" "$COREFILE"
+}
+
+restart() {
+    [ "$RESTART" -eq 1 ] || { echo "沒有重新啟動;要生效請重新啟動 $CONTAINER 容器"; return 0; }
+    DOCKER="$(command -v docker || true)"
+    if [ -z "$DOCKER" ]; then
+        for d in /share/*/.qpkg/container-station/bin/docker; do [ -x "$d" ] && DOCKER="$d" && break; done
+    fi
+    [ -n "$DOCKER" ] || die "找不到 docker;檔案已經改好，請在 Container Station 重新啟動 $CONTAINER"
+    state() { "$DOCKER" inspect -f '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$CONTAINER"; }
+    before="$(state | awk '{print $3}')"
+    "$DOCKER" restart "$CONTAINER" >/dev/null
+    sleep 5
+    now="$(state)"
+    [ "$now" = "running false $before" ] \
+        || die "$CONTAINER 沒有在跑;看容器紀錄，要還原就把 $bak 複製回 $COREFILE 再重新啟動"
+    echo "$CONTAINER 已重新啟動"
+}
+
+if [ "$RESTORE" -eq 1 ]; then
+    bak=""
+    set +f
+    for f in "$COREFILE".bak-*; do
+        [ -f "$f" ] && bak="$f"
+    done
+    set -f
+    [ -n "$bak" ] || die "找不到 $COREFILE 的備份"
+    diff "$COREFILE" "$bak" || [ "$?" -eq 1 ]
+    [ "$DRY" -eq 0 ] || exit 0
+    tmp="$(mktemp "$COREFILE.new.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    replace_corefile "$bak" "$tmp"
+    echo "已從 $bak 還原 $COREFILE"
+    restart
+    rm "$bak"
+    exit 0
+fi
 
 valid_ip() {
     printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { for (i = 1; i <= 4; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i + 0 > 255) exit 1 }'
@@ -49,8 +97,6 @@ for ip in $UPSTREAM; do
     list="${list:+$list }$ip"
 done
 [ -n "$list" ] || die "--upstream 至少要一個 IPv4 位址"
-case "$CONTAINER" in *[!A-Za-z0-9_.-]*|"") die "容器名稱不合法:$CONTAINER" ;; esac
-[ -f "$COREFILE" ] || die "找不到 $COREFILE"
 
 ROOT='
 function opens(l,  t) { t = l; return gsub(/\{/, "", t) }
@@ -88,22 +134,7 @@ fi
 
 bak="$(mktemp "$COREFILE.bak-$(date +%Y%m%d-%H%M%S)-XXXXXX")"
 cp -p "$COREFILE" "$bak"
-cp -p "$COREFILE" "$tmp.p"
-cat "$tmp" > "$tmp.p"
-mv -f "$tmp.p" "$COREFILE"
+replace_corefile "$tmp" "$tmp.p"
 echo "已改好 $COREFILE(備份 $bak)"
 
-[ "$RESTART" -eq 1 ] || { echo "沒有重新啟動;要生效請重新啟動 $CONTAINER 容器"; exit 0; }
-DOCKER="$(command -v docker || true)"
-if [ -z "$DOCKER" ]; then
-    for d in /share/*/.qpkg/container-station/bin/docker; do [ -x "$d" ] && DOCKER="$d" && break; done
-fi
-[ -n "$DOCKER" ] || die "找不到 docker;檔案已經改好，請在 Container Station 重新啟動 $CONTAINER"
-state() { "$DOCKER" inspect -f '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$CONTAINER"; }
-before="$(state | awk '{print $3}')"
-"$DOCKER" restart "$CONTAINER" >/dev/null
-sleep 5
-now="$(state)"
-[ "$now" = "running false $before" ] \
-    || die "$CONTAINER 沒有在跑;看容器紀錄，要還原就把 $bak 複製回 $COREFILE 再重新啟動"
-echo "$CONTAINER 已重新啟動"
+restart
