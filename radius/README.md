@@ -728,12 +728,10 @@ bash wifi-setup-linux.sh --remove
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
 - 只支援 Windows 11,其他版本會停止。
-- 預設使用 `WPA2`，只能連 2.4G 和 5G。在 `Windows` 資料夾開啟 PowerShell，可執行 `.\scripts\wifi-setup-windows.ps1 -Security Auto` 或指定 `-Security WPA3ENT`。
-  - `Auto` 會檢查 `netsh wlan show drivers`。有 `WPA3-Enterprise CCMP` 或中文版的 `WPA3-企業 CCMP` 時用 `WPA3ENT`，否則用 `WPA2`。中文版的字樣還沒在實機確認。
-  - 只有 `Auto` 在加入 `WPA3ENT` 失敗時會改用 `WPA2`。
+- 使用 `WPA2`，只能連 2.4G 和 5G。
   - 原本已有同名的 Wi-Fi 設定時，先匯出備份。全部加入失敗就把原本的設定放回去。
 - 設定寫入成功就回傳 0。若連線要求失敗，腳本會提示在訊號範圍內從右下角 Wi-Fi 清單手動連線。
-- 移除時執行 `.\scripts\wifi-setup-windows.ps1 -Remove`。
+- 移除時在 `Windows` 資料夾開啟 PowerShell，執行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifi-setup-windows.ps1 -Remove`。
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
   - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
 - 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
