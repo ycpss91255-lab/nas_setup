@@ -214,7 +214,11 @@ step_cmd() {
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    CMD+=(--yes) ;;
-        desktop)   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
+        desktop)   if [ "$(cls SERVER no)" = yes ]; then
+                       log "server 類別,桌面修正不適用"
+                       return 0
+                   fi
+                   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
                    case "$rc" in
                        0) CMD=(desktop/install-desktop-fixes.sh here --yes) ;;
                        2) return 0 ;;
@@ -242,7 +246,8 @@ step_cmd() {
                    fi ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
-        servermode) CMD=(onboard/server-mode.sh here) ;;
+        servermode) [ "$(cls SERVER no)" = yes ] || return 0
+                   CMD=(onboard/server-mode.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
         gpu-exporter)
@@ -253,6 +258,7 @@ step_cmd() {
                         --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
+                   [ "$(cls SERVER no)" != yes ] || [[ "$(skip_set)" == *",servermode,"* ]] || CMD+=(--server-mode)
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
                    [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)

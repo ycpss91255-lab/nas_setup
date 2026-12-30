@@ -41,8 +41,6 @@ remove-snap,firefox
 remove-snap,thunderbird
 remove-snap,firmware-updater
 remove-snap,snap-store
-remove-snap,desktop-security-center
-remove-snap,prompting-client
 keep,openssh-server
 keep,network-manager
 keep,netplan.io
@@ -73,6 +71,15 @@ keep,cuda*
 keep,libcuda*
 keep,libcublas*
 keep,libcudnn*
+keep,libcufft*
+keep,libcufile*
+keep,libcurand*
+keep,libcusolver*
+keep,libcusparse*
+keep,libnpp*
+keep,libnvjitlink*
+keep,libnvfatbin*
+keep,libnvjpeg*
 keep,libnccl*
 keep,libnvinfer*
 keep,libnvonnxparsers*

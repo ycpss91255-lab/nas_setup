@@ -288,7 +288,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
-| `desktop` | 在目標機器執行 `check`，回傳 0 才套用桌面修正，回傳 2 會列出原因並跳過 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
+| `desktop` | server 類別跳過，其他類別在目標機器執行 `check`，回傳 0 才套用桌面修正，回傳 2 會列出原因並跳過 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
 | `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
 | `folders` | 掛載類別指定的 NAS 資料夾 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
@@ -296,7 +296,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
-| `servermode` | 移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |
+| `servermode` | 只有 `CLASS_<類別>_SERVER=yes` 的類別移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
@@ -383,6 +383,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_ROOTLESS` | `yes`(預設)= 裝 rootless docker,`no` = 不裝,有設定就移除 |
 | `CLASS_<類別>_PERSONAL`、`CLASS_<類別>_SHARED` | 覆蓋全域的資料夾設定 |
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
+| `CLASS_<類別>_SERVER` | `yes` = 改成純 server 模式，不套用桌面修正，預設 `no` |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
 | `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
 
@@ -417,21 +418,16 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 ### 伺服器改成純 server 模式
 
-所有類別預設都會執行 `servermode`。要保留桌面，請將 `servermode` 加入 `CLASS_<類別>_SKIP`，驗證時也會跳過這項檢查。
+只有 `CLASS_<類別>_SERVER=yes` 的類別會執行並驗證 `servermode`，這些類別會跳過 [desktop/](../desktop/) 的桌面修正。將 `servermode` 加入 `CLASS_<類別>_SKIP` 時，驗證也會跳過這項檢查。
 
 `servermode` 會移除桌面、遊戲與內建不需要的軟體,開機進 `multi-user.target`。套件清單在 [`server-mode.csv`](server-mode.csv)(`remove-apt`、`remove-snap` 要移除,`keep` 是一定保留的套件樣式,`restore-default` 是恢復時一律安裝的桌面套件)。
 
 - 保留:網路設定、CA 憑證、NFS、ACL、openssh、sssd/LDAP、docker（含 rootless）、NVIDIA 驅動與 CUDA(含 Jetson 的 `nvidia-l4t-*`)、rsyslog、auditd、校時。
-- 移除前先用 `apt-get -s` 模擬,只要會移除到 `keep` 的套件就停下,不做任何修改。正式執行時，模擬通過後才把保留套件標為手動安裝。
-- 若 `snap list` 失敗，會略過 snap，仍檢查開機目標與 apt 套件。
-- 移除的套件記錄在 `/var/lib/server-mode/removed.csv`,`remove` 會先更新 apt 套件索引，再安裝預設桌面與 gdm3、重裝紀錄中的套件並設回 `graphical.target`。
-- 改成 server 模式後沒有 gdm3,[desktop/](../desktop/) 的桌面紀錄修正對 server 不適用,不用再套用。
+- 移除前先用 `apt-get -s purge --autoremove` 模擬，只要會移除到 `keep` 的套件就停下，不做任何修改。
+- 若 `snap list` 失敗，`here` 會中止，`check` 會回報問題。
+- `remove` 會更新 apt 套件索引，只安裝 `restore-default` 清單中的套件並設回 `graphical.target`。
 
 在目標機器上執行(整個 `onboard/` 目錄要在機器上):
-
-```sh
-sudo bash onboard/server-mode.sh here --dry-run
-```
 
 ```sh
 sudo bash onboard/server-mode.sh here
