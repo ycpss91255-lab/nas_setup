@@ -54,48 +54,71 @@ LDAP_BIND_PW="$(read_secret ldap_bind_pw)"
 RADIUS_SECRET="$(read_secret radius_secret)"
 export LDAP_BIND_PW RADIUS_SECRET
 
-[ -f "$C/wifi-macs.txt" ] || { echo "缺少白名單 wifi-macs.txt(沒有裝置也要建立，只寫一行 mode enforce)" >&2; exit 1; }
+[ -f "$C/wifi-macs.csv" ] || { echo "缺少白名單 wifi-macs.csv(沒有裝置也要建立表頭)" >&2; exit 1; }
 WIFI_MAC_MODE=enforce
+mode_file="$C/wifi-mode.conf"
+if [ -e "$mode_file" ] || [ -L "$mode_file" ]; then
+    [ -f "$mode_file" ] && WIFI_MAC_MODE="$(awk '
+        { sub(/\r$/, "") }
+        NR == 1 && /^WIFI_MAC_MODE=(report|enforce)$/ { split($0, a, "="); mode=a[2] }
+        END { if (NR != 1 || !mode) exit 1; print mode }
+    ' "$mode_file")" || { echo "wifi-mode.conf 只能寫一行 WIFI_MAC_MODE=report 或 WIFI_MAC_MODE=enforce" >&2; exit 1; }
+fi
 mkdir -p "$R"/mods-config/files
 MACS="$R/mods-config/files/wifi_macs"
 rm -f "$R/mods-config/files/wifi_mac_users"
-: > "$MACS.new"
-TAB="$(printf '\t')"
-load_macs() {
-n=0
-set -f
-while IFS= read -r line || [ -n "$line" ]; do
-    n=$((n + 1))
-    line="$(printf %s "$line" | tr -d '\r')"
-    line="${line#"$BOM"}"
-    case "$line" in *[![:space:]]*) ;; *) continue ;; esac
-    trimmed="${line#"${line%%[![:space:]]*}"}"
-    case "$trimmed" in '#'*) continue ;; esac
-    case "$line" in
-        *"$TAB"*) max=4; old_ifs="$IFS"; IFS="$TAB"; set -- $line; IFS="$old_ifs" ;;
-        *) max=3; set -- $line ;;
-    esac
-    if [ "$1" = mode ]; then
-        case "$#:${2:-}" in
-            2:report | 2:enforce) WIFI_MAC_MODE="$2"; continue ;;
-        esac
-        echo "白名單 wifi-macs.txt 第 $n 行:mode 只能是 report 或 enforce" >&2; exit 1
-    fi
-    mac="$(printf %s "$1" | grep -Ex '([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}[.][0-9A-Fa-f]{4}[.][0-9A-Fa-f]{4}' | tr -d ':.-' | tr '[:lower:]' '[:upper:]' | sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1-\2-\3-\4-\5-\6/')" || true
-    if [ -z "$mac" ] || [ "$#" -gt "$max" ]; then
-        echo "白名單 wifi-macs.txt 第 $n 行:要寫「MAC<tab>名稱<tab>使用者<tab>類別」(舊格式「MAC 名稱 [使用者]」用空白分隔)" >&2; exit 1
-    fi
-    if [ "$#" -ge 3 ] && [ "$3" != - ]; then
-        printf %s "$3" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._-]*' || { echo "白名單 wifi-macs.txt 第 $n 行:使用者只能有英數字、點、底線、減號" >&2; exit 1; }
-    fi
-    if grep -qx "$mac" "$MACS.new"; then
-        echo "白名單 wifi-macs.txt 第 $n 行:MAC $mac 重複" >&2; exit 1
-    fi
-    printf '%s\n' "$mac" >> "$MACS.new"
-done < "$C/wifi-macs.txt"
-set +f
+LC_ALL=C awk -v bom="$BOM" '
+function fail(msg) {
+    print "白名單 wifi-macs.csv 第 " first " 行:" msg > "/dev/stderr"
+    failed=1
+    exit 1
 }
-load_macs
+function record(    m,n,i,out) {
+    if (col != 4) fail("需要 4 欄")
+    if (first == 1) {
+        if (a[1] != "MAC" || a[2] != "名稱" || a[3] != "使用者" || a[4] != "類別") fail("表頭不正確")
+        return
+    }
+    m=toupper(a[1])
+    n=split(m,parts,/[:-]/)
+    if (n == 1) { n=split(m,parts,/[.]/); if (n != 3) fail("MAC 不合法") }
+    else if (n != 6) fail("MAC 不合法")
+    for (i=1;i<=n;i++)
+        if (length(parts[i]) != 12/n || parts[i] ~ /[^A-F0-9]/) fail("MAC 不合法")
+    if (a[3] != "" && a[3] !~ /^[A-Za-z0-9][A-Za-z0-9._-]*$/) fail("使用者不合法")
+    gsub(/[:.-]/,"",m)
+    for (i=1;i<=12;i+=2) out=out (i==1 ? "" : "-") substr(m,i,2)
+    if (seen[out]++) fail("MAC " out " 重複")
+    print out
+}
+BEGIN { first=1 }
+{
+    if (NR == 1 && index($0,bom)==1) $0=substr($0,length(bom)+1)
+    sub(/\r$/, "")
+    if (!quoted) { first=NR; col=1; a[col]=""; closed=0 }
+    for (i=1;i<=length($0);i++) {
+        c=substr($0,i,1)
+        if (quoted) {
+            if (c != "\"") a[col]=a[col] c
+            else if (substr($0,i+1,1)=="\"") { a[col]=a[col] c; i++ }
+            else { quoted=0; closed=1 }
+        } else if (c==",") {
+            a[++col]=""
+            closed=0
+        } else if (closed || c=="\r") fail("欄位格式不合法")
+        else if (c=="\"") {
+            if (a[col]!="") fail("引號位置不合法")
+            quoted=1
+        } else a[col]=a[col] c
+    }
+    if (quoted) a[col]=a[col] "\n"
+    else record()
+}
+END {
+    if (!failed && !NR) fail("缺少表頭")
+    if (!failed && quoted) fail("引號未結束")
+}
+' "$C/wifi-macs.csv" > "$MACS.new"
 mv -f "$MACS.new" "$MACS"
 chown root:freerad "$MACS"
 chmod 640 "$MACS"

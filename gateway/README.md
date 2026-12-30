@@ -4,6 +4,7 @@
 
 - [設計](#設計)
 - [部署與設定](#部署與設定)
+- [公司網段名單](#公司網段名單)
 - [Owner 操作手冊](#owner-操作手冊)
 - [工具與監控](#工具與監控)
 - [限制與測試](#限制與測試)
@@ -16,7 +17,7 @@ NAS 內建 DHCP 讓實驗室有線與 Wi-Fi 裝置直接使用 SIM 路由器 GW 
 | --- | --- |
 | 一般公網，含公司網域解析出的公網 IP | 主機 → GW → SIM |
 | 公司固定網段與同步的私有位址 | 主機 → GW → JUMP → 公司 |
-| 明訂只能從公司來源存取的例外 | 透過 EXTRA_ROUTES 指向 JUMP，另核對跳板機既有分流政策 |
+| 明訂只能從公司來源存取的例外 | 透過公司網段 CSV 指向 JUMP，另核對跳板機既有分流政策 |
 
 QTS 內建 DHCP 沒有 option 121，無法直接發公司路由，所以在 Zyxel NR5103E 設靜態路由。公司回程從 JUMP 直接回主機。現場實測這種去回不同路的 TCP、UDP 都正常。GW 會送 ICMP redirect，主機已設 `accept_redirects=0`，忽略後不影響連線。JUMP 的 all 與實驗室介面設 `send_redirects=0`，避免叫主機繞路。
 
@@ -34,10 +35,11 @@ QTS 內建 DHCP 沒有 option 121，無法直接發公司路由，所以在 Zyxe
 mkdir -p ../conf
 cp -n gateway/cutover.conf.example ../conf/cutover.conf
 cp -n gateway/corp-routes.conf.example ../conf/corp-routes.conf
+cp -n gateway/corp-nets.csv.example ../conf/corp-nets.csv
 cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 ```
 
-每行一個 `KEY=值`，可留空行，禁止引號、反引號、美元符號、分號、反斜線與未知鍵。範例位址僅供文件使用，須換成站點值。三份檔案的 GW、JUMP、LAB_NET、CORP_NETS 及探測目標要對得上。管理端預設讀 repo 上一層的 `conf/cutover.conf`，各工具可用 `--config 路徑` 指定。
+三份 conf 每行一個 `KEY=值`，可留空行，禁止引號、反引號、美元符號、分號、反斜線與未知鍵。範例位址僅供文件使用，須換成站點值。三份檔案的 GW、JUMP、LAB_NET、公司網段名單及探測目標要對得上。管理端預設讀 repo 上一層的 `conf/cutover.conf`，各工具可用 `--config 路徑` 指定。
 
 | cutover.conf 鍵 | 設定 |
 | --- | --- |
@@ -69,17 +71,18 @@ cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 
 | corp-routes.conf 鍵 | 設定 |
 | --- | --- |
-| GW、JUMP、LAB_NET、CORP_NETS | 路由器、下一跳、實驗室網段與固定公司網段。前三項均排除於動態路由之外 |
-| EXTRA_ROUTES | 以逗號分隔的固定 IP 或 CIDR，可空。固定項目總數超過上限會拒絕執行 |
+| GW、JUMP、LAB_NET | 路由器、下一跳、實驗室網段，均排除於動態路由之外 |
+| CORP_NETS_FILE | 固定路由 CSV 絕對路徑，預設 `/etc/lab-split/corp-nets.csv`。須為一般檔案，群組及其他人不可寫。使用工作站工具時保持預設路徑 |
 | ROUTER_USER、ROUTER_PW_FILE、ROUTER_CACERT、ROUTER_FPR | 路由器帳號、跳板機上 root 擁有的 600 密碼檔、CA 路徑。CA 與伺服器憑證 SHA-256 指紋至少填一項，兩項都填則都驗證。指紋採 64 個十六進位字元，可每兩字元以冒號隔開 |
 | ROUTE_PREFIX、MAX_ROUTES | 專用前綴（corp-）及受管上限（60）。勿與人工路由共用前綴 |
 | GRACE_SEC、FULL_SEC、FAIL_ALERT | 動態寬限秒數（3600）、強制比對間隔秒數（3600）、連續失敗告警次數（5） |
 
-將調整好的兩份跳板機設定、`jump/jump-gateway.sh`、`jump/jump_gateway.py`、`gateway/corp-routes.sh`、`gateway/corp_routes.py` 安全複製到跳板機的 root 專用工作目錄。路由器密碼由 owner 直接在跳板機建立，管理電腦不需要持有。在該目錄以 root 執行下列命令。升級時也要更新設定並重跑 install 以更新 service。安裝 timer 後會開始同步，先確認前綴及固定路由。
+將調整好的兩份跳板機設定、`corp-nets.csv`、`jump/jump-gateway.sh`、`jump/jump_gateway.py`、`gateway/corp-routes.sh`、`gateway/corp_routes.py` 安全複製到跳板機的 root 專用工作目錄。路由器密碼由 owner 直接在跳板機建立，管理電腦不需要持有。在該目錄以 root 執行下列命令。升級時也要更新設定並重跑 install 以更新 service。安裝 timer 後會開始同步，先確認前綴及固定路由。
 
 ```bash
 install -d -m 700 /etc/lab-split
 install -m 700 jump-gateway.sh corp-routes.sh /etc/lab-split/
+install -o root -g root -m 600 corp-nets.csv /etc/lab-split/corp-nets.csv
 install -m 600 jump_gateway.py jump-gateway.conf /etc/lab-split/
 bash corp-routes.sh --config corp-routes.conf sync --dry-run
 bash corp-routes.sh --config corp-routes.conf install
@@ -87,6 +90,46 @@ bash corp-routes.sh --config corp-routes.conf install
 /etc/lab-split/corp-routes.sh status
 /etc/lab-split/jump-gateway.sh apply --dry-run
 ```
+
+## 公司網段名單
+
+正本在 NAS 僅限管理者存取的 vault，預設為 `/share/nas-backup/vault/corp-routes/corp-nets.csv`。目錄權限 700，檔案 600。由 owner 在工作站用 `gateway/corp-nets.sh` 管理。**Notion 只是唯讀鏡像**，在 Notion 修改不會生效，下次同步會覆蓋。請只授予一般讀者檢視權限，讓整合帳號能讀寫專用資料來源。
+
+CSV 只控制 SIM 路由器上指向跳板機的固定公司路由。動態 /32 仍從跳板機的 `corp_dyn` 取得。若新網段也要在跳板機分流，需另外更新下列兩份設定的 `CORP_NETS`，並依跳板機部署流程套用及檢查。
+
+- `split-routing.conf` 讓 `split-routing.sh` 產生經公司閘道的 netplan 靜態路由及 nftables 的 `corp_static` 集合，供轉送與出口規則使用。
+- `jump-gateway.conf` 讓 `jump_gateway.py` 驗證網段格式。檢查時只取第一個網段的第一個主機位址，確認路由走公司介面。這項檢查不會建立路由，也無法驗證後續每個網段。
+
+### 工作站設定
+
+準備 Bash、Python 3.9 以上、SSH 金鑰登入及 `cksum`。跳板機帳號須能用 sudo 備份、安裝、回復 CSV 及執行完整同步。設定檔依序使用 `CORP_NETS_CONF` 指定的檔案、`$XDG_CONFIG_HOME/nas_setup/corp-nets.conf` 或 `$HOME/.config/nas_setup/corp-nets.conf`。每行一個 `KEY=VALUE`，路徑請寫絕對路徑，不加引號。
+
+| 鍵 | 用途 |
+| --- | --- |
+| NAS | NAS 的 SSH 別名 |
+| DIR | NAS 正本目錄，預設 `/share/nas-backup/vault/corp-routes` |
+| JUMP | 跳板機 SSH 別名 |
+| SUDO_PW_FILE | 工作站上權限 600 的跳板機 sudo 密碼檔，單行，經 SSH 標準輸入傳遞 |
+| NOTION_TOKEN_FILE | 工作站上權限 600 的單行整合 token 檔 |
+| NOTION_DATA_SOURCE | Notion data source ID，請勿填入資料庫 ID |
+| NOTION_API | 選填，預設使用 Notion 官方 API，測試時可指定假伺服器根網址 |
+
+Notion 使用版本 `2025-09-03`。將「網段」設為 title，「用途」「申請人」「日期」「備註」都設為 rich_text。同步依網段新增或更新，正本沒有的列會封存。一次要封存超過三列或正本只剩表頭時，請先檢查正本，再視需要執行 `gateway/corp-nets.sh sync-to-notion --allow-removed`。這個選項只解除鏡像封存保護，無法把空名單套用到路由器。
+
+### 首次匯入與日常操作
+
+先把舊 `corp-routes.conf` 的 `CORP_NETS`、`EXTRA_ROUTES` 合併至 CSV，再移除這兩個鍵。使用 UTF-8，可含 BOM 或 CRLF。表頭必須是 `網段,用途,申請人,日期,備註`。每列保留五欄，只有網段必填。請填 IPv4 網路位址與前綴長度，單一位址視為 /32，不能重複。工作站按預設上限 60 筆檢查，跳板機會依實際 MAX_ROUTES 再驗證。完成上方安裝後，以同一份 CSV 首次匯入。重跑 import 會取代正本。
+
+```bash
+gateway/corp-nets.sh import --csv ../conf/corp-nets.csv
+gateway/corp-nets.sh list
+gateway/corp-nets.sh add --net 203.0.113.0/24 --purpose 範例 --applicant example --note 範例
+gateway/corp-nets.sh remove --net 203.0.113.0/24
+```
+
+新增日期預設為今天，可用 `--date YYYY-MM-DD` 指定。修改會先核對讀取時的 cksum，舊檔備份為 `$DIR/backup/corp-nets.csv.YYYYmmdd-HHMMSS`，再以同目錄內的暫存檔原子替換。若正本已變動，請重新列出並核對後再操作。
+
+寫回後，工具會備份跳板機舊檔為 `/etc/lab-split/corp-nets.csv.bak-時間`，安裝新檔並執行 `corp-routes.sh sync --full`。同步失敗會還原跳板機 CSV，NAS 保留新正本。請查明原因後執行 `gateway/corp-nets.sh apply` 重試，再執行 `gateway/corp-nets.sh sync-to-notion`。若只有 Notion 失敗，已套用的設定會保留，只需重跑後一個指令。
 
 ## Owner 操作手冊
 
@@ -149,6 +192,6 @@ gateway/cutover.sh rollback
 
 ## 限制與測試
 
-QTS 寫入介面依網頁流程實作，尚未在真機驗證。若讀回失敗，先比對備份，再決定是否重跑。SIM 路由器實測至少能存 80 條，預設受管上限 60，仍需替人工路由保留空間。若某公網服務日後確認只接受公司來源，加入 EXTRA_ROUTES，並確認既有公司分流流程也涵蓋該目的地。
+QTS 寫入介面依網頁流程實作，尚未在真機驗證。若讀回失敗，先比對備份，再決定是否重跑。SIM 路由器實測至少能存 80 條，預設受管上限 60，仍需替人工路由保留空間。若某公網服務日後確認只接受公司來源，加入公司網段 CSV，並確認既有公司分流流程也涵蓋該目的地。
 
 在有 Docker 的環境從 repo 根目錄執行 `bash gateway/test/run.sh` 與 `bash jump/test/run.sh`。前者用假 NAS、假路由器與 SSH 替身，後者沿用隔離網路的跳板機測試環境。
