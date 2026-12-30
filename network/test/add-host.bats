@@ -12,7 +12,10 @@ setup() {
 }
 
 teardown() {
-    [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null
+    if [ -n "${LPID:-}" ]; then
+        kill "$LPID" 2>/dev/null || true
+        wait "$LPID" 2>/dev/null || true
+    fi
     rm -rf "$T"
 }
 
@@ -277,7 +280,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     [[ "$output" == *"192.0.2.47"* ]]
     [[ "$output" == *"02:00:00:00:00:01"* ]]
     [ "$(snapshot)" = "$before" ]
-    ! grep -q '^curl' "$T/log/calls"
+    ! grep -q '^curl' "$T/log/calls" || false
     [ -z "$(ls -A "$T/backup")" ]
 }
 
@@ -287,7 +290,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     [ "$status" -eq 0 ]
     grep -q '"Device_name": *"box-02", *"IP_address": *"192.0.2.47", *"MAC_address": *"02:00:00:00:00:01"' "$T/nas/nm_dhcpd.conf"
     grep -qx 'combo POST eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
-    ! grep -q 'combo-unexpected' "$T/log/qts"
+    ! grep -q 'combo-unexpected' "$T/log/qts" || false
     grep -qx 'logout' "$T/log/qts"
     [ "$(sed -n 6p "$T/nas/lab.hosts")" = "192.0.2.47     box-02.lab.example" ]
     [ "$(stat -c %a "$T/nas/lab.hosts")" = 644 ]
@@ -400,7 +403,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     run ah add box-01 02:00:00:00:01:45
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^combo' "$T/log/qts" 2>/dev/null
+    ! grep -q '^combo' "$T/log/qts" 2>/dev/null || false
     grep -q '^192.0.2.45 .*box-01.lab.example$' "$T/nas/lab.hosts"
     grep -q 'ip.lab.box-01$' "$T/home/hosts.d/02-lab.hosts"
 }
@@ -412,7 +415,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"dhcpd"* ]]
-    ! grep -q '^combo' "$T/log/qts" 2>/dev/null
+    ! grep -q '^combo' "$T/log/qts" 2>/dev/null || false
     [ "$(snapshot)" = "$before" ]
 }
 
@@ -457,7 +460,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'combo DELETE eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
-    ! grep -q 'box-02' "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf" "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" "$T/home/.ssh/config.d/02-lab.conf"
+    ! grep -q 'box-02' "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf" "$T/nas/lab.hosts" "$T/home/hosts.d/02-lab.hosts" "$T/home/.ssh/config.d/02-lab.conf" || false
     grep -qx 'Host node-0? box-01' "$T/home/.ssh/config.d/02-lab.conf"
     run ah remove box-02
     [ "$status" -eq 0 ]
@@ -496,7 +499,7 @@ ah() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --passwor
 @test "add-host:結果用 TCP 送到 syslog" {
     export -f ah
     python3 - "$T" <<'PYTHON'
-import pathlib, socket, subprocess, sys
+import pathlib, re, socket, subprocess, sys
 
 root = pathlib.Path(sys.argv[1])
 with socket.socket() as listener:
@@ -504,10 +507,12 @@ with socket.socket() as listener:
     listener.listen()
     port = listener.getsockname()[1]
     config = root / "add-host.conf"
-    config.write_text(config.read_text().replace("SYSLOG_HOST=", f"SYSLOG_HOST=127.0.0.1\nSYSLOG_PORT={port}"))
+    settings = re.sub(r"(?m)^SYSLOG_(?:HOST|PORT)=.*\n?", "", config.read_text())
+    config.write_text(settings + f"\nSYSLOG_HOST=127.0.0.1\nSYSLOG_PORT={port}\n")
     subprocess.run(["bash", "-c", "ah add box-02 02:00:00:00:00:01"], check=True)
     listener.setblocking(False)
     conn, _ = listener.accept()
+    conn.setblocking(True)
     with conn, conn.makefile("rb") as stream:
         (root / "log/syslog").write_bytes(stream.read())
 PYTHON
@@ -571,7 +576,7 @@ PY
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"正在執行"* ]]
-    ! grep -q 'nm_dhcpd' "$T/log/calls"
+    ! grep -q 'nm_dhcpd' "$T/log/calls" || false
     exec {lock_fd}>&-
 }
 
@@ -581,7 +586,7 @@ PY
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"-2"* ]]
-    ! grep -q 'box-02' "$T/nas/lab.hosts"
+    ! grep -q 'box-02' "$T/nas/lab.hosts" || false
     ! grep -q '^asd' "$T/log/qts"
 }
 
@@ -740,7 +745,7 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     echo "$output"
     [ "$status" -ne 0 ]
     grep -q '"Device_name": *"box-02"' "$T/nas/nm_dhcpd.conf"
-    ! grep -q 'box-04' "$T/nas/nm_dhcpd.conf"
+    ! grep -q 'box-04' "$T/nas/nm_dhcpd.conf" || false
     [ "$(grep -cx 'logout' "$T/log/qts")" -eq 1 ]
 }
 
@@ -748,7 +753,7 @@ tty_ah() { python3 /repo/network/test/tty-drive.py "$@" -- bash /repo/network/ad
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q 'combo-bad-content-type' "$T/log/qts"
+    ! grep -q 'combo-bad-content-type' "$T/log/qts" || false
     grep -qx 'combo POST eth0 box-02 02:00:00:00:00:01 192.0.2.47' "$T/log/qts"
 }
 
@@ -815,7 +820,7 @@ ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
     run ahh add new-01 02:00:00:00:02:01
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q '^curl' "$T/log/calls"
+    ! grep -q '^curl' "$T/log/calls" || false
     [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
     grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
     grep -q '#dev_name "new-01"' "$T/nas/dhcpd_eth0.conf"
@@ -830,7 +835,7 @@ ahh() { bash /repo/network/add-host.sh "$@" --config "$T/add-host.conf" --yes; }
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
-    ! grep -q box-01 "$T/nas/nm_dhcpd.conf" "$T/nas/lab.hosts"
+    ! grep -q box-01 "$T/nas/nm_dhcpd.conf" "$T/nas/lab.hosts" || false
     ! grep -q '^curl' "$T/log/calls"
 }
 
@@ -914,7 +919,7 @@ withlist() {
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"主機清單"* ]]
-    ! grep -q '^combo' "$T/log/qts" 2>/dev/null
+    ! grep -q '^combo' "$T/log/qts" 2>/dev/null || false
     grep -qx 'box-01 lab.box-01' "$T/hosts.list"
 }
 
@@ -925,7 +930,7 @@ withlist() {
     run ah remove box-02
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q box-02 "$T/hosts.list"
+    ! grep -q box-02 "$T/hosts.list" || false
     [ "$(cat "$T/hosts.list")" = "$(printf 'node-01 lab.node-01\nnode-02 lab.node-02')" ]
 }
 
@@ -1157,8 +1162,10 @@ EOF
 }
 
 @test "add-host:ps 輸出被截斷時用 PID 檔與 /proc 的命令列確認 dhcpd" {
-    mkfifo "$T/dhcpd-stop"
-    bash -c 'read -r _ < "$T/dhcpd-stop"' dhcpd -cf "$T/nas/dhcpd_eth0.conf" & LPID=$!
+    mkfifo "$T/dhcpd-ready" "$T/dhcpd-stop"
+    bash -c 'echo ready > "$T/dhcpd-ready"; read -r _ < "$T/dhcpd-stop"' dhcpd -cf "$T/nas/dhcpd_eth0.conf" 3>&- &
+    LPID=$!
+    read -r _ < "$T/dhcpd-ready"
     echo "$LPID" > "$T/nas/eth0.pid"
     echo "DHCPD_PID=$T/nas/eth0.pid" >> "$T/add-host.conf"
     touch "$T/ps-trunc"
