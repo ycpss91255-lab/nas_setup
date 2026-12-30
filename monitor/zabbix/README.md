@@ -81,7 +81,7 @@
    - `monitor-data/zabbix`(資料庫)。
    - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
 2. **上傳**。先準備實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA),見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
-   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
+   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix_state.py`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
    - **已經在跑的 Zabbix 改成驗證**請照以下順序操作。
 
      1. 確認內建 Admin 能用本機密碼登入。
@@ -288,7 +288,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ### 部署
 
-1. **先**上傳 `zabbix-alert.py`、`zabbix-setup.py`、`alertscripts/zabbix-syslog.sh`(權限 755)到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾,`zabbix-alert` 會警告 `is a directory` 並當成空設定;`secrets/admin_password` 變成資料夾時直接報錯),權限:
+1. **先**上傳 `zabbix_state.py`、`zabbix-alert.py`、`zabbix-setup.py`、`alertscripts/zabbix-syslog.sh`(權限 755)到 `Container/monitor/zabbix/`,照上表寫好 `alert.env`(要在更新 compose 之前放好：檔案不存在時 docker 會在那個路徑建一個資料夾,`zabbix-alert` 會警告 `is a directory` 並當成空設定;`secrets/admin_password` 變成資料夾時直接報錯),權限:
    ```sh
    cd /share/Container/monitor/zabbix
    chgrp administrators alert.env && chmod 640 alert.env
@@ -342,23 +342,26 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ### 保留資料庫，移除腳本建立的設定
 
-先備份資料庫並確認內建 Admin 可以登入。保持 web 和資料庫運作，在 NAS 的 Compose 專案目錄依序執行，專案名稱以 Container Station 為準。每一步成功後再執行下一步。三支腳本移除時都先用 `admin_password` 登入，失敗後再試預設密碼，不會更改 Admin 密碼。
+**執行前先備份資料庫**，並確認內建 Admin 能登入。只有新版套用時才會記錄還原所需的物件 ID、首次修改前的值和範本連結異動。重跑會保留原值。請一併部署 `zabbix_state.py` 和新版 Compose，並保護好下列狀態檔（權限 `0600`），只搭配原本的資料庫使用。
+
+- setup 預設寫到 `$SECRETS_DIR/state/setup.json`（NAS 上的 `secrets/state/setup.json`），可用 `SETUP_STATE` 指定檔案。
+- alert 預設寫到 `/run/zabbix/state/alert.json`，可用 `ALERT_STATE` 指定檔案。請先建立 NAS 上的 `/share/Container/monitor/zabbix/state` 並讓 alert 容器可寫入。自訂路徑也要有可寫的持久掛載，移除時使用相同路徑。
+
+狀態檔無法寫入時，套用仍會繼續並印出警告，可能無法完整還原。若缺少狀態檔，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。**舊版已套用的環境無法自動還原，請使用套用前的資料庫備份。** 偵測到舊版服務帳號、受管服務主機或含上行中斷條件的既有告警動作時，缺少狀態檔的腳本會警告並略過記錄。
+
+保持 web 和資料庫運作，在 NAS 的 Compose 專案目錄依序執行，專案名稱以 Container Station 為準。確認每一步成功後再繼續。各腳本只在還原成功後刪除自己的狀態檔，失敗時可排除原因後重試。
 
 ```sh
 docker compose -p zabbix stop provision
 docker compose -p zabbix run --rm alert python -u /opt/zabbix/zabbix-alert.py remove
+docker compose -p zabbix run --rm provision python -u /opt/zabbix/zabbix-provision.py remove
 docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py remove
 ```
 
-- `alert remove` 刪除 Lab syslog 動作與媒體類型。只刪除帶有 `managed-by=zabbix-alert` 標籤的 `Lab DNS` 和 `NAS`，再刪除已清空的 `Services` 群組。保留 `Zabbix server` 上的 `Zabbix server health`，只在缺少 `SELF_UNLINK` 指定的範本（預設 `Linux by Zabbix agent`）時重新連結。
-- `setup remove` 不讀取 `access` 或 `nodes.yml`。先切回內部驗證、停用 LDAP 和 LDAP JIT，清除預設 LDAP 目錄的指定，再刪除名為 `LDAP` 的目錄所屬帳號及該目錄。只有在其餘目錄都未啟用佈建且 SAML JIT 未啟用時，才清除停用帳號群組的指定。LDAP 伺服器上的資料不受影響。
-- `setup remove` 也會刪除服務帳號、token 與其檔案、`API service` 和 `LDAP ` 開頭的使用者群組、兩個自訂角色、`Nodes: ` 開頭的群組儀表板、`Nodes/` 群組及其所有主機、Node extras 和兩個 GPU 範本。**同時屬於其他群組的主機也會被刪除。** ID 1 的 `Nodes overview` 會還原為簡化版 `Global view`，顯示系統資訊、主機可用性與問題。歷程與趨勢資料的保留期限改回由各監控項目決定。
-
-完整移除時不需要執行 `provision remove`。若只要刪除名為 `LDAP` 的目錄所屬帳號，可單獨掛載 Admin 密碼執行下列指令。這個操作保留本機帳號、其他目錄的帳號與驗證設定，若 JIT 仍啟用，使用者再次登入時會重建帳號。
-
-```sh
-docker compose -p zabbix run --rm -v /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro provision python -u /opt/zabbix/zabbix-provision.py remove
-```
+- alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
+- provision 只呼叫 `user.provision` 同步帳號。其 `remove` 只印說明，不呼叫 API，已同步的角色與群組無法還原。
+- setup 先還原驗證與資料保留設定，再還原儀表板頁面、元件、分享權限及其他既有物件。既有主機會保留，只撤銷套用造成的群組與範本變更。只有 setup 新建的 LDAP 目錄及其所屬 JIT 帳號會被刪除。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
+- Zabbix API 不回傳 LDAP bind 密碼，既有同名目錄被覆寫的密碼需手動重設。套用時已清除的舊監控項目、舊郵件告警及歷史資料也無法由狀態檔復原。
 
 ### 刪除整個應用程式
 
