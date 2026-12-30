@@ -96,8 +96,7 @@ FILES+=(.SHA256SUMS)
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 DAY="$(date +%Y%m%d)"; HMS="$(date +%H%M%S)"
-CHECK="$(cat <<'SH'
-set -e
+CHECK='set -e
 dir="$1"; bdir="${2:+$2-$3}"; hms="$4"; shift 4
 writable_dir() {
     [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]
@@ -122,11 +121,8 @@ for f in "$@"; do
     dirs_ok . "$f"
     if [ -e "$bdir" ]; then dirs_ok "$bdir" "$f"; fi
     if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "錯誤:$dir/$f 不是一般檔案，不動它" >&2; exit 1; fi
-done
-SH
-)"
-SCRIPT="$CHECK
-$(cat <<'SH'
+done'
+SCRIPT="$CHECK"'
 mkd() {
     [ -d "$1" ] && return 0
     mkd "$(dirname "$1")"
@@ -169,9 +165,7 @@ for f in SHA256SUMS CONNECT.md 連線說明.md wifi-ca.pem wifi-ca.crt wifi-setu
         rm "./$f"
     fi
 done
-sha256sum -c .SHA256SUMS >/dev/null
-SH
-)"
+sha256sum -c .SHA256SUMS >/dev/null'
 
 run_at() {
     local d="$1" code="$2" host path args="" a

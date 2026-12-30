@@ -184,12 +184,6 @@ load() {
     done < "$FILE"
 }
 
-reload() {
-    local FILE="$1"
-    MODE=enforce ORDER=() NAME=() USER_OF=() CAT=()
-    load
-}
-
 render() {
     printf 'mode %s\n' "$MODE"
     local m
@@ -449,7 +443,9 @@ $LOCK_SH" 2>&1 || true; printf '\n'; cat > /dev/null; }
     exec {rd}<&-
     [ "$rrc" = 0 ] || { echo "從 NAS 讀到的名單不完整(傳送中斷?),沒有同步 Notion" >&2; sync_release kill; return 1; }
     (
-        reload "$WORK/sync.txt"
+        MODE=enforce ORDER=() FILE="$WORK/sync.txt"
+        NAME=() USER_OF=() CAT=()
+        load
         : > "$WORK/entries" || exit 1
         for m in ${ORDER[@]+"${ORDER[@]}"}; do
             printf '%s\t%s\t%s\t%s\n' "$m" "${NAME[$m]}" "${USER_OF[$m]}" "${CAT[$m]}" >> "$WORK/entries" || exit 1
@@ -584,12 +580,7 @@ PY
     return "$rc"
 }
 
-load
-if [ "$CMD" = restore ] || [ "$CMD" = import-csv ]; then
-    OLD=("${ORDER[@]}")
-    declare -A OLDNAME=()
-    for m in "${OLD[@]}"; do OLDNAME[$m]="${NAME[$m]}"; done
-fi
+if [ "$CMD" != restore ] || (load) >/dev/null 2>&1; then load; fi
 case "$CMD" in
     list)
         echo "模式:$MODE(共 ${#ORDER[@]} 台)"
@@ -637,11 +628,37 @@ case "$CMD" in
         case "${ARGS[0]}" in report | enforce) MODE="${ARGS[0]}" ;; *) die "mode 只能是 report 或 enforce:${ARGS[0]}" ;; esac
         ;;
     restore)
-        backup="$q/backup/${ARGS[0]}"
-        ssh "${SSH_OPTS[@]}" -n -- "$NAS" "[ -f $backup ] && [ ! -L $backup ] && cat $backup" > "$WORK/backup" \
-            || die "讀不到 NAS 上的備份:${ARGS[0]}"
-        reload "$WORK/backup"
+        OLD=(${ORDER[@]+"${ORDER[@]}"})
+        declare -A OLDNAME=()
+        for m in ${OLD[@]+"${OLD[@]}"}; do OLDNAME[$m]="${NAME[$m]}"; done
+        ssh "${SSH_OPTS[@]}" -n -- "$NAS" "
+            d=$q/backup
+            f=\$d/${ARGS[0]}
+            myu=\$(id -u) || exit 1
+            [ -d \"\$d\" ] && [ -f \"\$f\" ] || exit 1
+            for p in \"\$d\" \"\$f\"; do
+                [ ! -L \"\$p\" ] || exit 1
+                o=\$(stat -c '%u %g %a' \"\$p\") || exit 1
+                set -- \$o
+                [ \"\$1\" = 0 ] || [ \"\$1\" = \"\$myu\" ] || exit 1
+                [ \$((0\$3 & 02)) -eq 0 ] || exit 1
+                [ \$((0\$3 & 020)) -eq 0 ] || [ \"\$2\" = 0 ] || exit 1
+            done
+            cat \"\$f\"" > "$WORK/backup" || die "讀不到 NAS 上的備份:${ARGS[0]}"
+        current="$FILE"
+        FILE="$WORK/backup"
+        MODE=enforce ORDER=() NAME=() USER_OF=() CAT=()
+        load
+        FILE="$current"
         [ ${#ORDER[@]} -gt 0 ] || die "備份裡沒有裝置(0 台),沒有修改"
+        removed=()
+        for m in ${OLD[@]+"${OLD[@]}"}; do [ -n "${NAME[$m]+x}" ] || removed+=("$m ${OLDNAME[$m]}"); done
+        if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
+            printf '錯誤:會移除 %s 台(超過 3 台):\n' "${#removed[@]}" >&2
+            printf '  %s\n' "${removed[@]}" >&2
+            die "確定要移除就加 --allow-removed"
+        fi
+        for r in ${removed[@]+"${removed[@]}"}; do echo "移除:$r"; done
         ;;
     import-csv)
         [ -n "$CSV" ] || die "import-csv 要給 --csv"
@@ -663,23 +680,19 @@ case "$CMD" in
             NEWCAT[$mac]="$cat"
         done <<<"$rows"
         [ ${#NEW[@]} -gt 0 ] || die "CSV 裡沒有要匯入的裝置(0 台),沒有修改。檢查是不是匯出了別的檢視"
+        removed=()
+        for m in ${ORDER[@]+"${ORDER[@]}"}; do [ -n "${NEWNAME[$m]+x}" ] || removed+=("$m ${NAME[$m]}"); done
+        if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
+            printf '錯誤:會移除 %s 台(超過 3 台):\n' "${#removed[@]}" >&2
+            printf '  %s\n' "${removed[@]}" >&2
+            die "確定要移除就加 --allow-removed;否則檢查 CSV 是不是匯出了別的檢視或少了列"
+        fi
+        for r in ${removed[@]+"${removed[@]}"}; do echo "移除:$r"; done
         ORDER=(${NEW[@]+"${NEW[@]}"})
         NAME=() USER_OF=() CAT=()
         for m in ${NEW[@]+"${NEW[@]}"}; do NAME[$m]="${NEWNAME[$m]}"; USER_OF[$m]="${NEWUSER[$m]}"; CAT[$m]="${NEWCAT[$m]}"; done
         ;;
 esac
-
-if [ "$CMD" = restore ] || [ "$CMD" = import-csv ]; then
-    removed=()
-    for m in ${OLD[@]+"${OLD[@]}"}; do [ -n "${NAME[$m]+x}" ] || removed+=("$m ${OLDNAME[$m]}"); done
-    if [ ${#removed[@]} -gt 3 ] && [ "$ALLOW_REMOVED" = 0 ]; then
-        printf '錯誤:會移除 %s 台(超過 3 台):\n' "${#removed[@]}" >&2
-        printf '  %s\n' "${removed[@]}" >&2
-        [ "$CMD" != restore ] || die "確定要移除就加 --allow-removed"
-        die "確定要移除就加 --allow-removed;否則檢查 CSV 是不是匯出了別的檢視或少了列"
-    fi
-    for r in ${removed[@]+"${removed[@]}"}; do echo "移除:$r"; done
-fi
 
 render > "$WORK/new"
 if [ -f "$FILE" ] && cmp -s "$WORK/new" "$FILE"; then
