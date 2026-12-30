@@ -166,7 +166,10 @@ if [ "$REMOVE" -eq 1 ]; then
             chmod 755 .
             chmod ug-s,-t .
             for f in ${UPLOADS[*]}; do
-                if [ -f \"\$bak/\$f\" ]; then mv \"\$bak/\$f\" .; fi
+                if [ -f \"\$bak/\$f\" ]; then cp -p \"\$bak/\$f\" .; fi
+            done
+            for f in ${UPLOADS[*]}; do
+                rm -f \"\$bak/\$f\"
             done
             rmdir \"\$bak\"
             if [ -f compose.yaml ]; then

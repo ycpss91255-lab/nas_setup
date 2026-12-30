@@ -166,7 +166,8 @@ for i in "${TODO[@]}"; do
     [ "$old" != "$want" ] || continue
     if [ -n "$old" ]; then
         backup_id="$(stage_id "$backup")"
-        if [ -z "$backup_id" ]; then
+        marker_id="$(stage_id "$ref-staged")"
+        if [ -z "$backup_id" ] && [ -z "$marker_id" ]; then
             remote "$(printf '%q tag %q %q' "$DOCKER" "$old" "$backup")"
         fi
     fi
