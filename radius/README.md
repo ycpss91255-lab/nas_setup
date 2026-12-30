@@ -509,7 +509,7 @@ git switch main && git pull
    chmod 600 "<工作資料夾>/kit.conf"
    ```
 
-   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要連同下一行的 `PUBLISH_BACKUP` 一起刪掉:
+   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要刪掉:
 
    | 欄位 | 填什麼 |
    |---|---|
@@ -519,7 +519,6 @@ git switch main && git pull
    | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
    | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
    | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,例如 `nas:/share/public/wifi`,前面不要加 `ssh` |
-   | `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
 
    - `~/` 是家目錄，相對路徑從設定檔所在的資料夾算起(NAS 上的路徑不會換)。
    - 設定檔裡的值不要加引號(指令裡的路徑有空白時要加)。只有 `#` 開頭的整行算註解。
@@ -541,21 +540,21 @@ git switch main && git pull
    bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
    ```
 
-   - 先核對成品的 `.SHA256SUMS`，再預檢所有目的地、備份位置的上一層和現有的備份及系統子資料夾。資料夾必須可寫入、可進入，只有備份位置的上一層可以是符號連結。全部通過才開始複製。
+   - 先核對成品的 `.SHA256SUMS`，再預檢所有目的地和現有的系統子資料夾。資料夾必須可寫入、可進入。全部通過才開始複製。
    - 每個目的地都會更新 `.SHA256SUMS` 列的檔案和 `.SHA256SUMS` 本身。
      - 內容相同的檔案不動。
-     - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`.SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
-     - 同一天發佈好幾次時，已經有的備份不會被蓋掉，新的備份檔名後面加上時間。
-     - 最上層的舊版 `SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1` 若未列入新清單，會先備份再刪除。其他未列入清單的檔案保留。
-     - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。舊檔備份在備份資料夾裡同樣的相對位置(例如 `<位置>-<日期>/Linux/wifi-setup-linux.sh`)。
+     - 內容不同的檔案直接換新，不另做備份。
+     - 最上層的舊版 `SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1` 若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
+     - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
    - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
-- 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
+- 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge。
+- 舊版用 git 重新產生,NAS 上的舊版用快照還原。
 - 不用設定檔也可以直接給參數:
   - `bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo`:也給 `--config` 的話，沒給的參數才從設定檔讀。
-  - `bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...`:有給目的地時，完全不讀設定檔，全部目的地都備份到 `--backup`(要寫完整路徑)。
+  - `bash radius/client/publish-kit.sh <成品資料夾> <目的地>...` 會直接使用指定的成品和目的地，不讀設定檔。
 
 產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
 
@@ -673,7 +672,7 @@ bash wifi-setup-linux.sh --remove
 | `client/make-mobileconfig.py` | 產生 Apple 描述檔 |
 | `client/fill-guide.py` | 產生填好 Wi-Fi 名稱的連線說明副本 |
 | `client/kit-conf.sh`、`client/kit.conf.example` | 讀設定檔、設定檔範例 |
-| `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(備份舊檔、核對 SHA-256) |
+| `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(直接換新、核對 SHA-256) |
 | `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
 
 官方映像檔不做任何修改，換版本要改兩處:`compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`,`@sha256:…` 也一起換。新的值用 `docker buildx imagetools inspect freeradius/freeradius-server:<版本>` 的 `Digest`。改完跑 `radius/test/run.sh`。
