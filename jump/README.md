@@ -34,7 +34,8 @@
 - `corp_dyn` 的目的地在 prerouting(從 `CORP_IF`、`UPLINK_IF` 進來的不打)與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
 - DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
-- 依來源選路由:設了 `CORP_ADDR` 時，netplan 多一條 `table SRC_TABLE` 的 `default via CORP_GW`,以及 `from CORP_ADDR → SRC_TABLE`(priority `SRC_PRIORITY`)。來源位址是 `CORP_ADDR` 的封包固定經 `CORP_IF` 送出;沒有綁定來源的流量與實驗室轉送仍走上行，fail-closed 不變。netplan 改完用 `netplan generate`、`nmcli connection reload`、`nmcli device reapply <CORP_IF>` 套用，網卡不會斷線(`reapply` 失敗才改用 `connection up`)。
+- 公司側使用 DHCP 時，設 `CORP_ADDR=auto`。即使對方不在 `CORP_NETS`，本機以公司側位址回覆 ping 或 SSH 時也會經 `CORP_IF` 送出。一般未綁定來源的流量與實驗室轉送沿用原本的分流規則，無須擴大 `CORP_NETS`。
+- 固定 IPv4 和 `auto` 都由 netplan 在 `SRC_TABLE` 加入 `default via CORP_GW`。固定 IPv4 的來源規則也由 netplan 管理。`auto` 則由 `here` 立即執行一次 dispatcher，之後每逢 `CORP_IF` 的 `up` 或 `dhcp4-change`，讀取第一個 scope global IPv4，以 `SRC_PRIORITY` 更新 `from <目前位址> lookup SRC_TABLE`。`down` 時刪除規則。`check` 會核對目前位址、優先順序和路由表，沒有位址也會報錯。
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
 - 不要 enable `nftables.service`:它的 `/etc/nftables.conf` 通常第一行是 `flush ruleset`。
 
@@ -66,8 +67,8 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `UPLINK_DNS_PRIORITY`、`CORP_DNS_PRIORITY` | 上行、公司側連線的 `ipv4.dns-priority`(數字小的拿到 `~.`,要正數) | `50`、`200` |
 | `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
-| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP 或 DHCP 保留位址**(要先在公司那一側固定下來，不支援會變動的 DHCP 位址);來源是這個位址的封包固定經公司側送出,`none` = 不加 | `none` |
-| `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，不能和 `TABLE` 相同 | `217`、`215` |
+| `CORP_ADDR` | `none` 停用來源路由，`auto` 追蹤公司側 DHCP 位址，也可填固定 IPv4 | `none` |
+| `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，請保留給這條規則專用，兩者都不能和 `TABLE` 相同 | `217`、`215` |
 | `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
@@ -206,7 +207,7 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf         
 sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full   # 連 lab_egress 一起移除
 ```
 
-- 移除 `lab_split`、netplan 檔、公司網域的 dnsmasq 設定、dispatcher,刪掉 fwmark 規則與 table。
+- 移除 `lab_split`、netplan 檔、公司網域的 dnsmasq 設定、dispatcher,刪掉 fwmark 規則與 table。啟用來源路由時也刪除 `SRC_PRIORITY` 規則並清空 `SRC_TABLE`。
 - 上行連線改回備份裡的 never-default、metric、DNS 設定;`/etc/netplan` 裡和備份不同的檔案換回備份。
 - 預設保留 `lab_egress`(沒載入就重新載入),公司側仍然只出公司;`--full` 才移除它和它的服務。
 - `lab_guard` 不會被移除。
@@ -231,6 +232,7 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full  
 | `/etc/systemd/system/lab-egress.service`、`lab-guard.service`、`lab-split.service` | 開機載入 |
 | `/run/lab-split.nft` | 目前載入的 `lab_split`(依當下的實驗室網卡名稱產生) |
 | `/etc/NetworkManager/dispatcher.d/90-lab-split` | 實驗室網卡換名時重載 |
+| `/etc/NetworkManager/dispatcher.d/91-lab-corp-src` | 僅 `CORP_ADDR=auto` 安裝，追蹤公司側 IPv4 |
 | `/etc/netplan/60-lab-split.yaml` | 公司側路由、table、fwmark 規則、搜尋網域 |
 | `/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf` | 公司網域轉給 `CORP_DNS`,寫入 `corp_dyn` |
 
