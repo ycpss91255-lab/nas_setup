@@ -609,11 +609,11 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 
 @test "Android 說明每個編號步驟只有一個動作：不用逗號、頓號、句號或「並」串接，也不能有兩個動詞" {
     doc="$GUIDE/Android/連線說明-Android.md"
-    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|、|；|。.|然後|並'" _ "$doc"
+    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|,|、|；|;|。.|然後|並|再|後|接著'" _ "$doc"
     [ -z "$output" ] || { echo "$output"; false; }
     while IFS= read -r line; do
-        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（[^）]*）//g' <<< "$line")"
-        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|清除|關掉|關閉|開啟|改成|按' <<< "$body" | wc -l)"
+        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（這樣就會[^）]*）//g' <<< "$line")"
+        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動' <<< "$body" | wc -l)"
         [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; false; }
     done < <(grep -E '^ *[0-9]+\. ' "$doc")
 }
