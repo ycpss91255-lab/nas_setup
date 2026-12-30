@@ -106,7 +106,7 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 ## 腳本做了什麼
 
 - 沒有 rsyslog 就先安裝。
-- 只寫一個檔案:`/etc/rsyslog.d/90-nas-syslog.conf`。移除時也只刪這個檔和暫存佇列。
+- 寫入 `/etc/rsyslog.d/90-nas-syslog.conf` 和下方的 systemd drop-in。移除時會刪除這兩個檔案和暫存佇列。
 - 寫入後先用 `rsyslogd -N1` 檢查。檢查沒過就還原，不會把節點本身的紀錄弄壞。
 - 重跑時設定沒變就不會修改。
 - 系統時間沒有和校時伺服器同步時顯示警告，不會改校時設定。用 `timedatectl` 查看原因。

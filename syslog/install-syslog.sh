@@ -250,6 +250,7 @@ check_tool() {
     local q found=0
     for q in "$SPOOL/$QUEUE_NAME".*; do [ -e "$q" ] && { ls -la "$q"; found=1; }; done
     [ "$found" -eq 1 ] || echo "(沒有)"
+    [ -f "$CONF" ] || return 0
     local t p
     t="$(awk -F'"' '/target=/{for(i=1;i<NF;i++) if($i ~ /target=$/) print $(i+1)}' "$CONF" 2>/dev/null | head -n1)"
     p="$(awk -F'"' '/port=/{for(i=1;i<NF;i++) if($i ~ /port=$/) print $(i+1)}' "$CONF" 2>/dev/null | head -n1)"
