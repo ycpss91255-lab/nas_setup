@@ -23,3 +23,16 @@ clean() { bash /repo/ldap/cleanup-ldap-user.sh clean alice 1000005; }
     [[ "$output" == *"快取"* ]]
     [[ "$output" != *"清除完成"* ]]
 }
+
+@test "清除時一起刪掉這個使用者的公鑰登入時間" {
+    mkdir -p -m 700 /var/lib/ldap-offline-key
+    echo 1 > /var/lib/ldap-offline-key/alice; echo 1 > /var/lib/ldap-offline-key/bob
+    run clean
+    rc=$status; a=0; b=0
+    [ -e /var/lib/ldap-offline-key/alice ] && a=1
+    [ -e /var/lib/ldap-offline-key/bob ] && b=1
+    rm -rf /var/lib/ldap-offline-key
+    [ "$rc" -eq 0 ]
+    [ "$a" -eq 0 ]
+    [ "$b" -eq 1 ]
+}

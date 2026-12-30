@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load guide-helper.bash
+
 B=/repo/radius/client/build-kit.sh
 CA=/repo/radius/client/test/fixtures/test-ca.pem
 
@@ -18,20 +20,54 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     [[ "$output" == *--expect-sha256* ]]
 }
 
-@test "產生全部檔案，沒有留下未填的值，SHA256SUMS 對得上" {
+@test "產生全部檔案，依系統分資料夾，沒有留下未填的值，.SHA256SUMS 對得上" {
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
     [ "$status" -eq 0 ]
-    for f in wifi-setup-linux.sh wifi-setup-windows.ps1 wifi-setup-windows.cmd LabWiFi.mobileconfig wifi-ca.pem SHA256SUMS; do
+    for f in Linux/wifi-setup-linux.sh Linux/wifi-ca.pem Windows/wifi-setup-windows.ps1 Windows/wifi-setup-windows.cmd Windows/wifi-ca.crt macOS與iPhone/LabWiFi.mobileconfig Android/wifi-ca.pem .SHA256SUMS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
     done
-    ! grep -l '__WIFI_' "$T/kit"/*
-    (cd "$T/kit" && sha256sum -c --quiet SHA256SUMS)
-    [ -x "$T/kit/wifi-setup-linux.sh" ]
+    run grep -rl '__WIFI_' "$T/kit"
+    [ "$status" -eq 1 ]
+    (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS)
+    [ -x "$T/kit/Linux/wifi-setup-linux.sh" ]
+}
+
+@test "最上層只有 .SHA256SUMS 和系統資料夾,.SHA256SUMS 列出全部檔案(相對路徑)" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    [ "$(cd "$T/kit" && ls -A | LC_ALL=C sort | tr '\n' ' ')" = ".SHA256SUMS Android Linux Windows macOS與iPhone " ]
+    expected="$(printf '%s\n' Android/wifi-ca.pem Linux/wifi-ca.pem Linux/wifi-setup-linux.sh Windows/wifi-ca.crt Windows/wifi-setup-windows.cmd Windows/wifi-setup-windows.ps1 macOS與iPhone/LabWiFi.mobileconfig | sort)"
+    [ "$(cd "$T/kit" && find . -mindepth 2 -type f -printf '%P\n' | sort)" = "$expected" ]
+    [ "$(cut -c67- "$T/kit/.SHA256SUMS" | sort)" = "$expected" ]
+}
+
+@test "需要 CA 的資料夾各有一份一樣的 CA,Apple 的資料夾只有描述檔" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    for d in Android Linux; do
+        [ "$(openssl x509 -in "$T/kit/$d/wifi-ca.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ] || { echo "$d"; false; }
+        cmp "$T/kit/Android/wifi-ca.pem" "$T/kit/$d/wifi-ca.pem"
+    done
+    [ "$(openssl x509 -inform DER -in "$T/kit/Windows/wifi-ca.crt" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ]
+    [ ! -e "$T/kit/Windows/wifi-ca.pem" ]
+    [ "$(ls -A "$T/kit/macOS與iPhone")" = LabWiFi.mobileconfig ]
+}
+
+@test "資料夾大家都能進去、檔案大家都讀得到" {
+    mkdir -p "$T/guide/Linux/images"
+    printf 'YOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
+    echo Linux > "$T/guide/Linux/連線說明-Linux.md"
+    printf '\x89PNG\r\n\x1a\n' > "$T/guide/Linux/images/x.png"
+    (umask 077; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null)
+    for f in 連線說明.md Linux/連線說明-Linux.md Linux/images/x.png; do
+        [ -s "$T/kit/$f" ]
+    done
+    run find "$T/kit" \( -type d ! -perm -0555 \) -o \( -type f ! -perm -0444 \)
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
 }
 
 @test "Windows 腳本保留 UTF-8 BOM(Windows PowerShell 5.1 才讀得懂中文)" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
-    [ "$(head -c3 "$T/kit/wifi-setup-windows.ps1" | od -An -tx1 | tr -d ' ')" = efbbbf ]
+    [ "$(head -c3 "$T/kit/Windows/wifi-setup-windows.ps1" | od -An -tx1 | tr -d ' ')" = efbbbf ]
 }
 
 @test "--expect-sha256 相符時產生(大小寫、冒號都可以)" {
@@ -42,7 +78,7 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 @test "--expect-sha256 不符時停止，不產生檔案" {
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --expect-sha256 "$(printf '%064d' 0)"
     [ "$status" -ne 0 ]
-    [ ! -e "$T/kit/wifi-setup-linux.sh" ]
+    [ ! -e "$T/kit" ]
 }
 
 @test "SSID 含特殊字元時停止" {
@@ -66,4 +102,87 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
     run bash "$B" --ssid LabWiFi --ca "$CA" --out
     [ "$status" -ne 0 ]
     [[ "$output" == *--out* ]]
+}
+
+@test "OUT 裡有不屬於這次成品的檔案(舊平放版)時，什麼都不寫就停止" {
+    mkdir -p "$T/kit"
+    echo old > "$T/kit/wifi-setup-linux.sh"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *wifi-setup-linux.sh* ]]
+    [ "$(ls -A "$T/kit")" = wifi-setup-linux.sh ]
+}
+
+@test "同一個 OUT 重新產生可以覆蓋自己上次的成品" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS)
+}
+
+@test "OUT 裡要寫的檔案是符號連結時停止，不改到外面的檔案" {
+    echo keep > "$T/outside"
+    for f in Linux/wifi-setup-linux.sh Windows/wifi-setup-windows.cmd macOS與iPhone/LabWiFi.mobileconfig .SHA256SUMS; do
+        rm -rf "$T/kit"; bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+        rm -f "$T/kit/$f"; ln -s "$T/outside" "$T/kit/$f"
+        run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+        [ "$status" -ne 0 ] || { echo "沒擋:$f"; false; }
+        [ "$(cat "$T/outside")" = keep ]
+    done
+}
+
+@test "OUT 裡的系統資料夾是符號連結或一般檔案時，什麼都不寫就停止" {
+    mkdir -p "$T/kit" "$T/elsewhere"
+    ln -s "$T/elsewhere" "$T/kit/Linux"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$T/elsewhere")" ]
+    [ "$(ls -A "$T/kit")" = Linux ]
+    rm "$T/kit/Linux"; echo x > "$T/kit/Linux"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -ne 0 ]
+    [ "$(ls -A "$T/kit")" = Linux ]
+}
+
+@test "核對清單是隱藏檔 .SHA256SUMS,使用者看得到的地方沒有 SHA256SUMS" {
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
+    [ -s "$T/kit/.SHA256SUMS" ]
+    [ ! -e "$T/kit/SHA256SUMS" ]
+    run grep -rln 'SHA256SUMS' /repo/radius/guide
+    [ "$status" -eq 1 ]
+}
+
+@test "OUT 是結尾帶斜線的符號連結時拒絕寫入" {
+    mkdir "$T/target"
+    ln -s "$T/target" "$T/link"
+    for suffix in / // ///; do
+        run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/link$suffix"
+        [ "$status" -ne 0 ]
+        [ -z "$(ls -A "$T/target")" ]
+    done
+}
+
+@test "--guide 完整成品的檔案集合和預期清單完全相同" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    cat > "$T/expected" <<'FILES'
+.SHA256SUMS
+連線說明.md
+Android/wifi-ca.pem
+Android/連線說明-Android.md
+Linux/wifi-ca.pem
+Linux/wifi-setup-linux.sh
+Linux/連線說明-Linux.md
+Linux/images/00-wifi-list.png
+Linux/images/01a-connect.png
+Linux/images/02-identity.png
+Windows/wifi-ca.crt
+Windows/wifi-setup-windows.cmd
+Windows/wifi-setup-windows.ps1
+Windows/連線說明-Windows.md
+macOS與iPhone/LabWiFi.mobileconfig
+macOS與iPhone/連線說明-macOS.md
+macOS與iPhone/連線說明-iPhone.md
+FILES
+    diff -u <(sort "$T/expected") <(find "$T/kit" -type f -printf '%P\n' | sort)
 }

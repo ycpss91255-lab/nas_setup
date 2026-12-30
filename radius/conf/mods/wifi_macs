@@ -1,0 +1,4 @@
+files wifi_macs {
+	filename = ${modconfdir}/files/wifi_macs
+	key = "%{%{Calling-Station-Id}:-none}"
+}

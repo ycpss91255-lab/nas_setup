@@ -99,6 +99,7 @@
    - `Container/monitor/zabbix/access`:照[誰能看](#誰能看)寫。
    - `Container/monitor/zabbix/secrets/db_password`:資料庫密碼(隨機字串)。
    - `Container/monitor/zabbix/secrets/admin_password`:內建 Admin 帳號的新密碼，至少 16 個字元(見[內建 Admin 帳號](#內建-admin-帳號))。
+     - 不能含 `admin` 或 `zabbix`(不分大小寫),Zabbix 會拒絕。被拒絕時 `zabbix-setup` 的 log 顯示 `error: user.update: ...`,Admin **仍是預設密碼**,換掉這個檔的內容後重跑 `zabbix-setup`。
    - `Container/monitor/zabbix/secrets/ldap_bind_password`:LDAP 查詢帳號的密碼。
    - 權限(SSH 到 NAS 以管理員身分執行):
      ```sh
@@ -114,13 +115,21 @@
    - `labels` 的 `host`:Zabbix 裡的主機名稱,`access` 的正規式比對的就是這個名稱。
    - `labels` 的 `access`(要個別指定給 `access` 某一行時才加):那一行的名稱，見[誰能看](#誰能看)。
    - `labels` 的 `gpu`(有 GPU 才加):`nvidia` 或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
-   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`access`、`gpu`、`gpu_port`,`#` 之後當註解略過。
+   - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`access`、`gpu`、`gpu_port`,`#` 之後當註解略過。沒有 `host` 的那筆會略過並在 log 顯示 `warning`;沒有 `targets` 或 `host` 重複時會停止，不改 Zabbix。
 5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),改 `setup` 的:
    - `LDAP_HOST` 填 NAS 憑證 SAN 裡的名稱或 IP,用名稱時要能在 `zabbix-web` 容器裡解析到 NAS。
    - `LDAP_PORT` 填 NAS 的 LDAPS 埠(預設 636)。改用其他埠仍走 `ldaps://`,不開 StartTLS。
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `LDAP_BIND_USER`:查詢帳號(DN 是 `uid=<這個值>,ou=people,<base DN>`)。
    - 先按「驗證」,看到綠勾再按「建立」。第一次會下載映像檔。
+   - **`LDAP_HOST` 或 `nodes.yml` 用實驗室名稱(不是 IP)時**:NAS 自己的 DNS 是閘道，不認得實驗室名稱，容器預設也跟著查不到。在需要查名稱的 `server`(抓每台的 exporter)和 `web`(連 LDAP 登入、更新權限)各加兩行，指向 NAS 上的 DNS 服務:
+
+     ```yaml
+         dns:
+           - <NAS_IP>
+     ```
+
+     `setup` 只把名稱寫進 Zabbix,`provision` 只呼叫 `web` 的 API,都不用加。容器之間的名稱(`db`、`server`、`web`)不受影響。全部用 IP 就不用加。
 6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts (<有 GPU 的台數> with gpu), ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
    - 因為 `zabbix-setup` 是停止狀態，應用程式清單的狀態會顯示「其他」,不是錯誤。
 

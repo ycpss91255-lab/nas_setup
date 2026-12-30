@@ -20,6 +20,13 @@
   - 已確認的情況:Jetson 開著 USB 裝置模式時，會在 USB 網路上跑 dhcpd,且只配一個位址。另一台機器用 USB 線接上後會看到兩張網卡(RNDIS、CDC NCM),RNDIS 拿走唯一的位址後，NetworkManager 會讓 NCM 那張每隔幾秒要一次位址，每次都記一筆 Err,轉送到 NAS 就是每筆一封信。
   - 根本處理在接 USB 的那台機器:讓 NetworkManager 不管理 NCM 那張網卡(`/etc/NetworkManager/conf.d/` 的 `[keyfile]` `unmanaged-devices=mac:<NCM 的 MAC>`)。
   - NAS 的寄信條件維持 Err,不因此放寬。
+- 內建 Wi-Fi 驅動(brcmfmac)切換頻道失敗的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `brcmf_set_channel: set chanspec` 和 `fail, reason -52`。kernel 的其他錯誤照常送。
+  - 已確認的情況:Raspberry Pi 的 wlan0 沒有連線、在背景掃描時，掃到驅動不支援的頻道就記一筆，大約每 2 分鐘 7 筆(每小時約 210 筆)，轉送到 NAS 就是每筆一封信。這不影響網路功能，wlan0 的設定維持不動。
+- BIOS 的 ACPI 錯誤 `AE_ALREADY_EXISTS`(Err)只記在節點本機，不送 NAS:程式名稱是 `kernel`,且訊息同時含 `ACPI` 和 `AE_ALREADY_EXISTS`。kernel 的其他錯誤(含其他 ACPI 錯誤)照常送。
+  - `kernel` 內容是空白的紀錄也只留本機，包括 ACPI 錯誤前後的空行，其中部分以 Err 等級送出。空白紀錄沒有資訊，任何等級都不送 NAS。
+  - 已確認的情況:某台 GPU 主機的 BIOS 在 ACPI 表中重複定義 `_DSM` 裡的物件，每次開機都記多筆 `ACPI BIOS Error (bug): Failure creating named object ... AE_ALREADY_EXISTS`、`ACPI Error: Aborting method ... (AE_ALREADY_EXISTS)`，轉送到 NAS 就是每筆一封信。這是 BIOS 的已知問題，不影響運作，要根治得更新 BIOS。
+  - 限制:同樣含 `AE_ALREADY_EXISTS` 的 ACPI 錯誤若來自其他原因，也不會送到 NAS，只能在本機用 `journalctl -k` 查看。
+  - NAS 的寄信條件維持 Err,不因此放寬。
 - sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息同時含 `connect_to ` 和 `unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
   - 已確認的情況:SSH 跳板節點替使用者轉接(`ssh -J`、`-W`)時，使用者打錯名稱、目標空白，或目標名稱在跳板上解析不到，每次都記一筆 Err,轉送到 NAS 就是每筆一封信，看起來像跳板壞了。問題在用戶端設定，但不是每個使用者都會更新，所以在節點端擋。
   - 只擋 unknown host;轉接時連不上目標(`connect_to … failed`、`Connection refused`)照常送。
@@ -45,6 +52,7 @@
 - [節點端](#節點端)
 - [腳本做了什麼](#腳本做了什麼)
 - [看紀錄](#看紀錄)
+- [會寄信的事件](#會寄信的事件)
 
 ## NAS 端(網頁，只做一次)
 
@@ -60,7 +68,7 @@
 
 3. **寄信通知**(選用):同一頁「電子郵件通知」→ 啟用，嚴重性選 **Err**。節點有 Err 以上的紀錄(硬碟讀寫錯誤、服務啟動失敗等)就寄信。
    - NAS 不是收到就馬上寄，會定期批次寄出。
-   - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),所以每次改 Syslog 設定都會收到一封信，屬正常。
+   - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),但只留在節點本機，不送 NAS,所以改 Syslog 設定不會因此收到信。用舊版腳本裝的節點還會送，重跑腳本就會更新。
 
 紀錄檔到 50 MB 會改名成 `messages_日期` 另存，**舊檔不會自動刪除**。資料夾的配額滿了就要手動清掉舊檔。
 
@@ -95,7 +103,7 @@ sudo bash install-syslog.sh here --nas <NAS_NAME>
 
 已經用 IP 設定過的節點，改用名稱重跑一次即可，只會改寫 `90-nas-syslog.conf` 的目的地;還在暫存佇列裡的紀錄會送到新的目的地。
 
-移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留):
+移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留)。安裝時改過的時區**不會還原**,要改回就執行 `sudo timedatectl set-timezone <原本的時區>`:
 
 ```sh
 bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
@@ -104,11 +112,35 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 ## 腳本做了什麼
 
 - 沒有 rsyslog 就先安裝。
-- 只寫一個檔案:`/etc/rsyslog.d/90-nas-syslog.conf`。移除時也只刪這個檔和暫存佇列。
+- 寫入 `/etc/rsyslog.d/90-nas-syslog.conf` 和下方的 systemd drop-in。移除時會刪除這兩個檔案和暫存佇列。
 - 寫入後先用 `rsyslogd -N1` 檢查。檢查沒過就還原，不會把節點本身的紀錄弄壞。
 - 重跑時設定沒變就不會修改。
+- 系統時間沒有和校時伺服器同步時顯示警告，不會改校時設定。用 `timedatectl` 查看原因。
 
 ## 看紀錄
 
 - **NAS 網頁**:Syslog 伺服器 → Syslog 檢視器。
 - **SSH 到 NAS**:`/share/<磁碟區>/syslog/messages`,用 `grep 主機名稱` 篩選某台節點。
+
+## 開機順序與已知限制
+
+安裝時會比對並更新 `/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf`，讓 rsyslog 要求並排在 `network-online.target` 之後啟動。`check` 會顯示內容，移除腳本會刪除它。有 systemd 時，寫入或刪除後都會重新載入設定。
+
+只有啟用 wait-online 服務（例如 NetworkManager-wait-online）的主機才會真的等網路就緒。否則開機或 apt 升級時仍可能解析失敗。rsyslogd 的重試錯誤（含 `cannot resolve hostname` 和 8.2312 的 `seems to have closed connection`）只留本機，NAS 仍會收到 suspended 和 resumed。
+
+rasdaemon 的 extlog 是 x86 功能，ARM 不支援。rasdaemon 沒有逐事件開關，因此只排除 `Can't get traces from ras:extlog_mem_event` 和 `Can't get ras:extlog_mem_event traces`，mc_event、aer_event 照常轉送。
+
+## 會寄信的事件
+
+NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有合併或限流設定，頻率由各來源自己控制。
+
+| 類別 | 路徑 | 寄信條件 | 合併規則 |
+|---|---|---|---|
+| 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 節點 Err 以上的紀錄(例如硬碟錯誤、服務啟動失敗) | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
+| 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動)) | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
+| 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
+| 容器紀錄 | [`log-forwarder/`](../log-forwarder/) | 訊息開頭是 `[ERROR]`、`ERROR:`、`error:`、`Traceback`、`<字> failed:` | CoreDNS 的 `[ERROR] plugin/errors:` 降成 Warning;Traceback 只有第一行算 Err |
+| Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次 | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
+| 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線、對外線路中斷等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average);恢復也寄 | 每個問題只送一次;同一 trigger 在 `SYSLOG_RATE_LIMIT`(預設 600 秒)內只送一次 |
+| 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
+| 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |

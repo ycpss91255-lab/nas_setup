@@ -46,6 +46,7 @@ CFG_YES=0             # 1 = 所有確認自動回答 y
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
 CONF="/etc/rsyslog.d/90-nas-syslog.conf"
+DROPIN="/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf"
 SPOOL="/var/spool/rsyslog"
 QUEUE_NAME="nas_fwd"
 QUEUE_MAX="200m"
@@ -116,8 +117,14 @@ $MARK
 if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$syslogseverity <= 4
         or (\$programname == "rsyslogd" and \$msg contains "omfwd' resumed"))
    and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
+        or \$msg contains "cannot resolve hostname" or \$msg contains "seems to have closed connection"
         or \$msg contains "remote server closed connection" or \$msg contains "CheckConnection detected broken connection"))
+   and not (\$programname == "rasdaemon" and (\$msg contains "Can't get traces from ras:extlog_mem_event"
+        or \$msg contains "Can't get ras:extlog_mem_event traces"))
    and not (\$programname == "dhcpd" and \$msg contains "no free leases")
+   and not (\$programname == "kernel" and \$msg contains "brcmf_set_channel: set chanspec" and \$msg contains "fail, reason -52")
+   and not (\$programname == "kernel" and \$msg contains "ACPI" and \$msg contains "AE_ALREADY_EXISTS")
+   and not (\$programname == "kernel" and ltrim(\$msg) == "")
    and not ((\$programname == "sshd" or \$programname == "sshd-session") and \$msg contains "connect_to " and \$msg contains "unknown host")
    and not (\$syslogseverity >= 4 and (
         (\$programname == "systemd-xdg-autostart-generator" and (\$msg contains "Assignment outside of section" or \$msg contains "is marked executable"))
@@ -155,6 +162,8 @@ set_timezone() {
     return 0
 }
 
+clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
+
 restart_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl enable rsyslog >/dev/null 2>&1 || true
@@ -164,7 +173,32 @@ restart_rsyslog() {
     fi
 }
 
+make_spool() {
+    local u g
+    u="$(awk '$1=="$PrivDropToUser" {print $2}' /etc/rsyslog.conf 2>/dev/null || true)"
+    g="$(awk '$1=="$PrivDropToGroup" {print $2}' /etc/rsyslog.conf 2>/dev/null || true)"
+    install -d -m 700 -o "${u:-root}" -g "${g:-root}" "$SPOOL"
+}
+
 # --- install on THIS machine (root) -----------------------------------------
+install_dropin() {
+    local tmp
+    tmp="$(mktemp)"
+    cat > "$tmp" <<'UNIT'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+UNIT
+    if ! cmp -s "$tmp" "$DROPIN"; then
+        install -D -m 644 "$tmp" "$DROPIN"
+        log "寫入 $DROPIN"
+        if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+            systemctl daemon-reload
+        fi
+    fi
+    rm -f "$tmp"
+}
+
 install_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here --nas <NAS_NAME>"
     [ -n "$NAS_HOST" ] || die "需要 --nas"
@@ -175,7 +209,7 @@ install_here() {
         apt_q update
         apt_q install rsyslog
     fi
-    install -d -m 700 "$SPOOL"
+    make_spool
 
     local tz_changed=0
     if set_timezone "$TZONE"; then tz_changed=1; fi
@@ -200,18 +234,25 @@ install_here() {
         log "寫入 $CONF"
         restart_rsyslog
     fi
+    install_dropin
+    if [ "$(clock_synced || true)" = no ]; then
+        warn "$(hostname) 的系統時間沒有和校時伺服器同步,送到 NAS 的紀錄時間可能不準。請用 timedatectl 查看並處理(腳本不會改校時設定)"
+    fi
     logger -p auth.notice -t nas-syslog "install-syslog: $(hostname) 開始送紀錄到 ${NAS_HOST}:${PORT}"
     log "$(hostname) 完成,已送出一則測試紀錄(auth.notice)"
 }
 
 check_tool() {
+    echo "--- $DROPIN"; if [ -f "$DROPIN" ]; then cat "$DROPIN"; else echo "(沒有)"; fi
     echo "--- 設定檔";  if [ -f "$CONF" ]; then cat "$CONF"; else echo "(沒有 $CONF)"; fi
     echo "--- rsyslog"; systemctl is-active rsyslog 2>/dev/null || echo "(無法查詢)"
     echo "--- 時區"; timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo "(無法查詢)"
+    echo "--- 時間同步"; clock_synced || echo "(無法查詢)"
     echo "--- 暫存佇列(NAS 連不上時才會有檔案)"
     local q found=0
     for q in "$SPOOL/$QUEUE_NAME".*; do [ -e "$q" ] && { ls -la "$q"; found=1; }; done
     [ "$found" -eq 1 ] || echo "(沒有)"
+    [ -f "$CONF" ] || return 0
     local t p
     t="$(awk -F'"' '/target=/{for(i=1;i<NF;i++) if($i ~ /target=$/) print $(i+1)}' "$CONF" 2>/dev/null | head -n1)"
     p="$(awk -F'"' '/port=/{for(i=1;i<NF;i++) if($i ~ /port=$/) print $(i+1)}' "$CONF" 2>/dev/null | head -n1)"
@@ -366,7 +407,7 @@ remote_main() {
  送出內容 :auth、authpriv 全部;其他程式(含 kern)warning 以上
  斷線時   :暫存在 ${SPOOL}(最多 ${QUEUE_MAX}),連回來後補送
  時區     :${TZONE}
- 會修改   :${CONF}(沒有 rsyslog 會先安裝)、時區
+ 會修改   :${CONF}、${DROPIN}(沒有 rsyslog 會先安裝)、時區
 ======================================
 EOF
     if [ "$ASSUME_YES" -eq 0 ]; then
