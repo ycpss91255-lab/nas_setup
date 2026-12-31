@@ -61,6 +61,7 @@ while (( $# )); do
     esac
 done
 printf '%s %s\n' "$level" "$*" >> "$S/syslog.log"
+if [[ $level == local0.err ]]; then cp "$S/install/state/state" "$S/state-at-mail"; fi
 EOF
     cat > "$S/bin/curl" <<'EOF'
 #!/bin/bash
@@ -93,7 +94,11 @@ case $url in
         printf '{"oid":"%s"}\n' "${url##*=}" ;;
     */cgi-bin/Log\?action=GET_LOG\&oid=RDM_OID_LOG_CLASSIFY\&iid=\[1,0,0,0,0,0\])
         if [[ -e $S/slow ]]; then command -p sleep 3; fi
-        echo '{"log":"system"}' ;;
+        if [[ -e $S/array-log ]]; then
+            printf '[\n    {"log":"system"}\n]\n'
+        else
+            echo '{"log":"system"}'
+        fi ;;
     */cgi-bin/Log\?action=GET_LOG\&oid=RDM_OID_LOG_CLASSIFY\&iid=\[2,0,0,0,0,0\])
         if [[ -e $S/slow ]]; then command -p sleep 3; fi
         echo '{"log":"security"}' ;;
@@ -517,6 +522,23 @@ EOF
     dir="$S/outage/$(date -d "@$((start + 75))" +%Y%m%d-%H%M%S)"
     [ ! -e "$dir/status.json" ]
     grep '^local0.notice .*failed.*status' "$S/syslog.log"
+}
+
+@test "存證回應是 JSON 陣列時照常保存" {
+    touch "$S/array-log"
+    through 75
+    dir="$S/outage/$(date -d "@$((start + 75))" +%Y%m%d-%H%M%S)"
+    grep -Fx '    {"log":"system"}' "$dir/system-log.json"
+    grep -Fx "local0.notice saved router state to $dir" "$S/syslog.log"
+}
+
+@test "送出恢復信前已把清除後的事件存檔，中斷後不會重寄" {
+    through 75
+    echo up > "$S/net"
+    through 105
+    errors 1 "$(mail 0 90 1)"
+    grep -Fx 'confirmed=0' "$S/state-at-mail"
+    grep -Fx 'down_since=' "$S/state-at-mail"
 }
 
 @test "登入密碼只透過 stdin 傳送，curl 參數不含明文或編碼" {
