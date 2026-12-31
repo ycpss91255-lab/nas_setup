@@ -3,10 +3,12 @@ set -euo pipefail
 
 action=${1:-}
 case "$action" in
-    install|check|remove) shift ;;
-    *) echo "Usage: $0 install|check|remove --nas HOST [options]" >&2; exit 2 ;;
+    install|check|remove|send) shift ;;
+    *) echo "Usage: $0 install|check|remove|send --nas HOST [options]" >&2; exit 2 ;;
 esac
 required=(nas)
+users=()
+dry_run=
 if [[ $action == install ]]; then
     required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file)
 fi
@@ -18,6 +20,16 @@ while (($#)); do
             key=${key^^}
             printf -v "${key//-/_}" %s "$2"
             shift 2 ;;
+        --user)
+            [[ $action == send ]] || { echo "Unknown option $1" >&2; exit 2; }
+            [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }
+            [[ $2 =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || { echo "Invalid --user $2" >&2; exit 1; }
+            [[ " ${users[*]} " == *" $2 "* ]] || users+=("$2")
+            shift 2 ;;
+        --dry-run)
+            [[ $action == send ]] || { echo "Unknown option $1" >&2; exit 2; }
+            dry_run=" --dry-run"
+            shift ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -28,6 +40,7 @@ for option in "${required[@]}"; do
     [[ ${!key} != *[[:cntrl:]]* && ${!key} != *"'"* && ${!key} != *\\* ]] ||
         { echo "Invalid --$option" >&2; exit 1; }
 done
+[[ $action != send || ${#users[@]} -gt 0 ]] || { echo "Missing --user" >&2; exit 2; }
 [[ $NAS != -* ]] || exit 1
 dir=/share/Container/welcome-mail
 read -ra ssh_cmd <<< "${SSH:-ssh}"
@@ -71,6 +84,10 @@ cd $dir
 docker exec welcome-mail python3 -c 'import tempfile, welcome; welcome.load_state(\"/state/notified.json\"); tempfile.TemporaryFile(dir=\"/state\").close()'
 test ! -e state/fault
 test ! -e state/fault-mail" ;;
+    send)
+        remote "$setup
+cd $dir
+docker exec welcome-mail python3 -B welcome.py send$dry_run --$(printf " '%s'" "${users[@]}")" ;;
     remove)
         remote "$setup
 cd $dir
