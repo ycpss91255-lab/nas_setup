@@ -41,7 +41,7 @@ assert ca[0]["PayloadContent"] == der
 PY
 }
 
-@test "描述檔:SSID、WPA2/WPA3 Enterprise、TTLS + PAP、匿名身分、伺服器名稱、只信任這張 CA、不含帳密" {
+@test "描述檔:SSID、WPA2 Enterprise、未廣播也連線、TTLS + PAP、匿名身分、伺服器名稱、只信任這張 CA、不含帳密" {
     py <<'PY'
 import plistlib, sys
 p = plistlib.load(open(sys.argv[1], "rb"))
@@ -51,6 +51,8 @@ assert len(w) == 1
 w = w[0]
 assert w["SSID_STR"] == "LabWiFi"
 assert w["EncryptionType"] == "WPA2", w["EncryptionType"]
+assert w["HIDDEN_NETWORK"] is True
+assert "WPA2-Enterprise" in p["PayloadDescription"]
 assert w["AutoJoin"] is True
 e = w["EAPClientConfiguration"]
 assert e["AcceptEAPTypes"] == [21]
