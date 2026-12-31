@@ -129,14 +129,14 @@ chmod 600 YOUR_WORK_DIR/YOUR_PASSWORD_FILE
 | `NAS_PW_FILE` | 工作站上的密碼檔路徑，也可用 `--password-file FILE` 覆蓋 |
 | `SHARE_PATH` | File Station 裡 Wi-Fi 設定包資料夾的路徑，例如 `/YOUR_SHARE/YOUR_FOLDER/wifi` |
 | `LINK_DB` | NAS 上對應表的絕對路徑。先建立只有管理員能讀寫的持久目錄，避開分享資料夾和 `/tmp` |
-| `SYSLOG_HOST`、`SYSLOG_PORT` | NAS syslog 伺服器位址與 TCP 連接埠，預設 514 |
+| `SYSLOG_HOST`、`SYSLOG_PORT` | syslog 伺服器位址與 TCP 連接埠，預設 514。紀錄由 NAS 送出，須能從 NAS 本機解析 `SYSLOG_HOST` 並連到指定連接埠 |
 | `NAS_PYTHON` | NAS 上的 Python 3 執行檔路徑，刪除此行則使用 `/usr/local/Python3/bin/python3` |
 
 也可將設定檔放在 `~/.config/nas_setup/share-link.conf`，後續指令就能省略 `--config YOUR_WORK_DIR/share-link.conf`。有設定 `XDG_CONFIG_HOME` 時，改放在該目錄下的 `nas_setup/share-link.conf`。
 
 ### 建立、列出與撤銷
 
-建立時把 `YOUR_NAME` 換成新人名稱。可加 `--days 3` 改為 3 天，有效天數限 1–365。
+建立時把 `YOUR_NAME` 換成新人名稱。可加 `--days 3` 改為 3 天，天數須為正整數。
 
 ```bash
 bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf create "YOUR_NAME"

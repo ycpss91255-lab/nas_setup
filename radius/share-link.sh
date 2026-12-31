@@ -17,7 +17,7 @@ usage() {
 create 建立下載連結，list 列出連結，revoke 撤銷連結。
 --config FILE 指定設定檔，預設為 ${XDG_CONFIG_HOME:-$HOME/.config}/nas_setup/share-link.conf
 --password-file FILE 指定管理員密碼檔，覆蓋 NAS_PW_FILE
---days N 指定有效天數，限 1–365，預設 7
+--days N 指定有效天數，須為正整數，預設 7
 -h, --help 顯示說明
 
 設定檔每行 KEY=VALUE
@@ -63,7 +63,7 @@ esac
 
 if [[ $action == create ]]; then
     days=${days:-7}
-    [[ $days =~ ^[1-9][0-9]{0,2}$ && $days -le 365 ]] || die "天數須為 1–365 的整數"
+    [[ $days =~ ^[1-9][0-9]*$ ]] || die "天數須為正整數"
 else
     [[ -z ${days:-} ]] || die "只有 create 能指定 --days"
     days=
@@ -108,7 +108,7 @@ REMOTE=$(cat <<'NAS'
 set -euo pipefail
 umask 077
 die() { printf '錯誤:%s\n' "$*" >&2; exit 1; }
-for field in action user password code target days path db python creator; do
+for field in action user password code target days path db python creator syslog_host syslog_port; do
     IFS= read -r "$field" || die "讀取參數失敗"
 done
 if [[ $action == create ]]; then
@@ -152,11 +152,12 @@ import fcntl
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
 
-action, target, days, path, db, creator = sys.argv[1:]
+action, target, days, path, db, creator, syslog_host, syslog_port = sys.argv[1:]
 sid = sys.stdin.buffer.readline().decode().rstrip("\n")
 ssid_pattern = re.compile("[0-9a-f]{32}")
 
@@ -241,6 +242,26 @@ def save(key, new_row=None):
     finally:
         os.close(directory)
 
+def notify(name, key, expiry, unconfirmed=False):
+    try:
+        expires = "-"
+        if type(expiry) is int:
+            try:
+                expires = datetime.datetime.fromtimestamp(expiry).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+            except (OverflowError, OSError, ValueError):
+                pass
+        stamp = time.strftime("%b %e %H:%M:%S")
+        host = socket.gethostname().split(".")[0]
+        msg = "{} to={} ssid={} expire={}".format(action, name or "-", key, expires)
+        if unconfirmed:
+            msg += " status=unconfirmed"
+        line = "<13>{} {} share-link: {} by={}\n".format(stamp, host, msg, creator)
+        with socket.create_connection((syslog_host, int(syslog_port)), timeout=5) as conn:
+            conn.sendall(line.encode())
+        return "ok"
+    except Exception:
+        return "fail"
+
 def create():
     code = sys.stdin.buffer.read().decode()
     fields = ["link_name=" + target, "option=1", "ssl=true", "access_enabled=true",
@@ -252,20 +273,27 @@ def create():
     if not isinstance(key, str) or not ssid_pattern.fullmatch(key):
         fail("建立分享連結失敗")
     reason = "建立分享連結失敗"
+    expiry = result.get("expire_time")
     try:
-        url = result.get("host") or result["links"][0]["link_url"]
-        expiry = result["expire_time"]
-        if (result["status"] != 1 or not url.startswith("https://") or
+        links = result["links"]
+        url = result.get("host") or links[0]["link_url"]
+        if (result["status"] != 1 or str(result["option"]) != "1" or
+                not isinstance(links, list) or len(links) != 1 or links[0]["filename"] != path or
+                not url.startswith("https://") or
                 "/smartshare/" not in url or not url.isprintable() or
-                type(expiry) is not int or expiry <= 0):
+                type(expiry) is not int or abs(expiry - (time.time() + int(days) * 86400)) > 3600):
             raise ValueError()
         reason = "寫入對應表或檢查權限失敗"
         save(key, "{}\t{}\t{}\t{}\t{}".format(key, target, int(time.time()), expiry, creator))
     except Exception:
-        print("錯誤:{}，撤回連結 {}".format(reason, key), file=sys.stderr)
-        delete(key)
-        sys.exit(1)
-    print(key, expiry, url, sep="\t")
+        try:
+            delete(key)
+        except (Exception, SystemExit):
+            notify(target, key, expiry, unconfirmed=True)
+            fail("{}，無法確認是否已撤回連結 {}".format(reason, key))
+        fail("{}，撤回連結 {}".format(reason, key))
+    logged = notify(target, key, expiry)
+    print(logged, key, expiry, url, sep="\t")
 
 def list_or_revoke():
     links = {key: expiry for key, (expiry, filename) in current_links().items() if filename == path}
@@ -298,7 +326,9 @@ def list_or_revoke():
             status = "dbfail"
     else:
         status = "unconfirmed"
-    print(key, links[key], names.get(key, ""), status, sep="\t")
+    name = names.get(key, "")
+    logged = notify(name, key, links[key], status == "unconfirmed")
+    print(logged, key, links[key], name, status, sep="\t")
 
 try:
     if action == "create":
@@ -309,33 +339,34 @@ except Exception:
     fail("建立分享連結失敗" if action == "create" else "讀取清單或操作分享連結失敗")
 PY
 )
-printf '%s\n%s' "$sid" "$code" | PYTHONUTF8=1 "$python" -c "$program" "$action" "$target" "$days" "$path" "$db" "$creator"
+printf '%s\n%s' "$sid" "$code" | LC_ALL=C PYTHONUTF8=1 "$python" -c "$program" "$action" "$target" "$days" "$path" "$db" "$creator" "$syslog_host" "$syslog_port"
 NAS
 )
 
-notify() {
-    local stamp host
-    stamp=$(LC_ALL=C date '+%b %e %H:%M:%S')
-    host=$(hostname -s 2>/dev/null || hostname)
-    if ! printf '<13>%s %s share-link: %s by=%s\n' "$stamp" "$host" "$1" "$USER" |
-        timeout 5 bash -c 'cat > "/dev/tcp/$0/$1"' "$SYSLOG_HOST" "$SYSLOG_PORT" 2>/dev/null; then
-        printf '警告:syslog 送不出去(%s:%s)\n' "$SYSLOG_HOST" "$SYSLOG_PORT" >&2
-        return 1
-    fi
-}
-
 B64=$(printf %s "$REMOTE" | base64 | tr -d '\n')
 result=$(printf '%s\n' "$action" "$NAS_USER" "$admin_pw" "$share_pw" "$target" "$days" \
-    "$SHARE_PATH" "$LINK_DB" "$NAS_PYTHON" "$USER" |
+    "$SHARE_PATH" "$LINK_DB" "$NAS_PYTHON" "$USER" "$SYSLOG_HOST" "$SYSLOG_PORT" |
     ssh -T "$NAS_SSH" "bash -c \"\$(printf %s $B64 | base64 -d)\"") || die "NAS 操作失敗"
 unset admin_pw
 
+notify_status=0
+if [[ $action != list ]]; then
+    logged=${result%%$'\t'*}
+    result=${result#*$'\t'}
+    if [[ $logged == fail ]]; then
+        printf '警告:syslog 送不出去(%s:%s)\n' "$SYSLOG_HOST" "$SYSLOG_PORT" >&2
+        notify_status=1
+    fi
+fi
+
 case $action in
     create)
-        IFS=$'\t' read -r ssid expiry url <<< "$result"
+        ssid=${result%%$'\t'*}
+        result=${result#*$'\t'}
+        expiry=${result%%$'\t'*}
+        url=${result#*$'\t'}
         printf '已建立 %s 的分享連結\n網址:%s\n密碼:%s\n到期:%s\nssid:%s\n' \
-            "$target" "$url" "$share_pw" "$(date -d "@$expiry" '+%Y-%m-%d %H:%M')" "$ssid"
-        notify "create to=$target ssid=$ssid expire=$(date -d "@$expiry" '+%Y-%m-%dT%H:%M:%S%z')" ;;
+            "$target" "$url" "$share_pw" "$(date -d "@$expiry" '+%Y-%m-%d %H:%M')" "$ssid" ;;
     list)
         if [[ -z $result ]]; then
             echo '目前沒有分享連結'
@@ -346,19 +377,16 @@ case $action in
             printf '%s\t%s\t%s\n' "$(date -d "@$expiry" '+%Y-%m-%d %H:%M')" "${name:-(未記錄)}" "$ssid"
         done <<< "$result" ;;
     revoke)
+        ssid=${result%%$'\t'*}
         status=${result##*$'\t'}
-        IFS=$'\t' read -r ssid expiry name <<< "${result%$'\t'*}"
-        if [[ $status == unconfirmed ]]; then
-            suffix=' status=unconfirmed'
-        else
-            suffix=''
+        name=${result#*$'\t'*$'\t'}
+        name=${name%$'\t'*}
+        if [[ $status != unconfirmed ]]; then
             printf '已撤銷 %s 的分享連結(ssid %s)\n' "${name:-(未記錄)}" "$ssid"
         fi
-        notify_status=0
-        notify "revoke to=${name:--} ssid=$ssid expire=$(date -d "@$expiry" '+%Y-%m-%dT%H:%M:%S%z')$suffix" || notify_status=$?
         case $status in
             dbfail) die "已撤銷 $ssid，但更新對應表失敗" ;;
             unconfirmed) die "已送出撤銷 $ssid，但無法確認是否已刪除" ;;
-        esac
-        exit "$notify_status" ;;
+        esac ;;
 esac
+exit "$notify_status"
