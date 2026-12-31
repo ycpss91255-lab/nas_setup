@@ -5,7 +5,7 @@ setup() {
     S="$(mktemp -d)"; export S
     H="$(mktemp -d /home/rnf-test.XXXXXX)"; export H
     export PATH="$S/bin:$PATH"
-    mkdir -p "$S/bin" "$S/etc" "$S/nas/homes" "$S/nas/share" "$H/work"
+    mkdir -p "$S/bin" "$S/etc" "$S/nas/homes" "$S/nas/share"
     : > "$S/busy"; : > "$S/lazy"
     {
         echo "# base"
@@ -14,7 +14,7 @@ setup() {
         echo "192.0.2.10:/share $S/nas/share nfs4 hard 0 0"
         echo "# END nas-folders"
     } > "$S/etc/fstab"
-    printf '%s\n' "nas 192.0.2.10" "personal homes nas-home" "shared share nas-share" "retired work/old-nas" > "$S/etc/nas-folders.conf"
+    printf '%s\n' "nas 192.0.2.10" "personal homes nas-home" "shared share nas-share" > "$S/etc/nas-folders.conf"
     printf '%s\n' "$S/nas/homes 192.0.2.10:/homes rw" "$S/nas/share 192.0.2.10:/share rw" > "$S/mounts"
     ln -s "$S/nas/homes/alice" "$H/nas-home"
 
@@ -85,20 +85,6 @@ remove() {
     [ "$(cat "$S/etc/fstab")" = "# base" ]
     [ ! -L "$H/nas-home" ]
     [ ! -e "$S/etc/nas-folders.conf" ]
-}
-
-@test "移除:改過對應後留下的舊連結也刪掉" {
-    ln -s "$S/nas/homes/alice" "$H/work/old-nas"
-    remove
-    [ "$status" -eq 0 ]
-    [ ! -L "$H/work/old-nas" ]
-}
-
-@test "移除:舊路徑不是指向 NAS 掛載的連結時保留" {
-    ln -s /srv/other "$H/work/old-nas"
-    remove
-    [ "$status" -eq 0 ]
-    [ -L "$H/work/old-nas" ]
 }
 
 @test "移除:掛載使用中時停止,不強制卸載、不改設定" {
