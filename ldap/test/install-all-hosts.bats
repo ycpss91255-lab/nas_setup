@@ -57,9 +57,11 @@ all() {
 
 interactive_host() {
     python3 - "$1" "$T/r/ldap/install-all.sh" <<'PY'
-import os, subprocess, sys, tty
+import os, subprocess, sys, termios
 master, slave = os.openpty()
-tty.setraw(slave)
+attr = termios.tcgetattr(slave)
+attr[0] &= ~termios.ICRNL
+termios.tcsetattr(slave, termios.TCSANOW, attr)
 os.write(master, (sys.argv[1] + "\nn\nn\n").encode())
 cmd = ["bash", sys.argv[2], "--nas", "192.0.2.10", "--domain", "example.com",
        "--ldap-admin", "alice", "--allow-groups", "g", "--sudo-groups", "g"]
