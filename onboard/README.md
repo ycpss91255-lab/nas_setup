@@ -348,7 +348,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 |---|---|---|
 | `hostname` | 主機名稱、`/etc/hosts` 的本機對應;有 cloud-init 時避免重開機被改回 | [`hostname.sh`](hostname.sh) |
 | `admin` | 本機管理帳號：只能用 key、只接受實驗室網段，有 sudo | [`admin-account.sh`](admin-account.sh) |
-| `tailscale` | 移除 tailscale(沒裝就跳過) | [`remove-tailscale.sh`](remove-tailscale.sh) |
+| `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `apthold` | 設定 APT 自動更新與排除清單 | [`apt-hold.sh`](apt-hold.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
@@ -515,11 +515,13 @@ SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 sh
 
 `host-01: critical file changed: /etc/passwd by lab-admin (useradd); further changes on this host within 5 min are logged only`
 
-`by` 後的帳號是登入帳號（`auid`）。沒有登入帳號（`unset`）時，改用程序的 `uid`。若只有數字，則顯示為 `uid N`。
+`by` 後的帳號是登入帳號（`auid`）。`auid` 缺少或為 `unset` 時，改用程序的 `uid`。帳號只有數字，或已刪除而顯示為 `unknown(N)` 時，都寫成 `uid N`。沒有任何帳號欄位時寫成 `unknown user`。
 
 若信中顯示受監看的目錄路徑，表示該目錄內有異動。實際檔名請查 NAS 上同一時間、同一主機的 `PATH` 紀錄。auditd 將 `SYSCALL` 和 `PATH` 分成兩筆 syslog 訊息傳送，rsyslog 範本一次只能讀取一筆訊息，而 interpreted 格式沒有事件序號可供配對，因此信中無法列出實際檔名。
 
 第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
+
+`check` 會比對完整的過濾設定。腳本更新告警訊息後，請在每台已開啟轉送的主機重跑 `sudo bash onboard/host-audit.sh here`。
 
 ### 升級 Docker (`engine`)
 
@@ -554,7 +556,7 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 
 ### 管理帳號的維護
 
-管理帳號建立之後的維護動作，各有一支腳本。
+管理帳號建立之後的維護動作，各有一支腳本。登入、保管密碼、新增與撤銷 key 等日常操作見 [LAB-ADMIN.md](LAB-ADMIN.md)。
 
 改名(在目標機器上用 root 執行，不要用要改名的帳號本人 sudo,會停掉自己的連線):
 
