@@ -241,6 +241,48 @@ FILES
     [[ "$top" != *.md* && "$android" != *.md* ]]
 }
 
+pdf_links() {
+    python3 -I - "$1" <<'PY2'
+import re, sys, zlib
+data = open(sys.argv[1], "rb").read()
+chunks = [data]
+for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+    try:
+        chunks.append(zlib.decompress(m.group(1)))
+    except zlib.error:
+        pass
+def text(b):
+    return b[2:].decode("utf-16-be") if b.startswith(b"\xfe\xff") else b.decode("utf-8", "replace")
+for c in chunks:
+    for m in re.finditer(rb"/URI\s*\(((?:\\.|[^\\)])*)\)", c):
+        print(text(re.sub(rb"\\(.)", rb"\1", m.group(1))))
+    for m in re.finditer(rb"/URI\s*<([0-9A-Fa-f\s]*)>", c):
+        print(text(bytes.fromhex(m.group(1).decode())))
+PY2
+}
+
+@test "--guide 的 PDF 跨檔連結點得到：相對路徑、副檔名 .pdf、指向的檔案存在" {
+    export KIT_REAL_PDF=1
+    test_guide
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    n=0
+    while IFS= read -r pdf; do
+        dir="$(dirname "$T/kit/$pdf")"
+        while IFS= read -r href; do
+            [ -n "$href" ] || continue
+            case "$href" in "#"*|http://*|https://*) continue ;; esac
+            [[ "$href" != /* && "$href" != *:* && "$href" == *.pdf* ]] || { echo "$pdf 的連結不是相對 PDF 路徑:$href"; false; }
+            target="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1].split("#")[0]))' "$href")"
+            [ -f "$dir/$target" ] || { echo "$pdf 的連結指向不存在的檔案:$href"; false; }
+            n=$((n + 1))
+        done < <(pdf_links "$T/kit/$pdf")
+    done < <(cd "$T/kit" && find . -name '*.pdf' -printf '%P\n')
+    [ "$n" -ge 10 ] || { echo "只找到 $n 個跨檔連結"; false; }
+    pdf_links "$T/kit/README.pdf" | grep -Fxq 'Windows/README.pdf'
+    pdf_links "$T/kit/Android/README.pdf" | grep -Fxq '../README.pdf'
+}
+
 @test "--guide 的 PDF 每個章節不拆到兩頁" {
     export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux"
