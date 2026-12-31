@@ -471,7 +471,15 @@ NAS 只為嚴重度 ≤ 3 的訊息寄信。開啟轉送後，rsyslog 收到符�
 
 SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 shell 不是 `nologin` 或 `false` 的帳號。設定時若尚無 `.ssh` 目錄，建立後需重跑 `hostaudit`。
 
-監看目錄時，信中只會顯示目錄路徑。要找出實際檔名，請查 NAS 的 `PATH` 紀錄。第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
+信中以一行英文列出主機、路徑、帳號和指令，例如：
+
+`host-01: critical file changed: /etc/passwd by lab-admin (useradd); further changes on this host within 5 min are logged only`
+
+`by` 後的帳號是登入帳號（`auid`）。沒有登入帳號（`unset`）時，改用程序的 `uid`。若只有數字，則顯示為 `uid N`。
+
+若信中顯示受監看的目錄路徑，表示該目錄內有異動。實際檔名請查 NAS 上同一時間、同一主機的 `PATH` 紀錄。auditd 將 `SYSCALL` 和 `PATH` 分成兩筆 syslog 訊息傳送，rsyslog 範本一次只能讀取一筆訊息，而 interpreted 格式沒有事件序號可供配對，因此信中無法列出實際檔名。
+
+第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
 
 ### 升級 Docker (`engine`)
 
