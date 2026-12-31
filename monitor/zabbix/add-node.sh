@@ -57,7 +57,8 @@ def options():
   --target 位址:埠       限單台，預設 主機.DOMAIN:9100
   --gpu nvidia|jetson|auto  指定或自動探測 GPU 類型
   --access 名稱          指定非 super 的存取規則
-  --groups 群組清單      依逗號分隔的 LDAP 群組選擇規則，不能與 --access 同用
+  --groups 群組清單      add 依登入群組套用所有相符規則，add 和 check 都會核對 Zabbix 範圍
+                         LDAP 群組用逗號分隔，不能與 --access 同用
   --dir 路徑             File Station 目錄，預設 /Container/monitor/zabbix
   --zabbix-port 埠       Zabbix 網頁埠，預設 8081
   --wait 秒數            新增後最多等候幾秒，預設 300
@@ -293,6 +294,11 @@ def access_rules(data):
     return rules
 
 
+def expected_access(a, rules):
+    groups = {group.strip() for group in a.groups.split(",")} - {""}
+    return {name for name, allowed, _ in rules if groups & allowed}
+
+
 def choose_access(a, rules, host):
     if a.access is not None:
         if not any(name == a.access for name, _, _ in rules):
@@ -300,17 +306,17 @@ def choose_access(a, rules, host):
         return a.access
     if a.groups is None:
         return
-    groups = {group.strip() for group in a.groups.split(",")} - {""}
-    matches = [name for name, allowed, p in rules if p == "-" and groups & allowed]
-    if not matches:
-        if any(re.fullmatch(p, host) for _, _, p in rules if p != "-"):
-            return
-        matches = [name for name, allowed, p in rules if p != "-" and groups & allowed]
-    if len(matches) > 1:
-        raise Error(f"{host} 符合多條規則，請用 --access 指定")
-    if matches:
-        return matches[0]
-    print(f"警告：{host} 這台只有 Super admin 看得到")
+    expected = expected_access(a, rules)
+    labels = []
+    for name, _, pattern in rules:
+        if pattern != "-" and re.fullmatch(pattern, host):
+            if name not in expected:
+                raise Error(f"{name} 的群組不能登入 {host} 卻會在 Zabbix 看得到，請先修正 access 檔的正規式")
+        elif name in expected:
+            labels.append(name)
+    if not expected:
+        print(f"警告：{host} 這台只有 Super admin 看得到")
+    return "+".join(labels)
 
 
 def probe(address):
@@ -334,15 +340,15 @@ def desired(a, host, rules):
     if gpu:
         labels += ", gpu: " + gpu
     if access:
-        if not re.fullmatch(r"[\w.-]+", access):
+        if not re.fullmatch(r"[\w.-]+(?:\+[\w.-]+)*", access):
             raise Error("access 名稱格式錯誤")
         labels += ", access: " + access
     entry = f"- targets: ['{target}']\n  labels: {{{labels}}}"
-    return entry, dict(addr=address, port=port, gpu=gpu, access=[access] if access else [])
+    return entry, dict(addr=address, port=port, gpu=gpu, access=access.split("+") if access else [])
 
 
 FLOW = re.compile(r"- targets: \['[^'\n]+'\]\n  labels: \{host: [\w.-]+"
-                  r"(?:, gpu: (?:nvidia|jetson))?(?:, access: [\w.-]+)?\}")
+                  r"(?:, gpu: (?:nvidia|jetson))?(?:, access: [\w.-]+(?:\+[\w.-]+)*)?\}")
 HOST = re.compile(r"""(?:^|[{,\s])["']?host["']?\s*:\s*["']?([\w.-]+)["']?(?=[\s,}#]|$)""")
 
 
@@ -477,7 +483,7 @@ def change(nas, original, content):
     nas.delete_backup(backup)
 
 
-def check(nas, data, hosts, parsed):
+def check(nas, data, hosts, parsed, rules):
     nodes = entries(data.decode().splitlines(keepends=True))
     passed = True
     for host in nas.args.host:
@@ -515,6 +521,14 @@ def check(nas, data, hosts, parsed):
         report(any(str(t["status"]) == "0" for t in triggers), "下線告警已啟用")
         groups = [g["name"] for g in row["hostgroups"]] if row else []
         print(host, "主機群組", ", ".join(groups) or "無")
+        if nas.args.groups is not None:
+            expected = expected_access(nas.args, rules)
+            actual = {name for name, _, _ in rules if f"Nodes/{name}" in groups}
+            report(actual == expected, "Zabbix 範圍和登入群組" + ("一致" if actual == expected else "不一致"))
+            if expected - actual:
+                print("少了", ", ".join(sorted(expected - actual)))
+            if actual - expected:
+                print("多了", ", ".join(sorted(actual - expected)))
         if groups == ["Nodes/unassigned"]:
             print(f"警告：{host} 只在 Nodes/unassigned")
     return passed
@@ -523,7 +537,8 @@ def check(nas, data, hosts, parsed):
 def run(nas):
     a = nas.args
     original = nas.download("nodes.yml")
-    rules = access_rules(nas.download("access")) if a.action == "add" else []
+    need_rules = a.action == "add" or (a.action == "check" and a.groups is not None)
+    rules = access_rules(nas.download("access")) if need_rules else []
     content, additions, parsed = plan(a, original, rules)
     password = nas.download("secrets/admin_password").decode().splitlines()
     if not password or not password[0]:
@@ -548,14 +563,14 @@ def run(nas):
             nas.rpc("host.delete", [row["hostid"] for row in hosts.values()])
         return True
     if a.action == "check":
-        return check(nas, original, hosts, parsed)
+        return check(nas, original, hosts, parsed, rules)
     required = additions | (set(a.host) - hosts.keys())
     if not required:
         print("不需要修改")
-        return check(nas, original, hosts, parsed)
+        return check(nas, original, hosts, parsed, rules)
     change(nas, original, content)
     deadline = time.monotonic() + a.wait
-    while not check(nas, content, nas.hosts(), parsed):
+    while not check(nas, content, nas.hosts(), parsed, rules):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             print("等候逾時，請檢查上述 NG 項目")

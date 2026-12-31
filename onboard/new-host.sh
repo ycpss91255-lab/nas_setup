@@ -244,7 +244,7 @@ dry_run() {
     log "只讀檢查 Zabbix 可執行以下指令"
     printf '  bash monitor/zabbix/add-node.sh check'
     printf ' --host %q' "${NAMES[@]}"
-    printf ' --config %q\n' "$AH_CONF"
+    printf ' --groups %q --config %q\n' "$(field allow)" "$AH_CONF"
     if [ "$todo" = 0 ]; then log "看得到的步驟都已完成"; exit 0; fi
     log "還有要做的步驟(見上面「要做」),去掉 --dry-run 執行"
     exit 1

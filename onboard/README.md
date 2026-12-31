@@ -242,16 +242,18 @@ id <管理帳號>
 
 `new-host.sh` 最後的 `zabbix` 步驟會把已裝好 `monitor` 的主機整批加入 Zabbix，確認主機已啟用、最近十分鐘有資料，並檢查下線告警是否啟用。下線告警檢查依賴 Zabbix 告警部署在範本中建立、帶有 `lab-mail=host-down` 標籤的觸發器，缺少時 `check` 會回報 NG。GPU 主機也會檢查 GPU 資料。跳過 `monitor` 的類別和還在等 Docker 的主機不會加入。新增後預設最多等五分鐘，逾時會保留設定，可用 `--from zabbix` 續跑。
 
-也可以在管理用電腦的 repo 根目錄單獨執行。新增時把 `<群組清單>` 換成類別的 `ALLOW` 值，多個群組用逗號分隔。已裝 GPU exporter 的主機加上 `--gpu auto`。
+也可以在管理用電腦的 repo 根目錄單獨執行。新增或檢查時把 `<群組清單>` 換成類別的 `ALLOW` 值，多個群組用逗號分隔。已裝 GPU exporter 的主機加上 `--gpu auto`。
 
 ```bash
 bash monitor/zabbix/add-node.sh add --host box-01 --groups '<群組清單>'
 ```
 
-只檢查目前的資料與告警，不修改設定。
+新增時會依 `access` 檔順序，將群組欄與登入群組有交集、且正規式尚未涵蓋這台主機的規則名稱寫進標籤，例如 `access: team+other`。若正規式讓不能登入的群組也看得到主機，新增會停止，請先修正該規則。
+
+以下指令會檢查資料與告警，並核對 Zabbix 可見範圍是否與登入群組一致，不修改設定。
 
 ```bash
-bash monitor/zabbix/add-node.sh check --host box-01
+bash monitor/zabbix/add-node.sh check --host box-01 --groups '<群組清單>'
 ```
 
 移除前會要求確認。刪除 Zabbix 主機也會刪除歷史資料。
