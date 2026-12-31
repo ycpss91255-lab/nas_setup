@@ -127,6 +127,8 @@ import_file() {
     local pattern='^(.+) \(Wi-Fi\) MAC: ([^[:space:]]+)(  Permanent MAC: ([^[:space:]]+))?  <== Wi-Fi$'
     local adapters=()
     [ -f "$file" ] && [ -r "$file" ] || die "$file 不存在、不是一般檔案或無法讀取"
+    python3 -c 'import sys, unicodedata as u; t = open(sys.argv[1], "rb").read().decode(); sys.exit(any(u.category(c) == "Cc" and c not in "\t\r\n" for c in t))' "$file" 2>/dev/null ||
+        die "$file 不是 UTF-8 文字檔或含有控制字元，請使用者重跑 MAC 腳本再交一次"
     {
         IFS= read -r line || [ -n "$line" ] || die "第一行要有 Hostname"
         line="${line#$'\xef\xbb\xbf'}"
