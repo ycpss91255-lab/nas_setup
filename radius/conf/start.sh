@@ -9,14 +9,22 @@ for v in LDAP_HOST LDAP_BASE_DN LDAP_BIND_USER WIFI_GROUP CLIENT_IP; do
 done
 SYSLOG_HOST="${SYSLOG_HOST:-}"
 [ -n "$SYSLOG_HOST" ] || { echo "缺少環境變數 SYSLOG_HOST:請填 NAS 的區網 IP" >&2; exit 1; }
+syslog_local() {
+    echo "SYSLOG_HOST 不能是本機位址($SYSLOG_HOST):QNAP 的 Syslog 伺服器會丟掉 127.0.0.1 送來的紀錄，請填 NAS 的區網 IP" >&2
+    exit 1
+}
 case "$(printf %s "$SYSLOG_HOST" | tr '[:upper:]' '[:lower:]')" in
-    127.* | localhost | localhost.* | ::1 | 0:0:0:0:0:0:0:1 | 0.0.0.0 | :: | ::ffff:127.*)
-        echo "SYSLOG_HOST 不能是本機位址($SYSLOG_HOST):QNAP 的 Syslog 伺服器會丟掉 127.0.0.1 送來的紀錄，請填 NAS 的區網 IP" >&2; exit 1 ;;
+    127.* | localhost | localhost.* | localhost6 | localhost6.* | ip6-localhost | ip6-loopback | ::1 | 0:0:0:0:0:0:0:1 | 0.0.0.0 | :: | ::ffff:127.*) syslog_local ;;
 esac
 SYSLOG_PORT="${SYSLOG_PORT:-514}"
 case "$SYSLOG_HOST" in
     -* | *[!A-Za-z0-9.:-]*) echo "SYSLOG_HOST 只能有英數字、點、冒號、減號:$SYSLOG_HOST" >&2; exit 1 ;;
 esac
+for addr in $(getent ahosts "$SYSLOG_HOST" | awk '{print $1}'); do
+    case "$addr" in
+        127.* | ::1 | 0.0.0.0 | :: | ::ffff:127.* | ::ffff:0.0.0.0) syslog_local ;;
+    esac
+done
 case "$SYSLOG_PORT" in
     0* | *[!0-9]*) echo "SYSLOG_PORT 要是 1-65535 的數字:$SYSLOG_PORT" >&2; exit 1 ;;
 esac
