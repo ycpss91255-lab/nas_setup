@@ -439,7 +439,7 @@ check_ng() {
 }
 
 @test "check 不把 target 裡的 gpu 當成 GPU 標籤" {
-    sed -i 's/node-1.lab.example:9100/gpu:9100/' "$nodes"
+    sed -i 's/node-1.lab.example:9100/node-1.gpu.lab.example:9100/' "$nodes"
     cp "$nodes" "$FAKE/original"
     export SCENARIO=gpu-stale
     run node check --host node-1
