@@ -169,4 +169,23 @@ echo "$R1" > "$WORK/nas-inspect-fail"
 check "remove 查詢失敗時停止" 1 "$(remove -y "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
 check "查詢失敗時不執行 rmi，保留兩個映像檔" "0 $I1 $I2" "$(count 'rmi ' "$WORK/nas.log") $(nas_id "$R1") $(nas_id "$R2")"
 
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I2" > "$WORK/retag"
+out="$(remove -y "$WORK/locks/one.lock" 2>&1)"; rc=$?
+check "第一次比對後 ID 變了就不刪" "0 0 $I2" "$rc $(count 'rmi ' "$WORK/nas.log") $(nas_id "$R1")"
+
+reset_nas
+echo "$I1" > "$WORK/nas/$(key "$R1")"
+echo "$I1" > "$WORK/nas/alias"
+echo "$I2" > "$WORK/nas/$(key "$R2")"
+touch "$WORK/ps-fail"
+check "查詢容器失敗時立即停止" "1" "$(remove -y "$WORK/locks/a.lock" >/dev/null 2>&1; echo $?)"
+check "查詢失敗不移除任何 tag" 0 "$(count 'rmi ' "$WORK/nas.log")"
+rm "$WORK/ps-fail"
+touch "$WORK/stopped"
+out="$(remove -y "$WORK/locks/a.lock" 2>&1)"; rc=$?
+check "已停止容器使用同 ID 的其他 tag 時回報並保留" "1 yes $I1" "$rc $(has stopped123 "$out") $(nas_id "$R1")"
+check "只移除未使用的 tag" "rmi $R2" "$(grep '^rmi ' "$WORK/nas.log")"
+
 exit "$FAILED"

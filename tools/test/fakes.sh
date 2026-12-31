@@ -52,6 +52,9 @@ set -e
 echo "\$*" >> "$WORK/nas.log"
 key() { printf '%s' "\$1" | tr '/:@' '___'; }
 case "\$1" in
+    ps)
+        [ ! -e "$WORK/ps-fail" ] || exit 1
+        if [ "\$*" = "ps -a -q --filter ancestor=$I1" ] && [ -e "$WORK/stopped" ]; then echo stopped123; fi ;;
     rmi)
         [ "\$#" = 2 ] || exit 1
         if grep -qxF "\$2" "$WORK/nas-in-use" 2>/dev/null; then
@@ -79,7 +82,8 @@ case "\$1" in
         fi
         f="$WORK/nas/\$(key "\$ref")"
         [ -f "\$f" ] || { echo "No such image: \$ref" >&2; exit 1; }
-        cat "\$f" ;;
+        cat "\$f"
+        if [ -e "$WORK/retag" ]; then mv "$WORK/retag" "\$f"; fi ;;
     *) exit 1 ;;
 esac
 STUB

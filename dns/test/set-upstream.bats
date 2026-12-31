@@ -104,12 +104,26 @@ root_forward() { awk '/^\. \{/{r=1} r && /^[[:space:]]*forward /{print; exit}' "
 }
 
 @test "set-upstream:同一秒改兩次,備份不會被蓋掉" {
+    printf '#!/bin/sh\nif [ -e "%s/tick" ]; then echo 20260101-000001; else echo 20260101-000000; fi\n' "$T" > "$T/bin/date"
+    printf '#!/bin/sh\ntouch "%s/tick"\n' "$T" > "$T/bin/sleep"
+    chmod +x "$T/bin/date" "$T/bin/sleep"
     cp "$C" "$T/first"
-    u --upstream 198.51.100.53
+    u --upstream 198.51.100.53 --no-restart
     cp "$C" "$T/second"
-    u --upstream 203.0.113.53
-    [ "$(ls "$T"/Corefile.bak-* | wc -l)" -eq 2 ]
-    for b in "$T"/Corefile.bak-*; do cmp -s "$b" "$T/first" || cmp -s "$b" "$T/second"; done
+    u --upstream 203.0.113.53 --no-restart
+    cmp "$T/first" "$C".bak-20260101-000000-*
+    cmp "$T/second" "$C".bak-20260101-000001-*
+}
+
+@test "set-upstream:備份寫入失敗時不暴露半份備份也不留暫存檔" {
+    cp "$C" "$T/before"
+    printf '#!/bin/sh\necho partial > "$3"\nls "%s"/Corefile.bak-* > "%s/visible"\nexit 1\n' "$T" "$T" > "$T/bin/cp"
+    chmod +x "$T/bin/cp"
+    run u --upstream 198.51.100.53 --no-restart
+    [ "$status" -ne 0 ]
+    cmp "$T/before" "$C"
+    [ -f "$T/visible" ] && [ ! -s "$T/visible" ]
+    [ -z "$(ls "$C".* 2>/dev/null)" ]
 }
 
 @test "set-upstream:重新啟動後容器一直重啟時回報失敗" {
@@ -186,7 +200,22 @@ restore_corefile() { sh /repo/dns/set-upstream.sh restore --corefile "$C" "$@"; 
     cp "$C" "$T/original"
     u --upstream 198.51.100.53 --no-restart
     FAKE_STATE="restarting true 3" run restore_corefile
+    [[ "$output" == *檔案已還原*備份保留*重跑* ]]
+    cmp "$C" "$T/original"
     [ "$status" -ne 0 ]
     grep -qx 'docker restart dns' "$T/calls"
     cmp "$T/original" "$C".bak-*
+}
+
+@test "set-upstream:restore 跳過手動備份、空檔與符號連結" {
+    cp "$C" "$T/before"
+    echo manual > "$C.bak-manual"
+    echo invalid > "$C.bak-20260101-000000-abc!23"
+    echo invalid > "$C.bak-20260101-00000x-abc123"
+    touch "$C.bak-20260101-000001-abc123"
+    ln -s "$T/before" "$C.bak-20260101-000002-abc123"
+    run restore_corefile --no-restart
+    [ "$status" -eq 1 ]
+    cmp "$C" "$T/before"
+    [ "$(ls "$C".bak-* | wc -l)" -eq 5 ]
 }
