@@ -141,6 +141,38 @@ check_paths() {
     done
 }
 
+@test "PUBLISH_NO_SUMS 的 kit/link/.. 發佈到連結目標的上層，保留 OUT 清單" {
+    cp -r "$KIT" "$T/kit"
+    ln -s "$T/a/Android" "$T/kit/link"
+    printf 'OUT=kit\nPUBLISH_NO_SUMS=kit/link/..\n' > "$T/kit.conf"
+    run bash "$P" --config "$T/kit.conf"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$KIT/管理員用/SHA256SUMS" "$T/kit/管理員用/SHA256SUMS"
+    (cd "$T/a" && sha256sum -c --quiet "$KIT/管理員用/SHA256SUMS")
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
+}
+
+check_publish_conflict() {
+    local first="PUBLISH=$1" second="PUBLISH_NO_SUMS=$2" order
+    for order in 1 2; do
+        printf 'OUT=%s\nPUBLISH=b\n%s\n%s\n' "$KIT" "$first" "$second" > "$T/kit.conf"
+        PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+        [ "$status" -ne 0 ]
+        [ -z "$(find "$T/a" "$T/b" -type f)" ]
+        first="PUBLISH_NO_SUMS=$2"
+        second="PUBLISH=$1"
+    done
+}
+
+@test "PUBLISH 和 PUBLISH_NO_SUMS 指向同一本機實體路徑時，兩種順序都在發佈前拒絕" {
+    ln -s "$T/a/Android" "$T/link"
+    check_publish_conflict a link/..
+}
+
+@test "PUBLISH 和 PUBLISH_NO_SUMS 的遠端目的地只差結尾斜線時，兩種順序都在發佈前拒絕" {
+    check_publish_conflict "YOUR_NAS_HOST:$T/a" "YOUR_NAS_HOST:$T/a///"
+}
+
 fail_rmdir() {
     printf '%s\n' '#!/bin/sh' 'touch "$T/rmdir-called"' 'echo "rmdir 失敗" >&2' 'exit 1' > "$T/bin/rmdir"
     chmod +x "$T/bin/rmdir"
