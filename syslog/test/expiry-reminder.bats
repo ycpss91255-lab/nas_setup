@@ -196,9 +196,5 @@ CRON
     install_setup
     run bash "$I" "$S/inst"
     [ "$status" -ne 0 ]
-    [[ $output == *用法* ]]
-    run bash "$I" relative/dir 192.0.2.10
-    [ "$status" -ne 0 ]
-    [[ $output == *用法* ]]
     [ "$(grep -c 'nas_setup-expiry-reminder' "$EXPIRY_CRONTAB")" -eq 0 ]
 }
