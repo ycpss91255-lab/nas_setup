@@ -114,7 +114,7 @@ chmod 600 YOUR_WORK_DIR/share-link.conf
 ssh YOUR_NAS_SSH 'mkdir -p YOUR_DIR && chmod 700 YOUR_DIR'
 ```
 
-將管理員密碼存到獨立檔案的第一行，檔案權限必須是 600 或 400，否則腳本會在連線前停止。
+將管理員密碼存到獨立檔案的第一行，檔案權限必須是 600，否則腳本會在連線前停止。
 
 ```bash
 chmod 600 YOUR_WORK_DIR/YOUR_PASSWORD_FILE

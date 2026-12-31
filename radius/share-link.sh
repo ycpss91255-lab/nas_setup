@@ -92,8 +92,8 @@ fi
 [[ ! $NAS_PYTHON =~ [[:cntrl:]] && $NAS_PYTHON != -* ]] || die "NAS_PYTHON 格式錯誤"
 [[ -n ${USER:-} && ! $USER =~ [[:cntrl:]] ]] || die "USER 格式錯誤"
 [[ -f $password_file && -r $password_file ]] || die "讀不到管理員密碼檔"
-mode=$(stat -L -c %a -- "$password_file") || die "密碼檔權限必須是 600 或 400"
-[[ $mode == 600 || $mode == 400 ]] || die "密碼檔權限必須是 600 或 400"
+mode=$(stat -L -c %a -- "$password_file") || die "密碼檔權限必須是 600"
+[[ $mode == 600 ]] || die "密碼檔權限必須是 600"
 admin_pw=
 IFS= read -r admin_pw < "$password_file" || [[ -n $admin_pw ]] || die "密碼檔為空"
 [[ -n $admin_pw ]] || die "密碼檔第一行為空"
@@ -306,13 +306,14 @@ def create():
                 delete(ssid)
             except (Exception, SystemExit):
                 unconfirmed.append(ssid)
+        if not (isinstance(key, str) and ssid_pattern.fullmatch(key)):
+            for ssid in new_ssids:
+                if ssid not in unconfirmed:
+                    notify(target, ssid, expiry, status="rolledback")
         if unconfirmed:
             for ssid in unconfirmed:
                 notify(target, ssid, expiry, unconfirmed=True)
             fail("{}，無法確認是否已撤回連結 {}".format(reason, ", ".join(unconfirmed)))
-        if not (isinstance(key, str) and ssid_pattern.fullmatch(key)):
-            for ssid in new_ssids:
-                notify(target, ssid, expiry, status="rolledback")
         fail("{}，撤回連結 {}".format(reason, ", ".join(new_ssids)))
     logged = notify(target, key, expiry)
     print(logged, key, expiry, url, sep="\t")
