@@ -193,13 +193,16 @@ if func == "get_share_link":
         links[0]["ssid"] = uuid.uuid4().hex
     if (nas / "link-url-mismatch").exists():
         links[0]["link_url"] = "https://other.example.net/smartshare/" + sid
+    top = sid
+    if (nas / "top-ssid-existing").exists():
+        top = rows[0]["ssid"]
     if (nas / "two-links").exists():
         links.append(dict(ssid=sid, filename="/lab/其他/資料", link_url=host))
     if (nas / "expire-one").exists():
         expiry = 1
     if (nas / "expire-wrong-days").exists():
         expiry += 86400
-    respond(dict(status=1, ssid=sid, host=host, protocol="https", link_name=name,
+    respond(dict(status=1, ssid=top, host=host, protocol="https", link_name=name,
                  port="", multiple=0, option=option, expire_time=expiry, total=1,
                  creator="admin", count=0, limit=0, misc="00000001",
                  links=links))
@@ -483,7 +486,10 @@ EOF
 @test "依 ssid 撤銷指定連結" {
     create_one
     other=$sid
+    first_code=$code
     create_one
+    [[ "$first_code" =~ ^[A-Za-z0-9]{16}$ && "$code" =~ ^[A-Za-z0-9]{16}$ ]]
+    [ "$first_code" != "$code" ]
     run share revoke "$sid"
     [ "$status" -eq 0 ]
     [[ "$(cat "$N/links.json")" != *"$sid"* ]]
@@ -537,6 +543,15 @@ EOF
     run share create "$name"
     [ "$status" -eq 0 ]
     [ "$(cut -f2 "$DB")" = "$name" ]
+}
+
+@test "不接受 --password-file 參數" {
+    run share --password-file "$T/password" list
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"未知選項 --password-file"* ]]
+    [ ! -e "$T/log/ssh" ]
+    run share --help
+    [[ "$output" != *password-file* ]]
 }
 
 @test "密碼檔權限 644 也能建立" {
@@ -626,6 +641,25 @@ check_create_rollback() {
 
 @test "建立回應的 links[0].link_url 與頂層 host 不符會撤回連結" {
     check_create_rollback link-url-mismatch
+}
+
+@test "建立回應的頂層 ssid 指向既有連結時只撤回新建的連結" {
+    seed 1
+    existing=$(printf '%032x' 1)
+    touch "$N/top-ssid-existing"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    if grep -E "func=delete_share.* ssids=$existing( |$)" "$REQ"; then
+        return 1
+    fi
+    grep -q func=delete_share "$REQ"
+    python3 - "$N/links.json" "$existing" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+assert [row["ssid"] for row in rows] == [sys.argv[2]]
+PY
+    [ ! -s "$DB" ]
+    logged_out
 }
 
 @test "建立回應有兩筆 links 會撤回連結" {
