@@ -118,7 +118,7 @@ run_here() {
         [ -z "${KILL_AT:-}" ] || chown() { [ "${@: -1}" != "$KILL_AT" ] || kill -9 $$; command chown "$@"; }
         getent() {
             [ "$1 $2" = "-s sss" ] || { command getent "$@"; return; }
-            [ "${4,,}" = olduser ] && echo "olduser:*:20001:20000:x:${LDAP_HOME:-/home/olduser}:/bin/bash"
+            [ "${4,,}" = olduser ] && echo "olduser:*:1000001:1000000:x:${LDAP_HOME:-/home/olduser}:/bin/bash"
         }
         sss_cache() { :; }
         unset SUDO_USER
@@ -156,8 +156,8 @@ run_here() {
     run_here "--merge-to-ldap olduser"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(stat -c %u:%g /home/moved)" = 20001:20000 ]
-    [ "$(stat -c %u:%g /srv/work/a)" = 20001:20000 ]
+    [ "$(stat -c %u:%g /home/moved)" = 1000001:1000000 ]
+    [ "$(stat -c %u:%g /srv/work/a)" = 1000001:1000000 ]
     [ ! -e /home/olduser ]
 }
 
@@ -207,7 +207,7 @@ run_here() {
         sss_cache() { echo "$*" >> "$S/sss_cache"; }
         getent() {
             [ "$1 $2" = "-s sss" ] || { command getent "$@"; return; }
-            [ "$4" = olduser ] && echo "olduser:*:20001:20000:x:/home/olduser:/bin/bash"
+            [ "$4" = olduser ] && echo "olduser:*:1000001:1000000:x:/home/olduser:/bin/bash"
         }
         unset SUDO_USER
         main here --merge-to-ldap olduser'
