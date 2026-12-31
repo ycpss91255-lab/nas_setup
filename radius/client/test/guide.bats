@@ -424,7 +424,7 @@ check_settings() {
             grep -Fxq '| Authentication | 穿隧式 TLS |' "$doc" &&
             grep -Fxq '| Anonymous identity | `anonymous` |' "$doc" &&
             grep -Fxq '| 網域 | `radius.wifi.lan` |' "$doc" &&
-            grep -Fxq '| CA certificate | 自己的電腦：`~/.cert/wifi-ca.pem`（共用電腦：`'"$ca_path"'`） |' <<< "$gui" &&
+            grep -Fxq '| CA certificate | `~/.cert/wifi-ca.pem`（共用電腦或家目錄在 NAS 上：`'"$ca_path"'`） |' <<< "$gui" &&
             [ "$(grep -n '^| 網域 |' <<< "$gui" | cut -d: -f1)" -lt "$(grep -n '^| CA certificate |' <<< "$gui" | cut -d: -f1)" ] &&
             grep -Fxq '這是 WPA2-Enterprise AES 設定，網路未廣播也會連。' <<< "$manual" &&
             ! grep -Fq WPA3 "$doc" &&
@@ -558,7 +558,9 @@ for line in lines:
         value = re.sub(r"「[^」]*」|`[^`]*`|（[^）]*）", "", line.split("|")[2])
         if not re.search(r"[，,、；;]", value) and len(verbs.findall(value)) <= 1:
             continue
-    elif re.match(r"^ *(#|\||([0-9]+\.|[-*+]) )", line) or not re.search("跳過第|改執行", line):
+    elif re.match(r"^ *(#|\||([0-9]+\.|[-*+]) )", line) or not line.strip():
+        continue
+    elif not re.search("跳過第|改執行", line) and len(verbs.findall(re.sub(r"「[^」]*」|`[^`]*`|（[^）]*）", "", line))) <= 1:
         continue
     print(line)
     bad = True
@@ -572,11 +574,34 @@ PY
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     for change in \
         '/^| CA certificate |/c | CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |' \
-        '/^## 圖形介面設定$/a 一鍵設定無法使用時才用。共用電腦或家目錄在 NAS 上時，跳過第 1 到 4 步，改執行[用指令設定](#用指令設定)第 2 步的指令。'; do
+        '/^## 圖形介面設定$/a 一鍵設定無法使用時才用。共用電腦或家目錄在 NAS 上時，跳過第 1 到 4 步，改執行[用指令設定](#用指令設定)第 2 步的指令。' \
+        '/^## 圖形介面設定$/a 打開設定，按「連線」。'; do
         sed "$change" "$doc" > "$T/bad.md"
         run linux_extra_multi_action "$T/bad.md"
         [ "$status" -eq 0 ]
     done
+}
+
+linux_manual_outline() {
+    sed -n '/^## 用指令設定$/,/^連線時如果跳出/p' "$1" | grep -E '^[0-9]+\. |^(openssl|sudo|nmcli) ' |
+        sed -E 's/^([0-9]+\.).*/\1/; s/^(nmcli [^ ]+ [^ ]+|openssl [^ ]+|sudo [^ ]+).*/\1/'
+}
+
+@test "Linux 指令設定四步各接自己的指令" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    want='1.
+openssl x509
+2.
+sudo install
+3.
+nmcli connection add
+4.
+nmcli --ask connection'
+    [ "$(linux_manual_outline "$doc")" = "$want" ]
+    sed -e 's/^sudo install .*/SWAP/' -e 's|^nmcli --ask connection up lab-wifi$|sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem|' \
+        -e 's/^SWAP$/nmcli --ask connection up lab-wifi/' "$doc" > "$T/bad.md"
+    grep -q '^nmcli --ask ' "$T/bad.md"
+    [ "$(linux_manual_outline "$T/bad.md")" != "$want" ]
 }
 
 list_item_glued_to_paragraph() {
@@ -719,7 +744,7 @@ PY
     linux="$GUIDE/Linux/連線說明-Linux.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$linux")"
     [ "$(sed -n '/^放 CA 憑證：$/,/^14\. /p; /^14\. /{n;p;n;p;}' <<< "$gui")" = '放 CA 憑證：
-- 自己的電腦：
+- 其他電腦：
   1. 打開檔案管理員。
   2. 按 Ctrl+H 顯示隱藏資料夾。
   3. 在家目錄建立 `.cert` 資料夾。
