@@ -123,3 +123,62 @@ count() { certutil -d "sql:$1" -L | grep -c '[CTcPpu],\|,,' || true; }
     [ "$status" -eq 0 ]
     [[ "$output" == *用法* ]]
 }
+
+same_subject() { openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$T/old.pem" -days 30 -subj "/O=Example/CN=Example Lab CA" 2>/dev/null; }
+
+@test "trust-ca:瀏覽器裡有同主體的舊 CA 時停下，不改任何信任" {
+    browsers; same_subject
+    for name in "old CA" "lab CA"; do
+        certutil -d "sql:$FF" -A -t ",," -n "$name" -i "$T/old.pem"
+        for i in 1 2; do
+            run s --ca "$T/ca.pem" --yes
+            echo "$output"
+            [ "$status" -ne 0 ]
+            [[ "$output" == *"$name"* ]]
+            [ "$(count "$FF")" -eq 1 ]
+            certutil -d "sql:$FF" -L | grep -qE "^$name +,,"
+        done
+        certutil -d "sql:$FF" -D -n "$name"
+    done
+}
+
+@test "trust-ca:名稱只有部分相同的憑證不當成 lab CA" {
+    browsers
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$T/other.pem" -days 30 -subj "/CN=Other" 2>/dev/null
+    certutil -d "sql:$FF" -A -t "C,," -n "old lab CA" -i "$T/other.pem"
+    certutil -d "sql:$FF" -A -t ",," -n "lab CA" -i "$T/ca.pem"
+    s --ca "$T/ca.pem" --yes
+    certutil -d "sql:$FF" -M -t ",," -n "lab CA"
+    run s --check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"沒有"*"Firefox(abc"* ]]
+    run s --ca "$T/ca.pem" --yes
+    [ "$status" -eq 0 ]
+    [ "$(flags "$FF")" = "C,," ]
+}
+
+@test "trust-ca:補信任時保留原本的電子郵件信任" {
+    browsers
+    certutil -d "sql:$FF" -A -t ",C," -n "My CA" -i "$T/ca.pem"
+    run s --ca "$T/ca.pem" --yes
+    [ "$status" -eq 0 ]
+    certutil -d "sql:$FF" -L | grep -qE '^My CA +C,C,'
+}
+
+@test "trust-ca:Firefox 有主密碼又沒有終端機時回報失敗，不留下沒信任的憑證" {
+    browsers
+    rm -f "$FF"/*; echo secret-123 > "$T/pw"
+    certutil -d "sql:$FF" -N -f "$T/pw"
+    run s --ca "$T/ca.pem" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *主密碼* ]]
+    [ "$(count "$FF")" -eq 0 ]
+    [ "$(flags "$CHROME")" = "C,," ]
+}
+
+@test "trust-ca:沒有東西可移除時不說重新開啟瀏覽器" {
+    browsers
+    run s --remove
+    [ "$status" -eq 0 ]
+    [[ "$output" != *重新開啟* ]]
+}
