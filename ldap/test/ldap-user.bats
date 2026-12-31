@@ -517,7 +517,7 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 del d["cn=lab-users,ou=group,$B"]
 d["cn=Domain Users,ou=group,$B"]["memberUid"] = ["alice"]
-d["cn=lab-gpu,ou=group,$B"].update(memberUid=["bob"], gidNumber=["123"])
+d["cn=lab-gpu,ou=group,$B"].update(memberUid=["bob"], description=["keep"])
 json.dump(d, open(sys.argv[1], "w"))
 EOF
     run lu restore --backup "$F" --yes
@@ -526,7 +526,7 @@ EOF
     ! has_dn "cn=lab-users,ou=group,$B" || false
     [ "$(grep -c '^ldapmodify ' "$FAKE_LDAP_LOG")" -eq 1 ]
     grep -qx 'add: memberUid' "$FAKE_LDAP_LOG.ldif"
-    [ "$(attr "cn=lab-gpu,ou=group,$B" gidNumber)" = 123 ]
+    [ "$(attr "cn=lab-gpu,ou=group,$B" description)" = keep ]
     member "cn=lab-gpu,ou=group,$B" bob
     member "cn=lab-gpu,ou=group,$B" alice
 }
@@ -618,8 +618,7 @@ EOF
 
 @test "ldap-user:restore 加群組失敗指出帳號已還原與補加方式" {
     restore_backup
-    mapfile -t want < <(sed -n 's/^cn: //p' "$F" | sed 1d)
-    [ "${#want[@]}" -ge 2 ]
+    want=("Domain Users" lab-gpu lab-users)
     stub ldapmodify 'cat >/dev/null; exit 50'
     run lu restore --backup "$F" --yes
     [ "$status" -ne 0 ]
@@ -641,16 +640,32 @@ EOF
     [[ "$output" == *alice* ]]
 }
 
-@test "ldap-user:restore 群組名稱含特殊字元可以還原，不支援的會寫出名稱" {
+@test "ldap-user:restore 群組名稱含括號等字元也能還原" {
+    sed -i 's/lab-users/a(b) R\&D+x/g' "$FAKE_LDAP"
     restore_backup
-    cp "$F" "$T/original"
-    sed 's/lab-users/R\&D @x/g' "$T/original" > "$F"
-    run lu restore --backup "$F" --dry-run
+    run lu restore --backup "$F" --yes
     [ "$status" -eq 0 ]
-    [[ "$output" == *"R&D @x 已不存在"* ]]
-    sed 's/lab-users/a(b)/g' "$T/original" > "$F"
-    restore_rejected
-    [[ "$output" == *"不支援的群組名稱:a(b)"* ]]
+    member "cn=a(b) R&D+x,ou=group,$B" alice
+}
+
+@test "ldap-user:restore 同名群組的 gid 不同或 gid 給了別的群組時不加入" {
+    restore_backup
+    python3 - "$FAKE_LDAP" <<EOF
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["cn=lab-gpu,ou=group,$B"]["gidNumber"] = ["123"]
+g = d.pop("cn=lab-users,ou=group,$B")
+g["cn"] = ["newteam"]
+d["cn=newteam,ou=group,$B"] = g
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+    run lu restore --backup "$F" --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*lab-gpu*別的群組* ]]
+    [[ "$output" == *警告*lab-users*別的群組* ]]
+    ! member "cn=lab-gpu,ou=group,$B" alice || false
+    ! member "cn=newteam,ou=group,$B" alice || false
+    member "cn=Domain Users,ou=group,$B" alice
 }
 
 @test "ldap-user:restore 寫入後重新確認帳號與群組" {
@@ -660,6 +675,7 @@ EOF
     run lu restore --backup "$F" --yes
     [ "$status" -ne 0 ]
     [[ "$output" == *無法確認帳號*alice* ]]
+    ! grep -q '^ldapmodify ' "$FAKE_LDAP_LOG" || false
     cp "$T/add" "$T/bin/ldapadd"
     stub ldapmodify 'cat >/dev/null'
     sed -i 's/alice/bob/g' "$F"
