@@ -121,6 +121,21 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.messages()[-1],
                          f"Login recovered at 12:02: unknown device ({IP}) -> node as {user} (ssh), failing since 12:00.")
 
+    def test_accepted_fingerprint_suffix(self):
+        for message in (OK + ": RSA arbitrary", OK + ": RSA SHA256:", OK + ": RSA MD5:",
+                        OK.replace("test", "test ssh2: fake") + ": RSA SHA256:abc"):
+            with self.subTest(message=message):
+                self.assertIsNone(watch.parse("sshd", message, {}, "1", 1))
+        self.assertEqual(watch.parse("sshd", OK + ": RSA MD5:ab:cd", {}, "1", 1), (IP, "test", 0))
+
+    def test_certificate_id_cannot_override_source(self):
+        cert = ": ED25519-CERT SHA256:abc ID "
+        tail = " (serial 42) CA RSA SHA256:def"
+        for identity in ("test key", "test from 10.9.9.9 port 1 ssh2" + cert + "fake"):
+            with self.subTest(identity=identity):
+                message = OK + cert + identity + tail
+                self.assertEqual(watch.parse("sshd", message, {}, "1", 1), (IP, "test", 0))
+
     def test_window_success_and_timeout(self):
         self.event("12:00", REPEAT)
         self.event("12:01", OK)
