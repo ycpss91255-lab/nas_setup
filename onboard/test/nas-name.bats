@@ -356,4 +356,16 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     refute stopped
 }
 
+@test "nas-name:還原途中收到中斷訊號,仍會還原完" {
+    before="$(snap)"; : > "$T/state/fail-sssd"
+    real="$(command -v systemctl)"; mv "$real" "$real.orig"
+    stub systemctl '[ "$1" != daemon-reload ] || [ -e "'"$T"'/state/fail-sssd" ] || kill -TERM "$PPID"; exec "'"$real"'.orig" "$@"'
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(snap)" = "$before" ]
+    [[ "$output" == *"失敗,還原設定"* ]]
+    grep -q . "$T/state/mounts"
+    ! ls -d /run/nas-name.* 2>/dev/null
+}
+
 @test "nas-name:shellcheck" { shellcheck -S warning /repo/onboard/nas-name.sh; }
