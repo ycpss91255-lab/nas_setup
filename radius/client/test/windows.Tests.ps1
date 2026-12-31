@@ -41,7 +41,7 @@ Describe 'wifi-setup-windows.ps1' {
         (Get-LabCa).Thumbprint | Should -Be $CaSha1
     }
 
-    It '<Auth> 的設定檔:SSID、Enterprise、AES、802.1X、TTLS + PAP、伺服器名稱、CA、匿名身分' -ForEach @(
+    It '<Auth> 的設定檔:SSID、未廣播也連線、Enterprise、AES、802.1X、TTLS + PAP、伺服器名稱、CA、匿名身分' -ForEach @(
         @{ Auth = 'WPA3ENT' }, @{ Auth = 'WPA2' }
     ) {
         [xml]$x = New-WlanProfileXml -Authentication $Auth
@@ -310,6 +310,7 @@ Describe 'Windows 實機' {
         $adapters = @(Get-NetAdapter -Physical)
         $adapters.Count | Should -BeGreaterThan 0
         $lines.Count | Should -Be ($adapters.Count + 1)
+        $macCount = 0
         foreach ($a in $adapters) {
             $rows = @($lines | Where-Object { $_.StartsWith("$($a.Name) (") })
             $rows.Count | Should -Be 1
@@ -321,13 +322,17 @@ Describe 'Windows 實機' {
                 $line | Should -Match ' \(Wired\) MAC: '
                 $line | Should -Not -Match '<== Wi-Fi'
             }
+            if (-not $a.MacAddress -and -not $a.PermanentAddress) {
+                Write-Host "網卡 $($a.Name) 沒有 MAC，略過 MAC 比對"
+                continue
+            }
+            $macCount++
             if ($a.MacAddress) {
                 $line | Should -Match ([regex]::Escape(" MAC: $($a.MacAddress)"))
             }
-        }
-        foreach ($line in $lines[1..($lines.Count - 1)]) {
             $line | Should -MatchExactly '^.+ \((Wi-Fi|Wired)\) MAC: [0-9A-F]{2}(-[0-9A-F]{2}){5}(  Permanent MAC: [0-9A-F]{2}(-[0-9A-F]{2}){5})?(  <== Wi-Fi)?$'
         }
+        $macCount | Should -BeGreaterThan 0
 
         $englishReport = Get-Content -Raw $report
         Remove-Item $report
@@ -353,6 +358,10 @@ Describe 'Windows 實機' {
         $netsh = Get-Command netsh -CommandType Application -ErrorAction Stop | Select-Object -First 1
         $text = & $netsh wlan show drivers 2>&1 | Out-String
         Write-Host "netsh wlan show drivers exit=$LASTEXITCODE output=$($text.Trim())"
+        $text.Trim() -cin @(
+            'The Wireless AutoConfig Service (wlansvc) is not running.'
+            'There is no wireless interface on the system.'
+        ) | Should -BeTrue
         Select-LabAuthentication -DriverText $text | Should -Be 'WPA2'
     }
 
