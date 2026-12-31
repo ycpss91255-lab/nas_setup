@@ -182,26 +182,49 @@ login() {
     return 4
 }
 
+stop_login() {
+    login_rejected_hash=$fingerprint
+    if [[ -z $login_rejected_at ]]; then
+        login_rejected_at=$now
+        login_mail=${login_mail:+$login_mail,}$now
+    fi
+    save_state || exit 1
+    record 'router login rejected'
+}
+
 try_login() {
-    local status
+    local status previous_count=$login_fail_count previous_at=$login_fail_at
+    local count=$login_fail_count
+    local previous_hash=$login_hash rejected_hash=$login_rejected_hash
     if ! load_password; then
         if [[ $confirmed == 1 ]]; then say notice 'cannot read router password file'; fi
         return 1
     fi
     [[ $fingerprint != "$login_rejected_hash" ]] || return 1
-    if [[ -n $login_fail_at && ( -z $login_hash || $fingerprint == "$login_hash" ) ]] &&
+    if [[ -n $login_rejected_hash ]]; then
+        count=1
+    elif (( previous_count >= 2 )); then
+        stop_login
+        return 1
+    elif [[ -n $login_fail_at && ( -z $login_hash || $fingerprint == "$login_hash" ) ]] &&
         (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
         return 1
     fi
     login_hash=$fingerprint
     login_rejected_hash=
-    login_fail_at=
+    login_fail_count=$((count + 1))
+    login_fail_at=$now
     if ! save_state; then
+        login_hash=$previous_hash
+        login_rejected_hash=$rejected_hash
+        login_fail_count=$previous_count
+        login_fail_at=$previous_at
         say notice 'cannot save state, skipping router login'
         return 1
     fi
     if login; then
         login_fail_count=0
+        login_fail_at=
         if [[ -n $login_rejected_at ]]; then
             login_mail=${login_mail:+$login_mail,}$login_rejected_at:$now
             login_rejected_at=
@@ -212,20 +235,14 @@ try_login() {
         status=$?
     fi
     case $status in
-        1) if [[ $confirmed == 1 ]]; then say notice 'router login failed, retrying next check'; fi ;;
-        3) login_fail_at=$now ;;
+        1)
+            login_fail_count=$count
+            login_fail_at=
+            if [[ $confirmed == 1 ]]; then say notice 'router login failed, retrying next check'; fi ;;
+        3) login_fail_count=$count ;;
         2|4)
-            login_fail_count=$((login_fail_count + 1))
-            if [[ $status == 4 && $login_fail_count -lt 2 ]]; then
-                login_fail_at=$now
-            else
-                login_rejected_hash=$fingerprint
-                if [[ -z $login_rejected_at ]]; then
-                    login_rejected_at=$now
-                    login_mail=${login_mail:+$login_mail,}$now
-                fi
-                save_state || exit 1
-                record 'router login rejected'
+            if [[ $status == 2 || $login_fail_count -ge 2 ]]; then
+                stop_login
             fi ;;
     esac
     return 1
