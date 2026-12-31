@@ -32,3 +32,17 @@ setup() {
     grep -q 'docker compose down' "$BATS_TEST_TMPDIR/cmd"
     ! grep -E 'rm .*state' "$BATS_TEST_TMPDIR/cmd"
 }
+
+@test "拒絕本機 Syslog 位址且不連線" {
+    for host in 127.0.0.1 127.255.255.254 localhost LOCALHOST ::1; do
+        run bash "$script" install "${args[@]}" --syslog-host "$host"
+        [ "$status" -eq 1 ]
+        [ ! -f "$BATS_TEST_TMPDIR/cmd" ]
+    done
+}
+
+@test "安裝時傳入告警上限" {
+    ALERT_MAX=5 bash "$script" install "${args[@]}"
+    tar -xOf "$BATS_TEST_TMPDIR/archive" .env | grep -Fx "ALERT_MAX='5'"
+    grep -F 'ALERT_MAX: ${ALERT_MAX:-3}' "$BATS_TEST_DIRNAME/../compose.yaml"
+}

@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -18,6 +19,15 @@ def line(at, message, host="node", pid=1, app="sshd"):
     return f"<38>1 2026-12-31T{at}:10.769885+08:00 {host} {app} {pid} - - {app}[{pid}]: {message}\n"
 
 
+PAM = "pam_sss(sudo:auth): authentication failure; logname=u uid=1 euid=0 tty= ruser=u rhost= user=test"
+MISSING = "pam_unix(sudo:auth): auth could not identify password for [test]"
+COMMAND = "test : PWD=/ ; USER=root ; COMMAND=/bin/true"
+
+
+def timestamp(at):
+    return watch.datetime.fromisoformat(line(at, FAIL).split()[1]).timestamp()
+
+
 class Watch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -27,7 +37,8 @@ class Watch(unittest.TestCase):
         self.log.touch()
         self.enterContext(patch.multiple(watch, LOG=self.log, STATE=self.root / "state.json",
                                          CONF=self.root, LEASES=self.root, DEVICES=self.root / "devices"))
-        self.enterContext(patch.dict(os.environ, SYSLOG_HOST="nas"))
+        self.enterContext(patch.dict(os.environ, SYSLOG_HOST="nas", ALERT_MAX="3"))
+        self.clock = self.enterContext(patch("time.time", return_value=timestamp("12:04")))
         self.socket = self.enterContext(patch("socket.socket"))
         self.send = self.socket.return_value.__enter__.return_value.sendto
         watch.poll()
@@ -36,8 +47,12 @@ class Watch(unittest.TestCase):
         with self.log.open("a") as out:
             out.writelines(lines)
 
-    def event(self, at, message, **kwargs):
-        self.append(line(at, message, **kwargs))
+    def event(self, at, message, now=None, **kwargs):
+        self.clock.return_value = timestamp(now or at)
+        record = line(at, message, **kwargs)
+        if kwargs.get("app") == "sudo":
+            record = record.replace("sudo 1 - - sudo[1]:", "sudo - - - sudo:")
+        self.append(record)
         watch.poll()
 
     def messages(self):
@@ -87,8 +102,16 @@ class Watch(unittest.TestCase):
         for _ in range(3):
             self.event("15:00", "pam_unix(sudo:auth): authentication failure", app="sudo")
         self.send.assert_not_called()
-        self.event("15:01", bad, app="sudo")
-        self.event("15:02", bad, app="sudo")
+        self.event("15:00", bad, app="sudo")
+        self.send.assert_not_called()
+        for _ in range(2):
+            self.event("15:01", PAM, app="sudo")
+            self.event("15:01", "pam_sss(sudo:auth): received for user test: 10 (User not known)", app="sudo")
+        self.send.assert_not_called()
+        self.event("15:02", PAM, app="sudo")
+        self.event("15:02", "test : (command continued) ; COMMAND=/bin/true", app="sudo")
+        self.event("15:02", COMMAND + " (command continued)", app="sudo")
+        self.event("15:02", COMMAND + " incorrect password", app="sudo")
         self.event("15:03", good, app="sudo")
         self.assertEqual(self.messages(), [
             "Login failed 3 times: local -> node as test (sudo) since 15:01.",
@@ -142,3 +165,120 @@ host reserved {{
         self.event("11:01", FAIL.replace("test", user))
         self.assertEqual(self.messages(), [
             f"Login failed 3 times: a{'b' * 63} ({IP}) -> node as a{'x' * 63} (ssh) since 11:00."])
+
+    def test_session_and_forged_source(self):
+        user = "root from 10.9.9.9 port 1 ssh2"
+        for message in (FAIL, CLOSE, FAIL, OK):
+            self.event("12:00", message.replace("test", user), app="sshd-session",
+                       pid=2 if message == CLOSE else 1)
+        self.assertEqual(len(self.messages()), 2)
+        for message in self.messages():
+            self.assertIn(f"({IP}) -> node as {user} (ssh)", message)
+
+    def test_last_ssh_endpoint(self):
+        user = "root from 10.9.9.9 port 1 ssh2"
+        for message, count in ((FAIL, 1), (OK, 0), (CLOSE, 1)):
+            forged = message.replace("test", user).replace(IP, "2001:db8::1")
+            with self.subTest(message=forged):
+                self.assertEqual(watch.parse("sshd", forged, {}, "1", 1), ("2001:db8::1", user, count))
+
+    def test_invalid_sources_and_trailing_data(self):
+        for message in (FAIL, CLOSE, OK):
+            for bad in (message.replace(IP, "999.0.0.1"), message + " garbage"):
+                with self.subTest(message=bad):
+                    self.assertIsNone(watch.parse("sshd", bad, {}, "1", 1))
+
+    def test_sudo_missing_password_and_ldap(self):
+        for _ in range(3):
+            for message in ("pam_unix(sudo:auth): authentication failure", PAM.replace("failure", "success"),
+                            "pam_unix(sudo:auth): conversation failed", MISSING, PAM):
+                self.event("12:00", message, app="sudo")
+        self.send.assert_not_called()
+        self.event("12:00", MISSING, app="sudo")
+        for _ in range(3):
+            self.event("12:00", PAM, host="other", app="sudo")
+            self.event("12:00", PAM, app="sudo")
+        self.assertEqual(self.send.call_count, 1)
+        self.assertIn("other as test", self.messages()[0])
+        self.event("12:01", PAM, app="sudo")
+        self.event("12:02", COMMAND, app="sudo")
+        self.assertEqual(self.send.call_count, 3)
+        self.assertIn("Login recovered", self.messages()[-1])
+
+    def test_quoted_dhcp_fields(self):
+        when = watch.datetime.fromtimestamp(timestamp("12:00"), watch.timezone.utc)
+        (self.root / "dhcpd.conf").write_text(fr'host a {{ #dev_name "x \" }} host fake {{ fixed-address {IP}; }}"; }}')
+        (self.root / "a.leases").write_text(fr'''
+lease 192.0.2.2 {{
+ client-hostname "x \" }} lease {IP} {{ starts 4 2026/12/31 03:59:00; ends never; }}";
+}}
+lease {IP} {{
+ client-hostname "phone \" }} lease";
+ starts 4 2026/12/31 03:00:00;
+ ends never;
+}}
+''')
+        self.assertEqual(watch.device(IP, when), 'phone " } lease (self-reported)')
+
+    def test_alert_limit(self):
+        for i in range(5):
+            self.event("12:00" if i < 3 else "12:09", REPEAT.replace("2 times", "3 times"),
+                       host=str(i))
+        self.assertEqual(self.send.call_count, 4)
+        self.assertEqual(self.messages()[-1],
+                         f"Login failures from {IP} exceeded 3 alerts, further alerts suppressed for 10 minutes.")
+        self.event("12:10", OK, host="0")
+        self.event("12:10", OK, host="3")
+        self.event("12:18", REPEAT.replace("2 times", "3 times"), host="5")
+        self.assertEqual(self.send.call_count, 4)
+        self.event("12:19", REPEAT.replace("2 times", "3 times"), host="6")
+        self.event("12:20", OK, host="4")
+        self.assertEqual(self.send.call_count, 5)
+
+    def test_sudo_limit_by_host(self):
+        with patch.dict(os.environ, ALERT_MAX="1"):
+            for host in ("node", "other"):
+                for user in ("a", "b", "c"):
+                    for _ in range(3):
+                        self.event("12:00", PAM.replace("test", user), host=host, app="sudo")
+                self.assertIn(f"from {host} exceeded 1 alerts", self.messages()[-1])
+        self.assertEqual(self.send.call_count, 4)
+
+    def test_corrupt_state(self):
+        initial = watch.load()
+        for bad in ("", "{", "{}", json.dumps(dict(initial, offset="1")),
+                    json.dumps(dict(initial, groups={"x": {"last": 1, "times": [4]}}))):
+            with self.subTest(bad=bad):
+                self.send.reset_mock()
+                self.append(line("12:00", REPEAT), line("12:01", FAIL))
+                watch.STATE.write_text(bad)
+                watch.poll()
+                watch.poll()
+                self.assertEqual(watch.STATE.with_suffix(".json.bad").read_text(), bad)
+                self.assertEqual(watch.load()["offset"], self.log.stat().st_size)
+                self.assertEqual(self.messages(), ["Login watch state was corrupt and has been reset."])
+
+    def test_sync_before_replace(self):
+        seen = []
+        with patch("os.fsync", side_effect=lambda fd: seen.append(os.fstat(fd).st_size)):
+            watch.save(watch.load())
+        self.assertEqual(seen, [watch.STATE.stat().st_size])
+
+    def test_fast_host(self):
+        self.event("12:00", REPEAT)
+        self.event("18:00", REPEAT, host="fast", now="12:01")
+        self.event("12:02", FAIL)
+        self.event("18:01", FAIL, host="fast", now="12:02")
+        self.assertEqual(self.send.call_count, 2)
+        self.assertIn("since 12:01.", self.messages()[1])
+
+    def test_backlog(self):
+        self.event("11:00", REPEAT, now="12:00")
+        self.event("11:01", FAIL, now="12:00")
+        self.assertTrue(watch.load()["groups"])
+        self.send.assert_not_called()
+        self.event("12:00", REPEAT)
+        self.event("12:01", FAIL)
+        self.event("12:02", OK, now="12:33")
+        self.assertFalse(watch.load()["groups"])
+        self.assertEqual(self.send.call_count, 1)
