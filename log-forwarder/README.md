@@ -1,6 +1,8 @@
 # log-forwarder:NAS 上的容器紀錄送到 NAS 的 Syslog 伺服器
 
-NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，用 TCP 送到 NAS 內建的 Syslog 伺服器。管理員在 Syslog 檢視器一個地方看所有紀錄，真正的錯誤(Err 以上)才會寄信。決定的經過見 #215。
+NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，用 TCP 送到 NAS 內建的 Syslog 伺服器。管理員在 Syslog 檢視器一個地方看所有紀錄。決定的經過見 #215。
+
+容器和路由器的紀錄一律不寄信：下面判斷出的 Err 以上，送出時都降成 Warning(facility 不變),只保存。只有[寄信白名單](../syslog/README.md#寄信白名單)裡的告警來源會寄信，它們都不經過轉送容器(#433)。
 
 ## 目錄
 
@@ -71,6 +73,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
   - CoreDNS 的 `[ERROR] plugin/errors:`:每一筆轉送失敗的查詢都記一筆(例如上游 `i/o timeout`),上游斷一下就是幾百封信。DNS 能不能查由 Zabbix 監控並通知。CoreDNS 的其他 `[ERROR]`(例如設定載入失敗)仍是 Err。
   - nginx 的「檔案不存在」(`open() "..." failed (2: ...)`,即 404)、`access forbidden by rule`、`directory index of "..." is forbidden`:由外部的請求造成，任何人掃描網頁就會產生。
 - Python 錯誤堆疊只有第一行(`Traceback ...`)是 Err,後面幾行(含最後的例外訊息)是 Info。
+- 上面判斷出 Emerg、Alert、Crit、Err 的紀錄，送出時一律改成 Warning,不寄信。
 
 ## 部署
 
@@ -129,7 +132,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 - NAS 的 Syslog 伺服器設定檔由 QTS 產生，按套用或重開機就會重寫，不能自己加規則;內建的篩選器只把紀錄另存一個檔，不改等級。所以改由轉送容器接收再改等級。
 - 做法:
   - 轉送容器在 UDP 5514 接收(host 網路，來源 IP 不變),只收 `ROUTER_IP` 送來的紀錄，其他來源丟掉。
-  - `user.emerg` 改成 `user.info`(`<14>`),其他等級照原樣;主機名稱、程式名稱照路由器送來的(程式名稱去掉 PID)。
+  - `user.emerg` 改成 `user.info`(`<14>`),Alert、Crit、Err 改成 Warning,其他等級照原樣;主機名稱、程式名稱照路由器送來的(程式名稱去掉 PID)。
   - 多行訊息合成一行，控制字元換成空白。
   - 用 TCP 送到 NAS 的 Syslog 伺服器，和容器紀錄一樣有磁碟暫存。
 - 設定:
@@ -194,7 +197,7 @@ bash log-forwarder/test/deploy-test.sh
 
 ## 限制
 
-- Zabbix server 自己的紀錄沒有等級標記(格式是 `PID:日期:時間 訊息`),一律是 Info,**不會寄信**,例如連不上資料庫。Zabbix 掛掉要靠別的方式發現，這裡只負責集中紀錄;postgres 的 `ERROR:`、`FATAL:`、網頁的 `[error]` 仍會寄信。
+- Zabbix server 自己的紀錄沒有等級標記(格式是 `PID:日期:時間 訊息`),一律是 Info,**不會寄信**,例如連不上資料庫。Zabbix 掛掉要靠別的方式發現，這裡只負責集中紀錄;postgres 的 `ERROR:`、`FATAL:`、網頁的 `[error]` 也只保存不寄信。
 - 送出的格式是 RFC 3164,時間只到秒、沒有年份(見[時間與格式](#時間與格式))。
 - 尚未在 NAS 上確認：紀錄檔是 `<容器 ID>/<容器 ID>-json.log`(docker 的標準位置，管理員帳號沒有權限列出該目錄);部署後檢視器看得到容器紀錄即確認。
 - 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
