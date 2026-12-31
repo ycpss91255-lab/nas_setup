@@ -35,6 +35,41 @@ count() { certutil -d "sql:$1" -L | grep -c '[CTcPpu],\|,,' || true; }
     [ "$(stat -c %a "$CHROME")" = 700 ]
 }
 
+@test "trust-ca:瀏覽器已用 ~/.local/share/pki 的憑證庫時匯入到那裡，不另建 ~/.pki" {
+    browsers
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$T/other.pem" -days 30 -subj "/CN=Other" 2>/dev/null
+    for base in "$HOME" "$HOME/snap/chromium/current"; do
+        mkdir -p "$base/.local/share/pki/nssdb"
+        certutil -d "sql:$base/.local/share/pki/nssdb" -N --empty-password
+        certutil -d "sql:$base/.local/share/pki/nssdb" -A -t "C,," -n "other CA" -i "$T/other.pem"
+    done
+    run s --ca "$T/ca.pem" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    for base in "$HOME" "$HOME/snap/chromium/current"; do
+        [ ! -e "$base/.pki" ]
+        [ "$(flags "$base/.local/share/pki/nssdb")" = "C,," ]
+    done
+    s --check
+    s --remove
+    for base in "$HOME" "$HOME/snap/chromium/current"; do
+        [ ! -e "$base/.pki" ]
+        run flags "$base/.local/share/pki/nssdb"
+        [ "$status" -ne 0 ]
+        certutil -d "sql:$base/.local/share/pki/nssdb" -L -n "other CA" >/dev/null
+    done
+}
+
+@test "trust-ca:~/.pki 與 ~/.local/share/pki 都有時用 ~/.pki，和瀏覽器一致" {
+    browsers
+    mkdir -p "$CHROME" "$HOME/.local/share/pki/nssdb"
+    certutil -d "sql:$CHROME" -N --empty-password
+    certutil -d "sql:$HOME/.local/share/pki/nssdb" -N --empty-password
+    s --ca "$T/ca.pem" --yes
+    [ "$(flags "$CHROME")" = "C,," ]
+    [ "$(count "$HOME/.local/share/pki/nssdb")" -eq 0 ]
+}
+
 @test "trust-ca:重跑不重複匯入" {
     browsers
     s --ca "$T/ca.pem" --yes
