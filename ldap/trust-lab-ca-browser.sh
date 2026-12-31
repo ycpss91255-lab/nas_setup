@@ -23,7 +23,7 @@ usage() {
   snap 版 Chromium        ~/snap/chromium/current/.pki/nssdb
   Firefox(含 snap 版)     每個開過的設定檔。全新安裝、從沒開過的要先開一次
 沒有 certutil 時會問你要不要安裝 libnss3-tools(需要 sudo)。
-重跑不會重複匯入。完成後要重新開啟瀏覽器才會生效。
+執行前先關閉瀏覽器。重跑不會重複匯入。不支援 flatpak 版的瀏覽器。
 TXT
     exit "${1:-1}"
 }
@@ -32,7 +32,8 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
 NICK="lab CA"
-CA=""; MODE=""; ASSUME_YES=0; WORK=""; DBS=()
+CA=""; MODE=""; ASSUME_YES=0; WORK=""; DBS=(); CHANGED=0
+PW_HINT="。Firefox 有設主密碼時,要在終端機執行並輸入主密碼"
 
 set_mode() { [ -z "$MODE" ] || die "--ca、--check、--remove 只能選一個"; MODE="$1"; }
 
@@ -72,19 +73,27 @@ find_dbs() {
 
 fp_of() { openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
 
-nick_of() {
-    local db="$1" want="$2" n
-    while IFS= read -r n; do
-        [ "$(certutil -d "sql:$db" -L -n "$n" -a 2>/dev/null | fp_of)" != "$want" ] || { printf '%s\n' "$n"; return 0; }
-    done < <(certutil -d "sql:$db" -L 2>/dev/null | sed -nE 's/^(.*[^[:space:]])[[:space:]]+[a-zA-Z]*,[a-zA-Z]*,[a-zA-Z]*[[:space:]]*$/\1/p')
-    return 1
+entries() {
+    certutil -d "sql:$1" -L 2>/dev/null | sed -nE 's/^(.*[^[:space:]])[[:space:]]+([a-zA-Z]*,[a-zA-Z]*,[a-zA-Z]*)[[:space:]]*$/\2|\1/p'
 }
 
-trusted() {
-    certutil -d "sql:$1" -L 2>/dev/null | grep -F -- "$2 " | grep -qE '[[:space:]][a-zA-Z]*C[a-zA-Z]*,[a-zA-Z]*,[a-zA-Z]*[[:space:]]*$'
-}
+flags_of() { entries "$1" | awk -v n="$2" '{i = index($0, "|")} substr($0, i + 1) == n {print substr($0, 1, i - 1); exit}'; }
 
-has_nick() { certutil -d "sql:$1" -L -n "$NICK" >/dev/null 2>&1; }
+trusted() { local f; f="$(flags_of "$1" "$2")"; [[ "${f%%,*}" == *C* ]]; }
+
+has_nick() { [ -n "$(flags_of "$1" "$NICK")" ]; }
+
+certs() {
+    local db="$1" e pem one
+    while IFS= read -r e; do
+        pem="$(certutil -d "sql:$db" -L -n "${e#*|}" -a 2>/dev/null)" || continue
+        while [[ "$pem" == *"-----END CERTIFICATE-----"* ]]; do
+            one="${pem%%-----END CERTIFICATE-----*}-----END CERTIFICATE-----"
+            pem="${pem#*-----END CERTIFICATE-----}"
+            printf '%s|%s|%s\n' "$(fp_of <<< "$one")" "$(openssl x509 -noout -subject_hash <<< "$one")" "${e#*|}"
+        done
+    done < <(entries "$db")
+}
 
 clean_ca() {
     [ -r "$CA" ] || die "讀不到 $CA"
@@ -96,19 +105,33 @@ clean_ca() {
 }
 
 import_one() {
-    local name="$1" db="$2" pem="$3" want="$4" nick
+    local name="$1" db="$2" pem="$3" want="$4" subj all other nick flags
     if [ ! -f "$db/cert9.db" ]; then
         ( umask 077; mkdir -p "$db" ) && certutil -d "sql:$db" -N --empty-password || { echo "  失敗    $name:無法建立 $db"; return 1; }
     fi
-    if nick="$(nick_of "$db" "$want")"; then
+    subj="$(openssl x509 -in "$pem" -noout -subject_hash)"
+    all="$(certs "$db")"
+    other="$(awk -F'|' -v f="$want" -v s="$subj" -v n="$NICK" '$1 != f && ($2 == s || $3 == n) {print "          " $3 "  " $1}' <<< "$all" | sort -u)"
+    if [ -n "$other" ]; then
+        echo "  失敗    $name:裡面有同名或同主體的另一張憑證,沒有修改。先刪掉再匯入(名稱是「$NICK」的用 --remove,其他的在瀏覽器裡刪):"
+        echo "$other"
+        return 1
+    fi
+    nick="$(awk -F'|' -v f="$want" '$1 == f {print $3; exit}' <<< "$all")"
+    if [ -n "$nick" ]; then
         if trusted "$db" "$nick"; then echo "  已經有  $name"; return 0; fi
-        certutil -d "sql:$db" -M -t "C,," -n "$nick" && trusted "$db" "$nick" || { echo "  失敗    $name:無法設成信任"; return 1; }
+        flags="$(flags_of "$db" "$nick")"
+        certutil -d "sql:$db" -M -t "C,${flags#*,}" -n "$nick" && trusted "$db" "$nick" || { echo "  失敗    $name:無法設成信任$PW_HINT"; return 1; }
+        CHANGED=1
         echo "  已信任  $name"
         return 0
     fi
-    if has_nick "$db"; then echo "  失敗    $name:已經有另一張「$NICK」,先執行 --remove 再匯入"; return 1; fi
-    certutil -d "sql:$db" -A -t "C,," -n "$NICK" -i "$pem" && [ "$(nick_of "$db" "$want")" = "$NICK" ] && trusted "$db" "$NICK" \
-        || { echo "  失敗    $name:匯入失敗"; return 1; }
+    if ! certutil -d "sql:$db" -A -t "C,," -n "$NICK" -i "$pem" || ! trusted "$db" "$NICK"; then
+        ! has_nick "$db" || certutil -d "sql:$db" -D -n "$NICK" || true
+        echo "  失敗    $name:匯入失敗$PW_HINT"
+        return 1
+    fi
+    CHANGED=1
     echo "  已匯入  $name"
 }
 
@@ -120,16 +143,17 @@ remove_one() {
         certutil -d "sql:$db" -D -n "$NICK" || break
     done
     if has_nick "$db"; then echo "  失敗    $name:移除失敗"; return 1; fi
+    CHANGED=1
     echo "  已移除  $name"
 }
 
 check_one() {
     local name="$1" db="$2"
-    if [ -f "$db/cert9.db" ] && has_nick "$db" && trusted "$db" "$NICK"; then
-        echo "  已信任  $name  $(certutil -d "sql:$db" -L -n "$NICK" -a | fp_of)"
+    if [ -f "$db/cert9.db" ] && trusted "$db" "$NICK"; then
+        echo "  已信任  $name  $(certs "$db" | awk -F'|' -v n="$NICK" '$3 == n {print $1; exit}')"
         return 0
     fi
-    echo "  沒有    $name"
+    echo "  沒有    $name(用網頁或別的名稱匯入的不算)"
     return 1
 }
 
@@ -172,7 +196,7 @@ main() {
             check)  check_one "${d%%|*}" "${d#*|}" || rc=1 ;;
         esac
     done
-    [ "$MODE" = check ] || log "重新開啟瀏覽器後生效"
+    [ "$CHANGED" -eq 0 ] || log "重新開啟瀏覽器後生效"
     return "$rc"
 }
 

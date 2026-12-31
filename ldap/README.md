@@ -391,7 +391,8 @@ bash ldap/trust-lab-ca-browser.sh --check
 bash ldap/trust-lab-ca-browser.sh --remove
 ```
 
-- 完成後重新開啟瀏覽器。Firefox 要先開過一次,才有設定檔可以匯入;有多個設定檔時每個都匯入。
+- 執行前先關閉瀏覽器,完成後再開。Firefox 要先開過一次,才有設定檔可以匯入;有多個設定檔時每個都匯入。
+- 換過 CA 時,要先移除舊的那張才能匯入新的;腳本會停下並列出是哪一張。Firefox 有設主密碼時,執行中會要你輸入。
 - 缺 `libnss3-tools` 時會先問再安裝。含私鑰的檔案會拒絕。重跑不會重複匯入。
 - `--check` 和 `--remove` 只看名稱是 `lab CA` 的憑證;用網頁手動匯入的名稱不同,要在瀏覽器裡刪。
 
