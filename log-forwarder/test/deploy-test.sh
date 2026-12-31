@@ -529,6 +529,12 @@ for f in state extra .other.new; do
 done
 check "remove 保留非空的 state 和不認得的檔案" "keep keep keep" "$(cat "$dir/state/data") $(cat "$dir/extra") $(cat "$dir/.other.new")"
 
+rerun="$WORK/nas/rerun"
+mkdir -p "$rerun/state"
+echo keep > "$rerun/state/data"
+check "移除後只剩 state 時重跑成功" "0 keep" "$(dir="$rerun"; remove -y >/dev/null 2>&1; echo $?) $(cat "$rerun/state/data")"
+rm -rf "$rerun/state"
+check "移除後只剩空目錄時重跑會刪掉" "0 no" "$(dir="$rerun"; remove -y >/dev/null 2>&1; echo $?) $([ -e "$rerun" ] && echo yes || echo no)"
 check "缺少 compose 時說明未停止容器" yes "$(grep -qx '沒有 compose.yaml,未停止容器' <<<"$out" && echo yes || echo no)"
 
 dir="$WORK/nas/guard"
