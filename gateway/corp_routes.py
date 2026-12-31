@@ -340,7 +340,7 @@ def install(path, remove):
     service = SYSTEM / "corp-routes.service"
     script = ROOT / "corp_routes.py"
     if remove:
-        for item in (timer, service, script):
+        for item in (timer, service):
             item.unlink(missing_ok=True)
     else:
         ROOT.mkdir(exist_ok=True)
@@ -351,11 +351,19 @@ def install(path, remove):
         write(service, f"[Service]\nType=oneshot\nSuccessExitStatus=75\nExecStart=/usr/bin/python3 {script} sync\n", 0o644)
         write(timer, "[Timer]\nOnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n", 0o644)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
-    if not remove:
+    if remove:
+        script.unlink(missing_ok=True)
+    else:
         subprocess.run(["systemctl", "enable", "--now", timer.name], check=True)
 
 
 def uninstall(cfg):
+    try:
+        signature = json.loads(STATE.read_text()).get("signature")
+    except (FileNotFoundError, ValueError):
+        signature = None
+    if signature is not None and (signature[0] != cfg["GW"] or signature[2] != cfg["ROUTE_PREFIX"]):
+        sys.exit("GW 或 ROUTE_PREFIX 與上次同步不同，請先改回原設定再移除")
     timer = SYSTEM / "corp-routes.timer"
     service = SYSTEM / "corp-routes.service"
     if timer.exists():
@@ -395,6 +403,8 @@ def main():
     with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.action == "sync":
+            if not Path(__file__).exists():
+                sys.exit("corp_routes.py 已移除，取消同步")
             track(cfg, args.full)
         else:
             with Router(cfg) as api:
