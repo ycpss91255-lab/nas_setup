@@ -599,6 +599,7 @@ run_phase() {
     [ -z "$KEY_ALIAS" ] || SSH_OPTS+=(-o "HostKeyAlias=$KEY_ALIAS")
     [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    [ "${target%@*}" = "$(cfg ADMIN_USER)" ] || SSH_OPTS+=(-o PasswordAuthentication=yes)
     local ts=0 mon=0 gpu=0 staged=0
     phase_has tailscale "$from" "$until" && ts=1
     phase_has monitor "$from" "$until" && mon=1

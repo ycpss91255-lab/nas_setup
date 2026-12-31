@@ -334,6 +334,8 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 遠端階段含 `folders` 時，管理端會先用 `NAS_NFS_ADMIN` 更新 NFS 名單，未設定時只提示手動處理。更新失敗要從該階段開頭續跑。
 
+用 `--login` 的帳號連線時，腳本對那一段的 ssh 加 `-o PasswordAuthentication=yes`，蓋過管理端 ssh 設定裡對一般帳號關掉密碼登入的 `Match` 規則，第一次可以用密碼登入；管理帳號那一段和之後的驗證仍只用 key。
+
 首次用非管理帳號遠端執行全程且未加 `--one-session` 時，先做到 `admin`，再換管理帳號從 `tailscale` 開始。若第二段停在更新名單，`tailscale` 到 `homes` 都還沒做。修好後移除 `--login`，用 `--from tailscale` 續跑，勿照錯誤訊息用 `--from folders`。
 
 | onboard.sh 參數 | 用途 |
