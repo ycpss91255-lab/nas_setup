@@ -8,11 +8,11 @@ usage() {
 用法:
   bash ssh-guide.sh collect --hosts FILE [--password-file FILE] [--ssh-opt OPT]...
   bash ssh-guide.sh build --template FILE --map FILE --access FILE --out DIR [--pdf-cmd CMD]
-  bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR [--admin-group NAME] [--dry-run]
+  bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR [--gid-host ADDR] [--admin-group NAME] [--dry-run]
 
   collect  主機清單每行「主機名稱 ssh目的地」。輸出以 Tab 分隔的主機名稱與群組清單，有略過時回傳 3。
   build    對照檔每行「代號=群組」。轉檔指令從 stdin 讀 Markdown tar，從 stdout 回傳 PDF tar。
-  publish  發布對照檔列出的指南到既有目錄。--dry-run 只列出遠端指令。
+  publish  發布對照檔列出的指南到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機，預設在 NAS 查詢。--dry-run 只列出遠端指令。
 TXT
     exit "${1:-1}"
 }
@@ -20,9 +20,9 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD=""
-NAS="" DEST="" ADMIN=administrators DRY=0
+NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0
 SSH_OPTS=() CODES=()
-declare -A GROUP_MAP=()
+declare -A GROUP_MAP=() GIDS=()
 
 parse() {
     while (($#)); do
@@ -41,6 +41,7 @@ parse() {
             build:--map|publish:--map) MAP=$2 ;;
             build:--out|publish:--out) OUT=$2 ;;
             publish:--nas) NAS=$2 ;;
+            publish:--gid-host) GID_HOST=$2 ;;
             publish:--dest) DEST=$2 ;;
             publish:--admin-group) ADMIN=$2 ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
@@ -186,6 +187,29 @@ quote() {
     printf "'%s'" "${1//\'/\'\\\'\'}"
 }
 
+lookup_gids() {
+    local code group gid entries cmd='getent group' LC_ALL=C
+    local -A by_group=()
+    for code in "${CODES[@]}"; do
+        cmd+=" $(quote "${GROUP_MAP[$code]}")"
+        if ((DRY)); then GIDS[$code]="<gid:$code>"; fi
+    done
+    if ((DRY)); then
+        printf 'ssh -o BatchMode=yes -- %s %s\n' "$(quote "$GID_HOST")" "$(quote "$cmd")"
+        return
+    fi
+    entries=$(ssh -o BatchMode=yes -- "$GID_HOST" "$cmd" </dev/null) || die "查詢群組 gid 失敗"
+    while IFS=: read -r group _ gid _; do
+        [[ -n $group && $gid =~ ^[0-9]+$ ]] || die "群組 gid 不合法:$group"
+        by_group[$group]=$gid
+    done <<< "$entries"
+    for code in "${CODES[@]}"; do
+        group=${GROUP_MAP[$code]}
+        GIDS[$code]=${by_group[$group]:-}
+        [[ -n ${GIDS[$code]} ]] || die "查不到 $code 的群組"
+    done
+}
+
 remote_commands() {
     local i code
     cat <<SH
@@ -198,12 +222,16 @@ umask 077
 SH
     for i in "${!CODES[@]}"; do
         code=${CODES[i]}
-        cat <<SH
+        if [[ -n $GID_HOST ]]; then
+            printf "gid%s='%s'\n" "$i" "${GIDS[$code]}"
+        else
+            cat <<SH
 entry=\$(getent group $(quote "${GROUP_MAP[$code]}")) || { echo '錯誤:查不到 $code 的群組' >&2; exit 1; }
 gid$i=\$(printf '%s\n' "\$entry" | cut -s -d: -f3)
 case "\$gid$i" in ''|*[!0-9]*) echo '錯誤:$code 的 gid 不合法' >&2; exit 1 ;; esac
-[ ! -L './$code' ] || exit 1
 SH
+        fi
+        echo "[ ! -L './$code' ] || exit 1"
     done
     cat <<'SH'
 tmp=$(mktemp -d ./.guide.XXXXXXXX)
@@ -236,6 +264,7 @@ publish() {
     local files=()
     [[ -n $NAS && -n $DEST ]] || die "要給 --nas 和 --dest"
     [[ $ADMIN != *[:,]* && $ADMIN != *$'\n'* ]] || die "管理群組格式不對"
+    if [[ -n $GID_HOST ]]; then lookup_gids; fi
     cmd=$(remote_commands)
     if ((DRY)); then
         printf '%s\n' "$cmd"

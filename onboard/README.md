@@ -647,7 +647,9 @@ bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > acces
 bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --out out --pdf-cmd convert-guide
 ```
 
-先預覽 NAS 指令，確認後移除 `--dry-run`。目的地須已存在。發布只傳送對照檔中各代號的 Markdown 和 PDF，並依 NAS 查到的群組 GID 設定 ACL。
+先預覽 NAS 指令，確認後移除 `--dry-run`。目的地須已存在。發布只傳送對照檔中各代號的 Markdown 和 PDF，預設依 NAS 查到的群組 GID 設定 ACL。
+
+若 NAS 查不到 LDAP 群組，可加上 `--gid-host <SSH 目的地>`，由工作站透過 SSH 向使用相同 GID 的 SSSD 主機一次查詢所有群組，缺少群組或 GID 非純數字時會在連線 NAS 前停止。搭配 `--dry-run` 時不連線，僅列出查詢指令與使用 `<gid:代號>` 佔位的 NAS 指令。
 
 ```bash
 bash onboard/ssh-guide.sh publish --out out --map map --nas host-nas --dest /guides --admin-group grp-admin --dry-run
