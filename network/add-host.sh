@@ -766,6 +766,17 @@ if [ ${#MULTI[@]} -gt 0 ]; then
     exit 0
 fi
 
+rename_state() {
+    local action="$1"
+    shift
+    python3 "$HERE/rename_state.py" "$action" "${C[BACKUP_DIR]}/rename-host/$old-$NEW.state" "$old" "$NEW" \
+        "${RENAME_HOSTID:-}" "${C[SSH_CONF]}" "${C[SSH_PREFIX]}" "${C[DOMAIN]}" "$@"
+}
+
+if [ "$ACTION" = rename ]; then
+    old="$NAME"
+    rename_state preflight
+fi
 [ "$DRY" = 1 ] || lock
 fetch_nas
 parse_dhcp
@@ -844,13 +855,6 @@ rename_add() {
     DHCP_VERIFIED=1
 }
 
-rename_state() {
-    local action="$1"
-    shift
-    python3 "$HERE/rename_state.py" "$action" "${C[BACKUP_DIR]}/rename-host/$old-$NEW.state" "$old" "$NEW" \
-        "${RENAME_HOSTID:-}" "${C[SSH_CONF]}" "${C[SSH_PREFIX]}" "${C[DOMAIN]}" "$@"
-}
-
 rename_host() {
     local row="" kind base old="$NAME" current saved
     DHCP_VERIFIED=0
@@ -858,6 +862,7 @@ rename_host() {
         if res_by 0 "$NEW" >/dev/null; then
             [ "$(res_by 0 "$NEW")" = "$NEW|${row#*|}" ] || die "$NEW 已有 DHCP 保留"
             [ -f "${C[BACKUP_DIR]}/rename-host/$old-$NEW.state" ] || die "$NEW 已有 DHCP 保留，缺少改名狀態檔"
+            [ "${C[DHCP_MODE]}" = api ] || die "DHCP 小幫手無法自動刪除並存的舊名，請核對 MAC/IP 後手動處理"
         fi
         NEED+=(dhcp)
     else
@@ -917,7 +922,7 @@ rename_host() {
         WNAME="${C[HOSTS_PREFIX]}.$NEW"
         wait_hosts present "$IP"
     fi
-    check_list present
+    if awk -v n="$NEW" '$1==n{found=1} END{exit !found}' "$WORK/list.new"; then check_list present; fi
     report_fails "$old -> $NEW 驗證失敗"
     rename_state dns
     if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}" "$WORK/ssh.orig"; fi

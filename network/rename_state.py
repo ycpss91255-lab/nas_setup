@@ -50,7 +50,9 @@ def profile(conf, prefix, domain, name, new):
         line = line.partition("#")[0]
         if re.match(r"(?i)^\s*match\s", line):
             for value in re.findall(r"(?i)\buser\s+(\S+)", line):
-                users.update(u.lstrip("!") for u in value.split(",") if re.fullmatch(r"!?[\w.-]+", u))
+                for u in value.strip("\"'").split(","):
+                    if re.fullmatch(r"!?[\w.-]+", u):
+                        users.add(u.lstrip("!"))
     rows = []
     for user in sorted(users):
         for target in (name, prefix + "." + name):
@@ -59,13 +61,19 @@ def profile(conf, prefix, domain, name, new):
             fields = []
             for line in out.splitlines():
                 key, _, value = line.partition(" ")
-                if key == "hostkeyalias":
+                if key in ("hostname", "hostkeyalias") and not re.fullmatch(r"(?:\d+\.){3}\d+", value):
                     if value == name or value.endswith("." + name):
                         value = value[:-len(name)] + new
                     elif value == name + "." + domain:
                         value = new + "." + domain
-                if key in ("user", "identityfile", "hostkeyalias"):
+                if key in ("hostname", "user", "identityfile", "hostkeyalias"):
                     fields.append((key, value))
+            if name != new:
+                dest = target[:-len(name)] + new
+                proposed = subprocess.check_output([*cmd[:-1], dest], text=True)
+                for hostname in re.findall(r"^hostname (.+)$", proposed, re.M):
+                    if hostname != dest and ("hostname", hostname) not in fields:
+                        raise ValueError(f"ssh -G {dest} 已指向 {hostname}")
             if not any(k == "user" for k, _ in fields):
                 raise ValueError("ssh -G 缺少 user")
             rows.append((user, fields))
@@ -81,11 +89,16 @@ def initial(old, new, mac, ip, hostid, conf, prefix, domain):
 def network(action, filename, old, new, hostid, conf, prefix, domain, current="", mac="", ip=""):
     path = Path(filename)
     state = load(path, old, new)
+    if action == "preflight":
+        if state is None:
+            profile(conf, prefix, domain, old, new)
+        return
     if state is None:
         if current != old or hostid:
             raise ValueError("缺少改名狀態檔，無法續跑")
         if action == "init":
-            save(path, initial(old, new, mac, ip, "", conf, prefix, domain), create=True)
+            candidate = initial(old, new, mac, ip, "", conf, prefix, domain)
+            save(path, candidate, create=True)
         return
     if state["hostid"] != hostid:
         raise ValueError("狀態檔 hostid 不符")
@@ -107,7 +120,7 @@ def network(action, filename, old, new, hostid, conf, prefix, domain, current=""
         state["dhcp"] = "running"
     elif action == "ssh":
         if profile(conf, prefix, domain, new, new) != state["profile"]:
-            raise ValueError("ssh -G 帳號、金鑰或 HostKeyAlias 不同")
+            raise ValueError("ssh -G 目的地、帳號、金鑰或 HostKeyAlias 不同")
         if not hostid:
             state["status"] = "done"
     elif action == "dhcp":
