@@ -403,22 +403,25 @@ def allow():
     nets = ", ".join(c["CORP_SSH_NETS"].split(","))
     current_rules, _ = rules()
     spoof = current_rules.pop("corp-antispoof")
-    chain_name = " ".join(chain)
-    commands = []
+    if nets == "any":
+        chain_name = " ".join(chain)
+        commands = []
+    elif spoof:
+        raise ValueError(t("Duplicate or mismatched corp-antispoof rule", "corp-antispoof 規則重複或內容不符"))
     for tag, existing in current_rules.items():
         if not existing:
             source = "" if tag == "corp-ping" or nets == "any" else f"ip saddr {{ {nets} }} "
             rule = f'iifname "{c["CORP_IF"]}" {source}{filters[tag]}'
-            commands.append(f'insert rule {chain_name} {rule} comment "{tag}"')
+            if nets == "any":
+                commands.append(f'insert rule {chain_name} {rule} comment "{tag}"')
+            else:
+                run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
         elif not matches_rule(existing, c, tag):
             raise ValueError(t(f"Duplicate or mismatched {tag} rule", f"{tag} 規則重複或內容不符"))
     if nets == "any":
         commands.append(f'insert rule {chain_name} {antispoof_rule(c)} comment "corp-antispoof"')
         for handle in spoof:
             commands.append(f"delete rule {chain_name} handle {handle}")
-    elif spoof:
-        raise ValueError(t("Duplicate or mismatched corp-antispoof rule", "corp-antispoof 規則重複或內容不符"))
-    if commands:
         run("nft", "-f", "-", input="\n".join(commands) + "\n")
     save_mode("allow")
 
