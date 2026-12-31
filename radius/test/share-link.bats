@@ -578,8 +578,11 @@ PY
     [ "$status" -ne 0 ]
     grep -q 'func=delete_share' "$REQ"
     [ "$(grep -c 'func=get_share_list' "$REQ")" -ge 2 ]
+    [[ "$output" != *已撤銷* ]]
+    [[ "$output" == *無法確認* ]]
     wait_syslog 2
-    grep -F "revoke to=王小明 ssid=$sid" "$T/syslog"
+    grep -E "revoke to=王小明 ssid=$sid expire=[^ ]+ status=unconfirmed by=$USER\$" "$T/syslog"
+    grep -F "$sid" "$DB"
 }
 
 @test "SID 格式錯誤仍會登出" {
