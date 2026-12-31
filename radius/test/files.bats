@@ -44,3 +44,11 @@
     grep -q 'tar_image_id' test/run.sh
     ! grep -q "{{.Id}}" test/run.sh
 }
+
+@test "端對端測試自己指定 LDAP 查詢帳號，不靠 compose.yaml 的預設值" {
+    cd /repo/radius/test
+    user="$(sed -n 's/^      LDAP_BIND_USER: "\(.*\)"$/\1/p' compose.test.yaml)"
+    [ -n "$user" ]
+    grep -qF "user $user \"\$READER_PW\"" ldap.sh
+    ! grep -qF "LDAP_BIND_USER: \"$user\"" ../compose.yaml
+}
