@@ -20,7 +20,7 @@ SYSLOG_PORT="${SYSLOG_PORT:-514}"
 case "$SYSLOG_HOST" in
     -* | *[!A-Za-z0-9.:-]*) echo "SYSLOG_HOST 只能有英數字、點、冒號、減號:$SYSLOG_HOST" >&2; exit 1 ;;
 esac
-for addr in $(getent -A ahosts "$SYSLOG_HOST" | awk '{print $1}'); do
+for addr in $({ getent -A ahosts "$SYSLOG_HOST" 2>/dev/null || getent ahosts "$SYSLOG_HOST"; } | awk '{print $1}'); do
     case "$addr" in
         127.* | ::1 | 0.0.0.0 | :: | ::ffff:127.* | ::ffff:0.0.0.0) syslog_local ;;
     esac
