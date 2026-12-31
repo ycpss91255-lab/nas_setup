@@ -38,7 +38,14 @@ case "$*" in
         touch "$T/added" ;;
     "device wifi rescan ifname "*) exit 0 ;;
     "-t -e no -f SSID device wifi list ifname "*) printf '%s\n' "${FAKE_SSIDS-LabWiFi}" ;;
-    "connection delete "*) [ -n "${NM_DOWN:-}" ] && exit 8; rm -f "$T/added"; unset EXIST_UUID ;;
+    "connection delete "*)
+        [ -n "${NM_DOWN:-}" ] && exit 8
+        if [ -n "${DELETE_ERR:-}" ]; then
+            echo "Warning: ignored" >&2
+            echo "Error: $DELETE_ERR" >&2
+            exit 7
+        fi
+        rm -f "$T/added"; unset EXIST_UUID ;;
     "connection edit "*)
         printf '%s\n' "${XDG_CACHE_HOME:-}" > "$T/edit-cache"
         [ -n "${INTERRUPT:-}" ] && { kill -TERM "$PPID"; exit 1; }
@@ -352,6 +359,35 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
     a="$(grep -n '^connection add ' "$T/calls" | cut -d: -f1)"
     [ -n "$d" ] && [ "$d" -lt "$a" ]
     [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-new ]
+}
+
+check_delete_failure() {
+    record LabWiFi uuid-old
+    mkdir "$HOME/.cert"
+    cp "$KIT/Linux/wifi-ca.pem" "$(ca_path)"
+    EXIST_UUID=uuid-old DELETE_ERR="$1" run bash "$S" --user alice "${@:2}" <<< pw
+    [ "$status" -ne 0 ]
+    grep -qx 'connection delete uuid-old' "$T/calls"
+    [[ "$(calls)" != *"connection add "* ]]
+    [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-old ]
+    cmp "$KIT/Linux/wifi-ca.pem" "$(ca_path)"
+}
+
+@test "重跑時權限不足，提示舊連線未刪除並從桌面重跑" {
+    check_delete_failure "Failed to delete connection: Insufficient privileges"
+    [[ "$output" == *"old connection"*"not deleted"* || "$output" == *"could not delete the old connection"* ]]
+    [[ "$output" == *"Log in to the desktop on this computer"*"open a terminal"*"run this script again without SSH"* ]]
+}
+
+@test "重跑時權限不足，--lang zh 提示舊連線未刪除並從桌面重跑" {
+    check_delete_failure "Failed to delete connection: Insufficient privileges" --lang zh
+    [[ "$output" == *舊*連線*沒有刪除* || "$output" == *沒有刪除舊*連線* ]]
+    [[ "$output" == *"在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行"* ]]
+}
+
+@test "重跑時刪除舊連線遇到其他錯誤，顯示 nmcli 的 Error 行且不提 SSH" {
+    check_delete_failure "Failed to delete connection: Device busy"
+    [[ "$output" == *"Error: Failed to delete connection: Device busy"* && "$output" != *SSH* ]]
 }
 
 @test "同名但不是這個腳本建立的連線不動，停止，也不寫 CA" {
