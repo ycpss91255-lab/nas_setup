@@ -180,7 +180,10 @@ class State:
             elif params[key] not in created:
                 ident = params[key]
                 saved = before.setdefault(obj, {})
-                missing = params.keys() - saved.get(ident, {}).keys() - {"templates_clear", "bind_password"}
+                baseline = saved.get(ident, {})
+                if "status" in baseline and "status" not in params:
+                    params = dict(params, status=baseline["status"])
+                missing = params.keys() - baseline.keys() - {"templates_clear", "bind_password"}
                 if missing or obj == "host" or params.keys() & COLLECTION_FIELDS.keys():
                     row = self.call(obj + ".get", {key + "s": [ident], "output": "extend",
                                                    **SELECT.get(obj, {})}, auth)[0]
@@ -250,7 +253,7 @@ def restore_users(call, auth, baseline, directories, restored):
         call("user.delete", jit, auth)
     for user in users:
         ident = user["userid"]
-        if ident in baseline and user["userdirectoryid"] in restored:
+        if user["userdirectoryid"] in restored:
             try:
                 call("user.provision", [ident], auth)
             except Exception as e:
@@ -308,6 +311,9 @@ def restore(call, auth, data, order, log=print):
                 if obj == "dashboard":
                     restore_dashboard(call, auth, params, data.get("dashboard_refs", {}).get(ident, {}), problems)
                 call(obj + ".update", params, auth)
+            else:
+                log(f"warning: {obj} {ident} missing, skipping restore. If deleted intentionally, "
+                    "no action needed. Otherwise restore it manually from backup.")
         if obj == "userdirectory" and (existing or "users" in data):
             restore_users(call, auth, data.get("users", {}), existing, saved.keys() & rows.keys())
         if existing:

@@ -342,7 +342,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
    tools/check-images.sh --nas <SSH 目標> monitor/zabbix/images.lock
    ```
    `alert`、`agent` 設了 `pull_policy: never`,NAS 上沒有映像檔時直接失敗，不會去拉。
-3. Container Station → 應用程式 `zabbix` → 編輯，依 [`compose.yaml`](compose.yaml) 更新告警相關段落，保留 `setup` 的 LDAP 設定(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, cert, self, syslog`。
+3. Container Station → 應用程式 `zabbix` → 編輯，依 [`compose.yaml`](compose.yaml) 更新告警相關段落，更新 `zabbix-setup.py` 時也要在 `setup` 服務加上 `/share/Container/monitor/zabbix/zabbix_state.py:/opt/zabbix/zabbix_state.py:ro` 掛載，保留 `setup` 的 LDAP 設定(多了 `alert`、`agent` 服務,`server` 多掛 `alertscripts`)→ 更新。`zabbix-alert` 跑完會停止，log 最後一行是 `alert done: dns, nas, cert, self, syslog`。
 4. 確認:
    - DNS:Zabbix 網頁「監測 → 最新資料」主機 `Lab DNS`,`DNS UDP answer` / `DNS TCP answer` 是 1,`DNS A record` 有預期位址。是 0 就是 `zabbix-agent` 容器連不到 NAS 的 53 埠:SSH 到 NAS 執行 `<docker 路徑> exec zabbix-agent zabbix_agent2 -t 'net.dns[<NAS_IP>,<名稱>,A,2,2,tcp]'` 確認。
    - 告警：網頁「告警 → 媒體類型」→ `Lab syslog` → 測試(主旨填 `PROBLEM`,訊息填 `host=node-01`、`trigger=test`、`severity=High`、`event=1`、`trigger_id=1` 各一行),NAS 的 Syslog(`/share/syslog/messages`)要多一行 `zabbix-alert: Monitoring alert: node-01 has an unclassified problem (event 1), see the monitoring web page.`。
@@ -371,6 +371,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ## 限制
 
+- 若程式在 Zabbix 建立物件後、寫入狀態檔前中斷，狀態檔不會記錄該物件，`remove` 會留下它，請手動確認並清理。
 - **只在 Zabbix 的網頁和 API 隔離**。各節點的 node-exporter `:9100` 沒有登入保護，在區網直接抓還是看得到(見 monitor/README.md 的[安全](../README.md#安全9100-沒有登入保護))。
 - 一般使用者用 `user.get` 看得到「跟自己在同一個 user group」的其他帳號名稱(網頁沒有這個畫面;API 對 `Read-only user` 關閉)。
 - 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
@@ -390,7 +391,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 - setup 預設寫到 `$SECRETS_DIR/state/setup.json`（NAS 上的 `secrets/state/setup.json`），可用 `SETUP_STATE` 指定檔案。
 - alert 預設寫到 `/run/zabbix/state/alert.json`，可用 `ALERT_STATE` 指定檔案。請先建立 NAS 上的 `/share/Container/monitor/zabbix/state` 並讓 alert 容器可寫入。自訂路徑也要有可寫的持久掛載，移除時使用相同路徑。
 
-狀態檔寫入失敗時，腳本會停止套用。若一開始就無法寫入，腳本不會變更 Zabbix 設定。缺少狀態檔時，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。
+狀態檔寫入失敗時，腳本會停止套用。若一開始就無法寫入，腳本不會變更 Zabbix 設定。若原有物件已不存在，`remove` 會警告並列出類型與 ID，略過該物件後繼續還原。若為誤刪，請從備份手動還原。缺少狀態檔時，`remove` 會印出訊息、跳過所有 API 寫入並以 0 結束。
 
 **舊版環境升級前請先停止 provision。** 若偵測到舊版已套用但沒有狀態檔，腳本會警告並以新版第一次套用前的狀態為還原點。若既有 `LDAP` 目錄的 `bind_dn` 與設定不同，setup 會拒絕套用，因為 API 讀不回原密碼。請先手動調整 `bind_dn` 或將目錄改名。還原既有目錄時，setup 會使用 `secrets/ldap_bind_password`，請確認該密碼仍適用。
 
@@ -408,7 +409,7 @@ docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py re
 - alert 只撤銷實際新增或解除的伺服器範本連結，不讀目前的 `SELF_UNLINK`。alert 解除範本時會清除該範本的監控項與歷史資料，`remove` 重新連結範本後無法還原歷史資料，儀表板會改指向新建立的監控項。還原既有動作、媒體類型及 Admin 通知設定，依記錄的 ID 刪除新建物件。
 - provision 使用唯讀掛載，服務角色只能呼叫 `user.get` 和 `user.provision`。其 `remove` 只印說明，不呼叫 API。
 - setup 先還原驗證與資料保留設定，再還原儀表板頁面、元件、分享權限及其他既有物件。若儀表板引用找不到唯一對應，會暫時移除該欄位，完成其餘還原後回報失敗並保留狀態檔，供修正後重試。
-- setup 會保留既有主機，只撤銷套用造成的群組與範本變更。還原 LDAP 目錄後，setup 會刪除新建目錄下套用後才出現的 JIT 帳號，依還原後的目錄對應重新同步既有佈建帳號的角色與群組，再刪除新建目錄。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
+- setup 會保留既有主機，只撤銷套用造成的群組與範本變更。還原 LDAP 目錄後，setup 會刪除新建目錄下套用後才出現的 JIT 帳號，只對還原的既有目錄重新同步所有佈建帳號的角色與群組（含套用後才首次登入的帳號），再刪除新建目錄。其他新增物件依記錄的 ID 刪除，Admin 密碼維持不變。
 
 ### 刪除整個應用程式
 
@@ -423,10 +424,12 @@ docker compose -p zabbix run --rm setup python -u /opt/zabbix/zabbix-setup.py re
 |---|---|
 | `compose.yaml` | Container Station 用:db、server、web、setup、provision、alert、agent |
 | `ldap.conf` | 掛進 zabbix-web:用 `ldap-ca.pem` 驗證 NAS 的 LDAP 憑證 |
+| `zabbix_state.py` | setup 與 alert 共用的狀態記錄與還原邏輯 |
 | `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽與群組儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
 | `zabbix-alert.py` | 一次性：依 `alert.env` 建立 DNS、NAS 與憑證檢查、自我監控與 Syslog 告警(見[告警與服務檢查](#告警與服務檢查zabbix-alert)) |
 | `alert.env.example` | `alert.env` 的範例(實際的 `alert.env` 只放在 NAS) |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
 | `nodes.yml.example` | `nodes.yml` 的範例(實際的 `nodes.yml` 只放在 NAS) |
+| `../test/zabbix-remove.bats` | 用假的 Zabbix API 測試重複套用、變更設定與移除還原 |
 | `../test/zabbix-setup.bats`、`../test/zabbix-fake.py` | 用假的 Zabbix API 跑 `zabbix-setup.py`,檢查 host group、權限、儀表板的呼叫(`test/run.sh monitor/test/zabbix-setup.bats`) |

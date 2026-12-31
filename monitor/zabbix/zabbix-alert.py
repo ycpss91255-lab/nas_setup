@@ -185,7 +185,7 @@ def own(objects):
     return [o for o in objects if o.get("templateid", "0") == "0" and o.get("flags", "0") == "0"]
 
 
-def sync_items(auth, hostid, items):
+def sync_checks(auth, hostid, items, triggers):
     current = {i["key_"]: i["itemid"] for i in own(call("item.get", {
         "output": ["itemid", "key_", "templateid", "flags"], "hostids": [hostid],
         "inherited": False}, auth))}
@@ -198,6 +198,7 @@ def sync_items(auth, hostid, items):
             state.write("item.update", dict(params, itemid=current[params["key_"]]), auth)
         else:
             current[params["key_"]] = state.write("item.create", dict(params, hostid=hostid), auth)["itemids"][0]
+    sync_triggers(auth, hostid, triggers)
     stale = [i for k, i in current.items() if k not in keys]
     if stale:
         state.write("item.delete", stale, auth)
@@ -279,11 +280,11 @@ def section_dns(auth, conf):
     keys = {p: f"net.dns[{{$LAB_DNS_SERVER}},{{$LAB_DNS_NAME}},A,2,2,{p}]" for p in ("udp", "tcp")}
     record = "net.dns.record[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]"
     available = "zabbix[host,agent,available]"
-    sync_items(auth, hostid, [dict(i, type="0", interfaceid=ifid, timeout=AGENT_ITEM_TIMEOUT) for i in (
+    items = [dict(i, type="0", interfaceid=ifid, timeout=AGENT_ITEM_TIMEOUT) for i in (
         simple("DNS UDP answer", keys["udp"], "3", delay),
         simple("DNS TCP answer", keys["tcp"], "3", delay),
         simple("DNS A record", record, "4", delay),
-    )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")])
+    )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")]
     h = f"/{DNS_HOST}/"
     agent_down = "Lab DNS: checker agent unavailable"
     no_answer = "Lab DNS: no answer"
@@ -303,7 +304,7 @@ def section_dns(auth, conf):
         "expression": f"find({h}{record},,\"regexp\",\"{{$LAB_DNS_EXPECT_RE}}\")=0",
         "priority": "4",
     })
-    sync_triggers(auth, hostid, triggers)
+    sync_checks(auth, hostid, items, triggers)
     set_dependencies(auth, hostid, {no_answer: agent_down})
     log(f"dns: {DNS_HOST} with {len(triggers)} triggers")
 
@@ -327,8 +328,7 @@ def section_nas(auth, conf):
         items.append(simple(f"TCP {p}", key, "3", delay))
         triggers.append({"description": f"NAS: TCP {p} not answering",
                          "expression": f"max({h}{key},#3)=0", "priority": "3"})
-    sync_items(auth, hostid, items)
-    sync_triggers(auth, hostid, triggers)
+    sync_checks(auth, hostid, items, triggers)
     set_dependencies(auth, hostid, {f"NAS: TCP {p} not answering": "NAS: no ICMP reply" for p in ports})
     log(f"nas: {NAS_HOST} with ping and {len(ports)} tcp port(s)")
 
@@ -426,8 +426,7 @@ def section_cert(auth, conf):
         "priority": priority,
         "expression": f"{{$CA_NOT_AFTER}}-now()<{{$CA_WARN_DAYS}}*86400 and last({h}cert.not_after[{ports[0]}])>0",
     })
-    sync_items(auth, hostid, items)
-    sync_triggers(auth, hostid, triggers)
+    sync_checks(auth, hostid, items, triggers)
     set_dependencies(auth, hostid, dependencies)
     log(f"cert: {CERT_HOST} with {len(ports)} TLS port(s)")
 
