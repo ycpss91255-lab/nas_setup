@@ -265,6 +265,7 @@ id <管理帳號>
     - 例外:`CLASS_<類別>_PASSWORD_LOGIN_OK` 列出的帳號(owner 同意保留密碼登入)只列出、不算問題
   - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
+  - sssd 每個網域都要用 `access_provider = simple`，且 `simple_allow_groups` 或 `simple_allow_users` 至少一份非空
   - Wi-Fi 群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers。docker socket 的 ACL 不算：沒有登入權限就用不到 docker
   - 不用 `DenyGroups` 擋 Wi-Fi 群組：同時在可登入群組的人照常能登入，規則是「Wi-Fi 群組不給任何主機權限」
@@ -339,7 +340,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
 
-- `monitor`:電腦端依目標機器的架構 `docker pull --platform` 固定版本的 node-exporter 映像檔，存成 `node-exporter.tar`;目標機器先 `docker load`,確認載入的映像檔架構和這台相同，再執行 `install-node-exporter.sh here`(它用 tag 比對，載入的映像檔可以直接用)。電腦端要有 docker;pull 改到電腦上原本就有的同一個 tag 時,save 之後會把 tag 改回原本的映像檔。
+- `monitor` 依目標架構讀取 `monitor/client/images-<amd64|arm64>.lock`。管理電腦用 Docker 按 digest 拉取 node-exporter，掛上安裝腳本指定的 tag，存成 `node-exporter.tar` 後還原原有的 tag。管理電腦先比對 lock 的 Image ID，目標機器在 `docker load` 後確認架構並再次比對 Image ID，通過才安裝。兩端都從 `docker save` 的 `manifest.json` 讀取設定檔的 SHA-256，因為使用 containerd 儲存映像檔時，`docker inspect` 的 `.Id` 可能是 manifest digest。lock 只保證載入的映像檔；主機上已有同 tag、同參數的容器在執行時，安裝腳本不會重建容器。
 - `rootless`:`engine` 步驟裝好官方的 `docker-ce-rootless-extras` 後不用準備。`engine` 跳過、又連不到 docker.com 的 docker-ce 機器,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 

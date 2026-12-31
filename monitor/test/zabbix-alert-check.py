@@ -50,7 +50,7 @@ def check_ldaps(name, expected):
     directory = {
         "name": "LDAPS test", "idp_type": "1", "host": "ldaps://" + name, "port": "636",
         "base_dn": "ou=people,dc=example,dc=com", "search_attribute": "uid",
-        "bind_dn": "uid=ldap-reader,ou=people,dc=example,dc=com",
+        "bind_dn": "uid=reader,ou=people,dc=example,dc=com",
         "bind_password": "test-bind-password", "start_tls": "0"
     }
     directory_id = call("userdirectory.create", directory, auth)["userdirectoryids"][0]
