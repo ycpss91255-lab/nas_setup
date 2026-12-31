@@ -108,6 +108,12 @@ cp radius/share-link.conf.example YOUR_WORK_DIR/share-link.conf
 chmod 600 YOUR_WORK_DIR/share-link.conf
 ```
 
+在 NAS 上建立放對應表的資料夾(只有管理員能讀寫),`YOUR_NAS_SSH` 換成 NAS 的 SSH 別名、`YOUR_DIR` 換成 `LINK_DB` 所在的資料夾。
+
+```bash
+ssh YOUR_NAS_SSH 'mkdir -p YOUR_DIR && chmod 700 YOUR_DIR'
+```
+
 將管理員密碼存到獨立檔案的第一行，限制檔案權限。
 
 ```bash

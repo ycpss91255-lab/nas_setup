@@ -170,7 +170,9 @@ def current_links():
     while True:
         body = "start={}&limit=100&sort=filename&dir=ASC".format(start)
         page = json.loads(request("get_share_list", "--data", body))
-        total, rows = int(page["total"]), page["datas"]
+        total, rows = int(page["total"]), page.get("datas")
+        if rows is None and total == 0:
+            rows = []
         if total < 0 or not isinstance(rows, list) or page.get("status", 1) != 1:
             fail("讀取分享清單失敗")
         for row in rows:
@@ -276,7 +278,7 @@ def list_or_revoke():
         save(key)
     except Exception:
         fail("已撤銷 {}，但更新對應表失敗".format(key))
-    print(key, names.get(key, ""), sep="\t")
+    print(key, links[key], names.get(key, ""), sep="\t")
 
 try:
     if action == "create":
@@ -291,20 +293,12 @@ printf %s "$code" | PYTHONUTF8=1 "$python" -c "$program" "$action" "$target" "$d
 NAS
 )
 
-send_syslog() {
-    if [[ -n ${SHARE_LINK_SYSLOG_CMD:-} ]]; then
-        bash -c "$SHARE_LINK_SYSLOG_CMD"
-    else
-        timeout 5 bash -c 'cat > "/dev/tcp/$0/$1"' "$SYSLOG_HOST" "$SYSLOG_PORT"
-    fi
-}
-
 notify() {
     local stamp host
     stamp=$(LC_ALL=C date '+%b %e %H:%M:%S')
     host=$(hostname -s 2>/dev/null || hostname)
     if ! printf '<13>%s %s share-link: %s by=%s\n' "$stamp" "$host" "$1" "$USER" |
-        send_syslog 2>/dev/null; then
+        timeout 5 bash -c 'cat > "/dev/tcp/$0/$1"' "$SYSLOG_HOST" "$SYSLOG_PORT" 2>/dev/null; then
         printf '警告:syslog 送不出去(%s:%s)\n' "$SYSLOG_HOST" "$SYSLOG_PORT" >&2
         exit 1
     fi
@@ -332,7 +326,7 @@ case $action in
             printf '%s\t%s\t%s\n' "$(date -d "@$expiry" '+%Y-%m-%d %H:%M')" "${name:-(未記錄)}" "$ssid"
         done <<< "$result" ;;
     revoke)
-        IFS=$'\t' read -r ssid name <<< "$result"
+        IFS=$'\t' read -r ssid expiry name <<< "$result"
         printf '已撤銷 %s 的分享連結(ssid %s)\n' "${name:-(未記錄)}" "$ssid"
-        notify "revoke to=${name:--} ssid=$ssid" ;;
+        notify "revoke to=${name:--} ssid=$ssid expire=$(date -d "@$expiry" '+%Y-%m-%dT%H:%M:%S%z')" ;;
 esac
