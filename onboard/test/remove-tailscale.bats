@@ -19,11 +19,14 @@ installed() {
     mkdir -p /var/lib/tailscale; : > /var/lib/tailscale/tailscaled.state
 }
 
-@test "remove-tailscale:沒有安裝時什麼都不做" {
+@test "remove-tailscale:沒有安裝時只處理套件來源" {
+    printf 'deb https://pkgs.example.org/ubuntu noble main\n' > /etc/apt/sources.list.d/tailscale.list
     run s here
     [ "$status" -eq 0 ]
     [[ "$output" == *"沒有安裝"* ]]
-    ! calls | grep -q apt-get
+    [ ! -e /etc/apt/sources.list.d/tailscale.list ]
+    ls /etc/apt/sources.list.d/tailscale.list.bak-* >/dev/null
+    ! calls | grep -q apt-get || false
 }
 
 @test "remove-tailscale:移除套件,套件來源留備份,節點金鑰刪除" {
