@@ -70,6 +70,28 @@ count() { certutil -d "sql:$1" -L | grep -c '[CTcPpu],\|,,' || true; }
     [ "$(count "$HOME/.local/share/pki/nssdb")" -eq 0 ]
 }
 
+@test "trust-ca:終端機的 XDG_DATA_HOME 和瀏覽器不同時，仍用瀏覽器已有的憑證庫" {
+    browsers
+    mkdir -p "$HOME/.local/share/pki/nssdb"
+    certutil -d "sql:$HOME/.local/share/pki/nssdb" -N --empty-password
+    export XDG_DATA_HOME="$HOME/snap/code/1/.local/share"
+    run s --ca "$T/ca.pem" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/.pki" ]
+    [ "$(flags "$HOME/.local/share/pki/nssdb")" = "C,," ]
+}
+
+@test "trust-ca:自訂 XDG_DATA_HOME 底下已有憑證庫時匯入到那裡" {
+    browsers
+    export XDG_DATA_HOME="$HOME/data"
+    mkdir -p "$XDG_DATA_HOME/pki/nssdb"
+    certutil -d "sql:$XDG_DATA_HOME/pki/nssdb" -N --empty-password
+    s --ca "$T/ca.pem" --yes
+    [ ! -e "$HOME/.pki" ]
+    [ "$(flags "$XDG_DATA_HOME/pki/nssdb")" = "C,," ]
+}
+
 @test "trust-ca:重跑不重複匯入" {
     browsers
     s --ca "$T/ca.pem" --yes
