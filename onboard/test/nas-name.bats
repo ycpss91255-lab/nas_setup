@@ -23,6 +23,7 @@ setup() {
     printf 'action(type="omfwd" target="%s" port="514")\n' "$OLD" > /etc/rsyslog.d/40-nas-audit-filter.conf
     printf 'server %s iburst\n' "$OLD" > /etc/chrony/sources.d/nas.sources
     for f in homes lab-share public-share; do echo "/mnt/nas/$f $OLD:/$f"; done > "$T/state/mounts"
+    cat /etc/fstab > "$T/state/loaded"
     : > "$T/state/managers"; : > "$T/state/busy"; : > "$T/state/sessions"
     stub getent 'case "$2" in sss) exit 2 ;; old-nas.lab.example|nas-new.lab.example) echo "192.0.2.10 STREAM $2" ;; other.lab.example) echo "192.0.2.99 STREAM $2" ;; *) exit 2 ;; esac'
     stub openssl 'if [ -e "'"$T"'/state/badcert" ]; then echo "Verify return code: 62"; exit 1; fi; echo "Verify return code: 0 (ok)"'
@@ -32,6 +33,7 @@ setup() {
     stub systemctl 'S="'"$T"'/state"
 case "$1" in
     stop) f="${2%.mount}"; f="${f##*_}"; grep -qx "$f" "$S/busy" && exit 1; sed -i "\\#^/mnt/nas/$f #d" "$S/mounts" ;;
+    daemon-reload) cat /etc/fstab > "$S/loaded" ;;
     list-units) cat "$S/managers" ;;
     restart) [ ! -e "$S/fail-$2" ] || { rm -f "$S/fail-$2"; exit 1; } ;;
 esac
@@ -39,7 +41,7 @@ exit 0'
     stub stat 'case "$*" in "/mnt/nas/"*) ;; *) exec /usr/bin/stat "$@" ;; esac
 m="${1%/.}"; S="'"$T"'/state"
 grep -q "^$m " "$S/mounts" && exit 0
-src="$(awk -v m="$m" "\$2==m{print \$1}" /etc/fstab)"
+src="$(awk -v m="$m" "\$2==m{print \$1}" "$S/loaded")"
 case "$src" in nas-new*) [ ! -e "$S/nomount" ] && [ ! -e "$S/nomount-${m##*/}" ] || exit 1 ;; esac
 echo "$m $src" >> "$S/mounts"'
     stub sssctl 'printf "Online status: Online\nActive servers:\nLDAP: %s\n" "$(sed -n "s#^ldap_uri = ldaps://\(.*\):636#\1#p" /etc/sssd/sssd.conf)"'
@@ -311,6 +313,26 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     [ "$status" -eq 2 ]
     [ "$(grep -c " $OLD:/" "$T/state/mounts")" -eq 3 ]
     [ "$(snap)" = "$after" ]
+}
+
+@test "nas-name:fstab 已是新名稱、其他設定還是舊的,掛載失敗也換回舊掛載" {
+    run go --no-remount
+    printf 'server %s iburst\n' "$OLD" > /etc/chrony/sources.d/nas.sources
+    before="$(snap)"; : > "$T/state/nomount-lab-share"
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(grep -c " $OLD:/" "$T/state/mounts")" -eq 3 ]
+    [ "$(snap)" = "$before" ]
+}
+
+@test "nas-name:備份寫不進去時停止,fstab 不變、掛載不動" {
+    run go --no-remount
+    before="$(snap)"
+    stub cp 'exit 1'
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(snap)" = "$before" ]
+    refute stopped
 }
 
 @test "nas-name:查不到某個登入的類別時不卸載" {
