@@ -168,8 +168,6 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 恢復原狀
 
-部署要變更 NAS 時，若部署目錄已存在，先把裡面的 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua` 和 `.env` 備份到同層的 `log-forwarder.before-deploy/`。已有備份就不覆蓋，部署目錄原本不存在時，備份目錄只記下「原本沒有目錄」，`remove` 會整個移除、不啟動舊設定。還原時目錄權限設為 755 並拿掉額外的 ACL。
-
 在管理電腦執行，不用給 `--syslog-host`。部署時有改 `REMOTE_DIR` 就用同一路徑。
 
 ```bash
@@ -177,9 +175,13 @@ bash log-forwarder/deploy.sh remove --nas <SSH 目標> --dry-run
 bash log-forwarder/deploy.sh remove --nas <SSH 目標>
 ```
 
-缺少 `<部署目錄>.before-deploy` 時會報錯停止，不停容器也不刪檔。確認後(加 `-y` 不詢問)，有 `compose.yaml` 就先執行 `docker compose down`，再清掉部署檔案、標記、已知上傳檔的 `.<檔名>.new` 和空目錄。刪不掉的 `state/` 和不認得的檔案會保留並列出。有備份就把設定搬回、刪除備份目錄，有舊的 `compose.yaml` 就用 `docker compose up -d` 啟動。
+確認後（加 `-y` 略過詢問），`remove` 會依序執行以下步驟。部署目錄不存在時會提示沒有部署，重跑也安全。
 
-`remove` 用 `.deploy-backup` 標記待刪目錄 `<部署目錄>.before-deploy.removing/`，中斷後重跑會先清掉它。待刪目錄沒有 `.deploy-backup` 標記時，即使是空目錄也會報錯停止。備份目錄裡有不認得的檔案時，仍會還原設定，把不認得的檔案留在待刪目錄裡。`remove` 會因刪不掉目錄而報錯結束，請擁有者確認後手動刪掉。
+1. 有 `compose.yaml` 就執行 `docker compose down`。失敗時立即停止，保留所有檔案。
+2. 刪除 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua`、`.env`、這四個檔案的 `.<檔名>.new` 暫存檔和 `.redeploy-pending`。
+3. 只在目錄為空時刪除 `state/` 和部署目錄。留下的檔案與目錄會列出來。
+
+要回到舊版，切到舊的 Git 版本，依該版的 `images.lock` 搬回映像檔，再用原本的參數重跑 `deploy.sh`。未納入 Git 的檔案（例如 `state/tail.db`）可從 NAS 快照還原。
 
 ## 移除與還原
 
@@ -192,7 +194,6 @@ cd /share/Container/log-forwarder
 
 - 只想暫停：用 `stop` 代替 `down`,之後 `start` 會從 `state/tail.db` 記住的位置接著送。
 - 完全移除：`down` 之後刪除 `/share/Container/log-forwarder`(`state/` 是 docker 以 root 建立的，要用管理員權限刪)。之後重新部署會當成第一次部署，只送部署之後的新紀錄。
-- 換回舊版：用舊版的 repo 重跑 `deploy.sh`,檔案不同就會重建容器。
 - 映像檔不會被刪掉，不需要時用 `docker image rm cr.fluentbit.io/fluent/fluent-bit:<版本>`。
 
 ## 加減要轉送的容器
