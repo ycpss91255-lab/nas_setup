@@ -574,3 +574,27 @@ L
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/steps" ]
 }
+
+@test "new-host:--nas-user 交給 NFS 那一步,不再問 NAS 帳號" {
+    run two --nas-user opsnas
+    [ "$status" -eq 0 ]
+    grep -q -- '^nfs add .*--user opsnas --no-user-prompt --yes$' "$T/log/steps"
+}
+
+@test "new-host:--login-pw-file、--admin-pw-file 交給每一台的 onboard,續跑指令也帶著" {
+    printf 'x\n' > "$T/lpw"; printf 'y\n' > "$T/apw"; chmod 600 "$T/lpw" "$T/apw"
+    echo "box-02 1" > "$T/onboard-rc"
+    run two --login installer --login-pw-file "$T/lpw" --admin-pw-file "$T/apw"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    sed -n 3p "$T/log/steps" | grep -q -- "--login-pw-file $T/lpw"
+    sed -n 3p "$T/log/steps" | grep -q -- "--admin-pw-file $T/apw"
+    [[ "$output" == *"--login-pw-file $T/lpw"*"--from hostname"* ]]
+}
+
+@test "new-host:--login-pw-file 權限不是 600 時停止,什麼都不做" {
+    printf 'x\n' > "$T/lpw"; chmod 644 "$T/lpw"
+    run two --login installer --login-pw-file "$T/lpw"
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
+}

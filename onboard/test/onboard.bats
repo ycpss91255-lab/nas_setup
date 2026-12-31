@@ -1259,3 +1259,74 @@ hk_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host no
     [ "$status" -ne 0 ]
     ! calls | grep -q '^ssh' || false
 }
+
+pw_stubs() {
+    printf 'login-s3cret\n' > "$T/lpw"; printf 'admin-s3cret\n' > "$T/apw"; chmod 600 "$T/lpw" "$T/apw"
+    stub ssh 'echo "env ${SSH_ASKPASS_REQUIRE:-none} $*" >> "$T/log/env"
+if [ -n "${SSH_ASKPASS:-}" ]; then
+    "$SSH_ASKPASS" "installer@node-01 password: " > "$T/askpass-out" 2>/dev/null
+    "$SSH_ASKPASS" "Are you sure you want to continue connecting (yes/no)? " > "$T/askpass-other" 2>/dev/null < /dev/null; echo $? > "$T/askpass-other-rc"
+fi
+for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *"cat > /tmp/onboard.rd/sudo.pw"*) cat >> "$T/sudo-up"; exit 0 ;; *"cat > /tmp/onboard.rd/admin.pw"*) cat >> "$T/admin-up"; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+}
+pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --skip verify "$@"; }
+
+@test "onboard:--login-pw-file 時安裝帳號那一段用 SSH_ASKPASS 從檔案帶 ssh 密碼,只試一次,其他提示不給密碼" {
+    pw_stubs
+    run pw_remote --login-pw-file "$T/lpw"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/askpass-out")" = login-s3cret ]
+    [ "$(cat "$T/askpass-other-rc")" -ne 0 ]
+    ! grep -q s3cret "$T/askpass-other" || false
+    grep 'installer@192.0.2.21' "$T/log/env" | grep -q '^env force '
+    calls | grep 'installer@192.0.2.21' | grep -q -- '-o NumberOfPasswordPrompts=1'
+    [ -z "$(grep 'opsadmin@192.0.2.21' "$T/log/env" | grep -v '^env none ')" ]
+    ! calls | grep -q s3cret || false
+}
+
+@test "onboard:密碼檔讓 sudo 不用問:安裝帳號那一段用 --login-pw-file,管理帳號那一段用 --admin-pw-file,讀完就刪" {
+    pw_stubs
+    run pw_remote --login-pw-file "$T/lpw" --admin-pw-file "$T/apw"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/sudo-up")" = "$(printf 'login-s3cret\nadmin-s3cret')" ]
+    [ "$(cat "$T/admin-up")" = admin-s3cret ]
+    first="$(calls | grep 'onboard/onboard.sh here' | sed -n 1p)"
+    second="$(calls | grep 'onboard/onboard.sh here' | sed -n 2p)"
+    [[ "$first" == *"installer@192.0.2.21"*"sudo -S -v < /tmp/onboard.rd/sudo.pw"*"rm -f /tmp/onboard.rd/sudo.pw"*"sudo bash"*"--admin-pw-file /tmp/onboard.rd/admin.pw"* ]]
+    [[ "$second" == *"opsadmin@192.0.2.21"*"sudo -S -v < /tmp/onboard.rd/sudo.pw"* ]]
+    [[ "$second" != *"--admin-pw-file"* ]]
+    ! calls | grep -q s3cret || false
+}
+
+@test "onboard:沒給密碼檔時照舊,ssh 與 sudo 由終端機問" {
+    pw_stubs
+    run pw_remote
+    [ "$status" -eq 0 ]
+    [ -z "$(grep -v '^env none ' "$T/log/env")" ]
+    ! calls | grep -q 'sudo -S' || false
+    calls | grep 'onboard/onboard.sh here' | grep -q '^ssh -t '
+}
+
+@test "onboard:密碼檔權限不是 600 或放在 repo 裡時停止,不連線" {
+    pw_stubs
+    chmod 644 "$T/lpw"
+    run pw_remote --login-pw-file "$T/lpw"
+    [ "$status" -ne 0 ]
+    printf 'z\n' > "$R/onboard/x.pw"; chmod 600 "$R/onboard/x.pw"
+    run pw_remote --admin-pw-file "$R/onboard/x.pw"
+    [ "$status" -ne 0 ]
+    ! calls | grep -q '^ssh' || false
+}
+
+@test "onboard here:--admin-pw-file 交給 admin 步驟;放在上傳的暫存目錄時用完就刪" {
+    d="$(mktemp -d /tmp/onboard.XXXXXX)"
+    printf 'admin-s3cret\n' > "$d/admin.pw"; chmod 600 "$d/admin.pw"
+    run h --class cluster --until timesync --admin-pw-file "$d/admin.pw"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q "^onboard/admin-account.sh here .*--password-file $d/admin.pw" "$T/log/steps"
+    [ ! -e "$d/admin.pw" ]
+    rm -rf "$d"
+}
