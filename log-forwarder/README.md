@@ -52,23 +52,27 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 等級怎麼決定
 
-不看 stdout / stderr,只看訊息**開頭**的等級標記。都沒有就是 Info。
+不看 stdout / stderr,只看訊息**開頭**的等級標記。都沒有就是 Info。判斷前先去掉 ANSI 顏色碼，送出時仍只把控制字元換成空白。
 
-1. 網頁存取紀錄(`IP - 使用者 [時間] "GET ..."` 這種格式)一律 Info。網址、User-Agent 由外部決定，裡面的字不算標記。
-2. 去掉開頭的時間、時區、PID(例如 `2026-12-23 08:44:44.000 UTC [27] `、`[23-Dec-2026 08:44:44] `、Zabbix 的 `123:20261223:084444.000 `、`time=...`),接下來的第一個字才看。
-3. 依下表決定。訊息中間出現的 `[ERROR]`、`error`、`NO_ERROR:` 都不算。
+1. nginx、Apache 的網頁存取紀錄(例如 `192.0.2.9 - admin [23/Dec/2026:08:44:44 +0000] "GET ..."`)一律 Info。時間跟時區要符合這個格式，右方括號後面要有空白跟雙引號。網址、User-Agent 裡面的字不算標記。
+2. 訊息最開頭是 syslog 格式(例如 `Dec  3 08:44:44 nas app[42]: `)就去掉這段。月份用英文三字縮寫，PID 可省略。
+3. 去掉開頭的時間、時區、PID(例如 `2026-12-23 08:44:44.000 UTC [27] `、`[2026-12-23 08:44:44]`、`[2026/12/23T08:44:44.123]`、`[23-Dec-2026 08:44:44]`、Zabbix 的 `123:20261223:084444.000 `、`time=...`、`ts=...`)。時區可寫成 `+08:00`、`+0800`、`+08`、`-05`。三、四個大寫字母的時區縮寫只在緊接時間時才去掉，`CRIT`、`WARN`、`INFO`、`ERR`、`LOG` 等等級字保留。
+4. 依下表決定。訊息中間出現的 `[ERROR]`、`error`、`NO_ERROR:` 都不算。
 
 | 等級 | 開頭的標記(大小寫要相符) | 例子 |
 |---|---|---|
 | Emerg、Alert | `[EMERG]`、`[emerg]`、`[ALERT]`、`[alert]` | nginx 設定錯誤的 `[emerg]` |
-| Crit | `PANIC:`、`FATAL:`、`[FATAL]`、`[fatal]`、`[crit]`、`[CRIT]`、`[CRITICAL]` | postgres 的 `FATAL:` |
-| Err | `[ERROR]`、`[error]`、`ERROR:`、`error:`、`Traceback (most recent call last):`、`<一個字> failed:` | CoreDNS 的 `[ERROR]`、nginx 的 `[error]`、postgres 的 `ERROR:`、Zabbix 設定腳本的 `error:`、`provision failed:`、Python 的錯誤堆疊 |
+| Crit | `PANIC:`、`panic:`、`FATAL:`、`Fatal error:`、`PHP Fatal error:`、`[FATAL]`、`[fatal]`、`[crit]`、`[CRIT]`、`[CRITICAL]` | postgres 的 `FATAL:` |
+| Err | `[ERROR]`、`[error]`、`ERROR:`、`ERROR` 後接空白、`error:`、`Traceback (most recent call last):`、`provision failed:` | CoreDNS 的 `[ERROR]`、nginx 的 `[error]`、postgres 的 `ERROR:`、Zabbix 設定腳本的 `error:`、`provision failed:`、Python 的錯誤堆疊 |
 | Warning | `[WARNING]`、`[WARN]`、`[warn]`、`WARNING:`、`warning:` | |
 | Notice | `[NOTICE]`、`[notice]`、`NOTICE:` | php-fpm 的 `NOTICE:` |
 | Info | `[INFO]`、`[info]`、`LOG:`、`INFO:`,以及沒有標記的訊息 | postgres 的 `LOG:  checkpoint starting`(寫在 stderr,仍是 Info) |
 | Debug | `[DEBUG]`、`[debug]`、`DEBUG:` | |
 
-- 結構化的紀錄:開頭是 `{` 的 JSON 看 `"level":"..."`;開頭是 `key=value` 的看 `level=...`(大小寫不拘,`warn`、`fatal` 等同上表)。
+- klog 開頭是字母、月日、時間(含小數秒)跟空白，例如 `W1223 08:44:44.123456 `。`I`、`W`、`E`、`F` 分別是 Info、Warning、Err、Crit。
+- 結構化的紀錄只看最外層的 `level` 欄位，值的大小寫不拘(例如 `warn`、`fatal`)。字串裡提到的等級不算，欄位沒讀完整也不算。
+  - JSON 開頭是 `{`，只看字串值(例如 `"level" : "error"`)，巢狀物件跟陣列裡的 `level` 不算。
+  - logfmt 從開頭依序看 `key=value`，值可以用雙引號包起來。例如 `msg="a level=error b" level=info` 是 Info。
 - **降為 Warning、不寄信的 Err**:
   - CoreDNS 的 `[ERROR] plugin/errors:`:每一筆轉送失敗的查詢都記一筆(例如上游 `i/o timeout`),上游斷一下就是幾百封信。DNS 能不能查由 Zabbix 監控並通知。CoreDNS 的其他 `[ERROR]`(例如設定載入失敗)仍是 Err。
   - nginx 的「檔案不存在」(`open() "..." failed (2: ...)`,即 404)、`access forbidden by rule`、`directory index of "..." is forbidden`:由外部的請求造成，任何人掃描網頁就會產生。
