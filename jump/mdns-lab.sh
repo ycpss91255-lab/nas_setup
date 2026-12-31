@@ -87,7 +87,6 @@ set_allow() {
     return 0
 }
 
-
 current_allow() {
     awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF" 2>/dev/null || true
 }
