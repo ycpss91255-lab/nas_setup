@@ -178,7 +178,7 @@ check_paths() {
     mkdir -p "$T/共用 資源"
     PATH="$T/bin:$PATH" run bash "$P" "$T/kit" "nas:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ -s "$T/共用 資源/連線說明.md" ]
+    [ -s "$T/共用 資源/README.md" ]
 }
 
 @test "沒給參數也沒給 --config 時停止，不讀家目錄的設定檔" {
@@ -377,6 +377,47 @@ check_unmodified() {
     cmp "$T/kit/guide.md" "$T/a/guide.md"
 }
 
+old_system_guides=(
+    Windows/連線說明-Windows.{md,pdf}
+    Android/連線說明-Android.{md,pdf}
+    Linux/連線說明-Linux.{md,pdf}
+    macOS與iPhone/連線說明-macOS.{md,pdf}
+    macOS與iPhone/連線說明-iPhone.{md,pdf}
+)
+
+@test "發佈時清掉頂層和各系統的舊連線說明，保留清單外的 README 說明" {
+    old=(連線說明.{md,pdf} "${old_system_guides[@]}")
+    keep=(README.{md,pdf} Windows/README.{md,pdf} Android/README.{md,pdf} Linux/README.{md,pdf}
+          macOS與iPhone/README-macOS.{md,pdf} macOS與iPhone/README-iPhone.{md,pdf})
+    mkdir -p "$T/a/Windows" "$T/a/macOS與iPhone"
+    for f in "${old[@]}" "${keep[@]}"; do echo original > "$T/a/$f"; done
+    bash "$P" "$KIT" "$T/a"
+    for f in "${old[@]}"; do
+        [ ! -e "$T/a/$f" ] || { echo "$f"; false; }
+    done
+    for f in "${keep[@]}"; do
+        grep -Fxq original "$T/a/$f"
+    done
+}
+
+@test "發佈清理舊說明時不沿著系統資料夾的符號連結刪檔" {
+    mkdir -p "$T/k2/管理員用" "$T/c"
+    echo current > "$T/k2/README.md"
+    (cd "$T/k2" && sha256sum README.md > 管理員用/SHA256SUMS)
+    for os in Windows Android Linux macOS與iPhone; do
+        mkdir "$T/home/$os"
+        ln -s "$T/home/$os" "$T/c/$os"
+    done
+    for f in "${old_system_guides[@]}"; do echo old > "$T/home/$f"; done
+    echo old > "$T/c/連線說明.md"
+    bash "$P" "$T/k2" "$T/c"
+    [ ! -e "$T/c/連線說明.md" ]
+    cmp "$T/k2/README.md" "$T/c/README.md"
+    for f in "${old_system_guides[@]}"; do
+        grep -Fxq old "$T/home/$f"
+    done
+}
+
 @test "說明的 PDF 一起發佈到設定檔的每個目的地" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
@@ -384,7 +425,7 @@ check_unmodified() {
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH=%s\n' "$T/kit" "$T/共用資源/wifi" "$T/新人資料/wifi" > "$T/kit.conf"
     bash "$P" --config "$T/kit.conf"
     for d in 共用資源/wifi 新人資料/wifi; do
-        for f in 連線說明.pdf Windows/連線說明-Windows.pdf macOS與iPhone/連線說明-macOS.pdf macOS與iPhone/連線說明-iPhone.pdf Android/連線說明-Android.pdf Linux/連線說明-Linux.pdf; do
+        for f in README.pdf Windows/README.pdf macOS與iPhone/README-macOS.pdf macOS與iPhone/README-iPhone.pdf Android/README.pdf Linux/README.pdf; do
             cmp "$T/kit/$f" "$T/$d/$f" || { echo "$d/$f"; false; }
         done
     done
