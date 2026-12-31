@@ -320,6 +320,7 @@ def track(cfg, full=False):
     now = int(time.time())
     if failures:
         state.setdefault("since", now)
+    notice = None
     try:
         sync(cfg, state, now, full)
     except Exception:
@@ -328,20 +329,22 @@ def track(cfg, full=False):
         if failures == 1:
             state["since"] = now
         if failures >= int(cfg["FAIL_ALERT"]) and not state["alerted"]:
-            log(f"Corp routes sync failing: {failures} failures in a row since {alert_time(state['since'])}.", "err")
+            notice = f"Corp routes sync failing: {failures} failures in a row since {alert_time(state['since'])}.", "err"
             state["alerted"] = True
         else:
-            log(f"路由同步連續失敗 {failures} 次")
+            notice = f"路由同步連續失敗 {failures} 次", "info"
         raise SyncFailure from None
     else:
         if state["alerted"]:
-            log(f"Corp routes sync recovered at {alert_time(now)} (failing since {alert_time(state['since'])}).", "err")
+            notice = f"Corp routes sync recovered at {alert_time(now)} (failing since {alert_time(state['since'])}).", "err"
         elif failures:
-            log("路由同步已恢復")
+            notice = "路由同步已恢復", "info"
         state.update(failures=0, alerted=False)
         state.pop("since", None)
     finally:
         write(STATE, json.dumps(state), 0o600)
+        if notice:
+            log(*notice)
         write(METRIC, f"""corp_routes_sync_ok {int(not state['failures'])}
 corp_routes_consecutive_failures {state['failures']}
 corp_routes_count {state.get('count', 0)}
