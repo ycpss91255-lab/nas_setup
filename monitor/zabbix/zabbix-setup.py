@@ -16,6 +16,7 @@ LDAP_PORT = os.environ.get("LDAP_PORT", "636")
 LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "")
 LDAP_BIND_USER = os.environ.get("LDAP_BIND_USER", "")
 TEMPLATE = os.environ.get("ZBX_TEMPLATE", "Linux by Prom")
+HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 HISTORY = os.environ.get("ZBX_HISTORY", "7d")
 TRENDS = os.environ.get("ZBX_TRENDS", "365d")
 GROUP_PREFIX = "Nodes/"
@@ -40,7 +41,10 @@ GPU_MASTER_KEY = "gpu.exporter.metrics"
 EXTRA_TEMPLATE = "Node extras by Prom"
 SWAP_TOTAL = "last(//system.swap.total[node_exporter])"
 SWAP_FREE = "last(//system.swap.free[node_exporter])"
+NODE_TCP_KEY = "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"
 EXTRA_ITEMS = [{
+    "name": "Node exporter TCP", "key_": NODE_TCP_KEY, "type": "3", "value_type": "3", "delay": "1m",
+}, {
     "name": "Swap utilization", "key_": "system.swap.pused", "type": "15", "value_type": "0",
     "units": "%", "delay": "1m",
     "params": f"100*({SWAP_TOTAL}-{SWAP_FREE})/({SWAP_TOTAL}+({SWAP_TOTAL}=0))",
@@ -271,6 +275,21 @@ def sync_items(auth, tplid, wanted):
     return current
 
 
+def ensure_template_trigger(auth, tplid, desc, expression, priority, *old_names, tags=None):
+    params = {"description": desc, "expression": expression, "priority": priority}
+    if tags is not None:
+        params["tags"] = tags
+    for name in (desc, *old_names):
+        trig = call("trigger.get", {"output": ["triggerid"], "templateids": [tplid], "inherited": False,
+                                    "filter": {"description": name}}, auth)
+        if trig:
+            break
+    if trig:
+        call("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
+    else:
+        call("trigger.create", params, auth)
+
+
 def ensure_gpu_templates(auth):
     group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
     if not group:
@@ -316,7 +335,8 @@ def ensure_extra_template(auth):
     group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
     if not group:
         die(f"template group {TEMPLATE_GROUP} not found")
-    found = call("template.get", {"output": ["templateid"], "filter": {"host": EXTRA_TEMPLATE}}, auth)
+    found = call("template.get", {"output": ["templateid"], "selectMacros": ["macro"],
+                                  "filter": {"host": EXTRA_TEMPLATE}}, auth)
     if found:
         tplid = found[0]["templateid"]
     else:
@@ -325,11 +345,16 @@ def ensure_extra_template(auth):
             "description": "Items calculated from Linux by Prom, managed by zabbix-setup.",
         }, auth)["templateids"][0]
         log(f"template created: {EXTRA_TEMPLATE}")
+    if not found or not any(m["macro"] == "{$NODE_EXPORTER_PORT}" for m in found[0]["macros"]):
+        call("usermacro.create", {"hostid": tplid, "macro": "{$NODE_EXPORTER_PORT}", "value": "9100"}, auth)
     keys = {i["key_"] for i in EXTRA_ITEMS}
     ids = sync_items(auth, tplid, EXTRA_ITEMS)
     stale = [i for k, i in ids.items() if k not in keys]
     if stale:
         call("item.delete", stale, auth)
+    ensure_template_trigger(auth, tplid, "Host down: no response for 3 checks",
+                            f'count(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},#3,"eq",0)=3', "4",
+                            "Host down: no response for 3m", tags=[HOST_DOWN_TAG])
     return tplid
 
 
