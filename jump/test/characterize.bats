@@ -299,3 +299,14 @@ SH
     snap err-miss-lab-if s render --config "$CONF" --out "$T/out" --lab-if
     snap err-empty-config s check --config ""
 }
+
+@test "特徵:缺值的訊息是 bash 內建訊息,行號與舊版相同" {
+    cd /repo/jump
+    run bash split-routing.sh check --config
+    [ "$status" -eq 1 ]
+    [ "$output" = "split-routing.sh: line 146: 2: parameter null or not set" ]
+    run env LC_ALL=C.UTF-8 bash split-routing.sh render --config x --out
+    [ "$status" -eq 1 ]
+    [ "$output" = "split-routing.sh: line 147: 2: parameter null or not set" ]
+    grep -q 'bash -c' /repo/jump/lib/common.sh
+}

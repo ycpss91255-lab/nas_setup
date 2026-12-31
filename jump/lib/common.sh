@@ -117,7 +117,9 @@ load_config() {
 }
 
 missing_value() {
-    printf '%s: line %s: 2: parameter null or not set\n' "$0" "$1" >&2
+    local pad
+    pad=$(printf '%*s.' "$(( $1 - 1 ))" '' | tr ' ' '\n')
+    bash -c "${pad%.}: \"\${2:?}\"" "$0" || exit 1
     exit 1
 }
 
