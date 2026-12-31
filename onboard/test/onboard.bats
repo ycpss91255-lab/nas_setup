@@ -924,7 +924,7 @@ stub_early_systemd_exit() {
         case "$a" in
             *SSH_CONNECTION*) echo 192.0.2.160 ;;
             *mktemp*) echo /tmp/onboard.rd ;;
-            *"sudo bash"*) exit 1 ;;
+            *"sudo bash"*) [ -z "$HANGUP" ] || kill -HUP "$PPID"; exit 1 ;;
             *"tail -n"*) echo remote-log-line; exit 0 ;;
             *"systemctl show -p ActiveState --value onboard-t592"*) [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; echo "$UNIT_EXEC"; exit 0 ;;
             *"test -r /var/log/onboard/t592.log"*) exit 0 ;;
@@ -986,6 +986,32 @@ stub_early_systemd_exit() {
     calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
     ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
     ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
+@test "onboard:--one-session 執行中管理端終端機被關掉、服務還在跑或查不到狀態時,不刪腳本目錄,只刪密碼檔" {
+    export HANGUP=1
+    for st in active activating ""; do
+        : > "$T/log/calls"
+        stub_early_systemd_exit "$st"
+        run one_remote --session-id t592 --login installer
+        echo "$output"
+        [ "$status" -eq 129 ]
+        calls | grep -qF 'sudo bash /tmp/onboard.rd/'
+        calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+        ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+    done
+}
+
+@test "onboard:--one-session 執行中管理端終端機被關掉、服務沒在跑時,照樣刪掉腳本目錄" {
+    export HANGUP=1
+    for st in inactive failed; do
+        : > "$T/log/calls"
+        stub_early_systemd_exit "$st"
+        run one_remote --session-id t592 --login installer
+        echo "$output"
+        [ "$status" -eq 129 ]
+        calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    done
 }
 
 one_host_stubs() {
