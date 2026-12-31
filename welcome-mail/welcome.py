@@ -128,6 +128,17 @@ def read_fault(path):
     return kind, started
 
 
+def write_fault(path, kind, started):
+    tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        tmp.write_text(kind)
+        os.utime(tmp, ns=(started, started))
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def local_minute(timestamp):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
 
@@ -269,18 +280,19 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
         previous, started = read_fault(fault)
         if previous == kind:
             return
+        if started is None:
+            started = int(time.time() * 1_000_000_000)
         report_err(message)
-        try:
-            fault.write_text(kind)
-            if started is not None:
-                os.utime(fault, ns=(fault.stat().st_atime_ns, started))
-        except OSError:
-            if started is None:
-                started = int(time.time() * 1_000_000_000)
-            _unwritten_faults[fault] = kind, started
-            sleep(3600)
-        else:
+        for attempt in range(2):
+            try:
+                write_fault(fault, kind, started)
+            except OSError:
+                if attempt == 0:
+                    _unwritten_faults[fault] = kind, started
+                    sleep(3600)
+                continue
             _unwritten_faults.pop(fault, None)
+            return
 
     failures = 0
     try:
