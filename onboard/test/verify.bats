@@ -129,6 +129,21 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [ "$status" -eq 0 ]
 }
 
+@test "verify:多個網域時以設定檔裡的第一個網域比對可登入群組" {
+    mkdir -p /etc/sssd
+    stub systemctl
+    stub getent 'exit 0'
+    for order in 'z y x w' 'w x y z' 'b a' 'a b' 'lab office' 'office lab'; do
+        : > /etc/sssd/sssd.conf
+        for d in $order; do printf '[domain/%s]\nsimple_allow_groups = grp-%s\n' "$d" "$d" >> /etc/sssd/sssd.conf; done
+        run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups "grp-${order%% *}" \
+            --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        echo "$order: $output"
+        [ "$status" -eq 0 ]
+    done
+    rm -rf /etc/sssd
+}
+
 @test "verify:conf.d 覆蓋後可登入群組和類別不同時列為問題" {
     mkdir -p /etc/sssd/conf.d
     printf '[domain/x]\nsimple_allow_groups = grp-a,grp-b\n' > /etc/sssd/sssd.conf
