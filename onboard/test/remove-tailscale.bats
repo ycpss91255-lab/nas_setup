@@ -37,6 +37,16 @@ installed() {
     [ "$status" -ne 0 ]
 }
 
+@test "remove-tailscale:沒有安裝時只處理套件來源" {
+    printf 'deb https://pkgs.example.org/ubuntu noble main\n' > /etc/apt/sources.list.d/tailscale.list
+    run s here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"沒有安裝"* ]]
+    [ ! -e /etc/apt/sources.list.d/tailscale.list ]
+    [ -f "$STATE/files/etc/apt/sources.list.d/tailscale.list" ]
+    ! calls | grep -q apt-get || false
+}
+
 @test "remove-tailscale:移除套件,直接刪除套件來源,節點金鑰刪除" {
     installed
     run s here
