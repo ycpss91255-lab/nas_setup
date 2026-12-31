@@ -393,7 +393,7 @@ install_here() {
         log "套用 $it:$(item_title "$it")"
         apply_item "$it"; n=$((n + 1))
         case "$it" in
-            portal|snapdi|insights|notifier) reload_user=1 ;;
+            portal|snapdi|insights|spice|notifier) reload_user=1 ;;
         esac
     done
     rmdir "$STATE" 2>/dev/null || true
