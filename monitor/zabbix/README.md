@@ -261,7 +261,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - RFC 3164 的時間沒有時區,NAS 當成自己的當地時間。server 容器是 UTC,所以時間用 `SYSLOG_TZ` 換算成 NAS 的當地時間(固定差距，不處理夏令時間)。
 - 一次性執行的 `zabbix-alert`(`docker compose run`)本身的輸出也會被 log-forwarder 送進 Syslog,tag 是容器名稱 `zabbix-alert-run-<亂碼>`,等級 info,不會寄信。
 - 範圍：有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、`Lab certificates`,以及機器下線,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
-- 對外線路中斷不經過 Zabbix,由 lab-uplink 在恢復時寄一封。
+- 對外線路中斷不再經過 Zabbix 寄信，改由 lab-uplink 處理(lab_resource#74)。
 - 避免洗信:
   - 每個問題發生時送一則(一個 escalation step),未恢復前不重送;恢復時送一則，帶發生時間。恢復後馬上再發生是新的問題，照樣送。
   - 已送出的 event id 記在 server 容器的 `/tmp`,RECOVERY 送出才刪除;沒送出 PROBLEM 的 event 也不送 RECOVERY。容器重建後紀錄會消失。
