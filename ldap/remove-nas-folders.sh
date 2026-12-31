@@ -101,7 +101,8 @@ remove_here() {
             continue
         fi
         for prev in "${stopped[@]}"; do
-            systemctl start "$(systemd-escape -p --suffix=automount "$prev")" >/dev/null 2>&1 || true
+            systemctl start "$(systemd-escape -p --suffix=automount "$prev")" >/dev/null 2>&1 ||
+                warn "無法還原 $prev 的 automount,請手動執行 systemctl start $(systemd-escape -p --suffix=automount "$prev")"
         done
         [ "$rc" -eq 0 ] || die "無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
         die "使用中,沒有卸載:$m。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
