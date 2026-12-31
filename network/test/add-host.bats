@@ -85,6 +85,8 @@ else
 fi
 if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
+elif [ -f "$T/dig-late" ] && [[ "$name" == ip.lab.* ]]; then
+    printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1\n%s. 60 IN A 192.0.2.251\n' "$name"
 elif [ -f "$T/dig-servfail" ] && [[ "$name" == ip.lab.* ]]; then
     echo ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1"
 elif [ -n "$out" ]; then
@@ -1384,4 +1386,11 @@ EOF
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"ip.lab.box-02"* ]]
+}
+
+@test "add-host:最後再查一次 <前綴>.<名稱> 有答案時不當成快取" {
+    touch "$T/nodig-alias" "$T/dig-late"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
 }
