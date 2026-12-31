@@ -17,6 +17,8 @@ VERIFY_SECONDS=${VERIFY_SECONDS:-300}
 MAX_ATTEMPTS_PER_HOUR=${MAX_ATTEMPTS_PER_HOUR:-3}
 RECOVER_CHECKS=${RECOVER_CHECKS:-2}
 LOGIN_RETRY_MINUTES=${LOGIN_RETRY_MINUTES:-10}
+SMS_INTERVAL=${SMS_INTERVAL:-600}
+PYTHON3=${PYTHON3:-/usr/local/Python3/bin/python3}
 router_host=${ROUTER_URL#*://}
 router_host=${router_host%%[/:]*}
 SECONDS=0
@@ -100,7 +102,7 @@ online() {
 
 save_state() {
     local key
-    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable; do
+    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable sms_checked_at sms_python_missing; do
         printf '%s=%s\n' "$key" "${!key}"
     done > "$state.new"
     chmod 644 "$state.new"
@@ -127,6 +129,87 @@ api() {
     local seconds=$1 path=$2
     shift 2
     curl -sk -g --max-time "$seconds" -b "$cookies" -H "CSRFToken: $session" "$@" "$ROUTER_URL/cgi-bin/$path" </dev/null
+}
+
+decode_sms() {
+    "$PYTHON3" -c '
+import hashlib, json, re, sys
+
+gsm = ("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ"
+       " !\"#¤%&\x27()*+,-./0123456789:;<=>?"
+       "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§"
+       "¿abcdefghijklmnopqrstuvwxyzäöñüà")
+extensions = {10:"\f", 20:"^", 40:"{", 41:"}", 47:"\\", 60:"[",
+              61:"~", 62:"]", 64:"|", 101:"€"}
+
+def sender_name(value):
+    codes = iter(bytes.fromhex(value))
+    return "".join(extensions.get(next(codes, None), " ") if c == 27 else gsm[c]
+                   for c in codes)
+
+data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+if data["result"] != "ZCFG_SUCCESS":
+    sys.exit(1)
+inbox = data["Object"][0]["SMS_Inbox"]
+if not isinstance(inbox, list):
+    sys.exit(1)
+for sms in inbox:
+    try:
+        if int(sms["State"]) == 2:
+            continue
+        sender, stamp, body = sms["From"], sms["TimeStamp"], sms["Content"]
+        key = hashlib.sha256(json.dumps([sender, stamp, body]).encode()).hexdigest()
+        if int(sms["FromType"]) & 80 == 80:
+            sender = sender_name(sender)
+        charset = int(sms["CharacterSet"])
+        if charset == 2:
+            body = bytes.fromhex(body).decode("utf-16-be")
+        elif charset not in (0, 1):
+            continue
+        when = "20" + stamp[:14].replace("/", "-").replace(",", " ")
+        line = "SIM router SMS from " + sender + " at " + when + ": " + body
+        line = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", line)
+        sys.stdout.buffer.write((key + "\t" + line + "\n").encode("utf-8"))
+    except (KeyError, TypeError, ValueError, IndexError):
+        continue
+' 2>/dev/null
+}
+
+login_ready() {
+    [[ -z $login_fail_at ]] || (( now - login_fail_at >= LOGIN_RETRY_MINUTES * 60 ))
+}
+
+check_sms() {
+    local messages key line seen=$STATE_DIR/sms-sent
+    (( SMS_INTERVAL > 0 )) || return 0
+    [[ -z $sms_checked_at ]] || (( now - sms_checked_at >= SMS_INTERVAL )) || return 0
+    login_ready || return 0
+    sms_checked_at=$now
+    if [[ ! -x $PYTHON3 ]]; then
+        if [[ $sms_python_missing != 1 ]]; then
+            say notice 'python3 unavailable, skipping SIM router SMS'
+            sms_python_missing=1
+        fi
+        return 0
+    fi
+    sms_python_missing=0
+    login || {
+        if [[ $? == 2 ]]; then
+            login_fail_at=$now
+            say notice 'router login rejected'
+        fi
+        return 0
+    }
+    login_fail_at=
+    messages=$(api 8 'DAL?oid=cellwan_sms' -f | decode_sms) || messages=
+    api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
+    [[ -n $messages ]] || return 0
+    save_state
+    printf '%s\n' "$messages" | while IFS=$'\t' read -r key line; do
+        if [[ -f $seen ]] && grep -Fxq "$key" "$seen"; then continue; fi
+        send err "$line" || break
+        printf '%s\n' "$key" >> "$seen" || break
+    done || :
 }
 
 capture() {
@@ -164,7 +247,6 @@ clear_event() {
     handled=0
     reboot_at=
     limit_logged=0
-    login_fail_at=
     up_since=
     up_checks=0
     unreachable=0
@@ -235,9 +317,7 @@ outage() {
         fi
         return 0
     fi
-    if [[ -n $login_fail_at ]] && (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
-        return 0
-    fi
+    login_ready || return 0
     login || {
         if [[ $? == 2 ]]; then
             login_fail_at=$now
@@ -261,6 +341,9 @@ outage() {
     api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
 }
 
+sms_checked_at=
+sms_python_missing=0
+login_fail_at=
 last_tick=
 attempts=
 clear_event
@@ -270,7 +353,6 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     now=${SW_NOW:-$(date +%s)}
     if [[ $confirmed != 1 && -n $last_tick ]] && (( now - last_tick > 180 )); then
         down_since=
-        login_fail_at=
         say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
     fi
     last_tick=$now
@@ -283,6 +365,7 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
             mv -f "$pending.new" "$pending"
         done
         if [[ -f $pending && ! -s $pending ]]; then rm -f "$pending"; fi
+        if [[ -z $down_since ]]; then check_sms; fi
     else
         outage
     fi
