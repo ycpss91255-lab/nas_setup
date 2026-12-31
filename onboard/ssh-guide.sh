@@ -164,7 +164,7 @@ convert_pdf() {
         pdfs+=("$code/README.pdf")
     done
     mkdir "$WORK/.pdf"
-    tar -C "$WORK" -cf - -- "${markdown[@]}" | bash -c "$PDF_CMD" | tar -C "$WORK/.pdf" -xf - -- "${pdfs[@]}"
+    tar -C "$WORK" -cf - -- "${markdown[@]}" | bash -c "$PDF_CMD" | tar -C "$WORK/.pdf" --no-same-owner -xf -
     for pdf in "${pdfs[@]}"; do
         [[ -f $WORK/.pdf/$pdf && ! -L $WORK/.pdf/$pdf ]] || die "轉檔缺少 $pdf"
     done
