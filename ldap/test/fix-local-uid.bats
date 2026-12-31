@@ -220,9 +220,9 @@ run_here() {
 }
 
 LINGER='loginctl() { case "$1" in disable-linger) rm -f "/var/lib/systemd/linger/$2" ;; enable-linger) [ -z "${LINGER_FAIL:-}" ] || return 1; touch "/var/lib/systemd/linger/$2" ;; esac; }'
+LINGER_KILL='loginctl() { [ "$1" != disable-linger ] || { rm -f "/var/lib/systemd/linger/$2"; kill -9 $$; }; }'
 
 with_linger() { mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/olduser; }
-LINGER_KILL='loginctl() { [ "$1" != disable-linger ] || { rm -f "/var/lib/systemd/linger/$2"; kill -9 $$; }; }'
 
 @test "找檔案失敗時算失敗,記錄保留,重跑會再試" {
     owned /srv/work/a
@@ -326,16 +326,95 @@ LINGER_KILL='loginctl() { [ "$1" != disable-linger ] || { rm -f "/var/lib/system
     [ ! -e /var/lib/fix-local-uid/olduser ]
 }
 
-@test "從自己的電腦查上次沒做完的記錄時連線失敗要回報錯誤" {
+remote_precheck() {
     userdel -r olduser
+    export FAIL_READ="${1:-}"
     in_script '
         fix_newuser_defaults
+        WORK="$S"; touch "$WORK/pw.0"
         T_HOST=(n1); T_USER=(admin); T_SHOW=(admin@n1); T_ROOT=(0); T_PLAN=("")
-        r_open() { :; }; r_ssh() { shift; case "$*" in *pending_names*) return 255 ;; esac; bash -c "$*"; }
+        if [ "$FAIL_READ" = merge_check ]; then MERGE=(olduser); fi
+        r_open() { :; }
+        r_ssh_in() { :; }
+        r_ssh() {
+            shift
+            case "$FAIL_READ:$*" in
+                "name:id -un"|"uid:id -u"|\
+                conflicts:awk*"\$1 \"(\" \$3 \")\""*" /etc/passwd"|\
+                group:awk*" /etc/group"|\
+                primary:awk*"\$3<60000"*" /etc/passwd"|\
+                newuser_missing:*"; newuser_missing $NEW_UID_START"|\
+                pending_names:*"; pending_names"|\
+                merge_check:*"; merge_check olduser"*)
+                    touch "$S/disconnected"
+                    return 255 ;;
+            esac
+            bash -c "$*"
+        }
         rc=0; precheck 0 || rc=$?
         echo "rc=$rc $REASON"'
     echo "$output"
-    [[ "$output" == *"rc=1 "* ]]
+    [ "$status" -eq 0 ]
+    if [ -n "$FAIL_READ" ]; then
+        [ -f "$S/disconnected" ]
+        [[ "${lines[-1]}" == "rc=1 "?* ]]
+    else
+        [[ "${lines[-1]}" == "rc=2 "* ]]
+    fi
+}
+
+@test "從自己的電腦查上次沒做完的記錄時連線失敗要回報錯誤" {
+    remote_precheck pending_names
+}
+
+@test "從自己的電腦查登入帳號時連線中斷要回報錯誤" {
+    remote_precheck name
+}
+
+@test "從自己的電腦查登入 uid 時連線中斷即使 sudo 成功也要回報錯誤" {
+    remote_precheck uid
+}
+
+@test "從自己的電腦查撞號帳號時連線中斷要回報錯誤" {
+    remote_precheck conflicts
+}
+
+@test "從自己的電腦查群組成員時連線中斷要回報錯誤" {
+    remote_precheck group
+}
+
+@test "從自己的電腦查主要群組時連線中斷要回報錯誤" {
+    remote_precheck primary
+}
+
+@test "從自己的電腦查新帳號設定時連線中斷要回報錯誤" {
+    remote_precheck newuser_missing
+}
+
+@test "從自己的電腦用 --merge-to-ldap 查併入帳號時連線中斷要回報錯誤" {
+    remote_precheck merge_check
+}
+
+@test "從自己的電腦檢查時連線正常且不需要修改仍回傳 2" {
+    remote_precheck
+}
+
+@test "帳號名稱以 . 開頭時列出記錄,略過 .、.. 和寫到一半的記錄" {
+    in_script '
+        state_save .alice "fix:.alice:1001:5001:0"
+        state_save bob "fix:bob:1002:5002:0"
+        touch "$STATE_DIR/.x:tmp"
+        pending_names | LC_ALL=C sort'
+    [ "$status" -eq 0 ]
+    [ "$output" = $'.alice\nbob' ]
+}
+
+@test "從自己的電腦把 pending_names 送到遠端 bash 執行也會列出 .alice" {
+    in_script '
+        state_save .alice "fix:.alice:1001:5001:0"
+        bash -c "STATE_DIR=$STATE_DIR; $(declare -f pending_names); pending_names"'
+    [ "$status" -eq 0 ]
+    [ "$output" = .alice ]
 }
 
 @test "帳號名稱以 .tmp 結尾時記錄不會被略過或覆寫" {
