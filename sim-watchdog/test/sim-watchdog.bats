@@ -460,7 +460,7 @@ EOF
     printf 'last_tick=%s\ndown_since=%s\n' "$((start - 181))" "$((start - 7200))" > "$state"
     echo "login_fail_at=$start" >> "$state"
     run_at 0
-    grep -Fx "login_fail_at=" "$state"
+    grep -Fx "login_fail_at=$start" "$state"
     grep -Fx "down_since=$start" "$state"
     calls UserLogin 0
     calls Reboot 0
@@ -900,17 +900,21 @@ EOF
     errors 0
 }
 
-@test "沒有 result 的 401、空白 403 和未知錯誤都停止登入" {
+@test "401、403 和未知失敗等滿間隔再試，第二次停止" {
     for reply in unauthorized forbidden unknown; do
+        rm -f "$state"
+        : > "$S/curl.log"
         echo "$reply" > "$S/login"
-        echo "$reply" > "$S/password"
-        run_at "$t"
-        t=$((t + 75))
-        run_at "$t"
-        run_at "$((t + 15))"
+        run_at 0
+        run_at 75
+        grep -Fx "login_fail_at=$((start + 75))" "$state"
+        run_at 674
+        calls UserLogin 1
+        run_at 675
+        run_at 1275
+        calls UserLogin 2
         grep -Ex 'login_rejected_hash=[0-9a-f]{64}' "$state"
     done
-    calls UserLogin 3
 }
 
 @test "簡訊遇到暫時鎖定時與斷線流程共用重試間隔" {
@@ -930,6 +934,9 @@ EOF
     echo ok > "$S/login"
     run_at 615
     run_at 630
+    run_at 1199
+    calls UserLogin 2
+    run_at 1200
     calls 'DAL?oid=cellwan_sms' 1
     grep -Fx 'login_fail_at=' "$state"
 }
@@ -1000,4 +1007,193 @@ EOF
     echo down > "$S/net"
     run_at 616
     grep -Fx "down_since=$((start + 616))" "$state"
+}
+
+@test "狀態中途寫入失敗五次都不登入也不覆蓋原檔" {
+    cat >> "$S/conf" <<'END'
+printf() {
+    [[ $2 != handled ]] || return 1
+    builtin printf "$@"
+}
+END
+    echo "down_since=$start" > "$state"
+    cp "$state" "$S/original"
+    for tick in 75 90 105 120 135; do
+        run run_at "$tick"
+        cmp "$state" "$S/original"
+    done
+    calls UserLogin 0
+    [ "$(grep -c '^local0.notice .*state' "$S/syslog.log")" -eq 5 ]
+}
+
+@test "停止與恢復信追加失敗保留原信，之後各補一次" {
+    sms_setup
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    cat >> "$S/conf" <<'END'
+printf() {
+    if [[ -f $S/full && $2 == 'SIM router login '* ]]; then return 1; fi
+    builtin printf "$@"
+}
+END
+    pending="$S/install/state/pending-mail"
+    echo previous > "$pending"
+    touch "$S/full"
+    echo fail > "$S/login"
+    run_at 0
+    run_at 15
+    grep -Fx "login_rejected_at=$start" "$state"
+    calls UserLogin 1
+    echo changed > "$S/password"
+    echo ok > "$S/login"
+    run_at 30
+    [ "$(<"$pending")" = previous ]
+    rm "$S/full"
+    run_at 45
+    run_at 60
+    [ "$(wc -l < "$pending")" -eq 3 ]
+    grep -F "login rejected at $(fmt 0)" "$pending"
+    grep -F "working again at $(fmt 30)" "$pending"
+}
+
+@test "停止信入列後狀態尚未更新就中斷，重跑沿用原時間去重" {
+    cat >> "$S/conf" <<'END'
+mv() {
+    command mv "$@" || return 1
+    if [[ ${!#} == "$pending" && ! -e $S/interrupted ]]; then
+        touch "$S/interrupted"
+        exit 9
+    fi
+}
+END
+    echo fail > "$S/login"
+    run_at 0
+    run run_at 75
+    [ "$status" -eq 9 ]
+    run_at 90
+    calls UserLogin 1
+    [ "$(wc -l < "$S/install/state/pending-mail")" -eq 1 ]
+    grep -F "login rejected at $(fmt 75)" "$S/install/state/pending-mail"
+}
+
+@test "鎖定不計次，內容變更解除等待，成功清除之前的失敗次數" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo locked > "$S/login"
+    run_at 0
+    echo changed > "$S/password"
+    echo unknown > "$S/login"
+    run_at 15
+    grep -Fx "login_fail_at=$((start + 15))" "$state"
+    echo ROUTER_USER=other >> "$S/conf"
+    echo ok > "$S/login"
+    run_at 30
+    echo forbidden > "$S/login"
+    run_at 45
+    calls UserLogin 4
+    grep -Fx 'login_rejected_hash=' "$state"
+    grep -Fx "login_fail_at=$((start + 45))" "$state"
+}
+
+@test "停止後改密碼遇忙碌或逾時只立即重試一次" {
+    sms_setup
+    for reply in timeout 'Duplicated login'; do
+        rm -f "$state"
+        : > "$S/curl.log"
+        echo fail > "$S/login"
+        echo old > "$S/password"
+        run_at 0
+        echo new > "$S/password"
+        echo "$reply" > "$S/login"
+        run_at 15
+        run_at 614
+        calls UserLogin 2
+        run_at 615
+        calls UserLogin 3
+    done
+}
+
+@test "設定載入後改檔，使用原設定與同一次讀取的密碼，下一輪辨識新設定" {
+    sms_setup
+    cat >> "$S/conf" <<'END'
+if [[ ! -e $S/changed ]]; then
+    touch "$S/changed"
+    echo ROUTER_USER=new >> "$S/conf"
+fi
+cat() {
+    if [[ $1 == "$S/password" ]]; then
+        echo read >> "$S/reads"
+    fi
+    command cat "$@"
+}
+END
+    echo fail > "$S/login"
+    run_at 0
+    run_at 15
+    calls UserLogin 2
+    [ "$(wc -l < "$S/reads")" -eq 2 ]
+    grep -F '"Input_Account":"new"' "$S/curl.log"
+}
+
+@test "斷線時密碼讀不到會記錄 notice" {
+    rm "$S/password"
+    run_at 0
+    run_at 75
+    calls UserLogin 0
+    grep '^local0.notice .*password' "$S/syslog.log"
+}
+
+@test "外網正常即使沒有斷線時間也清除 unreachable" {
+    echo unreachable=1 > "$state"
+    echo up > "$S/net"
+    run_at 0
+    grep -Fx 'unreachable=0' "$state"
+}
+
+@test "複製舊信途中失敗時保留完整佇列，下一次補入停止信" {
+    cat >> "$S/conf" <<'END'
+cat() {
+    if [[ $1 == "$pending" && -e $S/full ]]; then
+        head -n 1 "$pending"
+        return 1
+    fi
+    command cat "$@"
+}
+END
+    pending="$S/install/state/pending-mail"
+    printf 'first\nsecond\n' > "$S/original"
+    cp "$S/original" "$pending"
+    touch "$S/full"
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    cmp "$S/original" "$pending"
+    rm "$S/full"
+    run_at 90
+    calls UserLogin 1
+    [ "$(wc -l < "$pending")" -eq 3 ]
+    grep -F "login rejected at $(fmt 75)" "$pending"
+}
+
+@test "讀完密碼立刻換檔，停止摘要只對應實際送出的密碼" {
+    cat >> "$S/conf" <<'END'
+sha256sum() {
+    command sha256sum "$@" || return 1
+    if [[ /dev/stdin -ef $S/password ]]; then echo replaced > "$S/password"; fi
+}
+cat() {
+    command cat "$@" || return 1
+    if [[ $1 == "$S/password" ]]; then echo replaced > "$S/password"; fi
+}
+END
+    original=$(printf %s 'dummy password!' | base64)
+    expected=$({ sha256sum < "$S/conf"; sha256sum < "$S/password"; } | sha256sum)
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    grep -F "\"Input_Passwd\":\"$original\"" "$S/curl.log"
+    grep -Fx "login_rejected_hash=${expected%% *}" "$state"
+    run_at 90
+    run_at 105
+    calls UserLogin 2
+    grep -F "\"Input_Passwd\":\"$(printf %s replaced | base64)\"" "$S/curl.log"
 }
