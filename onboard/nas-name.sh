@@ -136,6 +136,7 @@ sssd_online() {
 finish() {
     local rc=$? f m
     trap - EXIT
+    trap '' HUP INT TERM
     set +e
     if [ "$PENDING" -eq 0 ] && [ "$rc" -ne 0 ]; then
         rc=2
