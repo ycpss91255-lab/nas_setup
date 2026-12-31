@@ -6,18 +6,41 @@ setup() {
     S="$BATS_TEST_DIRNAME/../share-link.sh"
     N="$T/nas"
     DB="$N/vault/share-links.tsv"
-    C="$T/log/curl"
+    REQ="$T/log/req"
     mkdir -p "$T/bin" "$T/log" "$N/vault"
     printf '%s\n' 'YOUR_TEST_PASSWORD???~~~!' > "$T/password"
     chmod 600 "$T/password"
+    python3 - "$T" 3>&- <<'PY' &
+import socket
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+with socket.socket() as server, (root / "syslog").open("ab") as log:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    (root / "port").write_text(str(server.getsockname()[1]))
+    while True:
+        conn, _ = server.accept()
+        with conn, conn.makefile("rb") as stream:
+            log.write(stream.read())
+            log.flush()
+PY
+    listener_pid=$!
+    for ((i=0; i<100; i++)); do
+        [ ! -s "$T/port" ] || break
+        sleep 0.05
+    done
+    [ -s "$T/port" ]
     cat > "$T/conf" <<EOF
-NAS_SSH=fake-nas
+NAS_SSH=YOUR_NAS
 NAS_USER=admin
 NAS_PW_FILE=$T/password
 SHARE_PATH=/lab/共用資源/wifi
 LINK_DB=$DB
-SYSLOG_HOST=192.0.2.2
-NAS_PYTHON=python3
+SYSLOG_HOST=127.0.0.1
+SYSLOG_PORT=$(cat "$T/port")
+NAS_PYTHON=$T/bin/nas-python
 EOF
     cat > "$T/bin/ssh" <<'SSH'
 #!/usr/bin/env bash
@@ -34,16 +57,17 @@ printf ' %s' "$@" >> "$T/log/curl"
 printf '\n' >> "$T/log/curl"
 exec python3 "$T/curl.py" "$@"
 CURL
-    cat > "$T/bin/timeout" <<'TIMEOUT'
+    cat > "$T/bin/nas-python" <<'WRAPPER'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$T/log/timeout"
-cat >> "$T/syslog"
-[ ! -e "$T/syslog-fail" ]
-TIMEOUT
-    chmod +x "$T/bin/ssh" "$T/bin/curl" "$T/bin/timeout"
+printf ' %s' "${@//$'\n'/\\n}" >> "$T/log/python-argv"
+printf '\n' >> "$T/log/python-argv"
+exec python3 "$@"
+WRAPPER
+    chmod +x "$T/bin/ssh" "$T/bin/curl" "$T/bin/nas-python"
     cat > "$T/curl.py" <<'PY'
 import json
 import os
+import shlex
 import sys
 import time
 import uuid
@@ -51,30 +75,46 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 nas = Path(os.environ["T"]) / "nas"
-args = iter(sys.argv[1:])
+
+def options(args):
+    for arg in args:
+        if arg in ("-K", "--config"):
+            assert next(args) == "-"
+            for line in sys.stdin:
+                if line.strip():
+                    key, sep, value = shlex.split(line)
+                    assert sep == "="
+                    yield "--" + key, value
+        elif arg in ("--data", "-d", "--data-urlencode", "--url"):
+            yield arg, next(args)
+        elif "://" in arg:
+            yield "--url", arg
+        else:
+            yield arg, None
+
 params = {}
 url = ""
 body = ""
-for arg in args:
-    if arg in ("--data", "-d", "--data-urlencode"):
-        value = next(args)
-        if value == "@-" or (value.endswith("@-") and "=" not in value):
-            body = sys.stdin.read()
-            (nas / ("stdin-" + uuid.uuid4().hex)).write_text(body)
-            if value != "@-":
-                params[value[:-2]] = body
-                continue
-            value = body
-        if arg == "--data-urlencode":
-            key, _, val = value.partition("=")
-            params[key] = val
+fail_http = False
+for arg, value in options(iter(sys.argv[1:])):
+    if arg == "--url":
+        url = value
+    elif arg == "--data-urlencode":
+        if value.endswith("@-") and "=" not in value:
+            params[value[:-2]] = sys.stdin.read()
         else:
-            body = value
-            params.update(parse_qsl(value, keep_blank_values=True))
-    elif "://" in arg:
-        url = arg
+            key, val = value.split("=", 1)
+            params[key] = val
+    elif arg in ("--data", "-d"):
+        body = sys.stdin.read() if value == "@-" else value
+        params.update(parse_qsl(body, keep_blank_values=True))
+    elif arg == "--fail" or (arg.startswith("-") and not arg.startswith("--") and "f" in arg):
+        fail_http = True
 
 endpoint = urlsplit(url)
+with (nas.parent / "log" / "req").open("a") as log:
+    print(url, *(f"{k}=<R>" if k in ("access_code", "pwd") else f"{k}={v}"
+                 for k, v in params.items()), file=log)
 if endpoint.scheme != "https" or endpoint.netloc != "127.0.0.1":
     sys.exit(22)
 if endpoint.path == "/cgi-bin/authLogin.cgi":
@@ -84,11 +124,16 @@ if endpoint.path == "/cgi-bin/authLogin.cgi":
     two = (nas / "need2sv").exists()
     ok = int(not two and not (nas / "badlogin").exists())
     extra = "<need_2sv><![CDATA[1]]></need_2sv>" if two else ""
+    auth_sid = "bad/sid" if (nas / "bad-sid").exists() else "sid123"
     print(f"<QDocRoot><authPassed><![CDATA[{ok}]]></authPassed>"
-          f"<authSid><![CDATA[sid123]]></authSid>{extra}</QDocRoot>")
+          f"<authSid><![CDATA[{auth_sid}]]></authSid>{extra}</QDocRoot>")
     sys.exit()
 if endpoint.path == "/cgi-bin/authLogout.cgi":
-    (nas / "logout").write_text(body)
+    (nas / "logout").write_text("&".join(f"{k}={v}" for k, v in params.items()))
+    if (nas / "logout-fail").exists():
+        if fail_http:
+            sys.exit(22)
+        print("<html>500 Internal Server Error</html>")
     sys.exit()
 
 query = dict(parse_qsl(endpoint.query))
@@ -110,24 +155,32 @@ if func == "get_share_link":
     code = params["access_code"]
     (nas / "created-code").write_text(code)
     sid = uuid.uuid4().hex
-    host = "https://share.example.net/smartshare/" + sid
+    option = int(params["option"])
+    if (params.get("ht") == "11" and params.get("host_type") == "https:/"
+            and not (nas / "no-smartshare").exists()):
+        host = "https://share.example.net/smartshare/" + sid
+    else:
+        host = "https://share.example.net/share.cgi?ssid=" + sid
     name = params["link_name"]
     path = params["file_name"]
     expiry = int(time.time()) + int(params["day"]) * 86400
     rows.append(dict(ssid=sid, link_name=name, filename=path, expire_time=expiry,
-                     download_link=host, access_code=code))
+                     download_link=host, access_code=code, option=option, allow_upload=(option & 2) != 0))
     db.write_text(json.dumps(rows, ensure_ascii=False))
     respond(dict(status=1, ssid=sid, host=host, protocol="https", link_name=name,
-                 port="", multiple=0, option=1, expire_time=expiry, total=1,
+                 port="", multiple=0, option=option, expire_time=expiry, total=1,
                  creator="admin", count=0, limit=0, misc="00000001",
                  links=[dict(ssid=sid, filename=path, link_url=host)]))
 if func == "get_share_list":
+    if (nas / "list-fail-after-delete").exists() and (nas / "deleted").exists():
+        respond({"status": 0})
     start = int(params["start"])
     limit = int(params["limit"])
     if not rows and (nas / "omit-empty-datas").exists():
         respond(dict(total=0))
     respond(dict(total=len(rows), datas=rows[start:start + limit]))
 if func == "delete_share":
+    (nas / "deleted").touch()
     if not (nas / "delete-ignored").exists():
         db.write_text(json.dumps([r for r in rows if r["ssid"] != params["ssids"]]))
     respond({"status": 1})
@@ -140,7 +193,22 @@ PY
 }
 
 teardown() {
+    if [ -n "${listener_pid:-}" ]; then
+        kill "$listener_pid" 2>/dev/null || true
+        wait "$listener_pid" || true
+    fi
     rm -rf "$T"
+}
+
+wait_syslog() {
+    local i
+    for ((i=0; i<100; i++)); do
+        if [ "$(wc -l < "$T/syslog")" -ge "$1" ]; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    return 1
 }
 
 share() {
@@ -155,17 +223,26 @@ create_one() {
 }
 
 seed() {
-    python3 - "$1" > "$N/links.json" <<'PY'
+    python3 - "$N/links.json" "$1" "${2:-/lab/共用資源/wifi}" <<'PY'
 import json, sys
-print(json.dumps([dict(ssid=f"{i:032x}", link_name="YOUR_LINK", expire_time=2100000000,
-                       filename="/lab/共用資源/wifi", access_code=f"YOUR_CODE_{i}",
-                       download_link="https://share.example.net/smartshare/example")
-                  for i in range(1, int(sys.argv[1]) + 1)]))
+from pathlib import Path
+
+db = Path(sys.argv[1])
+rows = json.loads(db.read_text()) if db.exists() else []
+start = len(rows) + 1
+rows.extend(dict(ssid=f"{i:032x}", link_name="YOUR_LINK", expire_time=2100000000,
+                 filename=sys.argv[3], access_code=f"YOUR_CODE_{i}",
+                 download_link="https://share.example.net/smartshare/example")
+            for i in range(start, start + int(sys.argv[2])))
+db.write_text(json.dumps(rows, ensure_ascii=False))
 PY
 }
 
 logged_out() {
-    [ "$(cat "$N/logout")" = 'logout=1&del_client=1&user=admin&sid=sid123' ]
+    local field
+    for field in logout=1 del_client=1 user=admin sid=sid123; do
+        [[ "&$(cat "$N/logout")&" == *"&$field&"* ]]
+    done
 }
 
 @test "建立一條七天的下載連結" {
@@ -176,8 +253,8 @@ logged_out() {
     [[ "$output" == *"密碼:$code"* ]]
     [[ "$output" =~ 到期:[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]][0-9]{2}:[0-9]{2} ]]
     [[ "$output" == *"ssid:$sid"* ]]
-    line=$(grep 'func=get_share_link' "$C")
-    for field in option=1 ssl=true access_enabled=true access_code@- file_total=1 c=1 \
+    line=$(grep 'func=get_share_link' "$REQ")
+    for field in option=1 ssl=true access_enabled=true 'access_code=<R>' file_total=1 c=1 \
         file_name=/lab/共用資源/wifi valid_duration=period_of_time day=7 hour=0 \
         host_type=https:/ port=443 ht=11; do
         [[ " $line " == *" $field "* ]]
@@ -197,7 +274,7 @@ logged_out() {
     done
     run bash "$S" create 王小明 --days 3 --config "$T/conf"
     [ "$status" -eq 0 ]
-    grep -w 'day=3' "$C"
+    grep -w 'day=3' "$REQ"
 }
 
 @test "對應表只記錄五個欄位並限制權限" {
@@ -210,7 +287,8 @@ logged_out() {
 
 @test "指令列與紀錄不含密碼" {
     create_one
-    for file in "$T/log/ssh" "$C" "$T/syslog" "$DB"; do
+    wait_syslog 1
+    for file in "$T/log/ssh" "$T/log/curl" "$T/log/python-argv" "$REQ" "$T/syslog" "$DB"; do
         [ -s "$file" ]
         contents=$(cat "$file")
         [[ "$contents" != *"$(cat "$T/password")"* && "$contents" != *"$code"* ]]
@@ -222,9 +300,10 @@ logged_out() {
     run share revoke "$sid"
     [ "$status" -eq 0 ]
     while IFS= read -r line; do
-        [[ "$line" == *" https://127.0.0.1/cgi-bin/"* ]]
-        [[ "$line" != *8080* && "$line" != *http://* && "$line" != *" -L"* ]]
-    done < "$C"
+        [[ "$line" == https://127.0.0.1/cgi-bin/* ]]
+        [[ "$line" != *http://* ]]
+    done < "$REQ"
+    [[ "$(cat "$T/log/curl")" != *" -L"* ]]
 }
 
 @test "登入失敗只試一次" {
@@ -233,7 +312,7 @@ logged_out() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"登入 NAS 失敗"* ]]
     [ "$(wc -l < "$N/logins")" -eq 1 ]
-    [[ "$(cat "$C")" != *get_share_link* ]]
+    [[ "$(cat "$REQ")" != *get_share_link* ]]
 }
 
 @test "兩步驟驗證只試一次" {
@@ -250,6 +329,7 @@ logged_out() {
     [ "$status" -ne 0 ]
     logged_out
     [ ! -s "$DB" ]
+    sleep 0.5
     [ ! -s "$T/syslog" ]
 }
 
@@ -260,30 +340,33 @@ logged_out() {
     [ ! -e "$N/logins" ]
 }
 
-@test "寫入對應表失敗會撤回剛建立的連結" {
+fail_db_chmod() {
     cat > "$T/bin/chmod" <<'EOF'
 #!/usr/bin/env bash
 [[ "$*" != *share-links* ]] || exit 1
 exec /bin/chmod "$@"
 EOF
     /bin/chmod +x "$T/bin/chmod"
+}
+
+@test "寫入對應表失敗會撤回剛建立的連結" {
+    fail_db_chmod
     run share create 王小明
     [ "$status" -ne 0 ]
-    grep -q delete_share "$C"
+    grep -q delete_share "$REQ"
     [ "$(cat "$N/links.json")" = '[]' ]
     logged_out
+    sleep 0.5
     [ ! -s "$T/syslog" ]
 }
 
 @test "建立後送一筆 notice" {
     create_one
+    wait_syslog 1
     [ "$(wc -l < "$T/syslog")" -eq 1 ]
     line=$(cat "$T/syslog")
     [[ "$line" == '<13>'*" share-link: create to=王小明 ssid=$sid expire="*" by=$USER" ]]
     [[ "$line" != *https://* && "$line" != *"$code"* ]]
-    grep -F '/dev/tcp/' "$T/log/timeout"
-    grep -Fw 192.0.2.2 "$T/log/timeout"
-    grep -Fw 514 "$T/log/timeout"
 }
 
 @test "清單以對應表顯示收件人" {
@@ -305,10 +388,10 @@ EOF
     run share list
     [ "$status" -eq 0 ]
     [ "$(grep -Eo '[0-9a-f]{32}' <<< "$output" | sort -u | wc -l)" -eq 101 ]
-    [ "$(grep -c get_share_list "$C")" -eq 2 ]
-    grep -w start=0 "$C"
-    grep -w start=100 "$C"
-    [ "$(grep -cw limit=100 "$C")" -eq 2 ]
+    [ "$(grep -c get_share_list "$REQ")" -eq 2 ]
+    grep -w start=0 "$REQ"
+    grep -w start=100 "$REQ"
+    [ "$(grep -cw limit=100 "$REQ")" -eq 2 ]
     [ "$(wc -l < "$N/logins")" -eq 1 ]
     [ "$(wc -l < "$T/log/ssh")" -eq 1 ]
     logged_out
@@ -320,10 +403,11 @@ EOF
     run share revoke 王小明
     [ "$status" -eq 0 ]
     [[ "$output" == *"已撤銷 王小明 的分享連結(ssid $sid)"* ]]
-    [ "$(grep -c delete_share "$C")" -eq 1 ]
+    [ "$(grep -c delete_share "$REQ")" -eq 1 ]
     [ "$(cat "$N/links.json")" = '[]' ]
     [ "$(stat -c %a "$DB")" = 600 ]
     [ ! -s "$DB" ]
+    wait_syslog 2
     grep -E "revoke to=王小明 ssid=$sid expire=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[+-][0-9]{4} by=$USER\$" "$T/syslog"
     [ "$(wc -l < "$N/logins")" -eq 2 ]
     [ "$(wc -l < "$T/log/ssh")" -eq 2 ]
@@ -348,7 +432,7 @@ EOF
     run share revoke 王小明
     [ "$status" -ne 0 ]
     [[ "$output" == *"$first"* && "$output" == *"$sid"* ]]
-    [[ "$(cat "$C")" != *delete_share* ]]
+    [[ "$(cat "$REQ")" != *delete_share* ]]
 }
 
 @test "找不到名稱或 ssid 時不刪除" {
@@ -359,7 +443,7 @@ EOF
     run share revoke "$(printf '%032x' 2)"
     [ "$status" -ne 0 ]
     [[ "$output" == *找不到這條連結* ]]
-    [[ "$(cat "$C")" != *delete_share* ]]
+    [[ "$(cat "$REQ")" != *delete_share* ]]
 }
 
 @test "刪除後仍存在時保留對應表" {
@@ -369,6 +453,8 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *還在* ]]
     grep -F "$sid" "$DB"
+    wait_syslog 1
+    sleep 0.5
     [[ "$(cat "$T/syslog")" != *revoke* ]]
 }
 
@@ -388,7 +474,14 @@ EOF
 }
 
 @test "紀錄送出失敗仍顯示已建立的網址和密碼" {
-    touch "$T/syslog-fail"
+    port=$(python3 - <<'PY'
+import socket
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    print(sock.getsockname()[1])
+PY
+)
+    sed -i "s/^SYSLOG_PORT=.*/SYSLOG_PORT=$port/" "$T/conf"
     run bash -c 'bash "$1" --config "$2" create 王小明 2>"$T/stderr"' _ "$S" "$T/conf"
     [ "$status" -eq 1 ]
     [[ "$output" == *"網址:https://share.example.net/smartshare/"* ]]
@@ -402,5 +495,108 @@ EOF
     run share revoke 王小明
     [ "$status" -eq 0 ]
     [ ! -s "$DB" ]
+    wait_syslog 2
     grep -F "revoke to=王小明 ssid=$sid" "$T/syslog"
+}
+
+@test "指令列不含 SID" {
+    create_one
+    run share list
+    [ "$status" -eq 0 ]
+    run share revoke "$sid"
+    [ "$status" -eq 0 ]
+    for file in "$T/log/python-argv" "$T/log/curl" "$T/log/ssh"; do
+        [ -s "$file" ]
+        [[ "$(cat "$file")" != *sid123* ]]
+    done
+}
+
+@test "建立的連結不允許上傳" {
+    create_one
+    python3 - "$N/links.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as source:
+    row, = json.load(source)
+assert row["allow_upload"] is False
+assert row["option"] == 1
+PY
+    grep -E 'func=get_share_link.* option=1( |$)' "$REQ"
+}
+
+@test "建立的網址使用 SmartShare" {
+    create_one
+    [[ "$output" == *"網址:https://share.example.net/smartshare/$sid"* ]]
+}
+
+@test "建立時收到非 SmartShare 網址會撤回且不記錄" {
+    touch "$N/no-smartshare"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    grep -q 'func=delete_share' "$REQ"
+    [ "$(cat "$N/links.json")" = '[]' ]
+    sleep 0.5
+    [ ! -s "$T/syslog" ]
+}
+
+@test "清單只列 Wi-Fi 資料夾並顯示到期時間" {
+    seed 1
+    seed 1 /lab/其他/資料
+    seed 1 /lab/共用資源/wifi/子目錄
+    run share list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$(printf '%032x' 1)"* ]]
+    [[ "$output" != *"$(printf '%032x' 2)"* ]]
+    [[ "$output" != *"$(printf '%032x' 3)"* ]]
+    [[ "$output" == *"$(date -d @2100000000 '+%Y-%m-%d %H:%M')"* ]]
+}
+
+@test "不能撤銷其他資料夾的連結" {
+    seed 1 /lab/其他/資料
+    sid=$(printf '%032x' 1)
+    run share revoke "$sid"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *找不到這條連結* ]]
+    [[ "$(cat "$REQ")" != *delete_share* ]]
+    grep -F "$sid" "$N/links.json"
+}
+
+@test "刪除成功但對應表更新失敗仍送紀錄" {
+    create_one
+    fail_db_chmod
+    run bash -c 'bash "$1" --config "$2" revoke "$3" 2>"$T/stderr"' _ "$S" "$T/conf" "$sid"
+    [ "$status" -ne 0 ]
+    grep -q 更新對應表失敗 "$T/stderr"
+    [ "$(cat "$N/links.json")" = '[]' ]
+    wait_syslog 2
+    grep -F "revoke to=王小明 ssid=$sid" "$T/syslog"
+}
+
+@test "刪除後無法確認仍送紀錄" {
+    create_one
+    touch "$N/list-fail-after-delete"
+    run share revoke "$sid"
+    [ "$status" -ne 0 ]
+    grep -q 'func=delete_share' "$REQ"
+    [ "$(grep -c 'func=get_share_list' "$REQ")" -ge 2 ]
+    wait_syslog 2
+    grep -F "revoke to=王小明 ssid=$sid" "$T/syslog"
+}
+
+@test "SID 格式錯誤仍會登出" {
+    touch "$N/bad-sid"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    grep -F 'sid=bad/sid' "$N/logout"
+    [[ "$(cat "$REQ")" != *get_share_link* ]]
+}
+
+@test "登出失敗會警告但仍顯示網址與密碼並送紀錄" {
+    touch "$N/logout-fail"
+    run bash -c 'bash "$1" --config "$2" create 王小明 2>"$T/stderr"' _ "$S" "$T/conf"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"網址:https://share.example.net/smartshare/"* ]]
+    [[ "$output" == *"密碼:$(cat "$N/created-code")"* ]]
+    grep -qF '登出 NAS 失敗' "$T/stderr"
+    wait_syslog 1
+    grep -F "create to=王小明 ssid=" "$T/syslog"
 }
