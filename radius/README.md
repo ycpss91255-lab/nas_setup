@@ -160,7 +160,7 @@ bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf revoke "YOUR_NA
 bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf revoke YOUR_SSID
 ```
 
-每次執行只嘗試登入一次，失敗就停。腳本不支援開啟兩步驟驗證的帳號。若看到 syslog 傳送警告，畫面上顯示的建立或撤銷已完成，請勿重複操作。腳本不呼叫登出，避免把已登入的 NAS 網頁工作階段一起登出。
+每次執行只嘗試登入一次，失敗就停。腳本 ssh 進 NAS 後，從 NAS 本機(127.0.0.1)登入。若看到 syslog 傳送警告，畫面上顯示的建立或撤銷已完成，請勿重複操作。腳本不呼叫登出，避免把已登入的 NAS 網頁工作階段一起登出。
 
 ## 為什麼不用 NAS 內建的 RADIUS
 
