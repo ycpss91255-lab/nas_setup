@@ -4,6 +4,7 @@
 
 - [運作方式](#運作方式)
 - [部署前](#部署前)
+- [專用帳號](#專用帳號)
 - [安裝與檢查](#安裝與檢查)
 - [手動寄信](#手動寄信)
 - [移除](#移除)
@@ -25,10 +26,40 @@
 - NAS 需有 Container Station、Docker Compose，以及可執行 Docker 的 SSH 帳號。
 - LDAP 伺服器需支援 RFC 4533 的 `refreshAndPersist`。查詢用的唯讀帳號由參數 `--ldap-bind-user` 指定，確認 `uid=<帳號>,ou=people,<LDAP_BASE>` 能同步 `ou=people` 下的 `posixAccount`，並讀取 `uid`、`gecos`、`mail`、`entryUUID`。LDAPS 網址要符合憑證名稱。
 - 在 NAS 準備 LDAP CA 憑證和查詢帳號密碼檔。下方兩個檔案參數都填 NAS 上的絕對路徑。
-- 為歡迎信建立專用的低權限 NAS 帳號（`--share-user`）。不要授予管理員權限，只給新人資料夾的唯讀權限，應用程式只允許 File Station。此帳號只能看見和撤銷自己建立的連結。請勿共用帳號，以免復原時撤銷其他用途的連結。登入不支援兩步驟驗證。
+- 依照[專用帳號](#專用帳號)建立並檢查歡迎信用的低權限 NAS 帳號，請勿與其他用途共用。
 - `--share-path` 填 File Station 中以 `/` 開頭的資料夾路徑。`--share-password-file` 填 NAS 上的絕對路徑，第一行存放分享帳號密碼，檔案權限必須為 `600`。容器只將該檔唯讀掛載到 `/run/share-password`，不掛載整個機密目錄。
 - 寄件地址從 NAS 保管庫的 `/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender` 讀取。檔案權限設為 `600`，內容只有一行，例如 `sender@example.com`。同一目錄下的 `mail-app-pw` 只存放該帳號的應用程式密碼。安裝時會確認這兩個檔案都存在且權限為 `600`，容器會以唯讀方式掛載這兩個檔案。服務透過 SMTPS 連線至 `smtp.gmail.com` 的 465 連接埠。
 - 啟用 [NAS Syslog 的 UDP、TCP 514 和 Err 通知](../syslog/README.md)。`--syslog-host` 填 NAS 區網 IP。分享操作以 TCP 傳送紀錄，紀錄傳送失敗仍會寄信。
+
+## 專用帳號
+
+**`install` 和 `remove` 會變更 NAS，目前只在模擬 NAS 上測試過。**
+
+在管理員工作站的本目錄執行。先在 NAS 建好新人資料夾和密碼檔的上層目錄。以下範例使用 SSH 帳號 `admin`、NAS 管理員 `operator` 和分享帳號 `share-user`。每次執行會在終端機詢問一次管理員密碼，也可加上 `--admin-password-file /home/ops/nas-password`，讀取工作站上權限為 `600` 的檔案第一行。兩個帳號都不支援兩步驟驗證，登入失敗不重試。
+
+```sh
+bash share-account.sh install --nas admin@nas --admin-user operator \
+  --share-user share-user --share-password-file /vault/share \
+  --share-path "/shared/新人資料" --deny-share Home --deny-share Other
+
+bash share-account.sh check --nas admin@nas --admin-user operator \
+  --share-user share-user --share-password-file /vault/share \
+  --share-path "/shared/新人資料"
+```
+
+`install` 建立本機帳號，在 NAS 產生 32 碼隨機英數密碼並存入權限為 `600` 的密碼檔。若上次中斷時已留下密碼檔，會沿用原檔。建立時可重複指定 `--deny-share`，禁止存取列出的共用資料夾。既有帳號必須能用密碼檔登入，絕不重建或更換密碼。安裝會依需要設定應用程式權限與新人資料夾的 ACL，最後執行檢查。
+
+`check` 只讀取設定，逐項顯示「正常」或「異常」。檢查本機帳號、管理員群組、密碼檔權限、兩個帳號的登入與管理員身分，確認分享帳號只允許使用 File Station、能列出新人資料夾、只列在指定共用資料夾的讀取清單，且不在任何寫入清單。共用根目錄須可讀取和進入，且沒有此帳號的預設 ACL。新人資料夾及每層子目錄的存取和預設 ACL 都須為 `r-x`，檔案須為 `r--` 或 `r-x`。任一項異常時結束碼為 1。
+
+停用時先移除歡迎信服務或更換分享帳號，再撤銷舊帳號的所有分享連結，最後執行下列命令。
+
+```sh
+bash share-account.sh remove --nas admin@nas --admin-user operator \
+  --share-user share-user --share-password-file /vault/share \
+  --share-path "/shared/新人資料"
+```
+
+`remove` 會驗證帳號，清除共用根目錄和新人資料夾樹中屬於此帳號的 ACL，刪除帳號與家目錄，確認帳號消失後才刪除密碼檔。帳號已不存在時只清理殘留的密碼檔。
 
 ## 安裝與檢查
 
