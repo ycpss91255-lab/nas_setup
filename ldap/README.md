@@ -515,6 +515,10 @@ sudo bash remove-nas-folders.sh here
 
 停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結。有程式正在使用時會停止並列出是哪個掛載,不強制卸載、不改設定,關閉程式後重跑。**NAS 上的資料不動**,`nfs-common` 保留。
 
+讀不到 `/etc/fstab`,或檔案裡沒有 nas-folders 段落但 `/mnt/nas/` 底下仍有 NFS 掛載時,會停止移除且不改設定。若仍有掛載,請先手動 `umount` 列出的掛載點後重跑。
+
+已知限制(#515):移除時會先檢查 `.mount` 是否已有 runtime 遮罩,再視需要暫時加上遮罩。若管理員剛好在這兩步之間(毫秒等級)手動加上同一個 runtime 遮罩,移除流程結束時會一併解除。`systemctl` 沒有能避免此情況的原子操作,需要時請重新執行 `systemctl mask --runtime <unit>`。
+
 ---
 
 # install-home-perms
@@ -645,7 +649,7 @@ bash ldap-user.sh --help
 
 # nas-nfs-access
 
-把主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單,一次可以給多個 IP,只登入一次。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
+把主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單,一次可以給多個 IP,只登入一次。在管理用電腦上執行,經由 `--ssh` 連進 NAS,在 NAS 上用 NAS 管理員帳號呼叫網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
 
 ```sh
 bash nas-nfs-access.sh add    --config <站點設定檔> --ip <HOST_IP> [--ip <HOST_IP> ...]
@@ -654,24 +658,22 @@ bash nas-nfs-access.sh list   --config <站點設定檔>
 bash nas-nfs-access.sh add    --nas <NAS_IP> --user <NAS 管理員> --ip <HOST_IP>
 ```
 
-執行時在終端機依序問(和 `network/add-host.sh` 一樣):
+執行時在終端機依序問:
 
 ```text
 NAS 帳號 [<預設帳號>]:
 NAS <帳號> 的密碼:
-請輸入兩步驟驗證碼: 123456
 ```
 
 | 參數 | 說明 |
 |---|---|
 | `--ip <IP>` | 主機 IP,可重複或用逗號 `a,b`;重複的只算一次 |
 | `--config <檔案>` | 站點設定檔(例如 `network/add-host.sh` 用的那份),讀 `NAS_SSH`(沒給 `--nas` 時,取 ssh 設定的 HostName)與 `NAS_USER`(預設帳號) |
-| `--nas <位址>` | NAS 位址或 ssh 設定名稱,優先於設定檔 |
+| `--nas <位址>` | NAS 位址或 ssh 設定名稱,優先於設定檔;用在備份檔名與 DNS 反查 |
 | `--user <帳號>` | 預設帳號,優先於設定檔的 `NAS_USER`;有終端機時仍會問,直接 Enter 就用預設值;沒有終端機時直接用它 |
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
 | `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示) |
-| `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
-| `--ssh <名稱>` | 改回根目錄 ACL 用的 NAS ssh 名稱(要能執行 docker 的管理員帳號),預設是設定檔的 `NAS_SSH`,再來是 `--nas` |
+| `--ssh <名稱>` | 連進 NAS 的 ssh 名稱(要能執行 docker 的管理員帳號),呼叫網頁 API 和改回根目錄 ACL 都用它,預設是設定檔的 `NAS_SSH`,再來是 `--nas` |
 | `--image <映像>` | 改回根目錄 ACL 用的容器映像,預設 `python:3.13-alpine`(NAS 上要已經有,不會下載) |
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
@@ -709,14 +711,17 @@ QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本�
 
 - 讀不到(ssh 連不上、沒有 docker、映像不在 NAS 上)時,全部都不改。
 - 寫回或比對失敗時停止,後面的資料夾不改。這時 NFS 名單已經改了,根目錄要手動改回:`.root-acl` 的內容是 `<資料夾>=<access>:<default>`(base64 的 `system.posix_acl_access`、`system.posix_acl_default`),用一次性 root 容器寫回那兩個 xattr。
-- 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會連 ssh。
+- 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會讀寫根目錄 ACL。
 - 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
 - 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
 - 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。
 - `remove` 會拿掉同一個 IP 的每一筆;名單裡的網段只認 `a.b.c.d/nn`,`*` 或遮罩寫法認不出來。
-- 帳號要是 NAS 管理員;腳本本身沒有預設帳號,預設值來自 `--user` 或設定檔的 `NAS_USER`,兩者都沒有又沒有終端機時停止。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼: 」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
-- 密碼(base64)和驗證碼只寫進 700 暫存目錄裡的 600 檔案送出,送完就刪,不出現在 curl 的命令列;結束時用 `authLogout.cgi` 登出。
-- 限制:NAS 是自簽憑證,連線有加密但不驗證憑證(curl `-k`),同網段被冒充時密碼會外洩;session 編號會出現在 curl 的命令列,同一台電腦的其他使用者看得到。只在自己用的管理電腦執行。
+- 帳號要是 NAS 管理員;腳本本身沒有預設帳號,預設值來自 `--user` 或設定檔的 `NAS_USER`,兩者都沒有又沒有終端機時停止。
+- NAS 登入回應要求兩步驟驗證時,腳本說明原因後停止,不重試,不改任何設定。
+- 登入、讀名單、寫名單都在同一條 ssh 連線裡,在 NAS 上連 `https://127.0.0.1:443`。密碼(base64)和 session 編號經由這條連線的標準輸入送到 NAS 上的 curl,不出現在工作站或 NAS 的命令列,也不寫進檔案。
+- 結束時不登出,session 等 NAS 自然過期。
+- 任何一個資料夾寫回的內容超過 60000 字元(名單非常長)時,改之前就停止,全部都不改。
+- ssh 連不上 NAS 時停止,不登入,全部都不改。寫入途中 NAS 上的 curl 失敗或沒有回應時,不再送出後面的要求,先關掉這條連線(最多等 40 秒讓 NAS 上還在跑的要求結束,之後強制結束),再改回這個資料夾的根目錄 ACL,然後停止。
 - 還原:備份檔裡的 `allowIp` 等欄位就是改之前的值,用 `add`/`remove` 改回,或在網頁上照著填。
 
 ---
