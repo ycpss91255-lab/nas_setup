@@ -251,6 +251,7 @@ args=(connection add type wifi con-name "$CON_NAME" ssid "$SSID"
     connection.permissions "user:$(id -un)"
     connection.autoconnect no
     802-11-wireless.cloned-mac-address permanent
+    802-11-wireless.hidden yes
     wifi-sec.key-mgmt wpa-eap
     wifi-sec.proto rsn
     wifi-sec.pairwise ccmp
