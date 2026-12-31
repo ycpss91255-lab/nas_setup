@@ -1088,6 +1088,30 @@ restore_nas() {
     [ ! -e "$T/nas/.wifi-macs.pending" ]
 }
 
+@test "restore:enforce 還原成 report 時第二次 mv 失敗仍維持 enforce，重跑可完成" {
+    restore_nas
+    cat > "$T/bin/mv" <<SH
+#!/bin/sh
+case "\$3" in
+    "$L"|"$M")
+        [ ! -e "$T/moved" ] || exit 1
+        touch "$T/moved"
+        ;;
+esac
+exec /bin/mv "\$@"
+SH
+    chmod +x "$T/bin/mv"
+    run w restore "$backup"
+    [ "$status" -ne 0 ]
+    cmp "$M" "$T/old-mode"
+    cmp "$L" "$T/nas/backup/$backup"
+    rm "$T/bin/mv"
+    w restore "$backup"
+    cmp "$L" "$T/nas/backup/$backup"
+    cmp "$M" "$T/nas/backup/$mode_backup"
+    [ ! -e "$T/nas/.wifi-macs.pending" ]
+}
+
 @test "restore:還原後同步 Notion" {
     restore_nas
     fake_notion
@@ -1193,6 +1217,7 @@ restore_nas() {
     run w restore "$missing"
     [ "$status" -ne 0 ]
     [[ "$output" == *"讀不到 NAS 上的備份"* ]]
+    cp "$T/nas/backup/$mode_backup" "$T/nas/backup/wifi-mode.conf.${missing#wifi-macs.csv.}"
     ln -s "$backup" "$T/nas/backup/$missing"
     run w restore "$missing"
     [ "$status" -ne 0 ]
