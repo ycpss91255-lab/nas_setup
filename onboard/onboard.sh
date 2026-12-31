@@ -245,7 +245,8 @@ step_cmd() {
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
-        mdns)      CMD=(onboard/mdns.sh here) ;;
+        mdns)      [ "$CLASS" != jump ] || return 0
+                   CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
         gpu-exporter)
                    [ "$(cls GPU no)" = yes ] || return 0
