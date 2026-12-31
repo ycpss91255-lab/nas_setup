@@ -249,7 +249,7 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
 
 @test "nas-name:sssd 還沒連上新名稱時不算成功" {
     before="$(snap)"
-    stub sssctl 'printf "Online status: Online\nActive servers:\nLDAP: not connected\n"'
+    stub sssctl 'printf "Online status: Online\nActive servers:\nLDAP: not connected\nDiscovered LDAP servers:\n- nas-new.lab.example\n"'
     stub sleep
     run go
     [ "$status" -eq 2 ]
@@ -283,6 +283,10 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
 @test "nas-name:監控容器跟著主機的掛載不算使用中,另外綁進容器的才算" {
     stub cat 'case "$*" in *mountinfo*) /usr/bin/cat "'"$T"'/state/mountinfo"; exit 1 ;; *) exec /usr/bin/cat "$@" ;; esac'
     echo "50 40 0:60 / /data rw - nfs4 $OLD:/homes rw" > "$T/state/mountinfo"
+    run go
+    [ "$status" -eq 3 ]
+    refute stopped
+    echo "50 40 0:60 / /mnt/nas/homes rw - nfs4 $OLD:/homes rw" > "$T/state/mountinfo"
     run go
     [ "$status" -eq 3 ]
     refute stopped
