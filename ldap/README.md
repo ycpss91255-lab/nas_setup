@@ -500,7 +500,7 @@ sudo gpasswd -d <帳號> users
 - 安裝 `nfs-common`
 - `/etc/fstab` 加一段 `# BEGIN nas-folders` … `# END nas-folders`(`nfs4 vers=4.1,hard,nosuid,nodev,_netdev,nofail,x-systemd.automount`)
 - `/etc/nas-folders.conf`:對應設定
-- `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後)
+- `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後,只在登入時執行)。舊版安裝的機器連線結束時也會執行,移除時會記一筆 `pam_exec` 的 `exit code 127`;先用新版重跑一次 `install-nas-folders.sh`,等升級前的連線都結束、重新登入後再移除就不會
 
 ```sh
 bash install-nas-folders.sh check <使用者>
