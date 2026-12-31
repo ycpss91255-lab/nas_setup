@@ -1406,3 +1406,12 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [[ "$last" != *"--renew-to"* ]]
     [[ "$last" != *"--one-session"* ]]
 }
+
+@test "onboard here:dgx 類別要保留廠商帳號,cleanup 不刪" {
+    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nLDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    run h --class dgx --from cleanup --remove-account dgx
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q remove-account "$T/log/steps" || false
+    [[ "$output" == *"cleanup:不用做"* ]]
+}
