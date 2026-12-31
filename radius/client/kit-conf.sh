@@ -1,4 +1,5 @@
 KIT_PUBLISH=()
+KIT_PUBLISH_MODE=()
 
 kit_conf_path() {
     local v="$1" base="$2"
@@ -45,9 +46,10 @@ kit_conf_load() {
             GUIDE) if [ "$val" = repo ]; then CONF_GUIDE=repo; else CONF_GUIDE="$(kit_conf_path "$val" "$base")"; fi ;;
             GUIDE_NAME) CONF_GUIDE_NAME="$val" ;;
             OUT) CONF_OUT="$(kit_conf_path "$val" "$base")" ;;
-            PUBLISH)
-                if kit_remote "$val"; then KIT_PUBLISH+=("$val")
-                else KIT_PUBLISH+=("$(kit_conf_path "$val" "$base")"); fi ;;
+            PUBLISH|PUBLISH_NO_SUMS)
+                kit_remote "$val" || val="$(kit_conf_path "$val" "$base")"
+                KIT_PUBLISH+=("$val")
+                KIT_PUBLISH_MODE+=("$key") ;;
             *) die "設定檔第 $n 行:不認得 $key" ;;
         esac
     done < "$file"

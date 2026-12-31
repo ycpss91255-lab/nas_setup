@@ -150,10 +150,13 @@ if ($programname == "audispd" or $programname == "audisp-syslog")
     and re_match($msg, " key=\"?crit-") then {
     set $!path = re_extract($msg, " key=\"?crit-([^\" ]+)", 0, 1, "");
     set $!user = re_extract($msg, " auid=([^ ]+)", 0, 1, "");
-    if ($!user == "unset" or $!user == "4294967295" or $!user == "-1") then {
+    if ($!user == "" or $!user == "unset" or $!user == "4294967295" or $!user == "-1") then {
         set $!user = re_extract($msg, " uid=([^ ]+)", 0, 1, "");
     }
-    if (re_match($!user, "^[0-9]+\$")) then {
+    set $!user = re_extract($!user, "^unknown[(]([0-9]+)[)]\$", 0, 1, $!user);
+    if ($!user == "") then {
+        set $!user = "unknown user";
+    } else if (re_match($!user, "^[0-9]+\$")) then {
         set $!user = "uid " & $!user;
     }
     set $!comm = re_extract($msg, " comm=\"?([^\" ]+)", 0, 1, "");
@@ -257,6 +260,7 @@ here() {
 }
 
 check() {
+    local content
     systemctl is-active --quiet auditd 2>/dev/null || die "auditd 沒有在執行"
     check_keys
     find_plugin
@@ -264,10 +268,8 @@ check() {
     pgrep -x audisp-syslog >/dev/null 2>&1 || die "audisp-syslog 沒有在執行"
     [ -f "$DROPIN" ] || die "缺少 $DROPIN"
     [ -f "$FILTER" ] || die "缺少 $FILTER"
-    awk '/action\(type="omfwd".*template="nas-crit-change"/ {alert=1}
-         alert && /action\.execOnlyOnceEveryInterval="300"/ {found=1}
-         /\)/ {alert=0}
-         END {exit !found}' "$FILTER" || die "$FILTER 缺少重要異動轉送或五分鐘限流"
+    content="$(render_filter yes)" || die "讀不到 NAS syslog 目的地或連接埠"
+    cmp -s "$FILTER" <<< "$content" || die "$FILTER 和目前版本不同，請重跑 host-audit.sh here"
     [ -f "$PROFILE" ] || die "缺少 $PROFILE"
     grep -Fxqs "$SOURCE_LINE" "$BASHRC" || die "$BASHRC 缺少 Bash 歷史紀錄設定"
     echo "主機稽核規則、syslog 轉送與 Bash 歷史紀錄設定正常"
