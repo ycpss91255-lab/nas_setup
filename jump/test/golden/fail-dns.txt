@@ -34,10 +34,10 @@ nmcli -g ipv4.dns-priority connection show up-con
 ln -sfn <T>/root/var/lib/lab-split/backup-<TIME> <T>/root/var/lib/lab-split/backup
 install -D -m 0600 <T>/test.conf <T>/root/etc/lab-split/split-routing.conf
 install -D -m 0644 <TMP>/lab-egress.nft <T>/root/etc/nftables.d/lab-egress.nft
+install -D -m 0644 <TMP>/lab-guard.nft <T>/root/etc/nftables.d/lab-guard.nft
 install -D -m 0644 <TMP>/lab-egress-failsafe.nft <T>/root/etc/nftables.d/lab-egress-failsafe.nft
 install -D -m 0644 <TMP>/lab-egress.service <T>/root/etc/systemd/system/lab-egress.service
 install -D -m 0644 <TMP>/lab-egress-failsafe.service <T>/root/etc/systemd/system/lab-egress-failsafe.service
-install -D -m 0644 <TMP>/lab-guard.nft <T>/root/etc/nftables.d/lab-guard.nft
 install -D -m 0644 <TMP>/lab-guard.service <T>/root/etc/systemd/system/lab-guard.service
 install -D -m 0644 <TMP>/lab-split.service <T>/root/etc/systemd/system/lab-split.service
 install -D -m 0755 <TMP>/90-lab-split <T>/root/etc/NetworkManager/dispatcher.d/90-lab-split

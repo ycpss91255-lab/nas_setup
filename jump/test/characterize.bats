@@ -245,6 +245,9 @@ legacy() {
     lib="$R/usr/local/lib/lab-split"
     [ -x "$lib/split-routing.sh" ]
     if grep -rq '/repo' "$lib"; then false; fi
+    for f in split-routing.sh setup.sh lib/common.sh egress.sh guard.sh split.sh corp-route.sh uplink.sh corp-dns.sh admin-sshd.sh; do
+        [ ! -e "/repo/jump/$f" ] || cmp "/repo/jump/$f" "$lib/$f"
+    done
     cp -a "$lib" "$T/lib-copy"
     nft delete table inet lab_split
     run bash "$T/lib-copy/split-routing.sh" load --config "$R/etc/lab-split/split-routing.conf"
@@ -253,4 +256,36 @@ legacy() {
     run bash "$lib/split-routing.sh" remove --config "$R/etc/lab-split/split-routing.conf"
     [ "$status" -eq 0 ]
     if nft list table inet lab_split 2>/dev/null; then false; fi
+}
+
+@test "特徵:套用途中指令失敗、預設路由不符、lab_split 載入失敗時的還原與舊版相同" {
+    dummy_ifaces; host_stubs; applied_routes
+    stub nmcli '
+case "$*" in
+  "-g GENERAL.STATE device show up0") echo "100 (connected)" ;;
+  "-g ipv4.never-default connection show up-con") echo "yes" ;;
+  "-g ipv4.route-metric connection show up-con") echo "-1" ;;
+  "connection modify up-con ipv4.never-default no"*) exit 4 ;;
+esac
+exit 0'
+    snap fail-modify s here --config "$CONF"
+    host_stubs
+    applied_routes 2>/dev/null || true
+    ip route del default via 203.0.113.65 dev up0 metric 50
+    ip route add default via 203.0.113.65 dev up0 metric 500
+    snap fail-route s here --config "$CONF"
+    ip route del default via 203.0.113.65 dev up0 metric 500
+    applied_routes 2>/dev/null || true
+    real="$(PATH=/usr/sbin:/usr/bin:/sbin:/bin command -v nft)"
+    cat > "$T/bin/nft" <<SH
+#!/bin/bash
+echo "nft \$*" >> "$T/log/calls"
+if [ "\$1" = -c ] && grep -q 'table inet lab_split' "\$3" 2>/dev/null; then
+    n=\$(( \$(cat "$T/log/nft-split" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$T/log/nft-split"
+    [ "\$n" -lt 2 ] || exit 1
+fi
+exec $real "\$@"
+SH
+    chmod +x "$T/bin/nft"
+    snap fail-load s here --config "$CONF"
 }
