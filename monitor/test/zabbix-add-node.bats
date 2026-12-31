@@ -106,8 +106,18 @@ expected_add() {
     run node add --host node-1 --wait 1
     [ "$status" -ne 0 ]
     [[ "$output" == *不需要修改* ]]
-    [[ "$output" == *登出* ]]
+    [[ "$output" == *"NAS 登出失敗"* ]]
     [ "$(count_event logout-failed)" -eq 1 ]
+    grep -q -- '-O exit' "$FAKE/argv"
+}
+
+@test "Zabbix 登出回應異常時仍登出 NAS、關閉 ssh 連線且結束碼非零" {
+    touch "$FAKE/fail-zbx-logout"
+    run node add --host node-1 --wait 1
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Zabbix 登出失敗"* ]]
+    [ "$(count_event zbx-logout-broken)" -eq 1 ]
+    [ "$(count_event logout)" -eq 1 ]
     grep -q -- '-O exit' "$FAKE/argv"
 }
 

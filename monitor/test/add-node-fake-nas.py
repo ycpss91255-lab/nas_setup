@@ -226,6 +226,10 @@ def http(options):
         assert url.scheme == "http" and url.netloc == "127.0.0.1:8081"
         request = json.loads(body)
         result = rpc(request["method"], request["params"], raw.decode())
+        if request["method"] == "user.logout" and (root / "fail-zbx-logout").exists():
+            record("zbx-logout-broken")
+            print("[]")
+            return
         print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}))
         return
     assert url.scheme == "https" and url.netloc == "127.0.0.1:443"
