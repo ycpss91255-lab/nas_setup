@@ -144,14 +144,14 @@ assert u['hostgroup_rights']==[], u"
     [ -z "$found" ] || { echo "$found"; false; }
 }
 
-@test "Node extras by Prom 每 30 分鐘用 simple check 檢查 Node exporter TCP" {
+@test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
     write_team
     run_setup
     [ "$status" -eq 0 ]
     q 'items=find("item.create", hostid="11", key_="net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]")
 assert len(items)==1, items
 item=items[0]
-assert item["name"]=="Node exporter TCP" and int(item["type"])==3 and item["delay"]=="30m", item'
+assert item["name"]=="Node exporter TCP" and int(item["type"])==3 and item["delay"]=="1m", item'
 }
 
 @test "Node extras by Prom 預設 NODE_EXPORTER_PORT 為 9100" {
@@ -207,7 +207,7 @@ assert not fired([0, 1, 0])'
 assert not find("usermacro.create", hostid="11", macro="{$NODE_EXPORTER_PORT}")
 assert not find("usermacro.update", hostmacroid="81") and not find("usermacro.delete")
 assert not find("item.delete") and not find("item.create", hostid="11", name="Node exporter TCP")
-assert len(find("item.update", itemid="82", name="Node exporter TCP", delay="30m"))==1
+assert len(find("item.update", itemid="82", name="Node exporter TCP", delay="1m"))==1
 assert not any(t["description"].startswith("Host down:") for t in find("trigger.create"))'
     check_host_down_trigger "find('trigger.update', triggerid='83')"
 }
