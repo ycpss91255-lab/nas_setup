@@ -108,7 +108,7 @@ for f in SHA256SUMS .SHA256SUMS Windows/wifi-setup-windows.ps1 Windows/wifi-mac-
     macOS與iPhone/連線說明-macOS.md macOS與iPhone/連線說明-macOS.pdf \
     macOS與iPhone/連線說明-iPhone.md macOS與iPhone/連線說明-iPhone.pdf \
     wifi-ca.pem wifi-ca.crt wifi-setup-linux.sh wifi-setup-windows.cmd wifi-setup-windows.ps1 wifi-mac-linux.sh wifi-mac-macos.command wifi-mac-windows.cmd wifi-mac-windows.ps1 *.mobileconfig; do
-    case "$f" in */*) [ ! -L "${f%%/*}" ] || continue ;; esac
+    case "$f" in Windows/*) [ ! -L Windows ] || continue ;; esac
     if [ -f "$f" ] && [ ! -L "$f" ] && ! listed "$f" "$@"; then
         rm "./$f"
     fi

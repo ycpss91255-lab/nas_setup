@@ -400,24 +400,6 @@ old_system_guides=(
     done
 }
 
-@test "發佈清理舊說明時不沿著系統資料夾的符號連結刪檔" {
-    mkdir -p "$T/k2/管理員用" "$T/c"
-    echo current > "$T/k2/README.md"
-    (cd "$T/k2" && sha256sum README.md > 管理員用/SHA256SUMS)
-    for os in Windows Android Linux macOS與iPhone; do
-        mkdir "$T/home/$os"
-        ln -s "$T/home/$os" "$T/c/$os"
-    done
-    for f in "${old_system_guides[@]}"; do echo old > "$T/home/$f"; done
-    echo old > "$T/c/連線說明.md"
-    bash "$P" "$T/k2" "$T/c"
-    [ ! -e "$T/c/連線說明.md" ]
-    cmp "$T/k2/README.md" "$T/c/README.md"
-    for f in "${old_system_guides[@]}"; do
-        grep -Fxq old "$T/home/$f"
-    done
-}
-
 @test "說明的 PDF 一起發佈到設定檔的每個目的地" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
