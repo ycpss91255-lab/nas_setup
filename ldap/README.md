@@ -373,6 +373,30 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --renew
 
 NAS 換成這張憑證後,QTS 網頁(443)在還沒信任 CA 的瀏覽器會出現「連線不是私人連線」。在自己的電腦做一次就不會再警告。只匯入產生 CA 時的 `ca.pem`(CA 憑證),**不要匯入、也不要複製 `ca.key`**。
 
+**一鍵匯入(Linux)**:在自己的電腦、用自己的帳號執行(不要加 `sudo`)。會自動找 Chrome、Chromium、Edge 和 Firefox(含 snap 版),顯示 CA 的指紋讓你核對,再匯入。
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --ca <資料夾>/ca.pem
+```
+
+看有沒有匯入:
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --check
+```
+
+不再信任時移除:
+
+```sh
+bash ldap/trust-lab-ca-browser.sh --remove
+```
+
+- 完成後重新開啟瀏覽器。Firefox 要先開過一次,才有設定檔可以匯入;有多個設定檔時每個都匯入。
+- 缺 `libnss3-tools` 時會先問再安裝。含私鑰的檔案會拒絕。重跑不會重複匯入。
+- `--check` 和 `--remove` 只看名稱是 `lab CA` 的憑證;用網頁手動匯入的名稱不同,要在瀏覽器裡刪。
+
+要自己手動匯入,照下面做。
+
 匯入前先確認指紋和產生 CA 時記下的一致:
 
 ```sh

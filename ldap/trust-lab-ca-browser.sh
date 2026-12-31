@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+    cat <<'TXT'
+讓你這台電腦的瀏覽器信任實驗室 CA,開 NAS 網頁時不再出現憑證警告。
+只改你自己帳號的瀏覽器設定,不影響系統、其他人和主機的 LDAP 驗證。
+
+用法(在自己的電腦,用自己的帳號執行,不要加 sudo):
+  bash trust-lab-ca-browser.sh --ca FILE [--yes]
+  bash trust-lab-ca-browser.sh --check
+  bash trust-lab-ca-browser.sh --remove
+
+  --ca FILE  匯入這張 CA(make-ldap-ca.sh 產生的 ca.pem)。只能有一張憑證,含私鑰就拒絕
+  --check    只看每個瀏覽器有沒有匯入,不修改
+  --remove   移除這支腳本匯入的 CA(名稱是「lab CA」)
+  --yes      不問,直接執行(指紋要先自己核對過)
+  -h, --help 顯示這份說明
+
+自動偵測:
+  Chrome、Chromium、Edge  共用 ~/.pki/nssdb
+  snap 版 Chromium        ~/snap/chromium/current/.pki/nssdb
+  Firefox(含 snap 版)     每個開過的設定檔。全新安裝、從沒開過的要先開一次
+沒有 certutil 時會問你要不要安裝 libnss3-tools(需要 sudo)。
+重跑不會重複匯入。完成後要重新開啟瀏覽器才會生效。
+TXT
+    exit "${1:-1}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+NICK="lab CA"
+CA=""; MODE=""; ASSUME_YES=0; WORK=""; DBS=()
+
+set_mode() { [ -z "$MODE" ] || die "--ca、--check、--remove 只能選一個"; MODE="$1"; }
+
+confirm() {
+    [ "$ASSUME_YES" -eq 0 ] || return 0
+    [ -t 0 ] || die "沒有終端機可以確認,要加 --yes"
+    local a
+    read -rp "$1 [y/N] " a
+    [[ "$a" =~ ^[Yy]$ ]] || die "已取消"
+}
+
+need_certutil() {
+    command -v certutil >/dev/null 2>&1 && return 0
+    [ "$MODE" != check ] || die "找不到 certutil,先執行:sudo apt install libnss3-tools"
+    command -v apt-get >/dev/null 2>&1 || die "找不到 certutil,請先安裝 NSS 工具"
+    confirm "找不到 certutil,要用 sudo 安裝 libnss3-tools 嗎?"
+    sudo apt-get install -y libnss3-tools || die "libnss3-tools 安裝失敗"
+    command -v certutil >/dev/null 2>&1 || die "裝完還是找不到 certutil"
+}
+
+find_dbs() {
+    local c d
+    for c in google-chrome google-chrome-stable chromium chromium-browser microsoft-edge microsoft-edge-stable; do
+        command -v "$c" >/dev/null 2>&1 || continue
+        case "$(readlink -f "$(command -v "$c")")" in */snap) continue ;; esac
+        DBS+=("Chrome/Chromium/Edge|$HOME/.pki/nssdb")
+        break
+    done
+    if [ "${#DBS[@]}" -eq 0 ] && [ -f "$HOME/.pki/nssdb/cert9.db" ]; then DBS+=("Chrome/Chromium/Edge|$HOME/.pki/nssdb"); fi
+    if [ -d "$HOME/snap/chromium/current" ]; then DBS+=("Chromium(snap)|$HOME/snap/chromium/current/.pki/nssdb"); fi
+    for d in "$HOME"/.mozilla/firefox/*/ "$HOME"/.config/mozilla/firefox/*/ "$HOME"/snap/firefox/common/.mozilla/firefox/*/; do
+        [ -f "${d}cert9.db" ] || continue
+        d="${d%/}"
+        DBS+=("Firefox(${d##*/})|$d")
+    done
+}
+
+fp_of() { openssl x509 -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2; }
+
+nick_of() {
+    local db="$1" want="$2" n
+    while IFS= read -r n; do
+        [ "$(certutil -d "sql:$db" -L -n "$n" -a 2>/dev/null | fp_of)" != "$want" ] || { printf '%s\n' "$n"; return 0; }
+    done < <(certutil -d "sql:$db" -L 2>/dev/null | sed -nE 's/^(.*[^[:space:]])[[:space:]]+[a-zA-Z]*,[a-zA-Z]*,[a-zA-Z]*[[:space:]]*$/\1/p')
+    return 1
+}
+
+trusted() {
+    certutil -d "sql:$1" -L 2>/dev/null | grep -F -- "$2 " | grep -qE '[[:space:]][a-zA-Z]*C[a-zA-Z]*,[a-zA-Z]*,[a-zA-Z]*[[:space:]]*$'
+}
+
+has_nick() { certutil -d "sql:$1" -L -n "$NICK" >/dev/null 2>&1; }
+
+clean_ca() {
+    [ -r "$CA" ] || die "讀不到 $CA"
+    ! grep -q 'PRIVATE KEY' "$CA" || die "$CA 含私鑰,只能給 CA 憑證(ca.pem)"
+    [ "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$CA" || true)" -eq 1 ] || die "$CA 要剛好一張憑證"
+    openssl x509 -in "$CA" -out "$1" 2>/dev/null || die "$CA 不是憑證"
+    openssl x509 -in "$1" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' || die "$CA 不是 CA 憑證"
+    openssl x509 -in "$1" -noout -checkend 0 >/dev/null || die "$CA 已經過期"
+}
+
+import_one() {
+    local name="$1" db="$2" pem="$3" want="$4" nick
+    if [ ! -f "$db/cert9.db" ]; then
+        ( umask 077; mkdir -p "$db" ) && certutil -d "sql:$db" -N --empty-password || { echo "  失敗    $name:無法建立 $db"; return 1; }
+    fi
+    if nick="$(nick_of "$db" "$want")"; then
+        if trusted "$db" "$nick"; then echo "  已經有  $name"; return 0; fi
+        certutil -d "sql:$db" -M -t "C,," -n "$nick" && trusted "$db" "$nick" || { echo "  失敗    $name:無法設成信任"; return 1; }
+        echo "  已信任  $name"
+        return 0
+    fi
+    if has_nick "$db"; then echo "  失敗    $name:已經有另一張「$NICK」,先執行 --remove 再匯入"; return 1; fi
+    certutil -d "sql:$db" -A -t "C,," -n "$NICK" -i "$pem" && [ "$(nick_of "$db" "$want")" = "$NICK" ] && trusted "$db" "$NICK" \
+        || { echo "  失敗    $name:匯入失敗"; return 1; }
+    echo "  已匯入  $name"
+}
+
+remove_one() {
+    local name="$1" db="$2"
+    [ -f "$db/cert9.db" ] && has_nick "$db" || { echo "  沒有    $name"; return 0; }
+    for _ in 1 2 3 4 5; do
+        has_nick "$db" || break
+        certutil -d "sql:$db" -D -n "$NICK" || break
+    done
+    if has_nick "$db"; then echo "  失敗    $name:移除失敗"; return 1; fi
+    echo "  已移除  $name"
+}
+
+check_one() {
+    local name="$1" db="$2"
+    if [ -f "$db/cert9.db" ] && has_nick "$db" && trusted "$db" "$NICK"; then
+        echo "  已信任  $name  $(certutil -d "sql:$db" -L -n "$NICK" -a | fp_of)"
+        return 0
+    fi
+    echo "  沒有    $name"
+    return 1
+}
+
+main() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --ca)      [ $# -ge 2 ] || die "--ca 後面要給檔案"; set_mode import; CA="$2"; shift 2 ;;
+            --check)   set_mode check; shift ;;
+            --remove)  set_mode remove; shift ;;
+            --yes|-y)  ASSUME_YES=1; shift ;;
+            -h|--help) usage 0 ;;
+            *)         die "不認得的參數:$1(請看 --help)" ;;
+        esac
+    done
+    [ -n "$MODE" ] || usage 1
+    [ "$(id -u)" -ne 0 ] || die "請用自己的帳號執行,不要用 root 或 sudo"
+    command -v openssl >/dev/null 2>&1 || die "找不到 openssl"
+
+    local want="" d rc=0
+    WORK="$(mktemp -d)"
+    trap 'rm -rf "$WORK"' EXIT
+    if [ "$MODE" = import ]; then
+        clean_ca "$WORK/ca.pem"
+        want="$(fp_of < "$WORK/ca.pem")"
+    fi
+    find_dbs
+    [ ${#DBS[@]} -gt 0 ] || die "找不到 Chrome、Chromium、Edge 或開過的 Firefox"
+    if [ "$MODE" = import ]; then
+        openssl x509 -in "$WORK/ca.pem" -noout -subject -enddate
+        echo "SHA-256 指紋:$want"
+        echo "會匯入到:"
+        for d in "${DBS[@]}"; do echo "  ${d%%|*}"; done
+        confirm "指紋和產生 CA 時記下的一致嗎?一致才匯入"
+    fi
+    need_certutil
+    for d in "${DBS[@]}"; do
+        case "$MODE" in
+            import) import_one "${d%%|*}" "${d#*|}" "$WORK/ca.pem" "$want" || rc=1 ;;
+            remove) remove_one "${d%%|*}" "${d#*|}" || rc=1 ;;
+            check)  check_one "${d%%|*}" "${d#*|}" || rc=1 ;;
+        esac
+    done
+    [ "$MODE" = check ] || log "重新開啟瀏覽器後生效"
+    return "$rc"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
