@@ -748,3 +748,28 @@ L
     grep -Ei "只讀.*zabbix|zabbix.*只讀" <<< "$output"
     grep -F "bash monitor/zabbix/add-node.sh check --host box-01" <<< "$output" | grep -F -- " --groups $(printf %q grp-a,grp-b)"
 }
+
+@test "new-host:--skip zabbix 不加進 Zabbix,也不交給 onboard" {
+    run two --skip zabbix
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/zabbix" ]
+    ! grep -q -- '--skip' "$T/log/steps" || false
+}
+
+@test "new-host:--nas-user 也交給 zabbix 那一步,不再問 NAS 帳號" {
+    run two --nas-user opsnas
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$T/log/zabbix") " == *" --user opsnas --no-user-prompt "* ]]
+}
+
+@test "new-host:Zabbix 失敗的接續指令不帶 --hostkey-fp" {
+    echo 'box-01 3' > "$T/onboard-rc"
+    export ZABBIX_RC=5
+    run two --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    echo "$output"
+    [ "$status" -eq 3 ]
+    retry="$(grep 'new-host.sh .*--from zabbix' <<< "$output")"
+    [[ "$retry" == *"box-02 02:00:00:00:00:02"* && "$retry" != *--hostkey-fp* ]]
+}
