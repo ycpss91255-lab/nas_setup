@@ -1014,6 +1014,16 @@ stub_early_systemd_exit() {
     done
 }
 
+@test "onboard:非 one-session 執行中終端機被關掉時,直接刪掉腳本目錄,不查服務狀態" {
+    export HANGUP=1
+    stub_early_systemd_exit active
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow
+    echo "$output"
+    [ "$status" -eq 129 ]
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qF 'systemctl show -p ActiveState' || false
+}
+
 one_host_stubs() {
     stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
