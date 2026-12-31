@@ -157,6 +157,11 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
             or \$msg contains "Unknown key 'StandardError'" or \$msg contains "ubuntu-insights-collect.service"
             or \$msg contains "Unknown key name 'RestartMode'"))
         or (\$programname == "kernel" and \$msg contains "kauditd_printk_skb"))) then {
+    call $QUEUE_NAME
+}
+ruleset(name="$QUEUE_NAME" queue.type="LinkedList" queue.filename="$QUEUE_NAME"
+        queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
+        queue.saveOnShutdown="on" queue.size="1000" queue.dequeueBatchSize="128" queue.timeoutShutdown="10") {
     if (\$syslogseverity <= 3 and not ($allowed)) then {
         set \$.nas_pri = \$syslogfacility * 8 + 4;
     } else {
@@ -164,9 +169,6 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
     }
     action(type="omfwd" target="$1" port="$2" protocol="tcp"
            template="nas_fwd_gate"
-           queue.type="LinkedList" queue.filename="$QUEUE_NAME"
-           queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
-           queue.saveOnShutdown="on"
            action.resumeRetryCount="-1" action.resumeInterval="60")
 }
 EOF
@@ -262,7 +264,7 @@ install_here() {
     local tz_changed=0
     if set_timezone "$TZONE"; then tz_changed=1; fi
 
-    local tmp q
+    local tmp
     CONF_OLD=""; CONF_SWAPPED=0; RSYSLOG_STOPPED=0
     tmp="$(mktemp)"
     render_conf "$NAS_HOST" "$PORT" > "$tmp"
@@ -275,10 +277,6 @@ install_here() {
         CONF_TMP="$tmp"
         if [ -f "$CONF" ] && stop_rsyslog; then RSYSLOG_STOPPED=1; fi
         trap rollback_install EXIT
-        for q in "$SPOOL/${QUEUE_NAME}"*; do
-            [ -e "$q" ] || continue
-            die "此節點還有未送到 NAS 的紀錄。請等 NAS 恢復連線，用 bash install-syslog.sh check 確認暫存佇列已清空後再重跑。"
-        done
         if [ -f "$CONF" ]; then CONF_OLD="$(mktemp)"; cp -a "$CONF" "$CONF_OLD"; fi
         CONF_SWAPPED=1
         install -m 644 "$tmp" "$CONF"

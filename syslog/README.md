@@ -103,8 +103,7 @@ bash install-syslog.sh check
 sudo bash install-syslog.sh here --nas <NAS_NAME>
 ```
 
-已用 IP 設定的節點，改用名稱重跑即可。若還有未送出的紀錄，腳本會保留原設定並中止。
-請等 NAS 恢復連線，用 `bash install-syslog.sh check` 確認暫存佇列已清空後再重跑。
+已經用 IP 設定過的節點，改用名稱重跑一次即可，只會改寫 `90-nas-syslog.conf` 的目的地;還在暫存佇列裡的紀錄會送到新的目的地。
 
 移除(停止送紀錄;rsyslog 和 NAS 上已收到的紀錄都保留)。安裝時改過的時區**不會還原**,要改回就執行 `sudo timedatectl set-timezone <原本的時區>`:
 
