@@ -469,3 +469,16 @@ EOF
         [ -f "$b/nm_dhcpd.conf" ]
     done
 }
+
+@test "管理腳本與租期用戶端在連線前拒絕上層目錄" {
+    for dir in "$T/pool/../helper" "$T/pool/.."; do
+        sed -i "s#^HELPER_DIR=.*#HELPER_DIR=$dir#" "$T/add-host.conf"
+        run nd status
+        [ "$status" -ne 0 ]
+        [[ "$output" == *HELPER_DIR* ]]
+        run bash /repo/network/nas-dhcp-client.sh nas-test "$dir" 600
+        [ "$status" -ne 0 ]
+        [[ "$output" == *HELPER_DIR* ]]
+    done
+    [ ! -e "$T/log/calls" ]
+}
