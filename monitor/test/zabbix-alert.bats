@@ -146,14 +146,14 @@ check_line() {
 }
 
 @test "Host down: PROBLEM 顯示估算的第一次失敗時間(觸發時間往前兩次檢查)" {
-    send_event PROBLEM 1704070800 1704070980
-    check_line "Host down: $node has not responded since about 08:00 (3 checks, 90 min)."
+    send_event PROBLEM 1704067320 1704067500
+    check_line "Host down: $node has not responded since about 08:00 (3 checks, 3 min)."
 }
 
 @test "Host down: RECOVERY 用 recovered 顯示恢復時間並依指定時區跨日" {
     send_event PROBLEM 1704067200 0 -03:30
     send_event RECOVERY 1704067200 1704067380 -03:30
-    check_line "Host up: $node responding again since 20:33 (problem since 2023-12-31 19:30)."
+    check_line "Host up: $node responding again since 20:33 (problem since 2023-12-31 20:28)."
 }
 
 check_now() {
@@ -167,12 +167,12 @@ check_now() {
 }
 
 @test "Host down: since 非數字時用現在時間" {
-    check_now PROBLEM "Host down: $node has not responded since about HH:MM (3 checks, 90 min)." unknown 1704067380
+    check_now PROBLEM "Host down: $node has not responded since about HH:MM (3 checks, 3 min)." unknown 1704067380
 }
 
 @test "Host down: recovered 非數字時用現在時間" {
     send_event PROBLEM 1704067200 0
-    check_now RECOVERY "Host up: $node responding again since HH:MM (problem since 2024-01-01 07:00)." 1704067200 unknown
+    check_now RECOVERY "Host up: $node responding again since HH:MM (problem since 2024-01-01 07:58)." 1704067200 unknown
 }
 
 @test "非主機下線事件的 since 或 recovered 非數字時也用現在時間" {
@@ -188,7 +188,7 @@ check_now() {
     check_line "Lab DNS fixed: correct answers again since 08:03."
 }
 
-@test "同一個 event 未恢復前不重送 PROBLEM,超過七天也不重送" {
+@test "同一個 event 未恢復前不重送 PROBLEM,超過七天也不重送，恢復只送一次" {
     send_event PROBLEM 1704067200 0
     [ -f "$ZABBIX_SYSLOG_STATE/event-101" ]
     send_event PROBLEM 1704067200 0
@@ -199,6 +199,8 @@ check_now() {
     send_event RECOVERY 1704067200 1704067380
     [[ "$output" == *"zabbix-alert: Host up: "* ]]
     [ ! -e "$ZABBIX_SYSLOG_STATE/event-101" ]
+    send_event RECOVERY 1704067200 1704067380
+    [[ "$output" == "suppressed recovery of event 101:"* ]]
 }
 
 @test "同一個 trigger 恢復後馬上再發生是新 event,照送 PROBLEM 與 RECOVERY" {

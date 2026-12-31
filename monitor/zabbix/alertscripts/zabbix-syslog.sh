@@ -50,19 +50,19 @@ delay=0
 if ! [[ "$stamp" =~ ^[0-9]+$ ]]; then
     stamp="$now"
 elif [[ "$status" == PROBLEM && "$trigger" == "$host_down" ]]; then
-    delay=3600
+    delay=120
 fi
 time="$(date -u -d "@$((10#$stamp - delay + offset))" '+%H:%M')"
 start=""
 since="$(field since)"
 if [ "$status" = RECOVERY ] && [[ "$since" =~ ^[0-9]+$ ]]; then
-    [[ "$trigger" == "$host_down" ]] && delay=3600
+    [[ "$trigger" == "$host_down" ]] && delay=120
     start="$(date -u -d "@$((10#$since - delay + offset))" '+%Y-%m-%d %H:%M')"
 fi
 
 case "$trigger" in
     "$host_down")
-        problem="Host down: $zhost has not responded since about $time (3 checks, 90 min)."
+        problem="Host down: $zhost has not responded since about $time (3 checks, 3 min)."
         recovery="Host up: $zhost responding again since $time." ;;
     *"Lab uplink down"*)
         problem="Lab uplink down: $zhost cannot reach the internet since $time."
