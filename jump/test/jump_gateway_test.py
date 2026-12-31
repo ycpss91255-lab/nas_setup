@@ -411,7 +411,7 @@ class Jump(unittest.TestCase):
             calls = []
             def command(*args, **kwargs):
                 calls.append(args)
-                if args[:3] == ("ip", "rule", "del"):
+                if args[:4] == ("ip", "-4", "rule", "del"):
                     rule.clear()
                     return ""
                 if args[0] == str(src):

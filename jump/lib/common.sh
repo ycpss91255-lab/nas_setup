@@ -1,7 +1,7 @@
 [ -z "${JUMP_COMMON:-}" ] || return 0
 JUMP_COMMON=1
 JUMP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
-JUMP_FILES="lib/common.sh egress.sh guard.sh split.sh corp-route.sh uplink.sh corp-dns.sh admin-sshd.sh setup.sh"
+JUMP_FILES="lib/common.sh egress.sh guard.sh split.sh corp-route.sh uplink.sh corp-dns.sh admin-sshd.sh gateway.sh jump-gateway.sh jump_gateway.py setup.sh"
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }

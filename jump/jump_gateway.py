@@ -23,6 +23,7 @@ TIMER = "jump-gateway-rollback"
 RESOLVED = Path("/etc/systemd/resolved.conf.d/90-jump-gateway.conf")
 UPLINK = Path("/etc/default/lab-split")
 DISPATCH = Path("/etc/NetworkManager/dispatcher.d/92-lab-nohairpin")
+SRC_DISPATCH = Path("/etc/NetworkManager/dispatcher.d/91-lab-corp-src")
 ROUTES_TIMER = "corp-routes.timer"
 PROBE_TIMER = "lab-uplink-probe.timer"
 FIELDS = ("ipv4.never-default", "ipv4.gateway", "ipv4.route-metric")
@@ -64,7 +65,8 @@ def config(path):
     require(0 < int(cfg["GW_METRIC"]) < 50 and int(cfg["SETTLE_SEC"]) >= 0 and int(cfg["ROLLBACK_MIN"]) > 0, "計時或路由錯誤")
     if cfg["CORP_NETPLAN"] != "none":
         require(re.fullmatch(r"/etc/netplan/[\w.-]+\.yaml", cfg["CORP_NETPLAN"]), "netplan 路徑錯誤")
-        ipaddress.IPv4Address(cfg["CORP_ADDR"])
+        if cfg["CORP_ADDR"] != "auto":
+            ipaddress.IPv4Address(cfg["CORP_ADDR"])
         for k in ("CORP_SRC_RULE_PRIORITY", "CORP_SRC_TABLE"):
             require(cfg[k].isdigit() and int(cfg[k]) > 0, k)
     cfg["path"] = str(path.resolve())
@@ -84,7 +86,7 @@ def strip_policy(doc, cfg):
     table = int(cfg["CORP_SRC_TABLE"])
     prio = int(cfg["CORP_SRC_RULE_PRIORITY"])
     eth = doc["network"]["ethernets"][cfg["CORP_IF"]]
-    for key in ("routes", "routing-policy"):
+    for key in ("routes",) if cfg["CORP_ADDR"] == "auto" else ("routes", "routing-policy"):
         matches = []
         for item in eth[key]:
             if str(item.get("table")) != str(table):
@@ -105,6 +107,38 @@ def reapply(dev, con):
         run("nmcli", "connection", "up", con)
 
 
+def readd(current, doc, expected, cfg):
+    merged = copy.deepcopy(current)
+    eth = merged["network"]["ethernets"][cfg["CORP_IF"]]
+    for key in ("routes", "routing-policy"):
+        old = doc["network"]["ethernets"][cfg["CORP_IF"]].get(key, [])
+        kept = expected["network"]["ethernets"][cfg["CORP_IF"]].get(key, [])
+        for item in old:
+            if item not in kept and item not in eth.setdefault(key, []):
+                eth[key].append(item)
+    return merged
+
+
+def source_dispatcher(cfg, restore):
+    if cfg["CORP_ADDR"] != "auto":
+        return
+    saved = STATE / "corp-src-dispatcher"
+    if restore:
+        if saved.exists():
+            shutil.move(str(saved), str(SRC_DISPATCH))
+            SRC_DISPATCH.chmod(0o755)
+        if SRC_DISPATCH.exists():
+            run(str(SRC_DISPATCH), cfg["CORP_IF"], "up")
+        return
+    if SRC_DISPATCH.exists():
+        shutil.move(str(SRC_DISPATCH), str(saved))
+    prio = cfg["CORP_SRC_RULE_PRIORITY"]
+    for _ in range(16):
+        if not any(line.startswith(prio + ":") for line in run("ip", "rule").splitlines()):
+            break
+        run("ip", "-4", "rule", "del", "pref", prio)
+
+
 def netplan(cfg, restore=False):
     if cfg["CORP_NETPLAN"] == "none":
         return
@@ -114,9 +148,13 @@ def netplan(cfg, restore=False):
     expected = copy.deepcopy(doc)
     strip_policy(expected, cfg)
     current = yaml.safe_load(path.read_bytes())
-    require(current in (doc, expected), "netplan 已有其他變更")
-    target = doc if restore else expected
-    raw = original if restore else yaml.safe_dump(expected, sort_keys=False).encode()
+    if restore and current not in (doc, expected):
+        target = readd(current, doc, expected, cfg)
+        raw = yaml.safe_dump(target, sort_keys=False).encode()
+    else:
+        require(current in (doc, expected), "netplan 已有其他變更")
+        target = doc if restore else expected
+        raw = original if restore else yaml.safe_dump(expected, sort_keys=False).encode()
     require(yaml.safe_load(raw) == target, "netplan 其他內容異動")
     if path.read_bytes() != raw:
         tmp = path.with_suffix(".tmp")
@@ -129,6 +167,7 @@ def netplan(cfg, restore=False):
     run("netplan", "generate")
     run("nmcli", "connection", "reload")
     reapply(dev, con)
+    source_dispatcher(cfg, restore)
     policy(cfg, restore)
 
 
@@ -141,8 +180,12 @@ def policy(cfg, restore):
     table = cfg["CORP_SRC_TABLE"]
     entries = [line for line in routes.splitlines() if f" table {table} " in line + " "]
     if restore:
-        require(len(rules) == 1 and len(rules[0]) >= 5 and rules[0][1] == "from"
-                and rules[0][2] in (cfg["CORP_ADDR"], cfg["CORP_ADDR"] + "/32")
+        if cfg["CORP_ADDR"] == "auto":
+            addr = rules[0][2] if len(rules) == 1 and len(rules[0]) >= 3 else ""
+            good = re.fullmatch(r"\d+\.\d+\.\d+\.\d+(?:/32)?", addr) is not None
+        else:
+            good = len(rules) == 1 and len(rules[0]) >= 3 and rules[0][2] in (cfg["CORP_ADDR"], cfg["CORP_ADDR"] + "/32")
+        require(good and len(rules[0]) >= 5 and rules[0][1] == "from"
                 and rules[0][3:5] == ["lookup", table], "公司來源規則還原不符")
         require(any(line.startswith("default ") and f" dev {cfg['CORP_IF']} " in line + " "
                     for line in entries), "公司來源路由還原不符")

@@ -64,7 +64,7 @@ cp -n jump/jump-gateway.conf.example ../conf/jump-gateway.conf
 | LAB_MAC、LAB_CON、LAB_NET | 實驗室網卡 MAC、NM 連線名稱、網段。每次按 MAC 找出介面 |
 | GW、GW_METRIC、JUMP_DNS、CORP_NAME | 閘道、路由 metric（40，須低於 50）、resolved 全域 DNS 與公司測試名稱。全域路由網域 `~.`，請勿用 NAS 作為 JUMP_DNS，以免循環轉送。公司查詢須經 CORP_IF |
 | UPLINK_CON、CORP_IF、CORP_NETS | 手機熱點連線、公司介面、逗號分隔的公司 CIDR |
-| CORP_NETPLAN、CORP_ADDR | 公司 YAML 絕對路徑及來源 IPv4。檔案設為 `none` 略過公司規則 |
+| CORP_NETPLAN、CORP_ADDR | 公司 YAML 絕對路徑及來源 IPv4(公司側 DHCP 時填 `auto`)。檔案設為 `none` 略過公司規則 |
 | CORP_SRC_RULE_PRIORITY、CORP_SRC_TABLE | 要移除的規則優先序（215）和路由表（217） |
 | PROBE_IP、PROBE_NAME、PROBE_UNIT | HTTPS 位址、可解析名稱、現有監控 service 完整名稱 |
 | ROLLBACK_MIN、SETTLE_SEC | 自動回復分鐘數與網卡等待秒數。回復時間須涵蓋NAS 寫入和全體續租 |
