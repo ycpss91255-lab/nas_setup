@@ -37,7 +37,14 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
         [ "$(printf '%s\n' "$line" | wc -l)" -eq 1 ]
         [[ "$line " == *") MAC: $expected "* ]] || false
         case "$port" in
-            Wi-Fi*|AirPort*) [[ "$line" == *"<== Wi-Fi" ]] || false ;;
+            Wi-Fi*|AirPort*)
+                [[ "$line" == *" (Wi-Fi) MAC: "* ]] || false
+                [[ "$line" == *"<== Wi-Fi" ]] || false
+                ;;
+            *)
+                [[ "$line" == *" (Wired) MAC: "* ]] || false
+                [[ "$line" != *"<== Wi-Fi" ]] || false
+                ;;
         esac
         count=$((count + 1))
     done < "$T/ports"
