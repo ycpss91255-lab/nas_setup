@@ -76,13 +76,17 @@ class ShareAccountTest(unittest.TestCase):
         self.enterContext(patch("subprocess.run", self.command))
         self.enterContext(patch("subprocess.check_call", lambda *a, **kw: self.command(*a, **kw).returncode))
         self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("unexpected subprocess")))
+        self.enterContext(patch.object(share_account, "open", self.ascii_open, create=True))
+
+    def ascii_open(self, path, mode="r", encoding=None):
+        return open(path, mode, encoding=encoding or (None if "b" in mode else "ascii"))
 
     def local(self, exists):
         self.passwd.write_text("mail-reader2:x:99:100:Other:/home:/bin/sh\n" +
                                ("mail-reader:x:101:100:Mail:/home:/bin/sh\n" if exists else ""))
         reader = ', "mail-reader"' if exists else ""
         self.smb.write_text(f'[Docs]\n path = {self.root}\n read list = "other"{reader}\n'
-                            ' write list = "mail-reader2"\n[Other]\n read list = "other"\n write list = "other"\n')
+                            ' write list = "mail-reader2"\n[Other]\n comment = 共用\n read list = "other"\n write list = "other"\n')
 
     def lookup(self, name):
         if not self.directory and name + ":" not in self.passwd.read_text():
