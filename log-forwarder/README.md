@@ -92,7 +92,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
    bash log-forwarder/deploy.sh --nas <NAS 的 SSH 目標> --syslog-host <NAS 的區網 IP>
    ```
 
-   `--syslog-host` 一定要給(也可用環境變數 `SYSLOG_HOST`),見下一節。要一起轉送路由器的紀錄時加 `--router-ip <路由器 IP>`,見[路由器的紀錄](#路由器的紀錄)。
+   `--syslog-host` 一定要給（也可用環境變數 `SYSLOG_HOST`），見下一節。要一起轉送路由器的紀錄時加 `--router-ip <清單>`，見[路由器的紀錄](#路由器的紀錄)。
 
 - 映像檔版本固定在 `images.lock`(`name:tag`、registry digest、Image ID)。`compose.yaml` 只寫 `name:tag` 加 `pull_policy: never`:`docker load` 搬過去的映像檔沒有 RepoDigests,寫 `@sha256:` 時 compose 會認為沒有而去拉，離線就失敗。
 - `deploy.sh` 一開始(`--dry-run` 也是)用 `tools/check-images.sh` 確認 NAS 上 `name:tag` 的 Image ID 和 `images.lock` 相同。缺少或不同就列出來並失敗，不上傳、不動容器;照訊息用 `stage-image.sh` 搬過去再重跑。`images.lock` 不上傳。
@@ -128,20 +128,18 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 
 ## 路由器的紀錄
 
-- ASUS 路由器把一般訊息(服務通知、管理介面登入、`rc_service` 等)都標成 `user.emerg`(`<8>`),直接送 NAS 會被當成最高等級，開啟告警信後每筆都寄信。路由器網頁只能選遠端位址與埠，不能選等級或 facility。
-- NAS 的 Syslog 伺服器設定檔由 QTS 產生，按套用或重開機就會重寫，不能自己加規則;內建的篩選器只把紀錄另存一個檔，不改等級。所以改由轉送容器接收再改等級。
-- 做法:
-  - 轉送容器在 UDP 5514 接收(host 網路，來源 IP 不變),只收 `ROUTER_IP` 送來的紀錄，其他來源丟掉。
-  - `user.emerg` 改成 `user.info`(`<14>`),Alert、Crit、Err 改成 Warning,其他等級照原樣;主機名稱、程式名稱照路由器送來的(程式名稱去掉 PID)。
-  - 多行訊息合成一行，控制字元換成空白。
-  - 用 TCP 送到 NAS 的 Syslog 伺服器，和容器紀錄一樣有磁碟暫存。
-- 設定:
-  1. `deploy.sh` 加 `--router-ip <路由器 IP>`(寫進 NAS 上的 `.env`)。之後重跑 `deploy.sh` 也要帶，沒帶就會關掉路由器轉送。
-  2. 路由器的遠端 syslog 設成 NAS 的區網 IP、埠 **5514**(不是 514)。設定位置見 [network/README.md](../network/README.md)。
-- 確認:Syslog 檢視器裡路由器的例行訊息是 Info,不再是 Emerg。
-- 限制:
-  - 轉送容器停掉時，路由器送來的 UDP 紀錄會遺失(UDP 沒有重送)。
-  - 路由器真的發生的嚴重錯誤若也用 `user.emerg`,同樣會被改成 Info;路由器是否正常由 Zabbix 監控。
+ASUS 路由器把登入等例行訊息標成 `user.emerg`（`<8>`），直接送到 NAS 會觸發告警信。QTS 會重寫 Syslog 設定檔，內建篩選器也無法改等級，因此由轉送容器統一處理 ASUS 和 SIM 路由器的紀錄。
+
+1. 部署時加 `--router-ip 192.0.2.3,192.0.2.5=sim-1`，也可設定環境變數 `ROUTER_IP`。只收一台時仍可用 `--router-ip 192.0.2.3`。腳本會把清單寫進 NAS 的 `.env`，重跑時若兩者都沒給，就會關閉路由器轉送。
+2. ASUS 的遠端 syslog 設成 NAS 的區網 IP、UDP 埠 **5514**，設定位置見 [network/README.md](../network/README.md)。SIM 路由器的「遠端紀錄伺服器」填 **NAS 的區網 IP**，「連接埠」填 **5514**。
+3. 在 NAS 的 Syslog 檢視器確認 ASUS 例行訊息是 Info，SIM 登出紀錄的主機是設定的名稱、程式是 `zHttpd`。
+
+清單與轉送限制如下。
+
+- 只收清單內的來源 IPv4。用半形逗號分隔，不加空白，不可重複 IP。每個 IP 可加 `=名稱`，名稱以英文字母或數字開頭，後面也可用點、底線和減號。指定名稱會覆蓋封包的主機名稱，兩者都沒有時用 `router`。
+- ASUS 格式為 `<PRI>時間 主機 程式[PID]: 訊息`。數字 PRI 優先，`<8>` 一律改成 `user.info`，包括真正的緊急事件。路由器狀態由 Zabbix 監控。
+- SIM 格式為 `時間 設施.等級 程式: 訊息`，例如 `Dec 31 09:42:10 kern.notice ZTR69: Attached to schema shared memory`。可帶 PRI。沒有 PRI 時依文字換算，設施或等級不明時用 `user.info`。若主機名稱恰好是可辨識的設施與等級組合，請在清單指定名稱。
+- 兩種格式都將高於 Warning 的等級降至 Warning，移除程式的 PID，把多行訊息合成一行，控制字元換成空白。轉送容器用 TCP 送到 NAS，連不上時會暫存到磁碟。轉送容器停機時，送來的 UDP 封包會遺失。
 
 ## 時間與格式
 
