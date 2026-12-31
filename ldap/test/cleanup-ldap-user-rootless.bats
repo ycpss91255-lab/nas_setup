@@ -129,13 +129,19 @@ make_cleanup_targets() {
     make_ranges
     make_data
     cp /etc/subuid "$T/before"
+    cp /etc/subgid "$T/subgid.before"
     echo keep > /home/alice/file
 }
 
-assert_targets_untouched() {
+assert_data_untouched() {
     [ "$(cat "$root/layer")" = layer ]
     cmp "$T/before" /etc/subuid
-    [ "$(cat /home/alice/file)" = keep ]
+    cmp "$T/subgid.before" /etc/subgid
+}
+
+assert_targets_untouched() {
+    assert_data_untouched
+    [ "$(cat "${1:-/home/alice/file}")" = keep ]
     [[ "$(calls)" != *"systemctl stop "* ]]
 }
 
@@ -167,6 +173,76 @@ assert_targets_untouched() {
     [ "$status" -ne 0 ]
     grep -Fx 'getent passwd 1000005' "$T/log/calls"
     assert_targets_untouched
+}
+
+stub_cached_alice() {
+    export refreshed_user="$1"
+    stub sss_cache '
+        [ "$*" = "-u alice" ] || exit 1
+        touch "$T/expired"
+    '
+    stub getent '
+        [ "$*" = "passwd 1000005" ] || exit 2
+        name=alice
+        if [ -f "$T/expired" ]; then
+            name="$refreshed_user"
+            echo "$name" > "$T/refreshed"
+        fi
+        echo "$name:x:1000005:1000005::/home/$name:/bin/bash"
+    '
+}
+
+@test "clean 清除 alice 快取後反查 uid 已屬於 bob 時不動任何資料" {
+    make_cleanup_targets
+    stub_cached_alice bob
+    run clean
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/refreshed")" = bob ]
+    assert_targets_untouched
+}
+
+@test "clean 在節點離線且清除快取後仍查到 alice 時拒絕並提示快取" {
+    make_cleanup_targets
+    stub_cached_alice alice
+    run clean
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/refreshed")" = alice ]
+    [[ "$output" == *快取* ]]
+    assert_targets_untouched
+}
+
+@test "clean 拒絕家目錄符號連結並保留目標內容" {
+    make_cleanup_targets
+    mv /home/alice "$T/target"
+    ln -s "$T/target" /home/alice
+    chown -h 1000005 /home/alice
+    run clean
+    [ "$status" -ne 0 ]
+    [ "$(readlink /home/alice)" = "$T/target" ]
+    assert_targets_untouched "$T/target/file"
+}
+
+@test "clean 拒絕家目錄位置的一般檔案" {
+    make_cleanup_targets
+    mv /home/alice "$T/home"
+    mv "$T/home/file" /home/alice
+    chown 1000005 /home/alice
+    run clean
+    [ "$status" -ne 0 ]
+    [ -f /home/alice ]
+    assert_targets_untouched /home/alice
+}
+
+@test "clean 拒絕家目錄位置的斷掉連結" {
+    make_cleanup_targets
+    mv /home/alice "$T/home"
+    ln -s "$T/missing" /home/alice
+    chown -h 1000005 /home/alice
+    run clean
+    [ "$status" -ne 0 ]
+    [ "$(readlink /home/alice)" = "$T/missing" ]
+    [ ! -e "$T/missing" ]
+    assert_targets_untouched "$T/home/file"
 }
 
 @test "clean 在家目錄擁有者不符時不停止服務也不動任何資料" {
@@ -249,6 +325,43 @@ assert_state_rejected() {
 @test "clean 在 systemctl show 失敗時即使輸出 inactive 也拒絕" {
     export SHOW_RC=1
     assert_state_rejected
+}
+
+make_mountinfo() {
+    export MOUNTINFO="$T/mountinfo"
+    printf '42 31 0:39 / %s rw,relatime - tmpfs tmpfs rw\n' "$1" > "$MOUNTINFO"
+}
+
+@test "clean 拒絕 data-root 下的掛載點" {
+    make_cleanup_targets
+    mkdir "$root/sub"
+    echo keep > "$root/sub/file"
+    make_mountinfo "$root/sub"
+    run clean
+    [ "$status" -ne 0 ]
+    assert_data_untouched
+    [ "$(cat "$root/sub/file")" = keep ]
+}
+
+@test "clean 拒絕本身是掛載點的 data-root" {
+    make_cleanup_targets
+    make_mountinfo "$root"
+    run clean
+    [ "$status" -ne 0 ]
+    assert_data_untouched
+}
+
+@test "clean 不受 uid 前綴相同的其他掛載點影響" {
+    make_cleanup_targets
+    mkdir "$data/10000055"
+    make_mountinfo "$data/10000055"
+    run clean
+    [ "$status" -eq 0 ]
+    [ ! -e "$root" ]
+    [ -d "$data/10000055" ]
+    cmp "$T/subuid.keep" /etc/subuid
+    cmp "$T/subgid.keep" /etc/subgid
+    [ ! -e /home/alice ]
 }
 
 @test "clean 拒絕 data-root 符號連結，保留目標內容" {
