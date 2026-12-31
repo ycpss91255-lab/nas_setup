@@ -209,7 +209,7 @@ expected_add() {
 }
 
 @test "兩行都有交集且正規式不符時依 access 檔順序標記 a+b" {
-    printf 'a grp-a -\nb grp-b node-.*\n' > "$nas/access"
+    printf 'a grp-a -\nb grp-b node-.*\nops grp-s super\n' > "$nas/access"
     export FAKE_HOSTGROUPS="Nodes/a Nodes/b"
     run add --groups grp-b,grp-a
     [ "$status" -eq 0 ]
@@ -268,6 +268,27 @@ expected_add() {
     echo 'other grp-c box-.*' >> "$nas/access"
     reject add --groups grp-a
     [[ "$output" == *other* && "$output" == *登入* && "$output" == *正規式* ]]
+}
+
+@test "正規式含 # 時和 zabbix-setup 一樣整段比對，不讓沒有交集的群組看到" {
+    echo 'other grp-c node-9#|box-.*' >> "$nas/access"
+    reject add --groups grp-a
+    [[ "$output" == *other* && "$output" == *正規式* ]]
+}
+
+@test "已有多個 access 標籤時重跑 add 不修改，remove 刪除整筆" {
+    echo 'other grp-c -' >> "$nas/access"
+    export FAKE_HOSTGROUPS="Nodes/team Nodes/other"
+    run add --groups grp-a,grp-c
+    [ "$status" -eq 0 ]
+    expected_add ', access: team+other'
+    run add --groups grp-a,grp-c
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不需要修改* ]]
+    [ "$(count_event start)" -eq 1 ]
+    run node remove --host box-01 --yes
+    [ "$status" -eq 0 ]
+    cmp "$FAKE/original" "$nodes"
 }
 
 @test "check --groups 範圍一致時回報 OK，忽略 super 和未列入 access 的群組" {
