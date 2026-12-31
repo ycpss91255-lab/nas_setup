@@ -173,7 +173,7 @@ for s in "${_sk[@]}"; do [ -z "$s" ] || [ "$(idx "$s")" -ge 0 ] || die "--skip �
 in_range() { [ "$FI" -le "$(idx "$1")" ] && [[ ",$SKIP_ARG," != *",$1,"* ]]; }
 skipped() { [[ "$SKIPS" == *",$1,"* ]]; }
 
-if [ -n "$LOGIN" ] && in_range cleanup; then
+if [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then
     CHECK_USER="$(field ldap-check)"
     [ -n "$CHECK_USER" ] || die "上線最後要刪安裝帳號 $LOGIN,onboard 設定檔要有 LDAP_CHECK_USER(用來確認 LDAP 查得到帳號);不刪就加 --skip cleanup"
     [ "${LOGIN,,}" != "${CHECK_USER,,}" ] || [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]] \
@@ -248,7 +248,7 @@ ob() {
     [ -z "$LOGIN_PW" ] || a+=(--login-pw-file "$LOGIN_PW")
     [ -z "$ADMIN_PW" ] || a+=(--admin-pw-file "$ADMIN_PW")
     [ -z "$OB_SKIP" ] || a+=(--skip "$OB_SKIP")
-    if [ -n "$LOGIN" ] && in_range cleanup; then a+=(--remove-account "$LOGIN"); fi
+    if [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then a+=(--remove-account "$LOGIN"); fi
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
 }
 
@@ -356,6 +356,9 @@ stop_onboard() {
         echo "${NG[*]} 的驗證有 NG,處理後再驗證:" >&2
         resume verify "${NG[@]}"
     fi
+    if [ -n "$LOGIN" ] && [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]]; then
+        echo "$LOGIN 如果已經併入 LDAP(uid 那一步做完了),下面指令的 --from $s1 要改成 onboard 說的那一步;沒改會用安裝時的密碼登入,登不進去" >&2
+    fi
     stop_at "$s1" "$2" 1 "${NAMES[@]:$1}"
 }
 if [ -n "$s1" ]; then
@@ -398,12 +401,12 @@ done
 if [ ${#NODOCKER[@]} -gt 0 ]; then
     echo "還要做:在 ${NODOCKER[*]} 裝好 docker(見 onboard/README.md#docker),再接著做:" >&2
     resume "$DOCKER_STEP" "${NODOCKER[@]}"
-    exit 3
 fi
 if [ ${#NG[@]} -gt 0 ]; then
     echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/README.md#移除舊的本機帳號 處理後,再驗證:" >&2
     resume verify "${NG[@]}"
-    exit 2
 fi
+if [ ${#NODOCKER[@]} -gt 0 ]; then exit 3; fi
+if [ ${#NG[@]} -gt 0 ]; then exit 2; fi
 if skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
 else log "全部完成:${NAMES[*]} 上線並驗證 0 個 NG"; fi
