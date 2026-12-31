@@ -11,6 +11,8 @@ setup() {
     touch "$ROOT/monitor/zabbix/zabbix-rename-host.py"
     printf 'node-1\n' | tee "$R/etc/hostname" "$R/mdns" "$N/zabbix" > "$N/dhcp"
     printf '192.0.2.21 node-1.lab.example ip.lab.node-1\n' > "$N/dns"
+    echo node-1.lab.example > "$N/exporter"
+    export BACKUP="$T/backups/20260101-010101-rename-node-1-731"
     cp "$N/dns" "$HOME/hosts"
     printf 'Host lab.node-1\n' > "$HOME/config"
     printf 'node-1 lab.node-1\n' > "$HOME/list"
@@ -29,6 +31,7 @@ NAS_SSH=nas-test
 DOMAIN=lab.example
 HOSTS_PREFIX=ip.lab
 SSH_PREFIX=lab
+BACKUP_DIR=$T/backups
 DNS_HOSTS=$N/dns
 DHCP_CONF=$N/nm.conf
 DHCP_IF=eth0
@@ -69,6 +72,11 @@ fake_host() {
 case "$*" in
     "here --name node-2")
         [ "$AS_ROOT" = yes ] || exit 1
+        bak="$R/etc/hosts.bak-$(date +%Y%m%d)"
+        if [ ! -e "$bak" ]; then
+            cp "$R/etc/hostname" "$bak" || exit 1
+            echo "$bak" > "$T/hosts-backup"
+        fi
         echo hostname >> "$T/events"
         echo node-2 > "$R/etc/hostname" ;;
     "check --name node-2") grep -qx node-2 "$R/etc/hostname" ;;
@@ -91,7 +99,12 @@ SH
     stub hostnamectl 'cat "$R/etc/hostname"'
     stub sleep 'echo sleep >> "$T/events"
 exec /usr/bin/sleep "$@"'
-    stub systemctl 'exit 3'
+    stub systemctl 'case "$*" in
+    "is-active --quiet rsyslog") [ -f "$T/active" ] ;;
+    "show rsyslog -p ActiveEnterTimestamp --value") echo "2020-01-01 00:00:00 UTC" ;;
+    "restart rsyslog") echo restart >> "$T/events" ;;
+    *) exit 3 ;;
+esac'
     stub sudo '[ "$TTY" = yes ] || exit 1
 export AS_ROOT=yes
 exec "$@"'
@@ -106,11 +119,19 @@ done
 target=${1#*@}
 shift
 case "$target" in
-    nas-test) export ON_NAS=yes ;;
+    nas-test)
+        export ON_NAS=yes
+        if [ -f "$T/readonly" ] && [ "$EUID" = 0 ]; then
+            exec setpriv --bounding-set=-dac_override bash -c "$*"
+        fi ;;
     node-[12]|lab.node-[12])
         [ ! -f "$T/down" ] || exit 255
         if [ -f "$T/new-only" ] && [[ "$target" == *node-1 ]]; then exit 255; fi
-        [ "$TTY" = no ] || echo tty >> "$T/events"
+        if [ "$TTY" = yes ]; then
+            cp "$HOME/.ssh/known_hosts" "$T/known-before-host"
+            cp "$HOME/.ssh/known_hosts.old" "$T/old-before-host"
+            echo tty >> "$T/events"
+        fi
         export RENAME_ROOT="$R" ;;
     *) exit 255 ;;
 esac
@@ -123,6 +144,10 @@ fake_nas() {
 [[ " $* " != *" --dry-run "* ]] || exit 0
 grep -qx node-1 "$N/dhcp" || exit 0
 echo network >> "$T/events"
+mkdir -p "$BACKUP" || exit 1
+cp "$N/nm.conf" "$BACKUP/nas-nm.conf" || exit 1
+echo "$BACKUP" > "$ADD_HOST_BACKUP_RECORD" || exit 1
+echo "備份:$BACKUP"
 sed -i s/node-1/node-2/g "$N/dhcp" "$N/nm.conf" "$N/dns" "$HOME/hosts" "$HOME/config" "$HOME/list"'
     stub docker '[ "$ON_NAS" = yes ] || exit 2
 case "$1" in
@@ -136,10 +161,16 @@ case "$1" in
                 fi
                 echo "$state" >> "$T/events"
                 echo "$state" ;;
+            *State.Status*)
+                [ -f "$T/prior-success" ] || exit 2
+                echo "exited 0 2026-01-01T00:00:00Z" ;;
             *Image*) echo fake-image ;;
             *Network*) echo fake-net ;;
             *) exit 2 ;;
         esac ;;
+    logs)
+        [ -f "$T/prior-success" ] || exit 2
+        echo "setup done: 1" ;;
     run)
         [[ " $* " == *" --rm "* && "$*" == *fake-image* && "$*" == *fake-net* ]] || exit 2
         [[ "$*" == *"zabbix-rename-host.py"* && "$*" == *"node-1 node-2"* ]] || exit 2
@@ -149,11 +180,13 @@ case "$1" in
             echo update >> "$T/events"
             echo node-2 > "$N/zabbix"
         fi
-        echo "host=$(cat "$N/zabbix") hostid=731" ;;
+        echo "host=$(cat "$N/zabbix") hostid=731"
+        echo "{\$NODE_EXPORTER_HOST}=$(cat "$N/exporter")" ;;
     start)
         [ "$*" = "start -a zabbix-setup" ] || exit 2
         echo start >> "$T/events"
         grep -q node-2 "$N/nodes.yml" && grep -q node-2 "$N/access" || exit 1
+        echo node-2.lab.example > "$N/exporter"
         [ ! -f "$T/created" ] || echo "host created: node-2"
         echo "setup done: 1" ;;
     *) exit 2 ;;
@@ -171,7 +204,7 @@ case "$1" in
             *) exit 2 ;;
         esac ;;
     ls-files)
-        for f in node-1 node-2 history/audit; do
+        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit; do
             [ -f "$f" ] || continue
             if [[ " $* " == *" -z "* ]]; then printf "%s\0" "$f"; else echo "$f"; fi
         done ;;
@@ -199,11 +232,12 @@ snapshot() {
 
 no_changes() {
     [ "$(snapshot)" = "$before" ]
+    [ ! -e "$BACKUP" ]
     if grep -Ex 'network|tty|hostname|mdns|update|start|mv' "$T/events"; then false; fi
     if calls | grep -E '^(sudo |git .* (commit|push) )'; then false; fi
 }
 
-@test "改名:先查 hostid，再改網路、主機、Zabbix、known_hosts 和 repo，只用一次 ssh -t 與 sudo" {
+@test "改名:先查 hostid，再改網路、known_hosts、主機、Zabbix 和 repo，只用一次 ssh -t 與 sudo" {
     attrs="$(stat -c '%i %u %g %a' "$N/nodes.yml" "$N/access")"
     run apply_name
     echo "$output"
@@ -212,7 +246,7 @@ no_changes() {
     grep -q '^add-host rename node-1 node-2 ' "$T/log/calls"
     [ "$(grep -cx tty "$T/events")" -eq 1 ]
     [ "$(grep -c '^sudo ' "$T/log/calls")" -eq 1 ]
-    [[ "$(tr '\n' ' ' < "$T/events")" == *"check "*"network "*"tty "*"hostname "*"mdns "*"update "*"false "*"start "*"check "*"mv "* ]]
+    [[ "$(tr '\n' ' ' < "$T/events")" == *"check "*"network "*"tty "*"hostname "*"mdns "*"update "*"start "*"check "*"mv "* ]]
     [ "$(stat -c '%i %u %g %a' "$N/nodes.yml" "$N/access")" = "$attrs" ]
     grep -Fq node-2.lab.example:9100 "$N/nodes.yml"
     grep -Eq 'host: +node-2([, }]|$)' "$N/nodes.yml"
@@ -286,6 +320,7 @@ no_changes() {
     [[ "$output" == *逾時* ]]
     grep -qx true "$T/events"
     grep -qx sleep "$T/events"
+    grep -qx node-1 "$N/zabbix"
     if grep -qx start "$T/events"; then false; fi
 }
 
@@ -348,4 +383,194 @@ no_changes() {
         [[ "$output" == *名稱* ]]
         [ ! -s "$T/log/calls" ]
     done
+}
+
+@test "改名:setup 前逾時後重跑不能沿用改名前的成功日誌" {
+    touch "$T/busy" "$T/stuck"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *逾時* ]]
+    if grep -qx start "$T/events"; then false; fi
+    rm "$T/busy" "$T/stuck"
+    touch "$T/prior-success"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx start "$T/events")" -eq 1 ]
+    grep -Fxq node-2.lab.example "$N/exporter"
+}
+
+@test "改名:檔案已改但 NODE_EXPORTER_HOST 仍指向舊名要補跑 setup" {
+    apply_name
+    echo node-1.lab.example > "$N/exporter"
+    touch "$T/prior-success"
+    : > "$T/events"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx start "$T/events")" -eq 1 ]
+    grep -Fxq node-2.lab.example "$N/exporter"
+}
+
+@test "改名:setup 停止後才更新 Zabbix 主機" {
+    touch "$T/busy"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [[ "$(tr '\n' ' ' < "$T/events")" == *"true "*"sleep "*"false "*"update "*"start "* ]]
+}
+
+assert_readonly_nas() {
+    touch "$T/readonly"
+    chmod 444 "$N/$1"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$1"* ]]
+    grep -qx node-1 "$N/zabbix"
+    if grep -Ex 'update|start' "$T/events"; then false; fi
+}
+
+@test "改名:nodes.yml 無法寫入時不更新 Zabbix" {
+    assert_readonly_nas nodes.yml
+}
+
+@test "改名:access 無法寫入時不更新 Zabbix" {
+    assert_readonly_nas access
+}
+
+host_files() {
+    labels="$R/etc/rancher/k3s/config.yaml.d/labels.yaml"
+    key="$R/etc/ssh/ssh_host_ed25519_key"
+    mkdir -p "${labels%/*}" "${key%/*}"
+    printf 'node-label:\n  - ci-cluster/host=node-1\n  - ci-cluster/peer=node-10\n' > "$labels"
+    echo 'ssh-ed25519 AAAAalice alice@node-1' > "$key.pub"
+    echo private > "$key"
+    touch "$T/active"
+}
+
+@test "改名:--dry-run 分列主機步驟與 Zabbix 改名並保留 hostid" {
+    host_files
+    before="$(snapshot)"
+    run rename_host here --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    no_changes
+    plan="$output"
+    for step in hostname mdns k3s '\.pub' rsyslog zabbix; do
+        grep -Eiq "$step" <<< "$plan"
+        if [ "$step" = zabbix ]; then
+            grep -Ei "$step" <<< "$plan" | grep -Ei 'node-1.*node-2|改名|rename'
+        fi
+        plan="$(sed -E "/$step/Id" <<< "$plan")"
+    done
+    [[ "$output" == *hostid=731* ]]
+}
+
+@test "改名:--dry-run 顯示 nodes.yml 和 access 改前改後的差異行" {
+    before="$(snapshot)"
+    run rename_host here --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    no_changes
+    for name in node-1 node-2; do
+        grep -F -- "- targets: ['$name.lab.example:9100']" <<< "$output"
+        grep -F "labels: {host: $name, gpu: jetson}" <<< "$output"
+        grep -F "alice bob $name|node-10" <<< "$output"
+    done
+}
+
+@test "改名:git mv 保留副檔名且文件連結指向新檔" {
+    echo node-1 > "$G/node-1.md"
+    echo node-10 > "$G/node-10.md"
+    echo '[node-1](node-1.md)' > "$G/node-1"
+    run apply_name
+    [ "$status" -eq 0 ]
+    grep -Fxq '[node-2](node-2.md)' "$G/node-2"
+    grep -Eq '^git .*mv (-- )?node-1\.md node-2\.md$' "$T/log/calls"
+    [ ! -e "$G/node-1.md" ]
+    grep -Fxq node-2 "$G/node-2.md"
+    grep -Fxq node-10 "$G/node-10.md"
+}
+
+@test "改名:替換 k3s 的 ci-cluster/host 且不啟動或重啟 k3s" {
+    host_files
+    run apply_name
+    [ "$status" -eq 0 ]
+    diff -u - "$labels" <<'YAML'
+node-label:
+  - ci-cluster/host=node-2
+  - ci-cluster/peer=node-10
+YAML
+    if grep -E '^systemctl .*start .*k3s' "$T/log/calls"; then false; fi
+}
+
+@test "改名:只替換 .pub 註解並保留公私鑰" {
+    host_files
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(cat "$key.pub")" = 'ssh-ed25519 AAAAalice alice@node-2' ]
+    [ "$(cat "$key")" = private ]
+}
+
+@test "改名:rsyslog 執行中才重啟" {
+    host_files
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx restart "$T/events")" -eq 1 ]
+    rm "$T/active"
+    : > "$T/events"
+    run apply_name
+    [ "$status" -eq 0 ]
+    if grep -qx restart "$T/events"; then false; fi
+}
+
+@test "改名:成功後移除本次產生的 hosts 日期備份" {
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ -s "$T/hosts-backup" ]
+    [ ! -e "$(cat "$T/hosts-backup")" ]
+}
+
+@test "改名:保留原有的同日 hosts 備份" {
+    bak="$R/etc/hosts.bak-$(date +%Y%m%d)"
+    echo '192.0.2.21 node-1' > "$bak"
+    run apply_name
+    [ "$status" -eq 0 ]
+    grep -Fxq '192.0.2.21 node-1' "$bak"
+}
+
+@test "改名:/etc 殘留舊名要列出路徑並停止" {
+    echo node-1.lab.example > "$R/etc/peer.conf"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *舊名仍在*"/etc/peer.conf"* ]]
+    if grep -Ex 'update|start' "$T/events"; then false; fi
+}
+
+@test "改名:成功後刪除本次 add-host 備份" {
+    run apply_name
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$BACKUP"* ]]
+    [ ! -e "$BACKUP" ]
+}
+
+@test "改名:網路改完即更新兩份 known_hosts 即使主機步驟失敗" {
+    echo node-1 > "$R/etc/peer.conf"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -qx node-2 "$N/dhcp"
+    [[ "$output" == *"/etc/peer.conf"* ]]
+    diff -u "$T/expected" "$T/known-before-host"
+    diff -u "$T/expected" "$T/old-before-host"
+}
+
+@test "改名:中斷時保留 add-host 備份並在重跑成功後刪除" {
+    echo node-1 > "$R/etc/peer.conf"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$BACKUP"* ]]
+    grep -Fq node-1 "$BACKUP/nas-nm.conf"
+    rm "$R/etc/peer.conf"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx network "$T/events")" -eq 1 ]
+    [ ! -e "$BACKUP" ]
 }

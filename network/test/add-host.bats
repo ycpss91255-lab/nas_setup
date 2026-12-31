@@ -29,6 +29,13 @@ host="${1#*@}"; shift
 [ "$host" = nas-test ] || [ "$host" = "${SSH_ALT:-nas-test}" ] || { echo "ssh: unknown host $host" >&2; exit 255; }
 if tr '\0' '\n' < /proc/$PPID/environ 2>/dev/null | grep -q '^ADD_HOST_SID='; then touch "$T/sid-in-env"; fi
 if [ -f "$T/ssh-down" ] && [[ "$*" == *"$T/helper/re"* ]] && [[ "$*" != *"cat >"* ]]; then exit 255; fi
+if [ "$*" = "cat $T/nas/nm_dhcpd.conf" ] && [ -f "$T/after-del" ]; then
+    mv "$T/after-del" "$T/fault-injected"
+    case "$DEL_FAULT" in
+        read) exit 255 ;;
+        check) exec sed s/node-02/node-20/g "$T/nas/nm_dhcpd.conf" ;;
+    esac
+fi
 if [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
     H="$T/helper"
     for req in "$H"/requests/*.req; do
@@ -41,6 +48,17 @@ if [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
         fi
         [ -f "$H/nas-dhcp-helper-root.sh" ] || continue
         bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run >> "$T/log/helper" 2>&1 || exit 1
+        if [ -n "${DEL_FAULT:-}" ] && [[ "$(tail -n1 "$T/log/requests")" == "del node-01 "* ]]; then
+            id=${req##*/}
+            result="$H/results/${id%.req}.res"
+            grep -qx status=ok "$result" || exit 1
+            if grep -q node-01 "$T/nas/nm_dhcpd.conf"; then exit 1; fi
+            if [ "$DEL_FAULT" = timeout ]; then
+                mv "$result" "$T/fault-injected" || exit 1
+            else
+                touch "$T/after-del"
+            fi
+        fi
         if [ -f "$T/release-at" ]; then
             id=${req##*/}
             mv "$H/results/${id%.req}.res" "$T/" || exit 1
@@ -1420,4 +1438,32 @@ REQUESTS
     [[ "$output" == *node-01* && "$output" == *node-03* ]]
     [ "$(rename_snapshot)" = "$before" ]
     [ -z "$(ls -A "$T/backup")" ]
+}
+
+assert_del_rollback() {
+    HWAIT=2 rename_fixture
+    export DEL_FAULT="$1"
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -f "$T/fault-injected" ]
+    reservations_for node-01
+    grep -Fqx '#dev_name "node-01";' "$T/nas/dhcpd_eth0.conf"
+    diff -u - "$T/log/requests" <<'REQUESTS'
+add node-03 02:00:00:00:01:01 192.0.2.21
+del node-01 02:00:00:00:01:01 192.0.2.21
+add node-01 02:00:00:00:01:01 192.0.2.21
+REQUESTS
+}
+
+@test "add-host:rename 刪除成功後讀回失敗要加回舊名" {
+    assert_del_rollback read
+}
+
+@test "add-host:rename 刪除成功後 dhcp-check 不符要加回舊名" {
+    assert_del_rollback check
+}
+
+@test "add-host:rename 刪除成功但小幫手回報逾時要加回舊名" {
+    assert_del_rollback timeout
 }
