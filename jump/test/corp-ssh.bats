@@ -649,6 +649,15 @@ EOS
     run "$script" status
     [ "$status" = 0 ]
     [[ "$output" == *"nft allow"*"icmp allow"*"sshd allow"* ]]
+    handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-ssh"/ {print $NF}')
+    nft replace rule inet lab_guard input handle "$handle" iifname corp0 ip saddr 198.51.100.0-198.51.101.0 tcp dport 22 ct state new accept comment '"corp-ssh"'
+    run "$script" status
+    [ "$status" = 1 ]
+    "$script" deny
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/25,198.51.100.128/25,198.51.101.0/25|' "$R/etc/lab-corp-ssh.conf"
+    "$script" allow
+    run "$script" status
+    [ "$status" = 0 ]
 }
 
 @test "備份為空時 deny 失敗但不清空 drop-in 且移除放行規則" {
@@ -686,4 +695,23 @@ EOS
     "$script" deny
     cmp "$T/original" "$drop"
     diff "$T/before" <(nft list ruleset)
+}
+
+@test "備份前面有別的帳號的同型 Match 區塊時 deny 仍能還原" {
+    printf 'Match User *,!other Address *,!203.0.113.0/24\n    MaxSessions 5\n' | cat - "$T/original" > "$drop"
+    cp "$drop" "$T/expected"
+    "$script" allow
+    "$script" deny
+    cmp "$T/expected" "$drop"
+    grep -Fx deny "$mode"
+}
+
+@test "冷開機還沒有 /run/sshd 時 restore 仍能還原 allow" {
+    "$script" allow
+    nft -f "$R/etc/nftables.d/lab-guard.nft"
+    rm -rf "$R/run/sshd"
+    real="$(command -v sshd)"
+    stub sshd "[ -d '$R/run/sshd' ] || exit 255; exec $real \"\$@\""
+    LAB_CORP_SSH_BOOT=1 "$script" restore
+    grep -Fx allow "$mode"
 }
