@@ -272,14 +272,28 @@ check_failed() {
 @test "network-dhcp:套用逾時立即還原，還原也限制 60 秒" {
     prepare_apply
     dynamic_addr
-    stub timeout 'if [[ "$*" == "60 netplan apply" && ! -e "$T/apply-1" ]]; then
+    stub timeout 'if [[ "$*" == "-k 5 60 netplan apply" && ! -e "$T/apply-1" ]]; then
         netplan apply
         exit 124
     fi
     exec /usr/bin/timeout "$@"'
     expect_rollback
-    [ "$(calls | grep -cx 'timeout 60 netplan apply')" -eq 2 ]
-    [ "$(calls | grep -cx 'timeout 60 nmcli connection reload')" -eq 2 ]
+    [ "$(calls | grep -cx 'timeout -k 5 60 netplan apply')" -eq 2 ]
+    [ "$(calls | grep -cx 'timeout -k 5 60 nmcli connection reload')" -eq 2 ]
+}
+
+@test "network-dhcp:還原時 nmcli 卡住也會被逾時中止，仍套用還原後的 netplan" {
+    prepare_apply
+    stub nmcli 'if [ -e "$T/apply-1" ]; then exec sleep 30; fi'
+    stub timeout 'if [ "$1" = -k ]; then shift 3; exec /usr/bin/timeout -k 1 1 "$@"; fi
+    if [ "$1" = 60 ]; then shift; exec /usr/bin/timeout 1 "$@"; fi
+    exec /usr/bin/timeout "$@"'
+    SECONDS=0
+    run dhcp apply --iface eno1 --backup "$stamp"
+    [ "$status" -ne 0 ]
+    [ "$SECONDS" -lt 20 ]
+    [ "$(calls | grep -cx 'netplan apply')" -eq 2 ]
+    assert_restored "$NET_ROOT/etc"
 }
 
 @test "network-dhcp:netplan 複製失敗保留現有檔且不再套用，仍還原 NM 和 cloud" {
@@ -368,7 +382,7 @@ check_failed() {
 @test "network-dhcp:手動還原說明涵蓋最後一次套用、斷電與原目錄權限" {
     section="$(sed -n '/^### 網路改用 DHCP/,/^### 主機設定/p' /repo/onboard/README.md)"
     [[ "$section" == *最後一次*時間戳*OK* ]]
-    [[ "$section" == *套用後約一分鐘內斷電不會自動還原，要在主控台照手動還原做* ]]
+    [[ "$section" == *'記錄出現 `OK` 之前斷電不會自動還原，要在主控台照手動還原做'* ]]
     [[ "$section" == *'sudo cp -a '*'/.'*'sudo chmod '*01-nas-dhcp.yaml* ]]
 }
 
