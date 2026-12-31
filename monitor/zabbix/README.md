@@ -230,11 +230,11 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 | 子命令 | 建立 / 調整 |
 |---|---|
-| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`(固定每 10 秒);agent item 的 timeout 6 秒(`net.dns` 最多 2 次 x 2 秒);trigger「no answer over UDP / TCP」(最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;兩個 no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只送那一則) |
+| `dns` | 主機 `Lab DNS`(host group `Services`,agent 介面指向 compose 裡的 `agent` 容器):UDP、TCP 各一個 `net.dns`、一個 `net.dns.record`、internal item `zabbix[host,agent,available]`(固定每 10 秒);agent item 的 timeout 6 秒(`net.dns` 最多 2 次 x 2 秒);trigger「no answer」(UDP、TCP 合併，任一協定最近 3 次都沒回答，或超過 `LAB_DNS_NODATA` 沒資料)、「wrong answer」、「checker agent unavailable」(`last()=0`,都是 High;no answer 依賴 checker agent unavailable,`zabbix-agent` 停掉時只送那一則) |
 | `nas` | 主機 `NAS`(host group `Services`):`icmpping` 與 `NAS_TCP_PORTS` 每個埠的 `net.tcp.service`;trigger「no ICMP reply」(High)、「TCP <埠> not answering」(Average,依賴 ICMP 那個，NAS 整台不通時只算一則) |
 | `cert` | 主機 `Lab certificates`(host group `Services`,和 DNS 共用 agent)。每個埠用 `web.certificate.get` 取得伺服器憑證，兩個 dependent item 分別取到期時間與驗證結果。到期前 60 天和 14 天、驗證結果不是 `valid`、連續 3 個檢查間隔取不到到期時間都會告警。另在 LDAP CA 到期前 180 天提醒。嚴重性 High，若 `ALERT_MIN_SEVERITY=disaster` 則用 Disaster |
 | `self` | 主機 `Zabbix server`:確認連結「Zabbix server health」;解除並清掉「Linux by Zabbix agent」(server 容器裡沒有 agent,留著會一直有 agent 不可用的 Average 問題) |
-| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink, certificates`(只納入有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`、`Lab certificates`，或 trigger 名稱含 `Lab uplink down`，或事件標籤 `lab-mail` 等於 `host-down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
+| `syslog` | media type `Lab syslog`(Script,`alertscripts/zabbix-syslog.sh`)、Admin 的 media、action `Lab syslog: DNS, agent, uplink, certificates`(只納入有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`、`Lab certificates`，或事件標籤 `lab-mail` 等於 `host-down`、嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制;恢復時也送)。會刪掉舊版的 `Lab mail` media type 與 action |
 | `all` | 上面五項。設定檔缺某一項的值就略過那一項(log 寫 `skipped ...`);單獨跑某一項時缺值會報錯 |
 
 - 伺服器憑證的 trigger 名稱以 `Lab certificates: nas.example.test:636` 這樣的主機名稱和埠號開頭。正常跨過兩個門檻時，每個門檻各寄一次。`CERT_WARN_DAYS` 的 trigger 依賴 `CERT_CRIT_DAYS` 的 trigger，後者和驗證失敗的 trigger 都依賴同一埠的沒資料告警。沒資料用 `nodata()` 檢查 `cert.not_after[636]`，連不上或 JSONPath 取不到值都能發現。
@@ -256,14 +256,17 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 ### 告警怎麼送(NAS Syslog)
 
 - 不用 Gmail / SMTP,也不需要任何帳密。告警送到 NAS 內建的 Syslog 伺服器，由 NAS 既有的 Syslog 通知(Err 等級以上)寄信。
-- `zabbix-server` 執行 `zabbix-syslog.sh`,用 TCP 送一行 RFC 3164(和 log-forwarder、wifi-radius 一樣):facility `daemon`、severity `err`(PROBLEM 與 RECOVERY 都是),主機名稱 `zabbix`,tag `zabbix-alert`,例如 `Lab DNS down: no answer over UDP since 08:00.`，恢復時為 `Lab DNS up: answering over UDP again since 08:03.`。
+- `zabbix-server` 執行 `zabbix-syslog.sh`,用 TCP 送一行 RFC 3164(和 log-forwarder、wifi-radius 一樣):facility `daemon`、severity `err`(PROBLEM 與 RECOVERY 都是),主機名稱 `zabbix`,tag `zabbix-alert`,例如 `Lab DNS down: no answer since 08:00.`，恢復時為 `Lab DNS up: answering again since 08:03 (problem since 2024-01-01 08:00).`(恢復時間與發生時間)。
   - 不用 RFC 5424:NAS 的 Syslog 伺服器收到 5424 時會把訊息存成 `zabbix-alert- …`(多一個 `-`),收到 3164 時存成 `zabbix-alert: …`,和其他節點一致(實測)。
   - RFC 3164 的時間沒有時區,NAS 當成自己的當地時間。server 容器是 UTC,所以時間用 `SYSLOG_TZ` 換算成 NAS 的當地時間(固定差距，不處理夏令時間)。
 - 一次性執行的 `zabbix-alert`(`docker compose run`)本身的輸出也會被 log-forwarder 送進 Syslog,tag 是容器名稱 `zabbix-alert-run-<亂碼>`,等級 info,不會寄信。
-- 範圍：有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、`Lab certificates`,以及 uplink down、機器下線,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
+- 範圍：有 `managed-by=zabbix-alert` tag 的主機 `Lab DNS`(DNS 檢查、checker agent unavailable)、`Lab certificates`,以及機器下線,嚴重性 >= `ALERT_MIN_SEVERITY`、未被抑制。NAS 的 ICMP / TCP 檢查、節點的其他問題不送。
+- 對外線路中斷不經過 Zabbix,由 lab-uplink 在恢復時寄一封。
 - 避免洗信:
-  - 每個問題只送一次(一個 escalation step),恢復時再送一則。
-  - 同一個 trigger 在 `SYSLOG_RATE_LIMIT` 秒內只送一次 PROBLEM;被略過的那次也不送 RECOVERY。限流紀錄保留 7 天，已送出的事件紀錄等 RECOVERY 送出才刪除。紀錄放在 server 容器的 `/tmp`,容器重建後重新計算。
+  - 每個問題發生時送一則(一個 escalation step),未恢復前不重送;恢復時送一則，帶發生時間。恢復後馬上再發生是新的問題，照樣送。
+  - 已送出的 event id 記在 server 容器的 `/tmp`,RECOVERY 送出才刪除;沒送出 PROBLEM 的 event 也不送 RECOVERY。容器重建後紀錄會消失。
+  - DNS 的 UDP、TCP 沒回答合併成一個 no answer trigger。
+  - `zabbix-syslog.sh` 也接受舊版 media type 的六個參數(多一個 rate limit,會忽略)。換腳本後、重跑 `syslog` 更新 media type 前，告警不會失敗。
   - trigger 相依:NAS 的 TCP 埠依賴 ICMP、DNS 的 no answer 依賴 checker agent unavailable。
   - symptom、維護期間被抑制的問題不送(`pause_symptoms`、`pause_suppressed`)。
 - `SYSLOG_HOST` 要填 NAS 的區網 IP:NAS 的 Syslog 伺服器會丟掉來源是 127.0.0.1 的紀錄，填本機位址時 `zabbix-alert` 會停下。
@@ -276,15 +279,15 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | 事件 | Syslog 訊息內容 |
 |---|---|
 | 下線 | `Host down: node-01 has not responded since about 08:00 (3 checks, 90 min).` |
-| 恢復 | `Host up: node-01 responding again since 09:30.` |
+| 恢復 | `Host up: node-01 responding again since 09:30 (problem since 2024-01-01 08:00).` |
 
 下線時間是觸發時間往前推兩次檢查(60 分鐘)的估算值，檢查若曾延遲會有誤差。
 
-所有告警使用 `since`，恢復使用 `recovered`，依 `SYSLOG_TZ` 換算為 `HH:MM`。收到非數字時間戳時改用目前時間。
+所有告警使用 `since`，恢復使用 `recovered`，依 `SYSLOG_TZ` 換算為 `HH:MM`。收到非數字時間戳時改用目前時間。恢復時另外用 `since` 寫發生時間 `(problem since YYYY-MM-DD HH:MM)`(主機下線同樣往前推 60 分鐘);`since` 不是數字時不寫。
 
 `Node extras by Prom` 範本的 `Host down: no response for 3 checks` trigger(High)使用 `Node exporter TCP` item，並帶有事件標籤 `lab-mail=host-down`。action 依這個標籤篩選事件，請先執行 `zabbix-setup` 加上標籤再執行 `zabbix-alert`。`Lab syslog` 呼叫 `alertscripts/zabbix-syslog.sh` 將名稱完全符合 `Host down: no response for 3 checks` 的事件轉成上述格式。換監控工具時，替換這些檢查和轉送邏輯，送相同格式的 `daemon.err` syslog 到 NAS 即可，寄信設定不用改。
 
-限制是只看 TCP 埠是否回應，node-exporter 停掉也算下線。同一台機器在 `SYSLOG_RATE_LIMIT` 內重複下線不重寄，對應的恢復也不寄。
+限制是只看 TCP 埠是否回應，node-exporter 停掉也算下線。
 
 ### 設定檔 `alert.env`(私有檔，不進 repo)
 
@@ -311,7 +314,6 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 | `SYSLOG_HOST` | NAS 的區網 IP(不能是本機位址) | 必填(`syslog`) |
 | `SYSLOG_PORT` | NAS Syslog 伺服器的 TCP 埠 | `514` |
 | `SYSLOG_TZ` | NAS 的時區差距，例如 `+08:00`(RFC 3164 的時間用當地時間) | `+00:00` |
-| `SYSLOG_RATE_LIMIT` | 同一個 trigger 多久內只送一次 PROBLEM(秒) | `600` |
 | `ALERT_MIN_SEVERITY` | `information`、`warning`、`average`、`high`、`disaster` | `average` |
 
 - NAS 的 Syslog 伺服器要開 TCP(預設 514),通知要包含 Err 等級。
@@ -346,7 +348,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ### 測試
 
-`monitor/test/zabbix-alert.sh`(要 docker):起一套暫時的 Zabbix(含 `agent`)、CoreDNS、TCP Syslog 接收容器,跑 `zabbix-alert.py` 後確認 item / trigger / 相依 / media / action 都建好、item 真的有值、重跑結果不變(含相依、tag、macro)、答案錯誤與 DNS 停掉時 trigger 觸發、接收端收到一行 daemon.err(欄位正確)、恢復時收到 RECOVERY、閃爍時 rate limit 有效，跑完刪除容器與資料。另外測：沒有 tag 的同名主機拒絕接管、別的範本與 macro 保留、Admin 被鎖住時 `zabbix-setup` 重試成功、密碼檔 / 設定檔是資料夾、非 IPv4 的 `LAB_DNS_EXPECT`、`SYSLOG_HOST` 是本機位址、程式與文件沒有 SMTP 帳密、CA 與伺服器憑證各自的到期門檻、SAN 不符、換成別的 CA 簽發、TLS 伺服器停掉時的告警、`agent` 拒絕 `agent.ping`。
+`monitor/test/zabbix-alert.sh`(要 docker):起一套暫時的 Zabbix(含 `agent`)、CoreDNS、TCP Syslog 接收容器,跑 `zabbix-alert.py` 後確認 item / trigger / 相依 / media / action 都建好、item 真的有值、重跑結果不變(含相依、tag、macro)、答案錯誤與 DNS 停掉時 trigger 觸發、接收端收到一行 daemon.err(欄位正確)、未恢復前不重送、恢復時收到帶發生時間的 RECOVERY、恢復後再發生照送、UDP 與 TCP 合併只送一則，跑完刪除容器與資料。另外測：沒有 tag 的同名主機拒絕接管、別的範本與 macro 保留、Admin 被鎖住時 `zabbix-setup` 重試成功、密碼檔 / 設定檔是資料夾、非 IPv4 的 `LAB_DNS_EXPECT`、`SYSLOG_HOST` 是本機位址、程式與文件沒有 SMTP 帳密、CA 與伺服器憑證各自的到期門檻、SAN 不符、換成別的 CA 簽發、TLS 伺服器停掉時的告警、`agent` 拒絕 `agent.ping`。
 
 ```bash
 PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.sh
