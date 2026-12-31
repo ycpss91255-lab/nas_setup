@@ -673,3 +673,28 @@ L
     run bash /repo/onboard/new-host.sh --help
     grep -q '不用人.*--nas-user.*--hostkey-fp' <<< "$output"
 }
+
+@test "new-host:安裝帳號要併入 LDAP 又中途失敗時,說明併入後要從 onboard 說的那一步接著做" {
+    echo "box-02 1" > "$T/onboard-rc"
+    run two --login alice --merge-to-ldap alice
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"alice"*"併入 LDAP"*"--from hostname"*"onboard 說的那一步"* ]]
+}
+
+@test "new-host:類別設定跳過 cleanup 時,不要求 LDAP_CHECK_USER" {
+    sed -i '/^LDAP_CHECK_USER=/d; s/^CLASS_gpu_SKIP=docker$/&,cleanup/' "$T/onboard.conf"
+    run two --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "new-host:一台驗證有 NG、一台等 docker 時,兩台的接續指令都印" {
+    printf 'box-01 2\nbox-02 3\n' > "$T/onboard-rc"
+    run two
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep 'new-host.sh .*--from rootless' <<< "$output" | grep -q box-02
+    v="$(grep 'new-host.sh .*--from verify' <<< "$output")"
+    [[ "$v" == *box-01* && "$v" != *box-02* ]]
+}

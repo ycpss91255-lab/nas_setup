@@ -85,6 +85,8 @@ else
 fi
 if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
+elif [ -f "$T/dig-servfail" ] && [[ "$name" == ip.lab.* ]]; then
+    echo ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1"
 elif [ -n "$out" ]; then
     echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
 else
@@ -1374,4 +1376,12 @@ EOF
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"192.0.2.251"* ]]
+}
+
+@test "add-host:NAS DNS 查 <前綴>.<名稱> 回 SERVFAIL 時算失敗,不當成快取" {
+    touch "$T/nodig-alias" "$T/dig-servfail"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ip.lab.box-02"* ]]
 }
