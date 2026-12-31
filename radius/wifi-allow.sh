@@ -13,6 +13,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
 
 用法:
   bash radius/wifi-allow.sh list
+  bash radius/wifi-allow.sh import-file 檔案 [使用者] [--category 個人裝置|網路孔]
   bash radius/wifi-allow.sh add MAC 名稱 [使用者] [--category 個人裝置|網路孔]
   bash radius/wifi-allow.sh remove MAC
   bash radius/wifi-allow.sh migrate [--file 舊名單路徑]
@@ -66,7 +67,7 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 CMD="${1:-}"
 case "$CMD" in
     -h | --help) usage; exit 0 ;;
-    list | add | remove | migrate | mode | sync-to-notion | import-csv) shift ;;
+    list | add | import-file | remove | migrate | mode | sync-to-notion | import-csv) shift ;;
     sync-from-csv) die "sync-from-csv 已停用：名單的主檔改在 NAS 上。第一次匯入請用 import-csv,之後用 add / remove(看 --help)" ;;
     '') usage >&2; exit 1 ;;
     *) die "不認得的指令:$CMD(看 --help)" ;;
@@ -120,6 +121,44 @@ clean_name() {
     n="${n%"${n##*[![:space:]]}"}"
     printf %s "${n:--}"
 }
+
+import_file() {
+    local file="$1" line host raw mac
+    local pattern='^(.+) \(Wi-Fi\) MAC: ([^[:space:]]+)(  Permanent MAC: ([^[:space:]]+))?  <== Wi-Fi$'
+    local adapters=()
+    [ -f "$file" ] && [ -r "$file" ] || die "$file 不存在、不是一般檔案或無法讀取"
+    {
+        IFS= read -r line || [ -n "$line" ] || die "第一行要有 Hostname"
+        line="${line#$'\xef\xbb\xbf'}"
+        line="${line%$'\r'}"
+        [[ "$line" == 'Hostname: '* ]] || die "第一行要有 Hostname"
+        host="$(clean_name "${line#Hostname: }")"
+        [ "$host" != - ] || die "Hostname 不能是空的"
+        while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            [[ "$line" == *'<== Wi-Fi' ]] || continue
+            [[ "$line" =~ $pattern ]] || die "Wi-Fi 網卡的 MAC 格式不合法:$line"
+            raw="${BASH_REMATCH[4]:-${BASH_REMATCH[2]}}"
+            adapters+=("${BASH_REMATCH[1]} $raw")
+        done
+    } < "$file"
+    [ ${#adapters[@]} -gt 0 ] || die "沒有 Wi-Fi 網卡"
+    if [ ${#adapters[@]} -gt 1 ]; then
+        printf '  %s\n' "${adapters[@]}" >&2
+        die "有多張 Wi-Fi 網卡，請改用 add 指定 MAC"
+    fi
+    [ "$raw" != unknown ] || die "永久 MAC 是 unknown，請使用者關掉隨機 MAC 再跑一次，或改用 add 指定 MAC"
+    mac="$(norm_mac "$raw")" || die "MAC 不合法:$raw"
+    (( (16#${mac:0:2} & 2) == 0 )) || die "$mac 是本機管理位址，可能是隨機 MAC，請使用者關掉隨機 MAC 再跑一次"
+    echo "讀到主機名稱:$host，Wi-Fi MAC:$mac"
+    CMD=add
+    ARGS=("$mac" "$host" "${@:2}")
+}
+
+if [ "$CMD" = import-file ]; then
+    [ ${#ARGS[@]} -ge 1 ] && [ ${#ARGS[@]} -le 2 ] || die "import-file 要給檔案，可以再加使用者(看 --help)"
+    import_file "${ARGS[@]}"
+fi
 
 read_mode() {
     if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo missing; return; fi
