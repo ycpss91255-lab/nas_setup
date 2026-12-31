@@ -49,11 +49,20 @@ F
 echo "$*" >> "$S/systemctl.log"
 q=0; [ "$1" = is-active ] && [ "$2" = --quiet ] && q=1
 cmd="$1"; shift; [ "$q" = 1 ] && shift; [ "${1:-}" = --runtime ] && shift
-u="$1"; m="${u%.*}"
+[ "$cmd" = show ] && u="${!#}" || u="$1"
+m="${u%.*}"
 has() { grep -qxF "$2" "$S/$1"; }
 del() { sed -i "\\#^$2\$#d" "$S/$1"; }
 case "$cmd" in
-    is-active) has auto-active "$m"; exit $? ;;
+    show)
+        has query-fail "$u" 2>/dev/null && exit 1
+        if has auto-active "$m"; then echo active; else echo inactive; fi ;;
+    is-active)
+        has query-fail "$u" 2>/dev/null && exit 1
+        has auto-active "$m"; exit $? ;;
+    is-enabled)
+        if has masked "$u"; then echo masked-runtime; exit 1; fi
+        echo static ;;
     mask) [ ! -e "$S/mask-fail" ] || exit 1; echo "$u" >> "$S/masked" ;;
     unmask) ! grep -qxF "$u" "$S/unmask-fail" 2>/dev/null || exit 1; del masked "$u" ;;
     start)
@@ -148,6 +157,26 @@ remove() {
     [ -e "$S/etc/nas-folders.conf" ]
     grep -q "^$S/nas/homes " "$S/mounts"
     grep -q "^$S/nas/share " "$S/mounts"
+}
+
+@test "移除:查詢 automount 狀態失敗時停止並還原,不改設定" {
+    echo "$S/nas/share.automount" > "$S/query-fail"
+    cp "$S/etc/fstab" "$S/fstab.before"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法查詢* ]]
+    grep -qxF "$S/nas/homes" "$S/auto-active"
+    grep -qxF "$S/nas/share" "$S/auto-active"
+    grep -q "^$S/nas/share " "$S/mounts"
+    run grep -qxF "mask --runtime $S/nas/share.mount" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+    run grep -qF "stop $S/nas/share" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+    [ ! -s "$S/masked" ]
+    cmp "$S/etc/fstab" "$S/fstab.before"
+    [ -e "$S/etc/pam-profile" ]
+    [ -e "$S/etc/hook" ]
+    [ ! -e "$S/pam.log" ]
 }
 
 @test "移除:使用中時還原 automount,不 lazy 卸載、不留 mask" {
@@ -254,6 +283,16 @@ F
     [ "$status" -eq 0 ]
     [ ! -e "$S/timeout-used" ]
     [ ! -s "$S/mounts" ]
+}
+
+@test "移除:原本就有的 runtime 遮罩不解除" {
+    echo "$S/nas/homes.mount" > "$S/masked"
+    remove
+    [ "$status" -eq 0 ]
+    grep -qxF "$S/nas/homes.mount" "$S/masked"
+    run grep -qF "unmask --runtime $S/nas/homes.mount" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$S/etc/fstab")" = "# base" ]
 }
 
 @test "移除:查詢掛載失敗時不解除原本就有的遮罩" {
