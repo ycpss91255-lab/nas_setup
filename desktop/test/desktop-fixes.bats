@@ -108,6 +108,13 @@ masked() { [ "$(readlink "$MASK")" = /dev/null ]; }
     [ -f "$S/dropin-ready" ]
 }
 
+@test "安裝:只套用 spice 時重新載入 user manager" {
+    desktop_machine
+    bash /repo/desktop/install-desktop-fixes.sh here
+    masked
+    grep -Fx 'reload user@*.service' "$S/systemctl.log"
+}
+
 @test "安裝:只套用 AppArmor 時不重新載入 user manager" {
     desktop_machine
     rm /usr/lib/systemd/user/spice-vdagent.service
