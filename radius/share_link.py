@@ -229,7 +229,10 @@ class ShareLinks:
 
     @operation("讀取分享清單失敗")
     def ssids(self, path):
-        return {key for key, (_, filename) in self._current_links().items() if filename == path}
+        links = self._current_links()
+        if any(not isinstance(filename, str) or not filename for _, filename in links.values()):
+            raise ShareLinkError("分享清單含無效檔名")
+        return {key for key, (_, filename) in links.items() if filename == path}
 
     @operation("讀取清單或操作分享連結失敗")
     def revoke(self, key, name="", expiry=None):

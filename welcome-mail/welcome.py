@@ -30,26 +30,33 @@ STATE_ERROR = "Welcome mail service cannot read or write its state or config fil
 def deliver_mail(address, uid, name, **options):
     directory = Path("/state")
     pending = directory / "pending-link.json"
+    user = os.environ["SHARE_USER"]
     path = os.environ["SHARE_PATH"]
     links = ShareLinks(directory / "share-links.tsv", "welcome-mail", os.environ["SYSLOG_HOST"],
                        directory_locked=True)
     with Path("/run/share-password").open("rb") as source:
-        links.login(os.environ["SHARE_USER"], source.readline().rstrip(b"\r\n"))
+        links.login(user, source.readline().rstrip(b"\r\n"))
     try:
         snapshot = json.loads(pending.read_text())
     except FileNotFoundError:
         pass
+    except ValueError as exc:
+        raise ShareLinkError("Invalid pending link snapshot") from exc
     else:
-        if not isinstance(snapshot, list) or not all(
-            isinstance(key, str) and ssid_pattern.fullmatch(key) for key in snapshot
-        ):
+        if (not isinstance(snapshot, dict) or set(snapshot) != {"user", "path", "ssids"} or
+                not isinstance(snapshot["user"], str) or not snapshot["user"] or
+                not isinstance(snapshot["path"], str) or not snapshot["path"] or
+                not isinstance(snapshot["ssids"], list) or
+                not all(isinstance(key, str) and ssid_pattern.fullmatch(key) for key in snapshot["ssids"])):
             raise ShareLinkError("Invalid pending link snapshot")
-        for key in links.ssids(path).difference(snapshot):
+        if snapshot["user"] != user:
+            raise ShareLinkError("Pending link snapshot belongs to a different share user")
+        for key in links.ssids(snapshot["path"]).difference(snapshot["ssids"]):
             links.revoke(key)
         pending.unlink()
 
     password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
-    write_state(pending, sorted(links.ssids(path)))
+    write_state(pending, {"user": user, "path": path, "ssids": sorted(links.ssids(path))})
     url, key, expiry = links.create(uid, 7, path, password)
     try:
         send_mail(address, uid, name, url, password, expiry, **options)
@@ -161,7 +168,9 @@ class Consumer:
         self.save()
         try:
             self.send(address, uid, name)
-        except (OSError, ValueError, ShareLinkError):
+        except (OSError, ValueError, ShareLinkError) as exc:
+            if isinstance(exc, ShareLinkError):
+                print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
             return False
         self.notified[uuid] = True
         self.save()
@@ -217,8 +226,10 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
                 return 1
             try:
                 send(address, uid, name)
-            except (OSError, ValueError, ShareLinkError):
+            except (OSError, ValueError, ShareLinkError) as exc:
                 print(f"{uid}: mail delivery failed.", file=err)
+                if isinstance(exc, ShareLinkError):
+                    print(f"{type(exc).__name__}: {exc}", file=err)
                 failed = True
                 continue
             notified[key] = True
