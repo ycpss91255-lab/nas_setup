@@ -1398,10 +1398,20 @@ PY
 @test "add-host:rename 重跑不再送請求也不改檔案" {
     rename_fixture
     ahh rename node-01 node-03
+    state="$T/backup/rename-host/node-01-node-03.state"
+    stamp="$(stat -c '%i %y' "$state" 2>/dev/null || true)"
     before="$(rename_snapshot)"
     run ahh rename node-01 node-03
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
     [ "$(rename_snapshot)" = "$before" ]
+    [ "$(stat -c '%i %y' "$state")" = "$stamp" ]
+    python3 - "$state" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["mac"] == "02:00:00:00:01:01" and s["ip"] == "192.0.2.21"
+assert s["profile"] and not s["pending"]
+assert "done" in [v for k, v in s.items() if k != "dhcp"]
+PY
 }
 
 @test "add-host:rename 新名已被別台用就停，沒有送出 DHCP 請求" {
@@ -1543,4 +1553,71 @@ api_rename_fixture() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"ssh -G"* ]]
     grep -q node-01 "$ssh_file"
+}
+
+@test "add-host:rename 所有 NAS ssh 連線都嚴格驗證且禁止更新金鑰" {
+    api_rename_fixture
+    run ah rename node-01 node-03
+    [ "$status" -eq 0 ]
+    grep '^ssh .* nas-test ' "$T/log/calls" | grep -v '^ssh -G ' > "$T/connections"
+    [ -s "$T/connections" ]
+    while IFS= read -r line; do
+        opts=${line%% nas-test *}
+        [[ "$opts" =~ [[:space:]]-o[[:space:]]?StrictHostKeyChecking=yes($|[[:space:]]) ]]
+        [[ "$opts" =~ [[:space:]]-o[[:space:]]?UpdateHostKeys=no($|[[:space:]]) ]]
+    done < "$T/connections"
+}
+
+@test "add-host:api rename 同 MAC/IP 新舊並存時接續，只刪舊名" {
+    rename_fixture api
+    sed 's/if r\["MAC_address"\] != item\["reserved_mac"\]/if r["Device_name"] != item["device_name"]/' /repo/network/test/fake-qts.py > "$T/qts.py"
+    sed -i "s|/repo/network/test/fake-qts.py|$T/qts.py|" "$T/bin/curl"
+    python3 /repo/network/rename_state.py init "$T/backup/rename-host/node-01-node-03.state" node-01 node-03 "" "$ssh_file" lab lab.example node-01 02:00:00:00:01:01 192.0.2.21
+    python3 "$T/qts.py" -H 'Content-Type: application/json' -d '{"reserved_ip":[{"action":"POST","dhcp_interface":"eth0","device_name":"node-03","reserved_mac":"02:00:00:00:01:01","reserved_ip":"192.0.2.21"}]}' 'https://192.0.2.10/netmgr/api.fcgi/api/dhcpd/combo?sid=sid0001'
+    for name in node-01 node-03; do grep -q "$name" "$T/nas/nm_dhcpd.conf"; done
+    : > "$T/log/qts"
+    run ah rename node-01 node-03
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep '^combo ' "$T/log/qts")" = 'combo DELETE eth0 node-01 02:00:00:00:01:01 192.0.2.21' ]
+    reservations_for node-03
+    diff -w "$T/expected.dns" "$T/nas/lab.hosts"
+    diff -u "$T/expected.conf" "$ssh_file"
+}
+
+@test "add-host:api rename 非同步新增失敗不得刪舊名" {
+    rename_fixture api
+    export FAKE_QTS_IGNORE=1 FAKE_QTS_ASD='[{"err_code":"-9","desc":"permission denied"}]'
+    run ah rename node-01 node-03
+    [ "$status" -ne 0 ]
+    grep -q '^combo POST eth0 node-03 ' "$T/log/qts"
+    grep -qx asd "$T/log/qts"
+    if grep -q '^combo DELETE' "$T/log/qts"; then false; fi
+    reservations_for node-01
+}
+
+@test "add-host:api rename 未知錯誤碼只有 duplicate MAC 文字不得刪舊名" {
+    rename_fixture api
+    export FAKE_QTS_COMBO='[{"err_code":"-999","desc":"duplicate MAC"}]'
+    run ah rename node-01 node-03
+    [ "$status" -ne 0 ]
+    [ "$(grep -cx combo-error "$T/log/qts")" = 1 ]
+    reservations_for node-01
+}
+
+@test "add-host:api rename 完成後重跑不送 API 請求，MAC 不符就停" {
+    api_rename_fixture
+    ah rename node-01 node-03
+    : > "$T/log/qts"
+    before="$(rename_snapshot)"
+    run ah rename node-01 node-03
+    [ "$status" -eq 0 ]
+    [ ! -s "$T/log/qts" ]
+    [ "$(rename_snapshot)" = "$before" ]
+    sed -i s/02:00:00:00:01:01/02:00:00:00:01:09/g "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf"
+    before="$(rename_snapshot)"
+    run ah rename node-01 node-03
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/qts" ]
+    [ "$(rename_snapshot)" = "$before" ]
 }

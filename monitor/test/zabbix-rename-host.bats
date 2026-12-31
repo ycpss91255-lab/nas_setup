@@ -59,3 +59,18 @@ PY
     [[ "$output" == *host=node-1* && "$output" == *hostid=731* ]]
     check_calls readonly
 }
+
+@test "Zabbix:--expected-hostid 一致才更新原主機" {
+    rename_zbx '{"node-1":"731"}' --expected-hostid 731
+    [ "$status" -eq 0 ]
+    check_calls update
+}
+
+@test "Zabbix:--expected-hostid 不符時舊名與已改名主機都拒絕且不寫入" {
+    for name in node-1 node-2; do
+        rename_zbx "{\"$name\":\"852\"}" --expected-hostid 731
+        [ "$status" -ne 0 ]
+        [[ "$output" == *hostid* ]]
+        check_calls readonly
+    done
+}

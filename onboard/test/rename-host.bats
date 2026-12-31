@@ -28,6 +28,7 @@ node-10 ssh-ed25519 AAAAbob
 |1|AAAAAAAAAAAAAAAAAAAAAAAAAAA=|BBBBBBBBBBBBBBBBBBBBBBBBBBA= ssh-ed25519 AAAAhash
 KEYS
     cp "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts.old"
+    cp "$HOME/.ssh/known_hosts" "$T/original-keys"
     sed '1s/node-1/node-2/g;1s/alice@node-2/alice@node-1/' "$HOME/.ssh/known_hosts" > "$T/expected"
     cat > "$T/add.conf" <<CONF
 NAS_SSH=nas-test
@@ -111,7 +112,11 @@ esac'
     stub sudo '[ "$TTY" = yes ] || exit 1
 export AS_ROOT=yes
 exec "$@"'
-    stub ssh 'if [ "$1" = -G ]; then echo "user alice"; exit 0; fi
+    stub ssh 'if [ "$1" = -G ]; then
+    echo "user alice"
+    grep -i "^IdentityFile " "$HOME/config" | tr A-Z a-z
+    exit 0
+fi
 export TTY=no
 while [[ "$1" == -* ]]; do
     case "$1" in
@@ -147,12 +152,19 @@ fake_nas() {
 [[ " $* " == *" --config $T/add.conf "* ]] || exit 2
 [[ " $* " != *" --dry-run "* ]] || exit 0
 grep -qx node-1 "$N/dhcp" || exit 0
+[ ! -f "$T/stop-network" ] || exit 1
 echo network >> "$T/events"
 mkdir -p "$BACKUP" || exit 1
 cp "$N/nm.conf" "$BACKUP/nas-nm.conf" || exit 1
 echo "$BACKUP" > "$ADD_HOST_BACKUP_RECORD" || exit 1
 echo "備份:$BACKUP"
-sed -i s/node-1/node-2/g "$N/dhcp" "$N/nm.conf" "$N/dns" "$HOME/hosts" "$HOME/config" "$HOME/list"'
+if [ -f "$T/dual" ]; then
+    sed -i -E "s/\[\{[^}]+\},/[/" "$N/nm.conf"
+fi
+sed -i s/node-1/node-2/g "$N/dhcp" "$N/nm.conf" "$N/dns" "$HOME/hosts" "$HOME/config" "$HOME/list" || exit 1
+for step in dhcp dns ssh; do
+    python3 "$ROOT/network/rename_state.py" "$step" "$STATE" node-1 node-2 "$RENAME_HOSTID" "$HOME/config" lab lab.example || exit 1
+done'
     stub docker '[ "$ON_NAS" = yes ] || exit 2
 case "$1" in
     inspect)
@@ -179,6 +191,10 @@ case "$1" in
         [[ " $* " == *" --rm "* && "$*" == *fake-image* && "$*" == *fake-net* ]] || exit 2
         [[ "$*" == *"zabbix-rename-host.py"* && "$*" == *"node-1 node-2"* ]] || exit 2
         if [[ " $* " == *" --check "* ]]; then
+            if grep -qx start "$T/events"; then
+                cp "$HOME/.ssh/known_hosts" "$T/known-final-check"
+                cp "$HOME/.ssh/known_hosts.old" "$T/old-final-check"
+            fi
             echo check >> "$T/events"
         elif grep -qx node-1 "$N/zabbix"; then
             echo update >> "$T/events"
@@ -190,7 +206,7 @@ case "$1" in
         [ "$*" = "start -a zabbix-setup" ] || exit 2
         [ ! -f "$T/interrupt" ] || exit 1
         echo start >> "$T/events"
-        grep -q node-2 "$N/nodes.yml" && grep -q node-2 "$N/access" || exit 1
+        grep -q node-2 "$N/nodes.yml" && { grep -q node-2 "$N/access" || [ -f "$T/no-rule" ]; } || exit 1
         echo node-2.lab.example > "$N/exporter"
         [ ! -f "$T/created" ] || echo "host created: node-2"
         echo "setup done: 1" ;;
@@ -242,7 +258,7 @@ no_changes() {
     if calls | grep -E '^(sudo |git .* (commit|push) )'; then false; fi
 }
 
-@test "改名:先查 hostid，再改網路、known_hosts、主機、Zabbix 和 repo，只用一次 ssh -t 與 sudo" {
+@test "改名:先查 hostid，再改網路、主機、Zabbix、known_hosts 和 repo，只用一次 ssh -t 與 sudo" {
     attrs="$(stat -c '%i %u %g %a' "$N/nodes.yml" "$N/access")"
     run apply_name
     echo "$output"
@@ -253,6 +269,8 @@ no_changes() {
     [ "$(grep -c '^sudo ' "$T/log/calls")" -eq 1 ]
     [[ "$(tr '\n' ' ' < "$T/events")" == *"check "*"network "*"tty "*"hostname "*"mdns "*"update "*"start "*"check "*"mv "* ]]
     [ "$(stat -c '%i %u %g %a' "$N/nodes.yml" "$N/access")" = "$attrs" ]
+    cmp "$T/original-keys" "$T/known-final-check"
+    cmp "$T/original-keys" "$T/old-final-check"
     grep -Fq node-2.lab.example:9100 "$N/nodes.yml"
     grep -Eq 'host: +node-2([, }]|$)' "$N/nodes.yml"
     grep -Fq 'gpu: jetson' "$N/nodes.yml"
@@ -359,18 +377,20 @@ no_changes() {
     if grep -E '^git .*\b(commit|push)\b' "$T/log/calls"; then false; fi
 }
 
-@test "改名:成功後沒有狀態檔就拒絕再次改名" {
+@test "改名:完成紀錄一致時重跑成功，不再執行變更" {
     apply_name
     before="$(snapshot)"
     : > "$T/events"
     : > "$T/log/calls"
     touch "$T/new-only"
+    stamp="$(stat -c '%i %y' "$STATE" 2>/dev/null || true)"
     run apply_name
     echo "$output"
-    [ "$status" -ne 0 ]
-    [ ! -e "$STATE" ]
+    [ "$status" -eq 0 ]
+    assert_done
+    [ "$(stat -c '%i %y' "$STATE")" = "$stamp" ]
     no_changes
-    if grep -Ex 'network|update|mv' "$T/events"; then false; fi
+    if grep -q "^add-host " "$T/log/calls"; then false; fi
 }
 
 @test "改名:舊名等於新名，連線前就停" {
@@ -562,14 +582,15 @@ YAML
     [ ! -e "$BACKUP" ]
 }
 
-@test "改名:網路改完即更新兩份 known_hosts 即使主機步驟失敗" {
+@test "改名:主機步驟失敗時兩份 known_hosts 維持原樣" {
     echo node-1 > "$R/etc/peer.conf"
     run apply_name
     [ "$status" -ne 0 ]
     grep -qx node-2 "$N/dhcp"
     [[ "$output" == *"/etc/peer.conf"* ]]
-    diff -u "$T/expected" "$T/known-before-host"
-    diff -u "$T/expected" "$T/old-before-host"
+    for file in "$T/known-before-host" "$T/old-before-host" "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts.old"; do
+        cmp "$T/original-keys" "$file"
+    done
 }
 
 @test "改名:中斷時保留 add-host 備份並在重跑成功後刪除" {
@@ -634,7 +655,7 @@ interrupt_setup() {
     run apply_name
     [ "$status" -eq 0 ]
     [ "$(grep -cx start "$T/events")" = 1 ]
-    [ ! -e "$STATE" ]
+    assert_done
 }
 
 @test "改名:續跑拒絕不同 hostid、MAC 或 IP" {
@@ -668,4 +689,258 @@ interrupt_setup() {
         [[ "$output" == *缺少* || "$output" == *舊名仍在* ]]
         mv "$T/save" "$file"
     done
+}
+
+assert_done() {
+    [ "$(stat -c %a "$STATE")" = 600 ]
+    python3 - "$STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["mac"] == "02:00:00:00:01:01" and s["ip"] == "192.0.2.21"
+assert s["hostid"] == "731" and s["access"] == [1, 2]
+assert "AAAAalice" in str(s["keys"])
+assert not s["pending"] and "done" in [v for k, v in s.items() if k != "dhcp"]
+PY
+}
+
+@test "改名:完成後 hostid、MAC、IP 或現行金鑰改變就拒絕重跑" {
+    apply_name
+    assert_done
+    cp "$N/nm.conf" "$T/saved-nm"
+    for field in hostid mac ip keys; do
+        cp "$T/saved-nm" "$N/nm.conf"
+        unset FAKE_ID
+        case "$field" in
+            hostid) export FAKE_ID=852 ;;
+            mac) sed -i s/01:01/01:09/ "$N/nm.conf" ;;
+            ip) sed -i s/192.0.2.21/192.0.2.99/ "$N/nm.conf" ;;
+            keys) sed -i s/AAAAalice/AAAAother/ "$HOME/.ssh/known_hosts" ;;
+        esac
+        : > "$T/events"
+        : > "$T/log/calls"
+        before="$(snapshot)"
+        run apply_name
+        [ "$status" -ne 0 ]
+        no_changes
+        assert_done
+    done
+}
+
+@test "改名:接續單獨 add-host 已改 DHCP 的進度，補上 hostid、keys 與 access" {
+    python3 "$ROOT/network/rename_state.py" init "$STATE" node-1 node-2 "" "$HOME/config" lab lab.example node-1 02:00:00:00:01:01 192.0.2.21
+    sed -i s/node-1/node-2/g "$N/nm.conf"
+    python3 "$ROOT/network/rename_state.py" dhcp "$STATE" node-1 node-2 "" "$HOME/config" lab lab.example
+    touch "$T/interrupt"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -qx node-2 "$N/zabbix"
+    for value in 731 AAAAalice access zabbix-setup; do grep -Fq "$value" "$STATE"; done
+    rm "$T/interrupt"
+    run apply_name
+    [ "$status" -eq 0 ]
+    assert_done
+    [ "$(grep -cx network "$T/events")" = 1 ]
+}
+
+@test "改名:known_hosts.old 的退役金鑰不可替新名背書" {
+    sed -i s/AAAAalice/AAAAretired/ "$HOME/.ssh/known_hosts.old"
+    echo 'node-2 ssh-ed25519 AAAAretired' | tee -a "$HOME/.ssh/known_hosts" >> "$T/expected"
+    before="$(snapshot)"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *known_hosts* ]]
+    no_changes
+}
+
+@test "改名:access 不得讓 node-1-gpu 失去權限或讓 node-2-gpu 取得權限" {
+    for peer in node-1-gpu node-2-gpu; do
+        printf -- "- targets: ['%s.lab.example:9100']\n  labels: {host: %s}\n" "$peer" "$peer" >> "$N/nodes.yml"
+    done
+    echo 'alice bob node-1(-gpu)?' > "$N/access"
+    before="$(snapshot)"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *access* ]]
+    no_changes
+}
+
+@test "改名:nodes.yml 必須恰有一筆舊名且 target 與標籤一致" {
+    cp "$N/nodes.yml" "$T/node"
+    for fault in missing duplicate wrong shared; do
+        case "$fault" in
+            missing) sed s/node-1/node-10/g "$T/node" > "$N/nodes.yml" ;;
+            duplicate) cat "$T/node" "$T/node" > "$N/nodes.yml" ;;
+            shared)
+                cp "$T/node" "$N/nodes.yml"
+                sed 's/9100/9200/;s/host: node-1/host: service-b/' "$T/node" >> "$N/nodes.yml" ;;
+            wrong) sed '1s/node-1/node-10/' "$T/node" > "$N/nodes.yml" ;;
+        esac
+        before="$(snapshot)"
+        run apply_name
+        [ "$status" -ne 0 ]
+        [[ "$output" == *nodes.yml* ]]
+        no_changes
+    done
+}
+
+@test "改名:NAS access 覆寫到一半失敗時還原原檔並保留 inode" {
+    cp "$N/access" "$T/saved"
+    attrs="$(stat -c '%i %u %g %a' "$N/access")"
+    stub cat 'if [ "$ON_NAS" = yes ] && [ /proc/self/fd/1 -ef "$N/access" ] && [ ! -e "$T/partial" ]; then
+    touch "$T/partial"
+    printf broken
+    exit 1
+fi
+exec /bin/cat "$@"'
+    run apply_name
+    [ -f "$T/partial" ]
+    [ "$status" -ne 0 ]
+    cmp "$T/saved" "$N/access"
+    [ "$(stat -c '%i %u %g %a' "$N/access")" = "$attrs" ]
+    if grep -qx start "$T/events"; then false; fi
+    run apply_name
+    [ "$status" -eq 0 ]
+    grep -Fxq 'alice bob node-2|node-10' "$N/access"
+}
+
+check_failure() {
+    before="$(snapshot)"
+    run rename_host check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -E "舊名仍在:|無法檢查:" <<< "$output" | grep -F "$1"
+    [ "$(snapshot)" = "$before" ]
+}
+
+dns_fixture() {
+    apply_name
+    echo DNS_SERVER=192.0.2.53 >> "$T/add.conf"
+    stub dig 'case " $* " in
+    *" -x "*|*" PTR "*) echo "${PTR:-node-2.lab.example}." ;;
+    *" ip.lab.node-2 "*) echo "${ALIAS_IP:-192.0.2.21}" ;;
+    *" node-2.lab.example "*) echo 192.0.2.21 ;;
+    *" node-1.lab.example "*|*" ip.lab.node-1 "*) echo "${OLD_IP:-}" ;;
+    *) exit 2 ;;
+esac'
+    run rename_host check
+    [ "$status" -eq 0 ]
+}
+
+@test "改名:check 拒絕 DNS 反解仍指向舊名" {
+    dns_fixture
+    export PTR=node-1.lab.example
+    check_failure "NAS DNS"
+}
+
+@test "改名:check 拒絕 DNS 別名解析到錯誤 IP" {
+    dns_fixture
+    export ALIAS_IP=192.0.2.99
+    check_failure "NAS DNS"
+}
+
+@test "改名:check 拒絕 DNS 舊名仍可解析" {
+    dns_fixture
+    export OLD_IP=192.0.2.21
+    check_failure "NAS DNS"
+}
+
+@test "改名:check 拒絕 HOSTS_FILE 缺少新名或 IP 不符" {
+    apply_name
+    echo '192.0.2.22 ip.lab.node-10' > "$HOME/hosts"
+    check_failure "$HOME/hosts"
+    echo '192.0.2.99 ip.lab.node-2' > "$HOME/hosts"
+    check_failure "$HOME/hosts"
+}
+
+@test "改名:check 拒絕 nodes.yml 有新標籤但 target 指向其他主機" {
+    apply_name
+    sed -i '1s/node-2/node-10/' "$N/nodes.yml"
+    check_failure nodes.yml
+}
+
+@test "改名:check 拒絕 access 少了一條原本命中的規則" {
+    apply_name
+    sed -i '2d' "$N/access"
+    check_failure access
+}
+
+@test "改名:check 沒有命中任何 access 規則也能通過" {
+    echo 'alice bob node-10' > "$N/access"
+    touch "$T/no-rule"
+    apply_name
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -Fxq 'alice bob node-10' "$N/access"
+}
+
+@test "改名:check 拒絕完成後被替換的 Zabbix hostid" {
+    apply_name
+    export FAKE_ID=852
+    check_failure Zabbix
+}
+
+assert_atomic_edit() {
+    export FAIL_PATH="$1" PYTHONPATH="$T"
+    cp "$1" "$T/saved"
+    cat > "$T/sitecustomize.py" <<'PY'
+import os, sys
+target = os.environ["FAIL_PATH"]
+def inject(event, args):
+    if event == "open" and args[0] == target and args[2] & os.O_TRUNC:
+        kind = "truncate"
+    elif event == "os.rename" and args[1] == target:
+        kind = "rename"
+    else:
+        return
+    with open(os.environ["T"] + "/fault", "w") as f:
+        f.write(kind)
+    raise OSError("simulated write failure")
+sys.addaudithook(inject)
+PY
+    run apply_name
+    [ "$status" -ne 0 ]
+    cmp "$T/saved" "$1"
+    grep -qx rename "$T/fault"
+}
+
+@test "改名:repo 暫存檔換名失敗保留未提交的原文" {
+    echo draft >> "$G/node-1"
+    assert_atomic_edit "$G/node-1"
+}
+
+@test "改名:LOCAL_FILES 暫存檔換名失敗保留原文" {
+    assert_atomic_edit "$HOME/readme"
+}
+
+@test "改名:known_hosts 暫存檔換名失敗保留現行金鑰" {
+    assert_atomic_edit "$HOME/.ssh/known_hosts"
+}
+
+@test "改名:known_hosts.old 暫存檔換名失敗保留原文" {
+    assert_atomic_edit "$HOME/.ssh/known_hosts.old"
+}
+
+@test "改名:有進度且 DHCP 新舊兩筆身分相同時交給 add-host 接續" {
+    touch "$T/stop-network"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [ -f "$STATE" ]
+    rm "$T/stop-network"
+    touch "$T/dual"
+    sed -i -E 's/\[(\{.*\})\]/[\1,\1]/;s/node-1/node-2/2' "$N/nm.conf"
+    grep -q node-1 "$N/nm.conf"
+    grep -q node-2 "$N/nm.conf"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx network "$T/events")" = 1 ]
+    [ "$(grep -o node-2 "$N/nm.conf" | wc -l)" = 1 ]
+    assert_done
+}
+
+@test "改名:check 拒絕只剩 Host 而遺失原有 SSH 身分設定" {
+    echo 'IdentityFile ~/.ssh/test-key' >> "$HOME/config"
+    apply_name
+    sed -i '/IdentityFile/d' "$HOME/config"
+    check_failure "$HOME/config"
 }
