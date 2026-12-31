@@ -7,7 +7,7 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash remove-tailscale.sh here [--dry-run]
-  sudo bash remove-tailscale.sh restore  還原套件來源,原有安裝時才重裝並提示用 tailscale up 重新認證
+  sudo bash remove-tailscale.sh restore  還原套件來源,原有安裝時才重裝、還原服務狀態並提示用 tailscale up 重新認證
   bash remove-tailscale.sh      check
 
 會做的事:tailscale down、停用 tailscaled、apt purge tailscale,
@@ -26,6 +26,7 @@ log() { echo "==> $*"; }
 
 DRY=0
 LIST="/etc/apt/sources.list.d/tailscale.list"
+DEFAULTS="/etc/default/tailscaled"
 STATE="/var/lib/tailscale"
 . "$(dirname "${BASH_SOURCE[0]}")/restore-state.sh"
 readonly STATE_DIR=/var/lib/onboard/restore/remove-tailscale
@@ -37,14 +38,17 @@ run() { if [ "$DRY" -eq 1 ]; then echo "  (dry-run) $*"; else "$@"; fi; }
 restore() {
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     state_has || die "找不到 tailscale 記錄($STATE_DIR)"
-    local was_installed
+    local was_installed enabled active
     log "還原 tailscale 套件來源"
     state_restore_files
     was_installed="$(state_get installed)"
     if [ "$was_installed" = yes ]; then
+        enabled="$(state_get enabled)"
+        active="$(state_get active)"
         apt-get update -q
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y tailscale
-        systemctl enable --now tailscaled
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold install -y tailscale
+        systemctl "$enabled" tailscaled
+        systemctl "$active" tailscaled
         log "節點金鑰無法還原,請執行 sudo tailscale up 重新認證並加入網路。"
     fi
     state_clear
@@ -52,10 +56,17 @@ restore() {
 
 here() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-    local was_installed=no f
+    local was_installed=no f enabled=disable active=stop
     if installed; then
         was_installed=yes
-        [ "$DRY" -eq 1 ] || state_put installed yes
+        if [ "$DRY" -eq 0 ]; then
+            if systemctl is-enabled --quiet tailscaled; then enabled=enable; fi
+            if systemctl is-active --quiet tailscaled; then active=start; fi
+            state_put enabled "$enabled"
+            state_put active "$active"
+            state_put installed yes
+            state_keep "$DEFAULTS"
+        fi
     else
         log "tailscale 沒有安裝,不用移除"
     fi

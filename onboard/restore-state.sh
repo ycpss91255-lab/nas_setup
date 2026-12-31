@@ -2,7 +2,10 @@
 
 state_keep() {
     local path="$1" dest="$STATE_DIR/files$1" absent="$STATE_DIR/absent" tmp target
-    [[ "$path" == /* && "$path" != *$'\n'* ]] || return 1
+    [[ "$path" == /* && "$path" != *$'\n'* ]] || {
+        printf '錯誤:記錄路徑須為絕對路徑且不可含換行字元: %q\n' "$path" >&2
+        return 1
+    }
     if [ -e "$dest" ] || [ -L "$dest" ]; then return 0; fi
     if [ -f "$absent" ] && grep -Fxq -- "$path" "$absent"; then return 0; fi
     install -d -m0700 "$STATE_DIR" || return 1
@@ -18,7 +21,10 @@ state_keep() {
         done
         return 0
     fi
-    [ -f "$path" ] || [ -L "$path" ] || return 1
+    [ -f "$path" ] || [ -L "$path" ] || {
+        printf '錯誤:只能記錄一般檔案或符號連結: %q\n' "$path" >&2
+        return 1
+    }
     mkdir -p "${dest%/*}" || return 1
     tmp="$(mktemp -d "$STATE_DIR/tmp.XXXXXX")" || return 1
     if ! cp -a "$path" "$tmp/file" || ! mv -T "$tmp/file" "$dest"; then

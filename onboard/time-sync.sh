@@ -87,13 +87,18 @@ keep_service() {
 }
 
 restore() {
-    local impl service active enabled
+    local impl service active enabled load_state
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     state_has || die "找不到校時記錄"
     state_restore_files
     for impl in chrony timesyncd; do
         [ -f "$STATE_DIR/values/$impl-service" ] || continue
         service="$(state_get "$impl-service")"
+        load_state="$(systemctl show -p LoadState --value "$service")"
+        if [ "$load_state" = not-found ]; then
+            warn "$service 服務不存在,跳過服務狀態還原"
+            continue
+        fi
         active="$(state_get "$impl-active")"
         log "還原 $service 的服務狀態"
         if [ "$impl" = timesyncd ]; then

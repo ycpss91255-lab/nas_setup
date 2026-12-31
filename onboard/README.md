@@ -17,6 +17,7 @@
   - [上線紀錄](#上線紀錄)
 - [參考](#參考)
   - [步驟與腳本](#步驟與腳本)
+  - [還原單一步驟](#還原單一步驟)
   - [參數](#參數)
   - [設定檔](#設定檔)
   - [機器類別](#機器類別)
@@ -346,16 +347,16 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 ### 還原單一步驟
 
-以下腳本的 `here` 在第一次修改各個檔案或狀態前，會將原狀記錄在目標機器的 `/var/lib/onboard/restore/<腳本名不含 .sh>/`。重跑時只補記新修改的項目。無須修改或使用 `--dry-run` 時不建立記錄。
+以下腳本的 `here` 在第一次修改各個檔案或狀態前，會將原狀記錄在目標機器的 `/var/lib/onboard/restore/<腳本名不含 .sh>/`。重跑時只補記新修改的項目。同一輪內，即使管理者又改過已記錄的檔案，記錄仍保留第一次修改前的內容。無須修改或使用 `--dry-run` 時不建立記錄。
 
 `restore` 全部成功後會刪除記錄，下一輪 `here` 會重新記錄當時的設定。還原失敗時保留記錄，排除問題後可重試。沒有記錄表示本輪尚未修改任何可還原的項目，`restore` 會報錯並停止。
 
 | 在目標機器執行 | 還原範圍 |
 |---|---|
 | `sudo bash onboard/hostname.sh restore` | 原本的主機名稱、`/etc/hosts` 與 cloud-init 設定 |
-| `sudo bash onboard/time-sync.sh restore` | chrony 或 systemd-timesyncd 的設定、校時來源與服務狀態 |
+| `sudo bash onboard/time-sync.sh restore` | chrony 或 systemd-timesyncd 的設定、校時來源與服務狀態。服務已不存在時會警告並跳過該服務 |
 | `sudo bash onboard/docker-engine.sh restore` | 還原 apt 來源、金鑰、pin 與舊格式 `.list`。不動套件與服務；要換回原本的套件需另外處理 |
-| `sudo bash onboard/remove-tailscale.sh restore` | 還原 apt 來源，原先有安裝時重裝 Tailscale 並啟動服務 |
+| `sudo bash onboard/remove-tailscale.sh restore` | 還原 apt 來源，原先有安裝時重裝 Tailscale，並還原 `/etc/default/tailscaled` 與 tailscaled 的開機啟用與執行狀態 |
 
 **移除 Tailscale 會永久刪除節點金鑰。** 備份不含金鑰，重裝後須手動執行 `sudo tailscale up` 重新認證並加入網路。
 
