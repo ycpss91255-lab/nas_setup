@@ -95,21 +95,27 @@ def network(action, filename, old, new, hostid, conf, prefix, domain, current=""
                 raise ValueError("DHCP MAC/IP 與狀態檔不符")
         elif state["dhcp"] != "running":
             raise ValueError("找不到 DHCP 保留")
-        print(state["mac"], state["ip"])
+        if state.get("status") == "done":
+            if current != new:
+                raise ValueError("已完成的 DHCP 改名與現況不符")
+            print("done")
+        else:
+            print(state["mac"], state["ip"])
         return
+    previous = dict(state, pending=state["pending"].copy())
     if action == "running":
         state["dhcp"] = "running"
     elif action == "ssh":
         if profile(conf, prefix, domain, new, new) != state["profile"]:
             raise ValueError("ssh -G 帳號、金鑰或 HostKeyAlias 不同")
         if not hostid:
-            path.unlink()
-            return
+            state["status"] = "done"
     elif action == "dhcp":
         state["dhcp"] = "done"
     if action in state["pending"]:
         state["pending"].remove(action)
-    save(path, state)
+    if state != previous:
+        save(path, state)
 
 
 if __name__ == "__main__":

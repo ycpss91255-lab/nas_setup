@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 
 here = Path(sys.argv.pop(1)).resolve().parent
@@ -101,15 +102,31 @@ def overwrite(path, before, after):
     f = shlex.quote(path)
     nas(f"""set -e
 t=$(mktemp)
-trap 'rm -f "$t"' EXIT
+backup=$(mktemp)
+trap 'rm -f "$t" "$backup"' EXIT
 cat > "$t"
 [ "$(wc -c < "$t")" -eq {len(after.encode())} ]
-[ "$(sha256sum < {f} | cut -d' ' -f1)" = {hashlib.sha256(before.encode()).hexdigest()} ]
+cat {f} > "$backup"
+[ "$(sha256sum < "$backup" | cut -d' ' -f1)" = {hashlib.sha256(before.encode()).hexdigest()} ]
+cmp "$backup" {f}
+restore() {{
+    trap - EXIT HUP INT TERM
+    rm -f "$t"
+    if cat "$backup" > {f} && cmp "$backup" {f}; then
+        rm -f "$backup"
+    else
+        echo "還原失敗，備份 $backup" >&2
+    fi
+    exit 1
+}}
+trap restore EXIT HUP INT TERM
 cat "$t" > {f}
-cmp "$t" {f}""", after.encode())
+cmp "$t" {f}
+trap - EXIT HUP INT TERM
+rm -f "$t" "$backup" """, after.encode())
 
 
-def access(text, verify, matches=None):
+def access(text, verify, matches=None, peers=()):
     before, after = set(), set()
     lines = []
     for number, line in enumerate(text.splitlines(True), 1):
@@ -124,6 +141,9 @@ def access(text, verify, matches=None):
             updated = token.sub(new, pattern)
             if updated in ("super", "-"):
                 raise ValueError(f"access 第 {number} 行變成保留字")
+            for peer in peers:
+                if bool(re.fullmatch(pattern, peer)) != bool(re.fullmatch(updated, peer)):
+                    raise ValueError(f"access 第 {number} 行會改變 {peer} 的權限")
             if re.fullmatch(pattern, old):
                 before.add(number)
             if re.fullmatch(updated, new):
@@ -138,9 +158,51 @@ def access(text, verify, matches=None):
     return result
 
 
-def nodes(text):
-    field = r"""(\b(?:targets:\s*(?:\[\s*|-\s+)|host:\s*)['"]?)"""
-    return re.sub(field + old + r"""(?=[.:'",\s}\]]|$)""", lambda m: m[1] + new, text)
+def node_items(text):
+    masked = re.sub(r"(?m)(?:^|[ \t])#.*$", lambda m: " " * len(m[0]), text)
+    indent = start = None
+    for dash in re.finditer(r"(?m)^([ \t]*)-(?=\s|$)", masked):
+        if indent is None or len(dash[1]) <= indent:
+            if start is not None:
+                yield start, masked[start:dash.start()]
+            indent, start = len(dash[1]), dash.start()
+    if start is not None:
+        yield start, masked[start:]
+
+
+def nodes(text, address, expected):
+    peers = set()
+    edits = []
+    found = False
+    for offset, item in node_items(text):
+        targets = list(re.finditer(r"""\btargets:\s*(?:(\[)\s*|-\s+)['"]?([^'",\]\s]+)['"]?""", item))
+        if len(targets) != 1:
+            raise ValueError("nodes.yml 每筆須有一個 target")
+        target = targets[0]
+        tail = item[target.end():].lstrip()
+        if (target[1] and not re.match(r",?\s*\]", tail)) or (not target[1] and tail.startswith("-")):
+            raise ValueError("nodes.yml 每筆須有一個 target")
+        host = re.search(r"""\bhost:\s*['"]?([A-Za-z0-9_.-]+)""", item)
+        name = host[1] if host else None
+        addr = target[2].rpartition(":")[0] or target[2]
+        if name not in (old, new):
+            if addr in aliases() or addr in aliases().values() or addr == address:
+                raise ValueError("nodes.yml 其他項目共用改名目標")
+            if name:
+                peers.add(name)
+            continue
+        if found or (expected and name != expected) or addr not in (name, name + "." + c["DOMAIN"], address):
+            raise ValueError("nodes.yml 主機重複或 target 與 labels.host 不符")
+        found = True
+        if name == old:
+            edits.append(offset + host.start(1))
+            if addr != address:
+                edits.append(offset + target.start(2))
+    if not found:
+        raise ValueError("nodes.yml 缺少改名主機")
+    for start in sorted(edits, reverse=True):
+        text = text[:start] + new + text[start + len(old):]
+    return text, peers
 
 
 def zabbix(expected_hostid=None):
@@ -194,7 +256,7 @@ pattern = re.compile(rb"(?<![A-Za-z0-9_-])" + sys.argv[1].encode() + rb"(?![A-Za
 bad = False
 
 def unreadable(exc):
-    if sys.argv[2] == "here":
+    if sys.argv[2] == "here" or not isinstance(exc, PermissionError):
         raise exc
     print("略過無權讀取", exc.filename)
 
@@ -308,28 +370,34 @@ def aliases():
     return names
 
 
-def verify_keys():
-    names = aliases()
-    keys = {old: set(), new: set()}
-    for filename in ("known_hosts", "known_hosts.old"):
-        path = Path.home() / ".ssh" / filename
-        if not path.exists():
-            continue
-        for line in path.read_text(errors="surrogateescape").splitlines():
+def verify_keys(saved=None):
+    def lookup(path, name):
+        result = subprocess.run(["ssh-keygen", "-F", name, "-f", str(path)], capture_output=True, text=True)
+        if result.returncode not in (0, 1) or result.stderr:
+            raise ValueError(f"無法檢查 {path} {result.stderr}")
+        keys = set()
+        for line in result.stdout.splitlines():
             fields = line.split()
             if not fields or fields[0].startswith("#"):
                 continue
             marker = fields.pop(0) if fields[0].startswith("@") else ""
-            if len(fields) < 3:
-                continue
-            hosts = set(fields[0].lower().split(","))
-            for name, variants in ((old, names), (new, names.values())):
-                if hosts.intersection(v.lower() for v in variants):
-                    keys[name].add((marker, fields[1], fields[2]))
-    trusted = {tuple(k) for k in state["keys"]} if state else keys[old]
-    if (keys[new] | keys[old]) - trusted:
-        raise ValueError(f"known_hosts 的 {new} 或別名已有不同金鑰")
-    return sorted(trusted)
+            keys.add((marker, fields[1], fields[2]))
+        return keys
+
+    if saved is None:
+        saved = (state or {}).get("keys")
+    trusted = {}
+    for filename in ("known_hosts", "known_hosts.old"):
+        path = Path.home() / ".ssh" / filename
+        trusted[filename] = {}
+        for source, dest in aliases().items():
+            before = lookup(path, source) if path.exists() else set()
+            after = lookup(path, dest) if path.exists() else set()
+            baseline = {tuple(k) for k in saved[filename][source]} if saved is not None else before
+            if before | after != baseline:
+                raise ValueError(f"{filename} 的 {dest} 或別名金鑰不同")
+            trusted[filename][source] = sorted(baseline)
+    return trusted
 
 
 def known(text):
@@ -355,7 +423,18 @@ def edit(path, transform, history=False, moved=False):
     elif raw != updated:
         print("更新", path)
         if not args.dry_run:
-            path.write_bytes(updated)
+            target = path.resolve(strict=True)
+            attrs = target.stat()
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                try:
+                    tmp.write(updated)
+                    tmp.flush()
+                    os.fchown(tmp.fileno(), attrs.st_uid, attrs.st_gid)
+                    os.fchmod(tmp.fileno(), attrs.st_mode)
+                    os.fsync(tmp.fileno())
+                    os.replace(tmp.name, target)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
 
 
 def repo_files(root):
@@ -386,10 +465,8 @@ def repo_files(root):
                 run(git + ["mv", "--", name, str(dest)])
 
 
-def known_files():
-    if not checking:
-        verify_keys()
-    tasks = []
+def known_files(saved=None):
+    tasks = [("known_hosts", lambda: verify_keys(saved))]
     for name in ("known_hosts", "known_hosts.old"):
         path = Path.home() / ".ssh" / name
         if path.exists():
@@ -469,41 +546,50 @@ def check_dns(address):
         return True
     if not address or [r[0] for r in records if fqdn in r[1:]] != [address]:
         return True
+    alias = c["HOSTS_PREFIX"] + "." + new
+    if [r[0] for r in records if alias in r[1:]] != [address]:
+        return True
     if net.get("DNS_SERVER"):
-        return run(["dig", "+short", "+time=2", "+tries=1", "@" + net["DNS_SERVER"], fqdn, "A"]).split() != [address]
+        def query(*args):
+            return run(["dig", "+short", "+time=2", "+tries=1", "@" + net["DNS_SERVER"], *args]).split()
+        return (query(fqdn, "A") != [address] or query(alias, "A") != [address]
+                or query("-x", address) != [fqdn + "."]
+                or bool(query(old + "." + c["DOMAIN"], "A") or query(c["HOSTS_PREFIX"] + "." + old, "A")))
     return False
 
 
-def check_local(key, path):
+def check_local(key, path, address):
     text = path.read_text()
     if token.search(text):
         return True
     rows = [line.partition("#")[0].split() for line in text.splitlines()]
     if key == "HOSTS_LIST":
         return [new, c["SSH_PREFIX"] + "." + new] not in rows
+    if key == "HOSTS_FILE":
+        alias = c["HOSTS_PREFIX"] + "." + new
+        return not address or [r[0] for r in rows if alias in r[1:]] != [address]
     if key == "SSH_CONF":
+        if state and rename_state.profile(path, c["SSH_PREFIX"], c["DOMAIN"], new, new) != state["profile"]:
+            return True
         return not any(row and row[0].lower() == "host" and
                        set(row[1:]).intersection(aliases().values()) for row in rows)
     return False
 
 
-def check_nodes():
-    text = read_nas(c["NODES_FILE"])
-    active = re.sub(r"(?m)(^|[ \t])#.*", "", text)
-    return nodes(text) != text or not re.search(
-        r"""(?:^|[{,])\s*host:\s*['"]?""" + new + r"""['"]?(?=[,}\s]|$)""", active, re.M)
+def check_nodes(address):
+    nodes(read_nas(c["NODES_FILE"]), address, new)
+    return False
 
 
 def check_access():
     text = read_nas(c["ACCESS_FILE"])
     matches = []
-    return (access(text, False, matches) != text or not matches
-            or state and matches != state["access"])
+    return (access(text, False, matches) != text or state and "access" in state and matches != state["access"])
 
 
 def check_zabbix():
     host, hostid = zabbix()
-    return host != new or state and hostid != state["hostid"]
+    return host != new or state and state["hostid"] and hostid != state["hostid"]
 
 
 def check():
@@ -531,9 +617,9 @@ def check():
             if key == "HOSTS_FILE" and not path.exists():
                 print("略過不存在的 hosts", path)
                 continue
-            inspect_item(path, lambda: check_local(key, path))
+            inspect_item(path, lambda: check_local(key, path, address))
     inspect_item("Zabbix", check_zabbix)
-    inspect_item(c["NODES_FILE"], check_nodes)
+    inspect_item(c["NODES_FILE"], lambda: check_nodes(address))
     inspect_item(c["ACCESS_FILE"], check_access)
     known_files()
     local_files()
@@ -541,13 +627,16 @@ def check():
 
 
 def apply():
-    print(f"{old} -> {new} 依序更新 DHCP、DNS、hosts、SSH、主機清單、known_hosts、主機、監控和文件")
+    print(f"{old} -> {new} 依序更新 DHCP、DNS、hosts、SSH、主機清單、主機、監控、known_hosts 和文件")
     host, hostid = zabbix()
-    if state is not None and hostid != state["hostid"]:
+    if state and state["hostid"] and hostid != state["hostid"]:
         raise ValueError("Zabbix hostid 與狀態檔不符")
     records = reservations()
     rows = [row for row in records if row["Device_name"] in (old, new)]
     if not rows and state and state["dhcp"] == "running":
+        current, mac, ip = old, state["mac"], state["ip"]
+    elif (state and len(rows) == 2 and {r["Device_name"] for r in rows} == {old, new}
+          and all((r["MAC_address"].lower(), r["IP_address"]) == (state["mac"], state["ip"]) for r in rows)):
         current, mac, ip = old, state["mac"], state["ip"]
     elif len(rows) == 1 and rows[0].get("MAC_address"):
         current = rows[0]["Device_name"]
@@ -555,7 +644,7 @@ def apply():
     else:
         raise ValueError(f"DHCP 找不到唯一的 {old} 或 {new} 保留")
     address = str(ipaddress.IPv4Address(ip))
-    if not state and (current != old or host != old):
+    if (not state and current != old) or (host != old and not (state and state["hostid"])):
         raise ValueError(f"{new} 已存在，缺少改名狀態檔")
     if state and (mac, address) != (state["mac"], state["ip"]):
         raise ValueError("DHCP MAC/IP 與狀態檔不符")
@@ -564,13 +653,13 @@ def apply():
     trusted = verify_keys()
     connection = connect([current, new, old], address)
     module(connection, "mdns.sh", "check --name " + new)
+    data = read_nas(c["NODES_FILE"])
+    changed, peers = nodes(data, address, old if host == old else None)
     original = read_nas(c["ACCESS_FILE"])
     matches = []
-    updated = access(original, host == old or access(original, False) != original, matches)
-    if state and matches != state["access"]:
+    updated = access(original, host == old or access(original, False) != original, matches, peers)
+    if state and "access" in state and matches != state["access"]:
         raise ValueError("access 權限與狀態檔不同")
-    data = read_nas(c["NODES_FILE"])
-    changed = nodes(data)
     if not args.dry_run and not args.yes:
         print("確定要改名嗎？[y/N] ", end="", flush=True)
         with open("/dev/tty") as tty:
@@ -579,8 +668,7 @@ def apply():
     cmd = ["bash", c["ADD_HOST"], "rename", old, new, "--config", c["ADD_HOST_CONF"], "--yes"]
     if args.dry_run:
         subprocess.run([*cmd, "--dry-run"], stdin=3, check=True,
-                       env=dict(os.environ, RENAME_HOSTID=hostid if state else ""))
-        known_files()
+                       env=dict(os.environ, RENAME_HOSTID=state["hostid"] if state else ""))
         print(f"hostname 和 /etc/hosts: {old} -> {new}")
         print(f"mDNS: {old}.local -> {new}.local")
         print(f"k3s 標籤: ci-cluster/host={old} -> ci-cluster/host={new}")
@@ -596,6 +684,7 @@ def apply():
                     print("-", left)
                     print("+", right)
         print("必要時執行 zabbix-setup，核對 hostid")
+        known_files(trusted)
         local_files()
         return
     marker = directory / f".rename-{old}.{new}.{hostid}.backups"
@@ -603,13 +692,20 @@ def apply():
         raise ValueError("備份紀錄不可為符號連結")
     if state is None:
         initial = rename_state.initial(old, new, mac, address, hostid, net["SSH_CONF"], c["SSH_PREFIX"], c["DOMAIN"])
+    elif not state["hostid"]:
+        initial = state
+        initial["hostid"] = hostid
+        initial["status"] = "running"
+        initial["pending"].append("zabbix-setup")
+    else:
+        initial = None
+    if initial:
         initial["keys"] = trusted
         initial["access"] = matches
-        rename_state.save(state_path, initial, create=True)
+        rename_state.save(state_path, initial, create=state is None)
     try:
         subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker),
                                              RENAME_HOSTID=hostid), check=True)
-        known_files()
         change_machine(address)
         wait_setup()
         for key in ("NODES_FILE", "ACCESS_FILE"):
@@ -631,6 +727,9 @@ def apply():
             rename_state.save(state_path, progress)
         if zabbix() != (new, hostid):
             raise ValueError("Zabbix 最終 hostid 不符")
+        if progress["pending"]:
+            raise ValueError("改名進度尚未完成")
+        known_files(trusted)
         local_files()
         if marker.exists():
             for line in marker.read_text().splitlines():
@@ -641,7 +740,8 @@ def apply():
                 if backup.exists():
                     shutil.rmtree(backup)
             marker.unlink()
-        state_path.unlink()
+        progress["status"] = "done"
+        rename_state.save(state_path, progress)
     except Exception:
         if marker.exists():
             print("保留備份", marker.read_text().strip())
@@ -661,6 +761,8 @@ try:
     directory = Path(net["BACKUP_DIR"])
     state_path = directory / "rename-host" / f"{old}-{new}.state"
     state = rename_state.load(state_path, old, new)
+    if state and state["hostid"] and state.get("status") == "done":
+        checking = True
     sys.exit(check() if checking else apply())
 except Exception as exc:
     sys.exit(("無法檢查:" if checking else "錯誤:") + str(exc))

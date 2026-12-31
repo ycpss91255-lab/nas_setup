@@ -42,7 +42,7 @@ cp -n onboard/rename-host.conf.example ../conf/rename-host.conf
 
 ## 預演與檢查
 
-預演會連線確認 Zabbix、DHCP 與 mDNS 等現況，不套用改名。先列出 add-host 需要修改的項目和 known_hosts 更新，再分行列出 hostname 與 /etc/hosts、mDNS、k3s 標籤、SSH .pub 註解、rsyslog 和 /etc 掃描。主機步驟列的是預定動作，實際執行時才判斷檔案是否存在和服務狀態。Zabbix 會列出目前名稱、新名和 hostid，nodes.yml 與 access 以 `-`、`+` 顯示改前、改後的行。最後列出 setup 條件、文件更新與 git mv。
+預演會連線確認 Zabbix、DHCP 與 mDNS 等現況，不套用改名。先列出 add-host 需要修改的項目，再分行列出 hostname 與 /etc/hosts、mDNS、k3s 標籤、SSH .pub 註解、rsyslog 和 /etc 掃描。主機步驟列的是預定動作，實際執行時才判斷檔案是否存在和服務狀態。Zabbix 會列出目前名稱、新名和 hostid，nodes.yml 與 access 以 `-`、`+` 顯示改前、改後的行。最後列出 setup 條件、known_hosts 更新、文件更新與 git mv。
 
 ```bash
 bash onboard/rename-host.sh here node-1 node-2 --repo ../lab-docs --dry-run
@@ -58,16 +58,17 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 
 ## 修改範圍
 
-1. 先記錄 Zabbix hostid，核對 DHCP 保留、主機名稱與 mDNS 衝突。預算 access 第三欄正規式完整吻合的行號集合，改名前後須一致。
-2. 委由 [add-host rename](../network/add-host.md#改名) 更新 NAS DHCP、DNS、管理端 hosts、SSH 和主機清單，沿用原 MAC、IP。成功後立即更新 known_hosts 和 known_hosts.old 的主機欄，涵蓋短名、完整網域名稱、hosts 與 SSH 前綴名稱。
+1. 先記錄 Zabbix hostid，核對 DHCP 保留、主機名稱與 mDNS 衝突。預算 access 第三欄正規式完整吻合的行號集合，改名前後須一致。nodes.yml 必須只有一筆目標，target 須對應主機名稱或保留 IP，其他主機命中的 access 規則也不能改變。
+2. 委由 [add-host rename](../network/add-host.md#改名) 更新 NAS DHCP、DNS、管理端 hosts、SSH 和主機清單，沿用原 MAC、IP。
 3. 複製 hostname.sh、mdns.sh 和包裝程式到目標機暫存目錄。更新 hostname、/etc/hosts、mDNS、k3s 設定中的 `ci-cluster/host` 和 SSH 公鑰註解。rsyslog 有執行才重啟，讓新訊息使用新名。最後掃描 /etc 的完整舊名。
 4. 先等 zabbix-setup 停止，超過 ZBX_WAIT 秒或 nodes.yml、access 任一檔案無法寫入就停止。用現有 setup 容器的映像、網路及唯讀 secrets 執行一次性程式。以相同 hostid 更新 host 和 name，保留歷史。原地覆寫 nodes.yml 的 target 與 host 標籤、access 的主機正規式，讓單檔掛載繼續使用同一 inode。需要時啟動 setup，檢查結束碼、完成訊息、錯誤和意外新增主機的紀錄，最後核對 hostid。
-5. 更新 Git 追蹤的文字檔與 LOCAL_FILES。檔名或目錄名等於舊名、或檔名為「舊名.副檔名」時，用 git mv 移動追蹤檔並保留副檔名，例如 `node-1.md` 改為 `node-2.md`。改名會進入 Git 暫存區，腳本不 commit 或 push。
+5. Zabbix 驗證成功後才更新 known_hosts 和 known_hosts.old 的主機欄，涵蓋短名、完整網域名稱、hosts 與 SSH 前綴名稱。各名稱和各檔案分開核對，歷史金鑰不能用來信任現行連線。
+6. 更新 Git 追蹤的文字檔與 LOCAL_FILES。檔名或目錄名等於舊名、或檔名為「舊名.副檔名」時，用 git mv 移動追蹤檔並保留副檔名，例如 `node-1.md` 改為 `node-2.md`。改名會進入 Git 暫存區，腳本不 commit 或 push。
 
 ## 保留項目
 
 - 不換 IP，所以不動 NAS 共用資料夾、NFS 名單和分享連結。告警信保持啟用。
-- 不啟動或重啟 k3s、k3s-agent，以免影響工作負載。設定在下次服務載入時生效。
+- 不啟動或重啟 k3s、k3s-agent，以免影響工作負載。未另行指定 `node-name` 時，下次加入叢集會用新主機名作為節點名稱。
 - 不重產金鑰、不改私鑰，也不接受新金鑰。雜湊的主機欄無法直接替換，只回報。
 - GPU 類別、群組名和萬用字元代表類別或權限規則，保留原值。較長名稱如 node-10 不會被當成 node-1。
 - 排除命中列為「歷史(不改)」。未追蹤檔、符號連結、子模組與二進位內容不做文字替換。
@@ -75,13 +76,19 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 
 ## 限制與續跑
 
-管理端需要 Bash、Python 3.9 以上、Git、OpenSSH 和 add-host 所需工具。SSH 須能免密碼登入 NAS 和目標機，目標機須有 sudo 權限。NAS 要能操作現有 zabbix-setup 容器，nodes.yml 使用 setup 支援的單一 target 格式。DHCP 小幫手限 32 字以內的小寫英數字和連字號，首尾不可為連字號。
+管理端需要 Bash、Python 3.9 以上、Git、OpenSSH 和 add-host 所需工具。SSH 須能免密碼登入 NAS 和目標機，目標機須有 sudo 權限。NAS 要能操作現有 zabbix-setup 容器，nodes.yml 使用 setup 支援的單一 target 格式。DHCP 小幫手限 32 字以內的小寫英數字和連字號，首尾不可為連字號。舊名和新名都不能使用 access 保留字 `super` 或 `-`。
 
-各系統分步寫入，失敗時前面完成的改動可能已生效。查看錯誤和備份位置，排除衝突後以原參數重跑。網路與 Zabbix 會辨識已改名的記錄，主機會重新驗證。
+管理端將進度寫在 add-host 設定的 `BACKUP_DIR/rename-host/<舊名>-<新名>.state`。新建的 rename-host 目錄權限為 `700`，狀態檔為 `600`。紀錄包含 MAC、IP、SSH 設定摘要、主機公鑰、Zabbix hostid、access 命中行號與待辦步驟。
 
-本次更新 Zabbix 主機名、nodes.yml 或 access 時一定執行 setup。重跑時，若 `{$NODE_EXPORTER_HOST}` 缺漏或與 nodes.yml 中新名對應的 target 位址（不含連接埠）不符，或無法從上次結束狀態與日誌確認成功，也會補跑 setup。
+各系統分步寫入。中斷後保留狀態檔與備份，排除錯誤後用原參數重跑。若先單獨執行 add-host rename，只要身分一致且 Zabbix 仍是舊名，這裡會補齊紀錄再接續。zabbix-setup 成功前會一直留在待辦清單。
 
-add-host 備份路徑記在 BACKUP_DIR 下，依舊名、新名與 hostid 區分。失敗時保留並列出位置。整體成功後刪除這次與先前同一改名流程登記的備份和紀錄，不清除單獨執行 add-host 建立的備份。
+整體成功後會清除這次流程登記的 add-host 備份和備份清單，保留標記為 `done` 的狀態檔。單獨執行 add-host 的備份仍保留。以同一組參數重跑只執行檢查，資料一致就成功，不重寫完成紀錄。身分或設定不符時會報錯。
+
+要放棄改名，先停止流程，核對各系統並還原已套用的修改。再將下方的 `BACKUP_DIR` 設成設定檔裡的實際目錄，僅刪除這一組名稱的狀態檔。刪檔本身不會回復任何設定，也會失去續跑與完成驗證所需的身分資料。
+
+```bash
+rm -- "${BACKUP_DIR:?}/rename-host/node-1-node-2.state"
+```
 
 ## 測試
 

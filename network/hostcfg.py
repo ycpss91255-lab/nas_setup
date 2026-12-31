@@ -55,7 +55,7 @@ def reservations(kv, ifname):
     return out
 
 
-def cmd_dhcp_parse(conf, ifname):
+def cmd_dhcp_parse(conf, ifname, old=None, new=None):
     secs, _ = sections(read(conf))
     name = iface_section(secs, ifname)
     if name is None:
@@ -70,8 +70,9 @@ def cmd_dhcp_parse(conf, ifname):
         if re.match(r"^\d+\.\d+\.\d+\.\d+$", v) and v != "0.0.0.0":
             print("used|%s" % v)
     res = reservations(kv, ifname)
+    unique = [r for r in res if r[0] != new or (old, *r[1:]) not in res]
     for col, label in ((0, "名稱"), (1, "MAC"), (2, "IP")):
-        vals = [r[col] for r in res]
+        vals = [r[col] for r in (unique if col else res)]
         dup = sorted({v for v in vals if vals.count(v) > 1})
         if dup:
             fail("NAS 的 DHCP 保留裡%s重複:%s,請先在 NAS 網頁整理" % (label, ", ".join(dup)))
@@ -422,7 +423,7 @@ def cmd_combo_body(action, ifname, name, mac, ip):
 def err_codes(v):
     if isinstance(v, list) and len(v) == 1 and isinstance(v[0], dict):
         error = v[0]
-        if str(error.get("err_code", "0")) != "0" and any(
+        if str(error.get("err_code")) == "-2" and any(
                 re.fullmatch(r"duplicate[ _-]+mac(?:[ _-]+address)?|mac(?:[ _-]+address)?[ _-]+(?:duplicate|already exists)",
                              str(error.get(key, "")).strip(), re.I) for key in ("desc", "message", "data")):
             return "duplicate MAC"
@@ -522,6 +523,7 @@ def rename_config(kind, path, old, new, ip, domain, prefix, ssh_prefix):
 
 CMDS = {
     "rename": (rename_config, 8),
+    "dhcp-rename-parse": (cmd_dhcp_parse, 4),
     "dhcp-parse": (cmd_dhcp_parse, 2),
     "dhcp-check": (cmd_dhcp_check, 7),
     "dhcpd-candidate": (cmd_dhcpd_candidate, 4),
