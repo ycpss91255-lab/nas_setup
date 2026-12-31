@@ -33,6 +33,7 @@ audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
   - sudoers(/etc/sudoers 與它 include 的檔案)裡不存在或不是管理用的帳號、群組(User_Alias 會展開)
   - NOPASSWD、Defaults !authenticate
+  - sssd 每個網域都要用 access_provider = simple,且 simple_allow_groups 或 simple_allow_users 至少一份非空
   - Wi-Fi 群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd simple_allow_groups、sshd AllowGroups、sudoers
 TXT
@@ -218,48 +219,141 @@ audit_sudoers() {
     [ "$found" -eq 1 ] || ok "sudoers 只有 root、${ADMIN} 與管理用的群組,沒有 NOPASSWD"
 }
 
+sssd_domains() {
+    local LC_ALL=C f
+    local -a files=(/etc/sssd/sssd.conf)
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    for f in /etc/sssd/conf.d/*.conf; do
+        [[ $f == */.* || ! -f $f || ! -r $f ]] && continue
+        files+=("$f")
+    done
+    awk '
+        function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+        FNR == 1 { section = "" }
+        /^[[:space:]]*[#;]/ { next }
+        /^[[:space:]]*\[/ {
+            section = trim($0)
+            if (section ~ /^\[domain\/.+\]$/) domains[section] = 1
+            next
+        }
+        section in domains && (pos = index($0, "=")) {
+            key = tolower(trim(substr($0, 1, pos - 1)))
+            value[section,key] = trim(substr($0, pos + 1))
+        }
+        END {
+            for (d in domains)
+                printf "%s\034%s\034%s\034%s\n", d, value[d,"access_provider"], value[d,"simple_allow_groups"], value[d,"simple_allow_users"]
+        }' "${files[@]}"
+}
+
+audit_login_allowlist() {
+    local domain provider groups users found=0
+    [ -r /etc/sssd/sssd.conf ] || return 0
+    while IFS=$'\034' read -r domain provider groups users; do
+        if [[ ${provider,,} != simple ]]; then
+            ng "sssd $domain 的 access_provider 應為 simple，目前為 ${provider:-未設定}"
+            found=1
+        elif [[ ! $groups$users =~ [^,[:space:]] ]]; then
+            ng "sssd $domain 的 simple_allow_groups 和 simple_allow_users 都是空的"
+            found=1
+        fi
+    done < <(sssd_domains)
+    [ "$found" -eq 1 ] || ok "sssd 每個網域都用 simple 限制登入帳號或群組"
+}
+
 group_in_list() {
     local x
     IFS=',' read -ra _lx <<< "$1"
     for x in "${_lx[@]}"; do
         x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"; x="${x//\"/}"
         [ "${x,,}" = "${2,,}" ] && return 0
+        x="${x%%@*}"
+        [ "${x,,}" = "${2,,}" ] && return 0
         [ -n "$3" ] && [ "$x" = "$3" ] && return 0
     done
     return 1
 }
 
-group_in_words() {
-    local v=" ${1//\"/} " w="$2"
-    v="${v//$'\t'/ }"
-    [[ "${v,,}" == *" ${w,,} "* ]] && return 0
-    [ -n "$3" ] && [[ "$v" == *" $3 "* ]]
+sshd_config_groups() {
+    local file directive item path IFS=
+    file="$(realpath -e -- "$1" 2>/dev/null)" || return 0
+    [[ -f $file && -r $file && ! ${seen[$file]+yes} ]] || return 0
+    seen[$file]=1
+    while IFS=' ' read -r directive item; do
+        if [ "$directive" = allowgroups ]; then
+            printf '%s\n' "$item"
+        else
+            [[ $item == /* ]] || item="/etc/ssh/$item"
+            for path in $item; do
+                sshd_config_groups "$path"
+            done
+        fi
+    done < <(awk '
+        {
+            sub(/#.*/, "")
+            sub(/^[[:space:]]+/, "")
+            if (!match(tolower($0), /^(allowgroups|include)[[:space:]=]/)) next
+            key = tolower(substr($0, 1, RLENGTH - 1))
+            sub(/^[^[:space:]=]+[[:space:]]*=?[[:space:]]*/, "")
+            while (match($0, /"[^"]*"|[^"[:space:]]+/)) {
+                item = substr($0, RSTART, RLENGTH)
+                gsub(/"/, "", item)
+                if (item != "") print key, item
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+        }' "$file")
+}
+
+sshd_groups() {
+    local -A seen=()
+    sshd_config_groups /etc/ssh/sshd_config
+    "$SSHD" -T 2>/dev/null | sed -nE 's/^allowgroups[[:space:]]+//Ip' || true
+}
+
+group_matches_sshd() {
+    local pattern="${1,,}"
+    [[ $pattern != !* ]] || return 1
+    [ -n "$3" ] && [ "$1" = "$3" ] && return 0
+    pattern="${pattern//\\/\\\\}"
+    pattern="${pattern//\[/\\[}"
+    pattern="${pattern//\(/\\(}"
+    [[ ${2,,} == $pattern ]]
 }
 
 group_in_sudoers_line() {
-    local v w="${2,,}"
-    v="$(sed -E 's/\\ / /g; s/"//g; s/[=,]/ /g; s/[[:space:]]+/ /g' <<< "$1")"
+    local v="${1%%##*}" w="${2,,}"
+    [[ $v == *=* ]] || return 1
+    if [[ $v =~ ^[[:space:]]*User_Alias[[:space:]] ]]; then
+        v="${v#*=}"
+    else
+        v="${v%%=*}"
+    fi
+    v="$(sed -E 's/\\ / /g; s/"//g; s/,/ /g; s/[[:space:]]+/ /g' <<< "$v")"
     v=" ${v,,} "
-    [[ "$v" == *" %${w} "* || "$v" == *" !%${w} "* || "$v" == *" %:${w} "* || "$v" == *" !%:${w} "* ]] && return 0
-    [ -n "$3" ] && [[ "$v" == *" %#$3 "* || "$v" == *" !%#$3 "* || "$v" == *" %:#$3 "* ]]
+    [[ "$v" == *" %${w} "* || "$v" == *" %:${w} "* ]] && return 0
+    [ -n "$3" ] && [[ "$v" == *" %#$3 "* || "$v" == *" %:#$3 "* ]]
 }
 
 audit_group_absent() {
     local w="$1" label="$2" docker="$3" gid="" found=0 f line v sock=/var/run/docker.sock
     [ -n "$w" ] || return 0
     gid="$(getent group "$w" 2>/dev/null | cut -d: -f3 || true)"
-    if [ -r /etc/sssd/sssd.conf ]; then
-        while IFS= read -r v; do
-            group_in_list "$v" "$w" "$gid" && { ng "${label} ${w} 在 sssd 的 simple_allow_groups"; found=1; }
-        done < <(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2}' /etc/sssd/sssd.conf)
-    fi
+    while IFS=$'\034' read -r _ _ v _; do
+        if group_in_list "$v" "$w" "$gid"; then
+            ng "${label} ${w} 在 sssd 的 simple_allow_groups"; found=1
+        fi
+    done < <(sssd_domains)
     while IFS= read -r v; do
-        group_in_words "$v" "$w" "$gid" && { ng "${label} ${w} 在 sshd 的 AllowGroups"; found=1; break; }
-    done < <(cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sed -nE 's/^[[:space:]]*[Aa][Ll][Ll][Oo][Ww][Gg][Rr][Oo][Uu][Pp][Ss][[:space:]]+//p'; "$SSHD" -T 2>/dev/null | sed -n 's/^allowgroups //p')
+        if group_matches_sshd "$v" "$w" "$gid"; then
+            ng "${label} ${w} 在 sshd 的 AllowGroups"; found=1; break
+        fi
+    done < <(sshd_groups)
     while IFS= read -r f; do
         while IFS= read -r line; do
-            [[ "$line" =~ ^[[:space:]]*($|#[^#0-9]|#$|Defaults|@include|#include) ]] && continue
-            group_in_sudoers_line "$line" "$w" "$gid" && { ng "${label} ${w} 在 sudoers(${f})"; found=1; }
+            [[ "$line" =~ ^[[:space:]]*($|#[^0-9]|#$|Defaults|@include|(Runas|Host|Cmnd)_Alias[[:space:]]) ]] && continue
+            if group_in_sudoers_line "$line" "$w" "$gid"; then
+                ng "${label} ${w} 在 sudoers(${f})"; found=1
+            fi
         done < <(sudoers_lines "$f")
     done < <(sudoers_files)
     if [ "$docker" = 1 ] && { [ -e "$sock" ] || command -v getfacl >/dev/null 2>&1; }; then
@@ -278,7 +372,7 @@ audit_wifi_group() {
     [ "${EVERYONE_GROUP,,}" = "${WIFI_GROUP,,}" ] || audit_group_absent "$EVERYONE_GROUP" "所有 LDAP 帳號都有的群組" 0
 }
 
-audit() { audit_password_ssh; audit_sudoers; audit_wifi_group; }
+audit() { audit_password_ssh; audit_sudoers; audit_login_allowlist; audit_wifi_group; }
 
 norm_groups() { tr ',' '\n' <<< "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tr '[:upper:]' '[:lower:]' | sort -u | paste -sd, -; }
 
