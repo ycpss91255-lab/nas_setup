@@ -694,7 +694,7 @@ openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
 bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
 ```
 
-   - 有給 `--guide` 時，每份說明會另外產生同名 PDF。轉檔在 Docker 容器裡執行(`radius/client/pdf/`)，所以這台電腦要能執行 `docker`。PDF 裡指向其他說明的連結，文字後面會寫出要開啟的 PDF 檔名;每個章節不拆到兩頁(章節比一頁長時除外)。
+   - 有給 `--guide` 時，每份說明會另外產生同名 PDF。轉檔在 Docker 容器裡執行(`radius/client/pdf/`)，所以這台電腦要能執行 `docker`。PDF 裡指向其他說明的連結點得開(相對路徑，指到同名 PDF),文字後面也寫出要開啟的 PDF 檔名;說明裡的圖片會嵌進 PDF;每個章節不拆到兩頁(章節比一頁長時除外)。
    - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
    - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
    - `OUT` 裡有不屬於這次成品的檔案(例如舊的平放版、舊 SSID 的描述檔)時，什麼都不寫就停止，先把它們移走。
