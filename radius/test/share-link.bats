@@ -198,6 +198,8 @@ if func == "get_share_link":
     db.write_text(json.dumps(rows, ensure_ascii=False))
     if (nas / "url-of-existing").exists():
         host = links[0]["link_url"] = rows[0]["download_link"]
+    if (nas / "url-unlisted").exists():
+        host = links[0]["link_url"] = "https://share.example.net/smartshare/unlisted"
     if (nas / "upload-option").exists():
         option = 3
     if (nas / "wrong-filename").exists():
@@ -225,6 +227,9 @@ if func == "get_share_link":
         reply["ssid"] = "bad"
     respond(reply)
 if func == "get_share_list":
+    if ((nas / "list-fail-after-create").exists() and (nas / "created-code").exists()
+            and not (nas / "deleted").exists()):
+        respond(dict(status=0, total=1, datas=[]))
     if (nas / "list-fail-after-delete").exists() and (nas / "deleted").exists():
         respond({"status": 0})
     start = int(params["start"])
@@ -892,4 +897,21 @@ rows = json.load(open(sys.argv[1]))
 assert [row["ssid"] for row in rows] == [sys.argv[2]]
 PY
     [ ! -s "$DB" ]
+}
+
+@test "建立回應的網址不是 NAS 清單裡這條連結的網址時撤回" {
+    check_create_rollback url-unlisted
+    [[ "$output" != *"網址:"* ]]
+}
+
+@test "建立後讀不到清單時撤回且不交出網址與密碼" {
+    check_create_rollback list-fail-after-create
+    [[ "$output" != *"網址:"* ]]
+    [[ "$output" != *"$(cat "$N/created-code")"* ]]
+}
+
+@test "密碼檔是指向 600 檔案的連結時可以建立" {
+    ln -s "$T/password" "$T/password-link"
+    sed -i "s|^NAS_PW_FILE=.*|NAS_PW_FILE=$T/password-link|" "$T/conf"
+    create_one
 }
