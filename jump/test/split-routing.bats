@@ -319,6 +319,19 @@ s() { bash "$SR" "$@"; }
     grep -q '^          ipv4.dns-priority: "210"' "$y"
 }
 
+@test "split-routing:CORP_DHCP=yes 時 netplan 公司側用 DHCP 且開機不等待,預設不輸出" {
+    s render --config "$CONF" --out "$T/out"
+    if grep -qE '^      (dhcp4|optional):' "$T/out/60-lab-split.yaml"; then false; fi
+    set_conf CORP_DHCP yes
+    s render --config "$CONF" --out "$T/out2"
+    y="$T/out2/60-lab-split.yaml"
+    [ "$(sed -n 5,7p "$y")" = "$(printf '      renderer: NetworkManager\n      optional: true\n      dhcp4: true')" ]
+    set_conf CORP_DHCP maybe
+    run s render --config "$CONF" --out "$T/out3"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CORP_DHCP"* ]]
+}
+
 @test "split-routing:here 設定上行的 DNS 優先順序,remove 改回原值" {
     dummy_ifaces; host_stubs; applied_routes
     set_conf UPLINK_DNS_PRIORITY 40
