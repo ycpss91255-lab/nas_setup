@@ -28,7 +28,15 @@ setup() {
     printf '127.0.0.1 localhost\n127.0.1.1 old-name\n::1 localhost\n' > /etc/hosts
     setup_done
 }
-teardown() { setup_ok || return 0; rm -rf "$STATE"; restore "$T/hosts.orig" /etc/hosts; rm -f /etc/hosts.bak-*; rm -rf /etc/cloud; common_teardown; }
+teardown() {
+    setup_ok || return 0
+    rm -rf "$STATE"
+    restore "$T/hosts.orig" /etc/hosts
+    if [ -f "$T/hostname.orig" ]; then restore "$T/hostname.orig" /etc/hostname; fi
+    rm -f /etc/hosts.bak-*
+    rm -rf /etc/cloud
+    common_teardown
+}
 s() { bash /repo/onboard/hostname.sh "$@"; }
 
 @test "hostname:設定名稱並改掉 127.0.1.1 那行" {
@@ -183,5 +191,21 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ "$(cat "$T/hn")" = old-name ]
     [ "$(cat "$T/pretty")" = 'Old Pretty' ]
     cmp "$T/before" /etc/hosts
+    [ ! -e "$STATE" ]
+}
+
+@test "hostname:沒有 hostnamectl 時記錄並還原 /etc/hostname" {
+    [ -f /etc/hostname ] && [ ! -L /etc/hostname ] && [ -w /etc/hostname ] || skip "無法安全修改 /etc/hostname"
+    cp /etc/hostname "$T/hostname.orig"
+    echo old-name > /etc/hostname
+    rm "$T/bin/hostnamectl"
+    for cmd in bash dirname id cat grep awk mktemp install mkdir cp mv rmdir rm find; do
+        ln -s "$(command -v "$cmd")" "$T/bin/$cmd"
+    done
+    PATH="$T/bin" s here --name node-01
+    [ "$(cat "$STATE/files/etc/hostname")" = old-name ]
+    [ "$(cat /etc/hostname)" = node-01 ]
+    PATH="$T/bin" s restore
+    [ "$(cat /etc/hostname)" = old-name ]
     [ ! -e "$STATE" ]
 }

@@ -20,7 +20,6 @@ setup() {
     rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN"
     stub curl 'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then echo "fake key" > "$2"; fi; shift; done'
     stub gpg 'echo "pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scESA::::::23::0:"; echo "fpr:::::::::${FAKE_FPR:-'"$FPR"'}:"'
-    stub date 'echo "${T##*/}"'
     stub apt-get
     stub systemctl
     stub docker 'echo nas-node-exporter'
@@ -31,7 +30,6 @@ teardown() {
     setup_ok || return 0
     rm -rf "$STATE"
     rm -f "$SRC" "$KEY" "$PIN" "$NVIDIA_PIN" /etc/apt/sources.list.d/zz-test-*
-    rm -rf "/var/backups/docker-apt-${T##*/}"
     common_teardown
 }
 dgx_source() { mkdir -p /etc/apt/sources.list.d; printf 'Types: deb\nURIs: https://repo.download.nvidia.com/baseos/ubuntu/noble/arm64/\nSuites: noble\nComponents: common\n' > /etc/apt/sources.list.d/zz-test-dgx.sources; }

@@ -292,3 +292,28 @@ chrony_box() {
     run s restore
     [ "$status" -ne 0 ]
 }
+
+@test "time-sync:timesyncd 已移除時 restore 警告並跳過服務，清除記錄" {
+    stub systemctl 'case "$1" in is-active|is-enabled) exit 1 ;; esac'
+    s here --server 192.0.2.10 --impl timesyncd
+    stub systemctl 'case "$1" in
+        show) echo not-found ;;
+        enable|disable|stop|restart) exit 5 ;;
+    esac'
+    : > "$T/log/calls"
+    run s restore
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*systemd-timesyncd* ]]
+    [ "$(calls)" = "systemctl show -p LoadState --value systemd-timesyncd" ]
+    [ ! -e /etc/systemd/timesyncd.conf.d/zz-nas.conf ]
+    [ ! -e "$STATE" ]
+}
+
+@test "time-sync:查詢服務失敗時 restore 保留記錄" {
+    chrony_box
+    s here --server 192.0.2.10
+    stub systemctl 'if [ "$1" = show ]; then exit 1; fi'
+    run s restore
+    [ "$status" -ne 0 ]
+    [ -f "$STATE/values/chrony-service" ]
+}

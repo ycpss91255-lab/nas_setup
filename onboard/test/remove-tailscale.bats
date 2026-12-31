@@ -106,7 +106,28 @@ installed() {
     u="$(calls | grep -n '^apt-get .*update' | head -1 | cut -d: -f1)"
     i="$(calls | grep -n '^apt-get .*install .*tailscale' | head -1 | cut -d: -f1)"
     [ -n "$u" ] && [ -n "$i" ] && [ "$u" -lt "$i" ]
-    calls | grep -q '^systemctl enable --now tailscaled'
+    calls | grep -qx 'systemctl enable tailscaled'
+    calls | grep -qx 'systemctl start tailscaled'
+}
+
+@test "remove-tailscale:restore 還原停用且停止的 tailscaled" {
+    installed
+    stub systemctl 'case "$1" in is-enabled|is-active) exit 1 ;; esac'
+    s here
+    : > "$T/log/calls"
+    s restore
+    calls | grep -qx 'systemctl disable tailscaled'
+    calls | grep -qx 'systemctl stop tailscaled'
+}
+
+@test "remove-tailscale:restore 還原啟用但停止的 tailscaled" {
+    installed
+    stub systemctl 'if [ "$1" = is-active ]; then exit 3; fi'
+    s here
+    : > "$T/log/calls"
+    s restore
+    calls | grep -qx 'systemctl enable tailscaled'
+    calls | grep -qx 'systemctl stop tailscaled'
 }
 
 @test "remove-tailscale:沒安裝時只處理套件來源，restore 不安裝" {
@@ -150,4 +171,18 @@ installed() {
     cmp "$T/before" "$list"
     [ "$(stat -Lc %a "$list")" = 640 ]
     [ ! -e "$STATE" ]
+}
+
+@test "remove-tailscale:restore 還原使用者改過的 /etc/default/tailscaled,重裝時不覆蓋" {
+    installed
+    conf=/etc/default/tailscaled
+    printf 'PORT="41641"\nFLAGS="--tun=userspace-networking"\n' > "$conf"
+    cp "$conf" "$T/before"
+    stub apt-get 'case "$*" in *purge*) rm -f /etc/default/tailscaled ;; esac'
+    s here
+    [ ! -e "$conf" ]
+    s restore
+    cmp "$T/before" "$conf"
+    rm -f "$conf"
+    calls | grep -q '^apt-get .*--force-confold install -y tailscale$'
 }
