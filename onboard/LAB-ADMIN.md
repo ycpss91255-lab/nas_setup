@@ -68,7 +68,7 @@ cat ~/admin-new.pub >> ~/.ssh/authorized_keys
 rm ~/admin-new.pub
 ```
 
-回到管理用電腦，用下面[撤銷](#撤銷)一節的 `admin-key.sh check` 確認。
+回到管理用電腦，用下面[撤銷](#撤銷)一節保留多把 key 的 `admin-key.sh check` 範例確認，`--host` 換成跳板機別名，每把現有的 key 各給一個 `--expect`。`check` 只用 `--key` 那把登入，其他 key 只比對指紋；要確認新 key 真的能登入，請持有新私鑰的人把 `--key` 換成新 key 再執行一次。
 
 跳板機的管理帳號不要用 `admin-rename.sh` 改名(會覆寫跳板機的 sshd 設定，切換 SIM 閘道後也無法重跑 `split-routing.sh here` 復原)。正式流程在 [issue #440](https://github.com/ycpss91255-lab/nas_setup/issues/440) 處理。
 
