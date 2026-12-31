@@ -12,7 +12,7 @@ setup() {
         mkdir -p "$TMP/r/Container/$(dirname "$f")"
         printf 'x' > "$TMP/r/Container/$f"
     done
-    printf 'T 1798214400\nE 6\nU 1001\nU 1002\nU 1003\nG 2001\nG 2002\n' > "$TMP/drill.out"
+    printf 'T '"$(date -d '1 day ago' +%s)"'\nE 6\nU 1001\nU 1002\nU 1003\nG 2001\nG 2002\n' > "$TMP/drill.out"
     cat > "$TMP/bin/docker" <<EOF
 #!/bin/bash
 echo "\$*" >> "$TMP/docker.log"
@@ -28,11 +28,11 @@ echo "\$*" >> "$TMP/ldapsearch.log"
 cat "$TMP/live.ldif"
 EOF
     chmod +x "$TMP/bin/"*
-    live 1001 20261201000000Z posixAccount uidNumber > "$TMP/live.ldif"
-    live 1002 20261201000000Z posixAccount uidNumber >> "$TMP/live.ldif"
-    live 1003 20261201000000Z posixAccount uidNumber >> "$TMP/live.ldif"
-    live 2001 20261201000000Z posixGroup gidNumber >> "$TMP/live.ldif"
-    live 2002 20261201000000Z posixGroup gidNumber >> "$TMP/live.ldif"
+    live 1001 20260101000000Z posixAccount uidNumber > "$TMP/live.ldif"
+    live 1002 20260101000000Z posixAccount uidNumber >> "$TMP/live.ldif"
+    live 1003 20260101000000Z posixAccount uidNumber >> "$TMP/live.ldif"
+    live 2001 20260101000000Z posixGroup gidNumber >> "$TMP/live.ldif"
+    live 2002 20260101000000Z posixGroup gidNumber >> "$TMP/live.ldif"
     printf 'pw\n' > "$TMP/pw"; chmod 600 "$TMP/pw"; printf 'ca' > "$TMP/ca.pem"
     LIVE=(--nas nas.example.com --domain example.com --ca "$TMP/ca.pem" --bind-pw-file "$TMP/pw")
 }
@@ -52,7 +52,23 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     [ "$status" -eq 0 ]
     [[ "$output" == *"帳號 3"* ]]
     [[ "$output" == *"群組 2"* ]]
+    [[ "$output" == *"LDAP 備份日期 $(date -d '1 day ago' +%F)"* ]]
     [[ "$output" == *"演練通過"* ]]
+    [[ "$output" == *"沒有和正式 LDAP 比對"* ]]
+}
+
+@test "restore-drill:LDAP 備份超過 8 天時不通過" {
+    sed -i "s/^T .*/T $(date -d '9 days ago' +%s)/" "$TMP/drill.out"
+    drill --restored "$TMP/r"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"LDAP 備份超過 8 天"* ]]
+}
+
+@test "restore-drill:系統設定檔超過 8 天時不通過" {
+    touch -d '9 days ago' "$TMP/r/nas-backup/nas-config/x_settings_2026-12-26.bin"
+    drill --restored "$TMP/r"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"系統設定檔超過 8 天"* ]]
 }
 
 @test "restore-drill:匯入容器不接網路、用完就刪、不掛載資料夾,備份從標準輸入送進去" {
@@ -62,7 +78,7 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     grep -q -- '--rm' "$TMP/run"
     grep -q -- '--network none' "$TMP/run"
     grep -q -- '--tmpfs /work' "$TMP/run"
-    ! grep -qE -- ' -v |--volume|--mount' "$TMP/run"
+    ! grep -qE -- ' -v |--volume|--mount' "$TMP/run" || false
     [ "$(cat "$TMP/stdin")" = ldapbackup ]
 }
 
@@ -74,7 +90,7 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
 }
 
 @test "restore-drill:匯入後沒有帳號時不通過" {
-    printf 'T 1798214400\nE 0\n' > "$TMP/drill.out"
+    printf 'T '"$(date +%s)"'\nE 0\n' > "$TMP/drill.out"
     drill --restored "$TMP/r"
     [ "$status" -eq 1 ]
 }
@@ -111,9 +127,9 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
 }
 
 @test "restore-drill:系統設定檔只顯示日期,不顯示檔名" {
-    touch -d '2026-12-26 01:00' "$TMP/r/nas-backup/nas-config/x_settings_2026-12-26.bin"
+    touch -d '2 days ago' "$TMP/r/nas-backup/nas-config/x_settings_2026-12-26.bin"
     drill --restored "$TMP/r"
-    [[ "$output" == *"NAS 系統設定檔 2026-12-26"* ]]
+    [[ "$output" == *"NAS 系統設定檔 $(date -d '2 days ago' +%F)"* ]]
     [[ "$output" != *x_settings* ]]
 }
 
@@ -121,19 +137,19 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     drill --restored "$TMP/r" "${LIVE[@]}"
     [ "$status" -eq 0 ]
     grep -q 'ldaps://nas.example.com' "$TMP/ldapsearch.log"
-    ! grep -q ' pw' "$TMP/ldapsearch.log"
+    ! grep -q ' pw' "$TMP/ldapsearch.log" || false
 }
 
 @test "restore-drill:備份之後才建立的帳號不算缺" {
-    live 1009 20261230000000Z posixAccount uidNumber >> "$TMP/live.ldif"
+    live 1009 "$(date -u +%Y%m%d%H%M%SZ)" posixAccount uidNumber >> "$TMP/live.ldif"
     drill --restored "$TMP/r" "${LIVE[@]}"
     [ "$status" -eq 0 ]
     [[ "$output" == *"備份後新增 1"* ]]
 }
 
 @test "restore-drill:備份之前就有的帳號或群組不在備份裡時不通過" {
-    live 1009 20261201000000Z posixAccount uidNumber >> "$TMP/live.ldif"
-    live 2009 20261201000000Z posixGroup gidNumber >> "$TMP/live.ldif"
+    live 1009 20260101000000Z posixAccount uidNumber >> "$TMP/live.ldif"
+    live 2009 20260101000000Z posixGroup gidNumber >> "$TMP/live.ldif"
     drill --restored "$TMP/r" "${LIVE[@]}"
     [ "$status" -eq 1 ]
     [[ "$output" == *"備份缺少 2"* ]]
@@ -148,7 +164,7 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
 }
 
 @test "restore-drill:輸出沒有帳號名稱與編號" {
-    live 1009 20261201000000Z posixAccount uidNumber >> "$TMP/live.ldif"
+    live 1009 20260101000000Z posixAccount uidNumber >> "$TMP/live.ldif"
     drill --restored "$TMP/r" "${LIVE[@]}"
     [[ "$output" != *secretname* ]]
     [[ "$output" != *1009* ]]
