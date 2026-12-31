@@ -23,7 +23,7 @@ setup() {
     printf 'action(type="omfwd" target="%s" port="514")\n' "$OLD" > /etc/rsyslog.d/40-nas-audit-filter.conf
     printf 'server %s iburst\n' "$OLD" > /etc/chrony/sources.d/nas.sources
     for f in homes lab-share public-share; do echo "/mnt/nas/$f $OLD:/$f"; done > "$T/state/mounts"
-    : > "$T/state/busy"; : > "$T/state/sessions"
+    : > "$T/state/managers"; : > "$T/state/busy"; : > "$T/state/sessions"
     stub getent 'case "$2" in sss) exit 2 ;; old-nas.lab.example|nas-new.lab.example) echo "192.0.2.10 STREAM $2" ;; other.lab.example) echo "192.0.2.99 STREAM $2" ;; *) exit 2 ;; esac'
     stub openssl 'if [ -e "'"$T"'/state/badcert" ]; then echo "Verify return code: 62"; exit 1; fi; echo "Verify return code: 0 (ok)"'
     stub timeout 'case "$*" in *"/dev/tcp/"*) exit 0 ;; esac; shift; exec "$@"'
@@ -32,6 +32,7 @@ setup() {
     stub systemctl 'S="'"$T"'/state"
 case "$1" in
     stop) f="${2%.mount}"; f="${f##*_}"; grep -qx "$f" "$S/busy" && exit 1; sed -i "\\#^/mnt/nas/$f #d" "$S/mounts" ;;
+    list-units) cat "$S/managers" ;;
     restart) [ ! -e "$S/fail-$2" ] || { rm -f "$S/fail-$2"; exit 1; } ;;
 esac
 exit 0'
@@ -43,7 +44,6 @@ case "$src" in nas-new*) [ ! -e "$S/nomount" ] && [ ! -e "$S/nomount-${m##*/}" ]
 echo "$m $src" >> "$S/mounts"'
     stub sssctl 'printf "Online status: Online\nActive servers:\nLDAP: %s\n" "$(sed -n "s#^ldap_uri = ldaps://\(.*\):636#\1#p" /etc/sssd/sssd.conf)"'
     stub rsyslogd
-    stub ps 'printf "0 systemd\n0 containerd-shim\n"'
     stub loginctl 'S="'"$T"'/state/sessions"
 case "$1" in
     list-sessions) cut -d" " -f1 "$S" ;;
@@ -95,16 +95,18 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     refute stopped
 }
 
-@test "nas-name:linger 的 manager 與登入畫面不算有人登入" {
-    printf '1 manager alice\n2 greeter gdm-greeter\n3 manager-early gdm-greeter\n' > "$T/state/sessions"
-    run go
+@test "nas-name:登入畫面與執行 sudo 的管理帳號不算使用中" {
+    printf '2 greeter gdm-greeter\n3 manager-early gdm-greeter\n4 manager admin\n' > "$T/state/sessions"
+    printf 'user@121.service loaded active running x\nuser@60578.service loaded active running x\nuser@5000.service loaded active running x\n' > "$T/state/managers"
+    SUDO_UID=5000 run go
     [ "$status" -eq 0 ]
 }
 
-@test "nas-name:使用者的容器在跑時只改設定檔(root 的監控容器不算)" {
-    stub ps 'printf "0 containerd-shim\n1000000 containerd-shim\n"'
-    run go
+@test "nas-name:登出後還有使用者服務在跑時只改設定檔" {
+    printf 'user@5000.service loaded active running x\nuser@1000000.service loaded active running x\n' > "$T/state/managers"
+    SUDO_UID=5000 run go
     [ "$status" -eq 3 ]
+    [ "$(grep -c "^$NEW:/" /etc/fstab)" -eq 3 ]
     refute stopped
 }
 
