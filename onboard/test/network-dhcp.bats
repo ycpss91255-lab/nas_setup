@@ -199,14 +199,14 @@ check_failed() {
 }
 
 @test "network-dhcp:遇到橋接、綁定等特殊 netplan 設定時列出檔名且不改檔" {
-    for kind in bridges bonds vlans tunnels vrfs; do
+    for kind in bridges bonds vlans tunnels vrfs nm-devices modems dummy-devices virtual-ethernets openvswitch '"unknown"'; do
         printf 'network:\n  version: 2\n  %s: {}\n' "$kind" > "$NP/30-special.yaml"
         refused 30-special.yaml
     done
 }
 
 @test "network-dhcp:遇到 VPN 等特殊 NetworkManager 連線時列出檔名且不改檔" {
-    for kind in vpn bridge bond vlan wireguard tun; do
+    for kind in vpn bridge bond vlan wireguard tun gsm dummy unknown; do
         printf '[connection]\nid=special\ntype=%s\n' "$kind" > "$NM/special.nmconnection"
         refused special.nmconnection
     done
@@ -217,6 +217,159 @@ check_failed() {
     run command -v netplan
     [ "$status" -ne 0 ]
     refused netplan
+}
+
+@test "network-dhcp:拒絕流式 network、無法辨識的鍵與巢狀 openvswitch" {
+    for data in 'network: {version: 2}' 'network: []' 'network:\n  broken' " 'bridges': {}" 'ethernets: *alias' 'ethernets:\n  eno1:\n    "openvswitch": {}' 'ethernets: {eno1: {openvswitch: {}}}'; do
+        printf '%b\n' "$data" > "$NP/extra.yaml"
+        refused extra.yaml
+    done
+}
+
+@test "network-dhcp:接受空檔、註解、引號鍵與沒有 network 的區塊設定" {
+    touch "$NP/empty.yaml"
+    echo '  # bridges: {}' > "$NP/comment.yaml"
+    printf '"network":\n  "version": 2\n' > "$NP/quoted.yaml"
+    printf "version: 2\n'ethernets':\n  eno3:\n    dhcp4: true\n" > "$NP/root.yaml"
+    prepare_apply
+}
+
+@test "network-dhcp:拒絕 NM 從屬連線，只看 connection 段，保留 loopback 及無 type 的檔" {
+    for key in master controller slave-type port-type; do
+        printf '[connection]\n%s = br0\ntype=ethernet\n' "$key" > "$NM/port"
+        refused port
+    done
+    printf '[connection]\ntype=802-3-ethernet\n[ethernet]\nmaster=x\ntype=other\n' > "$NM/port"
+    printf '[connection]\ntype=802-11-wireless\n' > "$NM/wlan"
+    printf '[connection]\ntype=loopback\n' > "$NM/lo"
+    printf '[connection]\ncontroller=x\n' > "$NM/other"
+    run dhcp here
+    [ "$status" -eq 0 ]
+    [ "$(ls "$NM")" = $'lo\nother' ]
+}
+
+@test "network-dhcp:set-name 需要 MAC 並保留介面名稱" {
+    echo '      "set-name": eno1' >> "$NP/50-static.yaml"
+    refused MAC
+    echo 02:00:00:00:00:01 > "$NET_SYS/eno1/address"
+    prepare_apply
+    grep -Fx '      match: {macaddress: "02:00:00:00:00:01"}' "$YAML"
+    grep -Fx '      set-name: "eno1"' "$YAML"
+    dynamic_addr
+    dhcp check
+}
+
+@test "network-dhcp:重跑先換入新檔才刪舊檔，失敗還原原有 DHCP 檔" {
+    cp "$NP/50-static.yaml" "$YAML"
+    stub mv '[[ -f "${@: -2:1}" && -f "$NET_ROOT/etc/netplan/50-static.yaml" && -f "$NET_ROOT/etc/NetworkManager/system-connections/home" ]] || exit 1
+    /bin/mv "$@"'
+    prepare_apply
+    calls | grep "^mv .*01-nas-dhcp.yaml$"
+    cmp "$T/original/netplan/01-nas-dhcp.yaml" "$NP.bak-$stamp/01-nas-dhcp.yaml"
+    expect_rollback
+}
+
+@test "network-dhcp:套用逾時立即還原，還原也限制 60 秒" {
+    prepare_apply
+    dynamic_addr
+    stub timeout 'if [[ "$*" == "60 netplan apply" && ! -e "$T/apply-1" ]]; then
+        netplan apply
+        exit 124
+    fi
+    exec /usr/bin/timeout "$@"'
+    expect_rollback
+    [ "$(calls | grep -cx 'timeout 60 netplan apply')" -eq 2 ]
+    [ "$(calls | grep -cx 'timeout 60 nmcli connection reload')" -eq 2 ]
+}
+
+@test "network-dhcp:netplan 複製失敗保留現有檔且不再套用，仍還原 NM 和 cloud" {
+    prepare_apply
+    touch "$NP/extra"
+    stub cp '[[ "$*" != *netplan.bak-* ]] || exit 1
+    exec /bin/cp "$@"'
+    run dhcp apply --iface eno1 --backup "$stamp"
+    [ "$status" -ne 0 ]
+    grep -q '還原未完成' "$LOG"
+    [ -f "$NP/extra" ]
+    [ -f "$YAML" ]
+    [ "$(calls | grep -cx 'netplan apply')" -eq 1 ]
+    diff -r "$NM.bak-$stamp" "$NM"
+    [ ! -e "$CFG" ]
+}
+
+@test "network-dhcp:NM 複製失敗仍套用還原成功的 netplan" {
+    prepare_apply
+    touch "$NM/extra" "$NP/extra"
+    stub cp '[[ "$*" != *system-connections.bak-* ]] || exit 1
+    exec /bin/cp "$@"'
+    run dhcp apply --iface eno1 --backup "$stamp"
+    [ "$status" -ne 0 ]
+    grep -q '還原未完成' "$LOG"
+    [ -f "$NM/extra" ]
+    diff -r "$NP.bak-$stamp" "$T/apply-2/netplan"
+}
+
+@test "network-dhcp:cloud-init 忽略註解和非 cfg 檔" {
+    echo '  # network: {config: disabled}' > "$CLOUD/20-comment.cfg"
+    echo 'network: {config: disabled}' > "$CLOUD/30-old.cfg.bak"
+    prepare_apply
+}
+
+@test "network-dhcp:cloud-init 還原失敗仍套用還原成功的 netplan" {
+    prepare_apply
+    rm "$CFG"
+    mkdir "$CFG"
+    run dhcp apply --iface eno1 --backup "$stamp"
+    [ "$status" -ne 0 ]
+    grep -q '還原未完成' "$LOG"
+    diff -r "$NP.bak-$stamp" "$T/apply-2/netplan"
+}
+
+@test "network-dhcp:check 要求指定介面的 DHCP 且沒有靜態或無線設定" {
+    ready
+    cp "$YAML" "$T/valid"
+    for edit in 's/eno1/eno2/' 's/true/false/' '/dhcp4/d'; do
+        sed "$edit" "$T/valid" > "$YAML"
+        check_failed netplan
+    done
+    sed 's/true/false/' "$T/valid" > "$YAML"
+    printf '    eno2:\n      dhcp4: true\n' >> "$YAML"
+    check_failed netplan
+    for line in '      addresses: []' '      "gateway4": 192.0.2.1' '      routes: []' '  wifis: {}'; do
+        cat "$T/valid" > "$YAML"
+        echo "$line" >> "$YAML"
+        check_failed netplan
+    done
+}
+
+@test "network-dhcp:交給 systemd-run 時前景忽略 HUP" {
+    stub systemd-run 'kill -HUP "$PPID"; sleep 0.1'
+    prepare_apply
+}
+
+@test "network-dhcp:拒絕選項或含非法字元的 NAS，接受 IPv6" {
+    for host in -c 'nas local' 'nas/x' nas_test; do
+        refused NAS --nas "$host"
+    done
+    prepare_apply --nas 2001:db8::1
+}
+
+@test "network-dhcp:連線失敗一次後重新累計三次成功" {
+    export NET_WAIT=8
+    prepare_apply
+    dynamic_addr
+    stub ping '[[ "$(grep -c "^ping " "$T/log/calls")" != 2 ]]'
+    stub sleep 'exec /bin/sleep "$@"'
+    dhcp apply --iface eno1 --backup "$stamp"
+    [ "$(calls | grep -c '^ping ')" -eq 5 ]
+    [ "$(calls | grep -cx 'sleep 1')" -eq 4 ]
+}
+
+@test "network-dhcp:手動還原說明涵蓋最後一次套用、斷電與原目錄權限" {
+    section="$(sed -n '/^### 網路改用 DHCP/,/^### 主機設定/p' /repo/onboard/README.md)"
+    [[ "$section" == *最後一次*時間戳*OK* ]]
+    [[ "$section" == *套用後約一分鐘內斷電不會自動還原，要在主控台照手動還原做* ]]
+    [[ "$section" == *'sudo cp -a '*'/.'*'sudo chmod '*01-nas-dhcp.yaml* ]]
 }
 
 @test "network-dhcp:產生設定失敗時還原三處設定且不套用" {
@@ -233,6 +386,7 @@ check_failed() {
 }
 
 @test "network-dhcp:套用前重新載入連線，取得動態位址且閘道與 NAS 可達時記錄成功" {
+    export NET_WAIT=5
     prepare_apply --nas nas.local
     dynamic_addr
     : > "$T/log/calls"
@@ -243,7 +397,7 @@ check_failed() {
     calls | grep -Fxq 'ip -4 -o addr show dev eno1 scope global'
     calls | grep -Fxq 'ip -4 route show default'
     calls | grep -E '^ping .*192\.0\.2\.1$'
-    calls | grep -E '^ping .*nas\.local$'
+    [ "$(calls | grep -Ec '^ping .*nas\.local$')" -eq 3 ]
     grep -wq OK "$LOG"
     assert_yaml NetworkManager eno1
     [ -z "$(ls -A "$NM")" ]
@@ -251,13 +405,14 @@ check_failed() {
 }
 
 @test "network-dhcp:未指定 NAS 時只需閘道可達，使用 networkd 不重新載入 NM" {
+    export NET_WAIT=0
     rm "$T/active"
     prepare_apply
     dynamic_addr
     run dhcp apply --iface eno1 --backup "$stamp"
     [ "$status" -eq 0 ]
     grep -wq OK "$LOG"
-    calls | grep -E '^ping .*192\.0\.2\.1$'
+    [ "$(calls | grep -Ec '^ping .*192\.0\.2\.1$')" -eq 1 ]
     run grep '^nmcli ' "$T/log/calls"
     [ "$status" -eq 1 ]
 }
