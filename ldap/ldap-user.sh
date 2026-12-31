@@ -220,7 +220,6 @@ lookup_group() {
     local o n
     o="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(cn=$1))" dn memberUid gidNumber)"
     n="$(vals dn <<< "$o" | grep -c . || true)"
-    if [ "$n" -eq 0 ] && [ "${2:-}" = optional ]; then G_DN=""; return 0; fi
     [ "$n" -eq 1 ] || die "LDAP 沒有群組 $1(或對到不只一筆)"
     G_DN="$(vals dn <<< "$o")"
     G_GID="$(vals gidNumber <<< "$o" | head -n1)"
@@ -469,20 +468,28 @@ try:
     for block in rest:
         g = entry(block)
         cn = one(g, "cn")
-        if re.search(r'[\x00-\x1f()*\\,+"<>;=#]', cn):
-            sys.exit(f"錯誤:不支援的群組名稱:{cn}")
-        require(cn.lower() not in seen)
-        require(one(g, "dn").lower() == f"cn={cn},{groups}".lower())
+        gid = one(g, "gidnumber")
+        dn = re.sub(rb"\\([0-9a-fA-F]{2}|.)", lambda m: bytes.fromhex(m[1].decode()) if len(m[1]) == 2 else m[1], g["dn"][0]).decode()
+        require(cn.isprintable() and re.fullmatch(r"[0-9]+", gid) and gid not in seen)
+        require(dn.lower() == f"cn={cn},{groups}".lower())
         require(b"posixgroup" in [v.lower() for v in g["objectclass"]])
         require(user.encode() in g["memberuid"])
-        seen.add(cn.lower())
-        print(cn)
+        seen.add(gid)
+        print(gid, cn)
     Path(dest).write_bytes(account + b"\n")
 except (ValueError, KeyError, OSError):
     sys.exit(1)
 PY
     mapfile -t RESTORE < "$WORK/info"
     USERS=("${RESTORE[0]}")
+}
+
+same_group() {
+    local o
+    o="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(gidNumber=$1))" dn cn memberUid)" || exit 1
+    G_DN="$(vals dn <<< "$o")"
+    G_MEMBERS="$(vals memberUid <<< "$o")"
+    [ "$(vals cn <<< "$o")" = "$2" ]
 }
 
 do_restore() {
@@ -497,21 +504,21 @@ do_restore() {
         [ -z "$o" ] || die "sambaSID $sid 已經存在"
     fi
     for g in "${RESTORE[@]:3}"; do
-        lookup_group "$g" optional
-        if [ -z "$G_DN" ]; then warn "群組 $g 已不存在，跳過"; continue; fi
+        if ! same_group "${g%% *}" "${g#* }"; then warn "群組 ${g#* }(gid ${g%% *})已不存在或已換成別的群組，跳過"; continue; fi
         groups+=("$g")
-        if in_list "$G_MEMBERS" "$u"; then log "$u 已經在 $g,跳過"; continue; fi
-        todo+=("$g"); dns+=("$G_DN")
+        if in_list "$G_MEMBERS" "$u"; then log "$u 已經在 ${g#* },跳過"; continue; fi
+        todo+=("${g#* }"); dns+=("$G_DN")
     done
-    confirm "將還原 $u(uid $uidn),群組:${groups[*]:-無}"
-    ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組。請先用 list 確認帳號在不在，已存在就用 group-add 補群組"
+    local names; names="$([ ${#groups[@]} -eq 0 ] || printf '%s、' "${groups[@]#* }")"
+    confirm "將還原 $u(uid $uidn),群組:${names:-無}"
+    ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組。若之後查得到這個帳號，請先核對 uid 是不是 $uidn,再決定要不要補群組"
     local QUERY_STATUS="帳號 $u 已還原，請確認群組" bad=""
-    for i in "${!todo[@]}"; do ( member_change add "${dns[$i]}" "${todo[$i]}" "$u" ) || true; done
     lookup_user "$u"
-    [ -n "$U_DN" ] && [ "$U_UID" = "$u" ] && [ "$U_NUM" = "$uidn" ] || die "無法確認帳號 $u 已還原"
+    [ -n "$U_DN" ] && [ "$U_UID" = "$u" ] && [ "$U_NUM" = "$uidn" ] || die "無法確認帳號 $u 已還原，沒有修改群組"
+    for i in "${!todo[@]}"; do ( member_change add "${dns[$i]}" "${todo[$i]}" "$u" ) || true; done
     for g in "${groups[@]}"; do
-        lookup_group "$g" optional
-        if [ -n "$G_DN" ] && in_list "$G_MEMBERS" "$u"; then continue; fi
+        if same_group "${g%% *}" "${g#* }" && in_list "$G_MEMBERS" "$u"; then continue; fi
+        g="${g#* }"
         if valid_group "$g"; then bad+=$'\n'"  group-add --group \"$g\" --user $u"
         else bad+=$'\n'"  $g:到 NAS 網頁把 $u 加進群組"; fi
     done
