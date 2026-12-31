@@ -57,8 +57,8 @@ def usage():
       lab-corp-ssh install --corp-if 網卡 --corp-nets any|公司網段 --admin-user 管理者 --lab-net 實驗室網段 [--sshd-dropin 路徑] [--dry-run] [--lang en|zh]""")
 
 
-def run(*args):
-    return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True).stdout
+def run(*args, input=None):
+    return subprocess.run(args, input=input, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def validate(c):
@@ -396,19 +396,23 @@ def allow():
     nets = ", ".join(c["CORP_SSH_NETS"].split(","))
     current_rules, _ = rules()
     spoof = current_rules.pop("corp-antispoof")
+    chain_name = " ".join(chain)
+    commands = []
     for tag, existing in current_rules.items():
         if not existing:
             source = "" if tag == "corp-ping" or nets == "any" else f"ip saddr {{ {nets} }} "
             rule = f'iifname "{c["CORP_IF"]}" {source}{filters[tag]}'
-            run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
+            commands.append(f'insert rule {chain_name} {rule} comment "{tag}"')
         elif not matches_rule(existing, c, tag):
             raise ValueError(t(f"Duplicate or mismatched {tag} rule", f"{tag} 規則重複或內容不符"))
     if nets == "any":
-        run("nft", "insert", "rule", *chain, antispoof_rule(c), 'comment "corp-antispoof"')
+        commands.append(f'insert rule {chain_name} {antispoof_rule(c)} comment "corp-antispoof"')
         for handle in spoof:
-            run("nft", "delete", "rule", *chain, "handle", handle)
+            commands.append(f"delete rule {chain_name} handle {handle}")
     elif spoof:
         raise ValueError(t("Duplicate or mismatched corp-antispoof rule", "corp-antispoof 規則重複或內容不符"))
+    if commands:
+        run("nft", "-f", "-", input="\n".join(commands) + "\n")
     save_mode("allow")
 
 
