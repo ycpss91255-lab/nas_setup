@@ -1177,6 +1177,22 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     done
 }
 
+@test "onboard here:--one-session 的 systemd-run 以 0 結束但主機沒有留下結束碼時,不當成完成" {
+    one_host_stubs
+    stub systemd-run 'exit 0'
+    for st in active inactive; do
+        stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t32\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo $st; exit 0 ;; esac; exit 1"
+        rm -f "$T/launched"
+        before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        run one_here --session-id t32 --bind-pw-file "$T/bind"
+        echo "$output"
+        after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
+        rm -rf $new; rm -f /var/log/onboard/t32.*
+        [ "$status" -eq 1 ]
+    done
+}
+
 @test "onboard here:--one-session 查 unit 狀態的指令失敗時,就算有輸出也不刪密碼暫存目錄" {
     one_host_stubs
     stub systemd-run 'exit 1'
