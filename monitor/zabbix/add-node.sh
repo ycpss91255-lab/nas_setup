@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec python3 -I - "${BASH_SOURCE[0]}" "$@" <<'PY'
+exec python3 -I -B - "${BASH_SOURCE[0]}" "$@" <<'PY'
 import argparse
 import base64
 import getpass
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -328,7 +329,8 @@ def desired(a, host, rules):
         if not re.fullmatch(r"[\w.-]+", access):
             raise Error("access 名稱格式錯誤")
         labels += ", access: " + access
-    return f"- targets: ['{target}']\n  labels: {{{labels}}}"
+    entry = f"- targets: ['{target}']\n  labels: {{{labels}}}"
+    return entry, dict(addr=address, port=port, gpu=gpu, access=[access] if access else [])
 
 
 FLOW = re.compile(r"- targets: \['[^'\n]+'\]\n  labels: \{host: [\w.-]+"
@@ -355,12 +357,36 @@ def entries(lines):
     return nodes
 
 
+def parse_nodes(data):
+    if all(line.partition(b"#")[0].strip() in (b"", b"---") for line in data.splitlines()):
+        return {}
+    path = Path(sys.argv[1]).resolve().with_name("zabbix-setup.py")
+    spec = importlib.util.spec_from_file_location("zabbix_setup", path)
+    module = importlib.util.module_from_spec(spec)
+    with tempfile.NamedTemporaryFile() as file:
+        file.write(data)
+        file.flush()
+        previous = os.environ.get("NODES_FILE")
+        os.environ["NODES_FILE"] = file.name
+        try:
+            spec.loader.exec_module(module)
+            return {row["host"]: row for row in module.parse_nodes()}
+        finally:
+            if previous is None:
+                del os.environ["NODES_FILE"]
+            else:
+                os.environ["NODES_FILE"] = previous
+
+
 def plan(a, original, rules):
     lines = original.decode().splitlines(keepends=True)
     nodes = entries(lines)
     additions = {}
+    expected = {}
     for host in a.host:
-        wanted = desired(a, host, rules) if a.action == "add" else None
+        wanted = None
+        if a.action == "add":
+            wanted, expected[host] = desired(a, host, rules)
         if host in nodes:
             index, current = nodes[host]
             if wanted is not None and current != wanted:
@@ -376,7 +402,20 @@ def plan(a, original, rules):
         if content and not content.endswith("\n"):
             content += "\n"
         content += "\n".join(additions.values()) + "\n"
-    return content.encode(), set(additions)
+    content = content.encode()
+    before = parse_nodes(original)
+    after = before if content == original else parse_nodes(content)
+    unchanged = before.copy()
+    if a.action == "remove":
+        for host in a.host:
+            unchanged.pop(host, None)
+    if after.keys() != unchanged.keys() | expected.keys() or any(
+            after.get(host) != row for host, row in unchanged.items()):
+        raise Error("nodes.yml 解析後的主機清單或既有設定與預期不符")
+    for host, fields in expected.items():
+        if any(after[host][key] != value for key, value in fields.items()):
+            raise Error(f"{host} 的 target、GPU 或 access 解析結果與預期不符")
+    return content, set(additions), after
 
 
 def setup(nas):
@@ -392,6 +431,18 @@ def setup(nas):
 
 
 def change(nas, original, content):
+    lock = "/tmp/add-node.lock"
+    try:
+        nas.remote("mkdir " + lock)
+    except Error:
+        raise Error(f"無法取得 NAS 上的鎖 {lock}，確認沒有其他 add-node 在執行後可用 rmdir {lock} 移除")
+    try:
+        change_locked(nas, original, content)
+    finally:
+        nas.remote("rmdir " + lock)
+
+
+def change_locked(nas, original, content):
     if nas.args.action == "add":
         running = nas.remote(DOCKER + """exec "$d" inspect -f '{{.State.Running}}' zabbix-setup""")
         if running.strip() != b"false":
@@ -419,25 +470,18 @@ def change(nas, original, content):
             setup(nas)
     except BaseException:
         try:
+            if nas.download("nodes.yml") != content:
+                raise Error("nodes.yml 已改變")
             write(original)
         except BaseException:
-            raise Error(f"還原失敗，請保留並檢查 {nas.args.dir}/{backup}")
+            raise Error(f"無法安全還原 nodes.yml，已保留備份，請檢查 {nas.args.dir}/{backup}")
         print("已還原 nodes.yml")
         nas.delete_backup(backup)
         raise
     nas.delete_backup(backup)
 
 
-def parse_labels(raw):
-    text = re.sub(r"#.*", "", raw)
-    match = re.search(r"(?m)^([ ]*)(?:- )?labels:[ \t]*(?:\{([^}]*)\}|((?:\n\1 +[^\n]*)+))", text)
-    if not match:
-        return {}
-    labels = match[2] or match[3] or ""
-    return dict(re.findall(r'''(?:^|[,\n])\s*["']?([\w.-]+)["']?\s*:\s*["']?([\w.-]+)''', labels))
-
-
-def check(nas, data, hosts):
+def check(nas, data, hosts, parsed):
     nodes = entries(data.decode().splitlines(keepends=True))
     passed = True
     for host in nas.args.host:
@@ -448,7 +492,7 @@ def check(nas, data, hosts):
                 passed = False
 
         raw = nodes.get(host, (None, ""))[1]
-        report(bool(raw), "nodes.yml " + " ".join(raw.split()))
+        report(host in parsed, "nodes.yml " + " ".join(raw.split()))
         row = hosts.get(host)
         report(row and str(row["status"]) == "0", "Zabbix 主機已啟用")
         ids = [row["hostid"]] if row else []
@@ -468,7 +512,7 @@ def check(nas, data, hosts):
             return False
 
         report(recent(), "最近十分鐘有 uptime 資料")
-        if parse_labels(raw).get("gpu"):
+        if parsed.get(host, {}).get("gpu"):
             report(recent(gpu=True), "最近十分鐘有 GPU 資料")
         triggers = nas.rpc("trigger.get", dict(hostids=ids, inherited=True, output=["status"],
                            tags=[dict(tag="lab-mail", value="host-down", operator="1")])) if ids else []
@@ -484,7 +528,7 @@ def run(nas):
     a = nas.args
     original = nas.download("nodes.yml")
     rules = access_rules(nas.download("access")) if a.action == "add" else []
-    content, additions = plan(a, original, rules)
+    content, additions, parsed = plan(a, original, rules)
     password = nas.download("secrets/admin_password").decode().splitlines()
     if not password or not password[0]:
         raise Error("Zabbix Admin 密碼是空的")
@@ -508,14 +552,14 @@ def run(nas):
             nas.rpc("host.delete", [row["hostid"] for row in hosts.values()])
         return True
     if a.action == "check":
-        return check(nas, original, hosts)
+        return check(nas, original, hosts, parsed)
     required = additions | (set(a.host) - hosts.keys())
     if not required:
         print("不需要修改")
-        return check(nas, original, hosts)
+        return check(nas, original, hosts, parsed)
     change(nas, original, content)
     deadline = time.monotonic() + a.wait
-    while not check(nas, content, nas.hosts()):
+    while not check(nas, content, nas.hosts(), parsed):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             print("等候逾時，請檢查上述 NG 項目")

@@ -35,7 +35,7 @@ usage() {
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
-                           不登入 NAS 網頁,也不登入主機;onboard 各步要用印出的 --from verify 指令確認
+                           不登入 NAS 網頁,也不登入主機;--from verify 會在驗證後接著做 zabbix，可能修改 nodes.yml
   --yes                    開始前不再確認
   -h, --help               顯示這份說明
 
@@ -238,8 +238,13 @@ dry_run() {
     done
     echo
     log "onboard 各步做好了沒,要登入主機跑只讀的 verify 才知道(sudo 會問一次密碼,NAS 的 syslog 會多一筆 onboard-verify):"
+    log "--from verify 驗證後還會執行 zabbix，會登入 NAS，可能修改 nodes.yml（跳過 monitor 的類別除外）"
     q="$(printf '%q ' "${KEEP[@]}" "${pos[@]}")"
     echo "  bash onboard/new-host.sh ${q}--from verify"
+    log "只讀檢查 Zabbix 可執行以下指令"
+    printf '  bash monitor/zabbix/add-node.sh check'
+    printf ' --host %q' "${NAMES[@]}"
+    printf ' --config %q\n' "$AH_CONF"
     if [ "$todo" = 0 ]; then log "看得到的步驟都已完成"; exit 0; fi
     log "還有要做的步驟(見上面「要做」),去掉 --dry-run 執行"
     exit 1
