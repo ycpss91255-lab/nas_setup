@@ -160,6 +160,7 @@ outage() {
         fi
         return 0
     fi
+    if [[ $unreachable == 1 && $confirmed != 1 ]]; then down_since=$now; fi
     unreachable=0
     (( now - down_since >= DOWN_SECONDS )) || return 0
     if [[ $confirmed != 1 ]]; then
