@@ -339,3 +339,18 @@ missing_backup() {
     [ ! -e "$T/enabled" ]
     [ "$(cat /etc/sssd/sssd.conf)" = admin ]
 }
+
+@test "原設定是符號連結，還原後啟動失敗，重跑移除會重新啟用 sssd" {
+    own_sssd; : > "$T/enabled"
+    mv /etc/sssd/sssd.conf /etc/sssd/real.conf; ln -s real.conf /etc/sssd/sssd.conf
+    do_install 1
+    cp "$T/bin/systemctl" "$T/bin/systemctl.ok"
+    sed -i 's/^    enable) .*/    enable) exit 1 ;;/' "$T/bin/systemctl"
+    run do_remove
+    [ "$status" -ne 0 ]
+    mv "$T/bin/systemctl.ok" "$T/bin/systemctl"; rm -f "$T/enabled"
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ "$(readlink /etc/sssd/sssd.conf)" = real.conf ]
+    [ -e "$T/enabled" ]
+}
