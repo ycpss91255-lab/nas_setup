@@ -30,12 +30,15 @@ phys_ifaces() {
 }
 
 default_if() {
-    ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); break}}' | LC_ALL=C sort -u
+    local r4 r6
+    r4="$(ip route show default)" || return 1
+    r6="$(ip -6 route show default)" || return 1
+    printf '%s\n%s\n' "$r4" "$r6" | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); break}}' | LC_ALL=C sort -u
 }
 
 current_allow() {
     [ -f "$AVAHI_CONF" ] || return 0
-    awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF"
+    awk '/^\[/ { sec = (tolower($0) == "[server]"); next } sec && tolower($0) ~ /^[[:space:]]*allow-interfaces[[:space:]]*=/ { sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF"
 }
 
 allow_ok() {
@@ -53,11 +56,11 @@ allow_ok() {
 set_allow() {
     local tmp rc=0
     [ -f "$AVAHI_CONF" ] || die "找不到 $AVAHI_CONF"
-    grep -qx '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
+    grep -qix '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
     tmp="$(mktemp "$AVAHI_CONF.XXXXXX")" || die "無法建立暫存檔"
     if ! awk -v want="allow-interfaces=$1" '
-        /^\[/ { sec = ($0 == "[server]"); print; if (sec && !done) { print want; done = 1 }; next }
-        sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
+        /^\[/ { sec = (tolower($0) == "[server]"); print; if (sec && !done) { print want; done = 1 }; next }
+        sec && tolower($0) ~ /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
         { print }' "$AVAHI_CONF" > "$tmp"; then
         rm -f "$tmp"; die "無法產生新的 $AVAHI_CONF"
     fi
@@ -201,7 +204,7 @@ while IFS= read -r i; do
 done <<< "$DEF_IF"
 cur="$(current_allow)"
 ALLOW_N=0
-[ ! -f "$AVAHI_CONF" ] || ALLOW_N="$(awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { n++ } END { print n + 0 }' "$AVAHI_CONF")"
+[ ! -f "$AVAHI_CONF" ] || ALLOW_N="$(awk '/^\[/ { sec = (tolower($0) == "[server]"); next } sec && tolower($0) ~ /^[[:space:]]*allow-interfaces[[:space:]]*=/ { n++ } END { print n + 0 }' "$AVAHI_CONF")"
 if allow_ok "$cur"; then
     want="$cur"
 else

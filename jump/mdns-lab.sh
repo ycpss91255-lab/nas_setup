@@ -172,11 +172,11 @@ any_masked() { local u; for u in "${UNITS[@]}"; do masked "$u" && return 0; done
 set_allow() {
     local tmp
     [ -f "$AVAHI_CONF" ] || die "找不到 $AVAHI_CONF"
-    grep_q -x '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
+    grep_q -ix '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
     tmp="$(mktemp "$AVAHI_CONF.XXXXXX")" || die "無法建立暫存檔"
     if ! awk -v want="${1:+allow-interfaces=$1}" '
-        /^\[/ { sec = ($0 == "[server]"); print; if (sec && want != "") print want; next }
-        sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
+        /^\[/ { sec = (tolower($0) == "[server]"); print; if (sec && want != "" && !done) { print want; done = 1 }; next }
+        sec && tolower($0) ~ /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
         { print }' "$AVAHI_CONF" > "$tmp"; then
         rm -f "$tmp"; die "無法產生新的 $AVAHI_CONF"
     fi
@@ -195,7 +195,7 @@ set_allow() {
 }
 
 current_allow() {
-    awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF" 2>/dev/null || true
+    awk '/^\[/ { sec = (tolower($0) == "[server]"); next } sec && tolower($0) ~ /^[[:space:]]*allow-interfaces[[:space:]]*=/ { gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF" 2>/dev/null || true
 }
 
 has_mdns() { grep_q -e "$MDNS_MAC4" -e "$MDNS_MAC6" <<< "$1"; }
