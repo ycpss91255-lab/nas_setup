@@ -3,7 +3,7 @@
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"; mkdir "$T/bin"; export PATH="$T/bin:$PATH"
-    printf '#!/bin/sh\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
+    printf '#!/bin/sh\ncase "$1" in is-active) echo inactive; exit 3 ;; is-enabled) echo disabled; exit 1 ;; esac\n' > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
     mkdir -p /etc/sssd /var/lib/install-sssd-ldap
     echo '# Managed by install-sssd-ldap.sh (x).' > /etc/sssd/sssd.conf
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable mkhomedir

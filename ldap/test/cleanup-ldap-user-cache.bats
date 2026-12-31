@@ -85,3 +85,19 @@ SH
 @test "clean 最後確認快取時 sssd 已停止不能算清除完成" {
     final_cache_error sssd
 }
+
+@test "clean 最後快取裡已經沒有這個帳號(sss_cache 結束碼 2)算清除完成" {
+    export T
+    printf '#!/bin/sh\nexit 2\n' > "$T/bin/sss_cache"
+    run clean
+    [ "$status" -eq 0 ]
+    [[ "$output" == *清除完成* ]]
+}
+
+@test "clean 最後查到的是同 uid 的別人時不算快取殘留" {
+    export T
+    printf '#!/bin/sh\n[ "$2" = alice ] || exit 2\necho "bob:x:1000009:1::/home/bob:/bin/sh"\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
+    run clean
+    [ "$status" -eq 0 ]
+    [[ "$output" == *清除完成* ]]
+}
