@@ -44,6 +44,8 @@ CFG_YES=0             # 1 = 所有確認自動回答 y
 # =========================================================================
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ALERT_TAGS_FILE="$(dirname "$SELF")/alert-tags.conf"
+ALERT_TAGS=()
 
 CONF="/etc/rsyslog.d/90-nas-syslog.conf"
 DROPIN="/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf"
@@ -107,13 +109,33 @@ set_nas() {
 
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 
+load_alert_tags() {
+    local tag
+    ALERT_TAGS=()
+    [[ -f "$ALERT_TAGS_FILE" && -r "$ALERT_TAGS_FILE" ]] || die "找不到或無法讀取白名單:$ALERT_TAGS_FILE"
+    while IFS= read -r tag || [ -n "$tag" ]; do
+        tag="${tag#"${tag%%[![:space:]]*}"}"
+        tag="${tag%"${tag##*[![:space:]]}"}"
+        [ -n "$tag" ] || continue
+        valid_name "$tag" || die "白名單的 tag 不正確:$tag"
+        ALERT_TAGS+=("$tag")
+    done < "$ALERT_TAGS_FILE"
+    [ "${#ALERT_TAGS[@]}" -gt 0 ] || die "白名單沒有任何 tag:$ALERT_TAGS_FILE"
+}
+
 # render_conf NAS PORT: the managed rsyslog snippet
 render_conf() {
+    load_alert_tags
+    local tag allowed=""
+    for tag in "${ALERT_TAGS[@]}"; do
+        allowed+="${allowed:+ or }\$programname == \"$tag\""
+    done
     cat <<EOF
 $MARK
 # 送到 NAS:auth/authpriv 全部,其他(含 kern)warning 以上。NAS 連不上時暫存在 $SPOOL,連回後補送。
 # 連不上時 rsyslog 每次重試都記一筆 Err(間隔固定,不會拉長),這些只留在本機,不送 NAS;
 # 只送「暫停送出(suspended)」與「恢復(resumed)」各一筆,NAS 才看得出斷線多久,又不會補送上千筆、觸發寄信。
+template(name="nas_fwd_gate" type="string" string="<%\$.nas_pri%>%TIMESTAMP:::date-rfc3339% %HOSTNAME% %syslogtag:1:32%%msg:::sp-if-no-1st-sp%%msg%")
 if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$syslogseverity <= 4
         or (\$programname == "rsyslogd" and \$msg contains "omfwd' resumed"))
    and not (\$programname == "rsyslogd" and (\$msg contains "cannot connect to" or \$msg contains "no working target servers"
@@ -135,11 +157,18 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
             or \$msg contains "Unknown key 'StandardError'" or \$msg contains "ubuntu-insights-collect.service"
             or \$msg contains "Unknown key name 'RestartMode'"))
         or (\$programname == "kernel" and \$msg contains "kauditd_printk_skb"))) then {
+    call $QUEUE_NAME
+}
+ruleset(name="$QUEUE_NAME" queue.type="LinkedList" queue.filename="$QUEUE_NAME"
+        queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
+        queue.saveOnShutdown="on" queue.size="1000" queue.dequeueBatchSize="128" queue.timeoutShutdown="10") {
+    if (\$syslogseverity <= 3 and not ($allowed)) then {
+        set \$.nas_pri = \$syslogfacility * 8 + 4;
+    } else {
+        set \$.nas_pri = \$syslogfacility * 8 + \$syslogseverity;
+    }
     action(type="omfwd" target="$1" port="$2" protocol="tcp"
-           template="RSYSLOG_ForwardFormat"
-           queue.type="LinkedList" queue.filename="$QUEUE_NAME"
-           queue.spoolDirectory="$SPOOL" queue.maxDiskSpace="$QUEUE_MAX"
-           queue.saveOnShutdown="on"
+           template="nas_fwd_gate"
            action.resumeRetryCount="-1" action.resumeInterval="60")
 }
 EOF
@@ -167,6 +196,7 @@ clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
 restart_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl enable rsyslog >/dev/null 2>&1 || true
+        RESTART_ATTEMPTED=1
         systemctl restart rsyslog
     else
         warn "沒有 systemd,請自行重新啟動 rsyslog"
@@ -199,8 +229,27 @@ UNIT
     rm -f "$tmp"
 }
 
+rollback_install() {
+    set +e
+    rm -f "$CONF_TMP"
+    if [ "$CONF_SWAPPED" -eq 1 ]; then
+        if [ -n "$CONF_OLD" ]; then
+            if ! cp -a "$CONF_OLD" "$CONF"; then
+                warn "還原 $CONF 失敗，舊設定備份留在 $CONF_OLD，請手動複製回去"
+                exit 1
+            fi
+        elif ! rm -f "$CONF"; then
+            warn "還原失敗，請手動刪除新設定檔 $CONF"
+            exit 1
+        fi
+    fi
+    [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
+    if [ "$RESTART_ATTEMPTED" -eq 1 ]; then restart_rsyslog; fi
+}
+
 install_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here --nas <NAS_NAME>"
+    load_alert_tags
     [ -n "$NAS_HOST" ] || die "需要 --nas"
     valid_port "$PORT" || die "--port 不正確:$PORT"
 
@@ -214,7 +263,8 @@ install_here() {
     local tz_changed=0
     if set_timezone "$TZONE"; then tz_changed=1; fi
 
-    local tmp old=""
+    local tmp
+    CONF_OLD=""; CONF_SWAPPED=0
     tmp="$(mktemp)"
     render_conf "$NAS_HOST" "$PORT" > "$tmp"
     if [ -f "$CONF" ] && cmp -s "$tmp" "$CONF"; then
@@ -223,16 +273,24 @@ install_here() {
         # rsyslog keeps the old timezone until restarted
         [ "$tz_changed" -eq 0 ] || restart_rsyslog
     else
-        if [ -f "$CONF" ]; then old="$(mktemp)"; cp -a "$CONF" "$old"; fi
-        install -m 644 "$tmp" "$CONF"; rm -f "$tmp"
+        CONF_TMP="$tmp"
+        RESTART_ATTEMPTED=0
+        trap rollback_install EXIT
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
+        trap 'exit 129' HUP
+        if [ -f "$CONF" ]; then CONF_OLD="$(mktemp)"; cp -a "$CONF" "$CONF_OLD"; fi
+        CONF_SWAPPED=1
+        install -m 644 "$tmp" "$CONF"
         if ! rsyslogd -N1 >/dev/null 2>&1; then
             rsyslogd -N1 >&2 || true
-            if [ -n "$old" ]; then cp -a "$old" "$CONF"; rm -f "$old"; else rm -f "$CONF"; fi
             die "rsyslog 設定檢查失敗,已還原,沒有修改"
         fi
-        [ -z "$old" ] || rm -f "$old"
         log "寫入 $CONF"
         restart_rsyslog
+        trap - EXIT TERM INT HUP
+        rm -f "$tmp"
+        [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
     fi
     install_dropin
     if [ "$(clock_synced || true)" = no ]; then
@@ -352,7 +410,7 @@ precheck() {
 run_on() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-syslog.XXXXXX')" || return 1
-    r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
+    r_scp "$i" "$rdir" "$SELF" "$ALERT_TAGS_FILE" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here --nas $(printf '%q' "$NAS_HOST") --port $(printf '%q' "$PORT") --timezone $(printf '%q' "$TZONE")"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?
@@ -376,6 +434,7 @@ ask_nas() {
 }
 
 remote_main() {
+    load_alert_tags
     [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機"
     command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
     check_ssh_version
