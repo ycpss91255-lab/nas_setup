@@ -76,6 +76,8 @@ while [ $# -gt 0 ]; do
 done
 if [ -z "$rev" ] && [ -f "$T/nodig-alias" ] && [[ "$name" == ip.lab.* ]]; then
     out=""
+elif [ -z "$rev" ] && [ -f "$T/dig-extra" ] && [[ "$name" == ip.lab.* ]]; then
+    out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts"; echo 192.0.2.251)"
 elif [ -n "$rev" ]; then
     out="$(awk -v ip="$rev" '$1==ip{for(i=2;i<=NF;i++) if($i !~ /^#/) print $i"."}' "$T/nas/lab.hosts")"
 else
@@ -1363,4 +1365,14 @@ EOF
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx '192.0.2.45     box-01.lab.example  ip.lab.box-01' "$T/nas/lab.hosts"
+}
+
+@test "add-host:NAS DNS 對 <前綴>.<名稱> 回了多個 IP 時算失敗" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    touch "$T/dig-extra"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"192.0.2.251"* ]]
 }

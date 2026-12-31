@@ -1429,9 +1429,6 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --remove-account alice
     [ "$status" -ne 0 ]
     [[ "$output" == *"--login"* ]]
-    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --remove-account alice
-    [ "$status" -ne 0 ]
-    ! calls | grep -q 'onboard.sh here' || false
 }
 
 @test "onboard:--hostkey-fp 時之後每個 ssh 連線都只信任比對過的那把金鑰,包括刪帳號前的 key 檢查與重新連線" {
@@ -1444,7 +1441,7 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     grep -q 'opsadmin@node-01 true' "$T/log/ssh-all"
     while IFS= read -r l; do
         [[ "$l" == *"-O exit"* ]] && continue
-        [[ "$l" == *"GlobalKnownHostsFile=/dev/null"* ]] && [[ "$l" == *"StrictHostKeyChecking=yes"* ]] && [[ "$l" == *"HostKeyAlias=ip.lab.node-01"* ]] || { echo "沒有限制金鑰:$l"; false; }
+        [[ "$l" == *"GlobalKnownHostsFile=/dev/null"* ]] && [[ "$l" == *"StrictHostKeyChecking=yes"* ]] && [[ "$l" == *"KnownHostsCommand=none"* ]] && [[ "$l" == *"VerifyHostKeyDNS=no"* ]] && [[ "$l" == *"UpdateHostKeys=no"* ]] && [[ "$l" == *"HostKeyAlias=ip.lab.node-01"* ]] || { echo "沒有限制金鑰:$l"; false; }
         pin="$(sed -n 's/.*UserKnownHostsFile=\([^ ]*\).*/\1/p' <<< "$l")"
         [ -n "$pin" ] && [ "$pin" != "$T/kh" ] || { echo "沒有用比對過的金鑰檔:$l"; false; }
     done < "$T/log/ssh-all"
@@ -1477,4 +1474,13 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [ "$status" -eq 0 ]
     ! calls | grep -q -- '--from cleanup' || false
     [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
+}
+
+@test "onboard:已經過了 admin、續跑 --from cleanup 不帶 --login 時,照樣用管理帳號刪安裝帳號" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --from cleanup --remove-account installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep 'onboard/onboard.sh here' | grep -q -- 'opsadmin@192.0.2.21.*--from cleanup.*--remove-account installer'
 }
