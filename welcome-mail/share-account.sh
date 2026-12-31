@@ -40,7 +40,7 @@ for option in nas admin-user share-user share-password-file share-path; do
     key=${key//-/_}
     [[ -n ${!key} ]] || { echo "Missing --$option" >&2; exit 2; }
 done
-[[ $ADMIN_USER != "$SHARE_USER" ]] || { echo "Invalid --share-user" >&2; exit 1; }
+[[ $ADMIN_USER != "$SHARE_USER" && $SHARE_USER == *[!0-9]* ]] || { echo "Invalid --share-user" >&2; exit 1; }
 unset admin_pw
 if [[ -n $ADMIN_PASSWORD_FILE ]]; then
     [[ -f $ADMIN_PASSWORD_FILE && $(stat -L -c %a -- "$ADMIN_PASSWORD_FILE") == 600 ]] ||
@@ -53,7 +53,7 @@ else
 fi
 [[ -n $admin_pw ]] || { echo "管理員密碼不可為空" >&2; exit 1; }
 
-read -ra ssh_cmd <<< "${SSH:-ssh}"
+read -ra ssh_cmd <<< "${SSH:-ssh -T}"
 command="set +ax
 set -e
 umask 077
