@@ -17,7 +17,7 @@ setup() {
     install -d -m0700 -o alice -g alice /home/alice/.ssh
     install -m0600 -o alice -g alice "$T/key.pub" /home/alice/.ssh/authorized_keys
     for c in ssh openssl chpasswd; do
-        printf '#!/bin/bash\n{ echo "ARGS: $*"; env; } >> %s/log/%s\nexec %s "$@"\n' "$T" "$c" "$(command -v "$c")" > "$T/bin/$c"
+        printf '#!/bin/bash\n{ echo "ARGS: $*"; env; } >> %s/log/%s\n/usr/bin/ps -eww -o args >> %s/log/ps\nexec %s "$@"\n' "$T" "$c" "$T" "$(command -v "$c")" > "$T/bin/$c"
         chmod +x "$T/bin/$c"
     done
     if [ -e /etc/sudoers.d/90-alice ]; then cp -a /etc/sudoers.d/90-alice "$T/sudoers-90-alice"; fi
@@ -38,7 +38,7 @@ start_sshd() {
     for _ in $(seq 1 20); do [ -s "$T/sshd.pid" ] && break; sleep 0.1; done
 }
 watch_ps() {
-    ( while :; do ps -eo args >> "$T/log/ps"; sleep 0.05; done ) 3>&- &
+    ( while :; do ps -eww -o args >> "$T/log/ps"; sleep 0.05; done ) 3>&- &
     echo $! > "$T/watch.pid"
 }
 s() { bash /repo/onboard/admin-password.sh "$@"; }
@@ -50,7 +50,7 @@ pw_ok() {
 sudo_ok() { printf '%s\n' "$1" | runuser -u alice -- bash -c 'sudo -k; sudo -S -p "" true' 2>/dev/null; }
 leaked() {
     [ -f "$T/watch.pid" ] && { kill "$(cat "$T/watch.pid")" 2>/dev/null; wait "$(cat "$T/watch.pid")" 2>/dev/null; rm -f "$T/watch.pid"; }
-    grep -rIlF -- "$1" "$T/log" /etc /root /home /var /tmp 2>/dev/null | grep -v '^/etc/shadow' || true
+    grep -rIlF -f <(printf '%s\n' "$1") "$T/log" /etc /root /home /var /tmp 2>/dev/null | grep -v '^/etc/shadow' || true
 }
 
 @test "admin-password:here 從 stdin 讀密碼,passwd -S 是 P,hash 生效" {
@@ -69,7 +69,7 @@ leaked() {
     [ "$status" -eq 0 ]
     [ -s "$T/log/openssl" ]
     [ -s "$T/log/chpasswd" ]
-    [ -s "$T/log/ps" ]
+    grep -qF 'admin-password.sh here' "$T/log/ps"
     [ -z "$(leaked "$NEW")" ]
 }
 

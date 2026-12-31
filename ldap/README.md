@@ -500,7 +500,7 @@ sudo gpasswd -d <帳號> users
 - 安裝 `nfs-common`
 - `/etc/fstab` 加一段 `# BEGIN nas-folders` … `# END nas-folders`(`nfs4 vers=4.1,hard,nosuid,nodev,_netdev,nofail,x-systemd.automount`)
 - `/etc/nas-folders.conf`:對應設定
-- `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後)
+- `/usr/local/sbin/nas-folders-login` + `/usr/share/pam-configs/nas-folders`(`pam_exec`,排在 mkhomedir 之後,只在登入時執行)。舊版安裝的機器連線結束時也會執行,移除時會記一筆 `pam_exec` 的 `exit code 127`;先用新版重跑一次 `install-nas-folders.sh`,等升級前的連線都結束、重新登入後再移除就不會
 
 ```sh
 bash install-nas-folders.sh check <使用者>
@@ -514,6 +514,10 @@ sudo bash remove-nas-folders.sh here
 ```
 
 停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結。有程式正在使用時會停止並列出是哪個掛載,不強制卸載、不改設定,關閉程式後重跑。**NAS 上的資料不動**,`nfs-common` 保留。
+
+讀不到 `/etc/fstab`,或檔案裡沒有 nas-folders 段落但 `/mnt/nas/` 底下仍有 NFS 掛載時,會停止移除且不改設定。若仍有掛載,請先手動 `umount` 列出的掛載點後重跑。
+
+已知限制(#515):移除時會先檢查 `.mount` 是否已有 runtime 遮罩,再視需要暫時加上遮罩。若管理員剛好在這兩步之間(毫秒等級)手動加上同一個 runtime 遮罩,移除流程結束時會一併解除。`systemctl` 沒有能避免此情況的原子操作,需要時請重新執行 `systemctl mask --runtime <unit>`。
 
 ---
 
