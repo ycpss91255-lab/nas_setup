@@ -395,7 +395,10 @@ install_here() {
     done
     rmdir "$STATE" 2>/dev/null || true
     if [ "$n" -eq 0 ]; then log "$(hostname):全部適用的項目都已套用,不用改"
-    else log "$(hostname):套用 $n 項;使用者服務的設定在下次登入(新的 user manager)時生效"; fi
+    else
+        log "$(hostname):套用 $n 項，透過 system manager 重新載入執行中的 user manager"
+        systemctl reload 'user@*.service' || warn "重新載入 user manager 失敗，使用者服務的設定可能要等下次登入才生效"
+    fi
     check_here
 }
 
@@ -613,7 +616,7 @@ remote_main() {
  會修改   :/etc/systemd/user 的 drop-in、spice-vdagent 的 --global mask、
             /etc/apparmor.d/local/fusermount3、/etc/sysusers.d/malcontent-*.conf 與系統帳號、
             /usr/share/pam-configs/${PAM_NAME} 與 /etc/pam.d/common-account
- 不會修改 :套件、snap、已登入使用者正在跑的服務(下次登入生效)
+ 不會修改 :套件、snap、已登入使用者正在跑的服務
 ======================================
 EOF
     if [ "$ASSUME_YES" -eq 0 ]; then
