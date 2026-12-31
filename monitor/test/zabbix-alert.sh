@@ -72,6 +72,9 @@ LAB_DNS_INTERVAL=${DNS_INTERVAL:-10s}
 NAS_ADDRESS=$SYS_IP
 NAS_TCP_PORTS=514
 NAS_INTERVAL=10s
+CERT_HOST=nas.example.test
+CERT_ADDRESS=$TLS_IP
+CERT_INTERVAL=10s
 SYSLOG_HOST=$SYS_IP
 SYSLOG_PORT=514
 SYSLOG_TZ=+08:00
@@ -106,7 +109,7 @@ mkdir "$WORK/certs"
 (
     cd "$WORK"
     for ca in trusted unrelated; do
-        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$ca" \
+        openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=$ca" \
             -addext 'basicConstraints=critical,CA:TRUE' -keyout "$ca.key" -out "$ca.pem"
     done
     openssl req -new -newkey rsa:2048 -nodes -subj /CN=ldap.example.test \
@@ -116,6 +119,39 @@ mkdir "$WORK/certs"
         -days 2 -extfile server.ext -out certs/server.pem
 )
 install -m 0644 "$WORK/trusted.pem" "$Z/ldap-ca.pem"
+mkdir "$WORK/tls"
+openssl req -newkey rsa:2048 -nodes -subj /CN=nas.example.test -keyout "$WORK/tls/server.key" -out "$WORK/server.csr" 2>/dev/null
+for variant in trusted unrelated mismatch; do
+    ca="$variant"
+    name=nas.example.test
+    if [ "$variant" = mismatch ]; then ca=trusted; name=other.example.test; fi
+    printf 'subjectAltName=DNS:%s\n' "$name" > "$WORK/server.ext"
+    openssl x509 -req -in "$WORK/server.csr" -CA "$WORK/$ca.pem" -CAkey "$WORK/$ca.key" -CAcreateserial \
+        -days 3 -extfile "$WORK/server.ext" -out "$WORK/tls/$variant.pem"
+done
+serve_cert() {
+    cp "$WORK/tls/$1.pem" "$WORK/tls/next.pem"
+    mv "$WORK/tls/next.pem" "$WORK/tls/ldap.pem"
+}
+serve_cert trusted
+expiry() { date -u -d "$(openssl x509 -in "$1" -noout -enddate | cut -d= -f2)" +%s; }
+EXPIRES="$(expiry "$WORK/tls/trusted.pem")"
+CA_EXPIRES="$(expiry "$WORK/trusted.pem")"
+cat > "$WORK/tls/server.py" <<'TLS'
+import socket
+import ssl
+
+with socket.create_server(("", 636)) as server:
+    while True:
+        conn, _ = server.accept()
+        with conn:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain("/tls/ldap.pem", "/tls/server.key")
+            try:
+                context.wrap_socket(conn, server_side=True).close()
+            except OSError:
+                pass
+TLS
 chmod 644 "$Z"/secrets/*_password
 : > "$Z/alert.env"
 printf 'lab.test {\n    hosts /etc/coredns/lab.hosts\n}\n' > "$WORK/dns/Corefile"
@@ -125,6 +161,12 @@ sed -e "s#/share/#$WORK/share/#g" -e "s#container_name: zabbix-#container_name: 
     "$REPO/monitor/zabbix/compose.yaml" > "$WORK/compose.yaml"
 cat > "$WORK/compose.test.yaml" <<YAML
 services:
+  tls:
+    image: $PY
+    container_name: $P-tls
+    command: ["python", "-u", "/tls/server.py"]
+    volumes:
+      - $WORK/tls:/tls:ro
   ldap:
     build: $REPO/radius/test
     command: ["sh", "/ldap.sh"]
@@ -154,11 +196,13 @@ YAML
 
 for i in "$DNS_IMAGE" "$PY" $(awk 'NF && $1 !~ /^#/ {print $1}' "$REPO/monitor/zabbix/images.lock" 2>/dev/null); do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null; done
 
+docker run --rm --network none -v "$REPO/monitor:/monitor:ro" "$PY" python -I /monitor/test/zabbix-cert.py
 compose build ldap
 compose up -d >/dev/null 2>&1
 check "zabbix-setup 跑得完" wait_log "$P-setup" 'setup done'
-check "設定檔是空的時只做 self、其他略過" wait_log "$P-alert" 'alert done: self (skipped dns, nas, syslog)'
+check "設定檔是空的時只做 self、其他略過" wait_log "$P-alert" 'alert done: self (skipped dns, nas, cert, syslog)'
 
+TLS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-tls")"
 replace_ca() {
     install -m 0644 "$WORK/$1.pem" "$Z/ldap-ca.pem"
     compose up -d --no-deps --force-recreate web
@@ -173,12 +217,19 @@ check "LDAPS 換回原本的 CA 後登入成功" zcheck ldaps ldap.example.test 
 
 DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-dns")"
 SYS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-syslog")"
-write_env 192.0.2.10
+write_env 192.0.2.10 $'CERT_WARN_DAYS=2\nCERT_CRIT_DAYS=1\nCA_WARN_DAYS=5'
+
+OUT="$(alert syslog || true)"; echo "$OUT" | sed 's/^/    /'
+check "還沒有 Lab DNS 時 syslog 仍跑得完" grep -q 'alert done: syslog$' <<<"$OUT"
+check "還沒有 Lab DNS 時 action 仍建立，只有 host-down 標籤、沒有 uplink 名稱" zcheck action-scope
 
 OUT="$(alert all || true)"; echo "$OUT" | sed 's/^/    /'
-check "zabbix-alert all 跑完四項" grep -q 'alert done: dns, nas, self, syslog$' <<<"$OUT"
+check "zabbix-alert all 跑完五項" grep -q 'alert done: dns, nas, cert, self, syslog$' <<<"$OUT"
 check "item / trigger / media / action 都建好" zcheck config
 BEFORE="$(zcheck snapshot)"
+alert cert >/dev/null
+check "重跑 cert 結果不變" test "$BEFORE" = "$(zcheck snapshot)"
+zcheck legacy-action
 alert all >/dev/null
 AFTER="$(zcheck snapshot)"
 check "重跑結果不變" test "$BEFORE" = "$AFTER"
@@ -203,13 +254,50 @@ zcheck retag NAS >/dev/null
 check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
     'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,udp]=1' 'net.dns[{$LAB_DNS_SERVER},{$LAB_DNS_NAME},A,2,2,tcp]=1' \
     'zabbix[host,agent,available]=1'
-check "zabbix-agent 只允許 net.dns(agent.ping 被拒)" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t agent.ping 2>&1 | grep -q 'Unsupported item key'"
+check "zabbix-agent 只允許 DNS 和憑證檢查(agent.ping 被拒)" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t agent.ping 2>&1 | grep -q 'Unsupported item key'"
 check "NAS 的 item 有值(ping、TCP 都是 1)" zcheck healthy "NAS" 180 \
     'icmpping[{$NAS_ADDRESS},3]=1' 'net.tcp.service[tcp,{$NAS_ADDRESS},514]=1'
-check "DNS 正常時 UDP trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 0 120
+check "DNS 正常時 no answer trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer" 0 120
 check "DNS 正常時答案 trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 check "NAS 檢查為 OK" zcheck trigger "NAS" "NAS: no ICMP reply" 0 120
 zcheck items "Lab DNS" | sed 's/^/    /'
+
+check "憑證到期時間與驗證結果正確" zcheck healthy "Lab certificates" 90 "cert.not_after[636]=$EXPIRES" "cert.result[636]=valid"
+PREFIX="Lab certificates: nas.example.test:636"
+WARN="$PREFIX "'expires in less than {$CERT_WARN_DAYS} days'
+CRIT="$PREFIX "'expires in less than {$CERT_CRIT_DAYS} days'
+CA_WARN='Lab certificates: CA expires in less than {$CA_WARN_DAYS} days'
+INVALID="$PREFIX not valid for the lab CA"
+MISSING="$PREFIX has no data"
+cert_trigger() { zcheck trigger "Lab certificates" "$1" "$2" 120; }
+check "CA 到期時間正確" zcheck ca-expiry "$CA_EXPIRES"
+check "剩餘超過 2 天不提醒" cert_trigger "$WARN" 0
+check "剩餘超過 1 天不提醒" cert_trigger "$CRIT" 0
+check "CA 剩餘超過 5 天不提醒" cert_trigger "$CA_WARN" 0
+write_env 192.0.2.10 CERT_CRIT_DAYS=1
+alert cert >/dev/null
+check "到期前 60 天觸發" cert_trigger "$WARN" 1
+check "到期提醒送到 syslog" wait_syslog "Certificate expiring: nas.example.test:636 expires in less than 60 days \\(seen " 90
+check "CA 到期前 180 天觸發" cert_trigger "$CA_WARN" 1
+write_env 192.0.2.10
+alert cert >/dev/null
+check "到期前 14 天再次觸發" cert_trigger "$CRIT" 1
+check "第二次提醒送到 syslog" wait_syslog "Certificate expiring: nas.example.test:636 expires in less than 14 days \\(seen " 90
+check "實驗室 CA 簽發的憑證通過驗證" cert_trigger "$INVALID" 0
+serve_cert mismatch
+check "同一張 CA 但 SAN 不符" zcheck healthy "Lab certificates" 90 "cert.result[636]=invalid"
+check "SAN 不符時觸發" cert_trigger "$INVALID" 1
+check "憑證驗證失敗送到 syslog" wait_syslog "Certificate invalid: nas.example.test:636 is not signed by the lab CA or has expired since " 60
+serve_cert trusted
+check "換回正確憑證後恢復" cert_trigger "$INVALID" 0
+serve_cert unrelated
+check "換成另一個 CA 簽發的憑證時觸發" cert_trigger "$INVALID" 1
+docker stop -t 1 "$P-tls" >/dev/null
+check "TLS 伺服器停掉後觸發沒資料" cert_trigger "$MISSING" 1
+check "憑證沒資料送到 syslog" wait_syslog "Certificate check failed: no data for nas.example.test:636 since " 90
+serve_cert trusted
+docker start "$P-tls" >/dev/null
+check "TLS 伺服器回來後恢復" cert_trigger "$MISSING" 0
 
 write_env 192.0.2.10 LAB_DNS_NODATA=1m
 OUT="$(alert dns || true)"
@@ -220,19 +308,20 @@ check "LAB_DNS_EXPECT 不是 IPv4 時報錯" grep -q 'error: LAB_DNS_EXPECT must
 write_env 192.0.2.99
 alert dns >/dev/null
 check "答案不對時 trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 1 120
-WRONG='trigger="Lab DNS: wrong answer"'
-check "觸發後 syslog 收到 PROBLEM" wait_syslog "PROBLEM .*$WRONG" 120
-EVENT="$(zcheck problem-event "Lab DNS" "Lab DNS: wrong answer")"
-LINE="$(syslog_lines | grep -E "PROBLEM .*$WRONG" || true)"; echo "    $LINE"
-check "一個 PROBLEM 只有一行" test "$(syslog_count "PROBLEM .*$WRONG")" = 1
-check "這行是 daemon.err、和其他節點一樣的 RFC 3164、主機名稱 zabbix、tag zabbix-alert:" grep -qE '^<27>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-alert: PROBLEM ' <<<"$LINE"
+WRONG='Lab DNS wrong answer: incorrect records since '
+RESTORED='Lab DNS fixed: correct answers again since '
+check "觸發後 syslog 收到 PROBLEM" wait_syslog "$WRONG" 120
+LINE="$(syslog_lines | grep -E "$WRONG" || true)"; echo "    $LINE"
+check "一個 PROBLEM 只有一行" test "$(syslog_count "$WRONG")" = 1
+check "這行是 daemon.err、和其他節點一樣的 RFC 3164、主機名稱 zabbix、tag zabbix-alert:" grep -qE '^<27>[A-Z][a-z]{2} [ 1-3][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} zabbix zabbix-alert: Lab DNS wrong answer: incorrect records since [0-9]{2}:[0-9]{2}\.$' <<<"$LINE"
 HOURS="$(for d in 0 3600; do date -u -d "@$(( $(date +%s) + 28800 - d ))" +%H; done | paste -sd'|')"
 check "時間是 SYSLOG_TZ(+08:00)的當地時間" grep -qE "^<27>[A-Z][a-z]{2} [ 1-3][0-9] ($HOURS):" <<<"$LINE"
-check "這行有主機、trigger、嚴重性、event id" grep -qE "PROBLEM host=\"Lab DNS\" $WRONG severity=High event=$EVENT\$" <<<"$LINE"
 write_env 192.0.2.10
 alert dns >/dev/null
 check "答案改回後恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
-check "恢復時 syslog 收到同一個 event 的 RECOVERY" wait_syslog "RECOVERY host=\"Lab DNS\" $WRONG severity=High event=$EVENT\$" 120
+check "恢復時 syslog 收到 DNS 回答恢復正常" wait_syslog "$RESTORED" 120
+HHMM="$(grep -oE 'since [0-9]{2}:[0-9]{2}\.$' <<<"$LINE" | cut -c7-11)"
+check "恢復信同時有恢復時間和發生時間(與發生信的時間相同)" wait_syslog "${RESTORED}[0-9]{2}:[0-9]{2} \\(problem since [0-9]{4}-[0-9]{2}-[0-9]{2} ${HHMM:-xx}\\)\\.$" 10
 write_env 192.0.2.99
 alert dns >/dev/null
 check "短時間內再次觸發" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 1 120
@@ -241,8 +330,8 @@ write_env 192.0.2.10
 alert dns >/dev/null
 check "再次恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 sleep 30
-check "閃爍時 rate limit 內不再送 PROBLEM" test "$(syslog_count "PROBLEM .*$WRONG")" = 1
-check "沒送 PROBLEM 的那次也不送 RECOVERY" test "$(syslog_count "RECOVERY .*$WRONG")" = 1
+check "恢復後再發生是新的問題，再送一次 PROBLEM(沒有時間窗口)" test "$(syslog_count "$WRONG")" = 2
+check "第二次恢復也送 RECOVERY" test "$(syslog_count "$RESTORED")" = 2
 check "所有送出的行都是 daemon.err" bash -c '! grep -vE "^<27>[A-Z]" <<<"$1" | grep -q .' _ "$(syslog_lines)"
 write_env 192.0.2.10 SYSLOG_TZ=8
 OUT="$(alert syslog || true)"
@@ -264,23 +353,52 @@ zcheck wait-poll "Lab DNS" "$UDP_KEY" 90 || true
 syslog_clear
 STOPPED=$SECONDS
 docker stop -t 1 "$P-agent" >/dev/null
-check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'PROBLEM .*trigger="Lab DNS: checker agent unavailable"' 240
+check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'DNS checker offline: cannot check Lab DNS since ' 240
 while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
-check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'trigger="Lab DNS: no answer'
+check "agent 停掉後觸發憑證沒資料告警" cert_trigger "$MISSING" 1
+check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'Lab DNS down: no answer'
 
 RESTARTED="$(date +%s)"
 docker start "$P-agent" >/dev/null
 check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
 check "agent 回來後 DNS item 有新值(晚於重啟)" zcheck healthy "Lab DNS" 240 "--since=$RESTARTED" "$UDP_KEY=1" "$TCP_KEY=1"
 sleep 60
-check "agent 回來的過程中也不送 no answer" no_syslog 'trigger="Lab DNS: no answer'
+check "agent 回來的過程中也不送 no answer" no_syslog 'Lab DNS down: no answer'
 
 write_env 192.0.2.10
 alert dns >/dev/null
 
+syslog_clear
 docker stop -t 1 "$P-dns" >/dev/null
-check "DNS 停掉時 UDP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 1 120
-check "DNS 停掉時 TCP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over TCP" 1 120
+check "DNS 停掉時 no answer trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer" 1 120
+check "DNS 停掉時 syslog 收到 no answer 的 PROBLEM" wait_syslog 'Lab DNS down: no answer since ' 120
+sleep 90
+check "DNS 停掉一次只送一則 PROBLEM(UDP、TCP 合併)" test "$(syslog_count 'Lab DNS down: ')" = 1
+docker start "$P-dns" >/dev/null
+check "DNS 回來後 no answer trigger 恢復" zcheck trigger "Lab DNS" "Lab DNS: no answer" 0 240
+check "DNS 回來後 syslog 收到一則帶發生時間的 RECOVERY" wait_syslog 'Lab DNS up: answering again since [0-9]{2}:[0-9]{2} \(problem since ' 120
+sleep 90
+check "DNS 恢復只送一則 RECOVERY" test "$(syslog_count 'Lab DNS up: ')" = 1
+check "DNS 停掉到恢復總共只送一則 PROBLEM" test "$(syslog_count 'Lab DNS down: ')" = 1
+
+SCRIPT=(docker exec -e ZABBIX_SYSLOG_STATE=/tmp/zabbix-syslog-test "$P-server" bash /usr/lib/zabbix/alertscripts/zabbix-syslog.sh "$SYS_IP" 514 +08:00)
+syslog_clear
+"${SCRIPT[@]}" PROBLEM $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0' || true
+"${SCRIPT[@]}" PROBLEM $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0' || true
+sleep 2
+check "同一個問題還沒恢復前不重送 PROBLEM" test "$(syslog_count 'unclassified problem \(event 9001\)')" = 1
+check "把 event 檔改成 7 天前" docker exec "$P-server" sh -c 'f=/tmp/zabbix-syslog-test/event-9001; touch -c -t 202001010000 "$f" && test -f "$f" && test -n "$(find "$f" -mmin +10080)"'
+"${SCRIPT[@]}" PROBLEM $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0' || true
+sleep 2
+check "問題持續超過 7 天仍不重送 PROBLEM" test "$(syslog_count 'unclassified problem \(event 9001\)')" = 1
+"${SCRIPT[@]}" RECOVERY $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0\nrecovered=60' || true
+check "問題持續超過 7 天，恢復時仍送 RECOVERY,帶發生時間(SYSLOG_TZ 當地時間)" wait_syslog 'problem \(event 9001\) resolved at 08:01 \(problem since 1970-01-01 08:00\)\.$' 10
+OLD=(docker exec -e ZABBIX_SYSLOG_STATE=/tmp/zabbix-syslog-test "$P-server" bash /usr/lib/zabbix/alertscripts/zabbix-syslog.sh "$SYS_IP" 514 600 +08:00)
+"${OLD[@]}" PROBLEM $'host=h\ntrigger=t7\nseverity=High\nevent=9004\ntrigger_id=7' || true
+check "舊版六參數格式仍送 PROBLEM" wait_syslog 'unclassified problem \(event 9004\)' 10
+"${OLD[@]}" RECOVERY $'host=h\ntrigger=t7\nseverity=High\nevent=9004\ntrigger_id=7' || true
+check "舊版六參數格式仍送 RECOVERY" wait_syslog 'problem \(event 9004\) resolved at ' 10
+docker exec "$P-server" rm -rf /tmp/zabbix-syslog-test || true
 
 zcheck lock >/dev/null
 OUT="$(compose run --rm --no-deps setup 2>&1 || true)"; echo "$OUT" | tail -3 | sed 's/^/    /'
@@ -298,6 +416,8 @@ OUT="$(compose run --rm --no-deps -e ALERT_CONFIG=/tmp alert python -u /opt/zabb
 check "alert.env 是資料夾時警告但繼續" bash -c "grep -q 'warning: /tmp is a directory' <<<\"\$1\" && grep -q 'alert done: self\$' <<<\"\$1\"" _ "$OUT"
 
 : > "$Z/alert.env"
+OUT="$(alert cert || true)"
+check "單獨跑 cert 但沒有設定時報錯" grep -q 'error: cert: CERT_HOST not set' <<<"$OUT"
 OUT="$(alert syslog || true)"
 check "單獨跑 syslog 但沒有設定時報錯" grep -q 'error: syslog: SYSLOG_HOST not set' <<<"$OUT"
 check "不需要任何帳密(程式、範例、README 都沒有 SMTP 帳密)" bash -c "! grep -rqE 'SMTP_(USER|PASSWORD)' '$REPO/monitor/zabbix'"
