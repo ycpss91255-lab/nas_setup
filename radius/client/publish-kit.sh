@@ -49,24 +49,33 @@ else
 fi
 [ -n "$KIT" ] || die "沒有指定成品資料夾"
 [ ${#DESTS[@]} -gt 0 ] || die "沒有指定目的地"
+unset CDPATH
+declare -A dest_modes=()
 for i in "${!DESTS[@]}"; do
     d="${DESTS[$i]}"
     while [[ "$d" == */ ]]; do d="${d%/}"; done
     DESTS[i]="$d"
-    dp="$d"; kit_remote "$dp" && dp="${dp#*:}"
-    [ -n "$dp" ] || die "目的地不能是空值或 /"
-    if [ "${KIT_PUBLISH_MODE[i]:-PUBLISH}" = PUBLISH_NO_SUMS ] && ! kit_remote "$d"; then
-        out_path="$(realpath -- "$KIT")" || die "無法解析成品資料夾:$KIT"
-        dest_path="$(realpath -- "$d")" || die "無法解析目的地:$d"
-        [ "$dest_path" != "$out_path" ] || die "PUBLISH_NO_SUMS 目的地不能是成品資料夾:$d"
+    mode="${KIT_PUBLISH_MODE[i]:-PUBLISH}"
+    if kit_remote "$d"; then
+        [ -n "${d#*:}" ] || die "目的地不能是空值或 /"
+        dest_path="$d"
+    else
+        [ -n "$d" ] || die "目的地不能是空值或 /"
+        dest_path="$(cd -P -- "$d" && pwd -P)" || die "無法解析目的地:$d"
+        if [ "$mode" = PUBLISH_NO_SUMS ]; then
+            out_path="$(cd -P -- "$KIT" && pwd -P)" || die "無法解析成品資料夾:$KIT"
+            [ "$dest_path" != "$out_path" ] || die "PUBLISH_NO_SUMS 目的地不能是成品資料夾:$d"
+        fi
     fi
+    [ "${dest_modes[$dest_path]:-$mode}" = "$mode" ] || die "同一目的地不能同時設定 PUBLISH 和 PUBLISH_NO_SUMS:$d"
+    dest_modes["$dest_path"]="$mode"
 done
 [ -f "$KIT/管理員用/SHA256SUMS" ] || die "成品資料夾裡沒有 管理員用/SHA256SUMS:$KIT"
 grep -qvE '^[0-9a-f]{64} [ *].+$' "$KIT/管理員用/SHA256SUMS" && die "管理員用/SHA256SUMS 的格式不對"
 mapfile -t FILES < <(sed -E 's/^[0-9a-f]{64} [ *]//' "$KIT/管理員用/SHA256SUMS")
 for f in "${FILES[@]}"; do kit_path_ok "$f" || die "管理員用/SHA256SUMS 裡的檔名不對:$f"; done
 FILES+=(管理員用/SHA256SUMS)
-(cd "$KIT" && sha256sum -c 管理員用/SHA256SUMS >/dev/null) || die "成品的 管理員用/SHA256SUMS 對不上，先重新產生"
+(cd -P -- "$KIT" && sha256sum -c 管理員用/SHA256SUMS >/dev/null) || die "成品的 管理員用/SHA256SUMS 對不上，先重新產生"
 
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 CHECK='set -e
@@ -75,7 +84,7 @@ writable_dir() {
     [ ! -L "$1" ] && [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]
 }
 writable_dir "$dir" || exit 1
-cd "$dir"
+cd -P "$dir"
 for f in "$@"; do
     up="$(dirname "$f")"
     while [ "$up" != . ]; do
@@ -141,7 +150,7 @@ rm 管理員用/SHA256SUMS
 remaining="$(ls -Aq 管理員用)"
 if [ -z "$remaining" ]; then rmdir 管理員用; fi'
     fi
-    (cd "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$code" "${FILES[@]}" || die "發佈到 $d 失敗"
+    (cd -P -- "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$code" "${FILES[@]}" || die "發佈到 $d 失敗"
     kit_remote "$d" || sync
     echo "  核對完成"
 done
