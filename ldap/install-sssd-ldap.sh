@@ -62,7 +62,7 @@ set -euo pipefail
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_NAS=""            # --nas,NAS 位址,例如 192.168.1.10(可寫成 帳號@IP)
-CFG_SCAN_USER=""  # 查詢帳號;空白 = 每次問
+CFG_SCAN_USER=""      # 查詢帳號;空白 = 每次問
 CFG_DOMAIN=""         # --domain,例如 example.com
 CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_ALLOW_GROUPS=""   # --allow-groups,例如 lab-admins,lab-users

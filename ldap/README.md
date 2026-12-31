@@ -87,13 +87,14 @@ sudo apt install ldap-utils
 
 ## 查詢帳號
 
-**各服務用自己的唯讀帳號**。查詢帳號沒有預設值。
+每個服務的查詢帳號各自指定,建議各用自己的唯讀帳號。`ldap/` 的腳本沒有預設的查詢帳號;用 `onboard.sh` 上線時,`onboard.conf` 的 `SCAN_USER` 要填實際的帳號,不要留範例值。
 
 | 服務 | 在哪裡指定 |
 | --- | --- |
 | 節點 sssd | `onboard.conf` 的 `SCAN_USER` 或 `--nas <查詢帳號>@<NAS>` |
 | `ldap-user.sh` / `init-nas-home.sh` | `--bind-user` 或 `onboard.conf` 的 `SCAN_USER` |
-| `install-all.sh` | `--scan-user` |
+| `install-all.sh` | `--scan-user`,沒給就問 |
+| `cleanup-ldap-user.sh` | `--nas <查詢帳號>@<NAS>`,沒寫就問 |
 | 歡迎信 | `welcome-mail.sh` 的 `--ldap-bind-user` |
 | RADIUS、Zabbix | 各自 compose 的 `LDAP_BIND_USER` |
 

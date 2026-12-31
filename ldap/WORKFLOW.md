@@ -37,7 +37,7 @@
 2. **群組**:LDAP 伺服器 → 群組，建立:
    - `<管理群組>`:可登入節點，可 sudo
    - `<使用者群組>`:可登入節點，不能 sudo
-3. **查詢帳號**。[各服務用自己的唯讀帳號](README.md#查詢帳號)，沒有預設值。在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 分別建立 `<查詢帳號>`(會問 LDAP 管理員密碼和它的新密碼):
+3. **查詢帳號**([在哪裡指定](README.md#查詢帳號)):在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 建立 `<查詢帳號>`(會問 LDAP 管理員密碼和它的新密碼):
 
 ```sh
 bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --bind-user <查詢帳號> add --user <查詢帳號>
