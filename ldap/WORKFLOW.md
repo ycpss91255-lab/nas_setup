@@ -37,13 +37,13 @@
 2. **群組**:LDAP 伺服器 → 群組，建立:
    - `<管理群組>`:可登入節點，可 sudo
    - `<使用者群組>`:可登入節點，不能 sudo
-3. **查詢帳號**:在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 建立 `ldap-reader`(會問 LDAP 管理員密碼和它的新密碼):
+3. **查詢帳號**。[各服務用自己的唯讀帳號](README.md#查詢帳號)，沒有預設值。在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 分別建立 `<查詢帳號>`(會問 LDAP 管理員密碼和它的新密碼):
 
 ```sh
-bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-reader
+bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --bind-user <查詢帳號> add --user <查詢帳號>
 ```
 
-   - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄(它的密碼會存在每台節點上)。
+   - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄。節點 sssd 的查詢帳號密碼會存在每台節點上。
 4. **讓 LDAP 帳號能用 NAS 網頁**:控制台 → 權限 → 網域安全認證 → LDAP 驗證 → 本機 NAS 上的 LDAP 伺服器。
    - LDAP 驗證選項選「僅限本機使用者」(SMB 只給本機帳號)。
 5. **使用者家目錄**:控制台 → 權限 → 使用者 → 進階設定 → 使用者家目錄，啟用。
