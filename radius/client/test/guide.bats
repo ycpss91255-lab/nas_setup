@@ -482,11 +482,105 @@ check_settings() {
     [[ "${help%%垃圾桶*}" == *一直要密碼*永久* ]]
 }
 
+multi_action_steps() {
+    python3 -I - "$1" <<'PY'
+import re, sys
+try:
+    lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+except (OSError, UnicodeDecodeError):
+    sys.exit(2)
+bad = [l for l in lines
+       if re.match(r"\d+\. ", l) and re.search(r"[，,、；→]|再|然後|並|接著|還沒|。.|點.*點",
+                                              re.sub(r"`[^`]*`|（[^）]*）", "", l))]
+print("\n".join(bad))
+sys.exit(0 if bad else 1)
+PY
+}
+
 @test "macOS 一直要密碼時依版本指引刪除描述檔" {
     help="$(sed -n '/一直要密碼/,$p' "$GUIDE/macOS與iPhone/連線說明-macOS.md")"
     [[ "$help" == *刪*描述檔* ]]
     grep -q 'macOS 13、14.*系統設定 → 隱私權與安全性 → 描述檔' <<< "$help"
     grep -q 'macOS 15 以上.*系統設定 → 一般 → 裝置管理' <<< "$help"
+}
+
+@test "macOS 與 iPhone 說明：沒有外部連結和圖片、編號步驟一行一個動作、確認內容先於安裝、macOS 15 才關專用位址、iPhone 先查位址後關專用位址、關完位址才算設定好、說明 anonymous 與信任憑證" {
+    for doc in "$GUIDE"/macOS與iPhone/*.md; do
+        run grep -nF -e '://' -e '![' "$doc"
+        [ "$status" -eq 1 ] || { echo "$output"; false; }
+        run multi_action_steps "$doc"
+        [ "$status" -eq 1 ] || { echo "$output"; false; }
+        run grep -nF -e '描述檔安裝完成就設定好了' -e '私密' "$doc"
+        [ "$status" -eq 1 ] || { echo "$output"; false; }
+        for phrase in anonymous 不在空中明文傳送帳號 '管理員會檢查是否有假的 Wi-Fi' 不在訊號範圍內; do
+            grep -Fq "$phrase" "$doc" || { echo "$doc 少了 $phrase"; false; }
+        done
+        trust="$(grep -F '信任這個憑證' "$doc")" || { echo "$doc"; false; }
+        [[ "$trust" != *$'\n'* && "$trust" == *"不是實驗室 Wi-Fi"*"選「取消」"*"告訴管理員"* &&
+            "$trust" != *"選「信任」"* ]] || { echo "$doc"; false; }
+        first="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 一鍵設定$/p' "$doc")"
+        quick="$(sed -n '/^## 一鍵設定$/,/^## 連不上$/p' "$doc")"
+        confirm="$(grep -nFm1 '確認內容只有 Wi-Fi 和憑證' <<< "$quick" | cut -d: -f1)"
+        install="$(grep -nFm1 '點「安裝」' <<< "$quick" | cut -d: -f1)"
+        [ "$confirm" -lt "$install" ]
+        case "$doc" in
+            *-iPhone.md)
+                copy="$(grep -nEm1 '^[0-9]+\. 抄下「Wi-Fi 位址」。$' <<< "$first" | cut -d: -f1)"
+                [ -n "$copy" ]
+                tail -n "+$((copy + 1))" <<< "$first" | grep -Eq '^[0-9]+\. 把位址交給管理者。$'
+                [[ "$first" != *"專用 Wi-Fi 位址"* ]]
+                edit="$(grep -nm1 '點.*「編輯」' <<< "$quick" | cut -d: -f1)"
+                info="$(grep -nFm1 'ⓘ' <<< "$quick" | cut -d: -f1)"
+                address="$(grep -nEm1 '^[0-9]+\. 點「專用 Wi-Fi 位址」。$' <<< "$quick" | cut -d: -f1)"
+                [ -n "$address" ]
+                sed -n "$((address + 1))p" <<< "$quick" | grep -Eq '^[0-9]+\. 選「關閉」。$'
+                tail -n "+$((address + 2))" <<< "$quick" | grep -Eq '^iOS 17 以前.*「專用 Wi-Fi 位址」.*開關.*關閉'
+                [ "$edit" -lt "$info" ]
+                [ "$info" -lt "$address" ]
+                run grep -nE '^[0-9]+\. .*抄下.*交給' "$doc"
+                [ "$status" -eq 1 ] || { echo "$output"; false; }
+                ;;
+            *-macOS.md)
+                [ "$(grep -cx '```sh' <<< "$first")" -eq 1 ]
+                block="$(sed -n '/^```sh$/,/^```$/p' <<< "$first")"
+                [ "$block" = $'```sh\nbash wifi-mac-macos.command --lang zh\n```' ]
+                run grep -nE '^[0-9]+\. macOS' <<< "$quick"
+                [ "$status" -eq 1 ] || { echo "$output"; false; }
+                note="$(grep -nm1 '^macOS 15 以上.*訊號範圍內' <<< "$quick" | cut -d: -f1)"
+                address="$(grep -nEm1 '^[0-9]+\. .*專用 Wi-Fi 位址' <<< "$quick" | cut -d: -f1)"
+                [ "$install" -lt "$note" ]
+                [ "$note" -lt "$address" ]
+                sed -n "${address}p" <<< "$quick" | grep -Eq '^[0-9]+\. .*關閉'
+                grep -Eq '^[0-9]+\. 點兩下描述檔' <<< "$quick"
+                ;;
+        esac
+        [ "$install" -lt "$address" ]
+        done_line="$(grep -nEm1 '^專用 Wi-Fi 位址關閉後才算設定好' <<< "$quick" | cut -d: -f1)"
+        [ -n "$done_line" ] || { echo "$doc 沒說關掉專用 Wi-Fi 位址才算設定好"; false; }
+        [ "$address" -lt "$done_line" ]
+        last_step="$(grep -nE '^[0-9]+\. ' <<< "$quick" | tail -n1 | cut -d: -f1)"
+        [ "$last_step" -lt "$done_line" ] || { echo "$doc 完成句不在最後一步之後"; false; }
+        [ "$(grep -c '設定好' <<< "$quick")" -eq 1 ]
+    done
+}
+
+@test "一行一個動作的檢查擋下一行寫兩個動作的步驟" {
+    for bad in '1. 點 A，點 B。' '1. 點 A、點 B。' '1. 點 A 再點 B。' '1. 點 A 然後點 B。' '1. 點 A → B。' '1. 點 A。點 B。' '1. 點 A 點 B。' '1. 打開 A 並點 B。' '1. 打開 A, 選 B。' '1. 還沒連上時點 A。'; do
+        printf '%s\n' "$bad" > "$T/bad.md"
+        run multi_action_steps "$T/bad.md"
+        [ "$status" -eq 0 ] || { echo "沒擋下：$bad"; false; }
+    done
+    printf '%s\n' '1. 點「一般」（macOS 13、14 改點「隱私權與安全性」）。' '2. 確認內容只有 Wi-Fi 和憑證 `Wi-Fi RADIUS CA`。' > "$T/good.md"
+    run multi_action_steps "$T/good.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "一行一個動作的檢查讀不到檔案或不是 UTF-8 時回 2，不當成通過" {
+    run multi_action_steps "$T/missing.md"
+    [ "$status" -eq 2 ]
+    printf '1. \xff\n' > "$T/bin.md"
+    run multi_action_steps "$T/bin.md"
+    [ "$status" -eq 2 ]
 }
 
 @test "說明沒有漏掉連線需要的設定值" {
@@ -498,7 +592,7 @@ check_settings() {
     grep -Fxq -- '- 除了安裝實驗室憑證那一次，之後連線若再跳出「信任這個憑證」，代表連到的可能不是實驗室 Wi-Fi，選「否」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
-        grep -q '私密 Wi-Fi 位址' "$doc"
+        grep -qF '專用 Wi-Fi 位址' "$doc"
         run grep -F '用這個資料夾的描述檔設定。' "$doc"
         [ "$status" -eq 1 ]
     done
