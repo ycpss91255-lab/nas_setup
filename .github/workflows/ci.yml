@@ -26,6 +26,7 @@ jobs:
       radius-windows: ${{ steps.diff.outputs.radius-windows }}
       log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
       monitor: ${{ steps.diff.outputs.monitor }}
+      welcome-mail: ${{ steps.diff.outputs.welcome-mail }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -68,6 +69,7 @@ jobs:
           flag radius-windows radius/client/test/windows.Tests.ps1 radius/client
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
           flag monitor monitor/test/zabbix-alert.sh monitor tools
+          flag welcome-mail welcome-mail/test/run.sh welcome-mail
 
   harness:
     runs-on: ubuntu-latest
@@ -284,9 +286,20 @@ jobs:
           persist-credentials: false
       - run: bash dns/test/run.sh
 
+  welcome-mail:
+    needs: changes
+    if: needs.changes.outputs.welcome-mail == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash welcome-mail/test/run.sh
+
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, radius-windows-kit, radius-windows, log-forwarder, monitor, dns]
+    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, radius-windows-kit, radius-windows, log-forwarder, monitor, dns, welcome-mail]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
