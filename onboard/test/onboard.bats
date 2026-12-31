@@ -1468,3 +1468,13 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     echo "$output"
     calls | grep -v 'sudo bash' | grep -q 'rm -f /tmp/onboard.rd/sudo.pw'
 }
+
+@test "onboard:dgx 類別不多開刪帳號那一段" {
+    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nLDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class dgx --name node-01 --login dgx --remove-account dgx
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! calls | grep -q -- '--from cleanup' || false
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
+}

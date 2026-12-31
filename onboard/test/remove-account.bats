@@ -89,3 +89,11 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     [[ "$output" != *"已刪除"* ]]
     rm -rf /home/installer
 }
+
+@test "remove-account:帳號已經合併成 LDAP 帳號(不在 /etc/passwd)時不用刪,結束碼 0" {
+    run r --user ldapuser --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"不是本機帳號"* ]]
+    ! calls | grep -q pkill || false
+}
