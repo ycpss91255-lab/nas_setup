@@ -144,6 +144,7 @@ docker run --rm --mount type=bind,src="$HOME/nas-home/",dst=/data ubuntu:24.04 l
   - `docker` 指令本身不用設。
 - `id` 看不到 `docker` 群組是正常的。
 - 系統的 docker(`/run/docker.sock`)只給管理帳號與系統服務，一般帳號連不上。
+- 要用自己的 docker 跑 GitLab CI，見[一般使用者自建 GitLab Runner](doc/gitlab-runner.md)。
 
 ## GPU
 
