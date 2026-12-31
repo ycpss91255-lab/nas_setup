@@ -249,7 +249,7 @@ wrap_first_service_op() {
     mv "$S/systemctl" "$S/systemctl.real"
     cat > "$S/systemctl" <<F
 #!/bin/bash
-case "\$1" in stop|restart) ;; *) exec "$S/systemctl.real" "\$@" ;; esac
+case "\$1" in ${2:-stop|restart}) ;; *) exec "$S/systemctl.real" "\$@" ;; esac
 [ ! -e "$S/first-op" ] || exec "$S/systemctl.real" "\$@"
 echo "\$*" > "$S/first-op"
 $1
@@ -290,12 +290,29 @@ prepare_upgrade() {
 @test "升級途中被 SIGTERM 中斷，還原舊設定、rsyslog 和 syslog.socket 都恢復" {
     prepare_upgrade
     wrap_first_service_op '"$S/systemctl.real" "$@"; kill -TERM "$PPID"; exit 0'
-    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.2 --port "$PORT" --timezone none
     echo "$output"; cat "$S/first-op" "$S/calls"
     [ "$status" -ne 0 ]
     cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
     rsyslog_running
     socket_not_left_stopped
+    [ "$(grep -cE '^restart rsyslog$' "$S/calls")" -eq 2 ]
+    logger -t some-noise -p user.err "MARK-ROLLBACK-OLD-DEST"
+    wait_mark MARK-ROLLBACK-OLD-DEST
+}
+
+@test "在 enable rsyslog 時被 SIGTERM 中斷，還原舊設定、不重啟原本的 rsyslog" {
+    prepare_upgrade
+    p="$(cat /run/rsyslogd.pid)"
+    wrap_first_service_op 'kill -TERM "$PPID"; exit 0' enable
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"; cat "$S/first-op" "$S/calls"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$S/first-op")" = "enable rsyslog" ]
+    cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
+    ! grep -qE '^restart( |$)' "$S/calls" || false
+    [ "$(cat /run/rsyslogd.pid)" = "$p" ]
+    rsyslog_running
 }
 
 wrap_rsyslogd() {
