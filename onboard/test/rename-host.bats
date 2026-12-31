@@ -139,7 +139,7 @@ export AS_ROOT=yes
 exec "$@"'
     stub ssh 'if [ "$1" = -G ]; then
     if [ -f "$T/ssh-wildcard" ]; then
-        exec /usr/bin/ssh -F "$HOME/config" "$@"
+        exec /usr/bin/ssh -F "${SSH_MAIN:-$HOME/config}" "$@"
     fi
     echo "user alice"
     grep -i "^IdentityFile " "$HOME/config" | tr A-Z a-z
@@ -273,7 +273,7 @@ case "$1" in
             *) exit 2 ;;
         esac ;;
     ls-files)
-        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit docs/hosts.md; do
+        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit docs/hosts.md node-1/node-2/x node-2/node-1/x; do
             [ -f "$f" ] || continue
             if [[ " $* " == *" -z "* ]]; then printf "%s\0" "$f"; else echo "$f"; fi
         done ;;
@@ -865,9 +865,9 @@ fake_dns() {
 case " $* " in
     *" -x "*|*" PTR "*) answer="${PTR:-node-2.lab.example}." ;;
     *" ip.lab.node-2 "*)
-        if grep -qwF ip.lab.node-2 "$N/dns"; then answer="${ALIAS_IP:-192.0.2.21}"
+        if [ -n "$ALIAS_IP" ] || grep -qwF ip.lab.node-2 "$N/dns"; then answer="${ALIAS_IP:-192.0.2.21}"
         else rcode=NXDOMAIN; fi ;;
-    *" node-2.lab.example "*) answer=192.0.2.21 ;;
+    *" node-2.lab.example "*) answer=${FQDN_IP:-192.0.2.21} ;;
     *" node-1.lab.example "*|*" ip.lab.node-1 "*)
         if [ -n "$OLD_IP" ]; then answer="$OLD_IP"
         else rcode="${OLD_RCODE:-NXDOMAIN}"; fi ;;
@@ -1400,4 +1400,157 @@ reject_missing_peer() {
     [[ "$output" == *node-2.md* ]]
     diff -r "$T/repo-before" "$G"
     if grep -qx mv "$T/events"; then false; fi
+}
+
+explicit_access_fixture() {
+    printf 'ops admins super\nteam users -\nother guests -\n' > "$N/access"
+    sed -i 's/host: node-1,/host: node-1, access: team,/' "$N/nodes.yml"
+    touch "$T/no-rule"
+}
+
+change_explicit_access() {
+    case "$1" in
+        label) sed -i 's/access: team/access: other/' "$N/nodes.yml" ;;
+        name) sed -i 's/^team /spare /' "$N/access" ;;
+        pattern) sed -i 's/^team users -$/team users box-.*/' "$N/access" ;;
+        group) sed -i 's/^team users -$/team guests -/' "$N/access" ;;
+        dashboard) sed -i 's/^team users -$/team users - dashboard/' "$N/access" ;;
+    esac
+}
+
+reject_explicit_access_resume() {
+    explicit_access_fixture
+    touch "$T/interrupt"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -qx node-2 "$N/zabbix"
+    grep -Fq 'access: team' "$N/nodes.yml"
+    python3 -c 'import json,sys; assert "zabbix-setup" in json.load(open(sys.argv[1]))["pending"]' "$STATE"
+    rm "$T/interrupt"
+    : > "$T/events"
+    change_explicit_access "$1"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *access* ]]
+    if grep -qx start "$T/events"; then false; fi
+}
+
+reject_explicit_access_check() {
+    explicit_access_fixture
+    apply_name
+    [ -s "$STATE" ]
+    rename_host check
+    change_explicit_access "$1"
+    check_failure access
+}
+
+@test "B10-2 labels.access 改指另一權限時續跑在 setup 前停止" {
+    reject_explicit_access_resume label
+}
+
+@test "B10-2 明確授權行的群組改變時續跑在 setup 前停止" {
+    reject_explicit_access_resume group
+}
+
+@test "B10-2 明確授權行新增 dashboard 時續跑在 setup 前停止" {
+    reject_explicit_access_resume dashboard
+}
+
+@test "B10-2 check 拒絕 labels.access 改指另一權限" {
+    reject_explicit_access_check label
+}
+
+@test "B10-2 check 拒絕明確授權行的群組改變" {
+    reject_explicit_access_check group
+}
+
+@test "B10-2 check 拒絕明確授權行新增 dashboard" {
+    reject_explicit_access_check dashboard
+}
+
+@test "B10-2 明確授權行改名時續跑在 setup 前停止" {
+    reject_explicit_access_resume name
+}
+
+@test "B10-2 check 拒絕明確授權行改名" {
+    reject_explicit_access_check name
+}
+
+@test "B10-2 明確授權行改成仍不命中的正規式時續跑在 setup 前停止" {
+    reject_explicit_access_resume pattern
+}
+
+@test "B10-2 check 拒絕明確授權行改成仍不命中的正規式" {
+    reject_explicit_access_check pattern
+}
+
+@test "B10-3 主設定萬用字元失效，只有代入預演站點檔才會改變 User，網路修改前停止" {
+    touch "$T/ssh-wildcard"
+    export SSH_MAIN="$HOME/.ssh/config"
+    printf 'Host lab.node-1*\n    User alice\nHost *\n    Include %s/site.inc\nHost *\n    User alice\n' "$HOME/.ssh" > "$SSH_MAIN"
+    printf 'Include %s/config\n' "$HOME" > "$HOME/.ssh/site.inc"
+    printf 'Host lab.node-1\n    User bob\n' > "$HOME/config"
+    # 舊名先命中 alice，新名目前也落在 alice。站點改名後新名會先命中 bob。
+    ssh -G lab.node-1 | grep -qx 'user alice'
+    ssh -G lab.node-2 | grep -qx 'user alice'
+    before="$(snapshot)"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh -G"* ]]
+    no_changes
+}
+
+@test "B10-4 有狀態檔且新名明文遺失時，舊名雜湊仍命中原金鑰也不能通過 check" {
+    keys="$HOME/.ssh/known_hosts"
+    ssh-keygen -q -t ed25519 -N '' -C test -f "$T/key"
+    printf 'node-1 %s\n' "$(cat "$T/key.pub")" > "$T/hash"
+    ssh-keygen -H -f "$T/hash"
+    grep -q '^|1|' "$T/hash"
+    sed -i '1s/^node-1,//' "$keys"
+    cat "$T/hash.old" "$T/hash" >> "$keys"
+    sed '1s/node-1/node-2/g;1s/alice@node-2/alice@node-1/;s/^node-1 /node-2 /' "$keys" > "$T/expected"
+    apply_name
+    [ -s "$STATE" ]
+    rename_host check
+    ssh-keygen -F node-2 -f "$keys" | grep -F "$(cat "$T/key.pub")"
+    sed -i '/^node-2 /d' "$keys"
+    ssh-keygen -F node-1 -f "$keys" | grep '^|1|' | grep -F "$(cat "$T/key.pub")"
+    run ssh-keygen -F node-2 -f "$keys"
+    [ "$status" -eq 1 ]
+    check_failure known_hosts
+}
+
+@test "B10-5 同批 git mv 兩個來源指向同一目的地，preflight 停止且整份 repo 不變" {
+    rm "$G/node-1"
+    mkdir -p "$G/node-1/node-2" "$G/node-2/node-1"
+    echo 'first node-1' > "$G/node-1/node-2/x"
+    echo 'second node-1' > "$G/node-2/node-1/x"
+    cp -a "$G" "$T/repo-before"
+    before="$(snapshot)"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    diff -r "$T/repo-before" "$G"
+    no_changes
+}
+
+reject_nas_answer() {
+    before="$(snapshot)"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep '^dig ' | grep -F '@192.0.2.53 ' | grep -F "$1"
+    no_changes
+}
+
+@test "B10-6 onboard 新 FQDN 在 NAS DNS 指到其他 IP，網路修改前停止" {
+    export FQDN_IP=192.0.2.99
+    reject_nas_answer node-2.lab.example
+}
+
+@test "B10-6 onboard 新別名在 NAS DNS 指到其他 IP，網路修改前停止" {
+    export ALIAS_IP=192.0.2.99
+    reject_nas_answer ip.lab.node-2
 }

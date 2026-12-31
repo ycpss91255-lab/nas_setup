@@ -36,11 +36,31 @@ if [ "$*" = "cat $T/nas/nm_dhcpd.conf" ] && [ -f "$T/after-del" ]; then
         check) exec sed s/node-02/node-20/g "$T/nas/nm_dhcpd.conf" ;;
     esac
 fi
+# 兩輪輪詢已逾時。第一次讀回仍拿到刪除前的快照，小幫手隨後才寫入。
+if [ -f "$T/taken" ] && [ "$(cat "$T/poll-count")" -ge 4 ]; then
+    req=$(cat "$T/taken")
+    if [ "$*" = "cat $T/nas/nm_dhcpd.conf" ]; then
+        cat "$T/nas/nm_dhcpd.conf" || exit 1
+    fi
+    mv "$T/deferred.req" "$req" || exit 1
+    rm "$T/taken"
+    H="$T/helper"
+    bash "$H/nas-dhcp-helper-root.sh" --conf "$H/helper.conf" run >> "$T/log/helper" 2>&1 || exit 1
+    id=${req##*/}
+    grep -qx status=ok "$H/results/${id%.req}.res" || exit 1
+    touch "$T/late-delete-done"
+    if [ "$*" = "cat $T/nas/nm_dhcpd.conf" ]; then exit 0; fi
+fi
 if [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
     H="$T/helper"
     for req in "$H"/requests/*.req; do
         [ -f "$req" ] || continue
         cat "$req" >> "$T/log/requests"
+        if [ "${DEL_FAULT:-}" = late ] && grep -q '^del node-01 ' "$req"; then
+            mv "$req" "$T/deferred.req" || exit 1
+            echo "$req" > "$T/taken"
+            continue
+        fi
         if [ -n "${TERM_GROUP:-}" ]; then
             touch "$T/interrupted"
             kill -TERM -- "-$TERM_GROUP"
@@ -98,10 +118,17 @@ if [ -n "$rev" ]; then
 else
     out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts")"
 fi
+if [ -n "$name" ] && [ "$name" = "${DNS_CONFLICT:-}" ] && [[ "$all" == *" @192.0.2.2 "* ]]; then
+    out=192.0.2.99
+elif [ "${DNS_EXTRA_AFTER_WRITE:-}" = yes ] && [ "$name" = node-03.lab.example ] && [ "$out" = 192.0.2.21 ]; then
+    out+=$'\n192.0.2.99'
+    touch "$T/multiple-answers"
+fi
 if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
 elif [ -n "$out" ]; then
     echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+    if [[ "$all" == *" +answer "* ]]; then echo "$out"; fi
 else
     echo ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1"
 fi
@@ -1711,4 +1738,104 @@ reject_wildcard_profile_change() {
 
 @test "B9-5 新名脫離萬用字元使 ssh -G hostkeyalias 改變時在 DHCP 前停止且不修改" {
     reject_wildcard_profile_change 'HostKeyAlias lab-key'
+}
+
+@test "B10-1 小幫手逾時後才刪掉舊保留，結束前須補上新保留或還原並可續跑" {
+    HWAIT=2 rename_fixture
+    export DEL_FAULT=late
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ -f "$T/late-delete-done" ]
+    if [ "$status" -ne 0 ]; then
+        [ -s "$T/backup/rename-host/node-01-node-03.state" ]
+        if grep -q node-01 "$T/nas/nm_dhcpd.conf"; then
+            reservations_for node-01
+        else
+            reservations_for node-03
+        fi
+        unset DEL_FAULT
+        ahh rename node-01 node-03
+    fi
+    reservations_for node-03
+    grep -Fqx '#dev_name "node-03";' "$T/nas/dhcpd_eth0.conf"
+}
+
+rename_no_changes() {
+    [ "$(rename_snapshot)" = "$before" ]
+    [ ! -s "$T/log/requests" ]
+    [ -z "$(ls -A "$T/backup")" ]
+}
+
+reject_main_ssh_change() {
+    rename_fixture
+    printf 'Host lab.node-01\n    Port 22\n' > "$ssh_file"
+    printf 'Host lab.node-*\n    %s\nHost *\n    Include %s/site.inc\n' "$1" "$HOME/.ssh" > "$HOME/.ssh/config"
+    printf 'Include %s/config.d/*.conf\n' "$HOME/.ssh" > "$HOME/.ssh/site.inc"
+    if [ "${2:-}" = resume ]; then
+        state="$T/backup/rename-host/node-01-box-03.state"
+        mkdir -p "$T/backup/rename-host"
+        # 先以不會失效的規則建立狀態，再將主設定縮小到舊名前綴。
+        sed -i 's/^Host lab.node-\*$/Host lab.*/' "$HOME/.ssh/config"
+        python3 /repo/network/rename_state.py init "$state" node-01 box-03 "" "$ssh_file" lab lab.example node-01 02:00:00:00:01:01 192.0.2.21
+        sed -i 's/^Host lab.\*$/Host lab.node-*/' "$HOME/.ssh/config"
+        cp "$state" "$T/state-before"
+    fi
+    before="$(rename_snapshot)"
+    run ahh rename node-01 box-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh -G"* ]]
+    if [ "${2:-}" = resume ]; then
+        cmp "$state" "$T/state-before"
+        [ "$(rename_snapshot)" = "$before" ]
+        [ ! -s "$T/log/requests" ]
+    else
+        rename_no_changes
+    fi
+}
+
+@test "B10-3 已有狀態檔時仍須在 DHCP 前檢查主設定與 Include 鏈" {
+    reject_main_ssh_change 'User alice' resume
+}
+
+@test "B10-3 Include 站點明列舊名但新名失去主設定萬用字元的 User，DHCP 前停止" {
+    reject_main_ssh_change 'User alice'
+}
+
+@test "B10-3 Include 站點明列舊名但新名失去主設定萬用字元的 IdentityFile，DHCP 前停止" {
+    reject_main_ssh_change 'IdentityFile ~/.ssh/lab'
+}
+
+@test "B10-3 Include 站點明列舊名但新名失去主設定萬用字元的 HostKeyAlias，DHCP 前停止" {
+    reject_main_ssh_change 'HostKeyAlias lab-key'
+}
+
+reject_dns_conflict() {
+    rename_fixture
+    export DNS_CONFLICT="$1"
+    before="$(rename_snapshot)"
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep '^dig ' "$T/log/calls" | grep -F '@192.0.2.2 ' | grep -F "$1"
+    rename_no_changes
+}
+
+@test "B10-6 NAS DNS 另有來源把新 FQDN 指到其他 IP，DHCP 前停止" {
+    reject_dns_conflict node-03.lab.example
+}
+
+@test "B10-6 NAS DNS 另有來源把新別名指到其他 IP，DHCP 前停止" {
+    reject_dns_conflict ip.lab.node-03
+}
+
+@test "B10-6 wait_dns 寫入後第一筆 A 正確但第二筆不同不得完成改名" {
+    rename_fixture
+    export DNS_EXTRA_AFTER_WRITE=yes
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ -f "$T/multiple-answers" ]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *DNS* ]]
+    python3 -c 'import json,sys; assert "dns" in json.load(open(sys.argv[1]))["pending"]' "$T/backup/rename-host/node-01-node-03.state"
 }
