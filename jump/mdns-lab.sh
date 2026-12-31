@@ -24,6 +24,7 @@ grep_q() { grep "$@" >/dev/null; }
 
 R="${SR_ROOT:-}"
 AVAHI_CONF="$R/etc/avahi/avahi-daemon.conf"
+PENDING="$R/var/lib/mdns-lab/restart-pending"
 PKGS=(avahi-daemon libnss-mdns)
 UNITS=(avahi-daemon.service avahi-daemon.socket)
 MDNS_MAC4=01:00:5e:00:00:fb
@@ -58,7 +59,8 @@ find_lab_if() {
 }
 
 installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *" ok installed" ]]; }
-masked() { [ "$(systemctl is-enabled "$1" 2>/dev/null || true)" = masked ]; }
+masked() { [[ "$(systemctl is-enabled "$1" 2>/dev/null || true)" == masked* ]]; }
+any_masked() { local u; for u in "${UNITS[@]}"; do masked "$u" && return 0; done; return 1; }
 
 set_allow() {
     local tmp
@@ -71,45 +73,59 @@ set_allow() {
         { print }' "$AVAHI_CONF" > "$tmp"; then
         rm -f "$tmp"; die "無法產生新的 $AVAHI_CONF"
     fi
-    if cmp -s "$tmp" "$AVAHI_CONF"; then rm -f "$tmp"; return 1; fi
+    local rc=0
+    cmp -s "$tmp" "$AVAHI_CONF" || rc=$?
+    [ "$rc" -le 1 ] || { rm -f "$tmp"; die "無法比對 $AVAHI_CONF"; }
+    [ "$rc" -eq 1 ] || { rm -f "$tmp"; return 1; }
     if ! { chmod --reference="$AVAHI_CONF" "$tmp" && chown --reference="$AVAHI_CONF" "$tmp" && mv -f "$tmp" "$AVAHI_CONF"; }; then
         rm -f "$tmp"; die "無法寫入 $AVAHI_CONF"
     fi
     log "$AVAHI_CONF:allow-interfaces=${1:-(已移除)}"
+    return 0
 }
+
+mark_pending() { mkdir -p "$(dirname "$PENDING")" && : > "$PENDING" || die "無法寫入 $PENDING"; }
 
 current_allow() {
     awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF" 2>/dev/null || true
 }
 
-mdns_member() { ip maddr show dev "$1" 2>/dev/null | grep_q -e "$MDNS_MAC4" -e "$MDNS_MAC6"; }
+has_mdns() { grep_q -e "$MDNS_MAC4" -e "$MDNS_MAC6" <<< "$1"; }
 
-still_masked() { [ "$?" -eq 0 ] || echo "錯誤:avahi-daemon 保持遮蔽(不會廣播),修正後重跑 here" >&2; }
+on_exit() {
+    [ "$?" -ne 0 ] || return 0
+    if any_masked; then
+        echo "錯誤:avahi-daemon 已停止並保持遮蔽(不會廣播),修正後重跑 here" >&2
+    else
+        echo "錯誤:here 沒有完成，修正後重跑 here" >&2
+    fi
+}
 
 cmd_here() {
-    local lab p u changed=0 missing=()
+    local lab p u missing=()
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     lab="$(find_lab_if)"
     for p in "${PKGS[@]}"; do installed "$p" || missing+=("$p"); done
+    trap on_exit EXIT
     if [ "${#missing[@]}" -gt 0 ]; then
-        log "安裝 ${missing[*]},設定好只在 $lab 廣播之前先遮蔽 avahi-daemon"
-        trap still_masked EXIT
-        systemctl mask "${UNITS[@]}"
+        log "安裝 ${missing[*]},設定好只在 $lab 廣播之前先停止並遮蔽 avahi-daemon"
+        systemctl mask --now "${UNITS[@]}"
         apt-get update -q || die "apt-get update 失敗"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${missing[@]}" </dev/null \
             || die "安裝 ${missing[*]} 失敗"
     fi
-    if set_allow "$lab"; then changed=1; fi
+    if set_allow "$lab"; then mark_pending; fi
     for u in "${UNITS[@]}"; do
         if masked "$u"; then systemctl unmask "$u"; fi
     done
-    trap - EXIT
-    systemctl is-enabled -q avahi-daemon.service || systemctl enable avahi-daemon.service
     if ! systemctl is-active -q avahi-daemon.service; then
         systemctl enable --now avahi-daemon.service
-    elif [ "$changed" -eq 1 ]; then
-        systemctl restart avahi-daemon.service
+    else
+        systemctl is-enabled -q avahi-daemon.service || systemctl enable avahi-daemon.service
+        [ ! -e "$PENDING" ] || systemctl restart avahi-daemon.service
     fi
+    rm -f "$PENDING"
+    trap - EXIT
     log "mDNS 只在 $lab 廣播"
 }
 
@@ -118,7 +134,7 @@ ok() { echo "OK $*"; }
 ng() { echo "NG $*"; RC=1; }
 
 cmd_check() {
-    local lab=""
+    local lab="" maddr
     if lab="$(find_lab_if 0 2>/dev/null)"; then ok "實驗室網卡 $lab"; else ng "找不到 MAC $LAB_MAC 的網卡"; fi
     systemctl is-active -q avahi-daemon.service && ok "avahi-daemon 執行中" || ng "avahi-daemon 沒有執行"
     systemctl is-enabled -q avahi-daemon.service && ok "avahi-daemon 開機啟動" || ng "avahi-daemon 沒有 enable"
@@ -127,13 +143,17 @@ cmd_check() {
     else
         ng "avahi 的 allow-interfaces 不是實驗室網卡:${AVAHI_CONF}"
     fi
-    if [ -n "$lab" ] && mdns_member "$lab"; then ok "$lab 加入 mDNS 群組"; else ng "${lab:-實驗室網卡} 沒有加入 mDNS 群組"; fi
-    if ! ip link show dev "$CORP_IF" >/dev/null 2>&1; then
-        ng "找不到 $CORP_IF"
-    elif mdns_member "$CORP_IF"; then
-        ng "$CORP_IF 加入了 mDNS 群組(會收發 UDP 5353)"
+    if [ -n "$lab" ] && maddr="$(ip maddr show dev "$lab" 2>/dev/null)" && has_mdns "$maddr"; then
+        ok "$lab 有 mDNS 的 multicast MAC"
     else
-        ok "$CORP_IF 沒有加入 mDNS 群組(IPv4、IPv6)"
+        ng "${lab:-實驗室網卡} 沒有 mDNS 的 multicast MAC"
+    fi
+    if ! maddr="$(ip maddr show dev "$CORP_IF" 2>/dev/null)"; then
+        ng "讀不到 $CORP_IF 的 multicast 群組"
+    elif has_mdns "$maddr"; then
+        ng "$CORP_IF 有 mDNS 的 multicast MAC(UDP 5353)"
+    else
+        ok "$CORP_IF 沒有 mDNS 的 multicast MAC(IPv4、IPv6)"
     fi
     return "$RC"
 }
@@ -141,7 +161,9 @@ cmd_check() {
 cmd_remove() {
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -f "$AVAHI_CONF" ] || { log "沒有 $AVAHI_CONF,不用移除"; return 0; }
-    if set_allow ""; then systemctl try-restart avahi-daemon.service; fi
+    if set_allow ""; then mark_pending; fi
+    [ ! -e "$PENDING" ] || systemctl try-restart avahi-daemon.service
+    rm -f "$PENDING"
     log "已移除 allow-interfaces,avahi 會在所有網卡廣播"
 }
 

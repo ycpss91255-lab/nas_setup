@@ -263,9 +263,9 @@ sudo bash jump/mdns-lab.sh here --config jump/split-routing.conf
 bash jump/mdns-lab.sh check --config jump/split-routing.conf
 ```
 
-- `here`:安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。要安裝套件時先遮蔽 `avahi-daemon` 的 service 與 socket,設定寫好才解除遮蔽並啟用，避免裝好的那一刻在公司側廣播。安裝或寫設定失敗時保持遮蔽(不會廣播),修正後重跑 `here` 即可。設定有變才重啟 `avahi-daemon`(包括原本就在執行、這次只補裝 `libnss-mdns` 的情況),重跑不改任何東西。設定檔用同目錄的暫存檔替換，保留原本的權限。找不到實驗室網卡或找到不只一張時停止，不安裝。
-- `check`:唯讀，逐項印出 `OK`/`NG`:找得到實驗室網卡(不等待)、`avahi-daemon` 執行中且開機啟動、`allow-interfaces` 是實驗室網卡、實驗室網卡有加入 mDNS 群組、`CORP_IF` 沒有加入 mDNS 群組(IPv4、IPv6)。avahi 的 socket 綁在所有位址的 UDP 5353,用 `ss` 看不出廣播在哪張網卡，所以改看 multicast 群組;公司側實際有沒有 mDNS 封包，要在跳板機上用 `tcpdump -ni <CORP_IF> udp port 5353` 確認。
-- `remove`:移除 `allow-interfaces`,有變才重啟 `avahi-daemon`;套件不移除。之後 avahi 會在所有網卡(含公司側)廣播，不要公司側廣播就執行 `sudo systemctl disable --now avahi-daemon.service avahi-daemon.socket`。
+- `here`:安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。要安裝套件時先停止並遮蔽 `avahi-daemon` 的 service 與 socket(`mask --now`),設定寫好才解除遮蔽並啟用，避免裝好的那一刻在公司側廣播。安裝或寫設定失敗時 avahi 保持停止與遮蔽(不會廣播),修正後重跑 `here` 即可。`here` 會解除這兩個 unit 的遮蔽，管理者原本自己設的遮蔽也一樣。設定有變才重啟 `avahi-daemon`;設定寫好但重啟沒成功時會留下 `/var/lib/mdns-lab/restart-pending`,重跑時照樣重啟。重跑不改任何東西。設定檔用同目錄的暫存檔替換，保留原本的權限。找不到實驗室網卡或找到不只一張時停止，不安裝。
+- `check`:唯讀，逐項印出 `OK`/`NG`:找得到實驗室網卡(不等待)、`avahi-daemon` 執行中且開機啟動、`allow-interfaces` 是實驗室網卡、實驗室網卡有 mDNS 的 multicast MAC、`CORP_IF` 沒有(IPv4、IPv6;讀不到也算 NG)。avahi 的 socket 綁在所有位址的 UDP 5353,用 `ss` 看不出廣播在哪張網卡，所以改看 multicast MAC。這是間接指標，跳板機有沒有從公司側送出 mDNS 封包，要用 `tcpdump -ni <CORP_IF> -Q out udp port 5353` 確認。
+- `remove`:移除 `allow-interfaces`,有變才重啟 `avahi-daemon`;套件不移除，也不解除 `here` 失敗時留下的遮蔽(要放棄就 `sudo systemctl unmask avahi-daemon.service avahi-daemon.socket`)。之後 avahi 會在所有網卡(含公司側)廣播，不要公司側廣播就執行 `sudo systemctl disable --now avahi-daemon.service avahi-daemon.socket`。
 
 ```bash
 sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
