@@ -1614,3 +1614,33 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
     ! grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days'
 }
+
+@test "onboard here:要併入 LDAP 的帳號還是本機帳號時,cleanup 停下不刪" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    useradd -M mergeme
+    run h --class cluster --from cleanup --remove-account mergeme --merge-to-ldap Mergeme --admin-key-checked
+    userdel mergeme
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"還沒有併入"* ]]
+    ! grep -q remove-account "$T/log/steps" 2>/dev/null || false
+}
+
+@test "onboard:--bind-pw-file 放在 repo 裡時停止,不連線" {
+    pw_stubs
+    printf 'z\n' > "$R/onboard/bind-password"; chmod 600 "$R/onboard/bind-password"
+    run pw_remote --bind-pw-file "$R/onboard/bind-password"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! calls | grep -q '^ssh' || false
+}
+
+@test "onboard:cleanup 前的步驟都跳過時,直接做 cleanup" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --from gpu-exporter --skip gpu-exporter --remove-account installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 1 ]
+    calls | grep 'onboard/onboard.sh here' | grep -q -- '--from cleanup'
+}

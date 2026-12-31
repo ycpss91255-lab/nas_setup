@@ -27,6 +27,7 @@ ADMIN_PUBKEY=$T/key.pub
 PERSONAL=homes:nas-home
 SHARED=lab-share:nas-lab-share
 NAS_NFS_ADMIN=nasadmin
+LDAP_CHECK_USER=alice
 CLASS_gpu_ALLOW=grp-a
 CLASS_gpu_SUDO=grp-a
 CLASS_gpu_DOCKER=skip
@@ -616,4 +617,59 @@ L
     run two
     [ "$status" -eq 0 ]
     ! grep -q -- '--remove-account' "$T/log/steps" || false
+}
+
+@test "new-host:第二台失敗時,接續指令只剩沒做完的主機和它的參數,並保留 --yes" {
+    echo "box-02 1" > "$T/onboard-rc"
+    run two --login installer --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA --hostkey-fp box-02=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    echo "$output"
+    [ "$status" -eq 1 ]
+    retry="$(grep 'new-host.sh .*--from hostname' <<< "$output")"
+    [[ "$retry" == *"box-02 02:00:00:00:00:02 --from hostname --yes" ]]
+    [[ "$retry" == *"--hostkey-fp box-02="* ]]
+    [[ "$retry" != *box-01* ]]
+}
+
+@test "new-host:第一台等 docker、第二台失敗時,兩台的接續指令都印" {
+    printf 'box-01 3\nbox-02 1\n' > "$T/onboard-rc"
+    run two --login installer
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep 'new-host.sh .*--from hostname' <<< "$output" | grep -q box-02
+    w="$(grep 'new-host.sh .*--from rootless' <<< "$output")"
+    [[ "$w" == *box-01* && "$w" != *box-02* ]]
+}
+
+@test "new-host:沒給 --yes 時接續指令不帶 --yes" {
+    echo "box-01 1" > "$T/onboard-rc"
+    run script -qec "bash /repo/onboard/new-host.sh --config $T/onboard.conf --add-host-config $T/add-host.conf --class gpu box-01 02:00:00:00:00:01" /dev/null <<< y
+    echo "$output"
+    grep -q -- '--from hostname' <<< "$output"
+    [[ "$output" != *"--yes"* ]]
+}
+
+@test "new-host:安裝帳號和 LDAP_CHECK_USER 同名又沒給 --merge-to-ldap 時,開始前就停下說明" {
+    run two --login alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--merge-to-ldap alice"* ]]
+    [ ! -s "$T/log/steps" ]
+    run two --login alice --merge-to-ldap alice
+    [ "$status" -eq 0 ]
+}
+
+@test "new-host:要刪安裝帳號但設定檔沒有 LDAP_CHECK_USER 時,開始前就停下說明" {
+    sed -i '/^LDAP_CHECK_USER=/d' "$T/onboard.conf"
+    run two --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"LDAP_CHECK_USER"* ]]
+    [ ! -s "$T/log/steps" ]
+    run two --login installer --skip cleanup
+    [ "$status" -eq 0 ]
+}
+
+@test "new-host:--help 說明不用人守著時也要給 --nas-user 和 --hostkey-fp" {
+    run bash /repo/onboard/new-host.sh --help
+    grep -q '不用人.*--nas-user.*--hostkey-fp' <<< "$output"
 }
