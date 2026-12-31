@@ -83,6 +83,7 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 NOTHING_MARK="cleanup-ldap-user: nothing-left"
 
 SUBID_FILES=(/etc/subuid /etc/subgid)
+MOUNTINFO="${MOUNTINFO:-/proc/self/mountinfo}"
 LINGER_FILES=(/etc/rootless-docker/auto-linger /etc/rootless-docker/no-linger)
 
 matching_lines() {
@@ -195,14 +196,23 @@ clean_here() {
     valid_name "$u" && [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$MIN_ID" ] || die "參數不正確:$u $uid"
     ! is_local "$u" || die "${u} 是本機帳號,不處理"
 
-    local data="/var/lib/rootless-docker/$uid" unit="user@$uid.service" reason state
+    local data="/var/lib/rootless-docker/$uid" unit="user@$uid.service" reason state ent
+    if command -v sss_cache >/dev/null; then
+        sss_cache -u "$u" 2>/dev/null || true
+    fi
+    if ent="$(getent passwd "$uid")" && [ "${ent%%:*}" = "$u" ]; then
+        die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
+    fi
     reason="$(check_uid_owner "$u" "$uid")" || die "$reason"
     [ ! -L "$data" ] || die "$data 是連結,停止"
     if [ -e "$data" ]; then
         [ -d "$data" ] || die "$data 不是目錄,停止"
         [ "$(stat -c %u "$data")" = "$uid" ] || die "$data 的擁有者不是 uid $uid,停止"
     fi
-    if [ -d "$home" ] && [ ! -L "$home" ]; then
+    awk -v data="$data" '$5 == data || index($5, data "/") == 1 { exit 1 }' "$MOUNTINFO" \
+        || die "$data 本身或底下有掛載點,或無法讀取 $MOUNTINFO,停止"
+    if [ -e "$home" ] || [ -L "$home" ]; then
+        [ -d "$home" ] && [ ! -L "$home" ] || die "${home} 不是一般目錄(可能是連結),停止"
         [ "$(stat -c %u "$home")" = "$uid" ] || die "${home} 的擁有者不是 uid ${uid},停止"
     fi
     if [ -e "/var/lib/systemd/linger/${u}" ]; then
