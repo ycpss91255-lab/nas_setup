@@ -132,6 +132,30 @@ EOF
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
 
+@test "同名環境變數不能取代必填參數" {
+    for ((i=0; i<${#args[@]}; i+=2)); do
+        key=${args[i]#--}
+        key=${key^^}
+        run env "${key//-/_}=${args[i+1]}" bash "$script" install "${args[@]:0:i}" "${args[@]:i+2}"
+        [ "$status" -eq 2 ]
+        [[ "$output" == "Missing ${args[i]}" ]]
+    done
+    [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+}
+
+@test "check、remove 和 send 拒絕 install 專用參數" {
+    for action in check remove send; do
+        base=(--nas "$target")
+        if [[ $action == send ]]; then base+=(--user alice); fi
+        for ((i=2; i<${#args[@]}; i+=2)); do
+            run bash "$script" "$action" "${base[@]}" "${args[@]:i:2}"
+            [ "$status" -eq 2 ]
+            [[ "$output" == "Unknown option ${args[i]}" ]]
+        done
+    done
+    [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+}
+
 @test "check 和 remove 要指定 NAS" {
     for action in check remove; do
         run bash "$script" "$action"
