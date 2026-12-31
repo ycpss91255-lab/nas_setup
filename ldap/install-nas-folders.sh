@@ -348,19 +348,22 @@ release_mount() {
 }
 
 write_fstab() {
-    local i tmp m keep src old=()
+    local i tmp m keep src old=() target="$FSTAB"
+    if [ -L "$FSTAB" ]; then
+        target="$(readlink -f "$FSTAB")" && [ -f "$target" ] || die "無法解析 $FSTAB,沒有修改"
+    fi
     BUSY=()
     log "更新 $FSTAB(自動掛載到 ${MNT_BASE}/)"
     while read -r m; do old+=("$m"); done < <(
         {
-            awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/ {print $2}' "$FSTAB" \
+            awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/ {print $2}' "$target" \
                 | awk -v b="${MNT_BASE}/" 'index($1, b)==1'
             live_mounts | awk '{print $1}'
         } | sort -u)
-    [ -f "${FSTAB}.bak-nas-folders" ] || cp -a "$FSTAB" "${FSTAB}.bak-nas-folders"
-    tmp="$(mktemp "${FSTAB}.new.XXXXXX")"
-    cp -a "$FSTAB" "$tmp"
-    awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"
+    [ -f "${FSTAB}.bak-nas-folders" ] || cp -a "$target" "${FSTAB}.bak-nas-folders"
+    tmp="$(mktemp "${target}.new.XXXXXX")"
+    cp -a "$target" "$tmp"
+    awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$target" > "$tmp"
     {
         echo "$FSTAB_BEGIN"
         for i in "${!P_FOLDER[@]}"; do
@@ -373,14 +376,14 @@ write_fstab() {
         [ -d "${MNT_BASE}/${P_FOLDER[$i]}" ] || install -d -m0755 "${MNT_BASE}/${P_FOLDER[$i]}"
     done
     if ! findmnt --verify --tab-file "$tmp" >/dev/null 2>&1; then
-        if findmnt --verify --tab-file "$FSTAB" >/dev/null 2>&1; then
+        if findmnt --verify --tab-file "$target" >/dev/null 2>&1; then
             findmnt --verify --tab-file "$tmp" >&2 || true
             rm -f "$tmp"
             die "新的 fstab 沒有通過 findmnt --verify,沒有修改 $FSTAB"
         fi
         warn "$FSTAB 原本就沒有通過 findmnt --verify(不是這次造成的),請檢查"
     fi
-    mv "$tmp" "$FSTAB"
+    mv "$tmp" "$target"
     # drop mounts that are not in the config any more or point to another NAS
     for m in "${old[@]}"; do
         keep=0; src="$(live_source "$m")"
