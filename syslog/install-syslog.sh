@@ -193,15 +193,6 @@ set_timezone() {
 
 clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
 
-stop_rsyslog() {
-    if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
-        systemctl stop syslog.socket >/dev/null 2>&1 || die "無法停止 syslog.socket"
-        systemctl stop rsyslog || die "無法停止 rsyslog"
-    else
-        return 1
-    fi
-}
-
 restart_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl enable rsyslog >/dev/null 2>&1 || true
@@ -244,8 +235,7 @@ rollback_install() {
     fi
     rm -f "$CONF_TMP"
     [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
-    if [ "$RSYSLOG_STOPPED" -eq 1 ]; then systemctl start syslog.socket; fi
-    if [ "$RSYSLOG_STOPPED" -eq 1 ] || [ "$CONF_SWAPPED" -eq 1 ]; then restart_rsyslog; fi
+    if [ "$CONF_SWAPPED" -eq 1 ]; then restart_rsyslog; fi
 }
 
 install_here() {
@@ -265,7 +255,7 @@ install_here() {
     if set_timezone "$TZONE"; then tz_changed=1; fi
 
     local tmp
-    CONF_OLD=""; CONF_SWAPPED=0; RSYSLOG_STOPPED=0
+    CONF_OLD=""; CONF_SWAPPED=0
     tmp="$(mktemp)"
     render_conf "$NAS_HOST" "$PORT" > "$tmp"
     if [ -f "$CONF" ] && cmp -s "$tmp" "$CONF"; then
@@ -279,10 +269,6 @@ install_here() {
         trap 'exit 143' TERM
         trap 'exit 130' INT
         trap 'exit 129' HUP
-        if [ -f "$CONF" ]; then
-            RSYSLOG_STOPPED=1
-            stop_rsyslog || RSYSLOG_STOPPED=0
-        fi
         if [ -f "$CONF" ]; then CONF_OLD="$(mktemp)"; cp -a "$CONF" "$CONF_OLD"; fi
         CONF_SWAPPED=1
         install -m 644 "$tmp" "$CONF"
