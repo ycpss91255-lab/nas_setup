@@ -61,10 +61,17 @@ outage=$(config_path OUTAGE_DIR)
 secret=$(config_path ROUTER_PASSWORD_FILE)
 
 if [[ $action == install ]]; then
-    for key in PING_TARGETS SYSLOG_HOST ROUTER_URL ROUTER_USER; do
-        value=$(sed -n "s/^$key=//p" "$conf" | tr -d "\"'[:space:]")
-        [[ -n $value ]] || die "$key 不可空白"
-    done
+    key=$(
+        . "$conf" >/dev/null 2>&1 || exit 1
+        for key in PING_TARGETS SYSLOG_HOST ROUTER_URL ROUTER_USER; do
+            value=${!key-}
+            if [[ -z ${value//[[:space:]]/} ]]; then
+                printf '%s' "$key"
+                break
+            fi
+        done
+    ) || die '無法載入設定檔'
+    [[ -z $key ]] || die "$key 不可空白"
 fi
 
 if [[ $action != check ]]; then
