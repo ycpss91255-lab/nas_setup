@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'TXT'
-新增或移除一台實驗室主機的固定 IP 與名稱。只要給名稱和 MAC,其他都自動處理:
+新增、改名或移除一台實驗室主機的固定 IP 與名稱。只要給名稱和 MAC,其他都自動處理:
   1. 自動挑一個沒人用的保留 IP(對照 NAS 的 DHCP 保留、DNS、這台電腦的 hosts,再 ping / 看 ARP)
   2. NAS 內建 DHCP 伺服器加一筆保留(和網頁上「保留的 IP」是同一個設定)。預設交給 NAS 上的
      DHCP 小幫手(nas-dhcp-helper.sh install 裝一次),不用登入網頁、不用密碼和驗證碼;
@@ -16,6 +16,7 @@ usage() {
 用法:
   bash add-host.sh add    <名稱> <MAC> [<名稱> <MAC> ...] [選項]
   bash add-host.sh add    --hosts 名稱=MAC,名稱=MAC,... [選項]
+  bash add-host.sh rename <舊> <新> [--dry-run] [--yes] [--config FILE]
   bash add-host.sh remove <名稱> [選項]
 
 選項:
@@ -61,6 +62,9 @@ HOSTS_ARG=""
 declare -A C=()
 
 cleanup() {
+    if [ "${RESTORE_SSH:-0}" = 1 ] && cmp -s "${C[SSH_CONF]}" "$WORK/ssh.new"; then
+        write_local "$WORK/ssh.orig" "${C[SSH_CONF]}" "$WORK/ssh.new"
+    fi
     if [ -n "$PENDING" ]; then rssh "rm -f $PENDING" >/dev/null 2>&1 || true; fi
     if [ -n "$SID" ] && [ "$INHERIT" = 0 ]; then qcurl 10 "${BASE}/cgi-bin/authLogout.cgi" "logout=1&del_client=1&user=${NAS_USER}&sid=${SID}" >/dev/null 2>&1 || true; fi
     [ -z "$WORK" ] || rm -rf "$WORK"
@@ -118,11 +122,16 @@ if [ "$ACTION" = add ] && [ ${#pos[@]} -gt 3 ]; then
 fi
 case "$ACTION" in
     add)    [ ${#pos[@]} -eq 3 ] || die "add 要給 <名稱> <MAC>"; NAME="${pos[1]}"; MAC="${pos[2]}" ;;
+    rename)
+        [ ${#pos[@]} -eq 3 ] || die "rename 要給 <舊> <新>"
+        NAME="${pos[1]}"; NEW="${pos[2]}"
+        [[ "$NEW" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "名稱不合規則:$NEW"
+        [ "$NAME" != "$NEW" ] || die "名稱相同" ;;
     remove) [ ${#pos[@]} -eq 2 ] || die "remove 要給 <名稱>"; NAME="${pos[1]}" ;;
     *)      usage 1 ;;
 esac
 
-[[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "名稱不合規則(小寫英數字與 -,不能用 - 開頭或結尾):$NAME"
+[[ "$ACTION" = rename && "$NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || [[ "$NAME" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "名稱不合規則(小寫英數字與 -,不能用 - 開頭或結尾):$NAME"
 
 valid_ip() {
     local IFS=. o a
@@ -181,6 +190,9 @@ if [ "${C[DHCP_MODE]}" = helper ]; then
     [ -n "${C[HELPER_DIR]}" ] || die "DHCP_MODE=helper 時設定檔要有 HELPER_DIR(NAS 上 DHCP 小幫手的資料夾)"
     [[ "${C[HELPER_DIR]}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "設定檔的 HELPER_DIR 要是絕對路徑，只能有英數字和 ._/-"
     [[ "${C[HELPER_WAIT]}" =~ ^[0-9]{1,4}$ ]] || die "設定檔的 HELPER_WAIT 要是秒數"
+    if [ "$ACTION" = rename ]; then
+        [[ "$NAME$NEW" != *[A-Z]* && ${#NEW} -le 32 ]] || die "DHCP 小幫手只接受 32 字以內的小寫名稱"
+    fi
     [ "${#NAME}" -le 32 ] || die "DHCP 小幫手只接受 32 字以內的名稱:$NAME"
     for ((i=0; i<${#MULTI[@]}; i+=2)); do
         [ "${#MULTI[i]}" -le 32 ] || die "DHCP 小幫手只接受 32 字以內的名稱:${MULTI[i]}(全部都沒有做)"
@@ -229,6 +241,7 @@ fi
 LOCAL_FILES=("${C[HOSTS_FILE]}" "${C[SSH_CONF]}")
 [ -z "${C[HOSTS_LIST]}" ] || LOCAL_FILES+=("${C[HOSTS_LIST]}")
 for f in "${LOCAL_FILES[@]}"; do
+    if [ "$ACTION" = rename ] && [ "$f" = "${C[HOSTS_FILE]}" ] && [ ! -e "$f" ]; then continue; fi
     [ -r "$f" ] || die "讀不到 $f"
     [ "$DRY" = 1 ] || [ -w "$f" ] || die "沒辦法寫入 $f"
 done
@@ -407,6 +420,7 @@ backup() {
     [ -z "${C[HOSTS_LIST]}" ] || cp "$WORK/hl.orig" "$BK/$(basename "${C[HOSTS_LIST]}")"
     chmod 600 "$BK"/*
     log "備份:$BK"
+    if [ "$ACTION" = rename ] && [ -n "${ADD_HOST_BACKUP_RECORD:-}" ]; then printf "%s\n" "$BK" > "$ADD_HOST_BACKUP_RECORD"; fi
 }
 
 lock() {
@@ -533,13 +547,14 @@ wait_dhcp() {
         if fetch_to "${C[DHCP_CONF]}" "$WORK/nm.after"; then
             present=0
             "${PY[@]}" dhcp-parse "$WORK/nm.after" "${C[DHCP_IF]}" 2>/dev/null | grep -qxF "res|${NAME}|${mac}|${ip}" && present=1
-            if { [ "$act" = add ] && [ "$present" = 1 ]; } || { [ "$act" = remove ] && [ "$present" = 0 ]; }; then break; fi
+            if { [ "$act" != remove ] && [ "$present" = 1 ]; } || { [ "$act" = remove ] && [ "$present" = 0 ]; }; then break; fi
         fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
     if ! out="$("${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/nm.after" "${C[DHCP_IF]}" "$act" "$NAME" "$mac" "$ip")"; then
         die "NAS 的 DHCP 設定和預期不同(備份在 $BK):"$'\n'"$out"
     fi
+    [[ "$act" != rename:* ]] || act=add
     verify_dhcpd "$act" "$mac" "$ip" 1
 }
 
@@ -621,7 +636,7 @@ recheck() {
         fetch_to "${C[${f%%:*}]}" "$WORK/re.${f#*:}" || die "讀不到 NAS 的 ${C[${f%%:*}]}"
         cmp -s "$WORK/re.${f#*:}" "$WORK/${f#*:}" || die "NAS 的 ${C[${f%%:*}]} 在確認期間被改過，沒有修改;請重跑"
     done
-    cmp -s "${C[HOSTS_FILE]}" "$WORK/ws.orig" || die "${C[HOSTS_FILE]} 在確認期間被改過，沒有修改;請重跑"
+    { [ "$ACTION" = rename ] && [ ! -e "${C[HOSTS_FILE]}" ]; } || cmp -s "${C[HOSTS_FILE]}" "$WORK/ws.orig" || die "${C[HOSTS_FILE]} 在確認期間被改過，沒有修改;請重跑"
     cmp -s "${C[SSH_CONF]}" "$WORK/ssh.orig" || die "${C[SSH_CONF]} 在確認期間被改過，沒有修改;請重跑"
     [ -z "${C[HOSTS_LIST]}" ] || cmp -s "${C[HOSTS_LIST]}" "$WORK/hl.orig" || die "${C[HOSTS_LIST]} 在確認期間被改過，沒有修改;請重跑"
 }
@@ -753,13 +768,143 @@ fi
 [ "$DRY" = 1 ] || lock
 fetch_nas
 parse_dhcp
-cp "${C[HOSTS_FILE]}" "$WORK/ws.orig"
+if [ "$ACTION" != rename ] || [ -e "${C[HOSTS_FILE]}" ]; then cp "${C[HOSTS_FILE]}" "$WORK/ws.orig"; else : > "$WORK/ws.orig"; fi
 cp "${C[SSH_CONF]}" "$WORK/ssh.orig"
 if [ -n "${C[HOSTS_LIST]}" ]; then cp "${C[HOSTS_LIST]}" "$WORK/hl.orig"; else : > "$WORK/hl.orig"; fi
 pairs "$WORK/lab.hosts" > "$WORK/dns.pairs"
 pairs "$WORK/ws.orig" > "$WORK/ws.pairs"
 FAILS=()
 NEED=()
+
+rename_request() (
+    NAME="$2"
+    STARTED=0
+    dhcp_apply "$1" "$MAC" "$IP"
+)
+
+rename_dhcp() {
+    local rejected=0 response previous="$NAME"
+    OLDPID="$(dhcpd_pid)"
+    if ! response="$(rename_request POST "$NEW" 2>&1)"; then
+        if [ "${C[DHCP_MODE]}" = helper ]; then
+            [[ "$response" == *"已經保留給別的項目($NAME $MAC $IP)"* ]] || die "$response"
+        else
+            [[ "$response" == *"NAS 拒絕"* || "$response" == *"NAS 回報 DHCP 設定失敗"* ]] || die "$response"
+        fi
+        rejected=1
+    fi
+    fetch_to "${C[DHCP_CONF]}" "$WORK/current" || die "無法確認 DHCP 狀態"
+    if "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" "rename:$NAME" "$NEW" "$MAC" "$IP" >/dev/null; then
+        return
+    fi
+    if [ "$rejected" = 1 ]; then
+        cmp -s "$WORK/current" "$WORK/nm.conf" || die "DHCP 保留已改變，停止刪除"
+    else
+        "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" add "$NEW" "$MAC" "$IP" || die "DHCP 狀態不符"
+    fi
+    rename_request DELETE "$NAME" || die "刪除 $NAME 失敗"
+    fetch_to "${C[DHCP_CONF]}" "$WORK/current" || die "無法讀回 DHCP"
+    if "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" "rename:$NAME" "$NEW" "$MAC" "$IP" >/dev/null; then
+        return
+    fi
+    "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP" || die "刪除後 DHCP 狀態不符"
+    if ! (rename_request POST "$NEW" && NAME="$NEW" wait_dhcp "rename:$previous" "$MAC" "$IP"); then
+        fetch_to "${C[DHCP_CONF]}" "$WORK/current" || die "新增後無法確認 DHCP，備份:$BK"
+        "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP" || die "DHCP 有其他變動，停止還原，備份:$BK"
+        rename_request POST "$NAME" || die "新增 $NEW 失敗，還原 $NAME 也失敗，備份:$BK"
+        wait_dhcp add "$MAC" "$IP"
+        die "新增 $NEW 失敗，已加回 $NAME"
+    fi
+    DHCP_VERIFIED=1
+}
+
+ssh_profile() {
+    local user target g alias
+    local -a opts
+    while IFS= read -r user; do
+        opts=()
+        [ -z "$user" ] || opts=(-l "$user")
+        for target in "$1" "${C[SSH_PREFIX]}.$1"; do
+            g="$(ssh -G "${opts[@]}" "$target" 2>/dev/null)" || return 1
+            alias="$(ssh_val hostkeyalias "$g")"
+            case "$alias" in
+                "$1"|*."$1") alias="${alias%"$1"}$NEW" ;;
+                "$1.${C[DOMAIN]}") alias="$NEW.${C[DOMAIN]}" ;;
+            esac
+            printf '%s|%s|%s\n' "$(ssh_val user "$g")" "$(ssh_ids "$g")" "$alias"
+        done
+    done < "$WORK/ssh.orig.users"
+}
+
+rename_host() {
+    local row kind base old="$NAME"
+    DHCP_VERIFIED=0
+    if row="$(res_by 0 "$NAME")"; then
+        if res_by 0 "$NEW" >/dev/null; then die "$NEW 已有 DHCP 保留"; fi
+        NEED+=(dhcp)
+    else
+        row="$(res_by 0 "$NEW")" || die "找不到 $NAME 或 $NEW 的 DHCP 保留"
+    fi
+    IFS='|' read -r _ MAC IP <<< "$row"
+    helper_ip_ok "$IP" || die "$WHY"
+    for kind in dns hosts ssh list; do
+        case "$kind" in
+            dns) base=lab.hosts ;;
+            hosts) base=ws.orig ;;
+            ssh) base=ssh.orig ;;
+            list) base=hl.orig ;;
+        esac
+        "${PY[@]}" rename "$kind" "$WORK/$base" "$NAME" "$NEW" "$IP" "${C[DOMAIN]}" "${C[HOSTS_PREFIX]}" "${C[SSH_PREFIX]}" > "$WORK/$kind.new" || die "無法改名 $kind"
+        cmp -s "$WORK/$base" "$WORK/$kind.new" || NEED+=("$kind")
+    done
+    log "$NAME -> $NEW ($MAC $IP) 需要修改:${NEED[*]}"
+    [ "$DRY" = 0 ] || return 0
+    if [ "${#NEED[@]}" -gt 0 ]; then
+        if has dhcp; then login; fi
+        confirm
+        recheck
+        STARTED=1
+        backup
+        if has ssh || has dhcp; then
+            ssh_profile "$NAME" > "$WORK/before" || die "ssh -G $NAME 失敗"
+            if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}" "$WORK/ssh.orig"; fi
+            if ! ssh_profile "$NEW" > "$WORK/after" || ! cmp -s "$WORK/before" "$WORK/after"; then
+                if has ssh; then write_local "$WORK/ssh.orig" "${C[SSH_CONF]}" "$WORK/ssh.new"; fi
+                die "ssh -G 帳號、金鑰或 HostKeyAlias 不同，已還原"
+            fi
+        fi
+        if has dhcp; then
+            if has ssh; then RESTORE_SSH=1; fi
+            rename_dhcp
+            RESTORE_SSH=0
+        fi
+    fi
+    NAME="$NEW"
+    if has dhcp; then
+        [ "${DHCP_VERIFIED:-0}" = 1 ] || wait_dhcp "rename:$old" "$MAC" "$IP"
+    else
+        verify_dhcpd add "$MAC" "$IP"
+    fi
+    if has dns; then put_dns "$WORK/dns.new"; fi
+    if has hosts; then write_local "$WORK/hosts.new" "${C[HOSTS_FILE]}" "$WORK/ws.orig"; fi
+    if has list; then write_local "$WORK/list.new" "${C[HOSTS_LIST]}" "$WORK/hl.orig"; fi
+    wait_dns absent "$IP"
+    FQDN="$NEW.${C[DOMAIN]}"
+    wait_dns present "$IP"
+    if [ -e "${C[HOSTS_FILE]}" ] && grep -Fq "${C[HOSTS_PREFIX]}.$NEW" "$WORK/hosts.new"; then
+        WNAME="${C[HOSTS_PREFIX]}.$NEW"
+        wait_hosts present "$IP"
+    fi
+    ssh_profile "$NEW" >/dev/null || die "ssh -G $NEW 失敗"
+    check_list present
+    report_fails "$old -> $NEW 驗證失敗"
+    notify "rename $old -> $NEW $MAC $IP 完成"
+}
+
+if [ "$ACTION" = rename ]; then
+    rename_host
+    exit 0
+fi
 
 if [ "$ACTION" = add ]; then
     IP=""; SRC=""; HAVE_DHCP=0

@@ -7,6 +7,7 @@ DHCP 保留預設交給 NAS 上的 [DHCP 小幫手](nas-dhcp-helper.md)(先用 `
 ## 目錄
 
 - [新增主機(只要 MAC 和名稱)](#新增主機只要-mac-和名稱)
+- [改名](#改名)
 - [移除主機](#移除主機)
 - [設定檔](#設定檔)
 - [會改哪些地方](#會改哪些地方)
@@ -35,6 +36,24 @@ bash network/add-host.sh add node-05 02:00:00:00:00:05
 - 要指定 IP:加 `--ip 192.0.2.30`(一樣會檢查有沒有人用)。
 - 做完後，主機重開機或重新連線就會拿到這個 IP。
 - 同一個名稱和 MAC 再跑一次不會改任何東西;上次中途失敗時，再跑一次會補完缺的部分。
+
+## 改名
+
+完整改名請使用[已上線主機改名](../onboard/rename-host.md)。只處理網路與管理端設定時，先預演。
+
+```bash
+bash network/add-host.sh rename node-1 node-2 --dry-run
+```
+
+確認保留的 MAC、IP 後執行。
+
+```bash
+bash network/add-host.sh rename node-1 node-2 --yes
+```
+
+可加 `--config FILE`。新名被其他主機使用就停止。helper 和 api 都先嘗試沿用 MAC、IP 加入新名。拒絕重複保留時，確認原設定未變再刪舊、加新，這段時間保留可能短暫中斷。新增失敗會嘗試加回舊名並報錯。完成後讀回 DHCP，驗證 DNS 新名正反解與舊名消失。
+
+同步更新 DNS 同列別名、存在的本機 hosts、SSH 設定和已設定的 HOSTS_LIST。保留萬用字元，對短名和前綴名逐一比對預設帳號與 Match 中明列帳號的 ssh -G 結果。帳號、金鑰路徑或換名後的 HostKeyAlias 不符時還原 SSH 設定並停止。單獨執行會保留 BACKUP_DIR 下的備份。可用原參數重跑。
 
 ## 移除主機
 

@@ -7,6 +7,7 @@ usage() {
 
 用法:
   sudo bash mdns.sh here  先確認名稱沒被別台使用，安裝套件、只在實體網卡啟用 mDNS(可以重複執行)
+  bash mdns.sh check --name NAME  只檢查指定名稱是否被別台使用
   bash mdns.sh check      檢查套件、服務、allow-interfaces 與廣播名稱
 TXT
     exit "${1:-1}"
@@ -187,10 +188,16 @@ host="$(hostname)" || die "無法取得主機名"
 host="${host%%.*}"
 
 cmd="${1:-}"
+if [ "$cmd" = check ] && [ "${2:-}" = --name ] && [ "$#" = 3 ]; then
+    [[ "$3" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || die "名稱不合規則"
+    host="$3"
+    cmd=probe
+    shift 2
+fi
 [ "$#" -le 1 ] || die "不認得的參數:$2(請看 --help)"
 case "$cmd" in
     here) [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)" ;;
-    check) ;;
+    check|probe) ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
 esac
@@ -231,6 +238,7 @@ else
     done
     [ "${#srcs[@]}" -gt 0 ] || die "$want 沒有 IPv4 位址，無法檢查 $host.local 是否已被使用"
     ensure_name_free "$host.local" "${srcs[@]}"
+    [ "$cmd" != probe ] || exit 0
     if [ "${#missing[@]}" -gt 0 ]; then
         log "安裝 ${missing[*]},設定好只在實體網卡廣播之前先停止並遮蔽 avahi-daemon"
         systemctl mask --now "${UNITS[@]}" || die "無法遮蔽 avahi-daemon"

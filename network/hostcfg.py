@@ -103,7 +103,11 @@ def cmd_dhcp_check(old, new, ifname, action, name, mac, ip):
         before = set(reservations(os_[s], ifname))
         after = set(reservations(ns[s], ifname))
         entry = (name, mac, ip)
-        if action == "add":
+        if action.startswith("rename:"):
+            expect = (before - {(action.split(":")[1], mac, ip)}) | {entry}
+            if entry not in after or len(after) != len(reservations(ns[s], ifname)):
+                problems.append("DHCP 改名失敗或保留重複")
+        elif action == "add":
             expect = before | {entry}
             if entry not in after:
                 problems.append("NAS 沒有寫入保留 %s %s %s" % entry)
@@ -466,7 +470,60 @@ def cmd_asd_result():
     sys.exit(1)
 
 
+def rename_config(kind, path, old, new, ip, domain, prefix, ssh_prefix):
+    names = {old: new, old + "." + domain: new + "." + domain,
+             prefix + "." + old: prefix + "." + new, ssh_prefix + "." + old: ssh_prefix + "." + new}
+    seen = set()
+    users = {""}
+
+    def replace(m):
+        key = m[0].lstrip("!")
+        seen.add(key)
+        return m[0][:len(m[0]) - len(key)] + names.get(key, key)
+
+    def patterns(value):
+        return re.sub(r"[^\s,\x22']+", replace, value)
+
+    def match_field(m):
+        field, value = m.groups()
+        if field.strip().lower() == "user":
+            users.update(u.lstrip("!") for u in value.split(",") if re.fullmatch(r"!?[\w.-]+", u))
+            return m[0]
+        return field + patterns(value)
+
+    out = []
+    for line in read(path).splitlines(True):
+        body, sep, comment = line.partition("#")
+        parts = body.split()
+        if parts and kind in ("dns", "hosts"):
+            if set(parts[1:]).intersection(set(names) | set(names.values())):
+                if parts[0] != ip:
+                    fail(f"{path}: {old} 或 {new} 指向其他 IP {parts[0]}")
+                body = patterns(body)
+        elif parts and kind == "ssh":
+            if parts[0].lower() in ("host", "hostkeyalias", "hostname"):
+                head = re.match(r"\s*\S+\s*", body)[0]
+                body = head + patterns(body[len(head):])
+            elif parts[0].lower() == "match":
+                body = re.sub(r"(?i)\b(originalhost\s+|user\s+)(\S+)", match_field, body)
+        elif parts and kind == "list":
+            if parts[0] in (old, new) and parts[1:] != [ssh_prefix + "." + parts[0]]:
+                fail(f"主機清單目標不符: {body}")
+            body = patterns(body)
+        out.append(body + sep + comment)
+    if kind in ("ssh", "list") and seen.intersection(names) and seen.intersection(names.values()):
+        fail(f"{path}: {new} 已被使用")
+    if kind == "dns" and not {old + "." + domain, new + "." + domain} & seen:
+        fail(f"DNS 找不到 {old} 或 {new}")
+    if kind == "ssh":
+        with open(path + ".users", "w") as f:
+            for user in sorted(users):
+                print(user, file=f)
+    sys.stdout.write("".join(out))
+
+
 CMDS = {
+    "rename": (rename_config, 8),
     "dhcp-parse": (cmd_dhcp_parse, 2),
     "dhcp-check": (cmd_dhcp_check, 7),
     "dhcpd-candidate": (cmd_dhcpd_candidate, 4),
