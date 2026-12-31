@@ -48,11 +48,24 @@ if [ -n "${BASH_VERSION:-}" ]; then
         *i*)
             HISTTIMEFORMAT='%F %T '
             shopt -s histappend
-            case "${PROMPT_COMMAND:-}" in
-                *"history -a"*) ;;
-                *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
-}history -a" ;;
-            esac
+            __nas_hook='__nas_rc=$?; history -a; case $- in *e*) ;; *) (exit "$__nas_rc") ;; esac'
+            if eval '(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))' &&
+                [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+                eval 'for __nas_cmd in "${PROMPT_COMMAND[@]}"; do
+                    case "$__nas_cmd" in
+                        *"history -a"*) __nas_hook=; break ;;
+                    esac
+                done
+                if [ -n "$__nas_hook" ]; then PROMPT_COMMAND+=("$__nas_hook"); fi'
+                unset __nas_cmd
+            else
+                case "${PROMPT_COMMAND:-}" in
+                    *"history -a"*) ;;
+                    *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND
+}$__nas_hook" ;;
+                esac
+            fi
+            unset __nas_hook
             ;;
     esac
 fi
@@ -172,20 +185,26 @@ CONF
 }
 
 install_filter() {
-    local old='' content
+    local old='' content validate=yes
+    mkdir -p /etc/rsyslog.d
     if ! command -v rsyslogd >/dev/null; then
-        log "未安裝 rsyslogd,略過稽核轉送過濾設定"
+        validate=no
+        log "未安裝 rsyslogd，裝好後重跑 host-audit.sh here"
+    fi
+    if ! content="$(render_filter "$1")"; then
+        [ "$validate" = no ] || die "讀不到 NAS syslog 目的地或連接埠"
+        content="$(render_filter no)"
+    fi
+    if cmp -s "$FILTER" <<< "$content"; then
         return 0
     fi
-    mkdir -p /etc/rsyslog.d
-    content="$(render_filter "$1")" || die "讀不到 NAS syslog 目的地或連接埠"
-    if cmp -s "$FILTER" <<< "$content"; then return 0; fi
-    if [ -f "$FILTER" ]; then
+    if [ "$validate" = yes ] && [ -f "$FILTER" ]; then
         old="$(mktemp)"
         cp -a "$FILTER" "$old"
     fi
     printf '%s\n' "$content" > "$FILTER"
     chmod 644 "$FILTER"
+    [ "$validate" = yes ] || return 0
     if ! rsyslogd -N1; then
         if [ -n "$old" ]; then
             cp -a "$old" "$FILTER"
@@ -230,7 +249,9 @@ restart_auditd() {
 here() {
     local cmdline status rules plugin_changed
     cmdline="$(cat /proc/cmdline)"
-    [[ ! "$cmdline" =~ (^|[[:space:]])audit=0([[:space:]]|$) ]] || die "核心不支援稽核(audit=0)"
+    if [[ "$cmdline" =~ (^|[[:space:]])(audit=(0|off))([[:space:]]|$) ]]; then
+        die "核心不支援稽核(${BASH_REMATCH[2]})"
+    fi
     if ! command -v auditctl >/dev/null || { [ ! -x /usr/sbin/audisp-syslog ] && [ ! -x /sbin/audisp-syslog ]; }; then
         log "安裝 auditd"
         apt_q update
@@ -239,8 +260,13 @@ here() {
             apt_q install audispd-plugins
         fi
     fi
-    status="$(auditctl -s 2>/dev/null)" || die "核心不支援稽核或無法讀取狀態(auditctl -s)"
-    grep -Eq '^enabled[[:space:]]+[12]([[:space:]]|$)' <<< "$status" || die "核心不支援稽核或尚未啟用"
+    local attempt
+    for attempt in 1 2; do
+        status="$(auditctl -s 2>/dev/null)" || die "核心不支援稽核或無法讀取狀態(auditctl -s)"
+        grep -Eq '^enabled[[:space:]]+[12]([[:space:]]|$)' <<< "$status" && break
+        [ "$attempt" = 1 ] || die "核心不支援稽核或尚未啟用"
+        systemctl enable --now auditd || true
+    done
     find_plugin
     install_filter "$1"
     configure_plugin "$1"
