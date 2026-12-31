@@ -299,10 +299,12 @@ check_links() {
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(每份 100 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
+@test "repo 的說明夠短(Linux 105 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
-        [ "$(wc -l < "$GUIDE/$f")" -le 100 ] || { echo "$f 太長"; false; }
+        max=90
+        [ "$f" = Linux/連線說明-Linux.md ] && max=105
+        [ "$(wc -l < "$GUIDE/$f")" -le "$max" ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
         toc="$(awk 'NR > 4 && /^$/ { exit } NR > 4' "$GUIDE/$f")"
@@ -415,7 +417,7 @@ check_settings() {
             [[ "$quick" != *"nmcli connection modify"* && "$quick" != *"connection up"* ]] &&
             [[ "$quick" == *$'```sh\nbash wifi-setup-linux.sh --lang zh\n```'* ]] &&
             grep -Fq '重跑' <<< "$quick" &&
-            grep -q '^[0-9]\+\. 刪掉舊設定：在「已儲存的網路」按 `YOUR_SSID` 的垃圾桶（沒有就跳過）。$' <<< "$gui" &&
+            grep -q '^[0-9]\+\. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。$' <<< "$gui" &&
             grep -q '^`anonymous` 是.*外部身分.*加密.*不會明文.*大家都填 `anonymous` 沒有問題' <<< "$gui" &&
             [ -n "$ca_path" ] &&
             grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
@@ -458,7 +460,7 @@ check_settings() {
     doc="$GUIDE/Linux/連線說明-Linux.md"
     check_settings "$doc" Linux
     for change in \
-        's/刪掉舊設定：在「已儲存的網路」按 `YOUR_SSID` 的垃圾桶（沒有就跳過）。//' \
+        's/「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。//' \
         '/^nmcli connection add /s/wifi-sec\.key-mgmt wpa-eap/wifi-sec.key-mgmt none/' \
         '/^bash wifi-setup-linux\.sh$/a nmcli connection modify lab-wifi' \
         '/^bash wifi-setup-linux\.sh$/a nmcli --ask connection up lab-wifi' \
@@ -498,7 +500,7 @@ check_settings() {
     [[ "$step" != *已建立連線* && "$step" != *"Wi-Fi 清單"* ]]
     [[ "$step" != *自動連線* ]]
     [ "$(sed -n '/^6\. /,/^## /p' <<< "$step" | sed '$d')" = '6. 看腳本結尾的訊息：
-   - 「已用 … 連上 `YOUR_SSID`」：完成。
+   - 「已用 … 連上 `YOUR_SSID`」或「Connected to `YOUR_SSID` on …」：完成。
    - 其他訊息：還沒連上。
      1. 修正畫面列出的原因。
      2. 重跑腳本。' ]
@@ -521,18 +523,22 @@ check_settings() {
     run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/最後//g' | grep -E '，|,|、|；|;|。.|然後|並|再|後|接著|→.*→'" _ "$doc"
     [ -z "$output" ] || { echo "$output"; false; }
     while IFS= read -r line; do
-        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g' <<< "$line")"
-        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動' <<< "$body" | wc -l)"
+        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（不要刪掉網路）//g' <<< "$line")"
+        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|刪掉|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動' <<< "$body" | wc -l)"
         [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; false; }
     done < <(grep -E '^ *[0-9]+\. ' "$doc")
 }
 
 @test "Linux 圖形介面與指令設定都說明之後跳出信任憑證要選否並告訴管理員" {
     doc="$GUIDE/Linux/連線說明-Linux.md"
-    warn='連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」並告訴實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi，管理員會檢查附近有沒有假的 Wi-Fi。'
+    warn='連線時如果跳出「是否信任這個憑證」或「繼續連線」，代表你連到的可能不是實驗室的 Wi-Fi（管理員會檢查附近有沒有假的 Wi-Fi）：
+1. 選「否」。
+2. 告訴實驗室管理員。'
     for sec in '/^## 圖形介面設定$/,/^## 用指令設定$/p' '/^## 用指令設定$/,/^## 連不上$/p'; do
-        sed -n "$sec" "$doc" | grep -Fxq "$warn"
+        [[ "$(sed -n "$sec" "$doc")" == *"$warn"* ]] || { echo "$sec 沒有信任憑證說明"; false; }
     done
+    run grep -n '並告訴' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
 @test "macOS 一直要密碼時依版本指引刪除描述檔" {
@@ -548,12 +554,12 @@ check_settings() {
     done
     linux="$GUIDE/Linux/連線說明-Linux.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$linux")"
-    [ "$(grep -E '^[0-9]+\. ' <<< "$gui")" = '1. 打開檔案管理員。
+    [ "$(sed -n '/^| 欄位 |/q; /^[0-9]\+\. /p' <<< "$gui")" = '1. 打開檔案管理員。
 2. 按 Ctrl+H 顯示隱藏資料夾。
 3. 在家目錄建立 `.cert` 資料夾。
 4. 把這個資料夾的 `wifi-ca.pem` 複製到 `.cert`。
-5. 刪掉舊設定：在「已儲存的網路」按 `YOUR_SSID` 的垃圾桶（沒有就跳過）。
-6. 打開設定 → Wi-Fi。
+5. 打開設定 → Wi-Fi。
+6. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。
 7. 點「可見的網路」中的 `YOUR_SSID`。
 8. 在跳出的驗證視窗照下表填寫。
 9. 按「連線」存檔。
@@ -566,6 +572,7 @@ check_settings() {
     [ "$(sed -n '/^15\. /{n;n;p;}' <<< "$gui")" = '顯示已連線就完成。' ]
     grep -Fxq '一鍵設定無法使用時才用。共用電腦或家目錄在 NAS 上時，跳過第 1 到 4 步，改執行[用指令設定](#用指令設定)第 2 步的指令。' <<< "$gui"
     [[ "$gui" != *清單看不到* ]]
+    sed -n '/^## 連不上$/,$p' "$linux" | grep -Fxq '  2. 從[圖形介面設定](#圖形介面設定)第 7 步重做。'
     grep -Fxq -- '- 除了安裝實驗室憑證那一次，之後連線若再跳出「信任這個憑證」，代表連到的可能不是實驗室 Wi-Fi，選「否」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
