@@ -1687,3 +1687,28 @@ SSH
     [ "$(rename_snapshot)" = "$before" ]
     [ ! -s "$T/log/qts" ]
 }
+
+reject_wildcard_profile_change() {
+    api_rename_fixture
+    printf 'Host lab.node-*\n    %s\n' "$1" > "$ssh_file"
+    before="$(rename_snapshot)"
+    run ah rename node-01 box-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh -G"* ]]
+    [ "$(rename_snapshot)" = "$before" ]
+    [ ! -s "$T/log/qts" ]
+    [ -z "$(ls -A "$T/backup")" ]
+}
+
+@test "B9-5 新名脫離萬用字元使 ssh -G user 改變時在 DHCP 前停止且不修改" {
+    reject_wildcard_profile_change 'User alice'
+}
+
+@test "B9-5 新名脫離萬用字元使 ssh -G identityfile 改變時在 DHCP 前停止且不修改" {
+    reject_wildcard_profile_change 'IdentityFile ~/.ssh/lab'
+}
+
+@test "B9-5 新名脫離萬用字元使 ssh -G hostkeyalias 改變時在 DHCP 前停止且不修改" {
+    reject_wildcard_profile_change 'HostKeyAlias lab-key'
+}

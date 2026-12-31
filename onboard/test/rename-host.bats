@@ -21,7 +21,7 @@ setup() {
     printf 'Host lab.node-1\n' > "$HOME/config"
     printf 'node-1 lab.node-1\n' > "$HOME/list"
     printf 'node-1 node-10\n' | tee "$G/node-1" "$G/history/audit" "$G/untracked" > "$HOME/readme"
-    printf 'alice bob node-1|node-10\nbob alice node-.*\n' > "$N/access"
+    printf 'alice bob node-1|node-10\nbob alice node-.*\nops admins super\n' > "$N/access"
     printf -- "- targets: ['node-1.lab.example:9100']\n  labels: {host: node-1, gpu: jetson}\n" > "$N/nodes.yml"
     cat > "$HOME/.ssh/known_hosts" <<'KEYS'
 node-1,node-1.lab.example,ip.lab.node-1,lab.node-1 ssh-ed25519 AAAAalice alice@node-1
@@ -80,6 +80,9 @@ fake_host() {
 case "$*" in
     "here --name node-2")
         [ "$AS_ROOT" = yes ] || exit 1
+        if [ -f "$T/cut-hostname" ]; then
+            cp "$STATE" "$T/state-before-hostname" || exit 1
+        fi
         bak="$R/etc/hosts.bak-$(date +%Y%m%d)"
         if [ ! -e "$bak" ]; then
             cp "$R/etc/hosts" "$bak" || exit 1
@@ -87,7 +90,13 @@ case "$*" in
         fi
         sed -i -E "s/^127[.]0[.]1[.]1[[:space:]].*/127.0.1.1 node-2/" "$R/etc/hosts" || exit 1
         echo hostname >> "$T/events"
-        echo node-2 > "$R/etc/hostname" ;;
+        echo node-2 > "$R/etc/hostname"
+        if [ -f "$T/cut-hostname" ]; then
+            # 中斷遠端包裝程式，讓 finally 沒機會補回別名。
+            [ "$(readlink "/proc/$PPID/cwd")" = "$PWD" ] || exit 1
+            [[ "$PWD" == /tmp/rename-host.* ]] || exit 1
+            kill -KILL "$PPID" || exit 1
+        fi ;;
     "check --name node-2") grep -qx node-2 "$R/etc/hostname" ;;
     *) exit 2 ;;
 esac
@@ -129,6 +138,9 @@ esac'
 export AS_ROOT=yes
 exec "$@"'
     stub ssh 'if [ "$1" = -G ]; then
+    if [ -f "$T/ssh-wildcard" ]; then
+        exec /usr/bin/ssh -F "$HOME/config" "$@"
+    fi
     echo "user alice"
     grep -i "^IdentityFile " "$HOME/config" | tr A-Z a-z
     exit 0
@@ -185,6 +197,17 @@ done'
 case "$1" in
     inspect)
         case "$*" in
+            *Mounts*|"inspect zabbix-setup")
+                mounts=$(cat <<JSON
+[{"Type":"bind","Source":"${MOUNT_NODES:-$N/nodes.yml}","Destination":"/run/zabbix/nodes.yml","RW":false},
+ {"Type":"bind","Source":"${MOUNT_ACCESS:-$N/access}","Destination":"/run/zabbix/access","RW":false}]
+JSON
+)
+                if [ "$*" = "inspect zabbix-setup" ]; then
+                    echo "[{\"Mounts\":$mounts}]"
+                else
+                    echo "$mounts"
+                fi ;;
             *State.Running*)
                 state=false
                 if [ -f "$T/busy" ]; then
@@ -902,7 +925,7 @@ dns_fixture() {
 }
 
 @test "改名:check 沒有命中任何 access 規則也能通過" {
-    echo 'alice bob node-10' > "$N/access"
+    printf 'alice bob node-10\nops admins super\n' > "$N/access"
     touch "$T/no-rule"
     apply_name
     run rename_host check
@@ -1128,10 +1151,14 @@ dns_unavailable() {
     [ "$(snapshot)" = "$before" ]
 }
 
-@test "N10 setup 前以 host.get 查出 nodes.yml 的 node-10 不存在，說明並停止" {
+missing_zabbix_peer() {
     mkdir "$T/api"
     echo fake > "$N/secrets/admin_password"
     printf -- "- targets: ['node-10.lab.example:9100']\n  labels: {host: node-10}\n" >> "$N/nodes.yml"
+}
+
+@test "N10 setup 前以 host.get 查出 nodes.yml 的 node-10 不存在，說明並停止" {
+    missing_zabbix_peer
     touch "$T/created"
     export CREATED_HOST=node-10
     run apply_name
@@ -1139,6 +1166,10 @@ dns_unavailable() {
     [ "$status" -ne 0 ]
     if calls | grep -F "docker start -a zabbix-setup"; then false; fi
     [[ "$output" == *node-10* ]]
+    assert_peer_queried
+}
+
+assert_peer_queried() {
     python3 - "$T/api"/calls.* <<'PY'
 import json, sys
 queries = [c["params"] for path in sys.argv[1:] for c in json.load(open(path))["calls"]
@@ -1219,4 +1250,154 @@ blocked_probe() {
 @test "N15 探測失敗時不改 DHCP、DNS、主機與 Zabbix" {
     touch "$T/probe-fail"
     blocked_probe
+}
+
+@test "B9-1 check 拒絕 PTR 同時含新名 FQDN 與 HOSTS_PREFIX 舊別名" {
+    dns_fixture
+    export PTR=$'node-2.lab.example.\nip.lab.node-1'
+    check_failure "NAS DNS"
+}
+
+access_fixture() {
+    printf 'ops admins super\nteam users node-1\n' > "$N/access"
+    apply_name
+    [ -s "$STATE" ]
+    rename_host check
+}
+
+@test "B9-2 check 拒絕 access 同一命中行的權限名稱被替換" {
+    access_fixture
+    sed -i '2s/^team /other /' "$N/access"
+    check_failure access
+}
+
+@test "B9-2 check 拒絕 access 同一命中行的 LDAP 群組被替換" {
+    access_fixture
+    sed -i '2s/ users / other /' "$N/access"
+    check_failure access
+}
+
+@test "B9-2 check 拒絕 access 同一命中行新增 dashboard 權限" {
+    access_fixture
+    sed -i '2s/$/ dashboard/' "$N/access"
+    check_failure access
+}
+
+@test "B9-2 check 拒絕 access 唯一的 super 規則被註解" {
+    access_fixture
+    sed -i '1s/^/# /' "$N/access"
+    check_failure access
+}
+
+mount_mismatch() {
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -qx node-1 "$N/zabbix"
+    if grep -Ex 'update|start' "$T/events"; then false; fi
+    [[ "$output" == *"$1"* ]]
+}
+
+@test "B9-3 setup 掛載另一份 nodes.yml 時在 host.update 前停止" {
+    export MOUNT_NODES="$N/stale-nodes.yml"
+    cp "$N/nodes.yml" "$MOUNT_NODES"
+    mount_mismatch nodes
+}
+
+@test "B9-3 setup 掛載另一份 access 時在 host.update 前停止" {
+    export MOUNT_ACCESS="$N/stale-access"
+    cp "$N/access" "$MOUNT_ACCESS"
+    mount_mismatch access
+}
+
+interrupt_hostname() {
+    echo '127.0.1.1 node-1 node-1.lab.example service-alias node-10' > "$R/etc/hosts"
+    echo '127.0.1.1 unrelated' > "$R/etc/hosts.bak-$(date +%Y%m%d)"
+    touch "$T/cut-hostname"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -qx node-2 "$R/etc/hostname"
+    grep -Fxq '127.0.1.1 node-2' "$R/etc/hosts"
+    rm "$T/cut-hostname"
+}
+
+@test "B9-4 呼叫 hostname.sh 前狀態檔已保存 127.0.1.1 別名" {
+    interrupt_hostname
+    grep -Fq service-alias "$T/state-before-hostname"
+    grep -Fq node-10 "$T/state-before-hostname"
+    grep -Eq 'node-[12][.]lab[.]example' "$T/state-before-hostname"
+}
+
+@test "B9-4 hostname.sh 改完即中斷，重跑補回 FQDN 與其他別名" {
+    interrupt_hostname
+    apply_name
+    awk '$1 == "127.0.1.1" {$1=$1; print}' "$R/etc/hosts" |
+        grep -Fxq '127.0.1.1 node-2 node-2.lab.example service-alias node-10'
+}
+
+@test "B9-5 新名不再符合 SSH 萬用字元時在呼叫網路修改前停止且不修改" {
+    printf 'Host lab.node-1*\n    User alice\n    IdentityFile ~/.ssh/lab\n    HostKeyAlias lab-key\n' > "$HOME/config"
+    touch "$T/ssh-wildcard"
+    before="$(snapshot)"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh -G"* ]]
+    no_changes
+}
+
+@test "B9-6 兩份 known_hosts 改寫帶 port 的舊名與別名，保留金鑰和註解" {
+    for file in "$HOME/.ssh/known_hosts"{,.old}; do
+        echo '[node-1]:2222 ssh-ed25519 AAAAport node-1' >> "$file"
+        echo '[lab.node-1]:2222,[ip.lab.node-1]:2222,[node-1.lab.example]:2222 ssh-ed25519 AAAAport' >> "$file"
+    done
+    echo '[node-2]:2222 ssh-ed25519 AAAAport node-1' >> "$T/expected"
+    echo '[lab.node-2]:2222,[ip.lab.node-2]:2222,[node-2.lab.example]:2222 ssh-ed25519 AAAAport' >> "$T/expected"
+    apply_name
+    cmp "$T/expected" "$HOME/.ssh/known_hosts"
+    cmp "$T/expected" "$HOME/.ssh/known_hosts.old"
+}
+
+@test "B9-6 check 拒絕 known_hosts 殘留帶 port 的舊名" {
+    dns_fixture
+    echo '[node-1]:2222 ssh-ed25519 AAAAport' >> "$HOME/.ssh/known_hosts"
+    check_failure known_hosts
+}
+
+@test "B9-6 check 拒絕 known_hosts.old 殘留帶 port 的舊別名" {
+    dns_fixture
+    echo '[lab.node-1]:2222 ssh-ed25519 AAAAport' >> "$HOME/.ssh/known_hosts.old"
+    check_failure known_hosts.old
+}
+
+reject_missing_peer() {
+    missing_zabbix_peer
+    before="$(snapshot)"
+    run rename_host here "$@"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *node-10* ]]
+    assert_peer_queried
+    no_changes
+}
+
+@test "P1 nodes.yml 其他主機不存在於 Zabbix 時在 preflight 停止且不修改" {
+    reject_missing_peer --yes
+}
+
+@test "P1 dry-run 也要報出 nodes.yml 缺少的 Zabbix 主機且不修改" {
+    reject_missing_peer --dry-run
+}
+
+@test "P2 --repo 第二個 git mv 目的地已存在時整份 repo 維持原樣" {
+    echo 'see node-1' > "$G/node-1.md"
+    echo 'keep this document' > "$G/node-2.md"
+    cp -a "$G" "$T/repo-before"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *node-2.md* ]]
+    diff -r "$T/repo-before" "$G"
+    if grep -qx mv "$T/events"; then false; fi
 }
