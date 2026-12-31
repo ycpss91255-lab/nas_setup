@@ -11,7 +11,7 @@ usage() {
   bash mdns-lab.sh      check  --config split-routing.conf
   sudo bash mdns-lab.sh remove --config split-routing.conf
 
-  here    安裝 avahi-daemon、libnss-mdns(已裝就跳過),設定 allow-interfaces=<實驗室網卡>,設定有變才重啟
+  here    先從實驗室網卡確認 <hostname>.local 沒被別台使用，再安裝 avahi-daemon、libnss-mdns(已裝就跳過),設定 allow-interfaces=<實驗室網卡>,設定有變才重啟
   check   唯讀檢查，逐項印出 OK/NG,有 NG 時結束碼非零
   remove  移除 allow-interfaces,有變才重啟(套件不移除)
 TXT
@@ -58,6 +58,113 @@ find_lab_if() {
     echo "$found"
 }
 
+probe_name() {
+    python3 - "$@" <<'PY'
+import ipaddress, socket, struct, sys, time
+name = tuple(sys.argv[1].lower().rstrip(".").split("."))
+args = sys.argv[2:]
+srcs = list(zip(args[0::2], args[1::2]))
+def enc(n):
+    return b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\0"
+def rname(d, o):
+    labs, jump, hops = [], None, 0
+    while True:
+        l = d[o]
+        if l == 0:
+            o += 1
+            break
+        if l & 0xC0 in (0x40, 0x80):
+            raise ValueError
+        if l & 0xC0 == 0xC0:
+            hops += 1
+            if hops > 32:
+                raise ValueError
+            if jump is None:
+                jump = o + 2
+            o = ((l & 0x3F) << 8) | d[o + 1]
+            continue
+        labs.append(d[o + 1:o + 1 + l].decode("ascii", "replace"))
+        o += l + 1
+    return tuple(x.lower() for x in labs), (o if jump is None else jump)
+qname = enc(".".join(name))
+query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + qname + struct.pack(">HH", 1, 1) + qname + struct.pack(">HH", 28, 1)
+socks = []
+try:
+    if not srcs or len(args) % 2:
+        raise OSError("probe 需要成對的網卡與位址")
+    for ifname, a in srcs:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, struct.pack("4s4si", bytes(4), socket.inet_aton(a), socket.if_nametoindex(ifname)))
+        s.bind((a, 0))
+        s.setblocking(False)
+        socks.append(s)
+except OSError as e:
+    print(e, file=sys.stderr)
+    sys.exit(2)
+group = ("224.0.0.251", 5353)
+found = set()
+start = time.time()
+sent = 0
+while time.time() - start < 3:
+    if sent < 3 and time.time() - start >= sent:
+        for s in socks:
+            try:
+                s.sendto(query, group)
+            except OSError as e:
+                print(e, file=sys.stderr)
+                sys.exit(2)
+        sent += 1
+    time.sleep(0.05)
+    for s in socks:
+        while True:
+            try:
+                d = s.recv(9000)
+            except BlockingIOError:
+                break
+            try:
+                if not struct.unpack(">H", d[2:4])[0] & 0x8000:
+                    continue
+                qd, an, ns, ar = struct.unpack(">HHHH", d[4:12])
+                o = 12
+                for _ in range(qd):
+                    _, o = rname(d, o)
+                    o += 4
+                for _ in range(an + ns + ar):
+                    n, o = rname(d, o)
+                    t, c, _, l = struct.unpack(">HHIH", d[o:o + 10])
+                    o += 10
+                    r = d[o:o + l]
+                    o += l
+                    if len(r) != l:
+                        break
+                    if n == name and c & 0x7FFF == 1 and (t, l) in ((1, 4), (28, 16)):
+                        found.add(str(ipaddress.ip_address(r)))
+            except (ValueError, IndexError, struct.error):
+                continue
+for a in sorted(found):
+    print(a)
+PY
+}
+
+name_taken_by() {
+    local out mine a
+    out="$(probe_name "$@")" || die "無法在區網查詢 $1 是否已被使用"
+    mine="$(ip -o addr show)" || die "無法讀取本機位址"
+    mine="$(awk '{split($4, a, "/"); print a[1]}' <<< "$mine")"
+    while IFS= read -r a; do
+        [ -n "$a" ] || continue
+        grep -qxF -- "$a" <<< "$mine" || echo "$a"
+    done <<< "$out"
+}
+
+ensure_name_free() {
+    local name="$1" others
+    shift
+    others="$(name_taken_by "$name" "$@")" || exit 1
+    [ -z "$others" ] || die "$name 已被別台使用($(paste -sd' ' <<< "$others")),先排除名稱衝突再重跑"
+}
+
 installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *" ok installed" ]]; }
 masked() { [[ "$(systemctl is-enabled "$1" 2>/dev/null || true)" == masked* ]]; }
 any_masked() { local u; for u in "${UNITS[@]}"; do masked "$u" && return 0; done; return 1; }
@@ -65,11 +172,11 @@ any_masked() { local u; for u in "${UNITS[@]}"; do masked "$u" && return 0; done
 set_allow() {
     local tmp
     [ -f "$AVAHI_CONF" ] || die "找不到 $AVAHI_CONF"
-    grep_q -x '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
+    grep_q -ix '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
     tmp="$(mktemp "$AVAHI_CONF.XXXXXX")" || die "無法建立暫存檔"
     if ! awk -v want="${1:+allow-interfaces=$1}" '
-        /^\[/ { sec = ($0 == "[server]"); print; if (sec && want != "") print want; next }
-        sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
+        /^\[/ { sec = (tolower($0) == "[server]"); print; if (sec && want != "" && !done) { print want; done = 1 }; next }
+        sec && tolower($0) ~ /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
         { print }' "$AVAHI_CONF" > "$tmp"; then
         rm -f "$tmp"; die "無法產生新的 $AVAHI_CONF"
     fi
@@ -88,7 +195,7 @@ set_allow() {
 }
 
 current_allow() {
-    awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF" 2>/dev/null || true
+    awk '/^\[/ { sec = (tolower($0) == "[server]"); next } sec && tolower($0) ~ /^[[:space:]]*allow-interfaces[[:space:]]*=/ { gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF" 2>/dev/null || true
 }
 
 has_mdns() { grep_q -e "$MDNS_MAC4" -e "$MDNS_MAC6" <<< "$1"; }
@@ -105,9 +212,17 @@ on_exit() {
 }
 
 cmd_here() {
-    local lab p u missing=()
+    local lab host out a p u srcs pairs missing=()
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     lab="$(find_lab_if)"
+    host="$(hostname)" || die "無法取得主機名"
+    host="${host%%.*}"
+    out="$(ip -o -4 addr show dev "$lab")" || die "無法讀取 $lab 的 IPv4 位址"
+    mapfile -t srcs < <(awk '{split($4, a, "/"); print a[1]}' <<< "$out")
+    [ "${#srcs[@]}" -gt 0 ] && [ -n "${srcs[0]}" ] || die "$lab 沒有 IPv4 位址，無法檢查 $host.local 是否已被使用"
+    pairs=()
+    for a in "${srcs[@]}"; do pairs+=("$lab" "$a"); done
+    ensure_name_free "$host.local" "${pairs[@]}"
     for p in "${PKGS[@]}"; do installed "$p" || missing+=("$p"); done
     trap on_exit EXIT
     if [ "${#missing[@]}" -gt 0 ]; then
