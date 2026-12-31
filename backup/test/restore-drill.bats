@@ -129,6 +129,7 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     touch "$TMP/live.fail"
     drill --restored "$TMP/r" "${LIVE[@]}"
     [ "$status" -eq 1 ]
+    [[ "$output" == *"讀不到正式 LDAP"* ]]
     [[ "$output" != *"演練通過"* ]]
 }
 
