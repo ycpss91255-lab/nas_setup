@@ -67,6 +67,7 @@ class DeliveryTest(unittest.TestCase):
         self.key = str(uuid4())
         self.links = {OLD: FOLDER, OTHER: "/elsewhere"}
         self.events = []
+        self.snapshots = []
         self.pending_at_send = []
         self.codes = []
         self.fail_create = False
@@ -133,8 +134,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertIn("func=get_share_link", data)
         fields = dict(item.split("=", 1) for item in re.findall(r'data-urlencode = "([^"]+)"', data))
         self.events.append(("create", fields["link_name"]))
-        snapshot = json.loads(self.pending.read_text())
-        self.assertCountEqual(snapshot, [k for k, path in self.links.items() if path == FOLDER])
+        self.snapshots.append(json.loads(self.pending.read_text()))
         self.assertEqual(fields["file_name"], FOLDER)
         self.assertEqual(fields["day"], "7")
         self.assertEqual(fields["access_enabled"], "true")
@@ -188,6 +188,7 @@ class DeliveryTest(unittest.TestCase):
         self.log.side_effect = OSError()
         self.automatic(2)
         self.assertEqual(self.events, ["login", ("create", "student"), ("mail", "s@example.org")])
+        self.assertEqual(self.snapshots, [dict(user="reader", path=FOLDER, ssids=[OLD])])
         self.assertEqual(self.pending_at_send, [True])
         self.log.assert_called_once()
         self.assertEqual(self.log.call_args.args[0], ("log.invalid", 514))
@@ -218,10 +219,13 @@ class DeliveryTest(unittest.TestCase):
 
     def test_create_failure_does_not_stop_daemon(self):
         self.fail_create = True
-        self.automatic(2)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.automatic(2)
         self.assertEqual(self.events.count(("create", "student")), 2)
         self.smtp.assert_not_called()
         self.assert_fault()
+        self.assertEqual(err.getvalue().splitlines(), ["ShareLinkError: 建立分享連結失敗"] * 2)
+        self.assertEqual(json.loads(self.pending.read_text()), dict(user="reader", path=FOLDER, ssids=[OLD]))
 
     def test_smtp_failure_revokes(self):
         self.client.send_message.side_effect = smtplib.SMTPException()
@@ -235,8 +239,10 @@ class DeliveryTest(unittest.TestCase):
     def test_unconfirmed_revoke_blocks_retry_until_clean(self):
         self.fail_delete = True
         self.client.send_message.side_effect = smtplib.SMTPException()
-        self.automatic()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.automatic()
         self.assert_fault()
+        self.assertEqual(err.getvalue(), f"ShareLinkError: 刪除後連結還在 {1:032x}\n")
         self.assertTrue(self.pending.exists())
         snapshot = self.pending.read_bytes()
         self.client.send_message.side_effect = self.sent
@@ -258,7 +264,7 @@ class DeliveryTest(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.automatic()
         self.assertTrue(self.pending.exists())
-        self.assertIn(OLD, json.loads(self.pending.read_text()))
+        self.assertEqual(json.loads(self.pending.read_text()), dict(user="reader", path=FOLDER, ssids=[OLD]))
         self.assertEqual(json.loads(self.state.read_text()), {})
         self.links["c" * 32] = FOLDER
         self.links["d" * 32] = "/elsewhere"
@@ -271,14 +277,66 @@ class DeliveryTest(unittest.TestCase):
         self.assertFalse(self.pending.exists())
         self.assertEqual(json.loads(self.state.read_text()), {self.key: True})
 
-    def test_invalid_pending_blocks_delivery(self):
-        for bad in ("{", "{}", '["bad"]'):
-            self.pending.write_text(bad)
-            self.automatic()
-            self.assert_fault()
-            self.assertEqual(self.pending.read_text(), bad)
+    def test_recovery_uses_recorded_path(self):
+        orphan = "c" * 32
+        self.links[orphan] = "/elsewhere"
+        self.pending.write_text(json.dumps(dict(user="reader", path="/elsewhere", ssids=[OTHER])))
+        self.automatic()
+        self.assertEqual([e for e in self.events if e != "login"],
+                         [("delete", orphan), ("create", "student"), ("mail", "s@example.org")])
+        self.assertEqual(self.links, {OLD: FOLDER, OTHER: "/elsewhere", f"{1:032x}": FOLDER})
+        self.assertEqual(self.snapshots, [dict(user="reader", path=FOLDER, ssids=[OLD])])
+        self.assertFalse(self.pending.exists())
+
+    def assert_pending_blocked(self, raw):
+        self.events.clear()
+        self.smtp.reset_mock()
+        self.links = {OLD: FOLDER, OTHER: "/elsewhere"}
+        self.pending.write_text(raw)
+        with welcome.state_lock(self.directory):
+            with self.assertRaises(welcome.ShareLinkError):
+                welcome.mailer()("s@example.org", "student", "student")
+        self.assertEqual(self.pending.read_text(), raw)
         self.assertEqual([e for e in self.events if e != "login"], [])
         self.smtp.assert_not_called()
+
+    def test_changed_user_blocks_recovery(self):
+        self.assert_pending_blocked(json.dumps(dict(user="previous", path=FOLDER, ssids=[])))
+        self.automatic()
+        self.assert_fault()
+        self.smtp.assert_not_called()
+
+    def test_invalid_pending_blocks_delivery(self):
+        valid = dict(user="reader", path=FOLDER, ssids=[OLD])
+        invalid = [None, [], [OLD], {}, dict(valid, extra=True), dict(valid, user=1),
+                   dict(valid, path=None), dict(valid, path=""), dict(valid, ssids=OLD),
+                   dict(valid, ssids=[None]), dict(valid, ssids=[OLD, "bad"])]
+        invalid.extend({k: v for k, v in valid.items() if k != missing} for missing in valid)
+        for raw in ["{", *map(json.dumps, invalid)]:
+            with self.subTest(raw=raw):
+                self.assert_pending_blocked(raw)
+
+    def test_ssids_validates_filenames_after_last_page(self):
+        links = welcome.ShareLinks(self.directory / "share-links.tsv", "welcome-mail", "log.invalid")
+        rows = [dict(ssid=f"{i:032x}", filename=FOLDER) for i in range(100)]
+        for fields in ({}, dict(filename=None), dict(filename=""), dict(filename=1)):
+            with self.subTest(fields=fields):
+                pages = [dict(total=101, datas=[dict(ssid=OLD, **fields), *rows[:-1]]),
+                         dict(total=101, datas=rows[-1:])]
+                with patch.object(links, "_request", side_effect=list(map(json.dumps, pages))) as request:
+                    with self.assertRaises(welcome.ShareLinkError):
+                        links.ssids(FOLDER)
+                    self.assertEqual(request.call_count, 2)
+
+    def test_cli_list_and_revoke_ignore_missing_filename(self):
+        links = welcome.ShareLinks(self.directory / "share-links.tsv", "welcome-mail", "log.invalid")
+        page = dict(total=2, datas=[dict(ssid=OLD, filename=FOLDER, expire_time=123), dict(ssid=OTHER)])
+        with patch.object(links, "_request", return_value=json.dumps(page)), \
+                patch.object(links, "_revoke", return_value=("ok", "ok")) as revoke:
+            links.list_or_revoke("list", "", FOLDER)
+            links.list_or_revoke("revoke", OLD, FOLDER)
+        revoke.assert_called_once_with(OLD, "", 123)
+        self.assertEqual(self.output.getvalue(), f"{OLD}\t123\t\nok\t{OLD}\t123\t\tok\n")
 
     def test_manual_failure_continues(self):
         self.client.send_message.side_effect = [smtplib.SMTPException(), {}]
@@ -294,7 +352,8 @@ class DeliveryTest(unittest.TestCase):
         self.fail_create = True
         self.assertEqual(self.manual("student", "next"), 1)
         self.assertEqual(self.stderr.getvalue().splitlines(),
-                         ["student: mail delivery failed.", "next: mail delivery failed."])
+                         ["student: mail delivery failed.", "ShareLinkError: 建立分享連結失敗",
+                          "next: mail delivery failed.", "ShareLinkError: 建立分享連結失敗"])
         self.assertEqual([e for e in self.events if e != "login"],
                          [("create", "student"), ("create", "next")])
         self.smtp.assert_not_called()
