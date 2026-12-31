@@ -93,6 +93,7 @@ uplink_main() {
     case "$cmd" in
         here)
             parse "$@"; load_config
+            sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             uplink_require_connected
             uplink_overlap || die "上行網段重疊,不套用"

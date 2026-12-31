@@ -151,6 +151,7 @@ corp_route_main() {
     case "$cmd" in
         here)
             parse "$@"; load_config
+            sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             nmcli -g connection.id connection show "$CORP_CON" >/dev/null 2>&1 || die "找不到 NetworkManager 連線 $CORP_CON"
             tmp="$(mktemp -d)"; TMPD="$tmp"

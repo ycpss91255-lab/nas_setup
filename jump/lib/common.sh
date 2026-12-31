@@ -226,6 +226,12 @@ save_state() {
     ln -sfn "$bk" "$STATE/backup"
 }
 
+sim_guard() {
+    if [ -e "$STATE/jump-gw-state" ] || [ -L "$STATE/jump-gw-state" ]; then
+        die "已切到 SIM 閘道($STATE/jump-gw-state 存在),here 會把預設路由與公司側 netplan 改回熱點上行的設定。先執行 jump-gateway.sh rollback 再重跑"
+    fi
+}
+
 install_tree() {
     local f
     for f in $JUMP_FILES; do put "$JUMP_DIR/$f" "$LIB/$f" 0755; done

@@ -79,6 +79,7 @@ on_fail() { apply_failed "$@"; }
 
 cmd_here() {
     local lab f tmp
+    sim_guard
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     uplink_require_connected
     uplink_overlap || die "上行網段重疊,不套用"
