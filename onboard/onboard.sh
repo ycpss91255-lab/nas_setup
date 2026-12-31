@@ -643,40 +643,17 @@ run_phase() {
         [ "$STOP_NO_DOCKER" -eq 0 ] || args+=(--stop-without-docker)
     fi
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
-    local rc=0 st follow=0
+    local rc=0
     ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
-    if [ "$ONE" -eq 1 ] && [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ]; then
-        local info exec_start=""
-        info="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}; systemctl show -p ExecStart --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || info=""
-        st="${info%%$'\n'*}"
-        [[ "$info" != *$'\n'* ]] || exec_start="${info#*$'\n'}"
-        case "$st" in
-            inactive|failed) ;;
-            active|activating|reloading|deactivating)
-                if [[ "$exec_start" == *"$rd/"* ]]; then
-                    follow=1
-                elif [ -z "$exec_start" ]; then
-                    st=""
-                fi
-                ;;
-            *) st="" ;;
-        esac
-        if [ "$follow" -eq 1 ] || [ -z "$st" ]; then
-            ssh "${SSH_OPTS[@]}" "$target" "rm -f $rd/bind" </dev/null || log "$rd/bind 可能還在，請在服務結束後一起刪除。"
-        fi
-        if [ -z "$st" ]; then
-            PHASE_DIR=""
-            ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
-            die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
-        fi
-    fi
-    if [ "$ONE" -eq 1 ] && { [ "$rc" -ge 128 ] || [ "$follow" -eq 1 ]; }; then
+    if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
         PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
         follow_session
         rc="$FOLLOW_RC"
     else
-        phase_cleanup
+        FOLLOW_RC="$rc"
+        phase_end "$target" "$rd"
+        rc="$FOLLOW_RC"
     fi
     [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
@@ -720,6 +697,25 @@ phase_cleanup() {
     ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -rf $PHASE_DIR" </dev/null >/dev/null 2>&1 || true
     ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
     PHASE_DIR=""
+}
+
+phase_end() {
+    local target="$1" rd="$2" info st exec_start=""
+    if [ "$ONE" -eq 0 ] || [ "$FOLLOW_RC" -eq 0 ]; then phase_cleanup; return 0; fi
+    info="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}; systemctl show -p ExecStart --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || info=""
+    st="${info%%$'\n'*}"
+    [[ "$info" != *$'\n'* ]] || exec_start="${info#*$'\n'}"
+    case "$st" in
+        inactive|failed) phase_cleanup; return 0 ;;
+        active|activating|reloading|deactivating)
+            if [ -n "$exec_start" ] && [[ "$exec_start" != *"$rd/"* ]]; then phase_cleanup; return 0; fi ;;
+        *) exec_start="" ;;
+    esac
+    ssh "${SSH_OPTS[@]}" "$target" "rm -f $rd/bind" </dev/null || log "$rd/bind 可能還在，請在服務結束後一起刪除。"
+    PHASE_DIR=""
+    ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
+    [ -n "$exec_start" ] || die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+    follow_session
 }
 
 remote_main() {
