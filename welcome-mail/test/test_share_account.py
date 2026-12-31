@@ -3,7 +3,6 @@ import contextlib
 import io
 import json
 import os
-import pwd
 import re
 import subprocess
 import sys
@@ -60,7 +59,8 @@ class ShareAccountTest(unittest.TestCase):
         self.local(True)
         self.group.write_text("administrators:x:0:operator,mail-reader2\n")
         self.env.write_text("SHARE_USER='mail-reader2'\n")
-        self.directory = False
+        self.ldap_name = USER + "2"
+        self.ldap_total = 2
         self.admins = {ADMIN}
         self.login_error = None
         self.credentials = {ADMIN: "AdminSecret", USER: PASSWORD}
@@ -69,7 +69,6 @@ class ShareAccountTest(unittest.TestCase):
         self.links = {"total": 0}
         self.pending = None
         self.delay = 2
-        self.enterContext(patch("pwd.getpwnam", self.lookup))
         self.enterContext(patch("time.sleep", self.sleep))
         self.enterContext(patch("time.time", lambda: self.elapsed))
         self.enterContext(patch("time.monotonic", lambda: self.elapsed))
@@ -87,11 +86,6 @@ class ShareAccountTest(unittest.TestCase):
         reader = ', "mail-reader"' if exists else ""
         self.smb.write_text(f'[Docs]\n path = {self.root}\n read list = "other"{reader}\n'
                             ' write list = "mail-reader2"\n[Other]\n comment = 共用\n read list = "other"\n write list = "other"\n')
-
-    def lookup(self, name):
-        if not self.directory and name + ":" not in self.passwd.read_text():
-            raise KeyError(name)
-        return pwd.struct_passwd((name, "x", 101, 100, "", "/", "/bin/sh"))
 
     def sleep(self, seconds):
         self.elapsed += seconds
@@ -175,6 +169,15 @@ class ShareAccountTest(unittest.TestCase):
             return json.dumps(self.listing)
         self.assertEqual(query.pop("sid"), "A1")
         self.assertIn(ADMIN, self.logins)
+        if endpoint == "application/appRequest.cgi":
+            self.reads.append("ldap")
+            self.assertEqual(query, dict(subfunc="ldapserver", apply="1", to_do="getLdapUserList"))
+            self.assertEqual(form, dict(filter="", lower="0", upper="1000"))
+            total = "" if self.ldap_total is None else f"<totalUser>\n<![CDATA[{self.ldap_total}]]>\n</totalUser>"
+            return (f"<QDocRoot>{total}\n<name><![CDATA[{USER}]]></name>\n"
+                    "<user><name><![CDATA[alice]]></name></user>\n"
+                    f"<user>\n<name>\n<![CDATA[{self.ldap_name}]]>\n</name>\n"
+                    "<description>Reader</description>\n</user></QDocRoot>")
         if endpoint == "wizReq.cgi":
             self.changes.append("create")
             self.assertEqual(query, dict(wiz_func="user_create", action="add_user"))
@@ -300,6 +303,7 @@ class ShareAccountTest(unittest.TestCase):
     def test_check_local_account(self):
         self.passwd.write_text("mail-reader2:x:101:100:Mail:/home:/bin/sh\n")
         self.stop("check")
+        self.assertNotIn("ldap", self.reads)
 
     def test_check_password(self):
         self.password.chmod(0o640)
@@ -351,6 +355,7 @@ class ShareAccountTest(unittest.TestCase):
 
         with patch("os.open", record):
             self.invoke("install", deny=["Home", "Other"])
+        self.assertIn("ldap", self.reads)
         self.assertTrue(any(flags & os.O_EXCL and flags & os.O_CREAT for flags in opened))
         password = self.password.read_text().rstrip("\n")
         self.assertRegex(password, r"^[a-zA-Z0-9]{32}$")
@@ -364,6 +369,7 @@ class ShareAccountTest(unittest.TestCase):
         self.assertGreaterEqual(self.reads.count("rights"), 2)
         self.assertIsNone(self.pending)
         self.invoke("install", unchanged=True)
+        self.assertNotIn("ldap", self.reads)
         self.assertEqual(self.logins, [ADMIN, USER])
 
     def test_interrupted_install(self):
@@ -443,11 +449,19 @@ class ShareAccountTest(unittest.TestCase):
 
     def test_directory_account(self):
         self.missing()
-        self.directory = True
-        self.stop("install")
-        self.password.write_text(PASSWORD)
-        self.password.chmod(0o600)
-        self.stop("remove")
+        for self.ldap_name in (USER, USER.upper()):
+            for action in ("install", "remove"):
+                with self.subTest(name=self.ldap_name, action=action):
+                    self.assertIn("目錄服務帳號", self.stop(action))
+                    self.assertIn("ldap", self.reads)
+
+    def test_incomplete_directory_list(self):
+        self.missing()
+        for self.ldap_total in (None, "invalid", 1, 3):
+            for action in ("install", "remove"):
+                with self.subTest(total=self.ldap_total, action=action):
+                    self.stop(action)
+                    self.assertIn("ldap", self.reads)
 
     def test_administrator(self):
         self.group.write_text("administrators:x:0:ops,mail-reader,other\n")
@@ -504,12 +518,14 @@ class ShareAccountTest(unittest.TestCase):
     def test_remove_twice(self):
         self.defaults[self.root] = "r-x"
         self.invoke("remove")
+        self.assertNotIn("ldap", self.reads)
         self.assertEqual(self.logins, [ADMIN, USER])
         self.assertEqual(set(self.changes), {"acl", "delete"})
         self.assertEqual(self.changes.count("delete"), 1)
         self.assertIsNone(self.pending)
         self.assertFalse(self.password.exists())
         self.assertTrue(self.invoke("remove", unchanged=True).strip())
+        self.assertIn("ldap", self.reads)
         self.assertNotIn(USER, self.logins)
 
     def test_remove_orphan_password(self):
