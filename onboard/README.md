@@ -150,7 +150,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### mDNS
 
-`mdns` 安裝 `avahi-daemon` 和 `libnss-mdns`，並啟用 `avahi-daemon` 服務。主機用 `<hostname>.local` 互相找到對方，只在同一個網段（L2）有效。mDNS 名稱就是主機的短 hostname，不設別名。這一步可重複執行，已就緒時會跳過。
+`mdns` 安裝 `avahi-daemon` 和 `libnss-mdns`，並啟用 `avahi-daemon` 服務。主機用 `<hostname>.local` 互相找到對方，只在同一個網段（L2）有效。mDNS 名稱就是主機的短 hostname，不設別名。這一步可重複執行，已就緒時會跳過。Avahi 廣播的名稱和短 hostname 不同時會重啟一次 `avahi-daemon`，重啟後仍不同（例如 `avahi-daemon.conf` 指定了別的 `host-name`，或名稱衝突變成 `<hostname>-2`）就回報錯誤，要手動排除。
 
 既有主機只補這一步，可在目標機器執行
 
