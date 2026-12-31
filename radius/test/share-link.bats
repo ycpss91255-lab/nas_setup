@@ -3,7 +3,6 @@
 setup() {
     T=$(mktemp -d)
     export T PATH="$T/bin:$PATH" USER=YOUR_OPERATOR
-    export SHARE_LINK_SYSLOG_CMD="cat >> $T/syslog"
     S="$BATS_TEST_DIRNAME/../share-link.sh"
     N="$T/nas"
     DB="$N/vault/share-links.tsv"
@@ -35,7 +34,13 @@ printf ' %s' "$@" >> "$T/log/curl"
 printf '\n' >> "$T/log/curl"
 exec python3 "$T/curl.py" "$@"
 CURL
-    chmod +x "$T/bin/ssh" "$T/bin/curl"
+    cat > "$T/bin/timeout" <<'TIMEOUT'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T/log/timeout"
+cat >> "$T/syslog"
+[ ! -e "$T/syslog-fail" ]
+TIMEOUT
+    chmod +x "$T/bin/ssh" "$T/bin/curl" "$T/bin/timeout"
     cat > "$T/curl.py" <<'PY'
 import json
 import os
@@ -119,6 +124,8 @@ if func == "get_share_link":
 if func == "get_share_list":
     start = int(params["start"])
     limit = int(params["limit"])
+    if not rows and (nas / "omit-empty-datas").exists():
+        respond(dict(total=0))
     respond(dict(total=len(rows), datas=rows[start:start + limit]))
 if func == "delete_share":
     if not (nas / "delete-ignored").exists():
@@ -274,6 +281,9 @@ EOF
     line=$(cat "$T/syslog")
     [[ "$line" == '<13>'*" share-link: create to=王小明 ssid=$sid expire="*" by=$USER" ]]
     [[ "$line" != *https://* && "$line" != *"$code"* ]]
+    grep -F '/dev/tcp/' "$T/log/timeout"
+    grep -Fw 192.0.2.2 "$T/log/timeout"
+    grep -Fw 514 "$T/log/timeout"
 }
 
 @test "清單以對應表顯示收件人" {
@@ -314,7 +324,7 @@ EOF
     [ "$(cat "$N/links.json")" = '[]' ]
     [ "$(stat -c %a "$DB")" = 600 ]
     [ ! -s "$DB" ]
-    grep -F "revoke to=王小明 ssid=$sid by=$USER" "$T/syslog"
+    grep -E "revoke to=王小明 ssid=$sid expire=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[+-][0-9]{4} by=$USER\$" "$T/syslog"
     [ "$(wc -l < "$N/logins")" -eq 2 ]
     [ "$(wc -l < "$T/log/ssh")" -eq 2 ]
     logged_out
@@ -378,10 +388,19 @@ EOF
 }
 
 @test "紀錄送出失敗仍顯示已建立的網址和密碼" {
-    export SHARE_LINK_SYSLOG_CMD='exit 1'
+    touch "$T/syslog-fail"
     run bash -c 'bash "$1" --config "$2" create 王小明 2>"$T/stderr"' _ "$S" "$T/conf"
     [ "$status" -eq 1 ]
     [[ "$output" == *"網址:https://share.example.net/smartshare/"* ]]
     [[ "$output" == *"密碼:$(cat "$N/created-code")"* ]]
     grep -q 警告 "$T/stderr"
+}
+
+@test "撤銷最後一條連結時清單沒有 datas 也算成功" {
+    create_one
+    touch "$N/omit-empty-datas"
+    run share revoke 王小明
+    [ "$status" -eq 0 ]
+    [ ! -s "$DB" ]
+    grep -F "revoke to=王小明 ssid=$sid" "$T/syslog"
 }
