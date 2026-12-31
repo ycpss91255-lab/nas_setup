@@ -11,8 +11,8 @@ NAS=""; USERS=(); BIND_USER=""; PW_FILE=""; IMAGE=""; CONFIG=""; GIVEN=()
 
 usage() {
     cat <<'EOF'
-用法:bash init-nas-home.sh [--config <站點設定檔>] [--nas <NAS>] --user <帳號>[,<帳號>...] [選項]
-      bash init-nas-home.sh [--config <站點設定檔>] [--nas <NAS>] --entry <帳號>:<uid>:<gid> [--entry ...]
+用法:bash init-nas-home.sh [remove] [--config <站點設定檔>] [--nas <NAS>] --user <帳號>[,<帳號>...] [選項]
+      bash init-nas-home.sh [remove] [--config <站點設定檔>] [--nas <NAS>] --entry <帳號>:<uid>:<gid> [--entry ...]
 
 替 LDAP 帳號在 NAS 上建立家目錄(homes/<帳號>),不用該帳號的密碼,也不用等他登入 NAS。
 在你自己的電腦上執行,透過 SSH 登入 NAS(要能執行 docker 的 NAS 管理員帳號):
@@ -21,6 +21,9 @@ usage() {
      擁有者是該帳號、群組是它的主要群組、770,ACL 只有本人與 administrators 可進入
      (group:: 與 default:group:: 都是 ---)
 已經有家目錄的帳號不動,可以重複執行。
+
+remove 使用相同選項，只刪除空的、設定仍和建立時相同的家目錄。不存在也算成功。
+有資料的家目錄會保留，要刪除請用 NAS 網頁處理，誤刪請用 NAS 快照還原。
 
 選項
   --config FILE         站點設定檔(格式同 onboard/onboard.conf.example),讀 NAS_SSH 與 SCAN_USER;
@@ -42,6 +45,11 @@ valid_id() { [[ "$1" =~ ^(0|[1-9][0-9]{0,9})$ ]] && [ "$1" -lt 4294967295 ]; }
 trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
 
 need() { [ $# -ge 2 ] && [ -n "$2" ] || die "$1 要給值"; }
+action=建立
+if [ "${1:-}" = remove ]; then
+    action=刪除
+    shift
+fi
 while [ $# -gt 0 ]; do
     case "$1" in
         --config|--nas|--entry|--user|--bind-user|--bind-pw-file|--image) need "$@" ;;
@@ -166,7 +174,8 @@ H=$(readlink -f /share/homes)
 [ -d "$H" ] || { echo "找不到 /share/homes" >&2; exit 5; }
 img=$1; shift
 exec "$D" run -i --rm --pull=never --network none -v "$H:/h" "$img" python3 - --homes /h "$@"'
-    log "在 ${NAS} 建立家目錄"
+    if [ "$action" = 刪除 ]; then entries=(--remove "${entries[@]}"); fi
+    log "在 ${NAS} ${action}家目錄"
     out="$(ssh -T "$NAS" "sh -c '$CREATE' create $IMAGE ${entries[*]}" < "$MKHOME")" || rc=$?
     [ -z "$out" ] || printf '%s\n' "$out"
 fi
@@ -175,11 +184,14 @@ echo; log "結果"
 for u in "${names[@]}"; do
     if grep -Fqx -- "created $u" <<< "$out"; then echo "  建立    $u"
     elif grep -Fqx -- "exists $u" <<< "$out"; then echo "  已存在  $u"
+    elif grep -Fqx -- "removed $u" <<< "$out"; then echo "  刪除    $u"
+    elif grep -Fqx -- "absent $u" <<< "$out"; then echo "  不存在  $u"
+    elif kept="$(grep -F -- "kept $u:" <<< "$out")"; then echo "  保留    ${kept#kept }"
     else bad+=("$u:NAS 沒有回報結果")
     fi
 done
 for x in "${bad[@]}"; do echo "  失敗    $x"; done
 if [ "$rc" -eq 255 ]; then echo "  失敗    ssh 連線失敗"
-elif [ "$rc" -ne 0 ]; then echo "  失敗    建立家目錄的容器結束碼 $rc"
+elif [ "$rc" -ne 0 ]; then echo "  失敗    ${action}家目錄的容器結束碼 $rc"
 fi
 [ ${#bad[@]} -eq 0 ] && [ "$rc" -eq 0 ]
