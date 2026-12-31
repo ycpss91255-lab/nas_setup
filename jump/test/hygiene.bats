@@ -47,3 +47,16 @@ setup() { cd /repo/jump; }
     echo "$output"
     [ "$status" -eq 1 ]
 }
+
+@test "hygiene:mDNS 群組位址 224.0.0.251 可以出現，其他非範例位址仍擋" {
+    d="$BATS_TEST_TMPDIR"
+    mkdir "$d/jump"
+    printf 'G=224.0.0.251\n' > "$d/jump/ok.sh"
+    run bash /repo/jump/test/hygiene.sh "$d"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    printf 'G=%s.%s.%s.%s\n' 224 0 0 252 > "$d/jump/bad.sh"
+    run bash /repo/jump/test/hygiene.sh "$d"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *bad.sh* ]]
+}
