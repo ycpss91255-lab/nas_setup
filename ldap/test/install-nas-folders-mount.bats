@@ -175,11 +175,14 @@ F
 @test "新的 fstab 檢查不過時不寫入,並停止" {
     old_fstab homes; mounted homes 192.0.2.10:/homes
     cp "$S/etc/fstab" "$S/before"
+    printf 'nas 192.0.2.10\nshared homes nas-homes\n' > "$S/etc/nas-folders.conf"
+    cp "$S/etc/nas-folders.conf" "$S/conf-before"
     echo "192.0.2.20:/homes" > "$S/fstab-bad"
     apply 192.0.2.20 homes
     echo "$output"
     [ "$status" -ne 0 ]
     cmp "$S/etc/fstab" "$S/before"
+    cmp "$S/etc/nas-folders.conf" "$S/conf-before"
     [ "$(ls "$S/etc" | grep -c fstab)" -eq 2 ]
     grep -q "192.0.2.10:/homes" "$S/mounts"
 }
@@ -228,7 +231,7 @@ F
     cp "$S/etc/fstab" "$S/before"
     fake mv <<'F'
 if [ "${!#}" = "$S/etc/fstab" ]; then
-    : > "$S/mv-failed"
+    printf '%s\n' "${@: -2:1}" > "$S/mv-source"
     exit 1
 fi
 exec /bin/mv "$@"
@@ -241,12 +244,14 @@ F
     echo "$output"
     [ "$status" -ne 0 ]
     cmp "$S/etc/fstab" "$S/before"
-    [ -f "$S/mv-failed" ]
+    read -r src < "$S/mv-source"
+    [ "$(dirname -- "$src")" -ef "$S/etc" ]
 }
 
 @test "更新 fstab 後權限不變" {
+    chown 65534:65534 "$S/etc/fstab"
     chmod 640 "$S/etc/fstab"
     apply 192.0.2.20 homes
     [ "$status" -eq 0 ]
-    [ "$(/usr/bin/stat -c %a "$S/etc/fstab")" = 640 ]
+    [ "$(/usr/bin/stat -c %u:%g:%a "$S/etc/fstab")" = 65534:65534:640 ]
 }
