@@ -119,7 +119,36 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 
 @test "verify:可登入群組和類別相同時通過" {
     mkdir -p /etc/sssd
-    printf '[domain/x]\naccess_provider = simple\nsimple_allow_groups = grp-b,grp-a\n' > /etc/sssd/sssd.conf
+    printf '[domain/x]\nsimple_allow_groups = grp-b,grp-a\n' > /etc/sssd/sssd.conf
+    stub systemctl
+    stub getent 'exit 0'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:conf.d 覆蓋後可登入群組和類別不同時列為問題" {
+    mkdir -p /etc/sssd/conf.d
+    printf '[domain/x]\nsimple_allow_groups = grp-a,grp-b\n' > /etc/sssd/sssd.conf
+    printf '[domain/x]\nsimple_allow_groups = grp-c\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
+    stub systemctl
+    stub getent 'exit 0'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*可登入群組' <<< "$output"
+}
+
+@test "verify:conf.d 覆蓋後可登入群組和類別相同時通過" {
+    mkdir -p /etc/sssd/conf.d
+    printf '[domain/x]\nsimple_allow_groups = grp-c\n' > /etc/sssd/sssd.conf
+    printf '[domain/x]\nsimple_allow_groups = grp-a,grp-b\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
     stub systemctl
     stub getent 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \

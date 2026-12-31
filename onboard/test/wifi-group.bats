@@ -92,8 +92,17 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     rm -f /etc/sssd/sssd.conf
     mkdir -p /etc/sssd/conf.d
     printf '[domain/x]\naccess_provider = permit\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
     run a
     [ "$status" -eq 0 ]
+}
+
+@test "wifi:verify sssd.conf 存在但沒有網域時列為問題" {
+    mkdir -p /etc/sssd
+    printf '[sssd]\ndomains = x\n' > /etc/sssd/sssd.conf
+    run a
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*網域' <<< "$output"
 }
 
 @test "wifi:verify sssd 未指定 access_provider 或使用 ldap、permit 列為問題" {
@@ -131,6 +140,7 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     mkdir -p /etc/sssd/conf.d
     printf '[domain/x]\naccess_provider = simple\nsimple_allow_groups = grp-a\n' > /etc/sssd/sssd.conf
     printf '[domain/x]\naccess_provider = permit\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
     run a
     [ "$status" -ne 0 ]
     grep -q 'NG.*domain/x' <<< "$output"
@@ -140,8 +150,11 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     mkdir -p /etc/sssd/conf.d
     printf '[domain/x]\nsimple_allow_groups = grp-a\n' > /etc/sssd/sssd.conf
     printf '[domain/x]\naccess_provider = simple\n' > /etc/sssd/conf.d/20-test.conf
+    chmod 600 /etc/sssd/conf.d/20-test.conf
     printf '[domain/x]\naccess_provider = permit\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
     printf '[domain/hidden]\naccess_provider = permit\n' > /etc/sssd/conf.d/.hidden.conf
+    chmod 600 /etc/sssd/conf.d/.hidden.conf
     run a
     [ "$status" -eq 0 ]
 }
@@ -150,12 +163,34 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     mkdir -p /etc/sssd/conf.d
     printf '[domain/x]\naccess_provider = simple\nsimple_allow_groups = grp-a\n' > /etc/sssd/sssd.conf
     printf '[domain/x]\nsimple_allow_groups = grp-a, %s\n' "$W" > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
     run a
     [ "$status" -ne 0 ]
     grep -q "NG.*$W.*sssd" <<< "$output"
     printf '[domain/x]\nsimple_allow_groups = grp-b\n' > /etc/sssd/conf.d/20-test.conf
+    chmod 600 /etc/sssd/conf.d/20-test.conf
     run a
     [ "$status" -eq 0 ]
+}
+
+@test "wifi:verify sssd 略過 0644 片段後主檔仍允許 Wi-Fi 群組時列為問題" {
+    mkdir -p /etc/sssd/conf.d
+    printf '[domain/x]\naccess_provider = simple\nsimple_allow_groups = %s\n' "$W" > /etc/sssd/sssd.conf
+    printf '[domain/x]\nsimple_allow_groups = grp-a\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 644 /etc/sssd/conf.d/10-test.conf
+    run a
+    [ "$status" -ne 0 ]
+    grep -q "NG.*$W.*sssd" <<< "$output"
+}
+
+@test "wifi:verify sssd 只有 0644 片段指定 access_provider 時列為問題" {
+    mkdir -p /etc/sssd/conf.d
+    printf '[domain/x]\nsimple_allow_groups = grp-a\n' > /etc/sssd/sssd.conf
+    printf '[domain/x]\naccess_provider = simple\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 644 /etc/sssd/conf.d/10-test.conf
+    run a
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*domain/x' <<< "$output"
 }
 
 @test "wifi:verify sssd simple_allow_groups 的 Wi-Fi 群組帶網域也列為問題" {
@@ -202,6 +237,15 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     done
 }
 
+@test "wifi:verify sshd AllowGroups 樣式不符合 Wi-Fi 群組時通過" {
+    for rule in 'AllowGroups lab-[wx]ifi' 'AllowGroups lab-*x'; do
+        printf '%s\n' "$rule" > /etc/ssh/sshd_config.d/05-test.conf
+        run a
+        echo "$rule $output"
+        [ "$status" -eq 0 ]
+    done
+}
+
 @test "wifi:verify sshd Include 檔案的 Match 區塊含 Wi-Fi 群組列為問題" {
     printf 'Include %s/extra.conf\n' "$T" > /etc/ssh/sshd_config.d/05-test.conf
     printf 'Match Address 203.0.113.0/24\n    AllowGroups %s\n' "$W" > "$T/extra.conf"
@@ -230,7 +274,9 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
 }
 
 @test "wifi:verify sudoers 排除、註解與執行身分不算授權給 Wi-Fi 群組" {
-    for rule in "ALL, !%$W ALL=(ALL) ALL" "## %$W ALL=(ALL) ALL" "Runas_Alias RA = %$W" "bob ALL=(%$W) ALL"; do
+    for rule in "ALL, !%$W ALL=(ALL) ALL" "ALL, ! %$W ALL=(ALL) ALL" \
+        "## %$W ALL=(ALL) ALL" "User_Alias A = opsadmin # %$W" \
+        "Runas_Alias RA = %$W" "bob ALL=(%$W) ALL"; do
         printf '%s\n' "$rule" > /etc/sudoers.d/90-test
         run a
         echo "$rule $output"
@@ -244,6 +290,16 @@ v() { bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
     run a --sudo-groups "$W"
     [ "$status" -ne 0 ]
     grep -q "NG.*Wi-Fi 群組 $W.*sudoers" <<< "$output"
+}
+
+@test "wifi:verify sudoers 同一行的多個 User_Alias 含 Wi-Fi 群組列為問題" {
+    for rule in "User_Alias A=bob:B=%$W" "User_Alias A=%$W:B=bob" "User_Alias A = bob : B = %:$W"; do
+        printf '%s\nB ALL=(ALL) ALL\n' "$rule" > /etc/sudoers.d/90-test
+        run a --sudo-groups "$W"
+        echo "$rule $output"
+        [ "$status" -ne 0 ]
+        grep -q "NG.*Wi-Fi 群組 $W.*sudoers" <<< "$output"
+    done
 }
 
 @test "wifi:verify sudoers 含 Wi-Fi 群組列為問題" {
