@@ -83,10 +83,12 @@ trusted() { local f; f="$(flags_of "$1" "$2")"; [[ "${f%%,*}" == *C* ]]; }
 
 has_nick() { [ -n "$(flags_of "$1" "$NICK")" ]; }
 
+readable() { certutil -d "sql:$1" -L >/dev/null 2>&1 || { echo "  失敗    $2:讀不到憑證資料庫"; return 1; }; }
+
 certs() {
     local db="$1" e pem one
     while IFS= read -r e; do
-        pem="$(certutil -d "sql:$db" -L -n "${e#*|}" -a 2>/dev/null)" || continue
+        pem="$(certutil -d "sql:$db" -L -n "${e#*|}" -a 2>/dev/null)" || return 1
         while [[ "$pem" == *"-----END CERTIFICATE-----"* ]]; do
             one="${pem%%-----END CERTIFICATE-----*}-----END CERTIFICATE-----"
             pem="${pem#*-----END CERTIFICATE-----}"
@@ -109,15 +111,17 @@ import_one() {
     if [ ! -f "$db/cert9.db" ]; then
         ( umask 077; mkdir -p "$db" ) && certutil -d "sql:$db" -N --empty-password || { echo "  失敗    $name:無法建立 $db"; return 1; }
     fi
+    readable "$db" "$name" || return 1
     subj="$(openssl x509 -in "$pem" -noout -subject_hash)"
-    all="$(certs "$db")"
-    other="$(awk -F'|' -v f="$want" -v s="$subj" -v n="$NICK" '$1 != f && ($2 == s || $3 == n) {print "          " $3 "  " $1}' <<< "$all" | sort -u)"
+    all="$(certs "$db")" || { echo "  失敗    $name:讀不到裡面的憑證"; return 1; }
+    other="$(awk -F'|' -v f="$want" -v s="$subj" -v n="$NICK" '$1 != f && ($2 == s || $3 == n) {print "          " $1}' <<< "$all" | sort -u)"
     if [ -n "$other" ]; then
-        echo "  失敗    $name:裡面有同名或同主體的另一張憑證,沒有修改。先刪掉再匯入(名稱是「$NICK」的用 --remove,其他的在瀏覽器裡刪):"
+        echo "  失敗    $name:裡面有同名或同主體的另一張憑證,沒有修改。先刪掉再匯入(名稱是「$NICK」的用 --remove,其他的在瀏覽器裡刪)。指紋:"
         echo "$other"
+        echo "          同主體的名稱:$(awk -F'|' -v s="$subj" -v n="$NICK" '$2 == s || $3 == n {sub(/^[^|]*[|][^|]*[|]/, ""); print}' <<< "$all" | sort -u | paste -sd,)"
         return 1
     fi
-    nick="$(awk -F'|' -v f="$want" '$1 == f {print $3; exit}' <<< "$all")"
+    nick="$(awk -F'|' -v f="$want" '$1 == f {sub(/^[^|]*[|][^|]*[|]/, ""); print; exit}' <<< "$all")"
     if [ -n "$nick" ]; then
         if trusted "$db" "$nick"; then echo "  已經有  $name"; return 0; fi
         flags="$(flags_of "$db" "$nick")"
@@ -137,6 +141,7 @@ import_one() {
 
 remove_one() {
     local name="$1" db="$2"
+    [ ! -f "$db/cert9.db" ] || readable "$db" "$name" || return 1
     [ -f "$db/cert9.db" ] && has_nick "$db" || { echo "  沒有    $name"; return 0; }
     for _ in 1 2 3 4 5; do
         has_nick "$db" || break
