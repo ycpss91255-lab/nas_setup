@@ -295,4 +295,10 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     [ "$status" -eq 0 ]
 }
 
+@test "nas-name:主機沒有裝目前語系時不印 perl 警告" {
+    LC_TIME=xx_YY.UTF-8 run go
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"perl: warning"* ]]
+}
+
 @test "nas-name:shellcheck" { shellcheck -S warning /repo/onboard/nas-name.sh; }
