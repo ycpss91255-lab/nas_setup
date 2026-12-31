@@ -643,9 +643,9 @@ EOF
     [ -f "$bad/nm_dhcpd.conf" ]
 }
 
-@test "租期讀回拒絕僅在 dhcpd 設定中變動的範圍、DNS 或保留內容" {
+@test "租期讀回拒絕僅在 dhcpd 設定中變動的範圍、閘道、DNS 或保留內容" {
     local round=0
-    for change in '/^range /s/150/151/' '/^option domain-name-servers/s/2.3;/2.5;/' '/^hardware ethernet/s/01:01/01:02/'; do
+    for change in '/^range /s/150/151/' '/^range /a option routers 192.0.2.4;' '/^option domain-name-servers/s/2.3;/2.5;/' '/^hardware ethernet/s/01:01/01:02/'; do
         lease_fixture
         sed -i "$change" "$T/nas/dhcpd_eth0.conf"
         ((++round))
