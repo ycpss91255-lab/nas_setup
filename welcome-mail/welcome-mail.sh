@@ -23,7 +23,7 @@ while (($#)); do
         --user)
             [[ $action == send ]] || { echo "Unknown option $1" >&2; exit 2; }
             [[ $# -ge 2 ]] || { echo "Missing value for $1" >&2; exit 2; }
-            [[ $2 =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || { echo "Invalid --user $2" >&2; exit 1; }
+            [[ $2 =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || { echo "Invalid --user $2" >&2; exit 2; }
             [[ " ${users[*]} " == *" $2 "* ]] || users+=("$2")
             shift 2 ;;
         --dry-run)

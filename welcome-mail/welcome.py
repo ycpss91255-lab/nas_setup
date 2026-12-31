@@ -108,22 +108,24 @@ class Consumer:
             self.notified[uuid] = True
             return
         with self.lock():
-            self.deliver(attrs, uuid)
+            delivered = self.deliver(attrs, uuid)
+        if delivered is False:
+            self.report_err("mail", "Welcome mail delivery failed.")
 
     def deliver(self, attrs, uuid):
         self.notified = load_state(self.state)
         address, uid, cn = account_fields(attrs)
         if not address or uuid in self.notified:
-            return
+            return None
         self.save()
         try:
             self.send(address, uid, cn)
         except (OSError, ValueError):
-            self.report_err("mail", "Welcome mail delivery failed.")
-            return
+            return False
         self.notified[uuid] = True
         self.save()
         self.clear_fault(self.mail_fault)
+        return True
 
 
 def account_fields(attrs):
@@ -135,12 +137,14 @@ def account_fields(attrs):
 
 def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout, err=sys.stderr):
     state = state_dir / "notified.json"
-    try:
-        load_state(state)
-    except (OSError, ValueError):
-        print("notified.json is missing or invalid; wait for the first sync to finish.", file=err)
-        return 1
+    if not dry_run:
+        try:
+            load_state(state)
+        except (OSError, ValueError):
+            print("notified.json is missing or invalid; wait for the first sync to finish.", file=err)
+            return 1
     failed = False
+    seen = set()
     for uid in uids:
         try:
             found = lookup(uid)
@@ -152,7 +156,10 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
             print(f"{uid}: account not found, skipped.", file=err)
             failed = True
             continue
-        key, address, cn = found
+        key, address, uid, cn = found
+        if key in seen:
+            continue
+        seen.add(key)
         if not address:
             print(f"{uid}: no mail address, skipped.", file=err)
             failed = True
@@ -176,7 +183,6 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
             notified[key] = True
             try:
                 write_state(state, notified)
-                (state_dir / "fault-mail").unlink(missing_ok=True)
             except OSError:
                 print(f"{uid}: mail sent but notified.json was not updated.", file=err)
                 failed = True
@@ -245,8 +251,8 @@ def ldap_lookup(conn, people, uid):
     if not attrs.get("entryUUID"):
         raise ValueError("Missing entryUUID")
     key = str(uuid.UUID(attrs["entryUUID"][0].decode()))
-    address, _, cn = account_fields({"uid": [uid.encode()], **attrs})
-    return key, address, cn
+    address, uid, cn = account_fields({"uid": [uid.encode()], **attrs})
+    return key, address, uid, cn
 
 
 def listen(consumer):
