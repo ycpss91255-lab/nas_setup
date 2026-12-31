@@ -1,0 +1,84 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() { common_setup; }
+teardown() { common_teardown; }
+
+copy_jump() {
+    cp -a /repo/jump "$T/jump"
+    printf '#!/bin/bash\necho "mdns-lab $*" >> %s/log/calls\n' "$T" > "$T/jump/mdns-lab.sh"
+}
+
+@test "setup:--help 列出 here、check、confirm、remove" {
+    run bash /repo/jump/setup.sh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"here"* && "$output" == *"check"* && "$output" == *"confirm"* && "$output" == *"remove"* ]]
+}
+
+@test "setup:here --dry-run 不改任何東西,沒有 mdns-lab.sh 時跳過並提示" {
+    dummy_ifaces; host_stubs; applied_routes
+    run bash /repo/jump/setup.sh here --config "$CONF" --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"會排 10 分鐘後自動還原"* ]]
+    [[ "$output" == *"跳過 corp-ssh"* ]]
+    [ -e /repo/jump/mdns-lab.sh ] || [[ "$output" == *"沒有 mdns-lab.sh"* ]]
+    [ ! -e "$R/etc/nftables.d/lab-egress.nft" ]
+    if calls | grep -qE 'nmcli connection (modify|up)|systemctl enable|systemd-run'; then false; fi
+}
+
+@test "setup:here 和 split-routing.sh here 的結果相同,之後呼叫 mdns-lab" {
+    dummy_ifaces; host_stubs; applied_routes; copy_jump
+    run bash "$T/jump/setup.sh" here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    nft list table inet lab_split | grep -q '"labx0"'
+    grep -q '"corp0"' "$R/etc/nftables.d/lab-egress.nft"
+    [ -x "$R/usr/local/lib/lab-split/split-routing.sh" ]
+    [ -x "$R/usr/local/lib/lab-split/setup.sh" ]
+    [ -s "$R/usr/local/lib/lab-split/lib/common.sh" ]
+    calls | grep -q "systemd-run --unit=lab-split-rollback --on-active=10min $R/usr/local/lib/lab-split/split-routing.sh remove"
+    [ "$(calls | grep '^mdns-lab' | tail -1)" = "mdns-lab here --config $CONF" ]
+    run bash "$T/jump/setup.sh" check --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK lab_egress 已載入"* ]]
+    calls | grep -q "^mdns-lab check --config $CONF"
+}
+
+@test "setup:remove 先呼叫 mdns-lab remove 再還原,預設保留 lab_egress" {
+    dummy_ifaces; host_stubs; applied_routes; copy_jump
+    bash "$T/jump/setup.sh" here --config "$CONF"
+    : > "$T/log/calls"
+    run bash "$T/jump/setup.sh" remove --config "$CONF"
+    [ "$status" -eq 0 ]
+    [ "$(calls | head -1)" = "mdns-lab remove --config $CONF" ]
+    if nft list table inet lab_split 2>/dev/null; then false; fi
+    nft list table inet lab_egress >/dev/null
+}
+
+@test "setup:有 ADMIN_USER 與 --corp-nets 時,dry-run 也預覽 corp-ssh 安裝" {
+    dummy_ifaces; host_stubs; applied_routes
+    set_conf ADMIN_USER admin-user
+    mkdir -p "$R/etc/ssh/sshd_config.d"
+    printf 'Match User admin-user Address *,!192.0.2.0/24\n    DenyUsers admin-user\nMatch User *,!admin-user Address *,!192.0.2.0/24\n    DenyUsers *\nMatch all\n    AllowTcpForwarding no\n' > "$R/etc/ssh/sshd_config.d/50-admin-user.conf"
+    run bash /repo/jump/setup.sh here --config "$CONF" --corp-nets 198.51.100.0/25 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"lab-corp-ssh"* ]]
+    [ ! -e "$R/etc/lab-corp-ssh.conf" ]
+}
+
+@test "setup:--corp-nets 只給 here 用,其他子命令不認得" {
+    run bash /repo/jump/setup.sh check --config "$CONF" --corp-nets any
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--corp-nets"* ]]
+}
+
+@test "setup:confirm 取消還原計時器並 enable 服務" {
+    host_stubs
+    run bash /repo/jump/setup.sh confirm
+    [ "$status" -eq 0 ]
+    calls | grep -q 'systemctl enable lab-egress.service lab-guard.service lab-split.service'
+}
