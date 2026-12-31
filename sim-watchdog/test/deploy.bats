@@ -107,6 +107,27 @@ deploy_action() {
     done
 }
 
+@test "必要欄位載入後為空白時安裝失敗（行尾註解、重複定義），排程不變" {
+    cp "$S/conf" "$S/conf.orig"
+    for key in PING_TARGETS SYSLOG_HOST ROUTER_URL ROUTER_USER; do
+        for scenario in inline_comment duplicate; do
+            if [ "$scenario" = inline_comment ]; then
+                grep -v "^$key=" "$S/conf.orig" > "$S/conf"
+                echo "$key=\"\" # off" >> "$S/conf"
+            else
+                cp "$S/conf.orig" "$S/conf"
+                echo "$key=" >> "$S/conf"
+            fi
+            deploy_action install
+            [ "$status" -ne 0 ]
+            [[ $output == *"$key"* ]]
+            [ ! -e "$S/stdin" ]
+            cmp "$S/original" "$cron"
+            [ ! -e "$target" ]
+        done
+    done
+}
+
 @test "移除排程及安裝目錄，保留斷線存證" {
     deploy_action install
     [ "$status" -eq 0 ]
