@@ -849,7 +849,7 @@ precheck() {
     fi
     if [ "$restoring" = 1 ]; then
         local cmd out
-        cmd="bash -c 'for rec in $RESTORE_DIR/{conf,gid,member,uid}:*; do [ -f \"\$rec\" ] || continue; echo present; exit 0; done; echo absent'"
+        cmd="bash -c '[ ! -d $RESTORE_DIR ] || ls $RESTORE_DIR >/dev/null || exit 1; for rec in $RESTORE_DIR/{conf,gid,member,uid}:*; do [ -f \"\$rec\" ] || continue; echo present; exit 0; done; echo absent'"
         if [ "${T_ROOT[$i]}" -eq 1 ]; then
             out="$(r_ssh "$i" "$cmd")" || out=""
         else

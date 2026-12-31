@@ -623,7 +623,8 @@ bash install-all.sh remove --host <LOCAL_ADMIN>@<IP> --ldap-admin <LDAP_USER> \
 要還原家目錄權限，請先在各台執行 `sudo bash install-home-perms.sh remove --restore-perms`。移除會保留 LDAP 使用者的家目錄，不還原時區、已拿掉的 rootful docker 權限或 `--merge-to-ldap` 併入的帳號。
 
 - 用 LDAP 帳號依序移除 6 Docker 權限（僅 `CFG_DOCKER_ACCESS=1`）、5 node-exporter、4 Syslog、3 NAS 資料夾設定，再做 2 本機帳號還原。最後用本機管理員做 1 移除 LDAP 登入。
-- 失敗就停止。修好後加 `--from N` 從該步往下做到第 1 步，不能指定已跳過的步驟。移除不接受安裝專用參數。
+- 失敗就停止。修好後加 `--from N` 從該步往下做到第 1 步，不能指定已跳過的步驟。某一步修不好時用更小的 N 跳過，跳過的步驟不會還原。
+- 一定要給 `--host`，不使用 `CFG_HOSTS`。移除不接受安裝專用參數。本機管理員要能用密碼 SSH 登入。
 - 依序輸入各台本機管理員密碼（第二台起空行沿用前一個），最後輸入 LDAP 密碼。`-y --password-stdin` 同順序逐行讀取。`--from 1` 只需本機管理員帳密。
 
 ---

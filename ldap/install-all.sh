@@ -184,6 +184,7 @@ remove_main() {
         [ "$n" != 1 ] || hosts="${HOSTS[*]}"
         echo "第 $n 步  $script  用 $hosts 登入"
     done
+    echo "本機管理員要能用密碼 SSH 登入，否則第 1 步會失敗。"
     echo "不還原時區，不還原已拿掉的 rootful docker 權限。"
     echo "--merge-to-ldap 併入的帳號無法還原。LDAP 使用者的家目錄保留。"
     echo "要還原家目錄權限，請先在該台執行 sudo bash install-home-perms.sh remove --restore-perms。"
@@ -211,7 +212,7 @@ remove_main() {
         [ "$n" = 5 ] || args+=("${YES[@]}")
         log "【第 $n 步】${scripts[n]##*/}"
         INSTALL_ALL_SECRETS="$secrets" bash "${scripts[n]}" "${args[@]}" <"$SUB_IN" \
-            || die "第 $n 步失敗，停止。修好後用 remove --from $n 重跑"
+            || die "第 $n 步失敗，停止。修好後用 remove --from $n 重跑,要跳過就用更小的 N(跳過的步驟不會還原)"
     done
     log "全部完成。"
 }
@@ -257,7 +258,7 @@ done
 [ -n "$LDAP_ADMIN" ]   || LDAP_ADMIN="$CFG_LDAP_ADMIN"
 [ -n "$ALLOW_GROUPS" ] || ALLOW_GROUPS="$CFG_ALLOW_GROUPS"
 [[ "$CFG_HOSTS" != *$'\n'* ]] || die "CFG_HOSTS 不能含換行"
-if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
+if [ "$REMOVE" = 0 ] && [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
 _hosts=()
 for h in "${HOSTS[@]}"; do
     h="${h#"${h%%[![:space:]]*}"}"; h="${h%"${h##*[![:space:]]}"}"

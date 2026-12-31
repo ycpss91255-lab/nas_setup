@@ -233,7 +233,10 @@ add_host() {
     rh="$(ssh_resolve "$h" hostname || true)"; rh="${rh:-$h}"
     ru="${u:-$(ssh_resolve "$h" user || true)}"; ru="${ru:-$(id -un)}"
     [ "$rh" = "$h" ] || log "${h} -> ${ru}@${rh}(來自 ssh 設定)"
-    preset_secret "host-$h" pw || read_secret pw "${ru}@${rh} 的密碼:"
+    if ! preset_secret "host-$h" pw; then
+        [ -z "${INSTALL_ALL_SECRETS:-}" ] || die "缺少 $h 的密碼檔"
+        read_secret pw "${ru}@${rh} 的密碼:"
+    fi
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     i=${#T_HOST[@]}
     T_HOST+=("$h"); T_USER+=("$u"); T_SHOW+=("${ru}@${rh}"); T_ROOT+=(0)

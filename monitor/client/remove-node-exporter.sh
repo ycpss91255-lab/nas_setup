@@ -24,6 +24,7 @@ usage() { sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'; exit "
 remove_here() {
     command -v docker >/dev/null 2>&1 || { log "$(hostname):沒有 docker,不用移除"; return 0; }
     local d=(docker); docker info >/dev/null 2>&1 || d=(sudo docker)
+    "${d[@]}" info >/dev/null 2>&1 || die "$(hostname):無法使用 docker,沒有移除"
     local img=""
     if "${d[@]}" inspect "$NAME" >/dev/null 2>&1; then
         img="$("${d[@]}" inspect -f '{{.Config.Image}}' "$NAME")"
@@ -51,15 +52,16 @@ preset_secret() {
 }
 
 run_remote() {
-    local target="$1" h="${1##*@}" pw
+    local target="$1" h="${1##*@}" pw payload
+    payload="$(base64 -w0 "$SELF")" && [ -n "$payload" ] || { echo "無法讀取 $SELF" >&2; return 1; }
     if [ -n "${INSTALL_ALL_SECRETS:-}" ]; then
         preset_secret "host-$h" pw && [ -n "$pw" ] || { echo "$target 缺少密碼" >&2; return 1; }
         SSH_ASKPASS="$WORK/askpass" SSH_ASKPASS_REQUIRE=force PW_FILE="$INSTALL_ALL_SECRETS/host-$h" \
             ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 -o NumberOfPasswordPrompts=1 \
-            "$target" "sudo -S -p '' bash -c \"\$(echo $(base64 -w0 "$SELF") | base64 -d)\" remove-node-exporter.sh here" <<< "$pw"
+            "$target" "sudo -S -p '' bash -c \"\$(echo $payload | base64 -d)\" remove-node-exporter.sh here" <<< "$pw"
         return $?
     fi
-    ssh -t "$target" "bash -c \"\$(echo $(base64 -w0 "$SELF") | base64 -d)\" remove-node-exporter.sh here"
+    ssh -t "$target" "bash -c \"\$(echo $payload | base64 -d)\" remove-node-exporter.sh here"
 }
 
 MODE=remote; HOSTS=()
