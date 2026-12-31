@@ -147,7 +147,7 @@ def check_config(auth):
         if d in trig:
             errors.append(f"trigger {d} still exists, UDP and TCP must share {no_answer}")
     if no_answer in trig:
-        part = r"max\(/Lab DNS/net\.dns\[[^\]]*,{0}\],#3\)=0 or \(nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],[^)]*\)=1 and min\(/Lab DNS/zabbix\[host,agent,available\],[^)]*\)>0\)"
+        part = r"max\(/Lab DNS/net\.dns\[[^\]]*,{0}\],#3\)=0 or \(nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],3m\)=1 and min\(/Lab DNS/zabbix\[host,agent,available\],3m\)>0\)"
         want = part.format("udp") + " or " + part.format("tcp")
         if not re.fullmatch(want, trig[no_answer]["expression"]):
             errors.append(f"trigger {no_answer} expression is {trig[no_answer]['expression']}, want UDP or TCP")

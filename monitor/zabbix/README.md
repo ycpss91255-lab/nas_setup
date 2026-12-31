@@ -246,7 +246,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 節點沒有裝 Zabbix agent(只有 node-exporter);放在節點上還會跟著那台節點停機而誤報。
   - `zabbix-agent` 和 server、DNS 都在 NAS 上，只在 compose 的內部網路讓 server 被動查詢，不對外開埠、不收主動檢查(`ZBX_ACTIVE_ALLOW=false`)。
 - 「wrong answer」比對 `net.dns.record` 的回答裡有沒有 `LAB_DNS_EXPECT`(整個位址比對,`.2` 不會誤配 `.21`)。
-- `zabbix-agent` 停掉時，從最後一個 DNS 值算起，最慢是：下一次查詢(1 個 `LAB_DNS_INTERVAL`)失敗、約 52 秒後判定 agent 不可用、下一次查 `zabbix[host,agent,available]`(10 秒內),合計約間隔 + 70 秒觸發 checker agent unavailable。no answer 的 nodata 要在這之後才到期，相依才擋得住，所以 `LAB_DNS_NODATA` 至少要是間隔 + 120 秒(多留 50 秒),否則報錯。測試用預設值(間隔 1m、nodata 3m)在 agent 剛查完時停掉它：只收到 checker agent unavailable,agent 回來後也沒有 no answer 的信。
+- `zabbix-agent` 停掉時，從最後一個 DNS 值算起，最慢是：下一次查詢(1 個 `LAB_DNS_INTERVAL`)失敗、約 52 秒後判定 agent 不可用、下一次查 `zabbix[host,agent,available]`(10 秒內),合計約間隔 + 70 秒觸發 checker agent unavailable。no answer 的 nodata 要在這之後才到期，相依才擋得住，所以 `LAB_DNS_NODATA` 至少要是間隔 + 120 秒(多留 50 秒),否則報錯。測試用預設值(間隔 1m、nodata 3m)在 agent 剛查完時停掉它：只收到 checker agent unavailable,agent 回來後也沒有 no answer 的信。agent 回來後要連續可用滿 `LAB_DNS_NODATA`,沒資料才算 no answer,避免把離線期間的空檔誤報成 DNS 沒回答。
 - Zabbix 不掛 docker socket(等同 root)。容器有沒有活著，看它提供的服務(DNS、網頁埠)有沒有回應。
 - `Services` host group 只有 Super admin 看得到。
 - `Lab DNS`、`NAS`、`Lab certificates` 建立時加 tag `managed-by=zabbix-alert`。已經有同名主機但沒有這個 tag 時，`zabbix-alert` 停止並報錯，不會接管別人建的主機;確定要交給它管，就在那台主機加上這個 tag。
