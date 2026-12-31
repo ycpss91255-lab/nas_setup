@@ -199,6 +199,7 @@ FILES
 }
 
 @test "--guide 每份說明旁邊都有同名 PDF,列在 SHA256SUMS,抽得出中文和填好的 Wi-Fi 名稱" {
+    export KIT_REAL_PDF=1
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -225,6 +226,7 @@ FILES
 }
 
 @test "--guide 的 PDF 程式碼區塊有灰底" {
+    export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux"
     printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
     printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/連線說明-Linux.md"
@@ -235,6 +237,7 @@ FILES
 }
 
 @test "--guide 的 PDF 程式碼區塊第一行不多縮排" {
+    export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux"
     printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
     printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/連線說明-Linux.md"
@@ -248,6 +251,7 @@ FILES
 }
 
 @test "--guide 的說明有圖片時,PDF 也產生" {
+    export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux/images"
     printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
     printf '# 圖片說明\n\n![圖](images/x.png)\n' > "$T/guide/Linux/連線說明-Linux.md"
@@ -259,6 +263,7 @@ FILES
 }
 
 @test "說明改了再產生一次,PDF 也跟著換新" {
+    export KIT_REAL_PDF=1
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
     printf '\n新增的一行說明\n' >> "$T/guide/Android/連線說明-Android.md"
