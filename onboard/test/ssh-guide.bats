@@ -235,7 +235,7 @@ publish() {
     for cmd in setfacl chmod; do
         [ "$(grep -o "$cmd" <<< "$output" | wc -l)" -ge 2 ]
     done
-    [[ "$output" == *750* && "$output" == *640* ]]
+    [[ "$output" == *"chmod 700"* && "$output" == *"chmod 600"* ]]
     echo "team-1=grp-a" > "$T/map"
     run publish --dry-run
     [ "$status" -eq 0 ]
@@ -245,14 +245,14 @@ publish() {
 
 check_access() {
     local code="$1" gid="$2" dir="$T/dest/$1" ext
-    [ "$(stat -c %a "$dir")" = 750 ]
+    [ "$(stat -c %a "$dir")" = 700 ]
     grep -E "(^|[ /])$code(/| |$)" "$T/acl" > "$T/$code.acl"
     grep -Eq -- ' -[^ ]*b( |$)' "$T/$code.acl"
     grep -F "g:grp-admin:r-x,g:$gid:r-x" "$T/$code.acl" | grep -Eq -- ' -m '
     grep -E -- '( -[dm]*d[dm]* |default:|d:g:)' "$T/$code.acl" | grep -Fq "g:$gid:r-x"
     for ext in md pdf; do
         cmp "$T/out/$code/連線說明.$ext" "$dir/連線說明.$ext"
-        [ "$(stat -c %a "$dir/連線說明.$ext")" = 640 ]
+        [ "$(stat -c %a "$dir/連線說明.$ext")" = 600 ]
         grep -F "連線說明.$ext" "$T/$code.acl" | grep -Fq "g:grp-admin:r--,g:$gid:r--"
     done
 }
