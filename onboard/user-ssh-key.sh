@@ -98,7 +98,9 @@ prepare_key() {
     [ -n "$MODE" ] || choose_key
     [[ "$KEY" != \~/* ]] || KEY="$HOME/${KEY#\~/}"
     [[ "$KEY" = /* ]] || KEY="$PWD/$KEY"
-    [[ "$KEY" != *[[:cntrl:]]* && "$KEY" != *\"* && "$KEY" != *\\* ]] || die "金鑰路徑含不支援的字元"
+    case "$KEY" in
+        *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*) die "金鑰路徑含不支援的字元" ;;
+    esac
     if [ "$MODE" = --new ]; then
         [ ! -e "$KEY" ] && [ ! -L "$KEY" ] && [ ! -e "$KEY.pub" ] && [ ! -L "$KEY.pub" ] || die "金鑰已存在:$KEY"
     else
@@ -113,8 +115,7 @@ prepare_key() {
         mkdir -p "$HOME/.ssh"
         ssh-keygen -t ed25519 -f "$KEY"
     fi
-    IDENTITY="$KEY"
-    [[ "$KEY" != *' '* ]] || IDENTITY="\"$KEY\""
+    IDENTITY="\"$KEY\""
     PUBLIC_KEY="$(LC_ALL=C awk '
         NR > 1 { exit 1 }
         END {
@@ -150,7 +151,7 @@ mkdir -p ~/.ssh
 file="$HOME/.ssh/authorized_keys"
 touch "$file"
 IFS= read -r k || [ -n "$k" ]
-if grep -qxF -e "$k" "$file"; then
+if LC_ALL=C grep -a -qxF -e "$k" "$file"; then
     exit 0
 else
     [ "$?" -eq 1 ] || exit 1
@@ -171,7 +172,7 @@ file="$HOME/.ssh/authorized_keys"
 [ -f "$file" ] || exit 0
 tmp=$(mktemp "$file.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
-grep -vxF -e "$k" "$file" > "$tmp" || [ "$?" -eq 1 ]
+LC_ALL=C grep -a -vxF -e "$k" "$file" > "$tmp" || [ "$?" -eq 1 ]
 chmod 600 "$tmp"
 mv "$tmp" "$file"
 REMOTE
