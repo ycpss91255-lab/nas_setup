@@ -576,7 +576,7 @@ assert_pin_unchanged_on_rerun() {
     [ -e "$SRC" ]
 }
 
-@test "docker-engine:pin 是符號連結時 restore 還原原本內容" {
+@test "docker-engine:pin 是符號連結時 restore 還原連結與內容" {
     official_installed
     mkdir -p /etc/apt/preferences.d
     echo old-pin > "$T/real-pin"
@@ -584,6 +584,8 @@ assert_pin_unchanged_on_rerun() {
     bash "$S" here
     run bash "$S" restore
     [ "$status" -eq 0 ]
+    [ -L "$PIN" ]
+    [ "$(readlink "$PIN")" = "$T/real-pin" ]
     [ "$(cat "$T/real-pin")" = old-pin ]
 }
 
@@ -621,6 +623,20 @@ assert_pin_unchanged_on_rerun() {
     [ -L "$legacy" ]
     [ "$(readlink "$legacy")" = "$T/real-list" ]
     [ ! -e "$STATE" ]
+}
+
+@test "docker-engine:金鑰與來源內容正確時 here 仍修正權限，restore 還原原有權限" {
+    official_installed
+    bash "$S" here
+    rm -rf "$STATE"
+    chmod 0600 "$KEY"
+    chmod 0664 "$SRC"
+    bash "$S" here
+    [ "$(stat -c %a "$KEY")" = 644 ]
+    [ "$(stat -c %a "$SRC")" = 644 ]
+    bash "$S" restore
+    [ "$(stat -c %a "$KEY")" = 600 ]
+    [ "$(stat -c %a "$SRC")" = 664 ]
 }
 
 @test "docker-engine:已是目標狀態時不重寫金鑰、來源與 pin，也沒有可還原的記錄" {

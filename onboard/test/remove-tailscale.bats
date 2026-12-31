@@ -13,7 +13,12 @@ setup() {
     rm -rf /etc/apt/sources.list.d/tailscale.list* /var/lib/tailscale*
     setup_done
 }
-teardown() { setup_ok || return 0; rm -rf "$STATE"; rm -rf /etc/apt/sources.list.d/tailscale.list* /var/lib/tailscale*; common_teardown; }
+teardown() {
+    setup_ok || return 0
+    rm -rf "$STATE" /etc/apt/sources.list.d/tailscale.list* /var/lib/tailscale*
+    rm -f /etc/default/tailscaled /etc/default/tailscaled.dpkg-dist
+    common_teardown
+}
 s() { bash /repo/onboard/remove-tailscale.sh "$@"; }
 installed() {
     stub dpkg-query 'echo "install ok installed"'
@@ -184,6 +189,5 @@ installed() {
     s restore
     cmp "$T/before" "$conf"
     [ ! -e "$conf.dpkg-dist" ]
-    rm -f "$conf"
     calls | grep -q '^apt-get .*--force-confold install -y tailscale$'
 }
