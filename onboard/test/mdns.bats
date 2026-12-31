@@ -466,3 +466,47 @@ changed() { calls | grep -Eq '^(apt-get|systemctl (enable|restart|start|stop|mas
     [ "$status" -eq 0 ]
     calls | grep '^python3 ' | grep -q 'eth0 192.0.2.10'
 }
+
+@test "mdns:有一條預設路由在虛擬網卡上時停止，不做任何變更" {
+    printf 'default via 192.0.2.1 dev eth0 metric 10\ndefault via 198.51.100.1 dev br0 metric 10\n' > "$T/route"
+    run m here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"br0"* ]]
+    if changed; then false; fi
+}
+
+@test "mdns:兩條預設路由都在實體網卡時兩張都要在限制裡" {
+    mkdir -p "$R/sys/class/net/eth1"; touch "$R/sys/class/net/eth1/device"
+    printf 'default via 192.0.2.1 dev eth0 metric 10\ndefault via 192.0.2.2 dev eth1 metric 20\n' > "$T/route"
+    installed; set_allow eth0
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(allow)" = "allow-interfaces=eth0,eth1" ]
+}
+
+@test "mdns:重複的 [server] 區段收斂成只有第一段有一筆限制" {
+    installed
+    printf '[server]\nallow-interfaces=docker0\n' >> "$R/etc/avahi/avahi-daemon.conf"
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c '^allow-interfaces=' "$R/etc/avahi/avahi-daemon.conf")" -eq 1 ]
+    [ "$(allow)" = "allow-interfaces=eth0" ]
+    run m check
+    [ "$status" -eq 0 ]
+}
+
+@test "mdns:重啟成功後即使讀名稱失敗，重跑也不會再重啟" {
+    installed
+    touch "$T/busctl-fail"
+    run m here
+    [ "$status" -ne 0 ]
+    [ "$(restarts)" -eq 1 ]
+    rm -f "$T/busctl-fail"
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(restarts)" -eq 1 ]
+}
