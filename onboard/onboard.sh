@@ -646,17 +646,29 @@ run_phase() {
     local rc=0 st follow=0
     ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
     if [ "$ONE" -eq 1 ] && [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ]; then
-        st="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        local info exec_start=""
+        info="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}; systemctl show -p ExecStart --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || info=""
+        st="${info%%$'\n'*}"
+        [[ "$info" != *$'\n'* ]] || exec_start="${info#*$'\n'}"
         case "$st" in
             inactive|failed) ;;
-            active|activating|reloading|deactivating) follow=1 ;;
-            *)
-                ssh "${SSH_OPTS[@]}" "$target" "rm -f $PHASE_DIR/bind" </dev/null || true
-                PHASE_DIR=""
-                ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
-                die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+            active|activating|reloading|deactivating)
+                if [[ "$exec_start" == *"$rd/"* ]]; then
+                    follow=1
+                elif [ -z "$exec_start" ]; then
+                    st=""
+                fi
                 ;;
+            *) st="" ;;
         esac
+        if [ "$follow" -eq 1 ] || [ -z "$st" ]; then
+            ssh "${SSH_OPTS[@]}" "$target" "rm -f $rd/bind" </dev/null || log "$rd/bind 可能還在，請在服務結束後一起刪除。"
+        fi
+        if [ -z "$st" ]; then
+            PHASE_DIR=""
+            ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
+            die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+        fi
     fi
     if [ "$ONE" -eq 1 ] && { [ "$rc" -ge 128 ] || [ "$follow" -eq 1 ]; }; then
         PHASE_DIR=""
