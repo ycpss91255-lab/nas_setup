@@ -703,7 +703,7 @@ SH
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
     local rc=0
     if [ -n "$spw" ]; then
-        ssh -T "${SSH_OPTS[@]}" "$target" "sudo -S -p '' bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" < <(
+        ssh -T "${SSH_OPTS[@]}" "$target" "IFS= read -r p; printf '%s\\n' \"\$p\" | sudo -S -p '' -v; r=\$?; p=; [ \$r -eq 0 ] && sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" < <(
             printf '%s\n' "$(head -n1 "$spw")" --onboard-secrets--
             [ "$sadm" -eq 0 ] || printf 'admin %s\n' "$(head -n1 "$ADMIN_PW")"
             [ "$bind" -eq 0 ] || printf 'bind %s\n' "$(head -n1 "$BIND_FILE")"
@@ -835,6 +835,7 @@ remote_main() {
     [ "$split" -eq 0 ] || lu="$admin"
     if [ "$lu" = "$admin" ]; then lpw="$ADMIN_PW"; elif [ "$lu" = "$LOGIN" ]; then lpw="$LOGIN_PW"; fi
     [ -z "$lpw" ] || [ -n "$BIND_FILE" ] || [[ " ${todo[*]} " != *" ldap "* ]] || die "用密碼檔時沒有終端機可以輸入,要做 ldap 也要給 --bind-pw-file"
+    [ -z "$LOGIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "$ADMIN_PW" ] || die "給了 --login-pw-file 又要做 admin 時,也要給 --admin-pw-file(沒有終端機可以設定管理帳號的密碼)"
     [ -z "$ADMIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "$LOGIN_PW" ] || die "有 --login 時,--admin-pw-file 要和 --login-pw-file 一起給(密碼經 ssh 的標準輸入傳過去,不放到目標機器上)"
     if [ "$DRY" -eq 1 ]; then
         if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},一個連線、sudo 一次,依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
