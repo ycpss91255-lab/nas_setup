@@ -143,10 +143,7 @@ finish() {
         for f in "${CHANGED[@]}"; do
             cat "$WORK$f" > "$f" || { echo "還原 $f 失敗,備份留在 $WORK" >&2; exit "$rc"; }
         done
-        if [ ${#CHANGED[@]} -eq 0 ]; then
-            cat /etc/fstab > "$WORK/fstab"
-            ( v="$FROM"; FROM="$TO"; TO="$v"; swap "$WORK/fstab" ) > "$WORK/old" && cat "$WORK/old" > /etc/fstab
-        fi
+        [ ! -f "$WORK/fstab.old" ] || cat "$WORK/fstab.old" > /etc/fstab
         systemctl daemon-reload
         restart_services || echo "還原後服務重新啟動失敗:${RESTART[*]}" >&2
         while read -r m; do
@@ -154,7 +151,10 @@ finish() {
             touch_mount "$m"
             [[ "$(source_of "$m")" == "$FROM:/"* ]] || echo "$m 沒有換回舊名稱,請檢查" >&2
         done < "$WORK/mounts"
-        if [ -f "$WORK/fstab" ]; then cat "$WORK/fstab" > /etc/fstab; systemctl daemon-reload; fi
+        if [ -f "$WORK/fstab.old" ]; then
+            cat "$WORK/fstab.new" > /etc/fstab || { echo "還原 /etc/fstab 失敗,備份留在 $WORK" >&2; exit "$rc"; }
+            systemctl daemon-reload
+        fi
     fi
     rm -rf "$WORK"
     exit "$rc"
@@ -184,6 +184,11 @@ here() {
     trap finish EXIT
     trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
     old_mounts > "$WORK/mounts"
+    if ! has_old /etc/fstab; then
+        cp -a /etc/fstab "$WORK/fstab.new"
+        ( v="$FROM"; FROM="$TO"; TO="$v"; swap /etc/fstab ) > "$WORK/fstab.tmp"
+        mv "$WORK/fstab.tmp" "$WORK/fstab.old"
+    fi
     for f in "${todo[@]}"; do
         mkdir -p "$WORK$(dirname "$f")"; cp -a "$f" "$WORK$f"
         ( umask 077; swap "$f" > "$WORK/new" )
