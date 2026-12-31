@@ -618,12 +618,39 @@ EOF
 
 @test "ldap-user:restore 加群組失敗指出帳號已還原與補加方式" {
     restore_backup
+    mapfile -t want < <(sed -n 's/^cn: //p' "$F" | sed 1d)
+    [ "${#want[@]}" -ge 2 ]
     stub ldapmodify 'cat >/dev/null; exit 50'
     run lu restore --backup "$F" --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *alice*已還原*"Domain Users"*group-add* ]]
+    [[ "$output" == *alice*已還原* ]]
+    for g in "${want[@]}"; do [[ "$output" == *"group-add --group \"$g\" --user alice"* ]] || { echo "少列 $g"; return 1; }; done
     has_dn "uid=alice,ou=people,$B"
     [ -s "$F" ]
+}
+
+@test "ldap-user:restore 只有一個群組加入失敗時，其餘照常加入，只列出失敗的" {
+    restore_backup
+    cp "$T/bin/ldapmodify" "$T/modify"
+    stub ldapmodify "f=\$(mktemp); cat > \"\$f\"; if grep -q 'cn=Domain Users' \"\$f\"; then exit 50; fi; \"$T/modify\" \"\$@\" < \"\$f\""
+    run lu restore --backup "$F" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'group-add --group "Domain Users"'* ]]
+    [[ "$output" != *'group-add --group "lab-users"'* ]] || return 1
+    run lu list --group lab-users
+    [[ "$output" == *alice* ]]
+}
+
+@test "ldap-user:restore 群組名稱含特殊字元可以還原，不支援的會寫出名稱" {
+    restore_backup
+    cp "$F" "$T/original"
+    sed 's/lab-users/R\&D @x/g' "$T/original" > "$F"
+    run lu restore --backup "$F" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"R&D @x 已不存在"* ]]
+    sed 's/lab-users/a(b)/g' "$T/original" > "$F"
+    restore_rejected
+    [[ "$output" == *"不支援的群組名稱:a(b)"* ]]
 }
 
 @test "ldap-user:restore 寫入後重新確認帳號與群組" {
@@ -638,5 +665,5 @@ EOF
     sed -i 's/alice/bob/g' "$F"
     run lu restore --backup "$F" --yes
     [ "$status" -ne 0 ]
-    [[ "$output" == *"Domain Users 查不到成員 bob"* ]]
+    [[ "$output" == *'group-add --group "Domain Users" --user bob'* ]]
 }
