@@ -54,8 +54,8 @@ hex() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
 
 TOOLS="$(dirname "$0")/test"
 if [ -z "$IMAGE" ]; then
-    HASH="$(sha256sum < "$TOOLS/Dockerfile")"
-    IMAGE="nas-setup-radius-tools:${HASH:0:12}"
+    HASH="$(cksum < "$TOOLS/Dockerfile")"
+    IMAGE="nas-setup-radius-tools:${HASH%% *}"
 fi
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     docker build -q -t "$IMAGE" "$TOOLS" >/dev/null

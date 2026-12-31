@@ -29,7 +29,7 @@ login() {
 }
 
 @test "本機已有測試映像檔就直接用" {
-    touch "nas-setup-radius-tools:$(sha256sum < test/Dockerfile | cut -c1-12)"
+    touch "nas-setup-radius-tools:$(cksum < test/Dockerfile | cut -d' ' -f1)"
     login
     [ ! -e builds ]
 }
