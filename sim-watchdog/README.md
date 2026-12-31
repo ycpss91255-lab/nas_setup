@@ -51,7 +51,7 @@ cp sim-watchdog/sim-watchdog.conf.example sim-watchdog/sim-watchdog.conf
 | `SYSLOG_HOST` | NAS 自己的區網 IP,不能填 127.0.0.1 等本機位址(NAS Syslog 伺服器會丟掉本機送來的紀錄);傳送失敗時改用本機 logger |
 | `SYSLOG_PORT` | Syslog TCP 連接埠，預設 514 |
 | `OUTAGE_DIR` | NAS 上保留存證的絕對路徑，放在安裝目錄外 |
-| `CHECK_INTERVAL` | 兩次檢查之間的等待時間，預設 15 秒 |
+| `CHECK_INTERVAL` | 兩次檢查開始的間隔，扣掉檢查本身花的時間，預設 15 秒 |
 | `CHECKS_PER_RUN` | 每次執行的檢查次數上限，預設 4 次 |
 | `DOWN_SECONDS` | 連續斷線門檻，預設 75 秒 |
 | `VERIFY_SECONDS` | 送出重開請求後的驗證時間，預設 300 秒 |

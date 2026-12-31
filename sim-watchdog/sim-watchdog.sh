@@ -216,6 +216,7 @@ attempts=
 clear_event
 if [[ -f $state ]]; then . "$state"; fi
 for ((i = 0; i < CHECKS_PER_RUN; i++)); do
+    check_start=$SECONDS
     now=${SW_NOW:-$(date +%s)}
     if [[ $confirmed != 1 && -n $last_tick ]] && (( now - last_tick > 180 )); then
         down_since=
@@ -226,5 +227,6 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     if online; then recover; else outage; fi
     save_state
     if (( i + 1 >= CHECKS_PER_RUN || SECONDS + CHECK_INTERVAL >= 60 )); then break; fi
-    sleep "$CHECK_INTERVAL"
+    remaining=$((CHECK_INTERVAL - (SECONDS - check_start)))
+    if (( remaining > 0 )); then sleep "$remaining"; fi
 done
