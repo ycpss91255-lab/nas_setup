@@ -185,7 +185,7 @@ function enrich(tag, ts, record)
         log = msg,
         container = m.name,
         program = m.name,
-        severity = severity_of(msg),
+        severity = math.max(severity_of(msg), 4),
     }
 end
 
@@ -209,6 +209,9 @@ function router(tag, ts, record)
     local severity = pri % 8
     if facility == 1 and severity == 0 then
         severity = 6
+    end
+    if severity < 4 then
+        severity = 4
     end
     local msg = record["message"] or ""
     msg = string.gsub(msg, "[\r\n]+$", "")
