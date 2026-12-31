@@ -30,7 +30,7 @@ class CertificateConfig(unittest.TestCase):
     def test_certificate_plan(self):
         section = alert["section_cert"]
         mocks = {name: Mock() for name in ("ca_expiry", "ensure_host", "ensure_agent_interface",
-                                           "sync_items", "sync_triggers", "set_dependencies", "log")}
+                                           "sync_checks", "set_dependencies", "log")}
         mocks["ca_expiry"].return_value = 1900000000
         with patch.dict(section.__globals__, mocks):
             section(None, {"CERT_HOST": "nas.example.test", "CERT_PORTS": "443,636",
@@ -39,7 +39,7 @@ class CertificateConfig(unittest.TestCase):
         macros = mocks["ensure_host"].call_args.args[2]
         self.assertEqual(macros, {"{$CA_NOT_AFTER}": "1900000000", "{$CA_WARN_DAYS}": "90",
                                   "{$CERT_WARN_DAYS}": "60", "{$CERT_CRIT_DAYS}": "14"})
-        triggers = mocks["sync_triggers"].call_args.args[2]
+        triggers = mocks["sync_checks"].call_args.args[3]
         expr = {t["description"]: t["expression"] for t in triggers}
         self.assertEqual(len(expr), 9)
         self.assertEqual(expr["Lab certificates: CA expires in less than {$CA_WARN_DAYS} days"],

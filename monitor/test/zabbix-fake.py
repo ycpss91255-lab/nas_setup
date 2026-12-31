@@ -220,6 +220,10 @@ def api(method, params):
     if verb == "delete":
         key = IDS.get(obj, obj + "ids")[:-1]
         rows = seed.setdefault(obj, [])
+        if obj == "item":
+            deleted = [(r["hostid"], "/" + r["key_"]) for r in rows if r[key] in params]
+            seed["trigger"] = [t for t in seed["trigger"] if not any(
+                t["hostid"] == host and ref in t.get("expression", "") for host, ref in deleted)]
         rows[:] = [r for r in rows if r[key] not in params]
         return {}
     if method == "dashboard.update":
@@ -284,9 +288,21 @@ def main():
     code = 0
     try:
         if os.environ.get("FAKE_ROUNDTRIP"):
+            interim = os.environ.get("FAKE_INTERIM_CONFIG")
+            if interim:
+                mod.main()
+                os.unlink(path)
+                with open(mod.CONFIG) as f:
+                    original = f.read()
+                with open(mod.CONFIG, "w") as f:
+                    f.write(interim)
             result["initial"] = snapshot()
             try:
                 mod.main()
+                if interim:
+                    result["interim"] = snapshot()
+                    with open(mod.CONFIG, "w") as f:
+                        f.write(original)
                 edit_objects("FAKE_EDIT_BETWEEN")
                 mod.main()
             except mod.ApiError as e:

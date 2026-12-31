@@ -203,3 +203,52 @@ assert len([i for i in a['item'] if i.get('master_itemid')==master])==2
 assert a['host'][0]['macros'][0]['value']!='1'
 assert d['initial']==d['state'], d['state']"
 }
+
+@test "alert 舊環境縮減再加回 NAS 埠會重新啟用 item 與 trigger" {
+    export FAKE_ROUNDTRIP=1
+    printf 'NAS_ADDRESS=192.0.2.2\nNAS_TCP_PORTS=443,445\n' > "$ALERT_CONFIG"
+    export FAKE_INTERIM_CONFIG=$'NAS_ADDRESS=192.0.2.2\nNAS_TCP_PORTS=443'
+    run_script alert nas
+    q "for obj,field in [('item','name'),('trigger','description')]:
+    old,=[r for r in d['initial'][obj] if '445' in r[field]]
+    assert dict(old,status='1') in d['interim'][obj]
+    assert old['status']=='0' and old in d['applied'][obj]
+    assert all('status' not in p for p in find(obj+'.update') if p[obj+'id']!=old[obj+'id'])
+assert d['state']==d['initial']"
+}
+
+@test "alert 舊環境改回憑證位址會重新啟用原 master item" {
+    export FAKE_ROUNDTRIP=1
+    printf 'CERT_HOST=nas.example.test\nCERT_CA_FILE=/etc/ssl/certs/ca-certificates.crt\nCERT_ADDRESS=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_INTERIM_CONFIG="$(sed 's/192.0.2.1/192.0.2.2/' "$ALERT_CONFIG")"
+    run_script alert cert
+    q "master,=[i for i in d['initial']['item'] if i['key_'].startswith('web.certificate.get')]
+assert dict(master,status='1') in d['interim']['item']
+assert master['status']=='0' and master in d['applied']['item']
+assert d['state']==d['initial']"
+}
+
+@test "alert 舊環境改回第一個憑證埠會保留原 CA 到期 trigger" {
+    export FAKE_ROUNDTRIP=1
+    printf 'CERT_HOST=nas.example.test\nCERT_CA_FILE=/etc/ssl/certs/ca-certificates.crt\nCERT_PORTS=636,443\n' > "$ALERT_CONFIG"
+    export FAKE_INTERIM_CONFIG="$(sed 's/636,443/8443,443/' "$ALERT_CONFIG")"
+    run_script alert cert
+    q "def ca(stage):
+    row,=[t for t in d[stage]['trigger'] if 'CA expires' in t['description']]
+    return row
+assert 'cert.not_after[8443]' in ca('interim')['expression']
+assert ca('applied')==ca('initial')
+assert d['state']==d['initial']"
+}
+
+@test "alert remove 警告已刪除的既有 trigger 並完成其餘還原" {
+    export FAKE_ROUNDTRIP=1 FAKE_REPLACE='{"trigger":[]}'
+    export FAKE_OBJECTS='{"host":[{"hostid":"6","host":"NAS","description":"old","hostgroups":[],"parentTemplates":[],
+      "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[]}],
+      "trigger":[{"triggerid":"8","hostid":"6","description":"Old ping"}]}'
+    printf 'NAS_ADDRESS=192.0.2.2\n' > "$ALERT_CONFIG"
+    run_script alert nas
+    [[ "$output" == *"warning: trigger 8 missing"*"backup"* ]]
+    q "assert d['state']==dict(d['initial'],trigger=[])"
+    [ ! -e "$ALERT_STATE" ]
+}

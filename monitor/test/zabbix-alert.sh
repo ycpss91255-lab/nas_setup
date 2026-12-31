@@ -294,11 +294,11 @@ serve_cert trusted
 check "換回正確憑證後恢復" cert_trigger "$INVALID" 0
 serve_cert unrelated
 check "換成另一個 CA 簽發的憑證時觸發" cert_trigger "$INVALID" 1
-docker stop -t 1 "$P-tls" >/dev/null
+docker pause "$P-tls" >/dev/null
 check "TLS 伺服器停掉後觸發沒資料" cert_trigger "$MISSING" 1
 check "憑證沒資料送到 syslog" wait_syslog "Certificate check failed: no data for nas.example.test:636 since " 90
 serve_cert trusted
-docker start "$P-tls" >/dev/null
+docker unpause "$P-tls" >/dev/null
 check "TLS 伺服器回來後恢復" cert_trigger "$MISSING" 0
 
 write_env 192.0.2.10 LAB_DNS_NODATA=1m

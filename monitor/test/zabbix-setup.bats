@@ -386,13 +386,15 @@ assert d['exit']==1, d['exit']"
     [ -s "$SECRETS_DIR/state/setup.json" ]
 }
 
-@test "setup remove 只重新佈建被修改目錄的既有帳號" {
+@test "setup remove 只重新佈建還原目錄的原有與首次登入帳號" {
     existing_directory
+    export FAKE_JIT=1
     run_setup
     [ "$status" -eq 0 ]
     q "assert d['exit']==0
 calls=calls[d['remove_start']:]
-assert find('user.provision')==[['17']], find('user.provision')"
+assert find('user.provision')==[['17'], ['88']], find('user.provision')
+assert any(u['userid']=='88' for u in d['state']['user'])"
 }
 
 @test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
