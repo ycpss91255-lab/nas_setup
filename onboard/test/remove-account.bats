@@ -97,3 +97,14 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     [[ "$output" == *"不是本機帳號"* ]]
     ! calls | grep -q pkill || false
 }
+
+@test "remove-account:一併刪掉這個帳號在 /tmp 留下的上線暫存目錄" {
+    d="$(mktemp -d /tmp/onboard.XXXXXX)"; : > "$d/bind"; chown -R installer "$d"
+    o="$(mktemp -d /tmp/onboard.XXXXXX)"
+    run r --user installer --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$d" ]
+    [ -d "$o" ]
+    rm -rf "$o"
+}

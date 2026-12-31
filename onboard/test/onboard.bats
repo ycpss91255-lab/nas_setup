@@ -1267,13 +1267,14 @@ if [ -n "${SSH_ASKPASS:-}" ]; then
     "$SSH_ASKPASS" "installer@node-01 password: " > "$T/askpass-out" 2>/dev/null
     "$SSH_ASKPASS" "Are you sure you want to continue connecting (yes/no)? " > "$T/askpass-other" 2>/dev/null < /dev/null; echo $? > "$T/askpass-other-rc"
 fi
-for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *"cat > /tmp/onboard.rd/sudo.pw"*) cat >> "$T/sudo-up"; exit 0 ;; *"cat > /tmp/onboard.rd/admin.pw"*) cat >> "$T/admin-up"; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *"--secrets-stdin"*) n="$(find "$T" -maxdepth 1 -name "stdin-*" | wc -l)"; cat > "$T/stdin-$n"; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    printf 'bind-s3cret\n' > "$T/bpw"; chmod 600 "$T/bpw"
 }
 pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --skip verify "$@"; }
 
 @test "onboard:--login-pw-file 時安裝帳號那一段用 SSH_ASKPASS 從檔案帶 ssh 密碼,只試一次,其他提示不給密碼" {
     pw_stubs
-    run pw_remote --login-pw-file "$T/lpw"
+    run pw_remote --login-pw-file "$T/lpw" --bind-pw-file "$T/bpw"
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(cat "$T/askpass-out")" = login-s3cret ]
@@ -1282,21 +1283,6 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     grep 'installer@192.0.2.21' "$T/log/env" | grep -q '^env force '
     calls | grep 'installer@192.0.2.21' | grep -q -- '-o NumberOfPasswordPrompts=1'
     [ -z "$(grep 'opsadmin@192.0.2.21' "$T/log/env" | grep -v '^env none ')" ]
-    ! calls | grep -q s3cret || false
-}
-
-@test "onboard:密碼檔讓 sudo 不用問:安裝帳號那一段用 --login-pw-file,管理帳號那一段用 --admin-pw-file,讀完就刪" {
-    pw_stubs
-    run pw_remote --login-pw-file "$T/lpw" --admin-pw-file "$T/apw"
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [ "$(cat "$T/sudo-up")" = "$(printf 'login-s3cret\nadmin-s3cret')" ]
-    [ "$(cat "$T/admin-up")" = admin-s3cret ]
-    first="$(calls | grep 'onboard/onboard.sh here' | sed -n 1p)"
-    second="$(calls | grep 'onboard/onboard.sh here' | sed -n 2p)"
-    [[ "$first" == *"installer@192.0.2.21"*"sudo -S -v < /tmp/onboard.rd/sudo.pw"*"rm -f /tmp/onboard.rd/sudo.pw"*"sudo bash"*"--admin-pw-file /tmp/onboard.rd/admin.pw"* ]]
-    [[ "$second" == *"opsadmin@192.0.2.21"*"sudo -S -v < /tmp/onboard.rd/sudo.pw"* ]]
-    [[ "$second" != *"--admin-pw-file"* ]]
     ! calls | grep -q s3cret || false
 }
 
@@ -1323,7 +1309,7 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
 @test "onboard here:--admin-pw-file 交給 admin 步驟;放在上傳的暫存目錄時用完就刪" {
     d="$(mktemp -d /tmp/onboard.XXXXXX)"
     printf 'admin-s3cret\n' > "$d/admin.pw"; chmod 600 "$d/admin.pw"
-    run h --class cluster --until timesync --admin-pw-file "$d/admin.pw"
+    run h --class cluster --until timesync --admin-pw-file "$d/admin.pw" < /dev/null
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q "^onboard/admin-account.sh here .*--password-file $d/admin.pw" "$T/log/steps"
@@ -1407,15 +1393,6 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [[ "$last" != *"--one-session"* ]]
 }
 
-@test "onboard here:dgx 類別要保留廠商帳號,cleanup 不刪" {
-    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nLDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
-    run h --class dgx --from cleanup --remove-account dgx
-    echo "$output"
-    [ "$status" -eq 0 ]
-    ! grep -q remove-account "$T/log/steps" || false
-    [[ "$output" == *"cleanup:不用做"* ]]
-}
-
 @test "onboard here:沒經過管理端確認 key 登入就不刪安裝帳號,停下說明" {
     printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
     run h --class cluster --from cleanup --remove-account installer
@@ -1458,24 +1435,6 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     ! grep -qF "$(cut -d' ' -f2 "$T/hk2.pub")" "$T/pinned" || false
 }
 
-@test "onboard:--one-session 的 ssh 斷線時先試著刪掉主機上的 sudo 密碼檔" {
-    pw_stubs
-    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"cat > /tmp/onboard.rd/sudo.pw"*) cat > /dev/null; exit 0 ;; *"sudo bash"*) exit 255 ;; esac; done; [ -t 0 ] || cat >/dev/null; [ "${!#}" != true ] || exit 0; case "$*" in *".rc"*) echo 0 ;; *"test -r"*) exit 0 ;; esac'
-    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --no-nfs-allow --one-session --session-id t8 --login installer --login-pw-file "$T/lpw" --skip verify
-    echo "$output"
-    calls | grep -v 'sudo bash' | grep -q 'rm -f /tmp/onboard.rd/sudo.pw'
-}
-
-@test "onboard:dgx 類別不多開刪帳號那一段" {
-    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nLDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
-    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
-    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class dgx --name node-01 --login dgx --remove-account dgx
-    echo "$output"
-    [ "$status" -eq 0 ]
-    ! calls | grep -q -- '--from cleanup' || false
-    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
-}
-
 @test "onboard:已經過了 admin、續跑 --from cleanup 不帶 --login 時,照樣用管理帳號刪安裝帳號" {
     printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
     stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
@@ -1483,4 +1442,64 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     echo "$output"
     [ "$status" -eq 0 ]
     calls | grep 'onboard/onboard.sh here' | grep -q -- 'opsadmin@192.0.2.21.*--from cleanup.*--remove-account installer'
+}
+
+@test "onboard:有密碼檔時密碼不放到目標機器上,經 ssh 的標準輸入交給 sudo -S 和 here" {
+    pw_stubs
+    run pw_remote --login-pw-file "$T/lpw" --admin-pw-file "$T/apw" --bind-pw-file "$T/bpw"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! calls | grep -qE 'cat > /tmp/onboard.rd/(sudo.pw|admin.pw|bind)' || false
+    first="$(calls | grep 'onboard/onboard.sh here' | sed -n 1p)"
+    second="$(calls | grep 'onboard/onboard.sh here' | sed -n 2p)"
+    [[ "$first" == *"installer@192.0.2.21 sudo -S -p '' bash /tmp/onboard.rd/onboard/onboard.sh here"*"--secrets-stdin"* ]]
+    [[ "$second" == *"opsadmin@192.0.2.21 sudo -S -p '' bash /tmp/onboard.rd/onboard/onboard.sh here"*"--secrets-stdin"* ]]
+    [[ "$first" != *"--admin-pw-file"* ]] && [[ "$first" != *"--bind-pw-file"* ]]
+    [ "$(cat "$T/stdin-0")" = "$(printf 'login-s3cret\n--onboard-secrets--\nadmin admin-s3cret')" ]
+    [ "$(cat "$T/stdin-1")" = "$(printf 'admin-s3cret\n--onboard-secrets--\nbind bind-s3cret')" ]
+    ! calls | grep -q s3cret || false
+}
+
+@test "onboard:做 ldap 的那一段用密碼檔、卻沒給 --bind-pw-file 時停下,不連線" {
+    pw_stubs
+    run pw_remote --login-pw-file "$T/lpw" --admin-pw-file "$T/apw"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--bind-pw-file"* ]]
+    ! calls | grep -q '^ssh' || false
+}
+
+@test "onboard:有 --login 和 --admin-pw-file 但沒給 --login-pw-file 時停下,不連線" {
+    pw_stubs
+    run pw_remote --admin-pw-file "$T/apw" --bind-pw-file "$T/bpw"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--login-pw-file"* ]]
+    ! calls | grep -q '^ssh' || false
+}
+
+@test "onboard:每一段建暫存目錄前先刪掉同一個帳號以前留下的密碼檔" {
+    pw_stubs
+    run pw_remote
+    [ "$status" -eq 0 ]
+    m="$(calls | grep mktemp | head -n1)"
+    [[ "$m" == *"find /tmp -maxdepth 2 -path '/tmp/onboard.*/*' -user"*"-name '*.pw'"*"-name bind"*"-delete"*"mktemp -d /tmp/onboard.XXXXXX"* ]]
+}
+
+@test "onboard here:--secrets-stdin 從標準輸入讀密碼,略過 sudo 沒讀走的那一行,admin 用完就刪" {
+    printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --password-file ] && { echo "admin pw=$(head -n1 "$2") file=$2" >> %s/log/steps; }; shift; done\n' "$T" > "$R/onboard/admin-account.sh"
+    run h --class cluster --until timesync --secrets-stdin < <(printf 'leftover\n--onboard-secrets--\nadmin adm in-s3cret\n')
+    echo "$output"
+    [ "$status" -eq 0 ]
+    line="$(grep '^admin pw=' "$T/log/steps")"
+    [[ "$line" == "admin pw=adm in-s3cret file="* ]]
+    [ ! -e "${line##*file=}" ]
+}
+
+@test "onboard here:dgx 類別和其他類別一樣刪安裝帳號" {
+    printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\nLDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    run h --class dgx --from cleanup --remove-account installer --admin-key-checked
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/remove-account.sh here --user installer' "$T/log/steps"
 }
