@@ -345,7 +345,7 @@ nfs_allow() {
     [ -z "$(cfg NAS_SSH)" ] || cmd+=(--ssh "$(cfg NAS_SSH)")
     [ -z "$NAS_PW_FILE" ] || cmd+=(--password-file "$NAS_PW_FILE")
     log "把 ${TARGET_IP} 加進 NAS 的 NFS 允許名單(${cmd[0]})"
-    bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"
+    env -u SSH_ASKPASS -u SSH_ASKPASS_REQUIRE -u ONBOARD_SSH_PW bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"
 }
 
 plan_steps() {
@@ -801,7 +801,7 @@ remote_main() {
     [ "$ONE" -eq 0 ] || [ -n "$SESSION_ID" ] || SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
     local ai fx ui split=0 mu="$UNTIL" rm=0 main=1 ci
     ci="$(step_index cleanup)"
-    if [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
+    if [ -n "$REMOVE" ] && [ "$CLASS" != dgx ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
         rm=1; mu="${STEPS[$((ci-1))]}"
         [ "$(step_index "${FROM:-hostname}")" -lt "$ci" ] || main=0
     fi

@@ -16,7 +16,7 @@ usage() {
   --ldap-user NAME   用來確認 LDAP 查得到的帳號(onboard.conf 的 LDAP_CHECK_USER)
   -h, --help         顯示這份說明
 
-帳號已經不在時不做事,結束碼 0。不刪 root、管理帳號、UID 小於 1000 的系統帳號,也不刪不在 /etc/passwd 的帳號(LDAP 帳號)。
+帳號已經不在時不做事,結束碼 0。不刪 root、管理帳號、UID 小於 1000 的系統帳號,不在 /etc/passwd 的帳號(LDAP 帳號)不刪,結束碼 0。
 TXT
     exit "${1:-1}"
 }
@@ -46,7 +46,7 @@ done
 
 line="$(awk -F: -v u="$USER_NAME" '$1==u' /etc/passwd)"
 if [ -z "$line" ]; then
-    getent passwd "$USER_NAME" >/dev/null 2>&1 && die "$USER_NAME 不是本機帳號(不在 /etc/passwd),不刪"
+    if getent passwd "$USER_NAME" >/dev/null 2>&1; then log "$USER_NAME 不是本機帳號(不在 /etc/passwd,例如已合併成 LDAP 帳號),不用刪"; exit 0; fi
     log "已經沒有本機帳號 $USER_NAME,不用刪"
     exit 0
 fi
