@@ -86,8 +86,14 @@ def parse(program, message, connections, pid, now):
         if not int(repeated[1]):
             return
         message = repeated[2].rstrip()
-    suffix = r"(?:: \S+ \S+)?" if message.startswith("Accepted ") else ""
-    login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2" + suffix, message)
+    if message.startswith("Accepted "):
+        prefix, separator, suffix = message.partition(" ssh2: ")
+        if separator:
+            if not re.fullmatch(r"\S+ (?:SHA256|MD5):\S+|"
+                                r"\S+-CERT SHA256:\S+ ID .+ \(serial [0-9]+\) CA \S+ SHA256:\S+", suffix):
+                return
+            message = prefix + " ssh2"
+    login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2", message)
     closed = CLOSED.fullmatch(message)
     if login:
         method, user, ip = login.groups()
