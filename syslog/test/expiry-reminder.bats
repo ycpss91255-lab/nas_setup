@@ -99,6 +99,22 @@ sent() { grep -c 'expiry-reminder: ' "$S/syslog" || true; }
     [ "$(sent)" -eq 2 ]
 }
 
+@test "expiry-reminder:寄過後那一行暫時無效或移除，改回原樣不再寄" {
+    items 'example-item|2030-01-31'
+    run_on 2030-01-01
+    [ "$(sent)" -eq 1 ]
+    items '#example-item|2030-01-31'
+    run_on 2030-01-02
+    items 'example-item|2030-01-31'
+    run_on 2030-01-03
+    [ "$(sent)" -eq 1 ]
+    items 'other-item|2030-06-01'
+    run_on 2030-01-04
+    items 'example-item|2030-01-31'
+    run_on 2030-01-05
+    [ "$(sent)" -eq 1 ]
+}
+
 @test "expiry-reminder:多個項目各自計算" {
     items 'example-item|2030-01-31' 'other-item|2030-01-16' 'later-item|2030-06-01'
     run_on 2030-01-01
