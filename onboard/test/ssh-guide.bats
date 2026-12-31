@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
+    [ -f "${FLEET_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡執行"
     export T="$BATS_TEST_TMPDIR"
     export PATH="$T/bin:$PATH"
     script="$BATS_TEST_DIRNAME/../ssh-guide.sh"
