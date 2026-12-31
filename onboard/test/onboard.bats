@@ -919,12 +919,13 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
 
 stub_early_systemd_exit() {
     export UNIT_STATE="$1"
+    export UNIT_EXEC=${UNIT_EXEC-'{ path=/bin/bash ; argv[]=/bin/bash /tmp/onboard.rd/onboard/onboard.sh here --in-unit ; }'}
     stub ssh 'for a; do
         case "$a" in
             *SSH_CONNECTION*) echo 192.0.2.160 ;;
             *mktemp*) echo /tmp/onboard.rd ;;
             *"sudo bash"*) exit 1 ;;
-            *"systemctl show -p ActiveState --value onboard-t592") [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; exit 0 ;;
+            *"systemctl show -p ActiveState --value onboard-t592"*) [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; echo "$UNIT_EXEC"; exit 0 ;;
             *"test -r /var/log/onboard/t592.log"*) exit 0 ;;
             *"tail -n"*) echo remote-log-line; exit 0 ;;
             *"cat /var/log/onboard/t592.rc"*) echo 0; exit 0 ;;
@@ -940,13 +941,25 @@ stub_early_systemd_exit() {
     [[ "$output" == *"remote-log-line"* ]]
     calls | grep 'tail -n' | grep -q 'BatchMode=yes.*opsadmin@node-01'
     calls | grep -qF 'cat /var/log/onboard/t592.rc'
+    calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
     ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:--one-session 的同名服務是 active 但 ExecStart 指向別次的暫存目錄時,刪掉本次暫存目錄並回報失敗,不讀舊記錄與結束碼" {
+    export UNIT_EXEC='{ path=/bin/bash ; argv[]=/bin/bash /tmp/onboard.other/onboard/onboard.sh here --in-unit ; }'
+    stub_early_systemd_exit active
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
 }
 
 @test "onboard:--one-session 的 systemd-run 提早結束但服務仍是 activating 時,保留暫存目錄並重新連線讀記錄" {
     stub_early_systemd_exit activating
     run one_remote --session-id t592 --login installer
     echo "$output"
+    [ "$status" -eq 0 ]
     [[ "$output" == *"remote-log-line"* ]]
     ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
 }
