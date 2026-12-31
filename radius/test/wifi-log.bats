@@ -175,6 +175,19 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     sent | grep -qF -- '--priority authpriv.notice -- login failure counter skipped'
 }
 
+@test "狀態目錄可寫但 lock 開不起來時，照常記錄登入失敗並送一筆 notice，不計次" {
+    mkdir -p "$WIFI_LOG_STATE/lock"
+    [ -w "$WIFI_LOG_STATE" ]
+    rc=0
+    fail member 2>"$T/err" || rc=$?
+    [ "$rc" -eq 0 ]
+    [ ! -s "$T/err" ]
+    [ "$(sent | wc -l)" -eq 2 ]
+    sent | grep -qF -- '--priority authpriv.notice -- Login incorrect: [member] (client wifi_ap cli 02-00-00-00-00-01)'
+    sent | grep -qF -- '--priority authpriv.notice -- login failure counter skipped: [member] (client wifi_ap cli 02-00-00-00-00-01)'
+    [ -z "$(find "$WIFI_LOG_STATE" -name '[ad]-*')" ]
+}
+
 @test "超過時間範圍的計數檔會被刪掉" {
     mkdir -p "$WIFI_LOG_STATE"
     touch -d '-20 min' "$WIFI_LOG_STATE/a-old" "$WIFI_LOG_STATE/d-old"
