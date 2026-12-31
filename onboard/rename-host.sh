@@ -205,8 +205,10 @@ def nodes(text, address, expected):
     return text, peers
 
 
-def zabbix(expected_hostid=None):
+def zabbix(expected_hostid=None, peers=()):
     option = "--check" if expected_hostid is None else f"--expected-hostid {expected_hostid}"
+    if peers:
+        option += " --require-host " + shlex.join(sorted(peers))
     path = shlex.quote(c["ZBX_DIR"].rstrip("/") + "/.rename.XXXXXX")
     secrets = shlex.quote(c["SECRETS_DIR"] + ":/run/zabbix/secrets:ro")
     command = f"""set -e
@@ -285,7 +287,29 @@ case "$current" in "$old"|"$new") ;; *) exit 1 ;; esac
 bak="$etc/hosts.bak-$(date +%Y%m%d)"
 [ ! -e "$bak" ] || bak=""
 if [ "$current" != "$new" ] || ! bash hostname.sh check --name "$new"; then
-    bash hostname.sh here --name "$new"
+    python3 - "$etc/hosts" "$old" "$new" <<'HOSTS'
+from pathlib import Path
+import re, subprocess, sys
+
+path = Path(sys.argv[1])
+old, new = (arg.encode() for arg in sys.argv[2:])
+row = re.compile(rb"^127\.0\.1\.1[ \t]+(.*)$", re.M)
+aliases = []
+for line in row.findall(path.read_bytes()):
+    for name in line.partition(b"#")[0].split():
+        if name.startswith(old + b"."):
+            name = new + name[len(old):]
+        if name not in (old, new) and name not in aliases:
+            aliases.append(name)
+try:
+    subprocess.run(["bash", "hostname.sh", "here", "--name", new], check=True)
+finally:
+    if aliases:
+        data = path.read_bytes()
+        entry = b" ".join([b"127.0.1.1", new, *aliases])
+        if row.findall(data) == [new]:
+            path.write_bytes(row.sub(lambda m: entry, data))
+HOSTS
 fi
 if [ "$current" != "$new" ] || ! bash mdns.sh check; then
     bash mdns.sh here
@@ -444,7 +468,14 @@ def edit(path, transform, history=False, moved=False):
                     Path(tmp.name).unlink(missing_ok=True)
 
 
+def reject_links(directory):
+    for part in (directory, *directory.parents):
+        if part.is_symlink():
+            raise ValueError(f"路徑含符號連結 {part}")
+
+
 def repo_files(root):
+    reject_links(root)
     git = ["git", "-C", str(root)]
     if Path(run(git + ["rev-parse", "--show-toplevel"]).strip()).resolve() != root.resolve():
         raise ValueError(f"{root} 不是 Git 工作目錄根目錄")
@@ -453,11 +484,14 @@ def repo_files(root):
         if not name:
             continue
         path = root / name
+        reject_links(path.parent)
         excluded = any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
         dest = Path(*(new if part == old else part for part in Path(name).parts))
         if path.name == old + ".md":
             dest = dest.with_name(new + ".md")
         moved = str(dest) != name
+        if moved:
+            reject_links((root / dest).parent)
         if path.is_symlink() or path.is_dir():
             print("略過連結或子模組", path)
             continue
@@ -571,8 +605,9 @@ def check_dns(address):
     addresses = [r[0] for r in records if alias in r[1:]]
     if addresses != ([address] if (state or {}).get("dns_alias", bool(addresses)) else []):
         return True
+    ptr = {name.rstrip(".").lower() for name in query("-x", address)}
     return (query(fqdn, "A") != [address] or query(alias, "A") != addresses
-            or fqdn + "." not in query("-x", address)
+            or fqdn.lower() not in ptr or (old + "." + c["DOMAIN"]).lower() in ptr
             or bool(query(old + "." + c["DOMAIN"], "A") or query(c["HOSTS_PREFIX"] + "." + old, "A")))
 
 
@@ -592,8 +627,15 @@ def check_local(key, path, address):
         profile = rename_state.profile(path, c["SSH_PREFIX"], c["DOMAIN"], new, new)
         if state and profile != state["profile"]:
             return True
-        return not any(row and row[0].lower() == "host" and
-                       set(row[1:]).intersection(aliases().values()) for row in rows)
+        for row in rows:
+            if not row or row[0].lower() != "host":
+                continue
+            for name in aliases().values():
+                if any(fnmatch.fnmatchcase(name, p[1:]) for p in row[1:] if p.startswith("!")):
+                    continue
+                if any(fnmatch.fnmatchcase(name, p) for p in row[1:]):
+                    return False
+        return True
     return False
 
 
@@ -605,14 +647,16 @@ def check_nodes(address):
 def check_access():
     text = read_nas(c["ACCESS_FILE"])
     matches = []
-    if access(text, False, matches) != text:
+    if not any(records_in(text)) or access(text, False, matches) != text:
         return True
     if state and "access" in state:
         return matches != state["access"]
-    return not text.strip()
+    return False
 
 
 def check_zabbix():
+    if state and "zabbix-setup" in state["pending"]:
+        raise ValueError("zabbix-setup 尚未完成")
     host, hostid = zabbix()
     return host != new or state and state["hostid"] and hostid != state["hostid"]
 
@@ -752,11 +796,13 @@ def apply():
         if (host == old or data != changed or original != updated) and "zabbix-setup" not in progress["pending"]:
             progress["pending"].append("zabbix-setup")
             rename_state.save(state_path, progress)
-        if zabbix(hostid if host == old else None) != (new, hostid):
+        if zabbix(hostid if host == old else None, peers) != (new, hostid):
             raise ValueError("Zabbix hostid 不符")
         overwrite(c["NODES_FILE"], data, changed)
         overwrite(c["ACCESS_FILE"], original, updated)
         if "zabbix-setup" in progress["pending"]:
+            if read_nas(c["NODES_FILE"]) != changed:
+                raise ValueError("setup 前 nodes.yml 已變動")
             start_setup()
             progress["pending"].remove("zabbix-setup")
             rename_state.save(state_path, progress)

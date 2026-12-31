@@ -26,6 +26,7 @@ def main():
     parser.add_argument("new")
     parser.add_argument("--expected-hostid")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--require-host", nargs="+")
     args = parser.parse_args()
     if args.old == args.new:
         parser.error("名稱相同")
@@ -42,6 +43,11 @@ def main():
         hostid = hosts[0]["hostid"]
         if args.expected_hostid and hostid != args.expected_hostid:
             raise SystemExit("Zabbix hostid 與改名狀態檔不符")
+        if args.require_host:
+            peers = call("host.get", {"filter": {"host": args.require_host}, "output": ["host"]}, auth)
+            missing = set(args.require_host) - {peer["host"] for peer in peers}
+            if missing:
+                raise SystemExit("nodes.yml 主機不存在於 Zabbix: " + ", ".join(sorted(missing)))
         if host == args.old and not args.check:
             result = call("host.update", {"hostid": hostid, "host": args.new, "name": args.new}, auth)
             if result["hostids"] != [hostid]:
