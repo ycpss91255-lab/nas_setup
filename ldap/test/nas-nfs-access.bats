@@ -32,6 +32,7 @@ cmd="${@: -1}"
 if [[ "$cmd" == *"' nfsapi" ]]; then
     [ ! -e "$N/api-down" ] || { echo "ssh: connect to host: Connection refused" >&2; exit 255; }
     echo "$1 $2" >> "$N/api-ssh"
+    if [ -e "$N/api-linger" ]; then trap '' TERM; FAKE_ON_NAS=1 sh -c "$cmd"; exec sleep 60 </dev/null >/dev/null 2>&1; fi
     FAKE_ON_NAS=1 exec sh -c "$cmd"
 fi
 [ ! -e "$N/ssh-down" ] || exit 255
@@ -282,6 +283,15 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [[ "$(tail -n1 "$T/nas/urls")" == *"action=set_share_nfs_control"* ]]
     [ "$(cat "$T/nas/homes.acl")" = 'T1JJRy0lcw==:REVG' ]
     [[ "$output" == *"homes"*"狀態不明"* ]]
+}
+
+@test "nas-nfs-access:ssh 不肯結束時也會結束,不會卡住" {
+    : > "$T/nas/api-linger"
+    SECONDS=0
+    run timeout 40 bash "$S" list --nas 192.0.2.10 --user admin --password-file "$T/pw" --backup-dir "$T/bk"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$SECONDS" -lt 20 ]
 }
 
 @test "nas-nfs-access:不接受 --otp,不連線" {
