@@ -207,7 +207,7 @@ EOF
     [[ "$output" == *--user* ]]
     for bad in "a;id" '$(id)' "-x" "a b" "a'b" ""; do
         run bash "$script" send --nas "$target" --user alice --user "$bad"
-        [ "$status" -ne 0 ]
+        [ "$status" -eq 2 ]
     done
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }

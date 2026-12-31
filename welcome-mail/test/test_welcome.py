@@ -549,9 +549,9 @@ class ManualSendTest(unittest.TestCase):
         self.out = io.StringIO()
         self.err = io.StringIO()
 
-    def account(self, uid, mail=None, cn=None):
+    def account(self, uid, mail=None, cn=None, name=None):
         key = str(uuid4())
-        self.accounts[uid] = (key, mail or "", cn or uid)
+        self.accounts[uid] = (key, mail or "", name or uid, cn or uid)
         return key
 
     def lookup(self, uid):
@@ -564,7 +564,7 @@ class ManualSendTest(unittest.TestCase):
     def keys(self):
         return set(json.loads(self.state.read_text()))
 
-    def test_sends_to_already_notified_account_and_clears_mail_fault(self):
+    def test_sends_to_already_notified_account_and_keeps_mail_fault(self):
         address = f"a{uuid4().hex[:8]}@example.com"
         key = self.account("alice", address, "小明")
         self.state.write_text(json.dumps({key: True}))
@@ -572,7 +572,46 @@ class ManualSendTest(unittest.TestCase):
         self.assertEqual(self.manual(["alice"]), 0)
         self.send.assert_called_once_with(address, "alice", "小明")
         self.assertEqual(self.keys(), {key})
-        self.assertFalse((self.directory / "fault-mail").exists())
+        self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
+
+    def test_uses_ldap_uid_and_sends_once_per_account(self):
+        address = f"l{uuid4().hex[:8]}@example.com"
+        key = self.account("Alice", address, name="alice")
+        self.accounts["alice"] = self.accounts["Alice"]
+        self.state.write_text("{}")
+        self.assertEqual(self.manual(["Alice", "alice"]), 0)
+        self.send.assert_called_once_with(address, "alice", "alice")
+        self.assertEqual(self.keys(), {key})
+        self.assertEqual(self.manual(["Alice", "alice"], dry_run=True), 0)
+        self.assertEqual(self.out.getvalue().count(f"alice {address}"), 1)
+
+    def test_dry_run_does_not_need_state(self):
+        address = f"m{uuid4().hex[:8]}@example.com"
+        self.account("mia", address)
+        self.assertEqual(self.manual(["mia"], dry_run=True), 0)
+        self.assertIn(f"mia {address}", self.out.getvalue())
+        self.assertFalse(self.state.exists())
+
+    def test_mail_fault_report_waits_outside_state_lock(self):
+        import threading
+
+        address = f"n{uuid4().hex[:8]}@example.com"
+        manual_key = self.account("nina", address)
+        self.state.write_text("{}")
+        threads = []
+
+        def report(message):
+            thread = threading.Thread(target=self.manual, args=(["nina"],))
+            thread.start()
+            threads.append(thread)
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+
+        consumer = self.app.Consumer(self.directory, Mock(side_effect=smtplib.SMTPException()),
+                                     lambda kind, message: report(message))
+        entry(consumer, str(uuid4()), f"o{uuid4().hex[:8]}@example.com")
+        self.assertEqual(len(threads), 1)
+        self.assertEqual(self.keys(), {manual_key})
 
     def test_records_new_account_after_delivery(self):
         address = f"b{uuid4().hex[:8]}@example.com"
@@ -692,7 +731,7 @@ class ManualSendTest(unittest.TestCase):
             (None, ["ldaps://ref"]),
         ]
         found = self.app.ldap_lookup(conn, "ou=people,dc=x", "a*)(uid=b")
-        self.assertEqual(found, (str(key), "a@example.com", "A"))
+        self.assertEqual(found, (str(key), "a@example.com", "a", "A"))
         base, scope, flt, attrs = conn.search_s.call_args.args
         self.assertEqual((base, scope), ("ou=people,dc=x", ldap.SCOPE_SUBTREE))
         self.assertEqual(flt, r"(&(objectClass=posixAccount)(uid=a\2a\29\28uid=b))")
