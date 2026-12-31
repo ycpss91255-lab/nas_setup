@@ -102,7 +102,13 @@ def write(path, data, mode=0o644):
             if path == mode_file:
                 os.fchown(tmp.fileno(), 0, 0)
             os.fchmod(tmp.fileno(), mode)
+            os.fsync(tmp.fileno())
             name.replace(path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             name.unlink(missing_ok=True)
 
@@ -221,10 +227,17 @@ def matches_rule(existing, c, tag):
     if sources.startswith("{") and sources.endswith("}"):
         sources = sources[1:-1]
     try:
-        actual = {ipaddress.IPv4Network(net.strip()) for net in sources.split(",")}
+        actual = []
+        for net in sources.split(","):
+            if "-" in net:
+                start, end = (ipaddress.IPv4Address(addr.strip()) for addr in net.split("-"))
+                actual.extend(ipaddress.summarize_address_range(start, end))
+            else:
+                actual.append(ipaddress.IPv4Network(net.strip()))
     except ValueError:
         return False
-    return actual == {ipaddress.IPv4Network(net) for net in c["CORP_SSH_NETS"].split(",")}
+    expected = map(ipaddress.IPv4Network, c["CORP_SSH_NETS"].split(","))
+    return list(ipaddress.collapse_addresses(actual)) == list(ipaddress.collapse_addresses(expected))
 
 
 def changed(original, c):
@@ -285,6 +298,8 @@ def verify_access(c):
             break
     required = {
         "allowtcpforwarding local",
+        "allowstreamlocalforwarding no",
+        "x11forwarding no",
         "permitopen *:22",
         "permittunnel no",
         "passwordauthentication yes",
@@ -295,7 +310,8 @@ def verify_access(c):
         if f"denyusers {admin}" not in effective(admin, addr):
             raise ValueError(t("Administrator can log in from corporate network", "管理帳號可從公司端登入"))
         lines = effective(probe, addr)
-        if any(line.startswith("denyusers ") for line in lines):
+        if any(pattern == probe or any(char in pattern for char in "*?[]!@")
+               for line in lines if line.startswith("denyusers ") for pattern in line.split()[1:]):
             raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
         methods = next((line.split()[1:] for line in lines if line.startswith("authenticationmethods ")), [])
         if not required.issubset(lines) or (methods != ["any"] and "password" not in methods):
@@ -362,7 +378,14 @@ def deny():
             if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.conf", name):
                 raise ValueError(t("Invalid backup filename", "備份檔名無效"))
             drop = root / "etc/ssh/sshd_config.d" / name
-            write(drop, backup.read_bytes(), drop.stat().st_mode & 0o777 if drop.exists() else 0o644)
+            original = backup.read_bytes()
+            match = re.search(rb"(?m)^[ \t]*Match[ \t]+User[ \t]+\*,!([\w-]+)"
+                              rb"[ \t]+Address[ \t]+\*,!([0-9./]+)[ \t]*\r?$", original)
+            if not match:
+                raise ValueError(t("Invalid backup", "備份內容無效"))
+            c = {"ADMIN_USER": match[1].decode(), "LAB_NET": match[2].decode(), "CORP_SSH_NETS": "any"}
+            changed(original, c)
+            write(drop, original, drop.stat().st_mode & 0o777 if drop.exists() else 0o644)
         else:
             c = read_config()
             changed((root / c["SSHD_DROPIN"][1:]).read_bytes(), c)
@@ -372,6 +395,7 @@ def deny():
     if failures:
         raise failures[0]
     backup.unlink(missing_ok=True)
+    (state / "filename").unlink(missing_ok=True)
     save_mode("deny")
 
 
@@ -507,8 +531,13 @@ def dispatch(args):
     if not args or args[0] not in ("allow", "deny", "restore", "status", "install"):
         raise ValueError(usage())
     action = args.pop(0)
-    if action == "install" and "--dry-run" in args:
-        return install(args)
+    if action == "install":
+        try:
+            run("nft", "list", "chain", *chain)
+        except (OSError, subprocess.CalledProcessError):
+            raise ValueError(t("Cannot find nft chain inet lab_guard input", "找不到 nft 鏈 inet lab_guard input")) from None
+        if "--dry-run" in args:
+            return install(args)
     if action != "install" and args:
         raise ValueError(usage())
     with (root / "run/lab-corp-ssh.lock").open("a") as lock:

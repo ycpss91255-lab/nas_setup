@@ -679,3 +679,11 @@ EOS
     [ ! -e "$completion" ]
     [ ! -e "$unit" ]
 }
+
+@test "開放後設定檔的實驗室網段被改掉時 deny 仍能還原" {
+    "$script" allow
+    sed -i 's|^LAB_NET=.*|LAB_NET=192.0.2.0/25|' "$R/etc/lab-corp-ssh.conf"
+    "$script" deny
+    cmp "$T/original" "$drop"
+    diff "$T/before" <(nft list ruleset)
+}
