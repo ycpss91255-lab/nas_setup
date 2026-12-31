@@ -92,7 +92,7 @@ fi
 [[ ! $NAS_PYTHON =~ [[:cntrl:]] && $NAS_PYTHON != -* ]] || die "NAS_PYTHON 格式錯誤"
 [[ -n ${USER:-} && ! $USER =~ [[:cntrl:]] ]] || die "USER 格式錯誤"
 [[ -f $password_file && -r $password_file ]] || die "讀不到管理員密碼檔"
-mode=$(stat -c %a -- "$password_file") || die "密碼檔權限必須是 600 或 400"
+mode=$(stat -L -c %a -- "$password_file") || die "密碼檔權限必須是 600 或 400"
 [[ $mode == 600 || $mode == 400 ]] || die "密碼檔權限必須是 600 或 400"
 admin_pw=
 IFS= read -r admin_pw < "$password_file" || [[ -n $admin_pw ]] || die "密碼檔為空"
@@ -184,9 +184,7 @@ def current_links(urls=None):
             if not ssid_pattern.fullmatch(key):
                 fail("分享清單含無效 ssid")
             if urls is not None:
-                for url in (row.get("link_url"), row.get("download_link")):
-                    if isinstance(url, str) and url:
-                        urls.add(url)
+                urls[key] = row.get("download_link")
             expiry = row.get("expire_time")
             links[key] = (None if expiry in (None, "") else int(expiry), row.get("filename"))
         if len(links) == total:
@@ -266,8 +264,7 @@ def create():
               "access_code=" + code, "file_total=1", "c=1", "file_name=" + path,
               "valid_duration=period_of_time", "day=" + days, "hour=0",
               "host_type=https:/", "port=443", "ht=11"]
-    before_urls = set()
-    before = current_links(before_urls)
+    before = current_links()
     result = json.loads(request("get_share_link", [("data-urlencode", field) for field in fields]))
     key = result.get("ssid")
     links = result.get("links")
@@ -285,13 +282,17 @@ def create():
         url = result.get("host") or link["link_url"]
         if (link["ssid"] != key or link["filename"] != path or link["link_url"] != url or
                 not url.startswith("https://") or "/smartshare/" not in url or
-                not url.isprintable() or url in before_urls or
+                not url.isprintable() or
                 result["status"] != 1 or str(result["option"]) != "1" or
                 type(expiry) is not int or abs(expiry - (time.time() + int(days) * 86400)) > 3600):
             raise ValueError()
+        after_urls = {}
+        current_links(after_urls)
+        if after_urls.get(key) != url:
+            raise ValueError()
         reason = "寫入對應表或檢查權限失敗"
         save(key, "{}\t{}\t{}\t{}\t{}".format(key, target, int(time.time()), expiry, creator))
-    except Exception:
+    except (Exception, SystemExit):
         if not new_ssids:
             if result.get("status") == 0 and not valid:
                 fail(reason)
