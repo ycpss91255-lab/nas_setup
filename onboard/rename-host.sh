@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 
 here = Path(sys.argv.pop(1)).resolve().parent
@@ -145,7 +144,18 @@ net=$({docker} inspect -f '{{{{.HostConfig.NetworkMode}}}}' zabbix-setup)
     found = re.search(r"^host=(\S+) hostid=(\d+)$", out, re.M)
     if not found or found[1] not in (old, new):
         raise ValueError("Zabbix 查不到 hostid")
-    return found.groups()
+    exporter = re.search(r"^\{\$NODE_EXPORTER_HOST\}=(.*)$", out, re.M)
+    return found[1], found[2], exporter[1] if exporter else ""
+
+
+def exporter_target(text):
+    text = re.sub(r"(?m)(^|[ \t])#.*", "", text)
+    for item in re.split(r"(?m)^[ \t]*-[ \t]+(?=targets:|labels:)", text):
+        if re.search(r"""\bhost:\s*['"]?""" + new + r"""(?=['",\s}]|$)""", item):
+            target = re.search(r"""\btargets:\s*(?:\[\s*|-\s+)['"]?([^'",\]\s]+)""", item)
+            if target:
+                return target[1].rpartition(":")[0] or target[1]
+    return None
 
 
 def setup_complete():
@@ -162,7 +172,7 @@ def setup_ok(out):
     return "setup done:" in out and "error:" not in out and not re.search(r"host created:\s+" + new + r"(?![\w-])", out)
 
 
-def start_setup():
+def wait_setup():
     limit = int(c.get("ZBX_WAIT", "120"))
     command = f"""set -e
 i=0
@@ -173,9 +183,12 @@ while :; do
     [ "$i" -lt {limit} ] || {{ echo 'zabbix-setup 等待逾時' >&2; exit 1; }}
     sleep 1
     i=$((i+1))
-done
-{docker} start -a zabbix-setup 2>&1"""
-    out = nas(command, timeout=limit + 900)
+done"""
+    nas(command, timeout=limit + 90)
+
+
+def start_setup():
+    out = nas(f"{docker} start -a zabbix-setup 2>&1", timeout=900)
     print(out)
     if not setup_ok(out):
         raise RuntimeError("zabbix-setup 驗證失敗")
@@ -332,6 +345,8 @@ def repo_files(root):
         path = root / name
         excluded = any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
         dest = Path(*(new if part == old else part for part in Path(name).parts))
+        if path.name.startswith(old + "."):
+            dest = dest.with_name(new + path.name[len(old):])
         moved = str(dest) != name
         if path.is_symlink() or path.is_dir():
             print("略過連結或子模組", path)
@@ -347,16 +362,25 @@ def repo_files(root):
                 run(git + ["mv", "--", name, str(dest)])
 
 
-def local_files():
+def known_files():
     tasks = []
     for name in ("known_hosts", "known_hosts.old"):
         path = Path.home() / ".ssh" / name
         if path.exists():
             tasks.append((path, lambda p=path: edit(p, known)))
+    run_tasks(tasks)
+
+
+def local_files():
+    tasks = []
     for root in args.repo:
         tasks.append((root, lambda r=root: repo_files(r)))
     for name in c.get("LOCAL_FILES", "").split():
         tasks.append((name, lambda p=Path(name): edit(p, lambda s: token.sub(new, s))))
+    run_tasks(tasks)
+
+
+def run_tasks(tasks):
     for label, task in tasks:
         try:
             task()
@@ -431,13 +455,14 @@ def check():
     inspect_item("Zabbix", lambda: zabbix(True)[0] == old)
     for key, transform in (("NODES_FILE", nodes), ("ACCESS_FILE", lambda s: access(s, False))):
         inspect_item(c[key], lambda: (text := read_nas(c[key])) != transform(text))
+    known_files()
     local_files()
     return int(bool(errors))
 
 
 def apply():
-    print(f"{old} -> {new} 依序更新 DHCP、DNS、hosts、SSH、主機清單、hostname、mDNS、k3s 標籤、公鑰註解、rsyslog、Zabbix、nodes.yml、access、known_hosts 和文件")
-    host, hostid = zabbix(True)
+    print(f"{old} -> {new} 依序更新 DHCP、DNS、hosts、SSH、主機清單、known_hosts、主機、監控和文件")
+    host, hostid, exporter = zabbix(True)
     rows = [row for row in reservations() if row["Device_name"] in (old, new)]
     if len(rows) != 1 or not rows[0].get("MAC_address"):
         raise ValueError(f"DHCP 找不到唯一的 {old} 或 {new} 保留")
@@ -457,34 +482,60 @@ def apply():
                 raise ValueError("已取消")
     cmd = ["bash", c["ADD_HOST"], "rename", old, new, "--config", c["ADD_HOST_CONF"], "--yes"]
     if args.dry_run:
-        cmd.append("--dry-run")
-    with tempfile.TemporaryDirectory() as tmp:
-        marker = Path(tmp) / "backup"
+        subprocess.run([*cmd, "--dry-run"], stdin=3, check=True)
+        known_files()
+        print(f"hostname 和 /etc/hosts: {old} -> {new}")
+        print(f"mDNS: {old}.local -> {new}.local")
+        print(f"k3s 標籤: ci-cluster/host={old} -> ci-cluster/host={new}")
+        print(f"SSH .pub 註解: @{old} -> @{new}")
+        print("rsyslog: 執行中且需要套用新名時重啟")
+        print("掃描 /etc 舊名，成功後清除本次 hosts 備份")
+        print("等待 zabbix-setup 停止，確認 nodes.yml 和 access 可寫")
+        print(f"Zabbix 改名: {host} -> {new} hostid={hostid}")
+        for key, before, after in (("NODES_FILE", data, changed), ("ACCESS_FILE", original, updated)):
+            print(c[key])
+            for left, right in zip(before.splitlines(), after.splitlines()):
+                if left != right:
+                    print("-", left)
+                    print("+", right)
+        print("必要時執行 zabbix-setup，核對 hostid")
+        local_files()
+        return
+    directory = Path(net["BACKUP_DIR"])
+    marker = directory / f".rename-{old}.{new}.{hostid}.backups"
+    if marker.is_symlink():
+        raise ValueError("備份紀錄不可為符號連結")
+    try:
         subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker)), check=True)
-        if args.dry_run:
-            local_files()
-            return
-        try:
-            change_machine(address)
-            if host == old and zabbix(False) != (new, hostid):
-                raise ValueError("Zabbix hostid 不符")
-            overwrite(c["NODES_FILE"], data, changed)
-            overwrite(c["ACCESS_FILE"], original, updated)
-            if host == old or data != changed or original != updated or not setup_complete():
-                start_setup()
-            if zabbix(True) != (new, hostid):
-                raise ValueError("Zabbix 最終 hostid 不符")
-            local_files()
-            if marker.exists():
-                backup = Path(marker.read_text().strip())
-                if backup.parent.resolve() != Path(net["BACKUP_DIR"]).resolve() or not re.fullmatch(
+        known_files()
+        change_machine(address)
+        wait_setup()
+        for key in ("NODES_FILE", "ACCESS_FILE"):
+            path = shlex.quote(c[key])
+            nas(f"test -f {path} && : >> {path} || {{ echo 無法寫入 {path} >&2; exit 1; }}")
+        if host == old and zabbix(False)[:2] != (new, hostid):
+            raise ValueError("Zabbix hostid 不符")
+        overwrite(c["NODES_FILE"], data, changed)
+        overwrite(c["ACCESS_FILE"], original, updated)
+        if (host == old or data != changed or original != updated
+                or exporter != exporter_target(changed) or not setup_complete()):
+            start_setup()
+        if zabbix(True)[:2] != (new, hostid):
+            raise ValueError("Zabbix 最終 hostid 不符")
+        local_files()
+        if marker.exists():
+            for line in marker.read_text().splitlines():
+                backup = Path(line)
+                if backup.parent.resolve() != directory.resolve() or not re.fullmatch(
                         r"\d{8}-\d{6}-rename-" + old + r"-\d+", backup.name):
                     raise ValueError("備份路徑不符")
-                shutil.rmtree(backup)
-        except Exception:
-            if marker.exists():
-                print("保留備份", marker.read_text().strip())
-            raise
+                if backup.exists():
+                    shutil.rmtree(backup)
+            marker.unlink()
+    except Exception:
+        if marker.exists():
+            print("保留備份", marker.read_text().strip())
+        raise
 
 
 try:

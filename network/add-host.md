@@ -51,9 +51,9 @@ bash network/add-host.sh rename node-1 node-2 --dry-run
 bash network/add-host.sh rename node-1 node-2 --yes
 ```
 
-可加 `--config FILE`。新名被其他主機使用就停止。helper 和 api 都先嘗試沿用 MAC、IP 加入新名。拒絕重複保留時，確認原設定未變再刪舊、加新，這段時間保留可能短暫中斷。新增失敗會嘗試加回舊名並報錯。完成後讀回 DHCP，驗證 DNS 新名正反解與舊名消失。
+可加 `--config FILE`。新名被其他主機使用就停止。helper 和 api 都先嘗試沿用 MAC、IP 加入新名。拒絕重複保留時，確認原設定未變再刪舊、加新，這段時間保留可能短暫中斷。新名被拒絕後，若刪除舊名後讀回失敗、比對不符或小幫手逾時，除非確認原設定仍在，否則會嘗試用原 MAC、IP 加回舊名、驗證並報錯停止。若新名可能已加入（例如再次新增後未收到結果），只在讀回確認僅少了舊名時才加回，避免重複保留。完成後讀回 DHCP，驗證 DNS 新名正反解與舊名消失。
 
-同步更新 DNS 同列別名、存在的本機 hosts、SSH 設定和已設定的 HOSTS_LIST。保留萬用字元，對短名和前綴名逐一比對預設帳號與 Match 中明列帳號的 ssh -G 結果。帳號、金鑰路徑或換名後的 HostKeyAlias 不符時還原 SSH 設定並停止。單獨執行會保留 BACKUP_DIR 下的備份。可用原參數重跑。
+同步更新 DNS 同列別名、存在的本機 hosts、SSH 設定和已設定的 HOSTS_LIST。保留萬用字元，對短名和前綴名逐一比對預設帳號與 Match 中明列帳號的 ssh -G 結果。帳號、金鑰路徑或換名後的 HostKeyAlias 不符時還原 SSH 設定並停止。單獨執行會保留 BACKUP_DIR 下的備份。由 rename-host 呼叫時，網路改名成功後立即更新兩份 known_hosts，整體成功後清除同一改名流程登記的備份，包含中斷後重跑的情況。可用原參數重跑。
 
 ## 移除主機
 

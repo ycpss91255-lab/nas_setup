@@ -42,7 +42,7 @@ cp -n onboard/rename-host.conf.example ../conf/rename-host.conf
 
 ## 預演與檢查
 
-預演會連線確認 Zabbix、DHCP 與 mDNS 等現況，列出計畫，不套用改名。
+預演會連線確認 Zabbix、DHCP 與 mDNS 等現況，不套用改名。先列出 add-host 需要修改的項目和 known_hosts 更新，再分行列出 hostname 與 /etc/hosts、mDNS、k3s 標籤、SSH .pub 註解、rsyslog 和 /etc 掃描。主機步驟列的是預定動作，實際執行時才判斷檔案是否存在和服務狀態。Zabbix 會列出目前名稱、新名和 hostid，nodes.yml 與 access 以 `-`、`+` 顯示改前、改後的行。最後列出 setup 條件、文件更新與 git mv。
 
 ```bash
 bash onboard/rename-host.sh here node-1 node-2 --repo ../lab-docs --dry-run
@@ -59,10 +59,10 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 ## 修改範圍
 
 1. 先記錄 Zabbix hostid，核對 DHCP 保留、主機名稱與 mDNS 衝突。預算 access 第三欄正規式完整吻合的行號集合，改名前後須一致。
-2. 委由 [add-host rename](../network/add-host.md#改名) 更新 NAS DHCP、DNS、管理端 hosts、SSH 和主機清單，沿用原 MAC、IP。
+2. 委由 [add-host rename](../network/add-host.md#改名) 更新 NAS DHCP、DNS、管理端 hosts、SSH 和主機清單，沿用原 MAC、IP。成功後立即更新 known_hosts 和 known_hosts.old 的主機欄，涵蓋短名、完整網域名稱、hosts 與 SSH 前綴名稱。
 3. 複製 hostname.sh、mdns.sh 和包裝程式到目標機暫存目錄。更新 hostname、/etc/hosts、mDNS、k3s 設定中的 `ci-cluster/host` 和 SSH 公鑰註解。rsyslog 有執行才重啟，讓新訊息使用新名。最後掃描 /etc 的完整舊名。
-4. 用現有 setup 容器的映像、網路及唯讀 secrets 執行一次性程式。以相同 hostid 更新 host 和 name，保留歷史。原地覆寫 nodes.yml 的 target 與 host 標籤、access 的主機正規式，讓單檔掛載繼續使用同一 inode。等 setup 停止再啟動，檢查結束碼、完成訊息、錯誤和意外新增主機的紀錄，最後核對 hostid。
-5. 更新 known_hosts 和 known_hosts.old 的短名、完整網域名稱、hosts 與 SSH 前綴名稱。只換主機欄。最後改 Git 追蹤的文字檔與 LOCAL_FILES，路徑中整段等於舊名時用 git mv 移動追蹤檔。改名會進入 Git 暫存區，腳本不 commit 或 push。
+4. 先等 zabbix-setup 停止，超過 ZBX_WAIT 秒或 nodes.yml、access 任一檔案無法寫入就停止。用現有 setup 容器的映像、網路及唯讀 secrets 執行一次性程式。以相同 hostid 更新 host 和 name，保留歷史。原地覆寫 nodes.yml 的 target 與 host 標籤、access 的主機正規式，讓單檔掛載繼續使用同一 inode。需要時啟動 setup，檢查結束碼、完成訊息、錯誤和意外新增主機的紀錄，最後核對 hostid。
+5. 更新 Git 追蹤的文字檔與 LOCAL_FILES。檔名或目錄名等於舊名、或檔名為「舊名.副檔名」時，用 git mv 移動追蹤檔並保留副檔名，例如 `node-1.md` 改為 `node-2.md`。改名會進入 Git 暫存區，腳本不 commit 或 push。
 
 ## 保留項目
 
@@ -77,7 +77,11 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 
 管理端需要 Bash、Python 3.9 以上、Git、OpenSSH 和 add-host 所需工具。SSH 須能免密碼登入 NAS 和目標機，目標機須有 sudo 權限。NAS 要能操作現有 zabbix-setup 容器，nodes.yml 使用 setup 支援的單一 target 格式。DHCP 小幫手限 32 字以內的小寫英數字和連字號，首尾不可為連字號。
 
-各系統分步寫入，失敗時前面完成的改動可能已生效。查看錯誤和備份位置，排除衝突後以原參數重跑。網路與 Zabbix 會辨識已改名的記錄，主機會重新驗證。setup 若無法確認上次已成功，會再次執行。整體成功後刪除本次 add-host 備份目錄。失敗留下的備份不會在下次執行時刪除。
+各系統分步寫入，失敗時前面完成的改動可能已生效。查看錯誤和備份位置，排除衝突後以原參數重跑。網路與 Zabbix 會辨識已改名的記錄，主機會重新驗證。
+
+本次更新 Zabbix 主機名、nodes.yml 或 access 時一定執行 setup。重跑時，若 `{$NODE_EXPORTER_HOST}` 缺漏或與 nodes.yml 中新名對應的 target 位址（不含連接埠）不符，或無法從上次結束狀態與日誌確認成功，也會補跑 setup。
+
+add-host 備份路徑記在 BACKUP_DIR 下，依舊名、新名與 hostid 區分。失敗時保留並列出位置。整體成功後刪除這次與先前同一改名流程登記的備份和紀錄，不清除單獨執行 add-host 建立的備份。
 
 ## 測試
 

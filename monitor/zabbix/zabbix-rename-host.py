@@ -34,7 +34,7 @@ def main():
     auth = call("user.login", {"username": "Admin", "password": password})
     try:
         hosts = call("host.get", {"filter": {"host": [args.old, args.new]},
-                                  "output": ["hostid", "host"]}, auth)
+                                  "output": ["hostid", "host"], "selectMacros": ["macro", "value"]}, auth)
         if len(hosts) != 1:
             raise SystemExit(f"{args.old} 和 {args.new} 必須恰有一台存在")
         host = hosts[0]["host"]
@@ -45,6 +45,9 @@ def main():
                 raise SystemExit("host.update 回傳的 hostid 不符")
             host = args.new
         print(f"host={host} hostid={hostid}")
+        for macro in hosts[0].get("macros", []):
+            if macro["macro"] == "{$NODE_EXPORTER_HOST}":
+                print("{$NODE_EXPORTER_HOST}=" + macro["value"])
     finally:
         call("user.logout", [], auth)
 

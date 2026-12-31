@@ -420,7 +420,7 @@ backup() {
     [ -z "${C[HOSTS_LIST]}" ] || cp "$WORK/hl.orig" "$BK/$(basename "${C[HOSTS_LIST]}")"
     chmod 600 "$BK"/*
     log "備份:$BK"
-    if [ "$ACTION" = rename ] && [ -n "${ADD_HOST_BACKUP_RECORD:-}" ]; then printf "%s\n" "$BK" > "$ADD_HOST_BACKUP_RECORD"; fi
+    if [ "$ACTION" = rename ] && [ -n "${ADD_HOST_BACKUP_RECORD:-}" ]; then printf "%s\n" "$BK" >> "$ADD_HOST_BACKUP_RECORD"; fi
 }
 
 lock() {
@@ -783,7 +783,7 @@ rename_request() (
 )
 
 rename_dhcp() {
-    local rejected=0 response previous="$NAME"
+    local rejected=0 response previous="$NAME" failure=""
     OLDPID="$(dhcpd_pid)"
     if ! response="$(rename_request POST "$NEW" 2>&1)"; then
         if [ "${C[DHCP_MODE]}" = helper ]; then
@@ -802,18 +802,29 @@ rename_dhcp() {
     else
         "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" add "$NEW" "$MAC" "$IP" || die "DHCP 狀態不符"
     fi
-    rename_request DELETE "$NAME" || die "刪除 $NAME 失敗"
-    fetch_to "${C[DHCP_CONF]}" "$WORK/current" || die "無法讀回 DHCP"
-    if "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" "rename:$NAME" "$NEW" "$MAC" "$IP" >/dev/null; then
+    if ! rename_request DELETE "$NAME"; then
+        if fetch_to "${C[DHCP_CONF]}" "$WORK/current" && cmp -s "$WORK/current" "$WORK/nm.conf"; then
+            die "刪除 $NAME 失敗，原保留仍在"
+        fi
+        failure="刪除 $NAME 未確認成功"
+    elif ! fetch_to "${C[DHCP_CONF]}" "$WORK/current"; then
+        failure="無法讀回 DHCP"
+    elif "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" "rename:$NAME" "$NEW" "$MAC" "$IP" >/dev/null; then
         return
+    elif ! "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP"; then
+        failure="刪除後 DHCP 狀態不符"
+    elif ! (rename_request POST "$NEW" && NAME="$NEW" wait_dhcp "rename:$previous" "$MAC" "$IP"); then
+        rejected=0
+        failure="新增 $NEW 失敗"
     fi
-    "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP" || die "刪除後 DHCP 狀態不符"
-    if ! (rename_request POST "$NEW" && NAME="$NEW" wait_dhcp "rename:$previous" "$MAC" "$IP"); then
-        fetch_to "${C[DHCP_CONF]}" "$WORK/current" || die "新增後無法確認 DHCP，備份:$BK"
-        "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP" || die "DHCP 有其他變動，停止還原，備份:$BK"
-        rename_request POST "$NAME" || die "新增 $NEW 失敗，還原 $NAME 也失敗，備份:$BK"
+    if [ -n "$failure" ]; then
+        if [ "$rejected" = 0 ]; then
+            fetch_to "${C[DHCP_CONF]}" "$WORK/current" || die "$failure，無法確認 DHCP，備份:$BK"
+            "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP" || die "$failure，DHCP 狀態不符，停止還原，備份:$BK"
+        fi
+        rename_request POST "$NAME" || die "$failure，還原 $NAME 也失敗，備份:$BK"
         wait_dhcp add "$MAC" "$IP"
-        die "新增 $NEW 失敗，已加回 $NAME"
+        die "$failure，已加回 $NAME"
     fi
     DHCP_VERIFIED=1
 }
