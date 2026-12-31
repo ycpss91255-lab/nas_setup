@@ -180,6 +180,52 @@ put() {
 nm_get() { nmcli -g "$1" connection show "$UPLINK_CON" 2>/dev/null | tr -d '\\"'"'"'$;`' || true; }
 
 
+convert_state() {
+    local old new line key val
+    old="$(readlink -f "$STATE/backup")"
+    ( defaults; read_kv "$old/state.env" "$STATE_KEYS" ) >/dev/null 2>&1 && return 0
+    new="$STATE/backup-$(date +%Y%m%d-%H%M%S)-legacy"
+    install -d -m 0700 "$new"
+    cp -a "$old/." "$new/"
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
+        [[ " $STATE_KEYS " == *" $key "* ]] || continue
+        [[ "$val" =~ ^\'(.*)\'$ ]] && val="${BASH_REMATCH[1]}"
+        [[ "$val" != *[\"\'\$\;\`\\]* ]] || continue
+        printf '%s=%s\n' "$key" "$val"
+    done < "$old/state.env" > "$new/state.env"
+    ln -sfn "$new" "$STATE/backup"
+    log "舊版的套用前狀態 $old 轉成 $new"
+}
+
+save_state() {
+    local bk
+    if [ -e "$STATE/backup/state.env" ]; then
+        convert_state
+        log "已經有套用前的狀態 $(readlink -f "$STATE/backup"),保留不覆蓋"
+        return 0
+    fi
+    bk="$STATE/backup-$(date +%Y%m%d-%H%M%S)"
+    log "備份目前狀態到 $bk"
+    install -d -m 0700 "$bk"
+    nft list ruleset > "$bk/ruleset.nft" 2>/dev/null || true
+    ip rule > "$bk/ip-rule.txt" 2>/dev/null || true
+    ip route show table all > "$bk/ip-route.txt" 2>/dev/null || true
+    [ ! -d "$NETPLAN_DIR" ] || cp -a "$NETPLAN_DIR" "$bk/netplan"
+    {
+        echo "UPLINK_TYPE=$(nm_get connection.type)"
+        echo "UPLINK_NEVER_DEFAULT=$(nm_get ipv4.never-default)"
+        echo "UPLINK_METRIC_OLD=$(nm_get ipv4.route-metric)"
+        echo "UPLINK_IGNORE_DNS_OLD=$(nm_get ipv4.ignore-auto-dns)"
+        echo "UPLINK_DNS_OLD=$(nm_get ipv4.dns)"
+        echo "UPLINK_SEARCH_OLD=$(nm_get ipv4.dns-search)"
+        echo "UPLINK_PS_OLD=$(nm_get 802-11-wireless.powersave)"
+        echo "UPLINK_PRIO_OLD=$(nm_get ipv4.dns-priority)"
+    } > "$bk/state.env"
+    ln -sfn "$bk" "$STATE/backup"
+}
+
 install_tree() {
     local f
     for f in $JUMP_FILES; do put "$JUMP_DIR/$f" "$LIB/$f" 0755; done

@@ -32,6 +32,7 @@ TXT
 . "$JUMP_DIR/egress.sh"
 . "$JUMP_DIR/guard.sh"
 . "$JUMP_DIR/split.sh"
+. "$JUMP_DIR/corp-route.sh"
 
 neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
 
@@ -42,51 +43,11 @@ render_sshd() {
     printf 'Match all\n    AllowTcpForwarding no\n    AllowStreamLocalForwarding no\n    AllowAgentForwarding no\n    PermitTunnel no\n    X11Forwarding no\n'
 }
 
-render_netplan() {
-    local n d search=""
-    while read -r d; do search+="${search:+, }\"~$d\""; done < <(split "$CORP_DOMAIN")
-    printf 'network:\n  version: 2\n  ethernets:\n    %s:\n      renderer: NetworkManager\n      nameservers:\n        search: [%s]\n      routes:\n' "$CORP_IF" "$search"
-    while read -r n; do printf '        - to: %s\n          via: %s\n' "$n" "$CORP_GW"; done < <(split "$CORP_NETS")
-    printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$TABLE"
-    is_none "$CORP_ADDR" || printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$SRC_TABLE"
-    printf '      routing-policy:\n        - from: 0.0.0.0/0\n          mark: %s\n          table: %s\n          priority: %s\n' "$((MARK))" "$TABLE" "$TABLE"
-    is_none "$CORP_ADDR" || [ "$CORP_ADDR" = auto ] || printf '        - from: %s\n          table: %s\n          priority: %s\n' "$CORP_ADDR" "$SRC_TABLE" "$SRC_PRIORITY"
-    printf '      networkmanager:\n        passthrough:\n          ipv4.dns-priority: "%s"\n' "$CORP_DNS_PRIORITY"
-}
-
 render_dns() {
     local d
     printf 'no-resolv\n'
     is_none "$NAS_IP" || printf 'server=%s\n' "$NAS_IP"
     while read -r d; do printf 'server=/%s/%s\nnftset=/%s/4#inet#lab_egress#corp_dyn\n' "$d" "$CORP_DNS" "$d"; done < <(split "$CORP_DOMAIN")
-}
-
-corp_ipv4() {
-    ip -4 -o addr show dev "$1" scope global | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}'
-}
-
-render_units() {
-    if [ "$CORP_ADDR" = auto ]; then
-        {
-            printf '#!/bin/bash\nset -euo pipefail\n'
-            declare -f corp_ipv4
-            cat <<DISP
-[ "\$1" = "$CORP_IF" ] || exit 0
-case "\$2" in
-    up|dhcp4-change|down) ;;
-    *) exit 0 ;;
-esac
-exec 9<"\$0"
-flock 9
-while ip -4 rule del pref "$SRC_PRIORITY" lookup "$SRC_TABLE" 2>/dev/null; do :; done
-[ "\$2" != down ] || exit 0
-addr="\$(corp_ipv4 "\$1")"
-[ -n "\$addr" ] || exit 1
-ip -4 rule add pref "$SRC_PRIORITY" from "\$addr" lookup "$SRC_TABLE"
-DISP
-        } > "$1/91-lab-corp-src"
-        chmod 0755 "$1/91-lab-corp-src"
-    fi
 }
 
 render_all() {
@@ -95,13 +56,13 @@ render_all() {
     egress_render "$dir"
     guard_render "$dir"
     split_render "$dir" "${2:-}"
-    render_netplan > "$dir/60-lab-split.yaml"
+    corp_route_render "$dir"
     render_dns > "$dir/corp-dns.conf"
     is_none "$ADMIN_USER" || render_sshd > "$dir/sshd-50-$ADMIN_USER.conf"
     egress_render_units "$dir"
     guard_render_units "$dir"
     split_render_units "$dir"
-    render_units "$dir"
+    corp_route_render_units "$dir"
     ! grep -rq '@[A-Z_]*@' "$dir" || die "產生的檔案裡留有佔位"
 }
 
@@ -134,52 +95,6 @@ takeover_legacy() {
     done < <(legacy_files)
 }
 
-convert_state() {
-    local old new line key val
-    old="$(readlink -f "$STATE/backup")"
-    ( defaults; read_kv "$old/state.env" "$STATE_KEYS" ) >/dev/null 2>&1 && return 0
-    new="$STATE/backup-$(date +%Y%m%d-%H%M%S)-legacy"
-    install -d -m 0700 "$new"
-    cp -a "$old/." "$new/"
-    while IFS= read -r line || [ -n "$line" ]; do
-        [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || continue
-        key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
-        [[ " $STATE_KEYS " == *" $key "* ]] || continue
-        [[ "$val" =~ ^\'(.*)\'$ ]] && val="${BASH_REMATCH[1]}"
-        [[ "$val" != *[\"\'\$\;\`\\]* ]] || continue
-        printf '%s=%s\n' "$key" "$val"
-    done < "$old/state.env" > "$new/state.env"
-    ln -sfn "$new" "$STATE/backup"
-    log "舊版的套用前狀態 $old 轉成 $new"
-}
-
-save_state() {
-    local bk
-    if [ -e "$STATE/backup/state.env" ]; then
-        convert_state
-        log "已經有套用前的狀態 $(readlink -f "$STATE/backup"),保留不覆蓋"
-        return 0
-    fi
-    bk="$STATE/backup-$(date +%Y%m%d-%H%M%S)"
-    log "備份目前狀態到 $bk"
-    install -d -m 0700 "$bk"
-    nft list ruleset > "$bk/ruleset.nft" 2>/dev/null || true
-    ip rule > "$bk/ip-rule.txt" 2>/dev/null || true
-    ip route show table all > "$bk/ip-route.txt" 2>/dev/null || true
-    [ ! -d "$NETPLAN_DIR" ] || cp -a "$NETPLAN_DIR" "$bk/netplan"
-    {
-        echo "UPLINK_TYPE=$(nm_get connection.type)"
-        echo "UPLINK_NEVER_DEFAULT=$(nm_get ipv4.never-default)"
-        echo "UPLINK_METRIC_OLD=$(nm_get ipv4.route-metric)"
-        echo "UPLINK_IGNORE_DNS_OLD=$(nm_get ipv4.ignore-auto-dns)"
-        echo "UPLINK_DNS_OLD=$(nm_get ipv4.dns)"
-        echo "UPLINK_SEARCH_OLD=$(nm_get ipv4.dns-search)"
-        echo "UPLINK_PS_OLD=$(nm_get 802-11-wireless.powersave)"
-        echo "UPLINK_PRIO_OLD=$(nm_get ipv4.dns-priority)"
-    } > "$bk/state.env"
-    ln -sfn "$bk" "$STATE/backup"
-}
-
 apply_failed() {
     trap - ERR
     echo "錯誤:$*,立刻還原" >&2
@@ -188,19 +103,18 @@ apply_failed() {
     exit 1
 }
 
+on_fail() { apply_failed "$@"; }
+
 post_checks() {
     ip route show default | grep_q -E "dev $UPLINK_IF( .*)? metric $UPLINK_METRIC( |$)" || apply_failed "預設路由沒有經 $UPLINK_IF(metric $UPLINK_METRIC)"
-    ip rule | grep_q "fwmark $MARK lookup $TABLE" || apply_failed "沒有 fwmark $MARK lookup $TABLE 的規則"
-    ip route show table "$TABLE" | grep_q "default via $CORP_GW dev $CORP_IF" || apply_failed "table $TABLE 沒有 default via $CORP_GW dev $CORP_IF"
-    local i dns_ok=0 d
+    corp_route_post_check
+    local i dns_ok=0
     for i in $(seq 0 "$DNS_WAIT"); do
         if resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" && resolvectl status "$UPLINK_IF" 2>/dev/null | grep_q "Default Route: yes"; then dns_ok=1; break; fi
         [ "$i" -lt "$DNS_WAIT" ] && sleep 1
     done
     [ "$dns_ok" -eq 1 ] || apply_failed "$CORP_IF 仍是預設 DNS 路由,或 $UPLINK_IF 不是(等了 ${DNS_WAIT} 秒)"
-    while read -r d; do
-        resolvectl status "$CORP_IF" 2>/dev/null | grep_q -- "~$d" || apply_failed "$CORP_IF 沒有 ~$d 搜尋網域"
-    done < <(split "$CORP_DOMAIN")
+    corp_route_domain_check
 }
 
 install_sshd() {
@@ -255,12 +169,7 @@ cmd_here() {
     egress_install "$tmp"
     guard_install "$tmp"
     split_install "$tmp"
-    if [ "$CORP_ADDR" = auto ]; then
-        put "$tmp/91-lab-corp-src" "$SRC_DISPATCHER" 0755
-    elif [ -x "$SRC_DISPATCHER" ]; then
-        "$SRC_DISPATCHER" "$CORP_IF" down
-        rm -f "$SRC_DISPATCHER"
-    fi
+    corp_route_install "$tmp"
     systemctl daemon-reload
     set -E
     trap 'apply_failed "套用途中有指令失敗"' ERR
@@ -271,16 +180,13 @@ cmd_here() {
     egress_apply
     guard_apply
     egress_assert_loaded
-    put "$tmp/60-lab-split.yaml" "$NETPLAN_FILE" 0600
-    netplan generate
-    nmcli connection reload
-    nmcli device reapply "$CORP_IF" || nmcli connection up "$CORP_CON"
+    corp_route_apply "$tmp"
     set -- ipv4.never-default no ipv4.route-metric "$UPLINK_METRIC" ipv4.ignore-auto-dns yes ipv4.dns "$UPLINK_DNS" ipv4.dns-search "~." ipv4.dns-priority "$UPLINK_DNS_PRIORITY"
     [ "$(nm_get connection.type)" != 802-11-wireless ] || set -- "$@" 802-11-wireless.powersave 2
     nmcli connection modify "$UPLINK_CON" "$@"
     nmcli connection up "$UPLINK_CON"
     sleep "$SETTLE_SEC"
-    [ "$CORP_ADDR" != auto ] || "$SRC_DISPATCHER" "$CORP_IF" up
+    corp_route_src_up
     post_checks
     ( split_load ) || apply_failed "載入 lab_split 失敗"
     split_start "$lab"
@@ -310,14 +216,7 @@ do_remove() {
         egress_keep
     fi
     rm -f "$DNS_FILE" "$DISPATCHER" "$SRC_DISPATCHER" "$RUN_NFT" "$NETPLAN_FILE"
-    if [ -n "$bk" ] && [ -d "$bk/netplan" ]; then
-        for f in "$bk"/netplan/*.yaml; do
-            [ -e "$f" ] || continue
-            cmp -s "$f" "$NETPLAN_DIR/$(basename "$f")" || install -m 0600 "$f" "$NETPLAN_DIR/"
-        done
-    fi
-    try netplan generate
-    try nmcli connection reload
+    corp_route_restore_netplan "$bk"
     set -- ipv4.never-default "$UPLINK_NEVER_DEFAULT" ipv4.route-metric "$UPLINK_METRIC_OLD" ipv4.ignore-auto-dns "$UPLINK_IGNORE_DNS_OLD" ipv4.dns "$UPLINK_DNS_OLD" ipv4.dns-search "$UPLINK_SEARCH_OLD" ipv4.dns-priority "${UPLINK_PRIO_OLD:-0}"
     [ -n "$UPLINK_TYPE" ] || UPLINK_TYPE="$(nm_get connection.type)"
     [ "$UPLINK_TYPE" != 802-11-wireless ] || [ -z "$UPLINK_PS_OLD" ] || set -- "$@" 802-11-wireless.powersave "$UPLINK_PS_OLD"
@@ -328,14 +227,9 @@ do_remove() {
         try logger -t lab-split -p user.err "還原:$UPLINK_CON 改回原設定失敗"
         REMOVE_RC=1
     fi
-    try nmcli connection up "$CORP_CON"
+    corp_route_up
     try nmcli connection up "$UPLINK_CON"
-    try ip rule del pref "$TABLE"
-    if ! is_none "$CORP_ADDR"; then
-        try ip rule del pref "$SRC_PRIORITY"
-        try ip route flush table "$SRC_TABLE"
-    fi
-    try ip route flush table "$TABLE"
+    corp_route_flush
     split_lab_up
     if [ "$FULL" -eq 1 ]; then
         try logger -t lab-split "已完整還原,lab_egress 已移除(備份 ${bk:-無})"
@@ -364,31 +258,15 @@ cmd_confirm() {
 }
 
 cmd_check() {
-    local corp_probe dns1
+    local dns1
     egress_check
     guard_check
     split_check
     uplink_check >/dev/null 2>&1 && ok "上行網段沒有重疊" || ng "上行網段重疊或沒有位址"
     dns1="$(split "$UPLINK_DNS" | head -1)"
-    corp_probe="$(first_host "$(split "$CORP_NETS" | head -1)")"
     ip route get "$dns1" 2>/dev/null | grep_q "dev $UPLINK_IF" && ok "一般流量($dns1)經 $UPLINK_IF" || ng "一般流量($dns1)沒有經 $UPLINK_IF"
     split_check_forward
-    ip route get "$corp_probe" 2>/dev/null | grep_q "dev $CORP_IF" && ok "公司網段($corp_probe)經 $CORP_IF" || ng "公司網段($corp_probe)沒有經 $CORP_IF"
-    ip route get "$dns1" mark "$MARK" 2>/dev/null | grep_q "dev $CORP_IF" && ok "有 mark 的流量經 $CORP_IF" || ng "有 mark 的流量沒有經 $CORP_IF"
-    if [ "$CORP_ADDR" = auto ]; then
-        local addr
-        addr="$(corp_ipv4 "$CORP_IF" 2>/dev/null || true)"
-        if [ -n "$addr" ] && ip -4 rule show pref "$SRC_PRIORITY" | awk -v addr="$addr" -v table="$SRC_TABLE" '
-            $2 == "from" && $3 == addr && $4 == "lookup" && $5 == table {found=1}
-            END {exit !(found && NR == 1)}'; then
-            ok "來源 $addr → table $SRC_TABLE"
-        else
-            ng "$CORP_IF 沒有 IPv4 或缺少 from $addr lookup $SRC_TABLE"
-        fi
-    elif ! is_none "$CORP_ADDR"; then
-        ip rule | grep_q "from $CORP_ADDR lookup $SRC_TABLE" && ok "來源 $CORP_ADDR → table $SRC_TABLE" || ng "沒有 from $CORP_ADDR lookup $SRC_TABLE"
-    fi
-    ip rule | grep_q "fwmark $MARK lookup $TABLE" && ok "fwmark $MARK → table $TABLE" || ng "沒有 fwmark $MARK lookup $TABLE"
+    corp_route_check
     resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" && ok "$CORP_IF 不是預設 DNS" || ng "$CORP_IF 是預設 DNS"
     resolvectl status "$UPLINK_IF" 2>/dev/null | grep_q "Default Route: yes" && ok "$UPLINK_IF 是預設 DNS" || ng "$UPLINK_IF 不是預設 DNS"
     return "$RC"
