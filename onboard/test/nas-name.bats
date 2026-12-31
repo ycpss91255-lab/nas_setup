@@ -280,4 +280,15 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     grep -qx "server $NEW iburst" /etc/chrony/conf.d/nas.conf
 }
 
+@test "nas-name:監控容器跟著主機的掛載不算使用中,另外綁進容器的才算" {
+    stub cat 'case "$*" in *mountinfo*) /usr/bin/cat "'"$T"'/state/mountinfo" ;; *) exec /usr/bin/cat "$@" ;; esac'
+    echo "50 40 0:60 / /data rw - nfs4 $OLD:/homes rw" > "$T/state/mountinfo"
+    run go
+    [ "$status" -eq 3 ]
+    refute stopped
+    echo "50 40 0:60 / /host/mnt/nas/homes ro master:1 - nfs4 $OLD:/homes rw" > "$T/state/mountinfo"
+    run go
+    [ "$status" -eq 0 ]
+}
+
 @test "nas-name:shellcheck" { shellcheck -S warning /repo/onboard/nas-name.sh; }
