@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     STATE_DIR="$BATS_TEST_TMPDIR/state"
     root="$BATS_TEST_TMPDIR/data"
     mkdir -p "$root"
