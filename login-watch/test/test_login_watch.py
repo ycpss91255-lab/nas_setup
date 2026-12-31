@@ -79,6 +79,18 @@ class Watch(unittest.TestCase):
         self.assertEqual(address, ("nas", 514))
         self.assertTrue(data.startswith(b"<27>Dec 31 11:40:10 "))
 
+    def test_publickey_fingerprint_recovery(self):
+        suffix = ": ED25519 SHA256:abc"
+        user = "root from 10.9.9.9 port 1 ssh2"
+        for message in (REPEAT, FAIL + suffix):
+            self.event("12:00", message.replace("test", user))
+        self.send.assert_not_called()
+        self.event("12:01", FAIL.replace("test", user))
+        self.event("12:02", OK.replace("test", user) + suffix)
+        self.assertEqual(watch.load()["groups"], {})
+        self.assertEqual(self.messages()[-1],
+                         f"Login recovered at 12:02: unknown device ({IP}) -> node as {user} (ssh), failing since 12:00.")
+
     def test_window_success_and_timeout(self):
         self.event("12:00", REPEAT)
         self.event("12:01", OK)
@@ -134,6 +146,14 @@ class Watch(unittest.TestCase):
         watch.poll()
         self.assertEqual(self.messages(), [
             f"Login failed 3 times: unknown device ({IP}) -> node as test (ssh) since 12:02."])
+
+    def test_in_place_truncation(self):
+        self.event("12:00", REPEAT)
+        self.log.write_text(line("12:01", FAIL))
+        watch.poll()
+        watch.poll()
+        self.assertEqual(self.messages(), [
+            f"Login failed 3 times: unknown device ({IP}) -> node as test (ssh) since 12:00."])
 
     def test_device(self):
         when = watch.datetime.fromisoformat("2026-12-31T11:00:00+08:00")
