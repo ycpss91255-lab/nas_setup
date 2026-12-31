@@ -103,6 +103,20 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
     [[ "$output" == *"缺少 tailscale/tailscaled.state"* ]]
 }
 
+@test "restore-drill:密碼資料夾只有空檔時不通過" {
+    : > "$TMP/r/Container/wifi-radius/secrets/a"
+    drill --restored "$TMP/r"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"缺少 wifi-radius/secrets"* ]]
+}
+
+@test "restore-drill:系統設定檔只顯示日期,不顯示檔名" {
+    touch -d '2026-12-26 01:00' "$TMP/r/nas-backup/nas-config/x_settings_2026-12-26.bin"
+    drill --restored "$TMP/r"
+    [[ "$output" == *"NAS 系統設定檔 2026-12-26"* ]]
+    [[ "$output" != *x_settings* ]]
+}
+
 @test "restore-drill:和正式 LDAP 一致時通過" {
     drill --restored "$TMP/r" "${LIVE[@]}"
     [ "$status" -eq 0 ]
