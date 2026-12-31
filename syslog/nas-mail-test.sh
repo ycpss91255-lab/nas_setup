@@ -29,7 +29,9 @@ EOF
 while [ $# -gt 0 ]; do
     case "$1" in
         --nas) NAS="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
-        --to) TO="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
+        --to)
+            [ -n "${2:-}" ] || { echo "--to 要給收件信箱" >&2; exit 2; }
+            TO="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "不認得的參數:$1" >&2; usage >&2; exit 2 ;;
