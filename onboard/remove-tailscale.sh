@@ -12,7 +12,7 @@ usage() {
 會做的事:tailscale down、停用 tailscaled、apt purge tailscale,
 套件來源 /etc/apt/sources.list.d/tailscale.list 改名為 *.bak-<日期>;
 /var/lib/tailscale(含這台的節點金鑰)直接刪除,不留備份。
-沒有安裝時什麼都不做。
+沒有安裝時只處理套件來源。
 TXT
     exit "${1:-1}"
 }

@@ -43,3 +43,11 @@ teardown() {
     [ "$status" -eq 0 ]
     [ ! -L /home/u1/nas-share ]
 }
+
+@test "remove-nas-folders:retired 的連結指向 NAS 以外時保留原目標" {
+    ln -sfn /srv/other /home/u1/nas-share
+    run bash /repo/ldap/remove-nas-folders.sh here
+    [ "$status" -eq 0 ]
+    [ -L /home/u1/nas-share ]
+    [ "$(readlink /home/u1/nas-share)" = /srv/other ]
+}
