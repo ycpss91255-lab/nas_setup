@@ -641,9 +641,22 @@ run_phase() {
         [ "$STOP_NO_DOCKER" -eq 0 ] || args+=(--stop-without-docker)
     fi
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
-    local rc=0
+    local rc=0 st follow=0
     ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
-    if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
+    if [ "$ONE" -eq 1 ] && [ "$rc" -gt 0 ] && [ "$rc" -lt 128 ]; then
+        st="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        case "$st" in
+            inactive|failed) ;;
+            active|activating|reloading|deactivating) follow=1 ;;
+            *)
+                ssh "${SSH_OPTS[@]}" "$target" "rm -f $PHASE_DIR/bind" </dev/null || true
+                PHASE_DIR=""
+                ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
+                die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+                ;;
+        esac
+    fi
+    if [ "$ONE" -eq 1 ] && { [ "$rc" -ge 128 ] || [ "$follow" -eq 1 ]; }; then
         PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
         follow_session
