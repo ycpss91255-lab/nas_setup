@@ -156,11 +156,11 @@ h=find('host.create', host='big-1')[0]
 assert sorted(x['groupid'] for x in h['groups'])==sorted([g['Nodes/team'], g['Nodes/other']]), h['groups']"
 }
 
-@test "access 標籤含空名稱時停止建立主機" {
+@test "access 標籤含空名稱或 + 前後有空白時停止建立主機" {
     write_team
     echo 'other grp-b -' >> "$ACCESS_FILE"
     cp "$NODES_FILE" "$NODES_FILE.orig"
-    for label in team++other +team team+; do
+    for label in team++other +team team+ 'team +other' 'team + other'; do
         sed "s/access: team/access: $label/" "$NODES_FILE.orig" > "$NODES_FILE"
         run_setup
         q "assert d['exit']==1, d['exit']
