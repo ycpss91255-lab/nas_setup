@@ -6,6 +6,7 @@ import socket
 import smtplib
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
@@ -77,7 +78,62 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
         self.assertFalse((self.directory / "fault").exists())
 
-    def test_fail_succeed_fail_reports_twice(self):
+    def test_mail_recovery_uses_mtime_and_retries_before_removing_fault(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        fault.write_text("mail")
+        started = datetime(2026, 1, 2, 3, 4).timestamp()
+        os.utime(fault, (started, started))
+
+        def report(message):
+            self.assertEqual(fault.read_text(), "mail")
+            if self.error.call_count == 1:
+                raise OSError()
+
+        self.error.side_effect = report
+        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 15).timestamp()):
+            for pending in (True, False, False):
+                self.assertEqual(self.consume(lambda sync: entry(sync, str(uuid4()), self.address)), 0)
+                self.assertEqual(fault.exists(), pending)
+        self.assertEqual(self.error.call_args_list, [call(
+            "Welcome mail delivery recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."
+        )] * 2)
+
+    def test_service_recovery_preserves_start_across_repeats_and_kind_changes(self):
+        from ldap import SERVER_DOWN
+
+        fault = self.directory / "fault"
+        fault.write_text("ldap")
+        started = datetime(2026, 1, 2, 3, 4).timestamp()
+        os.utime(fault, (started, started))
+        self.assertEqual(self.consume(Mock(side_effect=SERVER_DOWN())), 1)
+        self.error.assert_not_called()
+        self.assertEqual(self.consume(Mock(side_effect=OSError())), 1)
+        self.assertEqual(fault.read_text(), "state")
+        self.assertEqual(fault.stat().st_mtime, started)
+        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 15).timestamp()):
+            for _ in range(2):
+                self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
+        self.assertEqual(self.error.call_args_list, [call(self.app.STATE_ERROR), call(
+            "Welcome mail service recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."
+        )])
+
+    def test_unwritten_fault_recovery_keeps_first_time_until_report_succeeds(self):
+        with patch.object(Path, "write_text", side_effect=OSError()), patch.object(self.app.time, "time") as now:
+            for minute, error in ((4, RuntimeError()), (6, RuntimeError()), (8, OSError())):
+                now.return_value = datetime(2026, 1, 2, 3, minute).timestamp()
+                self.assertEqual(self.consume(Mock(side_effect=error)), 1)
+        self.assertEqual(self.error.call_count, 2)
+        self.error.reset_mock()
+        self.error.side_effect = [OSError(), None]
+        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 15).timestamp()):
+            for _ in range(3):
+                self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
+        self.assertEqual(self.error.call_args_list, [call(
+            "Welcome mail service recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."
+        )] * 2)
+
+    def test_fail_succeed_fail_reports_recovery_between_failures(self):
         self.state.write_text("{}")
 
         def listen(sync):
@@ -91,7 +147,7 @@ class WelcomeTest(unittest.TestCase):
             entry(sync, str(uuid4()), self.address)
 
         self.consume(listen)
-        self.assertEqual(self.error.call_count, 2)
+        self.assertEqual(self.error.call_count, 3)
 
     def test_mail_fault_survives_other_fault_recovery(self):
         from ldap import SERVER_DOWN
@@ -110,7 +166,7 @@ class WelcomeTest(unittest.TestCase):
         self.assertFalse((self.directory / "fault").exists())
         self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
         self.consume(failing_mail)
-        self.assertEqual(self.error.call_count, 2)
+        self.assertEqual(self.error.call_count, 3)
 
     def test_delivery_success_keeps_other_fault(self):
         from ldap import SERVER_DOWN
@@ -333,7 +389,7 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
         self.state.write_text("{")
         self.assertNotEqual(self.consume(Mock()), 0)
-        self.assertEqual(self.error.call_count, 2)
+        self.assertEqual(self.error.call_count, 3)
 
     def test_state_content_is_validated(self):
         for content in ('{"bad": false}', '[]', json.dumps({self.key: 1}), json.dumps({self.key.upper(): True})):
@@ -465,7 +521,7 @@ class WelcomeTest(unittest.TestCase):
         self.assertFalse(fault.exists())
         self.assertEqual(self.consume(down), 1)
         self.assertEqual(down.call_count, 6)
-        self.assertEqual(self.error.call_count, 2)
+        self.assertEqual(self.error.call_count, 3)
 
     def test_interrupted_first_refresh_restarts_without_sending(self):
         from ldap import SERVER_DOWN
