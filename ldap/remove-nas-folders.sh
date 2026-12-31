@@ -104,6 +104,8 @@ remove_here() {
             err="無法查詢 $a 的狀態,設定都沒有改"
         elif [ "$rc" -eq 2 ]; then
             err="無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+        elif [ -z "$enabled" ]; then
+            err="無法查詢 $u 的狀態,設定都沒有改"
         elif [ "$enabled" != masked-runtime ] && ! systemctl mask --runtime "$u" >/dev/null 2>&1; then
             err="無法暫時停用 $u,設定都沒有改"
         else
@@ -119,7 +121,7 @@ remove_here() {
             fi
         fi
         if [ "$masked" -eq 1 ] && ! systemctl unmask --runtime "$u" >/dev/null 2>&1; then
-            warn "無法解除 $u 的遮罩,請手動執行 systemctl unmask --runtime $u"
+            warn "無法解除 $u 的遮罩,請手動執行 systemctl unmask --runtime $(printf %q "$u")"
             err="${err:-無法解除 $u 的遮罩,設定都沒有改}"
         fi
         [ -n "$err" ] || continue
