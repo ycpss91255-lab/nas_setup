@@ -27,6 +27,10 @@ date_seconds() {
 
 today=$(date_seconds "${EXPIRY_TODAY:-$(date +%F)}")
 state="expiry-reminder.state"
+py=/usr/local/Python3/bin/python3
+[[ -x $py ]] || py=python3
+exec 9>>expiry-reminder.lock
+"$py" -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 tmp=$(mktemp "$state.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 
@@ -45,6 +49,7 @@ while IFS= read -r line || [[ -n $line ]]; do
             printf '%s\n' "$key" >> "$tmp"
         elif (( days >= 0 && days <= threshold && (threshold == 15 || days > 15) )); then
             if send_reminder "$name expires on $expiry ($days days left)."; then
+                printf '%s\n' "$key" >> "$state"
                 printf '%s\n' "$key" >> "$tmp"
             fi
         fi
