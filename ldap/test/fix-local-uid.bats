@@ -677,3 +677,12 @@ remote_bind_check() {
     [[ "$output" == *"/srv/work"* ]]
     grep -w -- --allow-bind-mounts "$S/here"
 }
+
+@test "bind-mounts:來源本身是符號連結時看連結指到的資料夾" {
+    owned /srv/work/real/file
+    ln -s /srv/work/real /srv/work/link
+    fake_docker /srv/work/link
+    run bash /repo/ldap/fix-local-uid.sh bind-mounts
+    [ "$status" -eq 0 ]
+    [ "$output" = /srv/work/link ]
+}
