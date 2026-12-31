@@ -114,6 +114,10 @@ reject_import() {
     printf 'Hostname: host\nwlan0 (Wi-Fi) MAC: 02-00-00-00-00-01  <== Wi-Fi\n' > "$f"
     reject_import "$f" 本機管理位址
     [[ "$output" == *隨機* ]]
+    for bad in 'ho\377st' 'ho\000st' 'ho\033[2Jst'; do
+        printf "Hostname: $bad\nwlan0 (Wi-Fi) MAC: 00:00:5e:00:53:02  <== Wi-Fi\n" > "$f"
+        reject_import "$f" UTF-8
+    done
     cat > "$f" <<'TXT'
 Hostname: host
 無線 (內建) (Wi-Fi) MAC: 02:00:00:00:00:01  Permanent MAC: 00:00:5e:00:53:02  <== Wi-Fi
