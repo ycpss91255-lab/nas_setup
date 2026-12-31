@@ -243,6 +243,8 @@ remove() {
     grep -qxF "$S/nas/share" "$S/auto-active"
     cmp "$S/etc/fstab" "$S/fstab.before"
     [ -e "$S/etc/pam-profile" ]
+    run grep -qF "unmask --runtime" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
 }
 
 @test "移除:使用中時不啟動原本沒啟用的 automount" {
@@ -250,6 +252,7 @@ remove() {
     echo "$S/nas/share" > "$S/auto-active"
     remove
     [ "$status" -ne 0 ]
+    [[ "$output" == *使用中*"$S/nas/share"* ]]
     run grep -qxF "start $S/nas/homes.automount" "$S/systemctl.log"
     [ "$status" -eq 1 ]
 }
