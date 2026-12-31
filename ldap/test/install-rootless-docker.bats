@@ -1274,3 +1274,24 @@ slept() { if [ -e "$T/slept" ]; then wc -l < "$T/slept"; else echo 0; fi; }
     [ -e "$UNIT" ]
     [ -e "$SELFDST" ]
 }
+
+@test "rootless:linger-boot 查得到帳號但一直起不來時，試 5 次就放棄(#624)" {
+    boot_stubs
+    stub loginctl ':'
+    touch /var/lib/systemd/linger/rlu5
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c 'loginctl enable-linger rlu5')" -eq 5 ]
+    [ "$(slept)" -le 5 ]
+    [[ "$output" == *rlu5* ]]
+}
+
+@test "rootless:linger-boot 不處理管理員關掉 linger 的帳號(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlu5
+    mkdir -p /etc/rootless-docker; echo rlu5 > /etc/rootless-docker/no-linger
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ "$(slept)" -eq 0 ]
+    if calls | grep -q enable-linger; then return 1; fi
+}
