@@ -44,7 +44,13 @@ if ! systemctl is-enabled --quiet avahi-daemon || ! systemctl is-active --quiet 
 fi
 
 read_avahi_name() {
-    local reply
+    local reply i
+    for i in $(seq 30); do
+        reply="$(busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetState)" || die "無法取得 Avahi 廣播名稱"
+        [ "$reply" != "i 2" ] || break
+        [ "$i" -lt 30 ] || die "Avahi 30 秒內沒有完成名稱註冊:$reply"
+        sleep 1
+    done
     reply="$(busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostName)" || die "無法取得 Avahi 廣播名稱"
     [[ "$reply" =~ ^s\ \"([^\"]+)\"$ ]] || die "無法解析 Avahi 廣播名稱:$reply"
     name="${BASH_REMATCH[1]}"
