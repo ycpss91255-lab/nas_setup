@@ -386,6 +386,19 @@ assert d['exit']==1, d['exit']"
     [ -s "$SECRETS_DIR/state/setup.json" ]
 }
 
+@test "setup remove 還原後未開啟佈建的目錄不重新佈建，只刪套用後才登入的帳號" {
+    existing_directory
+    export FAKE_OBJECTS="${FAKE_OBJECTS/\"provision_status\":\"1\"/\"provision_status\":\"0\"}"
+    export FAKE_JIT=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+assert not find('user.provision')
+assert find('user.delete')==[['88']], find('user.delete')
+assert {'17','19'} <= {u['userid'] for u in d['state']['user']}
+assert next(x for x in d['state']['userdirectory'] if x['userdirectoryid']=='16')['provision_status']=='0'"
+}
+
 @test "setup remove 只重新佈建還原目錄的原有與首次登入帳號" {
     existing_directory
     export FAKE_JIT=1

@@ -191,6 +191,8 @@ def api(method, params):
         for userid in params:
             user = next(u for u in seed["user"] if u["userid"] == userid)
             directory = next(d for d in seed["userdirectory"] if d["userdirectoryid"] == user["userdirectoryid"])
+            if directory.get("provision_status", "1") != "1":
+                raise mod.ApiError("No permissions to referred object or it does not exist!")
             groups = [g for g in directory.get("provision_groups", [])
                       if g["name"] in members.get(user["username"], [])]
             if groups:
