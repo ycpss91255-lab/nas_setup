@@ -343,12 +343,13 @@ def deny():
         failures.append(exc)
     try:
         current_rules, _ = rules()
+        chain_name = " ".join(chain)
+        commands = []
         for group in current_rules.values():
             for handle in group:
-                try:
-                    run("nft", "delete", "rule", *chain, "handle", handle)
-                except errors as exc:
-                    failures.append(exc)
+                commands.append(f"delete rule {chain_name} handle {handle}")
+        if commands:
+            run("nft", "-f", "-", input="\n".join(commands) + "\n")
     except errors as exc:
         failures.append(exc)
     try:
