@@ -36,6 +36,8 @@ usage() {
   --one-session        整台只用一個 SSH 連線、sudo 只問一次:hostname、admin 在連線裡做,之後在目標機器的 systemd 暫時服務裡跑,
                        記錄在目標機器的 /var/log/onboard/;連線中斷(換 IP、安裝帳號被登出)時,
                        改用管理帳號的 key 重新連線接著看進度。沒給 --bind-pw-file 時 sudo 之後先問 LDAP 查詢帳號密碼
+  --hostkey-fp FP      (遠端)第一次連線前掃描主機金鑰,和這個指紋(SHA256:...)比對;不符就停下,不登入。
+                       相符時用 ssh 設定的別名寫進 known_hosts。沒給時由 ssh 顯示指紋並詢問
   --connect-ip IP      (--one-session)這次從這個 IP 連線(主機還沒換到保留的 IP 時)
   --host-key-alias A   (--one-session)和 --connect-ip 一起用的主機金鑰別名
   --renew-to IP        (--one-session)在 folders 之前讓 --renew-mac 那張網卡重新取得 IP,等它換到這個 IP
@@ -64,7 +66,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -77,7 +79,7 @@ parse() {
     case "${1:-}" in here|info) MODE="$1"; shift ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
-            --bind-pw-file|--one-session|--in-unit) ;;
+            --bind-pw-file|--one-session|--in-unit|--hostkey-fp) ;;
             --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
         esac
         case "$1" in
@@ -101,6 +103,7 @@ parse() {
             --session-id)    SESSION_ID="${2:?}"; shift 2 ;;
             --connect-ip)    CONNECT_IP="${2:?}"; shift 2 ;;
             --host-key-alias) KEY_ALIAS="${2:?}"; shift 2 ;;
+            --hostkey-fp)    HOSTKEY_FP="${2:?}"; shift 2 ;;
             --renew-to)      RENEW_TO="${2:?}"; shift 2 ;;
             --renew-mac)     RENEW_MAC="${2:?}"; shift 2 ;;
             --renew-wait)    RENEW_WAIT="${2:?}"; shift 2 ;;
@@ -600,6 +603,7 @@ run_phase() {
     [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
     [ "${target%@*}" = "$(cfg ADMIN_USER)" ] || SSH_OPTS+=(-o PasswordAuthentication=yes)
+    [ -z "$HOSTKEY_FP" ] || hostkey_check "$target"
     local ts=0 mon=0 gpu=0 staged=0
     phase_has tailscale "$from" "$until" && ts=1
     phase_has monitor "$from" "$until" && mon=1
@@ -651,6 +655,34 @@ run_phase() {
     PHASE_RC="$rc"
 }
 
+hostkey_check() {
+    local target="$1" g hn port alias kh name known fps="" scan h t k f ok=""
+    g="$(ssh -G "${SSH_OPTS[@]}" "$target" 2>/dev/null)" || die "ssh -G ${target} 失敗,讀不到 ssh 設定"
+    hn="$(awk '$1=="hostname"{print $2; exit}' <<< "$g")"; port="$(awk '$1=="port"{print $2; exit}' <<< "$g")"
+    alias="$(awk '$1=="hostkeyalias"{print $2; exit}' <<< "$g")"; kh="$(awk '$1=="userknownhostsfile"{print $2; exit}' <<< "$g")"
+    [ -n "$hn" ] && [ -n "$kh" ] || die "讀不到 ${target} 的 ssh 設定(hostname、userknownhostsfile)"
+    kh="$(home_path "$kh")"; name="${alias:-$hn}"; [ "${port:-22}" = 22 ] || name="[${name}]:${port}"
+    SSH_OPTS+=(-o StrictHostKeyChecking=yes)
+    if [ -f "$kh" ] && known="$(ssh-keygen -F "$name" -f "$kh" 2>/dev/null | grep -v '^#')" && [ -n "$known" ]; then
+        fps="$(ssh-keygen -lf - <<< "$known" 2>/dev/null | awk '{print $2}')"
+        grep -qxF "$HOSTKEY_FP" <<< "$fps" || die "${kh} 裡 ${name} 的主機金鑰指紋是 $(tr '\n' ' ' <<< "$fps")不是 ${HOSTKEY_FP},沒有登入;比對主控台上的指紋後手動處理 known_hosts"
+        log "主機金鑰和 known_hosts 一致:${name} ${HOSTKEY_FP}"
+        return 0
+    fi
+    scan="$(ssh-keyscan -T 10 -p "${port:-22}" "$hn" 2>/dev/null)" || true
+    while read -r h t k; do
+        [ -n "${k:-}" ] && [[ "$h" != \#* ]] || continue
+        f="$(ssh-keygen -lf - <<< "$name $t $k" 2>/dev/null | awk '{print $2}')"
+        [ -n "$f" ] || continue
+        fps="${fps:+$fps }$f"
+        [ "$f" != "$HOSTKEY_FP" ] || ok="$t $k"
+    done <<< "$scan"
+    [ -n "$ok" ] || die "${hn} 的主機金鑰指紋(${fps:-掃描不到})和 --hostkey-fp ${HOSTKEY_FP} 不符,沒有登入,也沒有寫入 known_hosts"
+    mkdir -p "$(dirname "$kh")"
+    printf '%s %s\n' "$name" "$ok" >> "$kh"
+    log "主機金鑰指紋相符(${HOSTKEY_FP}),已寫入 ${kh}(${name})"
+}
+
 follow_session() {
     local admin o f t=0 lim n=0 r via st
     admin="$(cfg ADMIN_USER)"; f="/var/log/onboard/${SESSION_ID}"
@@ -693,6 +725,7 @@ phase_cleanup() {
 
 remote_main() {
     [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
+    [ -z "$HOSTKEY_FP" ] || [[ "$HOSTKEY_FP" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--hostkey-fp 要是 SHA256:<43 個字元>(ssh-keygen -lf 的格式):$HOSTKEY_FP"
     load_config
     plan_steps
     check_bind_file

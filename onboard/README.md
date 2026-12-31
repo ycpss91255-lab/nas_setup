@@ -326,6 +326,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--from <步驟>` | 從指定步驟開始，也可指定 `add-host` 或 `nfs` |
 | `--merge-to-ldap <清單>` | 逗號分隔同名帳號，不能包含管理帳號 |
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
+| `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但指紋不同時也停下，不會自動刪除。沒給時照舊由 ssh 顯示指紋並詢問 |
 | `--skip <步驟,步驟>` | 跳過這些步驟，其他照做，可用的步驟同 `--from`。`add-host`、`nfs` 由 `new-host.sh` 自己跳過，其餘交給 `onboard.sh --skip`。例如 NAS 要兩步驟驗證、這次不登入 NAS 時用 `--skip nfs,folders`，不用另外寫設定檔。停下時印出的續跑指令會帶著它 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
 | `--dry-run`、`--yes` | 預覽，或正式執行時略過開始確認 |
@@ -348,6 +349,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
 | `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
+| `--hostkey-fp SHA256:…` | 遠端模式第一次連線前比對主機金鑰指紋，規則同 `new-host.sh` |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |
 | `--one-session` | 使用[單一 SSH 連線模式](#主機設定與續跑) |

@@ -26,6 +26,8 @@ usage() {
                            add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
                            folders engine rootless docker syslog hostaudit noise monitor gpu-exporter verify
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
+  --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
+                           可重複,只有一台時可以省略「名稱=」。沒給時由 ssh 顯示指紋並詢問
   --skip LIST              跳過這些步驟,逗號分隔(可用的步驟同 --from),其他照做;例如 NAS 要兩步驟驗證時
                            用 --skip nfs,folders。onboard 的步驟交給 onboard.sh --skip
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
@@ -59,7 +61,8 @@ CONFDIR="$(dirname "$REPO")/conf"
 CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
 DRY=0; YES=0; WAIT=180
 NAMES=(); MACS=(); KEEP=()
-declare -A CUR=() RIP=() A=()
+declare -A CUR=() RIP=() A=() HFP=()
+HFP_ONE=""
 
 pos=()
 while [ $# -gt 0 ]; do
@@ -68,6 +71,9 @@ while [ $# -gt 0 ]; do
         --class)           CLASS="${2:?--class 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --login)           LOGIN="${2:?--login 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --from)            FROM="${2:?--from 要給值}"; shift 2 ;;
+        --hostkey-fp)      v="${2:?--hostkey-fp 要給值}"
+                           if [[ "$v" == *=* ]]; then HFP["${v%%=*}"]="${v#*=}"; else HFP_ONE="$v"; fi
+                           KEEP+=("$1" "$2"); shift 2 ;;
         --skip)            SKIP_ARG="${SKIP_ARG:+${SKIP_ARG},}${2:?--skip 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --current-ip)      v="${2:?--current-ip 要給值}"; [[ "$v" =~ ^[^=]+=.+$ ]] || die "--current-ip 要寫成 名稱=IP:$v"
                            CUR["${v%%=*}"]="${v#*=}"; KEEP+=("$1" "$2"); shift 2 ;;
@@ -94,6 +100,14 @@ for ((i=0; i<${#pos[@]}; i+=2)); do
     [[ "$m" =~ ^[0-9a-f]{2}(:[0-9a-f]{2}){5}$ ]] || die "MAC 格式不對(例如 02:00:00:00:00:01):${pos[i+1]}"
     for x in "${NAMES[@]}"; do [ "$x" != "$n" ] || die "名稱重複:$n"; done
     NAMES+=("$n"); MACS+=("$m")
+done
+if [ -n "$HFP_ONE" ]; then
+    [ ${#NAMES[@]} -eq 1 ] || die "一次多台時 --hostkey-fp 要寫成 名稱=SHA256:..."
+    HFP["${NAMES[0]}"]="$HFP_ONE"
+fi
+for n in "${!HFP[@]}"; do
+    [[ " ${NAMES[*]} " == *" $n "* ]] || die "--hostkey-fp 的 $n 不在這次的主機裡"
+    [[ "${HFP[$n]}" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--hostkey-fp 的指紋要是 SHA256:<43 個字元>:${HFP[$n]}"
 done
 for n in "${!CUR[@]}"; do
     [[ " ${NAMES[*]} " == *" $n "* ]] || die "--current-ip 的 $n 不在這次的主機裡"
@@ -309,6 +323,7 @@ if [ -n "$s1" ]; then
         [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
         if [ -n "$LOGIN" ] && [ "$(idx "$s1")" -le "$(idx admin)" ]; then a+=(--login "$LOGIN"); fi
         if [ -n "$DOCKER_STEP" ]; then a+=(--stop-without-docker); fi
+        [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
         if at_ip "$ip" "$m"; then
             log "【onboard】$n 已經在保留的 IP $ip"
         else
@@ -318,7 +333,8 @@ if [ -n "$s1" ]; then
             log "【onboard】$n 現在是 $cur,先從這個 IP 連進去,folders 之前換到保留的 IP $ip"
             a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "$m" --renew-wait "$WAIT")
         fi
-        log "【onboard】$n:從 $s1 開始,一個 SSH 連線、sudo 只問一次(第一次連線會問主機金鑰,請比對主控台上的指紋)"
+        if [ -n "${HFP[$n]:-}" ]; then kmsg="主機金鑰用 --hostkey-fp 比對"; else kmsg="第一次連線會問主機金鑰,請比對主控台上的指紋"; fi
+        log "【onboard】$n:從 $s1 開始,一個 SSH 連線、sudo 只問一次($kmsg)"
         rc=0; ob "$n" "${a[@]}" || rc=$?
         case "$rc" in
             0) ;;
