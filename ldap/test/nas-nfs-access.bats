@@ -89,6 +89,7 @@ case "$url" in
     *authLogin.cgi*)
         printf '%s\n' "$body" > "$N/login-body"
         echo login >> "$N/logins"
+        if [ -e "$N/need2sv-pass" ]; then printf '<QDocRoot><authPassed><![CDATA[1]]></authPassed><need_2sv><![CDATA[1]]></need_2sv><authSid><![CDATA[sid123]]></authSid><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>'; exit 0; fi
         if [ -e "$N/need2sv" ]; then tag="$(cat "$N/need2sv-tag" 2>/dev/null || echo need_2sv)"; echo "<QDocRoot><authPassed><![CDATA[0]]></authPassed><$tag><![CDATA[1]]></$tag><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>"; exit 0; fi
         if [ -e "$N/badlogin" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>'; exit 0; fi
         adm=0; [ -e "$N/admin" ] && adm=1
@@ -98,6 +99,7 @@ case "$url" in
         s="${P[sharename]}"
         { for k in "${!P[@]}"; do printf '%s=%s\n' "$k" "${P[$k]}"; done; } | sort > "$N/$s.set"
         echo "$s" >> "$N/sets"
+        if [ "$s" = "$(cat "$N/curl-fail-set" 2>/dev/null)" ]; then printf '<QDocRoot><Result><![CDATA[0]]></Result>'; exit 18; fi
         printf 'UVRT:UVRTRA==' > "$N/$s.acl"
         if [ ! -e "$N/ignore-set" ]; then
             f="$N/$s.xml"; x="$(cat "$f")"
@@ -244,6 +246,42 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
         [ "$(wc -l < "$T/nas/logins")" -eq 1 ]
         [ ! -e "$T/nas/sets" ]
     done
+}
+
+@test "nas-nfs-access:登入回應有 need_2sv 時即使 authPassed=1 也停止" {
+    : > "$T/nas/need2sv-pass"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"兩步驟驗證"* ]]
+    [ ! -e "$T/nas/sets" ]
+}
+
+@test "nas-nfs-access:NAS 上的 curl 不讀 .curlrc、不走 proxy" {
+    run_s add --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    grep -q '^curl ' "$T/log/calls"
+    [ -z "$(grep '^curl ' "$T/log/calls" | grep -v '^curl -q ')" ]
+    [ -z "$(grep '^curl ' "$T/log/calls" | grep -vF -- '--noproxy \*')" ]
+}
+
+@test "nas-nfs-access:寫回時非 ASCII 的值用 UTF-8 做 URL 編碼" {
+    nfs_xml homes TRUE 192.0.2.21,主機 rw,rw
+    LC_ALL=C.UTF-8 run_s add --ip 192.0.2.25 --share homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(field homes allowIp)" = "192.0.2.21,主機,192.0.2.25" ]
+}
+
+@test "nas-nfs-access:NAS 上的 curl 失敗時不再送出後面的要求,改回根目錄 ACL 後停止" {
+    printf 'homes' > "$T/nas/curl-fail-set"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/nas/sets")" = homes ]
+    [[ "$(tail -n1 "$T/nas/urls")" == *"action=set_share_nfs_control"* ]]
+    [ "$(cat "$T/nas/homes.acl")" = 'T1JJRy0lcw==:REVG' ]
+    [[ "$output" == *"homes"*"狀態不明"* ]]
 }
 
 @test "nas-nfs-access:不接受 --otp,不連線" {
