@@ -68,7 +68,11 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 installed() { [ -f "$CONF" ] || [ -f "$PAM_PROFILE" ] || grep -qxF "$FSTAB_BEGIN" "$FSTAB"; }
 
-nfs_mounted() { findmnt -rn -t nfs,nfs4 -o TARGET 2>/dev/null | grep -qxF "$1"; }
+mount_state() {
+    local out
+    out="$(findmnt -rn -o TARGET,FSTYPE 2>/dev/null)" && [ -n "$out" ] || return 2
+    awk -v m="$1" '$1==m && ($2=="nfs" || $2=="nfs4") {f=1} END {exit !f}' <<< "$out"
+}
 
 # --- remove on THIS machine (root) ------------------------------------------
 remove_here() {
@@ -79,18 +83,29 @@ remove_here() {
     fi
 
     # mount points from the fstab block (also when $CONF is gone)
-    local mnts=() busy=() m tmp kind f r d t
+    local mnts=() stopped=() m rc prev tmp kind f r d t
     while read -r _ m _; do
         [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
 
     log "卸載 ${MNT_BASE}/ 底下的資料夾"
     for m in "${mnts[@]}"; do
-        nfs_mounted "$m" || continue
-        timeout 60 systemctl stop "$(systemd-escape -p --suffix=mount "$m")" >/dev/null 2>&1 || true
-        ! nfs_mounted "$m" || busy+=("$m")
+        rc=0; mount_state "$m" || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            timeout 60 systemctl stop "$(systemd-escape -p --suffix=mount "$m")" >/dev/null 2>&1 || true
+            rc=0; mount_state "$m" || rc=$?
+        fi
+        if [ "$rc" -eq 1 ]; then
+            systemctl stop "$(systemd-escape -p --suffix=automount "$m")" >/dev/null 2>&1 || true
+            stopped+=("$m")
+            continue
+        fi
+        for prev in "${stopped[@]}"; do
+            systemctl start "$(systemd-escape -p --suffix=automount "$prev")" >/dev/null 2>&1 || true
+        done
+        [ "$rc" -eq 0 ] || die "無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+        die "使用中,沒有卸載:$m。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
     done
-    [ ${#busy[@]} -eq 0 ] || die "使用中,沒有卸載:${busy[*]}。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
 
     log "停用 PAM 登入設定"
     if [ -f "$PAM_PROFILE" ]; then
@@ -117,9 +132,6 @@ remove_here() {
     fi
 
     log "從 $FSTAB 拿掉"
-    for m in "${mnts[@]}"; do
-        systemctl stop "$(systemd-escape -p --suffix=automount "$m")" >/dev/null 2>&1 || true
-    done
     tmp="$(mktemp)"
     awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$FSTAB" > "$tmp"
     cat "$tmp" > "$FSTAB"; rm -f "$tmp"
