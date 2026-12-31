@@ -91,7 +91,7 @@ in_use() {
     own="$(cat /proc/self/sessionid 2>/dev/null || true)"
     for id in $(awk '{print $1}' <<< "$ids"); do
         [ "$id" != "$own" ] || continue
-        info="$(loginctl show-session "$id" -p Class 2>/dev/null || true)"
+        info="$(loginctl show-session "$id" -p Class 2>/dev/null)" || info="Class=user"
         ! grep -Eq '^Class=(user|background)' <<< "$info" || { echo "有人登入"; return 0; }
     done
     if ps -eo uid=,comm= | awk '$1!=0 && $2=="containerd-shim"{f=1} END{exit !f}'; then echo "有使用者的容器在跑"; return 0; fi
@@ -138,6 +138,10 @@ finish() {
         for f in "${CHANGED[@]}"; do
             cat "$WORK$f" > "$f" || { echo "還原 $f 失敗,備份留在 $WORK" >&2; exit "$rc"; }
         done
+        if [ ${#CHANGED[@]} -eq 0 ]; then
+            cat /etc/fstab > "$WORK/fstab"
+            ( v="$FROM"; FROM="$TO"; TO="$v"; swap "$WORK/fstab" ) > "$WORK/old" && cat "$WORK/old" > /etc/fstab
+        fi
         systemctl daemon-reload
         restart_services || echo "還原後服務重新啟動失敗:${RESTART[*]}" >&2
         while read -r m; do
@@ -145,6 +149,7 @@ finish() {
             touch_mount "$m"
             [[ "$(source_of "$m")" == "$FROM:/"* ]] || echo "$m 沒有換回舊名稱,請檢查" >&2
         done < "$WORK/mounts"
+        if [ -f "$WORK/fstab" ]; then cat "$WORK/fstab" > /etc/fstab; systemctl daemon-reload; fi
     fi
     rm -rf "$WORK"
     exit "$rc"
