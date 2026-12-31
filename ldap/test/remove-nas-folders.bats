@@ -4,7 +4,7 @@ load helper
 
 setup() {
     common_setup
-    stub systemctl 'case "$*" in *ActiveState*) echo active ;; esac'
+    stub systemctl 'case "$*" in *ActiveState*) echo active ;; *is-enabled*) echo static ;; esac'
     stub systemd-escape 'echo "unit-$*"'
     stub pam-auth-update
     stub findmnt 'echo "/ ext4"'

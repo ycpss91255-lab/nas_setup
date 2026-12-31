@@ -43,7 +43,7 @@ awk -v p="$path" -v c="$cols" '
 F
     fake systemd-escape <<'F'
 for a in "$@"; do case "$a" in --suffix=*) x="${a#--suffix=}" ;; /*) p="$a" ;; esac; done
-echo "$p.$x"
+echo "${p//-/\\x2d}.$x"
 F
     fake systemctl <<'F'
 echo "$*" >> "$S/systemctl.log"
@@ -51,6 +51,7 @@ q=0; [ "$1" = is-active ] && [ "$2" = --quiet ] && q=1
 cmd="$1"; shift; [ "$q" = 1 ] && shift; [ "${1:-}" = --runtime ] && shift
 [ "$cmd" = show ] && u="${!#}" || u="$1"
 m="${u%.*}"
+m="${m//\\x2d/-}"
 has() { grep -qxF "$2" "$S/$1"; }
 del() { sed -i "\\#^$2\$#d" "$S/$1"; }
 case "$cmd" in
@@ -61,6 +62,7 @@ case "$cmd" in
         has query-fail "$u" 2>/dev/null && exit 1
         has auto-active "$m"; exit $? ;;
     is-enabled)
+        has query-fail "$u" 2>/dev/null && exit 1
         if has masked "$u"; then echo masked-runtime; exit 1; fi
         echo static ;;
     mask) [ ! -e "$S/mask-fail" ] || exit 1; echo "$u" >> "$S/masked" ;;
@@ -312,4 +314,44 @@ F
     [ "$status" -ne 0 ]
     [[ "$output" == *使用中* ]]
     [[ "$output" == *"systemctl unmask --runtime $S/nas/share.mount"* ]]
+}
+
+@test "移除:掛載點名稱有連字號時,警告裡的手動 unmask 指令可直接複製執行" {
+    sed -i "/^# END nas-folders/i 192.0.2.10:/lab-share $S/nas/lab-share nfs4 hard 0 0" "$S/etc/fstab"
+    mkdir "$S/nas/lab-share"
+    echo "$S/nas/lab-share 192.0.2.10:/lab-share rw" >> "$S/mounts"
+    echo "$S/nas/lab-share" >> "$S/auto-active"
+    echo "$S/nas/lab-share" >> "$S/busy"
+    u="$S/nas/lab\\x2dshare.mount"
+    echo "$u" > "$S/unmask-fail"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *使用中* ]]
+    cmd="$(echo "$output" | grep -o 'systemctl unmask --runtime .*')"
+    : > "$S/systemctl.log"
+    rm -f "$S/unmask-fail"
+    bash -c "$cmd"
+    grep -qxF "unmask --runtime $u" "$S/systemctl.log"
+}
+
+@test "移除:查詢 .mount 啟用狀態失敗時停止並還原,不解除原本就有的遮罩" {
+    echo "$S/nas/share.mount" > "$S/query-fail"
+    echo "$S/nas/share.mount" > "$S/masked"
+    cp "$S/etc/fstab" "$S/fstab.before"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法查詢* ]]
+    grep -qxF "$S/nas/share.mount" "$S/masked"
+    run grep -qxF "mask --runtime $S/nas/share.mount" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+    run grep -qxF "unmask --runtime $S/nas/share.mount" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+    run grep -qF "stop $S/nas/share" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+    grep -qxF "$S/nas/homes" "$S/auto-active"
+    grep -qxF "$S/nas/share" "$S/auto-active"
+    cmp "$S/etc/fstab" "$S/fstab.before"
+    [ -e "$S/etc/pam-profile" ]
+    [ -e "$S/etc/hook" ]
+    [ ! -e "$S/pam.log" ]
 }
