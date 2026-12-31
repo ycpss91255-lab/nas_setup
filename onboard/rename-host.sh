@@ -158,6 +158,13 @@ def access(text, verify, matches=None, peers=()):
     return result
 
 
+def access_fields(text, matches):
+    rows = [line.split() for line in text.splitlines()]
+    if not any(len(row) == 3 and not row[0].startswith("#") and row[2] == "super" for row in rows):
+        raise ValueError("access 缺少 super 規則")
+    return [rows[n - 1][:2] + rows[n - 1][3:] for n in matches]
+
+
 def node_items(text):
     masked = re.sub(r"(?m)(?:^|[ \t])#.*$", lambda m: " " * len(m[0]), text)
     indent = start = None
@@ -226,6 +233,15 @@ net=$({docker} inspect -f '{{{{.HostConfig.NetworkMode}}}}' zabbix-setup)
     return found[1], found[2]
 
 
+def verify_mounts():
+    mounts = json.loads(nas(f"{docker} inspect -f '{{{{json .Mounts}}}}' zabbix-setup"))
+    for key, name in (("NODES_FILE", "nodes.yml"), ("ACCESS_FILE", "access")):
+        sources = [m["Source"] for m in mounts if m["Type"] == "bind"
+                   and m["Destination"] == "/run/zabbix/" + name]
+        if sources != [c[key]]:
+            raise ValueError(f"zabbix-setup 的 {name} 掛載來源與 {key} 不符")
+
+
 def setup_ok(out):
     return "setup done:" in out and "error:" not in out and "host created:" not in out
 
@@ -286,23 +302,28 @@ current=$(hostname -s)
 case "$current" in "$old"|"$new") ;; *) exit 1 ;; esac
 bak="$etc/hosts.bak-$(date +%Y%m%d)"
 [ ! -e "$bak" ] || bak=""
-if [ "$current" != "$new" ] || ! bash hostname.sh check --name "$new"; then
-    python3 - "$etc/hosts" "$old" "$new" <<'HOSTS'
+change=yes
+if [ "$current" = "$new" ] && bash hostname.sh check --name "$new"; then
+    change=no
+fi
+python3 - "$etc/hosts" "$old" "$new" "$change" <<'HOSTS'
 from pathlib import Path
-import re, subprocess, sys
+import json, re, subprocess, sys
 
 path = Path(sys.argv[1])
-old, new = (arg.encode() for arg in sys.argv[2:])
+old, new = (arg.encode() for arg in sys.argv[2:4])
 row = re.compile(rb"^127\.0\.1\.1[ \t]+(.*)$", re.M)
 aliases = []
-for line in row.findall(path.read_bytes()):
+saved = json.loads(Path("aliases.json").read_text())
+for line in [s.encode(errors="surrogateescape") for s in saved] + row.findall(path.read_bytes()):
     for name in line.partition(b"#")[0].split():
         if name.startswith(old + b"."):
             name = new + name[len(old):]
         if name not in (old, new) and name not in aliases:
             aliases.append(name)
 try:
-    subprocess.run(["bash", "hostname.sh", "here", "--name", new], check=True)
+    if sys.argv[4] == "yes":
+        subprocess.run(["bash", "hostname.sh", "here", "--name", new], check=True)
 finally:
     if aliases:
         data = path.read_bytes()
@@ -310,7 +331,6 @@ finally:
         if row.findall(data) == [new]:
             path.write_bytes(row.sub(lambda m: entry, data))
 HOSTS
-fi
 if [ "$current" != "$new" ] || ! bash mdns.sh check; then
     bash mdns.sh here
 fi
@@ -368,6 +388,11 @@ def module(connection, script, params):
 
 def change_machine(address):
     target, opts = connect([new, old], address)
+    progress = rename_state.load(state_path, old, new)
+    if "hosts_aliases" not in progress:
+        hosts = ssh(target, 'cat "${RENAME_ROOT:-}/etc/hosts"', opts=opts)
+        progress["hosts_aliases"] = re.findall(r"^127\.0\.1\.1[ \t]+([^#\n]*)", hosts, re.M)
+        rename_state.save(state_path, progress)
     directory = ssh(target, "umask 077; mktemp -d /tmp/rename-host.XXXXXX", opts=opts).strip()
     if not re.fullmatch(r"/tmp/rename-host\.[a-zA-Z0-9]+", directory):
         raise ValueError("遠端暫存目錄格式錯誤")
@@ -376,9 +401,10 @@ def change_machine(address):
         with tarfile.open(fileobj=data, mode="w") as tar:
             for script in ("hostname.sh", "mdns.sh"):
                 tar.add(here / script, arcname=script)
-            info = tarfile.TarInfo("root.sh")
-            info.size = len(wrapper.encode())
-            tar.addfile(info, io.BytesIO(wrapper.encode()))
+            for name, content in (("root.sh", wrapper), ("aliases.json", json.dumps(progress["hosts_aliases"]))):
+                info = tarfile.TarInfo(name)
+                info.size = len(content.encode())
+                tar.addfile(info, io.BytesIO(content.encode()))
         ssh(target, f"tar -xf - -C {directory}", data.getvalue(), opts)
         ssh(target, f"cd {directory} && sudo bash root.sh {old} {new}",
             opts=["-t", *opts], interactive=True, timeout=None)
@@ -391,6 +417,24 @@ def aliases():
     for key in ("HOSTS_PREFIX", "SSH_PREFIX"):
         names[c[key] + "." + old] = c[key] + "." + new
 
+    return names
+
+
+host_field = re.compile(r"^([ \t]*(?:@\S+[ \t]+)?)([^#\s]\S*)", re.M)
+
+
+def key_names(text, saved=()):
+    names = aliases()
+    ports = set(saved)
+    for match in host_field.finditer(text):
+        ports.update(match[2].split(","))
+    reverse = {v: k for k, v in names.items()}
+    for field in ports:
+        match = re.fullmatch(r"\[([^]]+)\](:[0-9]+)", field)
+        if match:
+            source = reverse.get(match[1], match[1])
+            if source in names:
+                names[f"[{source}]{match[2]}"] = f"[{names[source]}]{match[2]}"
     return names
 
 
@@ -414,7 +458,9 @@ def verify_keys(saved=None):
     for filename in ("known_hosts", "known_hosts.old"):
         path = Path.home() / ".ssh" / filename
         trusted[filename] = {}
-        for source, dest in aliases().items():
+        prior = saved[filename] if saved is not None else {}
+        text = path.read_text(errors="surrogateescape") if path.exists() else ""
+        for source, dest in key_names(text, prior).items():
             before = lookup(path, source) if path.exists() else set()
             after = lookup(path, dest) if path.exists() else set()
             if checking and saved is None:
@@ -422,7 +468,7 @@ def verify_keys(saved=None):
                     raise ValueError(f"{filename} 仍有 {source}")
                 trusted[filename][source] = sorted(after)
                 continue
-            baseline = {tuple(k) for k in saved[filename][source]} if saved is not None else before
+            baseline = {tuple(k) for k in prior.get(source, ())} if saved is not None else before
             if before | after != baseline:
                 raise ValueError(f"{filename} 的 {dest} 或別名金鑰不同")
             trusted[filename][source] = sorted(baseline)
@@ -432,14 +478,14 @@ def verify_keys(saved=None):
 
 
 def known(text):
-    names = aliases()
+    names = key_names(text)
 
     def field(match):
         if match[2].startswith("|"):
             print("雜湊 known_hosts 項目保留")
         return match[1] + ",".join(names.get(k, k) for k in match[2].split(","))
 
-    return re.sub(r"^([ \t]*(?:@\S+[ \t]+)?)([^#\s]\S*)", field, text, flags=re.M)
+    return host_field.sub(field, text)
 
 
 def edit(path, transform, history=False, moved=False):
@@ -474,7 +520,7 @@ def reject_links(directory):
             raise ValueError(f"路徑含符號連結 {part}")
 
 
-def repo_files(root):
+def repo_files(root, preflight=False):
     reject_links(root)
     git = ["git", "-C", str(root)]
     if Path(run(git + ["rev-parse", "--show-toplevel"]).strip()).resolve() != root.resolve():
@@ -495,13 +541,16 @@ def repo_files(root):
         if path.is_symlink() or path.is_dir():
             print("略過連結或子模組", path)
             continue
+        if moved and not excluded and not checking:
+            target = root / dest
+            if target.exists() or target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
+                raise ValueError(f"無法移到 {target}")
+        if preflight:
+            continue
         edit(path, lambda s: token.sub(new, s), excluded, moved)
         if moved and not excluded and not checking:
             print("git mv", name, dest)
             if not args.dry_run:
-                target = root / dest
-                if target.exists() or target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
-                    raise ValueError(f"無法移到 {target}")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 run(git + ["mv", "--", name, str(dest)])
 
@@ -608,6 +657,7 @@ def check_dns(address):
     ptr = {name.rstrip(".").lower() for name in query("-x", address)}
     return (query(fqdn, "A") != [address] or query(alias, "A") != addresses
             or fqdn.lower() not in ptr or (old + "." + c["DOMAIN"]).lower() in ptr
+            or (c["HOSTS_PREFIX"] + "." + old).lower() in ptr
             or bool(query(old + "." + c["DOMAIN"], "A") or query(c["HOSTS_PREFIX"] + "." + old, "A")))
 
 
@@ -649,8 +699,9 @@ def check_access():
     matches = []
     if not any(records_in(text)) or access(text, False, matches) != text:
         return True
+    fields = access_fields(text, matches)
     if state and "access" in state:
-        return matches != state["access"]
+        return matches != state["access"] or fields != state.get("access_fields", fields)
     return False
 
 
@@ -732,8 +783,14 @@ def apply():
     original = read_nas(c["ACCESS_FILE"])
     matches = []
     updated = access(original, host == old or access(original, False) != original, matches, peers)
-    if state and "access" in state and matches != state["access"]:
+    fields = access_fields(updated, matches)
+    if state and "access" in state and (matches != state["access"] or fields != state.get("access_fields", fields)):
         raise ValueError("access 權限與狀態檔不同")
+    if peers and zabbix(peers=peers) != (host, hostid):
+        raise ValueError("Zabbix 主機已變動")
+    verify_mounts()
+    for root in args.repo:
+        repo_files(root, preflight=True)
     if not args.dry_run and not args.yes:
         print("確定要改名嗎？[y/N] ", end="", flush=True)
         with open("/dev/tty") as tty:
@@ -781,12 +838,14 @@ def apply():
             initial["listed"] = any(row and row[0] in (old, new) for row in rows)
         initial["keys"] = trusted
         initial["access"] = matches
+        initial["access_fields"] = fields
         rename_state.save(state_path, initial, create=state is None)
     try:
         subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker),
                                              RENAME_HOSTID=hostid), check=True)
         change_machine(address)
         wait_setup()
+        verify_mounts()
         for key in ("NODES_FILE", "ACCESS_FILE"):
             path = shlex.quote(c[key])
             nas(f"test -f {path} && : >> {path} || {{ echo 無法寫入 {path} >&2; exit 1; }}")
@@ -803,6 +862,9 @@ def apply():
         if "zabbix-setup" in progress["pending"]:
             if read_nas(c["NODES_FILE"]) != changed:
                 raise ValueError("setup 前 nodes.yml 已變動")
+            if read_nas(c["ACCESS_FILE"]) != updated:
+                raise ValueError("setup 前 access 已變動")
+            verify_mounts()
             start_setup()
             progress["pending"].remove("zabbix-setup")
             rename_state.save(state_path, progress)

@@ -44,9 +44,28 @@ def save(path, state, create=False):
             Path(f.name).unlink(missing_ok=True)
 
 
+def check_identity(conf, config, cmd, dest, current, proposed):
+    def identity(output):
+        return re.findall(r"^(?:user|identityfile|hostkeyalias) .+$", output, re.M)
+
+    target = cmd[-1]
+    selector = re.compile(r"^(?:\s*Host\s+[^#\n]*|\s*Match\s+[^#\n]*?\boriginalhost\s+\S+)", re.I | re.M)
+    literal = re.compile(r"""(?<![^\s,"'!])""" + re.escape(target) + r"""(?=$|[\s,"'])""")
+    preview = selector.sub(lambda m: literal.sub(dest, m[0]), config)
+    if preview != config:
+        with tempfile.NamedTemporaryFile(mode="w") as temp:
+            temp.write(preview)
+            temp.flush()
+            current = subprocess.check_output([*cmd[:-1], "-F", conf, target], text=True)
+            proposed = subprocess.check_output([*cmd[:-1], "-F", temp.name, dest], text=True)
+    if identity(current) != identity(proposed):
+        raise ValueError(f"ssh -G {dest} 帳號、金鑰或 HostKeyAlias 不同")
+
+
 def profile(conf, prefix, domain, name, new):
     users = {""}
-    for line in Path(conf).read_text().splitlines():
+    config = Path(conf).read_text()
+    for line in config.splitlines():
         line = line.partition("#")[0]
         if re.match(r"(?i)^\s*match\s", line):
             for value in re.findall(r"(?i)\buser\s+(\S+)", line):
@@ -74,6 +93,7 @@ def profile(conf, prefix, domain, name, new):
                 for hostname in re.findall(r"^hostname (.+)$", proposed, re.M):
                     if hostname != dest and ("hostname", hostname) not in fields:
                         raise ValueError(f"ssh -G {dest} 已指向 {hostname}")
+                check_identity(conf, config, cmd, dest, out, proposed)
             if not any(k == "user" for k, _ in fields):
                 raise ValueError("ssh -G 缺少 user")
             rows.append((user, fields))

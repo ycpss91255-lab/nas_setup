@@ -55,7 +55,7 @@ bash network/add-host.sh rename node-1 node-2 --yes
 
 NAS DNS 原本只有 FQDN 就只改 FQDN，同列有別名才一起改。本機 hosts 的別名獨立更新。HOSTS_LIST 只改既有項目，原本沒有這台就不新增。
 
-保留 SSH 萬用字元。改名前先用 `ssh -G` 檢查新名是否已指向其他目的地。對短名和前綴名逐一比對預設帳號與 Match 明列的帳號，包含引號內以逗號分隔的清單。改名後 HostName、帳號、金鑰路徑或 HostKeyAlias 與預期不符時，還原本次 SSH 修改並停止。
+保留 SSH 萬用字元。修改 DHCP 前先用 `ssh -G` 檢查新名是否已指向其他目的地，以及帳號、IdentityFile 或 HostKeyAlias 是否因萬用字元匹配範圍改變而不同。遇到明列的舊名時，會用暫存設定模擬 Host 和 Match originalhost 改名。對短名和前綴名逐一比對預設帳號與 Match 明列的帳號，包含引號內以逗號分隔的清單。改名後 HostName、帳號、金鑰路徑或 HostKeyAlias 與預期不符時，還原本次 SSH 修改並停止。
 
 管理端在 `BACKUP_DIR/rename-host/<舊名>-<新名>.state` 記錄 MAC、IP、SSH 設定摘要和進度。新建目錄權限為 `700`，檔案為 `600`。中斷時用原參數重跑。若新舊兩筆 DHCP 保留並存且都符合紀錄的 MAC 和 IP，只有 `DHCP_MODE=api` 能自動刪舊名再驗證。`helper` 會因 MAC 和 IP 重複而拒絕刪除，須先在 NAS 核對兩筆資料，手動移除舊名、保留新名後再重跑。
 
