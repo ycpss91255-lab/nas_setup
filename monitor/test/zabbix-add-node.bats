@@ -101,6 +101,16 @@ expected_add() {
     read_only
 }
 
+@test "主流程成功但 NAS 登出失敗時結束碼非零並關閉 ssh 連線" {
+    touch "$FAKE/fail-logout"
+    run node add --host node-1 --wait 1
+    [ "$status" -ne 0 ]
+    [[ "$output" == *不需要修改* ]]
+    [[ "$output" == *登出* ]]
+    [ "$(count_event logout-failed)" -eq 1 ]
+    grep -q -- '-O exit' "$FAKE/argv"
+}
+
 @test "連續新增兩次不重複寫入" {
     run add
     [ "$status" -eq 0 ]
