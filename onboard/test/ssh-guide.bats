@@ -26,6 +26,8 @@ case "$dest" in
         echo "$dest" >> "$T/connections"
         echo "$*" >> "$T/nas-command"
         PATH="$T/remote:$PATH" exec sh -c "$*" ;;
+    dest-z)
+        PATH="$T/remote-run:$PATH" exec sh -c "$*" ;;
     dest-x|dest-y)
         cat > "$T/$dest.stdin"
         cat "$T/$dest.conf" ;;
@@ -66,7 +68,7 @@ hosts() {
     [ "$(wc -l < "$T/ssh")" -eq 2 ]
     while read -r line; do
         [[ "$line" == *"-o BatchMode=yes"*"-o ConnectTimeout=5"*"-T -q "* ]]
-        [[ "$line" == *"cat /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf 2>/dev/null"* ]]
+        [[ "$line" == *"sh -c 'cat /etc/sssd/sssd.conf; cat /etc/sssd/conf.d/*.conf 2>/dev/null; true'"* ]]
         [[ "$line" != *sudo* ]]
     done < "$T/ssh"
 }
@@ -79,7 +81,7 @@ hosts() {
     [ "$status" -eq 0 ]
     cmp "$T/expected" "$T/dest-x.stdin"
     cmp "$T/expected" "$T/dest-y.stdin"
-    [ "$(grep -Fc "sudo -S -p '' cat /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf 2>/dev/null" "$T/ssh")" -eq 2 ]
+    [ "$(grep -Fc "sudo -S -p '' sh -c 'cat /etc/sssd/sssd.conf; cat /etc/sssd/conf.d/*.conf 2>/dev/null; true'" "$T/ssh")" -eq 2 ]
     ! grep -E 'sudo -n|test secret' "$T/ssh" || false
 }
 
@@ -316,4 +318,30 @@ check_access() {
     run publish
     [ "$status" -ne 0 ]
     [ ! -e "$T/dest" ]
+}
+
+@test "collect 沒有 conf.d 設定檔時仍讀到 sssd.conf 的群組" {
+    mkdir -p "$T/remote-run"
+    cat > "$T/remote-run/sudo" <<'SH'
+#!/bin/bash
+[ "$1" = -S ] && shift
+[ "$1" = -p ] && shift 2
+cat > /dev/null
+exec "$@"
+SH
+    cat > "$T/remote-run/cat" <<'SH'
+#!/bin/bash
+for f in "$@"; do
+    case "$f" in
+        /etc/sssd/sssd.conf) printf 'simple_allow_groups = grp-a\n' ;;
+        *) echo "cat: $f: No such file or directory" >&2; exit 1 ;;
+    esac
+done
+SH
+    chmod +x "$T/remote-run/sudo" "$T/remote-run/cat"
+    echo 'host-c dest-z' > "$T/hosts"
+    printf 'pw' > "$T/password"
+    run bash "$script" collect --hosts "$T/hosts" --password-file "$T/password"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$output" = $'host-c\tgrp-a' ]
 }
