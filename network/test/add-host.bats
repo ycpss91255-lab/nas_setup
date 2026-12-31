@@ -1339,14 +1339,13 @@ EOF
     [ "$(snapshot)" = "$before" ]
 }
 
-@test "add-host:NAS DNS 查不到 <前綴>.<名稱> 時算失敗" {
-    run ah add box-02 02:00:00:00:00:01
-    [ "$status" -eq 0 ]
+@test "add-host:NAS DNS 還回查不到 <前綴>.<名稱>(快取)、但 lab.hosts 已有這一筆時只警告" {
     touch "$T/nodig-alias"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"ip.lab.box-02"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告"*"ip.lab.box-02"*"快取"* ]]
+    grep -q 'box-02.lab.example  ip.lab.box-02' "$T/nas/lab.hosts"
 }
 
 @test "add-host:這台電腦查到別的 IP 時算失敗,不當成快取" {
