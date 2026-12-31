@@ -189,7 +189,7 @@ NAS 上刪掉使用者後,目標機器上還會留著他的家目錄等東西:
 bash cleanup-ldap-user.sh --user <LDAP 使用者> --host <SSH_USER>@<HOST_IP>
 ```
 
-會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。清除範圍同 `userdel -r`:執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取、公鑰離線期限用的登入時間;其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入),那台會列為失敗，連線恢復後再跑一次。
+會先用查詢帳號確認這個使用者在 NAS 上已經刪除(還在就停止),再逐台列出要清的內容,重新輸入名稱確認後才刪。會清除執行中的程式、`/home/<使用者>`、mail spool、cron / at 排程、systemd linger、sssd 快取、公鑰離線期限用的登入時間。也會停止 `user@<uid>.service`，刪除 rootless docker 的 `/var/lib/rootless-docker/<uid>`、`/etc/subuid` 與 `/etc/subgid` 中以 `<uid>:` 開頭的行，以及 `/etc/rootless-docker/auto-linger` 與 `/etc/rootless-docker/no-linger` 中的使用者名稱。其他地方屬於他的檔案不動。節點連不到 NAS 時 sssd 快取清不掉(他仍可能用離線快取登入)，那台會在動手前停止並列為失敗，連線恢復後再跑一次。sssd 沒在跑時無法確認 uid 現在屬於誰，也會停止，所以要先清使用者，再用 `remove-sssd-ldap.sh` 移除 sssd。
 
 **他用 docker 建的容器不會清，也不會列出來**:docker 不記錄容器是誰建的，腳本無法可靠判斷。容器由 root 的 dockerd 執行，`restart: always` 的在刪帳號、重開機後照樣會跑,`unless-stopped` 的只要沒被手動停掉也一樣。清除**之前**先在每台節點看有沒有掛載他家目錄的容器(這只找得到有掛載的，其他的要問本人或看映像檔、名稱):
 
@@ -903,7 +903,7 @@ sudo bash install-rootless-docker.sh remove
 - 關掉 `auto-linger` 記錄的 linger;關不掉(而且 `/var/lib/systemd/linger/<帳號>` 還在)的帳號留在 `auto-linger`,結束碼非零,重跑會再試。
 - 全部成功才刪 `/usr/local/sbin/lab-rootless-docker`。
 - `here` 也一樣:目標位置已經有別人的檔案(含斷掉的連結、內容和這支腳本產生的不同)時停止,不覆蓋(#242 審查 M8)。`/usr/local/sbin/lab-rootless-docker` 是這支腳本本身,舊版內容不同,只確認是這個專案的腳本就更新。
-- 保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件、`no-linger` 清單。要刪某個人的資料,由那個人執行 `rootlesskit rm -rf` 或管理員確認後手動刪。
+- 保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件、`no-linger` 清單。要刪某個人的資料,由那個人執行 `rootlesskit rm -rf` 或管理員確認後手動刪。已刪除的 LDAP 帳號由 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者) 清除。
 
 ## 測試
 
