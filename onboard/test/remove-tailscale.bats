@@ -178,11 +178,12 @@ installed() {
     conf=/etc/default/tailscaled
     printf 'PORT="41641"\nFLAGS="--tun=userspace-networking"\n' > "$conf"
     cp "$conf" "$T/before"
-    stub apt-get 'case "$*" in *purge*) rm -f /etc/default/tailscaled ;; esac'
+    stub apt-get 'case "$*" in *purge*) rm -f /etc/default/tailscaled ;; *install*) : > /etc/default/tailscaled.dpkg-dist ;; esac'
     s here
     [ ! -e "$conf" ]
     s restore
     cmp "$T/before" "$conf"
+    [ ! -e "$conf.dpkg-dist" ]
     rm -f "$conf"
     calls | grep -q '^apt-get .*--force-confold install -y tailscale$'
 }
