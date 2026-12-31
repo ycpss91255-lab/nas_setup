@@ -1,5 +1,4 @@
 KIT_PUBLISH=()
-KIT_PUBLISH_BACKUP=()
 
 kit_conf_path() {
     local v="$1" base="$2"
@@ -26,7 +25,7 @@ kit_path_ok() {
 }
 
 kit_conf_load() {
-    local file="$1" base line key val n=0 prev=""
+    local file="$1" base line key val n=0
     [ -f "$file" ] || die "找不到設定檔:$file"
     base="$(cd "$(dirname "$file")" && pwd)"
     while IFS= read -r line || [ -n "$line" ]; do
@@ -35,8 +34,7 @@ kit_conf_load() {
         [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
         [[ "$line" =~ ^([A-Z0-9_]+)=(.*)$ ]] || die "設定檔第 $n 行看不懂:$line"
         key="${BASH_REMATCH[1]}"; val="${BASH_REMATCH[2]}"
-        [ "$key" != PUBLISH_BACKUP ] || [ "$prev" = PUBLISH ] || die "設定檔第 $n 行:PUBLISH_BACKUP 要緊接在 PUBLISH 下一行"
-        prev="$key"
+        [ "$key" != PUBLISH_BACKUP ] || die "設定檔第 $n 行:發佈時不再備份，請刪掉 PUBLISH_BACKUP"
         val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
         [ -n "$val" ] || die "設定檔第 $n 行:$key 沒有填值"
         case "$key" in
@@ -49,14 +47,7 @@ kit_conf_load() {
             OUT) CONF_OUT="$(kit_conf_path "$val" "$base")" ;;
             PUBLISH)
                 if kit_remote "$val"; then KIT_PUBLISH+=("$val")
-                else KIT_PUBLISH+=("$(kit_conf_path "$val" "$base")"); fi
-                KIT_PUBLISH_BACKUP+=("") ;;
-            PUBLISH_BACKUP)
-                local i=$((${#KIT_PUBLISH[@]} - 1))
-                [ "$i" -ge 0 ] || die "設定檔第 $n 行:PUBLISH_BACKUP 要寫在對應的 PUBLISH 下一行"
-                [ -z "${KIT_PUBLISH_BACKUP[$i]}" ] || die "設定檔第 $n 行:同一個 PUBLISH 只能有一個 PUBLISH_BACKUP"
-                if kit_remote "${KIT_PUBLISH[$i]}"; then KIT_PUBLISH_BACKUP[i]="$val"
-                else KIT_PUBLISH_BACKUP[i]="$(kit_conf_path "$val" "$base")"; fi ;;
+                else KIT_PUBLISH+=("$(kit_conf_path "$val" "$base")"); fi ;;
             *) die "設定檔第 $n 行:不認得 $key" ;;
         esac
     done < "$file"
