@@ -83,29 +83,44 @@ remove_here() {
     fi
 
     # mount points from the fstab block (also when $CONF is gone)
-    local mnts=() stopped=() m rc prev tmp kind f r d t
+    local mnts=() restore=() m a u active rc err prev tmp kind f r d t
     while read -r _ m _; do
         [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
 
     log "卸載 ${MNT_BASE}/ 底下的資料夾"
     for m in "${mnts[@]}"; do
+        a="$(systemd-escape -p --suffix=automount "$m")"
+        u="$(systemd-escape -p --suffix=mount "$m")"
+        active=0; err=""
+        if systemctl is-active --quiet "$a" >/dev/null 2>&1; then
+            active=1
+            restore+=("$m")
+        fi
         rc=0; mount_state "$m" || rc=$?
-        if [ "$rc" -eq 0 ]; then
-            timeout 60 systemctl stop "$(systemd-escape -p --suffix=mount "$m")" >/dev/null 2>&1 || true
+        if [ "$rc" -eq 2 ]; then
+            err="無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+        elif ! systemctl mask --runtime "$u" >/dev/null 2>&1; then
+            err="無法暫時停用 $u,設定都沒有改"
+        else
+            timeout 60 systemctl stop "$u" >/dev/null 2>&1 || true
             rc=0; mount_state "$m" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+                err="使用中,沒有卸載:$m。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
+            elif [ "$rc" -ne 1 ]; then
+                err="無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+            elif [ "$active" -eq 1 ]; then
+                systemctl stop "$a" >/dev/null 2>&1 || err="無法停止 $a,設定都沒有改"
+            fi
         fi
-        if [ "$rc" -eq 1 ]; then
-            systemctl stop "$(systemd-escape -p --suffix=automount "$m")" >/dev/null 2>&1 || true
-            stopped+=("$m")
-            continue
-        fi
-        for prev in "${stopped[@]}"; do
-            systemctl start "$(systemd-escape -p --suffix=automount "$prev")" >/dev/null 2>&1 ||
-                warn "無法還原 $prev 的 automount,請手動執行 systemctl start $(systemd-escape -p --suffix=automount "$prev")"
+        systemctl unmask --runtime "$u" >/dev/null 2>&1 || err="${err:-無法解除 $u 的遮罩,設定都沒有改}"
+        [ -n "$err" ] || continue
+        for prev in "${restore[@]}"; do
+            a="$(systemd-escape -p --suffix=automount "$prev")"
+            systemctl start "$a" >/dev/null 2>&1 ||
+                warn "無法還原 $prev 的 automount,請手動執行 systemctl start $a"
         done
-        [ "$rc" -eq 0 ] || die "無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
-        die "使用中,沒有卸載:$m。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
+        die "$err"
     done
 
     log "停用 PAM 登入設定"
