@@ -266,5 +266,5 @@ FILES
     mkdir -p "$T/in/子資料夾"
     printf '# 標題\n' > "$T/in/子資料夾/a.md"
     (cd "$T/in" && tar --owner=1000000 --group=1000000 -cf - .) | bash /repo/radius/client/pdf/md2pdf.sh > "$T/out.tar"
-    [ "$(tar -tf "$T/out.tar" | sed 's|^\./||')" = 子資料夾/a.pdf ]
+    [ "$(tar --quoting-style=literal -tf "$T/out.tar" | sed 's|^\./||')" = 子資料夾/a.pdf ]
 }
