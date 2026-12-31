@@ -2,16 +2,20 @@ services:
   welcome-mail:
     build: .
     container_name: welcome-mail
+    network_mode: host
     restart: unless-stopped
     environment:
+      TZ: CST-8
+      SHARE_USER: ${SHARE_USER}
+      SHARE_PATH: ${SHARE_PATH}
       SYSLOG_HOST: ${SYSLOG_HOST}
       LDAP_BASE: ${LDAP_BASE}
       LDAP_URI: ${LDAP_URI}
       LDAP_BIND_USER: ${LDAP_BIND_USER}
-      NAS_URL: ${NAS_URL}
     volumes:
       - ./state:/state
       - /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw:/run/mail-app-pw:ro
       - /share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender:/run/mail-sender:ro
       - ${LDAP_CA_FILE}:/run/ldap-ca.pem:ro
       - ${LDAP_PASSWORD_FILE}:/run/ldap-password:ro
+      - ${SHARE_PASSWORD_FILE}:/run/share-password:ro
