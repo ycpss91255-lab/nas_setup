@@ -131,7 +131,7 @@ remove() {
     grep -q "^$S/nas/share " "$S/mounts"
 }
 
-@test "移除:先停 automount 再檢查使用中,使用中就還原 automount" {
+@test "移除:逐一卸載並停 automount,使用中就還原已停的 automount" {
     echo "$S/nas/share" > "$S/busy"
     cp "$S/etc/fstab" "$S/fstab.before"
     remove
