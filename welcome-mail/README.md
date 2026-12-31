@@ -17,7 +17,7 @@
 ## 部署前
 
 - NAS 需有 Container Station、Docker Compose，以及可執行 Docker 的 SSH 帳號。
-- LDAP 伺服器需支援 RFC 4533 的 `refreshAndPersist`。確認 `uid=ldap-reader,ou=people,<LDAP_BASE>` 能同步 `ou=people` 下的 `posixAccount`，並讀取 `uid`、`cn`、`mail`、`entryUUID`。LDAPS 網址要符合憑證名稱。
+- LDAP 伺服器需支援 RFC 4533 的 `refreshAndPersist`。查詢用的唯讀帳號由參數 `--ldap-bind-user` 指定，確認 `uid=<帳號>,ou=people,<LDAP_BASE>` 能同步 `ou=people` 下的 `posixAccount`，並讀取 `uid`、`cn`、`mail`、`entryUUID`。LDAPS 網址要符合憑證名稱。
 - 在 NAS 準備 LDAP CA 憑證和查詢帳號密碼檔。下方兩個檔案參數都填 NAS 上的絕對路徑。
 - 寄件地址從 NAS 保管庫的 `/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender` 讀取。檔案權限設為 `600`，內容只有一行，例如 `sender@example.com`。同一目錄下的 `mail-app-pw` 只存放該帳號的應用程式密碼。安裝時會確認這兩個檔案都存在且權限為 `600`，容器會以唯讀方式掛載這兩個檔案。服務透過 SMTPS 連線至 `smtp.gmail.com` 的 465 連接埠。
 - 啟用 [NAS Syslog 的 UDP 514 和 Err 通知](../syslog/README.md)。`--syslog-host` 填 NAS 區網 IP。
@@ -30,7 +30,7 @@
 bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
   --ldap-base dc=example,dc=com --ldap-uri ldaps://ldap.example.com \
   --nas-url https://nas.example.com --ldap-ca-file /vault/ca.pem \
-  --ldap-password-file /vault/reader
+  --ldap-password-file /vault/reader --ldap-bind-user reader
 
 bash welcome-mail.sh check --nas admin@nas
 ```

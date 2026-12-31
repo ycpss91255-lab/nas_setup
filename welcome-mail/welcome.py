@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 
 import ldap
+import ldap.dn
 import ldap.filter
 
 
@@ -234,7 +235,8 @@ def bind(conn):
     password = Path("/run/ldap-password").read_text().strip()
     if not password:
         raise ValueError("Missing LDAP password")
-    conn.simple_bind_s("uid=ldap-reader," + people, password)
+    user = ldap.dn.escape_dn_chars(os.environ["LDAP_BIND_USER"])
+    conn.simple_bind_s(f"uid={user},{people}", password)
     return people
 
 

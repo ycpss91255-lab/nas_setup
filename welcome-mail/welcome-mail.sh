@@ -10,11 +10,11 @@ required=(nas)
 users=()
 dry_run=
 if [[ $action == install ]]; then
-    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file)
+    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file ldap-bind-user)
 fi
 while (($#)); do
     case "$1" in
-        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file)
+        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file|--ldap-bind-user)
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
@@ -58,6 +58,7 @@ case "$action" in
     install)
         [[ $LDAP_URI == ldaps://?* ]] || { echo "--ldap-uri requires ldaps://" >&2; exit 1; }
         [[ $LDAP_CA_FILE == /* && $LDAP_PASSWORD_FILE == /* ]] || exit 1
+        [[ $LDAP_BIND_USER =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || { echo "Invalid --ldap-bind-user" >&2; exit 1; }
         files=(welcome.py template.txt Dockerfile compose.yaml)
         command="$setup
 umask 077
@@ -74,7 +75,7 @@ docker compose up -d --build"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE; do
+        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
         tar -cf - "${files[@]}" -C "$tmp" .env | remote "$command" ;;
