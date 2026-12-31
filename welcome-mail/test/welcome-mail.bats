@@ -179,3 +179,45 @@ EOF
         [ "$status" -ne 0 ]
     done
 }
+
+@test "send 在容器內對指定帳號寄信並去除重複" {
+    run bash "$script" send --nas "$target" --user alice --user bob.lee --user alice
+    [ "$status" -eq 0 ]
+    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
+    [[ "$cmd" == *"cd /share/Container/welcome-mail"* ]]
+    [[ "$cmd" == *"docker exec welcome-mail python3 -B welcome.py send -- 'alice' 'bob.lee'" ]]
+}
+
+@test "send --dry-run 傳給容器" {
+    run bash "$script" send --dry-run --nas "$target" --user alice
+    [ "$status" -eq 0 ]
+    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
+    [[ "$cmd" == *"welcome.py send --dry-run -- 'alice'" ]]
+}
+
+@test "send 回傳容器內的結束碼" {
+    printf '%s\n' '#!/bin/sh' 'exit 3' > "$SSH"
+    run bash "$script" send --nas "$target" --user alice
+    [ "$status" -eq 3 ]
+}
+
+@test "send 至少要一個 --user 並拒絕不合法帳號" {
+    run bash "$script" send --nas "$target"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *--user* ]]
+    for bad in "a;id" '$(id)' "-x" "a b" "a'b" ""; do
+        run bash "$script" send --nas "$target" --user alice --user "$bad"
+        [ "$status" -ne 0 ]
+    done
+    [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+}
+
+@test "--user 只能用在 send" {
+    for action in check remove; do
+        run bash "$script" "$action" --nas "$target" --user alice
+        [ "$status" -eq 2 ]
+    done
+    run bash "$script" install "${args[@]}" --user alice
+    [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+}

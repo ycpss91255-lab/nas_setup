@@ -533,3 +533,182 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual(int(priority[1]) % 8, 3)
         self.assertTrue(text.endswith(message))
         self.assertEqual(len(text.splitlines()), 1)
+
+
+class ManualSendTest(unittest.TestCase):
+    def setUp(self):
+        import welcome
+
+        self.app = welcome
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.state = self.directory / "notified.json"
+        self.send = Mock()
+        self.accounts = {}
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    def account(self, uid, mail=None, cn=None):
+        key = str(uuid4())
+        self.accounts[uid] = (key, mail or "", cn or uid)
+        return key
+
+    def lookup(self, uid):
+        return self.accounts.get(uid)
+
+    def manual(self, uids, dry_run=False):
+        return self.app.manual_send(uids, state_dir=self.directory, lookup=self.lookup,
+                                    send=self.send, dry_run=dry_run, out=self.out, err=self.err)
+
+    def keys(self):
+        return set(json.loads(self.state.read_text()))
+
+    def test_sends_to_already_notified_account_and_clears_mail_fault(self):
+        address = f"a{uuid4().hex[:8]}@example.com"
+        key = self.account("alice", address, "小明")
+        self.state.write_text(json.dumps({key: True}))
+        (self.directory / "fault-mail").write_text("mail")
+        self.assertEqual(self.manual(["alice"]), 0)
+        self.send.assert_called_once_with(address, "alice", "小明")
+        self.assertEqual(self.keys(), {key})
+        self.assertFalse((self.directory / "fault-mail").exists())
+
+    def test_records_new_account_after_delivery(self):
+        address = f"b{uuid4().hex[:8]}@example.com"
+        key = self.account("bob", address)
+        self.state.write_text("{}")
+
+        def deliver(*args):
+            self.assertEqual(self.keys(), set())
+
+        self.send.side_effect = deliver
+        self.assertEqual(self.manual(["bob"]), 0)
+        self.assertEqual(self.keys(), {key})
+
+    def test_mixed_batch_skips_missing_mail_and_unknown(self):
+        address = f"c{uuid4().hex[:8]}@example.com"
+        good = self.account("carol", address)
+        self.account("nomail")
+        self.state.write_text("{}")
+        self.assertNotEqual(self.manual(["nomail", "ghost", "carol"]), 0)
+        self.send.assert_called_once_with(address, "carol", "carol")
+        self.assertEqual(self.keys(), {good})
+        self.assertIn("nomail", self.err.getvalue())
+        self.assertIn("ghost", self.err.getvalue())
+
+    def test_delivery_failure_continues_and_is_not_recorded(self):
+        first = f"d{uuid4().hex[:8]}@example.com"
+        second = f"e{uuid4().hex[:8]}@example.com"
+        self.account("dave", first)
+        ok = self.account("erin", second)
+        self.state.write_text("{}")
+        self.send.side_effect = [smtplib.SMTPException(), None]
+        self.assertNotEqual(self.manual(["dave", "erin"]), 0)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.keys(), {ok})
+        self.assertIn("dave", self.err.getvalue())
+
+    def test_dry_run_prints_without_sending_or_writing(self):
+        address = f"f{uuid4().hex[:8]}@example.com"
+        self.account("frank", address)
+        self.account("nomail")
+        self.state.write_text("{}")
+        before = self.state.stat().st_ino
+        self.assertNotEqual(self.manual(["frank", "nomail"], dry_run=True), 0)
+        self.send.assert_not_called()
+        self.assertEqual(self.state.stat().st_ino, before)
+        self.assertEqual(self.state.read_text(), "{}")
+        self.assertIn(f"frank {address}", self.out.getvalue())
+        self.assertNotIn("nomail", self.out.getvalue())
+        self.assertIn("nomail", self.err.getvalue())
+
+    def test_missing_state_refuses_without_creating_it(self):
+        self.account("gina", "g@example.com")
+        self.assertNotEqual(self.manual(["gina"]), 0)
+        self.send.assert_not_called()
+        self.assertFalse(self.state.exists())
+
+    def test_corrupt_state_refuses_without_sending(self):
+        self.account("hank", "h@example.com")
+        self.state.write_text("{")
+        self.assertNotEqual(self.manual(["hank"]), 0)
+        self.send.assert_not_called()
+        self.assertEqual(self.state.read_text(), "{")
+
+    def test_lookup_error_skips_account(self):
+        import ldap
+
+        address = f"i{uuid4().hex[:8]}@example.com"
+        key = self.account("ivy", address)
+        self.state.write_text("{}")
+        real = self.lookup
+
+        def lookup(uid):
+            if uid == "broken":
+                raise ldap.OPERATIONS_ERROR()
+            return real(uid)
+
+        self.lookup = lookup
+        self.assertNotEqual(self.manual(["broken", "ivy"]), 0)
+        self.send.assert_called_once()
+        self.assertEqual(self.keys(), {key})
+
+    def test_manual_send_waits_for_daemon_and_both_are_recorded(self):
+        import threading
+
+        address = f"j{uuid4().hex[:8]}@example.com"
+        manual_key = self.account("judy", address)
+        daemon_key = str(uuid4())
+        self.state.write_text("{}")
+        threads = []
+
+        def daemon_send(*args):
+            thread = threading.Thread(target=self.manual, args=(["judy"],))
+            thread.start()
+            threads.append(thread)
+            thread.join(0.3)
+            self.assertTrue(thread.is_alive())
+
+        def listen(sync):
+            entry(sync, daemon_key, f"k{uuid4().hex[:8]}@example.com")
+
+        result = self.app.run(state_dir=self.directory, listen=listen, send=daemon_send,
+                              report_err=Mock(), sleep=Mock(), max_attempts=3)
+        threads[0].join(5)
+        self.assertFalse(threads[0].is_alive())
+        self.assertEqual(result, 0)
+        self.send.assert_called_once_with(address, "judy", "judy")
+        self.assertEqual(self.keys(), {daemon_key, manual_key})
+
+    def test_ldap_lookup_escapes_uid_and_normalizes_entry_uuid(self):
+        import ldap
+
+        key = uuid4()
+        conn = Mock()
+        conn.search_s.return_value = [
+            ("uid=a,ou=people", {"uid": [b"a"], "mail": [b" a@example.com "], "cn": [b"A"],
+                                 "entryUUID": [str(key).upper().encode()]}),
+            (None, ["ldaps://ref"]),
+        ]
+        found = self.app.ldap_lookup(conn, "ou=people,dc=x", "a*)(uid=b")
+        self.assertEqual(found, (str(key), "a@example.com", "A"))
+        base, scope, flt, attrs = conn.search_s.call_args.args
+        self.assertEqual((base, scope), ("ou=people,dc=x", ldap.SCOPE_SUBTREE))
+        self.assertEqual(flt, r"(&(objectClass=posixAccount)(uid=a\2a\29\28uid=b))")
+        self.assertIn("entryUUID", attrs)
+        conn.search_s.return_value = []
+        self.assertIsNone(self.app.ldap_lookup(conn, "ou=people,dc=x", "a"))
+        conn.search_s.return_value = [("uid=a,o=1", {"entryUUID": [str(key).encode()]}),
+                                      ("uid=a,o=2", {"entryUUID": [str(uuid4()).encode()]})]
+        with self.assertRaises(ValueError):
+            self.app.ldap_lookup(conn, "ou=people,dc=x", "a")
+
+    def test_main_dispatches_send_and_defaults_to_daemon(self):
+        with patch.object(self.app, "send_command", return_value=3) as command, \
+                patch.object(self.app, "daemon", return_value=1) as daemon:
+            self.assertEqual(self.app.main(["send", "--dry-run", "--", "a", "b"]), 3)
+            command.assert_called_once_with(["a", "b"], dry_run=True)
+            daemon.assert_not_called()
+            self.assertEqual(self.app.main([]), 1)
+            daemon.assert_called_once_with()
