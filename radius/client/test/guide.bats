@@ -418,6 +418,9 @@ check_settings() {
             [[ "$quick" == *$'```sh\nbash wifi-setup-linux.sh --lang zh\n```'* ]] &&
             grep -Fq '重跑' <<< "$quick" &&
             grep -q '^[0-9]\+\. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。$' <<< "$gui" &&
+            grep -Fxq '3. 點右上角 ⋮ 裡的「連線到隱藏的網路…」。' <<< "$gui" &&
+            grep -q '^4\. .*（Network name 是 `[^`]*`）。$' <<< "$gui" &&
+            ! grep -Fq '可見的網路' <<< "$gui" &&
             grep -q '^`anonymous` 是.*外部身分.*加密.*不會明文.*大家都填 `anonymous` 沒有問題' <<< "$gui" &&
             [ -n "$ca_path" ] &&
             grep -Fxq '| Wi-Fi security | WPA & WPA2 企業版 |' "$doc" &&
@@ -464,6 +467,8 @@ check_settings() {
     check_settings "$doc" Linux
     for change in \
         's/「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。//' \
+        's/^3\. 點右上角 ⋮ 裡的「連線到隱藏的網路…」。$/3. 點「可見的網路」中的 `YOUR_SSID`。/' \
+        's/（Network name 是 `YOUR_SSID`）//' \
         '/^nmcli connection add /s/wifi-sec\.key-mgmt wpa-eap/wifi-sec.key-mgmt none/' \
         '/^bash wifi-setup-linux\.sh$/a nmcli connection modify lab-wifi' \
         '/^bash wifi-setup-linux\.sh$/a nmcli --ask connection up lab-wifi' \
@@ -821,8 +826,8 @@ PY
 設定 Wi-Fi：
 1. 打開設定 → Wi-Fi。
 2. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。
-3. 點「可見的網路」中的 `YOUR_SSID`。
-4. 在跳出的驗證視窗照下表填寫 CA certificate 以外的欄位。
+3. 點右上角 ⋮ 裡的「連線到隱藏的網路…」。
+4. 在跳出的驗證視窗照下表填寫 CA certificate 以外的欄位（Network name 是 `YOUR_SSID`）。
 5. CA certificate 選「從文件中選擇...」。
 6. 按 Ctrl+L。
 7. 輸入下表 CA certificate 欄的路徑。
