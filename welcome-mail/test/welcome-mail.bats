@@ -241,3 +241,30 @@ EOF
     done
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
+
+@test "docker 設定目錄用暫存目錄並在結束後刪除" {
+    root="$BATS_TEST_TMPDIR/root"
+    vault="$root$(dirname "$pw")"
+    mkdir -p "$root/bin" "$vault" "$root/share/ca"
+    cat > "$root/bin/docker" <<EOF2
+#!/bin/sh
+[ -n "\$DOCKER_CONFIG" ] && [ -d "\$DOCKER_CONFIG" ] && touch "\$DOCKER_CONFIG/x" || exit 1
+echo "\$DOCKER_CONFIG" >> "$BATS_TEST_TMPDIR/config"
+EOF2
+    chmod +x "$root/bin/docker"
+    touch "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/ca.pem" "$root/share/ca/reader"
+    chmod 600 "$vault/mail-app-pw" "$vault/mail-sender"
+    args[11]=/share/ca/ca.pem
+    args[13]=/share/ca/reader
+    run bash "$script" install "${args[@]}"
+    [ "$status" -eq 0 ]
+    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
+    run env HOME=/nonexistent PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
+    [ "$status" -eq 0 ]
+    run bash "$script" remove --nas "$target"
+    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
+    run env HOME=/nonexistent PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/config")" -eq 2 ]
+    while read -r d; do [ ! -e "$d" ]; done < "$BATS_TEST_TMPDIR/config"
+}
