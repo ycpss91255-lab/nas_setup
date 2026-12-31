@@ -146,9 +146,21 @@ sudo bash network-dhcp.sh here --iface eno1 --nas nas.local
 sudo bash network-dhcp.sh check --iface eno1
 ```
 
-背景套用失敗或連線檢查逾時會自動還原。等 `/var/log/nas-network-dhcp.log` 出現 `OK` 再跑 `check`。
+背景套用失敗或連線檢查逾時會自動還原。查看 `/var/log/nas-network-dhcp.log`，確認最後一次「套用 DHCP」的備份時間戳之後出現 `OK` 再跑 `check`。**套用後約一分鐘內斷電不會自動還原，要在主控台照手動還原做。**
 
-手動還原時，先在主控台確認背景服務已結束。用同一次的 `YYYYMMDD-HHMMSS` 找到 `/etc/netplan.bak-時間戳` 和 `/etc/NetworkManager/system-connections.bak-時間戳`。將原目錄移到旁邊，再用 `sudo cp -a` 把各備份複製回原路徑。只有 `/etc/cloud/nas-network-added-時間戳` 存在時，才刪除 `/etc/cloud/cloud.cfg.d/99-nas-disable-network.cfg`。若 NetworkManager 正在執行，先跑 `sudo nmcli connection reload`，最後跑 `sudo netplan apply`。
+手動還原時，先在主控台確認背景服務已結束。將下方的 `YYYYMMDD-HHMMSS` 換成同一次備份的時間戳。逐一把備份內容複製回原目錄，並恢復原目錄權限。若當時沒有 NetworkManager 目錄，就略過該目錄。
+
+```bash
+stamp=YYYYMMDD-HHMMSS
+for dir in /etc/netplan /etc/NetworkManager/system-connections; do
+    [ -d "$dir" ] || continue
+    mode=$(sudo stat -c %a "$dir") || break
+    sudo cp -a "$dir.bak-$stamp/." "$dir/" || { sudo chmod "$mode" "$dir"; break; }
+    sudo chmod "$mode" "$dir" || break
+done
+```
+
+確認複製都成功後，若 netplan 備份裡沒有 `01-nas-dhcp.yaml`，才執行 `sudo rm -f /etc/netplan/01-nas-dhcp.yaml`。只有 `/etc/cloud/nas-network-added-時間戳` 存在時，才刪除 `/etc/cloud/cloud.cfg.d/99-nas-disable-network.cfg`。若 NetworkManager 正在執行，先跑 `sudo timeout 60 nmcli connection reload`，最後跑 `sudo timeout 60 netplan apply`。
 
 ### 主機設定與續跑
 

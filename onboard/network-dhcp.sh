@@ -49,31 +49,106 @@ ssh_client() {
     echo "${conn%% *}"
 }
 
+inspect_yaml() {
+    awk -v iface="$IFACE" '
+        /^[[:space:]]*(#|$)/ {next}
+        {
+            sub(/[[:space:]]+#.*$/, "")
+            sub(/[[:space:]]+$/, "")
+            indent = match($0, /[^ ]/) - 1
+            if (/^ *\t/ || /(^|[{,])[ ]*["\047]?openvswitch["\047]? *:/) exit 1
+            if (/(^|[{,])[ ]*["\047]?set-name["\047]? *:/) rename = 1
+            if (/(^|[{,])[ ]*["\047]?(addresses|gateway4|routes|wifis)["\047]? *:/) forbidden = 1
+            sub(/^ +/, "")
+            if (++lines == 1) {
+                root = indent
+                wrapped = /^(network|"network"|\047network\047) *:/
+                if (wrapped) {
+                    if (!/^(network|"network"|\047network\047) *:$/) exit 1
+                    next
+                }
+            }
+            if (indent < root || (wrapped && indent == root)) exit 1
+            if (++started == 1) base = indent
+            if (indent < base) exit 1
+            if (indent > device && device && /^- /) next
+            if (!match($0, /^([[:alnum:]_.-]+|"[^"\\]+"|\047[^\047]+\047) *:( |$)/)) exit 1
+            key = substr($0, 1, RLENGTH)
+            value = substr($0, RLENGTH + 1)
+            sub(/ *: *$/, "", key)
+            gsub(/^["\047]|["\047]$/, "", key)
+            sub(/^ +/, "", value)
+            if (indent == base) {
+                if (key !~ /^(version|renderer|ethernets|wifis)$/) exit 1
+                if (key ~ /^(ethernets|wifis)$/ && value != "" && value !~ /^\{.*\}$/) exit 1
+                if (key ~ /^(version|renderer)$/ && value !~ /^([[:alnum:]]+|"[[:alnum:]]+"|\047[[:alnum:]]+\047)$/) exit 1
+                section = key
+                inline = value != ""
+                device = field = 0
+            } else {
+                if (inline || section !~ /^(ethernets|wifis)$/) exit 1
+                if (!device) device = indent
+                if (indent < device) exit 1
+                if (indent == device) {
+                    selected = section == "ethernets" && key == iface
+                    field = 0
+                } else {
+                    if (!field) field = indent
+                    if (indent < field) exit 1
+                    if (selected && indent == field && key == "dhcp4" && value == "true") dhcp = 1
+                }
+            }
+        }
+        END {
+            if (wrapped && !started) exit 1
+            if (rename) print "rename"
+            if (dhcp && !forbidden) print "dhcp"
+        }
+    ' "$1"
+}
+
 scan_files() {
-    local file
+    local file result
+    RENAME=0
+    DHCP=0
     YAMLS=("$NP"/*.yaml)
     CONNECTIONS=()
     SPECIAL=()
     for file in "${YAMLS[@]}"; do
-        if grep -Eq "(^|[[:space:]{,])['\"]?(bridges|bonds|vlans|tunnels|vrfs)['\"]?[[:space:]]*:" "$file"; then
+        if ! result="$(inspect_yaml "$file")"; then
             SPECIAL+=("$file")
-        elif (( $? != 1 )); then
-            die "無法檢查 $file"
+        else
+            [[ "$result" != *rename* ]] || RENAME=1
+            [[ "$file" != "$YAML" || "$result" != *dhcp* ]] || DHCP=1
         fi
     done
     for file in "$NM"/*; do
         [[ -f "$file" ]] || continue
-        if grep -Eq '^[[:space:]]*type[[:space:]]*=[[:space:]]*(bridge|bond|vlan|wireguard|vpn|tun)[[:space:]]*$' "$file"; then
+        if ! result="$(awk '
+            BEGIN {connection = 1}
+            /^[[:space:]]*\[/ {connection = /^[[:space:]]*\[connection\][[:space:]]*$/}
+            connection && /^[[:space:]]*(master|controller|slave-type|port-type)[[:space:]]*=/ {port = 1}
+            connection && /^[[:space:]]*type[[:space:]]*=/ {
+                sub(/^[^=]*=[[:space:]]*/, "")
+                sub(/[[:space:]]+$/, "")
+                if ($0 !~ /^(ethernet|wifi|loopback|802-3-ethernet|802-11-wireless)$/) exit 1
+                type = $0
+            }
+            END {
+                if (type && port) exit 1
+                if (type && type != "loopback") print "remove"
+            }
+        ' "$file")"; then
             SPECIAL+=("$file")
-        elif grep -Eq '^[[:space:]]*type[[:space:]]*=[[:space:]]*(ethernet|wifi|802-3-ethernet|802-11-wireless)[[:space:]]*$' "$file"; then
+        elif [[ "$result" == remove ]]; then
             CONNECTIONS+=("$file")
         fi
     done
     ADD_CLOUD=0
     if [[ -d "$CLOUD" ]]; then
         ADD_CLOUD=1
-        for file in "$CLOUD"/*; do
-            if [[ -f "$file" ]] && grep -Eq 'config:[[:space:]]*disabled' "$file"; then
+        for file in "$CLOUD"/*.cfg; do
+            if [[ -f "$file" ]] && grep -Eq '^[^#]*config:[[:space:]]*disabled' "$file"; then
                 ADD_CLOUD=0
                 break
             fi
@@ -87,8 +162,15 @@ check() {
         log "$IFACE 沒有動態 IPv4 位址"
         failed=1
     fi
+    if (( ${#SPECIAL[@]} )); then
+        log "發現特殊網路設定 ${SPECIAL[*]}"
+        failed=1
+    fi
     if [[ ${#YAMLS[@]} != 1 || ! -f "$YAML" ]]; then
         log "netplan 應只有 $YAML 一個 YAML 檔"
+        failed=1
+    elif (( ! DHCP )); then
+        log "netplan $YAML 不符合 $IFACE 的 DHCP 設定"
         failed=1
     fi
     if (( ${#CONNECTIONS[@]} )); then
@@ -115,29 +197,39 @@ backup_dir() {
 restore_dir() {
     local dir="$1"
     [[ -d "$dir.bak-$STAMP" ]] || return 0
-    find "$dir" -mindepth 1 -delete || return 1
+    local file
     local files=("$dir.bak-$STAMP"/*)
-    (( ${#files[@]} == 0 )) || cp -a -- "${files[@]}" "$dir/"
+    if (( ${#files[@]} )); then
+        cp -a -- "${files[@]}" "$dir/" || return 1
+    fi
+    for file in "$dir"/*; do
+        [[ -e "$dir.bak-$STAMP/${file##*/}" || -L "$dir.bak-$STAMP/${file##*/}" ]] || rm -rf -- "$file" || return 1
+    done
 }
 
 rollback() {
     trap - EXIT
     trap '' TERM INT HUP
     set +e
-    local failed=0
+    local failed=0 netplan_ok=1
     if [[ -n "$WAITER" ]]; then
         kill "$WAITER" 2>/dev/null
     fi
-    restore_dir "$NP" || failed=1
+    if ! restore_dir "$NP"; then
+        failed=1
+        netplan_ok=0
+    fi
     restore_dir "$NM" || failed=1
     if [[ -f "$MARKER" ]]; then
         rm -f -- "$CFG" || failed=1
     fi
     if [[ "$ACTION" == apply ]]; then
         if [[ "$RENDERER" == NetworkManager ]]; then
-            nmcli connection reload || failed=1
+            timeout 60 nmcli connection reload || failed=1
         fi
-        netplan apply || failed=1
+        if (( netplan_ok )); then
+            timeout 60 netplan apply || failed=1
+        fi
     fi
     (( failed == 0 )) || die "自動還原未完成,請檢查備份 $STAMP"
     log "已還原 $STAMP 的網路設定"
@@ -176,15 +268,24 @@ apply() {
     fi
     log "套用 DHCP ($IFACE, 備份 $STAMP)"
     if [[ "$RENDERER" == NetworkManager ]]; then
-        nmcli connection reload
+        timeout 60 nmcli connection reload
     fi
-    netplan apply
+    timeout 60 netplan apply
     if [[ "$seconds" == 0 ]]; then
         connected || die "DHCP 或連線檢查失敗"
     else
         export IFACE NAS
         export -f dynamic_addr connected
-        timeout "$seconds" bash -o pipefail -c 'until connected; do sleep 1; done' &
+        timeout "$seconds" bash -o pipefail -c '
+            successes=0
+            while :; do
+                if connected; then
+                    (( ++successes == 3 )) && exit 0
+                else
+                    successes=0
+                fi
+                sleep 1
+            done' &
         WAITER=$!
         wait "$WAITER" || die "等待 DHCP 或連線檢查失敗"
         WAITER=""
@@ -194,7 +295,7 @@ apply() {
 }
 
 here() {
-    local client dev file
+    local client dev file mac tmp
     local args=(apply --iface "$IFACE" --backup "$STAMP")
     client="$(ssh_client)"
     if [[ -n "$client" ]]; then
@@ -208,6 +309,9 @@ here() {
         log "$IFACE 已符合 DHCP 設定,不用修改"
         return
     fi
+    if (( RENAME )); then
+        mac="$(cat "$SYS/$IFACE/address")" && [[ "$mac" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || die "無法讀取 $IFACE 的 MAC"
+    fi
     if (( ADD_CLOUD )) && [[ -e "$CFG" || -L "$CFG" ]]; then
         die "已有其他設定,請先確認 $CFG"
     fi
@@ -216,6 +320,7 @@ here() {
         log "備份 $NM 到 $NM.bak-$STAMP"
     fi
     for file in "${YAMLS[@]}" "${CONNECTIONS[@]}"; do
+        [[ "$file" != "$YAML" ]] || continue
         log "移除 $file"
     done
     log "寫入 $YAML ($RENDERER, $IFACE) 和 $COPY"
@@ -243,23 +348,29 @@ here() {
     backup_dir "$NP"
     backup_dir "$NM"
     arm_rollback
-    for file in "${YAMLS[@]}" "${CONNECTIONS[@]}"; do
-        rm -- "$file"
-    done
-    cat > "$YAML" <<EOF
+    tmp="$(mktemp "$YAML.XXXXXX")"
+    cat > "$tmp" <<EOF
 network:
   version: 2
   renderer: $RENDERER
   ethernets:
     "$IFACE":
-      dhcp4: true
 EOF
+    if (( RENAME )); then
+        printf '      match: {macaddress: "%s"}\n      set-name: "%s"\n' "$mac" "$IFACE" >> "$tmp"
+    fi
+    echo '      dhcp4: true' >> "$tmp"
+    mv -- "$tmp" "$YAML"
+    for file in "${YAMLS[@]}" "${CONNECTIONS[@]}"; do
+        [[ "$file" == "$YAML" ]] || rm -- "$file"
+    done
     if (( ADD_CLOUD )); then
         touch "$MARKER"
         echo 'network: {config: disabled}' > "$CFG"
     fi
     netplan generate
     [[ -z "$NAS" ]] || args+=(--nas "$NAS")
+    trap '' HUP
     systemd-run --unit nas-network-dhcp --collect bash "$COPY" "${args[@]}"
     trap - EXIT TERM INT HUP
     log "已交給背景服務套用,結果請看 $LOG"
@@ -274,7 +385,11 @@ esac
 while (( $# )); do
     case "$1" in
         --iface) IFACE="${2:?缺少網卡名稱}"; shift 2 ;;
-        --nas) [[ "$ACTION" != check ]] || usage; NAS="${2:?缺少 NAS}"; shift 2 ;;
+        --nas)
+            [[ "$ACTION" != check ]] || usage
+            NAS="${2:?缺少 NAS}"
+            [[ "$NAS" =~ ^[a-zA-Z0-9.:][a-zA-Z0-9.:-]*$ ]] || die "NAS 名稱無效 $NAS"
+            shift 2 ;;
         --backup) [[ "$ACTION" == apply ]] || usage; STAMP="${2:?缺少備份時間}"; shift 2 ;;
         --dry-run) [[ "$ACTION" == here ]] || usage; DRY=1; shift ;;
         -h|--help) usage 0 ;;
