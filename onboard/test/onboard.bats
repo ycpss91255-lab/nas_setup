@@ -1178,3 +1178,21 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [[ "$output" == *"desktop check"* ]]
     grep -F 'desktop/install-desktop-fixes.sh here --yes' "$T/log/steps"
 }
+
+@test "onboard:用安裝帳號登入的那一段 ssh 允許密碼登入(蓋過 ssh 設定的 Match),管理帳號那一段不允許" {
+    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer
+    echo "$output"
+    calls | grep 'installer@192.0.2.21' | grep -q -- '-o PasswordAuthentication=yes'
+    [ "$(calls | grep 'installer@192.0.2.21' | grep -vc -- '-o PasswordAuthentication=yes')" -eq 0 ]
+    ! calls | grep 'opsadmin@192.0.2.21' | grep -q PasswordAuthentication || false
+}
+
+@test "onboard:--one-session 用安裝帳號連線時允許密碼登入,重新連線用管理帳號時不允許" {
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 255 ;; *"test -r /var/log/onboard/t41.log"*) exit 0 ;; *"tail -n"*) exit 0 ;; *"cat /var/log/onboard/t41.rc"*) echo 0; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run one_remote --session-id t41 --login installer --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep 'sudo bash' | grep -q -- '-o PasswordAuthentication=yes'
+    ! calls | grep 'opsadmin@node-01' | grep -q PasswordAuthentication || false
+}
