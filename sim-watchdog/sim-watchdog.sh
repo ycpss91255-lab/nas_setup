@@ -117,7 +117,7 @@ api() {
 
 capture() {
     local first
-    if ! api 8 "$1" -f > "$2" || ! IFS= read -r -n 1 first < "$2" || [[ $first != '{' ]]; then
+    if ! api 8 "$1" -f > "$2" || ! IFS= read -r -n 1 first < "$2" || [[ $first == '<' ]]; then
         rm -f "$2"
     fi
 }
@@ -166,6 +166,9 @@ recover() {
         printf '%s\n' "$msg" > "$pending.new"
         mv -f "$pending.new" "$pending"
         append_event "$msg"
+        clear_event
+        save_state
+        return
     elif [[ -n $down_since ]]; then
         say notice "uplink recovered after $((now - down_since)) seconds, no action needed"
     fi
