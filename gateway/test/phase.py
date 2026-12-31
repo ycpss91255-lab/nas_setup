@@ -5,7 +5,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlsplit
 import corp_routes as r
 import cutover as c
@@ -51,8 +51,50 @@ class Phase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=os.getcwd())
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        self.cfg = r.config(Path(r.__file__).with_name("corp-routes.conf.example"))
-        self.cfg.update(MAX_ROUTES="2", EXTRA_ROUTES="")
+        self.csv = self.tmp / "nets.csv"
+        self.csv.touch(mode=0o600)
+        self.header = "網段,用途,申請人,日期,備註\r\n"
+        self.csv.write_text(self.header + "198.51.100.0/24,,,,\n")
+        self.conf = self.tmp / "conf"
+        example = Path(r.__file__).with_name("corp-routes.conf.example").read_text()
+        self.conf.write_text(example.replace("/etc/lab-split/corp-nets.csv", str(self.csv)))
+        self.cfg = r.config(self.conf)
+        self.cfg.update(MAX_ROUTES="2")
+
+    def test_csv(self):
+        self.csv.write_text(self.header + '192.0.2.1,"a,b",,,\r\n', encoding="utf-8-sig")
+        cfg = r.config(self.conf)
+        self.csv.unlink()
+        self.assertEqual(r.fixed(cfg), [r.Net("192.0.2.1/32")])
+        with self.assertRaises((ValueError, OSError)):
+            r.config(self.conf)
+        self.csv.mkdir()
+        with self.assertRaises((ValueError, OSError)):
+            r.config(self.conf)
+        self.csv.rmdir()
+        row = "192.0.2.1,,,,\n"
+        for raw in ("", row, self.header, self.header + ",,,,", self.header + "192.0.2.1,,,",
+                    self.header + "192.0.2.1,,,,,", self.header + "192.0.2.1/24,,,,",
+                    self.header + row + "192.0.2.1/32,,,,",
+                    self.header + "".join(f"192.0.2.{i},,,,\n" for i in range(61))):
+            self.csv.write_text(raw)
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                r.config(self.conf)
+        self.csv.write_text(self.header + row)
+        for mode in (0o620, 0o602):
+            self.csv.chmod(mode)
+            with self.assertRaises(ValueError):
+                r.config(self.conf)
+
+    def test_csv_keys(self):
+        base = self.conf.read_text()
+        for key in ("CORP_NETS", "EXTRA_ROUTES"):
+            self.conf.write_text(base + key + "=\n")
+            with self.assertRaisesRegex(ValueError, "CORP_NETS/EXTRA_ROUTES 已改用 CORP_NETS_FILE"):
+                r.config(self.conf)
+        self.conf.write_text(base.replace(str(self.csv), "nets.csv"))
+        with self.assertRaises(ValueError):
+            r.config(self.conf)
 
     def test_http(self):
         server = HTTPServer(("127.0.0.1", 0), Router)
@@ -99,7 +141,7 @@ class Phase(unittest.TestCase):
 
     def test_service(self):
         with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, CONF=self.tmp/"installed"), patch("subprocess.run"):
-            r.install(Path(r.__file__).with_name("corp-routes.conf.example"), False)
+            r.install(self.conf, False)
             self.assertIn("SuccessExitStatus=75", (self.tmp/"corp-routes.service").read_text())
 
     def router(self, rows):
@@ -151,15 +193,108 @@ class Phase(unittest.TestCase):
         self.assertEqual(self.left, [])
         self.assertEqual(calls, [["systemctl", "daemon-reload"]])
 
-    def test_failure(self):
-        with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
-            for _ in range(5):
-                with self.assertRaises(ValueError):
+    def logger_call(self, level, message):
+        return call(["logger", "-t", "corp-routes", "-p", f"daemon.{level}", message], check=True)
+
+    def check_sequence(self, steps):
+        expected = []
+        with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync") as sync, patch("subprocess.run") as run:
+            for threshold, count, level in steps:
+                self.cfg["FAIL_ALERT"] = str(threshold)
+                sync.side_effect = ValueError if count else None
+                if count:
+                    with self.assertRaises(r.SyncFailure):
+                        r.track(self.cfg)
+                    expected.append(self.logger_call(level, f"路由同步連續失敗 {count} 次"))
+                else:
                     r.track(self.cfg)
-            self.assertIn("corp_routes_consecutive_failures 5", r.METRIC.read_text())
-            self.assertEqual(sum("daemon.warning" in call.args[0] for call in run.call_args_list), 1)
-            for call in run.call_args_list:
-                self.assertIn(call.args[0][-2], ("daemon.info", "daemon.warning"))
+                    if level:
+                        expected.append(self.logger_call(level, "路由同步已恢復"))
+                self.assertIn(f"corp_routes_consecutive_failures {count}\n", r.METRIC.read_text())
+                self.assertEqual(run.call_args_list, expected)
+
+    def test_failure(self):
+        self.check_sequence([(2, 1, "info"), (2, 2, "err"), (2, 3, "info"),
+                             (2, 0, "info"), (2, 1, "info"), (2, 2, "err")])
+
+    def test_quiet_success(self):
+        self.check_sequence([(2, 0, None), (2, 0, None)])
+
+    def test_early_recovery(self):
+        self.check_sequence([(2, 1, "info"), (2, 0, "info"), (2, 1, "info")])
+
+    def test_lower_threshold(self):
+        self.check_sequence([(4, 1, "info"), (4, 2, "info"), (1, 3, "err"), (1, 4, "info")])
+
+    def test_raise_threshold(self):
+        self.check_sequence([(1, 1, "err"), (3, 2, "info"), (3, 3, "info")])
+
+    def test_corrupt_state(self):
+        bad_numbers = (-1, True, 1.5, "1", None)
+        invalid = ["{", "[]", "{}", '{"failures": 0, "alerted": true}']
+        for key in ("failures", "count", "success"):
+            invalid.extend(json.dumps({"failures": 1, key: value}) for value in bad_numbers)
+        invalid.extend(json.dumps(dict(failures=1, alerted=value)) for value in (0, 1, "false", None))
+        ip = "192.0.2.1"
+        for seen in (None, [], {"invalid": {"last": 1}}, {"::1": {"last": 1}}, {ip: []}, {ip: {}}):
+            invalid.append(json.dumps(dict(failures=1, seen=seen)))
+        for key in ("last", "first", "missing"):
+            for value in bad_numbers:
+                invalid.append(json.dumps(dict(failures=1, seen={ip: {"last": 1, key: value}})))
+        with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"):
+            for raw in invalid:
+                with self.subTest(raw=raw), patch.object(r, "sync") as sync, patch("subprocess.run") as run:
+                    r.STATE.write_text(raw)
+                    r.track(self.cfg)
+                    sync.assert_called_once()
+                    self.assertEqual(run.call_args_list, [self.logger_call("warning", "狀態檔損毀已重建")])
+                    self.assertEqual(json.loads(r.STATE.read_text()), dict(failures=0, alerted=False))
+
+    def test_valid_state(self):
+        state = self.tmp/"state"
+        data = dict(failures=0, alerted=False, count=0, success=0,
+                    seen={"192.0.2.1": dict(last=0), "192.0.2.2": dict(first=0, last=1, missing=2)})
+        state.write_text(json.dumps(data))
+        self.check_sequence([(2, 0, None)])
+        self.assertEqual(json.loads(state.read_text()), data)
+
+    def test_alert_after_rebuild(self):
+        self.cfg["FAIL_ALERT"] = "2"
+        with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
+            r.STATE.write_text('{"failures": 0, "alerted": true}')
+            for _ in range(2):
+                with self.assertRaises(r.SyncFailure):
+                    r.track(self.cfg)
+            self.assertEqual(run.call_args_list, [
+                self.logger_call("warning", "狀態檔損毀已重建"),
+                self.logger_call("info", "路由同步連續失敗 1 次"),
+                self.logger_call("err", "路由同步連續失敗 2 次"),
+            ])
+
+    def test_legacy_state(self):
+        state = self.tmp/"state"
+        state.write_text('{"failures": 5}')
+        self.check_sequence([(2, 6, "err")])
+        self.assertIs(json.loads(state.read_text())["alerted"], True)
+
+    def test_write_order(self):
+        path = self.tmp/"state"
+        calls = Mock()
+        with patch("os.fchmod", calls.fchmod), patch("os.fsync", calls.fsync), patch("os.replace", calls.replace):
+            r.write(path, "{}", 0o600)
+        fd = calls.fsync.call_args.args[0]
+        self.assertEqual(calls.mock_calls, [
+            call.fchmod(fd, 0o600), call.fsync(fd), call.replace(path.with_suffix(".tmp"), path),
+        ])
+
+    def test_state_read_error(self):
+        with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync") as sync, patch("subprocess.run") as run:
+            r.STATE.write_text("{}")
+            with patch.object(Path, "read_text", side_effect=OSError):
+                r.track(self.cfg)
+            sync.assert_called_once()
+            self.assertEqual(run.call_args_list, [self.logger_call("warning", "狀態檔損毀已重建")])
+            self.assertEqual(json.loads(r.STATE.read_text()), dict(failures=0, alerted=False))
 
     def test_cached_and_forced_sync(self):
         empty = json.dumps({"nftables": [{"set": {"elem": []}}]})
@@ -196,7 +331,7 @@ class Phase(unittest.TestCase):
         with patch.object(r, "STATE", self.tmp/"state"), patch.object(r, "METRIC", self.tmp/"metric"), patch.object(r, "sync"), patch("subprocess.run") as run:
             r.STATE.write_text('{"failures": 5}')
             r.track(self.cfg)
-            self.assertIn("daemon.info", run.call_args.args[0])
+            self.assertEqual(run.call_args_list, [self.logger_call("info", "路由同步已恢復")])
             self.assertIn("corp_routes_sync_ok 1", r.METRIC.read_text())
             self.assertIn("corp_routes_consecutive_failures 0", r.METRIC.read_text())
 

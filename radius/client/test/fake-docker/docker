@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+    build) exit 0 ;;
+    run)
+        [ -z "${KIT_REAL_PDF:-}" ] || exec bash "$(dirname "$0")/../../pdf/md2pdf.sh"
+        w="$(mktemp -d)"
+        trap 'rm -rf "$w"' EXIT
+        cd "$w"
+        tar --no-same-owner -xf -
+        find . -type f -name '*.md' -print0 | while IFS= read -r -d '' md; do sha256sum "$md" > "${md%.md}.pdf"; done
+        find . -type f -name '*.pdf' -print0 | tar -cf - --null -T -
+        exit 0 ;;
+esac
+exit 1

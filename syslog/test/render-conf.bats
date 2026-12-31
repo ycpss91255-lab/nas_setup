@@ -15,3 +15,27 @@ render() {
     [[ "$output" != *'not ($programname == "kernel")'* ]]
     [[ "$output" == *'$syslogseverity <= 4'* ]]
 }
+
+@test "重試錯誤只留本機，保留恢復與無限重試" {
+    render
+    [[ "$output" == *'not ($programname == "rsyslogd" and ('*'$msg contains "cannot resolve hostname"'*'$msg contains "seems to have closed connection"'* ]]
+    [[ "$output" == *"omfwd' resumed"*'action.resumeRetryCount="-1"'* ]]
+    [[ "$output" != *reportSuspension* ]]
+}
+
+@test "rasdaemon 只排除兩種 extlog 訊息" {
+    render
+    [[ "$output" == *'not ($programname == "rasdaemon" and ('*"Can't get traces from ras:extlog_mem_event"*'or $msg contains '*"Can't get ras:extlog_mem_event traces\"))"* ]]
+    [[ "$output" != *mc_event* && "$output" != *aer_event* ]]
+}
+
+@test "kernel 的 ACPI AE_ALREADY_EXISTS 只留本機，其他 ACPI 錯誤照常送" {
+    render
+    [[ "$output" == *'not ($programname == "kernel" and $msg contains "ACPI" and $msg contains "AE_ALREADY_EXISTS")'* ]]
+    [[ "$output" != *'not ($programname == "kernel" and $msg contains "ACPI")'* ]]
+}
+
+@test "kernel 內容是空白的紀錄只留本機" {
+    render
+    [[ "$output" == *'not ($programname == "kernel" and ltrim($msg) == "")'* ]]
+}
