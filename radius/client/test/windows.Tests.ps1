@@ -48,6 +48,7 @@ Describe 'wifi-setup-windows.ps1' {
         $ns = Get-Ns $x
         $x.SelectSingleNode('/w:WLANProfile/w:name', $ns).InnerText | Should -Be 'LabWiFi'
         $x.SelectSingleNode('//w:SSIDConfig/w:SSID/w:name', $ns).InnerText | Should -Be 'LabWiFi'
+        $x.SelectSingleNode('//w:SSIDConfig/w:nonBroadcast', $ns).InnerText | Should -Be 'true'
         $x.SelectSingleNode('//w:connectionType', $ns).InnerText | Should -Be 'ESS'
         $x.SelectSingleNode('//w:authEncryption/w:authentication', $ns).InnerText | Should -Be $Auth
         $x.SelectSingleNode('//w:authEncryption/w:encryption', $ns).InnerText | Should -Be 'AES'

@@ -181,9 +181,6 @@ Windows/scripts/wifi-mac-windows.ps1
 macOS與iPhone/wifi-mac-macos.command
 Linux/wifi-setup-linux.sh
 Linux/連線說明-Linux.md
-Linux/images/00-wifi-list.png
-Linux/images/01a-connect.png
-Linux/images/02-identity.png
 Windows/wifi-ca.crt
 Windows/wifi-windows.cmd
 Windows/scripts/wifi-setup-windows.ps1
@@ -191,6 +188,115 @@ Windows/連線說明-Windows.md
 macOS與iPhone/LabWiFi.mobileconfig
 macOS與iPhone/連線說明-macOS.md
 macOS與iPhone/連線說明-iPhone.md
+連線說明.pdf
+Android/連線說明-Android.pdf
+Linux/連線說明-Linux.pdf
+Windows/連線說明-Windows.pdf
+macOS與iPhone/連線說明-macOS.pdf
+macOS與iPhone/連線說明-iPhone.pdf
 FILES
     diff -u <(sort "$T/expected") <(find "$T/kit" -type f -printf '%P\n' | sort)
+}
+
+@test "--guide 每份說明旁邊都有同名 PDF,列在 SHA256SUMS,抽得出中文和填好的 Wi-Fi 名稱" {
+    export KIT_REAL_PDF=1
+    test_guide
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    n=0
+    while IFS= read -r md; do
+        pdf="${md%.md}.pdf"
+        [ -s "$T/kit/$pdf" ] || { echo "少了 $pdf"; false; }
+        grep -q " $pdf\$" "$T/kit/管理員用/SHA256SUMS" || { echo "管理員用/SHA256SUMS 沒有 $pdf"; false; }
+        title="$(sed -n 's/^# //p' "$T/kit/$md" | head -n1 | tr -d '[:space:]')"
+        [ -n "$title" ]
+        [[ "$(pdf_text "$T/kit/$pdf")" == *"$title"* ]] || { echo "$pdf 抽不出 $title"; false; }
+        if [ "$pdf" != 連線說明.pdf ]; then
+            [[ "$(pdf_text "$T/kit/$pdf")" == *先把網卡位址交給管理者* ]] || { echo "$pdf 抽不出 先把網卡位址交給管理者"; false; }
+        fi
+        n=$((n + 1))
+    done < <(cd "$T/kit" && find . -name '*.md' -printf '%P\n')
+    [ "$n" -eq 6 ]
+    text="$(pdf_text "$T/kit/連線說明.pdf")"
+    [[ "$text" == *連實驗室Wi-Fi* ]]
+    [[ "$text" == *Wi-Fi名稱：LabWiFi* ]]
+    [[ "$text" != *YOUR_SSID* ]]
+    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *"ssid'LabWiFi'"* ]]
+    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *"3.把畫面顯示的mac-<hostname>.txt交給管理者"* ]] || { echo "Linux PDF 的編號沒有接續成 3."; false; }
+}
+
+@test "--guide 的 PDF 程式碼區塊有灰底" {
+    export KIT_REAL_PDF=1
+    mkdir -p "$T/guide/Linux"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
+    printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/連線說明-Linux.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    gray="$(pdftoppm -r 50 -f 1 -l 1 "$T/kit/Linux/連線說明-Linux.pdf" | python3 -c 'import sys; d=sys.stdin.buffer.read(); h=d.split(b"\n",3); px=h[3]; print(sum(1 for i in range(0,len(px),3) if px[i:i+3]==b"\xf5\xf5\xf5"))')"
+    [ "$gray" -ge 1000 ] || { echo "灰底像素只有 $gray"; false; }
+}
+
+@test "--guide 的 PDF 程式碼區塊第一行不多縮排" {
+    export KIT_REAL_PDF=1
+    mkdir -p "$T/guide/Linux"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
+    printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/連線說明-Linux.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    x() { pdftotext -bbox "$T/kit/Linux/連線說明-Linux.pdf" - | sed -n "s/.*xMin=\"\([0-9.]*\)\".*>$1<.*/\1/p" | head -n1; }
+    title="$(x 程式碼)"
+    code="$(x bash)"
+    [ -n "$title" ] && [ -n "$code" ]
+    awk -v t="$title" -v c="$code" 'BEGIN { exit !(c - t < 20) }' || { echo "程式碼第一行比標題右移 $title -> $code"; false; }
+}
+
+@test "--guide 的說明有圖片時,PDF 也產生" {
+    export KIT_REAL_PDF=1
+    mkdir -p "$T/guide/Linux/images"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
+    printf '# 圖片說明\n\n![圖](images/x.png)\n' > "$T/guide/Linux/連線說明-Linux.md"
+    base64 -d > "$T/guide/Linux/images/x.png" <<<'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *圖片說明* ]]
+    [ "$(pdfimages -list "$T/kit/Linux/連線說明-Linux.pdf" | tail -n +3 | wc -l)" -ge 1 ]
+}
+
+@test "說明改了再產生一次,PDF 也跟著換新" {
+    export KIT_REAL_PDF=1
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
+    printf '\n新增的一行說明\n' >> "$T/guide/Android/連線說明-Android.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$(pdf_text "$T/kit/Android/連線說明-Android.pdf")" == *新增的一行說明* ]]
+    (cd "$T/kit" && sha256sum -c --quiet 管理員用/SHA256SUMS)
+}
+
+@test "轉 PDF 失敗時停止,不寫任何檔案" {
+    test_guide
+    mkdir -p "$T/bin"
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/docker"
+    chmod +x "$T/bin/docker"
+    PATH="$T/bin:$PATH" run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *PDF* ]]
+    [ ! -e "$T/kit" ]
+}
+
+@test "沒有 --guide 時不需要 docker" {
+    mkdir -p "$T/bin"
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/docker"
+    chmod +x "$T/bin/docker"
+    PATH="$T/bin:$PATH" run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    run find "$T/kit" -name '*.pdf'
+    [ -z "$output" ]
+}
+
+@test "md2pdf.sh 不沿用 tar 裡的擁有者(rootless docker 對應不到大 uid)" {
+    mkdir -p "$T/in/子資料夾"
+    printf '# 標題\n' > "$T/in/子資料夾/a.md"
+    (cd "$T/in" && tar --owner=1000000 --group=1000000 -cf - .) | bash /repo/radius/client/pdf/md2pdf.sh > "$T/out.tar"
+    [ "$(tar --quoting-style=literal -tf "$T/out.tar" | sed 's|^\./||')" = 子資料夾/a.pdf ]
 }
