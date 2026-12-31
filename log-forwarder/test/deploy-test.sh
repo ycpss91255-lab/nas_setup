@@ -25,7 +25,7 @@ case "\$1" in
     compose)
         [ ! -e "$WORK/compose-fail" ] || exit 1
         echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log"
-        cat compose.yaml >> "$WORK/compose-files" || exit 1
+        [ -f compose.yaml ] || exit 1
         case "\$4" in down) rm -f "$WORK/running" ;; up) echo true > "$WORK/running" ;; esac ;;
 esac
 STUB
@@ -483,194 +483,50 @@ deploy -y >/dev/null 2>&1 || true
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
 
-dir="$WORK/nas/fresh"
 remove() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$dir" bash ../deploy.sh remove --nas nas "$@"; }
-mkdir "$dir/state"
-touch "$dir/.redeploy-pending" "$dir/.compose.yaml.new" "$dir/..env.new"
+dir="$WORK/nas/remove"
+mkdir -p "$dir/state"
+for f in compose.yaml fluent-bit.yaml docker-meta.lua .env; do
+    cp "$WORK/nas/fresh/$f" "$dir/$f"
+    touch "$dir/.$f.new"
+done
+touch "$dir/.redeploy-pending"
 : > "$WORK/docker.log"
+ln -s "$dir" "$WORK/nas/link"
+echo keep > "$WORK/nas/file"
+check "remove 拒絕符號連結" 1 "$(dir="$WORK/nas/link" remove -y >/dev/null 2>&1; echo $?)"
+check "remove 拒絕一般檔案" 1 "$(dir="$WORK/nas/file" remove -y >/dev/null 2>&1; echo $?)"
+check "remove 拒絕其他帳號擁有的目錄" 1 "$(SSH="$WORK/bin/dirnotmine-ssh" REMOTE_DIR="$dir" bash ../deploy.sh remove --nas nas -y >/dev/null 2>&1; echo $?)"
+check "remove 保留符號連結和一般檔案" keep "$([ -L "$WORK/nas/link" ] && cat "$WORK/nas/file")"
 rc=0; out="$(remove --dry-run 2>&1)" || rc=$?
 check "remove dry-run 列出要停止的服務" "0 yes" "$rc $(grep -Eq 'down|停止|停掉' <<<"$out" && echo yes || echo no)"
 check "remove 回答 n 時取消" 1 "$(echo n | remove >/dev/null 2>&1; echo $?)"
-check "remove dry-run 和取消時不動容器和檔案" "0 8" "$(ups) $(ls -A "$dir" | wc -l)"
-check "remove 不需要 --syslog-host" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
-check "remove 備份標示原本沒有部署時只執行 down" "compose -f compose.yaml down" "$(grep '^compose' "$WORK/docker.log")"
-check "remove 清掉已知檔案、暫存檔和空目錄" no "$([ -e "$dir" ] && echo yes || echo no)"
+check "拒絕、預覽和取消時不動容器和檔案" "0 10" "$(ups) $(ls -A "$dir" | wc -l)"
 
-dir="$WORK/nas/fresh2"
-fresh() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$dir" bash ../deploy.sh --nas nas --syslog-host "$1" -y; }
-fresh "$NAS_IP" >/dev/null 2>&1
-fresh 192.0.2.12 >/dev/null 2>&1
+touch "$WORK/compose-fail"
+check "remove 遇到 down 失敗時停止" 1 "$(remove -y >/dev/null 2>&1; echo $?)"
+check "down 失敗時保留所有檔案和 state" "compose -f compose.yaml down 10" "$(grep '^compose' "$WORK/docker.log") $(ls -A "$dir" | wc -l)"
+rm "$WORK/compose-fail"
 : > "$WORK/docker.log"
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "全新環境部署兩次後 remove 完全移除、不啟動舊設定" "0 no no compose -f compose.yaml down" "$rc $([ -e "$dir" ] && echo yes || echo no) $([ -e "$dir.before-deploy" ] && echo yes || echo no) $(grep '^compose' "$WORK/docker.log" | xargs)"
+: > "$WORK/compose-env.log"
+check "remove 不需要 --syslog-host" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
+check "remove 用部署目錄執行 down" "compose -f compose.yaml down LOG_FORWARDER_DIR=$dir" "$(grep '^compose' "$WORK/docker.log") $(cat "$WORK/compose-env.log")"
+check "remove 清掉已知檔案、暫存檔和空目錄" no "$([ -e "$dir" ] && echo yes || echo no)"
+rc=0; out="$(remove -y 2>&1)" || rc=$?
+check "重跑 remove 提示沒有部署，不再執行 down" "0 yes 1" "$rc $(grep -Eq '沒有部署|未部署|不存在|尚未部署' <<<"$out" && echo yes || echo no) $(ups)"
 
 dir="$WORK/nas/partial"
 mkdir -p "$dir/state"
 echo keep > "$dir/state/data"
 echo keep > "$dir/extra"
-mkdir "$dir.before-deploy"
-touch "$dir.before-deploy/.absent" "$dir/.env" "$dir/.redeploy-pending"
-for f in compose.yaml fluent-bit.yaml docker-meta.lua .env; do
-    touch "$dir/.$f.new"
-done
 echo keep > "$dir/.other.new"
+touch "$dir/.env" "$dir/.redeploy-pending" "$dir/.compose.yaml.new"
 : > "$WORK/docker.log"
 rc=0; out="$(remove -y 2>&1)" || rc=$?
-check "remove 沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 .other.new extra state" "$rc $(ups) $(LC_ALL=C ls -A "$dir" | xargs)"
-check "remove 保留使用者的 .other.new" keep "$(cat "$dir/.other.new" 2>/dev/null)"
-for f in state extra; do
-    check "remove 提示保留 $f" yes "$(grep -q "$f" <<<"$out" && echo yes || echo no)"
+check "沒有 compose.yaml 時不跑 compose，仍清掉已知檔案" "0 0 .other.new extra state" "$rc $(ups) $(LC_ALL=C ls -A "$dir" | xargs)"
+for f in state extra .other.new; do
+    check "remove 提示保留 $f" yes "$(grep -qF "$f" <<<"$out" && echo yes || echo no)"
 done
-check "remove 保留非空的 state 和不認得的檔案" "keep keep" "$(cat "$dir/state/data" 2>/dev/null) $(cat "$dir/extra" 2>/dev/null)"
-
-dir="$WORK/nas/log-forwarder"
-bak="$dir.before-deploy"
-rm -rf "$dir" "$bak"
-mkdir "$dir" "$WORK/original"
-for f in compose.yaml fluent-bit.yaml docker-meta.lua .env; do
-    echo "old $f" > "$WORK/original/$f"
-done
-cp -a "$WORK/original/." "$dir/"
-touch "$dir/extra" "$dir/.redeploy-pending"
-deploy --dry-run >/dev/null 2>&1
-echo n | deploy >/dev/null 2>&1 || true
-check "部署 dry-run 和取消時不建立備份" no "$([ -e "$bak" ] && echo yes || echo no)"
-deploy -y >/dev/null 2>&1
-check "部署前只備份四個已知設定檔" yes "$(diff -qr "$WORK/original" "$bak" >/dev/null 2>&1 && echo yes || echo no)"
-rm -f "$dir/extra"
-NAS_IP=192.0.2.11 deploy -y >/dev/null
-check "再次部署不蓋掉最初的備份" yes "$(diff -qr "$WORK/original" "$bak" >/dev/null 2>&1 && echo yes || echo no)"
-: > "$WORK/docker.log"
-: > "$WORK/compose-env.log"
-: > "$WORK/compose-files"
-check "remove 有備份時成功" 0 "$(remove -y >/dev/null 2>&1; echo $?)"
-check "remove 先 down 再啟動舊設定" $'compose -f compose.yaml down\ncompose -f compose.yaml up -d' "$(grep '^compose' "$WORK/docker.log")"
-check "down 和 up 都帶部署目錄" 2 "$(grep -cxF "LOG_FORWARDER_DIR=$dir" "$WORK/compose-env.log")"
-check "down 時用目前設定，up 時用舊設定" yes "$(cat ../compose.yaml "$WORK/original/compose.yaml" | cmp -s - "$WORK/compose-files" && echo yes || echo no)"
-check "remove 搬回原設定並刪除備份目錄" yes "$([ ! -e "$bak" ] && diff -qr "$WORK/original" "$dir" >/dev/null && echo yes || echo no)"
-
-: > "$WORK/docker.log"
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "再次 remove 沒有備份時失敗" 1 "$rc"
-check "再次 remove 沒有備份時不動容器" 0 "$(ups)"
-check "再次 remove 沒有備份時保留還原的設定檔" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
-
-rm -rf "$dir" "$bak"
-mkdir "$dir"
-cp -a "$WORK/original/." "$dir/"
-deploy -y >/dev/null 2>&1
-acl=no
-setfacl -d -m o::rwx "$WORK/nas" 2>/dev/null && acl=yes
-rc=0; (umask 000; remove -y >/dev/null 2>&1) || rc=$?
-extra=""
-[ "$acl" = no ] || extra="$(getfacl -s -p "$dir" 2>/dev/null | grep -c '^# file' || true)"
-[ "$acl" = no ] || setfacl -k "$WORK/nas"
-check "remove 還原後目錄是 755 且沒有額外 ACL" "0 755 $([ "$acl" = no ] || echo 0)" "$rc $(stat -c %a "$dir") $extra"
-
-deploy -y >/dev/null 2>&1
-for cmd in cp mv; do
-    cat > "$WORK/bin/$cmd" <<STUB
-#!/bin/sh
-for arg do
-    if [ "\$arg" = "$bak/fluent-bit.yaml" ]; then
-        touch "$WORK/restore-failed"
-        exit 1
-    fi
-done
-exec "$(command -v "$cmd")" "\$@"
-STUB
-    chmod +x "$WORK/bin/$cmd"
-done
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "remove 還原 fluent-bit.yaml 時失敗" yes "$([ -e "$WORK/restore-failed" ] && [ "$rc" -ne 0 ] && echo yes || echo no)"
-check "remove 還原中途失敗時完整保留備份目錄與所有檔案" yes "$(diff -qr "$WORK/original" "$bak" >/dev/null 2>&1 && echo yes || echo no)"
-
-rm -f "$WORK/bin/cp" "$WORK/bin/mv"
-rm -rf "$dir" "$bak"
-mkdir "$dir"
-cp -a "$WORK/original/." "$dir/"
-deploy -y >/dev/null 2>&1
-cat > "$WORK/bin/rm" <<STUB
-#!/bin/sh
-for arg do
-    case "\$arg" in
-        "$bak/fluent-bit.yaml"|"$bak".*) exit 1 ;;
-    esac
-done
-exec "$(command -v rm)" "\$@"
-STUB
-chmod +x "$WORK/bin/rm"
-: > "$WORK/docker.log"
-rc1=0; remove -y >/dev/null 2>&1 || rc1=$?
-rm -f "$WORK/bin/rm"
-rc2=0; remove -y >/dev/null 2>&1 || rc2=$?
-check "remove 清理備份時中斷，重跑成功、保留已還原的設定並清掉備份" "fail 0 yes no" "$([ "$rc1" -ne 0 ] && echo fail || echo ok) $rc2 $(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no) $(ls -d "$bak"* 2>/dev/null | grep -q . && echo yes || echo no)"
-check "remove 清理備份前已用舊設定啟動服務" yes "$(grep -q '^compose -f compose.yaml up -d$' "$WORK/docker.log" && echo yes || echo no)"
-
-rm -rf "$dir" "$bak" "$bak.removing"
-mkdir "$dir"
-cp -a "$WORK/original/." "$dir/"
-deploy -y >/dev/null 2>&1
-echo keep > "$bak.removing"
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "remove 不刪除既有的非目錄同名待刪路徑" keep "$(cat "$bak.removing" 2>/dev/null)"
-rm -f "$bak.removing"
-
-rm -rf "$dir" "$bak" "$bak.removing"
-mkdir "$dir"
-cp -a "$WORK/original/." "$dir/"
-mkdir "$bak.removing"
-echo keep > "$bak.removing/user"
-: > "$WORK/docker.log"
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "沒有備份且有外來的待刪目錄時 remove 失敗" 1 "$rc"
-check "remove 保留外來待刪目錄的檔案" keep "$(cat "$bak.removing/user" 2>/dev/null)"
-check "有外來待刪目錄時不跑 compose" 0 "$(ups)"
-check "有外來待刪目錄時保留原設定" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
-
-rm -rf "$dir" "$bak" "$bak.removing"
-mkdir "$dir"
-cp -a "$WORK/original/." "$dir/"
-mkdir "$bak.removing"
-: > "$WORK/docker.log"
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "待刪目錄為空且沒有備份標記時 remove 失敗" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
-check "remove 保留沒有備份標記的空待刪目錄" yes "$([ -d "$bak.removing" ] && echo yes || echo no)"
-check "待刪目錄為空且沒有備份標記時不跑 compose" 0 "$(ups)"
-rm -rf "$bak.removing"
-
-rm -rf "$dir" "$bak" "$bak.removing"
-mkdir "$dir"
-cp -a "$WORK/original/." "$dir/"
-deploy -y >/dev/null 2>&1
-cat > "$WORK/bin/rm" <<STUB
-#!/bin/sh
-for arg do
-    case "\$arg" in
-        "$bak/fluent-bit.yaml"|"$bak".*) exit 1 ;;
-    esac
-done
-exec "$(command -v rm)" "\$@"
-STUB
-chmod +x "$WORK/bin/rm"
-remove -y >/dev/null 2>&1 || true
-rm -f "$WORK/bin/rm"
-deploy -y >/dev/null 2>&1
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "清理中斷後重新部署，再次 remove 成功" 0 "$rc"
-check "清理中斷後重新部署，remove 還原原設定" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
-check "清理中斷後重新部署，remove 清掉所有備份" no "$(ls -d "$bak"* 2>/dev/null | grep -q . && echo yes || echo no)"
-
-rm -rf "$dir" "$bak" "$bak.removing"
-mkdir "$dir"
-cp -a "$WORK/original/." "$dir/"
-deploy -y >/dev/null 2>&1
-echo keep > "$bak/note"
-: > "$WORK/docker.log"
-rc=0; remove -y >/dev/null 2>&1 || rc=$?
-check "備份含使用者檔案時 remove 失敗" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
-check "備份含使用者檔案時 remove 仍還原原設定" yes "$(diff -qr "$WORK/original" "$dir" >/dev/null 2>&1 && echo yes || echo no)"
-check "remove 在待刪目錄中保留使用者檔案" keep "$(cat "$bak.removing/note" 2>/dev/null)"
-rm -rf "$bak" "$bak.removing"
+check "remove 保留非空的 state 和不認得的檔案" "keep keep keep" "$(cat "$dir/state/data") $(cat "$dir/extra") $(cat "$dir/.other.new")"
 
 exit "$FAILED"

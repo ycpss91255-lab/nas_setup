@@ -29,23 +29,12 @@ case "\$1" in
     tag)
         [ -f "$WORK/local/\$(key "\$2")" ] || exit 1
         cp "$WORK/local/\$(key "\$2")" "$WORK/local/\$(key "\$3")" ;;
-    image)
-        [ "\$2" = inspect ] || exit 1
-        cat "$WORK/local/\$(key "\${@: -1}")" ;;
     save)
         f="$WORK/local/\$(key "\$2")"
-        case "\$2" in sha256:*) f="\$(grep -lxF "\$2" "$WORK/local/"* | head -n1)" ;; esac
         [ -f "\$f" ] || exit 1
         id="\$(cat "\$f")"
-        tags=""
-        shift
-        for t in "\$@"; do
-            case "\$t" in sha256:*) continue ;; esac
-            [ "\$(cat "$WORK/local/\$(key "\$t")" 2>/dev/null)" = "\$id" ] || exit 1
-            tags="\$tags\${tags:+,}\"\$t\""
-        done
         s="\$(mktemp -d)"
-        printf '[{"Config":"blobs/sha256/%s","RepoTags":[%s],"Layers":[]}]' "\${id#sha256:}" "\$tags" > "\$s/manifest.json"
+        printf '[{"Config":"blobs/sha256/%s","RepoTags":["%s"],"Layers":[]}]' "\${id#sha256:}" "\$2" > "\$s/manifest.json"
         tar -C "\$s" -cf - manifest.json
         rm -rf "\$s" ;;
     *) exit 1 ;;
@@ -63,12 +52,12 @@ set -e
 echo "\$*" >> "$WORK/nas.log"
 key() { printf '%s' "\$1" | tr '/:@' '___'; }
 case "\$1" in
-    tag)
-        case "\$2" in
-            sha256:*) [ "\$(cat "$WORK/nas-fail-tag" 2>/dev/null)" != "\$3" ] || exit 1; grep -qxF "\$2" "$WORK/nas/"* || exit 1; echo "\$2" > "$WORK/nas/\$(key "\$3")" ;;
-            *) cp "$WORK/nas/\$(key "\$2")" "$WORK/nas/\$(key "\$3")" ;;
-        esac ;;
     rmi)
+        [ "\$#" = 2 ] || exit 1
+        if grep -qxF "\$2" "$WORK/nas-in-use" 2>/dev/null; then
+            echo "image is being used by container test-container" >&2
+            exit 1
+        fi
         rm "$WORK/nas/\$(key "\$2")" ;;
     load)
         [ ! -e "$WORK/nas-load-fail" ] || { echo "load error" >&2; exit 1; }
@@ -77,16 +66,17 @@ case "\$1" in
         m="\$(cat "\$s/manifest.json")"
         rm -rf "\$s"
         hex="\$(printf '%s' "\$m" | sed 's/.*"Config":"[^"]*\([0-9a-f]\{64\}\)[^"]*".*/\1/')"
+        ref="\$(printf '%s' "\$m" | sed 's/.*"RepoTags":\["\([^"]*\)"\].*/\1/')"
         [ ! -e "$WORK/nas-corrupt" ] || hex="\$(printf 'f%.0s' \$(seq 64))"
-        [ -n "\$(printf '%s' "\$m" | sed 's/.*"RepoTags":\[\([^]]*\)\].*/\1/')" ] || echo "sha256:\$hex" > "$WORK/nas/untagged-\$hex"
-        for ref in \$(printf '%s' "\$m" | sed 's/.*"RepoTags":\[\([^]]*\)\].*/\1/' | tr -d '"' | tr ',' ' '); do
-            [ "\$(cat "$WORK/nas-fail-tag" 2>/dev/null)" != "\$ref" ] || exit 1
-            echo "sha256:\$hex" > "$WORK/nas/\$(key "\$ref")"
-            echo "Loaded image: \$ref"
-        done ;;
+        echo "sha256:\$hex" > "$WORK/nas/\$(key "\$ref")"
+        echo "Loaded image: \$ref" ;;
     image)
         [ "\$2" = inspect ] || exit 1
         ref="\${@: -1}"
+        if grep -qxF "\$ref" "$WORK/nas-inspect-fail" 2>/dev/null; then
+            echo "Cannot connect to the Docker daemon" >&2
+            exit 1
+        fi
         f="$WORK/nas/\$(key "\$ref")"
         [ -f "\$f" ] || { echo "No such image: \$ref" >&2; exit 1; }
         cat "\$f" ;;
@@ -118,4 +108,4 @@ check() {
 has() { grep -qF -- "$1" <<<"$2" && echo yes || echo no; }
 count() { local n=0; [ ! -f "$2" ] || n="$(grep -cF -- "$1" "$2")"; echo "${n:-0}"; }
 nas_id() { cat "$WORK/nas/$(key "$1")" 2>/dev/null || echo none; }
-reset_nas() { rm -f "$WORK/nas/"* "$WORK/nas.log" "$WORK/local.log" "$WORK/nas-corrupt" "$WORK/nas-load-fail" "$WORK/nas-fail-tag"; }
+reset_nas() { rm -f "$WORK/nas/"* "$WORK/nas.log" "$WORK/local.log" "$WORK/nas-corrupt" "$WORK/nas-load-fail" "$WORK/nas-in-use" "$WORK/nas-inspect-fail"; }
