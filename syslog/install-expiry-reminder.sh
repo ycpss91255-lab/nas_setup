@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 umask 077
-[[ $# == 2 && $1 == /* && $2 =~ [^[:space:]] ]] || exit 1
+[[ $# == 2 && $1 == /* && $2 =~ [^[:space:]] ]] || { echo '用法：sudo bash install-expiry-reminder.sh 安裝目錄(絕對路徑) NAS區網IP' >&2; exit 1; }
 dir=$1
 mkdir -p "$dir"
 chmod 700 "$dir"
