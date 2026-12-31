@@ -616,3 +616,66 @@ EOS
     cmp "$T/current" "$drop"
     cmp "$T/original" "${mode%/*}/original"
 }
+
+@test "全域 DenyUsers 只在樣式擋到公司端一般使用者時使開放失敗並還原" {
+    for pattern in '*' 'corp-*'; do
+        printf 'DenyUsers %s\nInclude %s/*.conf\n' "$pattern" "$main.d" > "$main"
+        run "$script" allow
+        [ "$status" != 0 ]
+        cmp "$T/original" "$drop"
+        diff "$T/before" <(nft list ruleset)
+    done
+    printf 'DenyUsers someone-else\nInclude %s/*.conf\n' "$main.d" > "$main"
+    run "$script" allow
+    [ "$status" = 0 ]
+}
+
+@test "公司端允許 StreamLocal 或 X11 轉送時開放失敗並還原" {
+    for setting in AllowStreamLocalForwarding X11Forwarding; do
+        sed "/$setting no/d" "$T/original" > "$drop"
+        cp "$drop" "$T/expected"
+        printf '%s yes\nInclude %s/*.conf\n' "$setting" "$main.d" > "$main"
+        run "$script" allow
+        [ "$status" != 0 ]
+        cmp "$T/expected" "$drop"
+        diff "$T/before" <(nft list ruleset)
+    done
+}
+
+@test "相鄰來源網段經 nft 合併後可重複開放且三層狀態都是 allow" {
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/25,198.51.100.128/25|' "$R/etc/lab-corp-ssh.conf"
+    "$script" allow
+    "$script" allow
+    run "$script" status
+    [ "$status" = 0 ]
+    [[ "$output" == *"nft allow"*"icmp allow"*"sshd allow"* ]]
+}
+
+@test "備份為空時 deny 失敗但不清空 drop-in 且移除放行規則" {
+    "$script" allow
+    : > "$R/var/lib/lab-corp-ssh/original"
+    run "$script" deny
+    [ "$status" != 0 ]
+    [ -s "$drop" ]
+    diff "$T/before" <(nft list ruleset)
+}
+
+@test "deny 成功後移除備份檔名" {
+    "$script" allow
+    "$script" deny
+    [ ! -e "$R/var/lib/lab-corp-ssh/filename" ]
+}
+
+@test "缺少 inet lab_guard input 鏈時安裝失敗且不寫入檔案" {
+    rm "$R/etc/lab-corp-ssh.conf"
+    sed 's/operator/root/g' "$drop" > "$main.d/50-root.conf"
+    nft flush chain inet lab_guard input
+    nft delete chain inet lab_guard input
+    run "$script" install --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user root --lab-net 192.0.2.0/24
+    [ "$status" != 0 ]
+    [ ! -e "$R/etc/lab-corp-ssh.conf" ]
+    [ ! -e "$R/usr/local/sbin/lab-corp-ssh" ]
+    [ ! -e "$mode" ]
+    [ ! -e "$completion" ]
+    [ ! -e "$unit" ]
+}
