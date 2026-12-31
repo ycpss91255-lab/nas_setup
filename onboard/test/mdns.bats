@@ -8,8 +8,8 @@ setup() {
     hostname > "$T/avahi-name"
     stub dpkg-query 'grep -qx -- "${@: -1}" "$T/pkgs" && printf "install ok installed" || exit 1'
     stub apt-get '[ ! -e "$T/apt-fail" ] || exit 100; case " $* " in *" install "*) for a; do case "$a" in -*|install|*=*) ;; *) echo "$a" >> "$T/pkgs" ;; esac; done ;; esac'
-    stub systemctl 'case " $* " in *" is-enabled "*) [ -e "$T/enabled" ] ;; *" is-active "*) [ -e "$T/active" ] ;; *" enable "*) touch "$T/enabled" "$T/active" ;; *" restart "*) touch "$T/active"; hostname > "$T/avahi-name" ;; esac'
-    stub busctl '[ -e "$T/active" ] || exit 1; printf "s \"%s\"\n" "$(cat "$T/avahi-name")"'
+    stub systemctl 'case " $* " in *" is-enabled "*) [ -e "$T/enabled" ] ;; *" is-active "*) [ -e "$T/active" ] ;; *" enable "*) [ ! -e "$T/enable-fail" ] || exit 1; touch "$T/enabled" "$T/active" ;; *" restart "*) touch "$T/active"; [ -e "$T/sticky-name" ] || hostname > "$T/avahi-name" ;; esac'
+    stub busctl '[ -e "$T/active" ] && [ ! -e "$T/busctl-fail" ] || exit 1; printf "s \"%s\"\n" "$(cat "$T/avahi-name")"'
     setup_done
 }
 teardown() { common_teardown; }
@@ -110,4 +110,33 @@ ready() { printf 'avahi-daemon\nlibnss-mdns\n' > "$T/pkgs"; touch "$T/enabled" "
     echo "$output"
     [ "$status" -eq 0 ]
     calls | grep -q 'systemctl .*restart avahi-daemon'
+}
+
+@test "mdns:重啟後廣播名稱仍不符時失敗，不顯示已就緒" {
+    ready
+    echo other-name > "$T/avahi-name"
+    touch "$T/sticky-name"
+    run m here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"已就緒"* ]]
+    [[ "$output" == *"other-name"* ]]
+}
+
+@test "mdns:取不到 Avahi 廣播名稱時失敗" {
+    ready
+    touch "$T/busctl-fail"
+    run m here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"無法取得 Avahi 廣播名稱"* ]]
+}
+
+@test "mdns:systemctl enable 失敗時回傳失敗" {
+    ready
+    rm -f "$T/enabled" "$T/active"
+    touch "$T/enable-fail"
+    run m here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"啟用 avahi-daemon 失敗"* ]]
+    [[ "$output" != *"已就緒"* ]]
 }
