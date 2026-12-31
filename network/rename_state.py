@@ -1,9 +1,11 @@
+import glob
 import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -44,6 +46,33 @@ def save(path, state, create=False):
             Path(f.name).unlink(missing_ok=True)
 
 
+def preview_config(conf, preview, directory):
+    base = Path.home() / ".ssh"
+    site = Path(conf).resolve()
+    copies = {}
+
+    def copy(path):
+        path = path.resolve()
+        if path in copies:
+            return copies[path]
+        dest = Path(directory) / str(len(copies))
+        copies[path] = dest
+        text = preview if path == site else path.read_text()
+
+        def include(match):
+            files = []
+            for pattern in shlex.split(match[1], comments=True):
+                for name in sorted(glob.glob(str(base / Path(pattern).expanduser()))):
+                    files.append('"' + str(copy(Path(name))) + '"')
+            return "Include " + " ".join(files) if files else ""
+
+        dest.write_text(re.sub(r"(?im)^[ \t]*Include(?:[ \t]*=[ \t]*|[ \t]+)(.*)$", include, text))
+        return dest
+
+    main = base / "config"
+    return copy(main if main.exists() else site)
+
+
 def check_identity(conf, config, cmd, dest, current, proposed):
     def identity(output):
         return re.findall(r"^(?:user|identityfile|hostkeyalias) .+$", output, re.M)
@@ -53,11 +82,9 @@ def check_identity(conf, config, cmd, dest, current, proposed):
     literal = re.compile(r"""(?<![^\s,"'!])""" + re.escape(target) + r"""(?=$|[\s,"'])""")
     preview = selector.sub(lambda m: literal.sub(dest, m[0]), config)
     if preview != config:
-        with tempfile.NamedTemporaryFile(mode="w") as temp:
-            temp.write(preview)
-            temp.flush()
-            current = subprocess.check_output([*cmd[:-1], "-F", conf, target], text=True)
-            proposed = subprocess.check_output([*cmd[:-1], "-F", temp.name, dest], text=True)
+        with tempfile.TemporaryDirectory() as directory:
+            main = preview_config(conf, preview, directory)
+            proposed = subprocess.check_output([*cmd[:-1], "-F", main, dest], text=True)
     if identity(current) != identity(proposed):
         raise ValueError(f"ssh -G {dest} 帳號、金鑰或 HostKeyAlias 不同")
 
@@ -106,12 +133,32 @@ def initial(old, new, mac, ip, hostid, conf, prefix, domain):
                 dhcp="pending", pending=["dhcp", "dns", "ssh"] + (["zabbix-setup"] if hostid else []))
 
 
+def dns_query(server, *args):
+    if not server:
+        raise ValueError("未設定 DNS_SERVER")
+
+    out = subprocess.check_output(["dig", "+noall", "+comments", "+answer", "+time=2", "+tries=1", "@" + server, *args], text=True, timeout=10)
+    status = re.search(r"status: (\w+)", out)
+    if not status or status[1] not in ("NOERROR", "NXDOMAIN"):
+        raise ValueError(f"DNS 查詢 {args} 回覆 {status[1] if status else '缺少狀態碼'}")
+    return [line.split()[-1] for line in out.splitlines() if line.strip() and not line.startswith(";")]
+
+
+def dns_preflight(server, new, domain, prefix, address):
+    for name in (new + "." + domain, prefix + "." + new):
+        if any(ip != address for ip in dns_query(server, name, "A")):
+            raise ValueError(f"NAS DNS {name} 已指向其他 IP")
+
+
 def network(action, filename, old, new, hostid, conf, prefix, domain, current="", mac="", ip=""):
     path = Path(filename)
     state = load(path, old, new)
     if action == "preflight":
-        if state is None:
-            profile(conf, prefix, domain, old, new)
+        if state and "dns" not in state["pending"] and profile(conf, prefix, domain, new, new) == state["profile"]:
+            return
+        current_profile = profile(conf, prefix, domain, old, new)
+        if state and current_profile != state["profile"]:
+            raise ValueError("ssh -G 與狀態檔不同")
         return
     if state is None:
         if current != old or hostid:
@@ -153,6 +200,9 @@ def network(action, filename, old, new, hostid, conf, prefix, domain, current=""
 
 if __name__ == "__main__":
     try:
-        network(*sys.argv[1:])
+        if sys.argv[1] == "dns-preflight":
+            dns_preflight(*sys.argv[2:])
+        else:
+            network(*sys.argv[1:])
     except Exception as exc:
         sys.exit(str(exc))

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 helper_request() {
-    local D=$1 HW=$2 id=$3 body=$4 retry=$5 r st msg rc chk
+    local D=$1 HW=$2 id=$3 body=$4 retry=$5 on_timeout=${6:-} r st msg rc chk
     PENDING="$D/requests/$id.req"
     printf '%s\n' "$body" \
         | rssh "umask 077 && cat > $D/requests/.$id.tmp && mv -f $D/requests/.$id.tmp $D/requests/$id.req" \
@@ -18,6 +18,7 @@ helper_request() {
                 [ "$retry" = yes ] || die "小幫手已取走請求，請確認 $D/results/$id.res 與 syslog"
                 log "DHCP 小幫手已經拿走請求，再等它回報結果(最多 $HW 秒)"
                 r="$(rssh "i=0; while :; do if [ -f $D/results/$id.res ]; then cat $D/results/$id.res; exit 0; fi; [ \$i -lt $HW ] || exit 1; sleep 1; i=\$((i+1)); done" 2>/dev/null)" || r=""
+                if [ -z "$r" ] && [ -n "$on_timeout" ]; then "$on_timeout" "$D/results/$id.res"; fi
                 [ -n "$r" ] || die "DHCP 小幫手拿走請求後一直沒有回報結果,DHCP 可能已經改了;確認 NAS 上的 $D/results/$id.res 與 syslog 後再重跑"
                 ;;
             *) die "沒辦法確認 DHCP 請求的狀態(連線中斷?),請求可能還在 NAS 的 $D/requests/$id.req 等小幫手處理;確認 NAS 上的結果後再重跑" ;;

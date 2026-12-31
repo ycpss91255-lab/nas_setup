@@ -158,11 +158,16 @@ def access(text, verify, matches=None, peers=()):
     return result
 
 
-def access_fields(text, matches):
+def access_fields(text, matches, label):
     rows = [line.split() for line in text.splitlines()]
     if not any(len(row) == 3 and not row[0].startswith("#") and row[2] == "super" for row in rows):
         raise ValueError("access 缺少 super 規則")
-    return [rows[n - 1][:2] + rows[n - 1][3:] for n in matches]
+    explicit = [row for row in rows if len(row) >= 3 and row[0] == label and row[2] != "super"]
+    if label and len(explicit) != 1:
+        raise ValueError(f"access 找不到唯一的非 super 規則 {label}")
+    if state and state.get("explicit_access", explicit) != explicit:
+        raise ValueError("nodes.yml labels.access 或對應的 access 規則與狀態檔不同")
+    return explicit, [rows[n - 1][:2] + rows[n - 1][3:] for n in matches]
 
 
 def node_items(text):
@@ -201,6 +206,7 @@ def nodes(text, address, expected):
         if found or (expected and name != expected) or addr not in (name, name + "." + c["DOMAIN"], address):
             raise ValueError("nodes.yml 主機重複或 target 與 labels.host 不符")
         found = True
+        label = re.search(r"""\baccess:\s*['"]?([A-Za-z0-9_.-]+)""", item)
         if name == old:
             edits.append(offset + host.start(1))
             if addr != address:
@@ -209,7 +215,7 @@ def nodes(text, address, expected):
         raise ValueError("nodes.yml 缺少改名主機")
     for start in sorted(edits, reverse=True):
         text = text[:start] + new + text[start + len(old):]
-    return text, peers
+    return text, peers, label[1] if label else None
 
 
 def zabbix(expected_hostid=None, peers=()):
@@ -438,7 +444,7 @@ def key_names(text, saved=()):
     return names
 
 
-def verify_keys(saved=None):
+def verify_keys(saved=None, final=False):
     def lookup(path, name):
         result = subprocess.run(["ssh-keygen", "-F", name, "-f", str(path)], capture_output=True, text=True)
         if result.returncode not in (0, 1) or result.stderr:
@@ -469,7 +475,7 @@ def verify_keys(saved=None):
                 trusted[filename][source] = sorted(after)
                 continue
             baseline = {tuple(k) for k in prior.get(source, ())} if saved is not None else before
-            if before | after != baseline:
+            if before | after != baseline or ((checking or final) and after != baseline):
                 raise ValueError(f"{filename} 的 {dest} 或別名金鑰不同")
             trusted[filename][source] = sorted(baseline)
     if checking and saved is None and not any(trusted["known_hosts"].values()):
@@ -526,6 +532,7 @@ def repo_files(root, preflight=False):
     if Path(run(git + ["rev-parse", "--show-toplevel"]).strip()).resolve() != root.resolve():
         raise ValueError(f"{root} 不是 Git 工作目錄根目錄")
     excludes = c.get("REPO_EXCLUDE", "").split()
+    destinations = set()
     for name in run(git + ["ls-files", "-z"]).split("\0"):
         if not name:
             continue
@@ -543,8 +550,9 @@ def repo_files(root, preflight=False):
             continue
         if moved and not excluded and not checking:
             target = root / dest
-            if target.exists() or target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
+            if target in destinations or target.exists() or target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
                 raise ValueError(f"無法移到 {target}")
+            destinations.add(target)
         if preflight:
             continue
         edit(path, lambda s: token.sub(new, s), excluded, moved)
@@ -634,15 +642,8 @@ def records_in(text):
 
 
 def check_dns(address):
-    if not net.get("DNS_SERVER"):
-        raise ValueError("未設定 DNS_SERVER")
-
     def query(*args):
-        out = run(["dig", "+noall", "+comments", "+answer", "+time=2", "+tries=1", "@" + net["DNS_SERVER"], *args])
-        status = re.search(r"status: (\w+)", out)
-        if not status or status[1] not in ("NOERROR", "NXDOMAIN"):
-            raise ValueError(f"DNS 查詢 {args} 回覆 {status[1] if status else '缺少狀態碼'}")
-        return [line.split()[-1] for line in out.splitlines() if line.strip() and not line.startswith(";")]
+        return rename_state.dns_query(net.get("DNS_SERVER"), *args)
 
     records = records_in(read_nas(net["DNS_HOSTS"]))
     fqdn = new + "." + c["DOMAIN"]
@@ -694,12 +695,13 @@ def check_nodes(address):
     return False
 
 
-def check_access():
+def check_access(address):
     text = read_nas(c["ACCESS_FILE"])
     matches = []
     if not any(records_in(text)) or access(text, False, matches) != text:
         return True
-    fields = access_fields(text, matches)
+    _, _, label = nodes(read_nas(c["NODES_FILE"]), address, new)
+    _, fields = access_fields(text, matches, label)
     if state and "access" in state:
         return matches != state["access"] or fields != state.get("access_fields", fields)
     return False
@@ -743,7 +745,7 @@ def check():
             inspect_item(path, lambda: check_local(key, path, address))
     inspect_item("Zabbix", check_zabbix)
     inspect_item(c["NODES_FILE"], lambda: check_nodes(address))
-    inspect_item(c["ACCESS_FILE"], check_access)
+    inspect_item(c["ACCESS_FILE"], lambda: check_access(address))
     known_files()
     local_files()
     return int(bool(errors))
@@ -775,15 +777,16 @@ def apply():
         raise ValueError("DHCP MAC/IP 與狀態檔不符")
     if any(r not in rows and (r["MAC_address"].lower() == mac or r["IP_address"] == ip) for r in records):
         raise ValueError("DHCP MAC/IP 已被其他名稱使用")
+    rename_state.dns_preflight(net.get("DNS_SERVER"), new, c["DOMAIN"], c["HOSTS_PREFIX"], address)
     trusted = verify_keys()
     connection = connect([current, new, old], address)
     module(connection, "mdns.sh", "check --name " + new)
     data = read_nas(c["NODES_FILE"])
-    changed, peers = nodes(data, address, old if host == old else None)
+    changed, peers, label = nodes(data, address, old if host == old else None)
     original = read_nas(c["ACCESS_FILE"])
     matches = []
     updated = access(original, host == old or access(original, False) != original, matches, peers)
-    fields = access_fields(updated, matches)
+    explicit, fields = access_fields(updated, matches, label)
     if state and "access" in state and (matches != state["access"] or fields != state.get("access_fields", fields)):
         raise ValueError("access 權限與狀態檔不同")
     if peers and zabbix(peers=peers) != (host, hostid):
@@ -837,6 +840,7 @@ def apply():
             rows = records_in(Path(net["HOSTS_LIST"]).read_text())
             initial["listed"] = any(row and row[0] in (old, new) for row in rows)
         initial["keys"] = trusted
+        initial["explicit_access"] = explicit
         initial["access"] = matches
         initial["access_fields"] = fields
         rename_state.save(state_path, initial, create=state is None)
@@ -873,6 +877,7 @@ def apply():
         if progress["pending"]:
             raise ValueError("改名進度尚未完成")
         known_files(trusted)
+        verify_keys(trusted, final=True)
         local_files()
         if marker.exists():
             for line in marker.read_text().splitlines():

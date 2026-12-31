@@ -502,12 +502,29 @@ dhcpd_running() {
 source "$HERE/nas-dhcp-client.sh"
 
 OLDPID=""
+await_delete() {
+    local result="$1" records
+    log "刪除請求已取走，繼續等候小幫手回報或舊保留消失"
+    while :; do
+        wait_result "cat $result"
+        [ -z "$r" ] || return 0
+        if fetch_to "${C[DHCP_CONF]}" "$WORK/current" &&
+            ! cmp -s "$WORK/current" "$WORK/nm.conf" &&
+            records="$("${PY[@]}" dhcp-parse "$WORK/current" "${C[DHCP_IF]}")" &&
+            ! grep -Fxq "res|$NAME|$MAC|$IP" <<< "$records"; then
+            return 0
+        fi
+        sleep 1
+    done
+}
+
 helper_apply() {
-    local act=add mac="$2" ip="$3" id
+    local act=add mac="$2" ip="$3" id timeout=""
     [ "$1" = POST ] || act=del
+    if [ "$ACTION" = rename ] && [ "$act" = del ]; then timeout=await_delete; fi
     OLDPID="$(dhcpd_pid)"
     id="ah-$(date +%Y%m%d%H%M%S)-$$-$RANDOM"
-    helper_request "${C[HELPER_DIR]}" "${C[HELPER_WAIT]}" "$id" "$act $NAME $mac $ip" yes
+    helper_request "${C[HELPER_DIR]}" "${C[HELPER_WAIT]}" "$id" "$act $NAME $mac $ip" yes "$timeout"
 }
 
 dhcp_apply() {
@@ -678,7 +695,7 @@ check_list() {
 wait_dns() {
     local want="$1" ip="$2" i a r st
     for ((i=0; i<=WAITS; i++)); do
-        a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | head -n1 || true)"
+        a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null || true)"
         r=""; [ -z "$ip" ] || r="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$ip" 2>/dev/null || true)"
         if [ "$want" = present ]; then
             [ "$a" = "$ip" ] && grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN -> $ip,$ip -> $FQDN"; return 0; }
@@ -776,8 +793,9 @@ rename_state() {
 if [ "$ACTION" = rename ]; then
     old="$NAME"
     rename_state preflight
+elif [ "$DRY" = 0 ]; then
+    lock
 fi
-[ "$DRY" = 1 ] || lock
 fetch_nas
 parse_dhcp
 if [ "$ACTION" != rename ] || [ -e "${C[HOSTS_FILE]}" ]; then cp "${C[HOSTS_FILE]}" "$WORK/ws.orig"; else : > "$WORK/ws.orig"; fi
@@ -876,6 +894,8 @@ rename_host() {
         NEED+=(dhcp)
     fi
     helper_ip_ok "$IP" || die "$WHY"
+    python3 "$HERE/rename_state.py" dns-preflight "${C[DNS_SERVER]}" "$NEW" "${C[DOMAIN]}" "${C[HOSTS_PREFIX]}" "$IP" || die "NAS DNS 預檢失敗"
+    [ "$DRY" = 1 ] || lock
     for kind in dns hosts ssh list; do
         case "$kind" in
             dns) base=lab.hosts ;;

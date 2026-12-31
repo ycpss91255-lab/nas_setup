@@ -1774,7 +1774,6 @@ reject_main_ssh_change() {
     if [ "${2:-}" = resume ]; then
         state="$T/backup/rename-host/node-01-box-03.state"
         mkdir -p "$T/backup/rename-host"
-        # 先以不會失效的規則建立狀態，再將主設定縮小到舊名前綴。
         sed -i 's/^Host lab.node-\*$/Host lab.*/' "$HOME/.ssh/config"
         python3 /repo/network/rename_state.py init "$state" node-01 box-03 "" "$ssh_file" lab lab.example node-01 02:00:00:00:01:01 192.0.2.21
         sed -i 's/^Host lab.\*$/Host lab.node-*/' "$HOME/.ssh/config"
