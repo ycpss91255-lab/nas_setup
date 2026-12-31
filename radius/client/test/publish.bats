@@ -376,3 +376,14 @@ check_unmodified() {
     check_paths "$T/kit" "$T/a"
     cmp "$T/kit/guide.md" "$T/a/guide.md"
 }
+
+@test "目的地不吃 umask 時，新建的資料夾和檔案其他人不能寫" {
+    mkdir -p "$T/c"
+    setfacl -d -m u::rwx,g::rwx,o::rwx "$T/c"
+    run bash "$P" "$KIT" "$T/c"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -n "$(find "$T/c" -mindepth 1 -type d)" ]
+    run find "$T/c" -mindepth 1 -perm /022
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
+}
