@@ -20,6 +20,11 @@ pre {
     padding: 8pt;
 }
 
+pre > code.sourceCode > span {
+    text-indent: 0 !important;
+    padding-left: 0 !important;
+}
+
 table {
     border-collapse: collapse;
 }
