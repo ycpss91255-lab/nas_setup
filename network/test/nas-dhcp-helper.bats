@@ -582,6 +582,24 @@ CFG
     [ "$(grep -Ec '^(default|max)-lease-time 604800;' "$T/nas/dhcpd_eth0.conf")" = 2 ]
 }
 
+@test "租期先寫入、host 區塊稍後才寫入仍會成功" {
+    lease_fixture
+    sed -i 's/^exec python3/python3/' "$T/bin/qs_util"
+    cat >> "$T/bin/qs_util" <<'EOF'
+conf="$T/nas/dhcpd_eth0.conf"
+sed -n '/^host /,$p' "$conf" > "$T/hosts"
+sed -i '/^host /,$d' "$conf"
+EOF
+    sleep() {
+        cat "$T/hosts" >> "$T/nas/dhcpd_eth0.conf"
+    }
+    export -f sleep
+    req delayed 'lease 600'
+    runh
+    [[ "$(res delayed)" == *status=ok* ]]
+    grep -q '^host ' "$T/nas/dhcpd_eth0.conf"
+}
+
 @test "拒絕租期格式、範圍與不安全的現有設定" {
     lease_fixture
     for n in 599 604801 0600 '600 ' '600;id' '600 0' $'600\n'; do
@@ -626,12 +644,14 @@ CFG
 }
 
 @test "租期讀回拒絕僅在 dhcpd 設定中變動的範圍、DNS 或保留內容" {
+    local round=0
     for change in '/^range /s/150/151/' '/^option domain-name-servers/s/2.3;/2.5;/' '/^hardware ethernet/s/01:01/01:02/'; do
         lease_fixture
         sed -i "$change" "$T/nas/dhcpd_eth0.conf"
-        req drift 'lease 600'
+        ((++round))
+        req "drift$round" 'lease 600'
         runh
-        [[ "$(res drift)" == *status=error*"其他 DHCP 設定或保留被改到"* ]]
+        [[ "$(res "drift$round")" == *status=error*"其他 DHCP 設定或保留被改到"* ]]
     done
 }
 
