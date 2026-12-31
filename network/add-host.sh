@@ -504,7 +504,7 @@ source "$HERE/nas-dhcp-client.sh"
 OLDPID=""
 await_delete() {
     local result="$1" records
-    log "刪除請求已取走，繼續等候小幫手回報或舊保留消失"
+    log "刪除請求結果未明，繼續等候小幫手回報或舊保留消失"
     while :; do
         wait_result "cat $result"
         [ -z "$r" ] || return 0

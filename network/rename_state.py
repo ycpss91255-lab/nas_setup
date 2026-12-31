@@ -51,26 +51,32 @@ def preview_config(conf, preview, directory):
     site = Path(conf).resolve()
     copies = {}
 
-    def copy(path):
+    def copy(path, include_base):
         path = path.resolve()
-        if path in copies:
-            return copies[path]
+        key = (path, include_base)
+        if key in copies:
+            return copies[key]
         dest = Path(directory) / str(len(copies))
-        copies[path] = dest
+        copies[key] = dest
         text = preview if path == site else path.read_text()
 
         def include(match):
             files = []
             for pattern in shlex.split(match[1], comments=True):
-                for name in sorted(glob.glob(str(base / Path(pattern).expanduser()))):
-                    files.append('"' + str(copy(Path(name))) + '"')
+                for name in sorted(glob.glob(str(include_base / Path(pattern).expanduser()))):
+                    files.append('"' + str(copy(Path(name), include_base)) + '"')
             return "Include " + " ".join(files) if files else ""
 
         dest.write_text(re.sub(r"(?im)^[ \t]*Include(?:[ \t]*=[ \t]*|[ \t]+)(.*)$", include, text))
         return dest
 
     main = base / "config"
-    return copy(main if main.exists() else site)
+    combined = copy(main if main.exists() else site, base)
+    system = Path(os.environ.get("SSH_SYSTEM_CONFIG", "/etc/ssh/ssh_config"))
+    if system.exists():
+        with combined.open("a") as f:
+            f.write(f'\nHost *\n    Include "{copy(system, system.parent)}"\n')
+    return combined
 
 
 def check_identity(conf, config, cmd, dest, current, proposed):

@@ -445,7 +445,7 @@ def key_names(text, saved=()):
 
 
 def verify_keys(saved=None, final=False):
-    def lookup(path, name):
+    def lookup(path, name, moving=False):
         result = subprocess.run(["ssh-keygen", "-F", name, "-f", str(path)], capture_output=True, text=True)
         if result.returncode not in (0, 1) or result.stderr:
             raise ValueError(f"無法檢查 {path} {result.stderr}")
@@ -455,6 +455,8 @@ def verify_keys(saved=None, final=False):
             if not fields or fields[0].startswith("#"):
                 continue
             marker = fields.pop(0) if fields[0].startswith("@") else ""
+            if moving and name not in fields[0].split(","):
+                continue
             keys.add((marker, fields[1], fields[2]))
         return keys
 
@@ -467,7 +469,7 @@ def verify_keys(saved=None, final=False):
         prior = saved[filename] if saved is not None else {}
         text = path.read_text(errors="surrogateescape") if path.exists() else ""
         for source, dest in key_names(text, prior).items():
-            before = lookup(path, source) if path.exists() else set()
+            before = lookup(path, source, moving=True) if path.exists() else set()
             after = lookup(path, dest) if path.exists() else set()
             if checking and saved is None:
                 if before:
@@ -533,6 +535,7 @@ def repo_files(root, preflight=False):
         raise ValueError(f"{root} 不是 Git 工作目錄根目錄")
     excludes = c.get("REPO_EXCLUDE", "").split()
     destinations = set()
+    directories = set()
     for name in run(git + ["ls-files", "-z"]).split("\0"):
         if not name:
             continue
@@ -550,9 +553,12 @@ def repo_files(root, preflight=False):
             continue
         if moved and not excluded and not checking:
             target = root / dest
+            if target in directories or destinations.intersection(target.parents):
+                raise ValueError(f"git mv 目的地的檔案與目錄衝突 {target}")
             if target in destinations or target.exists() or target.is_symlink() or not target.resolve().is_relative_to(root.resolve()):
                 raise ValueError(f"無法移到 {target}")
             destinations.add(target)
+            directories.update(target.parents)
         if preflight:
             continue
         edit(path, lambda s: token.sub(new, s), excluded, moved)
