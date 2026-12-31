@@ -84,7 +84,9 @@ READONLY_UI = [
     "monitoring.latest_data",
 ]
 READONLY_DENIED_WIDGETS = ["problems", "problemsbysv", "problemhosts", "trigover",
-                           "toptriggers", "hostcard", "hostnavigator"]
+                           "toptriggers", "hostcard", "hostnavigator",
+                           "itemnavigator", "topitems", "itemcard", "geomap",
+                           "navtree", "map"]
 ACTIONS = [
     "edit_dashboards",
     "edit_maps",
