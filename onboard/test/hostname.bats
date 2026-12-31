@@ -198,14 +198,14 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ -f /etc/hostname ] && [ ! -L /etc/hostname ] && [ -w /etc/hostname ] || skip "無法安全修改 /etc/hostname"
     cp /etc/hostname "$T/hostname.orig"
     echo old-name > /etc/hostname
-    rm "$T/bin/hostnamectl"
+    mkdir "$T/tools"
     for cmd in bash dirname id cat grep awk mktemp install mkdir cp mv rmdir rm find; do
-        ln -s "$(command -v "$cmd")" "$T/bin/$cmd"
+        ln -s "$(command -v "$cmd")" "$T/tools/$cmd"
     done
-    PATH="$T/bin" s here --name node-01
+    PATH="$T/tools" s here --name node-01
     [ "$(cat "$STATE/files/etc/hostname")" = old-name ]
     [ "$(cat /etc/hostname)" = node-01 ]
-    PATH="$T/bin" s restore
+    PATH="$T/tools" s restore
     [ "$(cat /etc/hostname)" = old-name ]
     [ ! -e "$STATE" ]
 }
