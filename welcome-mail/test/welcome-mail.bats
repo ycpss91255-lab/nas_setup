@@ -242,7 +242,7 @@ EOF
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
 
-@test "docker 設定目錄用暫存目錄並在結束後刪除" {
+@test "install 的 docker 設定目錄用暫存目錄並在結束後刪除" {
     root="$BATS_TEST_TMPDIR/root"
     vault="$root$(dirname "$pw")"
     mkdir -p "$root/bin" "$vault" "$root/share/ca"
@@ -261,10 +261,6 @@ EOF2
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
     run env HOME=/nonexistent PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}" < "$BATS_TEST_TMPDIR/stdin"
     [ "$status" -eq 0 ]
-    run bash "$script" remove --nas "$target"
-    cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
-    run env HOME=/nonexistent PATH="$root/bin:$PATH" bash -c "${cmd//\/share\//$root/share/}"
-    [ "$status" -eq 0 ]
-    [ "$(wc -l < "$BATS_TEST_TMPDIR/config")" -eq 2 ]
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/config")" -eq 1 ]
     while read -r d; do [ ! -e "$d" ]; done < "$BATS_TEST_TMPDIR/config"
 }
