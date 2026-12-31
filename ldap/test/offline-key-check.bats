@@ -952,3 +952,16 @@ SH
     [ -e "$T/swapped" ]
     [ ! -e "$STAMPS/alice" ]
 }
+
+@test "場域主機(期限 0)連不到 NAS 時，上次線上登入 40 天前仍可用公鑰登入" {
+    write_check; offline; conf 0
+    last_online $((400 * D))
+    key_online_at alice $((40 * D))
+    run key_login
+    echo "$output"
+    [ "$status" -eq 0 ]
+    no_password_login
+    rm -f "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+}

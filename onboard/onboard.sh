@@ -136,6 +136,8 @@ load_config() {
         *) die "CLASS_${CLASS}_DOCKER 只能是 remove、skip" ;;
     esac
     case "$(cls ROOTLESS yes)" in yes|no) ;; *) die "CLASS_${CLASS}_ROOTLESS 只能是 yes、no" ;; esac
+    [ -z "$(cls OFFLINE_DAYS)" ] || { [[ "$(cls OFFLINE_DAYS)" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$(cls OFFLINE_DAYS)" -le 24855 ]; } \
+        || die "CLASS_${CLASS}_OFFLINE_DAYS 要是 0 到 24855 的整數，不能有前導零(0 = 不過期)"
     check_wifi_group
     check_ldap_ca
 }
@@ -215,6 +217,7 @@ step_cmd() {
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
+                   [ -z "$(cls OFFLINE_DAYS)" ] || CMD+=(--offline-days "$(cls OFFLINE_DAYS)")
                    CMD+=(--yes) ;;
         desktop)   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
                    case "$rc" in
