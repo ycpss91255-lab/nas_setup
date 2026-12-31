@@ -37,7 +37,7 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ "$(cat "$T/hn")" = node-01 ]
     grep -qx '127.0.1.1 node-01' /etc/hosts
     ! grep -q old-name /etc/hosts || false
-    ls /etc/hosts.bak-* >/dev/null
+    ! compgen -G '/etc/hosts.bak-*' || false
 }
 
 @test "hostname:沒有 127.0.1.1 那行時補上" {
@@ -48,12 +48,14 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
 }
 
 @test "hostname:已經設定好時不改、不留備份" {
-    s here --name node-01
-    rm -f /etc/hosts.bak-*
+    echo node-01 > "$T/hn"
+    printf '127.0.0.1 localhost\n127.0.1.1 node-01\n' > /etc/hosts
     run s here --name node-01
     [ "$status" -eq 0 ]
     [[ "$output" == *"不用改"* ]]
-    ! ls /etc/hosts.bak-* 2>/dev/null
+    [ ! -e "$STATE" ]
+    run s restore
+    [ "$status" -ne 0 ]
 }
 
 @test "hostname:名稱不合規則時拒絕" {
@@ -65,6 +67,7 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
 @test "hostname:--dry-run 不改任何東西" {
     run s here --name node-01 --dry-run
     [ "$status" -eq 0 ]
+    [ ! -e "$STATE" ]
     [ "$(cat "$T/hn")" = old-name ]
     grep -qx '127.0.1.1 old-name' /etc/hosts
 }
@@ -75,6 +78,7 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     [ "$status" -eq 0 ]
     grep -q 'preserve_hostname: true' /etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg
     grep -q 'manage_etc_hosts: false' /etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg
+    [ -z "$(find /etc/cloud -name '*.bak-*' -print -quit)" ]
 }
 
 @test "hostname:check 名稱不符時失敗" {
@@ -88,7 +92,7 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
 @test "hostname:restore 沒有備份時失敗並說明原因" {
     run s restore
     [ "$status" -ne 0 ]
-    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*(備份|記錄|紀錄)|(備份|記錄|紀錄).*不存在 ]]
 }
 
 @test "hostname:here 建立 restore 備份，重跑後仍還原最初的名稱和檔案" {
@@ -96,6 +100,7 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     mkdir -p /etc/cloud/cloud.cfg.d
     : > /etc/cloud/cloud.cfg
     s here --name node-01
+    [ "$(stat -c %a "$STATE")" = 700 ]
     [ -n "$(find "$STATE" -type f -print -quit)" ]
     s here --name node-02
     run s restore
@@ -127,11 +132,17 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     mkdir -p /etc/cloud/cloud.cfg.d
     : > /etc/cloud/cloud.cfg
     printf 'preserve_hostname: false\n' > "$T/real-cloud"
-    ln -s "$T/real-cloud" /etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg
+    dropin=/etc/cloud/cloud.cfg.d/99-onboard-hostname.cfg
+    chmod 640 "$T/real-cloud"
+    cp "$T/real-cloud" "$T/before"
+    ln -s "$T/real-cloud" "$dropin"
     s here --name node-01
     run s restore
     [ "$status" -eq 0 ]
-    [ "$(cat "$T/real-cloud")" = 'preserve_hostname: false' ]
+    [ "$(readlink "$dropin")" = "$T/real-cloud" ]
+    cmp "$T/before" "$dropin"
+    [ "$(stat -Lc %a "$dropin")" = 640 ]
+    [ ! -e "$STATE" ]
 }
 
 @test "hostname:非 root 執行 restore 要求 root" {
@@ -139,4 +150,38 @@ s() { bash /repo/onboard/hostname.sh "$@"; }
     run s restore
     [ "$status" -ne 0 ]
     [[ "$output" == *root* ]]
+}
+
+@test "hostname:第二輪 restore 還原管理者改過的名稱與 hosts" {
+    s here --name node-01
+    s restore
+    echo admin-node > "$T/hn"
+    echo 'Admin Node' > "$T/pretty"
+    printf '127.0.0.1 localhost\n127.0.1.1 admin-node\n' > /etc/hosts
+    cp /etc/hosts "$T/admin"
+    s here --name node-02
+    [ "$(cat "$T/hn")" = node-02 ]
+    grep -qx '127.0.1.1 node-02' /etc/hosts
+    s restore
+    [ "$(cat "$T/hn")" = admin-node ]
+    [ "$(cat "$T/pretty")" = 'Admin Node' ]
+    cmp "$T/admin" /etc/hosts
+    [ ! -e "$STATE" ]
+}
+
+@test "hostname:hostnamectl 還原失敗後保留記錄供重試" {
+    cp /etc/hosts "$T/before"
+    s here --name node-01
+    mv "$T/bin/hostnamectl" "$T/original"
+    stub hostnamectl 'if [ "$1" = set-hostname ]; then exit 1; fi
+        exec "$T/original" "$@"'
+    run s restore
+    [ "$status" -ne 0 ]
+    [ -d "$STATE" ]
+    mv "$T/original" "$T/bin/hostnamectl"
+    s restore
+    [ "$(cat "$T/hn")" = old-name ]
+    [ "$(cat "$T/pretty")" = 'Old Pretty' ]
+    cmp "$T/before" /etc/hosts
+    [ ! -e "$STATE" ]
 }

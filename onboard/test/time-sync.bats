@@ -27,21 +27,22 @@ chrony_box() {
     [ "$status" -eq 0 ]
     [ "$(cat /etc/chrony/sources.d/nas.sources)" = "server 192.0.2.10 iburst" ]
     [ ! -e /etc/chrony/sources.d/lab.sources ]
-    ls /etc/chrony/sources.d/lab.sources.bak-* >/dev/null
     ! grep -Eq '^(pool|server|peer)[[:space:]]' /etc/chrony/chrony.conf || false
     ! grep -q '^sourcedir /run/chrony-dhcp' /etc/chrony/chrony.conf || false
     grep -q '^sourcedir /etc/chrony/sources.d' /etc/chrony/chrony.conf
-    ls /etc/chrony/chrony.conf.bak-* >/dev/null
+    [ -z "$(find /etc/chrony -name '*.bak-*' -print -quit)" ]
     calls | grep -q 'systemctl restart chrony'
 }
 
 @test "time-sync:chrony 重跑時不再備份" {
     chrony_box
     s here --server 192.0.2.10
-    rm -f /etc/chrony/*.bak-* /etc/chrony/sources.d/*.bak-*
+    rm -rf "$STATE"
     run s here --server 192.0.2.10
     [ "$status" -eq 0 ]
-    ! ls /etc/chrony/*.bak-* /etc/chrony/sources.d/*.bak-* 2>/dev/null
+    [ ! -e "$STATE" ]
+    run s restore
+    [ "$status" -ne 0 ]
 }
 
 @test "time-sync:chrony.conf 沒有讀 sources.d 時停止" {
@@ -71,6 +72,7 @@ chrony_box() {
     chrony_box
     run s here --server 192.0.2.10 --dry-run
     [ "$status" -eq 0 ]
+    [ ! -e "$STATE" ]
     [ -e /etc/chrony/sources.d/lab.sources ]
     [ ! -e /etc/chrony/sources.d/nas.sources ]
 }
@@ -129,19 +131,20 @@ chrony_box() {
     echo "$output"
     [ "$status" -eq 0 ]
     ! grep -Eq '^pool[[:space:]]' /etc/chrony/conf.d/10-pool.conf || false
-    ls /etc/chrony/conf.d/10-pool.conf.bak-* >/dev/null
+    [ -z "$(find /etc/chrony -name '*.bak-*' -print -quit)" ]
 }
 
 @test "time-sync:restore 沒有備份時失敗並說明原因" {
     run s restore
     [ "$status" -ne 0 ]
-    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*(備份|記錄|紀錄)|(備份|記錄|紀錄).*不存在 ]]
 }
 
 @test "time-sync:here 建立 restore 備份，重跑後仍還原最初的 chrony 設定與來源" {
     chrony_box
     cp -a /etc/chrony "$T/before"
     s here --server 192.0.2.10
+    [ "$(stat -c %a "$STATE")" = 700 ]
     [ -n "$(find "$STATE" -type f -print -quit)" ]
     s here --server 192.0.2.11
     : > "$T/log/calls"
@@ -169,7 +172,7 @@ chrony_box() {
     ! calls | grep -Eq 'set-ntp|systemctl (disable|stop)' || false
     run s restore
     [ "$status" -eq 0 ]
-    [ ! -e "$f" ]
+    [ ! -e /etc/systemd/timesyncd.conf.d ]
     calls | grep -Eq 'timedatectl set-ntp false|systemctl disable .*systemd-timesyncd'
     calls | grep -Eq 'timedatectl set-ntp false|systemctl (stop|disable --now) .*systemd-timesyncd'
 }
@@ -197,6 +200,7 @@ chrony_box() {
 
 @test "time-sync:chrony.conf 是符號連結時 restore 還原原本內容" {
     chrony_box
+    chmod 640 /etc/chrony/chrony.conf
     mv /etc/chrony/chrony.conf "$T/real-chrony.conf"
     cp "$T/real-chrony.conf" "$T/before"
     ln -s "$T/real-chrony.conf" /etc/chrony/chrony.conf
@@ -206,4 +210,85 @@ chrony_box() {
     [ -L /etc/chrony/chrony.conf ]
     [ "$(readlink /etc/chrony/chrony.conf)" = "$T/real-chrony.conf" ]
     cmp "$T/before" /etc/chrony/chrony.conf
+    [ "$(stat -Lc %a /etc/chrony/chrony.conf)" = 640 ]
+    [ ! -e "$STATE" ]
+}
+
+@test "time-sync:第二輪 restore 還原管理者改過的 chrony 設定" {
+    chrony_box
+    s here --server 192.0.2.10
+    s restore
+    echo 'server admin.example.org iburst' >> /etc/chrony/chrony.conf
+    cp /etc/chrony/chrony.conf "$T/admin"
+    s here --server 192.0.2.10
+    ! grep -q '^server admin' /etc/chrony/chrony.conf || false
+    s restore
+    cmp "$T/admin" /etc/chrony/chrony.conf
+    [ ! -e "$STATE" ]
+}
+
+@test "time-sync:第二次 here 新移除的來源和第一次移除的來源都能還原" {
+    chrony_box
+    dir=/etc/chrony/sources.d
+    cp "$dir/lab.sources" "$T/lab"
+    s here --server 192.0.2.10
+    [ ! -e "$dir/lab.sources" ]
+    echo 'server 192.0.2.88 iburst' > "$dir/extra.sources"
+    cp "$dir/extra.sources" "$T/extra"
+    s here --server 192.0.2.10
+    [ ! -e "$dir/extra.sources" ]
+    s restore
+    cmp "$T/lab" "$dir/lab.sources"
+    cmp "$T/extra" "$dir/extra.sources"
+    [ ! -e "$dir/nas.sources" ]
+    [ ! -e "$STATE" ]
+}
+
+@test "time-sync:先後套用兩種服務，分別還原啟動與停用狀態" {
+    chrony_box
+    stub systemctl 'case "$1 ${@: -1}" in
+        "is-active systemd-timesyncd") exit 3 ;;
+        "is-enabled systemd-timesyncd") [ -e "$T/ntp-enabled" ] || exit 1 ;;
+    esac'
+    stub timedatectl 'case "$*" in "set-ntp true") touch "$T/ntp-enabled" ;; esac'
+    s here --server 192.0.2.10 --impl chrony
+    s here --server 192.0.2.10 --impl timesyncd
+    [ -e "$T/ntp-enabled" ]
+    : > "$T/log/calls"
+    s restore
+    calls | grep -q '^systemctl restart chrony'
+    calls | grep -q '^systemctl disable .*systemd-timesyncd'
+    calls | grep -Eq '^systemctl (stop|disable --now) .*systemd-timesyncd'
+    [ -f /etc/chrony/sources.d/lab.sources ]
+    [ ! -e /etc/systemd/timesyncd.conf.d ]
+    [ ! -e "$STATE" ]
+}
+
+@test "time-sync:重啟失敗後保留記錄，重試成功才清除" {
+    chrony_box
+    cp /etc/chrony/chrony.conf "$T/before"
+    s here --server 192.0.2.10
+    stub systemctl 'if [ "$1" = restart ]; then exit 1; fi'
+    run s restore
+    [ "$status" -ne 0 ]
+    [ -d "$STATE" ]
+    stub systemctl
+    : > "$T/log/calls"
+    s restore
+    calls | grep -q '^systemctl restart chrony'
+    cmp "$T/before" /etc/chrony/chrony.conf
+    [ ! -e "$STATE" ]
+}
+
+@test "time-sync:替換 timesyncd 設定不留額外備份，已符合目標時不建立記錄" {
+    dir=/etc/systemd/timesyncd.conf.d
+    mkdir -p "$dir"
+    echo '[Time]' > "$dir/zz-nas.conf"
+    s here --server 192.0.2.10 --impl timesyncd
+    [ -z "$(find "$dir" -name '*.bak-*' -print -quit)" ]
+    rm -rf "$STATE"
+    s here --server 192.0.2.10 --impl timesyncd
+    [ ! -e "$STATE" ]
+    run s restore
+    [ "$status" -ne 0 ]
 }

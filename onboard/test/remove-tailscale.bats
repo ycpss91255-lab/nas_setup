@@ -22,21 +22,24 @@ installed() {
     mkdir -p /var/lib/tailscale; : > /var/lib/tailscale/tailscaled.state
 }
 
-@test "remove-tailscale:沒有安裝時什麼都不做" {
+@test "remove-tailscale:沒有安裝也沒有套件來源時不建立記錄" {
     run s here
     [ "$status" -eq 0 ]
     [[ "$output" == *"沒有安裝"* ]]
-    ! calls | grep -q apt-get
+    ! calls | grep -q apt-get || false
+    [ ! -e "$STATE" ]
+    run s restore
+    [ "$status" -ne 0 ]
 }
 
-@test "remove-tailscale:移除套件,套件來源留備份,節點金鑰刪除" {
+@test "remove-tailscale:移除套件,直接刪除套件來源,節點金鑰刪除" {
     installed
     run s here
     [ "$status" -eq 0 ]
     calls | grep -q 'tailscale down'
     calls | grep -q 'systemctl disable --now tailscaled'
     [ ! -e /etc/apt/sources.list.d/tailscale.list ]
-    ls /etc/apt/sources.list.d/tailscale.list.bak-* >/dev/null
+    ! compgen -G '/etc/apt/sources.list.d/tailscale.list*.bak-*' || false
     [ ! -e /var/lib/tailscale ]
     ! ls -d /var/lib/tailscale.bak-* 2>/dev/null || false
     calls | grep -q 'DPkg::Lock::Timeout=120'
@@ -47,6 +50,7 @@ installed() {
     installed
     run s here --dry-run
     [ "$status" -eq 0 ]
+    [ ! -e "$STATE" ]
     ! calls | grep -q apt-get || false
     [ -e /etc/apt/sources.list.d/tailscale.list ]
 }
@@ -60,13 +64,14 @@ installed() {
 @test "remove-tailscale:restore 沒有備份時失敗並說明原因" {
     run s restore
     [ "$status" -ne 0 ]
-    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*(備份|記錄|紀錄)|(備份|記錄|紀錄).*不存在 ]]
 }
 
 @test "remove-tailscale:here 建立 restore 備份但不保存節點金鑰" {
     installed
     echo fake-node-key > /var/lib/tailscale/tailscaled.state
     s here
+    [ "$(stat -c %a "$STATE")" = 700 ]
     [ -n "$(find "$STATE" -type f -print -quit)" ]
     ! grep -rq fake-node-key "$STATE" || false
 }
@@ -104,12 +109,20 @@ installed() {
     calls | grep -q '^systemctl enable --now tailscaled'
 }
 
-@test "remove-tailscale:原本沒安裝時 restore 不安裝" {
+@test "remove-tailscale:沒安裝時只處理套件來源，restore 不安裝" {
+    list=/etc/apt/sources.list.d/tailscale.list
+    echo old > "$list"
+    echo saved > "$list.save"
     s here
-    : > "$T/log/calls"
+    [ ! -e "$list" ]
+    [ ! -e "$list.save" ]
+    ! compgen -G "$list*.bak-*" || false
     run s restore
     [ "$status" -eq 0 ]
-    ! calls | grep -q '^apt-get ' || false
+    [ "$(cat "$list")" = old ]
+    [ "$(cat "$list.save")" = saved ]
+    ! calls | grep -Eq '^(apt-get|systemctl) ' || false
+    [ ! -e "$STATE" ]
 }
 
 @test "remove-tailscale:非 root 執行 restore 要求 root" {
@@ -121,12 +134,20 @@ installed() {
 
 @test "remove-tailscale:來源是相對路徑符號連結時 restore 還原連結" {
     installed
-    mv /etc/apt/sources.list.d/tailscale.list /etc/apt/sources.list.d/tailscale.list.real
+    list=/etc/apt/sources.list.d/tailscale.list
+    cp "$list" "$T/before"
+    chmod 640 "$list"
+    mv "$list" "$list.real"
     ln -s tailscale.list.real /etc/apt/sources.list.d/tailscale.list
     s here
-    mv /etc/apt/sources.list.d/tailscale.list.bak-* "$T/" 2>/dev/null || true
+    [ ! -L "$list" ]
+    echo changed > "$list.real"
+    chmod 600 "$list.real"
     run s restore
     [ "$status" -eq 0 ]
     [ -L /etc/apt/sources.list.d/tailscale.list ]
     [ "$(readlink /etc/apt/sources.list.d/tailscale.list)" = tailscale.list.real ]
+    cmp "$T/before" "$list"
+    [ "$(stat -Lc %a "$list")" = 640 ]
+    [ ! -e "$STATE" ]
 }

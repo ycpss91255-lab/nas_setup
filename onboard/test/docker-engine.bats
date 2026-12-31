@@ -199,7 +199,7 @@ stub_extra_key() {
     ! calls | grep -q '^apt-get' || false
 }
 
-@test "docker-engine：舊格式的 zz-test-docker.list 移到 /var/backups，只留 deb822 的來源" {
+@test "docker-engine：舊格式的 zz-test-docker.list 直接刪除，只留 deb822 的來源" {
     export FAKE_INSTALLED=docker-ce,docker-ce-cli,containerd.io,docker-buildx-plugin,docker-compose-plugin,docker-ce-rootless-extras
     echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu jammy stable' > /etc/apt/sources.list.d/zz-test-docker.list
     echo 'deb https://example.org/other stable main' > /etc/apt/sources.list.d/zz-test-other.list
@@ -208,7 +208,8 @@ stub_extra_key() {
     [ "$status" -eq 0 ]
     [ ! -e /etc/apt/sources.list.d/zz-test-docker.list ]
     [ -e /etc/apt/sources.list.d/zz-test-other.list ]
-    [ -f "/var/backups/docker-apt-${T##*/}/zz-test-docker.list" ]
+    ! compgen -G '/var/backups/docker-apt-*' || false
+    [ -z "$(find /etc/apt -name '*.bak-*' -print -quit)" ]
     [ -f "$SRC" ]
 }
 
@@ -484,7 +485,8 @@ assert_pin_unchanged_on_rerun() {
     run bash "$S" here
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^apt-get update')" -eq 2 ]
-    [[ "$output" == *"$LEGACY"*"/var/backups/docker-apt-"* ]]
+    [ ! -e "$LEGACY" ]
+    ! compgen -G '/var/backups/docker-apt-*' || false
 }
 
 @test "docker-engine：新舊來源並存時，check 列出所有舊檔，執行 here 後通過" {
@@ -528,7 +530,7 @@ assert_pin_unchanged_on_rerun() {
 @test "docker-engine:restore 沒有備份時失敗並說明原因" {
     run bash "$S" restore
     [ "$status" -ne 0 ]
-    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*備份|備份.*不存在 ]]
+    [[ "$output" =~ (沒有|找不到|尚無|無可用|未找到).*(備份|記錄|紀錄)|(備份|記錄|紀錄).*不存在 ]]
 }
 
 @test "docker-engine:here 建立 restore 備份，重跑後還原最初的來源、金鑰與 pin，保留既有套件" {
@@ -541,6 +543,7 @@ assert_pin_unchanged_on_rerun() {
     echo old-key > "$KEY"
     echo old-pin > "$PIN"
     bash "$S" here
+    [ "$(stat -c %a "$STATE")" = 700 ]
     [ -n "$(find "$STATE" -type f -print -quit)" ]
     bash "$S" here
     : > "$T/log/calls"
@@ -604,6 +607,8 @@ assert_pin_unchanged_on_rerun() {
     official_installed
     mkdir -p /etc/apt/keyrings
     echo old-key > "$T/real-key"
+    chmod 640 "$T/real-key"
+    cp "$T/real-key" "$T/before"
     ln -sfn "$T/real-key" "$KEY"
     legacy=/etc/apt/sources.list.d/zz-test-docker.list
     echo 'deb https://download.docker.com/linux/ubuntu noble stable' > "$T/real-list"
@@ -613,7 +618,23 @@ assert_pin_unchanged_on_rerun() {
     [ "$status" -eq 0 ]
     [ -L "$KEY" ]
     [ "$(readlink "$KEY")" = "$T/real-key" ]
-    [ "$(cat "$T/real-key")" = old-key ]
+    cmp "$T/before" "$KEY"
+    [ "$(stat -Lc %a "$KEY")" = 640 ]
     [ -L "$legacy" ]
     [ "$(readlink "$legacy")" = "$T/real-list" ]
+    [ ! -e "$STATE" ]
+}
+
+@test "docker-engine:已是目標狀態時不重寫金鑰、來源與 pin，也沒有可還原的記錄" {
+    official_installed
+    export FAKE_INSTALLED="$FAKE_INSTALLED,ca-certificates,curl,gpg"
+    bash "$S" here
+    rm -rf "$STATE"
+    touch -t 200001010000 "$KEY" "$SRC" "$PIN"
+    before="$(stat -c '%i %y' "$KEY" "$SRC" "$PIN")"
+    bash "$S" here
+    [ "$(stat -c '%i %y' "$KEY" "$SRC" "$PIN")" = "$before" ]
+    [ ! -e "$STATE" ]
+    run bash "$S" restore
+    [ "$status" -ne 0 ]
 }
