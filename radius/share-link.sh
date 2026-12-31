@@ -52,8 +52,8 @@ action=${args[0]:-}
 target=${args[1]:-}
 case $action in
     create|revoke)
-        [[ ${#args[@]} == 2 && -n $target && ${#target} -le 64 && ! $target =~ [[:cntrl:]] ]] ||
-            die "名稱須為 1–64 字元且不可含控制字元"
+        [[ ${#args[@]} == 2 && -n $target && ! $target =~ [[:cntrl:]] ]] ||
+            die "名稱不可為空或含控制字元"
         if [[ $action == create && $target =~ ^[0-9a-f]{32}$ ]]; then
             die "名稱不可與 ssid 格式相同"
         fi ;;
@@ -88,11 +88,13 @@ NAS_PYTHON=${NAS_PYTHON:-/usr/local/Python3/bin/python3}
 [[ $SHARE_PATH == /* && ! $SHARE_PATH =~ [[:cntrl:]] ]] || die "SHARE_PATH 格式錯誤"
 [[ $LINK_DB == /* && $LINK_DB != *..* && ! $LINK_DB =~ [[:cntrl:]] ]] || die "LINK_DB 格式錯誤"
 [[ $SYSLOG_HOST =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "SYSLOG_HOST 格式錯誤"
+if [[ ${SYSLOG_HOST,,} =~ ^(127(\.[0-9]{1,3}){3}|localhost(\.localdomain)?|0(\.0){3})$ ]]; then
+    die "SYSLOG_HOST 不可是本機位址，請填 NAS 的區網 IP"
+fi
 [[ $SYSLOG_PORT =~ ^[1-9][0-9]{0,4}$ && $SYSLOG_PORT -le 65535 ]] || die "SYSLOG_PORT 格式錯誤"
 [[ ! $NAS_PYTHON =~ [[:cntrl:]] && $NAS_PYTHON != -* ]] || die "NAS_PYTHON 格式錯誤"
 [[ -n ${USER:-} && ! $USER =~ [[:cntrl:]] ]] || die "USER 格式錯誤"
 [[ -f $password_file && -r $password_file ]] || die "讀不到管理員密碼檔"
-[[ $(stat -Lc %a -- "$password_file") =~ ^[46]00$ ]] || die "密碼檔權限須為 600 或 400"
 admin_pw=
 IFS= read -r admin_pw < "$password_file" || [[ -n $admin_pw ]] || die "密碼檔為空"
 [[ -n $admin_pw ]] || die "密碼檔第一行為空"
@@ -135,15 +137,7 @@ if [[ $(xml_field authPassed) != 1 ]]; then
     fi
     die "登入 NAS 失敗($user),不重試"
 fi
-logout() {
-    printf %s "$sid" |
-        curl -q -sfk --max-time 30 --data-urlencode sid@- \
-            --data "logout=1&del_client=1&user=$user" "$base/authLogout.cgi" >/dev/null ||
-        printf '警告:登出 NAS 失敗\n' >&2
-    return 0
-}
 sid=$(xml_field authSid)
-trap logout EXIT
 [[ $sid =~ ^[A-Za-z0-9]+$ ]] || die "登入 NAS 回傳的 SID 無效"
 
 program=$(cat <<'PY'
@@ -190,7 +184,8 @@ def current_links():
             key = row["ssid"]
             if not ssid_pattern.fullmatch(key):
                 fail("分享清單含無效 ssid")
-            links[key] = (int(row["expire_time"]), row.get("filename"))
+            expiry = row.get("expire_time")
+            links[key] = (None if expiry in (None, "") else int(expiry), row.get("filename"))
         if len(links) == total:
             return links
         if not rows or start + 100 >= total:
@@ -279,6 +274,7 @@ def create():
         url = result.get("host") or links[0]["link_url"]
         if (result["status"] != 1 or str(result["option"]) != "1" or
                 not isinstance(links, list) or len(links) != 1 or links[0]["filename"] != path or
+                links[0]["ssid"] != key or links[0]["link_url"] != url or
                 not url.startswith("https://") or
                 "/smartshare/" not in url or not url.isprintable() or
                 type(expiry) is not int or abs(expiry - (time.time() + int(days) * 86400)) > 3600):
@@ -315,7 +311,7 @@ def list_or_revoke():
             fail("找不到 {} 的連結".format(target))
         if len(matches) > 1:
             for k in matches:
-                print(k, "到期", datetime.datetime.fromtimestamp(links[k]), file=sys.stderr)
+                print(k, "到期", "無期限" if links[k] is None else datetime.datetime.fromtimestamp(links[k]), file=sys.stderr)
             fail("有多條同名連結，請改用 ssid 撤銷")
         key = matches[0]
     if delete(key):
@@ -374,7 +370,12 @@ case $action in
         fi
         printf '到期\t發給誰\tssid\n'
         while IFS=$'\t' read -r ssid expiry name; do
-            printf '%s\t%s\t%s\n' "$(date -d "@$expiry" '+%Y-%m-%d %H:%M')" "${name:-(未記錄)}" "$ssid"
+            if [[ $expiry == None ]]; then
+                expiry=無期限
+            else
+                expiry=$(date -d "@$expiry" '+%Y-%m-%d %H:%M')
+            fi
+            printf '%s\t%s\t%s\n' "$expiry" "${name:-(未記錄)}" "$ssid"
         done <<< "$result" ;;
     revoke)
         ssid=${result%%$'\t'*}

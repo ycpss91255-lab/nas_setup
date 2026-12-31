@@ -94,7 +94,7 @@ bash radius/wifi-allow.sh add <MAC> "<裝置名稱>" <帳號>
 
 ## 新人分享連結
 
-管理員可以為每位新人建立一條連結，只分享 Wi-Fi 設定包資料夾。下載需要密碼，不能上傳，預設 7 天後由 NAS 自動讓連結失效。發給誰的對應表存在 NAS 本機。建立和撤銷都會記到 NAS syslog，不寄信。
+管理員可以為每位新人建立一條連結，只分享新人資料資料夾。下載需要密碼，不能上傳，預設 7 天後由 NAS 自動讓連結失效。發給誰的對應表存在 NAS 本機。建立和撤銷都會記到 NAS syslog，不寄信。
 
 ### 第一次設定
 
@@ -114,7 +114,7 @@ chmod 600 YOUR_WORK_DIR/share-link.conf
 ssh YOUR_NAS_SSH 'mkdir -p YOUR_DIR && chmod 700 YOUR_DIR'
 ```
 
-將管理員密碼存到獨立檔案的第一行，限制檔案權限。
+將管理員密碼存到獨立檔案的第一行，建議限制檔案權限。
 
 ```bash
 chmod 600 YOUR_WORK_DIR/YOUR_PASSWORD_FILE
@@ -127,7 +127,7 @@ chmod 600 YOUR_WORK_DIR/YOUR_PASSWORD_FILE
 | `NAS_SSH` | 工作站可連到 NAS 的 SSH 別名 |
 | `NAS_USER` | NAS 管理員帳號 |
 | `NAS_PW_FILE` | 工作站上的密碼檔路徑，也可用 `--password-file FILE` 覆蓋 |
-| `SHARE_PATH` | File Station 裡 Wi-Fi 設定包資料夾的路徑，例如 `/YOUR_SHARE/YOUR_FOLDER/wifi` |
+| `SHARE_PATH` | File Station 裡的新人資料資料夾的路徑，例如 `/YOUR_SHARE/新人資料` |
 | `LINK_DB` | NAS 上對應表的絕對路徑。先建立只有管理員能讀寫的持久目錄，避開分享資料夾和 `/tmp` |
 | `SYSLOG_HOST`、`SYSLOG_PORT` | syslog 伺服器位址與 TCP 連接埠，預設 514。紀錄由 NAS 送出，須能從 NAS 本機解析 `SYSLOG_HOST` 並連到指定連接埠 |
 | `NAS_PYTHON` | NAS 上的 Python 3 執行檔路徑，刪除此行則使用 `/usr/local/Python3/bin/python3` |
@@ -160,7 +160,7 @@ bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf revoke "YOUR_NA
 bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf revoke YOUR_SSID
 ```
 
-每次執行只嘗試登入一次，失敗就停。腳本不支援開啟兩步驟驗證的帳號。若看到 syslog 傳送警告，畫面上顯示的建立或撤銷已完成，請勿重複操作。
+每次執行只嘗試登入一次，失敗就停。腳本不支援開啟兩步驟驗證的帳號。若看到 syslog 傳送警告，畫面上顯示的建立或撤銷已完成，請勿重複操作。腳本不呼叫登出，避免把已登入的 NAS 網頁工作階段一起登出。
 
 ## 為什麼不用 NAS 內建的 RADIUS
 
@@ -830,7 +830,7 @@ bash wifi-setup-linux.sh --remove
 | `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
 | `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
-| `share-link.sh` | 建立、列出與撤銷新人的 Wi-Fi 設定包下載連結 |
+| `share-link.sh` | 建立、列出與撤銷新人資料資料夾的下載連結 |
 | `share-link.conf.example` | 新人分享連結的站點設定範例 |
 | `conf/start.sh` | 容器啟動時讀取 `wifi-mode.conf`，檢查白名單 `wifi-macs.csv` 並轉成 FreeRADIUS 的格式(有不合法的行就停下，說明第幾行),把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
