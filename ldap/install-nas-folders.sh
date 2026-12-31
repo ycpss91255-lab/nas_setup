@@ -384,6 +384,7 @@ write_fstab() {
         warn "$FSTAB 原本就沒有通過 findmnt --verify(不是這次造成的),請檢查"
     fi
     mv "$tmp" "$target"
+    write_conf
     # drop mounts that are not in the config any more or point to another NAS
     for m in "${old[@]}"; do
         keep=0; src="$(live_source "$m")"
@@ -579,7 +580,6 @@ install_tool() {
     apt_q install nfs-common
 
     write_fstab
-    write_conf
     write_hook
     write_pam
     test_mounts || die "掛載有問題,登入設定已裝好,修好 NAS 端後重新登入即可"
