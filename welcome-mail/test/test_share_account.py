@@ -25,6 +25,17 @@ RIGHTS = dict(AFP=0, FTP=0, SAMBA=0, WEBDAV=0, WFM=1, QsyncServer=0)
 OK = "<QDocRoot><result>0</result></QDocRoot>"
 
 
+class NasPythonTest(unittest.TestCase):
+    def test_import_without_modules_missing_on_nas(self):
+        program = ("import sys\n"
+                   "for name in ('argparse', 'getopt', 'pathlib', 'pyexpat', 'secrets'):\n"
+                   "    sys.modules[name] = None\n"
+                   "import share_account\n")
+        result = subprocess.run([sys.executable, "-B", "-S", "-c", program], stderr=subprocess.PIPE, text=True,
+                                cwd=Path(share_account.__file__).parent)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ShareAccountTest(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
