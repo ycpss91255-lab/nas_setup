@@ -27,7 +27,7 @@ table {
 th, td {
     border: 1px solid #ccc;
     padding: 4pt;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
 }
 
 img {
