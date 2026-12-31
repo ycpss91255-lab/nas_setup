@@ -207,22 +207,22 @@ EOF
     ! grep -aq '^<>' "$S/received" || false
 }
 
-@test "升級時連 syslog.socket 一起停，舊 rsyslog 不會被喚醒寫暫存" {
-    install_syslog
-    sed -i 's/<%\$\.nas_pri%>/<%PRI%>/' /etc/rsyslog.d/90-nas-syslog.conf
+@test "舊版升級與改目的地時都不停 rsyslog 或 syslog.socket,只 restart rsyslog" {
+    receiver_start
+    write_legacy_conf
     systemctl restart rsyslog
     : > "$S/calls"
-    receiver_start
     install_syslog
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.2 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -eq 0 ]
     cat "$S/calls"
-    grep -nE '^stop( .*)? syslog\.socket( |$)' "$S/calls"
-    s="$(grep -nE '^stop( .*)? syslog\.socket( |$)' "$S/calls" | head -n1 | cut -d: -f1)"
-    r="$(grep -nE '^(re)?start( .*)? rsyslog' "$S/calls" | tail -n1 | cut -d: -f1)"
-    [ -n "$r" ] && [ "$s" -lt "$r" ]
-    ! grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf || false
+    ! grep -qE '^stop( |$)' "$S/calls" || false
+    [ "$(grep -cE '^restart rsyslog$' "$S/calls")" -eq 2 ]
+    grep -q 'target="127.0.0.2"' /etc/rsyslog.d/90-nas-syslog.conf
 }
 
-@test "停掉 rsyslog 後換設定途中失敗，還原舊設定並重新啟動 rsyslog" {
+@test "換設定途中失敗，還原舊設定並重新啟動 rsyslog" {
     install_syslog
     sed -i 's/<%\$\.nas_pri%>/<%PRI%>/' /etc/rsyslog.d/90-nas-syslog.conf
     cp -a /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
@@ -238,7 +238,6 @@ F
     run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
     echo "$output"
     [ "$status" -ne 0 ]
-    grep -q 'stop' "$S/calls"
     rm -f "$S/install"
     cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
     p="$(cat /run/rsyslogd.pid)"
