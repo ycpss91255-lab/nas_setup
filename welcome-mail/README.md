@@ -32,7 +32,7 @@
 
 ## 安裝與檢查
 
-在本目錄執行。
+在本目錄執行。所有指令都必須明確指定 `--nas`，必填參數不能用同名環境變數代替。`SSH` 環境變數仍可指定連線指令。下方安裝範例中，除了 `--nas`，其餘參數僅限 `install` 使用。
 
 ```sh
 bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \

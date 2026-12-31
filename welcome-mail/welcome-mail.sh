@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset NAS SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH
 action=${1:-}
 case "$action" in
     install|check|remove|send) shift ;;
@@ -15,6 +16,7 @@ fi
 while (($#)); do
     case "$1" in
         --nas|--syslog-host|--ldap-base|--ldap-uri|--ldap-ca-file|--ldap-password-file|--ldap-bind-user|--share-user|--share-password-file|--share-path)
+            [[ $1 == --nas || $action == install ]] || { echo "Unknown option $1" >&2; exit 2; }
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
