@@ -700,6 +700,21 @@ phase_cleanup() {
     PHASE_DIR=""
 }
 
+phase_abort() {
+    local st
+    if [ "$ONE" -eq 1 ] && [ -n "${PHASE_DIR:-}" ]; then
+        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        case "$st" in
+            inactive|failed) ;;
+            *)
+                ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -f $PHASE_DIR/bind" </dev/null >/dev/null 2>&1 || true
+                ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
+                PHASE_DIR="" ;;
+        esac
+    fi
+    phase_cleanup
+}
+
 phase_end() {
     local target="$1" rd="$2" info st exec_start=""
     if [ "$ONE" -eq 0 ] || [ "$FOLLOW_RC" -eq 0 ]; then phase_cleanup; return 0; fi
@@ -747,7 +762,7 @@ remote_main() {
         return 0
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
-    trap 'phase_cleanup; cleanup' EXIT
+    trap 'phase_abort; cleanup' EXIT
     if [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
         run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"
