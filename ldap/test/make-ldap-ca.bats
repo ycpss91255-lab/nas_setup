@@ -68,7 +68,7 @@ fake_id() {
     mk --dns nas.example.org
     openssl x509 -in "$OUT/ca.pem" -noout -ext basicConstraints | grep -q 'CA:TRUE'
     openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3649*86400))
-    ! openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3651*86400))
+    ! openssl x509 -in "$OUT/ca.pem" -noout -checkend $((3651*86400)) || false
     openssl x509 -in "$OUT/server.pem" -noout -ext basicConstraints | grep -q 'CA:FALSE'
     openssl x509 -in "$OUT/server.pem" -noout -ext extendedKeyUsage | grep -q 'TLS Web Server Authentication'
     [ "$(openssl x509 -in "$OUT/server.pem" -noout -subject -nameopt RFC2253)" = "subject=CN=nas.example.org" ]

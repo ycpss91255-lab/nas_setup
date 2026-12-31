@@ -31,7 +31,7 @@ teardown() {
     run bash /repo/ldap/remove-nas-folders.sh here
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q 'nas-folders' /etc/fstab
+    ! grep -q 'nas-folders' /etc/fstab || false
     for l in nas-home nas-lab-share nas-public-share nas-compat; do [ ! -L "/home/u1/$l" ]; done
     [ -d /home/u1/keep ]
     [ ! -e /etc/nas-folders.conf ]

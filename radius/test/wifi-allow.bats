@@ -451,7 +451,7 @@ writes() { [ -f "$T/notion.log" ] || { echo 0; return; }; grep -cv '"/v1/data_so
     [ "$(notion_page p-laptop)" = "筆電, 新|個人裝置|02:00:00:00:00:0c|usera|Wi-Fi|True|keep|False" ]
     [ "$(notion_page p-eth)" = "nuc-a eth0|網路孔|02:00:00:00:00:0e||Ethernet|False|keep|False" ]
     [ "$(notion_page p-host)" = "host-a|設備||||False|keep|False" ]
-    ! grep -q '"/v1/pages"' "$T/notion.log"
+    ! grep -q '"/v1/pages"' "$T/notion.log" || false
     grep -q '"version": "2025-09-03"' "$T/notion.log"
 }
 
@@ -495,7 +495,7 @@ writes() { [ -f "$T/notion.log" ] || { echo 0; return; }; grep -cv '"/v1/data_so
     printf '\357\273\277MAC,名稱,使用者,類別\r\n02-00-00-00-00-F1,new,usera,個人裝置\r\n' > "$T/nas/wifi-macs.csv"
     fake_notion
     w sync-to-notion
-    ! grep -iE 'password|passwd|密碼' "$T/notion.log"
+    ! grep -iE 'password|passwd|密碼' "$T/notion.log" || false
     ! grep -q fake-token "$T/ssh.log"
 }
 

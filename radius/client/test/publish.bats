@@ -44,7 +44,7 @@ check_paths() {
 }
 
 @test "publish-kit.sh 沒有註解,--help 顯示用法" {
-    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$P"
+    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$P" || false
     run bash "$P" --help
     [ "$status" -eq 0 ]
     [[ "$output" == *管理員用/SHA256SUMS* ]]
