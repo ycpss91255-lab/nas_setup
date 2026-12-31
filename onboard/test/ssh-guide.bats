@@ -27,7 +27,8 @@ case "$dest" in
         echo "$*" >> "$T/nas-command"
         PATH="$T/remote:$PATH" exec sh -c "$*" ;;
     dest-z)
-        PATH="$T/remote-run:$PATH" exec sh -c "$*" ;;
+        cmd="$*"
+        PATH="$T/remote-run:$PATH" exec sh -c "${cmd//\/etc\/sssd/$T/sssd}" ;;
     dest-x|dest-y)
         cat > "$T/$dest.stdin"
         cat "$T/$dest.conf" ;;
@@ -50,6 +51,21 @@ guide() { bash "$script" "$@"; }
     [[ "$output" == *collect* && "$output" == *build* && "$output" == *publish* ]]
 }
 
+@test "ssh-guide --help 說明新檔名與必要選項" {
+    run guide --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *README.md* && "$output" == *README.pdf* ]]
+    [[ "$output" == *--gid-host* && "$output" != *"[--gid-host"* && "$output" != *--ssh-opt* ]]
+}
+
+@test "README 說明發布需要 PDF 並示範指定 --gid-host" {
+    local doc
+    doc=$(sed -n '/^### 分組製作 SSH 連線說明$/,/^##/p' "$BATS_TEST_DIRNAME/../README.md")
+    [[ "$doc" == *README.md* && "$doc" == *README.pdf* ]]
+    grep -Ei '(publish|發布).*(需|須|要).*PDF|PDF.*才能(發布| publish)' <<< "$doc"
+    grep -E 'ssh-guide.sh publish .*--gid-host ' <<< "$doc"
+}
+
 collect() {
     guide collect --hosts "$T/hosts" "$@" 2>"$T/err"
 }
@@ -62,13 +78,12 @@ hosts() {
 
 @test "collect 依目的地讀取設定，保留主機名稱，無密碼檔時直接讀取" {
     hosts
-    run collect --ssh-opt -T --ssh-opt -q
+    run collect
     [ "$status" -eq 0 ]
     [ "$output" = $'host-a\tgrp-a,grp-b\nhost-b\tgrp-b' ]
     [ "$(wc -l < "$T/ssh")" -eq 2 ]
     while read -r line; do
-        [[ "$line" == *"-o BatchMode=yes"*"-o ConnectTimeout=5"*"-T -q "* ]]
-        [[ "$line" == *"sh -c 'cat /etc/sssd/sssd.conf; cat /etc/sssd/conf.d/*.conf 2>/dev/null; true'"* ]]
+        [[ "$line" == *"-o BatchMode=yes"*"-o ConnectTimeout=5"*" -- "* ]]
         [[ "$line" != *sudo* ]]
     done < "$T/ssh"
 }
@@ -81,7 +96,7 @@ hosts() {
     [ "$status" -eq 0 ]
     cmp "$T/expected" "$T/dest-x.stdin"
     cmp "$T/expected" "$T/dest-y.stdin"
-    [ "$(grep -Fc "sudo -S -p '' sh -c 'cat /etc/sssd/sssd.conf; cat /etc/sssd/conf.d/*.conf 2>/dev/null; true'" "$T/ssh")" -eq 2 ]
+    [ "$(grep -Fc "sudo -S -p '' sh -c " "$T/ssh")" -eq 2 ]
     ! grep -E 'sudo -n|test secret' "$T/ssh" || false
 }
 
@@ -94,6 +109,13 @@ hosts() {
     [ "$output" = $'host-b\tgrp-b' ]
     grep -Fq '略過 host-c:' "$T/err"
     grep -Fq '略過 host-a:' "$T/err"
+}
+
+@test "collect 拒絕 --ssh-opt" {
+    hosts
+    run collect --ssh-opt -T
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/ssh" ]
 }
 
 template() {
@@ -120,13 +142,31 @@ build() {
     template
     mkdir -p "$T/out/old" "$T/out/b"
     echo keep > "$T/out/old/file"
-    echo stale > "$T/out/b/連線說明.md"
+    echo stale > "$T/out/b/README.md"
     run build
     [ "$status" -eq 0 ]
     grep -Fq '範本沒有 host-e' "$T/err"
-    diff -u <(sed '/^| host-[bd] /d' "$T/template") "$T/out/team-1/連線說明.md"
-    diff -u <(sed '/^| host-[ad] /d' "$T/template") "$T/out/b/連線說明.md"
+    diff -u <(sed '/^| host-[bd] /d' "$T/template") "$T/out/team-1/README.md"
+    diff -u <(sed '/^| host-[ad] /d' "$T/template") "$T/out/b/README.md"
     [ "$(cat "$T/out/old/file")" = keep ]
+}
+
+@test "build 保留代號資料夾內的其他檔案" {
+    template
+    mkdir -p "$T/out/b/sub"
+    echo keep > "$T/out/b/notes.md"
+    echo keep > "$T/out/b/sub/file"
+    run build
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/out/b/notes.md")" = keep ]
+    [ "$(cat "$T/out/b/sub/file")" = keep ]
+}
+
+@test "build 表格中途有資料行缺少開頭直線時失敗" {
+    template
+    sed -i 's/^| host-b/host-b/' "$T/template"
+    run build
+    [ "$status" -ne 0 ]
 }
 
 @test "build 群組只有範本外的主機時失敗" {
@@ -159,6 +199,7 @@ set -euo pipefail
 mkdir "$T/pdf"
 cd "$T/pdf"
 tar -xf -
+find . -type f | sort > "$T/sent"
 shopt -s globstar
 files=()
 for md in **/*.md; do
@@ -166,19 +207,27 @@ for md in **/*.md; do
     cp "$md" "${md%.md}.pdf"
     files+=("${md%.md}.pdf")
 done
-tar -cf - "${files[@]}"
+mkdir -p old
+echo extra > old/README.pdf
+echo extra > b/other.pdf
+tar -cf - "${files[@]}" old/README.pdf b/other.pdf
 SH
     chmod +x "$T/bin/convert-guide"
 }
 
-@test "build 將輸出目錄所有 Markdown 以相對路徑送去轉檔並解回 PDF" {
+@test "build 只轉換對照檔中的 README.md 並只解回對應的 README.pdf" {
     template
     converter
-    mkdir -p "$T/out/old"
-    echo keep > "$T/out/old/other.md"
+    mkdir -p "$T/out/old" "$T/out/b"
+    echo keep > "$T/out/old/README.md"
+    echo keep > "$T/out/b/other.md"
+    echo stale > "$T/out/b/README.pdf"
     run build --pdf-cmd convert-guide
     [ "$status" -eq 0 ]
-    for name in team-1/連線說明 b/連線說明 old/other; do
+    [ "$(cat "$T/sent")" = $'./b/README.md\n./team-1/README.md' ]
+    [ ! -e "$T/out/old/README.pdf" ]
+    [ ! -e "$T/out/b/other.pdf" ]
+    for name in team-1/README b/README; do
         cmp "$T/out/$name.md" "$T/out/$name.pdf"
     done
 }
@@ -186,30 +235,23 @@ SH
 @test "build 轉檔成功但少一份 PDF 時失敗" {
     template
     converter
-    run build --pdf-cmd 'convert-guide b/連線說明.md'
+    mkdir -p "$T/out/b"
+    echo stale > "$T/out/b/README.pdf"
+    run build --pdf-cmd 'convert-guide b/README.md'
     [ "$status" -ne 0 ]
-    [ -f "$T/pdf/team-1/連線說明.pdf" ]
+    [ -f "$T/pdf/team-1/README.pdf" ]
 }
 
 nas() {
     mkdir -p "$T/dest/old"
-    echo keep > "$T/dest/old/連線說明.md"
+    echo keep > "$T/dest/old/README.md"
     for code in team-1 b old; do
         mkdir -p "$T/out/$code"
         for ext in md pdf; do
-            echo "$code $ext" > "$T/out/$code/連線說明.$ext"
+            echo "$code $ext" > "$T/out/$code/README.$ext"
         done
     done
-    cat > "$T/remote/getent" <<'SH'
-#!/bin/bash
-set -euo pipefail
-echo "$*" >> "$T/getent"
-case "$*" in
-    'group grp-a') echo 'grp-a:x:4101:' ;;
-    'group grp-b') [ ! -f "$T/missing" ] || exit 2; echo 'grp-b:x:4102:' ;;
-    *) exit 2 ;;
-esac
-SH
+    printf 'grp-b:x:5202:\ngrp-a:x:5201:\n' > "$T/groups"
     cat > "$T/remote/setfacl" <<'SH'
 #!/bin/bash
 set -euo pipefail
@@ -224,7 +266,7 @@ publish() {
 
 @test "publish --dry-run 列出各代號的權限設定，不連線也不處理舊代號" {
     nas
-    run publish --dry-run
+    run publish --dry-run --gid-host host-gid
     [ "$status" -eq 0 ]
     [ ! -e "$T/ssh" ]
     [[ "$output" == *team-1* && "$output" == *grp-a* && "$output" == *grp-b* ]]
@@ -237,7 +279,7 @@ publish() {
     done
     [[ "$output" == *"chmod 700"* && "$output" == *"chmod 600"* ]]
     echo "team-1=grp-a" > "$T/map"
-    run publish --dry-run
+    run publish --dry-run --gid-host host-gid
     [ "$status" -eq 0 ]
     [ ! -e "$T/ssh" ]
     [[ "$output" == *grp-a* && "$output" != *grp-b* ]]
@@ -248,34 +290,45 @@ check_access() {
     [ "$(stat -c %a "$dir")" = 700 ]
     grep -E "(^|[ /])$code(/| |$)" "$T/acl" > "$T/$code.acl"
     grep -Eq -- ' -[^ ]*b( |$)' "$T/$code.acl"
-    grep -F "g:grp-admin:r-x,g:$gid:r-x" "$T/$code.acl" | grep -Eq -- ' -m '
-    grep -E -- '( -[dm]*d[dm]* |default:|d:g:)' "$T/$code.acl" | grep -Fq "g:$gid:r-x"
+    local acl="u::rwx,g::---,o::---,g:grp-admin:r-x,g:$gid:r-x"
+    grep -Fxq -- "$T/dest -m $acl ./$code" "$T/$code.acl"
+    grep -Fq -- " -d -m $acl ./$code" "$T/$code.acl"
     for ext in md pdf; do
-        cmp "$T/out/$code/連線說明.$ext" "$dir/連線說明.$ext"
-        [ "$(stat -c %a "$dir/連線說明.$ext")" = 600 ]
-        grep -F "連線說明.$ext" "$T/$code.acl" | grep -Fq "g:grp-admin:r--,g:$gid:r--"
+        cmp "$T/out/$code/README.$ext" "$dir/README.$ext"
+        [ "$(stat -c %a "$dir/README.$ext")" = 600 ]
+        grep -F "README.$ext" "$T/$code.acl" | grep -Fq -- " -m u::rw-,g::---,o::---,g:grp-admin:r--,g:$gid:r--"
     done
 }
 
-@test "publish 一次 ssh 傳送兩份指南，依 NAS gid 設定目錄、預設及檔案 ACL" {
+@test "publish 只刪除對照檔內各代號的兩個舊檔" {
     nas
-    run publish --admin-group grp-admin
+    for code in team-1 b old; do
+        mkdir -p "$T/dest/$code"
+        for file in 連線說明.md 連線說明.pdf 連線說明.md.bak other.pdf; do
+            echo keep > "$T/dest/$code/$file"
+        done
+    done
+    run publish --gid-host host-gid
     [ "$status" -eq 0 ]
-    [ "$(cat "$T/connections")" = host-nas ]
-    grep -Fxq 'group grp-a' "$T/getent"
-    grep -Fxq 'group grp-b' "$T/getent"
-    check_access team-1 4101
-    check_access b 4102
-    [ "$(cat "$T/dest/old/連線說明.md")" = keep ]
-    [ ! -e "$T/dest/old/連線說明.pdf" ]
+    for code in team-1 b; do
+        [ ! -e "$T/dest/$code/連線說明.md" ]
+        [ ! -e "$T/dest/$code/連線說明.pdf" ]
+        [ "$(cat "$T/dest/$code/連線說明.md.bak")" = keep ]
+        [ "$(cat "$T/dest/$code/other.pdf")" = keep ]
+    done
+    for ext in md pdf; do
+        [ "$(cat "$T/dest/old/連線說明.$ext")" = keep ]
+    done
+    [ "$(cat "$T/dest/old/README.md")" = keep ]
+    [ ! -e "$T/dest/old/README.pdf" ]
 }
 
-@test "publish --gid-host 一次查詢所有群組，NAS 指令直接使用數字 gid" {
+@test "publish --gid-host 一次查詢所有群組，NAS 使用數字 gid 設定 ACL" {
     nas
-    printf 'grp-b:x:5202:\ngrp-a:x:5201:\n' > "$T/groups"
     run publish --gid-host host-gid --admin-group grp-admin
     [ "$status" -eq 0 ]
     [ "$(grep -F host-gid "$T/ssh")" = "-o BatchMode=yes -- host-gid getent group 'grp-a' 'grp-b'" ]
+    [ "$(cat "$T/connections")" = host-nas ]
     grep -Fq 5201 "$T/nas-command"
     grep -Fq 5202 "$T/nas-command"
     ! grep -Fq getent "$T/nas-command" || false
@@ -301,27 +354,62 @@ check_access() {
     [[ "$output" == *'<gid:team-1>'* && "$output" == *'<gid:b>'* ]]
 }
 
-@test "publish 查不到 gid 就停止，不以群組名稱替代" {
+@test "publish 即使預覽也必須給 --gid-host" {
     nas
-    touch "$T/missing"
     run publish
     [ "$status" -ne 0 ]
-    grep -Fxq 'group grp-b' "$T/getent"
-    if [ -e "$T/acl" ]; then
-        ! grep -Fq 'g:grp-b:' "$T/acl" || false
-    fi
+    [[ "$output" == *--gid-host* ]]
+    run publish --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--gid-host* ]]
+    [ ! -e "$T/ssh" ]
+}
+
+@test "publish 缺 README.pdf 時提示先轉檔，不連 NAS" {
+    nas
+    rm "$T/out/b/README.pdf"
+    run publish --gid-host host-gid
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"先用 --pdf-cmd 產生 PDF"* ]]
+    [ ! -e "$T/connections" ]
+}
+
+@test "publish 子資料夾是符號連結時印出錯誤並停止" {
+    nas
+    ln -s old "$T/dest/team-1"
+    run publish --gid-host host-gid
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/connections")" = host-nas ]
+    [[ "$output" == *錯誤* && "$output" == *team-1* ]]
+    [ -L "$T/dest/team-1" ]
+    [ "$(cat "$T/dest/old/README.md")" = keep ]
+    [ ! -e "$T/acl" ]
 }
 
 @test "publish 目的地不存在時失敗，不建立目的地" {
     nas
     mv "$T/dest" "$T/other"
-    run publish
+    run publish --gid-host host-gid
     [ "$status" -ne 0 ]
     [ ! -e "$T/dest" ]
 }
 
+remote_config() {
+    mkdir -p "$T/remote-run" "$T/sssd/conf.d"
+    echo 'host-c dest-z' > "$T/hosts"
+    echo 'simple_allow_groups = grp-a' > "$T/sssd/sssd.conf"
+    cat > "$T/remote-run/cat" <<'SH'
+#!/bin/bash
+for f in "$@"; do
+    [[ "$f" != */unreadable.conf ]] || exit 1
+done
+exec /bin/cat "$@"
+SH
+    chmod +x "$T/remote-run/cat"
+}
+
 @test "collect 沒有 conf.d 設定檔時仍讀到 sssd.conf 的群組" {
-    mkdir -p "$T/remote-run"
+    remote_config
     cat > "$T/remote-run/sudo" <<'SH'
 #!/bin/bash
 [ "$1" = -S ] && shift
@@ -329,19 +417,39 @@ check_access() {
 cat > /dev/null
 exec "$@"
 SH
-    cat > "$T/remote-run/cat" <<'SH'
-#!/bin/bash
-for f in "$@"; do
-    case "$f" in
-        /etc/sssd/sssd.conf) printf 'simple_allow_groups = grp-a\n' ;;
-        *) echo "cat: $f: No such file or directory" >&2; exit 1 ;;
-    esac
-done
-SH
-    chmod +x "$T/remote-run/sudo" "$T/remote-run/cat"
-    echo 'host-c dest-z' > "$T/hosts"
+    chmod +x "$T/remote-run/sudo"
     printf 'pw' > "$T/password"
-    run bash "$script" collect --hosts "$T/hosts" --password-file "$T/password"
-    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    run collect --password-file "$T/password"
+    [ "$status" -eq 0 ]
     [ "$output" = $'host-c\tgrp-a' ]
+}
+
+@test "collect 讀取 conf.d 的設定" {
+    remote_config
+    echo 'simple_allow_groups = grp-b' > "$T/sssd/conf.d/override.conf"
+    run collect
+    [ "$status" -eq 0 ]
+    [ "$output" = $'host-c\tgrp-b' ]
+}
+
+check_skipped_host() {
+    echo 'host-b dest-y' >> "$T/hosts"
+    echo 'simple_allow_groups=grp-b' > "$T/dest-y.conf"
+    run collect
+    [ "$status" -eq 3 ]
+    [ "$output" = $'host-b\tgrp-b' ]
+    grep -Fq '略過 host-c:' "$T/err"
+}
+
+@test "collect 缺少 sssd.conf 時即使 conf.d 有群組也略過主機" {
+    remote_config
+    mv "$T/sssd/sssd.conf" "$T/sssd/conf.d/override.conf"
+    check_skipped_host
+}
+
+@test "collect 任一 conf.d 設定檔讀取失敗就略過主機" {
+    remote_config
+    touch "$T/sssd/conf.d/unreadable.conf"
+    echo 'simple_allow_groups = grp-a' > "$T/sssd/conf.d/z.conf"
+    check_skipped_host
 }
