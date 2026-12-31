@@ -481,7 +481,7 @@ SAMPLE
 }
 
 @test "onboard:onboard.conf.example 每個類別都讀得進來" {
-    for c in cluster gpu jetson jump dgx; do
+    for c in cluster gpu jetson field jump dgx; do
         run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class "$c" --name node-01 --dry-run
         echo "$output"
         [ "$status" -eq 0 ]
@@ -1185,4 +1185,37 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     [ "$status" = 0 ]
     [[ "$output" == *"desktop check"* ]]
     grep -F 'desktop/install-desktop-fixes.sh here --yes' "$T/log/steps"
+}
+
+@test "onboard here:類別的 OFFLINE_DAYS 帶給 install-sssd-ldap" {
+    printf 'CLASS_field_ALLOW=grp-a\nCLASS_field_SUDO=grp-a\nCLASS_field_OFFLINE_DAYS=0\n' >> "$T/onboard.conf"
+    run h --class field --from ldap --until ldap
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q -- '--offline-days 0'
+}
+
+@test "onboard here:沒有設定 OFFLINE_DAYS 時不帶 --offline-days(預設 30 天)" {
+    run h --class cluster --from ldap --until ldap
+    [ "$status" -eq 0 ]
+    ! grep '^ldap/install-sssd-ldap.sh' "$T/log/steps" | grep -q -- '--offline-days'
+}
+
+@test "onboard:OFFLINE_DAYS 不是數字時停止，不執行任何步驟" {
+    printf 'CLASS_field_ALLOW=grp-a\nCLASS_field_SUDO=grp-a\nCLASS_field_OFFLINE_DAYS=forever\n' >> "$T/onboard.conf"
+    run h --class field
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard:範例設定的 field 類別離線不過期，和 jetson 一樣的群組與 GPU" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class field --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days 0'
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-gpu,group-jetson '
+    grep -q 'install-gpu-exporter.sh' <<< "$output"
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
+    ! grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days'
 }
