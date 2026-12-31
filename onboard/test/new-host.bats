@@ -698,3 +698,13 @@ L
     v="$(grep 'new-host.sh .*--from verify' <<< "$output")"
     [[ "$v" == *box-01* && "$v" != *box-02* ]]
 }
+
+@test "new-host:併入帳號的那一台失敗時,還沒開始的主機另外印接續指令" {
+    echo "box-01 1" > "$T/onboard-rc"
+    run two --login alice --merge-to-ldap alice
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c 'new-host.sh .*--from hostname' <<< "$output")" -eq 2 ]
+    grep 'new-host.sh .*box-01 .*--from hostname' <<< "$output" | grep -vq box-02
+    grep 'new-host.sh .*box-02 .*--from hostname' <<< "$output" | grep -vq box-01
+}
