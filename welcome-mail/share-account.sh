@@ -20,12 +20,12 @@ while (($#)); do
     [[ $2 != *[[:cntrl:]]* && $2 != *"'"* && $2 != *'"'* && $2 != *\\* && $2 != *..* ]] ||
         { echo "Invalid $1" >&2; exit 1; }
     case "$1" in
-        --nas) [[ $2 =~ ^[A-Za-z0-9._@-]+$ && $2 != -* ]] || exit 1 ;;
+        --nas) [[ $2 =~ ^[A-Za-z0-9._@-]+$ && $2 != -* ]] ;;
         --admin-user|--share-user|--deny-share)
-            [[ $2 =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || exit 1 ;;
-        --share-path) [[ $2 =~ ^/[^/]+/[^/]+ && $2/ != */./* && $2 != *//* ]] || exit 1 ;;
-        *) [[ $2 == /* ]] || exit 1 ;;
-    esac
+            [[ $2 =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] ;;
+        --share-path) [[ $2 =~ ^/[^/]+/[^/]+ && $2/ != */./* && $2 != *//* ]] ;;
+        *) [[ $2 == /* ]] ;;
+    esac || { echo "Invalid $1" >&2; exit 1; }
     if [[ $1 == --deny-share ]]; then
         deny+=" --deny-share '$2'"
     else
@@ -40,17 +40,18 @@ for option in nas admin-user share-user share-password-file share-path; do
     key=${key//-/_}
     [[ -n ${!key} ]] || { echo "Missing --$option" >&2; exit 2; }
 done
-[[ $ADMIN_USER != "$SHARE_USER" ]] || exit 1
+[[ $ADMIN_USER != "$SHARE_USER" ]] || { echo "Invalid --share-user" >&2; exit 1; }
 unset admin_pw
 if [[ -n $ADMIN_PASSWORD_FILE ]]; then
     [[ -f $ADMIN_PASSWORD_FILE && $(stat -L -c %a -- "$ADMIN_PASSWORD_FILE") == 600 ]] ||
         { echo "管理員密碼檔須存在且權限為 600" >&2; exit 1; }
-    IFS= read -r admin_pw < "$ADMIN_PASSWORD_FILE" || [[ -n $admin_pw ]]
+    IFS= read -r admin_pw < "$ADMIN_PASSWORD_FILE" || [[ -n ${admin_pw:-} ]] ||
+        { echo "Invalid --admin-password-file" >&2; exit 1; }
 else
-    IFS= read -rs -p "NAS 管理員密碼：" admin_pw < /dev/tty
+    IFS= read -rs -p "NAS 管理員密碼：" admin_pw < /dev/tty || { echo "無法讀取管理員密碼" >&2; exit 1; }
     echo >&2
 fi
-[[ -n $admin_pw ]] || exit 1
+[[ -n $admin_pw ]] || { echo "管理員密碼不可為空" >&2; exit 1; }
 
 read -ra ssh_cmd <<< "${SSH:-ssh}"
 command="set +ax

@@ -33,7 +33,7 @@ class Session(ShareLinks):
 
     def post(self, endpoint, **fields):
         url = base + endpoint + ("&" if "?" in endpoint else "?") + "sid=" + self.sid
-        xml = self._curl(url, [("data", urlencode(fields))]).decode()
+        xml = self._curl(url, [("data", urlencode(fields))]).decode("utf-8")
         if xml_field(xml, "result") not in ("", "0"):
             raise ShareLinkError("NAS 設定失敗")
         return xml
@@ -106,7 +106,7 @@ def password_file(path, create=False):
             if all(any(test(c) for c in password) for test in (str.islower, str.isupper, str.isdigit)):
                 break
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as out:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
             print(password, file=out)
     mode = os.lstat(path).st_mode
     if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
@@ -158,34 +158,29 @@ def tree(path):
 
 def acl(user, root, folder, action="check"):
     entry = "u:" + user
-    root_ok = access_ok = True
-    defaults = []
+    ok = True
     pattern = re.compile(r"^(default:)?user:" + re.escape(user) + r":([rwx-]+)(?:\s+#effective:([rwx-]+))?", re.M)
     for path in chain([root], tree(folder)):
-        data = subprocess.check_output(["getfacl", "-p", path], stderr=subprocess.DEVNULL).decode()
-        entries = {prefix: mode if not effective or mode == effective else None
-                   for prefix, mode, effective in pattern.findall(data)}
+        data = subprocess.check_output(["getfacl", "-p", path], stderr=subprocess.DEVNULL).decode("utf-8")
+        entries = {prefix: (mode, effective or mode) for prefix, mode, effective in pattern.findall(data)}
         if action == "remove":
             for prefix in entries:
                 subprocess.check_call(["setfacl", "-n", "-x", prefix + entry, path], stderr=subprocess.DEVNULL)
             continue
-        if path == root:
-            root_ok = entries == {"": "r-x"}
-            continue
         directory = os.path.isdir(path)
-        if entries.get("") not in (("r-x",) if directory else ("r--", "r-x")):
-            access_ok = False
-        if directory:
-            if entries.get("default:") != "r-x":
-                defaults.append(path)
-        elif "default:" in entries:
-            access_ok = False
-    if action == "install":
-        if not access_ok:
-            subprocess.check_call(["setfacl", "-R", "-m", entry + ":rX", folder], stderr=subprocess.DEVNULL)
-        for path in defaults:
-            subprocess.check_call(["setfacl", "-m", "d:" + entry + ":r-x", path], stderr=subprocess.DEVNULL)
-    return root_ok and access_ok and not defaults
+        valid = ("r-x",) if directory else ("r--", "r-x")
+        prefixes = ("", "default:") if directory and path != root else ("",)
+        if "default:" in entries and "default:" not in prefixes:
+            ok = False
+        for prefix in prefixes:
+            mode, effective = entries.get(prefix, ("", ""))
+            if "w" not in mode and effective in valid:
+                continue
+            ok = False
+            if action == "install" and path != root and mode not in valid:
+                subprocess.check_call(["setfacl", "-n", "-m", prefix + entry + ":" + valid[0], path],
+                                      stderr=subprocess.DEVNULL)
+    return ok
 
 
 def check(args, admin, reader):
@@ -244,6 +239,9 @@ def run(args):
             raise ShareLinkError("歡迎信仍在使用此帳號，請先移除服務或更換帳號")
     else:
         root, folder = paths(share, subfolder)
+        real_root = os.path.realpath(root)
+        if os.path.commonpath([real_root, os.path.realpath(path)]) == real_root:
+            raise ShareLinkError("密碼檔不可放在共用資料夾內")
 
     exists = local(user)
     if not exists:
@@ -254,9 +252,9 @@ def run(args):
         else:
             raise ShareLinkError("不可操作目錄服務帳號，如需刪除請至 NAS 網頁處理")
         if remove:
+            print("帳號已不存在")
             if os.path.exists(path):
-                os.unlink(path)
-            print("帳號已不存在，已清理殘留密碼檔")
+                print(f"密碼檔 {path} 如不再需要，請手動刪除")
             return 0
     if administrator(user):
         raise ShareLinkError("不可操作管理員帳號，如需刪除請至 NAS 網頁處理")
