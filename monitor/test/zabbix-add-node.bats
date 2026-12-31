@@ -95,6 +95,7 @@ expected_add() {
     run node add --host node-1 --wait 1
     [ "$status" -eq 0 ]
     [[ "$output" == *不需要修改* ]]
+    locked_changes 1
     grep -qx uptime "$events"
     grep -qx trigger.get "$events"
     read_only
@@ -120,6 +121,7 @@ expected_add() {
     : > "$FAKE/hosts"
     run node add --host node-1 --wait 3
     [ "$status" -eq 0 ]
+    locked_changes
     [ "$(count_event start)" -eq 1 ]
     grep -qx node-1 "$FAKE/hosts"
     [ "$(grep -c '^upload ' "$events" || true)" -eq 0 ]
@@ -188,6 +190,13 @@ expected_add() {
     expected_add ', access: team'
 }
 
+@test "群組逐項去掉前後空白並略過空項，仍能以第二個群組選出 access" {
+    echo 'other grp-d, -' >> "$nas/access"
+    run add --groups $'grp-c, \tgrp-b \t, ,,,'
+    [ "$status" -eq 0 ]
+    expected_add ', access: team'
+}
+
 @test "正規式完整符合主機時不加 access" {
     printf 'match grp-c box-.*\nother grp-d node-.*\n' >> "$nas/access"
     run add --groups grp-d
@@ -246,8 +255,11 @@ expected_add() {
 }
 
 @test "check 全部通過時列出目標與群組且只讀" {
+    mkdir "$lock"
     run node check --host node-1
     [ "$status" -eq 0 ]
+    [ -d "$lock" ]
+    [ "$(grep -Ec '^(mkdir|rmdir) /tmp/add-node\.lock$' "$FAKE/argv" || true)" -eq 0 ]
     [[ "$output" == *OK* && "$output" != *NG* ]]
     [[ "$output" == *node-1.lab.example:9100* && "$output" == *Nodes/team* ]]
     grep -qx trigger.get "$events"
@@ -345,7 +357,18 @@ check_ng() {
     run node remove --host box-01 --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *不用改* ]]
+    locked_changes 1
     read_only
+}
+
+@test "只有 Zabbix 有主機時 remove 持鎖到 host.delete 完成才解鎖" {
+    echo box-01 >> "$FAKE/hosts"
+    run node remove --host box-01 --yes
+    [ "$status" -eq 0 ]
+    [ "$(count_event host.delete)" -eq 1 ]
+    [ "$(cat "$FAKE/hosts")" = node-1 ]
+    cmp "$FAKE/original" "$nodes"
+    locked_changes 1
 }
 
 @test "新增後前兩次資料過舊，重試到資料更新才成功" {
@@ -353,6 +376,7 @@ check_ng() {
     run node add --host box-01 --wait 5
     [ "$status" -eq 0 ]
     [ "$(count_event uptime)" -ge 3 ]
+    locked_changes
     [ "$(count_event start)" -eq 1 ]
     no_backup
 }
@@ -368,6 +392,7 @@ check_ng() {
     export SCENARIO=stale
     run node add --host box-01 --wait 1
     [ "$status" -ne 0 ]
+    locked_changes
     [[ "$output" == *NG* ]]
     expected_add ''
     [ "$(count_event start)" -eq 1 ]
@@ -462,31 +487,46 @@ check_ng() {
 
 locked_changes() {
     [ ! -e "$lock" ]
-    awk '
-        /^lock$/ {held=1; locks++}
+    awk -v minimum="${1:-2}" '
+        /^login$/ {logged_in=1}
+        /^lock$/ {if (!logged_in) bad=1; held=1; locks++}
         /^unlock$/ {held=0; releases++}
-        /^download nodes.yml$/ {if (++reads >= 2 && !held) bad=1}
-        /^(upload |delete |start$|get_list )/ {if (!held) bad=1}
-        END {exit (bad || reads < 2 || locks != 1 || releases != 1 || held)}
+        /^download nodes[.]yml$/ {reads++}
+        /^(download |upload |delete |inspect$|start$|get_list |host[.](get|delete)$|item[.]get$|trigger[.]get$|uptime$)/ && !held {bad=1}
+        END {exit (bad || reads < minimum || locks != 1 || releases != 1 || held)}
     ' "$events"
+}
+
+blocked_by_lock() {
+    : > "$events"
+    reject "$@"
+    [ -d "$lock" ]
+    [ "$(count_event login)" -eq 1 ]
+    [ "$(count_event unlock)" -eq 0 ]
+    [ "$(count_event 'download nodes.yml')" -eq 0 ]
+    [ "$(count_event host.get)" -eq 0 ]
+    [[ "$output" == *"/tmp/add-node.lock"* ]]
+    grep -E '確認|確定' <<< "$output"
+    grep -E '刪|移除|清除|rmdir' <<< "$output"
 }
 
 @test "add 與 remove 遇到既有鎖時提示路徑與清理方式，不改檔也不解鎖" {
     mkdir "$lock"
-    for action in add remove; do
-        : > "$events"
-        if [ "$action" = add ]; then
-            reject add
-        else
-            reject node remove --host node-1 --yes
-        fi
-        [ -d "$lock" ]
-        [ "$(count_event unlock)" -eq 0 ]
-        [ "$(count_event 'download nodes.yml')" -eq 1 ]
-        [[ "$output" == *"/tmp/add-node.lock"* ]]
-        grep -E '確認|確定' <<< "$output"
-        grep -E '刪|移除|清除|rmdir' <<< "$output"
-    done
+    blocked_by_lock add
+    blocked_by_lock node remove --host node-1 --yes
+}
+
+@test "相同主機不需要修改時 add 遇到既有鎖仍停止，不進入 check" {
+    mkdir "$lock"
+    blocked_by_lock node add --host node-1
+    [ "$(count_event uptime)" -eq 0 ]
+}
+
+@test "只有 Zabbix 有主機時 remove 遇到既有鎖就停止，不呼叫 host.delete" {
+    echo box-01 >> "$FAKE/hosts"
+    mkdir "$lock"
+    blocked_by_lock node remove --host box-01 --yes
+    grep -qx box-01 "$FAKE/hosts"
 }
 
 kept_backup() {
@@ -495,7 +535,6 @@ kept_backup() {
     cmp "$FAKE/original" "${backups[0]}"
     [[ "$output" == *"/Container/monitor/zabbix/${backups[0]##*/}"* ]]
     [ "$(count_event 'upload nodes.yml')" -eq 1 ]
-    locked_changes
 }
 
 @test "setup 失敗後重讀發現他人已改檔，不覆寫並提示保留的備份路徑" {
@@ -507,6 +546,7 @@ kept_backup() {
     awk '/^external-write$/ {changed=1} changed && /^download nodes.yml$/ {seen=1}
          END {exit !seen}' "$events"
     kept_backup
+    locked_changes
 }
 
 @test "上傳後檔案持續不符時不覆寫、不啟動 setup 並保留備份" {
@@ -516,6 +556,18 @@ kept_backup() {
     [ "$(count_event start)" -eq 0 ]
     [ "$(count_event 'download nodes.yml')" -ge 4 ]
     kept_backup
+    locked_changes
+}
+
+@test "無法安全還原且解鎖失敗時同時印出保留的備份路徑和解鎖錯誤" {
+    export SCENARIO=corrupt
+    touch "$FAKE/fail-rmdir"
+    run add
+    [ "$status" -ne 0 ]
+    [ -d "$lock" ]
+    [ "$(count_event unlock-failed)" -eq 1 ]
+    kept_backup
+    grep -E '解鎖|釋放.*鎖|移除.*鎖|/tmp/add-node[.]lock|rmdir|NAS 遠端指令或 HTTP 請求失敗' <<< "$output"
 }
 
 @test "add 拒絕 parse_nodes 把 box-host 的埠誤認為主機名" {

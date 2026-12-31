@@ -261,6 +261,9 @@ elif tool in ("mkdir", "rmdir"):
         lock.mkdir()
         record("lock")
     else:
+        if (root / "fail-rmdir").exists():
+            record("unlock-failed")
+            sys.exit(1)
         lock.rmdir()
         record("unlock")
 elif tool == "curl":
