@@ -152,6 +152,29 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     ! grep -aq '^<>' "$S/received" || false
 }
 
+@test "舊版設定還有未送出的暫存時，升級中止、不換設定，補送的 PRI 不會是空的" {
+    install_syslog
+    sed -i 's/<%\$\.nas_pri%>/<%PRI%>/' /etc/rsyslog.d/90-nas-syslog.conf
+    grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf
+    systemctl restart rsyslog
+    logger -t lab-split -p user.err "MARK-OLD-WL"
+    logger -t some-noise -p user.warning "MARK-OLD-WARN"
+    sleep 1
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf
+    receiver_start
+    systemctl restart rsyslog
+    wait_mark MARK-OLD-WL
+    wait_mark MARK-OLD-WARN
+    [ "$(pri_of MARK-OLD-WL)" = 11 ]
+    [ "$(pri_of MARK-OLD-WARN)" = 12 ]
+    ! grep -aq '^<>' "$S/received" || false
+    install_syslog
+    ! grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf || false
+}
+
 @test "白名單檔不存在時中止，不寫設定" {
     mkdir "$S/repo"
     cp /repo/syslog/install-syslog.sh "$S/repo/"
