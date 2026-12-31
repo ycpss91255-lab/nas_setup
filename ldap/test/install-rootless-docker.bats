@@ -1183,7 +1183,7 @@ boot_stubs() {
     mkdir -p /var/lib/systemd/linger
     stub sleep 'echo x >> "$T/slept"; [ "$(wc -l < "$T/slept")" -ne "${LDAP_BACK_AFTER:-0}" ] || touch "$T/ldap-up"'
     stub systemctl 'case "$*" in "is-active --quiet user@"*) [ -e "$T/active" ] ;; esac'
-    printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\ntouch %s/active\n' "$T" "$T" > /usr/bin/loginctl
+    stub loginctl 'touch "$T/active"'
 }
 slept() { if [ -e "$T/slept" ]; then wc -l < "$T/slept"; else echo 0; fi; }
 
