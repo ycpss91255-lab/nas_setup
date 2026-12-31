@@ -102,7 +102,7 @@ online() {
 
 save_state() {
     local key
-    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable sms_checked_at sms_python_missing; do
+    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable sms_checked_at sms_python_missing sms_rejected_hash sms_parse_failed; do
         printf '%s=%s\n' "$key" "${!key}"
     done > "$state.new"
     chmod 644 "$state.new"
@@ -144,46 +144,50 @@ extensions = {10:"\f", 20:"^", 40:"{", 41:"}", 47:"\\", 60:"[",
 
 def sender_name(value):
     codes = iter(bytes.fromhex(value))
-    return "".join(extensions.get(next(codes, None), " ") if c == 27 else gsm[c]
+    return "".join(extensions[next(codes, None)] if c == 27 else gsm[c]
                    for c in codes)
 
-data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+raw = sys.stdin.buffer.read()
+if not raw:
+    sys.exit(2)
+data = json.loads(raw.decode("utf-8", errors="replace"), strict=False)
 if data["result"] != "ZCFG_SUCCESS":
     sys.exit(1)
 inbox = data["Object"][0]["SMS_Inbox"]
 if not isinstance(inbox, list):
     sys.exit(1)
+invalid = False
 for sms in inbox:
+    if isinstance(sms, dict) and sms.get("State") in (2, 3, "2", "3"):
+        continue
+    if not isinstance(sms, dict) or not all(isinstance(sms.get(k), str) for k in ("From", "TimeStamp", "Content")):
+        invalid = True
+        continue
+    sender, stamp, body = sms["From"], sms["TimeStamp"], sms["Content"]
+    key = hashlib.sha256(json.dumps([sender, stamp, body]).encode()).hexdigest()
     try:
-        if int(sms["State"]) == 2:
-            continue
-        sender, stamp, body = sms["From"], sms["TimeStamp"], sms["Content"]
-        key = hashlib.sha256(json.dumps([sender, stamp, body]).encode()).hexdigest()
         if int(sms["FromType"]) & 80 == 80:
             sender = sender_name(sender)
-        charset = int(sms["CharacterSet"])
-        if charset == 2:
-            body = bytes.fromhex(body).decode("utf-16-be")
-        elif charset not in (0, 1):
-            continue
-        when = "20" + stamp[:14].replace("/", "-").replace(",", " ")
-        line = "SIM router SMS from " + sender + " at " + when + ": " + body
-        line = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", line)
-        sys.stdout.buffer.write((key + "\t" + line + "\n").encode("utf-8"))
     except (KeyError, TypeError, ValueError, IndexError):
-        continue
+        pass
+    if sms.get("CharacterSet") in (2, "2"):
+        try:
+            body = bytes.fromhex(body).decode("utf-16-be")
+        except ValueError:
+            pass
+    when = "20" + stamp[:14].replace("/", "-").replace(",", " ")
+    line = "SIM router SMS from " + sender + " at " + when + ": " + body
+    line = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", line)
+    sys.stdout.buffer.write((key + "\t" + line + "\n").encode("utf-8", errors="replace"))
+if invalid:
+    sys.exit(1)
 ' 2>/dev/null
 }
 
-login_ready() {
-    [[ -z $login_fail_at ]] || (( now - login_fail_at >= LOGIN_RETRY_MINUTES * 60 ))
-}
-
 check_sms() {
-    local messages key line seen=$STATE_DIR/sms-sent
+    local fingerprint messages key line seen=$STATE_DIR/sms-sent
     (( SMS_INTERVAL > 0 )) || return 0
     [[ -z $sms_checked_at ]] || (( now - sms_checked_at >= SMS_INTERVAL )) || return 0
-    login_ready || return 0
     sms_checked_at=$now
     if [[ ! -x $PYTHON3 ]]; then
         if [[ $sms_python_missing != 1 ]]; then
@@ -193,15 +197,23 @@ check_sms() {
         return 0
     fi
     sms_python_missing=0
+    fingerprint=$({ sha256sum < "$conf" && sha256sum < "$ROUTER_PASSWORD_FILE"; } | sha256sum) || return 0
+    fingerprint=${fingerprint%% *}
+    [[ $fingerprint != "$sms_rejected_hash" ]] || return 0
+    sms_rejected_hash=
     login || {
         if [[ $? == 2 ]]; then
-            login_fail_at=$now
-            say notice 'router login rejected'
+            sms_rejected_hash=$fingerprint
+            say notice 'SIM router SMS login rejected, suspending SMS checks until configuration or password changes'
         fi
         return 0
     }
-    login_fail_at=
-    messages=$(api 8 'DAL?oid=cellwan_sms' -f | decode_sms) || messages=
+    if messages=$(api 8 'DAL?oid=cellwan_sms' -f | decode_sms); then
+        sms_parse_failed=0
+    elif [[ $? == 1 && $sms_parse_failed != 1 ]]; then
+        say notice 'failed to parse SIM router SMS inbox'
+        sms_parse_failed=1
+    fi
     api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
     [[ -n $messages ]] || return 0
     save_state
@@ -247,6 +259,7 @@ clear_event() {
     handled=0
     reboot_at=
     limit_logged=0
+    login_fail_at=
     up_since=
     up_checks=0
     unreachable=0
@@ -317,7 +330,9 @@ outage() {
         fi
         return 0
     fi
-    login_ready || return 0
+    if [[ -n $login_fail_at ]] && (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
+        return 0
+    fi
     login || {
         if [[ $? == 2 ]]; then
             login_fail_at=$now
@@ -343,7 +358,8 @@ outage() {
 
 sms_checked_at=
 sms_python_missing=0
-login_fail_at=
+sms_rejected_hash=
+sms_parse_failed=0
 last_tick=
 attempts=
 clear_event
@@ -353,6 +369,7 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     now=${SW_NOW:-$(date +%s)}
     if [[ $confirmed != 1 && -n $last_tick ]] && (( now - last_tick > 180 )); then
         down_since=
+        login_fail_at=
         say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
     fi
     last_tick=$now
