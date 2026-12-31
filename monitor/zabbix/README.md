@@ -68,11 +68,12 @@
 - `Read-only user` 角色:
   - 只能看「監測」底下的儀表板、主機、最新資料。
   - 一般使用者沒有「監測 → 問題」(Monitoring → Problems)頁面。
-  - 一般使用者也不能在任何儀表板(包括自己的儀表板)使用 Problems 類 widget(Problems、Problems by severity、Problem hosts、Trigger overview、Top triggers、Host card、Host navigator、Item navigator、Top items、Item card、Geomap、Map navigation tree、Map),模組在全域停用時也先禁止，之後重新啟用一般使用者也用不到。
-  - 例外(角色權限關不掉):Graph widget 保留給一般使用者看資源圖，它的「Show problems」預設關閉，使用者自己勾選時仍會在圖上標出問題時段;「監測 → 主機」的「問題」欄仍會顯示自己機器的問題數。單台的「Linux Dashboard」裡的 Problems、Top triggers、Disk performance(Item navigator)區塊一般使用者看不到。
+  - 一般使用者不能建立或編輯儀表板(角色的 `edit_dashboards` 關閉),只能看 `zabbix-setup` 建立的共用儀表板，沒辦法自己加 widget。共用儀表板不含任何會顯示問題的 widget,管理員要看問題到「監測 → 問題」。
+  - 另外也停用 Problems 類 widget 模組(Problems、Problems by severity、Problem hosts、Trigger overview、Top triggers、Host card、Host navigator、Item navigator、Top items、Item card、Geomap、Map navigation tree、Map),模組在全域停用時也先禁止，之後重新啟用一般使用者也用不到。
+  - 例外(角色權限關不掉):Graph widget 模組保留，一般使用者還要靠它看資源圖(例如單台的「Linux Dashboard」);「監測 → 主機」的「問題」欄仍會顯示自己機器的問題數。單台的「Linux Dashboard」裡的 Problems、Top triggers、Disk performance(Item navigator)區塊一般使用者看不到。
   - API 關閉(所有 API 呼叫都回 `No permissions to call`)。
   - 不能建立 / 管理 API token、不能執行 script、不能「立即執行」、不能改地圖、不能確認 / 關閉 / 抑制問題或改嚴重性。
-  - 可以建立、編輯自己的儀表板(例如複製「Nodes overview」後自訂排序或欄位)。共用的「Nodes overview」是公開唯讀(擁有者是 Admin、不分享編輯權給任何人),一般使用者不能改。自己的儀表板裡看到的資料一樣只限自己 host group 的機器。
+  - 共用的「Nodes overview」是公開唯讀(擁有者是 Admin、不分享編輯權給任何人),一般使用者不能改。
 
 ## 部署
 

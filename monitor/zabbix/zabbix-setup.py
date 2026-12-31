@@ -77,7 +77,7 @@ GPU_KINDS = {
     },
 }
 
-READONLY_ACTIONS = ["edit_dashboards"]
+READONLY_ACTIONS = []
 READONLY_UI = [
     "monitoring.dashboard",
     "monitoring.hosts",
