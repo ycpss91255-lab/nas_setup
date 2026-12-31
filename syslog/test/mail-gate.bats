@@ -9,6 +9,7 @@ setup() {
     mkdir -p /run/systemd/system
     cat > "$S/systemctl" <<'F'
 #!/bin/bash
+echo "$*" >> "$S/calls"
 case "$1" in restart|stop|start) ;; *) exit 0 ;; esac
 stop_rsyslog() {
     local p; p="$(cat /run/rsyslogd.pid 2>/dev/null)" || return 0
@@ -173,6 +174,45 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     ! grep -aq '^<>' "$S/received" || false
     install_syslog
     ! grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf || false
+}
+
+@test "升級時連 syslog.socket 一起停，舊 rsyslog 不會被喚醒寫暫存" {
+    install_syslog
+    sed -i 's/<%\$\.nas_pri%>/<%PRI%>/' /etc/rsyslog.d/90-nas-syslog.conf
+    systemctl restart rsyslog
+    : > "$S/calls"
+    receiver_start
+    install_syslog
+    cat "$S/calls"
+    grep -nE '^stop( .*)? syslog\.socket( |$)' "$S/calls"
+    s="$(grep -nE '^stop( .*)? syslog\.socket( |$)' "$S/calls" | head -n1 | cut -d: -f1)"
+    r="$(grep -nE '^(re)?start( .*)? rsyslog' "$S/calls" | tail -n1 | cut -d: -f1)"
+    [ -n "$r" ] && [ "$s" -lt "$r" ]
+    ! grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf || false
+}
+
+@test "停掉 rsyslog 後換設定途中失敗，還原舊設定並重新啟動 rsyslog" {
+    install_syslog
+    sed -i 's/<%\$\.nas_pri%>/<%PRI%>/' /etc/rsyslog.d/90-nas-syslog.conf
+    cp -a /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
+    receiver_start
+    systemctl restart rsyslog
+    cat > "$S/install" <<'F'
+#!/bin/bash
+for a in "$@"; do :; done
+[ "$a" != /etc/rsyslog.d/90-nas-syslog.conf ] || { : > "$a"; exit 1; }
+exec /usr/bin/install "$@"
+F
+    chmod +x "$S/install"
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q 'stop' "$S/calls"
+    rm -f "$S/install"
+    cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
+    p="$(cat /run/rsyslogd.pid)"
+    [ -d "/proc/$p" ]
+    ! grep -q '^State:[[:space:]]*Z' "/proc/$p/status" || false
 }
 
 @test "白名單檔不存在時中止，不寫設定" {
