@@ -317,10 +317,8 @@ group_matches_sshd() {
     local pattern="${1,,}"
     [[ $pattern != !* ]] || return 1
     [ -n "$3" ] && [ "$1" = "$3" ] && return 0
-    pattern="${pattern//\\/\\\\}"
-    pattern="${pattern//\[/\\[}"
-    pattern="${pattern//\(/\\(}"
-    [[ ${2,,} == $pattern ]]
+    pattern="$(sed 's/[][\.^$+(){}|]/\\&/g; s/\*/.*/g; s/?/./g' <<< "$pattern")"
+    [[ ${2,,} =~ ^${pattern}$ ]]
 }
 
 group_in_sudoers_line() {
