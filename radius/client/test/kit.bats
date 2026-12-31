@@ -234,6 +234,19 @@ FILES
     [ "$gray" -ge 1000 ] || { echo "灰底像素只有 $gray"; false; }
 }
 
+@test "--guide 的 PDF 程式碼區塊第一行不多縮排" {
+    mkdir -p "$T/guide/Linux"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
+    printf '# 程式碼\n\n```sh\nbash wifi-setup-linux.sh\n```\n' > "$T/guide/Linux/連線說明-Linux.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    x() { pdftotext -bbox "$T/kit/Linux/連線說明-Linux.pdf" - | sed -n "s/.*xMin=\"\([0-9.]*\)\".*>$1<.*/\1/p" | head -n1; }
+    title="$(x 程式碼)"
+    code="$(x bash)"
+    [ -n "$title" ] && [ -n "$code" ]
+    awk -v t="$title" -v c="$code" 'BEGIN { exit !(c - t < 20) }' || { echo "程式碼第一行比標題右移 $title -> $code"; false; }
+}
+
 @test "--guide 的說明有圖片時,PDF 也產生" {
     mkdir -p "$T/guide/Linux/images"
     printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
