@@ -137,6 +137,10 @@ if [ "$REMOVE" -eq 1 ]; then
             docker=\$($FIND_DOCKER) || { echo '找不到 Container Station 的 docker' >&2; exit 1; }
             LOG_FORWARDER_DIR='$REMOTE_DIR' \"\$docker\" compose -f compose.yaml down
         else
+            case \"\$(ls -A)\" in
+                '') rmdir '$REMOTE_DIR'; echo '空目錄已刪除'; exit 0 ;;
+                state) echo '已經移除，保留 $REMOTE_DIR/state'; exit 0 ;;
+            esac
             echo '沒有 compose.yaml,未停止容器'
             known=no
             for f in fluent-bit.yaml docker-meta.lua .redeploy-pending .*.new; do
