@@ -32,6 +32,8 @@ VERIFY_SECONDS=300
 MAX_ATTEMPTS_PER_HOUR=3
 RECOVER_CHECKS=2
 LOGIN_RETRY_MINUTES=10
+SMS_INTERVAL=0
+PYTHON3=$(command -v python3)
 EOF
     cat > "$S/bin/ping" <<'EOF'
 #!/bin/bash
@@ -80,6 +82,7 @@ case $url in
             timeout) exit 28 ;;
             *) echo '{"result":"ZCFG_FAILURE"}' ;;
         esac ;;
+    */cgi-bin/DAL\?oid=cellwan_sms) cat "$S/inbox" ;;
     */cgi-bin/DAL\?oid=*)
         if [[ -e $S/slow ]]; then command -p sleep 3; fi
         if [[ -e $S/http-error && ${url##*=} == $(<"$S/http-error") ]]; then
@@ -705,4 +708,121 @@ EOF
         run run_at "$t"
     done
     cmp "$S/pending.orig" "$S/install/state/pending-mail"
+}
+
+sms_setup() {
+    sed -i '/^SMS_INTERVAL=/d' "$S/conf"
+    echo up > "$S/net"
+    cat > "$S/inbox" <<'EOF'
+{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
+{"State":0,"From":"+886","FromType":145,"TimeStamp":"26/12/31,12:34:56+32","CharacterSet":0,"Content":"code\n1234\u0001end"},
+{"State":2,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:35:56+32","CharacterSet":1,"Content":"outgoing"}
+]}]}
+EOF
+}
+
+@test "首次轉寄收件匣簡訊為一行，略過寄件匣，只登入、讀取與登出" {
+    sms_setup
+    mail_listener
+    run_at 0
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+    [ "$(wc -l < "$S/received")" -eq 1 ]
+    [ "$(grep '^argv ' "$S/curl.log" | awk '{print $NF}')" = 'https://192.0.2.1/UserLogin
+https://192.0.2.1/cgi-bin/DAL?oid=cellwan_sms
+https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
+    grep '^argv .* -X POST .*UserLogout' "$S/curl.log"
+    ! grep 'cellwan_sms' "$S/curl.log" | grep -E ' -X (POST|PUT|DELETE)| --data| -d '
+    grep -Ex '[0-9a-f]{64}' "$S/install/state/sms-sent"
+    ! grep -rF '1234 end' "$S/install/state" "$S/syslog.log" "$S/curl.log"
+    [ ! -e "$events" ]
+}
+
+@test "簡訊檢查間隔跨次執行，查詢失敗或資料不完整後也不重寄" {
+    sms_setup
+    mail_listener
+    run_at 0
+    run_at 599
+    calls UserLogin 1
+    cp "$S/inbox" "$S/original"
+    echo '{"result":"ZCFG_FAILURE","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    run_at 601
+    echo '{"result":"ZCFG_SUCCESS","Object":[{}]}' > "$S/inbox"
+    run_at 1202
+    cp "$S/original" "$S/inbox"
+    run_at 1803
+    calls UserLogout 4
+    errors 1
+}
+
+@test "簡訊送出失敗後下次查詢重試，成功後不重寄" {
+    sms_setup
+    run_at 0
+    [ ! -s "$S/install/state/sms-sent" ]
+    errors 0
+    mail_listener
+    run_at 601
+    run_at 1202
+    errors 1 'code 1234 end'
+}
+
+@test "每則簡訊各寄一封，解碼 GSM 寄件者、中文與表情符號" {
+    sms_setup
+    cat > "$S/inbox" <<'EOF'
+{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
+{"State":1,"From":"414200","FromType":208,"TimeStamp":"26/12/31,12:34:56+32","CharacterSet":2,"Content":"4E2D6587D83DDE00"},
+{"State":1,"From":"414200","FromType":208,"TimeStamp":"26/12/31,12:34:56+32","CharacterSet":1,"Content":"hello"}
+]}]}
+EOF
+    mail_listener
+    run_at 0
+    errors 2 'SIM router SMS from AB@ at 2026-12-31 12:34: 中文😀'
+    grep -F '12:34: hello' "$S/received"
+}
+
+@test "關閉簡訊時不登入，啟用後斷線及等待確認恢復期間不查詢" {
+    sms_setup
+    echo SMS_INTERVAL=0 >> "$S/conf"
+    run_at 0
+    calls UserLogin 0
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo down > "$S/net"
+    run_at 15
+    run_at 90
+    echo up > "$S/net"
+    run_at 105
+    calls 'DAL?oid=cellwan_sms' 0
+    run_at 120
+    calls 'DAL?oid=cellwan_sms' 1
+}
+
+@test "簡訊登入被拒後，正常連線、監控間隔與斷線都不會提前重試" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo fail > "$S/login"
+    run_at 0
+    run_at 15
+    run_at 300
+    echo down > "$S/net"
+    run_at 315
+    run_at 390
+    calls UserLogin 1
+    echo up > "$S/net"
+    run_at 500
+    run_at 515
+    calls UserLogin 1
+    run_at 600
+    calls UserLogin 2
+    calls 'DAL?oid=cellwan_sms' 0
+}
+
+@test "找不到 Python 時只記一次通知，仍持續監控" {
+    sms_setup
+    echo "PYTHON3=$S/missing" >> "$S/conf"
+    run_at 0
+    run_at 601
+    calls UserLogin 0
+    [ "$(grep -c '^local0.notice python3 unavailable' "$S/syslog.log")" -eq 1 ]
+    echo down > "$S/net"
+    run_at 616
+    grep -Fx "down_since=$((start + 616))" "$state"
 }
