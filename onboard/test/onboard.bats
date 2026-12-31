@@ -1054,12 +1054,12 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemd-run 'exit 1'
     stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t24") echo inactive; exit 0 ;; esac; exit 1'
-    before="$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)"
+    before="$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)"
     run one_here --session-id t24 --bind-pw-file "$T/bind"
     echo "$output"
     rm -f /var/log/onboard/t24.*
     [ "$status" -ne 0 ]
-    [ "$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)" -eq "$before" ]
+    [ "$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)" -eq "$before" ]
 }
 
 @test "onboard here:--one-session 的 systemd-run 提早結束、但 unit 還在跑或查不到狀態時,不刪密碼暫存目錄" {
@@ -1068,10 +1068,10 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     for st in activating ""; do
         stub systemctl "case \"\$*\" in *NetworkManager*) exit 0 ;; \"show -p ActiveState --value onboard-t25\") [ -f \"\$T/launched\" ] || { echo inactive; touch \"\$T/launched\"; exit 0; }; echo '$st'; [ -n '$st' ] || exit 1 ;; esac; exit 1"
         rm -f "$T/launched"
-        before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         run one_here --session-id t25 --bind-pw-file "$T/bind"
         echo "$output"
-        after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+        after="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
         new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
         rm -rf $new; rm -f /var/log/onboard/t25.*
         [ "$status" -ne 0 ]
@@ -1083,10 +1083,10 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemd-run 'exit 1'
     stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t29") [ -f "$T/launched" ] || { echo inactive; touch "$T/launched"; exit 0; }; echo inactive; exit 1 ;; esac; exit 1'
-    before="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+    before="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
     run one_here --session-id t29 --bind-pw-file "$T/bind"
     echo "$output"
-    after="$(ls -d /tmp/tmp.* 2>/dev/null | sort)"
+    after="$(ls -d /run/onboard-work.* 2>/dev/null | sort)"
     new="$(comm -13 <(echo "$before") <(echo "$after") | grep . || true)"
     rm -rf $new; rm -f /var/log/onboard/t29.*
     [ "$status" -ne 0 ]
@@ -1096,18 +1096,18 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 @test "onboard here:同一個 session 的 unit 還在跑時一開始就停,不建密碼暫存目錄" {
     one_host_stubs
     stub systemctl 'case "$*" in *NetworkManager*) exit 0 ;; "show -p ActiveState --value onboard-t26") echo active ;; esac; exit 1'
-    before="$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)"
+    before="$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)"
     run one_here --session-id t26 --bind-pw-file "$T/bind"
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"onboard-t26"* ]]
     ! calls | grep -q '^systemd-run' || return 1
-    [ "$(ls -d /tmp/tmp.* 2>/dev/null | wc -l)" -eq "$before" ]
+    [ "$(ls -d /run/onboard-work.* 2>/dev/null | wc -l)" -eq "$before" ]
 }
 
 @test "onboard here:--in-unit 寫不了結束碼時,密碼暫存目錄還是會清掉" {
     one_host_stubs; touch "$T/renewed"
-    w="$(mktemp -d /tmp/tmp.XXXXXXXXXX)"; cp "$T/bind" "$w/bind"
+    w="$(mktemp -d /run/onboard-work.XXXXXX)"; cp "$T/bind" "$w/bind"
     mkdir -p /var/log/onboard/t27.rc
     INSTALL_ALL_SECRETS="$w" run h --class cluster --session-id t27 --in-unit
     echo "$output"
@@ -1488,12 +1488,16 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
 
 @test "onboard here:--secrets-stdin 從標準輸入讀密碼,略過 sudo 沒讀走的那一行,admin 用完就刪" {
     printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --password-file ] && { echo "admin pw=$(head -n1 "$2") file=$2" >> %s/log/steps; }; shift; done\n' "$T" > "$R/onboard/admin-account.sh"
-    run h --class cluster --until timesync --secrets-stdin < <(printf 'leftover\n--onboard-secrets--\nadmin adm in-s3cret\n')
+    printf '#!/bin/bash\necho "sssd bind=$(cat "$INSTALL_ALL_SECRETS/bind") work=$INSTALL_ALL_SECRETS tmp=${TMPDIR:-}" >> %s/log/steps\n' "$T" > "$R/ldap/install-sssd-ldap.sh"
+    run h --class cluster --until ldap --secrets-stdin < <(printf 'leftover\n--onboard-secrets--\nadmin  adm in-s3cret \nbind b p\n')
     echo "$output"
     [ "$status" -eq 0 ]
     line="$(grep '^admin pw=' "$T/log/steps")"
-    [[ "$line" == "admin pw=adm in-s3cret file="* ]]
+    [[ "$line" == "admin pw= adm in-s3cret  file=/run/onboard-secrets."* ]]
     [ ! -e "${line##*file=}" ]
+    sl="$(grep '^sssd ' "$T/log/steps")"
+    [[ "$sl" == "sssd bind=b p work=/run/onboard-work."*" tmp=/run/onboard-work."* ]]
+    [ -z "$(ls -d /run/onboard-secrets.* /run/onboard-work.* 2>/dev/null)" ]
 }
 
 @test "onboard here:dgx 類別和其他類別一樣刪安裝帳號" {
@@ -1502,4 +1506,49 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q '^onboard/remove-account.sh here --user installer' "$T/log/steps"
+}
+
+@test "onboard here:--secrets-stdin 沒收到分隔行時停下,不做任何步驟" {
+    run h --class cluster --until timesync --secrets-stdin < <(printf 'admin x\n')
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard:密碼檔最後沒有換行時,stdin 的每一行仍分開,ssh 用 -T 不配置終端機" {
+    pw_stubs
+    printf 'login-s3cret' > "$T/lpw"; printf 'admin-s3cret' > "$T/apw"
+    run pw_remote --login-pw-file "$T/lpw" --admin-pw-file "$T/apw" --bind-pw-file "$T/bpw"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/stdin-0")" = "$(printf 'login-s3cret\n--onboard-secrets--\nadmin admin-s3cret')" ]
+    calls | grep -- '--secrets-stdin' | grep -q '^ssh -T '
+}
+
+@test "onboard:沒給 --login 又從頭開始時,--remove-account 停下(續跑過了 admin 才可以不帶 --login)" {
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --remove-account alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--login"* ]]
+    ! calls | grep -q 'onboard.sh here' || false
+}
+
+@test "onboard:清掉舊密碼檔時只刪 10 分鐘以前的" {
+    pw_stubs
+    run pw_remote
+    [ "$status" -eq 0 ]
+    calls | grep mktemp | head -n1 | grep -q -- '-mmin +10'
+}
+
+@test "onboard here:互動模式的 --bind-pw-file 在上傳的暫存目錄時,讀進來後馬上刪掉" {
+    d="$(mktemp -d /tmp/onboard.XXXXXX)"
+    printf 'b-pw\n' > "$d/bind"; chmod 600 "$d/bind"
+    printf '#!/bin/bash\n[ -e %s/bind ] && echo "sssd sees-upload" >> %s/log/steps; echo "sssd $(cat "$INSTALL_ALL_SECRETS/bind")" >> %s/log/steps\n' "$d" "$T" "$T" > "$R/ldap/install-sssd-ldap.sh"
+    run h --class cluster --until ldap --bind-pw-file "$d/bind"
+    echo "$output"
+    left=0; [ ! -e "$d/bind" ] || left=1
+    rm -rf "$d"
+    [ "$status" -eq 0 ]
+    grep -qx 'sssd b-pw' "$T/log/steps"
+    ! grep -q sees-upload "$T/log/steps" || false
+    [ "$left" -eq 0 ]
 }

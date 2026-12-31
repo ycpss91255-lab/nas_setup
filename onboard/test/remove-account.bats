@@ -108,3 +108,13 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     [ -d "$o" ]
     rm -rf "$o"
 }
+
+@test "remove-account:正在執行的上線(systemd 的 onboard-*)用到的暫存目錄不刪" {
+    d="$(mktemp -d /tmp/onboard.XXXXXX)"; chown installer "$d"
+    stub systemctl "case \"\$*\" in *list-units*) echo 'onboard-t1.service loaded active running x' ;; *ExecStart*) echo '{ path=/bin/bash ; argv[]=/bin/bash $d/onboard/onboard.sh here ; }' ;; esac"
+    run r --user installer --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -d "$d" ]
+    rm -rf "$d"
+}
