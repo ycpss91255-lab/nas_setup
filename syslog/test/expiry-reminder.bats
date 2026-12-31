@@ -129,6 +129,35 @@ sent() { grep -c 'expiry-reminder: ' "$S/syslog" || true; }
     [ "$(sent)" -eq 1 ]
 }
 
+@test "expiry-reminder:同時執行兩次只寄一封" {
+    items 'example-item|2030-01-31'
+    printf '#!/bin/bash\nsleep 1\necho test-host\n' > "$S/bin/hostname"
+    chmod +x "$S/bin/hostname"
+    PATH="$S/bin:$PATH" EXPIRY_TODAY=2030-01-01 bash "$D/expiry-reminder.sh" & P1=$!
+    PATH="$S/bin:$PATH" EXPIRY_TODAY=2030-01-01 bash "$D/expiry-reminder.sh" & P2=$!
+    wait "$P1" "$P2"
+    sleep 0.3
+    [ "$(sent)" -eq 1 ]
+}
+
+@test "expiry-reminder:寄出後中途被中斷，下次不重複寄已寄的" {
+    items 'example-item|2030-01-31' 'other-item|2030-01-16'
+    cat > "$S/bin/hostname" <<STUB
+#!/bin/bash
+echo x >> "$S/hostname.calls"
+if [ "\$(wc -l < "$S/hostname.calls")" -eq 2 ]; then pkill -9 -f "$D/expiry-reminder.sh"; sleep 1; fi
+echo test-host
+STUB
+    chmod +x "$S/bin/hostname"
+    PATH="$S/bin:$PATH" EXPIRY_TODAY=2030-01-01 bash "$D/expiry-reminder.sh" || true
+    sleep 0.3
+    [ "$(sent)" -eq 1 ]
+    run_on 2030-01-01
+    [ "$(sent)" -eq 2 ]
+    grep -q 'example-item expires on 2030-01-31 (30 days left)' "$S/syslog"
+    grep -q 'other-item expires on 2030-01-16 (15 days left)' "$S/syslog"
+}
+
 install_setup() {
     I="${BATS_TEST_DIRNAME}/../install-expiry-reminder.sh"
     export EXPIRY_CRONTAB="$S/crontab"
