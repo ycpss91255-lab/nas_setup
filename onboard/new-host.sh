@@ -7,7 +7,7 @@ usage() {
 在管理用電腦(接在實驗室網段)上執行,依序:
 
   1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
-  2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
+  2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單，需要更新時才登入 NAS
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
   3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap desktop homes
@@ -15,6 +15,8 @@ usage() {
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
+  4. zabbix     把 monitor 裝好的主機加進 Zabbix，呼叫 monitor/zabbix/add-node.sh add，
+                NAS 管理員帳密和 nfs 那一步一樣
 
 用法:
   bash onboard/new-host.sh --class CLASS [選項] <名稱> <MAC> [<名稱> <MAC> ...]
@@ -26,7 +28,7 @@ usage() {
                            不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
                            add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
-                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify
+                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify zabbix
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
                            可重複,只有一台時可以省略「名稱=」。沒給時由 ssh 顯示指紋並詢問
@@ -35,7 +37,7 @@ usage() {
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
-  --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 那一步當場輸入
+  --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 和 zabbix 需要登入時當場輸入
   --nas-user USER          nfs 那一步用這個 NAS 帳號,不再問「NAS 帳號」
   --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就當場輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
@@ -43,7 +45,7 @@ usage() {
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
-                           不登入 NAS 網頁,也不登入主機;onboard 各步要用印出的 --from verify 指令確認
+                           不登入 NAS 網頁,也不登入主機;--from verify 會在驗證後接著做 zabbix，可能修改 nodes.yml
   --yes                    開始前不再確認
   -h, --help               顯示這份說明
 
@@ -161,7 +163,7 @@ SHARES="$(field shares)"; ADMIN="$(field admin)"; SKIPS=",$(field skip),"
 ROOTLESS="$(field rootless)"
 [ ${#OB[@]} -gt 0 ] && [ -n "$ADMIN" ] || die "onboard.sh info 的輸出不對"
 
-ALL=(add-host nfs "${OB[@]}")
+ALL=(add-host nfs "${OB[@]}" zabbix)
 idx() { local i; for i in "${!ALL[@]}"; do [ "${ALL[$i]}" != "$1" ] || { echo "$i"; return 0; }; done; echo -1; }
 FI=0
 if [ -n "$FROM" ]; then
@@ -177,8 +179,17 @@ if in_range add-host && [ "${A[DHCP_MODE]:-helper}" != helper ]; then
 fi
 
 resume() {
-    local q
-    q="$(printf '%q ' "${KEEP[@]}" "${pos[@]}")"
+    local q i
+    local -a args=()
+    if [ "$1" = zabbix ]; then
+        for ((i=0; i<${#KEEP[@]}; i+=2)); do
+            [ "${KEEP[i]}" = --current-ip ] || args+=("${KEEP[i]}" "${KEEP[i+1]}")
+        done
+        args+=("${@:2}")
+    else
+        args=("${KEEP[@]}" "${pos[@]}")
+    fi
+    q="$(printf '%q ' "${args[@]}")"
     echo "  bash onboard/new-host.sh ${q}--from $1" >&2
 }
 stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1"; exit "${3:-1}"; }
@@ -264,8 +275,13 @@ dry_run() {
     done
     echo
     log "onboard 各步做好了沒,要登入主機跑只讀的 verify 才知道(sudo 會問一次密碼,NAS 的 syslog 會多一筆 onboard-verify):"
+    log "--from verify 驗證後還會執行 zabbix，會登入 NAS，可能修改 nodes.yml（跳過 monitor 的類別除外）"
     q="$(printf '%q ' "${KEEP[@]}" "${pos[@]}")"
     echo "  bash onboard/new-host.sh ${q}--from verify"
+    log "只讀檢查 Zabbix 可執行以下指令"
+    printf '  bash monitor/zabbix/add-node.sh check'
+    printf ' --host %q' "${NAMES[@]}"
+    printf ' --groups %q --config %q\n' "$(field allow)" "$AH_CONF"
     if [ "$todo" = 0 ]; then log "看得到的步驟都已完成"; exit 0; fi
     log "還有要做的步驟(見上面「要做」),去掉 --dry-run 執行"
     exit 1
@@ -292,6 +308,7 @@ if in_range add-host; then
 fi
 
 for n in "${NAMES[@]}"; do
+    if [ "$FROM" = zabbix ]; then RIP[$n]="-"; continue; fi
     RIP[$n]="$(reserved_ip "$n")"
     [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n${A[DOMAIN]:+ 或 $n.${A[DOMAIN]}});add-host 做完了嗎?"
 done
@@ -306,7 +323,7 @@ if in_range nfs; then
         if [ ${#miss[@]} -eq 0 ]; then
             log "【nfs】NAS 的 NFS 允許名單已經有 ${ips[*]}($SHARES),不用登入 NAS"
         else
-            log "【nfs】把 ${miss[*]} 加進 NAS 的 NFS 允許名單($SHARES),只登入這一次"
+            log "【nfs】把 ${miss[*]} 加進 NAS 的 NFS 允許名單($SHARES),這一步只登入一次"
             a=(add --config "$AH_CONF" --share "$SHARES")
             for ip in "${miss[@]}"; do a+=(--ip "$ip"); done
             [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
@@ -359,9 +376,35 @@ if [ -n "$s1" ]; then
     done
 fi
 
+zabbix_failed=0
+if [ "$FROM" = zabbix ] && skipped monitor; then
+    log "這個類別不裝 monitor，略過 zabbix"
+elif in_range zabbix && ! skipped monitor; then
+    hosts=()
+    pairs=()
+    for i in "${!NAMES[@]}"; do
+        n="${NAMES[i]}"
+        [[ " ${NODOCKER[*]} " != *" $n "* ]] || continue
+        hosts+=(--host "$n")
+        pairs+=("$n" "${MACS[i]}")
+    done
+    if [ ${#hosts[@]} -gt 0 ]; then
+        log "【zabbix】加入主機並確認最新資料與下線告警"
+        a=(add --config "$AH_CONF" "${hosts[@]}" --groups "$(field allow)")
+        if [ "$(field gpu)" = yes ] && ! skipped gpu-exporter; then a+=(--gpu auto); fi
+        [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
+        if ! bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}"; then
+            zabbix_failed=1
+            echo "錯誤：加入 Zabbix 或檢查失敗，修好後從 zabbix 接著做" >&2
+            resume zabbix "${pairs[@]}"
+        fi
+    fi
+fi
+
 echo
 for n in "${NAMES[@]}"; do
     st="完成"
+    if [ "$zabbix_failed" -eq 1 ]; then st="Zabbix 步驟失敗"; fi
     [[ " ${NG[*]} " != *" $n "* ]] || st="驗證有 NG"
     [[ " ${NODOCKER[*]} " != *" $n "* ]] || st="等 docker"
     printf '  %-20s %-15s %s\n' "$n" "${RIP[$n]}" "$st"
@@ -371,10 +414,12 @@ if [ ${#NODOCKER[@]} -gt 0 ]; then
     resume "$DOCKER_STEP"
     exit 3
 fi
+if [ "$zabbix_failed" -eq 1 ]; then exit 1; fi
 if [ ${#NG[@]} -gt 0 ]; then
     echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/README.md#移除舊的本機帳號 處理後,再驗證:" >&2
     resume verify
     exit 2
 fi
-if skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
+if [ "$FROM" = zabbix ]; then log "zabbix 步驟結束，未執行 verify"
+elif skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
 else log "全部完成:${NAMES[*]} 上線並驗證 0 個 NG"; fi

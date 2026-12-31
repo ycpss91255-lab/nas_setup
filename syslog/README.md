@@ -142,10 +142,11 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動))。信中以一句英文列出主機、路徑、帳號和指令，例如 `host-01: critical file changed: /etc/passwd by lab-admin (useradd); further changes on this host within 5 min are logged only`。 | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
 | 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
 | 容器與路由器紀錄 | [`log-forwarder/`](../log-forwarder/) | 不寄信：Err 以上一律降成 Warning,只保存 | 不適用 |
-| Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次 | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
-| 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線、對外線路中斷等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average);恢復也寄 | 每個問題只送一次;同一 trigger 在 `SYSLOG_RATE_LIMIT`(預設 600 秒)內只送一次 |
+| Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次。例如 `Wi-Fi login failures: account user01 failed 6 times in 10 min (AP 192.0.2.1, device 02-00-00-00-00-01).` | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
+| 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average)，恢復也寄。例如 `Lab DNS down: no answer since 08:00.`、`Lab DNS up: answering again since 08:30 (problem since 2024-01-01 08:00).`。啟用憑證監控後的範例為 `Certificate expiring: node-01:443 expires in less than 30 days (seen 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
+| 機器下線/恢復 | [機器下線告警](../monitor/zabbix/README.md#機器下線告警可替換監控工具) → NAS Syslog (`daemon.err`) | 每 1 分鐘檢查一次 node-exporter TCP 埠，連續 3 次無回應就寄信，恢復也寄。例如 `Host down: node-01 has not responded since about 08:00 (3 checks, 3 min).`、`Host up: node-01 responding again since 09:30 (problem since 2024-01-01 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
 | 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
-| 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |
+| 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入。例如 `Jump restore failed: <uplink> could not be reverted to its original settings.`、`Jump restore done, but the egress firewall rules are not loaded.` | 每次發生一筆 |
 | LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、狀態或設定檔讀寫失敗、服務異常停止 | 寄信失敗與其他故障分開記錄，同一故障種類只通知一次;寄信失敗只在寄送成功後清除，其他種類只在完成同步後清除;狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
 
 ## 寄信白名單

@@ -899,6 +899,7 @@ info_main() {
     echo "rootless $(cls ROOTLESS yes)"
     echo "docker $(cls DOCKER remove)"
     echo "gpu $(cls GPU no)"
+    echo "allow $(cls ALLOW)"
 }
 
 parse "$@"
