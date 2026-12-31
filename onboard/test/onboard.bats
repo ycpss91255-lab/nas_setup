@@ -1580,6 +1580,7 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [ "$status" -eq 0 ]
     grep -q '^sssd bind=s3cret-pw tmp=/run/onboard-work\.' "$T/log/steps"
     [ -z "$(ls -d /run/onboard-secrets.* /run/onboard-work.* 2>/dev/null)" ]
+}
 
 @test "onboard here:類別的 OFFLINE_DAYS 帶給 install-sssd-ldap" {
     printf 'CLASS_field_ALLOW=grp-a\nCLASS_field_SUDO=grp-a\nCLASS_field_OFFLINE_DAYS=0\n' >> "$T/onboard.conf"
