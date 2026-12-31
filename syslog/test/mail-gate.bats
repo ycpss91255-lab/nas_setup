@@ -121,7 +121,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
 }
 
 @test "白名單包含已知的告警來源" {
-    for t in lab-uplink zabbix-alert wifi-radius nas-crit-change welcome-mail corp-routes lab-split sim-watchdog; do
+    for t in lab-uplink zabbix-alert wifi-radius nas-crit-change welcome-mail corp-routes lab-split sim-watchdog login-watch; do
         grep -qx -- "$t" /repo/syslog/alert-tags.conf
     done
 }
