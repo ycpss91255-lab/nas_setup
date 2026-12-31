@@ -246,6 +246,59 @@ F
     ! grep -q '^State:[[:space:]]*Z' "/proc/$p/status" || false
 }
 
+wrap_first_service_op() {
+    mv "$S/systemctl" "$S/systemctl.real"
+    cat > "$S/systemctl" <<F
+#!/bin/bash
+case "\$1" in stop|restart) ;; *) exec "$S/systemctl.real" "\$@" ;; esac
+[ ! -e "$S/first-op" ] || exec "$S/systemctl.real" "\$@"
+echo "\$*" > "$S/first-op"
+$1
+F
+    chmod +x "$S/systemctl"
+}
+
+rsyslog_running() {
+    local p
+    p="$(cat /run/rsyslogd.pid)"
+    [ -d "/proc/$p" ]
+    ! grep -q '^State:[[:space:]]*Z' "/proc/$p/status" || false
+}
+
+socket_not_left_stopped() {
+    awk '$1 == "stop" && /syslog\.socket/ {s = 1} ($1 == "start" || $1 == "restart") && /syslog\.socket/ {s = 0} END {exit s}' "$S/calls"
+}
+
+prepare_upgrade() {
+    receiver_start
+    write_legacy_conf
+    cp -a /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
+    systemctl restart rsyslog
+    : > "$S/calls"
+}
+
+@test "升級時第一個服務操作失敗就中止，還原舊設定、rsyslog 照常執行" {
+    prepare_upgrade
+    wrap_first_service_op 'case "$*" in *syslog.socket*) ;; *) kill "$(cat /run/rsyslogd.pid)"; sleep 1 ;; esac; exit 1'
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"; cat "$S/first-op" "$S/calls"
+    [ "$status" -ne 0 ]
+    cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
+    rsyslog_running
+    socket_not_left_stopped
+}
+
+@test "升級途中被 SIGTERM 中斷，還原舊設定、rsyslog 和 syslog.socket 都恢復" {
+    prepare_upgrade
+    wrap_first_service_op '"$S/systemctl.real" "$@"; kill -TERM "$PPID"; exit 0'
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"; cat "$S/first-op" "$S/calls"
+    [ "$status" -ne 0 ]
+    cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
+    rsyslog_running
+    socket_not_left_stopped
+}
+
 @test "白名單檔不存在時中止，不寫設定" {
     mkdir "$S/repo"
     cp /repo/syslog/install-syslog.sh "$S/repo/"
