@@ -84,7 +84,7 @@ budget() {
             add_alert "further $1 alerts suppressed until $(date -d "@$((first + window * 60))" +%H:%M 2>/dev/null) (limit $max per ${window}m)"
         fi
         extra=$((extra + 1))
-        if [ -n "$3" ] && [ "$(wc -l < "$state/g-$1-names" 2>/dev/null || echo 0)" -lt 5 ]; then
+        if [ -n "$3" ] && [ "$(wc -l 2>/dev/null < "$state/g-$1-names" || echo 0)" -lt 5 ]; then
             printf '[%s]\n' "$(printf %s "$3" | cut -c1-64)" >> "$state/g-$1-names" 2>/dev/null || full=1
         fi
     fi
