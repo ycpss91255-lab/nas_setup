@@ -45,6 +45,8 @@ echo "$p.$x"
 F
     fake systemctl <<'F'
 echo "$*" >> "$S/systemctl.log"
+if [ -e "$S/start-fail" ] && [ "$1" = start ]; then exit 1; fi
+if [ -e "$S/fail-after" ] && [ "$*" = "$(cat "$S/fail-after")" ]; then touch "$S/findmnt-fail"; fi
 [ "$1" = stop ] || exit 0
 shift; rc=0
 for u in "$@"; do
@@ -133,4 +135,26 @@ remove() {
     [ "${stop_share%%:*}" -lt "${start_homes%%:*}" ]
     run grep -qxF "stop $S/nas/share.automount" "$S/systemctl.log"
     [ "$status" -eq 1 ]
+}
+
+@test "移除:後面的掛載查詢失敗時還原前面已停的 automount" {
+    echo "stop $S/nas/homes.automount" > "$S/fail-after"
+    cp "$S/etc/fstab" "$S/fstab.before"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法查詢掛載* ]]
+    grep -qxF "start $S/nas/homes.automount" "$S/systemctl.log"
+    cmp "$S/etc/fstab" "$S/fstab.before"
+    [ -L "$H/nas-home" ]
+    [ -e "$S/etc/nas-folders.conf" ]
+}
+
+@test "移除:還原 automount 失敗時警告" {
+    echo "$S/nas/share" > "$S/busy"
+    touch "$S/start-fail"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *使用中* ]]
+    [[ "$output" == *無法還原* ]]
+    [[ "$output" == *"$S/nas/homes"* ]]
 }
