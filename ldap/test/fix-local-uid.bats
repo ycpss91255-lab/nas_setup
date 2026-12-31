@@ -446,3 +446,234 @@ remote_precheck() {
     [[ "$output" == *"names=a a.tmp "* ]]
     [[ "$output" == *"fix:a.tmp:1001:5001:0"* ]]
 }
+
+fake_docker() {
+    mkdir -p "$S/bin"
+    export PATH="$S/bin:$PATH"
+    printf '%s\n' "$@" > "$S/sources"
+    cat > "$S/bin/docker" <<'EOF'
+#!/bin/bash
+echo "$1" >> "$S/docker-calls"
+[ "$1" != "${DOCKER_FAIL:-}" ] || exit 1
+case "$1" in
+    ps)
+        for arg in "$@"; do
+            case "$arg" in
+                --all|--all=true|-a*|-[^-]*a*) echo stopped; break ;;
+            esac
+        done
+        ;;
+    inspect) cat "$S/sources" ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$S/bin/docker"
+}
+
+save_before_bind_check() {
+    gpasswd -a olduser users
+    cp /etc/group /etc/login.defs "$S/"
+}
+
+check_bind_unchanged() {
+    [ "$(id -u olduser)" = 1000 ]
+    cmp "$S/group" /etc/group
+    cmp "$S/login.defs" /etc/login.defs
+}
+
+@test "改號:非互動時列出受影響的 bind mount,帳號、群組與新帳號設定都不改" {
+    owned "/srv/work/my data/sub/file"
+    fake_docker "/srv/work/my data"
+    save_before_bind_check
+    run_here </dev/null
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"/srv/work/my data"* && "$output" == *--allow-bind-mounts* ]]
+    check_bind_unchanged
+    [ "$(uid_of "/srv/work/my data/sub/file")" = 1000 ]
+}
+
+@test "改號:只有 --yes 不算同意修改 bind mount" {
+    owned /srv/work/a
+    fake_docker /srv/work
+    run_here --yes </dev/null
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"/srv/work"* && "$output" == *--allow-bind-mounts* ]]
+    [ "$(id -u olduser)" = 1000 ]
+}
+
+@test "改號:有 --allow-bind-mounts 時列出來源,底下的檔案照改" {
+    owned /srv/work/a
+    fake_docker /srv/work
+    run_here --allow-bind-mounts </dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"/srv/work"* ]]
+    [ "$(id -u olduser)" = 5000 ]
+    [ "$(uid_of /srv/work/a)" = 5000 ]
+}
+
+@test "改號:bind mount 底下只有舊 gid 相同的檔案不擋" {
+    owned /srv/work/a
+    chown 0 /srv/work/a
+    fake_docker /srv/work
+    run_here </dev/null
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 5000 ]
+}
+
+@test "改號:bind mount 來源是 / 不擋" {
+    owned /srv/work/a
+    fake_docker /
+    run_here </dev/null
+    [ "$status" -eq 0 ]
+    [ "$(uid_of /srv/work/a)" = 5000 ]
+}
+
+@test "改號:docker ps 或 inspect 失敗時非互動就停止" {
+    fake_docker /srv/work
+    for DOCKER_FAIL in ps inspect; do
+        export DOCKER_FAIL
+        run_here </dev/null
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *--allow-bind-mounts* ]]
+        [ "$(id -u olduser)" = 1000 ]
+    done
+}
+
+@test "改號:沒有 docker 指令時照樣改號" {
+    if command -v docker >/dev/null; then
+        mkdir "$S/bin"
+        for f in /usr/bin/* /usr/sbin/*; do
+            [ "${f##*/}" = docker ] || ln -sf "$f" "$S/bin/"
+        done
+        EXTRA='export PATH="$S/bin"'
+    fi
+    EXTRA="${EXTRA:-:}"'; if command -v docker; then exit 1; fi'
+    owned /srv/work/a
+    run_here </dev/null
+    [ "$status" -eq 0 ]
+    [ "$(uid_of /srv/work/a)" = 5000 ]
+}
+
+@test "沒有要改號或併入的帳號時不查 docker" {
+    userdel -r olduser
+    fake_docker /
+    export DOCKER_FAIL=ps
+    run_here </dev/null
+    [ "$status" -eq 0 ]
+    [ ! -e "$S/docker-calls" ]
+}
+
+@test "bind-mounts:只列出受影響的來源,含停止的容器、來源本身與空白路徑,不重複也不修改" {
+    owned "/srv/work/my data/sub/file"
+    owned /var/lib/docker/volume/a
+    mkdir /srv/work/empty /srv/work/mine
+    chown 1000 /srv/work/mine
+    fake_docker / /srv/work/empty /srv/work/missing /var/lib/docker/volume \
+        "/srv/work/my data" /srv/work/mine "/srv/work/my data"
+    save_before_bind_check
+    in_script 'main bind-mounts'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | LC_ALL=C sort)" = $'/srv/work/mine\n/srv/work/my data' ]
+    check_bind_unchanged
+    [ "$(uid_of "/srv/work/my data/sub/file")" = 1000 ]
+    [ "$(uid_of /srv/work/mine)" = 1000 ]
+}
+
+@test "bind-mounts:查不到時只在 stderr 說明原因" {
+    fake_docker /srv/work
+    export DOCKER_FAIL=inspect
+    in_script 'main bind-mounts 2>"$S/error"'
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+    [ -s "$S/error" ]
+    grep -qx inspect "$S/docker-calls"
+}
+
+@test "併入 LDAP:bind mount 底下有舊 uid 或只有同名主要群組的 gid 都要列出並停止" {
+    owned /srv/work/user/a
+    owned /srv/work/group/a
+    chgrp 0 /srv/work/user/a
+    chown 0 /srv/work/group/a
+    fake_docker /srv/work/user /srv/work/group
+    run_here "--merge-to-ldap olduser" </dev/null
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"/srv/work/user"* && "$output" == *"/srv/work/group"* ]]
+    [ "$(id -u olduser)" = 1000 ]
+    [ "$(stat -c %g /srv/work/group/a)" = 1000 ]
+}
+
+merge_bind_mounts() {
+    in_script '
+        getent() {
+            [ "$1 $2" = "-s sss" ] || { command getent "$@"; return; }
+            echo "olduser:*:1000001:1000000:x:/home/olduser:/bin/bash"
+        }
+        main bind-mounts --merge-to-ldap olduser'
+}
+
+@test "bind-mounts:併入 LDAP 時同名主要群組還有其他成員就不列出只有舊 gid 的來源" {
+    owned /srv/work/a
+    chown 0 /srv/work/a
+    fake_docker /srv/work
+    merge_bind_mounts
+    [ "$status" -eq 0 ]
+    [ "$output" = /srv/work ]
+    gpasswd -a root olduser
+    merge_bind_mounts
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+remote_bind_check() {
+    owned /srv/work/a
+    fake_docker /srv/work
+    export INSTALL_ALL_SECRETS="$S"
+    in_script '
+        CFG_YES="${TEST_CFG_YES:-0}"
+        ssh() { :; }; scp() { :; }; check_ssh_version() { :; }
+        ask_hosts() { T_HOST=(n1); T_USER=(admin); T_SHOW=(admin@n1); T_ROOT=(0); T_PLAN=(""); }
+        r_open() { :; }
+        r_scp() { cp "$3" "$2/"; }
+        r_ssh() {
+            shift
+            case " $* " in
+                *" here "*) echo "$*" > "$S/here" ;;
+                *) bash -c "$*" ;;
+            esac
+        }
+        main '"$1" </dev/null
+    echo "$output"
+}
+
+@test "從自己的電腦改號:非互動時 --yes 和 CFG_YES 都不能代替同意修改 bind mount" {
+    remote_bind_check --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"admin@n1"*"/srv/work"*"摘要"*"/srv/work"* ]]
+    [ ! -e "$S/here" ]
+    export TEST_CFG_YES=1
+    remote_bind_check ""
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"/srv/work"* ]]
+    [ ! -e "$S/here" ]
+}
+
+@test "從自己的電腦改號:查不到 bind mount 時列為跳過並說明原因" {
+    export DOCKER_FAIL=ps
+    remote_bind_check --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"跳過"*"admin@n1:"?* ]]
+    grep -qx ps "$S/docker-calls"
+    [ ! -e "$S/here" ]
+}
+
+@test "從自己的電腦改號:明確同意後才對目標機器帶 --allow-bind-mounts" {
+    remote_bind_check "--yes --allow-bind-mounts"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"/srv/work"* ]]
+    grep -w -- --allow-bind-mounts "$S/here"
+}
