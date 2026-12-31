@@ -44,7 +44,7 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     run bash /repo/ldap/ldap-user.sh --help
     [ "$status" -eq 0 ]
     for w in add del passwd group-add group-del list 群組 密碼; do [[ "$output" == *"$w"* ]]; done
-    [[ "$output" == *"不要用 QTS"* ]]
+    [[ "$output" == *"批次處理"* ]]
     [[ "$output" == *"sss_cache -E"* ]]
 }
 
