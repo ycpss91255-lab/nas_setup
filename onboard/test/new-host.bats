@@ -503,3 +503,50 @@ L
     [ "$(kinds)" = "add-host nfs onboard onboard " ]
     grep -q -- '--ip 192.0.2.45 --ip 192.0.2.46' "$T/log/steps"
 }
+
+@test "new-host:--skip nfs,folders 不登入 NAS,folders 交給 onboard 跳過,其他步驟照做" {
+    run two --skip nfs,folders
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "add-host onboard onboard " ]
+    [ "$(grep -c -- '^onboard .* --skip folders' "$T/log/steps")" -eq 2 ]
+    [[ "$output" == *"跳過"*"nfs,folders"* ]]
+}
+
+@test "new-host:--skip add-host 不做 add-host,其他照做" {
+    run two --skip add-host
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "nfs onboard onboard " ]
+    ! grep -q -- '--skip' "$T/log/steps" || false
+}
+
+@test "new-host:--skip 的 onboard 步驟也算進 docker 檢查" {
+    run two --skip rootless,monitor
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--stop-without-docker' "$T/log/steps" || false
+    grep -q -- '--skip rootless,monitor' "$T/log/steps"
+}
+
+@test "new-host:--skip 不認得的步驟時停止,什麼都不做" {
+    run two --skip nosuch
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"nosuch"* ]]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "new-host:停下時印出的接著做指令保留 --skip" {
+    echo "box-01 1" > "$T/onboard-rc"
+    run two --skip nfs,folders
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--skip nfs"*"folders box-01"*"--from hostname"* ]]
+}
+
+@test "new-host:--dry-run 加 --skip nfs 時不檢查 NFS 名單" {
+    run nh --class gpu --dry-run --skip nfs box-01 02:00:00:00:00:01
+    echo "$output"
+    [[ "$output" == *"已完成 保留 IP"* ]]
+    [[ "$output" != *"nfs:"* ]]
+    ! grep -q 'exports' "$T/log/calls" || false
+}
