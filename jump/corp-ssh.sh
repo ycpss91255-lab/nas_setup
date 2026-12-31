@@ -52,13 +52,13 @@ def scan_lang(args):
 
 def usage():
     return t("""Usage: lab-corp-ssh allow|deny|status|restore [--lang en|zh]
-       lab-corp-ssh install --corp-if IFACE --corp-nets CIDRS --admin-user USER --lab-net CIDR [--sshd-dropin PATH] [--dry-run] [--lang en|zh]""",
+       lab-corp-ssh install --corp-if IFACE --corp-nets any|CIDRS --admin-user USER --lab-net CIDR [--sshd-dropin PATH] [--dry-run] [--lang en|zh]""",
              """用法：lab-corp-ssh allow|deny|status|restore [--lang en|zh]
-      lab-corp-ssh install --corp-if 網卡 --corp-nets 公司網段 --admin-user 管理者 --lab-net 實驗室網段 [--sshd-dropin 路徑] [--dry-run] [--lang en|zh]""")
+      lab-corp-ssh install --corp-if 網卡 --corp-nets any|公司網段 --admin-user 管理者 --lab-net 實驗室網段 [--sshd-dropin 路徑] [--dry-run] [--lang en|zh]""")
 
 
-def run(*args):
-    return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True).stdout
+def run(*args, input=None):
+    return subprocess.run(args, input=input, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def validate(c):
@@ -71,7 +71,8 @@ def validate(c):
     ):
         if not re.fullmatch(pattern, c[key]):
             raise ValueError(t(f"Invalid {key} format", f"{key} 格式錯誤"))
-    for net in [c["LAB_NET"], *c["CORP_SSH_NETS"].split(",")]:
+    nets = [] if c["CORP_SSH_NETS"] == "any" else c["CORP_SSH_NETS"].split(",")
+    for net in [c["LAB_NET"], *nets]:
         try:
             if not re.fullmatch(r"[0-9.]+/[0-9]{1,2}", net):
                 raise ValueError
@@ -186,21 +187,30 @@ WantedBy=multi-user.target
 
 def rules():
     listing = run("nft", "-a", "list", "chain", *chain)
-    result = {tag: {} for tag in filters}
+    result = {tag: {} for tag in (*filters, "corp-antispoof")}
+    first = None
     for line in listing.splitlines():
-        for tag in filters:
+        if first is None and not line.lstrip().startswith(("table ", "chain ")):
+            handle = re.search(r"# handle (\d+)\s*$", line)
+            if handle:
+                first = handle[1]
+        for tag in result:
             if f'comment "{tag}"' in line:
                 match = re.fullmatch(rf'\s*(.*?)\s+comment "{tag}"\s+# handle (\d+)\s*', line)
                 if not match:
                     raise ValueError(t(f"Cannot parse {tag} rule", f"無法辨識 {tag} 規則"))
                 result[tag][match[2]] = match[1]
-    return result
+    return result, first
+
+
+def antispoof_rule(c):
+    return f'iifname "{c["CORP_IF"]}" ip saddr {c["LAB_NET"]} drop'
 
 
 def matches_rule(existing, c, tag):
     if len(existing) != 1:
         return False
-    if tag == "corp-ping":
+    if tag == "corp-ping" or c["CORP_SSH_NETS"] == "any":
         return next(iter(existing.values())) == f'iifname "{c["CORP_IF"]}" {filters[tag]}'
     prefix = f'iifname "{c["CORP_IF"]}" ip saddr '
     suffix = " " + filters[tag]
@@ -218,28 +228,53 @@ def matches_rule(existing, c, tag):
 
 
 def changed(original, c):
-    pattern = rb"(?m)^([ \t]*Match[ \t]+User[ \t]+" + re.escape(c["ADMIN_USER"].encode())
-    pattern += rb"[ \t]+Address[ \t]+\*,!" + re.escape(c["LAB_NET"].encode()) + rb")([ \t]*\r?)$"
-    extra = (",!" + c["CORP_SSH_NETS"].replace(",", ",!")).encode()
-    data, count = re.subn(pattern, rb"\1" + extra + rb"\2", original)
+    admin = c["ADMIN_USER"]
+    lab = c["LAB_NET"]
+    sources = c["CORP_SSH_NETS"]
+    extra = b",!*" if sources == "any" else (",!" + sources.replace(",", ",!")).encode()
+    data = original
+    for user in (admin, f"*,!{admin}"):
+        pattern = rb"(?m)^([ \t]*Match[ \t]+User[ \t]+" + re.escape(user.encode())
+        pattern += rb"[ \t]+Address[ \t]+\*,!" + re.escape(lab.encode()) + rb")([ \t]*\r?)$"
+        if user == admin:
+            count = len(re.findall(pattern, data))
+        else:
+            data, count = re.subn(pattern, rb"\1" + extra + rb"\2", data)
+        if count != 1:
+            raise ValueError(t(f"Expected exactly one Match User {user} Address directive",
+                               f"找不到唯一符合設定的 Match User {user} Address 條件"))
+    addresses = f"*,!{lab}" if sources == "any" else sources
+    block = f"Match Address {addresses}\n    AllowTcpForwarding local\n    PermitOpen *:22\n".encode()
+    data, count = re.subn(rb"(?m)^[ \t]*Match[ \t]+all[ \t]*\r?$", block + rb"\g<0>", data)
     if count != 1:
-        raise ValueError(t("Expected exactly one matching administrator Match directive", "找不到唯一符合設定的管理者 Match 條件"))
+        raise ValueError(t("Expected exactly one Match all directive", "找不到唯一的 Match all 條件"))
     return data
+
+
+def outside_address(networks):
+    for example in ("198.51.100.1", "203.0.113.1", "192.0.2.1"):
+        addr = ipaddress.IPv4Address(example)
+        if all(addr not in net for net in networks):
+            return addr
+    addr = ipaddress.IPv4Address(0)
+    for net in sorted(networks):
+        if addr < net.network_address:
+            break
+        if addr in net:
+            addr = net.broadcast_address + 1
+    return addr
 
 
 def verify_access(c):
     admin = c["ADMIN_USER"]
-    addr = next(ipaddress.IPv4Network(c["CORP_SSH_NETS"].split(",")[0]).hosts())
+    lab = ipaddress.IPv4Network(c["LAB_NET"])
+    sources = c["CORP_SSH_NETS"]
+    nets = [] if sources == "any" else [ipaddress.IPv4Network(net) for net in sources.split(",")]
 
-    def effective(user):
+    def effective(user, addr):
         context = f"user={user},addr={addr},host=x,laddr=127.0.0.1,lport=22"
         return run("sshd", "-T", "-f", main, "-C", context).splitlines()
 
-    lines = effective(admin)
-    if any(line.startswith("denyusers ") for line in lines):
-        raise ValueError(t("DenyUsers still restricts the administrator", "管理者仍受 DenyUsers 限制"))
-    if "allowtcpforwarding no" not in lines or "permittunnel no" not in lines:
-        raise ValueError(t("SSH forwarding or tunneling is enabled", "SSH 轉送或隧道未關閉"))
     while True:
         probe = "corp-probe-" + os.urandom(8).hex()
         if probe == admin:
@@ -248,8 +283,29 @@ def verify_access(c):
             pwd.getpwnam(probe)
         except KeyError:
             break
-    if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in effective(probe)):
-        raise ValueError(t("DenyUsers * does not block other users", "其他使用者未被 DenyUsers * 拒絕"))
+    required = {
+        "allowtcpforwarding local",
+        "permitopen *:22",
+        "permittunnel no",
+        "passwordauthentication yes",
+        "pubkeyauthentication yes",
+    }
+    addresses = [next(net.hosts()) for net in nets] if nets else [outside_address([lab])]
+    for addr in addresses:
+        if f"denyusers {admin}" not in effective(admin, addr):
+            raise ValueError(t("Administrator can log in from corporate network", "管理帳號可從公司端登入"))
+        lines = effective(probe, addr)
+        if any(line.startswith("denyusers ") for line in lines):
+            raise ValueError(t("DenyUsers restricts corporate access", "公司端登入仍受 DenyUsers 限制"))
+        methods = next((line.split()[1:] for line in lines if line.startswith("authenticationmethods ")), [])
+        if not required.issubset(lines) or (methods != ["any"] and "password" not in methods):
+            raise ValueError(t("Unexpected corporate SSH forwarding settings", "公司端 SSH 轉送設定不符"))
+    if "allowtcpforwarding no" not in effective(probe, next(lab.hosts())):
+        raise ValueError(t("Lab SSH forwarding is enabled", "實驗室來源的 SSH 轉送未關閉"))
+    if nets:
+        lines = effective(probe, outside_address([lab, *nets]))
+        if not any(line.startswith("denyusers ") and "*" in line.split()[1:] for line in lines):
+            raise ValueError(t("DenyUsers * missing outside corporate networks", "指定網段外未套用 DenyUsers *"))
 
 
 def reload_ssh(c=None):
@@ -286,12 +342,20 @@ def deny():
     except errors as exc:
         failures.append(exc)
     try:
-        for group in rules().values():
+        current_rules, _ = rules()
+        chain_name = " ".join(chain)
+        commands = []
+        for group in current_rules.values():
             for handle in group:
-                try:
-                    run("nft", "delete", "rule", *chain, "handle", handle)
-                except errors as exc:
-                    failures.append(exc)
+                if current_rules["corp-antispoof"]:
+                    commands.append(f"delete rule {chain_name} handle {handle}")
+                else:
+                    try:
+                        run("nft", "delete", "rule", *chain, "handle", handle)
+                    except errors as exc:
+                        failures.append(exc)
+        if commands:
+            run("nft", "-f", "-", input="\n".join(commands) + "\n")
     except errors as exc:
         failures.append(exc)
     try:
@@ -337,13 +401,28 @@ def allow():
         write(drop, original, mode)
         raise
     nets = ", ".join(c["CORP_SSH_NETS"].split(","))
-    for tag, existing in rules().items():
+    current_rules, _ = rules()
+    spoof = current_rules.pop("corp-antispoof")
+    if nets == "any":
+        chain_name = " ".join(chain)
+        commands = []
+    elif spoof:
+        raise ValueError(t("Duplicate or mismatched corp-antispoof rule", "corp-antispoof 規則重複或內容不符"))
+    for tag, existing in current_rules.items():
         if not existing:
-            source = "" if tag == "corp-ping" else f"ip saddr {{ {nets} }} "
+            source = "" if tag == "corp-ping" or nets == "any" else f"ip saddr {{ {nets} }} "
             rule = f'iifname "{c["CORP_IF"]}" {source}{filters[tag]}'
-            run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
+            if nets == "any":
+                commands.append(f'insert rule {chain_name} {rule} comment "{tag}"')
+            else:
+                run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
         elif not matches_rule(existing, c, tag):
             raise ValueError(t(f"Duplicate or mismatched {tag} rule", f"{tag} 規則重複或內容不符"))
+    if nets == "any":
+        commands.append(f'insert rule {chain_name} {antispoof_rule(c)} comment "corp-antispoof"')
+        for handle in spoof:
+            commands.append(f"delete rule {chain_name} handle {handle}")
+        run("nft", "-f", "-", input="\n".join(commands) + "\n")
     save_mode("allow")
 
 
@@ -354,11 +433,18 @@ def status():
     ssh = unknown
     modes = dict.fromkeys(filters, unknown)
     try:
-        for tag, existing in rules().items():
+        current_rules, first = rules()
+        spoof = current_rules.pop("corp-antispoof")
+        for tag, existing in current_rules.items():
             if not existing:
                 modes[tag] = "deny"
             elif matches_rule(existing, c, tag):
                 modes[tag] = "allow"
+        if c["CORP_SSH_NETS"] == "any" and modes["corp-ssh"] == "allow":
+            if spoof != {first: antispoof_rule(c)}:
+                modes["corp-ssh"] = unknown
+        elif spoof:
+            modes["corp-ssh"] = unknown
     except errors:
         print(t("Cannot check firewall rules", "無法確認防火牆規則"), file=sys.stderr)
     try:

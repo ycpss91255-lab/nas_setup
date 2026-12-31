@@ -82,7 +82,9 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 
 `jump/corp-ssh.sh` 安裝在 `/usr/local/sbin/lab-corp-ssh`,管理帳號的 `~/bin/lab-corp-ssh` 是指向它的連結。用管理帳號登入跳板機後執行下列指令，執行時會詢問管理帳號的 sudo 密碼。
 
-允許公司端 SSH 連到跳板機本機，同時允許從公司網卡 ping 跳板機。不開放 SSH 轉送。
+執行 `allow` 後，公司網卡接受 ping，符合 `--corp-nets` 的公司端來源可登入跳板機。管理帳號不能從公司端登入，只能從實驗室端登入。一般帳號（含 LDAP 使用者）可依跳板機設定使用密碼或 SSH 公鑰。
+
+公司端可用 [`ssh -J` 連進實驗室](../jump/README.md#從公司連進實驗室)。只開放 `direct-tcpip` 到 `*:22`，實驗室來源仍禁止 TCP 轉送。隧道、Agent、StreamLocal 和 X11 轉送維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
 ```bash
 ~/bin/lab-corp-ssh allow
@@ -94,7 +96,7 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 ~/bin/lab-corp-ssh status
 ```
 
-用完立即關閉公司端 SSH。
+用完立即執行 `deny`，還原備份並禁止所有帳號從公司端新登入。既有連線會保留。
 
 ```bash
 ~/bin/lab-corp-ssh deny
