@@ -569,7 +569,7 @@ linux_list_multi_action() {
             continue
         fi
         indent=${#BASH_REMATCH[1]} marker=${BASH_REMATCH[2]}
-        for level in "${!pending[@]}" "${!seen[@]}"; do
+        for level in "${!seen[@]}"; do
             if (( level > indent )); then
                 unset "pending[$level]" "seen[$level]"
             fi
@@ -591,7 +591,7 @@ linux_list_multi_action() {
             seen[$indent]=$line
             continue
         fi
-        [[ $line =~ $toc || $body == *： ]] && continue
+        [[ $line =~ $toc || $line == *： ]] && continue
         if [[ -v seen[$indent] ]]; then
             if [[ -v pending[$indent] ]]; then
                 echo "步驟要用編號清單：${pending[$indent]}"
