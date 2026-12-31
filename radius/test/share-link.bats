@@ -271,10 +271,8 @@ PY
 }
 
 logged_out() {
-    local field
-    for field in logout=1 del_client=1 user=admin sid=sid123; do
-        [[ "&$(cat "$N/logout")&" == *"&$field&"* ]]
-    done
+    [ ! -e "$N/logout" ]
+    ! grep -q authLogout "$REQ"
 }
 
 @test "建立一條七天的下載連結" {
@@ -468,7 +466,6 @@ EOF
 
 @test "依名稱撤銷並更新對應表與紀錄" {
     create_one
-    rm "$N/logout"
     run share revoke 王小明
     [ "$status" -eq 0 ]
     [[ "$output" == *"已撤銷 王小明 的分享連結(ssid $sid)"* ]]
@@ -771,21 +768,10 @@ check_other_expiry() {
     grep -F "$sid" "$DB"
 }
 
-@test "SID 格式錯誤仍會登出" {
+@test "SID 格式錯誤時不建立也不登出" {
     touch "$N/bad-sid"
     run share create 王小明
     [ "$status" -ne 0 ]
-    grep -F 'sid=bad/sid' "$N/logout"
     [[ "$(cat "$REQ")" != *get_share_link* ]]
-}
-
-@test "登出失敗會警告但仍顯示網址與密碼並送紀錄" {
-    touch "$N/logout-fail"
-    run bash -c 'bash "$1" --config "$2" create 王小明 2>"$T/stderr"' _ "$S" "$T/conf"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"網址:https://share.example.net/smartshare/"* ]]
-    [[ "$output" == *"密碼:$(cat "$N/created-code")"* ]]
-    grep -qF '登出 NAS 失敗' "$T/stderr"
-    wait_syslog 1
-    grep -F "create to=王小明 ssid=" "$T/syslog"
+    logged_out
 }
