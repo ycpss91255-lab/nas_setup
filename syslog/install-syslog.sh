@@ -193,6 +193,7 @@ clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
 
 stop_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+        systemctl stop syslog.socket >/dev/null 2>&1 || true
         systemctl stop rsyslog || die "無法停止 rsyslog"
     else
         return 1
@@ -234,6 +235,17 @@ UNIT
     rm -f "$tmp"
 }
 
+rollback_install() {
+    [ "$?" -ne 0 ] || return 0
+    set +e
+    if [ "$CONF_SWAPPED" -eq 1 ]; then
+        if [ -n "$CONF_OLD" ]; then cp -a "$CONF_OLD" "$CONF"; else rm -f "$CONF"; fi
+    fi
+    rm -f "$CONF_TMP"
+    [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
+    [ "$RSYSLOG_STOPPED" -eq 0 ] || restart_rsyslog
+}
+
 install_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here --nas <NAS_NAME>"
     load_alert_tags
@@ -250,7 +262,8 @@ install_here() {
     local tz_changed=0
     if set_timezone "$TZONE"; then tz_changed=1; fi
 
-    local tmp old=""
+    local tmp q
+    CONF_OLD=""; CONF_SWAPPED=0; RSYSLOG_STOPPED=0
     tmp="$(mktemp)"
     render_conf "$NAS_HOST" "$PORT" > "$tmp"
     if [ -f "$CONF" ] && cmp -s "$tmp" "$CONF"; then
@@ -259,25 +272,25 @@ install_here() {
         # rsyslog keeps the old timezone until restarted
         [ "$tz_changed" -eq 0 ] || restart_rsyslog
     else
-        local stopped=0 q
-        if [ -f "$CONF" ] && stop_rsyslog; then stopped=1; fi
+        CONF_TMP="$tmp"
+        if [ -f "$CONF" ] && stop_rsyslog; then RSYSLOG_STOPPED=1; fi
+        trap rollback_install EXIT
         for q in "$SPOOL/${QUEUE_NAME}"*; do
             [ -e "$q" ] || continue
-            rm -f "$tmp"
-            [ "$stopped" -eq 0 ] || systemctl start rsyslog
             die "此節點還有未送到 NAS 的紀錄。請等 NAS 恢復連線，用 bash install-syslog.sh check 確認暫存佇列已清空後再重跑。"
         done
-        if [ -f "$CONF" ]; then old="$(mktemp)"; cp -a "$CONF" "$old"; fi
-        install -m 644 "$tmp" "$CONF"; rm -f "$tmp"
+        if [ -f "$CONF" ]; then CONF_OLD="$(mktemp)"; cp -a "$CONF" "$CONF_OLD"; fi
+        CONF_SWAPPED=1
+        install -m 644 "$tmp" "$CONF"
         if ! rsyslogd -N1 >/dev/null 2>&1; then
             rsyslogd -N1 >&2 || true
-            if [ -n "$old" ]; then cp -a "$old" "$CONF"; rm -f "$old"; else rm -f "$CONF"; fi
-            [ "$stopped" -eq 0 ] || restart_rsyslog
             die "rsyslog 設定檢查失敗,已還原,沒有修改"
         fi
-        [ -z "$old" ] || rm -f "$old"
         log "寫入 $CONF"
         restart_rsyslog
+        trap - EXIT
+        rm -f "$tmp"
+        [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
     fi
     install_dropin
     if [ "$(clock_synced || true)" = no ]; then
