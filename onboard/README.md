@@ -236,7 +236,7 @@ id <管理帳號>
 
 `hostaudit` 會啟用 auditd，把檔案異動事件以 `authpriv.info` 轉送到 NAS。在節點執行 `sudo bash onboard/host-audit.sh check` 可確認本機設定。
 
-`new-host.sh` 最後的 `zabbix` 步驟會把已裝好 `monitor` 的主機整批加入 Zabbix，確認主機已啟用、最近十分鐘有資料，並檢查下線告警是否啟用。GPU 主機也會檢查 GPU 資料。跳過 `monitor` 的類別和還在等 Docker 的主機不會加入。新增後預設最多等五分鐘，逾時會保留設定，可用 `--from zabbix` 續跑。
+`new-host.sh` 最後的 `zabbix` 步驟會把已裝好 `monitor` 的主機整批加入 Zabbix，確認主機已啟用、最近十分鐘有資料，並檢查下線告警是否啟用。下線告警檢查依賴 Zabbix 告警部署在範本中建立、帶有 `lab-mail=host-down` 標籤的觸發器，缺少時 `check` 會回報 NG。GPU 主機也會檢查 GPU 資料。跳過 `monitor` 的類別和還在等 Docker 的主機不會加入。新增後預設最多等五分鐘，逾時會保留設定，可用 `--from zabbix` 續跑。
 
 也可以在管理用電腦的 repo 根目錄單獨執行。新增時把 `<群組清單>` 換成類別的 `ALLOW` 值，多個群組用逗號分隔。已裝 GPU exporter 的主機加上 `--gpu auto`。
 

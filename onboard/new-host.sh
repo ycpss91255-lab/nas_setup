@@ -146,8 +146,17 @@ if in_range add-host && [ "${A[DHCP_MODE]:-helper}" != helper ]; then
 fi
 
 resume() {
-    local q
-    q="$(printf '%q ' "${KEEP[@]}" "${pos[@]}")"
+    local q i
+    local -a args=()
+    if [ "$1" = zabbix ]; then
+        for ((i=0; i<${#KEEP[@]}; i+=2)); do
+            [ "${KEEP[i]}" = --current-ip ] || args+=("${KEEP[i]}" "${KEEP[i+1]}")
+        done
+        args+=("${@:2}")
+    else
+        args=("${KEEP[@]}" "${pos[@]}")
+    fi
+    q="$(printf '%q ' "${args[@]}")"
     echo "  bash onboard/new-host.sh ${q}--from $1" >&2
 }
 stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1"; exit "${3:-1}"; }
@@ -321,23 +330,35 @@ if [ -n "$s1" ]; then
     done
 fi
 
-if in_range zabbix && ! skipped monitor; then
+zabbix_failed=0
+if [ "$FROM" = zabbix ] && skipped monitor; then
+    log "這個類別不裝 monitor，略過 zabbix"
+elif in_range zabbix && ! skipped monitor; then
     hosts=()
-    for n in "${NAMES[@]}"; do
-        [[ " ${NODOCKER[*]} " == *" $n "* ]] || hosts+=(--host "$n")
+    pairs=()
+    for i in "${!NAMES[@]}"; do
+        n="${NAMES[i]}"
+        [[ " ${NODOCKER[*]} " != *" $n "* ]] || continue
+        hosts+=(--host "$n")
+        pairs+=("$n" "${MACS[i]}")
     done
     if [ ${#hosts[@]} -gt 0 ]; then
         log "【zabbix】加入主機並確認最新資料與下線告警"
         a=(add --config "$AH_CONF" "${hosts[@]}" --groups "$(field allow)")
         if [ "$(field gpu)" = yes ] && ! skipped gpu-exporter; then a+=(--gpu auto); fi
         [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
-        bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}" || stop_at zabbix "加入 Zabbix 或檢查失敗，請看上面的訊息"
+        if ! bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}"; then
+            zabbix_failed=1
+            echo "錯誤：加入 Zabbix 或檢查失敗，修好後從 zabbix 接著做" >&2
+            resume zabbix "${pairs[@]}"
+        fi
     fi
 fi
 
 echo
 for n in "${NAMES[@]}"; do
     st="完成"
+    if [ "$zabbix_failed" -eq 1 ]; then st="Zabbix 步驟失敗"; fi
     [[ " ${NG[*]} " != *" $n "* ]] || st="驗證有 NG"
     [[ " ${NODOCKER[*]} " != *" $n "* ]] || st="等 docker"
     printf '  %-20s %-15s %s\n' "$n" "${RIP[$n]}" "$st"
@@ -347,6 +368,7 @@ if [ ${#NODOCKER[@]} -gt 0 ]; then
     resume "$DOCKER_STEP"
     exit 3
 fi
+if [ "$zabbix_failed" -eq 1 ]; then exit 1; fi
 if [ ${#NG[@]} -gt 0 ]; then
     echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/README.md#移除舊的本機帳號 處理後,再驗證:" >&2
     resume verify

@@ -164,7 +164,7 @@ class NAS:
         return result.stdout
 
     def http(self, url, body=None, filename=None, headers=()):
-        config = ["fail"]
+        config = ["fail", 'write-out = "%{http_code}"']
         def option(key, value):
             if re.search(r"[\x00-\x1f]", value):
                 raise Error("請求含有不合法的控制字元")
@@ -176,7 +176,10 @@ class NAS:
             option("form", "file=@-;filename=" + filename)
         elif body is not None:
             option("data-binary", "@-")
-        return self.remote(HTTP, ("\n".join(config) + "\n--\n").encode() + (body or b""))
+        result = self.remote(HTTP, ("\n".join(config) + "\n--\n").encode() + (body or b""))
+        if not re.fullmatch(rb"2[0-9]{2}", result[-3:]):
+            raise Error("NAS HTTP 請求失敗")
+        return result[:-3]
 
     def login(self, form):
         root = ET.fromstring(self.http(QTS + "authLogin.cgi", form))
@@ -203,8 +206,17 @@ class NAS:
         query = urlencode(dict(func=func, sid=self.sid, **params))
         result = self.http(QTS + "filemanager/utilRequest.cgi?" + query, body, filename)
         if func == "download":
+            if result.lstrip().startswith(b"{"):
+                try:
+                    response = json.loads(result)
+                except ValueError:
+                    return result
+                if str(response.get("status", 1)) != "1":
+                    raise Error("File Station 下載失敗")
             return result
         response = json.loads(result)
+        if func == "get_list":
+            return response
         if str(response.get("status")) != "1":
             raise Error("File Station 操作失敗：" + func)
         return response
@@ -225,10 +237,18 @@ class NAS:
             except (Error, ValueError):
                 pass
             try:
-                listing = self.file("get_list", path=self.args.dir)
-                if len(listing["datas"]) == int(listing["total"]) and all(
-                        entry["filename"] != name for entry in listing["datas"]):
-                    return
+                start = 0
+                while True:
+                    listing = self.file("get_list", path=self.args.dir, limit=500, start=start,
+                                        sort="filename", dir="ASC", list_mode="all")
+                    page = listing["datas"]
+                    if any(entry["filename"] == name for entry in page):
+                        break
+                    start += len(page)
+                    if start == int(listing["total"]):
+                        return
+                    if not page or start > int(listing["total"]):
+                        break
             except (Error, ValueError, KeyError, TypeError):
                 continue
         raise Error(f"無法確認已永久刪除備份：{self.args.dir}/{name}")
@@ -359,29 +379,28 @@ def plan(a, original, rules):
     return content.encode(), set(additions)
 
 
-def setup(nas, required):
+def setup(nas):
     log = nas.remote(DOCKER + 'exec "$d" start -a zabbix-setup', logs=True).decode()
     lines = [re.sub(r"^\d{4}-\d\d-\d\d\s+\S+\s+", "", line) for line in log.splitlines()]
-    seen = set()
-    for line in lines:
-        if line.startswith("error:"):
-            raise Error("zabbix-setup 回報錯誤")
-        match = re.match(r"host (?:created|updated): (\S+)", line)
-        if match:
-            seen.add(match[1])
+    if any(line.startswith("error:") for line in lines):
+        raise Error("zabbix-setup 回報錯誤")
     if not any(line.startswith("setup done:") for line in lines):
         raise Error("缺少 zabbix-setup 完成紀錄")
-    if required - seen:
-        raise Error("缺少主機建立或更新紀錄：" + ", ".join(sorted(required - seen)))
+    missing = set(nas.args.host) - nas.hosts().keys()
+    if missing:
+        raise Error("Zabbix 找不到主機：" + ", ".join(sorted(missing)))
 
 
-def change(nas, original, content, required=None):
-    if required is not None:
+def change(nas, original, content):
+    if nas.args.action == "add":
         running = nas.remote(DOCKER + """exec "$d" inspect -f '{{.State.Running}}' zabbix-setup""")
         if running.strip() != b"false":
             raise Error("zabbix-setup 正在執行或狀態不明")
     if nas.download("nodes.yml") != original:
         raise Error("nodes.yml 已被其他人修改")
+    if original == content:
+        setup(nas)
+        return
     backup = time.strftime("nodes.yml.bak-add-node-%Y%m%d-%H%M%S-") + str(os.getpid())
 
     def write(data):
@@ -396,8 +415,8 @@ def change(nas, original, content, required=None):
         raise
     try:
         write(content)
-        if required is not None:
-            setup(nas, required)
+        if nas.args.action == "add":
+            setup(nas)
     except BaseException:
         try:
             write(original)
@@ -407,6 +426,15 @@ def change(nas, original, content, required=None):
         nas.delete_backup(backup)
         raise
     nas.delete_backup(backup)
+
+
+def parse_labels(raw):
+    text = re.sub(r"#.*", "", raw)
+    match = re.search(r"(?m)^([ ]*)(?:- )?labels:[ \t]*(?:\{([^}]*)\}|((?:\n\1 +[^\n]*)+))", text)
+    if not match:
+        return {}
+    labels = match[2] or match[3] or ""
+    return dict(re.findall(r'''(?:^|[,\n])\s*["']?([\w.-]+)["']?\s*:\s*["']?([\w.-]+)''', labels))
 
 
 def check(nas, data, hosts):
@@ -440,7 +468,7 @@ def check(nas, data, hosts):
             return False
 
         report(recent(), "最近十分鐘有 uptime 資料")
-        if re.search(r"\bgpu\s*:", raw):
+        if parse_labels(raw).get("gpu"):
             report(recent(gpu=True), "最近十分鐘有 GPU 資料")
         triggers = nas.rpc("trigger.get", dict(hostids=ids, inherited=True, output=["status"],
                            tags=[dict(tag="lab-mail", value="host-down", operator="1")])) if ids else []
@@ -485,7 +513,7 @@ def run(nas):
     if not required:
         print("不需要修改")
         return check(nas, original, hosts)
-    change(nas, original, content, required)
+    change(nas, original, content)
     deadline = time.monotonic() + a.wait
     while not check(nas, content, nas.hosts()):
         remaining = deadline - time.monotonic()
