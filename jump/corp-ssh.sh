@@ -347,7 +347,13 @@ def deny():
         commands = []
         for group in current_rules.values():
             for handle in group:
-                commands.append(f"delete rule {chain_name} handle {handle}")
+                if current_rules["corp-antispoof"]:
+                    commands.append(f"delete rule {chain_name} handle {handle}")
+                else:
+                    try:
+                        run("nft", "delete", "rule", *chain, "handle", handle)
+                    except errors as exc:
+                        failures.append(exc)
         if commands:
             run("nft", "-f", "-", input="\n".join(commands) + "\n")
     except errors as exc:
