@@ -37,6 +37,7 @@ HOSTS_PREFIX=ip.lab
 SSH_PREFIX=lab
 BACKUP_DIR=$T/backups
 DNS_HOSTS=$N/dns
+DNS_SERVER=192.0.2.53
 DHCP_CONF=$N/nm.conf
 DHCP_IF=eth0
 HOSTS_FILE=$HOME/hosts
@@ -64,6 +65,8 @@ CONF
     : > "$T/events"
     fake_host
     fake_nas
+    cp "$T/bin/add-host" "$ROOT/network/add-host.sh"
+    fake_dns
     fake_git
     setup_done
 }
@@ -208,7 +211,7 @@ case "$1" in
         echo start >> "$T/events"
         grep -q node-2 "$N/nodes.yml" && { grep -q node-2 "$N/access" || [ -f "$T/no-rule" ]; } || exit 1
         echo node-2.lab.example > "$N/exporter"
-        [ ! -f "$T/created" ] || echo "host created: node-2"
+        [ ! -f "$T/created" ] || echo "host created: ${CREATED_HOST:-node-2}"
         echo "setup done: 1" ;;
     *) exit 2 ;;
 esac'
@@ -812,16 +815,28 @@ check_failure() {
     [ "$(snapshot)" = "$before" ]
 }
 
+fake_dns() {
+    stub dig 'rcode=NOERROR
+case " $* " in
+    *" -x "*|*" PTR "*) answer="${PTR:-node-2.lab.example}." ;;
+    *" ip.lab.node-2 "*)
+        if grep -qwF ip.lab.node-2 "$N/dns"; then answer="${ALIAS_IP:-192.0.2.21}"
+        else rcode=NXDOMAIN; fi ;;
+    *" node-2.lab.example "*) answer=192.0.2.21 ;;
+    *" node-1.lab.example "*|*" ip.lab.node-1 "*)
+        if [ -n "$OLD_IP" ]; then answer="$OLD_IP"
+        else rcode="${OLD_RCODE:-NXDOMAIN}"; fi ;;
+    *) exit 2 ;;
+esac
+# dig +short 遇到 SERVFAIL 或 REFUSED 也會回 0 且沒有答案。
+if [[ " $* " != *" +short "* || " $* " == *" +comments "* ]]; then
+    echo ";; ->>HEADER<<- opcode: QUERY, status: $rcode, id: 1"
+fi
+if [ -n "$answer" ]; then echo "$answer"; fi'
+}
+
 dns_fixture() {
     apply_name
-    echo DNS_SERVER=192.0.2.53 >> "$T/add.conf"
-    stub dig 'case " $* " in
-    *" -x "*|*" PTR "*) echo "${PTR:-node-2.lab.example}." ;;
-    *" ip.lab.node-2 "*) echo "${ALIAS_IP:-192.0.2.21}" ;;
-    *" node-2.lab.example "*) echo 192.0.2.21 ;;
-    *" node-1.lab.example "*|*" ip.lab.node-1 "*) echo "${OLD_IP:-}" ;;
-    *) exit 2 ;;
-esac'
     run rename_host check
     [ "$status" -eq 0 ]
 }
@@ -943,4 +958,116 @@ PY
     apply_name
     sed -i '/IdentityFile/d' "$HOME/config"
     check_failure "$HOME/config"
+}
+
+dns_unavailable() {
+    check_failure "NAS DNS"
+    [[ "$output" == *"無法檢查:NAS DNS"* ]]
+}
+
+@test "改名:check 未設 DNS_SERVER 時無法檢查 NAS DNS" {
+    dns_fixture
+    sed -i '/^DNS_SERVER=/d' "$T/add.conf"
+    dns_unavailable
+}
+
+@test "改名:check 舊名回 SERVFAIL 不能當作 NXDOMAIN" {
+    dns_fixture
+    export OLD_RCODE=SERVFAIL
+    dns_unavailable
+}
+
+@test "改名:check 舊名回 REFUSED 不能當作 NXDOMAIN" {
+    dns_fixture
+    export OLD_RCODE=REFUSED
+    dns_unavailable
+}
+
+@test "改名:check 未設 SSH_CONF 不可略過" {
+    apply_name
+    sed -i '/^SSH_CONF=/d' "$T/add.conf"
+    run rename_host check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *SSH_CONF* ]]
+}
+
+@test "改名:check 無狀態檔時拒絕空白 access" {
+    apply_name
+    rm "$STATE"
+    : > "$N/access"
+    check_failure "$N/access"
+}
+
+@test "改名:check 無狀態檔時四種舊名都已移除且新名有金鑰即可通過" {
+    apply_name
+    rm "$STATE"
+    before="$(snapshot)"
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$STATE" ]
+    [ "$(snapshot)" = "$before" ]
+    for name in node-1 node-1.lab.example ip.lab.node-1 lab.node-1; do
+        echo "$name ssh-ed25519 AAAAalice" >> "$HOME/.ssh/known_hosts"
+        check_failure known_hosts
+        cp "$T/expected" "$HOME/.ssh/known_hosts"
+    done
+    sed -i '1d' "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts.old"
+    check_failure known_hosts
+}
+
+@test "改名:NAS DNS 原本只有 FQDN 時保留本機 hosts 別名，重跑和 check 都成功" {
+    echo '192.0.2.21 node-1.lab.example' > "$N/dns"
+    echo '192.0.2.21 ip.lab.node-1' > "$HOME/hosts"
+    apply_name
+    [ "$(cat "$N/dns")" = '192.0.2.21 node-2.lab.example' ]
+    [ "$(cat "$HOME/hosts")" = '192.0.2.21 ip.lab.node-2' ]
+    before="$(snapshot)"
+    : > "$T/events"
+    run apply_name
+    echo "$output"
+    local rerun_status=$status
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$rerun_status" -eq 0 ]
+    no_changes
+}
+
+@test "改名:check 拒絕改名前已有的 NAS DNS 別名消失" {
+    apply_name
+    sed -i 's/ ip.lab.node-2$//' "$N/dns"
+    check_failure "NAS DNS"
+}
+
+@test "改名:check 多筆 PTR 其中一筆為新名 FQDN 即通過" {
+    dns_fixture
+    export PTR=$'other.lab.example.\nnode-2.lab.example'
+    rename_host check
+}
+
+@test "改名:HOSTS_LIST 原本沒有這台時不新增，check 也通過" {
+    echo 'node-3 lab.node-3' > "$HOME/list"
+    apply_name
+    [ "$(cat "$HOME/list")" = 'node-3 lab.node-3' ]
+    rename_host check
+}
+
+@test "改名:setup done 但 host created: 其他主機仍算失敗" {
+    touch "$T/created"
+    export CREATED_HOST=node-10
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -qx start "$T/events"
+    [[ "$output" == *"host created: node-10"* ]]
+    [ -f "$G/node-1" ]
+}
+
+@test "改名:ADD_HOST 與同一 repo 的 network/add-host.sh 內容不同時修改前停下" {
+    echo '# different version' >> "$T/bin/add-host"
+    before="$(snapshot)"
+    run apply_name
+    [ "$status" -ne 0 ]
+    [ ! -e "$STATE" ]
+    no_changes
 }

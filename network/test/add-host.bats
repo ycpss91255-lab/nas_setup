@@ -1621,3 +1621,55 @@ api_rename_fixture() {
     [ ! -s "$T/log/qts" ]
     [ "$(rename_snapshot)" = "$before" ]
 }
+
+@test "add-host:rename 舊名由萬用字元涵蓋，新名明確指向別台時修改前停下" {
+    api_rename_fixture
+    cat > "$ssh_file" <<'SSH'
+Host lab.node-*
+    User alice
+Host lab.node-03
+    HostName 192.0.2.99
+SSH
+    before="$(rename_snapshot)"
+    run ah rename node-01 node-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(rename_snapshot)" = "$before" ]
+    [ ! -s "$T/log/qts" ]
+    [ -z "$(ls -A "$T/backup")" ]
+}
+
+@test "add-host:rename 完成後 ssh -G 只有 hostname 改變也拒絕重跑" {
+    api_rename_fixture
+    sed -i '/^Host lab.node-01$/a\    HostName 192.0.2.21' "$ssh_file"
+    ah rename node-01 node-03
+    grep -Fq 'HostName 192.0.2.21' "$ssh_file"
+    sed -i 's/HostName 192.0.2.21/HostName 192.0.2.99/' "$ssh_file"
+    before="$(rename_snapshot)"
+    run ah rename node-01 node-03
+    [ "$status" -ne 0 ]
+    [ "$(rename_snapshot)" = "$before" ]
+}
+
+@test "add-host:rename Match user 引號內的 alice,bob 改名前後都逐一驗證" {
+    api_rename_fixture
+    sed -i '/^Match /,$d' "$ssh_file"
+    cat >> "$ssh_file" <<'SSH'
+Match originalhost lab.node-* user "alice,bob"
+    IdentityFile ~/.ssh/special
+SSH
+    ah rename node-01 node-03
+    for user in alice bob; do
+        for target in lab.node-01 lab.node-03; do
+            grep -Fxq "ssh -G -l $user $target" "$T/log/calls"
+        done
+    done
+}
+
+@test "add-host:rename HOSTS_LIST 原本沒有這台時保留其他行且不新增" {
+    api_rename_fixture
+    sed -i '/^node-01 /d' "$T/hosts.list"
+    ah rename node-01 node-03
+    reservations_for node-03
+    [ "$(cat "$T/hosts.list")" = 'node-02 lab.node-02' ]
+}
