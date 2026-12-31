@@ -265,6 +265,7 @@ id <管理帳號>
     - 例外:`CLASS_<類別>_PASSWORD_LOGIN_OK` 列出的帳號(owner 同意保留密碼登入)只列出、不算問題
   - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
+  - sssd 每個網域都要用 `access_provider = simple`，且 `simple_allow_groups` 或 `simple_allow_users` 至少一份非空
   - Wi-Fi 群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers。docker socket 的 ACL 不算：沒有登入權限就用不到 docker
   - 不用 `DenyGroups` 擋 Wi-Fi 群組：同時在可登入群組的人照常能登入，規則是「Wi-Fi 群組不給任何主機權限」
