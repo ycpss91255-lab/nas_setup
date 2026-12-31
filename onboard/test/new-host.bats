@@ -598,3 +598,22 @@ L
     [ "$status" -ne 0 ]
     [ ! -s "$T/log/steps" ]
 }
+
+@test "new-host:有 --login 時最後刪掉安裝帳號(--remove-account)" {
+    run two --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c -- '^onboard .*--remove-account installer' "$T/log/steps")" -eq 2 ]
+}
+
+@test "new-host:--skip cleanup 時不刪安裝帳號" {
+    run two --login installer --skip cleanup
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--remove-account' "$T/log/steps" || false
+}
+
+@test "new-host:沒給 --login 時不刪任何帳號" {
+    run two
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--remove-account' "$T/log/steps" || false
+}

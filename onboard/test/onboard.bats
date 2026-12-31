@@ -7,7 +7,7 @@ setup() {
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
              onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
-             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh monitor/client/install-node-exporter.sh; do
+             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
@@ -1329,4 +1329,80 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     grep -q "^onboard/admin-account.sh here .*--password-file $d/admin.pw" "$T/log/steps"
     [ ! -e "$d/admin.pw" ]
     rm -rf "$d"
+}
+
+@test "onboard here:沒給 --remove-account 時 cleanup 不用做" {
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    ! grep -q remove-account "$T/log/steps" || false
+    [[ "$output" == *"cleanup:不用做"* ]]
+}
+
+@test "onboard here:--remove-account 時在 verify 前刪安裝帳號,帶入管理帳號與 LDAP 檢查帳號" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    run h --class cluster --remove-account installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps | tail -n 2 | tr '\n' ' ')" = "onboard/remove-account.sh onboard/verify.sh " ]
+    grep -q '^onboard/remove-account.sh here --user installer --admin opsadmin --subnet 192.0.2.0/24 --ldap-user alice' "$T/log/steps"
+}
+
+@test "onboard:--remove-account 不能是管理帳號或 root" {
+    run h --class cluster --remove-account opsadmin
+    [ "$status" -ne 0 ]
+    run h --class cluster --remove-account root
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "onboard:--remove-account 時先做完其他步驟,用管理帳號的 key 確認能登入,才用管理帳號刪安裝帳號並驗證" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --remove-account installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    mapfile -t L < <(calls | grep 'onboard/onboard.sh here')
+    [ "${#L[@]}" -eq 3 ]
+    [[ "${L[0]}" == *"installer@192.0.2.21"*"--until admin"* ]]
+    [[ "${L[1]}" == *"opsadmin@192.0.2.21"*"--from tailscale --until gpu-exporter"* ]]
+    [[ "${L[2]}" == *"opsadmin@192.0.2.21"*"--from cleanup"* ]]
+    [[ "${L[2]}" == *"--remove-account installer"* ]]
+    [[ "${L[1]}" != *"--remove-account"* ]]
+    kc="$(calls | grep -n 'BatchMode=yes.*opsadmin@192.0.2.21 true' | head -n1 | cut -d: -f1)"
+    c3="$(calls | grep -n -- '--from cleanup' | head -n1 | cut -d: -f1)"
+    [ -n "$kc" ] && [ "$kc" -lt "$c3" ]
+}
+
+@test "onboard:管理帳號的 key 登入失敗時不刪安裝帳號,停下說明" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; if [ "${!#}" = true ] && [[ "$*" == *opsadmin@* ]]; then exit 255; fi; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --remove-account installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! calls | grep -q -- '--from cleanup' || false
+    [[ "$output" == *"沒有刪"* ]]
+}
+
+@test "onboard:--skip cleanup 時不刪安裝帳號" {
+    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --remove-account installer --skip cleanup
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! calls | grep -q -- '--from cleanup' || false
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
+}
+
+@test "onboard:--one-session 加 --remove-account 時,刪帳號那一段用名稱連線,不再續租、不用暫時服務" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    stub ssh 'case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --no-nfs-allow --one-session --session-id t9 --login installer --connect-ip 192.0.2.160 --host-key-alias ip.lab.node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1 --remove-account installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    first="$(calls | grep 'onboard/onboard.sh here' | head -n1)"
+    last="$(calls | grep 'onboard/onboard.sh here' | tail -n1)"
+    [[ "$first" == *"installer@node-01"*"--until gpu-exporter"*"--one-session"* ]]
+    [[ "$last" == *"opsadmin@node-01"*"--from cleanup"* ]]
+    [[ "$last" != *"HostName=192.0.2.160"* ]]
+    [[ "$last" != *"--renew-to"* ]]
+    [[ "$last" != *"--one-session"* ]]
 }
