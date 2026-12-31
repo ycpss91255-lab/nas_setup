@@ -2,13 +2,16 @@ import argparse
 import fcntl
 import json
 import os
+import secrets
 import smtplib
 import socket
 import ssl
+import string
 import sys
 import time
 import uuid
 from contextlib import contextmanager
+from datetime import date
 from email.message import EmailMessage
 from functools import partial
 from pathlib import Path
@@ -17,19 +20,55 @@ import ldap
 import ldap.dn
 import ldap.filter
 
+from share_link import ShareLinkError, ShareLinks, ssid_pattern
+
 
 _unwritten_faults = {}
 STATE_ERROR = "Welcome mail service cannot read or write its state or config files."
 
 
-def send_mail(address, uid, cn, *, nas_url, sender_file, password_file, template):
+def deliver_mail(address, uid, name, **options):
+    directory = Path("/state")
+    pending = directory / "pending-link.json"
+    path = os.environ["SHARE_PATH"]
+    links = ShareLinks(directory / "share-links.tsv", "welcome-mail", os.environ["SYSLOG_HOST"],
+                       directory_locked=True)
+    with Path("/run/share-password").open("rb") as source:
+        links.login(os.environ["SHARE_USER"], source.readline().rstrip(b"\r\n"))
+    try:
+        snapshot = json.loads(pending.read_text())
+    except FileNotFoundError:
+        pass
+    else:
+        if not isinstance(snapshot, list) or not all(
+            isinstance(key, str) and ssid_pattern.fullmatch(key) for key in snapshot
+        ):
+            raise ShareLinkError("Invalid pending link snapshot")
+        for key in links.ssids(path).difference(snapshot):
+            links.revoke(key)
+        pending.unlink()
+
+    password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(16))
+    write_state(pending, sorted(links.ssids(path)))
+    url, key, expiry = links.create(uid, 7, path, password)
+    try:
+        send_mail(address, uid, name, url, password, expiry, **options)
+    except Exception:
+        links.revoke(key, uid, expiry)
+        pending.unlink()
+        raise
+    pending.unlink()
+
+
+def send_mail(address, uid, name, url, password, expiry, *, nas_url, sender_file, password_file, template):
     sender = sender_file.read_text().strip()
     subject, body = template.read_text().split("\n", 1)
     message = EmailMessage()
     message["From"] = sender
     message["To"] = address
     message["Subject"] = subject
-    message.set_content(body.format(uid=uid, cn=cn, nas_url=nas_url))
+    message.set_content(body.format(uid=uid, name=name, nas_url=nas_url, link_url=url,
+                                    link_password=password, date=date.fromtimestamp(expiry).isoformat()))
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(),
                           timeout=30) as smtp:
         smtp.login(sender, password_file.read_text().strip())
@@ -43,7 +82,8 @@ def syslog_err(host, message):
 
 
 def load_state(path):
-    state = json.loads(Path(path).read_text())
+    with open(path, encoding="utf-8") as source:
+        state = json.load(source)
     if not isinstance(state, dict) or any(
         value is not True or str(uuid.UUID(key)) != key for key, value in state.items()
     ):
@@ -115,13 +155,13 @@ class Consumer:
 
     def deliver(self, attrs, uuid):
         self.notified = load_state(self.state)
-        address, uid, cn = account_fields(attrs)
+        address, uid, name = account_fields(attrs)
         if not address or uuid in self.notified:
             return None
         self.save()
         try:
-            self.send(address, uid, cn)
-        except (OSError, ValueError):
+            self.send(address, uid, name)
+        except (OSError, ValueError, ShareLinkError):
             return False
         self.notified[uuid] = True
         self.save()
@@ -132,8 +172,8 @@ class Consumer:
 def account_fields(attrs):
     address = (attrs.get("mail") or [b""])[0].decode().strip()
     uid = attrs["uid"][0].decode()
-    cn = attrs.get("cn", [b""])[0].decode() or uid
-    return address, uid, cn
+    name = (attrs.get("gecos") or [b""])[0].decode().strip() or uid
+    return address, uid, name
 
 
 def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout, err=sys.stderr):
@@ -157,7 +197,7 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
             print(f"{uid}: account not found, skipped.", file=err)
             failed = True
             continue
-        key, address, uid, cn = found
+        key, address, uid, name = found
         if key in seen:
             continue
         seen.add(key)
@@ -176,8 +216,8 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
                 print("notified.json cannot be read or written; stopped.", file=err)
                 return 1
             try:
-                send(address, uid, cn)
-            except (OSError, ValueError):
+                send(address, uid, name)
+            except (OSError, ValueError, ShareLinkError):
                 print(f"{uid}: mail delivery failed.", file=err)
                 failed = True
                 continue
@@ -243,7 +283,7 @@ def bind(conn):
 def ldap_lookup(conn, people, uid):
     flt = ldap.filter.filter_format("(&(objectClass=posixAccount)(uid=%s))", [uid])
     results = [(dn, attrs) for dn, attrs in
-               conn.search_s(people, ldap.SCOPE_SUBTREE, flt, ["uid", "mail", "cn", "entryUUID"])
+               conn.search_s(people, ldap.SCOPE_SUBTREE, flt, ["uid", "mail", "gecos", "entryUUID"])
                if dn is not None]
     if not results:
         return None
@@ -253,8 +293,8 @@ def ldap_lookup(conn, people, uid):
     if not attrs.get("entryUUID"):
         raise ValueError("Missing entryUUID")
     key = str(uuid.UUID(attrs["entryUUID"][0].decode()))
-    address, uid, cn = account_fields({"uid": [uid.encode()], **attrs})
-    return key, address, uid, cn
+    address, uid, name = account_fields({"uid": [uid.encode()], **attrs})
+    return key, address, uid, name
 
 
 def listen(consumer):
@@ -270,7 +310,7 @@ def listen(consumer):
         people = bind(conn)
         msgid = conn.syncrepl_search(people, ldap.SCOPE_SUBTREE, mode="refreshAndPersist",
                                      filterstr="(objectClass=posixAccount)",
-                                     attrlist=["uid", "mail", "cn"])
+                                     attrlist=["uid", "mail", "gecos"])
         while conn.syncrepl_poll(msgid=msgid):
             pass
         raise ldap.SERVER_DOWN()
@@ -283,7 +323,7 @@ def report(message):
 
 
 def mailer():
-    return partial(send_mail, nas_url=os.environ["NAS_URL"],
+    return partial(deliver_mail, nas_url=os.environ["NAS_URL"],
                    sender_file=Path("/run/mail-sender"),
                    password_file=Path("/run/mail-app-pw"), template=Path("/app/template.txt"))
 
