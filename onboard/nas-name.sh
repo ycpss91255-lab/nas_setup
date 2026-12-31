@@ -60,7 +60,7 @@ files() {
     done
 }
 
-swap() { NAS_SSSD="$([[ "$1" != /etc/sssd/* ]] || echo 1)" perl -pe 'BEGIN{$f=shift;$t=shift} next if $ENV{NAS_SSSD} && !/^\s*(#|ldap_uri\s*=)/; s/(?<![A-Za-z0-9._-])\Q$f\E(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/$t/g' "$FROM" "$TO" < "$1"; }
+swap() { NAS_SSSD="$([[ "$1" != /etc/sssd/* ]] || echo 1)" LC_ALL=C perl -pe 'BEGIN{$f=shift;$t=shift} next if $ENV{NAS_SSSD} && !/^\s*(#|ldap_uri\s*=)/; s/(?<![A-Za-z0-9._-])\Q$f\E(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/$t/g' "$FROM" "$TO" < "$1"; }
 has_old() { ! swap "$1" | cmp -s - "$1"; }
 
 ips() { { getent ahosts "$1" 2>/dev/null || true; } | awk '{print $1}' | sort -u; }
