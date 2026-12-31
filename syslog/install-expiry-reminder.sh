@@ -4,7 +4,6 @@ umask 077
 [[ $# == 2 && $1 == /* && $2 =~ [^[:space:]] ]] || exit 1
 dir=$1
 mkdir -p "$dir"
-chmod 700 "$dir"
 cp "$(dirname "$0")/expiry-reminder.sh" "$dir/"
 printf 'SYSLOG_HOST=%s\nSYSLOG_PORT=514\n' "$2" > "$dir/expiry-reminder.conf"
 if [[ ! -e $dir/expiry-items.conf ]]; then
