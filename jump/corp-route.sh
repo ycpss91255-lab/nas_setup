@@ -147,6 +147,7 @@ corp_route_check() {
 corp_route_main() {
     local cmd="${1:-}" tmp bk
     [ $# -gt 0 ] && shift
+    strict_args "$@"
     case "$cmd" in
         here)
             parse "$@"; module_opts; load_config

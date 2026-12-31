@@ -58,12 +58,14 @@ admin_sshd_check() {
     sshd_t() { sshd -T -f "$SSHD_MAIN" -C "user=$1,addr=$2,host=x,laddr=$peer,lport=22" 2>/dev/null; }
     sshd_t "$ADMIN_USER" "$peer" | grep_q -x 'authenticationmethods publickey' && ok "$ADMIN_USER 只用 key" || ng "$ADMIN_USER 不是只用 key"
     sshd_t "$ADMIN_USER" "$other" | grep_q -x "denyusers $ADMIN_USER" && ok "$ADMIN_USER 不接受 $other" || ng "$ADMIN_USER 接受 $other"
+    sshd_t "lab-check-user" "$other" | grep_q -x 'denyusers \*' && ok "一般帳號不接受 $other" || ng "一般帳號接受 $other"
     sshd_t "$ADMIN_USER" "$peer" | grep_q -x 'allowtcpforwarding no' && ok "sshd 不能轉送" || ng "sshd 可以轉送"
 }
 
 admin_sshd_main() {
     local cmd="${1:-}" tmp
     [ $# -gt 0 ] && shift
+    strict_args "$@"
     case "$cmd" in
         here|check|remove)
             parse "$@"; module_opts; load_config

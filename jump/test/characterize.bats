@@ -248,6 +248,9 @@ legacy() {
     for f in split-routing.sh setup.sh lib/common.sh egress.sh guard.sh split.sh corp-route.sh uplink.sh corp-dns.sh admin-sshd.sh; do
         [ ! -e "/repo/jump/$f" ] || cmp "/repo/jump/$f" "$lib/$f"
     done
+    if [ -e /repo/jump/setup.sh ]; then
+        [ "$(cd "$lib" && find . -type f | LC_ALL=C sort | paste -sd' ')" = "./admin-sshd.sh ./corp-dns.sh ./corp-route.sh ./egress.sh ./guard.sh ./lib/common.sh ./setup.sh ./split-routing.sh ./split.sh ./uplink.sh" ]
+    fi
     cp -a "$lib" "$T/lib-copy"
     nft delete table inet lab_split
     run bash "$T/lib-copy/split-routing.sh" load --config "$R/etc/lab-split/split-routing.conf"

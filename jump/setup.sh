@@ -195,7 +195,7 @@ cmd_confirm() {
     log "已取消自動還原,開機時會載入 lab_egress、lab_guard、lab_split"
 }
 
-cmd_check() {
+check_items() {
     egress_check
     guard_check
     split_check
@@ -204,6 +204,10 @@ cmd_check() {
     corp_route_check
     corp_dns_check
     uplink_check_dns
+}
+
+cmd_check() {
+    check_items
     return "$RC"
 }
 
@@ -224,8 +228,8 @@ setup_corp_ssh() {
     set -- install --corp-if "$CORP_IF" --corp-nets "$nets" --admin-user "$ADMIN_USER" --lab-net "$LAB_NET"
     [ -z "$dropin" ] || set -- "$@" --sshd-dropin "$dropin"
     if [ "$DRY" -eq 1 ]; then
-        if [ ! -e "$R${dropin:-/etc/ssh/sshd_config.d/50-$ADMIN_USER.conf}" ]; then
-            log "會執行 corp-ssh.sh $*(sshd drop-in 由 here 安裝後才能預覽)"
+        if [ "$(id -u)" -ne 0 ] || [ ! -e "$R${dropin:-/etc/ssh/sshd_config.d/50-$ADMIN_USER.conf}" ]; then
+            log "會執行 corp-ssh.sh $*(要 root 且 sshd drop-in 已安裝才能預覽)"
             return 0
         fi
         set -- "$@" --dry-run
@@ -249,19 +253,31 @@ setup_mdns() {
     bash "$m" "$1" --config "$CONFIG"
 }
 
+corp_nets_ok() {
+    local n m
+    [ "$1" != any ] || return 0
+    [[ "$1" != ,* && "$1" != *, && "$1" != *,,* ]] || return 1
+    while read -r n; do
+        is_cidr "$n" && [ "${n#*/}" -ge 8 ] || return 1
+        m=$(( (0xffffffff << (32 - ${n#*/})) & 0xffffffff ))
+        [ $(( $(ip2int "${n%/*}") & ~m & 0xffffffff )) -eq 0 ] || return 1
+    done < <(split "$1")
+}
+
 setup_main() {
     local cmd="${1:-}" a
     local -a rest=()
     [ $# -gt 0 ] && shift
     while [ $# -gt 0 ]; do
         if [ "$1" = --corp-nets ] && [ "$cmd" = here ]; then
-            [ $# -ge 2 ] && [[ "$2" == any || "$2" =~ ^[0-9][0-9./,]*$ ]] || die "--corp-nets 要接 any 或逗號分隔的 IPv4 網段"
+            [ $# -ge 2 ] && corp_nets_ok "$2" || die "--corp-nets 要接 any 或逗號分隔的 IPv4 網段(網路位址,前綴至少 8)"
             CORP_SSH_NETS_ARG="$2"; shift 2
         else
             rest+=("$1"); shift
         fi
     done
     set -- ${rest[@]+"${rest[@]}"}
+    strict_args "$@"
     case "$cmd" in
         here)
             parse "$@"; load_config
@@ -270,16 +286,15 @@ setup_main() {
             setup_mdns here || die "mdns-lab here 失敗;網路設定已套用,還原計時器仍在" ;;
         check)
             parse "$@"; load_config
-            a=0
-            cmd_check || a=1
-            [ ! -f "$JUMP_DIR/mdns-lab.sh" ] || bash "$JUMP_DIR/mdns-lab.sh" check --config "$CONFIG" || a=1
-            return "$a" ;;
+            check_items
+            [ ! -f "$JUMP_DIR/mdns-lab.sh" ] || bash "$JUMP_DIR/mdns-lab.sh" check --config "$CONFIG" || RC=1
+            return "$RC" ;;
         remove)
             parse "$@"; load_config
             [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             a=0
             setup_mdns remove || { warn "mdns-lab remove 失敗,繼續還原網路設定"; a=1; }
-            cmd_remove || a=1
+            cmd_remove
             return "$a" ;;
         confirm) parse "$@"; cmd_confirm ;;
         -h|--help|help) setup_usage 0 ;;

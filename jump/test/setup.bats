@@ -85,7 +85,7 @@ copy_jump() {
 
 @test "setup:--corp-nets 缺值或格式錯誤時在任何修改前停止,不會吃掉 --dry-run" {
     dummy_ifaces; host_stubs; applied_routes
-    for a in "--corp-nets --dry-run" "--corp-nets" "--corp-nets x;y"; do
+    for a in "--corp-nets --dry-run" "--corp-nets" "--corp-nets x;y" "--corp-nets 198.51.100.0/33" "--corp-nets 198.51.100.1/24" "--corp-nets 198.51.100.0/24," "--corp-nets 123" "--corp-nets 192.0.2.0/7"; do
         run bash /repo/jump/setup.sh here --config "$CONF" $a
         [ "$status" -ne 0 ]
         [[ "$output" == *"--corp-nets"* ]]
@@ -113,4 +113,39 @@ copy_jump() {
     [[ "$output" == *"mdns-lab remove 失敗"* ]]
     if nft list table inet lab_split 2>/dev/null; then false; fi
     [ ! -e "$R/etc/netplan/60-lab-split.yaml" ]
+}
+
+@test "setup:--corp-nets 接受 any 與正確的網段清單" {
+    dummy_ifaces; host_stubs; applied_routes
+    for a in any 198.51.100.0/25 198.51.100.0/25,203.0.113.0/28; do
+        run bash /repo/jump/setup.sh here --config "$CONF" --corp-nets "$a" --dry-run
+        [ "$status" -eq 0 ]
+    done
+}
+
+@test "setup:選項的值不能是另一個選項,--dry-run 不會被吃掉" {
+    dummy_ifaces; host_stubs; applied_routes
+    run bash /repo/jump/setup.sh here --config "$CONF" --out --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--out 要接值"* ]]
+    run bash /repo/jump/egress.sh remove --config "$CONF" --lab-if --dry-run
+    [ "$status" -ne 0 ]
+    if calls | grep -qE 'systemctl|nmcli connection (modify|up)|systemd-run'; then false; fi
+}
+
+@test "setup:mdns-lab 成功但核心還原失敗時,remove 結束碼非零" {
+    dummy_ifaces; host_stubs; applied_routes; copy_jump
+    bash "$T/jump/setup.sh" here --config "$CONF"
+    stub nmcli 'case "$*" in *"connection modify"*) exit 4 ;; esac; exit 0'
+    run bash "$T/jump/setup.sh" remove --config "$CONF"
+    [ "$status" -ne 0 ]
+    calls | grep -q '^mdns-lab remove'
+}
+
+@test "setup:check 有 NG 時結束碼非零,仍會跑 mdns-lab check" {
+    dummy_ifaces; host_stubs; copy_jump
+    run bash "$T/jump/setup.sh" check --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG lab_egress 沒有載入"* ]]
+    calls | grep -q '^mdns-lab check'
 }

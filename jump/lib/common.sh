@@ -232,6 +232,15 @@ sim_guard() {
     fi
 }
 
+strict_args() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --config|--out|--lab-if) [ $# -ge 2 ] && [[ "$2" != -* ]] || die "$1 要接值"; shift 2 ;;
+            *) shift ;;
+        esac
+    done
+}
+
 module_opts() {
     [ "$DRY" -eq 0 ] || die "模組單獨執行不支援 --dry-run,要預覽請用 render 或 setup.sh here --dry-run"
     [ "$TAKEOVER" -eq 0 ] && [ "$FULL" -eq 0 ] || die "--takeover、--full 只給 setup.sh 與 split-routing.sh 用"

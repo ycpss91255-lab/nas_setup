@@ -160,6 +160,7 @@ split_check_forward() {
 split_main() {
     local cmd="${1:-}" tmp lab
     [ $# -gt 0 ] && shift
+    strict_args "$@"
     case "$cmd" in
         here)
             parse "$@"; module_opts; load_config
