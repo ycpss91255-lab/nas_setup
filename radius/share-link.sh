@@ -286,14 +286,12 @@ def create():
             nested = links[0].get("ssid")
             if isinstance(nested, str) and ssid_pattern.fullmatch(nested) and nested != key:
                 candidates.append(nested)
-        try:
-            after = current_links()
-        except (Exception, SystemExit):
-            after = {}
-        matches = [ssid for ssid in candidates
-                   if ssid not in before and ssid in after and after[ssid][1] == path]
-        unconfirmed = [] if matches else [key]
-        for ssid in matches:
+        fresh = [s for s in candidates if s not in before]
+        if not fresh:
+            notify(target, "-", expiry, unconfirmed=True)
+            fail("{}，找不到本次新建的連結，無法確認是否已撤回".format(reason))
+        unconfirmed = []
+        for ssid in fresh:
             try:
                 delete(ssid)
             except (Exception, SystemExit):
@@ -302,7 +300,7 @@ def create():
             for ssid in unconfirmed:
                 notify(target, ssid, expiry, unconfirmed=True)
             fail("{}，無法確認是否已撤回連結 {}".format(reason, ", ".join(unconfirmed)))
-        fail("{}，撤回連結 {}".format(reason, ", ".join(matches)))
+        fail("{}，撤回連結 {}".format(reason, ", ".join(fresh)))
     logged = notify(target, key, expiry)
     print(logged, key, expiry, url, sep="\t")
 
