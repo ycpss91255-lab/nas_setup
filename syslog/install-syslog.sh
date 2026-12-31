@@ -195,7 +195,7 @@ clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
 
 stop_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
-        systemctl stop syslog.socket >/dev/null 2>&1 || true
+        systemctl stop syslog.socket >/dev/null 2>&1 || die "無法停止 syslog.socket"
         systemctl stop rsyslog || die "無法停止 rsyslog"
     else
         return 1
@@ -238,14 +238,14 @@ UNIT
 }
 
 rollback_install() {
-    [ "$?" -ne 0 ] || return 0
     set +e
     if [ "$CONF_SWAPPED" -eq 1 ]; then
         if [ -n "$CONF_OLD" ]; then cp -a "$CONF_OLD" "$CONF"; else rm -f "$CONF"; fi
     fi
     rm -f "$CONF_TMP"
     [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
-    [ "$RSYSLOG_STOPPED" -eq 0 ] || restart_rsyslog
+    if [ "$RSYSLOG_STOPPED" -eq 1 ]; then systemctl start syslog.socket; fi
+    if [ "$RSYSLOG_STOPPED" -eq 1 ] || [ "$CONF_SWAPPED" -eq 1 ]; then restart_rsyslog; fi
 }
 
 install_here() {
@@ -275,8 +275,14 @@ install_here() {
         [ "$tz_changed" -eq 0 ] || restart_rsyslog
     else
         CONF_TMP="$tmp"
-        if [ -f "$CONF" ] && stop_rsyslog; then RSYSLOG_STOPPED=1; fi
         trap rollback_install EXIT
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
+        trap 'exit 129' HUP
+        if [ -f "$CONF" ]; then
+            RSYSLOG_STOPPED=1
+            stop_rsyslog || RSYSLOG_STOPPED=0
+        fi
         if [ -f "$CONF" ]; then CONF_OLD="$(mktemp)"; cp -a "$CONF" "$CONF_OLD"; fi
         CONF_SWAPPED=1
         install -m 644 "$tmp" "$CONF"
@@ -286,7 +292,7 @@ install_here() {
         fi
         log "寫入 $CONF"
         restart_rsyslog
-        trap - EXIT
+        trap - EXIT TERM INT HUP
         rm -f "$tmp"
         [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
     fi
