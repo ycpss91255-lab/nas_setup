@@ -657,7 +657,7 @@ prepare_restore() {
     usermod -g 100 olduser
     in_script 'main restore'
     [ "$status" -ne 0 ]
-    [[ "$output" == *主要群組* ]]
+    [[ "$output" == *主要群組*重跑*here*"$R/gid:olduser"*確認*刪除*重跑* ]]
     [ "$(id -g olduser)" = 100 ]
     cmp "$S/after" /etc/login.defs
     getent group olduser
@@ -694,21 +694,22 @@ prepare_restore() {
     [ "$(id -u olduser)" = 5500 ]
 }
 
-@test "here 舊版留下備份但沒有記錄,保留備份、修改設定,restore 略過" {
+@test "here 有備份但沒有記錄,只有與現況相同的備份能還原" {
+    cp /etc/login.defs "$S/before"
     cp /etc/login.defs /etc/login.defs.bak-fix-local-uid
     cp /etc/adduser.conf /etc/adduser.conf.bak-fix-local-uid
     echo >> /etc/adduser.conf
     cp /etc/adduser.conf.bak-fix-local-uid "$S/orig"
     run_here
     [ "$status" -eq 0 ]
-    [[ "$output" == *login.defs*沒有還原記錄*adduser.conf*沒有還原記錄* ]]
-    [ ! -e "$R/conf:login.defs" ]
+    [[ "$output" == *adduser.conf*沒有還原記錄* ]]
+    [ -s "$R/conf:login.defs" ]
     [ ! -e "$R/conf:adduser.conf" ]
     in_script 'main restore'
     [ "$status" -eq 0 ]
-    grep -Eq '^UID_MIN[[:space:]]+5000$' /etc/login.defs
+    cmp "$S/before" /etc/login.defs
     grep -qx 'FIRST_UID=5000' /etc/adduser.conf
-    [ -f /etc/login.defs.bak-fix-local-uid ]
+    [ ! -e /etc/login.defs.bak-fix-local-uid ]
     cmp "$S/orig" /etc/adduser.conf.bak-fix-local-uid
 }
 
@@ -791,7 +792,7 @@ prepare_restore() {
     grep -qx 5000 "$R/member:olduser"
     in_script 'main restore'
     [ "$status" -ne 0 ]
-    [[ "$output" == *uid*不符* ]]
+    [[ "$output" == *uid*不符*"$R/gid:olduser"*確認*刪除*重跑* ]]
     [ "$(id -u olduser)" = 6000 ]
 }
 
@@ -802,4 +803,105 @@ prepare_restore() {
     ! grep -q '^users:.*olduser' /etc/group || false
     [ ! -e "$R/member:ghost" ]
     [ "$(id -u olduser)" != 1000 ]
+}
+
+@test "群組 100 的 LDAP 成員用 id 核對 uid,執行 sudo 的本人也能加回" {
+    sed -i -E 's/^(users:x:100:).*/\1ldapu/' /etc/group
+    mock='
+        getent() {
+            if [ "$*" = "passwd ldapu" ]; then echo "ldapu:x:6001:5000::/home/ldapu:/bin/bash"
+            else command getent "$@"; fi
+        }
+        id() {
+            if [ "$*" = "-u ldapu" ]; then getent passwd ldapu | cut -d: -f3
+            else command id "$@"; fi
+        }
+        gpasswd() {
+            if [ "$2" = ldapu ]; then echo "$*" >> "$S/groups"
+            else command gpasswd "$@"; fi
+        }'
+    EXTRA="$mock" run_here
+    [ "$status" -eq 0 ]
+    grep -qx 6001 "$R/member:ldapu"
+    grep -qx -- '-d ldapu users' "$S/groups"
+    sed -i 's/^users:x:100:ldapu$/users:x:100:/' /etc/group
+    in_script "$mock"'
+        SUDO_USER=ldapu SUDO_UID=6001 main restore'
+    [ "$status" -eq 0 ]
+    grep -qx -- '-a ldapu users' "$S/groups"
+    [ ! -e "$R" ]
+}
+
+@test "restore 在修改前檢查同名群組和本機群組 100" {
+    prepare_restore
+    groupmod -n other olduser
+    in_script 'main restore'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *同名群組與記錄不符*"$R/gid:olduser"* ]]
+    cmp "$S/after" /etc/login.defs
+    groupmod -n olduser other
+    cp /etc/group "$S/group"
+    sed -i '/^[^:]*:[^:]*:100:/d' /etc/group
+    in_script 'main restore'
+    cp "$S/group" /etc/group
+    [ "$status" -ne 0 ]
+    [[ "$output" == *找不到本機群組*100*"$R/member:olduser"* ]]
+    cmp "$S/after" /etc/login.defs
+    [ "$(id -g olduser)" = 5000 ]
+}
+
+@test "here 警告後重寫空白和不完整的記錄" {
+    usermod -g 0 olduser
+    gpasswd -a olduser users
+    install -d -m700 "$R"
+    touch "$R/uid:olduser" "$R/member:olduser" "$R/conf:login.defs"
+    printf '1000 0 1000 1' > "$R/gid:olduser"
+    run_here
+    [ "$status" -eq 0 ]
+    for f in uid:olduser gid:olduser member:olduser conf:login.defs; do
+        [[ "$output" == *"警告:$R/$f"* ]]
+        [ "$(stat -c %a "$R/$f")" = 600 ]
+    done
+    grep -qx '1000 5000' "$R/uid:olduser"
+    grep -qx '5000 0 1000 0' "$R/gid:olduser"
+    grep -qx 5000 "$R/member:olduser"
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 1000 ]
+    getent group olduser
+}
+
+@test "restore 讀不懂記錄時列出路徑,整批停止" {
+    prepare_restore
+    for f in uid:olduser gid:olduser member:olduser conf:login.defs; do
+        mv "$R/$f" "$S/original"
+        : > "$R/$f"
+        in_script 'main restore'
+        [ "$status" -ne 0 ]
+        [[ "$output" == *讀不懂*"$R/$f"*確認*刪除*重跑* ]]
+        [ -f "$R/$f" ]
+        cmp "$S/after" /etc/login.defs
+        mv "$S/original" "$R/$f"
+    done
+}
+
+@test "save_restore 暫存檔 sync 失敗不覆蓋原記錄" {
+    in_script 'save_restore uid:olduser "1000 5000"
+        sync() { [ -s "$1" ] && [[ "$1" = "$RESTORE_DIR"/.tmp.* ]] && exit 42; }
+        save_restore uid:olduser "1000 6000"'
+    [ "$status" -eq 42 ]
+    grep -qx '1000 5000' "$R/uid:olduser"
+}
+
+@test "只有主要群組要改回 100 也要先確認本機群組存在" {
+    usermod -g 100 olduser
+    run_here
+    [ "$status" -eq 0 ]
+    cp /etc/group "$S/group"
+    sed -i '/^[^:]*:[^:]*:100:/d' /etc/group
+    in_script 'main restore'
+    cp "$S/group" /etc/group
+    [ "$status" -ne 0 ]
+    [[ "$output" == *找不到本機群組*100*"$R/gid:olduser"* ]]
+    [ -f /etc/login.defs.bak-fix-local-uid ]
 }

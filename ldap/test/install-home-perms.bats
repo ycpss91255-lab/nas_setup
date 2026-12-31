@@ -319,7 +319,7 @@ restore_homes() { run bash /repo/ldap/install-home-perms.sh remove --restore-per
 }
 
 @test "還原 ACL 失敗時保留記錄,修好可以重跑" {
-    install -d -m 0700 -o 6001 -g 5000 /home/ldapu
+    install -d -m 0755 -o 6001 -g 5000 /home/ldapu
     setfacl -m d:u:ldapo:rwx /home/ldapu
     inst
     cat > "$T/setfacl" <<'FAIL'
@@ -332,7 +332,7 @@ FAIL
     [ -e "$T/setfacl.called" ]
     [ "$status" -eq 1 ]
     [ -s "$R/6001" ]
-    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-everyone" ]
     restore_homes
     [ "$status" -eq 0 ]
     getfacl -cp /home/ldapu | grep -q '^default:user:ldapo:rwx'
@@ -394,4 +394,143 @@ FAIL
     restore_homes
     [ "$status" -eq 0 ]
     [ "$(mode /home/ldapu)" = "755 ldapu lab-other" ]
+}
+
+interrupt_chgrp() {
+    install -d -m 0755 -o 6001 -g 5000 /home/ldapu
+    setfacl -m d:u:ldapo:rwx /home/ldapu
+    inst
+    cp "$R/6001" "$T/first"
+    ln "$R/6001" "$R/.original"
+    cat > "$T/chmod" <<'FAIL'
+#!/bin/bash
+grep -qx '755 5000 5001 restore' /var/lib/nas-home-perms/6001 || exit 1
+exec /usr/bin/chmod "$@"
+FAIL
+    chmod +x "$T/chmod"
+    cat > "$T/chgrp" <<'FAIL'
+#!/bin/bash
+grep -qx '755 5000 5001 restore' /var/lib/nas-home-perms/6001 || exit 1
+[ "$(stat -c '%a %g' /home/ldapu)" = '700 5001' ] || exit 1
+/usr/bin/chgrp "$@" || exit 1
+kill -9 "$PPID"
+FAIL
+    chmod +x "$T/chgrp"
+    PATH="$T:$PATH" restore_homes
+    [ "$status" -ne 0 ]
+    cmp "$T/first" "$R/.original"
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-everyone" ]
+    [ "$(stat -c %a "$R/6001")" = 600 ]
+}
+
+@test "chgrp 後中斷,重跑只接受原群組或管理員群組" {
+    interrupt_chgrp
+    chgrp 5002 /home/ldapu
+    restore_homes
+    [ "$status" -eq 1 ]
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-other" ]
+    chgrp 5000 /home/ldapu
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "755 ldapu lab-everyone" ]
+    getfacl -cp /home/ldapu | grep -q '^default:user:ldapo:rwx'
+    [ ! -e "$R/6001" ]
+}
+
+@test "還原完成但記錄未刪,重跑能處理已還原的 ACL" {
+    install -d -m 0755 -o 6001 -g 5000 /home/ldapu
+    setfacl -m u:ldapo:rx,d:u:ldapo:rwx /home/ldapu
+    getfacl -cpn /home/ldapu > "$T/acl"
+    inst
+    cat > "$T/rm" <<'FAIL'
+#!/bin/bash
+[ "$1" != /var/lib/nas-home-perms/6001 ] || exit 1
+exec /usr/bin/rm "$@"
+FAIL
+    chmod +x "$T/rm"
+    PATH="$T:$PATH" restore_homes
+    [ "$status" -eq 1 ]
+    grep -qx '755 5000 5001 restore' "$R/6001"
+    getfacl -cpn /home/ldapu | cmp "$T/acl" -
+    restore_homes
+    [ "$status" -eq 0 ]
+    getfacl -cpn /home/ldapu | cmp "$T/acl" -
+    [ ! -e "$R/6001" ]
+}
+
+@test "還原中斷後重新 install 保留原權限與 ACL,移除還原中標記" {
+    interrupt_chgrp
+    inst
+    cmp "$T/first" "$R/6001"
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    sed -i '2s/$/ restore/' "$R/6001"
+    chmod 700 /home/ldapu
+    inst
+    cmp "$T/first" "$R/6001"
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "755 ldapu lab-everyone" ]
+}
+
+@test "install、apply 和登入程式遇到空記錄或不完整記錄會警告並改記現況" {
+    install -d -m700 "$R"
+    install -d -m755 -o6001 -g5000 /home/ldapu
+    : > "$R/6001"
+    run inst
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*"$R/6001"* ]]
+    grep -qx '755 5000 5001' "$R/6001"
+    chgrp 5000 /home/ldapu
+    printf '/home/ldapu\n755 5000 5001' > "$R/6001"
+    run bash /repo/ldap/install-home-perms.sh apply
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*"$R/6001"* ]]
+    grep -qx '750 5000 5001' "$R/6001"
+    chgrp 5000 /home/ldapu
+    chmod 700 /home/ldapu
+    : > "$R/6001"
+    sed "s|^PATH=|PATH=$T:|" /usr/local/sbin/nas-home-perms > "$T/hook"
+    printf '#!/bin/bash\necho "$*" >> "%s/log"\n' "$T" > "$T/logger"
+    chmod +x "$T/logger"
+    PAM_TYPE=open_session PAM_USER=ldapu bash "$T/hook"
+    grep -q "警告.*$R/6001" "$T/log"
+    grep -qx '700 5000 5001' "$R/6001"
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
+
+@test "還原遇到空記錄先停止並列出路徑,沒有記錄時 remove 不說保留記錄" {
+    inst
+    login ldapu
+    : > "$R/6002"
+    restore_homes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *讀不懂*"$R/6002"* ]]
+    [ -f "$R/6002" ]
+    printf '/home/ldapo\n755 5000 5001\nuser::rwx\n' > "$R/6002"
+    restore_homes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *讀不懂*"$R/6002"* ]]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    rm "$R/6002"
+    restore_homes
+    [ "$status" -eq 0 ]
+    run bash /repo/ldap/install-home-perms.sh remove
+    [ "$status" -eq 0 ]
+    [[ "$output" != *保留記錄* ]]
+    run bash /repo/ldap/install-home-perms.sh --help
+    [[ "$output" == *"先執行 remove --restore-perms 再移除 LDAP"* ]]
+}
+
+@test "save_home 暫存檔 sync 失敗不改家目錄" {
+    inst
+    install -d -m755 -o6001 -g5000 /home/ldapu
+    sed "s|^PATH=|PATH=$T:|" /usr/local/sbin/nas-home-perms > "$T/hook"
+    printf '#!/bin/bash\n[ -s "$1" ] && echo "$1" > "%s/log"\nexit 1\n' "$T" > "$T/sync"
+    chmod +x "$T/sync"
+    run bash "$T/hook" --all
+    [ "$status" -eq 1 ]
+    [[ "$(cat "$T/log")" == "$R"/.tmp.* ]]
+    [ ! -e "$R/6001" ]
+    [ "$(mode /home/ldapu)" = "755 ldapu lab-everyone" ]
 }
