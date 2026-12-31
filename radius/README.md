@@ -126,7 +126,7 @@ chmod 600 YOUR_WORK_DIR/YOUR_PASSWORD_FILE
 |---|---|
 | `NAS_SSH` | 工作站可連到 NAS 的 SSH 別名 |
 | `NAS_USER` | NAS 管理員帳號 |
-| `NAS_PW_FILE` | 工作站上的密碼檔路徑，也可用 `--password-file FILE` 覆蓋 |
+| `NAS_PW_FILE` | 工作站上的密碼檔路徑 |
 | `SHARE_PATH` | File Station 裡的新人資料資料夾的路徑，例如 `/YOUR_SHARE/新人資料` |
 | `LINK_DB` | NAS 上對應表的絕對路徑。先建立只有管理員能讀寫的持久目錄，避開分享資料夾和 `/tmp` |
 | `SYSLOG_HOST`、`SYSLOG_PORT` | syslog 伺服器位址與 TCP 連接埠，預設 514。紀錄由 NAS 送出，須能從 NAS 本機解析 `SYSLOG_HOST` 並連到指定連接埠 |

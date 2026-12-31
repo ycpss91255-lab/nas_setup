@@ -16,28 +16,25 @@ usage() {
 
 create 建立下載連結，list 列出連結，revoke 撤銷連結。
 --config FILE 指定設定檔，預設為 ${XDG_CONFIG_HOME:-$HOME/.config}/nas_setup/share-link.conf
---password-file FILE 指定管理員密碼檔，覆蓋 NAS_PW_FILE
 --days N 指定有效天數，須為正整數，預設 7
 -h, --help 顯示說明
 
 設定檔每行 KEY=VALUE
-必填 NAS_SSH、NAS_USER、NAS_PW_FILE(可用 --password-file)、SHARE_PATH、LINK_DB、SYSLOG_HOST
+必填 NAS_SSH、NAS_USER、NAS_PW_FILE、SHARE_PATH、LINK_DB、SYSLOG_HOST
 選填 SYSLOG_PORT(預設 514)、NAS_PYTHON(預設 /usr/local/Python3/bin/python3)
 HELP
 }
 
 CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/nas_setup/share-link.conf
-password_file=
 days=
 args=()
 while (($#)); do
     case $1 in
         -h|--help) usage; exit 0 ;;
-        --config|--password-file|--days)
+        --config|--days)
             [[ -n ${2:-} ]] || die "$1 缺少值"
             case $1 in
                 --config) CONFIG=$2 ;;
-                --password-file) password_file=$2 ;;
                 --days) days=$2 ;;
             esac
             shift ;;
@@ -74,7 +71,7 @@ conf_get() { sed -n "s/^$1=//p" < "$CONFIG" | tail -n1 | tr -d '\r'; }
 
 NAS_SSH=$(conf_get NAS_SSH)
 NAS_USER=$(conf_get NAS_USER)
-password_file=${password_file:-$(conf_get NAS_PW_FILE)}
+password_file=$(conf_get NAS_PW_FILE)
 SHARE_PATH=$(conf_get SHARE_PATH)
 LINK_DB=$(conf_get LINK_DB)
 SYSLOG_HOST=$(conf_get SYSLOG_HOST)
@@ -263,6 +260,7 @@ def create():
               "access_code=" + code, "file_total=1", "c=1", "file_name=" + path,
               "valid_duration=period_of_time", "day=" + days, "hour=0",
               "host_type=https:/", "port=443", "ht=11"]
+    before = current_links()
     result = json.loads(request("get_share_link", [("data-urlencode", field) for field in fields]))
     key = result.get("ssid")
     if not isinstance(key, str) or not ssid_pattern.fullmatch(key):
@@ -282,12 +280,29 @@ def create():
         reason = "寫入對應表或檢查權限失敗"
         save(key, "{}\t{}\t{}\t{}\t{}".format(key, target, int(time.time()), expiry, creator))
     except Exception:
+        candidates = [key]
+        links = result.get("links")
+        if isinstance(links, list) and links and isinstance(links[0], dict):
+            nested = links[0].get("ssid")
+            if isinstance(nested, str) and ssid_pattern.fullmatch(nested) and nested != key:
+                candidates.append(nested)
         try:
-            delete(key)
+            after = current_links()
         except (Exception, SystemExit):
-            notify(target, key, expiry, unconfirmed=True)
-            fail("{}，無法確認是否已撤回連結 {}".format(reason, key))
-        fail("{}，撤回連結 {}".format(reason, key))
+            after = {}
+        matches = [ssid for ssid in candidates
+                   if ssid not in before and ssid in after and after[ssid][1] == path]
+        unconfirmed = [] if matches else [key]
+        for ssid in matches:
+            try:
+                delete(ssid)
+            except (Exception, SystemExit):
+                unconfirmed.append(ssid)
+        if unconfirmed:
+            for ssid in unconfirmed:
+                notify(target, ssid, expiry, unconfirmed=True)
+            fail("{}，無法確認是否已撤回連結 {}".format(reason, ", ".join(unconfirmed)))
+        fail("{}，撤回連結 {}".format(reason, ", ".join(matches)))
     logged = notify(target, key, expiry)
     print(logged, key, expiry, url, sep="\t")
 
