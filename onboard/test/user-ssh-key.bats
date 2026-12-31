@@ -127,7 +127,7 @@ fail_first() {
     for i in 1 2; do
         grep -qxF BatchMode=yes "$T/log/$i.args"
         grep -qxF IdentitiesOnly=yes "$T/log/$i.args"
-        grep -qxF "IdentityFile=$KEY" "$T/log/$i.args"
+        grep -qxF "IdentityFile=\"$KEY\"" "$T/log/$i.args"
         grep -qxF PreferredAuthentications=publickey "$T/log/$i.args"
         [ ! -s "$T/log/$i.stdin" ]
         [ "$(tail -1 "$T/log/$i.args")" = true ]
@@ -178,6 +178,47 @@ fail_first() {
     run install_key
     [ "$status" -ne 0 ]
     [ ! -s "$T/calls" ]
+}
+
+@test "user-ssh-key:--key 路徑含引號、反斜線、百分號或換行時不連線" {
+    local base="$KEY" char
+    for char in "'" '"' '\' '%' $'\n'; do
+        KEY="$base$char-b"
+        cp "$base.pub" "$KEY.pub"
+        assert_rejected_key
+    done
+}
+
+@test "user-ssh-key:--new 路徑含引號、反斜線、百分號或換行時不連線" {
+    local char
+    for char in "'" '"' '\' '%' $'\n'; do
+        run invoke setup --new "$KEY$char-b"
+        [ "$status" -ne 0 ]
+        [ ! -s "$T/calls" ]
+    done
+}
+
+@test "user-ssh-key:互動選到含引號、反斜線、百分號或換行的路徑時不連線" {
+    local char
+    for char in "'" '"' '\' '%' $'\n'; do
+        mv "$KEY.pub" "$KEY$char-b.pub"
+        run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< $'1\ny'
+        [ "$status" -ne 0 ]
+        [ ! -s "$T/calls" ]
+        mv "$KEY$char-b.pub" "$KEY.pub"
+    done
+}
+
+@test "user-ssh-key:含空白的路徑在探測與單台主機設定各有一個雙引號包住的 IdentityFile" {
+    sed -i '/short-b/d' "$GUIDE"
+    mv "$KEY.pub" "$KEY b.pub"
+    KEY="$KEY b"
+    run install_key
+    [ "$status" -eq 0 ]
+    [ "$(grep -ci 'IdentityFile' "$T/log/1.args")" -eq 1 ]
+    grep -A1 -xF -- -o "$T/log/1.args" | grep -qxF "IdentityFile=\"$KEY\""
+    [ "$(grep -ci '^[[:space:]]*IdentityFile' "$LAB")" -eq 1 ]
+    sed 's/^[[:space:]]*//' "$LAB" | grep -qxF "IdentityFile \"$KEY\""
 }
 
 @test "user-ssh-key:.pub 是私鑰時不連線" {
@@ -270,6 +311,27 @@ fail_first() {
     diff "$T/expected" "$AUTH"
 }
 
+@test "user-ssh-key:authorized_keys 含非 UTF-8 註解時 setup 不重複加入公鑰" {
+    mkdir -p "$(dirname "$AUTH")"
+    printf '# \377\n' > "$T/expected"
+    cat "$KEY.pub" >> "$T/expected"
+    cp "$T/expected" "$AUTH"
+    LC_ALL=C.UTF-8 run install_key
+    [ "$status" -eq 0 ]
+    cmp "$T/expected" "$AUTH"
+    grep -qF 'LC_ALL=C grep -a -qxF -e "$k"' "$T/log/3.args"
+}
+
+@test "user-ssh-key:remove 完整保留 authorized_keys 的非 UTF-8 註解" {
+    mkdir -p "$(dirname "$AUTH")"
+    printf '# \377\n' > "$T/keep"
+    cat "$T/keep" "$KEY.pub" > "$AUTH"
+    LC_ALL=C.UTF-8 run invoke remove --key "$KEY"
+    [ "$status" -eq 0 ]
+    cmp "$T/keep" "$AUTH"
+    grep -qF 'LC_ALL=C grep -a -vxF -e "$k"' "$T/log/2.args"
+}
+
 @test "user-ssh-key:遠端 grep 錯誤時安裝與移除都失敗且保留原檔" {
     mkdir -p "$(dirname "$AUTH")" "$T/remote-bin"
     printf '%s\n' '#!/bin/sh' 'exit 2' > "$T/remote-bin/grep"
@@ -309,12 +371,12 @@ fail_first() {
 Host short-a $A
 HostName $A
 User $NAME
-IdentityFile $KEY
+IdentityFile "$KEY"
 IdentitiesOnly yes
 Host short-b $B
 HostName $B
 User $NAME
-IdentityFile $KEY
+IdentityFile "$KEY"
 IdentitiesOnly yes
 EOF
     cp "$LAB" "$T/expected"
