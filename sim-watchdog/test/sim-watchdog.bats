@@ -446,7 +446,9 @@ EOF
 
 @test "上次執行超過 180 秒，未成立的斷線重新計時" {
     printf 'last_tick=%s\ndown_since=%s\n' "$((start - 181))" "$((start - 7200))" > "$state"
+    echo "login_fail_at=$start" >> "$state"
     run_at 0
+    grep -Fx "login_fail_at=" "$state"
     grep -Fx "down_since=$start" "$state"
     calls UserLogin 0
     calls Reboot 0
@@ -795,24 +797,116 @@ EOF
     calls 'DAL?oid=cellwan_sms' 1
 }
 
-@test "簡訊登入被拒後，正常連線、監控間隔與斷線都不會提前重試" {
+@test "簡訊登入被拒一次即停查，只有設定或密碼內容變更才重試" {
     sms_setup
-    echo SMS_INTERVAL=1 >> "$S/conf"
     echo fail > "$S/login"
     run_at 0
-    run_at 15
-    run_at 300
-    echo down > "$S/net"
-    run_at 315
-    run_at 390
+    touch "$S/conf" "$S/password"
+    run_at 601
+    run_at 1202
     calls UserLogin 1
-    echo up > "$S/net"
-    run_at 500
-    run_at 515
-    calls UserLogin 1
-    run_at 600
+    grep -Ex 'sms_rejected_hash=[0-9a-f]{64}' "$state"
+    ! grep -E 'dummy password|admin' "$state"
+    [ "$(grep -c '^local0.notice .*SMS login rejected' "$S/syslog.log")" -eq 1 ]
+    echo ROUTER_USER=other >> "$S/conf"
+    run_at 1803
+    run_at 2404
     calls UserLogin 2
-    calls 'DAL?oid=cellwan_sms' 0
+    echo changed > "$S/password"
+    echo ok > "$S/login"
+    run_at 3005
+    calls 'DAL?oid=cellwan_sms' 1
+    grep -Fx 'sms_rejected_hash=' "$state"
+}
+
+@test "簡訊登入逾時可重試，被拒後仍準時處理斷線" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo timeout > "$S/login"
+    run_at 0
+    echo fail > "$S/login"
+    run_at 15
+    calls UserLogin 2
+    grep -Fx 'login_fail_at=' "$state"
+    echo ok > "$S/login"
+    echo down > "$S/net"
+    run_at 30
+    run_at 105
+    calls Reboot 1
+    echo up > "$S/net"
+    run_at 120
+    run_at 135
+    calls UserLogin 3
+}
+
+@test "斷線恢復後清除登入失敗時間，立即可查簡訊" {
+    sms_setup
+    echo down > "$S/net"
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    echo up > "$S/net"
+    echo ok > "$S/login"
+    run_at 90
+    run_at 105
+    calls 'DAL?oid=cellwan_sms' 1
+    grep -Fx 'login_fail_at=' "$state"
+}
+
+@test "簡訊容許無效 UTF-8 和未跳脫的控制字元" {
+    sms_setup
+    printf '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[{"State":0,"From":"+886","FromType":145,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"a\xff\nb"}]}]}' > "$S/inbox"
+    mail_listener
+    run_at 0
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: a� b'
+}
+
+@test "簡訊寄件者或內容無法解碼時保留原值，只略過狀態 2 和 3" {
+    sms_setup
+    cat > "$S/inbox" <<'EOF'
+{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
+{"State":0,"From":"Bank","FromType":208,"TimeStamp":"26/12/31,12:34","CharacterSet":2,"Content":"4E2D"},
+{"State":1,"From":"FF","FromType":208,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"hello"},
+{"State":4,"From":"4142","FromType":208,"TimeStamp":"26/12/31,12:34","CharacterSet":2,"Content":"4E"},
+{"State":5,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:34","CharacterSet":99,"Content":"raw"},
+{"State":2,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"unsent"},
+{"State":3,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"sent"}
+]}]}
+EOF
+    mail_listener
+    run_at 0
+    errors 4 'SIM router SMS from Bank at 2026-12-31 12:34: 中'
+    grep -F 'from FF at 2026-12-31 12:34: hello' "$S/received"
+    grep -F 'from AB at 2026-12-31 12:34: 4E' "$S/received"
+    grep -F 'from 123 at 2026-12-31 12:34: raw' "$S/received"
+}
+
+@test "收件匣中有缺欄位的資料時通知一次，其他簡訊照寄" {
+    sms_setup
+    sed -i '2i{},' "$S/inbox"
+    mail_listener
+    run_at 0
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+    grep '^<133>.*failed to parse SIM router SMS' "$S/received"
+}
+
+@test "簡訊查詢無回應不報解析錯誤，格式異常只通知一次，恢復後再報" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    rm "$S/inbox"
+    run_at 0
+    ! grep 'SMS' "$S/syslog.log"
+    echo '<html>' > "$S/inbox"
+    run_at 15
+    echo '{"result":"ZCFG_SUCCESS","Object":[{}]}' > "$S/inbox"
+    run_at 30
+    [ "$(grep -c '^local0.notice failed to parse SIM router SMS' "$S/syslog.log")" -eq 1 ]
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    run_at 45
+    echo '{}' > "$S/inbox"
+    run_at 60
+    [ "$(grep -c '^local0.notice failed to parse SIM router SMS' "$S/syslog.log")" -eq 2 ]
+    calls UserLogout 5
 }
 
 @test "找不到 Python 時只記一次通知，仍持續監控" {
