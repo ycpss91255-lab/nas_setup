@@ -177,11 +177,13 @@ recover() {
         up_checks=$((up_checks + 1))
         (( up_checks >= RECOVER_CHECKS )) || return 0
         msg="Lab uplink was down from $(fmt "$down_since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
-        {
-            if [[ -f $pending ]]; then cat "$pending"; fi
-            printf '%s\n' "$msg"
-        } > "$pending.new"
-        mv -f "$pending.new" "$pending"
+        if [[ ! -f $pending ]] || ! grep -Fxq -- "$msg" "$pending"; then
+            {
+                if [[ -f $pending ]]; then cat "$pending"; fi
+                printf '%s\n' "$msg"
+            } > "$pending.new"
+            mv -f "$pending.new" "$pending"
+        fi
         append_event "$msg"
         clear_event
         save_state
@@ -276,8 +278,8 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
         recover
         while [[ -s $pending ]]; do
             IFS= read -r msg < "$pending" || [[ -n $msg ]]
+            tail -n +2 "$pending" > "$pending.new" || break
             send err "$msg" || break
-            tail -n +2 "$pending" > "$pending.new"
             mv -f "$pending.new" "$pending"
         done
         if [[ -f $pending && ! -s $pending ]]; then rm -f "$pending"; fi
