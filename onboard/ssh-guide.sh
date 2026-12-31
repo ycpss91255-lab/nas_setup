@@ -245,13 +245,13 @@ gid=\$gid$i
 mkdir -p './$code'
 setfacl -b './$code'
 setfacl -k './$code'
-chmod 750 './$code'
+chmod 700 './$code'
 setfacl -m "g:\$admin:r-x,g:\$gid:r-x" './$code'
 setfacl -d -m "g:\$admin:r-x,g:\$gid:r-x" './$code'
 (
     cd "\$tmp"
     setfacl -b './$code/連線說明.md' './$code/連線說明.pdf'
-    chmod 640 './$code/連線說明.md' './$code/連線說明.pdf'
+    chmod 600 './$code/連線說明.md' './$code/連線說明.pdf'
     setfacl -m "g:\$admin:r--,g:\$gid:r--" './$code/連線說明.md' './$code/連線說明.pdf'
     mv './$code/連線說明.md' './$code/連線說明.pdf' '../$code/'
 )
