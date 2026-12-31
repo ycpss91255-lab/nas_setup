@@ -83,6 +83,7 @@ READONLY_UI = [
     "monitoring.hosts",
     "monitoring.latest_data",
 ]
+READONLY_DENIED_WIDGETS = ["problems", "problemsbysv", "problemhosts", "trigover"]
 ACTIONS = [
     "edit_dashboards",
     "edit_maps",
@@ -677,8 +678,11 @@ def main():
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth), ensure_extra_template(auth))
     all_ui = ui_names(auth, USER_ROLE_ID)
-    roleid = ensure_role(auth, READONLY_ROLE, "1",
-                         role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS))
+    rules = role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS)
+    modules = call("module.get", {"output": ["moduleid", "id"], "filter": {"status": "1"}}, auth)
+    rules["modules"] = [{"moduleid": m["moduleid"], "status": "0"} for m in modules
+                        if m["id"] in READONLY_DENIED_WIDGETS]
+    roleid = ensure_role(auth, READONLY_ROLE, "1", rules)
     mappings = []
     usrgrpids = {}
     for e in entries:
