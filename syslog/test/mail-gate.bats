@@ -1,0 +1,194 @@
+#!/usr/bin/env bats
+
+PORT=10514
+
+setup() {
+    S="$(mktemp -d)"; export S
+    cp /usr/sbin/rsyslogd "$S/rsyslogd"
+    export PATH="$S:$PATH"
+    mkdir -p /run/systemd/system
+    cat > "$S/systemctl" <<'F'
+#!/bin/bash
+case "$1" in restart|stop|start) ;; *) exit 0 ;; esac
+stop_rsyslog() {
+    local p; p="$(cat /run/rsyslogd.pid 2>/dev/null)" || return 0
+    [ -n "$p" ] || return 0
+    kill "$p" 2>/dev/null
+    for _ in $(seq 100); do
+        [ -d "/proc/$p" ] || return 0
+        grep -q '^State:[[:space:]]*Z' "/proc/$p/status" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    return 1
+}
+[ "$1" = start ] || stop_rsyslog || exit 1
+[ "$1" != stop ] || exit 0
+rm -f /dev/log /run/rsyslogd.pid
+rsyslogd >/dev/null 2>&1 3>&-
+for _ in $(seq 50); do [ -S /dev/log ] && break; sleep 0.1; done
+F
+    chmod +x "$S/systemctl"
+    : > "$S/received"
+}
+
+teardown() {
+    receiver_stop
+    systemctl stop rsyslog || true
+    rm -f /etc/rsyslog.d/90-nas-syslog.conf /etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf /var/spool/rsyslog/nas_fwd*
+    rm -rf "$S"
+}
+
+receiver_start() {
+    python3 - "$PORT" "$S/received" >/dev/null 2>&1 3>&- <<'PY' &
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(5)
+out = open(sys.argv[2], "ab", 0)
+while True:
+    c, _ = s.accept()
+    while True:
+        d = c.recv(65536)
+        if not d:
+            break
+        out.write(d)
+    c.close()
+PY
+    echo $! > "$S/receiver.pid"
+    for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && return 0; sleep 0.1; done
+    return 1
+}
+
+receiver_stop() {
+    [ -f "$S/receiver.pid" ] || return 0
+    kill "$(cat "$S/receiver.pid")" 2>/dev/null || true
+    rm -f "$S/receiver.pid"
+}
+
+install_syslog() {
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+wait_mark() {
+    for _ in $(seq 100); do
+        grep -aq -- "$1" "$S/received" && return 0
+        sleep 0.1
+    done
+    cat "$S/received"
+    return 1
+}
+
+pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/\1/p'; }
+
+@test "白名單 tag 的 Err 保留原等級，其他 Err 以上降成 warning" {
+    receiver_start
+    install_syslog
+    logger -t lab-uplink -p user.err "MARK-WL-ERR"
+    logger -t lab-uplink -p daemon.crit "MARK-WL-CRIT"
+    logger -t some-noise -p user.err "MARK-NOISE-ERR"
+    logger -t some-noise -p daemon.crit "MARK-NOISE-CRIT"
+    logger -t some-noise -p local0.emerg "MARK-NOISE-EMERG"
+    logger -t sudo -p auth.err "MARK-AUTH-ERR"
+    logger -t sudo -p auth.info "MARK-AUTH-INFO"
+    logger -t some-noise -p user.warning "MARK-NOISE-WARN"
+    wait_mark MARK-NOISE-WARN
+    wait_mark MARK-AUTH-INFO
+    [ "$(pri_of MARK-WL-ERR)" = 11 ]
+    [ "$(pri_of MARK-WL-CRIT)" = 26 ]
+    [ "$(pri_of MARK-NOISE-ERR)" = 12 ]
+    [ "$(pri_of MARK-NOISE-CRIT)" = 28 ]
+    [ "$(pri_of MARK-NOISE-EMERG)" = 132 ]
+    [ "$(pri_of MARK-AUTH-ERR)" = 36 ]
+    [ "$(pri_of MARK-AUTH-INFO)" = 38 ]
+    [ "$(pri_of MARK-NOISE-WARN)" = 12 ]
+}
+
+@test "白名單檔裡每個 tag 的 Err 都保留" {
+    receiver_start
+    install_syslog
+    mapfile -t tags < <(grep -v '^[[:space:]]*$' /repo/syslog/alert-tags.conf)
+    [ "${#tags[@]}" -gt 0 ]
+    for t in "${tags[@]}"; do logger -t "$t" -p user.err "MARK-TAG-$t"; done
+    for t in "${tags[@]}"; do
+        wait_mark "MARK-TAG-$t"
+        [ "$(pri_of "MARK-TAG-$t")" = 11 ]
+    done
+}
+
+@test "白名單包含已知的告警來源" {
+    for t in lab-uplink zabbix-alert wifi-radius nas-crit-change welcome-mail corp-routes lab-split sim-watchdog; do
+        grep -qx -- "$t" /repo/syslog/alert-tags.conf
+    done
+}
+
+@test "轉送格式和原本一樣，只有 PRI 不同" {
+    receiver_start
+    install_syslog
+    logger -t some-noise -p user.err "MARK-FORMAT"
+    wait_mark MARK-FORMAT
+    grep -aE '^<12>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+[+-][0-9:]+ [^ ]+ some-noise(\[[0-9]+\])?: MARK-FORMAT$' "$S/received"
+}
+
+@test "斷線暫存到磁碟、rsyslog 重啟後補送，等級仍正確" {
+    install_syslog
+    logger -t lab-uplink -p user.err "MARK-Q-WL"
+    logger -t some-noise -p user.err "MARK-Q-NOISE"
+    logger -t sudo -p auth.info "MARK-Q-INFO"
+    sleep 1
+    systemctl stop rsyslog
+    ls -la /var/spool/rsyslog
+    ls /var/spool/rsyslog/nas_fwd* >/dev/null
+    receiver_start
+    systemctl start rsyslog
+    wait_mark MARK-Q-WL
+    wait_mark MARK-Q-NOISE
+    wait_mark MARK-Q-INFO
+    [ "$(pri_of MARK-Q-WL)" = 11 ]
+    [ "$(pri_of MARK-Q-NOISE)" = 12 ]
+    [ "$(pri_of MARK-Q-INFO)" = 38 ]
+    ! grep -aq '^<>' "$S/received"
+}
+
+@test "白名單檔不存在時中止，不寫設定" {
+    mkdir "$S/repo"
+    cp /repo/syslog/install-syslog.sh "$S/repo/"
+    run bash "$S/repo/install-syslog.sh" here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/rsyslog.d/90-nas-syslog.conf ]
+}
+
+@test "白名單檔是空的或有不合法的 tag 時中止，不寫設定" {
+    mkdir "$S/repo"
+    cp /repo/syslog/install-syslog.sh "$S/repo/"
+    printf '\n' > "$S/repo/alert-tags.conf"
+    run bash "$S/repo/install-syslog.sh" here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/rsyslog.d/90-nas-syslog.conf ]
+    printf 'lab-uplink\nbad" or 1\n' > "$S/repo/alert-tags.conf"
+    run bash "$S/repo/install-syslog.sh" here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e /etc/rsyslog.d/90-nas-syslog.conf ]
+}
+
+@test "遠端安裝時白名單檔和腳本一起複製" {
+    cat > "$S/run" <<'R'
+source /repo/syslog/install-syslog.sh
+r_ssh() { case "$*" in *mktemp*) echo /tmp/rd ;; esac; }
+r_ssh_in() { :; }
+r_scp() { shift 2; printf '%s\n' "$@" > "$S/scp-args"; }
+T_HOST=(a); T_USER=(""); T_SHOW=(u@a); T_ROOT=(1)
+NAS_HOST=127.0.0.1; PORT=514; TZONE=none
+run_on 0
+R
+    run bash "$S/run"
+    echo "$output"
+    cat "$S/scp-args"
+    grep -qx /repo/syslog/install-syslog.sh "$S/scp-args"
+    grep -qx /repo/syslog/alert-tags.conf "$S/scp-args"
+}
