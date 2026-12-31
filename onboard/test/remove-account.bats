@@ -101,6 +101,7 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
 @test "remove-account:一併刪掉這個帳號在 /tmp 留下的上線暫存目錄" {
     d="$(mktemp -d /tmp/onboard.XXXXXX)"; : > "$d/bind"; chown -R installer "$d"
     o="$(mktemp -d /tmp/onboard.XXXXXX)"
+    stub systemctl 'exit 0'
     run r --user installer --ldap-user ldapuser
     echo "$output"
     [ "$status" -eq 0 ]
@@ -112,6 +113,16 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
 @test "remove-account:正在執行的上線(systemd 的 onboard-*)用到的暫存目錄不刪" {
     d="$(mktemp -d /tmp/onboard.XXXXXX)"; chown installer "$d"
     stub systemctl "case \"\$*\" in *list-units*) echo 'onboard-t1.service loaded active running x' ;; *ExecStart*) echo '{ path=/bin/bash ; argv[]=/bin/bash $d/onboard/onboard.sh here ; }' ;; esac"
+    run r --user installer --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -d "$d" ]
+    rm -rf "$d"
+}
+
+@test "remove-account:查不到 systemd 的狀態時,不刪 /tmp/onboard.*" {
+    d="$(mktemp -d /tmp/onboard.XXXXXX)"; chown installer "$d"
+    stub systemctl 'exit 1'
     run r --user installer --ldap-user ldapuser
     echo "$output"
     [ "$status" -eq 0 ]

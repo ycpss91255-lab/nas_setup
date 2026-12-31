@@ -46,6 +46,7 @@ CONF
 teardown() {
     setup_ok || return 0
     [ -f "$T/sshd.pid" ] && kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
+    rm -f /etc/sudoers.d/90-test
     pkill -KILL -u installer 2>/dev/null || true
     userdel -r installer 2>/dev/null || true
     if [ -e "$T/root-ssh-config" ]; then cp -a "$T/root-ssh-config" /root/.ssh/config; else rm -f /root/.ssh/config; fi
@@ -98,4 +99,14 @@ first() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-0
     [ "$status" -eq 0 ]
     grep -qx 'admin-account.sh pw=Adm-pw-2y' "$T/log/steps"
     [ -z "$(find /tmp -maxdepth 2 -path '/tmp/onboard.*' -name '*.pw' 2>/dev/null)" ]
+}
+
+@test "first-login:sudo 不用密碼(NOPASSWD)時,後面的管理帳號密碼照樣交給 admin 那一步" {
+    printf 'installer ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/90-test; chmod 440 /etc/sudoers.d/90-test
+    printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --password-file ] && echo "admin-account.sh pw=$(head -n1 "$2")" >> %s/log/steps; shift; done\n' "$T" > "$R/onboard/admin-account.sh"
+    printf 'Adm-pw-3z\n' > "$T/apw"; chmod 600 "$T/apw"
+    run first --login-pw-file "$T/lpw" --hostkey-fp "$FP" --admin-pw-file "$T/apw" --until admin
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'admin-account.sh pw=Adm-pw-3z' "$T/log/steps"
 }

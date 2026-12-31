@@ -1562,3 +1562,14 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [[ "$output" == *"--admin-pw-file"* ]]
     ! calls | grep -q '^ssh' || false
 }
+
+@test "onboard here:--one-session 加 --secrets-stdin 時,LDAP 步驟在暫時服務裡拿到密碼,TMPDIR 在 /run,結束後清掉" {
+    one_host_stubs
+    printf '#!/bin/bash\necho "sssd bind=$(cat "$INSTALL_ALL_SECRETS/bind") tmp=${TMPDIR:-}" >> %s/log/steps\n' "$T" > "$R/ldap/install-sssd-ldap.sh"
+    run one_here --session-id t40 --secrets-stdin < <(printf 'x\n--onboard-secrets--\nbind s3cret-pw\n')
+    echo "$output"
+    rm -f /var/log/onboard/t40.*
+    [ "$status" -eq 0 ]
+    grep -q '^sssd bind=s3cret-pw tmp=/run/onboard-work\.' "$T/log/steps"
+    [ -z "$(ls -d /run/onboard-secrets.* /run/onboard-work.* 2>/dev/null)" ]
+}
