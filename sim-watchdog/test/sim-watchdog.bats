@@ -762,7 +762,7 @@ https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
     mail_listener
     run_at 601
     run_at 1202
-    errors 1 'code 1234 end'
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
 }
 
 @test "每則簡訊各寄一封，解碼 GSM 寄件者、中文與表情符號" {
