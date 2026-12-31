@@ -115,7 +115,7 @@ remove_here() {
     local orig recorded=0
     orig="$(sed -n "s|^\(${SSSD_CONF}\.bak-sssd-ldap-.*\)|\1|p" "$STATE_FILE" 2>/dev/null | head -n1 || true)"
     local lost=0 pending=0
-    if [ -f "$SSSD_CONF" ] && [ ! -L "$SSSD_CONF" ] \
+    if [ -f "$SSSD_CONF" ] \
         && grep -qxF "restored=$(sha256sum < "$SSSD_CONF" | cut -d' ' -f1)" "$STATE_FILE" 2>/dev/null; then pending=1; fi
     if [ -n "$orig" ] && [ ! -f "$orig" ] && [ "$pending" -eq 0 ]; then lost=1; fi
     if [ ! -f "$orig" ] || is_managed "$orig"; then orig=""; fi
@@ -124,8 +124,8 @@ remove_here() {
     if [ -L "$SSSD_CONF" ] || { [ -e "$SSSD_CONF" ] && ! is_managed "$SSSD_CONF"; }; then keep=1; fi
 
     if [ "$lost" -eq 1 ] && [ "$keep" -eq 0 ]; then warn "安裝前的設定備份不見了,沒有還原 $SSSD_CONF"; fi
-    if [ "$lost" -eq 1 ] && [ "$keep" -eq 1 ] && grep -qx "sssd_was_enabled=1" "$STATE_FILE"; then
-        warn "安裝前 sssd 有啟用,這次不更動;需要的話執行 systemctl enable --now sssd"
+    if [ "$lost" -eq 1 ] && [ "$keep" -eq 1 ] && { [ "$recorded" -eq 0 ] || grep -qx "sssd_was_enabled=1" "$STATE_FILE"; }; then
+        warn "安裝前 sssd 有啟用(或沒有記錄),這次不更動;需要的話執行 systemctl enable --now sssd"
     fi
 
     if [ "$keep" -eq 1 ]; then
@@ -187,7 +187,9 @@ remove_here() {
 
     if [ "$keep" -eq 0 ] && [ -n "$orig" ] && [ ! -e "$SSSD_CONF" ]; then
         log "還原安裝前的 $SSSD_CONF"
-        echo "restored=$(sha256sum < "$orig" | cut -d' ' -f1)" >> "$STATE_FILE"
+        local sum
+        sum="$(sha256sum < "$orig")" || die "讀不到 $orig,沒有還原"
+        echo "restored=${sum%% *}" >> "$STATE_FILE"
         mv "$orig" "$SSSD_CONF"
         pending=1
     fi
