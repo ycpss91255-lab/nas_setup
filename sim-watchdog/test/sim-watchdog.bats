@@ -187,7 +187,30 @@ mail() {
     echo up > "$S/net"
     run_at 0
     [ "$(grep -c -- '-c 1 -W 3 1.1.1.1' "$S/ping.log")" -eq 4 ]
-    [ "$(grep -cx 15 "$S/sleep.log")" -eq 3 ]
+    [ "$(grep -cxE '1[45]' "$S/sleep.log")" -eq 3 ]
+}
+
+@test "ping 與 dig 很慢時，兩次檢查開始相隔不超過 20 秒" {
+    sed -i 's/^CHECKS_PER_RUN=.*/CHECKS_PER_RUN=2/' "$S/conf"
+    cat > "$S/bin/ping" <<'EOF'
+#!/bin/bash
+[[ ${!#} == 192.0.2.1 ]] && exit 0
+[[ ${!#} == 1.1.1.1 ]] && date +%s >> "$S/check-start.log"
+command -p sleep 3
+exit 1
+EOF
+    cat > "$S/bin/dig" <<'EOF'
+#!/bin/bash
+command -p sleep 3
+exit 1
+EOF
+    run_at 0
+    mapfile -t starts < "$S/check-start.log"
+    mapfile -t waits < "$S/sleep.log"
+    [ "${#starts[@]}" -eq 2 ]
+    [ "${#waits[@]}" -eq 1 ]
+    gap=$((starts[1] - starts[0] + waits[0]))
+    [ "$gap" -le 20 ]
 }
 
 @test "重開後恢復，連續兩次正常才寄一封信，含發生、恢復時間與處理次數" {
