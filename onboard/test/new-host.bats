@@ -15,6 +15,15 @@ echo "onboard \$*" >> $T/log/steps
 while read -r m rc; do [[ " \$* " == *" \$m "* ]] && exit "\$rc"; done < <(cat $T/onboard-rc 2>/dev/null)
 exit 0
 STUB
+    mkdir -p "$R/monitor/zabbix"
+    cat > "$R/monitor/zabbix/add-node.sh" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$T/log/zabbix"
+if [ -f "$T/log/steps" ]; then
+    grep -c '^onboard ' "$T/log/steps" > "$T/log/before-zabbix"
+fi
+exit "${ZABBIX_RC:-0}"
+STUB
     : > "$T/onboard-rc"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     cat > "$T/onboard.conf" <<CONF
@@ -493,4 +502,83 @@ L
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'docker remove' <<< "$output"
+}
+
+@test "new-host:兩台 onboard 完才呼叫一次 add，傳入設定、群組、GPU 與密碼檔" {
+    echo CLASS_gpu_GPU=yes >> "$T/onboard.conf"
+    sed -i 's/^CLASS_gpu_ALLOW=.*/CLASS_gpu_ALLOW=grp-a,grp-b/' "$T/onboard.conf"
+    echo sample > "$T/password"
+    chmod 600 "$T/password"
+    run two --nas-pw-file "$T/password"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/log/before-zabbix")" = 2 ]
+    [ "$(wc -l < "$T/log/zabbix")" -eq 1 ]
+    args="$(cat "$T/log/zabbix") "
+    [[ "$args" == "add "* ]]
+    [[ "$args" == *" --config $T/add-host.conf "* ]]
+    [[ "$args" == *" --host box-01 "* && "$args" == *" --host box-02 "* ]]
+    [[ "$args" == *" --groups grp-a,grp-b "* ]]
+    [[ "$args" == *" --gpu auto "* ]]
+    [[ "$args" == *" --password-file $T/password "* ]]
+}
+
+@test "new-host:跳過 monitor 時不呼叫 Zabbix" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/&,monitor/' "$T/onboard.conf"
+    run two
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/zabbix" ]
+}
+
+@test "new-host:跳過 gpu-exporter 時仍呼叫 add 但不探測 GPU" {
+    echo CLASS_gpu_GPU=yes >> "$T/onboard.conf"
+    sed -i 's/^CLASS_gpu_SKIP=docker$/&,gpu-exporter/' "$T/onboard.conf"
+    run two
+    [ "$status" -eq 0 ]
+    grep -q '^add ' "$T/log/zabbix"
+    [[ "$(cat "$T/log/zabbix")" != *--gpu* ]]
+}
+
+@test "new-host:只把不用等 docker 的主機交給 Zabbix，結束碼 3" {
+    echo 'box-01 3' > "$T/onboard-rc"
+    run two
+    [ "$status" -eq 3 ]
+    grep -q '^add .*--host box-02' "$T/log/zabbix"
+    [[ "$(cat "$T/log/zabbix")" != *box-01* ]]
+}
+
+@test "new-host:全部等 docker 時不呼叫 Zabbix，結束碼 3" {
+    echo '--one-session 3' > "$T/onboard-rc"
+    run two
+    [ "$status" -eq 3 ]
+    [ ! -e "$T/log/zabbix" ]
+}
+
+@test "new-host:驗證有 NG 仍將兩台加入 Zabbix，結束碼 2" {
+    echo 'box-02 2' > "$T/onboard-rc"
+    run two
+    [ "$status" -eq 2 ]
+    grep -q '^add .*--host box-01 .*--host box-02' "$T/log/zabbix"
+}
+
+@test "new-host:add 失敗時提示用 --from zabbix 接續" {
+    export ZABBIX_RC=5
+    run two
+    [ "$status" -ne 0 ]
+    grep -q '^add ' "$T/log/zabbix"
+    [[ "$output" == *"new-host.sh "*"--from zabbix"* ]]
+}
+
+@test "new-host:--from zabbix 只做 add，非 GPU 類別不探測 GPU" {
+    run two --from zabbix
+    [ "$status" -eq 0 ]
+    [ ! -s "$T/log/steps" ]
+    grep -q '^add .*--host box-01 .*--host box-02' "$T/log/zabbix"
+    [[ "$(cat "$T/log/zabbix")" != *--gpu* ]]
+}
+
+@test "new-host:--dry-run 不呼叫 Zabbix" {
+    printf '"/share/D/homes" 192.0.2.45(rw)\n"/share/D/lab-share" 192.0.2.45(rw)\n' > "$T/exports"
+    run nh --class gpu --dry-run box-01 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/zabbix" ]
 }

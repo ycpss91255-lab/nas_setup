@@ -1,0 +1,358 @@
+#!/usr/bin/env bats
+
+setup() {
+    unset SCENARIO GPU_URL
+    export FAKE="$BATS_TEST_TMPDIR" ADD_NODE_POLL=0
+    export ADD_HOST_CONF="$FAKE/add-host.conf"
+    export PATH="$FAKE/bin:$PATH"
+    script="$BATS_TEST_DIRNAME/../zabbix/add-node.sh"
+    nas="$FAKE/nas"
+    nodes="$nas/nodes.yml"
+    events="$FAKE/events"
+    mkdir -p "$FAKE/bin" "$FAKE/recycle" "$nas/secrets"
+    install -m 755 "$BATS_TEST_DIRNAME/add-node-fake-nas.py" "$FAKE/bin/ssh"
+    install -m 755 "$BATS_TEST_DIRNAME/add-node-fake-curl.sh" "$FAKE/bin/curl"
+    printf 'NAS_SSH=nas.lab.example\nNAS_USER=owner\nDOMAIN=lab.example\n' > "$ADD_HOST_CONF"
+    echo 'sampleNas+Pass?' > "$FAKE/password"
+    chmod 600 "$FAKE/password"
+    echo 'sampleAdminPass' > "$nas/secrets/admin_password"
+    printf 'team grp-a,grp-b -\nops grp-s super\n' > "$nas/access"
+    printf "# 範例\n- targets: ['node-1.lab.example:9100']\n  labels: {host: node-1}\n" > "$nodes"
+    cp "$nodes" "$FAKE/original"
+    echo node-1 > "$FAKE/hosts"
+    touch "$events" "$FAKE/argv"
+}
+
+node() {
+    local action="$1"
+    shift
+    bash "$script" "$action" --password-file "$FAKE/password" "$@" </dev/null
+}
+
+add() { node add --host box-01 --wait 3 "$@"; }
+
+count_event() { grep -Fxc "$1" "$events" || true; }
+
+no_backup() {
+    [ -z "$(find "$nas" "$FAKE/recycle" -name '*.bak-add-node-*' -print)" ]
+}
+
+read_only() {
+    cmp "$FAKE/original" "$nodes"
+    [ "$(grep -Ec '^(start|upload |delete |host\.delete$)' "$events" || true)" -eq 0 ]
+    no_backup
+}
+
+reject() {
+    run "$@"
+    [ "$status" -ne 0 ]
+    [ "$status" -lt 126 ]
+    read_only
+}
+
+expected_add() {
+    cp "$FAKE/original" "$FAKE/expected"
+    printf -- "- targets: ['box-01.lab.example:9100']\n  labels: {host: box-01%s}\n" "$1" >> "$FAKE/expected"
+    cmp "$FAKE/expected" "$nodes"
+}
+
+@test "中文說明與參數檢查" {
+    run bash "$script" --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *主機* && "$output" != *--otp* ]]
+    reject add --unknown
+    reject node add
+    reject add --access team --groups grp-a
+    reject add --host box-02 --target 192.0.2.45:9100
+    reject add --otp 123456
+    [ ! -s "$events" ]
+}
+
+@test "新增只在檔尾補換行與兩行設定，執行一次 setup 並檢查及登出" {
+    truncate -s -1 "$nodes"
+    run add --gpu nvidia --access team
+    [ "$status" -eq 0 ]
+    expected_add ', gpu: nvidia, access: team'
+    [ "$(count_event start)" -eq 1 ]
+    [ "$(count_event 'upload nodes.yml')" -eq 1 ]
+    grep -q '^upload nodes.yml.bak-add-node-' "$events"
+    grep -q '^delete nodes.yml.bak-add-node-' "$events"
+    grep -qx uptime "$events"
+    grep -qx trigger.get "$events"
+    [[ "$output" == *OK* ]]
+    grep -qx logout "$events"
+    grep -qx user.logout "$events"
+    no_backup
+}
+
+@test "相同主機只做 check，不上傳也不跑 setup" {
+    run node add --host node-1 --wait 1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不需要修改* ]]
+    grep -qx uptime "$events"
+    grep -qx trigger.get "$events"
+    read_only
+}
+
+@test "連續新增兩次不重複寫入" {
+    run add
+    [ "$status" -eq 0 ]
+    expected_add ''
+    cp "$nodes" "$FAKE/original"
+    : > "$events"
+    run add
+    [ "$status" -eq 0 ]
+    read_only
+}
+
+@test "同名不同內容時整批停止" {
+    reject add --host node-1 --gpu jetson
+    [[ "$output" == *node-1* && "$output" == *jetson* ]]
+}
+
+@test "只有 nodes.yml 有主機時重跑 setup，內容不變" {
+    : > "$FAKE/hosts"
+    run node add --host node-1 --wait 3
+    [ "$status" -eq 0 ]
+    [ "$(count_event start)" -eq 1 ]
+    grep -qx node-1 "$FAKE/hosts"
+    cmp "$FAKE/original" "$nodes"
+    no_backup
+}
+
+@test "setup 結束碼、錯誤行或成功紀錄異常時還原並永久刪除備份" {
+    for scenario in nonzero error no-done missing-log; do
+        export SCENARIO="$scenario"
+        : > "$events"
+        echo node-1 > "$FAKE/hosts"
+        run add
+        [ "$status" -ne 0 ]
+        [ "$(count_event start)" -eq 1 ]
+        [ "$(count_event 'upload nodes.yml')" -ge 2 ]
+        cmp "$FAKE/original" "$nodes"
+        grep -q '^delete nodes.yml.bak-add-node-' "$events"
+        grep -qx user.logout "$events"
+        grep -qx logout "$events"
+        no_backup
+    done
+}
+
+@test "上傳讀回不符時先還原，不啟動 setup" {
+    export SCENARIO=corrupt
+    run add
+    [ "$status" -ne 0 ]
+    [ "$(count_event 'upload nodes.yml')" -ge 2 ]
+    [ "$(count_event start)" -eq 0 ]
+    cmp "$FAKE/original" "$nodes"
+    no_backup
+}
+
+@test "setup 執行中或有人同時修改時停止" {
+    export SCENARIO=running
+    reject add
+    grep -qx inspect "$events"
+    : > "$events"
+    export SCENARIO=changed
+    reject add
+    [ "$(count_event 'download nodes.yml')" -ge 2 ]
+}
+
+@test "兩台共用一次 QTS 登入與一次 setup" {
+    run add --host box-02
+    [ "$status" -eq 0 ]
+    [ "$(count_event login)" -eq 1 ]
+    [ "$(count_event start)" -eq 1 ]
+    grep -qx box-01 "$FAKE/hosts"
+    grep -qx box-02 "$FAKE/hosts"
+    no_backup
+}
+
+@test "群組交集優先採用主機欄為短橫線的規則" {
+    echo 'match grp-b box-.*' >> "$nas/access"
+    run add --groups grp-c,grp-b
+    [ "$status" -eq 0 ]
+    expected_add ', access: team'
+}
+
+@test "正規式完整符合主機時不加 access" {
+    printf 'match grp-c box-.*\nother grp-d node-.*\n' >> "$nas/access"
+    run add --groups grp-d
+    [ "$status" -eq 0 ]
+    expected_add ''
+}
+
+@test "正規式只符合前綴時改用群組交集指定 access" {
+    echo 'other grp-d box' >> "$nas/access"
+    run add --groups grp-d
+    [ "$status" -eq 0 ]
+    expected_add ', access: other'
+}
+
+@test "只有 super 群組符合時警告且不加 access" {
+    run add --groups grp-s
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"這台只有 Super admin 看得到"* ]]
+    expected_add ''
+}
+
+@test "兩種群組規則各有多行符合時都要求指定 access" {
+    printf 'other grp-a -\na grp-c node-.*\nb grp-c node-.*\n' >> "$nas/access"
+    reject add --groups grp-a
+    [[ "$output" == *--access* ]]
+    reject add --groups grp-c
+    [[ "$output" == *--access* ]]
+}
+
+@test "拒絕不存在或 super 的 access" {
+    reject add --access missing
+    reject add --access ops
+}
+
+@test "GPU 自動探測在 9835 成功就選 nvidia" {
+    export GPU_URL=http://box-01.lab.example:9835/metrics
+    run add --gpu auto
+    [ "$status" -eq 0 ]
+    expected_add ', gpu: nvidia'
+    [ "$(cat "$FAKE/probes")" = "$GPU_URL" ]
+}
+
+@test "GPU 自動探測依序試 9835 和 9101 後選 jetson" {
+    export GPU_URL=http://box-01.lab.example:9101/metrics
+    run add --gpu auto
+    [ "$status" -eq 0 ]
+    expected_add ', gpu: jetson'
+    [ "$(head -1 "$FAKE/probes")" = "${GPU_URL/9101/9835}" ]
+    [ "$(tail -1 "$FAKE/probes")" = "$GPU_URL" ]
+}
+
+@test "GPU 兩個埠都沒回應時不修改" {
+    reject add --gpu auto --target 192.0.2.45:9100
+    grep -qxF http://192.0.2.45:9835/metrics "$FAKE/probes"
+    grep -qxF http://192.0.2.45:9101/metrics "$FAKE/probes"
+}
+
+@test "check 全部通過時列出目標與群組且只讀" {
+    run node check --host node-1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *OK* && "$output" != *NG* ]]
+    [[ "$output" == *node-1.lab.example:9100* && "$output" == *Nodes/team* ]]
+    grep -qx trigger.get "$events"
+    grep -qx uptime "$events"
+    read_only
+}
+
+check_ng() {
+    run node check --host node-1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *NG* ]]
+    read_only
+}
+
+@test "check 在 Zabbix 缺少主機時回報 NG" {
+    : > "$FAKE/hosts"
+    check_ng
+}
+
+@test "check 在主機停用、資料過舊、缺少下線觸發器或觸發器停用時回報 NG" {
+    for scenario in disabled stale no-trigger trigger-off; do
+        export SCENARIO="$scenario"
+        check_ng
+    done
+}
+
+@test "check 在 GPU 只有 exporter 原始資料新鮮時回報 NG" {
+    sed -i 's/node-1}/node-1, gpu: nvidia}/' "$nodes"
+    cp "$nodes" "$FAKE/original"
+    export SCENARIO=gpu-stale
+    check_ng
+}
+
+@test "兩種兩步驟驗證要求都直接停止，不提供 --otp" {
+    for scenario in need_2sv need_2_step_verification; do
+        export SCENARIO="$scenario"
+        : > "$events"
+        reject add
+        [[ "$output" == *兩步驟* && "$output" != *--otp* ]]
+        [ "$(cat "$events")" = login ]
+    done
+}
+
+@test "密碼錯誤或非管理員時停止" {
+    export SCENARIO=bad-password
+    reject add
+    export SCENARIO=nonadmin
+    reject add
+    [ "$(count_event login)" -eq 2 ]
+    [ "$(count_event 'download nodes.yml')" -eq 0 ]
+}
+
+@test "密碼與工作階段憑證不出現在 ssh 或 curl 命令列" {
+    chmod 400 "$FAKE/password"
+    export GPU_URL=http://box-01.lab.example:9835/metrics
+    run add --gpu auto
+    [ "$status" -eq 0 ]
+    grep -q '^ssh ' "$FAKE/argv"
+    grep -q '^curl ' "$FAKE/argv"
+    for secret in "$(cat "$FAKE/password")" "$(tr -d '\n' < "$FAKE/password" | base64 -w0)" \
+                  "$(cat "$nas/secrets/admin_password")" sampleQtsSession sampleZabbixSession; do
+        [[ "$(cat "$FAKE/argv")" != *"$secret"* ]]
+    done
+}
+
+@test "密碼檔權限不符時禁止登入" {
+    chmod 640 "$FAKE/password"
+    reject add
+    [ ! -s "$events" ]
+}
+
+@test "remove 只刪指定兩行與 Zabbix 主機，不跑 setup 也不留備份" {
+    printf -- "- targets: ['box-01.lab.example:9100']\n  labels: {host: box-01}\n" >> "$nodes"
+    echo '# 結尾' | tee -a "$nodes" >> "$FAKE/original"
+    echo box-01 >> "$FAKE/hosts"
+    run node remove --host box-01 --yes
+    [ "$status" -eq 0 ]
+    cmp "$FAKE/original" "$nodes"
+    [ "$(cat "$FAKE/hosts")" = node-1 ]
+    [ "$(count_event host.delete)" -eq 1 ]
+    [ "$(count_event start)" -eq 0 ]
+    grep -q '^delete nodes.yml.bak-add-node-' "$events"
+    no_backup
+}
+
+@test "remove 沒有終端機也沒給 --yes 時停止" {
+    reject node remove --host node-1
+    [ "$(cat "$FAKE/hosts")" = node-1 ]
+}
+
+@test "remove 兩邊都沒有主機時不用改" {
+    run node remove --host box-01 --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不用改* ]]
+    read_only
+}
+
+@test "新增後前兩次資料過舊，重試到資料更新才成功" {
+    export SCENARIO=retry
+    run node add --host box-01 --wait 5
+    [ "$status" -eq 0 ]
+    [ "$(count_event uptime)" -ge 3 ]
+    [ "$(count_event start)" -eq 1 ]
+    no_backup
+}
+
+@test "add 與 remove 遇到同名多行設定都停止" {
+    printf -- "- targets:\n    - 'node-1.lab.example:9100'\n  labels:\n    host: node-1\n" > "$nodes"
+    cp "$nodes" "$FAKE/original"
+    reject node add --host node-1 --wait 1
+    reject node remove --host node-1 --yes
+}
+
+@test "新增後等資料逾時回報 NG，保留新設定" {
+    export SCENARIO=stale
+    run node add --host box-01 --wait 1
+    [ "$status" -ne 0 ]
+    [[ "$output" == *NG* ]]
+    expected_add ''
+    [ "$(count_event start)" -eq 1 ]
+    no_backup
+}
