@@ -404,7 +404,7 @@ bash ldap/trust-lab-ca-browser.sh --remove
 openssl x509 -in <資料夾>/ca.pem -noout -subject -fingerprint -sha256
 ```
 
-**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。
+**Chrome、Chromium、Edge(Linux)**:三者共用 `~/.pki/nssdb`,做一次三個都生效。沒有這個資料夾而有 `~/.local/share/pki/nssdb` 時,下面指令的路徑換成後者。
 
 - 網頁操作:設定 → 隱私權和安全性(Edge:隱私權、搜尋與服務)→ 安全性 → 管理憑證。
   - 新版介面:「本機憑證」→「自訂:由你安裝」→「受信任的憑證」→ 匯入,選 `<資料夾>/ca.pem`。
