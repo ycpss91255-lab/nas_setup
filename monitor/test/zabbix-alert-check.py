@@ -50,7 +50,7 @@ def check_ldaps(name, expected):
     directory = {
         "name": "LDAPS test", "idp_type": "1", "host": "ldaps://" + name, "port": "636",
         "base_dn": "ou=people,dc=example,dc=com", "search_attribute": "uid",
-        "bind_dn": "uid=ldap-reader,ou=people,dc=example,dc=com",
+        "bind_dn": "uid=reader,ou=people,dc=example,dc=com",
         "bind_password": "test-bind-password", "start_tls": "0"
     }
     directory_id = call("userdirectory.create", directory, auth)["userdirectoryids"][0]
@@ -147,7 +147,7 @@ def check_config(auth):
         if d in trig:
             errors.append(f"trigger {d} still exists, UDP and TCP must share {no_answer}")
     if no_answer in trig:
-        part = r"max\(/Lab DNS/net\.dns\[[^\]]*,{0}\],#3\)=0 or nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],[^)]*\)=1"
+        part = r"max\(/Lab DNS/net\.dns\[[^\]]*,{0}\],#3\)=0 or \(nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],3m\)=1 and min\(/Lab DNS/zabbix\[host,agent,available\],3m\)>0\)"
         want = part.format("udp") + " or " + part.format("tcp")
         if not re.fullmatch(want, trig[no_answer]["expression"]):
             errors.append(f"trigger {no_answer} expression is {trig[no_answer]['expression']}, want UDP or TCP")

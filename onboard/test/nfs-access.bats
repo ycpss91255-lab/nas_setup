@@ -13,6 +13,7 @@ setup() {
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $*" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
+    mkdir -p "$R/tools"; cp /repo/tools/images-common.sh "$R/tools/"
     mkdir -p "$R/monitor/client"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     cat > "$T/onboard.conf" <<CONF
