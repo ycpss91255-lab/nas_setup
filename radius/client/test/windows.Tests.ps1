@@ -1,7 +1,7 @@
 BeforeAll {
     $script:Dir = Join-Path $PSScriptRoot '..'
     $script:Kit = $env:WIFI_KIT
-    $script:Ps1 = Join-Path $Kit 'wifi-setup-windows.ps1'
+    $script:Ps1 = Join-Path $Kit 'scripts/wifi-setup-windows.ps1'
     $script:Tpl = Join-Path $Dir 'templates/wifi-setup-windows.ps1'
     $script:RepoPem = Get-Content -Raw (Join-Path $PSScriptRoot 'fixtures/test-ca.pem')
     . $Ps1
@@ -71,6 +71,10 @@ Describe 'wifi-setup-windows.ps1' {
     It '設定檔裡沒有帳號密碼' {
         $x = New-WlanProfileXml -Authentication WPA3ENT
         $x | Should -Not -Match 'UserName|Password|keyMaterial'
+    }
+
+    It 'Security 預設為 WPA2' {
+        $Security | Should -Be 'WPA2'
     }
 
     It '網卡支援 WPA3-Enterprise 時選 WPA3ENT' {
@@ -150,18 +154,68 @@ Describe 'Install-LabProfile' {
     }
 }
 
-Describe 'wifi-setup-windows.cmd' {
+Describe '一鍵設定的結束碼' {
+    BeforeAll {
+        $src = (Get-Content -Raw $Ps1).
+            Replace("[Environment]::OSVersion.Platform -ne 'Win32NT'", '$false').
+            Replace('Assert-LabWindows -Build ([Environment]::OSVersion.Version.Build)', 'Assert-LabWindows -Build 26100').
+            Replace("[System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')", '[pscustomobject]@{ Certificates = @([pscustomobject]@{ Thumbprint = $CaSha1 }) } | Add-Member ScriptMethod Open { } -PassThru | Add-Member ScriptMethod Close { } -PassThru')
+        $script:Full = Join-Path $TestDrive 'full.ps1'
+        Set-Content -LiteralPath $Full -Value $src -Encoding utf8BOM
+        function global:netsh {
+            $line = $args -join ' '
+            $global:LASTEXITCODE = 0
+            if ($line -match '^wlan add profile' -and $global:AddFails) { $global:LASTEXITCODE = 1 }
+            if ($line -match '^wlan connect') { $global:LASTEXITCODE = 1; 'The network specified by profile "LabWiFi" is not available to connect.' }
+        }
+    }
+    AfterAll {
+        Remove-Item function:global:netsh -ErrorAction SilentlyContinue
+        Remove-Variable -Scope Global AddFails -ErrorAction SilentlyContinue
+    }
+
+    It '寫入設定失敗時停止，不回傳 0' {
+        $global:AddFails = $true
+        { & $Full *>&1 | Out-Null } | Should -Throw '*加入 Wi-Fi 設定失敗*'
+    }
+
+    It '寫入成功但連線要求失敗時只提示手動連線，結束碼 0' {
+        $global:AddFails = $false
+        { $script:Screen = & $Full *>&1 | Out-String } | Should -Not -Throw
+        $LASTEXITCODE | Should -Be 0
+        $Screen | Should -Match '已加入 LabWiFi 的設定\(WPA2\)'
+        $Screen | Should -Match '設定已寫入'
+        $Screen | Should -Match '從右下角 Wi-Fi 清單點 LabWiFi 連線'
+    }
+}
+
+Describe 'wifi-windows.cmd' {
     It '只對這個腳本用 Bypass,並把參數傳過去' {
-        $c = Get-Content -Raw (Join-Path $Kit 'wifi-setup-windows.cmd')
+        $c = Get-Content -Raw (Join-Path $Kit 'wifi-windows.cmd')
         $c | Should -Match '-ExecutionPolicy Bypass'
-        $c | Should -Match '-File "%~dp0wifi-setup-windows\.ps1" %\*'
+        $c | Should -Match '-File "%~dp0scripts\\wifi-windows\.ps1" %\*'
         $c | Should -Not -Match 'Set-ExecutionPolicy'
     }
 
     It '保留 PowerShell 的結束代碼' {
-        $c = Get-Content -Raw (Join-Path $Kit 'wifi-setup-windows.cmd')
+        $c = Get-Content -Raw (Join-Path $Kit 'wifi-windows.cmd')
         $c | Should -Match 'set "rc=%errorlevel%"'
         $c | Should -Match 'exit /b %rc%'
+    }
+}
+
+Describe 'wifi-windows.ps1' {
+    It '選 <Choice> 只執行對應腳本並傳回結束碼' -ForEach @(
+        @{ Choice = '1'; Output = 'mac --lang zh'; Code = 3 }
+        @{ Choice = '2'; Output = 'setup'; Code = 5 }
+    ) {
+        Mock Read-Host { $Choice }
+        Copy-Item (Join-Path $Kit 'scripts/wifi-windows.ps1') $TestDrive
+        Set-Content (Join-Path $TestDrive 'wifi-mac-windows.ps1') '"mac $args"; exit 3'
+        Set-Content (Join-Path $TestDrive 'wifi-setup-windows.ps1') '"setup"; exit 5'
+        $result = & (Join-Path $TestDrive 'wifi-windows.ps1')
+        $LASTEXITCODE | Should -Be $Code
+        $result | Should -BeExactly $Output
     }
 }
 
@@ -175,11 +229,12 @@ Describe 'wifi-mac-windows' {
             [pscustomobject]@{ Name='Radio'; PhysicalMediaType='Native 802.11'; MacAddress='02-00-00-00-00-01'; PermanentAddress='020000000002' }
             [pscustomobject]@{ Name='LAN'; PhysicalMediaType='802.3'; MacAddress='02-00-00-00-00-03'; PermanentAddress='020000000003' }
         }
-        $scriptPath = Join-Path $TestDrive 'wifi-mac-windows.ps1'
+        $scripts = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'scripts')
+        $scriptPath = Join-Path $scripts.FullName 'wifi-mac-windows.ps1'
         $testHome = Join-Path $TestDrive 'home'
         $testDesktop = Join-Path $testHome 'Desktop'
         New-Item -ItemType Directory -Path $testDesktop -Force | Out-Null
-        $source = Get-Content -Raw (Join-Path $Kit 'wifi-mac-windows.ps1')
+        $source = Get-Content -Raw (Join-Path $Kit 'scripts/wifi-mac-windows.ps1')
         $source = $source.Replace("[Environment]::GetFolderPath('DesktopDirectory')", '$testDesktop').Replace('$HOME', '$testHome')
         Set-Content -LiteralPath $scriptPath -Value $source -Encoding utf8BOM
         $file = Join-Path $TestDrive 'mac-sample.txt'
