@@ -178,6 +178,15 @@ check_failed() {
     calls | grep -Fxq 'ip route get 198.51.100.8'
 }
 
+@test "network-dhcp:sudo 清掉 SSH_CONNECTION 時仍從上層程序找到 SSH 用戶端" {
+    before="$(snapshot)"
+    run env SSH_CONNECTION='198.51.100.8 54321 192.0.2.10 22' bash -c 'env -u SSH_CONNECTION bash /repo/onboard/network-dhcp.sh here --iface eno1; exit $?'
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *SSH* ]]
+    unchanged
+}
+
 @test "network-dhcp:無線網卡即使有實體裝置也停止且不改檔" {
     mkdir "$NET_SYS/eno1/wireless"
     refused eno1
