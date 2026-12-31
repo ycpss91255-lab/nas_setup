@@ -341,6 +341,51 @@ check_jump() {
     diff "$T/before" <(nft list ruleset)
 }
 
+@test "any 模式寫入防偽造規則的 nft 呼叫失敗或中止時不會只留下放行規則" {
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=any|' "$R/etc/lab-corp-ssh.conf"
+    export REAL_NFT="$(command -v nft)"
+    cat > "$T/nft-wrap" <<'EOS'
+#!/bin/bash
+body="$*"
+if [ "$*" = "-f -" ]; then
+    cat > "$T/nft-in"
+    set -- -f "$T/nft-in"
+    body="$(cat "$T/nft-in")"
+fi
+if [[ "$body" == *corp-antispoof* ]]; then
+    "$REAL_NFT" list chain inet lab_guard input > "$T/at-drop"
+    [ "$SPOOF_FAIL" = kill ] && kill -9 "$PPID"
+    exit 1
+fi
+exec "$REAL_NFT" "$@"
+EOS
+    chmod +x "$T/nft-wrap"
+    cp "$T/nft-wrap" "$T/bin/nft"
+    SPOOF_FAIL=exit run "$script" allow
+    [ "$status" != 0 ]
+    [ "$(grep -cE 'accept comment "corp-(ssh|ping)"' "$T/at-drop")" = 0 ]
+    rm "$T/bin/nft"
+    diff "$T/before" <(nft list ruleset)
+    cp "$T/nft-wrap" "$T/bin/nft"
+    SPOOF_FAIL=kill run "$script" allow
+    [ "$status" != 0 ]
+    rm "$T/bin/nft"
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -cE 'accept comment "corp-(ssh|ping)"' "$T/input")" = 0 ]
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
+    "$script" allow
+    handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-ssh"/ {print $NF}')
+    nft delete rule inet lab_guard input handle "$handle"
+    cp "$T/nft-wrap" "$T/bin/nft"
+    SPOOF_FAIL=kill run "$script" allow
+    [ "$status" != 0 ]
+    rm "$T/bin/nft"
+    spoof_first
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
+}
+
 @test "指定網段模式出現防偽造規則時狀態不一致" {
     "$script" allow
     nft insert rule inet lab_guard input iifname corp0 ip saddr 192.0.2.0/24 drop comment '"corp-antispoof"'
