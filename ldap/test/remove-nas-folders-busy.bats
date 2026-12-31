@@ -1,9 +1,11 @@
 #!/usr/bin/env bats
 
 setup() {
+    unset H
     S="$(mktemp -d)"; export S
+    H="$(mktemp -d /home/rnf-test.XXXXXX)"; export H
     export PATH="$S/bin:$PATH"
-    mkdir -p "$S/bin" "$S/etc" "$S/nas/homes" "$S/nas/share" /home/alice/work
+    mkdir -p "$S/bin" "$S/etc" "$S/nas/homes" "$S/nas/share" "$H/work"
     : > "$S/busy"; : > "$S/lazy"
     {
         echo "# base"
@@ -14,9 +16,10 @@ setup() {
     } > "$S/etc/fstab"
     printf '%s\n' "nas 192.0.2.10" "personal homes nas-home" "shared share nas-share" "retired work/old-nas" > "$S/etc/nas-folders.conf"
     printf '%s\n' "$S/nas/homes 192.0.2.10:/homes rw" "$S/nas/share 192.0.2.10:/share rw" > "$S/mounts"
-    ln -s "$S/nas/homes/alice" /home/alice/nas-home
+    ln -s "$S/nas/homes/alice" "$H/nas-home"
 
     fake findmnt <<'F'
+[ ! -e "$S/findmnt-fail" ] || exit 1
 cols=TARGET,SOURCE; path=""; verify=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -29,8 +32,11 @@ while [ $# -gt 0 ]; do
 done
 [ "$verify" = 0 ] || exit 0
 awk -v p="$path" -v c="$cols" '
-    p=="" || $1==p { v["TARGET"]=$1; v["SOURCE"]=$2; v["FSTYPE"]="nfs4"; v["OPTIONS"]=$3
+    function emit(target,source,fstype,options) {
+        v["TARGET"]=target; v["SOURCE"]=source; v["FSTYPE"]=fstype; v["OPTIONS"]=options
         n=split(c,a,","); l=""; for(i=1;i<=n;i++) l=l (i>1?" ":"") v[a[i]]; print l; f=1 }
+    BEGIN { if (p=="") emit("/","/dev/root","ext4","rw") }
+    p=="" || $1==p { emit($1,$2,"nfs4",$3) }
     END { exit !f }' "$S/mounts"
 F
     fake systemd-escape <<'F'
@@ -38,6 +44,7 @@ for a in "$@"; do case "$a" in --suffix=*) x="${a#--suffix=}" ;; /*) p="$a" ;; e
 echo "$p.$x"
 F
     fake systemctl <<'F'
+echo "$*" >> "$S/systemctl.log"
 [ "$1" = stop ] || exit 0
 shift; rc=0
 for u in "$@"; do
@@ -58,7 +65,7 @@ sed -i "\\#^$1 #d" "$S/mounts"
 F
 }
 
-teardown() { rm -rf "$S" /home/alice; }
+teardown() { rm -rf "$S"; [ -z "${H:-}" ] || rm -rf "$H"; }
 
 fake() { { echo '#!/bin/bash'; cat; } > "$S/bin/$1"; chmod +x "$S/bin/$1"; }
 
@@ -76,22 +83,22 @@ remove() {
     [ "$status" -eq 0 ]
     [ ! -s "$S/mounts" ]
     [ "$(cat "$S/etc/fstab")" = "# base" ]
-    [ ! -L /home/alice/nas-home ]
+    [ ! -L "$H/nas-home" ]
     [ ! -e "$S/etc/nas-folders.conf" ]
 }
 
 @test "移除:改過對應後留下的舊連結也刪掉" {
-    ln -s "$S/nas/homes/alice" /home/alice/work/old-nas
+    ln -s "$S/nas/homes/alice" "$H/work/old-nas"
     remove
     [ "$status" -eq 0 ]
-    [ ! -L /home/alice/work/old-nas ]
+    [ ! -L "$H/work/old-nas" ]
 }
 
 @test "移除:舊路徑不是指向 NAS 掛載的連結時保留" {
-    ln -s /srv/other /home/alice/work/old-nas
+    ln -s /srv/other "$H/work/old-nas"
     remove
     [ "$status" -eq 0 ]
-    [ -L /home/alice/work/old-nas ]
+    [ -L "$H/work/old-nas" ]
 }
 
 @test "移除:掛載使用中時停止,不強制卸載、不改設定" {
@@ -103,10 +110,41 @@ remove() {
     [ ! -s "$S/lazy" ]
     grep -q "^$S/nas/share " "$S/mounts"
     cmp "$S/etc/fstab" "$S/fstab.before"
-    [ -L /home/alice/nas-home ]
+    [ -L "$H/nas-home" ]
     [ -e "$S/etc/nas-folders.conf" ]
     : > "$S/busy"
     remove
     [ "$status" -eq 0 ]
     [ ! -s "$S/mounts" ]
+}
+
+@test "移除:查詢掛載失敗時停止,不改設定" {
+    touch "$S/findmnt-fail"
+    cp "$S/etc/fstab" "$S/fstab.before"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法查詢掛載* ]]
+    cmp "$S/etc/fstab" "$S/fstab.before"
+    [ -L "$H/nas-home" ]
+    [ -e "$S/etc/nas-folders.conf" ]
+    grep -q "^$S/nas/homes " "$S/mounts"
+    grep -q "^$S/nas/share " "$S/mounts"
+}
+
+@test "移除:先停 automount 再檢查使用中,使用中就還原 automount" {
+    echo "$S/nas/share" > "$S/busy"
+    cp "$S/etc/fstab" "$S/fstab.before"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *使用中* ]]
+    [[ "$output" == *"$S/nas/share"* ]]
+    [ ! -s "$S/lazy" ]
+    cmp "$S/etc/fstab" "$S/fstab.before"
+    stop_homes="$(grep -nxF "stop $S/nas/homes.automount" "$S/systemctl.log" | head -n 1)"
+    stop_share="$(grep -nxF "stop $S/nas/share.mount" "$S/systemctl.log" | head -n 1)"
+    start_homes="$(grep -nxF "start $S/nas/homes.automount" "$S/systemctl.log" | tail -n 1)"
+    [ "${stop_homes%%:*}" -lt "${stop_share%%:*}" ]
+    [ "${stop_share%%:*}" -lt "${start_homes%%:*}" ]
+    run grep -qxF "stop $S/nas/share.automount" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
 }
