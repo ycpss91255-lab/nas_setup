@@ -169,7 +169,7 @@ run_here() {
     in_script '
         fix_newuser_defaults
         T_HOST=(n1); T_USER=(admin); T_SHOW=(admin@n1); T_ROOT=(0); T_PLAN=("")
-        r_open() { :; }; r_ssh() { shift; bash -c "$*"; }
+        r_open() { :; }; r_ssh() { shift; bash -c "$*"; }; r_scp() { cp "$3" "$2/"; }
         rc=0; precheck 0 || rc=$?
         echo "rc=$rc ${T_PLAN[0]} $REASON"'
     echo "$output"
@@ -467,7 +467,8 @@ case "$1" in
     *) exit 1 ;;
 esac
 EOF
-    chmod +x "$S/bin/docker"
+    printf '#!/bin/sh\necho "/ ext4 rw"\n' > "$S/bin/findmnt"
+    chmod +x "$S/bin/docker" "$S/bin/findmnt"
 }
 
 save_before_bind_check() {
@@ -682,7 +683,54 @@ remote_bind_check() {
     owned /srv/work/real/file
     ln -s /srv/work/real /srv/work/link
     fake_docker /srv/work/link
-    run bash /repo/ldap/fix-local-uid.sh bind-mounts
+    in_script 'main bind-mounts'
     [ "$status" -eq 0 ]
     [ "$output" = /srv/work/link ]
+}
+
+with_mounts() {
+    printf '%s\n' "$@" > "$S/mounts"
+    in_script 'findmnt() { cat "$S/mounts"; }; main bind-mounts'
+}
+
+@test "bind-mounts:不在改號範圍的檔案系統(proc、NFS、唯讀)不列也不搜尋" {
+    owned /srv/work/nfs/a; owned /srv/work/ro/a
+    fake_docker /proc /srv/work/nfs /srv/work/ro
+    find() { echo "find $*" >> "$S/find"; command find "$@"; }; export -f find
+    with_mounts "/ ext4 rw" "/proc proc rw" "/srv/work/nfs nfs4 rw" "/srv/work/ro ext4 ro"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ ! -e "$S/find" ]
+}
+
+@test "bind-mounts:來源底下另掛的本機磁碟也要查" {
+    owned /srv/work/nfs/disk/a
+    fake_docker /srv/work/nfs
+    with_mounts "/ ext4 rw" "/srv/work/nfs nfs4 rw" "/srv/work/nfs/disk ext4 rw"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$output" = /srv/work/nfs ]
+}
+
+@test "bind-mounts:來源裡面只有略過清單的目錄有舊編號時不列" {
+    owned /var/lib/rancher/k3s/a
+    fake_docker /var/lib/rancher /var/lib
+    in_script 'main bind-mounts'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
+@test "上次沒做完的帳號也要先檢查 bind mount" {
+    owned /srv/work/a
+    usermod -u 5000 olduser
+    mkdir -p /var/lib/fix-local-uid; echo fix:olduser:1000:5000:0 > /var/lib/fix-local-uid/olduser
+    fake_docker /srv/work
+    run_here </dev/null
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == */srv/work* ]]
+    [ "$(uid_of /srv/work/a)" = 1000 ]
+    [ -e /var/lib/fix-local-uid/olduser ]
 }
