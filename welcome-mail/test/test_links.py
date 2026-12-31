@@ -378,7 +378,9 @@ class DeliveryTest(unittest.TestCase):
             self.assertEqual(welcome.daemon(), 0)
         self.assertEqual(err.getvalue().splitlines(), ["ShareLinkError: 登入 NAS 失敗(reader),不重試"] * 2)
         self.assertEqual(self.err.call_args_list, [call("log.invalid", "Welcome mail delivery failed."),
-                                                   call("log.invalid", LOGIN_RECOVERY)])
+                                                   call("log.invalid", LOGIN_RECOVERY),
+                                                   call("log.invalid", "Welcome mail delivery recovered at "
+                                                        "2024-01-02 02:00 (failing since 2024-01-02 02:00).")])
         self.assertEqual(self.events, ["login"] * 4 + [("create", "student"), ("mail", "student@example.org")])
         self.assertFalse(self.login_fault.exists())
         self.assertFalse((self.directory / "fault-mail").exists())
