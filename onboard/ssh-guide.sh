@@ -51,7 +51,7 @@ parse() {
 }
 
 read_config() {
-    local cmd='cat /etc/sssd/sssd.conf /etc/sssd/conf.d/*.conf 2>/dev/null'
+    local cmd="sh -c 'cat /etc/sssd/sssd.conf; cat /etc/sssd/conf.d/*.conf 2>/dev/null; true'"
     local ssh=(ssh -o BatchMode=yes -o ConnectTimeout=5 "${SSH_OPTS[@]}" -- "$1")
     if [[ -n $PASSWORD_FILE ]]; then
         { cat -- "$PASSWORD_FILE" && echo; } | "${ssh[@]}" "sudo -S -p '' $cmd"
