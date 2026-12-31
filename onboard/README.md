@@ -23,6 +23,7 @@
 - [維護](#維護)
   - [升級 Docker](#升級-docker-engine)
   - [管理帳號的維護](#管理帳號的維護)
+  - [NAS 改名後更新主機設定](#nas-改名後更新主機設定)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [測試](#測試)
 - [主機降噪](#主機降噪)
@@ -590,6 +591,19 @@ bash onboard/lab-admin-passwd.sh --user <管理帳號> --hosts-file ./hosts.txt
 - 路由器的網頁管理密碼:路由器網頁「系統管理 → 系統設定」,改之前先匯出設定檔備份
 
 服務用的唯讀綁定帳號(RADIUS、監控、sssd 使用)另外管理,不在這份清單裡。
+
+### NAS 改名後更新主機設定
+
+NAS 多了新名稱、位址不變時，用 [nas-name.sh](nas-name.sh) 把主機設定裡的舊名稱換成新名稱。DNS 和 NAS 的憑證要先有新名稱，新舊名稱要指向同一個位址。
+
+```bash
+sudo bash onboard/nas-name.sh check --from <舊完整名稱> --to <新完整名稱>
+sudo bash onboard/nas-name.sh here --from <舊完整名稱> --to <新完整名稱>
+```
+
+- 會改 fstab、NAS 資料夾、sssd、rsyslog 和校時設定，並重新啟動有改到的服務。LDAP base 不動。
+- 任何一步失敗就還原設定。要換回來，把 `--from` 和 `--to` 對調再跑一次。
+- 有人登入、有容器在跑或掛載使用中時，不卸載，結束碼是 `3`。下次重新開機後就會用新名稱，也可以等沒人使用時重跑。
 
 ### 多台主機一致性稽核
 

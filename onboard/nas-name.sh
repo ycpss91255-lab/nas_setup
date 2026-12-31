@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'TXT'
+把這台主機設定裡的 NAS 名稱換成新名稱(NAS 位址不變,只換名稱)。
+
+用法(在目標機器上,用 root 執行):
+  sudo bash nas-name.sh here  --from 舊完整名稱 --to 新完整名稱 [--no-remount]
+  sudo bash nas-name.sh check --from 舊完整名稱 --to 新完整名稱
+
+  --no-remount   只改設定檔,不重新掛載
+
+會改(只換整個名稱,LDAP base 等其他內容不動):
+  /etc/fstab、/etc/nas-folders.conf、sssd、rsyslog、chrony 或 systemd-timesyncd
+有改到的服務會重新啟動。任何一步失敗就還原設定。
+有人登入、有容器在跑、掛載裡有檔案開著時,不卸載,等下次重新掛載(例如重新開機)才用新名稱。
+要換回來:--from 與 --to 對調再跑一次。
+
+結束碼
+  0  全部換好
+  1  check 找到舊名稱
+  2  失敗(here 已還原設定)
+  3  設定已換好,還有掛載在用舊名稱
+TXT
+    exit "${1:-2}"
+}
+
+die() { echo "錯誤:$*" >&2; exit 2; }
+log() { echo "==> $*"; }
+
+FROM=""; TO=""; REMOUNT=1; WORK=""; CHANGED=(); RESTART=()
+MNT=/mnt/nas
+SSSD=/etc/sssd/sssd.conf
+
+parse() {
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --from)       FROM="${2:?}"; shift 2 ;;
+            --to)         TO="${2:?}"; shift 2 ;;
+            --no-remount) REMOUNT=0; shift ;;
+            -h|--help)    usage 0 ;;
+            *)            die "不認得的參數:$1(請看 --help)" ;;
+        esac
+    done
+    local v
+    for v in "$FROM" "$TO"; do
+        [[ "$v" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || die "--from、--to 要給完整名稱(含網域):$v"
+    done
+    [ "$FROM" != "$TO" ] || die "新舊名稱相同"
+    [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
+}
+
+files() {
+    local f
+    for f in /etc/fstab /etc/nas-folders.conf "$SSSD" /etc/sssd/conf.d/*.conf /etc/rsyslog.d/*.conf \
+        /etc/chrony/chrony.conf /etc/chrony/sources.d/*.sources \
+        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d/*.conf; do
+        [ ! -f "$f" ] || echo "$f"
+    done
+}
+
+swap() { perl -pe 'BEGIN{$f=shift;$t=shift} s/(?<![A-Za-z0-9._-])\Q$f\E(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/$t/g' "$FROM" "$TO" < "$1"; }
+has_old() { ! swap "$1" | cmp -s - "$1"; }
+
+ips() { { getent ahosts "$1" 2>/dev/null || true; } | awk '{print $1}' | sort -u; }
+
+precheck() {
+    local a b ca p
+    a="$(ips "$FROM")"; b="$(ips "$TO")"
+    [ -n "$b" ] || die "查不到 $TO"
+    [ "$a" = "$b" ] || die "$FROM 和 $TO 不是同一個位址"
+    for p in "$@"; do
+        timeout 5 bash -c "</dev/tcp/$TO/$p" 2>/dev/null || die "連不到 $TO 的 $p 埠"
+    done
+    if [ -f "$SSSD" ] && has_old "$SSSD"; then
+        ca="$(sed -nE 's/^[[:space:]]*ldap_tls_cacert[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p' "$SSSD" | head -n1)"
+        [ -n "$ca" ] || return 0
+        timeout 20 openssl s_client -connect "$TO:636" -servername "$TO" -CAfile "$ca" -verify_return_error \
+            -verify_hostname "$TO" </dev/null 2>/dev/null | grep 'Verify return code: 0 (ok)' >/dev/null \
+            || die "NAS 的憑證驗證不過(沒有 $TO 這個名稱,或 CA 不對)"
+    fi
+}
+
+mounts() { { findmnt -rn -t nfs,nfs4 -o TARGET,SOURCE 2>/dev/null || true; } | awk -v b="$MNT/" 'index($1,b)==1'; }
+old_mounts() { mounts | awk -v s="$FROM:/" 'index($2,s)==1{print $1}'; }
+
+in_use() {
+    local id info p
+    for id in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+        info="$(loginctl show-session "$id" -p Class -p Name 2>/dev/null || true)"
+        grep -q '^Class=user' <<< "$info" || continue
+        ! grep -qx "Name=${SUDO_USER:-root}" <<< "$info" || continue
+        echo "有人登入"; return 0
+    done
+    if pgrep -x containerd-shim >/dev/null 2>&1; then echo "有容器在跑"; return 0; fi
+    for p in /proc/[0-9]*; do
+        if { readlink "$p/cwd" "$p/root" "$p"/fd/* 2>/dev/null || true; awk '{print $6}' "$p/maps" 2>/dev/null || true; } | grep "^$MNT/" >/dev/null; then
+            echo "有程式正在使用($(cat "$p/comm" 2>/dev/null || true))"; return 0
+        fi
+    done
+    return 1
+}
+
+restart_services() {
+    local s
+    for s in "${RESTART[@]}"; do systemctl restart "$s" || return 1; done
+}
+
+sssd_online() {
+    local d _
+    d="$(sed -nE 's/^\[domain\/([^]]+)\].*/\1/p' "$SSSD" | head -n1)"
+    for _ in $(seq 15); do
+        ! sssctl domain-status "$d" --online 2>/dev/null | grep 'Online status: Online' >/dev/null || return 0
+        sleep 2
+    done
+    return 1
+}
+
+finish() {
+    local rc=$? f m
+    trap - EXIT
+    set +e
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ] && [ ${#CHANGED[@]} -gt 0 ]; then
+        echo "失敗,還原設定" >&2
+        for f in "${CHANGED[@]}"; do
+            cat "$WORK$f" > "$f" || { echo "還原 $f 失敗,備份留在 $WORK" >&2; exit "$rc"; }
+        done
+        systemctl daemon-reload
+        restart_services || echo "還原後服務重新啟動失敗:${RESTART[*]}" >&2
+        while read -r m; do timeout 20 stat "$m/." >/dev/null 2>&1; done < "$WORK/mounts"
+    fi
+    rm -rf "$WORK"
+    exit "$rc"
+}
+
+want_restart() { local s; for s in "${RESTART[@]}"; do [ "$s" != "$1" ] || return 0; done; RESTART+=("$1"); }
+
+here() {
+    local f todo=() m why="" left ports=()
+    while read -r f; do if has_old "$f"; then todo+=("$f"); fi; done < <(files)
+    if [ ${#todo[@]} -eq 0 ] && [ -z "$(old_mounts)" ]; then log "已經都是 $TO,不用改"; return 0; fi
+    for f in "${todo[@]}"; do
+        case "$f" in
+            /etc/fstab)       ports+=(2049) ;;
+            "$SSSD")          ports+=(636); want_restart sssd ;;
+            /etc/sssd/*)      want_restart sssd ;;
+            /etc/rsyslog.d/*) ports+=(514); want_restart rsyslog ;;
+            /etc/chrony/*)    want_restart chrony ;;
+            /etc/systemd/*)   want_restart systemd-timesyncd ;;
+        esac
+    done
+    precheck "${ports[@]}"
+
+    WORK="$(mktemp -d /run/nas-name.XXXXXX)"
+    trap finish EXIT
+    trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+    mounts | awk '{print $1}' > "$WORK/mounts"
+    for f in "${todo[@]}"; do
+        mkdir -p "$WORK$(dirname "$f")"; cp -a "$f" "$WORK$f"
+        ( umask 077; swap "$f" > "$WORK/new" )
+        CHANGED+=("$f")
+        cat "$WORK/new" > "$f"
+        log "已改 $f"
+    done
+    if [ ${#todo[@]} -gt 0 ]; then
+        findmnt --verify --tab-file /etc/fstab >/dev/null 2>&1 || die "fstab 檢查沒過"
+        rsyslogd -N1 >/dev/null 2>&1 || die "rsyslog 設定檢查沒過"
+        systemctl daemon-reload
+        restart_services || die "服務重新啟動失敗"
+        for f in "${RESTART[@]}"; do
+            [ "$f" != sssd ] || sssd_online || die "sssd 用新名稱連不上 LDAP"
+        done
+        logger -p auth.notice -t nas-name "NAS 名稱已換成 $TO"
+    fi
+
+    if [ "$REMOUNT" -eq 0 ]; then why="指定 --no-remount"; else why="$(in_use)" || why=""; fi
+    if [ -z "$why" ]; then
+        while read -r m; do
+            systemctl stop "$(systemd-escape -p --suffix=mount "$m")" >/dev/null 2>&1 || continue
+            timeout 20 stat "$m/." >/dev/null 2>&1 || true
+            [ "$(mounts | awk -v m="$m" '$1==m{print $2}')" = "$TO:/${m##*/}" ] || die "$m 用新名稱掛不起來"
+            log "已重新掛載 $m"
+        done < <(old_mounts)
+    fi
+    left="$(old_mounts)"
+    [ -z "$left" ] || { log "設定已換好,還沒重新掛載(${why:-卸載時使用中}):${left//$'\n'/ }"; exit 3; }
+    log "全部換成 $TO"
+}
+
+check() {
+    local f rc=0 left
+    while read -r f; do
+        if has_old "$f"; then echo "還有舊名稱:$f"; rc=1; fi
+    done < <(find /etc -type f -size -1024k ! -name '*.bak*' ! -name '*~' -exec grep -IlF -- "$FROM" {} + 2>/dev/null || true)
+    [ "$rc" -eq 0 ] || return 1
+    left="$(old_mounts)"
+    if [ -n "$left" ]; then echo "還沒重新掛載:${left//$'\n'/ }"; return 3; fi
+    echo "沒有舊名稱"
+}
+
+cmd="${1:-}"; [ $# -eq 0 ] || shift
+case "$cmd" in
+    here)  parse "$@"; here ;;
+    check) parse "$@"; check ;;
+    -h|--help|help) usage 0 ;;
+    *) usage ;;
+esac
