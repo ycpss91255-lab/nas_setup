@@ -174,6 +174,25 @@ STUB
     grep -q 'other-item expires on 2030-01-16 (15 days left)' "$S/syslog"
 }
 
+@test "expiry-reminder:送出紀錄讀不到時不寄" {
+    items 'example-item|2030-01-31'
+    printf 'example-item|2030-01-31|30\n' > "$D/expiry-reminder.state"
+    printf '#!/bin/bash\nexit 2\n' > "$S/bin/grep"
+    chmod +x "$S/bin/grep"
+    PATH="$S/bin:$PATH" EXPIRY_TODAY=2030-01-01 run bash "$D/expiry-reminder.sh"
+    sleep 0.3
+    [ "$status" -ne 0 ]
+    [ "$(sent)" -eq 0 ]
+}
+
+@test "expiry-reminder:送出紀錄寫不進去時不寄" {
+    items 'example-item|2030-01-31'
+    ln -s /dev/full "$D/expiry-reminder.state"
+    run_on 2030-01-01
+    [ "$status" -ne 0 ]
+    [ "$(sent)" -eq 0 ]
+}
+
 install_setup() {
     I="${BATS_TEST_DIRNAME}/../install-expiry-reminder.sh"
     export EXPIRY_CRONTAB="$S/crontab"
