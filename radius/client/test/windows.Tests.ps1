@@ -228,7 +228,8 @@ Describe 'wifi-mac-windows' {
     It '列出實體卡，中文模式仍交回英文檔案' {
         Mock Get-NetAdapter {
             [pscustomobject]@{ Name='Radio'; PhysicalMediaType='Native 802.11'; MacAddress='02-00-00-00-00-01'; PermanentAddress='020000000002' }
-            [pscustomobject]@{ Name='LAN'; PhysicalMediaType='802.3'; MacAddress='02-00-00-00-00-03'; PermanentAddress='020000000003' }
+            [pscustomobject]@{ Name='Wired Permanent Hostname LAN'; PhysicalMediaType='802.3'; MacAddress='02-00-00-00-00-03'; PermanentAddress='020000000003' }
+            [pscustomobject]@{ Name='USB  <== Wi-Fi Radio'; PhysicalMediaType='Native 802.11'; MacAddress='02-00-00-00-00-04'; PermanentAddress='020000000004' }
         }
         $scripts = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'scripts')
         $scriptPath = Join-Path $scripts.FullName 'wifi-mac-windows.ps1'
@@ -253,8 +254,9 @@ Describe 'wifi-mac-windows' {
         Remove-Item $file
         $screen = & $scriptPath --lang zh | Out-String
         $screen | Should -Match '把這個檔案交給管理者'
-        $screen | Should -Match '(?s)主機名稱.*Radio （無線網卡）MAC 位址：.*永久 MAC 位址：.*<== 無線網卡.*LAN （有線）MAC 位址：'
-        $screen | Should -Not -Match 'MAC:|\(Wi-Fi\)|<== Wi-Fi|Wired|Permanent|Hostname'
+        $screen | Should -Match '(?s)主機名稱.*Radio （無線網卡）MAC 位址：.*永久 MAC 位址：.*<== 無線網卡.*Wired Permanent Hostname LAN （有線）MAC 位址：'
+        $screen | Should -Match 'USB  <== Wi-Fi Radio （無線網卡）MAC 位址：02-00-00-00-00-04  <== 無線網卡'
+        $screen | Should -Not -Match '(?m)^Hostname: | \(Wi-Fi\) MAC: | \(Wired\) MAC: |  Permanent MAC: |  <== Wi-Fi\r?$'
         $screen | Should -Match ([regex]::Escape($file))
         Get-Content -Raw $file | Should -Be $report
         $desktopFile | Should -Not -Exist
