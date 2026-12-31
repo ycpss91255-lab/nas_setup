@@ -83,6 +83,10 @@ jobs:
       - env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash test/run.sh
+      - if: matrix.ubuntu == '24.04'
+        env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" "nas-setup-test:$UBUNTU" bats radius/client/test/publish.bats
 
   onboard:
     needs: changes
