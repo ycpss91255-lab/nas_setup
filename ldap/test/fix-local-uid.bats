@@ -222,6 +222,7 @@ run_here() {
 LINGER='loginctl() { case "$1" in disable-linger) rm -f "/var/lib/systemd/linger/$2" ;; enable-linger) [ -z "${LINGER_FAIL:-}" ] || return 1; touch "/var/lib/systemd/linger/$2" ;; esac; }'
 
 with_linger() { mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/olduser; }
+LINGER_KILL='loginctl() { [ "$1" != disable-linger ] || { rm -f "/var/lib/systemd/linger/$2"; kill -9 $$; }; }'
 
 @test "找檔案失敗時算失敗,記錄保留,重跑會再試" {
     owned /srv/work/a
@@ -265,7 +266,7 @@ with_linger() { mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/
 
 @test "改號:記錄寫好、還沒改號就中斷,重跑恢復 linger" {
     with_linger
-    EXTRA="$LINGER"'; stop_user() { kill -9 $$; }' run_here
+    EXTRA="$LINGER_KILL" run_here
     echo "$status $output"
     [ "$status" -eq 137 ]
     [ "$(id -u olduser)" = 1000 ]
@@ -284,7 +285,7 @@ with_linger() { mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/
 
 @test "併入 LDAP:記錄寫好、還沒刪帳號就中斷,重跑恢復 linger" {
     with_linger
-    EXTRA="$LINGER"'; stop_user() { kill -9 $$; }' run_here "--merge-to-ldap olduser"
+    EXTRA="$LINGER_KILL" run_here "--merge-to-ldap olduser"
     echo "$status $output"
     [ "$status" -eq 137 ]
     grep -q '^olduser:' /etc/passwd
