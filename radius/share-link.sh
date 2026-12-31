@@ -348,9 +348,14 @@ case $action in
     revoke)
         status=${result##*$'\t'}
         IFS=$'\t' read -r ssid expiry name <<< "${result%$'\t'*}"
-        printf '已撤銷 %s 的分享連結(ssid %s)\n' "${name:-(未記錄)}" "$ssid"
+        if [[ $status == unconfirmed ]]; then
+            suffix=' status=unconfirmed'
+        else
+            suffix=''
+            printf '已撤銷 %s 的分享連結(ssid %s)\n' "${name:-(未記錄)}" "$ssid"
+        fi
         notify_status=0
-        notify "revoke to=${name:--} ssid=$ssid expire=$(date -d "@$expiry" '+%Y-%m-%dT%H:%M:%S%z')" || notify_status=$?
+        notify "revoke to=${name:--} ssid=$ssid expire=$(date -d "@$expiry" '+%Y-%m-%dT%H:%M:%S%z')$suffix" || notify_status=$?
         case $status in
             dbfail) die "已撤銷 $ssid，但更新對應表失敗" ;;
             unconfirmed) die "已送出撤銷 $ssid，但無法確認是否已刪除" ;;
