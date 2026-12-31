@@ -182,3 +182,25 @@ same_subject() { openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -ou
     [ "$status" -eq 0 ]
     [[ "$output" != *重新開啟* ]]
 }
+
+@test "trust-ca:憑證資料庫讀不到時回報失敗，不當成沒有" {
+    browsers
+    echo broken > "$FF/cert9.db"
+    for a in "--remove" "--ca $T/ca.pem --yes"; do
+        run s $a
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *失敗*"Firefox(abc"*讀不到* ]]
+    done
+}
+
+@test "trust-ca:名稱含 | 的憑證只補那一張的信任" {
+    browsers
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$T/other.pem" -days 30 -subj "/CN=Other" 2>/dev/null
+    certutil -d "sql:$FF" -A -t ",," -n "Team" -i "$T/other.pem"
+    certutil -d "sql:$FF" -A -t ",," -n "Team|Root" -i "$T/ca.pem"
+    run s --ca "$T/ca.pem" --yes
+    [ "$status" -eq 0 ]
+    certutil -d "sql:$FF" -L | grep -qE '^Team +,,'
+    certutil -d "sql:$FF" -L | grep -qE '^Team\|Root +C,,'
+}
