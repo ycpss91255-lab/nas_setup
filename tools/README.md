@@ -115,7 +115,7 @@ tools/check-images.sh --nas <SSH 目標> <功能>/images.lock
 
 - NAS 的 docker 不能用 containerd 映像檔儲存。那種模式下 `.Id` 是 manifest digest,不是設定的 sha256,比對會一直不符。目前的 Container Station(儲存驅動 zfs)已確認 `.Id` 和管理電腦上的一致。
 - 管理電腦要能連到 registry,而且要有足夠空間暫存 `docker save` 的檔案。
-- 在同一台管理電腦上依 digest 拉同一個 tag 的另一個平台時，pull 會失敗，出現 `cannot overwrite digest`，還會留下一個沒有 tag 的 dangling 映像檔。換平台前先用 `docker image rm <name:tag>` 刪掉上一個平台的映像檔。如果已經拉失敗，用 `docker image ls --filter dangling=true` 找出這次留下的映像檔，再用 `docker image rm <ID>` 刪掉，然後再拉另一個平台。也可以分在不同電腦上做。
+- 在同一台管理電腦上依 digest 拉同一個 tag 的另一個平台時，pull 會失敗，出現 `cannot overwrite digest`，還會留下一個沒有 tag 的 dangling 映像檔。換平台前先用 `docker image rm <name:tag>` 刪掉上一個平台的映像檔。如果已經拉失敗，用 `docker image ls --filter dangling=true` 找出這次留下的映像檔，用 `docker image rm <ID>` 刪掉，`<name:tag>` 還在的話也一起刪掉，然後再拉另一個平台。也可以分在不同電腦上做。
 - 同一個 `name:tag` 在 NAS 上只能指向一版。兩個功能要用同一個 tag 的不同版本時，要改用不同 tag。
 
 ## 測試
