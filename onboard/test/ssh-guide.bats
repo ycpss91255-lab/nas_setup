@@ -151,6 +151,17 @@ build() {
     [ "$(cat "$T/out/old/file")" = keep ]
 }
 
+@test "build 將含等號的相對路徑當成檔案讀取" {
+    template
+    cd "$T"
+    for file in map access template; do
+        mv "$file" "$file=test"
+    done
+    run guide build --map map=test --access access=test --template template=test --out out
+    [ "$status" -eq 0 ]
+    diff -u <(sed '/^| host-[bd] /d' template=test) out/team-1/README.md
+}
+
 @test "build 保留代號資料夾內的其他檔案" {
     template
     mkdir -p "$T/out/b/sub"
@@ -242,6 +253,26 @@ SH
     [ -f "$T/pdf/team-1/README.pdf" ]
 }
 
+@test "build 拒絕轉檔結果中的符號連結與錯誤檔案類型" {
+    template
+    echo 'b=grp-b' > "$T/map"
+    for kind in pdf-link pdf-dir code-file code-link; do
+        mkdir -p "$T/$kind/target"
+        cd "$T/$kind"
+        echo pdf > target/README.pdf
+        case "$kind" in
+            pdf-link) mkdir b; ln -s ../target/README.pdf b/README.pdf ;;
+            pdf-dir) mkdir -p b/README.pdf ;;
+            code-file) touch b ;;
+            code-link) ln -s target b ;;
+        esac
+        tar -cf result.tar target b
+        run build --pdf-cmd 'cat >/dev/null && cat result.tar'
+        [ "$status" -ne 0 ]
+        [ ! -e "$T/out/b/README.pdf" ]
+    done
+}
+
 nas() {
     mkdir -p "$T/dest/old"
     echo keep > "$T/dest/old/README.md"
@@ -256,6 +287,7 @@ nas() {
 #!/bin/bash
 set -euo pipefail
 echo "$PWD $*" >> "$T/acl"
+[[ -z ${FAIL_FILE_ACL:-} || "$*" != *"u::rw-,"* ]] || exit 1
 SH
     chmod +x "$T/remote/"*
 }
@@ -300,27 +332,67 @@ check_access() {
     done
 }
 
-@test "publish 只刪除對照檔內各代號的兩個舊檔" {
+@test "publish 保留目的地的既有檔案" {
     nas
-    for code in team-1 b old; do
-        mkdir -p "$T/dest/$code"
-        for file in 連線說明.md 連線說明.pdf 連線說明.md.bak other.pdf; do
-            echo keep > "$T/dest/$code/$file"
-        done
+    mkdir "$T/dest/b"
+    for ext in md pdf; do
+        echo keep > "$T/dest/b/連線說明.$ext"
     done
     run publish --gid-host host-gid
     [ "$status" -eq 0 ]
-    for code in team-1 b; do
-        [ ! -e "$T/dest/$code/連線說明.md" ]
-        [ ! -e "$T/dest/$code/連線說明.pdf" ]
-        [ "$(cat "$T/dest/$code/連線說明.md.bak")" = keep ]
-        [ "$(cat "$T/dest/$code/other.pdf")" = keep ]
-    done
     for ext in md pdf; do
-        [ "$(cat "$T/dest/old/連線說明.$ext")" = keep ]
+        [ "$(cat "$T/dest/b/連線說明.$ext")" = keep ]
     done
     [ "$(cat "$T/dest/old/README.md")" = keep ]
     [ ! -e "$T/dest/old/README.pdf" ]
+}
+
+@test "publish 在 NAS 解 tar 時不沿用封存檔的擁有者" {
+    nas
+    run publish --gid-host host-gid
+    [ "$status" -eq 0 ]
+    grep -Eq '^tar .*--no-same-owner( |$)' "$T/nas-command"
+}
+
+@test "publish 關閉目錄後才放入新檔，兩份檔案 ACL 都設好才開放目錄與預設 ACL" {
+    nas
+    echo 'b=grp-b' > "$T/map"
+    cat > "$T/remote/mv" <<'SH'
+#!/bin/bash
+echo "mv $*" >> "$T/acl"
+exec /bin/mv "$@"
+SH
+    chmod +x "$T/remote/mv"
+    run publish --gid-host host-gid --admin-group grp-admin
+    [ "$status" -eq 0 ]
+    check_access b 5202
+    awk '
+        / -b \.\/b$/ { cleared = NR }
+        / -k \.\/b$/ { defaults = NR }
+        / -m u::rwx,g::---,o::--- \.\/b$/ { closed = NR }
+        /^mv / {
+            if (!cleared || !defaults || closed <= cleared || closed <= defaults) exit 1
+            if (/README\.md/) md = NR
+            if (/README\.pdf/) pdf = NR
+        }
+        / -m u::rw-,/ {
+            if (/README\.md/ && md) md_acl = NR
+            if (/README\.pdf/ && pdf) pdf_acl = NR
+        }
+        / -m u::rwx,.*g:grp-admin:/ { if (!md_acl || !pdf_acl) exit 1 }
+        END { if (!md_acl || !pdf_acl) exit 1 }
+    ' "$T/acl"
+}
+
+@test "publish 設定檔案 ACL 失敗時目錄維持關閉" {
+    nas
+    mkdir "$T/dest/team-1"
+    export FAIL_FILE_ACL=1
+    run publish --gid-host host-gid --admin-group grp-admin
+    [ "$status" -ne 0 ]
+    grep -Fq 'u::rw-,' "$T/acl"
+    grep -Fxq "$T/dest -m u::rwx,g::---,o::--- ./team-1" "$T/acl"
+    ! grep -Fq 'g:grp-admin:r-x' "$T/acl" || false
 }
 
 @test "publish --gid-host 一次查詢所有群組，NAS 使用數字 gid 設定 ACL" {
@@ -430,6 +502,25 @@ SH
     run collect
     [ "$status" -eq 0 ]
     [ "$output" = $'host-c\tgrp-b' ]
+}
+
+@test "collect 在沒有結尾換行的主設定與各 conf.d 檔案之間分行" {
+    remote_config
+    printf 'simple_allow_groups=grp-a' > "$T/sssd/sssd.conf"
+    for name in b c; do
+        printf 'simple_allow_groups=grp-%s' "$name" > "$T/sssd/conf.d/$name.conf"
+        run collect
+        [ "$status" -eq 0 ]
+        [ "$output" = $'host-c\tgrp-'"$name" ]
+    done
+}
+
+@test "collect 只去除值兩端及逗號兩側的空白，保留群組名稱內的空白" {
+    remote_config
+    printf 'simple_allow_groups = \tgrp  a \t,  grp b ,\tgrp c  \n' > "$T/sssd/sssd.conf"
+    run collect
+    [ "$status" -eq 0 ]
+    [ "$output" = $'host-c\tgrp  a,grp b,grp c' ]
 }
 
 check_skipped_host() {
