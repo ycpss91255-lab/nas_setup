@@ -604,7 +604,7 @@ EOF
 
 @test "ldap-user:restore 群組查詢失敗或帳號新增失敗時不加群組，保留備份可重跑" {
     restore_backup
-    export FAKE_FAIL_FILTER="(cn=lab-users)"
+    export FAKE_FAIL_FILTER="(gidNumber=1000002)"
     restore_rejected
     unset FAKE_FAIL_FILTER
     export FAKE_MODIFY_RC=50
