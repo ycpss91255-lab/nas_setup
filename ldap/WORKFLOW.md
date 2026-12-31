@@ -221,10 +221,8 @@ bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> del --user <帳號>
 ```
 
    - 先把帳號和它所在的群組匯出成 ldif(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊),再移出所有群組、刪除帳號。帳號不存在就跳過。
-   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。還會留下:
-     - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰也是 30 天，但從他上次在那台連得到 NAS 時用密碼或公鑰登入起算。見 [離線登入期限](README.md#離線登入期限)。
-     - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
-     - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
+   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。
+   - 第 4 步一定要對**每一台**節點做，才算撤銷完成;當時關機或連不上的先記下來，恢復後馬上補做。
 2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
 3. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
@@ -257,7 +255,7 @@ bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
 
 不再使用這台的話，再到其他地方拿掉它:
 
-- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 拿掉這台的 IP。IP 之後給別的機器用時，不拿掉就等於放行那台。
+- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 一定要拿掉這台的 IP。
 - **監控**:從 `nodes.yml` 刪掉這台，再到 Zabbix 網頁刪除主機(見 [monitor/README.md「加減機器」](../monitor/README.md#加減機器))。
 - **DHCP 保留**:刪掉這台的保留 IP(見 [dhcp/README.md](../dhcp/README.md))。
 - **DNS 紀錄**:有替這台建名稱的話一併刪掉。
@@ -302,7 +300,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 | 東西 | 在哪裡 | 說明 |
 |---|---|---|
 | 帳號、群組 | NAS「LDAP 伺服器」 | 所有節點共用同一套帳號 |
-| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，但擋不住節點的 root 和能用 docker 的人(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
+| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，不要放敏感資料(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
 | `~/nas-lab-share` | NAS `lab-share` | 伺服器使用者共用 |
 | `~/nas-public-share` | NAS `public-share` | 所有 LDAP 帳號共用 |
 | 節點上的設定 | sssd、`/etc/fstab`、PAM | 由腳本安裝，NFS 4.1 自動掛載到 `/mnt/nas/` |
