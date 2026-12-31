@@ -299,11 +299,11 @@ check_links() {
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(Linux 117 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
+@test "repo 的說明夠短(Linux 116 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
         max=90
-        [ "$f" = Linux/連線說明-Linux.md ] && max=117
+        [ "$f" = Linux/連線說明-Linux.md ] && max=116
         [ "$(wc -l < "$GUIDE/$f")" -le "$max" ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
@@ -547,7 +547,8 @@ LINUX_VERBS='打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線
         '/^## 圖形介面設定$/a - 步驟一：重新連線。\n- 步驟二：確認裝置已登記。' \
         '/^## 圖形介面設定$/a - 步驟一：確認裝置已登記。\n1. 重新連線。' \
         '/^## 圖形介面設定$/a - 步驟一：確認裝置已登記。\n- 步驟二：確認帳號已啟用。' \
-        '/^## 圖形介面設定$/a - 步驟一：確認裝置已登記。\n- 重新連線。'; do
+        '/^## 圖形介面設定$/a - 步驟一：確認裝置已登記。\n- 重新連線。' \
+        '/^## 圖形介面設定$/a - 步驟一：`nmcli radio wifi on`\n- 步驟二：`nmcli connection up lab-wifi`'; do
         sed "$change" "$doc" > "$T/bad.md"
         run linux_list_multi_action "$T/bad.md"
         [ "$status" -eq 0 ] || { echo "沒抓到：$change"; false; }
