@@ -199,6 +199,7 @@ class Phase(unittest.TestCase):
         invalid = ["{", "[]", "{}", '{"failures": 0, "alerted": true}']
         for key in ("failures", "count", "success", "since"):
             invalid.extend(json.dumps({"failures": 1, key: value}) for value in bad_numbers)
+        invalid.append(json.dumps(dict(failures=1, since=10**30)))
         invalid.extend(json.dumps(dict(failures=1, alerted=value)) for value in (0, 1, "false", None))
         ip = "192.0.2.1"
         for seen in (None, [], {"invalid": {"last": 1}}, {"::1": {"last": 1}}, {ip: []}, {ip: {}}):
