@@ -185,7 +185,7 @@ here() {
     trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
     old_mounts > "$WORK/mounts"
     if ! has_old /etc/fstab; then
-        cp -a /etc/fstab "$WORK/fstab.new"
+        cp -aL /etc/fstab "$WORK/fstab.new"
         ( v="$FROM"; FROM="$TO"; TO="$v"; swap /etc/fstab ) > "$WORK/fstab.tmp"
         mv "$WORK/fstab.tmp" "$WORK/fstab.old"
     fi
