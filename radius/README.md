@@ -321,7 +321,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[連線說明](guide/連線說明.md#選你的系統)中的 [Linux「連不上」](guide/Linux/連線說明-Linux.md#連不上) |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[連線說明](guide/連線說明.md#登記裝置)中的 [Linux「連不上」](guide/Linux/連線說明-Linux.md#連不上) |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
@@ -368,6 +368,8 @@ bash radius/wifi-allow.sh list
 ```
 
 ### 管理白名單
+
+請使用者執行 Wi-Fi 套件裡的 MAC 腳本並交回 `mac-<hostname>.txt`。
 
 在自己的電腦安裝 Bash 及 Python 3，先完成[初始設定](#第一次使用-wifi-allowsh)。新增或修改見[新成員連 Wi-Fi](#新成員連-wi-fi)。使用者可省略，新裝置預設為個人裝置，可加 `--category 網路孔`。重複新增同一 MAC 會更新名稱，未指定的使用者與類別沿用舊值，使用者填 `-` 才會清空。
 
@@ -594,7 +596,7 @@ cp radius/client/kit.conf.example "<工作資料夾>/kit.conf"
 chmod 600 "<工作資料夾>/kit.conf"
 ```
 
-   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要連同下一行的 `PUBLISH_BACKUP` 一起刪掉:
+   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要刪掉:
 
 | 欄位 | 填什麼 |
 |---|---|
@@ -604,7 +606,6 @@ chmod 600 "<工作資料夾>/kit.conf"
 | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
 | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
 | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
-| `PUBLISH_BACKUP` | 寫在每個 `PUBLISH` 的下一行：那個目的地被換掉的舊檔要備份到哪裡。實際放在 `<這個位置>-<日期>/`。和目的地在同一台機器上:NAS 的目的地寫 NAS 上的路徑(要寫完整路徑);隨身碟的寫自己電腦上的資料夾。不要放在使用者會看的資料夾裡，放在目的地裡面會被擋 |
 
 查詢 CA 指紋。
 
@@ -632,18 +633,18 @@ bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
 bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
 ```
 
-   - 先核對成品的 `.SHA256SUMS`，再預檢所有目的地、備份位置的上一層和現有的備份及系統子資料夾。資料夾必須可寫入、可進入，只有備份位置的上一層可以是符號連結。全部通過才開始複製。
-   - 每個目的地都會更新 `.SHA256SUMS` 列的檔案和 `.SHA256SUMS` 本身。
+   - 先核對成品的 `管理員用/SHA256SUMS`，再預檢所有目的地和現有的系統子資料夾。資料夾必須可寫入、可進入。全部通過才開始複製。
+   - 每個目的地都會更新 `管理員用/SHA256SUMS` 列的檔案和 `管理員用/SHA256SUMS` 本身。
      - 內容相同的檔案不動。
-     - 內容不同的舊檔先複製到 `PUBLISH_BACKUP` 的 `<位置>-<日期>/`(`.SHA256SUMS` 不備份),再換成新的。目的地裡不會留下備份檔。
-     - 同一天發佈好幾次時，已經有的備份不會被蓋掉，新的備份檔名後面加上時間。
-     - 最上層的舊版 `SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1` 若未列入新清單，會先備份再刪除。其他未列入清單的檔案保留。
-     - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。舊檔備份在備份資料夾裡同樣的相對位置(例如 `<位置>-<日期>/Linux/wifi-setup-linux.sh`)。
+     - 內容不同的檔案直接換新，不另做備份。
+     - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
+     - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
    - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
-- 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge,或看一下發佈時印出的「備份」有沒有 `連線說明.md`。
+- 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge。
+- 舊版用 git 重新產生,NAS 上的舊版用快照還原。
 
 不用設定檔時可直接指定參數。產生時若也給 `--config`，只從設定檔補上未指定的參數。
 
@@ -651,24 +652,27 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
 bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾> --expect-sha256 <指紋> --guide repo
 ```
 
-發佈時指定目的地就不讀設定檔，所有目的地都備份到 `--backup` 指定的完整路徑。
+發佈時指定目的地就不讀設定檔，直接使用指定的成品和目的地。
 
 ```bash
-bash radius/client/publish-kit.sh --backup <備份位置> <成品資料夾> <目的地>...
+bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 ```
 
 產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
-| `Windows/wifi-setup-windows.cmd` + `Windows/wifi-setup-windows.ps1` | Windows 11 | 點兩下 `.cmd`:匯入 CA 到目前使用者、加入 Wi-Fi 設定、連線 |
+| `Windows/wifi-windows.cmd` | Windows 11 | 點兩下開啟選單 |
+| `Windows/scripts/wifi-windows.ps1` | Windows 11 | 依選項執行查詢或設定腳本 |
+| `Windows/scripts/wifi-mac-windows.ps1` | Windows 11 | 查 MAC，報告優先存到 `Windows/`，失敗再試桌面、家目錄 |
+| `Windows/scripts/wifi-setup-windows.ps1` | Windows 11 | 匯入 CA 到目前使用者、加入 Wi-Fi 設定、嘗試連線 |
 | `Windows/wifi-ca.crt` | Windows 11 | CA(DER),圖形介面設定時點兩下匯入 |
 | `macOS與iPhone/<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
 | `Android/wifi-ca.pem` | Android | 手動安裝用 |
 | `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `Linux/wifi-ca.pem` | Linux | 手動設定用 |
 | `連線說明.md`、`<系統>/連線說明-<系統>.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和選系統，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
-| `.SHA256SUMS` | 管理員(隱藏檔，使用者看不到) | 列出全部檔案(相對路徑)。發佈時用來核對;自己複製的話在最上層執行 `sha256sum -c .SHA256SUMS` 確認 |
+| `管理員用/SHA256SUMS` | 管理員 | 列出全部檔案(相對於成品最上層)。發佈時用來核對。自己複製的話在最上層執行 `sha256sum -c 管理員用/SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
 
@@ -717,18 +721,15 @@ bash wifi-setup-linux.sh --remove
 
 **Windows**
 
-- 點兩下 `Windows` 資料夾裡的 `wifi-setup-windows.cmd`(旁邊的 `.ps1` 要在)。它只在執行這個腳本時用 `ExecutionPolicy Bypass`,不會改系統設定。
+- 點兩下 `Windows` 資料夾裡的 `wifi-windows.cmd`，輸入 `1` 查網卡位址。登記完成後再開一次，輸入 `2` 設定 Wi-Fi。請保留 `scripts` 子資料夾。只有執行這次選單時使用 `ExecutionPolicy Bypass`，不會改系統設定。
 - 匯入 CA 時 Windows 會跳出安全性警告。先確認畫面上的指紋和腳本顯示的一樣，再按「是」。按「否」時腳本會停止，不加入 Wi-Fi 設定。
   - CA 匯入到目前使用者的「受信任的根憑證授權單位」。這表示這張 CA 簽的任何憑證，這個使用者的其他程式也會信任。
   - 這張 CA 只用來簽 RADIUS 伺服器憑證(`make-certs.sh`,pathlen 0),`ca.key` 要好好保管。
 - 只支援 Windows 11,其他版本會停止。
-- 驗證方式:
-  - 網卡支援 WPA3-Enterprise(`netsh wlan show drivers` 有 `WPA3-Enterprise CCMP`,中文版是 `WPA3-企業`):用 `WPA3ENT`。中文版的字樣還沒在實機確認。
-  - 其他情況用 `WPA2`,只能連 2.4G 和 5G。比對不到 `netsh` 的輸出時，也是用 `WPA2`。
-  - 用 `WPA3ENT` 加入失敗時(較舊的網卡或驅動程式),自動改用 `WPA2`。
-  - 原本已有同名的 Wi-Fi 設定時，先匯出備份;全部加入失敗就把原本的設定放回去。
-  - 也可以自己指定，例如 `wifi-setup-windows.ps1 -Security WPA2`。
-- 移除:`wifi-setup-windows.cmd -Remove`。
+- 使用 `WPA2`，只能連 2.4G 和 5G。
+  - 原本已有同名的 Wi-Fi 設定時，先匯出備份。全部加入失敗就把原本的設定放回去。
+- 設定寫入成功就回傳 0。若連線要求失敗，腳本會提示在訊號範圍內從右下角 Wi-Fi 清單手動連線。
+- 移除時在 `Windows` 資料夾開啟 PowerShell，執行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifi-setup-windows.ps1 -Remove`。
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
   - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
 - 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
@@ -773,7 +774,7 @@ bash wifi-setup-linux.sh --remove
 | `client/make-mobileconfig.py` | 產生 Apple 描述檔 |
 | `client/fill-guide.py` | 產生填好 Wi-Fi 名稱的連線說明副本 |
 | `client/kit-conf.sh`、`client/kit.conf.example` | 讀設定檔、設定檔範例 |
-| `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(備份舊檔、核對 SHA-256) |
+| `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(直接換新、核對 SHA-256) |
 | `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
 
 更換官方映像檔版本時，查出 `Digest`，同步更新 `compose.yaml` 的 `image` 和 `make-certs.sh` 的 `IMAGE`，包含 `@sha256:…`。

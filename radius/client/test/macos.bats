@@ -1,0 +1,91 @@
+#!/usr/bin/env bats
+
+D="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+CA="$BATS_TEST_DIRNAME/fixtures/test-ca.pem"
+
+setup() { T="$(mktemp -d)"; }
+teardown() { rm -rf "$T"; }
+
+x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
+
+@test "macOS 實機:wifi-mac-macos.command 用系統 bash 和真的 networksetup/ifconfig 列出每張網卡" {
+    [ "$(uname -s)" = Darwin ] || skip "只在 macOS 跑"
+    cp "$D/templates/wifi-mac-macos.command" "$T/"
+    chmod +x "$T/wifi-mac-macos.command"
+    mkdir "$T/home"
+    run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command"
+    [ "$status" -eq 0 ]
+
+    report="$T/mac-$(hostname).txt"
+    [ -f "$report" ]
+    [ "$(head -n 1 "$report")" = "Hostname: $(hostname)" ]
+    cp "$report" "$T/english"
+
+    networksetup -listallhardwareports > "$T/hardware"
+    awk '
+        /^Hardware Port: / { sub(/^Hardware Port: /, ""); port = $0 }
+        /^Device: / { dev = $2 }
+        /^Ethernet Address: / { printf "%s\t%s\t%s\n", port, dev, $3 }
+    ' "$T/hardware" > "$T/ports"
+
+    count=0
+    while IFS=$'\t' read -r port dev address; do
+        cur="$(ifconfig "$dev" 2>/dev/null | awk '$1=="ether"{print $2}')" || cur=""
+        expected="${cur:-$address}"
+        line="$(awk -v prefix="$port ($dev) (" 'index($0, prefix) == 1 { print }' "$report")"
+        [ -n "$line" ]
+        [ "$(printf '%s\n' "$line" | wc -l)" -eq 1 ]
+        [[ "$line " == *") MAC: $expected "* ]] || false
+        case "$port" in
+            Wi-Fi*|AirPort*)
+                [[ "$line" == *" (Wi-Fi) MAC: "* ]] || false
+                [[ "$line" == *"<== Wi-Fi" ]] || false
+                ;;
+            *)
+                [[ "$line" == *" (Wired) MAC: "* ]] || false
+                [[ "$line" != *"<== Wi-Fi" ]] || false
+                ;;
+        esac
+        count=$((count + 1))
+    done < "$T/ports"
+    [ "$count" -ge 1 ]
+    [ "$(wc -l < "$report")" -eq "$((count + 1))" ]
+
+    pattern='^.+ \(.+\) \((Wi-Fi|Wired)\) MAC: [^ ]+(  Permanent MAC: [^ ]+)?(  <== Wi-Fi)?$'
+    while IFS= read -r line; do
+        [[ "$line" =~ $pattern ]] || false
+    done < <(tail -n +2 "$report")
+
+    run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang zh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *主機名稱* ]] || false
+    [[ "$output" == *把這個檔案交給管理者* ]] || false
+    cmp "$T/english" "$report"
+}
+
+@test "macOS 實機:描述檔通過 plutil -lint,plutil 讀出的結構和 CA 正確" {
+    [ "$(uname -s)" = Darwin ] || skip "只在 macOS 跑"
+    python3 -I "$D/make-mobileconfig.py" --ssid LabWiFi --ca "$CA" --out "$T/p.mobileconfig"
+    plutil -lint "$T/p.mobileconfig"
+
+    [ "$(x PayloadType)" = Configuration ]
+    [ "$(x PayloadContent.0.PayloadType)" = com.apple.security.root ]
+    [ "$(x PayloadContent.1.PayloadType)" = com.apple.wifi.managed ]
+    [ "$(x PayloadContent.1.SSID_STR)" = LabWiFi ]
+    [ "$(x PayloadContent.1.EncryptionType)" = WPA2 ]
+    eap=PayloadContent.1.EAPClientConfiguration
+    [ "$(x "$eap.AcceptEAPTypes.0")" = 21 ]
+    [ "$(x "$eap.TTLSInnerAuthentication")" = PAP ]
+    [ "$(x "$eap.OuterIdentity")" = anonymous ]
+    [ "$(x "$eap.TLSTrustedServerNames.0")" = radius.wifi.lan ]
+    uuid="$(x PayloadContent.0.PayloadUUID)"
+    [ -n "$uuid" ]
+    [ "$(x "$eap.PayloadCertificateAnchorUUID.0")" = "$uuid" ]
+    run x "$eap.UserPassword"
+    [ "$status" -ne 0 ]
+
+    x PayloadContent.0.PayloadContent | base64 -D > "$T/ca.der"
+    openssl x509 -in "$CA" -outform DER -out "$T/want.der"
+    cmp "$T/want.der" "$T/ca.der"
+    openssl x509 -inform DER -in "$T/ca.der" -noout
+}
