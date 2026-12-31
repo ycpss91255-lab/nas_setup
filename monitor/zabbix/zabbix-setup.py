@@ -43,7 +43,7 @@ SWAP_TOTAL = "last(//system.swap.total[node_exporter])"
 SWAP_FREE = "last(//system.swap.free[node_exporter])"
 NODE_TCP_KEY = "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"
 EXTRA_ITEMS = [{
-    "name": "Node exporter TCP", "key_": NODE_TCP_KEY, "type": "3", "value_type": "3", "delay": "30m",
+    "name": "Node exporter TCP", "key_": NODE_TCP_KEY, "type": "3", "value_type": "3", "delay": "1m",
 }, {
     "name": "Swap utilization", "key_": "system.swap.pused", "type": "15", "value_type": "0",
     "units": "%", "delay": "1m",

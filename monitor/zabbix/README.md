@@ -274,16 +274,16 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 ### 機器下線告警(可替換監控工具)
 
-沿用 `zabbix-setup` 從 `nodes.yml` 匯入的主機清單。每 30 分鐘檢查一次 node-exporter 的 TCP 埠(預設 9100)，連續 3 次沒有回應就判定下線，再次連得上就判定恢復。兩種事件都由 NAS 寄信。
+沿用 `zabbix-setup` 從 `nodes.yml` 匯入的主機清單。每 1 分鐘檢查一次 node-exporter 的 TCP 埠(預設 9100)，連續 3 次沒有回應就判定下線，再次連得上就判定恢復。兩種事件都由 NAS 寄信。
 
 | 事件 | Syslog 訊息內容 |
 |---|---|
-| 下線 | `Host down: node-01 has not responded since about 08:00 (3 checks, 90 min).` |
+| 下線 | `Host down: node-01 has not responded since about 08:00 (3 checks, 3 min).` |
 | 恢復 | `Host up: node-01 responding again since 09:30 (problem since 2024-01-01 08:00).` |
 
-下線時間是觸發時間往前推兩次檢查(60 分鐘)的估算值，檢查若曾延遲會有誤差。
+下線時間是觸發時間往前推兩次檢查(2 分鐘)的估算值，檢查若曾延遲會有誤差。
 
-所有告警使用 `since`，恢復使用 `recovered`，依 `SYSLOG_TZ` 換算為 `HH:MM`。收到非數字時間戳時改用目前時間。恢復時另外用 `since` 寫發生時間 `(problem since YYYY-MM-DD HH:MM)`(主機下線同樣往前推 60 分鐘);`since` 不是數字時不寫。
+所有告警使用 `since`，恢復使用 `recovered`，依 `SYSLOG_TZ` 換算為 `HH:MM`。收到非數字時間戳時改用目前時間。恢復時另外用 `since` 寫發生時間 `(problem since YYYY-MM-DD HH:MM)`(主機下線同樣往前推 2 分鐘);`since` 不是數字時不寫。
 
 `Node extras by Prom` 範本的 `Host down: no response for 3 checks` trigger(High)使用 `Node exporter TCP` item，並帶有事件標籤 `lab-mail=host-down`。action 依這個標籤篩選事件，請先執行 `zabbix-setup` 加上標籤再執行 `zabbix-alert`。`Lab syslog` 呼叫 `alertscripts/zabbix-syslog.sh` 將名稱完全符合 `Host down: no response for 3 checks` 的事件轉成上述格式。換監控工具時，替換這些檢查和轉送邏輯，送相同格式的 `daemon.err` syslog 到 NAS 即可，寄信設定不用改。
 
