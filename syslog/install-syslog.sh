@@ -230,12 +230,20 @@ UNIT
 
 rollback_install() {
     set +e
-    if [ "$CONF_SWAPPED" -eq 1 ]; then
-        if [ -n "$CONF_OLD" ]; then cp -a "$CONF_OLD" "$CONF"; else rm -f "$CONF"; fi
-    fi
     rm -f "$CONF_TMP"
+    if [ "$CONF_SWAPPED" -eq 1 ]; then
+        if [ -n "$CONF_OLD" ]; then
+            if ! cp -a "$CONF_OLD" "$CONF"; then
+                warn "還原 $CONF 失敗，舊設定備份留在 $CONF_OLD，請手動複製回去"
+                exit 1
+            fi
+        elif ! rm -f "$CONF"; then
+            warn "還原失敗，請手動刪除新設定檔 $CONF"
+            exit 1
+        fi
+    fi
     [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
-    if [ "$CONF_SWAPPED" -eq 1 ]; then restart_rsyslog; fi
+    if [ "$RESTART_ATTEMPTED" -eq 1 ]; then restart_rsyslog; fi
 }
 
 install_here() {
@@ -265,6 +273,7 @@ install_here() {
         [ "$tz_changed" -eq 0 ] || restart_rsyslog
     else
         CONF_TMP="$tmp"
+        RESTART_ATTEMPTED=0
         trap rollback_install EXIT
         trap 'exit 143' TERM
         trap 'exit 130' INT
@@ -277,6 +286,7 @@ install_here() {
             die "rsyslog 設定檢查失敗,已還原,沒有修改"
         fi
         log "寫入 $CONF"
+        RESTART_ATTEMPTED=1
         restart_rsyslog
         trap - EXIT TERM INT HUP
         rm -f "$tmp"
