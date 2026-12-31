@@ -413,6 +413,32 @@ EOS
     diff "$T/before" <(nft list ruleset)
 }
 
+@test "指定網段模式 deny 刪除單條規則失敗時仍刪除其他放行規則" {
+    "$script" allow
+    export REAL_NFT="$(command -v nft)"
+    export PING_HANDLE="$(nft -a list chain inet lab_guard input | awk '/comment "corp-ping"/ {print $NF}')"
+    cat > "$T/bin/nft" <<'EOS'
+#!/bin/bash
+body="$*"
+if [ "$*" = "-f -" ]; then
+    cat > "$T/nft-in"
+    set -- -f "$T/nft-in"
+    body="$(cat "$T/nft-in")"
+fi
+[[ "$body" =~ (^|[[:space:]])delete\ rule.*handle\ $PING_HANDLE($|[[:space:]]) ]] && exit 1
+exec "$REAL_NFT" "$@"
+EOS
+    chmod +x "$T/bin/nft"
+    run "$script" deny
+    [ "$status" != 0 ]
+    rm "$T/bin/nft"
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 0 ]
+    [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
+}
+
 @test "指定網段模式出現防偽造規則時狀態不一致" {
     "$script" allow
     nft insert rule inet lab_guard input iifname corp0 ip saddr 192.0.2.0/24 drop comment '"corp-antispoof"'
