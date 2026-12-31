@@ -6,7 +6,9 @@ setup() {
     H="$(mktemp -d /home/rnf-test.XXXXXX)"; export H
     export PATH="$S/bin:$PATH"
     mkdir -p "$S/bin" "$S/etc" "$S/nas/homes" "$S/nas/share"
-    : > "$S/busy"; : > "$S/lazy"
+    : > "$S/busy"; : > "$S/lazy"; : > "$S/masked"; : > "$S/race"; : > "$S/stop-auto-fail"
+    printf '%s\n' "$S/nas/homes" "$S/nas/share" > "$S/auto-active"
+    echo profile > "$S/etc/pam-profile"; echo hook > "$S/etc/hook"
     {
         echo "# base"
         echo "# BEGIN nas-folders (managed by install-nas-folders.sh)"
@@ -45,20 +47,42 @@ echo "$p.$x"
 F
     fake systemctl <<'F'
 echo "$*" >> "$S/systemctl.log"
-if [ -e "$S/start-fail" ] && [ "$1" = start ]; then exit 1; fi
-if [ -e "$S/fail-after" ] && [ "$*" = "$(cat "$S/fail-after")" ]; then touch "$S/findmnt-fail"; fi
-[ "$1" = stop ] || exit 0
-shift; rc=0
-for u in "$@"; do
-    m="${u%.*}"
-    grep -q "^$m " "$S/mounts" || continue
-    if grep -qx "$m" "$S/busy"; then
-        case "$u" in *.mount) rc=1; continue ;; esac
-        echo "$m" >> "$S/lazy"
-    fi
-    sed -i "\\#^$m #d" "$S/mounts"
-done
-exit $rc
+q=0; [ "$1" = is-active ] && [ "$2" = --quiet ] && q=1
+cmd="$1"; shift; [ "$q" = 1 ] && shift; [ "${1:-}" = --runtime ] && shift
+u="$1"; m="${u%.*}"
+has() { grep -qxF "$2" "$S/$1"; }
+del() { sed -i "\\#^$2\$#d" "$S/$1"; }
+case "$cmd" in
+    is-active) has auto-active "$m"; exit $? ;;
+    mask) [ ! -e "$S/mask-fail" ] || exit 1; echo "$u" >> "$S/masked" ;;
+    unmask) del masked "$u" ;;
+    start)
+        [ ! -e "$S/start-fail" ] || exit 1
+        case "$u" in *.automount) has auto-active "$m" || echo "$m" >> "$S/auto-active" ;; esac ;;
+    stop)
+        if [ -e "$S/fail-after" ] && [ "stop $u" = "$(cat "$S/fail-after")" ]; then touch "$S/findmnt-fail"; fi
+        case "$u" in
+            *.mount)
+                grep -q "^$m " "$S/mounts" || exit 0
+                has busy "$m" && exit 1
+                sed -i "\\#^$m #d" "$S/mounts" ;;
+            *.automount)
+                has stop-auto-fail "$m" && exit 1
+                if has auto-active "$m" && has race "$m" && ! has masked "$m.mount"; then
+                    grep -q "^$m " "$S/mounts" || echo "$m 192.0.2.10:/x rw" >> "$S/mounts"
+                    echo "$m" >> "$S/busy"
+                fi
+                del auto-active "$m"
+                if grep -q "^$m " "$S/mounts"; then
+                    has busy "$m" && echo "$m" >> "$S/lazy"
+                    sed -i "\\#^$m #d" "$S/mounts"
+                fi ;;
+        esac ;;
+esac
+exit 0
+F
+    fake pam-auth-update <<'F'
+echo "$*" >> "$S/pam.log"
 F
     fake umount <<'F'
 l=0; [ "$1" = -l ] && { l=1; shift; }
@@ -87,6 +111,10 @@ remove() {
     [ "$(cat "$S/etc/fstab")" = "# base" ]
     [ ! -L "$H/nas-home" ]
     [ ! -e "$S/etc/nas-folders.conf" ]
+    [ ! -s "$S/masked" ]
+    [ ! -s "$S/lazy" ]
+    [ ! -s "$S/auto-active" ]
+    grep -q nas-folders "$S/pam.log"
 }
 
 @test "移除:掛載使用中時停止,不強制卸載、不改設定" {
@@ -100,6 +128,9 @@ remove() {
     cmp "$S/etc/fstab" "$S/fstab.before"
     [ -L "$H/nas-home" ]
     [ -e "$S/etc/nas-folders.conf" ]
+    [ -e "$S/etc/pam-profile" ]
+    [ -e "$S/etc/hook" ]
+    [ ! -e "$S/pam.log" ]
     : > "$S/busy"
     remove
     [ "$status" -eq 0 ]
@@ -119,21 +150,66 @@ remove() {
     grep -q "^$S/nas/share " "$S/mounts"
 }
 
-@test "移除:逐一卸載並停 automount,使用中就還原已停的 automount" {
+@test "移除:使用中時還原 automount,不 lazy 卸載、不留 mask" {
     echo "$S/nas/share" > "$S/busy"
     cp "$S/etc/fstab" "$S/fstab.before"
     remove
     [ "$status" -ne 0 ]
-    [[ "$output" == *使用中* ]]
-    [[ "$output" == *"$S/nas/share"* ]]
+    [[ "$output" == *使用中*"$S/nas/share"* ]]
     [ ! -s "$S/lazy" ]
+    grep -q "^$S/nas/share " "$S/mounts"
+    grep -qxF "$S/nas/homes" "$S/auto-active"
+    grep -qxF "$S/nas/share" "$S/auto-active"
+    [ ! -s "$S/masked" ]
     cmp "$S/etc/fstab" "$S/fstab.before"
-    stop_homes="$(grep -nxF "stop $S/nas/homes.automount" "$S/systemctl.log" | head -n 1)"
-    stop_share="$(grep -nxF "stop $S/nas/share.mount" "$S/systemctl.log" | head -n 1)"
-    start_homes="$(grep -nxF "start $S/nas/homes.automount" "$S/systemctl.log" | tail -n 1)"
-    [ "${stop_homes%%:*}" -lt "${stop_share%%:*}" ]
-    [ "${stop_share%%:*}" -lt "${start_homes%%:*}" ]
-    run grep -qxF "stop $S/nas/share.automount" "$S/systemctl.log"
+    [ -e "$S/etc/pam-profile" ]
+    [ -e "$S/etc/hook" ]
+    [ ! -e "$S/pam.log" ]
+}
+
+@test "移除:確認卸載後 automount 又觸發掛載時,不會 lazy 卸載" {
+    echo "$S/nas/share" > "$S/race"
+    remove
+    [ ! -s "$S/lazy" ]
+}
+
+@test "移除:原本沒掛載,停 automount 前又被觸發掛載時,不會 lazy 卸載" {
+    echo "$S/nas/share" > "$S/race"
+    sed -i "\\#^$S/nas/share #d" "$S/mounts"
+    remove
+    [ ! -s "$S/lazy" ]
+}
+
+@test "移除:停 automount 失敗時停止並還原,不改設定" {
+    echo "$S/nas/share" > "$S/stop-auto-fail"
+    cp "$S/etc/fstab" "$S/fstab.before"
+    remove
+    [ "$status" -ne 0 ]
+    grep -qxF "$S/nas/homes" "$S/auto-active"
+    [ ! -s "$S/masked" ]
+    cmp "$S/etc/fstab" "$S/fstab.before"
+    [ -e "$S/etc/pam-profile" ]
+    [ -e "$S/etc/nas-folders.conf" ]
+}
+
+@test "移除:暫時停用掛載失敗時停止,不改設定" {
+    touch "$S/mask-fail"
+    cp "$S/etc/fstab" "$S/fstab.before"
+    remove
+    [ "$status" -ne 0 ]
+    [ ! -s "$S/lazy" ]
+    grep -qxF "$S/nas/homes" "$S/auto-active"
+    grep -qxF "$S/nas/share" "$S/auto-active"
+    cmp "$S/etc/fstab" "$S/fstab.before"
+    [ -e "$S/etc/pam-profile" ]
+}
+
+@test "移除:使用中時不啟動原本沒啟用的 automount" {
+    echo "$S/nas/share" > "$S/busy"
+    echo "$S/nas/share" > "$S/auto-active"
+    remove
+    [ "$status" -ne 0 ]
+    run grep -qxF "start $S/nas/homes.automount" "$S/systemctl.log"
     [ "$status" -eq 1 ]
 }
 
