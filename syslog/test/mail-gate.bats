@@ -298,6 +298,37 @@ prepare_upgrade() {
     socket_not_left_stopped
 }
 
+wrap_rsyslogd() {
+    mv "$S/rsyslogd" "$S/rsyslogd.real"
+    cat > "$S/rsyslogd" <<F
+#!/bin/bash
+echo "rsyslogd \$*" >> "$S/calls"
+$1
+exec "$S/rsyslogd.real" "\$@"
+F
+    chmod +x "$S/rsyslogd"
+}
+
+@test "換設定時先用 rsyslogd -N1 檢查，通過才 restart rsyslog" {
+    prepare_upgrade
+    wrap_rsyslogd ''
+    install_syslog
+    cat "$S/calls"
+    n="$(grep -nE '^rsyslogd .*-N1' "$S/calls" | head -n1 | cut -d: -f1)"
+    r="$(grep -nE '^restart rsyslog$' "$S/calls" | head -n1 | cut -d: -f1)"
+    [ -n "$n" ] && [ -n "$r" ] && [ "$n" -lt "$r" ]
+}
+
+@test "rsyslogd -N1 檢查失敗時中止，還原舊設定、rsyslog 照常執行" {
+    prepare_upgrade
+    wrap_rsyslogd 'case "$*" in *-N1*) ! grep -q nas_pri /etc/rsyslog.d/90-nas-syslog.conf || exit 1 ;; esac'
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"; cat "$S/calls"
+    [ "$status" -ne 0 ]
+    cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
+    rsyslog_running
+}
+
 @test "白名單檔不存在時中止，不寫設定" {
     mkdir "$S/repo"
     cp /repo/syslog/install-syslog.sh "$S/repo/"
