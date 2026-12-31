@@ -83,7 +83,7 @@ remove_here() {
     fi
 
     # mount points from the fstab block (also when $CONF is gone)
-    local mnts=() restore=() m a u active masked rc err prev tmp kind f r d t
+    local mnts=() restore=() m a u state active enabled masked rc err prev tmp kind f r d t
     while read -r _ m _; do
         [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
@@ -93,17 +93,21 @@ remove_here() {
         a="$(systemd-escape -p --suffix=automount "$m")"
         u="$(systemd-escape -p --suffix=mount "$m")"
         active=0; masked=0; err=""
-        if systemctl is-active --quiet "$a" >/dev/null 2>&1; then
+        state="$(systemctl show -p ActiveState --value "$a" 2>/dev/null)" || state=""
+        if [ "$state" = active ]; then
             active=1
             restore+=("$m")
         fi
         rc=0; mount_state "$m" || rc=$?
-        if [ "$rc" -eq 2 ]; then
+        enabled="$(systemctl is-enabled "$u" 2>/dev/null)" || true
+        if [ -z "$state" ]; then
+            err="無法查詢 $a 的狀態,設定都沒有改"
+        elif [ "$rc" -eq 2 ]; then
             err="無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
-        elif ! systemctl mask --runtime "$u" >/dev/null 2>&1; then
+        elif [ "$enabled" != masked-runtime ] && ! systemctl mask --runtime "$u" >/dev/null 2>&1; then
             err="無法暫時停用 $u,設定都沒有改"
         else
-            masked=1
+            [ "$enabled" = masked-runtime ] || masked=1
             systemctl stop "$u" >/dev/null 2>&1 || true
             rc=0; mount_state "$m" || rc=$?
             if [ "$rc" -eq 0 ]; then
