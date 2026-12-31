@@ -62,6 +62,9 @@ case "$action" in
         files=(welcome.py template.txt Dockerfile compose.yaml)
         command="$setup
 umask 077
+DOCKER_CONFIG=\$(mktemp -d)
+export DOCKER_CONFIG
+trap 'rm -rf \"\$DOCKER_CONFIG\"' EXIT
 mkdir -p $dir/state
 cd $dir
 test -f /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
