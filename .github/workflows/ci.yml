@@ -22,6 +22,7 @@ jobs:
       tools: ${{ steps.diff.outputs.tools }}
       dns: ${{ steps.diff.outputs.dns }}
       radius: ${{ steps.diff.outputs.radius }}
+      radius-macos: ${{ steps.diff.outputs.radius-macos }}
       log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
       monitor: ${{ steps.diff.outputs.monitor }}
     steps:
@@ -62,6 +63,7 @@ jobs:
           flag tools tools/test/run.sh tools
           flag dns dns/test/run.sh dns
           flag radius radius/test/run.sh radius
+          flag radius-macos radius/client/test/macos.bats radius/client
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
           flag monitor monitor/test/zabbix-alert.sh monitor tools
 
@@ -148,6 +150,29 @@ jobs:
       - uses: ./.github/actions/classic-store
       - run: bash radius/test/run.sh
 
+  radius-macos:
+    needs: changes
+    if: needs.changes.outputs.radius-macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: brew install bash bats-core coreutils openssl@3
+      - env:
+          TMPDIR: ${{ runner.temp }}
+        working-directory: radius/client/test
+        run: |
+          set -euo pipefail
+          export PATH="$(brew --prefix bash)/bin:$PATH"
+          for s in "macos.bats" "--filter macOS mac.bats" "mobileconfig.bats"; do
+              [ "$(bats --count $s)" -gt 0 ] || { echo "沒有找到任何測試:$s" >&2; exit 1; }
+          done
+          bats macos.bats
+          bats --filter macOS mac.bats
+          PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix openssl@3)/bin:$PATH" bats mobileconfig.bats
+
   log-forwarder:
     needs: changes
     if: needs.changes.outputs.log-forwarder == 'true'
@@ -187,7 +212,7 @@ jobs:
 
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, gateway, tools, radius, log-forwarder, monitor, dns]
+    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, log-forwarder, monitor, dns]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
