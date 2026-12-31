@@ -50,7 +50,7 @@ log()  { echo "==> $*"; }
 ACTION=""; NAS=""; IPS=(); CONFIG=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
 SSH_HOST=""; IMAGE="python:3.13-alpine"; declare -A ROOTACL=()
 BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""
-API_IN=""; API_OUT=""; API_PID=""; API_RESP=""; API_TOK=""
+API_IN=""; API_OUT=""; API_PID=""; API_RESP=""; API_TOK=""; SET_BODY=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
 
@@ -312,7 +312,7 @@ new_lists() {
     done
 }
 
-set_share() {
+set_body() {
     local s="$1" b="" k v
     for k in sharename access allowIp permission squash_option anonymous_user anonymous_group auth_sys krb5 krb5i krb5p sync wdelay secure; do
         case "$k" in
@@ -325,7 +325,12 @@ set_share() {
         esac
         b+="${b:+&}${k}=$(uenc "$v")"
     done
-    api "$(api_path)&action=set_share_nfs_control&count=0.3" "$b" && printf '%s' "$API_RESP"
+    SET_BODY="$b"
+}
+
+set_share() {
+    set_body "$1"
+    api "$(api_path)&action=set_share_nfs_control&count=0.3" "$SET_BODY" && printf '%s' "$API_RESP"
 }
 
 ROOTACL_REMOTE='set -eu
@@ -443,6 +448,8 @@ done
 
 for s in "${todo[@]}"; do
     new_lists "$s"
+    set_body "$s"
+    [ "${#SET_BODY}" -lt 60000 ] || die "${s} 寫回的內容太長(${#SET_BODY} 字元),全部都不改"
     log "${s}:${V[$s.allowIp]} -> ${NEW[allowIp]}"
 done
 [ "$DRY" -eq 0 ] || { log "(dry-run)沒有改"; exit 0; }
