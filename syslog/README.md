@@ -130,6 +130,8 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 
 只有啟用 wait-online 服務（例如 NetworkManager-wait-online）的主機才會真的等網路就緒。否則開機或 apt 升級時仍可能解析失敗。rsyslogd 的重試錯誤（含 `cannot resolve hostname` 和 8.2312 的 `seems to have closed connection`）只留本機，NAS 仍會收到 suspended 和 resumed。
 
+NAS 端關閉 TCP 連線（例如重新啟動 Syslog 服務）後，節點送出的第一筆紀錄可能遺失，不會進入暫存佇列，也不會補送。之後的紀錄會正常傳送。這項限制已接受。若要避免遺失，須改用有確認機制的傳輸協定（RELP）。目前尚未查證 NAS 內建的 Syslog 伺服器是否支援 RELP。
+
 rasdaemon 的 extlog 是 x86 功能，ARM 不支援。rasdaemon 沒有逐事件開關，因此只排除 `Can't get traces from ras:extlog_mem_event` 和 `Can't get ras:extlog_mem_event traces`，mc_event、aer_event 照常轉送。
 
 ## 會寄信的事件
