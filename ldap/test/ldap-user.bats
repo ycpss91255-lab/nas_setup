@@ -648,6 +648,15 @@ EOF
     member "cn=a(b) R&D+x,ou=group,$B" alice
 }
 
+@test "ldap-user:restore 備份的群組 dn 有跳脫字元時能解析" {
+    restore_backup
+    sed -i 's/^dn: cn=lab-users,/dn: cn=a\\2Cb,/; s/^cn: lab-users/cn: a,b/' "$F"
+    run lu restore --backup "$F" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"群組 a,b(gid 1000002)"*跳過* ]]
+    [[ "$output" == *"群組:Domain Users、lab-gpu" || "$output" == *"群組:Domain Users、lab-gpu"$'\n'* ]]
+}
+
 @test "ldap-user:restore 同名群組的 gid 不同或 gid 給了別的群組時不加入" {
     restore_backup
     python3 - "$FAKE_LDAP" <<EOF

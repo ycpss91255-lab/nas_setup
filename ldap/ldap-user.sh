@@ -464,17 +464,15 @@ try:
     require(one(a, "dn").lower() == f"uid={user},{people}".lower())
     require(b"posixaccount" in [v.lower() for v in a["objectclass"]])
     print(user, number, sid, sep="\n")
-    seen = set()
     for block in rest:
         g = entry(block)
         cn = one(g, "cn")
         gid = one(g, "gidnumber")
         dn = re.sub(rb"\\([0-9a-fA-F]{2}|.)", lambda m: bytes.fromhex(m[1].decode()) if len(m[1]) == 2 else m[1], g["dn"][0]).decode()
-        require(cn.isprintable() and re.fullmatch(r"[0-9]+", gid) and gid not in seen)
+        require(cn.isprintable() and re.fullmatch(r"[0-9]+", gid))
         require(dn.lower() == f"cn={cn},{groups}".lower())
         require(b"posixgroup" in [v.lower() for v in g["objectclass"]])
         require(user.encode() in g["memberuid"])
-        seen.add(gid)
         print(gid, cn)
     Path(dest).write_bytes(account + b"\n")
 except (ValueError, KeyError, OSError):
@@ -509,12 +507,13 @@ do_restore() {
         if in_list "$G_MEMBERS" "$u"; then log "$u 已經在 ${g#* },跳過"; continue; fi
         todo+=("${g#* }"); dns+=("$G_DN")
     done
-    local names; names="$([ ${#groups[@]} -eq 0 ] || printf '%s、' "${groups[@]#* }")"
-    confirm "將還原 $u(uid $uidn),群組:${names:-無}"
+    local names; names="無、"; [ ${#groups[@]} -eq 0 ] || names="$(printf '%s、' "${groups[@]#* }")"
+    confirm "將還原 $u(uid $uidn),群組:${names%、}"
     ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組。若之後查得到這個帳號，請先核對 uid 是不是 $uidn,再決定要不要補群組"
-    local QUERY_STATUS="帳號 $u 已還原，請確認群組" bad=""
+    local QUERY_STATUS="帳號 $u 可能已還原，群組尚未加入" bad=""
     lookup_user "$u"
     [ -n "$U_DN" ] && [ "$U_UID" = "$u" ] && [ "$U_NUM" = "$uidn" ] || die "無法確認帳號 $u 已還原，沒有修改群組"
+    QUERY_STATUS="帳號 $u 已還原，請確認群組"
     for i in "${!todo[@]}"; do ( member_change add "${dns[$i]}" "${todo[$i]}" "$u" ) || true; done
     for g in "${groups[@]}"; do
         if same_group "${g%% *}" "${g#* }" && in_list "$G_MEMBERS" "$u"; then continue; fi
