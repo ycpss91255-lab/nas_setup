@@ -28,13 +28,13 @@ SSHD_MAIN="$R/etc/ssh/sshd_config"
 SSHD_DIR="$R/etc/ssh/sshd_config.d"
 LEGACY="/etc/netplan/60-lab-eth0-company.yaml /etc/NetworkManager/dnsmasq-shared.d/company-only.conf /usr/local/lib/lab-split/lab-split-load.sh /usr/local/lib/lab-split/lab-if.sh /usr/local/lib/lab-split/check-nft-ifaces.sh /usr/local/lib/lab-split/uplink-check.sh /usr/local/lib/lab-split/lab-split.nft.in /usr/local/sbin/lab-split-rollback /usr/local/sbin/lab-split-confirm /usr/local/sbin/lab-split-verify"
 
-KEYS="CORP_IF CORP_CON CORP_GW CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE CORP_ADDR SRC_TABLE SRC_PRIORITY ADMIN_USER ROLLBACK_MIN SETTLE_SEC"
+KEYS="CORP_IF CORP_CON CORP_GW CORP_DHCP CORP_NETS OLD_LAB_NETS CORP_DOMAIN CORP_DNS NAS_IP LAB_MAC LAB_CON LAB_NET LAB_LEGACY_IF LAB_DHCP_CONF LAB_IF_WAIT UPLINK_IF UPLINK_CON UPLINK_METRIC UPLINK_DNS UPLINK_AVOID_NETS UPLINK_DNS_PRIORITY CORP_DNS_PRIORITY DNS_WAIT MARK TABLE CORP_ADDR SRC_TABLE SRC_PRIORITY ADMIN_USER ROLLBACK_MIN SETTLE_SEC"
 STATE_KEYS="UPLINK_NEVER_DEFAULT UPLINK_METRIC_OLD UPLINK_IGNORE_DNS_OLD UPLINK_DNS_OLD UPLINK_SEARCH_OLD UPLINK_PS_OLD UPLINK_PRIO_OLD UPLINK_TYPE"
 
 REMOVE_RC=0; TMPD=""; CONFIG=""; OUT=""; LAB_IF=""; DRY=0; FULL=0; CHECK_ONLY=0; TAKEOVER=0
 
 defaults() {
-    CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53; NAS_IP=none
+    CORP_IF=eth0; CORP_CON=""; CORP_GW=""; CORP_DHCP=no; CORP_NETS=""; OLD_LAB_NETS=none; CORP_DOMAIN=""; CORP_DNS=127.0.0.53; NAS_IP=none
     LAB_MAC=""; LAB_CON=""; LAB_NET=""; LAB_LEGACY_IF=""; LAB_DHCP_CONF="$DNSMASQ_DIR/lab.conf"; LAB_IF_WAIT=30
     UPLINK_IF=wlan0; UPLINK_CON=""; UPLINK_METRIC=50; UPLINK_DNS=""; UPLINK_AVOID_NETS=none; UPLINK_DNS_PRIORITY=50; CORP_DNS_PRIORITY=200; DNS_WAIT=15
     MARK=0x10000000; TABLE=216; CORP_ADDR=none; SRC_TABLE=217; SRC_PRIORITY=215; ADMIN_USER=none
@@ -82,6 +82,7 @@ validate() {
     is_none "$LAB_LEGACY_IF" || is_if "$LAB_LEGACY_IF" || die "LAB_LEGACY_IF 不合規則"
     for k in CORP_CON LAB_CON UPLINK_CON; do is_name "${!k}" || die "$k 不合規則:${!k}"; done
     is_ip "$CORP_GW" || die "CORP_GW 不合規則:$CORP_GW"
+    [[ "$CORP_DHCP" =~ ^(yes|no)$ ]] || die "CORP_DHCP 要是 yes 或 no:$CORP_DHCP"
     each is_cidr CORP_NETS
     is_none "$OLD_LAB_NETS" || each is_cidr OLD_LAB_NETS
     is_none "$UPLINK_AVOID_NETS" || each is_cidr UPLINK_AVOID_NETS

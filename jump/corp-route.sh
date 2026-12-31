@@ -24,7 +24,9 @@ TXT
 render_netplan() {
     local n d search=""
     while read -r d; do search+="${search:+, }\"~$d\""; done < <(split "$CORP_DOMAIN")
-    printf 'network:\n  version: 2\n  ethernets:\n    %s:\n      renderer: NetworkManager\n      nameservers:\n        search: [%s]\n      routes:\n' "$CORP_IF" "$search"
+    printf 'network:\n  version: 2\n  ethernets:\n    %s:\n      renderer: NetworkManager\n' "$CORP_IF"
+    [ "$CORP_DHCP" != yes ] || printf '      optional: true\n      dhcp4: true\n'
+    printf '      nameservers:\n        search: [%s]\n      routes:\n' "$search"
     while read -r n; do printf '        - to: %s\n          via: %s\n' "$n" "$CORP_GW"; done < <(split "$CORP_NETS")
     printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$TABLE"
     is_none "$CORP_ADDR" || printf '        - to: default\n          via: %s\n          table: %s\n' "$CORP_GW" "$SRC_TABLE"

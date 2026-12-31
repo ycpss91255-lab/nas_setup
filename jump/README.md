@@ -77,6 +77,7 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 |---|---|---|
 | `CORP_IF`、`CORP_CON` | 公司側網卡、它的 NM 連線名稱 | `eth0`、必填 |
 | `CORP_GW` | 公司側閘道(公司 DHCP 換閘道時要跟著改) | 必填 |
+| `CORP_DHCP` | `yes` 時公司側 netplan 加上 `dhcp4: true` 與 `optional: true`,給公司側網卡沒有其他 netplan 設定 DHCP 的主機用 | `no` |
 | `CORP_NETS` | 走公司側的網段,逗號分隔 | 必填 |
 | `OLD_LAB_NETS` | 明確拒絕的網段(例如舊實驗室網段,可在 `CORP_NETS` 內) | `none` |
 | `CORP_DOMAIN` | 公司網域,逗號分隔,含子網域 | 必填 |
