@@ -260,5 +260,6 @@ S
     [[ "$output" == *"刪除    alice"* ]]
     [[ "$output" == *"不存在  bob"* ]]
     [[ "$output" == *"保留    carol:目錄非空"* ]]
+    [[ "$output" != *"容器結束碼"* ]]
     [[ "$output" != *"NAS 沒有回報結果"* ]]
 }
