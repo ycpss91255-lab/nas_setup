@@ -315,7 +315,12 @@ def restore(call, auth, data, order, log=print):
                 log(f"warning: {obj} {ident} missing, skipping restore. If deleted intentionally, "
                     "no action needed. Otherwise restore it manually from backup.")
         if obj == "userdirectory" and (existing or "users" in data):
-            restore_users(call, auth, data.get("users", {}), existing, saved.keys() & rows.keys())
+            restored = saved.keys() & rows.keys()
+            off = {i for i in restored if "users" in data and saved[i].get("provision_status", "1") != "1"}
+            if off:
+                log(f"warning: provisioning was off in user directories {sorted(off)}, "
+                    "check roles and groups of their existing users manually.")
+            restore_users(call, auth, data.get("users", {}), {*existing, *off}, restored - off)
         if existing:
             call(obj + ".delete", existing, auth)
     return problems
