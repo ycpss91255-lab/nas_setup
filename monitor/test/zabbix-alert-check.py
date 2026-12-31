@@ -139,18 +139,20 @@ def check_config(auth):
     dtrig = triggers(auth, dns["hostid"])
     trig = {t["description"]: t for t in dtrig}
     agent_down = "Lab DNS: checker agent unavailable"
-    for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP", "Lab DNS: wrong answer", agent_down):
+    no_answer = "Lab DNS: no answer"
+    for d in (no_answer, "Lab DNS: wrong answer", agent_down):
         if d not in trig or int(trig[d]["priority"]) < 3:
             errors.append(f"trigger {d} missing or below Average")
-    for p in ("udp", "tcp"):
-        d = f"Lab DNS: no answer over {p.upper()}"
-        want = rf"max\(/Lab DNS/net\.dns\[[^\]]*,{p}\],#3\)=0 or "
-        if d in trig and not re.match(want, trig[d]["expression"]):
-            errors.append(f"trigger {d} expression is {trig[d]['expression']}, want max(...,#3)=0 or ...")
-        if d in trig and "nodata(" not in trig[d]["expression"]:
-            errors.append(f"trigger {d} lost the nodata part")
-        if deps(dtrig).get(d) != [agent_down]:
-            errors.append(f"trigger {d} does not depend on {agent_down}: {deps(dtrig).get(d)}")
+    for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP"):
+        if d in trig:
+            errors.append(f"trigger {d} still exists, UDP and TCP must share {no_answer}")
+    if no_answer in trig:
+        part = r"max\(/Lab DNS/net\.dns\[[^\]]*,{0}\],#3\)=0 or nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],[^)]*\)=1"
+        want = part.format("udp") + " or " + part.format("tcp")
+        if not re.fullmatch(want, trig[no_answer]["expression"]):
+            errors.append(f"trigger {no_answer} expression is {trig[no_answer]['expression']}, want UDP or TCP")
+    if deps(dtrig).get(no_answer) != [agent_down]:
+        errors.append(f"trigger {no_answer} does not depend on {agent_down}: {deps(dtrig).get(no_answer)}")
     nas = host(auth, "NAS")
     if not nas:
         errors.append("host NAS missing")
@@ -209,6 +211,8 @@ def check_config(auth):
         if {(t["recovery"], t["subject"]) for t in m["message_templates"] if t["eventsource"] == "0"} != {
                 ("0", "PROBLEM"), ("1", "RECOVERY")}:
             errors.append(f"media type Lab syslog message templates: {m['message_templates']}")
+        if len(m["parameters"]) != 5:
+            errors.append(f"media type Lab syslog must have 5 parameters without a rate limit: {m['parameters']}")
     if call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail"}}, auth):
         errors.append("old media type Lab mail still exists")
     act = call("action.get", {"output": ["status", "pause_symptoms", "pause_suppressed"], "selectFilter": "extend",
@@ -226,8 +230,8 @@ def check_config(auth):
             errors.append("action does not cover host Lab DNS")
         if ("1", "0", cert["hostid"]) not in conds:
             errors.append("action does not cover Lab certificates")
-        if ("3", "2", "Lab uplink down") not in conds:
-            errors.append("action does not cover the uplink down trigger")
+        if any(c[0] == "3" for c in conds):
+            errors.append(f"action still matches trigger names (uplink down is mailed by lab-uplink): {conds}")
         if ("26", "0", "host-down", "lab-mail") not in tagged:
             errors.append("action does not cover the host down event tag")
         if ("16", "11", "") not in conds:
@@ -397,6 +401,15 @@ def main():
     if cmd == "ca-expiry":
         macros = {m["macro"]: m["value"] for m in host(auth, "Lab certificates")["macros"]}
         sys.exit(0 if macros.get("{$CA_NOT_AFTER}") == sys.argv[2] else 1)
+    if cmd == "action-scope":
+        act = call("action.get", {"output": ["actionid"], "selectFilter": "extend", "filter": {"name": ACTION}}, auth)
+        if not act:
+            sys.exit(f"action {ACTION} missing")
+        conds = act[0]["filter"]["conditions"]
+        if any(c["conditiontype"] == "3" for c in conds) or not any(
+                (c["conditiontype"], c["value"], c.get("value2")) == ("26", "host-down", "lab-mail") for c in conds):
+            sys.exit(f"action {ACTION} conditions: {conds}")
+        return
     if cmd == "legacy-action":
         action = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION}}, auth)[0]
         call("action.update", {"actionid": action["actionid"], "name": LEGACY_ACTION}, auth)

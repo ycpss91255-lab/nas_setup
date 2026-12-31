@@ -24,7 +24,6 @@ ACTION_NAME = LEGACY_ACTION_NAME + ", certificates"
 OLD_MEDIA_NAME = "Lab mail"
 OLD_ACTION_NAME = "Lab mail: Average and above"
 SYSLOG_SCRIPT = "zabbix-syslog.sh"
-UPLINK_EVENT = "Lab uplink down"
 HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVERITY}\n"
                   "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}\n"
@@ -286,11 +285,13 @@ def section_dns(auth, conf):
     )] + [dict(simple("Checker agent availability", available, "3", f"{AVAILABILITY_DELAY}s"), type="5")])
     h = f"/{DNS_HOST}/"
     agent_down = "Lab DNS: checker agent unavailable"
+    no_answer = "Lab DNS: no answer"
     triggers = [{
-        "description": f"Lab DNS: no answer over {p.upper()}",
-        "expression": f"max({h}{keys[p]},#3)=0 or nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1",
+        "description": no_answer,
+        "expression": " or ".join(
+            f"max({h}{keys[p]},#3)=0 or nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1" for p in ("udp", "tcp")),
         "priority": "4",
-    } for p in ("udp", "tcp")]
+    }]
     triggers.append({
         "description": agent_down,
         "expression": f"last({h}{available})=0",
@@ -302,7 +303,7 @@ def section_dns(auth, conf):
         "priority": "4",
     })
     sync_triggers(auth, hostid, triggers)
-    set_dependencies(auth, hostid, {f"Lab DNS: no answer over {p.upper()}": agent_down for p in ("udp", "tcp")})
+    set_dependencies(auth, hostid, {no_answer: agent_down})
     log(f"dns: {DNS_HOST} with {len(triggers)} triggers")
 
 
@@ -492,9 +493,6 @@ def section_syslog(auth, conf):
     tz = conf.get("SYSLOG_TZ", "+00:00")
     if not re.fullmatch(r"[+-][0-9]{2}:[0-9]{2}", tz):
         die("SYSLOG_TZ must look like +08:00 (the NAS time zone; RFC 3164 has no offset)")
-    window = conf.get("SYSLOG_RATE_LIMIT", "600")
-    if not window.isdigit():
-        die("SYSLOG_RATE_LIMIT must be a number of seconds")
     severity = conf.get("ALERT_MIN_SEVERITY", "average").lower()
     if severity not in SEVERITY:
         die(f"ALERT_MIN_SEVERITY must be one of {', '.join(SEVERITY)}")
@@ -503,7 +501,7 @@ def section_syslog(auth, conf):
         "type": "1", "status": "0", "exec_path": SYSLOG_SCRIPT, "maxattempts": "3",
         "attempt_interval": "10s",
         "parameters": [{"sortorder": str(n), "value": v} for n, v in enumerate(
-            (host, port, window, tz, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
+            (host, port, tz, "{ALERT.SUBJECT}", "{ALERT.MESSAGE}"))],
         "message_templates": [
             {"eventsource": "0", "recovery": r, "subject": subject, "message": SYSLOG_MESSAGE}
             for r, subject in (("0", "PROBLEM"), ("1", "RECOVERY"))],
@@ -523,10 +521,9 @@ def section_syslog(auth, conf):
         "mediatypeid": mtid, "sendto": "syslog", "active": "0", "severity": "63",
         "period": "1-7,00:00-24:00",
     }]}, auth)
-    scope = [{"conditiontype": "3", "operator": "2", "value": UPLINK_EVENT, "formulaid": "B"},
-             {"conditiontype": "26", "operator": "0", "value": HOST_DOWN_TAG["value"],
+    scope = [{"conditiontype": "26", "operator": "0", "value": HOST_DOWN_TAG["value"],
               "value2": HOST_DOWN_TAG["tag"], "formulaid": "F"}]
-    names = [UPLINK_EVENT, "host down"]
+    names = ["host down"]
     for letter, name in (("A", DNS_HOST), ("E", CERT_HOST)):
         found = call("host.get", {"output": ["hostid"], "selectTags": ["tag", "value"],
                                   "filter": {"host": name}}, auth)
@@ -561,7 +558,7 @@ def section_syslog(auth, conf):
         call("action.create", dict(action, name=ACTION_NAME), auth)
         log(f"syslog: action created: {ACTION_NAME}")
     log(f"syslog: {host}:{port} tcp, severity >= {severity}, "
-        f"{', '.join(names)}, rate limit {window}s")
+        f"{', '.join(names)}")
 
 
 def main():
