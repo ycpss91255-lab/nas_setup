@@ -503,7 +503,7 @@ here_main() {
                 local img want got expected extra meta
                 mapfile -t meta < "$STAGE/node-exporter.meta"
                 [ "${#meta[@]}" -eq 1 ] && read -r img want expected extra <<< "${meta[0]}" && [ -n "$expected" ] && [ -z "$extra" ] \
-                    || die "node-exporter.meta 應有映像檔、架構、Image ID 三欄"
+                    || die "第 ${i} 步 ${s} 失敗:node-exporter.meta 應有映像檔、架構、Image ID 三欄。修好後加 --from ${s} 重跑"
                 got="$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null || true)"
                 [ "$got" = "$want" ] || die "第 ${i} 步 ${s} 失敗:載入的 ${img} 是 ${got:-<找不到>},這台需要 ${want}"
                 got="$(
@@ -511,8 +511,8 @@ here_main() {
                     tmp="$(mktemp)" || exit 1
                     trap 'rm -f "$tmp"' EXIT
                     docker save "$img" > "$tmp" && tar_image_id "$tmp"
-                )" || die "無法讀取 ${img} 的 Image ID"
-                [ "$got" = "$expected" ] || die "${img} 的 Image ID 不符，期望 ${expected}，實際 ${got}"
+                )" || die "第 ${i} 步 ${s} 失敗:無法讀取 ${img} 的 Image ID。修好後加 --from ${s} 重跑"
+                [ "$got" = "$expected" ] || die "第 ${i} 步 ${s} 失敗:${img} 的 Image ID 不符，期望 ${expected}，實際 ${got}。修好後加 --from ${s} 重跑"
             fi
         fi
         if [ ${#PRE[@]} -gt 0 ]; then
@@ -577,7 +577,7 @@ stage_files() (
         source "$ROOT/tools/images-common.sh"
         lock="$ROOT/monitor/client/images-${platform#linux/}.lock"
         read_lock "$lock" || die "無法讀取 $lock"
-        [ "${#LOCK_REFS[@]}" -eq 1 ] && [ "$(awk 'END {print NR}' "$lock")" -eq 1 ] || die "$lock 應只有一行"
+        [ "${#LOCK_REFS[@]}" -eq 1 ] || die "$lock 應只有一個映像檔"
         [ "${LOCK_REFS[0]}" = "$image" ] || die "$lock 的 ${LOCK_REFS[0]} 與 install-node-exporter.sh 的 ${image} 不符"
         pinned="$image@${LOCK_DIGESTS[0]}"
         command -v docker >/dev/null 2>&1 || die "這台電腦沒有 docker,無法準備 ${image}(或加 --skip monitor)"

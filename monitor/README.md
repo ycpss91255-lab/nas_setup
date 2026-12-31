@@ -63,7 +63,7 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ### 升級 node-exporter
 
 1. 用 `docker buildx imagetools inspect prom/node-exporter:<新版>` 查出 `linux/amd64` 和 `linux/arm64` 各自的 manifest digest。
-2. 在儲存庫根目錄，將 `<架構>` 分別換成 `amd64`、`arm64`，填入對應的 digest，產生兩個 lock 檔。
+2. 在儲存庫根目錄，將 `<架構>` 分別換成 `amd64`、`arm64`，填入對應的 digest，產生兩個 lock 檔。指令失敗時會留下空檔，用 `git checkout` 還原後重做。
 
    ```bash
    bash tools/stage-image.sh lock --platform linux/<架構> prom/node-exporter:<新版>@sha256:<摘要> > monitor/client/images-<架構>.lock
