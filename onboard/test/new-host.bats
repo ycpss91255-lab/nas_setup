@@ -560,12 +560,49 @@ L
     grep -q '^add .*--host box-01 .*--host box-02' "$T/log/zabbix"
 }
 
-@test "new-host:add 失敗時提示用 --from zabbix 接續" {
+@test "new-host:只有 Zabbix 失敗時列出總表與兩台接續指令，結束碼 1" {
     export ZABBIX_RC=5
     run two
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 1 ]
     grep -q '^add ' "$T/log/zabbix"
-    [[ "$output" == *"new-host.sh "*"--from zabbix"* ]]
+    grep -Ei '錯誤.*zabbix|zabbix.*失敗' <<< "$output"
+    grep -Eq '^ +box-01 +192\.0\.2\.45 +' <<< "$output"
+    grep -Eq '^ +box-02 +192\.0\.2\.46 +' <<< "$output"
+    retry="$(grep 'new-host.sh .*--from zabbix' <<< "$output")"
+    [[ "$retry" == *"box-01 02:00:00:00:00:01"* && "$retry" == *"box-02 02:00:00:00:00:02"* ]]
+}
+
+@test "new-host:一台等 docker 且另一台 Zabbix 失敗時只接續失敗那台，結束碼 3" {
+    echo 'box-01 3' > "$T/onboard-rc"
+    export ZABBIX_RC=5
+    run two
+    [ "$status" -eq 3 ]
+    grep -Ei '錯誤.*zabbix|zabbix.*失敗' <<< "$output"
+    grep -Eq '^ +box-01 +192\.0\.2\.45 +等 docker' <<< "$output"
+    grep -Eq '^ +box-02 +192\.0\.2\.46 +' <<< "$output"
+    grep -q '在 box-01 裝好 docker' <<< "$output"
+    grep -Eq 'new-host.sh .*--from (rootless|monitor)' <<< "$output"
+    retry="$(grep 'new-host.sh .*--from zabbix' <<< "$output")"
+    [[ "$retry" == *"box-02 02:00:00:00:00:02"* ]]
+    [[ "$retry" != *box-01* && "$retry" != *02:00:00:00:00:01* ]]
+}
+
+@test "new-host:驗證有 NG 且 Zabbix 失敗時結束碼 1" {
+    echo 'box-02 2' > "$T/onboard-rc"
+    export ZABBIX_RC=5
+    run two
+    [ "$status" -eq 1 ]
+    grep -Eq '^ +box-02 +192\.0\.2\.46 +驗證有 NG' <<< "$output"
+    grep -q 'new-host.sh .*--from zabbix' <<< "$output"
+}
+
+@test "new-host:從 zabbix 開始但類別不裝 monitor 時說明略過原因" {
+    sed -i 's/^CLASS_gpu_SKIP=docker$/&,monitor/' "$T/onboard.conf"
+    run two --from zabbix
+    [ "$status" -eq 0 ]
+    [ ! -s "$T/log/steps" ]
+    [ ! -e "$T/log/zabbix" ]
+    grep -i monitor <<< "$output" | grep -i zabbix | grep -E '略過|跳過'
 }
 
 @test "new-host:--from zabbix 只做 add，非 GPU 類別不探測 GPU" {

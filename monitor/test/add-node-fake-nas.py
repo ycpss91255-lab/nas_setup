@@ -25,19 +25,38 @@ def record(event, name="events"):
 
 def setup():
     record("start")
-    names = re.findall(r"\bhost: ([\w.-]+)", (folder / "nodes.yml").read_text())
-    for name in names:
-        action = "updated" if name in hosts else "created"
-        if mode != "missing-log":
-            print(f"2025-01-01 12:00:00 host {action}: {name}")
+    saved = root / "settings.json"
+    settings = json.loads(saved.read_text())
+    data = re.sub(r"#.*", "", (folder / "nodes.yml").read_text())
+    entries = re.findall(r"- targets: \['([^']+)'\]\s+labels: \{([^}]+)\}", data)
+    gpu_count = 0
+    for target, raw in entries:
+        labels = dict(pair.strip().split(": ", 1) for pair in raw.split(","))
+        name = labels["host"]
+        gpu = labels.get("gpu")
+        gpu_count += bool(gpu)
+        current = [target, labels]
+        if name not in hosts:
+            hosts.append(name)
+            action = "created"
+        elif settings.get(name) != current:
+            action = "updated"
+        else:
+            action = None
+        settings[name] = current
+        if action:
+            event = f"host {action}: {name}"
+            record(event)
+            suffix = f" (gpu: {gpu})" if gpu else ""
+            print(f"2025-01-01 12:00:00 {event}{suffix}")
+    state.write_text("".join(name + "\n" for name in hosts))
+    saved.write_text(json.dumps(settings))
     if mode == "error":
         print("2025-01-01 12:00:00 error: 設定失敗", file=sys.stderr)
     if mode != "no-done":
-        print(f"2025-01-01 12:00:00 setup done: {len(names)} hosts (0 with gpu), 1 access entries")
+        print(f"2025-01-01 12:00:00 setup done: {len(entries)} hosts ({gpu_count} with gpu), 1 access entries")
     if mode == "nonzero":
         sys.exit(1)
-    if mode not in ("error", "no-done", "missing-log"):
-        state.write_text("\n".join(dict.fromkeys(hosts + names)) + "\n")
 
 
 def login(fields):
@@ -58,13 +77,24 @@ def login(fields):
 
 
 def files(q, config, body):
-    assert q["sid"] == sid
+    if q["func"] != "download":
+        assert q["sid"] == sid
     op = q["func"]
     directory = "/Container/monitor/zabbix"
     if op == "get_list":
         assert q["path"] == directory
-        entries = [{"filename": p.name} for p in folder.iterdir()]
-        print(json.dumps(dict(datas=entries, total=len(entries), status=1)))
+        paths = sorted(folder.iterdir())
+        start = int(q.get("start", -1))
+        limit = int(q.get("limit", 0))
+        page = []
+        if (start >= 0 and limit > 0 and q.get("sort") == "filename"
+                and q.get("dir") == "ASC" and q.get("list_mode") == "all"):
+            page = paths[start:start + limit]
+        record(f"get_list {start} {limit} {len(page)}")
+        entries = [dict(filename=p.name, isfolder=int(p.is_dir()), filesize=str(p.stat().st_size),
+                        group="everyone", owner="owner") for p in page]
+        print(json.dumps(dict(medialib=1, total=len(paths), max_item_limit=2520000,
+                              real_total=len(paths), exceed_max=0, acl=7, datas=entries)))
         return
     if op == "upload":
         assert q["dest_path"] == directory and q["overwrite"] == "1"
@@ -85,8 +115,13 @@ def files(q, config, body):
     path = folder / name
     record(f"{op} {name}")
     if op == "download":
+        if q.get("sid") != sid or (mode == "expired" and name == "nodes.yml"):
+            print(json.dumps({"status": 3, "success": "true"}))
+            return 200
         if not path.exists():
-            sys.exit(22)
+            return 404
+        if mode == "redirect" and name == "nodes.yml":
+            return 302
         data = path.read_bytes()
         if name == "nodes.yml" and mode == "changed" and (root / "events").read_text().count("download nodes.yml\n") == 2:
             data += b"\n"
@@ -98,7 +133,8 @@ def files(q, config, body):
             body += b"\n"
         path.write_bytes(body)
     elif q.get("force") == "1":
-        path.unlink()
+        if mode != "retry-delete" or (root / "events").read_text().splitlines().count(f"delete {name}") > 1:
+            path.unlink(missing_ok=True)
     else:
         path.rename(root / "recycle" / name)
     print(json.dumps({"status": 1}))
@@ -120,6 +156,8 @@ def rpc(method, p, headers):
     ids = {str(i): name for i, name in enumerate(hosts, 101)}
     groups = [{"groupid": "11", "name": "Nodes/team"}]
     if method == "host.get":
+        if mode == "missing-host" and "start" in (root / "events").read_text().splitlines():
+            ids = {i: name for i, name in ids.items() if name != "box-02"}
         return [dict(hostid=i, host=name, name=name, status=str(int(mode == "disabled")),
                      hostgroups=groups, groups=groups)
                 for i, name in ids.items() if name in as_list(p["filter"]["host"])]
@@ -157,12 +195,13 @@ def rpc(method, p, headers):
     return rows
 
 
-def http():
+def http(options):
     raw, separator, body = sys.stdin.buffer.read().partition(b"\n--\n")
     assert separator
-    options = {}
     for line in raw.decode().splitlines():
         match = re.match(r'^\s*-*([\w-]+)[\s=:]+(.+)$', line)
+        if line.strip().lstrip("-") == "fail":
+            options["fail"] = True
         if match:
             options[match[1]] = shlex.split(match[2])[0]
     for key in ("data", "data-binary", "data-raw", "d"):
@@ -178,8 +217,7 @@ def http():
     assert url.scheme == "https" and url.netloc == "127.0.0.1:443"
     q = dict(parse_qsl(url.query))
     if url.path == "/cgi-bin/filemanager/utilRequest.cgi":
-        files(q, raw.decode().replace(r'\"', '"'), body)
-        return
+        return files(q, raw.decode().replace(r'\"', '"'), body)
     q.update(parse_qsl(body.decode().strip()))
     if url.path == "/cgi-bin/authLogin.cgi":
         login(q)
@@ -197,7 +235,15 @@ if "-G" in args:
 elif "-O" in args or any(re.fullmatch(r"-[MfNnq]*N[MfNnq]*", a) for a in args):
     sys.exit(0)
 elif "curl" in cmd:
-    http()
+    options = {}
+    code = http(options) or 200
+    if code != 200:
+        record(f"HTTP {code}")
+    fmt = options.get("write-out", options.get("w", ""))
+    fmt = fmt.replace(r"\n", "\n").replace(r"\t", "\t")
+    sys.stdout.write(fmt.replace("%{http_code}", str(code)).replace("%{response_code}", str(code)))
+    if code >= 400 and options.get("fail"):
+        sys.exit(22)
 elif "zabbix-setup" in cmd and "start -a" in cmd and (
         "inspect" not in cmd or re.search(r"\bstart['\"]?\s*$", cmd)):
     setup()

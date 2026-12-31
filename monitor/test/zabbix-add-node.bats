@@ -20,6 +20,7 @@ setup() {
     printf "# 範例\n- targets: ['node-1.lab.example:9100']\n  labels: {host: node-1}\n" > "$nodes"
     cp "$nodes" "$FAKE/original"
     echo node-1 > "$FAKE/hosts"
+    echo '{"node-1":["node-1.lab.example:9100",{"host":"node-1"}]}' > "$FAKE/settings.json"
     touch "$events" "$FAKE/argv"
 }
 
@@ -110,18 +111,19 @@ expected_add() {
     [[ "$output" == *node-1* && "$output" == *jetson* ]]
 }
 
-@test "只有 nodes.yml 有主機時重跑 setup，內容不變" {
+@test "只有 nodes.yml 有主機時只跑 setup，不備份也不上傳" {
     : > "$FAKE/hosts"
     run node add --host node-1 --wait 3
     [ "$status" -eq 0 ]
     [ "$(count_event start)" -eq 1 ]
     grep -qx node-1 "$FAKE/hosts"
+    [ "$(grep -c '^upload ' "$events" || true)" -eq 0 ]
     cmp "$FAKE/original" "$nodes"
     no_backup
 }
 
-@test "setup 結束碼、錯誤行或成功紀錄異常時還原並永久刪除備份" {
-    for scenario in nonzero error no-done missing-log; do
+@test "setup 結束碼非零、有錯誤行或缺少 setup done 時還原並永久刪除備份" {
+    for scenario in nonzero error no-done; do
         export SCENARIO="$scenario"
         : > "$events"
         echo node-1 > "$FAKE/hosts"
@@ -355,4 +357,90 @@ check_ng() {
     expected_add ''
     [ "$(count_event start)" -eq 1 ]
     no_backup
+}
+
+@test "get_list 分頁後仍有備份時重試刪除並確認" {
+    touch "$nas"/entry-{001..501}
+    export SCENARIO=retry-delete
+    run add
+    [ "$status" -eq 0 ]
+    expected_add ''
+    grep -Eq '^get_list 0 [1-9][0-9]* [1-9][0-9]*$' "$events"
+    [ "$(grep -c '^delete nodes.yml.bak-add-node-' "$events")" -ge 2 ]
+    no_backup
+}
+
+@test "下載 nodes.yml 時 sid 失效回 HTTP 200 錯誤 JSON，停止且不上傳" {
+    export SCENARIO=expired
+    reject add
+    grep -qx 'download nodes.yml' "$events"
+    [ "$(count_event user.login)" -eq 0 ]
+}
+
+@test "下載 nodes.yml 回 HTTP 302 時停止且不上傳" {
+    export SCENARIO=redirect
+    reject add
+    grep -qx 'HTTP 302' "$events"
+    [ "$(count_event user.login)" -eq 0 ]
+}
+
+@test "下載不存在的 nodes.yml 回 HTTP 404 時停止且不建立檔案" {
+    rm "$nodes"
+    run add
+    [ "$status" -ne 0 ]
+    grep -qx 'HTTP 404' "$events"
+    [ ! -e "$nodes" ]
+    [ "$(grep -Ec '^(upload |start$)' "$events" || true)" -eq 0 ]
+    no_backup
+}
+
+@test "setup 建立主機後失敗，還原後重試即使沒有主機異動紀錄也成功" {
+    export SCENARIO=nonzero
+    run add
+    [ "$status" -ne 0 ]
+    grep -qx 'host created: box-01' "$events"
+    grep -qx box-01 "$FAKE/hosts"
+    cmp "$FAKE/original" "$nodes"
+    no_backup
+    unset SCENARIO
+    : > "$events"
+    run add
+    [ "$status" -eq 0 ]
+    [ "$(count_event start)" -eq 1 ]
+    [ "$(grep -c '^host ' "$events" || true)" -eq 0 ]
+    awk '/^start$/ {started=1} started && /^host\.get$/ {seen=1} /^delete / {exit} END {exit !seen}' "$events"
+    expected_add ''
+    no_backup
+}
+
+@test "setup 印出建立與完成紀錄但 host.get 少一台時還原整批" {
+    export SCENARIO=missing-host
+    run add --host box-02
+    [ "$status" -ne 0 ]
+    grep -qx 'host created: box-02' "$events"
+    awk '/^start$/ {started=1} started && /^host\.get$/ {seen=1} END {exit !seen}' "$events"
+    cmp "$FAKE/original" "$nodes"
+    no_backup
+}
+
+@test "check 不把 target 裡的 gpu 當成 GPU 標籤" {
+    sed -i 's/node-1.lab.example:9100/gpu:9100/' "$nodes"
+    cp "$nodes" "$FAKE/original"
+    export SCENARIO=gpu-stale
+    run node check --host node-1
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"GPU 資料"* ]]
+    grep -qx uptime "$events"
+    read_only
+}
+
+@test "check 不把行尾註解裡的 gpu 當成 GPU 標籤" {
+    sed -i 's/node-1}/node-1} # gpu: nvidia/' "$nodes"
+    cp "$nodes" "$FAKE/original"
+    export SCENARIO=gpu-stale
+    run node check --host node-1
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"GPU 資料"* ]]
+    grep -qx uptime "$events"
+    read_only
 }
