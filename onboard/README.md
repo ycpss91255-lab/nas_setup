@@ -489,7 +489,7 @@ SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 sh
 
 第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
 
-`check` 會比對完整的過濾設定。腳本更新告警訊息後，請在每台主機重跑 `sudo bash onboard/host-audit.sh here`。
+`check` 會比對完整的過濾設定。腳本更新告警訊息後，請在每台已開啟轉送的主機重跑 `sudo bash onboard/host-audit.sh here`。
 
 ### 升級 Docker (`engine`)
 
