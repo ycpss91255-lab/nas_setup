@@ -27,7 +27,13 @@
 #   bash install-all.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> \
 #        --host <LOCAL_ADMIN>@<HOST_IP> --ldap-admin <LDAP_USER>
 #
-# 參數(沒給的先用腳本最上面「預設值」區塊的值,那裡也空白才會問)
+#   bash install-all.sh remove --host <LOCAL_ADMIN>@<IP> --ldap-admin <LDAP_USER> \
+#        [--no-syslog] [--no-monitor] [--from N] [-y] [--password-stdin]
+#   移除從第 N 步往下做到第 1 步(預設從 6 開始,只有 CFG_DOCKER_ACCESS=1 才做第 6 步)。
+#   先讀每台本機管理員密碼(第二台起空行沿用前一個),再讀 LDAP 密碼。--from 1 只需本機管理員。
+#   不還原時區、已拿掉的 rootful docker 權限或併入 LDAP 的帳號。保留 LDAP 家目錄。
+#
+# 安裝參數(沒給的先用腳本最上面「預設值」區塊的值,那裡也空白才會問)
 #   --nas IP               NAS 位址(IP 或 ssh 設定名稱)
 #   --scan-user NAME       查詢用的 LDAP 帳號,預設 ldap-reader(不用再問)
 #   --domain DOMAIN        LDAP 網域
@@ -115,7 +121,110 @@ trap cleanup EXIT
 # put_secret DIR NAME VALUE (600 file)
 put_secret() { ( umask 077; mkdir -p "$1"; printf '%s\n' "$3" > "$1/$2" ); }
 
+join() { local IFS=','; echo "$*"; }
+read_local_passwords() {
+    last=""
+    for h in "${HOSTS[@]}"; do
+        if [ -n "$last" ]; then
+            read_secret pw "${h} 的密碼(Enter = 沿用前一個輸入):"; pw="${pw:-$last}"
+        else
+            read_secret pw "${h} 的密碼:"
+        fi
+        [ -n "$pw" ] || die "密碼是空的"
+        put_secret "$S1" "host-${h##*@}" "$pw"; last="$pw"
+    done
+}
+read_ldap_password() {
+    read_secret pw "LDAP 帳號 ${LDAP_ADMIN} 的密碼:"; [ -n "$pw" ] || die "密碼是空的"
+    for h in "${HOSTS[@]}"; do put_secret "$S23" "host-${h##*@}" "$pw"; done
+}
+
+remove_main() {
+    local n h pw last script secrets hosts
+    local -a steps=() args=() scripts=(
+        "" "$DIR/remove-sssd-ldap.sh" "$DIR/fix-local-uid.sh" "$DIR/remove-nas-folders.sh"
+        "$DIR/../syslog/remove-syslog.sh" "$DIR/../monitor/client/remove-node-exporter.sh" "$DIR/install-docker-access.sh"
+    )
+    [ "$CFG_YES" != 1 ] || YES=(--yes)
+    SYSLOG="${SYSLOG:-$CFG_SYSLOG}"
+    MONITOR="${MONITOR:-$CFG_MONITOR}"
+    case "$CFG_DOCKER_ACCESS" in 0|1|remove) ;; *) die "CFG_DOCKER_ACCESS 只能是 remove、1、0" ;; esac
+    [[ "$FROM" =~ ^[1-6]$ ]] || die "--from 只能是 1、2、3、4、5、6"
+    for ((n=FROM; n>=1; n--)); do
+        if { [ "$n" = 6 ] && [ "$CFG_DOCKER_ACCESS" != 1 ]; } ||
+           { [ "$n" = 5 ] && [ "$MONITOR" != 1 ]; } ||
+           { [ "$n" = 4 ] && [ "$SYSLOG" != 1 ]; }; then
+            [ "$FROM_SET" = 0 ] || [ "$FROM" != "$n" ] || die "--from $n 指定的步驟已跳過"
+            continue
+        fi
+        [ -f "${scripts[n]}" ] || die "找不到 ${scripts[n]}"
+        steps+=("$n")
+    done
+    [ ${#HOSTS[@]} -gt 0 ] || die "remove 需要 --host 本機管理員@IP"
+    if [ "$FROM" -gt 1 ]; then valid_name "$LDAP_ADMIN" || die "remove 需要有效的 --ldap-admin"; fi
+    LDAP_HOSTS=()
+    for h in "${HOSTS[@]}"; do
+        [[ "$h" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || die "--host 要給本機管理員@IP:$h"
+        LDAP_HOSTS+=("${LDAP_ADMIN}@${h##*@}")
+    done
+    if [ "$PW_STDIN" = 1 ]; then
+        [ ${#YES[@]} -gt 0 ] || die "--password-stdin 要搭配 -y"
+    else
+        [ -t 0 ] || die "需要互動式終端機(或用 --password-stdin -y)"
+    fi
+
+    echo "================ 移除摘要 ================"
+    for n in "${steps[@]}"; do
+        script="${scripts[n]##*/}"
+        case "$n" in
+            6) script+=" --remove" ;;
+            2) script+=" restore" ;;
+        esac
+        hosts="${LDAP_HOSTS[*]}"
+        [ "$n" != 1 ] || hosts="${HOSTS[*]}"
+        echo "第 $n 步  $script  用 $hosts 登入"
+    done
+    echo "不還原時區，不還原已拿掉的 rootful docker 權限。"
+    echo "--merge-to-ldap 併入的帳號無法還原。LDAP 使用者的家目錄保留。"
+    echo "要還原家目錄權限，請先在該台執行 sudo bash install-home-perms.sh remove --restore-perms。"
+    if [ ${#YES[@]} -eq 0 ]; then
+        local a
+        read -rp "開始移除?[y/N] " a
+        [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
+    fi
+
+    WORK="$(mktemp -d /tmp/install-all.XXXXXX)"; chmod 700 "$WORK"
+    S1="$WORK/step1"; S23="$WORK/step23"
+    read_local_passwords
+    if [ "$FROM" -gt 1 ]; then read_ldap_password; fi
+    pw=""; last=""
+    SUB_IN=/dev/stdin; [ "$PW_STDIN" = 1 ] && SUB_IN=/dev/null
+    for n in "${steps[@]}"; do
+        args=()
+        secrets="$S23"; hosts="$(join "${LDAP_HOSTS[@]}")"
+        case "$n" in
+            6) args=(--remove) ;;
+            2) args=(restore) ;;
+            1) secrets="$S1"; hosts="$(join "${HOSTS[@]}")" ;;
+        esac
+        args+=(--host "$hosts")
+        [ "$n" = 5 ] || args+=("${YES[@]}")
+        log "【第 $n 步】${scripts[n]##*/}"
+        INSTALL_ALL_SECRETS="$secrets" bash "${scripts[n]}" "${args[@]}" <"$SUB_IN" \
+            || die "第 $n 步失敗，停止。修好後用 remove --from $n 重跑"
+    done
+    log "全部完成。"
+}
+
+REMOVE=0; FROM_SET=0
+if [ "${1:-}" = remove ]; then REMOVE=1; FROM=6; shift; fi
 while [ $# -gt 0 ]; do
+    if [ "$REMOVE" = 1 ]; then
+        case "$1" in
+            --host|--ldap-admin|--no-syslog|--no-monitor|--from|--yes|-y|--password-stdin|-h|--help) ;;
+            *) die "remove 不接受 $1" ;;
+        esac
+    fi
     case "$1" in
         --nas)          NAS="${2:?}"; shift 2 ;;
         --scan-user)    SCAN_USER="${2:?}"; shift 2 ;;
@@ -133,7 +242,7 @@ while [ $# -gt 0 ]; do
         --no-monitor)   MONITOR=0; shift ;;
         --no-docker-access) DOCKER_ACCESS=0; shift ;;
         --timezone)     TZONE="${2:?}"; shift 2 ;;
-        --from)         FROM="${2:?}"; shift 2 ;;
+        --from)         FROM_SET=1; FROM="${2:?}"; shift 2 ;;
         --yes|-y)       YES=(--yes); shift ;;
         --password-stdin) PW_STDIN=1; shift ;;
         -h|--help)      usage 0 ;;
@@ -156,6 +265,7 @@ for h in "${HOSTS[@]}"; do
     [ -z "$h" ] || _hosts+=("$h")
 done
 HOSTS=("${_hosts[@]}")
+if [ "$REMOVE" = 1 ]; then remove_main; exit 0; fi
 if [ "$SUDO_SET" -eq 0 ] && [ -n "$CFG_SUDO_GROUPS" ]; then
     SUDO_GROUPS="$CFG_SUDO_GROUPS"; [ "$SUDO_GROUPS" != "none" ] || SUDO_GROUPS=""; SUDO_SET=1
 fi
@@ -223,7 +333,6 @@ fi
 # same machines with the LDAP admin as SSH user (drop the local admin part)
 LDAP_HOSTS=()
 for h in "${HOSTS[@]}"; do LDAP_HOSTS+=("${LDAP_ADMIN}@${h##*@}"); done
-join() { local IFS=','; echo "$*"; }
 
 cat <<EOF
 
@@ -254,19 +363,9 @@ printf '\n%s\n' "【密碼】流程共用"
 if [ "$FROM" -le 1 ]; then
     read_secret pw "查詢帳號 ${SCAN_USER} 的密碼:"; [ -n "$pw" ] || die "密碼是空的"
     put_secret "$S1" bind "$pw"
-    last=""
-    for h in "${HOSTS[@]}"; do
-        if [ -n "$last" ]; then
-            read_secret pw "${h} 的密碼(Enter = 沿用前一個輸入):"; pw="${pw:-$last}"
-        else
-            read_secret pw "${h} 的密碼:"
-        fi
-        [ -n "$pw" ] || die "密碼是空的"
-        put_secret "$S1" "host-${h##*@}" "$pw"; last="$pw"
-    done
+    read_local_passwords
 fi
-read_secret pw "LDAP 帳號 ${LDAP_ADMIN} 的密碼:"; [ -n "$pw" ] || die "密碼是空的"
-for h in "${HOSTS[@]}"; do put_secret "$S23" "host-${h##*@}" "$pw"; done
+read_ldap_password
 pw=""; last=""
 SUB_IN=/dev/stdin; [ "$PW_STDIN" = "1" ] && SUB_IN=/dev/null
 

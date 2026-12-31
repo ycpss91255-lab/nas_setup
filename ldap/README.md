@@ -560,6 +560,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 sudo bash fix-local-uid.sh here
 bash fix-local-uid.sh check
 sudo bash fix-local-uid.sh restore [--dry-run]
+bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--yes]
 ```
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
@@ -570,6 +571,10 @@ sudo bash fix-local-uid.sh restore [--dry-run]
 - 不動容器的程序:容器裡 uid 1000 的程序在主機上也是 uid 1000。依 cgroup 判斷,docker、K3s 等系統容器的程序不結束;使用者自己跑的 rootless 容器仍算他的程式
 - 之後新增的本機帳號也從 5000 起、不加入群組 100:`/etc/login.defs` 的 `UID_MIN`、`GID_MIN`(`useradd` 用),`/etc/adduser.conf` 的 `FIRST_UID`、`FIRST_GID`、`USERS_GID=-1`(`adduser` 用,兩個都要改)。原檔第一次修改前備份成 `<檔名>.bak-fix-local-uid`;已經設好或設得更大就不動
 - **登入用的帳號不能是要改號的帳號**(例如不能用本機管理員改它自己),請用另一個有 sudo 的帳號,例如有 sudo 的 LDAP 帳號
+
+## 遠端還原
+
+用有 sudo 且不需還原編號的帳號登入。加 `--dry-run` 只在目標機器預檢並列出項目，不問確認。正式還原可用 `--yes` 跳過確認。不能搭配 `--uid` 或 `--merge-to-ldap`。沒有記錄的機器列為不用還原。若有機器失敗，其他台仍照做，最後回傳 1。省略 `--host` 只在本機還原。
 
 ## 在這台還原
 
@@ -607,6 +612,19 @@ sudo bash fix-local-uid.sh here --merge-to-ldap <NAME>
 依[新機器上線手冊](../onboard/README.md#一個指令上線)執行 `onboard/new-host.sh`。它會先處理 DHCP、DNS 和 NFS 允許名單，再依[步驟表](../onboard/README.md#步驟與腳本)設定並驗證節點。
 
 既有主機若只需設定 LDAP、UID、NAS 資料夾、Syslog 和 node-exporter，並移除 LDAP 群組的 rootful Docker socket ACL，可用 [`install-all.sh`](install-all.sh)。它不處理網路保留、管理帳號、校時、Docker Engine 安裝或整機驗證。
+
+### install-all.sh 移除
+
+```sh
+bash install-all.sh remove --host <LOCAL_ADMIN>@<IP> --ldap-admin <LDAP_USER> \
+    [--no-syslog] [--no-monitor] [--from N] [-y] [--password-stdin]
+```
+
+要還原家目錄權限，請先在各台執行 `sudo bash install-home-perms.sh remove --restore-perms`。移除會保留 LDAP 使用者的家目錄，不還原時區、已拿掉的 rootful docker 權限或 `--merge-to-ldap` 併入的帳號。
+
+- 用 LDAP 帳號依序移除 6 Docker 權限（僅 `CFG_DOCKER_ACCESS=1`）、5 node-exporter、4 Syslog、3 NAS 資料夾設定，再做 2 本機帳號還原。最後用本機管理員做 1 移除 LDAP 登入。
+- 失敗就停止。修好後加 `--from N` 從該步往下做到第 1 步，不能指定已跳過的步驟。移除不接受安裝專用參數。
+- 依序輸入各台本機管理員密碼（第二台起空行沿用前一個），最後輸入 LDAP 密碼。`-y --password-stdin` 同順序逐行讀取。`--from 1` 只需本機管理員帳密。
 
 ---
 

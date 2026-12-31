@@ -14,7 +14,11 @@
 #   2. 逐台列出要改的帳號與新編號,輸入 y 後全部自動完成
 # 第 2 步確認之前,任何機器都不會被修改。
 #
+# 遠端還原(沒有記錄的機器不用還原,不能搭配 --uid 或 --merge-to-ldap):
+#   bash fix-local-uid.sh restore --host [USER@]IP[,..] [--dry-run] [--yes]
 # 在目標機器上直接執行:
+#   sudo bash fix-local-uid.sh restore [--dry-run]
+#   --dry-run 只列出要還原的項目。--merge-to-ldap 已刪除本機帳號與密碼,無法還原。
 #   sudo bash fix-local-uid.sh here    # 改這一台
 #   bash fix-local-uid.sh check        # 唯讀,只列出撞號的帳號
 #
@@ -88,6 +92,7 @@ unset _sd _d
 ASSUME_YES=0
 FAILED=0
 restoring=0
+DRY_RUN=0
 ARG_HOSTS=()
 MERGE=()
 WORK=""
@@ -99,8 +104,6 @@ die()  { echo "錯誤:$*" >&2; exit 1; }
 warn() { echo "警告:$*" >&2; }
 log()  { echo "==> $*"; }
 usage() {
-    echo "只在這台還原:sudo bash fix-local-uid.sh restore [--dry-run]"
-    echo "--dry-run 只列出要還原的項目。--merge-to-ldap 已刪除本機帳號與密碼,無法還原。"
     sed -n '2,/^set -euo/p' "$SELF" | sed '$d' | sed -E 's/^# ?//'
     exit "${1:-1}"
 }
@@ -839,6 +842,20 @@ precheck() {
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${me} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
+    if [ "$restoring" = 1 ]; then
+        local cmd out
+        cmd="bash -c 'for rec in $RESTORE_DIR/{conf,gid,member,uid}:*; do [ -f \"\$rec\" ] || continue; echo present; exit 0; done; echo absent'"
+        if [ "${T_ROOT[$i]}" -eq 1 ]; then
+            out="$(r_ssh "$i" "$cmd")" || out=""
+        else
+            out="$(r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i")" || out=""
+        fi
+        case "$out" in
+            present) T_PLAN[i]="有還原記錄"; return 0 ;;
+            absent) return 2 ;;
+            *) REASON="無法檢查還原記錄"; return 1 ;;
+        esac
+    fi
     c="$(r_ssh "$i" "awk -F: '\$3>=${CONFLICT_MIN} && \$3<=${CONFLICT_MAX} {print \$1 \"(\" \$3 \")\"}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取撞號帳號(SSH 失敗)"; return 1; }
     m="$(r_ssh "$i" "awk -F: '\$3==${NAS_GID} {print \$4}' /etc/group" 2>/dev/null)" || { REASON="無法讀取群組成員(SSH 失敗)"; return 1; }
     p="$(r_ssh "$i" "awk -F: '\$3>=1000 && \$3<60000 && (\$4==${NAS_GID} || \$4==0) {print \$1}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取主要群組(SSH 失敗)"; return 1; }
@@ -871,7 +888,13 @@ run_on() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/fix-uid.XXXXXX')" || return 1
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
-    cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here --uid ${NEW_UID_START}"
+    cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")")"
+    if [ "$restoring" = 1 ]; then
+        cmd+=" restore"
+        [ "$DRY_RUN" = 0 ] || cmd+=" --dry-run"
+    else
+        cmd+=" here --uid ${NEW_UID_START}"
+    fi
     [ ${#MERGE[@]} -eq 0 ] || cmd+=" --merge-to-ldap $(IFS=','; printf '%q' "${MERGE[*]}")"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?
@@ -907,15 +930,22 @@ remote_main() {
     done
     echo
     for i in "${ok[@]}";   do echo "  通過    ${T_SHOW[$i]}  ${T_PLAN[$i]}"; done
-    for i in "${fine[@]}"; do echo "  不用改  $i(沒有撞號的本機帳號)"; done
+    for i in "${fine[@]}"; do
+        if [ "$restoring" = 1 ]; then echo "  不用還原  $i(沒有還原記錄)"; else echo "  不用改  $i(沒有撞號的本機帳號)"; fi
+    done
     for i in "${bad[@]}";  do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
-        [ ${#bad[@]} -eq 0 ] && { log "都不需要改號"; exit 0; }
+        [ ${#bad[@]} -eq 0 ] && { [ "$restoring" = 1 ] || log "都不需要改號"; exit 0; }
         die "沒有可以修改的機器,沒有修改任何東西"
     fi
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
-    cat <<EOF
+    if [ "$restoring" = 1 ]; then
+        echo "還原摘要  ${names[*]}"
+        echo "依記錄還原本機帳號編號、群組與新增帳號設定。併入 LDAP 的帳號無法還原。"
+        if [ "$DRY_RUN" = 1 ]; then echo "只列出要還原的項目。"; else echo "會強制登出要改號的帳號,舊編號可能與 NAS 撞號。"; fi
+    else
+        cat <<EOF
 
 ================ 摘要 ================
  目標機器 :${names[*]}
@@ -928,7 +958,8 @@ remote_main() {
 $([ ${#MERGE[@]} -eq 0 ] || echo " 併入 LDAP:${MERGE[*]}(強制登出、userdel 保留家目錄、檔案改成 LDAP 的 uid/gid)")
 ======================================
 EOF
-    if [ "$ASSUME_YES" -eq 0 ]; then
+    fi
+    if [ "$ASSUME_YES" -eq 0 ] && [ "$DRY_RUN" = 0 ]; then
         local a; read -rp "確定修改?[y/N] " a
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
@@ -940,7 +971,7 @@ EOF
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
-    echo "改號的帳號請重新登入確認。"
+    [ "$DRY_RUN" = 1 ] || echo "改號的帳號請重新登入確認。"
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
@@ -948,19 +979,34 @@ main() {
     local cmd="${1:-}"
     case "$cmd" in
         -h|--help|help) usage 0 ;;
-        restore)        shift; restore_tool "$@"; return ;;
+        restore)
+            shift
+            local arg
+            for arg in "$@"; do
+                if [ "$arg" = --host ]; then restoring=1; break; fi
+            done
+            if [ "$restoring" = 0 ]; then restore_tool "$@"; return; fi ;;
         check)          check_tool; return ;;
         here)           shift ;;
     esac
     while [ $# -gt 0 ]; do
         case "$1" in
             --host)  IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
-            --uid)   NEW_UID_START="${2:?}"; shift 2 ;;
-            --merge-to-ldap) IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
+            --dry-run) [ "$restoring" = 1 ] || die "--dry-run 只能搭配 restore"; DRY_RUN=1; shift ;;
+            --uid)   [ "$restoring" = 0 ] || die "restore 不能搭配 --uid"
+                     NEW_UID_START="${2:?}"; shift 2 ;;
+            --merge-to-ldap) [ "$restoring" = 0 ] || die "restore 不能搭配 --merge-to-ldap"
+                             IFS=',' read -ra _m <<< "${2:?}"; MERGE+=("${_m[@]}"); shift 2 ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    if [ "$restoring" = 1 ]; then
+        [ ${#ARG_HOSTS[@]} -gt 0 ] || die "--host 不能空白"
+        [ "$CFG_YES" != "1" ] || ASSUME_YES=1
+        remote_main
+        return
+    fi
     if [ "$cmd" != "here" ]; then
         if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
         [ "$CFG_YES" != "1" ] || ASSUME_YES=1

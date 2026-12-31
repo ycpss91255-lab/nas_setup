@@ -64,6 +64,11 @@ read_secret() {
     _v="${_v//$'\e[I'/}"; _v="${_v//$'\e[O'/}"
     printf -v "$1" '%s' "$_v"
 }
+preset_secret() {
+    local f="${INSTALL_ALL_SECRETS:-}/$1"
+    [ -n "${INSTALL_ALL_SECRETS:-}" ] && [ -r "$f" ] || return 1
+    printf -v "$2" '%s' "$(head -n1 "$f")"
+}
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 installed() { [ -f "$CONF" ] || [ -f "$PAM_PROFILE" ] || grep -qxF "$FSTAB_BEGIN" "$FSTAB"; }
@@ -228,7 +233,7 @@ add_host() {
     rh="$(ssh_resolve "$h" hostname || true)"; rh="${rh:-$h}"
     ru="${u:-$(ssh_resolve "$h" user || true)}"; ru="${ru:-$(id -un)}"
     [ "$rh" = "$h" ] || log "${h} -> ${ru}@${rh}(來自 ssh 設定)"
-    read_secret pw "${ru}@${rh} 的密碼:"
+    preset_secret "host-$h" pw || read_secret pw "${ru}@${rh} 的密碼:"
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     i=${#T_HOST[@]}
     T_HOST+=("$h"); T_USER+=("$u"); T_SHOW+=("${ru}@${rh}"); T_ROOT+=(0)
@@ -295,7 +300,7 @@ run_on() {
 }
 
 remote_main() {
-    [ -t 0 ] || die "需要互動式終端機"
+    [ -t 0 ] || [ -n "${INSTALL_ALL_SECRETS:-}" ] || die "需要互動式終端機"
     command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
     check_ssh_version
     WORK="$(mktemp -d /tmp/nas-folders-remove.XXXXXX)"; chmod 700 "$WORK"
