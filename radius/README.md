@@ -832,6 +832,7 @@ bash wifi-setup-linux.sh --remove
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
 | `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
 | `share-link.sh` | 建立、列出與撤銷新人資料資料夾的下載連結 |
+| `share_link.py` | 與歡迎信服務共用的 NAS 登入與分享連結操作。請和 `share-link.sh` 放在同一目錄，腳本會透過 SSH 傳送程式內容，NAS 不必另裝此檔 |
 | `share-link.conf.example` | 新人分享連結的站點設定範例 |
 | `conf/start.sh` | 容器啟動時讀取 `wifi-mode.conf`，檢查白名單 `wifi-macs.csv` 並轉成 FreeRADIUS 的格式(有不合法的行就停下，說明第幾行),把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
