@@ -288,6 +288,8 @@ def read_state():
         raise ValueError
     if not all(nonnegative(state.get(key, 0)) for key in ("count", "success", "since")):
         raise ValueError
+    if state.get("since", 0) > 4294967295:
+        raise ValueError
     seen = state.get("seen", {})
     if not isinstance(seen, dict):
         raise ValueError
