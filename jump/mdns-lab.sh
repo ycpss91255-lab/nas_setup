@@ -117,6 +117,8 @@ while time.time() - start < 3:
             except BlockingIOError:
                 break
             try:
+                if not struct.unpack(">H", d[2:4])[0] & 0x8000:
+                    continue
                 qd, an, ns, ar = struct.unpack(">HHHH", d[4:12])
                 o = 12
                 for _ in range(qd):
@@ -124,11 +126,13 @@ while time.time() - start < 3:
                     o += 4
                 for _ in range(an + ns + ar):
                     n, o = rname(d, o)
-                    t, _, _, l = struct.unpack(">HHIH", d[o:o + 10])
+                    t, c, _, l = struct.unpack(">HHIH", d[o:o + 10])
                     o += 10
                     r = d[o:o + l]
                     o += l
-                    if n == name and t in (1, 28) and len(r) in (4, 16):
+                    if len(r) != l:
+                        break
+                    if n == name and c & 0x7FFF == 1 and (t, l) in ((1, 4), (28, 16)):
                         found.add(str(ipaddress.ip_address(r)))
             except (ValueError, IndexError, struct.error):
                 continue
@@ -201,12 +205,13 @@ on_exit() {
 }
 
 cmd_here() {
-    local lab host p u srcs missing=()
+    local lab host out p u srcs missing=()
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     lab="$(find_lab_if)"
     host="$(hostname)" || die "無法取得主機名"
     host="${host%%.*}"
-    mapfile -t srcs < <(ip -o -4 addr show dev "$lab" | awk '{split($4, a, "/"); print a[1]}')
+    out="$(ip -o -4 addr show dev "$lab")" || die "無法讀取 $lab 的 IPv4 位址"
+    mapfile -t srcs < <(awk '{split($4, a, "/"); print a[1]}' <<< "$out")
     [ "${#srcs[@]}" -gt 0 ] && [ -n "${srcs[0]}" ] || die "$lab 沒有 IPv4 位址，無法檢查 $host.local 是否已被使用"
     ensure_name_free "$host.local" "${srcs[@]}"
     for p in "${PKGS[@]}"; do installed "$p" || missing+=("$p"); done

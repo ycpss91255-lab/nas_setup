@@ -19,6 +19,7 @@ R="${MDNS_ROOT:-}"
 AVAHI_CONF="$R/etc/avahi/avahi-daemon.conf"
 PENDING="$R/var/lib/onboard-mdns/restart-pending"
 PKGS=(avahi-daemon libnss-mdns)
+UNITS=(avahi-daemon.service avahi-daemon.socket)
 installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *" ok installed" ]]; }
 
 phys_ifaces() {
@@ -39,7 +40,7 @@ current_allow() {
 
 allow_ok() {
     local list="$1" i items
-    [ -n "$list" ] || return 1
+    [ -n "$list" ] && [[ "$list" != *$'\n'* ]] || return 1
     IFS=, read -ra items <<< "$list"
     for i in "${items[@]}"; do
         grep -qxF -- "$i" <<< "$PHYS" || return 1
@@ -129,6 +130,8 @@ while time.time() - start < 3:
             except BlockingIOError:
                 break
             try:
+                if not struct.unpack(">H", d[2:4])[0] & 0x8000:
+                    continue
                 qd, an, ns, ar = struct.unpack(">HHHH", d[4:12])
                 o = 12
                 for _ in range(qd):
@@ -136,11 +139,13 @@ while time.time() - start < 3:
                     o += 4
                 for _ in range(an + ns + ar):
                     n, o = rname(d, o)
-                    t, _, _, l = struct.unpack(">HHIH", d[o:o + 10])
+                    t, c, _, l = struct.unpack(">HHIH", d[o:o + 10])
                     o += 10
                     r = d[o:o + l]
                     o += l
-                    if n == name and t in (1, 28) and len(r) in (4, 16):
+                    if len(r) != l:
+                        break
+                    if n == name and c & 0x7FFF == 1 and (t, l) in ((1, 4), (28, 16)):
                         found.add(str(ipaddress.ip_address(r)))
             except (ValueError, IndexError, struct.error):
                 continue
@@ -199,23 +204,33 @@ done
 if [ "$cmd" = check ]; then
     [ "${#missing[@]}" -eq 0 ] || die "未安裝:${missing[*]}"
     { systemctl is-enabled --quiet avahi-daemon && systemctl is-active --quiet avahi-daemon; } || die "avahi-daemon 未啟用或未執行"
-    allow_ok "$cur" || die "avahi 的 allow-interfaces 沒有限制在實體網卡:${cur:-未設定}(應為 $want)"
+    allow_ok "$cur" || die "avahi 的 allow-interfaces 沒有限制在實體網卡:$(paste -sd' ' <<< "${cur:-未設定}")(應為 $want)"
+    [ ! -e "$PENDING" ] || die "allow-interfaces 已改但 avahi-daemon 還沒重啟，請重跑 here"
 else
     srcs=()
     IFS=, read -ra list <<< "$want"
     for i in "${list[@]}"; do
+        out="$(ip -o -4 addr show dev "$i")" || die "無法讀取 $i 的 IPv4 位址"
         while IFS= read -r a; do
             [ -z "$a" ] || srcs+=("$a")
-        done < <(ip -o -4 addr show dev "$i" | awk '{split($4, a, "/"); print a[1]}')
+        done < <(awk '{split($4, a, "/"); print a[1]}' <<< "$out")
     done
     [ "${#srcs[@]}" -gt 0 ] || die "$want 沒有 IPv4 位址，無法檢查 $host.local 是否已被使用"
     ensure_name_free "$host.local" "${srcs[@]}"
     if [ "${#missing[@]}" -gt 0 ]; then
-        apt-get update -q || die "apt-get update 失敗"
+        log "安裝 ${missing[*]},設定好只在實體網卡廣播之前先停止並遮蔽 avahi-daemon"
+        systemctl mask --now "${UNITS[@]}" || die "無法遮蔽 avahi-daemon"
+        apt-get update -q || die "apt-get update 失敗,avahi-daemon 保持遮蔽，修正後重跑 here"
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${missing[@]}" </dev/null \
-            || die "安裝 ${missing[*]} 失敗"
+            || die "安裝 ${missing[*]} 失敗,avahi-daemon 保持遮蔽，修正後重跑 here"
     fi
-    set_allow "$want"
+    allow_ok "$cur" || set_allow "$want"
+    for u in "${UNITS[@]}"; do
+        case "$(systemctl is-enabled "$u" 2>/dev/null || true)" in
+            masked) systemctl unmask "$u" || die "無法解除遮蔽 $u" ;;
+            masked-runtime) systemctl unmask --runtime "$u" || die "無法解除遮蔽 $u" ;;
+        esac
+    done
     if ! systemctl is-active --quiet avahi-daemon; then
         systemctl enable --now avahi-daemon || die "啟用 avahi-daemon 失敗"
         rm -f "$PENDING"
