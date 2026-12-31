@@ -13,11 +13,11 @@
 
 同一來源（SSH 依來源 IP，sudo 依主機）在任意 10 分鐘內預設最多寄 3 封發生信。第 4 封改寄一次抑制通知，從該刻起 10 分鐘內暫停該來源的發生信與恢復信。未寄發生信的群組也不寄恢復信。
 
-SSH 同時接受 `sshd` 和 `sshd-session`。來源取自紀錄尾端最後一組 IP 與連接埠，無法解析 IP 時略過整行。依密碼失敗次數計算，包含合併紀錄的重複次數。同一主機、同一個 sshd PID 已有密碼失敗時，結尾的連線關閉不再計次。
+SSH 同時接受 `sshd` 和 `sshd-session`。來源取自紀錄尾端最後一組 IP 與連接埠，無法解析 IP 時略過整行。登入成功的 `Accepted` 紀錄允許在 `ssh2` 後接 `: 金鑰類型 指紋`，`Failed password` 紀錄仍須以 `ssh2` 結尾。依密碼失敗次數計算，包含合併紀錄的重複次數。同一主機、同一個 sshd PID 已有密碼失敗時，結尾的連線關閉不再計次。
 
 sudo 來源顯示為 `local`。每行 `pam_sss(sudo:auth): authentication failure` 計一次，帳號取行尾的 `user=`。同主機若前一筆 sudo 紀錄為 `pam_unix(sudo:auth): auth could not identify password`，略過緊接的這次失敗。忽略 `incorrect password attempts` 彙總與 `pam_unix` 失敗，避免重複計數或誤報 LDAP 登入。若主機只有 `pam_unix` 失敗紀錄，未使用 `pam_sss`，此工具無法偵測該主機的 sudo 失敗。成功紀錄需含 PWD、USER 與 COMMAND，可省略 TTY，排除含 `incorrect password` 或 `(command continued)` 的紀錄。
 
-首次啟動從檔尾開始。檔案編號、讀取位置、連線與群組狀態保存在 `state/watch.json`。寫入暫存檔並以 `fsync` 同步後才取代原檔。若狀態檔為空、JSON 損毀、缺少必要欄位或型別錯誤，會改名為 `state/watch.json.bad`，從目前檔尾重新開始，並送出一筆 Err。重啟或輪替後會先讀完原檔，再按檔名順序接續後面的 `messages_日期` 和新檔。請保留尚未讀完的舊檔。UDP 不確認送達，送出後若在寫入狀態前中斷，重啟時可能重送。
+首次啟動從檔尾開始。檔案編號、讀取位置、連線與群組狀態保存在 `state/watch.json`。寫入暫存檔並以 `fsync` 同步後才取代原檔。若狀態檔為空、JSON 損毀、缺少必要欄位或型別錯誤，會改名為 `state/watch.json.bad`，從目前檔尾重新開始，並送出一筆 Err。重啟或輪替後會先讀完原檔，再按檔名順序接續後面的 `messages_日期` 和新檔。請保留尚未讀完的舊檔。若檔案編號不變，但檔案大小小於已讀位置，則從檔頭重新讀取。UDP 不確認送達，送出後若在寫入狀態前中斷，重啟時可能重送。
 
 ## 來源裝置
 

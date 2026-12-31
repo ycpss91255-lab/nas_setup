@@ -84,7 +84,8 @@ def parse(program, message, connections, pid, now):
         if not int(repeated[1]):
             return
         message = repeated[2].rstrip()
-    login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2", message)
+    suffix = r"(?:: \S+ \S+)?" if message.startswith("Accepted ") else ""
+    login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2" + suffix, message)
     closed = re.fullmatch(r"Connection closed by authenticating user (.+) (\S+) port \d+ \[preauth\]", message)
     if login:
         method, user, ip = login.groups()
@@ -245,14 +246,16 @@ def save(state):
 
 
 def read_log(source, state, final=False):
-    inode = os.fstat(source.fileno()).st_ino
-    if inode == state["inode"]:
+    info = os.fstat(source.fileno())
+    if info.st_ino == state["inode"]:
+        if info.st_size < state["offset"]:
+            state["offset"] = 0
         source.seek(state["offset"])
     for line in source:
         if not final and not line.endswith(b"\n"):
             break
         alert = process(state, line.decode(errors="replace"))
-        state.update(inode=inode, offset=source.tell())
+        state.update(inode=info.st_ino, offset=source.tell())
         if alert:
             syslog_err(*alert)
             save(state)
