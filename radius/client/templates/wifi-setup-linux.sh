@@ -297,7 +297,7 @@ if ! detail="$(LC_ALL=C nmcli "${args[@]}" 2>&1 >/dev/null)"; then
             die "You don't have permission to add a network connection. Log in to the desktop on this computer, open a terminal and run this script again without SSH." "沒有權限新增網路連線，請在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行。" ;;
     esac
     error="$(grep -m1 '^Error:' <<< "$detail" || true)"
-    die "Failed to create the connection${error:+: $error}" "建立連線失敗${error:+：$error}"
+    die "Failed to create the connection. $error" "建立連線失敗。$error"
 fi
 NEW_UUID="$(current_uuid)" || die "Failed to create the connection" "建立連線失敗"
 printf '%s\n' "$NEW_UUID" > "$RECORD"
