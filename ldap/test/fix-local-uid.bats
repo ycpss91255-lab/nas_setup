@@ -12,7 +12,9 @@ teardown() {
     chattr -i "$S/locked" 2>/dev/null || true
     rm -rf "$S" /srv/work /var/lib/rancher /var/lib/kubelet /var/lib/docker /data /etc/docker /etc/rancher /etc/systemd/system/k3s.service
     userdel -r olduser 2>/dev/null || true
-    rm -rf /var/lib/fix-local-uid /home/olduser /home/moved
+    rm -rf /var/lib/fix-local-uid /home/olduser /home/moved /var/lib/systemd/linger
+    groupdel other 2>/dev/null || true
+    groupdel olduser 2>/dev/null || true
     for f in /etc/login.defs /etc/adduser.conf; do [ ! -e "$f.bak-fix-local-uid" ] || mv "$f.bak-fix-local-uid" "$f"; done
 }
 
@@ -116,10 +118,11 @@ run_here() {
         [ -z "${KILL_AT:-}" ] || chown() { [ "${@: -1}" != "$KILL_AT" ] || kill -9 $$; command chown "$@"; }
         getent() {
             [ "$1 $2" = "-s sss" ] || { command getent "$@"; return; }
-            [ "${4,,}" = olduser ] && echo "olduser:*:1000001:1000000:x:${LDAP_HOME:-/home/olduser}:/bin/bash"
+            [ "${4,,}" = olduser ] && echo "olduser:*:20001:20000:x:${LDAP_HOME:-/home/olduser}:/bin/bash"
         }
         sss_cache() { :; }
         unset SUDO_USER
+        '"${EXTRA:-}"'
         main here '"${1:-}"
 }
 
@@ -153,8 +156,8 @@ run_here() {
     run_here "--merge-to-ldap olduser"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(stat -c %u:%g /home/moved)" = 1000001:1000000 ]
-    [ "$(stat -c %u:%g /srv/work/a)" = 1000001:1000000 ]
+    [ "$(stat -c %u:%g /home/moved)" = 20001:20000 ]
+    [ "$(stat -c %u:%g /srv/work/a)" = 20001:20000 ]
     [ ! -e /home/olduser ]
 }
 
@@ -204,7 +207,7 @@ run_here() {
         sss_cache() { echo "$*" >> "$S/sss_cache"; }
         getent() {
             [ "$1 $2" = "-s sss" ] || { command getent "$@"; return; }
-            [ "$4" = olduser ] && echo "olduser:*:1000001:1000000:x:/home/olduser:/bin/bash"
+            [ "$4" = olduser ] && echo "olduser:*:20001:20000:x:/home/olduser:/bin/bash"
         }
         unset SUDO_USER
         main here --merge-to-ldap olduser'
@@ -214,4 +217,133 @@ run_here() {
     grep -qx "disable-linger OldUser" "$S/loginctl"
     grep -qx "enable-linger olduser" "$S/loginctl"
     grep -qx -- "-u olduser" "$S/sss_cache"
+}
+
+LINGER='loginctl() { case "$1" in disable-linger) rm -f "/var/lib/systemd/linger/$2" ;; enable-linger) [ -z "${LINGER_FAIL:-}" ] || return 1; touch "/var/lib/systemd/linger/$2" ;; esac; }'
+
+with_linger() { mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/olduser; }
+
+@test "找檔案失敗時算失敗,記錄保留,重跑會再試" {
+    owned /srv/work/a
+    EXTRA='find() { command find "$@"; return 1; }' run_here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -f /var/lib/fix-local-uid/olduser ]
+    run_here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e /var/lib/fix-local-uid/olduser ]
+}
+
+@test "併入 LDAP 續做:同名群組被重建成別的編號時停下" {
+    owned /srv/work/a
+    export KILL_AT=/home/olduser
+    run_here "--merge-to-ldap olduser"
+    [ "$status" -eq 137 ]
+    unset KILL_AT
+    groupadd -g 6000 olduser
+    run_here "--merge-to-ldap olduser"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(getent group olduser | cut -d: -f3)" = 6000 ]
+    [ -f /var/lib/fix-local-uid/olduser ]
+}
+
+@test "併入 LDAP 續做:舊群組編號被別的群組佔用時停下" {
+    owned /srv/work/a
+    export KILL_AT=/home/olduser
+    run_here "--merge-to-ldap olduser"
+    [ "$status" -eq 137 ]
+    unset KILL_AT
+    groupadd -g 1000 other
+    run_here "--merge-to-ldap olduser"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(stat -c %g /srv/work/a)" = 1000 ]
+    [ -f /var/lib/fix-local-uid/olduser ]
+}
+
+@test "改號:記錄寫好、還沒改號就中斷,重跑恢復 linger" {
+    with_linger
+    EXTRA="$LINGER"'; stop_user() { kill -9 $$; }' run_here
+    echo "$status $output"
+    [ "$status" -eq 137 ]
+    [ "$(id -u olduser)" = 1000 ]
+    export LINGER_FAIL=1
+    in_script "$LINGER"'; resume_pending'
+    echo "$output"
+    unset LINGER_FAIL
+    [ "$status" -ne 0 ]
+    grep -q ':1$' /var/lib/fix-local-uid/olduser
+    in_script "$LINGER"'; resume_pending'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e /var/lib/systemd/linger/olduser ]
+    [ ! -e /var/lib/fix-local-uid/olduser ]
+}
+
+@test "併入 LDAP:記錄寫好、還沒刪帳號就中斷,重跑恢復 linger" {
+    with_linger
+    EXTRA="$LINGER"'; stop_user() { kill -9 $$; }' run_here "--merge-to-ldap olduser"
+    echo "$status $output"
+    [ "$status" -eq 137 ]
+    grep -q '^olduser:' /etc/passwd
+    in_script "$LINGER"'; resume_pending'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e /var/lib/systemd/linger/olduser ]
+    [ ! -e /var/lib/fix-local-uid/olduser ]
+}
+
+@test "改號:linger 設定失敗時算失敗,記錄保留,重跑會再試" {
+    with_linger
+    export LINGER_FAIL=1
+    EXTRA="$LINGER" run_here
+    echo "$output"
+    unset LINGER_FAIL
+    [ "$status" -ne 0 ]
+    [ -f /var/lib/fix-local-uid/olduser ]
+    EXTRA="$LINGER" run_here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e /var/lib/systemd/linger/olduser ]
+    [ ! -e /var/lib/fix-local-uid/olduser ]
+}
+
+@test "併入 LDAP:linger 設定失敗時算失敗,記錄保留,重跑會再試" {
+    with_linger
+    export LINGER_FAIL=1
+    EXTRA="$LINGER" run_here "--merge-to-ldap olduser"
+    echo "$output"
+    unset LINGER_FAIL
+    [ "$status" -ne 0 ]
+    [ -f /var/lib/fix-local-uid/olduser ]
+    EXTRA="$LINGER" run_here "--merge-to-ldap olduser"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e /var/lib/systemd/linger/olduser ]
+    [ ! -e /var/lib/fix-local-uid/olduser ]
+}
+
+@test "從自己的電腦查上次沒做完的記錄時連線失敗要回報錯誤" {
+    userdel -r olduser
+    in_script '
+        fix_newuser_defaults
+        T_HOST=(n1); T_USER=(admin); T_SHOW=(admin@n1); T_ROOT=(0); T_PLAN=("")
+        r_open() { :; }; r_ssh() { shift; case "$*" in *pending_names*) return 255 ;; esac; bash -c "$*"; }
+        rc=0; precheck 0 || rc=$?
+        echo "rc=$rc $REASON"'
+    echo "$output"
+    [[ "$output" == *"rc=1 "* ]]
+}
+
+@test "帳號名稱以 .tmp 結尾時記錄不會被略過或覆寫" {
+    in_script '
+        state_save a.tmp "fix:a.tmp:1001:5001:0"
+        state_save a "fix:a:1002:5002:0"
+        echo "names=$(pending_names | sort | tr "\n" " ")"
+        cat "$STATE_DIR/a.tmp"'
+    echo "$output"
+    [[ "$output" == *"names=a a.tmp "* ]]
+    [[ "$output" == *"fix:a.tmp:1001:5001:0"* ]]
 }
