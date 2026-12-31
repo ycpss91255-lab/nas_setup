@@ -114,31 +114,31 @@ class ShareAccountTest(unittest.TestCase):
     def facls(self, args):
         path = Path(args[-1])
         self.assertIn(path, [self.root] + self.tree)
-        recursive = "-R" in args
-        paths = [p for p in [self.root] + self.tree if p == path or recursive and path in p.parents]
         if args[0] == "getfacl":
-            return "".join(f"# file: {p}\nuser::rwx\nuser:other:rwx\n" +
-                           (f"user:{USER}:{self.acl[p]}\n" if p in self.acl else "") +
-                           "group::r-x\nmask::rwx\nother::---\n" +
-                           (f"default:user:{USER}:{self.defaults[p]}\n" if p in self.defaults else "") +
-                           "\n" for p in paths)
+            return (f"# file: {path}\nuser::rwx\nuser:other:rwx\n" +
+                    (f"user:{USER}:{self.acl[path]}\n" if path in self.acl else "") +
+                    "group::r-x\nmask::rwx\nother::---\n" +
+                    (f"default:user:{USER}:{self.defaults[path]}\n" if path in self.defaults else "") +
+                    "\n")
         self.assertEqual(args[0], "setfacl")
+        self.assertIn("-n", args)
+        self.assertNotIn("-R", args)
         self.changes.append("acl")
         remove = "-x" in args
         for entry in args[args.index("-x" if remove else "-m") + 1].split(","):
             default = "-d" in args or entry.startswith(("d:", "default:"))
             table = self.defaults if default else self.acl
+            mode = "r-x" if path.is_dir() else "r--"
             self.assertRegex(entry, r"^(?:(?:d|default):)?(?:u|user):mail-reader" +
-                             ("$" if remove else ":r-x$" if default else ":rX$"))
-            if not remove and not default:
-                self.assertTrue(recursive)
-                self.assertEqual(path, self.folder)
-            for p in paths:
-                if remove:
-                    table.pop(p, None)
-                else:
-                    self.assertFalse(default and p.is_file())
-                    table[p] = "r-x" if p.is_dir() else "r--"
+                             ("$" if remove else ":" + mode + "$"))
+            if remove:
+                table.pop(path, None)
+            else:
+                self.assertNotEqual(path, self.root)
+                self.assertFalse(default and path.is_file())
+                valid = (mode,) if path.is_dir() else ("r--", "r-x", "r-x\t#effective:r--")
+                self.assertNotIn(table.get(path), valid)
+                table[path] = mode
         return ""
 
     def curl(self, args, data):
@@ -385,6 +385,44 @@ class ShareAccountTest(unittest.TestCase):
         self.assertEqual(self.defaults[self.child], "r-x")
         self.assertEqual(self.password.read_text(), PASSWORD + "\n")
 
+    def test_install_effective_acl(self):
+        self.acl[self.file] = "r-x\t#effective:r--"
+        for table in (self.acl, self.defaults):
+            with patch.dict(table, {self.child: "r-x\t#effective:r--"}):
+                self.stop("check")
+        del self.acl[self.child]
+        self.invoke("install")
+        self.assertEqual(self.acl[self.child], "r-x")
+        self.assertEqual(self.acl[self.file], "r-x\t#effective:r--")
+        self.acl[self.file] = "rwx\t#effective:r--"
+        self.stop("check")
+        self.invoke("install")
+        self.assertEqual(self.acl[self.file], "r--")
+
+    def test_install_reports_hidden_file(self):
+        del self.acl[self.file]
+        facls = self.facls
+
+        def masked(args):
+            data = facls(args)
+            if args[0] == "getfacl" and args[-1] == str(self.file):
+                return data.replace(f"user:{USER}:r--", f"user:{USER}:r--\t#effective:---")
+            return data
+
+        with patch.object(self, "facls", masked):
+            self.assertIn("異常", self.invoke("install", 1))
+        self.assertEqual(self.acl[self.file], "r--")
+
+    def test_install_password_inside_share(self):
+        self.missing()
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root)
+        for self.password in (self.root / "password", alias / "password"):
+            self.stop("install")
+        self.smb.write_text(self.smb.read_text(encoding="utf-8").replace(str(self.root), str(alias)), encoding="utf-8")
+        self.password = self.root / "password"
+        self.stop("install")
+
     def test_install_returns_failed_check(self):
         self.listing = {}
         self.assertIn("異常", self.stop("install"))
@@ -476,9 +514,10 @@ class ShareAccountTest(unittest.TestCase):
 
     def test_remove_orphan_password(self):
         self.local(False)
-        self.assertTrue(self.invoke("remove").strip())
-        self.assertEqual(self.changes, [])
-        self.assertFalse(self.password.exists())
+        out = self.invoke("remove", unchanged=True)
+        self.assertIn(str(self.password), out)
+        self.assertRegex(out, "不再需要|不需要|無需|不再使用")
+        self.assertRegex(out, "手動.*刪除|自行.*刪除")
 
     def test_remove_timeout_keeps_password(self):
         self.delay = 61
@@ -486,3 +525,64 @@ class ShareAccountTest(unittest.TestCase):
         self.assertIn("delete", self.changes)
         self.assertGreaterEqual(self.elapsed, 59)
         self.assertTrue(self.password.exists())
+
+
+class RealAclTest(unittest.TestCase):
+    user = "23456"
+
+    def setUp(self):
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+        self.folder = os.path.join(self.root, "新人")
+        os.mkdir(self.folder)
+        self.file = os.path.join(self.folder, "guide")
+        self.set_acl(self.root, "u:23456:r-x")
+        self.set_acl(self.folder, "u:23456:r-x,d:u:23456:r-x,d:u:12345:rwx,d:m::r-x")
+
+    def set_acl(self, path, entries):
+        subprocess.check_call(["setfacl", "-m", entries, path])
+
+    def entries(self, path):
+        return subprocess.check_output(["getfacl", "-cpn", path], encoding="utf-8").splitlines()
+
+    def install(self, path):
+        def others():
+            return [line for line in self.entries(path) if "user:23456:" not in line]
+
+        before = others()
+        share_account.acl(self.user, self.root, self.folder, "install")
+        self.assertEqual(others(), before)
+        return share_account.acl(self.user, self.root, self.folder)
+
+    def test_plain_new_file(self):
+        with open(self.file, "w", encoding="utf-8"):
+            pass
+        self.assertIn("mask::r--", self.entries(self.file))
+        self.assertTrue(share_account.acl(self.user, self.root, self.folder))
+        self.assertTrue(self.install(self.file))
+        self.assertRegex("\n".join(self.entries(self.file)), r"user:23456:r-x\s+#effective:r--")
+
+    def test_hidden_file(self):
+        with open(self.file, "w", encoding="utf-8"):
+            pass
+        subprocess.check_call(["setfacl", "-x", "u:23456", self.file])
+        os.chmod(self.file, 0o600)
+        self.assertFalse(self.install(self.file))
+        self.assertIn("mask::---", self.entries(self.file))
+        self.assertRegex("\n".join(self.entries(self.file)), r"user:23456:r--\s+#effective:---")
+
+    def test_hidden_directory(self):
+        self.set_acl(self.folder, "u:12345:rwx,m::r--,d:m::r--")
+        self.assertFalse(self.install(self.folder))
+        self.assertIn("mask::r--", self.entries(self.folder))
+        self.assertIn("default:mask::r--", self.entries(self.folder))
+
+    def test_repair(self):
+        self.set_acl(self.folder, "u:12345:rwx,u:23456:---,m::r-x,d:u:23456:---,d:m::r-x")
+        self.assertTrue(self.install(self.folder))
+        self.assertIn("user:23456:r-x", self.entries(self.folder))
+        self.assertIn("default:user:23456:r-x", self.entries(self.folder))
+        with open(self.file, "w", encoding="utf-8"):
+            pass
+        self.set_acl(self.file, "u:23456:---,m::r--")
+        self.assertTrue(self.install(self.file))
+        self.assertIn("user:23456:r--", self.entries(self.file))

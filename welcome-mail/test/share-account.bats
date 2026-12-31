@@ -95,8 +95,14 @@ usage_error() {
 }
 
 invalid() {
-    run bash "$script" install "${args[@]:0:$1}" "$2" "${args[@]:$1+1}"
+    local option=${args[$1-1]}
+    run --separate-stderr bash "$script" install "${args[@]:0:$1}" "$2" "${args[@]:$1+1}"
     [ "$status" -eq 1 ]
+    case "$option" in
+        --admin-password-file) [[ "$stderr" == *"$option"* || "$stderr" == *管理員密碼* ]] ;;
+        --share-user) [[ "$stderr" == *"$option"* || "$stderr" == *分享帳號* ]] ;;
+        *) [[ "$stderr" == *"$option"* ]] ;;
+    esac
     [ ! -e "$T/calls" ]
 }
 
@@ -105,6 +111,7 @@ invalid() {
     for i in 3 5 13; do
         for bad in -x 'a b' 'a;b' a/b a..b; do invalid "$i" "$bad"; done
     done
+    invalid 5 "${args[3]}"
     invalid 1 -option
     for i in 7 9 11 15; do invalid "$i" relative; done
     for i in 1 7 9 11 15; do
@@ -119,6 +126,8 @@ invalid() {
         invalid 11 "$T/admin"
     done
     chmod 600 "$T/admin"
+    : > "$T/admin"
+    invalid 11 "$T/admin"
     printf '\nignored-line\n' > "$T/admin"
     invalid 11 "$T/admin"
     invalid 11 "$T/missing"
