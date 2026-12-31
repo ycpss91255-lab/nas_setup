@@ -4,10 +4,10 @@ load helper
 
 setup() {
     common_setup
-    stub systemctl
+    stub systemctl 'case "$*" in *ActiveState*) echo active ;; *is-enabled*) echo static ;; esac'
     stub systemd-escape 'echo "unit-$*"'
     stub pam-auth-update
-    stub findmnt 'exit 1'
+    stub findmnt 'echo "/ ext4"'
     stub umount
     cp -a /etc/fstab "$T/fstab.orig"
     printf 'nas 192.0.2.10\npersonal homes nas-home\nshared lab-share nas-lab-share\nshared public-share nas-public-share\nretired nas-share\nlink public-share nas-compat\n' > /etc/nas-folders.conf

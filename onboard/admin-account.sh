@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     cat <<'TXT'
-建立各機器共用的本機管理帳號:只能用 key 從實驗室網段 SSH 登入,
+建立本機管理帳號:只能用 key 從實驗室網段 SSH 登入,
 在機器前面可以用密碼登入,有 sudo(有 docker 群組時也加入)。
 
 用法(在目標機器上,用 root 執行):

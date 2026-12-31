@@ -73,7 +73,13 @@ else
     done
 fi
 
-docker run --rm --network none -u "$(id -u):$(id -g)" -v "$OUT:/out" --entrypoint sh \
+SECOPTS="$(docker info -f '{{.SecurityOptions}}')" || { echo "連不到 docker,無法產生憑證" >&2; exit 1; }
+if [[ "$SECOPTS" == *name=rootless* ]]; then
+    RUN_AS=0:0
+else
+    RUN_AS="$(id -u):$(id -g)"
+fi
+docker run --rm --network none -u "$RUN_AS" -v "$OUT:/out" --entrypoint sh \
     -e SAN_DNS="$SAN_DNS" -e SAN_IP="$SAN_IP" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
     "$IMAGE" -c '
 set -eu
@@ -103,8 +109,17 @@ else
 fi
 quiet openssl req -newkey rsa:2048 -sha256 -nodes -keyout "$T/server.key" -out "$T/server.csr" -subj "/CN=$CN"
 printf "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n" "$SAN" > "$T/server.ext"
+expiry() {
+    end="$(openssl x509 -in "$1" -noout -enddate)"
+    date -u -d "${end#*=}" +%s
+}
+ca_end="$(expiry "$T/ca.pem")"
+remaining=$(( (ca_end - $(date +%s)) / 86400 ))
+[ "$remaining" -ge 90 ] || { echo "CA 剩不到 90 天，請建立新的 CA" >&2; exit 1; }
+if [ "$remaining" -lt "$SERVER_DAYS" ]; then SERVER_DAYS="$remaining"; fi
 quiet openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
     -days "$SERVER_DAYS" -sha256 -extfile "$T/server.ext" -out "$T/server.pem"
+[ "$(expiry "$T/server.pem")" -le "$ca_end" ] || { echo "伺服器憑證期限超過 CA，請重試" >&2; exit 1; }
 for e in $(printf %s "$SAN" | tr , " "); do
     case "$e" in
         DNS:*) quiet openssl verify -CAfile "$T/ca.pem" -purpose sslserver -verify_hostname "${e#DNS:}" "$T/server.pem" >/dev/null ;;

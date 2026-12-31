@@ -65,3 +65,36 @@ wifi_syslog_outer_reject {
 		wifi_syslog_send
 	}
 }
+
+wifi_mac_check {
+	rewrite_calling_station_id
+	wifi_macs
+	if (!ok) {
+		if ("$ENV{WIFI_MAC_MODE}" == "report") {
+			if (!&State) {
+				update request {
+					&Tmp-String-0 := "macreport"
+					&Tmp-String-2 := "%{User-Name}"
+					&Tmp-String-3 := "%{Calling-Station-Id}"
+				}
+				wifi_syslog_send
+			}
+		}
+		else {
+			update control {
+				&Tmp-String-0 := "logged"
+			}
+			update request {
+				&Tmp-String-0 := "macdeny"
+				&Tmp-String-2 := "%{User-Name}"
+				&Tmp-String-3 := "%{Calling-Station-Id}"
+				&Module-Failure-Message := "device not in Wi-Fi allowlist"
+			}
+			wifi_syslog_send
+			update reply {
+				&Reply-Message := "This device is not on the Wi-Fi allowlist"
+			}
+			reject
+		}
+	}
+}

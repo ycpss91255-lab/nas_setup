@@ -9,7 +9,7 @@ setup() {
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable mkhomedir
     grep -q pam_mkhomedir /etc/pam.d/common-session
 }
-teardown() { rm -rf "$T"; }
+teardown() { rm -rf "$T" /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf; }
 
 @test "安裝腳本啟用的 mkhomedir,移除後真的停用" {
     echo mkhomedir_enabled_by_us=1 > /var/lib/install-sssd-ldap/state
@@ -31,4 +31,24 @@ teardown() { rm -rf "$T"; }
     run bash /repo/ldap/remove-sssd-ldap.sh here
     [ "$status" -ne 0 ]
     grep -q mkhomedir_enabled_by_us=1 /var/lib/install-sssd-ldap/state
+}
+
+@test "有 nas-home-perms 時，移除 LDAP 一起拿掉它，系統 mkhomedir 也停得掉" {
+    echo mkhomedir_enabled_by_us=1 > /var/lib/install-sssd-ldap/state
+    bash /repo/ldap/install-home-perms.sh install --admin-group root --yes
+    grep -q 'pam_mkhomedir.so umask=0077' /etc/pam.d/common-session
+    run bash /repo/ldap/remove-sssd-ldap.sh here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c pam_mkhomedir /etc/pam.d/common-session)" -eq 0 ]
+    [ ! -e /usr/share/pam-configs/nas-home-perms ]
+}
+
+@test "沒有 LDAP 安裝紀錄時，nas-home-perms 一樣會被拿掉" {
+    rm -f /var/lib/install-sssd-ldap/state /etc/sssd/sssd.conf
+    bash /repo/ldap/install-home-perms.sh install --admin-group root --yes
+    run bash /repo/ldap/remove-sssd-ldap.sh here
+    [ "$status" -eq 0 ]
+    ! grep -q nas-home-perms /etc/pam.d/common-session
+    [ ! -e /usr/share/pam-configs/nas-home-perms ]
 }

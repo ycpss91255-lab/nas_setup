@@ -52,6 +52,7 @@ client() {
 
 mkdir -p "$Z/secrets/provision" "$WORK/share/monitor-data/zabbix" "$WORK/tls"
 cp "$REPO"/monitor/zabbix/{ldap.conf,zabbix-setup.py,zabbix-provision.py} "$Z/"
+cp -r "$REPO/monitor/zabbix/alertscripts" "$Z/"
 printf 'admins test-admins super\nlab test-users node-.*\n' > "$Z/access"
 printf -- "- targets: ['192.0.2.21:9100']\n  labels:\n    host: node-1\n" > "$Z/nodes.yml"
 printf 'test-db-password' > "$Z/secrets/db_password"
@@ -73,6 +74,7 @@ CLIENT_IP="${NAS_IP%.*}.77"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$NAME" -addext "subjectAltName=DNS:$NAME" \
     -keyout "$WORK/tls/key.pem" -out "$WORK/tls/cert.pem" 2>/dev/null
 chmod 644 "$WORK/tls/key.pem"
+cp "$WORK/tls/cert.pem" "$Z/ldap-ca.pem"
 cat > "$WORK/tls/proxy.conf" <<CONF
 ServerName $NAME
 Listen $NAS_IP:$HTTPS_PORT
@@ -94,7 +96,7 @@ ErrorLog /proc/self/fd/2
 </VirtualHost>
 CONF
 
-compose up -d >/dev/null 2>&1
+compose up -d db server web setup provision >/dev/null 2>&1
 docker run -d --name "$P-proxy" --network host -v "$WORK/tls:/tls:ro" "$HTTPD" \
     httpd -DFOREGROUND -f /tls/proxy.conf >/dev/null
 
