@@ -530,6 +530,30 @@ EOF
     [ ! -e "$S/install/state/pending-mail" ]
 }
 
+@test "恢復信已入列但事件尚未存檔，重試時不重複追加" {
+    through 75
+    echo up > "$S/net"
+    through 90
+    printf '%s\n' "$(mail 0 90 1)" > "$S/expected"
+    cp "$S/expected" "$S/install/state/pending-mail"
+    through 105
+    cmp "$S/expected" "$S/install/state/pending-mail"
+    grep -Fx 'confirmed=0' "$state"
+}
+
+@test "補寄時寫入暫存檔失敗，不送信、保留全部待寄信並更新監控狀態" {
+    mail_listener
+    echo up > "$S/net"
+    : > "$state"
+    printf '%s\n' "$(mail 0 90 1)" "$(mail 120 210 1)" > "$S/expected"
+    cp "$S/expected" "$S/install/state/pending-mail"
+    ln -s /dev/full "$S/install/state/pending-mail.new"
+    run_at 240
+    errors 0
+    cmp "$S/expected" "$S/install/state/pending-mail"
+    grep -Fx "last_tick=$((start + 240))" "$state"
+}
+
 @test "第一封補寄成功、第二封失敗時，只保留第二封" {
     mail_listener
     echo up > "$S/net"
