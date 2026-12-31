@@ -88,7 +88,7 @@ real_check() {
     bash -c '
         source /repo/syslog/remove-syslog.sh
         WORK="$S"; : > "$S/pw.0"
-        CONF="$S/conf"; PAM_PROFILE="$S/pam"; FSTAB="$S/fstab"
+        CONF="$S/conf"; DROPIN="$S/dropin"; PAM_PROFILE="$S/pam"; FSTAB="$S/fstab"
         T_HOST=(h0); T_SHOW=(admin@h0); T_ROOT=(0); T_USER=(admin)
         r_open() { :; }
         r_ssh() { case "$2" in "id -u") echo 1000 ;; *) echo plain >> "$S/how"; bash -c "$2" ;; esac; }

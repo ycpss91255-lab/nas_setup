@@ -73,7 +73,13 @@ else
     done
 fi
 
-docker run --rm --network none -u "$(id -u):$(id -g)" -v "$OUT:/out" --entrypoint sh \
+SECOPTS="$(docker info -f '{{.SecurityOptions}}')" || { echo "連不到 docker,無法產生憑證" >&2; exit 1; }
+if [[ "$SECOPTS" == *name=rootless* ]]; then
+    RUN_AS=0:0
+else
+    RUN_AS="$(id -u):$(id -g)"
+fi
+docker run --rm --network none -u "$RUN_AS" -v "$OUT:/out" --entrypoint sh \
     -e SAN_DNS="$SAN_DNS" -e SAN_IP="$SAN_IP" -e CA_DAYS="$CFG_CA_DAYS" -e SERVER_DAYS="$CFG_SERVER_DAYS" -e RENEW="$RENEW" \
     "$IMAGE" -c '
 set -eu

@@ -4,6 +4,8 @@ load ../../onboard/test/helper
 
 SCRIPT=/repo/monitor/client/install-node-exporter.sh
 IMAGE="prom/node-exporter:v1.13.1"
+FS="$(sed -n "s/^FS_EXCLUDE='\(.*\)'$/\1/p" "$SCRIPT")"
+BASE="$IMAGE --path.rootfs=/host --web.listen-address=:9100 --collector.filesystem.fs-types-exclude=$FS"
 
 setup() {
     common_setup
@@ -55,7 +57,7 @@ run_line() { calls | grep '^docker run ' || true; }
 }
 
 @test "重跑沒給目錄：沿用現有容器的 textfile 目錄，不會被拿掉" {
-    echo "$IMAGE --path.rootfs=/host --web.listen-address=:9100 --collector.textfile.directory=/host/var/lib/node-exporter-textfile uts=host" > "$T/inspect"
+    echo "$BASE --collector.textfile.directory=/host/var/lib/node-exporter-textfile uts=host" > "$T/inspect"
     run bash "$SCRIPT" here
     [ "$status" -eq 0 ]
     [[ "$output" == *不用改* ]]
@@ -64,7 +66,7 @@ run_line() { calls | grep '^docker run ' || true; }
 }
 
 @test "已經用相同 textfile 目錄在跑：不重建" {
-    echo "$IMAGE --path.rootfs=/host --web.listen-address=:9100 --collector.textfile.directory=/host/var/lib/node-exporter-textfile uts=host" > "$T/inspect"
+    echo "$BASE --collector.textfile.directory=/host/var/lib/node-exporter-textfile uts=host" > "$T/inspect"
     run bash "$SCRIPT" here --textfile-dir /var/lib/node-exporter-textfile
     [ "$status" -eq 0 ]
     [[ "$output" == *不用改* ]]
@@ -93,4 +95,33 @@ STUB
     run bash "$SCRIPT" --host 192.0.2.10 --textfile-dir /var/lib/node-exporter-textfile --yes
     [ "$status" -eq 0 ]
     calls | grep '^ssh ' | grep ' here ' | grep -q -- '--textfile-dir /var/lib/node-exporter-textfile'
+}
+
+excluded() { grep -qE "$(run_line | grep -o -- '--collector.filesystem.fs-types-exclude=[^ ]*' | sed 's/^[^=]*=//')" <<< "$1"; }
+
+@test "node-exporter 不查詢 NFS 掛載(NAS 停機會卡住),其他類型維持預設" {
+    run bash "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    run_line | grep -q -- '--collector.filesystem.fs-types-exclude=.'
+    for t in nfs nfs4 autofs overlay squashfs proc; do
+        echo "$t"
+        excluded "$t"
+    done
+    for t in ext4 xfs btrfs vfat tmpfs; do echo "$t"; if excluded "$t"; then false; fi; done
+}
+
+@test "已經用相同設定在跑:不重建" {
+    echo "$BASE uts=host" > "$T/inspect"
+    run bash "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *不用改* ]]
+    [ -z "$(run_line)" ]
+}
+
+@test "舊容器沒有排除 NFS:重建並加上" {
+    echo "$IMAGE --path.rootfs=/host --web.listen-address=:9100 uts=host" > "$T/inspect"
+    run bash "$SCRIPT" here
+    [ "$status" -eq 0 ]
+    calls | grep -q '^docker rm -f nas-node-exporter'
+    run_line | grep -q -- '--collector.filesystem.fs-types-exclude=.'
 }
