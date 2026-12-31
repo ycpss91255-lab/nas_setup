@@ -100,6 +100,14 @@ jobs:
       - env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/run.sh
+      - env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: bash onboard/test/fleet-run.sh
+      - if: matrix.ubuntu == '24.04'
+        env:
+          UBUNTU: "26.04"
+          SUDO_PKG: sudo-rs
+        run: bash onboard/test/run.sh onboard/test/lab-admin-passwd.bats
 
   jump:
     needs: changes
