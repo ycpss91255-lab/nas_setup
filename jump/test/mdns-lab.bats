@@ -19,7 +19,7 @@ case "$1" in
 esac
 exit 0'
     real_ip="$(command -v ip)"
-    stub ip "if [ \"\$*\" = \"maddr show dev corp0\" ] && [ -e \"\$T/maddr-fail\" ]; then exit 2; fi; exec $real_ip \"\$@\""
+    stub ip "if [ \"\$*\" = \"maddr show dev corp0\" ] && [ -e \"\$T/maddr-fail\" ]; then exit 2; fi; if [ \"\$*\" = \"-o -4 addr show dev labx0\" ] && [ -e \"\$T/ip4-fail\" ]; then exit 2; fi; exec $real_ip \"\$@\""
     stub python3 'cat > /dev/null; [ ! -e "$T/probe-fail" ] || exit 2; cat "$T/probe" 2>/dev/null; exit 0'
     export -f avahi_default allow
 }
@@ -404,4 +404,13 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     dummy_ifaces; installed; limited
     run m check --config "$CONF"
     if calls | grep -q '^python3 '; then false; fi
+}
+
+@test "mdns-lab:here 讀實驗室網卡 IPv4 失敗時停止，不做任何變更" {
+    dummy_ifaces
+    touch "$T/ip4-fail"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    if calls | grep -Eq '^(apt-get|systemctl (mask|unmask|enable|restart|try-restart)) '; then false; fi
 }

@@ -11,13 +11,21 @@ setup() {
     touch "$R/sys/class/net/eth0/device"
     echo "default via 192.0.2.1 dev eth0 proto dhcp" > "$T/route"
     printf '1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n3: docker0    inet 198.51.100.1/24 scope global docker0\n2: eth0    inet6 fe80::10/64 scope link\n' > "$T/addrs"
-    stub ip 'case "$*" in "route show default") cat "$T/route" ;; "-o -4 addr show dev "*) grep -E "^[0-9]+: ${*: -1} +inet " "$T/addrs" || true ;; "-o addr show") cat "$T/addrs" ;; *) exit 1 ;; esac'
+    stub ip 'case "$*" in "route show default") cat "$T/route" ;; "-o -4 addr show dev "*) [ ! -e "$T/ip-fail.${*: -1}" ] || exit 2; grep -E "^[0-9]+: ${*: -1} +inet " "$T/addrs" || true ;; "-o addr show") cat "$T/addrs" ;; *) exit 1 ;; esac'
     stub python3 'cat > /dev/null; [ ! -e "$T/probe-fail" ] || exit 2; cat "$T/probe" 2>/dev/null; exit 0'
-    export -f avahi_default
+    export -f avahi_default allow
     hostname > "$T/avahi-name"
     stub dpkg-query 'grep -qx -- "${@: -1}" "$T/pkgs" && printf "install ok installed" || exit 1'
-    stub apt-get '[ ! -e "$T/apt-fail" ] || exit 100; case " $* " in *" install "*) for a; do case "$a" in -*|install|*=*) ;; *) echo "$a" >> "$T/pkgs" ;; esac; done; [ -e "$R/etc/avahi/avahi-daemon.conf" ] || avahi_default ;; esac'
-    stub systemctl 'case " $* " in *" is-enabled "*) [ -e "$T/enabled" ] ;; *" is-active "*) [ -e "$T/active" ] ;; *" enable "*) [ ! -e "$T/enable-fail" ] || exit 1; touch "$T/enabled" "$T/active" ;; *" restart "*) [ ! -e "$T/restart-fail" ] || { rm -f "$T/active"; exit 1; }; echo restart >> "$T/restarts"; touch "$T/active"; echo 1 > "$T/avahi-state"; [ -e "$T/sticky-name" ] || hostname > "$T/avahi-name" ;; esac'
+    stub apt-get '[ ! -e "$T/apt-fail" ] || exit 100; case " $* " in *" install "*) for a; do case "$a" in -*|install|*=*) ;; *) echo "$a" >> "$T/pkgs" ;; esac; done; [ -e "$R/etc/avahi/avahi-daemon.conf" ] || avahi_default; if [ -e "$T/masked.avahi-daemon" ] && [ -e "$T/masked.avahi-daemon.socket" ] && [ ! -e "$T/active" ]; then echo safe; else echo unsafe; touch "$T/active"; fi > "$T/install-state" ;; esac'
+    stub systemctl 'units=(); for a in "$@"; do case "$a" in avahi-daemon|*.service|*.socket) units+=("${a%.service}") ;; esac; done
+case " $* " in
+  *" is-enabled "*) if [ -e "$T/masked.${units[0]}" ]; then echo masked; exit 1; fi; [ -e "$T/enabled" ] ;;
+  *" is-active "*) [ -e "$T/active" ] ;;
+  *" unmask "*) for u in "${units[@]}"; do rm -f "$T/masked.$u"; done; allow > "$T/unmask-allow" ;;
+  *" mask "*) for u in "${units[@]}"; do touch "$T/masked.$u"; done; case " $* " in *" --now "*) rm -f "$T/active" ;; esac ;;
+  *" enable "*) [ ! -e "$T/masked.avahi-daemon" ] || exit 1; [ ! -e "$T/enable-fail" ] || exit 1; touch "$T/enabled" "$T/active" ;;
+  *" restart "*) [ ! -e "$T/masked.avahi-daemon" ] || exit 1; [ ! -e "$T/restart-fail" ] || { rm -f "$T/active"; exit 1; }; echo restart >> "$T/restarts"; touch "$T/active"; echo 1 > "$T/avahi-state"; [ -e "$T/sticky-name" ] || hostname > "$T/avahi-name" ;;
+esac'
     stub busctl '[ -e "$T/active" ] && [ ! -e "$T/busctl-fail" ] || exit 1; case " $* " in *" GetState "*) st="$(cat "$T/avahi-state" 2>/dev/null || echo 2)"; if [ "$st" = 1 ]; then [ ! -e "$T/late-collide" ] || echo "$(hostname)-2" > "$T/avahi-name"; echo 2 > "$T/avahi-state"; fi; printf "i %s\n" "$st" ;; *) printf "s \"%s\"\n" "$(cat "$T/avahi-name")" ;; esac'
     stub sleep
     setup_done
@@ -348,4 +356,88 @@ changed() { calls | grep -Eq '^(apt-get|systemctl (enable|restart|start|stop|mas
     run m check
     [ "$status" -eq 0 ]
     if calls | grep -q '^python3 '; then false; fi
+}
+
+@test "mdns:全新安裝時先遮蔽 avahi,設定寫好才解除遮蔽並啟用" {
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/install-state")" = safe ]
+    [ "$(cat "$T/unmask-allow")" = "allow-interfaces=eth0" ]
+    [ ! -e "$T/masked.avahi-daemon" ]
+    [ ! -e "$T/masked.avahi-daemon.socket" ]
+    [ -e "$T/active" ]
+    [ -e "$T/enabled" ]
+}
+
+@test "mdns:安裝失敗時 avahi 保持遮蔽，修好後重跑會解除遮蔽並啟用" {
+    touch "$T/apt-fail"
+    run m here
+    [ "$status" -ne 0 ]
+    [ -e "$T/masked.avahi-daemon" ]
+    [ ! -e "$T/active" ]
+    rm -f "$T/apt-fail"
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/masked.avahi-daemon" ]
+    [ -e "$T/active" ]
+    [ "$(allow)" = "allow-interfaces=eth0" ]
+}
+
+@test "mdns:讀某張實體網卡的 IPv4 失敗時停止，不做任何變更" {
+    mkdir -p "$R/sys/class/net/eth1"; touch "$R/sys/class/net/eth1/device"
+    printf '4: eth1    inet 192.0.2.20/24 scope global eth1\n' >> "$T/addrs"
+    touch "$T/ip-fail.eth1"
+    run m here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"eth1"* ]]
+    if changed; then false; fi
+}
+
+@test "mdns:實體網卡沒有 IPv4 時不從它查名稱，仍列入 allow-interfaces" {
+    mkdir -p "$R/sys/class/net/wlan0"; touch "$R/sys/class/net/wlan0/device"
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(allow)" = "allow-interfaces=eth0,wlan0" ]
+    [ "$(calls | grep -c '^python3 ')" -eq 1 ]
+    calls | grep '^python3 ' | grep -q '192.0.2.10'
+}
+
+@test "mdns:合規的限制在 [server] 其他位置或等號旁有空白時不改檔、不重啟" {
+    installed
+    sed -i 's/^use-ipv4=yes$/use-ipv4=yes\nallow-interfaces = eth0/' "$R/etc/avahi/avahi-daemon.conf"
+    before="$(sha256sum "$R/etc/avahi/avahi-daemon.conf")"
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(sha256sum "$R/etc/avahi/avahi-daemon.conf")" = "$before" ]
+    [ "$(restarts)" -eq 0 ]
+    run m check
+    [ "$status" -eq 0 ]
+}
+
+@test "mdns:[server] 有多筆 allow-interfaces 時 check 失敗,here 改成單一筆" {
+    installed
+    sed -i 's/^use-ipv4=yes$/use-ipv4=yes\nallow-interfaces=eth0\nallow-interfaces=docker0,eth0/' "$R/etc/avahi/avahi-daemon.conf"
+    run m check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(allow)" = "allow-interfaces=eth0" ]
+    [ "$(restarts)" -eq 1 ]
+}
+
+@test "mdns:check 有 restart-pending 時失敗，不重啟" {
+    ready
+    mkdir -p "$R/var/lib/onboard-mdns"; : > "$R/var/lib/onboard-mdns/restart-pending"
+    run m check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"here"* ]]
+    if changed; then false; fi
 }
