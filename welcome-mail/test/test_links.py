@@ -22,6 +22,10 @@ FOLDER = "/New Members"
 OLD = "a" * 32
 OTHER = "b" * 32
 URL = "https://nas.invalid/smartshare/"
+REFUSED = "<QDocRoot><authPassed>0</authPassed></QDocRoot>"
+LOGIN_FAILURE = "Welcome mail service cannot log in to the NAS, new accounts are waiting."
+LOGIN_RECOVERY = ("Welcome mail service can log in to the NAS again, "
+                  "failed at 2024-01-02 01:00, recovered at 2024-01-02 02:00.")
 TEMPLATE = """實驗室帳號已建立
 {name} 你好：
 你的實驗室帳號已經建立好了。
@@ -73,6 +77,8 @@ class DeliveryTest(unittest.TestCase):
         self.fail_create = False
         self.fail_delete = False
         self.list_error = None
+        self.login_fault = self.directory / "fault-login"
+        self.login_reply = "<QDocRoot><authPassed>1</authPassed><authSid>SID1</authSid></QDocRoot>"
         flock = fcntl.flock
         self.enterContext(patch("fcntl.flock", side_effect=lambda fd, mode: flock(fd, mode | fcntl.LOCK_NB)))
         self.real_run = subprocess.run
@@ -102,7 +108,9 @@ class DeliveryTest(unittest.TestCase):
             self.assertNotIn(encoded, unquote(str(args)))
             self.assertIn("user=reader", data)
             self.assertIn("pwd=" + encoded, unquote(data))
-            body = "<QDocRoot><authPassed>1</authPassed><authSid>SID1</authSid></QDocRoot>"
+            if isinstance(self.login_reply, Exception):
+                raise self.login_reply
+            body = self.login_reply
         else:
             self.assertIn("sid=SID1", request)
             reply = self.file_station(data)
@@ -215,6 +223,106 @@ class DeliveryTest(unittest.TestCase):
         self.automatic()
         self.assertEqual(self.events, [])
         self.smtp.assert_not_called()
+
+    def pending_entry(self, sync, uid, key):
+        attrs = dict(uid=[uid.encode()], mail=[(uid + "@example.org").encode()])
+        sync.syncrepl_entry("uid=" + uid, attrs, key)
+
+    def test_refused_login_blocks_pending_accounts_once_per_round(self):
+        self.login_reply = REFUSED
+        accounts = {uid: str(uuid4()) for uid in ("alice", "bob", "carol")}
+
+        def listen(sync):
+            for uid, key in accounts.items():
+                self.pending_entry(sync, uid, key)
+            sync.syncrepl_refreshdone()
+
+        self.err.side_effect = lambda *_: self.assertFalse(self.login_fault.exists())
+        with patch("welcome.listen", listen), contextlib.redirect_stderr(io.StringIO()) as err:
+            for count in (1, 2):
+                self.assertEqual(welcome.daemon(), 0)
+                self.assertEqual(self.events, ["login"] * count)
+                self.err.assert_called_once_with("log.invalid", LOGIN_FAILURE)
+                self.assertEqual(int(self.login_fault.read_text()), 1704132000)
+                self.assertFalse((self.directory / "fault-mail").exists())
+                self.assertEqual(json.loads(self.state.read_text()), {})
+                if count == 1:
+                    self.assertEqual(err.getvalue().splitlines(), ["ShareLoginError: 登入 NAS 失敗(reader),不重試"])
+                    time.time.return_value += 60
+
+    def test_refused_login_survives_ldap_reconnect(self):
+        self.login_reply = REFUSED
+        accounts = [("alice", self.key), ("bob", str(uuid4()))]
+
+        def listen(sync):
+            sync.syncrepl_refreshdone()
+            self.pending_entry(sync, *accounts.pop())
+            if accounts:
+                raise welcome.ldap.SERVER_DOWN()
+
+        self.assertEqual(welcome.run(state_dir=self.directory, listen=listen, send=welcome.mailer(),
+                                     report_err=welcome.report, sleep=lambda _: None), 0)
+        self.assertEqual(accounts, [])
+        self.assertEqual(self.events, ["login"])
+        self.err.assert_called_once_with("log.invalid", LOGIN_FAILURE)
+
+    def test_login_recovery_before_refreshdone(self):
+        self.login_fault.write_text("1704128400")
+
+        def listen(sync):
+            self.pending_entry(sync, "student", self.key)
+            sync.syncrepl_refreshdone()
+
+        def recovery(host, message):
+            self.assertTrue(self.login_fault.exists())
+            self.assertEqual(self.events, ["login"])
+
+        self.err.side_effect = recovery
+        with patch("welcome.listen", listen):
+            self.assertEqual(welcome.daemon(), 0)
+        self.err.assert_called_once_with("log.invalid", LOGIN_RECOVERY)
+        self.assertFalse(self.login_fault.exists())
+        self.assertEqual(self.events, ["login", "login", ("create", "student"), ("mail", "student@example.org")])
+        self.assertEqual(json.loads(self.state.read_text()), {self.key: True})
+
+    def test_login_recovery_without_pending_accounts(self):
+        self.login_fault.write_text("1704128400")
+        self.automatic(0)
+        self.assertEqual(self.events, ["login"])
+        self.err.assert_called_once_with("log.invalid", LOGIN_RECOVERY)
+        self.assertFalse(self.login_fault.exists())
+
+    def test_corrupt_login_fault_uses_mtime(self):
+        self.login_fault.write_bytes(b"\xff")
+        os.utime(self.login_fault, (1704128400, 1704128400))
+        self.automatic(0)
+        self.err.assert_called_once_with("log.invalid", LOGIN_RECOVERY)
+        self.assertFalse(self.login_fault.exists())
+
+    def test_login_transport_failure_is_mail_fault(self):
+        self.login_reply = subprocess.CalledProcessError(7, "curl")
+        self.automatic(2)
+        self.assertEqual(self.events, ["login", "login"])
+        self.assert_fault()
+        self.assertFalse(self.login_fault.exists())
+
+    def test_login_probe_transport_failure_blocks_round(self):
+        self.login_fault.write_text("1704128400")
+        self.login_reply = subprocess.CalledProcessError(7, "curl")
+        self.automatic(2)
+        self.assertEqual(self.events, ["login"])
+        self.err.assert_not_called()
+        self.assertEqual(self.login_fault.read_text(), "1704128400")
+        self.assertFalse((self.directory / "fault-mail").exists())
+
+    def test_manual_refused_login_stops(self):
+        self.login_reply = REFUSED
+        self.assertEqual(self.manual("student", "next"), 1)
+        self.assertEqual(self.events, ["login"])
+        self.assertEqual(self.stderr.getvalue().splitlines(),
+                         ["student: mail delivery failed.", "ShareLoginError: 登入 NAS 失敗(reader),不重試"])
+        self.assertFalse(self.login_fault.exists())
+        self.err.assert_not_called()
 
     def test_create_failure_does_not_stop_daemon(self):
         self.fail_create = True
