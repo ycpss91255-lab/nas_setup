@@ -1,12 +1,15 @@
 #!/usr/bin/env bats
 
 setup() {
+    unset T
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
-    STATE_DIR="$BATS_TEST_TMPDIR/state"
-    root="$BATS_TEST_TMPDIR/data"
+    T="$(mktemp -d)"
+    STATE_DIR="$T/state"
+    root="$T/data"
     mkdir -p "$root"
     . "$BATS_TEST_DIRNAME/../restore-state.sh"
 }
+teardown() { [ -z "${T:-}" ] || rm -rf "$T"; }
 
 @test "restore-state:空目錄不算有記錄，同一個鍵只保留第一次的值" {
     mkdir -p "$STATE_DIR"
@@ -64,11 +67,14 @@ setup() {
 
 @test "restore-state:複製中途失敗不留下不完整的檔案，重試能保存原檔" {
     echo original > "$root/config"
-    run env STATE_DIR="$STATE_DIR" bash -c '. "$1"
-        cp() { command cp "$@"; return 1; }
-        state_keep "$2"' _ "$BATS_TEST_DIRNAME/../restore-state.sh" "$root/config"
+    cp() {
+        command cp "$@" || return 1
+        return 1
+    }
+    run state_keep "$root/config"
     [ "$status" -ne 0 ]
     [ ! -e "$STATE_DIR/files$root/config" ]
+    unset -f cp
     state_keep "$root/config"
     echo changed > "$root/config"
     state_restore_files
