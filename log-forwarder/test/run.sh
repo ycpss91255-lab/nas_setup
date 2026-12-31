@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 BUSYBOX=busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
-PFX="${LF_TEST_PROJECT:-lftest-$$-$RANDOM}"
+PFX="lftest-${LF_TEST_ID:-$$-$RANDOM}"
 DOCKER_ROOT="$(docker info -f '{{.DockerRootDir}}')"
 export PFX DOCKER_ROOT
 export INCLUDE_PROJECTS="$PFX-dns $PFX-zabbix"
@@ -15,8 +15,11 @@ cleanup() {
     docker network rm "$PFX-lab" >/dev/null 2>&1 || true
 }
 
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
 blocks=(192.0.2 198.51.100 203.0.113)
-start=$((RANDOM % 48))
+start="${LF_TEST_NET:-$((RANDOM % 48))}"
 for ((i=0; i<48; i++)); do
     n=$(((start + i) % 48))
     block=${blocks[n / 16]}
@@ -29,8 +32,6 @@ for ((i=0; i<48; i++)); do
         exit 1
     fi
 done
-trap cleanup EXIT
-trap 'exit 1' INT TERM
 export RECEIVER_IP="$block.$((base + 1))"
 export FORWARDER_IP="$block.$((base + 2))"
 export ROUTER_IP="$block.$((base + 3))"

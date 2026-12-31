@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-PFX="lfpar-$$-$RANDOM"
+ID="par-$$-$RANDOM"
+PFX="lftest-$ID"
+export LF_TEST_NET=$((RANDOM % 48))
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -17,9 +19,9 @@ check() {
     fi
 }
 
-LF_TEST_PROJECT="$PFX-a" bash run.sh >"$tmp/a" 2>&1 &
+LF_TEST_ID="$ID-a" bash run.sh >"$tmp/a" 2>&1 &
 pid_a=$!
-LF_TEST_PROJECT="$PFX-b" bash run.sh >"$tmp/b" 2>&1 &
+LF_TEST_ID="$ID-b" bash run.sh >"$tmp/b" 2>&1 &
 pid_b=$!
 
 check_run() {
