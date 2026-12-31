@@ -8,6 +8,7 @@ if [[ ${1-} != run || $# -gt 2 ]]; then
 fi
 conf=${2:-$(dirname "$0")/sim-watchdog.conf}
 [[ -r $conf ]] || { echo '無法讀取設定檔' >&2; exit 1; }
+conf_hash=$(sha256sum < "$conf")
 . "$conf"
 SYSLOG_PORT=${SYSLOG_PORT:-514}
 CHECK_INTERVAL=${CHECK_INTERVAL:-15}
@@ -100,29 +101,64 @@ online() {
     return 1
 }
 
-save_state() {
+write_state() {
     local key
-    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable sms_checked_at sms_python_missing login_rejected_hash login_rejected_at sms_parse_failed; do
-        printf '%s=%s\n' "$key" "${!key}"
-    done > "$state.new"
-    chmod 644 "$state.new"
-    mv -f "$state.new" "$state"
+    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at login_fail_count login_hash up_since up_checks unreachable sms_checked_at sms_python_missing login_rejected_hash login_rejected_at login_mail sms_parse_failed; do
+        printf '%s=%s\n' "$key" "${!key}" || return 1
+    done
+}
+
+save_state() {
+    write_state > "$state.new" &&
+        chmod 644 "$state.new" &&
+        mv -f "$state.new" "$state" && return 0
+    rm -f "$state.new"
+    return 1
 }
 
 queue_mail() {
     local msg=$1
-    if [[ ! -f $pending ]] || ! grep -Fxq -- "$msg" "$pending"; then
-        {
-            if [[ -f $pending ]]; then cat "$pending"; fi
-            printf '%s\n' "$msg"
-        } > "$pending.new"
-        mv -f "$pending.new" "$pending"
+    if [[ -f $pending ]]; then
+        grep -Fxq -- "$msg" "$pending" && return 0
+        [[ $? == 1 ]] || return 1
     fi
+    {
+        { [[ ! -f $pending ]] || cat "$pending"; } &&
+            printf '%s\n' "$msg"
+    } > "$pending.new" && mv -f "$pending.new" "$pending" && return 0
+    rm -f "$pending.new"
+    return 1
+}
+
+queue_login_mail() {
+    local entry since restored msg
+    for entry in ${login_mail//,/ }; do
+        since=$(fmt "${entry%%:*}")
+        if [[ $entry == *:* ]]; then
+            restored=$(fmt "${entry#*:}")
+            msg="SIM router login working again at $restored (failing since $since)."
+        else
+            msg="SIM router login rejected at $since, SMS forwarding and automatic reboot stopped until the password file is updated."
+        fi
+        queue_mail "$msg" || break
+        login_mail=${login_mail#"$entry"}
+        login_mail=${login_mail#,}
+        save_state
+    done
+}
+
+load_password() {
+    local raw
+    [[ -z $fingerprint ]] || return 0
+    raw=$(cat "$ROUTER_PASSWORD_FILE" && printf .) || return 1
+    raw=${raw%.}
+    password=$(printf %s "$raw") || return 1
+    fingerprint=$({ printf '%s\n' "$conf_hash" && printf %s "$raw" | sha256sum; } | sha256sum) || return 1
+    fingerprint=${fingerprint%% *}
 }
 
 login() {
-    local password encoded response http result
-    password=$(cat "$ROUTER_PASSWORD_FILE") || return 1
+    local encoded response http result
     encoded=$(printf %s "$password" | base64 | tr -d '\n') || return 1
     : > "$cookies" || return 1
     chmod 600 "$cookies" || return 1
@@ -140,43 +176,59 @@ login() {
     case $result in
         'Duplicated login'|'Maxium number of login account has reached') return 1 ;;
         'Locked User') return 3 ;;
+        'Invalid Username or Password') return 2 ;;
         ''|ZCFG_SUCCESS) [[ $http == 401 || $http == 403 ]] || return 1 ;;
     esac
-    return 2
+    return 4
 }
 
 try_login() {
-    local fingerprint
-    if [[ -n $login_fail_at ]] && (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
+    local status
+    if ! load_password; then
+        if [[ $confirmed == 1 ]]; then say notice 'cannot read router password file'; fi
         return 1
     fi
-    fingerprint=$({ sha256sum < "$conf" && sha256sum < "$ROUTER_PASSWORD_FILE"; } | sha256sum) || return 1
-    fingerprint=${fingerprint%% *}
     [[ $fingerprint != "$login_rejected_hash" ]] || return 1
+    if [[ -n $login_fail_at && ( -z $login_hash || $fingerprint == "$login_hash" ) ]] &&
+        (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
+        return 1
+    fi
+    login_hash=$fingerprint
+    login_rejected_hash=
     login_fail_at=
+    if ! save_state; then
+        say notice 'cannot save state, skipping router login'
+        return 1
+    fi
     if login; then
+        login_fail_count=0
         if [[ -n $login_rejected_at ]]; then
-            queue_mail "SIM router login working again at $(fmt "$now") (failing since $(fmt "$login_rejected_at"))."
-            login_rejected_hash=
+            login_mail=${login_mail:+$login_mail,}$login_rejected_at:$now
             login_rejected_at=
-            save_state
         fi
+        save_state || exit 1
         return 0
     else
-        case $? in
-            2)
+        status=$?
+    fi
+    case $status in
+        1) if [[ $confirmed == 1 ]]; then say notice 'router login failed, retrying next check'; fi ;;
+        3) login_fail_at=$now ;;
+        2|4)
+            login_fail_count=$((login_fail_count + 1))
+            if [[ $status == 4 && $login_fail_count -lt 2 ]]; then
+                login_fail_at=$now
+            else
                 login_rejected_hash=$fingerprint
                 if [[ -z $login_rejected_at ]]; then
                     login_rejected_at=$now
-                    queue_mail "SIM router login rejected at $(fmt "$now"), SMS forwarding and automatic reboot stopped until the password file is updated."
+                    login_mail=${login_mail:+$login_mail,}$now
                 fi
-                save_state
-                record 'router login rejected' ;;
-            3) login_fail_at=$now ;;
-            1) if [[ $confirmed == 1 ]]; then say notice 'router login failed, retrying next check'; fi ;;
-        esac
-        return 1
-    fi
+                save_state || exit 1
+                record 'router login rejected'
+            fi ;;
+    esac
+    return 1
 }
 
 api() {
@@ -303,7 +355,6 @@ clear_event() {
     handled=0
     reboot_at=
     limit_logged=0
-    login_fail_at=
     up_since=
     up_checks=0
     unreachable=0
@@ -375,7 +426,6 @@ outage() {
     handled=$((handled + 1))
     reboot_at=$now
     limit_logged=0
-    login_fail_at=
     save_state
     api 15 "Reboot?sessionkey=$session" -X POST --data '' >/dev/null ||
         say notice 'router reboot request failed or timed out, awaiting recovery'
@@ -383,6 +433,11 @@ outage() {
     api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
 }
 
+fingerprint=
+login_hash=
+login_fail_count=0
+login_mail=
+login_fail_at=
 sms_checked_at=
 sms_python_missing=0
 login_rejected_hash=
@@ -397,13 +452,20 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     now=${SW_NOW:-$(date +%s)}
     if [[ $confirmed != 1 && -n $last_tick ]] && (( now - last_tick > 180 )); then
         down_since=
-        login_fail_at=
         say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
     fi
     last_tick=$now
     if online; then
-        if [[ -n $down_since ]]; then recover; fi
+        recover
         if [[ -z $down_since ]]; then check_sms; fi
+        uplink=1
+    else
+        outage
+        uplink=0
+    fi
+    save_state
+    queue_login_mail
+    if [[ $uplink == 1 ]]; then
         while [[ -s $pending ]]; do
             IFS= read -r msg < "$pending" || [[ -n $msg ]]
             tail -n +2 "$pending" > "$pending.new" || break
@@ -411,10 +473,7 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
             mv -f "$pending.new" "$pending"
         done
         if [[ -f $pending && ! -s $pending ]]; then rm -f "$pending"; fi
-    else
-        outage
     fi
-    save_state
     if (( i + 1 >= CHECKS_PER_RUN || SECONDS + CHECK_INTERVAL >= 60 )); then break; fi
     remaining=$((CHECK_INTERVAL - (SECONDS - check_start)))
     if (( remaining > 0 )); then sleep "$remaining"; fi
