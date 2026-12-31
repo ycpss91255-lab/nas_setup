@@ -55,7 +55,7 @@ del() { sed -i "\\#^$2\$#d" "$S/$1"; }
 case "$cmd" in
     is-active) has auto-active "$m"; exit $? ;;
     mask) [ ! -e "$S/mask-fail" ] || exit 1; echo "$u" >> "$S/masked" ;;
-    unmask) del masked "$u" ;;
+    unmask) ! grep -qxF "$u" "$S/unmask-fail" 2>/dev/null || exit 1; del masked "$u" ;;
     start)
         [ ! -e "$S/start-fail" ] || exit 1
         case "$u" in *.automount) has auto-active "$m" || echo "$m" >> "$S/auto-active" ;; esac ;;
@@ -170,14 +170,24 @@ remove() {
 @test "移除:確認卸載後 automount 又觸發掛載時,不會 lazy 卸載" {
     echo "$S/nas/share" > "$S/race"
     remove
+    [ "$status" -eq 0 ]
     [ ! -s "$S/lazy" ]
+    [ ! -s "$S/mounts" ]
+    [ ! -s "$S/auto-active" ]
+    [ ! -s "$S/masked" ]
+    [ "$(cat "$S/etc/fstab")" = "# base" ]
 }
 
 @test "移除:原本沒掛載,停 automount 前又被觸發掛載時,不會 lazy 卸載" {
     echo "$S/nas/share" > "$S/race"
     sed -i "\\#^$S/nas/share #d" "$S/mounts"
     remove
+    [ "$status" -eq 0 ]
     [ ! -s "$S/lazy" ]
+    [ ! -s "$S/mounts" ]
+    [ ! -s "$S/auto-active" ]
+    [ ! -s "$S/masked" ]
+    [ "$(cat "$S/etc/fstab")" = "# base" ]
 }
 
 @test "移除:停 automount 失敗時停止並還原,不改設定" {
@@ -233,4 +243,34 @@ remove() {
     [[ "$output" == *使用中* ]]
     [[ "$output" == *無法還原* ]]
     [[ "$output" == *"$S/nas/homes"* ]]
+}
+
+@test "移除:卸載 .mount 不另外加逾時" {
+    fake timeout <<'F'
+touch "$S/timeout-used"
+exit 124
+F
+    remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$S/timeout-used" ]
+    [ ! -s "$S/mounts" ]
+}
+
+@test "移除:查詢掛載失敗時不解除原本就有的遮罩" {
+    echo "$S/nas/homes.mount" > "$S/masked"
+    touch "$S/findmnt-fail"
+    remove
+    [ "$status" -ne 0 ]
+    grep -qxF "$S/nas/homes.mount" "$S/masked"
+    run grep -qF "unmask --runtime $S/nas/homes.mount" "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+}
+
+@test "移除:使用中且解除遮罩失敗時另外警告並附手動指令" {
+    echo "$S/nas/share" > "$S/busy"
+    echo "$S/nas/share.mount" > "$S/unmask-fail"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *使用中* ]]
+    [[ "$output" == *"systemctl unmask --runtime $S/nas/share.mount"* ]]
 }
