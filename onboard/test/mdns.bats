@@ -11,7 +11,7 @@ setup() {
     touch "$R/sys/class/net/eth0/device"
     echo "default via 192.0.2.1 dev eth0 proto dhcp" > "$T/route"
     printf '1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n3: docker0    inet 198.51.100.1/24 scope global docker0\n2: eth0    inet6 fe80::10/64 scope link\n' > "$T/addrs"
-    stub ip 'case "$*" in "route show default") cat "$T/route" ;; "-o -4 addr show dev "*) [ ! -e "$T/ip-fail.${*: -1}" ] || exit 2; grep -E "^[0-9]+: ${*: -1} +inet " "$T/addrs" || true ;; "-o addr show") [ ! -e "$T/ip-addr-fail" ] || exit 2; cat "$T/addrs" ;; *) exit 1 ;; esac'
+    stub ip 'case "$*" in "route show default") cat "$T/route" ;; "-6 route show default") [ ! -e "$T/route6-fail" ] || exit 2; cat "$T/route6" 2>/dev/null || true ;; "-o -4 addr show dev "*) [ ! -e "$T/ip-fail.${*: -1}" ] || exit 2; grep -E "^[0-9]+: ${*: -1} +inet " "$T/addrs" || true ;; "-o addr show") [ ! -e "$T/ip-addr-fail" ] || exit 2; cat "$T/addrs" ;; *) exit 1 ;; esac'
     stub python3 'cat > /dev/null; [ ! -e "$T/probe-fail" ] || exit 2; cat "$T/probe" 2>/dev/null; exit 0'
     export -f avahi_default allow
     hostname > "$T/avahi-name"
@@ -509,4 +509,32 @@ changed() { calls | grep -Eq '^(apt-get|systemctl (enable|restart|start|stop|mas
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(restarts)" -eq 1 ]
+}
+
+@test "mdns:IPv6 預設路由在虛擬網卡上時停止，不做任何變更" {
+    echo "default via fe80::1 dev br0 metric 1024" > "$T/route6"
+    run m here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"br0"* ]]
+    if changed; then false; fi
+}
+
+@test "mdns:讀不到 IPv6 預設路由時停止，不做任何變更" {
+    touch "$T/route6-fail"
+    run m here
+    [ "$status" -ne 0 ]
+    if changed; then false; fi
+}
+
+@test "mdns:大小寫不同的 allow-interfaces 鍵也算一筆，here 收斂成一筆小寫" {
+    installed
+    sed -i 's/^use-ipv4=yes$/use-ipv4=yes\nAllow-Interfaces=docker0\nallow-interfaces=eth0/' "$R/etc/avahi/avahi-daemon.conf"
+    run m check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    run m here
+    [ "$status" -eq 0 ]
+    [ "$(grep -ic '^allow-interfaces' "$R/etc/avahi/avahi-daemon.conf")" -eq 1 ]
+    [ "$(allow)" = "allow-interfaces=eth0" ]
 }

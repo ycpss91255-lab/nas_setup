@@ -424,3 +424,13 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     [ "$status" -ne 0 ]
     if calls | grep -Eq '^(apt-get|systemctl (mask|unmask|enable|restart|try-restart)) '; then false; fi
 }
+
+@test "mdns-lab:大小寫不同的 allow-interfaces 鍵也會被換掉" {
+    dummy_ifaces; installed
+    sed -i 's/^\[server\]$/[server]\nAllow-Interfaces=corp0/' "$R/etc/avahi/avahi-daemon.conf"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(sed -n '/^\[server\]/,/^\[wide-area\]/p' "$R/etc/avahi/avahi-daemon.conf" | grep -ic '^allow-interfaces')" -eq 1 ]
+    [ "$(allow)" = "allow-interfaces=labx0" ]
+}
