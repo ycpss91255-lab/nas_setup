@@ -24,7 +24,7 @@ check_report() {
     report="$(cat "$file")"
     [[ "$report" == *sample*"$2"*Wi-Fi*"02:00:00:00:00:01"*Permanent*"02:00:00:00:00:02"*"$3"*Wired*"02:00:00:00:00:03"* ]]
     [[ "$report" != *virtual* && "$report" != *:04* ]]
-    [ "$(grep -o ':03' "$file" | wc -l)" = 1 ]
+    [ "$(grep -o ':03' "$file" | wc -l)" -eq 1 ]
     [ ! -e "$desktop_file" ]
     mv "$file" "$T/english"
     run bash "$script" --lang zh
