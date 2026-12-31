@@ -83,11 +83,11 @@ sudo install -m 644 wifi-ca.pem /etc/ssl/wifi-radius-ca.pem
 ```sh
 nmcli connection add type wifi con-name lab-wifi ssid 'YOUR_SSID' wifi-sec.key-mgmt wpa-eap wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp 802-1x.eap ttls 802-1x.phase2-auth pap 802-1x.identity 'YOUR_ACCOUNT' 802-1x.anonymous-identity anonymous 802-1x.ca-cert /etc/ssl/wifi-radius-ca.pem 802-1x.domain-match radius.wifi.lan 802-1x.password-flags 1 802-11-wireless.cloned-mac-address permanent 802-11-wireless.hidden yes
 ```
-這是 WPA2-Enterprise AES 設定，網路未廣播也會連。
 4. 連線（會問 LDAP 密碼）：
 ```sh
 nmcli --ask connection up lab-wifi
 ```
+這是 WPA2-Enterprise AES 設定，網路未廣播也會連。
 連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」並告訴實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi，管理員會檢查附近有沒有假的 Wi-Fi。
 ## 連不上
 - 確認裝置已登記。
