@@ -86,11 +86,11 @@ class Consumer:
     def syncrepl_entry(self, dn, attrs, uuid):
         if not self.initial:
             self.notified = load_state(self.state)
-        address = (attrs.get("mail") or [b""])[0].decode().strip()
-        if not address or uuid in self.notified:
-            return
         if self.initial:
             self.notified[uuid] = True
+            return
+        address = (attrs.get("mail") or [b""])[0].decode().strip()
+        if not address or uuid in self.notified:
             return
         uid = attrs["uid"][0].decode()
         cn = attrs.get("cn", [b""])[0].decode() or uid
