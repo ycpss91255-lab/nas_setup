@@ -180,6 +180,8 @@ if func == "get_share_link":
         host = "https://share.example.net/share.cgi?ssid=" + sid
     name = params["link_name"]
     path = params["file_name"]
+    if (nas / "created-elsewhere").exists():
+        path = "/lab/其他/資料"
     expiry = int(time.time()) + int(params["day"]) * 86400
     rows.append(dict(ssid=sid, link_name=name, filename=path, expire_time=expiry,
                      download_link=host, access_code=code, option=option))
@@ -633,6 +635,10 @@ check_create_rollback() {
 
 @test "建立回應的資料夾路徑不符會撤回連結" {
     check_create_rollback wrong-filename
+}
+
+@test "連結建在其他資料夾時仍會撤回" {
+    check_create_rollback created-elsewhere
 }
 
 @test "建立回應的 links[0].ssid 與頂層 ssid 不符會撤回連結" {
