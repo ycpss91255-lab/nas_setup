@@ -308,8 +308,8 @@ connection_failed() {
             [[ "$line" == Error:* ]] && printf 'nmcli: %s\n' "$line"
         done <<< "$detail"
     fi
-    say "Fix the problems listed above." "修正上面列出的問題。"
-    say "Run this script again." "重跑這個腳本。"
+    say "Fix the problem or move into range of $SSID." "修正問題或移到 $SSID 的訊號範圍內。"
+    say "Run this script again." "請重跑這個腳本。"
     exit 0
 } >&2
 

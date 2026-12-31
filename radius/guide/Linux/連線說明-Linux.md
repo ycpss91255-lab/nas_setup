@@ -58,7 +58,7 @@ bash wifi-setup-linux.sh --lang zh
 5. CA certificate 選「從文件中選擇...」。
 6. 按 Ctrl+L。
 7. 輸入下表 CA certificate 欄的路徑。
-8. 按「開啟」。
+8. 按 Enter 或「開啟」回到驗證視窗。
 9. 按「連線」存檔。
 10. 跳出密碼視窗或失敗訊息時按「取消」（不要刪掉網路）。
 11. 點 `YOUR_SSID` 旁的齒輪。
