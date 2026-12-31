@@ -570,6 +570,16 @@ kept_backup() {
     grep -E '解鎖|釋放.*鎖|移除.*鎖|/tmp/add-node[.]lock|rmdir|NAS 遠端指令或 HTTP 請求失敗' <<< "$output"
 }
 
+@test "無法安全還原、解鎖與登出都失敗時仍印出保留的備份路徑" {
+    export SCENARIO=corrupt
+    touch "$FAKE/fail-rmdir" "$FAKE/fail-logout"
+    run add
+    [ "$status" -ne 0 ]
+    [ "$(count_event logout-failed)" -eq 1 ]
+    kept_backup
+    grep -q '登出' <<< "$output"
+}
+
 @test "add 拒絕 parse_nodes 把 box-host 的埠誤認為主機名" {
     reject add --target box-host:9100
 }

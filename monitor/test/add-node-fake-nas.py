@@ -237,6 +237,9 @@ def http(options):
         login(q)
     else:
         assert url.path == "/cgi-bin/authLogout.cgi" and q == dict(logout="1", sid=sid)
+        if (root / "fail-logout").exists():
+            record("logout-failed")
+            sys.exit(1)
         record("logout")
         print("<QDocRoot/>")
 
