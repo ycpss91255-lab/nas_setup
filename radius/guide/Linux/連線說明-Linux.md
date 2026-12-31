@@ -38,22 +38,33 @@ bash wifi-setup-linux.sh --lang zh
      1. 修正畫面列出的原因。
      2. 重跑腳本。
 ## 圖形介面設定
-一鍵設定無法使用時才用。共用電腦或家目錄在 NAS 上時，跳過第 1 到 4 步，改執行[用指令設定](#用指令設定)第 2 步的指令。
-1. 打開檔案管理員。
-2. 按 Ctrl+H 顯示隱藏資料夾。
-3. 在家目錄建立 `.cert` 資料夾。
-4. 把這個資料夾的 `wifi-ca.pem` 複製到 `.cert`。
-5. 打開設定 → Wi-Fi。
-6. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。
-7. 點「可見的網路」中的 `YOUR_SSID`。
-8. 在跳出的驗證視窗照下表填寫。
-9. 按「連線」存檔。
-10. 跳出密碼視窗或失敗訊息時按「取消」（不要刪掉網路）。
-11. 點 `YOUR_SSID` 旁的齒輪。
-12. 點「身分」分頁。
-13. 「複製的 MAC 位址」選「永久」。
-14. 按「套用」。
-15. 連線到 `YOUR_SSID`。
+一鍵設定無法使用時才用。
+
+放 CA 憑證：
+- 自己的電腦：
+  1. 打開檔案管理員。
+  2. 按 Ctrl+H 顯示隱藏資料夾。
+  3. 在家目錄建立 `.cert` 資料夾。
+  4. 把這個資料夾的 `wifi-ca.pem` 複製到 `.cert`。
+- 共用電腦或家目錄在 NAS 上：
+  1. 做[用指令設定](#用指令設定)第 1 步。
+  2. 做[用指令設定](#用指令設定)第 2 步。
+
+設定 Wi-Fi：
+1. 打開設定 → Wi-Fi。
+2. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。
+3. 點「可見的網路」中的 `YOUR_SSID`。
+4. 在跳出的驗證視窗照下表填寫 CA certificate 以外的欄位。
+5. CA certificate 選「從文件中選擇...」。
+6. 按 Ctrl+L。
+7. 輸入下表 CA certificate 欄的路徑。
+8. 按「連線」存檔。
+9. 跳出密碼視窗或失敗訊息時按「取消」（不要刪掉網路）。
+10. 點 `YOUR_SSID` 旁的齒輪。
+11. 點「身分」分頁。
+12. 「複製的 MAC 位址」選「永久」。
+13. 按「套用」。
+14. 連線到 `YOUR_SSID`。
 
 顯示已連線就完成。
 
@@ -63,7 +74,7 @@ bash wifi-setup-linux.sh --lang zh
 | Authentication | 穿隧式 TLS |
 | Anonymous identity | `anonymous` |
 | 網域 | `radius.wifi.lan` |
-| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |
+| CA certificate | 自己的電腦：`~/.cert/wifi-ca.pem`（共用電腦：`/etc/ssl/wifi-radius-ca.pem`） |
 | 不需要 CA 憑證 | 不要勾 |
 | Inner authentication | PAP（預設是 MSCHAPv2，要改） |
 | 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
@@ -100,5 +111,5 @@ nmcli --ask connection up lab-wifi
   2. 重新連線。
 - 手動設定填錯：
   1. 在「已儲存的網路」按 `YOUR_SSID` 的垃圾桶。
-  2. 從[圖形介面設定](#圖形介面設定)第 7 步重做。
+  2. 從[圖形介面設定](#圖形介面設定)「設定 Wi-Fi」第 3 步重做。
 - 還是不行：找實驗室管理員。
