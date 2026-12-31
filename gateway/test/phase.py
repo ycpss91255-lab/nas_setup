@@ -347,6 +347,32 @@ class Phase(unittest.TestCase):
         self.check_sequence([(5, 0, "err"), (5, 0, None)])
         self.assertEqual(json.loads(state.read_text()), dict(failures=0, alerted=False, count=7))
 
+    def test_alert_waits_until_state_is_saved(self):
+        now = datetime(2026, 1, 2, 3, 15).timestamp()
+        since = int(datetime(2026, 1, 2, 3, 4).timestamp())
+        cases = (
+            (dict(failures=4, alerted=False, since=since), ValueError, r.SyncFailure,
+             "Corp routes sync failing: 5 failures in a row since 2026-01-02 03:04."),
+            (dict(failures=5, alerted=True, since=since), None, None,
+             "Corp routes sync recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."),
+        )
+        self.cfg["FAIL_ALERT"] = "5"
+        for state, failure, raised, message in cases:
+            with self.subTest(message=message), patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync", side_effect=failure), patch("subprocess.run") as run, patch("time.time", return_value=now):
+                r.STATE.write_text(json.dumps(state))
+                with patch("os.replace", side_effect=OSError):
+                    for _ in range(3):
+                        with self.assertRaises(OSError):
+                            r.track(self.cfg)
+                run.assert_not_called()
+                for _ in range(2):
+                    if raised:
+                        with self.assertRaises(raised):
+                            r.track(self.cfg)
+                    else:
+                        r.track(self.cfg)
+                self.assertEqual([c for c in run.call_args_list if c.args[0][4] == "daemon.err"], [self.logger_call("err", message)])
+
     def test_write_order(self):
         path = self.tmp/"state"
         calls = Mock()
