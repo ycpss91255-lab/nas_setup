@@ -196,12 +196,15 @@ class NAS:
         try:
             if self.token:
                 self.rpc("user.logout", [])
+        except (Error, OSError, ValueError) as exc:
+            print(f"錯誤：Zabbix 登出失敗：{exc}", file=sys.stderr)
+        try:
+            if self.sid:
+                self.http(QTS + "authLogout.cgi", urlencode(dict(logout=1, sid=self.sid)).encode())
+        except (Error, OSError) as exc:
+            print(f"錯誤：NAS 登出失敗：{exc}", file=sys.stderr)
         finally:
-            try:
-                if self.sid:
-                    self.http(QTS + "authLogout.cgi", urlencode(dict(logout=1, sid=self.sid)).encode())
-            finally:
-                subprocess.run([*self.ssh, "-O", "exit", self.args.nas], stderr=subprocess.DEVNULL)
+            subprocess.run([*self.ssh, "-O", "exit", self.args.nas], stderr=subprocess.DEVNULL)
 
     def file(self, func, body=None, filename=None, **params):
         query = urlencode(dict(func=func, sid=self.sid, **params))
