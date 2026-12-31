@@ -409,6 +409,25 @@ remote_precheck() {
     [ "$output" = $'.alice\nbob' ]
 }
 
+@test "帳號名稱以 . 開頭時,改號中途斷線後重跑會把剩下的檔案改完" {
+    userdel -r olduser
+    useradd -M -u 1000 -s /bin/bash .alice
+    owned /srv/work/a
+    export KILL_AT=/srv/work/a
+    run_here
+    [ "$status" -eq 137 ]
+    [ "$(uid_of /srv/work/a)" = 1000 ]
+    unset KILL_AT
+    run_here
+    echo "$output"
+    new="$(id -u .alice)"
+    userdel .alice
+    [ "$status" -eq 0 ]
+    [ "$new" = 5000 ]
+    [ "$(uid_of /srv/work/a)" = 5000 ]
+    [ ! -e /var/lib/fix-local-uid/.alice ]
+}
+
 @test "從自己的電腦把 pending_names 送到遠端 bash 執行也會列出 .alice" {
     in_script '
         state_save .alice "fix:.alice:1001:5001:0"
