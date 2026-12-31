@@ -7,8 +7,11 @@ setup() {
     data=/var/lib/rootless-docker
     config=/etc/rootless-docker
     export root="$data/1000005"
-    for path in /home/alice "$data" "$config"; do
-        [ ! -e "$path" ] && [ ! -L "$path" ] || skip "$path 已存在"
+    for path in /home/alice /home/a.b "$data" "$config"; do
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            echo "$path 已存在"
+            return 1
+        fi
     done
     for file in subuid subgid; do
         if [ -e "/etc/$file" ] || [ -L "/etc/$file" ]; then
@@ -21,15 +24,15 @@ setup() {
     stub sss_cache
     stub getent 'exit 2'
     stub systemctl '
-        echo "$*" >> "$T/log/systemctl"
         case "$*" in
             "stop user@1000005.service")
                 [ ! -f "$root/layer" ] || touch "$T/stopped-before-delete"
                 [ -z "${STOP_FAIL:-}" ] || exit 1 ;;
-            is-active*sssd*) exit 0 ;;
-            is-active*user@1000005.service*)
-                [ -n "${STOP_FAIL:-}" ] || exit 3
-                echo active ;;
+            "is-active --quiet sssd") [ -z "${SSSD_DOWN:-}" ] || exit 3 ;;
+            "show -p ActiveState --value user@1000005.service")
+                echo "${ACTIVE_STATE-inactive}"
+                exit "${SHOW_RC:-0}" ;;
+            *) exit 1 ;;
         esac
         exit 0
     '
@@ -38,7 +41,7 @@ setup() {
 teardown() {
     [ -n "${T:-}" ] || return 0
     if setup_ok; then
-        rm -rf /home/alice "$data" "$config"
+        rm -rf /home/alice /home/a.b "$data" "$config"
         rm -f /etc/subuid /etc/subgid
     fi
     for file in subuid subgid; do
@@ -109,26 +112,143 @@ make_linger() {
     done
 }
 
+@test "clean 從兩份 linger 清單刪除 a.b 並保留 axb" {
+    mv /home/alice /home/a.b
+    mkdir "$config"
+    for file in auto-linger no-linger; do
+        printf 'axb\na.b\n' > "$config/$file"
+    done
+    run bash /repo/ldap/cleanup-ldap-user.sh clean a.b 1000005
+    [ "$status" -eq 0 ]
+    for file in auto-linger no-linger; do
+        echo axb | cmp - "$config/$file"
+    done
+}
+
+make_cleanup_targets() {
+    make_ranges
+    make_data
+    cp /etc/subuid "$T/before"
+    echo keep > /home/alice/file
+}
+
+assert_targets_untouched() {
+    [ "$(cat "$root/layer")" = layer ]
+    cmp "$T/before" /etc/subuid
+    [ "$(cat /home/alice/file)" = keep ]
+    [[ "$(calls)" != *"systemctl stop "* ]]
+}
+
+@test "有家目錄但反查 uid 查無結果且 sssd 停止時 survey 拒絕" {
+    export SSSD_DOWN=1
+    run survey
+    [ "$status" -eq 1 ]
+    grep -Fx 'getent passwd 1000005' "$T/log/calls"
+    grep -Fx 'systemctl is-active --quiet sssd' "$T/log/calls"
+}
+
+@test "有家目錄但反查 uid 查無結果且 sssd 停止時 clean 不動任何資料" {
+    make_cleanup_targets
+    export SSSD_DOWN=1
+    run clean
+    [ "$status" -ne 0 ]
+    grep -Fx 'getent passwd 1000005' "$T/log/calls"
+    grep -Fx 'systemctl is-active --quiet sssd' "$T/log/calls"
+    assert_targets_untouched
+}
+
+@test "clean 重新反查 uid 已屬於 bob 時不動任何資料" {
+    make_cleanup_targets
+    stub getent '
+        [ "$*" = "passwd 1000005" ] || exit 2
+        echo "bob:x:1000005:1000005::/home/bob:/bin/bash"
+    '
+    run clean
+    [ "$status" -ne 0 ]
+    grep -Fx 'getent passwd 1000005' "$T/log/calls"
+    assert_targets_untouched
+}
+
+@test "clean 在家目錄擁有者不符時不停止服務也不動任何資料" {
+    make_cleanup_targets
+    chown 1000006 /home/alice
+    run clean
+    [ "$status" -ne 0 ]
+    assert_targets_untouched
+    [ "$(stat -c %u /home/alice)" = 1000006 ]
+}
+
+@test "clean 拿不到 subid.lock 時失敗並保留 subuid" {
+    make_ranges
+    cp /etc/subuid "$T/before"
+    stub flock '
+        lock=$(readlink "/proc/$$/fd/${!#}")
+        [ "$lock" = /run/rootless-docker/subid.lock ] || exit 2
+        touch "$T/subid-lock-busy"
+        exit 1
+    '
+    run clean
+    [ "$status" -ne 0 ]
+    [ -f "$T/subid-lock-busy" ]
+    cmp "$T/before" /etc/subuid
+}
+
+assert_stop_then_show() {
+    local log
+    log="$(calls)"
+    [[ "$log" == *"systemctl stop user@1000005.service"*'systemctl show -p ActiveState --value user@1000005.service'* ]]
+}
+
 @test "clean 在刪除 data-root 之前停止 user@1000005.service" {
     make_data
     run clean
     [ "$status" -eq 0 ]
-    grep -Fx 'stop user@1000005.service' "$T/log/systemctl"
+    assert_stop_then_show
     [ -f "$T/stopped-before-delete" ]
     [ ! -e "$root" ]
 }
 
-@test "clean 停止失敗且服務仍在執行時保留 data-root 與 subuid" {
-    make_ranges
+@test "clean 確認 ActiveState 為 failed 時繼續清理" {
     make_data
-    cp /etc/subuid "$T/before"
-    export STOP_FAIL=1
+    export ACTIVE_STATE=failed
+    run clean
+    [ "$status" -eq 0 ]
+    assert_stop_then_show
+    [ ! -e "$root" ]
+}
+
+assert_state_rejected() {
+    make_cleanup_targets
     run clean
     [ "$status" -ne 0 ]
-    grep -Fx 'stop user@1000005.service' "$T/log/systemctl"
-    grep -E '^is-active .*user@1000005\.service' "$T/log/systemctl"
+    assert_stop_then_show
     [ "$(cat "$root/layer")" = layer ]
     cmp "$T/before" /etc/subuid
+}
+
+@test "clean 停止失敗且服務仍在執行時保留 data-root 與 subuid" {
+    export STOP_FAIL=1 ACTIVE_STATE=active
+    assert_state_rejected
+}
+
+@test "clean 停止成功但 ActiveState 仍為 active 時拒絕" {
+    export ACTIVE_STATE=active
+    assert_state_rejected
+}
+
+@test "clean 在 ActiveState 為 deactivating 時拒絕" {
+    export ACTIVE_STATE=deactivating
+    assert_state_rejected
+}
+
+@test "clean 在 ActiveState 為空字串時拒絕" {
+    export ACTIVE_STATE=""
+    assert_state_rejected
+}
+
+@test "clean 在 systemctl show 失敗時即使輸出 inactive 也拒絕" {
+    export SHOW_RC=1
+    assert_state_rejected
 }
 
 @test "clean 拒絕 data-root 符號連結，保留目標內容" {
