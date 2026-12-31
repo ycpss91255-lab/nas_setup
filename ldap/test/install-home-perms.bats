@@ -4,6 +4,7 @@ setup() {
     unset T
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"
+    R=/var/lib/nas-home-perms
     cp -a /var/lib/pam "$T/pam.orig"
     for f in /etc/pam.d/common-session /etc/nsswitch.conf /etc/group /etc/passwd /etc/shadow /etc/gshadow; do cp -a "$f" "$T/$(basename "$f").orig"; done
     groupadd -g 5000 lab-everyone
@@ -31,7 +32,7 @@ teardown() {
         case "$f" in common-session) d=/etc/pam.d ;; *) d=/etc ;; esac
         cp -a "$T/$f.orig" "$d/$f"
     done
-    rm -rf /home/ldapu /home/ldapo /home/ldapa /home/localu /home/ldapl /var/lib/extrausers "$T"
+    rm -rf "$R" /home/ldapu /home/ldapo /home/ldapa /home/localu /home/ldapl /var/lib/extrausers "$T"
     rm -f /etc/nas-home-perms.conf /usr/local/sbin/nas-home-perms /usr/share/pam-configs/nas-home-perms
 }
 inst() { bash /repo/ldap/install-home-perms.sh install --admin-group lab-admins-x --yes; }
@@ -118,7 +119,7 @@ login() { su - "$1" -c true </dev/null; }
     run bash /repo/ldap/install-home-perms.sh install --admin-group 'a b' --yes
     [ "$status" -ne 0 ]
     [ ! -e /etc/nas-home-perms.conf ]
-    ! grep -q nas-home-perms /etc/pam.d/common-session
+    ! grep -q nas-home-perms /etc/pam.d/common-session || false
 }
 
 @test "install-home-perms:remove 拿掉 PAM 設定，改過的家目錄不還原" {
@@ -126,7 +127,7 @@ login() { su - "$1" -c true </dev/null; }
     login ldapu
     run bash /repo/ldap/install-home-perms.sh remove
     [ "$status" -eq 0 ]
-    ! grep -q nas-home-perms /etc/pam.d/common-session
+    ! grep -q nas-home-perms /etc/pam.d/common-session || false
     [ ! -e /usr/local/sbin/nas-home-perms ] && [ ! -e /etc/nas-home-perms.conf ] && [ ! -e /usr/share/pam-configs/nas-home-perms ]
     [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
@@ -144,7 +145,7 @@ login() { su - "$1" -c true </dev/null; }
     inst
     run su ldapo -c 'ls /home/ldapu' </dev/null
     [ "$status" -ne 0 ]
-    ! getfacl -cp /home/ldapu | grep -qE '^(user|group):[^:]+:'
+    ! getfacl -cp /home/ldapu | grep -qE '^(user|group):[^:]+:' || false
     run su ldapa -c 'ls /home/ldapu' </dev/null
     [ "$status" -eq 0 ]
 }
@@ -224,4 +225,173 @@ login() { su - "$1" -c true </dev/null; }
     run ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$T/k" -p 2299 ldapu@127.0.0.1 true
     kill "$(cat "$T/sshd.pid")" 2>/dev/null || true
     [ "$status" -eq 0 ]
+}
+
+restore_homes() { run bash /repo/ldap/install-home-perms.sh remove --restore-perms; }
+
+@test "remove 後仍能還原登入新建的家目錄" {
+    inst
+    login ldapu
+    run bash /repo/ldap/install-home-perms.sh remove
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remove --restore-perms"* ]]
+    [ "$(stat -c '%a %u' "$R")" = "700 0" ]
+    [ -s "$R/6001" ]
+    [ "$(stat -c %a "$R/6001")" = 600 ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-everyone" ]
+    [ ! -e "$R/6001" ]
+}
+
+@test "還原第一次的權限、群組、具名與 default ACL,沒有記錄的不動" {
+    install -d -m 2755 -o 6001 -g 5000 /home/ldapu
+    install -d -m 750 -o 6002 -g 5001 /home/ldapo
+    setfacl -m u:ldapo:rx,d:u:ldapo:rwx /home/ldapu
+    getfacl -cpn /home/ldapu > "$T/acl"
+    inst
+    cp "$R/6001" "$T/first"
+    chgrp 5000 /home/ldapu
+    chmod 700 /home/ldapu
+    bash /repo/ldap/install-home-perms.sh apply
+    cmp "$T/first" "$R/6001"
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "2755 ldapu lab-everyone" ]
+    getfacl -cpn /home/ldapu | cmp "$T/acl" -
+    [ "$(mode /home/ldapo)" = "750 ldapo lab-admins-x" ]
+    [ ! -e "$R/6001" ]
+}
+
+@test "記錄寫不進去時登入成功,apply 失敗且 ACL 保留" {
+    inst
+    touch "$R"
+    login ldapu
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-everyone" ]
+    setfacl -m d:u:ldapo:rwx /home/ldapu
+    run bash /repo/ldap/install-home-perms.sh apply
+    [ "$status" -eq 1 ]
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-everyone" ]
+    getfacl -cp /home/ldapu | grep -q '^default:user:ldapo:rwx'
+}
+
+@test "還原先移除登入程式,逐筆跳過變動的家目錄,清掉已消失的記錄" {
+    inst
+    login ldapu
+    login ldapo
+    login ldapa
+    rm -rf /home/ldapo
+    chmod 700 /home/ldapu
+    restore_homes
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"/home/ldapu"* ]]
+    [ ! -e /usr/local/sbin/nas-home-perms ]
+    ! grep -q nas-home-perms /etc/pam.d/common-session || false
+    [ -s "$R/6001" ]
+    [ ! -e "$R/6002" ]
+    [ "$(mode /home/ldapa)" = "700 ldapa lab-everyone" ]
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-admins-x" ]
+    chmod 750 /home/ldapu
+    for change in owner group link path file acl; do
+        case "$change" in
+            owner) chown 6002 /home/ldapu ;;
+            group) chgrp 5002 /home/ldapu ;;
+            link) mv /home/ldapu "$T/home"; ln -s "$T/home" /home/ldapu ;;
+            path) sed -i 's|/home/ldapu|/home/other|' /var/lib/extrausers/passwd ;;
+            file) mv /home/ldapu "$T/home"; install -m750 -o6001 -g5001 /dev/null /home/ldapu ;;
+            acl) setfacl -m d:u:ldapo:rwx /home/ldapu ;;
+        esac
+        restore_homes
+        [ "$status" -eq 1 ]
+        [ -s "$R/6001" ]
+        case "$change" in
+            owner) chown 6001 /home/ldapu ;;
+            group) chgrp 5001 /home/ldapu ;;
+            link|file) rm /home/ldapu; mv "$T/home" /home/ldapu ;;
+            path) sed -i 's|/home/other|/home/ldapu|' /var/lib/extrausers/passwd ;;
+            acl) setfacl -k /home/ldapu ;;
+        esac
+    done
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "700 ldapu lab-everyone" ]
+}
+
+@test "還原 ACL 失敗時保留記錄,修好可以重跑" {
+    install -d -m 0700 -o 6001 -g 5000 /home/ldapu
+    setfacl -m d:u:ldapo:rwx /home/ldapu
+    inst
+    cat > "$T/setfacl" <<'FAIL'
+#!/bin/bash
+[ ! -e /etc/nas-home-perms.conf ] && [ ! -e /usr/local/sbin/nas-home-perms ] && [ ! -e /usr/share/pam-configs/nas-home-perms ] && touch "$0.called"
+exit 1
+FAIL
+    chmod +x "$T/setfacl"
+    PATH="$T:$PATH" restore_homes
+    [ -e "$T/setfacl.called" ]
+    [ "$status" -eq 1 ]
+    [ -s "$R/6001" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    restore_homes
+    [ "$status" -eq 0 ]
+    getfacl -cp /home/ldapu | grep -q '^default:user:ldapo:rwx'
+    [ ! -e "$R/6001" ]
+}
+
+@test "寫入記錄失敗會記 log,登入程式仍回傳成功" {
+    inst
+    install -d -m 755 -o 6001 -g 5000 /home/ldapu
+    touch "$R"
+    sed "s|^PATH=|PATH=$T:|" /usr/local/sbin/nas-home-perms > "$T/hook"
+    printf '#!/bin/bash\necho "$*" > "%s/log"\n' "$T" > "$T/logger"
+    chmod +x "$T/logger"
+    run env PAM_TYPE=open_session PAM_USER=ldapu bash "$T/hook"
+    [ "$status" -eq 0 ]
+    grep -q 'ldapu.*記錄' "$T/log"
+    [ "$(mode /home/ldapu)" = "755 ldapu lab-everyone" ]
+}
+
+@test "install 換管理員群組且家目錄重建後,還原新目錄的權限" {
+    inst
+    login ldapu
+    grep -qx '700 5000 5001' "$R/6001"
+    rm -rf /home/ldapu
+    install -d -m 755 -o 6001 -g 5000 /home/ldapu
+    bash /repo/ldap/install-home-perms.sh install --admin-group lab-other --yes
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-other" ]
+    grep -qx '755 5000 5002' "$R/6001"
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "755 ldapu lab-everyone" ]
+}
+
+@test "apply 家目錄路徑改變後,記錄新路徑和權限" {
+    inst
+    login ldapu
+    grep -qx /home/ldapu "$R/6001"
+    sed -i 's|/home/ldapu:|/home/ldapl:|' /var/lib/extrausers/passwd
+    install -d -m 755 -o 6001 -g 5000 /home/ldapl
+    bash /repo/ldap/install-home-perms.sh apply
+    [ "$(mode /home/ldapl)" = "750 ldapu lab-admins-x" ]
+    grep -qx /home/ldapl "$R/6001"
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapl)" = "755 ldapu lab-everyone" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
+
+@test "登入時主要群組改變,還原到新的主要群組" {
+    inst
+    login ldapu
+    grep -qx '700 5000 5001' "$R/6001"
+    sed -i 's/:6001:5000:/:6001:5002:/' /var/lib/extrausers/passwd
+    chgrp 5002 /home/ldapu
+    chmod 755 /home/ldapu
+    login ldapu
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+    grep -qx '755 5002 5001' "$R/6001"
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "755 ldapu lab-other" ]
 }

@@ -2,6 +2,7 @@
 
 setup() {
     S="$(mktemp -d)"; export S
+    R=/var/lib/fix-local-uid-restore
     PIDS=()
     userdel -r ubuntu 2>/dev/null || true
     useradd -m -u 1000 -s /bin/bash olduser
@@ -12,7 +13,7 @@ teardown() {
     chattr -i "$S/locked" 2>/dev/null || true
     rm -rf "$S" /srv/work /var/lib/rancher /var/lib/kubelet /var/lib/docker /data /etc/docker /etc/rancher /etc/systemd/system/k3s.service
     userdel -r olduser 2>/dev/null || true
-    rm -rf /var/lib/fix-local-uid /home/olduser /home/moved /var/lib/systemd/linger
+    rm -rf /var/lib/fix-local-uid-restore /var/lib/fix-local-uid /home/olduser /home/moved /var/lib/systemd/linger
     groupdel other 2>/dev/null || true
     groupdel olduser 2>/dev/null || true
     for f in /etc/login.defs /etc/adduser.conf; do [ ! -e "$f.bak-fix-local-uid" ] || mv "$f.bak-fix-local-uid" "$f"; done
@@ -445,4 +446,360 @@ remote_precheck() {
     echo "$output"
     [[ "$output" == *"names=a a.tmp "* ]]
     [[ "$output" == *"fix:a.tmp:1001:5001:0"* ]]
+}
+
+prepare_restore() {
+    usermod -g 0 olduser
+    gpasswd -a olduser users
+    groupdel olduser
+    owned /srv/work/a
+    cp /etc/login.defs "$S/login.defs"
+    cp /etc/adduser.conf "$S/adduser.conf"
+    run_here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 5000 ]
+    [ "$(id -g olduser)" = 5000 ]
+    ! grep -q '^users:.*olduser' /etc/group || false
+    [ "$(stat -c '%u %a' "$R")" = '0 700' ]
+    [ ! -e /var/lib/fix-local-uid ]
+    cp /etc/login.defs "$S/after"
+}
+
+@test "restore 只在本機執行,無記錄或多帶參數時停止" {
+    in_script 'main restore'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *沒有可還原的記錄* ]]
+    prepare_restore
+    in_script 'main restore --host node'
+    [ "$status" -ne 0 ]
+    [ "$(id -u olduser)" = 5000 ]
+    in_script 'main --help'
+    [[ "$output" == *"restore [--dry-run]"*無法還原* ]]
+}
+
+@test "restore 預覽不動檔案,正式執行按反序還原並移除備份和記錄" {
+    prepare_restore
+    run_here
+    [ "$status" -eq 0 ]
+    cp -a "$R" "$S/records"
+    in_script 'main restore --dry-run'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *login.defs*adduser.conf*主要群組*刪除同名群組*加回群組*5000*1000* ]]
+    diff -r "$R" "$S/records"
+    cmp "$S/after" /etc/login.defs
+    [ "$(id -g olduser)" = 5000 ]
+    [ "$(uid_of /srv/work/a)" = 5000 ]
+    ! grep -q '^users:.*olduser' /etc/group || false
+    in_script 'main restore'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *login.defs*adduser.conf*主要群組*加回群組*"uid 5000 -> 1000"* ]]
+    cmp "$S/login.defs" /etc/login.defs
+    cmp "$S/adduser.conf" /etc/adduser.conf
+    [ ! -e /etc/login.defs.bak-fix-local-uid ]
+    [ ! -e /etc/adduser.conf.bak-fix-local-uid ]
+    [ "$(id -g olduser)" = 0 ]
+    ! getent group olduser || false
+    grep -q '^users:.*olduser' /etc/group
+    [ "$(id -u olduser)" = 1000 ]
+    [ "$(uid_of /srv/work/a)" = 1000 ]
+    [ "$(uid_of /home/olduser)" = 1000 ]
+    [ ! -e "$R" ]
+}
+
+@test "restore 預檢未完成工作、本人、舊 uid 本機或 getent 撞號、帳號改號或消失,全部不改" {
+    prepare_restore
+    cp -a "$R" "$S/records"
+    for reason in pending sudo local nss changed missing; do
+        case "$reason" in
+            pending) in_script 'state_save olduser fix:olduser:1000:5000:0; main restore' ;;
+            sudo) in_script 'SUDO_USER=olduser main restore' ;;
+            local) useradd -M -u 1000 other; in_script 'getent() { return 2; }; main restore' ;;
+            nss) in_script 'getent() { if [ "$*" = "passwd 1000" ]; then echo "remote:x:1000:100::/:/bin/bash"; else command getent "$@"; fi; }; main restore' ;;
+            changed) usermod -u 5002 olduser; in_script 'main restore' ;;
+            missing) userdel olduser; in_script 'main restore' ;;
+        esac
+        echo "$reason $output"
+        [ "$status" -ne 0 ]
+        diff -r "$R" "$S/records"
+        cmp "$S/after" /etc/login.defs
+        [ -f /etc/adduser.conf.bak-fix-local-uid ]
+        ! grep -q '^users:.*olduser' /etc/group || false
+        case "$reason" in
+            pending) rm -rf /var/lib/fix-local-uid ;;
+            local) userdel other ;;
+        esac
+    done
+}
+
+@test "restore 設定檔或備份被改過時保留該項,其他照做,修好能重跑" {
+    prepare_restore
+    cp /etc/adduser.conf.bak-fix-local-uid "$S/bak"
+    echo changed >> /etc/login.defs
+    echo changed >> /etc/adduser.conf.bak-fix-local-uid
+    in_script 'main restore'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *login.defs*跳過*adduser.conf*跳過* ]]
+    grep -qx changed /etc/login.defs
+    grep -qx changed /etc/adduser.conf.bak-fix-local-uid
+    [ "$(id -u olduser)" = 1000 ]
+    [ -f /etc/login.defs.bak-fix-local-uid ]
+    cp "$S/bak" /etc/adduser.conf.bak-fix-local-uid
+    cp "$S/after" /etc/login.defs
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    cmp "$S/login.defs" /etc/login.defs
+    cmp "$S/adduser.conf" /etc/adduser.conf
+    [ ! -e "$R" ]
+}
+
+@test "restore 改號後掃描失敗,重跑接續檔案與 linger,保留原有同名群組" {
+    usermod -g 100 olduser
+    owned /srv/work/a
+    with_linger
+    run_here
+    [ "$status" -eq 0 ]
+    in_script "$LINGER"'; owned_files() { return 1; }; main restore'
+    [ "$status" -ne 0 ]
+    [ "$(id -u olduser)" = 1000 ]
+    [ "$(id -g olduser)" = 100 ]
+    getent group olduser
+    [ "$(uid_of /srv/work/a)" = 5000 ]
+    [ -d "$R" ]
+    rm -f /var/lib/systemd/linger/olduser
+    in_script "$LINGER"'; main restore'
+    [ "$status" -eq 0 ]
+    [ "$(uid_of /srv/work/a)" = 1000 ]
+    [ -e /var/lib/systemd/linger/olduser ]
+    [ ! -e "$R" ]
+}
+
+@test "restore 新建的同名群組已有成員就保留,群組外的檔案 gid 不動" {
+    prepare_restore
+    gpasswd -a root olduser
+    chgrp 5000 /srv/work/a
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    grep -q '^olduser:.*root' /etc/group
+    [ "$(stat -c %g /srv/work/a)" = 5000 ]
+    [ ! -e "$R" ]
+}
+
+@test "再次改號仍還原第一次的 uid" {
+    prepare_restore
+    EXTRA=CONFLICT_MAX=5999 run_here '--uid 6000'
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 6000 ]
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 1000 ]
+    [ "$(id -g olduser)" = 0 ]
+}
+
+@test "併入 LDAP 後不再還原之前的帳號記錄" {
+    run_here
+    [ "$status" -eq 0 ]
+    run_here '--merge-to-ldap olduser'
+    [ "$status" -eq 0 ]
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    ! grep -q '^olduser:' /etc/passwd || false
+    [ ! -e "$R" ]
+}
+
+@test "here 記錄寫不進去時不改號" {
+    touch "$R"
+    run_here
+    [ "$status" -ne 0 ]
+    [ "$(id -u olduser)" = 1000 ]
+}
+
+@test "restore 刪群組前中斷,重跑從刪群組接續" {
+    prepare_restore
+    in_script 'groupdel() { return 1; }; main restore'
+    [ "$status" -ne 0 ]
+    [ "$(id -g olduser)" = 0 ]
+    [ "$(id -u olduser)" = 5000 ]
+    [ ! -e /etc/login.defs.bak-fix-local-uid ]
+    getent group olduser
+    run_here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *還原尚未完成*重跑*restore* ]]
+    [ "$(id -g olduser)" = 0 ]
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    ! getent group olduser || false
+    [ "$(id -u olduser)" = 1000 ]
+    [ ! -e "$R" ]
+}
+
+@test "restore 改號前中斷,重跑保留原來的 linger" {
+    with_linger
+    run_here
+    [ "$status" -eq 0 ]
+    in_script "$LINGER_KILL"'; main restore'
+    [ "$status" -eq 137 ]
+    [ "$(id -u olduser)" = 5000 ]
+    [ ! -e /var/lib/systemd/linger/olduser ]
+    run_here
+    [ "$status" -ne 0 ]
+    [[ "$output" == *還原尚未完成*重跑*restore* ]]
+    in_script "$LINGER"'; main restore'
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 1000 ]
+    [ -e /var/lib/systemd/linger/olduser ]
+    [ ! -e "$R" ]
+}
+
+@test "restore 不覆蓋另改的主要群組" {
+    prepare_restore
+    usermod -g 100 olduser
+    in_script 'main restore'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *主要群組* ]]
+    [ "$(id -g olduser)" = 100 ]
+    cmp "$S/after" /etc/login.defs
+    getent group olduser
+}
+
+@test "兩個帳號曾用過同一個舊 uid 時整批停止" {
+    run_here
+    [ "$status" -eq 0 ]
+    useradd -M -u 1000 other
+    run_here
+    [ "$status" -eq 0 ]
+    in_script 'main restore'
+    userdel other
+    [ "$status" -ne 0 ]
+    [[ "$output" == *同一個*1000* ]]
+    [ "$(id -u olduser)" = 5000 ]
+    [ -f /etc/login.defs.bak-fix-local-uid ]
+}
+
+@test "只移出群組 100 的帳號改號也會擋下整批還原" {
+    usermod -u 5500 olduser
+    gpasswd -a olduser users
+    run_here
+    [ "$status" -eq 0 ]
+    usermod -u 5501 olduser
+    in_script 'main restore'
+    [ "$status" -ne 0 ]
+    [ -f /etc/login.defs.bak-fix-local-uid ]
+    ! grep -q '^users:.*olduser' /etc/group || false
+    usermod -u 5500 olduser
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    grep -q '^users:.*olduser' /etc/group
+    [ "$(id -u olduser)" = 5500 ]
+}
+
+@test "here 舊版留下備份但沒有記錄,保留備份、修改設定,restore 略過" {
+    cp /etc/login.defs /etc/login.defs.bak-fix-local-uid
+    cp /etc/adduser.conf /etc/adduser.conf.bak-fix-local-uid
+    echo >> /etc/adduser.conf
+    cp /etc/adduser.conf.bak-fix-local-uid "$S/orig"
+    run_here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *login.defs*沒有還原記錄*adduser.conf*沒有還原記錄* ]]
+    [ ! -e "$R/conf:login.defs" ]
+    [ ! -e "$R/conf:adduser.conf" ]
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    grep -Eq '^UID_MIN[[:space:]]+5000$' /etc/login.defs
+    grep -qx 'FIRST_UID=5000' /etc/adduser.conf
+    [ -f /etc/login.defs.bak-fix-local-uid ]
+    cmp "$S/orig" /etc/adduser.conf.bak-fix-local-uid
+}
+
+@test "here 設定檔或備份被改過,警告後只刪該項記錄,照常修改" {
+    prepare_restore
+    echo >> /etc/login.defs
+    echo >> /etc/adduser.conf.bak-fix-local-uid
+    cp /etc/adduser.conf.bak-fix-local-uid "$S/bak"
+    run_here '--uid 6000'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *login.defs*之後無法自動還原這個檔案*adduser.conf*之後無法自動還原這個檔案* ]]
+    [ ! -e "$R/conf:login.defs" ]
+    [ ! -e "$R/conf:adduser.conf" ]
+    [ -f "$R/uid:olduser" ]
+    grep -Eq '^UID_MIN[[:space:]]+6000$' /etc/login.defs
+    grep -qx 'FIRST_UID=6000' /etc/adduser.conf
+    cmp "$S/login.defs" /etc/login.defs.bak-fix-local-uid
+    cmp "$S/bak" /etc/adduser.conf.bak-fix-local-uid
+}
+
+@test "here 建好同名群組後中斷,重跑接續,還原時刪除該群組" {
+    usermod -u 5500 -g 0 olduser
+    groupdel olduser
+    EXTRA='groupadd() { command groupadd "$@"; exit 42; }' run_here
+    [ "$status" -eq 42 ]
+    grep -qx '5500 0 5500 pending' "$R/gid:olduser"
+    getent group olduser
+    run_here
+    [ "$status" -eq 0 ]
+    [ "$(id -g olduser)" = 5500 ]
+    grep -qx '5500 0 5500 1' "$R/gid:olduser"
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    [ "$(id -g olduser)" = 0 ]
+    ! getent group olduser || false
+}
+
+@test "here 帳號刪除重建後重新記錄主要群組和群組 100 成員" {
+    usermod -u 5500 -g 0 olduser
+    gpasswd -a olduser users
+    run_here
+    [ "$status" -eq 0 ]
+    grep -qx 5500 "$R/member:olduser"
+    grep -qx '5500 0 1000 0' "$R/gid:olduser"
+    userdel olduser
+    getent group olduser || groupadd -g 1000 olduser
+    useradd -M -u 5501 -g 0 -G users olduser
+    run_here
+    [ "$status" -eq 0 ]
+    grep -qx 5501 "$R/member:olduser"
+    grep -qx '5501 0 1000 0' "$R/gid:olduser"
+    [ "$(id -g olduser)" = 1000 ]
+    ! grep -q '^users:.*olduser' /etc/group || false
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    [ "$(id -g olduser)" = 0 ]
+    grep -q '^users:.*olduser' /etc/group
+    getent group olduser
+}
+
+@test "here 手動改過 uid 後再改號,還原到這次的舊 uid" {
+    run_here
+    [ "$status" -eq 0 ]
+    usermod -u 1002 olduser
+    run_here '--uid 6000'
+    [ "$status" -eq 0 ]
+    grep -qx '1002 6000' "$R/uid:olduser"
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 1002 ]
+}
+
+@test "here 改號不把別的 uid 的群組記錄套到新帳號" {
+    prepare_restore
+    usermod -u 1002 olduser
+    run_here '--uid 6000'
+    [ "$status" -eq 0 ]
+    grep -qx '1002 6000' "$R/uid:olduser"
+    grep -qx '5000 0 5000 1' "$R/gid:olduser"
+    grep -qx 5000 "$R/member:olduser"
+    in_script 'main restore'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *uid*不符* ]]
+    [ "$(id -u olduser)" = 6000 ]
+}
+
+@test "here 群組 100 裡有已不存在的帳號時照常完成" {
+    sed -i -E 's/^(users:x:100:).*/\1ghost,olduser/' /etc/group
+    run_here
+    [ "$status" -eq 0 ]
+    ! grep -q '^users:.*olduser' /etc/group || false
+    [ ! -e "$R/member:ghost" ]
+    [ "$(id -u olduser)" != 1000 ]
 }
