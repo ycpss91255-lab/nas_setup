@@ -12,7 +12,7 @@
 
 服務透過 LDAPS 持續接收 LDAP 變更事件。第一次完整同步結束時，服務會將所有現有帳號的 UUID 寫入 `state/notified.json`，作為首次同步基準，沒有信箱的帳號也包含在內。這些帳號一律視為已通知，日後補上信箱也不會自動寄信；需要時請用[手動寄信](#手動寄信)。首次同步中斷會重新開始。
 
-首次同步之後新增的帳號有 `mail` 就寄出[歡迎信](template.txt)，沒有信箱就等補上。信中包含帳號和 NAS 改密碼網址，不含密碼。寄信前會先寫回一次狀態檔確認可寫入，寫入失敗就不寄信。寄送成功後才以新檔取代狀態檔。相同 UUID 改名或重播事件都不重寄，刪除再建立同名帳號會有新 UUID。若 SMTP 已收信但狀態尚未寫入就中斷，重連時可能重寄。
+首次同步之後新增的帳號有 `mail` 就寄出[歡迎信](template.txt)，沒有信箱就等補上。信中列出帳號，說明如何修改密碼、連上 Wi-Fi 和存取 NAS，並依設定提供 SSH 連線步驟與管理者聯絡方式。信中不含密碼與附件。寄信前會先寫回一次狀態檔確認可寫入，寫入失敗就不寄信。寄送成功後才以新檔取代狀態檔。相同 UUID 改名或重播事件都不重寄，刪除再建立同名帳號會有新 UUID。若 SMTP 已收信但狀態尚未寫入就中斷，重連時可能重寄。
 
 ## 部署前
 
@@ -24,13 +24,27 @@
 
 ## 安裝與檢查
 
-在本目錄執行。
+以下是 `install` 的選用設定。未設定時，信中會省略對應段落。
+
+- `--smb-host` 提供各系統連線到 NAS 共用資料夾的 SMB 位址。
+- `--resource-dir` 指定 File Station 的共用資源路徑，也是 SSH 設定資料夾的上層路徑。
+- `--wifi-ssid` 顯示 Wi-Fi 名稱。省略名稱時仍會保留連線說明。
+- `--ssh-prefix` 指定 SSH 指令中的主機名稱前綴。只有同時設定這個參數和 `--resource-dir` 才會顯示 SSH 段落。
+- `--admin-contact` 提供管理者聯絡方式。
+
+每次執行 `install` 都會重寫 `.env`。重跑時請再次提供要保留的選用設定，漏給的設定會清空，對應段落也會從後續寄出的信中消失。
+
+目前 LDAP 帳號不能用 SMB 登入 NAS，詳見 [LDAP 已知限制](../ldap/README.md#已知限制) 和 [#318](https://github.com/ycpss91255-lab/nas_setup/issues/318)。**開放前請勿設定 `--smb-host`**。開放後才可在下方的 `install` 指令加上 `--smb-host nas.example.com`。
+
+在本目錄執行以下範例，請先換成部署環境的設定。
 
 ```sh
 bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
   --ldap-base dc=example,dc=com --ldap-uri ldaps://ldap.example.com \
   --nas-url https://nas.example.com --ldap-ca-file /vault/ca.pem \
-  --ldap-password-file /vault/reader --ldap-bind-user reader
+  --ldap-password-file /vault/reader --ldap-bind-user reader \
+  --resource-dir public-share/resources --wifi-ssid Example-WiFi \
+  --ssh-prefix lab --admin-contact admin@example.com
 
 bash welcome-mail.sh check --nas admin@nas
 ```

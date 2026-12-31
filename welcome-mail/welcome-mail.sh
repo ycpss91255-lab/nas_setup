@@ -10,10 +10,19 @@ required=(nas)
 users=()
 dry_run=
 if [[ $action == install ]]; then
+    unset SMB_HOST RESOURCE_DIR WIFI_SSID SSH_PREFIX ADMIN_CONTACT
     required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file ldap-bind-user)
 fi
+validate_value() {
+    [[ $2 != *[[:cntrl:]]* && $2 != *"'"* && $2 != *\\* ]] ||
+        { echo "Invalid $1" >&2; exit 1; }
+}
 while (($#)); do
     case "$1" in
+        --smb-host|--resource-dir|--wifi-ssid|--ssh-prefix|--admin-contact)
+            [[ $action == install ]] || { echo "Unknown option $1" >&2; exit 2; }
+            validate_value "$1" "${2:-}"
+            ;&
         --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file|--ldap-bind-user)
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
@@ -37,8 +46,7 @@ for option in "${required[@]}"; do
     key=${option^^}
     key=${key//-/_}
     [[ -n ${!key:-} ]] || { echo "Missing --$option" >&2; exit 2; }
-    [[ ${!key} != *[[:cntrl:]]* && ${!key} != *"'"* && ${!key} != *\\* ]] ||
-        { echo "Invalid --$option" >&2; exit 1; }
+    validate_value "--$option" "${!key}"
 done
 [[ $action != send || ${#users[@]} -gt 0 ]] || { echo "Missing --user" >&2; exit 2; }
 [[ $NAS != -* ]] || exit 1
@@ -78,8 +86,9 @@ docker compose up -d --build"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER; do
-            printf "%s='%s'\n" "$key" "${!key}"
+        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER \
+                   SMB_HOST RESOURCE_DIR WIFI_SSID SSH_PREFIX ADMIN_CONTACT; do
+            printf "%s='%s'\n" "$key" "${!key:-}"
         done > "$tmp/.env"
         tar -cf - "${files[@]}" -C "$tmp" .env | remote "$command" ;;
     check)

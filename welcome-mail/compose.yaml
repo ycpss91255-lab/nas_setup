@@ -9,6 +9,11 @@ services:
       LDAP_URI: ${LDAP_URI}
       LDAP_BIND_USER: ${LDAP_BIND_USER}
       NAS_URL: ${NAS_URL}
+      SMB_HOST: ${SMB_HOST:-}
+      RESOURCE_DIR: ${RESOURCE_DIR:-}
+      WIFI_SSID: ${WIFI_SSID:-}
+      SSH_PREFIX: ${SSH_PREFIX:-}
+      ADMIN_CONTACT: ${ADMIN_CONTACT:-}
     volumes:
       - ./state:/state
       - /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw:/run/mail-app-pw:ro
