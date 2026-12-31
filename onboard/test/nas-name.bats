@@ -24,7 +24,7 @@ setup() {
     printf 'server %s iburst\n' "$OLD" > /etc/chrony/sources.d/nas.sources
     for f in homes lab-share public-share; do echo "/mnt/nas/$f $OLD:/$f"; done > "$T/state/mounts"
     : > "$T/state/busy"; : > "$T/state/sessions"
-    stub getent 'case "$2" in old-nas.lab.example|nas-new.lab.example) echo "192.0.2.10 STREAM $2" ;; other.lab.example) echo "192.0.2.99 STREAM $2" ;; *) exit 2 ;; esac'
+    stub getent 'case "$2" in sss) exit 2 ;; old-nas.lab.example|nas-new.lab.example) echo "192.0.2.10 STREAM $2" ;; other.lab.example) echo "192.0.2.99 STREAM $2" ;; *) exit 2 ;; esac'
     stub openssl 'if [ -e "'"$T"'/state/badcert" ]; then echo "Verify return code: 62"; exit 1; fi; echo "Verify return code: 0 (ok)"'
     stub timeout 'case "$*" in *"/dev/tcp/"*) exit 0 ;; esac; shift; exec "$@"'
     stub findmnt 'case "$*" in *--verify*) exit 0 ;; esac; cat "'"$T"'/state/mounts"'
@@ -39,12 +39,11 @@ exit 0'
 m="${1%/.}"; S="'"$T"'/state"
 grep -q "^$m " "$S/mounts" && exit 0
 src="$(awk -v m="$m" "\$2==m{print \$1}" /etc/fstab)"
-case "$src" in nas-new*) [ ! -e "$S/nomount" ] || exit 1 ;; esac
+case "$src" in nas-new*) [ ! -e "$S/nomount" ] && [ ! -e "$S/nomount-${m##*/}" ] || exit 1 ;; esac
 echo "$m $src" >> "$S/mounts"'
-    stub sssctl 'echo "Online status: Online"'
+    stub sssctl 'printf "Online status: Online\nActive servers:\nLDAP: %s\n" "$(sed -n "s#^ldap_uri = ldaps://\(.*\):636#\1#p" /etc/sssd/sssd.conf)"'
     stub rsyslogd
-    stub logger
-    stub pgrep 'exit 1'
+    stub ps 'printf "0 systemd\n0 containerd-shim\n"'
     stub loginctl 'S="'"$T"'/state/sessions"
 case "$1" in
     list-sessions) cut -d" " -f1 "$S" ;;
@@ -102,8 +101,8 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     [ "$status" -eq 0 ]
 }
 
-@test "nas-name:有容器在跑時只改設定檔" {
-    stub pgrep 'case "$*" in *containerd-shim*) echo 99; exit 0 ;; esac; exit 1'
+@test "nas-name:使用者的容器在跑時只改設定檔(root 的監控容器不算)" {
+    stub ps 'printf "0 containerd-shim\n1000000 containerd-shim\n"'
     run go
     [ "$status" -eq 3 ]
     refute stopped
@@ -207,6 +206,78 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     [ "$status" -eq 0 ]
     grep -q "target=\"$NEW\"" /etc/rsyslog.d/90-nas-syslog.conf
     refute grep -q 'sssd' "$T/log/calls"
+}
+
+@test "nas-name:同一個帳號的其他登入、排程工作、查不到登入狀態都不卸載" {
+    echo '7 user root' > "$T/state/sessions"
+    SUDO_USER=root run go
+    [ "$status" -eq 3 ]
+    refute stopped
+    echo '8 background alice' > "$T/state/sessions"
+    run go
+    [ "$status" -eq 3 ]
+    refute stopped
+    stub loginctl 'exit 1'
+    run go
+    [ "$status" -eq 3 ]
+    refute stopped
+}
+
+@test "nas-name:第二個掛載失敗時,已換好的掛載也換回舊名稱" {
+    before="$(snap)"; : > "$T/state/nomount-lab-share"
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(snap)" = "$before" ]
+    [ "$(grep -c " $OLD:/" "$T/state/mounts")" -eq 3 ]
+}
+
+@test "nas-name:外部指令剛好回 3 時也要還原,結束碼 2" {
+    before="$(snap)"
+    stub systemctl 'case "$1" in daemon-reload) exit 3 ;; esac; exit 0'
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(snap)" = "$before" ]
+}
+
+@test "nas-name:sssd 只換 ldap_uri 與註解,查詢範圍與網域不動" {
+    printf '# LDAP server: %s\nldap_user_search_base = ou=%s,dc=old-nas,dc=com\n' "$OLD" "$OLD" >> /etc/sssd/sssd.conf
+    run go
+    [ "$status" -eq 0 ]
+    grep -qx "# LDAP server: $NEW" /etc/sssd/sssd.conf
+    grep -qx "ldap_user_search_base = ou=$OLD,dc=old-nas,dc=com" /etc/sssd/sssd.conf
+}
+
+@test "nas-name:sssd 還沒連上新名稱時不算成功" {
+    before="$(snap)"
+    stub sssctl 'printf "Online status: Online\nActive servers:\nLDAP: not connected\n"'
+    stub sleep
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(snap)" = "$before" ]
+}
+
+@test "nas-name:設定檔是符號連結時停止,不修改" {
+    mv /etc/nas-folders.conf "$T/real.conf"; ln -s "$T/real.conf" /etc/nas-folders.conf
+    before="$(snap)"
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(snap)" = "$before" ]
+    grep -qx "nas $OLD" "$T/real.conf"
+}
+
+@test "nas-name:沒有自動掛載的不卸載" {
+    stub systemctl 'case "$*" in "is-active --quiet "*.automount) exit 3 ;; esac; exit 0'
+    stub systemd-escape 'for a; do case "$a" in --suffix=*) x="${a#*=}" ;; /*) p="${a#/}" ;; esac; done; echo "${p//\//_}.$x"'
+    run go
+    [ "$status" -eq 3 ]
+    refute stopped
+}
+
+@test "nas-name:chrony 的 conf.d 也會換" {
+    mkdir -p /etc/chrony/conf.d; printf 'server %s iburst\n' "$OLD" > /etc/chrony/conf.d/nas.conf
+    run go
+    [ "$status" -eq 0 ]
+    grep -qx "server $NEW iburst" /etc/chrony/conf.d/nas.conf
 }
 
 @test "nas-name:shellcheck" { shellcheck -S warning /repo/onboard/nas-name.sh; }
