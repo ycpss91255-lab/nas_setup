@@ -16,7 +16,7 @@
 
 ## 前提
 
-- 先在節點執行一次 `docker info`。如果 socket(`/run/user/$(id -u)/docker.sock`)還不存在，這個指令會啟動你自己的 docker。確認輸出的 Security Options 裡有 `rootless`。
+- 不是每台節點都有 docker，見 [USAGE.md 的 docker 說明](../USAGE.md#docker)。先在節點執行一次 `docker info`。如果 socket(`/run/user/$(id -u)/docker.sock`)還不存在，這個指令會啟動你自己的 docker。確認輸出的 Security Options 裡有 `rootless`。
 - 節點預設已開 linger，管理員可能對個別帳號關掉。用 `loginctl show-user $USER -p Linger` 看，只有結果不是 `Linger=yes` 才需要找管理員。
 - 在 GitLab 專案要有 Maintainer 以上的權限才能建立專案 runner。
 
@@ -67,7 +67,7 @@ unset RUNNER_TOKEN
 
 打開 `~/gitlab-runner/config.toml`，保留註冊時寫入的網址和 token，對照下面的範例修改原有的設定。`<你的 uid>` 換成 `id -u` 顯示的數字。
 
-**只有信任的專案才掛 socket。** 掛了以後，job 可以操作你自己的 docker，包括查看、刪除其他容器和 image。下面的範例同時支援掛 socket 和 docker:dind，沒用到的設定可以拿掉。
+**只有信任的專案才掛 socket。** 掛了以後，job 可以操作你自己的 docker，包括查看、刪除其他容器和 image。下面的範例不掛 socket，也不開 privileged，需要時再依後面的說明修改。
 
 ```toml
 concurrent = 2
@@ -77,13 +77,13 @@ concurrent = 2
   [runners.docker]
     host = "unix:///run/user/<你的 uid>/docker.sock"
     image = "alpine:3.22"
-    privileged = true
-    volumes = ["/cache", "/run/user/<你的 uid>/docker.sock:/var/run/host-docker.sock"]
+    privileged = false
+    volumes = ["/cache"]
 ```
 
 - `host`:指向自己的 rootless socket。
-- `privileged = true`:只有要跑 docker:dind 才需要。rootless 下的 privileged 只是容器內的 root，權限上限仍是你自己的帳號，不會變成主機 root。
-- `volumes` 掛 socket:讓 job 直接用你的 rootless docker build image(不用 dind)。**掛到 `/var/run/host-docker.sock`，不要掛到 `/var/run/docker.sock`**:這個 volume 也會掛進 services 容器，掛在 `/var/run/docker.sock` 會讓 dind 啟動失敗(`can't create unix socket /var/run/docker.sock: device or resource busy`)。
+- `privileged`:只有要跑 docker:dind 才改成 `true`。rootless 下的 privileged 只是容器內的 root，權限上限仍是你自己的帳號，不會變成主機 root。
+- `volumes` 掛 socket:改成 `["/cache", "/run/user/<你的 uid>/docker.sock:/var/run/host-docker.sock"]`，讓 job 直接用你的 rootless docker build image(不用 dind)。**掛到 `/var/run/host-docker.sock`，不要掛到 `/var/run/docker.sock`**:這個 volume 也會掛進 services 容器，掛在 `/var/run/docker.sock` 會讓 dind 啟動失敗(`can't create unix socket /var/run/docker.sock: device or resource busy`)。
 - 改 `config.toml` 後 runner 會自動重新載入，不用重啟。
 
 ## 用 systemd --user 常駐
@@ -177,11 +177,7 @@ test-with-redis:
 
 先照 [USAGE.md 的 GPU 說明](../USAGE.md#gpu)確認自己的 docker 能用 GPU。
 
-**以下 runner 設定未實測**。節點已啟用 CDI 的話，可以試著在 `[runners.docker]` 加這一行。
-
-```toml
-    devices = ["nvidia.com/gpu=all"]
-```
+在 runner 裡使用 GPU 的設定**尚未實測**，這裡先不提供寫法。`docker run` 的 `--device nvidia.com/gpu=all` 不能直接搬到 `config.toml` 的 `devices`。
 
 建議另外註冊一個 runner，設 `gpu` tag，不勾 Run untagged jobs，讓需要 GPU 的 job 才用這個 tag。
 
@@ -223,6 +219,8 @@ rm -f ~/.config/systemd/user/gitlab-runner.service
 systemctl --user daemon-reload
 rm -rf ~/gitlab-runner
 ```
+
+`unregister` 不會刪掉在 GitLab 網頁上建立的 runner。最後到專案的 Settings → CI/CD → Runners 刪除這個 runner，token 才會失效。
 
 要清 cache volume 時，先用 `docker volume ls` 確認。**下面這行會嘗試刪除自己 docker 裡所有名稱以 `runner-` 開頭的 volume**，可能連其他 runner 或其他容器之後還要用的資料也一起刪掉。不能確定全部都能刪就跳過。
 
