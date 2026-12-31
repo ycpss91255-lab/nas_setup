@@ -55,12 +55,16 @@ need_certutil() {
 }
 
 nss_db() {
-    if [ ! -d "$1/.pki/nssdb" ] && [ -d "$2/pki/nssdb" ]; then printf '%s' "$2/pki/nssdb"; else printf '%s' "$1/.pki/nssdb"; fi
+    local d
+    for d in "$1/.pki" "${@:2}"; do
+        if [ -d "$d/nssdb" ]; then printf '%s' "$d/nssdb"; return 0; fi
+    done
+    printf '%s' "$1/.pki/nssdb"
 }
 
 find_dbs() {
     local c d db snap="$HOME/snap/chromium/current"
-    db="$(nss_db "$HOME" "${XDG_DATA_HOME:-$HOME/.local/share}")"
+    db="$(nss_db "$HOME" "${XDG_DATA_HOME:-$HOME/.local/share}/pki" "$HOME/.local/share/pki")"
     for c in google-chrome google-chrome-stable chromium chromium-browser microsoft-edge microsoft-edge-stable; do
         command -v "$c" >/dev/null 2>&1 || continue
         case "$(readlink -f "$(command -v "$c")")" in */snap) continue ;; esac
@@ -68,7 +72,7 @@ find_dbs() {
         break
     done
     if [ "${#DBS[@]}" -eq 0 ] && [ -f "$db/cert9.db" ]; then DBS+=("Chrome/Chromium/Edge|$db"); fi
-    if [ -d "$snap" ]; then DBS+=("Chromium(snap)|$(nss_db "$snap" "$snap/.local/share")"); fi
+    if [ -d "$snap" ]; then DBS+=("Chromium(snap)|$(nss_db "$snap" "$snap/.local/share/pki")"); fi
     for d in "$HOME"/.mozilla/firefox/*/ "$HOME"/.config/mozilla/firefox/*/ "$HOME"/snap/firefox/common/.mozilla/firefox/*/; do
         [ -f "${d}cert9.db" ] || continue
         d="${d%/}"
