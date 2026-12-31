@@ -536,7 +536,7 @@ class WelcomeTest(unittest.TestCase):
         return message.get_content()
 
     def full_site(self):
-        return {"smb_host": "nas.example.com", "resource_dir": "public-share/resources",
+        return {"smb_host": "nas.example.com", "resource_dir": "lab-share/resources",
                 "wifi_ssid": "Example-WiFi", "ssh_prefix": "lab",
                 "admin_contact": "admin@example.com"}
 
@@ -571,7 +571,7 @@ class WelcomeTest(unittest.TestCase):
         self.assertIn("wifi-windows.cmd", body)
         self.assertIn(".mobileconfig", body)
         self.assertIn("Example-WiFi", body)
-        self.assertIn("public-share/resources/ssh", body)
+        self.assertIn("lab-share/resources/ssh", body)
         self.assertIn("admin@example.com", body)
         self.assertIn("企業級", body)
         self.assertIn("附件", body)
@@ -584,18 +584,20 @@ class WelcomeTest(unittest.TestCase):
             self.assertIn(f"{folder} 資料夾", wifi)
         self.assertIn("WPA2-Enterprise", wifi)
         self.assertIn("不廣播", wifi)
+        self.assertIn("Windows 用 wifi-ca.crt", wifi)
+        self.assertIn("Android、Linux 用 wifi-ca.pem", wifi)
         ssh = body[body.index("【SSH 連實驗室主機】"):body.index("【有問題找誰】")]
         self.assertIn("權限", ssh)
         self.assertIn("找管理者", ssh)
 
     def test_guide_omits_unset_values(self):
         markers = {"smb_host": ["smb://", "\\\\"],
-                   "resource_dir": ["public-share/resources", "【SSH 連實驗室主機】"],
+                   "resource_dir": ["lab-share/resources", "【SSH 連實驗室主機】"],
                    "wifi_ssid": ["Example-WiFi"],
                    "ssh_prefix": ["lab.<主機名稱>", "【SSH 連實驗室主機】"],
                    "admin_contact": ["admin@example.com", "【有問題找誰】"]}
         for key, gone in markers.items():
-            for empty in ("", None):
+            for empty in ("", "  ", None):
                 with self.subTest(key=key, empty=empty):
                     site = self.full_site()
                     if empty is None:
@@ -624,7 +626,7 @@ class WelcomeTest(unittest.TestCase):
 
     def test_mailer_reads_site_settings_from_environment(self):
         env = {"NAS_URL": "https://nas.example.com", "SMB_HOST": "nas.example.com",
-               "RESOURCE_DIR": "public-share/resources", "WIFI_SSID": "Example-WiFi",
+               "RESOURCE_DIR": "lab-share/resources", "WIFI_SSID": "Example-WiFi",
                "SSH_PREFIX": "lab", "ADMIN_CONTACT": "admin@example.com"}
         with patch.dict("os.environ", env, clear=True):
             send = self.app.mailer()
@@ -633,6 +635,12 @@ class WelcomeTest(unittest.TestCase):
         with patch.dict("os.environ", {"NAS_URL": "https://nas.example.com"}, clear=True):
             send = self.app.mailer()
         self.assertEqual(set(send.keywords["site"].values()), {""})
+
+    def test_readme_resource_dir_is_restricted(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+        self.assertNotIn("public-share", readme)
+        self.assertIn("--resource-dir lab-share/resources", readme)
+        self.assertIn("一般使用者不能寫入", readme)
 
     def test_syslog_err_datagram(self):
         host = uuid4().hex
