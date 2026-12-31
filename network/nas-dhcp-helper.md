@@ -61,7 +61,7 @@ bash network/nas-dhcp-helper.sh uninstall   # 移除排程和資料夾(要 sudo 
 
 | 項目 | 說明 |
 |---|---|
-| `HELPER_DIR` | 小幫手在 NAS 上的資料夾。**上層每一層都要只有 root 可寫**(例如儲存池的根目錄),安裝時會檢查，不符合就不裝。直接上層不能是 `/tmp` 這類 sticky 的公用資料夾(重開機清空後別人可以搶先建同名資料夾),更上層的 sticky 資料夾(例如 `/share`)可以 |
+| `HELPER_DIR` | 小幫手在 NAS 上的資料夾。**上層每一層都要只有 root 可寫**(例如儲存池的根目錄),安裝時會檢查，不符合就不裝。直接上層不能是 `/tmp` 這類 sticky 的公用資料夾,更上層的 sticky 資料夾(例如 `/share`)可以 |
 | `HELPER_NET` | 實驗室網段的前三段，例如 `192.0.2`。add-host 在 `helper` 模式也會用它和 `HELPER_RANGE` 先擋小幫手不會接受的 IP |
 | `HELPER_RANGE` | 可以保留的最後一段號碼範圍，例如 `4-149`。DHCP 動態範圍、閘道、DNS 不管在不在範圍內都不能保留 |
 | `EXCLUDE` | 和 add-host 同一個項目;這些號碼小幫手也拒絕 |

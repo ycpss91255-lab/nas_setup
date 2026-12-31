@@ -219,9 +219,9 @@ sudo docker rm -f <容器>
 
 | 項目 | 說明 |
 |---|---|
-| 憑證驗證 | 上線前先用自建 CA 設定好憑證驗證，見[LDAP 憑證驗證](#ldap-憑證驗證自建-ca)。NAS 原廠憑證是自簽、沒有 SAN,不能用 `demand`。`install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh` 都有 `--tls-reqcert` |
+| 憑證驗證 | 上線前先用自建 CA 設定好憑證驗證，見[LDAP 憑證驗證](#ldap-憑證驗證自建-ca)。NAS 原廠憑證是自簽、沒有 SAN,不能用 `demand`。設定後用 `install-ldap-ca.sh check` 確認通過。`install-sssd-ldap.sh`、`install-all.sh`、`cleanup-ldap-user.sh` 都有 `--tls-reqcert` |
 | host key | 第一次連線自動接受(`accept-new`),同網段可接受;之後 key 變了會拒絕 |
-| 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到時，離線快取仍認上次在那台登入成功的密碼 |
+| 改密碼 | `chpass_provider = none`(節點上 `passwd` 不能改)。使用者自己到 NAS 網頁「登入與安全性 → 密碼」改，或管理員在 LDAP 伺服器頁改;連得到 NAS 的節點登入馬上用新密碼;連不到的節點，連回後才會更新 |
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
 | SMB | NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)不能用 SMB 登入 NAS(2026-12-29 實測)。NAS 網頁、節點 SSH、NFS 掛載的資料夾不受影響 |

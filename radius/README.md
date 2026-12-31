@@ -249,7 +249,7 @@ docker compose -p wifi-radius -f docker-compose.yml -f docker-compose.resource.y
 | 檔案 | 內容 |
 |---|---|
 | `ldap_bind_pw` | `ldap-reader` 的密碼 |
-| `radius_secret` | 自己產生的一組長的隨機字串。路由器要填一樣的。經過 NAT 時，NAT 後面的設備來源 IP 都一樣，只剩這組字串能擋，一定要夠長 |
+| `radius_secret` | 自己產生的一組長的隨機字串，一定要夠長。路由器要填一樣的 |
 
 可用下列指令產生隨機字串。
 
@@ -314,7 +314,7 @@ bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radi
 
 - 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
 - 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱與預設值不同時加 `--name <名稱>`。
-- 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
+- 只在只有管理員能登入的電腦上執行。
 - 要測的:在群組的帳號通過;密碼錯誤、不在群組、帳號大小寫不同都拒絕。
 - 測完把 `CLIENT_IP` 改回路由器的 IP,重建容器。
 
@@ -408,7 +408,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 
 - 白名單決定「哪些裝置可以連」;「使用者」欄用來記錄這台是誰的。
 - 主檔在 NAS 的 `wifi-radius/wifi-macs.csv`,用 [`wifi-allow.sh`](#管理白名單) 改。Notion 設備總表是唯讀的鏡像，每次改完自動同步過去，不要在 Notion 改。
-- 檢查在 RADIUS 做，不在路由器：路由器的 MAC 篩選關著。
+- 檢查在 RADIUS 做，不在路由器。
 - 不在白名單的裝置在第一個封包就被拒絕，不會去問 LDAP,也不算密碼錯誤次數。
 - 拒絕的紀錄送到 NAS Syslog,等級是 notice,不會寄信:
   - 不在白名單:`Login rejected, device not in Wi-Fi allowlist: [anonymous] (client … cli MAC)`

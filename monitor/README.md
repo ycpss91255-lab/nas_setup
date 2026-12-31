@@ -142,7 +142,6 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 - NAS 本身的資源(QNAP 不適合跑 node_exporter,要用 SNMP,未查證)。
 - NAT 後面、NAS 連不進去的機器。
-- client 的 TLS + 帳號密碼(見[安全](#安全9100-只給內網使用))。
 
 ## 檔案說明
 
