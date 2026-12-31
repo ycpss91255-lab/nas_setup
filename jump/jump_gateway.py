@@ -146,9 +146,13 @@ def policy(cfg, restore):
     table = cfg["CORP_SRC_TABLE"]
     entries = [line for line in routes.splitlines() if f" table {table} " in line + " "]
     if restore or cfg["CORP_ADDR"] == "auto":
+        addr = cfg["CORP_ADDR"]
+        if addr == "auto":
+            found = re.search(r" inet ([\d.]+)/", run("ip", "-4", "-o", "addr", "show", "dev", cfg["CORP_IF"], "scope", "global"))
+            require(found, "公司側沒有 IPv4")
+            addr = found[1]
         require(len(rules) == 1 and len(rules[0]) >= 5 and rules[0][1] == "from"
-                and (rules[0][2] != "all" if cfg["CORP_ADDR"] == "auto"
-                     else rules[0][2] in (cfg["CORP_ADDR"], cfg["CORP_ADDR"] + "/32"))
+                and rules[0][2] in (addr, addr + "/32")
                 and rules[0][3:5] == ["lookup", table], "公司來源規則還原不符")
         require(any(line.startswith("default ") and f" dev {cfg['CORP_IF']} " in line + " "
                     for line in entries), "公司來源路由還原不符")

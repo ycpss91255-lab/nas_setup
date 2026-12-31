@@ -81,6 +81,9 @@ gateway_main() {
     parse "$@"; module_opts; load_config
     gateway_load
     gateway_consistent
+    if [ "$cmd" = here ] && { systemctl is-active -q lab-split-rollback.timer || systemctl is-active -q lab-split-rollback.service; } 2>/dev/null; then
+        die "setup.sh 的自動還原還沒取消,到時會拆掉公司側路由。先執行 setup.sh confirm 再切 SIM"
+    fi
     bash "$JUMP_DIR/jump-gateway.sh" --config "$GW_CONFIG" "$action"
 }
 

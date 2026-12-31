@@ -114,7 +114,7 @@ sudo bash jump/setup.sh confirm
 
 - `here` 的核心步驟和 `split-routing.sh here` 完全相同(見[使用](#使用)):先排 `ROLLBACK_MIN` 分鐘後的自動還原,依序 egress → guard → corp-route → uplink → split → corp-dns → admin-sshd,任一檢查失敗立刻還原。
 - 核心步驟完成後才做:
-  - `corp-ssh.sh install`:`ADMIN_USER` 是 `none` 時跳過。公司來源用 `--corp-nets any` 或逗號分隔的網段;沒給時沿用 `/etc/lab-corp-ssh.conf` 的設定,兩者都沒有就跳過並提示;格式不對時在任何修改之前就停止。安裝不改變目前的 `allow`/`deny`。`--dry-run` 時 sshd drop-in 還沒安裝,只列出會執行的指令。
+  - `corp-ssh.sh install`:`ADMIN_USER` 是 `none` 時跳過。公司來源用 `--corp-nets any` 或逗號分隔的網段;沒給時沿用 `/etc/lab-corp-ssh.conf` 的設定,兩者都沒有就跳過並提示;格式不對時在任何修改之前就停止。安裝不改變記錄的 `allow`/`deny`;但核心步驟會重載 `lab_guard` 與 sshd 設定,原本是 `allow` 時公司端連入會暫時關閉,完成後要再執行 `lab-corp-ssh allow`。`--dry-run` 時 sshd drop-in 還沒安裝,只列出會執行的指令。
   - `mdns-lab.sh here`:`jump/` 裡沒有 `mdns-lab.sh` 時跳過並提示。
   - 這兩步失敗時結束碼非零,但不還原網路設定;自動還原計時器也只還原核心步驟,不會動到 corp-ssh 與 mDNS。
 - **已切到 SIM 閘道時拒絕執行。** `/var/lib/lab-split/jump-gw-state` 存在(`jump-gateway.sh apply` 之後,含已 `confirm`)時,`setup.sh here`、`split-routing.sh here` 與每個模組單獨的 `here` 都會停止(含 `--dry-run`)。先執行 `jump-gateway.sh rollback` 再重跑。這個連結已失效時 `rollback` 不會刪它,確認已不在 SIM 閘道後手動刪除。`check`、`load`、`confirm`、`remove` 不受影響。
@@ -367,14 +367,16 @@ SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/R
 | confirm | 取消自動還原計時器，管理端在 strict 成功後執行。舊版已確認且計時器已停止時，重跑會先執行 `check` 的路由與 DNS 驗證（不比對雜湊），通過才補寫 `confirmed` 標記。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
 | rollback | 清除確認標記並離線還原本機設定。熱點無法上線時確認 SIM 已插回手機 |
 
-`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`(`here` 會直接拒絕執行,見[一鍵設定 setup.sh](#一鍵設定-setupsh))。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
+`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，固定 `CORP_ADDR` 時不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`(`here` 會直接拒絕執行,見[一鍵設定 setup.sh](#一鍵設定-setupsh))。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
 
 `CORP_ADDR=auto`(公司側 DHCP)時,`apply` 與 `rollback` 都不改公司 YAML、來源路由表與 `91-lab-corp-src` dispatcher,公司端連入跳板機的回程在 SIM 模式下照常;`apply` 與 `check` 會確認來源規則與路由存在。
 
-用 split-routing 接手的跳板機,用 `gateway.sh` 切換:它會先比對 `split-routing.conf` 與 `jump-gateway.conf` 的共同設定(`CORP_NETPLAN` 要指向 `/etc/netplan/60-lab-split.yaml`,`CORP_ADDR` 兩邊相同;`CORP_ADDR=none` 時 `CORP_NETPLAN` 要是 `none`),一致才呼叫已安裝的 `jump-gateway.sh`。
+用 split-routing 接手的跳板機,用 `gateway.sh` 切換:它會先比對 `split-routing.conf` 與 `jump-gateway.conf` 的共同設定(`CORP_NETPLAN` 要指向 `/etc/netplan/60-lab-split.yaml`,`CORP_ADDR` 兩邊相同;`CORP_ADDR=none` 時 `CORP_NETPLAN` 要是 `none`),一致才呼叫已安裝的 `jump-gateway.sh`。`setup.sh here` 還沒 `confirm` 時 `here` 會拒絕。`strict` 要在 `confirm` 之前執行。管理端工具固定用 `/etc/lab-split/` 的 `jump-gateway.sh`,設定改成 `auto` 前要先把那裡的 `jump_gateway.py` 換成同一版。
 
 ```bash
 sudo bash /usr/local/lib/lab-split/gateway.sh here   --config /etc/lab-split/split-routing.conf
+sudo bash /usr/local/lib/lab-split/gateway.sh check  --config /etc/lab-split/split-routing.conf
+sudo bash /usr/local/lib/lab-split/jump-gateway.sh strict
 sudo bash /usr/local/lib/lab-split/gateway.sh confirm --config /etc/lab-split/split-routing.conf
 sudo bash /usr/local/lib/lab-split/gateway.sh remove --config /etc/lab-split/split-routing.conf
 ```
