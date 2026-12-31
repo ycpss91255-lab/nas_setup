@@ -237,7 +237,6 @@ bash cleanup-ldap-user.sh --user <帳號> --nas <NAS_IP> --domain <LDAP_DOMAIN> 
 
    - 帳號在 NAS 上還沒刪的話，腳本會停止。
    - 「沒有找到 <帳號> 留下的東西」= 他沒登入過那台，或已經清過。
-   - 用過 rootless docker 的節點，`/etc/subuid`、`/etc/subgid` 裡那個 uid 的一行與 `/var/lib/rootless-docker/<uid>` 目前要手動刪(`del` 結束時會印出 uid)。
 
 ---
 
