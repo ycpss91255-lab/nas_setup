@@ -88,6 +88,7 @@ readable() { certutil -d "sql:$1" -L >/dev/null 2>&1 || { echo "  失敗    $2:�
 certs() {
     local db="$1" e pem one
     while IFS= read -r e; do
+        [ "${e#*|}" != "(NULL)" ] || continue
         pem="$(certutil -d "sql:$db" -L -n "${e#*|}" -a 2>/dev/null)" || return 1
         while [[ "$pem" == *"-----END CERTIFICATE-----"* ]]; do
             one="${pem%%-----END CERTIFICATE-----*}-----END CERTIFICATE-----"
@@ -154,6 +155,7 @@ remove_one() {
 
 check_one() {
     local name="$1" db="$2"
+    [ ! -f "$db/cert9.db" ] || readable "$db" "$name" || return 1
     if [ -f "$db/cert9.db" ] && trusted "$db" "$NICK"; then
         echo "  已信任  $name  $(certs "$db" | awk -F'|' -v n="$NICK" '$3 == n {print $1; exit}')"
         return 0

@@ -261,8 +261,10 @@ bind_sources() {
 affected_binds() {
     local sources src real hit x m u uid gid owner tests=() pr=() all=() locals=() roots=() SKIP_DIRS=("${SKIP_DIRS[@]}")
     while IFS= read -r x; do
-        IFS=: read -r _ _ uid _ < "$STATE_DIR/$x" || true
-        [[ "$uid" =~ ^[0-9]+$ ]] && tests+=(${tests[0]+-o} -uid "$uid")
+        IFS=: read -r m u uid gid hit < "$STATE_DIR/$x" || true
+        [[ "$uid" =~ ^[0-9]+$ ]] || continue
+        tests+=(${tests[0]+-o} -uid "$uid")
+        if [ "$m" = merge ] && [ "${hit##*:}" = "$u" ] && [[ "$gid" =~ ^[0-9]+$ ]]; then tests+=(-o -gid "$gid"); fi
     done < <(pending_names)
     [ ${#plan[@]} -gt 0 ] || [ ${#mplan[@]} -gt 0 ] || [ ${#tests[@]} -gt 0 ] || return 0
     sources="$(bind_sources)" || return 1
