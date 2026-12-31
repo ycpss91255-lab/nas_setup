@@ -11,7 +11,7 @@ setup() {
     touch "$R/sys/class/net/eth0/device"
     echo "default via 192.0.2.1 dev eth0 proto dhcp" > "$T/route"
     printf '1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n3: docker0    inet 198.51.100.1/24 scope global docker0\n2: eth0    inet6 fe80::10/64 scope link\n' > "$T/addrs"
-    stub ip 'case "$*" in "route show default") cat "$T/route" ;; "-o -4 addr show dev "*) [ ! -e "$T/ip-fail.${*: -1}" ] || exit 2; grep -E "^[0-9]+: ${*: -1} +inet " "$T/addrs" || true ;; "-o addr show") cat "$T/addrs" ;; *) exit 1 ;; esac'
+    stub ip 'case "$*" in "route show default") cat "$T/route" ;; "-o -4 addr show dev "*) [ ! -e "$T/ip-fail.${*: -1}" ] || exit 2; grep -E "^[0-9]+: ${*: -1} +inet " "$T/addrs" || true ;; "-o addr show") [ ! -e "$T/ip-addr-fail" ] || exit 2; cat "$T/addrs" ;; *) exit 1 ;; esac'
     stub python3 'cat > /dev/null; [ ! -e "$T/probe-fail" ] || exit 2; cat "$T/probe" 2>/dev/null; exit 0'
     export -f avahi_default allow
     hostname > "$T/avahi-name"
@@ -41,7 +41,7 @@ set_allow() { sed -i "s/^\\[server\\]\$/[server]\\nallow-interfaces=$1/" "$R/etc
 ready() { installed; set_allow eth0; }
 allow() { sed -n '/^\[server\]/,/^\[wide-area\]/p' "$R/etc/avahi/avahi-daemon.conf" 2>/dev/null | grep '^allow-interfaces=' || true; }
 restarts() { wc -l < "$T/restarts" 2>/dev/null || echo 0; }
-changed() { calls | grep -Eq '^(apt-get|systemctl (enable|restart|start|stop|mask)) '; }
+changed() { calls | grep -Eq '^(apt-get|systemctl (enable|restart|start|stop|mask|unmask)) '; }
 
 @test "mdns:全新主機安裝 avahi-daemon 與 libnss-mdns 並啟用" {
     run m here
@@ -440,4 +440,29 @@ changed() { calls | grep -Eq '^(apt-get|systemctl (enable|restart|start|stop|mas
     [ "$status" -ne 0 ]
     [[ "$output" == *"here"* ]]
     if changed; then false; fi
+}
+
+@test "mdns:[server] 最後一筆 allow-interfaces 是空的也算多筆，check 失敗" {
+    installed
+    sed -i 's/^use-ipv4=yes$/use-ipv4=yes\nallow-interfaces=eth0\nallow-interfaces=/' "$R/etc/avahi/avahi-daemon.conf"
+    run m check
+    echo "$output"
+    [ "$status" -ne 0 ]
+    run m here
+    [ "$status" -eq 0 ]
+    [ "$(allow)" = "allow-interfaces=eth0" ]
+}
+
+@test "mdns:讀不到本機位址清單時停止，不做任何變更" {
+    touch "$T/ip-addr-fail"
+    run m here
+    echo "$output"
+    [ "$status" -ne 0 ]
+    if changed; then false; fi
+}
+
+@test "mdns:查名稱時同時指定網卡名稱與位址" {
+    run m here
+    [ "$status" -eq 0 ]
+    calls | grep '^python3 ' | grep -q 'eth0 192.0.2.10'
 }

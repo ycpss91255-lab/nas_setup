@@ -19,7 +19,7 @@ case "$1" in
 esac
 exit 0'
     real_ip="$(command -v ip)"
-    stub ip "if [ \"\$*\" = \"maddr show dev corp0\" ] && [ -e \"\$T/maddr-fail\" ]; then exit 2; fi; if [ \"\$*\" = \"-o -4 addr show dev labx0\" ] && [ -e \"\$T/ip4-fail\" ]; then exit 2; fi; exec $real_ip \"\$@\""
+    stub ip "if [ \"\$*\" = \"maddr show dev corp0\" ] && [ -e \"\$T/maddr-fail\" ]; then exit 2; fi; if [ \"\$*\" = \"-o -4 addr show dev labx0\" ] && [ -e \"\$T/ip4-fail\" ]; then exit 2; fi; if [ \"\$*\" = \"-o addr show\" ] && [ -e \"\$T/ip-addr-fail\" ]; then exit 2; fi; exec $real_ip \"\$@\""
     stub python3 'cat > /dev/null; [ ! -e "$T/probe-fail" ] || exit 2; cat "$T/probe" 2>/dev/null; exit 0'
     export -f avahi_default allow
 }
@@ -357,7 +357,8 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     echo "$output"
     [ "$status" -eq 0 ]
     calls | grep '^python3 ' | grep -q -- "$(hostname).local"
-    calls | grep '^python3 ' | grep -q '192.0.2.1'
+    calls | grep '^python3 ' | grep -q 'labx0 192.0.2.1'
+    if calls | grep '^python3 ' | grep -q corp0; then false; fi
     if calls | grep '^python3 ' | grep -Eq '203\.0\.113\.(2|70)'; then false; fi
 }
 
@@ -409,6 +410,15 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
 @test "mdns-lab:here 讀實驗室網卡 IPv4 失敗時停止，不做任何變更" {
     dummy_ifaces
     touch "$T/ip4-fail"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    if calls | grep -Eq '^(apt-get|systemctl (mask|unmask|enable|restart|try-restart)) '; then false; fi
+}
+
+@test "mdns-lab:here 讀不到本機位址清單時停止，不做任何變更" {
+    dummy_ifaces
+    touch "$T/ip-addr-fail"
     run m here --config "$CONF"
     echo "$output"
     [ "$status" -ne 0 ]
