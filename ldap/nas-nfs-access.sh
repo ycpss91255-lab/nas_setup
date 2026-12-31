@@ -26,6 +26,7 @@ usage() {
   --backup-dir DIR      改之前的設定存在這裡,預設 ~/.local/state/nas-nfs-access
   --dry-run             只列出會改什麼
   --yes                 不再確認
+  --no-user-prompt      不問「NAS 帳號」,直接用 --user 或設定檔的 NAS_USER(無人值守時用)
   -h, --help            顯示這份說明
 
 add:新的每一筆照名單第一筆的選項(rw、root_squash 等);已經在名單裡的 IP 不改。
@@ -48,7 +49,7 @@ log()  { echo "==> $*"; }
 
 ACTION=""; NAS=""; IPS=(); CONFIG=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
 SSH_HOST=""; IMAGE="python:3.13-alpine"; declare -A ROOTACL=()
-OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""; BASE=""
+OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; NO_USER_PROMPT=0; WORK=""; SID=""; BASE=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
 
@@ -77,6 +78,7 @@ while [ $# -gt 0 ]; do
         --backup-dir)    BACKUP_DIR="${2:?}"; shift 2 ;;
         --dry-run)       DRY=1; shift ;;
         --yes)           YES=1; shift ;;
+        --no-user-prompt) NO_USER_PROMPT=1; shift ;;
         -h|--help)       usage 0 ;;
         *)               die "不認得的參數:$1(請看 --help)" ;;
     esac
@@ -132,7 +134,7 @@ if [ -n "$PW_FILE" ]; then
     case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "--password-file 的權限要是 600(chmod 600 $PW_FILE)" ;; esac
 fi
 command -v curl >/dev/null || die "找不到 curl"
-if prompt_user="$(tty_read "NAS 帳號${USER_NAME:+ [${USER_NAME}]}: " 0)"; then
+if [ "$NO_USER_PROMPT" = 0 ] && prompt_user="$(tty_read "NAS 帳號${USER_NAME:+ [${USER_NAME}]}: " 0)"; then
     [ -z "$prompt_user" ] || USER_NAME="$prompt_user"
 fi
 [ -n "$USER_NAME" ] || die "要給 --user(NAS 管理員帳號),或在 --config 的設定檔寫 NAS_USER"

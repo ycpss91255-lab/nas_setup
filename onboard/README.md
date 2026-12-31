@@ -34,7 +34,9 @@
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC>
 ```
 
-確認清單後輸入 `y`。腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
+確認清單後輸入 `y`。要讓整個流程不用人在旁邊輸入，加 `--yes`、`--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）；NAS 要兩步驟驗證時另外加 `--skip nfs,folders`。沒給的項目照原本的方式當場詢問。
+
+腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
 
 | 正式執行結束碼 | 下一步 |
 |---|---|
@@ -326,6 +328,9 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--from <步驟>` | 從指定步驟開始，也可指定 `add-host` 或 `nfs` |
 | `--merge-to-ldap <清單>` | 逗號分隔同名帳號，不能包含管理帳號 |
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
+| `--nas-user <帳號>` | `nfs` 那一步用這個 NAS 帳號，不再問「NAS 帳號」（交給 `nas-nfs-access.sh --no-user-prompt`） |
+| `--login-pw-file <檔案>` | `--login` 帳號的密碼檔（600，不能放在 repo 裡）。ssh 用 `SSH_ASKPASS` 從檔案帶密碼、只試一次；那一段的 sudo 也用它 |
+| `--admin-pw-file <檔案>` | 管理帳號的密碼檔（600，不能放在 repo 裡）。`admin` 那一步帳號還沒有密碼時用它設定；用管理帳號登入那一段的 sudo 也用它 |
 | `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但指紋不同時也停下，不會自動刪除。沒給時照舊由 ssh 顯示指紋並詢問 |
 | `--skip <步驟,步驟>` | 跳過這些步驟，其他照做，可用的步驟同 `--from`。`add-host`、`nfs` 由 `new-host.sh` 自己跳過，其餘交給 `onboard.sh --skip`。例如 NAS 要兩步驟驗證、這次不登入 NAS 時用 `--skip nfs,folders`，不用另外寫設定檔。停下時印出的續跑指令會帶著它 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
@@ -349,6 +354,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
 | `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
+| `--login-pw-file`、`--admin-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。sudo 的密碼先放到目標機器的暫存目錄（600），`sudo -S -v` 讀完馬上刪掉，再執行原本的 `sudo bash …`（這時 ssh 用 `-tt`） |
 | `--hostkey-fp SHA256:…` | 遠端模式第一次連線前比對主機金鑰指紋，規則同 `new-host.sh` |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |

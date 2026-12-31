@@ -27,6 +27,9 @@ usage() {
   --until STEP         做到這一步為止
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --nas-pw-file FILE   NAS 管理員(NAS_NFS_ADMIN)的密碼檔(600);沒給就當場輸入
+  --login-pw-file FILE (遠端)--login 帳號的密碼檔(600):ssh 用它登入(只試一次),那一段的 sudo 也用它;沒給就當場輸入
+  --admin-pw-file FILE 管理帳號的密碼檔(600):admin 那一步帳號還沒有密碼時用它設定,
+                       用管理帳號登入那一段的 sudo 也用它;沒給就當場輸入
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 改在 uid 前面做)
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
@@ -66,7 +69,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -79,7 +82,7 @@ parse() {
     case "${1:-}" in here|info) MODE="$1"; shift ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
-            --bind-pw-file|--one-session|--in-unit|--hostkey-fp) ;;
+            --bind-pw-file|--one-session|--in-unit|--hostkey-fp|--login-pw-file|--admin-pw-file) ;;
             --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
         esac
         case "$1" in
@@ -93,6 +96,8 @@ parse() {
             --until)         UNTIL="${2:?}"; shift 2 ;;
             --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
             --nas-pw-file)   NAS_PW_FILE="${2:?}"; shift 2 ;;
+            --login-pw-file) LOGIN_PW="${2:?}"; shift 2 ;;
+            --admin-pw-file) ADMIN_PW="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
             --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
@@ -204,7 +209,8 @@ step_cmd() {
     case "$1" in
         hostname)  CMD=(onboard/hostname.sh here --name "$NAME") ;;
         admin)     CMD=(onboard/admin-account.sh here --user "$(cfg ADMIN_USER)" --pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}" --subnet "$(cfg SUBNET)")
-                   [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
+                   [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)")
+                   [ -z "$ADMIN_PW" ] || CMD+=(--password-file "$ADMIN_PW") ;;
         tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
         apthold)   [ "$CLASS" = dgx ] || return 0
@@ -266,11 +272,11 @@ step_cmd() {
 
 check_bind_file() {
     local f opt
-    for opt in bind-pw-file nas-pw-file; do
-        f="$BIND_FILE"; [ "$opt" = bind-pw-file ] || f="$NAS_PW_FILE"
+    for opt in bind-pw-file nas-pw-file login-pw-file admin-pw-file; do
+        case "$opt" in bind-pw-file) f="$BIND_FILE" ;; nas-pw-file) f="$NAS_PW_FILE" ;; login-pw-file) f="$LOGIN_PW" ;; *) f="$ADMIN_PW" ;; esac
         [ -n "$f" ] || continue
         [ -r "$f" ] || die "讀不到 --${opt}:$f"
-        [ "$opt" != nas-pw-file ] || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
+        [ "$opt" = bind-pw-file ] || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
         case "$(stat -c %a "$f")" in 600|400) ;; *) die "--${opt} 的權限要是 600(chmod 600 $f)" ;; esac
     done
 }
@@ -519,6 +525,7 @@ here_main() {
             exit 2
         fi
         [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
+        if [ "$s" = admin ] && [ -n "$ADMIN_PW" ] && [[ "$(dirname "$ADMIN_PW")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; then rm -f "$ADMIN_PW"; fi
         [ "$IN_UNIT" -eq 0 ] || share_log
     done
     [ "$FG" -eq 0 ] || one_session_launch
@@ -604,6 +611,22 @@ run_phase() {
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
     [ "${target%@*}" = "$(cfg ADMIN_USER)" ] || SSH_OPTS+=(-o PasswordAuthentication=yes)
     [ -z "$HOSTKEY_FP" ] || hostkey_check "$target"
+    local user="${target%@*}" spw="" pre=""
+    if [ "$user" = "$(cfg ADMIN_USER)" ]; then spw="$ADMIN_PW"; elif [ "$user" = "$LOGIN" ]; then spw="$LOGIN_PW"; fi
+    if [ -n "$LOGIN_PW" ] && [ "$user" = "$LOGIN" ] && [ "$user" != "$(cfg ADMIN_USER)" ]; then
+        cat > "$WORK/askpass" <<'SH'
+#!/bin/sh
+case "$1" in *assword*) exec head -n1 "$ONBOARD_SSH_PW" ;; esac
+{ exec 3<>/dev/tty; } 2>/dev/null || exit 1
+printf '%s ' "$1" >&3
+IFS= read -r a <&3
+printf '%s\n' "$a"
+SH
+        chmod 700 "$WORK/askpass"
+        export SSH_ASKPASS="$WORK/askpass" SSH_ASKPASS_REQUIRE=force ONBOARD_SSH_PW
+        ONBOARD_SSH_PW="$(readlink -f "$LOGIN_PW")"
+        SSH_OPTS+=(-o NumberOfPasswordPrompts=1)
+    fi
     local ts=0 mon=0 gpu=0 staged=0
     phase_has tailscale "$from" "$until" && ts=1
     phase_has monitor "$from" "$until" && mon=1
@@ -629,6 +652,11 @@ run_phase() {
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
     if [ -n "$(ldap_ca_file)" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/ldap-ca.pem" < "$(ldap_ca_file)"; args+=(--ldap-ca "$rd/ldap-ca.pem"); fi
     if [ "$bind" -eq 1 ]; then ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
+    if [ -n "$ADMIN_PW" ] && phase_has admin "$from" "$until"; then ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/admin.pw" < "$ADMIN_PW"; args+=(--admin-pw-file "$rd/admin.pw"); fi
+    if [ -n "$spw" ]; then
+        ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/sudo.pw" < "$spw"
+        pre="{ sudo -S -v < $rd/sudo.pw; r=\$?; rm -f $rd/sudo.pw; [ \$r -eq 0 ]; } && "
+    fi
     [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
     [ -z "$from" ] || args+=(--from "$from")
     [ -z "$until" ] || args+=(--until "$until")
@@ -642,7 +670,9 @@ run_phase() {
     fi
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
     local rc=0
-    ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
+    local tt=-t
+    [ -z "$spw" ] || tt=-tt
+    ssh "$tt" "${SSH_OPTS[@]}" "$target" "${pre}sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
     if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
         PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
@@ -653,6 +683,7 @@ run_phase() {
     fi
     [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
+    unset SSH_ASKPASS SSH_ASKPASS_REQUIRE ONBOARD_SSH_PW
 }
 
 hostkey_check() {
@@ -661,7 +692,7 @@ hostkey_check() {
     hn="$(awk '$1=="hostname"{print $2; exit}' <<< "$g")"; port="$(awk '$1=="port"{print $2; exit}' <<< "$g")"
     alias="$(awk '$1=="hostkeyalias"{print $2; exit}' <<< "$g")"; kh="$(awk '$1=="userknownhostsfile"{print $2; exit}' <<< "$g")"
     [ -n "$hn" ] && [ -n "$kh" ] || die "讀不到 ${target} 的 ssh 設定(hostname、userknownhostsfile)"
-    kh="$(home_path "$kh")"; name="${alias:-$hn}"; [ "${port:-22}" = 22 ] || name="[${name}]:${port}"
+    kh="$(home_path "$kh")"; name="$hn"; [ "${port:-22}" = 22 ] || name="[${hn}]:${port}"; [ -z "$alias" ] || name="$alias"
     SSH_OPTS+=(-o StrictHostKeyChecking=yes)
     if [ -f "$kh" ] && known="$(ssh-keygen -F "$name" -f "$kh" 2>/dev/null | grep -v '^#')" && [ -n "$known" ]; then
         fps="$(ssh-keygen -lf - <<< "$known" 2>/dev/null | awk '{print $2}')"

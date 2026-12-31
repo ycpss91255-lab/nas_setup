@@ -34,6 +34,11 @@ usage() {
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
   --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 那一步當場輸入
+  --nas-user USER          nfs 那一步用這個 NAS 帳號,不再問「NAS 帳號」
+  --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就當場輸入
+  --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
+                           沒給就當場輸入。密碼檔都給、加 --yes 時,整個流程不用人在旁邊輸入(NAS 要兩步驟驗證時
+                           另外加 --skip nfs,folders)
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
@@ -58,7 +63,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(dirname "$(dirname "$SELF")")"
 ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
-CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
+CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; NAS_USER=""; LOGIN_PW=""; ADMIN_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
 DRY=0; YES=0; WAIT=180
 NAMES=(); MACS=(); KEEP=()
 declare -A CUR=() RIP=() A=() HFP=()
@@ -81,6 +86,9 @@ while [ $# -gt 0 ]; do
         --add-host-config) AH_CONF="${2:?--add-host-config 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --bind-pw-file)    BIND="${2:?--bind-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --nas-pw-file)     NAS_PW="${2:?--nas-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --nas-user)        NAS_USER="${2:?--nas-user 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --login-pw-file)   LOGIN_PW="${2:?--login-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --admin-pw-file)   ADMIN_PW="${2:?--admin-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --merge-to-ldap)   MERGE="${2:?--merge-to-ldap 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --renew-wait)      WAIT="${2:?--renew-wait 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --dry-run)         DRY=1; shift ;;
@@ -113,7 +121,8 @@ for n in "${!CUR[@]}"; do
     [[ " ${NAMES[*]} " == *" $n "* ]] || die "--current-ip 的 $n 不在這次的主機裡"
     [[ "${CUR[$n]}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--current-ip 的 IP 不正確:${CUR[$n]}"
 done
-for f in "$BIND" "$NAS_PW"; do
+[ -z "$NAS_USER" ] || [[ "$NAS_USER" =~ ^[A-Za-z0-9._-]+$ ]] || die "--nas-user 不正確:$NAS_USER"
+for f in "$BIND" "$NAS_PW" "$LOGIN_PW" "$ADMIN_PW"; do
     [ -n "$f" ] || continue
     [ -r "$f" ] || die "讀不到密碼檔:$f"
     for d in "$REPO" "$ROOT"; do
@@ -217,6 +226,8 @@ ob() {
     local a=(--config "$CONFIG" --host "$n" --class "$CLASS" --name "$n" --no-nfs-allow "$@")
     [ -z "$MERGE" ] || a+=(--merge-to-ldap "$MERGE")
     [ -z "$BIND" ] || a+=(--bind-pw-file "$BIND")
+    [ -z "$LOGIN_PW" ] || a+=(--login-pw-file "$LOGIN_PW")
+    [ -z "$ADMIN_PW" ] || a+=(--admin-pw-file "$ADMIN_PW")
     [ -z "$OB_SKIP" ] || a+=(--skip "$OB_SKIP")
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
 }
@@ -297,6 +308,7 @@ if in_range nfs; then
             a=(add --config "$AH_CONF" --share "$SHARES")
             for ip in "${miss[@]}"; do a+=(--ip "$ip"); done
             [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
+            [ -z "$NAS_USER" ] || a+=(--user "$NAS_USER" --no-user-prompt)
             a+=(--yes)
             rc=0; bash "$ROOT/ldap/nas-nfs-access.sh" "${a[@]}" || rc=$?
             [ "$rc" -eq 0 ] || stop_at nfs "NAS 的 NFS 允許名單沒有改成功(結束碼 $rc),看上面的訊息"
