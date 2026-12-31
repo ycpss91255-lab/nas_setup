@@ -19,7 +19,7 @@ foreach ($adapter in Get-NetAdapter -Physical) {
     if ($permanent -and $permanent -ne $current) { $line += "  Permanent MAC: $permanent" }
     if ($wifi) { $line += '  <== Wi-Fi' }
     $report += $line
-    $screen += $line.Replace(' (Wi-Fi) MAC: ', ' （無線網卡）MAC 位址：').Replace(' (Wired) MAC: ', ' （有線）MAC 位址：').Replace('  Permanent MAC: ', '  永久 MAC 位址：').Replace('  <== Wi-Fi', '  <== 無線網卡')
+    $screen += $line.Replace(' (Wi-Fi) MAC: ', ' （無線網卡）MAC 位址：').Replace(' (Wired) MAC: ', ' （有線）MAC 位址：').Replace('  Permanent MAC: ', '  永久 MAC 位址：') -replace '  <== Wi-Fi$', '  <== 無線網卡'
 }
 
 foreach ($dir in (Split-Path -Parent $PSScriptRoot), [Environment]::GetFolderPath('DesktopDirectory'), $HOME) {
