@@ -50,7 +50,7 @@ Wi-Fi MAC 白名單：裝置的 MAC 在名單上，而且用有效的 LDAP 帳�
   從讀取到寫回之間，NAS 上的名單被別人改過、或別人正在修改時停止，重跑一次即可。
   新名單傳到 NAS 後先核對內容，傳送不完整時不寫入。設定資料夾或 backup 其他帳號可寫、是符號連結時停止。
   docker 從 PATH 或 Container Station 的套件設定找，不會到共用資料夾裡找。
-  內容沒有變動時不寫檔、不重新啟動。重新啟動要確認容器真的重新啟動並出現 Ready,
+  除了 restore，內容沒有變動時不寫檔、不重新啟動。重新啟動要確認容器真的重新啟動並出現 Ready,
     否則還原舊檔再啟動一次。寫入後還沒確認就中斷時，重跑同一個指令會再套用一次。
   Notion 同步失敗時 NAS 上的修改仍然有效，照提示修好後跑 sync-to-notion。
   sync-to-notion 只從 NAS 上的主檔同步;同一時間只有一個同步，拿到同步鎖、等修改完成後重新讀 NAS 的名單。
@@ -397,12 +397,17 @@ mv -f "$lk/pending" "$p"
 case "$cmd" in
     mode) mv -f "$lk/new" "$m" ;;
     migrate | restore)
+        list_first=0
+        if [ "$cmd" = restore ] && [ "$mode" = report ]; then
+            mv -f "$lk/new" "$f"
+            list_first=1
+        fi
         if [ "$mode" = missing ]; then rm -f "$m"; else
             printf 'WIFI_MAC_MODE=%s\n' "$mode" > "$lk/mode"
             chmod 600 "$lk/mode"
             mv -f "$lk/mode" "$m"
         fi
-        mv -f "$lk/new" "$f"
+        if [ "$list_first" = 0 ]; then mv -f "$lk/new" "$f"; fi
         ;;
     *) mv -f "$lk/new" "$f" ;;
 esac
