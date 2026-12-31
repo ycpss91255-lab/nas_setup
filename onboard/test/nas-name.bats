@@ -323,6 +323,20 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     [ "$status" -eq 2 ]
     [ "$(grep -c " $OLD:/" "$T/state/mounts")" -eq 3 ]
     [ "$(snap)" = "$before" ]
+    cmp /etc/fstab "$T/state/loaded"
+}
+
+@test "nas-name:fstab 是符號連結時,補換掛載失敗不會清空它" {
+    run go --no-remount
+    before="$(sha256sum < /etc/fstab)"; mount_file="$T/fstab.real"
+    stub cp 'args=(); for a; do [ "$a" != /etc/fstab ] || a="'"$T"'/fstab.link"; args+=("$a"); done; exec /usr/bin/cp "${args[@]}"'
+    /usr/bin/cp /etc/fstab "$mount_file"; ln -s "$mount_file" "$T/fstab.link"
+    : > "$T/state/nomount-lab-share"
+    stub mv 'rm -f "'"$T"'/fstab.real"; exec /usr/bin/mv "$@"'
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(sha256sum < /etc/fstab)" = "$before" ]
+    [ -s /etc/fstab ]
 }
 
 @test "nas-name:備份寫不進去時停止,fstab 不變、掛載不動" {
