@@ -299,11 +299,11 @@ check_links() {
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(Linux 115 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
+@test "repo 的說明夠短(Linux 116 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
         max=90
-        [ "$f" = Linux/連線說明-Linux.md ] && max=115
+        [ "$f" = Linux/連線說明-Linux.md ] && max=116
         [ "$(wc -l < "$GUIDE/$f")" -le "$max" ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
@@ -530,13 +530,32 @@ LINUX_VERBS='打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線
     run grep -nE '\]\(https?://|!\[' "$doc"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     [ ! -e "$GUIDE/Linux/images" ]
-    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/最後//g' | grep -E '，|,|、|；|;|。.|然後|並|再|後|接著|→.*→'" _ "$doc"
-    [ -z "$output" ] || { echo "$output"; false; }
+    run linux_list_multi_action "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    for change in \
+        '/^## 圖形介面設定$/a - 打開設定，按「連線」。' \
+        '/^## 圖形介面設定$/a - 打開設定' \
+        '0,/^1\. 選「否」。$/s//- 選「否」。/'; do
+        sed "$change" "$doc" > "$T/bad.md"
+        run linux_list_multi_action "$T/bad.md"
+        [ "$status" -eq 0 ] || { echo "沒抓到：$change"; false; }
+    done
+}
+
+linux_list_multi_action() {
+    local line body n bad=1
     while IFS= read -r line; do
-        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（不要刪掉網路）//g' <<< "$line")"
+        body="$(LC_ALL=C.UTF-8 sed -E 's/\]\([^)]*\)/]/g; s/「[^」]*」//g; s/`[^`]*`//g; s/（不要刪掉網路）//g' <<< "$line")"
+        if sed 's/最後//g' <<< "$body" | grep -qE '，|,|、|；|;|。.|然後|並|再|後|接著|→.*→'; then
+            echo "一行串接多個動作：$line"; bad=0
+        fi
         n="$(LC_ALL=C.UTF-8 grep -oE "$LINUX_VERBS" <<< "$body" | wc -l)"
-        [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; false; }
-    done < <(grep -E '^ *[0-9]+\. ' "$doc")
+        [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; bad=0; }
+        if LC_ALL=C.UTF-8 grep -qE "^ *[-*+] ($LINUX_VERBS)" <<< "$body"; then
+            echo "步驟要用編號清單：$line"; bad=0
+        fi
+    done < <(grep -E '^ *([0-9]+\.|[-*+]) ' "$1")
+    return "$bad"
 }
 
 linux_extra_multi_action() {
@@ -743,7 +762,7 @@ PY
     done
     linux="$GUIDE/Linux/連線說明-Linux.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$linux")"
-    [ "$(sed -n '/^放 CA 憑證：$/,/^14\. /p; /^14\. /{n;p;n;p;}' <<< "$gui")" = '放 CA 憑證：
+    [ "$(sed -n '/^放 CA 憑證：$/,/^15\. /p; /^15\. /{n;p;n;p;}' <<< "$gui")" = '放 CA 憑證：
 - 其他電腦：
   1. 打開檔案管理員。
   2. 按 Ctrl+H 顯示隱藏資料夾。
@@ -761,13 +780,14 @@ PY
 5. CA certificate 選「從文件中選擇...」。
 6. 按 Ctrl+L。
 7. 輸入下表 CA certificate 欄的路徑。
-8. 按「連線」存檔。
-9. 跳出密碼視窗或失敗訊息時按「取消」（不要刪掉網路）。
-10. 點 `YOUR_SSID` 旁的齒輪。
-11. 點「身分」分頁。
-12. 「複製的 MAC 位址」選「永久」。
-13. 按「套用」。
-14. 連線到 `YOUR_SSID`。
+8. 按「開啟」。
+9. 按「連線」存檔。
+10. 跳出密碼視窗或失敗訊息時按「取消」（不要刪掉網路）。
+11. 點 `YOUR_SSID` 旁的齒輪。
+12. 點「身分」分頁。
+13. 「複製的 MAC 位址」選「永久」。
+14. 按「套用」。
+15. 連線到 `YOUR_SSID`。
 
 顯示已連線就完成。' ]
     manual="$(sed -n '/^## 用指令設定$/,/^連線時如果跳出/p' "$linux")"
