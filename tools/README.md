@@ -103,7 +103,7 @@ tools/stage-image.sh remove --nas <SSH 目標> --dry-run <功能>/images.lock
 tools/stage-image.sh remove --nas <SSH 目標> <功能>/images.lock
 ```
 
-確認後（加 `-y` 略過詢問），`remove` 只對 NAS 上 Image ID 和 lock 相同的 `name:tag` 執行 `docker rmi`，不加 `-f`。找不到 tag 或 ID 不同時會提示並跳過。查詢失敗會立即停止。若容器仍在使用映像檔等原因導致 Docker 拒絕移除，腳本會印出原因，繼續處理其他 tag，最後以結束碼 1 結束。
+確認後（加 `-y` 略過詢問），`remove` 會再次比對 NAS 上 `name:tag` 的 Image ID 和 lock。找不到 tag 或 ID 不同時會提示並跳過。ID 相同時，先用 `docker ps -a -q --filter ancestor=<Image ID>` 查詢，連已停止的容器也算。只要有容器使用該 ID，即使有多個 tag，也會保留該 tag 並列出容器 ID。沒有容器使用時才執行 `docker rmi name:tag`，不加 `-f`。查詢失敗會立即停止。映像檔使用中或移除失敗時會繼續處理其他 tag，最後以結束碼 1 結束。
 
 要回到舊版，切到舊的 Git 版本，用該版的 `images.lock` [再搬一次](#搬到-nas)，再重新部署服務。未納入 Git 的檔案可從 NAS 快照還原。
 

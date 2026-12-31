@@ -137,6 +137,15 @@ if [ "$MODE" = remove ]; then
     for i in "${TODO[@]}"; do
         matches_lock "$i" || continue
         ref="${LOCK_REFS[$i]}"
+        if ! containers="$(remote "'$DOCKER' ps -a -q --filter 'ancestor=${LOCK_IDS[$i]}'")"; then
+            echo "查詢 NAS 上使用 $ref 的容器失敗" >&2
+            exit 1
+        fi
+        if [ -n "$containers" ]; then
+            echo "保留 $ref，仍有容器使用該映像檔：$containers" >&2
+            failed=1
+            continue
+        fi
         if ! remote "'$DOCKER' rmi '$ref'"; then
             echo "NAS 上的 $ref 移除失敗" >&2
             failed=1

@@ -177,9 +177,9 @@ bash log-forwarder/deploy.sh remove --nas <SSH 目標>
 
 確認後（加 `-y` 略過詢問），`remove` 會依序執行以下步驟。部署目錄不存在時會提示沒有部署，重跑也安全。
 
-1. 有 `compose.yaml` 就執行 `docker compose down`。失敗時立即停止，保留所有檔案。
-2. 刪除 `compose.yaml`、`fluent-bit.yaml`、`docker-meta.lua`、`.env`、這四個檔案的 `.<檔名>.new` 暫存檔和 `.redeploy-pending`。
-3. 只在目錄為空時刪除 `state/` 和部署目錄。留下的檔案與目錄會列出來。
+1. 有 `compose.yaml` 時，確認它是一般檔案、不是符號連結，且有 `container_name: log-forwarder` 這一行，才執行 `docker compose down`。檢查或停止失敗時保留所有檔案。
+2. 沒有 `compose.yaml` 時會提示未停止容器。目錄內至少要有 `fluent-bit.yaml`、`docker-meta.lua`、`.redeploy-pending` 或符合 `.*.new` 的檔案，否則列出內容後停止，連 `.env` 也會保留。
+3. 先刪除 `.env` 和空的 `state/`，再清除四個部署檔對應的 `.<檔名>.new` 暫存檔、`fluent-bit.yaml`、`docker-meta.lua`、`.redeploy-pending`，最後刪除 `compose.yaml`。中斷後可重跑。部署目錄空了才會刪除，否則列出留下的內容。
 
 要回到舊版，切到舊的 Git 版本，依該版的 `images.lock` 搬回映像檔，再用原本的參數重跑 `deploy.sh`。未納入 Git 的檔案（例如 `state/tail.db`）可從 NAS 快照還原。
 

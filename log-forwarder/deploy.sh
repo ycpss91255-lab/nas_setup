@@ -100,8 +100,9 @@ confirm() {
 remote() { "${SSH_CMD[@]}" "$NAS" "$@" </dev/null; }
 upload() { "${SSH_CMD[@]}" "$NAS" "$@"; }
 
+FIND_DOCKER='p="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)"; [ -n "$p" ] && [ -x "$p/bin/docker" ] && echo "$p/bin/docker"'
 find_docker() {
-    DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)"; [ -n "$p" ] && [ -x "$p/bin/docker" ] && echo "$p/bin/docker"')" || true
+    DOCKER="$(remote "$FIND_DOCKER")" || true
     [ -n "$DOCKER" ] || { echo "NAS 上找不到 Container Station 的 docker,請先安裝 Container Station" >&2; exit 1; }
 }
 
@@ -124,18 +125,35 @@ if [ "$REMOVE" -eq 1 ]; then
     fi
     echo "移除 $NAS 上 $REMOTE_DIR 的部署檔案，有 compose.yaml 就先停止並移除容器"
     confirm
-    find_docker
     remote "
         set -e
         [ ! -L '$REMOTE_DIR' ] && cd '$REMOTE_DIR' && [ -O . ] || exit 1
-        if [ -f compose.yaml ]; then
-            LOG_FORWARDER_DIR='$REMOTE_DIR' '$DOCKER' compose -f compose.yaml down
+        if [ -L compose.yaml ] || [ -e compose.yaml ]; then
+            if [ -L compose.yaml ] || [ ! -f compose.yaml ] ||
+                ! grep -Eq '^[[:space:]]*container_name:[[:space:]]+log-forwarder[[:space:]]*$' compose.yaml; then
+                echo '無法確認 compose.yaml 屬於 log-forwarder，停止操作' >&2
+                exit 1
+            fi
+            docker=\$($FIND_DOCKER) || { echo '找不到 Container Station 的 docker' >&2; exit 1; }
+            LOG_FORWARDER_DIR='$REMOTE_DIR' \"\$docker\" compose -f compose.yaml down
+        else
+            echo '沒有 compose.yaml,未停止容器'
+            known=no
+            for f in fluent-bit.yaml docker-meta.lua .redeploy-pending .*.new; do
+                if [ -f \"\$f\" ]; then known=yes; break; fi
+            done
+            if [ \"\$known\" = no ]; then
+                echo '無法確認是 log-forwarder 部署，保留以下內容：' >&2
+                ls -A
+                exit 1
+            fi
         fi
-        for f in ${UPLOADS[*]}; do
-            rm -f \"\$f\" \".\$f.new\"
-        done
-        rm -f .redeploy-pending
+        rm -f .env
         rmdir state 2>/dev/null || true
+        for f in ${UPLOADS[*]}; do
+            rm -f \".\$f.new\"
+        done
+        rm -f fluent-bit.yaml docker-meta.lua .redeploy-pending compose.yaml
         remaining=\$(ls -A)
         if [ -n \"\$remaining\" ]; then
             echo '保留 $REMOTE_DIR 裡的檔案與目錄：'

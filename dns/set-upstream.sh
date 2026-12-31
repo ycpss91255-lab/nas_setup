@@ -52,28 +52,39 @@ replace_corefile() {
     mv -f "$2" "$COREFILE"
 }
 
+restart_failed() {
+    if [ "$RESTORE" -eq 1 ]; then
+        die "$1，檔案已還原，備份保留於 $bak，請排除問題後重跑 restore"
+    fi
+    die "$1，請查看容器紀錄，要還原就把 $bak 複製回 $COREFILE 再重新啟動"
+}
+
 restart() {
     [ "$RESTART" -eq 1 ] || { echo "沒有重新啟動;要生效請重新啟動 $CONTAINER 容器"; return 0; }
     DOCKER="$(command -v docker || true)"
     if [ -z "$DOCKER" ]; then
         for d in /share/*/.qpkg/container-station/bin/docker; do [ -x "$d" ] && DOCKER="$d" && break; done
     fi
-    [ -n "$DOCKER" ] || die "找不到 docker;檔案已經改好，請在 Container Station 重新啟動 $CONTAINER"
+    [ -n "$DOCKER" ] || restart_failed "找不到 docker;檔案已經改好，請在 Container Station 重新啟動 $CONTAINER"
     state() { "$DOCKER" inspect -f '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$CONTAINER"; }
-    before="$(state | awk '{print $3}')"
-    "$DOCKER" restart "$CONTAINER" >/dev/null
+    before="$(state)" || restart_failed "查詢 $CONTAINER 狀態失敗"
+    "$DOCKER" restart "$CONTAINER" >/dev/null || restart_failed "重新啟動 $CONTAINER 失敗"
     sleep 5
-    now="$(state)"
-    [ "$now" = "running false $before" ] \
-        || die "$CONTAINER 沒有在跑;看容器紀錄，要還原就把 $bak 複製回 $COREFILE 再重新啟動"
+    now="$(state)" || restart_failed "查詢 $CONTAINER 狀態失敗"
+    [ "$now" = "running false ${before##* }" ] || restart_failed "$CONTAINER 沒有在跑"
     echo "$CONTAINER 已重新啟動"
 }
 
+export LC_ALL=C
+digit='[0-9]'
+pair="$digit$digit"
+char='[a-zA-Z0-9]'
+suffix="$char$char$char$char$char$char"
 if [ "$RESTORE" -eq 1 ]; then
     bak=""
     set +f
-    for f in "$COREFILE".bak-*; do
-        [ -f "$f" ] && bak="$f"
+    for f in "$COREFILE".bak-$pair$pair$pair$pair-$pair$pair$pair-$suffix; do
+        [ ! -L "$f" ] && [ -f "$f" ] && [ -s "$f" ] && bak="$f"
     done
     set -f
     [ -n "$bak" ] || die "找不到 $COREFILE 的備份"
@@ -111,8 +122,8 @@ n="$(awk "function fwd() { c++ } function out() { } $ROOT END { print c + 0 }" "
 [ "$n" -eq 1 ] || die "$COREFILE 的 . { } 區塊要剛好有一行 forward(現在 $n 行),請手動確認"
 
 tmp="$(mktemp "$COREFILE.new.XXXXXX")"
-bak=""
-trap 'rm -f "$tmp" "$tmp.p"' EXIT
+backup_tmp=""
+trap 'rm -f "$tmp" "$tmp.p" "$backup_tmp"' EXIT
 awk -v up="$list" '
 function fwd(  lead, tail, i) {
     match($0, /^[[:space:]]*/); lead = substr($0, 1, RLENGTH)
@@ -132,8 +143,18 @@ if [ "$DRY" -eq 1 ]; then
     exit 0
 fi
 
-bak="$(mktemp "$COREFILE.bak-$(date +%Y%m%d-%H%M%S)-XXXXXX")"
-cp -p "$COREFILE" "$bak"
+backup_tmp="$(mktemp "$COREFILE.backup.XXXXXX")"
+cp -p "$COREFILE" "$backup_tmp"
+set +f
+while :; do
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    set -- "$COREFILE.bak-$stamp-"$suffix
+    [ -e "$1" ] || [ -L "$1" ] || break
+    sleep 1
+done
+set -f
+bak="$COREFILE.bak-$stamp-${backup_tmp##*.}"
+mv "$backup_tmp" "$bak"
 replace_corefile "$tmp" "$tmp.p"
 echo "已改好 $COREFILE(備份 $bak)"
 
