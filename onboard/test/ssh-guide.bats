@@ -21,7 +21,11 @@ done
 dest="$1"
 shift
 case "$dest" in
-    host-nas) echo "$dest" >> "$T/connections"; PATH="$T/remote:$PATH" exec sh -c "$*" ;;
+    host-gid) cat "$T/groups" ;;
+    host-nas)
+        echo "$dest" >> "$T/connections"
+        echo "$*" >> "$T/nas-command"
+        PATH="$T/remote:$PATH" exec sh -c "$*" ;;
     dest-x|dest-y)
         cat > "$T/$dest.stdin"
         cat "$T/$dest.conf" ;;
@@ -262,6 +266,37 @@ check_access() {
     check_access b 4102
     [ "$(cat "$T/dest/old/連線說明.md")" = keep ]
     [ ! -e "$T/dest/old/連線說明.pdf" ]
+}
+
+@test "publish --gid-host 一次查詢所有群組，NAS 指令直接使用數字 gid" {
+    nas
+    printf 'grp-b:x:5202:\ngrp-a:x:5201:\n' > "$T/groups"
+    run publish --gid-host host-gid --admin-group grp-admin
+    [ "$status" -eq 0 ]
+    [ "$(grep -F host-gid "$T/ssh")" = "-o BatchMode=yes -- host-gid getent group 'grp-a' 'grp-b'" ]
+    grep -Fq 5201 "$T/nas-command"
+    grep -Fq 5202 "$T/nas-command"
+    ! grep -Fq getent "$T/nas-command" || false
+    check_access team-1 5201
+    check_access b 5202
+}
+
+@test "publish --gid-host 缺少一個群組時失敗且不連 NAS" {
+    nas
+    echo 'grp-a:x:5201:' > "$T/groups"
+    run publish --gid-host host-gid
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/ssh")" = "-o BatchMode=yes -- host-gid getent group 'grp-a' 'grp-b'" ]
+    [ ! -e "$T/connections" ]
+}
+
+@test "publish --dry-run --gid-host 不連線，列出查詢指令與各代號的 gid 佔位" {
+    nas
+    run publish --dry-run --gid-host host-gid
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/ssh" ]
+    grep -E 'host-gid.*getent group.*grp-a.*grp-b' <<< "$output"
+    [[ "$output" == *'<gid:team-1>'* && "$output" == *'<gid:b>'* ]]
 }
 
 @test "publish 查不到 gid 就停止，不以群組名稱替代" {
