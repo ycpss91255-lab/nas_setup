@@ -227,6 +227,14 @@ def api(method, params):
     raise RuntimeError(f"unexpected {method}")
 
 
+def edit_objects(variable):
+    for obj, edits in json.loads(os.environ.get(variable, "{}")).items():
+        for ident, fields in edits.items():
+            row = next(r for r in seed[obj] if r[IDS[obj][:-1]] == ident)
+            for field, entries in fields.items():
+                row[field].extend(entries)
+
+
 def main():
     global mod
     script, output, *args = sys.argv[1:]
@@ -266,6 +274,7 @@ def main():
             result["initial"] = snapshot()
             try:
                 mod.main()
+                edit_objects("FAKE_EDIT_BETWEEN")
                 mod.main()
             except mod.ApiError as e:
                 if str(e) != "injected failure":
@@ -279,11 +288,7 @@ def main():
             if os.path.isfile(path):
                 with open(path) as f:
                     result["saved"] = json.load(f)
-            for obj, edits in json.loads(os.environ.get("FAKE_EDIT", "{}")).items():
-                for ident, fields in edits.items():
-                    row = next(r for r in seed[obj] if r[IDS[obj][:-1]] == ident)
-                    for field, entries in fields.items():
-                        row[field].extend(entries)
+            edit_objects("FAKE_EDIT")
             if os.environ.get("FAKE_PROVISION"):
                 for user in seed["user"]:
                     if user["userdirectoryid"] != "0":
@@ -297,6 +302,8 @@ def main():
                 with open(mod.CONFIG, "w") as f:
                     f.write("SELF_UNLINK=Other\n")
             result["remove_start"] = len(calls)
+            if os.environ.get("FAKE_REMOVE_FAIL"):
+                os.environ["FAKE_FAIL"] = os.environ["FAKE_REMOVE_FAIL"]
             sys.argv = [script, "remove"]
         mod.main()
     except mod.ApiError as e:

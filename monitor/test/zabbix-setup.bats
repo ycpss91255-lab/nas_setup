@@ -243,8 +243,10 @@ existing_directory() {
         "port":"636","base_dn":"dc=example","search_attribute":"cn","bind_dn":"uid=reader,ou=people,dc=example,dc=com","bind_password":"bind",
         "start_tls":"0","group_basedn":"dc=example","group_name":"cn","group_member":"member",
         "group_filter":"(member=%{user})","user_username":"uid","provision_status":"1",
-        "provision_groups":[{"name":"example","roleid":"1","user_groups":[{"usrgrpid":"9"}]}]}],
-      "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},{"userid":"17","username":"other","userdirectoryid":"16","roleid":"1","usrgrps":[{"usrgrpid":"9"}]}]}'
+        "provision_groups":[{"name":"example","roleid":"1","user_groups":[{"usrgrpid":"9"}]}]},
+        {"userdirectoryid":"18","name":"Other","idp_type":"1"}],
+      "user":[{"userid":"1","username":"Admin","userdirectoryid":"0"},{"userid":"17","username":"other","userdirectoryid":"16","roleid":"1","usrgrps":[{"usrgrpid":"9"}]},
+        {"userid":"19","username":"external","userdirectoryid":"18","roleid":"1","usrgrps":[{"usrgrpid":"9"}]}]}'
 }
 
 @test "setup 同名 LDAP 目錄 bind_dn 相同但主機不同，移除時還原主機與密碼" {
@@ -352,4 +354,43 @@ expected[0]['pages'][0]['widgets'][0]['fields'].pop(0)
 assert d['state']['dashboard']==expected and find('host.delete')"
     [[ "$output" == *error* ]]
     [ -s "$SETUP_STATE" ]
+}
+
+@test "setup 重跑後移除仍保留兩次套用之間新增的主機巨集" {
+    write_team
+    export FAKE_ROUNDTRIP=1
+    export FAKE_OBJECTS='{"hostgroup":[{"groupid":"12","name":"Nodes/team"}],
+      "host":[{"hostid":"13","host":"node-1","hostgroups":[],"parentTemplates":[],"macros":[]}]}'
+    export FAKE_EDIT_BETWEEN='{"host":{"13":{"hostgroups":[{"groupid":"12"}],
+      "macros":[{"macro":"{$KEEP}","value":"manual"}]}}}'
+    run_setup
+    [ "$status" -eq 0 ]
+    q "import os
+calls=calls[:d['remove_start']]
+updates=find('host.update',hostid='13')
+manual=json.loads(os.environ['FAKE_EDIT_BETWEEN'])['host']['13']['macros'][0]
+assert len(updates)==2 and manual in updates[1]['macros']
+expected=d['initial']
+expected['host'][0]['macros'].append(manual)
+assert d['exit']==0 and d['state']==expected, d['state']['host']"
+}
+
+@test "setup remove 的 user.provision 失敗時回傳 1 並保留狀態檔" {
+    existing_directory
+    export FAKE_REMOVE_FAIL=user.provision
+    run_setup
+    [ "$status" -eq 0 ]
+    q "calls=calls[d['remove_start']:]
+assert ['17'] in find('user.provision')
+assert d['exit']==1, d['exit']"
+    [ -s "$SECRETS_DIR/state/setup.json" ]
+}
+
+@test "setup remove 只重新佈建被修改目錄的既有帳號" {
+    existing_directory
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0
+calls=calls[d['remove_start']:]
+assert find('user.provision')==[['17']], find('user.provision')"
 }

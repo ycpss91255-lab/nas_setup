@@ -149,3 +149,19 @@ expected=d['initial']
 expected['user'][0]['medias'].extend(json.loads(os.environ['FAKE_EDIT'])['user']['1']['medias'])
 assert d['state']==expected, d['state']['user']"
 }
+
+@test "alert 重跑後移除仍保留兩次套用之間新增的 Admin 通知媒體" {
+    export FAKE_ROUNDTRIP=1
+    printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"mediatype":[{"mediatypeid":"7","name":"Email","status":"0"}]}'
+    export FAKE_EDIT_BETWEEN='{"user":{"1":{"medias":[
+      {"mediatypeid":"7","sendto":"second-admin","active":"0","severity":"63","period":"1-7,00:00-24:00"}]}}}'
+    run_script alert syslog
+    q "import os
+manual=json.loads(os.environ['FAKE_EDIT_BETWEEN'])['user']['1']['medias'][0]
+updates=[c['params'] for c in d['calls'][:d['remove_start']] if c['method']=='user.update']
+assert len(updates)==2 and manual in updates[1]['medias']
+expected=d['initial']
+expected['user'][0]['medias'].append(manual)
+assert d['state']==expected, d['state']['user']"
+}
