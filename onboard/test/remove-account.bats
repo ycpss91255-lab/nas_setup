@@ -9,13 +9,13 @@ setup() {
     printf '#!/bin/bash\necho "admin-account.sh $*" >> %s/log/calls\nexit "$(cat %s/admin-rc 2>/dev/null || echo 0)"\n' "$T" "$T" > "$T/onb/admin-account.sh"
     stub pkill 'exit 1'
     useradd -m -s /bin/bash installer
-    useradd -M ldapuser
+    printf '#!/bin/bash\nif [ "$1 $2" = "passwd ldapuser" ]; then echo "ldapuser:*:20001:20001::/home/ldapuser:/bin/bash"; exit 0; fi\nexec /usr/bin/getent "$@"\n' > "$T/bin/getent"; chmod +x "$T/bin/getent"
     setup_done
 }
 teardown() {
     setup_ok || return 0
     userdel -r installer 2>/dev/null || true
-    userdel ldapuser 2>/dev/null || true
+    userdel localonly 2>/dev/null || true
     common_teardown
 }
 r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
@@ -69,4 +69,23 @@ r() { bash "$T/onb/remove-account.sh" here --admin opsadmin --subnet 192.0.2.0/2
     [ "$status" -eq 0 ]
     [[ "$output" == *"已經沒有"* ]]
     ! calls | grep -q pkill || false
+}
+
+@test "remove-account:LDAP 檢查帳號只是本機帳號時不算 LDAP 查得到,不刪" {
+    useradd -M localonly
+    run r --user installer --ldap-user localonly
+    echo "$output"
+    [ "$status" -ne 0 ]
+    id installer
+    [[ "$output" == *"沒有刪"* ]]
+    ! calls | grep -q pkill || false
+}
+
+@test "remove-account:userdel 刪不掉家目錄時算失敗,不說已刪除" {
+    stub userdel '/usr/sbin/userdel "${@: -1}"; echo "userdel: error removing directory" >&2; exit 12'
+    run r --user installer --ldap-user ldapuser
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"已刪除"* ]]
+    rm -rf /home/installer
 }

@@ -1340,7 +1340,7 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
 
 @test "onboard here:--remove-account 時在 verify 前刪安裝帳號,帶入管理帳號與 LDAP 檢查帳號" {
     printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
-    run h --class cluster --remove-account installer
+    run h --class cluster --remove-account installer --admin-key-checked
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(steps | tail -n 2 | tr '\n' ' ')" = "onboard/remove-account.sh onboard/verify.sh " ]
@@ -1366,7 +1366,7 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [[ "${L[0]}" == *"installer@192.0.2.21"*"--until admin"* ]]
     [[ "${L[1]}" == *"opsadmin@192.0.2.21"*"--from tailscale --until gpu-exporter"* ]]
     [[ "${L[2]}" == *"opsadmin@192.0.2.21"*"--from cleanup"* ]]
-    [[ "${L[2]}" == *"--remove-account installer"* ]]
+    [[ "${L[2]}" == *"--remove-account installer"*"--admin-key-checked"* ]]
     [[ "${L[1]}" != *"--remove-account"* ]]
     kc="$(calls | grep -n 'BatchMode=yes.*opsadmin@192.0.2.21 true' | head -n1 | cut -d: -f1)"
     c3="$(calls | grep -n -- '--from cleanup' | head -n1 | cut -d: -f1)"
@@ -1414,4 +1414,57 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [ "$status" -eq 0 ]
     ! grep -q remove-account "$T/log/steps" || false
     [[ "$output" == *"cleanup:不用做"* ]]
+}
+
+@test "onboard here:沒經過管理端確認 key 登入就不刪安裝帳號,停下說明" {
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    run h --class cluster --from cleanup --remove-account installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! grep -q remove-account "$T/log/steps" 2>/dev/null || false
+    [[ "$output" == *"沒有刪"* ]]
+}
+
+@test "onboard:--remove-account 只能是 --login 的帳號" {
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --login installer --remove-account alice
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--login"* ]]
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --remove-account alice
+    [ "$status" -ne 0 ]
+    ! calls | grep -q 'onboard.sh here' || false
+}
+
+@test "onboard:--hostkey-fp 時之後每個 ssh 連線都只信任比對過的那把金鑰,包括刪帳號前的 key 檢查與重新連線" {
+    hk_stubs
+    printf 'LDAP_CHECK_USER=alice\n' >> "$T/onboard.conf"
+    stub ssh 'if [ "$1" = -G ]; then printf "hostname 192.0.2.21\nport 22\nhostkeyalias ip.lab.node-01\nuserknownhostsfile %s ~/.ssh/known_hosts2\n" "$T/kh"; exit 0; fi; echo "$*" >> "$T/log/ssh-all"; case "$*" in *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;; esac; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --login installer --remove-account installer --hostkey-fp "$FP"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'opsadmin@node-01 true' "$T/log/ssh-all"
+    while IFS= read -r l; do
+        [[ "$l" == *"-O exit"* ]] && continue
+        [[ "$l" == *"GlobalKnownHostsFile=/dev/null"* ]] && [[ "$l" == *"StrictHostKeyChecking=yes"* ]] && [[ "$l" == *"HostKeyAlias=ip.lab.node-01"* ]] || { echo "沒有限制金鑰:$l"; false; }
+        pin="$(sed -n 's/.*UserKnownHostsFile=\([^ ]*\).*/\1/p' <<< "$l")"
+        [ -n "$pin" ] && [ "$pin" != "$T/kh" ] || { echo "沒有用比對過的金鑰檔:$l"; false; }
+    done < "$T/log/ssh-all"
+}
+
+@test "onboard:--hostkey-fp 時 known_hosts 裡同一台的其他金鑰不會被接受" {
+    hk_stubs
+    printf 'ip.lab.node-01 %s\nip.lab.node-01 %s\n' "$(cut -d' ' -f1,2 "$T/hk.pub")" "$(cut -d' ' -f1,2 "$T/hk2.pub")" > "$T/kh"
+    stub ssh 'if [ "$1" = -G ]; then printf "hostname 192.0.2.21\nport 22\nhostkeyalias ip.lab.node-01\nuserknownhostsfile %s ~/.ssh/known_hosts2\n" "$T/kh"; exit 0; fi; for a; do case "$a" in UserKnownHostsFile=*) cp "${a#UserKnownHostsFile=}" "$T/pinned" 2>/dev/null ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    run hk_remote --hostkey-fp "$FP"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "ip.lab.node-01 $(cut -d' ' -f1,2 "$T/hk.pub")" "$T/pinned"
+    ! grep -qF "$(cut -d' ' -f2 "$T/hk2.pub")" "$T/pinned" || false
+}
+
+@test "onboard:--one-session 的 ssh 斷線時先試著刪掉主機上的 sudo 密碼檔" {
+    pw_stubs
+    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.160 ;; *mktemp*) echo /tmp/onboard.rd ;; *"cat > /tmp/onboard.rd/sudo.pw"*) cat > /dev/null; exit 0 ;; *"sudo bash"*) exit 255 ;; esac; done; [ -t 0 ] || cat >/dev/null; [ "${!#}" != true ] || exit 0; case "$*" in *".rc"*) echo 0 ;; *"test -r"*) exit 0 ;; esac'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --no-nfs-allow --one-session --session-id t8 --login installer --login-pw-file "$T/lpw" --skip verify
+    echo "$output"
+    calls | grep -v 'sudo bash' | grep -q 'rm -f /tmp/onboard.rd/sudo.pw'
 }

@@ -79,3 +79,23 @@ first() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-0
     [ "$status" -ne 124 ]
     [ ! -e "$T/log/steps" ]
 }
+
+@test "first-login:known_hosts 已經有同一台的其他金鑰時,只接受 --hostkey-fp 指定的那把" {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/other"
+    OFP="$(ssh-keygen -lf "$T/other.pub" | awk '{print $2}')"
+    printf 'ip.lab.node-01 %s\nip.lab.node-01 %s\n' "$(cut -d' ' -f1,2 "$T/other.pub")" "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > "$T/kh"
+    run first --login-pw-file "$T/lpw" --hostkey-fp "$OFP"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/steps" ]
+}
+
+@test "first-login:--admin-pw-file 上傳到主機後 admin 那一步讀得到,用完就刪" {
+    printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = --password-file ] && echo "admin-account.sh pw=$(head -n1 "$2")" >> %s/log/steps; shift; done\n' "$T" > "$R/onboard/admin-account.sh"
+    printf 'Adm-pw-2y\n' > "$T/apw"; chmod 600 "$T/apw"
+    run first --login-pw-file "$T/lpw" --hostkey-fp "$FP" --admin-pw-file "$T/apw" --until admin
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'admin-account.sh pw=Adm-pw-2y' "$T/log/steps"
+    [ -z "$(find /tmp -maxdepth 2 -path '/tmp/onboard.*' -name '*.pw' 2>/dev/null)" ]
+}

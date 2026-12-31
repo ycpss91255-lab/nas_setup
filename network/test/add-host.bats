@@ -74,7 +74,9 @@ while [ $# -gt 0 ]; do
         *) name="$1"; shift ;;
     esac
 done
-if [ -n "$rev" ]; then
+if [ -z "$rev" ] && [ -f "$T/nodig-alias" ] && [[ "$name" == ip.lab.* ]]; then
+    out=""
+elif [ -n "$rev" ]; then
     out="$(awk -v ip="$rev" '$1==ip{for(i=2;i<=NF;i++) if($i !~ /^#/) print $i"."}' "$T/nas/lab.hosts")"
 else
     out="$(awk -v n="$name" '{for(i=2;i<=NF;i++) if($i==n) print $1}' "$T/nas/lab.hosts")"
@@ -114,6 +116,7 @@ EOF
 #!/bin/bash
 [ "$1" = hosts ] || exit 2
 [ -f "$T/nogetent" ] && exit 2
+[ -f "$T/getent-wrong" ] && { echo "192.0.2.250 $2"; exit 0; }
 src="$T/nas/lab.hosts"
 awk -v n="$2" '{for(i=2;i<=NF;i++) if($i==n){print $1" "n; found=1}} END{exit found?0:2}' "$src"
 EOF
@@ -1332,4 +1335,32 @@ EOF
     echo "$output"
     [ "$status" -ne 0 ]
     [ "$(snapshot)" = "$before" ]
+}
+
+@test "add-host:NAS DNS 查不到 <前綴>.<名稱> 時算失敗" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    touch "$T/nodig-alias"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ip.lab.box-02"* ]]
+}
+
+@test "add-host:這台電腦查到別的 IP 時算失敗,不當成快取" {
+    run ah add box-02 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    touch "$T/getent-wrong"
+    run ah add box-02 02:00:00:00:00:01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"192.0.2.250"* ]]
+}
+
+@test "add-host:補 <前綴>.<名稱> 時原本用 tab 分隔的那一行改成空白" {
+    sed -i 's/^192.0.2.45 .*$/192.0.2.45\tbox-01.lab.example/' "$T/nas/lab.hosts"
+    run ah add box-01 02:00:00:00:01:45
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx '192.0.2.45     box-01.lab.example  ip.lab.box-01' "$T/nas/lab.hosts"
 }
