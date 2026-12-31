@@ -667,7 +667,7 @@ cp radius/client/kit.conf.example "<工作資料夾>/kit.conf"
 chmod 600 "<工作資料夾>/kit.conf"
 ```
 
-   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要刪掉:
+   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。刪掉用不到的 `PUBLISH` 和 `PUBLISH_NO_SUMS` 行。
 
 | 欄位 | 填什麼 |
 |---|---|
@@ -677,6 +677,7 @@ chmod 600 "<工作資料夾>/kit.conf"
 | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
 | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
 | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
+| `PUBLISH_NO_SUMS` | 格式同 `PUBLISH`，可單用或混用。新人資料夾用這個設定，目的地核對通過後會刪除 `管理員用/SHA256SUMS`，若 `管理員用` 變空也會一併刪除。 |
 
 查詢 CA 指紋。
 

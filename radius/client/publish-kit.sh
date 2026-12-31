@@ -11,7 +11,9 @@ usage() {
   /本機/資料夾        例如隨身碟 /run/media/<帳號>/<隨身碟>/wifi-guide
   主機:/資料夾         用 ssh 傳，例如 NAS
 
---config 讀設定檔的 OUT(成品)和 PUBLISH(目的地，可以有多行)。
+--config 讀設定檔的 OUT(成品)和目的地。PUBLISH 和 PUBLISH_NO_SUMS 都可多行，可單用或混用。
+PUBLISH 保留核對清單。PUBLISH_NO_SUMS 在目的地核對通過後刪除 管理員用/SHA256SUMS，
+若 管理員用 變空也會一併刪除。
 直接指定成品資料夾和目的地時，不讀設定檔。
 
 會先核對成品的 管理員用/SHA256SUMS。目的地要先存在。
@@ -124,9 +126,16 @@ for d in "${DESTS[@]}"; do
     case "$d" in -*) die "目的地不能用 - 開頭:$d" ;; esac
     run_at "$d" "$CHECK" "${FILES[@]}" </dev/null || die "目的地不存在、不能寫入(隨身碟有插嗎?NAS 連得到嗎?):$d"
 done
-for d in "${DESTS[@]}"; do
+for i in "${!DESTS[@]}"; do
+    d="${DESTS[i]}"
     echo "發佈到 $d"
-    (cd "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$SCRIPT" "${FILES[@]}" || die "發佈到 $d 失敗"
+    code="$SCRIPT"
+    if [ "${KIT_PUBLISH_MODE[i]:-PUBLISH}" = PUBLISH_NO_SUMS ]; then
+        code+='
+rm 管理員用/SHA256SUMS
+rmdir 管理員用 2>/dev/null || true'
+    fi
+    (cd "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$code" "${FILES[@]}" || die "發佈到 $d 失敗"
     kit_remote "$d" || sync
     echo "  核對完成"
 done
