@@ -177,7 +177,7 @@ fx() {
     fx host-a
     run f --config /repo/onboard/onboard.conf.example --hosts host-a:field
     echo "$output"
-    ! grep -q '格式不對' <<< "$output"
+    ! grep -q '格式不對' <<< "$output" || false
     [ "$status" -eq 0 ] || [ "$status" -eq 2 ]
 }
 
