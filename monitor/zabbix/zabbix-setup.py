@@ -80,7 +80,6 @@ GPU_KINDS = {
 READONLY_ACTIONS = ["edit_dashboards"]
 READONLY_UI = [
     "monitoring.dashboard",
-    "monitoring.problems",
     "monitoring.hosts",
     "monitoring.latest_data",
 ]
@@ -634,12 +633,9 @@ def widget_fields(groupids, cols=OVERVIEW_COLUMNS):
 
 
 def dashboard_pages(groupids, cols=OVERVIEW_COLUMNS):
-    problems = [{"type": "2", "name": f"groupids.{i}", "value": g} for i, g in enumerate(groupids)]
     return [{"widgets": [
         {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
          "fields": widget_fields(groupids, cols)},
-        {"type": "problems", "name": "Problems", "x": "0", "y": "8", "width": "72", "height": "5",
-         "fields": problems},
     ]}]
 
 
