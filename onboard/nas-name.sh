@@ -113,7 +113,7 @@ in_use() {
 
 unit() { systemd-escape -p --suffix="$1" "$2"; }
 source_of() { mounts | awk -v m="$1" '$1==m{print $2}'; }
-touch_mount() { timeout 20 stat "$1/." >/dev/null 2>&1 || true; }
+touch_mount() { timeout -s KILL 20 stat "$1/." >/dev/null 2>&1 || true; }
 
 restart_services() {
     local s rc=0
