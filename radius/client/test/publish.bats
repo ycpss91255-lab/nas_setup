@@ -49,6 +49,7 @@ check_paths() {
     [ "$status" -eq 0 ]
     [[ "$output" == *管理員用/SHA256SUMS* ]]
     [[ "$output" == *"publish-kit.sh --config <設定檔>"* ]]
+    [[ "$output" == *PUBLISH_NO_SUMS* ]]
     [[ "$output" == *"publish-kit.sh <成品資料夾> <目的地>..."* ]]
     [[ "$output" != *--backup* ]]
     [[ "$output" != *PUBLISH_BACKUP* ]]
@@ -125,6 +126,45 @@ check_paths() {
         cmp "$KIT/管理員用/SHA256SUMS" "$T/$d/管理員用/SHA256SUMS"
         cmp "$KIT/Android/wifi-ca.pem" "$T/$d/Android/wifi-ca.pem"
     done
+}
+
+@test "--config 混用時只有 PUBLISH 保留清單，PUBLISH_NO_SUMS 保留管理員用裡的其他檔案" {
+    mkdir "$T/b/管理員用"
+    echo keep > "$T/b/管理員用/other.txt"
+    printf 'OUT=%s\nPUBLISH=a\nPUBLISH_NO_SUMS=b\n' "$KIT" > "$T/kit.conf"
+    run bash "$P" --config "$T/kit.conf"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$KIT/管理員用/SHA256SUMS" "$T/a/管理員用/SHA256SUMS"
+    [ ! -e "$T/b/管理員用/SHA256SUMS" ]
+    grep -qx keep "$T/b/管理員用/other.txt"
+    (cd "$T/b" && sha256sum -c --quiet "$KIT/管理員用/SHA256SUMS")
+}
+
+@test "只有多行 PUBLISH_NO_SUMS 時本機和遠端都能重複發佈，核對後移除空的管理員用" {
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=~/新人資料\nPUBLISH_NO_SUMS=YOUR_NAS_HOST:%s\n' "$KIT" "$T/b" > "$T/kit.conf"
+    mkdir "$HOME/新人資料"
+    for i in 1 2; do
+        PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+        [ "$status" -eq 0 ] || { echo "$output"; false; }
+        for d in "$HOME/新人資料" "$T/b"; do
+            [ ! -e "$d/管理員用" ]
+            (cd "$d" && sha256sum -c --quiet "$KIT/管理員用/SHA256SUMS")
+        done
+    done
+}
+
+@test "PUBLISH_NO_SUMS 在目的地核對時檔案損毀會失敗並保留清單" {
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=a\n' "$KIT" > "$T/kit.conf"
+    cat > "$T/bin/sha256sum" <<'SH'
+#!/bin/sh
+if [ "$PWD" = "$T/a" ]; then echo broken > Android/wifi-ca.pem; fi
+exec /usr/bin/sha256sum "$@"
+SH
+    chmod +x "$T/bin/sha256sum"
+    PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+    [ "$status" -ne 0 ]
+    grep -qx broken "$T/a/Android/wifi-ca.pem" || { echo "$output"; false; }
+    cmp "$KIT/管理員用/SHA256SUMS" "$T/a/管理員用/SHA256SUMS"
 }
 
 @test "內容相同的檔案不重寫,管理員用/SHA256SUMS 不留備份" {
