@@ -343,6 +343,19 @@ EOF
     done
 }
 
+@test "hostaudit:check 拒絕與目前版本不同的告警文字" {
+    s here
+    s check
+    sed -i 's/critical file changed/old text/' "$filter"
+    run s check
+    [ "$status" -eq 1 ]
+    sed -i 's/old text/critical file changed/' "$filter"
+    s check
+    sed -i 's/16514/26514/' "$nas"
+    run s check
+    [ "$status" -eq 1 ]
+}
+
 @test "hostaudit:規則已載入時重跑不寫入五個設定檔也不重啟服務" {
     s here
     touch -t 200101010000 "$rules" "$plugin" "$filter" "$dropin" "$history_file"
@@ -462,6 +475,36 @@ audit_events() {
     audit_events
     expected='critical file changed: /etc/sudoers.d by uid 0 (touch); further changes on this host within 5 min are logged only'
     exercise_filter audispd " ${raw/auid=5003/auid=4294967295}" "${interpreted/sudoers.d/passwd}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unknown(1234) 時顯示數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 1234 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=unknown(1234)}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 且 uid 為 unknown(1234) 時顯示數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 1234 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root/auid=unset uid=unknown(1234)}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 SYSCALL 缺少 auid 和 uid 時顯示未知使用者" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by unknown user (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root /}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 -1 時改用 uid 帳號名稱" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=-1}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 時只讀取 uid，忽略 euid、suid 和 fsuid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root/auid=unset euid=daemon suid=bin uid=root fsuid=sys}" "${raw/sudoers.d/shadow}"
 }
 
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
