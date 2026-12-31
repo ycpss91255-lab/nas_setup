@@ -177,14 +177,20 @@ class Phase(unittest.TestCase):
         self.assertIn("disable", calls[0])
         self.assertIn("daemon-reload", calls[-1])
 
-    def test_uninstall_router_down_keeps_script(self):
+    def test_uninstall_router_down_then_rerun(self):
+        names = ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric")
         self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32, GW="http://127.0.0.1:9")
-        for name in ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric"):
+        for name in names:
             (self.tmp/name).write_text("{}")
         with self.assertRaises(Exception):
             self.uninstall()
-        self.assertIn("corp_routes.py", self.left)
-        self.assertIn("state", self.left)
+        self.assertEqual(self.left, list(names))
+        server = self.router(["corp-old", "other"])
+        calls = self.uninstall()
+        self.assertEqual(calls, [["systemctl", "disable", "--now", "corp-routes.timer"],
+                                 ["systemctl", "stop", "corp-routes.service"], ["systemctl", "daemon-reload"]])
+        self.assertEqual([row["Name"] for row in server.rows], ["other"])
+        self.assertEqual(self.left, [])
 
     def test_uninstall_idempotent(self):
         server = self.router(["other"])
