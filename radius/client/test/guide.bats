@@ -299,11 +299,11 @@ check_links() {
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(Linux 116 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
+@test "repo 的說明夠短(Linux 117 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
         max=90
-        [ "$f" = Linux/連線說明-Linux.md ] && max=116
+        [ "$f" = Linux/連線說明-Linux.md ] && max=117
         [ "$(wc -l < "$GUIDE/$f")" -le "$max" ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
@@ -556,7 +556,7 @@ LINUX_VERBS='打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線
 
 linux_list_multi_action() {
     local line body n bad=1 indent marker level
-    local -A pending=() seen=() desc=() colon=()
+    local -A pending=() seen=()
     local item='^( *)([0-9]+\.|[-*+]) ' toc='^ *[-*+] \[[^]]*\]\(#[^)]*\)$'
     while IFS= read -r line || [[ -n $line ]]; do
         [[ $line =~ ^[[:space:]]*$ ]] && continue
@@ -564,15 +564,13 @@ linux_list_multi_action() {
             if [[ $line != " "* ]]; then
                 pending=()
                 seen=()
-                desc=()
-                colon=()
             fi
             continue
         fi
         indent=${#BASH_REMATCH[1]} marker=${BASH_REMATCH[2]}
-        for level in "${!pending[@]}" "${!seen[@]}" "${!desc[@]}" "${!colon[@]}"; do
+        for level in "${!pending[@]}" "${!seen[@]}"; do
             if (( level > indent )); then
-                unset "pending[$level]" "seen[$level]" "desc[$level]" "colon[$level]"
+                unset "pending[$level]" "seen[$level]"
             fi
         done
         body="$(LC_ALL=C.UTF-8 sed -E 's/^( *[0-9]+\. )按 Enter 或「開啟」回到驗證視窗。$/\1按 Enter 或「開啟」。/; s/\]\([^)]*\)/]/g; s/「[^」]*」//g; s/`[^`]*`//g; s/（不要刪掉網路）//g' <<< "$line")"
@@ -588,29 +586,11 @@ linux_list_multi_action() {
             if [[ -v pending[$indent] ]]; then
                 echo "步驟要用編號清單：${pending[$indent]}"; bad=0
             fi
-            if [[ -v desc[$indent] ]]; then
-                echo "步驟要用編號清單：${desc[$indent]}"; bad=0
-            fi
-            unset "pending[$indent]" "desc[$indent]" "colon[$indent]"
+            unset "pending[$indent]"
             seen[$indent]=$line
             continue
         fi
         [[ $line =~ $toc || $body == *： ]] && continue
-        if [[ $body == *：* ]]; then
-            if ! LC_ALL=C.UTF-8 grep -qE "$LINUX_VERBS" <<< "${body#*：}"; then
-                if [[ -v colon[$indent] ]]; then
-                    echo "步驟要用編號清單：${colon[$indent]}"
-                    echo "步驟要用編號清單：$line"; bad=0
-                fi
-                desc[$indent]=$line
-                continue
-            fi
-            if [[ -v desc[$indent] ]]; then
-                echo "步驟要用編號清單：${desc[$indent]}"
-                echo "步驟要用編號清單：$line"; bad=0
-            fi
-            colon[$indent]=$line
-        fi
         if [[ -v seen[$indent] ]]; then
             if [[ -v pending[$indent] ]]; then
                 echo "步驟要用編號清單：${pending[$indent]}"

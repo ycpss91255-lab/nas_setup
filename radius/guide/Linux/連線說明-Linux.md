@@ -34,7 +34,7 @@ bash wifi-setup-linux.sh --lang zh
 5. 輸入 LDAP 密碼。
 6. 看腳本結尾的訊息：
    - 「已用 … 連上 `YOUR_SSID`」或「Connected to `YOUR_SSID` on …」：完成。
-   - 其他訊息：還沒連上。
+   - 其他訊息（還沒連上）：
      1. 修正畫面列出的原因。
      2. 重跑腳本。
 ## 圖形介面設定
@@ -113,4 +113,5 @@ nmcli --ask connection up lab-wifi
 - 手動設定填錯：
   1. 在「已儲存的網路」按 `YOUR_SSID` 的垃圾桶。
   2. 從[圖形介面設定](#圖形介面設定)「設定 Wi-Fi」第 3 步重做。
-- 還是不行：找實驗室管理員。
+- 還是不行：
+  1. 找實驗室管理員。
