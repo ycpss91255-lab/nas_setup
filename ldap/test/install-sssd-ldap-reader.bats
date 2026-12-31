@@ -24,6 +24,9 @@ entries = [
     ("cn=Domain Users,ou=group," + B, {"cn": ["Domain Users"], "gidNumber": ["1000000"], "memberUid": ["ldap-reader"]}),
     ("cn=g,ou=group," + B, {"cn": [os.environ["GROUP_CN"]], "gidNumber": ["1000001"], "memberUid": members}),
 ]
+if os.getenv("OMIT") == "groups" and "posixGroup" in flt:
+    sys.exit(0)
+entries[1][1].pop(os.getenv("OMIT"), None)
 m = re.search(r"memberUid=([^)]*)", flt)
 for dn, e in entries:
     if (dn.lower() != base.lower()) if one else not dn.lower().endswith(base.lower()):
@@ -94,4 +97,23 @@ login() {
     run login Admin
     [[ "$output" != *PASSED* ]]
     [[ "$output" == *"不能用 admin"* ]]
+}
+
+unconfirmed_reader() {
+    OMIT="$1" run login ldap-reader
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法確認* ]]
+    [[ "$output" != *PASSED* ]]
+}
+
+@test "查詢帳號自己的資料缺 gidNumber 時停止" {
+    unconfirmed_reader gidNumber
+}
+
+@test "查詢帳號自己的資料缺 uid 時停止" {
+    unconfirmed_reader uid
+}
+
+@test "群組查詢成功但沒有回傳任何群組時停止" {
+    unconfirmed_reader groups
 }

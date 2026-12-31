@@ -54,3 +54,56 @@ all() {
     run grep -c "跟上一台" /repo/ldap/install-all.sh /repo/README.md
     [ "$status" -eq 1 ]
 }
+
+interactive_host() {
+    python3 - "$1" "$T/r/ldap/install-all.sh" <<'PY'
+import os, subprocess, sys, tty
+master, slave = os.openpty()
+tty.setraw(slave)
+os.write(master, (sys.argv[1] + "\nn\nn\n").encode())
+cmd = ["bash", sys.argv[2], "--nas", "192.0.2.10", "--domain", "example.com",
+       "--ldap-admin", "alice", "--allow-groups", "g", "--sudo-groups", "g"]
+sys.exit(subprocess.run(cmd, stdin=slave, timeout=5).returncode)
+PY
+}
+
+@test "互動輸入的機器名稱中間有空白時停止" {
+    run interactive_host "admin@node 1"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *錯誤*空白* ]]
+    [[ "$output" != *摘要* ]]
+}
+
+@test "互動輸入的機器名稱含 CR 時停止" {
+    run interactive_host $'admin@node1\r'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *錯誤* ]]
+    [[ "$output" != *摘要* ]]
+}
+
+@test "--host 含 CR 時停止" {
+    run all $'admin@node1\r'
+    [ "$status" -ne 0 ]
+    [[ "$output" != *STEP* ]]
+}
+
+configure_hosts() {
+    export TEST_HOSTS="$1"
+    sed -i 's/^CFG_HOSTS=.*/CFG_HOSTS="$TEST_HOSTS"/' "$T/r/ldap/install-all.sh"
+}
+
+@test "CFG_HOSTS 含 CR 時停止" {
+    configure_hosts $'admin@node1\r'
+    run bash "$T/r/ldap/install-all.sh" --nas 192.0.2.10 --domain example.com \
+        --ldap-admin alice --allow-groups g --sudo-groups g -y --password-stdin <<< $'a\nb\nc'
+    [ "$status" -ne 0 ]
+    [[ "$output" != *STEP* ]]
+}
+
+@test "已給 --host 時忽略含換行的 CFG_HOSTS" {
+    configure_hosts $'admin@bad\nhost'
+    run all admin@node1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"STEP install-sssd-ldap"*"--host admin@node1 "* ]]
+    [[ "$output" != *bad* ]]
+}

@@ -45,3 +45,43 @@ clean() { bash /repo/ldap/cleanup-ldap-user.sh clean alice 1000005; }
     [ "$a" -eq 0 ]
     [ "$b" -eq 1 ]
 }
+
+final_cache_error() {
+    export T FAILURE="$1"
+    cat > "$T/bin/sss_cache" <<'SH'
+#!/bin/sh
+if [ -f "$T/first" ]; then
+    touch "$T/final"
+    [ "$FAILURE" != sss_cache ] || exit 1
+else
+    touch "$T/first"
+fi
+SH
+    cat > "$T/bin/getent" <<'SH'
+#!/bin/sh
+if [ "$FAILURE" = getent ] && [ -f "$T/final" ] && [ "$2" = alice ]; then
+    touch "$T/query-error"
+    exit 1
+fi
+exit 2
+SH
+    chmod +x "$T/bin/getent"
+    sed -i '2i [ "$FAILURE" != sssd ] || [ ! -f "$T/final" ] || [ "$*" != "is-active --quiet sssd" ] || exit 3' "$T/bin/systemctl"
+    run clean
+    [ -f "$T/final" ]
+    [ "$status" -ne 0 ]
+    [[ "$output" != *清除完成* ]]
+}
+
+@test "clean 最後查詢帳號時 getent 出錯不能算清除完成" {
+    final_cache_error getent
+    [ -f "$T/query-error" ]
+}
+
+@test "clean 最後一次 sss_cache 失敗不能算清除完成" {
+    final_cache_error sss_cache
+}
+
+@test "clean 最後確認快取時 sssd 已停止不能算清除完成" {
+    final_cache_error sssd
+}

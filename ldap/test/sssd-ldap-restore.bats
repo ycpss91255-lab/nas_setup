@@ -21,7 +21,8 @@ case "$1" in
     is-enabled) [ -e "$T/enabled" ] && echo enabled || { echo disabled; exit 1; } ;;
     cat) exit 1 ;;
     enable) : > "$T/enabled" ;;
-    disable) rm -f "$T/enabled" ;;
+    is-active) [ "${STILL:-}" = active ] ;;
+    disable) [ "${STILL:-}" = enabled ] || rm -f "$T/enabled"; [ -z "${STILL:-}" ] ;;
 esac
 SH
     printf '#!/bin/sh\n' > "$T/bin/sss_cache"
@@ -206,4 +207,76 @@ precheck() {
     run do_remove
     [ "$status" -eq 0 ]
     [ "$(ls /etc | grep -c 'nsswitch.conf.bak-sssd-ldap')" -eq 0 ]
+}
+
+disable_failed() {
+    do_install 1
+    cp /etc/sssd/sssd.conf "$T/conf"
+    cp /etc/nsswitch.conf "$T/nss"
+    cp /var/lib/install-sssd-ldap/state "$T/state"
+    STILL="$1" run do_remove
+    [ "$status" -ne 0 ]
+    grep -qx 'disable --now sssd' "$T/systemctl.log"
+    cmp "$T/conf" /etc/sssd/sssd.conf
+    cmp "$T/nss" /etc/nsswitch.conf
+    cmp "$T/state" /var/lib/install-sssd-ldap/state
+}
+
+@test "停用失敗且 sssd 還在執行時停止並保留設定和紀錄" {
+    disable_failed active
+}
+
+@test "停用失敗且 sssd 仍為 enabled 時停止並保留設定和紀錄" {
+    disable_failed enabled
+}
+
+@test "sssd.conf 是連到工具設定的符號連結時警告並保留連結、目標、服務和 nsswitch" {
+    do_install 1
+    mv /etc/sssd/sssd.conf "$T/target"
+    ln -s "$T/target" /etc/sssd/sssd.conf
+    cp "$T/target" "$T/before"
+    cp /etc/nsswitch.conf "$T/nss"
+    : > "$T/systemctl.log"
+    run do_remove
+    [[ "$output" == *警告*sssd.conf* ]]
+    [ "$(readlink /etc/sssd/sssd.conf)" = "$T/target" ]
+    cmp "$T/before" "$T/target"
+    cmp "$T/nss" /etc/nsswitch.conf
+    [ -e "$T/enabled" ]
+    [ "$(grep -Ec '^(disable|stop|restart|enable|start) .*sssd' "$T/systemctl.log")" -eq 0 ]
+}
+
+missing_backup() {
+    own_sssd
+    do_install 1
+    grep -Fxq /etc/sssd/sssd.conf.bak-sssd-ldap-1 /var/lib/install-sssd-ldap/state
+    rm /etc/sssd/sssd.conf.bak-sssd-ldap-1
+}
+
+@test "紀錄中的 sssd.conf 備份遺失時警告未還原" {
+    missing_backup
+    run do_remove
+    [[ "$output" == *警告*備份* ]]
+    [[ "$output" =~ (未|沒能|沒有|無法|不能|不會)還原 ]]
+}
+
+@test "舊紀錄中的備份遺失時保留原有的 nsswitch sss" {
+    missing_backup
+    echo /etc/sssd/sssd.conf.bak-sssd-ldap-1 > /var/lib/install-sssd-ldap/state
+    cp /etc/nsswitch.conf "$T/nss"
+    run do_remove
+    [[ "$output" == *警告*備份* ]]
+    cmp "$T/nss" /etc/nsswitch.conf
+}
+
+@test "管理員換掉設定並停用 sssd 後不依 sssd_was_enabled 重新啟用" {
+    own_sssd; : > "$T/enabled"
+    do_install 1
+    grep -qx sssd_was_enabled=1 /var/lib/install-sssd-ldap/state
+    echo admin > /etc/sssd/sssd.conf
+    rm "$T/enabled"
+    run do_remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/enabled" ]
+    [ "$(cat /etc/sssd/sssd.conf)" = admin ]
 }

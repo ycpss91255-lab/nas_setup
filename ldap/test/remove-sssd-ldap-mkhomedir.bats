@@ -52,3 +52,29 @@ teardown() { rm -rf "$T" /usr/share/pam-configs/nas-home-perms /usr/local/sbin/n
     ! grep -q nas-home-perms /etc/pam.d/common-session
     [ ! -e /usr/share/pam-configs/nas-home-perms ]
 }
+
+session_read_error() {
+    export T PATTERN="$1"
+    cat > "$T/bin/grep" <<'SH'
+#!/bin/sh
+case "$*" in
+    *"$PATTERN"*"/etc/pam.d/common-session"*) touch "$T/read-error"; exit 2 ;;
+esac
+exec /usr/bin/grep "$@"
+SH
+    chmod +x "$T/bin/grep"
+    echo mkhomedir_enabled_by_us=1 > /var/lib/install-sssd-ldap/state
+    run bash /repo/ldap/remove-sssd-ldap.sh here
+    [ -e "$T/read-error" ]
+    [ "$status" -ne 0 ]
+    [ -f /var/lib/install-sssd-ldap/state ]
+}
+
+@test "確認停用 mkhomedir 時 common-session 讀取出錯就停止" {
+    session_read_error pam_mkhomedir
+}
+
+@test "確認停用 nas-home-perms 時 common-session 讀取出錯就停止" {
+    bash /repo/ldap/install-home-perms.sh install --admin-group root --yes
+    session_read_error nas-home-perms
+}
