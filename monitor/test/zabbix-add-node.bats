@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-    unset SCENARIO GPU_URL
+    unset SCENARIO GPU_URL REAL_SETUP
     export FAKE="$BATS_TEST_TMPDIR" ADD_NODE_POLL=0
     export ADD_HOST_CONF="$FAKE/add-host.conf"
     export PATH="$FAKE/bin:$PATH"
@@ -9,8 +9,12 @@ setup() {
     nas="$FAKE/nas"
     nodes="$nas/nodes.yml"
     events="$FAKE/events"
-    mkdir -p "$FAKE/bin" "$FAKE/recycle" "$nas/secrets"
+    lock="$FAKE/remote-tmp/add-node.lock"
+    mkdir -p "$FAKE/remote" "$FAKE/remote-tmp" "$FAKE/bin" "$FAKE/recycle" "$nas/secrets"
     install -m 755 "$BATS_TEST_DIRNAME/add-node-fake-nas.py" "$FAKE/bin/ssh"
+    for tool in curl docker mkdir rmdir; do
+        ln -s "$FAKE/bin/ssh" "$FAKE/remote/$tool"
+    done
     install -m 755 "$BATS_TEST_DIRNAME/add-node-fake-curl.sh" "$FAKE/bin/curl"
     printf 'NAS_SSH=nas.lab.example\nNAS_USER=owner\nDOMAIN=lab.example\n' > "$ADD_HOST_CONF"
     echo 'sampleNas+Pass?' > "$FAKE/password"
@@ -76,6 +80,7 @@ expected_add() {
     expected_add ', gpu: nvidia, access: team'
     [ "$(count_event start)" -eq 1 ]
     [ "$(count_event 'upload nodes.yml')" -eq 1 ]
+    locked_changes
     grep -q '^upload nodes.yml.bak-add-node-' "$events"
     grep -q '^delete nodes.yml.bak-add-node-' "$events"
     grep -qx uptime "$events"
@@ -130,7 +135,10 @@ expected_add() {
         run add
         [ "$status" -ne 0 ]
         [ "$(count_event start)" -eq 1 ]
-        [ "$(count_event 'upload nodes.yml')" -ge 2 ]
+        locked_changes
+        awk '/^start$/ {started=1} started && /^download nodes.yml$/ {seen=1}
+             started && /^upload nodes.yml$/ {exit} END {exit !seen}' "$events"
+        [ "$(count_event 'upload nodes.yml')" -eq 2 ]
         cmp "$FAKE/original" "$nodes"
         grep -q '^delete nodes.yml.bak-add-node-' "$events"
         grep -qx user.logout "$events"
@@ -139,11 +147,13 @@ expected_add() {
     done
 }
 
-@test "上傳讀回不符時先還原，不啟動 setup" {
-    export SCENARIO=corrupt
+@test "上傳讀回不符但重讀仍是本次內容時才還原，不啟動 setup" {
+    export SCENARIO=bad-read
     run add
     [ "$status" -ne 0 ]
-    [ "$(count_event 'upload nodes.yml')" -ge 2 ]
+    locked_changes
+    awk '/^upload nodes.yml$/ {writes++} writes == 1 && /^download nodes.yml$/ {reads++}
+         END {exit !(writes == 2 && reads >= 2)}' "$events"
     [ "$(count_event start)" -eq 0 ]
     cmp "$FAKE/original" "$nodes"
     no_backup
@@ -153,10 +163,12 @@ expected_add() {
     export SCENARIO=running
     reject add
     grep -qx inspect "$events"
+    [ ! -e "$lock" ]
     : > "$events"
     export SCENARIO=changed
     reject add
     [ "$(count_event 'download nodes.yml')" -ge 2 ]
+    locked_changes
 }
 
 @test "兩台共用一次 QTS 登入與一次 setup" {
@@ -294,7 +306,9 @@ check_ng() {
     run add --gpu auto
     [ "$status" -eq 0 ]
     grep -q '^ssh ' "$FAKE/argv"
-    grep -q '^curl ' "$FAKE/argv"
+    grep -q '^curl .*metrics' "$FAKE/argv"
+    grep -Eq '^curl (.* )?-K ' "$FAKE/argv"
+    grep -qx 'docker start -a zabbix-setup' "$FAKE/argv"
     for secret in "$(cat "$FAKE/password")" "$(tr -d '\n' < "$FAKE/password" | base64 -w0)" \
                   "$(cat "$nas/secrets/admin_password")" sampleQtsSession sampleZabbixSession; do
         [[ "$(cat "$FAKE/argv")" != *"$secret"* ]]
@@ -315,6 +329,7 @@ check_ng() {
     [ "$status" -eq 0 ]
     cmp "$FAKE/original" "$nodes"
     [ "$(cat "$FAKE/hosts")" = node-1 ]
+    locked_changes
     [ "$(count_event host.delete)" -eq 1 ]
     [ "$(count_event start)" -eq 0 ]
     grep -q '^delete nodes.yml.bak-add-node-' "$events"
@@ -442,5 +457,181 @@ check_ng() {
     [ "$status" -eq 0 ]
     [[ "$output" != *"GPU 資料"* ]]
     grep -qx uptime "$events"
+    read_only
+}
+
+locked_changes() {
+    [ ! -e "$lock" ]
+    awk '
+        /^lock$/ {held=1; locks++}
+        /^unlock$/ {held=0; releases++}
+        /^download nodes.yml$/ {if (++reads >= 2 && !held) bad=1}
+        /^(upload |delete |start$|get_list )/ {if (!held) bad=1}
+        END {exit (bad || reads < 2 || locks != 1 || releases != 1 || held)}
+    ' "$events"
+}
+
+@test "add 與 remove 遇到既有鎖時提示路徑與清理方式，不改檔也不解鎖" {
+    mkdir "$lock"
+    for action in add remove; do
+        : > "$events"
+        if [ "$action" = add ]; then
+            reject add
+        else
+            reject node remove --host node-1 --yes
+        fi
+        [ -d "$lock" ]
+        [ "$(count_event unlock)" -eq 0 ]
+        [ "$(count_event 'download nodes.yml')" -eq 1 ]
+        [[ "$output" == *"/tmp/add-node.lock"* ]]
+        grep -E '確認|確定' <<< "$output"
+        grep -E '刪|移除|清除|rmdir' <<< "$output"
+    done
+}
+
+kept_backup() {
+    local backups=("$nas"/nodes.yml.bak-add-node-*)
+    [ "${#backups[@]}" -eq 1 ]
+    cmp "$FAKE/original" "${backups[0]}"
+    [[ "$output" == *"/Container/monitor/zabbix/${backups[0]##*/}"* ]]
+    [ "$(count_event 'upload nodes.yml')" -eq 1 ]
+    locked_changes
+}
+
+@test "setup 失敗後重讀發現他人已改檔，不覆寫並提示保留的備份路徑" {
+    export SCENARIO=concurrent
+    printf -- "- targets: ['192.0.2.45:9100']\n  labels: {host: node-1}\n" > "$FAKE/other"
+    run add
+    [ "$status" -ne 0 ]
+    cmp "$FAKE/other" "$nodes"
+    awk '/^external-write$/ {changed=1} changed && /^download nodes.yml$/ {seen=1}
+         END {exit !seen}' "$events"
+    kept_backup
+}
+
+@test "上傳後檔案持續不符時不覆寫、不啟動 setup 並保留備份" {
+    export SCENARIO=corrupt
+    run add
+    [ "$status" -ne 0 ]
+    [ "$(count_event start)" -eq 0 ]
+    [ "$(count_event 'download nodes.yml')" -ge 4 ]
+    kept_backup
+}
+
+@test "add 拒絕 parse_nodes 把 box-host 的埠誤認為主機名" {
+    reject add --target box-host:9100
+}
+
+@test "add 拒絕 parse_nodes 無法正確讀回位址與埠的 IPv6 target" {
+    reject add --target '[2001:db8::1]:9100'
+}
+
+@test "add 拒絕 target 讓 parse_nodes 讀出非預期的 access 或 gpu" {
+    reject add --target box-access:9100 --access team
+    reject add --target box-gpu:9100 --gpu nvidia
+}
+
+@test "check 多行 labels 的 host 與 gpu 之間有空行仍要求 GPU 資料" {
+    printf -- "- targets: ['node-1.lab.example:9100']\n  labels:\n    host: node-1\n\n    gpu: nvidia\n" > "$nodes"
+    cp "$nodes" "$FAKE/original"
+    export SCENARIO=gpu-stale
+    check_ng
+    grep -Ei 'NG.*gpu' <<< "$output"
+    unset SCENARIO
+    run node check --host node-1
+    [ "$status" -eq 0 ]
+    grep -Ei 'OK.*gpu' <<< "$output"
+    read_only
+}
+
+@test "特殊字元密碼經遠端 curl 設定或 stdin 正確登入，不出現在 ssh、curl、docker 參數" {
+    printf '%s\n' "sampleNasSecret\"\\\$ x'y" > "$FAKE/password"
+    printf '%s\n' "sampleAdminSecret\"\\\$ x'y" > "$nas/secrets/admin_password"
+    run add
+    [ "$status" -eq 0 ]
+    [ "$(count_event login)" -eq 1 ]
+    [ "$(count_event user.login)" -eq 1 ]
+    grep -q '^ssh ' "$FAKE/argv"
+    grep -Eq '^curl (.* )?-K ' "$FAKE/argv"
+    grep -q '^docker inspect ' "$FAKE/argv"
+    grep -qx 'docker start -a zabbix-setup' "$FAKE/argv"
+    grep -q 'authLogin.cgi' "$FAKE/curl-config"
+    grep -q 'api_jsonrpc.php' "$FAKE/curl-config"
+    encoded="$(tr -d '\n' < "$FAKE/password" | base64 -w0)"
+    grep -Fq "${encoded:0:16}" "$FAKE/curl-config" "$FAKE/curl-stdin"
+    grep -Fq sampleAdminSecret "$FAKE/curl-config" "$FAKE/curl-stdin"
+    for secret in sampleNasSecret sampleAdminSecret "${encoded:0:16}" sampleQtsSession sampleZabbixSession; do
+        [[ "$(cat "$FAKE/argv")" != *"$secret"* ]]
+    done
+    [ -z "$(ls -A "$FAKE/remote-tmp")" ]
+}
+
+trace_parser() {
+    export REAL_SETUP="$BATS_TEST_DIRNAME/../zabbix/zabbix-setup.py"
+    mkdir -p "$FAKE/monitor/zabbix"
+    cp "$script" "$FAKE/monitor/zabbix/"
+    script="$FAKE/monitor/zabbix/add-node.sh"
+    cat > "$FAKE/monitor/zabbix/zabbix-setup.py" <<'PY'
+import importlib.util
+import os
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("real_setup", os.environ["REAL_SETUP"])
+real = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(real)
+NODES = real.NODES
+
+def parse_nodes():
+    root = Path(os.environ["FAKE"])
+    path = Path(NODES)
+    data = path.read_bytes()
+    with (root / "parsed-paths").open("a") as log:
+        print(path, file=log)
+    kind = "original" if data == (root / "original").read_bytes() else "candidate"
+    with (root / "events").open("a") as log:
+        print("parse", kind, file=log)
+    (root / ("parsed-" + kind)).write_bytes(data)
+    real.NODES = NODES
+    rows = real.parse_nodes()
+    if kind == "candidate" and os.getenv("SCENARIO") == "changed-parse":
+        next(row for row in rows if row["host"] == "node-1")["port"] = "9200"
+    return rows
+PY
+}
+
+parsed_files_removed() {
+    [ -s "$FAKE/parsed-paths" ]
+    while IFS= read -r path; do
+        [ ! -e "$path" ]
+    done < "$FAKE/parsed-paths"
+}
+
+@test "add 上傳前用 parse_nodes 解析原檔與整批新檔，結束刪除暫存檔" {
+    trace_parser
+    run add --host box-02 --gpu nvidia --access team
+    [ "$status" -eq 0 ]
+    awk '/^upload / {exit} /^parse original$/ {old=1} /^parse candidate$/ {new=1}
+         END {exit !(old && new)}' "$events"
+    cmp "$nodes" "$FAKE/parsed-candidate"
+    grep -Fq 'labels: {host: box-01, gpu: nvidia, access: team}' "$nodes"
+    grep -Fq 'labels: {host: box-02, gpu: nvidia, access: team}' "$nodes"
+    parsed_files_removed
+}
+
+@test "add 發現既有主機的 parse_nodes 結果改變時停止並清除暫存檔" {
+    trace_parser
+    export SCENARIO=changed-parse
+    reject add
+    grep -qx 'parse original' "$events"
+    grep -qx 'parse candidate' "$events"
+    parsed_files_removed
+}
+
+@test "check 用 parse_nodes 解析下載的原檔並清除暫存檔" {
+    trace_parser
+    run node check --host node-1
+    [ "$status" -eq 0 ]
+    cmp "$nodes" "$FAKE/parsed-original"
+    parsed_files_removed
     read_only
 }

@@ -55,6 +55,10 @@ def setup():
         print("2025-01-01 12:00:00 error: 設定失敗", file=sys.stderr)
     if mode != "no-done":
         print(f"2025-01-01 12:00:00 setup done: {len(entries)} hosts ({gpu_count} with gpu), 1 access entries")
+    if mode == "concurrent":
+        (folder / "nodes.yml").write_bytes((root / "other").read_bytes())
+        record("external-write")
+        sys.exit(1)
     if mode == "nonzero":
         sys.exit(1)
 
@@ -125,6 +129,10 @@ def files(q, config, body):
         data = path.read_bytes()
         if name == "nodes.yml" and mode == "changed" and (root / "events").read_text().count("download nodes.yml\n") == 2:
             data += b"\n"
+        if name == "nodes.yml" and mode == "bad-read" and not (root / "bad-read").exists():
+            if "upload nodes.yml" in (root / "events").read_text().splitlines():
+                (root / "bad-read").touch()
+                data += b"\n"
         sys.stdout.buffer.write(data)
         return
     if op == "upload":
@@ -196,8 +204,12 @@ def rpc(method, p, headers):
 
 
 def http(options):
-    raw, separator, body = sys.stdin.buffer.read().partition(b"\n--\n")
-    assert separator
+    config = args[args.index("-K") + 1]
+    raw = sys.stdin.buffer.read() if config == "-" else Path(config).read_bytes()
+    stdin = sys.stdin.buffer.read()
+    record(raw.decode(), "curl-config")
+    record(stdin.decode(), "curl-stdin")
+    body = b""
     for line in raw.decode().splitlines():
         match = re.match(r'^\s*-*([\w-]+)[\s=:]+(.+)$', line)
         if line.strip().lstrip("-") == "fail":
@@ -205,8 +217,10 @@ def http(options):
         if match:
             options[match[1]] = shlex.split(match[2])[0]
     for key in ("data", "data-binary", "data-raw", "d"):
-        if key in options and options[key] != "@-":
-            body = options[key].encode()
+        if key in options:
+            body = stdin if options[key] == "@-" else options[key].encode()
+    if "file=@-" in options.get("form", ""):
+        body = stdin
     url = urlsplit(options["url"])
     if url.path == "/api_jsonrpc.php":
         assert url.scheme == "http" and url.netloc == "127.0.0.1:8081"
@@ -228,13 +242,28 @@ def http(options):
 
 
 args = sys.argv[1:]
-cmd = " ".join(args)
-record("ssh " + cmd, "argv")
-if "-G" in args:
-    print("hostname nas.lab.example")
-elif "-O" in args or any(re.fullmatch(r"-[MfNnq]*N[MfNnq]*", a) for a in args):
-    sys.exit(0)
-elif "curl" in cmd:
+tool = Path(sys.argv[0]).name
+record(" ".join([tool, *args]).replace("\n", r"\n"), "argv")
+if tool == "ssh":
+    if "-G" in args:
+        print("hostname nas.lab.example")
+        sys.exit(0)
+    if "-O" in args or any(re.fullmatch(r"-[MfNnq]*N[MfNnq]*", a) for a in args):
+        sys.exit(0)
+    command = " ".join(args[args.index("nas.lab.example") + 1:])
+    os.environ["PATH"] = str(root / "remote") + os.pathsep + os.environ["PATH"]
+    os.environ["TMPDIR"] = str(root / "remote-tmp")
+    os.execlp("sh", "sh", "-c", command)
+elif tool in ("mkdir", "rmdir"):
+    lock = root / "remote-tmp/add-node.lock"
+    assert args == ["/tmp/add-node.lock"]
+    if tool == "mkdir":
+        lock.mkdir()
+        record("lock")
+    else:
+        lock.rmdir()
+        record("unlock")
+elif tool == "curl":
     options = {}
     code = http(options) or 200
     if code != 200:
@@ -244,11 +273,10 @@ elif "curl" in cmd:
     sys.stdout.write(fmt.replace("%{http_code}", str(code)).replace("%{response_code}", str(code)))
     if code >= 400 and options.get("fail"):
         sys.exit(22)
-elif "zabbix-setup" in cmd and "start -a" in cmd and (
-        "inspect" not in cmd or re.search(r"\bstart['\"]?\s*$", cmd)):
+elif tool == "docker" and args == ["start", "-a", "zabbix-setup"]:
     setup()
-elif "inspect" in cmd and "zabbix-setup" in cmd:
+elif tool == "docker" and args == ["inspect", "-f", "{{.State.Running}}", "zabbix-setup"]:
     record("inspect")
     print("true" if mode == "running" else "false")
-elif args[-1] not in ("true", ":", "nas.lab.example"):
+else:
     sys.exit(2)

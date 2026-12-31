@@ -613,9 +613,14 @@ L
     [[ "$(cat "$T/log/zabbix")" != *--gpu* ]]
 }
 
-@test "new-host:--dry-run 不呼叫 Zabbix" {
+@test "new-host:--dry-run 不呼叫 Zabbix，提示 verify 後續異動與只讀檢查" {
     printf '"/share/D/homes" 192.0.2.45(rw)\n"/share/D/lab-share" 192.0.2.45(rw)\n' > "$T/exports"
     run nh --class gpu --dry-run box-01 02:00:00:00:00:01
     [ "$status" -eq 0 ]
     [ ! -e "$T/log/zabbix" ]
+    grep -Ei "verify.*(接著|之後|後|還會|也會|繼續|包含).*zabbix" <<< "$output"
+    grep -Ei "登入.*NAS" <<< "$output" | grep -v "不登入"
+    grep -F "nodes.yml" <<< "$output"
+    grep -Ei "只讀.*zabbix|zabbix.*只讀" <<< "$output"
+    grep -F "bash monitor/zabbix/add-node.sh check --host box-01" <<< "$output"
 }
