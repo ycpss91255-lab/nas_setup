@@ -437,6 +437,7 @@ one_session_launch() {
         -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
     if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"
     else
+        [ "$rc" -ne 0 ] || rc=1
         case "$(unit_state)" in
             inactive|failed) rm -rf "$w" ;;
             *) echo "警告:onboard-${SESSION_ID} 還在跑或查不到狀態,密碼暫存目錄 ${w} 留給它;結束後請確認已刪除" >&2 ;;
