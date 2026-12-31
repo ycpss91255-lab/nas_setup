@@ -2,7 +2,8 @@
 
 setup() {
     [ -f "${FLEET_DOCKERENV:-/.dockerenv}" ] || skip "只在測試容器裡執行"
-    export T="$BATS_TEST_TMPDIR"
+    T="$(mktemp -d)"
+    export T
     export PATH="$T/bin:$PATH"
     script="$BATS_TEST_DIRNAME/../ssh-guide.sh"
     mkdir -p "$T/bin" "$T/remote"
@@ -38,6 +39,8 @@ esac
 SH
     chmod +x "$T/bin/ssh"
 }
+
+teardown() { rm -rf "$T"; }
 
 guide() { bash "$script" "$@"; }
 
