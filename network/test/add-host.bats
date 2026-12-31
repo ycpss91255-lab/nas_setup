@@ -33,6 +33,7 @@ if [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
     H="$T/helper"
     for req in "$H"/requests/*.req; do
         [ -f "$req" ] || continue
+        cat "$req" >> "$T/log/requests"
         if [ -n "${TERM_GROUP:-}" ]; then
             touch "$T/interrupted"
             kill -TERM -- "-$TERM_GROUP"
@@ -1316,4 +1317,107 @@ EOF
     [ "$(cat "$T/poll-count")" -eq 6 ]
     [[ "$output" == *"再等它回報結果"* ]]
     [[ "$output" == *"DHCP 小幫手:add box-02"*"完成"* ]]
+}
+
+rename_fixture() {
+    helper_mode
+    withlist
+    sed -i '/node-01\.lab\.example$/s/$/ ip.lab.node-01/' "$T/nas/lab.hosts"
+    ssh_file="$HOME/.ssh/config.d/02-lab.conf"
+    cat >> "$ssh_file" <<'MATCH'
+
+Match originalhost node-01,node-02 user alice
+    IdentityFile ~/.ssh/alice
+Match originalhost lab.node-01,lab.node-02 user bob
+    IdentityFile ~/.ssh/bob
+Match originalhost node-02,node-01,lab.node-01 user alice,bob
+    IdentitiesOnly yes
+MATCH
+    sed 's/node-01/node-03/g' "$ssh_file" > "$T/expected.conf"
+    sed 's/node-01/node-03/g' "$T/nas/lab.hosts" > "$T/expected.dns"
+    : > "$T/log/requests"
+}
+
+rename_snapshot() {
+    snapshot
+    sha256sum "$T/hosts.list" "$T/log/requests"
+}
+
+reservations_for() {
+    python3 - "$T/nas/nm_dhcpd.conf" "$1" <<'PY'
+import configparser, json, sys
+conf = configparser.ConfigParser()
+conf.read(sys.argv[1])
+rows = json.loads(conf["interface0"]["reserved_ip"])
+assert sorted((r["Device_name"], r["MAC_address"], r["IP_address"]) for r in rows) == sorted([
+    (sys.argv[2], "02:00:00:00:01:01", "192.0.2.21"),
+    ("node-02", "02:00:00:00:01:02", "192.0.2.22"),
+    ("box-01", "02:00:00:00:01:45", "192.0.2.45"),
+]), rows
+PY
+}
+
+@test "add-host:rename 只改一筆 DHCP 名稱，DNS 全名、別名、hosts 和清單一起換" {
+    rename_fixture
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ "$status" -eq 0 ]
+    reservations_for node-03
+    grep -Fqx '#dev_name "node-03";' "$T/nas/dhcpd_eth0.conf"
+    diff -w "$T/expected.dns" "$T/nas/lab.hosts"
+    grep -Eq '^192\.0\.2\.21[[:space:]]+ip\.lab\.node-03$' "$HOME/hosts.d/02-lab.hosts"
+    grep -Fxq 'node-03 lab.node-03' "$T/hosts.list"
+    if grep -q node-01 "$T/hosts.list" "$HOME/hosts.d/02-lab.hosts"; then false; fi
+}
+
+@test "add-host:rename 同時更新 Host、HostKeyAlias 與三條 Match originalhost，保留萬用字元" {
+    rename_fixture
+    run ahh rename node-01 node-03
+    [ "$status" -eq 0 ]
+    diff -u "$T/expected.conf" "$ssh_file"
+}
+
+@test "add-host:rename 重跑不再送請求也不改檔案" {
+    rename_fixture
+    ahh rename node-01 node-03
+    before="$(rename_snapshot)"
+    run ahh rename node-01 node-03
+    [ "$status" -eq 0 ]
+    [ "$(rename_snapshot)" = "$before" ]
+}
+
+@test "add-host:rename 新名已被別台用就停，沒有送出 DHCP 請求" {
+    rename_fixture
+    before="$(rename_snapshot)"
+    run ahh rename node-01 node-02
+    [ "$status" -ne 0 ]
+    [[ "$output" == *node-02* ]]
+    [ "$(rename_snapshot)" = "$before" ]
+}
+
+@test "add-host:rename 刪舊名後加新名失敗，立即加回原保留並報錯" {
+    rename_fixture
+    sed -i '/^exec python3/i if grep -q node-03 "${!#}"; then exit 1; fi' "$T/bin/qs_util"
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *失敗* || "$output" == *錯誤* ]]
+    diff -u - "$T/log/requests" <<'REQUESTS'
+add node-03 02:00:00:00:01:01 192.0.2.21
+del node-01 02:00:00:00:01:01 192.0.2.21
+add node-03 02:00:00:00:01:01 192.0.2.21
+add node-01 02:00:00:00:01:01 192.0.2.21
+REQUESTS
+    reservations_for node-01
+    grep -Fqx '#dev_name "node-01";' "$T/nas/dhcpd_eth0.conf"
+}
+
+@test "add-host:rename --dry-run 只列計畫，不送請求、不備份、不改檔" {
+    rename_fixture
+    before="$(rename_snapshot)"
+    run ahh rename node-01 node-03 --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *node-01* && "$output" == *node-03* ]]
+    [ "$(rename_snapshot)" = "$before" ]
+    [ -z "$(ls -A "$T/backup")" ]
 }
