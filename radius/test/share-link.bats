@@ -846,10 +846,16 @@ check_other_expiry() {
 
 @test "建立回應缺少頂層 ssid 時仍撤回 links 裡新建的連結" {
     check_create_rollback top-ssid-missing
+    sid=$(grep -oE 'ssids=[0-9a-f]{32}' "$REQ" | head -n1 | cut -d= -f2)
+    wait_syslog 1
+    grep -E "create to=王小明 ssid=$sid expire=[^ ]+ status=rolledback by=$USER\$" "$T/syslog"
 }
 
 @test "建立回應的頂層 ssid 格式錯誤時仍撤回 links 裡新建的連結" {
     check_create_rollback top-ssid-bad
+    sid=$(grep -oE 'ssids=[0-9a-f]{32}' "$REQ" | head -n1 | cut -d= -f2)
+    wait_syslog 1
+    grep -E "create to=王小明 ssid=$sid expire=[^ ]+ status=rolledback by=$USER\$" "$T/syslog"
 }
 
 @test "建立回應有兩條不同的新連結時全部撤回" {
