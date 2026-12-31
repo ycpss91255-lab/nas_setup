@@ -443,7 +443,7 @@ done
 [ "$DRY" -eq 0 ] || { log "(dry-run)沒有改"; exit 0; }
 if [ "$YES" -eq 0 ]; then
     [ -t 0 ] || die "沒有 --yes 時需要互動式終端機確認"
-    read -rp "套用到 ${SSH_HOST}(${NAS})?[y/N] " a
+    read -rp "套用到 ${NAS}?[y/N] " a
     [ "${a,,}" = y ] || die "取消"
 fi
 
