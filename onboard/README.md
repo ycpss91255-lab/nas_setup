@@ -467,6 +467,8 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 NAS 只為嚴重度 ≤ 3 的訊息寄信。開啟轉送後，rsyslog 收到符合下表的 `SYSCALL`（`success=yes` 且鍵名以 `crit-` 開頭）時，會另送一筆 `nas-crit-change`（`authpriv.err`）。原本的 `authpriv.info` 紀錄照常轉送。
 
+通知優先顯示 `AUID` 的帳號名稱，沒有時使用 `auid` 的值。範例為 `Critical config changed on node-01: /etc/sudoers.d by user01 at 08:00. Further changes on this host within 5 min are logged without mail.`。
+
 | 類別 | 路徑 | 寄信條件 | 合併規則 |
 | --- | --- | --- | --- |
 | sudo 權限 | `/etc/sudoers`、`/etc/sudoers.d` | 寫入或變更屬性成功 | 同主機跨類別 5 分鐘只寄第一筆 |

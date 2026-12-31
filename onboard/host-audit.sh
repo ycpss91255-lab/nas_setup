@@ -143,16 +143,16 @@ render_filter() {
     fi
     cat <<'CONF'
 template(name="nas-crit-change" type="string"
-    string="<83>%TIMESTAMP% %HOSTNAME% nas-crit-change: path=%$!path% auid=%$!auid% exe=%$!exe% comm=%$!comm% audit=%$!auditTime% 5 分鐘內同主機其他重要異動只記錄不寄信，請查 NAS 紀錄")
+    string="<83>%TIMESTAMP% %HOSTNAME% nas-crit-change: Critical config changed on %HOSTNAME%: %$!path% by %$!auid% at %TIMESTAMP:8:12:%. Further changes on this host within 5 min are logged without mail.")
 if ($programname == "audispd" or $programname == "audisp-syslog")
     and re_match($msg, "^ ?type=SYSCALL ")
     and re_match($msg, " success=yes ")
     and re_match($msg, " key=\"?crit-") then {
     set $!path = re_extract($msg, " key=\"?crit-([^\" ]+)", 0, 1, "");
-    set $!auid = re_extract($msg, " auid=([^ ]+)", 0, 1, "");
-    set $!exe = re_extract($msg, " exe=\"?([^\" ]+)", 0, 1, "");
-    set $!comm = re_extract($msg, " comm=\"?([^\" ]+)", 0, 1, "");
-    set $!auditTime = re_extract($msg, "msg=audit[(]([^)]+)[)]", 0, 1, "");
+    set $!auid = re_extract($msg, " AUID=\"([^\"]+)\"", 0, 1, "");
+    if ($!auid == "") then {
+        set $!auid = re_extract($msg, " auid=([^ ]+)", 0, 1, "");
+    }
 CONF
     printf '    action(type="omfwd" %s protocol="tcp" template="nas-crit-change"\n' "$destination"
     cat <<'CONF'

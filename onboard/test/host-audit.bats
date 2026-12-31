@@ -425,12 +425,11 @@ EOF
         return
     fi
     [ "$(wc -l < "$T/alerts")" -eq 1 ]
-    grep -Eq '^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ nas-crit-change:' "$T/alerts"
-    grep -Fq '/etc/sudoers.d' "$T/alerts"
-    ! grep -Fq "forged" "$T/alerts" || false
-    grep -Fq '/usr/bin/touch' "$T/alerts"
-    grep -Eq '(^|[[:space:]="])touch([^[:alnum:]]|$)' "$T/alerts"
-    grep -q '5 分鐘內同主機其他重要異動只記錄不寄信，請查 NAS 紀錄$' "$T/alerts"
+    local header='^<83>[A-Z][a-z]{2} [ 0-9][0-9] ([0-9]{2}:[0-9]{2}):[0-9]{2} ([^ ]+) nas-crit-change: '
+    local line
+    line="$(cat "$T/alerts")"
+    [[ "$line" =~ $header ]]
+    [ "${line#*nas-crit-change: }" = "Critical config changed on ${BASH_REMATCH[2]}: /etc/sudoers.d by $4 at ${BASH_REMATCH[1]}. Further changes on this host within 5 min are logged without mail." ]
 }
 
 audit_events() {
@@ -440,16 +439,17 @@ audit_events() {
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 4 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}"
-    grep -Fq 'lab-admin' "$T/alerts"
-    grep -Fq '12/30/26 12:41:26' "$T/alerts"
+    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}" lab-admin
 }
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 3 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}"
-    grep -Fq '5003' "$T/alerts"
-    grep -Fq '1798605686.366:2514' "$T/alerts"
+    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}" 5003
+}
+
+@test "hostaudit:重要通知優先使用 enriched AUID 的帳號名稱" {
+    audit_events
+    exercise_filter audispd "$raw AUID=\"lab-admin\" UID=\"root\"" "$interpreted" lab-admin
 }
 
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
