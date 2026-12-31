@@ -4,25 +4,25 @@ set -euo pipefail
 usage() {
     cat <<'TXT'
 把一台主機的 IP 加進或移出 NAS(QTS)共用資料夾的 NFS 主機存取名單。
-在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API,和網頁上「NFS 主機存取」是同一個設定。
-一次可以給多個 IP,只登入一次。
+在管理用電腦上執行,經由 ssh(--ssh)連進 NAS,在 NAS 上用 NAS 管理員帳號呼叫網頁的 API,
+和網頁上「NFS 主機存取」是同一個設定。一次可以給多個 IP,只登入一次。
+登入、讀名單、寫名單都在同一條 ssh 連線裡;密碼經由這條連線的標準輸入送到 NAS,不出現在命令列,也不寫進檔案。
 
 用法:
   bash nas-nfs-access.sh add    --nas NAS --ip IP [--ip IP ...] [選項]
   bash nas-nfs-access.sh remove --nas NAS --ip IP [--ip IP ...] [選項]
   bash nas-nfs-access.sh list   --nas NAS [選項]
 
-  --nas NAS             NAS 位址,可用 ssh 設定名稱(只取 HostName)
+  --nas NAS             NAS 位址,可用 ssh 設定名稱(只取 HostName);用在備份檔名與 DNS 反查
   --ip IP               主機的 IPv4 位址,可重複或用逗號 a,b
   --config FILE         站點設定檔,讀 NAS_SSH(沒給 --nas 時,也當 --ssh 的預設值)與 NAS_USER(預設帳號)
-  --ssh HOST            改回根目錄 ACL 用的 NAS ssh 名稱(要能執行 docker 的管理員帳號),
+  --ssh HOST            連進 NAS 的 ssh 名稱(要能執行 docker 的管理員帳號),呼叫網頁 API 和改回根目錄 ACL 都用它,
                         預設是設定檔的 NAS_SSH,再來是 --nas
   --image IMAGE         改回根目錄 ACL 用的容器映像,預設 python:3.13-alpine(NAS 上要已經有)
   --share LIST          資料夾,逗號分隔,預設 homes,lab-share,public-share
   --user NAME           NAS 管理員帳號的預設值(優先於設定檔);有終端機時會問
                         「NAS 帳號 [預設]: 」,直接 Enter 就用預設值
   --password-file FILE  管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示)
-  --otp CODE            兩步驟驗證碼(不用終端機時);沒給而帳號開了兩步驟驗證時,在終端機問
   --backup-dir DIR      改之前的設定存在這裡,預設 ~/.local/state/nas-nfs-access
   --dry-run             只列出會改什麼
   --yes                 不再確認
@@ -31,7 +31,8 @@ usage() {
 
 add:新的每一筆照名單第一筆的選項(rw、root_squash 等);已經在名單裡的 IP 不改。
 remove:拿掉這些 IP,其他主機的選項不變;不在名單裡的不改;名單會變空時停止。
-帳號、密碼、兩步驟驗證碼都在終端機問:帳號顯示預設值,密碼不顯示,驗證碼會顯示。
+帳號、密碼都在終端機問:帳號顯示預設值,密碼不顯示。NAS 要求兩步驟驗證時停止。
+結束時不登出,session 等 NAS 自然過期。
 改之前每個資料夾的設定都存成 <時間>-<資料夾>.pre.xml(600),改完讀回來比對。
 QTS 存 NFS 設定時會照網頁上的共用資料夾權限重寫資料夾本身(根目錄)的 ACL,
 蓋掉在網頁上設不出來的權限(例如 homes 只給網域使用者穿越)。所以改之前先透過 ssh
@@ -49,12 +50,29 @@ log()  { echo "==> $*"; }
 
 ACTION=""; NAS=""; IPS=(); CONFIG=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
 SSH_HOST=""; IMAGE="python:3.13-alpine"; declare -A ROOTACL=()
-OTP=""; BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; NO_USER_PROMPT=0; WORK=""; SID=""; BASE=""
+BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; NO_USER_PROMPT=0; WORK=""; SID=""
+API_IN=""; API_OUT=""; API_PID=""; API_RESP=""; API_TOK=""; SET_BODY=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
 
+api_close() {
+    local n="${1:-5}" sig
+    [ -z "$API_IN" ] || exec {API_IN}>&-
+    [ -z "$API_OUT" ] || exec {API_OUT}<&-
+    API_IN=""; API_OUT=""
+    [ -n "$API_PID" ] || return 0
+    for _ in $(seq $((n * 10))); do kill -0 "$API_PID" 2>/dev/null || break; sleep 0.1; done
+    for sig in TERM KILL; do
+        kill -0 "$API_PID" 2>/dev/null || break
+        kill -s "$sig" "$API_PID" 2>/dev/null || true
+        for _ in $(seq 20); do kill -0 "$API_PID" 2>/dev/null || break; sleep 0.1; done
+    done
+    wait "$API_PID" 2>/dev/null || true
+    API_PID=""
+}
+
 cleanup() {
-    if [ -n "$SID" ]; then curl -sk --max-time 10 --data "logout=1&del_client=1&user=${USER_NAME}&sid=${SID}" "${BASE}/cgi-bin/authLogout.cgi" >/dev/null 2>&1 || true; fi
+    api_close
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -74,7 +92,6 @@ while [ $# -gt 0 ]; do
         --share)         SHARES="${2:?}"; shift 2 ;;
         --user)          USER_NAME="${2:?}"; shift 2 ;;
         --password-file) PW_FILE="${2:?}"; shift 2 ;;
-        --otp)           OTP="${2:?}"; shift 2 ;;
         --backup-dir)    BACKUP_DIR="${2:?}"; shift 2 ;;
         --dry-run)       DRY=1; shift ;;
         --yes)           YES=1; shift ;;
@@ -128,12 +145,11 @@ fi
 IFS=',' read -ra SHARE_LIST <<< "$SHARES"
 [ ${#SHARE_LIST[@]} -gt 0 ] || die "沒有資料夾"
 for s in "${SHARE_LIST[@]}"; do [[ "$s" =~ ^[A-Za-z0-9._-]+$ ]] || die "資料夾名稱不正確:$s"; done
-[ -z "$OTP" ] || [[ "$OTP" =~ ^[0-9]{4,10}$ ]] || die "--otp 只能是數字"
 if [ -n "$PW_FILE" ]; then
     [ -r "$PW_FILE" ] || die "讀不到 --password-file:$PW_FILE"
     case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "--password-file 的權限要是 600(chmod 600 $PW_FILE)" ;; esac
 fi
-command -v curl >/dev/null || die "找不到 curl"
+command -v ssh >/dev/null || die "找不到 ssh"
 if [ "$NO_USER_PROMPT" = 0 ] && prompt_user="$(tty_read "NAS 帳號${USER_NAME:+ [${USER_NAME}]}: " 0)"; then
     [ -z "$prompt_user" ] || USER_NAME="$prompt_user"
 fi
@@ -149,7 +165,6 @@ fi
 
 r="$(ssh -G "$NAS" 2>/dev/null | awk '$1=="hostname"{print $2; exit}' || true)"
 [ -z "$r" ] || [ "$r" = "$NAS" ] || { log "NAS ${NAS} -> ${r}(來自 ssh 設定)"; NAS="$r"; }
-BASE="https://${NAS}"
 WORK="$(mktemp -d)"; chmod 700 "$WORK"
 
 xml_field() {
@@ -160,45 +175,77 @@ xml_field() {
 
 form_b64() { base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g'; }
 
-auth_request() {
-    local pw="$1" code="${2:-}"
-    ( umask 077
-      printf 'user=%s&pwd=%s&remme=0&serviceKey=1' "$USER_NAME" "$(printf '%s' "$pw" | form_b64)" > "$WORK/body"
-      [ -z "$code" ] || printf '&security_code=%s' "$code" >> "$WORK/body" )
-    curl -sk --max-time 20 --data @"$WORK/body" "${BASE}/cgi-bin/authLogin.cgi" || true
-    rm -f "$WORK/body"
+uenc() {
+    local LC_ALL=C s="$1" o="" c i
+    for ((i = 0; i < ${#s}; i++)); do
+        c="${s:i:1}"
+        case "$c" in
+            [A-Za-z0-9._~-]) o+="$c" ;;
+            *) printf -v c '%%%02X' "'$c"; o+="$c" ;;
+        esac
+    done
+    printf '%s' "$o"
 }
 
-read_otp() {
-    local code
-    if [ -n "$OTP" ]; then printf '%s' "$OTP"; return 0; fi
-    code="$(tty_read '請輸入兩步驟驗證碼: ' 0)" || die "${USER_NAME} 開了兩步驟驗證,沒有終端機可以輸入驗證碼;請加 --otp <驗證碼>"
-    [[ "$code" =~ ^[0-9]{4,10}$ ]] || die "兩步驟驗證碼只能是數字"
-    printf '%s' "$code"
+API_REMOTE='set -u
+IFS= read -r t || exit 1
+echo nfsapi-ready
+while IFS= read -r p && IFS= read -r d; do
+    e=fail
+    case "$p$d" in
+        *\"*|*\\*) ;;
+        *) if printf "url = \"https://127.0.0.1:443%s\"\ndata = \"%s\"\n" "$p" "$d" | curl -q -sk --noproxy "*" --max-time 30 -K - 2>/dev/null; then e=end; fi ;;
+    esac
+    d=""
+    printf "\n%s-%s\n" "$t" "$e"
+done'
+
+api_start() {
+    local line=""
+    trap '' PIPE
+    coproc NASAPI { exec ssh -T "$SSH_HOST" "sh -c '$API_REMOTE' nfsapi" 2>"$WORK/api.err"; }
+    API_OUT="${NASAPI[0]}"; API_IN="${NASAPI[1]}"; API_PID="$NASAPI_PID"
+    API_TOK="nfsapi-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+    printf '%s\n' "$API_TOK" 1>&"$API_IN" 2>/dev/null || true
+    IFS= read -r -t 60 line <&"$API_OUT" || true
+    [ "$line" = nfsapi-ready ] || die "ssh ${SSH_HOST} 連不上 NAS,沒有登入,全部都不改($(head -c 300 "$WORK/api.err" 2>/dev/null))"
+}
+
+api() {
+    local line out="" re='^[A-Za-z0-9/._?&=%~,+-]*$'
+    API_RESP=""
+    [ -n "$API_IN" ] || return 1
+    [[ "$1$2" =~ $re ]] && [ "${#2}" -lt 60000 ] || return 1
+    if printf '%s\n%s\n' "$1" "$2" 1>&"$API_IN" 2>/dev/null; then
+        while IFS= read -r -t 90 line <&"$API_OUT"; do
+            if [ "$line" = "${API_TOK}-end" ]; then API_RESP="${out%$'\n'}"; return 0; fi
+            [ "$line" != "${API_TOK}-fail" ] || break
+            out+="$line"$'\n'
+        done
+    fi
+    api_close 40
+    return 1
 }
 
 login() {
-    local pw="$PW" resp code
+    local resp
+    api /cgi-bin/authLogin.cgi "user=${USER_NAME}&pwd=$(printf '%s' "$PW" | form_b64)&remme=0&serviceKey=1" || { PW=""; die "經由 ssh ${SSH_HOST} 呼叫 NAS 的登入 API 沒有回應($(head -c 300 "$WORK/api.err" 2>/dev/null))"; }
     PW=""
-    resp="$(auth_request "$pw")"
-    [ -n "$resp" ] || die "連不到 ${BASE}"
-    if [ "$(xml_field "$resp" authPassed)" != 1 ] && { [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; }; then
-        code="$(read_otp)"
-        resp="$(auth_request "$pw" "$code")"
-        code=""
-        [ "$(xml_field "$resp" authPassed)" = 1 ] || { pw=""; die "兩步驟驗證碼錯誤或已過期,登入 NAS 失敗(${USER_NAME})"; }
+    resp="$API_RESP"
+    [ -n "$resp" ] || die "NAS 上連不到 https://127.0.0.1:443"
+    if [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; then
+        die "NAS 要求兩步驟驗證(${USER_NAME}),腳本不支援,已停止,沒有改任何設定"
     fi
-    pw=""
     [ "$(xml_field "$resp" authPassed)" = 1 ] || die "登入 NAS 失敗(${USER_NAME})"
     SID="$(xml_field "$resp" authSid)"
     [[ "$SID" =~ ^[A-Za-z0-9]+$ ]] || die "NAS 沒有回傳 session"
     [ "$(xml_field "$resp" isAdmin)" = 1 ] || die "${USER_NAME} 不是 NAS 管理員"
 }
 
-api_url() { printf '%s/cgi-bin/priv/privWizard.cgi?sid=%s&wiz_func=share_nfs_control' "$BASE" "$SID"; }
+api_path() { printf '/cgi-bin/priv/privWizard.cgi?sid=%s&wiz_func=share_nfs_control' "$SID"; }
 
 get_share() {
-    curl -sk --max-time 20 --data "action=get_share_nfs_control&sharename=$1" "$(api_url)&count=0.1" || true
+    api "$(api_path)&count=0.1" "action=get_share_nfs_control&sharename=$1"
 }
 
 declare -A V=()
@@ -267,16 +314,25 @@ new_lists() {
     done
 }
 
+set_body() {
+    local s="$1" b="" k v
+    for k in sharename access allowIp permission squash_option anonymous_user anonymous_group auth_sys krb5 krb5i krb5p sync wdelay secure; do
+        case "$k" in
+            sharename) v="$s" ;;
+            access) v=TRUE ;;
+            anonymous_user) v="${NEW[anonymous_uid]}" ;;
+            anonymous_group) v="${NEW[anonymous_gid]}" ;;
+            sync|wdelay|secure) v="${V[$s.$k]}" ;;
+            *) v="${NEW[$k]}" ;;
+        esac
+        b+="${b:+&}${k}=$(uenc "$v")"
+    done
+    SET_BODY="$b"
+}
+
 set_share() {
-    local s="$1"
-    curl -sk --max-time 30 "$(api_url)&action=set_share_nfs_control&count=0.3" \
-        --data-urlencode "sharename=$s" --data-urlencode access=TRUE \
-        --data-urlencode "allowIp=${NEW[allowIp]}" --data-urlencode "permission=${NEW[permission]}" \
-        --data-urlencode "squash_option=${NEW[squash_option]}" \
-        --data-urlencode "anonymous_user=${NEW[anonymous_uid]}" --data-urlencode "anonymous_group=${NEW[anonymous_gid]}" \
-        --data-urlencode "auth_sys=${NEW[auth_sys]}" --data-urlencode "krb5=${NEW[krb5]}" \
-        --data-urlencode "krb5i=${NEW[krb5i]}" --data-urlencode "krb5p=${NEW[krb5p]}" \
-        --data-urlencode "sync=${V[$s.sync]}" --data-urlencode "wdelay=${V[$s.wdelay]}" --data-urlencode "secure=${V[$s.secure]}" || true
+    set_body "$1"
+    api "$(api_path)&action=set_share_nfs_control&count=0.3" "$SET_BODY"
 }
 
 ROOTACL_REMOTE='set -eu
@@ -325,9 +381,11 @@ rootacl() {
     for s in "$@"; do [ -n "${GOT[${s%%=*}]:-}" ] || return 1; done
 }
 
+api_start
 login
 for s in "${SHARE_LIST[@]}"; do
-    RAW[$s]="$(get_share "$s")"
+    get_share "$s" || true
+    RAW[$s]="$API_RESP"
     parse_share "$s" "${RAW[$s]}"
 done
 
@@ -392,6 +450,8 @@ done
 
 for s in "${todo[@]}"; do
     new_lists "$s"
+    set_body "$s"
+    [ "${#SET_BODY}" -lt 60000 ] || die "${s} 寫回的內容太長(${#SET_BODY} 字元),全部都不改"
     log "${s}:${V[$s.allowIp]} -> ${NEW[allowIp]}"
 done
 [ "$DRY" -eq 0 ] || { log "(dry-run)沒有改"; exit 0; }
@@ -422,8 +482,10 @@ done_list=()
 for s in "${todo[@]}"; do
     new_lists "$s"
     want="${NEW[allowIp]}"
-    resp="$(set_share "$s")"
-    x="$(get_share "$s")"
+    set_share "$s" || true
+    resp="$API_RESP"
+    get_share "$s" || true
+    x="$API_RESP"
     got="$(xml_field "$x" allowIp)"
     if ! rootacl set "${s}=${ROOTACL[$s]}" || [ "${GOT[$s]}" != "${ROOTACL[$s]}" ]; then
         die "${s} 的 NFS 設定已經存了,但根目錄 ACL 沒有改回存檔前的樣子(QTS 可能已經改寫);存檔前的值在 ${BACKUP_DIR}/${ts}-${s}.root-acl,照 README「根目錄 ACL」手動改回。後面的資料夾不改。已經改好的:${done_list[*]:-<無>}"

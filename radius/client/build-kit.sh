@@ -25,7 +25,7 @@ usage() {
   Linux/wifi-mac-linux.sh             Linux 查 MAC
   Linux/wifi-setup-linux.sh            Linux(NetworkManager)
   Linux/wifi-ca.pem                    CA 憑證(手動設定用)
-  連線說明.md、<系統>/連線說明-<系統>.md  有給 --guide 時
+  連線說明.md/.pdf、<系統>/連線說明-<系統>.md/.pdf  有給 --guide 時(PDF 用 docker 轉)
   管理員用/SHA256SUMS                  全部檔案的 SHA-256(相對於成品最上層)
 USAGE
 }
@@ -86,6 +86,11 @@ fi
 SHA256_PEM="$(sha256sum "$WORK/ca.pem" | cut -d' ' -f1)"
 if [ -n "$GUIDE" ]; then
     python3 -I "$HERE/fill-guide.py" "$GUIDE" "$WORK/guide" "$SSID" "$SHA256_DER" "$SHA1" "$GUIDE_NAME" "$SERVER_NAME" || exit 1
+    docker build -q -t nas-setup-kit-pdf "$HERE/pdf" >/dev/null || die "轉 PDF 失敗(要能執行 docker)"
+    (cd "$WORK/guide" && tar -cf - .) | docker run --rm -i --network none nas-setup-kit-pdf | tar -xf - -C "$WORK/guide" || die "轉 PDF 失敗(要能執行 docker)"
+    find "$WORK/guide" -type f -name '*.md' -print0 | while IFS= read -r -d '' md; do
+        [ -s "${md%.md}.pdf" ] || die "PDF 不存在或是空檔:${md%.md}.pdf"
+    done
 fi
 SHA1_GROUPED="$(sed 's/.\{8\}/& /g; s/ $//' <<<"$SHA1")"
 
@@ -115,7 +120,7 @@ if [ -n "$GUIDE" ]; then
         kit_path_ok "$g" || die "說明的檔名不對:$g"
         case "$g" in */*) case "${g%%/*}" in "$WIN"|"$APPLE"|"$ANDROID"|"$LINUX") ;; *) die "說明放在不認得的資料夾:$g" ;; esac ;; esac
         files+=("$g")
-    done < <(cd "$WORK/guide" && find . -type f \( -name '*.md' -o -name '*.png' \) | sed 's|^\./||' | sort)
+    done < <(cd "$WORK/guide" && find . -type f \( -name '*.md' -o -name '*.pdf' -o -name '*.png' \) | sed 's|^\./||' | sort)
 fi
 [ ! -L "$OUT" ] || die "$OUT 是符號連結，不寫進去"
 [ ! -e "$OUT" ] || [ -d "$OUT" ] || die "$OUT 不是資料夾"
@@ -151,7 +156,7 @@ install -m 644 "$WORK/ca.crt" "$OUT/$WIN/wifi-ca.crt"
 chmod 644 "$OUT/$WIN/scripts/wifi-setup-windows.ps1" "$OUT/$APPLE/$SSID.mobileconfig"
 for g in "${files[@]}"; do
     case "$g" in */*/*) install -d -m 755 "$OUT/$(dirname "$g")" ;; esac
-    case "$g" in *.md|*.png) install -m 644 "$WORK/guide/$g" "$OUT/$g" ;; esac
+    case "$g" in *.md|*.pdf|*.png) install -m 644 "$WORK/guide/$g" "$OUT/$g" ;; esac
 done
 (cd "$OUT" && sha256sum "${files[@]}" > 管理員用/SHA256SUMS && chmod 644 管理員用/SHA256SUMS)
 echo "已產生到 $OUT(CA SHA-256 $SHA256_DER)"

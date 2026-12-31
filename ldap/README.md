@@ -20,6 +20,7 @@
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
     - [離線登入期限](#離線登入期限)
+    - [場域主機:離線不過期](#場域主機離線不過期)
 - [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
   - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
   - [NAS 匯入](#nas-匯入)
@@ -103,7 +104,7 @@ sudo apt install ldap-utils
 
 ## 執行前必須先做
 
-1. **建立 `ldap-reader`**:用 `ldap-user.sh add --user ldap-reader`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。**不要用 NAS 網頁的「建立使用者」**(實測會讓 NAS 的 LDAP 伺服器被停用),也不要把它加進任何群組。
+1. **建立 `ldap-reader`**:用 `ldap-user.sh add --user ldap-reader`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。不要把它加進任何群組。
 2. **目標機器自己要連得到 NAS:636**,而且之後每次有人登入都要連。
 3. 目標機器的 sshd 要允許密碼登入(腳本不改 sshd)。腳本本身就是用密碼 SSH 登入目標機器,不允許的話檢查階段就會失敗並跳過。
 4. 目標機器**不要有和 LDAP 使用者同名的本機帳號**。檢查階段發現就中止,不修改任何機器;處理方式見[同名的本機帳號](#同名的本機帳號)。
@@ -224,11 +225,11 @@ sudo docker rm -f <容器>
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
 | SMB | NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)不能用 SMB 登入 NAS(2026-12-29 實測)。NAS 網頁、節點 SSH、NFS 掛載的資料夾不受影響 |
-| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線登入就加 `--no-cache-credentials`,連不到 NAS 時密碼和 SSH 公鑰都登不進去 |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線登入就加 `--no-cache-credentials`,連不到 NAS 時密碼和 SSH 公鑰都登不進去。期限用 `--offline-days N` 改,`0` = 不過期(場域主機，見[場域主機:離線不過期](#場域主機離線不過期)) |
 
 ### 離線登入期限
 
-`[pam]` 的 `offline_credentials_expiration = 30`,單位是天。節點連不到 NAS 時:
+`[pam]` 的 `offline_credentials_expiration = 30`,單位是天(`--offline-days N` 可改,`0` = 不過期)。節點連不到 NAS 時:
 
 - 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
 - 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
@@ -246,6 +247,26 @@ sudo docker rm -f <容器>
   - 期限內已刪除的帳號仍可用公鑰登入，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
   - 檢查程式是 `/usr/local/sbin/ldap-offline-key-check`,由 PAM(`/usr/share/pam-configs/ldap-offline-key`)呼叫;拒絕時寫進 auth log(`ldap-offline-key-check`)。`remove-sssd-ldap.sh` 會先停用 PAM 設定再刪掉它與 `/var/lib/ldap-offline-key`;`cleanup-ldap-user.sh` 會刪掉那個人的時間檔。
 - 既有節點要重跑 `install-sssd-ldap.sh` 才會生效(公鑰的檢查也是);之前登入過的人，照原本的上次登入時間算。
+
+### 場域主機:離線不過期
+
+帶到場域、長時間連不到 NAS 的主機用 `--offline-days 0`(onboard 的 `field` 類別會自動帶，見 [機器類別](../onboard/README.md#機器類別))。其他主機維持 30 天。
+
+- 連不到 NAS 時，之前在這台**連得到 NAS 時**登入過的 LDAP 使用者，離線多久都能登入(密碼與 SSH 公鑰)。沒登入過的人登不進去。
+- 離線期間看不到 NAS 的變更：刪除的帳號、移出可登入群組的人、改掉的舊密碼，在這台連回 NAS 前都還能用。
+- 連回 NAS 後，刪除帳號與移出群組才生效。NAS 上「停用」帳號不一定擋得住 SSH 公鑰(檢查程式只看帳號在不在),要撤銷就刪帳號或移出群組。刪帳號後再對這台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。只移出群組時，在這台連得到 NAS 時跑 `sudo sss_cache -u <帳號>` 和 `id <帳號>` 更新快取，否則再帶出去離線時，舊群組仍然可以登入。
+- 本機管理帳號不受期限影響，但 SSH 只接受 `SUBNET` 連入(見 [onboard 設定檔](../onboard/README.md#設定檔))。場域網段不同時，只能接螢幕鍵盤登入。
+- 重跑 `install-sssd-ldap.sh` 沒帶 `--offline-days 0` 會改回 30 天。`install-all.sh` 不帶這個參數，場域主機用 onboard 的 `field` 類別重跑。
+
+**帶出去前的檢查清單**(在實驗室、連得到 NAS 時做):
+
+1. 用 `field` 類別跑完 onboard,`verify` 通過。
+2. `sssd.conf` 的 `[pam]` 是 `offline_credentials_expiration = 0`,`/etc/sssd/conf.d/` 沒有覆寫它的片段。
+3. 每個要用的人用自己的帳號在這台登入一次。用公鑰的人先把公鑰放進這台的 `~/.ssh/authorized_keys`。離線時要用密碼或 `sudo` 的人，這次要用密碼登入(公鑰登入不會留下密碼快取)。
+4. 拔掉網路(或擋掉 NAS)實測一次：上面的人登得進去。
+5. 本機管理帳號接螢幕鍵盤用密碼登入、`sudo` 都可以。
+6. 要用的 docker 映像檔、套件、NAS 資料夾裡的資料先放到本機。
+7. syslog 離線時存在本機佇列(上限 200 MB),連回後自動補送。
 
 ---
 
@@ -592,7 +613,7 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>
 
 # ldap-user
 
-新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。**新增帳號不要用 QTS 網頁的「建立使用者」**(會讓 LDAP 伺服器被停用，見 [WORKFLOW](WORKFLOW.md#2-add_user新增使用者))。
+新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號;需要腳本化或批次處理時用這支。
 
 ```sh
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> add       --user <帳號> --group <群組>,<群組>
@@ -624,7 +645,7 @@ bash ldap-user.sh --help
 
 # nas-nfs-access
 
-把主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單,一次可以給多個 IP,只登入一次。在管理用電腦上執行,用 NAS 管理員帳號登入 NAS 網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
+把主機的 IP 加進或移出 NAS 共用資料夾的 NFS 主機存取名單,一次可以給多個 IP,只登入一次。在管理用電腦上執行,經由 `--ssh` 連進 NAS,在 NAS 上用 NAS 管理員帳號呼叫網頁的 API(和網頁「共用資料夾 → NFS 主機存取」同一個設定),NAS 依這個設定重寫 `/etc/exports`。`onboard.sh` 做到 `folders` 時會自動呼叫(見 [onboard](../onboard/README.md))。
 
 ```sh
 bash nas-nfs-access.sh add    --config <站點設定檔> --ip <HOST_IP> [--ip <HOST_IP> ...]
@@ -633,25 +654,23 @@ bash nas-nfs-access.sh list   --config <站點設定檔>
 bash nas-nfs-access.sh add    --nas <NAS_IP> --user <NAS 管理員> --ip <HOST_IP>
 ```
 
-執行時在終端機依序問(和 `network/add-host.sh` 一樣):
+執行時在終端機依序問:
 
 ```text
 NAS 帳號 [<預設帳號>]:
 NAS <帳號> 的密碼:
-請輸入兩步驟驗證碼: 123456
 ```
 
 | 參數 | 說明 |
 |---|---|
 | `--ip <IP>` | 主機 IP,可重複或用逗號 `a,b`;重複的只算一次 |
 | `--config <檔案>` | 站點設定檔(例如 `network/add-host.sh` 用的那份),讀 `NAS_SSH`(沒給 `--nas` 時,取 ssh 設定的 HostName)與 `NAS_USER`(預設帳號) |
-| `--nas <位址>` | NAS 位址或 ssh 設定名稱,優先於設定檔 |
+| `--nas <位址>` | NAS 位址或 ssh 設定名稱,優先於設定檔;用在備份檔名與 DNS 反查 |
 | `--user <帳號>` | 預設帳號,優先於設定檔的 `NAS_USER`;有終端機時仍會問,直接 Enter 就用預設值;沒有終端機時直接用它 |
 | `--no-user-prompt` | 不問「NAS 帳號」,直接用 `--user` 或設定檔的 `NAS_USER`(無人值守時用,`new-host.sh --nas-user` 會帶) |
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
 | `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示) |
-| `--otp <驗證碼>` | 兩步驟驗證碼;沒給時在終端機問(輸入時會顯示) |
-| `--ssh <名稱>` | 改回根目錄 ACL 用的 NAS ssh 名稱(要能執行 docker 的管理員帳號),預設是設定檔的 `NAS_SSH`,再來是 `--nas` |
+| `--ssh <名稱>` | 連進 NAS 的 ssh 名稱(要能執行 docker 的管理員帳號),呼叫網頁 API 和改回根目錄 ACL 都用它,預設是設定檔的 `NAS_SSH`,再來是 `--nas` |
 | `--image <映像>` | 改回根目錄 ACL 用的容器映像,預設 `python:3.13-alpine`(NAS 上要已經有,不會下載) |
 | `--backup-dir <目錄>` | 改之前的設定存放處,預設 `~/.local/state/nas-nfs-access` |
 | `--dry-run` | 只列出會改什麼 |
@@ -689,14 +708,17 @@ QTS 存 NFS 設定時,會照網頁上的共用資料夾權限重寫資料夾本�
 
 - 讀不到(ssh 連不上、沒有 docker、映像不在 NAS 上)時,全部都不改。
 - 寫回或比對失敗時停止,後面的資料夾不改。這時 NFS 名單已經改了,根目錄要手動改回:`.root-acl` 的內容是 `<資料夾>=<access>:<default>`(base64 的 `system.posix_acl_access`、`system.posix_acl_default`),用一次性 root 容器寫回那兩個 xattr。
-- 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會連 ssh。
+- 只處理這次有改到的資料夾;`--dry-run`、`list` 和不用改的情況都不會讀寫根目錄 ACL。
 - 回應的資料夾名稱不對、缺少任何欄位、欄位有空值時,全部都不改。
 - 新的一筆照名單第一筆的選項;第一筆如果是權限比較大的主機(例如 `no_root_squash`),新主機也會一樣,先在網頁上確認第一筆。
 - 讀出和寫回之間如果有人在網頁上改了同一個資料夾,那次的修改會被蓋掉;不要同時從網頁和腳本改。
 - `remove` 會拿掉同一個 IP 的每一筆;名單裡的網段只認 `a.b.c.d/nn`,`*` 或遮罩寫法認不出來。
-- 帳號要是 NAS 管理員;腳本本身沒有預設帳號,預設值來自 `--user` 或設定檔的 `NAS_USER`,兩者都沒有又沒有終端機時停止。開了兩步驟驗證時,在終端機顯示「請輸入兩步驟驗證碼: 」,輸入驗證器 App 上的數字(輸入時會顯示，密碼不顯示);不用終端機時加 `--otp <驗證碼>`,這時驗證碼會出現在命令列與 shell 歷史。
-- 密碼(base64)和驗證碼只寫進 700 暫存目錄裡的 600 檔案送出,送完就刪,不出現在 curl 的命令列;結束時用 `authLogout.cgi` 登出。
-- 限制:NAS 是自簽憑證,連線有加密但不驗證憑證(curl `-k`),同網段被冒充時密碼會外洩;session 編號會出現在 curl 的命令列,同一台電腦的其他使用者看得到。只在自己用的管理電腦執行。
+- 帳號要是 NAS 管理員;腳本本身沒有預設帳號,預設值來自 `--user` 或設定檔的 `NAS_USER`,兩者都沒有又沒有終端機時停止。
+- NAS 登入回應要求兩步驟驗證時,腳本說明原因後停止,不重試,不改任何設定。
+- 登入、讀名單、寫名單都在同一條 ssh 連線裡,在 NAS 上連 `https://127.0.0.1:443`。密碼(base64)和 session 編號經由這條連線的標準輸入送到 NAS 上的 curl,不出現在工作站或 NAS 的命令列,也不寫進檔案。
+- 結束時不登出,session 等 NAS 自然過期。
+- 任何一個資料夾寫回的內容超過 60000 字元(名單非常長)時,改之前就停止,全部都不改。
+- ssh 連不上 NAS 時停止,不登入,全部都不改。寫入途中 NAS 上的 curl 失敗或沒有回應時,不再送出後面的要求,先關掉這條連線(最多等 40 秒讓 NAS 上還在跑的要求結束,之後強制結束),再改回這個資料夾的根目錄 ACL,然後停止。
 - 還原:備份檔裡的 `allowIp` 等欄位就是改之前的值,用 `add`/`remove` 改回,或在網頁上照著填。
 
 ---

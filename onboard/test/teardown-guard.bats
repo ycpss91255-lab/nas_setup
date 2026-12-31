@@ -12,7 +12,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /etc/rsyslog.d/40-nas-audit-filter.conf
        /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine first-login fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-account remove-tailscale sshd-glob time-sync verify wifi-group)
+TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine first-login fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard remove-account remove-tailscale sshd-glob time-sync verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -121,3 +121,4 @@ guard() {
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
 @test "teardown 防護:ldap-ca.bats 在非容器環境不動真實檔案" { guard ldap-ca; }
 @test "teardown 防護:lab-admin-passwd.bats 在非容器環境不動真實檔案" { guard lab-admin-passwd; }
+@test "teardown 防護:mdns.bats 在非容器環境不動真實檔案" { guard mdns; }

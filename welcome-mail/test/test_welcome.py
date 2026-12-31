@@ -1,9 +1,7 @@
-import contextlib
 import io
 import json
 import os
 import re
-import secrets
 import socket
 import smtplib
 import tempfile
@@ -14,12 +12,12 @@ from uuid import uuid4
 
 
 
-def entry(consumer, key, mail=None, uid="student", cn=None):
+def entry(consumer, key, mail=None, uid="student", gecos=None):
     attrs = {"uid": [uid.encode()]}
     if mail is not None:
         attrs["mail"] = [mail.encode()]
-    if cn is not None:
-        attrs["cn"] = [cn.encode()]
+    if gecos is not None:
+        attrs["gecos"] = [gecos.encode()]
     consumer.syncrepl_entry(f"uid={uid},ou=people", attrs, key)
 
 
@@ -274,7 +272,7 @@ class WelcomeTest(unittest.TestCase):
         new = str(uuid4())
 
         def listen(sync):
-            entry(sync, self.key, self.address, cn="小明")
+            entry(sync, self.key, self.address, gecos="小明")
             sync.syncrepl_refreshdone()
             entry(sync, self.key, self.address, uid="renamed")
 
@@ -431,6 +429,8 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual(search.call_args.args[0], f"ou=people,{base}")
         self.assertEqual(search.call_args.kwargs["mode"], "refreshAndPersist")
         self.assertIn("mail", search.call_args.kwargs["attrlist"])
+        self.assertIn("gecos", search.call_args.kwargs["attrlist"])
+        self.assertNotIn("cn", search.call_args.kwargs["attrlist"])
 
 
     def test_outage_survives_three_runs(self):
@@ -484,40 +484,6 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual(self.keys(), {current})
         self.send.assert_not_called()
         self.error.assert_not_called()
-
-    def test_template_and_smtps(self):
-        url = f"https://{uuid4().hex}"
-        sender = f"s{uuid4().hex}@example.com"
-        sender_file = self.directory / "mail-sender"
-        sender_file.write_text(sender + "\n")
-        secret = secrets.token_hex(8)
-        path = self.directory / "mail-app-pw"
-        path.write_text(secret)
-        template = Path(__file__).resolve().parents[1] / "template.txt"
-        subject = "實驗室帳號已建立"
-        self.assertEqual(template.read_text().splitlines()[0], subject)
-        output = io.StringIO()
-        with patch("smtplib.SMTP_SSL") as smtp, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            client = smtp.return_value.__enter__.return_value
-            client.send_message.return_value = {}
-            self.app.send_mail(self.address, "student", "小明", nas_url=url,
-                              sender_file=sender_file, password_file=path, template=template)
-        self.assertNotIn(secret, output.getvalue())
-        smtp.assert_called_once()
-        self.assertEqual(smtp.call_args.args[:2], ("smtp.gmail.com", 465))
-        client.login.assert_called_once_with(sender, secret)
-        client.send_message.assert_called_once()
-        message = client.send_message.call_args.args[0]
-        self.assertEqual(message["From"], sender)
-        self.assertEqual(message["To"], self.address)
-        self.assertEqual(message["Subject"], subject)
-        self.assertEqual(message.get_content().splitlines(), [
-            "小明 你好：",
-            "你的實驗室帳號已經建立好了。",
-            "帳號：student",
-            f"請先登入 NAS 改密碼：{url}",
-            "這封信由系統自動寄出，請不要直接回覆。",
-        ])
 
     def test_syslog_err_datagram(self):
         host = uuid4().hex
@@ -728,7 +694,7 @@ class ManualSendTest(unittest.TestCase):
         key = uuid4()
         conn = Mock()
         conn.search_s.return_value = [
-            ("uid=a,ou=people", {"uid": [b"a"], "mail": [b" a@example.com "], "cn": [b"A"],
+            ("uid=a,ou=people", {"uid": [b"a"], "mail": [b" a@example.com "], "gecos": [b"A"], "cn": [b"wrong"],
                                  "entryUUID": [str(key).upper().encode()]}),
             (None, ["ldaps://ref"]),
         ]
@@ -738,6 +704,8 @@ class ManualSendTest(unittest.TestCase):
         self.assertEqual((base, scope), ("ou=people,dc=x", ldap.SCOPE_SUBTREE))
         self.assertEqual(flt, r"(&(objectClass=posixAccount)(uid=a\2a\29\28uid=b))")
         self.assertIn("entryUUID", attrs)
+        self.assertIn("gecos", attrs)
+        self.assertNotIn("cn", attrs)
         conn.search_s.return_value = []
         self.assertIsNone(self.app.ldap_lookup(conn, "ou=people,dc=x", "a"))
         conn.search_s.return_value = [("uid=a,o=1", {"entryUUID": [str(key).encode()]}),

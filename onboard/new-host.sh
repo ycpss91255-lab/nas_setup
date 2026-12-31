@@ -8,10 +8,10 @@ usage() {
 
   1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
   2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
-                (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示,兩步驟驗證碼會顯示);
+                (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
   3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap desktop homes
-                folders engine rootless docker syslog hostaudit noise monitor gpu-exporter cleanup verify。
+                folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
@@ -26,7 +26,7 @@ usage() {
                            不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
                            add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
-                           folders engine rootless docker syslog hostaudit noise monitor gpu-exporter cleanup verify
+                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
                            可重複,只有一台時可以省略「名稱=」。沒給時由 ssh 顯示指紋並詢問

@@ -376,3 +376,16 @@ check_unmodified() {
     check_paths "$T/kit" "$T/a"
     cmp "$T/kit/guide.md" "$T/a/guide.md"
 }
+
+@test "說明的 PDF 一起發佈到設定檔的每個目的地" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
+    mkdir -p "$T/共用資源/wifi" "$T/新人資料/wifi"
+    printf 'OUT=%s\nPUBLISH=%s\nPUBLISH=%s\n' "$T/kit" "$T/共用資源/wifi" "$T/新人資料/wifi" > "$T/kit.conf"
+    bash "$P" --config "$T/kit.conf"
+    for d in 共用資源/wifi 新人資料/wifi; do
+        for f in 連線說明.pdf Windows/連線說明-Windows.pdf macOS與iPhone/連線說明-macOS.pdf macOS與iPhone/連線說明-iPhone.pdf Android/連線說明-Android.pdf Linux/連線說明-Linux.pdf; do
+            cmp "$T/kit/$f" "$T/$d/$f" || { echo "$d/$f"; false; }
+        done
+    done
+}

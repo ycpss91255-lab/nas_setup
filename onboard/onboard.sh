@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise monitor gpu-exporter cleanup verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -58,7 +58,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise monitor gpu-exporter cleanup verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -155,6 +155,8 @@ load_config() {
         *) die "CLASS_${CLASS}_DOCKER 只能是 remove、skip" ;;
     esac
     case "$(cls ROOTLESS yes)" in yes|no) ;; *) die "CLASS_${CLASS}_ROOTLESS 只能是 yes、no" ;; esac
+    [ -z "$(cls OFFLINE_DAYS)" ] || { [[ "$(cls OFFLINE_DAYS)" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$(cls OFFLINE_DAYS)" -le 24855 ]; } \
+        || die "CLASS_${CLASS}_OFFLINE_DAYS 要是 0 到 24855 的整數，不能有前導零(0 = 不過期)"
     check_wifi_group
     check_ldap_ca
 }
@@ -235,6 +237,7 @@ step_cmd() {
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
+                   [ -z "$(cls OFFLINE_DAYS)" ] || CMD+=(--offline-days "$(cls OFFLINE_DAYS)")
                    CMD+=(--yes) ;;
         desktop)   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
                    case "$rc" in
@@ -265,6 +268,8 @@ step_cmd() {
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
+        mdns)      [ "$CLASS" != jump ] || return 0
+                   CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
         gpu-exporter)
                    [ "$(cls GPU no)" = yes ] || return 0
