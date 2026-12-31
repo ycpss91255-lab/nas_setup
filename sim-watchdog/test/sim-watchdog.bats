@@ -5,8 +5,9 @@ setup() {
     export S SW_PATH="$S/bin:$PATH" TZ=UTC
     script="$BATS_TEST_DIRNAME/../sim-watchdog.sh"
     state="$S/install/state/state"
+    events="$S/outage/events.log"
     start=1800000000
-    minute=0
+    t=0
     mkdir -p "$S/bin" "$S/install/state"
     echo down > "$S/net"
     echo ok > "$S/login"
@@ -25,14 +26,21 @@ DNS_NAME=example.test
 SYSLOG_HOST=
 SYSLOG_PORT=514
 OUTAGE_DIR=$S/outage
-DOWN_MINUTES=10
-VERIFY_MINUTES=5
-REBOOT_INTERVAL_MINUTES=60
+CHECK_INTERVAL=15
+CHECKS_PER_RUN=1
+DOWN_SECONDS=75
+VERIFY_SECONDS=300
+MAX_ATTEMPTS_PER_HOUR=3
+RECOVER_CHECKS=2
 LOGIN_RETRY_MINUTES=10
 EOF
     cat > "$S/bin/ping" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$S/ping.log"
+if [[ ${!#} == 192.0.2.1 ]]; then
+    [[ ! -e $S/router-down ]]
+    exit
+fi
 [[ $(<"$S/net") == up && ! -e $S/ping-fail ]]
 EOF
     cat > "$S/bin/dig" <<'EOF'
@@ -40,6 +48,10 @@ EOF
 echo "$*" >> "$S/dig.log"
 [[ $(<"$S/net") == up ]] || exit 1
 echo 192.0.2.4
+EOF
+    cat > "$S/bin/sleep" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$S/sleep.log"
 EOF
     cat > "$S/bin/logger" <<'EOF'
 #!/bin/bash
@@ -64,14 +76,20 @@ for arg in "$@"; do
 done
 case $url in
     */UserLogin)
-        if [[ $(<"$S/login") == ok ]]; then
-            echo '{"result":"ZCFG_SUCCESS","sessionkey":"42"}'
-        else
-            echo '{"result":"ZCFG_FAILURE"}'
-        fi ;;
-    */cgi-bin/DAL\?oid=*) printf '{"oid":"%s"}\n' "${url##*=}" ;;
-    */cgi-bin/Log\?action=GET_LOG\&oid=RDM_OID_LOG_CLASSIFY\&iid=\[1,0,0,0,0,0\]) echo '{"log":"system"}' ;;
-    */cgi-bin/Log\?action=GET_LOG\&oid=RDM_OID_LOG_CLASSIFY\&iid=\[2,0,0,0,0,0\]) echo '{"log":"security"}' ;;
+        case $(<"$S/login") in
+            ok) echo '{"result":"ZCFG_SUCCESS","sessionkey":"42"}' ;;
+            timeout) exit 28 ;;
+            *) echo '{"result":"ZCFG_FAILURE"}' ;;
+        esac ;;
+    */cgi-bin/DAL\?oid=*)
+        if [[ -e $S/slow ]]; then command -p sleep 3; fi
+        printf '{"oid":"%s"}\n' "${url##*=}" ;;
+    */cgi-bin/Log\?action=GET_LOG\&oid=RDM_OID_LOG_CLASSIFY\&iid=\[1,0,0,0,0,0\])
+        if [[ -e $S/slow ]]; then command -p sleep 3; fi
+        echo '{"log":"system"}' ;;
+    */cgi-bin/Log\?action=GET_LOG\&oid=RDM_OID_LOG_CLASSIFY\&iid=\[2,0,0,0,0,0\])
+        if [[ -e $S/slow ]]; then command -p sleep 3; fi
+        echo '{"log":"security"}' ;;
     */cgi-bin/Reboot\?sessionkey=42)
         cp "$S/install/state/state" "$S/state-at-reboot"
         cp -a "$S/outage" "$S/outage-at-reboot"
@@ -86,11 +104,19 @@ EOF
 
 teardown() { rm -rf "$S"; }
 
+run_at() {
+    SW_NOW=$((start + $1)) bash "$script" run "$S/conf" </dev/null
+}
+
 through() {
-    while (( minute <= $1 )); do
-        SW_NOW=$((start + minute * 60)) bash "$script" run "$S/conf" </dev/null
-        minute=$((minute + 1))
+    while (( t <= $1 )); do
+        run_at "$t"
+        t=$((t + 15))
     done
+}
+
+fmt() {
+    date -d "@$((start + $1))" '+%Y-%m-%d %H:%M:%S'
 }
 
 calls() {
@@ -104,25 +130,29 @@ errors() {
     fi
 }
 
-@test "斷線第 9 分鐘恢復，不登入、不重開、不告警" {
-    through 8
+mail() {
+    printf 'Lab uplink was down from %s to %s, SIM router recovery attempts: %s.' "$(fmt "$1")" "$(fmt "$2")" "$3"
+}
+
+@test "斷線未滿 75 秒就恢復，不登入、不重開、不寄信" {
+    through 60
     grep -Fx "down_since=$start" "$state"
     echo up > "$S/net"
-    through 9
+    through 75
     calls UserLogin 0
     calls Reboot 0
     errors 0
-    grep -Fx 'local0.notice uplink recovered after 9 min, no reboot needed' "$S/syslog.log"
+    grep -Fx 'local0.notice uplink recovered after 75 seconds, no action needed' "$S/syslog.log"
 }
 
-@test "滿 10 分鐘先存七份資料並寫入狀態，再重開一次" {
-    through 9
+@test "斷線滿 75 秒先存七份資料並寫入狀態，再重開一次" {
+    through 60
     [ ! -s "$S/curl.log" ]
-    through 10
+    through 75
     calls UserLogin 1
     calls Reboot 1
     errors 0
-    now=$((start + 600))
+    now=$((start + 75))
     stamp=$(date -d "@$now" +%Y%m%d-%H%M%S)
     dir="$S/outage/$stamp"
     [ "$(stat -c %a "$S/outage")" = 700 ]
@@ -136,85 +166,172 @@ errors() {
     awk '/^argv .*\/cgi-bin\/(DAL|Log)\?/ { if (reboot) exit 1; gets++ }
          /^argv .*\/cgi-bin\/Reboot\?/ { reboot=1 }
          END { if (!reboot || gets != 7) exit 1 }' "$S/curl.log"
-    grep -Fx "last_reboot=$now" "$S/state-at-reboot"
     grep -Fx "reboot_at=$now" "$S/state-at-reboot"
-    grep -Fx 'rebooted=1' "$S/state-at-reboot"
-    grep -Fx "last_reboot=$now" "$state"
+    grep -Fx "attempts=$now" "$S/state-at-reboot"
+    grep -Fx 'handled=1' "$S/state-at-reboot"
+    grep -F 'uplink down since' "$events"
 }
 
-@test "重開後恢復只送一次恢復告警" {
-    through 10
-    calls Reboot 1
-    errors 0
-    echo up > "$S/net"
-    through 13
-    errors 1 'Lab uplink was down for 11 min, SIM router was rebooted and the uplink has recovered.'
-}
-
-@test "重開後滿 5 分鐘未恢復就停止，持續斷線超過一小時也不再重開或告警" {
-    through 14
-    calls Reboot 1
-    errors 0
-    through 15
-    errors 1 'Lab uplink has been down for 15 min, SIM router was rebooted but the uplink has not recovered; automatic reboot stopped.'
-    grep -Fx 'locked=1' "$state"
+@test "存證卡住時，仍在 10 秒內送出重開" {
+    through 60
+    touch "$S/slow"
+    SECONDS=0
     through 75
+    elapsed=$SECONDS
     calls Reboot 1
-    errors 1
+    [ "$elapsed" -lt 10 ]
 }
 
-@test "一小時內再次斷線滿 10 分鐘只告警一次，不重開" {
-    through 10
-    calls Reboot 1
+@test "一次執行依間隔檢查多次" {
+    sed -i 's/^CHECKS_PER_RUN=.*/CHECKS_PER_RUN=4/' "$S/conf"
     echo up > "$S/net"
-    through 11
-    : > "$S/syslog.log"
-    echo down > "$S/net"
-    through 21
+    run_at 0
+    [ "$(grep -c -- '-c 1 -W 3 1.1.1.1' "$S/ping.log")" -eq 4 ]
+    [ "$(grep -cx 15 "$S/sleep.log")" -eq 3 ]
+}
+
+@test "重開後恢復，連續兩次正常才寄一封信，含發生、恢復時間與處理次數" {
+    through 390
+    calls Reboot 2
     errors 0
-    through 22
-    errors 1 'Lab uplink has been down for 10 min, SIM router was not rebooted because it was already rebooted within the last 60 min.'
-    through 26
-    calls Reboot 1
+    echo up > "$S/net"
+    through 405
+    errors 0
+    through 420
+    errors 1 "$(mail 0 405 2)"
+    through 1200
+    errors 1
+    [ "$(grep -c 'uplink down since' "$events")" -eq 1 ]
+    [ "$(wc -l < "$events")" -le 6 ]
+}
+
+@test "長時間斷線每小時最多處理 3 次，達上限只記錄一次不寄信，滿一小時再試" {
+    through 3660
+    calls Reboot 3
+    errors 0
+    [ "$(grep -c 'recovery attempts within the last hour' "$S/syslog.log")" -eq 1 ]
+    [ "$(grep -c 'recovery attempts within the last hour' "$events")" -eq 1 ]
+    through 3675
+    calls Reboot 4
+    errors 0
+}
+
+@test "一次事件只寄 1 封：登入被拒、多次重開、達上限與中途短暫恢復都不寄信" {
+    echo fail > "$S/login"
+    through 600
+    calls UserLogin 1
+    echo ok > "$S/login"
+    through 1800
+    calls Reboot 3
+    errors 0
+    echo up > "$S/net"
+    through 1815
+    echo down > "$S/net"
+    through 1890
+    errors 0
+    echo up > "$S/net"
+    through 1920
+    errors 1 "$(mail 0 1905 3)"
+    through 2400
     errors 1
 }
 
-@test "登入失敗只告警一次，滿 10 分鐘才重試" {
-    echo fail > "$S/login"
-    through 10
-    errors 1 'Lab uplink has been down for 10 min, SIM router login failed so it was not rebooted.'
-    through 19
+@test "跨事件共用每小時 3 次上限，每個事件各寄一封" {
+    for i in 1 2 3; do
+        echo down > "$S/net"
+        through $((t + 75))
+        echo up > "$S/net"
+        through $((t + 15))
+    done
+    calls Reboot 3
+    errors 3
+    echo down > "$S/net"
+    through $((t + 300))
+    calls Reboot 3
+    errors 3
+}
+
+@test "登入逾時下次檢查就重試" {
+    echo timeout > "$S/login"
+    through 75
     calls UserLogin 1
-    through 20
+    through 90
     calls UserLogin 2
     calls Reboot 0
-    errors 1
+    errors 0
 }
 
-@test "上次執行超過 180 秒，重新計算斷線時間" {
+@test "登入被拒滿 10 分鐘才重試" {
+    echo fail > "$S/login"
+    through 660
+    calls UserLogin 1
+    through 675
+    calls UserLogin 2
+    calls Reboot 0
+    errors 0
+}
+
+@test "路由器一開始就 ping 不到，不登入、不重開，只記錄一次，恢復也不寄信" {
+    touch "$S/router-down"
+    through 300
+    calls UserLogin 0
+    calls Reboot 0
+    [ "$(grep -c 'SIM router unreachable from NAS, skipping recovery' "$S/syslog.log")" -eq 1 ]
+    rm "$S/router-down"
+    echo up > "$S/net"
+    through 330
+    errors 0
+}
+
+@test "重開後路由器暫時 ping 不到，事件仍保留並在恢復時寄信" {
+    through 75
+    calls Reboot 1
+    touch "$S/router-down"
+    through 300
+    grep -Fx "down_since=$start" "$state"
+    grep -Fx 'confirmed=1' "$state"
+    rm "$S/router-down"
+    echo up > "$S/net"
+    through 330
+    errors 1 "$(mail 0 315 1)"
+}
+
+@test "重開 POST 逾時仍等待驗證時間，不提早重送" {
+    echo timeout > "$S/reboot"
+    through 75
+    calls Reboot 1
+    grep -Fx "reboot_at=$((start + 75))" "$state"
+    through 360
+    calls Reboot 1
+    through 375
+    calls Reboot 2
+    errors 0
+}
+
+@test "上次執行超過 180 秒，未成立的斷線重新計時" {
     printf 'last_tick=%s\ndown_since=%s\n' "$((start - 181))" "$((start - 7200))" > "$state"
-    through 0
+    run_at 0
     grep -Fx "down_since=$start" "$state"
     calls UserLogin 0
     calls Reboot 0
 }
 
-@test "重開 POST 逾時仍驗證 5 分鐘，不重送" {
-    echo timeout > "$S/reboot"
-    through 10
-    calls Reboot 1
-    grep -Fx "reboot_at=$((start + 600))" "$state"
-    through 14
-    errors 0
-    through 15
-    errors 1 'Lab uplink has been down for 15 min, SIM router was rebooted but the uplink has not recovered; automatic reboot stopped.'
-    calls Reboot 1
+@test "上次執行超過 180 秒，已成立的事件保留開始時間與處理次數" {
+    printf 'last_tick=%s\ndown_since=%s\nconfirmed=1\nhandled=2\nattempts=%s,%s\n' \
+        "$((start - 181))" "$((start - 600))" "$((start - 600))" "$((start - 300))" > "$state"
+    run_at 0
+    grep -Fx "down_since=$((start - 600))" "$state"
+    grep -Fx 'handled=3' "$state"
+    echo up > "$S/net"
+    t=15
+    through 30
+    errors 1 "$(mail -600 15 3)"
 }
 
 @test "所有 ping 失敗但 dig 有 IPv4 回應，維持連線" {
     echo up > "$S/net"
     touch "$S/ping-fail"
-    through 0
+    run_at 0
     grep -Fx -- '-c 1 -W 3 1.1.1.1' "$S/ping.log"
     grep -Fx -- '-c 1 -W 3 8.8.8.8' "$S/ping.log"
     grep -Fx '@9.9.9.9 +time=3 +tries=1 +short A example.test' "$S/dig.log"
@@ -225,7 +342,7 @@ errors() {
 }
 
 @test "登入密碼只透過 stdin 傳送，curl 參數不含明文或編碼" {
-    through 10
+    through 75
     calls UserLogin 1
     password=$(cat "$S/password")
     encoded=$(printf %s "$password" | base64)
