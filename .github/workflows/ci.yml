@@ -265,6 +265,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/classic-store
       - run: bash log-forwarder/test/run.sh
+      - run: bash log-forwarder/test/parallel-test.sh
       - run: bash log-forwarder/test/deploy-test.sh
 
   monitor:

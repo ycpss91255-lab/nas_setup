@@ -1017,6 +1017,18 @@ PY
     cmp "$T/original" "$T/nas/wifi-macs.txt"
 }
 
+@test "NAS migrate:設定資料夾不吃 umask 時，產生的 wifi-mode.conf 和 CSV 權限是 600" {
+    fake_nas
+    L="$T/nas/wifi-macs.csv"
+    M="$T/nas/wifi-mode.conf"
+    printf 'mode enforce\n02-00-00-00-00-01\ta\t-\t-\n' > "$T/nas/wifi-macs.txt"
+    setfacl -d -m u::rwx,g::rwx,o::rwx "$T/nas"
+    w migrate
+    [ "$(cat "$M")" = WIFI_MAC_MODE=enforce ]
+    [ "$(stat -c %a "$M")" = 600 ]
+    [ "$(stat -c %a "$L")" = 600 ]
+}
+
 prepare_mode() {
     fake_nas
     L="$T/nas/wifi-macs.csv"
