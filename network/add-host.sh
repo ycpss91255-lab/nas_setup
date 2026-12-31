@@ -670,6 +670,12 @@ wait_dns() {
         fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
+    if [ "$want" = present ] && [ "$a" = "$ip" ] && [ -z "$a2" ] && grep -qxF "$FQDN." <<< "$r" \
+        && fetch_to "${C[DNS_HOSTS]}" "$WORK/lab.hosts.dns" \
+        && awk -v ip="$ip" -v n="$WNAME" '$1==ip{for(i=2;i<=NF;i++) if($i==n) f=1} END{exit !f}' "$WORK/lab.hosts.dns"; then
+        warn "NAS DNS 查得到 $FQDN,但 $WNAME 還查不到;${C[DNS_HOSTS]} 已經有這一筆,是 DNS 快取(最多 5 分鐘)還沒更新"
+        return 0
+    fi
     FAILS+=("DNS:${C[DNS_SERVER]} 查 $FQDN 得到「${a:-空}${st:+,$st}」,查 $WNAME 得到「${a2:-空}」,反查 ${ip:-無} 得到「${r:-空}」")
 }
 
