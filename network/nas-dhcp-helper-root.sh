@@ -471,18 +471,19 @@ edit_lease() {
         "$QS_UTIL" "${args[@]}" >/dev/null 2>&1
         rc=$?
         msg="租期已改為 $n 秒"
-        for ((i = 0; i <= WAIT_SECONDS; i++)); do
-            fix_modes
-            [ "$rc" = 0 ] || break
-            load_sect && lease_matches "$n" && break
-            [ "$i" -lt "$WAIT_SECONDS" ] && sleep 1
-        done
-        [ "$rc" = 0 ] || err="qs_util 失敗"
     fi
-    if [ -z "$err" ]; then
+    for ((i = 0; i <= WAIT_SECONDS; i++)); do
+        [ -z "$backup" ] || fix_modes
+        if [ "$rc" != 0 ]; then err="qs_util 失敗"; break; fi
         if ! load_sect || ! lease_matches "$n"; then err="租期讀回不符"
         elif ! after=$(lease_settings) || [ "$after" != "$before" ]; then err="其他 DHCP 設定或保留被改到"
-        elif ! "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1; then err="dhcpd 設定檢查沒過"
+        else err=""; break
+        fi
+        [ -n "$backup" ] && [ "$i" -lt "$WAIT_SECONDS" ] || break
+        sleep 1
+    done
+    if [ -z "$err" ]; then
+        if ! "$DHCPD_BIN" -t -cf "$DHCPD_CONF" >/dev/null 2>&1; then err="dhcpd 設定檢查沒過"
         elif ! dhcpd_up; then err="dhcpd 沒有在跑"
         fi
     fi
