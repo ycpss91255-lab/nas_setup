@@ -917,6 +917,64 @@ one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host n
     calls | grep 'tail -n' | grep -q 'ActiveState'
 }
 
+stub_early_systemd_exit() {
+    export UNIT_STATE="$1"
+    stub ssh 'for a; do
+        case "$a" in
+            *SSH_CONNECTION*) echo 192.0.2.160 ;;
+            *mktemp*) echo /tmp/onboard.rd ;;
+            *"sudo bash"*) exit 1 ;;
+            *"systemctl show -p ActiveState --value onboard-t592") [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; exit 0 ;;
+            *"test -r /var/log/onboard/t592.log"*) exit 0 ;;
+            *"tail -n"*) echo remote-log-line; exit 0 ;;
+            *"cat /var/log/onboard/t592.rc"*) echo 0; exit 0 ;;
+        esac
+    done; [ -t 0 ] || cat >/dev/null'
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束但服務仍是 active 時,保留暫存目錄並用管理帳號讀記錄與結束碼" {
+    stub_early_systemd_exit active
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"remote-log-line"* ]]
+    calls | grep 'tail -n' | grep -q 'BatchMode=yes.*opsadmin@node-01'
+    calls | grep -qF 'cat /var/log/onboard/t592.rc'
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束但服務仍是 activating 時,保留暫存目錄並重新連線讀記錄" {
+    stub_early_systemd_exit activating
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [[ "$output" == *"remote-log-line"* ]]
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束且服務是 inactive 時,刪掉暫存目錄並回報失敗,不重新連線讀記錄" {
+    stub_early_systemd_exit inactive
+    run one_remote --session-id t592 --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    calls | grep -qF 'systemctl show -p ActiveState --value onboard-t592'
+    calls | grep -qF 'rm -rf /tmp/onboard.rd'
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
+@test "onboard:--one-session 的 systemd-run 提早結束且查不到服務狀態時,只刪密碼檔並提示暫存目錄,不等重新連線就回報失敗" {
+    stub_early_systemd_exit ""
+    printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
+    run timeout 30 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow --one-session --session-id t592 --login installer --bind-pw-file "$T/bind" --renew-wait 1
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    printf '%s\n' "$output" | grep -v '複製腳本到' | grep -qF '/tmp/onboard.rd'
+    calls | grep -qF 'systemctl show -p ActiveState --value onboard-t592'
+    calls | grep -qF 'rm -f /tmp/onboard.rd/bind'
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+    ! calls | grep -qE 'test -r /var/log/onboard/|tail -n|cat /var/log/onboard/' || false
+}
+
 one_host_stubs() {
     stub systemd-run 'e=(T="$T"); while [ $# -gt 0 ] && [ "$1" != -- ]; do case "$1" in --setenv=*) e+=("${1#--setenv=}") ;; esac; shift; done; shift; echo unit-start >> "$T/log/steps"; exec env -i "${e[@]}" "$@"'
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *NetworkManager*) exit 0 ;; esac; exit 1'
