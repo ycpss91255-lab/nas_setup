@@ -193,18 +193,23 @@ class NAS:
             raise Error("NAS 帳號沒有管理員權限")
 
     def close(self):
+        ok = True
         try:
-            if self.token:
-                self.rpc("user.logout", [])
-        except (Error, OSError, ValueError) as exc:
-            print(f"錯誤：Zabbix 登出失敗：{exc}", file=sys.stderr)
-        try:
-            if self.sid:
-                self.http(QTS + "authLogout.cgi", urlencode(dict(logout=1, sid=self.sid)).encode())
-        except (Error, OSError) as exc:
-            print(f"錯誤：NAS 登出失敗：{exc}", file=sys.stderr)
+            try:
+                if self.token:
+                    self.rpc("user.logout", [])
+            except Exception as exc:
+                print(f"錯誤：Zabbix 登出失敗：{exc}", file=sys.stderr)
+                ok = False
+            try:
+                if self.sid:
+                    self.http(QTS + "authLogout.cgi", urlencode(dict(logout=1, sid=self.sid)).encode())
+            except Exception as exc:
+                print(f"錯誤：NAS 登出失敗：{exc}", file=sys.stderr)
+                ok = False
         finally:
             subprocess.run([*self.ssh, "-O", "exit", self.args.nas], stderr=subprocess.DEVNULL)
+        return ok
 
     def file(self, func, body=None, filename=None, **params):
         query = urlencode(dict(func=func, sid=self.sid, **params))
@@ -585,9 +590,9 @@ def main():
         try:
             nas.login(form)
             passed = run(nas) if a.action == "check" else run_locked(nas)
-            return 0 if passed else 1
         finally:
-            nas.close()
+            closed = nas.close()
+        return 0 if passed and closed else 1
 
 
 def interrupt(signum, frame):
