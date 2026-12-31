@@ -283,6 +283,29 @@ mail() {
     errors 0
 }
 
+@test "路由器重新可達時從頭計時，開機中恢復不重開也不寄信" {
+    touch "$S/router-down"
+    through 90
+    rm "$S/router-down"
+    through 105
+    calls UserLogin 0
+    calls Reboot 0
+    echo up > "$S/net"
+    through 135
+    calls Reboot 0
+    errors 0
+}
+
+@test "路由器重新可達後外網仍不通，滿 75 秒才重開" {
+    touch "$S/router-down"
+    through 90
+    rm "$S/router-down"
+    through 165
+    calls Reboot 0
+    through 180
+    calls Reboot 1
+}
+
 @test "重開後路由器暫時 ping 不到，事件仍保留並在恢復時寄信" {
     through 75
     calls Reboot 1
