@@ -207,6 +207,11 @@ remove() {
     [ ! -s "$S/auto-active" ]
     [ ! -s "$S/masked" ]
     [ "$(cat "$S/etc/fstab")" = "# base" ]
+    [ ! -L "$H/nas-home" ]
+    [ ! -e "$S/etc/nas-folders.conf" ]
+    [ ! -e "$S/etc/pam-profile" ]
+    [ ! -e "$S/etc/hook" ]
+    grep -q nas-folders "$S/pam.log"
 }
 
 @test "移除:原本沒掛載,停 automount 前又被觸發掛載時,不會 lazy 卸載" {
@@ -219,6 +224,11 @@ remove() {
     [ ! -s "$S/auto-active" ]
     [ ! -s "$S/masked" ]
     [ "$(cat "$S/etc/fstab")" = "# base" ]
+    [ ! -L "$H/nas-home" ]
+    [ ! -e "$S/etc/nas-folders.conf" ]
+    [ ! -e "$S/etc/pam-profile" ]
+    [ ! -e "$S/etc/hook" ]
+    grep -q nas-folders "$S/pam.log"
 }
 
 @test "移除:停 automount 失敗時停止並還原,不改設定" {
