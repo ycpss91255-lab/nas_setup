@@ -77,6 +77,32 @@ for name in ('monitoring.dashboard','monitoring.hosts','monitoring.latest_data')
     assert ui[name]=='1', ui"
 }
 
+@test "一般使用者的唯讀角色停用 Problems 類 widget 模組,其他 widget 照舊" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+mods={m['moduleid']:m['status'] for m in rules['modules']}
+for mid in ('1','2','3','4'):
+    assert mods.get(mid)=='0', mods
+for mid in ('5','6'):
+    assert mods.get(mid,'1')=='1', mods
+assert rules['modules.default_access']=='1', rules
+assert 'edit_dashboards' in [a['name'] for a in rules['actions'] if a['status']=='1'], rules['actions']"
+}
+
+@test "唯讀角色已存在時更新也停用 Problems 類 widget 模組" {
+    write_team
+    export FAKE_ROLES='{"Read-only user": "50"}'
+    run_setup
+    q "assert not find('role.create', name='Read-only user')
+rules=find('role.update', roleid='50')[0]['rules']
+mods={m['moduleid']:m['status'] for m in rules['modules']}
+for mid in ('1','2','3','4'):
+    assert mods.get(mid)=='0', mods
+for mid in ('5','6'):
+    assert mods.get(mid,'1')=='1', mods"
+}
+
 @test "管理員仍對應 Super admin 角色,不改內建角色" {
     write_team
     run_setup
