@@ -243,7 +243,7 @@ login() {
 api_path() { printf '/cgi-bin/priv/privWizard.cgi?sid=%s&wiz_func=share_nfs_control' "$SID"; }
 
 get_share() {
-    api "$(api_path)&count=0.1" "action=get_share_nfs_control&sharename=$1" && printf '%s' "$API_RESP"
+    api "$(api_path)&count=0.1" "action=get_share_nfs_control&sharename=$1"
 }
 
 declare -A V=()
@@ -330,7 +330,7 @@ set_body() {
 
 set_share() {
     set_body "$1"
-    api "$(api_path)&action=set_share_nfs_control&count=0.3" "$SET_BODY" && printf '%s' "$API_RESP"
+    api "$(api_path)&action=set_share_nfs_control&count=0.3" "$SET_BODY"
 }
 
 ROOTACL_REMOTE='set -eu
@@ -382,8 +382,8 @@ rootacl() {
 api_start
 login
 for s in "${SHARE_LIST[@]}"; do
-    get_share "$s" > "$WORK/get" || true
-    RAW[$s]="$(cat "$WORK/get")"
+    get_share "$s" || true
+    RAW[$s]="$API_RESP"
     parse_share "$s" "${RAW[$s]}"
 done
 
@@ -480,10 +480,10 @@ done_list=()
 for s in "${todo[@]}"; do
     new_lists "$s"
     want="${NEW[allowIp]}"
-    set_share "$s" > "$WORK/set" || true
-    resp="$(cat "$WORK/set")"
-    get_share "$s" > "$WORK/get" || true
-    x="$(cat "$WORK/get")"
+    set_share "$s" || true
+    resp="$API_RESP"
+    get_share "$s" || true
+    x="$API_RESP"
     got="$(xml_field "$x" allowIp)"
     if ! rootacl set "${s}=${ROOTACL[$s]}" || [ "${GOT[$s]}" != "${ROOTACL[$s]}" ]; then
         die "${s} 的 NFS 設定已經存了,但根目錄 ACL 沒有改回存檔前的樣子(QTS 可能已經改寫);存檔前的值在 ${BACKUP_DIR}/${ts}-${s}.root-acl,照 README「根目錄 ACL」手動改回。後面的資料夾不改。已經改好的:${done_list[*]:-<無>}"
