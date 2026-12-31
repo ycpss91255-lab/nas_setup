@@ -233,7 +233,7 @@ sssd_domains() {
             section = $0
             sub(/^[[:space:]]*\[[[:space:]]*/, "", section)
             sub(/[[:space:]]*\].*$/, "", section)
-            if (section ~ /^domain\/[^\/]+$/) domains[section] = 1
+            if (section ~ /^domain\/[^\/]+$/) { if (!(section in domains)) order[++n] = section; domains[section] = 1 }
             next
         }
         section in domains && (pos = index($0, "=")) {
@@ -241,8 +241,9 @@ sssd_domains() {
             value[section,key] = trim(substr($0, pos + 1))
         }
         END {
-            for (d in domains)
+            for (i = 1; i <= n; i++) { d = order[i]
                 printf "%s\034%s\034%s\034%s\n", d, value[d,"access_provider"], value[d,"simple_allow_groups"], value[d,"simple_allow_users"]
+            }
         }' "${files[@]}"
 }
 
