@@ -163,7 +163,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
    - 時間和節點送來的紀錄一致(`+08:00`;若差 8 小時，回報在 #215)。
    - 一般訊息是 Info;沒有 `wifi-radius`、`log-forwarder` 的紀錄從這裡重複送出。
 3. 暫存補送(選做):Syslog 伺服器停用一分鐘再啟用，停用期間的紀錄啟用後會出現。
-   - 每台節點都會因此記一筆「remote server closed connection」(Err)並寄信，屬正常(見 [syslog/README.md](../syslog/README.md#nas-端網頁只做一次))。
+   - 節點記的「remote server closed connection」(Err)只留在節點本機，不送 NAS(見 [syslog/README.md](../syslog/README.md#nas-端網頁只做一次))。
 
 ## 移除與還原
 

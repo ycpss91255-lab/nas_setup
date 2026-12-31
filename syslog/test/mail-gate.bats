@@ -149,7 +149,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     [ "$(pri_of MARK-Q-WL)" = 11 ]
     [ "$(pri_of MARK-Q-NOISE)" = 12 ]
     [ "$(pri_of MARK-Q-INFO)" = 38 ]
-    ! grep -aq '^<>' "$S/received"
+    ! grep -aq '^<>' "$S/received" || false
 }
 
 @test "白名單檔不存在時中止，不寫設定" {
