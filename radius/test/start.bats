@@ -115,6 +115,31 @@ start() { sh /opt/wifi/start.sh; }
     done
 }
 
+@test "syslog 位址用其他寫法指到本機時停止" {
+    for host in 0::1 ::ffff:7f00:1 ip6-localhost localhost6 2130706433 0x7f000001 0 127.1; do
+        SYSLOG_HOST="$host" run start
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SYSLOG_HOST* ]]
+        [[ "$output" == *區網\ IP* ]]
+        [ ! -e "$T/syslog" ]
+    done
+}
+
+@test "syslog 位址是查不到的名稱時照常啟動" {
+    SYSLOG_HOST=syslog.invalid start
+    [ "$(cat "$T/syslog")" = syslog.invalid:514 ]
+}
+
+@test "compose.yaml 忘了填 CLIENT_IP 或 SYSLOG_HOST 時停止" {
+    for v in CLIENT_IP SYSLOG_HOST; do
+        val="$(sed -n "s/^ *$v: *\"\(.*\)\"$/\1/p" /repo/radius/compose.yaml)"
+        run env "$v=$val" sh /opt/wifi/start.sh
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"缺少環境變數 $v"* ]]
+        [ ! -e "$T/syslog" ]
+    done
+}
+
 @test "沒有指定 syslog 埠時用 514" {
     unset SYSLOG_PORT
     start
