@@ -357,7 +357,12 @@ stop_onboard() {
         resume verify "${NG[@]}"
     fi
     if [ -n "$LOGIN" ] && [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]]; then
-        echo "$LOGIN 如果已經併入 LDAP(uid 那一步做完了),下面指令的 --from $s1 要改成 onboard 說的那一步;沒改會用安裝時的密碼登入,登不進去" >&2
+        if [ $(($1+1)) -lt ${#NAMES[@]} ]; then
+            echo "還沒開始的主機(${NAMES[*]:$(($1+1))}):" >&2
+            resume "$s1" "${NAMES[@]:$(($1+1))}"
+        fi
+        echo "${NAMES[$1]} 的 $LOGIN 如果已經併入 LDAP(uid 那一步做完了),下面指令的 --from $s1 要改成 onboard 說的那一步;沒改會用安裝時的密碼登入,登不進去" >&2
+        stop_at "$s1" "$2" 1 "${NAMES[$1]}"
     fi
     stop_at "$s1" "$2" 1 "${NAMES[@]:$1}"
 }
