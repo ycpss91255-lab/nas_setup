@@ -210,6 +210,9 @@ FILES
         title="$(sed -n 's/^# //p' "$T/kit/$md" | head -n1 | tr -d '[:space:]')"
         [ -n "$title" ]
         [[ "$(pdf_text "$T/kit/$pdf")" == *"$title"* ]] || { echo "$pdf 抽不出 $title"; false; }
+        if [ "$pdf" != 連線說明.pdf ]; then
+            [[ "$(pdf_text "$T/kit/$pdf")" == *先把網卡位址交給管理者* ]] || { echo "$pdf 抽不出 先把網卡位址交給管理者"; false; }
+        fi
         n=$((n + 1))
     done < <(cd "$T/kit" && find . -name '*.md' -printf '%P\n')
     [ "$n" -eq 6 ]
