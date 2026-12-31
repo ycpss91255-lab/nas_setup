@@ -253,10 +253,13 @@ clean_here() {
     fi
     if command -v sss_cache >/dev/null; then
         log "清除 sssd 快取中的 ${u}"
-        sss_cache -u "$u" 2>/dev/null || die "sss_cache 失敗,無法確認 ${u} 的快取已清除"
-        # an online lookup lets sssd see the user is gone and drop the entry
         local rc=0
-        getent passwd "$u" >/dev/null 2>&1 || rc=$?
+        sss_cache -u "$u" 2>/dev/null || rc=$?
+        [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "sss_cache 失敗(結束碼 ${rc}),無法確認 ${u} 的快取已清除"
+        # an online lookup lets sssd see the user is gone and drop the entry
+        rc=0
+        ent="$(getent passwd "$u" 2>/dev/null)" || rc=$?
+        [ "$rc" -ne 0 ] || [ "${ent%%:*}" = "$u" ] || rc=2
         case "$rc" in
             0) die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次" ;;
             2) systemctl is-active --quiet sssd || die "sssd 沒在執行,無法確認快取已清除" ;;

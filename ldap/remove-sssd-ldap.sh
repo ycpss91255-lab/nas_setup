@@ -106,38 +106,39 @@ remove_home_perms() {
 
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
+    remove_key_check
+    remove_home_perms
     if [ ! -f "$STATE_FILE" ] && ! is_managed "$SSSD_CONF"; then
-        remove_key_check
-        remove_home_perms
         log "$(hostname) 沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"
         return 0
     fi
     local orig recorded=0
     orig="$(sed -n "s|^\(${SSSD_CONF}\.bak-sssd-ldap-.*\)|\1|p" "$STATE_FILE" 2>/dev/null | head -n1 || true)"
     local lost=0 pending=0
-    if [ -n "$orig" ] && [ ! -f "$orig" ] && ! grep -qx "restored=1" "$STATE_FILE"; then lost=1; fi
+    if [ -f "$SSSD_CONF" ] && [ ! -L "$SSSD_CONF" ] \
+        && grep -qxF "restored=$(sha256sum < "$SSSD_CONF" | cut -d' ' -f1)" "$STATE_FILE" 2>/dev/null; then pending=1; fi
+    if [ -n "$orig" ] && [ ! -f "$orig" ] && [ "$pending" -eq 0 ]; then lost=1; fi
     if [ ! -f "$orig" ] || is_managed "$orig"; then orig=""; fi
     if grep -qx "recorded=1" "$STATE_FILE" 2>/dev/null; then recorded=1; fi
     local keep=0
     if [ -L "$SSSD_CONF" ] || { [ -e "$SSSD_CONF" ] && ! is_managed "$SSSD_CONF"; }; then keep=1; fi
 
-    if grep -qx "restored=1" "$STATE_FILE" 2>/dev/null; then pending=1; fi
     if [ "$lost" -eq 1 ] && [ "$keep" -eq 0 ]; then warn "安裝前的設定備份不見了,沒有還原 $SSSD_CONF"; fi
+    if [ "$lost" -eq 1 ] && [ "$keep" -eq 1 ] && grep -qx "sssd_was_enabled=1" "$STATE_FILE"; then
+        warn "安裝前 sssd 有啟用,這次不更動;需要的話執行 systemctl enable --now sssd"
+    fi
 
     if [ "$keep" -eq 1 ]; then
         warn "$SSSD_CONF 是符號連結或不是 install-sssd-ldap.sh 寫的,連同 sssd 服務、快取與 nsswitch 的 sss 都保留"
     else
         log "停用 sssd"
         systemctl disable --now sssd >/dev/null 2>&1 || true
-        local active enabled arc=0 erc=0
-        active="$(systemctl is-active sssd 2>/dev/null)" || arc=$?
-        enabled="$(systemctl is-enabled sssd 2>/dev/null)" || erc=$?
-        if [ -n "$active$enabled" ] || [ "$arc" -ne "$erc" ] || command -v sssd >/dev/null; then
-            [ "$arc" -ne 0 ] && [ "$erc" -ne 0 ] || die "sssd 仍在執行或已啟用,停止移除"
-        fi
+        case "$(systemctl is-active sssd 2>/dev/null)" in
+            inactive|failed|unknown) ;;
+            *) die "sssd 還在執行或查不到狀態,停止移除" ;;
+        esac
+        ! systemctl is-enabled sssd >/dev/null 2>&1 || die "sssd 還是啟用的,停止移除"
     fi
-    remove_key_check
-    remove_home_perms
     local u
     if [ -f "$STATE_FILE" ]; then
         while read -r u; do
@@ -186,9 +187,9 @@ remove_here() {
 
     if [ "$keep" -eq 0 ] && [ -n "$orig" ] && [ ! -e "$SSSD_CONF" ]; then
         log "還原安裝前的 $SSSD_CONF"
+        echo "restored=$(sha256sum < "$orig" | cut -d' ' -f1)" >> "$STATE_FILE"
         mv "$orig" "$SSSD_CONF"
         pending=1
-        if [ -f "$STATE_FILE" ]; then echo "restored=1" >> "$STATE_FILE"; fi
     fi
     if [ "$pending" -eq 1 ] && [ -e "$SSSD_CONF" ]; then
         if grep -qx "sssd_was_enabled=1" "$STATE_FILE"; then
@@ -200,7 +201,11 @@ remove_here() {
     fi
 
     rm -rf "$STATE_DIR"
-    log "$(hostname) 移除完成。這個 LDAP 的使用者已無法登入;本機帳號不受影響。"
+    if [ "$keep" -eq 1 ]; then
+        log "$(hostname) 移除完成。sssd 與它的設定保留,LDAP 使用者能不能登入由現在的設定決定。"
+    else
+        log "$(hostname) 移除完成。這個 LDAP 的使用者已無法登入;本機帳號不受影響。"
+    fi
     log "套件保留,要移除可執行:apt purge sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldb-tools"
     log "/home 底下 LDAP 使用者的家目錄沒有刪除。"
 }
