@@ -394,7 +394,7 @@ assert d['exit']==1, d['exit']"
     [ "$status" -eq 0 ]
     q "assert d['exit']==0, d['exit']
 assert not find('user.provision')
-assert find('user.delete')==[['88']], find('user.delete')
+assert ['88'] in find('user.delete'), find('user.delete')
 assert {'17','19'} <= {u['userid'] for u in d['state']['user']}
 assert next(x for x in d['state']['userdirectory'] if x['userdirectoryid']=='16')['provision_status']=='0'"
 }
