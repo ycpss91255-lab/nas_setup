@@ -538,3 +538,33 @@ changed() { calls | grep -Eq '^(apt-get|systemctl (enable|restart|start|stop|mas
     [ "$(grep -ic '^allow-interfaces' "$R/etc/avahi/avahi-daemon.conf")" -eq 1 ]
     [ "$(allow)" = "allow-interfaces=eth0" ]
 }
+
+probe_only() {
+    stub hostname 'echo node-1'
+    run m check --name node-2
+    echo "$output"
+    calls | grep -E '^python3 - node-2\.local( |$)'
+    if calls | grep -E '^(apt-get|systemctl (.* )?(enable|disable|restart|start|stop|mask|unmask)) '; then false; fi
+    [ ! -s "$T/pkgs" ]
+    [ ! -e "$R/etc/avahi/avahi-daemon.conf" ]
+}
+
+@test "N15 mdns:check --name 拒絕其他 IP 廣播的新名，不安裝或啟停服務" {
+    echo 192.0.2.99 > "$T/probe"
+    probe_only
+    [ "$status" -ne 0 ]
+    [[ "$output" == *node-2.local*192.0.2.99* ]]
+}
+
+@test "N15 mdns:check --name 允許本機 IP 廣播的新名，不安裝或啟停服務" {
+    echo 192.0.2.10 > "$T/probe"
+    probe_only
+    [ "$status" -eq 0 ]
+}
+
+@test "N15 mdns:check --name 探測失敗回非零，不安裝或啟停服務" {
+    touch "$T/probe-fail"
+    probe_only
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法*node-2.local* ]]
+}

@@ -14,6 +14,7 @@ setup() {
     touch "$ROOT/monitor/zabbix/zabbix-rename-host.py"
     printf 'node-1\n' | tee "$R/etc/hostname" "$R/mdns" "$N/zabbix" > "$N/dhcp"
     printf '192.0.2.21 node-1.lab.example ip.lab.node-1\n' > "$N/dns"
+    echo "127.0.1.1 node-1" > "$R/etc/hosts"
     echo node-1.lab.example > "$N/exporter"
     export BACKUP="$T/backups/20260101-010101-rename-node-1-731"
     cp "$N/dns" "$HOME/hosts"
@@ -81,9 +82,10 @@ case "$*" in
         [ "$AS_ROOT" = yes ] || exit 1
         bak="$R/etc/hosts.bak-$(date +%Y%m%d)"
         if [ ! -e "$bak" ]; then
-            cp "$R/etc/hostname" "$bak" || exit 1
+            cp "$R/etc/hosts" "$bak" || exit 1
             echo "$bak" > "$T/hosts-backup"
         fi
+        sed -i -E "s/^127[.]0[.]1[.]1[[:space:]].*/127.0.1.1 node-2/" "$R/etc/hosts" || exit 1
         echo hostname >> "$T/events"
         echo node-2 > "$R/etc/hostname" ;;
     "check --name node-2") grep -qx node-2 "$R/etc/hostname" ;;
@@ -97,7 +99,18 @@ case "$1" in
         [ "$AS_ROOT" = yes ] || exit 1
         echo mdns >> "$T/events"
         cp "$R/etc/hostname" "$R/mdns" ;;
-    check) cmp "$R/etc/hostname" "$R/mdns" ;;
+    check)
+        if [ "$#" = 1 ]; then
+            cmp "$R/etc/hostname" "$R/mdns"
+        else
+            [ "$*" = "check --name node-2" ] || exit 2
+            echo "probe $3" >> "$T/events"
+            [ ! -f "$T/probe-fail" ] || exit 1
+            case "${PROBE_IP:-}" in
+                ""|192.0.2.21) ;;
+                *) echo "$3.local 已被別台使用($PROBE_IP)" >&2; exit 1 ;;
+            esac
+        fi ;;
     *) exit 2 ;;
 esac
 SH
@@ -193,6 +206,15 @@ case "$1" in
     run)
         [[ " $* " == *" --rm "* && "$*" == *fake-image* && "$*" == *fake-net* ]] || exit 2
         [[ "$*" == *"zabbix-rename-host.py"* && "$*" == *"node-1 node-2"* ]] || exit 2
+        if [ -d "$T/api" ]; then
+            while [ "$1" != /zabbix-rename-host.py ]; do shift || exit 2; done
+            shift
+            export FAKE_HOSTS="{\"$(cat "$N/zabbix")\":\"731\"}" SECRETS_DIR="$N/secrets"
+            report=$(mktemp "$T/api/calls.XXXXXX")
+            python3 /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-rename-host.py "$report" "$@" || exit 1
+            if grep -q host.update "$report"; then echo node-2 > "$N/zabbix"; fi
+            exit 0
+        fi
         if [[ " $* " == *" --check "* ]]; then
             if grep -qx start "$T/events"; then
                 cp "$HOME/.ssh/known_hosts" "$T/known-final-check"
@@ -228,7 +250,7 @@ case "$1" in
             *) exit 2 ;;
         esac ;;
     ls-files)
-        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit; do
+        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit docs/hosts.md; do
             [ -f "$f" ] || continue
             if [[ " $* " == *" -z "* ]]; then printf "%s\0" "$f"; else echo "$f"; fi
         done ;;
@@ -1070,4 +1092,131 @@ dns_unavailable() {
     [ "$status" -ne 0 ]
     [ ! -e "$STATE" ]
     no_changes
+}
+
+@test "B8-1 check 拒絕新舊 FQDN 同時出現在 PTR" {
+    dns_fixture
+    export PTR=$'node-1.lab.example.\nnode-2.lab.example'
+    check_failure "NAS DNS"
+}
+
+@test "B8-2 check 有狀態檔且原本無命中規則時仍拒絕空白 access" {
+    printf 'ops admins super\nalice bob node-10\n' > "$N/access"
+    touch "$T/no-rule"
+    apply_name
+    python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["access"] == []' "$STATE"
+    rename_host check
+    : > "$N/access"
+    check_failure access
+}
+
+@test "B8-3 check 拒絕 API 和設定已改名但 zabbix-setup 仍 pending" {
+    sed -i '1d' "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts.old"
+    : > "$HOME/readme"
+    touch "$T/interrupt"
+    run bash "$ROOT/onboard/rename-host.sh" here node-1 node-2 --config "$CONF" --yes
+    [ "$status" -ne 0 ]
+    grep -qx node-2 "$N/zabbix"
+    grep -Fq 'host: node-2' "$N/nodes.yml"
+    grep -Fq 'node-2|node-10' "$N/access"
+    python3 -c 'import json,sys; assert "zabbix-setup" in json.load(open(sys.argv[1]))["pending"]' "$STATE"
+    rm "$T/interrupt"
+    before="$(snapshot)"
+    run bash "$ROOT/onboard/rename-host.sh" check node-1 node-2 --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "N10 setup 前以 host.get 查出 nodes.yml 的 node-10 不存在，說明並停止" {
+    mkdir "$T/api"
+    echo fake > "$N/secrets/admin_password"
+    printf -- "- targets: ['node-10.lab.example:9100']\n  labels: {host: node-10}\n" >> "$N/nodes.yml"
+    touch "$T/created"
+    export CREATED_HOST=node-10
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    if calls | grep -F "docker start -a zabbix-setup"; then false; fi
+    [[ "$output" == *node-10* ]]
+    python3 - "$T/api"/calls.* <<'PY'
+import json, sys
+queries = [c["params"] for path in sys.argv[1:] for c in json.load(open(path))["calls"]
+           if c["method"] == "host.get"]
+assert any("host" not in q.get("filter", {}) or "node-10" in q["filter"]["host"] for q in queries), queries
+PY
+}
+
+@test "N12 只有萬用字元的 ssh 設定完成改名後可重跑且不修改" {
+    printf 'Host lab.node-*\n    User alice\n    IdentityFile ~/.ssh/lab\n' > "$HOME/config"
+    cp "$HOME/config" "$T/wildcard"
+    apply_name
+    cmp "$T/wildcard" "$HOME/config"
+    : > "$T/events"
+    : > "$T/log/calls"
+    before="$(snapshot)"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+    no_changes
+}
+
+@test "N13 root 包裝呼叫 hostname.sh 後保留 127.0.1.1 其他別名" {
+    echo '127.0.1.1 node-1 node-1.lab.example service-alias node-10' > "$R/etc/hosts"
+    apply_name
+    grep -qx hostname "$T/events"
+    awk '$1 == "127.0.1.1" {$1=$1; print}' "$R/etc/hosts" |
+        grep -Fxq '127.0.1.1 node-2 node-2.lab.example service-alias node-10'
+}
+
+@test "N14 追蹤檔案的上層目錄是符號連結時不得修改 repo 外檔案" {
+    mkdir "$T/outside"
+    echo node-1 > "$T/outside/hosts.md"
+    ln -s "$T/outside" "$G/docs"
+    run apply_name
+    grep -qx node-1 "$T/outside/hosts.md"
+    [ "$status" -ne 0 ]
+}
+
+@test "N14 --repo 本身是符號連結時不得改動連結目標" {
+    ln -s "$G" "$T/link"
+    G="$T/link"
+    run apply_name
+    grep -Fxq 'node-1 node-10' "$T/docs/node-1"
+    [ "$status" -ne 0 ]
+}
+
+@test "N14 --repo 的上層目錄是符號連結時不得改動連結目標" {
+    mkdir "$T/outside"
+    mv "$G" "$T/outside/docs"
+    ln -s "$T/outside" "$T/link"
+    G="$T/link/docs"
+    run apply_name
+    grep -Fxq 'node-1 node-10' "$T/outside/docs/node-1"
+    [ "$status" -ne 0 ]
+}
+
+blocked_probe() {
+    before="$(snapshot)"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -qx 'probe node-2' "$T/events"
+    no_changes
+}
+
+@test "N15 新名由其他 IP 廣播時在任何修改前停止" {
+    export PROBE_IP=192.0.2.99
+    blocked_probe
+    [[ "$output" == *node-2.local*192.0.2.99* ]]
+}
+
+@test "N15 新名由本機 IP 廣播時先探測再繼續改名" {
+    export PROBE_IP=192.0.2.21
+    apply_name
+    [[ "$(tr '\n' ' ' < "$T/events")" == *"probe node-2 "*"network "* ]]
+}
+
+@test "N15 探測失敗時不改 DHCP、DNS、主機與 Zabbix" {
+    touch "$T/probe-fail"
+    blocked_probe
 }

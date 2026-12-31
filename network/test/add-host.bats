@@ -1673,3 +1673,17 @@ SSH
     reservations_for node-03
     [ "$(cat "$T/hosts.list")" = 'node-02 lab.node-02' ]
 }
+
+@test "N12 add-host:rename 只靠 Host 萬用字元涵蓋時重跑不改" {
+    api_rename_fixture
+    printf 'Host lab.node-*\n    User alice\n    IdentityFile ~/.ssh/lab\n' > "$ssh_file"
+    cp "$ssh_file" "$T/wildcard"
+    ah rename node-01 node-03
+    reservations_for node-03
+    cmp "$T/wildcard" "$ssh_file"
+    before="$(rename_snapshot)"
+    : > "$T/log/qts"
+    ah rename node-01 node-03
+    [ "$(rename_snapshot)" = "$before" ]
+    [ ! -s "$T/log/qts" ]
+}
