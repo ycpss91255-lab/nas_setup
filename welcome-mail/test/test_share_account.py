@@ -27,7 +27,8 @@ OK = "<QDocRoot><result>0</result></QDocRoot>"
 class NasPythonTest(unittest.TestCase):
     def test_import_without_modules_missing_on_nas(self):
         program = ("import sys\n"
-                   "for name in ('argparse', 'getopt', 'pathlib', 'pyexpat', 'secrets'):\n"
+                   "for name in ('argparse', 'getopt', 'pathlib', 'pyexpat', 'secrets',"
+                   " 'xml.etree.ElementTree'):\n"
                    "    sys.modules[name] = None\n"
                    "import share_account\n")
         result = subprocess.run([sys.executable, "-B", "-S", "-c", program], stderr=subprocess.PIPE, text=True,
