@@ -47,7 +47,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
 | [`network/`](network/) | 新增或移除一台主機的固定 IP 與名稱(只給 MAC 和名稱的腳本);Wi-Fi 路由器(AP 模式)要設定什麼、備份與還原(手冊) |
 | [`backup/`](backup/) | NAS 備份資料夾每天用 HBS3 加密備份到 USB、在一般電腦上還原的步驟 |
-| [`doc/`](doc/) | 架構圖(draw.io) |
+| [`doc/`](doc/) | 架構圖(draw.io)、[一般使用者自建 GitLab Runner](doc/gitlab-runner.md) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
 | [`network/`](network/) | 網路設備：Netgear Plus 交換器改管理密碼、忘記密碼時的 RESET |
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |

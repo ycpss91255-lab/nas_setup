@@ -122,10 +122,67 @@ remove() {
     [ "$(cat "$S/etc/fstab")" = "# base" ]
     [ ! -L "$H/nas-home" ]
     [ ! -e "$S/etc/nas-folders.conf" ]
+    [ ! -e "$S/etc/pam-profile" ]
+    [ ! -e "$S/etc/hook" ]
     [ ! -s "$S/masked" ]
     [ ! -s "$S/lazy" ]
     [ ! -s "$S/auto-active" ]
-    grep -q nas-folders "$S/pam.log"
+    grep -qxF -- '--remove nas-folders' "$S/pam.log"
+}
+
+assert_settings_preserved() {
+    [ -L "$H/nas-home" ]
+    [ -e "$S/etc/nas-folders.conf" ]
+    [ -e "$S/etc/pam-profile" ]
+    [ -e "$S/etc/hook" ]
+    [ ! -e "$S/pam.log" ]
+}
+
+@test "移除:conf 還在、fstab 沒有管理段落但 NFS 還掛著時停止,不改設定" {
+    echo "# base" > "$S/etc/fstab"
+    cp "$S/mounts" "$S/mounts.before"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *設定都沒有改* ]]
+    [[ "$output" == *"$S/nas/homes"* ]]
+    assert_settings_preserved
+    [ "$(cat "$S/etc/fstab")" = "# base" ]
+    cmp "$S/mounts" "$S/mounts.before"
+}
+
+@test "移除:conf 還在、fstab 沒有管理段落且查詢掛載失敗時停止,不改設定" {
+    echo "# base" > "$S/etc/fstab"
+    cp "$S/mounts" "$S/mounts.before"
+    touch "$S/findmnt-fail"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法查詢掛載* ]]
+    assert_settings_preserved
+    [ "$(cat "$S/etc/fstab")" = "# base" ]
+    cmp "$S/mounts" "$S/mounts.before"
+}
+
+@test "移除:conf 還在、fstab 不存在且沒有掛載時停止,不改設定" {
+    rm "$S/etc/fstab"
+    : > "$S/mounts"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法讀取* ]]
+    assert_settings_preserved
+    [ ! -e "$S/etc/fstab" ]
+    [ ! -s "$S/mounts" ]
+}
+
+@test "移除:conf 還在、fstab 沒有管理段落且沒有 NFS 掛載時照常移除" {
+    echo "# base" > "$S/etc/fstab"
+    : > "$S/mounts"
+    remove
+    [ "$status" -eq 0 ]
+    [ "$(cat "$S/etc/fstab")" = "# base" ]
+    [ ! -L "$H/nas-home" ]
+    [ ! -e "$S/etc/nas-folders.conf" ]
+    [ ! -e "$S/etc/pam-profile" ]
+    [ ! -e "$S/etc/hook" ]
 }
 
 @test "移除:掛載使用中時停止,不強制卸載、不改設定" {
@@ -211,7 +268,7 @@ remove() {
     [ ! -e "$S/etc/nas-folders.conf" ]
     [ ! -e "$S/etc/pam-profile" ]
     [ ! -e "$S/etc/hook" ]
-    grep -q nas-folders "$S/pam.log"
+    grep -qxF -- '--remove nas-folders' "$S/pam.log"
 }
 
 @test "移除:原本沒掛載,停 automount 前又被觸發掛載時,不會 lazy 卸載" {
@@ -228,7 +285,7 @@ remove() {
     [ ! -e "$S/etc/nas-folders.conf" ]
     [ ! -e "$S/etc/pam-profile" ]
     [ ! -e "$S/etc/hook" ]
-    grep -q nas-folders "$S/pam.log"
+    grep -qxF -- '--remove nas-folders' "$S/pam.log"
 }
 
 @test "移除:停 automount 失敗時停止並還原,不改設定" {
@@ -345,6 +402,25 @@ F
     rm -f "$S/unmask-fail"
     bash -c "$cmd"
     grep -qxF "unmask --runtime $u" "$S/systemctl.log"
+}
+
+@test "移除:掛載點名稱有連字號且還原 automount 失敗時,警告裡的手動 start 指令可直接複製執行" {
+    sed -i "/^192\.0\.2\.10:\/share /i 192.0.2.10:/lab-share $S/nas/lab-share nfs4 hard 0 0" "$S/etc/fstab"
+    mkdir "$S/nas/lab-share"
+    echo "$S/nas/lab-share 192.0.2.10:/lab-share rw" >> "$S/mounts"
+    echo "$S/nas/lab-share" >> "$S/auto-active"
+    echo "$S/nas/share" > "$S/busy"
+    touch "$S/start-fail"
+    u="$S/nas/lab\\x2dshare.automount"
+    remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *使用中*"$S/nas/share"* ]]
+    grep -qxF "start $u" "$S/systemctl.log"
+    cmd="$(printf '%s\n' "$output" | grep -o 'systemctl start .*' | grep -F lab)"
+    : > "$S/systemctl.log"
+    rm "$S/start-fail"
+    bash -c "$cmd"
+    grep -qxF "start $u" "$S/systemctl.log"
 }
 
 @test "移除:查詢 .mount 啟用狀態失敗時停止並還原,不解除原本就有的遮罩" {
