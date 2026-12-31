@@ -2,7 +2,6 @@ import base64
 import configparser
 import json
 import os
-import pwd
 import random
 import re
 import stat
@@ -68,6 +67,15 @@ class Session(ShareLinks):
         self.post("/priv/privRequest.cgi", subfunc="user", apply=1, fork_del=1, del_cnt=1,
                   user_list=user, delete_userhome="true")
         wait_local(user, False)
+
+    def directory_users(self):
+        xml = re.sub(r"\s+", "", self.post(
+            "/application/appRequest.cgi?subfunc=ldapserver&apply=1&to_do=getLdapUserList",
+            filter="", lower=0, upper=1000))
+        users = re.findall("<user>(.*?)</user>", xml)
+        if xml_field(xml, "totalUser") != str(len(users)):
+            raise ShareLinkError("目錄服務帳號清單不完整")
+        return {xml_field(entry, "name").casefold() for entry in users}
 
     def listing(self, func, **fields):
         return json.loads(self._request(func, [("data", urlencode(fields))]))
@@ -245,11 +253,7 @@ def run(args):
 
     exists = local(user)
     if not exists:
-        try:
-            pwd.getpwnam(user)
-        except KeyError:
-            pass
-        else:
+        if user.casefold() in admin.directory_users():
             raise ShareLinkError("不可操作目錄服務帳號，如需刪除請至 NAS 網頁處理")
         if remove:
             print("帳號已不存在")
