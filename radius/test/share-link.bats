@@ -48,6 +48,10 @@ set -euo pipefail
 printf ' %s' "$@" >> "$T/log/ssh"
 printf '\n' >> "$T/log/ssh"
 last="${!#}"
+if [ -e "$T/ssh-drop" ]; then
+    bash -c "$last" >/dev/full 2>/dev/full || true
+    exit 255
+fi
 exec bash -c "$last"
 SSH
     cat > "$T/bin/curl" <<'CURL'
@@ -165,12 +169,23 @@ if func == "get_share_link":
     path = params["file_name"]
     expiry = int(time.time()) + int(params["day"]) * 86400
     rows.append(dict(ssid=sid, link_name=name, filename=path, expire_time=expiry,
-                     download_link=host, access_code=code, option=option, allow_upload=(option & 2) != 0))
+                     download_link=host, access_code=code, option=option))
     db.write_text(json.dumps(rows, ensure_ascii=False))
+    links = [dict(ssid=sid, filename=path, link_url=host)]
+    if (nas / "upload-option").exists():
+        option = 3
+    if (nas / "wrong-filename").exists():
+        links[0]["filename"] = "/lab/其他/資料"
+    if (nas / "two-links").exists():
+        links.append(dict(ssid=sid, filename="/lab/其他/資料", link_url=host))
+    if (nas / "expire-one").exists():
+        expiry = 1
+    if (nas / "expire-wrong-days").exists():
+        expiry += 86400
     respond(dict(status=1, ssid=sid, host=host, protocol="https", link_name=name,
                  port="", multiple=0, option=option, expire_time=expiry, total=1,
                  creator="admin", count=0, limit=0, misc="00000001",
-                 links=[dict(ssid=sid, filename=path, link_url=host)]))
+                 links=links))
 if func == "get_share_list":
     if (nas / "list-fail-after-delete").exists() and (nas / "deleted").exists():
         respond({"status": 0})
@@ -266,8 +281,8 @@ logged_out() {
     logged_out
 }
 
-@test "天數只接受範圍內的整數" {
-    for days in 0 366 abc; do
+@test "天數只接受正整數，沒有上限" {
+    for days in 0 abc; do
         run share create 王小明 --days "$days"
         [ "$status" -ne 0 ]
         [ ! -e "$T/log/ssh" ]
@@ -275,6 +290,9 @@ logged_out() {
     run bash "$S" create 王小明 --days 3 --config "$T/conf"
     [ "$status" -eq 0 ]
     grep -w 'day=3' "$REQ"
+    run share create 王小明 --days 366
+    [ "$status" -eq 0 ]
+    grep -w 'day=366' "$REQ"
 }
 
 @test "對應表只記錄五個欄位並限制權限" {
@@ -367,6 +385,40 @@ EOF
     line=$(cat "$T/syslog")
     [[ "$line" == '<13>'*" share-link: create to=王小明 ssid=$sid expire="*" by=$USER" ]]
     [[ "$line" != *https://* && "$line" != *"$code"* ]]
+}
+
+@test "ssh 在回傳前斷線，建立仍有紀錄" {
+    touch "$T/ssh-drop"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    sid=$(python3 -c 'import json,sys; row, = json.load(sys.stdin); print(row["ssid"])' < "$N/links.json")
+    wait_syslog 1
+    grep -F "create to=王小明 ssid=$sid expire=" "$T/syslog"
+    logged_out
+}
+
+@test "ssh 在回傳前斷線，撤銷仍有紀錄" {
+    create_one
+    touch "$T/ssh-drop"
+    run share revoke 王小明
+    [ "$status" -ne 0 ]
+    [ "$(cat "$N/links.json")" = '[]' ]
+    wait_syslog 2
+    grep -F "revoke to=王小明 ssid=$sid" "$T/syslog"
+}
+
+@test "ssh 斷線時回應不符仍會撤回連結" {
+    touch "$T/ssh-drop" "$N/upload-option"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    [ "$(cat "$N/links.json")" = '[]' ]
+    grep -q 'func=delete_share' "$REQ"
+}
+
+@test "本機輸出失敗仍有紀錄" {
+    run bash -c 'bash "$1" --config "$2" create 王小明 >/dev/full' _ "$S" "$T/conf"
+    wait_syslog 1
+    grep -F 'create to=王小明 ssid=' "$T/syslog"
 }
 
 @test "清單以對應表顯示收件人" {
@@ -511,16 +563,51 @@ PY
     done
 }
 
-@test "建立的連結不允許上傳" {
+@test "建立請求送出 option=1" {
     create_one
-    python3 - "$N/links.json" <<'PY'
-import json, sys
-with open(sys.argv[1]) as source:
-    row, = json.load(source)
-assert row["allow_upload"] is False
-assert row["option"] == 1
-PY
     grep -E 'func=get_share_link.* option=1( |$)' "$REQ"
+}
+
+check_create_rollback() {
+    touch "$N/$1"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    grep -q 'func=delete_share' "$REQ"
+    [ "$(cat "$N/links.json")" = '[]' ]
+    [ ! -s "$DB" ]
+    sleep 0.5
+    if grep -F 'create to=王小明 ssid=' "$T/syslog" | grep -v 'status='; then
+        return 1
+    fi
+    logged_out
+}
+
+@test "建立回應 option=3 會撤回連結" {
+    check_create_rollback upload-option
+}
+
+@test "建立回應的資料夾路徑不符會撤回連結" {
+    check_create_rollback wrong-filename
+}
+
+@test "建立回應有兩筆 links 會撤回連結" {
+    check_create_rollback two-links
+}
+
+@test "建立回應 expire_time=1 會撤回連結" {
+    check_create_rollback expire-one
+}
+
+@test "建立回應的到期時間多一天會撤回連結" {
+    check_create_rollback expire-wrong-days
+}
+
+@test "建立回應不符且無法確認撤回時送出 unconfirmed 紀錄" {
+    touch "$N/list-fail-after-delete"
+    check_create_rollback upload-option
+    wait_syslog 1
+    [ "$(wc -l < "$T/syslog")" -eq 1 ]
+    grep -E "create to=王小明 ssid=[0-9a-f]{32} expire=[^ ]+ status=unconfirmed by=$USER\$" "$T/syslog"
 }
 
 @test "建立的網址使用 SmartShare" {
