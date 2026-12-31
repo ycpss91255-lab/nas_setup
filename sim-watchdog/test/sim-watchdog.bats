@@ -21,8 +21,6 @@ ROUTER_URL=https://192.0.2.1
 ROUTER_USER=admin
 ROUTER_PASSWORD_FILE=$S/password
 PING_TARGETS="1.1.1.1 8.8.8.8"
-DNS_SERVER=9.9.9.9
-DNS_NAME=example.test
 SYSLOG_HOST=
 SYSLOG_PORT=514
 OUTAGE_DIR=$S/outage
@@ -83,6 +81,15 @@ case $url in
         esac ;;
     */cgi-bin/DAL\?oid=*)
         if [[ -e $S/slow ]]; then command -p sleep 3; fi
+        if [[ -e $S/http-error && ${url##*=} == $(<"$S/http-error") ]]; then
+            for arg in "$@"; do [[ $arg != -f ]] || exit 22; done
+            echo '<html>403 Forbidden</html>'
+            exit 0
+        fi
+        if [[ -e $S/login-page && ${url##*=} == $(<"$S/login-page") ]]; then
+            echo '<html>login</html>'
+            exit 0
+        fi
         printf '{"oid":"%s"}\n' "${url##*=}" ;;
     */cgi-bin/Log\?action=GET_LOG\&oid=RDM_OID_LOG_CLASSIFY\&iid=\[1,0,0,0,0,0\])
         if [[ -e $S/slow ]]; then command -p sleep 3; fi
@@ -99,10 +106,66 @@ case $url in
     *) exit 22 ;;
 esac
 EOF
+    cat > "$S/listen.py" <<'EOF'
+import os, socket, sys, time
+mode, portfile, out, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", port))
+if mode == "stall":
+    s.listen(0)
+    held = []
+    for _ in range(4):
+        c = socket.socket()
+        c.setblocking(False)
+        c.connect_ex(s.getsockname())
+        held.append(c)
+else:
+    s.listen(16)
+with open(portfile + ".tmp", "w") as f:
+    f.write(str(s.getsockname()[1]))
+os.rename(portfile + ".tmp", portfile)
+if mode == "stall":
+    time.sleep(600)
+while True:
+    c, _ = s.accept()
+    data = b""
+    while True:
+        chunk = c.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    c.close()
+    with open(out, "ab") as f:
+        f.write(data)
+EOF
     chmod +x "$S"/bin/*
 }
 
-teardown() { rm -rf "$S"; }
+teardown() {
+    if [ -e "$S/listener.pid" ]; then kill "$(<"$S/listener.pid")" 2>/dev/null || :; fi
+    rm -rf "$S"
+}
+
+listen() {
+    rm -f "$S/port"
+    python3 "$S/listen.py" "$1" "$S/port" "$S/received" "${2:-0}" >/dev/null 2>&1 &
+    echo $! > "$S/listener.pid"
+    for _ in $(seq 50); do
+        [ -s "$S/port" ] && break
+        command -p sleep 0.1
+    done
+    port=$(<"$S/port")
+}
+
+free_port() {
+    python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+
+use_syslog() {
+    sed -i "s/^SYSLOG_HOST=.*/SYSLOG_HOST=127.0.0.1/; s/^SYSLOG_PORT=.*/SYSLOG_PORT=$1/" "$S/conf"
+    rm -f "$S/bin/sleep"
+}
 
 run_at() {
     SW_NOW=$((start + $1)) bash "$script" run "$S/conf" </dev/null
@@ -190,17 +253,12 @@ mail() {
     [ "$(grep -cxE '1[45]' "$S/sleep.log")" -eq 3 ]
 }
 
-@test "ping 與 dig 很慢時，兩次檢查開始相隔不超過 20 秒" {
+@test "ping 很慢時，兩次檢查開始相隔不超過 20 秒" {
     sed -i 's/^CHECKS_PER_RUN=.*/CHECKS_PER_RUN=2/' "$S/conf"
     cat > "$S/bin/ping" <<'EOF'
 #!/bin/bash
 [[ ${!#} == 192.0.2.1 ]] && exit 0
 [[ ${!#} == 1.1.1.1 ]] && date +%s >> "$S/check-start.log"
-command -p sleep 3
-exit 1
-EOF
-    cat > "$S/bin/dig" <<'EOF'
-#!/bin/bash
 command -p sleep 3
 exit 1
 EOF
@@ -374,17 +432,91 @@ EOF
     errors 1 "$(mail -600 15 3)"
 }
 
-@test "所有 ping 失敗但 dig 有 IPv4 回應，維持連線" {
+@test "所有 ping 失敗，即使 DNS 仍有回應也判定斷線" {
     echo up > "$S/net"
     touch "$S/ping-fail"
     run_at 0
     grep -Fx -- '-c 1 -W 3 1.1.1.1' "$S/ping.log"
     grep -Fx -- '-c 1 -W 3 8.8.8.8' "$S/ping.log"
-    grep -Fx '@9.9.9.9 +time=3 +tries=1 +short A example.test' "$S/dig.log"
-    grep -Fx "last_tick=$start" "$state"
-    [ "$(sed -n 's/^down_since=//p' "$state")" = '' ]
-    [ ! -s "$S/curl.log" ]
+    grep -Fx "down_since=$start" "$state"
+}
+
+@test "Syslog 連線卡住時，幾秒內改用本機 logger,不拖慢檢查" {
+    listen stall
+    use_syslog "$port"
+    printf 'last_tick=%s\ndown_since=%s\n' "$((start - 15))" "$((start - 30))" > "$state"
+    echo up > "$S/net"
+    SECONDS=0
+    SW_NOW=$start timeout 20 bash "$script" run "$S/conf" </dev/null
+    [ "$SECONDS" -lt 8 ]
+    grep -F 'local0.notice uplink recovered after 30 seconds' "$S/syslog.log"
+}
+
+@test "恢復信經 TCP 送到 Syslog,一次事件只送 1 封" {
+    listen record
+    use_syslog "$port"
+    through 75
+    calls Reboot 1
+    echo up > "$S/net"
+    through 600
+    [ "$(grep -c '^<131>' "$S/received")" -eq 1 ]
+    grep '^<131>' "$S/received" | grep -F "sim-watchdog: $(mail 0 90 1)"
     errors 0
+}
+
+@test "Syslog 收不到恢復信時保留待寄並清除事件，收得到後只補寄 1 封" {
+    p=$(free_port)
+    use_syslog "$p"
+    through 75
+    calls Reboot 1
+    echo up > "$S/net"
+    through 120
+    grep -Fx 'confirmed=0' "$state"
+    grep -Fx 'down_since=' "$state"
+    [ -s "$S/install/state/pending-mail" ]
+    errors 0
+    listen record "$p"
+    through 135
+    [ "$(grep -c '^<131>' "$S/received")" -eq 1 ]
+    grep '^<131>' "$S/received" | grep -F "$(mail 0 90 1)"
+    [ ! -e "$S/install/state/pending-mail" ]
+    echo down > "$S/net"
+    through 150
+    echo up > "$S/net"
+    through 300
+    [ "$(grep -c '^<131>' "$S/received")" -eq 1 ]
+    errors 0
+}
+
+@test "每小時上限以實際送出重開的時間計算" {
+    real=$(date +%s)
+    printf 'last_tick=%s\ndown_since=%s\n' "$((real - 15))" "$((real - 75))" > "$state"
+    touch "$S/slow"
+    bash "$script" run "$S/conf" </dev/null
+    calls Reboot 1
+    sent=$(sed -n 's/^attempts=//p' "$S/state-at-reboot")
+    [ "$((sent - real))" -ge 3 ]
+}
+
+@test "存證回應 HTTP 錯誤時不存錯誤頁，紀錄失敗項目，仍送出重開" {
+    echo cellwan_band > "$S/http-error"
+    through 75
+    calls Reboot 1
+    dir="$S/outage/$(date -d "@$((start + 75))" +%Y%m%d-%H%M%S)"
+    [ ! -e "$dir/cellwan_band.json" ]
+    grep -Fx '{"oid":"cellwan_status"}' "$dir/cellwan_status.json"
+    grep '^local0.notice .*failed.*cellwan_band' "$S/syslog.log"
+    run grep -Fx "local0.notice saved router state to $dir" "$S/syslog.log"
+    [ "$status" -ne 0 ]
+}
+
+@test "存證回應不是 JSON 時不存檔，紀錄失敗項目" {
+    echo status > "$S/login-page"
+    through 75
+    calls Reboot 1
+    dir="$S/outage/$(date -d "@$((start + 75))" +%Y%m%d-%H%M%S)"
+    [ ! -e "$dir/status.json" ]
+    grep '^local0.notice .*failed.*status' "$S/syslog.log"
 }
 
 @test "登入密碼只透過 stdin 傳送，curl 參數不含明文或編碼" {
