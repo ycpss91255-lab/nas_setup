@@ -53,8 +53,8 @@ bash wifi-setup-linux.sh --lang zh
 設定 Wi-Fi：
 1. 打開設定 → Wi-Fi。
 2. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。
-3. 點「可見的網路」中的 `YOUR_SSID`。
-4. 在跳出的驗證視窗照下表填寫 CA certificate 以外的欄位。
+3. 點右上角 ⋮ 裡的「連線到隱藏的網路…」。
+4. 在跳出的驗證視窗照下表填寫 CA certificate 以外的欄位（Network name 是 `YOUR_SSID`）。
 5. CA certificate 選「從文件中選擇...」。
 6. 按 Ctrl+L。
 7. 輸入下表 CA certificate 欄的路徑。
