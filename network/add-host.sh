@@ -657,19 +657,20 @@ check_list() {
 }
 
 wait_dns() {
-    local want="$1" ip="$2" i a r st
+    local want="$1" ip="$2" i a a2 r st
     for ((i=0; i<=WAITS; i++)); do
         a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | head -n1 || true)"
+        a2="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$WNAME" A 2>/dev/null | head -n1 || true)"
         r=""; [ -z "$ip" ] || r="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$ip" 2>/dev/null || true)"
         if [ "$want" = present ]; then
-            [ "$a" = "$ip" ] && grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN -> $ip,$ip -> $FQDN"; return 0; }
+            [ "$a" = "$ip" ] && [ "$a2" = "$ip" ] && grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN、$WNAME -> $ip,$ip -> $FQDN"; return 0; }
         else
             st="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | grep -o 'status: [A-Z]*' | head -n1 || true)"
-            [ "$st" = "status: NXDOMAIN" ] && ! grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認查不到 $FQDN"; return 0; }
+            [ "$st" = "status: NXDOMAIN" ] && [ -z "$a2" ] && ! grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認查不到 $FQDN、$WNAME"; return 0; }
         fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
-    FAILS+=("DNS:${C[DNS_SERVER]} 查 $FQDN 得到「${a:-空}${st:+,$st}」,反查 ${ip:-無} 得到「${r:-空}」")
+    FAILS+=("DNS:${C[DNS_SERVER]} 查 $FQDN 得到「${a:-空}${st:+,$st}」,查 $WNAME 得到「${a2:-空}」,反查 ${ip:-無} 得到「${r:-空}」")
 }
 
 wait_hosts() {
@@ -680,6 +681,7 @@ wait_hosts() {
         else [ -z "$got" ] && { log "這台電腦已確認查不到 $WNAME"; return 0; }; fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
+    if [ "$want" = present ] && [ -n "$got" ]; then FAILS+=("這台電腦查 $WNAME 得到「$got」,不是 $ip"); return 0; fi
     warn "這台電腦查 $WNAME 得到「${got:-空}」;NAS DNS 已寫入,可能是 DNS 快取(最多 5 分鐘)還沒更新"
 }
 

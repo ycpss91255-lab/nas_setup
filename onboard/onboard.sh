@@ -73,7 +73,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""; KEYOK=0; HK_OPTS=()
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -86,7 +86,7 @@ parse() {
     case "${1:-}" in here|info) MODE="$1"; shift ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
-            --bind-pw-file|--one-session|--in-unit|--hostkey-fp|--login-pw-file|--admin-pw-file) ;;
+            --bind-pw-file|--one-session|--in-unit|--hostkey-fp|--login-pw-file|--admin-pw-file|--admin-key-checked) ;;
             --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
         esac
         case "$1" in
@@ -102,6 +102,7 @@ parse() {
             --nas-pw-file)   NAS_PW_FILE="${2:?}"; shift 2 ;;
             --login-pw-file) LOGIN_PW="${2:?}"; shift 2 ;;
             --remove-account) REMOVE="${2:?}"; shift 2 ;;
+            --admin-key-checked) KEYOK=1; shift ;;
             --admin-pw-file) ADMIN_PW="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
@@ -269,6 +270,7 @@ step_cmd() {
                    CMD=(monitor/client/install-gpu-exporter.sh here)
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
         cleanup)   [ -n "$REMOVE" ] && [ "$CLASS" != dgx ] || return 0
+                   [ "$KEYOK" -eq 1 ] || die "cleanup 要從管理端用遠端模式執行(先確認 $(cfg ADMIN_USER) 能用 key 登入),沒有刪 $REMOVE"
                    CMD=(onboard/remove-account.sh here --user "$REMOVE" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)")
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
@@ -288,7 +290,7 @@ check_bind_file() {
         case "$opt" in bind-pw-file) f="$BIND_FILE" ;; nas-pw-file) f="$NAS_PW_FILE" ;; login-pw-file) f="$LOGIN_PW" ;; *) f="$ADMIN_PW" ;; esac
         [ -n "$f" ] || continue
         [ -r "$f" ] || die "讀不到 --${opt}:$f"
-        [ "$opt" = bind-pw-file ] || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
+        [ "$opt" = bind-pw-file ] || { [ "$MODE" = here ] && [[ "$(dirname "$f")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; } || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
         case "$(stat -c %a "$f")" in 600|400) ;; *) die "--${opt} 的權限要是 600(chmod 600 $f)" ;; esac
     done
 }
@@ -622,7 +624,7 @@ run_phase() {
     [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
     [ "${target%@*}" = "$(cfg ADMIN_USER)" ] || SSH_OPTS+=(-o PasswordAuthentication=yes)
-    [ -z "$HOSTKEY_FP" ] || hostkey_check "$target"
+    SSH_OPTS=("${HK_OPTS[@]}" "${SSH_OPTS[@]}")
     local user="${target%@*}" spw="" pre=""
     if [ "$user" = "$(cfg ADMIN_USER)" ]; then spw="$ADMIN_PW"; elif [ "$user" = "$LOGIN" ]; then spw="$LOGIN_PW"; fi
     if [ -n "$LOGIN_PW" ] && [ "$user" = "$LOGIN" ] && [ "$user" != "$(cfg ADMIN_USER)" ]; then
@@ -673,7 +675,7 @@ SH
     [ -z "$from" ] || args+=(--from "$from")
     [ -z "$until" ] || args+=(--until "$until")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
-    if [ -n "$REMOVE" ] && phase_has cleanup "$from" "$until"; then args+=(--remove-account "$REMOVE"); fi
+    if [ -n "$REMOVE" ] && phase_has cleanup "$from" "$until"; then args+=(--remove-account "$REMOVE" --admin-key-checked); fi
     [ "$staged" -eq 0 ] || args+=(--stage "$rd/stage")
     if [ "$ONE" -eq 1 ]; then
         args+=(--one-session --session-id "$SESSION_ID" --renew-wait "$RENEW_WAIT")
@@ -687,6 +689,7 @@ SH
     [ -z "$spw" ] || tt=-tt
     ssh "$tt" "${SSH_OPTS[@]}" "$target" "${pre}sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
     if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
+        [ -z "$spw" ] || ssh "${SSH_OPTS[@]}" -o ConnectTimeout=10 "$target" "rm -f $rd/sudo.pw" </dev/null >/dev/null 2>&1 || true
         PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
         follow_session
@@ -700,17 +703,26 @@ SH
 }
 
 hostkey_check() {
-    local target="$1" g hn port alias kh name known fps="" scan h t k f ok=""
-    g="$(ssh -G "${SSH_OPTS[@]}" "$target" 2>/dev/null)" || die "ssh -G ${target} 失敗,讀不到 ssh 設定"
+    local target="$1" g hn port alias kh name known fps="" scan h t k f ok="" o=()
+    [ -z "$CONNECT_IP" ] || o+=(-o "HostName=$CONNECT_IP")
+    [ -z "$KEY_ALIAS" ] || o+=(-o "HostKeyAlias=$KEY_ALIAS")
+    g="$(ssh -G "${o[@]}" "$target" 2>/dev/null)" || die "ssh -G ${target} 失敗,讀不到 ssh 設定"
     hn="$(awk '$1=="hostname"{print $2; exit}' <<< "$g")"; port="$(awk '$1=="port"{print $2; exit}' <<< "$g")"
     alias="$(awk '$1=="hostkeyalias"{print $2; exit}' <<< "$g")"; kh="$(awk '$1=="userknownhostsfile"{print $2; exit}' <<< "$g")"
     [ -n "$hn" ] && [ -n "$kh" ] || die "讀不到 ${target} 的 ssh 設定(hostname、userknownhostsfile)"
     kh="$(home_path "$kh")"; name="$hn"; [ "${port:-22}" = 22 ] || name="[${hn}]:${port}"; [ -z "$alias" ] || name="$alias"
-    SSH_OPTS+=(-o StrictHostKeyChecking=yes)
+    local pin="$WORK/hostkey" hka="${alias:-$hn}"
+    HK_OPTS=(-o "HostKeyAlias=$hka" -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes)
     if [ -f "$kh" ] && known="$(ssh-keygen -F "$name" -f "$kh" 2>/dev/null | grep -v '^#')" && [ -n "$known" ]; then
-        fps="$(ssh-keygen -lf - <<< "$known" 2>/dev/null | awk '{print $2}')"
-        grep -qxF "$HOSTKEY_FP" <<< "$fps" || die "${kh} 裡 ${name} 的主機金鑰指紋是 $(tr '\n' ' ' <<< "$fps")不是 ${HOSTKEY_FP},沒有登入;比對主控台上的指紋後手動處理 known_hosts"
-        log "主機金鑰和 known_hosts 一致:${name} ${HOSTKEY_FP}"
+        while read -r h t k; do
+            [ -n "${k:-}" ] || continue
+            f="$(ssh-keygen -lf - <<< "$h $t $k" 2>/dev/null | awk '{print $2}')"
+            fps="${fps:+$fps }$f"
+            [ "$f" != "$HOSTKEY_FP" ] || ok="$t $k"
+        done <<< "$known"
+        [ -n "$ok" ] || die "${kh} 裡 ${name} 的主機金鑰指紋是 ${fps},不是 ${HOSTKEY_FP},沒有登入;比對主控台上的指紋後手動處理 known_hosts"
+        printf '%s %s\n' "$hka" "$ok" > "$pin"
+        log "主機金鑰和 known_hosts 一致:${name} ${HOSTKEY_FP}(這次只信任這把)"
         return 0
     fi
     scan="$(ssh-keyscan -T 10 -p "${port:-22}" "$hn" 2>/dev/null)" || true
@@ -724,13 +736,14 @@ hostkey_check() {
     [ -n "$ok" ] || die "${hn} 的主機金鑰指紋(${fps:-掃描不到})和 --hostkey-fp ${HOSTKEY_FP} 不符,沒有登入,也沒有寫入 known_hosts"
     mkdir -p "$(dirname "$kh")"
     printf '%s %s\n' "$name" "$ok" >> "$kh"
+    printf '%s %s\n' "$hka" "$ok" > "$pin"
     log "主機金鑰指紋相符(${HOSTKEY_FP}),已寫入 ${kh}(${name})"
 }
 
 follow_session() {
     local admin o f t=0 lim n=0 r via st
     admin="$(cfg ADMIN_USER)"; f="/var/log/onboard/${SESSION_ID}"
-    o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+    o=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
     local -a vias=("")
     [ -z "$CONNECT_IP" ] || vias+=("$CONNECT_IP")
@@ -773,6 +786,7 @@ remote_main() {
     load_config
     plan_steps
     check_bind_file
+    [ -z "$REMOVE" ] || [ "$REMOVE" = "$LOGIN" ] || die "--remove-account 只能是 --login 的帳號(${LOGIN:-沒給 --login}):$REMOVE"
     local admin key login has_ldap=0 has_verify=0 st
     for st in "${todo[@]}"; do
         [ "$st" != ldap ] || has_ldap=1
@@ -803,6 +817,7 @@ remote_main() {
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
     trap 'phase_cleanup; cleanup' EXIT
+    [ -z "$HOSTKEY_FP" ] || hostkey_check "${login}@${HOST}"
     if [ "$main" -eq 0 ]; then :
     elif [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
@@ -815,7 +830,7 @@ remote_main() {
         exit 3
     fi
     if [ "$rm" -eq 1 ]; then
-        local ko=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PasswordAuthentication=no)
+        local ko=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PasswordAuthentication=no)
         [ -z "$IDENT" ] || ko+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
         log "【cleanup】確認 ${admin} 能用 key 登入 ${HOST}"
         ssh "${ko[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1 || die "${admin} 用 key 登入 ${HOST} 失敗,沒有刪 ${REMOVE};修好後加 --from cleanup 接著做"
@@ -829,7 +844,7 @@ remote_main() {
 }
 
 client_checks() {
-    local admin="$1" ident="$2" o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
+    local admin="$1" ident="$2" o=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
     [[ "$(skip_set)" != *",admin,"* ]] || return 0
     [ -z "$ident" ] || o+=(-i "$(home_path "$ident")" -o IdentitiesOnly=yes)
     log "從這台電腦檢查管理帳號 ${admin}"

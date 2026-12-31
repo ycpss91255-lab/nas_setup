@@ -191,7 +191,8 @@ def cmd_dns_insert(path, ip, fqdn, alias):
                 sys.stdout.write(text)
                 return
             body, sep, comment = raw.partition("#")
-            lines[i] = body.rstrip() + "  " + alias + ((" " + sep + comment) if sep else "")
+            body = entry_line(ip, fqdn, alias) if len(f) == 2 else body.rstrip().replace("\t", "  ") + "  " + alias
+            lines[i] = body + ((" " + sep + comment) if sep else "")
             sys.stdout.write("\n".join(lines) + "\n")
             return
     key = int(ipaddress.IPv4Address(ip))

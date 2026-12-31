@@ -55,12 +55,16 @@ fi
 bash "$DIR/admin-account.sh" check --user "$ADMIN" --subnet "$SUBNET" || die "管理帳號 $ADMIN 的檢查沒過,沒有刪 $USER_NAME"
 [ -n "$LDAP_USER" ] || die "沒有 LDAP 檢查帳號(onboard.conf 的 LDAP_CHECK_USER),沒有刪 $USER_NAME"
 getent passwd "$LDAP_USER" >/dev/null 2>&1 || die "getent 查不到 LDAP 帳號 $LDAP_USER,沒有刪 $USER_NAME"
+! awk -F: -v u="$LDAP_USER" '$1==u{f=1} END{exit !f}' /etc/passwd || die "$LDAP_USER 是本機帳號,不能用來確認 LDAP,沒有刪 $USER_NAME"
 log "管理帳號 $ADMIN 檢查通過,LDAP 帳號 $LDAP_USER 查得到"
 
 log "結束 $USER_NAME 的程序"
 pkill -KILL -u "$USER_NAME" 2>/dev/null || true
 for _ in $(seq 1 10); do pgrep -u "$USER_NAME" >/dev/null 2>&1 || break; sleep 1; done
 log "刪除 $USER_NAME(連同家目錄)"
-userdel -r "$USER_NAME" 2>&1 | grep -v 'mail spool' >&2 || true
+home="$(cut -d: -f6 <<< "$line")"
+out="$(userdel -r "$USER_NAME" 2>&1)" || { printf '%s\n' "$out" >&2; die "userdel -r $USER_NAME 失敗,看上面的訊息"; }
+[ -z "$out" ] || grep -v 'mail spool' <<< "$out" >&2 || true
 ! awk -F: -v u="$USER_NAME" '$1==u{f=1} END{exit !f}' /etc/passwd || die "$USER_NAME 沒有刪掉(userdel 失敗)"
+[ -z "$home" ] || [ "$home" = / ] || [ ! -e "$home" ] || die "$USER_NAME 已刪除,但家目錄 $home 還在"
 log "已刪除 $USER_NAME"

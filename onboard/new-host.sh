@@ -30,8 +30,8 @@ usage() {
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
                            可重複,只有一台時可以省略「名稱=」。沒給時由 ssh 顯示指紋並詢問
-  --skip LIST              跳過這些步驟,逗號分隔(可用的步驟同 --from),其他照做;例如 NAS 要兩步驟驗證時
-                           用 --skip nfs,folders。onboard 的步驟交給 onboard.sh --skip
+  --skip LIST              跳過這些步驟,逗號分隔(可用的步驟同 --from),其他照做;例如不想刪安裝帳號時
+                           用 --skip cleanup。onboard 的步驟交給 onboard.sh --skip
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
@@ -39,8 +39,7 @@ usage() {
   --nas-user USER          nfs 那一步用這個 NAS 帳號,不再問「NAS 帳號」
   --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就當場輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
-                           沒給就當場輸入。密碼檔都給、加 --yes 時,整個流程不用人在旁邊輸入(NAS 要兩步驟驗證時
-                           另外加 --skip nfs,folders)
+                           沒給就當場輸入。密碼檔都給、加 --yes 時,整個流程不用人在旁邊輸入
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
