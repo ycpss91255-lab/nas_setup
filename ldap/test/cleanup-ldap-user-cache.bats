@@ -3,6 +3,15 @@
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"; mkdir "$T/bin"; export PATH="$T/bin:$PATH"
+    cat > "$T/bin/systemctl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    "is-active --quiet sssd"|"stop user@1000005.service") exit 0 ;;
+    "show -p ActiveState --value user@1000005.service") echo inactive ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$T/bin/systemctl"
     printf '#!/bin/sh\n' > "$T/bin/sss_cache"; chmod +x "$T/bin/sss_cache"
     mkdir -p /home/alice; chown 1000005 /home/alice
 }

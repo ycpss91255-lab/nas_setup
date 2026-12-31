@@ -489,7 +489,7 @@ TXT
     rm -f $R/etc/nftables.d/lab-egress.nft
     run s remove --config "$CONF"
     [ "$status" -ne 0 ]
-    calls | grep -q 'logger -t lab-split -p user.err'
+    calls | grep -qF 'logger -t lab-split -p user.err Jump restore done, but the egress firewall rules are not loaded.'
 }
 
 @test "split-routing:remove 改不回上行連線時結束碼非零" {
@@ -498,6 +498,7 @@ TXT
     stub nmcli 'case "$*" in *"connection modify"*) exit 4 ;; esac; exit 0'
     run s remove --config "$CONF"
     [ "$status" -ne 0 ]
+    calls | grep -qF 'logger -t lab-split -p user.err Jump restore failed: up-con could not be reverted to its original settings.'
 }
 
 @test "split-routing:lab_egress 載入失敗時有備援規則擋住公司側" {

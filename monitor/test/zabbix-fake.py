@@ -8,7 +8,7 @@ IDS = {
     "hostgroup": "groupids", "host": "hostids", "template": "templateids", "item": "itemids",
     "trigger": "triggerids", "role": "roleids", "usergroup": "usrgrpids",
     "userdirectory": "userdirectoryids", "user": "userids", "token": "tokenids",
-    "dashboard": "dashboardids",
+    "dashboard": "dashboardids", "usermacro": "hostmacroids",
 }
 counter = itertools.count(100)
 calls = []
@@ -26,6 +26,20 @@ def fake_call(method, params, auth=None):
         return "token"
     if method == "token.generate":
         return [{"token": "generated"}]
+    extra = "11"
+    macros = []
+    if os.environ.get("FAKE_HOST_DOWN"):
+        macros = [{"hostmacroid": "81", "hostid": extra, "macro": "{$NODE_EXPORTER_PORT}", "value": "9200"}]
+    if method == "template.get" and params.get("filter", {}).get("host") == "Node extras by Prom":
+        return [{"templateid": extra, "macros": macros}]
+    if method == "usermacro.get" and params.get("hostids") == [extra]:
+        return macros
+    if macros and method in ("item.get", "trigger.get") and params.get("templateids") == [extra]:
+        if method == "item.get":
+            return [{"itemid": "82", "key_": "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"}]
+        desc = "Host down: no response for 3m"
+        if method == "trigger.get" and params.get("filter", {}).get("description", desc) == desc:
+            return [{"triggerid": "83", "description": desc}]
     if method in ("template.get", "templategroup.get"):
         return [{"templateid": "10", "groupid": "1"}]
     if method == "role.get":

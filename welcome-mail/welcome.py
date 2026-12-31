@@ -20,11 +20,19 @@ import ldap
 import ldap.dn
 import ldap.filter
 
-from share_link import ShareLinkError, ShareLinks, ssid_pattern
+from share_link import ShareLinkError, ShareLinks, ShareLoginError, ssid_pattern
 
 
 _unwritten_faults = {}
 STATE_ERROR = "Welcome mail service cannot read or write its state or config files."
+
+
+def share_login(directory, user):
+    links = ShareLinks(directory / "share-links.tsv", "welcome-mail", os.environ["SYSLOG_HOST"],
+                       directory_locked=True)
+    with Path("/run/share-password").open("rb") as source:
+        links.login(user, source.readline().rstrip(b"\r\n"))
+    return links
 
 
 def deliver_mail(address, uid, name, **options):
@@ -32,10 +40,7 @@ def deliver_mail(address, uid, name, **options):
     pending = directory / "pending-link.json"
     user = os.environ["SHARE_USER"]
     path = os.environ["SHARE_PATH"]
-    links = ShareLinks(directory / "share-links.tsv", "welcome-mail", os.environ["SYSLOG_HOST"],
-                       directory_locked=True)
-    with Path("/run/share-password").open("rb") as source:
-        links.login(user, source.readline().rstrip(b"\r\n"))
+    links = share_login(directory, user)
     try:
         snapshot = json.loads(pending.read_text())
     except FileNotFoundError:
@@ -143,8 +148,46 @@ def local_minute(timestamp):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
 
 
+class LoginRound:
+    def __init__(self, directory, report_err):
+        self.fault = directory / "fault-login"
+        self.report_err = report_err
+        self.blocked = False
+        self.needs_probe = self.fault.exists()
+
+    def ready(self):
+        if not self.needs_probe:
+            return not self.blocked
+        try:
+            share_login(self.fault.parent, os.environ["SHARE_USER"])
+        except (ShareLinkError, OSError) as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            if isinstance(exc, ShareLoginError):
+                self.needs_probe = False
+                self.blocked = True
+            return False
+        self.needs_probe = False
+        fmt = "%Y-%m-%d %H:%M"
+        try:
+            start = time.localtime(int(self.fault.read_text()))
+        except (OSError, ValueError, OverflowError):
+            start = time.localtime(self.fault.stat().st_mtime)
+        recovered = time.localtime(time.time())
+        self.fault.unlink()
+        self.report_err("Welcome mail service can log in to the NAS again, "
+                        f"failed at {time.strftime(fmt, start)}, recovered at {time.strftime(fmt, recovered)}.")
+        return True
+
+    def refused(self):
+        self.blocked = True
+        if not self.fault.exists():
+            self.fault.write_text(str(int(time.time())))
+            self.report_err("Welcome mail service cannot log in to the NAS, new accounts are waiting.")
+
+
 class Consumer:
-    def __init__(self, directory, send, report_err, report_recovery=None):
+    def __init__(self, directory, send, report_err, login=None, report_recovery=None):
+        self.login = login
         self.state = directory / "notified.json"
         self.fault = directory / "fault"
         self.mail_fault = directory / "fault-mail"
@@ -178,6 +221,8 @@ class Consumer:
             if not self.initial:
                 self.notified = load_state(self.state)
             self.save()
+            if self.login:
+                self.login.ready()
         self.initial = False
         self.clear_fault(self.fault)
         self.refreshed = True
@@ -196,12 +241,17 @@ class Consumer:
         address, uid, name = account_fields(attrs)
         if not address or uuid in self.notified:
             return None
+        if self.login and not self.login.ready():
+            return False if self.login.needs_probe else None
         self.save()
         try:
             self.send(address, uid, name)
         except (OSError, ValueError, ShareLinkError) as exc:
             if isinstance(exc, ShareLinkError):
                 print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            if isinstance(exc, ShareLoginError) and self.login:
+                self.login.refused()
+                return None
             return False
         self.notified[uuid] = True
         self.save()
@@ -261,6 +311,8 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
                 print(f"{uid}: mail delivery failed.", file=err)
                 if isinstance(exc, ShareLinkError):
                     print(f"{type(exc).__name__}: {exc}", file=err)
+                if isinstance(exc, ShareLoginError):
+                    return 1
                 failed = True
                 continue
             notified[key] = True
@@ -296,8 +348,9 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
 
     failures = 0
     try:
+        login = LoginRound(state_dir, report_err)
         while failures < max_attempts:
-            consumer = Consumer(state_dir, send, report_once, report_err)
+            consumer = Consumer(state_dir, send, report_once, login, report_err)
             try:
                 listen(consumer)
                 return 0

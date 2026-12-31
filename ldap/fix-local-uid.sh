@@ -289,13 +289,14 @@ state_save() {
     mv "$STATE_DIR/$1:tmp" "$STATE_DIR/$1"
 }
 state_clear() { rm -f "$STATE_DIR/$1"; rmdir "$STATE_DIR" 2>/dev/null || true; }
-pending_names() {
+pending_names() (
     local f
+    shopt -s dotglob
     for f in "$STATE_DIR"/*; do
         case "$f" in *:*) continue ;; esac
         [ ! -f "$f" ] || basename "$f"
     done
-}
+)
 
 fix_user() {
     local u="$1" old="$2" new="$3" linger=0
@@ -482,7 +483,7 @@ cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }
@@ -552,21 +553,23 @@ ask_hosts() {
 }
 
 precheck() {
-    local i="$1" me c m p n x y keep mg="" line pend
+    local i="$1" me uid c m p n x y keep mg="" line pend merge_result
     REASON=""
     r_open "$i" || { REASON="SSH 密碼登入失敗"; return 1; }
-    me="$(r_ssh "$i" 'id -un' 2>/dev/null)"
-    if [ "$(r_ssh "$i" 'id -u' 2>/dev/null)" = "0" ]; then
+    me="$(r_ssh "$i" 'id -un' 2>/dev/null)" || { REASON="無法讀取登入帳號(SSH 失敗)"; return 1; }
+    uid="$(r_ssh "$i" 'id -u' 2>/dev/null)" || { REASON="無法讀取登入 uid(SSH 失敗)"; return 1; }
+    if [ "$uid" = "0" ]; then
         T_ROOT[i]=1
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${me} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    c="$(r_ssh "$i" "awk -F: '\$3>=${CONFLICT_MIN} && \$3<=${CONFLICT_MAX} {print \$1 \"(\" \$3 \")\"}' /etc/passwd" 2>/dev/null | tr '\n' ' ')"
-    m="$(r_ssh "$i" "awk -F: '\$3==${NAS_GID} {print \$4}' /etc/group" 2>/dev/null)"
-    p="$(r_ssh "$i" "awk -F: '\$3>=1000 && \$3<60000 && (\$4==${NAS_GID} || \$4==0) {print \$1}' /etc/passwd" 2>/dev/null | tr '\n' ' ')"
-    n="$(r_ssh "$i" "$(declare -f newuser_missing); newuser_missing ${NEW_UID_START}" 2>/dev/null | tr '\n' ' ')"
+    c="$(r_ssh "$i" "awk -F: '\$3>=${CONFLICT_MIN} && \$3<=${CONFLICT_MAX} {print \$1 \"(\" \$3 \")\"}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取撞號帳號(SSH 失敗)"; return 1; }
+    m="$(r_ssh "$i" "awk -F: '\$3==${NAS_GID} {print \$4}' /etc/group" 2>/dev/null)" || { REASON="無法讀取群組成員(SSH 失敗)"; return 1; }
+    p="$(r_ssh "$i" "awk -F: '\$3>=1000 && \$3<60000 && (\$4==${NAS_GID} || \$4==0) {print \$1}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取主要群組(SSH 失敗)"; return 1; }
+    n="$(r_ssh "$i" "$(declare -f newuser_missing); newuser_missing ${NEW_UID_START}" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取新帳號設定(SSH 失敗)"; return 1; }
     pend="$(r_ssh "$i" "STATE_DIR=$STATE_DIR; $(declare -f pending_names); pending_names" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取上次沒做完的記錄(SSH 失敗)"; return 1; }
     if [ ${#MERGE[@]} -gt 0 ]; then
+        merge_result="$(r_ssh "$i" "$(declare -f merge_check); merge_check $(printf '%q ' "${MERGE[@]}")" 2>/dev/null)" || { REASON="無法檢查併入 LDAP 的帳號(SSH 失敗)"; return 1; }
         while IFS= read -r line; do
             case "$line" in
                 ERR\ *) REASON="${line#ERR }"; return 1 ;;
@@ -579,7 +582,7 @@ precheck() {
                          for y in "${_mm[@]}"; do [ "$y" = "$x" ] || keep+="${keep:+,}$y"; done
                          m="$keep" ;;
             esac
-        done < <(r_ssh "$i" "$(declare -f merge_check); merge_check $(printf '%q ' "${MERGE[@]}")" 2>/dev/null)
+        done <<< "$merge_result"
     fi
     [ -n "$c$m$p$n$mg$pend" ] || { REASON="沒有撞號的本機帳號,不需要修改"; return 2; }
     for x in $c; do
