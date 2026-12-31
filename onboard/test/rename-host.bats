@@ -273,7 +273,7 @@ case "$1" in
             *) exit 2 ;;
         esac ;;
     ls-files)
-        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit docs/hosts.md node-1/node-2/x node-2/node-1/x; do
+        for f in node-1 node-2 node-1.md node-2.md node-10.md history/audit docs/hosts.md node-1/node-2/x node-1/node-2/x/y node-2/node-1/x node-2/node-1/x/y; do
             [ -f "$f" ] || continue
             if [[ " $* " == *" -z "* ]]; then printf "%s\0" "$f"; else echo "$f"; fi
         done ;;
@@ -1553,4 +1553,58 @@ reject_nas_answer() {
 @test "B10-6 onboard 新別名在 NAS DNS 指到其他 IP，網路修改前停止" {
     export ALIAS_IP=192.0.2.99
     reject_nas_answer ip.lab.node-2
+}
+
+rename_hash_only() {
+    local keys="$HOME/.ssh/$1"
+    ssh-keygen -q -t ed25519 -N '' -C test -f "$T/key"
+    printf 'node-1 %s\n' "$(cat "$T/key.pub")" > "$T/hash"
+    ssh-keygen -H -f "$T/hash"
+    sed -i '1s/^node-1,//' "$keys"
+    cat "$T/hash" >> "$keys"
+    ssh-keygen -F node-1 -f "$keys" | grep '^|1|' | grep -F "$(cat "$T/key.pub")"
+    sed '1s/^node-2,//' "$T/expected" > "$T/hash-expected"
+    cat "$T/hash" >> "$T/hash-expected"
+    if [ "$1" = known_hosts ]; then cp "$T/hash-expected" "$T/expected"; fi
+    apply_name
+    assert_done
+    cmp "$T/hash-expected" "$keys"
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+    cmp "$T/hash-expected" "$keys"
+    printf 'node-2 %s\n' "$(cat "$T/key.pub")" > "$T/extra"
+    ssh-keygen -H -f "$T/extra"
+    cat "$T/extra" >> "$keys"
+    check_failure "$1"
+}
+
+@test "B11-3 known_hosts 舊名僅有雜湊列，改名保留原列且 check 成功，新名多出雜湊金鑰才拒絕" {
+    rename_hash_only known_hosts
+}
+
+@test "B11-3 known_hosts.old 舊名僅有雜湊列，改名保留原列且 check 成功，新名多出雜湊金鑰才拒絕" {
+    rename_hash_only known_hosts.old
+}
+
+reject_nested_destinations() {
+    rm "$G/node-1"
+    mkdir -p "$G/$(dirname "$1")" "$G/$(dirname "$2")"
+    echo 'first node-1' > "$G/$1"
+    echo 'second node-1' > "$G/$2"
+    cp -a "$G" "$T/repo-before"
+    before="$(snapshot)"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    diff -r "$T/repo-before" "$G"
+    no_changes
+}
+
+@test "B11-4 同批 git mv 前一目的地是後一目的地的父路徑，preflight 停止且整份 repo 不變" {
+    reject_nested_destinations node-1/node-2/x node-2/node-1/x/y
+}
+
+@test "B11-4 同批 git mv 後一目的地是前一目的地的父路徑，preflight 停止且整份 repo 不變" {
+    reject_nested_destinations node-1/node-2/x/y node-2/node-1/x
 }

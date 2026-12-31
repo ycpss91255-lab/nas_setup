@@ -23,7 +23,14 @@ mkstubs() {
     cat > "$T/bin/ssh" <<'EOF'
 #!/bin/bash
 echo "ssh $*" >> "$T/log/calls"
-if [ "$1" = -G ]; then exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"; fi
+if [ "$1" = -G ]; then
+    if [[ " $* " == *" -F "* ]]; then exec /usr/bin/ssh "$@"; fi
+    if [ -n "${SSH_SYSTEM_CONFIG:-}" ]; then
+        printf 'Include %s/config\nHost *\n    Include %s\n' "$HOME/.ssh" "$SSH_SYSTEM_CONFIG" > "$T/full-config"
+        exec /usr/bin/ssh -F "$T/full-config" "$@"
+    fi
+    exec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"
+fi
 while [[ "${1:-}" == -* ]]; do case "$1" in -o) shift 2 ;; *) shift ;; esac; done
 host="${1#*@}"; shift
 [ "$host" = nas-test ] || [ "$host" = "${SSH_ALT:-nas-test}" ] || { echo "ssh: unknown host $host" >&2; exit 255; }
@@ -36,8 +43,23 @@ if [ "$*" = "cat $T/nas/nm_dhcpd.conf" ] && [ -f "$T/after-del" ]; then
         check) exec sed s/node-02/node-20/g "$T/nas/nm_dhcpd.conf" ;;
     esac
 fi
-# 兩輪輪詢已逾時。第一次讀回仍拿到刪除前的快照，小幫手隨後才寫入。
-if [ -f "$T/taken" ] && [ "$(cat "$T/poll-count")" -ge 4 ]; then
+finish_delete=no
+if [ -f "$T/taken" ]; then
+    if [ "$DEL_FAULT" = late ]; then
+        [ "$(cat "$T/poll-count")" -lt 4 ] || finish_delete=yes
+    elif [ -f "$T/status-failed" ]; then
+        case "$*" in
+            "cat $T/helper/results/"*.res)
+                touch "$T/await-delete"
+                finish_delete=yes ;;
+            "cat $T/nas/nm_dhcpd.conf") finish_delete=yes ;;
+        esac
+    elif [[ "$*" == *"echo TAKEN"* ]]; then
+        cp "$T/poll-count" "$T/status-failed"
+        exit "$STATUS_RC"
+    fi
+fi
+if [ "$finish_delete" = yes ]; then
     req=$(cat "$T/taken")
     if [ "$*" = "cat $T/nas/nm_dhcpd.conf" ]; then
         cat "$T/nas/nm_dhcpd.conf" || exit 1
@@ -56,7 +78,7 @@ if [[ "$*" == *"$T/helper/results/"*"sleep 1"* ]]; then
     for req in "$H"/requests/*.req; do
         [ -f "$req" ] || continue
         cat "$req" >> "$T/log/requests"
-        if [ "${DEL_FAULT:-}" = late ] && grep -q '^del node-01 ' "$req"; then
+        if [[ "${DEL_FAULT:-}" == late* ]] && grep -q '^del node-01 ' "$req"; then
             mv "$req" "$T/deferred.req" || exit 1
             echo "$req" > "$T/taken"
             continue
@@ -1837,4 +1859,49 @@ reject_dns_conflict() {
     [ "$status" -ne 0 ]
     [[ "$output" == *DNS* ]]
     python3 -c 'import json,sys; assert "dns" in json.load(open(sys.argv[1]))["pending"]' "$T/backup/rename-host/node-01-node-03.state"
+}
+
+await_unconfirmed_delete() {
+    HWAIT=2 rename_fixture
+    export DEL_FAULT=late-status STATUS_RC="$1"
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ "$(cat "$T/status-failed")" -eq 2 ]
+    [ -f "$T/late-delete-done" ]
+    if grep -q node-01 "$T/nas/nm_dhcpd.conf"; then
+        reservations_for node-01
+    else
+        reservations_for node-03
+    fi
+    [ -f "$T/await-delete" ]
+    if [ "$status" -ne 0 ]; then
+        [ -s "$T/backup/rename-host/node-01-node-03.state" ]
+        unset DEL_FAULT
+        ahh rename node-01 node-03
+    fi
+    reservations_for node-03
+}
+
+@test "B11-1 刪除請求已取走，查詢狀態時 SSH 斷線仍須等待延遲刪除並保住保留" {
+    await_unconfirmed_delete 255
+}
+
+@test "B11-1 刪除請求已取走，查詢狀態回傳空字串仍須等待延遲刪除並保住保留" {
+    await_unconfirmed_delete 0
+}
+
+@test "B11-2 站點明列舊名但系統 SSH 設定改變新名 User，DHCP 前停止且不修改" {
+    rename_fixture
+    export SSH_SYSTEM_CONFIG="$T/ssh_config"
+    printf 'Host lab.box-*\n    User bob\n' > "$SSH_SYSTEM_CONFIG"
+    printf 'Include %s/config.d/*.conf\n' "$HOME/.ssh" > "$HOME/.ssh/config"
+    printf 'Host lab.node-01\n    Port 22\n' > "$ssh_file"
+    ssh -G lab.node-01 | grep -qx "user $(id -un)"
+    ssh -G lab.box-03 | grep -qx 'user bob'
+    before="$(rename_snapshot)"
+    run ahh rename node-01 box-03
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh -G lab.box-03"* ]]
+    rename_no_changes
 }
