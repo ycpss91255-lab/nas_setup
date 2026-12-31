@@ -27,7 +27,7 @@
 以下是 `install` 的選用設定。未設定時，信中會省略對應段落。
 
 - `--smb-host` 提供各系統連線到 NAS 共用資料夾的 SMB 位址。
-- `--resource-dir` 指定 File Station 的共用資源路徑，也是 SSH 設定資料夾的上層路徑。
+- `--resource-dir` 指定 File Station 的共用資源路徑，也是 SSH 設定資料夾的上層路徑。resource-dir 要指向一般使用者不能寫入的位置。
 - `--wifi-ssid` 顯示 Wi-Fi 名稱。省略名稱時仍會保留連線說明。
 - `--ssh-prefix` 指定 SSH 指令中的主機名稱前綴。只有同時設定這個參數和 `--resource-dir` 才會顯示 SSH 段落。
 - `--admin-contact` 提供管理者聯絡方式。
@@ -43,7 +43,7 @@ bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
   --ldap-base dc=example,dc=com --ldap-uri ldaps://ldap.example.com \
   --nas-url https://nas.example.com --ldap-ca-file /vault/ca.pem \
   --ldap-password-file /vault/reader --ldap-bind-user reader \
-  --resource-dir public-share/resources --wifi-ssid Example-WiFi \
+  --resource-dir lab-share/resources --wifi-ssid Example-WiFi \
   --ssh-prefix lab --admin-contact admin@example.com
 
 bash welcome-mail.sh check --nas admin@nas

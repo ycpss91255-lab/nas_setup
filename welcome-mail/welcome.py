@@ -28,7 +28,7 @@ def render(text, values):
     blocks = []
     for block in text.split("\n\n"):
         fields = (name for _, name, _, _ in formatter.parse(block) if name is not None)
-        if all(values.get(name) for name in fields):
+        if all((values.get(name) or '').strip() for name in fields):
             blocks.append(block.format(**values))
     return "\n\n".join(blocks)
 
