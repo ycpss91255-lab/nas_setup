@@ -256,15 +256,15 @@ bash jump/split-routing.sh render --config jump/split-routing.conf --out /tmp/la
 
 ## mDNS
 
-`mdns-lab.sh` 是獨立的模組，在跳板機安裝 avahi,只在實驗室這側廣播 `<hostname>.local`,公司側不廣播。它讀分流設定檔的 `LAB_MAC`、`LAB_IF_WAIT`、`CORP_IF`,其他鍵不看;實驗室網卡的找法和 `split-routing.sh` 相同(依 `LAB_MAC`,最多等 `LAB_IF_WAIT` 秒,要剛好找到一張)。
+`mdns-lab.sh` 是獨立的模組，在跳板機安裝 avahi,只在實驗室這側廣播 `<hostname>.local`,公司側不廣播。它讀分流設定檔的 `LAB_MAC`、`LAB_IF_WAIT`、`CORP_IF`,其他鍵不看;實驗室網卡的找法和 `split-routing.sh` 相同(依 `LAB_MAC`,最多等 `LAB_IF_WAIT` 秒,要剛好找到一張),另外不能是 `CORP_IF`。
 
 ```bash
 sudo bash jump/mdns-lab.sh here --config jump/split-routing.conf
 bash jump/mdns-lab.sh check --config jump/split-routing.conf
 ```
 
-- `here`:安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。第一次安裝時先遮蔽 `avahi-daemon`,設定寫好才啟用，避免裝好的那一刻在公司側廣播。設定有變才重啟 `avahi-daemon`,重跑不改任何東西。找不到實驗室網卡或找到不只一張時停止，不安裝。
-- `check`:唯讀，逐項印出 `OK`/`NG`:找得到實驗室網卡、`avahi-daemon` 執行中、`allow-interfaces` 是實驗室網卡、`CORP_IF` 沒有加入 mDNS 群組(UDP 5353)。
+- `here`:安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。要安裝套件時先遮蔽 `avahi-daemon` 的 service 與 socket,設定寫好才解除遮蔽並啟用，避免裝好的那一刻在公司側廣播。安裝或寫設定失敗時保持遮蔽(不會廣播),修正後重跑 `here` 即可。設定有變才重啟 `avahi-daemon`(包括原本就在執行、這次只補裝 `libnss-mdns` 的情況),重跑不改任何東西。設定檔用同目錄的暫存檔替換，保留原本的權限。找不到實驗室網卡或找到不只一張時停止，不安裝。
+- `check`:唯讀，逐項印出 `OK`/`NG`:找得到實驗室網卡(不等待)、`avahi-daemon` 執行中且開機啟動、`allow-interfaces` 是實驗室網卡、實驗室網卡有加入 mDNS 群組、`CORP_IF` 沒有加入 mDNS 群組(IPv4、IPv6)。avahi 的 socket 綁在所有位址的 UDP 5353,用 `ss` 看不出廣播在哪張網卡，所以改看 multicast 群組;公司側實際有沒有 mDNS 封包，要在跳板機上用 `tcpdump -ni <CORP_IF> udp port 5353` 確認。
 - `remove`:移除 `allow-interfaces`,有變才重啟 `avahi-daemon`;套件不移除。之後 avahi 會在所有網卡(含公司側)廣播，不要公司側廣播就執行 `sudo systemctl disable --now avahi-daemon.service avahi-daemon.socket`。
 
 ```bash
@@ -274,7 +274,6 @@ sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
 ## 已知限制
 
 - 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`。之後重構跳板機一鍵安裝時一併處理。
-
 - 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 只跑 24.04。
 - 全實驗室的一般上網都經過跳板機與上行,任一個壞掉一般上網就斷;公司網段與實驗室內部不受影響。
 - `corp_dyn` 沒有逾時,跳板機重開機或重載 `lab_egress` 時清空;在 DNS 快取到期前,不在 `CORP_NETS` 內的公司位址會暫時連不到。
