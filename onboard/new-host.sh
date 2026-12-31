@@ -7,7 +7,7 @@ usage() {
 在管理用電腦(接在實驗室網段)上執行,依序:
 
   1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
-  2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
+  2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單，需要更新時才登入 NAS
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示,兩步驟驗證碼會顯示);
                 名單裡已經有就不登入
   3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap desktop homes
@@ -15,6 +15,8 @@ usage() {
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
+  4. zabbix     把 monitor 裝好的主機加進 Zabbix，呼叫 monitor/zabbix/add-node.sh add，
+                NAS 管理員帳密和 nfs 那一步一樣
 
 用法:
   bash onboard/new-host.sh --class CLASS [選項] <名稱> <MAC> [<名稱> <MAC> ...]
@@ -24,12 +26,12 @@ usage() {
   --login USER             第一次登入用的帳號(安裝系統時建立的);管理帳號已經建好時不用給
   --from STEP              從這一步接著做,前面的不再做。步驟:
                            add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
-                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify
+                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify zabbix
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
-  --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 那一步當場輸入
+  --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 和 zabbix 需要登入時當場輸入
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
@@ -129,7 +131,7 @@ SHARES="$(field shares)"; ADMIN="$(field admin)"; SKIPS=",$(field skip),"
 ROOTLESS="$(field rootless)"
 [ ${#OB[@]} -gt 0 ] && [ -n "$ADMIN" ] || die "onboard.sh info 的輸出不對"
 
-ALL=(add-host nfs "${OB[@]}")
+ALL=(add-host nfs "${OB[@]}" zabbix)
 idx() { local i; for i in "${!ALL[@]}"; do [ "${ALL[$i]}" != "$1" ] || { echo "$i"; return 0; }; done; echo -1; }
 FI=0
 if [ -n "$FROM" ]; then
@@ -254,6 +256,7 @@ if in_range add-host; then
 fi
 
 for n in "${NAMES[@]}"; do
+    if [ "$FROM" = zabbix ]; then RIP[$n]="-"; continue; fi
     RIP[$n]="$(reserved_ip "$n")"
     [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n);add-host 做完了嗎?"
 done
@@ -268,7 +271,7 @@ if in_range nfs; then
         if [ ${#miss[@]} -eq 0 ]; then
             log "【nfs】NAS 的 NFS 允許名單已經有 ${ips[*]}($SHARES),不用登入 NAS"
         else
-            log "【nfs】把 ${miss[*]} 加進 NAS 的 NFS 允許名單($SHARES),只登入這一次"
+            log "【nfs】把 ${miss[*]} 加進 NAS 的 NFS 允許名單($SHARES),這一步只登入一次"
             a=(add --config "$AH_CONF" --share "$SHARES")
             for ip in "${miss[@]}"; do a+=(--ip "$ip"); done
             [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
@@ -318,6 +321,20 @@ if [ -n "$s1" ]; then
     done
 fi
 
+if in_range zabbix && ! skipped monitor; then
+    hosts=()
+    for n in "${NAMES[@]}"; do
+        [[ " ${NODOCKER[*]} " == *" $n "* ]] || hosts+=(--host "$n")
+    done
+    if [ ${#hosts[@]} -gt 0 ]; then
+        log "【zabbix】加入主機並確認最新資料與下線告警"
+        a=(add --config "$AH_CONF" "${hosts[@]}" --groups "$(field allow)")
+        if [ "$(field gpu)" = yes ] && ! skipped gpu-exporter; then a+=(--gpu auto); fi
+        [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
+        bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}" || stop_at zabbix "加入 Zabbix 或檢查失敗，請看上面的訊息"
+    fi
+fi
+
 echo
 for n in "${NAMES[@]}"; do
     st="完成"
@@ -335,5 +352,6 @@ if [ ${#NG[@]} -gt 0 ]; then
     resume verify
     exit 2
 fi
-if skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
+if [ "$FROM" = zabbix ]; then log "zabbix 步驟結束，未執行 verify"
+elif skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
 else log "全部完成:${NAMES[*]} 上線並驗證 0 個 NG"; fi
