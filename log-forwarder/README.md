@@ -184,14 +184,18 @@ cd /share/Container/log-forwarder
 
 ## 測試
 
+`run.sh` 可以同時跑多份，每次用不同的專案名稱、容器名稱和網段。
+
 在 docker 裡跑，不動 NAS:
 
 ```sh
 bash log-forwarder/test/run.sh
+bash log-forwarder/test/parallel-test.sh
 bash log-forwarder/test/deploy-test.sh
 ```
 
 - `run.sh`:假的 Syslog 接收端和假的來源容器。驗證 `SYSLOG_HOST` 沒填或是本機位址時轉送容器停下、等級、主機名稱、程式名稱、時間是本機時間、沒有 BOM、名單外的容器不送、接收端沒開時來源容器照常啟動、恢復後補送且只送一次、轉送容器重啟後不重送。會讀本機 docker 的紀錄目錄(唯讀),只送測試容器。
+- `parallel-test.sh`:在同一台 docker 同時跑兩份 `run.sh`,兩份從同一個網段開始試，確認兩份都通過，跑完沒留下容器、網路或 volume。
 - `deploy-test.sh`:用假的 ssh / docker 驗證部署腳本的 dry-run、取消、第一次部署、重跑不變動、設定檔變更才重建;部署後的權限、dry-run 不改權限、容器沒在跑或檔案也有變時的組合、額外 ACL 與上層預設 ACL(有 setfacl 時)、`state` 是符號連結時失敗、不認得的檔案只警告、`REMOTE_DIR` 字元限制、暫存檔名事先被放符號連結、收緊後內容被改時失敗、修完權限仍不對時失敗、沒有 ACL 工具時不部署、擁有者不對或正式檔是符號連結時重傳、上傳時目錄已沒有預設 ACL、權限放寬時換新檔重建、失敗後重跑補重建、正式檔或標記檔是符號連結(含指向資料夾)、擁有者與標記檔查詢失敗時停止、部署目錄是符號連結或擁有者不對、`state` 擁有者不是 root、自己不能寫或群組/其他帳號可寫時失敗、目錄有 setgid 時修掉、正式檔是 FIFO 或資料夾、換新檔時 inode 改變、暫存檔建立時就是 600、`state` 擁有者沒有進入權限、`REMOTE_DIR` 結尾斜線;`--syslog-host` 沒給、是本機位址或有不允許的字元時不連 NAS 就失敗，給了就寫進 `.env`,只換位址時也重建;`compose.yaml` 沒有寫死位址;NAS 上沒有映像檔或 Image ID 不同時失敗、不上傳、不動容器;`compose.yaml` 的映像檔和 `images.lock` 一致且是 `pull_policy: never`。
 
 ## 限制

@@ -180,6 +180,25 @@ check_jump() {
     [ -z "$(calls)" ]
 }
 
+@test "指定 --corp-nets any 預覽不寫檔，正式安裝不改動 nft 規則與 sshd 設定" {
+    rm "$R/etc/lab-corp-ssh.conf"
+    args=(install --corp-if corp0 --corp-nets any --admin-user root --lab-net 192.0.2.0/24)
+    sed 's/operator/root/g' "$drop" > "$main.d/50-root.conf"
+    cp "$main.d/50-root.conf" "$T/root-original"
+    "$script" "${args[@]}" --dry-run
+    [ ! -e "$R/etc/lab-corp-ssh.conf" ]
+    [ ! -e "$R/usr/local/sbin/lab-corp-ssh" ]
+    [ ! -e "$completion" ]
+    [ ! -e "$mode" ]
+    [ ! -e "$unit" ]
+    diff "$T/before" <(nft list ruleset)
+    cmp "$T/root-original" "$main.d/50-root.conf"
+    "$script" "${args[@]}"
+    grep -Fx 'CORP_SSH_NETS=any' "$R/etc/lab-corp-ssh.conf"
+    diff "$T/before" <(nft list ruleset)
+    cmp "$T/root-original" "$main.d/50-root.conf"
+}
+
 @test "安裝依帳號選檔，接受指定路徑，拒絕缺檔或管理者條件不唯一" {
     args=(install --corp-if corp0 --corp-nets 198.51.100.0/25 --admin-user root --lab-net 192.0.2.0/24)
     run "$script" "${args[@]}"
@@ -265,12 +284,16 @@ check_jump() {
     [ "$status" = 0 ]
 }
 
-@test "公司端有單獨 password 的 AuthenticationMethods 可開放" {
-    for setting in 'AuthenticationMethods password' 'AuthenticationMethods password,publickey password'; do
-        printf '%s\nInclude %s/*.conf\n' "$setting" "$main.d" > "$main"
-        run "$script" allow
-        [ "$status" = 0 ]
-    done
+@test "公司端 AuthenticationMethods 只有 password 時可開放" {
+    printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods password' "$main.d" > "$main"
+    run "$script" allow
+    [ "$status" = 0 ]
+}
+
+@test "公司端 AuthenticationMethods 為 password,publickey password 時可開放" {
+    printf '%s\nInclude %s/*.conf\n' 'AuthenticationMethods password,publickey password' "$main.d" > "$main"
+    run "$script" allow
+    [ "$status" = 0 ]
 }
 
 @test "單一來源網段可重複開放並辨識狀態" {
@@ -310,7 +333,7 @@ check_jump() {
     [ "$status" = 0 ]
     [[ "$output" == *"nft deny"*"icmp deny"*"sshd deny"* ]]
     "$script" allow
-    nft flush chain inet lab_guard input
+    nft -f "$R/etc/nftables.d/lab-guard.nft"
     : > "$T/log/calls"
     LAB_CORP_SSH_BOOT=1 "$script" restore
     calls | grep -Fx 'logger -t lab-corp-ssh -p authpriv.notice restore state=allow result=ok'
@@ -330,6 +353,16 @@ check_jump() {
     [[ "$output" == *Inconsistent* ]]
     "$script" allow
     spoof_first
+    handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-antispoof"/ {print $NF}')
+    nft delete rule inet lab_guard input handle "$handle"
+    nft add rule inet lab_guard input iifname corp0 ip saddr 192.0.2.0/24 drop comment '"corp-antispoof"'
+    run "$script" status
+    [ "$status" = 1 ]
+    [[ "$output" == *Inconsistent* ]]
+    "$script" allow
+    spoof_first
+    run "$script" status
+    [ "$status" = 0 ]
     handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-ssh"/ {print $NF}')
     nft delete rule inet lab_guard input handle "$handle"
     "$script" allow
@@ -386,11 +419,9 @@ EOS
     diff "$T/before" <(nft list ruleset)
 }
 
-@test "any 模式 deny 刪除放行規則失敗時保留防偽造規則" {
-    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=any|' "$R/etc/lab-corp-ssh.conf"
-    "$script" allow
+fail_nft_delete() {
     export REAL_NFT="$(command -v nft)"
-    export SSH_HANDLE="$(nft -a list chain inet lab_guard input | awk '/comment "corp-ssh"/ {print $NF}')"
+    export FAIL_HANDLE="$(nft -a list chain inet lab_guard input | awk -v tag="$1" '$0 ~ "comment \"" tag "\"" {print $NF}')"
     cat > "$T/bin/nft" <<'EOS'
 #!/bin/bash
 body="$*"
@@ -399,10 +430,16 @@ if [ "$*" = "-f -" ]; then
     set -- -f "$T/nft-in"
     body="$(cat "$T/nft-in")"
 fi
-[[ "$body" =~ (^|[[:space:]])delete\ rule.*handle\ $SSH_HANDLE($|[[:space:]]) ]] && exit 1
+[[ "$body" =~ (^|[[:space:]])delete\ rule.*handle\ $FAIL_HANDLE($|[[:space:]]) ]] && exit 1
 exec "$REAL_NFT" "$@"
 EOS
     chmod +x "$T/bin/nft"
+}
+
+@test "any 模式 deny 刪除放行規則失敗時保留防偽造規則" {
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=any|' "$R/etc/lab-corp-ssh.conf"
+    "$script" allow
+    fail_nft_delete corp-ssh
     run "$script" deny
     [ "$status" != 0 ]
     rm "$T/bin/nft"
@@ -415,20 +452,7 @@ EOS
 
 @test "指定網段模式 deny 刪除單條規則失敗時仍刪除其他放行規則" {
     "$script" allow
-    export REAL_NFT="$(command -v nft)"
-    export PING_HANDLE="$(nft -a list chain inet lab_guard input | awk '/comment "corp-ping"/ {print $NF}')"
-    cat > "$T/bin/nft" <<'EOS'
-#!/bin/bash
-body="$*"
-if [ "$*" = "-f -" ]; then
-    cat > "$T/nft-in"
-    set -- -f "$T/nft-in"
-    body="$(cat "$T/nft-in")"
-fi
-[[ "$body" =~ (^|[[:space:]])delete\ rule.*handle\ $PING_HANDLE($|[[:space:]]) ]] && exit 1
-exec "$REAL_NFT" "$@"
-EOS
-    chmod +x "$T/bin/nft"
+    fail_nft_delete corp-ping
     run "$script" deny
     [ "$status" != 0 ]
     rm "$T/bin/nft"
@@ -437,6 +461,20 @@ EOS
     [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
     "$script" deny
     diff "$T/before" <(nft list ruleset)
+}
+
+@test "指定網段模式 deny 刪除 corp-ssh 失敗時仍刪除 corp-ping" {
+    "$script" allow
+    fail_nft_delete corp-ssh
+    run "$script" deny
+    [ "$status" != 0 ]
+    rm "$T/bin/nft"
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
+    [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 0 ]
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
+    cmp "$T/original" "$drop"
 }
 
 @test "指定網段模式 allow 逐條新增規則，單條失敗後自動關閉還原" {
@@ -491,7 +529,7 @@ EOS
     grep -Fx allow "$mode"
     [ "$(stat -c '%u:%g %a' "$mode")" = '0:0 644' ]
     [ "$(stat -c '%u:%g %a' "${mode%/*}")" = '0:0 700' ]
-    nft flush chain inet lab_guard input
+    nft -f "$R/etc/nftables.d/lab-guard.nft"
     : > "$T/log/calls"
     LAB_CORP_SSH_BOOT=1 "$script" restore
     calls | grep -Fx 'logger -t lab-corp-ssh -p authpriv.notice restore state=allow result=ok'

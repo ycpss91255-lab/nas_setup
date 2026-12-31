@@ -235,7 +235,6 @@ bash cleanup-ldap-user.sh --user <帳號> --nas <NAS_IP> --domain <LDAP_DOMAIN> 
 
    - 帳號在 NAS 上還沒刪的話，腳本會停止。
    - 「沒有找到 <帳號> 留下的東西」= 他沒登入過那台，或已經清過。
-   - 用過 rootless docker 的節點，`/etc/subuid`、`/etc/subgid` 裡那個 uid 的一行與 `/var/lib/rootless-docker/<uid>` 目前要手動刪(`del` 結束時會印出 uid)。
 
 ---
 
@@ -412,9 +411,14 @@ bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --inventory <主機清單>
 ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W
 ```
 
-**從每週備份還原 LDAP 資料庫(未演練)**
+**從每週備份還原 LDAP 資料庫**
 
 只在帳號資料真的壞掉或被清掉時才做。備份檔是 `LDAP_Backup.exp`(位置見[備份](#備份))。
+
+- 備份內容已在電腦的容器裡匯入驗證過，每季演練見 [backup/README](../backup/README.md#每季還原演練)。下面在 NAS 網頁上還原的步驟還沒有實際做過。
+- 備份只能還原到同樣是 64 位元的系統。CPU 平台或 OpenLDAP 版本不同時可能無法匯入([QNAP 說明](https://www.qnap.com/en-in/how-to/faq/article/what-are-the-compatibility-requirements-for-ldap-backuprestore))。
+- 備份檔是舊格式的資料庫檔，最近的異動可能只在交易紀錄裡。不用 NAS 還原、自己匯入時，一定要先重放紀錄，不然會少資料;`backup/drill/import-ldap.sh` 已經處理。
+
 1. **先把要用的備份檔複製到別的資料夾**(File Station 或 SSH),確認複製成功。QTS 的 LDAP 備份檔名固定,備份到原本的資料夾會覆寫掉它。
 2. 在「LDAP 伺服器 → 備份/還原」把**現在的資料庫**備份到**另一個資料夾**,萬一還原後更糟可以回來。
 3. 同一頁的「還原」選第 1 步複製出來的 `LDAP_Backup.exp`,執行還原。
