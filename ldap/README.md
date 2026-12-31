@@ -530,7 +530,7 @@ sudo bash remove-nas-folders.sh here
 ```sh
 sudo bash install-home-perms.sh install --admin-group <管理員群組>
 sudo bash install-home-perms.sh apply
-sudo bash install-home-perms.sh remove
+sudo bash install-home-perms.sh remove [--restore-perms]
 ```
 
 `onboard.sh` 的 `homes` 步驟會用類別的第一個 `SUDO` 群組執行 `install`;類別 `SUDO=none` 時不做。已經上線的機器跑一次 `install` 就好。`remove-sssd-ldap.sh` 移除 LDAP 時會一起拿掉這裡的 PAM 設定。
@@ -543,6 +543,12 @@ sudo bash install-home-perms.sh remove
 
 只處理這樣的家目錄：帳號不在 `/etc/passwd`、`getent` 查得到;家目錄是 `/home/<一層>`、是資料夾不是連結、擁有者是本人、不在 NFS 上;群組還是帳號的主要群組(主要群組就是管理員群組的帳號不動)。登入時也會檢查，所以還沒改過的現有家目錄在下次登入時也會被改。改過一次之後就不再動，所以使用者之後自己 `chmod` 或換群組會保留(自己 `chmod 700 ~` 的話管理員也進不去)。管理員群組查不到(例如 NAS 斷線又沒有快取)時不改，下次登入再試，登入照常。
 
+第一次改家目錄前(包括 `pam_mkhomedir` 剛建的)，先把路徑、權限、原 gid、管理員群組 gid 和原有的 ACL 記在 `/var/lib/nas-home-perms/<uid>`，只有 root 能讀。再次修改前，路徑、原 gid 或管理員群組 gid 有變就改記這次的原狀，三項都相同才保留第一次的記錄。寫不進去就記到 syslog，這次先不改，登入照常，`apply` 回報失敗。
+
+- `remove` 只拿掉 PAM 設定、程式和設定檔，保留記錄。之後還能再執行 `sudo bash install-home-perms.sh remove --restore-perms`。
+- `remove --restore-perms` 先移除上述設定與程式，再逐筆還原原來的群組、權限和 ACL。只處理 `getent` 查到的家目錄路徑沒變、是資料夾且不是連結、擁有者仍是該 uid、群組仍是記錄的管理員 gid、權限仍是 `0750` 且沒有新增 ACL 的家目錄。
+- 已還原或家目錄已不存在就刪掉該筆記錄。現況不符或還原失敗會列出來，保留記錄，最後結束碼 1，確認後可重跑。這版以前改過的家目錄沒有記錄，不會還原。
+
 # fix-local-uid
 
 NFS(sec=sys)只看編號。NAS 本機帳號用 uid 1000 起,群組 100 是 everyone;Ubuntu 第一個帳號也是 uid 1000,而且會加入群組 100(users)。不改的話,節點的本機帳號經 NFS 會被 NAS 當成 NAS 上的本機帳號(例如管理員)。這支把撞號的本機帳號改號,`install-nas-folders.sh` 遇到撞號會停下來並提示用它。
@@ -551,6 +557,7 @@ NFS(sec=sys)只看編號。NAS 本機帳號用 uid 1000 起,群組 100 是 every
 bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 sudo bash fix-local-uid.sh here
 bash fix-local-uid.sh check
+sudo bash fix-local-uid.sh restore [--dry-run]
 ```
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
@@ -561,6 +568,16 @@ bash fix-local-uid.sh check
 - 不動容器的程序:容器裡 uid 1000 的程序在主機上也是 uid 1000。依 cgroup 判斷,docker、K3s 等系統容器的程序不結束;使用者自己跑的 rootless 容器仍算他的程式
 - 之後新增的本機帳號也從 5000 起、不加入群組 100:`/etc/login.defs` 的 `UID_MIN`、`GID_MIN`(`useradd` 用),`/etc/adduser.conf` 的 `FIRST_UID`、`FIRST_GID`、`USERS_GID=-1`(`adduser` 用,兩個都要改)。原檔第一次修改前備份成 `<檔名>.bak-fix-local-uid`;已經設好或設得更大就不動
 - **登入用的帳號不能是要改號的帳號**(例如不能用本機管理員改它自己),請用另一個有 sudo 的帳號,例如有 sudo 的 LDAP 帳號
+
+## 在這台還原
+
+先在目標機器執行 `sudo bash fix-local-uid.sh restore --dry-run` 只列出要還原的項目。確認後執行 `sudo bash fix-local-uid.sh restore`。還原會讓編號回到可能與 NAS 撞號的範圍。
+
+- `here` 把還原記錄另外放在 `/var/lib/fix-local-uid-restore/`，只有 root 能讀。再次改號時，只有目前 uid 與上次改完的 uid 相同才保留第一次的舊 uid。沒有記錄就停止。`--merge-to-ldap` 併入的本機帳號和密碼已刪除，無法還原，也不列入記錄。
+- 動手前先檢查全部帳號。有未完成的 `here`、找不到本機帳號、uid 與記錄不符、舊 uid 被本機或 `getent` 查到的其他帳號使用，或是執行 sudo 的本人，就整批停止。
+- 先用 `.bak-fix-local-uid` 還原 `/etc/login.defs`、`/etc/adduser.conf`，還原成功就移除備份。舊版留下的備份沒有還原記錄時，重跑 `here` 會保留備份、照常修改設定，`restore` 會略過這個檔案。設定檔或備份的 SHA-256 與記錄不同時保留該項，其他項目照做，最後回報失敗。
+- 接著用 `usermod -g` 改回主要群組，家目錄裡的檔案會一起改，家目錄以外屬於新 gid 的檔案不處理。只有這次建立且已無成員的同名群組才會刪除。再把原成員加回群組 100。
+- 最後改回 uid，和改號時一樣會結束程式、改本地檔案擁有者、保留 linger。每完成一項就刪除該筆記錄，全部成功才移除記錄目錄。中斷後重跑 `restore` 接續。
 
 ## 併入 LDAP(`--merge-to-ldap`)
 
@@ -903,7 +920,9 @@ sudo bash install-rootless-docker.sh remove
 - 關掉 `auto-linger` 記錄的 linger;關不掉(而且 `/var/lib/systemd/linger/<帳號>` 還在)的帳號留在 `auto-linger`,結束碼非零,重跑會再試。
 - 全部成功才刪 `/usr/local/sbin/lab-rootless-docker`。
 - `here` 也一樣:目標位置已經有別人的檔案(含斷掉的連結、內容和這支腳本產生的不同)時停止,不覆蓋(#242 審查 M8)。`/usr/local/sbin/lab-rootless-docker` 是這支腳本本身,舊版內容不同,只確認是這個專案的腳本就更新。
-- 保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件、`no-linger` 清單。要刪某個人的資料,由那個人執行 `rootlesskit rm -rf` 或管理員確認後手動刪。
+- 保留:`/etc/subuid`、`/etc/subgid` 的範圍(data-root 裡的檔案屬於這些 id)、`/var/lib/rootless-docker` 的資料、套件、`no-linger` 清單。
+
+要連使用者資料一起清除時，先執行 `remove`，確認該使用者已停用且沒有要保留的容器，再手動刪除 `/var/lib/rootless-docker/<uid>`，最後刪除 `/etc/subuid` 和 `/etc/subgid` 裡第一欄是該 uid 的對應行。
 
 ## 測試
 

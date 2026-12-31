@@ -7,13 +7,14 @@ usage() {
 
   sudo bash install-home-perms.sh install --admin-group <群組> [--yes]
   sudo bash install-home-perms.sh apply
-  sudo bash install-home-perms.sh remove
+  sudo bash install-home-perms.sh remove [--restore-perms]
 
 install  寫入 /etc/nas-home-perms.conf、登入時執行的 /usr/local/sbin/nas-home-perms,
          和 PAM 設定 nas-home-perms(pam_mkhomedir umask=0077 建家目錄，接著改群組和權限),
          再把現有的家目錄一起改。之後新建的家目錄一建立就是 0750、管理員群組。
 apply    只改現有的家目錄(用 install 存的群組);有改不成功的結束碼 1。
-remove   拿掉 PAM 設定與登入程式。已經改過的家目錄不還原。
+remove   拿掉 PAM 設定與登入程式。加 --restore-perms 才還原群組、權限與 ACL。
+         這版以前改過的家目錄沒有記錄，不還原。
 
 只處理：不在 /etc/passwd、getent 查得到的帳號，家目錄是 /home/<一層>、是資料夾不是連結、
 擁有者是本人、不在 NFS 上，而且群組還是帳號的主要群組(沒改過)。家目錄那一層的 ACL(含 default)會拿掉。
@@ -22,6 +23,7 @@ remove   拿掉 PAM 設定與登入程式。已經改過的家目錄不還原。
 EOF
 }
 die() { echo "錯誤:$*" >&2; exit 1; }
+SAVE=/var/lib/nas-home-perms
 CONF=/etc/nas-home-perms.conf
 HOOK=/usr/local/sbin/nas-home-perms
 PROFILE=/usr/share/pam-configs/nas-home-perms
@@ -32,8 +34,28 @@ write_hook() {
 #!/bin/bash -p
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+SAVE=/var/lib/nas-home-perms
 CONF=/etc/nas-home-perms.conf
 say() { logger -t nas-home-perms -- "$*" 2>/dev/null || true; }
+save_home() (
+    local tmp mode path old gid admin
+    umask 077
+    install -d -m0700 "$SAVE" || return 1
+    exec 9< "$SAVE" || return 1
+    flock 9 || return 1
+    if [ -e "$SAVE/$uid" ]; then
+        { IFS= read -r path && read -r old gid admin; } < "$SAVE/$uid" || return 1
+        [ "$path" = "$home" ] && [ "$gid" = "$pgid" ] && [ "$admin" = "$agid" ] && return 0
+    fi
+    mode="$(stat -c %a "$home")" || return 1
+    tmp="$(mktemp "$SAVE/.tmp.XXXXXX")" || return 1
+    trap 'rm -f "$tmp"' EXIT
+    printf '%s\n%s %s %s\n' "$home" "$mode" "$pgid" "$agid" > "$tmp" || return 1
+    if [ "${acl:10:1}" = + ]; then
+        getfacl -cpn "$home" >> "$tmp" || return 1
+    fi
+    mv -T "$tmp" "$SAVE/$uid"
+)
 fix_one() {
     local u="$1" ent name uid pgid home grp agid fs acl
     case "$u" in ""|-*|*[!A-Za-z0-9._@-]*) return 0 ;; esac
@@ -55,6 +77,9 @@ fix_one() {
     acl="$(ls -ld -- "$home")" || { say "$u: $home 讀不到權限，先不改"; return 1; }
     if [ "${acl:10:1}" = + ]; then
         command -v setfacl >/dev/null 2>&1 || { say "$u: $home 有 ACL 但沒有 setfacl,先不改"; return 1; }
+    fi
+    save_home || { say "$u: $home 無法記錄原狀，先不改"; return 1; }
+    if [ "${acl:10:1}" = + ]; then
         setfacl -b "$home" || { say "$u: $home 拿掉 ACL 失敗"; return 1; }
     fi
     chmod 00700 "$home" || { say "$u: $home 改權限失敗"; return 1; }
@@ -101,6 +126,29 @@ EOF
     grep -q "$HOOK" /etc/pam.d/common-session || die "pam-auth-update 沒有加進 /etc/pam.d/common-session"
 }
 
+restore_home() {
+    local file="$1" uid="${1##*/}" home mode gid admin acl ent perm
+    { IFS= read -r home && read -r mode gid admin; } < "$file" || return 1
+    [[ "$uid" =~ ^[0-9]+$ && "$home" =~ ^/home/[^./][^/]*$ && "$mode" =~ ^[0-7]{1,4}$ &&
+       "$gid" =~ ^[0-9]+$ && "$admin" =~ ^[0-9]+$ ]] || return 1
+    [ ! -L "$home" ] || return 1
+    if [ ! -e "$home" ]; then rm "$file"; return; fi
+    ent="$(getent passwd "$uid")" || return 1
+    [ "$(cut -d: -f6 <<< "$ent")" = "$home" ] && [ -d "$home" ] || return 1
+    [ "$(stat -c '%u %g %a' "$home")" = "$uid $admin 750" ] || return 1
+    perm="$(ls -ld -- "$home")" || return 1
+    [ "${perm:10:1}" != + ] || return 1
+    acl="$(tail -n +3 "$file")" || return 1
+    chgrp -h "+$gid" "$home" || return 1
+    if chmod "0$mode" "$home" && { [ -z "$acl" ] || setfacl --set-file=- "$home" <<< "$acl"; }; then
+        echo "==> 已還原 $home"
+        rm "$file"
+    else
+        chgrp -h "+$admin" "$home" && chmod 00750 "$home"
+        return 1
+    fi
+}
+
 need_root() { [ "$(id -u)" -eq 0 ] || die "要用 sudo 執行"; }
 
 cmd="${1:-}"; [ $# -eq 0 ] || shift
@@ -130,12 +178,24 @@ case "$cmd" in
         "$HOOK" --all
         ;;
     remove)
-        [ $# -eq 0 ] || { usage >&2; exit 2; }
+        [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --restore-perms ]; } || { usage >&2; exit 2; }
         need_root
         if [ -f "$PROFILE" ]; then DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true; fi
         ! grep -q "$HOOK" /etc/pam.d/common-session 2>/dev/null || die "PAM 設定拿不掉，停止;修好後再執行一次"
         rm -f "$PROFILE" "$HOOK" "$CONF"
-        echo "==> 已移除。改過的家目錄不還原"
+        if [ $# -eq 0 ]; then
+            echo "==> 已移除。保留記錄，可再執行 remove --restore-perms 還原"
+            exit 0
+        fi
+        rc=0
+        for file in "$SAVE"/[0-9]*; do
+            [ -f "$file" ] || continue
+            if ! restore_home "$file"; then
+                echo "警告:uid ${file##*/} $(head -n1 "$file") 現況不符或還原失敗，跳過並保留記錄" >&2
+                rc=1
+            fi
+        done
+        exit "$rc"
         ;;
     -h|--help) usage ;;
     *) usage >&2; exit 2 ;;
