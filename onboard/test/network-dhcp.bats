@@ -121,6 +121,7 @@ expect_rollback() {
     [ -f "$T/apply-1/netplan/01-nas-dhcp.yaml" ]
     assert_restored "$T/apply-2"
     assert_restored "$NET_ROOT/etc"
+    [ "$(stat -c '%a %U:%G' "$NP" "$NM")" = "$(stat -c '%a %U:%G' "$T/original/netplan" "$T/original/NetworkManager/system-connections")" ]
 }
 
 check_failed() {
