@@ -255,7 +255,7 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 `new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認管理帳號能用 key 登入；再用管理帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。這一段會再問一次管理帳號的 sudo 密碼（有 `--admin-pw-file` 時不問）。
 
-`dgx` 類別的 `cleanup` 不刪任何帳號（要保留廠商帳號）。下面是手動處理的做法（`--skip cleanup`、`dgx` 類別或要保留資料時）。
+下面是手動處理的做法（`--skip cleanup`、`dgx` 類別或要保留資料時）。
 
 `dgx` 類別須保留廠商本機帳號 `dgx`，並讓它留在本機 `docker` 群組（見[機器類別](#機器類別)），其餘照下面處理。
 
@@ -358,7 +358,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
 | `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
-| `--login-pw-file`、`--admin-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。sudo 的密碼先放到目標機器的暫存目錄（600），`sudo -S -v` 讀完馬上刪掉，再執行原本的 `sudo bash …`（這時 ssh 用 `-tt`） |
+| `--login-pw-file`、`--admin-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。密碼不放到目標機器上：sudo 密碼、管理帳號密碼和 LDAP 查詢帳號密碼都經 ssh 的標準輸入交給 `sudo -S` 和目標機器上的 `onboard.sh`，只在執行期間放在 root 才能讀的 `/run`（tmpfs），結束就刪。這時沒有終端機可以輸入，所以那一段要做 `ldap` 時也要給 `--bind-pw-file`；有 `--login` 時，`--admin-pw-file` 要和 `--login-pw-file` 一起給。沒給密碼檔時照原本的方式在終端機輸入。每一段開始前，會先刪掉同一個帳號在目標機器 `/tmp/onboard.*` 留下的密碼檔；`cleanup` 刪安裝帳號時，也一併刪掉它的 `/tmp/onboard.*` |
 | `--remove-account <帳號>` | 在 `cleanup` 刪掉這個安裝帳號，流程見[移除舊的本機帳號](#移除舊的本機帳號)；`new-host.sh` 有 `--login` 時會自動帶 |
 | `--hostkey-fp SHA256:…` | 遠端模式第一次連線前比對主機金鑰指紋，規則同 `new-host.sh` |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |

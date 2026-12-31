@@ -61,6 +61,7 @@ log "管理帳號 $ADMIN 檢查通過,LDAP 帳號 $LDAP_USER 查得到"
 log "結束 $USER_NAME 的程序"
 pkill -KILL -u "$USER_NAME" 2>/dev/null || true
 for _ in $(seq 1 10); do pgrep -u "$USER_NAME" >/dev/null 2>&1 || break; sleep 1; done
+find /tmp -maxdepth 1 -name 'onboard.*' -user "$USER_NAME" -exec rm -rf {} + 2>/dev/null || true
 log "刪除 $USER_NAME(連同家目錄)"
 home="$(cut -d: -f6 <<< "$line")"
 out="$(userdel -r "$USER_NAME" 2>&1)" || { printf '%s\n' "$out" >&2; die "userdel -r $USER_NAME 失敗,看上面的訊息"; }
