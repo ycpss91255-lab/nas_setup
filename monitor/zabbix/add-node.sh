@@ -292,7 +292,7 @@ def choose_access(a, rules, host):
         return a.access
     if a.groups is None:
         return
-    groups = set(a.groups.split(",")) - {""}
+    groups = {group.strip() for group in a.groups.split(",")} - {""}
     matches = [name for name, allowed, p in rules if p == "-" and groups & allowed]
     if not matches:
         if any(re.fullmatch(p, host) for _, _, p in rules if p != "-"):
@@ -431,18 +431,6 @@ def setup(nas):
 
 
 def change(nas, original, content):
-    lock = "/tmp/add-node.lock"
-    try:
-        nas.remote("mkdir " + lock)
-    except Error:
-        raise Error(f"無法取得 NAS 上的鎖 {lock}，確認沒有其他 add-node 在執行後可用 rmdir {lock} 移除")
-    try:
-        change_locked(nas, original, content)
-    finally:
-        nas.remote("rmdir " + lock)
-
-
-def change_locked(nas, original, content):
     if nas.args.action == "add":
         running = nas.remote(DOCKER + """exec "$d" inspect -f '{{.State.Running}}' zabbix-setup""")
         if running.strip() != b"false":
@@ -568,6 +556,23 @@ def run(nas):
     return True
 
 
+def run_locked(nas):
+    lock = "/tmp/add-node.lock"
+    try:
+        nas.remote("mkdir " + lock)
+    except Error:
+        raise Error(f"無法取得 NAS 上的鎖 {lock}，確認沒有其他 add-node 在執行後可用 rmdir {lock} 移除")
+    try:
+        passed = run(nas)
+    finally:
+        try:
+            nas.remote("rmdir " + lock)
+        except (Error, OSError) as exc:
+            print(f"錯誤：無法釋放 NAS 上的鎖 {lock}：{exc}", file=sys.stderr)
+            passed = False
+    return passed
+
+
 def main():
     a = options()
     form = credentials(a)
@@ -576,7 +581,8 @@ def main():
         subprocess.run([*nas.ssh, "-M", "-fN", a.nas], check=True)
         try:
             nas.login(form)
-            return 0 if run(nas) else 1
+            passed = run(nas) if a.action == "check" else run_locked(nas)
+            return 0 if passed else 1
         finally:
             nas.close()
 
