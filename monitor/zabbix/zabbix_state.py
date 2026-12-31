@@ -19,7 +19,7 @@ SELECT = {
     "action": {"selectFilter": "extend", "selectOperations": "extend", "selectRecoveryOperations": "extend"},
     "mediatype": {"selectMessageTemplates": "extend"},
     "item": {"selectPreprocessing": "extend"},
-    "trigger": {"expandExpression": True, "selectDependencies": ["triggerid"]},
+    "trigger": {"expandExpression": True, "selectTags": ["tag", "value"], "selectDependencies": ["triggerid"]},
 }
 
 
@@ -181,7 +181,7 @@ class State:
                 ident = params[key]
                 saved = before.setdefault(obj, {})
                 missing = params.keys() - saved.get(ident, {}).keys() - {"templates_clear", "bind_password"}
-                if missing or obj == "host":
+                if missing or obj == "host" or params.keys() & COLLECTION_FIELDS.keys():
                     row = self.call(obj + ".get", {key + "s": [ident], "output": "extend",
                                                    **SELECT.get(obj, {})}, auth)[0]
                     old = original(obj, row, params)
@@ -197,7 +197,10 @@ class State:
                 for field in COLLECTION_FIELDS:
                     if field in params:
                         applied = self.data.setdefault("applied", {}).setdefault(obj, {})
-                        applied.setdefault(ident, {})[field] = params[field]
+                        known = applied.setdefault(ident, {}).setdefault(field, [])
+                        for value in params[field]:
+                            if fields(value, COLLECTION_FIELDS[field]) not in old[field] and value not in known:
+                                known.append(value)
                 self.save()
         elif verb in ("massadd", "massremove"):
             add = verb == "massadd"
@@ -228,7 +231,8 @@ def merge_collection(field, saved, applied, current):
     def key(entry):
         if field == "macros":
             return entry["macro"]
-        return entry["mediatypeid"], entry["sendto"]
+        sendto = entry["sendto"]
+        return entry["mediatypeid"], sendto if isinstance(sendto, list) else [sendto]
 
     known = [key(v) for v in saved + applied]
     saved.extend(fields(v, COLLECTION_FIELDS[field]) for v in current if key(v) not in known)
@@ -239,18 +243,18 @@ def merge_collection(field, saved, applied, current):
                 macro["hostmacroid"] = ids[macro["macro"]]
 
 
-def restore_users(call, auth, baseline, directories, log):
+def restore_users(call, auth, baseline, directories, restored):
     users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
     jit = [u["userid"] for u in users if u["userdirectoryid"] in directories and u["userid"] not in baseline]
     if jit:
         call("user.delete", jit, auth)
     for user in users:
         ident = user["userid"]
-        if ident in baseline and user["userdirectoryid"] != "0":
+        if ident in baseline and user["userdirectoryid"] in restored:
             try:
                 call("user.provision", [ident], auth)
             except Exception as e:
-                log(f"warning: cannot provision user {ident}: {e}")
+                raise StateError(f"cannot provision user {ident}: {e}") from e
 
 
 def restore(call, auth, data, order, log=print):
@@ -305,7 +309,7 @@ def restore(call, auth, data, order, log=print):
                     restore_dashboard(call, auth, params, data.get("dashboard_refs", {}).get(ident, {}), problems)
                 call(obj + ".update", params, auth)
         if obj == "userdirectory" and (existing or "users" in data):
-            restore_users(call, auth, data.get("users", {}), existing, log)
+            restore_users(call, auth, data.get("users", {}), existing, saved.keys() & rows.keys())
         if existing:
             call(obj + ".delete", existing, auth)
     return problems

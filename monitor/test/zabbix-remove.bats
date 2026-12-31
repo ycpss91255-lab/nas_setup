@@ -165,3 +165,41 @@ expected=d['initial']
 expected['user'][0]['medias'].append(manual)
 assert d['state']==expected, d['state']['user']"
 }
+
+@test "alert remove 還原並存的兩個 syslog action" {
+    export FAKE_ROUNDTRIP=1
+    printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"action":[
+      {"actionid":"9","name":"Lab syslog: DNS, agent, uplink","status":"0","filter":{"evaltype":"0","conditions":[]}},
+      {"actionid":"10","name":"Lab syslog: DNS, agent, uplink, certificates","status":"1","eventsource":"0",
+       "esc_period":"2h","pause_symptoms":"0","pause_suppressed":"0","filter":{"evaltype":"0","conditions":[]},
+       "operations":[],"recovery_operations":[]}]}'
+    run_script alert syslog
+    q "assert [a['status'] for a in d['applied']['action']]==['1','0']
+assert d['state']==d['initial']"
+}
+
+@test "alert remove 還原憑證主機、巨集與舊 DNS trigger，移除新增的相依項目" {
+    export FAKE_ROUNDTRIP=1
+    cat > "$ALERT_CONFIG" <<'ENV'
+CERT_HOST=nas.example.test
+CERT_CA_FILE=/etc/ssl/certs/ca-certificates.crt
+LAB_DNS_SERVER=192.0.2.1
+LAB_DNS_NAME=nas.example.test
+LAB_DNS_EXPECT=192.0.2.2
+ENV
+    export FAKE_OBJECTS='{"host":[
+      {"hostid":"6","host":"Lab certificates","description":"old","hostgroups":[],"parentTemplates":[],"interfaces":[],
+       "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[{"hostmacroid":"9","macro":"{$CA_NOT_AFTER}","value":"1"}]},
+      {"hostid":"7","host":"Lab DNS","description":"old","hostgroups":[],"parentTemplates":[],"interfaces":[],
+       "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[]}],
+      "trigger":[{"triggerid":"8","hostid":"7","description":"Lab DNS: no answer over UDP","status":"0"}]}'
+    run_script alert cert dns
+    q "a=d['applied']
+assert a['trigger'][0]['status']=='1'
+assert any(t['description']=='Lab DNS: no answer' and t['dependencies'] for t in a['trigger'])
+master,=[i['itemid'] for i in a['item'] if i['key_'].startswith('web.certificate.get')]
+assert len([i for i in a['item'] if i.get('master_itemid')==master])==2
+assert a['host'][0]['macros'][0]['value']!='1'
+assert d['initial']==d['state'], d['state']"
+}

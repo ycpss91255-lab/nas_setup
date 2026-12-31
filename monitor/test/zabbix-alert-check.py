@@ -77,7 +77,7 @@ def host(auth, name):
 
 
 def triggers(auth, hostid):
-    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority"],
+    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority", "status"],
                                 "selectDependencies": ["triggerid", "description"],
                                 "expandExpression": True, "inherited": False, "hostids": [hostid]}, auth)
 
@@ -87,12 +87,13 @@ def deps(trigs):
 
 
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
-ACTION = "Lab syslog: DNS, agent, uplink"
+LEGACY_ACTION = "Lab syslog: DNS, agent, uplink"
+ACTION = LEGACY_ACTION + ", certificates"
 
 
 def alert_snapshot(auth):
     out = {}
-    for name in ("Lab DNS", "NAS"):
+    for name in ("Lab DNS", "NAS", "Lab certificates"):
         h = host(auth, name)
         if not h:
             continue
@@ -223,18 +224,20 @@ def check_config(auth):
     dtrig = triggers(auth, dns["hostid"])
     trig = {t["description"]: t for t in dtrig}
     agent_down = "Lab DNS: checker agent unavailable"
-    for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP", "Lab DNS: wrong answer", agent_down):
+    no_answer = "Lab DNS: no answer"
+    for d in (no_answer, "Lab DNS: wrong answer", agent_down):
         if d not in trig or int(trig[d]["priority"]) < 3:
             errors.append(f"trigger {d} missing or below Average")
-    for p in ("udp", "tcp"):
-        d = f"Lab DNS: no answer over {p.upper()}"
-        want = rf"max\(/Lab DNS/net\.dns\[[^\]]*,{p}\],#3\)=0 or "
-        if d in trig and not re.match(want, trig[d]["expression"]):
-            errors.append(f"trigger {d} expression is {trig[d]['expression']}, want max(...,#3)=0 or ...")
-        if d in trig and "nodata(" not in trig[d]["expression"]:
-            errors.append(f"trigger {d} lost the nodata part")
-        if deps(dtrig).get(d) != [agent_down]:
-            errors.append(f"trigger {d} does not depend on {agent_down}: {deps(dtrig).get(d)}")
+    for d in ("Lab DNS: no answer over UDP", "Lab DNS: no answer over TCP"):
+        if d in trig and trig[d]["status"] == "0":
+            errors.append(f"trigger {d} still enabled, UDP and TCP must share {no_answer}")
+    if no_answer in trig:
+        part = r"max\(/Lab DNS/net\.dns\[[^\]]*,{0}\],#3\)=0 or nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],[^)]*\)=1"
+        want = part.format("udp") + " or " + part.format("tcp")
+        if not re.fullmatch(want, trig[no_answer]["expression"]):
+            errors.append(f"trigger {no_answer} expression is {trig[no_answer]['expression']}, want UDP or TCP")
+    if deps(dtrig).get(no_answer) != [agent_down]:
+        errors.append(f"trigger {no_answer} does not depend on {agent_down}: {deps(dtrig).get(no_answer)}")
     nas = host(auth, "NAS")
     if not nas:
         errors.append("host NAS missing")
@@ -249,6 +252,31 @@ def check_config(auth):
         ndeps = deps(triggers(auth, nas["hostid"]))
         if ndeps.get("NAS: TCP 514 not answering") != ["NAS: no ICMP reply"]:
             errors.append(f"NAS TCP trigger does not depend on ICMP: {ndeps.get('NAS: TCP 514 not answering')}")
+    cert = host(auth, "Lab certificates")
+    if not cert or MANAGED not in cert["tags"]:
+        return errors + ["managed Lab certificates missing"]
+    items = call("item.get", {"output": ["type", "key_", "master_itemid", "itemid", "value_type"],
+                              "hostids": [cert["hostid"]]}, auth)
+    masters = [i for i in items if i["type"] == "0" and i["value_type"] == "4"
+               and i["key_"].startswith("web.certificate.get[")]
+    if len(items) != 3 or len(masters) != 1 or sum(
+            i["type"] == "18" and i["master_itemid"] == masters[0]["itemid"] for i in items) != 2:
+        errors.append(f"bad certificate items: {items}")
+    ct = triggers(auth, cert["hostid"])
+    prefix = "Lab certificates: nas.example.test:636"
+    missing = prefix + " has no data"
+    warn = prefix + " expires in less than {$CERT_WARN_DAYS} days"
+    crit = prefix + " expires in less than {$CERT_CRIT_DAYS} days"
+    invalid = prefix + " not valid for the lab CA"
+    ca = "Lab certificates: CA expires in less than {$CA_WARN_DAYS} days"
+    expr = {t["description"]: t["expression"] for t in ct}
+    if (len(ct) != 5 or any(t["priority"] != "4" for t in ct)
+            or "nodata(/Lab certificates/cert.not_after[636]," not in expr.get(missing, "")
+            or "last(/Lab certificates/cert.not_after[636])" not in expr.get(ca, "")):
+        errors.append(f"bad certificate triggers: {ct}")
+    for name, parent in ((warn, crit), (crit, missing), (invalid, missing)):
+        if deps(ct).get(name) != [parent]:
+            errors.append(f"bad dependency: {name}")
     srv = host(auth, "Zabbix server")
     names = {t["name"] for t in srv["parentTemplates"]}
     if "Zabbix server health" not in names:
@@ -268,6 +296,8 @@ def check_config(auth):
         if {(t["recovery"], t["subject"]) for t in m["message_templates"] if t["eventsource"] == "0"} != {
                 ("0", "PROBLEM"), ("1", "RECOVERY")}:
             errors.append(f"media type Lab syslog message templates: {m['message_templates']}")
+        if len(m["parameters"]) != 5:
+            errors.append(f"media type Lab syslog must have 5 parameters without a rate limit: {m['parameters']}")
     if call("mediatype.get", {"output": ["mediatypeid"], "filter": {"name": "Lab mail", "status": "0"}}, auth):
         errors.append("old media type Lab mail is still enabled")
     act = call("action.get", {"output": ["status", "pause_symptoms", "pause_suppressed"], "selectFilter": "extend",
@@ -277,12 +307,18 @@ def check_config(auth):
         errors.append("action missing or disabled")
     else:
         conds = {(c["conditiontype"], c["operator"], c["value"]) for c in act[0]["filter"]["conditions"]}
+        tagged = {(c["conditiontype"], c["operator"], c["value"], c.get("value2", ""))
+                  for c in act[0]["filter"]["conditions"]}
         if ("4", "5", "3") not in conds:
             errors.append("action has no severity >= Average condition")
         if ("1", "0", dns["hostid"]) not in conds:
             errors.append("action does not cover host Lab DNS")
-        if ("3", "2", "Lab uplink down") not in conds:
-            errors.append("action does not cover the uplink down trigger")
+        if ("1", "0", cert["hostid"]) not in conds:
+            errors.append("action does not cover Lab certificates")
+        if any(c[0] == "3" for c in conds):
+            errors.append(f"action still matches trigger names (uplink down is mailed by lab-uplink): {conds}")
+        if ("26", "0", "host-down", "lab-mail") not in tagged:
+            errors.append("action does not cover the host down event tag")
         if ("16", "11", "") not in conds:
             errors.append("action does not skip suppressed problems")
         if not act[0]["recovery_operations"]:
@@ -356,7 +392,7 @@ def trigger_value(auth, hostname, description):
     h = host(auth, hostname)
     t = call("trigger.get", {"output": ["value", "state", "error"], "hostids": [h["hostid"]],
                              "filter": {"description": description}}, auth)
-    return t[0]["value"] if t else None
+    return t[0]["value"] if t and t[0]["state"] == "0" else None
 
 
 def item_values(auth, hostname):
@@ -450,6 +486,22 @@ def main():
         for e in errors:
             print(e)
         sys.exit(1 if errors else 0)
+    if cmd == "ca-expiry":
+        macros = {m["macro"]: m["value"] for m in host(auth, "Lab certificates")["macros"]}
+        sys.exit(0 if macros.get("{$CA_NOT_AFTER}") == sys.argv[2] else 1)
+    if cmd == "action-scope":
+        act = call("action.get", {"output": ["actionid"], "selectFilter": "extend", "filter": {"name": ACTION}}, auth)
+        if not act:
+            sys.exit(f"action {ACTION} missing")
+        conds = act[0]["filter"]["conditions"]
+        if any(c["conditiontype"] == "3" for c in conds) or not any(
+                (c["conditiontype"], c["value"], c.get("value2")) == ("26", "host-down", "lab-mail") for c in conds):
+            sys.exit(f"action {ACTION} conditions: {conds}")
+        return
+    if cmd == "legacy-action":
+        action = call("action.get", {"output": ["actionid"], "filter": {"name": ACTION}}, auth)[0]
+        call("action.update", {"actionid": action["actionid"], "name": LEGACY_ACTION}, auth)
+        return
     if cmd == "alert-snapshot":
         print(json.dumps(alert_snapshot(auth), sort_keys=True))
         return

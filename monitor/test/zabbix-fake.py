@@ -26,6 +26,14 @@ dashboards = seed.setdefault("dashboard", [{"dashboardid": "1", "name": "Global 
 dashboards.extend({"dashboardid": i, "name": name} for name, i in existing.items())
 for obj in IDS:
     seed.setdefault(obj, [])
+if "FAKE_HOST_DOWN" in os.environ:
+    seed["template"].append({"templateid": "11", "host": "Node extras by Prom", "macros": []})
+    if os.environ["FAKE_HOST_DOWN"] == "1":
+        seed["usermacro"].append({"hostmacroid": "81", "hostid": "11", "macro": "{$NODE_EXPORTER_PORT}", "value": "9200"})
+        seed["item"].append({"itemid": "82", "hostid": "11", "name": "Old TCP", "delay": "3m", "type": "3",
+                             "value_type": "3", "key_": "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"})
+        seed["trigger"].append({"triggerid": "83", "hostid": "11", "description": "Host down: no response for 3m",
+                                "expression": "old", "priority": "3", "tags": [{"tag": "old", "value": "yes"}]})
 for obj in ("token", "item", "trigger"):
     for row in seed[obj]:
         row.setdefault("status", "0")
@@ -137,7 +145,7 @@ def api(method, params):
             rows = rows + [m for h in seed["host"] for m in h.get("macros", [])]
         key = IDS[obj]
         if key in params:
-            rows = [r for r in rows if r[key[:-1]] in values(params[key])]
+            rows = [r for r in rows if r.get(key[:-1]) in values(params[key])]
         if obj in ("graph", "graphprototype") and "hostids" in params:
             rows = [r for r in rows if any(h["hostid"] in params["hostids"] for h in r["hosts"])]
         if obj in ("item", "itemprototype", "trigger"):
@@ -156,6 +164,11 @@ def api(method, params):
             return str(len(rows))
         rows = copy.deepcopy(rows)
         for row in rows:
+            if obj in ("template", "host") and "selectMacros" in params:
+                ident = row[IDS[obj][:-1]]
+                row.setdefault("macros", []).extend(m for m in seed["usermacro"] if m["hostid"] == ident)
+            if obj == "trigger" and "selectTags" not in params:
+                row.pop("tags", None)
             if obj == "userdirectory":
                 row.pop("bind_password", None)
             for macro in [row] if obj == "usermacro" else row.get("macros", []):

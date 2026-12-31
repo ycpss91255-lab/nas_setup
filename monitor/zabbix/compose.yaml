@@ -101,6 +101,7 @@ services:
       - /share/Container/monitor/zabbix/zabbix_state.py:/opt/zabbix/zabbix_state.py:ro
       - /share/Container/monitor/zabbix/state:/run/zabbix/state
       - /share/Container/monitor/zabbix/alert.env:/run/zabbix/alert.env:ro
+      - /share/Container/monitor/zabbix/ldap-ca.pem:/run/zabbix/ldap-ca.pem:ro
       - /share/Container/monitor/zabbix/secrets/admin_password:/run/zabbix/secrets/admin_password:ro
     logging: *log
   agent:
@@ -118,5 +119,10 @@ services:
       ZBX_ACTIVE_ALLOW: "false"
       ZBX_ALLOWKEY_0: "net.dns[*]"
       ZBX_ALLOWKEY_1: "net.dns.record[*]"
-      ZBX_DENYKEY_2: "*"
+      ZBX_ALLOWKEY_2: "web.certificate.get[*]"
+      ZBX_DENYKEY_3: "*"
+      SSL_CERT_FILE: /etc/ldap-ca/ldap-ca.pem
+      SSL_CERT_DIR: /etc/ldap-ca
+    volumes:
+      - /share/Container/monitor/zabbix/ldap-ca.pem:/etc/ldap-ca/ldap-ca.pem:ro
     logging: *log
