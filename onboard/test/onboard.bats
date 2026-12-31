@@ -52,6 +52,14 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     ! grep -q '^onboard/apt-hold.sh ' "$T/log/steps" || false
 }
 
+@test "onboard here:jump 類別略過 mdns" {
+    run h --class jump --from noise --until mdns
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/host-noise.sh ' "$T/log/steps"
+    ! grep -q '^onboard/mdns.sh ' "$T/log/steps" || false
+}
+
 @test "onboard here:dgx 類別執行 apthold" {
     printf 'CLASS_dgx_ALLOW=grp-a\nCLASS_dgx_SUDO=grp-a\n' >> "$T/onboard.conf"
     run h --class dgx --from apthold
