@@ -8,7 +8,6 @@ import socket
 import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ET
 from functools import wraps
 from urllib.parse import urlencode
 
@@ -19,6 +18,11 @@ base = "https://127.0.0.1/cgi-bin"
 
 class ShareLinkError(Exception):
     pass
+
+
+def xml_field(xml, name):
+    match = re.search(r"<{0}>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</{0}>".format(name), xml)
+    return match[1] if match else ""
 
 
 def operation(message):
@@ -50,16 +54,16 @@ class ShareLinks:
             raise ShareLinkError(error)
         try:
             data = urlencode(dict(user=user, pwd=base64.b64encode(password), remme=0, serviceKey=1))
-            xml = ET.fromstring(subprocess.check_output(
+            xml = subprocess.check_output(
                 ["curl", "-q", "-sk", "--max-time", "30", "--data", "@-", base + "/authLogin.cgi"],
-                input=data.encode()))
+                input=data.encode()).decode()
         except Exception as exc:
             raise ShareLinkError(error) from exc
-        if xml.findtext("authPassed") != "1":
-            if xml.findtext("need_2sv") == "1" or xml.findtext("need_2_step_verification") == "1":
+        if xml_field(xml, "authPassed") != "1":
+            if xml_field(xml, "need_2sv") == "1" or xml_field(xml, "need_2_step_verification") == "1":
                 raise ShareLinkError("帳號開了兩步驟驗證，這個腳本不支援")
             raise ShareLinkError(error)
-        sid = xml.findtext("authSid", "")
+        sid = xml_field(xml, "authSid")
         if not re.fullmatch("[A-Za-z0-9]+", sid):
             raise ShareLinkError("登入 NAS 回傳的 SID 無效")
         self.sid = sid
