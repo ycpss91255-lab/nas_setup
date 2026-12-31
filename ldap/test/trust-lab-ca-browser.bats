@@ -102,7 +102,7 @@ count() { certutil -d "sql:$1" -L | grep -c '[CTcPpu],\|,,' || true; }
 
 @test "trust-ca:沒有 certutil 時先問才安裝，沒同意不執行 sudo" {
     browsers
-    mkdir "$T/sys"; for c in bash openssl id mktemp rm grep cut sed readlink cat apt-get chmod; do ln -s "$(command -v $c)" "$T/sys/$c"; done
+    mkdir "$T/sys"; for c in bash openssl id mktemp rm grep cut sed readlink cat apt-get chmod touch; do ln -s "$(command -v $c)" "$T/sys/$c"; done
     printf '#!/bin/sh\ntouch %s/sudo-called\n' "$HOME" > "$T/sys/sudo"; chmod +x "$T/sys/sudo"
     chown -R nobody "$HOME"
     run setpriv --reuid nobody --clear-groups env PATH="$T/bin:$T/sys" bash /repo/ldap/trust-lab-ca-browser.sh --remove < /dev/null
