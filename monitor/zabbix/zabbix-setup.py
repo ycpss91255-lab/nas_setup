@@ -229,8 +229,8 @@ def parse_nodes():
         entry = {"target": m.group(1)}
         for key, value in re.findall(r"\b(host|gpu|gpu_port):\s*['\"]?([A-Za-z0-9_.-]+)", item):
             entry.setdefault(key, value)
-        access = re.search(r"\baccess:\s*['\"]?([A-Za-z0-9_.+-]*)", item)
-        entry["access"] = access.group(1).split("+") if access else []
+        access = re.search(r"\baccess:\s*['\"]?([^,}'\"\n]*)", item)
+        entry["access"] = access.group(1).strip().split("+") if access else []
         if "" in entry["access"]:
             die(f"{NODES}: {entry['target']} 的 access 名稱不能空白")
         entries.append(entry)

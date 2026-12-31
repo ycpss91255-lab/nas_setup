@@ -62,6 +62,7 @@
 - 機器名稱沒有共同規則、要個別指定給某一行時(例如某個團隊自己的伺服器),那一行的主機欄寫 `-`,在 `nodes.yml` 那台機器的 `labels` 加 `access: <名稱>`。之後加同一團隊的機器只要在 `nodes.yml` 加一筆帶同樣標籤的機器。
   - `access` 標籤可以用 `+` 連接多個名稱，例如 `access: team+other`，`+` 前後不要空白。每個名稱都必須是 `access` 裡非 `super` 的名稱，寫錯時 `zabbix-setup` 會停下，不改任何東西。
   - 有標籤的機器也照樣比對其他行的正規式。在 repo 根目錄執行 `bash monitor/zabbix/add-node.sh check --host box-01 --groups grp-a,grp-b`，可核對實際的 `Nodes/<名稱>` 是否與可登入群組對應的所有非 `super` 規則一致。
+  - 一行寫多個 LDAP 群組時，這些群組看得到的主機完全相同。登入範圍不同的群組要分行寫，否則 `add-node.sh` 查不出「不能登入卻看得到」的群組。
 - `dashboard` 只能加在非 `super` 的行。
 - 沒有標籤指定且不符合任何正規式的機器放進 `Nodes/unassigned`,只有 Super admin 看得到。
 - 不在任何對應群組的 LDAP 帳號：第一次登入被拒;已經建立過的帳號會被移到 `Disabled` 群組，不能登入。
