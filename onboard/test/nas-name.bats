@@ -301,4 +301,21 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     [[ "$output" != *"perl: warning"* ]]
 }
 
+@test "nas-name:只補換掛載時失敗,掛載換回舊名稱,設定檔維持新名稱" {
+    run go --no-remount
+    [ "$status" -eq 3 ]
+    after="$(snap)"; : > "$T/state/nomount-lab-share"
+    run go
+    [ "$status" -eq 2 ]
+    [ "$(grep -c " $OLD:/" "$T/state/mounts")" -eq 3 ]
+    [ "$(snap)" = "$after" ]
+}
+
+@test "nas-name:查不到某個登入的類別時不卸載" {
+    stub loginctl 'case "$1" in list-sessions) echo 9 ;; *) exit 1 ;; esac'
+    run go
+    [ "$status" -eq 3 ]
+    refute stopped
+}
+
 @test "nas-name:shellcheck" { shellcheck -S warning /repo/onboard/nas-name.sh; }
