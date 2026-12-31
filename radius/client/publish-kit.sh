@@ -84,7 +84,7 @@ mkd() {
     [ -d "$1" ] && return 0
     mkd "$(dirname "$1")"
     mkdir "$1"
-    chmod a+rx "$1" 2>/dev/null || true
+    chmod 755 "$1" 2>/dev/null || true
 }
 listed() {
     name="$1"; shift
