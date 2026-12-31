@@ -7,13 +7,13 @@ case "$action" in
     *) echo "Usage: $0 install|check|remove --nas HOST [options]" >&2; exit 2 ;;
 esac
 required=(nas)
-unset NAS SYSLOG_HOST SYSLOG_DIR DHCP_CONF_DIR DHCP_LEASES_DIR DEVICES_FILE
+unset NAS SYSLOG_HOST SYSLOG_DIR DHCP_CONF_DIR DHCP_LEASES_DIR COUNT_CLOSED DEVICES_FILE
 if [[ $action == install ]]; then
-    required+=(syslog-host syslog-dir dhcp-conf-dir dhcp-leases-dir)
+    required+=(syslog-host syslog-dir dhcp-conf-dir dhcp-leases-dir count-closed)
 fi
 while (($#)); do
     case "$1" in
-        --nas|--syslog-host|--syslog-dir|--dhcp-conf-dir|--dhcp-leases-dir|--devices-file)
+        --nas|--syslog-host|--syslog-dir|--dhcp-conf-dir|--dhcp-leases-dir|--count-closed|--devices-file)
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
@@ -52,6 +52,7 @@ case "$action" in
                 echo "Invalid --syslog-host" >&2
                 exit 1 ;;
         esac
+        [[ $COUNT_CLOSED == yes || $COUNT_CLOSED == no ]] || { echo "Invalid --count-closed" >&2; exit 1; }
         ALERT_MAX=${ALERT_MAX:-3}
         [[ $ALERT_MAX =~ ^[0-9]+$ ]] || { echo "Invalid ALERT_MAX" >&2; exit 1; }
         for path in "$SYSLOG_DIR" "$DHCP_CONF_DIR" "$DHCP_LEASES_DIR" "${DEVICES_FILE-$dir/empty.txt}"; do
@@ -75,7 +76,7 @@ docker compose up -d --build"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in ALERT_MAX SYSLOG_HOST SYSLOG_DIR DHCP_CONF_DIR DHCP_LEASES_DIR DEVICES_FILE; do
+        for key in ALERT_MAX SYSLOG_HOST SYSLOG_DIR DHCP_CONF_DIR DHCP_LEASES_DIR COUNT_CLOSED DEVICES_FILE; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
         tar -cf - login_watch.py Dockerfile compose.yaml -C "$tmp" .env | remote "$command" ;;

@@ -7,6 +7,7 @@ services:
     environment:
       TZ: CST-8
       ALERT_MAX: ${ALERT_MAX:-3}
+      COUNT_CLOSED: ${COUNT_CLOSED}
       SYSLOG_HOST: ${SYSLOG_HOST}
     volumes:
       - ./state:/state

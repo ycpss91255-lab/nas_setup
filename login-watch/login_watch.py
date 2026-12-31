@@ -13,6 +13,8 @@ STATE = Path("/state/watch.json")
 CONF = Path("/conf")
 LEASES = Path("/leases")
 DEVICES = Path("/devices.txt")
+REPEATED = re.compile(r"message repeated (\d{1,9}) times:\s*\[\s*(.*)\]")
+CLOSED = re.compile(r"Connection closed by authenticating user (.+) (\S+) port \d+ \[preauth\]")
 
 
 def syslog_err(when, message):
@@ -79,17 +81,17 @@ def device(ip, when):
 
 
 def parse(program, message, connections, pid, now):
-    repeated = re.fullmatch(r"message repeated (\d{1,9}) times:\s*\[\s*(.*)\]", message)
+    repeated = REPEATED.fullmatch(message)
     if repeated:
         if not int(repeated[1]):
             return
         message = repeated[2].rstrip()
     suffix = r"(?:: \S+ \S+)?" if message.startswith("Accepted ") else ""
     login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2" + suffix, message)
-    closed = re.fullmatch(r"Connection closed by authenticating user (.+) (\S+) port \d+ \[preauth\]", message)
+    closed = CLOSED.fullmatch(message)
     if login:
         method, user, ip = login.groups()
-    elif closed:
+    elif closed and os.environ["COUNT_CLOSED"] == "yes":
         user, ip = closed.groups()
     else:
         return
@@ -143,6 +145,7 @@ def process(state, line):
     if not match:
         return
     stamp, host, program, pid, message = match.groups()
+    message = message.rstrip()
     try:
         when = datetime.fromisoformat(stamp)
         event_time = when.timestamp()
@@ -158,12 +161,15 @@ def process(state, line):
     connections = state["connections"]
     cleanup = state.get("cleanup", 0)
     if now >= cleanup or cleanup > now + 60:
+        if program != "sudo" and os.environ["COUNT_CLOSED"] == "no":
+            repeated = REPEATED.fullmatch(message)
+            if CLOSED.fullmatch(repeated[2].rstrip() if repeated else message):
+                return
         groups = state["groups"] = {k: g for k, g in groups.items() if now - g["last"] < 1800}
         connections = state["connections"] = {k: t for k, t in connections.items() if now - t < 1800}
         state["alerts"] = {k: v for k, v in state.get("alerts", {}).items() if v and now - v[-1] < 600}
         state["suppressed"] = {k: t for k, t in state.get("suppressed", {}).items() if t > now}
         state["cleanup"] = now + 60
-    message = message.rstrip()
     if program == "sudo":
         kind = "sudo"
         event = sudo_event(message, host, state.setdefault("missing", {}))
@@ -296,7 +302,13 @@ def poll():
             save(state)
 
 
-if __name__ == "__main__":
+def main():
+    if os.environ.get("COUNT_CLOSED") not in ("yes", "no"):
+        raise SystemExit("Invalid COUNT_CLOSED: expected yes or no")
     while True:
         poll()
         time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()
