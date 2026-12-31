@@ -128,6 +128,46 @@ check_paths() {
     done
 }
 
+@test "本機 PUBLISH_NO_SUMS 指向 OUT 或等價路徑時，發佈前就拒絕" {
+    cp -r "$KIT" "$T/kit"
+    ln -s "$T/kit" "$T/link"
+    for dest in kit kit/Linux/.. link/.; do
+        printf 'OUT=kit\nPUBLISH=a\nPUBLISH_NO_SUMS=%s\n' "$dest" > "$T/kit.conf"
+        run bash "$P" --config "$T/kit.conf"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *錯誤*成品資料夾* ]]
+        [ -z "$(find "$T/a" -type f)" ]
+        cmp "$KIT/管理員用/SHA256SUMS" "$T/kit/管理員用/SHA256SUMS"
+    done
+}
+
+fail_rmdir() {
+    printf '%s\n' '#!/bin/sh' 'touch "$T/rmdir-called"' 'echo "rmdir 失敗" >&2' 'exit 1' > "$T/bin/rmdir"
+    chmod +x "$T/bin/rmdir"
+}
+
+@test "PUBLISH_NO_SUMS 刪除清單後移除空的管理員用失敗時報錯" {
+    fail_rmdir
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=a\n' "$KIT" > "$T/kit.conf"
+    PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rmdir 失敗"* ]]
+    [ -d "$T/a/管理員用" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
+}
+
+@test "PUBLISH_NO_SUMS 的管理員用只剩隱藏檔時不呼叫 rmdir" {
+    fail_rmdir
+    mkdir "$T/a/管理員用"
+    echo keep > "$T/a/管理員用/.keep"
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=a\n' "$KIT" > "$T/kit.conf"
+    PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/rmdir-called" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
+    grep -qx keep "$T/a/管理員用/.keep"
+}
+
 @test "--config 混用時只有 PUBLISH 保留清單，PUBLISH_NO_SUMS 保留管理員用裡的其他檔案" {
     mkdir "$T/b/管理員用"
     echo keep > "$T/b/管理員用/other.txt"
