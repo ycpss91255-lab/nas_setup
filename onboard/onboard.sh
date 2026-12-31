@@ -277,6 +277,8 @@ step_cmd() {
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
         cleanup)   [ -n "$REMOVE" ] || return 0
                    [ "$KEYOK" -eq 1 ] || die "cleanup 要從管理端用遠端模式執行(先確認 $(cfg ADMIN_USER) 能用 key 登入),沒有刪 $REMOVE"
+                   [[ ",${MERGE,,}," != *",${REMOVE,,},"* ]] || ! awk -F: -v u="$REMOVE" '$1==u{f=1} END{exit !f}' /etc/passwd \
+                       || die "$REMOVE 還沒有併入 LDAP(還是本機帳號),沒有刪;先加 --from uid 做完併入"
                    CMD=(onboard/remove-account.sh here --user "$REMOVE" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)")
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
@@ -296,7 +298,7 @@ check_bind_file() {
         case "$opt" in bind-pw-file) f="$BIND_FILE" ;; nas-pw-file) f="$NAS_PW_FILE" ;; login-pw-file) f="$LOGIN_PW" ;; *) f="$ADMIN_PW" ;; esac
         [ -n "$f" ] || continue
         [ -r "$f" ] || die "讀不到 --${opt}:$f"
-        [ "$opt" = bind-pw-file ] || { [ "$MODE" = here ] && [[ "$(dirname "$f")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; } || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
+        { [ "$opt" = bind-pw-file ] && [ "$MODE" = here ]; } || { [ "$MODE" = here ] && [[ "$(dirname "$f")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; } || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
         case "$(stat -c %a "$f")" in 600|400) ;; *) die "--${opt} 的權限要是 600(chmod 600 $f)" ;; esac
     done
 }
@@ -831,7 +833,8 @@ remote_main() {
     ci="$(step_index cleanup)"
     if [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
         rm=1; mu="${STEPS[$((ci-1))]}"
-        [ "$(step_index "${FROM:-hostname}")" -lt "$ci" ] || main=0
+        main=0
+        for st in "${todo[@]}"; do [ "$(step_index "$st")" -ge "$ci" ] || main=1; done
     fi
     ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${mu:-verify}")"
     [ "$login" = "$admin" ] || [ "$fx" -gt "$ai" ] || [ "$ui" -le "$ai" ] || split=1
@@ -899,6 +902,7 @@ info_main() {
     echo "rootless $(cls ROOTLESS yes)"
     echo "docker $(cls DOCKER remove)"
     echo "gpu $(cls GPU no)"
+    echo "ldap-check $(cfg LDAP_CHECK_USER)"
 }
 
 parse "$@"

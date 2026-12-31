@@ -413,7 +413,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `TIMEZONE` | 時區，預設 `Asia/Taipei` |
 | `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛;兩個都是 `none` 時不安裝，原本有設定就移除 |
 | `SKIP` | 所有機器都跳過的步驟 |
-| `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號(可省略) |
+| `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號。`new-host.sh` 有給 `--login`、最後要刪安裝帳號時必填；安裝帳號和它同名時要加 `--merge-to-ldap` |
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
 | `WIFI_GROUP` | Wi-Fi 用的 LDAP 群組，與 RADIUS 設定一致。只給無線登入，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `EVERYONE_GROUP` | 所有 LDAP 帳號都有的群組(NAS 新帳號自動加入)。只在 Wi-Fi 群組的人也有它，所以類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |

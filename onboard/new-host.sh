@@ -39,7 +39,8 @@ usage() {
   --nas-user USER          nfs 那一步用這個 NAS 帳號,不再問「NAS 帳號」
   --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就當場輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
-                           沒給就當場輸入。密碼檔都給、加 --yes 時,整個流程不用人在旁邊輸入
+                           沒給就當場輸入。
+                           整個流程不用人在旁邊輸入時,要給四個密碼檔、--nas-user、每台的 --hostkey-fp 和 --yes
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
@@ -172,16 +173,33 @@ for s in "${_sk[@]}"; do [ -z "$s" ] || [ "$(idx "$s")" -ge 0 ] || die "--skip �
 in_range() { [ "$FI" -le "$(idx "$1")" ] && [[ ",$SKIP_ARG," != *",$1,"* ]]; }
 skipped() { [[ "$SKIPS" == *",$1,"* ]]; }
 
+if [ -n "$LOGIN" ] && in_range cleanup; then
+    CHECK_USER="$(field ldap-check)"
+    [ -n "$CHECK_USER" ] || die "上線最後要刪安裝帳號 $LOGIN,onboard 設定檔要有 LDAP_CHECK_USER(用來確認 LDAP 查得到帳號);不刪就加 --skip cleanup"
+    [ "${LOGIN,,}" != "${CHECK_USER,,}" ] || [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]] \
+        || die "安裝帳號 $LOGIN 和 LDAP 帳號同名,要加 --merge-to-ldap $LOGIN(併入 LDAP,家目錄保留)"
+fi
+
 if in_range add-host && [ "${A[DHCP_MODE]:-helper}" != helper ]; then
     die "add-host 設定檔的 DHCP_MODE 是 ${A[DHCP_MODE]},會多一次 NAS 登入;改成 DHCP_MODE=helper(NAS 的 DHCP 小幫手,見 network/nas-dhcp-helper.md)"
 fi
 
 resume() {
-    local q
-    q="$(printf '%q ' "${KEEP[@]}" "${pos[@]}")"
-    echo "  bash onboard/new-host.sh ${q}--from $1" >&2
+    local step="$1" i v a=() only=" ${*:2} "
+    [ $# -gt 1 ] || only=" ${NAMES[*]} "
+    for ((i=0; i<${#KEEP[@]}; i+=2)); do
+        v="${KEEP[i+1]}"
+        case "${KEEP[i]}" in
+            --current-ip|--hostkey-fp) [[ "$v" != *=* || "$only" == *" ${v%%=*} "* ]] || continue ;;
+        esac
+        a+=("${KEEP[i]}" "$v")
+    done
+    for i in "${!NAMES[@]}"; do
+        [[ "$only" != *" ${NAMES[i]} "* ]] || a+=("${NAMES[i]}" "${MACS[i]}")
+    done
+    echo "  bash onboard/new-host.sh $(printf '%q ' "${a[@]}")--from ${step}$([ "$YES" = 0 ] || echo ' --yes')" >&2
 }
-stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1"; exit "${3:-1}"; }
+stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1" "${@:4}"; exit "${3:-1}"; }
 
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
 reserved_ip() { { getent hosts "${A[HOSTS_PREFIX]}.$1" || { [ -z "${A[DOMAIN]:-}" ] || getent hosts "$1.${A[DOMAIN]}"; }; } 2>/dev/null | awk '{print $1; exit}' || true; }
@@ -329,6 +347,17 @@ if in_range rootless && ! skipped rootless && [ "${ROOTLESS:-yes}" = yes ]; then
 elif in_range monitor && ! skipped monitor; then
     DOCKER_STEP=monitor
 fi
+stop_onboard() {
+    if [ ${#NODOCKER[@]} -gt 0 ]; then
+        echo "${NODOCKER[*]} 還在等 docker,裝好後再接著做:" >&2
+        resume "$DOCKER_STEP" "${NODOCKER[@]}"
+    fi
+    if [ ${#NG[@]} -gt 0 ]; then
+        echo "${NG[*]} 的驗證有 NG,處理後再驗證:" >&2
+        resume verify "${NG[@]}"
+    fi
+    stop_at "$s1" "$2" 1 "${NAMES[@]:$1}"
+}
 if [ -n "$s1" ]; then
     hint=""; [ ${#NAMES[@]} -gt 1 ] || hint=";onboard 說的那一步也可以直接給 --from"
     for i in "${!NAMES[@]}"; do
@@ -342,8 +371,8 @@ if [ -n "$s1" ]; then
             log "【onboard】$n 已經在保留的 IP $ip"
         else
             cur="${CUR[$n]:-$(lease_ip "$m")}"
-            [ -n "$cur" ] || stop_at "$s1" "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
-            at_ip "$cur" "$m" || stop_at "$s1" "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"
+            [ -n "$cur" ] || stop_onboard "$i" "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
+            at_ip "$cur" "$m" || stop_onboard "$i" "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"
             log "【onboard】$n 現在是 $cur,先從這個 IP 連進去,folders 之前換到保留的 IP $ip"
             a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "$m" --renew-wait "$WAIT")
         fi
@@ -354,7 +383,7 @@ if [ -n "$s1" ]; then
             0) ;;
             2) NG+=("$n") ;;
             3) NODOCKER+=("$n") ;;
-            *) stop_at "$s1" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息${hint}" ;;
+            *) stop_onboard "$i" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息${hint}" ;;
         esac
     done
 fi
@@ -368,12 +397,12 @@ for n in "${NAMES[@]}"; do
 done
 if [ ${#NODOCKER[@]} -gt 0 ]; then
     echo "還要做:在 ${NODOCKER[*]} 裝好 docker(見 onboard/README.md#docker),再接著做:" >&2
-    resume "$DOCKER_STEP"
+    resume "$DOCKER_STEP" "${NODOCKER[@]}"
     exit 3
 fi
 if [ ${#NG[@]} -gt 0 ]; then
     echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/README.md#移除舊的本機帳號 處理後,再驗證:" >&2
-    resume verify
+    resume verify "${NG[@]}"
     exit 2
 fi
 if skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
