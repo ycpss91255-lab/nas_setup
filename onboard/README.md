@@ -150,7 +150,11 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### mDNS
 
-`mdns` 安裝 `avahi-daemon` 和 `libnss-mdns`，並啟用 `avahi-daemon` 服務。主機用 `<hostname>.local` 互相找到對方，只在同一個網段（L2）有效。mDNS 名稱就是主機的短 hostname，不設別名。這一步可重複執行，已就緒時會跳過。Avahi 廣播的名稱和短 hostname 不同時會重啟一次 `avahi-daemon`，重啟後仍不同（例如 `avahi-daemon.conf` 指定了別的 `host-name`，或名稱衝突變成 `<hostname>-2`）就回報錯誤，要手動排除。比對前會等 Avahi 完成名稱註冊（最多 30 秒）。`check` 只回報，不重啟。`jump` 類別跳過這一步，跳板機的 mDNS 由 [`jump/mdns-lab.sh`](../jump/README.md#mdns) 設定，只在實驗室網卡廣播。
+`mdns` 安裝 `avahi-daemon` 和 `libnss-mdns`，並啟用 `avahi-daemon` 服務。主機用 `<hostname>.local` 互相找到對方，只在同一個網段（L2）有效。mDNS 名稱就是主機的短 hostname，不設別名。Avahi 只在實體網卡廣播：在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實體網卡>`（有 `/sys/class/net/<網卡>/device` 的網卡，依名稱排序、用逗號分隔），`docker0`、`br-*`、`veth*`、VPN 這類虛擬網卡不加入。原本已設的 `allow-interfaces` 全是實體網卡、且包含預設路由的網卡時保留不動。找不到實體網卡，或預設路由在虛擬網卡上（例如 IP 設在 bridge 或 bond），就停止，不做任何變更。設定有變才重啟 `avahi-daemon`；換設定檔前先寫 `/var/lib/onboard-mdns/restart-pending`，中途失敗時重跑照樣重啟。
+
+`here` 在安裝、改設定或重啟之前，先從上述每張網卡的 IPv4 位址送一次 mDNS 查詢，確認 `<hostname>.local` 沒有別台回應（本機自己的位址不算），有就停止並列出回應的位址，不做任何變更。查詢只等 3 秒，主機的防火牆若擋掉 UDP 5353 的回應，會查不到別台。
+
+這一步可重複執行，已就緒時會跳過。Avahi 廣播的名稱和短 hostname 不同時會重啟一次 `avahi-daemon`，重啟後仍不同（例如 `avahi-daemon.conf` 指定了別的 `host-name`，或名稱衝突變成 `<hostname>-2`）就回報錯誤，要手動排除。比對前會等 Avahi 完成名稱註冊（最多 30 秒）。`check` 只回報，不重啟，也檢查 `allow-interfaces` 是否限制在實體網卡，但不查名稱。`jump` 類別跳過這一步，跳板機的 mDNS 由 [`jump/mdns-lab.sh`](../jump/README.md#mdns) 設定，只在實驗室網卡廣播。
 
 既有主機只補這一步，可在目標機器執行
 

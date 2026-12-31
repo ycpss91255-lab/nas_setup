@@ -263,8 +263,8 @@ sudo bash jump/mdns-lab.sh here --config jump/split-routing.conf
 bash jump/mdns-lab.sh check --config jump/split-routing.conf
 ```
 
-- `here`:安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。要安裝套件時先停止並遮蔽 `avahi-daemon` 的 service 與 socket(`mask --now`),設定寫好才解除遮蔽並啟用，避免裝好的那一刻在公司側廣播。安裝或寫設定失敗時 avahi 保持停止與遮蔽(不會廣播),修正後重跑 `here` 即可。套件已經裝齊時不會遮蔽，寫設定失敗時 avahi 維持原本的狀態(原本就在執行的依原本的設定繼續廣播，原本沒限制就是所有網卡),錯誤訊息會說明。`here` 會解除這兩個 unit 的遮蔽(含 runtime 遮蔽),管理者原本自己設的遮蔽也一樣。設定有變才重啟 `avahi-daemon`;換設定檔之前先寫 `/var/lib/mdns-lab/restart-pending`,啟動或重啟成功才刪，中途失敗或中斷時重跑照樣重啟。重跑不改任何東西。設定檔用同目錄的暫存檔替換，保留原本的權限。找不到實驗室網卡或找到不只一張時停止，不安裝。
-- `check`:唯讀，逐項印出 `OK`/`NG`:找得到實驗室網卡(不等待)、`avahi-daemon` 執行中且開機啟動、`allow-interfaces` 是實驗室網卡、實驗室網卡有 mDNS 的 multicast MAC、`CORP_IF` 沒有(IPv4、IPv6;讀不到也算 NG)。avahi 的 socket 綁在所有位址的 UDP 5353,用 `ss` 看不出廣播在哪張網卡，所以改看 multicast MAC。實驗室網卡要能 multicast(實體網卡預設可以)。這是間接指標，跳板機有沒有從公司側送出 mDNS 封包，要用 `tcpdump -ni <CORP_IF> -Q out udp port 5353` 確認。
+- `here`:先從實驗室網卡的 IPv4 位址送一次 mDNS 查詢(不從公司網卡送),確認 `<hostname>.local` 沒有別台回應(本機自己的位址不算),有就停止並列出回應的位址，不遮蔽、不安裝、不改設定。接著安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。要安裝套件時先停止並遮蔽 `avahi-daemon` 的 service 與 socket(`mask --now`),設定寫好才解除遮蔽並啟用，避免裝好的那一刻在公司側廣播。安裝或寫設定失敗時 avahi 保持停止與遮蔽(不會廣播),修正後重跑 `here` 即可。套件已經裝齊時不會遮蔽，寫設定失敗時 avahi 維持原本的狀態(原本就在執行的依原本的設定繼續廣播，原本沒限制就是所有網卡),錯誤訊息會說明。`here` 會解除這兩個 unit 的遮蔽(含 runtime 遮蔽),管理者原本自己設的遮蔽也一樣。設定有變才重啟 `avahi-daemon`;換設定檔之前先寫 `/var/lib/mdns-lab/restart-pending`,啟動或重啟成功才刪，中途失敗或中斷時重跑照樣重啟。重跑不改任何東西。設定檔用同目錄的暫存檔替換，保留原本的權限。找不到實驗室網卡或找到不只一張時停止，不安裝。
+- `check`:唯讀，不查名稱，逐項印出 `OK`/`NG`:找得到實驗室網卡(不等待)、`avahi-daemon` 執行中且開機啟動、`allow-interfaces` 是實驗室網卡、實驗室網卡有 mDNS 的 multicast MAC、`CORP_IF` 沒有(IPv4、IPv6;讀不到也算 NG)。avahi 的 socket 綁在所有位址的 UDP 5353,用 `ss` 看不出廣播在哪張網卡，所以改看 multicast MAC。實驗室網卡要能 multicast(實體網卡預設可以)。這是間接指標，跳板機有沒有從公司側送出 mDNS 封包，要用 `tcpdump -ni <CORP_IF> -Q out udp port 5353` 確認。
 - `remove`:移除 `allow-interfaces`,有變才重啟 `avahi-daemon`;套件不移除，也不解除 `here` 失敗時留下的遮蔽(要放棄就 `sudo systemctl unmask avahi-daemon.service avahi-daemon.socket`)。之後 avahi 會在所有網卡(含公司側)廣播，不要公司側廣播就執行 `sudo systemctl disable --now avahi-daemon.service avahi-daemon.socket`。
 
 ```bash
@@ -295,8 +295,8 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - 容器要 `NET_ADMIN`、`SYS_ADMIN`(建 netns)與 `apparmor=unconfined`,只接在自建的 internal 網路上;repo 以唯讀掛載。
 - `split-routing.bats`:設定檢查、`render` 內容與 `nft -c`、依 MAC 找網卡與 `lab.conf`、重疊檢查、dnsmasq 公司網域寫入 `corp_dyn` 與其他名稱 REFUSED、`here`/`check`/`remove`/`confirm`(nmcli、netplan、systemctl、systemd-run、resolvectl 用替身)。
 - `forward.bats`:容器內用 netns 模擬實驗室、上行、公司三側,公司側與上行都回應同一個「外部」位址,用公司側的計數器判斷有沒有漏出去。
-- `mdns-lab.bats`:`mdns-lab.sh` 的安裝順序(先停止並遮蔽、設定好才啟用)、冪等、換掉舊的 `allow-interfaces`、安裝或重啟失敗後重跑、`restart-pending`、runtime 遮蔽、`check` 的 NG 情況(含讀不到 multicast 群組)、`remove`(apt、dpkg-query、systemctl 用替身，網卡用 dummy)。
-- `hygiene.bats`:用 `test/hygiene.sh` 檢查 `jump/` 沒有註解行、只用 RFC5737 位址，再跑 shellcheck。`.gitignore` 裡的 `jump/` 路徑(站點設定檔)不掃，找到問題時只印檔名，不印位址。
+- `mdns-lab.bats`:`mdns-lab.sh` 的安裝順序(先停止並遮蔽、設定好才啟用)、冪等、換掉舊的 `allow-interfaces`、安裝或重啟失敗後重跑、`restart-pending`、runtime 遮蔽、名稱已被別台使用時不做任何變更、`check` 的 NG 情況(含讀不到 multicast 群組)、`remove`(apt、dpkg-query、systemctl 用替身，網卡用 dummy)。
+- `hygiene.bats`:用 `test/hygiene.sh` 檢查 `jump/` 沒有註解行、只用 RFC5737 位址(mDNS 群組位址 `224.0.0.251` 例外),再跑 shellcheck。`.gitignore` 裡的 `jump/` 路徑(站點設定檔)不掃，找到問題時只印檔名，不印位址。
 - 測試設定故意用和預設不同的網卡名稱、mark、table,任何寫死的值都會被抓到。
 - 測試把 `SR_ROOT` 設成暫存目錄,腳本安裝的檔案都放在 `$SR_ROOT` 底下(正式執行時不要設)。setup 完成才設旗標,teardown 沒有旗標就不做事,而且只刪 setup 建立的暫存目錄;nft table、網卡、netns 也只在旗標存在時清理。`guard.bats` 驗證 setup 走 skip 時 teardown 不會動到真實檔案。
 - dnsmasq 的設定檔放在 `/etc/NetworkManager/dnsmasq-shared.d/`:容器不受 docker 的 AppArmor 限制時,主機的 dnsmasq AppArmor 設定檔會套用,只能讀這類路徑。
