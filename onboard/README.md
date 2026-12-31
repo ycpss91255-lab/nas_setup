@@ -262,7 +262,7 @@ bash monitor/zabbix/add-node.sh check --host box-01 --groups '<群組清單>'
 bash monitor/zabbix/add-node.sh remove --host box-01
 ```
 
-腳本只讀取 `access`，略過 `super` 規則。先找主機欄為 `-` 且群組有交集的規則，採用它的名稱作為 `access` 標籤。若找不到，且有正規式完整符合主機名稱，就不加標籤。否則從有正規式的規則中找群組有交集的那一條。按群組挑選時若有多條符合，腳本會停止，請單獨執行 `add` 並用 `--access <名稱>` 取代 `--groups`。都找不到時不加標籤，並警告只有 Super admin 看得到。
+腳本只讀取 `access`，略過 `super` 規則。沒有群組有交集的規則時不加標籤，並警告只有 Super admin 看得到。
 
 即使從 NAS 本機的 `127.0.0.1` 登入，Container Station API 仍要求兩步驟驗證，因此腳本透過 SSH 在 NAS 上用 Docker 啟動 `zabbix-setup`。檔案由 File Station API 讀寫，NAS 與 Zabbix 的登入請求都在 NAS 本機送出。
 

@@ -283,8 +283,8 @@ class NAS:
 def access_rules(data):
     rules = []
     for line in data.decode().splitlines():
-        parts = line.partition("#")[0].split()
-        if not parts:
+        parts = line.split()
+        if not parts or parts[0].startswith("#"):
             continue
         if len(parts) not in (3, 4):
             raise Error("access 規則格式錯誤")
