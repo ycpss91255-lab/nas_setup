@@ -12,7 +12,7 @@
 
 服務透過 LDAPS 持續接收 LDAP 變更事件。第一次完整同步結束時，服務會將所有現有帳號的 UUID 寫入 `state/notified.json`，作為首次同步基準，沒有信箱的帳號也包含在內。這些帳號一律視為已通知，日後補上信箱也不會自動寄信；需要時請用[手動寄信](#手動寄信)。首次同步中斷會重新開始。
 
-首次同步之後新增的帳號有 `mail` 就寄出[歡迎信](template.txt)，沒有信箱就等補上。稱呼取自 NAS 網頁顯示的 `gecos`，缺少或空白時用 `uid`。信中包含帳號、NAS 網址、新人資料連結、連結密碼和本地到期日，不含帳號密碼。寄信前會先寫回一次狀態檔確認可寫入，寫入失敗就不寄信。寄送成功後才以新檔取代狀態檔。相同 UUID 改名或重播事件都不重寄，刪除再建立同名帳號會有新 UUID。若 SMTP 已收信但狀態尚未寫入就中斷，重連時可能重寄。
+首次同步之後新增的帳號有 `mail` 就寄出[歡迎信](template.txt)，沒有信箱就等補上。稱呼取自 NAS 網頁顯示的 `gecos`，缺少或空白時用 `uid`。信中包含帳號、新人資料連結、連結密碼和本地到期日，不含帳號密碼。寄信前會先寫回一次狀態檔確認可寫入，寫入失敗就不寄信。寄送成功後才以新檔取代狀態檔。相同 UUID 改名或重播事件都不重寄，刪除再建立同名帳號會有新 UUID。若 SMTP 已收信但狀態尚未寫入就中斷，重連時可能重寄。
 
 自動和手動寄信都會在鎖住狀態目錄後，先把分享帳號、資料夾路徑和現有分享連結的 ssid 存到 `state/pending-link.json`，再以 `uid` 為名建立有效 7 天的個人連結。每次產生 16 碼隨機英數密碼。`state/share-links.tsv` 記錄連結與帳號的對應，不存密碼。建立連結失敗就不寄信，暫存清單會保留到下次嘗試。寄送成功後先刪除暫存清單，再記錄已通知的 UUID。
 
@@ -37,7 +37,7 @@
 ```sh
 bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
   --ldap-base dc=example,dc=com --ldap-uri ldaps://ldap.example.com \
-  --nas-url https://nas.example.com --ldap-ca-file /vault/ca.pem \
+  --ldap-ca-file /vault/ca.pem \
   --ldap-password-file /vault/reader --ldap-bind-user reader \
   --share-user share-user --share-password-file /vault/share \
   --share-path "/shared/新人資料"

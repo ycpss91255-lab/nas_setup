@@ -12,7 +12,6 @@ services:
       LDAP_BASE: ${LDAP_BASE}
       LDAP_URI: ${LDAP_URI}
       LDAP_BIND_USER: ${LDAP_BIND_USER}
-      NAS_URL: ${NAS_URL}
     volumes:
       - ./state:/state
       - /share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw:/run/mail-app-pw:ro

@@ -67,14 +67,14 @@ def deliver_mail(address, uid, name, **options):
     pending.unlink()
 
 
-def send_mail(address, uid, name, url, password, expiry, *, nas_url, sender_file, password_file, template):
+def send_mail(address, uid, name, url, password, expiry, *, sender_file, password_file, template):
     sender = sender_file.read_text().strip()
     subject, body = template.read_text().split("\n", 1)
     message = EmailMessage()
     message["From"] = sender
     message["To"] = address
     message["Subject"] = subject
-    message.set_content(body.format(uid=uid, name=name, nas_url=nas_url, link_url=url,
+    message.set_content(body.format(uid=uid, name=name, link_url=url,
                                     link_password=password, date=date.fromtimestamp(expiry).isoformat()))
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(),
                           timeout=30) as smtp:
@@ -334,8 +334,7 @@ def report(message):
 
 
 def mailer():
-    return partial(deliver_mail, nas_url=os.environ["NAS_URL"],
-                   sender_file=Path("/run/mail-sender"),
+    return partial(deliver_mail, sender_file=Path("/run/mail-sender"),
                    password_file=Path("/run/mail-app-pw"), template=Path("/app/template.txt"))
 
 

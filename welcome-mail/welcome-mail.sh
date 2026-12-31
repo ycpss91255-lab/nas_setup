@@ -10,11 +10,11 @@ required=(nas)
 users=()
 dry_run=
 if [[ $action == install ]]; then
-    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file ldap-bind-user share-user share-password-file share-path)
+    required+=(syslog-host ldap-base ldap-uri ldap-ca-file ldap-password-file ldap-bind-user share-user share-password-file share-path)
 fi
 while (($#)); do
     case "$1" in
-        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file|--ldap-bind-user|--share-user|--share-password-file|--share-path)
+        --nas|--syslog-host|--ldap-base|--ldap-uri|--ldap-ca-file|--ldap-password-file|--ldap-bind-user|--share-user|--share-password-file|--share-path)
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
@@ -82,7 +82,7 @@ docker compose up -d --build"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH; do
+        for key in SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
         tar -cf - "${files[@]}" -C ../radius share_link.py -C "$tmp" .env | remote "$command" ;;
