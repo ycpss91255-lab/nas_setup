@@ -6,6 +6,7 @@ setup() {
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$2" > "$BATS_TEST_TMPDIR/cmd"' 'cat > "$BATS_TEST_TMPDIR/stdin"' > "$SSH"
     chmod +x "$SSH"
     unset MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER
+    unset SMB_HOST RESOURCE_DIR WIFI_SSID SSH_PREFIX ADMIN_CONTACT
     bind_user="b$RANDOM"
     args=(--nas "$target" --syslog-host "s$RANDOM" --ldap-base "dc=d$RANDOM"
           --ldap-uri "ldaps://l$RANDOM" --nas-url "https://$target"
@@ -263,4 +264,42 @@ EOF2
     [ "$status" -eq 0 ]
     [ "$(wc -l < "$BATS_TEST_TMPDIR/config")" -eq 1 ]
     while read -r d; do [ ! -e "$d" ]; done < "$BATS_TEST_TMPDIR/config"
+}
+
+@test "install 把說明用的站點設定寫進 .env" {
+    run bash "$script" install "${args[@]}" --smb-host "h$RANDOM" --resource-dir "share/r$RANDOM" \
+        --wifi-ssid "w$RANDOM" --ssh-prefix "p$RANDOM" --admin-contact "管理者 a$RANDOM@example.com"
+    [ "$status" -eq 0 ]
+    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
+    for key in SMB_HOST RESOURCE_DIR WIFI_SSID SSH_PREFIX; do
+        grep -Eq "^$key='[a-z/]+[0-9]+'\$" <<< "$env_file"
+    done
+    grep -Eq "^ADMIN_CONTACT='管理者 a[0-9]+@example.com'\$" <<< "$env_file"
+}
+
+@test "install 沒有說明用的站點設定時寫入空值" {
+    run bash "$script" install "${args[@]}"
+    [ "$status" -eq 0 ]
+    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
+    for key in SMB_HOST RESOURCE_DIR WIFI_SSID SSH_PREFIX ADMIN_CONTACT; do
+        grep -qx "$key=''" <<< "$env_file"
+    done
+}
+
+@test "install 拒絕站點設定含引號、反斜線或控制字元" {
+    for option in --smb-host --resource-dir --wifi-ssid --ssh-prefix --admin-contact; do
+        for bad in "a'b" 'a\b' $'a\nb'; do
+            rm -f "$BATS_TEST_TMPDIR/cmd"
+            run bash "$script" install "${args[@]}" "$option" "$bad"
+            [ "$status" -eq 1 ]
+            [[ "$output" == *"Invalid $option"* ]]
+            [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+        done
+    done
+}
+
+@test "compose 傳入說明用的站點設定" {
+    for key in SMB_HOST RESOURCE_DIR WIFI_SSID SSH_PREFIX ADMIN_CONTACT; do
+        grep -qx -- "      $key: \${$key:-}" "$compose"
+    done
 }

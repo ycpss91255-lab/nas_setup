@@ -5,6 +5,7 @@ import os
 import smtplib
 import socket
 import ssl
+import string
 import sys
 import time
 import uuid
@@ -22,14 +23,24 @@ _unwritten_faults = {}
 STATE_ERROR = "Welcome mail service cannot read or write its state or config files."
 
 
-def send_mail(address, uid, cn, *, nas_url, sender_file, password_file, template):
+def render(text, values):
+    formatter = string.Formatter()
+    blocks = []
+    for block in text.split("\n\n"):
+        fields = (name for _, name, _, _ in formatter.parse(block) if name is not None)
+        if all((values.get(name) or '').strip() for name in fields):
+            blocks.append(block.format(**values))
+    return "\n\n".join(blocks)
+
+
+def send_mail(address, uid, cn, *, nas_url, sender_file, password_file, template, site=None):
     sender = sender_file.read_text().strip()
     subject, body = template.read_text().split("\n", 1)
     message = EmailMessage()
     message["From"] = sender
     message["To"] = address
     message["Subject"] = subject
-    message.set_content(body.format(uid=uid, cn=cn, nas_url=nas_url))
+    message.set_content(render(body, {**(site or {}), "uid": uid, "cn": cn, "nas_url": nas_url}))
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(),
                           timeout=30) as smtp:
         smtp.login(sender, password_file.read_text().strip())
@@ -283,7 +294,9 @@ def report(message):
 
 
 def mailer():
-    return partial(send_mail, nas_url=os.environ["NAS_URL"],
+    keys = ("SMB_HOST", "RESOURCE_DIR", "WIFI_SSID", "SSH_PREFIX", "ADMIN_CONTACT")
+    site = {key.lower(): os.environ.get(key, "") for key in keys}
+    return partial(send_mail, nas_url=os.environ["NAS_URL"], site=site,
                    sender_file=Path("/run/mail-sender"),
                    password_file=Path("/run/mail-app-pw"), template=Path("/app/template.txt"))
 
