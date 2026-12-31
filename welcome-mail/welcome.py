@@ -138,29 +138,31 @@ class LoginRound:
     def ready(self):
         if not self.needs_probe:
             return not self.blocked
-        self.needs_probe = False
         try:
             share_login(self.fault.parent, os.environ["SHARE_USER"])
-        except (ShareLinkError, OSError):
-            self.blocked = True
+        except (ShareLinkError, OSError) as exc:
+            print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            if isinstance(exc, ShareLoginError):
+                self.needs_probe = False
+                self.blocked = True
             return False
+        self.needs_probe = False
         fmt = "%Y-%m-%d %H:%M"
         try:
             start = time.localtime(int(self.fault.read_text()))
         except (OSError, ValueError, OverflowError):
             start = time.localtime(self.fault.stat().st_mtime)
         recovered = time.localtime(time.time())
+        self.fault.unlink()
         self.report_err("Welcome mail service can log in to the NAS again, "
                         f"failed at {time.strftime(fmt, start)}, recovered at {time.strftime(fmt, recovered)}.")
-        self.fault.unlink()
         return True
 
     def refused(self):
         self.blocked = True
         if not self.fault.exists():
-            start = int(time.time())
+            self.fault.write_text(str(int(time.time())))
             self.report_err("Welcome mail service cannot log in to the NAS, new accounts are waiting.")
-            self.fault.write_text(str(start))
 
 
 class Consumer:
@@ -209,7 +211,7 @@ class Consumer:
         if not address or uuid in self.notified:
             return None
         if self.login and not self.login.ready():
-            return None
+            return False if self.login.needs_probe else None
         self.save()
         try:
             self.send(address, uid, name)
