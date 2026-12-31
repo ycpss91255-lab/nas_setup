@@ -428,7 +428,7 @@ one_session_prepare() {
     command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
     case "$(unit_state)" in inactive|failed) ;; *) die "systemd 的 onboard-${SESSION_ID} 還在跑或查不到狀態,換一個 --session-id 或等它結束" ;; esac
     [ -z "$RENEW_TO" ] || renew_check
-    w="$(mktemp -d /tmp/tmp.XXXXXXXXXX)"; chmod 700 "$w"; WORK="$w"
+    w="$(mktemp -d /run/onboard-work.XXXXXX)"; chmod 700 "$w"; WORK="$w"
     if [ -n "$BIND_FILE" ]; then
         ( umask 077; head -n1 "$BIND_FILE" > "$w/bind" )
         [[ "$(dirname "$BIND_FILE")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] && rm -f "$BIND_FILE"
@@ -477,7 +477,7 @@ unit_start() {
     trap '' HUP
     exec > >(tee --output-error=warn -a "$LOGF") 2>&1
     WORK="${INSTALL_ALL_SECRETS:-}"; unset INSTALL_ALL_SECRETS
-    [[ "$WORK" =~ ^/tmp/tmp\.[A-Za-z0-9]+$ ]] || WORK=""
+    [[ "$WORK" =~ ^/run/onboard-work\.[A-Za-z0-9]+$ ]] || WORK=""
     trap 'unit_done $?' EXIT
     [ -z "$RENEW_TO" ] || renew_check
 }
@@ -493,6 +493,7 @@ read_secrets() {
         esac
     done
     exec < /dev/null
+    [ "$seen" -eq 1 ] || die "沒有從標準輸入收到密碼(少了分隔行),沒有做任何步驟"
 }
 
 here_main() {
@@ -505,9 +506,10 @@ here_main() {
         [ "$SECRETS_STDIN" -eq 0 ] || read_secrets
         check_bind_file
         [ "$ONE" -eq 0 ] || [ "$DRY" -eq 1 ] || one_session_prepare
-        if [ -n "$BIND_FILE" ] && [ "$FG" -eq 0 ]; then
-            WORK="$(mktemp -d)"; chmod 700 "$WORK"
+        if [ -n "$BIND_FILE" ] && [ "$FG" -eq 0 ] && [ "$DRY" -eq 0 ]; then
+            WORK="$(mktemp -d /run/onboard-work.XXXXXX)"; chmod 700 "$WORK"
             ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
+            if [[ "$(dirname "$BIND_FILE")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; then rm -f "$BIND_FILE"; fi
         fi
         [ -z "$SIN" ] || rm -f "$SIN/bind"
     fi
@@ -546,7 +548,7 @@ here_main() {
             [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(${PRE[0]},結束碼 ${rc})。修好後加 --from ${s} 重跑"
         fi
         if [ "$s" = ldap ] && [ -n "$WORK" ]; then
-            INSTALL_ALL_SECRETS="$WORK" bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
+            INSTALL_ALL_SECRETS="$WORK" TMPDIR="$WORK" bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         else
             bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         fi
@@ -670,7 +672,7 @@ SH
         log "帶 $STAGE/rootless 到目標機器(rootless docker 的套件)"
         staged=1
     fi
-    rd="$(ssh "${SSH_OPTS[@]}" "$target" "umask 077; find /tmp -maxdepth 2 -path '/tmp/onboard.*/*' -user \"\$(id -un)\" \\( -name '*.pw' -o -name bind \\) -delete 2>/dev/null; mktemp -d /tmp/onboard.XXXXXX" </dev/null)" || die "無法登入 ${target}"
+    rd="$(ssh "${SSH_OPTS[@]}" "$target" "umask 077; find /tmp -maxdepth 2 -path '/tmp/onboard.*/*' -user \"\$(id -un)\" -mmin +10 \\( -name '*.pw' -o -name bind \\) -delete 2>/dev/null; mktemp -d /tmp/onboard.XXXXXX" </dev/null)" || die "無法登入 ${target}"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
     log "複製腳本到 ${target}:${rd}"
@@ -701,8 +703,8 @@ SH
     log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
     local rc=0
     if [ -n "$spw" ]; then
-        ssh "${SSH_OPTS[@]}" "$target" "sudo -S -p '' bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" < <(
-            head -n1 "$spw"; echo --onboard-secrets--
+        ssh -T "${SSH_OPTS[@]}" "$target" "sudo -S -p '' bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" < <(
+            printf '%s\n' "$(head -n1 "$spw")" --onboard-secrets--
             [ "$sadm" -eq 0 ] || printf 'admin %s\n' "$(head -n1 "$ADMIN_PW")"
             [ "$bind" -eq 0 ] || printf 'bind %s\n' "$(head -n1 "$BIND_FILE")"
         ) || rc=$?
@@ -806,6 +808,7 @@ remote_main() {
     load_config
     plan_steps
     check_bind_file
+    [ -z "$REMOVE" ] || [ -n "$LOGIN" ] || [ "$(step_index "${FROM:-hostname}")" -gt "$(step_index admin)" ] || die "沒給 --login 時,--remove-account 只能用在過了 admin 的續跑(--from 在 admin 之後):$REMOVE"
     [ -z "$REMOVE" ] || [ -z "$LOGIN" ] || [ "$REMOVE" = "$LOGIN" ] || die "--remove-account 只能是 --login 的帳號(${LOGIN:-沒給 --login}):$REMOVE"
     local admin key login has_ldap=0 has_verify=0 st
     for st in "${todo[@]}"; do
