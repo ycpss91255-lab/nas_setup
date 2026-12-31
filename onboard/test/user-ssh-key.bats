@@ -35,9 +35,12 @@ echo call >> "$T/calls"
 log="$T/log/$(wc -l < "$T/calls")"
 printf '%s\n' "$@" > "$log.args"
 cat > "$log.stdin"
+if [ -f "$T/replacement" ]; then
+    mv "$T/replacement" "$HOME/.ssh/key-a.pub"
+fi
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        -o|-i) shift 2 ;;
+        -F|-o|-i) shift 2 ;;
         -*) shift ;;
         *) break ;;
     esac
@@ -52,6 +55,7 @@ esac
 export HOME="$T/remote/$host"
 mkdir -p "$HOME"
 cd "$HOME"
+export PATH="$T/remote-bin:$PATH"
 sh -c "$*" < "$log.stdin"
 SSH
     cat > "$T/bin/ssh-keygen" <<'KEYGEN'
@@ -77,6 +81,22 @@ invoke() {
 }
 
 install_key() { invoke setup --key "$KEY"; }
+
+assert_rejected_key() {
+    local action
+    for action in setup remove; do
+        run invoke "$action" --key "$KEY"
+        [ "$status" -ne 0 ]
+        [ ! -s "$T/calls" ]
+    done
+}
+
+assert_password_login() {
+    grep -qxF NumberOfPasswordPrompts=1 "$1"
+    grep -qxF PreferredAuthentications=password "$1"
+    grep -qxF KbdInteractiveAuthentication=no "$1"
+    grep -qxF PubkeyAuthentication=no "$1"
+}
 
 fail_first() {
     sed -i '4a | `short-c` | - | `host-c.example.org` |' "$GUIDE"
@@ -107,11 +127,32 @@ fail_first() {
     for i in 1 2; do
         grep -qxF BatchMode=yes "$T/log/$i.args"
         grep -qxF IdentitiesOnly=yes "$T/log/$i.args"
-        grep -A1 -xF -- -i "$T/log/$i.args" | grep -qxF "$KEY"
+        grep -qxF "IdentityFile=$KEY" "$T/log/$i.args"
+        grep -qxF PreferredAuthentications=publickey "$T/log/$i.args"
+        [ ! -s "$T/log/$i.stdin" ]
         [ "$(tail -1 "$T/log/$i.args")" = true ]
     done
-    grep -qxF NumberOfPasswordPrompts=1 "$T/log/3.args"
-    grep -qxF PreferredAuthentications=keyboard-interactive,password "$T/log/3.args"
+    assert_password_login "$T/log/3.args"
+}
+
+@test "user-ssh-key:探測、安裝與移除都指定 -F /dev/null" {
+    run install_key
+    [ "$status" -eq 0 ]
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/calls")" -eq 5 ]
+    for args in "$T/log/"*.args; do
+        grep -A1 -xF -- -F "$args" | grep -qxF /dev/null
+    done
+}
+
+@test "user-ssh-key:完整名稱只差大小寫的已設定主機只連一次" {
+    sed -i '/short-b/d' "$GUIDE"
+    echo '| `short-alt` | - | `Host-A.Example.Org` |' >> "$GUIDE"
+    run install_key
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/calls")" -eq 1 ]
+    grep -qxF "$NAME@$A" "$T/log/1.args"
 }
 
 @test "user-ssh-key:找不到完整名稱欄就停止" {
@@ -137,6 +178,52 @@ fail_first() {
     run install_key
     [ "$status" -ne 0 ]
     [ ! -s "$T/calls" ]
+}
+
+@test "user-ssh-key:.pub 是私鑰時不連線" {
+    printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'private-marker-a' '-----END OPENSSH PRIVATE KEY-----' > "$KEY.pub"
+    assert_rejected_key
+}
+
+@test "user-ssh-key:.pub 是空檔時不連線" {
+    : > "$KEY.pub"
+    assert_rejected_key
+}
+
+@test "user-ssh-key:.pub 以 -m0 開頭時不連線" {
+    printf '%s\n' '-m0' > "$KEY.pub"
+    assert_rejected_key
+}
+
+@test "user-ssh-key:.pub 第二行沒有結尾換行也拒絕連線" {
+    printf '%s' 'ssh-ed25519 AAAAother user-b' >> "$KEY.pub"
+    assert_rejected_key
+}
+
+@test "user-ssh-key:.pub 的金鑰資料含非法字元時不連線" {
+    printf '%s\n' 'ssh-ed25519 AAAA! user-a' > "$KEY.pub"
+    assert_rejected_key
+}
+
+@test "user-ssh-key:.pub 沒有結尾換行時安裝與移除只傳一行含換行的公鑰" {
+    cp "$KEY.pub" "$T/expected"
+    printf '%s' "$(cat "$T/expected")" > "$KEY.pub"
+    run install_key
+    [ "$status" -eq 0 ]
+    diff "$T/expected" "$T/log/3.stdin"
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 0 ]
+    diff "$T/expected" "$T/log/4.stdin"
+    diff "$T/expected" "$T/log/5.stdin"
+}
+
+@test "user-ssh-key:首次探測時 .pub 被替換仍只傳已驗證的公鑰" {
+    cp "$KEY.pub" "$T/expected"
+    printf '%s\n' 'ssh-ed25519 AAAAother user-b' > "$T/replacement"
+    run install_key
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/replacement" ]
+    diff "$T/expected" "$T/log/3.stdin"
 }
 
 @test "user-ssh-key:--yes 必須指定 key" {
@@ -173,6 +260,30 @@ fail_first() {
     [ "$(stat -c %a "$(dirname "$AUTH")")" = 700 ]
 }
 
+@test "user-ssh-key:authorized_keys 末尾沒換行時保留原行並另起一行安裝" {
+    mkdir -p "$(dirname "$AUTH")"
+    printf '%s' 'ssh-ed25519 AAAAother user-b' > "$AUTH"
+    printf '%s\n' "$(cat "$AUTH")" > "$T/expected"
+    cat "$KEY.pub" >> "$T/expected"
+    run install_key
+    [ "$status" -eq 0 ]
+    diff "$T/expected" "$AUTH"
+}
+
+@test "user-ssh-key:遠端 grep 錯誤時安裝與移除都失敗且保留原檔" {
+    mkdir -p "$(dirname "$AUTH")" "$T/remote-bin"
+    printf '%s\n' '#!/bin/sh' 'exit 2' > "$T/remote-bin/grep"
+    chmod +x "$T/remote-bin/grep"
+    printf '%s\n' 'ssh-ed25519 AAAAother user-b' > "$T/expected"
+    cp "$T/expected" "$AUTH"
+    run install_key
+    [ "$status" -eq 3 ]
+    diff "$T/expected" "$AUTH"
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 3 ]
+    diff "$T/expected" "$AUTH"
+}
+
 @test "user-ssh-key:失敗主機只試一次 key 和一次密碼,繼續處理其他主機" {
     fail_first
     run install_key
@@ -181,7 +292,7 @@ fail_first() {
     [ "$(wc -l < "$T/calls")" -eq 5 ]
     grep -qxF "$NAME@$C" "$T/log/1.args"
     grep -qxF "$NAME@$C" "$T/log/2.args"
-    grep -qxF NumberOfPasswordPrompts=1 "$T/log/2.args"
+    assert_password_login "$T/log/2.args"
     diff "$KEY.pub" "$AUTH"
 }
 
@@ -191,6 +302,7 @@ fail_first() {
     [ "$(stat -c %a "$HOME/.ssh")" = 700 ]
     [ "$(stat -c %a "$HOME/.ssh/config.d")" = 700 ]
     [ "$(stat -c %a "$CONFIG")" = 600 ]
+    [ "$(stat -c %a "$LAB")" = 600 ]
     [ "$(head -1 "$CONFIG")" = 'Include config.d/*.conf' ]
     awk 'NF { $1=$1; print }' "$LAB" > "$T/actual"
     diff - "$T/actual" <<EOF
@@ -207,9 +319,11 @@ IdentitiesOnly yes
 EOF
     cp "$LAB" "$T/expected"
     echo 'Host obsolete' >> "$LAB"
+    chmod 644 "$LAB"
     run install_key
     [ "$status" -eq 0 ]
     diff "$T/expected" "$LAB"
+    [ "$(stat -c %a "$LAB")" = 600 ]
 }
 
 @test "user-ssh-key:Include 只加一次且在既有設定之前" {
@@ -239,7 +353,7 @@ EOF
     grep -qxF "$NAME@$A" "$T/log/1.args"
     grep -qxF "$NAME@$B" "$T/log/2.args"
     for i in 1 2; do
-        grep -qxF NumberOfPasswordPrompts=1 "$T/log/$i.args"
+        assert_password_login "$T/log/$i.args"
         diff "$T/public" "$T/log/$i.stdin"
     done
     diff "$T/keep" "$AUTH"
