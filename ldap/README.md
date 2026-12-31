@@ -458,7 +458,7 @@ sudo bash install-nas-folders.sh install --nas <NAS_IP> --personal homes:nas-hom
 
 兩種都可以重複指定,家目錄內路徑可以多層(例如 `work/nas`)。
 
-> **「權限只給本人」擋不住節點的 root。** NFS 用 `sec=sys`,NAS 只看節點送來的 uid/gid,不驗證身分;Squash 只把 uid/gid 0(root)換成匿名身分。節點上的 root 可以切換成任何人的 uid,就讀寫得到他的 `~/nas-home`。[`install-docker-access.sh`](#install-docker-access) 讓所有 LDAP 帳號能用 docker,等同 root,所以每個能登入節點的人技術上都做得到。不要放敏感資料。
+> **「權限只給本人」擋不住節點的 root。** NFS 用 `sec=sys`,NAS 只看節點送來的 uid/gid,不驗證身分;Squash 只把 uid/gid 0(root)換成匿名身分。節點上的 root 可以切換成任何人的 uid,就讀寫得到他的 `~/nas-home`。一般 LDAP 帳號用的是 [rootless docker](#install-rootless-docker)，拿不到節點的 root，但有 sudo 或能用系統 docker 的管理員技術上都做得到。不要放敏感資料。
 
 `--personal <NAS 資料夾>:<家目錄內路徑>`:NAS 的 `homes` 掛在 `/mnt/nas/homes`(第一次存取時自動掛載)。LDAP 使用者(經由 sssd 取得、不在 `/etc/passwd` 的帳號,不看 UID 範圍)每次登入時:
 
@@ -860,7 +860,16 @@ sudo bash install-rootless-docker.sh remove
   - 成本:#65 實測每人常駐約 149 MiB(PSS,docker 相關約 125 MiB,user manager 等約 24 MiB),每個容器另加約 9 MiB。30Gi 的 NUC 上 20 人約 9.7%。
   - 個別關掉:`linger --user NAME --off`,帳號會記在 `/etc/rootless-docker/no-linger`,之後登入也不會再自動開;`linger --user NAME` 重新開並從清單拿掉。`--user` 給數字 uid 時,先換成帳號名稱再記錄;清單照字面比對整行。
   - `remove` 關掉自動開的 linger(`auto-linger`),管理員用 `linger --user` 手動開或關過的帳號會從 `auto-linger` 拿掉,`remove` 不動它。名單用 `/run/rootless-docker/linger.lock` 鎖住,登入時的 `prepare` 和管理指令不會互相蓋掉:`prepare` 拿到鎖後重新確認 `no-linger`,背景的 `enable-linger` 也在鎖裡再確認一次才執行;`linger --off` 在鎖裡關 linger,關成功(或 linger 已經不在)才從 `auto-linger` 拿掉,失敗就停止並保留,`remove` 之後還會再試。更新名單失敗就停止,不清空清單。
-  - 推論、需在 pilot 確認:sssd 還沒起來時,開機帶起 LDAP 帳號的 user manager 是否正常(#65 未測)。
+  - **開機時 sssd 或 NAS 還沒好**(#624，在 24.04 VM 用真的 sssd、LDAP 伺服器、rootless docker 重開機實測):
+
+    | 開機時的狀況 | 不處理時 | 結果 |
+    |---|---|---|
+    | 正常，或 sssd 晚 40 秒才好 | 正常 | 使用者服務與 `--restart always` 的容器都會起來 |
+    | 連不到 NAS，sssd 有快取 | 正常 | 同上 |
+    | 連不到 NAS，也沒有快取 | systemd 查不到帳號就放棄，NAS 恢復後也不會再試 | 由下面的服務補啟動 |
+    | sssd 沒起來 | `user@<uid>` 變成 failed，sssd 恢復後要等本人登入 | 由下面的服務補啟動 |
+
+    `here` 會裝 `lab-rootless-linger.service`：開機後每 60 秒檢查開了 linger 的 rootless 帳號，沒在跑的就補啟動，全部在跑就結束，最多試一天。本機帳號不處理；等待期間用 `linger --off` 關掉的不會再打開。
 - 沒開 linger:最後一個 session 結束時 user manager 停止,`/run/user/<uid>` 刪除,容器跟著停(#65 實測)。
 
 ## 限制
@@ -880,7 +889,7 @@ sudo bash install-rootless-docker.sh remove
 | 掛載檔案的擁有者 | 容器內 root 對應到使用者本人，在掛載目錄建立的檔案由本人擁有。其他 UID（例如 `--user 1000:1000`）對應到 subuid，寫入只有本人可寫的目錄會遇到 `permission denied`。需要時用容器內 root 或調整目錄權限。 |
 | `--privileged` | 容器取得 user namespace 內的全部 capability，看得到主機的 `/dev` 裝置節點，也能修改容器自己的網路。存取主機檔案仍只有使用者本人的權限，讀不到 `/etc/shadow`、寫不進 `/etc`，不會變成主機 root。 |
 | 已實測 | 上述兩項於 2026-12-30 在 NUC 上以 LDAP 帳號實測。Jetson 的 arm64 與 GPU 也已[實測](../gpu/README.md#jetson)。 |
-| 未實測 | k3s 同機的互動、22.04、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
+| 未實測 | k3s 同機的互動、22.04、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 
