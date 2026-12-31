@@ -525,7 +525,7 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 
 ### 管理帳號的維護
 
-管理帳號建立之後的維護動作，各有一支腳本。
+管理帳號建立之後的維護動作，各有一支腳本。登入、保管密碼、新增與撤銷 key 等日常操作見 [LAB-ADMIN.md](LAB-ADMIN.md)。
 
 改名(在目標機器上用 root 執行，不要用要改名的帳號本人 sudo,會停掉自己的連線):
 
