@@ -95,8 +95,12 @@ trap "rm -rf \"$tmp\"" EXIT
 tar -m --no-same-owner -xf - -C "$tmp"
 (cd "$tmp" && sha256sum -c 管理員用/SHA256SUMS >/dev/null)
 for f in "$@"; do
-    chmod a+r "$tmp/$f" 2>/dev/null || true
-    if [ -e "$f" ] && cmp -s "$f" "$tmp/$f"; then continue; fi
+    case "$f" in *.sh|*.command) m=755 ;; *) m=644 ;; esac
+    chmod "$m" "$tmp/$f" 2>/dev/null || true
+    if [ -e "$f" ] && cmp -s "$f" "$tmp/$f"; then
+        chmod "$m" "$f" 2>/dev/null || true
+        continue
+    fi
     mkd "$(dirname "$f")"
     mv -f "$tmp/$f" "$f"
 done
