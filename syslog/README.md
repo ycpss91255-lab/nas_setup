@@ -139,7 +139,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 類別 | 路徑 | 寄信條件 | 合併規則 |
 |---|---|---|---|
 | 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 只有[寄信白名單](#寄信白名單)裡的程式的 Err 以上紀錄;其他程式(含 kernel 的硬碟錯誤、服務啟動失敗)降成 Warning,只保存不寄信 | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
-| 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動))。例如 `Critical config changed on node-01: /etc/sudoers.d by user01 at 08:00. Further changes on this host within 5 min are logged without mail.` | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
+| 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動))。信中以一句英文列出主機、路徑、帳號和指令，例如 `host-01: critical file changed: /etc/passwd by lab-admin (useradd); further changes on this host within 5 min are logged only`。 | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
 | 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
 | 容器與路由器紀錄 | [`log-forwarder/`](../log-forwarder/) | 不寄信：Err 以上一律降成 Warning,只保存 | 不適用 |
 | Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次。例如 `Wi-Fi login failures: account user01 failed 6 times in 10 min (AP 192.0.2.1, device 02-00-00-00-00-01).` | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |

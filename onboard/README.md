@@ -109,7 +109,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 | 時機 | 準備內容 |
 |---|---|
-| NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）、密碼及啟用兩步驟驗證時的驗證碼 |
+| NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）及密碼 |
 | 每台首次連線 | 安裝帳號的 SSH 與 sudo 密碼。已有管理帳號時用金鑰登入並提供其 sudo 密碼 |
 | sudo 後 | 需要執行 `ldap` 時輸入 `SCAN_USER` 的查詢密碼 |
 | 建立管理帳號 | 依提示設定新密碼，供 sudo 和主控台使用，SSH 只接受金鑰 |
@@ -467,8 +467,6 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 NAS 只為嚴重度 ≤ 3 的訊息寄信。開啟轉送後，rsyslog 收到符合下表的 `SYSCALL`（`success=yes` 且鍵名以 `crit-` 開頭）時，會另送一筆 `nas-crit-change`（`authpriv.err`）。原本的 `authpriv.info` 紀錄照常轉送。
 
-通知優先顯示 `AUID` 的帳號名稱，沒有時使用 `auid` 的值。範例為 `Critical config changed on node-01: /etc/sudoers.d by user01 at 08:00. Further changes on this host within 5 min are logged without mail.`。
-
 | 類別 | 路徑 | 寄信條件 | 合併規則 |
 | --- | --- | --- | --- |
 | sudo 權限 | `/etc/sudoers`、`/etc/sudoers.d` | 寫入或變更屬性成功 | 同主機跨類別 5 分鐘只寄第一筆 |
@@ -481,7 +479,15 @@ NAS 只為嚴重度 ≤ 3 的訊息寄信。開啟轉送後，rsyslog 收到符�
 
 SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 shell 不是 `nologin` 或 `false` 的帳號。設定時若尚無 `.ssh` 目錄，建立後需重跑 `hostaudit`。
 
-監看目錄時，信中只會顯示目錄路徑。要找出實際檔名，請查 NAS 的 `PATH` 紀錄。第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
+信中以一行英文列出主機、路徑、帳號和指令，例如：
+
+`host-01: critical file changed: /etc/passwd by lab-admin (useradd); further changes on this host within 5 min are logged only`
+
+`by` 後的帳號是登入帳號（`auid`）。沒有登入帳號（`unset`）時，改用程序的 `uid`。若只有數字，則顯示為 `uid N`。
+
+若信中顯示受監看的目錄路徑，表示該目錄內有異動。實際檔名請查 NAS 上同一時間、同一主機的 `PATH` 紀錄。auditd 將 `SYSCALL` 和 `PATH` 分成兩筆 syslog 訊息傳送，rsyslog 範本一次只能讀取一筆訊息，而 interpreted 格式沒有事件序號可供配對，因此信中無法列出實際檔名。
+
+第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
 
 ### 升級 Docker (`engine`)
 

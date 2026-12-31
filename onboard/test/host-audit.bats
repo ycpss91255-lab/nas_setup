@@ -425,11 +425,14 @@ EOF
         return
     fi
     [ "$(wc -l < "$T/alerts")" -eq 1 ]
-    local header='^<83>[A-Z][a-z]{2} [ 0-9][0-9] ([0-9]{2}:[0-9]{2}):[0-9]{2} ([^ ]+) nas-crit-change: '
-    local line
-    line="$(cat "$T/alerts")"
-    [[ "$line" =~ $header ]]
-    [ "${line#*nas-crit-change: }" = "Critical config changed on ${BASH_REMATCH[2]}: /etc/sudoers.d by $4 at ${BASH_REMATCH[1]}. Further changes on this host within 5 min are logged without mail." ]
+    grep -Eq '^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ nas-crit-change:' "$T/alerts"
+    grep -Fq '/etc/sudoers.d' "$T/alerts"
+    ! grep -Fq "forged" "$T/alerts" || false
+    local host prefix='^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} ([^ ]+) nas-crit-change: '
+    host="$(sed -En "s/${prefix}.*/\\1/p" "$T/alerts")"
+    sed -E "s/${prefix}//" "$T/alerts" | grep -Fxq -- "${host}: ${expected}"
+    ! LC_ALL=C grep -q '[^ -~]' "$T/alerts" || false
+    ! grep -Eq '(path|auid|exe|comm|audit)=' "$T/alerts" || false
 }
 
 audit_events() {
@@ -439,17 +442,26 @@ audit_events() {
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 4 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}" lab-admin
+    expected='critical file changed: /etc/sudoers.d by lab-admin (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}"
 }
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 3 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}" 5003
+    expected='critical file changed: /etc/sudoers.d by uid 5003 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}"
 }
 
-@test "hostaudit:重要通知優先使用 enriched AUID 的帳號名稱" {
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 時改用 uid 帳號名稱" {
     audit_events
-    exercise_filter audispd "$raw AUID=\"lab-admin\" UID=\"root\"" "$interpreted" lab-admin
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=unset}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 4294967295 時改用數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 0 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audispd " ${raw/auid=5003/auid=4294967295}" "${interpreted/sudoers.d/passwd}"
 }
 
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
