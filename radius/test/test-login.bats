@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 
 setup() {
-    cd "$BATS_TEST_TMPDIR"
+    T="$(mktemp -d)"
+    cd "$T"
     mkdir test
     cp "$BATS_TEST_DIRNAME/../test-login.sh" .
     echo 'FROM scratch' > test/Dockerfile
@@ -23,6 +24,8 @@ esac
 EOF
     chmod +x docker
 }
+
+teardown() { rm -rf "$T"; }
 
 login() {
     bash test-login.sh --server 192.0.2.1 --user alice <<< $'secret\npassword'
