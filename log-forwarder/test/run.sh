@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 BUSYBOX=busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
 PFX="lftest-$$"
+DOCKER_ROOT="$(docker info -f '{{.DockerRootDir}}')"
+export DOCKER_ROOT
 export INCLUDE_PROJECTS="$PFX-dns $PFX-zabbix"
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 SOURCES=()

@@ -11,7 +11,7 @@ services:
       INCLUDE_PROJECTS: ${INCLUDE_PROJECTS}
       ROUTER_IP: 192.0.2.3
     volumes: !override
-      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - ${DOCKER_ROOT:?}/containers:/var/lib/docker/containers:ro
       - /etc/localtime:/etc/localtime:ro
       - state:/fluent-bit/state
       - ../fluent-bit.yaml:/fluent-bit/conf/fluent-bit.yaml:ro
