@@ -413,7 +413,7 @@ do_del() {
     [ -z "$(vals dn <<< "$ge")" ] || die "${name} 還在某些群組裡(可能同時有人加入),沒有刪除帳號;重跑 del"
     ld ldapdelete "$dn" || die "刪除帳號失敗(已移出群組，備份在 ${f})"
     log "完成：已刪除 ${name}(uid ${uidn})。NAS 家目錄沒有動"
-    log "節點上的家目錄、linger 等請用 cleanup-ldap-user.sh 清除;rootless docker 的 /etc/subuid、/etc/subgid 那一行與 /var/lib/rootless-docker/${uidn} 目前要手動刪除"
+    log "節點上的家目錄、linger、rootless docker 等殘留請用 cleanup-ldap-user.sh 清除"
 }
 
 do_passwd() {

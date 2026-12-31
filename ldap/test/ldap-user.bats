@@ -318,12 +318,12 @@ EOF
     [ "$(printf '中文密碼' | python3 -I /repo/ldap/ldap-hash.py | paste -sd' ')" = "00E4F2166F5846F3970F64E2D22CD4EA -" ]
 }
 
-@test "ldap-user:del 提醒節點上 rootless docker 的殘留要另外清" {
+@test "ldap-user:del 提醒用 cleanup-ldap-user.sh 清除 rootless docker 殘留" {
     run lu del --user alice --backup-dir "$T/bak" --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"cleanup-ldap-user.sh"* ]]
-    [[ "$output" == *"/etc/subuid"* ]]
-    [[ "$output" == *"/var/lib/rootless-docker/1000004"* ]]
+    [[ "${output,,}" == *"rootless docker"* ]]
+    [[ "$output" != *"手動刪除"* ]]
 }
 
 @test "ldap-user:舊版家目錄腳本不支援 --bind-user 時只帶 --nas、--user" {

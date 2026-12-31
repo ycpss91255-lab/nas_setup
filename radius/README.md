@@ -259,6 +259,7 @@ openssl rand -base64 24
 
    - **權限**:`wifi-radius` 資料夾只給管理員讀寫，其他人都不能存取，包含裡面的檔案和子資料夾。裡面有私鑰和密碼，`start.sh` 還會用 root 執行。容器用 root 讀檔，不需要開放給其他人。
      - 只設這個子資料夾，不要改上層 `Container`。別的服務(例如 `dns`)需要自己的資料夾可讀。
+     - 用 File Station 或 `scp` 手動上傳 `start.sh` 這類檔案後，要在 NAS 上把檔案改成 `chmod 600`(資料夾 `700`),因為 NAS 的共用資料夾不套用 `umask`,新檔案預設其他人也能讀寫。
 3. **搬映像檔**:NAS 沒有外網也能部署。在管理電腦(repo 根目錄)執行:
 
 ```sh
@@ -819,6 +820,7 @@ bash wifi-setup-linux.sh --remove
 
 - `test/run.sh radius/client/test/*.bats`:測產生器、說明副本、設定檔、發佈(用假的 `ssh`)、Linux 腳本(用假的 `nmcli`)、描述檔內容。
 - `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML、CA 指紋、只在 Windows 11 執行。rootless docker 也能跑。
+- CI 的 `radius-windows` 要求略過數為 0。兩個 `netsh` 實機測試只在 GitHub Actions 跑，所以在自己的 Windows 電腦上會略過這 2 項，確認失敗數為 0 即可。
 - Windows 一鍵設定檔和 Apple 描述檔還沒在真的裝置上測過(Windows 11 實測成功的是手動設定)。Linux 一鍵設定檔 2026-12-29 實際連線成功。
 
 ## 檔案說明

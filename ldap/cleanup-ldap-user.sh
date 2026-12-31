@@ -11,12 +11,13 @@
 #   4. 逐台列出要清除的內容,輸入 y 後全部自動完成
 # 第 4 步確認之前,任何機器都不會被修改。
 #
-# 每台機器會清除(範圍同 userdel -r):
+# 每台機器會清除:
 #   - 這個使用者還在執行的程式(先 TERM,再 KILL)
 #   - 家目錄 /home/<使用者>
 #   - mail spool /var/mail/<使用者>
 #   - cron 排程 /var/spool/cron/crontabs/<使用者>、at 排程
 #   - systemd linger 設定
+#   - rootless docker 的 data-root、subuid/subgid 範圍、auto-linger 與 no-linger 清單中的名稱
 #   - 公鑰離線期限用的線上登入時間 /var/lib/ldap-offline-key/<使用者>
 #   - sssd 快取中這個使用者的資料
 # 其他地方屬於他的檔案不會動。
@@ -81,11 +82,58 @@ read_secret() {
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 NOTHING_MARK="cleanup-ldap-user: nothing-left"
 
+SUBID_FILES=(/etc/subuid /etc/subgid)
+MOUNTINFO="${MOUNTINFO:-/proc/self/mountinfo}"
+LINGER_FILES=(/etc/rootless-docker/auto-linger /etc/rootless-docker/no-linger)
+
+matching_lines() {
+    local f="$1" pattern="$2"
+    [ -e "$f" ] || [ -L "$f" ] || return 1
+    [ -f "$f" ] && [ ! -L "$f" ] || die "$f 不是一般檔案"
+    grep -H -- "$pattern" "$f" && return 0
+    [ "$?" -eq 1 ] || die "讀取 $f 失敗"
+    return 1
+}
+
+remove_lines() (
+    local dir=/run/rootless-docker lock="$1.lock" pattern="$2" f tmp found=0
+    shift 2
+    for f in "$@"; do
+        if matching_lines "$f" "$pattern" >/dev/null; then found=1; break; fi
+    done
+    [ "$found" -eq 1 ] || return 0
+    if [ -e "$dir" ] || [ -L "$dir" ]; then
+        [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u %a' "$dir")" = "0 700" ] || die "$dir 不是 root 0700 的目錄"
+    fi
+    install -d -m0700 -o root -g root "$dir" || die "無法建立 $dir"
+    exec 9>"$dir/$lock" && flock -w 10 9 || die "拿不到 $dir/$lock"
+    for f in "$@"; do
+        matching_lines "$f" "$pattern" >/dev/null || continue
+        tmp="$(mktemp "$f.XXXXXX")" || die "無法建立 $f 的暫存檔"
+        if ! cp -a -- "$f" "$tmp" || ! cat "$f" | sed "/$pattern/d" > "$tmp" || ! mv -fT -- "$tmp" "$f"; then
+            rm -f -- "$tmp"
+            die "更新 $f 失敗"
+        fi
+    done
+)
+
+check_uid_owner() {
+    local u="$1" uid="$2" ent owner rc=0
+    ent="$(getent passwd "$uid")" || rc=$?
+    case "$rc" in
+        0) owner="${ent%%:*}"
+           [ "$owner" = "$u" ] || { echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1; } ;;
+        2) systemctl is-active --quiet sssd || { echo "sssd 沒在執行,無法確認 uid ${uid} 的擁有者,不處理"; return 1; } ;;
+        *) echo "查詢 uid ${uid} 的帳號資料失敗(getent 結束碼 ${rc}),不處理"; return 1 ;;
+    esac
+}
+
 # --- on the target (root): survey / clean ------------------------------------
 # survey USER: prints "uid=N" plus what would be removed;
 # exit 1 = refuse, 2 = nothing left by that user
 survey_here() {
-    local u="$1" home uid owner
+    local u="$1" home uid f data
+    local linger_pattern="^${u//./[.]}$"
     valid_name "$u" || { echo "使用者名稱不正確"; return 1; }
     if is_local "$u"; then
         echo "這台有同名「本機帳號」${u},不是 LDAP 使用者,不處理"; return 1
@@ -108,24 +156,18 @@ survey_here() {
         esac
     fi
     if [ -z "$uid" ]; then
-        local f left=()
+        local left=()
         for f in "/var/mail/${u}" "/var/spool/cron/crontabs/${u}" "/var/lib/systemd/linger/${u}" "/var/lib/ldap-offline-key/${u}"; do
             [ ! -e "$f" ] || left+=("$f")
+        done
+        for f in "${LINGER_FILES[@]}"; do
+            matching_lines "$f" "$linger_pattern" >/dev/null && left+=("$f")
         done
         [ ${#left[@]} -eq 0 ] || { echo "查不到 ${u} 的 uid,但還有 ${left[*]},請手動確認後處理"; return 1; }
         echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2
     fi
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
-    local uent urc=0
-    uent="$(getent passwd "$uid")" || urc=$?
-    case "$urc" in
-        0) owner="$(cut -d: -f1 <<< "$uent")" ;;
-        2) owner="" ;;
-        *) echo "查詢 uid ${uid} 的帳號資料失敗(getent 結束碼 ${urc}),不處理"; return 1 ;;
-    esac
-    if [ -n "$owner" ] && [ "$owner" != "$u" ]; then
-        echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1
-    fi
+    check_uid_owner "$u" "$uid" || return 1
     echo "uid=${uid}"
     [ -d "$home" ] && echo "  家目錄   ${home}($(du -sh "$home" 2>/dev/null | cut -f1))"
     local n; n="$(pgrep -u "$uid" 2>/dev/null | wc -l || true)"
@@ -136,6 +178,12 @@ survey_here() {
     [ "$n" -gt 0 ] && echo "  at       ${n} 個排程"
     [ -e "/var/lib/systemd/linger/${u}" ] && echo "  linger   /var/lib/systemd/linger/${u}"
     [ -e "/var/lib/ldap-offline-key/${u}" ] && echo "  公鑰時間 /var/lib/ldap-offline-key/${u}"
+    data="/var/lib/rootless-docker/$uid"
+    if [ -e "$data" ] || [ -L "$data" ]; then
+        echo "  rootless docker $data($(du -sh "$data" 2>/dev/null | cut -f1))"
+    fi
+    for f in "${SUBID_FILES[@]}"; do matching_lines "$f" "^$uid:" || true; done
+    for f in "${LINGER_FILES[@]}"; do matching_lines "$f" "$linger_pattern" || true; done
     echo "  sssd     快取中的 ${u}"
     return 0
 }
@@ -148,12 +196,43 @@ clean_here() {
     valid_name "$u" && [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$MIN_ID" ] || die "參數不正確:$u $uid"
     ! is_local "$u" || die "${u} 是本機帳號,不處理"
 
+    local data="/var/lib/rootless-docker/$uid" unit="user@$uid.service" reason state ent
+    if command -v sss_cache >/dev/null; then
+        sss_cache -u "$u" 2>/dev/null || true
+    fi
+    if ent="$(getent passwd "$uid")" && [ "${ent%%:*}" = "$u" ]; then
+        die "${u} 還在 sssd 快取裡(這台可能連不到 NAS),仍可能用離線快取登入;連線恢復後再執行一次"
+    fi
+    reason="$(check_uid_owner "$u" "$uid")" || die "$reason"
+    [ ! -L "$data" ] || die "$data 是連結,停止"
+    if [ -e "$data" ]; then
+        [ -d "$data" ] || die "$data 不是目錄,停止"
+        [ "$(stat -c %u "$data")" = "$uid" ] || die "$data 的擁有者不是 uid $uid,停止"
+    fi
+    awk -v data="$data" '$5 == data || index($5, data "/") == 1 { exit 1 }' "$MOUNTINFO" \
+        || die "$data 本身或底下有掛載點,或無法讀取 $MOUNTINFO,停止"
+    if [ -e "$home" ] || [ -L "$home" ]; then
+        [ -d "$home" ] && [ ! -L "$home" ] || die "${home} 不是一般目錄(可能是連結),停止"
+        [ "$(stat -c %u "$home")" = "$uid" ] || die "${home} 的擁有者不是 uid ${uid},停止"
+    fi
+    if [ -e "/var/lib/systemd/linger/${u}" ]; then
+        log "刪除 systemd linger"; rm -f -- "/var/lib/systemd/linger/${u}"
+    fi
+    systemctl stop "$unit" || true
+    state="$(systemctl show -p ActiveState --value "$unit")" || die "無法查詢 $unit 的狀態,停止"
+    [[ "$state" == inactive || "$state" == failed ]] || die "$unit 狀態為 $state,停止"
     if pgrep -u "$uid" >/dev/null 2>&1; then
         log "結束 ${u}(uid ${uid})的程式"
         pkill -TERM -u "$uid" || true
         sleep 3
         pkill -KILL -u "$uid" || true
     fi
+    if [ -d "$data" ]; then
+        log "刪除 $data"
+        rm -rf --one-file-system -- "$data"
+    fi
+    remove_lines subid "^$uid:" "${SUBID_FILES[@]}"
+    remove_lines linger "^${u//./[.]}$" "${LINGER_FILES[@]}"
     if [ -d "$home" ] && [ ! -L "$home" ]; then
         [ "$(stat -c %u "$home")" = "$uid" ] || die "${home} 的擁有者不是 uid ${uid},停止"
         log "刪除 ${home}"
@@ -168,9 +247,6 @@ clean_here() {
     if [ -d /var/spool/cron/atjobs ]; then
         find /var/spool/cron/atjobs -maxdepth 1 -type f -uid "$uid" -print -delete 2>/dev/null \
             | sed 's/^/==> 刪除 at 排程 /' || true
-    fi
-    if [ -e "/var/lib/systemd/linger/${u}" ]; then
-        log "刪除 systemd linger"; rm -f -- "/var/lib/systemd/linger/${u}"
     fi
     if [ -e "/var/lib/ldap-offline-key/${u}" ] || [ -L "/var/lib/ldap-offline-key/${u}" ]; then
         log "刪除公鑰登入時間"; rm -f -- "/var/lib/ldap-offline-key/${u}"
