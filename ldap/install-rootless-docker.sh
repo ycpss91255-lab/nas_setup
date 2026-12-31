@@ -530,7 +530,7 @@ linger_boot_main() {
         for f in "$LINGER_DIR"/*; do
             [ -e "$f" ] || continue
             name="${f##*/}"
-            uid="$(id -u "$name" 2>/dev/null)" || { left+=("$name"); continue; }
+            uid="$(id -u "$name" 2>/dev/null)" && [ "$(id -nu "$name" 2>/dev/null)" = "$name" ] || { left+=("$name"); continue; }
             in_range "$uid" || continue
             ! systemctl is-active --quiet "user@${uid}.service" || continue
             left+=("$name")
@@ -602,12 +602,14 @@ remove_main() {
     remove_old_pam
     pkg="$(docker_pkg 2>/dev/null || true)"
     [ -z "$pkg" ] || CUR_SH="$(rootless_sh "$pkg" 2>/dev/null || true)"
+    if [ -e "$BOOT" ] && ours_file "$BOOT"; then
+        systemctl disable --now "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 停用失敗,沒有移除任何檔案"
+    fi
     for f in "$PROFILE" "$UNIT" "$DELEGATE" "$PREPARE" "$BOOT"; do
         if ! ours_file "$f"; then
             warn "$f 不是這支腳本裝的(內容和這支腳本產生的不同),保留"
             continue
         fi
-        if [ "$f" = "$BOOT" ] && [ -e "$BOOT" ]; then systemctl disable --now "$BOOT_UNIT" >/dev/null 2>&1 || warn "$BOOT_UNIT 沒有停用"; fi
         rm -f "$f"
     done
     rm -f "$MANAGED"
