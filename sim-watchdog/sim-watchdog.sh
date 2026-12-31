@@ -9,6 +9,16 @@ fi
 conf=${2:-$(dirname "$0")/sim-watchdog.conf}
 [[ -r $conf ]] || { echo '無法讀取設定檔' >&2; exit 1; }
 . "$conf"
+CHECK_INTERVAL=${CHECK_INTERVAL:-15}
+CHECKS_PER_RUN=${CHECKS_PER_RUN:-4}
+DOWN_SECONDS=${DOWN_SECONDS:-75}
+VERIFY_SECONDS=${VERIFY_SECONDS:-300}
+MAX_ATTEMPTS_PER_HOUR=${MAX_ATTEMPTS_PER_HOUR:-3}
+RECOVER_CHECKS=${RECOVER_CHECKS:-2}
+LOGIN_RETRY_MINUTES=${LOGIN_RETRY_MINUTES:-10}
+router_host=${ROUTER_URL#*://}
+router_host=${router_host%%[/:]*}
+SECONDS=0
 now=${SW_NOW:-$(date +%s)}
 STATE_DIR=${STATE_DIR:-$INSTALL_DIR/state}
 state=$STATE_DIR/state
@@ -17,7 +27,7 @@ cookies=$STATE_DIR/cookies
 mkdir -p "$STATE_DIR"
 if ! mkdir "$lock" 2>/dev/null; then
     modified=$(stat -c %Y "$lock") || exit 0
-    (( now - modified > 600 )) || exit 0
+    (( now - modified > 300 )) || exit 0
     rmdir "$lock" && mkdir "$lock" || exit 0
 fi
 trap 'rm -f "$cookies" "$state.new"; rmdir "$lock"' EXIT
@@ -34,6 +44,22 @@ say() {
     logger -t sim-watchdog -p "local0.$1" -- "$2" || :
 }
 
+fmt() {
+    date -d "@$1" '+%Y-%m-%d %H:%M:%S'
+}
+
+append_event() {
+    {
+        mkdir -p -m 700 "$OUTAGE_DIR" &&
+            printf '%s %s\n' "$(fmt "$now")" "$1" >> "$OUTAGE_DIR/events.log"
+    } 2>/dev/null || :
+}
+
+record() {
+    say notice "$1"
+    append_event "$1"
+}
+
 online() {
     local ip answer
     for ip in $PING_TARGETS; do
@@ -45,7 +71,7 @@ online() {
 
 save_state() {
     local key
-    for key in last_tick down_since last_reboot reboot_at locked alerted rebooted login_fail_at; do
+    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable; do
         printf '%s=%s\n' "$key" "${!key}"
     done > "$state.new"
     chmod 644 "$state.new"
@@ -65,7 +91,7 @@ login() {
         t
         s/.*"sessionkey"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p
     ') || return 1
-    [[ -n $session ]]
+    [[ -n $session ]] || return 2
 }
 
 api() {
@@ -83,95 +109,121 @@ snapshot() {
         return 0
     fi
     for oid in cellwan_status cellwan_band cellwan_wait_state cellwan_mgmt status; do
-        api 20 "DAL?oid=$oid" > "$dir/$oid.json" || say notice "failed to save $oid"
+        api 8 "DAL?oid=$oid" > "$dir/$oid.json" || say notice "failed to save $oid" &
     done
     log='Log?action=GET_LOG&oid=RDM_OID_LOG_CLASSIFY'
-    api 20 "$log&iid=[1,0,0,0,0,0]" > "$dir/system-log.json" || say notice 'failed to save system log'
-    api 20 "$log&iid=[2,0,0,0,0,0]" > "$dir/security-log.json" || say notice 'failed to save security log'
+    api 8 "$log&iid=[1,0,0,0,0,0]" > "$dir/system-log.json" || say notice 'failed to save system log' &
+    api 8 "$log&iid=[2,0,0,0,0,0]" > "$dir/security-log.json" || say notice 'failed to save security log' &
+    wait
     say notice "saved router state to $dir"
 }
 
-recover() {
-    local dur
-    if [[ -n $down_since ]]; then
-        dur=$(( (now - down_since) / 60 ))
-        if [[ $rebooted == 1 ]]; then
-            say err "Lab uplink was down for $dur min, SIM router was rebooted and the uplink has recovered."
-        elif [[ $alerted == 1 ]]; then
-            say err "Lab uplink was down for $dur min and has recovered without a router reboot."
-        else
-            say notice "uplink recovered after $dur min, no reboot needed"
-        fi
-    fi
+clear_event() {
     down_since=
+    confirmed=0
+    handled=0
     reboot_at=
-    locked=0
-    alerted=0
-    rebooted=0
+    limit_logged=0
     login_fail_at=
+    up_since=
+    up_checks=0
+    unreachable=0
+}
+
+recover() {
+    local msg
+    if [[ $confirmed == 1 ]]; then
+        if [[ -z $up_since ]]; then up_since=$now; fi
+        up_checks=$((up_checks + 1))
+        (( up_checks >= RECOVER_CHECKS )) || return 0
+        msg="Lab uplink was down from $(fmt "$down_since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
+        say err "$msg"
+        append_event "$msg"
+    elif [[ -n $down_since ]]; then
+        say notice "uplink recovered after $((now - down_since)) seconds, no action needed"
+    fi
+    clear_event
 }
 
 outage() {
-    local dur
+    local a recent= count=0
+    up_since=
+    up_checks=0
     if [[ -z $down_since ]]; then
         down_since=$now
         say notice 'uplink down detected'
     fi
-    dur=$(( (now - down_since) / 60 ))
-    if [[ -n $reboot_at ]]; then
-        if (( now - reboot_at >= VERIFY_MINUTES * 60 )); then
-            say err "Lab uplink has been down for $dur min, SIM router was rebooted but the uplink has not recovered; automatic reboot stopped."
-            locked=1
-            alerted=1
-            reboot_at=
-        else
-            say notice 'waiting for uplink recovery after reboot'
+    if ! ping -c 1 -W 3 "$router_host" >/dev/null 2>&1; then
+        if [[ $unreachable != 1 ]]; then
+            record 'SIM router unreachable from NAS, skipping recovery'
+            unreachable=1
         fi
-    elif [[ $locked == 1 ]] || (( dur < DOWN_MINUTES )); then
         return 0
-    elif [[ -n $last_reboot ]] && (( now - last_reboot < REBOOT_INTERVAL_MINUTES * 60 )); then
-        if [[ $alerted != 1 ]]; then
-            say err "Lab uplink has been down for $dur min, SIM router was not rebooted because it was already rebooted within the last $REBOOT_INTERVAL_MINUTES min."
-            alerted=1
-        fi
-    elif [[ -n $login_fail_at ]] && (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
-        return 0
-    elif ! login; then
-        login_fail_at=$now
-        say notice 'router login failed'
-        if [[ $alerted != 1 ]]; then
-            say err "Lab uplink has been down for $dur min, SIM router login failed so it was not rebooted."
-            alerted=1
-        fi
-    else
-        snapshot
-        last_reboot=$now
-        reboot_at=$now
-        rebooted=1
-        save_state
-        if api 15 "Reboot?sessionkey=$session" -X POST --data '' >/dev/null; then
-            say notice 'router reboot requested'
-        else
-            say notice 'router reboot request failed or timed out, awaiting recovery'
-        fi
-        api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
     fi
+    unreachable=0
+    (( now - down_since >= DOWN_SECONDS )) || return 0
+    if [[ $confirmed != 1 ]]; then
+        confirmed=1
+        record "uplink down since $(fmt "$down_since"), starting recovery"
+    fi
+    if [[ -n $reboot_at ]]; then
+        (( now - reboot_at >= VERIFY_SECONDS )) || return 0
+        record "uplink not recovered $((now - reboot_at)) seconds after router reboot"
+        reboot_at=
+    fi
+    for a in ${attempts//,/ }; do
+        if (( now - a < 3600 )); then
+            recent=${recent:+$recent,}$a
+            count=$((count + 1))
+        fi
+    done
+    attempts=$recent
+    if (( count >= MAX_ATTEMPTS_PER_HOUR )); then
+        if [[ $limit_logged != 1 ]]; then
+            record "reached $MAX_ATTEMPTS_PER_HOUR recovery attempts within the last hour, waiting"
+            limit_logged=1
+        fi
+        return 0
+    fi
+    if [[ -n $login_fail_at ]] && (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
+        return 0
+    fi
+    login || {
+        if [[ $? == 2 ]]; then
+            login_fail_at=$now
+            record 'router login rejected'
+        else
+            say notice 'router login failed, retrying next check'
+        fi
+        return 0
+    }
+    snapshot
+    attempts=${attempts:+$attempts,}$now
+    handled=$((handled + 1))
+    reboot_at=$now
+    limit_logged=0
+    login_fail_at=
+    save_state
+    api 15 "Reboot?sessionkey=$session" -X POST --data '' >/dev/null ||
+        say notice 'router reboot request failed or timed out, awaiting recovery'
+    record "router reboot requested, attempt $handled"
+    api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
 }
 
 last_tick=
-last_reboot=
-down_since=
-reboot_at=
-locked=0
-alerted=0
-rebooted=0
-login_fail_at=
+attempts=
+clear_event
 if [[ -f $state ]]; then . "$state"; fi
-if [[ -n $last_tick ]] && (( now - last_tick > 180 )); then
-    down_since=
-    login_fail_at=
-    say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
-fi
-last_tick=$now
-if online; then recover; else outage; fi
-save_state
+for ((i = 0; i < CHECKS_PER_RUN; i++)); do
+    now=${SW_NOW:-$(date +%s)}
+    if [[ $confirmed != 1 && -n $last_tick ]] && (( now - last_tick > 180 )); then
+        down_since=
+        login_fail_at=
+        say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
+    fi
+    last_tick=$now
+    if online; then recover; else outage; fi
+    save_state
+    if (( i + 1 >= CHECKS_PER_RUN || SECONDS + CHECK_INTERVAL >= 60 )); then break; fi
+    sleep "$CHECK_INTERVAL"
+done

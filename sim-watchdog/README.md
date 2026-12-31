@@ -1,6 +1,6 @@
 # SIM 路由器斷線監控
 
-NAS 每分鐘檢查對外連線。連續斷線 10 分鐘時，先保存 Zyxel NR5103E 的狀態與紀錄，再透過 API 重開路由器，並由 NAS Syslog 寄送英文告警信。相關議題見 #490。
+NAS 監控對外連線。持續斷線滿 75 秒且能連到 Zyxel NR5103E 時，NAS 會保存路由器狀態與紀錄，再透過 API 要求重開。確認連線恢復後，NAS Syslog 才會寄出一封英文告警信。相關議題見 #490。
 
 ## 目錄
 
@@ -9,19 +9,20 @@ NAS 每分鐘檢查對外連線。連續斷線 10 分鐘時，先保存 Zyxel NR
 - [設定檔](#設定檔)
 - [安裝、檢查與移除](#安裝檢查與移除)
 - [告警信](#告警信)
+- [事件檔](#事件檔)
 - [存證](#存證)
 - [限制](#限制)
 - [測試](#測試)
 
 ## 運作流程
 
-1. NAS 以 root 每分鐘執行一次。若距上次執行超過 180 秒，重新計算斷線時間並清除登入失敗時間。
-2. 逐一 ping 目標。若全部失敗，再查詢 DNS 的 A 紀錄。任一 ping 成功或 DNS 查詢成功且回傳 IPv4 位址，就視為連線正常。
-3. 首次斷線時記下時間。未滿 10 分鐘就恢復，只記錄恢復時間。
-4. 連續斷線滿 10 分鐘後，檢查自動重開是否已停止、上次重開時間與登入重試間隔。
-5. 登入路由器後保存七份資料。單項擷取失敗會留下紀錄，繼續擷取其他項目。
-6. 先將重開時間寫入狀態檔，再送出重開請求並登出。即使請求逾時也進入驗證，不重送。
-7. 每分鐘確認連線。重開後滿 5 分鐘仍斷線就告警並停止自動重開。連線恢復時清除本次斷線狀態，保留上次重開時間。
+1. cron 每分鐘以 root 執行一次 `run`。預設每次最多檢查 4 次，兩次之間等 15 秒。如果加上等待時間就會達到 60 秒，這次執行便提前結束。
+2. 每次檢查都更新時間並保存狀態。若距上次檢查超過 180 秒，尚未成立的斷線會重新計時並清除登入失敗時間，已成立的事件則保留。
+3. 逐一 ping 對外目標。若全部失敗，再查詢 DNS 的 A 紀錄。任一 ping 成功或 DNS 回傳 IPv4 位址，就視為連線正常。
+4. 首次斷線時記下時間。斷線期間每次都會 ping 路由器，若無回應就暫停處理，保留事件，並在首次無回應時記錄一次。持續斷線滿 75 秒且路由器可達時，斷線事件成立。
+5. 確認未達每小時上限後登入路由器。若路由器回應中沒有 `sessionkey`，視為拒絕登入，等 10 分鐘再試。若請求失敗或逾時，下次檢查就重試。
+6. 登入成功後平行擷取七份資料，每項最多等 8 秒。單項失敗會留下紀錄。所有請求結束後，先保存重開時間與次數，再送出重開請求並登出。即使請求逾時，也會等滿 300 秒，若仍斷線才再次嘗試。
+7. 事件成立後，連續兩次檢查正常才確認恢復。中途再斷線就重新累計正常次數。確認恢復後寄信並清除事件狀態，保留最近一小時的重開紀錄。事件成立前就恢復則只寫一般紀錄。
 
 ## 需求
 
@@ -50,10 +51,13 @@ cp sim-watchdog/sim-watchdog.conf.example sim-watchdog/sim-watchdog.conf
 | `SYSLOG_HOST` | NAS 自己的區網 IP,不能填 127.0.0.1 等本機位址(NAS Syslog 伺服器會丟掉本機送來的紀錄);傳送失敗時改用本機 logger |
 | `SYSLOG_PORT` | Syslog TCP 連接埠，預設 514 |
 | `OUTAGE_DIR` | NAS 上保留存證的絕對路徑，放在安裝目錄外 |
-| `DOWN_MINUTES` | 連續斷線門檻，預設 10 分鐘 |
-| `VERIFY_MINUTES` | 重開後等待恢復的時間，預設 5 分鐘 |
-| `REBOOT_INTERVAL_MINUTES` | 兩次重開的最短間隔，預設 60 分鐘 |
-| `LOGIN_RETRY_MINUTES` | 登入失敗後的重試間隔，預設 10 分鐘 |
+| `CHECK_INTERVAL` | 兩次檢查之間的等待時間，預設 15 秒 |
+| `CHECKS_PER_RUN` | 每次執行的檢查次數上限，預設 4 次 |
+| `DOWN_SECONDS` | 連續斷線門檻，預設 75 秒 |
+| `VERIFY_SECONDS` | 送出重開請求後的驗證時間，預設 300 秒 |
+| `MAX_ATTEMPTS_PER_HOUR` | 最近一小時內的重開請求上限，預設 3 次，跨事件合計 |
+| `RECOVER_CHECKS` | 確認恢復所需的連續正常次數，預設 2 次 |
+| `LOGIN_RETRY_MINUTES` | 登入遭拒後的重試間隔，預設 10 分鐘 |
 
 ## 安裝、檢查與移除
 
@@ -81,16 +85,15 @@ bash sim-watchdog/deploy.sh remove --nas SSH名稱
 
 ## 告警信
 
-過程使用 `local0.notice`，下列結果使用 `local0.err`。N 是斷線的完整分鐘數，60 會隨重開間隔設定變動。
+每個已成立的事件只在確認恢復時送出一次 `local0.err`，由 NAS Syslog 寄信。其他訊息都使用 `local0.notice`。
 
-| 情況 | 英文訊息 |
-|---|---|
-| 重開後恢復 | Lab uplink was down for N min, SIM router was rebooted and the uplink has recovered. |
-| 重開後仍斷線 | Lab uplink has been down for N min, SIM router was rebooted but the uplink has not recovered; automatic reboot stopped. |
-| 距上次重開太近 | Lab uplink has been down for N min, SIM router was not rebooted because it was already rebooted within the last 60 min. |
-| 登入失敗 | Lab uplink has been down for N min, SIM router login failed so it was not rebooted. |
+> Lab uplink was down from 2026-12-01 08:00:00 to 2026-12-01 08:07:00, SIM router recovery attempts: 2.
 
-若已告警且未重開就恢復，會再送出「Lab uplink was down for N min and has recovered without a router reboot.」
+起點是首次偵測到斷線的時間，終點是最後一段連續正常檢查中第一次正常的時間。次數只計算本次事件送出的重開請求，包含逾時的請求。
+
+## 事件檔
+
+腳本執行時會在 `$OUTAGE_DIR/events.log` 逐行追加紀錄，每行以 NAS 本機時間 `YYYY-MM-DD HH:MM:SS` 開頭，接著是事件訊息。紀錄包含路由器無回應、事件成立、登入遭拒、重開請求、驗證後仍斷線、達到上限，以及與告警信相同的恢復摘要。事件檔寫入失敗時仍會繼續處理。
 
 ## 存證
 
@@ -102,10 +105,11 @@ bash sim-watchdog/deploy.sh remove --nas SSH名稱
 
 ## 限制
 
-- 斷線時告警信可能寄不出去，連線恢復時會再送一封恢復通知。
-- 重開後仍未恢復就停止自動重開，直到網路恢復。
-- 預設每小時最多重開一次。
-- 路由器連續登入失敗 3 次會鎖定帳號，因此預設登入失敗後至少隔 10 分鐘才重試。
+- 預設以 3 分鐘內偵測斷線並送出首次重開請求為目標。路由器無回應、登入失敗或已達重開上限時，處理可能延後。
+- 最近一小時內預設最多嘗試重開 3 次，跨事件合計。最早一次滿一小時後才會空出名額。
+- 斷線期間不寄信，只有已成立的事件在確認恢復後才寄信。
+- 路由器連續登入失敗 3 次會鎖定帳號，因此預設登入遭拒後至少隔 10 分鐘才重試。
+- 輕量重撥（關閉再開啟行動網路、重新連線 APN）尚無實測可用的端點，目前直接重開路由器。
 
 ## 測試
 

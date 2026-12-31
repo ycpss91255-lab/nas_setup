@@ -40,7 +40,7 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
-| [`sim-watchdog/`](sim-watchdog/) | 每分鐘檢查對外連線，持續斷線時保存 SIM 路由器狀態與紀錄，再重開路由器並驗證連線 |
+| [`sim-watchdog/`](sim-watchdog/) | 每分鐘最多檢查對外連線 4 次，持續斷線滿 75 秒後存證並重開 SIM 路由器，確認恢復後寄一封通知 |
 | [`dhcp/`](dhcp/) | 實驗室 DHCP 改用 NAS 內建 DHCP 伺服器的步驟(使用中) |
 | [`desktop/`](desktop/) | 只給有桌面(gdm3)的 Ubuntu 節點：從來源根治桌面服務每次登入、登出產生的 warning / DENIED / Failed 紀錄 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
