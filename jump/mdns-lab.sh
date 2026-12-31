@@ -11,7 +11,7 @@ usage() {
   bash mdns-lab.sh      check  --config split-routing.conf
   sudo bash mdns-lab.sh remove --config split-routing.conf
 
-  here    安裝 avahi-daemon、libnss-mdns(已裝就跳過),設定 allow-interfaces=<實驗室網卡>,設定有變才重啟
+  here    先從實驗室網卡確認 <hostname>.local 沒被別台使用，再安裝 avahi-daemon、libnss-mdns(已裝就跳過),設定 allow-interfaces=<實驗室網卡>,設定有變才重啟
   check   唯讀檢查，逐項印出 OK/NG,有 NG 時結束碼非零
   remove  移除 allow-interfaces,有變才重啟(套件不移除)
 TXT
@@ -56,6 +56,102 @@ find_lab_if() {
     [ "$count" -eq 1 ] || die "MAC $LAB_MAC 應該對應 1 張網卡,找到 ${count} 張:$(printf '%s' "${found:-沒有}" | paste -sd' ')"
     [ "$found" != "$CORP_IF" ] || die "實驗室網卡 $found 不能是 CORP_IF"
     echo "$found"
+}
+
+probe_name() {
+    python3 - "$@" <<'PY'
+import ipaddress, socket, struct, sys, time
+name = sys.argv[1].lower().rstrip(".")
+srcs = sys.argv[2:]
+def enc(n):
+    return b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\0"
+def rname(d, o):
+    labs, jump, hops = [], None, 0
+    while True:
+        l = d[o]
+        if l == 0:
+            o += 1
+            break
+        if l & 0xC0 == 0xC0:
+            hops += 1
+            if hops > 32:
+                raise ValueError
+            if jump is None:
+                jump = o + 2
+            o = ((l & 0x3F) << 8) | d[o + 1]
+            continue
+        labs.append(d[o + 1:o + 1 + l].decode("ascii", "replace"))
+        o += l + 1
+    return ".".join(labs).lower(), (o if jump is None else jump)
+query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + enc(name) + struct.pack(">HH", 1, 1) + enc(name) + struct.pack(">HH", 28, 1)
+socks = []
+try:
+    for a in srcs:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(a))
+        s.bind((a, 0))
+        s.setblocking(False)
+        socks.append(s)
+except OSError as e:
+    print(e, file=sys.stderr)
+    sys.exit(2)
+group = ("224.0.0.251", 5353)
+found = set()
+start = time.time()
+sent = 0
+while time.time() - start < 3:
+    if sent < 3 and time.time() - start >= sent:
+        for s in socks:
+            try:
+                s.sendto(query, group)
+            except OSError as e:
+                print(e, file=sys.stderr)
+                sys.exit(2)
+        sent += 1
+    time.sleep(0.05)
+    for s in socks:
+        while True:
+            try:
+                d = s.recv(9000)
+            except BlockingIOError:
+                break
+            try:
+                qd, an, ns, ar = struct.unpack(">HHHH", d[4:12])
+                o = 12
+                for _ in range(qd):
+                    _, o = rname(d, o)
+                    o += 4
+                for _ in range(an + ns + ar):
+                    n, o = rname(d, o)
+                    t, _, _, l = struct.unpack(">HHIH", d[o:o + 10])
+                    o += 10
+                    r = d[o:o + l]
+                    o += l
+                    if n == name and t in (1, 28) and len(r) in (4, 16):
+                        found.add(str(ipaddress.ip_address(r)))
+            except (ValueError, IndexError, struct.error):
+                continue
+for a in sorted(found):
+    print(a)
+PY
+}
+
+name_taken_by() {
+    local out mine a
+    out="$(probe_name "$@")" || die "無法在區網查詢 $1 是否已被使用"
+    mine="$(ip -o addr show | awk '{split($4, a, "/"); print a[1]}')"
+    while IFS= read -r a; do
+        [ -n "$a" ] || continue
+        grep -qxF -- "$a" <<< "$mine" || echo "$a"
+    done <<< "$out"
+}
+
+ensure_name_free() {
+    local name="$1" others
+    shift
+    others="$(name_taken_by "$name" "$@")"
+    [ -z "$others" ] || die "$name 已被別台使用($(paste -sd' ' <<< "$others")),先排除名稱衝突再重跑"
 }
 
 installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *" ok installed" ]]; }
@@ -105,9 +201,14 @@ on_exit() {
 }
 
 cmd_here() {
-    local lab p u missing=()
+    local lab host p u srcs missing=()
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     lab="$(find_lab_if)"
+    host="$(hostname)" || die "無法取得主機名"
+    host="${host%%.*}"
+    mapfile -t srcs < <(ip -o -4 addr show dev "$lab" | awk '{split($4, a, "/"); print a[1]}')
+    [ "${#srcs[@]}" -gt 0 ] && [ -n "${srcs[0]}" ] || die "$lab 沒有 IPv4 位址，無法檢查 $host.local 是否已被使用"
+    ensure_name_free "$host.local" "${srcs[@]}"
     for p in "${PKGS[@]}"; do installed "$p" || missing+=("$p"); done
     trap on_exit EXIT
     if [ "${#missing[@]}" -gt 0 ]; then

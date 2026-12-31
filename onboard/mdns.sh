@@ -6,8 +6,8 @@ usage() {
 用本機短主機名作為 mDNS 名稱。
 
 用法:
-  sudo bash mdns.sh here  安裝套件並啟用 mDNS(可以重複執行)
-  bash mdns.sh check      檢查套件、服務與廣播名稱
+  sudo bash mdns.sh here  先確認名稱沒被別台使用，安裝套件、只在實體網卡啟用 mDNS(可以重複執行)
+  bash mdns.sh check      檢查套件、服務、allow-interfaces 與廣播名稱
 TXT
     exit "${1:-1}"
 }
@@ -15,8 +15,159 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
+R="${MDNS_ROOT:-}"
+AVAHI_CONF="$R/etc/avahi/avahi-daemon.conf"
+PENDING="$R/var/lib/onboard-mdns/restart-pending"
 PKGS=(avahi-daemon libnss-mdns)
 installed() { [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *" ok installed" ]]; }
+
+phys_ifaces() {
+    local d
+    for d in "$R"/sys/class/net/*; do
+        if [ -e "$d/device" ]; then echo "${d##*/}"; fi
+    done | LC_ALL=C sort
+}
+
+default_if() {
+    ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
+}
+
+current_allow() {
+    [ -f "$AVAHI_CONF" ] || return 0
+    awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF"
+}
+
+allow_ok() {
+    local list="$1" i items
+    [ -n "$list" ] || return 1
+    IFS=, read -ra items <<< "$list"
+    for i in "${items[@]}"; do
+        grep -qxF -- "$i" <<< "$PHYS" || return 1
+    done
+    [ -z "$DEF_IF" ] || [[ ",$list," == *",$DEF_IF,"* ]]
+}
+
+set_allow() {
+    local tmp rc=0
+    [ -f "$AVAHI_CONF" ] || die "找不到 $AVAHI_CONF"
+    grep -qx '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
+    tmp="$(mktemp "$AVAHI_CONF.XXXXXX")" || die "無法建立暫存檔"
+    if ! awk -v want="allow-interfaces=$1" '
+        /^\[/ { sec = ($0 == "[server]"); print; if (sec) print want; next }
+        sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
+        { print }' "$AVAHI_CONF" > "$tmp"; then
+        rm -f "$tmp"; die "無法產生新的 $AVAHI_CONF"
+    fi
+    cmp -s "$tmp" "$AVAHI_CONF" || rc=$?
+    [ "$rc" -le 1 ] || { rm -f "$tmp"; die "無法比對 $AVAHI_CONF"; }
+    [ "$rc" -eq 1 ] || { rm -f "$tmp"; return 0; }
+    if ! { mkdir -p "$(dirname "$PENDING")" && : > "$PENDING"; }; then
+        rm -f "$tmp"; die "無法寫入 $PENDING"
+    fi
+    if ! { chmod --reference="$AVAHI_CONF" "$tmp" && chown --reference="$AVAHI_CONF" "$tmp" && mv -f "$tmp" "$AVAHI_CONF"; }; then
+        rm -f "$tmp"; die "無法寫入 $AVAHI_CONF"
+    fi
+    log "$AVAHI_CONF:allow-interfaces=$1"
+}
+
+probe_name() {
+    python3 - "$@" <<'PY'
+import ipaddress, socket, struct, sys, time
+name = sys.argv[1].lower().rstrip(".")
+srcs = sys.argv[2:]
+def enc(n):
+    return b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\0"
+def rname(d, o):
+    labs, jump, hops = [], None, 0
+    while True:
+        l = d[o]
+        if l == 0:
+            o += 1
+            break
+        if l & 0xC0 == 0xC0:
+            hops += 1
+            if hops > 32:
+                raise ValueError
+            if jump is None:
+                jump = o + 2
+            o = ((l & 0x3F) << 8) | d[o + 1]
+            continue
+        labs.append(d[o + 1:o + 1 + l].decode("ascii", "replace"))
+        o += l + 1
+    return ".".join(labs).lower(), (o if jump is None else jump)
+query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + enc(name) + struct.pack(">HH", 1, 1) + enc(name) + struct.pack(">HH", 28, 1)
+socks = []
+try:
+    for a in srcs:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(a))
+        s.bind((a, 0))
+        s.setblocking(False)
+        socks.append(s)
+except OSError as e:
+    print(e, file=sys.stderr)
+    sys.exit(2)
+group = ("224.0.0.251", 5353)
+found = set()
+start = time.time()
+sent = 0
+while time.time() - start < 3:
+    if sent < 3 and time.time() - start >= sent:
+        for s in socks:
+            try:
+                s.sendto(query, group)
+            except OSError as e:
+                print(e, file=sys.stderr)
+                sys.exit(2)
+        sent += 1
+    time.sleep(0.05)
+    for s in socks:
+        while True:
+            try:
+                d = s.recv(9000)
+            except BlockingIOError:
+                break
+            try:
+                qd, an, ns, ar = struct.unpack(">HHHH", d[4:12])
+                o = 12
+                for _ in range(qd):
+                    _, o = rname(d, o)
+                    o += 4
+                for _ in range(an + ns + ar):
+                    n, o = rname(d, o)
+                    t, _, _, l = struct.unpack(">HHIH", d[o:o + 10])
+                    o += 10
+                    r = d[o:o + l]
+                    o += l
+                    if n == name and t in (1, 28) and len(r) in (4, 16):
+                        found.add(str(ipaddress.ip_address(r)))
+            except (ValueError, IndexError, struct.error):
+                continue
+for a in sorted(found):
+    print(a)
+PY
+}
+
+name_taken_by() {
+    local out mine a
+    out="$(probe_name "$@")" || die "無法在區網查詢 $1 是否已被使用"
+    mine="$(ip -o addr show | awk '{split($4, a, "/"); print a[1]}')"
+    while IFS= read -r a; do
+        [ -n "$a" ] || continue
+        grep -qxF -- "$a" <<< "$mine" || echo "$a"
+    done <<< "$out"
+}
+
+ensure_name_free() {
+    local name="$1" others
+    shift
+    others="$(name_taken_by "$name" "$@")"
+    [ -z "$others" ] || die "$name 已被別台使用($(paste -sd' ' <<< "$others")),先排除名稱衝突再重跑"
+}
+
+host="$(hostname)" || die "無法取得主機名"
+host="${host%%.*}"
 
 cmd="${1:-}"
 [ "$#" -le 1 ] || die "不認得的參數:$2(請看 --help)"
@@ -27,20 +178,54 @@ case "$cmd" in
     *) usage ;;
 esac
 
+restarted=0
+PHYS="$(phys_ifaces)"
+[ -n "$PHYS" ] || die "找不到實體網卡(/sys/class/net/*/device)"
+DEF_IF="$(default_if)" || die "無法讀取預設路由"
+if [ -n "$DEF_IF" ] && ! grep -qxF -- "$DEF_IF" <<< "$PHYS"; then
+    die "預設路由的網卡 $DEF_IF 不是實體網卡，無法自動決定 allow-interfaces"
+fi
+cur="$(current_allow)"
+if allow_ok "$cur"; then
+    want="$cur"
+else
+    want="$(paste -sd, <<< "$PHYS")"
+fi
+
 missing=()
 for p in "${PKGS[@]}"; do
     installed "$p" || missing+=("$p")
 done
-if [ "${#missing[@]}" -gt 0 ]; then
-    [ "$cmd" = here ] || die "未安裝:${missing[*]}"
-    apt-get update -q || die "apt-get update 失敗"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${missing[@]}" </dev/null \
-        || die "安裝 ${missing[*]} 失敗"
-fi
-
-if ! systemctl is-enabled --quiet avahi-daemon || ! systemctl is-active --quiet avahi-daemon; then
-    [ "$cmd" = here ] || die "avahi-daemon 未啟用或未執行"
-    systemctl enable --now avahi-daemon || die "啟用 avahi-daemon 失敗"
+if [ "$cmd" = check ]; then
+    [ "${#missing[@]}" -eq 0 ] || die "未安裝:${missing[*]}"
+    { systemctl is-enabled --quiet avahi-daemon && systemctl is-active --quiet avahi-daemon; } || die "avahi-daemon 未啟用或未執行"
+    allow_ok "$cur" || die "avahi 的 allow-interfaces 沒有限制在實體網卡:${cur:-未設定}(應為 $want)"
+else
+    srcs=()
+    IFS=, read -ra list <<< "$want"
+    for i in "${list[@]}"; do
+        while IFS= read -r a; do
+            [ -z "$a" ] || srcs+=("$a")
+        done < <(ip -o -4 addr show dev "$i" | awk '{split($4, a, "/"); print a[1]}')
+    done
+    [ "${#srcs[@]}" -gt 0 ] || die "$want 沒有 IPv4 位址，無法檢查 $host.local 是否已被使用"
+    ensure_name_free "$host.local" "${srcs[@]}"
+    if [ "${#missing[@]}" -gt 0 ]; then
+        apt-get update -q || die "apt-get update 失敗"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${missing[@]}" </dev/null \
+            || die "安裝 ${missing[*]} 失敗"
+    fi
+    set_allow "$want"
+    if ! systemctl is-active --quiet avahi-daemon; then
+        systemctl enable --now avahi-daemon || die "啟用 avahi-daemon 失敗"
+        rm -f "$PENDING"
+    else
+        systemctl is-enabled --quiet avahi-daemon || systemctl enable avahi-daemon || die "啟用 avahi-daemon 失敗"
+        if [ -e "$PENDING" ]; then
+            systemctl restart avahi-daemon || die "重啟 avahi-daemon 失敗"
+            restarted=1
+        fi
+    fi
 fi
 
 read_avahi_name() {
@@ -56,12 +241,11 @@ read_avahi_name() {
     name="${BASH_REMATCH[1]}"
 }
 
-host="$(hostname)" || die "無法取得主機名"
-host="${host%%.*}"
 read_avahi_name
-if [ "$name" != "$host" ] && [ "$cmd" = here ]; then
+if [ "$name" != "$host" ] && [ "$cmd" = here ] && [ "$restarted" -eq 0 ]; then
     systemctl restart avahi-daemon || die "重啟 avahi-daemon 失敗"
     read_avahi_name
 fi
 [ "$name" = "$host" ] || die "Avahi 廣播名稱 $name 與短主機名 $host 不符"
+[ "$cmd" != here ] || rm -f "$PENDING"
 log "mDNS 已就緒:$host.local"
