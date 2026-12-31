@@ -8,19 +8,22 @@
 {nas_url}
 登入後，依序點選右上角帳號 → 登入與安全性 → 密碼。
 Wi-Fi、SSH 和 NAS 都使用同一組帳號密碼。
+NAS 網頁只能在實驗室網路裡開啟，請用實驗室有線網路，或先照下一段連上 Wi-Fi 再改密碼。
+改密碼後，裝置上存的 Wi-Fi 密碼也要一起更新。
 
 【連上實驗室 Wi-Fi】
 Wi-Fi 設定包不隨信附上，請向管理者索取。管理者會直接提供設定包或分享連結。
 每台裝置都要先由管理者登記網卡位址並開通 Wi-Fi 權限，才能連線。
-Windows：點兩下設定包裡的 wifi-windows.cmd。
-macOS、iPhone、iPad：打開設定包裡的 .mobileconfig 描述檔。
-Linux：在設定包資料夾開啟終端機，執行：
+Windows：點兩下設定包 Windows 資料夾裡的 wifi-windows.cmd。
+macOS、iPhone、iPad：打開設定包 macOS與iPhone 資料夾裡的 .mobileconfig 描述檔。
+Linux：在設定包的 Linux 資料夾開啟終端機，執行：
 bash wifi-setup-linux.sh
-Android：依照設定包裡的「連線說明-Android」手動設定。
+Android：依照設定包 Android 資料夾裡的連線說明手動設定。
 
 Wi-Fi 名稱：{wifi_ssid}
 
-手動設定時，安全性請選「WPA2/WPA3 企業級」，EAP 方法選 EAP-TTLS，內部驗證選 PAP。
+手動設定時，安全性請選企業級（WPA2-Enterprise），EAP 方法選 EAP-TTLS，內部驗證選 PAP。
+這個網路不廣播名稱，請用「新增網路」手動輸入 Wi-Fi 名稱，並勾選隱藏網路或未廣播也連線。
 請安裝設定包裡的實驗室憑證 wifi-ca.pem，並設為 CA 憑證。不要選「不驗證憑證」。
 身分與密碼請填實驗室帳號和密碼，並關閉這個網路的隨機 MAC。
 詳細步驟與伺服器網域請見設定包裡的連線說明。
@@ -51,6 +54,7 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 安裝時請輸入實驗室帳號。裝好後就能用主機名稱連線，不需要知道 IP：
 ssh {ssh_prefix}.<主機名稱>
 此連線方式只能在實驗室網路裡使用。手動安裝方式請見資料夾裡的 README。
+需要有實驗室主機的登入權限；看不到資料夾或登不進主機時，請找管理者。
 
 【有問題找誰】
 管理者：{admin_contact}
