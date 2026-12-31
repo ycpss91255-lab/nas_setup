@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
-D=/repo/radius/client
-CA=/repo/radius/client/test/fixtures/test-ca.pem
+D="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+CA="$BATS_TEST_DIRNAME/fixtures/test-ca.pem"
 
 setup_file() {
     export KIT="$BATS_FILE_TMPDIR/kit"
