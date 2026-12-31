@@ -74,7 +74,7 @@ class Session(ShareLinks):
 
 
 def read_lines(path):
-    with open(path) as source:
+    with open(path, encoding="utf-8") as source:
         return source.read().splitlines()
 
 
@@ -120,7 +120,7 @@ def password_file(path, create=False):
 
 def shares():
     config = configparser.ConfigParser(interpolation=None, strict=False)
-    with open(SMB_CONF) as source:
+    with open(SMB_CONF, encoding="utf-8") as source:
         config.read_file(source)
     return config
 
