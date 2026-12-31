@@ -65,7 +65,7 @@ read_hosts() {
         col && $col ~ /^`[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z0-9-]+`$/ {
             gsub(/^`|`$/, "", $1)
             gsub(/`/, "", $col)
-            if ($1 ~ /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/ && !seen[$col]++) print $1, $col
+            if ($1 ~ /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/ && !seen[tolower($col)]++) print $1, $col
         }
     ' < "$GUIDE"
 }
@@ -113,17 +113,26 @@ prepare_key() {
         mkdir -p "$HOME/.ssh"
         ssh-keygen -t ed25519 -f "$KEY"
     fi
+    IDENTITY="$KEY"
+    [[ "$KEY" != *' '* ]] || IDENTITY="\"$KEY\""
+    PUBLIC_KEY="$(LC_ALL=C awk '
+        NR > 1 { exit 1 }
+        END {
+            if (NR != 1 || /PRIVATE KEY/ || !/^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+\/=]+( .*)?$/) exit 1
+            print
+        }
+    ' < "$KEY.pub")" || die "公鑰格式錯誤:$KEY.pub"
 }
 
 write_config() {
-    local short host tmp identity="$KEY" include='Include config.d/*.conf'
+    local short host tmp include='Include config.d/*.conf'
     mkdir -p "$HOME/.ssh/config.d"
     chmod 700 "$HOME/.ssh" "$HOME/.ssh/config.d"
-    [[ "$identity" != *' '* ]] || identity="\"$KEY\""
     while read -r short host; do
         printf 'Host %s %s\n    HostName %s\n    User %s\n    IdentityFile %s\n    IdentitiesOnly yes\n\n' \
-            "$short" "$host" "$host" "$NAME" "$identity"
+            "$short" "$host" "$host" "$NAME" "$IDENTITY"
     done <<< "$HOSTS" > "$LAB"
+    chmod 600 "$LAB"
     touch "$CONFIG"
     chmod 600 "$CONFIG"
     if [ "$(head -n 1 "$CONFIG")" != "$include" ]; then
@@ -138,36 +147,48 @@ INSTALL="$(cat <<'REMOTE'
 set -e
 umask 077
 mkdir -p ~/.ssh
-touch ~/.ssh/authorized_keys
-IFS= read -r k
-grep -qxF "$k" ~/.ssh/authorized_keys || printf '%s\n' "$k" >> ~/.ssh/authorized_keys
+file="$HOME/.ssh/authorized_keys"
+touch "$file"
+IFS= read -r k || [ -n "$k" ]
+if grep -qxF -e "$k" "$file"; then
+    exit 0
+else
+    [ "$?" -eq 1 ] || exit 1
+fi
+if [ -s "$file" ]; then
+    last=$(tail -c 1 "$file")
+    [ -z "$last" ] || printf '\n' >> "$file"
+fi
+printf '%s\n' "$k" >> "$file"
 REMOTE
 )"
 
 REMOVE="$(cat <<'REMOTE'
 set -e
 umask 077
-IFS= read -r k
+IFS= read -r k || [ -n "$k" ]
 file="$HOME/.ssh/authorized_keys"
 [ -f "$file" ] || exit 0
 tmp=$(mktemp "$file.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
-grep -vxF "$k" "$file" > "$tmp" || [ "$?" -eq 1 ]
+grep -vxF -e "$k" "$file" > "$tmp" || [ "$?" -eq 1 ]
 chmod 600 "$tmp"
 mv "$tmp" "$file"
 REMOTE
 )"
 
 update_host() {
-    local dest="$NAME@$1"
-    if [ "$ACTION" = remove ]; then
-        ssh -o NumberOfPasswordPrompts=1 "$dest" "$REMOVE" < "$KEY.pub"
-    elif ssh -o BatchMode=yes -o IdentitiesOnly=yes -i "$KEY" "$dest" true < /dev/null; then
-        echo "已設定 $1"
-    else
-        ssh -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=keyboard-interactive,password \
-            "$dest" "$INSTALL" < "$KEY.pub"
+    local dest="$NAME@$1" remote="$REMOVE"
+    if [ "$ACTION" = setup ]; then
+        if ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o "IdentityFile=$IDENTITY" \
+            -o PreferredAuthentications=publickey "$dest" true < /dev/null; then
+            echo "已設定 $1"
+            return 0
+        fi
+        remote="$INSTALL"
     fi
+    ssh -F /dev/null -o PreferredAuthentications=password -o KbdInteractiveAuthentication=no \
+        -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 "$dest" "$remote" <<< "$PUBLIC_KEY"
 }
 
 parse "$@"
