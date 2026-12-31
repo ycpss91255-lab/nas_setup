@@ -42,8 +42,15 @@ while IFS= read -r line || [[ -n $line ]]; do
 
     for threshold in 30 15; do
         key="$line|$threshold"
-        [[ -f $state ]] && grep -Fxq -- "$key" "$state" && continue
+        rc=1
+        if [[ -f $state ]]; then
+            rc=0
+            grep -Fxq -- "$key" "$state" || rc=$?
+        fi
+        (( rc == 0 )) && continue
+        (( rc == 1 )) || exit 1
         if (( days >= 0 && days <= threshold && (threshold == 15 || days > 15) )); then
+            printf '\n' >> "$state" || exit 1
             if send_reminder "$name expires on $expiry ($days days left)."; then
                 printf '%s\n' "$key" >> "$state"
             fi
