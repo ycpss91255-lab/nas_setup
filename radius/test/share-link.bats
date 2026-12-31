@@ -183,10 +183,21 @@ if func == "get_share_link":
     if (nas / "created-elsewhere").exists():
         path = "/lab/其他/資料"
     expiry = int(time.time()) + int(params["day"]) * 86400
-    rows.append(dict(ssid=sid, link_name=name, filename=path, expire_time=expiry,
-                     download_link=host, access_code=code, option=option))
-    db.write_text(json.dumps(rows, ensure_ascii=False))
+    if (nas / "return-existing").exists():
+        sid, host = rows[0]["ssid"], rows[0]["download_link"]
+    else:
+        rows.append(dict(ssid=sid, link_name=name, filename=path, expire_time=expiry,
+                         download_link=host, access_code=code, option=option))
     links = [dict(ssid=sid, filename=path, link_url=host)]
+    if (nas / "two-new-links").exists():
+        sid2 = uuid.uuid4().hex
+        host2 = "https://share.example.net/smartshare/" + sid2
+        rows.append(dict(ssid=sid2, link_name=name, filename=path, expire_time=expiry,
+                         download_link=host2, access_code=code, option=option))
+        links.append(dict(ssid=sid2, filename=path, link_url=host2))
+    db.write_text(json.dumps(rows, ensure_ascii=False))
+    if (nas / "url-of-existing").exists():
+        host = links[0]["link_url"] = rows[0]["download_link"]
     if (nas / "upload-option").exists():
         option = 3
     if (nas / "wrong-filename").exists():
@@ -204,10 +215,15 @@ if func == "get_share_link":
         expiry = 1
     if (nas / "expire-wrong-days").exists():
         expiry += 86400
-    respond(dict(status=1, ssid=top, host=host, protocol="https", link_name=name,
+    reply = dict(status=1, ssid=top, host=host, protocol="https", link_name=name,
                  port="", multiple=0, option=option, expire_time=expiry, total=1,
                  creator="admin", count=0, limit=0, misc="00000001",
-                 links=links))
+                 links=links)
+    if (nas / "top-ssid-missing").exists():
+        del reply["ssid"]
+    if (nas / "top-ssid-bad").exists():
+        reply["ssid"] = "bad"
+    respond(reply)
 if func == "get_share_list":
     if (nas / "list-fail-after-delete").exists() and (nas / "deleted").exists():
         respond({"status": 0})
@@ -556,8 +572,15 @@ EOF
     [[ "$output" != *password-file* ]]
 }
 
-@test "密碼檔權限 644 也能建立" {
-    chmod 644 "$T/password"
+@test "密碼檔權限不是 600 或 400 時不連線" {
+    for mode in 644 640 604 700; do
+        chmod "$mode" "$T/password"
+        run share create 王小明
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"密碼檔權限必須是 600 或 400"* ]]
+        [ ! -e "$T/log/ssh" ]
+    done
+    chmod 400 "$T/password"
     create_one
 }
 
@@ -814,4 +837,59 @@ check_other_expiry() {
     [ "$status" -ne 0 ]
     [[ "$(cat "$REQ")" != *get_share_link* ]]
     logged_out
+}
+
+@test "建立回應缺少頂層 ssid 時仍撤回 links 裡新建的連結" {
+    check_create_rollback top-ssid-missing
+}
+
+@test "建立回應的頂層 ssid 格式錯誤時仍撤回 links 裡新建的連結" {
+    check_create_rollback top-ssid-bad
+}
+
+@test "建立回應有兩條不同的新連結時全部撤回" {
+    check_create_rollback two-new-links
+    [ "$(grep -c 'func=delete_share' "$REQ")" -ge 2 ]
+}
+
+@test "建立回應回傳既有連結時不算建立成功也不刪除它" {
+    seed 1
+    existing=$(printf '%032x' 1)
+    touch "$N/return-existing"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"已建立"* ]]
+    [[ "$output" != *"$(cat "$N/created-code")"* ]]
+    if grep -E "func=delete_share.* ssids=$existing( |$)" "$REQ"; then
+        return 1
+    fi
+    python3 - "$N/links.json" "$existing" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+assert [row["ssid"] for row in rows] == [sys.argv[2]]
+PY
+    [ ! -s "$DB" ]
+    sleep 0.5
+    if grep -F 'create to=王小明 ssid=' "$T/syslog" | grep -v 'status='; then
+        return 1
+    fi
+}
+
+@test "建立回應的網址指向既有連結時撤回新連結且不交出網址" {
+    seed 1
+    existing=$(printf '%032x' 1)
+    touch "$N/url-of-existing"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"網址:"* ]]
+    grep -q 'func=delete_share' "$REQ"
+    if grep -E "func=delete_share.* ssids=$existing( |$)" "$REQ"; then
+        return 1
+    fi
+    python3 - "$N/links.json" "$existing" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+assert [row["ssid"] for row in rows] == [sys.argv[2]]
+PY
+    [ ! -s "$DB" ]
 }
