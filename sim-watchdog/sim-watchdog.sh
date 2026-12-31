@@ -22,6 +22,7 @@ SECONDS=0
 now=${SW_NOW:-$(date +%s)}
 STATE_DIR=${STATE_DIR:-$INSTALL_DIR/state}
 state=$STATE_DIR/state
+pending=$STATE_DIR/pending-mail
 lock=$STATE_DIR/lock
 cookies=$STATE_DIR/cookies
 mkdir -p "$STATE_DIR"
@@ -30,18 +31,33 @@ if ! mkdir "$lock" 2>/dev/null; then
     (( now - modified > 300 )) || exit 0
     rmdir "$lock" && mkdir "$lock" || exit 0
 fi
-trap 'rm -f "$cookies" "$state.new"; rmdir "$lock"' EXIT
+trap 'rm -f "$cookies" "$state.new" "$pending.new"; rmdir "$lock"' EXIT
 umask 077
 
-say() {
-    local pri=133
-    if [[ $1 == err ]]; then pri=131; fi
-    if [[ -n $SYSLOG_HOST ]] && {
-        printf '<%d>%s %s sim-watchdog: %s\n' "$pri" "$(date '+%b %e %H:%M:%S')" "$(hostname)" "$2" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"
-    } 2>/dev/null; then
-        return 0
+send() {
+    local pri=133 sender timer result=0
+    if [[ -z $SYSLOG_HOST ]]; then
+        logger -t sim-watchdog -p "local0.$1" -- "$2"
+        return $?
     fi
-    logger -t sim-watchdog -p "local0.$1" -- "$2" || :
+    if [[ $1 == err ]]; then pri=131; fi
+    {
+        printf '<%d>%s %s sim-watchdog: %s\n' "$pri" "$(date '+%b %e %H:%M:%S')" "$(hostname)" "$2" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"
+    } >/dev/null 2>&1 &
+    sender=$!
+    { sleep 2; kill "$sender"; } >/dev/null 2>&1 &
+    timer=$!
+    wait "$sender" 2>/dev/null || result=$?
+    kill "$timer" 2>/dev/null || :
+    wait "$timer" 2>/dev/null || :
+    return "$result"
+}
+
+say() {
+    if ! send "$@" && [[ -n $SYSLOG_HOST ]]; then
+        logger -t sim-watchdog -p "local0.$1" -- "$2" || :
+    fi
+    return 0
 }
 
 fmt() {
@@ -61,12 +77,11 @@ record() {
 }
 
 online() {
-    local ip answer
+    local ip
     for ip in $PING_TARGETS; do
         if ping -c 1 -W 3 "$ip" >/dev/null 2>&1; then return 0; fi
     done
-    answer=$(dig "@$DNS_SERVER" +time=3 +tries=1 +short A "$DNS_NAME") || return 1
-    awk -F '[.]' '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $1<=255 && $2<=255 && $3<=255 && $4<=255 { ok=1 } END { exit !ok }' <<< "$answer"
+    return 1
 }
 
 save_state() {
@@ -100,22 +115,33 @@ api() {
     curl -sk -g --max-time "$seconds" -b "$cookies" -H "CSRFToken: $session" "$@" "$ROUTER_URL/cgi-bin/$path" </dev/null
 }
 
+capture() {
+    local first
+    if ! api 8 "$1" -f > "$2" || ! IFS= read -r -n 1 first < "$2" || [[ $first != '{' ]]; then
+        rm -f "$2"
+    fi
+}
+
 snapshot() {
-    local stamp dir oid log
+    local stamp dir oid log failed=
+    local oids="cellwan_status cellwan_band cellwan_wait_state cellwan_mgmt status"
     stamp=$(date -d "@$now" +%Y%m%d-%H%M%S)
     dir=$OUTAGE_DIR/$stamp
     if ! { mkdir -p "$OUTAGE_DIR" && mkdir -m 700 "$dir"; }; then
         say notice "failed to create $dir"
         return 0
     fi
-    for oid in cellwan_status cellwan_band cellwan_wait_state cellwan_mgmt status; do
-        api 8 "DAL?oid=$oid" > "$dir/$oid.json" || say notice "failed to save $oid" &
+    for oid in $oids; do
+        capture "DAL?oid=$oid" "$dir/$oid.json" &
     done
     log='Log?action=GET_LOG&oid=RDM_OID_LOG_CLASSIFY'
-    api 8 "$log&iid=[1,0,0,0,0,0]" > "$dir/system-log.json" || say notice 'failed to save system log' &
-    api 8 "$log&iid=[2,0,0,0,0,0]" > "$dir/security-log.json" || say notice 'failed to save security log' &
+    capture "$log&iid=[1,0,0,0,0,0]" "$dir/system-log.json" &
+    capture "$log&iid=[2,0,0,0,0,0]" "$dir/security-log.json" &
     wait
-    say notice "saved router state to $dir"
+    for oid in $oids system-log security-log; do
+        if [[ ! -f $dir/$oid.json ]]; then failed="$failed $oid"; fi
+    done
+    say notice "saved router state to $dir${failed:+, failed:$failed}"
 }
 
 clear_event() {
@@ -137,7 +163,8 @@ recover() {
         up_checks=$((up_checks + 1))
         (( up_checks >= RECOVER_CHECKS )) || return 0
         msg="Lab uplink was down from $(fmt "$down_since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
-        say err "$msg"
+        printf '%s\n' "$msg" > "$pending.new"
+        mv -f "$pending.new" "$pending"
         append_event "$msg"
     elif [[ -n $down_since ]]; then
         say notice "uplink recovered after $((now - down_since)) seconds, no action needed"
@@ -199,6 +226,7 @@ outage() {
         return 0
     }
     snapshot
+    now=${SW_NOW:-$(date +%s)}
     attempts=${attempts:+$attempts,}$now
     handled=$((handled + 1))
     reboot_at=$now
@@ -224,7 +252,14 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
         say notice 'monitoring gap exceeded 180 seconds, restarting outage timer'
     fi
     last_tick=$now
-    if online; then recover; else outage; fi
+    if online; then
+        recover
+        if [[ -f $pending ]] && send err "$(<"$pending")"; then
+            rm -f "$pending"
+        fi
+    else
+        outage
+    fi
     save_state
     if (( i + 1 >= CHECKS_PER_RUN || SECONDS + CHECK_INTERVAL >= 60 )); then break; fi
     remaining=$((CHECK_INTERVAL - (SECONDS - check_start)))
