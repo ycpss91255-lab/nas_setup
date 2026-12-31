@@ -1338,7 +1338,7 @@ EOF
 }
 
 rename_fixture() {
-    helper_mode
+    if [ "${1:-helper}" = helper ]; then helper_mode; fi
     withlist
     sed -i '/node-01\.lab\.example$/s/$/ ip.lab.node-01/' "$T/nas/lab.hosts"
     ssh_file="$HOME/.ssh/config.d/02-lab.conf"
@@ -1400,7 +1400,7 @@ PY
     ahh rename node-01 node-03
     before="$(rename_snapshot)"
     run ahh rename node-01 node-03
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
     [ "$(rename_snapshot)" = "$before" ]
 }
 
@@ -1466,4 +1466,81 @@ REQUESTS
 
 @test "add-host:rename 刪除成功但小幫手回報逾時要加回舊名" {
     assert_del_rollback timeout
+}
+
+api_rename_fixture() {
+    rename_fixture api
+    sed '/^    for item in data.get("reserved_ip", \[\]):/a\        if item["device_name"] == "node-03" and ("node-01" in open(CONF).read() or os.getenv("FAIL_NEW")):\n            print(json.dumps([{"err_code":"-2","desc":os.getenv("REASON","duplicate MAC")}]))\n            return' /repo/network/test/fake-qts.py > "$T/qts.py"
+    sed -i "s|/repo/network/test/fake-qts.py|$T/qts.py|" "$T/bin/curl"
+}
+
+@test "add-host:api rename 重複 MAC 後刪舊加新" {
+    api_rename_fixture
+    run ah rename node-01 node-03
+    [ "$status" -eq 0 ]
+    reservations_for node-03
+    grep -q '^combo DELETE eth0 node-01 ' "$T/log/qts"
+    grep -q '^combo POST eth0 node-03 ' "$T/log/qts"
+}
+
+@test "add-host:api rename 刪舊後新增失敗加回原保留" {
+    api_rename_fixture
+    export FAIL_NEW=1
+    run ah rename node-01 node-03
+    [ "$status" -ne 0 ]
+    grep -q '^combo DELETE eth0 node-01 ' "$T/log/qts"
+    grep -q '^combo POST eth0 node-01 ' "$T/log/qts"
+    reservations_for node-01
+}
+
+@test "add-host:api rename 一般拒絕不得刪除" {
+    api_rename_fixture
+    export REASON="permission denied"
+    run ah rename node-01 node-03
+    [ "$status" -ne 0 ]
+    if grep -q '^combo DELETE' "$T/log/qts"; then false; fi
+    reservations_for node-01
+}
+
+@test "add-host:rename 第二次新增與讀回都失敗仍要加回" {
+    rename_fixture
+    export DEL_FAULT=read
+    sed -i 's/\[ -n "${DEL_FAULT:-}" \]/false/' "$T/bin/ssh"
+    sed -i '/^exec python3/i if grep -q node-03 "${!#}"; then touch "$T/after-del"; exit 1; fi' "$T/bin/qs_util"
+    run ahh rename node-01 node-03
+    [ "$status" -ne 0 ]
+    [ -f "$T/fault-injected" ]
+    grep -q '^add node-01 ' "$T/log/requests"
+    reservations_for node-01
+}
+
+@test "add-host:rename DHCP 進行時 SSH 尚未修改，中斷後兩筆皆無可復原" {
+    rename_fixture
+    sed -i '/^exec python3/i if grep -q node-03 "${!#}"; then exit 1; fi' "$T/bin/qs_util"
+    cp "$ssh_file" "$T/original"
+    run ahh rename node-01 node-03
+    [ "$status" -ne 0 ]
+    [ -s "$T/backup/rename-host/node-01-node-03.state" ]
+    sed -i '/^if grep -q node-03/d' "$T/bin/qs_util"
+    sed -i 's/{"Device_name":"node-01"[^}]*},//;s/,{"Device_name":"node-01"[^}]*}//' "$T/nas/nm_dhcpd.conf"
+    sed -i '/^host 192.0.2.21 {/,/^}/d' "$T/nas/dhcpd_eth0.conf"
+    sed -i '/^exec python3/i cp "$HOME/.ssh/config.d/02-lab.conf" "$T/during"' "$T/bin/qs_util"
+    run ahh rename node-01 node-03
+    [ "$status" -eq 0 ]
+    cmp "$T/original" "$T/during"
+    reservations_for node-03
+    diff -u "$T/expected.conf" "$ssh_file"
+}
+
+@test "add-host:rename 續跑比對首次記錄的 ssh -G" {
+    rename_fixture
+    sed -i '/^exec python3/i if grep -q node-03 "${!#}"; then exit 1; fi' "$T/bin/qs_util"
+    run ahh rename node-01 node-03
+    [ "$status" -ne 0 ]
+    sed -i '/^if grep -q node-03/d' "$T/bin/qs_util"
+    sed -i 's|~/.ssh/key/lab-admin|~/.ssh/key/other|' "$ssh_file"
+    run ahh rename node-01 node-03
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh -G"* ]]
+    grep -q node-01 "$ssh_file"
 }

@@ -8,6 +8,9 @@ setup() {
     export ROOT="$T/src" CONF="$BATS_TEST_TMPDIR/rename-host.conf"
     mkdir -p "$HOME/.ssh" "$N/secrets" "$R/etc" "$G/.git" "$G/history" "$ROOT/onboard" "$ROOT/monitor/zabbix" "$T/conf"
     if [ -f /repo/onboard/rename-host.sh ]; then cp /repo/onboard/rename-host.sh "$ROOT/onboard/"; fi
+    mkdir -p "$ROOT/network"
+    if [ -f /repo/network/rename_state.py ]; then cp /repo/network/rename_state.py "$ROOT/network/"; fi
+    export STATE="$T/backups/rename-host/node-1-node-2.state"
     touch "$ROOT/monitor/zabbix/zabbix-rename-host.py"
     printf 'node-1\n' | tee "$R/etc/hostname" "$R/mdns" "$N/zabbix" > "$N/dhcp"
     printf '192.0.2.21 node-1.lab.example ip.lab.node-1\n' > "$N/dns"
@@ -108,7 +111,8 @@ esac'
     stub sudo '[ "$TTY" = yes ] || exit 1
 export AS_ROOT=yes
 exec "$@"'
-    stub ssh 'export TTY=no
+    stub ssh 'if [ "$1" = -G ]; then echo "user alice"; exit 0; fi
+export TTY=no
 while [[ "$1" == -* ]]; do
     case "$1" in
         -t|-tt) TTY=yes; shift ;;
@@ -180,10 +184,11 @@ case "$1" in
             echo update >> "$T/events"
             echo node-2 > "$N/zabbix"
         fi
-        echo "host=$(cat "$N/zabbix") hostid=731"
+        echo "host=$(cat "$N/zabbix") hostid=${FAKE_ID:-731}"
         echo "{\$NODE_EXPORTER_HOST}=$(cat "$N/exporter")" ;;
     start)
         [ "$*" = "start -a zabbix-setup" ] || exit 2
+        [ ! -f "$T/interrupt" ] || exit 1
         echo start >> "$T/events"
         grep -q node-2 "$N/nodes.yml" && grep -q node-2 "$N/access" || exit 1
         echo node-2.lab.example > "$N/exporter"
@@ -354,7 +359,7 @@ no_changes() {
     if grep -E '^git .*\b(commit|push)\b' "$T/log/calls"; then false; fi
 }
 
-@test "改名:重跑可用新名連線，檔案與主機狀態不再變更" {
+@test "改名:成功後沒有狀態檔就拒絕再次改名" {
     apply_name
     before="$(snapshot)"
     : > "$T/events"
@@ -362,9 +367,9 @@ no_changes() {
     touch "$T/new-only"
     run apply_name
     echo "$output"
-    [ "$status" -eq 0 ]
-    [ "$(snapshot)" = "$before" ]
-    grep -E '^ssh .*node-2( |$)' "$T/log/calls"
+    [ "$status" -ne 0 ]
+    [ ! -e "$STATE" ]
+    no_changes
     if grep -Ex 'network|update|mv' "$T/events"; then false; fi
 }
 
@@ -400,7 +405,10 @@ no_changes() {
 }
 
 @test "改名:檔案已改但 NODE_EXPORTER_HOST 仍指向舊名要補跑 setup" {
-    apply_name
+    touch "$T/interrupt"
+    run apply_name
+    [ "$status" -ne 0 ]
+    rm "$T/interrupt"
     echo node-1.lab.example > "$N/exporter"
     touch "$T/prior-success"
     : > "$T/events"
@@ -512,8 +520,10 @@ YAML
 
 @test "改名:rsyslog 執行中才重啟" {
     host_files
+    touch "$T/interrupt"
     run apply_name
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ]
+    rm "$T/interrupt"
     [ "$(grep -cx restart "$T/events")" -eq 1 ]
     rm "$T/active"
     : > "$T/events"
@@ -573,4 +583,89 @@ YAML
     [ "$status" -eq 0 ]
     [ "$(grep -cx network "$T/events")" -eq 1 ]
     [ ! -e "$BACKUP" ]
+}
+
+@test "改名:access 保留字不可作為新舊名稱" {
+    before="$(snapshot)"
+    for word in super -; do
+        for pair in "node-1 $word" "$word node-2"; do
+            read -r from to <<< "$pair"
+            run bash "$ROOT/onboard/rename-host.sh" here "$from" "$to" --config "$CONF" --yes
+            [ "$status" -ne 0 ]
+            [[ "$output" == *access* ]]
+            [ ! -s "$T/log/calls" ]
+            no_changes
+        done
+    done
+}
+
+@test "改名:四種新名已有不同金鑰時兩份 known_hosts 都不能改" {
+    for alias in node-2 node-2.lab.example ip.lab.node-2 lab.node-2; do
+        cp "$HOME/.ssh/known_hosts" "$HOME/.ssh/known_hosts.old"
+        echo "$alias ssh-ed25519 AAAAother" >> "$HOME/.ssh/known_hosts.old"
+        before="$(snapshot)"
+        run apply_name
+        [ "$status" -ne 0 ]
+        [[ "$output" == *known_hosts*金鑰* ]]
+        no_changes
+    done
+}
+
+interrupt_setup() {
+    touch "$T/interrupt"
+    run apply_name
+    [ "$status" -ne 0 ]
+    grep -q node-2 "$N/access"
+    grep -qx node-2 "$N/zabbix"
+    rm "$T/interrupt"
+    : > "$T/events"
+}
+
+@test "改名:固定 IP 且有上次成功紀錄，中斷後仍須執行 setup" {
+    sed -i s/node-1.lab.example/192.0.2.21/ "$N/nodes.yml"
+    echo 192.0.2.21 > "$N/exporter"
+    touch "$T/prior-success"
+    interrupt_setup
+    [ "$(stat -c %a "$STATE")" = 600 ]
+    for field in node-1 node-2 731 192.0.2.21 02:00:00:00:01:01 zabbix-setup; do
+        grep -Fq "$field" "$STATE"
+    done
+    touch "$T/new-only"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [ "$(grep -cx start "$T/events")" = 1 ]
+    [ ! -e "$STATE" ]
+}
+
+@test "改名:續跑拒絕不同 hostid、MAC 或 IP" {
+    interrupt_setup
+    export FAKE_ID=852
+    run apply_name
+    [ "$status" -ne 0 ]
+    [[ "$output" == *hostid* ]]
+    unset FAKE_ID
+    cp "$N/nm.conf" "$T/orig"
+    for change in s/01:01/01:09/ s/192.0.2.21/192.0.2.99/; do
+        sed "$change" "$T/orig" > "$N/nm.conf"
+        run apply_name
+        [ "$status" -ne 0 ]
+    done
+    if grep -Ex 'tty|start|mv' "$T/events"; then false; fi
+}
+
+@test "改名:check 拒絕缺少新名、DNS IP 不符與重複保留" {
+    apply_name
+    for file in "$HOME/config" "$HOME/list" "$N/nodes.yml" "$N/access" "$N/dns" "$N/nm.conf"; do
+        cp "$file" "$T/save"
+        case "$file" in
+            */dns) sed -i s/192.0.2.21/192.0.2.99/ "$file" ;;
+            */nm.conf) sed -i -E 's/\[(\{.*\})\]/[\1,\1]/' "$file" ;;
+            *) : > "$file" ;;
+        esac
+        run rename_host check
+        echo "$file $output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *缺少* || "$output" == *舊名仍在* ]]
+        mv "$T/save" "$file"
+    done
 }
