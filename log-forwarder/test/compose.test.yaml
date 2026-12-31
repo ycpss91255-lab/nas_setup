@@ -9,7 +9,7 @@ services:
     environment:
       SYSLOG_HOST: 192.0.2.1
       INCLUDE_PROJECTS: ${INCLUDE_PROJECTS}
-      ROUTER_IP: 192.0.2.3
+      ROUTER_IP: "192.0.2.3,192.0.2.5=sim-1"
     volumes: !override
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - /etc/localtime:/etc/localtime:ro
