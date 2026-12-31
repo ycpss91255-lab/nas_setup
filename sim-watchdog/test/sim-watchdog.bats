@@ -610,3 +610,14 @@ EOF
         grep -F 'local0.notice' "$S/syslog.log" | grep -F "$key"
     done
 }
+
+@test "SYSLOG_HOST 空白時保留待寄的恢復信" {
+    sed -i 's/^SYSLOG_HOST=.*/SYSLOG_HOST=/' "$S/conf"
+    echo up > "$S/net"
+    mail 0 90 1 > "$S/install/state/pending-mail"
+    cp "$S/install/state/pending-mail" "$S/pending.orig"
+    for t in 0 15 30; do
+        run run_at "$t"
+    done
+    cmp "$S/pending.orig" "$S/install/state/pending-mail"
+}
