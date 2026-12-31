@@ -327,6 +327,29 @@ F
     [ "$status" -ne 0 ]
     cmp /etc/rsyslog.d/90-nas-syslog.conf "$S/old.conf"
     rsyslog_running
+    ! grep -qE '^restart( |$)' "$S/calls" || false
+}
+
+@test "還原舊設定失敗時保留備份並報錯，不重新啟動 rsyslog" {
+    prepare_upgrade
+    cat > "$S/cp" <<'F'
+#!/bin/bash
+for a in "$@"; do :; done
+[ "$a" != /etc/rsyslog.d/90-nas-syslog.conf ] || exit 1
+exec /bin/cp "$@"
+F
+    chmod +x "$S/cp"
+    wrap_first_service_op 'exit 1'
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"; cat "$S/first-op" "$S/calls"
+    [ "$status" -ne 0 ]
+    ! grep -qE '^restart( |$)' "$S/calls" || false
+    rsyslog_running
+    kept=0
+    for f in $(printf '%s\n' "$output" | grep -oE '/[A-Za-z0-9._/-]+'); do
+        if [ -f "$f" ] && cmp -s "$f" "$S/old.conf"; then kept=1; rm -f "$f"; fi
+    done
+    [ "$kept" -eq 1 ]
 }
 
 @test "白名單檔不存在時中止，不寫設定" {
