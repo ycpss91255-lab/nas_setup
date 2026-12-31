@@ -42,12 +42,16 @@ refused() {
     refused
 }
 
-@test "sim:已切到 SIM 閘道時單獨執行 uplink.sh、corp-route.sh 的 here 也拒絕" {
+@test "sim:已切到 SIM 閘道時單獨執行各模組的 here 也拒絕" {
     dummy_ifaces; host_stubs; applied_routes; sim_applied
-    run bash /repo/jump/uplink.sh here --config "$CONF"
-    refused
-    run bash /repo/jump/corp-route.sh here --config "$CONF"
-    refused
+    set_conf ADMIN_USER admin-user
+    for m in egress guard split corp-route uplink corp-dns admin-sshd; do
+        run bash "/repo/jump/$m.sh" here --config "$CONF"
+        refused
+    done
+    [ ! -e "$R/etc/ssh/sshd_config.d/50-admin-user.conf" ]
+    [ ! -e "$R/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf" ]
+    if nft list tables | grep -q lab_; then false; fi
 }
 
 @test "sim:已切到 SIM 閘道時 check、load、confirm、remove 照常執行" {

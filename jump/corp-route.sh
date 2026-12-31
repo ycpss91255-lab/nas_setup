@@ -2,7 +2,6 @@
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-JUMP_FILES+=" corp-route.sh"
 
 corp_route_usage() {
     cat <<'TXT'
@@ -150,7 +149,7 @@ corp_route_main() {
     [ $# -gt 0 ] && shift
     case "$cmd" in
         here)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             nmcli -g connection.id connection show "$CORP_CON" >/dev/null 2>&1 || die "找不到 NetworkManager 連線 $CORP_CON"
@@ -163,9 +162,9 @@ corp_route_main() {
             corp_route_src_up
             corp_route_post_check
             log "公司側 netplan 已套用" ;;
-        check) parse "$@"; load_config; corp_route_check; return "$RC" ;;
+        check) parse "$@"; module_opts; load_config; corp_route_check; return "$RC" ;;
         remove)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             bk="$(readlink -f "$STATE/backup" 2>/dev/null || true)"
             rm -f "$SRC_DISPATCHER" "$NETPLAN_FILE"
@@ -174,7 +173,7 @@ corp_route_main() {
             corp_route_flush
             log "已移除公司側 netplan 與來源規則" ;;
         render)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ -n "$OUT" ] || die "要給 --out"
             mkdir -p "$OUT"; corp_route_render "$OUT"; corp_route_render_units "$OUT"
             log "已產生到 $OUT" ;;

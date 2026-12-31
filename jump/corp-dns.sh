@@ -2,7 +2,6 @@
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-JUMP_FILES+=" corp-dns.sh"
 
 corp_dns_usage() {
     cat <<'TXT'
@@ -55,21 +54,22 @@ corp_dns_main() {
     [ $# -gt 0 ] && shift
     case "$cmd" in
         here)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
+            sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             tmp="$(mktemp -d)"; TMPD="$tmp"
             trap 'rm -rf "$TMPD"' EXIT
             corp_dns_render "$tmp"
             corp_dns_install "$tmp"
             log "已安裝 $DNS_FILE(實驗室連線下次啟用時生效)" ;;
-        check) parse "$@"; load_config; corp_dns_check; return "$RC" ;;
+        check) parse "$@"; module_opts; load_config; corp_dns_check; return "$RC" ;;
         remove)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             rm -f "$DNS_FILE"
             log "已移除 $DNS_FILE" ;;
         render)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ -n "$OUT" ] || die "要給 --out"
             mkdir -p "$OUT"; corp_dns_render "$OUT"
             log "已產生到 $OUT" ;;

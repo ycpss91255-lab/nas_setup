@@ -82,3 +82,35 @@ copy_jump() {
     [ "$status" -eq 0 ]
     calls | grep -q 'systemctl enable lab-egress.service lab-guard.service lab-split.service'
 }
+
+@test "setup:--corp-nets 缺值或格式錯誤時在任何修改前停止,不會吃掉 --dry-run" {
+    dummy_ifaces; host_stubs; applied_routes
+    for a in "--corp-nets --dry-run" "--corp-nets" "--corp-nets x;y"; do
+        run bash /repo/jump/setup.sh here --config "$CONF" $a
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"--corp-nets"* ]]
+    done
+    [ ! -e "$R/etc/nftables.d/lab-egress.nft" ]
+    if calls | grep -qE 'nmcli connection (modify|up)|systemd-run'; then false; fi
+}
+
+@test "setup:dry-run 時 sshd drop-in 還不存在,只預覽 corp-ssh 不失敗" {
+    dummy_ifaces; host_stubs; applied_routes
+    set_conf ADMIN_USER admin-user
+    run bash /repo/jump/setup.sh here --config "$CONF" --corp-nets any --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"會執行 corp-ssh.sh install"* ]]
+    [[ "$output" != *"已套用"* ]]
+}
+
+@test "setup:mdns-lab remove 失敗時仍還原網路,結束碼非零" {
+    dummy_ifaces; host_stubs; applied_routes; copy_jump
+    bash "$T/jump/setup.sh" here --config "$CONF"
+    printf '#!/bin/bash\nexit 3\n' > "$T/jump/mdns-lab.sh"
+    run bash "$T/jump/setup.sh" remove --config "$CONF"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"mdns-lab remove 失敗"* ]]
+    if nft list table inet lab_split 2>/dev/null; then false; fi
+    [ ! -e "$R/etc/netplan/60-lab-split.yaml" ]
+}

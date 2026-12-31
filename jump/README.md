@@ -46,11 +46,11 @@
 
 ## 模組
 
-模組都在 `jump/`,共用的設定讀取、依 `LAB_MAC` 找網卡、備份與安裝檔案放在 `jump/lib/common.sh`(只被載入,不單獨執行)。每個模組可以單獨執行,也可以被 `setup.sh` 載入後呼叫;單獨執行時讀同一份設定檔(`--config`),沒有自動還原計時器。
+模組都在 `jump/`,共用的設定讀取、依 `LAB_MAC` 找網卡、備份與安裝檔案放在 `jump/lib/common.sh`(只被載入,不單獨執行)。每個模組可以單獨執行,也可以被 `setup.sh` 載入後呼叫;單獨執行時讀同一份設定檔(`--config`),沒有自動還原計時器,也不接受 `--dry-run`、`--takeover`、`--full`(要預覽用 `render` 或 `setup.sh here --dry-run`)。
 
 | 模組 | here | check | remove |
 |---|---|---|---|
-| `egress.sh` | 安裝並載入 `lab_egress`、`lab_failsafe` 規則與服務 | `lab_egress` 已載入 | 停用並移除 `lab_egress`、`lab_failsafe`、服務與規則檔(含 `lab-split.service`,等於 `remove --full` 的這一段) |
+| `egress.sh` | 安裝並載入 `lab_egress`、`lab_failsafe` 規則與服務 | `lab_egress` 已載入 | 停用並移除 `lab_egress`、`lab_failsafe`、服務與規則檔(`lab-split.service` 留著;整體 `remove --full` 才會一起刪) |
 | `guard.sh` | 安裝並載入 `lab_guard` 與服務 | `lab_guard` 已載入 | 停用並移除 `lab_guard`(公司側與上行入站不再被擋) |
 | `split.sh` | 安裝 `lab-split.service`、dispatcher 與整個模組目錄,載入 `lab_split`;另有 `load`(服務與 dispatcher 用) | 找得到實驗室網卡;`lab_split` 用到實驗室網卡與上行;實驗室轉送的一般流量經上行 | 停用 `lab-split.service`,移除 `lab_split` 與 dispatcher |
 | `corp-route.sh` | 安裝公司側 netplan 與來源路由 dispatcher,套用 netplan | 公司網段、有 mark 的流量經公司側;來源規則、fwmark 規則存在 | 移除 netplan 檔與 dispatcher,改回備份的 netplan,清掉規則與路由表 |
@@ -112,12 +112,12 @@ sudo bash jump/setup.sh confirm
 
 - `here` 的核心步驟和 `split-routing.sh here` 完全相同(見[使用](#使用)):先排 `ROLLBACK_MIN` 分鐘後的自動還原,依序 egress → guard → corp-route → uplink → split → corp-dns → admin-sshd,任一檢查失敗立刻還原。
 - 核心步驟完成後才做:
-  - `corp-ssh.sh install`:`ADMIN_USER` 是 `none` 時跳過。公司來源用 `--corp-nets any` 或逗號分隔的網段;沒給時沿用 `/etc/lab-corp-ssh.conf` 的設定,兩者都沒有就跳過並提示。安裝不改變目前的 `allow`/`deny`。
+  - `corp-ssh.sh install`:`ADMIN_USER` 是 `none` 時跳過。公司來源用 `--corp-nets any` 或逗號分隔的網段;沒給時沿用 `/etc/lab-corp-ssh.conf` 的設定,兩者都沒有就跳過並提示;格式不對時在任何修改之前就停止。安裝不改變目前的 `allow`/`deny`。`--dry-run` 時 sshd drop-in 還沒安裝,只列出會執行的指令。
   - `mdns-lab.sh here`:`jump/` 裡沒有 `mdns-lab.sh` 時跳過並提示。
   - 這兩步失敗時結束碼非零,但不還原網路設定;自動還原計時器也只還原核心步驟,不會動到 corp-ssh 與 mDNS。
-- **已切到 SIM 閘道時拒絕執行。** `/var/lib/lab-split/jump-gw-state` 存在(`jump-gateway.sh apply` 之後,含已 `confirm`)時,`setup.sh here`、`split-routing.sh here`、單獨的 `uplink.sh here` 與 `corp-route.sh here` 都會停止(含 `--dry-run`)。先執行 `jump-gateway.sh rollback` 再重跑。`check`、`load`、`confirm`、`remove` 不受影響。
+- **已切到 SIM 閘道時拒絕執行。** `/var/lib/lab-split/jump-gw-state` 存在(`jump-gateway.sh apply` 之後,含已 `confirm`)時,`setup.sh here`、`split-routing.sh here` 與每個模組單獨的 `here` 都會停止(含 `--dry-run`)。先執行 `jump-gateway.sh rollback` 再重跑。這個連結已失效時 `rollback` 不會刪它,確認已不在 SIM 閘道後手動刪除。`check`、`load`、`confirm`、`remove` 不受影響。
 - `check` 印出核心檢查,有 `mdns-lab.sh` 時接著跑它的 `check`。
-- `remove` 先執行 `mdns-lab.sh remove`(有的話),再做和 `split-routing.sh remove` 相同的還原。corp-ssh 不會被移除。
+- `remove` 先執行 `mdns-lab.sh remove`(有的話,失敗只警告、結束碼非零,仍繼續),再做和 `split-routing.sh remove` 相同的還原。corp-ssh 不會被移除。
 - `split-routing.sh` 的 `here`、`check`、`remove` 只做核心步驟,不會帶出 corp-ssh 與 mDNS。
 
 ## 使用
@@ -341,7 +341,7 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - `split-routing.bats`:設定檢查、`render` 內容與 `nft -c`、依 MAC 找網卡與 `lab.conf`、重疊檢查、dnsmasq 公司網域寫入 `corp_dyn` 與其他名稱 REFUSED、`here`/`check`/`remove`/`confirm`(nmcli、netplan、systemctl、systemd-run、resolvectl 用替身)。
 - `forward.bats`:容器內用 netns 模擬實驗室、上行、公司三側,公司側與上行都回應同一個「外部」位址,用公司側的計數器判斷有沒有漏出去。
 - `mdns-lab.bats`:`mdns-lab.sh` 的安裝順序(先停止並遮蔽、設定好才啟用)、冪等、換掉舊的 `allow-interfaces`、安裝或重啟失敗後重跑、`restart-pending`、runtime 遮蔽、`check` 的 NG 情況(含讀不到 multicast 群組)、`remove`(apt、dpkg-query、systemctl 用替身，網卡用 dummy)。
-- `characterize.bats`:特徵測試。用固定設定跑 `render`、`here`、`check`、`confirm`、`remove`、dry-run、失敗還原、接手舊版、`load`,把輸出、結束碼、呼叫的指令順序與 `$SR_ROOT` 下的檔案和 `test/golden/` 逐字比對。golden 由拆模組前的 `split-routing.sh` 產生;唯一調整是 `here` 前段 `lab-guard.nft` 的安裝順序(仍在任何套用之前)。`/usr/local/lib/lab-split/` 底下的模組檔不比對,另外驗證安裝的副本能自己執行 `load` 與 `remove`。
+- `characterize.bats`:特徵測試。用固定設定跑 `render`、`here`、`check`、`confirm`、`remove`、dry-run、失敗還原、接手舊版、`load`,把輸出、結束碼、呼叫的指令順序與 `$SR_ROOT` 下的檔案和 `test/golden/` 逐字比對。golden 全部由拆模組前的 `split-routing.sh` 產生,沒有手動修改;另含套用途中指令失敗、預設路由不符、`lab_split` 載入失敗的還原。`/usr/local/lib/lab-split/` 底下的模組檔不和 golden 比對,改成逐檔和 repo 比對,並驗證安裝的副本能自己執行 `load` 與 `remove`。
 - `modules.bats`:shellcheck、各模組 render 合起來和 `split-routing.sh render` 相同、各模組單獨的 `here`/`check`/`remove`。
 - `setup.bats`:`setup.sh` 的 dry-run、呼叫 corp-ssh 與 mdns-lab 的時機、`remove` 順序。
 - `sim-guard.bats`:已切到 SIM 閘道時 `here` 拒絕執行,`check`、`load`、`confirm`、`remove` 照常。

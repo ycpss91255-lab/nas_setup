@@ -53,10 +53,12 @@ M=/repo/jump
     [ ! -e "$R/etc/nftables.d/lab-guard.nft" ]
     run bash "$M/guard.sh" check --config "$CONF"
     [ "$status" -ne 0 ]
+    printf 'x\n' > "$R/etc/systemd/system/lab-split.service"
     run bash "$M/egress.sh" remove --config "$CONF"
     [ "$status" -eq 0 ]
     if nft list table inet lab_egress 2>/dev/null; then false; fi
     [ ! -e "$R/etc/systemd/system/lab-egress.service" ]
+    [ -e "$R/etc/systemd/system/lab-split.service" ]
 }
 
 @test "modules:split 單獨 here 安裝整個模組目錄並載入 lab_split,remove 移除" {
@@ -67,6 +69,13 @@ M=/repo/jump
     nft list table inet lab_split | grep -q '"labx0"'
     [ -x "$R/usr/local/lib/lab-split/split-routing.sh" ]
     [ -s "$R/usr/local/lib/lab-split/split.sh" ]
+    for f in setup.sh lib/common.sh egress.sh guard.sh corp-route.sh uplink.sh corp-dns.sh admin-sshd.sh; do
+        cmp "/repo/jump/$f" "$R/usr/local/lib/lab-split/$f"
+    done
+    nft delete table inet lab_split
+    run bash "$R/usr/local/lib/lab-split/split-routing.sh" load --config "$R/etc/lab-split/split-routing.conf"
+    [ "$status" -eq 0 ]
+    nft list table inet lab_split | grep -q '"labx0"'
     run bash "$M/split.sh" remove --config "$CONF"
     [ "$status" -eq 0 ]
     if nft list table inet lab_split 2>/dev/null; then false; fi
@@ -115,4 +124,22 @@ M=/repo/jump
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"OK fwmark 0x20000000 → table 217"* ]]
+}
+
+@test "modules:單獨執行時 --dry-run、--takeover、--full 在修改前就停止" {
+    host_stubs
+    set_conf ADMIN_USER admin-user
+    mkdir -p "$R/etc/ssh/sshd_config.d"
+    echo keep > "$R/etc/ssh/sshd_config.d/50-admin-user.conf"
+    for m in egress guard split corp-route uplink corp-dns admin-sshd; do
+        for a in --dry-run --takeover --full; do
+            run bash "$M/$m.sh" remove --config "$CONF" "$a"
+            [ "$status" -ne 0 ]
+        done
+        run bash "$M/$m.sh" here --config "$CONF" --dry-run
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"--dry-run"* ]]
+    done
+    [ "$(cat "$R/etc/ssh/sshd_config.d/50-admin-user.conf")" = keep ]
+    if calls | grep -qE 'systemctl|nmcli connection'; then false; fi
 }

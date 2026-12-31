@@ -2,7 +2,6 @@
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-JUMP_FILES+=" split.sh"
 
 split_usage() {
     cat <<'TXT'
@@ -163,7 +162,8 @@ split_main() {
     [ $# -gt 0 ] && shift
     case "$cmd" in
         here)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
+            sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             lab="$(find_lab_if)"
             tmp="$(mktemp -d)"; TMPD="$tmp"
@@ -177,17 +177,17 @@ split_main() {
             ( split_load ) || die "載入 lab_split 失敗"
             split_start "$lab"
             log "lab_split 已載入($lab)" ;;
-        check) parse "$@"; load_config; split_check; split_check_forward; return "$RC" ;;
+        check) parse "$@"; module_opts; load_config; split_check; split_check_forward; return "$RC" ;;
         remove)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             split_stop
             rm -f "$DISPATCHER" "$RUN_NFT"
             split_lab_up
             log "已移除 lab_split" ;;
-        load) parse "$@"; load_config; split_load ;;
+        load) parse "$@"; module_opts; load_config; split_load ;;
         render)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ -n "$OUT" ] || die "要給 --out"
             mkdir -p "$OUT"; split_render "$OUT" "$LAB_IF"; split_render_units "$OUT"
             log "已產生到 $OUT" ;;

@@ -1,7 +1,7 @@
 [ -z "${JUMP_COMMON:-}" ] || return 0
 JUMP_COMMON=1
 JUMP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
-JUMP_FILES="lib/common.sh"
+JUMP_FILES="lib/common.sh egress.sh guard.sh split.sh corp-route.sh uplink.sh corp-dns.sh admin-sshd.sh setup.sh"
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
@@ -228,8 +228,13 @@ save_state() {
 
 sim_guard() {
     if [ -e "$STATE/jump-gw-state" ] || [ -L "$STATE/jump-gw-state" ]; then
-        die "已切到 SIM 閘道($STATE/jump-gw-state 存在),here 會把預設路由與公司側 netplan 改回熱點上行的設定。先執行 jump-gateway.sh rollback 再重跑"
+        die "已切到 SIM 閘道($STATE/jump-gw-state 存在),here 會把預設路由與公司側 netplan 改回熱點上行的設定。先執行 jump-gateway.sh rollback 再重跑;連結已失效時 rollback 不會刪它,確認已不在 SIM 閘道後手動刪除這個連結"
     fi
+}
+
+module_opts() {
+    [ "$DRY" -eq 0 ] || die "模組單獨執行不支援 --dry-run,要預覽請用 render 或 setup.sh here --dry-run"
+    [ "$TAKEOVER" -eq 0 ] && [ "$FULL" -eq 0 ] || die "--takeover、--full 只給 setup.sh 與 split-routing.sh 用"
 }
 
 install_tree() {

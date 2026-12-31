@@ -2,7 +2,6 @@
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-JUMP_FILES+=" guard.sh"
 
 guard_usage() {
     cat <<'TXT'
@@ -62,9 +61,17 @@ guard_nft_check() {
     nft -c -f "$1/lab-guard.nft" || die "lab-guard.nft 沒有通過 nft -c"
 }
 
-guard_install() {
+guard_install_rule() {
     put "$1/lab-guard.nft" "$NFT_DIR/lab-guard.nft" 0644
+}
+
+guard_install_unit() {
     put "$1/lab-guard.service" "$UNIT_DIR/lab-guard.service" 0644
+}
+
+guard_install() {
+    guard_install_rule "$1"
+    guard_install_unit "$1"
 }
 
 guard_apply() {
@@ -89,7 +96,8 @@ guard_main() {
     [ $# -gt 0 ] && shift
     case "$cmd" in
         here)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
+            sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             tmp="$(mktemp -d)"; TMPD="$tmp"
             trap 'rm -rf "$TMPD"' EXIT
@@ -99,14 +107,14 @@ guard_main() {
             systemctl daemon-reload
             guard_apply
             log "lab_guard 已載入" ;;
-        check) parse "$@"; load_config; guard_check; return "$RC" ;;
+        check) parse "$@"; module_opts; load_config; guard_check; return "$RC" ;;
         remove)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             guard_remove
             log "已移除 lab_guard" ;;
         render)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ -n "$OUT" ] || die "要給 --out"
             mkdir -p "$OUT"; guard_render "$OUT"; guard_render_units "$OUT"
             log "已產生到 $OUT" ;;

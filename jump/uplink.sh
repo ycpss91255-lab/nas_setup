@@ -2,7 +2,6 @@
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-JUMP_FILES+=" uplink.sh"
 
 uplink_usage() {
     cat <<'TXT'
@@ -92,7 +91,7 @@ uplink_main() {
     [ $# -gt 0 ] && shift
     case "$cmd" in
         here)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             uplink_require_connected
@@ -102,9 +101,9 @@ uplink_main() {
             uplink_apply
             uplink_post_check
             log "上行 $UPLINK_CON 已設為預設路由(metric $UPLINK_METRIC)、DNS $UPLINK_DNS" ;;
-        check) parse "$@"; load_config; uplink_check_route; uplink_check_dns; return "$RC" ;;
+        check) parse "$@"; module_opts; load_config; uplink_check_route; uplink_check_dns; return "$RC" ;;
         remove)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             bk="$(readlink -f "$STATE/backup" 2>/dev/null || true)"
             uplink_load_state "$bk"
@@ -112,7 +111,7 @@ uplink_main() {
             uplink_up
             log "已把 $UPLINK_CON 改回原設定"
             return "$REMOVE_RC" ;;
-        uplink-check) parse "$@"; load_config; uplink_overlap ;;
+        uplink-check) parse "$@"; module_opts; load_config; uplink_overlap ;;
         -h|--help|help) uplink_usage 0 ;;
         *) uplink_usage ;;
     esac

@@ -9,7 +9,6 @@ set -euo pipefail
 . "$JUMP_DIR/uplink.sh"
 . "$JUMP_DIR/corp-dns.sh"
 . "$JUMP_DIR/admin-sshd.sh"
-JUMP_FILES+=" setup.sh"
 
 setup_usage() {
     cat <<'TXT'
@@ -54,8 +53,9 @@ takeover_legacy() {
 render_all() {
     local dir="$1"
     mkdir -p "$dir"
-    egress_render "$dir"
+    render_egress > "$dir/lab-egress.nft"
     guard_render "$dir"
+    render_failsafe > "$dir/lab-egress-failsafe.nft"
     split_render "$dir" "${2:-}"
     corp_route_render "$dir"
     corp_dns_render "$dir"
@@ -113,8 +113,11 @@ cmd_here() {
     save_state
     install_tree
     put "$CONFIG" "$ETC_CONF" 0600
-    egress_install "$tmp"
-    guard_install "$tmp"
+    egress_install_rule "$tmp"
+    guard_install_rule "$tmp"
+    egress_install_failsafe "$tmp"
+    egress_install_units "$tmp"
+    guard_install_unit "$tmp"
     split_install "$tmp"
     corp_route_install "$tmp"
     systemctl daemon-reload
@@ -220,7 +223,15 @@ setup_corp_ssh() {
     fi
     set -- install --corp-if "$CORP_IF" --corp-nets "$nets" --admin-user "$ADMIN_USER" --lab-net "$LAB_NET"
     [ -z "$dropin" ] || set -- "$@" --sshd-dropin "$dropin"
-    [ "$DRY" -eq 0 ] || set -- "$@" --dry-run
+    if [ "$DRY" -eq 1 ]; then
+        if [ ! -e "$R${dropin:-/etc/ssh/sshd_config.d/50-$ADMIN_USER.conf}" ]; then
+            log "會執行 corp-ssh.sh $*(sshd drop-in 由 here 安裝後才能預覽)"
+            return 0
+        fi
+        set -- "$@" --dry-run
+        bash "$JUMP_DIR/corp-ssh.sh" "$@" || die "corp-ssh 預覽失敗"
+        return 0
+    fi
     log "corp-ssh:安裝或更新 lab-corp-ssh(不改變目前的 allow/deny)"
     bash "$JUMP_DIR/corp-ssh.sh" "$@" || die "corp-ssh 安裝失敗;網路設定已套用,還原計時器仍在"
 }
@@ -235,7 +246,7 @@ setup_mdns() {
         log "會執行 mdns-lab.sh $1 --config $CONFIG"
         return 0
     fi
-    bash "$m" "$1" --config "$CONFIG" || die "mdns-lab $1 失敗"
+    bash "$m" "$1" --config "$CONFIG"
 }
 
 setup_main() {
@@ -244,7 +255,8 @@ setup_main() {
     [ $# -gt 0 ] && shift
     while [ $# -gt 0 ]; do
         if [ "$1" = --corp-nets ] && [ "$cmd" = here ]; then
-            CORP_SSH_NETS_ARG="${2:?}"; shift 2
+            [ $# -ge 2 ] && [[ "$2" == any || "$2" =~ ^[0-9][0-9./,]*$ ]] || die "--corp-nets 要接 any 或逗號分隔的 IPv4 網段"
+            CORP_SSH_NETS_ARG="$2"; shift 2
         else
             rest+=("$1"); shift
         fi
@@ -255,7 +267,7 @@ setup_main() {
             parse "$@"; load_config
             cmd_here
             setup_corp_ssh
-            setup_mdns here ;;
+            setup_mdns here || die "mdns-lab here 失敗;網路設定已套用,還原計時器仍在" ;;
         check)
             parse "$@"; load_config
             a=0
@@ -265,8 +277,10 @@ setup_main() {
         remove)
             parse "$@"; load_config
             [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-            setup_mdns remove
-            cmd_remove ;;
+            a=0
+            setup_mdns remove || { warn "mdns-lab remove 失敗,繼續還原網路設定"; a=1; }
+            cmd_remove || a=1
+            return "$a" ;;
         confirm) parse "$@"; cmd_confirm ;;
         -h|--help|help) setup_usage 0 ;;
         *) setup_usage ;;

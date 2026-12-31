@@ -2,7 +2,6 @@
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-JUMP_FILES+=" admin-sshd.sh"
 
 admin_sshd_usage() {
     cat <<'TXT'
@@ -67,11 +66,12 @@ admin_sshd_main() {
     [ $# -gt 0 ] && shift
     case "$cmd" in
         here|check|remove)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             ! is_none "$ADMIN_USER" || die "設定檔的 ADMIN_USER 是 none,沒有 drop-in" ;;
     esac
     case "$cmd" in
         here)
+            sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             tmp="$(mktemp -d)"; TMPD="$tmp"
             trap 'rm -rf "$TMPD"' EXIT
@@ -85,7 +85,7 @@ admin_sshd_main() {
             systemctl reload ssh 2>/dev/null || systemctl reload sshd
             log "已移除 $SSHD_DIR/50-$ADMIN_USER.conf" ;;
         render)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ -n "$OUT" ] || die "要給 --out"
             mkdir -p "$OUT"; admin_sshd_render "$OUT"
             log "已產生到 $OUT" ;;

@@ -2,7 +2,6 @@
 set -euo pipefail
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-JUMP_FILES+=" egress.sh"
 
 egress_usage() {
     cat <<'TXT'
@@ -16,7 +15,7 @@ egress_usage() {
 
   here    安裝 lab-egress.nft、lab-egress-failsafe.nft 與服務,載入 lab_egress,移除備援 table
   check   lab_egress 已載入
-  remove  停用並移除 lab_egress、lab_failsafe、服務與規則檔(含 lab-split.service)
+  remove  停用並移除 lab_egress、lab_failsafe、服務與規則檔
   render  只產生檔案到目錄
 TXT
     exit "${1:-1}"
@@ -126,11 +125,23 @@ egress_nft_check() {
     for f in lab-egress.nft lab-egress-failsafe.nft; do nft -c -f "$1/$f" || die "$f 沒有通過 nft -c"; done
 }
 
-egress_install() {
+egress_install_rule() {
     put "$1/lab-egress.nft" "$NFT_DIR/lab-egress.nft" 0644
+}
+
+egress_install_failsafe() {
     put "$1/lab-egress-failsafe.nft" "$NFT_DIR/lab-egress-failsafe.nft" 0644
+}
+
+egress_install_units() {
     put "$1/lab-egress.service" "$UNIT_DIR/lab-egress.service" 0644
     put "$1/lab-egress-failsafe.service" "$UNIT_DIR/lab-egress-failsafe.service" 0644
+}
+
+egress_install() {
+    egress_install_rule "$1"
+    egress_install_failsafe "$1"
+    egress_install_units "$1"
 }
 
 egress_apply() {
@@ -154,6 +165,15 @@ egress_remove_full() {
     try systemctl daemon-reload
 }
 
+egress_remove() {
+    try systemctl stop lab-egress.service
+    try systemctl disable lab-egress.service
+    try nft delete table inet lab_egress
+    try nft delete table inet lab_failsafe
+    rm -f "$UNIT_DIR/lab-egress.service" "$NFT_DIR/lab-egress.nft" "$UNIT_DIR/lab-egress-failsafe.service" "$NFT_DIR/lab-egress-failsafe.nft"
+    try systemctl daemon-reload
+}
+
 egress_keep() {
     if ! nft list table inet lab_egress >/dev/null 2>&1 && [ -r "$NFT_DIR/lab-egress.nft" ]; then
         nft -f "$NFT_DIR/lab-egress.nft" >/dev/null 2>&1 || warn "lab_egress 載入失敗"
@@ -170,7 +190,8 @@ egress_main() {
     [ $# -gt 0 ] && shift
     case "$cmd" in
         here)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
+            sim_guard
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
             tmp="$(mktemp -d)"; TMPD="$tmp"
             trap 'rm -rf "$TMPD"' EXIT
@@ -181,14 +202,14 @@ egress_main() {
             egress_apply
             egress_assert_loaded
             log "lab_egress 已載入" ;;
-        check) parse "$@"; load_config; egress_check; return "$RC" ;;
+        check) parse "$@"; module_opts; load_config; egress_check; return "$RC" ;;
         remove)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-            egress_remove_full
+            egress_remove
             log "已移除 lab_egress 與 lab_failsafe" ;;
         render)
-            parse "$@"; load_config
+            parse "$@"; module_opts; load_config
             [ -n "$OUT" ] || die "要給 --out"
             mkdir -p "$OUT"; egress_render "$OUT"; egress_render_units "$OUT"
             log "已產生到 $OUT" ;;
