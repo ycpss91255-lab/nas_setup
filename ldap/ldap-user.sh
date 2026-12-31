@@ -6,8 +6,8 @@ usage() {
 用法:bash ldap-user.sh [共用選項] <子命令> [參數]
 
 管理 NAS 上的 LDAP 帳號與群組成員。在自己的電腦上執行(要有 ldap-utils、python3),
-用 LDAP 管理員帳號直接改 NAS 的 LDAP。新增帳號請用這支，不要用 QTS 網頁的「建立使用者」
-(實測會讓 NAS 的 LDAP 伺服器被停用)。
+用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號，需要腳本化
+或批次處理時用這支。
 
 子命令
   add       --user 帳號 [--group 群組,...] [--password-file 檔案]
@@ -405,7 +405,7 @@ do_del() {
     [ -z "$(vals dn <<< "$ge")" ] || die "${name} 還在某些群組裡(可能同時有人加入),沒有刪除帳號;重跑 del"
     ld ldapdelete "$dn" || die "刪除帳號失敗(已移出群組，備份在 ${f})"
     log "完成：已刪除 ${name}(uid ${uidn})。NAS 家目錄沒有動"
-    log "節點上的家目錄、linger 等請用 cleanup-ldap-user.sh 清除;rootless docker 的 /etc/subuid、/etc/subgid 那一行與 /var/lib/rootless-docker/${uidn} 目前要手動刪除"
+    log "節點上的家目錄、linger、rootless docker 等殘留請用 cleanup-ldap-user.sh 清除"
 }
 
 do_passwd() {

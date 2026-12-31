@@ -5,7 +5,7 @@
 - **server(NAS 上的 Zabbix)**:部署、權限、畫面、資料保留都在 [`zabbix/README.md`](zabbix/README.md)。
 - **client(每台機器)**:這份文件。
 
-## 目錄
+## 大綱
 
 - [架構](#架構)
 - [client:每台機器的 node-exporter](#client每台機器的-node-exporter)
@@ -37,17 +37,19 @@
 
 ## client:每台機器的 node-exporter
 
-新節點用 `ldap/install-all.sh` 的話,第 5 步就會裝好,不用另外跑。已經設定好的機器單獨裝:
+新節點使用 [`onboard/new-host.sh`](../onboard/README.md#一個指令上線) 時，`monitor` 步驟會安裝 node-exporter，跳過該步驟的類別除外。既有主機可單獨安裝。
 
 ```sh
 bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ```
 
 - 能用 SSH key 登入就直接用,不行才問密碼;sudo 用同一個密碼。
-- 目標機器要有 docker;登入帳號要能用 docker(docker 群組、`ldap/install-docker-access.sh` 設定過,或能 sudo)。
+- 目標機器要有 docker;登入帳號要能用 rootful docker(本機 docker 群組或能 sudo)。腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`,所以 LDAP 帳號登入時不會裝進自己的 rootless daemon。
 - 確認之前不會改任何機器(加 `-y` 跳過確認)。
 - 重跑不會重複安裝;換版本後重跑會換掉舊容器。
 - 容器用主機的 UTS namespace(`--uts=host`),主機改名後 Zabbix 的「System name」直接跟著變。沒有 `--uts=host` 的舊容器(`docker inspect -f '{{.HostConfig.UTSMode}}' nas-node-exporter` 是空的)hostname 停在建立當時，重跑腳本會換掉。
+- 不查詢 NFS 掛載(`/mnt/nas/*`):NAS 停機時查詢會卡住。NAS 的容量在 NAS 上看,不由節點回報。之前裝的節點重跑腳本就會換成新設定。
+  - 腳本的 `FS_EXCLUDE` 是 v1.13.1 的預設值加上 `nfs`、`nfs4`,會取代預設值。換版本時用 `--help` 對照新的預設值一起更新。
 - 要讀主機上的自訂指標檔(textfile collector,`*.prom`)時加 `--textfile-dir <主機上的絕對路徑>`(或環境變數 `NODE_EXPORTER_TEXTFILE_DIR`),容器以 `--collector.textfile.directory=/host<路徑>` 啟動。
   - 重跑沒給這個參數時，沿用現有容器的 textfile 目錄，不會被拿掉。
   - 要拿掉:`remove-node-exporter.sh` 後再裝一次。
@@ -55,6 +57,19 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 - 裝完照[加減機器](#加減機器)把這台加進 Zabbix。
 
 在機器上直接執行:`bash install-node-exporter.sh here`;只看狀態:`bash install-node-exporter.sh check`。
+
+直接用 `install-node-exporter.sh --host` 或 `ldap/install-all.sh` 時，目標機器仍依 tag 自行拉取映像檔。
+
+### 升級 node-exporter
+
+1. 用 `docker buildx imagetools inspect prom/node-exporter:<新版>` 查出 `linux/amd64` 和 `linux/arm64` 各自的 manifest digest。
+2. 在儲存庫根目錄，將 `<架構>` 分別換成 `amd64`、`arm64`，填入對應的 digest，產生兩個 lock 檔。指令失敗時會留下空檔，用 `git checkout` 還原後重做。
+
+   ```bash
+   bash tools/stage-image.sh lock --platform linux/<架構> prom/node-exporter:<新版>@sha256:<摘要> > monitor/client/images-<架構>.lock
+   ```
+
+3. 將 `client/install-node-exporter.sh` 的 `IMAGE` 改成相同的 `prom/node-exporter:<新版>`。
 
 ## GPU
 

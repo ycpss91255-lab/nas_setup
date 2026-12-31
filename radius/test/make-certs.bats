@@ -10,9 +10,16 @@ setup() {
     mkdir "$T/bin"
     cat > "$T/bin/docker" <<'EOF'
 #!/bin/bash
+if [ "$1" = info ]; then
+    [ "$2 $3" = '-f {{.SecurityOptions}}' ] || { echo "unexpected info args: $*" >&2; exit 1; }
+    [ "${FAKE_INFO_FAIL:-0}" = 1 ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+    [ "${FAKE_ROOTLESS:-0}" = 1 ] && echo '[name=seccomp,profile=builtin name=rootless name=cgroupns]' || echo '[name=seccomp,profile=builtin]'
+    exit 0
+fi
 vars=()
 while [ $# -gt 0 ]; do
     case "$1" in
+        -u) echo "$2" > "$DOCKER_USER_LOG"; shift 2 ;;
         -e) vars+=("$2"); shift 2 ;;
         -v) rm -f /out; ln -s "${2%%:*}" /out; shift 2 ;;
         -c) script="$2"; shift 2 ;;
@@ -40,6 +47,7 @@ EOF
     export FAIL_MV_DONE="$T/mv-failed"
     chmod +x "$T/bin/"*
     PATH="$T/bin:$PATH"
+    export DOCKER_USER_LOG="$T/docker-user"
     SETUP_DONE=1
 }
 
@@ -59,6 +67,11 @@ pair_matches() {
     [ "$(openssl x509 -in "$OUT/server.pem" -noout -pubkey)" = "$(openssl pkey -in "$OUT/server.key" -pubout)" ]
 }
 state() { (cd "$OUT" && sha256sum ./*); }
+
+fake_id() {
+    printf '#!/bin/bash\ncase "$1" in -u|-g) echo 1000000 ;; *) exec /usr/bin/id "$@" ;; esac\n' > "$T/bin/id"
+    chmod +x "$T/bin/id"
+}
 
 @test "產生的伺服器憑證由 CA 簽發，名稱、用途、私鑰都正確" {
     certs --name radius.example.com
@@ -157,4 +170,24 @@ state() { (cd "$OUT" && sha256sum ./*); }
     [ "$(cat /out/sentinel)" = keep ]
     [ "$(ls -A /out)" = sentinel ]
     rm -rf /out
+}
+
+@test "一般 docker:容器用執行者的 uid:gid" {
+    fake_id
+    certs
+    [ "$(cat "$DOCKER_USER_LOG")" = 1000000:1000000 ]
+}
+
+@test "rootless docker:容器用 0:0(對應回執行者),不用超出 userns 範圍的 uid" {
+    fake_id; FAKE_ROOTLESS=1 certs
+    [ "$(cat "$DOCKER_USER_LOG")" = 0:0 ]
+    [ -s "$OUT/server.pem" ]
+}
+
+@test "連不到 docker(docker info 失敗)時停止，不啟動容器" {
+    FAKE_INFO_FAIL=1 run certs
+    [ "$status" -ne 0 ]
+    [[ "$output" == *docker* ]]
+    [ ! -e "$DOCKER_USER_LOG" ]
+    [ ! -e "$OUT/server.pem" ]
 }

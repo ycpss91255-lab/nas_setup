@@ -6,6 +6,7 @@ services:
     restart: !override "no"
     environment:
       LDAP_HOST: "ldap"
+      LDAP_BIND_USER: "reader"
       CLIENT_IP: "${CLIENT_IP:-}"
       SYSLOG_HOST: "syslog"
     volumes: !override

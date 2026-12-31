@@ -15,7 +15,9 @@
 # 會做的事:
 #   - 停用 sssd
 #   - 從 /etc/nsswitch.conf 拿掉安裝時加的 sss(安裝前就有的、其他行都不動)
+#   - 拿掉 install-home-perms.sh 的 PAM 設定(有裝才拿)
 #   - 停用 PAM mkhomedir(只有當初是安裝腳本啟用的才停)
+#   - 停用並刪除 SSH 公鑰的離線期限檢查
 #   - 刪除 /etc/sudoers.d/90-ldap-groups
 #   - 刪除 /etc/sssd/sssd.conf(裡面有查詢帳號密碼)與 sssd 快取(含離線登入用的密碼雜湊);
 #     安裝前就有別的 sssd.conf 時還原它,原本有啟用 sssd 就重新啟用
@@ -40,6 +42,9 @@ SUDOERS_FILE="/etc/sudoers.d/90-ldap-groups"
 STATE_DIR="/var/lib/install-sssd-ldap"
 STATE_FILE="${STATE_DIR}/state"
 SSS_CACHE_DIRS=(/var/lib/sss/db /var/lib/sss/mc)
+KEY_CHECK="/usr/local/sbin/ldap-offline-key-check"
+KEY_PROFILE="/usr/share/pam-configs/ldap-offline-key"
+KEY_STAMPS="/var/lib/ldap-offline-key"
 
 ASSUME_YES=0
 ARG_HOSTS=()
@@ -73,8 +78,33 @@ valid_name() { [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]]; }
 
 # --- remove on THIS machine (root) ------------------------------------------
 is_managed() { head -n1 "$1" 2>/dev/null | grep -q '^# Managed by install-sssd-ldap\.sh'; }
+remove_key_check() {
+    local rc=0
+    grep -qF "$KEY_CHECK" /etc/pam.d/common-account 2>/dev/null || rc=$?
+    [ "$rc" -ne 1 ] || [ -e "$KEY_PROFILE" ] || [ -e "$KEY_CHECK" ] || { rm -rf "$KEY_STAMPS"; return 0; }
+    log "停用 SSH 公鑰的離線期限"
+    DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove ldap-offline-key || true
+    rc=0
+    grep -qF "$KEY_CHECK" /etc/pam.d/common-account || rc=$?
+    [ "$rc" -eq 1 ] || die "PAM 公鑰離線期限停用失敗(或讀不到 /etc/pam.d/common-account),停止;修好後再執行一次"
+    rm -f "$KEY_PROFILE" "$KEY_CHECK"
+    rm -rf "$KEY_STAMPS"
+}
+
+remove_home_perms() {
+    if [ -f /usr/share/pam-configs/nas-home-perms ]; then
+        log "拿掉 nas-home-perms(install-home-perms.sh)的 PAM 設定"
+        DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true
+    fi
+    ! grep -q nas-home-perms /etc/pam.d/common-session \
+        || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
+    rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
+}
+
 remove_here() {
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF here"
+    remove_key_check
+    remove_home_perms
     if [ ! -f "$STATE_FILE" ] && ! is_managed "$SSSD_CONF"; then
         log "$(hostname) 沒有安裝紀錄,也沒有 install-sssd-ldap.sh 寫的 $SSSD_CONF,不需要移除"
         return 0
@@ -127,6 +157,7 @@ remove_here() {
     for f in "$SSSD_CONF".bak-sssd-ldap-*; do
         if is_managed "$f"; then rm -f "$f"; fi
     done
+    if is_managed "${SSSD_CONF}.new"; then rm -f "${SSSD_CONF}.new"; fi
     while IFS= read -r f; do rm -f "$f"; done < <(grep '^/etc/nsswitch\.conf\.bak-sssd-ldap-' "$STATE_FILE" 2>/dev/null)
     if [ "$keep" -eq 0 ]; then
         log "刪除 $SSSD_CONF 與 sssd 快取"
@@ -151,7 +182,7 @@ remove_here() {
 
     rm -rf "$STATE_DIR"
     log "$(hostname) 移除完成。這個 LDAP 的使用者已無法登入;本機帳號不受影響。"
-    log "套件保留,要移除可執行:apt purge sssd sssd-ldap sssd-tools libnss-sss libpam-sss"
+    log "套件保留,要移除可執行:apt purge sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldb-tools"
     log "/home 底下 LDAP 使用者的家目錄沒有刪除。"
 }
 
@@ -160,7 +191,7 @@ cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }
