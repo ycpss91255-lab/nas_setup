@@ -35,15 +35,7 @@ TXT
 . "$JUMP_DIR/corp-route.sh"
 . "$JUMP_DIR/uplink.sh"
 . "$JUMP_DIR/corp-dns.sh"
-
-neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
-
-render_sshd() {
-    printf 'Match User %s\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' "$ADMIN_USER"
-    printf 'Match User %s Address *,%s\n    DenyUsers %s\n' "$ADMIN_USER" "$(neg "$LAB_NET")" "$ADMIN_USER"
-    printf 'Match User *,!%s Address *,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$LAB_NET")"
-    printf 'Match all\n    AllowTcpForwarding no\n    AllowStreamLocalForwarding no\n    AllowAgentForwarding no\n    PermitTunnel no\n    X11Forwarding no\n'
-}
+. "$JUMP_DIR/admin-sshd.sh"
 
 render_all() {
     local dir="$1"
@@ -53,7 +45,7 @@ render_all() {
     split_render "$dir" "${2:-}"
     corp_route_render "$dir"
     corp_dns_render "$dir"
-    is_none "$ADMIN_USER" || render_sshd > "$dir/sshd-50-$ADMIN_USER.conf"
+    admin_sshd_render "$dir"
     egress_render_units "$dir"
     guard_render_units "$dir"
     split_render_units "$dir"
@@ -93,19 +85,6 @@ post_checks() {
     corp_route_post_check
     corp_dns_wait
     corp_route_domain_check
-}
-
-install_sshd() {
-    local dst="$SSHD_DIR/50-$ADMIN_USER.conf" old="$TMPD/sshd-old.conf"
-    rm -f "$old"
-    [ ! -e "$dst" ] || cp -a "$dst" "$old"
-    put "$1" "$dst" 0644
-    if ! sshd -t -f "$SSHD_MAIN"; then
-        if [ -e "$old" ]; then cp -a "$old" "$dst"; else rm -f "$dst"; fi
-        apply_failed "sshd -t 檢查 $dst 失敗,已改回原本的 sshd 設定"
-    fi
-    systemctl reload ssh 2>/dev/null || systemctl reload sshd
-    log "sshd:$ADMIN_USER 只用 key;所有帳號只接受 $LAB_NET"
 }
 
 cmd_here() {
@@ -164,7 +143,7 @@ cmd_here() {
     ( split_load ) || apply_failed "載入 lab_split 失敗"
     split_start "$lab"
     corp_dns_install "$tmp"
-    is_none "$ADMIN_USER" || install_sshd "$tmp/sshd-50-$ADMIN_USER.conf"
+    admin_sshd_install "$tmp"
     trap - ERR
     split_reup
     log "完成。${ROLLBACK_MIN} 分鐘內驗證(check),沒問題執行 confirm,否則會自動還原"
