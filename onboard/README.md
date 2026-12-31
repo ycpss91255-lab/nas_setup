@@ -351,6 +351,8 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 `restore` 全部成功後會刪除記錄，下一輪 `here` 會重新記錄當時的設定。還原失敗時保留記錄，排除問題後可重試。沒有記錄表示本輪尚未修改任何可還原的項目，`restore` 會報錯並停止。
 
+透過遠端上線的機器沒有 repo，請先在該機器上取得與上線時相同版本的 `onboard/` 資料夾，再執行下列指令。
+
 | 在目標機器執行 | 還原範圍 |
 |---|---|
 | `sudo bash onboard/hostname.sh restore` | 原本的主機名稱、`/etc/hosts` 與 cloud-init 設定 |

@@ -59,7 +59,7 @@ fetch_key() (
     if [ "$got" != "$FPR" ]; then
         die "Docker 金鑰指紋不符(拿到 ${got:-空的},應該是 $FPR)"
     fi
-    cmp -s "$tmp" "$KEY" && return 0
+    cmp -s "$tmp" "$KEY" && [ "$(stat -Lc %a "$KEY")" = 644 ] && return 0
     state_keep "$KEY"
     install -m0755 -d "$(dirname "$KEY")"
     install -m0644 "$tmp" "$KEY"
@@ -99,7 +99,7 @@ here_main() {
             || die "安裝 ca-certificates、curl、gpg 失敗"
     fi
     fetch_key
-    if ! cmp -s "$SRC" <(sources_text); then
+    if ! cmp -s "$SRC" <(sources_text) || [ "$(stat -Lc %a "$SRC")" != 644 ]; then
         state_keep "$SRC"
         sources_text > "$SRC"
         chmod 0644 "$SRC"
