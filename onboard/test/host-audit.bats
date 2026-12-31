@@ -237,6 +237,19 @@ EOF
         [[ $seen == 3 ]]'
 }
 
+@test "hostaudit:互動 shell 開啟 set -e 時,追加歷史紀錄不會結束 shell" {
+    s here
+    run env HISTFILE="$T/history" bash --norc -ic '
+        unset PROMPT_COMMAND
+        . /etc/profile.d/nas-history.sh
+        set -e
+        false && :
+        eval "$PROMPT_COMMAND"
+        echo alive'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *alive* ]]
+}
+
 @test "hostaudit:重跑不重複加入 bashrc,移除時清理規則與轉送" {
     s here
     s here
