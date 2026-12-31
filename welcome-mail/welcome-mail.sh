@@ -10,11 +10,11 @@ required=(nas)
 users=()
 dry_run=
 if [[ $action == install ]]; then
-    required+=(syslog-host ldap-base ldap-uri nas-url ldap-ca-file ldap-password-file ldap-bind-user)
+    required+=(syslog-host ldap-base ldap-uri ldap-ca-file ldap-password-file ldap-bind-user share-user share-password-file share-path)
 fi
 while (($#)); do
     case "$1" in
-        --nas|--syslog-host|--ldap-base|--ldap-uri|--nas-url|--ldap-ca-file|--ldap-password-file|--ldap-bind-user)
+        --nas|--syslog-host|--ldap-base|--ldap-uri|--ldap-ca-file|--ldap-password-file|--ldap-bind-user|--share-user|--share-password-file|--share-path)
             [[ $# -ge 2 && $2 != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
             key=${1#--}
             key=${key^^}
@@ -59,6 +59,8 @@ case "$action" in
         [[ $LDAP_URI == ldaps://?* ]] || { echo "--ldap-uri requires ldaps://" >&2; exit 1; }
         [[ $LDAP_CA_FILE == /* && $LDAP_PASSWORD_FILE == /* ]] || exit 1
         [[ $LDAP_BIND_USER =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || { echo "Invalid --ldap-bind-user" >&2; exit 1; }
+        [[ $SHARE_USER =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || { echo "Invalid --share-user" >&2; exit 1; }
+        [[ $SHARE_PASSWORD_FILE == /* && $SHARE_PATH == /* ]] || exit 1
         files=(welcome.py template.txt Dockerfile compose.yaml)
         command="$setup
 umask 077
@@ -73,15 +75,17 @@ test -f /share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender
 test \"\$(stat -c %a /share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender)\" = 600
 test -f '$LDAP_CA_FILE'
 test -f '$LDAP_PASSWORD_FILE'
+test -f '$SHARE_PASSWORD_FILE'
+test \"\$(stat -L -c %a '$SHARE_PASSWORD_FILE')\" = 600
 tar -xf -
 docker compose up -d --build"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER; do
+        for key in SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
-        tar -cf - "${files[@]}" -C "$tmp" .env | remote "$command" ;;
+        tar -cf - "${files[@]}" -C ../radius share_link.py -C "$tmp" .env | remote "$command" ;;
     check)
         remote "$setup
 cd $dir
@@ -96,7 +100,7 @@ docker exec welcome-mail python3 -B welcome.py send$dry_run --$(printf " '%s'" "
         remote "$setup
 cd $dir
 docker compose down --rmi local
-rm -f welcome.py template.txt Dockerfile compose.yaml .env
+rm -f welcome.py share_link.py template.txt Dockerfile compose.yaml .env
 cd ..
 rmdir $dir/state $dir 2>/dev/null || true" ;;
 esac
