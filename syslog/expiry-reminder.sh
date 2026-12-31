@@ -50,9 +50,21 @@ while IFS= read -r line || [[ -n $line ]]; do
         (( rc == 0 )) && continue
         (( rc == 1 )) || exit 1
         if (( days >= 0 && days <= threshold && (threshold == 15 || days > 15) )); then
-            printf '\n' >> "$state" || exit 1
+            printf '\n#%s\n' "$key" >> "$state" || exit 1
             if send_reminder "$name expires on $expiry ($days days left)."; then
-                printf '%s\n' "$key" >> "$state"
+                "$py" - "$state" "$key" <<'PY' || exit 1
+import os
+import sys
+
+state, key = sys.argv[1:]
+with open(state, "r+b") as f:
+    pos = f.seek(-(len(os.fsencode(key)) + 2), os.SEEK_END)
+    if f.read(1) != b"#":
+        sys.exit(1)
+    f.seek(pos)
+    if f.write(b"\n") != 1:
+        sys.exit(1)
+PY
             fi
         fi
     done
