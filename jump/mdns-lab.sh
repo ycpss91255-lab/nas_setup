@@ -62,7 +62,8 @@ probe_name() {
     python3 - "$@" <<'PY'
 import ipaddress, socket, struct, sys, time
 name = sys.argv[1].lower().rstrip(".")
-srcs = sys.argv[2:]
+args = sys.argv[2:]
+srcs = list(zip(args[0::2], args[1::2]))
 def enc(n):
     return b"".join(bytes([len(p)]) + p.encode() for p in n.split(".")) + b"\0"
 def rname(d, o):
@@ -72,6 +73,8 @@ def rname(d, o):
         if l == 0:
             o += 1
             break
+        if l & 0xC0 in (0x40, 0x80):
+            raise ValueError
         if l & 0xC0 == 0xC0:
             hops += 1
             if hops > 32:
@@ -86,10 +89,12 @@ def rname(d, o):
 query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + enc(name) + struct.pack(">HH", 1, 1) + enc(name) + struct.pack(">HH", 28, 1)
 socks = []
 try:
-    for a in srcs:
+    if not srcs or len(args) % 2:
+        raise OSError("probe 需要成對的網卡與位址")
+    for ifname, a in srcs:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
-        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(a))
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, struct.pack("4s4si", bytes(4), socket.inet_aton(a), socket.if_nametoindex(ifname)))
         s.bind((a, 0))
         s.setblocking(False)
         socks.append(s)
@@ -144,7 +149,8 @@ PY
 name_taken_by() {
     local out mine a
     out="$(probe_name "$@")" || die "無法在區網查詢 $1 是否已被使用"
-    mine="$(ip -o addr show | awk '{split($4, a, "/"); print a[1]}')"
+    mine="$(ip -o addr show)" || die "無法讀取本機位址"
+    mine="$(awk '{split($4, a, "/"); print a[1]}' <<< "$mine")"
     while IFS= read -r a; do
         [ -n "$a" ] || continue
         grep -qxF -- "$a" <<< "$mine" || echo "$a"
@@ -154,7 +160,7 @@ name_taken_by() {
 ensure_name_free() {
     local name="$1" others
     shift
-    others="$(name_taken_by "$name" "$@")"
+    others="$(name_taken_by "$name" "$@")" || exit 1
     [ -z "$others" ] || die "$name 已被別台使用($(paste -sd' ' <<< "$others")),先排除名稱衝突再重跑"
 }
 
@@ -205,7 +211,7 @@ on_exit() {
 }
 
 cmd_here() {
-    local lab host out p u srcs missing=()
+    local lab host out a p u srcs pairs missing=()
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     lab="$(find_lab_if)"
     host="$(hostname)" || die "無法取得主機名"
@@ -213,7 +219,9 @@ cmd_here() {
     out="$(ip -o -4 addr show dev "$lab")" || die "無法讀取 $lab 的 IPv4 位址"
     mapfile -t srcs < <(awk '{split($4, a, "/"); print a[1]}' <<< "$out")
     [ "${#srcs[@]}" -gt 0 ] && [ -n "${srcs[0]}" ] || die "$lab 沒有 IPv4 位址，無法檢查 $host.local 是否已被使用"
-    ensure_name_free "$host.local" "${srcs[@]}"
+    pairs=()
+    for a in "${srcs[@]}"; do pairs+=("$lab" "$a"); done
+    ensure_name_free "$host.local" "${pairs[@]}"
     for p in "${PKGS[@]}"; do installed "$p" || missing+=("$p"); done
     trap on_exit EXIT
     if [ "${#missing[@]}" -gt 0 ]; then
