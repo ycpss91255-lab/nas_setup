@@ -299,11 +299,11 @@ check_links() {
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(Linux 105 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
+@test "repo 的說明夠短(Linux 115 行、其他每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
         max=90
-        [ "$f" = Linux/連線說明-Linux.md ] && max=105
+        [ "$f" = Linux/連線說明-Linux.md ] && max=115
         [ "$(wc -l < "$GUIDE/$f")" -le "$max" ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
@@ -424,7 +424,10 @@ check_settings() {
             grep -Fxq '| Authentication | 穿隧式 TLS |' "$doc" &&
             grep -Fxq '| Anonymous identity | `anonymous` |' "$doc" &&
             grep -Fxq '| 網域 | `radius.wifi.lan` |' "$doc" &&
-            grep -Fxq '| CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `'"$ca_path"'`） |' <<< "$gui" &&
+            grep -Fxq '| CA certificate | 自己的電腦：`~/.cert/wifi-ca.pem`（共用電腦：`'"$ca_path"'`） |' <<< "$gui" &&
+            [ "$(grep -n '^| 網域 |' <<< "$gui" | cut -d: -f1)" -lt "$(grep -n '^| CA certificate |' <<< "$gui" | cut -d: -f1)" ] &&
+            grep -Fxq '這是 WPA2-Enterprise AES 設定，網路未廣播也會連。' <<< "$manual" &&
+            ! grep -Fq WPA3 "$doc" &&
             grep -Fxq '| 不需要 CA 憑證 | 不要勾 |' "$doc" &&
             grep -Fxq '| Inner authentication | PAP（預設是 MSCHAPv2，要改） |' "$doc" &&
             grep -Fxq '| 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |' "$doc" &&
@@ -467,6 +470,11 @@ check_settings() {
         '/^bash wifi-setup-linux\.sh --lang zh$/d' \
         '/^## 一鍵設定$/,/^## 圖形介面設定$/s/重跑//g' \
         's/^| Authentication |.*/| Authentication | PEAP |/' \
+        '/^| 網域 |/{h;d;}; /^| CA certificate |/G' \
+        '/^這是 WPA2-Enterprise AES 設定/d' \
+        '/^這是 WPA2-Enterprise AES 設定/s/WPA2-Enterprise AES/WPA3-Enterprise/' \
+        '/^## 連不上$/i 連不上改 WPA3-Enterprise。' \
+        's/，網路未廣播也會連//' \
         '/^| Anonymous identity |/s/anonymous/anonymous2/' \
         '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity wrong/' \
         '/^nmcli connection add /s/anonymous-identity anonymous/anonymous-identity anonymous2/' \
@@ -515,6 +523,8 @@ check_settings() {
     [ "$(sed -n '/^3\. /{n;n;p;}' <<< "$step")" = '[登記裝置](../連線說明.md#登記裝置)完成後再做下面的設定。' ]
 }
 
+LINUX_VERBS='打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|刪掉|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動'
+
 @test "Linux 說明照 #474 共通原則：每個編號步驟一個動作、不放圖片與外部連結" {
     doc="$GUIDE/Linux/連線說明-Linux.md"
     run grep -nE '\]\(https?://|!\[' "$doc"
@@ -524,9 +534,69 @@ check_settings() {
     [ -z "$output" ] || { echo "$output"; false; }
     while IFS= read -r line; do
         body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（不要刪掉網路）//g' <<< "$line")"
-        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|刪掉|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動' <<< "$body" | wc -l)"
+        n="$(LC_ALL=C.UTF-8 grep -oE "$LINUX_VERBS" <<< "$body" | wc -l)"
         [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; false; }
     done < <(grep -E '^ *[0-9]+\. ' "$doc")
+}
+
+linux_extra_multi_action() {
+    python3 -I - "$1" "$LINUX_VERBS" <<'PY'
+import re, sys
+verbs = re.compile(sys.argv[2])
+try:
+    lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+except (OSError, UnicodeDecodeError):
+    sys.exit(2)
+code = bad = False
+for line in lines:
+    if line.lstrip().startswith("```"):
+        code = not code
+        continue
+    if code:
+        continue
+    if line.startswith("| ") and not line.startswith("| 欄位 |") and line.count("|") >= 2:
+        value = re.sub(r"「[^」]*」|`[^`]*`|（[^）]*）", "", line.split("|")[2])
+        if not re.search(r"[，,、；;]", value) and len(verbs.findall(value)) <= 1:
+            continue
+    elif re.match(r"^ *(#|\||([0-9]+\.|[-*+]) )", line) or not re.search("跳過第|改執行", line):
+        continue
+    print(line)
+    bad = True
+sys.exit(0 if bad else 1)
+PY
+}
+
+@test "Linux 表格和段落不把多個動作寫在一起" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    run linux_extra_multi_action "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    for change in \
+        '/^| CA certificate |/c | CA certificate | 選「從文件中選擇...」，按 Ctrl+L 輸入 `~/.cert/wifi-ca.pem`（放系統資料夾的選 `/etc/ssl/wifi-radius-ca.pem`） |' \
+        '/^## 圖形介面設定$/a 一鍵設定無法使用時才用。共用電腦或家目錄在 NAS 上時，跳過第 1 到 4 步，改執行[用指令設定](#用指令設定)第 2 步的指令。'; do
+        sed "$change" "$doc" > "$T/bad.md"
+        run linux_extra_multi_action "$T/bad.md"
+        [ "$status" -eq 0 ]
+    done
+}
+
+list_item_glued_to_paragraph() {
+    awk '
+        /^ *```/ { code = !code; paragraph = 0; next }
+        code { next }
+        paragraph && /^ *[0-9]+\. / && $1 + 0 != 1 { print; bad = 1 }
+        { paragraph = /^[^[:space:]]/ && !/^ *([0-9]+\.|[-*+]) / }
+        END { exit !bad }
+    ' "$1"
+}
+
+@test "Linux 非第 1 步的編號清單和前一段之間要空一行" {
+    doc="$GUIDE/Linux/連線說明-Linux.md"
+    run list_item_glued_to_paragraph "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    sed '/^這是 WPA2-Enterprise AES 設定，網路未廣播也會連。$/d
+         /^4\. 連線（會問 LDAP 密碼）：$/i 這是 WPA2-Enterprise AES 設定，網路未廣播也會連。' "$doc" > "$T/bad.md"
+    run list_item_glued_to_paragraph "$T/bad.md"
+    [ "$status" -eq 0 ]
 }
 
 @test "Linux 圖形介面與指令設定都說明之後跳出信任憑證要選否並告訴管理員" {
@@ -648,25 +718,40 @@ PY
     done
     linux="$GUIDE/Linux/連線說明-Linux.md"
     gui="$(sed -n '/^## 圖形介面設定$/,/^## 用指令設定$/p' "$linux")"
-    [ "$(sed -n '/^| 欄位 |/q; /^[0-9]\+\. /p' <<< "$gui")" = '1. 打開檔案管理員。
-2. 按 Ctrl+H 顯示隱藏資料夾。
-3. 在家目錄建立 `.cert` 資料夾。
-4. 把這個資料夾的 `wifi-ca.pem` 複製到 `.cert`。
-5. 打開設定 → Wi-Fi。
-6. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。
-7. 點「可見的網路」中的 `YOUR_SSID`。
-8. 在跳出的驗證視窗照下表填寫。
-9. 按「連線」存檔。
-10. 跳出密碼視窗或失敗訊息時按「取消」（不要刪掉網路）。
-11. 點 `YOUR_SSID` 旁的齒輪。
-12. 點「身分」分頁。
-13. 「複製的 MAC 位址」選「永久」。
-14. 按「套用」。
-15. 連線到 `YOUR_SSID`。' ]
-    [ "$(sed -n '/^15\. /{n;n;p;}' <<< "$gui")" = '顯示已連線就完成。' ]
-    grep -Fxq '一鍵設定無法使用時才用。共用電腦或家目錄在 NAS 上時，跳過第 1 到 4 步，改執行[用指令設定](#用指令設定)第 2 步的指令。' <<< "$gui"
+    [ "$(sed -n '/^放 CA 憑證：$/,/^14\. /p; /^14\. /{n;p;n;p;}' <<< "$gui")" = '放 CA 憑證：
+- 自己的電腦：
+  1. 打開檔案管理員。
+  2. 按 Ctrl+H 顯示隱藏資料夾。
+  3. 在家目錄建立 `.cert` 資料夾。
+  4. 把這個資料夾的 `wifi-ca.pem` 複製到 `.cert`。
+- 共用電腦或家目錄在 NAS 上：
+  1. 做[用指令設定](#用指令設定)第 1 步。
+  2. 做[用指令設定](#用指令設定)第 2 步。
+
+設定 Wi-Fi：
+1. 打開設定 → Wi-Fi。
+2. 「已儲存的網路」有 `YOUR_SSID` 時按它的垃圾桶。
+3. 點「可見的網路」中的 `YOUR_SSID`。
+4. 在跳出的驗證視窗照下表填寫 CA certificate 以外的欄位。
+5. CA certificate 選「從文件中選擇...」。
+6. 按 Ctrl+L。
+7. 輸入下表 CA certificate 欄的路徑。
+8. 按「連線」存檔。
+9. 跳出密碼視窗或失敗訊息時按「取消」（不要刪掉網路）。
+10. 點 `YOUR_SSID` 旁的齒輪。
+11. 點「身分」分頁。
+12. 「複製的 MAC 位址」選「永久」。
+13. 按「套用」。
+14. 連線到 `YOUR_SSID`。
+
+顯示已連線就完成。' ]
+    manual="$(sed -n '/^## 用指令設定$/,/^連線時如果跳出/p' "$linux")"
+    [ "$(grep -E '^[0-9]+\. ' <<< "$manual")" = '1. 核對 `wifi-ca.pem` 的指紋是 `27:E0:7A:E9:71:22:F1:00:45:C4:54:95:EF:E4:61:7A:7E:ED:F1:45:3C:41:8A:38:D2:F0:CD:B3:BB:E7:F9:22`：
+2. 把憑證放到系統資料夾：
+3. 建立連線（`YOUR_ACCOUNT` 換成 LDAP 帳號）：
+4. 連線（會問 LDAP 密碼）：' ]
     [[ "$gui" != *清單看不到* ]]
-    sed -n '/^## 連不上$/,$p' "$linux" | grep -Fxq '  2. 從[圖形介面設定](#圖形介面設定)第 7 步重做。'
+    sed -n '/^## 連不上$/,$p' "$linux" | grep -Fxq '  2. 從[圖形介面設定](#圖形介面設定)「設定 Wi-Fi」第 3 步重做。'
     grep -Fxq -- '- 除了安裝實驗室憑證那一次，之後連線若再跳出「信任這個憑證」，代表連到的可能不是實驗室 Wi-Fi，選「否」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
