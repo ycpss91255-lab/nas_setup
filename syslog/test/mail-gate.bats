@@ -40,13 +40,14 @@ teardown() {
 }
 
 receiver_start() {
-    python3 - "$PORT" "$S/received" >/dev/null 2>&1 3>&- <<'PY' &
+    local host="${1:-127.0.0.1}" port="${2:-$PORT}"
+    python3 - "$host" "$port" "$S/received" >/dev/null 2>&1 3>&- <<'PY' &
 import socket, sys
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", int(sys.argv[1])))
+s.bind((sys.argv[1], int(sys.argv[2])))
 s.listen(5)
-out = open(sys.argv[2], "ab", 0)
+out = open(sys.argv[3], "ab", 0)
 while True:
     c, _ = s.accept()
     while True:
@@ -57,7 +58,7 @@ while True:
     c.close()
 PY
     echo $! > "$S/receiver.pid"
-    for _ in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && return 0; sleep 0.1; done
+    for _ in $(seq 50); do (exec 3<>/dev/tcp/$host/$port) 2>/dev/null && return 0; sleep 0.1; done
     return 1
 }
 
@@ -153,27 +154,57 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     ! grep -aq '^<>' "$S/received" || false
 }
 
-@test "舊版設定還有未送出的暫存時，升級中止、不換設定，補送的 PRI 不會是空的" {
-    install_syslog
-    sed -i 's/<%\$\.nas_pri%>/<%PRI%>/' /etc/rsyslog.d/90-nas-syslog.conf
-    grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf
+write_legacy_conf() {
+    cat > /etc/rsyslog.d/90-nas-syslog.conf <<'EOF'
+if ($syslogfacility-text == "auth" or $syslogfacility-text == "authpriv" or $syslogseverity <= 4) then {
+    action(type="omfwd" target="127.0.0.1" port="10514" protocol="tcp"
+           template="RSYSLOG_ForwardFormat"
+           queue.type="LinkedList" queue.filename="nas_fwd"
+           queue.spoolDirectory="/var/spool/rsyslog" queue.maxDiskSpace="200m"
+           queue.saveOnShutdown="on"
+           action.resumeRetryCount="-1" action.resumeInterval="60")
+}
+EOF
+}
+
+@test "舊版設定還有未送出的暫存時，升級成功，補送的等級照白名單" {
+    write_legacy_conf
     systemctl restart rsyslog
     logger -t lab-split -p user.err "MARK-OLD-WL"
+    logger -t some-noise -p user.err "MARK-OLD-NOISE"
     logger -t some-noise -p user.warning "MARK-OLD-WARN"
+    logger -t sudo -p auth.info "MARK-OLD-INFO"
     sleep 1
-    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
-    echo "$output"
-    [ "$status" -ne 0 ]
-    grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf
+    install_syslog
+    grep -q nas_pri /etc/rsyslog.d/90-nas-syslog.conf
     receiver_start
     systemctl restart rsyslog
     wait_mark MARK-OLD-WL
+    wait_mark MARK-OLD-NOISE
     wait_mark MARK-OLD-WARN
+    wait_mark MARK-OLD-INFO
     [ "$(pri_of MARK-OLD-WL)" = 11 ]
+    [ "$(pri_of MARK-OLD-NOISE)" = 12 ]
     [ "$(pri_of MARK-OLD-WARN)" = 12 ]
+    [ "$(pri_of MARK-OLD-INFO)" = 38 ]
     ! grep -aq '^<>' "$S/received" || false
+}
+
+@test "還有未送出的暫存時改指向新的 NAS IP,設定照改，暫存送到新 IP" {
     install_syslog
-    ! grep -q '<%PRI%>' /etc/rsyslog.d/90-nas-syslog.conf || false
+    logger -t lab-uplink -p user.err "MARK-MV-WL"
+    logger -t some-noise -p user.err "MARK-MV-NOISE"
+    sleep 1
+    receiver_start 127.0.0.2
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.2 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q 'target="127.0.0.2"' /etc/rsyslog.d/90-nas-syslog.conf
+    wait_mark MARK-MV-WL
+    wait_mark MARK-MV-NOISE
+    [ "$(pri_of MARK-MV-WL)" = 11 ]
+    [ "$(pri_of MARK-MV-NOISE)" = 12 ]
+    ! grep -aq '^<>' "$S/received" || false
 }
 
 @test "升級時連 syslog.socket 一起停，舊 rsyslog 不會被喚醒寫暫存" {
