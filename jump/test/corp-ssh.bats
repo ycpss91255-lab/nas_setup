@@ -73,6 +73,12 @@ unchanged() {
     cat "$R/etc/nftables.d/lab-guard.nft"
 }
 
+spoof_first() {
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -c 'comment "corp-antispoof"' "$T/input")" = 1 ]
+    [ "$(grep -m1 -F iifname "$T/input" | sed 's/^[[:space:]]*//')" = 'iifname "corp0" ip saddr 192.0.2.0/24 drop comment "corp-antispoof"' ]
+}
+
 effective() {
     sshd -T -f "$main" -C "user=$1,addr=$2,host=x,laddr=203.0.113.2,lport=22"
 }
@@ -103,6 +109,7 @@ check_jump() {
     grep -F 'iifname "corp0" ip saddr { 198.51.100.0/25, 203.0.113.0/28 } tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
     [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
     grep -F 'iifname "corp0" icmp type echo-request accept comment "corp-ping"' "$T/input"
+    [ "$(grep -c 'comment "corp-antispoof"' "$T/input")" = 0 ]
     diff "$T/others" <(unchanged)
     diff "$T/lab" <(effective operator 192.0.2.8)
     for addr in 198.51.100.8 203.0.113.8; do
@@ -287,6 +294,7 @@ check_jump() {
     [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
     grep -F 'iifname "corp0" tcp dport 22 ct state new accept comment "corp-ssh"' "$T/input"
     [ "$(grep -c 'comment "corp-ping"' "$T/input")" = 1 ]
+    spoof_first
     diff "$T/others" <(unchanged)
     for addr in 198.51.100.200 203.0.113.200; do
         check_jump "$addr"
@@ -306,9 +314,41 @@ check_jump() {
     : > "$T/log/calls"
     LAB_CORP_SSH_BOOT=1 "$script" restore
     calls | grep -Fx 'logger -t lab-corp-ssh -p authpriv.notice restore state=allow result=ok'
+    spoof_first
     run "$script" status
     [ "$status" = 0 ]
     [[ "$output" == *"nft allow"*"icmp allow"*"sshd allow"* ]]
+}
+
+@test "any 模式缺少或順序錯誤的防偽造規則會被偵測並由 allow 補回最前面" {
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=any|' "$R/etc/lab-corp-ssh.conf"
+    "$script" allow
+    handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-antispoof"/ {print $NF}')
+    nft delete rule inet lab_guard input handle "$handle"
+    run "$script" status
+    [ "$status" = 1 ]
+    [[ "$output" == *Inconsistent* ]]
+    "$script" allow
+    spoof_first
+    handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-ssh"/ {print $NF}')
+    nft delete rule inet lab_guard input handle "$handle"
+    "$script" allow
+    spoof_first
+    run "$script" status
+    [ "$status" = 0 ]
+    [[ "$output" == *"nft allow"*"icmp allow"*"sshd allow"* ]]
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
+}
+
+@test "指定網段模式出現防偽造規則時狀態不一致" {
+    "$script" allow
+    nft insert rule inet lab_guard input iifname corp0 ip saddr 192.0.2.0/24 drop comment '"corp-antispoof"'
+    run "$script" status
+    [ "$status" = 1 ]
+    [[ "$output" == *Inconsistent* ]]
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
 }
 
 @test "遺失備份檔名仍刪除規則並重新載入，保留備份供修復" {
