@@ -95,7 +95,7 @@ in_use() {
         ! grep -Eq '^Class=(user|background)' <<< "$info" || { echo "有人登入"; return 0; }
     done
     if ps -eo uid=,comm= | awk '$1!=0 && $2=="containerd-shim"{f=1} END{exit !f}'; then echo "有使用者的容器在跑"; return 0; fi
-    if cat /proc/[0-9]*/mountinfo 2>/dev/null | awk -v s="$FROM:/" -v m="$MNT/" '{for(i=7;i<=NF;i++) if($i=="-") {if(index($(i+2),s)==1 && index($5,m)==0) f=1; break}} END{exit !f}'; then
+    if { cat /proc/[0-9]*/mountinfo 2>/dev/null || true; } | awk -v s="$FROM:/" -v m="$MNT/" '{for(i=7;i<=NF;i++) if($i=="-") {if(index($(i+2),s)==1 && index($5,m)==0) f=1; break}} END{exit !f}'; then
         echo "有容器掛著 NAS 資料夾"; return 0
     fi
     for p in /proc/[0-9]*; do
