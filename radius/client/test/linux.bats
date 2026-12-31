@@ -461,7 +461,7 @@ connection down uuid uuid-new" ]
     shellcheck "$S"
 }
 
-@test "單張網卡綁定永久 MAC，存完密碼才連線，成功後才開啟自動連線" {
+@test "單張網卡綁定永久 MAC、未廣播也連線，存完密碼才連線，成功後才開啟自動連線" {
     run bash "$S" --user alice <<< 'pw'
     [ "$status" -eq 0 ]
     a="$(add_call)"
@@ -469,7 +469,7 @@ connection down uuid uuid-new" ]
     [[ "$a" == *"connection.autoconnect no"* ]]
     [[ "$a" != *"connection.autoconnect yes"* ]]
     [[ "$a" == *"802-11-wireless.cloned-mac-address permanent"* ]]
-    [[ " $a " != *" 802-11-wireless.hidden "* ]]
+    [[ " $a " == *" 802-11-wireless.hidden yes "* ]]
     [[ " $a " == *" wifi-sec.key-mgmt wpa-eap "* ]]
     [[ " $a " == *" wifi-sec.proto rsn "* ]]
     [[ " $a " == *" wifi-sec.pairwise ccmp "* ]]
