@@ -1180,7 +1180,7 @@ rm_setup() {
 }
 
 boot_stubs() {
-    mkdir -p /var/lib/systemd/linger
+    rm -rf /var/lib/systemd/linger; mkdir -p /var/lib/systemd/linger
     stub sleep 'echo x >> "$T/slept"; [ "$(wc -l < "$T/slept")" -ne "${LDAP_BACK_AFTER:-0}" ] || touch "$T/ldap-up"'
     stub systemctl 'case "$*" in "is-active --quiet user@"*) [ -e "$T/active" ] ;; esac'
     stub loginctl 'touch "$T/active"'
