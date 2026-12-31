@@ -102,27 +102,81 @@ online() {
 
 save_state() {
     local key
-    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable sms_checked_at sms_python_missing sms_rejected_hash sms_parse_failed; do
+    for key in last_tick down_since confirmed handled reboot_at attempts limit_logged login_fail_at up_since up_checks unreachable sms_checked_at sms_python_missing login_rejected_hash login_rejected_at sms_parse_failed; do
         printf '%s=%s\n' "$key" "${!key}"
     done > "$state.new"
     chmod 644 "$state.new"
     mv -f "$state.new" "$state"
 }
 
+queue_mail() {
+    local msg=$1
+    if [[ ! -f $pending ]] || ! grep -Fxq -- "$msg" "$pending"; then
+        {
+            if [[ -f $pending ]]; then cat "$pending"; fi
+            printf '%s\n' "$msg"
+        } > "$pending.new"
+        mv -f "$pending.new" "$pending"
+    fi
+}
+
 login() {
-    local password encoded response
+    local password encoded response http result
     password=$(cat "$ROUTER_PASSWORD_FILE") || return 1
     encoded=$(printf %s "$password" | base64 | tr -d '\n') || return 1
     : > "$cookies" || return 1
     chmod 600 "$cookies" || return 1
     response=$(printf '{"Input_Account":"%s","Input_Passwd":"%s","currLang":"en","RememberPassword":0,"SHA512_password":false}' "$ROUTER_USER" "$encoded" |
-        curl -sk -g --max-time 20 -c "$cookies" -H 'Content-Type: application/json' --data @- "$ROUTER_URL/UserLogin") || return 1
+        curl -sk -g --max-time 20 -c "$cookies" -w '\n%{http_code}' -H 'Content-Type: application/json' --data @- "$ROUTER_URL/UserLogin") || return 1
+    http=${response##*$'\n'}
+    response=${response%$'\n'*}
     session=$(printf '%s\n' "$response" | sed -n '
         s/.*"sessionkey"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p
         t
         s/.*"sessionkey"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p
     ') || return 1
-    [[ -n $session ]] || return 2
+    [[ -z $session ]] || return 0
+    result=$(printf '%s\n' "$response" | sed -n 's/.*"result"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p') || return 1
+    case $result in
+        'Duplicated login'|'Maxium number of login account has reached') return 1 ;;
+        'Locked User') return 3 ;;
+        ''|ZCFG_SUCCESS) [[ $http == 401 || $http == 403 ]] || return 1 ;;
+    esac
+    return 2
+}
+
+try_login() {
+    local fingerprint
+    if [[ -n $login_fail_at ]] && (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
+        return 1
+    fi
+    fingerprint=$({ sha256sum < "$conf" && sha256sum < "$ROUTER_PASSWORD_FILE"; } | sha256sum) || return 1
+    fingerprint=${fingerprint%% *}
+    [[ $fingerprint != "$login_rejected_hash" ]] || return 1
+    login_fail_at=
+    if login; then
+        if [[ -n $login_rejected_at ]]; then
+            queue_mail "SIM router login working again at $(fmt "$now") (failing since $(fmt "$login_rejected_at"))."
+            login_rejected_hash=
+            login_rejected_at=
+            save_state
+        fi
+        return 0
+    else
+        case $? in
+            2)
+                login_rejected_hash=$fingerprint
+                if [[ -z $login_rejected_at ]]; then
+                    login_rejected_at=$now
+                    queue_mail "SIM router login rejected at $(fmt "$now"), SMS forwarding and automatic reboot stopped until the password file is updated."
+                fi
+                save_state
+                record 'router login rejected' ;;
+            3) login_fail_at=$now ;;
+            1) if [[ $confirmed == 1 ]]; then say notice 'router login failed, retrying next check'; fi ;;
+        esac
+        return 1
+    fi
 }
 
 api() {
@@ -185,9 +239,9 @@ if invalid:
 }
 
 check_sms() {
-    local fingerprint messages key line seen=$STATE_DIR/sms-sent
+    local messages key line seen=$STATE_DIR/sms-sent
     (( SMS_INTERVAL > 0 )) || return 0
-    [[ -z $sms_checked_at ]] || (( now - sms_checked_at >= SMS_INTERVAL )) || return 0
+    [[ -n $login_rejected_hash || -n $login_fail_at || -z $sms_checked_at ]] || (( now - sms_checked_at >= SMS_INTERVAL )) || return 0
     sms_checked_at=$now
     if [[ ! -x $PYTHON3 ]]; then
         if [[ $sms_python_missing != 1 ]]; then
@@ -197,17 +251,7 @@ check_sms() {
         return 0
     fi
     sms_python_missing=0
-    fingerprint=$({ sha256sum < "$conf" && sha256sum < "$ROUTER_PASSWORD_FILE"; } | sha256sum) || return 0
-    fingerprint=${fingerprint%% *}
-    [[ $fingerprint != "$sms_rejected_hash" ]] || return 0
-    sms_rejected_hash=
-    login || {
-        if [[ $? == 2 ]]; then
-            sms_rejected_hash=$fingerprint
-            say notice 'SIM router SMS login rejected, suspending SMS checks until configuration or password changes'
-        fi
-        return 0
-    }
+    try_login || return 0
     if messages=$(api 8 'DAL?oid=cellwan_sms' -f | decode_sms); then
         sms_parse_failed=0
     elif [[ $? == 1 && $sms_parse_failed != 1 ]]; then
@@ -272,13 +316,7 @@ recover() {
         up_checks=$((up_checks + 1))
         (( up_checks >= RECOVER_CHECKS )) || return 0
         msg="Lab uplink was down from $(fmt "$down_since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
-        if [[ ! -f $pending ]] || ! grep -Fxq -- "$msg" "$pending"; then
-            {
-                if [[ -f $pending ]]; then cat "$pending"; fi
-                printf '%s\n' "$msg"
-            } > "$pending.new"
-            mv -f "$pending.new" "$pending"
-        fi
+        queue_mail "$msg"
         append_event "$msg"
         clear_event
         save_state
@@ -330,18 +368,7 @@ outage() {
         fi
         return 0
     fi
-    if [[ -n $login_fail_at ]] && (( now - login_fail_at < LOGIN_RETRY_MINUTES * 60 )); then
-        return 0
-    fi
-    login || {
-        if [[ $? == 2 ]]; then
-            login_fail_at=$now
-            record 'router login rejected'
-        else
-            say notice 'router login failed, retrying next check'
-        fi
-        return 0
-    }
+    try_login || return 0
     snapshot
     now=${SW_NOW:-$(date +%s)}
     attempts=${attempts:+$attempts,}$now
@@ -358,7 +385,8 @@ outage() {
 
 sms_checked_at=
 sms_python_missing=0
-sms_rejected_hash=
+login_rejected_hash=
+login_rejected_at=
 sms_parse_failed=0
 last_tick=
 attempts=
@@ -374,7 +402,8 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     fi
     last_tick=$now
     if online; then
-        recover
+        if [[ -n $down_since ]]; then recover; fi
+        if [[ -z $down_since ]]; then check_sms; fi
         while [[ -s $pending ]]; do
             IFS= read -r msg < "$pending" || [[ -n $msg ]]
             tail -n +2 "$pending" > "$pending.new" || break
@@ -382,7 +411,6 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
             mv -f "$pending.new" "$pending"
         done
         if [[ -f $pending && ! -s $pending ]]; then rm -f "$pending"; fi
-        if [[ -z $down_since ]]; then check_sms; fi
     else
         outage
     fi
