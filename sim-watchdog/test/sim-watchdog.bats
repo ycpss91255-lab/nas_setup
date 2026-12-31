@@ -494,6 +494,67 @@ EOF
     errors 1
 }
 
+@test "未設定 SYSLOG_PORT 時，恢復信使用連接埠 514" {
+    unset SYSLOG_PORT
+    mail_listener
+    sed -i '/^SYSLOG_PORT=/d' "$S/conf"
+    cat >> "$S/conf" <<'EOF'
+ping() {
+    printf '%s\n' "$SYSLOG_PORT" > "$S/default-port"
+    SYSLOG_PORT=$(<"$S/port")
+    command ping "$@"
+}
+EOF
+    through 75
+    echo up > "$S/net"
+    through 105
+    [ "$(<"$S/default-port")" = 514 ]
+    errors 1 "$(mail 0 90 1)"
+}
+
+@test "Syslog 故障期間兩個事件先後恢復，兩封信都保留並依序補寄" {
+    through 75
+    echo up > "$S/net"
+    through 105
+    echo down > "$S/net"
+    through 195
+    echo up > "$S/net"
+    through 225
+    printf '%s\n' "$(mail 0 90 1)" "$(mail 120 210 1)" > "$S/expected"
+    cmp "$S/expected" "$S/install/state/pending-mail"
+    mail_listener
+    through 240
+    errors 2
+    sed -n 's/^<131>.* sim-watchdog: //p' "$S/received" > "$S/messages"
+    cmp "$S/expected" "$S/messages"
+    [ ! -e "$S/install/state/pending-mail" ]
+}
+
+@test "第一封補寄成功、第二封失敗時，只保留第二封" {
+    mail_listener
+    echo up > "$S/net"
+    : > "$state"
+    printf '%s\n' "$(mail 0 90 1)" "$(mail 120 210 1)" > "$S/install/state/pending-mail"
+    cat >> "$S/conf" <<'EOF'
+printf() {
+    if [[ $2 == 131 && -e $S/first-sent ]]; then
+        builtin printf '%s' "${!#}" > "$S/failed"
+        return 1
+    fi
+    builtin printf "$@" || return 1
+    if [[ $2 == 131 ]]; then touch "$S/first-sent"; fi
+}
+EOF
+    run_at 240
+    errors 1 "$(mail 0 90 1)"
+    [ "$(<"$S/failed")" = "$(mail 120 210 1)" ]
+    [ "$(<"$S/install/state/pending-mail")" = "$(mail 120 210 1)" ]
+    rm "$S/first-sent"
+    run_at 255
+    errors 2 "$(mail 120 210 1)"
+    [ ! -e "$S/install/state/pending-mail" ]
+}
+
 @test "Syslog 收不到恢復信時保留待寄並清除事件，收得到後只補寄 1 封" {
     p=$(free_port)
     use_syslog "$p"
