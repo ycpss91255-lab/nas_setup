@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-    T="$BATS_TEST_TMPDIR"
+    T="$(mktemp -d "${BATS_TMPDIR:-/tmp}/mac.XXXXXX")"
     export HOME="$T/home" LAB_WIFI_SYSFS="$T/net" PATH="$T:$PATH"
     mkdir "$HOME"
     printf '#!/bin/sh\necho sample\n' > "$T/hostname"
@@ -9,6 +9,10 @@ setup() {
     mkdir "$HOME/Desktop"
     file="$T/mac-sample.txt"
     desktop_file="$HOME/Desktop/mac-sample.txt"
+}
+
+teardown() {
+    rm -rf "$T"
 }
 
 check_report() {
