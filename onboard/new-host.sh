@@ -38,7 +38,7 @@ usage() {
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
   --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 和 zabbix 需要登入時當場輸入
-  --nas-user USER          nfs 那一步用這個 NAS 帳號,不再問「NAS 帳號」
+  --nas-user USER          nfs 和 zabbix 用這個 NAS 帳號,不再問「NAS 帳號」
   --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就當場輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
                            沒給就當場輸入。密碼檔都給、加 --yes 時,整個流程不用人在旁邊輸入
@@ -151,7 +151,7 @@ LEASES="${A[LEASES]:-/var/state/dhcp/dhcpd_${A[DHCP_IF]}.leases}"
 
 IFS=',' read -ra _sk <<< "$SKIP_ARG"
 for s in "${_sk[@]}"; do
-    case "$s" in ""|add-host|nfs) ;; *) OB_SKIP="${OB_SKIP:+${OB_SKIP},}$s" ;; esac
+    case "$s" in ""|add-host|nfs|zabbix) ;; *) OB_SKIP="${OB_SKIP:+${OB_SKIP},}$s" ;; esac
 done
 info_args=(info --config "$CONFIG" --class "$CLASS")
 [ -z "$OB_SKIP" ] || info_args+=(--skip "$OB_SKIP")
@@ -183,7 +183,7 @@ resume() {
     local -a args=()
     if [ "$1" = zabbix ]; then
         for ((i=0; i<${#KEEP[@]}; i+=2)); do
-            [ "${KEEP[i]}" = --current-ip ] || args+=("${KEEP[i]}" "${KEEP[i+1]}")
+            [[ "${KEEP[i]}" == --current-ip || "${KEEP[i]}" == --hostkey-fp ]] || args+=("${KEEP[i]}" "${KEEP[i+1]}")
         done
         args+=("${@:2}")
     else
@@ -393,6 +393,7 @@ elif in_range zabbix && ! skipped monitor; then
         a=(add --config "$AH_CONF" "${hosts[@]}" --groups "$(field allow)")
         if [ "$(field gpu)" = yes ] && ! skipped gpu-exporter; then a+=(--gpu auto); fi
         [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
+        [ -z "$NAS_USER" ] || a+=(--user "$NAS_USER" --no-user-prompt)
         if ! bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}"; then
             zabbix_failed=1
             echo "錯誤：加入 Zabbix 或檢查失敗，修好後從 zabbix 接著做" >&2
