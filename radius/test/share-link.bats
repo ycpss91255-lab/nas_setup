@@ -7,7 +7,7 @@ setup() {
     N="$T/nas"
     DB="$N/vault/share-links.tsv"
     REQ="$T/log/req"
-    mkdir -p "$T/bin" "$T/log" "$N/vault"
+    mkdir -p "$T/bin" "$T/log" "$T/pyhook" "$N/vault"
     printf '%s\n' 'YOUR_TEST_PASSWORD???~~~!' > "$T/password"
     chmod 600 "$T/password"
     python3 - "$T" 3>&- <<'PY' &
@@ -38,7 +38,7 @@ NAS_USER=admin
 NAS_PW_FILE=$T/password
 SHARE_PATH=/lab/共用資源/wifi
 LINK_DB=$DB
-SYSLOG_HOST=127.0.0.1
+SYSLOG_HOST=syslog.example.test
 SYSLOG_PORT=$(cat "$T/port")
 NAS_PYTHON=$T/bin/nas-python
 EOF
@@ -65,8 +65,21 @@ CURL
 #!/usr/bin/env bash
 printf ' %s' "${@//$'\n'/\\n}" >> "$T/log/python-argv"
 printf '\n' >> "$T/log/python-argv"
+export PYTHONPATH="$T/pyhook"
 exec python3 "$@"
 WRAPPER
+    cat > "$T/pyhook/sitecustomize.py" <<'PY'
+import socket
+
+create_connection = socket.create_connection
+
+def connect(address, *args, **kwargs):
+    if address[0] == "syslog.example.test":
+        address = ("127.0.0.1", address[1])
+    return create_connection(address, *args, **kwargs)
+
+socket.create_connection = connect
+PY
     chmod +x "$T/bin/ssh" "$T/bin/curl" "$T/bin/nas-python"
     cat > "$T/curl.py" <<'PY'
 import json
@@ -176,6 +189,10 @@ if func == "get_share_link":
         option = 3
     if (nas / "wrong-filename").exists():
         links[0]["filename"] = "/lab/其他/資料"
+    if (nas / "link-ssid-mismatch").exists():
+        links[0]["ssid"] = uuid.uuid4().hex
+    if (nas / "link-url-mismatch").exists():
+        links[0]["link_url"] = "https://other.example.net/smartshare/" + sid
     if (nas / "two-links").exists():
         links.append(dict(ssid=sid, filename="/lab/其他/資料", link_url=host))
     if (nas / "expire-one").exists():
@@ -518,11 +535,27 @@ EOF
     done
 }
 
-@test "密碼檔權限 644 時不連線" {
+@test "新人名稱有 100 個字元也能建立" {
+    name=$(printf 'a%.0s' {1..100})
+    run share create "$name"
+    [ "$status" -eq 0 ]
+    [ "$(cut -f2 "$DB")" = "$name" ]
+}
+
+@test "密碼檔權限 644 也能建立" {
     chmod 644 "$T/password"
-    run share create 王小明
-    [ "$status" -ne 0 ]
-    [ ! -e "$T/log/ssh" ]
+    create_one
+}
+
+@test "SYSLOG_HOST 是本機位址時不連線並提示填寫 NAS 的區網 IP" {
+    for host in 127.0.0.1 127.1.2.3 localhost LOCALHOST localhost.localdomain 0.0.0.0; do
+        sed -i "s/^SYSLOG_HOST=.*/SYSLOG_HOST=$host/" "$T/conf"
+        run share create 王小明
+        [ "$status" -ne 0 ]
+        [ ! -e "$T/log/ssh" ]
+        [ ! -e "$N/logins" ]
+        [[ "$output" == *NAS*區網*IP* ]]
+    done
 }
 
 @test "紀錄送出失敗仍顯示已建立的網址和密碼" {
@@ -590,6 +623,14 @@ check_create_rollback() {
     check_create_rollback wrong-filename
 }
 
+@test "建立回應的 links[0].ssid 與頂層 ssid 不符會撤回連結" {
+    check_create_rollback link-ssid-mismatch
+}
+
+@test "建立回應的 links[0].link_url 與頂層 host 不符會撤回連結" {
+    check_create_rollback link-url-mismatch
+}
+
 @test "建立回應有兩筆 links 會撤回連結" {
     check_create_rollback two-links
 }
@@ -635,6 +676,64 @@ check_create_rollback() {
     [[ "$output" != *"$(printf '%032x' 2)"* ]]
     [[ "$output" != *"$(printf '%032x' 3)"* ]]
     [[ "$output" == *"$(date -d @2100000000 '+%Y-%m-%d %H:%M')"* ]]
+}
+
+set_last_expiry() {
+    python3 - "$N/links.json" "$1" <<'PY'
+import json, sys
+from pathlib import Path
+
+db = Path(sys.argv[1])
+rows = json.loads(db.read_text())
+if sys.argv[2] == "missing":
+    del rows[-1]["expire_time"]
+else:
+    rows[-1]["expire_time"] = json.loads(sys.argv[2])
+db.write_text(json.dumps(rows, ensure_ascii=False))
+PY
+}
+
+check_other_expiry() {
+    create_one
+    seed 1 /lab/其他/資料
+    other=$(printf '%032x' 2)
+    set_last_expiry "$1"
+    run share list
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$sid"* && "$output" != *"$other"* ]]
+    run share revoke 王小明
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$N/links.json")" != *"$sid"* ]]
+    grep -F "$other" "$N/links.json"
+    create_one
+    run share revoke "$sid"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$N/links.json")" != *"$sid"* ]]
+    grep -F "$other" "$N/links.json"
+}
+
+@test "其他資料夾缺少 expire_time 仍能列出與撤銷 Wi-Fi 連結" {
+    check_other_expiry missing
+}
+
+@test "其他資料夾的 expire_time 是空字串仍能列出與撤銷 Wi-Fi 連結" {
+    check_other_expiry '""'
+}
+
+@test "其他資料夾的 expire_time 是 null 仍能列出與撤銷 Wi-Fi 連結" {
+    check_other_expiry null
+}
+
+@test "Wi-Fi 連結的 expire_time 是 null 時顯示無期限且能撤銷" {
+    create_one
+    set_last_expiry null
+    run share list
+    [ "$status" -eq 0 ]
+    grep -F $'無期限\t王小明\t'"$sid" <<< "$output"
+    run share revoke "$sid"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$N/links.json")" = '[]' ]
+    [ ! -s "$DB" ]
 }
 
 @test "不能撤銷其他資料夾的連結" {
