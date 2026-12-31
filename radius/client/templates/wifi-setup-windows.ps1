@@ -47,7 +47,7 @@ function New-WlanProfileXml {
     <SSID>
       <name>$Ssid</name>
     </SSID>
-    <nonBroadcast>false</nonBroadcast>
+    <nonBroadcast>true</nonBroadcast>
   </SSIDConfig>
   <connectionType>ESS</connectionType>
   <connectionMode>auto</connectionMode>
