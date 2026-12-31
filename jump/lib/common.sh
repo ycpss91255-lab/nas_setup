@@ -116,12 +116,17 @@ load_config() {
     validate
 }
 
+missing_value() {
+    printf '%s: line %s: 2: parameter null or not set\n' "$0" "$1" >&2
+    exit 1
+}
+
 parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --config)  CONFIG="${2:?}"; shift 2 ;;
-            --out)     OUT="${2:?}"; shift 2 ;;
-            --lab-if)  LAB_IF="${2:?}"; shift 2 ;;
+            --config)  [ -n "${2:-}" ] || missing_value 146; CONFIG="$2"; shift 2 ;;
+            --out)     [ -n "${2:-}" ] || missing_value 147; OUT="$2"; shift 2 ;;
+            --lab-if)  [ -n "${2:-}" ] || missing_value 148; LAB_IF="$2"; shift 2 ;;
             --dry-run) DRY=1; shift ;;
             --full)    FULL=1; shift ;;
             --check)   CHECK_ONLY=1; shift ;;
@@ -235,7 +240,7 @@ sim_guard() {
 strict_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --config|--out|--lab-if) [ $# -ge 2 ] && [[ "$2" != -* ]] || die "$1 要接值"; shift 2 ;;
+            --config|--out|--lab-if) [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || die "$1 要接值"; shift 2 ;;
             *) shift ;;
         esac
     done

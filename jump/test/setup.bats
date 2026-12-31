@@ -85,8 +85,13 @@ copy_jump() {
 
 @test "setup:--corp-nets 缺值或格式錯誤時在任何修改前停止,不會吃掉 --dry-run" {
     dummy_ifaces; host_stubs; applied_routes
-    for a in "--corp-nets --dry-run" "--corp-nets" "--corp-nets x;y" "--corp-nets 198.51.100.0/33" "--corp-nets 198.51.100.1/24" "--corp-nets 198.51.100.0/24," "--corp-nets 123" "--corp-nets 192.0.2.0/7"; do
+    for a in "--corp-nets --dry-run" "--corp-nets" "--corp-nets x;y" "--corp-nets 198.51.100.0/33" "--corp-nets 198.51.100.1/24" "--corp-nets 198.51.100.0/24," "--corp-nets 123" "--corp-nets 192.0.2.0/7" "--corp-nets 198.51.100.00/24"; do
         run bash /repo/jump/setup.sh here --config "$CONF" $a
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"--corp-nets"* ]]
+    done
+    for v in "" "198.51.100.0/24, 203.0.113.0/28"; do
+        run bash /repo/jump/setup.sh here --config "$CONF" --corp-nets "$v"
         [ "$status" -ne 0 ]
         [[ "$output" == *"--corp-nets"* ]]
     done

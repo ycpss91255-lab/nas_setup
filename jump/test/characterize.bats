@@ -292,3 +292,10 @@ SH
     chmod +x "$T/bin/nft"
     snap fail-load s here --config "$CONF"
 }
+
+@test "特徵:--config、--out、--lab-if 缺值時的訊息與結束碼與舊版相同" {
+    snap err-miss-config s check --config
+    snap err-miss-out s render --config "$CONF" --out
+    snap err-miss-lab-if s render --config "$CONF" --out "$T/out" --lab-if
+    snap err-empty-config s check --config ""
+}

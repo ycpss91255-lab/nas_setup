@@ -119,6 +119,7 @@ sudo bash jump/setup.sh confirm
 - `check` 印出核心檢查,有 `mdns-lab.sh` 時接著跑它的 `check`。
 - `remove` 先執行 `mdns-lab.sh remove`(有的話,失敗只警告、結束碼非零,仍繼續),再做和 `split-routing.sh remove` 相同的還原。corp-ssh 不會被移除。
 - `split-routing.sh` 的 `here`、`check`、`remove` 只做核心步驟,不會帶出 corp-ssh 與 mDNS。
+- `setup.sh` 要從 repo 的 `jump/` 執行:安裝到 `/usr/local/lib/lab-split/` 的副本沒有 `corp-ssh.sh`、`mdns-lab.sh`,只給服務、dispatcher 與自動還原用。
 
 ## 使用
 

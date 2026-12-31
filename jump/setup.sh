@@ -254,11 +254,10 @@ setup_mdns() {
 }
 
 corp_nets_ok() {
-    local n m
+    local n m oct='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
     [ "$1" != any ] || return 0
-    [[ "$1" != ,* && "$1" != *, && "$1" != *,,* ]] || return 1
+    [[ "$1" =~ ^$oct(\.$oct){3}/([89]|[12][0-9]|3[0-2])(,$oct(\.$oct){3}/([89]|[12][0-9]|3[0-2]))*$ ]] || return 1
     while read -r n; do
-        is_cidr "$n" && [ "${n#*/}" -ge 8 ] || return 1
         m=$(( (0xffffffff << (32 - ${n#*/})) & 0xffffffff ))
         [ $(( $(ip2int "${n%/*}") & ~m & 0xffffffff )) -eq 0 ] || return 1
     done < <(split "$1")
