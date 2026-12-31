@@ -181,9 +181,6 @@ Windows/scripts/wifi-mac-windows.ps1
 macOS與iPhone/wifi-mac-macos.command
 Linux/wifi-setup-linux.sh
 Linux/連線說明-Linux.md
-Linux/images/00-wifi-list.png
-Linux/images/01a-connect.png
-Linux/images/02-identity.png
 Windows/wifi-ca.crt
 Windows/wifi-windows.cmd
 Windows/scripts/wifi-setup-windows.ps1
