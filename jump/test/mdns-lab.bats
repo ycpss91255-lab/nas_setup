@@ -20,6 +20,7 @@ esac
 exit 0'
     real_ip="$(command -v ip)"
     stub ip "if [ \"\$*\" = \"maddr show dev corp0\" ] && [ -e \"\$T/maddr-fail\" ]; then exit 2; fi; exec $real_ip \"\$@\""
+    stub python3 'cat > /dev/null; [ ! -e "$T/probe-fail" ] || exit 2; cat "$T/probe" 2>/dev/null; exit 0'
     export -f avahi_default allow
 }
 teardown() { common_teardown; }
@@ -348,4 +349,59 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     run m remove --config "$CONF"
     [ "$status" -eq 0 ]
     [ "$(restarts)" -eq 1 ]
+}
+
+@test "mdns-lab:here 只從實驗室網卡的 IPv4 查名稱，不從公司網卡送" {
+    dummy_ifaces
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep '^python3 ' | grep -q -- "$(hostname).local"
+    calls | grep '^python3 ' | grep -q '192.0.2.1'
+    if calls | grep '^python3 ' | grep -Eq '203\.0\.113\.(2|70)'; then false; fi
+}
+
+@test "mdns-lab:here 名稱已被別台使用時失敗，不遮蔽、不安裝、不改設定" {
+    dummy_ifaces
+    echo 192.0.2.99 > "$T/probe"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$(hostname).local"* ]]
+    [[ "$output" == *"192.0.2.99"* ]]
+    if calls | grep -Eq '^(apt-get|systemctl (mask|unmask|enable|restart|try-restart)) '; then false; fi
+    [ ! -e "$R/etc/avahi/avahi-daemon.conf" ]
+}
+
+@test "mdns-lab:here 已裝時名稱被別台使用也不改設定、不重啟" {
+    dummy_ifaces; installed
+    before="$(sha256sum "$R/etc/avahi/avahi-daemon.conf")"
+    echo 192.0.2.99 > "$T/probe"
+    run m here --config "$CONF"
+    [ "$status" -ne 0 ]
+    [ "$(sha256sum "$R/etc/avahi/avahi-daemon.conf")" = "$before" ]
+    [ "$(restarts)" -eq 0 ]
+}
+
+@test "mdns-lab:here 回應名稱的只有本機位址時不算被使用" {
+    dummy_ifaces; installed; limited
+    printf '192.0.2.1\n' > "$T/probe"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "mdns-lab:here 無法查詢名稱時失敗，不做任何變更" {
+    dummy_ifaces
+    touch "$T/probe-fail"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    if calls | grep -Eq '^(apt-get|systemctl (mask|unmask|enable|restart|try-restart)) '; then false; fi
+}
+
+@test "mdns-lab:check 不查名稱" {
+    dummy_ifaces; installed; limited
+    run m check --config "$CONF"
+    if calls | grep -q '^python3 '; then false; fi
 }
