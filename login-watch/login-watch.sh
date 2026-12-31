@@ -47,6 +47,13 @@ EOF
 )
 case "$action" in
     install)
+        case "${SYSLOG_HOST,,}" in
+            localhost|localhost.|::1|127.*)
+                echo "Invalid --syslog-host" >&2
+                exit 1 ;;
+        esac
+        ALERT_MAX=${ALERT_MAX:-3}
+        [[ $ALERT_MAX =~ ^[0-9]+$ ]] || { echo "Invalid ALERT_MAX" >&2; exit 1; }
         for path in "$SYSLOG_DIR" "$DHCP_CONF_DIR" "$DHCP_LEASES_DIR" "${DEVICES_FILE-$dir/empty.txt}"; do
             [[ $path == /* && $path != *:* ]] || exit 1
         done
@@ -68,7 +75,7 @@ docker compose up -d --build"
         cd "$(dirname "$0")"
         tmp=$(mktemp -d)
         trap 'rm -rf "$tmp"' EXIT
-        for key in SYSLOG_HOST SYSLOG_DIR DHCP_CONF_DIR DHCP_LEASES_DIR DEVICES_FILE; do
+        for key in ALERT_MAX SYSLOG_HOST SYSLOG_DIR DHCP_CONF_DIR DHCP_LEASES_DIR DEVICES_FILE; do
             printf "%s='%s'\n" "$key" "${!key}"
         done > "$tmp/.env"
         tar -cf - login_watch.py Dockerfile compose.yaml -C "$tmp" .env | remote "$command" ;;

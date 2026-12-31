@@ -1,4 +1,6 @@
+import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -31,16 +33,26 @@ def field(pattern, block):
 def blocks(directory, glob, pattern):
     for path in sorted(directory.glob(glob)):
         try:
-            yield from re.findall(pattern, path.read_text(errors="replace"))
+            data = path.read_text(errors="replace")
         except FileNotFoundError:
             continue
+        quoted = {}
+
+        def mask(match):
+            token = f'"{len(quoted)}"'
+            quoted[token] = re.sub(r'\\(["\\])', r'\1', match[0][1:-1])
+            return token
+
+        masked = re.sub(r'"(?:[^"\\]|\\.)*(?:"|\Z)', mask, data)
+        for block in re.findall(pattern, masked):
+            yield block, quoted
 
 
 def device(ip, when):
     mac = hostname = ""
-    for block in blocks(CONF, "dhcpd*.conf", r"\bhost\s+\S+\s*\{([^{}]*)\}"):
+    for block, quoted in blocks(CONF, "dhcpd*.conf", r"\bhost\s+\S+\s*\{([^{}]*)\}"):
         if field(r"fixed-address\s+([^;\s]+)", block) == ip:
-            name = clean(field(r'#dev_name\s+"([^"]*)"', block))
+            name = clean(quoted.get(field(r'#dev_name\s+("\d+")', block), ""))
             if name:
                 return name
             mac = field(r"hardware\s+ethernet\s+([^;\s]+)", block)
@@ -48,13 +60,13 @@ def device(ip, when):
 
     utc = when.astimezone(timezone.utc).strftime("%Y/%m/%d %H:%M:%S")
     latest = ""
-    for block in blocks(LEASES, "*.leases", rf"\blease\s+{re.escape(ip)}\s*\{{([^{{}}]*)\}}"):
+    for block, quoted in blocks(LEASES, "*.leases", rf"\blease\s+{re.escape(ip)}\s*\{{([^{{}}]*)\}}"):
         start = field(r"starts\s+\d+\s+([^;]+)", block)
         end = field(r"ends\s+(?:\d+\s+)?([^;]+)", block)
         if start and latest <= start <= utc and (end == "never" or utc < end):
             latest = start
             mac = field(r"hardware\s+ethernet\s+([^;\s]+)", block) or mac
-            hostname = clean(field(r'client-hostname\s+"([^"]*)"', block))
+            hostname = clean(quoted.get(field(r'client-hostname\s+("\d+")', block), ""))
     if mac and DEVICES.is_file():
         digits = re.sub("[^a-f0-9]", "", mac.lower())
         if len(digits) == 12:
@@ -67,83 +79,168 @@ def device(ip, when):
 
 
 def parse(program, message, connections, pid, now):
-    if program == "sudo":
-        failure = re.match(r"(\S+)\s*:\s*(\d{1,9}) incorrect password attempts?\s*;", message)
-        if failure and int(failure[2]):
-            return "local", failure[1], int(failure[2])
-        success = re.match(r"(\S+)\s*:\s*TTY=.*;\s*COMMAND=", message)
-        if success and "incorrect password" not in message:
-            return "local", success[1], 0
+    repeated = re.fullmatch(r"message repeated (\d{1,9}) times:\s*\[\s*(.*)\]", message)
+    if repeated:
+        if not int(repeated[1]):
+            return
+        message = repeated[2].rstrip()
+    login = re.fullmatch(r"(Failed password|Accepted \S+) for (?:invalid user )?(.+) from (\S+) port \d+ ssh2", message)
+    closed = re.fullmatch(r"Connection closed by authenticating user (.+) (\S+) port \d+ \[preauth\]", message)
+    if login:
+        method, user, ip = login.groups()
+    elif closed:
+        user, ip = closed.groups()
     else:
-        repeated = re.match(r"message repeated (\d{1,9}) times:\s*\[\s*(.*)\]", message)
-        if repeated:
-            if not int(repeated[1]):
-                return
-            message = repeated[2]
-        failure = re.match(r"Failed password for (?:invalid user )?(.+?) from (\S+) port \d+", message)
-        if failure:
-            connections[pid] = now
-            return failure[2], failure[1], int(repeated[1]) if repeated else 1
-        closed = re.match(r"Connection closed by authenticating user (.+?) (\S+) port \d+ \[preauth\]", message)
-        if closed and now - connections.pop(pid, now - 1800) >= 1800:
-            return closed[2], closed[1], 1
-        success = re.match(r"Accepted \S+ for (.+?) from (\S+)", message)
-        if success:
-            connections.pop(pid, None)
-            return success[2], success[1], 0
+        return
+    try:
+        ip = str(ipaddress.ip_address(ip))
+    except ValueError:
+        return
+    if closed:
+        if now - connections.pop(pid, now - 1800) >= 1800:
+            return ip, user, 1
+    elif method == "Failed password":
+        connections[pid] = now
+        return ip, user, int(repeated[1]) if repeated else 1
+    else:
+        connections.pop(pid, None)
+        return ip, user, 0
+
+
+def sudo_event(message, host, missing):
+    if message.startswith("pam_unix(sudo:auth):"):
+        missing.pop(host, None)
+        if message.startswith("pam_unix(sudo:auth): auth could not identify password"):
+            missing[host] = True
+        return
+    skip = missing.pop(host, False)
+    failure = re.fullmatch(r"pam_sss\(sudo:auth\): authentication failure;.*\suser=(\S+)", message)
+    if failure and not skip:
+        return "local", failure[1], 1
+    success = re.match(r"(\S+)\s*:\s*(?:TTY=.*?;\s*)?PWD=.*?;\s*USER=.*?;\s*COMMAND=", message)
+    if success and "incorrect password" not in message and "(command continued)" not in message:
+        return "local", success[1], 0
+
+
+def notify(state, source, group, now):
+    limit = int(os.environ.get("ALERT_MAX", "3"))
+    alerts = state.setdefault("alerts", {})
+    suppressed = state.setdefault("suppressed", {})
+    times = [t for t in alerts.get(source, []) if now - t < 600]
+    if now < suppressed.get(source, 0) or len(times) >= limit:
+        group["silent"] = True
+        if now >= suppressed.get(source, 0):
+            suppressed[source] = now + 600
+            return f"Login failures from {source} exceeded {limit} alerts, further alerts suppressed for 10 minutes."
+        return
+    alerts[source] = times + [now]
+    return f"Login failed 3 times: {group['target']} since {group['since']}."
 
 
 def process(state, line):
-    match = re.match(r"<\d+>1 (\S+) (\S+) (sshd|sudo) (\S+) - - \3(?:\[\d+\])?:\s*(.*)", line)
+    match = re.match(r"<\d+>1 (\S+) (\S+) (sshd(?:-session)?|sudo) (\S+) - - \3(?:\[\d+\])?:\s*(.*)", line)
     if not match:
         return
     stamp, host, program, pid, message = match.groups()
     try:
         when = datetime.fromisoformat(stamp)
-    except ValueError:
+        event_time = when.timestamp()
+    except (ValueError, OverflowError, OSError):
         return
-    now = when.timestamp()
+    now = time.time()
+    if event_time > now + 300:
+        event_time = now
+        when = datetime.fromtimestamp(now, when.tzinfo)
+        stamp = when.isoformat()
+    stale = now - event_time > 1800
     groups = state["groups"]
     connections = state["connections"]
-    if now >= state.get("cleanup", 0):
+    cleanup = state.get("cleanup", 0)
+    if now >= cleanup or cleanup > now + 60:
         groups = state["groups"] = {k: g for k, g in groups.items() if now - g["last"] < 1800}
         connections = state["connections"] = {k: t for k, t in connections.items() if now - t < 1800}
+        state["alerts"] = {k: v for k, v in state.get("alerts", {}).items() if v and now - v[-1] < 600}
+        state["suppressed"] = {k: t for k, t in state.get("suppressed", {}).items() if t > now}
         state["cleanup"] = now + 60
-    pid = f"{host} {pid}"
-    event = parse(program, message, connections, pid, now)
+    message = message.rstrip()
+    if program == "sudo":
+        kind = "sudo"
+        event = sudo_event(message, host, state.setdefault("missing", {}))
+    else:
+        kind = "ssh"
+        event = parse(program, message, connections, f"{host} {pid}", now)
     if not event:
         return
     ip, user, count = event
-    kind = "ssh" if program == "sshd" else "sudo"
+    source = host if kind == "sudo" else ip
     key = json.dumps([ip, host, user, kind])
     if key not in groups or now - groups[key]["last"] >= 1800:
         groups[key] = {"times": []}
     group = groups[key]
     if not count:
         del groups[key]
+        if stale or group.get("silent") or now < state.get("suppressed", {}).get(source, 0):
+            return
         if "target" in group:
             return when, f"Login recovered at {when:%H:%M}: {group['target']}, failing since {group['since']}."
         return
-    group["last"] = now
+    group["last"] = event_time
     if "target" in group:
         return
-    times = [t for t in group["times"] if now - datetime.fromisoformat(t).timestamp() <= 600]
+    times = [t for t in group["times"] if abs(event_time - datetime.fromisoformat(t).timestamp()) <= 600]
     times.extend([stamp] * min(count, 3))
     group["times"] = times
     if len(times) >= 3:
         group["since"] = datetime.fromisoformat(times[0]).strftime("%H:%M")
-        source = "local" if kind == "sudo" else f"{device(ip, when)} ({ip})"
-        group["target"] = f"{source} -> {host} as {clean(user)} ({kind})"
-        return when, f"Login failed 3 times: {group['target']} since {group['since']}."
+        origin = "local" if kind == "sudo" else f"{device(ip, when)} ({ip})"
+        group["target"] = f"{origin} -> {host} as {clean(user)} ({kind})"
+        if stale:
+            group["silent"] = True
+            return
+        alert = notify(state, source, group, now)
+        if alert:
+            return when, alert
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 def load():
-    return json.loads(STATE.read_text())
+    state = json.loads(STATE.read_text())
+    for key in ("inode", "offset"):
+        maximum = 2**64 if key == "inode" else 2**63
+        if type(state[key]) is not int or not 0 <= state[key] < maximum:
+            raise ValueError(key)
+    if not number(state.get("cleanup", 0)):
+        raise ValueError("cleanup")
+    for values in (state["connections"], state.get("suppressed", {})):
+        if not all(number(t) for t in values.values()):
+            raise ValueError("timestamp")
+    if not all(v is True for v in state.get("missing", {}).values()):
+        raise ValueError("missing")
+    for times in state.get("alerts", {}).values():
+        if not isinstance(times, list) or not all(number(t) for t in times):
+            raise ValueError("alerts")
+    for group in state["groups"].values():
+        if not number(group["last"]) or not isinstance(group["times"], list):
+            raise ValueError("group")
+        for stamp in group["times"]:
+            datetime.fromisoformat(stamp).timestamp()
+        if type(group.get("silent", False)) is not bool:
+            raise ValueError("silent")
+        if len(group["times"]) >= 3 or "target" in group or "since" in group:
+            if not isinstance(group["target"], str) or not isinstance(group["since"], str):
+                raise ValueError("target")
+    return state
 
 
 def save(state):
     tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state))
+    with tmp.open("w") as out:
+        json.dump(state, out)
+        out.flush()
+        os.fsync(out.fileno())
     tmp.replace(STATE)
 
 
@@ -168,10 +265,16 @@ def poll():
         return
     with current:
         info = os.fstat(current.fileno())
-        if not STATE.exists():
+        try:
+            state = load()
+        except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as error:
+            corrupt = not isinstance(error, FileNotFoundError)
+            if corrupt:
+                STATE.replace(STATE.with_name(STATE.name + ".bad"))
             save(dict(inode=info.st_ino, offset=info.st_size, groups={}, connections={}))
+            if corrupt:
+                syslog_err(datetime.now(), "Login watch state was corrupt and has been reset.")
             return
-        state = load()
         before = state["inode"], state["offset"]
         if info.st_ino != state["inode"]:
             found = False

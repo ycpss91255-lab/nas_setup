@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     environment:
       TZ: CST-8
+      ALERT_MAX: ${ALERT_MAX:-3}
       SYSLOG_HOST: ${SYSLOG_HOST}
     volumes:
       - ./state:/state

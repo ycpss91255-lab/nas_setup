@@ -9,15 +9,19 @@
 
 ## 運作方式
 
-容器唯讀追蹤 NAS 的 `messages`，依來源 IP、目標主機、帳號與登入類型分組。每組在 10 分鐘內連續失敗 3 次時，直接以 UDP 514 送出一筆標籤為 `login-watch` 的 Err，由 [NAS Syslog](../syslog/README.md) 寄信。發生時間取這 3 次中最早的一次。後續失敗只更新最後失敗時間。成功登入會歸零，已通知的群組另寄一封恢復信。最後一次失敗後滿 30 分鐘沒有新失敗或成功，就靜默重設。所有時間都以紀錄的時間戳為準。
+容器唯讀追蹤 NAS 的 `messages`，依來源 IP、目標主機、帳號與登入類型分組。每組在 10 分鐘內連續失敗 3 次時，直接以 UDP 514 送出一筆標籤為 `login-watch` 的 Err，由 [NAS Syslog](../syslog/README.md) 寄信。發生時間取這 3 次中最早的一次。後續失敗只更新最後失敗時間。成功登入會歸零，已通知的群組另寄一封恢復信。最後一次失敗後滿 30 分鐘沒有新失敗或成功，就靜默重設。清理與過期以容器目前時間為準。紀錄時間比容器快超過 5 分鐘時，改用容器目前時間。補讀超過 30 分鐘前的紀錄時只更新狀態，不寄發生信或恢復信。
 
-SSH 依密碼失敗次數計算，包含合併紀錄的重複次數。同一主機、同一個 sshd PID 已有密碼失敗時，結尾的連線關閉不再計次。sudo 只計入明列密碼錯誤次數的紀錄，來源顯示為 `local`。
+同一來源（SSH 依來源 IP，sudo 依主機）在任意 10 分鐘內預設最多寄 3 封發生信。第 4 封改寄一次抑制通知，從該刻起 10 分鐘內暫停該來源的發生信與恢復信。未寄發生信的群組也不寄恢復信。
 
-首次啟動從檔尾開始。檔案編號、讀取位置、連線與群組狀態保存在 `state/watch.json`。重啟或輪替後會先讀完原檔，再按檔名順序接續後面的 `messages_日期` 和新檔。請保留尚未讀完的舊檔。UDP 不確認送達，送出後若在寫入狀態前中斷，重啟時可能重送。
+SSH 同時接受 `sshd` 和 `sshd-session`。來源取自紀錄尾端最後一組 IP 與連接埠，無法解析 IP 時略過整行。依密碼失敗次數計算，包含合併紀錄的重複次數。同一主機、同一個 sshd PID 已有密碼失敗時，結尾的連線關閉不再計次。
+
+sudo 來源顯示為 `local`。每行 `pam_sss(sudo:auth): authentication failure` 計一次，帳號取行尾的 `user=`。同主機若前一筆 sudo 紀錄為 `pam_unix(sudo:auth): auth could not identify password`，略過緊接的這次失敗。忽略 `incorrect password attempts` 彙總與 `pam_unix` 失敗，避免重複計數或誤報 LDAP 登入。若主機只有 `pam_unix` 失敗紀錄，未使用 `pam_sss`，此工具無法偵測該主機的 sudo 失敗。成功紀錄需含 PWD、USER 與 COMMAND，可省略 TTY，排除含 `incorrect password` 或 `(command continued)` 的紀錄。
+
+首次啟動從檔尾開始。檔案編號、讀取位置、連線與群組狀態保存在 `state/watch.json`。寫入暫存檔並以 `fsync` 同步後才取代原檔。若狀態檔為空、JSON 損毀、缺少必要欄位或型別錯誤，會改名為 `state/watch.json.bad`，從目前檔尾重新開始，並送出一筆 Err。重啟或輪替後會先讀完原檔，再按檔名順序接續後面的 `messages_日期` 和新檔。請保留尚未讀完的舊檔。UDP 不確認送達，送出後若在寫入狀態前中斷，重啟時可能重送。
 
 ## 來源裝置
 
-先查 `dhcpd*.conf` 的 `host` 區塊，以 `fixed-address` 比對 IP，優先使用 `#dev_name` 的名稱。沒有名稱時，將觸發告警的時間換算為 UTC，查詢 `*.leases` 中當時有效的租約。可用租約或固定配置的 MAC 查詢裝置清單。只找到 `client-hostname` 時會標示 `self-reported`，查不到則顯示 `unknown device`，兩者都保留 IP。恢復信沿用發生時的裝置。帳號和裝置名稱會移除控制字元，最多顯示 64 個字元。
+解析時先隔離雙引號內的字串（含跳脫引號），避免裝置自填內容改變區塊範圍。先查 `dhcpd*.conf` 的 `host` 區塊，以 `fixed-address` 比對 IP，優先使用 `#dev_name` 的名稱。沒有名稱時，將觸發告警的時間換算為 UTC，查詢 `*.leases` 中當時有效的租約。可用租約或固定配置的 MAC 查詢裝置清單。只找到 `client-hostname` 時會標示 `self-reported`，查不到則顯示 `unknown device`，兩者都保留 IP。恢復信沿用發生時的裝置。帳號和裝置名稱會移除控制字元，最多顯示 64 個字元。
 
 裝置清單每行先寫 MAC，再寫名稱。MAC 不分大小寫，可含冒號、連字號或句點，與名稱之間可用空白、逗號或等號分隔。
 
@@ -32,6 +36,8 @@ bash login-watch.sh install --nas "$NAS" --syslog-host "$SYSLOG_HOST" \
 
 bash login-watch.sh check --nas "$NAS"
 ```
+
+NAS 會丟棄本機送來的紀錄，請使用 NAS 的網路位址。`--syslog-host` 拒絕 `127.0.0.0/8`、`localhost` 和 `::1`。可在安裝指令前加上 `ALERT_MAX=5`，將每個來源的發生信上限改為 5 封。
 
 安裝會上傳到 `/share/Container/login-watch`，建置映像並啟動容器。重新安裝會保留狀態。`check` 確認容器可執行命令、紀錄與狀態檔可讀、狀態目錄可寫入。
 
