@@ -142,6 +142,16 @@ start() { sh /opt/wifi/start.sh; }
     [ ! -e "$T/syslog" ]
 }
 
+@test "getent 不支援 -A 時改用一般查詢，仍擋下本機位址" {
+    printf '#!/bin/sh\n[ "$1" != -A ] || { echo "invalid option" >&2; exit 64; }\necho "127.0.0.1 STREAM"\n' > "$T/bin/getent"
+    chmod +x "$T/bin/getent"
+    SYSLOG_HOST=2130706433 run start
+    [ "$status" -ne 0 ]
+    [[ "$output" == *區網\ IP* ]]
+    [[ "$output" != *"invalid option"* ]]
+    [ ! -e "$T/syslog" ]
+}
+
 @test "syslog 位址是查不到的名稱時照常啟動" {
     SYSLOG_HOST=syslog.invalid start
     [ "$(cat "$T/syslog")" = syslog.invalid:514 ]
