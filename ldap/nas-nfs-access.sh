@@ -55,18 +55,23 @@ LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
 
 api_close() {
+    local n="${1:-5}" sig
     [ -z "$API_IN" ] || exec {API_IN}>&-
     [ -z "$API_OUT" ] || exec {API_OUT}<&-
     API_IN=""; API_OUT=""
+    [ -n "$API_PID" ] || return 0
+    for _ in $(seq $((n * 10))); do kill -0 "$API_PID" 2>/dev/null || break; sleep 0.1; done
+    for sig in TERM KILL; do
+        kill -0 "$API_PID" 2>/dev/null || break
+        kill -s "$sig" "$API_PID" 2>/dev/null || true
+        for _ in $(seq 20); do kill -0 "$API_PID" 2>/dev/null || break; sleep 0.1; done
+    done
+    wait "$API_PID" 2>/dev/null || true
+    API_PID=""
 }
 
 cleanup() {
     api_close
-    if [ -n "$API_PID" ]; then
-        for _ in $(seq 50); do kill -0 "$API_PID" 2>/dev/null || break; sleep 0.1; done
-        kill "$API_PID" 2>/dev/null || true
-        wait "$API_PID" 2>/dev/null || true
-    fi
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -208,7 +213,7 @@ api() {
     local line out="" re='^[A-Za-z0-9/._?&=%~,+-]*$'
     API_RESP=""
     [ -n "$API_IN" ] || return 1
-    [[ "$1$2" =~ $re ]] || return 1
+    [[ "$1$2" =~ $re ]] && [ "${#2}" -lt 60000 ] || return 1
     if printf '%s\n%s\n' "$1" "$2" 1>&"$API_IN" 2>/dev/null; then
         while IFS= read -r -t 90 line <&"$API_OUT"; do
             if [ "$line" = "${API_TOK}-end" ]; then API_RESP="${out%$'\n'}"; return 0; fi
@@ -216,7 +221,7 @@ api() {
             out+="$line"$'\n'
         done
     fi
-    api_close
+    api_close 40
     return 1
 }
 
