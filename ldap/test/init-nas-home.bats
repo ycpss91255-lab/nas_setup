@@ -29,6 +29,15 @@ if [[ "$args" == *ldapsearch* ]]; then
 fi
 if [[ "$args" == *docker* ]]; then
     cp "$T/log/stdin" "$T/log/create-stdin"
+    if [[ "$args" == *" --remove "* ]]; then
+        echo "removed alice"
+        if [[ "$args" == *"--entry bob:"* ]]; then
+            echo "absent bob"
+            echo "kept carol:目錄非空"
+            exit 1
+        fi
+        exit 0
+    fi
     for e in $(grep -o -- '--entry [^ ]*' <<<"$args" | cut -d' ' -f2); do
         echo "created ${e%%:*}"
     done
@@ -234,4 +243,22 @@ S
 @test "init-nas-home:遠端查詢在中斷時也會刪密碼暫存檔" {
     run run_init --user alice
     grep -q 'trap .* INT TERM HUP' "$T/log/ssh-args"
+}
+
+@test "init-nas-home:remove 用 --entry 不查 LDAP" {
+    run bash /repo/ldap/init-nas-home.sh remove --nas nas1 --entry alice:2001:1234 </dev/null
+    [ "$status" -eq 0 ]
+    nogrep ldapsearch "$T/log/ssh-args"
+    grep -q -- '--entry alice:2001:1234' "$T/log/ssh-args"
+    [[ "$output" == *"刪除    alice"* ]]
+}
+
+@test "init-nas-home:remove 查詢帳號並列出刪除、不存在和保留原因" {
+    run bash /repo/ldap/init-nas-home.sh remove --nas nas1 --bind-pw-file "$T/pw" --user alice,bob --entry carol:2003:1234
+    [ "$status" -eq 1 ]
+    grep -q -- '--entry bob:2002:1234' "$T/log/ssh-args"
+    [[ "$output" == *"刪除    alice"* ]]
+    [[ "$output" == *"不存在  bob"* ]]
+    [[ "$output" == *"保留    carol:目錄非空"* ]]
+    [[ "$output" != *"NAS 沒有回報結果"* ]]
 }
