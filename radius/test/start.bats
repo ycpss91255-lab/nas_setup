@@ -125,6 +125,15 @@ start() { sh /opt/wifi/start.sh; }
     done
 }
 
+@test "syslog 名稱會解析到本機時停止" {
+    printf '#!/bin/sh\necho "192.0.2.9 STREAM nas"\necho "127.0.1.1 STREAM"\n' > "$T/bin/getent"
+    chmod +x "$T/bin/getent"
+    SYSLOG_HOST=nas.example.test run start
+    [ "$status" -ne 0 ]
+    [[ "$output" == *區網\ IP* ]]
+    [ ! -e "$T/syslog" ]
+}
+
 @test "syslog 位址是查不到的名稱時照常啟動" {
     SYSLOG_HOST=syslog.invalid start
     [ "$(cat "$T/syslog")" = syslog.invalid:514 ]
@@ -132,6 +141,7 @@ start() { sh /opt/wifi/start.sh; }
 
 @test "compose.yaml 忘了填 CLIENT_IP 或 SYSLOG_HOST 時停止" {
     for v in CLIENT_IP SYSLOG_HOST; do
+        grep -q "^ *$v: \"" /repo/radius/compose.yaml
         val="$(sed -n "s/^ *$v: *\"\(.*\)\"$/\1/p" /repo/radius/compose.yaml)"
         run env "$v=$val" sh /opt/wifi/start.sh
         [ "$status" -ne 0 ]
