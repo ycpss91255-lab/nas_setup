@@ -109,7 +109,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 | 時機 | 準備內容 |
 |---|---|
-| NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）、密碼及啟用兩步驟驗證時的驗證碼 |
+| NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）及密碼 |
 | 每台首次連線 | 安裝帳號的 SSH 與 sudo 密碼。已有管理帳號時用金鑰登入並提供其 sudo 密碼 |
 | sudo 後 | 需要執行 `ldap` 時輸入 `SCAN_USER` 的查詢密碼 |
 | 建立管理帳號 | 依提示設定新密碼，供 sudo 和主控台使用，SSH 只接受金鑰 |
