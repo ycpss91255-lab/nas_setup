@@ -112,6 +112,7 @@ invalid() {
         for bad in -x 'a b' 'a;b' a/b a..b; do invalid "$pos" "$bad"; done
     done
     invalid 5 "${args[3]}"
+    invalid 5 1001
     invalid 1 -option
     for pos in 7 9 11 15; do invalid "$pos" relative; done
     for pos in 1 7 9 11 15; do
@@ -165,4 +166,11 @@ PY
     [[ "$output" != *PromptSecret* ]]
     [ "$(cat "$T/received")" = PromptSecret ]
     ! grep -F PromptSecret "$T/log" "$T/args"
+}
+
+@test "預設的 ssh 不配置終端機" {
+    unset SSH
+    PATH="$T:$PATH" run bash "$script" check "${args[@]}"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/calls")" = "-T ops@nas" ]
 }
