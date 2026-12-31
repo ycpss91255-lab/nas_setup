@@ -24,3 +24,4 @@ kit.conf
 gateway/*.conf
 jump/jump-gateway.conf
 /radius/test/.work.*/
+sim-watchdog/sim-watchdog.conf
