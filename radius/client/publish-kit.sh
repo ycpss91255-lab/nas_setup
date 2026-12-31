@@ -55,6 +55,11 @@ for i in "${!DESTS[@]}"; do
     DESTS[i]="$d"
     dp="$d"; kit_remote "$dp" && dp="${dp#*:}"
     [ -n "$dp" ] || die "目的地不能是空值或 /"
+    if [ "${KIT_PUBLISH_MODE[i]:-PUBLISH}" = PUBLISH_NO_SUMS ] && ! kit_remote "$d"; then
+        out_path="$(realpath -- "$KIT")" || die "無法解析成品資料夾:$KIT"
+        dest_path="$(realpath -- "$d")" || die "無法解析目的地:$d"
+        [ "$dest_path" != "$out_path" ] || die "PUBLISH_NO_SUMS 目的地不能是成品資料夾:$d"
+    fi
 done
 [ -f "$KIT/管理員用/SHA256SUMS" ] || die "成品資料夾裡沒有 管理員用/SHA256SUMS:$KIT"
 grep -qvE '^[0-9a-f]{64} [ *].+$' "$KIT/管理員用/SHA256SUMS" && die "管理員用/SHA256SUMS 的格式不對"
@@ -133,7 +138,8 @@ for i in "${!DESTS[@]}"; do
     if [ "${KIT_PUBLISH_MODE[i]:-PUBLISH}" = PUBLISH_NO_SUMS ]; then
         code+='
 rm 管理員用/SHA256SUMS
-rmdir 管理員用 2>/dev/null || true'
+remaining="$(ls -Aq 管理員用)"
+if [ -z "$remaining" ]; then rmdir 管理員用; fi'
     fi
     (cd "$KIT" && tar -cf - -- "${FILES[@]}") | run_at "$d" "$code" "${FILES[@]}" || die "發佈到 $d 失敗"
     kit_remote "$d" || sync
