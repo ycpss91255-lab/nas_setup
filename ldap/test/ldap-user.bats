@@ -43,7 +43,7 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
 @test "ldap-user:--help 顯示中文說明與所有子命令" {
     run bash /repo/ldap/ldap-user.sh --help
     [ "$status" -eq 0 ]
-    for w in add del passwd group-add group-del list 群組 密碼; do [[ "$output" == *"$w"* ]]; done
+    for w in add del restore --backup passwd group-add group-del list 群組 密碼; do [[ "$output" == *"$w"* ]]; done
     [[ "$output" == *"批次處理"* ]]
     [[ "$output" == *"sss_cache -E"* ]]
 }
@@ -363,6 +363,9 @@ EOF
     [ "$status" -eq 0 ]
     not member "cn=實驗組,ou=group,$B" alice
     not has_dn "uid=alice,ou=people,$B"
+    run lu restore --backup "$T"/bak/*.ldif --yes
+    [ "$status" -eq 0 ]
+    member "cn=實驗組,ou=group,$B" alice
 }
 
 @test "ldap-user:del 的備份包含完整群組資料" {
@@ -468,4 +471,172 @@ EOF2
     [ "$(attr "uid=alice,ou=people,$B" uidNumber)" = "1000004" ]
     run lu del --user ldap-reader --backup-dir "$T/bak" --yes
     [ "$status" -ne 0 ]
+}
+
+restore_backup() {
+    lu del --user alice --backup-dir "$T/bak" --yes
+    local files=("$T"/bak/*.ldif)
+    F="${files[0]}"
+    : > "$FAKE_LDAP_LOG"
+    : > "$FAKE_LDAP_LOG.ldif"
+}
+
+restore_rejected() {
+    run lu restore --backup "$F" --yes "$@"
+    [ "$status" -ne 0 ]
+    ! grep -q '^ldap' "$FAKE_LDAP_LOG" || false
+}
+
+@test "ldap-user:restore 原樣加回帳號與密碼，保留備份，不建家目錄" {
+    lu passwd --user alice --password-file "$T/upw" --yes
+    restore_backup
+    cp "$F" "$T/original"
+    chmod 400 "$F"
+    mkdir "$T/repo"; cp -r /repo/ldap "$T/repo/"
+    printf 'touch "$T/home"\n' > "$T/repo/ldap/init-nas-home.sh"
+    run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" restore --backup "$F" --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *備份檔仍在*"$F"*含密碼雜湊* ]]
+    [[ "$output" != *fake:password* ]]
+    cmp "$T/original" "$F"
+    [ ! -e "$T/home" ]
+    D="uid=alice,ou=people,$B"
+    [ "$(attr "$D" userPassword)" = "{CRYPT}fake:password" ]
+    [ "$(attr "$D" sambaNTPassword)" = 8846F7EAEE8FB117AD06BDD830B7586C ]
+    [ "$(attr "$D" sambaSID)" = "$SID-1009" ]
+    [ "$(attr "$D" uidNumber)" = 1000004 ]
+    for g in "Domain Users" lab-gpu lab-users; do member "cn=$g,ou=group,$B" alice; done
+    [ "$(grep -c '^ldapadd ' "$FAKE_LDAP_LOG")" -eq 1 ]
+    ! grep -q '^ldappasswd' "$FAKE_LDAP_LOG" || false
+}
+
+@test "ldap-user:restore 只補缺少的成員，跳過已刪群組與已有成員" {
+    restore_backup
+    python3 - "$FAKE_LDAP" <<EOF
+import json, sys
+d = json.load(open(sys.argv[1]))
+del d["cn=lab-users,ou=group,$B"]
+d["cn=Domain Users,ou=group,$B"]["memberUid"] = ["alice"]
+d["cn=lab-gpu,ou=group,$B"].update(memberUid=["bob"], gidNumber=["123"])
+json.dump(d, open(sys.argv[1], "w"))
+EOF
+    run lu restore --backup "$F" --yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*lab-users*跳過* ]]
+    ! has_dn "cn=lab-users,ou=group,$B" || false
+    [ "$(grep -c '^ldapmodify ' "$FAKE_LDAP_LOG")" -eq 1 ]
+    grep -qx 'add: memberUid' "$FAKE_LDAP_LOG.ldif"
+    [ "$(attr "cn=lab-gpu,ou=group,$B" gidNumber)" = 123 ]
+    member "cn=lab-gpu,ou=group,$B" bob
+    member "cn=lab-gpu,ou=group,$B" alice
+}
+
+@test "ldap-user:restore 預覽列出帳號、uid 與群組，取消不修改" {
+    restore_backup
+    run lu restore --backup "$F" --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *alice*1000004*"Domain Users"*lab-gpu*lab-users*--dry-run* ]]
+    run lu restore --backup "$F" <<< n
+    [ "$status" -ne 0 ]
+    [[ "$output" == *已取消* ]]
+    ! grep -q '^ldap' "$FAKE_LDAP_LOG" || false
+}
+
+@test "ldap-user:restore 要有可讀的備份檔，拒絕其他權限與指定帳號" {
+    restore_backup
+    run lu restore --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--backup* ]]
+    restore_rejected --user bob
+    chmod 640 "$F"
+    restore_rejected
+    [[ "$output" == *備份檔權限* ]]
+    rm "$F"
+    restore_rejected
+    [[ "$output" == *讀不到備份檔* ]]
+}
+
+@test "ldap-user:restore 拒絕錯誤網域、格式、重複帳號、保留名稱與查詢帳號" {
+    restore_backup
+    restore_rejected --domain other.com
+    restore_rejected --bind-user ALICE
+    [[ "$output" == *查詢帳號* ]]
+    cp "$F" "$T/original"
+    for edit in '/^uid:/d' '/^uidNumber:/d' 's/ou=group/ou=other/' 's/ou=people/ou=group/' 's/^uid: alice/uid: bob/' 's/^cn: lab-users/cn: other/' '2i changetype: delete'; do
+        sed "$edit" "$T/original" > "$F"
+        restore_rejected
+        [[ "$output" == *備份檔格式* ]]
+    done
+    cp "$T/original" "$F"
+    printf '\n' >> "$F"
+    cat "$T/original" >> "$F"
+    restore_rejected
+    [[ "$output" == *備份檔格式* ]]
+    sed 's/alice/Admin/g' "$T/original" > "$F"
+    restore_rejected
+    [[ "$output" == *保留名稱* ]]
+}
+
+@test "ldap-user:restore 分別檢查同名、uidNumber 與 sambaSID" {
+    F="$T/b.ldif"
+    touch "$F"; chmod 600 "$F"
+    for conflict in Alice 1000004 "$SID-1009"; do
+        name=bob; num=123; sid="$SID-123"
+        case "$conflict" in
+            Alice) name=Alice; label=帳號 ;;
+            1000004) num=1000004; label=uidNumber ;;
+            *) sid="$conflict"; label=sambaSID ;;
+        esac
+        printf 'dn: uid=%s,ou=people,%s\nobjectClass: posixAccount\nuid: %s\nuidNumber: %s\nsambaSID: %s\n' "$name" "$B" "$name" "$num" "$sid" > "$F"
+        restore_rejected
+        [[ "$output" == *"$label $conflict 已經存在"* ]]
+    done
+}
+
+@test "ldap-user:restore 沒有群組與 sambaSID 的帳號" {
+    restore_backup
+    sed -i '/^$/,$d; /^sambaSID:/d' "$F"
+    run lu restore --backup "$F" --yes
+    [ "$status" -eq 0 ]
+    has_dn "uid=alice,ou=people,$B"
+    ! grep -q '^ldapmodify ' "$FAKE_LDAP_LOG" || false
+}
+
+@test "ldap-user:restore 群組查詢失敗或帳號新增失敗時不加群組，保留備份可重跑" {
+    restore_backup
+    export FAKE_FAIL_FILTER="(cn=lab-users)"
+    restore_rejected
+    unset FAKE_FAIL_FILTER
+    export FAKE_MODIFY_RC=50
+    run lu restore --backup "$F" --yes
+    [ "$status" -ne 0 ]
+    grep -q '^ldapadd ' "$FAKE_LDAP_LOG"
+    ! grep -q '^ldapmodify ' "$FAKE_LDAP_LOG" || false
+    unset FAKE_MODIFY_RC
+    lu restore --backup "$F" --yes
+}
+
+@test "ldap-user:restore 加群組失敗指出帳號已還原與補加方式" {
+    restore_backup
+    stub ldapmodify 'cat >/dev/null; exit 50'
+    run lu restore --backup "$F" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *alice*已還原*"Domain Users"*group-add* ]]
+    has_dn "uid=alice,ou=people,$B"
+    [ -s "$F" ]
+}
+
+@test "ldap-user:restore 寫入後重新確認帳號與群組" {
+    restore_backup
+    cp "$T/bin/ldapadd" "$T/add"
+    stub ldapadd 'cat >/dev/null'
+    run lu restore --backup "$F" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *無法確認帳號*alice* ]]
+    cp "$T/add" "$T/bin/ldapadd"
+    stub ldapmodify 'cat >/dev/null'
+    sed -i 's/alice/bob/g' "$F"
+    run lu restore --backup "$F" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Domain Users 查不到成員 bob"* ]]
 }
