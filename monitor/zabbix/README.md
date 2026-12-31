@@ -148,7 +148,7 @@
 
 - 網址:`http://<NAS_IP>:8081`
 - 用 LDAP 帳號和密碼登入。第一次登入自動建立帳號，角色和 user group 依 LDAP 群組決定。
-- 語言:右上角使用者 → Profile → Language(只影響自己)。
+- 語言:左側選單下方的 User settings → Profile → Language(只影響自己)。
 
 ## 加減機器、改權限
 
