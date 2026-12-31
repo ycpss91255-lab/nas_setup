@@ -381,7 +381,7 @@ apply_item() {
 require_root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo bash $SELF $1)"; }
 
 install_here() {
-    local r it n=0
+    local r it n=0 reload_user=0
     require_root here
     check_src
     r="$(platform_reason)"
@@ -392,12 +392,17 @@ install_here() {
         if item_done "$it"; then continue; fi
         log "套用 $it:$(item_title "$it")"
         apply_item "$it"; n=$((n + 1))
+        case "$it" in
+            portal|snapdi|insights|notifier) reload_user=1 ;;
+        esac
     done
     rmdir "$STATE" 2>/dev/null || true
     if [ "$n" -eq 0 ]; then log "$(hostname):全部適用的項目都已套用,不用改"
-    else
+    elif [ "$reload_user" -eq 1 ]; then
         log "$(hostname):套用 $n 項，透過 system manager 重新載入執行中的 user manager"
         systemctl reload 'user@*.service' || warn "重新載入 user manager 失敗，使用者服務的設定可能要等下次登入才生效"
+    else
+        log "$(hostname):套用 $n 項"
     fi
     check_here
 }

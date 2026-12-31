@@ -52,7 +52,7 @@ sudo bash desktop/remove-desktop-fixes.sh here      # 移除這一台
 | `待套用` | 適用，但還沒套用或內容不同(會列出兩邊的 sha256) |
 | `不適用` | 這台沒有對應的 unit、套件或 snap,不需要處理(括號內是原因) |
 
-安裝時若有套用項目，腳本會在寫入設定後執行 `systemctl reload 'user@*.service'`，透過 system manager 讓執行中的 user manager（包括 `gdm-greeter`）重新載入使用者服務設定（`/etc/systemd/user/` 下的 drop-in、mask）。這個操作不經過 PAM，不會產生 `pam_sss` 紀錄。直接執行 `systemctl --user -M gdm-greeter@ ...` 會產生這類紀錄，因此腳本不採用這個方式。
+只有本次安裝套用了 systemd 使用者單元的 drop-in，腳本才會在寫入設定後執行 `systemctl reload 'user@*.service'`，透過 system manager 讓執行中的 user manager（包括 `gdm-greeter`）重新載入使用者服務設定（`/etc/systemd/user/` 下的 drop-in）。這個操作不經過 PAM，不會產生 `pam_sss` 紀錄。直接執行 `systemctl --user -M gdm-greeter@ ...` 會產生這類紀錄，因此腳本不採用這個方式。
 
 ## 修正項目
 
