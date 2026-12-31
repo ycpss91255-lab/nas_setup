@@ -42,11 +42,11 @@ cp sim-watchdog/sim-watchdog.conf.example sim-watchdog/sim-watchdog.conf
 | 欄位 | 說明 |
 |---|---|
 | `INSTALL_DIR` | NAS 專用安裝目錄，使用絕對路徑。狀態檔位於其下的 `state/state` |
-| `ROUTER_URL` | 路由器管理介面網址，結尾不加斜線 |
-| `ROUTER_USER` | 路由器管理員帳號 |
+| `ROUTER_URL` | 必填。路由器管理介面網址，結尾不加斜線 |
+| `ROUTER_USER` | 必填。路由器管理員帳號 |
 | `ROUTER_PASSWORD_FILE` | NAS 上 vault 內的路由器密碼檔絕對路徑 |
-| `PING_TARGETS` | 以空格分隔的 ping 目標，整串加雙引號 |
-| `SYSLOG_HOST` | NAS 自己的區網 IP，不能填 127.0.0.1 等本機位址（NAS Syslog 伺服器會丟掉本機送來的紀錄）。TCP 送出 2 秒逾時，一般紀錄傳送失敗時改用本機 logger |
+| `PING_TARGETS` | 必填。以空格分隔的 ping 目標，整串加雙引號 |
+| `SYSLOG_HOST` | 必填。NAS 自己的區網 IP，不能填 127.0.0.1 等本機位址（NAS Syslog 伺服器會丟掉本機送來的紀錄）。TCP 送出 2 秒逾時，一般紀錄傳送失敗時改用本機 logger |
 | `SYSLOG_PORT` | Syslog TCP 連接埠，預設 514 |
 | `OUTAGE_DIR` | NAS 上保留存證的絕對路徑，放在安裝目錄外 |
 | `CHECK_INTERVAL` | 兩次檢查開始的間隔，扣掉檢查本身花的時間，預設 15 秒 |
@@ -56,6 +56,8 @@ cp sim-watchdog/sim-watchdog.conf.example sim-watchdog/sim-watchdog.conf
 | `MAX_ATTEMPTS_PER_HOUR` | 最近一小時內的重開請求上限，預設 3 次，跨事件合計 |
 | `RECOVER_CHECKS` | 確認恢復所需的連續正常次數，預設 2 次 |
 | `LOGIN_RETRY_MINUTES` | 登入遭拒後的重試間隔，預設 10 分鐘 |
+
+上述必填欄位空白時，安裝會失敗，監控腳本會記錄後拒絕執行。
 
 ## 安裝、檢查與移除
 
@@ -85,7 +87,7 @@ bash sim-watchdog/deploy.sh remove --nas SSH名稱
 
 每個已成立的事件在確認恢復後，會送出 `local0.err`，由 NAS Syslog 寄出一封告警信。其他訊息都使用 `local0.notice`。
 
-恢復信若送不到 NAS Syslog，會保存在狀態目錄的 `pending-mail`。寫入待寄檔後會先保存已清除的事件狀態再送出。之後每次檢查到外網正常時都會重送，送達後才刪除檔案。若未設定 `SYSLOG_HOST`，則以本機 logger 寫入成功視為送達。
+恢復信若送不到 NAS Syslog，會保存在狀態目錄的 `pending-mail`。寫入待寄檔後會先保存已清除的事件狀態再送出。之後每次檢查到外網正常時都會重送，送達後才刪除檔案。
 
 > Lab uplink was down from 2026-12-01 08:00:00 to 2026-12-01 08:07:00, SIM router recovery attempts: 2.
 

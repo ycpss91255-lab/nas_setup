@@ -36,10 +36,6 @@ umask 077
 
 send() {
     local pri=133 sender timer result=0
-    if [[ -z $SYSLOG_HOST ]]; then
-        logger -t sim-watchdog -p "local0.$1" -- "$2"
-        return $?
-    fi
     if [[ $1 == err ]]; then pri=131; fi
     {
         printf '<%d>%s %s sim-watchdog: %s\n' "$pri" "$(date '+%b %e %H:%M:%S')" "$(hostname)" "$2" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"
@@ -54,7 +50,7 @@ send() {
 }
 
 say() {
-    if ! send "$@" && [[ -n $SYSLOG_HOST ]]; then
+    if ! send "$@"; then
         logger -t sim-watchdog -p "local0.$1" -- "$2" || :
     fi
     return 0
@@ -75,6 +71,23 @@ record() {
     say notice "$1"
     append_event "$1"
 }
+
+empty=
+for key in ROUTER_URL ROUTER_USER PING_TARGETS SYSLOG_HOST; do
+    if [[ -z ${!key//[[:space:]]/} ]]; then
+        empty=${empty:+$empty, }$key
+    fi
+done
+if [[ -n $empty ]]; then
+    msg="required settings empty: $empty, not running"
+    if [[ -n ${SYSLOG_HOST//[[:space:]]/} ]]; then
+        say notice "$msg"
+    else
+        logger -t sim-watchdog -p local0.notice -- "$msg" || :
+    fi
+    printf '%s\n' "$msg" >&2
+    exit 1
+fi
 
 online() {
     local ip

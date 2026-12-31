@@ -60,6 +60,13 @@ target=$(config_path INSTALL_DIR)
 outage=$(config_path OUTAGE_DIR)
 secret=$(config_path ROUTER_PASSWORD_FILE)
 
+if [[ $action == install ]]; then
+    for key in PING_TARGETS SYSLOG_HOST ROUTER_URL ROUTER_USER; do
+        value=$(sed -n "s/^$key=//p" "$conf" | tr -d "\"'[:space:]")
+        [[ -n $value ]] || die "$key 不可空白"
+    done
+fi
+
 if [[ $action != check ]]; then
     password=
     if [[ -n $password_file ]]; then
