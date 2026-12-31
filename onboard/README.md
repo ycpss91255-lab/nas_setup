@@ -647,7 +647,7 @@ bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > acces
 bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --out out --pdf-cmd convert-guide
 ```
 
-發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md` 和 `README.pdf`，並刪除對應子資料夾中的舊檔 `連線說明.md` 和 `連線說明.pdf`。
+發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md` 和 `README.pdf`。更新時先關閉該代號子資料夾的群組存取權，兩份檔案的 ACL 都設定成功後才重新開放。
 
 發布和預覽都須用 `--gid-host` 指定與 NAS 使用相同 GID 的 SSSD 主機。工作站會透過 SSH 一次查詢所有群組，缺少群組或 GID 非純數字時會在連線 NAS 前停止。先用 `--dry-run` 預覽查詢指令與使用 `<gid:代號>` 佔位的 NAS 指令，確認後移除 `--dry-run` 才會連線。
 

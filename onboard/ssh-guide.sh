@@ -50,7 +50,7 @@ parse() {
 }
 
 read_config() {
-    local cmd="sh -c 'set -e; cat /etc/sssd/sssd.conf; dir=/etc/sssd/conf.d; if [ -d \"\$dir\" ]; then [ -r \"\$dir\" ] && [ -x \"\$dir\" ] || exit 1; fi; for file in \"\$dir\"/*.conf; do [ -e \"\$file\" ] || [ -L \"\$file\" ] || continue; cat \"\$file\"; done'"
+    local cmd="sh -c 'set -e; cat /etc/sssd/sssd.conf; echo; dir=/etc/sssd/conf.d; if [ -d \"\$dir\" ]; then [ -r \"\$dir\" ] && [ -x \"\$dir\" ] || exit 1; fi; for file in \"\$dir\"/*.conf; do [ -e \"\$file\" ] || [ -L \"\$file\" ] || continue; cat \"\$file\"; echo; done'"
     local ssh=(ssh -o BatchMode=yes -o ConnectTimeout=5 -- "$1")
     if [[ -n $PASSWORD_FILE ]]; then
         { cat -- "$PASSWORD_FILE" && echo; } | "${ssh[@]}" "sudo -S -p '' $cmd"
@@ -68,8 +68,9 @@ collect() {
         [[ -n $target && -z $extra ]] || die "主機清單格式不對:$host"
         if groups=$(read_config "$target" | awk '
             /^[[:space:]]*simple_allow_groups[[:space:]]*=/ {
-                sub(/^[^=]*=/, "")
-                gsub(/[[:space:]]/, "")
+                sub(/^[^=]*=[[:space:]]*/, "")
+                sub(/[[:space:]]+$/, "")
+                gsub(/[[:space:]]*,[[:space:]]*/, ",")
                 groups = $0
             }
             END { if (!length(groups)) exit 1; print groups }
@@ -99,7 +100,12 @@ load_map() {
 }
 
 render() {
-    local code
+    local code path
+    local inputs=()
+    for path in "$MAP" "$ACCESS" "$TEMPLATE"; do
+        [[ $path == /* ]] || path=./$path
+        inputs+=("$path")
+    done
     for code in "${CODES[@]}"; do
         mkdir -- "$WORK/$code"
         : > "$WORK/$code/filter"
@@ -149,7 +155,7 @@ render() {
                     exit 1
                 }
         }
-    ' "$MAP" "$ACCESS" "$TEMPLATE"
+    ' "${inputs[@]}"
     for code in "${CODES[@]}"; do
         sed -f "$WORK/$code/filter" -- "$TEMPLATE" > "$WORK/$code/README.md"
         rm -- "$WORK/$code/filter"
@@ -158,14 +164,15 @@ render() {
 
 convert_pdf() {
     local code pdf
-    local markdown=() pdfs=()
+    local markdown=()
     for code in "${CODES[@]}"; do
         markdown+=("$code/README.md")
-        pdfs+=("$code/README.pdf")
     done
     mkdir "$WORK/.pdf"
     tar -C "$WORK" -cf - -- "${markdown[@]}" | bash -c "$PDF_CMD" | tar -C "$WORK/.pdf" --no-same-owner -xf -
-    for pdf in "${pdfs[@]}"; do
+    for code in "${CODES[@]}"; do
+        [[ -d $WORK/.pdf/$code && ! -L $WORK/.pdf/$code ]] || die "轉檔目錄不合法:$code"
+        pdf=$code/README.pdf
         [[ -f $WORK/.pdf/$pdf && ! -L $WORK/.pdf/$pdf ]] || die "轉檔缺少 $pdf"
     done
 }
@@ -235,7 +242,7 @@ SH
     cat <<'SH'
 tmp=$(mktemp -d ./.guide.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-tar -C "$tmp" -xf -
+tar -C "$tmp" --no-same-owner -xf -
 SH
     for i in "${!CODES[@]}"; do
         code=${CODES[i]}
@@ -243,18 +250,15 @@ SH
 gid=\$gid$i
 mkdir -p './$code'
 setfacl -b './$code'
-setfacl -k './$code'
 chmod 700 './$code'
-setfacl -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
+setfacl -k './$code'
+setfacl -m 'u::rwx,g::---,o::---' './$code'
+mv "\$tmp/$code/README.md" "\$tmp/$code/README.pdf" './$code/'
+setfacl -b './$code/README.md' './$code/README.pdf'
+chmod 600 './$code/README.md' './$code/README.pdf'
+setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--" './$code/README.md' './$code/README.pdf'
 setfacl -d -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
-(
-    cd "\$tmp"
-    setfacl -b './$code/README.md' './$code/README.pdf'
-    chmod 600 './$code/README.md' './$code/README.pdf'
-    setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--" './$code/README.md' './$code/README.pdf'
-    mv './$code/README.md' './$code/README.pdf' '../$code/'
-)
-rm -f './$code/連線說明.md' './$code/連線說明.pdf'
+setfacl -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
 SH
     done
 }
