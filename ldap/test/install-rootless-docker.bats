@@ -1256,3 +1256,21 @@ slept() { if [ -e "$T/slept" ]; then wc -l < "$T/slept"; else echo 0; fi; }
     [ "$status" -eq 0 ]
     if calls | grep -q enable-linger; then return 1; fi
 }
+
+@test "rootless:linger-boot 名稱是數字又查不到時，不拿同 uid 的別人來補啟動(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/1000005
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    if calls | grep -q enable-linger; then return 1; fi
+}
+
+@test "rootless:remove 停用不了開機補啟動的服務時停止，不刪任何檔案(#624)" {
+    FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session acl" s here
+    stub systemctl 'case "$*" in "disable --now lab-rootless-linger.service") exit 1 ;; esac'
+    run s remove
+    [ "$status" -ne 0 ]
+    [ -e "$BOOT" ]
+    [ -e "$UNIT" ]
+    [ -e "$SELFDST" ]
+}
