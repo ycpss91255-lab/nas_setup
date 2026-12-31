@@ -142,7 +142,7 @@ chmod 600 YOUR_WORK_DIR/YOUR_PASSWORD_FILE
 bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf create "YOUR_NAME"
 ```
 
-把輸出的網址和密碼分開傳給新人。列出連結可查到期時間、收件人和 ssid。對應表沒有的收件人會顯示「(未記錄)」。
+把輸出的網址和密碼分開傳給新人。列出連結只顯示設定檔 `SHARE_PATH` 資料夾的連結，可查到期時間、收件人和 ssid;撤銷也只能撤銷這個資料夾的連結。對應表沒有的收件人會顯示「(未記錄)」。
 
 ```bash
 bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf list

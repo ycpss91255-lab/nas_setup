@@ -136,13 +136,15 @@ if [[ $(xml_field authPassed) != 1 ]]; then
     die "登入 NAS 失敗($user),不重試"
 fi
 logout() {
-    printf 'logout=1&del_client=1&user=%s&sid=%s' "$user" "$sid" |
-        curl -q -sk --max-time 30 --data @- "$base/authLogout.cgi" >/dev/null ||
+    printf %s "$sid" |
+        curl -q -sfk --max-time 30 --data-urlencode sid@- \
+            --data "logout=1&del_client=1&user=$user" "$base/authLogout.cgi" >/dev/null ||
         printf '警告:登出 NAS 失敗\n' >&2
+    return 0
 }
 sid=$(xml_field authSid)
-[[ $sid =~ ^[A-Za-z0-9]+$ ]] || die "登入 NAS 回傳的 SID 無效"
 trap logout EXIT
+[[ $sid =~ ^[A-Za-z0-9]+$ ]] || die "登入 NAS 回傳的 SID 無效"
 
 program=$(cat <<'PY'
 import datetime
@@ -154,22 +156,30 @@ import subprocess
 import sys
 import time
 
-action, target, days, path, db, creator, sid = sys.argv[1:]
+action, target, days, path, db, creator = sys.argv[1:]
+sid = sys.stdin.buffer.readline().decode().rstrip("\n")
 ssid_pattern = re.compile("[0-9a-f]{32}")
 
 def fail(message):
     sys.exit("錯誤:" + message)
 
-def request(func, *args, data=b""):
+def request(func, data):
     url = "https://127.0.0.1/cgi-bin/filemanager/utilRequest.cgi?func={}&sid={}".format(func, sid)
-    return subprocess.check_output(["curl", "-q", "-sk", "--max-time", "30", *args, url], input=data)
+    lines = []
+    for option, value in [("url", url), *data]:
+        if "\n" in value or "\r" in value:
+            fail("請求參數不可含換行")
+        value = value.replace("\\", "\\\\").replace('"', '\\"')
+        lines.append('{} = "{}"\n'.format(option, value))
+    return subprocess.check_output(["curl", "-q", "-sk", "--max-time", "30", "-K", "-"],
+                                   input="".join(lines).encode())
 
 def current_links():
     links = {}
     start = 0
     while True:
         body = "start={}&limit=100&sort=filename&dir=ASC".format(start)
-        page = json.loads(request("get_share_list", "--data", body))
+        page = json.loads(request("get_share_list", [("data", body)]))
         total, rows = int(page["total"]), page.get("datas")
         if rows is None and total == 0:
             rows = []
@@ -179,7 +189,7 @@ def current_links():
             key = row["ssid"]
             if not ssid_pattern.fullmatch(key):
                 fail("分享清單含無效 ssid")
-            links[key] = int(row["expire_time"])
+            links[key] = (int(row["expire_time"]), row.get("filename"))
         if len(links) == total:
             return links
         if not rows or start + 100 >= total:
@@ -188,11 +198,18 @@ def current_links():
 
 def delete(key):
     try:
-        request("delete_share", "--data", "file_total=1&ssids=" + key)
+        request("delete_share", [("data", "file_total=1&ssids=" + key)])
     except subprocess.CalledProcessError:
         pass
-    if key in current_links():
+    try:
+        remaining = current_links()
+    except (SystemExit, Exception):
+        if action == "create":
+            raise
+        return False
+    if key in remaining:
         fail("刪除後連結還在 " + key)
+    return True
 
 def read_rows():
     try:
@@ -225,12 +242,12 @@ def save(key, new_row=None):
         os.close(directory)
 
 def create():
+    code = sys.stdin.buffer.read().decode()
     fields = ["link_name=" + target, "option=1", "ssl=true", "access_enabled=true",
-              "access_code@-", "file_total=1", "c=1", "file_name=" + path,
+              "access_code=" + code, "file_total=1", "c=1", "file_name=" + path,
               "valid_duration=period_of_time", "day=" + days, "hour=0",
               "host_type=https:/", "port=443", "ht=11"]
-    args = [arg for field in fields for arg in ("--data-urlencode", field)]
-    result = json.loads(request("get_share_link", *args, data=sys.stdin.buffer.read()))
+    result = json.loads(request("get_share_link", [("data-urlencode", field) for field in fields]))
     key = result.get("ssid")
     if not isinstance(key, str) or not ssid_pattern.fullmatch(key):
         fail("建立分享連結失敗")
@@ -251,7 +268,7 @@ def create():
     print(key, expiry, url, sep="\t")
 
 def list_or_revoke():
-    links = current_links()
+    links = {key: expiry for key, (expiry, filename) in current_links().items() if filename == path}
     names = {}
     for row in read_rows():
         key, name, _, _, _ = row.rstrip("\n").split("\t")
@@ -273,12 +290,15 @@ def list_or_revoke():
                 print(k, "到期", datetime.datetime.fromtimestamp(links[k]), file=sys.stderr)
             fail("有多條同名連結，請改用 ssid 撤銷")
         key = matches[0]
-    delete(key)
-    try:
-        save(key)
-    except Exception:
-        fail("已撤銷 {}，但更新對應表失敗".format(key))
-    print(key, links[key], names.get(key, ""), sep="\t")
+    if delete(key):
+        try:
+            save(key)
+            status = "ok"
+        except Exception:
+            status = "dbfail"
+    else:
+        status = "unconfirmed"
+    print(key, links[key], names.get(key, ""), status, sep="\t")
 
 try:
     if action == "create":
@@ -289,7 +309,7 @@ except Exception:
     fail("建立分享連結失敗" if action == "create" else "讀取清單或操作分享連結失敗")
 PY
 )
-printf %s "$code" | PYTHONUTF8=1 "$python" -c "$program" "$action" "$target" "$days" "$path" "$db" "$creator" "$sid"
+printf '%s\n%s' "$sid" "$code" | PYTHONUTF8=1 "$python" -c "$program" "$action" "$target" "$days" "$path" "$db" "$creator"
 NAS
 )
 
@@ -300,7 +320,7 @@ notify() {
     if ! printf '<13>%s %s share-link: %s by=%s\n' "$stamp" "$host" "$1" "$USER" |
         timeout 5 bash -c 'cat > "/dev/tcp/$0/$1"' "$SYSLOG_HOST" "$SYSLOG_PORT" 2>/dev/null; then
         printf '警告:syslog 送不出去(%s:%s)\n' "$SYSLOG_HOST" "$SYSLOG_PORT" >&2
-        exit 1
+        return 1
     fi
 }
 
@@ -326,7 +346,14 @@ case $action in
             printf '%s\t%s\t%s\n' "$(date -d "@$expiry" '+%Y-%m-%d %H:%M')" "${name:-(未記錄)}" "$ssid"
         done <<< "$result" ;;
     revoke)
-        IFS=$'\t' read -r ssid expiry name <<< "$result"
+        status=${result##*$'\t'}
+        IFS=$'\t' read -r ssid expiry name <<< "${result%$'\t'*}"
         printf '已撤銷 %s 的分享連結(ssid %s)\n' "${name:-(未記錄)}" "$ssid"
-        notify "revoke to=${name:--} ssid=$ssid expire=$(date -d "@$expiry" '+%Y-%m-%dT%H:%M:%S%z')" ;;
+        notify_status=0
+        notify "revoke to=${name:--} ssid=$ssid expire=$(date -d "@$expiry" '+%Y-%m-%dT%H:%M:%S%z')" || notify_status=$?
+        case $status in
+            dbfail) die "已撤銷 $ssid，但更新對應表失敗" ;;
+            unconfirmed) die "已送出撤銷 $ssid，但無法確認是否已刪除" ;;
+        esac
+        exit "$notify_status" ;;
 esac
