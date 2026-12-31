@@ -424,3 +424,16 @@ SH
         [[ "$f" == *.sh || "$f" == *.command ]] || { echo "$f"; false; }
     done
 }
+
+@test "目的地已有內容相同但其他人可寫的檔案，重新發佈後改回 644 或 755" {
+    run bash "$P" "$KIT" "$T/a"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    find "$T/a" -mindepth 1 -type f -exec chmod 777 {} +
+    run bash "$P" "$KIT" "$T/a"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(stat -c %a "$T/a/Linux/wifi-setup-linux.sh")" = 755 ]
+    [ "$(stat -c %a "$T/a/管理員用/SHA256SUMS")" = 644 ]
+    run find "$T/a" -mindepth 1 -perm /022
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
+}
