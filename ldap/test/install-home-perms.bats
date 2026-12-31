@@ -276,7 +276,7 @@ restore_homes() { run bash /repo/ldap/install-home-perms.sh remove --restore-per
     getfacl -cp /home/ldapu | grep -q '^default:user:ldapo:rwx'
 }
 
-@test "還原先移除登入程式,逐筆跳過變動的家目錄,清掉已消失的記錄" {
+@test "還原先移除登入程式,逐筆跳過變動的家目錄,保留已消失的記錄" {
     inst
     login ldapu
     login ldapo
@@ -289,7 +289,7 @@ restore_homes() { run bash /repo/ldap/install-home-perms.sh remove --restore-per
     [ ! -e /usr/local/sbin/nas-home-perms ]
     ! grep -q nas-home-perms /etc/pam.d/common-session || false
     [ -s "$R/6001" ]
-    [ ! -e "$R/6002" ]
+    [ -s "$R/6002" ]
     [ "$(mode /home/ldapa)" = "700 ldapa lab-everyone" ]
     [ "$(mode /home/ldapu)" = "700 ldapu lab-admins-x" ]
     chmod 750 /home/ldapu
@@ -533,4 +533,47 @@ FAIL
     [[ "$(cat "$T/log")" == "$R"/.tmp.* ]]
     [ ! -e "$R/6001" ]
     [ "$(mode /home/ldapu)" = "755 ldapu lab-everyone" ]
+}
+
+@test "還原時家目錄不存在就保留記錄,回來後可以還原" {
+    install -d -m 0755 -o 6001 -g 5000 /home/ldapu
+    inst
+    mv /home/ldapu "$T/away"
+    restore_homes
+    [ "$status" -eq 0 ]
+    [[ "$output" == */home/ldapu*不存在*保留記錄* ]]
+    grep -qx '755 5000 5001' "$R/6001"
+    mv "$T/away" /home/ldapu
+    restore_homes
+    [ "$status" -eq 0 ]
+    [ "$(mode /home/ldapu)" = "755 ldapu lab-everyone" ]
+    [ ! -e "$R/6001" ]
+}
+
+@test "還原時家目錄已改放 NFS 就跳過" {
+    install -d -m 0755 -o 6001 -g 5000 /home/ldapu
+    inst
+    printf '#!/bin/bash\n[ "$1" != -f ] || { echo nfs; exit; }\nexec /usr/bin/stat "$@"\n' > "$T/stat"
+    chmod +x "$T/stat"
+    PATH="$T:$PATH" restore_homes
+    [ "$status" -eq 1 ]
+    [ -s "$R/6001" ]
+    [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
+}
+
+@test "還原 ACL 後才放寬權限,中斷時原主要群組不會多出權限" {
+    install -d -m 0700 -o 6001 -g 5000 /home/ldapu
+    setfacl -m g::---,u:ldapo:rwx,m::rwx /home/ldapu
+    getfacl -cpn /home/ldapu > "$T/acl"
+    inst
+    cat > "$T/setfacl" <<'FAIL'
+#!/bin/bash
+[ "$(stat -c %a /home/ldapu)" = 700 ] || touch "${0%/*}/open"
+exec /usr/bin/setfacl "$@"
+FAIL
+    chmod +x "$T/setfacl"
+    PATH="$T:$PATH" restore_homes
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/open" ]
+    getfacl -cpn /home/ldapu | cmp "$T/acl" -
 }

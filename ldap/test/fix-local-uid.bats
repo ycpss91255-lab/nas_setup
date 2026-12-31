@@ -905,3 +905,26 @@ prepare_restore() {
     [[ "$output" == *找不到本機群組*100*"$R/gid:olduser"* ]]
     [ -f /etc/login.defs.bak-fix-local-uid ]
 }
+
+@test "還原中斷的帳號已刪除時,here 仍能處理其他帳號" {
+    install -d -m700 "$R"
+    echo '1003 5003 1' > "$R/uid:ghost"
+    echo '5003 0 5003 1 restore' > "$R/gid:ghost"
+    run_here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *ghost*不存在*"$R/uid:ghost"* ]]
+    [ "$(id -u olduser)" = 5000 ]
+}
+
+@test "設定檔記錄損毀且備份和現況不同,here 清掉記錄,restore 略過該檔" {
+    cp /etc/login.defs /etc/login.defs.bak-fix-local-uid
+    echo >> /etc/login.defs
+    install -d -m700 "$R"
+    : > "$R/conf:login.defs"
+    run_here
+    [ "$status" -eq 0 ]
+    [ ! -e "$R/conf:login.defs" ]
+    in_script 'main restore'
+    [ "$status" -eq 0 ]
+    [ "$(id -u olduser)" = 1000 ]
+}
