@@ -360,7 +360,7 @@ check_one() {
 has_ip() { ip -4 -o addr show dev "$1" 2>/dev/null | grep -qF " $2/"; }
 
 renew_check() {
-    local uuid method idx
+    local uuid method idx networkctl_help
     RDEV="$(ip -o link show 2>/dev/null | awk -v m="$RENEW_MAC" '{for(i=1;i<NF;i++) if($i=="link/ether" && tolower($(i+1))==m){n=$2; sub(/:$/,"",n); sub(/@.*/,"",n); print n; exit}}')"
     [ -n "$RDEV" ] || die "找不到 MAC 是 ${RENEW_MAC} 的網卡"
     if has_ip "$RDEV" "$RENEW_TO"; then log "${RDEV} 已經是保留的 ${RENEW_TO},不用重新取得 IP"; RENEW_TO=""; return 0; fi
@@ -370,6 +370,8 @@ renew_check() {
         [ "$method" = auto ] || die "${RDEV} 的 IPv4 設定是 ${method:-<讀不到>},不是 DHCP(auto);先改成 DHCP 再執行"
         RENEW_CMD=(nmcli connection up uuid "$uuid" ifname "$RDEV")
     elif systemctl is-active --quiet systemd-networkd && idx="$(cat "/sys/class/net/${RDEV}/ifindex" 2>/dev/null)" && [ -e "/run/systemd/netif/leases/${idx}" ]; then
+        networkctl_help="$(networkctl --help 2>/dev/null)" || networkctl_help=""
+        [[ $networkctl_help =~ (^|[[:space:]])reconfigure([[:space:]]|$) ]] || die "這台的 systemd 太舊，沒有 networkctl reconfigure，無法自動換到保留的 IP ${RENEW_TO}，請先在主控台換到保留的 IP 再執行"
         RENEW_CMD=(networkctl reconfigure "$RDEV")
     else
         die "${RDEV} 不是由 NetworkManager 或 systemd-networkd 用 DHCP 管理,無法自動換到保留的 IP ${RENEW_TO}"
