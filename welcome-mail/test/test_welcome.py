@@ -118,6 +118,44 @@ class WelcomeTest(unittest.TestCase):
             "Welcome mail service recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."
         )])
 
+    def test_fault_retry_preserves_start_for_recovery_after_restart(self):
+        self.directory.rmdir()
+        fault = self.directory / "fault"
+        started = datetime(2026, 1, 2, 3, 4).timestamp()
+
+        def sleep(seconds):
+            self.assertEqual(seconds, 3600)
+            now.return_value += seconds
+            self.directory.mkdir()
+
+        with patch.object(self.app.time, "time", return_value=started) as now:
+            self.assertEqual(self.app.run(state_dir=self.directory, listen=Mock(side_effect=OSError()),
+                                          send=self.send, report_err=self.error, sleep=sleep), 1)
+            self.assertEqual(fault.read_text(), "state")
+            self.assertEqual(fault.stat().st_mtime, started)
+            self.assertNotIn(fault, self.app._unwritten_faults)
+            self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
+        self.assertEqual(self.error.call_args_list, [call(self.app.STATE_ERROR), call(
+            "Welcome mail service recovered at 2026-01-02 04:04 (failing since 2026-01-02 03:04)."
+        )])
+
+    def test_failed_fault_write_preserves_original_and_removes_temp_file(self):
+        fault = self.directory / "fault"
+        fault.write_text("ldap")
+        os.utime(fault, (1, 1))
+        started = fault.stat().st_mtime_ns
+
+        def truncate_then_fail(path, kind):
+            with path.open("w"):
+                raise OSError("disk full")
+
+        with patch.object(Path, "write_text", autospec=True, side_effect=truncate_then_fail) as write:
+            self.assertEqual(self.consume(Mock(side_effect=OSError())), 1)
+        self.assertEqual(fault.read_text(), "ldap")
+        self.assertEqual(fault.stat().st_mtime_ns, started)
+        self.assertEqual(list(self.directory.iterdir()), [fault])
+        self.assertEqual(write.call_count, 2)
+
     def test_unwritten_fault_recovery_keeps_first_time_until_report_succeeds(self):
         with patch.object(Path, "write_text", side_effect=OSError()), patch.object(self.app.time, "time") as now:
             for minute, error in ((4, RuntimeError()), (6, RuntimeError()), (8, OSError())):
