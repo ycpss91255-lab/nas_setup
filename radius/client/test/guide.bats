@@ -554,7 +554,7 @@ LINUX_VERBS='打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線
 
 linux_list_multi_action() {
     local line body n bad=1 indent marker level
-    local -A pending=() seen=()
+    local -A pending=() seen=() desc=() colon=()
     local item='^( *)([0-9]+\.|[-*+]) ' toc='^ *[-*+] \[[^]]*\]\(#[^)]*\)$'
     while IFS= read -r line || [[ -n $line ]]; do
         [[ $line =~ ^[[:space:]]*$ ]] && continue
@@ -562,16 +562,18 @@ linux_list_multi_action() {
             if [[ $line != " "* ]]; then
                 pending=()
                 seen=()
+                desc=()
+                colon=()
             fi
             continue
         fi
         indent=${#BASH_REMATCH[1]} marker=${BASH_REMATCH[2]}
-        for level in "${!seen[@]}"; do
+        for level in "${!pending[@]}" "${!seen[@]}" "${!desc[@]}" "${!colon[@]}"; do
             if (( level > indent )); then
-                unset "pending[$level]" "seen[$level]"
+                unset "pending[$level]" "seen[$level]" "desc[$level]" "colon[$level]"
             fi
         done
-        body="$(LC_ALL=C.UTF-8 sed -E 's/\]\([^)]*\)/]/g; s/「[^」]*」//g; s/`[^`]*`//g; s/（不要刪掉網路）//g; s/回到驗證視窗//g' <<< "$line")"
+        body="$(LC_ALL=C.UTF-8 sed -E 's/^( *[0-9]+\. )按 Enter 或「開啟」回到驗證視窗。$/\1按 Enter 或「開啟」。/; s/\]\([^)]*\)/]/g; s/「[^」]*」//g; s/`[^`]*`//g; s/（不要刪掉網路）//g' <<< "$line")"
         if sed 's/最後//g' <<< "$body" | grep -qE '，|,|、|；|;|。.|然後|並|再|後|接著|→.*→'; then
             echo "一行串接多個動作：$line"; bad=0
         fi
@@ -584,13 +586,28 @@ linux_list_multi_action() {
             if [[ -v pending[$indent] ]]; then
                 echo "步驟要用編號清單：${pending[$indent]}"; bad=0
             fi
-            unset "pending[$indent]"
+            if [[ -v desc[$indent] ]]; then
+                echo "步驟要用編號清單：${desc[$indent]}"; bad=0
+            fi
+            unset "pending[$indent]" "desc[$indent]" "colon[$indent]"
             seen[$indent]=$line
             continue
         fi
         [[ $line =~ $toc || $body == *： ]] && continue
-        if [[ $body == *：* ]] && ! LC_ALL=C.UTF-8 grep -qE "$LINUX_VERBS" <<< "${body#*：}"; then
-            continue
+        if [[ $body == *：* ]]; then
+            if ! LC_ALL=C.UTF-8 grep -qE "$LINUX_VERBS" <<< "${body#*：}"; then
+                if [[ -v colon[$indent] ]]; then
+                    echo "步驟要用編號清單：${colon[$indent]}"
+                    echo "步驟要用編號清單：$line"; bad=0
+                fi
+                desc[$indent]=$line
+                continue
+            fi
+            if [[ -v desc[$indent] ]]; then
+                echo "步驟要用編號清單：${desc[$indent]}"
+                echo "步驟要用編號清單：$line"; bad=0
+            fi
+            colon[$indent]=$line
         fi
         if [[ -v seen[$indent] ]]; then
             if [[ -v pending[$indent] ]]; then
