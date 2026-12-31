@@ -23,7 +23,7 @@ QTS 內建 DHCP 沒有 option 121，無法直接發公司路由，所以在 Zyxe
 
 最後才啟用獨立的 `inet lab_nohairpin`。forward 鏈 priority 為 filter - 20，拒絕從實驗室介面進又從同介面出、目的地在實驗室網段以外的封包。這可防止 GW 的 /32 與 corp_dyn 不同步時形成迴圈，也阻止主機經 JUMP 上網。切換後尚未續租的裝置可能失去外網，需重新連線。
 
-公司主動連入實驗室已取消。唯一主動編輯的 netplan 是指定的公司檔，移除 table 217 的 default 與指定公司來源、priority 215 的規則。保留 table 216、mark 及其他設定。有快照且 `confirm` 尚未成功時，跳板機比對其他 netplan、`sshd -T`、`/etc/default/lab-split` 和三張既有 nft 表的雜湊，忽略封包計數及 corp_dyn 元素。路由同步唯讀 corp_dyn。比對時排除 LAB_CON 和 UPLINK_CON 的 UUID 對應 90-NM 檔，另讀回 LAB_CON 的 never-default、gateway、route-metric 及 UPLINK_CON 的 autoconnect。
+公司主動連入實驗室已取消。唯一主動編輯的 netplan 是指定的公司檔，移除 table 217 的 default 與指定公司來源、priority 215 的規則。`CORP_ADDR=auto` 時不改公司檔，保留這兩項給公司端連入的回程。保留 table 216、mark 及其他設定。有快照且 `confirm` 尚未成功時，跳板機比對其他 netplan、`sshd -T`、`/etc/default/lab-split` 和三張既有 nft 表的雜湊，忽略封包計數及 corp_dyn 元素。路由同步唯讀 corp_dyn。比對時排除 LAB_CON 和 UPLINK_CON 的 UUID 對應 90-NM 檔，另讀回 LAB_CON 的 never-default、gateway、route-metric 及 UPLINK_CON 的 autoconnect。
 
 ## 部署與設定
 

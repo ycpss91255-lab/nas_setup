@@ -276,6 +276,7 @@ exit 0'
     applied_routes 2>/dev/null || true
     ip route del default via 203.0.113.65 dev up0 metric 50
     ip route add default via 203.0.113.65 dev up0 metric 500
+    sleep 1
     snap fail-route s here --config "$CONF"
     ip route del default via 203.0.113.65 dev up0 metric 500
     applied_routes 2>/dev/null || true
@@ -290,6 +291,7 @@ fi
 exec $real "\$@"
 SH
     chmod +x "$T/bin/nft"
+    sleep 1
     snap fail-load s here --config "$CONF"
 }
 

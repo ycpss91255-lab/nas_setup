@@ -367,9 +367,9 @@ SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/R
 | confirm | 取消自動還原計時器，管理端在 strict 成功後執行。舊版已確認且計時器已停止時，重跑會先執行 `check` 的路由與 DNS 驗證（不比對雜湊），通過才補寫 `confirmed` 標記。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
 | rollback | 清除確認標記並離線還原本機設定。熱點無法上線時確認 SIM 已插回手機 |
 
-`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`(`here` 會直接拒絕執行,見[一鍵設定 setup.sh](#一鍵設定-setupsh))。切換期間如果 `CORP_NETPLAN` 的其他內容改了,`rollback` 只把切換時移除的來源路由與規則補回去,其他改動保留;`apply` 仍會拒絕。
+`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`(`here` 會直接拒絕執行,見[一鍵設定 setup.sh](#一鍵設定-setupsh))。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
 
-`CORP_ADDR=auto`(公司側 DHCP)時,公司 YAML 裡沒有來源規則,改由 split-routing 的 `91-lab-corp-src` dispatcher 依目前位址加規則:`apply` 只移除 `CORP_SRC_TABLE` 的 default,並把 dispatcher 暫時移到快照目錄、刪掉 `CORP_SRC_RULE_PRIORITY` 的規則;`rollback` 把 dispatcher 放回並執行一次,讓規則依目前的 DHCP 位址補回。
+`CORP_ADDR=auto`(公司側 DHCP)時,`apply` 與 `rollback` 都不改公司 YAML、來源路由表與 `91-lab-corp-src` dispatcher,公司端連入跳板機的回程在 SIM 模式下照常;`apply` 與 `check` 會確認來源規則與路由存在。
 
 用 split-routing 接手的跳板機,用 `gateway.sh` 切換:它會先比對 `split-routing.conf` 與 `jump-gateway.conf` 的共同設定(`CORP_NETPLAN` 要指向 `/etc/netplan/60-lab-split.yaml`,`CORP_ADDR` 兩邊相同;`CORP_ADDR=none` 時 `CORP_NETPLAN` 要是 `none`),一致才呼叫已安裝的 `jump-gateway.sh`。
 
