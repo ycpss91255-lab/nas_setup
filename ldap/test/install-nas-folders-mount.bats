@@ -79,6 +79,13 @@ old_fstab() {
 }
 mounted() { mkdir -p "$S/nas/$1"; echo "$S/nas/$1 $2 rw,addr=${3:-192.0.2.10}" >> "$S/mounts"; }
 
+symlink_fstab() {
+    mkdir "$S/real"
+    mv "$S/etc/fstab" "$S/real/fstab"
+    ln -s "$S/real/fstab" "$S/etc/fstab"
+    cp "$S/real/fstab" "$S/before"
+}
+
 apply() {
     run bash -c '
         source /repo/ldap/install-nas-folders.sh
@@ -187,16 +194,54 @@ F
     grep -q "^192.0.2.20:/homes " "$S/etc/fstab"
 }
 
+@test "fstab 是符號連結時,保留連結和真檔權限,以一般檔案備份原內容" {
+    symlink_fstab
+    chmod 640 "$S/real/fstab"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -L "$S/etc/fstab" ]
+    [ "$S/etc/fstab" -ef "$S/real/fstab" ]
+    grep -Fxq '# base' "$S/real/fstab"
+    grep -Fq "192.0.2.20:/homes $S/nas/homes nfs4 " "$S/real/fstab"
+    [ "$(/usr/bin/stat -c %a "$S/real/fstab")" = 640 ]
+    [ -f "$S/etc/fstab.bak-nas-folders" ]
+    [ ! -L "$S/etc/fstab.bak-nas-folders" ]
+    cmp "$S/etc/fstab.bak-nas-folders" "$S/before"
+}
+
+@test "fstab 是符號連結且新內容檢查不過時,停止並保留連結和真檔,清除暫存檔" {
+    symlink_fstab
+    echo "192.0.2.20:/homes" > "$S/fstab-bad"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -L "$S/etc/fstab" ]
+    [ "$S/etc/fstab" -ef "$S/real/fstab" ]
+    cmp "$S/real/fstab" "$S/before"
+    [ -z "$(find "$S/real" "$S/etc" -name '*.new.*' -print -quit)" ]
+    [ ! -s "$S/mounts" ]
+}
+
 @test "寫入 fstab 途中失敗時,原檔保持完整" {
     old_fstab homes
     cp "$S/etc/fstab" "$S/before"
+    fake mv <<'F'
+if [ "${!#}" = "$S/etc/fstab" ]; then
+    : > "$S/mv-failed"
+    exit 1
+fi
+exec /bin/mv "$@"
+F
     fake cat <<'F'
-[ $# -eq 0 ] || case "$1" in *fstab*|/tmp/tmp.*) exit 1 ;; esac
+[ /proc/self/fd/1 -ef "$S/etc/fstab" ] && exit 1
 exec /bin/cat "$@"
 F
     apply 192.0.2.20 homes
     echo "$output"
-    [ "$status" -eq 0 ] || cmp "$S/etc/fstab" "$S/before"
+    [ "$status" -ne 0 ]
+    cmp "$S/etc/fstab" "$S/before"
+    [ -f "$S/mv-failed" ]
 }
 
 @test "更新 fstab 後權限不變" {
