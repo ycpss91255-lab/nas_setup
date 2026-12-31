@@ -14,7 +14,7 @@ usage() {
 會改(只換整個名稱,LDAP base 等其他內容不動):
   /etc/fstab、/etc/nas-folders.conf、sssd、rsyslog、chrony 或 systemd-timesyncd
 有改到的服務會重新啟動。任何一步失敗就還原設定。
-有其他人登入、有使用者的容器在跑、掛載裡有檔案開著時,不卸載,等下次重新掛載(例如重新開機)才用新名稱。
+有其他人登入、有使用者的服務或容器在跑、掛載裡有檔案開著時,不卸載,等下次重新掛載(例如重新開機)才用新名稱。
 要換回來:--from 與 --to 對調再跑一次。
 
 結束碼
@@ -94,7 +94,12 @@ in_use() {
         info="$(loginctl show-session "$id" -p Class 2>/dev/null)" || info="Class=user"
         ! grep -Eq '^Class=(user|background)' <<< "$info" || { echo "有人登入"; return 0; }
     done
-    if ps -eo uid=,comm= | awk '$1!=0 && $2=="containerd-shim"{f=1} END{exit !f}'; then echo "有使用者的容器在跑"; return 0; fi
+    ids="$(systemctl list-units 'user@*.service' --state=active --no-legend --plain 2>/dev/null)" || { echo "查不到使用者服務"; return 0; }
+    for id in $(sed -nE 's/^user@([0-9]+)\.service.*/\1/p' <<< "$ids"); do
+        [ "$id" -ge 1000 ] && [ "$id" != "${SUDO_UID:-}" ] || continue
+        [ "$id" -lt 60513 ] || [ "$id" -gt 65533 ] || continue
+        echo "有使用者的服務在跑(uid $id)"; return 0
+    done
     if { cat /proc/[0-9]*/mountinfo 2>/dev/null || true; } | awk -v s="$FROM:/" -v m="$MNT/" '{own=1; for(i=7;i<=NF;i++) {if($i ~ /^(shared|master):/) own=0; if($i=="-") {if(index($(i+2),s)==1 && (own || index($5,m)==0)) f=1; break}}} END{exit !f}'; then
         echo "有容器掛著 NAS 資料夾"; return 0
     fi
