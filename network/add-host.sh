@@ -4,12 +4,12 @@ set -euo pipefail
 usage() {
     cat <<'TXT'
 新增或移除一台實驗室主機的固定 IP 與名稱。只要給名稱和 MAC,其他都自動處理:
-  1. 自動挑一個沒人用的保留 IP(對照 NAS 的 DHCP 保留、DNS、這台電腦的 hosts,再 ping / 看 ARP)
+  1. 自動挑一個沒人用的保留 IP(對照 NAS 的 DHCP 保留、DNS,再 ping / 看 ARP)
   2. NAS 內建 DHCP 伺服器加一筆保留(和網頁上「保留的 IP」是同一個設定)。預設交給 NAS 上的
      DHCP 小幫手(nas-dhcp-helper.sh install 裝一次),不用登入網頁、不用密碼和驗證碼;
      設定檔 DHCP_MODE=api 才改用網頁 API(要密碼與兩步驟驗證碼)
-  3. NAS DNS(CoreDNS 的 lab.hosts)加 <名稱>.<網域>
-  4. 這台電腦的 hosts 與 ssh 設定照現有格式加上
+  3. NAS DNS(CoreDNS 的 lab.hosts)同一行加 <名稱>.<網域> 和 <HOSTS_PREFIX>.<名稱>
+  4. 這台電腦的 ssh 設定照現有格式加上
   5. 設定檔有 HOSTS_LIST 時，批次工具用的主機清單加一行「<名稱> <SSH_PREFIX>.<名稱>」(remove 時拿掉)
 做完會逐項驗證:名稱查得到、dhcpd 設定檢查通過、ssh -G 讀得懂。
 
@@ -155,7 +155,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     [[ "$v" == \~/* ]] && v="$HOME/${v#\~/}"
     C["${BASH_REMATCH[1]}"]="$v"
 done < "$CONFIG"
-for k in NAS_SSH DHCP_IF DNS_HOSTS DNS_SERVER DOMAIN POOLS HOSTS_FILE HOSTS_PREFIX SSH_CONF SSH_PREFIX BACKUP_DIR; do
+for k in NAS_SSH DHCP_IF DNS_HOSTS DNS_SERVER DOMAIN POOLS HOSTS_PREFIX SSH_CONF SSH_PREFIX BACKUP_DIR; do
     [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"
 done
 : "${C[DHCP_CONF]:=/etc/config/nm_dhcpd.conf}"
@@ -226,7 +226,7 @@ if [ -n "$PW_FILE" ]; then
     [ -r "$PW_FILE" ] || die "讀不到密碼檔:$PW_FILE"
     case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "密碼檔的權限要是 600(chmod 600 $PW_FILE)" ;; esac
 fi
-LOCAL_FILES=("${C[HOSTS_FILE]}" "${C[SSH_CONF]}")
+LOCAL_FILES=("${C[SSH_CONF]}")
 [ -z "${C[HOSTS_LIST]}" ] || LOCAL_FILES+=("${C[HOSTS_LIST]}")
 for f in "${LOCAL_FILES[@]}"; do
     [ -r "$f" ] || die "讀不到 $f"
@@ -302,8 +302,7 @@ helper_ip_ok() {
 owner_of() {
     local ip="$1" r n
     if r="$(res_by 2 "$ip")"; then IFS='|' read -r n _ <<< "$r"; [ "$n" = "$NAME" ] || { echo "DHCP 保留 $n"; return 0; }; fi
-    for n in $(names_at "$ip" "$WORK/dns.pairs"); do [ "$n" = "$FQDN" ] || { echo "DNS $n"; return 0; }; done
-    for n in $(names_at "$ip" "$WORK/ws.pairs"); do [ "$n" = "$WNAME" ] || { echo "hosts $n"; return 0; }; done
+    for n in $(names_at "$ip" "$WORK/dns.pairs"); do [ "$n" = "$FQDN" ] || [ "$n" = "$WNAME" ] || { echo "DNS $n"; return 0; }; done
     for n in "${USED_FIXED[@]}"; do [ "$n" = "$ip" ] && { echo "NAS DHCP 的閘道或 DNS"; return 0; }; done
     return 1
 }
@@ -402,7 +401,6 @@ backup() {
     cp "$WORK/nm.conf" "$BK/nas-$(basename "${C[DHCP_CONF]}")"
     cp "$WORK/dhcpd.conf" "$BK/nas-$(basename "${C[DHCPD_CONF]}")"
     cp "$WORK/lab.hosts" "$BK/nas-$(basename "${C[DNS_HOSTS]}")"
-    cp "$WORK/ws.orig" "$BK/$(basename "${C[HOSTS_FILE]}")"
     cp "$WORK/ssh.orig" "$BK/$(basename "${C[SSH_CONF]}")"
     [ -z "${C[HOSTS_LIST]}" ] || cp "$WORK/hl.orig" "$BK/$(basename "${C[HOSTS_LIST]}")"
     chmod 600 "$BK"/*
@@ -621,7 +619,6 @@ recheck() {
         fetch_to "${C[${f%%:*}]}" "$WORK/re.${f#*:}" || die "讀不到 NAS 的 ${C[${f%%:*}]}"
         cmp -s "$WORK/re.${f#*:}" "$WORK/${f#*:}" || die "NAS 的 ${C[${f%%:*}]} 在確認期間被改過，沒有修改;請重跑"
     done
-    cmp -s "${C[HOSTS_FILE]}" "$WORK/ws.orig" || die "${C[HOSTS_FILE]} 在確認期間被改過，沒有修改;請重跑"
     cmp -s "${C[SSH_CONF]}" "$WORK/ssh.orig" || die "${C[SSH_CONF]} 在確認期間被改過，沒有修改;請重跑"
     [ -z "${C[HOSTS_LIST]}" ] || cmp -s "${C[HOSTS_LIST]}" "$WORK/hl.orig" || die "${C[HOSTS_LIST]} 在確認期間被改過，沒有修改;請重跑"
 }
@@ -676,18 +673,14 @@ wait_dns() {
 }
 
 wait_hosts() {
-    local want="$1" ip="$2" i got real
-    real="$(readlink -f -- "${C[HOSTS_FILE]}" 2>/dev/null || true)"
+    local want="$1" ip="$2" i got
     for ((i=0; i<=WAITS; i++)); do
         got="$(getent hosts "$WNAME" 2>/dev/null | awk '{print $1; exit}' || true)"
-        if [ "$want" = present ]; then [ "$got" = "$ip" ] && { log "這台電腦的 hosts 已確認:$WNAME -> $ip"; return 0; }
-        else [ -z "$got" ] && { log "這台電腦的 hosts 已確認沒有 $WNAME"; return 0; }; fi
-        if [ "$i" -lt "$WAITS" ]; then
-            sleep 1
-            if [ $((i % 5)) = 0 ] && [ -n "$real" ] && [ -f "$real" ] && [ "$DRY" = 0 ]; then touch -c -- "$real" 2>/dev/null || true; fi
-        fi
+        if [ "$want" = present ]; then [ "$got" = "$ip" ] && { log "這台電腦查得到 $WNAME -> $ip"; return 0; }
+        else [ -z "$got" ] && { log "這台電腦已確認查不到 $WNAME"; return 0; }; fi
+        [ "$i" -lt "$WAITS" ] && sleep 1
     done
-    FAILS+=("hosts:getent hosts $WNAME 得到「${got:-空}」(同步 /etc/hosts 的服務沒有更新?)")
+    warn "這台電腦查 $WNAME 得到「${got:-空}」;NAS DNS 已寫入,可能是 DNS 快取(最多 5 分鐘)還沒更新"
 }
 
 ssh_ids() { awk '$1=="identityfile"{$1=""; sub(/^ /,""); printf "%s%s", (n++ ? "," : ""), $0}' <<< "$1"; }
@@ -753,11 +746,9 @@ fi
 [ "$DRY" = 1 ] || lock
 fetch_nas
 parse_dhcp
-cp "${C[HOSTS_FILE]}" "$WORK/ws.orig"
 cp "${C[SSH_CONF]}" "$WORK/ssh.orig"
 if [ -n "${C[HOSTS_LIST]}" ]; then cp "${C[HOSTS_LIST]}" "$WORK/hl.orig"; else : > "$WORK/hl.orig"; fi
 pairs "$WORK/lab.hosts" > "$WORK/dns.pairs"
-pairs "$WORK/ws.orig" > "$WORK/ws.pairs"
 FAILS=()
 NEED=()
 
@@ -772,9 +763,8 @@ if [ "$ACTION" = add ]; then
         IFS='|' read -r nn _ i <<< "$r"
         [ "$nn" = "$NAME" ] || die "MAC $MAC 在 DHCP 已經保留給 $nn($i)"
     fi
-    for src in dns ws; do
-        f="$WORK/$src.pairs"; key="$FQDN"; [ "$src" = ws ] && key="$WNAME"
-        for i in $(ips_of "$key" "$f"); do
+    for key in "$FQDN" "$WNAME"; do
+        for i in $(ips_of "$key" "$WORK/dns.pairs"); do
             if [ -n "$IP" ] && [ "$i" != "$IP" ]; then die "$key 已經是 $i,和 $IP 不同;請先 remove 再加"; fi
             [ -n "$IP" ] || { IP="$i"; SRC="沿用 $key 既有的 IP"; }
         done
@@ -796,10 +786,8 @@ if [ "$ACTION" = add ]; then
     fi
 
     [ "$HAVE_DHCP" = 1 ] || NEED+=(dhcp)
-    "${PY[@]}" dns-insert "$WORK/lab.hosts" "$IP" "$FQDN" > "$WORK/lab.hosts.new"
+    "${PY[@]}" dns-insert "$WORK/lab.hosts" "$IP" "$FQDN" "$WNAME" > "$WORK/lab.hosts.new"
     cmp -s "$WORK/lab.hosts" "$WORK/lab.hosts.new" || NEED+=(dns)
-    "${PY[@]}" wsh-add "$WORK/ws.orig" "$IP" "$WNAME" > "$WORK/ws.new"
-    cmp -s "$WORK/ws.orig" "$WORK/ws.new" || NEED+=(hosts)
     "${PY[@]}" ssh-add "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動加入(見上面的訊息)"
     cmp -s "$WORK/ssh.orig" "$WORK/ssh.new" || NEED+=(ssh)
     list_add
@@ -809,19 +797,18 @@ if [ "$ACTION" = add ]; then
     echo "MAC:$MAC"
     echo "IP:$IP($SRC)"
     if [ ${#NEED[@]} -eq 0 ]; then
-        if [ "$DRY" = 1 ]; then log "$NAME 四個地方都已經有了，沒有要改的(--dry-run 不做驗證)"; exit 0; fi
+        if [ "$DRY" = 1 ]; then log "$NAME 每個地方都已經有了，沒有要改的(--dry-run 不做驗證)"; exit 0; fi
         verify_dhcpd add "$MAC" "$IP"
         wait_dns present "$IP"; wait_hosts present "$IP"; check_ssh present; check_list present
-        report_fails "$NAME 四個地方都有設定，但驗證沒過"
-        log "$NAME 四個地方都已經設定好並驗證過，沒有變更"
+        report_fails "$NAME 每個地方都有設定，但驗證沒過"
+        log "$NAME 每個地方都已經設定好並驗證過，沒有變更"
         exit 0
     fi
     echo "要做的事:"
     for s in "${NEED[@]}"; do
         case "$s" in
             dhcp)  echo "  - NAS DHCP 保留($NAME $MAC -> $IP)" ;;
-            dns)   echo "  - NAS DNS ${C[DNS_HOSTS]} 加一行:$IP $FQDN" ;;
-            hosts) echo "  - 這台電腦的 ${C[HOSTS_FILE]} 加一行:$IP $WNAME" ;;
+            dns)   echo "  - NAS DNS ${C[DNS_HOSTS]}:$IP $FQDN $WNAME" ;;
             ssh)   echo "  - 這台電腦的 ${C[SSH_CONF]}:Host ${C[SSH_PREFIX]}.$NAME、Host $NAME(HostKeyAlias $WNAME)" ;;
             list)  echo "  - 主機清單 ${C[HOSTS_LIST]} 加一行:$NAME ${C[SSH_PREFIX]}.$NAME" ;;
         esac
@@ -835,7 +822,6 @@ if [ "$ACTION" = add ]; then
     backup
     if has dhcp; then dhcp_apply POST "$MAC" "$IP"; wait_dhcp add "$MAC" "$IP"; fi
     if has dns; then put_dns "$WORK/lab.hosts.new"; log "NAS DNS 已寫入"; fi
-    if has hosts; then write_local "$WORK/ws.new" "${C[HOSTS_FILE]}" "$WORK/ws.orig"; log "hosts 已寫入"; fi
     if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}" "$WORK/ssh.orig"; log "ssh 設定已寫入"; fi
     if has list; then write_local "$WORK/hl.new" "${C[HOSTS_LIST]}" "$WORK/hl.orig"; log "主機清單已寫入"; fi
     wait_dns present "$IP"
@@ -850,7 +836,7 @@ fi
 
 M=""; RIP=""
 if r="$(res_by 0 "$NAME")"; then IFS='|' read -r _ M RIP <<< "$r"; fi
-IPS="$( { [ -z "$RIP" ] || echo "$RIP"; ips_of "$FQDN" "$WORK/dns.pairs"; ips_of "$WNAME" "$WORK/ws.pairs"; } | sort -u)"
+IPS="$( { [ -z "$RIP" ] || echo "$RIP"; ips_of "$FQDN" "$WORK/dns.pairs"; ips_of "$WNAME" "$WORK/dns.pairs"; } | sort -u)"
 [ "$(grep -c . <<< "$IPS")" -le 1 ] || die "$NAME 在不同地方的 IP 不一樣($(tr '\n' ' ' <<< "$IPS")),請手動確認"
 IP="$(head -n1 <<< "$IPS")"
 if [ -n "$IP" ]; then
@@ -861,12 +847,10 @@ for u in "${C[NAS_SSH]##*@}" "$nas_web"; do
     [ -n "$u" ] || continue
     case "$u" in "$NAME"|"$FQDN"|"$WNAME"|"${C[SSH_PREFIX]}.$NAME") die "$NAME 是連 NAS 用的基礎設施名稱，不能用這支腳本移除" ;; esac
 done
-"${PY[@]}" dns-remove "$WORK/lab.hosts" "$FQDN" > "$WORK/lab.hosts.new" || die "NAS DNS 沒辦法自動拿掉 $FQDN"
-"${PY[@]}" wsh-remove "$WORK/ws.orig" "$WNAME" > "$WORK/ws.new" || die "hosts 沒辦法自動拿掉 $WNAME"
+"${PY[@]}" dns-remove "$WORK/lab.hosts" "$FQDN" "$WNAME" > "$WORK/lab.hosts.new" || die "NAS DNS 沒辦法自動拿掉 $FQDN"
 "${PY[@]}" ssh-remove "$WORK/ssh.orig" "${C[SSH_PREFIX]}" "${C[HOSTS_PREFIX]}" "$NAME" > "$WORK/ssh.new" || die "ssh 設定沒辦法自動拿掉 $NAME"
 [ -n "$M" ] && NEED+=(dhcp)
 cmp -s "$WORK/lab.hosts" "$WORK/lab.hosts.new" || NEED+=(dns)
-cmp -s "$WORK/ws.orig" "$WORK/ws.new" || NEED+=(hosts)
 cmp -s "$WORK/ssh.orig" "$WORK/ssh.new" || NEED+=(ssh)
 list_remove
 cmp -s "$WORK/hl.orig" "$WORK/hl.new" || NEED+=(list)
@@ -884,8 +868,7 @@ echo "要拿掉:"
 for s in "${NEED[@]}"; do
     case "$s" in
         dhcp)  echo "  - NAS DHCP 保留($NAME $M $RIP)" ;;
-        dns)   echo "  - NAS DNS ${C[DNS_HOSTS]} 的 $FQDN" ;;
-        hosts) echo "  - 這台電腦的 ${C[HOSTS_FILE]} 的 $WNAME" ;;
+        dns)   echo "  - NAS DNS ${C[DNS_HOSTS]} 的 $FQDN $WNAME" ;;
         ssh)   echo "  - 這台電腦的 ${C[SSH_CONF]} 的 $NAME" ;;
         list)  echo "  - 主機清單 ${C[HOSTS_LIST]} 的 $NAME" ;;
     esac
@@ -898,7 +881,6 @@ STARTED=1
 backup
 if [ -n "$M" ]; then dhcp_apply DELETE "$M" "$RIP"; wait_dhcp remove "$M" "$RIP"; else verify_dhcpd remove "" "$IP"; fi
 if has dns; then put_dns "$WORK/lab.hosts.new"; log "NAS DNS 已拿掉"; fi
-if has hosts; then write_local "$WORK/ws.new" "${C[HOSTS_FILE]}" "$WORK/ws.orig"; log "hosts 已拿掉"; fi
 if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}" "$WORK/ssh.orig"; log "ssh 設定已拿掉"; fi
 if has list; then write_local "$WORK/hl.new" "${C[HOSTS_LIST]}" "$WORK/hl.orig"; log "主機清單已拿掉"; fi
 wait_dns absent "$IP"
