@@ -118,19 +118,29 @@ def read_fault(path):
     if path in _unwritten_faults:
         return _unwritten_faults[path]
     try:
-        return path.read_text().strip()
+        started = path.stat().st_mtime_ns
     except OSError:
-        return None
+        return None, None
+    try:
+        kind = path.read_text().strip()
+    except OSError:
+        kind = None
+    return kind, started
+
+
+def local_minute(timestamp):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
 
 
 class Consumer:
-    def __init__(self, directory, send, report_err):
+    def __init__(self, directory, send, report_err, report_recovery=None):
         self.state = directory / "notified.json"
         self.fault = directory / "fault"
         self.mail_fault = directory / "fault-mail"
         self.refreshed = False
         self.send = send
         self.report_err = report_err
+        self.report_recovery = report_recovery if report_recovery is not None else report_err
         self.lock = partial(state_lock, directory)
         self.initial = not self.state.exists()
         self.notified = {} if self.initial else load_state(self.state)
@@ -139,6 +149,16 @@ class Consumer:
         write_state(self.state, self.notified)
 
     def clear_fault(self, path):
+        _, started = read_fault(path)
+        if started is None:
+            return
+        subject = "delivery" if path == self.mail_fault else "service"
+        recovered = local_minute(time.time())
+        since = local_minute(started / 1_000_000_000)
+        try:
+            self.report_recovery(f"Welcome mail {subject} recovered at {recovered} (failing since {since}).")
+        except OSError:
+            return
         path.unlink(missing_ok=True)
         _unwritten_faults.pop(path, None)
 
@@ -246,13 +266,18 @@ def manual_send(uids, *, state_dir, lookup, send, dry_run=False, out=sys.stdout,
 def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3):
     def report_once(kind, message):
         fault = state_dir / ("fault-mail" if kind == "mail" else "fault")
-        if read_fault(fault) == kind:
+        previous, started = read_fault(fault)
+        if previous == kind:
             return
         report_err(message)
         try:
             fault.write_text(kind)
+            if started is not None:
+                os.utime(fault, ns=(fault.stat().st_atime_ns, started))
         except OSError:
-            _unwritten_faults[fault] = kind
+            if started is None:
+                started = int(time.time() * 1_000_000_000)
+            _unwritten_faults[fault] = kind, started
             sleep(3600)
         else:
             _unwritten_faults.pop(fault, None)
@@ -260,7 +285,7 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
     failures = 0
     try:
         while failures < max_attempts:
-            consumer = Consumer(state_dir, send, report_once)
+            consumer = Consumer(state_dir, send, report_once, report_err)
             try:
                 listen(consumer)
                 return 0
