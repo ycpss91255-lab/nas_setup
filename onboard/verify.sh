@@ -223,17 +223,17 @@ sssd_domains() {
     local LC_ALL=C f
     local -a files=(/etc/sssd/sssd.conf)
     [ -r /etc/sssd/sssd.conf ] || return 0
-    for f in /etc/sssd/conf.d/*.conf; do
-        [[ $f == */.* || ! -f $f || ! -r $f ]] && continue
-        files+=("$f")
-    done
+    while IFS= read -r f; do files+=("$f"); done < <(find /etc/sssd/conf.d -maxdepth 1 -type f -name '[!.]*.conf' \
+        -user root -group root -perm -0400 ! -perm /7077 2>/dev/null | sort)
     awk '
         function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
         FNR == 1 { section = "" }
         /^[[:space:]]*[#;]/ { next }
         /^[[:space:]]*\[/ {
-            section = trim($0)
-            if (section ~ /^\[domain\/.+\]$/) domains[section] = 1
+            section = $0
+            sub(/^[[:space:]]*\[[[:space:]]*/, "", section)
+            sub(/[[:space:]]*\].*$/, "", section)
+            if (section ~ /^domain\/[^\/]+$/) domains[section] = 1
             next
         }
         section in domains && (pos = index($0, "=")) {
@@ -247,9 +247,10 @@ sssd_domains() {
 }
 
 audit_login_allowlist() {
-    local domain provider groups users found=0
+    local domain provider groups users found=0 count=0
     [ -r /etc/sssd/sssd.conf ] || return 0
     while IFS=$'\034' read -r domain provider groups users; do
+        count=$((count + 1))
         if [[ ${provider,,} != simple ]]; then
             ng "sssd $domain 的 access_provider 應為 simple，目前為 ${provider:-未設定}"
             found=1
@@ -258,6 +259,7 @@ audit_login_allowlist() {
             found=1
         fi
     done < <(sssd_domains)
+    [ "$count" -gt 0 ] || { ng "sssd 的設定讀不到任何網域"; found=1; }
     [ "$found" -eq 1 ] || ok "sssd 每個網域都用 simple 限制登入帳號或群組"
 }
 
@@ -324,11 +326,11 @@ group_in_sudoers_line() {
     local v="${1%%##*}" w="${2,,}"
     [[ $v == *=* ]] || return 1
     if [[ $v =~ ^[[:space:]]*User_Alias[[:space:]] ]]; then
-        v="${v#*=}"
+        v="$(sed -E 's/^[[:space:]]*User_Alias[[:space:]]+//; s/(^|:)[[:space:]]*[A-Z][A-Z0-9_]*[[:space:]]*=/ /g' <<< "$v")"
     else
         v="${v%%=*}"
     fi
-    v="$(sed -E 's/\\ / /g; s/"//g; s/,/ /g; s/[[:space:]]+/ /g' <<< "$v")"
+    v="$(sed -E 's/#([^0-9].*)?$//; s/\\ / /g; s/"//g; s/![[:space:]]+/!/g; s/!!//g; s/,/ /g; s/[[:space:]]+/ /g' <<< "$v")"
     v=" ${v,,} "
     [[ "$v" == *" %${w} "* || "$v" == *" %:${w} "* ]] && return 0
     [ -n "$3" ] && [[ "$v" == *" %#$3 "* || "$v" == *" %:#$3 "* ]]
@@ -387,7 +389,7 @@ check_ldap() {
         fi
     fi
     if [ -n "$ALLOW_GROUPS" ]; then
-        have="$(awk -F= '/^[[:space:]]*simple_allow_groups[[:space:]]*=/{print $2; exit}' /etc/sssd/sssd.conf 2>/dev/null)"
+        IFS=$'\034' read -r _ _ have _ < <(sssd_domains) || true
         if [ "$(norm_groups "$have")" = "$(norm_groups "$ALLOW_GROUPS")" ]; then ok "可登入群組是 ${ALLOW_GROUPS}"
         else ng "可登入群組是 ${have:-<沒有設定>},應該是 ${ALLOW_GROUPS}"; fi
         first="${ALLOW_GROUPS%%,*}"
