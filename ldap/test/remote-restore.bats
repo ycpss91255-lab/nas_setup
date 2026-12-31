@@ -80,4 +80,13 @@ teardown() { common_teardown; }
         [ -s "$T/log/login" ]
         rm "$T/log/login"
     done
+    ! grep -q secret "$T/log/calls" || false
+}
+
+@test "缺少密碼檔時直接停止" {
+    for f in ldap/remove-sssd-ldap ldap/remove-nas-folders syslog/remove-syslog; do
+        run timeout 10 bash "/repo/$f.sh" --host alice@missing --yes </dev/null
+        [ "$status" -eq 1 ]
+        [[ "$output" == *缺少*missing* ]]
+    done
 }

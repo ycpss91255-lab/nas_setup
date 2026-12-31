@@ -115,6 +115,14 @@ remove-sssd-ldap.sh local local" ]
     [ ! -e "$T/log/steps" ]
 }
 
+@test "remove 沒給 --host 時不用 CFG_HOSTS" {
+    sed -i 's/^CFG_HOSTS=""/CFG_HOSTS="ops@a"/' "$T/w/ldap/install-all.sh"
+    run bash "$T/w/ldap/install-all.sh" remove --from 1 -y --password-stdin <<< pw
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--host* ]]
+    [ ! -e "$T/log/steps" ]
+}
+
 @test "安裝順序維持 1 到 6" {
     run bash "$T/w/ldap/install-all.sh" --host ops@a --ldap-admin alice --nas nas --domain example.com \
         --allow-groups g --sudo-groups g -y --password-stdin <<< $'bind\nlocal\nldap'
