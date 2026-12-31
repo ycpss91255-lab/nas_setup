@@ -204,3 +204,22 @@ same_subject() { openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -ou
     certutil -d "sql:$FF" -L | grep -qE '^Team +,,'
     certutil -d "sql:$FF" -L | grep -qE '^Team\|Root +C,,'
 }
+
+@test "trust-ca:資料庫裡有沒名稱的憑證時照樣匯入" {
+    browsers
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "$T/other.pem" -days 30 -subj "/CN=Other" 2>/dev/null
+    certutil -d "sql:$FF" -A -t ",," -n "" -i "$T/other.pem"
+    certutil -d "sql:$FF" -L | grep -q '^(NULL)'
+    run s --ca "$T/ca.pem" --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(flags "$FF")" = "C,," ]
+}
+
+@test "trust-ca:--check 遇到讀不到的憑證資料庫要說讀不到" {
+    browsers
+    echo broken > "$FF/cert9.db"
+    run s --check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Firefox(abc"*讀不到* ]]
+}

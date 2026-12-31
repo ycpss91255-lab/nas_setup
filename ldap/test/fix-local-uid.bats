@@ -734,3 +734,15 @@ with_mounts() {
     [ "$(uid_of /srv/work/a)" = 1000 ]
     [ -e /var/lib/fix-local-uid/olduser ]
 }
+
+@test "上次併入 LDAP 沒做完時，只剩舊群組的來源也要列出" {
+    mkdir -p /srv/work /var/lib/fix-local-uid
+    echo x > /srv/work/g; chown 0:1000 /srv/work/g
+    userdel olduser 2>/dev/null; rm -rf /home/olduser
+    echo merge:olduser:1000:1000:/home/olduser:1000001:1000000:/home/olduser:olduser:0:olduser > /var/lib/fix-local-uid/olduser
+    fake_docker /srv/work
+    in_script 'main bind-mounts'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$output" = /srv/work ]
+}
