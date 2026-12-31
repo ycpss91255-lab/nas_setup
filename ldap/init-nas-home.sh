@@ -181,17 +181,18 @@ exec "$D" run -i --rm --pull=never --network none -v "$H:/h" "$img" python3 - --
 fi
 
 echo; log "結果"
+kept=""
 for u in "${names[@]}"; do
     if grep -Fqx -- "created $u" <<< "$out"; then echo "  建立    $u"
     elif grep -Fqx -- "exists $u" <<< "$out"; then echo "  已存在  $u"
     elif grep -Fqx -- "removed $u" <<< "$out"; then echo "  刪除    $u"
     elif grep -Fqx -- "absent $u" <<< "$out"; then echo "  不存在  $u"
-    elif kept="$(grep -F -- "kept $u:" <<< "$out")"; then echo "  保留    ${kept#kept }"
+    elif line="$(grep -F -- "kept $u:" <<< "$out")"; then kept=1; echo "  保留    ${line#kept }"
     else bad+=("$u:NAS 沒有回報結果")
     fi
 done
 for x in "${bad[@]}"; do echo "  失敗    $x"; done
 if [ "$rc" -eq 255 ]; then echo "  失敗    ssh 連線失敗"
-elif [ "$rc" -ne 0 ]; then echo "  失敗    ${action}家目錄的容器結束碼 $rc"
+elif [ "$rc" -ne 0 ] && { [ "$rc" -ne 1 ] || [ -z "$kept" ]; }; then echo "  失敗    ${action}家目錄的容器結束碼 $rc"
 fi
 [ ${#bad[@]} -eq 0 ] && [ "$rc" -eq 0 ]
