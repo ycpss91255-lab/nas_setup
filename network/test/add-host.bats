@@ -541,14 +541,14 @@ PY
     [[ "$output" == *"host 區塊"* ]]
 }
 
-@test "add-host:四個地方都寫了但驗證沒過，重跑也要報錯" {
+@test "add-host:這台電腦還查不到 <前綴>.<名稱> 時只警告 DNS 快取,不算失敗" {
     run ah add box-02 02:00:00:00:00:01
     [ "$status" -eq 0 ]
     touch "$T/nogetent"
     run ah add box-02 02:00:00:00:00:01
     echo "$output"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"getent"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"警告"*"ip.lab.box-02"*"快取"* ]]
 }
 
 @test "add-host:remove 拒絕移除 NAS、閘道這類基礎設施" {
