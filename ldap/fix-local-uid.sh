@@ -157,14 +157,29 @@ save_restore() (
     tmp="$(mktemp "$RESTORE_DIR/.tmp.XXXXXX")"
     trap 'rm -f "$tmp"' EXIT
     printf '%s\n' "$2" > "$tmp"
+    sync "$tmp" || return 1
     mv -T "$tmp" "$RESTORE_DIR/$1"
 )
+
+valid_restore() {
+    local line extra
+    { IFS= read -r line && ! IFS= read -r extra && [ -z "$extra" ]; } < "$1" || return 1
+    case "${1##*/}" in
+        uid:*) [[ "$line" =~ ^[0-9]+\ [0-9]+(\ [01])?$ ]] ;;
+        gid:*) [[ "$line" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ ([01]|pending)(\ restore)?$ ]] ;;
+        member:*) [[ "$line" =~ ^[0-9]+$ ]] ;;
+        conf:login.defs|conf:adduser.conf) [[ "$line" =~ ^[a-f0-9]{64}(\ [a-f0-9]{64}){1,2}$ ]] ;;
+        *) return 1 ;;
+    esac
+}
+
+stale_restore() { die "$1 ($rec),請確認後刪除該檔再重跑 restore"; }
 
 digest() { sha256sum < "$1" | cut -d' ' -f1; }
 
 backup_once() {
     local file="$1" bak="$1.bak-fix-local-uid" rec="$RESTORE_DIR/conf:${1##*/}" hash orig
-    if [ -f "$rec" ]; then
+    if [ -f "$rec" ] && valid_restore "$rec"; then
         local previous actual
         read -r hash orig previous < "$rec"
         actual="$(digest "$file")"
@@ -175,6 +190,7 @@ backup_once() {
             printf -v "$2" 0
         fi
     elif [ -e "$bak" ]; then
+        if cmp -s "$file" "$bak"; then return 0; fi
         warn "$bak 已存在但沒有還原記錄,保留備份,之後無法自動還原這個檔案"
         printf -v "$2" 0
     else
@@ -269,7 +285,7 @@ fix_primary_gid() {
         getent group "$gid" >/dev/null && gid="$(next_free_uid "$NEW_UID_START")"
         created=1; g="$u"
     fi
-    if [ -f "$rec" ]; then
+    if [ -f "$rec" ] && valid_restore "$rec"; then
         read -r prev_uid prev_old prev_gid prev_created pending < "$rec"
         [ -z "$pending" ] || die "$u:還原尚未完成,請重跑 restore"
     fi
@@ -386,14 +402,14 @@ fix_user() {
         save_restore "uid:$u" "$new $old $linger"
     else
         local first="$old" last pending kind rest recorded
-        if [ -f "$RESTORE_DIR/uid:$u" ]; then
+        if [ -f "$RESTORE_DIR/uid:$u" ] && valid_restore "$RESTORE_DIR/uid:$u"; then
             read -r first last pending < "$RESTORE_DIR/uid:$u"
             [ -z "$pending" ] || die "$u:還原尚未完成,請重跑 restore"
             [ "$last" = "$old" ] || first="$old"
         fi
         save_restore "uid:$u" "$first $new"
         for kind in member gid; do
-            if [ -f "$RESTORE_DIR/$kind:$u" ]; then
+            if [ -f "$RESTORE_DIR/$kind:$u" ] && valid_restore "$RESTORE_DIR/$kind:$u"; then
                 read -r recorded rest < "$RESTORE_DIR/$kind:$u"
                 [ "$recorded" = "$old" ] || continue
                 save_restore "$kind:$u" "$new${rest:+ $rest}"
@@ -529,9 +545,9 @@ resume_pending() {
 restore_uid_free() {
     local uid="$1" owner
     owner="$(awk -F: -v i="$uid" '$3==i {print $1}' /etc/passwd)"
-    [ -z "$owner" ] || die "uid $uid 已被 $owner 使用"
+    [ -z "$owner" ] || stale_restore "uid $uid 已被 $owner 使用"
     if owner="$(getent passwd "$uid")"; then
-        die "uid $uid 已被 ${owner%%:*} 使用"
+        stale_restore "uid $uid 已被 ${owner%%:*} 使用"
     else
         [ "$?" = 2 ] || die "無法確認 uid $uid 是否有人使用"
     fi
@@ -539,7 +555,7 @@ restore_uid_free() {
 
 restore_tool() {
     local dry=0 restoring=1 rec u cur uid old new saved_linger created gid group members pending
-    local file bak hash orig previous actual found=0
+    local file bak hash orig previous actual found=0 nas_group
     local -A targets=()
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF restore"
     if [ $# -gt 0 ]; then
@@ -547,28 +563,41 @@ restore_tool() {
         dry=1
     fi
     [ -z "$(pending_names)" ] || die "上次 here 沒做完,請先重跑 here"
+    nas_group="$(awk -F: -v g="$NAS_GID" '$3==g {print $1}' /etc/group)"
     for rec in "$RESTORE_DIR"/{conf,gid,member,uid}:*; do
         [ -f "$rec" ] || continue
         found=1
+        valid_restore "$rec" || stale_restore "讀不懂記錄"
         u="${rec##*:}"
         case "${rec##*/}" in
             conf:*) continue ;;
             uid:*)
                 read -r old uid saved_linger < "$rec"
-                [[ "$old" =~ ^[0-9]+$ && "$uid" =~ ^[0-9]+$ && "$saved_linger" =~ ^[01]?$ ]] || die "讀不懂 $rec"
-                [ -z "${targets[$old]:-}" ] || die "$u 和 ${targets[$old]} 要還原成同一個 uid $old,停止"
+                [ -z "${targets[$old]:-}" ] || stale_restore "$u 和 ${targets[$old]} 要還原成同一個 uid $old,停止"
                 targets[$old]="$u"
                 ;;
             gid:*)
                 read -r uid old new created pending < "$rec"
                 gid="$(awk -F: -v u="$u" '$1==u {print $4}' /etc/passwd)"
-                [ "$gid" = "$new" ] || { [ "$gid" = "$old" ] && [ "$pending" = restore ]; } || die "$u:主要群組與記錄不符,停止"
-                [[ "$created" =~ ^[01]$ ]] || die "$u:無法確認同名群組由誰建立,請手動確認"
+                [ "$gid" = "$new" ] || { [ "$gid" = "$old" ] && [ "$pending" = restore ]; } ||
+                    stale_restore "$u:主要群組與記錄不符,若主要群組尚未改完請先重跑 here"
+                [ "$old" != "$NAS_GID" ] || [ -n "$nas_group" ] || stale_restore "找不到本機群組 $NAS_GID"
+                [ "$created" != pending ] || stale_restore "$u:無法確認同名群組由誰建立,請先重跑 here"
+                group="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/group)"
+                if [ "$created" = 1 ] && [ "$group" != "$new" ]; then
+                    [ -z "$group" ] && [ "$gid" = "$old" ] || stale_restore "$u:同名群組與記錄不符"
+                fi
                 ;;
-            member:*) read -r uid < "$rec" ;;
+            member:*)
+                read -r uid < "$rec"
+                cur="$(id -u "$u" 2>/dev/null)" || stale_restore "$u:找不到帳號"
+                [ "$cur" = "$uid" ] || stale_restore "$u:目前 uid $cur 與記錄 $uid 不符"
+                [ -n "$nas_group" ] || stale_restore "找不到本機群組 $NAS_GID"
+                continue
+                ;;
         esac
         cur="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/passwd)"
-        [[ "$cur" =~ ^[0-9]+$ ]] || die "$u:找不到本機帳號"
+        [[ "$cur" =~ ^[0-9]+$ ]] || stale_restore "$u:找不到本機帳號"
         [ "$u" != "${SUDO_USER:-}" ] && [ "$cur" != "${SUDO_UID:-}" ] || die "$u:不能還原執行 sudo 的本人"
         if [[ "${rec##*/}" = uid:* ]]; then
             if [ -n "$saved_linger" ] && [ "$cur" = "$old" ]; then
@@ -577,7 +606,7 @@ restore_tool() {
             fi
             restore_uid_free "$old"
         fi
-        [ "$cur" = "$uid" ] || die "$u:目前 uid $cur 與記錄 $uid 不符"
+        [ "$cur" = "$uid" ] || stale_restore "$u:目前 uid $cur 與記錄 $uid 不符"
     done
     [ "$found" = 1 ] || die "沒有可還原的記錄"
 
@@ -590,7 +619,7 @@ restore_tool() {
         if [ "$actual" = "$orig" ] && [ ! -e "$bak" ]; then
             log "$file 已還原"
         elif { [ "$actual" != "$hash" ] && [ "$actual" != "${previous:-未知}" ]; } || [ ! -f "$bak" ] || [ "$(digest "$bak")" != "$orig" ]; then
-            warn "$file 或備份已變更或不存在,跳過並保留記錄"
+            warn "$file 或備份已變更或不存在,跳過並保留記錄 $rec,若記錄已過期,請確認後刪除該檔再重跑 restore"
             FAILED=1
             continue
         else
@@ -606,9 +635,6 @@ restore_tool() {
         gid="$(id -g "$u")"
         group="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/group)"
         [ "$gid" = "$new" ] || [ "$gid" = "$old" ] || die "$u:主要群組已變更,停止"
-        if [ "$created" = 1 ] && [ "$group" != "$new" ]; then
-            [ -z "$group" ] && [ "$gid" = "$old" ] || die "$u:同名群組與記錄不符"
-        fi
         if [ "$gid" = "$new" ]; then
             log "$u:主要群組 $new -> $old"
             if [ "$dry" = 0 ]; then
@@ -630,11 +656,9 @@ restore_tool() {
     for rec in "$RESTORE_DIR"/member:*; do
         [ -f "$rec" ] || continue
         u="${rec##*:}"
-        group="$(awk -F: -v g="$NAS_GID" '$3==g {print $1}' /etc/group)"
-        [ -n "$group" ] || die "找不到本機群組 $NAS_GID"
         if [[ ",$(gid100_members)," != *",$u,"* ]]; then
             log "$u:加回群組 $NAS_GID"
-            [ "$dry" = 1 ] || gpasswd -a "$u" "$group"
+            [ "$dry" = 1 ] || gpasswd -a "$u" "$nas_group"
         fi
         [ "$dry" = 1 ] || rm "$rec"
     done
@@ -664,9 +688,14 @@ here_tool() {
     local plan=() mplan=()
     local -A merged=()
     local rec pending
-    for rec in "$RESTORE_DIR"/{uid,gid}:*; do
+    for rec in "$RESTORE_DIR"/{uid,gid,member,conf}:*; do
         [ -f "$rec" ] || continue
+        if ! valid_restore "$rec"; then
+            warn "$rec 記錄不完整,這次修改時改記現況"
+            continue
+        fi
         case "${rec##*/}" in
+            member:*|conf:*) continue ;;
             uid:*) read -r _ _ pending < "$rec" ;;
             gid:*) read -r _ _ _ _ pending < "$rec" ;;
         esac

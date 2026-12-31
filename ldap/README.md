@@ -543,10 +543,12 @@ sudo bash install-home-perms.sh remove [--restore-perms]
 
 只處理這樣的家目錄：帳號不在 `/etc/passwd`、`getent` 查得到;家目錄是 `/home/<一層>`、是資料夾不是連結、擁有者是本人、不在 NFS 上;群組還是帳號的主要群組(主要群組就是管理員群組的帳號不動)。登入時也會檢查，所以還沒改過的現有家目錄在下次登入時也會被改。改過一次之後就不再動，所以使用者之後自己 `chmod` 或換群組會保留(自己 `chmod 700 ~` 的話管理員也進不去)。管理員群組查不到(例如 NAS 斷線又沒有快取)時不改，下次登入再試，登入照常。
 
+已裝舊版的主機要先用新版重跑 `install`，之後改家目錄才會留下記錄。要還原家目錄，請先執行 `sudo bash install-home-perms.sh remove --restore-perms` 再移除 LDAP，否則 `getent` 可能查不到帳號。
+
 第一次改家目錄前(包括 `pam_mkhomedir` 剛建的)，先把路徑、權限、原 gid、管理員群組 gid 和原有的 ACL 記在 `/var/lib/nas-home-perms/<uid>`，只有 root 能讀。再次修改前，路徑、原 gid 或管理員群組 gid 有變就改記這次的原狀，三項都相同才保留第一次的記錄。寫不進去就記到 syslog，這次先不改，登入照常，`apply` 回報失敗。
 
 - `remove` 只拿掉 PAM 設定、程式和設定檔，保留記錄。之後還能再執行 `sudo bash install-home-perms.sh remove --restore-perms`。
-- `remove --restore-perms` 先移除上述設定與程式，再逐筆還原原來的群組、權限和 ACL。只處理 `getent` 查到的家目錄路徑沒變、是資料夾且不是連結、擁有者仍是該 uid、群組仍是記錄的管理員 gid、權限仍是 `0750` 且沒有新增 ACL 的家目錄。
+- `remove --restore-perms` 先移除上述設定與程式，再逐筆還原原來的群組、權限和 ACL。只處理 `getent` 查到的家目錄路徑沒變、是資料夾且不是連結、擁有者仍是該 uid、群組仍是記錄的管理員 gid、權限仍是 `0750` 且沒有新增 ACL 的家目錄。動手前先標記還原中，再改成 `0700`、改回原群組、還原權限和 ACL。中斷後重跑時，已標記的家目錄仍要核對路徑、擁有者且不能是連結，群組可以是記錄的管理員群組或原群組。
 - 已還原或家目錄已不存在就刪掉該筆記錄。現況不符或還原失敗會列出來，保留記錄，最後結束碼 1，確認後可重跑。這版以前改過的家目錄沒有記錄，不會還原。
 
 # fix-local-uid
@@ -573,10 +575,10 @@ sudo bash fix-local-uid.sh restore [--dry-run]
 
 先在目標機器執行 `sudo bash fix-local-uid.sh restore --dry-run` 只列出要還原的項目。確認後執行 `sudo bash fix-local-uid.sh restore`。還原會讓編號回到可能與 NAS 撞號的範圍。
 
-- `here` 把還原記錄另外放在 `/var/lib/fix-local-uid-restore/`，只有 root 能讀。再次改號時，只有目前 uid 與上次改完的 uid 相同才保留第一次的舊 uid。沒有記錄就停止。`--merge-to-ldap` 併入的本機帳號和密碼已刪除，無法還原，也不列入記錄。
-- 動手前先檢查全部帳號。有未完成的 `here`、找不到本機帳號、uid 與記錄不符、舊 uid 被本機或 `getent` 查到的其他帳號使用，或是執行 sudo 的本人，就整批停止。
-- 先用 `.bak-fix-local-uid` 還原 `/etc/login.defs`、`/etc/adduser.conf`，還原成功就移除備份。舊版留下的備份沒有還原記錄時，重跑 `here` 會保留備份、照常修改設定，`restore` 會略過這個檔案。設定檔或備份的 SHA-256 與記錄不同時保留該項，其他項目照做，最後回報失敗。
-- 接著用 `usermod -g` 改回主要群組，家目錄裡的檔案會一起改，家目錄以外屬於新 gid 的檔案不處理。只有這次建立且已無成員的同名群組才會刪除。再把原成員加回群組 100。
+- `here` 把還原記錄另外放在 `/var/lib/fix-local-uid-restore/`，只有 root 能讀。再次改號時，只有目前 uid 與上次改完的 uid 相同才保留第一次的舊 uid。舊版改過的 uid 沒有記錄，`restore` 只還原這版起改過的部分。沒有記錄就停止。`--merge-to-ldap` 併入的本機帳號和密碼已刪除，無法還原，也不列入記錄。
+- 動手前先檢查全部帳號。還原 uid 或主要群組只查本機帳號，不能還原執行 sudo 的本人。加回群組 100 的成員用 `id -u` 核對，也能加回 LDAP 帳號或執行 sudo 的本人。有未完成的 `here`、查不到帳號、uid 與記錄不符或舊 uid 已被其他帳號使用，就整批停止。
+- 先用 `.bak-fix-local-uid` 還原 `/etc/login.defs`、`/etc/adduser.conf`，還原成功就移除備份。已有備份但沒有還原記錄時，若備份和目前檔案內容相同，重跑 `here` 會照常建立記錄。內容不同就保留備份、照常修改設定，`restore` 會略過這個檔案。設定檔或備份的 SHA-256 與記錄不同時保留該項，其他項目照做，最後回報失敗。
+- 接著用 `usermod -g` 改回主要群組。即使同名群組原本就存在，家目錄裡屬於該群組的檔案也會一起改回原主要群組，家目錄以外屬於新 gid 的檔案不處理。只有這次建立且已無成員的同名群組才會刪除。再把原成員加回群組 100。
 - 最後改回 uid，和改號時一樣會結束程式、改本地檔案擁有者、保留 linger。每完成一項就刪除該筆記錄，全部成功才移除記錄目錄。中斷後重跑 `restore` 接續。
 
 ## 併入 LDAP(`--merge-to-ldap`)
