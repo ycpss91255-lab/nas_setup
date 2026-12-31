@@ -387,3 +387,40 @@ check_unmodified() {
     [ "$status" -eq 0 ]
     [ -z "$output" ] || { echo "$output"; false; }
 }
+
+@test "遠端是 ZFS 這類新檔一律 777 的目的地時，發佈的檔案和資料夾其他人不能寫，執行檔仍可執行" {
+    cat > "$T/remote-bin/tar" <<'SH'
+#!/bin/sh
+/usr/bin/tar "$@" || exit $?
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -C ]; then
+        chmod -R 777 "$2"
+        exit $?
+    fi
+    shift
+done
+SH
+    cat > "$T/remote-bin/mkdir" <<'SH'
+#!/bin/sh
+/bin/mkdir "$@" || exit $?
+for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    chmod 777 "$a" || exit $?
+done
+SH
+    chmod +x "$T/remote-bin/tar" "$T/remote-bin/mkdir"
+    mkdir -p "$T/c"
+    PATH="$T/bin:$PATH" run bash "$P" "$KIT" "nas:$T/c"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -n "$(find "$T/c" -mindepth 1 -type d)" ]
+    run find "$T/c" -mindepth 1 -perm /022
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; false; }
+    [ -x "$T/c/Linux/wifi-setup-linux.sh" ]
+    [ -f "$T/c/管理員用/SHA256SUMS" ]
+    run find "$T/c" -mindepth 1 -type f -perm /111
+    [ "$status" -eq 0 ]
+    for f in "${lines[@]}"; do
+        [[ "$f" == *.sh || "$f" == *.command ]] || { echo "$f"; false; }
+    done
+}
