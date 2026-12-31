@@ -83,7 +83,7 @@ remove_here() {
     fi
 
     # mount points from the fstab block (also when $CONF is gone)
-    local mnts=() restore=() m a u active rc err prev tmp kind f r d t
+    local mnts=() restore=() m a u active masked rc err prev tmp kind f r d t
     while read -r _ m _; do
         [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
@@ -92,7 +92,7 @@ remove_here() {
     for m in "${mnts[@]}"; do
         a="$(systemd-escape -p --suffix=automount "$m")"
         u="$(systemd-escape -p --suffix=mount "$m")"
-        active=0; err=""
+        active=0; masked=0; err=""
         if systemctl is-active --quiet "$a" >/dev/null 2>&1; then
             active=1
             restore+=("$m")
@@ -103,7 +103,8 @@ remove_here() {
         elif ! systemctl mask --runtime "$u" >/dev/null 2>&1; then
             err="無法暫時停用 $u,設定都沒有改"
         else
-            timeout 60 systemctl stop "$u" >/dev/null 2>&1 || true
+            masked=1
+            systemctl stop "$u" >/dev/null 2>&1 || true
             rc=0; mount_state "$m" || rc=$?
             if [ "$rc" -eq 0 ]; then
                 err="使用中,沒有卸載:$m。設定都沒有改,關閉使用它們的程式後重跑(關不掉就重新開機後重跑)"
@@ -113,7 +114,10 @@ remove_here() {
                 systemctl stop "$a" >/dev/null 2>&1 || err="無法停止 $a,設定都沒有改"
             fi
         fi
-        systemctl unmask --runtime "$u" >/dev/null 2>&1 || err="${err:-無法解除 $u 的遮罩,設定都沒有改}"
+        if [ "$masked" -eq 1 ] && ! systemctl unmask --runtime "$u" >/dev/null 2>&1; then
+            warn "無法解除 $u 的遮罩,請手動執行 systemctl unmask --runtime $u"
+            err="${err:-無法解除 $u 的遮罩,設定都沒有改}"
+        fi
         [ -n "$err" ] || continue
         for prev in "${restore[@]}"; do
             a="$(systemd-escape -p --suffix=automount "$prev")"
