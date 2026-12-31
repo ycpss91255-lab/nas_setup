@@ -550,3 +550,27 @@ L
     [[ "$output" != *"nfs:"* ]]
     ! grep -q 'exports' "$T/log/calls" || false
 }
+
+@test "new-host:--hostkey-fp 名稱=指紋 只交給那一台的 onboard" {
+    run two --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    echo "$output"
+    [ "$status" -eq 0 ]
+    sed -n 3p "$T/log/steps" | grep -q -- '--host box-01 .*--hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    ! sed -n 4p "$T/log/steps" | grep -q -- '--hostkey-fp' || false
+}
+
+@test "new-host:只有一台時 --hostkey-fp 可以省略名稱;多台時要寫名稱" {
+    run nh --class gpu --yes --hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA box-01 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    grep -q -- '--hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' "$T/log/steps"
+    : > "$T/log/steps"
+    run two --hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "new-host:--hostkey-fp 的名稱不在這次的主機裡時停止" {
+    run two --hostkey-fp nosuch=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
+}

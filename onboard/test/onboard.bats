@@ -1196,3 +1196,66 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     calls | grep 'sudo bash' | grep -q -- '-o PasswordAuthentication=yes'
     ! calls | grep 'opsadmin@node-01' | grep -q PasswordAuthentication || false
 }
+
+hk_stubs() {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/hk"; ssh-keygen -q -t ed25519 -N '' -f "$T/hk2"
+    FP="$(ssh-keygen -lf "$T/hk.pub" | awk '{print $2}')"; FP2="$(ssh-keygen -lf "$T/hk2.pub" | awk '{print $2}')"
+    : > "$T/kh"
+    stub ssh 'if [ "$1" = -G ]; then printf "hostname 192.0.2.21\nport 22\nhostkeyalias ip.lab.node-01\nuserknownhostsfile %s ~/.ssh/known_hosts2\n" "$T/kh"; exit 0; fi; for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub ssh-keyscan 'echo "192.0.2.21 $(cut -d" " -f1,2 "$T/hk.pub")"'
+}
+hk_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify "$@"; }
+
+@test "onboard:--hostkey-fp 相符時把主機金鑰用別名寫進 known_hosts,之後的連線不再接受別的金鑰" {
+    hk_stubs
+    run hk_remote --hostkey-fp "$FP"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "ip.lab.node-01 $(cut -d' ' -f1,2 "$T/hk.pub")" "$T/kh"
+    calls | grep 'sudo bash' | grep -q -- '-o StrictHostKeyChecking=yes'
+}
+
+@test "onboard:--hostkey-fp 不符時停下,不登入、不寫 known_hosts" {
+    hk_stubs
+    run hk_remote --hostkey-fp "$FP2"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"指紋"* ]]
+    ! calls | grep -q 'sudo' || false
+    [ ! -s "$T/kh" ]
+}
+
+@test "onboard:known_hosts 已經有這台但指紋不同時停下,不改 known_hosts" {
+    hk_stubs
+    echo "ip.lab.node-01 $(cut -d' ' -f1,2 "$T/hk2.pub")" > "$T/kh"
+    before="$(sha256sum < "$T/kh")"
+    run hk_remote --hostkey-fp "$FP"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ! calls | grep -q 'sudo' || false
+    [ "$(sha256sum < "$T/kh")" = "$before" ]
+}
+
+@test "onboard:known_hosts 已經有相同的金鑰時不再掃描" {
+    hk_stubs
+    echo "ip.lab.node-01 $(cut -d' ' -f1,2 "$T/hk.pub")" > "$T/kh"
+    run hk_remote --hostkey-fp "$FP"
+    [ "$status" -eq 0 ]
+    ! calls | grep -q '^ssh-keyscan' || false
+    [ "$(wc -l < "$T/kh")" -eq 1 ]
+}
+
+@test "onboard:沒給 --hostkey-fp 時不自己掃描,交給 ssh 顯示指紋並詢問" {
+    hk_stubs
+    run hk_remote
+    [ "$status" -eq 0 ]
+    ! calls | grep -q '^ssh-keyscan' || false
+    ! calls | grep -q 'StrictHostKeyChecking=yes' || false
+}
+
+@test "onboard:--hostkey-fp 格式不對時停下,不連線" {
+    hk_stubs
+    run hk_remote --hostkey-fp 'MD5:aa:bb'
+    [ "$status" -ne 0 ]
+    ! calls | grep -q '^ssh' || false
+}
