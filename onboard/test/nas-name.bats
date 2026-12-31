@@ -27,7 +27,7 @@ setup() {
     : > "$T/state/managers"; : > "$T/state/busy"; : > "$T/state/sessions"
     stub getent 'case "$2" in sss) exit 2 ;; old-nas.lab.example|nas-new.lab.example) echo "192.0.2.10 STREAM $2" ;; other.lab.example) echo "192.0.2.99 STREAM $2" ;; *) exit 2 ;; esac'
     stub openssl 'if [ -e "'"$T"'/state/badcert" ]; then echo "Verify return code: 62"; exit 1; fi; echo "Verify return code: 0 (ok)"'
-    stub timeout 'case "$*" in *"/dev/tcp/"*) exit 0 ;; esac; shift; exec "$@"'
+    stub timeout 'case "$*" in *"/dev/tcp/"*) exit 0 ;; esac; [ "$1" != -s ] || shift 2; shift; exec "$@"'
     stub findmnt 'case "$*" in *--verify*) exit 0 ;; esac; cat "'"$T"'/state/mounts"'
     stub systemd-escape 'for a; do case "$a" in /*) p="${a#/}" ;; esac; done; echo "${p//\//_}.mount"'
     stub systemctl 'S="'"$T"'/state"
@@ -364,7 +364,7 @@ stopped() { grep -q '^systemctl stop' "$T/log/calls"; }
     [ "$status" -eq 2 ]
     [ "$(snap)" = "$before" ]
     [[ "$output" == *"失敗,還原設定"* ]]
-    grep -q . "$T/state/mounts"
+    calls | grep -q '^timeout -s KILL 20 stat /mnt/nas/'
     ! ls -d /run/nas-name.* 2>/dev/null
 }
 
