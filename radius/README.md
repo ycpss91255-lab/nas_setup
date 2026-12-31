@@ -695,6 +695,7 @@ openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
 bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
 ```
 
+   - 有給 `--guide` 時，每份說明會另外產生同名 PDF。轉檔在 Docker 容器裡執行(`radius/client/pdf/`)，所以這台電腦要能執行 `docker`。
    - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
    - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
    - `OUT` 裡有不屬於這次成品的檔案(例如舊的平放版、舊 SSID 的描述檔)時，什麼都不寫就停止，先把它們移走。
@@ -847,6 +848,7 @@ bash wifi-setup-linux.sh --remove
 | `client/templates/` | Linux、Windows 腳本範本 |
 | `client/make-mobileconfig.py` | 產生 Apple 描述檔 |
 | `client/fill-guide.py` | 產生填好 Wi-Fi 名稱的連線說明副本 |
+| `client/pdf/` | 把 Wi-Fi 連線說明轉成 PDF 的 Docker 映像檔定義、腳本和樣式 |
 | `client/kit-conf.sh`、`client/kit.conf.example` | 讀設定檔、設定檔範例 |
 | `client/publish-kit.sh` | 把成品發佈到 NAS 和隨身碟(直接換新、核對 SHA-256) |
 | `client/test/` | 用戶端設定檔的測試(測試用 CA、假的 SSID) |
