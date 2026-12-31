@@ -16,14 +16,17 @@ usage() {
 
 chrony:
   - 寫入 /etc/chrony/sources.d/nas.sources,只有一行 server <NAS> iburst
-  - sources.d 其他 *.sources 改名為 *.bak-<日期>(不會被讀)
-  - chrony.conf 裡的 pool/server/peer 與 DHCP 來源目錄(/run/chrony-dhcp)停用,原檔留 .bak-<日期>
+  - sources.d 其他 *.sources 記錄後刪除
+  - chrony.conf 裡的 pool/server/peer 與 DHCP 來源目錄(/run/chrony-dhcp)停用
   - chrony.conf 與它的 confdir 裡的設定檔都會檢查
   - 都沒有讀 /etc/chrony/sources.d 時停止,不修改
 systemd-timesyncd:
   - 寫入排序在最後的 /etc/systemd/timesyncd.conf.d/zz-nas.conf
   - NTP= 與 FallbackNTP= 先寫空值清掉前面設定檔累加的來源,再設成 NAS
     (舊版 systemd 的空白 FallbackNTP= 清不掉內建來源,所以備用來源也設成 NAS)
+
+here 在各項設定第一次修改前記錄原狀。沒有記錄表示尚未修改,restore 會報錯。
+restore 成功後刪除記錄,失敗時保留供重試。
 TXT
     exit "${1:-1}"
 }
@@ -32,9 +35,9 @@ die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 warn() { echo "警告:$*" >&2; }
 
-BACKUP=/var/lib/onboard/restore/time-sync
+. "$(dirname "${BASH_SOURCE[0]}")/restore-state.sh"
+readonly STATE_DIR=/var/lib/onboard/restore/time-sync
 SERVER=""; IMPL=""; DRY=0
-STAMP="$(date +%Y%m%d)"
 CHRONY_CONF="/etc/chrony/chrony.conf"
 CHRONY_DIR="/etc/chrony/sources.d"
 TSD_DIR="/etc/systemd/timesyncd.conf.d"
@@ -60,8 +63,6 @@ parse() {
     case "$IMPL" in chrony|timesyncd) ;; *) die "--impl 只能是 chrony 或 timesyncd" ;; esac
 }
 
-backup_once() { [ -e "$1.bak-$STAMP" ] || cp -a "$1" "$1.bak-$STAMP"; }
-
 chrony_files() {
     echo "$CHRONY_CONF"
     local d f
@@ -70,61 +71,38 @@ chrony_files() {
     done < <(awk '$1=="confdir"{for(i=2;i<=NF;i++) print $i}' "$CHRONY_CONF")
 }
 
-save_state() {
-    local dir="$BACKUP/$IMPL" service="$1" tmp f target active=stop enabled=disable
-    [ -d "$dir" ] && return 0
-    shift
-    install -d -m0700 "$BACKUP"
-    tmp="$(mktemp -d "$dir.XXXXXX")"
-    for f in "$@"; do
-        [ -f "$f" ] || continue
-        mkdir -p "$tmp${f%/*}"
-        if [ -L "$f" ]; then
-            target="$(readlink -f "$f")"
-            mkdir -p "$tmp/content${target%/*}"
-            cp -a "$target" "$tmp/content$target"
-            printf '%s\0' "$target" >> "$tmp/targets"
-        fi
-        cp -aP "$f" "$tmp$f"
-        printf '%s\0' "$f" >> "$tmp/files"
-    done
+keep_service() {
+    local service="$1" active=stop enabled=disable
+    [ ! -f "$STATE_DIR/values/$IMPL-service" ] || return 0
     if [ "$service" = chrony ] && [ "$(systemctl show -p LoadState --value chrony 2>/dev/null)" = not-found ]; then
         service=chronyd
     fi
     if systemctl is-active --quiet "$service"; then active=restart; fi
     if [ "$IMPL" = timesyncd ]; then
         if systemctl is-enabled --quiet "$service"; then enabled=enable; fi
-        echo "$enabled" > "$tmp/enabled"
+        state_put "$IMPL-enabled" "$enabled"
     fi
-    echo "$service" > "$tmp/service"
-    echo "$active" > "$tmp/active"
-    mv -T "$tmp" "$dir"
+    state_put "$IMPL-active" "$active"
+    state_put "$IMPL-service" "$service"
 }
 
 restore() {
-    local dir f service
+    local impl service active enabled
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-    [ -f "$BACKUP/chrony/service" ] || [ -f "$BACKUP/timesyncd/service" ] || die "找不到校時備份"
-    for dir in "$BACKUP/chrony" "$BACKUP/timesyncd"; do
-        [ -f "$dir/service" ] || continue
-        service="$(cat "$dir/service")"
-        log "還原 $service 設定與服務狀態"
-        if [ "$dir" = "$BACKUP/chrony" ]; then f="$CHRONY_DIR/nas.sources"; else f="$TSD_FILE"; fi
-        [ -L "$dir$f" ] || [ -f "$dir$f" ] || rm -f "$f"
-        if [ -f "$dir/targets" ]; then
-            while IFS= read -r -d '' f; do
-                cp -a "$dir/content$f" "$f"
-            done < "$dir/targets"
+    state_has || die "找不到校時記錄"
+    state_restore_files
+    for impl in chrony timesyncd; do
+        [ -f "$STATE_DIR/values/$impl-service" ] || continue
+        service="$(state_get "$impl-service")"
+        active="$(state_get "$impl-active")"
+        log "還原 $service 的服務狀態"
+        if [ "$impl" = timesyncd ]; then
+            enabled="$(state_get "$impl-enabled")"
+            systemctl "$enabled" "$service"
         fi
-        if [ -f "$dir/files" ]; then
-            while IFS= read -r -d '' f; do
-                [ ! -L "$dir$f" ] || rm -f "$f"
-                cp -aP "$dir$f" "$f"
-            done < "$dir/files"
-        fi
-        [ ! -f "$dir/enabled" ] || systemctl "$(cat "$dir/enabled")" "$service"
-        systemctl "$(cat "$dir/active")" "$service"
+        systemctl "$active" "$service"
     done
+    state_clear
 }
 
 chrony_here() {
@@ -132,39 +110,47 @@ chrony_here() {
     mapfile -t confs < <(chrony_files)
     grep -Eqs "^[[:space:]]*sourcedir[[:space:]]+${CHRONY_DIR}/?([[:space:]]|$)" "${confs[@]}" \
         || die "$CHRONY_CONF(含 confdir)沒有讀 ${CHRONY_DIR}(sourcedir),請手動改成只向 NAS 校時"
-    [ "$DRY" -eq 1 ] || save_state chrony "${confs[@]}" "$CHRONY_DIR"/*.sources
     local changed=0 f want="server ${SERVER} iburst"
     if [ "$(cat "$CHRONY_DIR/nas.sources" 2>/dev/null)" != "$want" ]; then
         log "寫入 $CHRONY_DIR/nas.sources:$want"
-        [ "$DRY" -eq 1 ] || { install -d -m0755 "$CHRONY_DIR"; printf '%s\n' "$want" > "$CHRONY_DIR/nas.sources"; }
+        if [ "$DRY" -eq 0 ]; then
+            state_keep "$CHRONY_DIR/nas.sources"
+            install -d -m0755 "$CHRONY_DIR"
+            printf '%s\n' "$want" > "$CHRONY_DIR/nas.sources"
+        fi
         changed=1
     fi
     for f in "$CHRONY_DIR"/*.sources; do
         [ -e "$f" ] || continue
         [ "$f" != "$CHRONY_DIR/nas.sources" ] || continue
-        log "停用其他來源:$f -> $f.bak-$STAMP"
-        [ "$DRY" -eq 1 ] || mv "$f" "$f.bak-$STAMP"
+        log "停用其他來源:$f"
+        if [ "$DRY" -eq 0 ]; then
+            state_keep "$f"
+            rm -f "$f"
+        fi
         changed=1
     done
     for f in "${confs[@]}"; do
         grep -Eq '^[[:space:]]*((pool|server|peer)[[:space:]]|sourcedir[[:space:]]+/run/chrony-dhcp)' "$f" || continue
-        log "$f:停用 pool/server/peer 與 DHCP 來源(原檔備份 $f.bak-$STAMP)"
+        log "$f:停用 pool/server/peer 與 DHCP 來源"
         if [ "$DRY" -eq 0 ]; then
-            backup_once "$f"
+            state_keep "$f"
             sed -i -E 's@^([[:space:]]*((pool|server|peer)[[:space:]]|sourcedir[[:space:]]+/run/chrony-dhcp))@#onboard-off \1@' "$f"
         fi
         changed=1
     done
     if [ "$changed" -eq 1 ]; then
         log "重新啟動 chrony"
-        [ "$DRY" -eq 1 ] || systemctl restart chrony 2>/dev/null || systemctl restart chronyd
+        if [ "$DRY" -eq 0 ]; then
+            keep_service chrony
+            systemctl restart chrony 2>/dev/null || systemctl restart chronyd
+        fi
     else
         log "chrony 已經只向 ${SERVER} 校時,不用改"
     fi
 }
 
 timesyncd_here() {
-    [ "$DRY" -eq 1 ] || save_state systemd-timesyncd "$TSD_FILE"
     local want; want="$(printf '[Time]\nNTP=\nNTP=%s\nFallbackNTP=\nFallbackNTP=%s' "$SERVER" "$SERVER")"
     if [ "$(cat "$TSD_FILE" 2>/dev/null)" = "$want" ]; then
         log "systemd-timesyncd 已經只向 ${SERVER} 校時,不用改"
@@ -172,9 +158,10 @@ timesyncd_here() {
     fi
     log "寫入 $TSD_FILE(NTP、FallbackNTP 都是 ${SERVER})"
     [ "$DRY" -eq 1 ] && return 0
+    state_keep "$TSD_FILE"
     install -d -m0755 "$TSD_DIR"
-    [ ! -e "$TSD_FILE" ] || backup_once "$TSD_FILE"
     printf '%s\n' "$want" > "$TSD_FILE"
+    keep_service systemd-timesyncd
     timedatectl set-ntp true 2>/dev/null || true
     log "重新啟動 systemd-timesyncd"
     systemctl restart systemd-timesyncd

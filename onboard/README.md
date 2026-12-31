@@ -316,7 +316,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 |---|---|---|
 | `hostname` | 主機名稱、`/etc/hosts` 的本機對應;有 cloud-init 時避免重開機被改回 | [`hostname.sh`](hostname.sh) |
 | `admin` | 本機管理帳號：只能用 key、只接受實驗室網段，有 sudo | [`admin-account.sh`](admin-account.sh) |
-| `tailscale` | 移除 tailscale(沒裝就跳過) | [`remove-tailscale.sh`](remove-tailscale.sh) |
+| `tailscale` | 移除 tailscale，未安裝時只清除套件來源 | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `apthold` | 設定 APT 自動更新與排除清單 | [`apt-hold.sh`](apt-hold.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
@@ -342,11 +342,13 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 - `rootless`:`engine` 步驟裝好官方的 `docker-ce-rootless-extras` 後不用準備。`engine` 跳過、又連不到 docker.com 的 docker-ce 機器,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
-失敗時不會自動回復前面完成的步驟。修改前留存的 `*.bak-<日期>` 可供手動還原。
+失敗時不會自動回復前面完成的步驟。管理帳號設定（`admin-account.sh`）、管理帳號改名（`admin-rename.sh`）、管理金鑰輪替（`admin-key.sh`）及 `host-noise.sh` 的 `cloudinit-logrotate` 仍會留存 `*.bak-<日期>` 供手動還原。
 
 ### 還原單一步驟
 
-以下腳本執行 `here` 前會自動備份到目標機器的 `/var/lib/onboard/restore/<腳本名不含 .sh>/`。重跑不會覆蓋首次備份，`restore` 也會保留備份。沒有備份時，`restore` 會報錯並停止。
+以下腳本的 `here` 在第一次修改各個檔案或狀態前，會將原狀記錄在目標機器的 `/var/lib/onboard/restore/<腳本名不含 .sh>/`。重跑時只補記新修改的項目。無須修改或使用 `--dry-run` 時不建立記錄。
+
+`restore` 全部成功後會刪除記錄，下一輪 `here` 會重新記錄當時的設定。還原失敗時保留記錄，排除問題後可重試。沒有記錄表示本輪尚未修改任何可還原的項目，`restore` 會報錯並停止。
 
 | 在目標機器執行 | 還原範圍 |
 |---|---|
@@ -496,7 +498,7 @@ SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 sh
 
 ### 升級 Docker (`engine`)
 
-只要還有舊格式的 Docker `.list`，即使已有 `docker.sources`，`check` 也會逐一列出舊檔並回報 NG。請在專案根目錄執行 `sudo bash onboard/docker-engine.sh here`。腳本會在首次更新套件清單前將舊檔移到 `/var/backups/docker-apt-*`，再建立 `docker.sources`。若中途失敗，Docker 來源可能暫時無法使用。排除錯誤後，重跑同一指令即可重建來源。
+只要還有舊格式的 Docker `.list`，即使已有 `docker.sources`，`check` 也會逐一列出舊檔並回報 NG。請在專案根目錄執行 `sudo bash onboard/docker-engine.sh here`。腳本會在首次更新套件清單前記錄並刪除舊檔，再建立 `docker.sources`。若中途失敗，Docker 來源可能暫時無法使用。排除錯誤後，重跑同一指令即可重建來源。
 
 `here` 不升級已裝的套件。升級時依現有 apt 來源與優先順序，把已裝的 Docker 套件和 NVIDIA Container Toolkit 升到最新可用版本。升級期間 rootful Docker 可能會重啟一次。
 

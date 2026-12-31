@@ -7,13 +7,16 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash remove-tailscale.sh here [--dry-run]
-  sudo bash remove-tailscale.sh restore  還原套件來源並重裝,須用 tailscale up 重新認證
+  sudo bash remove-tailscale.sh restore  還原套件來源,原有安裝時才重裝並提示用 tailscale up 重新認證
   bash remove-tailscale.sh      check
 
 會做的事:tailscale down、停用 tailscaled、apt purge tailscale,
-套件來源 /etc/apt/sources.list.d/tailscale.list 改名為 *.bak-<日期>;
+刪除套件來源 /etc/apt/sources.list.d/tailscale.list 和 tailscale.list.save。
 /var/lib/tailscale(含這台的節點金鑰)直接刪除,不留備份。
-沒有安裝時什麼都不做。
+沒有安裝時只處理套件來源。
+
+here 在各項設定第一次修改前記錄原狀。沒有記錄表示尚未修改,restore 會報錯。
+restore 成功後刪除記錄,失敗時保留供重試。
 TXT
     exit "${1:-1}"
 }
@@ -22,68 +25,54 @@ die() { echo "錯誤:$*" >&2; exit 1; }
 log() { echo "==> $*"; }
 
 DRY=0
-STAMP="$(date +%Y%m%d)"
 LIST="/etc/apt/sources.list.d/tailscale.list"
 STATE="/var/lib/tailscale"
-BACKUP=/var/lib/onboard/restore/remove-tailscale
+. "$(dirname "${BASH_SOURCE[0]}")/restore-state.sh"
+readonly STATE_DIR=/var/lib/onboard/restore/remove-tailscale
 
 installed() { dpkg-query -W -f='${Status}' tailscale 2>/dev/null | grep -q 'install ok installed'; }
 
 run() { if [ "$DRY" -eq 1 ]; then echo "  (dry-run) $*"; else "$@"; fi; }
 
-move_aside() {
-    [ -e "$1" ] || return 0
-    local dst="$1.bak-$STAMP"; [ ! -e "$dst" ] || dst="$1.bak-$STAMP-$$"
-    log "$1 -> $dst"
-    run mv "$1" "$dst"
-}
-
-save_state() {
-    [ -d "$BACKUP" ] && return 0
-    local tmp f
-    mkdir -p "${BACKUP%/*}"
-    tmp="$(mktemp -d "$BACKUP.XXXXXX")"
-    for f in "$LIST" "$LIST.save"; do
-        [ -e "$f" ] || [ -L "$f" ] || continue
-        cp -aP "$f" "$tmp/"
-    done
-    printf '%s\n' "$1" > "$tmp/installed"
-    mv -T "$tmp" "$BACKUP"
-}
-
 restore() {
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-    [ -f "$BACKUP/installed" ] || die "找不到 tailscale 備份"
-    local f b
+    state_has || die "找不到 tailscale 記錄($STATE_DIR)"
+    local was_installed
     log "還原 tailscale 套件來源"
-    for f in "$LIST" "$LIST.save"; do
-        b="$BACKUP/${f##*/}"
-        [ -e "$b" ] || [ -L "$b" ] || continue
-        rm -f "$f"
-        cp -aP "$b" "$f"
-    done
-    [ "$(cat "$BACKUP/installed")" = yes ] || return 0
-    apt-get update -q
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y tailscale
-    systemctl enable --now tailscaled
-    log "節點金鑰無法還原,請執行 sudo tailscale up 重新認證並加入網路。"
+    state_restore_files
+    was_installed="$(state_get installed)"
+    if [ "$was_installed" = yes ]; then
+        apt-get update -q
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y tailscale
+        systemctl enable --now tailscaled
+        log "節點金鑰無法還原,請執行 sudo tailscale up 重新認證並加入網路。"
+    fi
+    state_clear
 }
 
 here() {
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-    local was_installed=no
-    if installed; then was_installed=yes; fi
-    [ "$DRY" -eq 1 ] || save_state "$was_installed"
-    if [ "$was_installed" = no ]; then
+    local was_installed=no f
+    if installed; then
+        was_installed=yes
+        [ "$DRY" -eq 1 ] || state_put installed yes
+    else
         log "tailscale 沒有安裝,不用移除"
-        for f in "$LIST" "$LIST.save"; do move_aside "$f"; done
-        return 0
     fi
+    for f in "$LIST" "$LIST.save"; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        log "移除套件來源 $f"
+        if [ "$DRY" -eq 0 ]; then
+            state_put installed "$was_installed"
+            state_keep "$f"
+            rm -f "$f"
+        fi
+    done
+    [ "$was_installed" = yes ] || return 0
     log "移除 tailscale"
     if command -v tailscale >/dev/null 2>&1; then run tailscale down || true; fi
     run systemctl disable --now tailscaled || true
     run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 purge -y tailscale
-    for f in "$LIST" "$LIST.save"; do move_aside "$f"; done
     if [ -e "$STATE" ]; then
         log "刪除 $STATE(節點金鑰)"
         if [ "$DRY" -eq 0 ]; then
