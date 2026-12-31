@@ -9,6 +9,7 @@ PAMP=/usr/share/pam-configs/rootless-docker
 PREP=/etc/systemd/system/user@.service.d/rootless-docker-prepare.conf
 DELEGATE=/etc/systemd/system/user@.service.d/rootless-docker-delegate.conf
 SELFDST=/usr/local/sbin/lab-rootless-docker
+BOOT=/etc/systemd/system/lab-rootless-linger.service
 WRAP=/usr/local/bin/docker
 
 setup() {
@@ -45,6 +46,7 @@ setup() {
 teardown() {
     setup_ok || return 0
     rm -f "$UNIT" "$PROFILE" "$PAMP" "$DELEGATE" "$PREP" "$SELFDST" "$WRAP" /usr/bin/docker /usr/bin/loginctl /run/docker.sock /run/lock/rootless-docker-subid.lock
+    rm -f "$BOOT" /var/lib/systemd/linger/rlgone
     rm -rf /run/rootless-docker
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
     rm -rf /var/lib/rootless-docker /run/user/1000005 /etc/nvidia-container-runtime /etc/rootless-docker
@@ -1175,4 +1177,82 @@ rm_setup() {
     run s remove
     [ "$status" -eq 0 ]
     [ ! -e "$UNIT" ]
+}
+
+boot_stubs() {
+    mkdir -p /var/lib/systemd/linger
+    stub sleep 'echo x >> "$T/slept"; [ "$(wc -l < "$T/slept")" -ne "${LDAP_BACK_AFTER:-0}" ] || touch "$T/ldap-up"'
+    stub systemctl 'case "$*" in "is-active --quiet user@"*) [ -e "$T/active" ] ;; esac'
+    printf '#!/bin/sh\necho "loginctl $*" >> %s/log/calls\ntouch %s/active\n' "$T" "$T" > /usr/bin/loginctl
+}
+slept() { if [ -e "$T/slept" ]; then wc -l < "$T/slept"; else echo 0; fi; }
+
+@test "rootless:here 裝開機補啟動的服務並啟用，remove 停用並刪掉(#624)" {
+    FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session acl" run s here
+    [ "$status" -eq 0 ]
+    grep -qxF "ExecStart=/bin/bash -p $SELFDST linger-boot" "$BOOT"
+    grep -q '^After=.*sssd.service' "$BOOT"
+    grep -qx 'WantedBy=multi-user.target' "$BOOT"
+    calls | grep -q 'systemctl enable lab-rootless-linger.service'
+    run s remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$BOOT" ]
+    calls | grep -q 'systemctl disable --now lab-rootless-linger.service'
+}
+
+@test "rootless:check 會報開機補啟動的服務沒有啟用(#624)" {
+    FAKE_INSTALLED="uidmap rootlesskit slirp4netns dbus-user-session acl" s here
+    stub systemctl 'case "$*" in "is-enabled --quiet lab-rootless-linger.service") exit 1 ;; esac'
+    run s check
+    [[ "$output" == *NG*lab-rootless-linger.service* ]]
+}
+
+@test "rootless:linger-boot 開機時帳號查不到，查得到之後才補啟動(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlu5
+    stub id '[ "$1 $2" != "-u rlu5" ] || [ -e "$T/ldap-up" ] || exit 1; exec /usr/bin/id "$@"'
+    LDAP_BACK_AFTER=3 run s linger-boot
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c 'loginctl enable-linger rlu5')" -eq 1 ]
+    [ "$(slept)" -eq 4 ]
+}
+
+@test "rootless:linger-boot 服務是 failed 時補啟動，都在跑就馬上結束(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlu5
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    calls | grep -q 'loginctl enable-linger rlu5'
+    : > "$T/log/calls"; rm -f "$T/slept"
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ "$(slept)" -eq 0 ]
+    if calls | grep -q enable-linger; then return 1; fi
+}
+
+@test "rootless:linger-boot 不動不在 rootless 範圍的本機帳號(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rllocal
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ "$(slept)" -eq 0 ]
+    if calls | grep -q enable-linger; then return 1; fi
+}
+
+@test "rootless:linger-boot 一直查不到的帳號最多試一天，結束碼 0(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlgone
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ "$(slept)" -eq 1440 ]
+    if calls | grep -q enable-linger; then return 1; fi
+}
+
+@test "rootless:linger-boot 等待期間 linger 被關掉就不再打開(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlu5
+    stub flock 'rm -f /var/lib/systemd/linger/rlu5'
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    if calls | grep -q enable-linger; then return 1; fi
 }
