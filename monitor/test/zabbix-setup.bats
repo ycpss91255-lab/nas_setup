@@ -86,8 +86,39 @@ for mid in ('1','2','3','4','7','8','9','10','11','12','13','14','15'):
     assert mods.get(mid)=='0', mods
 for mid in ('5','6','16','17','18'):
     assert mods.get(mid,'1')=='1', mods
-assert rules['modules.default_access']=='1', rules
-assert 'edit_dashboards' in [a['name'] for a in rules['actions'] if a['status']=='1'], rules['actions']"
+assert rules['modules.default_access']=='1', rules"
+}
+
+@test "一般使用者的唯讀角色不能建立或編輯儀表板" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+acts={a['name']:a['status'] for a in rules['actions']}
+assert acts.get('edit_dashboards')=='0', acts
+assert rules['actions.default_access']=='0', rules"
+}
+
+@test "唯讀角色已存在時更新也關閉 edit_dashboards" {
+    write_team
+    export FAKE_ROLES='{"Read-only user": "50"}'
+    run_setup
+    q "rules=find('role.update', roleid='50')[0]['rules']
+acts={a['name']:a['status'] for a in rules['actions']}
+assert acts.get('edit_dashboards')=='0', acts"
+}
+
+@test "共用儀表板沒有任何會顯示 problem 的元素" {
+    write_team
+    run_setup
+    q "denied={'problems','problemsbysv','problemhosts','trigover','toptriggers','hostcard','hostnavigator','itemnavigator','topitems','itemcard','geomap','navtree','map'}
+boards=find('dashboard.create')+find('dashboard.update')
+assert boards, calls
+for b in boards:
+    for p in b['pages']:
+        for w in p['widgets']:
+            assert w['type'] not in denied, w
+            if w['type']=='svggraph':
+                assert not [f for f in w['fields'] if f['name']=='show_problems' and str(f['value'])!='0'], w"
 }
 
 @test "唯讀角色已存在時更新也停用 Problems 類 widget 模組" {
