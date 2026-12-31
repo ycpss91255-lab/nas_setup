@@ -210,7 +210,7 @@ done
 mkdir -p old
 echo extra > old/README.pdf
 echo extra > b/other.pdf
-tar -cf - "${files[@]}" old/README.pdf b/other.pdf
+tar -cf - "${files[@]/#/./}" ./old/README.pdf ./b/other.pdf
 SH
     chmod +x "$T/bin/convert-guide"
 }
