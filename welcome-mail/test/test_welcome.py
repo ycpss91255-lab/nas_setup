@@ -412,8 +412,10 @@ class WelcomeTest(unittest.TestCase):
         from ldap.syncrepl import SyncreplConsumer
 
         base = f"dc={uuid4().hex}"
+        user = f"u{uuid4().hex[:8]}"
         opts = {}
-        with patch.dict("os.environ", {"LDAP_BASE": base, "LDAP_URI": "ldaps://x"}), \
+        with patch.dict("os.environ", {"LDAP_BASE": base, "LDAP_URI": "ldaps://x",
+                                       "LDAP_BIND_USER": user}), \
                 patch.object(SimpleLDAPObject, "__init__", return_value=None), \
                 patch.object(SimpleLDAPObject, "set_option", lambda self, k, v: opts.__setitem__(k, v)), \
                 patch.object(SimpleLDAPObject, "simple_bind_s") as bind, \
@@ -423,7 +425,7 @@ class WelcomeTest(unittest.TestCase):
                 patch("pathlib.Path.read_text", return_value="pw\n"):
             with self.assertRaises(ldap.SERVER_DOWN):
                 self.app.listen(Mock())
-        bind.assert_called_once_with(f"uid=ldap-reader,ou=people,{base}", "pw")
+        bind.assert_called_once_with(f"uid={user},ou=people,{base}", "pw")
         self.assertEqual(opts[ldap.OPT_X_TLS_CACERTFILE], "/run/ldap-ca.pem")
         self.assertEqual(opts[ldap.OPT_X_TLS_REQUIRE_CERT], ldap.OPT_X_TLS_DEMAND)
         self.assertEqual(search.call_args.args[0], f"ou=people,{base}")

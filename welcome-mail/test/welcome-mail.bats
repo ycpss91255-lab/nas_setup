@@ -5,10 +5,12 @@ setup() {
     export SSH="$BATS_TEST_TMPDIR/ssh"
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$2" > "$BATS_TEST_TMPDIR/cmd"' 'cat > "$BATS_TEST_TMPDIR/stdin"' > "$SSH"
     chmod +x "$SSH"
-    unset MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE
+    unset MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER
+    bind_user="b$RANDOM"
     args=(--nas "$target" --syslog-host "s$RANDOM" --ldap-base "dc=d$RANDOM"
           --ldap-uri "ldaps://l$RANDOM" --nas-url "https://$target"
-          --ldap-ca-file /vault/ca.pem --ldap-password-file /vault/reader)
+          --ldap-ca-file /vault/ca.pem --ldap-password-file /vault/reader
+          --ldap-bind-user "$bind_user")
     pw=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-app-pw
     sender=/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender
 }
@@ -41,6 +43,7 @@ setup() {
     grep -qx -- "      - $sender:/run/mail-sender:ro" "$compose"
     grep -qx -- "      - \${LDAP_CA_FILE}:/run/ldap-ca.pem:ro" "$compose"
     grep -qx -- "      - \${LDAP_PASSWORD_FILE}:/run/ldap-password:ro" "$compose"
+    grep -qx -- "      LDAP_BIND_USER: \${LDAP_BIND_USER}" "$compose"
     [[ "$(< "$compose")" != *MAIL_SENDER* ]]
 }
 
@@ -219,5 +222,22 @@ EOF
     done
     run bash "$script" install "${args[@]}" --user alice
     [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
+}
+
+@test "install 把查詢帳號寫進 NAS 端設定" {
+    run bash "$script" install "${args[@]}"
+    [ "$status" -eq 0 ]
+    env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
+    grep -qx "LDAP_BIND_USER='$bind_user'" <<< "$env_file"
+}
+
+@test "install 拒絕不合法的查詢帳號" {
+    for bad in "a;id" '$(id)' "-x" "a b" "a,ou=x" "a=b"; do
+        args[15]=$bad
+        run bash "$script" install "${args[@]}"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"Invalid --ldap-bind-user"* ]]
+    done
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
 }
