@@ -191,6 +191,14 @@ set_timezone() {
 
 clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
 
+stop_rsyslog() {
+    if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+        systemctl stop rsyslog || die "無法停止 rsyslog"
+    else
+        return 1
+    fi
+}
+
 restart_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl enable rsyslog >/dev/null 2>&1 || true
@@ -251,11 +259,20 @@ install_here() {
         # rsyslog keeps the old timezone until restarted
         [ "$tz_changed" -eq 0 ] || restart_rsyslog
     else
+        local stopped=0 q
+        if [ -f "$CONF" ] && stop_rsyslog; then stopped=1; fi
+        for q in "$SPOOL/${QUEUE_NAME}"*; do
+            [ -e "$q" ] || continue
+            rm -f "$tmp"
+            [ "$stopped" -eq 0 ] || systemctl start rsyslog
+            die "此節點還有未送到 NAS 的紀錄。請等 NAS 恢復連線，用 bash install-syslog.sh check 確認暫存佇列已清空後再重跑。"
+        done
         if [ -f "$CONF" ]; then old="$(mktemp)"; cp -a "$CONF" "$old"; fi
         install -m 644 "$tmp" "$CONF"; rm -f "$tmp"
         if ! rsyslogd -N1 >/dev/null 2>&1; then
             rsyslogd -N1 >&2 || true
             if [ -n "$old" ]; then cp -a "$old" "$CONF"; rm -f "$old"; else rm -f "$CONF"; fi
+            [ "$stopped" -eq 0 ] || restart_rsyslog
             die "rsyslog 設定檢查失敗,已還原,沒有修改"
         fi
         [ -z "$old" ] || rm -f "$old"
