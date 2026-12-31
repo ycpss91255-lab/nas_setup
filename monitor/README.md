@@ -58,6 +58,19 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 在機器上直接執行:`bash install-node-exporter.sh here`;只看狀態:`bash install-node-exporter.sh check`。
 
+直接用 `install-node-exporter.sh --host` 或 `ldap/install-all.sh` 時，目標機器仍依 tag 自行拉取映像檔。
+
+### 升級 node-exporter
+
+1. 用 `docker buildx imagetools inspect prom/node-exporter:<新版>` 查出 `linux/amd64` 和 `linux/arm64` 各自的 manifest digest。
+2. 在儲存庫根目錄，將 `<架構>` 分別換成 `amd64`、`arm64`，填入對應的 digest，產生兩個 lock 檔。
+
+   ```bash
+   bash tools/stage-image.sh lock --platform linux/<架構> prom/node-exporter:<新版>@sha256:<摘要> > monitor/client/images-<架構>.lock
+   ```
+
+3. 將 `client/install-node-exporter.sh` 的 `IMAGE` 改成相同的 `prom/node-exporter:<新版>`。
+
 ## GPU
 
 有 NVIDIA GPU 的機器另外裝一個 GPU exporter,Zabbix 用同樣的 HTTP agent 方式抓 GPU 使用率、記憶體、溫度、功耗。
