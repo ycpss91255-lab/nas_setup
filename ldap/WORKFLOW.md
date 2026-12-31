@@ -43,7 +43,6 @@
 bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-reader
 ```
 
-   - **不要用 NAS 網頁「LDAP 伺服器 → 使用者 → 建立使用者」**:實測會讓 NAS 的 LDAP 伺服器被停用。
    - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄(它的密碼會存在每台節點上)。
 4. **讓 LDAP 帳號能用 NAS 網頁**:控制台 → 權限 → 網域安全認證 → LDAP 驗證 → 本機 NAS 上的 LDAP 伺服器。
    - LDAP 驗證選項選「僅限本機使用者」(SMB 只給本機帳號)。
@@ -180,7 +179,7 @@ awk -F: '$3>=1000 && $3<5000' /etc/passwd
 
 ## 2. add_user:新增使用者
 
-> **不要用 QTS 網頁的「建立使用者」。** 2026-12-29 在 NAS 網頁建立使用者後,NAS 的 LDAP 伺服器被停用，所有節點與 Wi-Fi 登入都中斷到重新啟用為止。帳號一律用 `ldap-user.sh`。
+> NAS 網頁的「建立使用者」和 `ldap-user.sh` 都可以新增帳號。需要腳本化或批次處理時用 `ldap-user.sh`,以下是腳本的步驟。
 
 1. **你的電腦**(要有 `ldap-utils`、`python3`):
 

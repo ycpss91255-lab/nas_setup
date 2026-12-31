@@ -103,7 +103,7 @@ sudo apt install ldap-utils
 
 ## 執行前必須先做
 
-1. **建立 `ldap-reader`**:用 `ldap-user.sh add --user ldap-reader`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。**不要用 NAS 網頁的「建立使用者」**(實測會讓 NAS 的 LDAP 伺服器被停用),也不要把它加進任何群組。
+1. **建立 `ldap-reader`**:用 `ldap-user.sh add --user ldap-reader`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。不要把它加進任何群組。
 2. **目標機器自己要連得到 NAS:636**,而且之後每次有人登入都要連。
 3. 目標機器的 sshd 要允許密碼登入(腳本不改 sshd)。腳本本身就是用密碼 SSH 登入目標機器,不允許的話檢查階段就會失敗並跳過。
 4. 目標機器**不要有和 LDAP 使用者同名的本機帳號**。檢查階段發現就中止,不修改任何機器;處理方式見[同名的本機帳號](#同名的本機帳號)。
@@ -592,7 +592,7 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>
 
 # ldap-user
 
-新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。**新增帳號不要用 QTS 網頁的「建立使用者」**(會讓 LDAP 伺服器被停用，見 [WORKFLOW](WORKFLOW.md#2-add_user新增使用者))。
+新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號;需要腳本化或批次處理時用這支。
 
 ```sh
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> add       --user <帳號> --group <群組>,<群組>

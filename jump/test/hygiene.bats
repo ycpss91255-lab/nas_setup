@@ -9,7 +9,7 @@ setup() { cd /repo/jump; }
 }
 
 @test "hygiene:jump/ 的 shell 腳本通過 shellcheck" {
-    shellcheck -S warning split-routing.sh test/hygiene.sh
+    shellcheck -S warning split-routing.sh mdns-lab.sh test/hygiene.sh
 }
 
 @test "hygiene:不進 repo 的站點設定檔不會被掃,也不會把位址印出來" {
