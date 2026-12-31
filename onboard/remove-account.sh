@@ -61,8 +61,17 @@ log "管理帳號 $ADMIN 檢查通過,LDAP 帳號 $LDAP_USER 查得到"
 log "結束 $USER_NAME 的程序"
 pkill -KILL -u "$USER_NAME" 2>/dev/null || true
 for _ in $(seq 1 10); do pgrep -u "$USER_NAME" >/dev/null 2>&1 || break; sleep 1; done
-busy="$(systemctl list-units --plain --no-legend 'onboard-*' 2>/dev/null | awk '{print $1}' | while read -r u; do systemctl show -p ExecStart --value "$u" 2>/dev/null; done || true)"
+busy=""; known=1
+if units="$(systemctl list-units --plain --no-legend 'onboard-*' 2>/dev/null)"; then
+    for u in $(awk '{print $1}' <<< "$units"); do
+        e="$(systemctl show -p ExecStart --value "$u" 2>/dev/null)" || { known=0; break; }
+        busy="$busy$e"$'\n'
+    done
+else
+    known=0
+fi
 for d in /tmp/onboard.*; do
+    [ "$known" -eq 1 ] || { log "查不到 systemd 的狀態,不刪 /tmp/onboard.*"; break; }
     [ -d "$d" ] && [ "$(stat -c %U "$d" 2>/dev/null)" = "$USER_NAME" ] || continue
     if grep -qF "$d/" <<< "$busy"; then log "$d 還有上線在用,不刪"; continue; fi
     rm -rf "$d"
