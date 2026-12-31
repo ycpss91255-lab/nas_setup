@@ -113,7 +113,7 @@ local downgrades = {
 }
 
 local function strip_prefix(msg)
-    local rest = msg
+    local rest, timed = msg, false
     local month, pos = string.match(msg, "^(%a%a%a) +%d%d? %d%d:%d%d:%d%d %S+ ()")
     if month and string.find(months, " " .. month .. " ", 1, true) then
         rest = string.match(msg, "^[^%s%[%]:]+%[%d+%]:%s+(.*)", pos)
@@ -126,6 +126,7 @@ local function strip_prefix(msg)
             local s, e = string.find(rest, p)
             if s then
                 rest = string.sub(rest, e + 1)
+                timed = timed or string.find(p, "=", 1, true) ~= nil
                 if p == timestamp or p == bracketed_time then
                     local zone = string.match(rest, "^%s+(%u%u%u%u?)%f[%s]")
                     if zone and zone ~= "LOG" and not keyword_levels[string.lower(zone)] then
@@ -140,7 +141,7 @@ local function strip_prefix(msg)
             break
         end
     end
-    return rest
+    return rest, timed
 end
 
 local function quote_end(s, i)
@@ -213,14 +214,12 @@ local function severity_of(msg)
     if string.find(msg, '^%S+ %- %S+ %[%d%d?/%a%a%a/%d%d%d%d:%d%d:%d%d:%d%d [+-]%d%d%d%d%] "') then
         return 6
     end
-    local head = strip_prefix(msg)
+    local head, timed = strip_prefix(msg)
     local level
     if string.find(head, "^{") then
         level = json_level(head)
     elseif string.find(head, "^[%w_.-]+=") then
         level = logfmt_level(head)
-    elseif string.find(msg, "^%s*[%w_.-]+=") then
-        level = logfmt_level(msg)
     end
     if level then
         return level
@@ -236,7 +235,7 @@ local function severity_of(msg)
         end
     end
     if level == nil then
-        return 6
+        return timed and logfmt_level(head) or 6
     end
     if level == 3 then
         for _, d in ipairs(downgrades) do
