@@ -138,12 +138,12 @@ check "接收端恢復後補送暫存的紀錄" yes "$(wait_for "${ALL[@]}" && e
 sleep 3
 
 declare -A WANT=(
-    [MARK-DNS-INFO]=30 [MARK-DNS-QUERY]=28 [MARK-DNS-ERR]=27
-    [MARK-PG-LOG]=30 [MARK-PG-ERR]=27 [MARK-PG-FATAL]=26 [MARK-PG-WARN]=28
-    [MARK-NGX-ERR]=27 [MARK-NGX-WARN]=28 [MARK-NGX-NOTICE]=29 [MARK-FPM-NOTICE]=29 [MARK-STDERR-PLAIN]=30
-    [MARK-ZBX-INFO]=30 [MARK-ZBX-WORD]=30 [MARK-KV-ERR]=27 [MARK-JSON-ERR]=27 [MARK-KV-WARN]=28
+    [MARK-DNS-INFO]=30 [MARK-DNS-QUERY]=28 [MARK-DNS-ERR]=28
+    [MARK-PG-LOG]=30 [MARK-PG-ERR]=28 [MARK-PG-FATAL]=28 [MARK-PG-WARN]=28
+    [MARK-NGX-ERR]=28 [MARK-NGX-WARN]=28 [MARK-NGX-NOTICE]=29 [MARK-FPM-NOTICE]=29 [MARK-STDERR-PLAIN]=30
+    [MARK-ZBX-INFO]=30 [MARK-ZBX-WORD]=30 [MARK-KV-ERR]=28 [MARK-JSON-ERR]=28 [MARK-KV-WARN]=28
     [MARK-URL-EMERG]=30 [MARK-URL-LEVEL]=30 [MARK-UA-FATAL]=30 [MARK-NGX-404]=28 [MARK-NGX-FORBIDDEN]=28
-    [MARK-PY-ERR]=27 [MARK-PY-FAILED]=27 [MARK-PY-DIE]=27 ["Traceback (most recent call last):"]=27 [MARK-MID-ERR]=30 [MARK-NO-ERROR]=30
+    [MARK-PY-ERR]=28 [MARK-PY-FAILED]=28 [MARK-PY-DIE]=28 ["Traceback (most recent call last):"]=28 [MARK-MID-ERR]=30 [MARK-NO-ERROR]=30
 )
 for m in "${ALL[@]}"; do
     check "等級 $m" "${WANT[$m]}" "$(pri_of "$m")"
@@ -169,14 +169,16 @@ router_send() {
 router_send 192.0.2.3 \
     "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-EMERG" \
     "<11>Dec 29 11:44:19 GT-TEST rc_service: MARK-RTR-ERR" \
+    "<10>Dec 29 11:44:19 GT-TEST rc_service: MARK-RTR-CRIT" \
     "<13>Dec 29 11:44:19 GT-TEST kernel: MARK-RTR-KERN" \
     "<8>Dec 29 11:44:19 GT-TEST dnsmasq[123]: MARK-RTR-PID" \
     "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-CTRL"$'\x1b'"[0m tail" \
     "<8>Dec 29 11:44:19 GT-TEST ubinfo: MARK-RTR-NL first"$'\n'"second line"
 router_send 192.0.2.4 "<11>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-SPOOF"
-check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL MARK-RTR-NL && echo yes || echo no)"
+check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-CRIT MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL MARK-RTR-NL && echo yes || echo no)"
 check "路由器 user.emerg(ASUS 預設等級)改成 user.info" 14 "$(pri_of MARK-RTR-EMERG)"
-check "路由器其他等級照原樣" 11 "$(pri_of MARK-RTR-ERR)"
+check "路由器 user.err 降成 user.warning" 12 "$(pri_of MARK-RTR-ERR)"
+check "路由器 user.crit 降成 user.warning" 12 "$(pri_of MARK-RTR-CRIT)"
 check "路由器 user.notice 照原樣" 13 "$(pri_of MARK-RTR-KERN)"
 check "路由器紀錄的主機名稱照原樣" GT-TEST "$(host_of MARK-RTR-EMERG)"
 check "路由器紀錄的程式名稱照原樣" httpd "$(app_of MARK-RTR-EMERG)"
@@ -208,6 +210,6 @@ dc start receiver >/dev/null 2>&1
 check "接收端停止期間的紀錄在轉送容器重啟後仍補送" yes "$(wait_for MARK-WHILE-DOWN && echo yes || echo no)"
 sleep 3
 check "補送只送一次" 1 "$(count_of MARK-WHILE-DOWN)"
-check "補送的等級" 27 "$(pri_of MARK-WHILE-DOWN)"
+check "補送的等級" 28 "$(pri_of MARK-WHILE-DOWN)"
 
 exit "$FAILED"

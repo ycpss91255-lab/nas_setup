@@ -1,7 +1,7 @@
 ﻿param(
     [switch]$Remove,
     [ValidateSet('Auto', 'WPA3ENT', 'WPA2')]
-    [string]$Security = 'Auto',
+    [string]$Security = 'WPA2',
     [switch]$NoConnect
 )
 
@@ -47,7 +47,7 @@ function New-WlanProfileXml {
     <SSID>
       <name>$Ssid</name>
     </SSID>
-    <nonBroadcast>false</nonBroadcast>
+    <nonBroadcast>true</nonBroadcast>
   </SSIDConfig>
   <connectionType>ESS</connectionType>
   <connectionMode>auto</connectionMode>
@@ -158,5 +158,9 @@ Write-Host "已加入 $Ssid 的設定($auth)"
 
 if ($NoConnect) { exit 0 }
 netsh wlan connect name="$Ssid" | Out-Host
-if ($LASTEXITCODE -ne 0) { throw "連線要求失敗，請確認在 $Ssid 訊號範圍內，再從 Wi-Fi 清單點 $Ssid 連線" }
-Write-Host "跳出登入視窗時，輸入自己的 LDAP 帳號密碼。沒有跳出時，從右下角 Wi-Fi 清單點 $Ssid 連線"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "設定已寫入；請在 $Ssid 訊號範圍內，從右下角 Wi-Fi 清單點 $Ssid 連線"
+} else {
+    Write-Host "跳出登入視窗時，輸入自己的 LDAP 帳號密碼。沒有跳出時，從右下角 Wi-Fi 清單點 $Ssid 連線"
+}
+exit 0
