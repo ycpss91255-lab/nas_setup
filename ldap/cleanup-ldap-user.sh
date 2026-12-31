@@ -116,11 +116,22 @@ remove_lines() (
     done
 )
 
+check_uid_owner() {
+    local u="$1" uid="$2" ent owner rc=0
+    ent="$(getent passwd "$uid")" || rc=$?
+    case "$rc" in
+        0) owner="${ent%%:*}"
+           [ "$owner" = "$u" ] || { echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1; } ;;
+        2) systemctl is-active --quiet sssd || { echo "sssd 沒在執行,無法確認 uid ${uid} 的擁有者,不處理"; return 1; } ;;
+        *) echo "查詢 uid ${uid} 的帳號資料失敗(getent 結束碼 ${rc}),不處理"; return 1 ;;
+    esac
+}
+
 # --- on the target (root): survey / clean ------------------------------------
 # survey USER: prints "uid=N" plus what would be removed;
 # exit 1 = refuse, 2 = nothing left by that user
 survey_here() {
-    local u="$1" home uid owner f data
+    local u="$1" home uid f data
     local linger_pattern="^${u//./[.]}$"
     valid_name "$u" || { echo "使用者名稱不正確"; return 1; }
     if is_local "$u"; then
@@ -155,16 +166,7 @@ survey_here() {
         echo "$NOTHING_MARK"; echo "沒有找到 ${u} 留下的東西"; return 2
     fi
     [ "$uid" -ge "$MIN_ID" ] || { echo "${home} 的擁有者 uid ${uid} 小於 ${MIN_ID},不是 LDAP 使用者,不處理"; return 1; }
-    local uent urc=0
-    uent="$(getent passwd "$uid")" || urc=$?
-    case "$urc" in
-        0) owner="$(cut -d: -f1 <<< "$uent")" ;;
-        2) owner="" ;;
-        *) echo "查詢 uid ${uid} 的帳號資料失敗(getent 結束碼 ${urc}),不處理"; return 1 ;;
-    esac
-    if [ -n "$owner" ] && [ "$owner" != "$u" ]; then
-        echo "uid ${uid} 目前屬於其他使用者 ${owner},不處理"; return 1
-    fi
+    check_uid_owner "$u" "$uid" || return 1
     echo "uid=${uid}"
     [ -d "$home" ] && echo "  家目錄   ${home}($(du -sh "$home" 2>/dev/null | cut -f1))"
     local n; n="$(pgrep -u "$uid" 2>/dev/null | wc -l || true)"
@@ -193,18 +195,22 @@ clean_here() {
     valid_name "$u" && [[ "$uid" =~ ^[0-9]+$ ]] && [ "$uid" -ge "$MIN_ID" ] || die "參數不正確:$u $uid"
     ! is_local "$u" || die "${u} 是本機帳號,不處理"
 
-    local data="/var/lib/rootless-docker/$uid" unit="user@$uid.service"
+    local data="/var/lib/rootless-docker/$uid" unit="user@$uid.service" reason state
+    reason="$(check_uid_owner "$u" "$uid")" || die "$reason"
     [ ! -L "$data" ] || die "$data 是連結,停止"
     if [ -e "$data" ]; then
         [ -d "$data" ] || die "$data 不是目錄,停止"
         [ "$(stat -c %u "$data")" = "$uid" ] || die "$data 的擁有者不是 uid $uid,停止"
     fi
+    if [ -d "$home" ] && [ ! -L "$home" ]; then
+        [ "$(stat -c %u "$home")" = "$uid" ] || die "${home} 的擁有者不是 uid ${uid},停止"
+    fi
     if [ -e "/var/lib/systemd/linger/${u}" ]; then
         log "刪除 systemd linger"; rm -f -- "/var/lib/systemd/linger/${u}"
     fi
-    if command -v systemctl >/dev/null && ! systemctl stop "$unit" && systemctl is-active --quiet "$unit"; then
-        die "$unit 仍在執行,停止"
-    fi
+    systemctl stop "$unit" || true
+    state="$(systemctl show -p ActiveState --value "$unit")" || die "無法查詢 $unit 的狀態,停止"
+    [[ "$state" == inactive || "$state" == failed ]] || die "$unit 狀態為 $state,停止"
     if pgrep -u "$uid" >/dev/null 2>&1; then
         log "結束 ${u}(uid ${uid})的程式"
         pkill -TERM -u "$uid" || true
