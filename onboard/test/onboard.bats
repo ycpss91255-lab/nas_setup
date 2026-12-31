@@ -1274,7 +1274,7 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
 
 @test "onboard:--login-pw-file 時安裝帳號那一段用 SSH_ASKPASS 從檔案帶 ssh 密碼,只試一次,其他提示不給密碼" {
     pw_stubs
-    run pw_remote --login-pw-file "$T/lpw" --bind-pw-file "$T/bpw"
+    run pw_remote --login-pw-file "$T/lpw" --admin-pw-file "$T/apw" --bind-pw-file "$T/bpw"
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(cat "$T/askpass-out")" = login-s3cret ]
@@ -1452,8 +1452,9 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     ! calls | grep -qE 'cat > /tmp/onboard.rd/(sudo.pw|admin.pw|bind)' || false
     first="$(calls | grep 'onboard/onboard.sh here' | sed -n 1p)"
     second="$(calls | grep 'onboard/onboard.sh here' | sed -n 2p)"
-    [[ "$first" == *"installer@192.0.2.21 sudo -S -p '' bash /tmp/onboard.rd/onboard/onboard.sh here"*"--secrets-stdin"* ]]
-    [[ "$second" == *"opsadmin@192.0.2.21 sudo -S -p '' bash /tmp/onboard.rd/onboard/onboard.sh here"*"--secrets-stdin"* ]]
+    [[ "$first" == *"installer@192.0.2.21 IFS= read -r p;"*"| sudo -S -p '' -v;"*"&& sudo bash /tmp/onboard.rd/onboard/onboard.sh here"*"--secrets-stdin"* ]]
+    [[ "$second" == *"opsadmin@192.0.2.21 IFS= read -r p;"*"| sudo -S -p '' -v;"*"&& sudo bash /tmp/onboard.rd/onboard/onboard.sh here"*"--secrets-stdin"* ]]
+    [[ "$first" != *"sudo -S -p '' bash"* ]]
     [[ "$first" != *"--admin-pw-file"* ]] && [[ "$first" != *"--bind-pw-file"* ]]
     [ "$(cat "$T/stdin-0")" = "$(printf 'login-s3cret\n--onboard-secrets--\nadmin admin-s3cret')" ]
     [ "$(cat "$T/stdin-1")" = "$(printf 'admin-s3cret\n--onboard-secrets--\nbind bind-s3cret')" ]
@@ -1551,4 +1552,13 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     grep -qx 'sssd b-pw' "$T/log/steps"
     ! grep -q sees-upload "$T/log/steps" || false
     [ "$left" -eq 0 ]
+}
+
+@test "onboard:有 --login-pw-file、要做 admin 卻沒給 --admin-pw-file 時停下,不連線(沒有終端機設不了管理帳號密碼)" {
+    pw_stubs
+    run pw_remote --login-pw-file "$T/lpw" --bind-pw-file "$T/bpw"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--admin-pw-file"* ]]
+    ! calls | grep -q '^ssh' || false
 }
