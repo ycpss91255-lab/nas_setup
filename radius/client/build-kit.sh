@@ -2,7 +2,7 @@
 set -euo pipefail
 usage() {
     cat <<'USAGE'
-產生給使用者的 Wi-Fi 一鍵設定檔(Linux、Windows、iPhone/iPad/Mac)。SSID 和 CA 在這裡填入，產生的檔案不要放進 repo。
+產生給使用者的 Wi-Fi MAC 查詢腳本和一鍵設定檔(Linux、Windows、iPhone/iPad/Mac)。SSID 和 CA 在這裡填入，產生的檔案不要放進 repo。
 
   bash build-kit.sh --ssid <SSID> --ca <ca.pem> --out <資料夾> [選項]
   bash build-kit.sh [--config <設定檔>]
@@ -14,15 +14,19 @@ usage() {
   --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example)。指令參數優先
 
 產生(依系統分資料夾，每個資料夾自己就是完整的一份):
-  Windows/wifi-setup-windows.cmd       Windows 使用者點兩下這個
-  Windows/wifi-setup-windows.ps1       由 wifi-setup-windows.cmd 執行
+  Windows/wifi-windows.cmd             點兩下開啟選單
+  Windows/scripts/wifi-windows.ps1     Windows 選單
+  Windows/scripts/wifi-mac-windows.ps1 查 MAC
+  Windows/scripts/wifi-setup-windows.ps1 設定 Wi-Fi
   Windows/wifi-ca.crt                  CA 憑證(DER,點兩下匯入)
+  macOS與iPhone/wifi-mac-macos.command Mac 點兩下查 MAC
   macOS與iPhone/<SSID>.mobileconfig    Mac、iPhone、iPad 描述檔(內含 CA)
   Android/wifi-ca.pem                  CA 憑證(手動安裝用)
+  Linux/wifi-mac-linux.sh             Linux 查 MAC
   Linux/wifi-setup-linux.sh            Linux(NetworkManager)
   Linux/wifi-ca.pem                    CA 憑證(手動設定用)
   連線說明.md、<系統>/連線說明-<系統>.md  有給 --guide 時
-  .SHA256SUMS                          全部檔案的 SHA-256(相對路徑，隱藏檔，給管理員核對)
+  管理員用/SHA256SUMS                  全部檔案的 SHA-256(相對於成品最上層)
 USAGE
 }
 
@@ -104,7 +108,8 @@ open(dst, "wb").write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
 PY
 }
 WIN=Windows; APPLE=macOS與iPhone; ANDROID=Android; LINUX=Linux
-files=("$WIN/wifi-setup-windows.cmd" "$WIN/wifi-setup-windows.ps1" "$WIN/wifi-ca.crt" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.pem" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
+files=("$WIN/wifi-windows.cmd" "$WIN/scripts/wifi-setup-windows.ps1" "$WIN/wifi-ca.crt" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.pem" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
+files+=("$WIN/scripts/wifi-windows.ps1" "$WIN/scripts/wifi-mac-windows.ps1" "$APPLE/wifi-mac-macos.command" "$LINUX/wifi-mac-linux.sh")
 if [ -n "$GUIDE" ]; then
     while IFS= read -r g; do
         kit_path_ok "$g" || die "說明的檔名不對:$g"
@@ -117,7 +122,7 @@ fi
 for d in "$WIN" "$APPLE" "$ANDROID" "$LINUX"; do
     if [ -L "$OUT/$d" ] || { [ -e "$OUT/$d" ] && [ ! -d "$OUT/$d" ]; }; then die "$OUT/$d 不是資料夾，不寫進去"; fi
 done
-for f in "${files[@]}" .SHA256SUMS; do
+for f in "${files[@]}" 管理員用/SHA256SUMS; do
     up="$(dirname "$f")"
     while [ "$up" != . ]; do
         if [ -L "$OUT/$up" ] || { [ -e "$OUT/$up" ] && [ ! -d "$OUT/$up" ]; }; then die "$OUT/$up 不是資料夾，不寫進去"; fi
@@ -126,24 +131,27 @@ for f in "${files[@]}" .SHA256SUMS; do
     if [ -L "$OUT/$f" ] || { [ -e "$OUT/$f" ] && [ ! -f "$OUT/$f" ]; }; then die "$OUT/$f 不是一般檔案，不寫進去"; fi
 done
 if [ -d "$OUT" ]; then
-    stray="$(cd "$OUT" && find . -mindepth 1 \( -type f -o -type l \) | sed 's|^\./||' | grep -vxF -f <(printf '%s\n' "${files[@]}" .SHA256SUMS) || true)"
+    stray="$(cd "$OUT" && find . -mindepth 1 \( -type f -o -type l \) | sed 's|^\./||' | grep -vxF -f <(printf '%s\n' "${files[@]}" 管理員用/SHA256SUMS) || true)"
     [ -z "$stray" ] || die "$OUT 裡有不屬於這次成品的檔案(例如舊的平放版或舊 SSID 的描述檔),先移走再產生:
 $stray"
 fi
 [ -d "$OUT" ] || install -d -m 755 "$OUT"
-for d in "$WIN" "$APPLE" "$ANDROID" "$LINUX"; do install -d -m 755 "$OUT/$d"; done
+for d in "$WIN" "$APPLE" "$ANDROID" "$LINUX" "$WIN/scripts" 管理員用; do install -d -m 755 "$OUT/$d"; done
+install -m 755 "$HERE/templates/wifi-mac-linux.sh" "$OUT/$LINUX/"
+install -m 755 "$HERE/templates/wifi-mac-macos.command" "$OUT/$APPLE/"
+install -m 644 "$HERE/templates/wifi-windows.cmd" "$OUT/$WIN/"
+install -m 644 "$HERE/templates/wifi-windows.ps1" "$HERE/templates/wifi-mac-windows.ps1" "$OUT/$WIN/scripts/"
 fill "$HERE/templates/wifi-setup-linux.sh" "$OUT/$LINUX/wifi-setup-linux.sh"
 chmod 755 "$OUT/$LINUX/wifi-setup-linux.sh"
-fill "$HERE/templates/wifi-setup-windows.ps1" "$OUT/$WIN/wifi-setup-windows.ps1"
-cp "$HERE/templates/wifi-setup-windows.cmd" "$OUT/$WIN/wifi-setup-windows.cmd"
+fill "$HERE/templates/wifi-setup-windows.ps1" "$OUT/$WIN/scripts/wifi-setup-windows.ps1"
 python3 -I "$HERE/make-mobileconfig.py" --ssid "$SSID" --server-name "$SERVER_NAME" --ca "$WORK/ca.pem" --out "$OUT/$APPLE/$SSID.mobileconfig"
 for d in "$ANDROID" "$LINUX"; do install -m 644 "$WORK/ca.pem" "$OUT/$d/wifi-ca.pem"; done
 openssl x509 -in "$WORK/ca.pem" -outform DER -out "$WORK/ca.crt"
 install -m 644 "$WORK/ca.crt" "$OUT/$WIN/wifi-ca.crt"
-chmod 644 "$OUT/$WIN/wifi-setup-windows.cmd" "$OUT/$WIN/wifi-setup-windows.ps1" "$OUT/$APPLE/$SSID.mobileconfig"
+chmod 644 "$OUT/$WIN/scripts/wifi-setup-windows.ps1" "$OUT/$APPLE/$SSID.mobileconfig"
 for g in "${files[@]}"; do
     case "$g" in */*/*) install -d -m 755 "$OUT/$(dirname "$g")" ;; esac
     case "$g" in *.md|*.png) install -m 644 "$WORK/guide/$g" "$OUT/$g" ;; esac
 done
-(cd "$OUT" && sha256sum "${files[@]}" > .SHA256SUMS && chmod 644 .SHA256SUMS)
+(cd "$OUT" && sha256sum "${files[@]}" > 管理員用/SHA256SUMS && chmod 644 管理員用/SHA256SUMS)
 echo "已產生到 $OUT(CA SHA-256 $SHA256_DER)"
