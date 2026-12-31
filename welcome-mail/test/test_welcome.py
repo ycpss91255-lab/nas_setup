@@ -551,7 +551,7 @@ class ManualSendTest(unittest.TestCase):
 
     def account(self, uid, mail=None, cn=None, name=None):
         key = str(uuid4())
-        self.accounts[uid] = (key, mail or "", name or uid, cn or uid)
+        self.accounts[uid] = (key, mail or "", name or uid, cn or name or uid)
         return key
 
     def lookup(self, uid):
