@@ -109,7 +109,16 @@ check_own() {
 
 delete_own() {
     [ -n "$OWN_UUID" ] || return 0
-    nmcli connection delete "$OWN_UUID" >/dev/null
+    local detail error
+    if ! detail="$(LC_ALL=C nmcli connection delete "$OWN_UUID" 2>&1 >/dev/null)"; then
+        rm -f "$CA_FILE.tmp"
+        case "${detail,,}" in
+            *"insufficient privileges"*|*"not authorized"*)
+                die "You don't have permission to delete a network connection. The old connection was not deleted. Log in to the desktop on this computer, open a terminal and run this script again without SSH." "沒有權限刪除網路連線，舊連線沒有刪除。請在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行。" ;;
+        esac
+        error="$(grep -m1 '^Error:' <<< "$detail" || true)"
+        die "The old connection was not deleted. $error" "舊連線沒有刪除。$error"
+    fi
     say "Deleted old connection '$CON_NAME'" "已刪除舊的連線「$CON_NAME」"
 }
 
@@ -262,10 +271,10 @@ mkdir -p "$STATE_DIR" "$CERT_DIR"
 umask 022
 ca_pem > "$CA_FILE.tmp"
 [ "$(sha256sum "$CA_FILE.tmp" | cut -d' ' -f1)" = "$CA_SHA256" ] || { rm -f "$CA_FILE.tmp"; die "CA checksum mismatch. Download a fresh copy of the script" "CA 憑證內容不對，腳本可能被改過，請重新下載"; }
+delete_own
 mv -f "$CA_FILE.tmp" "$CA_FILE"
 if command -v restorecon >/dev/null 2>&1; then restorecon -R "$CERT_DIR" >/dev/null 2>&1 || true; fi
 
-delete_own
 rm -f "$RECORD"
 
 flags=1
