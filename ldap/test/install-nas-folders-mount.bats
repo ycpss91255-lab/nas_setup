@@ -79,6 +79,14 @@ old_fstab() {
 }
 mounted() { mkdir -p "$S/nas/$1"; echo "$S/nas/$1 $2 rw,addr=${3:-192.0.2.10}" >> "$S/mounts"; }
 
+apply_remove() {
+    run bash -c '
+        source /repo/ldap/install-nas-folders.sh
+        FSTAB="$S/etc/fstab"; CONF="$S/etc/nas-folders.conf"; MNT_BASE="$S/nas"; CONFLICT_SH=true
+        apt_q() { :; }; write_hook() { :; }; write_pam() { :; }
+        install_tool --from-deploy --yes --nas 192.0.2.10 --shared homes:nas-homes --remove-shared "$1"' _ "$1"
+}
+
 symlink_fstab() {
     mkdir "$S/real"
     mv "$S/etc/fstab" "$S/real/fstab"
@@ -185,6 +193,23 @@ F
     cmp "$S/etc/nas-folders.conf" "$S/conf-before"
     [ "$(ls "$S/etc" | grep -c fstab)" -eq 2 ]
     grep -q "192.0.2.10:/homes" "$S/mounts"
+}
+
+@test "fstab 已更新、systemctl 失敗時,nas-folders 設定也是新的" {
+    old_fstab homes data; mounted homes 192.0.2.10:/homes; mounted data 192.0.2.10:/data
+    printf 'nas 192.0.2.10\nshared homes nas-homes\nshared data nas-data\n' > "$S/etc/nas-folders.conf"
+    mv "$S/bin/systemctl" "$S/bin/systemctl-ok"
+    fake systemctl <<'F'
+[ "$1" != daemon-reload ] || exit 1
+exec "$S/bin/systemctl-ok" "$@"
+F
+    apply_remove data
+    echo "$output"
+    [ "$status" -ne 0 ]
+    run grep -c '/data ' "$S/etc/fstab"
+    [ "$output" = 0 ]
+    grep -qx 'retired nas-data' "$S/etc/nas-folders.conf"
+    grep -qx 'shared homes nas-homes' "$S/etc/nas-folders.conf"
 }
 
 @test "原本的 fstab 就有別的問題時只警告" {
