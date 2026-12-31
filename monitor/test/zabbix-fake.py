@@ -30,7 +30,8 @@ def fake_call(method, params, auth=None):
         return [{"templateid": "10", "groupid": "1"}]
     if method == "role.get":
         if "roleids" in params:
-            return [{"roleid": params["roleids"][0], "rules": {"ui": [{"name": "monitoring.dashboard"}]}}]
+            ui = [{"name": "monitoring." + name} for name in ("dashboard", "problems", "hosts", "latest_data", "maps")]
+            return [{"roleid": params["roleids"][0], "rules": {"ui": ui}}]
         return []
     if verb == "get" and obj in ("hostgroup", "usergroup", "dashboard"):
         names = (params.get("filter") or {}).get("name")

@@ -67,6 +67,25 @@ m=[x for x in find('userdirectory.create')[0]['provision_groups'] if x['name']==
 assert m and m[0]['user_groups']==[{'usrgrpid': d['usergroups']['LDAP team']}], m"
 }
 
+@test "一般使用者的唯讀角色關閉 Monitoring → Problems" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+ui={u['name']:u['status'] for u in rules['ui']}
+assert ui['monitoring.problems']=='0', ui
+for name in ('monitoring.dashboard','monitoring.hosts','monitoring.latest_data'):
+    assert ui[name]=='1', ui"
+}
+
+@test "管理員仍對應 Super admin 角色,不改內建角色" {
+    write_team
+    run_setup
+    q "m=[x for x in find('userdirectory.create')[0]['provision_groups'] if x['name']=='lab-admins']
+assert m and m[0]['roleid']=='3', m
+for role in find('role.update')+find('role.create'):
+    assert role.get('roleid')!='3' and role.get('name') not in ('Super admin','Super admin role'), role"
+}
+
 @test "dashboard 欄位建立該群組專屬、只分享唯讀給該 user group 的儀表板" {
     write_team
     run_setup
@@ -77,7 +96,7 @@ b=ds[0]
 assert b['private']=='1' and b['users']==[], b
 assert b['userGroups']==[{'usrgrpid': d['usergroups']['LDAP team'], 'permission': '2'}], b['userGroups']
 ws=b['pages'][0]['widgets']
-assert {w['type'] for w in ws}=={'tophosts','problems'}, ws
+assert {w['type'] for w in ws}=={'tophosts'}, ws
 for w in ws:
     assert fields(w, 'groupids.')==[g['Nodes/team']], w['fields']
 top=[w for w in ws if w['type']=='tophosts'][0]
@@ -107,7 +126,9 @@ assert len(u)==1 and u[0]['userGroups']==[{'usrgrpid': d['usergroups']['LDAP tea
     run_setup
     q "g=d['groups']
 b=find('dashboard.update', dashboardid='1')[0]
-for w in b['pages'][0]['widgets']:
+ws=b['pages'][0]['widgets']
+assert {w['type'] for w in ws}=={'tophosts'}, ws
+for w in ws:
     assert sorted(fields(w, 'groupids.'))==sorted([g['Nodes/lab'], g['Nodes/team']]), w['fields']"
 }
 
