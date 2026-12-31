@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-    unset SCENARIO GPU_URL REAL_SETUP
+    unset SCENARIO GPU_URL REAL_SETUP FAKE_HOSTGROUPS
     FAKE="$(mktemp -d)"
     export FAKE ADD_NODE_POLL=0
     export ADD_HOST_CONF="$FAKE/add-host.conf"
@@ -208,7 +208,17 @@ expected_add() {
     no_backup
 }
 
-@test "群組交集優先採用主機欄為短橫線的規則" {
+@test "兩行都有交集且正規式不符時依 access 檔順序標記 a+b" {
+    printf 'a grp-a -\nb grp-b node-.*\n' > "$nas/access"
+    export FAKE_HOSTGROUPS="Nodes/a Nodes/b"
+    run add --groups grp-b,grp-a
+    [ "$status" -eq 0 ]
+    expected_add ', access: a+b'
+    [[ "$output" == *"OK   box-01 Zabbix 範圍和登入群組一致"* ]]
+}
+
+@test "兩行都有交集且正規式符合時只標記短橫線那行" {
+    export FAKE_HOSTGROUPS="Nodes/team Nodes/match"
     echo 'match grp-b box-.*' >> "$nas/access"
     run add --groups grp-c,grp-b
     [ "$status" -eq 0 ]
@@ -224,31 +234,62 @@ expected_add() {
 
 @test "正規式完整符合主機時不加 access" {
     printf 'match grp-c box-.*\nother grp-d node-.*\n' >> "$nas/access"
-    run add --groups grp-d
+    export FAKE_HOSTGROUPS=Nodes/match
+    run add --groups grp-c
     [ "$status" -eq 0 ]
     expected_add ''
 }
 
 @test "正規式只符合前綴時改用群組交集指定 access" {
     echo 'other grp-d box' >> "$nas/access"
+    export FAKE_HOSTGROUPS=Nodes/other
     run add --groups grp-d
     [ "$status" -eq 0 ]
     expected_add ', access: other'
 }
 
 @test "只有 super 群組符合時警告且不加 access" {
+    export FAKE_HOSTGROUPS=Nodes/unassigned
     run add --groups grp-s
     [ "$status" -eq 0 ]
     [[ "$output" == *"這台只有 Super admin 看得到"* ]]
     expected_add ''
 }
 
-@test "兩種群組規則各有多行符合時都要求指定 access" {
+@test "短橫線與正規式各有多行交集時標記所有未涵蓋的行" {
     printf 'other grp-a -\na grp-c node-.*\nb grp-c node-.*\n' >> "$nas/access"
+    export FAKE_HOSTGROUPS="Nodes/team Nodes/other Nodes/a Nodes/b"
+    run add --groups grp-a,grp-c
+    [ "$status" -eq 0 ]
+    expected_add ', access: team+other+a+b'
+}
+
+@test "無交集的正規式符合主機時指出規則並停止，不改檔也不跑 setup" {
+    echo 'other grp-c box-.*' >> "$nas/access"
     reject add --groups grp-a
-    [[ "$output" == *--access* ]]
-    reject add --groups grp-c
-    [[ "$output" == *--access* ]]
+    [[ "$output" == *other* && "$output" == *登入* && "$output" == *正規式* ]]
+}
+
+@test "check --groups 範圍一致時回報 OK，忽略 super 和未列入 access 的群組" {
+    export FAKE_HOSTGROUPS="Nodes/team Nodes/ops Nodes/extra"
+    run node check --host node-1 --groups grp-a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK   node-1 Zabbix 範圍和登入群組一致"* ]]
+    grep -qx 'download access' "$events"
+    read_only
+}
+
+@test "check --groups 少一個群組時回報 NG 並列出少了的名稱" {
+    echo 'other grp-c -' >> "$nas/access"
+    reject node check --host node-1 --groups grp-a,grp-c
+    [[ "$output" == *"NG   node-1 Zabbix 範圍和登入群組不一致"* ]]
+    grep -E '少了.*other' <<< "$output"
+}
+
+@test "check --groups 沒有交集卻多一個群組時回報 NG 並列出多了的名稱" {
+    reject node check --host node-1 --groups grp-c
+    [[ "$output" == *"NG   node-1 Zabbix 範圍和登入群組不一致"* ]]
+    grep -E '多了.*team' <<< "$output"
 }
 
 @test "拒絕不存在或 super 的 access" {

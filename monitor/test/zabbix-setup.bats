@@ -143,3 +143,24 @@ assert u['hostgroup_rights']==[], u"
     found="$(grep -nE '(^|[[:space:]])#([[:space:]]|$)' /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py || true)"
     [ -z "$found" ] || { echo "$found"; false; }
 }
+
+@test "access: team+other 把主機加入 Nodes/team 和 Nodes/other" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    sed -i 's/access: team/access: team+other/' "$NODES_FILE"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+g=d['groups']
+h=find('host.create', host='big-1')[0]
+assert sorted(x['groupid'] for x in h['groups'])==sorted([g['Nodes/team'], g['Nodes/other']]), h['groups']"
+}
+
+@test "access: team++other 含空名稱時停止建立主機" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    sed -i 's/access: team/access: team++other/' "$NODES_FILE"
+    run_setup
+    q "assert d['exit']==1, d['exit']
+assert not find('host.create')"
+}

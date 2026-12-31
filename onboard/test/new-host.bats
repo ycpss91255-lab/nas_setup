@@ -614,6 +614,7 @@ L
 }
 
 @test "new-host:--dry-run 不呼叫 Zabbix，提示 verify 後續異動與只讀檢查" {
+    sed -i 's/^CLASS_gpu_ALLOW=.*/CLASS_gpu_ALLOW=grp-a,grp-b/' "$T/onboard.conf"
     printf '"/share/D/homes" 192.0.2.45(rw)\n"/share/D/lab-share" 192.0.2.45(rw)\n' > "$T/exports"
     run nh --class gpu --dry-run box-01 02:00:00:00:00:01
     [ "$status" -eq 0 ]
@@ -622,5 +623,5 @@ L
     grep -Ei "登入.*NAS" <<< "$output" | grep -v "不登入"
     grep -F "nodes.yml" <<< "$output"
     grep -Ei "只讀.*zabbix|zabbix.*只讀" <<< "$output"
-    grep -F "bash monitor/zabbix/add-node.sh check --host box-01" <<< "$output"
+    grep -F "bash monitor/zabbix/add-node.sh check --host box-01" <<< "$output" | grep -F -- " --groups $(printf %q grp-a,grp-b)"
 }

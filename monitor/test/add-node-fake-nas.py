@@ -162,7 +162,8 @@ def rpc(method, p, headers):
     if method == "user.logout":
         return True
     ids = {str(i): name for i, name in enumerate(hosts, 101)}
-    groups = [{"groupid": "11", "name": "Nodes/team"}]
+    names = os.getenv("FAKE_HOSTGROUPS", "Nodes/team").split()
+    groups = [dict(groupid=str(i), name=name) for i, name in enumerate(names, 11)]
     if method == "host.get":
         if mode == "missing-host" and "start" in (root / "events").read_text().splitlines():
             ids = {i: name for i, name in ids.items() if name != "box-02"}
