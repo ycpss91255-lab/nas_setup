@@ -29,7 +29,6 @@ TEMPLATE = """實驗室帳號已建立
 帳號：{uid}
 密碼：請詢問管理員。第一次登入 NAS 時要修改密碼，並設定兩步驟驗證（2FA）。
 
-NAS：{nas_url}
 新人資料：{link_url}
 連結密碼：{link_password}
 連結到期日：{date}
@@ -60,7 +59,7 @@ class DeliveryTest(unittest.TestCase):
 
         self.enterContext(patch("welcome.Path", side_effect=local_path))
         self.addCleanup(time.tzset)
-        self.enterContext(patch.dict(os.environ, NAS_URL="https://nas.invalid", SHARE_USER="reader",
+        self.enterContext(patch.dict(os.environ, SHARE_USER="reader",
                                      SHARE_PATH=FOLDER, SYSLOG_HOST="log.invalid", LDAP_URI="ldaps://x",
                                      TZ="CST-8"))
         time.tzset()
@@ -206,8 +205,7 @@ class DeliveryTest(unittest.TestCase):
         message = self.client.send_message.call_args.args[0]
         self.assertEqual(message["From"], "sender@example.org")
         self.assertEqual(message["To"], "s@example.org")
-        expected = TEMPLATE.format(name="小明", uid="student", nas_url="https://nas.invalid",
-                                   link_url=URL + key, link_password=self.codes[0], date="2024-01-09")
+        expected = TEMPLATE.format(name="小明", uid="student", link_url=URL + key, link_password=self.codes[0], date="2024-01-09")
         self.assertEqual(message["Subject"] + "\n" + message.get_content(), expected)
         for secret in ("smtp-secret", "nas-secret", self.codes[0]):
             self.assertNotIn(secret, self.output.getvalue())

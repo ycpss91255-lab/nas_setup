@@ -5,10 +5,10 @@ setup() {
     export SSH="$BATS_TEST_TMPDIR/ssh"
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$2" > "$BATS_TEST_TMPDIR/cmd"' 'cat > "$BATS_TEST_TMPDIR/stdin"' > "$SSH"
     chmod +x "$SSH"
-    unset SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI NAS_URL LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER
+    unset SHARE_USER SHARE_PASSWORD_FILE SHARE_PATH MAIL_SENDER NAS SYSLOG_HOST LDAP_BASE LDAP_URI LDAP_CA_FILE LDAP_PASSWORD_FILE LDAP_BIND_USER
     bind_user="b$RANDOM"
     args=(--nas "$target" --syslog-host "s$RANDOM" --ldap-base "dc=d$RANDOM"
-          --ldap-uri "ldaps://l$RANDOM" --nas-url "https://$target"
+          --ldap-uri "ldaps://l$RANDOM"
           --ldap-ca-file /vault/ca.pem --ldap-password-file /vault/reader
           --ldap-bind-user "$bind_user" --share-user "u$RANDOM"
           --share-password-file /share/ca/share-pw --share-path "/New Members")
@@ -145,6 +145,8 @@ EOF
     [ "$status" -eq 2 ]
     run bash "$script" install "${args[@]}" --unknown
     [ "$status" -eq 2 ]
+    run bash "$script" install "${args[@]}" --nas-url "https://$target"
+    [ "$status" -eq 2 ]
     run bash "$script" check --nas
     [ "$status" -eq 2 ]
     [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
@@ -172,8 +174,8 @@ EOF
     touch "$vault/mail-app-pw" "$vault/mail-sender" "$root/share/ca/ca.pem" "$root/share/ca/reader"
     touch "$root/share/ca/share-pw"
     chmod 600 "$root/share/ca/share-pw"
-    args[11]=/share/ca/ca.pem
-    args[13]=/share/ca/reader
+    args[9]=/share/ca/ca.pem
+    args[11]=/share/ca/reader
     run bash "$script" install "${args[@]}"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
@@ -241,7 +243,7 @@ EOF
 
 @test "install 拒絕不合法的查詢帳號" {
     for bad in "a;id" '$(id)' "-x" "a b" "a,ou=x" "a=b"; do
-        args[15]=$bad
+        args[13]=$bad
         run bash "$script" install "${args[@]}"
         [ "$status" -ne 0 ]
         [[ "$output" == *"Invalid --ldap-bind-user"* ]]
@@ -263,8 +265,8 @@ EOF2
     touch "$root/share/ca/share-pw"
     chmod 600 "$root/share/ca/share-pw"
     chmod 600 "$vault/mail-app-pw" "$vault/mail-sender"
-    args[11]=/share/ca/ca.pem
-    args[13]=/share/ca/reader
+    args[9]=/share/ca/ca.pem
+    args[11]=/share/ca/reader
     run bash "$script" install "${args[@]}"
     [ "$status" -eq 0 ]
     cmd=$(cat "$BATS_TEST_TMPDIR/cmd")
@@ -279,18 +281,18 @@ EOF2
     [ "$status" -eq 0 ]
     tar -xOf "$BATS_TEST_TMPDIR/stdin" share_link.py | cmp - "$BATS_TEST_DIRNAME/../../radius/share_link.py"
     env_file=$(tar -xOf "$BATS_TEST_TMPDIR/stdin" .env)
-    grep -Fxq "SHARE_USER='${args[17]}'" <<< "$env_file"
-    grep -Fxq "SHARE_PASSWORD_FILE='${args[19]}'" <<< "$env_file"
-    grep -Fxq "SHARE_PATH='${args[21]}'" <<< "$env_file"
+    grep -Fxq "SHARE_USER='${args[15]}'" <<< "$env_file"
+    grep -Fxq "SHARE_PASSWORD_FILE='${args[17]}'" <<< "$env_file"
+    grep -Fxq "SHARE_PATH='${args[19]}'" <<< "$env_file"
 }
 
 @test "install 拒絕不合法的分享帳號與相對路徑" {
     for bad in "-x" "a b" "a;id" '$(id)'; do
-        run bash "$script" install "${args[@]:0:17}" "$bad" "${args[@]:18}"
+        run bash "$script" install "${args[@]:0:15}" "$bad" "${args[@]:16}"
         [ "$status" -eq 1 ]
         [[ "$output" == *--share-user* ]]
     done
-    for i in 19 21; do
+    for i in 17 19; do
         for bad in relative $'/path\nX=1' "/a'b"; do
             run bash "$script" install "${args[@]:0:i}" "$bad" "${args[@]:i+1}"
             [ "$status" -eq 1 ]
