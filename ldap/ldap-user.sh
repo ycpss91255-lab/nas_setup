@@ -16,6 +16,8 @@ usage() {
   del       --user 帳號 [--backup-dir 資料夾]
             刪除帳號：先把帳號與它所在的群組匯出成 ldif 備份，再移出所有群組、刪除帳號。
             不存在就跳過。NAS 家目錄與節點上的資料不動。
+  restore   --backup 檔案
+            從 del 的 ldif 備份(權限 600 或 400)還原帳號與群組成員，不動 NAS 家目錄。
   passwd    --user 帳號 [--password-file 檔案]
             重設密碼(節點登入、NAS、SMB、Wi-Fi 用同一組)。
   group-add --group 群組 --user 帳號[,帳號...]   加進群組;已經在群組的人跳過
@@ -51,7 +53,7 @@ log()  { echo "==> $*"; }
 
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 ACTION=""; NAS=""; DOMAIN=""; GROUP=""; USERS=(); GROUPS_ARG=(); ADMIN_DN=""; PW_FILE=""; UPW_FILE=""
-EVERYONE="Domain Users"; BACKUP_DIR="${HOME}/.local/share/nas_setup/ldap-backup"
+EVERYONE="Domain Users"; BACKUP=""; BACKUP_DIR="${HOME}/.local/share/nas_setup/ldap-backup"
 HOME_SSH=""; BIND_USER="ldap-reader"; BIND_PW_FILE=""; NO_HOME=0; IS_BIND=0
 PORT=636; TLS=allow; DRY=0; YES=0; WORK=""
 
@@ -65,7 +67,7 @@ split_add() { local -n _arr="$1"; local _x; IFS=, read -ra _x <<< "$2"; _arr+=("
 parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            add|del|passwd|group-add|group-del|list)
+            add|del|restore|passwd|group-add|group-del|list)
                 [ -z "$ACTION" ] || die "只能指定一個子命令"; ACTION="$1"; shift ;;
             --nas)            NAS="${2:?--nas 要給值}"; shift 2 ;;
             --domain)         DOMAIN="${2:?--domain 要給值}"; shift 2 ;;
@@ -75,6 +77,7 @@ parse() {
             --admin-pw-file)  PW_FILE="${2:?--admin-pw-file 要給值}"; shift 2 ;;
             --password-file)  UPW_FILE="${2:?--password-file 要給值}"; shift 2 ;;
             --everyone-group) EVERYONE="${2:?--everyone-group 要給值}"; shift 2 ;;
+            --backup)         BACKUP="${2:?--backup 要給值}"; shift 2 ;;
             --backup-dir)     BACKUP_DIR="${2:?--backup-dir 要給值}"; shift 2 ;;
             --home-ssh)       HOME_SSH="${2:?--home-ssh 要給值}"; shift 2 ;;
             --bind-user)      BIND_USER="${2:?--bind-user 要給值}"; shift 2 ;;
@@ -97,6 +100,9 @@ parse() {
     for u in "${USERS[@]}"; do valid_user "$u" || die "帳號名稱只能有英數字和 . _ -:$u"; done
     for g in "${GROUPS_ARG[@]}"; do valid_group "$g" || die "群組名稱不合法:$g"; done
     case "$ACTION" in
+        restore)
+            [ -n "$BACKUP" ] || die "restore 要給 --backup"
+            [ ${#USERS[@]} -eq 0 ] && [ ${#GROUPS_ARG[@]} -eq 0 ] || die "restore 從備份檔讀取帳號與群組，不能給 --user 或 --group" ;;
         add|del|passwd) [ ${#USERS[@]} -eq 1 ] || die "${ACTION} 要給一個 --user" ;;
         group-add|group-del)
             [ ${#GROUPS_ARG[@]} -eq 1 ] || die "${ACTION} 要給一個 --group"
@@ -111,12 +117,17 @@ parse() {
     [ -n "$HOME_SSH" ] || HOME_SSH="$NAS"
     valid_group "$EVERYONE" || die "--everyone-group 不合法:$EVERYONE"
     valid_user "$BIND_USER" || die "--bind-user 不合法:$BIND_USER"
-    if [ "$ACTION" = add ] || [ "$ACTION" = del ]; then
+    if [ "$ACTION" = restore ]; then
+        read_backup
+    elif [ -n "$BACKUP" ]; then
+        die "--backup 只能用於 restore"
+    fi
+    if [ "$ACTION" = add ] || [ "$ACTION" = del ] || [ "$ACTION" = restore ]; then
         local r; for r in root admin administrator guest nobody; do
             [ "${USERS[0],,}" != "${r,,}" ] || die "${USERS[0]} 是保留名稱，不能用 ${ACTION}"
         done
         if [ "${USERS[0],,}" = "${BIND_USER,,}" ]; then
-            [ "$ACTION" = add ] || die "${USERS[0]} 是查詢帳號，不能用 del"
+            [ "$ACTION" = add ] || die "${USERS[0]} 是查詢帳號，不能用 ${ACTION}"
             [ ${#GROUPS_ARG[@]} -eq 0 ] || die "${USERS[0]} 是查詢帳號，不能加群組"
             IS_BIND=1; NO_HOME=1
         fi
@@ -124,8 +135,9 @@ parse() {
 }
 
 check_file() {
-    [ -r "$1" ] || die "讀不到密碼檔:$1"
-    case "$(stat -c %a "$1")" in 600|400) ;; *) die "密碼檔權限要是 600(chmod 600 $1)" ;; esac
+    local label="${2:-密碼檔}"
+    [ -f "$1" ] && [ -r "$1" ] || die "讀不到${label}:$1"
+    case "$(stat -c %a -- "$1")" in 600|400) ;; *) die "${label}權限要是 600 或 400(chmod 600 $1)" ;; esac
 }
 
 read_secret() {
@@ -136,7 +148,6 @@ read_secret() {
 }
 
 prepare_admin_pw() {
-    WORK="$(mktemp -d)"; chmod 700 "$WORK"
     [ -t 1 ] && printf '\e[?1004l'
     if [ -n "$PW_FILE" ]; then
         check_file "$PW_FILE"
@@ -166,7 +177,7 @@ prepare_user_pw() {
 }
 
 ld() { local c="$1"; shift; LDAPTLS_REQCERT="$TLS" "$c" -x -H "ldaps://${NAS}:${PORT}" -D "$ADMIN_DN" -y "$WORK/apw" "$@"; }
-q() { local o; o="$(ld ldapsearch -LLL -o ldif-wrap=no "$@")" || die "查詢 LDAP 失敗(連線中斷或權限不足),沒有修改"; printf '%s\n' "$o"; }
+q() { local o; o="$(ld ldapsearch -LLL -o ldif-wrap=no "$@")" || die "查詢 LDAP 失敗(連線中斷或權限不足),${QUERY_STATUS:-沒有修改}"; printf '%s\n' "$o"; }
 modify() { [ "$DRY" -eq 1 ] && return 0; ld ldapmodify >/dev/null; }
 
 vals() {
@@ -209,6 +220,7 @@ lookup_group() {
     local o n
     o="$(q -b "$GROUPS_OU" "(&(objectClass=posixGroup)(cn=$1))" dn memberUid gidNumber)"
     n="$(vals dn <<< "$o" | grep -c . || true)"
+    if [ "$n" -eq 0 ] && [ "${2:-}" = optional ]; then G_DN=""; return 0; fi
     [ "$n" -eq 1 ] || die "LDAP 沒有群組 $1(或對到不只一筆)"
     G_DN="$(vals dn <<< "$o")"
     G_GID="$(vals gidNumber <<< "$o" | head -n1)"
@@ -408,6 +420,103 @@ do_del() {
     log "節點上的家目錄、linger 等請用 cleanup-ldap-user.sh 清除;rootless docker 的 /etc/subuid、/etc/subgid 那一行與 /var/lib/rootless-docker/${uidn} 目前要手動刪除"
 }
 
+read_backup() {
+    check_file "$BACKUP" 備份檔
+    python3 -I - "$BACKUP" "$PEOPLE" "$GROUPS_OU" "$WORK/account" > "$WORK/info" <<'PY' || die "備份檔格式錯誤或網域不符:$BACKUP"
+import base64, re, sys
+from pathlib import Path
+
+def require(ok):
+    if not ok:
+        raise ValueError
+
+def entry(block):
+    attrs = {}
+    for line in block.split(b"\n"):
+        key, sep, value = line.partition(b":")
+        key = key.decode("ascii").lower()
+        require(sep and re.fullmatch(r"[\w.-]+(;[\w-]+)*", key))
+        require(key not in ("changetype", "control", "version"))
+        if value.startswith(b":"):
+            value = base64.b64decode(value[1:].lstrip(b" "), validate=True)
+        else:
+            value = value.lstrip(b" ")
+            require(not value.startswith((b"<", b":")))
+        attrs.setdefault(key, []).append(value)
+    require(next(iter(attrs)) == "dn")
+    return attrs
+
+def one(attrs, key):
+    value, = attrs[key]
+    return value.decode()
+
+try:
+    src, people, groups, dest = sys.argv[1:]
+    data = Path(src).read_bytes().replace(b"\r\n", b"\n").rstrip(b"\n")
+    require(b"\r" not in data and b"\0" not in data)
+    account, *rest = data.split(b"\n\n")
+    a = entry(account)
+    user = one(a, "uid")
+    number = one(a, "uidnumber")
+    sid = one(a, "sambasid") if "sambasid" in a else ""
+    require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", user))
+    require(re.fullmatch(r"[0-9]+", number))
+    require("sambasid" not in a or re.fullmatch(r"S-[0-9]+(-[0-9]+)+", sid))
+    require(one(a, "dn").lower() == f"uid={user},{people}".lower())
+    require(b"posixaccount" in [v.lower() for v in a["objectclass"]])
+    print(user, number, sid, sep="\n")
+    seen = set()
+    for block in rest:
+        g = entry(block)
+        cn = one(g, "cn")
+        require(re.fullmatch(r"\w(?:[\w. -]*[\w.-])?", cn) and cn.lower() not in seen)
+        require(one(g, "dn").lower() == f"cn={cn},{groups}".lower())
+        require(b"posixgroup" in [v.lower() for v in g["objectclass"]])
+        require(user.encode() in g["memberuid"])
+        seen.add(cn.lower())
+        print(cn)
+    Path(dest).write_bytes(account + b"\n")
+except (ValueError, KeyError, OSError):
+    sys.exit(1)
+PY
+    mapfile -t RESTORE < "$WORK/info"
+    USERS=("${RESTORE[0]}")
+}
+
+do_restore() {
+    local u="${RESTORE[0]}" uidn="${RESTORE[1]}" sid="${RESTORE[2]}" o g i
+    local -a groups=() todo=() dns=()
+    o="$(q -b "$PEOPLE" "(uid=$u)" dn)"
+    [ -z "$o" ] || die "帳號 $u 已經存在"
+    o="$(q -b "$PEOPLE" "(uidNumber=$uidn)" dn)"
+    [ -z "$o" ] || die "uidNumber $uidn 已經存在"
+    if [ -n "$sid" ]; then
+        o="$(q -b "$BASE" "(sambaSID=$sid)" dn)"
+        [ -z "$o" ] || die "sambaSID $sid 已經存在"
+    fi
+    for g in "${RESTORE[@]:3}"; do
+        lookup_group "$g" optional
+        if [ -z "$G_DN" ]; then warn "群組 $g 已不存在，跳過"; continue; fi
+        groups+=("$g")
+        if in_list "$G_MEMBERS" "$u"; then log "$u 已經在 $g,跳過"; continue; fi
+        todo+=("$g"); dns+=("$G_DN")
+    done
+    confirm "將還原 $u(uid $uidn),群組:${groups[*]:-無}"
+    ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組"
+    local QUERY_STATUS="帳號 $u 已還原，請確認群組"
+    for i in "${!todo[@]}"; do
+        g="${todo[$i]}"
+        ( member_change add "${dns[$i]}" "$g" "$u" ) || die "帳號 $u 已還原，未能加入群組 $g,請用 group-add --group \"$g\" --user $u 補加"
+    done
+    lookup_user "$u"
+    [ -n "$U_DN" ] && [ "$U_UID" = "$u" ] && [ "$U_NUM" = "$uidn" ] || die "無法確認帳號 $u 已還原"
+    for g in "${groups[@]}"; do
+        lookup_group "$g" optional
+        [ -n "$G_DN" ] && in_list "$G_MEMBERS" "$u" || die "帳號 $u 已還原，但群組 $g 查不到成員 $u,請用 group-add 補加"
+    done
+    log "完成：已還原 $u(uid $uidn)。備份檔仍在 $BACKUP,含密碼雜湊，請妥善保管"
+}
+
 do_passwd() {
     local u="${USERS[0]}"
     lookup_user "$u"
@@ -456,12 +565,14 @@ for u in users:
 }
 
 main() {
+    WORK="$(mktemp -d)"; chmod 700 "$WORK"
     parse "$@"
     prepare_admin_pw
     check_bind
     case "$ACTION" in
         add) do_add ;;
         del) do_del ;;
+        restore) do_restore ;;
         passwd) do_passwd ;;
         group-add) do_group add ;;
         group-del) do_group delete ;;
