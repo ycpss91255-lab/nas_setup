@@ -1,10 +1,15 @@
 #!/usr/bin/env bats
 
 setup() {
-    export ZABBIX_SYSLOG_STATE="$BATS_TEST_TMPDIR/state"
+    T="$(mktemp -d)"
+    export ZABBIX_SYSLOG_STATE="$T/state"
     script="$BATS_TEST_DIRNAME/../zabbix/alertscripts/zabbix-syslog.sh"
     trigger="Host down: no response for 3 checks"
     node="test-$$"
+}
+
+teardown() {
+    rm -rf "$T"
 }
 
 check_syslog() {
