@@ -41,7 +41,7 @@ bash wifi-setup-linux.sh --lang zh
 一鍵設定無法使用時才用。
 
 放 CA 憑證：
-- 自己的電腦：
+- 其他電腦：
   1. 打開檔案管理員。
   2. 按 Ctrl+H 顯示隱藏資料夾。
   3. 在家目錄建立 `.cert` 資料夾。
@@ -74,12 +74,12 @@ bash wifi-setup-linux.sh --lang zh
 | Authentication | 穿隧式 TLS |
 | Anonymous identity | `anonymous` |
 | 網域 | `radius.wifi.lan` |
-| CA certificate | 自己的電腦：`~/.cert/wifi-ca.pem`（共用電腦：`/etc/ssl/wifi-radius-ca.pem`） |
+| CA certificate | `~/.cert/wifi-ca.pem`（共用電腦或家目錄在 NAS 上：`/etc/ssl/wifi-radius-ca.pem`） |
 | 不需要 CA 憑證 | 不要勾 |
 | Inner authentication | PAP（預設是 MSCHAPv2，要改） |
 | 使用者名稱 / 密碼 | LDAP 帳號 / 密碼 |
 
-`anonymous` 是連線一開始在空中送出的外部身分。真正的帳號和密碼只在加密通道裡傳，不會明文出現；大家都填 `anonymous` 沒有問題。
+`anonymous` 是一開始在空中送出的外部身分。真正的帳號和密碼只在加密通道裡傳，不會明文出現；大家都填 `anonymous` 沒有問題。
 連線時如果跳出「是否信任這個憑證」或「繼續連線」，代表你連到的可能不是實驗室的 Wi-Fi（管理員會檢查附近有沒有假的 Wi-Fi）：
 1. 選「否」。
 2. 告訴實驗室管理員。
