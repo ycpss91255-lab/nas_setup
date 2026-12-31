@@ -373,13 +373,18 @@ class Jump(unittest.TestCase):
             with self.assertRaises(ValueError):
                 j.config(conf)
 
-    def test_auto_policy_requires_source_rule(self):
+    def test_auto_policy_requires_current_source_rule(self):
         cfg = dict(self.cfg, CORP_NETPLAN="example.yaml", CORP_ADDR="auto", CORP_IF="eth0")
         route = "default via 203.0.113.1 dev eth0 table 217 "
-        with patch.object(j, "run", side_effect=["215: from 203.0.113.9 lookup 217", route]):
+        good = "215: from 203.0.113.9 lookup 217"
+        address = "2: eth0 inet 203.0.113.9/24 brd 203.0.113.255 scope global eth0"
+        def answer(rules, routes, addresses):
+            return lambda *args, **kwargs: {"rule": rules, "route": routes}.get(args[1], addresses)
+        with patch.object(j, "run", side_effect=answer(good, route, address)):
             j.policy(cfg, False)
-        for rules, routes in (("", route), ("215: from all lookup 217", route), ("215: from 203.0.113.9 lookup 217", "")):
-            with self.subTest(rules=rules, routes=routes), patch.object(j, "run", side_effect=[rules, routes]):
+        for case in (("", route, address), ("215: from all lookup 217", route, address), (good, "", address),
+                     (good, route, address.replace("203.0.113.9/24", "203.0.113.8/24")), (good, route, "")):
+            with self.subTest(case=case), patch.object(j, "run", side_effect=answer(*case)):
                 with self.assertRaises(ValueError):
                     j.policy(cfg, False)
 
@@ -406,6 +411,8 @@ class Jump(unittest.TestCase):
                     return "215: from 203.0.113.9 lookup 217"
                 if args[:2] == ("ip", "route"):
                     return "default via 203.0.113.1 dev eth0 table 217 "
+                if args[0] == "ip":
+                    return "2: eth0 inet 203.0.113.9/24 scope global eth0"
                 return ""
             with patch.multiple(j, RESOLVED=root/"resolved", STATE=root/"state", NETPLAN=root, SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit"), patch.object(j, "run", side_effect=command):
                 j.snapshot(cfg)
@@ -413,7 +420,8 @@ class Jump(unittest.TestCase):
                 j.netplan(cfg)
                 j.netplan(cfg, True)
                 self.assertEqual(path.read_text(), original)
-                self.assertEqual({args[:2] for args in calls}, {("ip", "rule"), ("ip", "route")})
+                self.assertEqual({args[0] for args in calls}, {"ip"})
+                self.assertFalse(any(word in args for args in calls for word in ("add", "del", "replace", "flush")))
 
     def test_auto_rollback_ignores_missing_source_rule(self):
         cfg = dict(self.cfg, CORP_NETPLAN="example.yaml", CORP_ADDR="auto")

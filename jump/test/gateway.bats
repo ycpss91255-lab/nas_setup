@@ -103,3 +103,14 @@ gw_set() { sed -i "s|^$1=.*|$1=$2|" "$GW"; }
     grep -q 'jump_gateway.py' /repo/jump/lib/common.sh
     bash /repo/jump/gateway.sh --help | grep -q '/etc/lab-split/jump-gateway.conf'
 }
+
+@test "gateway:setup 的自動還原還沒 confirm 時 here 拒絕,remove 照常" {
+    copy_jump
+    stub systemctl 'case "$*" in *is-active*lab-split-rollback*) exit 0 ;; esac; exit 3'
+    run bash "$T/jump/gateway.sh" here --config "$CONF" --gateway-config "$GW"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"confirm"* ]]
+    if calls | grep -q '^jump-gateway'; then false; fi
+    run bash "$T/jump/gateway.sh" remove --config "$CONF" --gateway-config "$GW"
+    [ "$status" -eq 0 ]
+}
