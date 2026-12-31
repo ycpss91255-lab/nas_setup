@@ -48,7 +48,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
         *i*)
             HISTTIMEFORMAT='%F %T '
             shopt -s histappend
-            __nas_hook='__nas_rc=$?; history -a; (exit "$__nas_rc")'
+            __nas_hook='__nas_rc=$?; history -a; case $- in *e*) ;; *) (exit "$__nas_rc") ;; esac'
             if eval '(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))' &&
                 [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
                 eval 'for __nas_cmd in "${PROMPT_COMMAND[@]}"; do
@@ -196,7 +196,6 @@ install_filter() {
         content="$(render_filter no)"
     fi
     if cmp -s "$FILTER" <<< "$content"; then
-        [ "$(stat -c %a "$FILTER")" = 644 ] || chmod 644 "$FILTER"
         return 0
     fi
     if [ "$validate" = yes ] && [ -f "$FILTER" ]; then
