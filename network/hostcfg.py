@@ -420,6 +420,12 @@ def cmd_combo_body(action, ifname, name, mac, ip):
 
 
 def err_codes(v):
+    if isinstance(v, list) and len(v) == 1 and isinstance(v[0], dict):
+        error = v[0]
+        if str(error.get("err_code", "0")) != "0" and any(
+                re.fullmatch(r"duplicate[ _-]+mac(?:[ _-]+address)?|mac(?:[ _-]+address)?[ _-]+(?:duplicate|already exists)",
+                             str(error.get(key, "")).strip(), re.I) for key in ("desc", "message", "data")):
+            return "duplicate MAC"
     codes = []
     if isinstance(v, dict):
         v = [v]
@@ -474,7 +480,6 @@ def rename_config(kind, path, old, new, ip, domain, prefix, ssh_prefix):
     names = {old: new, old + "." + domain: new + "." + domain,
              prefix + "." + old: prefix + "." + new, ssh_prefix + "." + old: ssh_prefix + "." + new}
     seen = set()
-    users = {""}
 
     def replace(m):
         key = m[0].lstrip("!")
@@ -486,9 +491,6 @@ def rename_config(kind, path, old, new, ip, domain, prefix, ssh_prefix):
 
     def match_field(m):
         field, value = m.groups()
-        if field.strip().lower() == "user":
-            users.update(u.lstrip("!") for u in value.split(",") if re.fullmatch(r"!?[\w.-]+", u))
-            return m[0]
         return field + patterns(value)
 
     out = []
@@ -505,7 +507,7 @@ def rename_config(kind, path, old, new, ip, domain, prefix, ssh_prefix):
                 head = re.match(r"\s*\S+\s*", body)[0]
                 body = head + patterns(body[len(head):])
             elif parts[0].lower() == "match":
-                body = re.sub(r"(?i)\b(originalhost\s+|user\s+)(\S+)", match_field, body)
+                body = re.sub(r"(?i)\b(originalhost\s+)(\S+)", match_field, body)
         elif parts and kind == "list":
             if parts[0] in (old, new) and parts[1:] != [ssh_prefix + "." + parts[0]]:
                 fail(f"主機清單目標不符: {body}")
@@ -515,10 +517,6 @@ def rename_config(kind, path, old, new, ip, domain, prefix, ssh_prefix):
         fail(f"{path}: {new} 已被使用")
     if kind == "dns" and not {old + "." + domain, new + "." + domain} & seen:
         fail(f"DNS 找不到 {old} 或 {new}")
-    if kind == "ssh":
-        with open(path + ".users", "w") as f:
-            for user in sorted(users):
-                print(user, file=f)
     sys.stdout.write("".join(out))
 
 

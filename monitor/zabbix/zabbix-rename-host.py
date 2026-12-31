@@ -24,6 +24,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("old")
     parser.add_argument("new")
+    parser.add_argument("--expected-hostid")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.old == args.new:
@@ -39,6 +40,8 @@ def main():
             raise SystemExit(f"{args.old} 和 {args.new} 必須恰有一台存在")
         host = hosts[0]["host"]
         hostid = hosts[0]["hostid"]
+        if args.expected_hostid and hostid != args.expected_hostid:
+            raise SystemExit("Zabbix hostid 與改名狀態檔不符")
         if host == args.old and not args.check:
             result = call("host.update", {"hostid": hostid, "host": args.new, "name": args.new}, auth)
             if result["hostids"] != [hostid]:

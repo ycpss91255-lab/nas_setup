@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec python3 -u - "$0" "$@" 3<&0 <<'PYTHON'
+exec python3 -B -u - "$0" "$@" 3<&0 <<'PYTHON'
 import argparse
 import configparser
 import fnmatch
@@ -29,10 +29,15 @@ parser.add_argument("--dry-run", action="store_true")
 parser.add_argument("--yes", action="store_true")
 args = parser.parse_args()
 old, new = args.old, args.new
+if {old, new} & {"super", "-"}:
+    parser.error("名稱不可使用 access 保留字 super 或 -")
 if not all(re.fullmatch("[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", n) for n in (old, new)):
     parser.error("名稱不合法")
 if old == new:
     parser.error("新舊名稱相同")
+sys.path.insert(0, str(here.parent / "network"))
+import rename_state
+
 checking = args.mode == "check"
 token = re.compile(r"(?<![A-Za-z0-9_-])" + old + r"(?![A-Za-z0-9_-])")
 errors = []
@@ -73,7 +78,7 @@ def nas(command, data=None, **kwargs):
 def report(label, stale):
     if stale:
         errors.append(label)
-        print("舊名仍在:" + str(label))
+        print("舊名仍在:" + str(label) + "（或缺少正確的新名設定）")
     else:
         print("OK", label)
 
@@ -104,14 +109,21 @@ cat "$t" > {f}
 cmp "$t" {f}""", after.encode())
 
 
-def access(text, verify):
+def access(text, verify, matches=None):
     before, after = set(), set()
     lines = []
     for number, line in enumerate(text.splitlines(True), 1):
         match = re.match(r"(\s*\S+\s+\S+\s+)(\S+)", line)
         if match and not line.lstrip().startswith("#") and match[2] not in ("super", "-"):
             pattern = match[2]
+            for hit in token.finditer(pattern):
+                prefix = pattern[:hit.start()]
+                if (prefix.rfind("[") > prefix.rfind("]") or prefix.endswith(("\\", "{", "(?P<", "(?P="))
+                        or pattern[hit.end():].startswith(("{", "*", "+", "?"))):
+                    raise ValueError(f"access 第 {number} 行的舊名位於正規式語法中")
             updated = token.sub(new, pattern)
+            if updated in ("super", "-"):
+                raise ValueError(f"access 第 {number} 行變成保留字")
             if re.fullmatch(pattern, old):
                 before.add(number)
             if re.fullmatch(updated, new):
@@ -119,6 +131,8 @@ def access(text, verify):
             line = match[1] + updated + line[match.end():]
         lines.append(line)
     result = "".join(lines)
+    if matches is not None:
+        matches.extend(sorted(after))
     if verify and before != after:
         raise ValueError(f"access 權限不同 {sorted(before)} -> {sorted(after)}")
     return result
@@ -129,7 +143,8 @@ def nodes(text):
     return re.sub(field + old + r"""(?=[.:'",\s}\]]|$)""", lambda m: m[1] + new, text)
 
 
-def zabbix(readonly):
+def zabbix(expected_hostid=None):
+    option = "--check" if expected_hostid is None else f"--expected-hostid {expected_hostid}"
     path = shlex.quote(c["ZBX_DIR"].rstrip("/") + "/.rename.XXXXXX")
     secrets = shlex.quote(c["SECRETS_DIR"] + ":/run/zabbix/secrets:ro")
     command = f"""set -e
@@ -138,34 +153,13 @@ trap 'rm -f "$p"' EXIT
 cat > "$p"
 image=$({docker} inspect -f '{{{{.Image}}}}' zabbix-setup)
 net=$({docker} inspect -f '{{{{.HostConfig.NetworkMode}}}}' zabbix-setup)
-{docker} run --rm --network "$net" -v {secrets} -v "$p:/zabbix-rename-host.py:ro" "$image" python /zabbix-rename-host.py {old} {new} {"--check" if readonly else ""}"""
+{docker} run --rm --network "$net" -v {secrets} -v "$p:/zabbix-rename-host.py:ro" "$image" python /zabbix-rename-host.py {old} {new} {option}"""
     out = nas(command, (here.parent / "monitor/zabbix/zabbix-rename-host.py").read_bytes())
     print(out.strip())
     found = re.search(r"^host=(\S+) hostid=(\d+)$", out, re.M)
     if not found or found[1] not in (old, new):
         raise ValueError("Zabbix 查不到 hostid")
-    exporter = re.search(r"^\{\$NODE_EXPORTER_HOST\}=(.*)$", out, re.M)
-    return found[1], found[2], exporter[1] if exporter else ""
-
-
-def exporter_target(text):
-    text = re.sub(r"(?m)(^|[ \t])#.*", "", text)
-    for item in re.split(r"(?m)^[ \t]*-[ \t]+(?=targets:|labels:)", text):
-        if re.search(r"""\bhost:\s*['"]?""" + new + r"""(?=['",\s}]|$)""", item):
-            target = re.search(r"""\btargets:\s*(?:\[\s*|-\s+)['"]?([^'",\]\s]+)""", item)
-            if target:
-                return target[1].rpartition(":")[0] or target[1]
-    return None
-
-
-def setup_complete():
-    try:
-        state = nas(f"{docker} inspect -f '{{{{.State.Status}}}} {{{{.State.ExitCode}}}} {{{{.State.StartedAt}}}}' zabbix-setup").split()
-        if len(state) != 3 or state[:2] != ["exited", "0"]:
-            return False
-        return setup_ok(nas(f"{docker} logs --since {shlex.quote(state[2])} zabbix-setup 2>&1"))
-    except RuntimeError:
-        return False
+    return found[1], found[2]
 
 
 def setup_ok(out):
@@ -306,10 +300,40 @@ def change_machine(address):
         ssh(target, "rm -rf " + directory, opts=opts)
 
 
-def known(text):
+def aliases():
     names = {old: new, old + "." + c["DOMAIN"]: new + "." + c["DOMAIN"]}
     for key in ("HOSTS_PREFIX", "SSH_PREFIX"):
         names[c[key] + "." + old] = c[key] + "." + new
+
+    return names
+
+
+def verify_keys():
+    names = aliases()
+    keys = {old: set(), new: set()}
+    for filename in ("known_hosts", "known_hosts.old"):
+        path = Path.home() / ".ssh" / filename
+        if not path.exists():
+            continue
+        for line in path.read_text(errors="surrogateescape").splitlines():
+            fields = line.split()
+            if not fields or fields[0].startswith("#"):
+                continue
+            marker = fields.pop(0) if fields[0].startswith("@") else ""
+            if len(fields) < 3:
+                continue
+            hosts = set(fields[0].lower().split(","))
+            for name, variants in ((old, names), (new, names.values())):
+                if hosts.intersection(v.lower() for v in variants):
+                    keys[name].add((marker, fields[1], fields[2]))
+    trusted = {tuple(k) for k in state["keys"]} if state else keys[old]
+    if (keys[new] | keys[old]) - trusted:
+        raise ValueError(f"known_hosts 的 {new} 或別名已有不同金鑰")
+    return sorted(trusted)
+
+
+def known(text):
+    names = aliases()
 
     def field(match):
         if match[2].startswith("|"):
@@ -363,6 +387,8 @@ def repo_files(root):
 
 
 def known_files():
+    if not checking:
+        verify_keys()
     tasks = []
     for name in ("known_hosts", "known_hosts.old"):
         path = Path.home() / ".ssh" / name
@@ -396,7 +422,7 @@ def reservations():
     conf.read_string(read_nas(net.get("DHCP_CONF", "/etc/config/nm_dhcpd.conf")))
     for section in conf.values():
         if section.get("ifname") == net["DHCP_IF"] and "reserved_ip" in section:
-            return [r for r in json.loads(section["reserved_ip"])
+            return [r for r in json.loads(section["reserved_ip"] or "[]")
                     if r.get("ifname", net["DHCP_IF"]) == net["DHCP_IF"]]
     raise ValueError("DHCP 找不到介面")
 
@@ -422,14 +448,62 @@ def scan_machine(connection):
     return False
 
 
-def check_dns():
+def check_dhcp(rows):
+    found = [r for r in rows if r["Device_name"] == new]
+    if len(found) != 1 or any(r["Device_name"] == old for r in rows):
+        return None
+    row = found[0]
+    address = str(ipaddress.IPv4Address(row["IP_address"]))
+    mac = row["MAC_address"].lower()
+    if not mac or sum(r["IP_address"] == address or r["MAC_address"].lower() == mac for r in rows) != 1:
+        return None
+    if state and (mac, address) != (state["mac"], state["ip"]):
+        return None
+    return address
+
+
+def check_dns(address):
     records = [line.partition("#")[0].split() for line in read_nas(net["DNS_HOSTS"]).splitlines()]
-    names = [name for record in records for name in record[1:]]
-    if any(token.search(name) for name in names):
+    fqdn = new + "." + c["DOMAIN"]
+    if any(token.search(name) for record in records for name in record[1:]):
         return True
-    if new + "." + c["DOMAIN"] not in names:
-        raise ValueError("DNS 找不到新名")
+    if not address or [r[0] for r in records if fqdn in r[1:]] != [address]:
+        return True
+    if net.get("DNS_SERVER"):
+        return run(["dig", "+short", "+time=2", "+tries=1", "@" + net["DNS_SERVER"], fqdn, "A"]).split() != [address]
     return False
+
+
+def check_local(key, path):
+    text = path.read_text()
+    if token.search(text):
+        return True
+    rows = [line.partition("#")[0].split() for line in text.splitlines()]
+    if key == "HOSTS_LIST":
+        return [new, c["SSH_PREFIX"] + "." + new] not in rows
+    if key == "SSH_CONF":
+        return not any(row and row[0].lower() == "host" and
+                       set(row[1:]).intersection(aliases().values()) for row in rows)
+    return False
+
+
+def check_nodes():
+    text = read_nas(c["NODES_FILE"])
+    active = re.sub(r"(?m)(^|[ \t])#.*", "", text)
+    return nodes(text) != text or not re.search(
+        r"""(?:^|[{,])\s*host:\s*['"]?""" + new + r"""['"]?(?=[,}\s]|$)""", active, re.M)
+
+
+def check_access():
+    text = read_nas(c["ACCESS_FILE"])
+    matches = []
+    return (access(text, False, matches) != text or not matches
+            or state and matches != state["access"])
+
+
+def check_zabbix():
+    host, hostid = zabbix()
+    return host != new or state and hostid != state["hostid"]
 
 
 def check():
@@ -443,18 +517,24 @@ def check():
         inspect_item("/etc/hosts", lambda: module(connection, "hostname.sh", "check --name " + new))
         inspect_item("mDNS", lambda: module(connection, "mdns.sh", "check"))
         inspect_item("/etc", lambda: scan_machine(connection))
-    inspect_item("DHCP", lambda: stale([r["Device_name"] for r in reservations()]))
-    inspect_item("NAS DNS", check_dns)
+    address = None
+    try:
+        address = check_dhcp(reservations())
+        report("DHCP", not address)
+    except Exception as exc:
+        errors.append("DHCP")
+        print("無法檢查:DHCP", exc)
+    inspect_item("NAS DNS", lambda: check_dns(address))
     for key in ("HOSTS_FILE", "SSH_CONF", "HOSTS_LIST"):
         if net.get(key):
             path = Path(net[key])
             if key == "HOSTS_FILE" and not path.exists():
                 print("略過不存在的 hosts", path)
                 continue
-            inspect_item(path, lambda: token.search(path.read_text()))
-    inspect_item("Zabbix", lambda: zabbix(True)[0] == old)
-    for key, transform in (("NODES_FILE", nodes), ("ACCESS_FILE", lambda s: access(s, False))):
-        inspect_item(c[key], lambda: (text := read_nas(c[key])) != transform(text))
+            inspect_item(path, lambda: check_local(key, path))
+    inspect_item("Zabbix", check_zabbix)
+    inspect_item(c["NODES_FILE"], check_nodes)
+    inspect_item(c["ACCESS_FILE"], check_access)
     known_files()
     local_files()
     return int(bool(errors))
@@ -462,17 +542,33 @@ def check():
 
 def apply():
     print(f"{old} -> {new} 依序更新 DHCP、DNS、hosts、SSH、主機清單、known_hosts、主機、監控和文件")
-    host, hostid, exporter = zabbix(True)
-    rows = [row for row in reservations() if row["Device_name"] in (old, new)]
-    if len(rows) != 1 or not rows[0].get("MAC_address"):
+    host, hostid = zabbix()
+    if state is not None and hostid != state["hostid"]:
+        raise ValueError("Zabbix hostid 與狀態檔不符")
+    records = reservations()
+    rows = [row for row in records if row["Device_name"] in (old, new)]
+    if not rows and state and state["dhcp"] == "running":
+        current, mac, ip = old, state["mac"], state["ip"]
+    elif len(rows) == 1 and rows[0].get("MAC_address"):
+        current = rows[0]["Device_name"]
+        mac, ip = rows[0]["MAC_address"].lower(), rows[0]["IP_address"]
+    else:
         raise ValueError(f"DHCP 找不到唯一的 {old} 或 {new} 保留")
-    address = str(ipaddress.IPv4Address(rows[0]["IP_address"]))
-    if rows[0]["Device_name"] == old and host == new:
-        raise ValueError(f"Zabbix 已有 {new}，無法確認是同一台")
-    connection = connect([rows[0]["Device_name"], new, old], address)
+    address = str(ipaddress.IPv4Address(ip))
+    if not state and (current != old or host != old):
+        raise ValueError(f"{new} 已存在，缺少改名狀態檔")
+    if state and (mac, address) != (state["mac"], state["ip"]):
+        raise ValueError("DHCP MAC/IP 與狀態檔不符")
+    if any(r not in rows and (r["MAC_address"].lower() == mac or r["IP_address"] == ip) for r in records):
+        raise ValueError("DHCP MAC/IP 已被其他名稱使用")
+    trusted = verify_keys()
+    connection = connect([current, new, old], address)
     module(connection, "mdns.sh", "check --name " + new)
     original = read_nas(c["ACCESS_FILE"])
-    updated = access(original, host == old or access(original, False) != original)
+    matches = []
+    updated = access(original, host == old or access(original, False) != original, matches)
+    if state and matches != state["access"]:
+        raise ValueError("access 權限與狀態檔不同")
     data = read_nas(c["NODES_FILE"])
     changed = nodes(data)
     if not args.dry_run and not args.yes:
@@ -482,7 +578,8 @@ def apply():
                 raise ValueError("已取消")
     cmd = ["bash", c["ADD_HOST"], "rename", old, new, "--config", c["ADD_HOST_CONF"], "--yes"]
     if args.dry_run:
-        subprocess.run([*cmd, "--dry-run"], stdin=3, check=True)
+        subprocess.run([*cmd, "--dry-run"], stdin=3, check=True,
+                       env=dict(os.environ, RENAME_HOSTID=hostid if state else ""))
         known_files()
         print(f"hostname 和 /etc/hosts: {old} -> {new}")
         print(f"mDNS: {old}.local -> {new}.local")
@@ -501,26 +598,38 @@ def apply():
         print("必要時執行 zabbix-setup，核對 hostid")
         local_files()
         return
-    directory = Path(net["BACKUP_DIR"])
     marker = directory / f".rename-{old}.{new}.{hostid}.backups"
     if marker.is_symlink():
         raise ValueError("備份紀錄不可為符號連結")
+    if state is None:
+        initial = rename_state.initial(old, new, mac, address, hostid, net["SSH_CONF"], c["SSH_PREFIX"], c["DOMAIN"])
+        initial["keys"] = trusted
+        initial["access"] = matches
+        rename_state.save(state_path, initial, create=True)
     try:
-        subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker)), check=True)
+        subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker),
+                                             RENAME_HOSTID=hostid), check=True)
         known_files()
         change_machine(address)
         wait_setup()
         for key in ("NODES_FILE", "ACCESS_FILE"):
             path = shlex.quote(c[key])
             nas(f"test -f {path} && : >> {path} || {{ echo 無法寫入 {path} >&2; exit 1; }}")
-        if host == old and zabbix(False)[:2] != (new, hostid):
+        progress = rename_state.load(state_path, old, new)
+        if progress["hostid"] != hostid:
+            raise ValueError("Zabbix hostid 不符")
+        if (host == old or data != changed or original != updated) and "zabbix-setup" not in progress["pending"]:
+            progress["pending"].append("zabbix-setup")
+            rename_state.save(state_path, progress)
+        if zabbix(hostid if host == old else None) != (new, hostid):
             raise ValueError("Zabbix hostid 不符")
         overwrite(c["NODES_FILE"], data, changed)
         overwrite(c["ACCESS_FILE"], original, updated)
-        if (host == old or data != changed or original != updated
-                or exporter != exporter_target(changed) or not setup_complete()):
+        if "zabbix-setup" in progress["pending"]:
             start_setup()
-        if zabbix(True)[:2] != (new, hostid):
+            progress["pending"].remove("zabbix-setup")
+            rename_state.save(state_path, progress)
+        if zabbix() != (new, hostid):
             raise ValueError("Zabbix 最終 hostid 不符")
         local_files()
         if marker.exists():
@@ -532,6 +641,7 @@ def apply():
                 if backup.exists():
                     shutil.rmtree(backup)
             marker.unlink()
+        state_path.unlink()
     except Exception:
         if marker.exists():
             print("保留備份", marker.read_text().strip())
@@ -548,6 +658,9 @@ try:
     docker = shlex.quote(c["DOCKER"]) if c.get("DOCKER") else (
         'd=$(command -v docker || for f in /share/*/.qpkg/container-station/bin/docker; do '
         'if [ -x "$f" ]; then echo "$f"; break; fi; done); "$d"')
+    directory = Path(net["BACKUP_DIR"])
+    state_path = directory / "rename-host" / f"{old}-{new}.state"
+    state = rename_state.load(state_path, old, new)
     sys.exit(check() if checking else apply())
 except Exception as exc:
     sys.exit(("無法檢查:" if checking else "錯誤:") + str(exc))

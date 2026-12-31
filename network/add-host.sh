@@ -62,9 +62,6 @@ HOSTS_ARG=""
 declare -A C=()
 
 cleanup() {
-    if [ "${RESTORE_SSH:-0}" = 1 ] && cmp -s "${C[SSH_CONF]}" "$WORK/ssh.new"; then
-        write_local "$WORK/ssh.orig" "${C[SSH_CONF]}" "$WORK/ssh.new"
-    fi
     if [ -n "$PENDING" ]; then rssh "rm -f $PENDING" >/dev/null 2>&1 || true; fi
     if [ -n "$SID" ] && [ "$INHERIT" = 0 ]; then qcurl 10 "${BASE}/cgi-bin/authLogout.cgi" "logout=1&del_client=1&user=${NAS_USER}&sid=${SID}" >/dev/null 2>&1 || true; fi
     [ -z "$WORK" ] || rm -rf "$WORK"
@@ -789,7 +786,7 @@ rename_dhcp() {
         if [ "${C[DHCP_MODE]}" = helper ]; then
             [[ "$response" == *"已經保留給別的項目($NAME $MAC $IP)"* ]] || die "$response"
         else
-            [[ "$response" == *"NAS 拒絕"* || "$response" == *"NAS 回報 DHCP 設定失敗"* ]] || die "$response"
+            [[ "$response" == *"DHCP 設定:duplicate MAC" || "$response" == *"DHCP 設定失敗:duplicate MAC" ]] || die "$response"
         fi
         rejected=1
     fi
@@ -802,6 +799,7 @@ rename_dhcp() {
     else
         "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" add "$NEW" "$MAC" "$IP" || die "DHCP 狀態不符"
     fi
+    rename_state running
     if ! rename_request DELETE "$NAME"; then
         if fetch_to "${C[DHCP_CONF]}" "$WORK/current" && cmp -s "$WORK/current" "$WORK/nm.conf"; then
             die "刪除 $NAME 失敗，原保留仍在"
@@ -813,50 +811,53 @@ rename_dhcp() {
         return
     elif ! "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP"; then
         failure="刪除後 DHCP 狀態不符"
-    elif ! (rename_request POST "$NEW" && NAME="$NEW" wait_dhcp "rename:$previous" "$MAC" "$IP"); then
-        rejected=0
-        failure="新增 $NEW 失敗"
+    else
+        rename_add "rename:$previous"
+        return
     fi
-    if [ -n "$failure" ]; then
-        if [ "$rejected" = 0 ]; then
-            fetch_to "${C[DHCP_CONF]}" "$WORK/current" || die "$failure，無法確認 DHCP，備份:$BK"
-            "${PY[@]}" dhcp-check "$WORK/nm.conf" "$WORK/current" "${C[DHCP_IF]}" remove "$NAME" "$MAC" "$IP" || die "$failure，DHCP 狀態不符，停止還原，備份:$BK"
+    restore_old "$failure"
+}
+
+restore_old() {
+    rename_request POST "$NAME" || die "$1，還原 $NAME 也失敗，備份:$BK"
+    wait_dhcp add "$MAC" "$IP"
+    die "$1，已加回 $NAME"
+}
+
+rename_add() {
+    if ! (rename_request POST "$NEW" && NAME="$NEW" wait_dhcp "$1" "$MAC" "$IP"); then
+        if fetch_to "${C[DHCP_CONF]}" "$WORK/current" &&
+            "${PY[@]}" dhcp-parse "$WORK/current" "${C[DHCP_IF]}" | grep -Fxq "res|$NEW|$MAC|$IP"; then
+            die "新增 $NEW 驗證失敗，保留已存在，備份:$BK"
         fi
-        rename_request POST "$NAME" || die "$failure，還原 $NAME 也失敗，備份:$BK"
-        wait_dhcp add "$MAC" "$IP"
-        die "$failure，已加回 $NAME"
+        restore_old "新增 $NEW 失敗"
     fi
     DHCP_VERIFIED=1
 }
 
-ssh_profile() {
-    local user target g alias
-    local -a opts
-    while IFS= read -r user; do
-        opts=()
-        [ -z "$user" ] || opts=(-l "$user")
-        for target in "$1" "${C[SSH_PREFIX]}.$1"; do
-            g="$(ssh -G "${opts[@]}" "$target" 2>/dev/null)" || return 1
-            alias="$(ssh_val hostkeyalias "$g")"
-            case "$alias" in
-                "$1"|*."$1") alias="${alias%"$1"}$NEW" ;;
-                "$1.${C[DOMAIN]}") alias="$NEW.${C[DOMAIN]}" ;;
-            esac
-            printf '%s|%s|%s\n' "$(ssh_val user "$g")" "$(ssh_ids "$g")" "$alias"
-        done
-    done < "$WORK/ssh.orig.users"
+rename_state() {
+    local action="$1"
+    shift
+    python3 "$HERE/rename_state.py" "$action" "${C[BACKUP_DIR]}/rename-host/$old-$NEW.state" "$old" "$NEW" \
+        "${RENAME_HOSTID:-}" "${C[SSH_CONF]}" "${C[SSH_PREFIX]}" "${C[DOMAIN]}" "$@"
 }
 
 rename_host() {
-    local row kind base old="$NAME"
+    local row="" kind base old="$NAME" current saved
     DHCP_VERIFIED=0
     if row="$(res_by 0 "$NAME")"; then
         if res_by 0 "$NEW" >/dev/null; then die "$NEW 已有 DHCP 保留"; fi
         NEED+=(dhcp)
     else
-        row="$(res_by 0 "$NEW")" || die "找不到 $NAME 或 $NEW 的 DHCP 保留"
+        row="$(res_by 0 "$NEW" || true)"
     fi
-    IFS='|' read -r _ MAC IP <<< "$row"
+    IFS='|' read -r current MAC IP <<< "$row"
+    saved="$(rename_state read "$current" "$MAC" "$IP")" || die "無法確認 DHCP 改名身分"
+    if [ -z "$current" ]; then
+        read -r MAC IP <<< "$saved"
+        if res_by 1 "$MAC" >/dev/null || res_by 2 "$IP" >/dev/null; then die "MAC 或 IP 已被使用"; fi
+        NEED+=(dhcp)
+    fi
     helper_ip_ok "$IP" || die "$WHY"
     for kind in dns hosts ssh list; do
         case "$kind" in
@@ -874,20 +875,16 @@ rename_host() {
         if has dhcp; then login; fi
         confirm
         recheck
+        rename_state init "$current" "$MAC" "$IP" >/dev/null
         STARTED=1
         backup
-        if has ssh || has dhcp; then
-            ssh_profile "$NAME" > "$WORK/before" || die "ssh -G $NAME 失敗"
-            if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}" "$WORK/ssh.orig"; fi
-            if ! ssh_profile "$NEW" > "$WORK/after" || ! cmp -s "$WORK/before" "$WORK/after"; then
-                if has ssh; then write_local "$WORK/ssh.orig" "${C[SSH_CONF]}" "$WORK/ssh.new"; fi
-                die "ssh -G 帳號、金鑰或 HostKeyAlias 不同，已還原"
-            fi
-        fi
         if has dhcp; then
-            if has ssh; then RESTORE_SSH=1; fi
-            rename_dhcp
-            RESTORE_SSH=0
+            if [ -z "$current" ]; then
+                OLDPID="$(dhcpd_pid)"
+                rename_add add
+            else
+                rename_dhcp
+            fi
         fi
     fi
     NAME="$NEW"
@@ -896,6 +893,7 @@ rename_host() {
     else
         verify_dhcpd add "$MAC" "$IP"
     fi
+    rename_state dhcp
     if has dns; then put_dns "$WORK/dns.new"; fi
     if has hosts; then write_local "$WORK/hosts.new" "${C[HOSTS_FILE]}" "$WORK/ws.orig"; fi
     if has list; then write_local "$WORK/list.new" "${C[HOSTS_LIST]}" "$WORK/hl.orig"; fi
@@ -906,9 +904,14 @@ rename_host() {
         WNAME="${C[HOSTS_PREFIX]}.$NEW"
         wait_hosts present "$IP"
     fi
-    ssh_profile "$NEW" >/dev/null || die "ssh -G $NEW 失敗"
     check_list present
     report_fails "$old -> $NEW 驗證失敗"
+    rename_state dns
+    if has ssh; then write_local "$WORK/ssh.new" "${C[SSH_CONF]}" "$WORK/ssh.orig"; fi
+    if ! rename_state ssh; then
+        if has ssh; then write_local "$WORK/ssh.orig" "${C[SSH_CONF]}" "$WORK/ssh.new"; fi
+        die "ssh -G 驗證失敗"
+    fi
     notify "rename $old -> $NEW $MAC $IP 完成"
 }
 
