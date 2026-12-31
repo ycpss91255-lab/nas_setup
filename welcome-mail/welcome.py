@@ -1,5 +1,4 @@
 import argparse
-import contextlib
 import fcntl
 import json
 import os
@@ -9,6 +8,7 @@ import ssl
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from email.message import EmailMessage
 from functools import partial
 from pathlib import Path
@@ -56,7 +56,7 @@ def write_state(path, notified):
     tmp.replace(path)
 
 
-@contextlib.contextmanager
+@contextmanager
 def state_lock(directory):
     fd = os.open(directory, os.O_RDONLY)
     try:
