@@ -115,7 +115,9 @@ backup_dir() {
 restore_dir() {
     local dir="$1"
     [[ -d "$dir.bak-$STAMP" ]] || return 0
-    rm -rf -- "$dir" && cp -a "$dir.bak-$STAMP" "$dir"
+    find "$dir" -mindepth 1 -delete || return 1
+    local files=("$dir.bak-$STAMP"/*)
+    (( ${#files[@]} == 0 )) || cp -a -- "${files[@]}" "$dir/"
 }
 
 rollback() {
