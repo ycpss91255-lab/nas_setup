@@ -364,13 +364,14 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 check_delete_failure() {
     record LabWiFi uuid-old
     mkdir "$HOME/.cert"
-    cp "$KIT/Linux/wifi-ca.pem" "$(ca_path)"
+    echo old-ca > "$(ca_path)"
     EXIST_UUID=uuid-old DELETE_ERR="$1" run bash "$S" --user alice "${@:2}" <<< pw
     [ "$status" -ne 0 ]
     grep -qx 'connection delete uuid-old' "$T/calls"
     [[ "$(calls)" != *"connection add "* ]]
     [ "$(cat "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid")" = uuid-old ]
-    cmp "$KIT/Linux/wifi-ca.pem" "$(ca_path)"
+    [ "$(cat "$(ca_path)")" = old-ca ]
+    [ ! -e "$(ca_path).tmp" ]
 }
 
 @test "重跑時權限不足，提示舊連線未刪除並從桌面重跑" {
@@ -387,7 +388,12 @@ check_delete_failure() {
 
 @test "重跑時刪除舊連線遇到其他錯誤，顯示 nmcli 的 Error 行且不提 SSH" {
     check_delete_failure "Failed to delete connection: Device busy"
-    [[ "$output" == *"Error: Failed to delete connection: Device busy"* && "$output" != *SSH* ]]
+    [[ "$output" == *"Error: Failed to delete connection: Device busy"*"Fix the problem and run this script again"* && "$output" != *SSH* ]]
+}
+
+@test "重跑時刪除舊連線遇到其他錯誤，--lang zh 說明原因與下一步" {
+    check_delete_failure "Failed to delete connection: Device busy" --lang zh
+    [[ "$output" == *舊連線沒有刪除*"Error: Failed to delete connection: Device busy"*請排除問題後重跑這個腳本* && "$output" != *SSH* ]]
 }
 
 @test "同名但不是這個腳本建立的連線不動，停止，也不寫 CA" {
