@@ -14,6 +14,7 @@
 - [檢查](#檢查)
 - [安裝的檔案](#安裝的檔案)
 - [NAS 與節點](#nas-與節點)
+- [mDNS](#mdns)
 - [已知限制](#已知限制)
 - [測試](#測試)
 
@@ -253,7 +254,26 @@ bash jump/split-routing.sh render --config jump/split-routing.conf --out /tmp/la
 - NAS 系統 DNS 的次要伺服器可以填公開 DNS:開機時 DNS 容器還沒起來也查得到外部名稱;代價是 DNS 容器停掉時,實驗室與公司名稱查不到。
 - NAS 寄信如果經公司的 mail server,套用後會走公司側;建議改成公開服務。
 
+## mDNS
+
+`mdns-lab.sh` 是獨立的模組，在跳板機安裝 avahi,只在實驗室這側廣播 `<hostname>.local`,公司側不廣播。它讀分流設定檔的 `LAB_MAC`、`LAB_IF_WAIT`、`CORP_IF`,其他鍵不看;實驗室網卡的找法和 `split-routing.sh` 相同(依 `LAB_MAC`,最多等 `LAB_IF_WAIT` 秒,要剛好找到一張)。
+
+```bash
+sudo bash jump/mdns-lab.sh here --config jump/split-routing.conf
+bash jump/mdns-lab.sh check --config jump/split-routing.conf
+```
+
+- `here`:安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。第一次安裝時先遮蔽 `avahi-daemon`,設定寫好才啟用，避免裝好的那一刻在公司側廣播。設定有變才重啟 `avahi-daemon`,重跑不改任何東西。找不到實驗室網卡或找到不只一張時停止，不安裝。
+- `check`:唯讀，逐項印出 `OK`/`NG`:找得到實驗室網卡、`avahi-daemon` 執行中、`allow-interfaces` 是實驗室網卡、`CORP_IF` 沒有加入 mDNS 群組(UDP 5353)。
+- `remove`:移除 `allow-interfaces`,有變才重啟 `avahi-daemon`;套件不移除。之後 avahi 會在所有網卡(含公司側)廣播，不要公司側廣播就執行 `sudo systemctl disable --now avahi-daemon.service avahi-daemon.socket`。
+
+```bash
+sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
+```
+
 ## 已知限制
+
+- 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`。之後重構跳板機一鍵安裝時一併處理。
 
 - 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 只跑 24.04。
 - 全實驗室的一般上網都經過跳板機與上行,任一個壞掉一般上網就斷;公司網段與實驗室內部不受影響。
@@ -276,6 +296,7 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - 容器要 `NET_ADMIN`、`SYS_ADMIN`(建 netns)與 `apparmor=unconfined`,只接在自建的 internal 網路上;repo 以唯讀掛載。
 - `split-routing.bats`:設定檢查、`render` 內容與 `nft -c`、依 MAC 找網卡與 `lab.conf`、重疊檢查、dnsmasq 公司網域寫入 `corp_dyn` 與其他名稱 REFUSED、`here`/`check`/`remove`/`confirm`(nmcli、netplan、systemctl、systemd-run、resolvectl 用替身)。
 - `forward.bats`:容器內用 netns 模擬實驗室、上行、公司三側,公司側與上行都回應同一個「外部」位址,用公司側的計數器判斷有沒有漏出去。
+- `mdns-lab.bats`:`mdns-lab.sh` 的安裝順序(先遮蔽、設定好才啟用)、冪等、換掉舊的 `allow-interfaces`、`check` 的 NG 情況、`remove`(apt、dpkg-query、systemctl 用替身，網卡用 dummy)。
 - `hygiene.bats`:用 `test/hygiene.sh` 檢查 `jump/` 沒有註解行、只用 RFC5737 位址，再跑 shellcheck。`.gitignore` 裡的 `jump/` 路徑(站點設定檔)不掃，找到問題時只印檔名，不印位址。
 - 測試設定故意用和預設不同的網卡名稱、mark、table,任何寫死的值都會被抓到。
 - 測試把 `SR_ROOT` 設成暫存目錄,腳本安裝的檔案都放在 `$SR_ROOT` 底下(正式執行時不要設)。setup 完成才設旗標,teardown 沒有旗標就不做事,而且只刪 setup 建立的暫存目錄;nft table、網卡、netns 也只在旗標存在時清理。`guard.bats` 驗證 setup 走 skip 時 teardown 不會動到真實檔案。
