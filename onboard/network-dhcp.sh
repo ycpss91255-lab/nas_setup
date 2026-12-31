@@ -225,10 +225,10 @@ rollback() {
     fi
     if [[ "$ACTION" == apply ]]; then
         if [[ "$RENDERER" == NetworkManager ]]; then
-            timeout 60 nmcli connection reload || failed=1
+            timeout -k 5 60 nmcli connection reload || failed=1
         fi
         if (( netplan_ok )); then
-            timeout 60 netplan apply || failed=1
+            timeout -k 5 60 netplan apply || failed=1
         fi
     fi
     (( failed == 0 )) || die "自動還原未完成,請檢查備份 $STAMP"
@@ -268,9 +268,9 @@ apply() {
     fi
     log "套用 DHCP ($IFACE, 備份 $STAMP)"
     if [[ "$RENDERER" == NetworkManager ]]; then
-        timeout 60 nmcli connection reload
+        timeout -k 5 60 nmcli connection reload
     fi
-    timeout 60 netplan apply
+    timeout -k 5 60 netplan apply
     if [[ "$seconds" == 0 ]]; then
         connected || die "DHCP 或連線檢查失敗"
     else
@@ -370,7 +370,7 @@ EOF
     fi
     netplan generate
     [[ -z "$NAS" ]] || args+=(--nas "$NAS")
-    trap '' HUP
+    trap '' HUP INT
     systemd-run --unit nas-network-dhcp --collect bash "$COPY" "${args[@]}"
     trap - EXIT TERM INT HUP
     log "已交給背景服務套用,結果請看 $LOG"

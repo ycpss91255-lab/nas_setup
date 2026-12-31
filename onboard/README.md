@@ -146,7 +146,7 @@ sudo bash network-dhcp.sh here --iface eno1 --nas nas.local
 sudo bash network-dhcp.sh check --iface eno1
 ```
 
-背景套用失敗或連線檢查逾時會自動還原。查看 `/var/log/nas-network-dhcp.log`，確認最後一次「套用 DHCP」的備份時間戳之後出現 `OK` 再跑 `check`。**套用後約一分鐘內斷電不會自動還原，要在主控台照手動還原做。**
+背景套用失敗或連線檢查逾時會自動還原。查看 `/var/log/nas-network-dhcp.log`，確認最後一次「套用 DHCP」的備份時間戳之後出現 `OK` 再跑 `check`。**記錄出現 `OK` 之前斷電不會自動還原，要在主控台照手動還原做。**
 
 手動還原時，先在主控台確認背景服務已結束。將下方的 `YYYYMMDD-HHMMSS` 換成同一次備份的時間戳。逐一把備份內容複製回原目錄，並恢復原目錄權限。若當時沒有 NetworkManager 目錄，就略過該目錄。
 
