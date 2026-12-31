@@ -26,6 +26,7 @@ jobs:
       log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
       monitor: ${{ steps.diff.outputs.monitor }}
       welcome-mail: ${{ steps.diff.outputs.welcome-mail }}
+      login-watch: ${{ steps.diff.outputs.login-watch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -68,6 +69,7 @@ jobs:
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
           flag monitor monitor/test/zabbix-alert.sh monitor tools
           flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py
+          flag login-watch login-watch/test/run.sh login-watch
 
   harness:
     runs-on: ubuntu-latest
@@ -223,9 +225,20 @@ jobs:
           persist-credentials: false
       - run: bash welcome-mail/test/run.sh
 
+  login-watch:
+    needs: changes
+    if: needs.changes.outputs.login-watch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash login-watch/test/run.sh
+
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, log-forwarder, monitor, dns, welcome-mail]
+    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, log-forwarder, monitor, dns, welcome-mail, login-watch]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

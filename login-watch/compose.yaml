@@ -1,0 +1,15 @@
+services:
+  login-watch:
+    build: .
+    container_name: login-watch
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: CST-8
+      SYSLOG_HOST: ${SYSLOG_HOST}
+    volumes:
+      - ./state:/state
+      - ${SYSLOG_DIR}:/logs:ro
+      - ${DHCP_CONF_DIR}:/conf:ro
+      - ${DHCP_LEASES_DIR}:/leases:ro
+      - ${DEVICES_FILE}:/devices.txt:ro

@@ -147,6 +147,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |
 | LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、狀態或設定檔讀寫失敗、服務異常停止 | 寄信失敗與其他故障分開記錄，同一故障種類只通知一次;寄信失敗只在寄送成功後清除，其他種類只在完成同步後清除;狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
+| SSH、sudo 登入 | [`login-watch/`](../login-watch/) | 10 分鐘內連續失敗 3 次，或告警後登入成功 | 依來源 IP、目標主機、帳號與類型分組，發生與恢復各一封，最後一次失敗後 30 分鐘無活動就靜默重設 |
 
 ## 寄信白名單
 
@@ -178,6 +179,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | `zabbix-alert` | 服務監控([`monitor/zabbix/`](../monitor/zabbix/)) | 直接送 NAS |
 | `wifi-radius` | Wi-Fi 登入失敗([`radius/`](../radius/)) | 直接送 NAS |
 | `welcome-mail` | LDAP 新帳號歡迎信的故障([`welcome-mail/`](../welcome-mail/)) | 直接送 NAS |
+| `login-watch` | SSH、sudo 登入失敗與恢復（[`login-watch/`](../login-watch/)） | 直接送 NAS |
 | `sim-watchdog` | SIM 路由器自動恢復 | 直接送 NAS |
 
 直接送 NAS 的來源不經過節點 rsyslog,本來就不受名單影響;列在名單裡是為了集中記錄，以及它們改走節點 rsyslog 時仍會寄信。
