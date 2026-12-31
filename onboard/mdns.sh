@@ -30,7 +30,7 @@ phys_ifaces() {
 }
 
 default_if() {
-    ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}'
+    ip route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); break}}' | LC_ALL=C sort -u
 }
 
 current_allow() {
@@ -45,7 +45,9 @@ allow_ok() {
     for i in "${items[@]}"; do
         grep -qxF -- "$i" <<< "$PHYS" || return 1
     done
-    [ -z "$DEF_IF" ] || [[ ",$list," == *",$DEF_IF,"* ]]
+    while IFS= read -r i; do
+        [ -z "$i" ] || [[ ",$list," == *",$i,"* ]] || return 1
+    done <<< "$DEF_IF"
 }
 
 set_allow() {
@@ -54,7 +56,7 @@ set_allow() {
     grep -qx '\[server\]' "$AVAHI_CONF" || die "$AVAHI_CONF 沒有 [server]"
     tmp="$(mktemp "$AVAHI_CONF.XXXXXX")" || die "無法建立暫存檔"
     if ! awk -v want="allow-interfaces=$1" '
-        /^\[/ { sec = ($0 == "[server]"); print; if (sec) print want; next }
+        /^\[/ { sec = ($0 == "[server]"); print; if (sec && !done) { print want; done = 1 }; next }
         sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { next }
         { print }' "$AVAHI_CONF" > "$tmp"; then
         rm -f "$tmp"; die "無法產生新的 $AVAHI_CONF"
@@ -74,7 +76,7 @@ set_allow() {
 probe_name() {
     python3 - "$@" <<'PY'
 import ipaddress, socket, struct, sys, time
-name = sys.argv[1].lower().rstrip(".")
+name = tuple(sys.argv[1].lower().rstrip(".").split("."))
 args = sys.argv[2:]
 srcs = list(zip(args[0::2], args[1::2]))
 def enc(n):
@@ -98,8 +100,9 @@ def rname(d, o):
             continue
         labs.append(d[o + 1:o + 1 + l].decode("ascii", "replace"))
         o += l + 1
-    return ".".join(labs).lower(), (o if jump is None else jump)
-query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + enc(name) + struct.pack(">HH", 1, 1) + enc(name) + struct.pack(">HH", 28, 1)
+    return tuple(x.lower() for x in labs), (o if jump is None else jump)
+qname = enc(".".join(name))
+query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + qname + struct.pack(">HH", 1, 1) + qname + struct.pack(">HH", 28, 1)
 socks = []
 try:
     if not srcs or len(args) % 2:
@@ -193,9 +196,9 @@ restarted=0
 PHYS="$(phys_ifaces)"
 [ -n "$PHYS" ] || die "找不到實體網卡(/sys/class/net/*/device)"
 DEF_IF="$(default_if)" || die "無法讀取預設路由"
-if [ -n "$DEF_IF" ] && ! grep -qxF -- "$DEF_IF" <<< "$PHYS"; then
-    die "預設路由的網卡 $DEF_IF 不是實體網卡，無法自動決定 allow-interfaces"
-fi
+while IFS= read -r i; do
+    [ -z "$i" ] || grep -qxF -- "$i" <<< "$PHYS" || die "預設路由的網卡 $i 不是實體網卡，無法自動決定 allow-interfaces"
+done <<< "$DEF_IF"
 cur="$(current_allow)"
 ALLOW_N=0
 [ ! -f "$AVAHI_CONF" ] || ALLOW_N="$(awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { n++ } END { print n + 0 }' "$AVAHI_CONF")"
@@ -246,6 +249,7 @@ else
         systemctl is-enabled --quiet avahi-daemon || systemctl enable avahi-daemon || die "啟用 avahi-daemon 失敗"
         if [ -e "$PENDING" ]; then
             systemctl restart avahi-daemon || die "重啟 avahi-daemon 失敗"
+            rm -f "$PENDING"
             restarted=1
         fi
     fi

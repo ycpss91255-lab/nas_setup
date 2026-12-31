@@ -61,7 +61,7 @@ find_lab_if() {
 probe_name() {
     python3 - "$@" <<'PY'
 import ipaddress, socket, struct, sys, time
-name = sys.argv[1].lower().rstrip(".")
+name = tuple(sys.argv[1].lower().rstrip(".").split("."))
 args = sys.argv[2:]
 srcs = list(zip(args[0::2], args[1::2]))
 def enc(n):
@@ -85,8 +85,9 @@ def rname(d, o):
             continue
         labs.append(d[o + 1:o + 1 + l].decode("ascii", "replace"))
         o += l + 1
-    return ".".join(labs).lower(), (o if jump is None else jump)
-query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + enc(name) + struct.pack(">HH", 1, 1) + enc(name) + struct.pack(">HH", 28, 1)
+    return tuple(x.lower() for x in labs), (o if jump is None else jump)
+qname = enc(".".join(name))
+query = struct.pack(">HHHHHH", 0, 0, 2, 0, 0, 0) + qname + struct.pack(">HH", 1, 1) + qname + struct.pack(">HH", 28, 1)
 socks = []
 try:
     if not srcs or len(args) % 2:
