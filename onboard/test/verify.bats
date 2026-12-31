@@ -119,7 +119,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 
 @test "verify:可登入群組和類別相同時通過" {
     mkdir -p /etc/sssd
-    printf '[domain/x]\nsimple_allow_groups = grp-b,grp-a\n' > /etc/sssd/sssd.conf
+    printf '[domain/x]\naccess_provider = simple\nsimple_allow_groups = grp-b,grp-a\n' > /etc/sssd/sssd.conf
     stub systemctl
     stub getent 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
