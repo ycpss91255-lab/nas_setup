@@ -1295,3 +1295,14 @@ slept() { if [ -e "$T/slept" ]; then wc -l < "$T/slept"; else echo 0; fi; }
     [ "$(slept)" -eq 0 ]
     if calls | grep -q enable-linger; then return 1; fi
 }
+
+@test "rootless:linger-boot 帳號又查不到時重新計算次數，恢復後還會補啟動(#624)" {
+    boot_stubs
+    touch /var/lib/systemd/linger/rlu5 "$T/ldap-up"
+    stub sleep 'echo x >> "$T/slept"; n=$(wc -l < "$T/slept"); [ "$n" -ne 4 ] || rm -f "$T/ldap-up"; [ "$n" -ne 6 ] || touch "$T/ldap-up"'
+    stub id '[ "$1 $2" != "-u rlu5" ] || [ -e "$T/ldap-up" ] || exit 1; exec /usr/bin/id "$@"'
+    stub loginctl '[ ! -e "$T/slept" ] || [ "$(wc -l < "$T/slept")" -lt 8 ] || touch "$T/active"'
+    run s linger-boot
+    [ "$status" -eq 0 ]
+    [ -e "$T/active" ]
+}
