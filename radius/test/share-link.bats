@@ -195,6 +195,7 @@ if func == "get_share_link":
         rows.append(dict(ssid=sid2, link_name=name, filename=path, expire_time=expiry,
                          download_link=host2, access_code=code, option=option))
         links.append(dict(ssid=sid2, filename=path, link_url=host2))
+        (nas / "second-ssid").write_text(sid2)
     db.write_text(json.dumps(rows, ensure_ascii=False))
     if (nas / "url-of-existing").exists():
         host = links[0]["link_url"] = rows[0]["download_link"]
@@ -239,7 +240,9 @@ if func == "get_share_list":
     respond(dict(total=len(rows), datas=rows[start:start + limit]))
 if func == "delete_share":
     (nas / "deleted").touch()
-    if not (nas / "delete-ignored").exists():
+    if not (nas / "delete-ignored").exists() and not (
+            (nas / "delete-ignored-second").exists()
+            and params["ssids"] == (nas / "second-ssid").read_text()):
         db.write_text(json.dumps([r for r in rows if r["ssid"] != params["ssids"]]))
     respond({"status": 1})
 sys.exit(22)
@@ -577,15 +580,15 @@ EOF
     [[ "$output" != *password-file* ]]
 }
 
-@test "密碼檔權限不是 600 或 400 時不連線" {
-    for mode in 644 640 604 700; do
+@test "密碼檔權限不是 600 時不連線" {
+    for mode in 644 640 604 700 400; do
         chmod "$mode" "$T/password"
         run share create 王小明
         [ "$status" -ne 0 ]
-        [[ "$output" == *"密碼檔權限必須是 600 或 400"* ]]
+        [[ "$output" == *"密碼檔權限必須是 600"* ]]
         [ ! -e "$T/log/ssh" ]
     done
-    chmod 400 "$T/password"
+    chmod 600 "$T/password"
     create_one
 }
 
@@ -920,4 +923,17 @@ PY
     ln -s "$T/password" "$T/password-link"
     sed -i "s|^NAS_PW_FILE=.*|NAS_PW_FILE=$T/password-link|" "$T/conf"
     create_one
+}
+
+@test "頂層 ssid 缺少且只撤回部分連結時，撤回成功的送 rolledback、其餘送 unconfirmed" {
+    touch "$N/top-ssid-missing" "$N/two-new-links" "$N/delete-ignored-second"
+    run share create 王小明
+    [ "$status" -ne 0 ]
+    second=$(cat "$N/second-ssid")
+    first=$(grep -oE 'ssids=[0-9a-f]{32}' "$REQ" | cut -d= -f2 | grep -vx "$second" | head -n1)
+    [ -n "$first" ]
+    wait_syslog 2
+    grep -E "create to=王小明 ssid=$first expire=[^ ]+ status=rolledback by=$USER\$" "$T/syslog"
+    grep -E "create to=王小明 ssid=$second expire=[^ ]+ status=unconfirmed by=$USER\$" "$T/syslog"
+    [ ! -s "$DB" ]
 }
