@@ -925,9 +925,9 @@ stub_early_systemd_exit() {
             *SSH_CONNECTION*) echo 192.0.2.160 ;;
             *mktemp*) echo /tmp/onboard.rd ;;
             *"sudo bash"*) exit 1 ;;
+            *"tail -n"*) echo remote-log-line; exit 0 ;;
             *"systemctl show -p ActiveState --value onboard-t592"*) [ -n "$UNIT_STATE" ] || exit 1; echo "$UNIT_STATE"; echo "$UNIT_EXEC"; exit 0 ;;
             *"test -r /var/log/onboard/t592.log"*) exit 0 ;;
-            *"tail -n"*) echo remote-log-line; exit 0 ;;
             *"cat /var/log/onboard/t592.rc"*) echo 0; exit 0 ;;
         esac
     done; [ -t 0 ] || cat >/dev/null'
