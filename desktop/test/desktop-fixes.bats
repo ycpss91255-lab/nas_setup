@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 
 export DROPIN=etc/systemd/user/xdg-document-portal.service.d/10-killmode.conf
+export NOTIFIER=etc/systemd/user/snap.firmware-updater.firmware-notifier
 MASK=/etc/systemd/user/spice-vdagent.service
 
 setup() {
@@ -25,7 +26,11 @@ echo "$*" >> "$S/systemctl.log"
 u=/etc/systemd/user/spice-vdagent.service
 case "$*" in
     'reload user@*.service')
-        if cmp -s "/repo/desktop/files/$DROPIN" "/$DROPIN"; then touch "$S/dropin-ready"; fi
+        for f in "$DROPIN" "$NOTIFIER".{service,timer}.d/10-skip-greeter.conf; do
+            [ -f "/${f%.d/*}" ] || continue
+            cmp -s "/repo/desktop/files/$f" "/$f" || exit 1
+        done
+        touch "$S/dropin-ready"
         exit "${RELOAD_STATUS:-0}" ;;
     --version) echo "systemd 255 (255)" ;;
     "--global mask"*) ln -sf /dev/null "$u" ;;
@@ -34,7 +39,11 @@ esac
 F
 }
 
-teardown() { rm -rf "$S" "/$(dirname "$DROPIN")" "$MASK" /etc/systemd/user/xdg-document-portal.service /usr/lib/systemd/user/spice-vdagent.service /etc/X11/default-display-manager /var/lib/nas-desktop-fixes; }
+teardown() {
+    rm -rf "$S" "/$(dirname "$DROPIN")" "$MASK" /etc/systemd/user/xdg-document-portal.service /usr/lib/systemd/user/spice-vdagent.service /etc/X11/default-display-manager /var/lib/nas-desktop-fixes
+    rm -rf "/$NOTIFIER".{service,timer}{,.d}
+    rm -f /etc/apparmor.d/{,local/}fusermount3
+}
 
 fake() { { echo '#!/bin/bash'; cat; } > "$S/bin/$1"; chmod +x "$S/bin/$1"; }
 
@@ -93,14 +102,28 @@ masked() { [ "$(readlink "$MASK")" = /dev/null ]; }
 
 @test "安裝:寫入 drop-in 後重新載入執行中的 user manager" {
     desktop_machine
-    touch /etc/systemd/user/xdg-document-portal.service
+    touch /etc/systemd/user/xdg-document-portal.service "/$NOTIFIER".{service,timer}
     bash /repo/desktop/install-desktop-fixes.sh here
     grep -Fx 'reload user@*.service' "$S/systemctl.log"
     [ -f "$S/dropin-ready" ]
 }
 
+@test "安裝:只套用 AppArmor 時不重新載入 user manager" {
+    desktop_machine
+    rm /usr/lib/systemd/user/spice-vdagent.service
+    mkdir -p /etc/apparmor.d
+    echo 'include if exists <local/fusermount3>' > /etc/apparmor.d/fusermount3
+    fake apparmor_parser <<< 'exit 0'
+    > "$S/systemctl.log"
+    bash /repo/desktop/install-desktop-fixes.sh here
+    [ -f /etc/apparmor.d/local/fusermount3 ]
+    run grep '^reload ' "$S/systemctl.log"
+    [ "$status" -eq 1 ]
+}
+
 @test "安裝:再次執行時沒有要套用的項目就不重新載入" {
     desktop_machine
+    touch /etc/systemd/user/xdg-document-portal.service
     bash /repo/desktop/install-desktop-fixes.sh here
     > "$S/systemctl.log"
     bash /repo/desktop/install-desktop-fixes.sh here
@@ -111,6 +134,7 @@ masked() { [ "$(readlink "$MASK")" = /dev/null ]; }
 @test "安裝:重新載入 user manager 失敗只顯示警告" {
     desktop_machine
     export RELOAD_STATUS=1
+    touch "/$NOTIFIER".{service,timer}
     run bash /repo/desktop/install-desktop-fixes.sh here
     echo "$output"
     [ "$status" -eq 0 ]
