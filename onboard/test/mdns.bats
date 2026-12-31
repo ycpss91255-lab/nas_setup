@@ -56,6 +56,7 @@ ready() { printf 'avahi-daemon\nlibnss-mdns\n' > "$T/pkgs"; touch "$T/enabled" "
     touch "$T/apt-fail"
     run m here
     [ "$status" -ne 0 ]
+    [[ "$output" == *"apt-get update 失敗"* ]]
     if calls | grep -q 'systemctl .*enable'; then false; fi
 }
 
@@ -87,13 +88,26 @@ ready() { printf 'avahi-daemon\nlibnss-mdns\n' > "$T/pkgs"; touch "$T/enabled" "
 @test "mdns:check 沒有安裝或沒有啟用時失敗" {
     run m check
     [ "$status" -ne 0 ]
+    [[ "$output" == *"未安裝"* ]]
     ready
     rm -f "$T/active"
     run m check
     [ "$status" -ne 0 ]
+    [[ "$output" == *"未啟用或未執行"* ]]
 }
 
 @test "mdns:不認得的子指令顯示用法並失敗" {
     run m bogus
     [ "$status" -ne 0 ]
+    [[ "$output" == *"用法"* ]]
+}
+
+@test "mdns:在執行但沒有 enabled、廣播舊名稱時也重啟" {
+    ready
+    rm -f "$T/enabled"
+    echo old-name > "$T/avahi-name"
+    run m here
+    echo "$output"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'systemctl .*restart avahi-daemon'
 }
