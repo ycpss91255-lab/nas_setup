@@ -7,6 +7,7 @@
   - [密碼](#密碼)
 - [逐步處理](#逐步處理)
   - [網路與 NFS](#網路與-nfs)
+  - [網路改用 DHCP (`network-dhcp.sh`)](#網路改用-dhcp-network-dhcpsh)
   - [主機設定與續跑](#主機設定與續跑)
   - [APT 自動更新](#apt-自動更新)
   - [mDNS](#mdns)
@@ -130,6 +131,24 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 ```bash
 bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 ```
+
+### 網路改用 DHCP (`network-dhcp.sh`)
+
+這一步還沒接進 [onboard.sh](onboard.sh)。**只在新機器前面或排好維護時間時執行**，IP 可能改變，SSH 可能中斷。
+
+[network-dhcp.sh](network-dhcp.sh) 只保留指定有線網卡的 DHCP 設定。它會取代所有 netplan YAML，移除舊固定 IP 和 NetworkManager 的有線、Wi-Fi 連線設定，必要時停用 cloud-init 網路設定。遇到橋接、綁定、VLAN、VPN 等特殊網路會列出檔名並停止。
+
+在新機器的 `onboard/` 目錄先預演，確認清單後再套用。省略 `--iface` 時使用預設路由的網卡，省略 `--nas` 時不檢查 NAS。透過 SSH 操作時，SSH 必須走同一張網卡，否則停止。
+
+```bash
+sudo bash network-dhcp.sh here --iface eno1 --nas nas.local --dry-run
+sudo bash network-dhcp.sh here --iface eno1 --nas nas.local
+sudo bash network-dhcp.sh check --iface eno1
+```
+
+背景套用失敗或連線檢查逾時會自動還原。等 `/var/log/nas-network-dhcp.log` 出現 `OK` 再跑 `check`。
+
+手動還原時，先在主控台確認背景服務已結束。用同一次的 `YYYYMMDD-HHMMSS` 找到 `/etc/netplan.bak-時間戳` 和 `/etc/NetworkManager/system-connections.bak-時間戳`。將原目錄移到旁邊，再用 `sudo cp -a` 把各備份複製回原路徑。只有 `/etc/cloud/nas-network-added-時間戳` 存在時，才刪除 `/etc/cloud/cloud.cfg.d/99-nas-disable-network.cfg`。若 NetworkManager 正在執行，先跑 `sudo nmcli connection reload`，最後跑 `sudo netplan apply`。
 
 ### 主機設定與續跑
 
