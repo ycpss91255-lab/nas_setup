@@ -47,6 +47,7 @@ restore() {
         active="$(state_get active)"
         apt-get update -q
         DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold install -y tailscale
+        rm -f "$DEFAULTS.dpkg-dist"
         systemctl "$enabled" tailscaled
         systemctl "$active" tailscaled
         log "節點金鑰無法還原,請執行 sudo tailscale up 重新認證並加入網路。"
