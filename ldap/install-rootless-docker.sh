@@ -525,17 +525,25 @@ EOF
 
 linger_boot_main() {
     local n=0 f name uid left
+    local -A tries=()
     while :; do
         left=()
         for f in "$LINGER_DIR"/*; do
             [ -e "$f" ] || continue
             name="${f##*/}"
+            ! grep -qxF "$name" "$NO_LINGER" 2>/dev/null || continue
             uid="$(id -u "$name" 2>/dev/null)" && [ "$(id -nu "$name" 2>/dev/null)" = "$name" ] || { left+=("$name"); continue; }
             in_range "$uid" || continue
             ! systemctl is-active --quiet "user@${uid}.service" || continue
+            if [ "${tries[$name]:-0}" -ge 5 ]; then
+                [ "${tries[$name]}" -gt 5 ] || log "${name}:試了 5 次還是沒有啟動,不再試"
+                tries[$name]=6
+                continue
+            fi
             left+=("$name")
             lock_linger || continue
-            [ ! -e "$f" ] || loginctl enable-linger "$name" 8>&- || true
+            tries[$name]=$((${tries[$name]:-0} + 1))
+            [ ! -e "$f" ] || grep -qxF "$name" "$NO_LINGER" 2>/dev/null || loginctl enable-linger "$name" 8>&- || true
             exec 8>&-
         done
         [ ${#left[@]} -gt 0 ] || return 0
