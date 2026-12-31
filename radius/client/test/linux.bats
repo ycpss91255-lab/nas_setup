@@ -388,12 +388,12 @@ check_delete_failure() {
 
 @test "重跑時刪除舊連線遇到其他錯誤，顯示 nmcli 的 Error 行且不提 SSH" {
     check_delete_failure "Failed to delete connection: Device busy"
-    [[ "$output" == *"Error: Failed to delete connection: Device busy"*"Fix the problem and run this script again"* && "$output" != *SSH* ]]
+    [[ "$output" == *"Fix the problem and run this script again"*"Error: Failed to delete connection: Device busy"* && "$output" != *SSH* ]]
 }
 
 @test "重跑時刪除舊連線遇到其他錯誤，--lang zh 說明原因與下一步" {
     check_delete_failure "Failed to delete connection: Device busy" --lang zh
-    [[ "$output" == *舊連線沒有刪除*"Error: Failed to delete connection: Device busy"*請排除問題後重跑這個腳本* && "$output" != *SSH* ]]
+    [[ "$output" == *舊連線沒有刪除*請排除問題後重跑這個腳本*"Error: Failed to delete connection: Device busy"* && "$output" != *SSH* ]]
 }
 
 @test "同名但不是這個腳本建立的連線不動，停止，也不寫 CA" {

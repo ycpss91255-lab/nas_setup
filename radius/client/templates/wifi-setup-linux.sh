@@ -117,7 +117,7 @@ delete_own() {
                 die "You don't have permission to delete a network connection. The old connection was not deleted. Log in to the desktop on this computer, open a terminal and run this script again without SSH." "沒有權限刪除網路連線，舊連線沒有刪除。請在這台電腦的桌面登入後，開終端機重跑，不要從 SSH 執行。" ;;
         esac
         error="$(grep -m1 '^Error:' <<< "$detail" || true)"
-        die "The old connection was not deleted. ${error:+$error. }Fix the problem and run this script again." "舊連線沒有刪除。${error:+$error。}請排除問題後重跑這個腳本。"
+        die "The old connection was not deleted. Fix the problem and run this script again. $error" "舊連線沒有刪除，請排除問題後重跑這個腳本。$error"
     fi
     say "Deleted old connection '$CON_NAME'" "已刪除舊的連線「$CON_NAME」"
 }
