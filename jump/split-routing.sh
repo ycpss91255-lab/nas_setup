@@ -34,6 +34,7 @@ TXT
 . "$JUMP_DIR/split.sh"
 . "$JUMP_DIR/corp-route.sh"
 . "$JUMP_DIR/uplink.sh"
+. "$JUMP_DIR/corp-dns.sh"
 
 neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
 
@@ -44,13 +45,6 @@ render_sshd() {
     printf 'Match all\n    AllowTcpForwarding no\n    AllowStreamLocalForwarding no\n    AllowAgentForwarding no\n    PermitTunnel no\n    X11Forwarding no\n'
 }
 
-render_dns() {
-    local d
-    printf 'no-resolv\n'
-    is_none "$NAS_IP" || printf 'server=%s\n' "$NAS_IP"
-    while read -r d; do printf 'server=/%s/%s\nnftset=/%s/4#inet#lab_egress#corp_dyn\n' "$d" "$CORP_DNS" "$d"; done < <(split "$CORP_DOMAIN")
-}
-
 render_all() {
     local dir="$1"
     mkdir -p "$dir"
@@ -58,7 +52,7 @@ render_all() {
     guard_render "$dir"
     split_render "$dir" "${2:-}"
     corp_route_render "$dir"
-    render_dns > "$dir/corp-dns.conf"
+    corp_dns_render "$dir"
     is_none "$ADMIN_USER" || render_sshd > "$dir/sshd-50-$ADMIN_USER.conf"
     egress_render_units "$dir"
     guard_render_units "$dir"
@@ -97,12 +91,7 @@ on_fail() { apply_failed "$@"; }
 post_checks() {
     uplink_post_check
     corp_route_post_check
-    local i dns_ok=0
-    for i in $(seq 0 "$DNS_WAIT"); do
-        if resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" && resolvectl status "$UPLINK_IF" 2>/dev/null | grep_q "Default Route: yes"; then dns_ok=1; break; fi
-        [ "$i" -lt "$DNS_WAIT" ] && sleep 1
-    done
-    [ "$dns_ok" -eq 1 ] || apply_failed "$CORP_IF 仍是預設 DNS 路由,或 $UPLINK_IF 不是(等了 ${DNS_WAIT} 秒)"
+    corp_dns_wait
     corp_route_domain_check
 }
 
@@ -174,7 +163,7 @@ cmd_here() {
     post_checks
     ( split_load ) || apply_failed "載入 lab_split 失敗"
     split_start "$lab"
-    put "$tmp/corp-dns.conf" "$DNS_FILE" 0644
+    corp_dns_install "$tmp"
     is_none "$ADMIN_USER" || install_sshd "$tmp/sshd-50-$ADMIN_USER.conf"
     trap - ERR
     split_reup
@@ -237,7 +226,7 @@ cmd_check() {
     uplink_check_route
     split_check_forward
     corp_route_check
-    resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" && ok "$CORP_IF 不是預設 DNS" || ng "$CORP_IF 是預設 DNS"
+    corp_dns_check
     uplink_check_dns
     return "$RC"
 }
