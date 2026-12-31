@@ -46,20 +46,21 @@ class WelcomeTest(unittest.TestCase):
         return self.app.run(state_dir=self.directory, listen=listen, send=self.send,
                            report_err=self.error, sleep=Mock(), max_attempts=3)
 
-    def test_baseline_saved_only_at_refresh_done(self):
+    def test_baseline_marks_all_existing_accounts_at_refresh_done(self):
         other = str(uuid4())
+        empty = str(uuid4())
 
         def initial(sync):
             entry(sync, self.key, self.address)
-            entry(sync, str(uuid4()), "")
+            entry(sync, empty, "")
             entry(sync, other, uid="other")
             self.assertFalse(self.state.exists())
             sync.syncrepl_refreshdone()
-            self.assertEqual(self.keys(), {self.key})
-            self.send.assert_not_called()
+            self.assertEqual(self.keys(), {self.key, empty, other})
             entry(sync, other, self.address, uid="other")
-            self.send.assert_called_once_with(self.address, "other", "other")
-            self.assertEqual(self.keys(), {self.key, other})
+            entry(sync, empty, self.address)
+            self.send.assert_not_called()
+            self.assertEqual(self.keys(), {self.key, empty, other})
 
         self.assertEqual(self.consume(initial), 0)
         self.error.assert_not_called()
