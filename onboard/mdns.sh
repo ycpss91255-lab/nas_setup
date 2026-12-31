@@ -28,7 +28,6 @@ case "$cmd" in
 esac
 
 missing=()
-started=0
 for p in "${PKGS[@]}"; do
     installed "$p" || missing+=("$p")
 done
@@ -42,15 +41,10 @@ fi
 if ! systemctl is-enabled --quiet avahi-daemon || ! systemctl is-active --quiet avahi-daemon; then
     [ "$cmd" = here ] || die "avahi-daemon 未啟用或未執行"
     systemctl enable --now avahi-daemon || die "啟用 avahi-daemon 失敗"
-    started=1
 fi
 
 host="$(hostname)" || die "無法取得主機名"
 host="${host%%.*}"
-if [ "$started" -eq 1 ]; then
-    log "mDNS 已就緒:$host.local"
-    exit 0
-fi
 reply="$(busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostName)" || die "無法取得 Avahi 廣播名稱"
 [[ "$reply" =~ ^s\ \"([^\"]+)\"$ ]] || die "無法解析 Avahi 廣播名稱:$reply"
 name="${BASH_REMATCH[1]}"
