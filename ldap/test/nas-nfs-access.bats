@@ -100,8 +100,8 @@ case "$url" in
         s="${P[sharename]}"
         { for k in "${!P[@]}"; do printf '%s=%s\n' "$k" "${P[$k]}"; done; } | sort > "$N/$s.set"
         echo "$s" >> "$N/sets"
-        if [ "$s" = "$(cat "$N/curl-fail-set" 2>/dev/null)" ]; then printf '<QDocRoot><Result><![CDATA[0]]></Result>'; exit 18; fi
         printf 'UVRT:UVRTRA==' > "$N/$s.acl"
+        if [ "$s" = "$(cat "$N/curl-fail-set" 2>/dev/null)" ]; then printf '<QDocRoot><Result><![CDATA[0]]></Result>'; exit 18; fi
         if [ ! -e "$N/ignore-set" ]; then
             f="$N/$s.xml"; x="$(cat "$f")"
             for k in allowIp permission squash_option auth_sys krb5 krb5i krb5p; do
@@ -292,6 +292,17 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$SECONDS" -lt 20 ]
+}
+
+@test "nas-nfs-access:寫回的內容太長時在改任何資料夾之前停止" {
+    big="$(for i in $(seq 1 3000); do printf '198.51.%d.%d,' $((i / 250)) $((i % 250 + 1)); done)"
+    nfs_xml lab-share TRUE "${big%,}"
+    run_s add --ip 192.0.2.25
+    echo "${output:0:600}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"lab-share"*"太長"* ]]
+    [ ! -e "$T/nas/sets" ]
+    no grep -q 'rootacl' "$T/log/calls"
 }
 
 @test "nas-nfs-access:不接受 --otp,不連線" {
