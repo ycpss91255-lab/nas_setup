@@ -77,6 +77,9 @@ set_allow() {
     cmp -s "$tmp" "$AVAHI_CONF" || rc=$?
     [ "$rc" -le 1 ] || { rm -f "$tmp"; die "無法比對 $AVAHI_CONF"; }
     [ "$rc" -eq 1 ] || { rm -f "$tmp"; return 1; }
+    if ! { mkdir -p "$(dirname "$PENDING")" && : > "$PENDING"; }; then
+        rm -f "$tmp"; die "無法寫入 $PENDING"
+    fi
     if ! { chmod --reference="$AVAHI_CONF" "$tmp" && chown --reference="$AVAHI_CONF" "$tmp" && mv -f "$tmp" "$AVAHI_CONF"; }; then
         rm -f "$tmp"; die "無法寫入 $AVAHI_CONF"
     fi
@@ -84,7 +87,6 @@ set_allow() {
     return 0
 }
 
-mark_pending() { mkdir -p "$(dirname "$PENDING")" && : > "$PENDING" || die "無法寫入 $PENDING"; }
 
 current_allow() {
     awk '/^\[/ { sec = ($0 == "[server]"); next } sec && /^[[:space:]]*allow-interfaces[[:space:]]*=/ { gsub(/[[:space:]]/, ""); print }' "$AVAHI_CONF" 2>/dev/null || true
@@ -94,10 +96,12 @@ has_mdns() { grep_q -e "$MDNS_MAC4" -e "$MDNS_MAC6" <<< "$1"; }
 
 on_exit() {
     [ "$?" -ne 0 ] || return 0
-    if any_masked; then
+    if systemctl is-active -q avahi-daemon.service; then
+        echo "錯誤:here 沒有完成，avahi-daemon 仍在執行，可能還在所有網卡廣播，修正後重跑 here" >&2
+    elif any_masked; then
         echo "錯誤:avahi-daemon 已停止並保持遮蔽(不會廣播),修正後重跑 here" >&2
     else
-        echo "錯誤:here 沒有完成，修正後重跑 here" >&2
+        echo "錯誤:here 沒有完成，avahi-daemon 沒有執行，修正後重跑 here" >&2
     fi
 }
 
@@ -114,9 +118,13 @@ cmd_here() {
         DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-upgrade -o Dpkg::Options::=--force-confold "${missing[@]}" </dev/null \
             || die "安裝 ${missing[*]} 失敗"
     fi
-    if set_allow "$lab"; then mark_pending; fi
+    set_allow "$lab" || true
     for u in "${UNITS[@]}"; do
-        if masked "$u"; then systemctl unmask "$u"; fi
+        case "$(systemctl is-enabled "$u" 2>/dev/null || true)" in
+            masked) systemctl unmask "$u" ;;
+            masked-runtime) systemctl unmask --runtime "$u" ;;
+        esac
+        ! masked "$u" || die "$u 仍被遮蔽"
     done
     if ! systemctl is-active -q avahi-daemon.service; then
         systemctl enable --now avahi-daemon.service
@@ -161,10 +169,10 @@ cmd_check() {
 cmd_remove() {
     [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -f "$AVAHI_CONF" ] || { log "沒有 $AVAHI_CONF,不用移除"; return 0; }
-    if set_allow ""; then mark_pending; fi
+    set_allow "" || true
     [ ! -e "$PENDING" ] || systemctl try-restart avahi-daemon.service
     rm -f "$PENDING"
-    log "已移除 allow-interfaces,avahi 會在所有網卡廣播"
+    log "已移除 allow-interfaces;avahi-daemon 執行時會在所有網卡廣播"
 }
 
 CONFIG=""
