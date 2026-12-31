@@ -712,7 +712,7 @@ hostkey_check() {
     [ -n "$hn" ] && [ -n "$kh" ] || die "讀不到 ${target} 的 ssh 設定(hostname、userknownhostsfile)"
     kh="$(home_path "$kh")"; name="$hn"; [ "${port:-22}" = 22 ] || name="[${hn}]:${port}"; [ -z "$alias" ] || name="$alias"
     local pin="$WORK/hostkey" hka="${alias:-$hn}"
-    HK_OPTS=(-o "HostKeyAlias=$hka" -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes)
+    HK_OPTS=(-o "HostKeyAlias=$hka" -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no)
     if [ -f "$kh" ] && known="$(ssh-keygen -F "$name" -f "$kh" 2>/dev/null | grep -v '^#')" && [ -n "$known" ]; then
         while read -r h t k; do
             [ -n "${k:-}" ] || continue
@@ -786,7 +786,7 @@ remote_main() {
     load_config
     plan_steps
     check_bind_file
-    [ -z "$REMOVE" ] || [ "$REMOVE" = "$LOGIN" ] || die "--remove-account 只能是 --login 的帳號(${LOGIN:-沒給 --login}):$REMOVE"
+    [ -z "$REMOVE" ] || [ -z "$LOGIN" ] || [ "$REMOVE" = "$LOGIN" ] || die "--remove-account 只能是 --login 的帳號(${LOGIN:-沒給 --login}):$REMOVE"
     local admin key login has_ldap=0 has_verify=0 st
     for st in "${todo[@]}"; do
         [ "$st" != ldap ] || has_ldap=1

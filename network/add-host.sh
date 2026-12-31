@@ -659,8 +659,8 @@ check_list() {
 wait_dns() {
     local want="$1" ip="$2" i a a2 r st
     for ((i=0; i<=WAITS; i++)); do
-        a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | head -n1 || true)"
-        a2="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$WNAME" A 2>/dev/null | head -n1 || true)"
+        a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | sort -u | paste -sd, - || true)"
+        a2="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$WNAME" A 2>/dev/null | sort -u | paste -sd, - || true)"
         r=""; [ -z "$ip" ] || r="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$ip" 2>/dev/null || true)"
         if [ "$want" = present ]; then
             [ "$a" = "$ip" ] && [ "$a2" = "$ip" ] && grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN、$WNAME -> $ip,$ip -> $FQDN"; return 0; }
