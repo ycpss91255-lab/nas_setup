@@ -17,6 +17,10 @@ setup() {
 INSTALL_DIR=$target
 OUTAGE_DIR=$outage
 ROUTER_PASSWORD_FILE=$S/router-password
+ROUTER_URL=https://192.0.2.1
+ROUTER_USER=admin
+PING_TARGETS="192.0.2.3 192.0.2.4"
+SYSLOG_HOST=192.0.2.2
 EOF
     cat > "$S/bin/ssh" <<'EOF'
 #!/bin/bash
@@ -85,6 +89,22 @@ deploy_action() {
     cmp "$S/original" "$cron"
     [ ! -e "$S/loaded" ]
     [ ! -e "$target" ]
+}
+
+@test "必要欄位空白時安裝失敗，排程不變" {
+    cp "$S/conf" "$S/conf.orig"
+    for key in PING_TARGETS SYSLOG_HOST ROUTER_URL ROUTER_USER; do
+        for value in '' '""'; do
+            grep -v "^$key=" "$S/conf.orig" > "$S/conf"
+            echo "$key=$value" >> "$S/conf"
+            deploy_action install
+            [ "$status" -ne 0 ]
+            [[ $output == *"$key"* ]]
+            [ ! -e "$S/stdin" ]
+            cmp "$S/original" "$cron"
+            [ ! -e "$target" ]
+        done
+    done
 }
 
 @test "移除排程及安裝目錄，保留斷線存證" {

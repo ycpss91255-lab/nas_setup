@@ -15,14 +15,15 @@ setup() {
     echo 'dummy password!' > "$S/password"
     : > "$S/curl.log"
     : > "$S/syslog.log"
+    closed=$(free_port)
     cat > "$S/conf" <<EOF
 INSTALL_DIR=$S/install
 ROUTER_URL=https://192.0.2.1
 ROUTER_USER=admin
 ROUTER_PASSWORD_FILE=$S/password
 PING_TARGETS="1.1.1.1 8.8.8.8"
-SYSLOG_HOST=
-SYSLOG_PORT=514
+SYSLOG_HOST=127.0.0.1
+SYSLOG_PORT=$closed
 OUTAGE_DIR=$S/outage
 CHECK_INTERVAL=15
 CHECKS_PER_RUN=1
@@ -61,7 +62,6 @@ while (( $# )); do
     esac
 done
 printf '%s %s\n' "$level" "$*" >> "$S/syslog.log"
-if [[ $level == local0.err ]]; then cp "$S/install/state/state" "$S/state-at-mail"; fi
 EOF
     cat > "$S/bin/curl" <<'EOF'
 #!/bin/bash
@@ -112,7 +112,7 @@ case $url in
 esac
 EOF
     cat > "$S/listen.py" <<'EOF'
-import os, socket, sys, time
+import os, shutil, socket, sys, time
 mode, portfile, out, port = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -141,6 +141,8 @@ while True:
             break
         data += chunk
     c.close()
+    if b"<131>" in data:
+        shutil.copy(os.environ["S"] + "/install/state/state", os.environ["S"] + "/state-at-mail")
     with open(out, "ab") as f:
         f.write(data)
 EOF
@@ -191,11 +193,29 @@ calls() {
     [ "$(grep -c "^argv .*/$1" "$S/curl.log")" -eq "$2" ]
 }
 
+sent() {
+    if [ -e "$S/received" ]; then grep -c '^<131>' "$S/received" || :; else echo 0; fi
+}
+
 errors() {
-    [ "$(grep -c '^local0.err ' "$S/syslog.log")" -eq "$1" ]
-    if [ "$#" -gt 1 ]; then
-        grep -Fx "local0.err $2" "$S/syslog.log"
+    for _ in $(seq 30); do
+        [ "$(sent)" -lt "$1" ] || break
+        command -p sleep 0.1
+    done
+    [ "$(sent)" -eq "$1" ]
+    run grep -c '^local0.err ' "$S/syslog.log"
+    [ "$output" -eq 0 ]
+    if [ "$1" -eq 0 ]; then
+        [ ! -e "$S/install/state/pending-mail" ] || [ -e "$S/listener.pid" ]
     fi
+    if [ "$#" -gt 1 ]; then
+        grep '^<131>' "$S/received" | grep -F "sim-watchdog: $2"
+    fi
+}
+
+mail_listener() {
+    listen record
+    use_syslog "$port"
 }
 
 mail() {
@@ -269,7 +289,7 @@ exit 1
 EOF
     run_at 0
     mapfile -t starts < "$S/check-start.log"
-    mapfile -t waits < "$S/sleep.log"
+    mapfile -t waits < <(grep -vx 2 "$S/sleep.log")
     [ "${#starts[@]}" -eq 2 ]
     [ "${#waits[@]}" -eq 1 ]
     gap=$((starts[1] - starts[0] + waits[0]))
@@ -277,6 +297,7 @@ EOF
 }
 
 @test "重開後恢復，連續兩次正常才寄一封信，含發生、恢復時間與處理次數" {
+    mail_listener
     through 390
     calls Reboot 2
     errors 0
@@ -303,6 +324,7 @@ EOF
 }
 
 @test "一次事件只寄 1 封：登入被拒、多次重開、達上限與中途短暫恢復都不寄信" {
+    mail_listener
     echo fail > "$S/login"
     through 600
     calls UserLogin 1
@@ -323,6 +345,7 @@ EOF
 }
 
 @test "跨事件共用每小時 3 次上限，每個事件各寄一封" {
+    mail_listener
     for i in 1 2 3; do
         echo down > "$S/net"
         through $((t + 75))
@@ -393,6 +416,7 @@ EOF
 }
 
 @test "重開後路由器暫時 ping 不到，事件仍保留並在恢復時寄信" {
+    mail_listener
     through 75
     calls Reboot 1
     touch "$S/router-down"
@@ -426,6 +450,7 @@ EOF
 }
 
 @test "上次執行超過 180 秒，已成立的事件保留開始時間與處理次數" {
+    mail_listener
     printf 'last_tick=%s\ndown_since=%s\nconfirmed=1\nhandled=2\nattempts=%s,%s\n' \
         "$((start - 181))" "$((start - 600))" "$((start - 600))" "$((start - 300))" > "$state"
     run_at 0
@@ -466,7 +491,7 @@ EOF
     through 600
     [ "$(grep -c '^<131>' "$S/received")" -eq 1 ]
     grep '^<131>' "$S/received" | grep -F "sim-watchdog: $(mail 0 90 1)"
-    errors 0
+    errors 1
 }
 
 @test "Syslog 收不到恢復信時保留待寄並清除事件，收得到後只補寄 1 封" {
@@ -479,7 +504,8 @@ EOF
     grep -Fx 'confirmed=0' "$state"
     grep -Fx 'down_since=' "$state"
     [ -s "$S/install/state/pending-mail" ]
-    errors 0
+    run grep -c '^local0.err ' "$S/syslog.log"
+    [ "$output" -eq 0 ]
     listen record "$p"
     through 135
     [ "$(grep -c '^<131>' "$S/received")" -eq 1 ]
@@ -489,8 +515,7 @@ EOF
     through 150
     echo up > "$S/net"
     through 300
-    [ "$(grep -c '^<131>' "$S/received")" -eq 1 ]
-    errors 0
+    errors 1
 }
 
 @test "每小時上限以實際送出重開的時間計算" {
@@ -533,6 +558,7 @@ EOF
 }
 
 @test "送出恢復信前已把清除後的事件存檔，中斷後不會重寄" {
+    mail_listener
     through 75
     echo up > "$S/net"
     through 105
@@ -550,4 +576,37 @@ EOF
     grep -F -- '--data @-' "$S/args"
     grep '^stdin ' "$S/curl.log" | grep -F "\"Input_Passwd\":\"$encoded\""
     [ "$(grep -Fc -e "$password" -e "$encoded" "$S/args")" -eq 0 ]
+}
+
+@test "PING_TARGETS 空白時拒絕執行並記錄，路由器正常也不重開" {
+    sed -i 's/^PING_TARGETS=.*/PING_TARGETS=""/' "$S/conf"
+    echo up > "$S/net"
+    passed=0
+    while (( t <= 600 )); do
+        run run_at "$t"
+        if [ "$status" -eq 0 ]; then passed=$((passed + 1)); fi
+        t=$((t + 15))
+    done
+    calls Reboot 0
+    calls UserLogin 0
+    [ "$passed" -eq 0 ]
+    grep -F 'local0.notice' "$S/syslog.log" | grep -F PING_TARGETS
+}
+
+@test "SYSLOG_HOST、ROUTER_URL、ROUTER_USER 空白時拒絕執行並記錄，不登入也不重開" {
+    cp "$S/conf" "$S/conf.orig"
+    for key in SYSLOG_HOST ROUTER_URL ROUTER_USER; do
+        sed "s/^$key=.*/$key=/" "$S/conf.orig" > "$S/conf"
+        rm -f "$state"
+        : > "$S/syslog.log"
+        passed=0
+        for t in 0 75 150; do
+            run run_at "$t"
+            if [ "$status" -eq 0 ]; then passed=$((passed + 1)); fi
+        done
+        calls Reboot 0
+        calls UserLogin 0
+        [ "$passed" -eq 0 ]
+        grep -F 'local0.notice' "$S/syslog.log" | grep -F "$key"
+    done
 }
