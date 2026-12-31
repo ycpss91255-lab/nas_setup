@@ -276,7 +276,7 @@ restore_homes() { run bash /repo/ldap/install-home-perms.sh remove --restore-per
     getfacl -cp /home/ldapu | grep -q '^default:user:ldapo:rwx'
 }
 
-@test "還原先移除登入程式,逐筆跳過變動的家目錄,清掉已消失的記錄" {
+@test "還原先移除登入程式,逐筆跳過變動的家目錄,保留已消失的記錄" {
     inst
     login ldapu
     login ldapo
@@ -289,7 +289,7 @@ restore_homes() { run bash /repo/ldap/install-home-perms.sh remove --restore-per
     [ ! -e /usr/local/sbin/nas-home-perms ]
     ! grep -q nas-home-perms /etc/pam.d/common-session || false
     [ -s "$R/6001" ]
-    [ ! -e "$R/6002" ]
+    [ -s "$R/6002" ]
     [ "$(mode /home/ldapa)" = "700 ldapa lab-everyone" ]
     [ "$(mode /home/ldapu)" = "700 ldapu lab-admins-x" ]
     chmod 750 /home/ldapu
