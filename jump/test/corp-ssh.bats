@@ -386,6 +386,33 @@ EOS
     diff "$T/before" <(nft list ruleset)
 }
 
+@test "any 模式 deny 刪除放行規則失敗時保留防偽造規則" {
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=any|' "$R/etc/lab-corp-ssh.conf"
+    "$script" allow
+    export REAL_NFT="$(command -v nft)"
+    export SSH_HANDLE="$(nft -a list chain inet lab_guard input | awk '/comment "corp-ssh"/ {print $NF}')"
+    cat > "$T/bin/nft" <<'EOS'
+#!/bin/bash
+body="$*"
+if [ "$*" = "-f -" ]; then
+    cat > "$T/nft-in"
+    set -- -f "$T/nft-in"
+    body="$(cat "$T/nft-in")"
+fi
+[[ "$body" =~ (^|[[:space:]])delete\ rule.*handle\ $SSH_HANDLE($|[[:space:]]) ]] && exit 1
+exec "$REAL_NFT" "$@"
+EOS
+    chmod +x "$T/bin/nft"
+    run "$script" deny
+    [ "$status" != 0 ]
+    rm "$T/bin/nft"
+    spoof_first
+    nft list chain inet lab_guard input > "$T/input"
+    [ "$(grep -c 'comment "corp-ssh"' "$T/input")" = 1 ]
+    "$script" deny
+    diff "$T/before" <(nft list ruleset)
+}
+
 @test "指定網段模式出現防偽造規則時狀態不一致" {
     "$script" allow
     nft insert rule inet lab_guard input iifname corp0 ip saddr 192.0.2.0/24 drop comment '"corp-antispoof"'
