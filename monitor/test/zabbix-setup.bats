@@ -82,9 +82,9 @@ for name in ('monitoring.dashboard','monitoring.hosts','monitoring.latest_data')
     run_setup
     q "rules=find('role.create', name='Read-only user')[0]['rules']
 mods={m['moduleid']:m['status'] for m in rules['modules']}
-for mid in ('1','2','3','4','7','8','9'):
+for mid in ('1','2','3','4','7','8','9','10','11','12','13','14','15'):
     assert mods.get(mid)=='0', mods
-for mid in ('5','6'):
+for mid in ('5','6','16','17','18'):
     assert mods.get(mid,'1')=='1', mods
 assert rules['modules.default_access']=='1', rules
 assert 'edit_dashboards' in [a['name'] for a in rules['actions'] if a['status']=='1'], rules['actions']"
@@ -97,9 +97,9 @@ assert 'edit_dashboards' in [a['name'] for a in rules['actions'] if a['status']=
     q "assert not find('role.create', name='Read-only user')
 rules=find('role.update', roleid='50')[0]['rules']
 mods={m['moduleid']:m['status'] for m in rules['modules']}
-for mid in ('1','2','3','4','7','8','9'):
+for mid in ('1','2','3','4','7','8','9','10','11','12','13','14','15'):
     assert mods.get(mid)=='0', mods
-for mid in ('5','6'):
+for mid in ('5','6','16','17','18'):
     assert mods.get(mid,'1')=='1', mods"
 }
 
