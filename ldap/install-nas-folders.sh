@@ -578,8 +578,8 @@ install_tool() {
     apt_q update
     apt_q install nfs-common
 
-    write_conf
     write_fstab
+    write_conf
     write_hook
     write_pam
     test_mounts || die "掛載有問題,登入設定已裝好,修好 NAS 端後重新登入即可"
