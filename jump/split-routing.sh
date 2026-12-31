@@ -29,69 +29,7 @@ TXT
 }
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
-
-render_egress() {
-    printf 'table inet lab_egress\ndelete table inet lab_egress\ntable inet lab_egress {\n'
-    nft_set corp_static "$CORP_NETS"
-    printf '\tset corp_dyn {\n\t\ttype ipv4_addr\n\t}\n\n'
-    nft_set old_lab "$OLD_LAB_NETS"
-    cat <<NFT
-	chain mark_pre {
-		type filter hook prerouting priority mangle; policy accept;
-		iifname { "$CORP_IF", "$UPLINK_IF" } return
-		ip daddr @corp_dyn meta mark set $MARK
-	}
-
-	chain mark_out {
-		type route hook output priority mangle; policy accept;
-		ip daddr @corp_dyn meta mark set $MARK
-	}
-
-	chain forward {
-		type filter hook forward priority filter - 20; policy accept;
-		iifname "$UPLINK_IF" ct state established,related accept
-		iifname "$UPLINK_IF" counter drop
-		iifname "$CORP_IF" ct state established,related accept
-		iifname "$CORP_IF" counter drop
-		oifname != "$CORP_IF" return
-		ct direction reply accept
-$(old_rule)
-		ip daddr @corp_static counter accept
-		ip daddr @corp_dyn counter accept
-		meta l4proto tcp counter reject with tcp reset
-		counter reject with icmpx admin-prohibited
-	}
-
-	chain output {
-		type filter hook output priority filter - 20; policy accept;
-		oifname != "$CORP_IF" return
-		ct direction reply accept
-		fib daddr type { broadcast, multicast } accept
-		meta l4proto 58 accept
-		udp sport 68 udp dport 67 accept
-$(old_rule)
-		ip daddr @corp_static counter accept
-		ip daddr @corp_dyn counter accept
-		meta l4proto tcp counter reject with tcp reset
-		counter reject with icmpx admin-prohibited
-	}
-
-	chain postnat {
-		type nat hook postrouting priority srcnat + 10; policy accept;
-		oifname "$CORP_IF" meta mark $MARK masquerade
-	}
-}
-NFT
-}
-
-render_failsafe() {
-    printf 'table inet lab_failsafe\ndelete table inet lab_failsafe\ntable inet lab_failsafe {\n'
-    printf '\tchain forward {\n\t\ttype filter hook forward priority filter - 30; policy accept;\n'
-    printf '\t\toifname "%s" counter drop\n\t}\n\n' "$CORP_IF"
-    printf '\tchain output {\n\t\ttype filter hook output priority filter - 30; policy accept;\n'
-    printf '\t\toifname "%s" udp sport 68 udp dport 67 accept\n' "$CORP_IF"
-    printf '\t\toifname "%s" counter drop\n\t}\n}\n' "$CORP_IF"
-}
+. "$JUMP_DIR/egress.sh"
 
 neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
 
@@ -160,34 +98,6 @@ corp_ipv4() {
 }
 
 render_units() {
-    cat > "$1/lab-egress.service" <<UNIT
-[Unit]
-Description=跳板機公司側只出公司(lab_egress,fail-closed)
-OnFailure=lab-egress-failsafe.service
-DefaultDependencies=no
-After=local-fs.target
-Before=network-pre.target NetworkManager.service lab-split.service
-Wants=network-pre.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f $NFT_DIR/lab-egress.nft
-ExecStop=/usr/sbin/nft delete table inet lab_egress
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-    cat > "$1/lab-egress-failsafe.service" <<UNIT
-[Unit]
-Description=lab_egress 載入失敗時擋住公司側(lab_failsafe)
-DefaultDependencies=no
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c '/usr/sbin/nft -f $NFT_DIR/lab-egress-failsafe.nft || /usr/sbin/ip link set dev $CORP_IF down'
-UNIT
     cat > "$1/lab-guard.service" <<UNIT
 [Unit]
 Description=跳板機入站防護(lab_guard)
@@ -258,13 +168,13 @@ DISP
 render_all() {
     local dir="$1"
     mkdir -p "$dir"
-    render_egress > "$dir/lab-egress.nft"
+    egress_render "$dir"
     render_guard > "$dir/lab-guard.nft"
-    render_failsafe > "$dir/lab-egress-failsafe.nft"
     [ -z "${2:-}" ] || render_split "$2" > "$dir/lab-split.nft"
     render_netplan > "$dir/60-lab-split.yaml"
     render_dns > "$dir/corp-dns.conf"
     is_none "$ADMIN_USER" || render_sshd > "$dir/sshd-50-$ADMIN_USER.conf"
+    egress_render_units "$dir"
     render_units "$dir"
     ! grep -rq '@[A-Z_]*@' "$dir" || die "產生的檔案裡留有佔位"
 }
@@ -427,7 +337,8 @@ cmd_here() {
     tmp="$TMPD"
     render_all "$tmp" "$lab"
     if [ "$(id -u)" -eq 0 ]; then
-        for f in lab-egress.nft lab-egress-failsafe.nft lab-guard.nft lab-split.nft; do nft -c -f "$tmp/$f" || die "$f 沒有通過 nft -c"; done
+        egress_nft_check "$tmp"
+        for f in lab-guard.nft lab-split.nft; do nft -c -f "$tmp/$f" || die "$f 沒有通過 nft -c"; done
     fi
     log "實驗室網卡 $lab,上行 $UPLINK_IF,公司側 $CORP_IF"
     local legacy
@@ -446,10 +357,9 @@ cmd_here() {
     save_state
     install_tree
     put "$CONFIG" "$ETC_CONF" 0600
-    put "$tmp/lab-egress.nft" "$NFT_DIR/lab-egress.nft" 0644
+    egress_install "$tmp"
     put "$tmp/lab-guard.nft" "$NFT_DIR/lab-guard.nft" 0644
-    put "$tmp/lab-egress-failsafe.nft" "$NFT_DIR/lab-egress-failsafe.nft" 0644
-    for f in lab-egress.service lab-egress-failsafe.service lab-guard.service lab-split.service; do put "$tmp/$f" "$UNIT_DIR/$f" 0644; done
+    for f in lab-guard.service lab-split.service; do put "$tmp/$f" "$UNIT_DIR/$f" 0644; done
     put "$tmp/90-lab-split" "$DISPATCHER" 0755
     if [ "$CORP_ADDR" = auto ]; then
         put "$tmp/91-lab-corp-src" "$SRC_DISPATCHER" 0755
@@ -464,14 +374,10 @@ cmd_here() {
     systemctl reset-failed lab-split-rollback.service >/dev/null 2>&1 || true
     log "排 ${ROLLBACK_MIN} 分鐘後自動還原(確認沒問題後執行 confirm 取消)"
     systemd-run --unit=lab-split-rollback --on-active="${ROLLBACK_MIN}min" "$LIB_SCRIPT" remove --config "$ETC_CONF"
-    systemctl enable --now lab-egress.service
-    nft -f "$NFT_DIR/lab-egress.nft"
-    try systemctl stop lab-egress-failsafe.service
-    try systemctl reset-failed lab-egress.service lab-egress-failsafe.service
-    nft list table inet lab_failsafe >/dev/null 2>&1 && nft delete table inet lab_failsafe
+    egress_apply
     systemctl enable --now lab-guard.service
     nft -f "$NFT_DIR/lab-guard.nft"
-    nft list table inet lab_egress >/dev/null
+    egress_assert_loaded
     put "$tmp/60-lab-split.yaml" "$NETPLAN_FILE" 0600
     netplan generate
     nmcli connection reload
@@ -510,15 +416,9 @@ do_remove() {
     try systemctl disable lab-split.service
     try nft delete table inet lab_split
     if [ "$FULL" -eq 1 ]; then
-        try systemctl stop lab-egress.service
-        try systemctl disable lab-egress.service
-        try nft delete table inet lab_egress
-        try nft delete table inet lab_failsafe
-        rm -f "$UNIT_DIR/lab-egress.service" "$NFT_DIR/lab-egress.nft" "$UNIT_DIR/lab-split.service" "$UNIT_DIR/lab-egress-failsafe.service" "$NFT_DIR/lab-egress-failsafe.nft"
-        try systemctl daemon-reload
-    elif ! nft list table inet lab_egress >/dev/null 2>&1 && [ -r "$NFT_DIR/lab-egress.nft" ]; then
-        nft -f "$NFT_DIR/lab-egress.nft" >/dev/null 2>&1 || warn "lab_egress 載入失敗"
-        try systemctl enable lab-egress.service
+        egress_remove_full
+    else
+        egress_keep
     fi
     rm -f "$DNS_FILE" "$DISPATCHER" "$SRC_DISPATCHER" "$RUN_NFT" "$NETPLAN_FILE"
     if [ -n "$bk" ] && [ -d "$bk/netplan" ]; then
@@ -576,7 +476,7 @@ cmd_confirm() {
 
 cmd_check() {
     local lab="" lab_ip="" lab_peer="" corp_probe dns1
-    nft list table inet lab_egress >/dev/null 2>&1 && ok "lab_egress 已載入" || ng "lab_egress 沒有載入"
+    egress_check
     nft list table inet lab_guard >/dev/null 2>&1 && ok "lab_guard 已載入" || ng "lab_guard 沒有載入"
     if lab="$(find_lab_if 2>/dev/null)"; then ok "實驗室網卡 $lab"; else ng "找不到 MAC $LAB_MAC 的網卡"; fi
     if [ -n "$lab" ] && nft list table inet lab_split 2>/dev/null | grep_q "\"$lab\""; then ok "lab_split 用到 $lab"; else ng "lab_split 沒有用到實驗室網卡"; fi
