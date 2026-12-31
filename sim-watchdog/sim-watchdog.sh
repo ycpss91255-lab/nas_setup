@@ -9,6 +9,7 @@ fi
 conf=${2:-$(dirname "$0")/sim-watchdog.conf}
 [[ -r $conf ]] || { echo '無法讀取設定檔' >&2; exit 1; }
 . "$conf"
+SYSLOG_PORT=${SYSLOG_PORT:-514}
 CHECK_INTERVAL=${CHECK_INTERVAL:-15}
 CHECKS_PER_RUN=${CHECKS_PER_RUN:-4}
 DOWN_SECONDS=${DOWN_SECONDS:-75}
@@ -176,7 +177,10 @@ recover() {
         up_checks=$((up_checks + 1))
         (( up_checks >= RECOVER_CHECKS )) || return 0
         msg="Lab uplink was down from $(fmt "$down_since") to $(fmt "$up_since"), SIM router recovery attempts: $handled."
-        printf '%s\n' "$msg" > "$pending.new"
+        {
+            if [[ -f $pending ]]; then cat "$pending"; fi
+            printf '%s\n' "$msg"
+        } > "$pending.new"
         mv -f "$pending.new" "$pending"
         append_event "$msg"
         clear_event
@@ -270,9 +274,13 @@ for ((i = 0; i < CHECKS_PER_RUN; i++)); do
     last_tick=$now
     if online; then
         recover
-        if [[ -f $pending ]] && send err "$(<"$pending")"; then
-            rm -f "$pending"
-        fi
+        while [[ -s $pending ]]; do
+            IFS= read -r msg < "$pending" || [[ -n $msg ]]
+            send err "$msg" || break
+            tail -n +2 "$pending" > "$pending.new"
+            mv -f "$pending.new" "$pending"
+        done
+        if [[ -f $pending && ! -s $pending ]]; then rm -f "$pending"; fi
     else
         outage
     fi
