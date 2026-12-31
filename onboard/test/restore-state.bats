@@ -64,14 +64,11 @@ setup() {
 
 @test "restore-state:複製中途失敗不留下不完整的檔案，重試能保存原檔" {
     echo original > "$root/config"
-    cp() {
-        command cp "$@" || return 1
-        return 1
-    }
-    run state_keep "$root/config"
+    run env STATE_DIR="$STATE_DIR" bash -c '. "$1"
+        cp() { command cp "$@"; return 1; }
+        state_keep "$2"' _ "$BATS_TEST_DIRNAME/../restore-state.sh" "$root/config"
     [ "$status" -ne 0 ]
     [ ! -e "$STATE_DIR/files$root/config" ]
-    unset -f cp
     state_keep "$root/config"
     echo changed > "$root/config"
     state_restore_files
