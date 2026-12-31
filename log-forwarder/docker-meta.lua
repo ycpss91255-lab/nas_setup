@@ -79,7 +79,9 @@ local prefixes = {
     "^%[%d%d%-%a%a%a%-%d%d%d%d %d%d:%d%d:%d%d%]",
     "^%d+:%d%d%d%d%d%d%d%d:%d%d%d%d%d%d%.%d+",
     '^time=[^%s"]+',
+    '^time="[^"]*"',
     '^ts=[^%s"]+',
+    '^ts="[^"]*"',
 }
 
 local markers = {
@@ -174,7 +176,7 @@ local function logfmt_level(s)
             value, i = string.match(s, "^(%S*)()", start)
         end
         if key == "level" then
-            return keyword_levels[string.lower(value)]
+            return keyword_levels[string.lower(string.match(value, "^%a*"))]
         end
     end
 end
@@ -217,6 +219,8 @@ local function severity_of(msg)
         level = json_level(head)
     elseif string.find(head, "^[%w_.-]+=") then
         level = logfmt_level(head)
+    elseif string.find(msg, "^%s*[%w_.-]+=") then
+        level = logfmt_level(msg)
     end
     if level then
         return level
