@@ -1,27 +1,26 @@
-import argparse
 import base64
 import configparser
 import json
 import os
 import pwd
+import random
 import re
-import secrets
 import stat
 import string
 import subprocess
 import sys
 import time
 from itertools import chain
-from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from share_link import ShareLinkError, ShareLinks, base, xml_field
 
 
-PASSWD = Path("/etc/passwd")
-GROUP = Path("/etc/group")
-SMB_CONF = Path("/etc/config/smb.conf")
-ENV = Path("/share/Container/welcome-mail/.env")
+PASSWD = "/etc/passwd"
+GROUP = "/etc/group"
+SMB_CONF = "/etc/config/smb.conf"
+ENV = "/share/Container/welcome-mail/.env"
 RIGHTS = dict(AFP="0", FTP="0", SAMBA="0", WEBDAV="0", WFM="1", QsyncServer="0")
 WIZARD = "/priv/privWizard.cgi?wiz_func="
 
@@ -74,8 +73,13 @@ class Session(ShareLinks):
         return json.loads(self._request(func, [("data", urlencode(fields))]))
 
 
+def read_lines(path):
+    with open(path) as source:
+        return source.read().splitlines()
+
+
 def local(user):
-    return any(line.startswith(user + ":") for line in PASSWD.read_text().splitlines())
+    return any(line.startswith(user + ":") for line in read_lines(PASSWD))
 
 
 def wait_local(user, exists):
@@ -88,25 +92,26 @@ def wait_local(user, exists):
 
 
 def administrator(user):
-    for line in GROUP.read_text().splitlines():
+    for line in read_lines(GROUP):
         if line.startswith("administrators:"):
             return user in line.split(":")[3].split(",")
     raise ShareLinkError("找不到管理員群組")
 
 
 def password_file(path, create=False):
-    if create and not path.exists():
+    if create and not os.path.exists(path):
+        rng = random.SystemRandom()
         while True:
-            password = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(32))
+            password = "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(32))
             if all(any(test(c) for c in password) for test in (str.islower, str.isupper, str.isdigit)):
                 break
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as out:
             print(password, file=out)
-    mode = path.lstat().st_mode
+    mode = os.lstat(path).st_mode
     if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o600:
         raise ShareLinkError("分享帳號密碼檔權限必須為 600")
-    with path.open("rb") as source:
+    with open(path, "rb") as source:
         password = source.readline().rstrip(b"\n")
     if not password:
         raise ShareLinkError("分享帳號密碼檔第一行為空")
@@ -115,7 +120,7 @@ def password_file(path, create=False):
 
 def shares():
     config = configparser.ConfigParser(interpolation=None, strict=False)
-    with SMB_CONF.open() as source:
+    with open(SMB_CONF) as source:
         config.read_file(source)
     return config
 
@@ -132,18 +137,22 @@ def share_ok(user, share):
 
 
 def paths(share, subfolder):
-    root = Path(shares()[share]["path"].strip('"'))
-    folder = root / subfolder
-    if not root.is_absolute() or not folder.is_dir() or root.resolve() not in folder.resolve().parents:
+    root = shares()[share]["path"].strip('"')
+    folder = os.path.join(root, subfolder)
+    real_root = os.path.realpath(root)
+    real_folder = os.path.realpath(folder)
+    if (not os.path.isabs(root) or not os.path.isdir(folder) or real_folder == real_root
+            or os.path.commonpath([real_root, real_folder]) != real_root):
         raise ShareLinkError("找不到分享子資料夾")
     return root, folder
 
 
 def tree(path):
     yield path
-    if path.is_dir():
-        for child in path.iterdir():
-            if not child.is_symlink():
+    if os.path.isdir(path):
+        for name in os.listdir(path):
+            child = os.path.join(path, name)
+            if not os.path.islink(child):
                 yield from tree(child)
 
 
@@ -163,7 +172,7 @@ def acl(user, root, folder, action="check"):
         if path == root:
             root_ok = entries == {"": "r-x"}
             continue
-        directory = path.is_dir()
+        directory = os.path.isdir(path)
         if entries.get("") not in (("r-x",) if directory else ("r--", "r-x")):
             access_ok = False
         if directory:
@@ -231,7 +240,7 @@ def run(args):
 
     remove = args.action == "remove"
     if remove:
-        if ENV.exists() and f"SHARE_USER='{user}'" in ENV.read_text().splitlines():
+        if os.path.exists(ENV) and f"SHARE_USER='{user}'" in read_lines(ENV):
             raise ShareLinkError("歡迎信仍在使用此帳號，請先移除服務或更換帳號")
     else:
         root, folder = paths(share, subfolder)
@@ -245,8 +254,8 @@ def run(args):
         else:
             raise ShareLinkError("不可操作目錄服務帳號，如需刪除請至 NAS 網頁處理")
         if remove:
-            if path.exists():
-                path.unlink()
+            if os.path.exists(path):
+                os.unlink(path)
             print("帳號已不存在，已清理殘留密碼檔")
             return 0
     if administrator(user):
@@ -268,7 +277,7 @@ def run(args):
             raise ShareLinkError("請先確認並撤銷此帳號的所有分享連結")
         acl(user, *paths(share, subfolder), action="remove")
         admin.delete_user(user)
-        path.unlink()
+        os.unlink(path)
         print("已移除分享帳號、家目錄與密碼檔")
         return 0
 
@@ -279,14 +288,24 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=["install", "check", "remove"])
-    parser.add_argument("--admin-user", required=True)
-    parser.add_argument("--share-user", required=True)
-    parser.add_argument("--share-password-file", type=Path, required=True)
-    parser.add_argument("--share-path", required=True)
-    parser.add_argument("--deny-share", action="append", default=[])
-    args = parser.parse_args()
+    argv = iter(sys.argv[1:])
+    args = SimpleNamespace(action=next(argv, None), deny_share=[])
+    if args.action not in ("install", "check", "remove"):
+        sys.exit("Expected install, check or remove")
+    required = ("--admin-user", "--share-user", "--share-password-file", "--share-path")
+    for option in argv:
+        if option not in required and option != "--deny-share":
+            sys.exit(f"Unknown option {option}")
+        value = next(argv, None)
+        if not value or value.startswith("--"):
+            sys.exit(f"Missing value for {option}")
+        if option == "--deny-share":
+            args.deny_share.append(value)
+        else:
+            setattr(args, option[2:].replace("-", "_"), value)
+    for option in required:
+        if not hasattr(args, option[2:].replace("-", "_")):
+            sys.exit(f"Missing {option}")
     try:
         return run(args)
     except ShareLinkError as exc:
