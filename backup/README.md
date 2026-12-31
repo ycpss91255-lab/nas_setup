@@ -110,7 +110,7 @@ NAS 還在時，也可以直接在 HBS3 的「還原」建立還原工作，不�
    - 按 Apply。
 2. 按「Browse file」,選 `nas-backup-to-usb.qdff` 資料夾。
 3. 跳出「Verify Password」時，輸入[加密密碼](#加密密碼),按 OK。
-4. 左邊列出備份的版本(日期時間)。點要還原的版本，右邊會列出 `nas-backup`。
+4. 左邊列出備份的版本(日期時間)。點要還原的版本，右邊會列出 `Container` 和 `nas-backup`。
 5. 勾要還原的資料夾或檔案(全部還原就勾最上面的全選)，按「Extract」。
 6. 提示還原後的大小時按 OK,再選一個空的資料夾當目的地(空間要夠)。目的地要是只有自己能進去的資料夾，例如 Ubuntu 先 `mkdir -m 700 ~/nas-restore`;不要還原到隨身碟或共用資料夾。
 7. 問檔案衝突怎麼處理時，目的地是空的資料夾，選哪個都可以。
@@ -139,7 +139,7 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 | 一般系統設定 | 共用資料夾裡的資料 |
 | 使用者與群組 | LDAP 資料庫(見 [ldap/WORKFLOW](../ldap/WORKFLOW.md)) |
 | 共用資料夾的設定 | 各個 App 自己的設定，例如 HBS3 工作 |
-| 網路設定 | 容器的設定與資料 |
+| 部分網路設定 | 容器的設定與資料 |
 | 已安裝 App 的清單 | 斷電後自動開機的設定 |
 
 來源:QNAP 官方文件[備份系統設定](https://docs.qnap.com/operating-system/quts-hero/5.2.x/en-us/backing-up-system-settings-4CB1653B.html)。`.bin` 的內容不能在電腦上打開檢查。
@@ -174,7 +174,7 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 2. 還原 LDAP 資料庫，步驟見 [ldap/WORKFLOW](../ldap/WORKFLOW.md)。帳號恢復後，其他服務才能登入。
 3. 重新安裝 App。清單在還原出來的 `nas-backup/qpkg-list-*.txt`。
 4. 把 `Container/` 底下各服務的設定放回 `/share/Container/`,私鑰和密碼檔的權限重設成 600。
-5. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `log-forwarder`。
+5. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `log-forwarder` → `tailscale` → `welcome-mail`。最後兩個目前沒有備份設定，要重新設定。
 6. 重新建立 HBS3 備份工作。
 7. 確認 DNS 查得到名稱、Wi-Fi 能登入、節點能用 LDAP 帳號登入、監控收得到資料。
 
@@ -210,11 +210,13 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 
 ### 看結果
 
-- `演練通過`:LDAP 能匯入，NAS 系統設定檔和容器設定都在。
+- `演練通過`:LDAP 能匯入，備份沒有過舊，NAS 系統設定檔和檢查清單上的容器設定都在。
 - `缺少 <路徑>`:這個設定沒有備份到。到 HBS3 工作檢查來源和篩選條件。
 - `備份缺少 N`:有 N 個帳號或群組在備份之前就存在，備份裡卻沒有。不要用這份備份還原，先查原因。
 - `備份後新增 N`:備份之後才建立的，屬於正常。
-- 系統設定檔只檢查檔案在不在，不會檢查內容。
+- `超過 8 天`:LDAP 或系統設定的每週備份停了，或還原時選到舊的版本。
+- 系統設定檔只檢查檔案在不在和日期，不會檢查內容。
+- 目前 `tailscale` 和 `welcome-mail` 還沒加進備份來源，所以會列出這兩項並顯示`演練不通過`。加進來源以後才會通過。
 
 ### 演練紀錄
 

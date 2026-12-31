@@ -54,6 +54,8 @@ BACKUP="$RESTORED/nas-backup"
 LDAP="$BACKUP/ldap/LDAP_Backup.exp"
 FAILED=0
 IMPORTED=0
+MAX_DAYS=8
+OLDEST=$(date -d "$MAX_DAYS days ago" +%s)
 umask 077
 WORK=$(mktemp -d)
 
@@ -65,7 +67,7 @@ check_backup() {
         $1=="U" {users++}
         $1=="G" {groups++}
         END {
-            if (times!=1 || entries!=1 || !users || total<users || total<groups) exit 1
+            if (times!=1 || entries!=1 || !users || !groups || total<users || total<groups) exit 1
             printf "LDAP 項目 %d，帳號 %d，群組 %d\n", total, users, groups
         }
     ' "$WORK/backup"
@@ -133,6 +135,9 @@ elif ! check_backup; then
     fail "LDAP 備份沒有帳號或統計格式錯誤"
 else
     IMPORTED=1
+    taken=$(awk '$1=="T" {print $2}' "$WORK/backup")
+    echo "LDAP 備份日期 $(date -d "@$taken" +%F)"
+    (( taken >= OLDEST )) || fail "LDAP 備份超過 $MAX_DAYS 天"
 fi
 
 latest=""
@@ -141,7 +146,8 @@ for file in "$BACKUP"/nas-config/*.bin; do
     if [[ -z "$latest" || "$file" -nt "$latest" ]]; then latest=$file; fi
 done
 if [ -n "$latest" ]; then
-    echo "最新 NAS 系統設定檔 ${latest##*/}"
+    echo "最新 NAS 系統設定檔 $(date -r "$latest" +%F)"
+    (( $(date -r "$latest" +%s) >= OLDEST )) || fail "系統設定檔超過 $MAX_DAYS 天"
 else
     fail "缺少 nas-backup/nas-config/*.bin"
 fi
@@ -154,7 +160,7 @@ for item in dns/Corefile dns/lab.hosts log-forwarder/.env monitor/zabbix/ldap.co
 done
 for item in monitor/zabbix/secrets wifi-radius/secrets; do
     dir="$RESTORED/Container/$item"
-    [[ -d "$dir" && -n "$(find "$dir" -type f -printf x -quit 2>/dev/null)" ]] || fail "缺少 $item"
+    [[ -d "$dir" && -n "$(find "$dir" -type f -size +0 -printf x -quit 2>/dev/null)" ]] || fail "缺少 $item"
 done
 
 if [[ -n "$NAS" && "$IMPORTED" = 1 ]]; then
@@ -165,4 +171,8 @@ if (( FAILED )); then
     echo "演練不通過"
     exit 1
 fi
-echo "演練通過"
+if [ -n "$NAS" ]; then
+    echo "演練通過"
+else
+    echo "演練通過，沒有和正式 LDAP 比對"
+fi
