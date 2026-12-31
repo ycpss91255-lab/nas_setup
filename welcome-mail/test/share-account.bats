@@ -108,14 +108,14 @@ invalid() {
 
 @test "拒絕不合法的名稱、路徑與 SSH 主機" {
     args+=(--deny-share Home --nas-python "$T/python")
-    for i in 3 5 13; do
-        for bad in -x 'a b' 'a;b' a/b a..b; do invalid "$i" "$bad"; done
+    for pos in 3 5 13; do
+        for bad in -x 'a b' 'a;b' a/b a..b; do invalid "$pos" "$bad"; done
     done
     invalid 5 "${args[3]}"
     invalid 1 -option
-    for i in 7 9 11 15; do invalid "$i" relative; done
-    for i in 1 7 9 11 15; do
-        for bad in $'a\nb' $'a\tb' 'a"b' "a'b" 'a\b' a..b; do invalid "$i" "/Docs/$bad"; done
+    for pos in 7 9 11 15; do invalid "$pos" relative; done
+    for pos in 1 7 9 11 15; do
+        for bad in $'a\nb' $'a\tb' 'a"b' "a'b" 'a\b' a..b; do invalid "$pos" "/Docs/$bad"; done
     done
     for bad in / /Docs /Docs/ //new /Docs//; do invalid 9 "$bad"; done
 }
