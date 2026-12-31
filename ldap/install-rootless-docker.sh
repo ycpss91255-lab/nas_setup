@@ -532,7 +532,7 @@ linger_boot_main() {
             [ -e "$f" ] || continue
             name="${f##*/}"
             ! grep -qxF "$name" "$NO_LINGER" 2>/dev/null || continue
-            uid="$(id -u "$name" 2>/dev/null)" && [ "$(id -nu "$name" 2>/dev/null)" = "$name" ] || { left+=("$name"); continue; }
+            uid="$(id -u "$name" 2>/dev/null)" && [ "$(id -nu "$name" 2>/dev/null)" = "$name" ] || { left+=("$name"); unset "tries[$name]"; continue; }
             in_range "$uid" || continue
             ! systemctl is-active --quiet "user@${uid}.service" || continue
             if [ "${tries[$name]:-0}" -ge 5 ]; then
