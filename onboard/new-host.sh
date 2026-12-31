@@ -8,7 +8,7 @@ usage() {
 
   1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
   2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
-                (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示,兩步驟驗證碼會顯示);
+                (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
   3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap desktop homes
                 folders engine rootless docker syslog hostaudit noise monitor gpu-exporter verify。
