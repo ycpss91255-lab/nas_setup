@@ -575,8 +575,18 @@ class WelcomeTest(unittest.TestCase):
         self.assertIn("admin@example.com", body)
         self.assertIn("企業級", body)
         self.assertIn("附件", body)
-        wifi = body.index("【連上實驗室 Wi-Fi】")
-        self.assertIn("管理者", body[wifi:body.index("【連 NAS】")])
+        account = body[body.index("【帳號與第一次登入】"):body.index("【連上實驗室 Wi-Fi】")]
+        self.assertIn("實驗室網路", account)
+        self.assertIn("Wi-Fi 密碼", account)
+        wifi = body[body.index("【連上實驗室 Wi-Fi】"):body.index("【連 NAS】")]
+        self.assertIn("管理者", wifi)
+        for folder in ("Windows", "macOS與iPhone", "Linux", "Android"):
+            self.assertIn(f"{folder} 資料夾", wifi)
+        self.assertIn("WPA2-Enterprise", wifi)
+        self.assertIn("不廣播", wifi)
+        ssh = body[body.index("【SSH 連實驗室主機】"):body.index("【有問題找誰】")]
+        self.assertIn("權限", ssh)
+        self.assertIn("找管理者", ssh)
 
     def test_guide_omits_unset_values(self):
         markers = {"smb_host": ["smb://", "\\\\"],

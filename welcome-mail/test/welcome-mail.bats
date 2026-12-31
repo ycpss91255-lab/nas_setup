@@ -291,7 +291,8 @@ EOF2
         for bad in "a'b" 'a\b' $'a\nb'; do
             rm -f "$BATS_TEST_TMPDIR/cmd"
             run bash "$script" install "${args[@]}" "$option" "$bad"
-            [ "$status" -ne 0 ]
+            [ "$status" -eq 1 ]
+            [[ "$output" == *"Invalid $option"* ]]
             [ ! -e "$BATS_TEST_TMPDIR/cmd" ]
         done
     done
