@@ -283,7 +283,7 @@ affected_binds() {
     while IFS= read -r src; do
         [ "$src" != / ] && [ -e "$src" ] || continue
         skipped_dir "$src" && continue
-        hit="$(find "$src" -xdev \( "${tests[@]}" \) -print -quit)" || return 1
+        hit="$(find -H "$src" -xdev \( "${tests[@]}" \) -print -quit)" || return 1
         [ -z "$hit" ] || printf '%s\n' "$src"
     done <<< "$sources"
 }
