@@ -58,7 +58,7 @@
 | `corp-dns.sh` | 安裝公司網域的 dnsmasq 設定 | 公司側不是預設 DNS | 移除 dnsmasq 設定 |
 | `admin-sshd.sh` | 安裝管理帳號 sshd drop-in,通過 `sshd -t` 才重新載入 | `sshd -T` 結果符合 drop-in | 移除 drop-in 並重新載入 sshd |
 | `corp-ssh.sh`(既有) | `install` | `status` | 尚未提供 |
-| `mdns-lab.sh`(另外製作中) | `here` | `check` | `remove` |
+| `mdns-lab.sh` | `here` | `check` | `remove` |
 
 - 有 `render` 的模組可以 `--out 目錄` 只產生自己的檔案;各模組 render 合起來和 `split-routing.sh render` 逐檔相同。
 - 單獨的 `remove` 是給單一模組用的。整體還原請用 `setup.sh remove` 或 `split-routing.sh remove`:它和以前一樣不移除 `lab_guard` 與 sshd drop-in。
@@ -237,6 +237,7 @@ Host lab-target
 - 加 `--takeover` 接手:
   - 舊檔移到 `/var/lib/lab-split/legacy-<時間>/<原路徑>`,並去掉執行權限，然後照常套用。
   - 舊版留下的套用前狀態(`/var/lib/lab-split/backup/state.env`,值可能有單引號)會轉成這支腳本的格式另存一份。之後 `remove` 會還原到舊版套用前的狀態。
+  - 舊版的公司側 netplan 如果是公司側網卡唯一設定 DHCP 的檔案，接手前要在設定檔加 `CORP_DHCP=yes`,否則公司側會拿不到位址。
 
 ```bash
 sudo bash jump/split-routing.sh here --config jump/split-routing.conf --takeover --dry-run
@@ -320,7 +321,7 @@ sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
 
 ## 已知限制
 
-- 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`。之後重構跳板機一鍵安裝時一併處理。
+- 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`(或 `setup.sh here`)。
 - 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 只跑 24.04。
 - 全實驗室的一般上網都經過跳板機與上行,任一個壞掉一般上網就斷;公司網段與實驗室內部不受影響。
 - `corp_dyn` 沒有逾時,跳板機重開機或重載 `lab_egress` 時清空;在 DNS 快取到期前,不在 `CORP_NETS` 內的公司位址會暫時連不到。
