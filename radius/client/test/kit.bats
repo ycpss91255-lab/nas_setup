@@ -241,6 +241,30 @@ FILES
     [[ "$top" != *.md* && "$android" != *.md* ]]
 }
 
+@test "--guide 的 PDF 每個章節不拆到兩頁" {
+    export KIT_REAL_PDF=1
+    mkdir -p "$T/guide/Linux"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/README.md"
+    {
+        echo '# 分頁'
+        for k in 1 2 3 4 5 6; do
+            printf '\n## 第%s節\n\n' "$k"
+            for j in $(seq 1 18); do printf -- '- 第%s節第%s行\n' "$k" "$j"; done
+        done
+    } > "$T/guide/Linux/README.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    pages="$(pdfinfo "$T/kit/Linux/README.pdf" | sed -n 's/^Pages: *//p')"
+    [ "$pages" -ge 2 ]
+    for k in 1 2 3 4 5 6; do
+        on=0
+        for p in $(seq 1 "$pages"); do
+            pdftotext -f "$p" -l "$p" "$T/kit/Linux/README.pdf" - | grep -q "第${k}節" && on=$((on + 1))
+        done
+        [ "$on" -eq 1 ] || { echo "第${k}節分在 $on 頁"; false; }
+    done
+}
+
 @test "--guide 的 PDF 程式碼區塊有灰底" {
     export KIT_REAL_PDF=1
     mkdir -p "$T/guide/Linux"
