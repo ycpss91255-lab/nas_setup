@@ -4,7 +4,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
-tar -xf -
+tar --no-same-owner -xf -
 find . -type f -name '*.pdf' -delete
 find . -type f -name '*.md' -print0 | while IFS= read -r -d '' md; do
     base="${md%.md}"
