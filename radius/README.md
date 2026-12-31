@@ -259,6 +259,7 @@ openssl rand -base64 24
 
    - **權限**:`wifi-radius` 資料夾只給管理員讀寫，其他人都不能存取，包含裡面的檔案和子資料夾。裡面有私鑰和密碼，`start.sh` 還會用 root 執行。容器用 root 讀檔，不需要開放給其他人。
      - 只設這個子資料夾，不要改上層 `Container`。別的服務(例如 `dns`)需要自己的資料夾可讀。
+     - 用 File Station 或 `scp` 手動上傳 `start.sh` 這類檔案後，要在 NAS 上把檔案改成 `chmod 600`(資料夾 `700`),因為 NAS 的共用資料夾不套用 `umask`,新檔案預設其他人也能讀寫。
 3. **搬映像檔**:NAS 沒有外網也能部署。在管理電腦(repo 根目錄)執行:
 
 ```sh
@@ -520,10 +521,10 @@ bash radius/wifi-allow.sh sync-to-notion
 |---|---|---|
 | `Login OK: [帳號] (client wifi_ap cli <裝置 MAC>)` | Info | 不寄 |
 | `Login incorrect: [帳號] (client wifi_ap cli <裝置 MAC>)` | Notice | 不寄 |
-| `repeated login failures: [帳號] count=6 within 10m (client wifi_ap cli <裝置 MAC>)` | **Err** | 寄 |
-| `repeated login failures from device: cli <裝置 MAC> count=6 within 10m (client wifi_ap last [帳號])` | **Err** | 寄 |
-| `further account alerts suppressed until <時:分> (limit 3 per 10m)`(裝置是 `device`) | **Err** | 寄 |
-| `suppressed <筆數> account alerts in the last 10m: [帳號] …`(裝置是 `device`) | **Err** | 寄 |
+| `Wi-Fi login failures: account user01 failed 6 times in 10 min (AP 192.0.2.1, device 02-00-00-00-00-01).` | **Err** | 寄 |
+| `Wi-Fi login failures: device 02-00-00-00-00-01 failed 6 times in 10 min, last account user01 (AP 192.0.2.1).` | **Err** | 寄 |
+| `Wi-Fi alerts paused: further account alerts suppressed until 08:10 (limit 3 per 10 min).` | **Err** | 寄 |
+| `Wi-Fi alert summary: 2 account alerts suppressed in the last 10 min: [user04] [user05]` | **Err** | 寄 |
 | `login failure counter skipped: [帳號] (…)` | Notice | 不寄 |
 | `login failure counter storage full: [帳號] (…)` | Notice | 不寄 |
 
@@ -536,13 +537,13 @@ bash radius/wifi-allow.sh sync-to-notion
   - 用 TCP 送出，設施是 authpriv,和節點的 SSH 登入紀錄同一類。
   - 一般的成功、失敗都低於 Err,不會觸發寄信。
   - **連續失敗通知(Err,會寄信)**:
-    - 同一個帳號連續失敗超過 `WIFI_FAIL_LIMIT` 次(預設 5,也就是第 6 次),而且從第一次失敗算起在 `WIFI_FAIL_WINDOW` 分鐘內(預設 10),送一筆 `repeated login failures: [帳號] …`。該帳號成功登入一次就重新計算。
-    - 同一台裝置(MAC)不論試哪些帳號，失敗次數用同樣的規則計算，送一筆 `repeated login failures from device: …`,行尾是最後試的帳號。用來發現一台裝置輪流猜很多人的密碼。這個計數不會因為某個帳號成功而重新計算;MAC 是 `<invalid>` 時不算。
+    - 同一個帳號連續失敗超過 `WIFI_FAIL_LIMIT` 次(預設 5,也就是第 6 次),而且從第一次失敗算起在 `WIFI_FAIL_WINDOW` 分鐘內(預設 10),送一筆 `Wi-Fi login failures: account user01 …`。該帳號成功登入一次就重新計算。
+    - 同一台裝置(MAC)不論試哪些帳號，失敗次數用同樣的規則計算，送一筆 `Wi-Fi login failures: device 02-00-00-00-00-01 …`，列出最後試的帳號和 AP。用來發現一台裝置輪流猜很多人的密碼。這個計數不會因為某個帳號成功而重新計算;MAC 是 `<invalid>` 時不算。
     - 同一段時間內，同一個帳號或裝置最多只送一筆;過了時間範圍再從頭算。
     - 時間範圍是固定的：從第一次失敗開始算 `WIFI_FAIL_WINDOW` 分鐘，不是滑動的。
     - LDAP 裡沒有的帳號(打錯、亂猜)和 `<invalid>` 不算帳號次數，只算裝置次數，避免亂填帳號就能一直觸發寄信。
     - 帳號和裝置的 Err 各有自己的額度，每段時間各最多 `WIFI_ALERT_MAX` 筆(預設 3)。裝置的雜訊(例如亂填帳號)用不到帳號的額度。
-    - 超過額度時送一筆 `further … alerts suppressed until <時:分>`,之後安靜到這段時間結束;結束後下一次有人登入時，送一筆摘要 `suppressed <筆數> … alerts`,列出被壓下的前 5 個帳號或 MAC。
+    - 超過額度時送一筆 「Wi-Fi alerts paused」，註明帳號類或裝置類通知暫停到幾點幾分。時間到後下一次有人登入時，送一筆「Wi-Fi alert summary」，列出沒寄出的筆數和前 5 個帳號或 MAC。
     - 只算 TLS 通道裡的帳密失敗。憑證不對、不是 EAP 這類外層的拒絕不算(多半是裝置設定錯誤，會一直自動重試)。
     - 次數存在記憶體(tmpfs `/run/wifi-radius`),容器停止、重新啟動或重建都會歸零;啟動時也會先清空。超過時間範圍的計數檔會自動刪掉。
     - 計數檔名是帳號、MAC 的 SHA-256,很長的帳號也能計算。
@@ -665,7 +666,7 @@ cp radius/client/kit.conf.example "<工作資料夾>/kit.conf"
 chmod 600 "<工作資料夾>/kit.conf"
 ```
 
-   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。用不到的 `PUBLISH` 行要刪掉:
+   用文字編輯器打開 `<工作資料夾>/kit.conf`,把 `YOUR_…` 換成實際的值。刪掉用不到的 `PUBLISH` 和 `PUBLISH_NO_SUMS` 行。
 
 | 欄位 | 填什麼 |
 |---|---|
@@ -675,6 +676,7 @@ chmod 600 "<工作資料夾>/kit.conf"
 | `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `連線說明.md` 和各系統資料夾裡的說明 |
 | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
 | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
+| `PUBLISH_NO_SUMS` | 格式同 `PUBLISH`，可單用或混用。新人資料夾用這個設定，目的地核對通過後會刪除 `管理員用/SHA256SUMS`，若 `管理員用` 變空也會一併刪除。 |
 
 查詢 CA 指紋。
 
@@ -709,7 +711,7 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
      - 內容不同的檔案直接換新，不另做備份。
      - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
      - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
-   - 換完在目的地再核對一次，本機資料夾會 `sync`。每個目的地都看到「核對完成」才拔隨身碟。
+   - 換完在目的地再核對一次，本機資料夾會 `sync`。`PUBLISH_NO_SUMS` 目的地核對通過後會刪除 `管理員用/SHA256SUMS`。每個目的地都看到「核對完成」才拔隨身碟。
    - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
@@ -816,6 +818,7 @@ bash wifi-setup-linux.sh --remove
 
 - `test/run.sh radius/client/test/*.bats`:測產生器、說明副本、設定檔、發佈(用假的 `ssh`)、Linux 腳本(用假的 `nmcli`)、描述檔內容。
 - `radius/client/test/run-windows.sh`:在 PowerShell 容器裡用 Pester 檢查 Windows 設定檔的 XML、CA 指紋、只在 Windows 11 執行。rootless docker 也能跑。
+- CI 的 `radius-windows` 要求略過數為 0。兩個 `netsh` 實機測試只在 GitHub Actions 跑，所以在自己的 Windows 電腦上會略過這 2 項，確認失敗數為 0 即可。
 - Windows 一鍵設定檔和 Apple 描述檔還沒在真的裝置上測過(Windows 11 實測成功的是手動設定)。Linux 一鍵設定檔 2026-12-29 實際連線成功。
 
 ## 檔案說明
