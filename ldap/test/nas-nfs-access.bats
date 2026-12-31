@@ -23,23 +23,29 @@ nfs_xml() {
 }
 
 fake_ssh() {
-    cat > "$T/bin/ssh" <<STUB
+    cat > "$T/bin/ssh" <<'STUB'
 #!/bin/bash
-N="$T/nas"
-printf 'ssh' >> "$T/log/calls"; printf ' %q' "\$@" >> "$T/log/calls"; echo >> "$T/log/calls"
-[ "\$1" != -G ] || exit 255
-[ ! -e "\$N/ssh-down" ] || exit 255
-cmd="\${@: -1}"
-[[ "\$cmd" == *"' rootacl "* ]] || exit 9
-read -ra w <<< "\${cmd##*\' rootacl }"
-cat > "\$N/rootacl-stdin"
-mode="\${w[0]}"
-for a in "\${w[@]:2}"; do
-    s="\${a%%=*}"
-    if [ "\$mode" = set ] && [ ! -e "\$N/ignore-acl-set" ]; then printf '%s' "\${a#*=}" > "\$N/\$s.acl"; fi
-    printf '%s=%s\\n' "\$s" "\$(cat "\$N/\$s.acl")"
+N="@T@/nas"
+printf 'ssh' >> "@T@/log/calls"; printf ' %q' "$@" >> "@T@/log/calls"; echo >> "@T@/log/calls"
+[ "$1" != -G ] || exit 255
+cmd="${@: -1}"
+if [[ "$cmd" == *"' nfsapi" ]]; then
+    [ ! -e "$N/api-down" ] || { echo "ssh: connect to host: Connection refused" >&2; exit 255; }
+    echo "$1 $2" >> "$N/api-ssh"
+    FAKE_ON_NAS=1 exec sh -c "$cmd"
+fi
+[ ! -e "$N/ssh-down" ] || exit 255
+[[ "$cmd" == *"' rootacl "* ]] || exit 9
+read -ra w <<< "${cmd##*\' rootacl }"
+cat > "$N/rootacl-stdin"
+mode="${w[0]}"
+for a in "${w[@]:2}"; do
+    s="${a%%=*}"
+    if [ "$mode" = set ] && [ ! -e "$N/ignore-acl-set" ]; then printf '%s' "${a#*=}" > "$N/$s.acl"; fi
+    printf '%s=%s\n' "$s" "$(cat "$N/$s.acl")"
 done
 STUB
+    sed -i "s#@T@#$T#g" "$T/bin/ssh"
     chmod +x "$T/bin/ssh"
 }
 
@@ -50,52 +56,67 @@ setup() {
     printf 'adminpw-s3cret\n' > "$T/pw"; chmod 600 "$T/pw"
     : > "$T/nas/admin"
     for s in homes lab-share public-share; do nfs_xml "$s" TRUE 192.0.2.21,192.0.2.22; done
-    cat > "$T/bin/curl" <<STUB
+    cat > "$T/bin/curl" <<'STUB'
 #!/bin/bash
-N="$T/nas"
-printf 'curl' >> "$T/log/calls"; printf ' %q' "\$@" >> "$T/log/calls"; echo >> "$T/log/calls"
-url=""; declare -A P=(); body=""
-while [ \$# -gt 0 ]; do
-    case "\$1" in
-        --data) body="\$2"; shift 2 ;;
-        --data-urlencode) k="\${2%%=*}"; P[\$k]="\${2#*=}"; shift 2 ;;
+N="@T@/nas"
+printf 'curl' >> "@T@/log/calls"; printf ' %q' "$@" >> "@T@/log/calls"; echo >> "@T@/log/calls"
+[ "${FAKE_ON_NAS:-}" = 1 ] || { echo local >> "$N/local-curl"; exit 97; }
+url=""; body=""; cfg=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -K) [ "$2" != - ] || cfg=1; shift 2 ;;
         --max-time|-o|-w) shift 2 ;;
+        --data*) echo "$1" >> "$N/argdata"; shift 2 ;;
         -*) shift ;;
-        *) url="\$1"; shift ;;
+        *) url="$1"; shift ;;
     esac
 done
-case "\$url" in
-    *authLogout.cgi*) printf '%s\n' "\$body" > "\$N/logout-body"; echo '<QDocRoot/>' ;;
+if [ "$cfg" = 1 ]; then
+    while IFS= read -r l; do
+        case "$l" in
+            'url = "'*'"') url="${l#url = \"}"; url="${url%\"}" ;;
+            'data = "'*'"') body="${l#data = \"}"; body="${body%\"}" ;;
+        esac
+    done
+fi
+echo "$url" >> "$N/urls"
+[[ "$url" == https://127.0.0.1:443/* ]] || { echo "unexpected url $url" >&2; exit 7; }
+declare -A P=()
+IFS='&' read -ra kv <<< "$body"
+for p in "${kv[@]}"; do v="${p#*=}"; v="${v//+/ }"; printf -v v '%b' "${v//%/\\x}"; P[${p%%=*}]="$v"; done
+case "$url" in
+    *authLogout.cgi*) echo logout >> "$N/logout"; echo '<QDocRoot/>' ;;
     *authLogin.cgi*)
-        [ "\${body#@}" = "\$body" ] || body="\$(cat "\${body#@}")"
-        printf '%s\n' "\$body" > "\$N/login-body"
-        if [ -e "\$N/need2sv" ] && [[ "\$body" != *"security_code=\$(cat "\$N/need2sv")"* || ! -s "\$N/need2sv" ]]; then tag="\$(cat "\$N/need2sv-tag" 2>/dev/null || echo need_2sv)"; echo "<QDocRoot><authPassed><![CDATA[0]]></authPassed><\$tag><![CDATA[1]]></\$tag><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>"; exit 0; fi
-        if [ -e "\$N/badlogin" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>'; exit 0; fi
-        adm=0; [ -e "\$N/admin" ] && adm=1
-        echo "<QDocRoot><authPassed><![CDATA[1]]></authPassed><authSid><![CDATA[sid123]]></authSid><isAdmin><![CDATA[\$adm]]></isAdmin></QDocRoot>" ;;
+        printf '%s\n' "$body" > "$N/login-body"
+        echo login >> "$N/logins"
+        if [ -e "$N/need2sv" ]; then tag="$(cat "$N/need2sv-tag" 2>/dev/null || echo need_2sv)"; echo "<QDocRoot><authPassed><![CDATA[0]]></authPassed><$tag><![CDATA[1]]></$tag><isAdmin><![CDATA[1]]></isAdmin></QDocRoot>"; exit 0; fi
+        if [ -e "$N/badlogin" ]; then echo '<QDocRoot><authPassed><![CDATA[0]]></authPassed></QDocRoot>'; exit 0; fi
+        adm=0; [ -e "$N/admin" ] && adm=1
+        printf '<QDocRoot>\n<authPassed><![CDATA[1]]></authPassed>\n<authSid><![CDATA[sid123]]></authSid>\n<isAdmin><![CDATA[%s]]></isAdmin></QDocRoot>' "$adm" ;;
     *action=set_share_nfs_control*)
-        s="\${P[sharename]}"
-        { for k in "\${!P[@]}"; do printf '%s=%s\n' "\$k" "\${P[\$k]}"; done; } | sort > "\$N/\$s.set"
-        echo "\$s" >> "\$N/sets"
-        printf 'UVRT:UVRTRA==' > "\$N/\$s.acl"
-        if [ ! -e "\$N/ignore-set" ]; then
-            f="\$N/\$s.xml"; x="\$(cat "\$f")"
+        [[ "$url" == *"sid=sid123"* ]] || { echo '<QDocRoot><Result><![CDATA[-2]]></Result></QDocRoot>'; exit 0; }
+        s="${P[sharename]}"
+        { for k in "${!P[@]}"; do printf '%s=%s\n' "$k" "${P[$k]}"; done; } | sort > "$N/$s.set"
+        echo "$s" >> "$N/sets"
+        printf 'UVRT:UVRTRA==' > "$N/$s.acl"
+        if [ ! -e "$N/ignore-set" ]; then
+            f="$N/$s.xml"; x="$(cat "$f")"
             for k in allowIp permission squash_option auth_sys krb5 krb5i krb5p; do
-                x="\$(sed "s#<\$k><!\[CDATA\[[^]]*\]\]></\$k>#<\$k><![CDATA[\${P[\$k]}]]></\$k>#" <<< "\$x")"
+                x="$(sed "s#<$k><!\[CDATA\[[^]]*\]\]></$k>#<$k><![CDATA[${P[$k]}]]></$k>#" <<< "$x")"
             done
-            x="\$(sed "s#<anonymous_uid><!\[CDATA\[[^]]*\]\]>#<anonymous_uid><![CDATA[\${P[anonymous_user]}]]>#; s#<anonymous_gid><!\[CDATA\[[^]]*\]\]>#<anonymous_gid><![CDATA[\${P[anonymous_group]}]]>#" <<< "\$x")"
-            printf '%s\n' "\$x" > "\$f"
+            x="$(sed "s#<anonymous_uid><!\[CDATA\[[^]]*\]\]>#<anonymous_uid><![CDATA[${P[anonymous_user]}]]>#; s#<anonymous_gid><!\[CDATA\[[^]]*\]\]>#<anonymous_gid><![CDATA[${P[anonymous_group]}]]>#" <<< "$x")"
+            printf '%s\n' "$x" > "$f"
         fi
-        if [ "\$s" = "\$(cat "\$N/fail-set" 2>/dev/null)" ]; then echo '<QDocRoot><Result><![CDATA[-1]]></Result></QDocRoot>'; exit 0; fi
+        if [ "$s" = "$(cat "$N/fail-set" 2>/dev/null)" ]; then echo '<QDocRoot><Result><![CDATA[-1]]></Result></QDocRoot>'; exit 0; fi
         echo '<QDocRoot><Result><![CDATA[0]]></Result></QDocRoot>' ;;
     *share_nfs_control*)
-        s="\$(sed -n 's/.*sharename=\([^&]*\).*/\1/p' <<< "\$body")"
-        [ -n "\$s" ] || s="\${P[sharename]}"
-        s="\${s//%2D/-}"
-        cat "\$N/\$s.xml" 2>/dev/null || echo '<QDocRoot><Result><![CDATA[-1]]></Result></QDocRoot>' ;;
-    *) echo "unexpected url \$url" >&2; exit 7 ;;
+        [[ "$url" == *"sid=sid123"* ]] || { echo '<QDocRoot><Result><![CDATA[-2]]></Result></QDocRoot>'; exit 0; }
+        [ "${P[action]:-}" = get_share_nfs_control ] || { echo "unexpected get $body" >&2; exit 7; }
+        cat "$N/${P[sharename]}.xml" 2>/dev/null || echo '<QDocRoot><Result><![CDATA[-1]]></Result></QDocRoot>' ;;
+    *) echo "unexpected url $url" >&2; exit 7 ;;
 esac
 STUB
+    sed -i "s#@T@#$T#g" "$T/bin/curl"
     chmod +x "$T/bin/curl"
     for s in homes lab-share public-share; do printf 'T1JJRy0lcw==:REVG' > "$T/nas/$s.acl"; done
     fake_ssh
@@ -210,48 +231,28 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ ! -e "$T/nas/sets" ]
 }
 
-@test "nas-nfs-access:帳號開了兩步驟驗證時說明原因並停止" {
-    : > "$T/nas/need2sv"
-    run_s add --ip 192.0.2.25
+@test "nas-nfs-access:NAS 要求兩步驟驗證時說明原因並停止,只登入一次,不問驗證碼" {
+    for tag in need_2sv need_2_step_verification; do
+        rm -f "$T/nas/logins"
+        : > "$T/nas/need2sv"; printf '%s' "$tag" > "$T/nas/need2sv-tag"
+        run_s add --ip 192.0.2.25
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"兩步驟驗證"* ]]
+        [[ "$output" == *"不支援"* ]]
+        no grep -q '請輸入' <<< "$output"
+        [ "$(wc -l < "$T/nas/logins")" -eq 1 ]
+        [ ! -e "$T/nas/sets" ]
+    done
+}
+
+@test "nas-nfs-access:不接受 --otp,不連線" {
+    run_s add --ip 192.0.2.25 --otp 123456
     echo "$output"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"兩步驟驗證"* ]]
-    [ ! -e "$T/nas/sets" ]
-}
-
-@test "nas-nfs-access:兩步驟驗證用 --otp 帶驗證碼,驗證碼不出現在 curl 參數" {
-    printf '246810' > "$T/nas/need2sv"
-    run_s add --ip 192.0.2.25 --otp 246810
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
-    grep -q 'security_code=246810' "$T/nas/login-body"
-    grep -qF "pwd=$(enc adminpw-s3cret)" "$T/nas/login-body"
-    no grep -q '246810' "$T/log/calls"
-}
-
-@test "nas-nfs-access:兩步驟驗證碼錯誤時停止,不改" {
-    printf '246810' > "$T/nas/need2sv"
-    run_s add --ip 192.0.2.25 --otp 999999
-    echo "$output"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"驗證碼"* ]]
-    [ ! -e "$T/nas/sets" ]
-}
-
-@test "nas-nfs-access:沒有 --otp 時在終端機問兩步驟驗證碼" {
-    printf '246810' > "$T/nas/need2sv"
-    run script -qec "bash $S list --nas 192.0.2.10 --user admin --password-file $T/pw --backup-dir $T/bk" /dev/null < <(printf '\n246810\n')
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"請輸入兩步驟驗證碼:"* ]]
-    [[ "$output" == *"lab-share"* ]]
-}
-
-@test "nas-nfs-access:--otp 格式不對時停止,不連線" {
-    run_s add --ip 192.0.2.25 --otp '12;3'
-    [ "$status" -ne 0 ]
+    [[ "$output" == *"不認得的參數:--otp"* ]]
     [ ! -e "$T/log/calls" ]
+    no grep -q -- '--otp\|security_code\|請輸入兩步驟驗證碼' "$S"
 }
 
 @test "nas-nfs-access:沒給 --user 也沒有終端機時停止,不連線,沒有預設帳號" {
@@ -300,13 +301,12 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
 }
 
 @test "nas-nfs-access:--config 讀 NAS_SSH 與 NAS_USER" {
-    stub ssh 'case "$*" in "-G nas-alias") echo "hostname 192.0.2.10" ;; *) exit 255 ;; esac'
     printf 'NAS_SSH=nas-alias\nNAS_USER=cfgadmin\nOTHER=x\n' > "$T/site.conf"
     run bash "$S" list --config "$T/site.conf" --password-file "$T/pw" --backup-dir "$T/bk" < /dev/null
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q '^user=cfgadmin&' "$T/nas/login-body"
-    grep -q 'https://192.0.2.10/cgi-bin/authLogin.cgi' "$T/log/calls"
+    grep -qx -- '-T nas-alias' "$T/nas/api-ssh"
 }
 
 @test "nas-nfs-access:--user 優先於設定檔的 NAS_USER" {
@@ -320,7 +320,7 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     run_s add --ip 192.0.2.25 --ip 192.0.2.26
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(grep -c authLogin.cgi "$T/log/calls")" -eq 1 ]
+    [ "$(grep -c authLogin.cgi "$T/nas/urls")" -eq 1 ]
     [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
     for s in homes lab-share public-share; do
         [ "$(field "$s" allowIp)" = "192.0.2.21,192.0.2.22,192.0.2.25,192.0.2.26" ]
@@ -375,14 +375,6 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     run_s list
     [ "$status" -eq 0 ]
     grep -qF "pwd=YWJ%2B&" "$T/nas/login-body"
-}
-
-@test "nas-nfs-access:登入回 need_2_step_verification 也問驗證碼" {
-    printf '246810' > "$T/nas/need2sv"; printf 'need_2_step_verification' > "$T/nas/need2sv-tag"
-    run_s list --otp 246810
-    echo "$output"
-    [ "$status" -eq 0 ]
-    grep -q 'security_code=246810' "$T/nas/login-body"
 }
 
 @test "nas-nfs-access:回應的資料夾名稱不對時停止,不改" {
@@ -452,15 +444,60 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ ! -e "$T/nas/sets" ]
 }
 
-@test "nas-nfs-access:密碼不出現在 curl 參數,登入後登出" {
+@test "nas-nfs-access:密碼和 session 不出現在 ssh、curl 的參數,不登出" {
     run_s add --ip 192.0.2.25
+    echo "$output"
     [ "$status" -eq 0 ]
     b64="$(printf 'adminpw-s3cret' | base64 -w0)"
     no grep -q 'adminpw-s3cret' "$T/log/calls"
     no grep -qF "$b64" "$T/log/calls"
+    no grep -qF "$(enc adminpw-s3cret)" "$T/log/calls"
+    no grep -q 'sid123' "$T/log/calls"
+    [ ! -e "$T/nas/argdata" ]
     grep -qF "pwd=$(enc adminpw-s3cret)" "$T/nas/login-body"
-    grep -q 'authLogout.cgi' "$T/log/calls"
-    grep -q 'logout=1' "$T/nas/logout-body"
+    no grep -q 'authLogout' "$T/nas/urls"
+    [ ! -e "$T/nas/logout" ]
+    no grep -q 'authLogout' "$S"
+}
+
+@test "nas-nfs-access:網頁 API 都經由 ssh 在 NAS 上呼叫 127.0.0.1:443,工作站不執行 curl" {
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/nas/local-curl" ]
+    [ "$(sort "$T/nas/sets" | tr '\n' ' ')" = "homes lab-share public-share " ]
+    no grep -v '^https://127.0.0.1:443/cgi-bin/' "$T/nas/urls"
+}
+
+@test "nas-nfs-access:登入、讀名單、寫名單在同一條 ssh 連線" {
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/nas/api-ssh")" -eq 1 ]
+    grep -qx -- '-T 192.0.2.10' "$T/nas/api-ssh"
+    [ "$(wc -l < "$T/nas/logins")" -eq 1 ]
+    [ "$(grep -c 'action=set_share_nfs_control' "$T/nas/urls")" -eq 3 ]
+}
+
+@test "nas-nfs-access:密碼不寫進任何檔案" {
+    mkdir -p "$T/tmp"
+    TMPDIR="$T/tmp" run_s add --ip 192.0.2.25
+    [ "$status" -eq 0 ]
+    b64="$(printf 'adminpw-s3cret' | base64 -w0)"
+    run grep -rlF -e 'adminpw-s3cret' -e "$b64" -e "$(enc adminpw-s3cret)" "$T"
+    echo "$output"
+    [ "$(grep -v -x -e "$T/pw" -e "$T/nas/login-body" <<< "$output" | grep -c .)" -eq 0 ]
+}
+
+@test "nas-nfs-access:ssh 連不上 NAS 時停止,說明原因,不改" {
+    touch "$T/nas/api-down"
+    run_s add --ip 192.0.2.25
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh"*"192.0.2.10"* ]]
+    [[ "$output" == *"Connection refused"* ]]
+    [ ! -e "$T/nas/sets" ]
+    [ ! -e "$T/nas/logins" ]
 }
 
 @test "nas-nfs-access:密碼檔權限不是 600 時停止,不連線" {
@@ -520,9 +557,8 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     grep -qx '  node-21 (192.0.2.21)' <<< "$output"
 }
 
-@test "nas-nfs-access:兩步驟驗證碼輸入時會顯示,密碼不顯示" {
+@test "nas-nfs-access:密碼輸入時不顯示" {
     grep -qE "tty_read \"NAS \\\$\{USER_NAME\} 的密碼: \" 1" "$S"
-    grep -qE "tty_read '請輸入兩步驟驗證碼: ' 0" "$S"
 }
 
 @test "nas-nfs-access:shellcheck 沒有警告" {
@@ -588,10 +624,11 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     no grep -q 'rootacl' "$T/log/calls"
 }
 
-@test "nas-nfs-access:--ssh 與設定檔的 NAS_SSH 指定改根目錄 ACL 用的 ssh 名稱" {
+@test "nas-nfs-access:--ssh 與設定檔的 NAS_SSH 指定連 NAS 的 ssh 名稱" {
     run_s add --ip 192.0.2.25 --ssh nas-admin
     [ "$status" -eq 0 ]
     grep -q '^ssh -T nas-admin .*rootacl get' "$T/log/calls"
+    grep -qx -- '-T nas-admin' "$T/nas/api-ssh"
     rm -f "$T/log/calls" "$T/nas/sets"
     printf 'NAS_SSH=nas-cfg\n' > "$T/site.conf"
     run_s add --ip 192.0.2.26 --config "$T/site.conf"
