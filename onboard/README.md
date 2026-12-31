@@ -24,6 +24,7 @@
   - [升級 Docker](#升級-docker-engine)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
+  - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
   - [測試](#測試)
 - [主機降噪](#主機降噪)
 
@@ -625,6 +626,32 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet <實驗室網段
 - 目前的限制:
   - 不讀類別的 `CLASS_<類別>_SKIP`、`SHARED=none`、`GPU`:跳過 monitor 的類別也會列出 9100 沒有在聽;GPU exporter 的埠只列在總表，不判斷
   - systemd-timesyncd 用 `timedatectl show-timesync` 的 `ServerName`,還沒連上伺服器時是空的(列為沒有校時來源),也看不到備用來源;要細查用 `verify.sh` 或 `time-sync.sh check`
+
+### 分組製作 SSH 連線說明
+
+用 [`ssh-guide.sh`](ssh-guide.sh) 依各台主機的 `simple_allow_groups` 製作指南。
+
+- `hosts` 每行填主機名稱和 SSH 目的地，例如 `host-a admin-host-a`。空行和以 `#` 開頭的行會略過。
+- `map` 每行填一組對照，例如 `team-1=grp-a`。代號只能用小寫英文字母、數字和連字號，不能重複。
+- `template.md` 只放一個 Markdown 表格，第一欄填主機名稱。指南沿用範本順序，表格外的文字會保留給所有群組。
+
+收集時以標準輸入傳送 sudo 密碼。能直接讀取設定時省略 `--password-file`。結束碼為 `3` 時，先檢查略過的主機，輸出只包含成功的資料。
+
+```bash
+bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > access.tsv
+```
+
+每個代號會重建 `out/<代號>/連線說明.md`。將 `convert-guide` 換成自己的轉檔指令，從標準輸入讀取 `out` 下所有 Markdown 的 tar，從標準輸出回傳相同相對路徑的 PDF tar。只產生 Markdown 時可省略 `--pdf-cmd`。
+
+```bash
+bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --out out --pdf-cmd convert-guide
+```
+
+先預覽 NAS 指令，確認後移除 `--dry-run`。目的地須已存在。發布只傳送對照檔中各代號的 Markdown 和 PDF，並依 NAS 查到的群組 GID 設定 ACL。
+
+```bash
+bash onboard/ssh-guide.sh publish --out out --map map --nas host-nas --dest /guides --admin-group grp-admin --dry-run
+```
 
 ### 測試
 
