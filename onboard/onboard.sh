@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise monitor gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -46,6 +46,10 @@ usage() {
   --renew-to IP        (--one-session)在 folders 之前讓 --renew-mac 那張網卡重新取得 IP,等它換到這個 IP
   --renew-mac MAC      (--one-session)要換 IP 的網卡 MAC
   --renew-wait SEC     (--one-session)最多等幾秒換到 --renew-to,預設 180
+  --remove-account USER 上線最後(cleanup,在 verify 前)刪掉安裝系統時建立的這個本機帳號,連同家目錄。
+                       遠端模式先做完其他步驟,從這台電腦確認管理帳號能用 key 登入,再用管理帳號登入,
+                       在主機上確認 LDAP_CHECK_USER 用 getent 查得到、結束這個帳號的程序後 userdel -r;
+                       任何一項沒過就停下,不刪。沒給時 cleanup 不用做;--skip cleanup 跳過
   --stop-without-docker (--one-session)在第一個需要 docker 的步驟前檢查,沒有就停下,結束碼 3
                         需要 docker 的步驟有 rootless(ROOTLESS=yes,預設)和 monitor
   --dry-run            只列出會執行的步驟
@@ -54,7 +58,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise monitor gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -69,7 +73,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
 FOLDERS_CONF="/etc/nas-folders.conf"
@@ -97,6 +101,7 @@ parse() {
             --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
             --nas-pw-file)   NAS_PW_FILE="${2:?}"; shift 2 ;;
             --login-pw-file) LOGIN_PW="${2:?}"; shift 2 ;;
+            --remove-account) REMOVE="${2:?}"; shift 2 ;;
             --admin-pw-file) ADMIN_PW="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
@@ -138,6 +143,10 @@ load_config() {
     [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
     [[ ",${MERGE,,}," != *",$(cfg ADMIN_USER | tr "[:upper:]" "[:lower:]"),"* ]] || die "--merge-to-ldap 不能包含管理帳號 $(cfg ADMIN_USER)"
     [ -z "$MERGE" ] || merge_order
+    if [ -n "$REMOVE" ]; then
+        [[ "$REMOVE" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--remove-account 不合規則:$REMOVE"
+        [ "$REMOVE" != root ] && [ "$REMOVE" != "$(cfg ADMIN_USER)" ] || die "--remove-account 不能是 root 或管理帳號:$REMOVE"
+    fi
     case "$(cls DOCKER remove)" in
         remove|skip) ;;
         install) die "CLASS_${CLASS}_DOCKER=install 不再提供:LDAP 帳號改用 rootless docker(#64),改成 remove 或拿掉這行" ;;
@@ -259,6 +268,9 @@ step_cmd() {
                    [ "$(cls GPU no)" = yes ] || return 0
                    CMD=(monitor/client/install-gpu-exporter.sh here)
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
+        cleanup)   [ -n "$REMOVE" ] && [ "$CLASS" != dgx ] || return 0
+                   CMD=(onboard/remove-account.sh here --user "$REMOVE" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)")
+                   [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
                         --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ "$shared" != none ] || CMD+=(--no-shared)
@@ -661,6 +673,7 @@ SH
     [ -z "$from" ] || args+=(--from "$from")
     [ -z "$until" ] || args+=(--until "$until")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
+    if [ -n "$REMOVE" ] && phase_has cleanup "$from" "$until"; then args+=(--remove-account "$REMOVE"); fi
     [ "$staged" -eq 0 ] || args+=(--stage "$rd/stage")
     if [ "$ONE" -eq 1 ]; then
         args+=(--one-session --session-id "$SESSION_ID" --renew-wait "$RENEW_WAIT")
@@ -772,27 +785,43 @@ remote_main() {
     login="${LOGIN:-$admin}"
     check_one
     [ "$ONE" -eq 0 ] || [ -n "$SESSION_ID" ] || SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
-    local ai fx ui split=0
-    ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${UNTIL:-verify}")"
+    local ai fx ui split=0 mu="$UNTIL" rm=0 main=1 ci
+    ci="$(step_index cleanup)"
+    if [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
+        rm=1; mu="${STEPS[$((ci-1))]}"
+        [ "$(step_index "${FROM:-hostname}")" -lt "$ci" ] || main=0
+    fi
+    ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${mu:-verify}")"
     [ "$login" = "$admin" ] || [ "$fx" -gt "$ai" ] || [ "$ui" -le "$ai" ] || split=1
     [ "$ONE" -eq 0 ] || split=0
     if [ "$DRY" -eq 1 ]; then
         if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},一個連線、sudo 一次,依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
         elif [ "$split" -eq 1 ]; then log "會用 ${login} 登入 ${HOST} 做到 admin,再用 ${admin} 做其餘步驟:${todo[*]}"
         else log "會用 ${login} 登入 ${HOST},依序執行:${todo[*]}"; fi
+        [ "$rm" -eq 0 ] || log "最後確認 ${admin} 能用 key 登入,再用 ${admin} 刪掉 ${REMOVE}(cleanup)並驗證"
         return 0
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
     trap 'phase_cleanup; cleanup' EXIT
-    if [ "$split" -eq 1 ]; then
+    if [ "$main" -eq 0 ]; then :
+    elif [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
-        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"
+        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$mu" "$key" "$has_ldap"
     else
-        run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key" "$has_ldap"
+        run_phase "${login}@${HOST}" "$FROM" "$mu" "$key" "$has_ldap"
     fi
     if [ "${PHASE_RC:-0}" -eq 3 ]; then
         echo "錯誤:${HOST} 還沒有 docker,${DOCKER_STEP} 需要它。裝好 docker 後從 ${DOCKER_STEP} 接著做(--from ${DOCKER_STEP})" >&2
         exit 3
+    fi
+    if [ "$rm" -eq 1 ]; then
+        local ko=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PasswordAuthentication=no)
+        [ -z "$IDENT" ] || ko+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+        log "【cleanup】確認 ${admin} 能用 key 登入 ${HOST}"
+        ssh "${ko[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1 || die "${admin} 用 key 登入 ${HOST} 失敗,沒有刪 ${REMOVE};修好後加 --from cleanup 接著做"
+        ONE=0; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; STOP_NO_DOCKER=0
+        log "【cleanup】用 ${admin} 登入,刪掉 ${REMOVE}"
+        run_phase "${admin}@${HOST}" cleanup "$UNTIL" "$key" 0
     fi
     [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
