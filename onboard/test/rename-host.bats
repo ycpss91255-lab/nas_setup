@@ -1024,14 +1024,14 @@ dns_unavailable() {
     [ "$(cat "$HOME/hosts")" = '192.0.2.21 ip.lab.node-2' ]
     before="$(snapshot)"
     : > "$T/events"
+    : > "$T/log/calls"
     run apply_name
     echo "$output"
-    local rerun_status=$status
+    [ "$status" -eq 0 ]
+    no_changes
     run rename_host check
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$rerun_status" -eq 0 ]
-    no_changes
 }
 
 @test "改名:check 拒絕改名前已有的 NAS DNS 別名消失" {
