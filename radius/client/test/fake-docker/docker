@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+    build) exit 0 ;;
+    run) exec bash "$(dirname "$0")/../../pdf/md2pdf.sh" ;;
+esac
+exit 1

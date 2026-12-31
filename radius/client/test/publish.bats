@@ -376,3 +376,12 @@ check_unmodified() {
     check_paths "$T/kit" "$T/a"
     cmp "$T/kit/guide.md" "$T/a/guide.md"
 }
+
+@test "說明的 PDF 一起發佈" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
+    bash "$P" "$T/kit" "$T/a"
+    for f in 連線說明.pdf Windows/連線說明-Windows.pdf macOS與iPhone/連線說明-macOS.pdf macOS與iPhone/連線說明-iPhone.pdf Android/連線說明-Android.pdf Linux/連線說明-Linux.pdf; do
+        cmp "$T/kit/$f" "$T/a/$f" || { echo "$f"; false; }
+    done
+}

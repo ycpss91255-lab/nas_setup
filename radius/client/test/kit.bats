@@ -188,6 +188,76 @@ Windows/連線說明-Windows.md
 macOS與iPhone/LabWiFi.mobileconfig
 macOS與iPhone/連線說明-macOS.md
 macOS與iPhone/連線說明-iPhone.md
+連線說明.pdf
+Android/連線說明-Android.pdf
+Linux/連線說明-Linux.pdf
+Windows/連線說明-Windows.pdf
+macOS與iPhone/連線說明-macOS.pdf
+macOS與iPhone/連線說明-iPhone.pdf
 FILES
     diff -u <(sort "$T/expected") <(find "$T/kit" -type f -printf '%P\n' | sort)
+}
+
+@test "--guide 每份說明旁邊都有同名 PDF,列在 SHA256SUMS,抽得出中文和填好的 Wi-Fi 名稱" {
+    test_guide
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    n=0
+    while IFS= read -r md; do
+        pdf="${md%.md}.pdf"
+        [ -s "$T/kit/$pdf" ] || { echo "少了 $pdf"; false; }
+        grep -q " $pdf\$" "$T/kit/管理員用/SHA256SUMS" || { echo "管理員用/SHA256SUMS 沒有 $pdf"; false; }
+        title="$(sed -n 's/^# //p' "$T/kit/$md" | head -n1 | tr -d '[:space:]')"
+        [ -n "$title" ]
+        [[ "$(pdf_text "$T/kit/$pdf")" == *"$title"* ]] || { echo "$pdf 抽不出 $title"; false; }
+        n=$((n + 1))
+    done < <(cd "$T/kit" && find . -name '*.md' -printf '%P\n')
+    [ "$n" -eq 6 ]
+    text="$(pdf_text "$T/kit/連線說明.pdf")"
+    [[ "$text" == *連實驗室Wi-Fi* ]]
+    [[ "$text" == *Wi-Fi名稱：LabWiFi* ]]
+    [[ "$text" != *YOUR_SSID* ]]
+    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *"ssid'LabWiFi'"* ]]
+}
+
+@test "--guide 的說明有圖片時,PDF 也產生" {
+    mkdir -p "$T/guide/Linux/images"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/連線說明.md"
+    printf '# 圖片說明\n\n![圖](images/x.png)\n' > "$T/guide/Linux/連線說明-Linux.md"
+    base64 -d > "$T/guide/Linux/images/x.png" <<<'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$(pdf_text "$T/kit/Linux/連線說明-Linux.pdf")" == *圖片說明* ]]
+    [ "$(pdfimages -list "$T/kit/Linux/連線說明-Linux.pdf" | tail -n +3 | wc -l)" -ge 1 ]
+}
+
+@test "說明改了再產生一次,PDF 也跟著換新" {
+    test_guide
+    bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
+    printf '\n新增的一行說明\n' >> "$T/guide/Android/連線說明-Android.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$(pdf_text "$T/kit/Android/連線說明-Android.pdf")" == *新增的一行說明* ]]
+    (cd "$T/kit" && sha256sum -c --quiet 管理員用/SHA256SUMS)
+}
+
+@test "轉 PDF 失敗時停止,不寫任何檔案" {
+    test_guide
+    mkdir -p "$T/bin"
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/docker"
+    chmod +x "$T/bin/docker"
+    PATH="$T/bin:$PATH" run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *PDF* ]]
+    [ ! -e "$T/kit" ]
+}
+
+@test "沒有 --guide 時不需要 docker" {
+    mkdir -p "$T/bin"
+    printf '#!/bin/sh\nexit 1\n' > "$T/bin/docker"
+    chmod +x "$T/bin/docker"
+    PATH="$T/bin:$PATH" run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    run find "$T/kit" -name '*.pdf'
+    [ -z "$output" ]
 }
