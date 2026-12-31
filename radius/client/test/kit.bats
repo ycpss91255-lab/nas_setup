@@ -268,3 +268,14 @@ FILES
     (cd "$T/in" && tar --owner=1000000 --group=1000000 -cf - .) | bash /repo/radius/client/pdf/md2pdf.sh > "$T/out.tar"
     [ "$(tar --quoting-style=literal -tf "$T/out.tar" | sed 's|^\./||')" = 子資料夾/a.pdf ]
 }
+
+@test "--guide 的 PDF 連結指到旁邊的同名 PDF" {
+    test_guide
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    urls() { pdfinfo -url "$T/kit/$1" | awk 'NR > 1 { print $3 }' | python3 -Ic 'import sys, urllib.parse; [print(urllib.parse.unquote(l.strip())) for l in sys.stdin]' | sort -u; }
+    diff -u <(printf '%s\n' Android/連線說明-Android.pdf Linux/連線說明-Linux.pdf Windows/連線說明-Windows.pdf macOS與iPhone/連線說明-iPhone.pdf macOS與iPhone/連線說明-macOS.pdf | sort) <(urls 連線說明.pdf)
+    for pdf in Windows/連線說明-Windows.pdf macOS與iPhone/連線說明-macOS.pdf macOS與iPhone/連線說明-iPhone.pdf Android/連線說明-Android.pdf Linux/連線說明-Linux.pdf; do
+        [ "$(urls "$pdf")" = ../連線說明.pdf ] || { echo "$pdf: $(urls "$pdf")"; false; }
+    done
+}
