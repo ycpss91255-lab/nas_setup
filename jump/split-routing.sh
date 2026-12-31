@@ -30,6 +30,7 @@ TXT
 
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
 . "$JUMP_DIR/egress.sh"
+. "$JUMP_DIR/guard.sh"
 
 neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
 
@@ -38,18 +39,6 @@ render_sshd() {
     printf 'Match User %s Address *,%s\n    DenyUsers %s\n' "$ADMIN_USER" "$(neg "$LAB_NET")" "$ADMIN_USER"
     printf 'Match User *,!%s Address *,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$LAB_NET")"
     printf 'Match all\n    AllowTcpForwarding no\n    AllowStreamLocalForwarding no\n    AllowAgentForwarding no\n    PermitTunnel no\n    X11Forwarding no\n'
-}
-
-render_guard() {
-    printf 'table inet lab_guard\ndelete table inet lab_guard\ntable inet lab_guard {\n\tchain input {\n'
-    printf '\t\ttype filter hook input priority -10; policy accept;\n'
-    printf '\t\tiifname "%s" ct state established,related accept\n' "$CORP_IF"
-    printf '\t\tiifname "%s" udp sport 67 udp dport 68 accept\n' "$CORP_IF"
-    printf '\t\tiifname "%s" counter drop\n' "$CORP_IF"
-    printf '\t\tiifname "%s" ct state established,related accept\n' "$UPLINK_IF"
-    printf '\t\tiifname "%s" udp sport 67 udp dport 68 accept\n' "$UPLINK_IF"
-    printf '\t\tiifname "%s" counter drop\n' "$UPLINK_IF"
-    printf '\t\tiifname != "lo" udp dport 67 counter drop\n\t}\n}\n'
 }
 
 render_split() {
@@ -98,23 +87,6 @@ corp_ipv4() {
 }
 
 render_units() {
-    cat > "$1/lab-guard.service" <<UNIT
-[Unit]
-Description=跳板機入站防護(lab_guard)
-DefaultDependencies=no
-After=local-fs.target
-Before=network-pre.target NetworkManager.service
-Wants=network-pre.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f $NFT_DIR/lab-guard.nft
-ExecStop=/usr/sbin/nft delete table inet lab_guard
-
-[Install]
-WantedBy=multi-user.target
-UNIT
     cat > "$1/lab-split.service" <<UNIT
 [Unit]
 Description=實驗室轉送分流(lab_split)
@@ -169,12 +141,13 @@ render_all() {
     local dir="$1"
     mkdir -p "$dir"
     egress_render "$dir"
-    render_guard > "$dir/lab-guard.nft"
+    guard_render "$dir"
     [ -z "${2:-}" ] || render_split "$2" > "$dir/lab-split.nft"
     render_netplan > "$dir/60-lab-split.yaml"
     render_dns > "$dir/corp-dns.conf"
     is_none "$ADMIN_USER" || render_sshd > "$dir/sshd-50-$ADMIN_USER.conf"
     egress_render_units "$dir"
+    guard_render_units "$dir"
     render_units "$dir"
     ! grep -rq '@[A-Z_]*@' "$dir" || die "產生的檔案裡留有佔位"
 }
@@ -338,7 +311,8 @@ cmd_here() {
     render_all "$tmp" "$lab"
     if [ "$(id -u)" -eq 0 ]; then
         egress_nft_check "$tmp"
-        for f in lab-guard.nft lab-split.nft; do nft -c -f "$tmp/$f" || die "$f 沒有通過 nft -c"; done
+        guard_nft_check "$tmp"
+        nft -c -f "$tmp/lab-split.nft" || die "lab-split.nft 沒有通過 nft -c"
     fi
     log "實驗室網卡 $lab,上行 $UPLINK_IF,公司側 $CORP_IF"
     local legacy
@@ -358,8 +332,8 @@ cmd_here() {
     install_tree
     put "$CONFIG" "$ETC_CONF" 0600
     egress_install "$tmp"
-    put "$tmp/lab-guard.nft" "$NFT_DIR/lab-guard.nft" 0644
-    for f in lab-guard.service lab-split.service; do put "$tmp/$f" "$UNIT_DIR/$f" 0644; done
+    guard_install "$tmp"
+    put "$tmp/lab-split.service" "$UNIT_DIR/lab-split.service" 0644
     put "$tmp/90-lab-split" "$DISPATCHER" 0755
     if [ "$CORP_ADDR" = auto ]; then
         put "$tmp/91-lab-corp-src" "$SRC_DISPATCHER" 0755
@@ -375,8 +349,7 @@ cmd_here() {
     log "排 ${ROLLBACK_MIN} 分鐘後自動還原(確認沒問題後執行 confirm 取消)"
     systemd-run --unit=lab-split-rollback --on-active="${ROLLBACK_MIN}min" "$LIB_SCRIPT" remove --config "$ETC_CONF"
     egress_apply
-    systemctl enable --now lab-guard.service
-    nft -f "$NFT_DIR/lab-guard.nft"
+    guard_apply
     egress_assert_loaded
     put "$tmp/60-lab-split.yaml" "$NETPLAN_FILE" 0600
     netplan generate
@@ -477,7 +450,7 @@ cmd_confirm() {
 cmd_check() {
     local lab="" lab_ip="" lab_peer="" corp_probe dns1
     egress_check
-    nft list table inet lab_guard >/dev/null 2>&1 && ok "lab_guard 已載入" || ng "lab_guard 沒有載入"
+    guard_check
     if lab="$(find_lab_if 2>/dev/null)"; then ok "實驗室網卡 $lab"; else ng "找不到 MAC $LAB_MAC 的網卡"; fi
     if [ -n "$lab" ] && nft list table inet lab_split 2>/dev/null | grep_q "\"$lab\""; then ok "lab_split 用到 $lab"; else ng "lab_split 沒有用到實驗室網卡"; fi
     nft list table inet lab_split 2>/dev/null | grep_q "\"$UPLINK_IF\"" && ok "lab_split 用到 $UPLINK_IF" || ng "lab_split 沒有用到 $UPLINK_IF"
