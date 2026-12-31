@@ -33,6 +33,7 @@ TXT
 . "$JUMP_DIR/guard.sh"
 . "$JUMP_DIR/split.sh"
 . "$JUMP_DIR/corp-route.sh"
+. "$JUMP_DIR/uplink.sh"
 
 neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
 
@@ -66,18 +67,6 @@ render_all() {
     ! grep -rq '@[A-Z_]*@' "$dir" || die "產生的檔案裡留有佔位"
 }
 
-uplink_check() {
-    local net c rc=0
-    net="$(ip -4 -o route show dev "$UPLINK_IF" proto kernel scope link 2>/dev/null | awk '{print $1; exit}')"
-    [ -n "$net" ] || { echo "$UPLINK_IF 沒有 IPv4 網段" >&2; return 1; }
-    [[ "$net" == */* ]] || net="$net/32"
-    while read -r c; do
-        if overlap "$net" "$c"; then echo "上行網段 $net 和 $c 重疊" >&2; rc=1; fi
-    done < <(split "$CORP_NETS"; echo "$LAB_NET"; is_none "$UPLINK_AVOID_NETS" || split "$UPLINK_AVOID_NETS")
-    [ "$rc" -ne 0 ] || echo "上行網段 $net 沒有和公司、實驗室網段重疊"
-    return "$rc"
-}
-
 legacy_files() {
     local f
     for f in $LEGACY; do [ ! -e "$R$f" ] || echo "$R$f"; done
@@ -106,7 +95,7 @@ apply_failed() {
 on_fail() { apply_failed "$@"; }
 
 post_checks() {
-    ip route show default | grep_q -E "dev $UPLINK_IF( .*)? metric $UPLINK_METRIC( |$)" || apply_failed "預設路由沒有經 $UPLINK_IF(metric $UPLINK_METRIC)"
+    uplink_post_check
     corp_route_post_check
     local i dns_ok=0
     for i in $(seq 0 "$DNS_WAIT"); do
@@ -131,11 +120,10 @@ install_sshd() {
 }
 
 cmd_here() {
-    local state lab f tmp
+    local lab f tmp
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
-    state="$(nmcli -g GENERAL.STATE device show "$UPLINK_IF" 2>/dev/null || true)"
-    [[ "$state" == 100* ]] || die "$UPLINK_IF 沒有連線(${state:-沒有狀態}),先讓上行連上"
-    uplink_check || die "上行網段重疊,不套用"
+    uplink_require_connected
+    uplink_overlap || die "上行網段重疊,不套用"
     for f in "$UPLINK_CON" "$CORP_CON" "$LAB_CON"; do
         nmcli -g connection.id connection show "$f" >/dev/null 2>&1 || die "找不到 NetworkManager 連線 $f"
     done
@@ -181,11 +169,7 @@ cmd_here() {
     guard_apply
     egress_assert_loaded
     corp_route_apply "$tmp"
-    set -- ipv4.never-default no ipv4.route-metric "$UPLINK_METRIC" ipv4.ignore-auto-dns yes ipv4.dns "$UPLINK_DNS" ipv4.dns-search "~." ipv4.dns-priority "$UPLINK_DNS_PRIORITY"
-    [ "$(nm_get connection.type)" != 802-11-wireless ] || set -- "$@" 802-11-wireless.powersave 2
-    nmcli connection modify "$UPLINK_CON" "$@"
-    nmcli connection up "$UPLINK_CON"
-    sleep "$SETTLE_SEC"
+    uplink_apply
     corp_route_src_up
     post_checks
     ( split_load ) || apply_failed "載入 lab_split 失敗"
@@ -198,11 +182,9 @@ cmd_here() {
 }
 
 do_remove() {
-    local bk f
-    UPLINK_TYPE=""; UPLINK_NEVER_DEFAULT=yes; UPLINK_METRIC_OLD=-1; UPLINK_IGNORE_DNS_OLD=no
-    UPLINK_DNS_OLD=""; UPLINK_SEARCH_OLD=""; UPLINK_PS_OLD=""; UPLINK_PRIO_OLD=0
+    local bk
     bk="$(readlink -f "$STATE/backup" 2>/dev/null || true)"
-    [ -z "$bk" ] || [ ! -r "$bk/state.env" ] || read_kv "$bk/state.env" "$STATE_KEYS"
+    uplink_load_state "$bk"
     if [ "$DRY" -eq 1 ]; then
         log "會移除 lab_split、$NETPLAN_FILE、$DNS_FILE、$DISPATCHER"
         [ "$FULL" -eq 1 ] && log "會移除 lab_egress 與它的服務" || log "會保留 lab_egress"
@@ -217,18 +199,9 @@ do_remove() {
     fi
     rm -f "$DNS_FILE" "$DISPATCHER" "$SRC_DISPATCHER" "$RUN_NFT" "$NETPLAN_FILE"
     corp_route_restore_netplan "$bk"
-    set -- ipv4.never-default "$UPLINK_NEVER_DEFAULT" ipv4.route-metric "$UPLINK_METRIC_OLD" ipv4.ignore-auto-dns "$UPLINK_IGNORE_DNS_OLD" ipv4.dns "$UPLINK_DNS_OLD" ipv4.dns-search "$UPLINK_SEARCH_OLD" ipv4.dns-priority "${UPLINK_PRIO_OLD:-0}"
-    [ -n "$UPLINK_TYPE" ] || UPLINK_TYPE="$(nm_get connection.type)"
-    [ "$UPLINK_TYPE" != 802-11-wireless ] || [ -z "$UPLINK_PS_OLD" ] || set -- "$@" 802-11-wireless.powersave "$UPLINK_PS_OLD"
-    if nmcli connection modify "$UPLINK_CON" "$@" >/dev/null 2>&1; then
-        [ -z "$bk" ] || rm -f "$STATE/backup"
-    else
-        warn "$UPLINK_CON 改回原設定失敗,保留 $STATE/backup"
-        try logger -t lab-split -p user.err "還原:$UPLINK_CON 改回原設定失敗"
-        REMOVE_RC=1
-    fi
+    uplink_restore "$bk"
     corp_route_up
-    try nmcli connection up "$UPLINK_CON"
+    uplink_up
     corp_route_flush
     split_lab_up
     if [ "$FULL" -eq 1 ]; then
@@ -258,17 +231,14 @@ cmd_confirm() {
 }
 
 cmd_check() {
-    local dns1
     egress_check
     guard_check
     split_check
-    uplink_check >/dev/null 2>&1 && ok "上行網段沒有重疊" || ng "上行網段重疊或沒有位址"
-    dns1="$(split "$UPLINK_DNS" | head -1)"
-    ip route get "$dns1" 2>/dev/null | grep_q "dev $UPLINK_IF" && ok "一般流量($dns1)經 $UPLINK_IF" || ng "一般流量($dns1)沒有經 $UPLINK_IF"
+    uplink_check_route
     split_check_forward
     corp_route_check
     resolvectl status "$CORP_IF" 2>/dev/null | grep_q "Default Route: no" && ok "$CORP_IF 不是預設 DNS" || ng "$CORP_IF 是預設 DNS"
-    resolvectl status "$UPLINK_IF" 2>/dev/null | grep_q "Default Route: yes" && ok "$UPLINK_IF 是預設 DNS" || ng "$UPLINK_IF 不是預設 DNS"
+    uplink_check_dns
     return "$RC"
 }
 
@@ -279,7 +249,7 @@ case "$cmd" in
     remove)  parse "$@"; load_config; cmd_remove ;;
     confirm) parse "$@"; cmd_confirm ;;
     load)    parse "$@"; load_config; split_load ;;
-    uplink-check) parse "$@"; load_config; uplink_check ;;
+    uplink-check) parse "$@"; load_config; uplink_overlap ;;
     render)
         parse "$@"; load_config
         [ -n "$OUT" ] || die "要給 --out"
