@@ -1009,6 +1009,57 @@ EOF
     grep -Fx "down_since=$((start + 616))" "$state"
 }
 
+@test "每次登入遭拒後存檔失敗或中斷，跨過重試間隔仍最多登入兩次" {
+    sms_setup
+    echo fail > "$S/login"
+    cat >> "$S/conf" <<'END'
+curl() {
+    command curl "$@" || return 1
+    touch "$S/replied"
+}
+mv() {
+    if [[ ${!#} == "$state" && -e $S/replied ]]; then
+        if [[ $mode == interrupt ]]; then exit 9; fi
+        return 1
+    fi
+    command mv "$@"
+}
+END
+    for mode in fail interrupt; do
+        export mode
+        expected=1
+        if [[ $mode == interrupt ]]; then expected=9; fi
+        rm -f "$state" "$S/install/state/pending-mail"
+        : > "$S/curl.log"
+        for tick in 0 615 1230 1845; do
+            rm -f "$S/replied"
+            run run_at "$tick"
+            if (( tick < 1230 )); then
+                [ "$status" -eq "$expected" ]
+            else
+                [ "$status" -eq 0 ]
+            fi
+        done
+        calls UserLogin 2
+        grep -Fx 'login_fail_count=2' "$state"
+        grep -Fx "login_rejected_at=$((start + 1230))" "$state"
+        grep -F "login rejected at $(fmt 1230)" "$S/install/state/pending-mail"
+    done
+}
+
+@test "兩次未知失敗停止後換密碼只再計一次失敗" {
+    sms_setup
+    echo unknown > "$S/login"
+    run_at 0
+    run_at 600
+    echo changed > "$S/password"
+    run_at 615
+    run_at 1230
+    calls UserLogin 3
+    grep -Fx 'login_fail_count=2' "$state"
+    grep -Fx "login_rejected_at=$((start + 600))" "$state"
+}
+
 @test "狀態中途寫入失敗五次都不登入也不覆蓋原檔" {
     cat >> "$S/conf" <<'END'
 printf() {
