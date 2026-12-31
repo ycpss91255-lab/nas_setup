@@ -46,6 +46,8 @@
 #   --tls-cacert FILE      (install)驗證 NAS 憑證用的 CA,目標機器上的路徑(見 install-ldap-ca.sh)。
 #                          已裝 LDAP CA(/etc/ssl/nas-ldap-ca.pem)又沒給 --tls-reqcert 時,自動沿用 hard 與這張 CA
 #   --no-cache-credentials 關閉離線登入快取
+#   --offline-days N       連不到 NAS 時離線登入(密碼與 SSH 公鑰)的期限天數，預設 30;
+#                          0 = 不過期(場域主機)
 #   --yes                  跳過最後的確認
 #   --force                (install)連不到 NAS 也繼續
 #   -h, --help             顯示這份說明
@@ -99,6 +101,8 @@ TLS_REQCERT_SET=0
 TLS_CACERT=""
 NAS_LDAP_CA="/etc/ssl/nas-ldap-ca.pem"
 CACHE_CREDS="true"
+OFFLINE_DAYS="30"
+OFFLINE_DAYS_SET=0
 MIN_ID="1000000"
 DEFAULT_SHELL="/bin/bash"
 
@@ -184,6 +188,7 @@ parse_opts() {
             --tls-reqcert)          TLS_REQCERT="${2:?}"; TLS_REQCERT_SET=1; shift 2 ;;
             --tls-cacert)           TLS_CACERT="${2:?}"; shift 2 ;;
             --no-cache-credentials) CACHE_CREDS="false"; shift ;;
+            --offline-days)         OFFLINE_DAYS="${2-}"; OFFLINE_DAYS_SET=1; shift; [ $# -eq 0 ] || shift ;;
             --yes|-y)               ASSUME_YES=1; shift ;;
             --force)                FORCE=1; shift ;;
             # internal, used by deploy when it runs install on a host
@@ -194,6 +199,8 @@ parse_opts() {
         esac
     done
     case "$TLS_REQCERT" in never|allow|try|demand|hard) ;; *) die "--tls-reqcert 值不正確:$TLS_REQCERT" ;; esac
+    [[ "$OFFLINE_DAYS" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$OFFLINE_DAYS" -le 24855 ] \
+        || die "--offline-days 要是 0 到 24855 的整數，不能有前導零(0 = 不過期):${OFFLINE_DAYS}"
     local _n; for _n in "${MERGE[@]}"; do valid_name "$_n" || die "--merge-to-ldap 名稱不正確:$_n"; done
     [ "$FROM_DEPLOY" -eq 1 ] || apply_defaults
 }
@@ -518,7 +525,7 @@ domains = ${SSSD_DOMAIN}
 [nss]
 
 [pam]
-offline_credentials_expiration = 30
+offline_credentials_expiration = ${OFFLINE_DAYS}
 pam_initgroups_scheme = always
 
 [domain/${SSSD_DOMAIN}]
@@ -875,6 +882,7 @@ confirm() {
  sudo 群組    :${SUDO_GROUPS:-<無>}
  併入 LDAP    :${MERGE[*]:-<無>}(同名本機帳號放行,之後由 fix-local-uid.sh 併入)
  離線登入快取 :${CACHE_CREDS}
+ 離線期限     :$([ "$OFFLINE_DAYS" = 0 ] && echo "不過期" || echo "${OFFLINE_DAYS} 天")
  會修改       :${SSSD_CONF}、/etc/nsswitch.conf、PAM mkhomedir、
                ${SUDOERS_FILE}
 ======================================
@@ -1171,6 +1179,7 @@ run_on() {
     [ "$TLS_REQCERT_SET" -eq 0 ] || cmd+=" --tls-reqcert $(printf '%q' "$TLS_REQCERT")"
     [ -z "$TLS_CACERT" ] || cmd+=" --tls-cacert $(printf '%q' "$TLS_CACERT")"
     [ "$CACHE_CREDS" = "false" ] && cmd+=" --no-cache-credentials"
+    [ "$OFFLINE_DAYS_SET" -eq 0 ] || cmd+=" --offline-days $(printf '%q' "$OFFLINE_DAYS")"
 
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?

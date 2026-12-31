@@ -648,3 +648,53 @@ sshd_T() { sshd -T -f "$T/sshd_config" -C "user=$1,addr=$2,host=host-a,laddr=192
     [ "$status" -ne 0 ]
     [[ "$output" == *"SRC_TABLE"* ]]
 }
+
+@test "split-routing:auto 只在 netplan 加來源表預設路由，保留原有分流" {
+    set_conf SRC_TABLE 218
+    s render --config "$CONF" --out "$T/base" --lab-if labx0
+    set_conf CORP_ADDR auto
+    s render --config "$CONF" --out "$T/out" --lab-if labx0
+    for f in lab-split.nft lab-egress.nft lab-guard.nft; do
+        cmp "$T/base/$f" "$T/out/$f"
+    done
+    y="$T/out/60-lab-split.yaml"
+    grep -B2 'table: 218' "$y" | grep -F 'via: 203.0.113.1'
+    [ "$(grep -c -- '- from:' "$y")" = 1 ]
+    grep -F 'mark: 536870912' "$y"
+    bash -n "$T/out/91-lab-corp-src"
+}
+
+@test "split-routing:auto 安裝立即生效，續租替換、斷線清除、移除清表" {
+    dummy_ifaces; host_stubs; applied_routes
+    set_conf CORP_ADDR auto
+    set_conf SRC_TABLE 218
+    set_conf SRC_PRIORITY 214
+    ip route replace default via 203.0.113.1 dev corp0 table 218
+    s here --config "$CONF"
+    d="$R/etc/NetworkManager/dispatcher.d/91-lab-corp-src"
+    s check --config "$CONF"
+    ip rule show pref 214 | grep -F 'from 203.0.113.2 lookup 218'
+    ip addr del 203.0.113.2/28 dev corp0
+    ip addr add 203.0.113.3/28 dev corp0
+    ip route replace default via 203.0.113.1 dev corp0 metric 100
+    ip route replace 198.51.100.0/25 via 203.0.113.1 dev corp0
+    ip route replace default via 203.0.113.1 dev corp0 table 217
+    ip route replace default via 203.0.113.1 dev corp0 table 218
+    "$d" up0 up
+    run s check --config "$CONF"
+    [ "$status" != 0 ]
+    "$d" corp0 dhcp4-change
+    [ "$(ip rule show pref 214 | wc -l)" = 1 ]
+    ip rule show pref 214 | grep -F 'from 203.0.113.3 lookup 218'
+    "$d" corp0 up
+    [ "$(ip rule show pref 214 | wc -l)" = 1 ]
+    ip rule show pref 214 | grep -F 'from 203.0.113.3 lookup 218'
+    s check --config "$CONF"
+    "$d" corp0 down
+    [ -z "$(ip rule show pref 214)" ]
+    "$d" corp0 up
+    s remove --config "$CONF"
+    [ ! -e "$d" ]
+    [ -z "$(ip rule show pref 214)" ]
+    [ -z "$(ip route show table 218 2>/dev/null)" ]
+}

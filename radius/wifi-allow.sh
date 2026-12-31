@@ -399,6 +399,7 @@ case "$cmd" in
     migrate | restore)
         if [ "$mode" = missing ]; then rm -f "$m"; else
             printf 'WIFI_MAC_MODE=%s\n' "$mode" > "$lk/mode"
+            chmod 600 "$lk/mode"
             mv -f "$lk/mode" "$m"
         fi
         mv -f "$lk/new" "$f"
