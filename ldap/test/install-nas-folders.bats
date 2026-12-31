@@ -48,6 +48,15 @@ mounted() { printf '%s\n' "$@" > "$T/mounted"; }
     ! grep -q '^shared share ' /etc/nas-folders.conf
 }
 
+@test "install-nas-folders:pam_exec 只在 open_session 時執行" {
+    mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
+    run inst
+    [ "$status" -eq 0 ]
+    local line
+    line=$(grep -F 'pam_exec.so' /usr/share/pam-configs/nas-folders | tr -s '\t ' ' ')
+    [ "${line# }" = "optional pam_exec.so quiet type=open_session /usr/bin/timeout 20 /usr/local/sbin/nas-folders-login" ]
+}
+
 @test "install-nas-folders:掛載選項有 nosuid、nodev" {
     mounted /mnt/nas/homes /mnt/nas/lab-share /mnt/nas/public-share
     run inst

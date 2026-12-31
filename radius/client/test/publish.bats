@@ -49,6 +49,7 @@ check_paths() {
     [ "$status" -eq 0 ]
     [[ "$output" == *管理員用/SHA256SUMS* ]]
     [[ "$output" == *"publish-kit.sh --config <設定檔>"* ]]
+    [[ "$output" == *PUBLISH_NO_SUMS* ]]
     [[ "$output" == *"publish-kit.sh <成品資料夾> <目的地>..."* ]]
     [[ "$output" != *--backup* ]]
     [[ "$output" != *PUBLISH_BACKUP* ]]
@@ -125,6 +126,117 @@ check_paths() {
         cmp "$KIT/管理員用/SHA256SUMS" "$T/$d/管理員用/SHA256SUMS"
         cmp "$KIT/Android/wifi-ca.pem" "$T/$d/Android/wifi-ca.pem"
     done
+}
+
+@test "本機 PUBLISH_NO_SUMS 指向 OUT 或等價路徑時，發佈前就拒絕" {
+    cp -r "$KIT" "$T/kit"
+    ln -s "$T/kit" "$T/link"
+    for dest in kit kit/Linux/.. link/.; do
+        printf 'OUT=kit\nPUBLISH=a\nPUBLISH_NO_SUMS=%s\n' "$dest" > "$T/kit.conf"
+        run bash "$P" --config "$T/kit.conf"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *錯誤*成品資料夾* ]]
+        [ -z "$(find "$T/a" -type f)" ]
+        cmp "$KIT/管理員用/SHA256SUMS" "$T/kit/管理員用/SHA256SUMS"
+    done
+}
+
+@test "PUBLISH_NO_SUMS 的 kit/link/.. 發佈到連結目標的上層，保留 OUT 清單" {
+    cp -r "$KIT" "$T/kit"
+    ln -s "$T/a/Android" "$T/kit/link"
+    printf 'OUT=kit\nPUBLISH_NO_SUMS=kit/link/..\n' > "$T/kit.conf"
+    run bash "$P" --config "$T/kit.conf"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$KIT/管理員用/SHA256SUMS" "$T/kit/管理員用/SHA256SUMS"
+    (cd "$T/a" && sha256sum -c --quiet "$KIT/管理員用/SHA256SUMS")
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
+}
+
+check_publish_conflict() {
+    local first="PUBLISH=$1" second="PUBLISH_NO_SUMS=$2" order
+    for order in 1 2; do
+        printf 'OUT=%s\nPUBLISH=b\n%s\n%s\n' "$KIT" "$first" "$second" > "$T/kit.conf"
+        PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+        [ "$status" -ne 0 ]
+        [ -z "$(find "$T/a" "$T/b" -type f)" ]
+        first="PUBLISH_NO_SUMS=$2"
+        second="PUBLISH=$1"
+    done
+}
+
+@test "PUBLISH 和 PUBLISH_NO_SUMS 指向同一本機實體路徑時，兩種順序都在發佈前拒絕" {
+    ln -s "$T/a/Android" "$T/link"
+    check_publish_conflict a link/..
+}
+
+@test "PUBLISH 和 PUBLISH_NO_SUMS 的遠端目的地只差結尾斜線時，兩種順序都在發佈前拒絕" {
+    check_publish_conflict "YOUR_NAS_HOST:$T/a" "YOUR_NAS_HOST:$T/a///"
+}
+
+fail_rmdir() {
+    printf '%s\n' '#!/bin/sh' 'touch "$T/rmdir-called"' 'echo "rmdir 失敗" >&2' 'exit 1' > "$T/bin/rmdir"
+    chmod +x "$T/bin/rmdir"
+}
+
+@test "PUBLISH_NO_SUMS 刪除清單後移除空的管理員用失敗時報錯" {
+    fail_rmdir
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=a\n' "$KIT" > "$T/kit.conf"
+    PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"rmdir 失敗"* ]]
+    [ -d "$T/a/管理員用" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
+}
+
+@test "PUBLISH_NO_SUMS 的管理員用只剩隱藏檔時不呼叫 rmdir" {
+    fail_rmdir
+    mkdir "$T/a/管理員用"
+    echo keep > "$T/a/管理員用/.keep"
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=a\n' "$KIT" > "$T/kit.conf"
+    PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/rmdir-called" ]
+    [ ! -e "$T/a/管理員用/SHA256SUMS" ]
+    grep -qx keep "$T/a/管理員用/.keep"
+}
+
+@test "--config 混用時只有 PUBLISH 保留清單，PUBLISH_NO_SUMS 保留管理員用裡的其他檔案" {
+    mkdir "$T/b/管理員用"
+    echo keep > "$T/b/管理員用/other.txt"
+    printf 'OUT=%s\nPUBLISH=a\nPUBLISH_NO_SUMS=b\n' "$KIT" > "$T/kit.conf"
+    run bash "$P" --config "$T/kit.conf"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$KIT/管理員用/SHA256SUMS" "$T/a/管理員用/SHA256SUMS"
+    [ ! -e "$T/b/管理員用/SHA256SUMS" ]
+    grep -qx keep "$T/b/管理員用/other.txt"
+    (cd "$T/b" && sha256sum -c --quiet "$KIT/管理員用/SHA256SUMS")
+}
+
+@test "只有多行 PUBLISH_NO_SUMS 時本機和遠端都能重複發佈，核對後移除空的管理員用" {
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=~/新人資料\nPUBLISH_NO_SUMS=YOUR_NAS_HOST:%s\n' "$KIT" "$T/b" > "$T/kit.conf"
+    mkdir "$HOME/新人資料"
+    for i in 1 2; do
+        PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+        [ "$status" -eq 0 ] || { echo "$output"; false; }
+        for d in "$HOME/新人資料" "$T/b"; do
+            [ ! -e "$d/管理員用" ]
+            (cd "$d" && sha256sum -c --quiet "$KIT/管理員用/SHA256SUMS")
+        done
+    done
+}
+
+@test "PUBLISH_NO_SUMS 在目的地核對時檔案損毀會失敗並保留清單" {
+    printf 'OUT=%s\nPUBLISH_NO_SUMS=a\n' "$KIT" > "$T/kit.conf"
+    cat > "$T/bin/sha256sum" <<'SH'
+#!/bin/sh
+if [ "$PWD" = "$T/a" ]; then echo broken > Android/wifi-ca.pem; fi
+exec /usr/bin/sha256sum "$@"
+SH
+    chmod +x "$T/bin/sha256sum"
+    PATH="$T/bin:$PATH" run bash "$P" --config "$T/kit.conf"
+    [ "$status" -ne 0 ]
+    grep -qx broken "$T/a/Android/wifi-ca.pem" || { echo "$output"; false; }
+    cmp "$KIT/管理員用/SHA256SUMS" "$T/a/管理員用/SHA256SUMS"
 }
 
 @test "內容相同的檔案不重寫,管理員用/SHA256SUMS 不留備份" {

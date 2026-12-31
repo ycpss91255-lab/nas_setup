@@ -11,6 +11,16 @@ setup() {
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
+    mkdir -p "$R/tools"
+    cp /repo/tools/images-common.sh "$R/tools/"
+    image=prom/node-exporter:v0.0.1
+    amd_digest=$(printf 'sha256:%064d' 1)
+    arm_digest=$(printf 'sha256:%064d' 2)
+    amd_id=$(printf 'sha256:%064d' 3)
+    arm_id=$(printf 'sha256:%064d' 4)
+    echo "$image $amd_digest $amd_id" > "$R/monitor/client/images-amd64.lock"
+    echo "$image $arm_digest $arm_id" > "$R/monitor/client/images-arm64.lock"
+    echo "IMAGE=\"$image\"" >> "$R/monitor/client/install-node-exporter.sh"
     sed -i '2i if [ "$1" = check ]; then echo "desktop check"; exit "${DESKTOP_RC:-2}"; fi' "$R/desktop/install-desktop-fixes.sh"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     cat > "$T/onboard.conf" <<CONF
@@ -407,10 +417,56 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     ! grep -q install-gpu-exporter "$T/log/steps" || false
 }
 
-@test "onboard here:有預先存好的 node-exporter 映像檔時先 docker load" {
+@test "onboard:兩個平台的 lock 各有一行，映像檔名稱符合安裝腳本且 Image ID 不同" {
+    local arch file ref first_id
+    ref="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' /repo/monitor/client/install-node-exporter.sh)"
+    for arch in amd64 arm64; do
+        file="/repo/monitor/client/images-$arch.lock"
+        [ "$(awk 'END {print NR}' "$file")" -eq 1 ]
+        source /repo/tools/images-common.sh
+        read_lock "$file"
+        [ "${#LOCK_REFS[@]}" -eq 1 ]
+        [ "${LOCK_REFS[0]}" = "$ref" ]
+        if [ "$arch" = amd64 ]; then first_id="${LOCK_IDS[0]}"; fi
+    done
+    [ "$first_id" != "${LOCK_IDS[0]}" ]
+}
+
+stub_monitor_docker() {
+    printf '[{"Config":"blobs/sha256/%s"}]\n' "${1#sha256:}" > "$T/manifest.json"
+    tar -cf "$T/image.tar" -C "$T" manifest.json
+    export IMAGE_ARCH=amd64
+    stub docker 'case "$1" in
+        image) case "$*" in
+            *Architecture*) echo "$IMAGE_ARCH" ;;
+            *) [ -e "$T/pulled" ] && echo sha256:new || echo sha256:old ;;
+        esac ;;
+        pull) touch "$T/pulled" ;;
+        save) if [ "$2" = -o ]; then cp "$T/image.tar" "$3"; else cat "$T/image.tar"; fi ;;
+    esac'
+}
+
+stub_monitor_ssh() {
+    export TARGET_INFO="$1"
+    stub ssh 'for a; do case "$a" in
+        *mktemp*) echo /tmp/onboard.rd ;;
+        *uname*) echo "$TARGET_INFO" ;;
+        *PubkeyAuthentication=no*) echo "Permission denied (publickey)"; exit 1 ;;
+        "tar -xf"*) cat > "$T/sent.tar"; tar -tf "$T/sent.tar" > "$T/tarlist"; exit $? ;;
+    esac; done; [ -t 0 ] || cat >/dev/null'
+}
+
+stage_monitor() {
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
-    stub docker
+    mkdir -p "$T/stage"
+    stub_monitor_docker "$amd_id"
+    cp "$T/image.tar" "$T/stage/node-exporter.tar"
+    echo "$image amd64 $amd_id" > "$T/stage/node-exporter.meta"
+}
+
+@test "onboard here:有預先存好的 node-exporter 映像檔時先 docker load" {
+    stage_monitor
+    rm "$T/stage/node-exporter.meta"
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     echo "$output"
     [ "$status" -eq 0 ]
@@ -428,14 +484,17 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 
 @test "onboard:遠端模式在這台電腦準備 node-exporter 映像檔與 GPU exporter 檔案" {
     gpu_conf
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
     printf '#!/bin/bash\nset -euo pipefail\nfetch_for() { touch "$1/$2-$3"; }\nMODE=remote\necho should-not-run >&2; exit 9\n' > "$R/monitor/client/install-gpu-exporter.sh"
-    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_docker "$amd_id"
+    stub_monitor_ssh "x86_64 nvidia"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01
     echo "$output"
-    calls | grep -q 'docker pull --platform linux/amd64 prom/node-exporter:v0.0.1'
-    calls | grep -q 'docker save -o'
+    [ "$status" -eq 0 ]
+    calls | grep -Fxq "docker pull --platform linux/amd64 $image@$amd_digest"
+    calls | grep -Fxq "docker tag $image@$amd_digest $image"
+    [ "$(tar -xOf "$T/sent.tar" stage/node-exporter.meta)" = "$image amd64 $amd_id" ]
+    calls | grep 'docker save -o ' | grep -Fq "node-exporter.tar $image"
+    grep -Fxq 'tools/images-common.sh' "$T/tarlist"
     grep -q 'stage/node-exporter.tar' "$T/tarlist"
     grep -q 'stage/gpu/nvidia-x86_64' "$T/tarlist"
     calls | grep 'onboard/onboard.sh here' | grep -q -- '--stage /tmp/onboard.rd/stage'
@@ -532,10 +591,9 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 
 @test "onboard:install-gpu-exporter.sh 沒有 MODE=remote 時停止,不 source" {
     gpu_conf
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
     printf '#!/bin/bash\ntouch %s/sourced\n' "$T" > "$R/monitor/client/install-gpu-exporter.sh"
-    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_docker "$amd_id"
+    stub_monitor_ssh "x86_64 nvidia"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01
     echo "$output"
     [ "$status" -ne 0 ]
@@ -546,45 +604,71 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
 
 @test "onboard:電腦端 pull 改到既有的 tag 時,save 後改回原本的映像檔" {
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
-    stub docker 'case "$1" in image) [ -e '"$T"'/pulled ] && echo sha256:new || echo sha256:old ;; pull) touch '"$T"'/pulled ;; save) : > "$3" ;; esac'
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "aarch64 none\n" ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_docker "$arm_id"
+    stub_monitor_ssh "aarch64 none"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
     echo "$output"
-    calls | grep -q 'docker pull --platform linux/arm64 prom/node-exporter:v0.0.1'
+    [ "$status" -eq 0 ]
+    calls | grep -Fxq "docker pull --platform linux/arm64 $image@$arm_digest"
+    calls | grep -Fxq "docker tag $image@$arm_digest $image"
+    [ "$(tar -xOf "$T/sent.tar" stage/node-exporter.meta)" = "$image arm64 $arm_id" ]
     calls | grep -q 'docker tag sha256:old prom/node-exporter:v0.0.1'
 }
 
-@test "onboard here:載入的映像檔架構不對時停止" {
+@test "onboard:電腦端存出的 Image ID 與 lock 不同時停止，不執行遠端 here" {
     sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
-    printf 'prom/node-exporter:v0.0.1 amd64\n' > "$T/stage/node-exporter.meta"
-    stub docker 'case "$1" in image) echo arm64 ;; esac'
+    stub_monitor_docker "$arm_id"
+    stub_monitor_ssh "x86_64 none"
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01 --from monitor --until monitor
+    [ "$status" -ne 0 ]
+    calls | grep -q 'docker save -o '
+    ! calls | grep -q 'onboard/onboard.sh here' || false
+}
+
+@test "onboard here:載入的映像檔架構不對時停止" {
+    stage_monitor
+    export IMAGE_ARCH=arm64
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"amd64"* ]]
-    ! grep -q install-node-exporter "$T/log/steps" || false
+    ! steps | grep -q install-node-exporter || false
 }
 
-@test "onboard here:載入的映像檔架構正確時繼續" {
-    sed -i 's/^SKIP=monitor$/SKIP=/' "$T/onboard.conf"
-    mkdir -p "$T/stage"; : > "$T/stage/node-exporter.tar"
-    printf 'prom/node-exporter:v0.0.1 amd64\n' > "$T/stage/node-exporter.meta"
-    stub docker 'case "$1" in image) echo amd64 ;; esac'
+@test "onboard here:載入的映像檔架構與 Image ID 正確時繼續" {
+    stage_monitor
     run h --class cluster --from monitor --until monitor --stage "$T/stage"
     [ "$status" -eq 0 ]
+    [ "$(calls | grep -E '^docker (load|save) ')" = "docker load -i $T/stage/node-exporter.tar
+docker save $image" ]
     grep -q install-node-exporter "$T/log/steps"
+}
+
+@test "onboard here:載入後存出的 Image ID 不同時顯示期望的 ID 並停止" {
+    stage_monitor
+    stub_monitor_docker "$arm_id"
+    run h --class cluster --from monitor --until monitor --stage "$T/stage"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$amd_id"* ]]
+    calls | grep -Fxq "docker save $image"
+    ! steps | grep -q install-node-exporter || false
+}
+
+@test "onboard here:node-exporter.meta 只有兩欄時停止" {
+    stage_monitor
+    echo "$image amd64" > "$T/stage/node-exporter.meta"
+    run h --class cluster --from monitor --until monitor --stage "$T/stage"
+    [ "$status" -ne 0 ]
+    ! steps | grep -q install-node-exporter || false
 }
 
 @test "onboard:遠端模式把 --stage 的 rootless/ 帶到目標機器(#242 B-M4c)" {
     gpu_conf
-    printf 'IMAGE="prom/node-exporter:v0.0.1"\n' > "$R/monitor/client/install-node-exporter.sh"
     printf '#!/bin/bash\nset -euo pipefail\nfetch_for() { touch "$1/$2-$3"; }\nMODE=remote\nexit 9\n' > "$R/monitor/client/install-gpu-exporter.sh"
-    stub docker 'if [ "$1" = save ]; then : > "$3"; fi'
+    stub_monitor_docker "$amd_id"
     mkdir -p "$T/st/rootless"
     : > "$T/st/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb"
-    stub ssh 'for a; do case "$a" in *mktemp*) echo /tmp/onboard.rd ;; *uname*) printf "x86_64 nvidia\n" ;; "tar -xf"*) tar -tf - > '"$T"'/tarlist; exit 0 ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub_monitor_ssh "x86_64 nvidia"
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01 --stage "$T/st"
     echo "$output"
     grep -q 'stage/rootless/docker-ce-rootless-extras_29.0.0-1~ubuntu.24.04~noble_amd64.deb' "$T/tarlist"

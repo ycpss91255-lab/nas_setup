@@ -48,6 +48,14 @@ login() { su - "$1" -c true </dev/null; }
     [ "$(mode /home/ldapu)" = "750 ldapu lab-admins-x" ]
 }
 
+@test "install-home-perms:pam_exec 的 type=open_session 位於 quiet 和 seteuid 之間" {
+    inst
+    for f in /etc/pam.d/common-session /usr/share/pam-configs/nas-home-perms; do
+        grep -E '^[^#]*pam_exec\.so[[:space:]].*/usr/local/sbin/nas-home-perms([[:space:]]|$)' "$f" |
+            grep -Eq 'pam_exec\.so[[:space:]]+quiet[[:space:]]+type=open_session[[:space:]]+seteuid[[:space:]]'
+    done
+}
+
 @test "install-home-perms:同主要群組的一般使用者進不去，管理員群組列得出內容" {
     inst
     login ldapu
