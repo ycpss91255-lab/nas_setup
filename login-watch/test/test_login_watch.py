@@ -37,7 +37,7 @@ class Watch(unittest.TestCase):
         self.log.touch()
         self.enterContext(patch.multiple(watch, LOG=self.log, STATE=self.root / "state.json",
                                          CONF=self.root, LEASES=self.root, DEVICES=self.root / "devices"))
-        self.enterContext(patch.dict(os.environ, SYSLOG_HOST="nas", ALERT_MAX="3"))
+        self.enterContext(patch.dict(os.environ, SYSLOG_HOST="nas", ALERT_MAX="3", COUNT_CLOSED="yes"))
         self.clock = self.enterContext(patch("time.time", return_value=timestamp("12:04")))
         self.socket = self.enterContext(patch("socket.socket"))
         self.send = self.socket.return_value.__enter__.return_value.sendto
@@ -57,6 +57,36 @@ class Watch(unittest.TestCase):
 
     def messages(self):
         return [call.args[0].decode().split(" login-watch: ")[1] for call in self.send.call_args_list]
+
+    def test_count_closed_required_at_startup(self):
+        for value in (None, "", "YES", "true"):
+            with self.subTest(value=value), patch.dict(os.environ, clear=True):
+                if value is not None:
+                    os.environ["COUNT_CLOSED"] = value
+                with self.assertRaisesRegex(SystemExit, "COUNT_CLOSED"):
+                    watch.main()
+
+    def test_count_closed_yes(self):
+        with patch.object(watch, "poll", side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                watch.main()
+        for pid in range(1, 4):
+            self.event("12:00", CLOSE, pid=pid)
+        self.send.assert_called_once()
+
+    def test_count_closed_no(self):
+        os.environ["COUNT_CLOSED"] = "no"
+        self.event("12:00", REPEAT)
+        state = watch.load()
+        before = watch.load()
+        self.assertIsNone(watch.parse("sshd", CLOSE, state["connections"], "node 1", timestamp("12:00")))
+        self.assertEqual(state, before)
+        self.clock.return_value = timestamp("12:01")
+        for pid, message in ((1, CLOSE), (2, CLOSE), (3, f"message repeated 2 times: [ {CLOSE} ]")):
+            self.assertIsNone(watch.process(state, line("12:01", message, pid=pid)))
+            self.assertEqual(state, before)
+        self.event("12:02", FAIL)
+        self.send.assert_called_once()
 
     def test_connections_and_recovery(self):
         self.event("11:00", FAIL)

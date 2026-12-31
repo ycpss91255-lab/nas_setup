@@ -3,7 +3,31 @@ setup() {
     export SSH="$BATS_TEST_TMPDIR/ssh"
     printf '%s\n' '#!/bin/sh' 'echo "$2" > "$BATS_TEST_TMPDIR/cmd"' 'cat > "$BATS_TEST_TMPDIR/archive"' > "$SSH"
     chmod +x "$SSH"
-    args=(--nas target --syslog-host dest --syslog-dir /logs --dhcp-conf-dir /conf --dhcp-leases-dir /leases)
+    args=(--nas target --syslog-host dest --syslog-dir /logs --dhcp-conf-dir /conf --dhcp-leases-dir /leases --count-closed yes)
+}
+
+@test "安裝必須明確指定 --count-closed yes 或 no" {
+    export COUNT_CLOSED=yes
+    run bash "$script" install "${args[@]:0:10}"
+    [ "$status" -eq 2 ]
+    [ "$output" = "Missing --count-closed" ]
+    run bash "$script" install "${args[@]:0:11}"
+    [ "$status" -eq 2 ]
+    [ "$output" = "Missing value for --count-closed" ]
+    for value in YES true 1; do
+        run bash "$script" install "${args[@]:0:11}" "$value"
+        [ "$status" -eq 1 ]
+        [ "$output" = "Invalid --count-closed" ]
+    done
+    [ ! -f "$BATS_TEST_TMPDIR/cmd" ]
+}
+
+@test "安裝時將 COUNT_CLOSED 傳入容器" {
+    for value in yes no; do
+        bash "$script" install "${args[@]:0:11}" "$value"
+        tar -xOf "$BATS_TEST_TMPDIR/archive" .env | grep -Fx "COUNT_CLOSED='$value'"
+    done
+    grep -F 'COUNT_CLOSED: ${COUNT_CLOSED}' "$BATS_TEST_DIRNAME/../compose.yaml"
 }
 
 @test "安裝前要求每個來源目錄都是絕對路徑" {
