@@ -77,11 +77,21 @@ for arg in "$@"; do
 done
 case $url in
     */UserLogin)
+        code=401
         case $(<"$S/login") in
-            ok) echo '{"result":"ZCFG_SUCCESS","sessionkey":"42"}' ;;
+            ok) code=200; echo '{"result":"ZCFG_SUCCESS","sessionkey":"42"}' ;;
             timeout) exit 28 ;;
-            *) echo '{"result":"ZCFG_FAILURE"}' ;;
-        esac ;;
+            offline) exit 7 ;;
+            empty) code=502 ;;
+            html) code=503; echo '<html>error</html>' ;;
+            unauthorized) echo '{}' ;;
+            forbidden) code=403 ;;
+            locked) echo '{"result":"Locked User","replyMsg":"retry=20"}' ;;
+            fail) echo '{"result":"Invalid Username or Password"}' ;;
+            unknown) code=400; echo '{"result":"ZCFG_FAILURE"}' ;;
+            *) printf '{"result":"%s"}' "$(<"$S/login")" ;;
+        esac
+        if [[ " $* " == *" -w "* ]]; then printf '\n%s' "$code"; fi ;;
     */cgi-bin/DAL\?oid=cellwan_sms) cat "$S/inbox" ;;
     */cgi-bin/DAL\?oid=*)
         if [[ -e $S/slow ]]; then command -p sleep 3; fi
@@ -326,9 +336,9 @@ EOF
     errors 0
 }
 
-@test "一次事件只寄 1 封：登入被拒、多次重開、達上限與中途短暫恢復都不寄信" {
+@test "一次事件只寄 1 封：帳號暫時鎖定、多次重開、達上限與中途短暫恢復都不寄信" {
     mail_listener
-    echo fail > "$S/login"
+    echo locked > "$S/login"
     through 600
     calls UserLogin 1
     echo ok > "$S/login"
@@ -373,10 +383,12 @@ EOF
     errors 0
 }
 
-@test "登入被拒滿 10 分鐘才重試" {
-    echo fail > "$S/login"
+@test "帳號暫時鎖定滿 10 分鐘才重試" {
+    echo locked > "$S/login"
     through 660
     calls UserLogin 1
+    grep -Fx "login_fail_at=$((start + 75))" "$state"
+    grep -Fx "login_rejected_hash=" "$state"
     through 675
     calls UserLogin 2
     calls Reboot 0
@@ -797,58 +809,127 @@ EOF
     calls 'DAL?oid=cellwan_sms' 1
 }
 
-@test "簡訊登入被拒一次即停查，只有設定或密碼內容變更才重試" {
+@test "簡訊遭拒後即使跨過監控間隔再斷線也只登入一次，照常記錄及寄斷線恢復信" {
     sms_setup
+    mail_listener
     echo fail > "$S/login"
     run_at 0
+    errors 1 "SIM router login rejected at $(fmt 0), SMS forwarding and automatic reboot stopped until the password file is updated."
     touch "$S/conf" "$S/password"
     run_at 601
-    run_at 1202
-    calls UserLogin 1
-    grep -Ex 'sms_rejected_hash=[0-9a-f]{64}' "$state"
-    ! grep -E 'dummy password|admin' "$state"
-    [ "$(grep -c '^local0.notice .*SMS login rejected' "$S/syslog.log")" -eq 1 ]
-    echo ROUTER_USER=other >> "$S/conf"
-    run_at 1803
-    run_at 2404
-    calls UserLogin 2
-    echo changed > "$S/password"
-    echo ok > "$S/login"
-    run_at 3005
-    calls 'DAL?oid=cellwan_sms' 1
-    grep -Fx 'sms_rejected_hash=' "$state"
-}
-
-@test "簡訊登入逾時可重試，被拒後仍準時處理斷線" {
-    sms_setup
-    echo SMS_INTERVAL=1 >> "$S/conf"
-    echo timeout > "$S/login"
-    run_at 0
-    echo fail > "$S/login"
-    run_at 15
-    calls UserLogin 2
-    grep -Fx 'login_fail_at=' "$state"
-    echo ok > "$S/login"
     echo down > "$S/net"
-    run_at 30
-    run_at 105
-    calls Reboot 1
+    run_at 616
+    run_at 691
+    grep -F 'starting recovery' "$events"
     echo up > "$S/net"
-    run_at 120
-    run_at 135
-    calls UserLogin 3
+    run_at 706
+    run_at 721
+    calls UserLogin 1
+    calls Reboot 0
+    errors 2 "$(mail 616 706 0)"
 }
 
-@test "斷線恢復後清除登入失敗時間，立即可查簡訊" {
+@test "斷線登入遭拒時保留待寄信，恢復後簡訊仍不登入" {
     sms_setup
+    mail_listener
     echo down > "$S/net"
     echo fail > "$S/login"
     run_at 0
     run_at 75
+    run_at 675
+    errors 0
+    grep -F "SIM router login rejected at $(fmt 75)" "$S/install/state/pending-mail"
     echo up > "$S/net"
+    run_at 690
+    run_at 705
+    calls UserLogin 1
+    errors 2 "$(mail 0 690 0)"
+}
+
+@test "換錯密碼只再試一次，改設定立即登入成功，停止與恢復各寄一次" {
+    sms_setup
+    mail_listener
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    echo fail > "$S/login"
+    run_at 0
+    errors 1
+    grep -Ex 'login_rejected_hash=[0-9a-f]{64}' "$S/state-at-mail"
+    ! grep -E 'dummy password|admin' "$state"
+    echo wrong > "$S/password"
+    run_at 15
+    run_at 30
+    calls UserLogin 2
+    errors 1
+    echo ROUTER_USER=other >> "$S/conf"
+    echo ok > "$S/login"
+    run_at 45
+    run_at 60
+    calls 'DAL?oid=cellwan_sms' 1
+    errors 2 "SIM router login working again at $(fmt 45) (failing since $(fmt 0))."
+    grep -Fx 'login_rejected_hash=' "$state"
+    grep -Fx 'login_rejected_at=' "$state"
+}
+
+@test "關閉簡訊時登入恢復信等斷線登入成功才入列" {
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    echo up > "$S/net"
+    echo changed > "$S/password"
     echo ok > "$S/login"
     run_at 90
     run_at 105
+    calls UserLogin 1
+    echo down > "$S/net"
+    run_at 120
+    run_at 195
+    calls Reboot 1
+    grep -Fx "SIM router login working again at $(fmt 195) (failing since $(fmt 75))." "$S/install/state/pending-mail"
+}
+
+@test "忙碌、空回應、HTML 或連線失敗不停止簡訊登入" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    for reply in 'Duplicated login' 'Maxium number of login account has reached' empty html offline timeout ok; do
+        echo "$reply" > "$S/login"
+        run_at "$t"
+        t=$((t + 15))
+    done
+    calls UserLogin 7
+    calls 'DAL?oid=cellwan_sms' 1
+    errors 0
+}
+
+@test "沒有 result 的 401、空白 403 和未知錯誤都停止登入" {
+    for reply in unauthorized forbidden unknown; do
+        echo "$reply" > "$S/login"
+        echo "$reply" > "$S/password"
+        run_at "$t"
+        t=$((t + 75))
+        run_at "$t"
+        run_at "$((t + 15))"
+        grep -Ex 'login_rejected_hash=[0-9a-f]{64}' "$state"
+    done
+    calls UserLogin 3
+}
+
+@test "簡訊遇到暫時鎖定時與斷線流程共用重試間隔" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo locked > "$S/login"
+    run_at 0
+    run_at 15
+    echo down > "$S/net"
+    run_at 30
+    run_at 105
+    run_at 599
+    calls UserLogin 1
+    run_at 600
+    calls UserLogin 2
+    echo up > "$S/net"
+    echo ok > "$S/login"
+    run_at 615
+    run_at 630
     calls 'DAL?oid=cellwan_sms' 1
     grep -Fx 'login_fail_at=' "$state"
 }
