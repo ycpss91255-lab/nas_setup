@@ -31,6 +31,7 @@ TXT
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib/common.sh"
 . "$JUMP_DIR/egress.sh"
 . "$JUMP_DIR/guard.sh"
+. "$JUMP_DIR/split.sh"
 
 neg() { split "$1" | sed 's/^/!/' | paste -sd,; }
 
@@ -39,28 +40,6 @@ render_sshd() {
     printf 'Match User %s Address *,%s\n    DenyUsers %s\n' "$ADMIN_USER" "$(neg "$LAB_NET")" "$ADMIN_USER"
     printf 'Match User *,!%s Address *,%s\n    DenyUsers *\n' "$ADMIN_USER" "$(neg "$LAB_NET")"
     printf 'Match all\n    AllowTcpForwarding no\n    AllowStreamLocalForwarding no\n    AllowAgentForwarding no\n    PermitTunnel no\n    X11Forwarding no\n'
-}
-
-render_split() {
-    printf 'table inet lab_split\ndelete table inet lab_split\ntable inet lab_split {\n'
-    nft_set corp_static "$CORP_NETS"
-    nft_set old_lab "$OLD_LAB_NETS"
-    cat <<NFT
-	chain forward {
-		type filter hook forward priority filter - 10; policy accept;
-		iifname != "$1" return
-		ct state established,related accept
-		oifname "$1" accept
-		meta nfproto ipv6 counter reject with icmpx admin-prohibited
-$(old_rule)
-		oifname "$CORP_IF" ip daddr @corp_static counter accept
-		oifname "$CORP_IF" meta mark $MARK counter accept
-		oifname "$UPLINK_IF" counter accept
-		meta l4proto tcp counter reject with tcp reset
-		counter reject with icmpx admin-prohibited
-	}
-}
-NFT
 }
 
 render_netplan() {
@@ -87,33 +66,6 @@ corp_ipv4() {
 }
 
 render_units() {
-    cat > "$1/lab-split.service" <<UNIT
-[Unit]
-Description=實驗室轉送分流(lab_split)
-Requires=lab-egress.service
-After=lab-egress.service network-pre.target systemd-udev-settle.service
-Before=NetworkManager.service network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=$LIB_SCRIPT load --config $ETC_CONF
-ExecStop=/usr/sbin/nft delete table inet lab_split
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-    cat > "$1/90-lab-split" <<DISP
-#!/bin/bash
-[ "\$2" = up ] || exit 0
-[ "\$(cat "/sys/class/net/\$1/address" 2>/dev/null)" = "$LAB_MAC" ] || exit 0
-systemctl is-enabled -q lab-split.service || systemctl is-active -q lab-split.service || exit 0
-grep -q "\"\$1\"" $RUN_NFT 2>/dev/null && nft list table inet lab_split >/dev/null 2>&1 && exit 0
-logger -t lab-split "實驗室網卡現在是 \$1,重新載入"
-systemctl restart lab-split.service
-DISP
     if [ "$CORP_ADDR" = auto ]; then
         {
             printf '#!/bin/bash\nset -euo pipefail\n'
@@ -142,28 +94,15 @@ render_all() {
     mkdir -p "$dir"
     egress_render "$dir"
     guard_render "$dir"
-    [ -z "${2:-}" ] || render_split "$2" > "$dir/lab-split.nft"
+    split_render "$dir" "${2:-}"
     render_netplan > "$dir/60-lab-split.yaml"
     render_dns > "$dir/corp-dns.conf"
     is_none "$ADMIN_USER" || render_sshd > "$dir/sshd-50-$ADMIN_USER.conf"
     egress_render_units "$dir"
     guard_render_units "$dir"
+    split_render_units "$dir"
     render_units "$dir"
     ! grep -rq '@[A-Z_]*@' "$dir" || die "產生的檔案裡留有佔位"
-}
-
-write_lab_dhcp() {
-    local want tmp dir
-    dir="$(dirname "$LAB_DHCP_CONF")"
-    [ -d "$dir" ] || { warn "$dir 不存在,不寫 $LAB_DHCP_CONF"; return 0; }
-    want="no-dhcp-interface=$1"
-    if ! is_none "$LAB_LEGACY_IF" && [ "$LAB_LEGACY_IF" != "$1" ]; then want+=$'\n'"no-dhcp-interface=$LAB_LEGACY_IF"; fi
-    [ "$(cat "$LAB_DHCP_CONF" 2>/dev/null)" != "$want" ] || return 0
-    tmp="$(mktemp "$dir/.lab.conf.XXXXXX")"
-    printf '%s\n' "$want" > "$tmp"
-    chmod 0644 "$tmp"
-    mv -f "$tmp" "$LAB_DHCP_CONF"
-    log "寫入 $LAB_DHCP_CONF($1 不提供 DHCP,實驗室連線下次啟用時生效)"
 }
 
 uplink_check() {
@@ -176,24 +115,6 @@ uplink_check() {
     done < <(split "$CORP_NETS"; echo "$LAB_NET"; is_none "$UPLINK_AVOID_NETS" || split "$UPLINK_AVOID_NETS")
     [ "$rc" -ne 0 ] || echo "上行網段 $net 沒有和公司、實驗室網段重疊"
     return "$rc"
-}
-
-cmd_load() {
-    local lab tmp n
-    lab="$(find_lab_if)"
-    for n in "$UPLINK_IF" "$CORP_IF" "$lab"; do
-        ip link show dev "$n" >/dev/null 2>&1 || die "網卡 $n 不存在"
-    done
-    [ "$UPLINK_IF" != "$lab" ] && [ "$CORP_IF" != "$lab" ] || die "實驗室網卡 $lab 不能是 UPLINK_IF 或 CORP_IF"
-    [ "$CHECK_ONLY" -eq 1 ] || write_lab_dhcp "$lab"
-    tmp="$(mktemp)"
-    render_split "$lab" > "$tmp"
-    nft -c -f "$tmp" || { rm -f "$tmp"; die "lab_split 規則沒有通過 nft -c"; }
-    echo "lab_split:LAB_IF=$lab UPLINK_IF=$UPLINK_IF CORP_IF=$CORP_IF"
-    if [ "$CHECK_ONLY" -eq 1 ]; then rm -f "$tmp"; return 0; fi
-    install -D -m 0644 "$tmp" "$RUN_NFT"
-    rm -f "$tmp"
-    nft -f "$RUN_NFT"
 }
 
 legacy_files() {
@@ -312,7 +233,7 @@ cmd_here() {
     if [ "$(id -u)" -eq 0 ]; then
         egress_nft_check "$tmp"
         guard_nft_check "$tmp"
-        nft -c -f "$tmp/lab-split.nft" || die "lab-split.nft 沒有通過 nft -c"
+        split_nft_check "$tmp"
     fi
     log "實驗室網卡 $lab,上行 $UPLINK_IF,公司側 $CORP_IF"
     local legacy
@@ -333,8 +254,7 @@ cmd_here() {
     put "$CONFIG" "$ETC_CONF" 0600
     egress_install "$tmp"
     guard_install "$tmp"
-    put "$tmp/lab-split.service" "$UNIT_DIR/lab-split.service" 0644
-    put "$tmp/90-lab-split" "$DISPATCHER" 0755
+    split_install "$tmp"
     if [ "$CORP_ADDR" = auto ]; then
         put "$tmp/91-lab-corp-src" "$SRC_DISPATCHER" 0755
     elif [ -x "$SRC_DISPATCHER" ]; then
@@ -362,14 +282,12 @@ cmd_here() {
     sleep "$SETTLE_SEC"
     [ "$CORP_ADDR" != auto ] || "$SRC_DISPATCHER" "$CORP_IF" up
     post_checks
-    ( cmd_load ) || apply_failed "載入 lab_split 失敗"
-    systemctl start lab-split.service
-    nft list table inet lab_split | grep_q "\"$lab\"" || apply_failed "lab_split 沒有用到 $lab"
-    nft list table inet lab_split | grep_q "\"$UPLINK_IF\"" || apply_failed "lab_split 沒有用到 $UPLINK_IF"
+    ( split_load ) || apply_failed "載入 lab_split 失敗"
+    split_start "$lab"
     put "$tmp/corp-dns.conf" "$DNS_FILE" 0644
     is_none "$ADMIN_USER" || install_sshd "$tmp/sshd-50-$ADMIN_USER.conf"
     trap - ERR
-    systemd-run --unit=lab-split-reup --collect nmcli connection up "$LAB_CON" || warn "重新啟用 $LAB_CON 失敗,請手動執行 nmcli connection up $LAB_CON"
+    split_reup
     log "完成。${ROLLBACK_MIN} 分鐘內驗證(check),沒問題執行 confirm,否則會自動還原"
 }
 
@@ -385,9 +303,7 @@ do_remove() {
         log "會把 $UPLINK_CON 改回 never-default=$UPLINK_NEVER_DEFAULT、metric $UPLINK_METRIC_OLD"
         return 0
     fi
-    try systemctl stop lab-split.service
-    try systemctl disable lab-split.service
-    try nft delete table inet lab_split
+    split_stop
     if [ "$FULL" -eq 1 ]; then
         egress_remove_full
     else
@@ -420,7 +336,7 @@ do_remove() {
         try ip route flush table "$SRC_TABLE"
     fi
     try ip route flush table "$TABLE"
-    try nmcli connection up "$LAB_CON"
+    split_lab_up
     if [ "$FULL" -eq 1 ]; then
         try logger -t lab-split "已完整還原,lab_egress 已移除(備份 ${bk:-無})"
     elif nft list table inet lab_egress >/dev/null 2>&1; then
@@ -448,20 +364,15 @@ cmd_confirm() {
 }
 
 cmd_check() {
-    local lab="" lab_ip="" lab_peer="" corp_probe dns1
+    local corp_probe dns1
     egress_check
     guard_check
-    if lab="$(find_lab_if 2>/dev/null)"; then ok "實驗室網卡 $lab"; else ng "找不到 MAC $LAB_MAC 的網卡"; fi
-    if [ -n "$lab" ] && nft list table inet lab_split 2>/dev/null | grep_q "\"$lab\""; then ok "lab_split 用到 $lab"; else ng "lab_split 沒有用到實驗室網卡"; fi
-    nft list table inet lab_split 2>/dev/null | grep_q "\"$UPLINK_IF\"" && ok "lab_split 用到 $UPLINK_IF" || ng "lab_split 沒有用到 $UPLINK_IF"
+    split_check
     uplink_check >/dev/null 2>&1 && ok "上行網段沒有重疊" || ng "上行網段重疊或沒有位址"
     dns1="$(split "$UPLINK_DNS" | head -1)"
     corp_probe="$(first_host "$(split "$CORP_NETS" | head -1)")"
     ip route get "$dns1" 2>/dev/null | grep_q "dev $UPLINK_IF" && ok "一般流量($dns1)經 $UPLINK_IF" || ng "一般流量($dns1)沒有經 $UPLINK_IF"
-    lab_ip="$(ip -4 -o addr show dev "${lab:-none}" 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')"
-    lab_peer="$(first_host "$LAB_NET")"
-    [ "$lab_peer" != "$lab_ip" ] || lab_peer="$(int2ip $(( $(ip2int "$lab_peer") + 1 )))"
-    if [ -n "$lab_ip" ] && ip route get "$dns1" from "$lab_peer" iif "$lab" 2>/dev/null | grep_q "dev $UPLINK_IF"; then ok "實驗室轉送的一般流量經 $UPLINK_IF"; else ng "實驗室轉送的一般流量沒有經 $UPLINK_IF"; fi
+    split_check_forward
     ip route get "$corp_probe" 2>/dev/null | grep_q "dev $CORP_IF" && ok "公司網段($corp_probe)經 $CORP_IF" || ng "公司網段($corp_probe)沒有經 $CORP_IF"
     ip route get "$dns1" mark "$MARK" 2>/dev/null | grep_q "dev $CORP_IF" && ok "有 mark 的流量經 $CORP_IF" || ng "有 mark 的流量沒有經 $CORP_IF"
     if [ "$CORP_ADDR" = auto ]; then
@@ -489,7 +400,7 @@ case "$cmd" in
     check)   parse "$@"; load_config; cmd_check ;;
     remove)  parse "$@"; load_config; cmd_remove ;;
     confirm) parse "$@"; cmd_confirm ;;
-    load)    parse "$@"; load_config; cmd_load ;;
+    load)    parse "$@"; load_config; split_load ;;
     uplink-check) parse "$@"; load_config; uplink_check ;;
     render)
         parse "$@"; load_config
