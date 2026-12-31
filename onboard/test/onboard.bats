@@ -1082,7 +1082,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     one_host_stubs
     stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
     stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
-    stub networkctl 'case "$*" in "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
+    stub networkctl 'case "$*" in --help) echo "  reconfigure DEVICES..." ;; "reconfigure lo") echo renew >> "$T/log/steps"; touch "$T/renewed" ;; esac'
     mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
     run one_here --session-id t21 --bind-pw-file "$T/bind"
     echo "$output"
@@ -1092,6 +1092,25 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     run grep -q '^networkctl renew' "$T/log/calls"
     [ "$status" -ne 0 ]
     grep -qx renew "$T/log/steps"
+}
+
+@test "onboard here:--one-session 的 systemd-networkd 沒有 networkctl reconfigure 時,在任何步驟前就停止" {
+    one_host_stubs
+    stub systemctl 'case "$*" in "show -p ActiveState --value "*) echo inactive; exit 0 ;; *systemd-networkd*) exit 0 ;; esac; exit 1'
+    stub ip 'case "$*" in "-o link show") echo "1: lo: <LOOPBACK> mtu 65536 link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff" ;; "-4 -o addr show dev lo") if [ -f "$T/renewed" ]; then echo "1: lo    inet 192.0.2.45/24 scope global lo"; else echo "1: lo    inet 192.0.2.160/24 scope global lo"; fi ;; esac'
+    stub networkctl 'case "$*" in --help) echo "  status DEVICES..." ;; esac'
+    mkdir -p /run/systemd/netif/leases; touch "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)"
+    run one_here --session-id t31 --bind-pw-file "$T/bind"
+    echo "$output"
+    rm -f "/run/systemd/netif/leases/$(cat /sys/class/net/lo/ifindex)" /var/log/onboard/t31.*
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"networkctl reconfigure"* ]]
+    run test -s "$T/log/steps"
+    [ "$status" -eq 1 ]
+    run grep -q '^systemd-run' "$T/log/calls"
+    [ "$status" -eq 1 ]
+    run grep -q '^networkctl reconfigure' "$T/log/calls"
+    [ "$status" -eq 1 ]
 }
 
 @test "onboard here:--one-session 換到保留的 IP 後重新啟動執行中的 sssd,驗證時 LDAP 不會因為剛換 IP 而離線" {
