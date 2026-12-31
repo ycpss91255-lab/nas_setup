@@ -30,7 +30,7 @@ usage() {
 
 add:新的每一筆照名單第一筆的選項(rw、root_squash 等);已經在名單裡的 IP 不改。
 remove:拿掉這些 IP,其他主機的選項不變;不在名單裡的不改;名單會變空時停止。
-帳號、密碼都在終端機問:帳號顯示預設值,密碼不顯示。不輸入兩步驟驗證碼;NAS 要求兩步驟驗證時停止。
+帳號、密碼都在終端機問:帳號顯示預設值,密碼不顯示。NAS 要求兩步驟驗證時停止。
 結束時不登出,session 等 NAS 自然過期。
 改之前每個資料夾的設定都存成 <時間>-<資料夾>.pre.xml(600),改完讀回來比對。
 QTS 存 NFS 設定時會照網頁上的共用資料夾權限重寫資料夾本身(根目錄)的 ACL,
@@ -50,13 +50,18 @@ log()  { echo "==> $*"; }
 ACTION=""; NAS=""; IPS=(); CONFIG=""; SHARES="homes,lab-share,public-share"; USER_NAME=""; PW_FILE=""
 SSH_HOST=""; IMAGE="python:3.13-alpine"; declare -A ROOTACL=()
 BACKUP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nas-nfs-access"; DRY=0; YES=0; WORK=""; SID=""
-API_IN=""; API_OUT=""; API_PID=""; API_RESP=""
+API_IN=""; API_OUT=""; API_PID=""; API_RESP=""; API_TOK=""
 LISTS=(allowIp permission squash_option anonymous_uid anonymous_gid auth_sys krb5 krb5i krb5p)
 DEFAULTS=(x rw root_squash 65534 65534 1 0 0 0)
 
-cleanup() {
+api_close() {
     [ -z "$API_IN" ] || exec {API_IN}>&-
     [ -z "$API_OUT" ] || exec {API_OUT}<&-
+    API_IN=""; API_OUT=""
+}
+
+cleanup() {
+    api_close
     if [ -n "$API_PID" ]; then
         for _ in $(seq 50); do kill -0 "$API_PID" 2>/dev/null || break; sleep 0.1; done
         kill "$API_PID" 2>/dev/null || true
@@ -164,7 +169,7 @@ xml_field() {
 form_b64() { base64 -w0 | sed 's/+/%2B/g; s#/#%2F#g; s/=/%3D/g'; }
 
 uenc() {
-    local s="$1" o="" c i
+    local LC_ALL=C s="$1" o="" c i
     for ((i = 0; i < ${#s}; i++)); do
         c="${s:i:1}"
         case "$c" in
@@ -176,14 +181,16 @@ uenc() {
 }
 
 API_REMOTE='set -u
+IFS= read -r t || exit 1
 echo nfsapi-ready
 while IFS= read -r p && IFS= read -r d; do
+    e=fail
     case "$p$d" in
         *\"*|*\\*) ;;
-        *) printf "url = \"https://127.0.0.1:443%s\"\ndata = \"%s\"\n" "$p" "$d" | curl -sk --max-time 30 -K - 2>/dev/null ;;
+        *) if printf "url = \"https://127.0.0.1:443%s\"\ndata = \"%s\"\n" "$p" "$d" | curl -q -sk --noproxy "*" --max-time 30 -K - 2>/dev/null; then e=end; fi ;;
     esac
     d=""
-    printf "\n@@nfsapi-end@@\n"
+    printf "\n%s-%s\n" "$t" "$e"
 done'
 
 api_start() {
@@ -191,6 +198,8 @@ api_start() {
     trap '' PIPE
     coproc NASAPI { exec ssh -T "$SSH_HOST" "sh -c '$API_REMOTE' nfsapi" 2>"$WORK/api.err"; }
     API_OUT="${NASAPI[0]}"; API_IN="${NASAPI[1]}"; API_PID="$NASAPI_PID"
+    API_TOK="nfsapi-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+    printf '%s\n' "$API_TOK" 1>&"$API_IN" 2>/dev/null || true
     IFS= read -r -t 60 line <&"$API_OUT" || true
     [ "$line" = nfsapi-ready ] || die "ssh ${SSH_HOST} 連不上 NAS,沒有登入,全部都不改($(head -c 300 "$WORK/api.err" 2>/dev/null))"
 }
@@ -198,12 +207,16 @@ api_start() {
 api() {
     local line out="" re='^[A-Za-z0-9/._?&=%~,+-]*$'
     API_RESP=""
+    [ -n "$API_IN" ] || return 1
     [[ "$1$2" =~ $re ]] || return 1
-    printf '%s\n%s\n' "$1" "$2" 1>&"$API_IN" 2>/dev/null || return 1
-    while IFS= read -r -t 90 line <&"$API_OUT"; do
-        if [ "$line" = "@@nfsapi-end@@" ]; then API_RESP="${out%$'\n'}"; return 0; fi
-        out+="$line"$'\n'
-    done
+    if printf '%s\n%s\n' "$1" "$2" 1>&"$API_IN" 2>/dev/null; then
+        while IFS= read -r -t 90 line <&"$API_OUT"; do
+            if [ "$line" = "${API_TOK}-end" ]; then API_RESP="${out%$'\n'}"; return 0; fi
+            [ "$line" != "${API_TOK}-fail" ] || break
+            out+="$line"$'\n'
+        done
+    fi
+    api_close
     return 1
 }
 
@@ -213,8 +226,8 @@ login() {
     PW=""
     resp="$API_RESP"
     [ -n "$resp" ] || die "NAS 上連不到 https://127.0.0.1:443"
-    if [ "$(xml_field "$resp" authPassed)" != 1 ] && { [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; }; then
-        die "NAS 要求兩步驟驗證(${USER_NAME}),這個腳本不支援輸入驗證碼,已停止,沒有改任何設定"
+    if [ "$(xml_field "$resp" need_2sv)" = 1 ] || [ "$(xml_field "$resp" need_2_step_verification)" = 1 ]; then
+        die "NAS 要求兩步驟驗證(${USER_NAME}),腳本不支援,已停止,沒有改任何設定"
     fi
     [ "$(xml_field "$resp" authPassed)" = 1 ] || die "登入 NAS 失敗(${USER_NAME})"
     SID="$(xml_field "$resp" authSid)"
