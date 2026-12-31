@@ -219,6 +219,10 @@ DNS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{
 SYS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-syslog")"
 write_env 192.0.2.10 $'CERT_WARN_DAYS=2\nCERT_CRIT_DAYS=1\nCA_WARN_DAYS=5'
 
+OUT="$(alert syslog || true)"; echo "$OUT" | sed 's/^/    /'
+check "還沒有 Lab DNS 時 syslog 仍跑得完" grep -q 'alert done: syslog$' <<<"$OUT"
+check "還沒有 Lab DNS 時 action 仍建立，只有 host-down 標籤、沒有 uplink 名稱" zcheck action-scope
+
 OUT="$(alert all || true)"; echo "$OUT" | sed 's/^/    /'
 check "zabbix-alert all 跑完五項" grep -q 'alert done: dns, nas, cert, self, syslog$' <<<"$OUT"
 check "item / trigger / media / action 都建好" zcheck config
@@ -253,7 +257,7 @@ check "DNS 的 item 有值(UDP、TCP 都回 1)" zcheck healthy "Lab DNS" 180 \
 check "zabbix-agent 只允許 DNS 和憑證檢查(agent.ping 被拒)" sh -c "docker exec '$P-agent' zabbix_agent2 -c /etc/zabbix/zabbix_agent2.conf -t agent.ping 2>&1 | grep -q 'Unsupported item key'"
 check "NAS 的 item 有值(ping、TCP 都是 1)" zcheck healthy "NAS" 180 \
     'icmpping[{$NAS_ADDRESS},3]=1' 'net.tcp.service[tcp,{$NAS_ADDRESS},514]=1'
-check "DNS 正常時 UDP trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 0 120
+check "DNS 正常時 no answer trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: no answer" 0 120
 check "DNS 正常時答案 trigger 為 OK" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 check "NAS 檢查為 OK" zcheck trigger "NAS" "NAS: no ICMP reply" 0 120
 zcheck items "Lab DNS" | sed 's/^/    /'
@@ -316,6 +320,8 @@ write_env 192.0.2.10
 alert dns >/dev/null
 check "答案改回後恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 check "恢復時 syslog 收到 DNS 回答恢復正常" wait_syslog "$RESTORED" 120
+HHMM="$(grep -oE 'since [0-9]{2}:[0-9]{2}\.$' <<<"$LINE" | cut -c7-11)"
+check "恢復信同時有恢復時間和發生時間(與發生信的時間相同)" wait_syslog "${RESTORED}[0-9]{2}:[0-9]{2} \\(problem since [0-9]{4}-[0-9]{2}-[0-9]{2} ${HHMM:-xx}\\)\\.$" 10
 write_env 192.0.2.99
 alert dns >/dev/null
 check "短時間內再次觸發" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 1 120
@@ -324,8 +330,8 @@ write_env 192.0.2.10
 alert dns >/dev/null
 check "再次恢復" zcheck trigger "Lab DNS" "Lab DNS: wrong answer" 0 120
 sleep 30
-check "閃爍時 rate limit 內不再送 PROBLEM" test "$(syslog_count "$WRONG")" = 1
-check "沒送 PROBLEM 的那次也不送 RECOVERY" test "$(syslog_count "$RESTORED")" = 1
+check "恢復後再發生是新的問題，再送一次 PROBLEM(沒有時間窗口)" test "$(syslog_count "$WRONG")" = 2
+check "第二次恢復也送 RECOVERY" test "$(syslog_count "$RESTORED")" = 2
 check "所有送出的行都是 daemon.err" bash -c '! grep -vE "^<27>[A-Z]" <<<"$1" | grep -q .' _ "$(syslog_lines)"
 write_env 192.0.2.10 SYSLOG_TZ=8
 OUT="$(alert syslog || true)"
@@ -350,21 +356,49 @@ docker stop -t 1 "$P-agent" >/dev/null
 check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'DNS checker offline: cannot check Lab DNS since ' 240
 while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
 check "agent 停掉後觸發憑證沒資料告警" cert_trigger "$MISSING" 1
-check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'Lab DNS down: no answer over '
+check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'Lab DNS down: no answer'
 
 RESTARTED="$(date +%s)"
 docker start "$P-agent" >/dev/null
 check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
 check "agent 回來後 DNS item 有新值(晚於重啟)" zcheck healthy "Lab DNS" 240 "--since=$RESTARTED" "$UDP_KEY=1" "$TCP_KEY=1"
 sleep 60
-check "agent 回來的過程中也不送 no answer" no_syslog 'Lab DNS down: no answer over '
+check "agent 回來的過程中也不送 no answer" no_syslog 'Lab DNS down: no answer'
 
 write_env 192.0.2.10
 alert dns >/dev/null
 
+syslog_clear
 docker stop -t 1 "$P-dns" >/dev/null
-check "DNS 停掉時 UDP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over UDP" 1 120
-check "DNS 停掉時 TCP trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer over TCP" 1 120
+check "DNS 停掉時 no answer trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer" 1 120
+check "DNS 停掉時 syslog 收到 no answer 的 PROBLEM" wait_syslog 'Lab DNS down: no answer since ' 120
+sleep 90
+check "DNS 停掉一次只送一則 PROBLEM(UDP、TCP 合併)" test "$(syslog_count 'Lab DNS down: ')" = 1
+docker start "$P-dns" >/dev/null
+check "DNS 回來後 no answer trigger 恢復" zcheck trigger "Lab DNS" "Lab DNS: no answer" 0 240
+check "DNS 回來後 syslog 收到一則帶發生時間的 RECOVERY" wait_syslog 'Lab DNS up: answering again since [0-9]{2}:[0-9]{2} \(problem since ' 120
+sleep 90
+check "DNS 恢復只送一則 RECOVERY" test "$(syslog_count 'Lab DNS up: ')" = 1
+check "DNS 停掉到恢復總共只送一則 PROBLEM" test "$(syslog_count 'Lab DNS down: ')" = 1
+
+SCRIPT=(docker exec -e ZABBIX_SYSLOG_STATE=/tmp/zabbix-syslog-test "$P-server" bash /usr/lib/zabbix/alertscripts/zabbix-syslog.sh "$SYS_IP" 514 +08:00)
+syslog_clear
+"${SCRIPT[@]}" PROBLEM $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0' || true
+"${SCRIPT[@]}" PROBLEM $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0' || true
+sleep 2
+check "同一個問題還沒恢復前不重送 PROBLEM" test "$(syslog_count 'unclassified problem \(event 9001\)')" = 1
+check "把 event 檔改成 7 天前" docker exec "$P-server" sh -c 'f=/tmp/zabbix-syslog-test/event-9001; touch -c -t 202001010000 "$f" && test -f "$f" && test -n "$(find "$f" -mmin +10080)"'
+"${SCRIPT[@]}" PROBLEM $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0' || true
+sleep 2
+check "問題持續超過 7 天仍不重送 PROBLEM" test "$(syslog_count 'unclassified problem \(event 9001\)')" = 1
+"${SCRIPT[@]}" RECOVERY $'host=h\ntrigger=t9\nseverity=High\nevent=9001\ntrigger_id=9\nsince=0\nrecovered=60' || true
+check "問題持續超過 7 天，恢復時仍送 RECOVERY,帶發生時間(SYSLOG_TZ 當地時間)" wait_syslog 'problem \(event 9001\) resolved at 08:01 \(problem since 1970-01-01 08:00\)\.$' 10
+OLD=(docker exec -e ZABBIX_SYSLOG_STATE=/tmp/zabbix-syslog-test "$P-server" bash /usr/lib/zabbix/alertscripts/zabbix-syslog.sh "$SYS_IP" 514 600 +08:00)
+"${OLD[@]}" PROBLEM $'host=h\ntrigger=t7\nseverity=High\nevent=9004\ntrigger_id=7' || true
+check "舊版六參數格式仍送 PROBLEM" wait_syslog 'unclassified problem \(event 9004\)' 10
+"${OLD[@]}" RECOVERY $'host=h\ntrigger=t7\nseverity=High\nevent=9004\ntrigger_id=7' || true
+check "舊版六參數格式仍送 RECOVERY" wait_syslog 'problem \(event 9004\) resolved at ' 10
+docker exec "$P-server" rm -rf /tmp/zabbix-syslog-test || true
 
 zcheck lock >/dev/null
 OUT="$(compose run --rm --no-deps setup 2>&1 || true)"; echo "$OUT" | tail -3 | sed 's/^/    /'
