@@ -7,17 +7,19 @@ setup() {
     stub dpkg-query 'grep -qx -- "${@: -1}" "$T/pkgs" 2>/dev/null && printf "install ok installed" || exit 1'
     stub apt-get '[ ! -e "$T/apt-fail" ] || exit 100; case " $* " in *" install "*) for a; do case "$a" in -*|install|*=*) ;; *) echo "$a" >> "$T/pkgs" ;; esac; done; [ -e "$R/etc/avahi/avahi-daemon.conf" ] || avahi_default ;; esac'
     stub systemctl '
-case " $* " in
-  *" is-enabled "*) if [ -e "$T/masked" ]; then echo masked; exit 1; elif [ -e "$T/enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
-  *" is-active "*) [ ! -e "$T/masked" ] && [ -e "$T/active" ]; exit ;;
-  *" unmask "*) rm -f "$T/masked"; allow > "$T/unmask-allow" ;;
-  *" mask "*) touch "$T/masked" ;;
-  *" enable --now "*) [ ! -e "$T/masked" ] || exit 1; touch "$T/enabled" "$T/active" ;;
-  *" enable "*) [ ! -e "$T/masked" ] || exit 1; touch "$T/enabled" ;;
-  *" try-restart "*) [ ! -e "$T/active" ] || echo restart >> "$T/restarts" ;;
-  *" restart "*) [ ! -e "$T/masked" ] || exit 1; touch "$T/active"; echo restart >> "$T/restarts" ;;
+units=(); now=0
+for a in "$@"; do case "$a" in *.service|*.socket) units+=("$a") ;; --now) now=1 ;; esac; done
+case "$1" in
+  is-enabled) u="${units[0]}"; if [ -e "$T/masked.$u" ]; then echo masked; exit 1; elif [ -e "$T/enabled" ]; then echo enabled; exit 0; else echo disabled; exit 1; fi ;;
+  is-active) [ -e "$T/active" ]; exit ;;
+  mask) for u in "${units[@]}"; do touch "$T/masked.$u"; done; [ "$now" = 0 ] || rm -f "$T/active" ;;
+  unmask) for u in "${units[@]}"; do rm -f "$T/masked.$u"; done; allow > "$T/unmask-allow" ;;
+  enable) [ ! -e "$T/masked.avahi-daemon.service" ] || exit 1; touch "$T/enabled"; [ "$now" = 0 ] || touch "$T/active" ;;
+  restart|try-restart) [ "$1" = restart ] || [ -e "$T/active" ] || exit 0; [ ! -e "$T/masked.avahi-daemon.service" ] && [ ! -e "$T/restart-fail" ] || exit 1; touch "$T/active"; echo restart >> "$T/restarts" ;;
 esac
 exit 0'
+    real_ip="$(command -v ip)"
+    stub ip "if [ \"\$*\" = \"maddr show dev corp0\" ] && [ -e \"\$T/maddr-fail\" ]; then exit 2; fi; exec $real_ip \"\$@\""
     export -f avahi_default allow
 }
 teardown() { common_teardown; }
@@ -29,6 +31,7 @@ installed() { printf 'avahi-daemon\nlibnss-mdns\n' > "$T/pkgs"; avahi_default; t
 limited() { sed -i 's/^\[server\]$/[server]\nallow-interfaces=labx0/' "$R/etc/avahi/avahi-daemon.conf"; }
 m() { bash /repo/jump/mdns-lab.sh "$@"; }
 allow() { sed -n '/^\[server\]/,/^\[wide-area\]/p' "$R/etc/avahi/avahi-daemon.conf" 2>/dev/null | grep '^allow-interfaces=' || true; }
+anymasked() { compgen -G "$T/masked.*" >/dev/null; }
 restarts() { wc -l < "$T/restarts" 2>/dev/null || echo 0; }
 others() { grep -x 'allow-interfaces=keep0' "$R/etc/avahi/avahi-daemon.conf" && grep -qx 'publish-addresses=yes' "$R/etc/avahi/avahi-daemon.conf" && grep -qx '#allow-interfaces=eth0' "$R/etc/avahi/avahi-daemon.conf"; }
 line() { calls | grep -n -- "$1" | head -1 | cut -d: -f1; }
@@ -55,14 +58,14 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     others
     calls | grep 'apt-get .*install' | grep -q avahi-daemon
     calls | grep 'apt-get .*install' | grep -q libnss-mdns
-    calls | grep 'systemctl mask' | grep -q avahi-daemon.service
-    calls | grep 'systemctl mask' | grep -q avahi-daemon.socket
+    calls | grep 'systemctl mask --now' | grep -q avahi-daemon.service
+    calls | grep 'systemctl mask --now' | grep -q avahi-daemon.socket
     [ "$(cat "$T/unmask-allow")" = "allow-interfaces=labx0" ]
     mk="$(line 'systemctl mask avahi-daemon')"; ap="$(line 'apt-get .*install')"
     um="$(line 'systemctl unmask avahi-daemon')"; en="$(line 'systemctl enable --now avahi-daemon')"
     [ -n "$mk" ] && [ -n "$ap" ] && [ -n "$um" ] && [ -n "$en" ]
     [ "$mk" -lt "$ap" ] && [ "$ap" -lt "$um" ] && [ "$um" -lt "$en" ]
-    [ ! -e "$T/masked" ] && [ -e "$T/enabled" ] && [ -e "$T/active" ]
+    ! anymasked && [ -e "$T/enabled" ] && [ -e "$T/active" ]
 }
 
 @test "mdns-lab:here 已裝且設定正確時不改檔、不呼叫 apt、不重啟" {
@@ -90,16 +93,48 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     [ "$(restarts)" -eq 1 ]
 }
 
-@test "mdns-lab:here avahi-daemon 已在執行、只缺 libnss-mdns 時，裝完也會重啟套用設定" {
+@test "mdns-lab:here avahi-daemon 已在執行、只缺 libnss-mdns 時，先停止，設定寫好才重新啟動" {
     dummy_ifaces; installed
     echo avahi-daemon > "$T/pkgs"
     run m here --config "$CONF"
     echo "$output"
     [ "$status" -eq 0 ]
     calls | grep 'apt-get .*install' | grep -q libnss-mdns
+    calls | grep 'systemctl mask --now' | grep -q avahi-daemon.service
     [ "$(allow)" = "allow-interfaces=labx0" ]
+    [ "$(cat "$T/unmask-allow")" = "allow-interfaces=labx0" ]
+    calls | grep -q 'systemctl enable --now avahi-daemon'
+    [ -e "$T/active" ]
+    ! anymasked
+}
+
+@test "mdns-lab:here avahi-daemon 已在執行、只缺 libnss-mdns、安裝失敗時，avahi 已停止並保持遮蔽" {
+    dummy_ifaces; installed
+    echo avahi-daemon > "$T/pkgs"
+    touch "$T/apt-fail"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    anymasked
+    [ ! -e "$T/active" ]
+    [[ "$output" == *"重跑"* ]]
+}
+
+@test "mdns-lab:here 設定已改但重啟失敗，修好後重跑仍會重啟套用" {
+    dummy_ifaces; installed
+    touch "$T/restart-fail"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(allow)" = "allow-interfaces=labx0" ]
+    rm -f "$T/restart-fail"
+    run m here --config "$CONF"
+    echo "$output"
+    [ "$status" -eq 0 ]
     [ "$(restarts)" -eq 1 ]
-    [ ! -e "$T/masked" ]
+    run m here --config "$CONF"
+    [ "$status" -eq 0 ]
+    [ "$(restarts)" -eq 1 ]
 }
 
 @test "mdns-lab:here 已裝但服務沒有執行時啟用" {
@@ -143,14 +178,14 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     run m here --config "$CONF"
     echo "$output"
     [ "$status" -ne 0 ]
-    [ -e "$T/masked" ]
+    anymasked
     [[ "$output" == *"重跑"* ]]
     if calls | grep -q 'systemctl enable'; then false; fi
     rm -f "$T/apt-fail"
     run m here --config "$CONF"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ ! -e "$T/masked" ] && [ -e "$T/active" ]
+    ! anymasked && [ -e "$T/active" ]
     [ "$(allow)" = "allow-interfaces=labx0" ]
 }
 
@@ -161,13 +196,13 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"[server]"* ]]
-    [ -e "$T/masked" ]
+    anymasked
     if calls | grep -q 'systemctl enable'; then false; fi
     avahi_default
     run m here --config "$CONF"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ ! -e "$T/masked" ] && [ -e "$T/active" ]
+    ! anymasked && [ -e "$T/active" ]
 }
 
 @test "mdns-lab:here 寫不了暫存檔時停止，不改設定、不重啟" {
@@ -217,6 +252,15 @@ lab_mdns() { ip maddr add 01:00:5e:00:00:fb dev labx0; }
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"NG"*"corp0"*"mDNS"* ]]
+}
+
+@test "mdns-lab:check 讀不到公司網卡的 multicast 群組時 NG" {
+    dummy_ifaces; installed; limited; lab_mdns
+    touch "$T/maddr-fail"
+    run m check --config "$CONF"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"corp0"* ]]
 }
 
 @test "mdns-lab:check 實驗室網卡沒有加入 mDNS 群組時 NG" {
