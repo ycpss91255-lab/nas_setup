@@ -500,10 +500,19 @@ here_main() {
             log "  載入預先下載的映像檔 $STAGE/node-exporter.tar"
             docker load -i "$STAGE/node-exporter.tar" || die "第 ${i} 步 ${s} 失敗:docker load 失敗。修好後加 --from ${s} 重跑"
             if [ -f "$STAGE/node-exporter.meta" ]; then
-                local img want got
-                read -r img want < "$STAGE/node-exporter.meta"
+                local img want got expected extra meta
+                mapfile -t meta < "$STAGE/node-exporter.meta"
+                [ "${#meta[@]}" -eq 1 ] && read -r img want expected extra <<< "${meta[0]}" && [ -n "$expected" ] && [ -z "$extra" ] \
+                    || die "第 ${i} 步 ${s} 失敗:node-exporter.meta 應有映像檔、架構、Image ID 三欄。修好後加 --from ${s} 重跑"
                 got="$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null || true)"
                 [ "$got" = "$want" ] || die "第 ${i} 步 ${s} 失敗:載入的 ${img} 是 ${got:-<找不到>},這台需要 ${want}"
+                got="$(
+                    source "$ROOT/tools/images-common.sh" || exit 1
+                    tmp="$(mktemp)" || exit 1
+                    trap 'rm -f "$tmp"' EXIT
+                    docker save "$img" > "$tmp" && tar_image_id "$tmp"
+                )" || die "第 ${i} 步 ${s} 失敗:無法讀取 ${img} 的 Image ID。修好後加 --from ${s} 重跑"
+                [ "$got" = "$expected" ] || die "第 ${i} 步 ${s} 失敗:${img} 的 Image ID 不符，期望 ${expected}，實際 ${got}。修好後加 --from ${s} 重跑"
             fi
         fi
         if [ ${#PRE[@]} -gt 0 ]; then
@@ -556,26 +565,36 @@ refuse_tailscale() {
     echo "警告:這次 SSH 連線是走 tailscale(${ip}),這一段不會移除 tailscale,繼續執行" >&2
 }
 
-stage_files() {
+stage_files() (
     local target="$1" mon="$2" gpu="$3" dir="$WORK/stage" arch kind image platform
     read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" 'k=none; if [ -e /etc/nv_tegra_release ]; then k=jetson; elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia; fi; printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
     case "$arch" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; *) die "不支援的架構:${arch:-<空白>}" ;; esac
-    local prev now
+    local prev now lock pinned got saved=0
     rm -rf "$dir"; mkdir -p "$dir"
     if [ "$mon" -eq 1 ]; then
         image="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' "$ROOT/monitor/client/install-node-exporter.sh" | head -1)"
         [ -n "$image" ] || die "讀不到 install-node-exporter.sh 的 IMAGE"
+        source "$ROOT/tools/images-common.sh"
+        lock="$ROOT/monitor/client/images-${platform#linux/}.lock"
+        read_lock "$lock" || die "無法讀取 $lock"
+        [ "${#LOCK_REFS[@]}" -eq 1 ] || die "$lock 應只有一個映像檔"
+        [ "${LOCK_REFS[0]}" = "$image" ] || die "$lock 的 ${LOCK_REFS[0]} 與 install-node-exporter.sh 的 ${image} 不符"
+        pinned="$image@${LOCK_DIGESTS[0]}"
         command -v docker >/dev/null 2>&1 || die "這台電腦沒有 docker,無法準備 ${image}(或加 --skip monitor)"
         log "在這台電腦準備 ${image}(${platform})"
         prev="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
-        docker pull --platform "$platform" "$image" >/dev/null || die "docker pull ${image} 失敗"
-        docker save -o "$dir/node-exporter.tar" "$image" || die "docker save ${image} 失敗"
-        printf '%s %s\n' "$image" "${platform#linux/}" > "$dir/node-exporter.meta"
+        docker pull --platform "$platform" "$pinned" >/dev/null || die "docker pull ${pinned} 失敗"
+        docker tag "$pinned" "$image" || die "docker tag ${pinned} 失敗"
+        docker save -o "$dir/node-exporter.tar" "$image" && saved=1
         now="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
         if [ -n "$prev" ] && [ "$prev" != "$now" ]; then
             log "把這台電腦的 ${image} 改回原本的映像檔"
             docker tag "$prev" "$image" || echo "警告:${image} 沒有改回原本的映像檔(${prev})" >&2
         fi
+        [ "$saved" -eq 1 ] || die "docker save ${image} 失敗"
+        got="$(tar_image_id "$dir/node-exporter.tar")" || die "無法讀取 ${image} 的 Image ID"
+        [ "$got" = "${LOCK_IDS[0]}" ] || die "${image} 的 Image ID 不符，期望 ${LOCK_IDS[0]}，實際 ${got}"
+        printf '%s %s %s\n' "$image" "${platform#linux/}" "$got" > "$dir/node-exporter.meta"
     fi
     if [ "$gpu" -eq 1 ]; then
         [ "$kind" != none ] || die "${HOST} 沒有 NVIDIA GPU,這個類別不該裝 GPU exporter(設定 CLASS_${CLASS}_GPU)"
@@ -586,7 +605,7 @@ stage_files() {
         bash -c 'set -euo pipefail; source <(sed "/^MODE=remote/,\$d" "$1"); fetch_for "$2" "$3" "$4"' _ \
             "$ROOT/monitor/client/install-gpu-exporter.sh" "$dir/gpu" "$kind" "$arch" || die "GPU exporter 的檔案準備失敗"
     fi
-}
+)
 
 phase_has() {
     local step="$1" from="$2" until="$3" st si
@@ -623,7 +642,7 @@ run_phase() {
     log "複製腳本到 ${target}:${rd}"
     local extra=()
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")

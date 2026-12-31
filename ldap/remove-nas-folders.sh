@@ -84,9 +84,18 @@ remove_here() {
 
     # mount points from the fstab block (also when $CONF is gone)
     local mnts=() restore=() m a u state active enabled masked rc err prev tmp kind f r d t
+    local entries out mounted
+    entries="$(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")" || die "無法讀取 $FSTAB,設定都沒有改"
     while read -r _ m _; do
         [[ "$m" == "$MNT_BASE"/* ]] && mnts+=("$m")
-    done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" '$0==b{p=1;next} $0==e{p=0} p && !/^#/' "$FSTAB")
+    done <<< "$entries"
+    if [ "${#mnts[@]}" -eq 0 ]; then
+        out="$(findmnt -rn -o TARGET,FSTYPE 2>/dev/null)" && [ -n "$out" ] ||
+            die "無法查詢掛載狀態(findmnt 失敗),設定都沒有改"
+        mounted="$(awk -v base="$MNT_BASE/" 'index($1,base)==1 && ($2=="nfs" || $2=="nfs4") {print $1}' <<< "$out")"
+        [ -z "$mounted" ] || die "$FSTAB 裡沒有 nas-folders 的掛載設定,但以下掛載點仍掛著,設定都沒有改,請先手動 umount 後重跑:
+$mounted"
+    fi
 
     log "卸載 ${MNT_BASE}/ 底下的資料夾"
     for m in "${mnts[@]}"; do
@@ -128,7 +137,7 @@ remove_here() {
         for prev in "${restore[@]}"; do
             a="$(systemd-escape -p --suffix=automount "$prev")"
             systemctl start "$a" >/dev/null 2>&1 ||
-                warn "無法還原 $prev 的 automount,請手動執行 systemctl start $a"
+                warn "無法還原 $prev 的 automount,請手動執行 systemctl start $(printf %q "$a")"
         done
         die "$err"
     done
@@ -177,7 +186,7 @@ cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }
