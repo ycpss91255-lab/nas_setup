@@ -7,7 +7,7 @@ usage() {
 
 用法:
   sudo bash mdns.sh here  安裝套件並啟用 mDNS(可以重複執行)
-  bash mdns.sh check      檢查套件與服務
+  bash mdns.sh check      檢查套件、服務與廣播名稱
 TXT
     exit "${1:-1}"
 }
@@ -43,6 +43,19 @@ if ! systemctl is-enabled --quiet avahi-daemon || ! systemctl is-active --quiet 
     systemctl enable --now avahi-daemon || die "啟用 avahi-daemon 失敗"
 fi
 
+read_avahi_name() {
+    local reply
+    reply="$(busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostName)" || die "無法取得 Avahi 廣播名稱"
+    [[ "$reply" =~ ^s\ \"([^\"]+)\"$ ]] || die "無法解析 Avahi 廣播名稱:$reply"
+    name="${BASH_REMATCH[1]}"
+}
+
 host="$(hostname)" || die "無法取得主機名"
 host="${host%%.*}"
+read_avahi_name
+if [ "$name" != "$host" ] && [ "$cmd" = here ]; then
+    systemctl restart avahi-daemon || die "重啟 avahi-daemon 失敗"
+    read_avahi_name
+fi
+[ "$name" = "$host" ] || die "Avahi 廣播名稱 $name 與短主機名 $host 不符"
 log "mDNS 已就緒:$host.local"
