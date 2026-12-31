@@ -22,7 +22,8 @@ case "$kind" in
     *) exit 0 ;;
 esac
 mkdir -p "$state" 2>/dev/null && [ -d "$state" ] && [ -w "$state" ] || skipped
-exec 9>>"$state/lock" || skipped
+(exec 9>>"$state/lock") 2>/dev/null || skipped
+exec 9>>"$state/lock"
 flock -w 2 9 || skipped
 
 find "$state" -maxdepth 1 -name '[ad]-*' -mmin +"$window" -delete 2>/dev/null
