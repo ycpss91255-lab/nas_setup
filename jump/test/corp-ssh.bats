@@ -650,11 +650,11 @@ EOS
     [ "$status" = 0 ]
     [[ "$output" == *"nft allow"*"icmp allow"*"sshd allow"* ]]
     handle=$(nft -a list chain inet lab_guard input | awk '/comment "corp-ssh"/ {print $NF}')
-    nft replace rule inet lab_guard input handle "$handle" iifname corp0 ip saddr 198.51.100.0-198.51.101.0 tcp dport 22 ct state new accept comment '"corp-ssh"'
+    nft replace rule inet lab_guard input handle "$handle" iifname corp0 ip saddr 198.51.100.0-198.51.100.254 tcp dport 22 ct state new accept comment '"corp-ssh"'
     run "$script" status
     [ "$status" = 1 ]
     "$script" deny
-    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/25,198.51.100.128/25,198.51.101.0/25|' "$R/etc/lab-corp-ssh.conf"
+    sed -i 's|^CORP_SSH_NETS=.*|CORP_SSH_NETS=198.51.100.0/26,198.51.100.64/26,198.51.100.128/26|' "$R/etc/lab-corp-ssh.conf"
     "$script" allow
     run "$script" status
     [ "$status" = 0 ]

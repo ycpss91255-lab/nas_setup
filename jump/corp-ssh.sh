@@ -324,14 +324,17 @@ def verify_access(c):
             raise ValueError(t("DenyUsers * missing outside corporate networks", "指定網段外未套用 DenyUsers *"))
 
 
-def reload_ssh(c=None):
-    boot = os.environ.get("LAB_CORP_SSH_BOOT") == "1"
-    if boot:
+def test_ssh():
+    if os.environ.get("LAB_CORP_SSH_BOOT") == "1":
         (root / "run/sshd").mkdir(mode=0o755, exist_ok=True)
     run("sshd", "-t", "-f", main)
+
+
+def reload_ssh(c=None):
+    test_ssh()
     if c is not None:
         verify_access(c)
-    if not boot:
+    if os.environ.get("LAB_CORP_SSH_BOOT") != "1":
         active = subprocess.run(["systemctl", "is-active", "--quiet", "ssh.service"])
         if active.returncode == 0:
             run("systemctl", "reload", "ssh")
@@ -379,12 +382,15 @@ def deny():
                 raise ValueError(t("Invalid backup filename", "備份檔名無效"))
             drop = root / "etc/ssh/sshd_config.d" / name
             original = backup.read_bytes()
-            match = re.search(rb"(?m)^[ \t]*Match[ \t]+User[ \t]+\*,!([\w-]+)"
-                              rb"[ \t]+Address[ \t]+\*,!([0-9./]+)[ \t]*\r?$", original)
-            if not match:
+            for match in re.finditer(rb"(?m)^[ \t]*Match[ \t]+User[ \t]+\*,!([\w-]+)"
+                                     rb"[ \t]+Address[ \t]+\*,!([0-9./]+)[ \t]*\r?$", original):
+                try:
+                    changed(original, {"ADMIN_USER": match[1].decode(), "LAB_NET": match[2].decode(), "CORP_SSH_NETS": "any"})
+                    break
+                except errors:
+                    pass
+            else:
                 raise ValueError(t("Invalid backup", "備份內容無效"))
-            c = {"ADMIN_USER": match[1].decode(), "LAB_NET": match[2].decode(), "CORP_SSH_NETS": "any"}
-            changed(original, c)
             write(drop, original, drop.stat().st_mode & 0o777 if drop.exists() else 0o644)
         else:
             c = read_config()
@@ -414,7 +420,7 @@ def allow():
         write(backup, original, 0o600)
     elif (state / "filename").read_text() != drop.name:
         raise ValueError(t("Administrator configuration path changed", "管理者設定路徑已變更"))
-    run("sshd", "-t", "-f", main)
+    test_ssh()
     mode = drop.stat().st_mode & 0o777
     write(drop, candidate, mode)
     try:
