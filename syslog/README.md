@@ -144,3 +144,29 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線、對外線路中斷等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average);恢復也寄 | 每個問題只送一次;同一 trigger 在 `SYSLOG_RATE_LIMIT`(預設 600 秒)內只送一次 |
 | 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |
+
+部署或測試時可用 [`mail-pause.sh`](mail-pause.sh) 暫停 NAS 寄信，紀錄照常保存，到期自動恢復。
+
+- 暫停(分鐘預設 30,上限 120):
+
+```bash
+bash syslog/mail-pause.sh pause 30 --nas <NAS ssh 名稱>
+```
+
+- 立即恢復並刪除暫停狀態檔
+
+```bash
+bash syslog/mail-pause.sh resume --nas <NAS ssh 名稱>
+```
+
+- 查目前狀態與自動恢復時間:
+
+```bash
+bash syslog/mail-pause.sh status --nas <NAS ssh 名稱>
+```
+
+暫停與恢復都會修改 NAS 的 `alert mail` 設定，需輸入 NAS 管理員密碼，或用 `--password-file` 指定權限為 600 或 400 的密碼檔。修改前的設定會備份到 `/share/nas-backup/syslog-mail-<動作>-<時間>-<隨機字串>/`。
+
+暫停時，腳本會將恢復時間進位到下一個整分，以 Unix 時間戳記（秒）寫入單一狀態檔 `/etc/config/nas_setup-mail-pause.until`。重複暫停會覆寫到期時間。
+
+暫停時會在 `/etc/config/crontab` 加入每分鐘檢查到期的排程，NAS 上若有舊版排程會換成目前版本；排程載入失敗時不會暫停寄信。到期且恢復寄信成功後才刪除狀態檔，失敗則下一分鐘重試；手動或自動恢復後都會保留這條排程。暫停、恢復與到期檢查不會同時執行(NAS 沒有 `flock` 指令，改用內建 Python3 的 `fcntl.flock` 鎖住 `/var/run/nas_setup-mail-pause.lock`)。不要手動編輯帶 `#nas_setup-mail-pause` 標記的排程。
