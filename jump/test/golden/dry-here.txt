@@ -1,0 +1,31 @@
+rc=0
+-- stdout
+上行網段 203.0.113.64/28 沒有和公司、實驗室網段重疊
+==> 實驗室網卡 labx0,上行 up0,公司側 corp0
+==> 會備份目前的 nft、路由、netplan 與 up-con 的設定到 <T>/root/var/lib/lab-split
+==> 會安裝 <T>/root/etc/nftables.d/lab-egress.nft、lab-guard.nft、systemd 服務、<T>/root/etc/NetworkManager/dispatcher.d/90-lab-split、<T>/root/etc/netplan/60-lab-split.yaml、<T>/root/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf
+==> 會排 10 分鐘後自動還原,改 up-con 為預設路由(metric 50)、DNS 203.0.113.53
+-- stderr
+-- calls
+nmcli -g GENERAL.STATE device show up0
+ip -4 -o route show dev up0 proto kernel scope link
+nmcli -g connection.id connection show up-con
+nmcli -g connection.id connection show corp-con
+nmcli -g connection.id connection show lab-con
+ip -o link
+nft -c -f <TMP>/lab-egress.nft
+nft -c -f <TMP>/lab-egress-failsafe.nft
+nft -c -f <TMP>/lab-guard.nft
+nft -c -f <TMP>/lab-split.nft
+rm -rf <TMP>
+cp <T>/log/calls <T>/o.calls
+-- tree
+d 755 ./etc
+d 755 ./etc/NetworkManager
+d 755 ./etc/NetworkManager/dispatcher.d
+d 755 ./etc/NetworkManager/dnsmasq-shared.d
+d 755 ./etc/netplan
+d 755 ./etc/nftables.d
+d 755 ./etc/systemd
+d 755 ./etc/systemd/system
+d 755 ./run

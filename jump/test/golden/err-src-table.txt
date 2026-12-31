@@ -1,0 +1,5 @@
+rc=1
+-- stdout
+-- stderr
+錯誤:SRC_TABLE 不能和 TABLE 相同
+-- files

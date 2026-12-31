@@ -1,0 +1,24 @@
+rc=0
+-- stdout
+lab_split:LAB_IF=labx0 UPLINK_IF=up0 CORP_IF=corp0
+-- stderr
+-- calls
+ip -o link
+ip link show dev up0
+ip link show dev corp0
+ip link show dev labx0
+nft -c -f <TMP>
+rm -f <TMP>
+cp <T>/log/calls <T>/o.calls
+-- tree
+d 755 ./etc
+d 755 ./etc/NetworkManager
+d 755 ./etc/NetworkManager/dispatcher.d
+d 755 ./etc/NetworkManager/dnsmasq-shared.d
+f 644 ./etc/NetworkManager/dnsmasq-shared.d/lab.conf
+  | no-dhcp-interface=enx020000000001
+d 755 ./etc/netplan
+d 755 ./etc/nftables.d
+d 755 ./etc/systemd
+d 755 ./etc/systemd/system
+d 755 ./run

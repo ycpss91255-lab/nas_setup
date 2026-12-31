@@ -1,0 +1,18 @@
+rc=0
+-- stdout
+==> 會移除 lab_split、<T>/root/etc/netplan/60-lab-split.yaml、<T>/root/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf、<T>/root/etc/NetworkManager/dispatcher.d/90-lab-split
+==> 會移除 lab_egress 與它的服務
+==> 會把 up-con 改回 never-default=yes、metric -1
+-- stderr
+-- calls
+cp <T>/log/calls <T>/o.calls
+-- tree
+d 755 ./etc
+d 755 ./etc/NetworkManager
+d 755 ./etc/NetworkManager/dispatcher.d
+d 755 ./etc/NetworkManager/dnsmasq-shared.d
+d 755 ./etc/netplan
+d 755 ./etc/nftables.d
+d 755 ./etc/systemd
+d 755 ./etc/systemd/system
+d 755 ./run

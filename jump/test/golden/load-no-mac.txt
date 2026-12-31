@@ -1,0 +1,50 @@
+rc=1
+-- stdout
+-- stderr
+錯誤:MAC 02:00:00:00:00:99 應該對應 1 張網卡,找到 0 張:沒有
+-- calls
+ip -o link
+cp <T>/log/calls <T>/o.calls
+-- tree
+d 755 ./etc
+d 755 ./etc/NetworkManager
+d 755 ./etc/NetworkManager/dispatcher.d
+d 755 ./etc/NetworkManager/dnsmasq-shared.d
+f 644 ./etc/NetworkManager/dnsmasq-shared.d/lab.conf
+  | no-dhcp-interface=labx0
+  | no-dhcp-interface=enx020000000001
+d 755 ./etc/netplan
+d 755 ./etc/nftables.d
+d 755 ./etc/systemd
+d 755 ./etc/systemd/system
+d 755 ./run
+f 644 ./run/lab-split.nft
+  | table inet lab_split
+  | delete table inet lab_split
+  | table inet lab_split {
+  | 	set corp_static {
+  | 		type ipv4_addr
+  | 		flags interval
+  | 		elements = { 198.51.100.0/25 }
+  | 	}
+  | 
+  | 	set old_lab {
+  | 		type ipv4_addr
+  | 		flags interval
+  | 		elements = { 198.51.100.64/26 }
+  | 	}
+  | 
+  | 	chain forward {
+  | 		type filter hook forward priority filter - 10; policy accept;
+  | 		iifname != "labx0" return
+  | 		ct state established,related accept
+  | 		oifname "labx0" accept
+  | 		meta nfproto ipv6 counter reject with icmpx admin-prohibited
+  | 		ip daddr @old_lab counter reject with icmpx admin-prohibited
+  | 		oifname "corp0" ip daddr @corp_static counter accept
+  | 		oifname "corp0" meta mark 0x20000000 counter accept
+  | 		oifname "up0" counter accept
+  | 		meta l4proto tcp counter reject with tcp reset
+  | 		counter reject with icmpx admin-prohibited
+  | 	}
+  | }
