@@ -69,6 +69,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 備份加密複製到 USB | NAS 內建(QNAP 的 App) | HBS 3 混合型備份與同步中心 → 備份工作 `nas-backup-to-usb`(QuDedup + 用戶端加密，每天 02:30) | | [`backup/`](backup/) |
 | 節點紀錄集中(Syslog) | NAS 內建 | 控制台 → 應用服務 → Syslog 伺服器 | | [`syslog/`](syslog/) |
 | SIM 路由器斷線監控 | NAS 內建排程 crontab | `/etc/config/crontab` | | [`sim-watchdog/`](sim-watchdog/) |
+| 到期日提醒 | QNAP 無內建(通知中心只支援事件觸發),用腳本 + NAS 內建排程 crontab | `/etc/config/crontab` | | [`syslog/expiry-reminder.sh`](syslog/expiry-reminder.sh) |
 | 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
 | 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |
 | 病毒防護、安全中心 | NAS 內建(QNAP 的 App) | App Center → ClamAV、Security Center;控制台 → 病毒防護 | | [`security/`](security/) |
