@@ -187,15 +187,24 @@ WantedBy=multi-user.target
 
 def rules():
     listing = run("nft", "-a", "list", "chain", *chain)
-    result = {tag: {} for tag in filters}
+    result = {tag: {} for tag in (*filters, "corp-antispoof")}
+    first = None
     for line in listing.splitlines():
-        for tag in filters:
+        if first is None and not line.lstrip().startswith(("table ", "chain ")):
+            handle = re.search(r"# handle (\d+)\s*$", line)
+            if handle:
+                first = handle[1]
+        for tag in result:
             if f'comment "{tag}"' in line:
                 match = re.fullmatch(rf'\s*(.*?)\s+comment "{tag}"\s+# handle (\d+)\s*', line)
                 if not match:
                     raise ValueError(t(f"Cannot parse {tag} rule", f"無法辨識 {tag} 規則"))
                 result[tag][match[2]] = match[1]
-    return result
+    return result, first
+
+
+def antispoof_rule(c):
+    return f'iifname "{c["CORP_IF"]}" ip saddr {c["LAB_NET"]} drop'
 
 
 def matches_rule(existing, c, tag):
@@ -333,7 +342,8 @@ def deny():
     except errors as exc:
         failures.append(exc)
     try:
-        for group in rules().values():
+        current_rules, _ = rules()
+        for group in current_rules.values():
             for handle in group:
                 try:
                     run("nft", "delete", "rule", *chain, "handle", handle)
@@ -384,13 +394,21 @@ def allow():
         write(drop, original, mode)
         raise
     nets = ", ".join(c["CORP_SSH_NETS"].split(","))
-    for tag, existing in rules().items():
+    current_rules, _ = rules()
+    spoof = current_rules.pop("corp-antispoof")
+    for tag, existing in current_rules.items():
         if not existing:
             source = "" if tag == "corp-ping" or nets == "any" else f"ip saddr {{ {nets} }} "
             rule = f'iifname "{c["CORP_IF"]}" {source}{filters[tag]}'
             run("nft", "insert", "rule", *chain, rule, f'comment "{tag}"')
         elif not matches_rule(existing, c, tag):
             raise ValueError(t(f"Duplicate or mismatched {tag} rule", f"{tag} 規則重複或內容不符"))
+    if nets == "any":
+        run("nft", "insert", "rule", *chain, antispoof_rule(c), 'comment "corp-antispoof"')
+        for handle in spoof:
+            run("nft", "delete", "rule", *chain, "handle", handle)
+    elif spoof:
+        raise ValueError(t("Duplicate or mismatched corp-antispoof rule", "corp-antispoof 規則重複或內容不符"))
     save_mode("allow")
 
 
@@ -401,11 +419,18 @@ def status():
     ssh = unknown
     modes = dict.fromkeys(filters, unknown)
     try:
-        for tag, existing in rules().items():
+        current_rules, first = rules()
+        spoof = current_rules.pop("corp-antispoof")
+        for tag, existing in current_rules.items():
             if not existing:
                 modes[tag] = "deny"
             elif matches_rule(existing, c, tag):
                 modes[tag] = "allow"
+        if c["CORP_SSH_NETS"] == "any" and modes["corp-ssh"] == "allow":
+            if spoof != {first: antispoof_rule(c)}:
+                modes["corp-ssh"] = unknown
+        elif spoof:
+            modes["corp-ssh"] = unknown
     except errors:
         print(t("Cannot check firewall rules", "無法確認防火牆規則"), file=sys.stderr)
     try:
