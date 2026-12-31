@@ -326,10 +326,11 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--from <步驟>` | 從指定步驟開始，也可指定 `add-host` 或 `nfs` |
 | `--merge-to-ldap <清單>` | 逗號分隔同名帳號，不能包含管理帳號 |
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
+| `--skip <步驟,步驟>` | 跳過這些步驟，其他照做，可用的步驟同 `--from`。`add-host`、`nfs` 由 `new-host.sh` 自己跳過，其餘交給 `onboard.sh --skip`。例如 NAS 要兩步驟驗證、這次不登入 NAS 時用 `--skip nfs,folders`，不用另外寫設定檔。停下時印出的續跑指令會帶著它 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
 | `--dry-run`、`--yes` | 預覽，或正式執行時略過開始確認 |
 
-下表供直接執行 `onboard.sh`（例如[單步補跑](#主機設定與續跑)）使用。`new-host.sh` 只接受上表參數，不轉傳其他選項。單台要跳步，請用專用設定檔的 `SKIP` 或 `CLASS_<類別>_SKIP`。
+下表供直接執行 `onboard.sh`（例如[單步補跑](#主機設定與續跑)）使用。`new-host.sh` 只接受上表參數，不轉傳其他選項。
 
 遠端階段含 `folders` 時，管理端會先用 `NAS_NFS_ADMIN` 更新 NFS 名單，未設定時只提示手動處理。更新失敗要從該階段開頭續跑。
 

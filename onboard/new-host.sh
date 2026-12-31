@@ -6,7 +6,7 @@ usage() {
 新主機上線:一個指令從「接上實驗室網路、用 DHCP 拿到 IP」做到「上線完成、驗證 0 個 NG」。
 在管理用電腦(接在實驗室網段)上執行,依序:
 
-  1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
+  1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
   2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單;這是整個流程唯一一次 NAS 登入
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示,兩步驟驗證碼會顯示);
                 名單裡已經有就不登入
@@ -26,6 +26,8 @@ usage() {
                            add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
                            folders engine rootless docker syslog hostaudit noise monitor gpu-exporter verify
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
+  --skip LIST              跳過這些步驟,逗號分隔(可用的步驟同 --from),其他照做;例如 NAS 要兩步驟驗證時
+                           用 --skip nfs,folders。onboard 的步驟交給 onboard.sh --skip
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
@@ -54,7 +56,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(dirname "$(dirname "$SELF")")"
 ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
-CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; MERGE=""
+CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
 DRY=0; YES=0; WAIT=180
 NAMES=(); MACS=(); KEEP=()
 declare -A CUR=() RIP=() A=()
@@ -66,6 +68,7 @@ while [ $# -gt 0 ]; do
         --class)           CLASS="${2:?--class 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --login)           LOGIN="${2:?--login 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --from)            FROM="${2:?--from 要給值}"; shift 2 ;;
+        --skip)            SKIP_ARG="${SKIP_ARG:+${SKIP_ARG},}${2:?--skip 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --current-ip)      v="${2:?--current-ip 要給值}"; [[ "$v" =~ ^[^=]+=.+$ ]] || die "--current-ip 要寫成 名稱=IP:$v"
                            CUR["${v%%=*}"]="${v#*=}"; KEEP+=("$1" "$2"); shift 2 ;;
         --config)          CONFIG="${2:?--config 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
@@ -120,7 +123,12 @@ for k in NAS_SSH DHCP_IF HOSTS_PREFIX; do [ -n "${A[$k]:-}" ] || die "add-host �
 LEASES="${A[LEASES]:-/var/state/dhcp/dhcpd_${A[DHCP_IF]}.leases}"
 [[ "$LEASES" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "add-host 設定檔的 LEASES 不正確"
 
+IFS=',' read -ra _sk <<< "$SKIP_ARG"
+for s in "${_sk[@]}"; do
+    case "$s" in ""|add-host|nfs) ;; *) OB_SKIP="${OB_SKIP:+${OB_SKIP},}$s" ;; esac
+done
 info_args=(info --config "$CONFIG" --class "$CLASS")
+[ -z "$OB_SKIP" ] || info_args+=(--skip "$OB_SKIP")
 [ -z "$MERGE" ] || info_args+=(--merge-to-ldap "$MERGE")
 INFO="$(bash "$ROOT/onboard/onboard.sh" "${info_args[@]}")" || die "onboard.sh 讀不了設定檔或類別(看上面的訊息)"
 field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
@@ -136,7 +144,8 @@ if [ -n "$FROM" ]; then
     FI="$(idx "$FROM")"
     [ "$FI" -ge 0 ] || die "不認得的步驟:$FROM(可用:${ALL[*]})"
 fi
-in_range() { [ "$FI" -le "$(idx "$1")" ]; }
+for s in "${_sk[@]}"; do [ -z "$s" ] || [ "$(idx "$s")" -ge 0 ] || die "--skip 不認得的步驟:$s(可用:${ALL[*]})"; done
+in_range() { [ "$FI" -le "$(idx "$1")" ] && [[ ",$SKIP_ARG," != *",$1,"* ]]; }
 skipped() { [[ "$SKIPS" == *",$1,"* ]]; }
 
 if in_range add-host && [ "${A[DHCP_MODE]:-helper}" != helper ]; then
@@ -194,6 +203,7 @@ ob() {
     local a=(--config "$CONFIG" --host "$n" --class "$CLASS" --name "$n" --no-nfs-allow "$@")
     [ -z "$MERGE" ] || a+=(--merge-to-ldap "$MERGE")
     [ -z "$BIND" ] || a+=(--bind-pw-file "$BIND")
+    [ -z "$OB_SKIP" ] || a+=(--skip "$OB_SKIP")
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
 }
 
@@ -239,6 +249,7 @@ dry_run() {
 echo "新主機上線:類別 $CLASS,步驟從 ${ALL[$FI]} 開始"
 for i in "${!NAMES[@]}"; do echo "  - ${NAMES[i]} ${MACS[i]}"; done
 echo "會依序做:${ALL[*]:$FI}"
+[ -z "$SKIP_ARG" ] || echo "跳過:$SKIP_ARG"
 if [ "$YES" = 0 ]; then
     { exec 4<>/dev/tty; } 2>/dev/null || die "沒有終端機可以確認;確定要做就加 --yes"
     printf '開始嗎?[y/N] ' >&4
@@ -248,7 +259,7 @@ if [ "$YES" = 0 ]; then
 fi
 
 if in_range add-host; then
-    log "【add-host】DHCP 保留、DNS、hosts、ssh 設定"
+    log "【add-host】DHCP 保留、DNS、ssh 設定"
     rc=0; bash "$ROOT/network/add-host.sh" add "${pos[@]}" --config "$AH_CONF" --yes || rc=$?
     [ "$rc" -eq 0 ] || stop_at add-host "add-host 失敗(結束碼 $rc),看上面的訊息"
 fi
