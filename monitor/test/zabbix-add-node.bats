@@ -2,7 +2,8 @@
 
 setup() {
     unset SCENARIO GPU_URL REAL_SETUP
-    export FAKE="$BATS_TEST_TMPDIR" ADD_NODE_POLL=0
+    FAKE="$(mktemp -d)"
+    export FAKE ADD_NODE_POLL=0
     export ADD_HOST_CONF="$FAKE/add-host.conf"
     export PATH="$FAKE/bin:$PATH"
     script="$BATS_TEST_DIRNAME/../zabbix/add-node.sh"
@@ -26,6 +27,10 @@ setup() {
     echo node-1 > "$FAKE/hosts"
     echo '{"node-1":["node-1.lab.example:9100",{"host":"node-1"}]}' > "$FAKE/settings.json"
     touch "$events" "$FAKE/argv"
+}
+
+teardown() {
+    rm -rf "$FAKE"
 }
 
 node() {
