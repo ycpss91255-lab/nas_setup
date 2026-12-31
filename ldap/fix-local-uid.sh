@@ -191,6 +191,7 @@ backup_once() {
         fi
     elif [ -e "$bak" ]; then
         if cmp -s "$file" "$bak"; then return 0; fi
+        rm -f "$rec"
         warn "$bak 已存在但沒有還原記錄,保留備份,之後無法自動還原這個檔案"
         printf -v "$2" 0
     else
@@ -590,7 +591,7 @@ restore_tool() {
                 ;;
             member:*)
                 read -r uid < "$rec"
-                cur="$(id -u "$u" 2>/dev/null)" || stale_restore "$u:找不到帳號"
+                cur="$(id -u "$u" 2>/dev/null)" || stale_restore "$u:找不到帳號,LDAP 帳號請先確認 LDAP 連得上"
                 [ "$cur" = "$uid" ] || stale_restore "$u:目前 uid $cur 與記錄 $uid 不符"
                 [ -n "$nas_group" ] || stale_restore "找不到本機群組 $NAS_GID"
                 continue
@@ -699,7 +700,11 @@ here_tool() {
             uid:*) read -r _ _ pending < "$rec" ;;
             gid:*) read -r _ _ _ _ pending < "$rec" ;;
         esac
-        [ -z "$pending" ] || die "${rec##*:}:還原尚未完成,請重跑 restore"
+        [ -n "$pending" ] || continue
+        if cut -d: -f1 /etc/passwd | grep -xF -- "${rec##*:}" >/dev/null; then
+            die "${rec##*:}:還原尚未完成,請重跑 restore"
+        fi
+        warn "${rec##*:}:帳號已不存在,略過還原記錄 $rec"
     done
     resume_pending
     if [ ${#MERGE[@]} -gt 0 ]; then

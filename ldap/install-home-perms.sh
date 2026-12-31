@@ -167,14 +167,16 @@ EOF
 }
 
 restore_home() (
-    local file="$1" uid="${1##*/}" path old gid admin pending home acl ent perm current tmp
+    local file="$1" uid="${1##*/}" path old gid admin pending home acl ent perm current tmp fs
     [[ "$uid" =~ ^[0-9]+$ ]] && read_home "$file" || die "讀不懂 $file"
     home="$path"
     [ ! -L "$home" ] || return 1
-    if [ ! -e "$home" ]; then rm "$file"; return; fi
+    if [ ! -e "$home" ]; then echo "==> $home 不存在，略過並保留記錄 $file"; return; fi
     ent="$(getent passwd "$uid")" || return 1
     [ "$(cut -d: -f6 <<< "$ent")" = "$home" ] && [ -d "$home" ] || return 1
     [ "$(stat -c %u "$home")" = "$uid" ] || return 1
+    fs="$(stat -f -c %T "$home")" || return 1
+    case "$fs" in ""|nfs*|autofs|cifs|smb*|fuse*) return 1 ;; esac
     current="$(stat -c %g "$home")" || return 1
     acl="$(tail -n +3 "$file")" || return 1
     if [ "$pending" = restore ]; then
@@ -190,7 +192,7 @@ restore_home() (
     fi
     chmod 00700 "$home" || return 1
     chgrp -h "+$gid" "$home" || return 1
-    if chmod "0$old" "$home" && { [ -z "$acl" ] || setfacl --set-file=- "$home" <<< "$acl"; }; then
+    if { [ -z "$acl" ] || setfacl --set-file=- "$home" <<< "$acl"; } && chmod "0$old" "$home"; then
         echo "==> 已還原 $home"
         rm "$file"
     else
