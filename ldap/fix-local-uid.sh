@@ -26,9 +26,12 @@
 # 群組 100(users)的所有成員都會被移出這個群組;主要群組(id -g)是 100 或 0
 # 的帳號,主要群組改成自己的同名群組(沒有就建立)。
 # 帳號名稱、密碼、sudo 等其他設定都不變。
-# 略過清單(CFG_SKIP_DIRS,預設 /var/lib/docker、/var/lib/containerd):改號與併入
-# LDAP 掃描全機檔案時不進入這些目錄,也略過掛在它們底下的掛載點;那裡的檔案屬於
-# 容器裡的使用者(映像層、volume),不屬於主機上的本機帳號。
+# 容器裡的使用者編號常常也是 1000,但不屬於主機上的本機帳號,改號與併入 LDAP 都不動:
+#   - 檔案:掃描全機時不進入略過清單的目錄,也略過掛在它們底下的掛載點。清單是
+#     CFG_SKIP_DIRS(預設 docker、containerd、K3s、kubelet 的資料目錄),加上從設定
+#     讀到的 docker data-root 與 k3s data-dir
+#   - 程序:cgroup 屬於 docker、K3s 等系統容器的程序不結束(使用者自己跑的 rootless
+#     容器在 user.slice 底下,仍算他的程式)
 # 之後新增的本機帳號也從新編號開始、不加入群組 100:
 #   /etc/login.defs   UID_MIN、GID_MIN(useradd 用)
 #   /etc/adduser.conf FIRST_UID、FIRST_GID、USERS_GID=-1(adduser 用)
@@ -63,11 +66,12 @@ set -euo pipefail
 CFG_HOSTS=""          # --host,例如 ldapuser@192.168.1.21,ldapuser@192.168.1.22
 CFG_UID=5000          # --uid,改號從這個編號開始
 CFG_YES=0             # 1 = 所有確認自動回答 y
-CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd"  # 掃描全機檔案時略過的目錄,逗號分隔
+CFG_SKIP_DIRS="/var/lib/docker,/var/lib/containerd,/var/lib/rancher,/var/lib/kubelet"  # 掃描全機檔案時略過的目錄,逗號分隔
 # =========================================================================
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 
+STATE_DIR="/var/lib/fix-local-uid"
 CONFLICT_MIN=1000        # NAS local accounts start here
 CONFLICT_MAX=4999
 NEW_UID_START="$CFG_UID"
@@ -81,6 +85,7 @@ done
 unset _sd _d
 
 ASSUME_YES=0
+FAILED=0
 ARG_HOSTS=()
 MERGE=()
 WORK=""
@@ -179,6 +184,7 @@ check_tool() {
     local c m p
     local n; n="$(newuser_missing "$NEW_UID_START")"
     c="$(conflict_users)"; m="$(gid100_members)"; p="$(primary_gid_users)"
+    [ -z "$(pending_names)" ] || { echo "上次沒做完的帳號(重跑 here 會繼續):"; pending_names | sed 's/^/    /'; }
     [ -z "$n" ] || { echo "新帳號的編號設定還沒改:"; echo "$n" | sed 's/^/    /'; }
     if [ -z "$c$m$p" ]; then log "$(hostname):沒有撞號的本機帳號"; return 0; fi
     [ -z "$c" ] || { echo "uid ${CONFLICT_MIN}–${CONFLICT_MAX} 的本機帳號:"; echo "$c" | sed 's/^/    /'; }
@@ -211,6 +217,23 @@ local_mounts() {
         | while IFS= read -r m; do skipped_dir "$m" || printf '%s\n' "$m"; done
 }
 
+container_data_dirs() {
+    sed -nE 's/.*"data-root"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' /etc/docker/daemon.json 2>/dev/null || true
+    sed -nE "s/^[[:space:]]*[\"']?data-dir[\"']?[[:space:]]*:[[:space:]]*[\"']?([^\"'[:space:]#]+).*/\1/p" \
+        /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d/*.yaml 2>/dev/null || true
+    cat /etc/systemd/system/k3s*.service /etc/systemd/system/k3s*.service.d/*.conf 2>/dev/null | tr -d "\\\\\"'" | tr '\n=' '  ' \
+        | grep -oE -- '(--data-dir|[[:space:]]-d)[[:space:]]+/[^[:space:]]+' | awk '{print $2}' || true
+}
+
+complete_skip_dirs() {
+    local d r
+    while IFS= read -r d; do d="${d%/}"; [[ "$d" == /?* ]] && SKIP_DIRS+=("$d"); done < <(container_data_dirs)
+    for d in "${SKIP_DIRS[@]}"; do
+        r="$(readlink -f "$d" 2>/dev/null || true)"
+        [ -z "$r" ] || [ "$r" = "$d" ] || [ "$r" = / ] || SKIP_DIRS+=("$r")
+    done
+}
+
 skipped_dir() {
     local d
     for d in "${SKIP_DIRS[@]}"; do
@@ -220,55 +243,92 @@ skipped_dir() {
 }
 
 owned_files() {
-    local m d pr=()
+    local m d rc=0 pr=() SKIP_DIRS=("${SKIP_DIRS[@]}")
+    complete_skip_dirs
     for d in "${SKIP_DIRS[@]}"; do pr+=(${pr[0]+-o} -path "$d"); done
     while IFS= read -r m; do
         if [ ${#pr[@]} -gt 0 ]; then
-            find "$m" -xdev \( "${pr[@]}" \) -prune -o "$1" "$2" -print0 2>/dev/null
+            find "$m" -xdev -ignore_readdir_race \( "${pr[@]}" \) -prune -o "$1" "$2" -print0 2>/dev/null || rc=1
         else
-            find "$m" -xdev "$1" "$2" -print0 2>/dev/null
+            find "$m" -xdev -ignore_readdir_race "$1" "$2" -print0 2>/dev/null || rc=1
         fi
     done < <(local_mounts)
+    wait "$!" || rc=1
+    return "$rc"
+}
+
+proc_cgroup() { cat "/proc/$1/cgroup" 2>/dev/null; }
+
+in_container() {
+    proc_cgroup "$1" | grep -v '/user\.slice/' \
+        | grep -qE '/(docker|kubepods|cri-containerd|containerd|k8s\.io|crio|libpod|nerdctl)[-/.]'
+}
+
+user_pids() {
+    local p
+    for p in $(pgrep -u "$1" || true); do in_container "$p" || echo "$p"; done
 }
 
 stop_user() {
     local u="$1" old="$2" i
     loginctl terminate-user "$u" 2>/dev/null || true
-    for i in 1 2 3 4 5; do pgrep -u "$old" >/dev/null || break; sleep 1; done
-    if pgrep -u "$old" >/dev/null; then
-        pkill -TERM -u "$old" || true; sleep 2
-        pkill -KILL -u "$old" || true; sleep 1
+    for i in 1 2 3 4 5; do [ -n "$(user_pids "$old")" ] || break; sleep 1; done
+    if [ -n "$(user_pids "$old")" ]; then
+        # shellcheck disable=SC2046
+        kill -TERM $(user_pids "$old") 2>/dev/null || true; sleep 2
+        # shellcheck disable=SC2046
+        kill -KILL $(user_pids "$old") 2>/dev/null || true; sleep 1
     fi
-    ! pgrep -u "$old" >/dev/null
+    [ -z "$(user_pids "$old")" ]
 }
 
+state_save() {
+    install -d -m 755 "$STATE_DIR"
+    printf '%s\n' "$2" > "$STATE_DIR/$1:tmp"
+    sync "$STATE_DIR/$1:tmp"
+    mv "$STATE_DIR/$1:tmp" "$STATE_DIR/$1"
+}
+state_clear() { rm -f "$STATE_DIR/$1"; rmdir "$STATE_DIR" 2>/dev/null || true; }
+pending_names() (
+    local f
+    shopt -s dotglob
+    for f in "$STATE_DIR"/*; do
+        case "$f" in *:*) continue ;; esac
+        [ ! -f "$f" ] || basename "$f"
+    done
+)
+
 fix_user() {
-    local u="$1" old="$2" new="$3" linger=0 m n bad f
+    local u="$1" old="$2" new="$3" linger=0
     log "$u:uid $old -> $new"
     [ -e "/var/lib/systemd/linger/$u" ] && linger=1
+    state_save "$u" "fix:$u:$old:$new:$linger"
     [ "$linger" -eq 0 ] || loginctl disable-linger "$u" 2>/dev/null || true
     stop_user "$u" "$old" || die "$u 還有程式在執行,沒有改號"
     usermod -u "$new" "$u"
-    n=0; bad=0
-    while IFS= read -r -d '' f; do
-        if chown -h "$new" "$f" 2>/dev/null; then n=$((n+1)); else bad=$((bad+1)); warn "改不了擁有者:$f"; fi
-    done < <(owned_files -uid "$old")
-    [ "$n" -eq 0 ] || log "$u:家目錄以外另外改了 $n 個檔案的擁有者"
-    [ "$bad" -eq 0 ] || warn "$u:有 $bad 個檔案改不了,請手動檢查(find / -uid $old)"
-    [ "$linger" -eq 0 ] || loginctl enable-linger "$u" 2>/dev/null || true
+    fix_user_files "$u" "$old" "$new" "$linger"
+}
+
+fix_user_files() {
+    local u="$1" old="$2" new="$3" linger="$4" bad=0
+    reown -uid "$old" chown "$new"
+    [ "$REOWN_N" -eq 0 ] || log "$u:家目錄以外另外改了 $REOWN_N 個檔案的擁有者"
+    [ "$linger" -eq 0 ] || loginctl enable-linger "$u" 2>/dev/null || { bad=1; warn "$u:linger 設定失敗,請檢查後重跑"; }
+    [ "$REOWN_BAD" -eq 0 ] || { bad=1; warn "$u:有 $REOWN_BAD 個檔案改不了,請檢查後重跑(find / -xdev -uid $old)"; }
+    if [ "$bad" -eq 0 ]; then state_clear "$u"; else FAILED=1; fi
 }
 
 merge_check() {
-    local n l ent ou og oh lu lg lh
+    local n l ent ln ou og oh lu lg lh
     for n in "$@"; do
         l="$(awk -F: -v n="$n" 'tolower($1)==tolower(n) {print $1; exit}' /etc/passwd)"
         [ -n "$l" ] || continue
         ent="$(getent -s sss passwd "$n" || getent -s sss passwd "$l")" || { echo "ERR ${l}:LDAP 查不到 ${n}(這台裝好 LDAP 了嗎?)"; continue; }
-        IFS=: read -r _ _ lu lg _ lh _ <<< "$ent"
+        IFS=: read -r ln _ lu lg _ lh _ <<< "$ent"
         IFS=: read -r _ _ ou og _ oh _ < <(awk -F: -v l="$l" '$1==l' /etc/passwd)
         [ "$ou" -ge 1000 ] || { echo "ERR ${l}:本機 uid ${ou} 是系統帳號,不併入"; continue; }
         if [ "$oh" != "$lh" ] && [ -e "$lh" ]; then echo "ERR ${l}:LDAP 的家目錄 ${lh} 已經存在,本機家目錄 ${oh} 搬不過去"; continue; fi
-        echo "OK:${l}:${ou}:${og}:${oh}:${lu}:${lg}:${lh}"
+        echo "OK:${l}:${ou}:${og}:${oh}:${lu}:${lg}:${lh}:${ln}"
     done
 }
 
@@ -276,20 +336,38 @@ reown() {
     local test="$1" old="$2" cmd="$3" new="$4" f
     REOWN_N=0; REOWN_BAD=0
     while IFS= read -r -d '' f; do
-        if "$cmd" -h "$new" "$f" 2>/dev/null; then REOWN_N=$((REOWN_N+1)); else REOWN_BAD=$((REOWN_BAD+1)); warn "改不了:$f"; fi
+        if "$cmd" -h "$new" "$f" 2>/dev/null; then REOWN_N=$((REOWN_N+1))
+        elif [ -e "$f" ] || [ -L "$f" ]; then REOWN_BAD=$((REOWN_BAD+1)); warn "改不了:$f"; fi
     done < <(owned_files "$test" "$old")
+    if ! wait "$!"; then
+        REOWN_BAD=$((REOWN_BAD+1))
+        warn "掃描檔案失敗(find $test $old),請檢查後重跑"
+    fi
 }
 
 merge_user() {
-    local l ou og oh lu lg lh linger=0 gname
-    IFS=: read -r l ou og oh lu lg lh <<< "$1"
+    local l ou og lu lg linger=0 gname
+    IFS=: read -r l ou og _ lu lg _ <<< "$1"
     log "$l:併入 LDAP,uid $ou -> $lu,主要群組 $og -> $lg"
     [ -e "/var/lib/systemd/linger/$l" ] && linger=1
+    gname="$(awk -F: -v g="$og" '$3==g {print $1; exit}' /etc/group)"
+    state_save "$l" "merge:$1:$linger:$gname"
     [ "$linger" -eq 0 ] || loginctl disable-linger "$l" 2>/dev/null || true
     stop_user "$l" "$ou" || die "$l 還有程式在執行,沒有併入"
-    gname="$(awk -F: -v g="$og" '$3==g {print $1; exit}' /etc/group)"
     userdel "$l"
     log "$l:刪除本機帳號(家目錄保留)"
+    merge_user_files "$1:$linger:$gname"
+}
+
+merge_user_files() {
+    local l ou og oh lu lg lh ln linger gname gid name bad=0
+    IFS=: read -r l ou og oh lu lg lh ln linger gname <<< "$1"
+    if [ "$gname" = "$l" ]; then
+        gid="$(awk -F: -v l="$l" -v g="$og" '$1==l && $3!=g {print $3; exit}' /etc/group)"
+        [ -z "$gid" ] || die "$l:群組 $l 的編號現在是 $gid,不是記錄裡的 $og。請手動處理後重跑"
+        name="$(awk -F: -v l="$l" -v g="$og" '$3==g && $1!=l {print $1; exit}' /etc/group)"
+        [ -z "$name" ] || die "$l:舊群組編號 $og 現在是 $name 的,分不出檔案是誰的。請手動處理後重跑"
+    fi
     if [ "$gname" = "$l" ] && awk -F: -v g="$l" '$1==g {f=1} END {exit !f}' /etc/group; then
         if [ -z "$(awk -F: -v g="$l" '$1==g {print $4}' /etc/group)" ] && ! awk -F: -v g="$og" '$4==g {f=1} END {exit !f}' /etc/passwd; then
             groupdel "$l"
@@ -299,23 +377,52 @@ merge_user() {
     fi
     reown -uid "$ou" chown "$lu"
     log "$l:${REOWN_N} 個檔案的擁有者改成 $lu"
-    [ "$REOWN_BAD" -eq 0 ] || warn "$l:有 $REOWN_BAD 個檔案擁有者改不了,請手動檢查(find / -xdev -uid $ou)"
+    [ "$REOWN_BAD" -eq 0 ] || { bad=1; warn "$l:有 $REOWN_BAD 個檔案擁有者改不了,請檢查後重跑(find / -xdev -uid $ou)"; }
     if [ "$gname" = "$l" ] && ! awk -F: -v g="$og" '$3==g {f=1} END {exit !f}' /etc/group; then
         log "$l:本機群組 $l 已刪除"
         reown -gid "$og" chgrp "$lg"
         log "$l:${REOWN_N} 個檔案的群組改成 $lg"
-        [ "$REOWN_BAD" -eq 0 ] || warn "$l:有 $REOWN_BAD 個檔案群組改不了,請手動檢查(find / -xdev -gid $og)"
+        [ "$REOWN_BAD" -eq 0 ] || { bad=1; warn "$l:有 $REOWN_BAD 個檔案群組改不了,請檢查後重跑(find / -xdev -gid $og)"; }
     else
         log "$l:舊主要群組 ${gname:-$og} 保留(共用群組或還有其他成員),檔案群組不動"
     fi
-    if [ "$oh" != "$lh" ] && [ -d "$oh" ]; then
+    if [ "$oh" != "$lh" ] && [ -d "$oh" ] && [ -e "$lh" ]; then
+        bad=1; warn "$l:$oh 還沒搬到 $lh,但 $lh 已經存在。請手動合併、移開 $oh 後重跑"
+    elif [ "$oh" != "$lh" ] && [ -d "$oh" ]; then
         mkdir -p "$(dirname "$lh")"
         mv "$oh" "$lh"
         log "$l:家目錄 $oh 搬到 $lh"
     fi
-    sss_cache -u "$l" 2>/dev/null || true
-    [ "$linger" -eq 0 ] || loginctl enable-linger "$l" 2>/dev/null || true
-    getent passwd "$l" || warn "$l:getent passwd 查不到,請檢查 sssd"
+    sss_cache -u "$ln" 2>/dev/null || true
+    [ "$linger" -eq 0 ] || loginctl enable-linger "$ln" 2>/dev/null || { bad=1; warn "$ln:linger 設定失敗,請檢查後重跑"; }
+    getent passwd "$ln" || warn "$ln:getent passwd 查不到,請檢查 sssd"
+    if [ "$bad" -eq 0 ]; then state_clear "$l"; else FAILED=1; fi
+}
+
+resume_pending() {
+    local n kind rest u old new linger cur owner
+    while IFS= read -r n; do
+        IFS=: read -r kind rest < "$STATE_DIR/$n" || die "讀不懂 $STATE_DIR/$n,請手動處理"
+        IFS=: read -r u old new linger _ <<< "$rest"
+        [ "$u" = "$n" ] || die "讀不懂 $STATE_DIR/$n,請手動處理"
+        cur="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/passwd)"
+        if [ "$cur" = "$old" ]; then
+            if [ "$kind" = merge ]; then IFS=: read -r _ _ _ _ _ _ _ _ linger _ <<< "$rest"; fi
+            [ "$linger" != 1 ] || loginctl enable-linger "$u" 2>/dev/null || die "$u:linger 恢復失敗,請檢查後重跑"
+            state_clear "$n"
+            continue
+        fi
+        owner="$(awk -F: -v i="$old" '$3==i {print $1; exit}' /etc/passwd)"
+        [ -z "$owner" ] || die "$u 上次沒做完,但舊編號 $old 現在是 $owner 的,分不出檔案是誰的。請手動處理後刪除 $STATE_DIR/$n"
+        log "$u:繼續上次沒做完的部分"
+        case "$kind" in
+            fix)   [ "$cur" = "$new" ] || die "$u 的 uid 是 ${cur:-(沒有這個帳號)},不是 $new。請手動處理後刪除 $STATE_DIR/$n"
+                   fix_user_files "$u" "$old" "$new" "$linger" ;;
+            merge) [ -z "$cur" ] || die "$u 又有本機帳號(uid $cur)。請手動處理後刪除 $STATE_DIR/$n"
+                   merge_user_files "$rest" ;;
+            *)     die "讀不懂 $STATE_DIR/$n,請手動處理" ;;
+        esac
+    done < <(pending_names)
 }
 
 here_tool() {
@@ -323,6 +430,7 @@ here_tool() {
     local me="${SUDO_USER:-}" u uid new next="$NEW_UID_START" members x line
     local plan=() mplan=()
     local -A merged=()
+    resume_pending
     if [ ${#MERGE[@]} -gt 0 ]; then
         while IFS= read -r line; do
             case "$line" in
@@ -348,8 +456,8 @@ here_tool() {
     members="$(gid100_members)"
     local pgu; pgu="$(primary_gid_users)"
     if [ ${#plan[@]} -eq 0 ] && [ ${#mplan[@]} -eq 0 ] && [ -z "$members" ] && [ -z "$pgu" ]; then
-        if [ -z "$(newuser_missing "$NEW_UID_START")" ]; then log "$(hostname):沒有撞號的本機帳號,不需要修改"; return 0; fi
-        fix_newuser_defaults; return 0
+        if [ -z "$(newuser_missing "$NEW_UID_START")" ]; then log "$(hostname):沒有撞號的本機帳號,不需要修改"; return "$FAILED"; fi
+        fix_newuser_defaults; return "$FAILED"
     fi
 
     for x in "${mplan[@]}"; do merge_user "$x"; done
@@ -367,6 +475,7 @@ here_tool() {
     fix_newuser_defaults
     log "結果:"; check_tool
     for x in "${plan[@]}"; do id "${x%% *}"; done
+    return "$FAILED"
 }
 
 # --- remote (from YOUR PC, password SSH) -------------------------------------
@@ -374,7 +483,7 @@ cleanup() {
     local s
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }
@@ -444,20 +553,23 @@ ask_hosts() {
 }
 
 precheck() {
-    local i="$1" me c m p n x y keep mg="" line
+    local i="$1" me uid c m p n x y keep mg="" line pend merge_result
     REASON=""
     r_open "$i" || { REASON="SSH 密碼登入失敗"; return 1; }
-    me="$(r_ssh "$i" 'id -un' 2>/dev/null)"
-    if [ "$(r_ssh "$i" 'id -u' 2>/dev/null)" = "0" ]; then
+    me="$(r_ssh "$i" 'id -un' 2>/dev/null)" || { REASON="無法讀取登入帳號(SSH 失敗)"; return 1; }
+    uid="$(r_ssh "$i" 'id -u' 2>/dev/null)" || { REASON="無法讀取登入 uid(SSH 失敗)"; return 1; }
+    if [ "$uid" = "0" ]; then
         T_ROOT[i]=1
     elif ! r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1; then
         REASON="${me} 無法使用 sudo(密碼錯誤或沒有 sudo 權限)"; return 1
     fi
-    c="$(r_ssh "$i" "awk -F: '\$3>=${CONFLICT_MIN} && \$3<=${CONFLICT_MAX} {print \$1 \"(\" \$3 \")\"}' /etc/passwd" 2>/dev/null | tr '\n' ' ')"
-    m="$(r_ssh "$i" "awk -F: '\$3==${NAS_GID} {print \$4}' /etc/group" 2>/dev/null)"
-    p="$(r_ssh "$i" "awk -F: '\$3>=1000 && \$3<60000 && (\$4==${NAS_GID} || \$4==0) {print \$1}' /etc/passwd" 2>/dev/null | tr '\n' ' ')"
-    n="$(r_ssh "$i" "$(declare -f newuser_missing); newuser_missing ${NEW_UID_START}" 2>/dev/null | tr '\n' ' ')"
+    c="$(r_ssh "$i" "awk -F: '\$3>=${CONFLICT_MIN} && \$3<=${CONFLICT_MAX} {print \$1 \"(\" \$3 \")\"}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取撞號帳號(SSH 失敗)"; return 1; }
+    m="$(r_ssh "$i" "awk -F: '\$3==${NAS_GID} {print \$4}' /etc/group" 2>/dev/null)" || { REASON="無法讀取群組成員(SSH 失敗)"; return 1; }
+    p="$(r_ssh "$i" "awk -F: '\$3>=1000 && \$3<60000 && (\$4==${NAS_GID} || \$4==0) {print \$1}' /etc/passwd" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取主要群組(SSH 失敗)"; return 1; }
+    n="$(r_ssh "$i" "$(declare -f newuser_missing); newuser_missing ${NEW_UID_START}" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取新帳號設定(SSH 失敗)"; return 1; }
+    pend="$(r_ssh "$i" "STATE_DIR=$STATE_DIR; $(declare -f pending_names); pending_names" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取上次沒做完的記錄(SSH 失敗)"; return 1; }
     if [ ${#MERGE[@]} -gt 0 ]; then
+        merge_result="$(r_ssh "$i" "$(declare -f merge_check); merge_check $(printf '%q ' "${MERGE[@]}")" 2>/dev/null)" || { REASON="無法檢查併入 LDAP 的帳號(SSH 失敗)"; return 1; }
         while IFS= read -r line; do
             case "$line" in
                 ERR\ *) REASON="${line#ERR }"; return 1 ;;
@@ -470,13 +582,13 @@ precheck() {
                          for y in "${_mm[@]}"; do [ "$y" = "$x" ] || keep+="${keep:+,}$y"; done
                          m="$keep" ;;
             esac
-        done < <(r_ssh "$i" "$(declare -f merge_check); merge_check $(printf '%q ' "${MERGE[@]}")" 2>/dev/null)
+        done <<< "$merge_result"
     fi
-    [ -n "$c$m$p$n$mg" ] || { REASON="沒有撞號的本機帳號,不需要修改"; return 2; }
+    [ -n "$c$m$p$n$mg$pend" ] || { REASON="沒有撞號的本機帳號,不需要修改"; return 2; }
     for x in $c; do
         [ "${x%%(*}" = "$me" ] && { REASON="登入用的 ${me} 自己就要改號;請改用另一個有 sudo 的帳號"; return 1; }
     done
-    T_PLAN[i]="併入 LDAP:${mg:-無}  改號:${c:-無}  移出群組 ${NAS_GID}:${m:-無}  主要群組改掉:${p:-無}  新帳號設定:$([ -n "$n" ] && echo 要改 || echo 已設好)"
+    T_PLAN[i]="${pend:+繼續上次沒做完的:${pend} }併入 LDAP:${mg:-無}  改號:${c:-無}  移出群組 ${NAS_GID}:${m:-無}  主要群組改掉:${p:-無}  新帳號設定:$([ -n "$n" ] && echo 要改 || echo 已設好)"
 }
 
 run_on() {

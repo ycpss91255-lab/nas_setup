@@ -2,17 +2,40 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 BUSYBOX=busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
-PFX="lftest-$$"
+PFX="lftest-${LF_TEST_ID:-$$-$RANDOM}"
+DOCKER_ROOT="$(docker info -f '{{.DockerRootDir}}')"
+export PFX DOCKER_ROOT
 export INCLUDE_PROJECTS="$PFX-dns $PFX-zabbix"
-dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
+dc() { docker compose -p "$PFX" --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
 SOURCES=()
 cleanup() {
     docker rm -f "$PFX-hostcheck" >/dev/null 2>&1 || true
     [ "${#SOURCES[@]}" -eq 0 ] || docker rm -f "${SOURCES[@]}" >/dev/null 2>&1 || true
     dc down -v >/dev/null 2>&1 || true
+    docker network rm "$PFX-lab" >/dev/null 2>&1 || true
 }
+
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+
+blocks=(192.0.2 198.51.100 203.0.113)
+start="${LF_TEST_NET:-$((RANDOM % 48))}"
+for ((i=0; i<48; i++)); do
+    n=$(((start + i) % 48))
+    block=${blocks[n / 16]}
+    base=$((n % 16 * 16))
+    if error="$(docker network create --subnet "$block.$base/28" --gateway "$block.$((base + 14))" "$PFX-lab" 2>&1)"; then
+        break
+    fi
+    if ((i == 47)) || ! grep -Eqi 'overlap|already allocated|conflicts with' <<<"$error"; then
+        echo "$error" >&2
+        exit 1
+    fi
+done
+export RECEIVER_IP="$block.$((base + 1))"
+export FORWARDER_IP="$block.$((base + 2))"
+export ROUTER_IP="$block.$((base + 3))"
+export SPOOF_IP="$block.$((base + 4))"
 
 FAILED=0
 check() {
@@ -121,11 +144,11 @@ source_container wifi wifi "E:[ERROR] MARK-EXCLUDED"
 
 check "接收端沒開時來源容器照常啟動" "true true true true true" \
     "$(running "$PFX-dns") $(running "$PFX-db") $(running "$PFX-web") $(running "$PFX-server") $(running "$PFX-wifi")"
-check "接收端沒開時轉送容器仍在執行" true "$(running nas-setup-log-forwarder-test)"
-check "轉送容器不保留 capabilities" "[ALL]" "$(docker inspect -f '{{.HostConfig.CapDrop}}' nas-setup-log-forwarder-test)"
-check "轉送容器禁止提權" yes "$(docker inspect -f '{{.HostConfig.SecurityOpt}}' nas-setup-log-forwarder-test | grep -q 'no-new-privileges' && echo yes || echo no)"
-check "轉送容器有記憶體上限" 134217728 "$(docker inspect -f '{{.HostConfig.Memory}}' nas-setup-log-forwarder-test)"
-check "轉送容器有程序數上限" yes "$([ "$(docker inspect -f '{{.HostConfig.PidsLimit}}' nas-setup-log-forwarder-test)" -gt 0 ] 2>/dev/null && echo yes || echo no)"
+check "接收端沒開時轉送容器仍在執行" true "$(running "$PFX-forwarder")"
+check "轉送容器不保留 capabilities" "[ALL]" "$(docker inspect -f '{{.HostConfig.CapDrop}}' "$PFX-forwarder")"
+check "轉送容器禁止提權" yes "$(docker inspect -f '{{.HostConfig.SecurityOpt}}' "$PFX-forwarder" | grep -q 'no-new-privileges' && echo yes || echo no)"
+check "轉送容器有記憶體上限" 134217728 "$(docker inspect -f '{{.HostConfig.Memory}}' "$PFX-forwarder")"
+check "轉送容器有程序數上限" yes "$([ "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$PFX-forwarder")" -gt 0 ] 2>/dev/null && echo yes || echo no)"
 sleep 8
 
 dc up -d receiver >/dev/null 2>&1
@@ -138,12 +161,12 @@ check "接收端恢復後補送暫存的紀錄" yes "$(wait_for "${ALL[@]}" && e
 sleep 3
 
 declare -A WANT=(
-    [MARK-DNS-INFO]=30 [MARK-DNS-QUERY]=28 [MARK-DNS-ERR]=27
-    [MARK-PG-LOG]=30 [MARK-PG-ERR]=27 [MARK-PG-FATAL]=26 [MARK-PG-WARN]=28
-    [MARK-NGX-ERR]=27 [MARK-NGX-WARN]=28 [MARK-NGX-NOTICE]=29 [MARK-FPM-NOTICE]=29 [MARK-STDERR-PLAIN]=30
-    [MARK-ZBX-INFO]=30 [MARK-ZBX-WORD]=30 [MARK-KV-ERR]=27 [MARK-JSON-ERR]=27 [MARK-KV-WARN]=28
+    [MARK-DNS-INFO]=30 [MARK-DNS-QUERY]=28 [MARK-DNS-ERR]=28
+    [MARK-PG-LOG]=30 [MARK-PG-ERR]=28 [MARK-PG-FATAL]=28 [MARK-PG-WARN]=28
+    [MARK-NGX-ERR]=28 [MARK-NGX-WARN]=28 [MARK-NGX-NOTICE]=29 [MARK-FPM-NOTICE]=29 [MARK-STDERR-PLAIN]=30
+    [MARK-ZBX-INFO]=30 [MARK-ZBX-WORD]=30 [MARK-KV-ERR]=28 [MARK-JSON-ERR]=28 [MARK-KV-WARN]=28
     [MARK-URL-EMERG]=30 [MARK-URL-LEVEL]=30 [MARK-UA-FATAL]=30 [MARK-NGX-404]=28 [MARK-NGX-FORBIDDEN]=28
-    [MARK-PY-ERR]=27 [MARK-PY-FAILED]=27 [MARK-PY-DIE]=27 ["Traceback (most recent call last):"]=27 [MARK-MID-ERR]=30 [MARK-NO-ERROR]=30
+    [MARK-PY-ERR]=28 [MARK-PY-FAILED]=28 [MARK-PY-DIE]=28 ["Traceback (most recent call last):"]=28 [MARK-MID-ERR]=30 [MARK-NO-ERROR]=30
 )
 for m in "${ALL[@]}"; do
     check "等級 $m" "${WANT[$m]}" "$(pri_of "$m")"
@@ -158,25 +181,27 @@ check "訊息沒有 UTF-8 BOM" 0 "$(received | grep -ac $'\xef\xbb\xbf' || true)
 check "訊息直接接在「容器名稱: 」之後" yes "$(line_of MARK-DNS-INFO | grep -q " $PFX-dns $PFX-dns: \\[INFO\\] plugin/reload" && echo yes || echo no)"
 check "訊息不帶結尾換行或 JSON" yes "$(line_of MARK-DNS-INFO | grep -q 'SHA512 = MARK-DNS-INFO$' && echo yes || echo no)"
 check "不在名單的專案不轉送" 0 "$(count_of MARK-EXCLUDED)"
-check "不轉送自己的紀錄" 0 "$(received | grep -ac ' nas-setup-log-forwarder-test ' || true)"
+check "不轉送自己的紀錄" 0 "$(received | grep -acF " $PFX-forwarder " || true)"
 
 router_send() {
     local ip="$1"
     shift
-    docker run --rm --network nas-setup-log-forwarder-test_lab --ip "$ip" "$BUSYBOX" \
-        sh -c 'for l in "$@"; do printf "%s" "$l" | nc -u -w1 192.0.2.2 5514; done' sh "$@" >/dev/null 2>&1
+    docker run --rm --network "$PFX-lab" --ip "$ip" -e FORWARDER_IP "$BUSYBOX" \
+        sh -c 'for l in "$@"; do printf "%s" "$l" | nc -u -w1 "$FORWARDER_IP" 5514; done' sh "$@" >/dev/null 2>&1
 }
-router_send 192.0.2.3 \
+router_send "$ROUTER_IP" \
     "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-EMERG" \
     "<11>Dec 29 11:44:19 GT-TEST rc_service: MARK-RTR-ERR" \
+    "<10>Dec 29 11:44:19 GT-TEST rc_service: MARK-RTR-CRIT" \
     "<13>Dec 29 11:44:19 GT-TEST kernel: MARK-RTR-KERN" \
     "<8>Dec 29 11:44:19 GT-TEST dnsmasq[123]: MARK-RTR-PID" \
     "<8>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-CTRL"$'\x1b'"[0m tail" \
     "<8>Dec 29 11:44:19 GT-TEST ubinfo: MARK-RTR-NL first"$'\n'"second line"
-router_send 192.0.2.4 "<11>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-SPOOF"
-check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL MARK-RTR-NL && echo yes || echo no)"
+router_send "$SPOOF_IP" "<11>Dec 29 11:44:19 GT-TEST httpd: MARK-RTR-SPOOF"
+check "路由器的紀錄有送到" yes "$(wait_for MARK-RTR-EMERG MARK-RTR-ERR MARK-RTR-CRIT MARK-RTR-KERN MARK-RTR-PID MARK-RTR-CTRL MARK-RTR-NL && echo yes || echo no)"
 check "路由器 user.emerg(ASUS 預設等級)改成 user.info" 14 "$(pri_of MARK-RTR-EMERG)"
-check "路由器其他等級照原樣" 11 "$(pri_of MARK-RTR-ERR)"
+check "路由器 user.err 降成 user.warning" 12 "$(pri_of MARK-RTR-ERR)"
+check "路由器 user.crit 降成 user.warning" 12 "$(pri_of MARK-RTR-CRIT)"
 check "路由器 user.notice 照原樣" 13 "$(pri_of MARK-RTR-KERN)"
 check "路由器紀錄的主機名稱照原樣" GT-TEST "$(host_of MARK-RTR-EMERG)"
 check "路由器紀錄的程式名稱照原樣" httpd "$(app_of MARK-RTR-EMERG)"
@@ -208,6 +233,6 @@ dc start receiver >/dev/null 2>&1
 check "接收端停止期間的紀錄在轉送容器重啟後仍補送" yes "$(wait_for MARK-WHILE-DOWN && echo yes || echo no)"
 sleep 3
 check "補送只送一次" 1 "$(count_of MARK-WHILE-DOWN)"
-check "補送的等級" 27 "$(pri_of MARK-WHILE-DOWN)"
+check "補送的等級" 28 "$(pri_of MARK-WHILE-DOWN)"
 
 exit "$FAILED"

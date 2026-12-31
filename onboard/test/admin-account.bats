@@ -59,7 +59,7 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
     [ "$status" -eq 0 ]
     eff opsadmin 192.0.2.5 authenticationmethods | grep -qx 'authenticationmethods publickey'
     eff opsadmin 192.0.2.5 passwordauthentication | grep -qx 'passwordauthentication no'
-    ! eff opsadmin 192.0.2.5 denyusers
+    ! eff opsadmin 192.0.2.5 denyusers || false
     eff opsadmin 198.51.100.5 denyusers | grep -qw opsadmin
 }
 
@@ -99,7 +99,7 @@ eff() { /usr/sbin/sshd -T -C "user=$1,host=h,addr=$2" | grep -i "^$3 "; }
 @test "admin-account:--dry-run 不建帳號" {
     run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --dry-run
     [ "$status" -eq 0 ]
-    ! id opsadmin 2>/dev/null
+    ! id opsadmin 2>/dev/null || false
     [ ! -e /etc/ssh/sshd_config.d/50-opsadmin.conf ]
 }
 
@@ -207,4 +207,10 @@ ok_with() {
 
 @test "admin-account:user@名稱 只比對位址,不比對主機名稱" {
     ok_with 'AllowUsers opsadmin@onboard-check'; [ "$status" -ne 0 ]
+}
+
+@test "admin-account:說明用中性描述" {
+    run s --help
+    [[ "$output" == *"本機管理帳號"* ]]
+    [[ "$output" != *"共用"* ]]
 }

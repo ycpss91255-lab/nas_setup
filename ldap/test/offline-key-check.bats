@@ -3,6 +3,7 @@
 CHECK=/usr/local/sbin/ldap-offline-key-check
 PROFILE=/usr/share/pam-configs/ldap-offline-key
 CACHE=/var/lib/sss/db/cache_example.com.ldb
+STAMPS=/var/lib/ldap-offline-key
 
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
@@ -34,6 +35,7 @@ SH
     cat > "$T/bin/ldapsearch" <<'SH'
 #!/bin/bash
 echo "$*" >> "$T/ldapsearch.log"
+[ ! -e "$T/ldapsearch.hook" ] || sh "$T/ldapsearch.hook"
 env | grep '^LDAPTLS_' | sort > "$T/ldapsearch.env"
 while [ $# -gt 0 ]; do
     if [ "$1" = -y ]; then cp "$2" "$T/pw.captured"; stat -c %a "$2" > "$T/pw.mode"; echo "$2" > "$T/pw.path"; fi
@@ -57,6 +59,7 @@ teardown() {
     [ -f /.dockerenv ] || return 0
     cp -a "$T/sys/common-account" /etc/pam.d/common-account
     rm -f "$CHECK" "$PROFILE" "$CACHE"
+    rm -rf "$STAMPS" /tmp/stamp-target
     rm -rf /etc/sssd
     [ ! -e "$T/sys/sssd" ] || cp -a "$T/sys/sssd" /etc/sssd
     [ ! -e "$T/sys/cache" ] || cp -a "$T/sys/cache" "$CACHE"
@@ -85,6 +88,8 @@ offline() { echo 255 > "$T/ldapsearch.rc"; }
 last_online() { printf 'dn: name=alice@example.com,cn=users,cn=example.com,cn=sysdb\nlastOnlineAuth: %s\n' "$(( $(date +%s) - $1 ))" > "$T/ldbsearch.out"; }
 key_login() { PAM_SERVICE="${2:-sshd}" PAM_USER="${1:-alice}" PAM_TYPE=account "$CHECK"; }
 D=86400
+key_online_at() { mkdir -p -m 700 "$STAMPS"; echo "$(( $(date +%s) - $2 ))" > "$STAMPS/$1"; chmod 600 "$STAMPS/$1"; }
+no_password_login() { printf 'dn: name=alice@example.com,cn=users,cn=example.com,cn=sysdb\n' > "$T/ldbsearch.out"; }
 
 @test "安裝時寫入檢查程式並加進 PAM account,本機帳號與非 sshd 都在 PAM 層跳過" {
     run write_check
@@ -442,4 +447,521 @@ remove_check() { bash -c 'source /repo/ldap/remove-sssd-ldap.sh; remove_key_chec
         run key_login
         [ "$status" -eq 0 ]
     done
+}
+
+@test "連得到 NAS、公鑰登入通過時記下時間(root 擁有，目錄 700、檔案 600)" {
+    write_check
+    last_online $((400 * D))
+    before="$(date +%s)"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+    [ "$(stat -c '%a %u' "$STAMPS")" = "700 0" ]
+    [ "$(stat -c '%a %u' "$STAMPS/alice")" = "600 0" ]
+    v="$(cat "$STAMPS/alice")"
+    [ "$v" -ge "$before" ] && [ "$v" -le "$(date +%s)" ]
+}
+
+@test "連得到 NAS 但 NAS 上已經沒有這個帳號時不記時間" {
+    write_check
+    : > "$T/ldapsearch.out"
+    run key_login
+    [ "$status" -ne 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "線上公鑰登入後斷線，從沒用密碼登入過也能在 30 天內登入" {
+    write_check
+    no_password_login
+    run key_login
+    [ "$status" -eq 0 ]
+    offline
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+@test "連不到 NAS 時，上次線上公鑰登入後 30 天內可以，超過就拒絕" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice $((30 * D - 60))
+    run key_login
+    [ "$status" -eq 0 ]
+    key_online_at alice $((30 * D + 2))
+    run key_login
+    [ "$status" -ne 0 ]
+    no_password_login
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "連不到 NAS 時取線上密碼登入和線上公鑰登入裡比較新的那個" {
+    write_check; offline
+    last_online 60
+    key_online_at alice $((400 * D))
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+@test "離線登入不更新公鑰登入時間" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice $((29 * D))
+    old="$(cat "$STAMPS/alice")"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ "$(cat "$STAMPS/alice")" = "$old" ]
+}
+
+@test "時間檔內容不對、不是 root 擁有或是連結時不採用" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice 60
+    echo abc > "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+    key_online_at alice 60
+    chown 65534 "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+    echo "$(( $(date +%s) - 60 ))" > /tmp/stamp-target
+    rm -f "$STAMPS/alice"; ln -s /tmp/stamp-target "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+}
+
+@test "使用者名稱不正確時不會寫到目錄外面" {
+    write_check
+    for n in .. . ../alice 'a/b' -alice; do
+        run key_login "$n"
+        [ "$status" -ne 0 ]
+    done
+    [ ! -e /var/lib/alice ]
+    [ ! -e "$STAMPS/.." ] || [ -d "$STAMPS/.." ]
+    [ -z "$(find "$STAMPS" -mindepth 1 2>/dev/null)" ]
+}
+
+@test "時間檔是連結時不會寫到連結指向的地方" {
+    write_check
+    mkdir -p -m 700 "$STAMPS"
+    echo keep > /tmp/stamp-target
+    ln -s /tmp/stamp-target "$STAMPS/alice"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ "$(cat /tmp/stamp-target)" = keep ]
+}
+
+@test "時間目錄是連結或權限不對時不寫入" {
+    write_check
+    mkdir -p /tmp/stamp-target
+    ln -s /tmp/stamp-target "$STAMPS"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e /tmp/stamp-target/alice ]
+    rm -f "$STAMPS"; mkdir -m 755 "$STAMPS"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "移除時一起刪掉公鑰登入時間" {
+    write_check
+    key_online_at alice 60
+    run remove_check
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS" ]
+}
+
+@test "時間檔權限不是 600、目錄不是 root 擁有的 700 時離線不採用" {
+    write_check; offline
+    last_online $((400 * D))
+    key_online_at alice 60
+    chmod 644 "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
+    chmod 600 "$STAMPS/alice"; chmod 755 "$STAMPS"
+    run key_login
+    [ "$status" -ne 0 ]
+    chmod 700 "$STAMPS"; chown 65534 "$STAMPS"
+    run key_login
+    [ "$status" -ne 0 ]
+    chown 0 "$STAMPS"
+    run key_login
+    [ "$status" -eq 0 ]
+}
+
+groups_of() {
+    printf '%s\n' "$@" > "$T/groups"
+    cat > "$T/bin/getent" <<'SH'
+#!/bin/bash
+echo "$*" >> "$T/getent.log"
+sss=0
+if [ "${1:-}" = -s ]; then [ "$2" = sss ] && sss=1; shift 2; fi
+db="$1"; shift
+[ -e "$T/groups" ] || exit 2
+gid() { echo $((2000 + $(grep -nxF -- "$1" "$T/groups" | head -n1 | cut -d: -f1))); }
+case "$db" in
+    passwd)
+        [ "${1,,}" = alice ] || exit 2
+        if [ -e "$T/unresolved-primary" ]; then p=2998; else p="$(gid "$(head -n1 "$T/groups")")"; fi
+        echo "alice:*:1000:$p:Alice:/home/alice:/bin/bash" ;;
+    initgroups)
+        printf '%-21s' "$1"
+        [ "${1,,}" = alice ] || { echo; exit 0; }
+        [ ! -e "$T/initgroups-name-only" ] || { echo; exit 0; }
+        if [ -e "$T/unresolved-primary" ]; then printf ' 2998'; else printf ' %s' "$(gid "$(head -n1 "$T/groups")")"; fi
+        tail -n +2 "$T/groups" | while IFS= read -r g; do printf ' %s' "$(gid "$g")"; done
+        [ ! -e "$T/unresolved" ] || printf ' 2999'
+        if [ "$sss" = 0 ] && [ -e "$T/local-groups" ]; then
+            n=0; while IFS= read -r g; do n=$((n + 1)); printf ' %s' $((3000 + n)); done < "$T/local-groups"
+        fi
+        echo ;;
+    group)
+        rc=0
+        for k in "$@"; do
+            n=$((k - 2000))
+            if [ "$n" -ge 1 ] && g="$(sed -n "${n}p" "$T/groups")" && [ -n "$g" ]; then echo "$g:*:$k:alice"
+            elif [ "$sss" = 0 ] && [ -e "$T/local-groups" ] && [ "$k" -gt 3000 ] && g="$(sed -n "$((k - 3000))p" "$T/local-groups")" && [ -n "$g" ]; then echo "$g:x:$k:alice"
+            else rc=2; fi
+        done
+        exit "$rc" ;;
+    *) exit 2 ;;
+esac
+SH
+    chmod +x "$T/bin/getent"
+}
+local_groups() { printf '%s\n' "$@" > "$T/local-groups"; }
+
+@test "連得到 NAS、但不在可登入群組(pam_sss 會拒絕)時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins, group-users')"
+    groups_of "All Staff" group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "連得到 NAS、在可登入群組時記時間;群組名稱有空白也比對得到" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins, All Staff')"
+    groups_of group-wifi "All Staff"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "simple_allow_users 有這個人時記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins\nsimple_allow_users = alice')"
+    groups_of group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "在 simple_deny_groups 裡時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked')"
+    groups_of group-users group-blocked
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "access_provider 是檢查程式判斷不了的種類時不記時間" {
+    conf 30 true "access_provider = ldap"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "查不到群組時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-users
+    rm -f "$T/groups"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "只有本機群組和可登入群組同名時不記時間(sssd 只看 NAS 上的群組)" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-wifi
+    local_groups group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "有拒絕群組、但有群組查不到名稱時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked')"
+    groups_of group-wifi group-users
+    : > "$T/unresolved"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "沒有拒絕群組時，主要群組查不到名稱但在可登入群組仍記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-wifi group-users
+    : > "$T/unresolved-primary"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "授權設定在查詢 NAS 時被移除(讀不到設定)時不記時間" {
+    conf 30 true
+    printf '[domain/example.com]\naccess_provider = simple\nsimple_allow_groups = group-admins\n' > /etc/sssd/conf.d/50-access.conf
+    chmod 600 /etc/sssd/conf.d/50-access.conf
+    groups_of group-wifi
+    echo 'rm -f /etc/sssd/conf.d/50-access.conf' > "$T/ldapsearch.hook"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+fail_ini_on() {
+    local real; real="$(PATH=/usr/bin:/bin command -v awk)"
+    printf '#!/bin/bash\nfor a in "$@"; do case "$a" in *%s*) exit 2 ;; esac; done\nexec %s "$@"\n' "$1" "$real" > "$T/bin/awk"
+    chmod +x "$T/bin/awk"
+}
+
+@test "讀 simple_allow_users、simple_allow_groups、simple_deny_users、simple_deny_groups 失敗時都不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_deny_groups = group-blocked')"
+    groups_of group-users
+    write_check
+    for k in simple_allow_users simple_allow_groups simple_deny_users simple_deny_groups; do
+        fail_ini_on "$k"
+        run key_login
+        [ "$status" -eq 0 ]
+        [ ! -e "$STAMPS/alice" ] || { echo "$k"; false; }
+    done
+    rm -f "$T/bin/awk"
+    run key_login
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "讀 case_sensitive 或 access_provider 失敗時不記時間" {
+    conf 30 true
+    groups_of group-users
+    write_check
+    for k in case_sensitive access_provider; do
+        fail_ini_on "$k"
+        run key_login
+        [ "$status" -eq 0 ]
+        [ ! -e "$STAMPS/alice" ] || { echo "$k"; false; }
+    done
+}
+
+@test "case_sensitive = Preserving 時群組與帳號名稱不分大小寫比對" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_groups = Group-Users')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時拒絕群組也不分大小寫" {
+    conf 30 true "$(printf 'case_sensitive = preserving\naccess_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = GROUP-BLOCKED')"
+    groups_of group-users group-blocked
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "已有時間的人被移出可登入群組後再用公鑰嘗試，舊時間不變" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-wifi
+    key_online_at alice $((5 * D))
+    before="$(cat "$STAMPS/alice")"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ "$(cat "$STAMPS/alice")" = "$before" ]
+}
+
+@test "在 simple_deny_users 裡時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = alice')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_allow_users 有這個人、但在 simple_deny_groups 裡時不記時間(sssd 拒絕優先)" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_users = alice\nsimple_deny_groups = group-blocked')"
+    groups_of group-users group-blocked
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_deny_users 寫成帳號@網域時也不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = alice@example.com')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_deny_groups 寫成群組@網域時也不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked@example.com')"
+    groups_of group-users group-blocked
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "拒絕清單有看不懂的網域時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = alice@other')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "simple_allow_users 寫成帳號@網域時記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_users = alice@EXAMPLE.COM')"
+    groups_of group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "讀授權設定時設定檔被換掉，不把新舊設定混在一起判斷" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_users = bob')"
+    cp /etc/sssd/sssd.conf "$T/sssd.conf.new"
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins')"
+    groups_of group-wifi
+    write_check
+    real="$(PATH=/usr/bin:/bin command -v awk)"
+    cat > "$T/bin/awk" <<SH
+#!/bin/bash
+t=0
+for a in "\$@"; do case "\$a" in *simple_allow_users*) t=1 ;; esac; done
+$real "\$@"; rc=\$?
+if [ "\$t" = 1 ] && [ ! -e "$T/swapped" ]; then
+    : > "$T/swapped"; cp "$T/sssd.conf.new" /etc/sssd/sssd.conf.tmp && mv -f /etc/sssd/sssd.conf.tmp /etc/sssd/sssd.conf
+fi
+exit \$rc
+SH
+    chmod +x "$T/bin/awk"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -e "$T/swapped" ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時 simple_allow_users 不分大小寫" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_users = Alice')"
+    groups_of group-wifi
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時 simple_deny_users 不分大小寫" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_users = ALICE')"
+    groups_of group-users
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時用不同大小寫登入，時間記在 NAS 上的帳號名稱" {
+    conf 30 true "$(printf 'case_sensitive = Preserving\naccess_provider = simple\nsimple_allow_groups = group-users')"
+    groups_of group-users
+    write_check
+    run key_login Alice
+    [ "$status" -eq 0 ]
+    [ -f "$STAMPS/alice" ]
+    [ ! -e "$STAMPS/Alice" ]
+}
+
+@test "查詢 NAS 期間 sssd.conf 被換成別的網域時不記時間" {
+    conf 30 true
+    sed 's/example\.com/example.net/g' /etc/sssd/sssd.conf > "$T/sssd.conf.new"
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins')"
+    groups_of group-wifi
+    echo "cp '$T/sssd.conf.new' /etc/sssd/sssd.conf.tmp && mv -f /etc/sssd/sssd.conf.tmp /etc/sssd/sssd.conf" > "$T/ldapsearch.hook"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "有拒絕群組、initgroups 只回帳號名稱時不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-users\nsimple_deny_groups = group-blocked')"
+    groups_of group-users group-blocked
+    : > "$T/initgroups-name-only"
+    write_check
+    run key_login
+    [ "$status" -eq 0 ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "case_sensitive = Preserving 時用不同大小寫離線登入，讀得到 NAS 帳號名稱的時間" {
+    conf 30 true "case_sensitive = Preserving"
+    groups_of group-users
+    write_check
+    key_online_at alice $((2 * D))
+    no_password_login
+    offline
+    run key_login Alice
+    [ "$status" -eq 0 ]
+}
+
+@test "讀授權設定後設定檔被換成拒絕這個人，不記時間" {
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-admins')"
+    cp /etc/sssd/sssd.conf "$T/sssd.conf.new"
+    conf 30 true "$(printf 'access_provider = simple\nsimple_allow_groups = group-wifi')"
+    groups_of group-wifi
+    write_check
+    real="$(PATH=/usr/bin:/bin command -v awk)"
+    cat > "$T/bin/awk" <<SH
+#!/bin/bash
+t=0
+for a in "\$@"; do case "\$a" in *simple_allow_users*) t=1 ;; esac; done
+$real "\$@"; rc=\$?
+if [ "\$t" = 1 ] && [ ! -e "$T/swapped" ]; then
+    : > "$T/swapped"; cp "$T/sssd.conf.new" /etc/sssd/sssd.conf.tmp && mv -f /etc/sssd/sssd.conf.tmp /etc/sssd/sssd.conf
+fi
+exit \$rc
+SH
+    chmod +x "$T/bin/awk"
+    run key_login
+    [ "$status" -eq 0 ]
+    [ -e "$T/swapped" ]
+    [ ! -e "$STAMPS/alice" ]
+}
+
+@test "場域主機(期限 0)連不到 NAS 時，上次線上登入 40 天前仍可用公鑰登入" {
+    write_check; offline; conf 0
+    last_online $((400 * D))
+    key_online_at alice $((40 * D))
+    run key_login
+    echo "$output"
+    [ "$status" -eq 0 ]
+    no_password_login
+    rm -f "$STAMPS/alice"
+    run key_login
+    [ "$status" -ne 0 ]
 }

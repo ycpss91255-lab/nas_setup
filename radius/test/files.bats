@@ -2,7 +2,7 @@
 
 @test "radius 的設定檔、compose 和腳本沒有註解" {
     cd /repo/radius
-    found="$(grep -nE '(^|[[:space:]])#([[:space:]]|$)' compose.yaml make-certs.sh test-login.sh conf/clients.conf conf/start.sh conf/wifi-log.sh conf/mods/* conf/policy/* conf/sites/* test/compose.test.yaml test/Dockerfile test/ldap.sh || true)"
+    found="$(grep -nE '(^|[[:space:]])#([[:space:]]|$)' compose.yaml make-certs.sh test-login.sh conf/clients.conf conf/start.sh conf/wifi-log.sh conf/mods/* conf/policy/* conf/sites/* test/compose.test.yaml test/Dockerfile test/ldap.sh wifi-allow.sh test/notion-fake.py || true)"
     found="$found$(grep -nE '^[[:space:]]*#([^!]|$)' test/run.sh || true)"
     [ -z "$found" ] || { echo "$found"; false; }
 }
@@ -37,4 +37,10 @@
     grep -q "require_cert = 'demand'" <<<"$tls"
     grep -qF 'ca_file = ${certdir}/ldap/ca.pem' <<<"$tls"
     ! grep -q "require_cert = 'never'" conf/mods/ldap
+}
+
+@test "端對端測試用 docker save 的設定 digest 比對 images.lock 的 Image ID(containerd 儲存也適用)" {
+    cd /repo/radius
+    grep -q 'tar_image_id' test/run.sh
+    ! grep -q "{{.Id}}" test/run.sh
 }

@@ -95,3 +95,9 @@ case "$2" in
   up0) echo "Default Route: yes" ;;
 esac'
 }
+
+nsx() {
+    local name="$1"
+    shift
+    nsenter --net="/run/netns/$name" "$@"
+}

@@ -59,6 +59,9 @@ done
 
 if [ "$MODE" = here ]; then remove_here; exit 0; fi
 [ ${#HOSTS[@]} -gt 0 ] || usage 1
+for t in "${HOSTS[@]}"; do
+    [[ "$t" =~ ^([A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] || die "位址不正確:$t(沒有連線到任何機器)"
+done
 fail=()
 for t in "${HOSTS[@]}"; do log "連線 $t"; run_remote "$t" || fail+=("$t"); done
 [ ${#fail[@]} -eq 0 ] || die "失敗:${fail[*]}"

@@ -35,14 +35,17 @@ rm -f "$WORK/no-cs"
 
 check "SSH 可帶選項" 0 "$(SSH="$WORK/bin/fake-ssh -o X=Y" bash ../check-images.sh --nas nas "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
 
-bad_refs=("x:y';touch\${IFS}$WORK/PWNED;'" "x:y;touch\${IFS}$WORK/PWNED" "x:\$(touch\${IFS}$WORK/PWNED)" "x:y\`touch\${IFS}$WORK/PWNED\`" "notag" "x:" "x:-bad" "Upper/x:1")
+bad_refs=("x:y';touch\${IFS}$WORK/PWNED;'" "x:y;touch\${IFS}$WORK/PWNED" "x:\$(touch\${IFS}$WORK/PWNED)" "x:y\`touch\${IFS}$WORK/PWNED\`" "notag" "x:" "x:-bad" "Upper/x:1" "-o.x/a:1" "a.-b/c:1" "a.b-/c:1" "a..b:1" "a___b:1")
 for r in "${bad_refs[@]}"; do
     printf '%s %s %s\n' "$r" "$D1" "$I1" > "$WORK/locks/inject.lock"
     check "名稱不合規則時結束碼 2:$r" 2 "$(chk --nas nas "$WORK/locks/inject.lock" >/dev/null 2>&1; echo $?)"
 done
 check "名稱不合規則時不在 NAS 執行指令" no "$([ -e "$WORK/PWNED" ] && echo yes || echo no)"
-printf '%s %s %s\n' "localhost:5000/team/app_x:v1.0-rc_1" "$D1" "$I1" > "$WORK/locks/port.lock"
-check "registry 帶埠號的名稱可以用" 1 "$(chk --nas nas "$WORK/locks/port.lock" >/dev/null 2>&1; echo $?)"
+good_refs=("localhost:5000/team/app_x:v1.0-rc_1" "cr.fluentbit.io/fluent/fluent-bit:5.2.2" "my-reg.example.com:5000/a/b:1" "a---b:1" "a__b:1")
+for r in "${good_refs[@]}"; do
+    printf '%s %s %s\n' "$r" "$D1" "$I1" > "$WORK/locks/good.lock"
+    check "名稱合規則但 NAS 上沒有映像檔時結束碼 1:$r" 1 "$(chk --nas nas "$WORK/locks/good.lock" >/dev/null 2>&1; echo $?)"
+done
 
 check "DOCKER 不是絕對路徑時結束碼 2" 2 "$(DOCKER=bin/docker chk --nas nas "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"
 check "DOCKER 含引號時結束碼 2" 2 "$(DOCKER="/x/do'cker" chk --nas nas "$WORK/locks/one.lock" >/dev/null 2>&1; echo $?)"

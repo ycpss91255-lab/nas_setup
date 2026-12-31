@@ -3,6 +3,15 @@
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T="$(mktemp -d)"; mkdir "$T/bin"; export PATH="$T/bin:$PATH"
+    cat > "$T/bin/systemctl" <<'EOF'
+#!/bin/sh
+case "$*" in
+    "is-active --quiet sssd"|"stop user@1000005.service") exit 0 ;;
+    "show -p ActiveState --value user@1000005.service") echo inactive ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$T/bin/systemctl"
     printf '#!/bin/sh\n' > "$T/bin/sss_cache"; chmod +x "$T/bin/sss_cache"
     mkdir -p /home/alice; chown 1000005 /home/alice
 }
@@ -22,4 +31,17 @@ clean() { bash /repo/ldap/cleanup-ldap-user.sh clean alice 1000005; }
     [ "$status" -ne 0 ]
     [[ "$output" == *"快取"* ]]
     [[ "$output" != *"清除完成"* ]]
+}
+
+@test "清除時一起刪掉這個使用者的公鑰登入時間" {
+    mkdir -p -m 700 /var/lib/ldap-offline-key
+    echo 1 > /var/lib/ldap-offline-key/alice; echo 1 > /var/lib/ldap-offline-key/bob
+    run clean
+    rc=$status; a=0; b=0
+    [ -e /var/lib/ldap-offline-key/alice ] && a=1
+    [ -e /var/lib/ldap-offline-key/bob ] && b=1
+    rm -rf /var/lib/ldap-offline-key
+    [ "$rc" -eq 0 ]
+    [ "$a" -eq 0 ]
+    [ "$b" -eq 1 ]
 }

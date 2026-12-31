@@ -21,8 +21,8 @@ teardown() {
     common_teardown
 }
 reset_user() {
-    ! id -u admin-user >/dev/null 2>&1 || userdel -r admin-user
-    ! getent group admin-user >/dev/null || groupdel admin-user
+    if id -u admin-user >/dev/null 2>&1; then userdel -r admin-user; fi
+    if getent group admin-user >/dev/null; then groupdel admin-user; fi
     rm -f /etc/ssh/sshd_config.d/50-admin-user.conf*
 }
 with() {

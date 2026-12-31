@@ -12,11 +12,13 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
+    rm -f /run/docker.sock /run/verify-acl.*
     restore "$T/sudoers.orig" /etc/sudoers
     rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
     if [ -e "$T/rsyslog.orig" ]; then restore "$T/rsyslog.orig" /etc/rsyslog.d/90-nas-syslog.conf; elif [ -e "$T/rsyslog.made" ]; then rm -f /etc/rsyslog.d/90-nas-syslog.conf; fi
     userdel -r opsadmin 2>/dev/null || true
     userdel -r olduser 2>/dev/null || true
+    userdel -r keptuser 2>/dev/null || true
     common_teardown
 }
 a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
@@ -67,6 +69,35 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [[ "$output" == *"olduser"* ]]
 }
 
+@test "verify audit:--password-login-ok 列出的本機帳號可以用密碼登入，不算問題但會列出" {
+    useradd -m -s /bin/bash keptuser
+    echo 'keptuser:Pw-123456' | chpasswd
+    run a --password-login-ok keptuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"keptuser"* ]]
+}
+
+@test "verify audit:只有 owner 同意的帳號能用密碼登入時，不顯示「沒有可以用密碼 SSH 登入的本機帳號」" {
+    useradd -m -s /bin/bash keptuser
+    echo 'keptuser:Pw-123456' | chpasswd
+    run a --password-login-ok keptuser
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"沒有可以用密碼 SSH 登入的本機帳號"* ]]
+}
+
+@test "verify audit:--password-login-ok 只放行列出的帳號" {
+    useradd -m -s /bin/bash keptuser
+    useradd -m -s /bin/bash olduser
+    echo 'keptuser:Pw-123456' | chpasswd
+    echo 'olduser:Pw-123456' | chpasswd
+    run a --password-login-ok keptuser
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"olduser"* ]]
+}
+
 @test "verify audit:只能用 key 的本機帳號不算問題" {
     echo 'opsadmin:Pw-123456' | chpasswd
     printf 'Match User opsadmin\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/50-opsadmin.conf
@@ -79,7 +110,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     mkdir -p /etc/sssd
     printf '[domain/x]\nsimple_allow_groups = grp-a, grp-b\n' > /etc/sssd/sssd.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a \
-        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -ne 0 ]
@@ -92,7 +123,51 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     stub systemctl
     stub getent 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
-        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:多個網域時以設定檔裡的第一個網域比對可登入群組" {
+    mkdir -p /etc/sssd
+    stub systemctl
+    stub getent 'exit 0'
+    for order in 'z y x w' 'w x y z' 'b a' 'a b' 'lab office' 'office lab'; do
+        : > /etc/sssd/sssd.conf
+        for d in $order; do printf '[domain/%s]\nsimple_allow_groups = grp-%s\n' "$d" "$d" >> /etc/sssd/sssd.conf; done
+        run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups "grp-${order%% *}" \
+            --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+        echo "$order: $output"
+        [ "$status" -eq 0 ]
+    done
+    rm -rf /etc/sssd
+}
+
+@test "verify:conf.d 覆蓋後可登入群組和類別不同時列為問題" {
+    mkdir -p /etc/sssd/conf.d
+    printf '[domain/x]\nsimple_allow_groups = grp-a,grp-b\n' > /etc/sssd/sssd.conf
+    printf '[domain/x]\nsimple_allow_groups = grp-c\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
+    stub systemctl
+    stub getent 'exit 0'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
+    rm -rf /etc/sssd
+    echo "$output"
+    [ "$status" -ne 0 ]
+    grep -q 'NG.*可登入群組' <<< "$output"
+}
+
+@test "verify:conf.d 覆蓋後可登入群組和類別相同時通過" {
+    mkdir -p /etc/sssd/conf.d
+    printf '[domain/x]\nsimple_allow_groups = grp-c\n' > /etc/sssd/sssd.conf
+    printf '[domain/x]\nsimple_allow_groups = grp-a,grp-b\n' > /etc/sssd/conf.d/10-test.conf
+    chmod 600 /etc/sssd/conf.d/10-test.conf
+    stub systemctl
+    stub getent 'exit 0'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --allow-groups grp-a,grp-b \
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -eq 0 ]
@@ -101,7 +176,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 @test "verify:不該有共用資料夾卻還有時列為問題" {
     printf 'personal homes nas-home\nshared share nas-share\n' > /etc/nas-folders.conf
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-shared \
-        --skip hostname,admin,tailscale,timesync,ldap,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,ldap,docker,rootless,syslog,hostaudit,monitor,audit
     rm -f /etc/nas-folders.conf
     echo "$output"
     [ "$status" -ne 0 ]
@@ -147,14 +222,14 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 @test "verify:個人與共用資料夾都不掛時,沒有 NAS 資料夾算通過" {
     stub findmnt 'exit 1'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --no-folders \
-        --skip hostname,admin,tailscale,timesync,ldap,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,ldap,docker,rootless,syslog,hostaudit,monitor,audit
     echo "$output"
     [ "$status" -eq 0 ]
 }
 
 @test "verify:monitor 與 GPU exporter 的埠沒有回應時列為問題" {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --gpu-exporter \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,audit
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"9100"* ]]
@@ -163,7 +238,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
 
 @test "verify:monitor 跳過時不檢查 9100" {
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,audit,monitor
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,audit,monitor
     echo "$output"
     [ "$status" -eq 0 ]
 }
@@ -185,12 +260,96 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     [[ "$output" == *"ghostuser"* ]]
 }
 
+@test "verify:rootless 用 install-rootless-docker.sh check 的結果,NG 列為問題" {
+    mkdir -p "$T/v/onboard" "$T/v/ldap"
+    cp /repo/onboard/verify.sh "$T/v/onboard/"
+    printf '#!/bin/bash\necho "$*" > %s/log/rcheck\necho "  OK   有 rootlesskit"\necho "  NG   rootful socket 還有 ACL"\nexit 1\n' "$T" > "$T/v/ldap/install-rootless-docker.sh"
+    run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 --ldap-user rlcheck \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,hostaudit,monitor,audit
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"OK   rootless:有 rootlesskit"* ]]
+    [[ "$output" == *"NG   rootless:rootful socket 還有 ACL"* ]]
+    [ "$(cat "$T/log/rcheck")" = "check --user rlcheck" ]
+}
+
+@test "verify:--rootless no 時有 rootless 設定列為問題" {
+    mkdir -p /usr/local/sbin; : > /usr/local/sbin/lab-rootless-docker
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,hostaudit,monitor,audit
+    rm -f /usr/local/sbin/lab-rootless-docker
+    [ "$status" -ne 0 ]
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --rootless no \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,syslog,hostaudit,monitor,audit
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:docker socket 所在的 /run 支援 POSIX ACL" {
+    local probe
+    probe="$(mktemp /run/verify-acl.XXXXXX)"
+    run setfacl -m g:4242:rw "$probe"
+    rm -f "$probe"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "verify:--docker 預設是 remove,socket 有額外群組 ACL 時列為問題" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    setfacl -m g:4242:rw /run/docker.sock
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+    rm -f /run/docker.sock
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ACL"* ]]
+    [[ "$output" == *"驗證結果"* ]]
+}
+
+@test "verify:rootful socket 的群組不是 docker 時列為問題" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    chown root:root /run/docker.sock; chmod 660 /run/docker.sock
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+    rm -f /run/docker.sock
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"root:root"* ]]
+    [[ "$output" == *"驗證結果"* ]]
+}
+
+@test "verify:LDAP 範圍的帳號在本機 docker 群組時列為問題" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    getent group docker >/dev/null || groupadd docker
+    chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
+    useradd -M -u 1000009 vldap
+    usermod -aG docker vldap
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+    rm -f /run/docker.sock; userdel vldap
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"vldap"* ]]
+}
+
+@test "verify:docker remove 在 getfacl 不能用時列 NG(#242 B-H2)" {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    getent group docker >/dev/null || groupadd docker
+    chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
+    stub getfacl 'exit 1'
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+    rm -f /run/docker.sock
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"getfacl"* ]]
+}
+
 @test "verify --ldap-ca:sssd 還是 allow 時列為問題" {
     mkdir -p /etc/sssd
     printf '[domain/x]\nldap_uri = ldaps://nas.example.org:636\nldap_tls_reqcert = allow\n' > /etc/sssd/sssd.conf
     stub systemctl
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --ldap-ca \
-        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -ne 0 ]
@@ -202,7 +361,7 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     printf '[domain/x]\nldap_uri = ldaps://nas.example.org:636\nldap_tls_reqcert = allow\n' > /etc/sssd/sssd.conf
     stub systemctl
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,folders,docker,syslog,monitor,audit
+        --skip hostname,admin,tailscale,timesync,folders,docker,rootless,syslog,hostaudit,monitor,audit
     rm -rf /etc/sssd
     echo "$output"
     [ "$status" -eq 0 ]
@@ -216,9 +375,59 @@ a() { bash /repo/onboard/verify.sh audit --admin opsadmin --subnet 192.0.2.0/24 
     stub systemctl 'exit 0'
     stub logger 'exit 0'
     run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
-        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,monitor,audit
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,hostaudit,monitor,audit
     echo "$output"
     [ "$status" -eq 0 ]
     line="$(calls | grep '^logger ')"
     [[ "$line" == "logger -p auth.notice -t onboard-verify "* ]]
+}
+
+vdocker() {
+    perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Type=>SOCK_STREAM(),Local=>shift,Listen=>1) or die $!' /run/docker.sock
+    getent group docker >/dev/null || groupadd docker
+    chown root:docker /run/docker.sock; chmod 660 /run/docker.sock
+    cp -a /etc/group "$T/group.orig"
+}
+vdocker_run() {
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+    rm -f /run/docker.sock; cat "$T/group.orig" > /etc/group; rm -rf /etc/sssd
+    echo "$output"
+}
+add_ghost() {
+    sed -i 's/^\(docker:[^:]*:[^:]*:\)\(.*\)$/\1\2,ghostmember/; s/^\(docker:[^:]*:[^:]*:\),/\1/' /etc/group
+}
+
+@test "verify:docker 群組有查不到的成員時列 NG,不當成沒有 LDAP 帳號(#242 C-7)" {
+    vdocker
+    add_ghost
+    vdocker_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"ghostmember"* ]]
+}
+
+@test "verify:docker 群組的 gid 在 sssd 的 LDAP id 範圍內時列 NG,範圍外時通過(#242 C-7)" {
+    vdocker
+    mkdir -p /etc/sssd
+    printf '[domain/x]\nmin_id = 1000000\n' > /etc/sssd/sssd.conf
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+    echo "$output"
+    [ "$status" -eq 0 ]
+    printf '[domain/x]\nmin_id = 1\n' > /etc/sssd/sssd.conf
+    vdocker_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG"*"min_id"* ]]
+}
+
+@test "verify:沒有 docker 群組的節點 docker remove 檢查不會中途結束(#242 R2-A1)" {
+    cp -a /etc/group "$T/group.orig"; cp -a /etc/gshadow "$T/gshadow.orig" 2>/dev/null || true
+    if getent group docker >/dev/null; then groupdel docker; fi
+    rm -f /run/docker.sock
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,rootless,syslog,hostaudit,monitor,audit
+    cat "$T/group.orig" > /etc/group; [ ! -e "$T/gshadow.orig" ] || cat "$T/gshadow.orig" > /etc/gshadow
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"驗證結果"* ]]
 }
