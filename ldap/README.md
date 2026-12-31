@@ -551,10 +551,10 @@ bash fix-local-uid.sh check
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
 - 每個帳號:強制登出、`usermod -u`(家目錄一起改)、本地可寫磁碟上屬於舊編號的檔案改擁有者、linger 保留;有檔案改不了就列出來並算失敗
-- 中途失敗或斷線:重跑同一個指令,會先把沒做完的做完。動手前把帳號與新舊編號記在 `/var/lib/fix-local-uid/<帳號>`,全部做完才刪除;`check` 會列出沒做完的帳號。舊編號已經給了別的帳號時分不出檔案是誰的,會停止並提示手動處理
+- 中途失敗或斷線:重跑同一個指令,檢查通過後會先把沒做完的做完。動手前把帳號與新舊編號記在 `/var/lib/fix-local-uid/<帳號>`,全部做完才刪除;`check` 會列出沒做完的帳號。舊編號已經給了別的帳號時分不出檔案是誰的,會停止並提示手動處理
 - 不動容器的檔案:掃描本地磁碟時不進入 `CFG_SKIP_DIRS` 列的目錄(預設 `/var/lib/docker`、`/var/lib/containerd`、`/var/lib/rancher`(K3s 與它的 local-path volume)、`/var/lib/kubelet`;在腳本最上面的預設值區塊,逗號分隔),以及從設定讀到的 docker `data-root`、k3s `data-dir`,掛在這些目錄底下的掛載點也略過。那裡是映像層與 volume,檔案屬於容器裡的使用者,不跟著主機帳號改號;併入 LDAP 時一樣略過
   - docker bind mount 的來源不會自動略過。改號或併入 LDAP 前會列出受影響的來源(含停止的容器)並另外確認,可先用 `sudo bash fix-local-uid.sh bind-mounts` 查看(可加 `--merge-to-ldap LIST`)
-  - 非互動時要加 `--allow-bind-mounts` 才算同意,`--yes` 不算。沒有 docker 指令就不檢查;查詢失敗時,`here` 也要確認,從自己的電腦執行會跳過那台
+  - 非互動時要加 `--allow-bind-mounts` 才算同意,`--yes` 不算。只查系統的 docker,不含 rootless docker 和 K3s 的 hostPath,來源是 `/` 的不列。查詢失敗時,`here` 也要確認,從自己的電腦執行會跳過那台
   - 要略過的其他容器資料(例如改到別的路徑的 local-path)要自己加進 `CFG_SKIP_DIRS`;在家目錄裡的會被 `usermod -u` 一起改
 - 不動容器的程序:容器裡 uid 1000 的程序在主機上也是 uid 1000。依 cgroup 判斷,docker、K3s 等系統容器的程序不結束;使用者自己跑的 rootless 容器仍算他的程式
 - 之後新增的本機帳號也從 5000 起、不加入群組 100:`/etc/login.defs` 的 `UID_MIN`、`GID_MIN`(`useradd` 用),`/etc/adduser.conf` 的 `FIRST_UID`、`FIRST_GID`、`USERS_GID=-1`(`adduser` 用,兩個都要改)。原檔第一次修改前備份成 `<檔名>.bak-fix-local-uid`;已經設好或設得更大就不動

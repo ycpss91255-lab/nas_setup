@@ -36,6 +36,7 @@
 #     容器在 user.slice 底下,仍算他的程式)
 # docker bind mount 的來源不會自動略過,改號或併入 LDAP 可能讓容器看到錯的擁有者。
 # 動手前列出受影響的來源(含停止的容器),另外確認。沒有 docker 指令就不檢查。
+# 只查系統的 docker,不含 rootless docker、K3s hostPath;來源是 / 的不列。
 # 查不到時,here 也要確認,從自己的電腦執行會跳過那台,bind-mounts 會回報錯誤。
 # 非互動執行要事先加 --allow-bind-mounts 才能同意,--yes 不算同意。
 # 之後新增的本機帳號也從新編號開始、不加入群組 100:
@@ -258,11 +259,19 @@ bind_sources() {
 }
 
 affected_binds() {
-    local sources src hit x u uid gid tests=() SKIP_DIRS=("${SKIP_DIRS[@]}")
-    [ ${#plan[@]} -gt 0 ] || [ ${#mplan[@]} -gt 0 ] || return 0
+    local sources src real hit x m u uid gid owner tests=() pr=() all=() locals=() roots=() SKIP_DIRS=("${SKIP_DIRS[@]}")
+    while IFS= read -r x; do
+        IFS=: read -r _ _ uid _ < "$STATE_DIR/$x" || true
+        [[ "$uid" =~ ^[0-9]+$ ]] && tests+=(${tests[0]+-o} -uid "$uid")
+    done < <(pending_names)
+    [ ${#plan[@]} -gt 0 ] || [ ${#mplan[@]} -gt 0 ] || [ ${#tests[@]} -gt 0 ] || return 0
     sources="$(bind_sources)" || return 1
     [ -n "$sources" ] || return 0
     complete_skip_dirs
+    for x in "${SKIP_DIRS[@]}"; do pr+=(-path "$x" -prune -o); done
+    mapfile -t all < <(findmnt -rn -o TARGET | awk '{print $1}')
+    mapfile -t locals < <(local_mounts)
+    [ ${#all[@]} -gt 0 ] || return 1
     for x in "${plan[@]}"; do
         read -r _ uid _ <<< "$x"
         tests+=(${tests[0]+-o} -uid "$uid")
@@ -282,8 +291,18 @@ affected_binds() {
     done
     while IFS= read -r src; do
         [ "$src" != / ] && [ -e "$src" ] || continue
-        skipped_dir "$src" && continue
-        hit="$(find -H "$src" -xdev \( "${tests[@]}" \) -print -quit)" || return 1
+        real="$(readlink -f "$src")"
+        ! skipped_dir "$real" || continue
+        owner=""; roots=()
+        for m in "${all[@]}"; do
+            case "$real/" in "${m%/}/"*) [ ${#m} -lt ${#owner} ] || owner="$m" ;; esac
+        done
+        for m in "${locals[@]}"; do
+            [ "$m" != "$owner" ] || roots+=("$real")
+            case "$m" in "$real"/*) roots+=("$m") ;; esac
+        done
+        [ ${#roots[@]} -gt 0 ] || continue
+        hit="$(find "${roots[@]}" -xdev -ignore_readdir_race "${pr[@]}" \( "${tests[@]}" \) -print -quit)" || return 1
         [ -z "$hit" ] || printf '%s\n' "$src"
     done <<< "$sources"
 }
@@ -292,7 +311,7 @@ confirm_binds() {
     local a
     [ "$ALLOW_BIND_MOUNTS" -eq 0 ] || return 0
     if [ ! -t 0 ] || { [ "$1" = here ] && [ "$ASSUME_YES" -eq 1 ]; }; then
-        die "要繼續請加 --allow-bind-mounts,沒有修改任何東西"
+        die "沒有修改任何東西。確認可以改之後,單獨執行 fix-local-uid.sh 並加 --allow-bind-mounts;由 onboard.sh 或 install-all.sh 呼叫時,做完再重跑原本的步驟"
     fi
     read -rp "容器裡可能會看到錯的擁有者,確定繼續?[y/N] " a && [[ "$a" =~ ^[Yy]$ ]] \
         || die "已中止,沒有修改任何東西"
@@ -659,7 +678,7 @@ precheck() {
     for x in $c; do
         [ "${x%%(*}" = "$me" ] && { REASON="登入用的 ${me} 自己就要改號;請改用另一個有 sudo 的帳號"; return 1; }
     done
-    if [ -n "$c$mg" ]; then
+    if [ -n "$c$mg$pend" ]; then
         T_BINDS[i]="$(remote_script "$i" bind-mounts)" || { REASON="查不到受影響的 bind mount 來源"; return 1; }
     fi
     T_PLAN[i]="${pend:+繼續上次沒做完的:${pend} }併入 LDAP:${mg:-無}  改號:${c:-無}  移出群組 ${NAS_GID}:${m:-無}  主要群組改掉:${p:-無}  新帳號設定:$([ -n "$n" ] && echo 要改 || echo 已設好)"
