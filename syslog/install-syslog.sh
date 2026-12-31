@@ -196,6 +196,7 @@ clock_synced() { timedatectl show -p NTPSynchronized --value 2>/dev/null; }
 restart_rsyslog() {
     if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
         systemctl enable rsyslog >/dev/null 2>&1 || true
+        RESTART_ATTEMPTED=1
         systemctl restart rsyslog
     else
         warn "沒有 systemd,請自行重新啟動 rsyslog"
@@ -286,7 +287,6 @@ install_here() {
             die "rsyslog 設定檢查失敗,已還原,沒有修改"
         fi
         log "寫入 $CONF"
-        RESTART_ATTEMPTED=1
         restart_rsyslog
         trap - EXIT TERM INT HUP
         rm -f "$tmp"
