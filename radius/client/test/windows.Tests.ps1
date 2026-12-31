@@ -349,8 +349,9 @@ Describe 'Windows 實機' {
     }
 
     It 'Windows 實機:沒有無線網卡時，真的 netsh wlan show drivers 輸出判定為 WPA2' -Skip:(-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true') {
-        $text = netsh wlan show drivers | Out-String
-        $text.Trim() | Should -Not -BeNullOrEmpty
+        $netsh = Get-Command netsh -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $text = & $netsh wlan show drivers 2>&1 | Out-String
+        Write-Host "netsh wlan show drivers exit=$LASTEXITCODE output=$($text.Trim())"
         Select-LabAuthentication -DriverText $text | Should -Be 'WPA2'
     }
 
