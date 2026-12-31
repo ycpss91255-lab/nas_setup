@@ -422,7 +422,7 @@ lease_settings() {
     awk '/^\[/ { section=$0 } /^[ \t]*reserved_ip[ \t]*=/ { print section, $0 }' "$NM_CONF" || return 1
     awk '
         $1 == "host" { host = 1 }
-        host || $1 == "range" || ($1 == "option" && $2 == "domain-name-servers") { print }
+        host || $1 == "range" || ($1 == "option" && ($2 == "routers" || $2 == "domain-name-servers")) { print }
         host && /}/ { host = 0 }
     ' "$DHCPD_CONF"
 }

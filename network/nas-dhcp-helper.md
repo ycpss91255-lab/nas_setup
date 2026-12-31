@@ -101,7 +101,7 @@ lease 86400
 - `add`:名稱、MAC、IP 任一個已經保留給別的項目就拒絕;三個都一樣就回 ok、不呼叫 `qs_util`。
 - `del`:三個都要和現有保留完全相同才刪;本來就沒有就回 ok。
 - `lease` 從現有介面讀取設定。非空的 IP 欄位須為 IPv4，設定次要 DNS 前須先設定主要 DNS。網域只接受英數字、點和連字號，開機檔名另可含底線和斜線，兩者都不可用連字號開頭。通過檢查後用陣列逐項傳給 `qs_util -M dhcp -A edit`，對應 NAS 的 `PUT /api/dhcpd`。
-- 寫入前在 `work/backup-<時間>-<隨機字串>/` 以 `nm_dhcpd.conf` 和 `dhcpd_<網卡>.conf` 備份兩份設定檔，目錄權限 700、檔案 600。寫入後恢復原設定檔權限，核對 `max_lease_time`、`default-lease-time`、`max-lease-time`，確認其他網路設定與所有保留不變，並比對 dhcpd 設定的動態範圍、DNS 與所有 `host` 區塊。租期已相同也會檢查 dhcpd 設定和程序，通過才回「沒有變更」。
+- 寫入前在 `work/backup-<時間>-<隨機字串>/` 以 `nm_dhcpd.conf` 和 `dhcpd_<網卡>.conf` 備份兩份設定檔，目錄權限 700、檔案 600。寫入後恢復原設定檔權限，核對 `max_lease_time`、`default-lease-time`、`max-lease-time`，確認其他網路設定與所有保留不變，並比對 dhcpd 設定的動態範圍、閘道、DNS 與所有 `host` 區塊。租期已相同也會檢查 dhcpd 設定和程序，通過才回「沒有變更」。
 - `qs_util` 回 0 之後仍要讀回確認，設定沒變、其他保留或 DHCP 設定被改到、`dhcpd -t` 沒過或 dhcpd 沒在跑都回 error。
 - 「已經有」或「本來就沒有」而不呼叫 `qs_util` 時，也要 dhcpd 設定裡有(或沒有)對應的 host 區塊、`dhcpd -t` 通過、dhcpd 在跑才回 ok。
 - 每次處理前自己讀 `nm_dhcpd.conf`:`ifname` 是 `DHCP_IF` 而且有動態範圍的區段要剛好一份、DHCP 要啟用、遮罩要是 /24、動態範圍兩端都要在 `HELPER_NET` 網段內，不符合就拒絕(網段換了要重新 `install`)。
