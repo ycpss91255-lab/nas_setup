@@ -373,28 +373,20 @@ class Jump(unittest.TestCase):
             with self.assertRaises(ValueError):
                 j.config(conf)
 
-    def test_auto_strip_keeps_policy(self):
-        mark = dict(mark=1, table=216)
-        eth = {"routes": [dict(to="default", table=216), dict(to="default", table=217)], "routing-policy": [mark]}
-        doc = dict(network=dict(ethernets=dict(corp=eth)))
-        j.strip_policy(doc, dict(CORP_ADDR="auto", CORP_SRC_RULE_PRIORITY="215", CORP_SRC_TABLE="217", CORP_IF="corp"))
-        self.assertEqual(eth, {"routes": [dict(to="default", table=216)], "routing-policy": [mark]})
-
-    def test_auto_policy_restore_accepts_dhcp_address(self):
+    def test_auto_policy_requires_source_rule(self):
         cfg = dict(self.cfg, CORP_NETPLAN="example.yaml", CORP_ADDR="auto", CORP_IF="eth0")
-        with patch.object(j, "run", side_effect=["215: from 203.0.113.9 lookup 217", "default via 203.0.113.1 dev eth0 table 217 "]):
-            j.policy(cfg, True)
-        with patch.object(j, "run", side_effect=["215: from all lookup 217", "default via 203.0.113.1 dev eth0 table 217 "]):
-            with self.assertRaises(ValueError):
-                j.policy(cfg, True)
+        route = "default via 203.0.113.1 dev eth0 table 217 "
+        with patch.object(j, "run", side_effect=["215: from 203.0.113.9 lookup 217", route]):
+            j.policy(cfg, False)
+        for rules, routes in (("", route), ("215: from all lookup 217", route), ("215: from 203.0.113.9 lookup 217", "")):
+            with self.subTest(rules=rules, routes=routes), patch.object(j, "run", side_effect=[rules, routes]):
+                with self.assertRaises(ValueError):
+                    j.policy(cfg, False)
 
-    def test_auto_suspends_and_resumes_source_dispatcher(self):
+    def test_auto_keeps_corporate_return_path(self):
         with tempfile.TemporaryDirectory(dir=j.Path.cwd()) as tmp:
             root = j.Path(tmp)
             path = root / "company.yaml"
-            src = root / "91-lab-corp-src"
-            src.write_text("#!/bin/sh\n")
-            src.chmod(0o755)
             cfg = self.auto_cfg(root, path)
             cfg["CORP_IF"] = "eth0"
             original = """network:
@@ -407,65 +399,27 @@ class Jump(unittest.TestCase):
         - {mark: 1, table: 216}
 """
             path.write_text(original)
-            rule = ["215: from 203.0.113.9 lookup 217"]
             calls = []
             def command(*args, **kwargs):
                 calls.append(args)
-                if args[:4] == ("ip", "-4", "rule", "del"):
-                    rule.clear()
-                    return ""
-                if args[0] == str(src):
-                    rule[:] = ["215: from 203.0.113.9 lookup 217"]
-                    return ""
                 if args[:2] == ("ip", "rule"):
-                    return "\n".join(rule)
+                    return "215: from 203.0.113.9 lookup 217"
                 if args[:2] == ("ip", "route"):
-                    return "default via 203.0.113.1 dev eth0 table 217 " if "217" in path.read_text() else ""
-                return ""
-            with patch.multiple(j, RESOLVED=root/"resolved", STATE=root/"state", NETPLAN=root, SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit", SRC_DISPATCH=src), patch.object(j, "run", side_effect=command):
-                j.snapshot(cfg)
-                j.netplan(cfg)
-                self.assertFalse(src.exists())
-                self.assertEqual(rule, [])
-                j.netplan(cfg, True)
-                self.assertTrue(src.exists())
-                self.assertTrue(src.stat().st_mode & 0o100)
-                self.assertIn((str(src), "eth0", "up"), calls)
-                self.assertEqual(path.read_text(), original)
-
-    def test_restore_readds_stripped_items_when_yaml_changed(self):
-        with tempfile.TemporaryDirectory(dir=j.Path.cwd()) as tmp:
-            root = j.Path(tmp)
-            path = root / "company.yaml"
-            cfg = j.config(j.Path(j.__file__).with_name("jump-gateway.conf.example"))
-            cfg.update(LAB_IF="lab", CORP_NETPLAN=str(path), CORP_IF="eth0")
-            path.write_text("""network:
-  ethernets:
-    eth0:
-      routes:
-        - {to: default, table: 217}
-        - {to: default, table: 216}
-      routing-policy:
-        - {from: 198.51.100.3, table: 217, priority: 215}
-        - {mark: 1, table: 216}
-""")
-            def command(*args, **kwargs):
-                if args[:2] == ("ip", "rule"):
-                    return "215: from 198.51.100.3 lookup 217" if "priority: 215" in path.read_text() else ""
-                if args[:2] == ("ip", "route"):
-                    return "default dev eth0 table 217" if "table: 217" in path.read_text() else ""
+                    return "default via 203.0.113.1 dev eth0 table 217 "
                 return ""
             with patch.multiple(j, RESOLVED=root/"resolved", STATE=root/"state", NETPLAN=root, SYSTEM=root, SYSCTL=root/"sysctl", UNIT=root/"unit"), patch.object(j, "run", side_effect=command):
                 j.snapshot(cfg)
+                calls.clear()
                 j.netplan(cfg)
-                doc = j.yaml.safe_load(path.read_text())
-                doc["network"]["ethernets"]["eth0"]["routes"].append({"to": "198.51.100.0/25", "via": "203.0.113.1"})
-                path.write_text(j.yaml.safe_dump(doc, sort_keys=False))
                 j.netplan(cfg, True)
-                eth = j.yaml.safe_load(path.read_text())["network"]["ethernets"]["eth0"]
-                self.assertIn({"to": "default", "table": 217}, eth["routes"])
-                self.assertIn({"to": "198.51.100.0/25", "via": "203.0.113.1"}, eth["routes"])
-                self.assertIn({"from": "198.51.100.3", "table": 217, "priority": 215}, eth["routing-policy"])
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual({args[:2] for args in calls}, {("ip", "rule"), ("ip", "route")})
+
+    def test_auto_rollback_ignores_missing_source_rule(self):
+        cfg = dict(self.cfg, CORP_NETPLAN="example.yaml", CORP_ADDR="auto")
+        with patch.object(j, "run", return_value="") as command:
+            j.netplan(cfg, True)
+            command.assert_not_called()
 
     def test_normalize(self):
         self.assertEqual(j.normalize("counter packets 3 bytes 40"), j.normalize("counter packets 8 bytes 20"))
