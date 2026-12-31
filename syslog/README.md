@@ -53,6 +53,7 @@
 - [腳本做了什麼](#腳本做了什麼)
 - [看紀錄](#看紀錄)
 - [會寄信的事件](#會寄信的事件)
+- [寄信白名單](#寄信白名單)
 
 ## NAS 端(網頁，只做一次)
 
@@ -66,7 +67,8 @@
    - TCP 和 UDP 都開，埠都是 514。節點用 TCP;UDP 給只能送 UDP 的設備。2026-12-29 起開 UDP;Wi-Fi 路由器改送轉送容器的 UDP 5514(改紀錄等級，見 [network/](../network/README.md#syslog))。
    - 記錄檔放在 `syslog / messages`。
 
-3. **寄信通知**(選用):同一頁「電子郵件通知」→ 啟用，嚴重性選 **Err**。節點有 Err 以上的紀錄(硬碟讀寫錯誤、服務啟動失敗等)就寄信。
+3. **寄信通知**(選用):同一頁「電子郵件通知」→ 啟用，嚴重性選 **Err**。收到 Err 以上的紀錄就寄信。
+   - 節點只有[寄信白名單](#寄信白名單)裡的程式會以 Err 以上送到 NAS,其他 Err 以上的紀錄送出時降成 Warning,照常保存但不寄信。
    - NAS 不是收到就馬上寄，會定期批次寄出。
    - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),但只留在節點本機，不送 NAS,所以改 Syslog 設定不會因此收到信。用舊版腳本裝的節點還會送，重跑腳本就會更新。
 
@@ -136,11 +138,83 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 
 | 類別 | 路徑 | 寄信條件 | 合併規則 |
 |---|---|---|---|
-| 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 節點 Err 以上的紀錄(例如硬碟錯誤、服務啟動失敗) | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
+| 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 只有[寄信白名單](#寄信白名單)裡的程式的 Err 以上紀錄;其他程式(含 kernel 的硬碟錯誤、服務啟動失敗)降成 Warning,只保存不寄信 | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
 | 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動)) | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
 | 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
-| 容器紀錄 | [`log-forwarder/`](../log-forwarder/) | 訊息開頭是 `[ERROR]`、`ERROR:`、`error:`、`Traceback`、`<字> failed:` | CoreDNS 的 `[ERROR] plugin/errors:` 降成 Warning;Traceback 只有第一行算 Err |
+| 容器與路由器紀錄 | [`log-forwarder/`](../log-forwarder/) | 不寄信：Err 以上一律降成 Warning,只保存 | 不適用 |
 | Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次 | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
 | 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線、對外線路中斷等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average);恢復也寄 | 每個問題只送一次;同一 trigger 在 `SYSLOG_RATE_LIMIT`(預設 600 秒)內只送一次 |
 | 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入 | 每次發生一筆 |
+| LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、狀態或設定檔讀寫失敗、服務異常停止 | 寄信失敗與其他故障分開記錄，同一故障種類只通知一次;寄信失敗只在寄送成功後清除，其他種類只在完成同步後清除;狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
+
+## 寄信白名單
+
+原則：只有刻意設計的告警來源會寄信，其他 Err 以上的紀錄只保存。告警來源自己控制寄信次數(發生時 1 封、之後不重複，恢復時 1 封)。
+
+- 名單在 [`alert-tags.conf`](alert-tags.conf),一行一個程式名稱(syslog tag,例如 `logger -t lab-uplink` 的 `lab-uplink`)。
+- 節點的 rsyslog 轉送到 NAS 時:
+  - 程式名稱在名單內的 Err 以上紀錄照原等級送出，NAS 寄信。
+  - 其他 Err 以上的紀錄照樣全部送出，只把等級改成 Warning(facility 不變),NAS 保存但不寄信。
+  - Warning 以下的紀錄不受影響。
+- 名單檔不存在、是空的或有不合法的名稱(只能用英數字和 `._-`)時，安裝腳本中止，不修改節點。
+- 轉送容器([`log-forwarder/`](../log-forwarder/))不讀這份名單：容器與路由器的紀錄一律不寄信。刻意設計的告警都不經過轉送容器。
+- 限制：名單只管經過節點 rsyslog 和轉送容器的紀錄。直接以 Err 送到 NAS 514 埠的程式，以及還沒用新版腳本重跑的節點，仍會照原等級寄信。
+
+為什麼在節點端做，不在 NAS 端做:
+
+- NAS 的寄信規則只看嚴重性：設定檔 `/etc/config/syslog_server.conf` 只有 `alert mail severity`,QTS 的 `rsyslog_util` 產生的規則是 `if ($syslogpriority <= '<嚴重性>') then` 寄信，不能依程式名稱篩選(已確認)。
+- `/etc/rsyslog.conf` 每次啟動或套用設定時由 QTS 重新產生，自己加的規則會被覆蓋;內建的篩選器只能把紀錄另存一個檔或丟掉，不能「保存但不寄信」(見 [log-forwarder/README.md](../log-forwarder/README.md))。
+- 節點端的轉送設定本來就由腳本管理，改名單後重跑腳本即可，有測試涵蓋。
+
+目前的告警來源:
+
+| 程式名稱 | 來源 | 送到 NAS 的路徑 |
+|---|---|---|
+| `lab-uplink` | 跳板主機的外網監測 | 節點 rsyslog(經過白名單) |
+| `corp-routes` | 跳板公司路由同步([`gateway/`](../gateway/)) | 節點 rsyslog(經過白名單) |
+| `lab-split` | 跳板分流還原([`jump/split-routing.sh`](../jump/split-routing.sh)) | 節點 rsyslog(經過白名單) |
+| `nas-crit-change` | 重要設定異動([`onboard/host-audit.sh`](../onboard/host-audit.sh)) | 自己的轉送設定，直接送 NAS |
+| `zabbix-alert` | 服務監控([`monitor/zabbix/`](../monitor/zabbix/)) | 直接送 NAS |
+| `wifi-radius` | Wi-Fi 登入失敗([`radius/`](../radius/)) | 直接送 NAS |
+| `welcome-mail` | LDAP 新帳號歡迎信的故障([`welcome-mail/`](../welcome-mail/)) | 直接送 NAS |
+| `sim-watchdog` | SIM 路由器自動恢復 | 直接送 NAS |
+
+直接送 NAS 的來源不經過節點 rsyslog,本來就不受名單影響;列在名單裡是為了集中記錄，以及它們改走節點 rsyslog 時仍會寄信。
+
+新增告警來源:
+
+1. 告警程式自己做到「發生時送 1 筆 Err、之後不重複，恢復時再送 1 筆 Err」(NAS 只對 Err 以上寄信，恢復通知也要用 Err),用固定的程式名稱(例如 `logger -t <名稱> -p daemon.err`)。
+2. 在 [`alert-tags.conf`](alert-tags.conf) 加一行 `<名稱>`,並在上表加一列。
+3. 走節點 rsyslog 的來源，要在送出告警的節點重跑 `install-syslog.sh`(或 onboard 的 syslog 步驟),名單才會生效;直接送 NAS 的來源不用重跑。
+
+硬碟錯誤:
+
+- NAS 自己的硬碟錯誤不經過 Syslog 伺服器:NAS 的 `/etc/rsyslog.conf` 把 `127.0.0.1` 送進來的紀錄全部丟掉(kernel 的另寫到系統的 kmsg 檔),所以本來就不會由 Syslog 伺服器寄信，這份名單也濾不到。NAS 硬碟、儲存池的告警由 QTS 的通知中心處理(已確認不經過 Syslog;通知中心的規則內容需要管理員權限查看，待確認)。
+- 節點的硬碟錯誤(kernel 的 I/O error 等)會保存在 NAS,但不再寄信。
+
+部署或測試時可用 [`mail-pause.sh`](mail-pause.sh) 暫停 NAS 寄信，紀錄照常保存，到期自動恢復。
+
+- 暫停(分鐘預設 30,上限 120):
+
+```bash
+bash syslog/mail-pause.sh pause 30 --nas <NAS ssh 名稱>
+```
+
+- 立即恢復並刪除暫停狀態檔
+
+```bash
+bash syslog/mail-pause.sh resume --nas <NAS ssh 名稱>
+```
+
+- 查目前狀態與自動恢復時間:
+
+```bash
+bash syslog/mail-pause.sh status --nas <NAS ssh 名稱>
+```
+
+暫停與恢復都會修改 NAS 的 `alert mail` 設定，需輸入 NAS 管理員密碼，或用 `--password-file` 指定權限為 600 或 400 的密碼檔。修改前的設定會備份到 `/share/nas-backup/syslog-mail-<動作>-<時間>-<隨機字串>/`。
+
+暫停時，腳本會將恢復時間進位到下一個整分，以 Unix 時間戳記（秒）寫入單一狀態檔 `/etc/config/nas_setup-mail-pause.until`。重複暫停會覆寫到期時間。
+
+暫停時會在 `/etc/config/crontab` 加入每分鐘檢查到期的排程，NAS 上若有舊版排程會換成目前版本；排程載入失敗時不會暫停寄信。到期且恢復寄信成功後才刪除狀態檔，失敗則下一分鐘重試；手動或自動恢復後都會保留這條排程。暫停、恢復與到期檢查不會同時執行(NAS 沒有 `flock` 指令，改用內建 Python3 的 `fcntl.flock` 鎖住 `/var/run/nas_setup-mail-pause.lock`)。不要手動編輯帶 `#nas_setup-mail-pause` 標記的排程。

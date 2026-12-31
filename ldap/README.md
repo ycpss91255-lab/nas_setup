@@ -20,6 +20,7 @@
   - [腳本在目標機器上做了什麼](#腳本在目標機器上做了什麼)
   - [已知限制](#已知限制)
     - [離線登入期限](#離線登入期限)
+    - [場域主機:離線不過期](#場域主機離線不過期)
 - [LDAP 憑證驗證(自建 CA)](#ldap-憑證驗證自建-ca)
   - [產生 CA 與 NAS 憑證](#產生-ca-與-nas-憑證)
   - [NAS 匯入](#nas-匯入)
@@ -103,7 +104,7 @@ sudo apt install ldap-utils
 
 ## 執行前必須先做
 
-1. **建立 `ldap-reader`**:用 `ldap-user.sh add --user ldap-reader`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。**不要用 NAS 網頁的「建立使用者」**(實測會讓 NAS 的 LDAP 伺服器被停用),也不要把它加進任何群組。
+1. **建立 `ldap-reader`**:用 `ldap-user.sh add --user ldap-reader`(見 [ldap-user](#ldap-user)),它只會在所有帳號的主要群組。不要把它加進任何群組。
 2. **目標機器自己要連得到 NAS:636**,而且之後每次有人登入都要連。
 3. 目標機器的 sshd 要允許密碼登入(腳本不改 sshd)。腳本本身就是用密碼 SSH 登入目標機器,不允許的話檢查階段就會失敗並跳過。
 4. 目標機器**不要有和 LDAP 使用者同名的本機帳號**。檢查階段發現就中止,不修改任何機器;處理方式見[同名的本機帳號](#同名的本機帳號)。
@@ -224,11 +225,11 @@ sudo docker rm -f <容器>
 | SSH 公鑰 | NAS 的 LDAP schema 沒有 `ldapPublicKey`,公鑰放各機 `~/.ssh/authorized_keys` |
 | sudo | NAS 的 LDAP schema 沒有 `sudoRole`,sudo 只能用各機 `sudoers.d` |
 | SMB | NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)不能用 SMB 登入 NAS(2026-12-29 實測)。NAS 網頁、節點 SSH、NFS 掛載的資料夾不受影響 |
-| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線登入就加 `--no-cache-credentials`,連不到 NAS 時密碼和 SSH 公鑰都登不進去 |
+| 離線登入 | `cache_credentials = true`,節點連不到 NAS 時，30 天內在那台用密碼連線登入過的人仍可用密碼登入，見[離線登入期限](#離線登入期限)。不要離線登入就加 `--no-cache-credentials`,連不到 NAS 時密碼和 SSH 公鑰都登不進去。期限用 `--offline-days N` 改,`0` = 不過期(場域主機，見[場域主機:離線不過期](#場域主機離線不過期)) |
 
 ### 離線登入期限
 
-`[pam]` 的 `offline_credentials_expiration = 30`,單位是天。節點連不到 NAS 時:
+`[pam]` 的 `offline_credentials_expiration = 30`,單位是天(`--offline-days N` 可改,`0` = 不過期)。節點連不到 NAS 時:
 
 - 從**這個人上次在這台、連得到 NAS 時用密碼登入成功**起算 30 天，每人每台分開算，不是從斷線那天算。離線登入不會延長期限;連得到 NAS 時再用密碼登入一次就重新起算。
 - 期限內，已刪除的帳號、已改掉的舊密碼仍然有效。
@@ -246,6 +247,26 @@ sudo docker rm -f <容器>
   - 期限內已刪除的帳號仍可用公鑰登入，所以刪帳號後仍要對每台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。
   - 檢查程式是 `/usr/local/sbin/ldap-offline-key-check`,由 PAM(`/usr/share/pam-configs/ldap-offline-key`)呼叫;拒絕時寫進 auth log(`ldap-offline-key-check`)。`remove-sssd-ldap.sh` 會先停用 PAM 設定再刪掉它與 `/var/lib/ldap-offline-key`;`cleanup-ldap-user.sh` 會刪掉那個人的時間檔。
 - 既有節點要重跑 `install-sssd-ldap.sh` 才會生效(公鑰的檢查也是);之前登入過的人，照原本的上次登入時間算。
+
+### 場域主機:離線不過期
+
+帶到場域、長時間連不到 NAS 的主機用 `--offline-days 0`(onboard 的 `field` 類別會自動帶，見 [機器類別](../onboard/README.md#機器類別))。其他主機維持 30 天。
+
+- 連不到 NAS 時，之前在這台**連得到 NAS 時**登入過的 LDAP 使用者，離線多久都能登入(密碼與 SSH 公鑰)。沒登入過的人登不進去。
+- 離線期間看不到 NAS 的變更：刪除的帳號、移出可登入群組的人、改掉的舊密碼，在這台連回 NAS 前都還能用。
+- 連回 NAS 後，刪除帳號與移出群組才生效。NAS 上「停用」帳號不一定擋得住 SSH 公鑰(檢查程式只看帳號在不在),要撤銷就刪帳號或移出群組。刪帳號後再對這台跑 [`cleanup-ldap-user.sh`](#清除已刪除的-ldap-使用者)。只移出群組時，在這台連得到 NAS 時跑 `sudo sss_cache -u <帳號>` 和 `id <帳號>` 更新快取，否則再帶出去離線時，舊群組仍然可以登入。
+- 本機管理帳號不受期限影響，但 SSH 只接受 `SUBNET` 連入(見 [onboard 設定檔](../onboard/README.md#設定檔))。場域網段不同時，只能接螢幕鍵盤登入。
+- 重跑 `install-sssd-ldap.sh` 沒帶 `--offline-days 0` 會改回 30 天。`install-all.sh` 不帶這個參數，場域主機用 onboard 的 `field` 類別重跑。
+
+**帶出去前的檢查清單**(在實驗室、連得到 NAS 時做):
+
+1. 用 `field` 類別跑完 onboard,`verify` 通過。
+2. `sssd.conf` 的 `[pam]` 是 `offline_credentials_expiration = 0`,`/etc/sssd/conf.d/` 沒有覆寫它的片段。
+3. 每個要用的人用自己的帳號在這台登入一次。用公鑰的人先把公鑰放進這台的 `~/.ssh/authorized_keys`。離線時要用密碼或 `sudo` 的人，這次要用密碼登入(公鑰登入不會留下密碼快取)。
+4. 拔掉網路(或擋掉 NAS)實測一次：上面的人登得進去。
+5. 本機管理帳號接螢幕鍵盤用密碼登入、`sudo` 都可以。
+6. 要用的 docker 映像檔、套件、NAS 資料夾裡的資料先放到本機。
+7. syslog 離線時存在本機佇列(上限 200 MB),連回後自動補送。
 
 ---
 
@@ -458,11 +479,13 @@ sudo usermod -u 5000 <帳號>
 sudo gpasswd -d <帳號> users
 ```
 
-**改對應**:再執行一次並給新的對應即可,同一個家目錄內路徑以新的為準;原本由腳本建立、指向 `/mnt/nas/` 下別處的連結,使用者下次登入時自動改指;不再使用的掛載會自動停用移除。
+**改對應**:再執行一次並給新的對應即可,同一個家目錄內路徑以新的為準;原本由腳本建立、指向 `/mnt/nas/` 下別處的連結,使用者下次登入時自動改指;不再使用的掛載會自動停用移除(使用中的保留並算失敗,處理方式同下面「換 NAS 位址」)。
 
 `--shared` 只在登入時建立連結(例如 `~/nas-lab-share -> /mnt/nas/lab-share`),不用碰 NAS,NAS 斷線時也照樣建立。
 
 再執行一次可以加新的資料夾(原本的保留)或換 NAS 位址;NAS 只改允許的 IP 時不用重跑。
+
+**換 NAS 位址**(`--nas` 給新的位址,或主機名稱改指到別的 IP):`/etc/fstab` 改成新位址,連著舊位址的掛載會卸載再重掛。有程式正在使用的舊掛載**不會強制卸載**:列出「使用中」並算失敗,其他設定照樣完成。關閉那些程式後重跑,或重新開機(fstab 已是新位址)。查誰在用:`sudo fuser -vm /mnt/nas/homes`(舊 NAS 已經連不到時可能停住,直接重新開機)。
 
 ## NAS 端要先做(網頁)
 
@@ -490,7 +513,7 @@ bash remove-nas-folders.sh --host <SSH_USER>@<HOST_IP>
 sudo bash remove-nas-folders.sh here
 ```
 
-停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結。**NAS 上的資料不動**,`nfs-common` 保留。
+停用 PAM 設定、卸載並移除 fstab 段落、刪除家目錄裡指向 `/mnt/nas/` 的連結。有程式正在使用時會停止並列出是哪個掛載,不強制卸載、不改設定,關閉程式後重跑。**NAS 上的資料不動**,`nfs-common` 保留。
 
 ---
 
@@ -527,7 +550,8 @@ bash fix-local-uid.sh check
 ```
 
 - 對象:`/etc/passwd` 裡 uid 1000–4999 的帳號,改成 5000 起沒用過的編號(`--uid` 可改起點);群組 100 的成員移出該群組;主要群組(`id -g`)是 100 或 0 的帳號,改成自己的同名群組(沒有就建立,家目錄裡舊群組的檔案一起改)
-- 每個帳號:強制登出、`usermod -u`(家目錄一起改)、本地可寫磁碟上屬於舊編號的檔案改擁有者、linger 保留;改不了的檔案只警告
+- 每個帳號:強制登出、`usermod -u`(家目錄一起改)、本地可寫磁碟上屬於舊編號的檔案改擁有者、linger 保留;有檔案改不了就列出來並算失敗
+- 中途失敗或斷線:重跑同一個指令,會先把沒做完的做完。動手前把帳號與新舊編號記在 `/var/lib/fix-local-uid/<帳號>`,全部做完才刪除;`check` 會列出沒做完的帳號。舊編號已經給了別的帳號時分不出檔案是誰的,會停止並提示手動處理
 - 不動容器的檔案:掃描本地磁碟時不進入 `CFG_SKIP_DIRS` 列的目錄(預設 `/var/lib/docker`、`/var/lib/containerd`、`/var/lib/rancher`(K3s 與它的 local-path volume)、`/var/lib/kubelet`;在腳本最上面的預設值區塊,逗號分隔),以及從設定讀到的 docker `data-root`、k3s `data-dir`,掛在這些目錄底下的掛載點也略過。那裡是映像層與 volume,檔案屬於容器裡的使用者,不跟著主機帳號改號;併入 LDAP 時一樣略過
   - 其他位置的容器資料(bind mount 的來源、local-path 改到別的路徑)偵測不到,要自己加進 `CFG_SKIP_DIRS`;在家目錄裡的會被 `usermod -u` 一起改
 - 不動容器的程序:容器裡 uid 1000 的程序在主機上也是 uid 1000。依 cgroup 判斷,docker、K3s 等系統容器的程序不結束;使用者自己跑的 rootless 容器仍算他的程式
@@ -589,7 +613,7 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --user <帳號>
 
 # ldap-user
 
-新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。**新增帳號不要用 QTS 網頁的「建立使用者」**(會讓 LDAP 伺服器被停用，見 [WORKFLOW](WORKFLOW.md#2-add_user新增使用者))。
+新增、刪除 LDAP 帳號，重設密碼，增減群組成員。在自己的電腦上執行(要有 `ldap-utils`、`python3`),用 LDAP 管理員帳號直接改 NAS 的 LDAP。NAS 網頁的「建立使用者」也可以新增帳號;需要腳本化或批次處理時用這支。
 
 ```sh
 bash ldap-user.sh --nas <NAS_IP> --domain <網域> add       --user <帳號> --group <群組>,<群組>
