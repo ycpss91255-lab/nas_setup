@@ -312,7 +312,7 @@ docker exec wifi-radius getent group freerad
 bash radius/test-login.sh --server <NAS 的 IP> --user <帳號> --ca ~/wifi-radius-certs/ca.pem
 ```
 
-- 第一次會建立測試用的映像檔，之後只要 `test/Dockerfile` 沒變就直接用。這台電腦沒有外網的話，可以先在有外網的電腦跑一次，再用 `docker save`、`docker load` 搬過來。
+- 第一次會建立測試用的映像檔，之後只要 `test/Dockerfile` 沒變就直接用。這台電腦沒有外網的話，可以先在有外網的電腦用同一版 repo 跑一次，再用 `docker save`、`docker load` 把 `nas-setup-radius-tools:<標籤>` 搬過來。
 - 會問 RADIUS 密碼(`secrets/radius_secret`)和帳號的密碼，輸入時不顯示。
 - 最後一行 `SUCCESS` 是通過,`FAILURE` 是拒絕。伺服器名稱與預設值不同時加 `--name <名稱>`。
 - 執行期間 RADIUS 密碼會出現在這台電腦的程序列表(`eapol_test -s`),要用只有管理員能登入的電腦。
