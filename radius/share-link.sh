@@ -238,7 +238,7 @@ def save(key, new_row=None):
     finally:
         os.close(directory)
 
-def notify(name, key, expiry, unconfirmed=False):
+def notify(name, key, expiry, unconfirmed=False, status=None):
     try:
         expires = "-"
         if type(expiry) is int:
@@ -250,7 +250,9 @@ def notify(name, key, expiry, unconfirmed=False):
         host = socket.gethostname().split(".")[0]
         msg = "{} to={} ssid={} expire={}".format(action, name or "-", key, expires)
         if unconfirmed:
-            msg += " status=unconfirmed"
+            status = "unconfirmed"
+        if status:
+            msg += " status=" + status
         line = "<13>{} {} share-link: {} by={}\n".format(stamp, host, msg, creator)
         with socket.create_connection((syslog_host, int(syslog_port)), timeout=5) as conn:
             conn.sendall(line.encode())
@@ -308,6 +310,9 @@ def create():
             for ssid in unconfirmed:
                 notify(target, ssid, expiry, unconfirmed=True)
             fail("{}，無法確認是否已撤回連結 {}".format(reason, ", ".join(unconfirmed)))
+        if not (isinstance(key, str) and ssid_pattern.fullmatch(key)):
+            for ssid in new_ssids:
+                notify(target, ssid, expiry, status="rolledback")
         fail("{}，撤回連結 {}".format(reason, ", ".join(new_ssids)))
     logged = notify(target, key, expiry)
     print(logged, key, expiry, url, sep="\t")
