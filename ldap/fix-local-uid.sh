@@ -37,10 +37,6 @@
 #   /etc/adduser.conf FIRST_UID、FIRST_GID、USERS_GID=-1(adduser 用)
 #   原檔第一次修改前備份成 <檔名>.bak-fix-local-uid;已經設好就不動。
 #
-# 中途失敗或斷線:動手前把帳號、舊編號、新編號記在 /var/lib/fix-local-uid/<帳號>,
-# 全部做完才刪除。重跑同一個指令會先把沒做完的做完;有檔案改不了也算沒做完,
-# 結束碼非零,處理後重跑。
-#
 # 併入 LDAP(--merge-to-ldap):本機帳號和同名的 LDAP 帳號是同一個人時,把本機帳號
 # 併入 LDAP,之後登入就是 LDAP 帳號。這台要先裝好 LDAP(install-sssd-ldap.sh)。
 # 每個列出的帳號會:
@@ -247,16 +243,18 @@ skipped_dir() {
 }
 
 owned_files() {
-    local m d pr=() SKIP_DIRS=("${SKIP_DIRS[@]}")
+    local m d rc=0 pr=() SKIP_DIRS=("${SKIP_DIRS[@]}")
     complete_skip_dirs
     for d in "${SKIP_DIRS[@]}"; do pr+=(${pr[0]+-o} -path "$d"); done
     while IFS= read -r m; do
         if [ ${#pr[@]} -gt 0 ]; then
-            find "$m" -xdev \( "${pr[@]}" \) -prune -o "$1" "$2" -print0 2>/dev/null
+            find "$m" -xdev -ignore_readdir_race \( "${pr[@]}" \) -prune -o "$1" "$2" -print0 2>/dev/null || rc=1
         else
-            find "$m" -xdev "$1" "$2" -print0 2>/dev/null
+            find "$m" -xdev -ignore_readdir_race "$1" "$2" -print0 2>/dev/null || rc=1
         fi
     done < <(local_mounts)
+    wait "$!" || rc=1
+    return "$rc"
 }
 
 proc_cgroup() { cat "/proc/$1/cgroup" 2>/dev/null; }
@@ -286,15 +284,15 @@ stop_user() {
 
 state_save() {
     install -d -m 755 "$STATE_DIR"
-    printf '%s\n' "$2" > "$STATE_DIR/$1.tmp"
-    sync "$STATE_DIR/$1.tmp"
-    mv "$STATE_DIR/$1.tmp" "$STATE_DIR/$1"
+    printf '%s\n' "$2" > "$STATE_DIR/$1:tmp"
+    sync "$STATE_DIR/$1:tmp"
+    mv "$STATE_DIR/$1:tmp" "$STATE_DIR/$1"
 }
 state_clear() { rm -f "$STATE_DIR/$1"; rmdir "$STATE_DIR" 2>/dev/null || true; }
 pending_names() {
     local f
     for f in "$STATE_DIR"/*; do
-        case "$f" in *.tmp) continue ;; esac
+        case "$f" in *:*) continue ;; esac
         [ ! -f "$f" ] || basename "$f"
     done
 }
@@ -303,21 +301,20 @@ fix_user() {
     local u="$1" old="$2" new="$3" linger=0
     log "$u:uid $old -> $new"
     [ -e "/var/lib/systemd/linger/$u" ] && linger=1
+    state_save "$u" "fix:$u:$old:$new:$linger"
     [ "$linger" -eq 0 ] || loginctl disable-linger "$u" 2>/dev/null || true
     stop_user "$u" "$old" || die "$u 還有程式在執行,沒有改號"
-    state_save "$u" "fix:$u:$old:$new:$linger"
     usermod -u "$new" "$u"
     fix_user_files "$u" "$old" "$new" "$linger"
 }
 
 fix_user_files() {
-    local u="$1" old="$2" new="$3" linger="$4"
+    local u="$1" old="$2" new="$3" linger="$4" bad=0
     reown -uid "$old" chown "$new"
     [ "$REOWN_N" -eq 0 ] || log "$u:家目錄以外另外改了 $REOWN_N 個檔案的擁有者"
-    [ "$linger" -eq 0 ] || loginctl enable-linger "$u" 2>/dev/null || true
-    if [ "$REOWN_BAD" -eq 0 ]; then state_clear "$u"; return 0; fi
-    FAILED=1
-    warn "$u:有 $REOWN_BAD 個檔案改不了,請檢查後重跑(find / -xdev -uid $old)"
+    [ "$linger" -eq 0 ] || loginctl enable-linger "$u" 2>/dev/null || { bad=1; warn "$u:linger 設定失敗,請檢查後重跑"; }
+    [ "$REOWN_BAD" -eq 0 ] || { bad=1; warn "$u:有 $REOWN_BAD 個檔案改不了,請檢查後重跑(find / -xdev -uid $old)"; }
+    if [ "$bad" -eq 0 ]; then state_clear "$u"; else FAILED=1; fi
 }
 
 merge_check() {
@@ -341,6 +338,10 @@ reown() {
         if "$cmd" -h "$new" "$f" 2>/dev/null; then REOWN_N=$((REOWN_N+1))
         elif [ -e "$f" ] || [ -L "$f" ]; then REOWN_BAD=$((REOWN_BAD+1)); warn "改不了:$f"; fi
     done < <(owned_files "$test" "$old")
+    if ! wait "$!"; then
+        REOWN_BAD=$((REOWN_BAD+1))
+        warn "掃描檔案失敗(find $test $old),請檢查後重跑"
+    fi
 }
 
 merge_user() {
@@ -348,18 +349,24 @@ merge_user() {
     IFS=: read -r l ou og _ lu lg _ <<< "$1"
     log "$l:併入 LDAP,uid $ou -> $lu,主要群組 $og -> $lg"
     [ -e "/var/lib/systemd/linger/$l" ] && linger=1
-    [ "$linger" -eq 0 ] || loginctl disable-linger "$l" 2>/dev/null || true
-    stop_user "$l" "$ou" || die "$l 還有程式在執行,沒有併入"
     gname="$(awk -F: -v g="$og" '$3==g {print $1; exit}' /etc/group)"
     state_save "$l" "merge:$1:$linger:$gname"
+    [ "$linger" -eq 0 ] || loginctl disable-linger "$l" 2>/dev/null || true
+    stop_user "$l" "$ou" || die "$l 還有程式在執行,沒有併入"
     userdel "$l"
     log "$l:刪除本機帳號(家目錄保留)"
     merge_user_files "$1:$linger:$gname"
 }
 
 merge_user_files() {
-    local l ou og oh lu lg lh ln linger gname bad=0
+    local l ou og oh lu lg lh ln linger gname gid name bad=0
     IFS=: read -r l ou og oh lu lg lh ln linger gname <<< "$1"
+    if [ "$gname" = "$l" ]; then
+        gid="$(awk -F: -v l="$l" -v g="$og" '$1==l && $3!=g {print $3; exit}' /etc/group)"
+        [ -z "$gid" ] || die "$l:群組 $l 的編號現在是 $gid,不是記錄裡的 $og。請手動處理後重跑"
+        name="$(awk -F: -v l="$l" -v g="$og" '$3==g && $1!=l {print $1; exit}' /etc/group)"
+        [ -z "$name" ] || die "$l:舊群組編號 $og 現在是 $name 的,分不出檔案是誰的。請手動處理後重跑"
+    fi
     if [ "$gname" = "$l" ] && awk -F: -v g="$l" '$1==g {f=1} END {exit !f}' /etc/group; then
         if [ -z "$(awk -F: -v g="$l" '$1==g {print $4}' /etc/group)" ] && ! awk -F: -v g="$og" '$4==g {f=1} END {exit !f}' /etc/passwd; then
             groupdel "$l"
@@ -386,7 +393,7 @@ merge_user_files() {
         log "$l:家目錄 $oh 搬到 $lh"
     fi
     sss_cache -u "$ln" 2>/dev/null || true
-    [ "$linger" -eq 0 ] || loginctl enable-linger "$ln" 2>/dev/null || true
+    [ "$linger" -eq 0 ] || loginctl enable-linger "$ln" 2>/dev/null || { bad=1; warn "$ln:linger 設定失敗,請檢查後重跑"; }
     getent passwd "$ln" || warn "$ln:getent passwd 查不到,請檢查 sssd"
     if [ "$bad" -eq 0 ]; then state_clear "$l"; else FAILED=1; fi
 }
@@ -398,7 +405,12 @@ resume_pending() {
         IFS=: read -r u old new linger _ <<< "$rest"
         [ "$u" = "$n" ] || die "讀不懂 $STATE_DIR/$n,請手動處理"
         cur="$(awk -F: -v u="$u" '$1==u {print $3}' /etc/passwd)"
-        if [ "$cur" = "$old" ]; then state_clear "$n"; continue; fi
+        if [ "$cur" = "$old" ]; then
+            if [ "$kind" = merge ]; then IFS=: read -r _ _ _ _ _ _ _ _ linger _ <<< "$rest"; fi
+            [ "$linger" != 1 ] || loginctl enable-linger "$u" 2>/dev/null || die "$u:linger 恢復失敗,請檢查後重跑"
+            state_clear "$n"
+            continue
+        fi
         owner="$(awk -F: -v i="$old" '$3==i {print $1; exit}' /etc/passwd)"
         [ -z "$owner" ] || die "$u 上次沒做完,但舊編號 $old 現在是 $owner 的,分不出檔案是誰的。請手動處理後刪除 $STATE_DIR/$n"
         log "$u:繼續上次沒做完的部分"
@@ -553,7 +565,7 @@ precheck() {
     m="$(r_ssh "$i" "awk -F: '\$3==${NAS_GID} {print \$4}' /etc/group" 2>/dev/null)"
     p="$(r_ssh "$i" "awk -F: '\$3>=1000 && \$3<60000 && (\$4==${NAS_GID} || \$4==0) {print \$1}' /etc/passwd" 2>/dev/null | tr '\n' ' ')"
     n="$(r_ssh "$i" "$(declare -f newuser_missing); newuser_missing ${NEW_UID_START}" 2>/dev/null | tr '\n' ' ')"
-    pend="$(r_ssh "$i" "STATE_DIR=$STATE_DIR; $(declare -f pending_names); pending_names" 2>/dev/null | tr '\n' ' ')"
+    pend="$(r_ssh "$i" "STATE_DIR=$STATE_DIR; $(declare -f pending_names); pending_names" 2>/dev/null | tr '\n' ' ')" || { REASON="無法讀取上次沒做完的記錄(SSH 失敗)"; return 1; }
     if [ ${#MERGE[@]} -gt 0 ]; then
         while IFS= read -r line; do
             case "$line" in
