@@ -9,6 +9,7 @@
   - [網路與 NFS](#網路與-nfs)
   - [主機設定與續跑](#主機設定與續跑)
   - [APT 自動更新](#apt-自動更新)
+  - [mDNS](#mdns)
   - [Docker](#docker)
   - [Syslog 與 Zabbix](#syslog-與-zabbix)
   - [驗證](#驗證)
@@ -146,6 +147,32 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 只有 `dgx` 類別會執行 `apthold`，其他類別略過。APT 每天更新套件清單並執行自動升級，排除 NVIDIA、CUDA、Linux 核心、Docker 和 containerd 相關套件。
 
 在目標機器上用 `bash onboard/apt-hold.sh check` 檢查設定檔內容，用 `sudo bash onboard/apt-hold.sh remove` 還原套用前的狀態。
+
+### mDNS
+
+`mdns` 安裝 `avahi-daemon` 和 `libnss-mdns`，並啟用 `avahi-daemon` 服務。主機用 `<hostname>.local` 互相找到對方，只在同一個網段（L2）有效。mDNS 名稱就是主機的短 hostname，不設別名。Avahi 只在實體網卡廣播：在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實體網卡>`（有 `/sys/class/net/<網卡>/device` 的網卡，依名稱排序、用逗號分隔），`docker0`、`br-*`、`veth*`、VPN 這類虛擬網卡不加入。原本已設的 `allow-interfaces` 全是實體網卡、且包含所有預設路由的網卡時保留不動。找不到實體網卡，或任何一條 IPv4、IPv6 預設路由在虛擬網卡上（例如 IP 設在 bridge 或 bond），就停止，不做任何變更。原本的限制若在 `[server]` 有多筆 `allow-interfaces`（含重複的 `[server]` 區段），視為不合規，改成只在第一個 `[server]` 寫一筆。設定有變才重啟 `avahi-daemon`；換設定檔前先寫 `/var/lib/onboard-mdns/restart-pending`，中途失敗時重跑照樣重啟。要安裝套件時先停止並遮蔽 `avahi-daemon` 的 service 與 socket，設定寫好才解除遮蔽並啟用，避免裝好的那一刻在虛擬網卡廣播；安裝失敗時 avahi 保持遮蔽，修正後重跑 `here` 即可。`here` 會解除這兩個 unit 的遮蔽（含 runtime 遮蔽），管理者原本自己設的遮蔽也一樣。
+
+`here` 在安裝、改設定或重啟之前，先從上述每張有 IPv4 的網卡送 mDNS 查詢（每個 IPv4 位址 3 秒內送 3 次；沒有 IPv4 的網卡不查，讀不到網卡位址就停止），確認 `<hostname>.local` 沒有別台回應（本機自己的位址不算），有就停止並列出回應的位址，不做任何變更。查詢從臨時 port 送出，別台用單播回到這個 port，只等 3 秒；主機的防火牆若擋掉這種回應（只放行 UDP 5353 也會擋），會查不到別台而照常繼續。
+
+這一步可重複執行，已就緒時會跳過。Avahi 廣播的名稱和短 hostname 不同時會重啟一次 `avahi-daemon`，重啟後仍不同（例如 `avahi-daemon.conf` 指定了別的 `host-name`，或名稱衝突變成 `<hostname>-2`）就回報錯誤，要手動排除。比對前會等 Avahi 完成名稱註冊（最多 30 秒）。`check` 只回報，不重啟，也檢查 `allow-interfaces` 是否限制在實體網卡、有沒有留下還沒重啟的 `restart-pending`，但不送出名稱衝突查詢。`jump` 類別跳過這一步，跳板機的 mDNS 由 [`jump/mdns-lab.sh`](../jump/README.md#mdns) 設定，只在實驗室網卡廣播。
+
+既有主機只補這一步，可在目標機器執行
+
+```bash
+sudo bash onboard/mdns.sh here
+```
+
+在目標機器檢查
+
+```bash
+bash onboard/mdns.sh check
+```
+
+也可以從管理端只套用這一步
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from mdns --until mdns
+```
 
 ### Docker
 
@@ -304,6 +331,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
+| `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |

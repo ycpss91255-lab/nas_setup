@@ -19,6 +19,7 @@
 ## 大綱
 
 - [新成員連 Wi-Fi](#新成員連-wi-fi)
+- [新人分享連結](#新人分享連結)
 - [為什麼不用 NAS 內建的 RADIUS](#為什麼不用-nas-內建的-radius)
 - [限制](#限制)
 - [1. 準備(在你的電腦)](#1-準備在你的電腦)
@@ -89,7 +90,77 @@ ethtool -P <無線介面>
 bash radius/wifi-allow.sh add <MAC> "<裝置名稱>" <帳號>
 ```
 
-4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 `Windows`、`macOS與iPhone`、`Android` 或 `Linux` 資料夾。請成員依內附說明用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。
+4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 `Windows`、`macOS與iPhone`、`Android` 或 `Linux` 資料夾。請成員依內附說明用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。也可以用 [新人分享連結](#新人分享連結) 給每個新人一條有密碼、會到期的下載連結。
+
+## 新人分享連結
+
+管理員可以為每位新人建立一條連結，只分享新人資料資料夾。下載需要密碼，不能上傳，預設 7 天後由 NAS 自動讓連結失效。發給誰的對應表存在 NAS 本機。建立和撤銷都會記到 NAS syslog，不寄信。
+
+### 第一次設定
+
+在工作站的 repo 根目錄執行，將 `YOUR_WORK_DIR` 換成自己的工作資料夾。
+
+```bash
+cp radius/share-link.conf.example YOUR_WORK_DIR/share-link.conf
+```
+
+```bash
+chmod 600 YOUR_WORK_DIR/share-link.conf
+```
+
+在 NAS 上建立放對應表的資料夾(只有管理員能讀寫),`YOUR_NAS_SSH` 換成 NAS 的 SSH 別名、`YOUR_DIR` 換成 `LINK_DB` 所在的資料夾。
+
+```bash
+ssh YOUR_NAS_SSH 'mkdir -p YOUR_DIR && chmod 700 YOUR_DIR'
+```
+
+將管理員密碼存到獨立檔案的第一行，檔案權限必須是 600，否則腳本會在連線前停止。
+
+```bash
+chmod 600 YOUR_WORK_DIR/YOUR_PASSWORD_FILE
+```
+
+編輯 `share-link.conf`，每行填一個 `KEY=VALUE`，值不用加引號。
+
+| 鍵 | 填寫內容 |
+|---|---|
+| `NAS_SSH` | 工作站可連到 NAS 的 SSH 別名 |
+| `NAS_USER` | NAS 管理員帳號 |
+| `NAS_PW_FILE` | 工作站上的密碼檔路徑 |
+| `SHARE_PATH` | File Station 裡的新人資料資料夾的路徑，例如 `/YOUR_SHARE/新人資料` |
+| `LINK_DB` | NAS 上對應表的絕對路徑。先建立只有管理員能讀寫的持久目錄，避開分享資料夾和 `/tmp` |
+| `SYSLOG_HOST`、`SYSLOG_PORT` | syslog 伺服器位址與 TCP 連接埠，預設 514。紀錄由 NAS 送出，須能從 NAS 本機解析 `SYSLOG_HOST` 並連到指定連接埠 |
+| `NAS_PYTHON` | NAS 上的 Python 3 執行檔路徑，刪除此行則使用 `/usr/local/Python3/bin/python3` |
+
+也可將設定檔放在 `~/.config/nas_setup/share-link.conf`，後續指令就能省略 `--config YOUR_WORK_DIR/share-link.conf`。有設定 `XDG_CONFIG_HOME` 時，改放在該目錄下的 `nas_setup/share-link.conf`。
+
+### 建立、列出與撤銷
+
+建立時把 `YOUR_NAME` 換成新人名稱。可加 `--days 3` 改為 3 天，天數須為正整數。
+
+```bash
+bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf create "YOUR_NAME"
+```
+
+把輸出的網址和密碼分開傳給新人。列出連結只顯示設定檔 `SHARE_PATH` 資料夾的連結，可查到期時間、收件人和 ssid;撤銷也只能撤銷這個資料夾的連結。對應表沒有的收件人會顯示「(未記錄)」。
+
+```bash
+bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf list
+```
+
+要提前停止分享，可依名稱撤銷。
+
+```bash
+bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf revoke "YOUR_NAME"
+```
+
+若有同名連結，核對到期時間後，指定要撤銷的 ssid。
+
+```bash
+bash radius/share-link.sh --config YOUR_WORK_DIR/share-link.conf revoke YOUR_SSID
+```
+
+每次執行只嘗試登入一次，失敗就停。腳本 ssh 進 NAS 後，從 NAS 本機(127.0.0.1)登入；NAS 回應要求兩步驟驗證時，腳本會停止。若看到 syslog 傳送警告，畫面上顯示的建立或撤銷已完成，請勿重複操作。腳本不呼叫登出，避免把已登入的 NAS 網頁工作階段一起登出。
 
 ## 為什麼不用 NAS 內建的 RADIUS
 
@@ -760,6 +831,8 @@ bash wifi-setup-linux.sh --remove
 | `test/` | 自動測試 |
 | `make-certs.sh` | 產生 / 換發憑證(openssl 在 docker 裡跑) |
 | `test-login.sh` | 用帳號測試 Wi-Fi 驗證(`eapol_test` 在 docker 裡跑，模擬路由器和手機) |
+| `share-link.sh` | 建立、列出與撤銷新人資料資料夾的下載連結 |
+| `share-link.conf.example` | 新人分享連結的站點設定範例 |
 | `conf/start.sh` | 容器啟動時讀取 `wifi-mode.conf`，檢查白名單 `wifi-macs.csv` 並轉成 FreeRADIUS 的格式(有不合法的行就停下，說明第幾行),把設定放進 FreeRADIUS,打開登入紀錄，再啟動。官方映像檔本身不修改，換版本或重建容器都會重新套用 |
 | `conf/mods/ldap` | 連 LDAP:用查詢帳號找使用者和群組，再用使用者自己的密碼登入(bind)驗證，不讀取任何密碼雜湊。NAS 的 LDAP 群組是 posixGroup,成員記在 `memberUid`。NAS 的 LDAP 憑證是自簽、沒有主機名稱，所以不驗證憑證(`require_cert = never`),連線仍加密 |
 | `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
