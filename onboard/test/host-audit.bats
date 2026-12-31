@@ -495,6 +495,12 @@ audit_events() {
     exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root /}" "${raw/sudoers.d/shadow}"
 }
 
+@test "hostaudit:真實 rsyslogd 在 SYSCALL 只缺 auid 時改用 uid 帳號名稱" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin /}" "${raw/sudoers.d/shadow}"
+}
+
 @test "hostaudit:真實 rsyslogd 在 auid 為 -1 時改用 uid 帳號名稱" {
     audit_events
     expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
