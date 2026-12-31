@@ -134,6 +134,14 @@ start() { sh /opt/wifi/start.sh; }
     [ ! -e "$T/syslog" ]
 }
 
+@test "沒有 IPv6 的環境也查得到 IPv6 本機位址" {
+    printf '#!/bin/sh\n[ "$1" = -A ] || exit 2\necho "::1 STREAM"\n' > "$T/bin/getent"
+    chmod +x "$T/bin/getent"
+    SYSLOG_HOST=0::1 run start
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/syslog" ]
+}
+
 @test "syslog 位址是查不到的名稱時照常啟動" {
     SYSLOG_HOST=syslog.invalid start
     [ "$(cat "$T/syslog")" = syslog.invalid:514 ]
