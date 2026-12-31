@@ -77,7 +77,8 @@ def host(auth, name):
 
 
 def triggers(auth, hostid):
-    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority"],
+    return call("trigger.get", {"output": ["triggerid", "description", "expression", "priority",
+                                           "recovery_mode", "recovery_expression"],
                                 "selectDependencies": ["triggerid", "description"],
                                 "expandExpression": True, "inherited": False, "hostids": [hostid]}, auth)
 
@@ -151,6 +152,11 @@ def check_config(auth):
         want = part.format("udp") + " or " + part.format("tcp")
         if not re.fullmatch(want, trig[no_answer]["expression"]):
             errors.append(f"trigger {no_answer} expression is {trig[no_answer]['expression']}, want UDP or TCP")
+        part = r"nodata\(/Lab DNS/net\.dns\[[^\]]*,{0}\],(?:3m|\{{\$LAB_DNS_NODATA\}})\)=0"
+        recovery = trig[no_answer]["recovery_expression"]
+        if trig[no_answer]["recovery_mode"] != "1" or not re.fullmatch(
+                part.format("udp") + " and " + part.format("tcp"), recovery):
+            errors.append(f"trigger {no_answer} recovery is {recovery!r}, want new UDP and TCP data")
     if deps(dtrig).get(no_answer) != [agent_down]:
         errors.append(f"trigger {no_answer} does not depend on {agent_down}: {deps(dtrig).get(no_answer)}")
     nas = host(auth, "NAS")
