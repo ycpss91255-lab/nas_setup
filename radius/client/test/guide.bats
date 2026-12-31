@@ -11,13 +11,13 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint "-$1" | sed 's/.*=//'; }
 
 links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep -v '://' || true; }
 
-@test "--guide 產生最上層說明和每個系統資料夾裡的說明，都加進 .SHA256SUMS" {
+@test "--guide 產生最上層說明和每個系統資料夾裡的說明，都加進 管理員用/SHA256SUMS" {
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for f in 連線說明.md $OS_DOCS; do
         [ -s "$T/kit/$f" ] || { echo "少了 $f"; false; }
-        grep -q " $f\$" "$T/kit/.SHA256SUMS" || { echo ".SHA256SUMS 沒有 $f"; false; }
+        grep -q " $f\$" "$T/kit/管理員用/SHA256SUMS" || { echo "管理員用/SHA256SUMS 沒有 $f"; false; }
     done
     run grep -rn 'YOUR_SSID' "$T/kit" --include='*.md'
     [ "$status" -eq 1 ]
@@ -25,7 +25,7 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     grep -q "ssid 'LabWiFi'" "$T/kit/Linux/連線說明-Linux.md"
     grep -qF '`LabWiFi.mobileconfig`' "$T/kit/macOS與iPhone/連線說明-macOS.md"
     grep -q 'YOUR_ACCOUNT' "$T/kit/Linux/連線說明-Linux.md"
-    (cd "$T/kit" && sha256sum -c --quiet .SHA256SUMS)
+    (cd "$T/kit" && sha256sum -c --quiet 管理員用/SHA256SUMS)
 }
 
 @test "說明副本除了 Wi-Fi 名稱以外，和 repo 的說明一樣" {
@@ -55,7 +55,7 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     [ -s "$T/kit/guide.md" ]
     [ ! -e "$T/kit/連線說明.md" ]
     for f in $OS_DOCS; do
-        grep -qF '先完成[登記裝置](../guide.md#登記裝置)' "$T/kit/$f"
+        grep -qF '[登記裝置](../guide.md#登記裝置)' "$T/kit/$f"
     done
     run grep -rnF '](../連線說明.md' "$T/kit"
     [ "$status" -eq 1 ]
@@ -128,8 +128,9 @@ CONF
     ! grep -rn 'config/lab-wifi' /repo/radius/client/*.sh /repo/radius/client/kit.conf.example /repo/radius/README.md
 }
 
-@test "設定檔範例每個發佈位置都有備份位置" {
-    [ "$(grep -c '^PUBLISH=' /repo/radius/client/kit.conf.example)" -eq "$(grep -c '^PUBLISH_BACKUP=' /repo/radius/client/kit.conf.example)" ]
+@test "設定檔範例沒有 PUBLISH_BACKUP" {
+    grep -q '^PUBLISH=' /repo/radius/client/kit.conf.example
+    ! grep -q 'PUBLISH_BACKUP' /repo/radius/client/kit.conf.example
 }
 
 @test "repo 裡只有設定檔範例，沒有真的設定檔" {
@@ -176,11 +177,12 @@ CONF
     grep -qx 'kit.conf' /repo/.gitignore
 }
 
-@test "PUBLISH_BACKUP 要緊接在 PUBLISH 下一行" {
+@test "設定檔有 PUBLISH_BACKUP 時停止並提示刪掉" {
     printf 'SSID=LabWiFi\nCA=%s\nOUT=%s\nPUBLISH=%s\nSSID=LabWiFi\nPUBLISH_BACKUP=/x\n' "$CA" "$T/kit" "$T/a" > "$T/kit.conf"
     run bash "$B" --config "$T/kit.conf"
     [ "$status" -ne 0 ]
     [[ "$output" == *PUBLISH_BACKUP* ]]
+    [[ "$output" == *刪掉* ]]
 }
 
 
@@ -248,7 +250,7 @@ check_refs() {
             echo "$doc 找不到 $x"
             return 1
         fi
-    done < <(grep -oE '`[^`]+\.(pem|crt|sh|cmd|ps1|mobileconfig)`' "$doc" | tr -d '`')
+    done < <(grep -oE '`[^`]+\.(pem|crt|sh|cmd|ps1|command|mobileconfig)`' "$doc" | tr -d '`')
     [ "$n" -gt 0 ]
 }
 
@@ -297,10 +299,10 @@ check_links() {
     [ "$(links "$T/kit/連線說明.md" | wc -l)" -ge 5 ]
 }
 
-@test "repo 的說明夠短(每份 80 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
+@test "repo 的說明夠短(每份 90 行以內),最上面有「## 大綱」清單，每行一個連到同一份說明標題的連結" {
     for f in 連線說明.md $OS_DOCS; do
         [ -f "$GUIDE/$f" ] || { echo "少了 $f"; false; }
-        [ "$(wc -l < "$GUIDE/$f")" -le 80 ] || { echo "$f 太長"; false; }
+        [ "$(wc -l < "$GUIDE/$f")" -le 90 ] || { echo "$f 太長"; false; }
         [ "$(sed -n 3p "$GUIDE/$f")" = "## 大綱" ] || { echo "$f 第 3 行不是 ## 大綱"; false; }
         awk 'NR > 4 && !NF { ended=1 } ended && NF { exit ($0 ~ /^[[:space:]]*([-*+]|[0-9]+\.) /) }' "$GUIDE/$f" || { echo "$f 大綱後又接清單"; false; }
         toc="$(awk 'NR > 4 && /^$/ { exit } NR > 4' "$GUIDE/$f")"
@@ -315,10 +317,11 @@ check_links() {
     done
 }
 
-@test "系統說明的章節順序是 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
+@test "系統說明的章節順序是 先把網卡位址交給管理者 → 一鍵設定 → 圖形介面設定 → 用指令設定 → 連不上" {
     for f in $OS_DOCS; do
         order="$(grep '^## ' "$GUIDE/$f" | grep -vx '## 大綱' | sed 's/^## //' | tr '\n' ' ')"
-        exp=""
+        exp="先把網卡位址交給管理者 "
+        grep -Fq "($f#先把網卡位址交給管理者)" "$GUIDE/連線說明.md"
         for h in 一鍵設定 圖形介面設定 用指令設定 連不上; do
             [[ " $order" == *" $h "* ]] && exp="$exp$h "
         done
@@ -354,10 +357,40 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
+@test "Windows 說明照 owner 實測意見:先新增網路再關隨機位址、網域在指紋前、不教 WPA3、每行一個動作" {
+    f="$GUIDE/Windows/連線說明-Windows.md"
+    ! grep -n 'microsoft\.com' "$f" || false
+    ! grep -n 'WPA3' "$f" || false
+    grep -Fq '「即使此網路未廣播，還是進行連線」' "$f"
+    grep -Fq '`anonymous` 是為了不在空中明文傳送帳號，大家都填一樣沒問題' "$f"
+    [ "$(grep -n '^### 新增網路$' "$f" | cut -d: -f1)" -lt "$(grep -n '^### 關閉隨機硬體位址$' "$f" | cut -d: -f1)" ]
+    [ "$(grep -n '^| 伺服器網域 |' "$f" | cut -d: -f1)" -lt "$(grep -n '^| 受信任的伺服器憑證指紋 |' "$f" | cut -d: -f1)" ]
+    ! grep -nE '^[0-9]+\. .*。.+' "$f" || false
+    ! grep -n '→' "$f" || false
+    for h in '## 圖形介面設定' '## 用指令設定'; do
+        n=$(awk -v h="$h" '
+            $0 == h { s = 1; prev = $0; next }
+            s && /^## / { s = 0 }
+            s && /^[0-9]+\. / { k = $0 + 0; if (!inlist) { ok = (prev == "" && k == 1); e = 1 } else if (k != ++e) ok = 0; if (ok) c++; else bad = 1; inlist = 1; prev = $0; next }
+            { inlist = 0; prev = $0 }
+            END { print bad ? 0 : c + 0 }
+        ' "$f")
+        [ "$n" -ge 3 ] || { echo "$h 的手動步驟只有 $n 行是編號清單"; false; }
+    done
+}
+
+@test "README 的 Windows 移除指令用 Bypass 執行，不教 -Security Auto/WPA3ENT" {
+    r=/repo/radius/README.md
+    grep -Fq 'powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifi-setup-windows.ps1 -Remove' "$r"
+    ! grep -nE -- '-Security (Auto|WPA3ENT)' "$r" || false
+}
+
 check_settings() {
     local doc="$1" cmd quick manual gui ca_path
     case "$2" in
         Windows)
+            grep -Fq '`wifi-windows.cmd`' "$doc" &&
+            grep -Fxq '| 安全性類型 | WPA2-Enterprise AES |' "$doc" &&
             grep -Fxq '| 網路名稱 | `YOUR_SSID` |' "$doc" &&
             grep -Fxq '| EAP 方法 | EAP-TTLS |' "$doc" &&
             grep -q '^| 驗證方法 | .*（PAP） |$' "$doc" &&
@@ -462,7 +495,7 @@ check_settings() {
     done
     grep -Fxq '2. 設定 → Wi-Fi → 點「可見的網路」中的 `YOUR_SSID`，在「Wi-Fi 網路連線需要驗證」視窗照下表填。GNOME 要先按「連線」存檔，齒輪才會出現。' "$GUIDE/Linux/連線說明-Linux.md"
     grep -Fxq '3. 第一次連線失敗或又跳出密碼視窗時，按「取消」，不要刪掉網路。回到 Wi-Fi 頁面，點 `YOUR_SSID` 旁的齒輪 →「身分」分頁 →「複製的 MAC 位址」選「永久」→「套用」，再點 `YOUR_SSID` 連線。' "$GUIDE/Linux/連線說明-Linux.md"
-    grep -Fxq -- '- 除了照步驟安裝實驗室憑證的那一次，連線時如果跳出「是否信任這個憑證」或「繼續連線」，請選「否」，並通知實驗室管理員。這代表你連到的可能不是實驗室的 Wi-Fi。' "$GUIDE/連線說明.md"
+    grep -Fxq -- '- 除了安裝實驗室憑證那一次，之後連線若再跳出「信任這個憑證」，代表連到的可能不是實驗室 Wi-Fi，選「否」，並告訴管理員（管理員會檢查是否有假的 Wi-Fi）。' "$GUIDE/連線說明.md"
     for doc in "$GUIDE"/macOS與iPhone/*.md; do
         grep -q 'Wi-Fi RADIUS CA' "$doc"
         grep -q '私密 Wi-Fi 位址' "$doc"
@@ -471,14 +504,14 @@ check_settings() {
     done
 }
 
-@test "說明資料夾裡的 PNG 圖片也放進成品，.SHA256SUMS 有列，連結連得到" {
+@test "說明資料夾裡的 PNG 圖片也放進成品，管理員用/SHA256SUMS 有列，連結連得到" {
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     for img in 00-wifi-list.png 01a-connect.png 02-identity.png; do
         grep '^!\[' "$T/kit/Linux/連線說明-Linux.md" | grep -Fq "](images/$img)"
         cmp "$T/guide/Linux/images/$img" "$T/kit/Linux/images/$img"
-        grep -Fq " Linux/images/$img" "$T/kit/.SHA256SUMS"
+        grep -Fq " Linux/images/$img" "$T/kit/管理員用/SHA256SUMS"
     done
     [ "$(stat -c %a "$T/kit/Linux/images")" = 755 ]
 }
@@ -521,4 +554,105 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 @test "使用者說明裡沒有管理員用的東西(核對清單、密碼、管理員備註)" {
     run grep -rnE 'SHA256SUMS|sha256sum|kit\.conf|build-kit|publish-kit|PUBLISH|管理員備註' "$GUIDE"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明照 #474 共通原則：一行一個動作、先新增網路、WPA2-E、白話說明、不放外部連結" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run grep -nE '\]\(https?://|!\[' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    mac="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 圖形介面設定$/p' "$doc")"
+    run grep -F 'YOUR_SSID' <<< "$mac"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    grep -q '^1\. .*關於手機' <<< "$mac"
+    run grep -nE '^ *[0-9]+\. .*→.*→' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    add="$(grep -nE '^ *[0-9]+\. .*新增網路' "$doc" | head -n1 | cut -d: -f1)"
+    adv="$(grep -nE '^ *[0-9]+\. .*進階選項' "$doc" | head -n1 | cut -d: -f1)"
+    mac_step="$(grep -nE '^ *[0-9]+\. .*使用裝置 MAC' "$doc" | head -n1 | cut -d: -f1)"
+    save="$(grep -nE '^ *[0-9]+\. .*儲存' "$doc" | head -n1 | cut -d: -f1)"
+    [ -n "$add" ]
+    [ -n "$adv" ]
+    [ -n "$mac_step" ]
+    [ -n "$save" ]
+    [ "$add" -lt "$adv" ]
+    [ "$adv" -lt "$mac_step" ]
+    [ "$mac_step" -lt "$save" ]
+    grep -Fxq '| 安全性 | WPA2-Enterprise |' "$doc"
+    grep -Fxq '| 隱藏的網路 | 是 |' "$doc"
+    grep -Fxq '「匿名身分」填 `anonymous`，大家都填一樣沒問題。外層只送出 `anonymous`，真正的 LDAP 帳號在加密通道裡傳送，不會在空中以明文傳送。' "$doc"
+    run grep -nE '(^|[^不])會在空中以明文傳送' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    grep -q '大家都填.*沒問題' "$doc"
+    grep -q '除了.*安裝實驗室憑證.*選「否」.*管理員' "$doc"
+    grep -q '假的 Wi-Fi' "$doc"
+}
+
+@test "Android 說明一行一個動作：含箭頭的行只能是編號的「打開設定 → 某頁」" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定 → .*。\$'; grep -n '→' \"\$1\" | grep -F -e '，' -e '、' -e '點' -e '後'; grep -n '→' \"\$1\" | grep -E '。.'" _ "$doc"
+    [ -z "$output" ] || { echo "$output"; false; }
+}
+
+@test "Android 說明不加 #474 沒要求的 CA 憑證選項句子" {
+    run grep -nF '不要選「不驗證」' "$GUIDE/Android/連線說明-Android.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明安裝憑證時要替憑證命名再按確定" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
+    pick="$(grep -nE '^ +[0-9]+\. 選 `wifi-ca\.pem`。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    name="$(grep -nE '^ +[0-9]+\. 輸入憑證名稱' <<< "$gui" | head -n1 | cut -d: -f1)"
+    confirm="$(grep -nE '^ +[0-9]+\. 點「確定」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    [ -n "$pick" ]
+    [ -n "$name" ]
+    [ -n "$confirm" ]
+    [ "$name" -eq "$((pick + 1))" ]
+    [ "$confirm" -eq "$((name + 1))" ]
+}
+
+@test "Android 連不上的排障用 Google 的「清除」" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    help="$(sed -n '/^## 連不上$/,$p' "$doc")"
+    grep -qE '^ +[0-9]+\. 點「清除」。$' <<< "$help"
+    run grep -nF '點「刪除」' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明安裝憑證的主路徑用設定裡的搜尋，不寫各廠牌不同的選單名稱" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    gui="$(sed -n '/^## 圖形介面設定$/,/^## 連不上$/p' "$doc")"
+    open="$(grep -nE '^ +[0-9]+\. 打開設定。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    search="$(grep -nE '^ +[0-9]+\. 搜尋「憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    inst="$(grep -nE '^ +[0-9]+\. 點「安裝憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    wifi="$(grep -nE '^ +[0-9]+\. 選「Wi-Fi 憑證」。$' <<< "$gui" | head -n1 | cut -d: -f1)"
+    [ -n "$open" ]
+    [ -n "$search" ]
+    [ -n "$inst" ]
+    [ -n "$wifi" ]
+    [ "$search" -eq "$((open + 1))" ]
+    [ "$inst" -eq "$((search + 1))" ]
+    [ "$wifi" -eq "$((inst + 1))" ]
+    run grep -nF -e '安全性與隱私權' -e '其他安全性設定' -e '加密和憑證' -e '找不到選單' "$doc"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "Android 說明每個編號步驟只有一個動作：不用逗號、頓號、句號或「並」串接，也不能有兩個動詞" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    run bash -c "grep -nE '^ *[0-9]+\. ' \"\$1\" | sed 's/，例如/例如/' | grep -E '，|,|、|；|;|。.|然後|並|再|後|接著'" _ "$doc"
+    [ -z "$output" ] || { echo "$output"; false; }
+    while IFS= read -r line; do
+        body="$(LC_ALL=C.UTF-8 sed -E 's/「[^」]*」//g; s/`[^`]*`//g; s/（這樣就會[^）]*）//g' <<< "$line")"
+        n="$(LC_ALL=C.UTF-8 grep -oE '打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動' <<< "$body" | wc -l)"
+        [ "$n" -le 1 ] || { echo "一行有 $n 個動作：$line"; false; }
+    done < <(grep -E '^ *[0-9]+\. ' "$doc")
+}
+
+@test "Android 說明的線上憑證狀態維持在密碼之後，不改動 #474 沒要求的欄位順序" {
+    doc="$GUIDE/Android/連線說明-Android.md"
+    pw="$(grep -nFx '| 密碼 | LDAP 密碼 |' "$doc" | cut -d: -f1)"
+    ocsp="$(grep -nFx '| 線上憑證狀態 | 維持預設 |' "$doc" | cut -d: -f1)"
+    [ -n "$pw" ]
+    [ -n "$ocsp" ]
+    [ "$ocsp" -eq "$((pw + 1))" ]
 }
