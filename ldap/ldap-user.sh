@@ -469,7 +469,9 @@ try:
     for block in rest:
         g = entry(block)
         cn = one(g, "cn")
-        require(re.fullmatch(r"\w(?:[\w. -]*[\w.-])?", cn) and cn.lower() not in seen)
+        if re.search(r'[\x00-\x1f()*\\,+"<>;=#]', cn):
+            sys.exit(f"錯誤:不支援的群組名稱:{cn}")
+        require(cn.lower() not in seen)
         require(one(g, "dn").lower() == f"cn={cn},{groups}".lower())
         require(b"posixgroup" in [v.lower() for v in g["objectclass"]])
         require(user.encode() in g["memberuid"])
@@ -502,18 +504,18 @@ do_restore() {
         todo+=("$g"); dns+=("$G_DN")
     done
     confirm "將還原 $u(uid $uidn),群組:${groups[*]:-無}"
-    ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組"
-    local QUERY_STATUS="帳號 $u 已還原，請確認群組"
-    for i in "${!todo[@]}"; do
-        g="${todo[$i]}"
-        ( member_change add "${dns[$i]}" "$g" "$u" ) || die "帳號 $u 已還原，未能加入群組 $g,請用 group-add --group \"$g\" --user $u 補加"
-    done
+    ld ldapadd < "$WORK/account" >/dev/null || die "還原帳號 $u 失敗，沒有修改群組。請先用 list 確認帳號在不在，已存在就用 group-add 補群組"
+    local QUERY_STATUS="帳號 $u 已還原，請確認群組" bad=""
+    for i in "${!todo[@]}"; do ( member_change add "${dns[$i]}" "${todo[$i]}" "$u" ) || true; done
     lookup_user "$u"
     [ -n "$U_DN" ] && [ "$U_UID" = "$u" ] && [ "$U_NUM" = "$uidn" ] || die "無法確認帳號 $u 已還原"
     for g in "${groups[@]}"; do
         lookup_group "$g" optional
-        [ -n "$G_DN" ] && in_list "$G_MEMBERS" "$u" || die "帳號 $u 已還原，但群組 $g 查不到成員 $u,請用 group-add 補加"
+        if [ -n "$G_DN" ] && in_list "$G_MEMBERS" "$u"; then continue; fi
+        if valid_group "$g"; then bad+=$'\n'"  group-add --group \"$g\" --user $u"
+        else bad+=$'\n'"  $g:到 NAS 網頁把 $u 加進群組"; fi
     done
+    [ -z "$bad" ] || die "帳號 $u 已還原，但以下群組沒有加入，請逐一補加:$bad"
     log "完成：已還原 $u(uid $uidn)。備份檔仍在 $BACKUP,含密碼雜湊，請妥善保管"
 }
 
