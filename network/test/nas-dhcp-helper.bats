@@ -143,7 +143,7 @@ res() { cat "$H/results/$1.res"; }
     [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
     python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"DELETE": [{"Device_name": "box-01", "IP_address": "192.0.2.45", "MAC_address": "02:00:00:00:01:45", "ifname": "eth0"}]}' "$T/log/setfile"
     [[ "$(res r1)" == *"status=ok"* ]]
-    ! grep -q box-01 "$T/nas/dhcpd_eth0.conf"
+    ! grep -q box-01 "$T/nas/dhcpd_eth0.conf" || false
     : > "$T/log/qs"
     req r2 "del node-01 02:00:00:00:01:01 192.0.2.22"
     runh
@@ -297,7 +297,7 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
     sleep 0.5
     grep -q '<133>.*nas-dhcp-helper.*add new-01 02:00:00:00:02:01 192.0.2.47.*ok' "$T/log/syslog"
     grep -q '<133>.*nas-dhcp-helper.*r2.*拒絕' "$T/log/syslog"
-    ! grep -q '<1[0-9]>\|<12[0-9]>\|<13[0-2]>' "$T/log/syslog"
+    ! grep -q '<1[0-9]>\|<12[0-9]>\|<13[0-2]>' "$T/log/syslog" || false
     ! grep -q 'a;b' "$T/log/syslog"
 }
 
@@ -324,7 +324,7 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
 @test "dhcp-helper:不在動態範圍的 IP 不能用 add_reserved_ip(QTS 會擋但回 0),要走 set_reserved_ips" {
     req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
     runh
-    ! grep -q add_reserved_ip "$T/log/qs"
+    ! grep -q add_reserved_ip "$T/log/qs" || false
     grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
 }
 
@@ -547,6 +547,7 @@ EOF
 
 lease_fixture() {
     mkconf
+    sed -i '/^range /a option domain-name-servers 192.0.2.2,192.0.2.3;' "$T/nas/dhcpd_eth0.conf"
     cat >> "$T/nas/nm_dhcpd.conf" <<'CFG'
 max_lease_time = 3600
 DNS_secondary = 192.0.2.3
@@ -573,11 +574,30 @@ CFG
     [[ "$(res same)" == *status=ok*沒有變更* ]]
     [ "$(wc -l < "$T/log/qs")" = 1 ]
     sed -i 's/^DNS_secondary.*/DNS_secondary =/' "$T/nas/nm_dhcpd.conf"
+    sed -i '/^option domain-name-servers/s/,192.0.2.3//' "$T/nas/dhcpd_eth0.conf"
     req high 'lease 604800'
     runh
     [[ "$(res high)" == *status=ok* ]]
     grep -q -- '--domain_name_servers 192.0.2.2 ' "$T/log/qs"
     [ "$(grep -Ec '^(default|max)-lease-time 604800;' "$T/nas/dhcpd_eth0.conf")" = 2 ]
+}
+
+@test "租期先寫入、host 區塊稍後才寫入仍會成功" {
+    lease_fixture
+    sed -i 's/^exec python3/python3/' "$T/bin/qs_util"
+    cat >> "$T/bin/qs_util" <<'EOF'
+conf="$T/nas/dhcpd_eth0.conf"
+sed -n '/^host /,$p' "$conf" > "$T/hosts"
+sed -i '/^host /,$d' "$conf"
+EOF
+    sleep() {
+        cat "$T/hosts" >> "$T/nas/dhcpd_eth0.conf"
+    }
+    export -f sleep
+    req delayed 'lease 600'
+    runh
+    [[ "$(res delayed)" == *status=ok* ]]
+    grep -q '^host ' "$T/nas/dhcpd_eth0.conf"
 }
 
 @test "拒絕租期格式、範圍與不安全的現有設定" {
@@ -621,4 +641,49 @@ CFG
     [ ! -e "$old" ]
     [ -d "$new" ]
     [ -f "$bad/nm_dhcpd.conf" ]
+}
+
+@test "租期讀回拒絕僅在 dhcpd 設定中變動的範圍、閘道、DNS 或保留內容" {
+    local round=0
+    for change in '/^range /s/150/151/' '/^range /a option routers 192.0.2.4;' '/^option domain-name-servers/s/2.3;/2.5;/' '/^hardware ethernet/s/01:01/01:02/'; do
+        lease_fixture
+        sed -i "$change" "$T/nas/dhcpd_eth0.conf"
+        ((++round))
+        req "drift$round" 'lease 600'
+        runh
+        [[ "$(res "drift$round")" == *status=error*"其他 DHCP 設定或保留被改到"* ]]
+    done
+}
+
+@test "租期拒絕以連字號開頭的檔名或網域，以及只有次要 DNS 的設定" {
+    for field in file_name domain_name DNS_primary; do
+        lease_fixture
+        value=-bad
+        [ "$field" != DNS_primary ] || value=
+        sed -i "s|^$field .*|$field = $value|" "$T/nas/nm_dhcpd.conf"
+        req invalid 'lease 600'
+        runh
+        [[ "$(res invalid)" == *status=error*"$field"* ]]
+    done
+    [ ! -s "$T/log/qs" ]
+}
+
+@test "自訂 dhcpd 設定檔名仍以安裝和清理流程接受的檔名備份" {
+    lease_fixture
+    mv "$T/nas/dhcpd_eth0.conf" "$T/nas/custom.conf"
+    sed -i 's/dhcpd_eth0.conf/custom.conf/' "$H/helper.conf" "$T/bin/ps"
+    ln "$T/nas/custom.conf" "$T/nas/dhcpd_eth0.conf"
+    cp "$T/nas/custom.conf" "$T/original"
+    req custom 'lease 600'
+    runh
+    [[ "$(res custom)" == *status=ok* ]]
+    cmp "$T/original" "$H"/work/backup-*/dhcpd_eth0.conf
+    [ "$(find "$H/work" -name custom.conf | wc -l)" = 0 ]
+}
+
+@test "假 qs_util 用單引號包裝參數，未配對的單引號會使解析失敗" {
+    run "$T/bin/qs_util" -M dhcp -A add_reserved_ip -I eth0 --device_name "node'01" \
+        --reserved_ip 192.0.2.151 --reserved_mac 02:00:00:00:01:51
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/nas/eth0.pid")" = 100 ]
 }

@@ -16,6 +16,7 @@ LDAP_PORT = os.environ.get("LDAP_PORT", "636")
 LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "")
 LDAP_BIND_USER = os.environ.get("LDAP_BIND_USER", "")
 TEMPLATE = os.environ.get("ZBX_TEMPLATE", "Linux by Prom")
+HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
 HISTORY = os.environ.get("ZBX_HISTORY", "7d")
 TRENDS = os.environ.get("ZBX_TRENDS", "365d")
 GROUP_PREFIX = "Nodes/"
@@ -40,7 +41,10 @@ GPU_MASTER_KEY = "gpu.exporter.metrics"
 EXTRA_TEMPLATE = "Node extras by Prom"
 SWAP_TOTAL = "last(//system.swap.total[node_exporter])"
 SWAP_FREE = "last(//system.swap.free[node_exporter])"
+NODE_TCP_KEY = "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"
 EXTRA_ITEMS = [{
+    "name": "Node exporter TCP", "key_": NODE_TCP_KEY, "type": "3", "value_type": "3", "delay": "1m",
+}, {
     "name": "Swap utilization", "key_": "system.swap.pused", "type": "15", "value_type": "0",
     "units": "%", "delay": "1m",
     "params": f"100*({SWAP_TOTAL}-{SWAP_FREE})/({SWAP_TOTAL}+({SWAP_TOTAL}=0))",
@@ -77,13 +81,13 @@ GPU_KINDS = {
     },
 }
 
-READONLY_ACTIONS = ["edit_dashboards"]
+READONLY_ACTIONS = []
 READONLY_UI = [
     "monitoring.dashboard",
-    "monitoring.problems",
     "monitoring.hosts",
     "monitoring.latest_data",
 ]
+READONLY_DENIED_WIDGETS = ["problems", "toptriggers"]
 ACTIONS = [
     "edit_dashboards",
     "edit_maps",
@@ -271,6 +275,21 @@ def sync_items(auth, tplid, wanted):
     return current
 
 
+def ensure_template_trigger(auth, tplid, desc, expression, priority, *old_names, tags=None):
+    params = {"description": desc, "expression": expression, "priority": priority}
+    if tags is not None:
+        params["tags"] = tags
+    for name in (desc, *old_names):
+        trig = call("trigger.get", {"output": ["triggerid"], "templateids": [tplid], "inherited": False,
+                                    "filter": {"description": name}}, auth)
+        if trig:
+            break
+    if trig:
+        call("trigger.update", dict(params, triggerid=trig[0]["triggerid"]), auth)
+    else:
+        call("trigger.create", params, auth)
+
+
 def ensure_gpu_templates(auth):
     group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
     if not group:
@@ -316,7 +335,8 @@ def ensure_extra_template(auth):
     group = call("templategroup.get", {"output": ["groupid"], "filter": {"name": TEMPLATE_GROUP}}, auth)
     if not group:
         die(f"template group {TEMPLATE_GROUP} not found")
-    found = call("template.get", {"output": ["templateid"], "filter": {"host": EXTRA_TEMPLATE}}, auth)
+    found = call("template.get", {"output": ["templateid"], "selectMacros": ["macro"],
+                                  "filter": {"host": EXTRA_TEMPLATE}}, auth)
     if found:
         tplid = found[0]["templateid"]
     else:
@@ -325,11 +345,16 @@ def ensure_extra_template(auth):
             "description": "Items calculated from Linux by Prom, managed by zabbix-setup.",
         }, auth)["templateids"][0]
         log(f"template created: {EXTRA_TEMPLATE}")
+    if not found or not any(m["macro"] == "{$NODE_EXPORTER_PORT}" for m in found[0]["macros"]):
+        call("usermacro.create", {"hostid": tplid, "macro": "{$NODE_EXPORTER_PORT}", "value": "9100"}, auth)
     keys = {i["key_"] for i in EXTRA_ITEMS}
     ids = sync_items(auth, tplid, EXTRA_ITEMS)
     stale = [i for k, i in ids.items() if k not in keys]
     if stale:
         call("item.delete", stale, auth)
+    ensure_template_trigger(auth, tplid, "Host down: no response for 3 checks",
+                            f'count(/{EXTRA_TEMPLATE}/{NODE_TCP_KEY},#3,"eq",0)=3', "4",
+                            "Host down: no response for 3m", tags=[HOST_DOWN_TAG])
     return tplid
 
 
@@ -634,12 +659,9 @@ def widget_fields(groupids, cols=OVERVIEW_COLUMNS):
 
 
 def dashboard_pages(groupids, cols=OVERVIEW_COLUMNS):
-    problems = [{"type": "2", "name": f"groupids.{i}", "value": g} for i, g in enumerate(groupids)]
     return [{"widgets": [
         {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
          "fields": widget_fields(groupids, cols)},
-        {"type": "problems", "name": "Problems", "x": "0", "y": "8", "width": "72", "height": "5",
-         "fields": problems},
     ]}]
 
 
@@ -681,8 +703,11 @@ def main():
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth), ensure_extra_template(auth))
     all_ui = ui_names(auth, USER_ROLE_ID)
-    roleid = ensure_role(auth, READONLY_ROLE, "1",
-                         role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS))
+    rules = role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS)
+    modules = call("module.get", {"output": ["moduleid", "id"]}, auth)
+    rules["modules"] = [{"moduleid": m["moduleid"], "status": "0"} for m in modules
+                        if m["id"] in READONLY_DENIED_WIDGETS]
+    roleid = ensure_role(auth, READONLY_ROLE, "1", rules)
     mappings = []
     usrgrpids = {}
     for e in entries:
@@ -707,7 +732,7 @@ def main():
         "ldap_auth_enabled": "1",
         "ldap_userdirectoryid": dirid,
         "ldap_jit_status": "1",
-        "jit_provision_interval": "1h",
+        "jit_provision_interval": "1d",
         "disabled_usrgrpid": disabled[0]["usrgrpid"],
         "authentication_type": "1",
     }, auth)

@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
@@ -144,29 +145,139 @@ class Phase(unittest.TestCase):
             r.install(self.conf, False)
             self.assertIn("SuccessExitStatus=75", (self.tmp/"corp-routes.service").read_text())
 
+    def router(self, rows):
+        server = HTTPServer(("127.0.0.1", 0), Router)
+        server.rows = [dict(Name=n) for n in rows]
+        server.deleted, server.key, server.done = [], 1, False
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32)
+        self.cfg["GW"] = "http://127.0.0.1:" + str(server.server_port)
+        return server
+
+    def test_sync_removed_while_waiting(self):
+        script = self.tmp/"corp_routes.py"
+        script.touch()
+        with patch.multiple(r, __file__=str(script), CONF=self.conf, LOCK=self.tmp/"lock", STATE=self.tmp/"state", METRIC=self.tmp/"metric"), \
+                patch.object(r.os, "geteuid", return_value=0), patch.object(r.sys, "argv", ["corp_routes.py", "sync"]), \
+                patch.object(r.fcntl, "flock", side_effect=lambda *_: script.unlink()), patch.object(r, "sync") as sync:
+            with self.assertRaises(SystemExit) as error:
+                r.main()
+            self.assertTrue(error.exception.code)
+            sync.assert_not_called()
+            self.assertFalse(r.STATE.exists())
+            self.assertFalse(r.METRIC.exists())
+
+    def uninstall(self, side_effect=None):
+        names = ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric")
+        with patch.multiple(r, SYSTEM=self.tmp, ROOT=self.tmp, CONF=self.tmp/"conf", LOCK=self.tmp/"lock", STATE=self.tmp/"state", METRIC=self.tmp/"metric"), \
+                patch.object(r, "config", return_value=self.cfg), patch.object(r, "secret", return_value="test"), patch.object(r, "log"), \
+                patch.object(r.os, "geteuid", return_value=0), patch.object(r.sys, "argv", ["corp_routes.py", "uninstall"]), patch("subprocess.run") as run:
+            run.side_effect = side_effect
+            try:
+                r.main()
+            finally:
+                self.left = [n for n in names if (self.tmp/n).exists()]
+        return [call.args[0] for call in run.call_args_list]
+
+    def test_uninstall_reload_failure_then_rerun(self):
+        self.router([])
+        for name in ("corp_routes.py", "corp-routes.timer", "corp-routes.service"):
+            (self.tmp/name).touch()
+        with self.assertRaises(OSError):
+            self.uninstall([None, None, OSError()])
+        self.assertEqual(self.left, ["corp_routes.py"])
+        self.assertEqual(self.uninstall(), [["systemctl", "daemon-reload"]])
+        self.assertEqual(self.left, [])
+
+    def test_uninstall_signature_mismatch(self):
+        names = ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric")
+        for name in names:
+            (self.tmp/name).touch()
+        for key in ("GW", "ROUTE_PREFIX"):
+            old = self.cfg | {key: "old"}
+            signature = [old["GW"], old["JUMP"], old["ROUTE_PREFIX"], []]
+            (self.tmp/"state").write_text(json.dumps(dict(signature=signature)))
+            run = Mock()
+            with self.subTest(key=key), patch.object(r, "Router") as router:
+                with self.assertRaisesRegex(SystemExit, "先改回原設定"):
+                    self.uninstall(run)
+                run.assert_not_called()
+                router.assert_not_called()
+                self.assertEqual(self.left, list(names))
+
+    def test_uninstall_after_sync(self):
+        server = self.router(["corp-old", "other", "corp-old2"])
+        for name in ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric"):
+            (self.tmp/name).write_text("{}")
+        signature = [self.cfg["GW"], "old", self.cfg["ROUTE_PREFIX"], ["old"]]
+        (self.tmp/"state").write_text(json.dumps(dict(signature=signature)))
+        calls = self.uninstall()
+        self.assertEqual([row["Name"] for row in server.rows], ["other"])
+        self.assertTrue(server.done)
+        self.assertEqual(self.left, [])
+        self.assertIn("disable", calls[0])
+        self.assertIn("daemon-reload", calls[-1])
+
+    def test_uninstall_router_down_then_rerun(self):
+        names = ("corp_routes.py", "corp-routes.timer", "corp-routes.service", "state", "metric")
+        self.cfg.update(ROUTER_CACERT="", ROUTER_FPR="ab"*32, GW="http://127.0.0.1:9")
+        for name in names:
+            (self.tmp/name).write_text("{}")
+        with self.assertRaises(Exception):
+            self.uninstall()
+        self.assertEqual(self.left, list(names))
+        server = self.router(["corp-old", "other"])
+        calls = self.uninstall()
+        self.assertEqual(calls, [["systemctl", "disable", "--now", "corp-routes.timer"],
+                                 ["systemctl", "stop", "corp-routes.service"], ["systemctl", "daemon-reload"]])
+        self.assertEqual([row["Name"] for row in server.rows], ["other"])
+        self.assertEqual(self.left, [])
+
+    def test_uninstall_idempotent(self):
+        server = self.router(["other"])
+        calls = self.uninstall()
+        self.assertEqual([row["Name"] for row in server.rows], ["other"])
+        self.assertEqual(self.left, [])
+        self.assertEqual(calls, [["systemctl", "daemon-reload"]])
+
     def logger_call(self, level, message):
         return call(["logger", "-t", "corp-routes", "-p", f"daemon.{level}", message], check=True)
 
     def check_sequence(self, steps):
         expected = []
-        with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync") as sync, patch("subprocess.run") as run:
-            for threshold, count, level in steps:
+        with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync") as sync, patch("subprocess.run") as run, patch("time.time") as clock:
+            since = None
+            for minute, (threshold, count, level) in enumerate(steps):
+                now = datetime(2026, 1, 2, 3, 4) + timedelta(minutes=minute)
+                if since is None:
+                    since = now
+                clock.return_value = now.timestamp()
                 self.cfg["FAIL_ALERT"] = str(threshold)
                 sync.side_effect = ValueError if count else None
                 if count:
                     with self.assertRaises(r.SyncFailure):
                         r.track(self.cfg)
-                    expected.append(self.logger_call(level, f"路由同步連續失敗 {count} 次"))
+                    self.assertEqual(json.loads(r.STATE.read_text())["since"], int(since.timestamp()))
+                    message = f"路由同步連續失敗 {count} 次"
+                    if level == "err":
+                        message = f"Corp routes sync failing: {count} failures in a row since {since:%Y-%m-%d %H:%M}."
                 else:
                     r.track(self.cfg)
-                    if level:
-                        expected.append(self.logger_call(level, "路由同步已恢復"))
+                    self.assertNotIn("since", json.loads(r.STATE.read_text()))
+                    message = "路由同步已恢復"
+                    if level == "err":
+                        message = f"Corp routes sync recovered at {now:%Y-%m-%d %H:%M} (failing since {since:%Y-%m-%d %H:%M})."
+                    since = None
+                if level:
+                    expected.append(self.logger_call(level, message))
                 self.assertIn(f"corp_routes_consecutive_failures {count}\n", r.METRIC.read_text())
                 self.assertEqual(run.call_args_list, expected)
 
     def test_failure(self):
         self.check_sequence([(2, 1, "info"), (2, 2, "err"), (2, 3, "info"),
-                             (2, 0, "info"), (2, 1, "info"), (2, 2, "err")])
+                             (2, 0, "err"), (2, 0, None), (2, 1, "info"), (2, 2, "err")])
 
     def test_quiet_success(self):
         self.check_sequence([(2, 0, None), (2, 0, None)])
@@ -183,8 +294,9 @@ class Phase(unittest.TestCase):
     def test_corrupt_state(self):
         bad_numbers = (-1, True, 1.5, "1", None)
         invalid = ["{", "[]", "{}", '{"failures": 0, "alerted": true}']
-        for key in ("failures", "count", "success"):
+        for key in ("failures", "count", "success", "since"):
             invalid.extend(json.dumps({"failures": 1, key: value}) for value in bad_numbers)
+        invalid.append(json.dumps(dict(failures=1, since=10**30)))
         invalid.extend(json.dumps(dict(failures=1, alerted=value)) for value in (0, 1, "false", None))
         ip = "192.0.2.1"
         for seen in (None, [], {"invalid": {"last": 1}}, {"::1": {"last": 1}}, {ip: []}, {ip: {}}):
@@ -213,13 +325,14 @@ class Phase(unittest.TestCase):
         self.cfg["FAIL_ALERT"] = "2"
         with patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync", side_effect=ValueError), patch("subprocess.run") as run:
             r.STATE.write_text('{"failures": 0, "alerted": true}')
-            for _ in range(2):
-                with self.assertRaises(r.SyncFailure):
-                    r.track(self.cfg)
+            with patch("time.time", return_value=datetime(2026, 1, 2, 3, 4).timestamp()):
+                for _ in range(2):
+                    with self.assertRaises(r.SyncFailure):
+                        r.track(self.cfg)
             self.assertEqual(run.call_args_list, [
                 self.logger_call("warning", "狀態檔損毀已重建"),
                 self.logger_call("info", "路由同步連續失敗 1 次"),
-                self.logger_call("err", "路由同步連續失敗 2 次"),
+                self.logger_call("err", "Corp routes sync failing: 2 failures in a row since 2026-01-02 03:04."),
             ])
 
     def test_legacy_state(self):
@@ -227,6 +340,38 @@ class Phase(unittest.TestCase):
         state.write_text('{"failures": 5}')
         self.check_sequence([(2, 6, "err")])
         self.assertIs(json.loads(state.read_text())["alerted"], True)
+
+    def test_legacy_alerted_recovery(self):
+        state = self.tmp/"state"
+        state.write_text('{"failures": 5, "alerted": true, "count": 7}')
+        self.check_sequence([(5, 0, "err"), (5, 0, None)])
+        self.assertEqual(json.loads(state.read_text()), dict(failures=0, alerted=False, count=7))
+
+    def test_alert_waits_until_state_is_saved(self):
+        now = datetime(2026, 1, 2, 3, 15).timestamp()
+        since = int(datetime(2026, 1, 2, 3, 4).timestamp())
+        cases = (
+            (dict(failures=4, alerted=False, since=since), ValueError, r.SyncFailure,
+             "Corp routes sync failing: 5 failures in a row since 2026-01-02 03:04."),
+            (dict(failures=5, alerted=True, since=since), None, None,
+             "Corp routes sync recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."),
+        )
+        self.cfg["FAIL_ALERT"] = "5"
+        for state, failure, raised, message in cases:
+            with self.subTest(message=message), patch.multiple(r, STATE=self.tmp/"state", METRIC=self.tmp/"metric"), patch.object(r, "sync", side_effect=failure), patch("subprocess.run") as run, patch("time.time", return_value=now):
+                r.STATE.write_text(json.dumps(state))
+                with patch("os.replace", side_effect=OSError):
+                    for _ in range(3):
+                        with self.assertRaises(OSError):
+                            r.track(self.cfg)
+                run.assert_not_called()
+                for _ in range(2):
+                    if raised:
+                        with self.assertRaises(raised):
+                            r.track(self.cfg)
+                    else:
+                        r.track(self.cfg)
+                self.assertEqual([c for c in run.call_args_list if c.args[0][4] == "daemon.err"], [self.logger_call("err", message)])
 
     def test_write_order(self):
         path = self.tmp/"state"

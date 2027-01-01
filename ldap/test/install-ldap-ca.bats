@@ -75,13 +75,13 @@ unchanged() { cmp /etc/sssd/sssd.conf "$T/sssd.orig" && cmp /etc/ldap/ldap.conf 
     [ "$status" -eq 0 ]
     cmp "$T/ca/ca.pem" "$DEST"
     [ "$(stat -c '%a %U' "$DEST")" = "644 root" ]
-    ! calls | grep -q '^update-ca-certificates'
+    ! calls | grep -q '^update-ca-certificates' || false
     [ "$(val ldap_tls_reqcert)" = hard ]
     [ "$(val ldap_tls_cacert)" = "$DEST" ]
     [ "$(val offline_credentials_expiration)" = 30 ]
     [ "$(val simple_allow_groups)" = grp-a,grp-b ]
     [ "$(grep -c '^ldap_tls_' /etc/sssd/sssd.conf)" -eq 2 ]
-    ! grep -q 'allow = encrypted' /etc/sssd/sssd.conf
+    ! grep -q 'allow = encrypted' /etc/sssd/sssd.conf || false
     [ "$(stat -c %a /etc/sssd/sssd.conf)" = 600 ]
     ls /var/lib/install-ldap-ca/backup-*/_etc_sssd_sssd.conf >/dev/null
     calls | grep -q '^sss_cache -E'
@@ -273,7 +273,7 @@ unchanged() { cmp /etc/sssd/sssd.conf "$T/sssd.orig" && cmp /etc/ldap/ldap.conf 
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(val ldap_tls_reqcert)" = allow ]
-    ! grep -q '^ldap_tls_cacert' /etc/sssd/sssd.conf
+    ! grep -q '^ldap_tls_cacert' /etc/sssd/sssd.conf || false
     cmp /etc/ldap/ldap.conf "$T/ldap.orig"
     [ ! -e "$DEST" ]
     [ "$(val offline_credentials_expiration)" = 30 ]

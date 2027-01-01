@@ -34,6 +34,14 @@ write_team() {
 YML
 }
 
+@test "網頁每天更新一次 LDAP 權限作為備援" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q "updates=find('authentication.update')
+assert updates[-1]['jit_provision_interval']=='1d', updates"
+}
+
 @test "LDAP_PORT 改成 10636 仍用 LDAPS,不開 StartTLS" {
     write_team
     export LDAP_PORT=10636
@@ -67,6 +75,82 @@ m=[x for x in find('userdirectory.create')[0]['provision_groups'] if x['name']==
 assert m and m[0]['user_groups']==[{'usrgrpid': d['usergroups']['LDAP team']}], m"
 }
 
+@test "一般使用者的唯讀角色關閉 Monitoring → Problems" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+ui={u['name']:u['status'] for u in rules['ui']}
+assert ui['monitoring.problems']=='0', ui
+for name in ('monitoring.dashboard','monitoring.hosts','monitoring.latest_data'):
+    assert ui[name]=='1', ui"
+}
+
+@test "一般使用者的唯讀角色只停用 Problems、Top triggers 區塊,其他照舊" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+mods={m['moduleid']:m['status'] for m in rules['modules']}
+for mid in ('1','7'):
+    assert mods.get(mid)=='0', mods
+for mid in ('2','3','4','5','6','8','9','10','11','12','13','14','15','16','17','18'):
+    assert mods.get(mid,'1')=='1', mods
+assert rules['modules.default_access']=='1', rules"
+}
+
+@test "一般使用者的唯讀角色不能建立或編輯儀表板" {
+    write_team
+    run_setup
+    q "rules=find('role.create', name='Read-only user')[0]['rules']
+acts={a['name']:a['status'] for a in rules['actions']}
+assert acts.get('edit_dashboards')=='0', acts
+assert rules['actions.default_access']=='0', rules"
+}
+
+@test "唯讀角色已存在時更新也關閉 edit_dashboards" {
+    write_team
+    export FAKE_ROLES='{"Read-only user": "50"}'
+    run_setup
+    q "rules=find('role.update', roleid='50')[0]['rules']
+acts={a['name']:a['status'] for a in rules['actions']}
+assert acts.get('edit_dashboards')=='0', acts"
+}
+
+@test "共用儀表板沒有任何會顯示 problem 的元素" {
+    write_team
+    run_setup
+    q "denied={'problems','problemsbysv','problemhosts','trigover','toptriggers','hostcard','hostnavigator','itemnavigator','topitems','itemcard','geomap','navtree','map'}
+boards=find('dashboard.create')+find('dashboard.update')
+assert boards, calls
+for b in boards:
+    for p in b['pages']:
+        for w in p['widgets']:
+            assert w['type'] not in denied, w
+            if w['type']=='svggraph':
+                assert not [f for f in w['fields'] if f['name']=='show_problems' and str(f['value'])!='0'], w"
+}
+
+@test "唯讀角色已存在時更新也只停用 Problems、Top triggers 區塊" {
+    write_team
+    export FAKE_ROLES='{"Read-only user": "50"}'
+    run_setup
+    q "assert not find('role.create', name='Read-only user')
+rules=find('role.update', roleid='50')[0]['rules']
+mods={m['moduleid']:m['status'] for m in rules['modules']}
+for mid in ('1','7'):
+    assert mods.get(mid)=='0', mods
+for mid in ('2','3','4','5','6','8','9','10','11','12','13','14','15','16','17','18'):
+    assert mods.get(mid,'1')=='1', mods"
+}
+
+@test "管理員仍對應 Super admin 角色,不改內建角色" {
+    write_team
+    run_setup
+    q "m=[x for x in find('userdirectory.create')[0]['provision_groups'] if x['name']=='lab-admins']
+assert m and m[0]['roleid']=='3', m
+for role in find('role.update')+find('role.create'):
+    assert role.get('roleid')!='3' and role.get('name') not in ('Super admin','Super admin role'), role"
+}
+
 @test "dashboard 欄位建立該群組專屬、只分享唯讀給該 user group 的儀表板" {
     write_team
     run_setup
@@ -77,7 +161,7 @@ b=ds[0]
 assert b['private']=='1' and b['users']==[], b
 assert b['userGroups']==[{'usrgrpid': d['usergroups']['LDAP team'], 'permission': '2'}], b['userGroups']
 ws=b['pages'][0]['widgets']
-assert {w['type'] for w in ws}=={'tophosts','problems'}, ws
+assert {w['type'] for w in ws}=={'tophosts'}, ws
 for w in ws:
     assert fields(w, 'groupids.')==[g['Nodes/team']], w['fields']
 top=[w for w in ws if w['type']=='tophosts'][0]
@@ -107,7 +191,9 @@ assert len(u)==1 and u[0]['userGroups']==[{'usrgrpid': d['usergroups']['LDAP tea
     run_setup
     q "g=d['groups']
 b=find('dashboard.update', dashboardid='1')[0]
-for w in b['pages'][0]['widgets']:
+ws=b['pages'][0]['widgets']
+assert {w['type'] for w in ws}=={'tophosts'}, ws
+for w in ws:
     assert sorted(fields(w, 'groupids.'))==sorted([g['Nodes/lab'], g['Nodes/team']]), w['fields']"
 }
 
@@ -142,4 +228,72 @@ assert u['hostgroup_rights']==[], u"
 @test "zabbix 的測試檔沒有註解" {
     found="$(grep -nE '(^|[[:space:]])#([[:space:]]|$)' /repo/monitor/test/zabbix-fake.py /repo/monitor/zabbix/zabbix-setup.py || true)"
     [ -z "$found" ] || { echo "$found"; false; }
+}
+
+@test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'items=find("item.create", hostid="11", key_="net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]")
+assert len(items)==1, items
+item=items[0]
+assert item["name"]=="Node exporter TCP" and int(item["type"])==3 and item["delay"]=="1m", item'
+}
+
+@test "Node extras by Prom 預設 NODE_EXPORTER_PORT 為 9100" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'macros=[m for t in find("template.update", templateid="11") for m in t.get("macros", [])]
+macros+=find("usermacro.create", hostid="11")
+assert [m["value"] for m in macros if m["macro"]=="{$NODE_EXPORTER_PORT}"]==["9100"], macros'
+}
+
+check_host_down_trigger() {
+    q "triggers=$1
+assert len(triggers)==1, triggers
+t=triggers[0]
+assert t['tags']==[{'tag':'lab-mail','value':'host-down'}], t
+assert t['description']=='Host down: no response for 3 checks' and int(t['priority'])==4, t
+assert t['expression']=='count(/Node extras by Prom/net.tcp.service[tcp,{\$NODE_EXPORTER_HOST},{\$NODE_EXPORTER_PORT}],#3,\"eq\",0)=3', t"
+}
+
+@test "Node extras by Prom 連續 3 次無回應建立 High 的 Host down trigger" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    check_host_down_trigger "find('trigger.create', description='Host down: no response for 3 checks')"
+}
+
+@test "Host down 只在最近 3 筆檢查都失敗時觸發" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'import re
+triggers = find("trigger.create") + find("trigger.update")
+expr, = [t["expression"] for t in triggers if t["description"] == "Host down: no response for 3 checks"]
+match = re.fullmatch(r"count\(.+,#(\d+),\"eq\",(\d+)\)=(\d+)", expr)
+assert match, expr
+size, value, threshold = map(int, match.groups())
+def fired(history):
+    return history[-size:].count(value) == threshold
+assert not fired([0]) and not fired([0, 0])
+assert fired([0, 0, 0]) and fired([1, 0, 0, 0])
+assert not fired([0, 1, 0])'
+}
+
+@test "重跑沿用範本自訂 port 並更新原本的 TCP item 和 Host down trigger" {
+    write_team
+    export FAKE_HOST_DOWN=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q 'for t in find("template.update", templateid="11"):
+    if "macros" in t:
+        assert any(m["macro"]=="{$NODE_EXPORTER_PORT}" and m["value"]=="9200" for m in t["macros"]), t
+assert not find("usermacro.create", hostid="11", macro="{$NODE_EXPORTER_PORT}")
+assert not find("usermacro.update", hostmacroid="81") and not find("usermacro.delete")
+assert not find("item.delete") and not find("item.create", hostid="11", name="Node exporter TCP")
+assert len(find("item.update", itemid="82", name="Node exporter TCP", delay="1m"))==1
+assert not any(t["description"].startswith("Host down:") for t in find("trigger.create"))'
+    check_host_down_trigger "find('trigger.update', triggerid='83')"
 }

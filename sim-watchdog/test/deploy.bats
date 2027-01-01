@@ -3,6 +3,7 @@
 setup() {
     S="$(mktemp -d)"
     export S PATH="$S/bin:$PATH"
+    export SW_PATH="$PATH"
     deploy="$BATS_TEST_DIRNAME/../deploy.sh"
     cron="$S/etc/config/crontab"
     target="$S/install"
@@ -28,12 +29,12 @@ set -eu
 remote=${!#}
 [[ $remote == 'bash -s -- '* ]] || exit 1
 read -ra args <<< "${remote#bash -s -- }"
+touch "$S/stdin"
 sed "
     s@/etc/config@$S/etc/config@g
     s@/share/nas-backup@$S/share/nas-backup@g
     s@/usr/bin/crontab@$S/bin/crontab@g
-" > "$S/stdin"
-exec bash -s -- "${args[@]}" < "$S/stdin"
+" | bash -s -- "${args[@]}"
 EOF
     cat > "$S/bin/sudo" <<'EOF'
 #!/bin/bash
@@ -50,6 +51,27 @@ EOF
 #!/bin/bash
 cp "$1" "$S/loaded"
 EOF
+    cat > "$S/bin/curl" <<'EOF'
+#!/bin/bash
+set -eu
+echo "$*" >> "$S/curl.log"
+case ${!#} in
+    */UserLogin)
+        body=$(cat)
+        if [[ -f $S/input ]]; then
+            encoded=$(head -n 1 "$S/input" | tr -d '\n' | base64)
+            [[ $body == *"\"Input_Passwd\":\"$encoded\""* ]] || exit 1
+        fi
+        if [[ -f $S/reject ]]; then
+            printf '{"result":"%s"}\n401' "$(<"$S/reject")"
+        else
+            printf '{"sessionkey":"42"}\n200'
+        fi ;;
+    */UserLogout?sessionkey=42)
+        if [[ -e $S/race ]]; then echo existing > "$S/router-password"; fi ;;
+    *) exit 1 ;;
+esac
+EOF
     chmod +x "$S"/bin/*
 }
 
@@ -61,7 +83,7 @@ deploy_action() {
     if [ "$action" != check ]; then
         set -- --password-file "$S/pw" "$@"
     fi
-    run bash "$deploy" "$action" --nas nas --conf "$S/conf" "$@"
+    run setsid -w bash "$deploy" "$action" --nas nas --conf "$S/conf" "$@"
     echo "$output"
     [ -f "$deploy" ]
 }
@@ -159,4 +181,149 @@ deploy_action() {
     [ "$status" -eq 1 ]
     [[ $output == *NG* ]]
     [ ! -e "$S/sudo.log" ]
+}
+
+@test "從零互動安裝，拒絕不安全的答案並採用範例預設值" {
+    rm "$S/conf" "$S/router-password"
+    cp "$deploy" "$BATS_TEST_DIRNAME/../sim-watchdog.sh" "$S/"
+    sed -e "s|^INSTALL_DIR=.*|INSTALL_DIR=$target|" \
+        -e "s|^ROUTER_PASSWORD_FILE=.*|ROUTER_PASSWORD_FILE=$S/vault/password|" \
+        -e "s|^OUTAGE_DIR=.*|OUTAGE_DIR=$outage|" \
+        "$BATS_TEST_DIRNAME/../sim-watchdog.conf.example" > "$S/sim-watchdog.conf.example"
+    printf '%s\n' '/bad/../dir' '' 'https://bad/' https://192.0.02.1 'https://router:443' 'a;id' operator \
+        '$(id)' '192.0.2.8 192.0.2.9' localhost 127.2.3.4 ::1 0.0.0.0 192.0.2.7 "$(<"$S/pw")" 'router secret' > "$S/answers"
+    run script -E never -qec 'bash "$S/deploy.sh" install --nas nas --conf "$S/conf"' /dev/null < "$S/answers"
+    [ "$status" -eq 0 ]
+    [[ $output == *"$S/conf"*'check --nas nas'* ]]
+    [[ $output != *'router secret'* ]]
+    [ "$(stat -c %a "$S/conf")" = 600 ]
+    sed -e 's|^ROUTER_URL=.*|ROUTER_URL=https://router:443|' \
+        -e 's|^ROUTER_USER=.*|ROUTER_USER=operator|' \
+        -e 's|^PING_TARGETS=.*|PING_TARGETS="192.0.2.8 192.0.2.9"|' \
+        -e 's|^SYSLOG_HOST=.*|SYSLOG_HOST=192.0.2.7|' "$S/sim-watchdog.conf.example" | cmp - "$S/conf"
+    cmp "$S/conf" "$target/sim-watchdog.conf"
+    [ "$(cat "$S/vault/password")" = 'router secret' ]
+    [ "$(stat -c %a "$S/vault")" = 700 ]
+    [ "$(stat -c %a "$S/vault/password")" = 600 ]
+    [ "$(grep -c UserLogin "$S/curl.log")" -eq 1 ]
+    grep -F UserLogout "$S/curl.log"
+    cmp "$cron" "$S/loaded"
+}
+
+@test "沒有終端機與設定檔時不連 NAS" {
+    rm "$S/conf"
+    deploy_action install
+    [ "$status" -ne 0 ]
+    [[ $output == *設定檔* ]]
+    [ ! -e "$S/stdin" ]
+}
+
+@test "沿用既有設定與密碼檔，重跑與只改簡訊間隔不登入，改帳號才再登入" {
+    stat -c %i "$S/conf" "$S/router-password" > "$S/inodes"
+    cp "$S/conf" "$S/local"
+    for _ in 1 2; do
+        deploy_action install --router-password-file "$S/pw"
+        [ "$status" -eq 0 ]
+        [[ $output == *"已存在，沿用 NAS 上的密碼檔"* ]]
+        stat -c %i "$S/conf" "$S/router-password" | cmp - "$S/inodes"
+        cmp "$S/local" "$S/conf"
+        grep -Fx dummy "$S/router-password"
+    done
+    echo SMS_INTERVAL=20 >> "$S/conf"
+    deploy_action install
+    [ "$status" -eq 0 ]
+    [ "$(grep -c UserLogin "$S/curl.log")" -eq 1 ]
+    sed -i 's/^ROUTER_USER=.*/ROUTER_USER=new/' "$S/conf"
+    deploy_action install
+    [ "$status" -eq 0 ]
+    [ "$(grep -c UserLogin "$S/curl.log")" -eq 2 ]
+}
+
+@test "兩組密碼保留特殊字元且不出現在輸出或參數" {
+    rm "$S/router-password"
+    printf '%s\n' "  nas'\"\$\\%  " > "$S/pw"
+    printf '%s\n' "  router'\"\$\\%  " ignored > "$S/input"
+    chmod 400 "$S/input"
+    deploy_action install --router-password-file "$S/input"
+    [ "$status" -eq 0 ]
+    head -n 1 "$S/input" | cmp - "$S/router-password"
+    for file in "$S/pw" "$S/router-password"; do
+        value=$(cat "$file")
+        encoded=$(printf %s "$value" | base64)
+        [[ $output != *"$value"* && $output != *"$encoded"* ]]
+        ! grep -F -e "$value" -e "$encoded" "$S/sudo.log" "$S/curl.log" || false
+    done
+    check_cleanup
+}
+
+check_cleanup() {
+    local cookies
+    cookies=$(awk '/UserLogin/ {for(i=1;i<=NF;i++) if($i=="-c") print $(i+1)}' "$S/curl.log")
+    [ -n "$cookies" ]
+    [ ! -e "${cookies%/*}" ]
+    [ ! -e "${cookies%/*/*}" ]
+}
+
+@test "帳密錯、鎖定、忙碌或其他拒絕只登入一次且不安裝" {
+    rm "$S/router-password"
+    for reason in 'Invalid Username or Password' 'Locked User' 'Duplicated login' unknown; do
+        echo "$reason" > "$S/reject"
+        : > "$S/curl.log"
+        deploy_action install --router-password-file "$S/pw"
+        [ "$status" -ne 0 ]
+        case $reason in
+            Invalid*) [[ $output == *帳密錯* ]] ;;
+            Locked*) [[ $output == *鎖定* ]] ;;
+            Duplicated*) [[ $output == *忙碌* ]] ;;
+            unknown) [[ $output == *拒絕* ]] ;;
+        esac
+        [ "$(grep -c UserLogin "$S/curl.log")" -eq 1 ]
+        check_cleanup
+        cmp "$S/original" "$cron"
+        [ ! -e "$S/loaded" ]
+        [ ! -e "$target" ]
+        [ ! -e "$S/router-password" ]
+        [ -z "$(ls -A "$S/share/nas-backup")" ]
+    done
+}
+
+@test "NAS 密碼錯只驗證一次且不問路由器密碼" {
+    rm "$S/router-password"
+    echo wrong > "$S/wrong"
+    chmod 600 "$S/wrong"
+    run setsid -w bash "$deploy" install --nas nas --conf "$S/conf" --password-file "$S/wrong"
+    [ "$status" -ne 0 ]
+    [[ $output != *路由器* ]]
+    [ "$(grep -c '^-S ' "$S/sudo.log")" -eq 1 ]
+    [ ! -e "$S/curl.log" ]
+    [ ! -e "$target" ]
+    cmp "$S/original" "$cron"
+}
+
+@test "登入期間出現密碼檔時停止且不覆蓋" {
+    rm "$S/router-password"
+    touch "$S/race"
+    deploy_action install --router-password-file "$S/pw"
+    [ "$status" -ne 0 ]
+    grep -Fx existing "$S/router-password"
+    [ ! -e "$target" ]
+    cmp "$S/original" "$cron"
+    [ -z "$(find "$S" -name 'router-password.*')" ]
+    check_cleanup
+}
+
+@test "路由器密碼檔僅安裝可指定，權限過寬時拒絕" {
+    for action in check remove; do
+        deploy_action "$action" --router-password-file "$S/pw"
+        [ "$status" -ne 0 ]
+        [ ! -e "$S/stdin" ]
+    done
+    rm "$S/router-password"
+    echo dummy > "$S/input"
+    chmod 644 "$S/input"
+    deploy_action install --router-password-file "$S/input"
+    [ "$status" -ne 0 ]
+    [ ! -e "$S/curl.log" ]
+    [ ! -e "$target" ]
+    cmp "$S/original" "$cron"
 }
