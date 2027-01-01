@@ -6,8 +6,8 @@ function Link(link)
     local text = pandoc.utils.stringify(link.content)
     link.target = rel
     if text:gsub("%.md$", ".pdf") == path then
-        link.content = {pandoc.Code(path)}
+        link.content = {pandoc.Str(path)}
         return link
     end
-    return {link, pandoc.Str(rel:sub(1, 3) == "../" and "（開啟上一層資料夾的 " or "（開啟 "), pandoc.Code(path), pandoc.Str("）")}
+    return {link, pandoc.Str(rel:sub(1, 3) == "../" and "（檔案：上一層資料夾的 " or "（檔案："), pandoc.Code(path), pandoc.Str("）")}
 end

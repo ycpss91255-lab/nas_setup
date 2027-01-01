@@ -40,11 +40,11 @@ links() { grep -oE '\]\([^)#][^)]*\)' "$1" | sed -E 's/^\]\((.*)\)$/\1/' | grep 
     [ "$status" -eq 1 ]
     grep -q 'domain-match radius.example.org' "$T/kit/README.md"
     for os in Android Windows Linux; do
-        grep '^|' "$T/kit/$os/README.md" | grep -qF '`radius.example.org`' || { echo "$os"; false; }
+        grep '^|' "$(chapter "$os" "$T/kit/README.md")" | grep -qF '`radius.example.org`' || { echo "$os"; false; }
     done
 }
 
-@test "--guide-name 改最上層說明的檔名，系統說明的連結也跟著改" {
+@test "--guide-name 改說明的檔名" {
     test_guide
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" --guide-name guide.md
     [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -868,9 +868,8 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
             continue
         if fence:
             continue
-        for part in TOKEN.split(line):
-            if not TOKEN.fullmatch(part) and re.search(r"[,:;()]", part):
-                print(p, n, part)
+        if re.search(r"[,:;()]", TOKEN.sub("", line)):
+            print(p, n, line)
 ' "$GUIDE"
     [ "$status" -eq 0 ]
     [ -z "$output" ] || { echo "$output"; false; }
@@ -909,7 +908,7 @@ for p in sorted(pathlib.Path(sys.argv[1]).rglob("*.md")):
 
 @test "Android 說明一行一個動作：含箭頭的行只能是編號的「打開設定 → 某頁」" {
     doc="$(chapter Android)"
-    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定(Settings) → .*。\$'; grep -n '→' \"\$1\" | grep -F -e '，' -e '、' -e '點' -e '後'; grep -n '→' \"\$1\" | grep -E '。.'" _ "$doc"
+    run bash -c "grep -n '→' \"\$1\" | grep -vE '^[0-9]+: *[0-9]+\. 打開設定\(Settings\) → .*。\$'; grep -n '→' \"\$1\" | grep -F -e '，' -e '、' -e '點' -e '後'; grep -n '→' \"\$1\" | grep -E '。.'" _ "$doc"
     [ -z "$output" ] || { echo "$output"; false; }
 }
 

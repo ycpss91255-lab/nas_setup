@@ -10,7 +10,7 @@
 > - 已在 NAS 上用 `test-login.sh`(EAP-TTLS)測過 NAS 的 LDAP:在群組通過，密碼錯誤、不在群組、大小寫不同都拒絕。
 > - 已用 Linux、Windows 11 實際連線;其他系統見[各系統實測狀態](#各系統實測狀態)。
 
-給使用者的連線步驟:[guide/README.md](guide/README.md)(各系統一份，放在 `guide/<系統>/`)。
+給使用者的連線步驟:[guide/README.md](guide/README.md)(一份，各系統一章)。新人須知:[newcomer/README.md](newcomer/README.md)。
 
 ```
 手機/電腦 ──Wi-Fi──> 路由器 ──RADIUS(UDP 1812)──> NAS:FreeRADIUS 容器 ──LDAPS──> NAS:LDAP
@@ -41,6 +41,8 @@
 - [還原(不用了)](#還原不用了)
 - [用戶端一鍵設定檔](#用戶端一鍵設定檔)
   - [產生和發佈(管理員)](#產生和發佈管理員)
+  - [說明轉 PDF](#說明轉-pdf)
+  - [產生新人須知](#產生新人須知)
 - [檔案說明](#檔案說明)
 
 ## 新成員連 Wi-Fi
@@ -90,7 +92,7 @@ ethtool -P <無線介面>
 bash radius/wifi-allow.sh add <MAC> "<裝置名稱>" <帳號>
 ```
 
-4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 `Windows`、`macOS與iPhone`、`Android` 或 `Linux` 資料夾。請成員依內附說明用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。也可以用 [新人分享連結](#新人分享連結) 給每個新人一條有密碼、會到期的下載連結。
+4. 從 NAS 或隨身碟的[已發佈成品](#產生和發佈管理員)交付整個 Wi-Fi 資料夾。請成員依最上層的 `README`用自己的 LDAP 帳密連線，失敗時查[登入紀錄](#看登入紀錄)。也可以用 [新人分享連結](#新人分享連結) 給每個新人一條有密碼、會到期的下載連結。
 
 ## 新人分享連結
 
@@ -394,7 +396,7 @@ Wi-Fi 項目裡的 `EAPClientConfiguration`:
 |---|---|
 | Linux | 2026-12-23 實際連線成功 |
 | Linux wpa_supplicant 2.10 | 在容器用 `eapol_test` 測過登入、錯誤 CA、錯誤伺服器名稱 |
-| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[Wi-Fi 說明](guide/README.md#登記裝置)中的 [Linux「連不上」](guide/Linux/README.md#連不上) |
+| Linux nmcli | 確認指令產生正確的設定檔(NetworkManager 1.52.1、1.54.3,`domain-match`);刪除設定:見[Wi-Fi 說明](guide/README.md#登記裝置)中的 [Linux](guide/README.md#linux)「連不上」 |
 | Windows 11 | 2026-12-23 實際連線成功(匯入 CA + 指紋)。一直要求帳密、RADIUS 沒收到請求時，忘記網路後用「新增網路」重新加入才成功 |
 | Android、iPhone / iPad、macOS | 未實測，步驟依官方文件整理 |
 
@@ -674,7 +676,7 @@ chmod 600 "<工作資料夾>/kit.conf"
 | `SSID` | Wi-Fi 名稱 |
 | `CA` | CA 憑證檔(`wifi-ca.pem`)的位置 |
 | `CA_SHA256` | CA 的 SHA-256 指紋，可貼下方指令輸出的整行或 `=` 後面的值 |
-| `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `README.md` 和各系統資料夾裡的說明 |
+| `GUIDE` | 寫 `repo`,就用這個 repo 的 `radius/guide/`,產生填好 Wi-Fi 名稱的 `README.md` |
 | `OUT` | 成品放哪個資料夾。不能放在 git repo 裡，腳本會擋 |
 | `PUBLISH` | 發佈到哪裡，一行一個。本機資料夾(例如隨身碟)直接寫路徑;NAS 寫 `<ssh 設定裡的主機名稱>:<NAS 上的路徑>`,前面不要加 `ssh` |
 | `PUBLISH_NO_SUMS` | 格式同 `PUBLISH`，可單用或混用。新人資料夾用這個設定，目的地核對通過後會刪除 `管理員用/SHA256SUMS`，若 `管理員用` 變空也會一併刪除。 |
@@ -695,9 +697,9 @@ openssl x509 -noout -fingerprint -sha256 -in wifi-ca.pem
 bash radius/client/build-kit.sh --config "<工作資料夾>/kit.conf"
 ```
 
-   - 有給 `--guide` 時，每份說明會另外產生同名 PDF。轉檔在 Docker 容器裡執行(`radius/client/pdf/`)，所以這台電腦要能執行 `docker`。PDF 裡指向其他說明的連結點得開(相對路徑，指到同名 PDF),文字後面也寫出要開啟的 PDF 檔名;說明裡的圖片會嵌進 PDF;每個章節不拆到兩頁(章節比一頁長時除外)。
+   - 有給 `--guide` 時，說明會另外產生同名 PDF，見[說明轉 PDF](#說明轉-pdf)。
    - 指紋不符、`guide/` 裡的指紋和 CA 不同，都會停止，不產生任何檔案。
-   - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題、或連結指到說明裡沒有的檔案，也會停止。
+   - 說明裡沒有 `YOUR_SSID`、還有「管理員告訴你」、大綱連結對不到標題或標題重複、或連結指到說明裡沒有的檔案，也會停止。
    - `OUT` 裡有不屬於這次成品的檔案(例如舊的平放版、舊 SSID 的描述檔)時，什麼都不寫就停止，先把它們移走。
 
 3. 插上隨身碟，確認 NAS 連得到，然後發佈:
@@ -711,7 +713,7 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
      - 內容相同的檔案不動。
      - 內容不同的檔案直接換新，不另做備份。
      - 若目的地的 `.ps1` 已簽章而新成品未簽章，去掉簽章後內容相同就保留目的地原檔，並用已簽章檔案的雜湊更新核對清單。若內容有更新，會在更動該目的地前列出所有需要重新簽章的檔案並停止發佈。
-     - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
+     - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1` 和各系統資料夾裡的舊說明 `README*.md`、`README*.pdf`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
      - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。`PUBLISH_NO_SUMS` 目的地核對通過後會刪除 `管理員用/SHA256SUMS`。每個目的地都看到「核對完成」才拔隨身碟。
    - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
@@ -732,7 +734,7 @@ bash radius/client/build-kit.sh --ssid <SSID> --ca wifi-ca.pem --out <資料夾>
 bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 ```
 
-產生的檔案依系統分資料夾。每個資料夾自己就是完整的一份(需要 CA 的資料夾各有一份 CA),使用者只要拿自己系統的那個資料夾:
+說明在最上層，腳本和憑證依系統分資料夾(需要 CA 的資料夾各有一份 CA)。使用者拿最上層的 `README` 和自己系統的資料夾:
 
 | 檔案 | 給誰 | 做什麼 |
 |---|---|---|
@@ -745,7 +747,7 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 | `Android/wifi-ca.pem` | Android | 手動安裝用 |
 | `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `Linux/wifi-ca.pem` | Linux | 手動設定用 |
-| `README.md`、`<系統>/README*.md` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。最上層是登記裝置和連線，各系統資料夾裡是那個系統的步驟(順序：一鍵設定、圖形介面設定、用指令設定) |
+| `README.md`、`README.pdf` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。先是登記裝置和連線，再來各系統一章(順序：一鍵設定、圖形介面設定、用指令設定) |
 | `管理員用/SHA256SUMS` | 管理員 | 列出全部檔案(相對於成品最上層)。發佈時用來核對。自己複製的話在最上層執行 `sha256sum -c 管理員用/SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
@@ -823,11 +825,36 @@ bash wifi-setup-linux.sh --remove
 - CI 的 `radius-windows` 要求略過數為 0。兩個 `netsh` 實機測試只在 GitHub Actions 跑，所以在自己的 Windows 電腦上會略過這 2 項，確認失敗數為 0 即可。
 - Windows 一鍵設定檔和 Apple 描述檔還沒在真的裝置上測過(Windows 11 實測成功的是手動設定)。Linux 一鍵設定檔 2026-12-29 實際連線成功。
 
+### 說明轉 PDF
+
+給使用者的說明(新人須知、Wi-Fi、SSH、Zabbix)都用同一套轉檔，樣式和 GitHub 上看到的 Markdown 相近。這台電腦要能執行 `docker`。
+
+```sh
+bash radius/client/pdf/to-pdf.sh <資料夾>
+```
+
+- 資料夾和子資料夾裡的每份 `.md` 旁邊會產生同名 `.pdf`，圖片會嵌進去。
+- 內容照順序排，不主動換頁。
+- 連結是藍色、點得開。指到其他說明的連結會改指同名 PDF，後面附檔案路徑，閱讀器打不開時可以自己找。
+
+### 產生新人須知
+
+範本是 [newcomer/README.md](newcomer/README.md)。NAS 名稱、憑證名稱和憑證指紋在產生時填入。
+
+```sh
+bash radius/client/build-newcomer.sh --nas-host <NAS 完整名稱> --nas-ca nas-ca.crt --out <資料夾>
+```
+
+Wi-Fi 說明用 `build-kit.sh` 產生後，發佈到同一個資料夾的 `wifi/`。
+
 ## 檔案說明
 
 | 檔案 | 用途 |
 |---|---|
-| `guide/` | 給使用者的連線步驟(最上層一份、各系統一份) |
+| `guide/` | 給使用者的連線步驟(一份，各系統一章) |
+| `newcomer/` | 新人須知範本 |
+| `client/build-newcomer.sh` | 產生填好 NAS 名稱與憑證指紋的新人須知和 PDF |
+| `client/pdf/to-pdf.sh` | 把資料夾裡的說明轉成 PDF |
 | `compose.yaml` | Container Station 用的容器設定。不含密碼 |
 | `images.lock` | 固定的映像檔版本(名稱、registry digest、Image ID),給 `tools/stage-image.sh`、`tools/check-images.sh` 用，不用上傳 |
 | `secrets/`(只在 NAS) | 兩組密碼，不放進 repo |

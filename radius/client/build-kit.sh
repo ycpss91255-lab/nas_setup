@@ -9,7 +9,7 @@ usage() {
 
   --server-name    RADIUS 伺服器憑證的名稱(預設 radius.wifi.lan)
   --expect-sha256  CA 的 SHA-256 指紋(DER,可含冒號);不符就停止
-  --guide <資料夾> Wi-Fi 說明範本 README.md、<系統>/README*.md(radius/guide/;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
+  --guide <資料夾> Wi-Fi 說明範本 README.md(radius/guide/;寫 repo 就是這個 repo 裡的),產生填好 SSID 的副本
   --guide-name     最上層說明的檔名(預設 README.md)
   --config <檔案>  從設定檔讀上面的值(格式見 kit.conf.example)。指令參數優先
 
@@ -25,7 +25,7 @@ usage() {
   Linux/wifi-mac-linux.sh             Linux 查 MAC
   Linux/wifi-setup-linux.sh            Linux(NetworkManager)
   Linux/wifi-ca.pem                    CA 憑證(手動設定用)
-  README.md/.pdf、<系統>/README*.md/.pdf  有給 --guide 時(PDF 用 docker 轉)
+  README.md/.pdf                       有給 --guide 時(PDF 用 docker 轉)
   管理員用/SHA256SUMS                  全部檔案的 SHA-256(相對於成品最上層)
 USAGE
 }
@@ -86,11 +86,7 @@ fi
 SHA256_PEM="$(sha256sum "$WORK/ca.pem" | cut -d' ' -f1)"
 if [ -n "$GUIDE" ]; then
     python3 -I "$HERE/fill-guide.py" "$GUIDE" "$WORK/guide" "$SSID" "$SHA256_DER" "$SHA1" "$GUIDE_NAME" "$SERVER_NAME" || exit 1
-    docker build -q -t nas-setup-kit-pdf "$HERE/pdf" >/dev/null || die "轉 PDF 失敗(要能執行 docker)"
-    (cd "$WORK/guide" && tar -cf - .) | docker run --rm -i --network none nas-setup-kit-pdf | tar -xf - -C "$WORK/guide" || die "轉 PDF 失敗(要能執行 docker)"
-    find "$WORK/guide" -type f -name '*.md' -print0 | while IFS= read -r -d '' md; do
-        [ -s "${md%.md}.pdf" ] || die "PDF 不存在或是空檔:${md%.md}.pdf"
-    done
+    bash "$HERE/pdf/to-pdf.sh" "$WORK/guide" || die "轉 PDF 失敗(要能執行 docker)"
 fi
 SHA1_GROUPED="$(sed 's/.\{8\}/& /g; s/ $//' <<<"$SHA1")"
 
