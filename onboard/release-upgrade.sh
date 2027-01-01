@@ -15,6 +15,8 @@ usage() {
   sudo bash release-upgrade.sh precheck [--stage update] [--ldap-user USER]
   sudo bash release-upgrade.sh postcheck
   sudo bash release-upgrade.sh cleanup
+  sudo bash release-upgrade.sh abort
+  sudo bash release-upgrade.sh wait-apt
 TXT
     exit "${1:-1}"
 }
@@ -78,7 +80,7 @@ sessions_clear() {
     rows=$(loginctl list-sessions --no-legend --no-pager) || return 1
     while read -r sid uid name _; do
         [[ -n $sid && $name != "${SUDO_USER:-}" ]] || continue
-        (( uid >= 1000 && uid != 65534 )) || continue
+        (( (uid >= 1000 && uid <= 60000) || uid > 65535 )) || continue
         props=$(loginctl show-session "$sid" -p TTY -p Seat) || return 1
         if grep -Eq '^(TTY|Seat)=.+' <<< "$props"; then echo "$name $sid"; return 1; fi
     done <<< "$rows"
@@ -304,6 +306,11 @@ restore_settings() {
             rm "$STATE/$timer.active"
         fi
     done
+}
+
+abort_main() {
+    if active; then die "升級仍在執行"; fi
+    restore_settings
 }
 
 finish_main() {
@@ -600,7 +607,8 @@ cleanup_main() {
 
 cmd=${1:-}
 case $cmd in
-    check|backup|update|start|run|status|finish|precheck|postcheck|cleanup) shift ;;
+    check|backup|update|start|run|status|finish|precheck|postcheck|cleanup|abort) shift ;;
+    wait-apt) [[ $# == 1 ]] || usage; cmd=wait_apt; shift ;;
     help|-h|--help) usage 0 ;;
     *) usage ;;
 esac
@@ -615,4 +623,5 @@ while (( $# )); do
     shift
 done
 [[ $(id -u) == 0 ]] || die "要用 root 執行(sudo)"
+if [[ $cmd == wait_apt ]]; then wait_apt; exit; fi
 "${cmd}_main"

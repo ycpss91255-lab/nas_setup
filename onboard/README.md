@@ -24,6 +24,8 @@
 - [維護](#維護)
   - [升級 Docker](#升級-docker-engine)
   - [升級 Ubuntu 版本](#升級-ubuntu-版本)
+    - [一個指令完成](#一個指令完成)
+    - [手動逐步](#手動逐步)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
@@ -566,6 +568,36 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 
 ### 升級 Ubuntu 版本
 
+#### 一個指令完成
+
+在管理者電腦的 repo 根目錄執行。先設定好目標主機和備份主機的 SSH 主機金鑰與登入 key，腳本使用 `BatchMode=yes`，不會詢問 SSH 密碼。目標機需有 sudo 權限，只支援 x86_64，不支援 Jetson 和樹莓派。
+
+```bash
+bash onboard/upgrade-host.sh
+```
+
+連線前會問 SSH 主機（可填 `user@host`）、目標版本（預設 `26.04`）、LDAP 測試帳號、備份另存位置（`主機:資料夾`）和 sudo 密碼。LDAP 和另存位置可留空。檢查可升級版本、使用中的工作和套件狀態後，確認計畫再輸入 `yes`。也可以預填資料，例如
+
+```bash
+bash onboard/upgrade-host.sh --host lab01 --to 26.04 --ldap-user "" --backup-to nas:/private/lab01
+```
+
+`--yes` 略過最後確認。`--password-file` 只接受權限 600 或 400 的檔案。**備份含密碼與金鑰，只能放在私密位置。** 主機本機備份在 `/var/lib/onboard/release-upgrade/`，指定另存時會串流到備份主機，比對 SHA-256 成功才改名並啟動升級。
+
+預留 30～90 分鐘，先請使用者登出、停掉工作與容器。更新目前版本後若有需要會先重開一次，升級後再重開一次，每次約 1 分鐘（實測 26～33 秒）。每次重開前都會再檢查。升級中 SSH 可能約 5 分鐘連不上。主機下線超過 3 分鐘，監控可能寄出 `Host down` 通知。
+
+- **接續**　Ctrl-C 只停止追蹤。連續 15 分鐘連不上也會停止追蹤，主機可能仍在執行。重跑同一個指令會接上。若流程已停下，先看原因並修正，再指定相同版本重跑，確認後從原階段繼續。若套件只裝了一半，請勿重開，先查 `/var/lib/onboard/release-upgrade/upgrade.log` 和 `/var/log/dist-upgrade/`。
+- **查詢或放棄**　用下列指令。放棄只還原升級用的暫時設定，不會降版。流程執行中、已換版本或套件狀態異常時會拒絕放棄。
+
+```bash
+bash onboard/upgrade-host.sh status --host lab01
+bash onboard/upgrade-host.sh abort --host lab01
+```
+
+完成或停下後，報告存到管理端目前目錄的 `upgrade-report-<主機別名>-<時間>.txt`。目標機的 `/var/lib/onboard/release-upgrade-auto/` 保留 `report.txt` 和只有 root 能讀的 `run.log`。請核對報告列出的設定檔和仍停用的來源。已做上線設定的主機要另跑 `onboard/verify.sh`。
+
+#### 手動逐步
+
 [release-upgrade.sh](release-upgrade.sh) 把主機升到下一個 Ubuntu LTS。腳本不會自己重開機，要重開時由管理者執行。整個流程在目標主機的 repo 根目錄用管理帳號操作。
 
 - 升級會中斷服務，先確認沒有人登入，也沒有使用者的容器在跑。
@@ -626,12 +658,10 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 - 系統開不起來：GRUB 選單預設隱藏，開機失敗後再開一次，選單會停 30 秒。從 `Advanced options` 選舊核心，再查 `journalctl -b -1`。
 - 系統開得起來但沒有網路：用管理帳號在主控台登入，先查 `ip -br link` 和 `nmcli device`。這時 GRUB 不會顯示選單，要換舊核心得先在 `/etc/default/grub` 調高 `GRUB_TIMEOUT`、把 `GRUB_TIMEOUT_STYLE` 改成 `menu`，執行 `sudo update-grub` 再重開。
 
-升級失敗又決定不再升級時，`finish` 不會執行，要手動還原暫時設定。
+決定放棄手動升級時，先確認升級服務已停止、仍是舊版且 `sudo dpkg --audit` 沒有輸出，再還原暫時設定。
 
 ```bash
-sudo rm -f /etc/update-manager/release-upgrades.d/99-onboard.cfg /etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
-sudo systemctl unmask --runtime apt-daily.timer apt-daily-upgrade.timer
-sudo systemctl start apt-daily.timer apt-daily-upgrade.timer
+sudo bash onboard/release-upgrade.sh abort
 ```
 
 ### 管理帳號的維護
