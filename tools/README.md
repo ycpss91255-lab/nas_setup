@@ -1,6 +1,6 @@
 # tools
 
-在**管理電腦**上執行、跨功能共用的小工具。
+管理電腦與 NAS 上跨功能共用的小工具。
 
 ## 目錄
 
@@ -13,6 +13,7 @@
   - [部署前檢查](#部署前檢查)
   - [升級映像檔](#升級映像檔)
   - [限制與前提](#限制與前提)
+- [NAS 部署共用函式](#nas-部署共用函式)
 - [測試](#測試)
 
 ## 離線部署映像檔
@@ -117,6 +118,16 @@ tools/check-images.sh --nas <SSH 目標> <功能>/images.lock
 - 管理電腦要能連到 registry,而且要有足夠空間暫存 `docker save` 的檔案。
 - 一台管理電腦同時只能為一個平台產生 lock:`name:tag` 只會指向最後拉的那個平台。要為多個平台產生時，一個平台跑完再換下一個，或分在不同電腦上做。
 - 同一個 `name:tag` 在 NAS 上只能指向一版。兩個功能要用同一個 tag 的不同版本時，要改用不同 tag。
+
+## NAS 部署共用函式
+
+各模組的 `deploy.sh` 載入 [nas-deploy.sh](nas-deploy.sh)，可參考 [DNS 一鍵部署](../dns/README.md#一鍵部署)。模組負責解析參數和設定、驗證服務、決定失敗時要還原哪些容器。共用函式支援 Bash 3.2。
+
+1. 設定 `ACTION`、`PROJECT`、`DIR`、`REPLACE`，用 `umask 077` 和 `mktemp -d` 建立私有的 `WORK`。用 `nas_lock` 讀取映像檔清單。`nas_docker` 先查 Container Station 安裝位置，找不到再查 PATH。
+2. `nas_share` 比對共用資料夾和 `/share` 的檔案系統，避免把資料寫進記憶體。`nas_owner` 接受多個容器名稱，依 Compose 設定檔標籤辨識管理來源。其他來源的容器只允許預覽與檢查。
+3. `nas_plan_dir` 接收目錄權限。`nas_plan_file` 依序接收 `program` 或 `site`、來源路徑、目的檔名和權限。先驗證 `$WORK/new` 內實際會使用的內容。程式檔跟隨 repo，站點檔預設保留現有內容，指定 `--replace` 才備份替換。`nas_images` 在預覽時列出差異，部署時只依 digest 拉取並核對 Image ID。
+4. `nas_install` 寫入 `.deploy-pending`，移除額外 ACL，設定權限後用同目錄暫存檔原子替換。`nas_up` 依 `CHANGED` 決定是否強制重建，可用 `OVERRIDE` 指定第二份 Compose 檔。`nas_stable` 連續檢查執行狀態和重啟次數。模組驗證通過才清除標記，失敗時用 `nas_logs` 查看最後 20 行、用 `nas_restore` 放回舊檔。
+5. 遠端部署時，模組將所需檔案整理在私有目錄，呼叫 `nas_remote`，依序傳入目錄、腳本相對路徑、管理電腦上的 lock 路徑和非機密參數。`here` 先在 NAS 預檢，通過後呼叫 `stage-image.sh`，再由 tar 經 SSH 標準輸入交給 NAS 的同一支腳本。密碼只放在權限 600 的檔案，不能傳入參數或環境變數。遠端暫存目錄結束時清除。
 
 ## 測試
 

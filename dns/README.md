@@ -8,6 +8,7 @@
 
 - [檔案](#檔案)
 - [限制](#限制)
+- [一鍵部署](#一鍵部署)
 - [部署(NAS 網頁)](#部署nas-網頁)
 - [維護](#維護)
 - [換上游 DNS](#換上游-dns)
@@ -21,7 +22,9 @@
 | `lab.hosts.example` | `lab.hosts` | 機器名稱與 IP,一行一台 | 新增、移除機器或換 IP |
 | `Corefile.example` | `Corefile` | DNS 規則 | 換網段或閘道 |
 | `reverse.db.example` | `reverse.db` | 反查區域的 SOA(沒有任何紀錄) | 換網段 |
-| `compose.yaml` | 不用放，建立應用程式時上傳 | 容器設定與版本 | 升級 |
+| `deploy.sh` | 不用放 | 一鍵部署、預覽、檢查與移除 | 部署流程改變 |
+| `deploy.conf.example` | 不用放 | 複製為私有的 `deploy.conf`，填入站點設定 | 網段、名稱或上游變動 |
+| `compose.yaml` | 一鍵部署會放入，網頁部署時上傳 | 容器設定與版本 | 升級 |
 | `images.lock` | 不用放 | 固定映像檔版本(名稱、registry digest、Image ID) | 升級 |
 | `set-upstream.sh` | NAS 上任一管理員可讀的位置(不要放進 `Container/dns`) | 換上游 DNS 並重新啟動容器 | 上游 DNS 變了(例如換對外線路) |
 
@@ -58,6 +61,46 @@
 - 用戶端的次要 DNS 要留空。填了不認得實驗室名稱的 DNS,結果會時好時壞。
 - 能改 `lab.hosts` 的人，可以把名稱指到別的機器，所以資料夾只給管理員寫入。
 - 只聽 `Corefile` 裡 `bind` 的位址。QuTS hero 自己的 dnsmasq 已經用了虛擬網路的 53 埠，不能聽全部位址。
+
+## 一鍵部署
+
+先固定 NAS 的 IPv4 位址，在 NAS 網頁建立 `Container` 共用資料夾，安裝 Container Station，確認部署帳號可寫入共用資料夾、執行 Docker 和 Compose v2。NAS 要有 `ip`、`netstat`、`dig`。從管理電腦部署還要有 Docker、可免互動登入的 SSH 金鑰，並先確認主機金鑰。若已有網頁管理的 `dns`，可以預覽與檢查，腳本會拒絕接管或移除它。
+
+在 repo 根目錄複製設定範例，編輯後再部署。
+
+```bash
+cp dns/deploy.conf.example dns/deploy.conf
+```
+
+每行寫 `KEY=VALUE`，不用引號。填入 `NAS_IP`、`DOMAIN`、`SUBNET`（例如 `192.0.2.0/24`）和 `UPSTREAM`（多台用空白隔開）。上游不能指回 NAS。公司網域需要同時填 `CORP_DOMAIN` 和 `CORP_DNS`，兩者留空會省略整段。可用 `HOSTS_FILE` 指定執行指令那台電腦上的主機清單，相對路徑從目前目錄算起。留空時只建立 `nas.<DOMAIN>`，可用 `NAS_NAME` 改名。`EXTERNAL_NAME` 預設為 `example.com`，請選上游能解析出 IPv4 位址的外部名稱。
+
+```bash
+bash dns/deploy.sh plan --nas nas@192.0.2.2 --conf dns/deploy.conf
+bash dns/deploy.sh here --nas nas@192.0.2.2 --conf dns/deploy.conf
+bash dns/deploy.sh check --nas nas@192.0.2.2 --conf dns/deploy.conf
+```
+
+- `plan` 列出差異，不搬映像檔或修改服務。`here` 先預檢，再用 `tools/stage-image.sh` 搬固定版本的映像檔，透過 SSH 傳送腳本與產生的檔案。直接在 NAS 的 repo 執行時省略 `--nas`，缺映像檔會依 digest 拉取。
+- 腳本在 `/share/Container/dns`（755）維護 `compose.yaml`，用專案名 `dns` 啟動。三個站點檔 `Corefile`、`lab.hosts`、`reverse.db` 權限為 644，讓 UID 65532 可讀。已有的內容預設保留。要套用新內容，在預覽和部署指令都加 `--replace`，替換前會在同目錄留下權限 600 的 `檔名.bak-時間-亂碼`。
+- `check` 可單獨執行，從 NAS 現有檔案取出查詢目標。部署和檢查都會查第一筆正反解、隨機不存在的名稱與外部名稱。檢查有 `NG` 時回傳 1，參數或設定錯誤回傳 2。通過後先從其他機器查詢，再把 DHCP 的主要 DNS 和尾碼改成 NAS 位址與實驗室網域。
+
+**還原與移除**
+
+執行中的服務換檔前會先隔離試跑。換上後啟動或查詢失敗會還原舊檔並啟動舊版。首次失敗會移除本次容器，保留檔案供修正。若部署中斷，修正後重跑 `here`，腳本看到 `.deploy-pending` 會重建容器。
+
+要從備份重建，將同一版的三個站點檔以原檔名放在同一目錄，用 `--from` 取代 `--conf`。若要指定外部查詢名稱，可加 `--external-name example.com`。
+
+```bash
+bash dns/deploy.sh here --nas nas@192.0.2.2 --from ./backup/dns --replace
+```
+
+要停用服務，**先將 DHCP 的 DNS 改回原位址，等用戶端更新後**再執行移除。移除保留整個站點目錄。非互動執行移除要加 `-y`。
+
+```bash
+bash dns/deploy.sh remove --nas nas@192.0.2.2
+```
+
+一鍵部署尚未在 NAS 實機跑過。用指令建立的專案能否在 Container Station 網頁編輯 YAML 也尚未確認。
 
 ## 部署(NAS 網頁)
 
