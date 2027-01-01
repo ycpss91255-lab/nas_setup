@@ -2,7 +2,6 @@
 set -euo pipefail
 
 CFG_NAS=""
-CFG_BIND_USER="ldap-reader"
 CFG_IMAGE="python:3.13-alpine"
 
 SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -28,7 +27,7 @@ usage() {
   --nas HOST            NAS 的 ssh 名稱(要能執行 docker 的帳號,優先於設定檔的 NAS_SSH)
   --user NAME           LDAP 帳號,可重複或用逗號 a,b,c
   --entry NAME:UID:GID  直接給 uid/gid,不查 LDAP、不問密碼(給其他腳本呼叫),可重複
-  --bind-user NAME      查詢用的 LDAP 帳號(優先於設定檔的 SCAN_USER,都沒有就是 ldap-reader)
+  --bind-user NAME      查詢用的 LDAP 帳號，沒有預設值，由參數或站點設定檔的 SCAN_USER 指定
   --bind-pw-file FILE   查詢帳號密碼檔(600);沒給就執行時輸入
   --image IMAGE         容器映像(預設 python:3.13-alpine,NAS 上要已經有)
   -h, --help            顯示這份說明
@@ -73,8 +72,7 @@ fi
 [ -n "$NAS" ] || NAS="$CFG_NAS"
 [ -n "$NAS" ] || die "要給 --nas,或在設定檔寫 NAS_SSH(NAS 的 ssh 名稱)"
 [[ "$NAS" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "NAS 位址不正確:$NAS"
-[ -n "$BIND_USER" ] || BIND_USER="$CFG_BIND_USER"
-valid_name "$BIND_USER" || die "查詢帳號名稱不正確:$BIND_USER"
+[ -z "$BIND_USER" ] || valid_name "$BIND_USER" || die "查詢帳號名稱不正確:$BIND_USER"
 [ -n "$IMAGE" ] || IMAGE="$CFG_IMAGE"
 [[ "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] || die "映像名稱不正確:$IMAGE"
 entries=(); names=(); declare -A seen=()
@@ -104,6 +102,7 @@ USERS=("${clean[@]}")
 
 bad=()
 if [ ${#USERS[@]} -gt 0 ]; then
+    [ -n "$BIND_USER" ] || die "要給 --bind-user,或在設定檔寫 SCAN_USER"
     if [ -n "$PW_FILE" ]; then
         [ -f "$PW_FILE" ] && [ -r "$PW_FILE" ] || die "讀不到 $PW_FILE"
         [ "$(( 0$(stat -c %a "$PW_FILE") & 077 ))" -eq 0 ] || die "$PW_FILE 其他人可以讀,請 chmod 600"

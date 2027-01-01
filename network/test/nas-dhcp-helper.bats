@@ -143,7 +143,7 @@ res() { cat "$H/results/$1.res"; }
     [[ "$(cat "$T/log/qs")" =~ ^"-M dhcp -A set_reserved_ips -I eth0 --file_path $T/cache/"[0-9]+_dhcp_set_reserved_ips_temp\.json$ ]]
     python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"DELETE": [{"Device_name": "box-01", "IP_address": "192.0.2.45", "MAC_address": "02:00:00:00:01:45", "ifname": "eth0"}]}' "$T/log/setfile"
     [[ "$(res r1)" == *"status=ok"* ]]
-    ! grep -q box-01 "$T/nas/dhcpd_eth0.conf"
+    ! grep -q box-01 "$T/nas/dhcpd_eth0.conf" || false
     : > "$T/log/qs"
     req r2 "del node-01 02:00:00:00:01:01 192.0.2.22"
     runh
@@ -297,7 +297,7 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
     sleep 0.5
     grep -q '<133>.*nas-dhcp-helper.*add new-01 02:00:00:00:02:01 192.0.2.47.*ok' "$T/log/syslog"
     grep -q '<133>.*nas-dhcp-helper.*r2.*拒絕' "$T/log/syslog"
-    ! grep -q '<1[0-9]>\|<12[0-9]>\|<13[0-2]>' "$T/log/syslog"
+    ! grep -q '<1[0-9]>\|<12[0-9]>\|<13[0-2]>' "$T/log/syslog" || false
     ! grep -q 'a;b' "$T/log/syslog"
 }
 
@@ -324,7 +324,7 @@ with open(sys.argv[1] + "/log/syslog", "ab") as f:
 @test "dhcp-helper:不在動態範圍的 IP 不能用 add_reserved_ip(QTS 會擋但回 0),要走 set_reserved_ips" {
     req r1 "add new-01 02:00:00:00:02:01 192.0.2.47"
     runh
-    ! grep -q add_reserved_ip "$T/log/qs"
+    ! grep -q add_reserved_ip "$T/log/qs" || false
     grep -q '"Device_name":"new-01","IP_address":"192.0.2.47"' "$T/nas/nm_dhcpd.conf"
 }
 
