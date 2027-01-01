@@ -845,7 +845,8 @@ done_state() {
     [ "$status" -eq 2 ]
     grep -qx "ip.lab.node-06 $key" "$known"
     grep -qx "192.0.2.6 $key" "$known"
-    ssh-keygen -F ip.lab.node-06 -f "$known" >/dev/null
+    [ "$(grep -c '^|1|' "$known")" -eq 1 ]
+    ssh-keygen -F ip.lab.node-06 -f "$known" | grep -q '^|1|'
     ssh-keygen -F 192.0.2.6 -f "$known" >/dev/null
     ! ssh-keygen -F ip.lab.node-05 -f "$known" >/dev/null || false
     ! ssh-keygen -F 192.0.2.5 -f "$known" >/dev/null || false
@@ -871,4 +872,17 @@ done_state() {
     [ "$status" -eq 1 ]
     [[ $output == *"NAS DNS 屬於別的名稱"* ]]
     [[ $(steps) != *add-node.sh* && $(steps) != *nas-nfs-access.sh* && $(steps) != *"node-05 --config $ADD_HOST_CONF --yes"* ]]
+}
+
+@test "連線說明清單更新失敗時保留 known_hosts，之後仍能續跑" {
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\n' "$key" > "$T/home/.ssh/known_hosts"
+    cp "$T/home/.ssh/known_hosts" "$T/original"
+    echo 'node-05 x' > "$T/hosts.list"
+    touch "$T/access.tsv" "$T/hosts.list.bak-remove-host-fixed"
+    stub date 'echo fixed'
+    HOME="$T/home" run apply_remove --guide-dir "$T"
+    [ "$status" -eq 1 ]
+    cmp "$T/home/.ssh/known_hosts" "$T/original"
 }
