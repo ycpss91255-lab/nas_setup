@@ -70,11 +70,17 @@ case "${!#}" in
         exec bash -s ;;
     "mktemp -d /tmp/remove-host.XXXXXX") echo /tmp/remove-host.ABC123 ;;
     "tar -xf - -C /tmp/remove-host.ABC123") tar -tf - > "$T/tar" ;;
+    "sudo -S -k -p '' bash -c '(( EUID == 0 ))'")
+        cat > "$T/probe-stdin"
+        [[ ! -e $T/sudo-denied ]] ;;
     "sudo -S "*)
         echo "here ${!#}" >> "$T/log/steps"
         cat > "$T/stdin"
-        if [[ ${!#} == "sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --check-only --name node-05 --admin ops" ]]; then
-            exec bash "$ONBOARD_ROOT/onboard/remove-host.sh" here --check-only --name node-05 --admin ops
+        if [[ ${!#} == "sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --check-only --name node-05 --admin ops --protect shared" ]]; then
+            exec bash "$ONBOARD_ROOT/onboard/remove-host.sh" here --check-only --name node-05 --admin ops --protect shared
+        fi
+        if [[ -e $T/run-here && ${!#} == *" here --name node-05 --admin ops" ]]; then
+            exec bash "$ONBOARD_ROOT/onboard/remove-host.sh" here --name node-05 --admin ops
         fi
         exit "${HOST_RC:-0}" ;;
     "rm -rf -- /tmp/remove-host.ABC123") exit 0 ;;
@@ -185,7 +191,7 @@ apply_remove() { "${tty[@]}" -- "${cmd[@]}" --apply "${pw[@]}" "$@"; }
     [[ $output == *移除結果*完成*主機端*未涵蓋*SSH* && $output != *"ssh-guide.sh build"* ]]
     auth="--user other --password-file $T/nas --yes"
     [ "$(steps)" = "add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run
-here sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --name node-05 --admin ops
+here sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --name node-05 --admin ops --protect shared
 add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run
 add-node.sh remove --host node-05 --config $ADD_HOST_CONF $auth
 nas-nfs-access.sh remove --config $ADD_HOST_CONF --ip 192.0.2.5 --share homes,work $auth
@@ -201,6 +207,8 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [ "$status" -eq 2 ]
     [[ $output == *"NAS 帳號 [owner]"* && $output != *nas-test* && $output != *sudo-test* ]]
     cmp "$T/sudo" "$T/stdin"
+    cmp "$T/sudo" "$T/probe-stdin"
+    [[ $(calls) != *"sudo -n"* ]]
     [[ $(steps) == *"--user other"* ]]
     file="$(awk '/^add-node.sh/{print $(NF-1)}' "$T/log/steps")"
     [[ -n $file && ! -e $file ]]
@@ -284,15 +292,39 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $output == *不能使用*--offline* && $(steps) != *--yes* ]]
 }
 
-@test "SSH 失敗會區分關機與登入失敗" {
+@test "預覽 SSH 失敗只提示，區分關機與登入失敗" {
     touch "$T/down"
     run "${cmd[@]}"
-    [ "$status" -eq 1 ]
-    [[ $output == *22*--offline* ]]
+    [ "$status" -eq 0 ]
+    [[ $output == *22*--offline*未檢查* ]]
     mv "$T/down" "$T/denied"
     run "${cmd[@]}"
+    [ "$status" -eq 0 ]
+    [[ $output == *登入失敗*未檢查* && $output != *--offline* ]]
+    [[ $(calls) != *sudo* && $(calls) != *mktemp* ]]
+}
+
+assert_no_changes() {
+    [ "$(steps)" = "add-host.sh remove node-05 --config $ADD_HOST_CONF --dry-run" ]
+    [[ $(calls) != *mktemp* && ! -e $T/tar && ! -e $XDG_STATE_HOME && ! -s $T/log/modules ]]
+}
+
+@test "非互動金鑰登入失敗時 --apply 在任何改動前停止" {
+    touch "$T/denied"
+    run apply_remove
     [ "$status" -eq 1 ]
-    [[ $output == *登入失敗* && $output != *--offline* ]]
+    [[ $output == *登入失敗* && $(calls) != *sudo* ]]
+    grep -q 'BatchMode=yes.*PreferredAuthentications=publickey.*ops@192.0.2.5 bash -s' "$T/log/calls"
+    assert_no_changes
+}
+
+@test "sudo 預檢失敗時 --apply 在遠端建目錄與修改 NAS 前停止" {
+    touch "$T/sudo-denied"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *sudo* && $output != *sudo-test* && $(calls) != *"sudo -n"* ]]
+    cmp "$T/sudo" "$T/probe-stdin"
+    assert_no_changes
 }
 
 @test "沒有 add-node 仍會移除 NFS 和網路紀錄" {
@@ -524,10 +556,55 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $(steps) != *nas-nfs-access* && $(steps) == *add-host.sh*--yes* ]]
 }
 
-@test "沒給 --user 就停，不用設定檔的共用管理帳號" {
+@test "省略 --user 時以設定檔的 ADMIN_USER 登入並執行 sudo" {
+    sed -i 's/^ADMIN_USER=.*/ADMIN_USER=ops/' "$T/onboard.conf"
+    run "${tty[@]}" -- bash /repo/onboard/remove-host.sh node-05 --config "$T/onboard.conf" --apply "${pw[@]}"
+    [ "$status" -eq 2 ]
+    [[ $(calls) == *"ops@192.0.2.5 bash -s"*"ops@192.0.2.5 sudo -S"*"mktemp -d"* ]]
+    [[ $(steps) == *"here --name node-05 --admin ops"* ]]
+    cmp "$T/sudo" "$T/probe-stdin"
+}
+
+@test "ADMIN_USER 與待刪服務帳號同名時即使指定 --user 也停止" {
+    for account in nas-gpu-exporter malcontent-webd malcontent-timer-ext-agent malcontent-timerd; do
+        echo "ADMIN_USER=$account" > "$T/onboard.conf"
+        run apply_remove
+        [ "$status" -eq 1 ]
+        [[ $output == *服務帳號* && ! -s $T/log/steps ]]
+    done
+}
+
+@test "主機移除保留 ADMIN_USER 的帳號、密碼與 authorized_keys" {
+    touch "$T/run-here"
+    echo ADMIN_USER=ops > "$T/onboard.conf"
+    for tool in userdel usermod passwd groupdel; do stub "$tool"; done
+    sed -e 's|^PREFIX=.*|PREFIX="$T/gpu"|' -e 's|^UNIT=.*|UNIT="$T/gpu.service"|' \
+        /repo/monitor/client/remove-gpu-exporter.sh > "$R/monitor/client/remove-gpu-exporter.sh"
+    export HOME="$T/home"
+    mkdir -p "$HOME/.ssh"
+    echo test-key > "$HOME/.ssh/authorized_keys"
+    run "${tty[@]}" -- bash /repo/onboard/remove-host.sh node-05 --config "$T/onboard.conf" --apply "${pw[@]}"
+    [ "$status" -eq 2 ]
+    grep -qx 'userdel nas-gpu-exporter' "$T/log/calls"
+    ! grep -E '^(userdel|usermod|passwd) .*ops' "$T/log/calls" || false
+    [ "$(cat "$HOME/.ssh/authorized_keys")" = test-key ]
+    [ -s "$T/log/modules" ]
+}
+
+@test "待移除的 LDAP sudo 規則涵蓋管理帳號時停止" {
+    sed -i "s|/etc/sudoers.d/90-ldap-groups|$T/rules|g" "$R/onboard/remove-host.sh"
+    stub id 'echo "ops staff"'
+    echo '%staff ALL=(ALL:ALL) ALL' > "$T/rules"
+    run bash "$R/onboard/remove-host.sh" here --name node-05 --admin ops
+    [ "$status" -eq 3 ]
+    [[ $output == *sudo* && ! -s $T/log/modules ]]
+}
+
+@test "缺少 --user 和 ADMIN_USER 時在查詢前停止" {
+    : > "$T/onboard.conf"
     run bash /repo/onboard/remove-host.sh node-05 --config "$T/onboard.conf"
     [ "$status" -eq 1 ]
-    [[ $output == *"--user"* ]]
+    [[ $output == *"--user"*ADMIN_USER* ]]
     [ ! -s "$T/log/steps" ]
 }
 
@@ -1031,7 +1108,7 @@ done_state() {
     [ "$status" -eq 3 ]
     touch "$T/down"
     run "${cmd[@]}"
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 0 ]
     [[ $output == *--offline* ]]
 }
 
@@ -1040,7 +1117,7 @@ done_state() {
     run apply_remove
     [ "$status" -eq 2 ]
     mapfile -t connections < <(grep ' ops@' "$T/log/calls")
-    [ "${#connections[@]}" -eq 5 ]
+    [ "${#connections[@]}" -eq 6 ]
     for line in "${connections[@]}"; do
         [[ $line == *"-o HostName=192.0.2.5 -o HostKeyAlias=ip.lab.node-05 "*"ops@node-05 "* ]]
     done
@@ -1061,7 +1138,7 @@ done_state() {
 @test "使用說明以名稱占位並說明 linger、登入畫面與移除限制" {
     run "${cmd[@]}" --help
     [ "$status" -eq 0 ]
-    [[ $output == *"<名稱> --user"*linger*登入畫面*工作階段*容器*NFS*"root:docker 660"* ]]
+    [[ $output == *"<名稱> [--user NAME]"*linger*登入畫面*工作階段*容器*NFS*"root:docker 660"*ADMIN_USER* ]]
 }
 
 @test "完成後拿掉管理電腦 known_hosts 裡這台的舊金鑰，其他行保留" {
