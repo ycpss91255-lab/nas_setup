@@ -7,7 +7,7 @@ PW='s3cret pw!'
 setup() {
     common_setup
     S="$T/state"; mkdir -p "$S"
-    export S
+    export S MH_LOG_DIR="$T/mh"
     mkstub ssh <<'EOF'
 printf 'ssh-full %s\n' "$*" >> "$T/log/argv"
 opts=()
@@ -23,7 +23,7 @@ target="$1"; shift
 printf 'ssh %s\n' "$target $*" >> "$T/log/argv"
 export HOST="${target#*@}"
 [ -e "$S/$HOST.down" ] && { echo "ssh: connect to host $HOST: No route to host" >&2; exit 255; }
-if [ -e "$S/$HOST.cut" ]; then bash -c "$*" | head -n 2; exit 1; fi
+if [ -e "$S/$HOST.cut" ] && [[ "$*" == *base64* ]]; then bash -c "$*" | head -n 2; exit 1; fi
 if [ -e "$S/$HOST.drop" ]; then bash -c "$*"; exit 255; fi
 exec bash -c "$*"
 EOF
@@ -33,12 +33,14 @@ printf 'sudo %s\n' "$*" >> "$T/log/argv"
 case " $* " in *" -S "*) ;; *) echo "sudo: a terminal is required" >&2; exit 1 ;; esac
 while [ $# -gt 0 ]; do
     case "$1" in
-        -p|-u) shift 2 ;;
+        -p) prompt="$2"; shift 2 ;;
+        -u) shift 2 ;;
         -*) shift ;;
         *) break ;;
     esac
 done
 if [ ! -e "$S/$HOST.nopasswd" ]; then
+    printf '%s' "$prompt" >&2
     IFS= read -r got || got=""
     [ "$got" = "$(cat "$T/pw")" ] || { echo "sudo: 1 incorrect password attempt" >&2; exit 1; }
 fi
@@ -68,6 +70,12 @@ if IFS= read -r -t 0.2 x; then echo "$HOST STDIN $x" >> "$T/log/calls"; fi
 case "$1" in
     is-active) if [ -e "$S/$HOST.inactive" ]; then echo inactive; exit 3; else echo active; fi ;;
     restart)
+        if [ -e "$S/meet" ]; then
+            touch "$S/meet.$HOST"
+            for ((i=0; i<200; i++)); do if [ "$HOST" = h1 ] || [ "$(ls "$S" | grep -c '^meet\.')" -ge 3 ]; then break; fi; read -r -t .05 < <(tail -f /dev/null) || :; done
+            [ "$i" -lt 200 ] || exit 1
+        fi
+        if [ -e "$S/$HOST.term" ]; then kill -TERM "$(cat "$T/main")"; read -r -t 20 < <(tail -f /dev/null) || :; fi
         [ -e "$S/$HOST.restart_rc" ] && exit "$(cat "$S/$HOST.restart_rc")"
         [ -e "$S/$HOST.delay_after" ] && cp "$S/$HOST.delay_after" "$S/$HOST.delay"
         rm -f "$S/$HOST.stale"
@@ -361,11 +369,15 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
 @test "sssd-reconnect:遠端中途斷掉算中途失敗;ssh 回 255 一律算連不上" {
     host h1 Online; touch "$S/h1.cut"
     host h2 Online; touch "$S/h2.drop"
-    run reconnect h1 h2
+    run reconnect h2
     echo "$output"
     [ "$status" -eq 3 ]
-    [[ "$(row h1)" == *"中途失敗"* ]]
     [[ "$(row h2)" == *"連不上"* ]]
+    run reconnect h1 h2
+    echo "$output"
+    [ "$status" -eq 2 ]
+    [[ "$(row h1)" == *"中途失敗"* ]]
+    [[ "$(row h2)" == *"未執行"* ]]
 }
 
 @test "sssd-reconnect:sudo 密碼錯誤就停,不再連後面的主機" {
@@ -436,4 +448,66 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"登入帳號的 sudo 密碼"* ]]
     [[ "$output" != *"共用"* ]]
+}
+
+@test "sssd-reconnect:多台時先做一台，再同時重啟其他台，表格照輸入順序" {
+    touch "$S/meet"
+    for h in h1 h2 h3 h4 h5; do host "$h" Offline; touch "$S/$h.fixable"; done
+    run reconnect h1 h2 h3 h4 h5
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -o '^| h[1-5]' <<< "$output" | tr -d '| \n')" = h1h2h3h4h5 ]
+    [[ "$output" == *"總共 5 台,OK 5 台,例外 0 台"* ]]
+    [ "$(grep -c 'sudo -S -k -p SR-ASKED' "$T/log/argv")" -eq 1 ]
+    ! grep -rqF -- "$PW" "$T/mh" || false
+}
+
+@test "sssd-reconnect:重啟後沒恢復就不再重啟還沒做的，連不上與沒動作的不影響其他台" {
+    host h1 Online; touch "$S/h1.down"
+    host h2 Online; touch "$S/h2.nouser"
+    host h3 Offline
+    host h4 Offline; touch "$S/h4.fixable"
+    run reconnect --jobs 2 h1 h2 h3 h4
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$(row h1)" == *"連不上"* ]]
+    [[ "$(row h2)" == *"查不到"*"失敗"* ]]
+    [[ "$(row h3)" == *"已重啟"*"失敗"* ]]
+    [[ "$(row h4)" == *"未執行"* ]]
+    nocall 'h4 systemctl restart'
+    [[ "$output" == *"--user alice --wait 3 --jobs 2 --hosts h1,h2,h3,h4"* ]]
+}
+
+@test "sssd-reconnect:免密碼的主機不能證明密碼正確，錯誤時全部都不動" {
+    host h1 Offline; touch "$S/h1.nopasswd" "$S/h1.fixable"
+    host h2 Offline; host h3 Offline
+    printf '%s' other > "$T/pw"
+    run reconnect h1 h2 h3
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$(row h1)" == *"未執行"* ]]
+    [[ "$(row h2)" == *"密碼錯誤"* ]]
+    [[ "$(row h3)" == *"未執行"* ]]
+    nocall 'systemctl restart'
+    [ "$(grep -c '^ssh h3' "$T/log/argv")" -eq 0 ]
+}
+
+@test "sssd-reconnect:--dry-run 多台時，一台中途失敗其他台照查" {
+    host h1 Online; touch "$S/h1.drop"
+    host h2 Online
+    run reconnect --dry-run h1 h2
+    echo "$output"
+    [[ "$(row h2)" == *"OK"* ]]
+}
+
+@test "sssd-reconnect:收到 TERM 時停派並回傳 143" {
+    for h in h1 h2 h3; do host "$h" Offline; touch "$S/$h.fixable"; done
+    touch "$S/h1.term"
+    printf '%s\n' "$PW" > "$T/in"
+    run bash -c 'echo $$ > "$T/main"; exec bash /repo/ldap/sssd-reconnect.sh --password-stdin --user alice --wait 3 h1 h2 h3 < "$T/in"'
+    echo "$output"
+    [ "$status" -eq 143 ]
+    [[ "$(row h1)" == *"已中斷"* ]]
+    [[ "$(row h2)" == *"未執行"* ]]
+    nocall 'h2 systemctl restart'
 }

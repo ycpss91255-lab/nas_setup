@@ -4,6 +4,8 @@ setup() {
     T="$(mktemp -d)"; export T
     mkdir -p "$T/r/ldap" "$T/r/syslog" "$T/r/monitor/client"
     cp /repo/ldap/install-all.sh "$T/r/ldap/"
+    cp -r /repo/multi-host "$T/r/"
+    export MH_LOG_DIR="$T/log"
     for s in ldap/install-sssd-ldap ldap/fix-local-uid ldap/install-nas-folders syslog/install-syslog \
              monitor/client/install-node-exporter ldap/install-docker-access; do
         cat > "$T/r/$s.sh" <<'SH'
