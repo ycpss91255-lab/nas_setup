@@ -3,6 +3,7 @@
 load helper
 
 S=/repo/ldap/install-rootless-docker.sh
+C=/repo/ldap/docker-clean.sh
 UNIT=/etc/systemd/user/docker.service
 SELFDST=/usr/local/sbin/lab-rootless-docker
 CLEAN=/usr/local/bin/docker-clean
@@ -27,7 +28,8 @@ setup() {
 teardown() {
     setup_ok || return 0
     rm -rf /run/user/4101 /run/rootless-docker /etc/rootless-docker /var/lib/rootless-docker
-    rm -f "$UNIT" "$SELFDST" "$CLEAN" /usr/local/bin/docker /usr/bin/docker /run/docker.sock
+    rm -rf /home/dcu1 /home/dcu2
+    rm -f "$UNIT" /etc/systemd/system/lab-rootless-linger.service "$SELFDST" "$CLEAN" /usr/local/bin/docker /usr/bin/docker /run/docker.sock
     rm -f /etc/profile.d/rootless-docker.sh /etc/systemd/system/user@.service.d/rootless-docker-*.conf
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
     common_teardown
@@ -35,7 +37,7 @@ teardown() {
 s() { bash "$S" "$@"; }
 
 clean_setup() {
-    ln -s "$SELFDST" "$CLEAN"; install -m755 "$S" "$SELFDST"
+    install -m755 "$C" "$CLEAN"
     install -d -m700 -o dcu1 /run/user/4101
     make_socket /run/user/4101/docker.sock
     chown dcu1:dcu1 /run/user/4101/docker.sock
@@ -124,14 +126,79 @@ clean_as() { local who="$1" answer="$2"; shift 2; run runuser -u "$who" -- env P
     ! grep -q prune "$T/docker-calls" || false
 }
 
-@test "docker-clean:名稱已經是別的檔案時 here 停止；裝好後 check 通過，缺少時列 NG，remove 會拿掉" {
+homes() { local u; for u in dcu1 dcu2; do install -d -m750 -o "$u" -g "$u" "/home/$u"; done; }
+as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PATH="/home/$who/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"; echo "$output"; }
+
+@test "docker-clean:用 root 安裝放系統位置，全部使用者都能用，可以移除" {
+    homes
+    run bash "$C" install
+    [ "$status" -eq 0 ]
+    [ "$(stat -c '%U %a %F' "$CLEAN")" = 'root 755 regular file' ]
+    cmp "$C" "$CLEAN"
+    for u in dcu1 dcu2; do as "$u" docker-clean --help; [ "$status" -eq 0 ]; done
+    [ ! -e /home/dcu1/.local ]; [ ! -e /root/.local/bin/docker-clean ]
+    run "$CLEAN" remove
+    [ "$status" -eq 0 ]
+    [ ! -e "$CLEAN" ]
+}
+
+@test "docker-clean:一般使用者安裝只放自己的目錄，別人沒有，不依賴系統那份，可以移除" {
+    homes
+    as dcu1 bash "$C" install
+    [ "$status" -eq 0 ]
+    [ ! -e "$CLEAN" ]
+    [ "$(stat -c '%U %a %F' /home/dcu1/.local/bin/docker-clean)" = 'dcu1 755 regular file' ]
+    as dcu1 docker-clean --help
+    [ "$status" -eq 0 ]
+    as dcu2 docker-clean --help
+    [ "$status" -eq 127 ]
+    as dcu1 docker-clean remove
+    [ "$status" -eq 0 ]
+    [ ! -e /home/dcu1/.local/bin/docker-clean ]
+}
+
+@test "docker-clean:status 列出兩個位置的版本、是否相同、會用到哪一份" {
+    homes
+    as dcu1 bash "$C" status
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 沒有安裝 <<< "$output")" -eq 2 ]
+    bash "$C" install
+    as dcu1 docker-clean status
+    [[ "$output" == *"會用到:$CLEAN"* ]]
+    as dcu1 docker-clean install
+    as dcu1 docker-clean status
+    v="$(sha256sum "$C" | cut -c1-8)"
+    [ "$(grep -c "版本 $v" <<< "$output")" -eq 2 ]
+    [[ "$output" == *兩份相同* ]]
+    [[ "$output" == *"會用到:/home/dcu1/.local/bin/docker-clean"* ]]
+    echo '# old' >> "$CLEAN"
+    as dcu1 docker-clean status
+    [[ "$output" == *兩份的版本不同* ]]
+}
+
+@test "docker-clean:同名的別的檔案不覆蓋也不移除" {
+    homes
+    printf '#!/bin/sh\n' > "$CLEAN"
+    for a in install remove; do
+        run bash "$C" "$a"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$CLEAN"* ]]
+    done
+    [ "$(cat "$CLEAN")" = '#!/bin/sh' ]
+    rm "$CLEAN"; ln -s "$C" "$CLEAN"
+    run bash "$C" install
+    [ "$status" -ne 0 ]
+    [ -L "$CLEAN" ]
+}
+
+@test "docker-clean:here 一起裝系統那份；名稱是別的檔案時停止；check 缺少時列 NG，remove 會拿掉" {
     printf '#!/bin/sh\n' > "$CLEAN"
     run s here
     [ "$status" -ne 0 ]
     [[ "$output" == *"$CLEAN"* ]]
     [ ! -e "$UNIT" ]
     rm "$CLEAN"; s here
-    [ "$(readlink "$CLEAN")" = "$SELFDST" ]
+    cmp "$C" "$CLEAN"
     run s check
     grep -q "OK .*$CLEAN" <<< "$output"
     rm "$CLEAN"
@@ -139,5 +206,14 @@ clean_as() { local who="$1" answer="$2"; shift 2; run runuser -u "$who" -- env P
     grep -q "NG .*$CLEAN" <<< "$output"
     s here
     s remove
-    [ ! -L "$CLEAN" ]
+    [ ! -e "$CLEAN" ]
+}
+
+@test "docker-clean:here 旁邊沒有 docker-clean.sh 時提示並繼續" {
+    cp "$S" "$T/install-rootless-docker.sh"
+    run bash "$T/install-rootless-docker.sh" here
+    [ "$status" -eq 0 ]
+    [[ "$output" == *沒有*docker-clean.sh* ]]
+    [ ! -e "$CLEAN" ]
+    [ -e "$UNIT" ]
 }
