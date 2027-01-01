@@ -130,7 +130,7 @@ sent() { grep -c 'expiry-reminder: ' "$S/syslog" || true; }
     [ "$status" -eq 0 ]
     grep -q 'example-item expires on 2030-01-31 (30 days left)' "$S/syslog"
     grep -q 'last-item expires on 2030-01-16 (15 days left)' "$S/syslog"
-    ! grep -q '^<27>.*bad-item' "$S/syslog"
+    ! grep -q '^<27>.*bad-item' "$S/syslog" || false
     ! grep -q '^<27>.*no-date' "$S/syslog"
 }
 
