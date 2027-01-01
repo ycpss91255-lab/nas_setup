@@ -131,3 +131,27 @@ run_diff() {
     run bash /repo/test/in-docker.sh no/such.sh
     [ "$status" -eq 1 ]
 }
+
+@test "虛擬機測試:合併前一定跑，PR 只在相關檔案改動時跑" {
+    grep -qx "    if: github.event_name == 'merge_group' || needs.changes.outputs.vm == 'true'" "$workflow"
+    run_diff onboard/apt-hold.sh
+    grep -qx 'vm=true' results
+    rm results
+    run_diff dns/Corefile.example
+    grep -qx 'vm=false' results
+}
+
+@test "虛擬機測試:沒有 KVM 時顯示警告，測試失敗時不會被當成成功" {
+    extract_run '  vm:' > vm.sh
+    mkdir -p test/vm
+    printf 'exit 7\n' > test/vm/run.sh
+    export UBUNTU=26.04 GITHUB_STEP_SUMMARY="$PWD/summary"
+    sed 's#/dev/kvm#/no/kvm#' vm.sh > none.sh
+    run bash none.sh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::"* ]]
+    grep -q '沒有跑' summary
+    sed 's#/dev/kvm#/dev/null#' vm.sh > has.sh
+    run bash has.sh
+    [ "$status" -eq 7 ]
+}
