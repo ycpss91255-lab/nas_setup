@@ -800,6 +800,26 @@ EOF
     grep '^<133>.*0 existing SIM router SMS marked as seen$' "$S/received"
 }
 
+@test "建立簡訊標記不用 here-string 或 here-document，雜湊筆數不足時不建立標記" {
+    sms_setup
+    cat >> "$S/conf" <<'END'
+printf() {
+    if [[ ${2-} == baseline ]]; then
+        builtin printf 'baseline\n'
+        return 0
+    fi
+    builtin printf "$@"
+}
+END
+    mail_listener
+    run_at 0
+    [ ! -e "$seen" ]
+    [ ! -e "$seen.new" ]
+    errors 0
+    body=$(sed -n '/^check_sms() {$/,/^}$/p' "$script")
+    [[ -n $body && $body != *'<<'* ]]
+}
+
 @test "首次寫入中途失敗時保留原檔，不寄信，下次重做" {
     sms_setup
     echo old > "$seen"
