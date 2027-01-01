@@ -261,7 +261,9 @@ ps1_kit() {
     echo new > "$T/kit/說明.txt"
     echo setup > "$T/kit/設定.ps1"
     echo mac > "$T/kit/mac.ps1"
-    (cd "$T/kit" && { sha256sum 說明.txt; sha256sum -b 設定.ps1; sha256sum mac.ps1; } > 管理員用/SHA256SUMS)
+    (cd "$T/kit" && sha256sum 說明.txt) > "$T/kit/管理員用/SHA256SUMS"
+    (cd "$T/kit" && sha256sum -b 設定.ps1) >> "$T/kit/管理員用/SHA256SUMS"
+    (cd "$T/kit" && sha256sum mac.ps1) >> "$T/kit/管理員用/SHA256SUMS"
 }
 
 @test "本機和遠端兩種發佈模式都保留內容相同的已簽章腳本，更新其他檔案，重跑不變" {
