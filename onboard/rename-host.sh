@@ -28,6 +28,7 @@ parser.add_argument("--config", type=Path, default=here.parent.parent / "conf/re
 parser.add_argument("--repo", action="append", type=Path, default=[])
 parser.add_argument("--dry-run", action="store_true")
 parser.add_argument("--yes", action="store_true")
+parser.add_argument("--user")
 args = parser.parse_args()
 old, new = args.old, args.new
 if {old, new} & {"super", "-"}:
@@ -36,6 +37,8 @@ if not all(re.fullmatch("[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", n) for n 
     parser.error("名稱不合法")
 if old == new:
     parser.error("新舊名稱相同")
+if args.user is not None and not re.fullmatch("[a-z_][a-z0-9_.-]{0,31}", args.user):
+    parser.error("--user 帳號名稱不合法")
 sys.path.insert(0, str(here.parent / "network"))
 import rename_state
 
@@ -337,7 +340,9 @@ finally:
         if row.findall(data) == [new]:
             path.write_bytes(row.sub(lambda m: entry, data))
 HOSTS
-if [ "$current" != "$new" ] || ! bash mdns.sh check; then
+if [[ "$(dpkg-query -W -f='${Status}' avahi-daemon 2>/dev/null || true)" != *" ok installed" ]]; then
+    echo "略過 mDNS（未安裝）"
+elif [ "$current" != "$new" ] || ! bash mdns.sh check; then
     bash mdns.sh here
 fi
 for file in "$etc"/rancher/k3s/config.yaml.d/*.yaml; do
@@ -373,6 +378,8 @@ def connect(names, address=None):
                        old, old + "." + c["DOMAIN"]]
             for alias in aliases:
                 options = ["-o", "HostKeyAlias=" + alias] if alias else []
+                if args.user:
+                    options.extend(["-l", args.user])
                 if time.monotonic() > deadline:
                     raise RuntimeError("SSH 連線逾時")
                 if address:
@@ -543,8 +550,8 @@ def repo_files(root, preflight=False):
         reject_links(path.parent)
         excluded = any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
         dest = Path(*(new if part == old else part for part in Path(name).parts))
-        if path.name == old + ".md":
-            dest = dest.with_name(new + ".md")
+        if path.name.startswith(old + "."):
+            dest = dest.with_name(new + path.name[len(old):])
         moved = str(dest) != name
         if moved:
             reject_links((root / dest).parent)
@@ -661,11 +668,21 @@ def check_dns(address):
     addresses = [r[0] for r in records if alias in r[1:]]
     if addresses != ([address] if (state or {}).get("dns_alias", bool(addresses)) else []):
         return True
-    ptr = {name.rstrip(".").lower() for name in query("-x", address)}
-    return (query(fqdn, "A") != [address] or query(alias, "A") != addresses
-            or fqdn.lower() not in ptr or (old + "." + c["DOMAIN"]).lower() in ptr
-            or (c["HOSTS_PREFIX"] + "." + old).lower() in ptr
-            or bool(query(old + "." + c["DOMAIN"], "A") or query(c["HOSTS_PREFIX"] + "." + old, "A")))
+    def stale():
+        ptr = {name.rstrip(".").lower() for name in query("-x", address)}
+        return (query(fqdn, "A") != [address] or query(alias, "A") != addresses
+                or fqdn.lower() not in ptr or (old + "." + c["DOMAIN"]).lower() in ptr
+                or (c["HOSTS_PREFIX"] + "." + old).lower() in ptr
+                or bool(query(old + "." + c["DOMAIN"], "A") or query(c["HOSTS_PREFIX"] + "." + old, "A")))
+
+    deadline = time.monotonic() + float(c.get("DNS_WAIT") or 310)
+    while stale():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return True
+        print(f"NAS DNS 快取尚未更新，最多再等 {int(left + 0.999)} 秒")
+        time.sleep(min(10, left))
+    return False
 
 
 def check_local(key, path, address):
@@ -729,7 +746,10 @@ def check():
     else:
         inspect_item("hostname", lambda: stale([ssh(connection[0], "hostname -s", opts=connection[1]).strip()]))
         inspect_item("/etc/hosts", lambda: module(connection, "hostname.sh", "check --name " + new))
-        inspect_item("mDNS", lambda: module(connection, "mdns.sh", "check"))
+        if "ok installed" in ssh(connection[0], "dpkg-query -W -f='${Status}' avahi-daemon 2>/dev/null || true", opts=connection[1]):
+            inspect_item("mDNS", lambda: module(connection, "mdns.sh", "check"))
+        else:
+            print("略過 mDNS（未安裝）")
         inspect_item("/etc", lambda: scan_machine(connection))
     address = None
     try:
@@ -753,7 +773,10 @@ def check():
     inspect_item(c["NODES_FILE"], lambda: check_nodes(address))
     inspect_item(c["ACCESS_FILE"], lambda: check_access(address))
     known_files()
+    count = len(errors)
     local_files()
+    if len(errors) > count and (state or {}).get("status") == "done":
+        print("改名完成後不會再修改文件，第一次執行就要給 --repo；請手動修改上列檔案")
     return int(bool(errors))
 
 
@@ -915,6 +938,15 @@ try:
     directory = Path(net["BACKUP_DIR"])
     state_path = directory / "rename-host" / f"{old}-{new}.state"
     state = rename_state.load(state_path, old, new)
+    reverse_path = directory / "rename-host" / f"{new}-{old}.state"
+    reverse = rename_state.load(reverse_path, new, old) if not checking else None
+    if (state and state.get("status") == "done" and reverse and reverse.get("status") == "done"
+            and (reverse["hostid"], reverse["mac"]) == (state["hostid"], state["mac"])
+            and reverse_path.stat().st_mtime_ns > state_path.stat().st_mtime_ns):
+        print("已改回舊名，" + ("預演不會" if args.dry_run else "") + "清除舊的完成紀錄", state_path)
+        if not args.dry_run:
+            state_path.unlink()
+        state = None
     if state and state["hostid"] and state.get("status") == "done":
         checking = True
     sys.exit(check() if checking else apply())

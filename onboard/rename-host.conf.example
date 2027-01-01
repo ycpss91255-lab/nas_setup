@@ -10,5 +10,6 @@ ACCESS_FILE=/srv/lab/zabbix/access
 SECRETS_DIR=/srv/lab/zabbix/secrets
 DOCKER=
 ZBX_WAIT=120
+DNS_WAIT=310
 REPO_EXCLUDE=history/* audit/* backups/*
 LOCAL_FILES=/opt/lab/hosts/README.md
