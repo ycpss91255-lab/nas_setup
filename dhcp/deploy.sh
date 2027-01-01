@@ -161,6 +161,20 @@ field() {
     awk -v key="$1" 'index($0,key "=")==1 { print substr($0,length(key)+2) }' <<< "$2"
 }
 
+probe_dhcp() {
+    local dir image
+    dir=$(dirname "$0")
+    image=$(awk '$1 ~ /^python:/ {print $1; exit}' "$dir/../monitor/zabbix/images.lock") || return 1
+    [[ "$image" =~ ^python:[A-Za-z0-9_.-]+$ ]] || return 1
+    remote "
+        path=\$(getcfg container-station Install_Path -f /etc/config/qpkg.conf) || exit 1
+        [ -n \"\$path\" ] || exit 1
+        docker=\$path/bin/docker
+        \"\$docker\" image inspect '$image' >/dev/null </dev/null || exit 1
+        exec \"\$docker\" run --rm -i --pull never --network host --cap-drop ALL --cap-add NET_RAW --security-opt no-new-privileges --memory 64m --cpus 0.5 --read-only '$image' python - '$DHCP_IF'
+    " < "$dir/probe.py"
+}
+
 preflight() {
     local card addr
     card=$(remote 'cat /etc/config/nm.conf' | section) || return 1
@@ -177,15 +191,18 @@ preflight() {
     echo "ok $DHCP_IF 固定 IP $addr 與動態範圍同網段"
     local probe servers
     other=unknown
-    if probe=$(remote "command -v nmap >/dev/null && nmap -e $DHCP_IF --script broadcast-dhcp-discover" 2>/dev/null); then
-        servers=$(printf '%s\n' "$probe" | awk '/Server Identifier:/ {print substr($NF,1,64)}')
-        if [ "$servers" = "$addr" ]; then
-            echo "ok 探測只收到本機 DHCP 回應"
-            other=none
-        elif [ -n "$servers" ]; then
+    if probe=$(probe_dhcp 2>/dev/null); then
+        servers=$(printf '%s\n' "$probe" | awk -v addr="$addr" 'NF && $0!=addr {print substr($0,1,64)}') || return 1
+        if [ -n "$servers" ]; then
             other=found
             echo "需要確認其他 DHCP 伺服器的回應"
             printf '%s\n' "$servers"
+        elif [ "$probe" = "$addr" ]; then
+            echo "ok 探測只收到本機 DHCP 回應"
+            other=none
+        elif [[ -z "$probe" && "$status" != enable ]]; then
+            echo "ok 探測沒有收到任何 DHCP 回應"
+            other=none
         else
             echo "未收到可辨識的 DHCP 回應，需要人工確認"
         fi
@@ -582,15 +599,15 @@ finish() {
 sid="" pending=no other=none
 trap finish EXIT
 trap 'exit 1' INT HUP TERM
+raw=$(read_nm) || fail "讀不到 nm_dhcpd.conf"
+old=$(printf '%s' "${raw%.}" | section | normalize) || fail "介面設定重複或格式不明"
+status=$(field dhcp_status "$old")
 precheck=0
 if [ "$mode" != remove ] && ! preflight; then
     echo "NG 請確認介面、固定 IP、網段及其他 DHCP 伺服器" >&2
     [ "$mode" = check ] || exit 1
     precheck=1
 fi
-raw=$(read_nm) || fail "讀不到 nm_dhcpd.conf"
-old=$(printf '%s' "${raw%.}" | section | normalize) || fail "介面設定重複或格式不明"
-status=$(field dhcp_status "$old")
 want=$(desired)
 if [ "$mode" = check ]; then
     verify "$want"
