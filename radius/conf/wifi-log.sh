@@ -162,13 +162,14 @@ if [ "$kind" = ok ]; then
     fi
 else
     account_count=0 device_count=0
-    if [ -n "$device" ]; then
-        bump "$device" "$device_cap" "$identity"
-        device_count="$count" device_first="$first"
-    fi
+    trim d "$device_cap"
     if [ -n "$account" ]; then
         bump "$account" "$account_cap" ""
         account_count="$count" account_first="$first"
+    fi
+    if [ -n "$device" ]; then
+        bump "$device" "$device_cap" "$identity"
+        device_count="$count" device_first="$first"
     fi
     if [ -n "$account_event$device_event" ]; then
         addition=
