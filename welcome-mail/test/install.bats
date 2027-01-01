@@ -73,8 +73,15 @@ case "${NAS_SIDE:-local} $*" in
     "1 compose up -d")
         test -d "$DOCKER_CONFIG"
         echo "$DOCKER_CONFIG" > "$T/config"
-        touch "$T/up"
-        if [[ ! -e state/notified.json ]]; then echo '{}' > state/notified.json; fi ;;
+        if [[ ! -e "$T/up" ]]; then
+            date -u +%Y-%m-%dT%H:%M:%S.123456789Z > "$T/up"
+            [[ -e state/notified.json ]] || echo '{}' > state/notified.json
+            if [[ ! -e "$T/stale" ]]; then touch state/notified.json; fi
+        fi ;;
+    "1 inspect "*) cat "$T/up" ;;
+    "1 exec welcome-mail python3 -c "*StartedAt*)
+        printf -v code %s "${5//\/state/$PWD/state}"
+        python3 -c "$code" "$6" ;;
     "1 exec welcome-mail python3 -c "*)
         test -s state/notified.json
         test ! -e "$T/timeout" ;;
@@ -249,4 +256,20 @@ install_cli() {
     grep -Fxq Home "$T/log"
     grep -Fxq Other "$T/log"
     [ ! -e "$T/bad" ]
+}
+
+@test "保留的舊狀態在這次啟動後沒有更新時，不算安裝成功" {
+    prepare
+    touch "$T/stale"
+    mkdir -p "$dir/state"
+    echo '{}' > "$dir/state/notified.json"
+    touch -d '1 hour ago' "$dir/state/notified.json"
+    install_cli
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"docker logs welcome-mail"* ]]
+    [ "$(cat "$dir/state/notified.json")" = '{}' ]
+}
+
+@test "等待檢查時 SSH 仍可讀取終端機" {
+    grep -Fq 'timeout --foreground 120' "$script"
 }
