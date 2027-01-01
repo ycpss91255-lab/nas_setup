@@ -396,6 +396,21 @@ check_delete_failure() {
     [[ "$output" == *舊連線沒有刪除*請排除問題後重跑這個腳本*"Error: Failed to delete connection: Device busy"* && "$output" != *SSH* ]]
 }
 
+@test "重跑時舊連線已刪除但 CA 換不掉，清掉暫存檔和記錄並說明沒有建立連線" {
+    record LabWiFi uuid-old
+    mkdir "$HOME/.cert"
+    echo old-ca > "$(ca_path)"
+    printf '#!/bin/bash\nexit 1\n' > "$T/bin/mv"
+    chmod +x "$T/bin/mv"
+    EXIST_UUID=uuid-old run bash "$S" --lang zh --user alice <<< pw
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"已刪除舊的連線"*"無法寫入 CA 檔"*"沒有建立連線"* ]]
+    [[ "$(calls)" != *"connection add "* ]]
+    [ "$(cat "$(ca_path)")" = old-ca ]
+    [ ! -e "$(ca_path).tmp" ]
+    [ ! -e "$XDG_DATA_HOME/lab-wifi/LabWiFi.uuid" ]
+}
+
 @test "同名但不是這個腳本建立的連線不動，停止，也不寫 CA" {
     EXIST_UUID=someone-else run bash "$S" --user alice <<< 'pw'
     [ "$status" -ne 0 ]
