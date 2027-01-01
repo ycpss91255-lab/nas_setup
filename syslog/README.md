@@ -178,7 +178,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 
 ## 寄信白名單
 
-原則：只有刻意設計的告警來源會寄信，其他 Err 以上的紀錄只保存。各來源自行控制寄信次數。
+原則：只有刻意設計的告警來源會寄信，其他 Err 以上的紀錄只保存。告警來源自己控制寄信次數(發生時 1 封、之後不重複，恢復時 1 封)。`syslog-cleanup` 例外，刪完就低於門檻，所以不寄恢復信。
 
 - 名單在 [`alert-tags.conf`](alert-tags.conf),一行一個程式名稱(syslog tag,例如 `logger -t lab-uplink` 的 `lab-uplink`)。
 - 節點的 rsyslog 轉送到 NAS 時:

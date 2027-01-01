@@ -61,8 +61,6 @@ def arguments():
         os.setgroups([])
         os.setgid(user.pw_gid)
         os.setuid(user.pw_uid)
-    if not os.path.isdir(args.dir):
-        sys.exit("找不到紀錄目錄 {}".format(args.dir))
     return args
 
 
@@ -237,16 +235,21 @@ def cleanup(args):
 
 def main():
     args = arguments()
-    with open(args.state + ".lock", "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return 0
-        return cleanup(args)
+    try:
+        if not os.path.isdir(args.dir):
+            raise OSError(f"找不到紀錄目錄 {args.dir}")
+        with open(args.state + ".lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+            return cleanup(args)
+    except OSError as error:
+        message = f"清理失敗：{error}"
+        if not args.dry_run:
+            send(args, 28, message)
+        sys.exit(message)
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except OSError as error:
-        sys.exit(f"清理失敗：{error}")
+    sys.exit(main())

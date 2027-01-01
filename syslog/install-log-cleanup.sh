@@ -94,6 +94,10 @@ script=$target/log-cleanup.py
 state=$target/state
 python=/usr/local/Python3/bin/python3
 account=$(id -un)
+if [[ $action == install && $(id -u) == 0 ]]; then
+    echo '請用 UID 非 0 的帳號登入 NAS' >&2
+    exit 1
+fi
 [[ $account =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
 marker='#nas_setup-log-cleanup'
 prefix="7 * * * * $python -I $script --dir /share/syslog --state $state/history.json"
@@ -121,7 +125,7 @@ admin() {
 }
 
 sudo -k
-admin bash -c '
+[[ $action == remove ]] || admin bash -c '
     mode=$(stat -c %a "$1") || exit 1
     [[ -d $1 && -O $1 ]] && (( (8#$mode & 022) == 0 ))
 ' bash "$parent" || {
@@ -141,7 +145,7 @@ if [[ $action == install ]]; then
     admin test ! -L "$state"
     admin mkdir -p "$state"
     admin chmod 700 "$state"
-    admin chown "$account" "$state"
+    admin chown -R "$account" "$state"
     admin sh -ec '
         test ! -d "$1"
         tmp=$(mktemp "$1.XXXXXX")
