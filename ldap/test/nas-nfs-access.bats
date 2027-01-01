@@ -35,15 +35,22 @@ if [[ "$cmd" == *"' nfsapi" ]]; then
     if [ -e "$N/api-linger" ]; then trap '' TERM; FAKE_ON_NAS=1 sh -c "$cmd"; exec sleep 60 </dev/null >/dev/null 2>&1; fi
     FAKE_ON_NAS=1 exec sh -c "$cmd"
 fi
-case "$cmd" in
-    "mkdir /tmp/nas-nfs-access.lock") echo lock >> "$N/order"; mkdir "$N/lock" 2>/dev/null; exit ;;
-    "rmdir /tmp/nas-nfs-access.lock") echo unlock >> "$N/order"; rmdir "$N/lock"; exit ;;
-esac
+if [[ "$cmd" == *"/tmp/nas-nfs-access.lock"* ]]; then
+    had=0; [ ! -L "$N/lock" ] || had=1
+    rc=0; sh -c "${cmd//\/tmp\/nas-nfs-access.lock/$N/lock}" || rc=$?
+    now=0; [ ! -L "$N/lock" ] || now=1
+    [ "$had$now" != 01 ] || echo lock >> "$N/order"
+    [ "$had$now" != 10 ] || echo unlock >> "$N/order"
+    if [ "$had$now" = 01 ] && [ -e "$N/lock-drop" ]; then exit 255; fi
+    if [ "$had$now" = 01 ] && [ -e "$N/lock-hang" ]; then touch "$N/lock-hung"; exec sleep 30; fi
+    exit "$rc"
+fi
 [ ! -e "$N/ssh-down" ] || exit 255
 [[ "$cmd" == *"' rootacl "* ]] || exit 9
 read -ra w <<< "${cmd##*\' rootacl }"
 cat > "$N/rootacl-stdin"
 mode="${w[0]}"
+[ "$mode" != set ] || echo acl >> "$N/order"
 for a in "${w[@]:2}"; do
     s="${a%%=*}"
     if [ "$mode" = set ] && [ ! -e "$N/ignore-acl-set" ]; then printf '%s' "${a#*=}" > "$N/$s.acl"; fi
@@ -104,6 +111,7 @@ case "$url" in
         s="${P[sharename]}"
         { for k in "${!P[@]}"; do printf '%s=%s\n' "$k" "${P[$k]}"; done; } | sort > "$N/$s.set"
         echo "$s" >> "$N/sets"
+        echo set >> "$N/order"
         printf 'UVRT:UVRTRA==' > "$N/$s.acl"
         if [ "$s" = "$(cat "$N/curl-fail-set" 2>/dev/null)" ]; then printf '<QDocRoot><Result><![CDATA[0]]></Result>'; exit 18; fi
         if [ ! -e "$N/ignore-set" ]; then
@@ -716,16 +724,17 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     [ "$rc" = 0 ]
     grep -q '192.0.2.21,192.0.2.22,192.0.2.3[12],192.0.2.3[12]' "$T/nas/homes.xml"
     [ "$(grep -c '^unlock$' "$T/nas/order")" = 2 ]
-    [ ! -e "$T/nas/lock" ]
+    [ ! -L "$T/nas/lock" ]
+    [ "$(cat "$T/nas/order")" = $'lock\nset\nacl\nunlock\nlock\nset\nacl\nunlock' ]
 }
 
 @test "nas-nfs-access:鎖一直被占用時停下並說明怎麼處理，不刪別人的鎖、不改名單" {
-    mkdir "$T/nas/lock"
+    ln -s other "$T/nas/lock"
     run env NFS_LOCK_WAIT=1 setsid -w bash "$S" add --nas 192.0.2.9 --ip 192.0.2.31 --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes
     echo "$output"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"rmdir /tmp/nas-nfs-access.lock"* ]]
-    [ -d "$T/nas/lock" ]
+    [[ "$output" == *"rm /tmp/nas-nfs-access.lock"* ]]
+    [ "$(readlink "$T/nas/lock")" = other ]
     [ ! -e "$T/nas/sets" ]
 }
 
@@ -738,6 +747,28 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     touch "$T/nas/ignore-set"
     run setsid -w bash "$S" add --nas 192.0.2.9 --ip 192.0.2.31 --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes
     [ "$status" -ne 0 ]
+    [ "$(cat "$T/nas/order")" = $'lock\nset\nacl\nunlock' ]
+    [ ! -L "$T/nas/lock" ]
+}
+
+@test "nas-nfs-access:拿鎖時斷線或被中斷，已經建立的鎖會刪掉" {
+    touch "$T/nas/lock-drop"
+    run setsid -w bash "$S" add --nas 192.0.2.9 --ip 192.0.2.31 --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes
+    echo "$output"
+    [ "$status" -ne 0 ]
     [ "$(cat "$T/nas/order")" = $'lock\nunlock' ]
-    [ ! -e "$T/nas/lock" ]
+    rm "$T/nas/lock-drop" "$T/nas/order"
+    touch "$T/nas/lock-hang"
+    for sig in INT TERM; do
+        rm -f "$T/nas/lock-hung"
+        python3 -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+            bash "$S" add --nas 192.0.2.9 --ip 192.0.2.31 --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes >/dev/null 2>&1 </dev/null &
+        p=$!
+        for _ in $(seq 100); do [ ! -e "$T/nas/lock-hung" ] || break; sleep .1; done
+        kill -s "$sig" -- "-$p"; sleep .05; kill -s "$sig" -- "-$p" 2>/dev/null || :
+        rc=0; wait "$p" || rc=$?
+        [ "$rc" -ne 0 ]
+        [ ! -L "$T/nas/lock" ]
+    done
+    [ ! -e "$T/nas/sets" ]
 }
