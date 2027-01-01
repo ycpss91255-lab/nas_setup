@@ -64,6 +64,23 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual(self.consume(initial), 0)
         self.error.assert_not_called()
 
+    def test_consumer_requires_recovery_reporter(self):
+        with self.assertRaises(TypeError):
+            self.app.Consumer(self.directory, self.send, self.error)
+
+    def test_corrupt_fault_recovers_using_mtime(self):
+        fault = self.directory / "fault"
+        fault.write_bytes(b"\xff")
+        started = datetime(2026, 1, 2, 3, 4).timestamp()
+        os.utime(fault, (started, started))
+        self.assertEqual(self.app.read_fault(fault), (None, fault.stat().st_mtime_ns))
+        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 15).timestamp()):
+            self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
+        self.assertEqual(self.error.call_args_list, [call(
+            "Welcome mail service recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."
+        )])
+        self.assertFalse(fault.exists())
+
     def test_mail_fault_survives_resync_until_delivery(self):
         self.state.write_text("{}")
         self.send.side_effect = smtplib.SMTPException()
@@ -90,14 +107,22 @@ class WelcomeTest(unittest.TestCase):
             if self.error.call_count == 1:
                 raise OSError()
 
+        def listen(sync):
+            entry(sync, str(uuid4()), self.address)
+            self.assertEqual(fault.exists(), pending_before)
+            sync.syncrepl_refreshdone()
+
         self.error.side_effect = report
-        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 15).timestamp()):
-            for pending in (True, False, False):
-                self.assertEqual(self.consume(lambda sync: entry(sync, str(uuid4()), self.address)), 0)
+        with patch.object(self.app.time, "time") as now:
+            for minute, pending in ((15, True), (20, False), (25, False)):
+                pending_before = fault.exists()
+                now.return_value = datetime(2026, 1, 2, 3, minute).timestamp()
+                self.assertEqual(self.consume(listen), 0)
                 self.assertEqual(fault.exists(), pending)
-        self.assertEqual(self.error.call_args_list, [call(
-            "Welcome mail delivery recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."
-        )] * 2)
+        self.assertEqual(self.error.call_args_list, [
+            call("Welcome mail delivery recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."),
+            call("Welcome mail delivery recovered at 2026-01-02 03:20 (failing since 2026-01-02 03:04)."),
+        ])
 
     def test_service_recovery_preserves_start_across_repeats_and_kind_changes(self):
         from ldap import SERVER_DOWN
@@ -161,31 +186,69 @@ class WelcomeTest(unittest.TestCase):
             for minute, error in ((4, RuntimeError()), (6, RuntimeError()), (8, OSError())):
                 now.return_value = datetime(2026, 1, 2, 3, minute).timestamp()
                 self.assertEqual(self.consume(Mock(side_effect=error)), 1)
-        self.assertEqual(self.error.call_count, 2)
-        self.error.reset_mock()
         self.error.side_effect = [OSError(), None]
-        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 15).timestamp()):
-            for _ in range(3):
+        with patch.object(self.app.time, "time") as now:
+            for minute in (15, 20, 25):
+                now.return_value = datetime(2026, 1, 2, 3, minute).timestamp()
                 self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
-        self.assertEqual(self.error.call_args_list, [call(
-            "Welcome mail service recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."
-        )] * 2)
+        self.assertEqual(self.error.call_args_list, [
+            call("Welcome mail service stopped unexpectedly."),
+            call(self.app.STATE_ERROR),
+            call("Welcome mail service recovered at 2026-01-02 03:15 (failing since 2026-01-02 03:04)."),
+            call("Welcome mail service recovered at 2026-01-02 03:20 (failing since 2026-01-02 03:04)."),
+        ])
+
+    def test_mixed_deliveries_keep_fault_across_reconnect(self):
+        from ldap import SERVER_DOWN
+
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        self.send.side_effect = [smtplib.SMTPException(), None, None, smtplib.SMTPException(), None]
+        failed = call("Welcome mail delivery failed.")
+
+        def listen(sync):
+            if attempts.call_count == 1:
+                entry(sync, self.key, self.address)
+                entry(sync, str(uuid4()), "other@example.org", uid="other")
+                sync.syncrepl_refreshdone()
+                self.assertEqual(self.error.call_args_list, [failed])
+                self.assertEqual(fault.read_text(), "mail")
+                raise SERVER_DOWN()
+            entry(sync, str(uuid4()), "third@example.org", uid="third")
+            entry(sync, self.key, self.address)
+            sync.syncrepl_refreshdone()
+            self.assertEqual(self.error.call_args_list, [failed])
+            self.assertEqual(fault.read_text(), "mail")
+            now.return_value += 300
+            entry(sync, self.key, self.address)
+
+        attempts = Mock(side_effect=listen)
+        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 4).timestamp()) as now:
+            self.assertEqual(self.consume(attempts), 0)
+        self.assertEqual(self.error.call_args_list, [failed, call(
+            "Welcome mail delivery recovered at 2026-01-02 03:09 (failing since 2026-01-02 03:04)."
+        )])
+        self.assertFalse(fault.exists())
 
     def test_fail_succeed_fail_reports_recovery_between_failures(self):
         self.state.write_text("{}")
+        self.send.side_effect = [smtplib.SMTPException(), None, smtplib.SMTPException()]
 
         def listen(sync):
             sync.syncrepl_refreshdone()
-            self.send.side_effect = smtplib.SMTPException()
-            entry(sync, str(uuid4()), self.address)
-            self.send.side_effect = None
-            entry(sync, str(uuid4()), self.address)
+            entry(sync, self.key, self.address)
+            now.return_value += 300
+            entry(sync, self.key, self.address)
             self.assertFalse((self.directory / "fault-mail").exists())
-            self.send.side_effect = smtplib.SMTPException()
             entry(sync, str(uuid4()), self.address)
 
-        self.consume(listen)
-        self.assertEqual(self.error.call_count, 3)
+        with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 4).timestamp()) as now:
+            self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(self.error.call_args_list, [
+            call("Welcome mail delivery failed."),
+            call("Welcome mail delivery recovered at 2026-01-02 03:09 (failing since 2026-01-02 03:04)."),
+            call("Welcome mail delivery failed."),
+        ])
 
     def test_mail_fault_survives_other_fault_recovery(self):
         from ldap import SERVER_DOWN
@@ -327,7 +390,7 @@ class WelcomeTest(unittest.TestCase):
         self.state.write_text("{}")
         fault = self.directory / "fault"
         fault.write_text("ldap")
-        sync = self.app.Consumer(self.directory, self.send, self.error)
+        sync = self.app.Consumer(self.directory, self.send, self.error, report_recovery=Mock())
         with patch.object(sync, "save", side_effect=OSError()):
             with self.assertRaises(OSError):
                 sync.syncrepl_refreshdone()
@@ -670,7 +733,7 @@ class ManualSendTest(unittest.TestCase):
             self.assertFalse(thread.is_alive())
 
         consumer = self.app.Consumer(self.directory, Mock(side_effect=smtplib.SMTPException()),
-                                     lambda kind, message: report(message))
+                                     lambda kind, message: report(message), report_recovery=Mock())
         entry(consumer, str(uuid4()), f"o{uuid4().hex[:8]}@example.com")
         self.assertEqual(len(threads), 1)
         self.assertEqual(self.keys(), {manual_key})

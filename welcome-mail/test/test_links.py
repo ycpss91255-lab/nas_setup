@@ -372,6 +372,7 @@ class DeliveryTest(unittest.TestCase):
             self.assertEqual(self.login_fault.read_text(), "1704128400")
             self.login_reply = success
             self.pending_entry(sync, "student", self.key)
+            self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
             sync.syncrepl_refreshdone()
 
         with patch("welcome.listen", listen), contextlib.redirect_stderr(io.StringIO()) as err:
