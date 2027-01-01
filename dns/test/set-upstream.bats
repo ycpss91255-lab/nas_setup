@@ -225,3 +225,14 @@ restore_corefile() { sh /repo/dns/set-upstream.sh restore --corefile "$C" "$@"; 
     echo "$output"
     [ "$status" -eq 1 ]
 }
+
+@test "set-upstream:PATH 沒有 docker 時,用 getcfg 找 Container Station 的 docker" {
+    mkdir -p "$T/cs/bin"
+    mv "$T/bin/docker" "$T/cs/bin/docker"
+    printf '#!/bin/sh\n[ "$1 $2 $3 $4" = "container-station Install_Path -f /etc/config/qpkg.conf" ] && echo "%s/cs"\n' "$T" > "$T/bin/getcfg"
+    chmod +x "$T/bin/getcfg"
+    run u --upstream 198.51.100.53
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'docker restart dns' "$T/calls"
+}
