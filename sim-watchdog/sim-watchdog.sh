@@ -35,18 +35,24 @@ if ! mkdir "$lock" 2>/dev/null; then
     (( now - modified > 300 )) || exit 0
     rmdir "$lock" && mkdir "$lock" || exit 0
 fi
-trap 'rm -f "$cookies" "$state.new" "$pending.new"; rmdir "$lock"' EXIT
+cleanup() {
+    rm -f "$cookies" "$state.new" "$pending.new"
+    rmdir "$lock"
+}
+trap cleanup EXIT
 umask 077
 
 send() {
     local pri=133 sender timer result=0
     if [[ $1 == err ]]; then pri=131; fi
+    trap - EXIT
     {
         printf '<%d>%s %s sim-watchdog: %s\n' "$pri" "$(date '+%b %e %H:%M:%S')" "$(hostname)" "$2" > "/dev/tcp/$SYSLOG_HOST/$SYSLOG_PORT"
     } >/dev/null 2>&1 &
     sender=$!
     { sleep 2; kill "$sender"; } >/dev/null 2>&1 &
     timer=$!
+    (( BASH_SUBSHELL )) || trap cleanup EXIT
     wait "$sender" 2>/dev/null || result=$?
     kill "$timer" 2>/dev/null || :
     wait "$timer" 2>/dev/null || :
