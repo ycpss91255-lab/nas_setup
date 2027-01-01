@@ -12,7 +12,7 @@ setup() {
 }
 teardown() { common_teardown; }
 ia() {
-    printf 'pw\n' | bash "$T/w/ldap/install-all.sh" --from 6 --password-stdin -y --nas 192.0.2.10 \
+    printf 'pw\n' | bash "$T/w/ldap/install-all.sh" --from 6 --password-stdin -y --scan-user reader --nas 192.0.2.10 \
         --host opsadmin@192.0.2.21 --ldap-admin labadm --personal homes:nas-home --no-syslog --no-monitor "$@"
 }
 
@@ -35,4 +35,43 @@ ia() {
 @test "install-all:--no-docker-access 不做第 6 步" {
     run ia --from 5 --no-docker-access
     ! grep -q '^install-docker-access.sh' "$T/log/steps" 2>/dev/null || false
+}
+
+first_step() {
+    bash "$T/w/ldap/install-all.sh" --nas 192.0.2.10 --domain example.com -y \
+        --host opsadmin@192.0.2.21 --ldap-admin labadm --allow-groups g --sudo-groups g \
+        --no-syslog --no-monitor "$@"
+}
+
+@test "install-all:沒有終端機又缺查詢帳號時提示 --scan-user，任何步驟都不執行" {
+    run first_step </dev/null
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--scan-user* ]]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "install-all:--password-stdin 缺查詢帳號時提示 --scan-user，任何步驟都不執行" {
+    export -f first_step
+    run env SHELL=/bin/bash timeout 10 script -qec "first_step --password-stdin" /dev/null <<< $'a\nb\nc'
+    [ "$status" -ne 0 ]
+    [ "$status" -ne 124 ]
+    [[ "$output" == *--scan-user* ]]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "install-all:有終端機時詢問查詢帳號並傳給第 1 步" {
+    sed -i 's/^    flush_stdin$/    :/' "$T/w/ldap/install-all.sh"
+    export -f first_step
+    run env SHELL=/bin/bash timeout 10 script -qec first_step /dev/null <<< $'reader\na\nb\nc'
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *查詢帳號* ]]
+    grep -q '^install-sssd-ldap.sh .*--nas reader@192\.0\.2\.10 ' "$T/log/steps"
+}
+
+@test "install-all:CFG_SCAN_USER 可提供第 1 步查詢帳號" {
+    sed -i 's/^CFG_SCAN_USER=.*/CFG_SCAN_USER="reader"/' "$T/w/ldap/install-all.sh"
+    run first_step --password-stdin <<< $'a\nb\nc'
+    [ "$status" -eq 0 ]
+    grep -q '^install-sssd-ldap.sh .*--nas reader@192\.0\.2\.10 ' "$T/log/steps"
 }
