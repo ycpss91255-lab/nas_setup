@@ -38,10 +38,11 @@ overrides() { grep -E '^[[:space:]]*(export[[:space:]]+)?(LANG|LANGUAGE|LC_[A-Z]
 
 write_file() {
     local tmp
-    tmp="$(mktemp "$(dirname "$1")/.language.XXXXXX")"
-    cat > "$tmp"
-    chmod 644 "$tmp"
-    mv -fT "$tmp" "$1"
+    tmp="$(mktemp "$(dirname "$1")/.language.XXXXXX")" || return 1
+    if cat > "$tmp" && chmod 644 "$tmp" && mv -fT "$tmp" "$1"; then return 0; fi
+    rm -f "${tmp:?}"
+    warn "$1 沒有寫入"
+    return 1
 }
 
 manager_ok() {
@@ -52,7 +53,7 @@ manager_ok() {
 }
 
 apply_manager() {
-    local line name rc=0 vars=()
+    local line name env rc=0 vars=()
     [ -d /run/systemd/system ] || return 0
     while IFS= read -r line; do
         [[ "$line" =~ ^(LANG|LANGUAGE|LC_[A-Z]+)=(.*)$ ]] || continue
@@ -60,9 +61,10 @@ apply_manager() {
         vars+=("${BASH_REMATCH[1]}=${line%\"}")
     done < <(settings "$1")
     systemctl unset-environment "${LANG_NAMES[@]}" || rc=1
+    env="$(systemctl show-environment 2>/dev/null)" || rc=1
     while IFS= read -r name; do
         [[ " ${vars[*]}" == *" $name="* ]] || vars+=("$name=")
-    done < <(systemctl show-environment 2>/dev/null | sed -nE 's/^(LANG|LANGUAGE|LC_[A-Z]+)=.*/\1/p')
+    done < <(sed -nE 's/^(LANG|LANGUAGE|LC_[A-Z]+)=.*/\1/p' <<< "$env")
     [ "${#vars[@]}" -eq 0 ] || systemctl set-environment "${vars[@]}" || rc=1
     [ "$rc" -eq 0 ] || warn "systemd 的語言環境變數沒有更新"
     return "$rc"
@@ -100,16 +102,16 @@ system_remove() {
         name="${f//\//_}"
         if [ -e "$STATE/$name" ]; then
             log "還原 $f"
-            write_file "$f" < "$STATE/$name"
+            write_file "$f" < "$STATE/$name" || return 1
         elif [ -e "$STATE/$name.absent" ]; then
             log "刪除 $f"
-            rm -f "${f:?}"
+            rm -f "${f:?}" || return 1
         else
             continue
         fi
         done+=("${STATE:?}/${name:?}" "${STATE:?}/${name:?}.absent")
     done < <(locale_files | sort -u)
-    ! grep -qs '^#language-off ' "$ENVIRONMENT" || sed -i --follow-symlinks -E 's/^#language-off ([[:space:]]*(export[[:space:]]+)?(LANG|LANGUAGE|LC_[A-Z]+)=)/\1/' "$ENVIRONMENT"
+    ! grep -qs '^#language-off ' "$ENVIRONMENT" || sed -i --follow-symlinks -E 's/^#language-off ([[:space:]]*(export[[:space:]]+)?(LANG|LANGUAGE|LC_[A-Z]+)=)/\1/' "$ENVIRONMENT" || return 1
     [ "${#done[@]}" -gt 0 ] || return 0
     apply_manager "$(readlink -m /etc/default/locale)" || return 1
     rm -f "${done[@]:?}"
@@ -129,8 +131,9 @@ english_name() {
 }
 
 as_owner() {
-    local home="$1"; shift
-    timeout 300 setpriv --reuid="$(stat -c %u "$home")" --regid="$(stat -c %g "$home")" --clear-groups -- env -i HOME="$home" LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin "$@" </dev/null
+    local home="$1" uid; shift
+    uid="$(stat -c %u "$home")"
+    timeout 300 setpriv --reuid="$uid" --regid="$(getent passwd "$uid" | cut -d: -f4)" --clear-groups -- env -i HOME="$home" LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin "$@" </dev/null
 }
 
 user_homes() {
@@ -170,13 +173,13 @@ logged_in() {
 
 used_paths() {
     {
-        find /proc -mindepth 2 -maxdepth 3 -path '/proc/[0-9]*' -type l -printf '%l\n' 2>/dev/null || true
-        find /proc -mindepth 2 -maxdepth 2 -path '/proc/[0-9]*/mountinfo' -exec cat {} + 2>/dev/null | awk '{print $4; print $5}' || true
+        LC_ALL=C find /proc -mindepth 2 -maxdepth 3 -path '/proc/[0-9]*' -type l -printf '%l\n' 2>&1 || true
+        LC_ALL=C find /proc -mindepth 2 -maxdepth 2 -path '/proc/[0-9]*/mountinfo' -exec cat {} + 2>&1 | awk '/Permission denied/{print; next} {print $4; print $5}' || true
     } | sort -u
 }
 
 in_use() {
-    [ -n "$USED" ] || return 0
+    [ -n "$USED" ] && ! grep -qE "^(find|cat): .*/proc/[0-9]+/(cwd|exe|root|fd|mountinfo)('|:).*Permission denied" <<< "$USED" || return 0
     awk -v a="$1/$2" -v b="${1#/home}/$2" '
         $0==a || $0==b || index($0, a "/")==1 || index($0, b "/")==1 {found=1}
         END {exit !found}' <<< "$USED"
@@ -259,7 +262,7 @@ run_move() {
 recorded() { awk -F'\t' -v h="$1" -v u="$2" -v k="$3" -v f="$4" '$1==h && $2==u && $4==k && $5==f{i=$3} END{print i}' "$JOURNAL" 2>/dev/null || true; }
 
 relocate() {
-    local home="$1" list="$2" uid why key from to id entry
+    local home="$1" list="$2" uid why key from to id entry old
     uid="$(stat -c %u "$home")"
     USED="$(used_paths)"
     why="$(user_state "$home"
@@ -274,7 +277,11 @@ relocate() {
         id="$(inode "$home/$from")"
         [ -n "$id" ] || id="$(recorded "$home" "$uid" "$key" "$from")"
         entry="$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$home" "$uid" "$id" "$key" "$from" "$to")"
-        grep -qxFs -- "$entry" "$JOURNAL" || printf '%s\n' "$entry" >> "$JOURNAL" || return 1
+        grep -qxFs -- "$entry" "$JOURNAL" || {
+            old=""
+            [ ! -e "$JOURNAL" ] || old="$(cat "$JOURNAL")" || return 1
+            printf '%s%s\n' "${old:+$old$'\n'}" "$entry" | write_file "$JOURNAL" || return 1
+        }
         run_move "$home" "$key" "$from" "$to" "$id" || return 1
     done <<< "$list"
 }
@@ -293,6 +300,7 @@ restore_dir() {
     if ! user_homes | grep -xF -- "$home" >/dev/null || [ "$(stat -c %u "$home")" != "$uid" ] || [ "$(english_name "$key" "$from")" != "$to" ]; then
         echo "  沒有還原 $home 的 $to:帳號或紀錄不符"; return 1
     fi
+    if [[ "$id" == *:0 || "$id" == *:- ]]; then echo "  沒有還原 $home/$to:檔案系統沒有建立時間,無法確認是同一個目錄,請手動改回"; return 1; fi
     if [ "$(inode "$home/$to")" != "$id" ] && [ "$(inode "$home/$from")" != "$id" ]; then
         echo "  沒有還原 $home/$to:已經不是當初改名的目錄"; return 1
     fi
@@ -316,7 +324,7 @@ dirs_remove() {
 }
 
 check() {
-    local f home list bad=0 n=0
+    local f home list bad=0 n=0 unread=""
     has_english || { echo "沒有產生 en_US.UTF-8"; bad=1; }
     while IFS= read -r f; do
         [ "$(settings "$f")" = "$WANT" ] || { echo "$f 不是只有 $WANT"; bad=1; }
@@ -324,12 +332,12 @@ check() {
     [ -z "$(overrides)" ] || { echo "$ENVIRONMENT 有語言設定,會蓋過系統語言"; bad=1; }
     manager_ok || { echo "systemd 的語言環境變數不是英文"; bad=1; }
     while IFS= read -r home; do
-        list="$(chinese_dirs "$home")" || { echo "讀不到 $home/.config/user-dirs.dirs,沒有檢查目錄"; continue; }
+        list="$(chinese_dirs "$home")" || { echo "讀不到 $home/.config/user-dirs.dirs,沒有檢查目錄"; unread=",有使用者的目錄沒有檢查"; continue; }
         [ -z "$list" ] || n=$((n+1))
     done < <(user_homes)
     [ "$bad" -eq 0 ] || { echo "主機語言檢查有問題,執行 language.sh check 看細節"; return 1; }
-    if [ "$n" -eq 0 ]; then echo "系統語言是 en_US.UTF-8,沒有中文系統目錄"
-    else echo "系統語言是 en_US.UTF-8,還有 $n 位使用者的中文系統目錄沒有改"; fi
+    if [ "$n" -eq 0 ]; then echo "系統語言是 en_US.UTF-8,沒有中文系統目錄$unread"
+    else echo "系統語言是 en_US.UTF-8,還有 $n 位使用者的中文系統目錄沒有改$unread"; fi
 }
 
 cmd="${1:-}"; [ $# -eq 0 ] || shift
