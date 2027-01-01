@@ -386,6 +386,8 @@ def cert_config(conf):
     sites = [v.strip() for v in conf.get("CERT_SITES", "").split(",") if v.strip()]
     if len(set(sites)) != len(sites) or not all(dns_name(site) for site in sites):
         die("CERT_SITES must list distinct DNS names")
+    if 443 in ports and host in sites:
+        die("CERT_SITES must not repeat CERT_HOST when CERT_PORTS has 443")
 
     def days(key, default):
         value = conf.get(key, default)
