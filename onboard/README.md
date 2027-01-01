@@ -8,7 +8,7 @@
 - [逐步處理](#逐步處理)
   - [網路與 NFS](#網路與-nfs)
   - [主機設定與續跑](#主機設定與續跑)
-  - [APT 自動更新](#apt-自動更新)
+  - [停止自動更新](#停止自動更新)
   - [mDNS](#mdns)
   - [Docker](#docker)
   - [Syslog 與 Zabbix](#syslog-與-zabbix)
@@ -22,6 +22,7 @@
   - [設定檔](#設定檔)
   - [機器類別](#機器類別)
 - [維護](#維護)
+  - [每季更新與對齊](#每季更新與對齊)
   - [升級 Docker](#升級-docker-engine)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
@@ -144,11 +145,27 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from <步驟> --until <步驟>
 ```
 
-### APT 自動更新
+### 停止自動更新
 
-只有 `dgx` 類別會執行 `apthold`，其他類別略過。APT 每天更新套件清單並執行自動升級，排除 NVIDIA、CUDA、Linux 核心、Docker 和 containerd 相關套件。
+所有類別都在 `timesync` 後執行 `apthold`。主機改成每季手動更新一次，先更新一台，沒問題再更新其他台。APT 停用 `apt-daily-upgrade.timer`，保留 `apt-daily.timer`，每天更新套件清單，不自動安裝更新。有裝 snap 時無限期暫停自動更新，仍可手動執行 `snap refresh`，見 [snap 官方文件](https://snapcraft.io/docs/how-to-guides/manage-snaps/manage-updates/)。
 
-在目標機器上用 `bash onboard/apt-hold.sh check` 檢查設定檔內容，用 `sudo bash onboard/apt-hold.sh remove` 還原套用前的狀態。
+在目標機器上用一般帳號檢查 APT 設定檔、生效值、升級 timer 和 snap 暫停狀態。
+
+```bash
+bash onboard/apt-hold.sh check
+```
+
+還原 APT 設定檔，只重新啟用這一步停用的升級 timer、解除這一步設的 snap 暫停。
+
+```bash
+sudo bash onboard/apt-hold.sh remove
+```
+
+在管理端單獨重跑這一步
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from apthold --until apthold
+```
 
 ### mDNS
 
@@ -255,6 +272,7 @@ id <管理帳號>
 
 - 主機名稱、管理帳號(含 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 不會擋到它;比對和 sshd 一樣分大小寫,`帳號@位址` 會比對網段內的位址)、tailscale 已移除
 - 校時來源只有 NAS(timesyncd 會檢查實際生效的來源、備用來源、DHCP 給的來源)
+- `apthold` 確認 APT 和 snap 已[停止自動更新](#停止自動更新)，可用 `--skip apthold` 跳過
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載;類別不掛共用資料夾時，確認沒有共用資料夾的設定
 - docker:rootful socket 沒有 LDAP 群組的 ACL;rootless 用 `install-rootless-docker.sh check` 檢查(有 `LDAP_CHECK_USER` 時也確認該帳號碰不到 rootful socket、自己的 daemon 有回應),`--rootless no` 的類別確認沒有 rootless 設定
@@ -355,7 +373,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `admin` | 本機管理帳號：只能用 key、只接受實驗室網段，有 sudo | [`admin-account.sh`](admin-account.sh) |
 | `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
-| `apthold` | 設定 APT 自動更新與排除清單 | [`apt-hold.sh`](apt-hold.sh) |
+| `apthold` | [停止自動更新](#停止自動更新)，保留 APT 套件清單更新 | [`apt-hold.sh`](apt-hold.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
@@ -489,6 +507,87 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 已分流的跳板機重跑 `onboard.sh` 要加 `--skip admin`。重做 `admin` 可能重新開放轉送後才停止。此時立即重套上方分流設定並確認，關閉空窗期間建立的 SSH 連線（含 ControlMaster）。管理帳號改名也要更新分流設定並重套。改為只掛個人資料夾時，先用 [remove-nas-folders.sh](../ldap/remove-nas-folders.sh) 移除舊掛載設定再做 `folders`。
 
 ## 維護
+
+### 每季更新與對齊
+
+用 [`host-update.sh`](host-update.sh) 每季分組更新。自動更新設定見[停止自動更新](#停止自動更新)。
+
+#### 1. 從管理用電腦比對同組主機
+
+第一次先複製[範例](host-update.conf.example)，再填入 SSH 別名。每行一組，例如 `GROUP_lab=node-01,node-02`。每組至少兩台，第一台是基準機。
+
+```bash
+cp -n onboard/host-update.conf.example ../conf/host-update.conf
+```
+
+```bash
+bash onboard/host-update.sh align --config ../conf/host-update.conf
+```
+
+`align` 透過 SSH 唯讀收集，遠端不用 sudo。加 `--group lab` 只看一組，加 `--all` 看套件明細。先確認型號、BIOS、核心、驅動和套件差異。結束碼 0 表示一致，2 表示有差異，3 表示有主機收集失敗。
+
+#### 2. 先更新每組第一台
+
+登入基準機預覽。加 `--all` 可列出其他套件。Docker 更新會重啟服務，中斷容器，先安排停機時間。
+
+```bash
+bash onboard/host-update.sh preview
+```
+
+核心和 NVIDIA 驅動要一起更新，否則新核心可能缺少對應的模組，重開後 GPU 會不能用。更新時暫時解除 hold，讓 APT 一起處理相依套件，完成後再加回，保留平時的版本限制。同組主機都納入分階段更新，避免因機器識別碼不同拿到不同版本。
+
+`apply` 會更新套件清單，重跑預覽並詢問確認。加 `--yes` 可略過確認。模擬失敗、目標核心缺 NVIDIA 模組，或將移除 `linux-image-*`、`linux-modules-*`、`linux-headers-*` 以外的套件時會停止。「更新前不可重開機」表示現有核心缺模組，可先做通過預覽的更新。
+
+```bash
+sudo bash onboard/host-update.sh apply
+```
+
+背景更新開始後，SSH 中斷或 Ctrl-C 不會停止更新。重連後用 `cat /var/lib/onboard/host-update/YYYYmmdd-HHMMSS/result` 查看結果，時間換成執行時顯示的值。若找不到 `result`、更新失敗或出現 NG，**不可重開機**。可從同目錄的 `apt.log` 查進度或錯誤。
+
+腳本不會自動重開機。全部 OK 且提示需要重開機時，先確認沒有其他人登入，再手動重開。下線超過 3 分鐘會寄一封 Host down 告警信，恢復後再寄一封 Host up。
+
+重開後登入檢查。若不需重開，更新後直接檢查。
+
+```bash
+bash onboard/host-update.sh check
+```
+
+#### 3. 更新同組其他主機
+
+基準機檢查全過、工作負載正常後，再逐台重複第 2 步。有一台失敗就暫停。
+
+#### 4. 回管理用電腦再次比對
+
+```bash
+bash onboard/host-update.sh align --config ../conf/host-update.conf --all
+```
+
+確認剩餘差異與待重開清單。待更新數量不同不計入差異。
+
+#### 固定開機核心
+
+新核心沒有對應的 NVIDIA 模組、又還不能更新驅動時，在該主機把預設開機核心固定在能用的版本。不會重開機，改前備份在 `/var/lib/onboard/kernel-pin/`。
+
+```bash
+sudo bash onboard/kernel-pin.sh here <核心版本>
+sudo bash onboard/kernel-pin.sh check <核心版本>
+```
+
+受控更新做完、結果沒有 NG 後取消固定再重開，不然會一直停在舊核心。
+
+```bash
+sudo bash onboard/kernel-pin.sh remove
+```
+
+#### 回復
+
+新核心無法開機時，從 GRUB 的進階選項選舊核心。舊核心的 NVIDIA 模組可能已被移除，開機後要再確認 GPU 能用。
+
+每次更新的紀錄在 `/var/lib/onboard/host-update/YYYYmmdd-HHMMSS/`。用 `apt.log` 查更新過程，從 `before.versions` 查舊版。若套件來源仍提供該版本，代入套件名和版本安裝。
+
+```bash
+sudo apt install 套件=版本
+```
 
 ### 主機稽核 (`hostaudit`)
 
