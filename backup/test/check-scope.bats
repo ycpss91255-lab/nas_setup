@@ -108,6 +108,13 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
     [[ "$output" == *"找不到 new-service 的 compose 資料夾"* ]]
 }
 
+@test "check-scope:有掛載卻缺少 compose 資料時不通過" {
+    echo '/new-service bind /share/nas-backup/vault/x' >> "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"查不到 new-service 的 compose 資料夾"* ]]
+}
+
 @test "check-scope:沒有加密時不通過" {
     sed -i 's/"encrypt.enable":true/"encrypt.enable":false/' "$TMP/jobs"
     scope --nas nas
