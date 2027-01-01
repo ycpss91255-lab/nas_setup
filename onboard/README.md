@@ -750,7 +750,7 @@ bash onboard/lab-admin-passwd.sh --user <管理帳號> --hosts-file ./hosts.txt
 - 實驗室交換器的網頁管理密碼:交換器網頁的「變更密碼」,或 `network/` 的交換器密碼腳本
 - 路由器的網頁管理密碼:路由器網頁「系統管理 → 系統設定」,改之前先匯出設定檔備份
   - **SIM 路由器同一帳號連續登入失敗 3 次會鎖定，兩邊排程的失敗也算。** 整次輪換人工 `login-test` 合計失敗 1 次就停，先查原因。不要用舊密碼試登入。期間不要執行 `gateway/corp-nets.sh`、`gateway/cutover.sh` 或 `sim-watchdog/deploy.sh install`。
-    1. **先停跳板機排程。** 依序執行 `sudo systemctl stop corp-routes.timer`、`sudo systemctl stop corp-routes.service`。用 `systemctl is-active corp-routes.timer corp-routes.service` 確認兩行都是 `inactive`。
+    1. **先停跳板機排程。** 執行 `sudo systemctl stop corp-routes.timer`。不要停正在跑的 `corp-routes.service`，中途停止可能少掉公司路由。等它自己跑完，用 `systemctl is-active corp-routes.timer corp-routes.service` 確認第一行是 `inactive`，第二行是 `inactive` 或 `failed`。
     2. **先備妥兩邊的新密碼。** NAS 的 `deploy.sh` 沒有暫停功能。`remove` 也會刪掉腳本、設定和狀態，不能當作暫停。兩邊各開一個具系統管理權限（UID 0）的 Bash，關閉指令追蹤。各自將 `file` 設為下列欄位指定的正式密碼檔絕對路徑，保留原終端機。
        - NAS 用 `INSTALL_DIR` 下的 `sim-watchdog.conf` 裡的 `ROUTER_PASSWORD_FILE`。
        - 跳板機用 `/etc/lab-split/corp-routes.conf` 裡的 `ROUTER_PW_FILE`。
@@ -782,7 +782,7 @@ bash onboard/lab-admin-passwd.sh --user <管理帳號> --hosts-file ./hosts.txt
     | 網頁已改，`login-test` 失敗 | 停止人工登入，不換正式檔。NAS 排程仍可能用舊密碼登入。先查排程失敗紀錄、鎖定狀態、網頁是否登出及副本路徑。 |
     | `login-test` 成功但 `mv` 失敗 | 保留暫存檔，修好權限或空間後只重做 `mv -f "$tmp" "$file"`，不要再登入驗證。 |
     | NAS 已換檔，跳板機沒顯示狀態 | 保留 NAS 新檔，計時器維持停止。查跳板機設定路徑、檔案擁有者、權限及憑證，不連續重試。 |
-    | 要退回舊密碼 | 依第 1、2 步停跳板機排程、備妥兩邊舊密碼檔。人工失敗額度用完時，先等鎖定解除或登入網頁一次確認目前密碼，沿用該次登入。不確定就停。等 NAS 跑完且無其他登入 → 網頁改回並登出 → 立即在兩邊執行 `mv -f "$tmp" "$file"` → NAS 用正式設定檔跑一次 `login-test` → 跳板機跑一次 `router-status`。兩邊都成功才啟動 `corp-routes.timer`。若 NAS 的 `$STATE_DIR/state` 仍有 `login_rejected_hash` 值，在正式 `sim-watchdog.conf` 末尾另加一行 `# 密碼已退回`，改變雜湊以免排程跳過登入。等排程登入後確認 `login_rejected_hash` 和 `login_rejected_at` 都已清空。 |
+    | 要退回舊密碼 | 依第 1、2 步停跳板機排程、備妥兩邊舊密碼檔。人工失敗額度用完時，先等鎖定解除或登入網頁一次確認目前密碼，沿用該次登入。不確定就停。等 NAS 跑完且無其他登入 → 網頁改回並登出 → 立即在兩邊執行 `mv -f "$tmp" "$file"` → NAS 用正式設定檔跑一次 `login-test` → 跳板機跑一次 `router-status`。兩邊都成功才啟動 `corp-routes.timer`。若 NAS 安裝目錄的 `state/state` 仍有 `login_rejected_hash` 值，在正式 `sim-watchdog.conf` 末尾另加一行 `# 密碼已退回`，改變雜湊以免排程跳過登入。工作站的設定檔也加同一行，否則下方檢查的設定檔會不符。等排程登入後確認 `login_rejected_hash` 和 `login_rejected_at` 都已清空。 |
     | 兩邊驗證成功，確認排程恢復 | 跳板機執行 `sudo systemctl start corp-routes.timer`，用 `systemctl is-active corp-routes.timer` 確認為 `active`。NAS 排程未停，等下一輪後做下方檢查。 |
 
     在工作站專案根目錄執行 `bash sim-watchdog/deploy.sh check --nas SSH別名`，代入實際別名。預設用 `sim-watchdog/sim-watchdog.conf`，可加 `--conf 設定檔路徑`。確認四項皆為 `ok` 且 `last_tick` 已更新。`check` 不驗證密碼。
