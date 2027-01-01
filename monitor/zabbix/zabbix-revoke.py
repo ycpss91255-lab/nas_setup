@@ -13,7 +13,7 @@ from pathlib import Path
 
 ACCOUNT = r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}"
 LOCK = "zabbix-revoke lock"
-LOCK_HINT = "請確認沒有人在執行後，再加全域選項 --break-lock 重跑"
+LOCK_HINT = "請先用 check 確認是否留下鎖，確認沒有人在執行後，再加全域選項 --break-lock 重跑"
 DEFAULT = "(%{attr}=%{user})"
 PREFIX = "(&" + DEFAULT + "(!(|"
 ENTRY = r"\(uid=(" + ACCOUNT + r")\)"
@@ -164,7 +164,19 @@ class API:
     @contextmanager
     def lock(self, old):
         if old:
-            self("usergroup.delete", [old["usrgrpid"]])
+            ids = [old["usrgrpid"]]
+            group, = self("usergroup.get", {
+                "usrgrpids": ids, "output": [], "selectUsers": ["userid"],
+                "selectHostGroupRights": ["id"], "selectTemplateGroupRights": ["id"],
+                "selectTagFilters": ["groupid"]})
+            try:
+                if any(group[k] for k in ("users", "hostgroup_rights", "templategroup_rights", "tag_filters")):
+                    raise Failure("同名群組有成員、權限或標籤過濾")
+                self("usergroup.delete", ids)
+            except Failure as exc:
+                print(f"警告：{exc}，不持鎖繼續執行")
+                yield
+                return
         try:
             ids = self("usergroup.create", {"name": LOCK})["usrgrpids"]
         except Failure as exc:
@@ -221,6 +233,8 @@ class Operation:
         self.number = 1
         self.step = "預查"
         self.round = 1
+        self.cutoff_confirmed = False
+        self.hint = "排除問題後重跑同一個指令即可"
 
     def preflight(self, locked=False):
         self.did, self.original, self.excluded = self.api.directory()
@@ -278,8 +292,10 @@ class Operation:
         if normalize(user["username"]) == "guest" or not super_admin(user):
             return False
         groups = [self.groups[name] for name in group_names(user)]
-        return bool(groups) and all(str(g["users_status"]) == "0" and str(g["gui_access"]) != "3"
-                                    for g in groups)
+        if not groups or any(str(g["users_status"]) != "0" for g in groups):
+            return False
+        access = max(int(g["gui_access"]) for g in groups) or self.default_access
+        return access == (1 if user["userdirectoryid"] == "0" else 2)
 
     def matching(self, users):
         return [i for i in targets(users, self.name) if users[i]["userdirectoryid"] == self.did]
@@ -293,6 +309,8 @@ class Operation:
                   "超級管理者" if super_admin(user) else "非超級管理者")
 
     def check_admins(self):
+        auth = self.api("authentication.get", {"output": ["authentication_type"]})
+        self.default_access = int(auth["authentication_type"]) + 1
         admins = [u for uid, u in self.users.items() if uid not in self.ids and self.enabled_admin(u)
                   and (u["userdirectoryid"] != self.did or normalize(u["username"]) not in self.excluded)]
         if not admins:
@@ -306,7 +324,7 @@ class Operation:
         if show:
             print(f"{self.action} {self.name}，目前{self.status}")
             print("受影響的 Zabbix 帳號：", "、".join(repr(self.users[i]["username"]) for i in self.ids) or "無")
-        self.tokenids = []
+        self.revoke = {}
         for token in self.api.tokens():
             owner = token["userid"]
             own = owner in self.ids
@@ -316,7 +334,7 @@ class Operation:
             service = normalize(username) == "zbx-provision"
             delete = not service and (own or self.args.revoke_created_tokens or super_admin(self.users[owner]))
             if delete:
-                self.tokenids.append(token["tokenid"])
+                self.revoke[token["tokenid"]] = token
             if show:
                 print("刪除" if delete else "警告：保留", "本人" if own else "代建",
                       "token", repr(token["name"]), "擁有者", repr(username), "請另行輪替" if service else "")
@@ -346,7 +364,7 @@ class Operation:
 
     def exclude(self):
         value = self.original if self.action == "restore" else self.new_filter
-        self.update(value, "排除中", user_ref_attr="uid", group_filter="(memberUid=%{ref})")
+        self.update(value, "排除中", user_ref_attr="uid", group_filter="(&(memberUid=%{user})(memberUid=%{ref}))")
 
     def restore(self):
         self.update(self.new_filter, "已解除排除")
@@ -367,6 +385,7 @@ class Operation:
         return bool(self.ids) and all(group_names(self.users[i]) == ["Disabled"] for i in self.ids)
 
     def cutoff(self):
+        self.cutoff_confirmed = False
         if not self.ids:
             return
         try:
@@ -379,13 +398,27 @@ class Operation:
             if not self.disabled():
                 print("警告：無法確認所有變體是否只剩 Disabled，繼續清除")
                 return "warning"
+            self.cutoff_confirmed = True
         except Failure as exc:
             print("警告：無法確認是否切斷存取，繼續清除", exc)
             return "warning"
 
     def delete_tokens(self):
-        if self.tokenids:
-            self.api("token.delete", self.tokenids)
+        if self.revoke:
+            self.api("token.delete", list(self.revoke))
+
+    def warn_tokens(self):
+        pending = {i for i, t in self.revoke.items() if t["userid"] not in self.ids}
+        if not pending:
+            return
+        try:
+            pending.intersection_update(t["tokenid"] for t in self.api.tokens())
+        except Failure as exc:
+            print("警告：無法確認 token 是否已刪除", exc)
+        if pending:
+            self.hint = "請人工核對並刪除代建 token，刪帳號後重跑無法追查建立者"
+            for i in sorted(pending):
+                print("待人工刪除的代建 token", repr(self.revoke[i]["name"]), "ID", i)
 
     def transfer(self):
         errors = []
@@ -435,13 +468,17 @@ class Operation:
             return
         if not sys.stdin.isatty():
             raise Failure("非互動執行須指定 --yes", 2)
-        if input(f"請輸入帳號 {self.name} 確認：").lower() != self.name:
+        try:
+            answer = input(f"請輸入帳號 {self.name} 確認：")
+        except KeyboardInterrupt:
+            raise Failure("已取消") from None
+        if answer.lower() != self.name:
             raise Failure("帳號不符，已取消")
 
     def report_failure(self, reason):
         done = "、".join(self.completed) or "無"
         print(f"停在第 {self.number} 步：{self.step}（{reason}）；已完成：{done}；"
-              f"目前狀態：{self.status}；排除問題後重跑同一個指令即可")
+              f"目前狀態：{self.status}；{self.hint}")
 
     def run(self, audit):
         errors = []
@@ -458,6 +495,10 @@ class Operation:
                 audit.record(log_step, "failed")
                 if not isinstance(exc, Failure) or execute not in (self.delete_tokens, self.transfer):
                     raise
+                if execute == self.delete_tokens:
+                    if self.cutoff_confirmed:
+                        raise
+                    self.warn_tokens()
                 print(exc)
                 errors.append(self.step)
                 index += 1

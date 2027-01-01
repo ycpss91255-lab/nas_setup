@@ -553,7 +553,7 @@ def ensure_directory(auth, mappings):
         "group_name": "cn",
         "group_member": "memberUid",
         "user_ref_attr": "uid",
-        "group_filter": "(memberUid=%{ref})",
+        "group_filter": "(&(memberUid=%{user})(memberUid=%{ref}))",
         "user_username": "cn",
         "provision_status": "1",
         "provision_groups": mappings,

@@ -19,7 +19,7 @@
 
 `suspend` 會依序執行下列步驟。
 
-1. 在名為 `LDAP` 的目錄加入搜尋排除條件，並設定 `user_ref_attr=uid` 和 `group_filter=(memberUid=%{ref})`。即使尚未重跑 setup 也會套用。
+1. 在名為 `LDAP` 的目錄加入搜尋排除條件，並設定 `user_ref_attr=uid` 和 `group_filter=(&(memberUid=%{user})(memberUid=%{ref}))`。即使尚未重跑 setup 也會套用。
 2. 對該目錄的所有同名變體執行 `user.provision`，重讀確認每個帳號只剩 `Disabled`。Zabbix 8.0.0 在此狀態會立即拒絕網頁、API 工作階段和 token。同步可能等約 30 秒才逾時。同步或確認失敗時會警告並繼續清除。
 3. **重新清點** token、儀表板與地圖，以此時的清單撤銷 token，將儀表板與地圖轉給操作者，再刪除帳號與工作階段。刪除帳號會失去語言偏好等個人設定。
 4. 重讀排除條件與帳號。若發現新的同名 LDAP 帳號，最多清理三輪。切斷存取時的警告不影響最終清除成功的結果。
@@ -45,7 +45,7 @@ python3 zabbix-revoke.py preview suspend example
 - `--url` 和 `--admin` 優先於 `ZBX_URL` 和 `ZBX_ADMIN`，預設為 `http://web:8080/api_jsonrpc.php` 和 `Admin`。請用有完整 API 權限的 Super admin。
 - 密碼由終端機隱藏輸入，或用 `--password-file`、`ZBX_PASSWORD_FILE` 指向只有管理者可讀的密碼檔。不要把密碼寫在命令列。每次執行只試一次登入。
 - 全域選項放在子命令前。`--yes` 跳過確認，非互動執行變更時必須指定。工具仍會印出預覽。
-- 操作開始、每一步及結束都用 TCP 傳送 RFC 3164 紀錄到 `SYSLOG_HOST`，`SYSLOG_PORT` 預設為 514。`auth.notice`（`<37>`）不會觸發告警寄信。`remove` 記錄 `groups`，`suspend` 用 `created_tokens=keep` 或 `created_tokens=revoke` 記錄是否指定額外撤銷。指定 `--no-syslog` 會在畫面列出全部紀錄，變更成功時回傳 4。`preview` 和 `check` 只讀，不送紀錄。
+- 預查確認無須變更時不寫紀錄，直接回傳 0。操作開始、每一步及結束都用 TCP 傳送 RFC 3164 紀錄到 `SYSLOG_HOST`，`SYSLOG_PORT` 預設為 514。`auth.notice`（`<37>`）不會觸發告警寄信。`remove` 記錄 `groups`，`suspend` 用 `created_tokens=keep` 或 `created_tokens=revoke` 記錄是否指定額外撤銷。指定 `--no-syslog` 會在畫面列出全部紀錄，變更成功時回傳 4。`preview` 和 `check` 只讀，不送紀錄。
 
 ### 代建 token
 
@@ -64,7 +64,7 @@ python3 zabbix-revoke.py suspend example --revoke-created-tokens
 
 工具先只讀預查並顯示預覽，確認後才建立名稱唯一的使用者群組 `zabbix-revoke lock`。取得鎖後重新預查，以最新的管理者、帳號和排除清單為準。每次寫入搜尋條件前還會重讀比對。結束或失敗時都會嘗試刪除這次建立的鎖。`preview` 和 `check` 只提示現有的鎖。
 
-建立鎖失敗時先等其他操作完成。若釋放鎖失敗或程式中斷留下舊鎖，**確認沒有人在執行後**，在原指令的子命令前加全域選項 `--break-lock`。工具會先刪舊鎖再建新鎖。例如 `python3 zabbix-revoke.py --break-lock suspend example`。
+建立鎖時回應遺失、釋放失敗或程式中斷都可能留下鎖。先用 `python3 zabbix-revoke.py check` 查看是否有鎖。若有鎖且**確認沒有人在執行**，可用 `python3 zabbix-revoke.py --break-lock suspend example` 刪舊鎖再建新鎖。若同名群組有成員、主機群組權限、範本群組權限或標籤過濾，工具會保留群組。此時或 API 拒絕刪除時，工具會警告並**不持鎖繼續執行**。
 
 ## 確認
 
@@ -102,7 +102,7 @@ python3 zabbix-revoke.py remove example --groups example-team
 
 工具同步並重讀所有變體。若任一變體仍在指定群組，請檢查是否有其他 LDAP 群組授予同一權限。若只剩 `Disabled` 或沒有群組，可能是 LDAP 連不上或已移出全部群組，請確認 LDAP 後重跑。以上情況均停止清除，保留帳號、token 和物件，回傳 1。同步本身可能已改變群組。要全面停權請用 `suspend`。
 
-通過檢查後會重新清點、撤銷 token、轉移物件並刪除帳號以清掉工作階段。排除清單維持原狀，下次登入依 LDAP 當下的授權重建。
+通過檢查後，`remove` 會重新清點，撤銷本人及代建給超級管理者的 token（保留 `zbx-provision` 的 token），轉移物件並刪除帳號以清掉工作階段。排除清單維持原狀，下次登入依 LDAP 當下的授權重建。
 
 ## 重新授權
 
@@ -127,12 +127,15 @@ python3 zabbix-revoke.py restore example
 
 執行中斷時，已完成的變更會保留。先用 `check` 確認實際狀態。登出或釋放鎖失敗只會警告，原回傳碼不變。
 
-- 刪 token 或轉移物件失敗時，工具仍會嘗試其他轉移與刪除帳號，最後回傳 1。請依畫面逐項核對，尤其要檢查未撤銷的代建 token，刪帳號後無法再依建立者追查。
+- 刪除 token 失敗時回傳 1。若已確認所有變體只剩 `Disabled`，工具會保留帳號與代建關聯，排除問題後重跑同一指令。若未確認切斷存取，工具仍會嘗試轉移物件和刪除帳號。請依畫面列出的名稱與 ID 人工核對並刪除殘留的代建 token，刪帳號後重跑無法再依建立者追查。
+- 轉移物件失敗時，工具仍會嘗試其他轉移與刪除帳號，最後回傳 1。
 - 若 `user.delete` 被拒，查看 Zabbix 回報的原因及重讀群組後的存取狀態。無法確認切斷時，舊工作階段可能仍有效。移除動作或排程報表的收件人引用、轉交仍屬於對象的物件後，重跑同一指令。
 - 若自訂 `search_filter` 遭拒，先記下原條件並確認移除後不會開放未授權的登入，再到 Zabbix 網頁的 LDAP 設定將該目錄的搜尋條件清空，儲存後重跑。
 
 ## 限制
 
+- 部署前請確認 LDAP 的 `uid` 與群組中的 `memberUid` 大小寫一致。
+- 若對象是超級管理者且可能仍在操作，工具無法保證阻止其存取。請先在 LDAP 將對方移出相關群組，由另一位管理者執行撤權，事後檢查 token 與管理者清單。
 - 帳號限 1 到 64 個 ASCII 英數字、點、底線和連字號，開頭須為英數字或底線。比對時去掉兩端空白並忽略大小寫。內建 Admin、guest、zbx-provision 和操作者一律拒絕處理。至少須保留一名啟用且能登入網頁的超級管理者。
 - 只處理名為 `LDAP` 的 LDAP 目錄。本機或其他目錄的同名帳號會保留，畫面列出名稱和是否為超級管理者。`suspend` 完成 LDAP 停權後回傳 1，請人工確認這些帳號。`remove` 與 `restore` 只警告。`check 帳號` 仍會列出所有同名帳號。
 - 搜尋條件限空字串、預設值或本工具的排除格式，最多 255 字元。清單滿時先在 LDAP 處理完其他已停權者，再用 `restore` 釋出空間。重跑 setup 或例行同步不會解除排除。
