@@ -517,3 +517,15 @@ at_phase() { [ "$(cat "$A/phase")" = "$1" ]; }
     drive
     [ "$(calls | grep -c '^ru backup --force')" -eq 2 ]
 }
+
+@test "下載中斷沒有結果檔，又有待更新套件時停下，不重新啟動" {
+    prepare_auto
+    echo upgrade > "$A/phase"
+    touch "$A/started" "$D/upgrade.boot-id"
+    echo '沒有待更新套件' > "$T/ng"
+    drive
+    [ "$status" -eq 1 ]
+    at_phase upgrade
+    grep 升級中斷 "$A/reason"
+    if calls | grep -E '^ru (update|start)'; then false; fi
+}
