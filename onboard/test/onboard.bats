@@ -2238,9 +2238,9 @@ check_cleanup_session() {
         show) echo inactive ;;
         list-units) echo "onboard-previous.service loaded active running" ;;
     esac'
-    run h --class cluster --one-session --session-id next --until timesync
+    ONBOARD_PREVIOUS_WAIT=0 run h --class cluster --one-session --session-id next --until timesync
     [ "$status" -ne 0 ]
-    calls | grep -Fxq "systemctl list-units --no-legend --state=active,activating onboard-*.service"
+    calls | grep -Fxq "systemctl list-units --no-legend --state=active,activating,deactivating onboard-*.service"
     [[ "$output" == *上一次*等* ]]
     [ -z "$(steps)" ]
     [[ "$(calls)" != *systemd-run* ]]

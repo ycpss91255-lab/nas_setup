@@ -592,7 +592,7 @@ L
     ! grep -q '192.0.2.60' "$T/log/steps" || false
 }
 
-@test "new-host:NAS DNS 沒有答案或有多個 IP 時停下,不加進 NFS 名單" {
+@test "new-host:NAS DNS 沒有答案或有多個 IP 時只跳過那台,不加進 NFS 名單" {
     printf '192.0.2.45 box-01.lab.example\n' > "$T/nas-dns"
     run two --current-ip box-02=192.0.2.46
     echo "$output"
@@ -603,7 +603,8 @@ L
     echo "$output"
     [ "$status" -ne 0 ]
     [[ "$output" == *"box-02"* ]]
-    ! grep -q '^nfs' "$T/log/steps" || false
+    [ "$(grep -c '^nfs .*--ip 192.0.2.45' "$T/log/steps")" -eq 2 ]
+    [[ "$(steps)" != *"--ip 192.0.2.46"* && "$(steps)" != *"--host box-02 "* ]]
 }
 
 @test "new-host:add-host 設定檔缺 DNS_SERVER 或 DOMAIN 時停下" {
@@ -1162,15 +1163,15 @@ INPUT
     done
 }
 
-@test "new-host:一台等重開機時另一台照常進 Zabbix，只有待重開的主機要接續" {
-    echo 'box-01 4' > "$T/onboard-rc"
+box-02test "new-host:首台做完、第二台等重開機時，首台照常進 Zabbix，只有待重開的主機要接續" {
+    echo 'box-02 4' > "$T/onboard-rc"
     run two --reboot auto --reboot-wait 77
     [ "$status" -eq 4 ]
     [ "$(kinds)" = "add-host nfs onboard onboard onboard onboard " ]
-    [[ "$output" == *box-01*等重開機* ]]
-    [[ "$(cat "$T/log/zabbix")" == *"--host box-02"* && "$(cat "$T/log/zabbix")" != *box-01* ]]
+    [[ "$output" == *box-02*等重開機* ]]
+    [[ "$(cat "$T/log/zabbix")" == *"--host box-01"* && "$(cat "$T/log/zabbix")" != *box-02* ]]
     retry="$(grep 'new-host.sh .*--from reboot' <<< "$output")"
-    [[ "$retry" == *"box-01 02:00:00:00:00:01"* && "$retry" != *box-02* ]]
+    [[ "$retry" == *"box-02 02:00:00:00:00:02"* && "$retry" != *box-01* ]]
     [[ "$retry" == *"--reboot auto"* && "$retry" == *"--reboot-wait 77"* ]]
 }
 
