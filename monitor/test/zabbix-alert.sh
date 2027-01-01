@@ -292,11 +292,11 @@ serve_cert trusted
 check "換回正確憑證後恢復" cert_trigger "$INVALID" 0
 serve_cert unrelated
 check "換成另一個 CA 簽發的憑證時觸發" cert_trigger "$INVALID" 1
-docker stop -t 1 "$P-tls" >/dev/null
+docker pause "$P-tls" >/dev/null
 check "TLS 伺服器停掉後觸發沒資料" cert_trigger "$MISSING" 1
 check "憑證沒資料送到 syslog" wait_syslog "Certificate check failed: no data for nas.example.test:636 since " 90
 serve_cert trusted
-docker start "$P-tls" >/dev/null
+docker unpause "$P-tls" >/dev/null
 check "TLS 伺服器回來後恢復" cert_trigger "$MISSING" 0
 
 write_env 192.0.2.10 LAB_DNS_NODATA=1m
@@ -352,14 +352,14 @@ check "改成預設間隔 1m 後 DNS item 有新值" zcheck healthy "Lab DNS" 24
 zcheck wait-poll "Lab DNS" "$UDP_KEY" 90 || true
 syslog_clear
 STOPPED=$SECONDS
-docker stop -t 1 "$P-agent" >/dev/null
+docker pause "$P-agent" >/dev/null
 check "預設值(間隔 1m、nodata 3m)下 agent 一查完就停掉,syslog 收到 checker agent unavailable" wait_syslog 'DNS checker offline: cannot check Lab DNS since ' 240
 while [ $((SECONDS - STOPPED)) -lt 270 ]; do sleep 5; done
 check "agent 停掉後觸發憑證沒資料告警" cert_trigger "$MISSING" 1
 check "預設值下 agent 停掉時不送 no answer(依賴 agent)" no_syslog 'Lab DNS down: no answer'
 
 RESTARTED="$(date +%s)"
-docker start "$P-agent" >/dev/null
+docker unpause "$P-agent" >/dev/null
 check "agent 回來後 checker agent unavailable 恢復" zcheck trigger "Lab DNS" "Lab DNS: checker agent unavailable" 0 240
 check "agent 回來後 DNS item 有新值(晚於重啟)" zcheck healthy "Lab DNS" 240 "--since=$RESTARTED" "$UDP_KEY=1" "$TCP_KEY=1"
 sleep 60
@@ -369,12 +369,12 @@ write_env 192.0.2.10
 alert dns >/dev/null
 
 syslog_clear
-docker stop -t 1 "$P-dns" >/dev/null
+docker pause "$P-dns" >/dev/null
 check "DNS 停掉時 no answer trigger 觸發" zcheck trigger "Lab DNS" "Lab DNS: no answer" 1 120
 check "DNS 停掉時 syslog 收到 no answer 的 PROBLEM" wait_syslog 'Lab DNS down: no answer since ' 120
 sleep 90
 check "DNS 停掉一次只送一則 PROBLEM(UDP、TCP 合併)" test "$(syslog_count 'Lab DNS down: ')" = 1
-docker start "$P-dns" >/dev/null
+docker unpause "$P-dns" >/dev/null
 check "DNS 回來後 no answer trigger 恢復" zcheck trigger "Lab DNS" "Lab DNS: no answer" 0 240
 check "DNS 回來後 syslog 收到一則帶發生時間的 RECOVERY" wait_syslog 'Lab DNS up: answering again since [0-9]{2}:[0-9]{2} \(problem since ' 120
 sleep 90

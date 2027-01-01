@@ -289,7 +289,8 @@ def section_dns(auth, conf):
     triggers = [{
         "description": no_answer,
         "expression": " or ".join(
-            f"max({h}{keys[p]},#3)=0 or nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1" for p in ("udp", "tcp")),
+            f"max({h}{keys[p]},#3)=0 or (nodata({h}{keys[p]},{{$LAB_DNS_NODATA}})=1"
+            f" and min({h}{available},{{$LAB_DNS_NODATA}})>0)" for p in ("udp", "tcp")),
         "priority": "4",
     }]
     triggers.append({

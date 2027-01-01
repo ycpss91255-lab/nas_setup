@@ -47,7 +47,7 @@ do_install() {
     echo SECRETPW > "$T/bindpw"
     bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { :; }; STAMP="$1"
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
-            --sudo-groups lab-admins --bind-dn uid=ldap-reader,ou=people,dc=example,dc=com --bind-pw-file "$T/bindpw"' _ "$1"
+            --sudo-groups lab-admins --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/bindpw"' _ "$1"
 }
 do_remove() { bash /repo/ldap/remove-sssd-ldap.sh here; }
 leaked() { grep -rl SECRETPW /etc/sssd /var/lib/install-sssd-ldap 2>/dev/null; }

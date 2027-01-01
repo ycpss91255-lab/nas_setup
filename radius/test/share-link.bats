@@ -70,6 +70,9 @@ exec python3 "$@"
 WRAPPER
     cat > "$T/pyhook/sitecustomize.py" <<'PY'
 import socket
+import sys
+
+sys.modules["pyexpat"] = None
 
 create_connection = socket.create_connection
 

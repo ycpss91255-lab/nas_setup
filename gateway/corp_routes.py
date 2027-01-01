@@ -23,6 +23,7 @@ Net = ipaddress.IPv4Network
 PRIVATE = [Net((n, bits)) for n, bits in [(0x0a000000, 8), (0xac100000, 12), (0xc0a80000, 16)]]
 ROOT = Path("/etc/lab-split")
 CONF = ROOT / "corp-routes.conf"
+LOCK = Path("/run/corp-routes.lock")
 STATE = Path("/var/lib/lab-split/corp-routes.json")
 METRIC = Path("/var/lib/node-exporter-textfile/corp_routes.prom")
 SYSTEM = Path("/etc/systemd/system")
@@ -286,7 +287,9 @@ def read_state():
     alerted = state.get("alerted", False)
     if type(alerted) is not bool or (alerted and state["failures"] == 0):
         raise ValueError
-    if not all(nonnegative(state.get(key, 0)) for key in ("count", "success")):
+    if not all(nonnegative(state.get(key, 0)) for key in ("count", "success", "since")):
+        raise ValueError
+    if state.get("since", 0) > 4294967295:
         raise ValueError
     seen = state.get("seen", {})
     if not isinstance(seen, dict):
@@ -300,6 +303,10 @@ def read_state():
     return state
 
 
+def alert_time(timestamp):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp))
+
+
 def track(cfg, full=False):
     try:
         state = read_state()
@@ -310,23 +317,34 @@ def track(cfg, full=False):
         log("狀態檔損毀已重建", "warning")
     failures = state.get("failures", 0)
     state.setdefault("alerted", False)
+    now = int(time.time())
+    if failures:
+        state.setdefault("since", now)
+    notice = None
     try:
-        sync(cfg, state, int(time.time()), full)
+        sync(cfg, state, now, full)
     except Exception:
         failures += 1
         state["failures"] = failures
-        level = "info"
+        if failures == 1:
+            state["since"] = now
         if failures >= int(cfg["FAIL_ALERT"]) and not state["alerted"]:
-            level = "err"
+            notice = f"Corp routes sync failing: {failures} failures in a row since {alert_time(state['since'])}.", "err"
             state["alerted"] = True
-        log(f"路由同步連續失敗 {failures} 次", level)
+        else:
+            notice = f"路由同步連續失敗 {failures} 次", "info"
         raise SyncFailure from None
     else:
+        if state["alerted"]:
+            notice = f"Corp routes sync recovered at {alert_time(now)} (failing since {alert_time(state['since'])}).", "err"
+        elif failures:
+            notice = "路由同步已恢復", "info"
         state.update(failures=0, alerted=False)
-        if failures:
-            log("路由同步已恢復")
+        state.pop("since", None)
     finally:
         write(STATE, json.dumps(state), 0o600)
+        if notice:
+            log(*notice)
         write(METRIC, f"""corp_routes_sync_ok {int(not state['failures'])}
 corp_routes_consecutive_failures {state['failures']}
 corp_routes_count {state.get('count', 0)}
@@ -339,9 +357,7 @@ def install(path, remove):
     service = SYSTEM / "corp-routes.service"
     script = ROOT / "corp_routes.py"
     if remove:
-        subprocess.run(["systemctl", "disable", "--now", timer.name], check=True)
-        subprocess.run(["systemctl", "stop", service.name], check=True)
-        for item in (timer, service, script):
+        for item in (timer, service):
             item.unlink(missing_ok=True)
     else:
         ROOT.mkdir(exist_ok=True)
@@ -352,8 +368,33 @@ def install(path, remove):
         write(service, f"[Service]\nType=oneshot\nSuccessExitStatus=75\nExecStart=/usr/bin/python3 {script} sync\n", 0o644)
         write(timer, "[Timer]\nOnBootSec=1min\nOnUnitActiveSec=1min\nAccuracySec=1s\n[Install]\nWantedBy=timers.target\n", 0o644)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
-    if not remove:
+    if remove:
+        script.unlink(missing_ok=True)
+    else:
         subprocess.run(["systemctl", "enable", "--now", timer.name], check=True)
+
+
+def uninstall(cfg):
+    try:
+        signature = json.loads(STATE.read_text()).get("signature")
+    except (FileNotFoundError, ValueError):
+        signature = None
+    if signature is not None and (signature[0] != cfg["GW"] or signature[2] != cfg["ROUTE_PREFIX"]):
+        sys.exit("GW 或 ROUTE_PREFIX 與上次同步不同，請先改回原設定再移除")
+    timer = SYSTEM / "corp-routes.timer"
+    service = SYSTEM / "corp-routes.service"
+    if timer.exists():
+        subprocess.run(["systemctl", "disable", "--now", timer.name], check=True)
+    if service.exists():
+        subprocess.run(["systemctl", "stop", service.name], check=True)
+    with LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with Router(cfg) as api:
+            reconcile(api, cfg, [])
+        STATE.unlink(missing_ok=True)
+        METRIC.unlink(missing_ok=True)
+        install(CONF, True)
+        log("已移除受管路由、狀態檔與 metric")
 
 
 def main():
@@ -372,12 +413,15 @@ def main():
         return
     if os.geteuid():
         sys.exit("需要 root")
-    if args.action in ("install", "uninstall"):
-        install(args.config, args.action == "uninstall")
-        return
-    with open("/run/corp-routes.lock", "a") as lock:
+    if args.action == "install":
+        return install(args.config, False)
+    if args.action == "uninstall":
+        return uninstall(cfg)
+    with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.action == "sync":
+            if not Path(__file__).exists():
+                sys.exit("corp_routes.py 已移除，取消同步")
             track(cfg, args.full)
         else:
             with Router(cfg) as api:

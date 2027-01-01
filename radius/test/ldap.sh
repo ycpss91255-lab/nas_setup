@@ -26,7 +26,7 @@ user() {
     printf 'dn: dc=example,dc=com\nobjectClass: dcObject\nobjectClass: organization\no: test\ndc: example\n\n'
     printf 'dn: ou=people,dc=example,dc=com\nobjectClass: organizationalUnit\nou: people\n\n'
     printf 'dn: ou=group,dc=example,dc=com\nobjectClass: organizationalUnit\nou: group\n\n'
-    user ldap-reader "$READER_PW"
+    user reader "$READER_PW"
     user member member-pw
     user outsider outsider-pw
     user quoted "$QUOTED_PW"

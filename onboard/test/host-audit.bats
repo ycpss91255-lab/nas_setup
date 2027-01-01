@@ -203,8 +203,51 @@ EOF
         . /etc/profile.d/nas-history.sh
         [[ $HISTTIMEFORMAT == "%F %T " ]] &&
         shopt -q histappend &&
-        [[ $PROMPT_COMMAND == "$(printf "seen=yes;\nhistory -a")" ]] &&
-        eval "$PROMPT_COMMAND" && [[ $seen == yes ]]'
+        history -s nas-history-marker || exit 1
+        count=0
+        history() { if [[ $1 == -a ]]; then ((++count)); fi; builtin history "$@"; }
+        eval "$PROMPT_COMMAND" &&
+        [[ $seen == yes && $count == 1 ]] &&
+        grep -Fxq nas-history-marker "$HISTFILE"'
+}
+
+@test "hostaudit:PROMPT_COMMAND 陣列保留原有順序且只追加一次" {
+    (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) || skip "需要 Bash 5.1 以上"
+    s here
+    HISTFILE="$T/history" bash --norc -ic '
+        PROMPT_COMMAND=("first=yes" "second=yes")
+        . /etc/profile.d/nas-history.sh
+        . /etc/profile.d/nas-history.sh
+        [[ ${#PROMPT_COMMAND[@]} == 3 && ${PROMPT_COMMAND[0]} == first=yes &&
+           ${PROMPT_COMMAND[1]} == second=yes && ${PROMPT_COMMAND[2]} == *"history -a"* ]] || exit 1
+        PROMPT_COMMAND=("first=yes" "history -a; second=yes" "third=yes")
+        . /etc/profile.d/nas-history.sh
+        [[ ${#PROMPT_COMMAND[@]} == 3 && ${PROMPT_COMMAND[0]} == first=yes &&
+           ${PROMPT_COMMAND[1]} == "history -a; second=yes" && ${PROMPT_COMMAND[2]} == third=yes ]]'
+}
+
+@test "hostaudit:追加歷史紀錄後仍可取得前一個指令的結束碼" {
+    s here
+    HISTFILE="$T/history" bash --norc -ic '
+        unset PROMPT_COMMAND
+        . /etc/profile.d/nas-history.sh
+        PROMPT_COMMAND+="; seen=\$?"
+        (exit 3)
+        eval "$PROMPT_COMMAND"
+        [[ $seen == 3 ]]'
+}
+
+@test "hostaudit:互動 shell 開啟 set -e 時,追加歷史紀錄不會結束 shell" {
+    s here
+    run env HISTFILE="$T/history" bash --norc -ic '
+        unset PROMPT_COMMAND
+        . /etc/profile.d/nas-history.sh
+        set -e
+        false && :
+        eval "$PROMPT_COMMAND"
+        echo alive'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *alive* ]]
 }
 
 @test "hostaudit:重跑不重複加入 bashrc,移除時清理規則與轉送" {
@@ -243,15 +286,37 @@ EOF
     stub auditctl 'echo "enabled 0"'
     run s here
     [ "$status" -ne 0 ]
-    [[ "$output" == *不支援* ]]
+    [[ "$output" == *核心不支援稽核或尚未啟用* ]]
+    [[ "$(calls)" == *"auditctl -s"*"systemctl enable --now auditd"*"auditctl -s"* ]]
+    ! test -e "$rules" || false
+    ! test -e "$filter" || false
+    cmp "$plugin" "$T/original"
     stub auditctl 'exit 1'
     run s here
     [ "$status" -ne 0 ]
     [[ "$output" == *不支援* ]]
-    stub cat 'if [ "$1" = /proc/cmdline ]; then echo "quiet audit=0 splash"; else exec /bin/cat "$@"; fi'
-    run s here
-    [ "$status" -ne 0 ]
-    [[ "$output" == *audit=0* ]]
+    for param in audit=0 audit=off; do
+        : > "$T/log/calls"
+        stub cat 'if [ "$1" = /proc/cmdline ]; then echo "quiet '"$param"' splash"; else exec /bin/cat "$@"; fi'
+        run s here
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$param"* ]]
+        ! calls | grep -E 'auditctl -s|systemctl enable --now auditd' || false
+    done
+}
+
+@test "hostaudit:稽核狀態從 enabled 0 在啟動 auditd 後變成 1 時完成設定" {
+    stub auditctl 'case "$1" in
+        -s) if grep -Fxq "systemctl enable --now auditd" "$T/log/calls"; then echo "enabled 1"; else echo "enabled 0"; fi;;
+        -v) echo "auditctl version 4.1.2";;
+        -l) cat /etc/audit/rules.d/50-nas-audit.rules;;
+    esac'
+    s here
+    [[ "$(calls)" == *"auditctl -s"*"systemctl enable --now auditd"*"auditctl -s"* ]]
+    [ -s "$rules" ]
+    [ -s "$filter" ]
+    grep -qx 'active = yes' "$plugin"
+    [ -s "$history_file" ]
 }
 
 @test "hostaudit:dry-run 在 syslog 之後執行,verify 可單獨跳過" {
@@ -309,14 +374,24 @@ EOF
     s here --no-forward
 }
 
-@test "hostaudit:未安裝 rsyslogd 時略過過濾設定" {
-    rm "$nas" "$T/bin/rsyslogd"
+@test "hostaudit:未安裝 rsyslogd 時仍依 NAS 目的地寫入過濾設定並提示重跑" {
+    s here
+    mv "$filter" "$T/full"
+    tail -n 1 "$T/full" > "$T/stop"
+    : > "$T/log/calls"
+    rm "$T/bin/rsyslogd"
     PATH="$T/bin:/usr/bin:/bin"
     ! command -v rsyslogd || false
-    run s here
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"未安裝 rsyslogd"* ]]
-    [ ! -e "$filter" ]
+    command_not_found_handle() { echo "$*" >> "$T/log/calls"; return 127; }
+    export -f command_not_found_handle
+    for expected in full stop; do
+        if [ "$expected" = stop ]; then rm "$nas" "$filter"; fi
+        run s here
+        [ "$status" -eq 0 ]
+        [[ "$output" == *rsyslog*重*here* ]]
+        cmp "$T/$expected" "$filter"
+        ! calls | grep -E '^rsyslogd( |$)|systemctl restart rsyslog|service rsyslog restart' || false
+    done
 }
 
 @test "hostaudit:缺 NAS 目的地或埠即失敗,不可沿用過濾設定自身的 omfwd" {
@@ -341,6 +416,19 @@ EOF
         run s check
         [ "$status" -eq 1 ]
     done
+}
+
+@test "hostaudit:check 拒絕與目前版本不同的告警文字" {
+    s here
+    s check
+    sed -i 's/critical file changed/old text/' "$filter"
+    run s check
+    [ "$status" -eq 1 ]
+    sed -i 's/old text/critical file changed/' "$filter"
+    s check
+    sed -i 's/16514/26514/' "$nas"
+    run s check
+    [ "$status" -eq 1 ]
 }
 
 @test "hostaudit:規則已載入時重跑不寫入五個設定檔也不重啟服務" {
@@ -425,11 +513,14 @@ EOF
         return
     fi
     [ "$(wc -l < "$T/alerts")" -eq 1 ]
-    local header='^<83>[A-Z][a-z]{2} [ 0-9][0-9] ([0-9]{2}:[0-9]{2}):[0-9]{2} ([^ ]+) nas-crit-change: '
-    local line
-    line="$(cat "$T/alerts")"
-    [[ "$line" =~ $header ]]
-    [ "${line#*nas-crit-change: }" = "Critical config changed on ${BASH_REMATCH[2]}: /etc/sudoers.d by $4 at ${BASH_REMATCH[1]}. Further changes on this host within 5 min are logged without mail." ]
+    grep -Eq '^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ nas-crit-change:' "$T/alerts"
+    grep -Fq '/etc/sudoers.d' "$T/alerts"
+    ! grep -Fq "forged" "$T/alerts" || false
+    local host prefix='^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} ([^ ]+) nas-crit-change: '
+    host="$(sed -En "s/${prefix}.*/\\1/p" "$T/alerts")"
+    sed -E "s/${prefix}//" "$T/alerts" | grep -Fxq -- "${host}: ${expected}"
+    ! LC_ALL=C grep -q '[^ -~]' "$T/alerts" || false
+    ! grep -Eq '(path|auid|exe|comm|audit)=' "$T/alerts" || false
 }
 
 audit_events() {
@@ -439,17 +530,62 @@ audit_events() {
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 4 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}" lab-admin
+    expected='critical file changed: /etc/sudoers.d by lab-admin (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "$interpreted" "${raw/sudoers.d/shadow}"
 }
 
 @test "hostaudit:真實 rsyslogd 只轉送第一筆成功的 auditd 3 重要通知,保留全部 info" {
     audit_events
-    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}" 5003
+    expected='critical file changed: /etc/sudoers.d by uid 5003 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audispd " $raw" "${interpreted/sudoers.d/passwd}"
 }
 
-@test "hostaudit:重要通知優先使用 enriched AUID 的帳號名稱" {
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 時改用 uid 帳號名稱" {
     audit_events
-    exercise_filter audispd "$raw AUID=\"lab-admin\" UID=\"root\"" "$interpreted" lab-admin
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=unset}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 4294967295 時改用數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 0 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audispd " ${raw/auid=5003/auid=4294967295}" "${interpreted/sudoers.d/passwd}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unknown(1234) 時顯示數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 1234 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=unknown(1234)}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 且 uid 為 unknown(1234) 時顯示數字 uid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by uid 1234 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root/auid=unset uid=unknown(1234)}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 SYSCALL 缺少 auid 和 uid 時顯示未知使用者" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by unknown user (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root /}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 SYSCALL 只缺 auid 時改用 uid 帳號名稱" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin /}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 -1 時改用 uid 帳號名稱" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin/auid=-1}" "${raw/sudoers.d/shadow}"
+}
+
+@test "hostaudit:真實 rsyslogd 在 auid 為 unset 時只讀取 uid，忽略 euid、suid 和 fsuid" {
+    audit_events
+    expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root/auid=unset euid=daemon suid=bin uid=root fsuid=sys}" "${raw/sudoers.d/shadow}"
 }
 
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
