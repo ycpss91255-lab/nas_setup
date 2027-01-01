@@ -574,9 +574,15 @@ class RealAclTest(unittest.TestCase):
 
     def test_password_file_with_default_acl(self):
         self.set_acl(self.folder, "d:o::rwx,d:g::rwx")
-        with patch("os.fchmod", wraps=os.fchmod) as fchmod:
+        fchmod = os.fchmod
+
+        def restrict(fd, mode):
+            self.assertEqual(os.fstat(fd).st_size, 0)
+            fchmod(fd, mode)
+
+        with patch("os.fchmod", side_effect=restrict) as fchmod_mock:
             share_account.password_file(self.file, create=True)
-        fchmod.assert_called_once()
+        fchmod_mock.assert_called_once()
         self.assertEqual(os.stat(self.file).st_mode & 0o7777, 0o600)
         self.assertIn("other::---", self.entries(self.file))
 
