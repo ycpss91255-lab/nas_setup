@@ -714,6 +714,20 @@ ips_of() { sed -n 's/.*<allowIp><!\[CDATA\[\([^]]*\)\]\]>.*/\1/p' "$T/nas/$1.xml
     no grep -q 'rootacl' "$T/log/calls"
 }
 
+@test "nas-nfs-access:--no-user-prompt 時有終端機也不問帳號,直接用 --user" {
+    run script -qec "bash $S list --nas 192.0.2.10 --user admin --no-user-prompt --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "opsnas"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"NAS 帳號"* ]]
+    grep -q '^user=admin&' "$T/nas/login-body"
+}
+
+@test "nas-nfs-access:--no-user-prompt 但沒有帳號時停止,不連線" {
+    run script -qec "bash $S list --nas 192.0.2.10 --no-user-prompt --password-file $T/pw --backup-dir $T/bk" /dev/null <<< "opsnas"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/calls" ]
+}
+
 @test "nas-nfs-access:兩份同時加不同的 IP 時排隊，兩筆都留下" {
     for ip in 192.0.2.31 192.0.2.32; do
         bash "$S" add --nas 192.0.2.9 --ip "$ip" --share homes --user boss --password-file "$T/pw" --backup-dir "$T/bk" --yes > "$T/out.$ip" 2>&1 </dev/null &

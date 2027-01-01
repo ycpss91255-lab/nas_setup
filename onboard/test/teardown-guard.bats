@@ -6,7 +6,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
        /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
        /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources
-       /var/lib/tailscale /etc/systemd/system/docker.socket.d /run/docker.sock /etc/nas-folders.conf /home/opsadmin /home/olduser
+       /var/lib/tailscale /etc/apt/apt.conf.d/90-server-mode-keep /etc/systemd/system/docker.socket.d /run/docker.sock /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /etc/sudoers.d/99-guard /etc/nsswitch.conf /root/backup-guard /srv/old-admin /var/lib/systemd/linger
@@ -14,7 +14,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/rsyslog.d/40-nas-audit-filter.conf /etc/rsyslog.d/10-sshd-log.conf
        /etc/ssh/sshd_config.d/10-sshd-log.conf /etc/ssh/sshd_config.d/05-sshd-log-test.conf
        /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /var/lib/onboard/apt-hold /var/lib/onboard/language /etc/default/locale /etc/locale.conf /home/langa /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(access-sync admin-account admin-key admin-password admin-rename apt-hold cleanup-orphans docker-engine docker-gc fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd language ldap-ca mdns migrate-local-account new-host nfs-access onboard publish-guides release-upgrade remove-tailscale ssh-guide sshd-glob sshd-log sudo-variant time-sync user-ssh-key verify wifi-group)
+TARGETS=(access-sync admin-account admin-key admin-password admin-rename apt-hold apt-wait cleanup-orphans docker-engine docker-gc first-login fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd language ldap-ca mdns migrate-local-account new-host nfs-access onboard publish-guides reboot release-upgrade remove-account remove-tailscale server-mode session-key ssh-guide sshd-glob sshd-log sudo-variant time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -29,7 +29,7 @@ snap() {
             echo "missing $p"
         fi
     done
-    getent passwd opsadmin olduser admin-user bob alice old-admin | cut -d: -f1
+    getent passwd opsadmin olduser admin-user bob alice old-admin installer ldapuser | cut -d: -f1
     getent group docker "$W" admin-user bob alice old-admin admin | cut -d: -f1
 }
 
@@ -108,19 +108,25 @@ guard() {
 @test "teardown 防護:access-sync.bats 在非容器環境不動真實檔案" { guard access-sync; }
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
 @test "teardown 防護:apt-hold.bats 在非容器環境不動真實檔案" { guard apt-hold; }
+@test "teardown 防護:apt-wait.bats 在非容器環境不動真實檔案" { guard apt-wait; }
 @test "teardown 防護:admin-key.bats 在非容器環境不動真實檔案" { guard admin-key; }
 @test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
 @test "teardown 防護:admin-rename.bats 在非容器環境不動真實檔案" { guard admin-rename; }
 @test "teardown 防護:docker-engine.bats 在非容器環境不動真實檔案" { guard docker-engine; }
 @test "teardown 防護:docker-gc.bats 在非容器環境不動真實檔案" { guard docker-gc; }
+@test "teardown 防護:first-login.bats 在非容器環境不動真實檔案" { guard first-login; }
 @test "teardown 防護:host-noise.bats 在非容器環境不動真實檔案" { guard host-noise; }
 @test "teardown 防護:hostname.bats 在非容器環境不動真實檔案" { guard hostname; }
 @test "teardown 防護:new-host.bats 在非容器環境不動真實檔案" { guard new-host; }
 @test "teardown 防護:nfs-access.bats 在非容器環境不動真實檔案" { guard nfs-access; }
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
+@test "teardown 防護:reboot.bats 在非容器環境不動真實檔案" { guard reboot; }
+@test "teardown 防護:remove-account.bats 在非容器環境不動真實檔案" { guard remove-account; }
 @test "teardown 防護:publish-guides.bats 在非容器環境不動真實檔案" { guard publish-guides; }
 @test "teardown 防護:release-upgrade.bats 在非容器環境不動真實檔案" { guard release-upgrade; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
+@test "teardown 防護:session-key.bats 在非容器環境不動真實檔案" { guard session-key; }
+@test "teardown 防護:server-mode.bats 在非容器環境不動真實檔案" { guard server-mode; }
 @test "teardown 防護:sudo-variant.bats 在非容器環境不動真實檔案" { guard sudo-variant; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
 @test "teardown 防護:user-ssh-key.bats 在非容器環境不動真實檔案" { guard user-ssh-key; }

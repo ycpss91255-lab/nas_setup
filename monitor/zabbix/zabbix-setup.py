@@ -227,8 +227,12 @@ def parse_nodes():
         if not m:
             die(f"{NODES}: entry without targets: {' '.join(item.split())}")
         entry = {"target": m.group(1)}
-        for key, value in re.findall(r"\b(host|gpu|gpu_port|access):\s*['\"]?([A-Za-z0-9_.-]+)", item):
+        for key, value in re.findall(r"\b(host|gpu|gpu_port):\s*['\"]?([A-Za-z0-9_.-]+)", item):
             entry.setdefault(key, value)
+        access = re.search(r"\baccess:\s*['\"]?([^,}'\"\n]*)", item)
+        entry["access"] = access.group(1).strip().split("+") if access else []
+        if "" in entry["access"]:
+            die(f"{NODES}: {entry['target']} 的 access 名稱不能空白")
         entries.append(entry)
     nodes = []
     for e in entries:
@@ -248,7 +252,7 @@ def parse_nodes():
             die(f"{NODES}: host {e['host']}: gpu_port needs gpu and must be a number")
         nodes.append({"host": e["host"], "addr": addr, "port": port, "gpu": gpu,
                       "gpu_port": gpu_port or (GPU_KINDS[gpu]["port"] if gpu else None),
-                      "access": [e["access"]] if "access" in e else []})
+                      "access": e["access"]})
     if not nodes:
         die(f"{NODES} has no node")
     return nodes

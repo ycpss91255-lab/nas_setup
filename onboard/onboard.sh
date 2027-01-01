@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey language folders engine rootless docker dockergc syslog hostaudit servermode noise sshdlog mdns monitor reboot gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -18,7 +18,9 @@ usage() {
 
   --config FILE        站點設定檔(不進 repo,格式見 onboard.conf.example)
   --host ADDR          目標機器的 IP 或 ssh 設定名稱
-  --login USER         第一次登入用的帳號,預設是設定檔的 ADMIN_USER
+  --login USER         第一次登入用的帳號,預設用 SESSION_USER，沒設定時用 ADMIN_USER
+                       重新上線可給 ADMIN_USER 的值，先用 ssh-add 載入金鑰。此帳號會保留，密碼只給 sudo。
+                       若已設定 SESSION_USER，從 reboot 起確認其金鑰可登入並改用該帳號。跳過 reboot 時從 cleanup 起切換。
                        (全新機器還沒有管理帳號時,用安裝系統時建立的帳號)
   --class CLASS        機器類別,對應設定檔的 CLASS_<類別>_* 值
   --name HOSTNAME      主機名稱
@@ -27,29 +29,43 @@ usage() {
   --until STEP         做到這一步為止
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --nas-pw-file FILE   NAS 管理員(NAS_NFS_ADMIN)的密碼檔(600);沒給就當場輸入
+  --login-pw-file FILE (遠端)--login 帳號的密碼檔(600):一般安裝帳號的 ssh 用它登入(只試一次),那一段的 sudo 也用它;沒給就當場輸入
+  --admin-pw-file FILE 管理帳號的密碼檔(600):admin 那一步帳號還沒有密碼時用它設定,
+                       用管理帳號登入那一段的 sudo 也用它。此檔優先於 ADMIN_PW_NAS。
+                       有 --login-pw-file 且要做 admin 時，可用 NAS_SSH 在 NAS 計算 ADMIN_PW_NAS 的雜湊
+  --session-pw-file FILE 個人管理帳號的 sudo 密碼檔(600，不能放在 repo 裡)，沒給就當場輸入
+  --session-pubkey FILE (here)個人管理帳號的公鑰檔
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 改在 uid 前面做)
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/、rootless/
                        (遠端)只用 DIR/rootless:docker-ce-rootless-extras_*.deb,帶到目標機器
   --no-nfs-allow       不在 folders 之前改 NAS 的 NFS 允許名單(new-host.sh 已經一次處理好)
-  --one-session        整台只用一個 SSH 連線、sudo 只問一次:hostname、admin 在連線裡做,之後在目標機器的 systemd 暫時服務裡跑,
+  --one-session        reboot 之前用一個 SSH 連線、sudo 只問一次:hostname、admin 在連線裡做,之後在目標機器的 systemd 暫時服務裡跑,
                        記錄在目標機器的 /var/log/onboard/;連線中斷(換 IP、安裝帳號被登出)時,
-                       改用管理帳號的 key 重新連線接著看進度。沒給 --bind-pw-file 時 sudo 之後先問 LDAP 查詢帳號密碼
+                       改用 SESSION_USER（沒設定時用 ADMIN_USER）的 key 重新連線接著看進度。沒給 --bind-pw-file 時 sudo 之後先問 LDAP 查詢帳號密碼
+  --hostkey-fp FP      (遠端)第一次連線前掃描主機金鑰,和這個指紋(SHA256:...)比對;不符就停下,不登入。
+                       相符時用 ssh 設定的別名寫進 known_hosts。沒給時由 ssh 顯示指紋並詢問
   --connect-ip IP      (--one-session)這次從這個 IP 連線(主機還沒換到保留的 IP 時)
   --host-key-alias A   (--one-session)和 --connect-ip 一起用的主機金鑰別名
   --renew-to IP        (--one-session)在 folders 之前讓 --renew-mac 那張網卡重新取得 IP,等它換到這個 IP
   --renew-mac MAC      (--one-session)要換 IP 的網卡 MAC
   --renew-wait SEC     (--one-session)最多等幾秒換到 --renew-to,預設 180
+  --reboot auto|manual 需要重開機時自動重開一次或手動處理，預設 manual
+  --reboot-wait SEC    等待重開機的秒數，預設 600
+  --remove-account USER 上線最後(cleanup,在 verify 前)刪掉安裝系統時建立的這個本機帳號,連同家目錄。
+                       遠端模式先做完其他步驟,從這台電腦確認 SESSION_USER（沒設定時用 ADMIN_USER）能用 key 登入，再用同一帳號登入,
+                       在主機上確認 LDAP_CHECK_USER 用 getent 查得到、結束這個帳號的程序後 userdel -r;
+                       任何一項沒過就停下,不刪。沒給時 cleanup 不用做;--skip cleanup 跳過
   --stop-without-docker (--one-session)在第一個需要 docker 的步驟前檢查,沒有就停下,結束碼 3
                         需要 docker 的步驟有 rootless(ROOTLESS=yes,預設)和 monitor
   --dry-run            只列出會執行的步驟
   -h, --help           顯示這份說明
 
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
-        其他 = 某一步失敗
+        4 = 請重開機後從 reboot 續跑，5 = here 已排定重開機，其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes language folders engine rootless docker dockergc syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey language folders engine rootless docker dockergc syslog hostaudit servermode noise sshdlog mdns monitor reboot gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -64,20 +80,22 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0
+REBOOT_MODE=manual; REBOOT_WAIT=600; REBOOTED=0
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""; KEYOK=0; HK_OPTS=(); SECRETS_STDIN=0; SIN=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
+SESSION_USER=""; SESSION_PW=""; SESSION_PUBKEY=""
 declare -A C=()
 FOLDERS_CONF="/etc/nas-folders.conf"
 ROOTLESS_MARK="/usr/local/sbin/lab-rootless-docker"
 
-cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; [ -z "${SECRETS:-}" ] || rm -rf "$SECRETS"; }
+cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; [ -z "${SECRETS:-}" ] || rm -rf "$SECRETS"; [ -z "${SIN:-}" ] || rm -rf "$SIN"; }
 trap cleanup EXIT
 
 parse() {
     case "${1:-}" in here|info) MODE="$1"; shift ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
-            --bind-pw-file|--one-session|--in-unit) ;;
+            --rebooted|--bind-pw-file|--one-session|--in-unit|--hostkey-fp|--login-pw-file|--admin-pw-file|--session-pw-file|--admin-key-checked|--secrets-stdin) ;;
             --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
         esac
         case "$1" in
@@ -91,6 +109,13 @@ parse() {
             --until)         UNTIL="${2:?}"; shift 2 ;;
             --bind-pw-file)  BIND_FILE="${2:?}"; shift 2 ;;
             --nas-pw-file)   NAS_PW_FILE="${2:?}"; shift 2 ;;
+            --login-pw-file) LOGIN_PW="${2:?}"; shift 2 ;;
+            --remove-account) REMOVE="${2:?}"; shift 2 ;;
+            --admin-key-checked) KEYOK=1; shift ;;
+            --secrets-stdin) SECRETS_STDIN=1; shift ;;
+            --session-pw-file) SESSION_PW="${2:?}"; shift 2 ;;
+            --session-pubkey) SESSION_PUBKEY="${2:?}"; shift 2 ;;
+            --admin-pw-file) ADMIN_PW="${2:?}"; shift 2 ;;
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
             --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
@@ -101,8 +126,12 @@ parse() {
             --session-id)    SESSION_ID="${2:?}"; shift 2 ;;
             --connect-ip)    CONNECT_IP="${2:?}"; shift 2 ;;
             --host-key-alias) KEY_ALIAS="${2:?}"; shift 2 ;;
+            --hostkey-fp)    HOSTKEY_FP="${2:?}"; shift 2 ;;
             --renew-to)      RENEW_TO="${2:?}"; shift 2 ;;
             --renew-mac)     RENEW_MAC="${2:?}"; shift 2 ;;
+            --reboot)        REBOOT_MODE="${2:?--reboot 要給值}"; shift 2 ;;
+            --reboot-wait)   REBOOT_WAIT="${2:?--reboot-wait 要給值}"; shift 2 ;;
+            --rebooted)      REBOOTED=1; shift ;;
             --renew-wait)    RENEW_WAIT="${2:?}"; shift 2 ;;
             --stop-without-docker) STOP_NO_DOCKER=1; shift ;;
             --dry-run)       DRY=1; shift ;;
@@ -113,6 +142,8 @@ parse() {
 }
 
 load_config() {
+    [[ "$REBOOT_MODE" = auto || "$REBOOT_MODE" = manual ]] || die "--reboot 要給 auto 或 manual"
+    [[ "$REBOOT_WAIT" =~ ^[0-9]{1,6}$ ]] || die "--reboot-wait 要是秒數"
     [ -r "$CONFIG" ] || die "讀不到設定檔:${CONFIG:-<沒給 --config>}"
     local line v n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z][A-Z_]*)=([A-Za-z0-9._@:/,~ +%-]*)$'
     while IFS= read -r line || [ -n "$line" ]; do
@@ -124,6 +155,17 @@ load_config() {
     done < "$CONFIG"
     local k
     for k in NAS LDAP_DOMAIN SUBNET ADMIN_USER ADMIN_PUBKEY; do [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"; done
+    if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
+        [[ "${C[ADMIN_PW_NAS]}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "ADMIN_PW_NAS 要是 NAS 上的絕對路徑"
+        [[ "${C[NAS_SSH]:-}" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "設定 ADMIN_PW_NAS 時要有有效的 NAS_SSH"
+    fi
+    SESSION_USER="$(cfg SESSION_USER)"
+    if [ -n "$SESSION_USER" ]; then
+        [ "$LOGIN" != "$SESSION_USER" ] || die "--login 和 SESSION_USER 同名，安裝帳號請另外取名"
+        [[ "$SESSION_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "SESSION_USER 不合規則：$SESSION_USER"
+        [ "$SESSION_USER" != "$(cfg ADMIN_USER)" ] || die "SESSION_USER 不能和 ADMIN_USER 相同"
+        [ -n "$(cfg SSH_IDENTITY)" ] || die "設定 SESSION_USER 時要給 SSH_IDENTITY，指向個人管理帳號的私鑰"
+    fi
     [ -n "$CLASS" ] || die "要給 --class"
     [[ "$CLASS" =~ ^[a-z0-9]+$ ]] && [ -n "${C[CLASS_${CLASS}_ALLOW]:-}" ] || die "設定檔沒有類別 ${CLASS}(CLASS_${CLASS}_ALLOW)"
     [ -n "${C[CLASS_${CLASS}_SUDO]:-}" ] || die "設定檔缺少 CLASS_${CLASS}_SUDO(不給 sudo 就寫 none)"
@@ -131,6 +173,10 @@ load_config() {
     [ -z "$MERGE" ] || [[ "$MERGE" =~ ^[A-Za-z0-9._,-]+$ ]] || die "--merge-to-ldap 不合規則:$MERGE"
     [[ ",${MERGE,,}," != *",$(cfg ADMIN_USER | tr "[:upper:]" "[:lower:]"),"* ]] || die "--merge-to-ldap 不能包含管理帳號 $(cfg ADMIN_USER)"
     [ -z "$MERGE" ] || merge_order
+    if [ -n "$REMOVE" ]; then
+        [[ "$REMOVE" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--remove-account 不合規則:$REMOVE"
+        [ "$REMOVE" != root ] && [ "$REMOVE" != "$(cfg ADMIN_USER)" ] || die "--remove-account 不能是 root 或管理帳號:$REMOVE"
+    fi
     case "$(cls DOCKER remove)" in
         remove|skip) ;;
         install) die "CLASS_${CLASS}_DOCKER=install 不再提供:LDAP 帳號改用 rootless docker(#64),改成 remove 或拿掉這行" ;;
@@ -205,7 +251,8 @@ step_cmd() {
     case "$1" in
         hostname)  CMD=(onboard/hostname.sh here --name "$NAME") ;;
         admin)     CMD=(onboard/admin-account.sh here --user "$(cfg ADMIN_USER)" --pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}" --subnet "$(cfg SUBNET)")
-                   [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
+                   [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)")
+                   [ -z "$ADMIN_PW" ] || CMD+=(--password-file "$ADMIN_PW") ;;
         tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
         apthold)   CMD=(onboard/apt-hold.sh here) ;;
@@ -220,7 +267,11 @@ step_cmd() {
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    [ -z "$(cls OFFLINE_DAYS)" ] || CMD+=(--offline-days "$(cls OFFLINE_DAYS)")
                    CMD+=(--yes) ;;
-        desktop)   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
+        desktop)   if [ "$(cls SERVER no)" = yes ]; then
+                       log "server 類別,桌面修正不適用"
+                       return 0
+                   fi
+                   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
                    case "$rc" in
                        0) CMD=(desktop/install-desktop-fixes.sh here --yes) ;;
                        2) return 0 ;;
@@ -229,6 +280,9 @@ step_cmd() {
         homes)     [ -n "$sudo_g" ] || return 0
                    p="${sudo_g%%,*}"; p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
                    CMD=(ldap/install-home-perms.sh install --admin-group "$p" --yes) ;;
+        sessionkey) [ -n "$SESSION_USER" ] || return 0
+                   [ -n "$SESSION_PUBKEY" ] || die "sessionkey 要給 --session-pubkey"
+                   CMD=(onboard/session-key.sh here --user "$SESSION_USER" --pubkey "$SESSION_PUBKEY") ;;
         language)  CMD=(onboard/language.sh here) ;;
         folders)   if [ "$personal" = none ] && [ "$shared" = none ]; then
                        [ ! -f "$FOLDERS_CONF" ] || CMD=(ldap/remove-nas-folders.sh here)
@@ -250,21 +304,38 @@ step_cmd() {
         dockergc)  CMD=(onboard/docker-gc.sh here) ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
+        servermode) [ "$(cls SERVER no)" = yes ] || return 0
+                   CMD=(onboard/server-mode.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
         sshdlog)   CMD=(onboard/sshd-log.sh here) ;;
         mdns)      [ "$CLASS" != jump ] || return 0
                    CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
+        reboot)    local users
+                   users="$(cfg ADMIN_USER)"
+                   [ -z "$SESSION_USER" ] || users+=",$SESSION_USER"
+                   [ -z "$LOGIN" ] || users+=",$LOGIN"
+                   [ -z "$REMOVE" ] || [ "$REMOVE" = "$LOGIN" ] || users+=",$REMOVE"
+                   CMD=(onboard/reboot.sh here --mode "$REBOOT_MODE" --allow-users "$users")
+                   [ "$(cls GPU no)" != yes ] || CMD+=(--gpu) ;;
         gpu-exporter)
                    [ "$(cls GPU no)" = yes ] || return 0
                    CMD=(monitor/client/install-gpu-exporter.sh here)
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
+        cleanup)   [ -n "$REMOVE" ] || return 0
+                   [ "$KEYOK" -eq 1 ] || die "cleanup 要從管理端用遠端模式執行(先確認 ${SESSION_USER:-$(cfg ADMIN_USER)} 能用 key 登入),沒有刪 $REMOVE"
+                   [[ ",${MERGE,,}," != *",${REMOVE,,},"* ]] || ! awk -F: -v u="$REMOVE" '$1==u{f=1} END{exit !f}' /etc/passwd \
+                       || die "$REMOVE 還沒有併入 LDAP(還是本機帳號),沒有刪;先加 --from uid 做完併入"
+                   CMD=(onboard/remove-account.sh here --user "$REMOVE" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)")
+                   [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
                         --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --device-group "$(cfg DEVICE_GROUP)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                   [ -z "$SESSION_USER" ] || CMD+=(--admin-pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
                    ! wants_folders || CMD+=(--folders "$(folder_shares)")
                    [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
+                   [ "$(cls SERVER no)" != yes ] || [[ "$(skip_set)" == *",servermode,"* ]] || CMD+=(--server-mode)
                    [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
@@ -273,11 +344,11 @@ step_cmd() {
 
 check_bind_file() {
     local f opt
-    for opt in bind-pw-file nas-pw-file; do
-        f="$BIND_FILE"; [ "$opt" = bind-pw-file ] || f="$NAS_PW_FILE"
+    for opt in bind-pw-file nas-pw-file login-pw-file admin-pw-file session-pw-file; do
+        case "$opt" in bind-pw-file) f="$BIND_FILE" ;; nas-pw-file) f="$NAS_PW_FILE" ;; login-pw-file) f="$LOGIN_PW" ;; session-pw-file) f="$SESSION_PW" ;; *) f="$ADMIN_PW" ;; esac
         [ -n "$f" ] || continue
         [ -r "$f" ] || die "讀不到 --${opt}:$f"
-        [ "$opt" != nas-pw-file ] || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
+        { [ "$opt" = bind-pw-file ] && [ "$MODE" = here ]; } || { [ "$MODE" = here ] && [[ "$(dirname "$f")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; } || case "$(readlink -f "$f")/" in "$(readlink -f "$ROOT")"/*) die "--${opt} 不能放在 repo 裡(會被打包送到目標機器):$f" ;; esac
         case "$(stat -c %a "$f")" in 600|400) ;; *) die "--${opt} 的權限要是 600(chmod 600 $f)" ;; esac
     done
 }
@@ -332,7 +403,7 @@ nfs_allow() {
     [ -z "$(cfg NAS_SSH)" ] || cmd+=(--ssh "$(cfg NAS_SSH)")
     [ -z "$NAS_PW_FILE" ] || cmd+=(--password-file "$NAS_PW_FILE")
     log "把 ${TARGET_IP} 加進 NAS 的 NFS 允許名單(${cmd[0]})"
-    bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"
+    env -u SSH_ASKPASS -u SSH_ASKPASS_REQUIRE -u ONBOARD_SSH_PW bash "$ROOT/${cmd[0]}" "${cmd[@]:1}" || die "NAS 的 NFS 允許名單沒有改成功(NAS 上可能已改了部分資料夾,看上面的訊息);folders 和之後的步驟都還沒做。修好後加 --from folders 重跑"
 }
 
 plan_steps() {
@@ -391,7 +462,7 @@ renewed() {
 
 renew_now() {
     local t rc=0
-    log "【renew】${RDEV} 重新取得 IP,換到保留的 ${RENEW_TO}(SSH 連線會中斷,管理用電腦會改用管理帳號重新連線)"
+    log "【renew】${RDEV} 重新取得 IP,換到保留的 ${RENEW_TO}(SSH 連線會中斷,管理用電腦會改用${SESSION_USER:-管理帳號}重新連線)"
     "${RENEW_CMD[@]}" || rc=$?
     [ "$rc" -eq 0 ] || log "  ${RENEW_CMD[0]} 結束碼 ${rc},繼續等 ${RENEW_TO}"
     for ((t=0; t<RENEW_WAIT; t++)); do
@@ -404,6 +475,18 @@ renew_now() {
 
 share_log() {
     local g f
+    if [ -n "$SESSION_USER" ]; then
+        awk -F: -v u="$SESSION_USER" '$1==u{exit 1}' /etc/passwd || return 0
+        getent passwd "$SESSION_USER" >/dev/null || return 0
+        if ! runuser -u "$SESSION_USER" -- test -x /var/log/onboard; then
+            setfacl -m "u:$SESSION_USER:x" /var/log/onboard 2>/dev/null || chmod o+x /var/log/onboard
+        fi
+        for f in "$LOGF" "$RCF"; do
+            [ -f "$f" ] || continue
+            setfacl -m "u:$SESSION_USER:r" "$f" 2>/dev/null || { chmod 0400 "$f"; chown "$SESSION_USER" "$f"; }
+        done
+        return 0
+    fi
     g="$(id -gn "$(cfg ADMIN_USER)" 2>/dev/null)" || return 0
     for f in "$LOGF" "$RCF"; do
         [ -n "$f" ] && [ -f "$f" ] || continue
@@ -416,7 +499,7 @@ one_session_prepare() {
     command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
     case "$(unit_state)" in inactive|failed) ;; *) die "systemd 的 onboard-${SESSION_ID} 還在跑或查不到狀態,換一個 --session-id 或等它結束" ;; esac
     [ -z "$RENEW_TO" ] || renew_check
-    w="$(mktemp -d /tmp/tmp.XXXXXXXXXX)"; chmod 700 "$w"; WORK="$w"
+    w="$(mktemp -d /run/onboard-work.XXXXXX)"; chmod 700 "$w"; WORK="$w"
     if [ -n "$BIND_FILE" ]; then
         ( umask 077; head -n1 "$BIND_FILE" > "$w/bind" )
         [[ "$(dirname "$BIND_FILE")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] && rm -f "$BIND_FILE"
@@ -425,8 +508,9 @@ one_session_prepare() {
         [ -n "$v" ] || die "沒有輸入 LDAP 查詢帳號的密碼"
         ( umask 077; printf '%s\n' "$v" > "$w/bind" ); v=""
     fi
-    install -d -m 755 /var/log/onboard
+    if [ -z "$SESSION_USER" ] || [ ! -d /var/log/onboard ]; then install -d -m 755 /var/log/onboard; fi
     LOGF="/var/log/onboard/${SESSION_ID}.log"; RCF="/var/log/onboard/${SESSION_ID}.rc"
+    [ -z "$SESSION_USER" ] || rm -f "$LOGF"
     rm -f "$RCF"; ( umask 077; : > "$LOGF" ); share_log
     SECRETS="$w"; WORK=""; FG=1
 }
@@ -454,6 +538,7 @@ one_session_launch() {
 unit_done() {
     local rc="$1" rd
     cleanup
+    [ -z "$SESSION_USER" ] || umask 077
     printf '%s\n' "$rc" > "$RCF" || true
     share_log
     rd="$(dirname "$(dirname "$SELF")")"
@@ -466,26 +551,67 @@ unit_start() {
     trap '' HUP
     exec > >(tee --output-error=warn -a "$LOGF") 2>&1
     WORK="${INSTALL_ALL_SECRETS:-}"; unset INSTALL_ALL_SECRETS
-    [[ "$WORK" =~ ^/tmp/tmp\.[A-Za-z0-9]+$ ]] || WORK=""
+    [[ "$WORK" =~ ^/run/onboard-work\.[A-Za-z0-9]+$ ]] || WORK=""
     trap 'unit_done $?' EXIT
     [ -z "$RENEW_TO" ] || renew_check
 }
 
+valid_hash() (
+    [[ "$1" =~ ^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$ ]]
+)
+
+read_secrets() {
+    local line seen=0
+    export -n line
+    [ -z "${C[ADMIN_PW_NAS]:-}" ] || set +x
+    SIN="$(mktemp -d /run/onboard-secrets.XXXXXX)"; chmod 700 "$SIN"
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$seen" -eq 0 ]; then [ "$line" != --onboard-secrets-- ] || seen=1; continue; fi
+        case "$line" in
+            "adminhash "*) ADMIN_HASH="${line#adminhash }"; valid_hash "$ADMIN_HASH" || die "管理帳號密碼雜湊格式不對" ;;
+            "admin "*) ( umask 077; printf '%s\n' "${line#admin }" > "$SIN/admin" ); ADMIN_PW="$SIN/admin" ;;
+            "bind "*)  ( umask 077; printf '%s\n' "${line#bind }" > "$SIN/bind" ); BIND_FILE="$SIN/bind" ;;
+        esac
+    done
+    exec < /dev/null
+    [ "$seen" -eq 1 ] || die "沒有從標準輸入收到密碼(少了分隔行),沒有做任何步驟"
+}
+
+wait_for_apt() {
+    local waited=0 limit="${APT_WAIT_TIMEOUT:-900}"
+    while pgrep -x 'apt|apt-get|dpkg|apt[.]systemd[.]dai' >/dev/null; do
+        [ "$waited" -ne 0 ] || log "系統正在自動更新，等它做完（最多 15 分鐘）"
+        [ "$waited" -lt "$limit" ] || die "已等待 ${limit} 秒，系統仍在更新，尚未執行任何步驟。請等更新完成後重試"
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
 here_main() {
+    local ADMIN_HASH=""
+    export -n ADMIN_HASH
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     load_config
     check_one
     plan_steps
     if [ "$IN_UNIT" -eq 1 ]; then unit_start
     else
+        [ "$SECRETS_STDIN" -eq 0 ] || read_secrets
         check_bind_file
         [ "$ONE" -eq 0 ] || [ "$DRY" -eq 1 ] || one_session_prepare
-        if [ -n "$BIND_FILE" ] && [ "$FG" -eq 0 ]; then
-            WORK="$(mktemp -d)"; chmod 700 "$WORK"
+        if [ -n "$BIND_FILE" ] && [ "$FG" -eq 0 ] && [ "$DRY" -eq 0 ]; then
+            WORK="$(mktemp -d /run/onboard-work.XXXXXX)"; chmod 700 "$WORK"
             ( umask 077; head -n1 "$BIND_FILE" > "$WORK/bind" )
+            if [[ "$(dirname "$BIND_FILE")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; then rm -f "$BIND_FILE"; fi
         fi
+        [ -z "$SIN" ] || rm -f "$SIN/bind"
     fi
     log "$(hostname) 上線:類別 ${CLASS},主機名稱 ${NAME},步驟 ${todo[*]}"
+    if [ "$DRY" -eq 0 ] && [ "${todo[*]}" != verify ]; then
+        export APT_CONFIG="${APT_CONFIG-$ROOT/onboard/apt-wait.conf}"
+        [[ ${PATH%%:*} == "$ROOT/onboard/apt-bin" ]] || export PATH="$ROOT/onboard/apt-bin:$PATH"
+        [ "$IN_UNIT" -eq 1 ] || wait_for_apt
+    fi
     local i=0 s rc
     for s in "${todo[@]}"; do
         i=$((i+1))
@@ -504,6 +630,10 @@ here_main() {
             printf '  (dry-run) bash %s\n' "${CMD[*]}"; continue
         fi
         rc=0
+        if [ "$s" = reboot ] && [ "$REBOOTED" -eq 1 ]; then
+            bash "$ROOT/onboard/reboot.sh" check || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
+            continue
+        fi
         if [ "$s" = monitor ] && [ -n "$STAGE" ] && [ -f "$STAGE/node-exporter.tar" ]; then
             log "  載入預先下載的映像檔 $STAGE/node-exporter.tar"
             docker load -i "$STAGE/node-exporter.tar" || die "第 ${i} 步 ${s} 失敗:docker load 失敗。修好後加 --from ${s} 重跑"
@@ -528,16 +658,21 @@ here_main() {
             bash "$ROOT/${PRE[0]}" "${PRE[@]:1}" || rc=$?
             [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(${PRE[0]},結束碼 ${rc})。修好後加 --from ${s} 重跑"
         fi
-        if [ "$s" = ldap ] && [ -n "$WORK" ]; then
-            INSTALL_ALL_SECRETS="$WORK" bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
+        if [ "$s" = admin ] && [ -n "$ADMIN_HASH" ]; then
+            printf '%s\n' "$ADMIN_HASH" | bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" --password-hash-stdin || rc=$?
+            unset ADMIN_HASH
+        elif [ "$s" = ldap ] && [ -n "$WORK" ]; then
+            INSTALL_ALL_SECRETS="$WORK" TMPDIR="$WORK" bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         else
             bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         fi
+        if [ "$s" = reboot ] && [[ "$rc" = 4 || "$rc" = 5 ]]; then exit "$rc"; fi
         if [ "$rc" -ne 0 ] && [ "$s" = verify ]; then
             echo "錯誤:步驟都完成了,但驗證有問題(看上面的 NG)。修好後加 --from verify 重新驗證" >&2
             exit 2
         fi
         [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(結束碼 ${rc})。修好後加 --from ${s} 重跑,前面的步驟不會再做"
+        if [ "$s" = admin ] && [ -n "$ADMIN_PW" ] && { [ "$(dirname "$ADMIN_PW")" = "${SIN:-/nonexistent}" ] || [[ "$(dirname "$ADMIN_PW")" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]]; }; then rm -f "$ADMIN_PW"; fi
         [ "$IN_UNIT" -eq 0 ] || share_log
     done
     [ "$FG" -eq 0 ] || one_session_launch
@@ -575,7 +710,16 @@ refuse_tailscale() {
 
 stage_files() (
     local target="$1" mon="$2" gpu="$3" dir="$WORK/stage" arch kind image platform
-    read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" 'k=none; if [ -e /etc/nv_tegra_release ]; then k=jetson; elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia; fi; printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
+    read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" '
+        k=none
+        if [ -e /etc/nv_tegra_release ]; then k=jetson
+        elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia
+        else
+            for dev in /sys/bus/pci/devices/*; do
+                if grep -qsx 0x10de "$dev/vendor" && grep -qs "^0x03" "$dev/class"; then k=nvidia; break; fi
+            done
+        fi
+        printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
     case "$arch" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; *) die "不支援的架構:${arch:-<空白>}" ;; esac
     local prev now lock pinned got saved=0
     rm -rf "$dir"; mkdir -p "$dir"
@@ -608,8 +752,6 @@ stage_files() (
         [ "$kind" != none ] || die "${HOST} 沒有 NVIDIA GPU,這個類別不該裝 GPU exporter(設定 CLASS_${CLASS}_GPU)"
         log "在這台電腦下載並比對 GPU exporter 的檔案(${kind}、${arch})"
         mkdir -p "$dir/gpu"
-        grep -q '^MODE=remote' "$ROOT/monitor/client/install-gpu-exporter.sh" \
-            || die "install-gpu-exporter.sh 找不到 MODE=remote,無法只載入它的下載函式"
         bash -c 'set -euo pipefail; source <(sed "/^MODE=remote/,\$d" "$1"); fetch_for "$2" "$3" "$4"' _ \
             "$ROOT/monitor/client/install-gpu-exporter.sh" "$dir/gpu" "$kind" "$arch" || die "GPU exporter 的檔案準備失敗"
     fi
@@ -624,13 +766,50 @@ phase_has() {
     return 1
 }
 
+sudo_file() {
+    if [ -n "$SESSION_USER" ] && [ "$1" = "$SESSION_USER" ]; then printf '%s' "$SESSION_PW"
+    elif [ "$1" = "$LOGIN" ] && [ -n "$LOGIN_PW" ]; then printf '%s' "$LOGIN_PW"
+    elif [ "$1" = "$(cfg ADMIN_USER)" ]; then printf '%s' "$ADMIN_PW"; fi
+}
+
+identity_opts() {
+    local -n opts="$1"
+    if [ "$2" = "$LOGIN" ] && [ "$LOGIN" = "$(cfg ADMIN_USER)" ]; then
+        opts+=(-o IdentitiesOnly=no)
+        [ -z "$IDENT" ] || opts+=(-i "$(home_path "$IDENT")")
+    elif [ -n "$IDENT" ]; then
+        opts+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    fi
+}
+
 run_phase() {
     local target="$1" from="$2" until="$3" key="$4" bind="$5" rd
     SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=600)
     [ -z "$CONNECT_IP" ] || SSH_OPTS+=(-o "HostName=$CONNECT_IP")
     [ -z "$KEY_ALIAS" ] || SSH_OPTS+=(-o "HostKeyAlias=$KEY_ALIAS")
     [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
-    [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    identity_opts SSH_OPTS "${target%@*}"
+    if [ -n "$SESSION_USER" ] && [ "${target%@*}" = "$SESSION_USER" ]; then SSH_OPTS+=(-o BatchMode=yes -o PreferredAuthentications=publickey)
+    elif [ "${target%@*}" != "$(cfg ADMIN_USER)" ]; then SSH_OPTS+=(-o PasswordAuthentication=yes)
+    elif [ "${target%@*}" = "$LOGIN" ] || [ -n "$ADMIN_PW" ] || [ "$from" = reboot ]; then SSH_OPTS+=(-o BatchMode=yes -o PreferredAuthentications=publickey); fi
+    SSH_OPTS=("${HK_OPTS[@]}" "${SSH_OPTS[@]}")
+    local user="${target%@*}" spw=""
+    spw="$(sudo_file "$user")"
+    if [ -n "$LOGIN_PW" ] && [ "$user" = "$LOGIN" ] && [ "$user" != "$(cfg ADMIN_USER)" ] && [ "$user" != "$SESSION_USER" ]; then
+        cat > "$WORK/askpass" <<'SH'
+#!/bin/sh
+case "$1" in *assword*) exec head -n1 "$ONBOARD_SSH_PW" ;; esac
+[ ! -f "${0%/*}/hostkey" ] || exit 1
+{ exec 3<>/dev/tty; } 2>/dev/null || exit 1
+printf '%s ' "$1" >&3
+IFS= read -r a <&3
+printf '%s\n' "$a"
+SH
+        chmod 700 "$WORK/askpass"
+        export SSH_ASKPASS="$WORK/askpass" SSH_ASKPASS_REQUIRE=force ONBOARD_SSH_PW
+        ONBOARD_SSH_PW="$(readlink -f "$LOGIN_PW")"
+        SSH_OPTS+=(-o NumberOfPasswordPrompts=1)
+    fi
     local ts=0 mon=0 gpu=0 staged=0
     phase_has tailscale "$from" "$until" && ts=1
     phase_has monitor "$from" "$until" && mon=1
@@ -644,7 +823,7 @@ run_phase() {
         log "帶 $STAGE/rootless 到目標機器(rootless docker 的套件)"
         staged=1
     fi
-    rd="$(ssh "${SSH_OPTS[@]}" "$target" 'umask 077; mktemp -d /tmp/onboard.XXXXXX' </dev/null)" || die "無法登入 ${target}"
+    rd="$(ssh "${SSH_OPTS[@]}" "$target" "umask 077; find /tmp -maxdepth 2 -path '/tmp/onboard.*/*' -user \"\$(id -un)\" -mmin +10 \\( -name '*.pw' -o -name bind \\) -delete 2>/dev/null; mktemp -d /tmp/onboard.XXXXXX" </dev/null)" || die "無法登入 ${target}"
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
     log "複製腳本到 ${target}:${rd}"
@@ -654,12 +833,30 @@ run_phase() {
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
+    if [ -n "$SESSION_USER" ]; then
+        ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/session.pub" < "$SESSION_PUBKEY"
+        args+=(--session-pubkey "$rd/session.pub")
+    fi
     if [ -n "$(ldap_ca_file)" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/ldap-ca.pem" < "$(ldap_ca_file)"; args+=(--ldap-ca "$rd/ldap-ca.pem"); fi
-    if [ "$bind" -eq 1 ]; then ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
+    local sadm=0 nas_hash=0
+    if [ -n "${C[ADMIN_PW_NAS]:-}" ] && [ -z "$ADMIN_PW" ] && [ -n "$LOGIN_PW" ] && phase_has admin "$from" "$until"; then
+        nas_hash=1
+        [ -n "$spw" ] || spw="$LOGIN_PW"
+    fi
+    if [ -n "$spw" ]; then
+        args+=(--secrets-stdin)
+        [ -z "$ADMIN_PW" ] || ! phase_has admin "$from" "$until" || sadm=1
+    elif [ "$bind" -eq 1 ]; then ssh "${SSH_OPTS[@]}" "$target" "umask 077; cat > $rd/bind" < "$BIND_FILE"; args+=(--bind-pw-file "$rd/bind"); fi
     [ -z "$SKIP_ARG" ] || args+=(--skip "$SKIP_ARG")
     [ -z "$from" ] || args+=(--from "$from")
     [ -z "$until" ] || args+=(--until "$until")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
+    if phase_has reboot "$from" "$until"; then
+        args+=(--reboot "$REBOOT_MODE")
+        [ "$REBOOTED" -eq 0 ] || args+=(--rebooted)
+        [ -z "${LOGIN:-$REMOVE}" ] || args+=(--login "${LOGIN:-$REMOVE}")
+    fi
+    if [ -n "$REMOVE" ] && phase_has cleanup "$from" "$until"; then args+=(--remove-account "$REMOVE" --admin-key-checked); fi
     [ "$staged" -eq 0 ] || args+=(--stage "$rd/stage")
     if [ "$ONE" -eq 1 ]; then
         args+=(--one-session --session-id "$SESSION_ID" --renew-wait "$RENEW_WAIT")
@@ -667,9 +864,26 @@ run_phase() {
         [ -z "$RENEW_TO" ] || [ -z "$TARGET_IP" ] || args+=(--connect-ip "$TARGET_IP")
         [ "$STOP_NO_DOCKER" -eq 0 ] || args+=(--stop-without-docker)
     fi
-    log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
+    log "在 ${HOST} 上用 ${target%@*} 執行"
     local rc=0
-    ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
+    if [ -n "$spw" ]; then
+        local admin_hash=""
+        if [ "$nas_hash" = 1 ]; then
+            set +x
+            export -n admin_hash
+            admin_hash="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "${C[NAS_SSH]}" "openssl passwd -6 -stdin < ${C[ADMIN_PW_NAS]}" </dev/null 2>/dev/null)" || die "無法從 NAS 取得管理帳號密碼雜湊"
+            valid_hash "$admin_hash" || die "NAS 回傳的管理帳號密碼雜湊格式不對"
+        fi
+        ssh -T "${SSH_OPTS[@]}" "$target" "IFS= read -r p; printf '%s\\n' \"\$p\" | sudo -S -p '' -v; r=\$?; p=; [ \$r -eq 0 ] && sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" < <(
+            printf '%s\n' "$(head -n1 "$spw")" --onboard-secrets--
+            [ -z "$admin_hash" ] || printf 'adminhash %s\n' "$admin_hash"
+            [ "$sadm" -eq 0 ] || printf 'admin %s\n' "$(head -n1 "$ADMIN_PW")"
+            [ "$bind" -eq 0 ] || printf 'bind %s\n' "$(head -n1 "$BIND_FILE")"
+        ) || rc=$?
+        unset admin_hash
+    else
+        ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
+    fi
     if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
         PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
@@ -680,19 +894,77 @@ run_phase() {
         phase_end "$target" "$rd"
         rc="$FOLLOW_RC"
     fi
-    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } \
+        || { [ "$from" = reboot ] && [[ "$rc" = 4 || "$rc" = 5 ]]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
+    unset SSH_ASKPASS SSH_ASKPASS_REQUIRE ONBOARD_SSH_PW
+}
+
+hostkey_check() {
+    local target="$1" g hn port alias kh name known fps="" scan h t k f ok="" o=()
+    [ -z "$CONNECT_IP" ] || o+=(-o "HostName=$CONNECT_IP")
+    [ -z "$KEY_ALIAS" ] || o+=(-o "HostKeyAlias=$KEY_ALIAS")
+    g="$(ssh -G "${o[@]}" "$target" 2>/dev/null)" || die "ssh -G ${target} 失敗,讀不到 ssh 設定"
+    hn="$(awk '$1=="hostname"{print $2; exit}' <<< "$g")"; port="$(awk '$1=="port"{print $2; exit}' <<< "$g")"
+    alias="$(awk '$1=="hostkeyalias"{print $2; exit}' <<< "$g")"; kh="$(awk '$1=="userknownhostsfile"{print $2; exit}' <<< "$g")"
+    [ -n "$hn" ] && [ -n "$kh" ] || die "讀不到 ${target} 的 ssh 設定(hostname、userknownhostsfile)"
+    kh="$(home_path "$kh")"; name="$hn"; [ "${port:-22}" = 22 ] || name="[${hn}]:${port}"; [ -z "$alias" ] || name="$alias"
+    local pin="$WORK/hostkey" hka="${alias:-$hn}"
+    HK_OPTS=(-o "HostKeyAlias=$hka" -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no)
+    if [ -f "$kh" ] && known="$(ssh-keygen -F "$name" -f "$kh" 2>/dev/null | grep -v '^#')" && [ -n "$known" ]; then
+        if [ -z "$HOSTKEY_FP" ] && [[ "$known" == *$'\n'* ]]; then
+            scan="$(ssh-keyscan -T 10 -p "${port:-22}" "$hn" 2>/dev/null | awk '!/^#/ && NF >= 3 {print $2, $3}')" || true
+        fi
+        while read -r h t k; do
+            [ -n "${k:-}" ] || continue
+            if [ -z "$HOSTKEY_FP" ]; then
+                [[ "$h" != @* ]] || die "請先核對 $kh 裡 $name 的主機金鑰標記"
+                if [[ "$known" == *$'\n'* ]]; then
+                    grep -Fxq "$t ${k%%[[:space:]]*}" <<< "$scan" || continue
+                fi
+            fi
+            f="$(ssh-keygen -lf - <<< "$h $t $k" 2>/dev/null | awk '{print $2}')"
+            [ -n "$HOSTKEY_FP" ] || HOSTKEY_FP="$f"
+            fps="${fps:+$fps }$f"
+            [ "$f" != "$HOSTKEY_FP" ] || ok="$t $k"
+        done <<< "$known"
+        [ -n "$HOSTKEY_FP" ] || die "${hn} 掃描到的主機金鑰和 ${kh} 裡 ${name} 的金鑰都不符，沒有登入"
+        [ -n "$ok" ] || die "${kh} 裡 ${name} 的主機金鑰指紋是 ${fps},不是 ${HOSTKEY_FP},沒有登入;比對主控台上的指紋後手動處理 known_hosts"
+        printf '%s %s\n' "$hka" "$ok" > "$pin"
+        log "主機金鑰和 known_hosts 一致:${name} ${HOSTKEY_FP}(這次只信任這把)"
+        return 0
+    fi
+    [ -n "$HOSTKEY_FP" ] || die "找不到 $name 的主機金鑰，請比對主控台並提供 --hostkey-fp"
+    scan="$(ssh-keyscan -T 10 -p "${port:-22}" "$hn" 2>/dev/null)" || true
+    while read -r h t k; do
+        [ -n "${k:-}" ] && [[ "$h" != \#* ]] || continue
+        f="$(ssh-keygen -lf - <<< "$name $t $k" 2>/dev/null | awk '{print $2}')"
+        [ -n "$f" ] || continue
+        fps="${fps:+$fps }$f"
+        [ "$f" != "$HOSTKEY_FP" ] || ok="$t $k"
+    done <<< "$scan"
+    [ -n "$ok" ] || die "${hn} 的主機金鑰指紋(${fps:-掃描不到})和 --hostkey-fp ${HOSTKEY_FP} 不符,沒有登入,也沒有寫入 known_hosts"
+    mkdir -p "$(dirname "$kh")"
+    printf '%s %s\n' "$name" "$ok" >> "$kh"
+    printf '%s %s\n' "$hka" "$ok" > "$pin"
+    log "主機金鑰指紋相符(${HOSTKEY_FP}),已寫入 ${kh}(${name})"
 }
 
 follow_session() {
-    local admin o f t=0 lim n=0 r via st
-    admin="$(cfg ADMIN_USER)"; f="/var/log/onboard/${SESSION_ID}"
-    o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
-    [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    local admin o f t=0 lim n=0 r via st hint=""
+    admin="${SESSION_USER:-$(cfg ADMIN_USER)}"; f="/var/log/onboard/${SESSION_ID}"
+    o=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
+    identity_opts o "$admin"
+    [ -z "$SESSION_USER" ] || o+=(-o PreferredAuthentications=publickey)
     local -a vias=("")
     [ -z "$CONNECT_IP" ] || vias+=("$CONNECT_IP")
     lim=$((RENEW_WAIT + 180))
     log "和 ${HOST} 的連線中斷了(換 IP 或安裝帳號被登出時是預期的),步驟在主機上繼續跑;改用 ${admin} 的 key 重新連線看進度"
+    if [ -n "$SESSION_USER" ]; then
+        lim=$((RENEW_WAIT + 900))
+        log "sessionkey 完成前連不上是預期的"
+        [ -z "$LOGIN" ] || hint="。可用安裝帳號登入查看：ssh -t ${LOGIN}@${CONNECT_IP:-$HOST} sudo tail ${f}.log"
+    fi
     : > "$WORK/follow"
     while :; do
         local -a vo=()
@@ -703,7 +975,7 @@ follow_session() {
         done
         if [[ "$via" != ok:* ]]; then
             t=$((t + 5))
-            [ "$t" -lt "$lim" ] || die "${lim} 秒內沒辦法用 ${admin} 連回 ${HOST}${CONNECT_IP:+ 或 ${CONNECT_IP}} 讀進度;在主機主控台看 ${f}.log 與 ${f}.rc,修好後照上面的訊息用 --from 接著做"
+            [ "$t" -lt "$lim" ] || die "${lim} 秒內沒辦法用 ${admin} 連回 ${HOST}${CONNECT_IP:+ 或 ${CONNECT_IP}} 讀進度;在主機主控台看 ${f}.log 與 ${f}.rc,修好後照上面的訊息用 --from 接著做${hint}"
             sleep 5; continue
         fi
         [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
@@ -761,57 +1033,153 @@ phase_end() {
     follow_session
 }
 
+boot_id() {
+    local id limit="$1"; shift
+    id="$(timeout "$limit" ssh "$@" cat /proc/sys/kernel/random/boot_id </dev/null 2>/dev/null)" || return 1
+    [[ "$id" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || return 1
+    echo "$id"
+}
+
 remote_main() {
     [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
+    [ -z "$HOSTKEY_FP" ] || [[ "$HOSTKEY_FP" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--hostkey-fp 要是 SHA256:<43 個字元>(ssh-keygen -lf 的格式):$HOSTKEY_FP"
     load_config
     plan_steps
     check_bind_file
+    [ -z "$REMOVE" ] || [ -n "$LOGIN" ] || [ "$(step_index "${FROM:-hostname}")" -gt "$(step_index admin)" ] || die "沒給 --login 時,--remove-account 只能用在過了 admin 的續跑(--from 在 admin 之後):$REMOVE"
+    [ -z "$REMOVE" ] || [ -z "$LOGIN" ] || [ "$REMOVE" = "$LOGIN" ] || die "--remove-account 只能是 --login 的帳號(${LOGIN:-沒給 --login}):$REMOVE"
     local admin key login has_ldap=0 has_verify=0 st
     for st in "${todo[@]}"; do
         [ "$st" != ldap ] || has_ldap=1
         [ "$st" != verify ] || has_verify=1
     done
     [ -n "$BIND_FILE" ] || has_ldap=0
-    admin="$(cfg ADMIN_USER)"; IDENT="$(cfg SSH_IDENTITY)"
+    admin="${SESSION_USER:-$(cfg ADMIN_USER)}"; IDENT="$(cfg SSH_IDENTITY)"
     key="$(home_path "$(cfg ADMIN_PUBKEY)")"
     [ -r "$key" ] || die "讀不到 ADMIN_PUBKEY:$key"
     login="${LOGIN:-$admin}"
+    if [ -n "$SESSION_USER" ]; then
+        SESSION_PUBKEY="$(home_path "$IDENT").pub"
+        [ -f "$SESSION_PUBKEY" ] && [ -r "$SESSION_PUBKEY" ] || die "讀不到 SSH_IDENTITY 的公鑰：$SESSION_PUBKEY"
+        awk '!/^(ssh-|ecdsa-|sk-)/ || /PRIVATE KEY/{bad=1} END{exit (bad || NR != 1)}' "$SESSION_PUBKEY" &&
+            ssh-keygen -lf - < "$SESSION_PUBKEY" >/dev/null 2>&1 || die "需要單行 SSH 公鑰：$SESSION_PUBKEY"
+        if [ -n "$LOGIN" ] && [ "$ONE" -eq 0 ] && [[ " ${todo[*]} " == *" admin "* ]]; then
+            die "設定 SESSION_USER 且用 --login 做 admin 時，請用 new-host.sh 或加 --one-session"
+        fi
+        [ "$(step_index "${todo[0]}")" -le "$(step_index sessionkey)" ] || login="$SESSION_USER"
+    fi
     check_one
     [ "$ONE" -eq 0 ] || [ -n "$SESSION_ID" ] || SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
-    local ai fx ui split=0
-    ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${UNTIL:-verify}")"
+    local ai fx ui split=0 mu="$UNTIL" second="" main=1
+    if [[ " ${todo[*]} " == *" reboot "* ]]; then
+        second=reboot; mu=monitor
+    elif [ "$(step_index "${todo[0]}")" -gt "$(step_index reboot)" ]; then
+        second="${todo[0]}"
+    elif [[ " ${todo[*]} " == *" cleanup "* &&
+            ( -n "$REMOVE" || ( -n "$SESSION_USER" && "$LOGIN" = "$(cfg ADMIN_USER)" ) ) ]]; then
+        second=cleanup; mu="gpu-exporter"
+    fi
+    if [ "${todo[0]}" = "$second" ]; then main=0; login="$admin"; RENEW_TO=""; RENEW_MAC=""; fi
+    ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${mu:-verify}")"
     [ "$login" = "$admin" ] || [ "$fx" -gt "$ai" ] || [ "$ui" -le "$ai" ] || split=1
-    [ "$ONE" -eq 0 ] || split=0
+    if [ "$ONE" -eq 1 ] || [ -n "$SESSION_USER" ]; then split=0; fi
+    local lu="$login" lpw=""
+    [ "$split" -eq 0 ] || lu="$admin"
+    lpw="$(sudo_file "$lu")"
+    [ -z "$lpw" ] || [ -n "$BIND_FILE" ] || [[ " ${todo[*]} " != *" ldap "* ]] || die "用密碼檔時沒有終端機可以輸入,要做 ldap 也要給 --bind-pw-file"
+    [ -z "$LOGIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "${ADMIN_PW:-${C[ADMIN_PW_NAS]:-}}" ] || die "給了 --login-pw-file 又要做 admin 時,也要給 --admin-pw-file(沒有終端機可以設定管理帳號的密碼)"
+    [ -z "$ADMIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "$LOGIN_PW" ] || die "有 --login 時,--admin-pw-file 要和 --login-pw-file 一起給(密碼經 ssh 的標準輸入傳過去,不放到目標機器上)"
     if [ "$DRY" -eq 1 ]; then
-        if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},一個連線、sudo 一次,依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
+        if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
         elif [ "$split" -eq 1 ]; then log "會用 ${login} 登入 ${HOST} 做到 admin,再用 ${admin} 做其餘步驟:${todo[*]}"
         else log "會用 ${login} 登入 ${HOST},依序執行:${todo[*]}"; fi
+        [ -z "$second" ] || log "從 ${second} 起確認 ${admin} 能用 key 登入，再用 ${admin} 執行"
         return 0
+    fi
+    if [[ " ${todo[*]} " == *" gpu-exporter "* ]] && [ "$(cls GPU no)" = yes ]; then
+        grep -q '^MODE=remote' "$ROOT/monitor/client/install-gpu-exporter.sh" \
+            || die "install-gpu-exporter.sh 找不到 MODE=remote,無法只載入它的下載函式"
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
     trap 'phase_abort; cleanup' EXIT
-    if [ "$split" -eq 1 ]; then
+    if [ -n "$HOSTKEY_FP" ] || { [ "$ONE" -eq 1 ] && [ -n "${ADMIN_PW:-$SESSION_PW}" ]; }; then
+        hostkey_check "${login}@${HOST}"
+    fi
+    if [ "$main" -eq 0 ]; then :
+    elif [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
-        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"
+        run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$mu" "$key" "$has_ldap"
     else
-        run_phase "${login}@${HOST}" "$FROM" "$UNTIL" "$key" "$has_ldap"
+        run_phase "${login}@${HOST}" "$FROM" "$mu" "$key" "$has_ldap"
     fi
     if [ "${PHASE_RC:-0}" -eq 3 ]; then
         echo "錯誤:${HOST} 還沒有 docker,${DOCKER_STEP} 需要它。裝好 docker 後從 ${DOCKER_STEP} 接著做(--from ${DOCKER_STEP})" >&2
         exit 3
     fi
-    [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT"
+    local route=()
+    if [ -n "$second" ]; then
+        ONE=0; STOP_NO_DOCKER=0
+        if [ "$main" -eq 1 ]; then CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; fi
+        [ -z "$CONNECT_IP" ] || route+=(-o "HostName=$CONNECT_IP")
+        [ -z "$KEY_ALIAS" ] || route+=(-o "HostKeyAlias=$KEY_ALIAS")
+        if [ "$second" = reboot ] && [ "$REBOOT_MODE" = auto ] && [ -z "$HOSTKEY_FP" ]; then
+            hostkey_check "${admin}@${HOST}"
+        fi
+        local ko=("${HK_OPTS[@]}" "${route[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PreferredAuthentications=publickey)
+        identity_opts ko "$admin"
+        log "【${second}】確認 ${admin} 能用 key 登入 ${HOST}"
+        ssh "${ko[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1 || die "${admin} 用 key 登入 ${HOST} 失敗${REMOVE:+，沒有刪 $REMOVE}，修好後加 --from ${second} 接著做"
+        local before after deadline left
+        if [ "$second" = reboot ]; then
+            before="$(boot_id 15 "${ko[@]}" "${admin}@${HOST}")" || die "讀不到 ${HOST} 的 boot_id，請檢查主控台後加 --from reboot 接著做"
+        fi
+        run_phase "${admin}@${HOST}" "$second" "$UNTIL" "$key" 0
+        if [ "$PHASE_RC" -eq 5 ]; then
+            log "等 ${HOST} 重開機，最多 ${REBOOT_WAIT} 秒"
+            deadline=$((SECONDS + 10#$REBOOT_WAIT))
+            while true; do
+                left=$((deadline - SECONDS))
+                if [ "$left" -le 5 ]; then
+                    [ "$left" -le 0 ] || sleep "$left"
+                    die "等待重開機逾時，請查看主控台，修好後加 --from reboot 接著做"
+                fi
+                sleep 5
+                left=$((deadline - SECONDS))
+                [ "$left" -gt 0 ] || continue
+                [ "$left" -le 10 ] || left=10
+                after="$(boot_id "$left" "${ko[@]}" "${admin}@${HOST}")" && [ "$after" != "$before" ] && break
+            done
+            left=$((deadline - SECONDS))
+            [ "$left" -le 120 ] || left=120
+            local state=""
+            if [ "$left" -gt 0 ]; then
+                state="$(timeout "$left" ssh "${ko[@]}" "${admin}@${HOST}" timeout "$left" systemctl is-system-running --wait </dev/null 2>/dev/null)" || true
+            fi
+            [[ "$state" = running || "$state" = degraded ]] || log "提醒：等待 ${HOST} 開機就緒逾時，繼續執行"
+            REBOOTED=1
+            run_phase "${admin}@${HOST}" reboot "$UNTIL" "$key" 0
+            [ "$PHASE_RC" -ne 5 ] || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
+        fi
+        if [ "$PHASE_RC" -eq 4 ]; then
+            echo "${HOST} 請重開機後加 --from reboot 接著做" >&2
+            exit 4
+        fi
+    fi
+    [ "$has_verify" -eq 0 ] || client_checks "$admin" "${route[@]}"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
     log "${HOST} 上線完成"
 }
 
 client_checks() {
-    local admin="$1" ident="$2" o=(-o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
+    local admin="$1" o=("${HK_OPTS[@]}" "${@:2}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
     [[ "$(skip_set)" != *",admin,"* ]] || return 0
-    [ -z "$ident" ] || o+=(-i "$(home_path "$ident")" -o IdentitiesOnly=yes)
+    identity_opts o "$admin"
+    local key_opts=()
+    [ -z "$SESSION_USER" ] || key_opts=(-o PreferredAuthentications=publickey)
     log "從這台電腦檢查管理帳號 ${admin}"
-    if ssh "${o[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1; then echo "  OK   ${admin} 用 key 登入成功"
+    if ssh "${o[@]}" "${key_opts[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1; then echo "  OK   ${admin} 用 key 登入成功"
     else echo "  NG   ${admin} 用 key 登入失敗"; bad=1; fi
+    admin="$(cfg ADMIN_USER)"
     out="$(ssh "${o[@]}" -o PubkeyAuthentication=no "${admin}@${HOST}" true </dev/null 2>&1 || true)"
     if [[ "$out" == *"Permission denied (publickey)"* ]]; then echo "  OK   ${admin} 不接受密碼登入"
     else echo "  NG   ${admin} 的密碼登入沒有被拒絕:$(tail -1 <<< "$out")"; bad=1; fi
@@ -823,10 +1191,18 @@ info_main() {
     echo "steps ${STEPS[*]}"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
+    echo "identity $(home_path "$(cfg SSH_IDENTITY)")"
+    if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
+        echo "admin-pw-nas ${C[ADMIN_PW_NAS]}"
+        echo "nas-ssh ${C[NAS_SSH]}"
+    fi
+    [ -z "$SESSION_USER" ] || echo "session $SESSION_USER"
     echo "skip $(skip_set | tr -s ',' | sed 's/^,//; s/,$//')"
     echo "rootless $(cls ROOTLESS yes)"
     echo "docker $(cls DOCKER remove)"
     echo "gpu $(cls GPU no)"
+    echo "allow $(cls ALLOW)"
+    echo "ldap-check $(cfg LDAP_CHECK_USER)"
 }
 
 parse "$@"

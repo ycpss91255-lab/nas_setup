@@ -151,6 +151,35 @@ EOF
     s check
 }
 
+@test "hostaudit:refresh 只更新過期的規則,不重啟服務也不動轉送設定" {
+    cp /etc/passwd "$T/passwd"
+    mkdir -p "$T/home/.ssh"
+    printf 'auditgone:x:2345:2345::%s:/bin/bash\n' "$T/home" >> /etc/passwd
+    s here --no-forward
+    before="$(cat "$plugin" "$filter" 2>/dev/null || true)"
+    grep -Fq "$T/home/.ssh/authorized_keys" "$rules"
+    restore "$T/passwd" /etc/passwd; cp /etc/passwd "$T/passwd"
+    : > "$T/log/calls"
+    run s refresh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -Fq "$T/home/.ssh/authorized_keys" "$rules" || false
+    [ "$(calls | grep -c '^augenrules --load$')" -eq 1 ]
+    [ "$(calls | grep -Ec '^(systemctl|service|apt-get)')" -eq 0 ]
+    [ "$(cat "$plugin" "$filter" 2>/dev/null || true)" = "$before" ]
+    run s refresh
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^augenrules --load$')" -eq 1 ]
+}
+
+@test "hostaudit:沒有規則檔時 refresh 不做事" {
+    run s refresh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$rules" ]
+    [ -z "$(calls | grep '^augenrules' || true)" ]
+}
+
 @test "hostaudit:規則檔不存在也提示重跑" {
     s here
     mv "$rules" "$T/kernel"

@@ -8,9 +8,11 @@ usage() {
 用法(在目標機器上執行)
   sudo bash host-audit.sh here [--no-forward]
   sudo bash host-audit.sh check
+  sudo bash host-audit.sh refresh
   sudo bash host-audit.sh remove
 
   --no-forward   只在本機記錄稽核事件,暫不轉送到 NAS
+  refresh        新增或刪除本機帳號後更新稽核規則,不動轉送與歷史紀錄;沒有規則檔時不做事
   remove         移除本腳本的規則和歷史紀錄設定,停用轉送,保留套件
 TXT
     exit "${1:-1}"
@@ -342,6 +344,17 @@ here() {
     log "已設定主機稽核與 Bash 歷史紀錄(syslog 轉送 $1)"
 }
 
+refresh() {
+    local rules
+    if [ ! -f "$RULES" ]; then log "沒有稽核規則檔,不用更新"; return 0; fi
+    rules="$(render_rules)"
+    if cmp -s "$RULES" <<< "$rules" && rules_loaded "$rules"; then log "稽核規則沒有變動"; return 0; fi
+    printf '%s\n' "$rules" > "$RULES"
+    augenrules --load || die "載入稽核規則失敗"
+    check_watches "$rules"
+    log "已更新稽核規則"
+}
+
 check() {
     local content rules
     systemctl is-active --quiet auditd 2>/dev/null || die "auditd 沒有在執行"
@@ -385,7 +398,7 @@ remove() {
 
 case "${1:-}" in
     -h|--help|help) usage 0 ;;
-    here|check|remove) ;;
+    here|check|refresh|remove) ;;
     *) usage ;;
 esac
 [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
@@ -394,5 +407,5 @@ case "$1" in
         if [ "$#" -eq 1 ]; then here yes
         elif [ "$#" -eq 2 ] && [ "$2" = --no-forward ]; then here no
         else usage; fi ;;
-    check|remove) [ "$#" -eq 1 ] || usage; "$1" ;;
+    check|refresh|remove) [ "$#" -eq 1 ] || usage; "$1" ;;
 esac

@@ -214,3 +214,54 @@ ok_with() {
     [[ "$output" == *"本機管理帳號"* ]]
     [[ "$output" != *"共用"* ]]
 }
+
+@test "admin-account:--password-file 時帳號還沒有密碼就用檔案設定,不需要終端機" {
+    printf 'Adm1n-pw-x9\n' > "$T/apw"; chmod 600 "$T/apw"
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --password-file "$T/apw" < /dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(passwd -S opsadmin | awk '{print $2}')" = P ]
+    [[ "$output" != *"Adm1n-pw-x9"* ]]
+}
+
+@test "admin-account:--password-file 權限不是 600 時停止,不建立帳號" {
+    printf 'Adm1n-pw-x9\n' > "$T/apw"; chmod 644 "$T/apw"
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --password-file "$T/apw"
+    [ "$status" -ne 0 ]
+    ! id opsadmin 2>/dev/null || false
+}
+
+@test "管理公鑰逐把比對指紋，缺一把時驗證列出 NG" {
+    args=(--user opsadmin --subnet 192.0.2.0/24)
+    s here "${args[@]}" --pubkey "$T/key.pub"
+    ssh-keygen -q -t ed25519 -N '' -f "$T/second"
+    fp="$(ssh-keygen -lf "$T/second.pub" | awk '{print $2}')"
+    cat "$T/key.pub" "$T/second.pub" > "$T/all"
+    run s check "${args[@]}" --pubkey "$T/all"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$fp"* ]]
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 --admin-pubkey "$T/all" \
+        --skip tailscale,apthold,ldap,folders,docker,rootless,syslog,hostaudit,monitor,audit
+    [ "$status" -ne 0 ]
+    [[ "$output" == *NG*"$fp"* ]]
+    sed 's/$/ changed/' "$T/second.pub" >> /home/opsadmin/.ssh/authorized_keys
+    s check "${args[@]}" --pubkey "$T/all"
+}
+
+@test "admin-account:標準輸入雜湊只設定一次，拒絕格式錯誤和混用密碼檔" {
+    args=(here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --password-hash-stdin)
+    hash="$(printf 'example\n' | openssl passwd -6 -stdin)"
+    run s "${args[@]}" <<< invalid-secret
+    [ "$status" -ne 0 ]
+    [[ "$output" != *invalid-secret* ]]
+    touch "$T/pw"; chmod 600 "$T/pw"
+    run s "${args[@]}" --password-file "$T/pw" <<< "$hash"
+    [ "$status" -ne 0 ]
+    ! id opsadmin || false
+    run s "${args[@]}" <<< "$hash"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"$hash"* ]]
+    run s "${args[@]}" <<< "$(printf 'different\n' | openssl passwd -6 -stdin)"
+    [ "$status" -eq 0 ]
+    [ "$(getent shadow opsadmin | cut -d: -f2)" = "$hash" ]
+}

@@ -230,6 +230,30 @@ assert u['hostgroup_rights']==[], u"
     [ -z "$found" ] || { echo "$found"; false; }
 }
 
+@test "access: team+other 把主機加入 Nodes/team 和 Nodes/other" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    sed -i 's/access: team/access: team+other/' "$NODES_FILE"
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==0, d['exit']
+g=d['groups']
+h=find('host.create', host='big-1')[0]
+assert sorted(x['groupid'] for x in h['groups'])==sorted([g['Nodes/team'], g['Nodes/other']]), h['groups']"
+}
+
+@test "access 標籤含空名稱或 + 前後有空白時停止建立主機" {
+    write_team
+    echo 'other grp-b -' >> "$ACCESS_FILE"
+    cp "$NODES_FILE" "$NODES_FILE.orig"
+    for label in team++other +team team+ 'team +other' 'team + other'; do
+        sed "s/access: team/access: $label/" "$NODES_FILE.orig" > "$NODES_FILE"
+        run_setup
+        q "assert d['exit']==1, d['exit']
+assert not find('host.create')"
+    done
+}
+
 @test "Node extras by Prom 每 1 分鐘用 simple check 檢查 Node exporter TCP" {
     write_team
     run_setup

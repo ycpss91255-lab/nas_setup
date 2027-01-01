@@ -12,6 +12,7 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
+    if [ "$(readlink /run/reboot-required)" = "$T/required" ]; then rm -f /run/reboot-required; fi
     rm -f /run/docker.sock /run/verify-acl.*
     restore "$T/sudoers.orig" /etc/sudoers
     rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
@@ -348,6 +349,21 @@ folders_here() {
     [[ "$output" == *"ghostuser"* ]]
 }
 
+@test "verify:只有 --server-mode 才執行 server-mode.sh check,失敗時列為問題" {
+    mkdir -p "$T/v/onboard"
+    cp /repo/onboard/verify.sh "$T/v/onboard/"
+    printf 'echo "$*" > %s/log/servermode\necho "仍安裝的 apt 套件:gdm3"\nexit 1\n' "$T" > "$T/v/onboard/server-mode.sh"
+    run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/servermode" ]
+    run bash "$T/v/onboard/verify.sh" here --server-mode --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/log/servermode")" = check ]
+    [[ "$output" == *"NG   仍安裝的 apt 套件:gdm3"* ]]
+}
+
 @test "verify:rootless 用 install-rootless-docker.sh check 的結果,NG 列為問題" {
     mkdir -p "$T/v/onboard" "$T/v/ldap"
     cp /repo/onboard/verify.sh "$T/v/onboard/"
@@ -518,6 +534,17 @@ add_ghost() {
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"驗證結果"* ]]
+}
+
+@test "verify:有待重開標記時不檢查重開機" {
+    if [ ! -e /run/reboot-required ]; then
+        touch "$T/required"
+        ln -s "$T/required" /run/reboot-required
+    fi
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,audit,monitor
+    [ "$status" -eq 0 ]
+    [[ "$output" != *重開* && "$output" != *reboot* ]]
 }
 
 @test "verify:--help 的 --skip 清單在 timesync 後列出 apthold" {
