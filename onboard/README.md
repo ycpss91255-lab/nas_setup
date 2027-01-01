@@ -425,7 +425,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
-| `devices` | 安裝[外接設備授權](../devices/README.md)，未設 `DEVICE_GROUP` 時不用做。新主機的對應表是空的，不改變任何設備的權限。重跑時保留既有的對應表 | [`device-access.sh`](device-access.sh) |
+| `devices` | 安裝[外接設備授權](../devices/README.md)，未設 `DEVICE_GROUP` 時不用做。新主機的對應表是空的，不改變任何設備的權限。重跑時保留既有的對應表。重灌的主機，或要登錄設備的新主機，上線後先確認它在 `deploy.sh` 的主機清單，再執行 `deploy.sh deploy` | [`device-access.sh`](device-access.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `servermode` | 只有 `CLASS_<類別>_SERVER=yes` 的類別移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |

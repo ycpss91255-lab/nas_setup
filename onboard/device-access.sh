@@ -60,6 +60,8 @@ here() {
     if [ -f "$TABLE" ]; then cp "$TABLE" "$WORK/table"; else echo host,name,vendor,product,serial,port > "$WORK/table"; fi
     echo "GROUP=$GROUP" > "$WORK/config"
     [ ! -f "$CONFIG" ] || sed '/^GROUP=/d' "$CONFIG" >> "$WORK/config"
+    install -m 0755 "$SRC" "$WORK/lab-device"
+    "$WORK/lab-device" validate --table "$WORK/table" --config "$WORK/config" || die "既有的對應表或設定不合格，沒有更換程式"
     install -o root -g root -m 0755 "$SRC" "$BIN"
     "$BIN" install --table "$WORK/table" --config "$WORK/config" || die "安裝外接設備授權失敗"
     log "完成:外接設備授權已安裝"
