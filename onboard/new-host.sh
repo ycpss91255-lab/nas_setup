@@ -290,7 +290,7 @@ detect_class() {
         break
     done <<< "$scan"
     [ -n "$matched" ] || die "$n 的主機金鑰指紋不符，沒有登入"
-    result="$(probe_display "$ip" "$t" "$matched")" || die "無法登入 $n 或讀取 PCI 裝置"
+    result="$(probe_display "$ip" "$t" "$matched")" || die "無法登入 $n，或讀不到機型名稱或 PCI 裝置"
     case "$result" in
         nvidia) CLASS="${classes[AUTO_CLASS_NVIDIA]}"; log "偵測到 NVIDIA 顯示卡，類別用 $CLASS" ;;
         rpi) CLASS="${classes[AUTO_CLASS_RPI]}"; log "偵測到 Raspberry Pi，類別用 $CLASS" ;;
@@ -319,7 +319,10 @@ probe_display() (
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o ConnectTimeout=10 "$LOGIN@$1" '
             set -e
-            if grep -aq "^Raspberry Pi" /proc/device-tree/model 2>/dev/null; then echo rpi; exit 0; fi
+            if [ -e /proc/device-tree/model ]; then
+                model="$(tr -d "\\0" < /proc/device-tree/model)" || exit 1
+                case "$model" in "Raspberry Pi"*) echo rpi; exit 0 ;; esac
+            fi
             [ -r /sys/bus/pci/devices ] && [ -x /sys/bus/pci/devices ] || exit 1
             for d in /sys/bus/pci/devices/*; do
                 [ -d "$d" ] || continue
