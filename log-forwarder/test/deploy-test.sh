@@ -6,23 +6,44 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/bin" "$WORK/qpkg/bin" "$WORK/nas"
 read -r LOCK_IMAGE _ LOCK_ID < ../images.lock
 echo "$LOCK_ID" > "$WORK/image-id"
+: > "$WORK/messages"
 cat > "$WORK/bin/getcfg" <<STUB
 #!/bin/sh
-echo "$WORK/qpkg"
+case "\$1 \$2" in
+    "container-station Install_Path") echo "$WORK/qpkg" ;;
+    "Global Enable"|"Global TCP Enable"|"Global alert mail") echo TRUE ;;
+    "Global TCP Port") echo 514 ;;
+    "Global alert mail severity") echo 3 ;;
+    "Global log file share") echo "" ;;
+    "Global log file path") echo "$WORK/messages" ;;
+    *) exit 1 ;;
+esac
 STUB
 cat > "$WORK/qpkg/bin/docker" <<STUB
 #!/bin/sh
 echo "\$*" >> "$WORK/docker.log"
 case "\$1" in
     inspect)
+        [ -f "$WORK/running" ] && [ -d "\$REMOTE_DIR" ] || exit 1
         case "\$*" in
+            *config_files*) echo "\$REMOTE_DIR/compose.yaml" ;;
+            *'{{.Image}}'*) echo "$LOCK_ID" ;;
             *RestartCount*) n=\$(cat "$WORK/restarts" 2>/dev/null || echo 0); echo "\$n"; [ ! -e "$WORK/crashing" ] || echo \$((n + 1)) > "$WORK/restarts" ;;
             *) cat "$WORK/running" 2>/dev/null || exit 1 ;;
         esac ;;
     image)
         [ "\$*" = "image inspect -f {{.Id}} $LOCK_IMAGE" ] || exit 1
         cat "$WORK/image-id" 2>/dev/null || exit 1 ;;
-    compose) [ ! -e "$WORK/compose-fail" ] || exit 1; echo true > "$WORK/running"; echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log" ;;
+    compose)
+        case "\$*" in
+            *" up "*)
+                if [ -e "$WORK/compose-fail" ]; then
+                    rm -f "$WORK/compose-fail" "$WORK/running"
+                    exit 1
+                fi
+                echo true > "$WORK/running"
+                echo "LOG_FORWARDER_DIR=\$LOG_FORWARDER_DIR" >> "$WORK/compose-env.log" ;;
+        esac ;;
 esac
 STUB
 cat > "$WORK/bin/fake-ssh" <<STUB
@@ -33,11 +54,32 @@ shift
 printf '%s\n' "\$*" >> "$WORK/ssh.log"
 [ -t 0 ] || [ ! -e "$WORK/stdin-check" ] || cat >/dev/null
 c="\$*"
+case "\$c" in
+    *"/dev/tcp/"*) c=\$(printf '%s' "\$c" | sed 's#> /dev/tcp/[0-9.]*/514#>> $WORK/messages#') ;;
+esac
 [ ! -e "$WORK/state-uid" ] || c=\$(printf '%s' "\$c" | sed "s#stat -c %u state#cat $WORK/state-uid#g")
 PATH="$WORK/bin:\$PATH" exec sh -c "\$c"
 STUB
 echo 0 > "$WORK/state-uid"
 chmod +x "$WORK/bin/"* "$WORK/qpkg/bin/docker"
+
+mkdir -p "$WORK/log-forwarder" "$WORK/tools"
+cp ../{deploy.sh,images.lock,compose.yaml,fluent-bit.yaml,docker-meta.lua} "$WORK/log-forwarder/"
+cp ../../tools/images-common.sh "$WORK/tools/"
+cp ../../tools/check-images.sh "$WORK/tools/verify.sh"
+export WORK LOCK_ID
+cat > "$WORK/tools/check-images.sh" <<'STUB'
+#!/usr/bin/env bash
+echo check >> "$WORK/events"
+exec bash "$WORK/tools/verify.sh" "$@"
+STUB
+cat > "$WORK/tools/stage-image.sh" <<'STUB'
+#!/usr/bin/env bash
+echo stage >> "$WORK/events"
+[[ " $* " = *" --nas nas "* && " $* " = *" -y "* && " $* " = *"images.lock "* ]] || exit 2
+[ ! -e "$WORK/stage-fail" ] || exit 1
+[ -e "$WORK/stage-wrong" ] || echo "$LOCK_ID" > "$WORK/image-id"
+STUB
 
 FAILED=0
 check() {
@@ -54,7 +96,7 @@ export READY_WAIT=0
 NAS_IP=192.0.2.10
 deploy() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" "$@"; }
 deploy_host() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas "$@"; }
-ups() { cat "$WORK/docker.log" 2>/dev/null | grep -c '^compose' || true; }
+ups() { cat "$WORK/docker.log" 2>/dev/null | grep -c '^compose .* up ' || true; }
 
 check "compose.yaml 的映像檔和 images.lock 相同" "$LOCK_IMAGE" "$(sed -n 's/^ *image: *//p' ../compose.yaml)"
 check "compose.yaml 不自己拉映像檔" yes "$(grep -q '^ *pull_policy: never$' ../compose.yaml && echo yes || echo no)"
@@ -96,7 +138,7 @@ for f in compose.yaml fluent-bit.yaml docker-meta.lua; do
 done
 check "NAS 上的 .env 是部署時給的位址" "SYSLOG_HOST=$NAS_IP" "$(cat "$WORK/nas/log-forwarder/.env" 2>/dev/null)"
 check "暫存目錄不由 SSH 帳號建立(容器以 root 建立)" no "$([ -e "$WORK/nas/log-forwarder/state" ] && echo yes || echo no)"
-check "第一次部署重建容器" "compose -f compose.yaml up -d --force-recreate" "$(grep '^compose' "$WORK/docker.log")"
+check "第一次部署重建容器" "compose -f compose.yaml up -d --force-recreate" "$(grep '^compose .* up ' "$WORK/docker.log")"
 check "compose 用部署目錄" yes "$(grep -q "LOG_FORWARDER_DIR=$WORK/nas/log-forwarder" "$WORK/compose-env.log" && echo yes || echo no)"
 
 modes() { (cd "$WORK/nas/log-forwarder" && stat -c '%a' . compose.yaml fluent-bit.yaml docker-meta.lua .env | tr '\n' ' ' | sed 's/ $//'); }
@@ -129,7 +171,7 @@ check "設定檔恢復成 repo 的版本" yes "$(cmp -s ../fluent-bit.yaml "$WOR
 NAS_IP=192.0.2.20
 out="$(deploy -y)"
 check "只換位址時只上傳 .env" yes "$(grep -q '要上傳的檔案:.env$' <<<"$out" && echo yes || echo no)"
-check "只換位址時重建容器" "4 compose -f compose.yaml up -d --force-recreate" "$(ups) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "只換位址時重建容器" "4 compose -f compose.yaml up -d --force-recreate" "$(ups) $(grep '^compose .* up ' "$WORK/docker.log" | tail -n1)"
 check "只換位址時 .env 更新" "SYSLOG_HOST=192.0.2.20" "$(cat "$WORK/nas/log-forwarder/.env" 2>/dev/null)"
 
 deploy --router-ip 192.0.2.30 -y >/dev/null 2>&1 || true
@@ -141,11 +183,11 @@ deploy -y >/dev/null
 
 rm -f "$WORK/running"
 deploy -y >/dev/null
-check "容器沒在跑時重新啟動(不強制重建)" "compose -f compose.yaml up -d" "$(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "容器沒在跑時重新啟動(不強制重建)" "compose -f compose.yaml up -d" "$(grep '^compose .* up ' "$WORK/docker.log" | tail -n1)"
 
 rm -f "$WORK/running"
 SSH="$WORK/bin/fake-ssh -o X=Y -o Z=W" REMOTE_DIR="$WORK/nas/log-forwarder" bash ../deploy.sh --nas nas --syslog-host "$NAS_IP" -y >/dev/null
-check "SSH 可帶選項" "compose -f compose.yaml up -d" "$(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "SSH 可帶選項" "compose -f compose.yaml up -d" "$(grep '^compose .* up ' "$WORK/docker.log" | tail -n1)"
 
 touch "$WORK/stdin-check"
 echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
@@ -163,17 +205,25 @@ echo changed >> "$WORK/nas/log-forwarder/compose.yaml"
 before_ups="$(ups)"
 before_files="$(nas_files)"
 
-rm -f "$WORK/image-id"
-rc=0; err="$(deploy -y 2>&1 >/dev/null)" || rc=$?
-check "NAS 上沒有映像檔時部署失敗" 1 "$rc"
-check "沒有映像檔時說明缺少" yes "$(grep -q "缺少:$LOCK_IMAGE" <<<"$err" && echo yes || echo no)"
-check "沒有映像檔時說明用 stage-image.sh 搬" yes "$(grep -q 'tools/stage-image.sh --nas nas images.lock' <<<"$err" && echo yes || echo no)"
-check "沒有映像檔時 dry-run 也失敗" 1 "$(deploy --dry-run >/dev/null 2>&1; echo $?)"
-
-echo sha256:0000000000000000000000000000000000000000000000000000000000000000 > "$WORK/image-id"
-rc=0; err="$(deploy -y 2>&1 >/dev/null)" || rc=$?
-check "映像檔 ID 不符時部署失敗" 1 "$rc"
-check "ID 不符時列出實際和預期的 ID" yes "$(grep -q "不符:$LOCK_IMAGE" <<<"$err" && grep -q 'sha256:0000' <<<"$err" && grep -q "$LOCK_ID" <<<"$err" && echo yes || echo no)"
+image_deploy() { SSH="$WORK/bin/fake-ssh" REMOTE_DIR="$WORK/nas/log-forwarder" bash "$WORK/log-forwarder/deploy.sh" --nas nas --syslog-host "$NAS_IP" "$@"; }
+touch "$WORK/stage-fail"
+for problem in 缺少 ID不符; do
+    if [ "$problem" = 缺少 ]; then
+        rm -f "$WORK/image-id"
+    else
+        echo sha256:0000000000000000000000000000000000000000000000000000000000000000 > "$WORK/image-id"
+    fi
+    : > "$WORK/events"
+    rc=0; out="$(image_deploy --dry-run 2>&1)" || rc=$?
+    check "映像檔$problem 時預覽成功" 0 "$rc"
+    check "映像檔$problem 時預覽只說明會準備" "yes check" "$(grep -qF "會準備映像檔 $LOCK_IMAGE" <<<"$out" && echo yes || echo no) $(cat "$WORK/events")"
+    : > "$WORK/events"
+    : > "$WORK/ssh.log"
+    rc=0; image_deploy -y >/dev/null 2>&1 || rc=$?
+    check "映像檔$problem 時自動準備失敗才停止" "1 check stage" "$rc $(paste -sd ' ' "$WORK/events")"
+    check "映像檔$problem 時準備失敗不傳檔" 0 "$(grep -c 'cat > ' "$WORK/ssh.log" || true)"
+done
+rm -f "$WORK/stage-fail"
 check "映像檔有問題時不啟動容器" "$before_ups" "$(ups)"
 check "映像檔有問題時不上傳" "$before_files" "$(nas_files)"
 
@@ -185,14 +235,14 @@ check "映像檔 ID 正確時上傳" yes "$(cmp -s ../compose.yaml "$WORK/nas/lo
 rm -f "$WORK/running"
 chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
 deploy -y >/dev/null
-check "容器沒在跑且權限被放寬：重新上傳後重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "容器沒在跑且權限被放寬：重新上傳後重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose .* up ' "$WORK/docker.log" | tail -n1)"
 
 chmod 777 "$WORK/nas/log-forwarder/compose.yaml"
 echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
 before_ups="$(ups)"
 out="$(deploy -y)"
 check "檔案有變且權限被放寬：重建一次且內容換回" "$((before_ups + 1)) yes" "$(ups) $(cmp -s ../fluent-bit.yaml "$WORK/nas/log-forwarder/fluent-bit.yaml" && echo yes || echo no)"
-check "檔案有變且權限被放寬：修權限並重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+check "檔案有變且權限被放寬：修權限並重建" "755 644 644 644 600 compose -f compose.yaml up -d --force-recreate" "$(modes) $(grep '^compose .* up ' "$WORK/docker.log" | tail -n1)"
 check "檔案有變且權限被放寬：權限已修正只印一次" 1 "$(grep -c '權限已修正' <<<"$out")"
 
 for d in "/tmp/a'b" "rel/dir" "/tmp/x/" "/tmp/a b" '/tmp/$(id)'; do
@@ -318,13 +368,17 @@ check "正式設定檔是符號連結：換成一般檔案並重建" "yes $((bef
 check "正式設定檔是符號連結：不改連結目標的權限" 600 "$(stat -c '%a' "$WORK/outside/meta-copy")"
 
 echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
-touch "$WORK/compose-fail"
-deploy -y >/dev/null 2>&1 || true
-rm -f "$WORK/compose-fail"
-check "compose 失敗後檔案內容與權限都已正確" "755 644 644 644 600 yes" "$(modes) $(cmp -s ../fluent-bit.yaml "$WORK/nas/log-forwarder/fluent-bit.yaml" && echo yes || echo no)"
+before_files="$(nas_files)"
+before_env="$(sha256sum "$WORK/nas/log-forwarder/.env")"
+before_modes="$(modes)"
 before_ups="$(ups)"
-out="$(deploy -y 2>&1)" || true
-check "上次上傳後失敗沒重建：重跑時補重建" "$((before_ups + 1)) compose -f compose.yaml up -d --force-recreate" "$(ups) $(grep '^compose' "$WORK/docker.log" | tail -n1)"
+touch "$WORK/compose-fail"
+rc=0; deploy -y >/dev/null 2>&1 || rc=$?
+check "新版啟動失敗時回傳 1，還原原檔與權限" "1 $before_files $before_env $before_modes" "$rc $(nas_files) $(sha256sum "$WORK/nas/log-forwarder/.env") $(modes)"
+check "還原後重新啟動原版" "$((before_ups + 2)) true compose -f compose.yaml up -d --force-recreate" "$(ups) $(cat "$WORK/running") $(grep '^compose .* up ' "$WORK/docker.log" | tail -n1)"
+before_ups="$(ups)"
+rc=0; out="$(deploy -y 2>&1)" || rc=$?
+check "還原後重跑部署新版並重建" "0 yes $((before_ups + 1)) compose -f compose.yaml up -d --force-recreate" "$rc $(cmp -s ../fluent-bit.yaml "$WORK/nas/log-forwarder/fluent-bit.yaml" && echo yes || echo no) $(ups) $(grep '^compose .* up ' "$WORK/docker.log" | tail -n1)"
 out="$(deploy -y 2>&1)" || true
 check "補重建後再重跑：不需要變更" "$((before_ups + 1)) yes" "$(ups) $(grep -q '不需要變更' <<<"$out" && echo yes || echo no)"
 
@@ -480,23 +534,8 @@ check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
 
 CASE_DIR="$WORK/nas/commands"
-mkdir -p "$WORK/log-forwarder" "$WORK/tools" "$WORK/tcp/$NAS_IP" "$WORK/logs"
-cp ../{deploy.sh,images.lock,compose.yaml,fluent-bit.yaml,docker-meta.lua} "$WORK/log-forwarder/"
-cp ../../tools/images-common.sh "$WORK/tools/"
-cp ../../tools/check-images.sh "$WORK/tools/verify.sh"
-export WORK LOCK_ID NAS_IP
-cat > "$WORK/tools/check-images.sh" <<'STUB'
-#!/usr/bin/env bash
-echo check >> "$WORK/events"
-exec bash "$WORK/tools/verify.sh" "$@"
-STUB
-cat > "$WORK/tools/stage-image.sh" <<'STUB'
-#!/usr/bin/env bash
-echo stage >> "$WORK/events"
-[[ " $* " = *" --nas nas "* && " $* " = *" -y "* && " $* " = *"images.lock "* ]] || exit 2
-[ ! -e "$WORK/stage-fail" ] || exit 1
-[ -e "$WORK/stage-wrong" ] || echo "$LOCK_ID" > "$WORK/image-id"
-STUB
+mkdir -p "$WORK/tcp/$NAS_IP" "$WORK/logs"
+export NAS_IP
 cat > "$WORK/bin/getcfg" <<'STUB'
 #!/bin/sh
 case "$1 $2 $3 $4" in
