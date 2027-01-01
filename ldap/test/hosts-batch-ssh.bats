@@ -96,12 +96,21 @@ no_leftover() {
         kill -HUP "$(cat "$T/sshd.$n")"
     done
     sleep 1
+    run ssh -o PreferredAuthentications=none -o StrictHostKeyChecking=accept-new node1
+    echo "$output"
+    [[ $output == *password,keyboard-interactive* ]]
+    printf '#!/bin/sh\ncat "%s/wrong"\n' "$T" > "$T/always"
+    chmod 700 "$T/always"
+    SSH_ASKPASS="$T/always" SSH_ASKPASS_REQUIRE=force run ssh -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 node1
+    cat "$T/sshd.log.1"
+    [ "$(grep -cE 'Failed password|PAM: Authentication failure' "$T/sshd.log.1")" = 2 ]
+    : > "$T/sshd.log.1"
     run timeout 90 python3 "$T/drive.py" "$T/wrong"
     echo "$output"
     [ "$status" -ne 0 ]
     cat "$T"/sshd.log.*
     grep -q 'Failed password' "$T/sshd.log.1"
-    [ "$(cat "$T"/sshd.log.* | grep -cE 'Failed (password|keyboard-interactive)')" = 1 ]
+    [ "$(cat "$T"/sshd.log.* | grep -cE 'Failed password|PAM: Authentication failure')" = 1 ]
     [[ $output == *沒有嘗試* ]]
     no_leftover
 }
