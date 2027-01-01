@@ -422,7 +422,24 @@ def privileges():
 
 
 def listing():
-    assert re.search("無|沒有|未", call("list", uid=1201))
+    cases = (({}, False), ({"LANG": "zh_TW.UTF-8"}, True), ({"LANG": "zh_CN"}, True), ({"LANG": "C"}, False),
+             ({"LANG": "en_US.UTF-8"}, False), ({"LANG": "en_US.UTF-8", "LANGUAGE": "zh_TW:en"}, True),
+             ({"LANG": "C", "LANGUAGE": "zh_TW"}, False), ({"LANG": "zh_TW.UTF-8", "LC_MESSAGES": "en_US.UTF-8"}, False),
+             ({"LANG": "en_US.UTF-8", "LC_ALL": "zh_TW.UTF-8"}, True))
+
+    def outputs(*args):
+        found = []
+        for env, zh in cases:
+            with patch.dict(os.environ, env):
+                for key in {"LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES"} - env.keys():
+                    os.environ.pop(key, None)
+                found.append((zh, call("list", *args, uid=1201)))
+        return found
+
+    for zh, out in outputs():
+        assert out.strip() == ("目前沒有設備" if zh else "No devices")
+    assert all(out.strip() == "目前沒有設備" for _, out in outputs("--lang", "zh"))
+    assert all(out.strip() == "No devices" for _, out in outputs("--lang", "en"))
     attach()
     alias = lab.DEV / "lab-cam-tty01"
     alias.symlink_to(node)
@@ -435,6 +452,10 @@ def listing():
             assert all(any(m & flag for m in modes) for flag in (os.R_OK, os.W_OK))
             answers.append(out)
     assert answers[0] != answers[1]
+    with patch.object(os, "access", return_value=True):
+        assert all(("可讀寫" in out) == zh and ("read and write" in out) != zh for zh, out in outputs())
+    with patch.object(os, "access", return_value=False):
+        assert all(("無讀寫權限" in out) == zh and ("no access" in out) != zh for zh, out in outputs())
 
 
 def ldap():
