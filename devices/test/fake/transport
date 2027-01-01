@@ -132,6 +132,8 @@ if cmd == "sudo":
         print(args[3], end="", file=sys.stderr)
         if sys.stdin.buffer.readline().rstrip(b"\n") != secret:
             reject("標準輸入密碼錯誤")
+        if os.environ["TARGET"] in os.environ.get("DROPPED", "").split():
+            sys.exit(int(os.environ.get("DROPPED_STATUS", "255")))
         sys.exit(int(os.environ["TARGET"] in os.environ.get("WRONG_PASSWORD", "").split()))
     if args[:3] != ["-S", "-p", ""] or "-n" in args:
         reject("sudo 選項錯誤")

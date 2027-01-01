@@ -608,3 +608,16 @@ PY
     [[ $output == *'沒有執行：box3'* ]]
     [[ $output == *'共檢查 2 台，失敗主機：box1 box3'* ]]
 }
+
+@test "多台時送出密碼後斷線或逾時，不拿同一組密碼去試下一台" {
+    touch "$S/split"
+    export DROPPED=target-one
+    for DROPPED_STATUS in 255 124 137; do
+        export DROPPED_STATUS
+        : > "$S/events"
+        deploy_action deploy --host box1,box3
+        [ "$status" -eq 1 ]
+        [ "$(grep '^驗證 ' "$S/events")" = '驗證 target-one' ]
+        ! grep -q '^遠端 ' "$S/events" || false
+    done
+}

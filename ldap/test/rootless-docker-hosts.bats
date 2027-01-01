@@ -148,3 +148,10 @@ remote() {
         [[ $output == *--jobs* ]]
     done
 }
+
+@test "rootless 多台:不同登入帳號指向同一台時在連線前停下" {
+    remote --host node1,a@node2,b@node2
+    [ "$status" -ne 0 ]
+    [[ $output == *'目標機器重複:b@node2'* && $output == *'詢問 0 確認 0'* ]]
+    [ ! -s "$T/events" ]
+}
