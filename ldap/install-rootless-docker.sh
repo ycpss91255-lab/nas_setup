@@ -326,7 +326,7 @@ wrap_main() {
 }
 
 clean_main() {
-    local uid sock opts cache used images answer
+    local uid sock opts cache used images answer id names n=0
     if [ $# -gt 0 ]; then
         echo "用法:docker-clean(不用 sudo、不帶參數)"
         echo "清理你在這台的 rootless docker:建置快取,以及沒有名稱、沒有容器使用的映像。會先列出再詢問。"
@@ -342,7 +342,7 @@ clean_main() {
     export DOCKER_HOST="unix://${sock}" BUILDX_BUILDER=default
     opts="$("$REAL_DOCKER" info -f '{{json .SecurityOptions}}')" || die "你的 docker 沒有回應,沒有清理"
     [[ "$opts" == *name=rootless* ]] || die "連到的 docker 不是 rootless,沒有清理"
-    cache="$("$REAL_DOCKER" system df --format '{{.Type}}\t{{.Reclaimable}}' | sed -n 's/^Build Cache\t//p')"
+    cache="$("$REAL_DOCKER" system df --format '{{.Type}}\t{{.Size}}' | sed -n 's/^Build Cache\t//p')"
     used="$("$REAL_DOCKER" ps -aq --no-trunc | xargs -r "$REAL_DOCKER" inspect -f '{{.Image}}')"
     images="$("$REAL_DOCKER" image ls --no-trunc --filter dangling=true --format '{{.Repository}}\t{{.ID}}\t{{.Size}}\t{{.CreatedSince}}' |
         awk -F'\t' 'NR == FNR { skip[$1]; next } $1 == "<none>" && !($2 in skip) { print "  " $2 "  " $3 "  " $4 }' <(echo "$used") -)"
@@ -351,14 +351,20 @@ clean_main() {
     echo
     if [[ "${cache:-0B}" == 0B* ]] && [ -z "$images" ]; then echo "沒有可以清的項目。"; exit 0; fi
     echo "會刪除:"
-    echo "- 全部的建置快取,約可空出 ${cache:-0B}(下次建置會比較慢)"
+    echo "- 全部的建置快取,共 ${cache:-0B}(和映像共用的部分不會空出空間;下次建置會比較慢)"
     echo "- 沒有名稱、沒有容器使用的映像:"
     echo "${images:-  沒有}"
     echo "不會動到:容器、volume、有名稱的映像。"
     read -r -p "要刪除嗎?輸入 y 確認:" answer || true
     case "$answer" in y|Y|yes) ;; *) echo "沒有刪除。"; exit 0 ;; esac
-    "$REAL_DOCKER" builder prune -af | tail -n 1
-    "$REAL_DOCKER" image prune -f | tail -n 1
+    "$REAL_DOCKER" builder prune -af | tail -n 1 || warn "建置快取沒有清完"
+    while read -r id _; do
+        [ -n "$id" ] || continue
+        names="$("$REAL_DOCKER" image inspect -f '{{join .RepoTags " "}}' "$id" 2>/dev/null)" || continue
+        [ -z "${names//[[:space:]]/}" ] || continue
+        if "$REAL_DOCKER" image rm "$id" >/dev/null 2>&1; then n=$(( n + 1 )); fi
+    done <<< "$images"
+    echo "刪除了 $n 個沒有名稱的映像。"
     echo "清理後的用量:"
     "$REAL_DOCKER" system df
     exit 0
