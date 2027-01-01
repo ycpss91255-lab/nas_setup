@@ -67,7 +67,9 @@ bash onboard/rename-host.sh check node-1 node-2 --repo ../lab-docs
 2. 委由 [add-host rename](../network/add-host.md#改名) 更新 NAS DHCP、DNS、管理端 SSH 和主機清單，沿用原 MAC、IP。新 FQDN 和別名寫在 NAS 的同一行，例如 `192.0.2.21 node-2.lab.example ip.lab.node-2`。
 3. 複製 hostname.sh、mdns.sh 和包裝程式到目標機暫存目錄。更新 hostname、/etc/hosts、mDNS、k3s 設定中的 `ci-cluster/host` 和 SSH 公鑰註解。目標機沒裝 mDNS（avahi-daemon）時不安裝，只做前面的名稱衝突探測。執行 hostname.sh 前先將 127.0.1.1 的名稱存進狀態檔。若改名後中斷，重跑時即使 hostname 已是新名也會補回別名。包裝程式會合併 127.0.1.1 各列的別名，更新舊短名與對應 FQDN，保留其他別名。rsyslog 有執行才重啟，讓新訊息使用新名。最後掃描 /etc 的完整舊名。
 4. 先等 zabbix-setup 停止，超過 ZBX_WAIT 秒或 nodes.yml、access 任一檔案無法寫入就停止。用現有 setup 容器的映像、網路及唯讀 secrets 執行一次性程式。先用 host.get 核對 nodes.yml 的其他主機，缺少任一主機就列出名稱並停止。以相同 hostid 更新 host 和 name，保留歷史。原地覆寫 nodes.yml 的 target 與 host 標籤、access 的主機正規式，讓單檔掛載繼續使用同一 inode。啟動 setup 前再次確認兩份檔案的掛載來源與內容，再檢查結束碼、完成訊息、錯誤和意外新增主機的紀錄。任何 `host created:` 都算失敗，即使是其他主機。最後核對 hostid。
-5. Zabbix 驗證成功後才更新 known_hosts 和 known_hosts.old 的主機欄，涵蓋短名、完整網域名稱、NAS DNS 別名與 SSH 前綴名稱。也會改寫與檢查未雜湊的 `[名稱]:port`，保留埠號、金鑰與註解。各名稱、埠號和檔案分開核對，歷史金鑰不能用來信任現行連線。金鑰基準只取會移轉的舊名明文列。雜湊列原樣保留，舊名只有雜湊列也能完成改名。改寫後與有狀態檔的 check 都要求新名能查到全部基準金鑰，缺少任何一把都會停下。新名多出的每把金鑰（含雜湊列）都必須與目標機 `/etc/ssh/ssh_host_*_key.pub` 中某一把的類型和公鑰完全相同，註解不列入比對。腳本在原有的 SSH 連線查詢主機名稱時一併讀取公鑰，不需 sudo。連不上或無法核對多出的金鑰時就停下。
+5. Zabbix 驗證成功後才更新 known_hosts 和 known_hosts.old 的主機欄，涵蓋短名、完整網域名稱、NAS DNS 別名與 SSH 前綴名稱。也會改寫與檢查未雜湊的 `[名稱]:port`，保留埠號、金鑰與註解。各名稱、埠號和檔案分開核對，歷史金鑰不能用來信任現行連線。金鑰基準只取會移轉的舊名明文列。雜湊列原樣保留，舊名只有雜湊列也能完成改名。改寫後與有狀態檔的 check 都要求新名能查到全部基準金鑰，缺少任何一把都會停下。新名多出的列（含雜湊列）若帶有任何標記，例如 `@revoked` 或 `@cert-authority`，就會停下。
+
+   只有新名多出未標記的金鑰時，才會將該檔案、名稱與埠號的基準金鑰寫入暫存的 known_hosts，以固定別名 `rename-host-baseline` 另開非互動 SSH 連線到 DHCP 保留 IP。探測沿用目標機帳號，只信任暫存檔中的基準金鑰。驗證成功後，才會透過這條連線讀取 `/etc/ssh/ssh_host_*_key.pub`，不需 sudo。每把額外金鑰的類型與公鑰都必須相符，註解不列入比對。沒有基準金鑰、探測失敗或任一把不符都會停下。
 6. 預檢會先檢查所有 `--repo` 的 git mv 目的地，任一目的地已存在、同批目的地重複或其中一個目的地是另一個的上層路徑就停止。通過後才會依序更新 Git 追蹤的文字檔與 LOCAL_FILES。檔名或目錄名等於舊名、或檔名為「舊名.副檔名」時，用 git mv 移動追蹤檔，例如 `node-1.md` 改為 `node-2.md`、`node-1.conf` 改為 `node-2.conf`。只換開頭的舊名、保留副檔名，文件裡的引用也會指向新檔名。副檔名本身含舊名（例如 `node-1.node-1`）時無法判斷，預檢會停下，請先手動改名。改名會進入 Git 暫存區，腳本不 commit 或 push。
 
 ## 保留項目

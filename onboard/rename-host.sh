@@ -385,15 +385,12 @@ def connect(names, address=None):
                 if address:
                     options.extend(["-o", "HostName=" + address])
                 try:
-                    probe = 'hostname -s && { cat "${RENAME_ROOT:-}/etc/ssh"/ssh_host_*_key.pub 2>/dev/null || :; }'
-                    actual, _, public = ssh(target, probe, opts=options).partition("\n")
+                    actual = ssh(target, "hostname -s", opts=options).strip()
                 except RuntimeError:
                     continue
                 if actual not in (old, new):
                     raise ValueError(f"{target} 主機名稱不符 {actual}")
-                host_keys = {tuple(fields[:2]) for line in public.splitlines()
-                             if len(fields := line.split()) >= 2}
-                return (target, options), host_keys
+                return target, options
     raise RuntimeError(f"SSH 連不上 {old} 或 {new}")
 
 
@@ -403,7 +400,7 @@ def module(connection, script, params):
 
 
 def change_machine(address):
-    (target, opts), host_keys = connect([new, old], address)
+    target, opts = connect([new, old], address)
     progress = rename_state.load(state_path, old, new)
     if "hosts_aliases" not in progress:
         hosts = ssh(target, 'cat "${RENAME_ROOT:-}/etc/hosts"', opts=opts)
@@ -426,7 +423,7 @@ def change_machine(address):
             opts=["-t", *opts], interactive=True, timeout=None)
     finally:
         ssh(target, "rm -rf " + directory, opts=opts)
-    return host_keys
+    return target, opts
 
 
 def aliases():
@@ -455,7 +452,30 @@ def key_names(text, saved=()):
     return names
 
 
-def verify_keys(host_keys, saved=None, final=False):
+def matches_extra(connection, address, baseline, extra):
+    if not baseline or not connection or not address or any(marker for marker, _, _ in extra):
+        return False
+    alias = "rename-host-baseline"
+    with tempfile.NamedTemporaryFile(mode="w") as keys:
+        for marker, kind, key in baseline:
+            prefix = marker + " " if marker else ""
+            keys.write(f"{prefix}{alias} {kind} {key}\n")
+        keys.flush()
+        opts = ["-o", "UserKnownHostsFile=" + keys.name, "-o", "GlobalKnownHostsFile=/dev/null",
+                "-o", "HostKeyAlias=" + alias, "-o", "HostName=" + address,
+                "-o", "ControlPath=none", "-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no"]
+        if args.user:
+            opts.extend(["-l", args.user])
+        try:
+            public = ssh(connection[0], 'cat "${RENAME_ROOT:-}/etc/ssh"/ssh_host_*_key.pub', opts=opts)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            return False
+    host_keys = {tuple(fields[:2]) for line in public.splitlines()
+                 if len(fields := line.split()) >= 2}
+    return all((kind, key) in host_keys for _, kind, key in extra)
+
+
+def verify_keys(connection, address, saved=None, final=False):
     def lookup(path, name, moving=False):
         result = subprocess.run(["ssh-keygen", "-F", name, "-f", str(path)], capture_output=True, text=True)
         if result.returncode not in (0, 1) or result.stderr:
@@ -489,9 +509,9 @@ def verify_keys(host_keys, saved=None, final=False):
             else:
                 baseline = {tuple(k) for k in prior.get(source, ())} if saved is not None else before
             extra = after - baseline
-            if (any((kind, key) not in host_keys for _, kind, key in extra)
-                    or before - baseline or baseline - (before | after)
-                    or ((checking or final) and baseline - after)):
+            if (before - baseline or baseline - (before | after)
+                    or ((checking or final) and baseline - after)
+                    or (extra and not matches_extra(connection, address, baseline, extra))):
                 raise ValueError(f"{filename} 的 {dest} 或別名金鑰不同")
             trusted[filename][source] = sorted(after if checking and saved is None else baseline)
     if checking and saved is None and not any(trusted["known_hosts"].values()):
@@ -585,8 +605,8 @@ def repo_files(root, preflight=False):
                 run(git + ["mv", "--", name, str(dest)])
 
 
-def known_files(host_keys, saved=None):
-    tasks = [("known_hosts", lambda: verify_keys(host_keys, saved))]
+def known_files(connection, address, saved=None):
+    tasks = [("known_hosts", lambda: verify_keys(connection, address, saved))]
     for name in ("known_hosts", "known_hosts.old"):
         path = Path.home() / ".ssh" / name
         if path.exists():
@@ -753,9 +773,9 @@ def check_mdns(connection):
 
 
 def check():
-    host_keys = set()
+    connection = None
     try:
-        connection, host_keys = connect([new, old])
+        connection = connect([new, old])
     except Exception as exc:
         print("無法檢查:hostname /etc mDNS", exc)
         errors.append("SSH")
@@ -782,7 +802,7 @@ def check():
     inspect_item("Zabbix", check_zabbix)
     inspect_item(c["NODES_FILE"], lambda: check_nodes(address))
     inspect_item(c["ACCESS_FILE"], lambda: check_access(address))
-    known_files(host_keys)
+    known_files(connection, address)
     count = len(errors)
     local_files()
     if len(errors) > count and (state or {}).get("status") == "done":
@@ -819,8 +839,8 @@ def apply():
     if any(r not in rows and (r["MAC_address"].lower() == mac or r["IP_address"] == ip) for r in records):
         raise ValueError("DHCP MAC/IP 已被其他名稱使用")
     rename_state.dns_preflight(net.get("DNS_SERVER"), new, c["DOMAIN"], c["HOSTS_PREFIX"], address)
-    connection, host_keys = connect([current, new, old], address)
-    trusted = verify_keys(host_keys)
+    connection = connect([current, new, old], address)
+    trusted = verify_keys(connection, address)
     module(connection, "mdns.sh", "check --name " + new)
     data = read_nas(c["NODES_FILE"])
     changed, peers, label = nodes(data, address, old if host == old else None)
@@ -865,7 +885,7 @@ def apply():
                     print("-", left)
                     print("+", right)
         print("必要時執行 zabbix-setup，核對 hostid")
-        known_files(host_keys, trusted)
+        known_files(connection, address, trusted)
         local_files()
         return
     marker = directory / f".rename-{old}.{new}.{hostid}.backups"
@@ -894,7 +914,7 @@ def apply():
     try:
         subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker),
                                              RENAME_HOSTID=hostid), check=True)
-        host_keys = change_machine(address)
+        connection = change_machine(address)
         wait_setup()
         verify_mounts()
         for key in ("NODES_FILE", "ACCESS_FILE"):
@@ -923,8 +943,8 @@ def apply():
             raise ValueError("Zabbix 最終 hostid 不符")
         if progress["pending"]:
             raise ValueError("改名進度尚未完成")
-        known_files(host_keys, trusted)
-        verify_keys(host_keys, trusted, final=True)
+        known_files(connection, address, trusted)
+        verify_keys(connection, address, trusted, final=True)
         local_files()
         if marker.exists():
             for line in marker.read_text().splitlines():
