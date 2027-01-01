@@ -123,6 +123,15 @@ s() { bash /repo/onboard/server-mode.sh "$@"; }
     ! calls | grep -q '^apt-mark ' || false
 }
 
+@test "server-mode:here 有改動時建立重開機標記,已是伺服器模式時不建立" {
+    s here
+    [ -e "$SERVER_MODE_ROOT/run/reboot-required" ]
+    [ "$(grep -cx server-mode "$SERVER_MODE_ROOT/run/reboot-required.pkgs")" = 1 ]
+    rm -r "$SERVER_MODE_ROOT/run"
+    s here
+    [ ! -e "$SERVER_MODE_ROOT/run/reboot-required" ]
+}
+
 @test "server-mode:here 正式 purge 後只重設 not-found 的失敗單元" {
     printf 'apport.service not-found failed failed\nother.service loaded failed failed\n' > "$T/failed"
     run s here
