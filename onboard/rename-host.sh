@@ -543,27 +543,16 @@ def repo_files(root, preflight=False):
     excludes = c.get("REPO_EXCLUDE", "").split()
     destinations = set()
     directories = set()
-    names = [name for name in run(git + ["ls-files", "-z"]).split("\0") if name]
-    files = {}
-    for name in names:
-        base = Path(name).name
-        if base.startswith(old + "."):
-            files[base] = new + base[len(old):]
-        elif base.startswith(new + "."):
-            files[base] = base
-    pattern = re.compile("|".join(
-        [r"(?<![A-Za-z0-9_.-])(?P<f>" + "|".join(map(re.escape, sorted(files, key=len, reverse=True))) + r")(?![A-Za-z0-9_-])"]
-        * bool(files) + [token.pattern]))
-
-    def rename_text(text):
-        return pattern.sub(lambda m: files[m["f"]] if files and m["f"] else new, text)
-
-    for name in names:
+    for name in run(git + ["ls-files", "-z"]).split("\0"):
+        if not name:
+            continue
         path = root / name
         reject_links(path.parent)
         excluded = any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
         dest = Path(*(new if part == old else part for part in Path(name).parts))
         if path.name.startswith(old + "."):
+            if token.search(path.name[len(old) + 1:]) and not excluded:
+                raise ValueError(f"{name} 的副檔名含舊名，無法判斷怎麼改，請先手動改名")
             dest = dest.with_name(new + path.name[len(old):])
         moved = str(dest) != name
         if moved:
@@ -581,7 +570,7 @@ def repo_files(root, preflight=False):
             directories.update(target.parents)
         if preflight:
             continue
-        edit(path, rename_text, excluded, moved)
+        edit(path, lambda s: token.sub(new, s), excluded, moved)
         if moved and not excluded and not checking:
             print("git mv", name, dest)
             if not args.dry_run:
