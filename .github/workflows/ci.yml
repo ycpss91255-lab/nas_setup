@@ -29,9 +29,9 @@ jobs:
           persist-credentials: false
       - id: diff
         run: bash test/ci-changed.sh
-      - if: steps.diff.outputs.radius-windows == 'true'
+      - if: steps.diff.outputs.radius-windows != 'false'
         run: bash radius/client/build-kit.sh --ssid LabWiFi --ca radius/client/test/fixtures/test-ca.pem --out "$RUNNER_TEMP/kit"
-      - if: steps.diff.outputs.radius-windows == 'true'
+      - if: steps.diff.outputs.radius-windows != 'false'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: radius-windows-kit
@@ -72,15 +72,15 @@ jobs:
           persist-credentials: false
       - id: diff
         run: bash test/ci-changed.sh
-      - if: steps.diff.outputs.onboard == 'true'
+      - if: steps.diff.outputs.onboard != 'false'
         env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/run.sh
-      - if: steps.diff.outputs.onboard == 'true'
+      - if: steps.diff.outputs.onboard != 'false'
         env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/fleet-run.sh
-      - if: steps.diff.outputs.onboard == 'true' && matrix.ubuntu == '24.04'
+      - if: steps.diff.outputs.onboard != 'false' && matrix.ubuntu == '24.04'
         env:
           UBUNTU: "26.04"
           SUDO_PKG: sudo-rs
@@ -96,9 +96,9 @@ jobs:
           persist-credentials: false
       - id: diff
         run: bash test/ci-changed.sh
-      - if: steps.diff.outputs.monitor == 'true'
+      - if: steps.diff.outputs.monitor != 'false'
         uses: ./.github/actions/classic-store
-      - if: steps.diff.outputs.monitor == 'true'
+      - if: steps.diff.outputs.monitor != 'false'
         run: bash monitor/test/zabbix-alert.sh
 
   services:
@@ -111,30 +111,30 @@ jobs:
           persist-credentials: false
       - id: diff
         run: bash test/ci-changed.sh
-      - if: steps.diff.outputs.radius == 'true' || steps.diff.outputs.log-forwarder == 'true'
+      - if: steps.diff.outputs.radius != 'false' || steps.diff.outputs.log-forwarder != 'false'
         uses: ./.github/actions/classic-store
-      - if: ${{ !cancelled() && steps.diff.outputs.radius == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.radius != 'false' }}
         run: bash radius/test/run.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
         run: bash log-forwarder/test/run.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
         run: bash log-forwarder/test/parallel-test.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
         run: bash log-forwarder/test/deploy-test.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.dns == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.dns != 'false' }}
         run: bash dns/test/run.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.jump == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.jump != 'false' }}
         run: bash jump/test/run.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.gateway == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.gateway != 'false' }}
         run: bash gateway/test/run.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.tools == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.tools != 'false' }}
         run: bash tools/test/run.sh
-      - if: ${{ !cancelled() && steps.diff.outputs.welcome-mail == 'true' }}
+      - if: ${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
         run: bash welcome-mail/test/run.sh
 
   radius-macos:
     needs: changes
-    if: needs.changes.outputs.radius-macos == 'true'
+    if: needs.changes.outputs.radius-macos != 'false'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -160,7 +160,7 @@ jobs:
 
   radius-windows:
     needs: changes
-    if: needs.changes.outputs.radius-windows == 'true'
+    if: needs.changes.outputs.radius-windows != 'false'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:

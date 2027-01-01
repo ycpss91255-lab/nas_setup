@@ -31,7 +31,7 @@ EOF
 }
 
 run_diff() {
-    run env PATH="$PWD:$PATH" EVENT=pull_request CHANGED="$1" GITHUB_OUTPUT="$PWD/results" bash diff.sh
+    run env PATH="$PWD:$PATH" EVENT="${event:-pull_request}" GROUP_BASE=base-of-group CHANGED="$1" GITHUB_OUTPUT="$PWD/results" bash diff.sh
 }
 
 @test "只改 radius/client 時啟用三個 radius 測試，略過 dns" {
