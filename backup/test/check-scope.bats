@@ -405,3 +405,43 @@ EOF
     [ "$status" -eq 1 ]
     [[ "$output" == *$'\n'"dns 的 /share/Container/dns/backup-data 會被篩選條件略過"* || "$output" == "dns 的 /share/Container/dns/backup-data 會被篩選條件略過"* ]]
 }
+
+@test "check-scope:舊備份裡面的資料夾不再另外檢查" {
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["backup-2026*","*.bak-*"]/' "$TMP/jobs"
+    sed -i '/^\/dns bind/a scan /share/Container/dns/backup-20260102-old\nscan /share/Container/dns/backup-20260102-old/x.bak-1' "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "check-scope:舊備份本身被容器掛載時仍算失敗，和順序無關" {
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["backup-2026*"]/' "$TMP/jobs"
+    cat > "$TMP/nested" <<'EOF'
+/dns bind /share/Container/dns
+scan /share/Container/dns/backup-20260102-old
+EOF
+    echo '/welcome-mail bind /share/Container/dns/backup-20260102-old' > "$TMP/direct"
+    cp "$TMP/mounts" "$TMP/base"
+    for order in "nested direct" "direct nested"; do
+        set -- $order
+        cat "$TMP/$1" "$TMP/$2" "$TMP/base" > "$TMP/mounts"
+        scope --nas nas
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"welcome-mail 的 /share/Container/dns/backup-20260102-old 會被篩選條件略過"* ]]
+    done
+}
+
+@test "check-scope:可重建的 state 被排除又讀不到時只提醒一次" {
+    sed -i 's/"filter.name.exclude":null/"filter.name.exclude":["state"]/; s|,"Container/welcome-mail"|&|' "$TMP/jobs"
+    sed -i '/^\/welcome-mail bind .*state$/d' "$TMP/mounts"
+    sed -i '/^\/welcome-mail compose/a scan /share/ZFS1_DATA/Container/welcome-mail/state\nscan find: ‘/share/ZFS1_DATA/Container/welcome-mail/state’: Permission denied\nscan == failed' "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'welcome-mail/state' <<<"$output")" -eq 1 ]
+}
+
+@test "check-scope:工作設定是空的就失敗" {
+    echo null >> "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -ne 0 ]
+}
