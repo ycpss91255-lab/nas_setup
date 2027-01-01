@@ -234,7 +234,7 @@ wait_apt() {
 start_main() {
     local timer
     check_main
-    [[ -s $STATE/version.before && $(<"$STATE/version.before") == "$(version)" ]] || die "請執行 backup --force"
+    [[ -s $STATE/version.before && $(cat "$STATE/version.before") == "$(version)" ]] || die "請執行 backup --force"
     local archive found=0
     for archive in "$STATE"/backup-*.tar.gz; do
         if [[ -s $archive && -f $archive ]] && (( $(stat -c %Y "$archive") > $(date +%s) - 86400 )); then found=1; break; fi
@@ -285,11 +285,11 @@ run_main() {
     return "$rc"
 }
 
-success() { [[ -f $STATE/upgrade.rc && $(<"$STATE/upgrade.rc") == 0 ]]; }
+success() { [[ -f $STATE/upgrade.rc && $(cat "$STATE/upgrade.rc") == 0 ]]; }
 
 status_main() {
     systemctl status "$UNIT" --no-pager || true
-    if [[ -f $STATE/upgrade.rc ]]; then echo "upgrade.rc=$(<"$STATE/upgrade.rc")"; fi
+    if [[ -f $STATE/upgrade.rc ]]; then echo "upgrade.rc=$(cat "$STATE/upgrade.rc")"; fi
     if [[ -f $STATE/upgrade.log ]]; then tail -15 "$STATE/upgrade.log"; fi
     echo "VERSION_ID=$(version)"
     if active; then return 3; fi
@@ -309,8 +309,12 @@ restore_settings() {
 }
 
 abort_main() {
-    if active; then die "升級仍在執行"; fi
-    restore_settings
+    local state
+    state=$(systemctl is-active "$UNIT") || :
+    case $state in
+        inactive|failed|unknown) restore_settings ;;
+        *) die "升級仍在執行或無法確認狀態" ;;
+    esac
 }
 
 finish_main() {
@@ -390,7 +394,7 @@ disk_driver() {
 boot_order() {
     local first
     first=$(efibootmgr | awk -F'[ ,]+' '/^BootOrder:/ {print $2}') || return 1
-    [[ -n $first && -f $STATE/boot.before && $first == "$(<"$STATE/boot.before")" ]]
+    [[ -n $first && -f $STATE/boot.before && $first == "$(cat "$STATE/boot.before")" ]]
 }
 
 boot_checks() {
@@ -489,7 +493,7 @@ no_cycle() {
 
 same_target() {
     local target
-    target=$(systemctl get-default) && [[ -n $target && -f $STATE/target.before && $target == "$(<"$STATE/target.before")" ]]
+    target=$(systemctl get-default) && [[ -n $target && -f $STATE/target.before && $target == "$(cat "$STATE/target.before")" ]]
 }
 
 ssh_enabled() { systemctl is-enabled --quiet ssh.service || systemctl is-enabled --quiet ssh.socket; }
@@ -558,7 +562,7 @@ rootless_checks() {
 
 rebooted() {
     local id
-    id=$(cat "$BOOT_ID") && [[ -n $id && -s $STATE/upgrade.boot-id && $id != "$(<"$STATE/upgrade.boot-id")" ]]
+    id=$(cat "$BOOT_ID") && [[ -n $id && -s $STATE/upgrade.boot-id && $id != "$(cat "$STATE/upgrade.boot-id")" ]]
 }
 
 postcheck_main() {

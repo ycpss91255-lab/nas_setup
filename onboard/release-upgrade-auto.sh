@@ -38,15 +38,18 @@ umask 022
 get() { if [[ -f $A/$1 ]]; then cat "$A/$1"; fi; }
 write() {
     local tmp
-    tmp=$(mktemp "$A/.state.XXXXXXXX")
-    cat > "$tmp"
-    chmod 0644 "$tmp"
-    mv -f "$tmp" "$A/$1"
+    tmp=$(mktemp "$A/.state.XXXXXXXX") || return 1
+    if cat > "$tmp" && [[ -s $tmp ]] &&
+        chmod 0644 "$tmp" && mv -fT "$tmp" "$A/$1"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
 }
 put() { printf '%s\n' "$2" | write "$1"; }
 version() { awk -F= '/^VERSION_ID=/{gsub(/["\047]/,"",$2);print $2;exit}' "$R/etc/os-release"; }
 audit_clean() { local out; out=$(dpkg --audit) && [[ -z $out ]]; }
-completed() { [[ -f $BASE/upgrade.rc && $(<"$BASE/upgrade.rc") == 0 && $(version) == "$target" ]] && audit_clean; }
+completed() { [[ -f $BASE/upgrade.rc && $(cat "$BASE/upgrade.rc") == 0 && $(version) == "$target" ]] && audit_clean; }
 fast() { [[ -n $R && ${RU_TEST_FAST:-} == 1 ]]; }
 
 bounded() {
@@ -68,7 +71,8 @@ sample() {
     for dir in "$R"/proc/[0-9]*; do
         pid=${dir##*/}
         [[ -z ${ancestors[$pid]:-} ]] || continue
-        cg=$(cat "$dir/cgroup" 2>/dev/null) && name=$(cat "$dir/comm" 2>/dev/null) || continue
+        cg=$(cat "$dir/cgroup" 2>/dev/null) || continue
+        name=$(cat "$dir/comm" 2>/dev/null) || continue
         [[ -z $own || $cg != *"/$own/"* && $cg != *"/$own" ]] || continue
         if [[ $cg =~ /cron\.service(/|$) ]]; then
             uid=
@@ -95,7 +99,7 @@ jobs_clear() {
     local own="" cg pid=$$ key parent entry uid bad=0
     local -A ancestors=() jobs=() first=()
     if [[ -r $R/proc/self/cgroup ]]; then
-        cg=$(<"$R/proc/self/cgroup")
+        cg=$(cat "$R/proc/self/cgroup")
         if [[ $cg =~ /(session-[0-9]+\.scope) ]]; then own=${BASH_REMATCH[1]}; fi
     fi
     while [[ $pid =~ ^[1-9][0-9]*$ && ! ${ancestors[$pid]:-} ]]; do
@@ -149,16 +153,16 @@ checks() {
     pending=0
     need=0
     out=$(ru check 2>&1) || rc=$?
-    echo "$out"
     while IFS= read -r line; do
-        [[ $line =~ ^[[:space:]]*NG[[:space:]]+(.+)$ ]] || continue
+        if [[ ! $line =~ ^[[:space:]]*NG[[:space:]]+(.+)$ ]]; then echo "$line"; continue; fi
         (( ++count ))
         case ${BASH_REMATCH[1]} in
             沒有待更新套件) pending=1 ;;
             請先重開機) need=1 ;;
-            *登入*|*容器*|*"dpkg --audit"*) bad=1 ;;
+            *登入*|*容器*|*"dpkg --audit"*) bad=1; echo "$line"; continue ;;
             *) if [[ $mode != gate ]]; then bad=1; fi ;;
         esac
+        if [[ $mode == gate ]]; then echo "略過 $line"; else echo "$line"; fi
     done <<< "$out"
     if [[ $mode == gate ]]; then
         [[ $out == *"沒有其他使用者互動登入"* && $out == *"沒有額外的 rootful 容器"* ]] || return 1
@@ -206,7 +210,7 @@ copy_repo() {
 
 backup() {
     local out hash path
-    out=$(ru backup --force)
+    out=$(ru backup "$@")
     echo "$out"
     read -r hash path <<< "${out##*$'\n'}"
     [[ $hash =~ ^[a-f0-9]{64}$ && $path == "$BASE"/backup-*.tar.gz && -s $path ]] || die "無法確認備份"
@@ -224,25 +228,27 @@ prepare_main() {
     install -d -m0755 "$A"
     lock
     if [[ $(get result) =~ ^(running|stopped)$ && $(get phase) != prepare ]]; then die "已有流程"; fi
+    if query_upgrade; then die "升級仍在執行或無法確認狀態"; fi
     put phase prepare
-    sync
-    rm -f "$A"/{started,audit.before,noise.before,boot-id,backtracks,run.log,report.txt,down1,down2,reboot1,reboot2}
+    sync -f "$A"
+    rm -f "$BASE"/{upgrade.rc,upgrade.boot-id,upgrade.log}
+    rm -f "$A"/{allowed,finish.boot,started,audit.before,noise.before,boot-id,backtracks,run.log,report.txt,down1,down2,reboot1,reboot2}
     put target "$target"
     put original "$(version)"
     put ldap-user "$ldap"
     put begin "$EPOCHSECONDS"
     put reason ""
     put result running
-    write times </dev/null
     put phase-start "$EPOCHSECONDS"
     copy_repo
     if [[ -e $R/etc/rsyslog.d/40-nas-audit-filter.conf ]]; then put audit.before 1; fi
     ru wait-apt
-    if bash "$bin/host-noise.sh" check >/dev/null 2>&1; then put noise.before 1; fi
-    backup
+    if [[ $(systemctl is-enabled systemd-networkd.service || :) == masked ]]; then put noise.before 1; fi
+    backup --force
+    put times "prepare $(get begin) $EPOCHSECONDS"
     put phase-start "$EPOCHSECONDS"
     put phase update
-    sync
+    sync -f "$A"
 }
 
 active() { systemctl is-active --quiet "$UNIT"; }
@@ -250,6 +256,15 @@ launch_main() {
     if active; then log "流程已在執行"; return; fi
     lock
     [[ $(get result) =~ ^(running|stopped)$ && $(get phase) != prepare ]] || die "請先準備升級"
+    local remaining
+    phase=$(get phase)
+    case $phase in
+        update|reboot1) remaining=2 ;;
+        rebooted1|upgrade|finish|reboot2) remaining=1 ;;
+        *) remaining=0 ;;
+    esac
+    if [[ $phase == rebooted[12] && -s $A/boot-id && $(cat "$BOOT") == "$(get boot-id)" ]]; then (( ++remaining )); fi
+    put allowed "$remaining"
     copy_repo
     mkdir -p "${FILE%/*}"
     cat > "$FILE.tmp" <<EOF
@@ -297,17 +312,20 @@ abort_main() {
     ru abort
     remove_unit
     put result aborted
+    systemctl reset-failed "$UNIT" onboard-release-upgrade.service || :
 }
 
 record_time() {
-    { get times; echo "$phase $started_at $EPOCHSECONDS"; } | write times
+    local times
+    times=$(get times) || return 1
+    printf '%s\n' "$times" "$phase $started_at $EPOCHSECONDS" | write times
 }
 
 advance() {
     record_time
     put phase-start "$EPOCHSECONDS"
     put phase "$1"
-    sync
+    sync -f "$A"
     phase=$1
 }
 
@@ -345,6 +363,7 @@ stopped() {
     local ng
     if (( SECONDS >= deadline )); then reason="階段執行超過 4 小時"; fi
     ng=$(tail -c "+$offset" "$A/run.log" | awk '
+        /^錯誤:/ {error=$0}
         /^[[:space:]]*NG[[:space:]]/ {
             sub(/^[[:space:]]*/,"")
             sub(/LDAP 帳號 .*/,"LDAP 帳號")
@@ -353,8 +372,12 @@ stopped() {
             sub(/背景工作 .*/,"背景工作")
             sub(/\/run\/user\/[0-9]+/,"/run/user/*")
             if (!seen[$0]++) printf " %s",$0
-        }')
+        }
+        END {if (error) printf " %s",error}' | sed -E 's@/(home/[^[:space:]]+|root(/[^[:space:]]*)?)@[隱藏]@g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/[隱藏]/g; s/([[:xdigit:]]{0,4}:){2,}[[:xdigit:]:]+/[隱藏]/g')
     reason="${reason:-$phase 執行失敗}$ng"
+    if [[ $ng == *"dpkg --audit"* ]] || ! audit_clean; then
+        reason+="，先看 run.log 和 upgrade.log，再執行 sudo dpkg --configure -a、sudo apt-get -f install，然後重跑同一指令"
+    fi
     put reason "$reason"
     record_time
     systemctl disable "$UNIT"
@@ -375,37 +398,51 @@ wait_boot() {
 }
 
 reboot_stage() {
-    local n=$1
+    local n=$1 boot allowed
+    boot=$(cat "$BOOT")
+    [[ -n $boot ]]
+    if [[ $n == 2 && -s $A/finish.boot ]]; then
+        local finished
+        finished=$(get finish.boot)
+        if [[ -n $finished && $boot != "$finished" ]]; then advance postcheck; return; fi
+    fi
     local args=()
     if [[ $n == 1 ]]; then args=(--stage update)
     elif [[ -n $ldap ]]; then args=(--ldap-user "$ldap"); fi
+    checks gate
+    if (( n == 1 && !need )); then advance upgrade; return; fi
+    jobs_clear
+    allowed=$(get allowed)
+    if [[ ! $allowed =~ ^[12]$ ]] || (( n == 1 && allowed < 2 )); then
+        reason="需要再多重開一次,重跑同一指令並確認後繼續"
+        exit 1
+    fi
+    ru precheck "${args[@]}"
     ru wait-apt
     checks gate
     jobs_clear
-    ru precheck "${args[@]}"
-    ru wait-apt
-    [[ -n $(<"$BOOT") ]]
-    put boot-id "$(<"$BOOT")"
+    put allowed "$((allowed-1))"
+    put boot-id "$boot"
     put "reboot$n" "$EPOCHSECONDS"
     advance "rebooted$n"
     started_at=$EPOCHSECONDS
     trap - EXIT
     if systemctl reboot; then
-        if [[ -n $R && $(<"$BOOT") != "$(get boot-id)" ]]; then exit 0; fi
+        if [[ -n $R && $(cat "$BOOT") != "$(get boot-id)" ]]; then exit 0; fi
         pause_for 300
     fi
     phase=reboot$n
     trap stopped EXIT
     put phase "$phase"
-    sync
+    sync -f "$A"
     reason="重開機未發生"
     exit 1
 }
 
 after_boot() {
     local n=$1 next=$2 uptime boot down startup
-    [[ -n $(<"$BOOT") && -s $A/boot-id ]]
-    if [[ $(<"$BOOT") == "$(get boot-id)" ]]; then
+    [[ -n $(cat "$BOOT") && -s $A/boot-id ]]
+    if [[ $(cat "$BOOT") == "$(get boot-id)" ]]; then
         advance "reboot$n"
         return
     fi
@@ -422,7 +459,9 @@ after_boot() {
 
 query_upgrade() {
     local rc=0
-    state=$(systemctl is-active onboard-release-upgrade 2>/dev/null) || rc=$?
+    local limit=()
+    if command -v timeout >/dev/null; then limit=(timeout 20); fi
+    state=$("${limit[@]}" systemctl is-active onboard-release-upgrade 2>/dev/null) || rc=$?
     case $rc:$state in
         [034]:inactive|[034]:failed|[034]:unknown) return 1 ;;
         *) return 0 ;;
@@ -470,20 +509,25 @@ upgrade_stage() {
         advance finish
         return
     fi
-    if [[ -f $BASE/upgrade.rc && $(<"$BASE/upgrade.rc") != 0 ]] ||
-        [[ -e $A/started && -f $BASE/upgrade.boot-id && ! -f $BASE/upgrade.rc ]]; then
-        retry=1
-    fi
     [[ $(version) == "$(get original)" ]] || interrupted
-    if [[ ! -e $A/started ]]; then
-        path=$(get backup)
-        if [[ ! -s $path ]] || (( EPOCHSECONDS - $(stat -c %Y "$path") > 72000 )); then backup; fi
+    if [[ -f $BASE/upgrade.rc ]]; then
+        local rc
+        rc=$(cat "$BASE/upgrade.rc") || interrupted
+        [[ $rc =~ ^[1-9][0-9]*$ ]] || interrupted
+        retry=1
+    elif [[ -e $A/started && -f $BASE/upgrade.boot-id ]]; then
+        interrupted
     fi
     if ! checks upgrade; then
         if (( retry )); then interrupted; fi
         return 1
     fi
-    if (( retry && (pending || need) )); then interrupted; fi
+    if (( need && !pending )); then
+        if (( marked && !retry )) || ! audit_clean; then interrupted; fi
+        advance reboot1
+        return
+    fi
+    if (( retry && pending )); then interrupted; fi
     if (( pending )); then
         times=$(get backtracks)
         if (( times >= 2 )); then reason="待更新套件已退回 update 兩次"; exit 1; fi
@@ -491,7 +535,15 @@ upgrade_stage() {
         advance update
         return
     fi
-    (( !need )) || return 1
+    path=$(get backup)
+    if [[ ! -s $path ]] || (( EPOCHSECONDS - $(stat -c %Y "$path") >= 86400 )); then
+        if (( marked )); then
+            audit_clean || interrupted
+            backup
+        else
+            backup --force
+        fi
+    fi
     jobs_clear
     before=$(stat -c %y "$BASE/upgrade.boot-id" 2>/dev/null || :)
     put started 1
@@ -510,6 +562,10 @@ finish_stage() {
     ru finish --repo "$bin"
     if [[ -f $A/audit.before ]]; then ru wait-apt; bounded bash "$bin/host-audit.sh" here; fi
     if [[ -f $A/noise.before ]]; then ru wait-apt; bounded bash "$bin/host-noise.sh" here; fi
+    local boot
+    boot=$(cat "$BOOT")
+    [[ -n $boot ]]
+    put finish.boot "$boot"
     advance reboot2
 }
 

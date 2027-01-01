@@ -584,9 +584,9 @@ bash onboard/upgrade-host.sh --host lab01 --to 26.04 --ldap-user "" --backup-to 
 
 `--yes` 略過最後確認。`--password-file` 只接受權限 600 或 400 的檔案。**備份含密碼與金鑰，只能放在私密位置。** 主機本機備份在 `/var/lib/onboard/release-upgrade/`，指定另存時會串流到備份主機，比對 SHA-256 成功才改名並啟動升級。
 
-預留 30～90 分鐘，先請使用者登出、停掉工作與容器。更新目前版本後若有需要會先重開一次，升級後再重開一次，每次約 1 分鐘（實測 26～33 秒）。每次重開前都會再檢查。升級中 SSH 可能約 5 分鐘連不上。主機下線超過 3 分鐘，監控可能寄出 `Host down` 通知。
+預留 30～90 分鐘，先請使用者登出、停掉工作與容器。管理者自己的其他 SSH 登入和 tmux 工作也會擋住升級或重開。更新目前版本後若有需要會先重開一次，升級後再重開一次，每次約 1 分鐘（實測 26～33 秒）。每次重開前都會再檢查。升級中 SSH 可能約 5 分鐘連不上。主機下線超過 3 分鐘，監控可能寄出 `Host down` 通知。
 
-- **接續**　Ctrl-C 只停止追蹤。連續 15 分鐘連不上也會停止追蹤，主機可能仍在執行。重跑同一個指令會接上。若流程已停下，先看原因並修正，再指定相同版本重跑，確認後從原階段繼續。若套件只裝了一半，請勿重開，先查 `/var/lib/onboard/release-upgrade/upgrade.log` 和 `/var/log/dist-upgrade/`。
+- **接續**　啟動前按 Ctrl-C 會取消，啟動後只停止追蹤。連續 15 分鐘連不上或讀不到狀態也會停止追蹤，主機可能仍在執行。重跑同一個指令會接上。若流程已停下，先看原因並修正，再指定相同版本重跑，確認後從原階段繼續。若套件只裝了一半，請勿重開，先查 `/var/lib/onboard/release-upgrade/upgrade.log` 和 `/var/log/dist-upgrade/`。若 `dpkg --audit` 不乾淨，先看上述紀錄，再依序執行 `sudo dpkg --configure -a`、`sudo apt-get -f install`，然後重跑同一指令。
 - **查詢或放棄**　用下列指令。放棄只還原升級用的暫時設定，不會降版。流程執行中、已換版本或套件狀態異常時會拒絕放棄。
 
 ```bash
@@ -594,7 +594,7 @@ bash onboard/upgrade-host.sh status --host lab01
 bash onboard/upgrade-host.sh abort --host lab01
 ```
 
-完成或停下後，報告存到管理端目前目錄的 `upgrade-report-<主機別名>-<時間>.txt`。目標機的 `/var/lib/onboard/release-upgrade-auto/` 保留 `report.txt` 和只有 root 能讀的 `run.log`。請核對報告列出的設定檔和仍停用的來源。已做上線設定的主機要另跑 `onboard/verify.sh`。
+連續 15 分鐘連不上或讀不到狀態，或服務停止達 3 分鐘（剛重開後為 5 分鐘）時，管理端會停止追蹤，不存報告。主機回報完成或停下後，報告存到管理端目前目錄的 `upgrade-report-<主機別名>-<時間>.txt`。目標機的 `/var/lib/onboard/release-upgrade-auto/` 保留 `report.txt` 和只有 root 能讀的 `run.log`。請核對報告列出的設定檔和仍停用的來源。已做上線設定的主機要另跑 `onboard/verify.sh`。
 
 #### 手動逐步
 

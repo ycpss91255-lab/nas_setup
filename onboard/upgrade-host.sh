@@ -4,6 +4,7 @@ set -euo pipefail
 set +a
 unset password
 umask 077
+trap 'echo "已取消,主機上沒有開始升級"; exit 130' INT
 
 usage() {
     cat <<'TXT'
@@ -31,7 +32,7 @@ remote=
 tmp=
 master=0
 human=0
-opts=(-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
+opts=(-T -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 direct=(-o ControlMaster=no -o ControlPath=none)
 base=/var/lib/onboard/release-upgrade-auto
 case ${1:-} in
@@ -83,23 +84,27 @@ if [[ $mode != status ]]; then
     fi
 fi
 
+shell_command() { printf "sh -c '%s'" "${1//\'/\'\\\'\'}"; }
+
 snapshot=$(cat <<'EOF'
 for k in result phase reason target backup sha256 phase-start boot-id; do
-    printf '%s=' "$k"
-    if [ -f "/var/lib/onboard/release-upgrade-auto/$k" ]; then
-        cat "/var/lib/onboard/release-upgrade-auto/$k"
-    else
-        echo
+    value=
+    if [ -e "/var/lib/onboard/release-upgrade-auto/$k" ]; then
+        value=$(cat "/var/lib/onboard/release-upgrade-auto/$k") || exit 1
+        if [ "$k" = phase ]; then echo has_phase=1; fi
     fi
+    printf '%s=%s\n' "$k" "$value"
 done
-printf 'boot='
-cat /proc/sys/kernel/random/boot_id
-printf 'unit='
-systemctl is-active onboard-release-upgrade-auto.service || :
+boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1
+echo "boot=$boot"
+rc=0
+unit=$(systemctl is-active onboard-release-upgrade-auto.service) || rc=$?
+case $rc in 0|3|4) echo "unit=$unit" ;; *) exit 1 ;; esac
+echo complete=1
 EOF
 )
 
-pre() { ssh "${opts[@]}" -S "$tmp/ctl" "$host" "$@"; }
+pre() { ssh "${opts[@]}" -S "$tmp/ctl" "$host" "$(shell_command "$1")"; }
 close_master() {
     if [[ -n $remote ]]; then pre "rm -rf -- '$remote'" </dev/null || log "遠端暫存目錄清除失敗"; remote=; fi
     if (( master )); then
@@ -109,18 +114,22 @@ close_master() {
     if [[ -n $tmp ]]; then rm -rf "$tmp"; tmp=; fi
 }
 trap close_master EXIT
-trap 'echo "已停止追蹤，主機上的流程仍會繼續"; exit 130' INT
 
 read_state() {
-    local data key value
+    local data key value complete="" has_phase="" rc=0
+    problem=狀態讀不到
     if [[ $1 == poll ]]; then
-        data=$(timeout 30 ssh "${opts[@]}" "${direct[@]}" "$host" "$snapshot" </dev/null 2>/dev/null) || return 1
+        data=$(timeout 30 ssh "${opts[@]}" "${direct[@]}" "$host" "$(shell_command "$snapshot")" </dev/null 2>/dev/null) || rc=$?
     else
-        data=$(pre "$snapshot" </dev/null) || return 1
+        data=$(pre "$snapshot" </dev/null) || rc=$?
     fi
+    if (( rc == 255 || rc == 124 )); then problem=暫時連不上; fi
+    (( rc == 0 )) || return 1
     result="" phase="" reason="" unit="" previous="" archive="" digest="" phase_start="" boot="" saved_boot=""
     while IFS='=' read -r key value; do
         case $key in
+            complete) complete=$value ;;
+            has_phase) has_phase=$value ;;
             result) result=$value ;;
             phase) phase=$value ;;
             reason) reason=$value ;;
@@ -133,6 +142,12 @@ read_state() {
             boot) boot=$value ;;
         esac
     done <<< "$data"
+    [[ $complete == 1 && -n $boot && -n $unit ]] || return 1
+    if [[ -z ${result//[[:space:]]/} ]]; then
+        [[ $1 == initial && -z $has_phase && -z $phase ]]
+    else
+        [[ $result =~ ^(running|stopped|done|aborted)$ && -n $phase && ( $result != running || $unit =~ ^(active|activating|inactive|failed)$ ) ]]
+    fi
 }
 
 connect_error() { die "SSH 連不上，請先確認網路、主機金鑰與登入 key 已設定好（BatchMode=yes）"; }
@@ -175,6 +190,7 @@ save_backup() {
 set -eu
 umask 077
 mkdir -p -- "$folder"
+rm -f -- "$path.part"
 set -C
 exec 3>"$path.part"
 trap 'rm -f -- "$path.part"' EXIT
@@ -186,7 +202,7 @@ mv -- "$path.part" "$path"
 trap - EXIT
 EOF
 )
-    sudo_remote "cat '$archive'" | "${transport[@]}" "folder='$folder'; path='$path'; expected='$digest'; $receive" ||
+    sudo_remote "cat '$archive'" | "${transport[@]}" "$(shell_command "folder='$folder'; path='$path'; expected='$digest'; $receive")" ||
         die "備份傳輸或 sha256 比對失敗，不啟動升級，請檢查備份主機金鑰、登入 key 和 .part 檔案"
     log "備份已驗證 $vault:$path"
 }
@@ -201,7 +217,7 @@ confirm() {
 }
 
 read_report() {
-    timeout 30 ssh "${opts[@]}" "${direct[@]}" "$host" "cat '$base/report.txt'" </dev/null
+    timeout 30 ssh "${opts[@]}" "${direct[@]}" "$host" "$(shell_command "cat '$base/report.txt'")" </dev/null
 }
 
 save_report() {
@@ -218,8 +234,21 @@ save_report() {
 
 is_active() { [[ $unit == active || $unit == activating ]]; }
 
+unreadable() {
+    local t
+    t=$(now)
+    if (( lost < 0 )); then lost=$t; fi
+    log "$problem"
+    if (( t-lost >= 900 )); then
+        echo "已停止追蹤，流程仍可能在主機上繼續，重跑同一個指令會接上"
+        echo "請在現場接螢幕查看 GRUB、開機錯誤、ip -br link、nmcli device 和 journalctl -u onboard-release-upgrade-auto"
+        exit 5
+    fi
+}
+
 track() {
-    local last="" lost=-1 dead=-1 t
+    trap 'echo "已停止追蹤，主機上的流程仍會繼續"; exit 130' INT
+    local last="" lost=-1 dead=-1 t last_boot=$boot limit=180
     unset password
     close_master
     while :; do
@@ -235,22 +264,21 @@ track() {
                     exit 1 ;;
                 aborted) die "已放棄升級" ;;
             esac
-            if [[ $result == running ]] && ! is_active; then
+            if [[ $boot != "$last_boot" ]]; then
+                last_boot=$boot
+                dead=-1
+                limit=300
+            fi
+            if [[ $result == running && ( $unit == inactive || $unit == failed ) ]]; then
                 if (( dead < 0 )); then dead=$t; fi
-                (( t-dead < 180 )) || die "升級服務已停止超過 3 分鐘，請查看 run.log 後重跑指令接續"
+                (( t-dead < limit )) || die "升級服務已停止超過 $((limit/60)) 分鐘，請查看 run.log 後重跑指令接續"
             else
                 dead=-1
+                if [[ $unit == active ]]; then limit=180; fi
             fi
         else
-            t=$(now)
             dead=-1
-            if (( lost < 0 )); then lost=$t; fi
-            log "暫時連不上"
-            if (( t-lost >= 900 )); then
-                echo "已停止追蹤，流程仍可能在主機上繼續，重跑同一個指令會接上"
-                echo "請在現場接螢幕查看 GRUB、開機錯誤、ip -br link、nmcli device 和 journalctl -u onboard-release-upgrade-auto"
-                exit 5
-            fi
+            unreadable
         fi
         sleep 15
     done
@@ -260,7 +288,8 @@ tmp=$(mktemp -d)
 chmod 0700 "$tmp"
 ssh "${opts[@]}" -S "$tmp/ctl" -MNf "$host" || connect_error
 master=1
-read_state initial || connect_error
+lost=-1
+until read_state initial; do unreadable; sleep 15; done
 if [[ $mode == status ]]; then
     printf 'result=%s\nphase=%s\nreason=%s\nunit=%s\n' "$result" "$phase" "$reason" "$unit"
     if [[ $phase_start =~ ^[0-9]+$ ]]; then echo "seconds=$(($(now)-phase_start))"; fi

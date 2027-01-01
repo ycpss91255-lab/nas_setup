@@ -611,11 +611,44 @@ CONF
     invoke abort
     [ "$status" -eq 1 ]
     [ -f "$cfg" ]
-    stub systemctl 'if [[ $1 == is-active ]]; then exit 3; fi'
+    stub systemctl 'exit 3'
     invoke abort
-    [ "$status" -eq 0 ]
-    [ ! -e "$cfg" ]
+    [ "$status" -eq 1 ]
+    [ -f "$cfg" ]
+    for state in inactive failed unknown; do
+        touch "$cfg"
+        stub systemctl "if [[ \$1 == is-active ]]; then echo $state; exit 3; fi"
+        invoke abort
+        [ "$status" -eq 0 ]
+        [ ! -e "$cfg" ]
+    done
     invoke wait-apt
     [ "$status" -eq 0 ]
     calls | grep '^lslocks '
+}
+
+@test "真實 check 的 NG 標籤符合自動升級 checks" {
+    stub dpkg 'echo broken'
+    stub apt-get 'echo "Inst test"'
+    stub loginctl 'exit 1'
+    stub docker 'echo extra'
+    echo libc6 > "$R/run/reboot-required.pkgs"
+    invoke check
+    [ "$status" -eq 1 ]
+    for label in '沒有待更新套件' '請先重開機' '沒有其他使用者互動登入' '沒有額外的 rootful 容器' 'dpkg --audit 無輸出' "$R/run/user/1001/docker.sock 沒有執行中的容器"; do
+        grep -Fx "  NG   $label" <<< "$output"
+    done
+    local auto=$D-auto
+    mkdir -p "$auto/repo/onboard"
+    cp "$S" "$auto/repo/onboard/"
+    echo 26.04 > "$auto/target"
+    echo running > "$auto/result"
+    echo reboot1 > "$auto/phase"
+    date +%s > "$auto/begin"
+    run bash /repo/onboard/release-upgrade-auto.sh run
+    [ "$status" -eq 1 ]
+    grep '沒有其他使用者互動登入' "$auto/reason"
+    grep '沒有額外的 rootful 容器' "$auto/reason"
+    grep 'dpkg --audit 無輸出' "$auto/reason"
+    if grep -E '沒有待更新套件|請先重開機' "$auto/reason"; then false; fi
 }
