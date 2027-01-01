@@ -82,7 +82,7 @@
    - `monitor-data/zabbix`(資料庫)。
    - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
 2. **上傳**。先準備實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA),見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
-   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
+   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py`、`zabbix-revoke.py`、`zabbix-lockdown.sh` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
    - **已經在跑的 Zabbix 改成驗證**請照以下順序操作。
 
      1. 確認內建 Admin 能用本機密碼登入。
@@ -396,6 +396,7 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 | `zabbix-setup.py` | 一次性：依 `access`、`nodes.yml` 用 API 建立 host group、host、GPU 範本、角色、user group、LDAP 與認證設定、服務帳號與 token、總覽與群組儀表板 |
 | `zabbix-provision.py` | 常駐：每隔 `PROVISION_INTERVAL` 秒對所有 LDAP 使用者呼叫 `user.provision` |
 | [`zabbix-revoke.py`](zabbix-revoke.py) | 手動執行，停權、部分移除、查詢與重新授權，見[操作說明](REVOKE.md) |
+| [`zabbix-lockdown.sh`](zabbix-lockdown.sh) | 在 NAS 暫停網頁入口並鎖定超級管理者，見[操作說明](REVOKE.md#對象是超級管理者) |
 | `zabbix-alert.py` | 一次性：依 `alert.env` 建立 DNS、NAS 與憑證檢查、自我監控與 Syslog 告警(見[告警與服務檢查](#告警與服務檢查zabbix-alert)) |
 | `alert.env.example` | `alert.env` 的範例(實際的 `alert.env` 只放在 NAS) |
 | `access.example` | `access` 的範例(實際的 `access` 只放在 NAS) |
