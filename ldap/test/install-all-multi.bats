@@ -41,7 +41,7 @@ for h in "${list[@]}"; do
     elif [[ " $FAIL " == *" $n:$a "* ]]; then echo "步驟 $n 壞在 $a"; rc=1
     elif [ -n "${INSTALL_ALL_RESULTS:-}" ]; then echo "$a" >> "$INSTALL_ALL_RESULTS"; fi
 done
-if [ "$MODE" = overlap ] && [ "$n" -ge 3 ]; then
+if [ "$MODE" = overlap ] && [ "$n" -ge 4 ]; then
     touch "$T/meet-$n-$a"
     for ((i=0; i<200; i++)); do [ "$(ls "$T" | grep -c "^meet-$n-")" -lt 3 ] || break; sleep .05; done
     [ "$i" -lt 200 ] || rc=1
@@ -60,7 +60,7 @@ later() {
     printf 'c\n' | bash -c 'export MAIN=$$; exec bash "$@"' _ "$T/r/ldap/install-all.sh" --nas 192.0.2.10 --ldap-admin alice -y --password-stdin "$@"
 }
 
-@test "步驟順序不變，第 3 步以後每台同時做" {
+@test "步驟順序不變，第 4 步以後每台同時做" {
     MODE=overlap run all --host op@n1,op@n2,op@n3
     echo "$output"; cat "$T/steps"
     [ "$status" -eq 0 ]
@@ -72,15 +72,15 @@ later() {
 }
 
 @test "某台失敗就不做那台後面的步驟，其他台繼續，重跑指令依步驟分開" {
-    FAIL="2:n1 3:n2 6:n3" run all --jobs 2 --host op@n1,op@n2,op@n3,op@n4
+    FAIL="2:n1 3:n4 6:n3" run all --jobs 2 --host op@n1,op@n2,op@n3,op@n4
     echo "$output"; cat "$T/steps"
     [ "$status" -eq 1 ]
     ! grep -E '^[3-6] alice@n1$' "$T/steps" || false
-    ! grep -E '^[4-6] alice@n2$' "$T/steps" || false
-    [ "$(grep -c 'alice@n4$' "$T/steps")" -ge 5 ]
-    grep -q "步驟 3 壞在 n2" "$T/log/n2.log"
+    ! grep -E '^[4-6] alice@n4$' "$T/steps" || false
+    [ "$(grep -c 'alice@n2$' "$T/steps")" -ge 4 ]
+    grep -q "步驟 3 壞在 n4" "$T/log/n4.log"
     [[ "$output" == *"總共 4 台,完成 1 台,例外 3 台"* ]]
-    [[ "$output" == *"--from 2 --host op@n1"*"--from 3 --host op@n2"*"--from 6 --host op@n3"* ]]
+    [[ "$output" == *"--from 2 --host op@n1"*"--from 3 --host op@n4"*"--from 6 --host op@n3"* ]]
     [[ "$output" == *"--jobs 2"*"--from 2"* ]]
     [[ "$output" != *"全部完成"* ]]
     grep -q '^1 .*--jobs 2' "$T/args"
@@ -119,6 +119,22 @@ later() {
     [ "$status" -eq 1 ]
     grep -q '^5 alice@n3' "$T/steps"
     [[ "$output" == *"失敗  n2"* ]]
+}
+
+@test "第 3 步先做一台，失敗就不做其他台" {
+    FAIL="3:n1" run later --from 3 --host op@n1,op@n2,op@n3
+    echo "$output"; cat "$T/steps"
+    [ "$status" -eq 1 ]
+    [ "$(grep '^3 ' "$T/steps")" = "3 alice@n1" ]
+    [[ "$output" == *"未執行  n2"*"未執行  n3"* ]]
+}
+
+@test "第 3 步第一台連不上時換下一台先做" {
+    FAIL="net3:n1" run later --from 3 --host op@n1,op@n2,op@n3
+    echo "$output"; cat "$T/steps"
+    [ "$status" -eq 1 ]
+    grep -q '^3 alice@n2' "$T/steps"
+    grep -q '^3 alice@n3' "$T/steps"
 }
 
 @test "第 3 步登入失敗沒有說明原因時停止，連不上的不影響其他台" {

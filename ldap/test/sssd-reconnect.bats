@@ -469,6 +469,24 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     ! grep -rqF -- "$PW" "$T/mh" || false
 }
 
+@test "sssd-reconnect:排在前面的主機不用重啟時，第一台要重啟的仍單獨先做" {
+    host h1 Online
+    host h2 Online; touch "$S/h2.inactive"
+    host h3 Offline
+    host h4 Offline; touch "$S/h4.fixable"
+    host h5 Offline; touch "$S/h5.fixable"
+    host h6 Offline; touch "$S/h6.fixable"
+    run reconnect h1 h2 h3 h4 h5 h6
+    echo "$output"
+    [ "$status" -eq 2 ]
+    grep -q 'h3 systemctl restart' "$T/log/calls"
+    nocall 'h4 systemctl restart'
+    nocall 'h5 systemctl restart'
+    nocall 'h6 systemctl restart'
+    [[ "$(row h1)" == *"OK"* ]]
+    [[ "$(row h4)" == *"未執行"* ]]
+}
+
 @test "sssd-reconnect:重啟後沒恢復就不再重啟還沒做的，連不上與沒動作的不影響其他台" {
     host h1 Online; touch "$S/h1.down"
     host h2 Online; touch "$S/h2.nouser"
