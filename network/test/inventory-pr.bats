@@ -248,6 +248,17 @@ row="| node-05 | 待補 | 02:00:00:00:00:05 | 192.0.2.25 | NAS 保留 |"
     [ "$(wc -l < "$T/prs")" -eq 1 ]
 }
 
+@test "inventory-pr:已有新增的 PR 時，仍檢查清單後面相反的 PR" {
+    inv remove node-01
+    inv add "${new[@]}"
+    tac "$T/prs" > "$T/prs.new"
+    mv "$T/prs.new" "$T/prs"
+    run inv add node-01 02:00:00:00:01:01 192.0.2.21 "${new[@]}"
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *相反*https://example.test/pull/1* ]]
+}
+
 @test "inventory-pr:改名只換設備名稱，括號裡的說明不動" {
     sed -i 's/^| box-01 | server/| box-09（原名 box-01）、box-01 | server/' "$T/src/network/README.md"
     git -C "$T/src" commit -qam note
