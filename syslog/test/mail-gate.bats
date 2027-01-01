@@ -167,6 +167,7 @@ pri_of() { grep -a -- "$1" "$S/received" | head -n1 | sed -n 's/^<\([0-9]*\)>.*/
     receiver_start
     systemctl start rsyslog
     for i in $(seq -w 20); do wait_mark "MARK-ALL-$i"; done
+    sleep 1
     [ "$(grep -ac MARK-ALL- "$S/received")" = 20 ]
     [ "$(pri_of MARK-ALL-01)" = 11 ]
 }
@@ -316,6 +317,24 @@ prepare_upgrade() {
     [ "$(grep -cE '^restart rsyslog$' "$S/calls")" -eq 2 ]
     logger -t some-noise -p user.err "MARK-ROLLBACK-OLD-DEST"
     wait_mark MARK-ROLLBACK-OLD-DEST
+}
+
+@test "斷線時升級被中斷而還原，提醒重跑，重跑後送出中斷前的暫存" {
+    write_legacy_conf
+    systemctl restart rsyslog
+    for i in $(seq -w 5); do logger -t some-noise -p user.err "MARK-RB-$i"; done
+    sleep 1
+    wrap_first_service_op '"$S/systemctl.real" "$@"; sleep 1; kill -TERM "$PPID"; exit 0' restart
+    run bash /repo/syslog/install-syslog.sh here --nas 127.0.0.1 --port "$PORT" --timezone none
+    echo "$output"
+    [ "$status" -ne 0 ]
+    ls /var/spool/rsyslog/nas_fwd.out.*
+    [[ $output == *"重跑"*"補送"* ]]
+    receiver_start
+    install_syslog
+    [[ $output != *"重跑"* ]]
+    for i in $(seq -w 2 5); do wait_mark "MARK-RB-$i"; done
+    [ "$(pri_of MARK-RB-5)" = 12 ]
 }
 
 @test "在 enable rsyslog 時被 SIGTERM 中斷，還原舊設定、不重啟原本的 rsyslog" {
