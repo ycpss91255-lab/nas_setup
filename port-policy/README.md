@@ -8,6 +8,7 @@
 - [設定檔](#設定檔)
   - [k3s 節點](#k3s-節點)
 - [套用](#套用)
+- [場域機器：解除限制](#場域機器解除限制)
 - [替一台主機開例外](#替一台主機開例外)
 - [查詢與檢查](#查詢與檢查)
 - [移除](#移除)
@@ -25,7 +26,15 @@
 
 ## 設定檔
 
-複製 [port-policy.conf.example](port-policy.conf.example)，依主機的用途修改。
+放在私有的 `../conf/port-policy/`，**不要放進這個 repo**。不能寫註解，用途和到期日記在 issue。
+
+| 檔案 | 用途 |
+|---|---|
+| `default.conf` | 共用設定，必要。從 [port-policy.conf.example](port-policy.conf.example) 複製 |
+| `class-<類別>.conf` | 這個類別和共用設定不同的項目 |
+| `<主機>.conf` | 這台主機不同的項目，用 `CLASS=<類別>` 指定類別。沒有這個檔就用共用設定 |
+
+三個檔依序讀取，後面的覆蓋前面的。同一項是整行取代，例如主機檔寫了 `SYSTEM_TCP`，就要列出全部的 port。
 
 | 設定 | 內容 |
 |---|---|
@@ -33,6 +42,7 @@
 | `SYSTEM_TCP`、`SYSTEM_UDP` | 系統服務的 port，用逗號分開，可以寫範圍。`SYSTEM_TCP` 一定要包含 SSH |
 | `INTERNAL_IFS` | 不受限的內部介面，例如 Docker 的橋接介面，結尾可以用 `*` |
 | `CONFIRM_MIN` | 幾分鐘內沒確認就自動退回 |
+| `ENFORCE` | `no` 表示不套用，預設 `yes` |
 
 ### k3s 節點
 
@@ -52,10 +62,10 @@ ssh -L 6443:127.0.0.1:6443 <帳號>@<server 節點>
 ## 套用
 
 ```bash
-sudo bash port-policy/port-policy.sh add --config ../conf/port-policy.conf
+sudo bash port-policy/port-policy.sh add --config ../conf/port-policy
 ```
 
-套用之後再開一個**新的** SSH 連線，登入後確認；套用前就開著的連線不能確認。沒有確認會自動退回上一版，中途重開機也一樣。
+遠端主機要先把 `port-policy.sh` 和整個設定資料夾複製過去。套用之後再開一個**新的** SSH 連線，登入後確認；套用前就開著的連線不能確認。沒有確認會自動退回上一版，中途重開機也一樣。
 
 ```bash
 sudo bash /run/lab-ports/lab-ports confirm
@@ -63,63 +73,78 @@ sudo bash /run/lab-ports/lab-ports confirm
 
 確認後開機會自動套用。改設定時重做這兩步。已經建立的連線不會中斷。
 
+## 場域機器：解除限制
+
+兩種方式，依能不能連到主機選：
+
+| 方式 | 用在 | 重跑上線腳本之後 |
+|---|---|---|
+| 設定檔 `ENFORCE=no` | 整個類別或一台長期不限制 | 不會套用，已經套用的會移除 |
+| 在主機上執行 `lab-ports off` | 機器在現場、離線，要馬上解除 | 不會加回 |
+
+場域類別預設不套用，`class-field.conf` 寫：
+
+```text
+ENFORCE=no
+```
+
+場域機器的 `<主機>.conf` 寫：
+
+```text
+CLASS=field
+```
+
+其中一台要限制時，在那台的檔案多加一行，再[套用](#套用)：
+
+```text
+ENFORCE=yes
+```
+
+在主機上馬上關閉，不需要網路，重開機也不會恢復：
+
+```bash
+sudo lab-ports off
+```
+
+重新打開，一樣要從新的 SSH 連線確認，沒確認會回到關閉：
+
+```bash
+sudo lab-ports on
+```
+
+`off` 比設定檔優先。就算設定檔是 `ENFORCE=yes`，也要在那台執行 `on` 才會恢復。
+
 ## 替一台主機開例外
 
 程式能換 port 時，先請使用者改到開放範圍或用 SSH 轉接，不用開例外。真的不能換才在那一台開。
 
-每台主機一份設定，放在私有的 `../conf/port-policy/<主機>.conf`，**不要放進這個 repo**。
-
 開了例外，**所有連得到這台主機的電腦都能連那個 port**，不能只開給某個人。
 
 1. 問清楚主機、port、TCP 或 UDP、用途、誰要連、用到什麼時候，記在私有 repo 的 issue。
-2. 準備那台的設定檔。還沒有的話，先複製主機上目前的 `/etc/lab-ports.conf`。`SYSTEM_TCP`、`SYSTEM_UDP` 保留原本的內容，把要開的 port 加在後面。
-3. 把設定檔複製到主機的家目錄，登入主機，在家目錄套用。
-4. 再開一個新的 SSH 連線確認。
-5. 從另一台電腦連連看，再檢查。
-6. 到期後從設定檔拿掉，重做第 3 到 5 步。
-
-第 3 步，套用：
-
-```bash
-sudo lab-ports add --config <主機>.conf
-```
-
-第 4 步，在新的連線確認。沒有確認會自動退回：
-
-```bash
-sudo bash /run/lab-ports/lab-ports confirm
-```
-
-第 5 步，檢查：
-
-```bash
-sudo lab-ports check
-```
+2. 在那台的 `<主機>.conf` 寫 `SYSTEM_TCP` 或 `SYSTEM_UDP`，列出原本的 port 再加上新的。
+3. 照[套用](#套用)的步驟套用並確認。
+4. 從另一台電腦連連看。`lab-ports show` 會把例外的 port 顯示成「保留給系統使用」，這是正常的。
+5. 到期後拿掉那一行，再套用一次。
 
 常見的例外，只列要加的 port：
 
 | 用途 | `SYSTEM_TCP` 加 | `SYSTEM_UDP` 加 | 不開例外的做法 |
 |---|---|---|---|
 | ROS 2 一定要用 domain 0 | | `7400-7649` | `ROS_DOMAIN_ID` 用 51–89 |
-| Isaac Sim 桌面串流程式 | `49100` | `47998` | 改用網頁串流並換 port |
-| 用多播或廣播搜尋相機、印表機 | | `32768-60999` | 直接填設備的 IP |
+| 用多播或廣播搜尋相機、印表機，或相機主動送影像過來 | | `32768-60999` | 直接填設備的 IP |
 
 - ROS 2 的其他 domain，從 `7400 + 250 × domain` 起開 250 個。相互通訊的每一台都要開。
-- Isaac Sim 的 port 來自[官方文件](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/manual_livestream_clients.html)，還沒有實際跑過。
+- Isaac Sim 不用開例外，用 [omniverse_web_viewer](https://github.com/ycpss91255-lab/omniverse_web_viewer) 的 `SIGNALING_PORT`、`MEDIA_PORT`、`SERVE_PORT` 換到開放範圍，Isaac Sim 那一端用同樣的 port。
 - 設備搜尋的例外會開放整段暫用的 UDP port，這台其他程式的暫用 UDP port 也會連得到。只在需要的主機開，用完就關。主機改過暫用範圍時，以這個指令的數字為準：
 
 ```bash
 sysctl net.ipv4.ip_local_port_range
 ```
 
-例如要搜尋相機的主機，完整設定是：
+例如要搜尋相機的主機，`<主機>.conf` 寫：
 
 ```text
-USER_PORTS=20000-29999
-SYSTEM_TCP=22,9100
 SYSTEM_UDP=5353,32768-60999
-INTERNAL_IFS=docker0,br-*,veth*,cni0,flannel.*
-CONFIRM_MIN=5
 ```
 
 ## 查詢與檢查
@@ -141,6 +166,8 @@ sudo lab-ports check
 ```bash
 sudo lab-ports remove
 ```
+
+移除後再跑 `add` 會重新套用。要一直保持關閉，用 `lab-ports off`；關閉的記錄在移除後仍保留。
 
 ## 限制
 
