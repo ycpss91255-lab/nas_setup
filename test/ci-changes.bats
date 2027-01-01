@@ -134,6 +134,7 @@ services|gateway/test/run.sh|${{ !cancelled() && steps.diff.outputs.gateway != '
 services|tools/test/run.sh|${{ !cancelled() && steps.diff.outputs.tools != 'false' }}
 services|welcome-mail/test/run.sh|${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
 services|syslog-watch/test/run.sh|${{ !cancelled() && steps.diff.outputs.syslog-watch != 'false' }}
+services|login-watch/test/run.sh|${{ !cancelled() && steps.diff.outputs.login-watch != 'false' }}
 EOF
     diff expected actual
     job radius-macos | grep -qx "    if: needs.changes.outputs.radius-macos != 'false'"
