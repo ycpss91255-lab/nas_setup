@@ -935,6 +935,8 @@ def empty_last():
     assert lab.TIMER.exists() and not matching("systemctl disable")
     ordered("setfacl -b", "訊號 73 15", "systemctl enable --now lab-device-sync.timer",
             f"udevadm trigger --action=add --parent-match={devnum.parents[2]}")
+    for entry in cfg["db"]:
+        entry.pop("LAB_DEVICE", None)
     call("check")
 
 

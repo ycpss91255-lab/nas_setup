@@ -68,8 +68,10 @@ while read -r key target extra || [[ $key ]]; do
     [[ $key ]] || continue
     [[ $key =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && ! $extra &&
        $target =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$ ]] || fail '主機清單格式錯誤'
+    [[ ! ${targets[$key]:-} ]] || fail "主機清單重複：$key"
     targets[$key]=$target
 done < "$hosts_list"
+(( ${#targets[@]} )) || fail '主機清單是空的'
 if [[ $host ]]; then
     [[ $host =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && ${targets[$host]:-} ]] || fail '未知主機'
     selected=("$host")
