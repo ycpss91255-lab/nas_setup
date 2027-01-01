@@ -55,7 +55,7 @@ start_with_compose_env() {
     while IFS= read -r line; do
         export "$line"
     done < <(sed -n 's/^      \([A-Z_]*\): "\(.*\)"$/\1=\2/p' /repo/radius/compose.yaml)
-    for line in "$@"; do
+    for line in CLIENT_IP=192.0.2.1 SYSLOG_HOST=192.0.2.2 "$@"; do
         export "$line"
     done
     sh /opt/wifi/start.sh

@@ -627,7 +627,8 @@ docker logs wifi-radius
 | 300 個字元的帳號 | 照常計次 |
 | 鎖不到 | 送一筆 Notice,登入照常 |
 | `SYSLOG_HOST`、`SYSLOG_PORT` 填錯 | 容器停下並說明是哪個值 |
-| `SYSLOG_HOST` 沒填、填 IPv4 回送位址、本機名稱、IPv6 回送位址 | 容器停下，說明要填 NAS 的區網 IP |
+| `CLIENT_IP` 沒填 | 容器停下並說明缺少哪個值 |
+| `SYSLOG_HOST` 沒填、填本機位址（含數字等其他寫法）或會解析到本機的名稱 | 容器停下，說明要填 NAS 的區網 IP |
 | NAS 實測(2026-12-23):送到 NAS 的 Syslog 伺服器 | 從 IPv4 回送位址送的被丟掉;從 NAS 的區網 IP 送的收到，主機名稱、程式名稱欄位正確 |
 | NAS 實測：帳號大小寫不同 | 拒絕(`Invalid user`) |
 | NAS 實測:Container Station 的 tmpfs 選項、`pull_policy: never` | 都有效 |
