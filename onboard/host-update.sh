@@ -58,6 +58,8 @@ inspect() {
     versions > "$tmp/versions"
     latest=$(kernels | sort -V | tail -1)
     running=$(uname -r)
+    pinned=$(sed -n 's/^GRUB_DEFAULT=.*>gnulinux-\(.*\)-advanced-.*/\1/p' "$root/etc/default/grub.d/zz-lab-kernel-pin.cfg" 2>/dev/null || true)
+    boot=${pinned:-$latest}
     driver=$root/sys/module/nvidia/version
     gpu=no
     if [ -e "$root/etc/nv_tegra_release" ]; then
@@ -73,8 +75,8 @@ gpu_preview() {
         no) echo "不適用"; return ;;
         jetson) echo "不適用（隨 L4T 更新）"; return ;;
     esac
-    if [ -n "$latest" ] && ! module "$latest" >/dev/null; then
-        echo "警告：核心 $latest 缺 NVIDIA 模組，更新前不可重開機"
+    if [ -n "$boot" ] && ! module "$boot" >/dev/null; then
+        echo "警告：核心 $boot 缺 NVIDIA 模組，更新前不可重開機"
     fi
     branch=$(awk -F '[-: ]' '
         /^nvidia-(driver|headless)-[0-9]+([-: ]|$)/ && $0 !~ / 移除$/ {
@@ -160,6 +162,7 @@ preview() {
     fi
     log "核心與 NVIDIA 檢查"
     gpu_preview "$target" "$rebuild"
+    if [ -n "$pinned" ]; then echo "開機核心固定在 $pinned，更新後沒有 NG 再執行 sudo bash onboard/kernel-pin.sh remove，才會用新核心開機"; fi
     if [[ -n $target && $running != "$target" ]]; then reasons+=("核心 $running -> $target"); fi
     if [ -s "$root/run/reboot-required.pkgs" ]; then
         reasons+=("$(cat "$root/run/reboot-required.pkgs")")
@@ -274,7 +277,7 @@ check() {
     inspect
     report "dpkg --audit" audit
     report "沒有待重開機要求" test ! -e "$root/run/reboot-required"
-    if [ -n "$latest" ]; then report "執行中核心 $running，最新 $latest" test "$running" = "$latest"; fi
+    if [ -n "$boot" ]; then report "執行中核心 $running，開機核心 $boot" test "$running" = "$boot"; fi
     if [ "$gpu" = yes ]; then
         report nvidia-smi nvidia-smi
         version=$(module "$running") || version=
@@ -300,7 +303,7 @@ collect() {
     arch=$(uname -m)
     model=$(optional "$dmi/product_name")
     [ -n "$model" ] || model=$(optional "$root/proc/device-tree/model")
-    if [ "$gpu" = yes ]; then next=$(module "$latest") || next=missing; fi
+    if [ "$gpu" = yes ]; then next=$(module "$boot") || next=missing; fi
     if group=$(getent group docker 2>/dev/null); then
         members=$(cut -d: -f4 <<< "$group" | tr , '\n' | csv)
         members=${members:-<空>}
@@ -319,7 +322,7 @@ collect() {
     field model "$model"
     field bios "$(optional "$dmi/bios_version")"
     field kernel "$running"
-    field kernel_next "$latest"
+    field kernel_next "$boot"
     field gpu_driver "$(optional "$driver")"
     field gpu_next "$next"
     field docker "$(awk '{sub(/:.*/, "", $1)} $1=="docker-ce" {print $2}' "$tmp/versions")"

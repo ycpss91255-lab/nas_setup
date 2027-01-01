@@ -564,6 +564,21 @@ bash onboard/host-update.sh align --config onboard/host-update.conf --all
 
 確認剩餘差異與待重開清單。待更新數量不同不計入差異。
 
+#### 固定開機核心
+
+新核心沒有對應的 NVIDIA 模組、又還不能更新驅動時，在該主機把預設開機核心固定在能用的版本。不會重開機，改前備份在 `/var/lib/onboard/kernel-pin/`。
+
+```bash
+sudo bash onboard/kernel-pin.sh here <核心版本>
+sudo bash onboard/kernel-pin.sh check <核心版本>
+```
+
+受控更新做完、結果沒有 NG 後取消固定再重開，不然會一直停在舊核心。
+
+```bash
+sudo bash onboard/kernel-pin.sh remove
+```
+
 #### 回復
 
 新核心無法開機時，從 GRUB 的進階選項選舊核心。舊核心的 NVIDIA 模組可能已被移除，開機後要再確認 GPU 能用。
