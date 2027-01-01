@@ -163,9 +163,12 @@ rootdn=${rootdn:-cn=admin,$base}
 [[ $rootdn != *$'\n'* && $rootdn != *$'\r'* ]] || invalid
 printf 'BINDDN %s\n' "$rootdn" > "$work/ldaprc"
 : > "$work/input"
+: > "$work/names"
+: > "$work/done"
+: > "$work/attempted"
 
 client() {
-    local op=$1 uri=$2 suffix=$3 line dn rc failed=0
+    local op=$1 uri=$2 suffix=$3 line attr dn uuid found rc failed=0
     local auth=(-x -H "$uri" -y password)
     case $op in
         search) ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -b "$suffix" '(objectClass=*)' '*' ;;
@@ -173,23 +176,41 @@ client() {
         schema) ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -s base -b cn=subschema '(objectClass=subschema)' objectClasses ;;
         login) ldapwhoami "${auth[@]}" ;;
         undo)
-            while IFS= read -r dn; do
-                printf '%s\nchangetype: delete\n\n' "$dn" > entry || return 1
-                ldapmodify "${auth[@]}" -f entry >/dev/null || {
+            while IFS=$'\t' read -r uuid line dn; do
+                found=$(ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -s base -b "$dn" "(entryUUID=$uuid)" 1.1) || {
                     rc=$?
                     if [[ $rc != 32 ]]; then failed=1; fi
+                    continue
                 }
+                [[ -n $found ]] || { failed=1; continue; }
+                printf '%s\nchangetype: delete\n\n' "$line" > entry || return 1
+                ldapmodify "${auth[@]}" -f entry >/dev/null || failed=1
             done < input
             return "$failed" ;;
         add)
-            while IFS= read -r dn; do
-                [[ -n $dn ]] || continue
+            : > done
+            : > attempted
+            exec 3< names
+            while IFS= read -r line; do
+                [[ -n $line ]] || continue
+                IFS= read -r dn <&3 || return 1
                 {
-                    printf '%s\n' "$dn"
-                    while IFS= read -r line && [[ -n $line ]]; do printf '%s\n' "$line"; done
+                    printf '%s\n' "$line"
+                    while IFS= read -r attr && [[ -n $attr ]]; do printf '%s\n' "$attr"; done
                 } > entry
                 [[ -f active ]] || return 1
-                ldapadd "${auth[@]}" -f entry >/dev/null || return 1
+                printf '%s\n' "$dn" > attempted
+                ldapadd "${auth[@]}" -f entry >/dev/null || {
+                    rc=$?
+                    if (( rc < 128 )); then : > attempted; fi
+                    return 1
+                }
+                uuid=$(ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -s base -b "$dn" '(objectClass=*)' entryUUID) || return 1
+                uuid=${uuid##*entryUUID: }
+                uuid=${uuid%%$'\n'*}
+                [[ $uuid =~ ^[0-9a-fA-F-]{36}$ ]] || return 1
+                printf '%s\t%s\t%s\n' "$uuid" "$line" "$dn" >> done
+                : > attempted
             done < input ;;
     esac
 }
@@ -198,7 +219,7 @@ request() {
     if [[ -n $ca ]]; then
         (cd "$work" && client "$1" "$target" "$base")
     else
-        tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" ldaprc password input |
+        tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" ldaprc password input names |
             docker exec -i "$target" bash -ec "$(declare -f client)"'
                 umask 077
                 if [[ $1 == add ]]; then
@@ -228,11 +249,18 @@ stop_import() {
                         kill -TERM "${pid%/cwd}" || :
                     fi
                 done
-                if (( !busy )); then rm -rf -- "$1"; exit; fi
+                if (( !busy )); then
+                    if [[ -f $1/done ]]; then sed "s/^/done /" "$1/done"; fi
+                    if [[ -f $1/attempted ]]; then sed "s/^/attempted /" "$1/attempted"; fi
+                    rm -rf -- "$1"
+                    exit
+                fi
                 sleep 0.05
             done
             exit 1
-        ' bash "$import_dir" || return 1
+        ' bash "$import_dir" > "$work/record" || return 1
+        sed -n 's/^done //p' "$work/record" > "$work/done"
+        sed -n 's/^attempted //p' "$work/record" > "$work/attempted"
         import_dir=''
     else
         rm -f -- "$work/active" || return 1
@@ -288,7 +316,7 @@ prepare() {
         [[ $decoded == *,"$base" && $decoded != *$'\n'* && $decoded != *$'\r'* ]] || return 1
         printf 'dn:: %s\ndn: %s\n\n' "$line" "$decoded"
     done < "$work/encoded" > "$work/decoded"
-    awk -v base="$base" -v filters="$work/input" '
+    awk -v base="$base" -v filters="$work/input" -v names="$work/names" '
         BEGIN {RS=""; FS="\n"; ORS="\n\n"}
         FILENAME==ARGV[1] {decoded[$1]=$2; next}
         FILENAME==ARGV[2] {
@@ -302,12 +330,21 @@ prepare() {
         {
             name=($1 in decoded) ? decoded[$1] : $1
             key=tolower(name)
-            if (key !~ /^dn: / || (key!="dn: " tolower(base) && key !~ ("," tolower(base) "$"))) exit 1
+            if (key !~ /^dn: / || key ~ /\t/) exit 1
+            if (key!="dn: " tolower(base)) {
+                suffix="," tolower(base)
+                head=length(key)-length(suffix)
+                if (head<5 || substr(key,head+1)!=suffix) exit 1
+                slashes=0
+                while (substr(key,head-slashes,1)=="\\") slashes++
+                if (slashes%2) exit 1
+            }
             if (seen[key]++) exit 1
             for (i=2; i<=NF; i++)
                 if ($i !~ /^[a-zA-Z0-9.;-]+:/ || tolower($i) ~ /^(changetype|control|dn|version):/ || $i ~ /^[^:]+:</) exit 1
             if (!(key in exists)) {
                 print
+                printf "%s\n", substr(name,5) > names
                 if (haveBase) {
                     value=substr(name,5)
                     gsub(/\\/, "\\\\5c", value)
@@ -328,7 +365,8 @@ prepare() {
 
 rollback() {
     local failed=0
-    cp "$work/undo" "$work/input" || return 1
+    awk '{line[NR]=$0} END {for (i=NR;i;i--) print line[i]}' "$work/done" > "$work/input" || return 1
+    if [[ -s $work/attempted ]]; then failed=1; fi
     if [[ -s $work/input ]]; then request undo || failed=1; fi
     snapshot "$work/restored" && cmp -s "$work/before" "$work/restored" && (( !failed ))
 }
@@ -363,7 +401,6 @@ if [[ $action == here ]]; then
     snapshot "$work/before"
     stage=目標已有資料或匯入格式不符
     prepare
-    awk 'BEGIN {RS=""; FS="\n"} {dn[NR]=$1} END {for (i=NR;i;i--) print dn[i]}' "$work/input" > "$work/undo"
     stage=匯入資料
     if [[ -n $ca ]]; then
         : > "$work/active"
