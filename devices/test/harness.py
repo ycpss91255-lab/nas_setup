@@ -923,6 +923,23 @@ def deletion():
     assert "cam" not in json.loads(lab.STATE.read_text())
 
 
+def empty_last():
+    rows(first)
+    attach()
+    call("install")
+    hold(73, 1201)
+    rows()
+    call("install", "--kill")
+    restored()
+    assert json.loads(lab.STATE.read_text()) == {} and "cam" not in lab.RULES.read_text()
+    assert lab.TIMER.exists() and not matching("systemctl disable")
+    ordered("setfacl -b", "訊號 73 15", "systemctl enable --now lab-device-sync.timer",
+            f"udevadm trigger --action=add --parent-match={devnum.parents[2]}")
+    for entry in cfg["db"]:
+        entry.pop("LAB_DEVICE", None)
+    call("check")
+
+
 def add_failure():
     attach()
     call("install")

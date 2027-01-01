@@ -131,6 +131,10 @@ call("check")
 PY
 }
 
+@test "移除最後一台設備後裝空表，撤權、中斷、還原節點並保留計時器" {
+    scenario empty_last
+}
+
 @test "安裝時只換群組，依新成員調整 ACL 且不移除設備" {
     scenario install_group
 }
