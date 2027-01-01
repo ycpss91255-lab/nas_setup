@@ -39,7 +39,8 @@ def reachable(target):
 def check():
     with LOG.open("rb") as source:
         source.read(1)
-    nodes()
+    if not any(map(reachable, nodes().values())):
+        raise ValueError("no host is reachable")
     if time.time() - STATE.stat().st_mtime > 300:
         raise ValueError("watch.json is stale")
 
