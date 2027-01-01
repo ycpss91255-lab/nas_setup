@@ -547,6 +547,10 @@ at_phase() { [ "$(cat "$A/phase")" = "$1" ]; }
         grep '套件來源.*放棄' "$A/reason"
     done
     if calls | grep '^ru start'; then false; fi
+    rm "$L"
+    drive
+    at_phase upgrade
+    grep '套件來源.*放棄' "$A/reason"
     echo noble > "$L"
     drive
     at_phase rebooted2

@@ -712,3 +712,25 @@ CONF
     [ ! -e "$cfg" ]
     [ "$(calls | grep -c '^lslocks ')" -eq 3 ]
 }
+
+@test "abort 還原被轉成新格式的來源，停用升級中新增的檔" {
+    L=$R/etc/apt/sources.list.d
+    mkdir -p "$D"
+    stub systemctl 'if [[ $1 == is-active ]]; then echo inactive; exit 3; fi'
+    echo 24.04 > "$D/version.before"
+    touch -d '1 minute ago' "$L/docker.sources" "$L/keep.list"
+    echo current > "$D/upgrade.boot-id"
+    sleep 0.05
+    echo noble > "$R/etc/apt/sources.list.distUpgrade"
+    echo noble > "$L/third.list.distUpgrade"
+    echo resolute > "$L/ubuntu.sources"
+    invoke abort
+    [ "$status" -eq 0 ]
+    grep noble "$R/etc/apt/sources.list"
+    grep noble "$L/third.list"
+    [ ! -e "$L/ubuntu.sources" ]
+    [ -e "$L/ubuntu.sources.onboard-disabled" ]
+    [ -e "$L/docker.sources" ]
+    [ -e "$L/keep.list" ]
+    [[ $output == *ubuntu.sources* ]]
+}
