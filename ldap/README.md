@@ -690,7 +690,9 @@ bash ldap-user.sh --help
 
 在 Linux 管理電腦的 repo 根目錄執行。正式 NAS 請看 [QTS 網頁還原步驟](WORKFLOW.md#從每週備份還原-ldap-資料庫)，尚未在 NAS 上實測。以下用新 OpenLDAP 容器演練。
 
-準備 Docker，電腦要是 x86-64(ARM 主機無法建置讀取備份用的 BDB 4.8)。第一次建置 `backup/drill` 映像檔需要網路，轉檔容器不接網路。下列範例的 `ldap-test` 是已啟動的容器，要有 Bash、tar、ldap-utils，並讓 slapd 監聽容器內的 `ldapi:///`。搜尋基底要和備份相同，先載入備份所需的 schema（例如 Samba）。目標只能有搜尋基底和空的組織單位，演練期間停止其他寫入。
+準備 Docker，電腦要是 x86-64(ARM 主機無法建置讀取備份用的 BDB 4.8)。第一次建置 `backup/drill` 映像檔需要網路，轉檔容器不接網路。下列範例的 `ldap-test` 是已啟動的容器，要有 Bash、tar、ldap-utils，並讓 slapd 監聽容器內的 `ldapi:///`。搜尋基底要和備份相同。目標只能有搜尋基底和空的組織單位，演練期間停止其他寫入。
+
+目標 OpenLDAP 要先載入 `samba.schema` 和 `apple.schema`。用一般 SSH 帳號從新的 NAS 唯讀複製 `/etc/openldap/schema/samba.schema` 和 `/etc/openldap/schema/apple.schema` 到演練環境。這兩個檔案由 QuTS hero 內建，2027-01-01 已確認一般 SSH 帳號可讀。
 
 ```sh
 bash ldap/restore-ldap.sh convert --backup LDAP_Backup.exp --out restored
@@ -701,7 +703,8 @@ bash ldap/restore-ldap.sh remove --target ldap-test
 ```
 
 - `convert` 產生 `restored/ldap.ldif`（600），請指定新資料夾或權限 700 的資料夾，不覆寫既有檔案。LDIF 含密碼雜湊，用完請刪除。也可跳過這步，直接給 `here --backup LDAP_Backup.exp`。
-- `here` 先匯出目標資料到私有暫存目錄，保留原有項目。匯入或核對失敗時反向刪除本次新增的項目，與匯出檔比對。回復失敗會留下目錄並顯示位置，請先保護檔案並人工核對。
+- `here` 先讀取目標的 `cn=subschema`。若缺少 LDIF 用到的 `objectClass`，會列出缺少的類別名稱並停止，不寫入 LDAP。補齊後再執行一次。
+- 匯入前會將目標資料匯出到私有暫存目錄，保留原有項目。匯入中斷、匯入失敗或核對失敗時，腳本會等匯入停止，依反序刪除本次預定新增的項目，略過不存在的 DN，再與匯入前的匯出檔比對。回復失敗會留下目錄並顯示位置，請先保護檔案並人工核對。
 - `check` 唯讀比對 POSIX 帳號與群組數量、uid、uidNumber、gidNumber、成員與密碼雜湊，只印數量和 ok 或 NG。登入測試的兩個參數可一起省略。`user.name` 只放一個帳號，兩個密碼檔各放一行、權限 600。預設管理員為 `cn=admin,dc=example,dc=com`（dc 依備份決定），可用 `--root-dn` 指定。
 - `--target` 只接受容器名稱或 `ldaps://ldap.example.com`，不接受 `ldapi://`、`ldap://` 或自訂埠。連線至 LDAPS 需在管理電腦安裝 ldap-utils 並加 `--ca ca.pem` 驗證憑證。
 - `remove` 只清理帶有對應 `nas.restore-ldap.target` 標籤的暫時容器與 volume，保留目標服務和資料。

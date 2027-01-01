@@ -423,7 +423,7 @@ ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W
 1. **先把要用的備份檔複製到別的資料夾**(File Station 或 SSH),確認複製成功。QTS 的 LDAP 備份檔名固定,備份到原本的資料夾會覆寫掉它。
 2. 在「LDAP 伺服器 → 備份/還原」把**現在的資料庫**備份到**另一個資料夾**,萬一還原後更糟可以回來。
 3. 同一頁的「還原」選第 1 步複製出來的 `LDAP_Backup.exp`,執行還原。
-4. 在管理電腦用同一份備份唯讀核對。Root DN 密碼可能也回到備份當時的值。準備還原後有效的密碼檔（600）及簽發 NAS 憑證的 CA。要測登入可再加 `--test-user @user.name --test-pw-file user.pw`。
+4. 在管理電腦用同一份備份唯讀核對。Root DN 密碼可能也回到備份當時的值。Root DN 密碼不對就照[「LDAP 停了怎麼檢查與恢復」](#ldap-停了怎麼檢查與恢復)的第 2 步重設。準備還原後有效的密碼檔（600）及簽發 NAS 憑證的 CA。要測登入可再加 `--test-user @user.name --test-pw-file user.pw`。
 
    ```sh
    bash ldap/restore-ldap.sh check --backup LDAP_Backup.exp \
@@ -434,7 +434,7 @@ ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W
 6. 依[LDAP 停了怎麼檢查與恢復](#ldap-停了怎麼檢查與恢復)的第 1、3 步檢查服務。第 4 步加 `--all`，讓 Online 的主機也清掉舊快取。
 
 ```sh
-bash ldap/sssd-reconnect.sh --user example --all --inventory hosts.txt
+bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --all --inventory <主機清單>
 ```
 
 ### 疑難排解(在節點上執行)

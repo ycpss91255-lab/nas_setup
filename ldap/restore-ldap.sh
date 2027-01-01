@@ -79,23 +79,26 @@ fi
 
 work=$(mktemp -d)
 pending=0
+import_dir=''
+import_pid=''
 stage=準備資料
 cleanup() {
-    local rc=$?
+    local rc=$? result=''
+    trap '' HUP INT TERM PIPE
     trap - EXIT
-    trap '' HUP INT TERM
     set +e
-    if [[ $action == here && $bad_args == 0 ]]; then echo "here 耗時 $((SECONDS - started)) 秒"; fi
-    if (( pending )); then
-        if rollback; then
-            echo '已回復原有資料'
+    if (( pending )) || [[ -n $import_dir ]]; then
+        if stop_import && { (( !pending )) || rollback; }; then
+            result=已回復原有資料
         else
-            rm -f -- "$work/password" "$work/test.pw"
+            rm -f -- "$work/password" "$work/test.pw" "$work/entry"
             echo "NG 回復失敗，請保護並檢查備份與匯入紀錄 $work"
             exit 1
         fi
     fi
     rm -rf -- "$work"
+    if [[ -n $result ]]; then echo "$result"; fi
+    if [[ $action == here && $bad_args == 0 ]]; then echo "here 耗時 $((SECONDS - started)) 秒"; fi
     if (( rc && !bad_args )); then
         if [[ $action == check ]]; then echo NG; else echo "NG $stage"; fi
         exit 1
@@ -103,7 +106,7 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT TERM PIPE
 exec 2>/dev/null
 
 password() {
@@ -162,12 +165,22 @@ printf 'BINDDN %s\n' "$rootdn" > "$work/ldaprc"
 : > "$work/input"
 
 client() {
-    local op=$1 uri=$2 suffix=$3 line dn
+    local op=$1 uri=$2 suffix=$3 line dn rc failed=0
     local auth=(-x -H "$uri" -y password)
     case $op in
         search) ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -b "$suffix" '(objectClass=*)' '*' ;;
+        overlap) ldapsearch "${auth[@]}" -LLL -b "$suffix" -f input '(entryDN=%s)' 1.1 ;;
+        schema) ldapsearch "${auth[@]}" -LLL -o ldif-wrap=no -s base -b cn=subschema '(objectClass=subschema)' objectClasses ;;
         login) ldapwhoami "${auth[@]}" ;;
-        undo) ldapmodify "${auth[@]}" -c -f input >/dev/null ;;
+        undo)
+            while IFS= read -r dn; do
+                printf '%s\nchangetype: delete\n\n' "$dn" > entry || return 1
+                ldapmodify "${auth[@]}" -f entry >/dev/null || {
+                    rc=$?
+                    if [[ $rc != 32 ]]; then failed=1; fi
+                }
+            done < input
+            return "$failed" ;;
         add)
             while IFS= read -r dn; do
                 [[ -n $dn ]] || continue
@@ -175,8 +188,8 @@ client() {
                     printf '%s\n' "$dn"
                     while IFS= read -r line && [[ -n $line ]]; do printf '%s\n' "$line"; done
                 } > entry
+                [[ -f active ]] || return 1
                 ldapadd "${auth[@]}" -f entry >/dev/null || return 1
-                printf '%s\n' "$dn"
             done < input ;;
     esac
 }
@@ -188,13 +201,75 @@ request() {
         tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" ldaprc password input |
             docker exec -i "$target" bash -ec "$(declare -f client)"'
                 umask 077
-                dir=$(mktemp -d /dev/shm/restore-ldap.XXXXXXXX)
-                trap "rm -rf -- \"$dir\"" EXIT
+                if [[ $1 == add ]]; then
+                    dir=$4
+                else
+                    dir=$(mktemp -d /dev/shm/restore-ldap.XXXXXXXX)
+                    trap "rm -rf -- \"$dir\"" EXIT
+                fi
                 cd "$dir"
                 tar xf -
                 client "$@"
-            ' bash "$1" ldapi:/// "$base"
+            ' bash "$1" ldapi:/// "$base" "$import_dir"
     fi
+}
+
+stop_import() {
+    if [[ -n $import_dir ]]; then
+        docker exec "$target" bash -ec '
+            rm -f -- "$1/active"
+            for ((i=0; i<200; i++)); do
+                busy=0
+                for cwd in /proc/[0-9]*/cwd; do
+                    [[ $cwd -ef $1 ]] || continue
+                    busy=1
+                    if (( i == 20 )); then
+                        pid=${cwd#/proc/}
+                        kill -TERM "${pid%/cwd}" || :
+                    fi
+                done
+                if (( !busy )); then rm -rf -- "$1"; exit; fi
+                sleep 0.05
+            done
+            exit 1
+        ' bash "$import_dir" || return 1
+        import_dir=''
+    else
+        rm -f -- "$work/active" || return 1
+    fi
+    if [[ -n $import_pid ]]; then
+        wait "$import_pid" || :
+        import_pid=''
+    fi
+}
+
+check_schema() {
+    local value
+    request schema > "$work/schema" || return 1
+    awk 'tolower($0) ~ /^(objectclass|2\.5\.4\.0)(;[^:]*)?:/ {sub(/^[^:]+: */, ""); if (!seen[$0]++) print}' "$work/source" > "$work/classes"
+    while IFS= read -r value; do
+        if [[ $value == :* ]]; then
+            value=$(printf %s "${value#:}" | tr -d " " | base64 -d) || return 1
+        fi
+        [[ $value =~ ^([a-zA-Z][a-zA-Z0-9-]*|[0-9]+(\.[0-9]+)+)$ ]] || return 1
+        printf '%s\n' "$value"
+    done < "$work/classes" > "$work/names"
+    awk '
+        FILENAME==ARGV[1] {
+            if (tolower($1)!="objectclasses:") next
+            known[$3]=1
+            if (toupper($4)!="NAME") next
+            for (i=5; i<=NF; i++) {
+                if ($i=="(") continue
+                if ($i !~ /^\047/) break
+                gsub(/\047/, "", $i)
+                known[tolower($i)]=1
+            }
+            next
+        }
+        !(tolower($0) in known) && !seen[tolower($0)]++ {print; missing=1}
+        END {exit missing}
+    ' "$work/schema" "$work/names"
 }
 
 snapshot() {
@@ -211,32 +286,51 @@ prepare() {
     while IFS= read -r line; do
         decoded=$(printf %s "$line" | base64 -d) || return 1
         [[ $decoded == *,"$base" && $decoded != *$'\n'* && $decoded != *$'\r'* ]] || return 1
-    done < "$work/encoded"
-    awk -v base="$base" '
+        printf 'dn:: %s\ndn: %s\n\n' "$line" "$decoded"
+    done < "$work/encoded" > "$work/decoded"
+    awk -v base="$base" -v filters="$work/input" '
         BEGIN {RS=""; FS="\n"; ORS="\n\n"}
-        FILENAME==ARGV[1] {
+        FILENAME==ARGV[1] {decoded[$1]=$2; next}
+        FILENAME==ARGV[2] {
             if (tolower($1)!="dn: " tolower(base) && tolower($1)!~/^dn: ou=[^,]+,/) exit 1
             if (tolower($0) ~ /\n(uid|userpassword|uidnumber|gidnumber):/ ||
                 tolower($0) ~ /\nobjectclass: (posixaccount|posixgroup|person|inetorgperson|sambasamaccount)(\n|$)/) exit 1
             exists[tolower($1)]=1
+            haveBase=1
             next
         }
         {
-            key=tolower($1)
-            if ($1 ~ /^dn:: /) key=$1
-            else if (key !~ /^dn: / || (key!="dn: " tolower(base) && key !~ ("," tolower(base) "$"))) exit 1
+            name=($1 in decoded) ? decoded[$1] : $1
+            key=tolower(name)
+            if (key !~ /^dn: / || (key!="dn: " tolower(base) && key !~ ("," tolower(base) "$"))) exit 1
             if (seen[key]++) exit 1
             for (i=2; i<=NF; i++)
                 if ($i !~ /^[a-zA-Z0-9.;-]+:/ || tolower($i) ~ /^(changetype|control|dn|version):/ || $i ~ /^[^:]+:</) exit 1
-            if (!(key in exists)) print
+            if (!(key in exists)) {
+                print
+                if (haveBase) {
+                    value=substr(name,5)
+                    gsub(/\\/, "\\\\5c", value)
+                    gsub(/\*/, "\\\\2a", value)
+                    gsub(/\(/, "\\\\28", value)
+                    gsub(/\)/, "\\\\29", value)
+                    printf "%s\n", value > filters
+                }
+            }
         }
-    ' "$work/before" "$work/source" > "$work/input"
+    ' "$work/decoded" "$work/before" "$work/source" > "$work/planned"
+    if [[ -s $work/before && -s $work/input ]]; then
+        request overlap > "$work/overlap" || return 1
+        if grep -q '^dn:' "$work/overlap"; then return 1; fi
+    fi
+    mv "$work/planned" "$work/input"
 }
 
 rollback() {
-    awk '{dn[NR]=$0} END {for (i=NR;i;i--) print dn[i] "\nchangetype: delete\n"}' "$work/added" > "$work/input" || return 1
-    if [[ -s $work/input ]]; then request undo || return 1; fi
-    snapshot "$work/restored" && cmp -s "$work/before" "$work/restored"
+    local failed=0
+    cp "$work/undo" "$work/input" || return 1
+    if [[ -s $work/input ]]; then request undo || failed=1; fi
+    snapshot "$work/restored" && cmp -s "$work/before" "$work/restored" && (( !failed ))
 }
 
 index_entries() {
@@ -263,13 +357,26 @@ index_entries() {
 }
 
 if [[ $action == here ]]; then
+    stage=檢查目標物件類別
+    check_schema
     stage=讀取目標
     snapshot "$work/before"
     stage=目標已有資料或匯入格式不符
     prepare
+    awk 'BEGIN {RS=""; FS="\n"} {dn[NR]=$1} END {for (i=NR;i;i--) print dn[i]}' "$work/input" > "$work/undo"
     stage=匯入資料
+    if [[ -n $ca ]]; then
+        : > "$work/active"
+    else
+        import_dir=$(docker exec "$target" mktemp -d /dev/shm/restore-ldap.XXXXXXXX)
+        docker exec "$target" touch "$import_dir/active"
+    fi
     pending=1
-    request add > "$work/added" || exit 1
+    request add &
+    import_pid=$!
+    wait "$import_pid" || exit 1
+    import_pid=''
+    stop_import
     : > "$work/input"
 fi
 stage=核對資料
