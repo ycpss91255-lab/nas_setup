@@ -665,7 +665,10 @@ alias_absent() {
 
 ptr_ok() {
     [ -n "$1" ] || return 0
-    PTR_ST="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$1" 2>/dev/null | grep -o 'status: [A-Z]*' | head -n1 || true)"
+    local out
+    out="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" -x "$1" 2>/dev/null || true)"
+    PTR_ST="$(grep -o 'status: [A-Z]*' <<< "$out" | head -n1 || true)"
+    if awk '$4=="PTR"{print $5}' <<< "$out" | grep -xF "$FQDN." >/dev/null; then PTR_ST="$FQDN."; fi
     [[ "$PTR_ST" == "status: NXDOMAIN" || "$PTR_ST" == "status: NOERROR" ]]
 }
 
