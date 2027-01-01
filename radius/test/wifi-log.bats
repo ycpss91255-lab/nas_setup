@@ -130,7 +130,7 @@ alerts() { sent | grep -c -- '--priority authpriv.err' || true; }
     sent | grep -qF 'Wi-Fi login failures: account u6'
 }
 
-@test "第一筆被壓下的通知，名單檔還不存在時 stderr 沒有輸出" {
+@test "第一筆被壓下的通知，stderr 沒有輸出" {
     for u in u1 u2 u3 u4; do
         for i in 1 2 3 4 5 6; do fail "$u" "02-00-00-00-0${u#u}-0$i"; done
     done 2> "$T/err"
