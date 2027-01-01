@@ -61,6 +61,7 @@ change_first() {
         esac
     done
     CHANGE_FIRST=("${change[@]}" "${other[@]}" "${same[@]}")
+    export CHANGING=" ${change[*]} "
     if [[ ! $stop ]]; then return 0; fi
     for h in "$@"; do
         case ${MH_STATE[$h]} in ok|stopped) MH_STATE[$h]=skipped ;; esac

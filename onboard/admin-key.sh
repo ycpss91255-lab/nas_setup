@@ -173,6 +173,7 @@ rotate() {
     if ! login_ok "$OLD_KEY" "$ofp"; then
         if login_ok "$NEW_KEY" "$nfp"; then
             log "舊 key 已經登入不了、新 key 可以登入,看起來已經換好"
+            if [[ "${CHANGING:-}" == *" ${NAME:-} "* ]]; then die "剛才檢查時還要換,可能有人同時在換,停下"; fi
             if [ "$DRY" -eq 0 ]; then remote "$NEW_KEY" "$nfp" "$R_DEL" "$obody" "$nbody" || die "確認移除舊 key 失敗"; fi
             list_fps "$NEW_KEY" "$nfp"
             return 0
@@ -181,7 +182,7 @@ rotate() {
         die "舊 key(${ofp})登入不了 ${USER_NAME}@${HOST},沒有修改"
     fi
     local before
-    log "目前的 authorized_keys:"; before="$(list_fps "$OLD_KEY" "$ofp")"; sed 's/^/    /' <<< "$before"
+    log "目前的 authorized_keys:"; before="$(list_fps "$OLD_KEY" "$ofp")"; [ -z "$before" ] || sed 's/^/    /' <<< "$before"
     if [ "$DRY" -eq 1 ]; then
         echo "  (dry-run) 用舊 key 加入新 key ${nfp}"
         echo "  (dry-run) 用新 key 登入成功後移除舊 key ${ofp}"
@@ -234,6 +235,7 @@ check() {
 }
 
 run_one() {
+    NAME="$1"
     HOST="${MH_TARGET[$1]#*@}"
     export TMPDIR="$MH_LOG_DIR"
     "$cmd" 2>&1 | tee -- "$MH_OUT"

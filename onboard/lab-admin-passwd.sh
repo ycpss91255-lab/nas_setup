@@ -291,7 +291,9 @@ summary() {
 on_int() {
     trap '' INT TERM
     echo >&2
-    if [ "$STAGE" = change ] && [ -n "$SIN" ]; then
+    if [ "$LAP" = COMMITTED ]; then
+        FAILED="${HOSTS[$CUR]}(被中斷;新密碼已經確認,這台已經換好)"
+    elif [ "$STAGE" = change ] && [ -n "$SIN" ]; then
         send abort || true
         expect_lap 10
         if [ "$LAP" = RESTORED ]; then
@@ -308,6 +310,7 @@ on_int() {
     OLD_PW=""; NEW_PW=""
     if [ "$WORKER" -eq 1 ]; then
         printf '%s\n' "$FAILED" > "$MH_OUT"
+        [ "$LAP" != COMMITTED ] || exit 0
         exit 143
     fi
     echo "錯誤:被中斷" >&2

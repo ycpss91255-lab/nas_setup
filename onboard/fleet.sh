@@ -359,6 +359,7 @@ collect_many() {
         if [ "${FUID[$h]}" = 0 ]; then ready+=("$h"); else need+=("$h"); fi
     done
     if [ ${#need[@]} -gt 0 ] && [ -t 0 ] && [ -t 2 ]; then
+        unset mh_value mh_part
         mh_ask_password SUDO_PW 'sudo 密碼(所有主機共用):' || exit $?
         rc=0
         check_sudo_password "$SUDO_PW" ssh -o BatchMode=yes "${SSH[@]}" -- "${need[@]}" || rc=$?
