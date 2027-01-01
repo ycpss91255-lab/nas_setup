@@ -9,6 +9,7 @@
   - [網路與 NFS](#網路與-nfs)
   - [主機設定與續跑](#主機設定與續跑)
   - [停止自動更新](#停止自動更新)
+  - [主機語言](#主機語言)
   - [mDNS](#mdns)
   - [Docker](#docker)
   - [Syslog 與 Zabbix](#syslog-與-zabbix)
@@ -172,6 +173,43 @@ sudo bash onboard/apt-hold.sh remove
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from apthold --until apthold
 ```
 
+### 主機語言
+
+所有類別都在 `apthold` 後執行 `language`，把系統語言設成 `en_US.UTF-8`。已登入的人下次登入才生效，不重開機、不重啟服務。
+
+- 缺英文語言檔時先產生，產生失敗就不改設定。
+- 系統設定只留 `LANG`，清掉會蓋過它的 `LANGUAGE` 和 `LC_*`。`/etc/environment` 裡的語言設定改成註解，還原時恢復。
+- 中文語言檔、字型、輸入法、時區都不動。
+- 使用者自己的語言設定不改。使用者的電腦用 SSH 帶過來的 `LC_*` 會蓋過主機設定。
+
+桌面環境建立的中文目錄（桌面、下載、文件等）也改成英文名稱，並更新 `~/.config/user-dirs.dirs`。只處理這個檔案指定的目錄，使用者自己取的中文資料夾不動。
+
+遇到下列情況，那位使用者的目錄全部不改，只列出原因。排除後重跑即可。
+
+- 使用者登入中，或有程式、容器正在使用目錄
+- 書籤、捷徑、排程、服務或容器設定寫了舊路徑
+- 英文目錄已存在，或設定指定的中文目錄不存在
+
+在目標機器檢查，不修改任何設定
+
+```bash
+sudo bash onboard/language.sh check
+```
+
+會查的舊路徑：家目錄裡的書籤、捷徑、自動啟動、服務、shell 設定、符號連結（三層內）與 compose 檔（三層內），系統的排程、服務、`/etc/fstab`，以及 Docker 容器的掛載設定。其他位置要自己確認。
+
+還原語言設定與目錄名稱。目錄在改名後被換掉或又被使用時不會還原，會列出來並回傳失敗。產生的英文語言檔會保留。
+
+```bash
+sudo bash onboard/language.sh remove
+```
+
+在管理端單獨重跑這一步
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from language --until language
+```
+
 ### mDNS
 
 `mdns` 安裝 `avahi-daemon` 和 `libnss-mdns`，並啟用 `avahi-daemon` 服務。主機用 `<hostname>.local` 互相找到對方，只在同一個網段（L2）有效。mDNS 名稱就是主機的短 hostname，不設別名。Avahi 只在實體網卡廣播：在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實體網卡>`（有 `/sys/class/net/<網卡>/device` 的網卡，依名稱排序、用逗號分隔），`docker0`、`br-*`、`veth*`、VPN 這類虛擬網卡不加入。原本已設的 `allow-interfaces` 全是實體網卡、且包含所有預設路由的網卡時保留不動。找不到實體網卡，或任何一條 IPv4、IPv6 預設路由在虛擬網卡上（例如 IP 設在 bridge 或 bond），就停止，不做任何變更。原本的限制若在 `[server]` 有多筆 `allow-interfaces`（含重複的 `[server]` 區段），視為不合規，改成只在第一個 `[server]` 寫一筆。設定有變才重啟 `avahi-daemon`；換設定檔前先寫 `/var/lib/onboard-mdns/restart-pending`，中途失敗時重跑照樣重啟。要安裝套件時先停止並遮蔽 `avahi-daemon` 的 service 與 socket，設定寫好才解除遮蔽並啟用，避免裝好的那一刻在虛擬網卡廣播；安裝失敗時 avahi 保持遮蔽，修正後重跑 `here` 即可。`here` 會解除這兩個 unit 的遮蔽（含 runtime 遮蔽），管理者原本自己設的遮蔽也一樣。
@@ -278,6 +316,7 @@ id <管理帳號>
 - 主機名稱、管理帳號(含 `AllowUsers`/`AllowGroups`/`DenyUsers`/`DenyGroups` 不會擋到它;比對和 sshd 一樣分大小寫,`帳號@位址` 會比對網段內的位址)、tailscale 已移除
 - 校時來源只有 NAS(timesyncd 會檢查實際生效的來源、備用來源、DHCP 給的來源)
 - `apthold` 確認 APT 和 snap 已[停止自動更新](#停止自動更新)，可用 `--skip apthold` 跳過
+- `language` 確認[主機語言](#主機語言)是英文，可用 `--skip language` 跳過
 - `dockergc` 確認 [Docker 空間清理](#docker-空間清理)已啟用，可用 `--skip dockergc` 跳過
 - sssd 執行中、LDAP 網域沒有離線、可登入群組和類別的設定完全相同、查得到第一個可登入群組
 - NAS 資料夾都已掛載，類別設定應該掛的資料夾沒有缺少，來源是設定的 NAS，實際掛載和 `/etc/fstab` 一致;類別不掛共用資料夾時，確認沒有共用資料夾的設定
@@ -380,6 +419,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
 | `apthold` | [停止自動更新](#停止自動更新)，保留 APT 套件清單更新 | [`apt-hold.sh`](apt-hold.sh) |
+| `language` | [主機語言](#主機語言)設成英文，中文系統目錄改成英文名稱 | [`language.sh`](language.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
