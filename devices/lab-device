@@ -810,6 +810,7 @@ def check(rows):
         record = state.get(d.name, {})
         uids = record.get("uids", [])
         print(f"{d.name} 應有 UID {uids}，上次成功同步 {record.get('last_success') or '尚未成功'}")
+        bad |= not record.get("last_success")
         attached = [n for n in devices if n.name == d.name]
         if not attached and d.name not in present:
             print("未接上")
