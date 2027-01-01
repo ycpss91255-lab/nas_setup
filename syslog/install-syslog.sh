@@ -148,6 +148,12 @@ if (\$syslogfacility-text == "auth" or \$syslogfacility-text == "authpriv" or \$
    and not (\$programname == "kernel" and \$msg contains "ACPI" and \$msg contains "AE_ALREADY_EXISTS")
    and not (\$programname == "kernel" and ltrim(\$msg) == "")
    and not ((\$programname == "sshd" or \$programname == "sshd-session") and \$msg contains "connect_to " and \$msg contains "unknown host")
+   and not (\$syslogseverity >= 5 and (\$programname == "sshd" or \$programname == "sshd-session")
+        and re_match(\$msg, "^ ?(pam_unix[(]sshd:session[)]: session opened for user |Disconnected from user .* port [0-9]+\\\$|Received disconnect from [^ ]+ port [0-9]+:11: disconnected by user\\\$)"))
+   and not (\$syslogseverity >= 5 and \$programname == "systemd-logind"
+        and re_match(\$msg, "^ ?(New session [^ ]+ of user |Session [^ ]+ logged out[.] Waiting for processes to exit[.]|Removed session )"))
+   and not (\$syslogseverity >= 4 and \$programname == "kernel"
+        and re_match(\$msg, "^ ?(message repeated [0-9]+ times: . )?overlayfs: fs on '.*' does not support file handles, falling back to xino=off"))
    and not (\$syslogseverity >= 4 and (
         (\$programname == "systemd-xdg-autostart-generator" and (\$msg contains "Assignment outside of section" or \$msg contains "is marked executable"))
         or ((\$programname == "pipewire" or \$programname == "pipewire-media-session") and (\$msg contains "mod.rt" or \$msg contains "RTKit"))

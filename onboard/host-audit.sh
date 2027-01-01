@@ -181,6 +181,37 @@ CONF
            queue.type="LinkedList" queue.filename="nas-crit-change"
            queue.saveOnShutdown="on" action.resumeRetryCount="-1")
 }
+if ($programname == "audispd" or $programname == "audisp-syslog") and re_match($msg, "^ ?type=(SYSCALL|CWD|PATH|PROCTITLE) ") then {
+    if (re_match($msg, "^ ?type=SYSCALL ")) then {
+        set $/nas_audit_skip = "no";
+        if (not re_match($msg, " (exe|subj|key)=.* exe=")
+            and (re_match($msg, " exe=\"?/usr/bin/dpkg\"? (subj=[^ ]+ )?key=\"?(etc|systemd)-change\"? ?\$")
+                or re_match($msg, " exe=\"?(/usr/lib/openssh/sshd-session|/usr/sbin/sshd)\"? (subj=[^ ]+ )?key=[(]null[)] ?\$")
+                or (re_match($msg, " exe=\"?/[^ ]*/(xtables-nft-multi|xtables-legacy-multi|nft|dockerd)\"? subj=(rootlesskit|runc) key=[(]null[)] ?\$")
+                    and not re_match($msg, " (uid|euid|suid|fsuid)=(root|0|unset) ")))) then {
+            set $/nas_audit_skip = "yes";
+        }
+    }
+    if ($/nas_audit_skip == "yes") then {
+        if (re_match($msg, "^ ?type=PROCTITLE ")) then {
+            set $/nas_audit_skip = "no";
+        }
+        stop
+    }
+}
+module(load="imfile")
+template(name="nas-package" type="string" string="<86>%TIMESTAMP:::date-rfc3339% %HOSTNAME% %syslogtag% %msg%")
+input(type="imfile" File="/var/log/dpkg.log" Tag="dpkg:" ruleset="nas-package" freshStartTail="on")
+input(type="imfile" File="/var/log/apt/history.log" Tag="apt:" ruleset="nas-package" freshStartTail="on")
+CONF
+    cat <<CONF
+ruleset(name="nas-package") {
+    if (re_match(\$msg, "^([0-9-]+ [0-9:]+ (install|upgrade|remove|purge) |(Commandline|Requested-By): )")) then {
+        action(type="omfwd" $destination protocol="tcp" template="nas-package"
+               queue.type="LinkedList" queue.filename="nas-package"
+               queue.saveOnShutdown="on" action.resumeRetryCount="-1")
+    }
+}
 CONF
     printf '%s\n' "$STOP_LINE"
 }

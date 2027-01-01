@@ -479,7 +479,6 @@ $second
 EOF
     cat > "$T/rsyslog.conf" <<EOF
 global(workDirectory="$T")
-module(load="imfile")
 module(load="imtcp")
 template(name="wire" type="string" string="%rawmsg%\\n")
 template(name="original" type="string" string="%msg%\\n")
@@ -487,8 +486,8 @@ ruleset(name="nas") {
     action(type="omfile" file="$T/alerts" template="wire")
 }
 input(type="imtcp" address="127.0.0.1" port="16514" ruleset="nas")
-input(type="imfile" File="$T/input" Tag="$tag:" Facility="authpriv" Severity="info")
 include(file="$filter")
+input(type="imfile" File="$T/input" Tag="$tag:" Facility="authpriv" Severity="info")
 if (\$programname == "$tag" and \$syslogseverity == 6) then {
     action(type="omfile" file="$T/info" template="original")
 }
