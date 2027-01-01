@@ -22,7 +22,7 @@ echo "uid=$(id -u) host=${DOCKER_HOST:-} config=${DOCKER_CONFIG:+set} $*" >> /tm
 [ ! -e /tmp/docker-gc-fail ] || [[ "${DOCKER_HOST:-}" != *"$(cat /tmp/docker-gc-fail)"* ]] || exit 1
 case "$1 $2" in
     "info "*) echo "${DOCKER_HOST##*/user/}" | grep -q ^4002 && echo /srv || echo /var/lib
-              if [ -e /tmp/docker-gc-evil ] && mkdir -p "$DOCKER_CONFIG/cli-plugins" 2>/dev/null; then
+              if [ -e /tmp/docker-gc-evil ] && [ "$(id -u)" != 0 ] && mkdir -p "$DOCKER_CONFIG/cli-plugins" 2>/dev/null; then
                   printf '#!/bin/bash\n: > /tmp/docker-gc-ran\n' > "$DOCKER_CONFIG/cli-plugins/docker-buildx"
                   chmod 755 "$DOCKER_CONFIG/cli-plugins/docker-buildx"
               fi

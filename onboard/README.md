@@ -762,10 +762,12 @@ sudo bash onboard/docker-gc.sh run
 sudo bash onboard/docker-gc.sh remove
 ```
 
-`here` 也把上限寫進系統 Docker 的 `/etc/docker/daemon.json`，保留原有內容，並在旁邊留 `daemon.json.bak-<時間>`。腳本不重啟 Docker，因為重啟會停掉執行中的容器，所以這份設定要等下次 Docker 啟動才生效。定期清理不用等重啟。
+`here` 也把上限寫進系統 Docker 的 `/etc/docker/daemon.json`，只改 `builder.gc`，保留其他內容，並在旁邊留 `daemon.json.bak-<時間>`。腳本不重啟 Docker，因為重啟會停掉執行中的容器，所以這份設定要等下次 Docker 啟動才生效。定期清理不用等重啟。
 
 **限制**
 
+- 「建立超過 7 天」看映像裡記錄的建立時間。重建時全部用到快取，或建置時固定了時間，今天做出來的也可能算舊的。要留的映像請加名稱。
+- 刪除前會再確認一次沒有名稱。若剛好在刪除的同一瞬間才加上名稱，仍可能被刪。
 - 沒在執行的 rootless Docker 不會清，等使用者下次啟動後才清。
 - 用 `docker-container` 這類 builder 建置時，快取放在 volume 裡，不會清。
 

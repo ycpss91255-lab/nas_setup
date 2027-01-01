@@ -39,6 +39,7 @@ Description=Limit Docker build cache and remove old unnamed images
 [Service]
 Type=oneshot
 ExecStart=$BIN run
+TimeoutStartSec=2h
 Nice=19
 IOSchedulingClass=idle
 CONF
@@ -135,24 +136,28 @@ here() {
     log "每 6 小時清理一次，建置快取上限 $MAX，磁碟最低可用 $FREE"
 }
 
-as_owner() {
-    timeout 1800 setpriv --reuid "$1" --regid "$2" --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME="$3" DOCKER_CONFIG="$3" DOCKER_HOST="unix://$4" "$DOCKER" "${@:5}"
+ask() {
+    local limit="$1" uid="$2" gid="$3" sock="$4"; shift 4
+    setsid -w timeout -k 5 "$limit" setpriv --reuid "$uid" --regid "$gid" --clear-groups \
+        env -i PATH=/usr/bin:/bin HOME="$WORK/config" DOCKER_CONFIG="$WORK/config" BUILDX_CONFIG="$WORK/$uid" \
+        DOCKER_HOST="unix://$sock" "$DOCKER" "$@" </dev/null >"$WORK/out" 2>"$WORK/err"
 }
 
 clean_one() {
-    local uid="$1" gid="$2" sock="$3" home="$WORK/$1" root out images repo id n=0
-    install -d -m 700 -o "$uid" -g "$gid" "$home"
-    root="$(as_owner "$uid" "$gid" "$home" "$sock" info -f '{{.DockerRootDir}}')" && limits "$root" || return 1
-    out="$(as_owner "$uid" "$gid" "$home" "$sock" buildx prune --builder default -af \
-        --max-used-space "$MAX" --min-free-space "$FREE" --reserved-space "$RESERVED")" || return 1
-    images="$(as_owner "$uid" "$gid" "$home" "$sock" image ls --no-trunc --filter dangling=true --filter until=168h \
-        --format '{{.Repository}} {{.ID}}')" || return 1
+    local uid="$1" gid="$2" sock="$3" cache images repo id n=0
+    install -d -m 700 -o "$uid" -g "$gid" "$WORK/$uid" || return 1
+    ask 60 "$@" info -f '{{.DockerRootDir}}' && limits "$(head -n 1 "$WORK/out")" || return 1
+    ask 1800 "$@" buildx prune --builder default -af \
+        --max-used-space "$MAX" --min-free-space "$FREE" --reserved-space "$RESERVED" || return 1
+    cache="$(tail -n 1 "$WORK/out" | tr -s '[:space:]' ' ')"
+    ask 300 "$@" image ls --no-trunc --filter dangling=true --filter until=168h --format '{{.Repository}} {{.ID}}' || return 1
+    images="$(cat "$WORK/out")"
     while read -r repo id; do
         [ "$repo" = '<none>' ] || continue
-        if as_owner "$uid" "$gid" "$home" "$sock" image rm "$id" >/dev/null 2>&1 </dev/null; then n=$(( n + 1 )); fi
+        ask 60 "$@" image inspect -f '{{join .RepoTags " "}}' "$id" && [ -z "$(tr -d '[:space:]' < "$WORK/out")" ] || continue
+        if ask 300 "$@" image rm "$id"; then n=$(( n + 1 )); fi
     done <<< "$images"
-    log "$sock 建置快取 $(tail -n 1 <<< "$out" | tr -s '[:space:]' ' ')，沒有名稱的映像刪除 $n 個"
+    log "$sock 建置快取 ${cache}，沒有名稱的映像刪除 $n 個"
 }
 
 run_all() {
@@ -160,7 +165,10 @@ run_all() {
     [ -x "$DOCKER" ] || return 0
     WORK="$(mktemp -d)"
     chmod 711 "$WORK"
-    clean_one 0 0 /run/docker.sock || echo "<4>系統 Docker 清理失敗"
+    install -d -m 755 "$WORK/config"
+    if systemctl is-active -q docker.service; then
+        clean_one 0 0 /run/docker.sock || echo "<4>系統 Docker 清理失敗"
+    fi
     for sock in /run/user/*/docker.sock; do
         [ -S "$sock" ] || continue
         uid="${sock#/run/user/}"; uid="${uid%/docker.sock}"
