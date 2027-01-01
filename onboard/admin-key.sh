@@ -10,7 +10,9 @@ usage() {
   bash admin-key.sh rotate --host HOST --user NAME --old-key 私鑰 --new-key 私鑰 [--new-pub 公鑰] [連線選項] [--dry-run]
   bash admin-key.sh check  --host HOST --user NAME --key 私鑰 [--expect 公鑰]... [連線選項]
 
-  --host HOST        目標機器(IP 或 ssh 的主機名稱)
+  --host HOST        目標機器(IP 或 ssh 的主機名稱);多台用逗號分隔,或重複給
+  --hosts-file FILE  主機清單,每行「名稱 [SSH 目標]」,可和 --host 一起用
+  --jobs N           多台時同時處理的上限,1 到 50,預設 5
   --user NAME        管理帳號名稱
   --old-key 私鑰     現在能登入的 key(旁邊要有同名的 .pub)
   --new-key 私鑰     要換上的 key
@@ -26,6 +28,7 @@ usage() {
 登入一律用 BatchMode=yes、IdentitiesOnly=yes,不共用 ControlMaster 連線;~/.ssh/config 的主機設定
 (HostName、Port、ProxyJump 等)照用。每次連線都從 ssh -v 確認最後認證成功的是指定那把 key 的指紋,
 用到設定檔裡其他 key 時視為失敗。
+多台 rotate 先換一台,確認新 key 能登入後才同時換其他台(最多一半);有一台失敗就不再開始下一台。
 有密碼保護的 key 要先 ssh-add 到 ssh-agent。
 TXT
     exit "${1:-1}"
@@ -34,13 +37,28 @@ TXT
 die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 
-HOST=""; USER_NAME=""; OLD_KEY=""; NEW_KEY=""; NEW_PUB=""; KEY=""; PORT=""; DRY=0
-SSH_OPTS=(); EXPECT=()
+HOST=""; USER_NAME=""; OLD_KEY=""; NEW_KEY=""; NEW_PUB=""; KEY=""; PORT=""; DRY=0; JOBS=5; MULTI=0; LOST=0
+SSH_OPTS=(); EXPECT=(); HOST_ARGS=(); ARGS=("$@")
+
+pick_hosts() {
+    [ ${#HOST_ARGS[@]} -gt 0 ] || return 0
+    if [ ${#HOST_ARGS[@]} -eq 1 ] && [[ "${HOST_ARGS[0]}" != *,* && "${HOST_ARGS[0]}" != file:* ]]; then
+        HOST="${HOST_ARGS[0]}"
+        return 0
+    fi
+    MH_NAME=admin-key
+    . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
+    add_hosts "${HOST_ARGS[@]}" || exit 1
+    HOST="${MH_TARGET[${MH_HOSTS[0]}]}"
+    [ ${#MH_HOSTS[@]} -eq 1 ] || MULTI=1
+}
 
 parse() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --host)       HOST="${2:?}"; shift 2 ;;
+            --host)       HOST_ARGS+=("${2:?}"); shift 2 ;;
+            --hosts-file) HOST_ARGS+=("file:${2:?}"); shift 2 ;;
+            --jobs)       JOBS="${2:?}"; shift 2 ;;
             --user)       USER_NAME="${2:?}"; shift 2 ;;
             --old-key)    OLD_KEY="${2:?}"; shift 2 ;;
             --new-key)    NEW_KEY="${2:?}"; shift 2 ;;
@@ -54,6 +72,7 @@ parse() {
             *)            die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    pick_hosts
     [ -n "$HOST" ] || die "缺少 --host"
     [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user 不合規則:${USER_NAME:-<空白>}"
     [ -z "$PORT" ] || [[ "$PORT" =~ ^[0-9]+$ ]] || die "--port 要是數字"
@@ -96,7 +115,13 @@ login_ok() {
     ssh_base "$key"
     errf="$(mktemp)"
     "${BASE[@]}" -n -v "${USER_NAME}@${HOST}" true >/dev/null 2> "$errf" || rc=$?
-    used="$(used_fp "$errf")"; rm -f "$errf"
+    used="$(used_fp "$errf")"
+    LOST=0
+    if [ "$rc" -eq 255 ] && ! grep -Eq 'Permission denied|Too many authentication failures' "$errf"; then
+        LOST=1
+        SSH_MSG="$(grep -v '^debug' "$errf" | tail -1)" || true
+    fi
+    rm -f "$errf"
     [ "$rc" -eq 0 ] && [ "$used" = "$want" ]
 }
 
@@ -143,6 +168,7 @@ rotate() {
             list_fps "$NEW_KEY" "$nfp"
             return 0
         fi
+        if [ "$MULTI$LOST" = 11 ]; then echo "錯誤:連不上 ${HOST},沒有修改:${SSH_MSG}" >&2; exit 69; fi
         die "舊 key(${ofp})登入不了 ${USER_NAME}@${HOST},沒有修改"
     fi
     log "目前的 authorized_keys:"; list_fps "$OLD_KEY" "$ofp" | sed 's/^/    /'
@@ -192,10 +218,28 @@ check() {
     echo "authorized_keys 只有指定的 ${#EXPECT[@]} 把 key"
 }
 
+run_one() {
+    HOST="${MH_TARGET[$1]}"
+    export TMPDIR="$MH_LOG_DIR"
+    "$cmd" 2>&1 | tee -- "$MH_OUT"
+}
+
+run_all() {
+    local rc=0 opts=(--jobs "$JOBS")
+    if [ "$MULTI" -eq 0 ]; then "$cmd"; return; fi
+    if [ "$cmd" = rotate ] && [ "$DRY" -eq 0 ]; then opts+=(--disruptive); fi
+    mh_run "${opts[@]}" -- run_one "${MH_HOSTS[@]}" || rc=$?
+    [ "$rc" -ne 2 ] || exit 1
+    show_hosts
+    mh_summary
+    retry_hosts --hosts-file "${ARGS[@]}"
+    exit "$rc"
+}
+
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 case "$cmd" in
-    rotate) parse "$@"; rotate ;;
-    check)  parse "$@"; check ;;
+    rotate) parse "$@"; run_all ;;
+    check)  parse "$@"; run_all ;;
     -h|--help|help) usage 0 ;;
     *) usage ;;
 esac

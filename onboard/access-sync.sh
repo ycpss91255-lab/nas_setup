@@ -14,6 +14,8 @@ usage() {
   --csv FILE           主機權限表(Notion 匯出的 CSV,格式見 README)
   --roles FILE         角色對照檔:角色=LDAP 群組(格式見 access-roles.conf.example)
   --hosts LIST         只處理這些主機(逗號分隔,要在 CSV 裡);apply 一定要給
+  --hosts-file FILE    主機清單,每行「主機 [SSH 目標]」,可和 --hosts 一起用
+  --jobs N             同時處理的主機數上限,1 到 50,預設 5
   --dry-run            (apply)只列出會改的內容
   --login USER         登入帳號,預設由 ssh 設定決定
   --identity KEY       ssh 私鑰
@@ -27,6 +29,7 @@ usage() {
 desired 印出 CSV 換算後每台的「登入群組、sudo 群組、保留本機帳號」,不連線。
 check 只讀;apply 只修正 sssd 的 simple_allow_groups 與 sudoers.d/90-ldap-groups,
 其他偏差(sshd、其他 sudoers、本機帳號)只列出,要手動處理。
+兩台以上同時處理。apply 先做一台,通過後再同時做其他台(最多一半);有一台修改失敗就不再開始下一台。
 import 檢查 Notion 匯出檔(不能有密碼類欄位、原本納管的主機不能少)後覆蓋 --into,不連線。
 
 結束碼:
@@ -44,7 +47,9 @@ DIR="$(dirname "$SELF")"
 HOST_SCRIPT="$DIR/access-sync-host.sh"
 MARK="ACCESS-SYNC-SCRIPT"
 MODE=""; CSV=""; ROLES=""; HOSTS=""; INTO=""; REMOVED=""; DRY=0; LOGIN=""; IDENT=""; PWFILE=""; EXTRA=(); WAIT=300; ADMIN=""
+HOSTS_FILE=""; JOBS=5; ARGS=("$@")
 WORK=""
+declare -A TARGET=()
 declare -A WANT_ALLOW=() WANT_SUDO=() WANT_KEEP=() KNOWN_MATCH=()
 ORDER=()
 
@@ -64,6 +69,8 @@ parse() {
             --csv)          CSV="${2:?}"; shift 2 ;;
             --roles)        ROLES="${2:?}"; shift 2 ;;
             --hosts)        HOSTS="${2:?}"; shift 2 ;;
+            --hosts-file)   HOSTS_FILE="${2:?}"; shift 2 ;;
+            --jobs)         JOBS="${2:?}"; shift 2 ;;
             --dry-run)      DRY=1; shift ;;
             --login)        LOGIN="${2:?}"; shift 2 ;;
             --identity)     IDENT="${2:?}"; shift 2 ;;
@@ -84,14 +91,21 @@ parse() {
         [ -n "$(head -n1 "$PWFILE")" ] || die "--sudo-pw-file 第一行是空的"
         case "$(stat -c %a "$PWFILE")" in 600|400) ;; *) die "--sudo-pw-file 的權限要是 600" ;; esac
     fi
-    [ "$MODE" != apply ] || [ -n "$HOSTS" ] || die "apply 一定要用 --hosts 指定主機"
+    [ "$MODE" != apply ] || [ -n "$HOSTS$HOSTS_FILE" ] || die "apply 一定要用 --hosts 或 --hosts-file 指定主機"
     [ "$MODE" != import ] || [ -n "$INTO" ] || die "import 一定要用 --into 指定要覆蓋的表"
     [ "$MODE" = import ] || [ -z "$INTO$REMOVED" ] || die "--into、--allow-removed 只用在 import"
+    [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"
     [[ "$WAIT" =~ ^[0-9]+$ ]] || die "--rollback-after 要是秒數"
     local o
     for o in "${EXTRA[@]}"; do
         [[ "${o,,}" != control* && "${o,,}" != requesttty* && "${o,,}" != batchmode* ]] || die "--ssh-opt 不能改 ${o%%=*}(工具自己控制)"
     done
+}
+
+load_multi() {
+    ! declare -F mh_run >/dev/null || return 0
+    MH_NAME=access-sync
+    . "$DIR/multi.sh"
 }
 
 load_desired() {
@@ -103,9 +117,15 @@ load_desired() {
         if [ "$h" = "#SSHD_MATCH" ]; then KNOWN_MATCH[${a,,}]+="${s}"$'\n'; continue; fi
         WANT_ALLOW[$h]="$a"; WANT_SUDO[$h]="$s"; WANT_KEEP[$h]="$k"; ORDER+=("$h")
     done <<< "$out"
-    if [ -n "$HOSTS" ]; then
+    if [ -n "$HOSTS$HOSTS_FILE" ]; then
         local sel=() x
         IFS=',' read -ra _hs <<< "$HOSTS"
+        if [ -n "$HOSTS_FILE" ]; then
+            load_multi
+            mh_hosts_file "$HOSTS_FILE" || exit 1
+            for x in "${MH_HOSTS[@]}"; do TARGET[$x]="${MH_TARGET[$x]}"; done
+            _hs+=("${MH_HOSTS[@]}")
+        fi
         for x in "${_hs[@]}"; do
             [ -n "$x" ] || continue
             [ -n "${WANT_ALLOW[$x]+x}" ] || die "--hosts 的 ${x} 不在 CSV 裡(或「納管」是 No)"
@@ -140,14 +160,14 @@ remote() {
     cmd="$(sudo_prefix)bash -c 'IFS= read -r m; [ \"\$m\" = ${MARK} ] || { echo 錯誤:sudo 沒有讀走密碼,不執行 >&2; exit 97; }; s=\"\$(cat)\"; eval \"\$s\"' access-sync-host $(printf '%q ' "$@")"
     [ "$1" != collect ] || cmd+=' "${SSH_CONNECTION%% *}"'
     { if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then printf '%s\n' "$(head -n1 "$PWFILE")"; fi
-      echo "$MARK"; cat "$HOST_SCRIPT"; } | ssh "${o[@]}" "$host" "$cmd"
+      echo "$MARK"; cat "$HOST_SCRIPT"; } | ssh "${o[@]}" "${TARGET[$host]:-$host}" "$cmd"
 }
 
 verify_login() {
     local host="$1" o=(-o ControlMaster=no -o ControlPath=none)
     mapfile -t -O 4 o < <(ssh_opts)
-    if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then printf '%s\n' "$(head -n1 "$PWFILE")" | ssh "${o[@]}" "$host" "$(sudo_prefix)true" >/dev/null 2>&1
-    else ssh "${o[@]}" "$host" "$(sudo_prefix)true" < /dev/null >/dev/null 2>&1; fi
+    if [ -n "$PWFILE" ] && [ "${LOGIN:-}" != root ]; then printf '%s\n' "$(head -n1 "$PWFILE")" | ssh "${o[@]}" "${TARGET[$host]:-$host}" "$(sudo_prefix)true" >/dev/null 2>&1
+    else ssh "${o[@]}" "${TARGET[$host]:-$host}" "$(sudo_prefix)true" < /dev/null >/dev/null 2>&1; fi
 }
 
 declare -A L=()
@@ -182,7 +202,7 @@ parse_live() {
     [ "$begin" -eq 1 ] && [ "$end" -eq 1 ]
 }
 
-FIX=(); MANUAL=(); KNOWN=(); SET_ALLOW=0; SET_SUDO=0; LIVE_SUDO=""
+FIX=(); MANUAL=(); KNOWN=(); SET_ALLOW=0; SET_SUDO=0; LIVE_SUDO=""; COLLECT_RC=0
 
 compare() {
     local h="$1" want_a="${WANT_ALLOW[$1]}" want_s="${WANT_SUDO[$1]}" keep="${WANT_KEEP[$1]}"
@@ -287,9 +307,81 @@ report() {
 }
 
 collect_host() {
-    local h="$1" ctl="${2:-}" out
-    out="$(remote "$h" "$ctl" collect 2>"$WORK/err")" || { echo "  連不上或收集失敗:$(tail -1 "$WORK/err")"; return 1; }
-    parse_live "$out" || { echo "  收集結果不完整:$(tail -1 "$WORK/err")"; return 1; }
+    local h="$1" ctl="${2:-}" out err="$WORK/err-$1"
+    COLLECT_RC=0
+    out="$(remote "$h" "$ctl" collect 2>"$err")" || COLLECT_RC=$?
+    if [ "$COLLECT_RC" -ne 0 ]; then
+        if [ "$COLLECT_RC" -eq 1 ] && [ -n "$PWFILE" ] && [[ "$out" != *ACCESS:* ]]; then COLLECT_RC=77; fi
+        echo "  連不上或收集失敗:$(tail -1 "$err")"
+        return 1
+    fi
+    parse_live "$out" || { echo "  收集結果不完整:$(tail -1 "$err")"; return 1; }
+}
+
+multi_rc() {
+    if [ "$1" -eq 3 ]; then
+        case "$COLLECT_RC" in 255) return 69 ;; 77) return 77 ;; esac
+    fi
+    return "$1"
+}
+
+check_one() {
+    local rc=0
+    collect_host "$1" || rc=3
+    if [ "$rc" -eq 0 ]; then
+        compare "$1"; report
+        [ ${#FIX[@]} -eq 0 ] && [ ${#MANUAL[@]} -eq 0 ] || rc=2
+    fi
+    multi_rc "$rc"
+}
+
+apply_one() {
+    local rc=0
+    apply_host "$1" || rc=$?
+    multi_rc "$rc"
+}
+
+run_one() { "${MODE}_one" "$1" 2>&1 | tee -- "$MH_OUT"; }
+
+multi_main() {
+    local h rc=0 worst=0 opts=(--jobs "$JOBS" --ok-codes 0,2)
+    load_multi
+    MH_TARGET=()
+    for h in "${ORDER[@]}"; do MH_TARGET["$h"]="${TARGET[$h]:-$h}"; done
+    if [ "$MODE" = apply ] && [ "$DRY" -eq 0 ]; then opts+=(--disruptive); fi
+    if [ -n "$PWFILE" ] && [ "$LOGIN" != root ]; then
+        local o
+        mapfile -t o < <(ssh_opts)
+        check_sudo_password "$(head -n1 "$PWFILE")" ssh -o ControlMaster=no -o ControlPath=none "${o[@]}" -- "${ORDER[@]}" || rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then mh_run "${opts[@]}" -- run_one "${ORDER[@]}" || rc=$?; fi
+    for h in "${ORDER[@]}"; do
+        [ -n "${MH_STATE[$h]:-}" ] || continue
+        echo "== ${h}"
+        case "${MH_STATE[$h]}" in
+            skipped)     echo "  沒有處理" ;;
+            unreachable) [ -s "$(mh_out "$h")" ] && cat -- "$(mh_out "$h")" || echo "  連不上" ;;
+            auth)        echo "  sudo 密碼錯誤或沒有 sudo 權限,其他還沒開始的主機都沒有處理" ;;
+            stopped)
+                cat -- "$(mh_out "$h")"
+                if [ "$MODE" = apply ] && [ "$DRY" -eq 0 ]; then
+                    if [ "$WAIT" -gt 0 ]; then echo "  被中斷:已經修改但還沒確認的內容會在 ${WAIT} 秒內自動還原,請之後用 check 確認"
+                    else echo "  被中斷:沒有排定自動還原,請用 check 確認目前的內容"; fi
+                fi ;;
+            *)           cat -- "$(mh_out "$h")" ;;
+        esac
+        case "${MH_STATE[$h]}:${MH_RC[$h]}" in
+            ok:0) ;;
+            ok:2) [ "$worst" -ne 0 ] || worst=2 ;;
+            fail:1) worst=1 ;;
+            *) [ "$worst" -eq 1 ] || worst=3 ;;
+        esac
+    done
+    mh_summary >&2
+    retry_hosts --hosts-file "${ARGS[@]}" >&2
+    [ "$rc" -lt 128 ] || exit "$rc"
+    if [ "$worst" -eq 0 ] && [ "$rc" -ne 0 ]; then worst=1; fi
+    exit "$worst"
 }
 
 check_main() {
@@ -406,4 +498,5 @@ if [ "$MODE" = desired ]; then
 fi
 command -v ssh >/dev/null 2>&1 || die "找不到 ssh"
 WORK="$(mktemp -d)"; chmod 700 "$WORK"
+[ ${#ORDER[@]} -eq 1 ] || multi_main
 if [ "$MODE" = check ]; then check_main; else apply_main; fi
