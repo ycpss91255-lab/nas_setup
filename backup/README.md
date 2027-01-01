@@ -1,12 +1,13 @@
 # NAS 備份複製到 USB(加密)
 
-NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup Sync 3(HBS3)加密備份到 USB 硬碟。備份可以在一般電腦上用 QNAP 官方的 QuDedup Extract Tool 還原，不需要 NAS。
+NAS 的系統設定與重要資料每天用 NAS 內建的 Hybrid Backup Sync 3(HBS3)加密備份到 USB 硬碟，目標是 NAS 壞掉時能重建整個系統。備份可以在一般電腦上用 QNAP 官方的 QuDedup Extract Tool 還原，不需要 NAS。
 
 原本的自建加密腳本 `nas-backup-to-usb.sh` 與部署它的 root 排程工具已經移除。USB 上它留下的舊備份還在，還原方法見[舊的加密備份](#舊的加密備份已停用)。
 
 ## 目錄
 
 - [HBS3 備份工作](#hbs3-備份工作)
+  - [備份範圍](#備份範圍)
   - [工作設定](#工作設定)
   - [失敗通知](#失敗通知)
   - [加密密碼](#加密密碼)
@@ -28,6 +29,21 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
 
 ## HBS3 備份工作
 
+### 備份範圍
+
+- **有備份**:`nas-backup`(NAS 系統設定、LDAP、憑證與密碼檔)，以及 `Container` 底下各服務的設定、密碼和憑證。
+- **不備份**:使用者家目錄、共用資料夾裡的資料、Syslog 內容、Zabbix 資料庫(歷史監控資料)。
+- 名為 `state` 的資料夾會被篩選條件略過，重建後服務會重新產生。歡迎信服務第一次同步時，會把現有帳號都當成已通知，不會重寄。
+- `Container` 以外的程式由各自的部署腳本重新安裝。
+
+新增或搬移服務後，在管理電腦檢查有沒有漏掉。只讀取 NAS,不會變更設定:
+
+```sh
+bash backup/check-scope.sh --nas <NAS 的 SSH 目標>
+```
+
+顯示`沒有備份 <容器>：<路徑>`時，到 HBS3 → 備份與還原 → 工作 → 編輯，把那個資料夾加進來源。不要另開新工作。
+
 ### 工作設定
 
 在 NAS 網頁開「HBS 3 混合型備份與同步中心」→ 備份與還原 → 建立 → 新增備份工作。第一次開 HBS3 要先同意它的條款。
@@ -35,19 +51,19 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
 | 項目 | 設定 |
 |---|---|
 | 工作名稱 | `nas-backup-to-usb` |
-| 來源 | 本機 NAS 的 `nas-backup`，以及 `Container` 底下的 `container-station-data/application`、`dns`、`log-forwarder`、`monitor/zabbix`、`wifi-radius` |
+| 來源 | 本機 NAS 的 `nas-backup`，以及 `Container` 底下的 `container-station-data/application`、`dns`、`log-forwarder`、`login-watch`、`monitor/zabbix`、`monitor/zabbix-https`、`syslog-watch`、`welcome-mail`、`wifi-radius` |
 | 目的地 | 本機 NAS → USB 硬碟的共用資料夾 → 新建資料夾 `hbs3-backup`(實際存成 `hbs3-backup/nas-backup-to-usb.qdff/`) |
 | 排程 | 每天 02:30 |
 | 版本管理 | 智慧型版本控制：每小時 0、每日 7、每週 4、每月 0(「套用前保留版本數」用預設 10) |
 | QuDedup | 開啟(還原時要用 QuDedup Extract Tool,見下面) |
 | 用戶端加密 | 開啟，密碼見[加密密碼](#加密密碼) |
 | 篩選條件 | 隱藏檔案(例如 `.env`)要能備份到 |
-| 快照 | 預設開啟(備份前先對來源拍快照，備份過程中檔案變動不影響這次備份) |
+| 篩選排除的名稱 | `backup-2026*`、`*.bak-*`、`state` |
+| 快照 | 目前關閉 |
 | 規則 → 選項 → 通知觸發條件 | 勾「當工作失敗時」 |
 
 - 建立時勾「立即備份」跑第一次，確認狀態是「成功」。
 - 容器的密碼放在 `.env` 這類隱藏檔(名稱以 `.` 開頭),篩選條件不能排除隱藏檔。2026-12-31 還原當天的備份,確認 `.env` 有備份到。
-- `welcome-mail` 容器資料夾還沒有加進來源。加入以前,NAS 壞掉時這個服務要重新設定。
 
 ### 失敗通知
 
@@ -174,7 +190,7 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 2. 還原 LDAP 資料庫，步驟見 [ldap/WORKFLOW](../ldap/WORKFLOW.md)。帳號恢復後，其他服務才能登入。
 3. 重新安裝 App。清單在還原出來的 `nas-backup/qpkg-list-*.txt`。
 4. 把 `Container/` 底下各服務的設定放回 `/share/Container/`,私鑰和密碼檔的權限重設成 600。
-5. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `log-forwarder` → `welcome-mail`。最後一個目前沒有備份設定，要重新設定。
+5. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `zabbix-https` → `log-forwarder` → `syslog-watch` → `login-watch` → `welcome-mail`。
 6. 重新建立 HBS3 備份工作。
 7. 確認 DNS 查得到名稱、Wi-Fi 能登入、節點能用 LDAP 帳號登入、監控收得到資料。
 
@@ -216,7 +232,7 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 - `備份後新增 N`:備份之後才建立的，屬於正常。
 - `超過 8 天`:LDAP 或系統設定的每週備份停了，或還原時選到舊的版本。
 - 系統設定檔只檢查檔案在不在和日期，不會檢查內容。
-- 目前 `welcome-mail` 還沒加進備份來源，所以會列出這一項並顯示`演練不通過`。加進來源以後才會通過。
+- 2027-01-01 15:57 以前的備份沒有 `welcome-mail`、`monitor/zabbix-https`、`syslog-watch`、`login-watch`，會列出缺少的項目並顯示`演練不通過`。
 
 ### 演練紀錄
 

@@ -5,7 +5,7 @@ setup() {
     mkdir -p "$TMP/bin"
     printf '/%s\n' 'dns /share/Container/dns' 'welcome-mail /share/Container/welcome-mail/state' \
         'zabbix-https /share/Container/monitor/zabbix-https/certs' 'zabbix-db /share/monitor-data/zabbix/postgres' > "$TMP/mounts"
-    printf '%s\n' '{"name":"job","backup":{"source":["nas-backup","Container/dns","Container/welcome-mail","Container/monitor/zabbix-https"]},"encrypt":{"enable":true}}' > "$TMP/jobs"
+    printf '%s\n' '{"name":"job","backup.source":["nas-backup","Container/dns","Container/welcome-mail","Container/monitor/zabbix-https"],"encrypt.enable":true}' > "$TMP/jobs"
     cat > "$TMP/bin/ssh" <<EOF
 #!/bin/bash
 [ ! -e "$TMP/ssh.fail" ] || exit 255
