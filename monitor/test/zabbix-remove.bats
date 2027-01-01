@@ -256,3 +256,50 @@ assert d['state']==d['initial']"
     q "assert d['state']==dict(d['initial'],trigger=[])"
     [ ! -e "$ALERT_STATE" ]
 }
+
+@test "alert remove 保留管理者新增的主機介面" {
+    export FAKE_ROUNDTRIP=1
+    printf 'LAB_DNS_SERVER=192.0.2.1\nLAB_DNS_NAME=nas.example.test\nLAB_DNS_EXPECT=192.0.2.2\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"host":[{"hostid":"7","host":"Lab DNS","description":"old","hostgroups":[],"parentTemplates":[],"interfaces":[],
+       "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[]}]}'
+    export FAKE_EDIT='{"host":{"7":{"interfaces":[{"interfaceid":"90","type":"2","main":"1","useip":"1","ip":"192.0.2.9","dns":"",
+      "port":"161","details":{"version":"2","community":"public"}}]}}}'
+    run_script alert dns
+    q "import os
+assert len(d['applied']['host'][0]['interfaces'])==1
+expected=d['initial']
+expected['host'][0]['interfaces'].extend(json.loads(os.environ['FAKE_EDIT'])['host']['7']['interfaces'])
+assert d['state']==expected, d['state']['host']"
+}
+
+@test "alert remove 略過已刪除的媒體類型並完成其餘還原" {
+    export FAKE_ROUNDTRIP=1
+    printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"mediatype":[{"mediatypeid":"7","name":"Email","status":"0"}],
+      "user":[{"username":"Admin","userid":"1","userdirectoryid":"0","medias":[
+        {"mediatypeid":"7","sendto":"first-admin","active":"0","severity":"63","period":"1-7,00:00-24:00"}]}]}'
+    export FAKE_REMOVE_ROWS='{"mediatype":["7"]}'
+    run_script alert syslog
+    [[ "$output" == *"warning: user 1"*mediatype* ]]
+    q "assert d['state']['user'][0]['medias']==[] and d['state']['mediatype']==[] and d['state']['action']==[]"
+    [ ! -e "$ALERT_STATE" ]
+}
+
+@test "alert remove 有物件還原失敗時繼續其餘還原並保留狀態檔" {
+    export FAKE_ROUNDTRIP=1 FAKE_REMOVE_FAIL=action.update
+    printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"action":[{"actionid":"9","name":"Lab mail: Average and above","status":"0","filter":{"evaltype":"0","conditions":[]}}],
+      "mediatype":[{"mediatypeid":"10","name":"Lab mail","status":"0"}]}'
+    run_script alert syslog
+    [[ "$output" == *"error: cannot restore action 9"* ]]
+    q "assert d['state']['mediatype']==d['initial']['mediatype'] and d['state']['action'][0]['status']=='1'" 1
+    [ -s "$ALERT_STATE" ]
+}
+
+@test "alert 狀態檔損壞時說明原因且零寫入" {
+    printf '{' > "$ALERT_STATE"
+    run_script alert remove
+    [[ "$output" == *"error: cannot read $ALERT_STATE"* && "$output" != *Traceback* ]]
+    q "assert not d['calls']" 1
+    [ -s "$ALERT_STATE" ]
+}

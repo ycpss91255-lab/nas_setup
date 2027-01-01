@@ -16,6 +16,7 @@ IDS = {
 counter = itertools.count(100)
 calls = []
 fail_save = False
+remove_started = False
 members = json.loads(os.environ.get("FAKE_MEMBERS", "{}"))
 existing = json.loads(os.environ.get("FAKE_DASHBOARDS", "{}"))
 seed = json.loads(os.environ.get("FAKE_OBJECTS", "{}"))
@@ -162,6 +163,43 @@ def read_trigger(row, params):
                         if h.get("hostid", h.get("templateid")) == row["hostid"]]
 
 
+def coded(message, code):
+    error = mod.ApiError(message)
+    error.code = code
+    return error
+
+
+REFERENCES = {
+    "user": (("medias", "mediatype", "mediatypeid"), ("usrgrps", "usergroup", "usrgrpid")),
+    "host": (("groups", "hostgroup", "groupid"), ("templates", "template", "templateid")),
+    "dashboard": (("users", "user", "userid"), ("userGroups", "usergroup", "usrgrpid")),
+}
+
+
+def check_references(obj, params):
+    for field, target, key in REFERENCES.get(obj, ()):
+        for entry in params.get(field, []):
+            if not any(r[key] == entry[key] for r in seed[target]):
+                raise mod.ApiError(f"{obj} {field}: object does not exist, or you have no permissions to it")
+    if obj == "host" and "interfaces" in params:
+        host = next(h for h in seed["host"] if h["hostid"] == params["hostid"])
+        known = {i["interfaceid"] for i in host.get("interfaces", [])}
+        sent = {i["interfaceid"] for i in params["interfaces"] if "interfaceid" in i}
+        if sent - known:
+            raise mod.ApiError("interface does not exist")
+        if any(i.get("interfaceid") in known - sent for i in seed["item"]):
+            raise mod.ApiError("Interface is linked to item")
+
+
+def check_delete(obj, ids):
+    for user in seed["user"]:
+        if obj == "role" and user.get("roleid") in ids:
+            raise mod.ApiError("Cannot delete assigned user role")
+        if obj == "usergroup" and user.get("userdirectoryid", "0") != "0":
+            if any(g["usrgrpid"] in ids for g in user.get("usrgrps", [])):
+                raise mod.ApiError("Cannot delete user group with provisioned users")
+
+
 def values(value):
     return value if isinstance(value, list) else [value]
 
@@ -228,6 +266,8 @@ def api(method, params):
             rows = [r for r in rows if r["userid"] in values(params["userids"])]
         if obj == "host" and "groupids" in params:
             rows = [r for r in rows if any(g["groupid"] in values(params["groupids"]) for g in r.get("hostgroups", []))]
+        if obj == "item" and not params.get("webitems"):
+            rows = [r for r in rows if r.get("type") != "9"]
         if params.get("countOutput"):
             return str(len(rows))
         rows = copy.deepcopy(rows)
@@ -256,6 +296,8 @@ def api(method, params):
                 row.pop("tags", None)
             if obj == "userdirectory":
                 row.pop("bind_password", None)
+            if obj == "user" and "selectUsrgrps" not in params:
+                row.pop("usrgrps", None)
             for macro in [row] if obj == "usermacro" else row.get("macros", []):
                 if macro.get("type") == "1":
                     macro.pop("value", None)
@@ -272,6 +314,10 @@ def api(method, params):
                     for widget in page["widgets"]:
                         widget["widgetid"] = "31"
         return rows
+    if method == "userdirectory.test":
+        if os.environ.get("FAKE_LDAP_DOWN"):
+            raise coded("Cannot bind to LDAP server.", -32602)
+        raise coded("Incorrect user name or password or account is temporarily blocked.", -32500)
     if method == "user.provision":
         for userid in params:
             user = next(u for u in seed["user"] if u["userid"] == userid)
@@ -280,7 +326,9 @@ def api(method, params):
                 raise mod.ApiError("No permissions to referred object or it does not exist!")
             groups = [g for g in directory.get("provision_groups", [])
                       if g["name"] in members.get(user["username"], [])]
-            if groups:
+            if not groups or (os.environ.get("FAKE_LDAP_DOWN") and remove_started):
+                user.update(roleid="0", usrgrps=[{"usrgrpid": settings["authentication"]["disabled_usrgrpid"]}])
+            else:
                 ids = dict.fromkeys(g["usrgrpid"] for mapping in groups for g in mapping["user_groups"])
                 user.update(roleid=groups[0]["roleid"], usrgrps=[{"usrgrpid": i} for i in ids])
         return {"userids": params}
@@ -311,10 +359,13 @@ def api(method, params):
             deleted = [(r["hostid"], "/" + r["key_"]) for r in rows if r[key] in params]
             seed["trigger"] = [t for t in seed["trigger"] if not any(
                 t["hostid"] == host and ref in t.get("expression", "") for host, ref in deleted)]
+        check_delete(obj, params)
         rows[:] = [r for r in rows if r[key] not in params]
         return {}
+    if verb == "update":
+        check_references(obj, params)
     if method == "dashboard.update":
-        refs = {"4": "item", "5": "itemprototype", "6": "graph", "7": "graphprototype"}
+        refs = {"2": "hostgroup", "3": "host", "4": "item", "5": "itemprototype", "6": "graph", "7": "graphprototype"}
         for page in params.get("pages", []):
             for widget in page["widgets"]:
                 for field in widget.get("fields", []):
@@ -340,7 +391,7 @@ def edit_objects(variable):
 
 
 def main():
-    global mod
+    global mod, remove_started
     script, output, *args = sys.argv[1:]
     sys.path.insert(0, os.path.dirname(script))
     sys.argv = [script] + args
@@ -411,6 +462,10 @@ def main():
                         fake_call("user.provision", [user["userid"]])
                 result["provisioned"] = snapshot()
             seed.update(json.loads(os.environ.get("FAKE_REPLACE", "{}")))
+            for obj, ids in json.loads(os.environ.get("FAKE_REMOVE_ROWS", "{}")).items():
+                seed[obj] = [r for r in seed[obj] if r[IDS[obj][:-1]] not in ids]
+                for host in seed["host"]:
+                    host["hostgroups"] = [g for g in host["hostgroups"] if obj != "hostgroup" or g["groupid"] not in ids]
             if os.environ.get("FAKE_JIT"):
                 directory = next(d for d in seed["userdirectory"] if d["name"] == "LDAP")
                 seed["user"].append(dict(userid="88", username="jit", userdirectoryid=directory["userdirectoryid"]))
@@ -421,6 +476,7 @@ def main():
             if os.environ.get("FAKE_REMOVE_FAIL"):
                 os.environ["FAKE_FAIL"] = os.environ["FAKE_REMOVE_FAIL"]
             sys.argv = [script, "remove"]
+            remove_started = True
         mod.main()
     except mod.ApiError as e:
         if str(e) != "injected failure":
