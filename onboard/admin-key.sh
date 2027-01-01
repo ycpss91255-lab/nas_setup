@@ -188,11 +188,11 @@ rotate() {
     fi
     if [[ -n "${CHANGING:-}" && "$CHANGING" != *" ${NAME:-} "* ]]; then die "和剛才檢查的結果不同,可能有人同時在換,沒有修改"; fi
     log "用舊 key 登入,加入新 key ${nfp}"
-    local added undo
+    local added
     if [ "$MULTI" -eq 1 ] && [[ "$before" != *"$nfp"* ]]; then
         trap '' PIPE
         printf -v undo 'undo_add %q %q %q' "$ofp" "$nbody" "$obody"
-        trap "$undo" TERM
+        trap 'eval "$undo"' TERM
     fi
     added="$(remote "$OLD_KEY" "$ofp" "$R_ADD" "$(pub_line "$NEW_PUB" | base64 -w0)" "$(date +%Y%m%d)")"
     printf '%s\n' "$added" | sed 's/^/    /'
