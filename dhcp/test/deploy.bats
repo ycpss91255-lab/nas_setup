@@ -4,7 +4,7 @@ setup() {
     BATS_TEST_TMPDIR="${BATS_TEST_TMPDIR:-$(mktemp -d)}"
     export T="$BATS_TEST_TMPDIR" HOME="$BATS_TEST_TMPDIR/home" TMPDIR="$BATS_TEST_TMPDIR/tmp"
     cd "$T"
-    mkdir -p bin "$HOME" "$TMPDIR" nas/{etc/config,etc/dhcp,var/lib/dhcpd,proc/4321}
+    mkdir -p bin "$HOME" "$TMPDIR" nas/{etc/config,etc/dhcp,var/lib/dhcpd,var/state/dhcp,proc/4321}
     export PATH="$T/bin:$PATH"
     for tool in ssh curl ip getcfg; do
         install -m 755 "$BATS_TEST_DIRNAME/transport" "bin/$tool"
@@ -12,6 +12,7 @@ setup() {
     nm=nas/etc/config/nm_dhcpd.conf
     runtime=nas/etc/dhcp/dhcpd_eth0.conf
     pid=nas/var/lib/dhcpd/eth0.pid
+    leases=nas/var/state/dhcp/dhcpd_eth0.leases
     printf '/usr/sbin/dhcpd\0-cf\0/etc/dhcp/dhcpd_eth0.conf\0' > nas/proc/4321/cmdline
     cat > nas/etc/config/nm.conf <<'CFG'
 [interface2]
@@ -148,12 +149,94 @@ existing() {
     snapshot
 }
 
-@test "首次建立送出完整 POST，重跑不寫入" {
+@test "首次建立沒有租約檔仍送出完整 POST，重跑不寫入" {
+    [ ! -e "$leases" ]
     create
+    grep -Fxq '這次寫入會重啟 DHCP' output
     snapshot
-    invoke here
+    for action in plan here; do
+        invoke "$action"
+        [ "$status" = 0 ]
+        [[ "$output" != *這次寫入會重啟* ]]
+        unchanged
+    done
+}
+
+add_lease() {
+    cat >> "$leases" <<EOF
+lease 192.0.2.$1 {
+  ends $2;
+  binding state ${3:-active};
+  next binding state free;
+  hardware ethernet ${4:-02:00:00:00:ab:cd};
+  client-hostname "lease-client";
+}
+EOF
+}
+
+@test "重啟後保留有效租約，租約備份與設定同名且權限為 600" {
+    existing
+    add_lease 200 '3 2099/01/01 00:00:00'
+    invoke here --replace
     [ "$status" = 0 ]
-    unchanged
+    grep -q '^ok .*租約' output
+    backup=$(sed -n 's/^原設定已備份至 //p' output)
+    [ -f "$backup" ]
+    [ "$(stat -c %a "$backup.leases")" = 600 ]
+    cmp "$leases" "$backup.leases"
+}
+
+@test "清空只計最後一筆仍有效且未改為保留的租約，不還原設定" {
+    existing
+    add_lease 200 never
+    add_lease 201 '3 2099/01/01 00:00:00'
+    add_lease 202 never
+    add_lease 202 never free
+    add_lease 203 never active 02:00:00:00:00:02
+    cp "$leases" original
+    echo clear > mode
+    invoke here --replace
+    [ "$status" = 1 ]
+    expect_combo PUT
+    grep -q 'max_lease_time = 86400' "$nm"
+    backup=$(sed -n 's/^原設定已備份至 //p' output)
+    grep -Fxq "NG 2 筆租約在重啟後不見，備份在 $backup.leases" output
+    cmp original "$backup.leases"
+    [[ "$output" != *lease-client* && "$output" != *02:00:00:00:ab:cd* ]]
+}
+
+@test "只有過期租約時清空仍通過" {
+    existing
+    add_lease 200 '6 2000/01/01 00:00:00'
+    echo clear > mode
+    invoke here --replace
+    [ "$status" = 0 ]
+    grep -q '^ok .*租約' output
+}
+
+@test "已啟用但讀不到租約檔時不更新也不停用" {
+    existing
+    rm "$leases"
+    snapshot
+    for action in here remove; do
+        invoke "$action" --replace
+        [ "$status" = 1 ]
+        [[ "$output" == *租約* ]]
+        unchanged
+    done
+}
+
+@test "停用只備份租約，清空也不比對" {
+    create
+    add_lease 200 never
+    cp "$leases" original
+    echo clear > mode
+    invoke remove
+    [ "$status" = 0 ]
+    expect_combo disable
+    backup=$(sed -n 's/^原設定已備份至 //p' output)
+    cmp original "$backup.leases"
+    [ ! -s "$leases" ]
 }
 
 expect_changes() {
@@ -275,6 +358,7 @@ PY
     invoke plan
     [ "$status" = 0 ]
     [[ "$output" == *3600* && "$output" == *86400* ]]
+    grep -Fxq '這次寫入會重啟 DHCP' output
     unchanged
     invoke plan --strict
     [ "$status" = 1 ]

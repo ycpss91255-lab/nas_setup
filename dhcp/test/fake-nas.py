@@ -9,6 +9,7 @@ api = "/netmgr/api.fcgi/api/"
 nm = Path("nas/etc/config/nm_dhcpd.conf")
 runtime = Path("nas/etc/dhcp/dhcpd_eth0.conf")
 pid = Path("nas/var/lib/dhcpd/eth0.pid")
+leases = Path("nas/var/state/dhcp/dhcpd_eth0.leases")
 other = '[interface0]\nifname = eth1\ndhcp_status = disable\nreserved_ip = []\n'
 fields = {
     "ipRange_s": "dhcp_ip_range_s", "ipRange_e": "dhcp_ip_range_e",
@@ -54,6 +55,7 @@ def update(payload, fault):
         nm.write_text(other)
         runtime.unlink(missing_ok=True)
         pid.unlink(missing_ok=True)
+        leases.unlink(missing_ok=True)
         return
     if row:
         assert row["action"] == ("PUT" if text else "POST")
@@ -159,6 +161,10 @@ class NAS(BaseHTTPRequestHandler):
                         with open("backups", "a") as log:
                             print(oct(file.stat().st_mode & 0o777), file, file=log)
             failed = update(payload, mode)
+            if mode == "clear":
+                leases.write_text("")
+            elif pid.exists():
+                leases.touch(exist_ok=True)
             self.server.result = [{"err_code": 0}, {"err_code": 17 if failed or mode == "error" else 0}]
             return '{"issue_no":17}'
         assert url.path == api + "asd" and self.command == "GET" and query["issue_no"] == ["17"]
