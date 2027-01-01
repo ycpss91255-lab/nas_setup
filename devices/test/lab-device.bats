@@ -113,6 +113,24 @@ scenario() {
     scenario installation
 }
 
+@test "只有標題列的空表可安裝並通過 check，重跑不改寫安裝檔案" {
+    cd "$BATS_TEST_DIRNAME"
+    python3 -B - rows <<'PY'
+import os
+from harness import call, epoch, lab, table
+
+call("install")
+assert lab.TABLE.read_bytes() == table.read_bytes()
+call("check")
+files = (lab.TABLE, lab.CONFIG, lab.RULES, lab.SERVICE, lab.TIMER)
+for path in files:
+    os.utime(path, (epoch, epoch))
+call("install")
+assert all(path.stat().st_mtime == epoch for path in files)
+call("check")
+PY
+}
+
 @test "安裝時只換群組，依新成員調整 ACL 且不移除設備" {
     scenario install_group
 }

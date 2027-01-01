@@ -88,6 +88,8 @@ if cmd == "lab-device":
         reject("缺少 sudo")
     snapshot()
     log("遠端 " + os.environ["TARGET"] + " " + args[0] + (" --kill" if "--kill" in args else ""))
+    if args[0] == "check" and os.environ["TARGET"] == os.environ.get("CHECK_FAILURE"):
+        sys.exit(1)
     if args[0] == "install":
         for flag, name in [("--table", "received"), ("--config", "received.conf")]:
             data = option(flag).read_bytes()
@@ -125,6 +127,8 @@ target = args.pop(0)
 if "LOGIN" in os.environ:
     target = os.environ["LOGIN"] + "@" + target
 log("ssh " + target)
+if target == os.environ.get("UNREACHABLE"):
+    sys.exit(255)
 os.environ.update(TARGET=target, TMPDIR=str(remote / "tmp"))
 command = rewrite(" ".join(args))
 if (root / "cleanup-failure").exists() and "rm -rf" in command:

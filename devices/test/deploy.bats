@@ -104,14 +104,15 @@ validated_first() {
     grep -Fx '遠端 target-one install --kill' "$S/events"
 }
 
-@test "移除該主機最後一列時完整移除且保留別台資料" {
+@test "移除最後一列時安裝空表並傳遞 --kill，保留別台資料" {
     deploy_action remove --host box1 --name cam --kill
     [ "$status" -eq 0 ]
     validated_first
     same_rows "$S/validated" "$other"
     same_rows "$S/table" "$other"
-    grep -Fx '遠端 target-one remove-all --kill' "$S/events"
-    [ ! -e "$S/received" ]
+    [ "$(grep '^遠端 ' "$S/events")" = '遠端 target-one install --kill' ]
+    diff -u <(echo "$header") "$S/received"
+    diff -u <(sort "$S/expected.conf") <(sort "$S/received.conf")
 }
 
 @test "新增和移除遇到派送失敗保留原表並提示重新派送" {
@@ -123,7 +124,7 @@ validated_first() {
             grep -Fx '遠端 target-one install' "$S/events"
         else
             deploy_action remove --host box1 --name cam
-            grep -Fx '遠端 target-one remove-all' "$S/events"
+            grep -Fx '遠端 target-one install' "$S/events"
         fi
         [ "$status" -ne 0 ]
         cmp "$S/before" "$S/table"
@@ -157,6 +158,17 @@ validated_first() {
     cmp "$S/before" "$S/table"
 }
 
+@test "手動派送到未登錄設備的主機會安裝程式、空表和相同設定" {
+    rm "$S/remote/usr/local/bin/lab-device"
+    deploy_action deploy --host box3
+    [ "$status" -eq 0 ]
+    [ "$(grep '^遠端 ' "$S/events")" = '遠端 target-three install' ]
+    cmp "$S/devices/lab-device" "$S/remote/usr/local/bin/lab-device"
+    diff -u <(echo "$header") "$S/received"
+    diff -u <(sort "$S/expected.conf") <(sort "$S/received.conf")
+    cmp "$S/before" "$S/table"
+}
+
 @test "同步只傳指定主機與明確要求的中斷選項" {
     deploy_action sync --host box1
     [ "$status" -eq 0 ]
@@ -166,15 +178,29 @@ validated_first() {
     cmp "$S/before" "$S/table"
 }
 
-@test "檢查全部主機依表去重，也能只查一台" {
+@test "檢查主機清單每台一次並列出總數，也能只查一台" {
     echo "$mic" >> "$S/table"
     deploy_action check
     [ "$status" -eq 0 ]
-    diff -u <(printf '%s\n' '遠端 target-one check' '遠端 target-two check') <(grep '^遠端 ' "$S/events" | sort)
+    diff -u <(printf '%s\n' '遠端 target-one check' '遠端 target-three check' '遠端 target-two check') <(grep '^遠端 ' "$S/events" | sort)
+    [[ ${lines[-1]} =~ (^|[^0-9a-zA-Z])3([^0-9]|$) ]]
     : > "$S/events"
     deploy_action check --host box2
     [ "$status" -eq 0 ]
     [ "$(grep '^遠端 ' "$S/events")" = '遠端 target-two check' ]
+}
+
+@test "空表時遇到檢查失敗和連線失敗仍查完清單，彙報總數和失敗主機並回傳非零" {
+    echo "$header" > "$S/table"
+    export CHECK_FAILURE=target-one UNREACHABLE=target-two
+    deploy_action check
+    [ "$status" -ne 0 ]
+    grep -Fx 'ssh target-two' "$S/events"
+    diff -u <(printf '%s\n' '遠端 target-one check' '遠端 target-three check') <(grep '^遠端 ' "$S/events" | sort)
+    summary=$(awk '/^box[123]$/ {s=""; next} {s=s $0 ORS} END {print s}' <<< "$output")
+    [[ $summary =~ (^|[^0-9a-zA-Z])3([^0-9]|$) ]]
+    [[ $summary == *失敗* && $summary == *box1* && $summary == *box2* ]]
+    [[ $summary != *box3* ]]
 }
 
 @test "拒絕不安全的密碼檔、未知主機及含未知主機的對應表" {
