@@ -153,6 +153,15 @@ s() { bash /repo/onboard/sshd-log.sh "$@"; }
     [[ "$(calls)" != *systemctl* ]]
 }
 
+@test "sshdlog:rsyslog 重啟失敗時還原設定並再啟動一次" {
+    stub systemctl '[ "$1 $2" != "restart rsyslog" ] || [ "$(grep -c "restart rsyslog" "$T/log/calls")" -gt 1 ]'
+    run s here
+    [ "$status" -ne 0 ]
+    [ ! -e "$filter" ]
+    [ ! -e "$drop" ]
+    [ "$(calls | grep -c "restart rsyslog")" -eq 2 ]
+}
+
 @test "sshdlog:寫入後 sshd -t 失敗還原且不 reload" {
     export BAD_SSH=yes
     run s here
