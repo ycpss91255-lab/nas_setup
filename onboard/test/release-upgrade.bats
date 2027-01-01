@@ -740,3 +740,37 @@ sources_setup() {
     grep resolute "$L/ubuntu.sources"
     if calls | grep '^apt-get update'; then false; fi
 }
+
+@test "快照保存連結指到的內容，已有有效快照就不覆寫" {
+    sources_setup
+    rm -rf "$Q"
+    mv "$L/ubuntu.sources" "$T/real.sources"
+    ln -s "$T/real.sources" "$L/ubuntu.sources"
+    stub systemctl 'case "$*" in "is-active --quiet"*) exit 3 ;; is-active*) echo inactive; exit 3 ;; esac'
+    invoke backup
+    invoke start
+    [ "$status" -eq 0 ]
+    echo first > "$Q/mark"
+    invoke start
+    [ "$status" -eq 0 ]
+    [ -e "$Q/mark" ]
+    echo resolute > "$T/real.sources"
+    invoke sources-ok
+    [ "$status" -eq 1 ]
+    invoke abort
+    [ "$status" -eq 0 ]
+    grep noble "$L/ubuntu.sources"
+}
+
+@test "還原的來源落盤後才刪快照，刪除時先移除版本檔" {
+    sources_setup
+    export Q
+    echo resolute > "$L/ubuntu.sources"
+    stub sync 'if [[ $2 == */etc/apt && -e $Q/version ]]; then touch "$T/first"; fi
+        if [[ $2 != */etc/apt && ! -e $Q/version && -d $Q/sources.list.d ]]; then touch "$T/second"; fi'
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ -e "$T/first" ]
+    [ -e "$T/second" ]
+    [ ! -e "$Q" ]
+}
