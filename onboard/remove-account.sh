@@ -69,6 +69,7 @@ dependencies() {
             [ -f "$file" ] && files+=("$file")
         done
         for file in "$dir"/*@"$USER_NAME".service "$dir"/*.{wants,requires}/*@"$USER_NAME".service; do
+            [[ "${file##*/}" == onboard-* ]] && continue
             if [ -L "$file" ] || [ -f "$file" ]; then echo "$file"; fi
         done
     done
@@ -83,7 +84,7 @@ dependencies() {
                 before = substr(value, 1, pos - 1)
                 value = substr(value, pos + length(home))
                 after = substr(value, 1, 1)
-                if ((before !~ /[[:alnum:]_.]$/ || before ~ /(^|[[:space:]"\047])-[[:alnum:]]$/) && after !~ /[[:alnum:]_.-]/) return 1
+                if ((before !~ /[[:alnum:]_.-]$/ || before ~ /(^|[[:space:]"\047])-[[:alnum:]]*$/) && after !~ /[[:alnum:]_.+-]/) return 1
             }
             return 0
         }
