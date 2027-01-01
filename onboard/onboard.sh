@@ -657,6 +657,7 @@ here_main() {
             echo "錯誤:這台還沒有 docker,${s} 需要它。裝好 docker 後從 ${s} 接著做(--from ${s})" >&2
             exit 3
         fi
+        if [ "$DRY" -eq 0 ] && [[ "$s" =~ ^(reboot|gpu-exporter|cleanup)$ ]] && port_used; then require_port_confirmation; fi
         step_cmd "$s"
         if [ ${#CMD[@]} -eq 0 ]; then log "【${i}/${#todo[@]}】${s}:不用做"; continue; fi
         log "【${i}/${#todo[@]}】${s}:${CMD[0]}"
@@ -666,7 +667,6 @@ here_main() {
         fi
         rc=0
         if [ "$s" = hostaudit ] && port_enforced; then install -d -m 0755 /etc/nftables.d; fi
-        if [ "$s" = reboot ] && port_used; then require_port_confirmation; fi
         if [ "$s" = reboot ] && [ "$REBOOTED" -eq 1 ]; then
             bash "$ROOT/onboard/reboot.sh" check || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
             continue
@@ -856,16 +856,16 @@ SH
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
     log "複製腳本到 ${target}:${rd}"
     local extra=() mods=() keep_out=()
-    if port_used; then
-        mods=(port-policy/port-policy.sh)
+    ! port_used || mods=(port-policy/port-policy.sh)
+    if [ -n "$(cfg PORT_POLICY)" ] && [ -d "$(port_dir)" ]; then
         local rel
         rel="$(realpath --relative-to="$ROOT" "$(port_dir)")"
         if [[ "$rel/" != ../* ]]; then
-            mapfile -t keep_out < <(cd "$ROOT" && find "$rel" -maxdepth 1 -name '*.conf' -printf '--exclude=%p\n')
+            mapfile -t keep_out < <(cd "$ROOT" && find "$rel" -maxdepth 1 -name '*.conf' ! -path onboard/apt-wait.conf -printf '--exclude=%p\n')
         fi
     fi
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' --anchored "${keep_out[@]}" -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${mods[@]}" "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' --anchored --no-wildcards "${keep_out[@]}" -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${mods[@]}" "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
