@@ -1,4 +1,5 @@
 import contextlib
+import ctypes
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -20,6 +21,21 @@ root = Path(os.environ["S"])
 loader = importlib.machinery.SourceFileLoader("lab_device", str(here.parent / "lab-device"))
 lab = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 sys.modules[loader.name] = lab
+libc_init = ctypes.CDLL.__init__
+statx_calls = []
+
+
+def watch_libc(lib, *args, **kwargs):
+    libc_init(lib, *args, **kwargs)
+    if hasattr(lib, "statx"):
+        def capture_code(result, func, arguments):
+            statx_calls.append(arguments)
+            return result
+        lib.statx.errcheck = capture_code
+
+
+if sys.argv[1] == "no_sync_stat":
+    ctypes.CDLL.__init__ = watch_libc
 loader.exec_module(lab)
 paths = dict(TABLE="/etc/lab-device/devices.csv", CONFIG="/etc/lab-device/config",
              STATE="/var/lib/lab-device/state.json", SYNC_LOCK="/run/lab-device-sync.lock",
@@ -30,16 +46,15 @@ paths = dict(TABLE="/etc/lab-device/devices.csv", CONFIG="/etc/lab-device/config
 for key, path in paths.items():
     assert Path(getattr(lab, key)) == Path(path), key
     setattr(lab, key, root / path[1:])
-for folder in (lab.DEV, lab.PROC, lab.SYS / "devices/fixture", lab.RULES.parent,
+for folder in (lab.DEV, lab.PROC, lab.SYS / "bus/usb/devices", lab.RULES.parent,
                lab.TIMER.parent, lab.SYNC_LOCK.parent, root / "bin"):
     folder.mkdir(parents=True, exist_ok=True)
 for tool in "udevadm sssctl sss_cache getent logger systemctl setfacl".split():
     (root / "bin" / tool).symlink_to(here / "fake/host")
-os.environ.update(PATH=str(root / "bin"), DEVPATH="/devices/fixture", TZ="UTC")
+os.environ.update(PATH=str(root / "bin"), DEVPATH="/devices/usb1/1-2.3/interface/ttyX7", TZ="UTC")
 time.tzset()
 lab.SUBUID.touch()
-devnum = lab.SYS / "devices/fixture/dev"
-devnum.write_text("188:7\n")
+devnum = lab.SYS / os.environ["DEVPATH"][1:] / "dev"
 header = "host,name,vendor,product,serial,port,group"
 first = "box1,cam,ab12,0123,S-1,1-2.3,team1"
 second = "box1,mic,beef,0002,,2-3,team2"
@@ -62,12 +77,30 @@ def rows(*entries):
     table.write_text("\n".join([header, *entries, ""]))
 
 
-def attach(path=node, name="cam", minor=7):
+def usb(row=first, port=None, kind="00"):
+    _, _, vendor, product, serial, default, _ = row.split(",")
+    port = port or default
+    parent = lab.SYS / "devices" / ("usb" + port.split("-")[0]) / port
+    parent.mkdir(parents=True, exist_ok=True)
+    link = lab.SYS / "bus/usb/devices" / port
+    if not link.exists():
+        link.symlink_to(parent)
+    for key, value in dict(idVendor=vendor, idProduct=product, serial=serial, bDeviceClass=kind).items():
+        if value:
+            (parent / key).write_text(value + "\n")
+    return parent
+
+
+def attach(path=node, name="cam", minor=7, port=None):
+    parent = usb(second if name == "mic" else first, port)
+    base = parent / "interface" / path.name
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "dev").write_text(f"188:{minor}\n")
     path.touch()
     path.chmod(0o666)
     (root / ("acl-" + path.name)).write_text("u:1300:rw-")
     cfg["db"].append(dict(LAB_DEVICE=name, DEVNAME=str(path), MAJOR="188",
-                          MINOR=str(minor), DEVPATH=f"/devices/fixture{minor}"))
+                          MINOR=str(minor), DEVPATH="/" + str(base.relative_to(lab.SYS))))
 
 
 def acl(path=node):
@@ -80,6 +113,17 @@ def record(line):
 
 
 def audit(event, args):
+    if event == "open" and cfg.get("action") == "apply" and isinstance(args[0], str):
+        path = Path(args[0])
+        if path in (lab.STATE, lab.CONFIG, devnum) or (path.is_relative_to(lab.SYS) and path.name == "idVendor"):
+            if sys.argv[1] == "apply_ok":
+                with lab.STATE_LOCK.open("a") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        record("鎖內驗證 " + path.name)
+                    else:
+                        record("驗證鎖錯誤")
     if event == "open" and args[0] in (str(lab.STATE), str(devnum)):
         record("讀 " + Path(args[0]).name)
         if args[0] == str(lab.STATE) and args[2] & (os.O_WRONLY | os.O_RDWR):
@@ -138,14 +182,22 @@ def simulated(result):
 
 
 def inspect_path(path, *args, **kwargs):
+    proc_path = isinstance(path, (str, Path)) and Path(path).is_relative_to(lab.PROC)
+    if proc_path and Path(path).parent.name == "fd" and sys.argv[1] == "fd_identity":
+        raise AssertionError(f"不可對 {path} 呼叫 stat")
     result = real_stat(path, *args, **kwargs)
-    if isinstance(path, (str, Path)) and Path(path).is_relative_to(lab.PROC):
+    if proc_path:
         if Path(path).parent == lab.PROC and Path(path).name.isdigit():
             fields = list(result)
             fields[stat.ST_UID] = holders[int(Path(path).name)]
             return os.stat_result(fields)
         return simulated(result)
     return result
+
+
+def fd_statx(path):
+    info = simulated(real_stat(path))
+    return info.st_mode, info.st_dev, info.st_ino, info.st_rdev
 
 
 def mutation(path, operation):
@@ -186,7 +238,9 @@ def pidfd(pid, flags=0):
 def send(fd, sig, *args):
     pid = pidfds[fd]
     record(f"訊號 {pid} {int(sig)}")
-    if pid == cfg.get("close"):
+    if sig == signal.SIGKILL and pid in cfg.get("spawn", {}):
+        hold(cfg["spawn"][pid], 1300)
+    if pid == cfg.get("close") or (sig == signal.SIGKILL and pid != cfg.get("survivor")):
         (lab.PROC / str(pid) / "fd/3").unlink(missing_ok=True)
 
 
@@ -195,6 +249,8 @@ def hold(pid, uid, path=node):
     base = lab.PROC / str(pid)
     (base / "fd").mkdir(parents=True)
     (base / "fd/3").symlink_to(path)
+    (base / "fdinfo").mkdir()
+    (base / "fdinfo/3").write_text("flags:\t0100002\n")
     (base / "comm").write_text(f"fixture{pid}\n")
     (base / "status").write_text(f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
 
@@ -205,7 +261,7 @@ def lookup(name):
     return SimpleNamespace(pw_uid=cfg["users"][name])
 
 
-def call(action, *args, result=0, uid=0):
+def call(action, *args, result=0, uid=0, stderr=None):
     global events
     if action in ("install", "validate"):
         args = (*args, "--table", table, "--config", config)
@@ -216,7 +272,7 @@ def call(action, *args, result=0, uid=0):
     output = io.StringIO()
     with contextlib.ExitStack() as stack:
         stack.enter_context(contextlib.redirect_stdout(output))
-        stack.enter_context(contextlib.redirect_stderr(output))
+        stack.enter_context(contextlib.redirect_stderr(stderr if stderr is not None else output))
         for obj, name, value in [
             (os, "open", open_file), (os, "stat", inspect_path),
             (os, "fstat", lambda fd: simulated(real_fstat(fd))),
@@ -229,6 +285,7 @@ def call(action, *args, result=0, uid=0):
             (lab, "read_acl", acl)
         ]:
             stack.enter_context(patch.object(obj, name, value))
+        stack.enter_context(patch.object(lab, "statx", fd_statx, create=True))
         try:
             status = lab.main([action, *map(str, args)]) or 0
         except SystemExit as exc:
@@ -483,8 +540,11 @@ def apply_ok():
     attach()
     os.chown(node, 1234, 1234)
     call("apply", "cam", node)
-    ordered("開 ", "擁有 0 0", "模式 600", "setfacl -b", "讀 dev",
-            "鎖 lab-device-state", "讀 state.json", "setfacl --set")
+    ordered("開 ", "擁有 0 0", "模式 600", "setfacl -b", "鎖 lab-device-state",
+            "讀 state.json", "setfacl --set")
+    ordered("鎖 lab-device-state", "讀 dev", "setfacl --set")
+    for item in ("state.json", "config", "idVendor"):
+        ordered("鎖內驗證 " + item, "setfacl --set")
     assert len(matching("開 ")) == 1 and len(matching("setfacl --set")) == 1
     assert node.stat().st_uid == node.stat().st_gid == 0
     granted(1201)
@@ -524,7 +584,7 @@ def apply_fail():
         else:
             assert not matching("setfacl --set")
         if case in ("major", "minor"):
-            assert not matching("鎖 ") and not matching("讀 state")
+            ordered("鎖 lab-device-state", "讀 dev", "鎖內關閉")
 
 
 def invalid_node():
@@ -570,19 +630,21 @@ def processes():
     unrelated = root / "ordinary"
     unrelated.touch()
     hold(49, 1202, unrelated)
+    hold(50, 1202)
     call("sync")
     assert "仍在使用" in logs()
-    for pid in (46, 47, 48):
+    assert "47" not in logs()
+    for pid in (46, 48, 50):
         assert str(pid) in logs()
     assert not matching("訊號")
     call("sync")
     assert not logs() and not matching("訊號")
-    cfg.update(gone=46, close=47)
+    cfg.update(gone=46, close=50)
     call("sync", "--kill")
     ordered("pidfd 46")
-    ordered("pidfd 47", "訊號 47 15")
+    ordered("pidfd 50", "訊號 50 15")
     ordered("pidfd 48", "訊號 48 15", "等待 5", "訊號 48 9")
-    assert sorted(matching("訊號")) == ["訊號 47 15", "訊號 48 15", "訊號 48 9"]
+    assert sorted(matching("訊號")) == ["訊號 48 15", "訊號 48 9", "訊號 50 15"]
 
 
 def auto_kill():
@@ -602,6 +664,7 @@ def auto_kill():
     call("sync", "--kill", result=None)
     ordered("訊號 71 15", "等待 5", "訊號 71 9")
     cfg["statuses"] = ["Online"]
+    (lab.PROC / "71/fd/3").symlink_to(node)
     call("sync")
     granted(1201)
     cfg["groups"]["team1"] = "2000:"
@@ -629,8 +692,8 @@ def rules():
         subsystem = 'SUBSYSTEM=="usb|tty|video4linux|hidraw|media"'
         guard = {'ENV{DEVNAME}!=""', 'ENV{DEVNAME}=="?*"', 'DEVNAME!=""', 'DEVNAME=="?*"'}
         assert group[0] & guard
-        assert group[0] - guard == common | {subsystem, 'OWNER="root"', 'GROUP="root"',
-            'MODE="0600"', f'ENV{{LAB_DEVICE}}="{name}"', 'ENV{ID_MM_DEVICE_IGNORE}="1"',
+        assert group[0] - guard == common | {subsystem, 'OWNER:="root"', 'GROUP:="root"',
+            'MODE:="0600"', f'ENV{{LAB_DEVICE}}="{name}"', 'ENV{ID_MM_DEVICE_IGNORE}="1"',
             'TAG-="uaccess"', f'RUN+="/usr/local/bin/lab-device apply {name} $devnode"'}
         assert group[1] - guard == common | {subsystem, 'IMPORT{builtin}="usb_id"'}
         for sub, suffix in dict(usb="usb", tty="tty$env{ID_USB_INTERFACE_NUM}",
@@ -638,6 +701,8 @@ def rules():
                                 hidraw="hidraw$env{ID_USB_INTERFACE_NUM}",
                                 media="media$env{ID_USB_INTERFACE_NUM}").items():
             expected = common | {f'SUBSYSTEM=="{sub}"', f'SYMLINK+="lab-{name}-{suffix}"'}
+            if sub != "usb":
+                expected.add('ENV{ID_USB_INTERFACE_NUM}=="?*"')
             assert any(line - guard == expected for line in group[2:]), (expected, group)
 
 
@@ -649,7 +714,7 @@ def installation():
     assert lab.TABLE.read_bytes() == table.read_bytes()
     assert lab.CONFIG.read_bytes() == config.read_bytes()
     assert {"OnBootSec=30s", "OnUnitActiveSec=5min", "AccuracySec=15s"} <= set(lab.TIMER.read_text().splitlines())
-    assert {"Type=oneshot", "ExecStart=/usr/local/bin/lab-device sync"} <= set(lab.SERVICE.read_text().splitlines())
+    assert {"Type=oneshot", "TimeoutStartSec=4min", "ExecStart=/usr/local/bin/lab-device sync"} <= set(lab.SERVICE.read_text().splitlines())
     assert any("enable" in e and "--now" in e and "lab-device-sync.timer" in e for e in matching("systemctl "))
     ordered("鎖 lab-device-sync", "udevadm control --reload", "getent -s sss group team1",
             "setfacl --set", "udevadm trigger --action=change", "udevadm settle")
@@ -694,13 +759,14 @@ def deletion():
     call("install")
     hold(73, 1201)
     rows(second)
+    mic = usb(second)
     call("install", "--kill")
-    closed()
+    restored()
     assert "cam" not in json.loads(lab.STATE.read_text()) and "cam" not in lab.RULES.read_text()
     ordered("setfacl -b", "原規則存在", "訊號 73 15", "udevadm control --reload", "getent -s sss group team2",
-            "udevadm trigger --action=change", "udevadm settle")
-    triggers = " ".join(matching("udevadm trigger --action=change"))
-    assert all(s in triggers for s in ("ab12", "0123", "beef", "0002")), triggers
+            f"udevadm trigger --action=change --parent-match={mic}", "udevadm settle",
+            f"udevadm trigger --action=add --parent-match={devnum.parents[2]}", "udevadm settle")
+    assert len(matching("udevadm trigger")) == 2
     seed(first)
     call("sync")
     granted(1201)
@@ -710,22 +776,27 @@ def deletion():
     assert "cam" not in json.loads(lab.STATE.read_text())
 
 
+def restored():
+    info = node.stat()
+    assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), acl()) == (0, 2000, 0o660, "")
+
+
 def removal():
     rows(first)
     attach()
     call("install")
     hold(74, 1201)
     call("remove-all", "--kill")
-    closed()
+    restored()
     ordered("鎖 lab-device-sync", "setfacl -b", "移除前檔案齊全", "訊號 74 15", "udevadm control --reload",
-            "移除後檔案已清空",
-            "udevadm trigger --action=change")
+            "移除後僅保留設定與表", f"udevadm trigger --action=add --parent-match={devnum.parents[2]}",
+            "udevadm settle")
     assert any("disable" in e and "--now" in e and "lab-device-sync.timer" in e for e in matching("systemctl "))
     assert not any(p.exists() for p in (lab.TABLE.parent, lab.STATE, lab.RULES, lab.TIMER, lab.SERVICE))
 
 
 def diagnostics():
-    rows(first, second)
+    rows(first.replace("1-2.3", ""), second)
     attach()
     call("install")
     before = {p: p.read_bytes() for p in (lab.TABLE, lab.CONFIG, lab.STATE, lab.RULES)}
@@ -759,11 +830,472 @@ def diagnostics():
     out = call("check", result=1)
     untouched()
     assert "81" in out and "1377" in out and "fixture81" in out
-    attach(lab.DEV / "other", minor=9)
+    attach(lab.DEV / "other", minor=9, port="1-2.4")
     out = call("check", result=1)
     untouched()
     assert re.search("警告|重複|多個|多台", out)
     assert all(p.read_bytes() == data for p, data in before.items() if p != lab.STATE)
+
+
+def cache_codes():
+    seed()
+    cfg["cache_status"] = 2
+    call("sync")
+    assert state()["uids"] == [1201] and not state()["failures"]
+    cfg["groups"]["team1"] = "2000:member2"
+    for code in (1, 3, 127):
+        cfg["cache_status"] = code
+        call("sync", result=None)
+        assert state()["uids"] == [1201] and state()["failures"]
+    cfg["cache_status"] = 0
+    call("sync")
+    assert state()["uids"] == [1202] and not state()["failures"]
+
+
+def lock_modes():
+    seed()
+    old = os.umask(0)
+    fchmod = os.fchmod
+    changed = set()
+
+    def track(fd, mode):
+        if mode == 0o600:
+            changed.add(Path(os.readlink(f"/proc/self/fd/{fd}")))
+        fchmod(fd, mode)
+
+    try:
+        for existing in (False, True):
+            locks = (lab.SYNC_LOCK, lab.STATE_LOCK)
+            if existing:
+                for path in locks:
+                    path.chmod(0o666)
+            changed.clear()
+            with patch.object(os, "fchmod", track):
+                call("sync")
+            assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in locks)
+            if existing:
+                assert set(locks) <= changed
+    finally:
+        os.umask(old)
+
+
+def no_sync_stat():
+    hold(91, 1300, Path(os.devnull))
+    path = lab.PROC / "91/fd/3"
+    info = path.stat()
+    with patch.object(os, "stat", side_effect=AssertionError("不可呼叫 stat")):
+        result = lab.statx(path)
+    assert result == (info.st_mode, info.st_dev, info.st_ino, info.st_rdev)
+    args, = statx_calls
+    assert tuple(getattr(v, "value", v) for v in args[:4]) == (-100, bytes(path), 0x4000, 0xfff)
+    path.unlink()
+    try:
+        lab.statx(path)
+    except OSError:
+        return
+    raise AssertionError("消失的 fd")
+
+
+def scan_errors():
+    seed()
+    attach()
+    for pid in (91, 92, 93):
+        hold(pid, 1300)
+    base = lab.PROC / "91"
+    (base / "status").unlink()
+    (base / "status").mkdir()
+    base = lab.PROC / "92"
+    (base / "fd/4").symlink_to(node)
+    (base / "fdinfo/4").write_text("flags:\t02\n")
+    (base / "fd/3").unlink()
+    (base / "fd/3").symlink_to("3")
+    base = lab.PROC / "93"
+    for path in (base / "comm", base / "status", base / "fdinfo/3"):
+        path.write_bytes(path.read_bytes() + b"\xff\n")
+    call("sync")
+    assert sorted(state()["pids"]) == [92, 93]
+    out = call("check", result=1)
+    assert "fixture92" in out and "fixture93" in out
+
+
+def fd_identity():
+    attach()
+    call("install")
+    lab.SUBUID.write_text("unknown:1300:1\n")
+    hold(91, 1300)
+    for pid in range(92, 97):
+        hold(pid, 1301)
+    (lab.PROC / "92/fdinfo/3").write_text("flags:\t010000000\n")
+    original = fd_statx
+
+    def altered(path):
+        mode, dev, ino, rdev = original(path)
+        pid = int(Path(path).parents[1].name)
+        return mode, dev + (pid == 93), ino + (pid == 94), rdev + (pid == 95)
+
+    with patch.object(sys.modules[__name__], "fd_statx", altered):
+        out = call("check", result=1)
+        assert "fixture96" in out and all(f"fixture{i}" not in out for i in range(91, 96))
+        call("sync", "--kill")
+        assert matching("訊號") == ["訊號 96 15", "訊號 96 9"]
+
+
+def physical():
+    attach()
+    call("install")
+    hold(91, 1300)
+    parent = devnum.parents[2]
+    for key in ("idVendor", "idProduct", "serial", "bDeviceClass"):
+        path = parent / key
+        original = path.read_bytes()
+        path.write_text("09" if key == "bDeviceClass" else "ffff")
+        out = call("check", result=1)
+        untouched()
+        assert "cam" in out
+        call("sync", "--kill")
+        closed()
+        assert not matching("訊號") and not matching("setfacl --set")
+        call("apply", "cam", node, result="失敗")
+        closed()
+        assert not matching("setfacl --set")
+        path.write_bytes(original)
+        call("sync")
+        granted(1201)
+    interface = parent / "interface"
+    (interface / "idVendor").write_text("ffff")
+    (interface / "idProduct").write_text("0000")
+    (interface / "bDeviceClass").write_text("00")
+    call("apply", "cam", node, result="失敗")
+    closed()
+    (interface / "bDeviceClass").write_text("09")
+    call("apply", "cam", node)
+    granted(1201)
+    wrong = usb(port="1-2.4") / "interface/ttyX7"
+    wrong.mkdir(parents=True)
+    (wrong / "dev").write_text("188:7")
+    cfg["db"][0]["DEVPATH"] = "/" + str(wrong.relative_to(lab.SYS))
+    with patch.dict(os.environ, DEVPATH=cfg["db"][0]["DEVPATH"]):
+        call("apply", "cam", node, result="失敗")
+        closed()
+        call("sync", "--kill")
+        closed()
+        assert not matching("訊號")
+
+
+def apply_guard():
+    global now
+    config.write_text("MAX_STALE_HOURS=1\nON_STALE=revoke\n")
+    seed()
+    attach()
+    call("sync")
+    now += 3600
+    call("apply", "cam", node)
+    granted(1201)
+    now += 1
+    call("apply", "cam", node, result=None)
+    closed()
+    assert not matching("setfacl --set")
+    lab.CONFIG.write_text("MAX_STALE_HOURS=1\nON_STALE=keep\n")
+    call("apply", "cam", node)
+    granted(1201)
+    lab.CONFIG.unlink()
+    call("apply", "cam", node, result="失敗")
+    closed()
+    ordered("鎖 lab-device-state", "鎖內關閉")
+    lab.CONFIG.write_text("ON_STALE=keep\n")
+    lab.STATE.write_text(json.dumps({"cam": dict(state(), last_success=0, uids=[])}))
+    call("apply", "cam", node, result=None)
+    closed()
+    assert not matching("setfacl --set")
+
+
+def apply_lock():
+    seed()
+    attach()
+    call("sync")
+    original = lab.load
+
+    def raced():
+        node.chmod(0o666)
+        (root / "acl-ttyX7").write_text("u:1300:rw-")
+        return original()
+
+    lab.STATE.write_text("{")
+    with patch.object(lab, "load", raced):
+        call("apply", "cam", node, result="失敗")
+    ordered("setfacl -b", "鎖 lab-device-state", "讀 state.json", "鎖內關閉")
+    closed()
+
+
+def state_schema():
+    seed()
+    call("sync")
+    valid = state()
+    missing = dict(valid)
+    del missing["device"]
+    for bad in (missing, dict(valid, device=first.split(",")[:6]),
+                dict(valid, device=[1] + first.split(",")[1:]),
+                dict(valid, device="1234567"), dict(valid, last_success=0)):
+        lab.STATE.write_text(json.dumps({"cam": bad}))
+        try:
+            lab.load()
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+
+
+def damaged_state():
+    attach()
+    other = lab.DEV / "other"
+    attach(other, minor=8)
+    call("install")
+    for action in ("sync", "install", "remove-all"):
+        lab.STATE.write_text("{")
+        call(action)
+        assert len([e for e in matching("logger ") if "狀態" in e or "state" in e]) == 1
+        if action == "remove-all":
+            restored()
+            assert not lab.STATE.exists()
+        else:
+            for path in (node, other):
+                ordered("修改 " + path.name, "getent -s sss group", "setfacl --set")
+                granted(1201, path=path)
+            assert state()["uids"] == [1201]
+
+
+def logger_failure():
+    seed()
+    cfg["logger_failure"] = True
+    stderr = io.StringIO()
+    call("sync", stderr=stderr)
+    assert "cam" in stderr.getvalue() and "1201" in stderr.getvalue()
+
+
+def close_errors():
+    ref = Path("/proc/self/fd/123")
+    for failed in ({"chown", "chmod", "setfacl", "xattr"}, {"chmod"}, {"setfacl", "xattr"}):
+        calls = []
+
+        def step(name):
+            def attempt(*args, **kwargs):
+                calls.append(name)
+                if name in failed:
+                    raise OSError(name)
+            return attempt
+        with patch.object(os, "chown", step("chown")), patch.object(os, "chmod", step("chmod")), \
+                patch.object(lab, "run", step("setfacl")), patch.object(os, "removexattr", step("xattr")):
+            try:
+                lab.close_node(123, ref)
+            except OSError as exc:
+                assert str(exc) == next(name for name in calls if name in failed)
+            else:
+                raise AssertionError(calls)
+        assert {"chown", "chmod", "setfacl"} | failed <= set(calls)
+
+
+def partial_reconcile():
+    seed(first, second)
+    attach()
+    other = lab.DEV / "mic"
+    attach(other, "mic", 8)
+    hold(92, 1300, other)
+    cfg["broken"] = node.name
+    call("sync", "--kill", result=1)
+    closed()
+    granted(1202, path=other)
+    assert "仍在使用" in logs() and "92" in logs()
+    ordered("訊號 92 15", "訊號 92 9")
+
+
+def failed_query():
+    config.write_text("ON_REVOKE=kill\n")
+    seed(first, second)
+    attach()
+    other = lab.DEV / "mic"
+    attach(other, "mic", 8)
+    call("sync")
+    hold(91, 1300)
+    hold(92, 1300, other)
+    for failure in ("sss_cache -g team1", "getent -s sss group team1", "getent -s sss passwd member1",
+                    "sssctl domain-list"):
+        cfg["fail"] = failure
+        call("sync", result=None)
+        assert not matching("訊號 91") and state()["failures"]
+        if failure == "sss_cache -g team1":
+            ordered("訊號 92 15", "訊號 92 9")
+    call("sync", "--kill", result=None)
+    ordered("訊號 91 15", "訊號 91 9")
+    cfg.pop("fail")
+    hold(93, 1201)
+    seed(second)
+    call("sync")
+    ordered("訊號 93 15", "訊號 93 9")
+
+
+def rescan():
+    seed()
+    attach()
+    hold(91, 1300)
+    hold(94, 1300)
+    cfg.update(spawn={91: 92, 92: 93}, survivor=94)
+    out = call("sync", "--kill", result=1)
+    ordered("訊號 91 15", "訊號 91 9", "訊號 92 15", "訊號 92 9")
+    assert matching("訊號 94") == ["訊號 94 15", "訊號 94 9"]
+    assert not matching("訊號 93") and "93" in out and "94" in out
+
+
+def member_changes():
+    seed()
+    cfg["groups"]["team1"] = "2000:missing,low,member1"
+    call("sync")
+    for name in ("missing", "low", "member1"):
+        ordered("getent -s sss passwd " + name, "sssctl domain-status")
+    assert sorted(state()["skipped"]) == ["low", "missing"]
+    assert "missing" in logs() and "low" in logs()
+    cfg["groups"]["team1"] = "2000:member1,low,missing"
+    call("sync")
+    assert not logs()
+    cfg["groups"]["team1"] = "2000:member1,missing"
+    call("sync")
+    assert state()["skipped"] == ["missing"] and "missing" in logs()
+
+
+def targeted_trigger():
+    serial = first.replace("1-2.3", "")
+    rows(serial, second)
+    expected = [usb(), usb(port="1-2.4"), usb(second)]
+    usb(port="1-2.5", kind="09")
+    usb(first.replace("S-1", "S-2"), "1-2.6")
+    usb(first.replace("ab12", "ffff"), "1-2.7")
+    usb(first.replace("0123", "ffff"), "1-2.8")
+    usb(second, "2-4")
+    call("install")
+    assert sorted(matching("udevadm trigger")) == sorted(
+        f"udevadm trigger --action=change --parent-match={path}" for path in expected)
+    for path in expected:
+        ordered(f"udevadm trigger --action=change --parent-match={path}", "udevadm settle")
+
+
+def unmarked():
+    rows(first, second)
+    attach()
+    call("install")
+    usb(second, "2-4")
+    call("check")
+    usb(second)
+    out = call("check", result=1)
+    untouched()
+    assert "mic" in out and re.search("LAB_DEVICE|標記", out)
+
+
+def retry_remove():
+    attach()
+    call("install")
+    extra = lab.TABLE.parent / "extra"
+    extra.write_text("keep")
+    cfg["fail"] = "udevadm settle"
+    call("remove-all", result=1)
+    assert lab.TABLE.exists() and lab.CONFIG.exists() and not lab.TIMER.exists()
+    cfg.pop("fail")
+    call("remove-all")
+    assert not any("disable" in e for e in matching("systemctl "))
+    assert not lab.TABLE.exists() and not lab.CONFIG.exists()
+    assert extra.read_text() == "keep"
+    lab.RULES.touch()
+    lab.SERVICE.touch()
+    call("remove-all")
+    assert not lab.RULES.exists() and not lab.SERVICE.exists()
+    assert not any("disable" in e for e in matching("systemctl "))
+
+
+def rollback_signals():
+    attach()
+    signals = (signal.SIGTERM, signal.SIGHUP)
+    before = [signal.getsignal(sig) for sig in signals]
+    run = lab.run
+    for sig in signals:
+        interrupted = False
+
+        def interrupt(*args, **kwargs):
+            nonlocal interrupted
+            if not interrupted and args[:2] == ("udevadm", "settle"):
+                assert callable(signal.getsignal(sig))
+                interrupted = True
+                signal.raise_signal(sig)
+            if interrupted:
+                assert all(signal.getsignal(s) == signal.SIG_IGN for s in signals)
+            return run(*args, **kwargs)
+
+        with patch.object(lab, "run", interrupt):
+            call("install", result=1)
+        assert interrupted and before == [signal.getsignal(s) for s in signals]
+        assert not any(p.exists() for p in (lab.TABLE, lab.CONFIG, lab.RULES, lab.SERVICE, lab.TIMER))
+        assert json.loads(lab.STATE.read_text()) == {}
+        ordered("setfacl --set", "setfacl -b", "systemctl disable", "systemctl daemon-reload",
+                "udevadm control --reload", "udevadm trigger --action=change", "udevadm settle",
+                "udevadm info --export-db")
+        closed()
+
+
+def rollback_errors():
+    attach()
+    call("install")
+    old = {p: p.read_bytes() for p in (lab.TABLE, lab.CONFIG, lab.RULES)}
+    lab.TIMER.unlink()
+    lab.SERVICE.unlink()
+    mic = usb(second)
+    other = lab.DEV / "mic"
+    attach(other, "mic", 8)
+    rows(second)
+    config.write_text("ON_REVOKE=kill\n")
+    run, save, reconcile, write = lab.run, lab.save, lab.reconcile, lab.write
+    recovering = False
+
+    def command(*args, **kwargs):
+        nonlocal recovering
+        if not recovering and args[:2] == ("udevadm", "settle"):
+            recovering = True
+            record("安裝中止")
+            raise OSError("最初失敗")
+        if recovering and args[:2] in (("systemctl", "disable"), ("systemctl", "daemon-reload"),
+                                      ("udevadm", "control")):
+            record(" ".join(args[:2]))
+            raise OSError("重載失敗")
+        return run(*args, **kwargs)
+
+    def restore(path, *args, **kwargs):
+        if recovering and path == lab.TABLE:
+            record("還原表")
+            raise OSError("還原失敗")
+        return write(path, *args, **kwargs)
+
+    def clear(data):
+        if recovering:
+            assert data == {}
+            record("清空狀態")
+            raise OSError("清空失敗")
+        return save(data)
+
+    def close(*args, **kwargs):
+        if recovering:
+            record("回復關閉")
+            if "還原表" not in trace.read_text():
+                raise OSError("關閉失敗")
+        return reconcile(*args, **kwargs)
+
+    with patch.object(lab, "run", command), patch.object(lab, "save", clear), \
+            patch.object(lab, "write", restore), patch.object(lab, "reconcile", close):
+        out = call("install", result=1)
+    assert "最初失敗" in out
+    ordered("安裝中止", "清空狀態", "回復關閉", "還原表", "systemctl disable",
+            "systemctl daemon-reload", "udevadm control")
+    for path in (devnum.parents[2], mic):
+        ordered("安裝中止", f"udevadm trigger --action=change --parent-match={path}",
+                "udevadm settle", "回復關閉")
+    assert all(p.read_bytes() == old[p] for p in (lab.CONFIG, lab.RULES))
+    assert not lab.SERVICE.exists() and not lab.TIMER.exists()
+    closed()
+    closed(other)
 
 
 rows(first)

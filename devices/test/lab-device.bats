@@ -99,3 +99,87 @@ scenario() {
 @test "apply 開啟後路徑被重用，只修改原先的 inode" {
     scenario reused
 }
+
+@test "清除群組快取接受結束碼 0 與 2，其餘視為查詢失敗" {
+    scenario cache_codes
+}
+
+@test "同步鎖和狀態鎖新建與重用時都是 0600" {
+    scenario lock_modes
+}
+
+@test "掃描以 statx DONT_SYNC 取得 fd 身分" {
+    scenario no_sync_stat
+}
+
+@test "掃描隔離個別 PID 和 fd 的讀取錯誤並容忍無效編碼" {
+    scenario scan_errors
+}
+
+@test "掃描排除 O_PATH、不明 subuid 擁有者和身分不符的節點" {
+    scenario fd_identity
+}
+
+@test "同步、apply 和 check 核對 USB 實體，錯配不授權也不中斷" {
+    scenario physical
+}
+
+@test "apply 依逾期策略、成功時間與設定檔決定授權" {
+    scenario apply_guard
+}
+
+@test "apply 鎖內讀取狀態失敗時再次關閉節點" {
+    scenario apply_lock
+}
+
+@test "狀態拒絕不完整的設備資料與未成功卻有授權的紀錄" {
+    scenario state_schema
+}
+
+@test "同步、安裝和移除遇到損壞狀態先記錄並關閉所有節點" {
+    scenario damaged_state
+}
+
+@test "logger 失敗改寫標準錯誤並完成同步" {
+    scenario logger_failure
+}
+
+@test "關閉節點逐步嘗試撤權並回報第一個錯誤" {
+    scenario close_errors
+}
+
+@test "單一節點失敗仍記錄並中斷其他設備的違規程序" {
+    scenario partial_reconcile
+}
+
+@test "群組查詢失敗只停用該設備的自動中斷" {
+    scenario failed_query
+}
+
+@test "中斷後只對新程序再執行一輪並回報殘留" {
+    scenario rescan
+}
+
+@test "查完所有 UID 再確認連線，略過名單改變才記錄" {
+    scenario member_changes
+}
+
+@test "只觸發符合表的非集線器 USB 實體路徑" {
+    scenario targeted_trigger
+}
+
+@test "check 回報已接上卻缺少 LAB_DEVICE 標記的設備" {
+    scenario unmarked
+}
+
+@test "完整移除失敗可重跑，容許缺表和額外檔案" {
+    scenario retry_remove
+}
+
+@test "安裝收到 SIGTERM 或 SIGHUP 時回復並還原訊號處理" {
+    scenario rollback_signals
+}
+
+@test "安裝回復各步失敗仍繼續並保留原始錯誤" {
+    scenario rollback_errors
+}
