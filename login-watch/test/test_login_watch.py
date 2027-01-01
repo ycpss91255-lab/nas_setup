@@ -13,6 +13,7 @@ FAIL = f"Failed password for invalid user test from {IP} port 42 ssh2"
 CLOSE = f"Connection closed by authenticating user test {IP} port 42 [preauth]"
 OK = f"Accepted publickey for test from {IP} port 42 ssh2"
 REPEAT = f"message repeated 2 times: [ {FAIL} ]"
+KEY = f"Failed publickey for test from {IP} port 42 ssh2: ED25519 SHA256:8+2OlL09sN1FpH/7N/rQuTNHNqeV1Ex6afEFoquBXEk"
 
 
 def line(at, message, host="node", pid=1, app="sshd"):
@@ -97,7 +98,7 @@ class Watch(unittest.TestCase):
         self.event("11:25", REPEAT)
         self.event("11:40", OK)
         self.event("11:41", OK)
-        target = f"unknown device ({IP}) -> node as test (ssh)"
+        target = f"unknown device ({IP}) -> node as test (ssh password)"
         self.assertEqual(self.messages(), [
             f"Login failed 3 times: {target} since 11:00.",
             f"Login recovered at 11:40: {target}, failing since 11:00."])
@@ -116,14 +117,14 @@ class Watch(unittest.TestCase):
         self.event("12:02", OK.replace("test", user) + suffix)
         self.assertEqual(watch.load()["groups"], {})
         self.assertEqual(self.messages()[-1],
-                         f"Login recovered at 12:02: unknown device ({IP}) -> node as {user} (ssh), failing since 12:00.")
+                         f"Login recovered at 12:02: unknown device ({IP}) -> node as {user} (ssh password), failing since 12:00.")
 
     def test_accepted_fingerprint_suffix(self):
         for message in (OK + ": RSA arbitrary", OK + ": RSA SHA256:", OK + ": RSA MD5:",
                         OK.replace("test", "test ssh2: fake") + ": RSA SHA256:abc"):
             with self.subTest(message=message):
                 self.assertIsNone(watch.parse(message))
-        self.assertEqual(watch.parse(OK + ": RSA MD5:ab:cd"), (IP, "test", 0))
+        self.assertEqual(watch.parse(OK + ": RSA MD5:ab:cd"), (IP, "test", "42", "accepted", 0))
 
     def test_certificate_id_cannot_override_source(self):
         cert = ": ED25519-CERT SHA256:abc ID "
@@ -131,7 +132,7 @@ class Watch(unittest.TestCase):
         for identity in ("test key", "test from 10.9.9.9 port 1 ssh2" + cert + "fake"):
             with self.subTest(identity=identity):
                 message = OK + cert + identity + tail
-                self.assertEqual(watch.parse(message), (IP, "test", 0))
+                self.assertEqual(watch.parse(message), (IP, "test", "42", "accepted", 0))
 
     def test_window_success_and_timeout(self):
         self.event("12:00", REPEAT)
@@ -187,7 +188,7 @@ class Watch(unittest.TestCase):
         watch.poll()
         watch.poll()
         self.assertEqual(self.messages(), [
-            f"Login failed 3 times: unknown device ({IP}) -> node as test (ssh) since 12:02."])
+            f"Login failed 3 times: unknown device ({IP}) -> node as test (ssh password) since 12:02."])
 
     def test_in_place_truncation(self):
         self.event("12:00", REPEAT)
@@ -195,7 +196,7 @@ class Watch(unittest.TestCase):
         watch.poll()
         watch.poll()
         self.assertEqual(self.messages(), [
-            f"Login failed 3 times: unknown device ({IP}) -> node as test (ssh) since 12:00."])
+            f"Login failed 3 times: unknown device ({IP}) -> node as test (ssh password) since 12:00."])
 
     def test_device(self):
         when = watch.datetime.fromisoformat("2026-12-31T11:00:00+08:00")
@@ -226,7 +227,7 @@ host reserved {{
         self.event("11:00", REPEAT.replace("test", user))
         self.event("11:01", FAIL.replace("test", user))
         self.assertEqual(self.messages(), [
-            f"Login failed 3 times: a{'b' * 63} ({IP}) -> node as a{'x' * 63} (ssh) since 11:00."])
+            f"Login failed 3 times: a{'b' * 63} ({IP}) -> node as a{'x' * 63} (ssh password) since 11:00."])
 
     def test_session_and_forged_source(self):
         user = "root from 10.9.9.9 port 1 ssh2"
@@ -234,14 +235,14 @@ host reserved {{
             self.event("12:00", message.replace("test", user), app="sshd-session")
         self.assertEqual(len(self.messages()), 2)
         for message in self.messages():
-            self.assertIn(f"({IP}) -> node as {user} (ssh)", message)
+            self.assertIn(f"({IP}) -> node as {user} (ssh password)", message)
 
     def test_last_ssh_endpoint(self):
         user = "root from 10.9.9.9 port 1 ssh2"
         for message, count in ((FAIL, 1), (OK, 0)):
             forged = message.replace("test", user).replace(IP, "2001:db8::1")
             with self.subTest(message=forged):
-                self.assertEqual(watch.parse(forged), ("2001:db8::1", user, count))
+                self.assertEqual(watch.parse(forged), ("2001:db8::1", user, "42", "password" if count else "accepted", count))
 
     def test_invalid_sources_and_trailing_data(self):
         for message in (FAIL, OK):
@@ -343,3 +344,130 @@ lease {IP} {{
         self.event("12:02", OK, now="12:33")
         self.assertFalse(watch.load()["groups"])
         self.assertEqual(self.send.call_count, 1)
+
+    def test_pending_connection_and_repeated_keys(self):
+        self.event("12:00", f"message repeated 5 times: [ {KEY} ]")
+        self.event("12:01", KEY.replace("ED25519", "RSA"), pid=2)
+        self.event("12:01", CLOSE, host="other")
+        self.event("12:01", CLOSE.replace(IP, "192.0.2.2"))
+        self.event("12:01", CLOSE.replace("42", "1"))
+        state = watch.load()
+        self.assertEqual(len(state["pending"]), 1)
+        self.assertEqual(state["groups"], {})
+        self.event("12:02", CLOSE, pid=3, app="sshd-session")
+        self.event("12:02", CLOSE)
+        state = watch.load()
+        self.assertFalse(state["pending"])
+        group = state["groups"][json.dumps([IP, "node", "test", "ssh"])]
+        self.assertEqual(group["times"], [line("12:00", KEY).split()[1]])
+        self.assertEqual(group["methods"], ["key"])
+
+    def test_key_endings(self):
+        for user in ("authenticating user", "invalid user"):
+            for prefix in ("Connection closed by", "Connection reset by", "Disconnected from", "Disconnecting"):
+                with self.subTest(user=user, prefix=prefix):
+                    key = KEY.replace("for test", "for invalid user test") if user == "invalid user" else KEY
+                    reason = ": Too many authentication failures" if prefix == "Disconnecting" else ""
+                    self.event("12:00", key)
+                    self.event("12:01", f"{prefix} {user} test {IP} port 42{reason} [preauth]")
+                    self.assertEqual(len(watch.load()["groups"]), 1)
+                    self.event("12:01", OK)
+        self.send.assert_not_called()
+
+    def test_cancel_and_accepted(self):
+        for message in (FAIL.replace("password", "none"), f"Invalid user test from {IP} port 42", CLOSE):
+            self.event("12:00", message)
+        self.assertFalse(watch.load()["pending"])
+        self.assertFalse(watch.load()["groups"])
+        for accepted in (OK.replace("publickey", "password"), OK + ": RSA SHA256:xxx"):
+            self.event("12:01", KEY)
+            self.event("12:02", accepted, pid=2)
+            self.assertFalse(watch.load()["pending"])
+            self.event("12:02", CLOSE)
+            self.assertFalse(watch.load()["groups"])
+        self.send.assert_not_called()
+
+    def test_password_cancels_and_blocks_keys_until_close(self):
+        for message in (KEY, REPEAT, KEY, CLOSE):
+            self.event("12:00", message)
+        self.send.assert_not_called()
+        self.event("12:01", KEY)
+        self.event("12:02", CLOSE)
+        self.event("12:03", FAIL)
+        self.event("12:04", OK)
+        self.assertEqual(len(self.messages()), 2)
+        for message in self.messages():
+            self.assertIn("(ssh key and password)", message)
+
+    def test_key_timeout_without_input(self):
+        self.event("18:00", KEY, now="12:00")
+        self.event("12:01", REPEAT.replace("42", "43"))
+        self.clock.return_value = timestamp("12:00") + 179
+        watch.poll()
+        self.send.assert_not_called()
+        self.clock.return_value += 1
+        watch.poll()
+        self.assertFalse(watch.load()["pending"])
+        self.assertIn("(ssh key and password) since 12:00.", self.messages()[0])
+        self.assertTrue(self.send.call_args.args[0].startswith(b"<27>Dec 31 12:00:10 "))
+
+    def test_key_window_limit_and_reset(self):
+        with patch.dict(os.environ, ALERT_MAX="1"):
+            self.event("12:00", FAIL.replace("42", "1"))
+            for at in ("12:11", "12:12", "12:13"):
+                self.event(at, KEY)
+                self.event(at, CLOSE)
+            self.event("12:43", OK)
+            self.assertEqual(len(self.messages()), 1)
+            self.assertIn("(ssh key) since 12:11.", self.messages()[0])
+            self.event("12:44", REPEAT.replace("2 times", "3 times"))
+            for _ in range(3):
+                self.event("12:45", KEY, host="other")
+                self.event("12:45", CLOSE, host="other")
+            self.event("12:46", OK, host="other")
+            self.assertIn("exceeded 1 alerts", self.messages()[-1])
+            self.assertEqual(len(self.messages()), 3)
+
+    def test_pending_limit_and_validation(self):
+        self.append(line("12:03", KEY), line("12:02", KEY.replace("42", "1")))
+        self.append(*(line("12:04", KEY.replace("42", str(port))) for port in range(1000, 1999)))
+        watch.poll()
+        state = watch.load()
+        self.assertEqual(len(state["pending"]), 1000)
+        self.event("12:04", CLOSE.replace("42", "1"))
+        self.assertFalse(watch.load()["groups"])
+        conn, entry = next(iter(state["pending"].items()))
+        for bad in ([], {"bad": entry}, {conn: {}}, {conn: dict(entry, user=1)}, {conn: dict(entry, stamp="bad")}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                watch.save(dict(state, pending=bad))
+                watch.load()
+
+    def test_pending_backlog(self):
+        self.append(*(line("11:00", KEY.replace("42", str(port))) for port in range(1, 4)))
+        watch.poll()
+        self.assertFalse(watch.load()["pending"])
+        self.assertTrue(watch.load()["groups"])
+        self.send.assert_not_called()
+
+    def test_timeout_during_rotation_counts_connection_once(self):
+        self.event("12:00", KEY)
+        self.log.rename(self.root / "messages_old")
+        self.clock.return_value = timestamp("12:03")
+        watch.poll()
+        self.assertFalse(watch.load()["pending"])
+        self.event("12:04", KEY)
+        self.event("12:04", CLOSE)
+        self.event("12:05", FAIL)
+        self.send.assert_not_called()
+        self.event("12:06", FAIL)
+        self.assertIn("(ssh key and password) since 12:00.", self.messages()[0])
+
+    def test_accepted_after_key_recovers_password_alert(self):
+        self.event("12:00", REPEAT.replace("2 times", "3 times"))
+        self.append(line("12:01", KEY.replace("42", "43")),
+                    line("12:02", OK.replace("42", "43"), pid=2))
+        self.clock.return_value = timestamp("12:05")
+        watch.poll()
+        self.assertFalse(watch.load()["pending"])
+        self.assertFalse(watch.load()["groups"])
+        self.assertIn("(ssh password), failing since 12:00.", self.messages()[-1])
