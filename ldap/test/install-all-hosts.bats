@@ -63,7 +63,7 @@ attr = termios.tcgetattr(slave)
 attr[0] &= ~termios.ICRNL
 termios.tcsetattr(slave, termios.TCSANOW, attr)
 os.write(master, (sys.argv[1] + "\nn\nn\n").encode())
-cmd = ["bash", sys.argv[2], "--nas", "192.0.2.10", "--domain", "example.com",
+cmd = ["bash", sys.argv[2], "--scan-user", "reader", "--nas", "192.0.2.10", "--domain", "example.com",
        "--ldap-admin", "alice", "--allow-groups", "g", "--sudo-groups", "g"]
 sys.exit(subprocess.run(cmd, stdin=slave, timeout=5).returncode)
 PY
@@ -96,7 +96,7 @@ configure_hosts() {
 
 @test "CFG_HOSTS 含 CR 時停止" {
     configure_hosts $'admin@node1\r'
-    run bash "$T/r/ldap/install-all.sh" --nas 192.0.2.10 --domain example.com \
+    run bash "$T/r/ldap/install-all.sh" --scan-user reader --nas 192.0.2.10 --domain example.com \
         --ldap-admin alice --allow-groups g --sudo-groups g -y --password-stdin <<< $'a\nb\nc'
     [ "$status" -ne 0 ]
     [[ "$output" != *STEP* ]]
