@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -u
 CASE="$1" STAGE="$2"
-REPO=/root/repo
-STATE="/root/state/$CASE"
+REPO="${VM_REPO:-/root/repo}"
+STATE="${VM_STATE:-/root/state}/$CASE"
 mkdir -p "$STATE"
 FAILED=0
 export DEBIAN_FRONTEND=noninteractive
