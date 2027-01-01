@@ -471,7 +471,7 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker dockergc syslog hostaudit noise mdns monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
