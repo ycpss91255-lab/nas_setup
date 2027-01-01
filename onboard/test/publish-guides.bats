@@ -110,6 +110,46 @@ snapshot() {
     [ "$(stat -c '%i %y' "$T/out/管理員用/SHA256SUMS")" = "$out" ]
 }
 
+add_signature() {
+    printf '\r\n# SIG # Begin signature block\r\n# test\r\n# SIG # End signature block\r\n' >> "$1"
+}
+
+@test "預演將內容相同的已簽章腳本列為未變更" {
+    guides
+    script=Windows/scripts/wifi-setup-windows.ps1
+    add_signature "$T/remote/$script"
+    run guides --dry-run
+    [ "$status" -eq 0 ]
+    [[ $output == *"未變更:nas:$T/remote/$script"* ]]
+}
+
+@test "預演列完需重新簽章的腳本、其他檔案和 SSH 差異後失敗" {
+    guides
+    script=Windows/scripts/wifi-setup-windows.ps1
+    for dest in "$T/local" "$T/remote"; do
+        echo old >> "$dest/$script"
+        add_signature "$dest/$script"
+    done
+    run guides --dry-run
+    [ "$status" -ne 0 ]
+    [[ $output == *"需重新簽章:$T/local/$script"*"需重新簽章:nas:$T/remote/$script"* ]]
+    [[ $output == *"未變更:nas:$T/remote/Windows/wifi-ca.crt"*未變更:a/README.pdf*先重新簽章* ]]
+}
+
+@test "Wi-Fi 腳本需重新簽章時正式發佈不動 Wi-Fi 和 SSH" {
+    guides
+    script=Windows/scripts/wifi-setup-windows.ps1
+    echo old >> "$T/local/$script"
+    add_signature "$T/local/$script"
+    echo old >> "$T/local/Windows/wifi-windows.cmd"
+    sed -i 's/AAAA/CCCC/' "$T/known_hosts"
+    before=$(snapshot)
+    run guides
+    [ "$status" -ne 0 ]
+    [[ $output == *先重新簽章* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
 @test "各代號只發佈自己的主機公鑰，公鑰變更時預演只列出該代號更新" {
     echo 'second source-b' >> "$T/hosts"
     echo 'b=team-b' >> "$T/map"
