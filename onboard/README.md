@@ -496,17 +496,17 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 在管理用電腦的 repo 根目錄執行 [remove-host.sh](remove-host.sh)，一次處理一台。請先讓使用者登出並停止工作容器，確認本機管理帳號仍能登入。移除 SSSD 後，LDAP 帳號可能無法再登入。
 
 ```sh
-bash onboard/remove-host.sh <名稱> --user <自己的管理帳號>
-bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
+bash onboard/remove-host.sh <名稱>
+bash onboard/remove-host.sh <名稱> --apply
 ```
 
-`--user` 必填，用自己的管理帳號登入主機並執行 sudo。腳本不讀設定檔的 `ADMIN_USER`，不會自動使用共用帳號。
+預設用設定檔的 `ADMIN_USER` 登入主機並執行 sudo。可用 `--user NAME` 指定其他有 sudo 權限的本機帳號。兩者皆未設定時停止。
 
 第一行只預覽，不寫狀態檔、不問密碼、不用 sudo，也不登入 NAS 網頁。腳本先用 [add-host.sh](../network/add-host.sh) 的 `--dry-run` 檢查名稱與 IP，再讀 NAS 的 `/etc/exports`。只移除明確列出該 IP 的規則。若網段仍允許這個 IP，或任一資料夾的 NFS 允許名單只剩這台，預檢就會停止。請先調整該資料夾的規則，`nas-nfs-access.sh` 會拒絕清空名單。
 
-在線時，SSH 沿用主機名稱對應的金鑰設定，以核對過的 IP 連線，用 `<HOSTS_PREFIX>.<名稱>` 驗證主機金鑰。腳本核對 hostname、列出家目錄，並用 `who`、`ps` 和可用的 `loginctl` 檢查登入狀態。
+在線時，預覽與 `--apply` 都用 `ssh -o BatchMode=yes` 測試非互動金鑰登入。登入失敗時，預覽只提示並將主機端列為「未檢查」，`--apply` 則以結束碼 1 停止。SSH 沿用主機名稱對應的金鑰設定，以核對過的 IP 連線，用 `<HOSTS_PREFIX>.<名稱>` 驗證主機金鑰。腳本核對 hostname、列出家目錄，並用 `who`、`ps` 和可用的 `loginctl` 檢查登入狀態。
 
-- 除了 `--user`，其他使用者的工作階段、留在 `session-*.scope` 的 `tmux`、`nohup` 等程序都會擋下移除。確認工作已儲存後，可用 `loginctl terminate-user <帳號>` 結束該帳號的程序。程序和工作階段檢查從 `UID_MIN`（預設 1000）起算，排除 60578–60705、61184–65519 和 65534，仍會檢查 UID 從 1000000 起的 LDAP 帳號。
+- 除了本次登入的管理帳號，其他使用者的工作階段、留在 `session-*.scope` 的 `tmux`、`nohup` 等程序都會擋下移除。確認工作已儲存後，可用 `loginctl terminate-user <帳號>` 結束該帳號的程序。程序和工作階段檢查從 `UID_MIN`（預設 1000）起算，排除 60578–60705、61184–65519 和 65534，仍會檢查 UID 從 1000000 起的 LDAP 帳號。
 - 登入畫面與 `greeter`、`manager`、`manager-early` 工作階段不會擋。登出後因 linger 留在同一 UID 的 `user@<UID>.service` 下的 `init.scope` 與下列背景服務會放行：`dbus`、`dbus-broker`、`pipewire`、`pipewire-pulse`、`wireplumber`、`filter-chain`、`docker`、`at-spi-dbus-bus`、`gpg-agent`、`ssh-agent`、`gnome-keyring-daemon`、`xdg-desktop-portal`（含 `-gnome`、`-gtk`）、`xdg-document-portal`、`xdg-permission-store`、`gvfs-daemon`、`gvfs-metadata`，以及 `gvfs-udisks2`、`gvfs-gphoto2`、`gvfs-mtp`、`gvfs-afc`、`gvfs-goa` 的 `-volume-monitor`。只比對完整名稱，其他使用者服務（如自訂的 `job.service`、`xdg-training.service`）與 scope（如 `app-*.scope`、`run-*.scope`）仍會擋下移除，避免在工作執行中拿掉掛載與登入環境。
 - 有 rootless 容器、root 的 `containerd-shim` 未指定 `-namespace moby`，或仍有 moby shim 卻沒有 `/var/run/docker.sock` 時都會停止。socket 存在時，主機端移除前由 root 用 `docker ps` 檢查系統容器。
 
@@ -514,14 +514,14 @@ bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 
 1. 重新輸入完整主機名稱。沒有終端機或輸入不符就停止，沒有 `--yes` 可以略過。
 2. 需要修改 NFS 或 Zabbix 時，確認 NAS 帳號並輸入密碼。帳號預設用 `--nas-user` 或設定檔的 `NAS_USER`，按 Enter 接受或直接輸入其他帳號。
-3. 主機在線時，輸入本機管理帳號的 sudo 密碼，只送一次。
+3. 主機在線時，輸入一次管理帳號的 sudo 密碼。腳本在建立遠端暫存目錄前先用這個密碼驗證 sudo 能以 root 執行 Bash，失敗就以結束碼 1 停止，主機與 NAS 都不做變更。預檢和正式執行各透過標準輸入傳送一次密碼。
 
 可用 `--nas-pw-file FILE`、`--sudo-pw-file FILE` 省略對應的帳密提示。密碼檔必須放在 repo 外，權限為 600 或 400。現場輸入的密碼暫存在 repo 外的 600 檔案，結束時刪除。
 
 | 選項 | 用途 |
 |---|---|
-| `--user NAME` | 必填。登入主機與 sudo 用的自己的管理帳號，登入者檢查會排除這個帳號。 |
-| `--config FILE` | 設定檔必須存在且可讀，預設為 repo 上一層的 `conf/onboard.conf`。只讀取選填的 `SSH_IDENTITY`。 |
+| `--user NAME` | 選填。指定登入主機與執行 sudo 的本機帳號，預設用設定檔的 `ADMIN_USER`。 |
+| `--config FILE` | 設定檔必須存在且可讀，預設為 repo 上一層的 `conf/onboard.conf`。讀取 `ADMIN_USER` 和選填的 `SSH_IDENTITY`。 |
 | `--add-host-config FILE` | 預設讀 `ADD_HOST_CONF`，未指定則用 repo 上一層的 `conf/add-host.conf`。沿用上線時的 NAS、DNS 與 SSH 設定，只支援 `DHCP_MODE=helper`。`nas-nfs-access.sh` 的 `--nas` 不接受 `@`，請將 `NAS_SSH` 設為主機名稱或 SSH 別名。 |
 | `--ip IP` | 查不到時手動指定 IP。`add-host.sh remove --dry-run` 的 `IP:`、`getent hosts <HOSTS_PREFIX>.<名稱>`、狀態檔與指定值必須一致。登入主機前一律檢查 NAS 的 `DNS_HOSTS`，該 IP 的每一行只允許目標 FQDN 與 `<HOSTS_PREFIX>.<名稱>`。`DHCPD_CONF`（預設 `/etc/dhcp/dhcpd_${DHCP_IF}.conf`）中保留該 IP 的 `host` 區塊必須屬於目標，先看 `#dev_name`，未標示時看 `host` 名稱。 |
 | `--offline` | 請自行確認主機已關機或拆走。腳本只探測目標的 22 埠，連不上無法證明主機已關機。`nc` 和 `timeout` 都缺少時會停止。離線模式不登入主機，仍清 NAS 與管理電腦的紀錄。22 埠可連線時拒絕離線模式，SSH 登入失敗請先檢查帳號與金鑰。 |
@@ -546,6 +546,8 @@ bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 | `noise` | 主機降噪停用或遮罩的服務 | [主機降噪](#主機降噪) |
 | `timesync` | 只向 NAS 校時的 chrony 或 systemd-timesyncd 設定 | [`time-sync.sh`](time-sync.sh) |
 
+設定檔的 `ADMIN_USER` 與本次登入的管理帳號都會保留，不停用，也不改動其 `authorized_keys`、sudo 設定或密碼。若任一帳號與待刪的服務帳號同名，或無法確認刪除 `/etc/sudoers.d/90-ldap-groups` 不會影響其 sudo 權限，腳本會在執行移除模組前停止。
+
 GPU exporter 移除時會刪除自己建立的 `nas-gpu-exporter` 系統帳號，桌面修正移除時會刪除它補建的 malcontent 系統帳號。
 
 失敗時修好後再跑一次同一個指令，每次執行仍須確認名稱。狀態檔 `${XDG_STATE_HOME:-$HOME/.local/state}/remove-host/<名稱>`（600）只有一行：`<IP> <done|pending>`，後面可能接 `net`（已拿掉網路設定）和 `publish`（清單更新或發佈還沒完成）。內容不符這個格式就停止。若 IP 不符，請先核對主機，確認舊紀錄已不適用後才刪除提示中的狀態檔。
@@ -554,10 +556,10 @@ GPU exporter 移除時會刪除自己建立的 `nas-gpu-exporter` 系統帳號�
 
 | 結束碼 | 意義 |
 |---|---|
-| 0 | 預覽通過，或執行時全部完成。 |
-| 1 | 設定、連線、名稱確認或執行失敗，依訊息排除原因後重跑。 |
+| 0 | 預覽結束（SSH 登入失敗只提示），或執行時全部完成。 |
+| 1 | 設定錯誤、`--apply` 時 SSH 登入或 sudo 預檢失敗、其他連線或執行錯誤，依訊息排除原因後重跑。 |
 | 2 | 能做的已做完，仍有未涵蓋或離線沒清到的項目。缺少 `add-node.sh`、沒有連線說明設定檔，或需要發佈卻缺少 `publish-guides.sh` 都會回傳 2。清單原本就沒有這台時，發佈不影響結束碼。 |
-| 3 | 其他登入者、工作階段、程序或容器擋下移除，或主機端以 root 複查時名稱不符、管理帳號不在本機，尚未執行移除模組。 |
+| 3 | 其他登入者、工作階段、程序或容器擋下移除，或主機端以 root 複查時名稱不符、管理帳號不在本機或移除 LDAP sudo 規則可能影響管理帳號，尚未執行移除模組。 |
 
 ### 主機稽核 (`hostaudit`)
 

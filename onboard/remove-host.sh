@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
     cat <<'TXT'
 用法
-  bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> [選項]
+  bash onboard/remove-host.sh <名稱> [--user NAME] [選項]
 
 linger 留下的管理程序、桌面背景服務、Docker 服務與登入畫面可放行，自訂的使用者服務會擋。
 其他使用者的工作階段、工作程序或執行中的工作容器會擋下移除。
@@ -13,7 +13,7 @@ Docker socket 權限不符 root:docker 660 時，install-docker-access.sh 會停
 
 預設唯讀預覽。執行時必須在終端機重新輸入名稱。
   --apply                  確認後依序移除主機設定、監控、NFS、網路與連線說明清單
-  --user NAME              必填，登入主機與 sudo 用的自己的管理帳號（不讀設定檔的 ADMIN_USER）
+  --user NAME              選填，登入主機與 sudo 預設用設定檔的 ADMIN_USER，兩者皆無時停止
   --offline                主機已關機或拆走，略過主機端
   --ip IP                  名稱、NAS 和狀態檔都查不到時指定保留 IP
   --config FILE            預設為 repo 上一層的 conf/onboard.conf
@@ -25,7 +25,9 @@ Docker socket 權限不符 root:docker 660 時，install-docker-access.sh 會停
                            預設用 PUBLISH_GUIDES_CONF 或 repo 上一層的 conf/publish-guides.conf（存在時）
   -h, --help               顯示說明
 
-結束碼 0 可執行或全部完成，1 失敗，2 有未涵蓋或沒有清到的項目，3 主機檢查擋下。
+在線預覽時，SSH 金鑰登入失敗只提示。--apply 在建立遠端暫存目錄前先驗證登入與 sudo。
+保留管理帳號、authorized_keys、sudo 設定與密碼。
+結束碼 0 預覽結束或全部完成，1 失敗（含 --apply 登入或 sudo 失敗），2 有未涵蓋或沒有清到的項目，3 主機檢查擋下。
 TXT
 }
 
@@ -36,7 +38,7 @@ ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
 CONFIG="$CONFDIR/onboard.conf"
 AH_CONF="${ADD_HOST_CONF:-$CONFDIR/add-host.conf}"
-NAME="" ADMIN="" IP_ARG="" NAS_USER="" NAS_PW="" SUDO_PW="" GUIDE_CONF=""
+NAME="" ADMIN="" PROTECT="" IP_ARG="" NAS_USER="" NAS_PW="" SUDO_PW="" GUIDE_CONF=""
 APPLY=0 OFFLINE=0 DONE_HOST=0
 WORK="" REMOTE="" TEMP=""
 HOST_SSH=()
@@ -58,9 +60,31 @@ trap 'exit 1' INT TERM HUP
 
 check_name() {
     [[ $NAME =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "名稱不合規則（小寫英數字與 -）"
-    [[ -n $ADMIN ]] || die "要用 --user 指定自己的管理帳號"
-    [[ $ADMIN =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]] || die "管理帳號不正確"
-    case "$ADMIN" in nas-gpu-exporter|malcontent-webd|malcontent-timer-ext-agent|malcontent-timerd) die "管理帳號與服務帳號同名" ;; esac
+    [[ -n $ADMIN ]] || die "請指定 --user 或設定檔的 ADMIN_USER"
+    local account
+    for account in "$ADMIN" "$PROTECT"; do
+        [[ -n $account ]] || continue
+        [[ $account =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ ]] || die "管理帳號不正確"
+        case "$account" in nas-gpu-exporter|malcontent-webd|malcontent-timer-ext-agent|malcontent-timerd) die "管理帳號與服務帳號同名" ;; esac
+    done
+}
+
+check_sudo_rules() {
+    local rules=/etc/sudoers.d/90-ldap-groups groups extra
+    [[ -e $rules ]] || return 0
+    groups="$(id -Gn "$ADMIN")" || die "無法查詢管理帳號的群組"
+    if [[ -n $PROTECT ]] && getent -s files passwd "$PROTECT" >/dev/null; then
+        extra="$(id -Gn "$PROTECT")" || die "無法查詢 ADMIN_USER 的群組"
+        groups+=" $extra"
+    fi
+    if ! awk -v groups="$groups" '
+        BEGIN {n=split(groups, names); for (i=1; i<=n; i++) protected["%" names[i]]=1}
+        /^[[:space:]]*$/ || /^# Managed by install-sssd-ldap[.]sh / {next}
+        !/^%[A-Za-z0-9._-]+ ALL=\(ALL:ALL\) ALL$/ || ($1 in protected) {exit 1}
+    ' "$rules"; then
+        echo "無法確認移除 $rules 不影響管理帳號的 sudo 權限，停止移除" >&2
+        exit 3
+    fi
 }
 
 homes() {
@@ -77,7 +101,7 @@ check_host() {
         exit 1
     fi
     if [[ $1 == here ]] && ! getent -s files passwd "$ADMIN" >/dev/null; then
-        echo "--user $ADMIN 必須是本機帳號，移除 SSSD 後 LDAP 帳號將無法登入" >&2
+        echo "管理帳號 $ADMIN 必須是本機帳號，移除 SSSD 後 LDAP 帳號將無法登入" >&2
         exit 3
     fi
     uid_min="$(awk '$1=="UID_MIN" && $2 ~ /^[0-9]+$/ {print $2; exit}' /etc/login.defs 2>/dev/null)" || uid_min=""
@@ -144,6 +168,7 @@ here() {
             --check-only) check_only=1; shift; continue ;;
             --name) NAME="${2:?}" ;;
             --admin) ADMIN="${2:?}" ;;
+            --protect) PROTECT="${2:?}" ;;
             *) die "here 不接受 $1" ;;
         esac
         shift 2
@@ -151,6 +176,7 @@ here() {
     check_name
     check_host here
     if ((check_only)); then return 0; fi
+    check_sudo_rules
     module monitor/client/remove-gpu-exporter.sh here
     module monitor/client/remove-node-exporter.sh here
     if [[ -e /etc/audit/rules.d/50-nas-audit.rules || -e /etc/profile.d/nas-history.sh ||
@@ -223,6 +249,8 @@ read_config() {
 read_config A "$AH_CONF"
 [[ ${A[DHCP_MODE]:-helper} == helper ]] || die "需要 DHCP_MODE=helper，api 模式會再問密碼與驗證碼"
 read_config C "$CONFIG"
+ADMIN=${ADMIN:-${C[ADMIN_USER]:-}}
+if [[ ${C[ADMIN_USER]:-} != "$ADMIN" ]]; then PROTECT=${C[ADMIN_USER]:-}; fi
 check_name
 NAS_USER=${NAS_USER:-${A[NAS_USER]:-}}
 [[ ${A[NAS_SSH]:-} != *@* ]] || die "NAS_SSH 請使用主機名稱或 SSH 別名，nas-nfs-access.sh 的 --nas 不接受 @"
@@ -567,8 +595,8 @@ port_open() {
 }
 
 probe_host() {
-    local target=$IP g identity=${C[SSH_IDENTITY]:-} rc=0
-    HOST_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o UpdateHostKeys=no)
+    local target=$IP g warning identity=${C[SSH_IDENTITY]:-} rc=0
+    HOST_SSH=(ssh -o BatchMode=yes -o PreferredAuthentications=publickey -o ControlPath=none -o ConnectTimeout=8 -o UpdateHostKeys=no)
     HOST_SSH+=(-o "HostName=$IP" -o "HostKeyAlias=$ALIAS")
     g="$(ssh -G "$NAME" 2>/dev/null)" || die "無法讀取 SSH 設定"
     if awk -v alias="$ALIAS" -v name="$NAME" '
@@ -590,8 +618,14 @@ probe_host() {
     case $rc in
         0|3) blocked=$rc ;;
         255)
-            if port_open; then die "22 埠可連線，但 SSH 登入失敗，請檢查帳號與金鑰"; fi
-            die "22 埠連不上，確認主機已關機或拆走後加 --offline 重跑" ;;
+            if port_open; then
+                warning="22 埠可連線，但 SSH 登入失敗，請檢查帳號與金鑰"
+            else
+                warning="22 埠連不上，確認主機已關機或拆走後加 --offline 重跑"
+            fi
+            if ((APPLY)); then die "$warning"; fi
+            echo "提示：$warning" >&2
+            host_status=未檢查 ;;
         *) die "主機端唯讀檢查失敗" ;;
     esac
 }
@@ -620,7 +654,7 @@ else
     echo "保留不刪的家目錄"
     probe_host
 fi
-if ((DONE_HOST)); then
+if ((DONE_HOST)) && [[ $host_status != 未檢查 ]]; then
     host_status="完成（上次已處理）"
 elif ((OFFLINE)); then
     host_status="沒有清到（離線）"
@@ -678,13 +712,15 @@ save_state() {
 remove_remote() {
     local dir rc=0 mode=here
     if ((DONE_HOST)); then mode="here --check-only"; fi
+    head -n1 -- "$SUDO_PW" | "${HOST_SSH[@]}" "sudo -S -k -p '' bash -c '(( EUID == 0 ))'" ||
+        die "主機 sudo 預檢失敗，主機與 NAS 尚未修改"
     dir="$("${HOST_SSH[@]}" 'mktemp -d /tmp/remove-host.XXXXXX' </dev/null)" || die "主機端建立暫存目錄失敗"
     [[ $dir =~ ^/tmp/remove-host\.[a-zA-Z0-9]{6}$ ]] || die "主機端暫存目錄不正確"
     REMOTE=$dir
     tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' \
         -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh |
         "${HOST_SSH[@]}" "tar -xf - -C $dir" || die "複製主機端腳本失敗"
-    head -n1 -- "$SUDO_PW" | "${HOST_SSH[@]}" "sudo -S -p '' bash $dir/onboard/remove-host.sh $mode --name $NAME --admin $ADMIN" || rc=$?
+    head -n1 -- "$SUDO_PW" | "${HOST_SSH[@]}" "sudo -S -p '' bash $dir/onboard/remove-host.sh $mode --name $NAME --admin $ADMIN${PROTECT:+ --protect $PROTECT}" || rc=$?
     if ((rc == 3)); then exit 3; fi
     ((rc == 0)) || die "主機端移除或 sudo 失敗，NAS 尚未修改"
     if ((!DONE_HOST)); then save_state "done"; fi
