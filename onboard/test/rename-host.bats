@@ -209,6 +209,7 @@ grep -qx node-1 "$N/dhcp" || exit 0
 [ ! -f "$T/stop-network" ] || exit 1
 echo "dns-exporter $(cat "$N/exporter")" >> "$T/events"
 echo network >> "$T/events"
+[ ! -f "$T/busy-after-network" ] || touch "$T/busy"
 mkdir -p "$BACKUP" || exit 1
 cp "$N/nm.conf" "$BACKUP/nas-nm.conf" || exit 1
 echo "$BACKUP" > "$ADD_HOST_BACKUP_RECORD" || exit 1
@@ -593,6 +594,13 @@ no_changes() {
     run apply_name
     [ "$status" -eq 0 ]
     [[ "$(tr '\n' ' ' < "$T/events")" == *"true "*"sleep "*"false "*"update "*"start "* ]]
+}
+
+@test "改名:網路改名後 setup 又開始執行時，再等它停止才更新 Zabbix 主機" {
+    touch "$T/busy-after-network"
+    run apply_name
+    [ "$status" -eq 0 ]
+    [[ "$(sed '1,/^network$/d' "$T/events" | tr '\n' ' ')" == *"true "*"sleep "*"false "*"update "*"start "* ]]
 }
 
 assert_readonly_nas() {
