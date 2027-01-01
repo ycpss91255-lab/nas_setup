@@ -34,6 +34,14 @@ write_team() {
 YML
 }
 
+@test "網頁每天更新一次 LDAP 權限作為備援" {
+    write_team
+    run_setup
+    [ "$status" -eq 0 ]
+    q "updates=find('authentication.update')
+assert updates[-1]['jit_provision_interval']=='1d', updates"
+}
+
 @test "LDAP_PORT 改成 10636 仍用 LDAPS,不開 StartTLS" {
     write_team
     export LDAP_PORT=10636

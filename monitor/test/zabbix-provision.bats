@@ -1,0 +1,154 @@
+#!/usr/bin/env bats
+
+setup_file() {
+    for name in localhost wrong.example.invalid other; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$name" \
+            -addext "subjectAltName=DNS:$name" -keyout "$BATS_FILE_TMPDIR/$name.key" \
+            -out "$BATS_FILE_TMPDIR/$name.pem" 2>/dev/null
+    done
+}
+
+check_provision() {
+    python3 - "$1" "$BATS_FILE_TMPDIR" <<'PY'
+import importlib.util
+import os
+import re
+import socketserver
+import ssl
+import sys
+import threading
+from unittest.mock import patch
+
+scenario, directory = sys.argv[1:]
+name = "wrong.example.invalid" if scenario == "mismatch" else "localhost"
+ca = "other" if scenario == "untrusted" else name
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(f"{directory}/{name}.pem", f"{directory}/{name}.key")
+
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            with context.wrap_socket(self.request, server_side=True):
+                pass
+        except ssl.SSLError:
+            pass
+
+
+server = socketserver.TCPServer(("localhost", 0), Handler, bind_and_activate=False)
+server.server_bind()
+
+
+def start():
+    server.server_activate()
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+
+
+if scenario not in ("down", "recover", "unset", "empty"):
+    start()
+
+os.environ.update(LDAP_HOST="localhost", LDAP_PORT=str(server.server_address[1]),
+                  LDAP_CA_FILE=f"{directory}/{ca}.pem", PROVISION_INTERVAL="3600",
+                  PROVISION_RETRY="7")
+if scenario == "down":
+    del os.environ["PROVISION_RETRY"]
+if scenario == "unset":
+    del os.environ["LDAP_HOST"]
+if scenario == "empty":
+    os.environ["LDAP_HOST"] = ""
+
+spec = importlib.util.spec_from_file_location("provision", "/repo/monitor/zabbix/zabbix-provision.py")
+app = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(app)
+users = [{"userid": uid, "username": "test-" + uid, "userdirectoryid": "1",
+          "role": {}, "usrgrps": []} for uid in ("11", "12")]
+calls = []
+logs = []
+rounds = []
+startup_logs = []
+
+
+def fake_call(method, params, token):
+    if not rounds and not startup_logs:
+        startup_logs.append(logs.copy())
+    if method == "user.get":
+        return users
+    assert method == "user.provision", method
+    calls.append(params)
+    if scenario == "drop" and len(calls) == 1:
+        server.shutdown()
+        server.server_close()
+    return {"userids": params}
+
+
+def sleep(seconds):
+    rounds.append((calls.copy(), seconds))
+    calls.clear()
+    if len(rounds) == 1:
+        if scenario == "recover":
+            start()
+            return
+        if scenario in ("unset", "empty"):
+            return
+    raise SystemExit(0)
+
+
+app.call = fake_call
+app.read_token = lambda: "test-token"
+app.log = logs.append
+with patch("time.sleep", sleep):
+    try:
+        app.main()
+    except SystemExit as exc:
+        assert exc.code == 0
+
+success = ([["11"], ["12"]], 3600)
+skipped = [line for line in logs if re.search(r"LDAP not reachable, provisioning skipped: \S", line)]
+if scenario in ("unset", "empty"):
+    assert rounds == [success, success], (rounds, logs)
+    warnings = [line for line in logs if "warning" in line.lower() and "LDAP_HOST" in line]
+    assert len(warnings) == 1 and warnings[0] in startup_logs[0], logs
+    assert not skipped, logs
+elif scenario == "healthy":
+    assert rounds == [success], (rounds, logs)
+    assert not skipped, logs
+else:
+    expected = [([["11"]] if scenario == "drop" else [], 60 if scenario == "down" else 7)]
+    if scenario == "recover":
+        expected.append(success)
+    assert rounds == expected, (rounds, logs)
+    assert len(skipped) == 1, logs
+PY
+}
+
+@test "LDAP 正常時同步所有 LDAP 使用者" {
+    check_provision healthy
+}
+
+@test "LDAP 連不上時不呼叫 user.provision，預設 60 秒後重試" {
+    check_provision down
+}
+
+@test "LDAP 憑證不受信任時不呼叫 user.provision" {
+    check_provision untrusted
+}
+
+@test "LDAP 憑證主機名不符時不呼叫 user.provision" {
+    check_provision mismatch
+}
+
+@test "第一位使用者同步後 LDAP 斷線，第二位就停止同步" {
+    check_provision drop
+}
+
+@test "LDAP 恢復後依 PROVISION_RETRY 重試，成功後才等 PROVISION_INTERVAL" {
+    check_provision recover
+}
+
+@test "未設定 LDAP_HOST 時照舊同步，啟動警告只記一次" {
+    check_provision unset
+}
+
+@test "LDAP_HOST 留空時照舊同步，啟動警告只記一次" {
+    check_provision empty
+}
