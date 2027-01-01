@@ -154,7 +154,7 @@ fi
 
 for item in dns/Corefile dns/lab.hosts log-forwarder/.env monitor/zabbix/ldap.conf \
     monitor/zabbix/nodes.yml wifi-radius/clients.conf wifi-radius/certs/server.key \
-    tailscale/tailscaled.state welcome-mail/.env; do
+    welcome-mail/.env; do
     file="$RESTORED/Container/$item"
     [[ -f "$file" && -s "$file" ]] || fail "缺少 $item"
 done

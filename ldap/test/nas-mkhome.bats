@@ -122,3 +122,89 @@ P
     [ "$(acl erin group)" = "$(printf 'group::---\ngroup:0:rwx')" ]
     [ "$(acl erin default:group)" = "$(printf 'default:group::---\ndefault:group:0:rwx')" ]
 }
+
+@test "nas-mkhome:刪除原樣的空家目錄，重跑也成功" {
+    mk --entry alice:2001:1234
+    run mk --remove --entry alice:2001:1234
+    [ "$status" -eq 0 ]
+    [ "$output" = "removed alice" ]
+    [ ! -e "$H/alice" ]
+    run mk --remove --entry alice:2001:1234
+    [ "$status" -eq 0 ]
+    [ "$output" = "absent alice" ]
+}
+
+@test "nas-mkhome:有檔案或隱藏檔就保留，其他帳號照刪" {
+    entries=(--entry alice:2001:1234 --entry bob:2002:1234 --entry carol:2003:1234)
+    mk "${entries[@]}"
+    touch "$H/alice/file" "$H/bob/.hidden"
+    run mk --remove "${entries[@]}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"kept alice:"* ]]
+    [[ "$output" == *"kept bob:"* ]]
+    [[ "$output" == *"removed carol"* ]]
+    [ -f "$H/alice/file" ]
+    [ -f "$H/bob/.hidden" ]
+    [ ! -e "$H/carol" ]
+}
+
+@test "nas-mkhome:保留符號連結和一般檔案" {
+    mk --entry target:2001:1234
+    ln -s "$H/target" "$H/alice"
+    touch "$H/bob"
+    run mk --remove --entry alice:2001:1234 --entry bob:2002:1234
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"kept alice:"* ]]
+    [[ "$output" == *"kept bob:"* ]]
+    [ -L "$H/alice" ]
+    [ -d "$H/target" ]
+    [ -f "$H/bob" ]
+}
+
+@test "nas-mkhome:擁有者、群組、權限、ACL 或 default ACL 改過就保留" {
+    entries=()
+    for n in owner group mode access default; do
+        entries+=(--entry "$n:2001:1234")
+    done
+    mk "${entries[@]}"
+    chown 2002 "$H/owner"
+    chgrp 1235 "$H/group"
+    chmod 2770 "$H/mode"
+    setfacl -m u:2001:r-x "$H/access"
+    setfacl -m d:u:2001:r-x "$H/default"
+    run mk --remove "${entries[@]}"
+    [ "$status" -eq 1 ]
+    for n in owner group mode access default; do
+        [[ "$output" == *"kept $n:"* ]]
+        [ -d "$H/$n" ]
+    done
+}
+
+@test "nas-mkhome:檢查後目錄被換掉或多了檔案就保留" {
+    entries=(--entry alice:2001:1234 --entry bob:2002:1234)
+    mk "${entries[@]}"
+    cat > "$T/race.py" <<'P'
+import os, runpy, sys
+getxattr, rmdir = os.getxattr, os.rmdir
+homes = sys.argv[2]
+def swap(*args, **kwargs):
+    value = getxattr(*args, **kwargs)
+    if not os.path.exists(homes + "/saved"):
+        os.rename(homes + "/alice", homes + "/saved")
+        os.mkdir(homes + "/alice")
+    return value
+def fill(name, **kwargs):
+    if name == "bob":
+        open(homes + "/bob/file", "w").close()
+    rmdir(name, **kwargs)
+os.getxattr, os.rmdir = swap, fill
+runpy.run_path("/repo/ldap/nas-mkhome.py", run_name="__main__")
+P
+    run python3 "$T/race.py" --homes "$H" --remove "${entries[@]}"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"kept alice:"* ]]
+    [[ "$output" == *"kept bob:"* ]]
+    [ -d "$H/saved" ]
+    [ -d "$H/alice" ]
+    [ -f "$H/bob/file" ]
+}
