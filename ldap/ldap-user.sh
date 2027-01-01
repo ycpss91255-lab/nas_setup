@@ -294,7 +294,7 @@ next_free() {
 cas() {
     local dn="$1" a="$2" old="$3" new="$4"
     printf 'dn: %s\nchangetype: modify\ndelete: %s\n%s: %s\n-\nadd: %s\n%s: %s\n' "$dn" "$a" "$a" "$old" "$a" "$a" "$new" \
-        | modify || die "更新 ${dn} 的 ${a} 失敗(可能同時有人取號，也可能是權限或連線問題)，請重新確認編號"
+        | modify || die "更新 ${dn} 的 ${a} 失敗${5:-(可能同時有人在建帳號，也可能是權限或連線問題),沒有建立帳號，請重跑}"
 }
 
 pool_gid() {
@@ -307,6 +307,7 @@ pool_gid() {
 
 do_group_create() {
     local gid min_gid max_gid dom dom_dn sid rid used dn filter result
+    local pool="ou=idpoolconf,${BASE,,}" cas_error="(可能同時有人取號，也可能是權限或連線問題)，請重新確認編號"
     gid="$(pool_gid curid)"
     min_gid="$(pool_gid minid)"
     max_gid="$(pool_gid maxid)"
@@ -319,12 +320,20 @@ do_group_create() {
     rid="$(vals sambaNextUserRid <<< "$dom")"
     [[ "$sid" =~ ^S-[0-9]+(-[0-9]+)+$ && "$rid" =~ ^(0|[1-9][0-9]*)$ ]] || die "讀不到 sambaDomain 的 SID 與 sambaNextUserRid"
     sid="$sid-$rid"
-    used="$(q -b "$BASE" "(|(cn=$GROUP)(uid=$GROUP)(&(gidNumber=$gid)(!(objectClass=sambaUnixIdPool)))(sambaSID=$sid))" dn)"
+    used="$(q -b "$BASE" "(|(cn=$GROUP)(uid=$GROUP)(sambaSID=$sid))" dn)"
     [ -z "$used" ] || die "名稱 $GROUP、GID $gid 或 SID $sid 已被使用"
+    used="$(q -b "$BASE" "(gidNumber=$gid)" dn)"
+    used="$(vals dn <<< "$used")"
+    while IFS= read -r dn; do
+        case "${dn,,}" in
+            ""|"cn=curid,$pool"|"cn=minid,$pool"|"cn=maxid,$pool") continue ;;
+            *) die "名稱 $GROUP、GID $gid 或 SID $sid 已被使用" ;;
+        esac
+    done <<< "$used"
 
     confirm "將建立空群組 $GROUP（GID $gid、SID $sid）"
-    cas "cn=curid,ou=idpoolconf,$BASE" gidNumber "$gid" "$((gid + 1))"
-    cas "$dom_dn" sambaNextUserRid "$rid" "$((rid + 1))"
+    cas "cn=curid,ou=idpoolconf,$BASE" gidNumber "$gid" "$((gid + 1))" "$cas_error"
+    cas "$dom_dn" sambaNextUserRid "$rid" "$((rid + 1))" "$cas_error"
     dn="cn=$GROUP,$GROUPS_OU"
     ld ldapadd >/dev/null <<EOF || die "建立群組失敗，GID $gid 與 RID $rid 已取用"
 dn: $dn
@@ -339,7 +348,8 @@ sambaGroupType: 2
 sambaSID: $sid
 displayName: $GROUP
 EOF
-    filter="(&(objectClass=posixGroup)(cn=$GROUP)(gidNumber=$gid)(sambaSID=$sid)(!(memberUid=*)))"
+    filter="(&(objectClass=top)(objectClass=posixGroup)(objectClass=sambaGroupMapping)(objectClass=sambaIdmapEntry)(objectClass=apple-group)"
+    filter+="(cn=$GROUP)(gidNumber=$gid)(sambaGroupType=2)(sambaSID=$sid)(displayName=$GROUP)(!(memberUid=*)))"
     result="$(ld ldapsearch -LLL -b "$dn" -s base "$filter" dn)" || die "建立後無法確認群組 $GROUP"
     [ -n "$result" ] || die "建立後查不到符合預期的群組 $GROUP"
     log "已建立空群組 $GROUP"

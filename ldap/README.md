@@ -675,7 +675,9 @@ bash ldap-user.sh --nas <NAS_IP> --domain <網域> list      [--group <群組>]
 - `passwd`:先用 `ldappasswd` 更新登入密碼(`userPassword`,NAS 存成 `{CRYPT}`),再更新 SMB 雜湊與修改時間;第二步失敗時登入密碼已經改了，用同一個密碼重跑。超過 14 字或非 ASCII 的密碼不存 LM 雜湊。
 - `group-create` 一次建立一個空群組。名稱以英數字或底線開頭，其餘可用英數字、底線、點、連字號及空格，結尾不可有空格。
   - 加上 `--dry-run` 只預覽編號。GID 取自 `ou=idpoolconf` 下 `cn=curid` 的 `gidNumber`，須在 `cn=minid` 到 `cn=maxid` 之間（含兩端）。SID 由唯一一筆 `sambaDomain` 的 `sambaSID` 接上連字號與 `sambaNextUserRid` 組成。
-  - 名稱與任何 `cn` 或 `uid` 重複，或 GID、SID 已被使用時，停止且不寫入。確認後依序更新 GID 與 RID，各自在同一筆修改中刪除舊值並加入遞增後的新值。舊值不符就停止，已更新的編號不會回退。建立後會重新查詢群組，確認編號及成員狀態。
+  - 名稱與任何 `cn` 或 `uid` 重複，或 GID、SID 已被使用時，停止且不寫入。檢查 GID 時只略過上述三筆編號設定，以完整 DN 比對，不分大小寫。其他項目即使含有 `sambaUnixIdPool` 也會檢查。
+  - 確認後依序更新 GID 與 RID，各自在同一筆修改中刪除舊值並加入遞增後的新值。舊值不符就停止，已更新的編號不會回退。
+  - 建立後會重新查詢群組，確認 `objectClass` 包含 `top`、`posixGroup`、`sambaGroupMapping`、`sambaIdmapEntry` 和 `apple-group`，`cn` 與 `displayName` 都是指定名稱，`gidNumber` 與 `sambaSID` 符合預期，`sambaGroupType` 為 `2`，且沒有 `memberUid`。
 - 不能把人移出所有帳號都在的主要群組(`--everyone-group`,預設為所有帳號的主要群組)。
 - 雜湊由 `ldap-hash.py` 計算(只用 Python 標準函式庫)。
 - 已知限制(2026-12-29 實測):這台 NAS 的 SMB 是 `passdb backend = smbpasswd`,LDAP 帳號(含 QTS 建的)都不能用 SMB 登入，所以 SMB 雜湊目前沒有用到;NAS 網頁登入、節點 SSH、LDAP 綁定都正常。
