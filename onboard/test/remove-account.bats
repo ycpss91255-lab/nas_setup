@@ -189,7 +189,7 @@ blocked() {
         'ExecStartPre=/bin/sh /home/installer/start' WorkingDirectory=/home/installer EnvironmentFile=-/home/installer/env \
         ExecStart=+/home/installer/job 'ExecStart=/bin/sh -c "cat </home/installer/in"' 'ExecStart=/bin/sh -c "cat x>/home/installer/out;"' \
         'ExecStart=/usr/bin/tar -C/home/installer -cf /tmp/a.tar data' WorkingDirectory=/home/./installer WorkingDirectory=/home//installer/job \
-        'ExecStart=/usr/bin/tar -xC/home/installer -f /tmp/a.tar' ExecStart=+-/home/installer/job 'ExecStart=/bin/sh -c "cd ${D:-/home/installer}"'; do
+        'ExecStart=/usr/bin/tar -xC/home/installer -f /tmp/a.tar' ExecStart=+-/home/installer/job 'ExecStart=/bin/sh /srv/../home/installer/job' Wants=worker@installer.service "Requires=a.service worker@$(id -u installer).socket" 'ExecStart=/bin/sh -c "cd ${D:-/home/installer}"'; do
         printf '[Service]\n%s\n' "$setting" > "$unit"
         blocked installer test-dgx.service
     done
@@ -224,6 +224,22 @@ blocked() {
     rm -rf "$wants" $sys/test-dgx@.service $sys/test-dgx@.timer
     echo "$output"
     [ "$status" -eq 0 ]
+}
+
+@test "remove-account:實例自己的 drop-in 用到實例名稱也算，socket 和 path 一樣" {
+    sys=/etc/systemd/system
+    printf '[Service]\nUser=nobody\nExecStart=/bin/true\n' > $sys/test-dgx@.service
+    mkdir -p $sys/test-dgx@installer.service.d
+    printf '[Service]\nUser=%%i\n' > $sys/test-dgx@installer.service.d/user.conf
+    blocked installer test-dgx@installer.service.d
+    rm -r $sys/test-dgx@installer.service.d
+    printf '[Service]\nUser=%%i\n' > $sys/test-dgx@.service
+    for t in socket path; do
+        ln -s /dev/null $sys/test-dgx@installer.$t
+        blocked installer test-dgx@installer.$t
+        rm $sys/test-dgx@installer.$t
+    done
+    rm $sys/test-dgx@.service
 }
 
 @test "remove-account:上線流程自己的 onboard- 服務不算依賴" {
@@ -264,6 +280,16 @@ enable_audit() {
     run r --user installer --ldap-user ldapuser
     [ "$status" -eq 0 ]
     [ "$(calls | tail -n 2)" = $'userdel -r installer\nhost-audit.sh here' ]
+}
+
+@test "remove-account:舊位置的轉送設定是關閉時也保留 --no-forward" {
+    enable_audit no
+    mkdir -p /etc/audisp/plugins.d
+    mv "$plugin" /etc/audisp/plugins.d/syslog.conf
+    run r --user installer --ldap-user ldapuser
+    rm -rf /etc/audisp
+    [ "$status" -eq 0 ]
+    calls | grep -qx 'host-audit.sh here --no-forward'
 }
 
 @test "remove-account:更新稽核規則時保留 --no-forward" {
