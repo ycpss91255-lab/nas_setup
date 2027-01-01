@@ -76,7 +76,7 @@ read_conf() {
 
 load_conf() {
     local host
-    USER_PORTS=; SYSTEM_TCP=; SYSTEM_UDP=; INTERNAL_IFS=; CONFIRM_MIN=5; ENFORCE=yes; CLASS=
+    USER_PORTS=; SYSTEM_TCP=; SYSTEM_UDP=; INTERNAL_IFS=; CONFIRM_MIN=5; ENFORCE=yes; CLASS=; SOURCES=
     if [ -d "$1" ]; then
         host=$1/${PP_HOST:-$(hostname -s)}.conf
         if [ -e "$host" ]; then read_conf "$host" host; fi
@@ -84,6 +84,8 @@ load_conf() {
         read_conf "$1/default.conf"
         if [ -n "$CLASS" ]; then read_conf "$1/class-$CLASS.conf"; fi
         if [ -e "$host" ]; then read_conf "$host" host; fi
+        SOURCES="default.conf${CLASS:+ class-$CLASS.conf}"
+        if [ -e "$host" ]; then SOURCES+=" ${host##*/}"; fi
     else
         read_conf "$1"
     fi
@@ -94,7 +96,9 @@ write_conf() {
     printf '%s\n' "USER_PORTS=$USER_PORTS" "SYSTEM_TCP=$SYSTEM_TCP" "SYSTEM_UDP=$SYSTEM_UDP" "INTERNAL_IFS=$INTERNAL_IFS" "CONFIRM_MIN=$CONFIRM_MIN"
 }
 
-off_note() { echo "這台已在本機關閉限制($(cat "$OFF")),要打開請執行 lab-ports on"; }
+on_cmd() { if [ -x "$BIN" ]; then echo "sudo lab-ports on"; else echo "sudo bash port-policy.sh on"; fi; }
+
+off_note() { echo "這台已在本機關閉限制($(cat "$OFF")),要打開請執行 $(on_cmd)"; }
 
 render() {
     local i range
@@ -187,12 +191,17 @@ add() {
     root
     [ ! "$1" -ef "$CONF" ] || die "--config 不要直接用 $CONF,請先複製一份再改"
     load_conf "$1"
+    if [ -n "$SOURCES" ]; then log "設定來源:$SOURCES"; fi
     if [ "$ENFORCE" = no ]; then
         remove
         log "設定是 ENFORCE=no,這台不套用"
         return 0
     fi
-    if [ -e "$OFF" ] && [ "${2:-}" != on ]; then off_note; return 0; fi
+    if [ -e "$OFF" ] && [ "${2:-}" != on ]; then
+        [ -e "$NEW/on" ] || unload
+        off_note
+        return 0
+    fi
     ports=$(sshd_ports)
     [ -n "$ports" ] || die "查不到 sshd 的 port"
     for p in $ports; do in_list "$p" "$SYSTEM_TCP" || die "SYSTEM_TCP 沒有包含 SSH 的 port $p"; done
@@ -202,6 +211,7 @@ add() {
     write_conf > "$NEW.next/conf"
     install -m 0755 "$(readlink -f "${BASH_SOURCE[0]}")" "$NEW.next/lab-ports"
     echo "$NO_SESSION" > "$NEW.next/session"
+    if [ "${2:-}" = on ]; then touch "$NEW.next/on"; fi
     if [ -d "$NEW" ]; then rollback; fi
     trap 'rollback; rm -rf "$NEW.next"' EXIT
     stop_timer
@@ -219,6 +229,7 @@ confirm() {
     local s from
     root
     [ -f "$NEW/rules.nft" ] || die "沒有等待確認的套用"
+    [[ ! -e $OFF || -e $NEW/on ]] || die "這台已在本機關閉,不能確認"
     s=$(session)
     from=$(cat "$NEW/session")
     if (( s == NO_SESSION || s <= from )); then die "請從新的 SSH 連線確認"; fi
@@ -280,13 +291,18 @@ rollback() {
     if [ "$pending" = yes ]; then log "已退回"; else log "沒有等待確認的套用,已重新載入確認過的規則"; fi
 }
 
+stop_retry() { systemctl stop lab-ports-rollback.service 2>/dev/null || true; }
+
 off() {
     root
     [ -e "$OFF" ] || date '+%F %T' > "$OFF"
+    sync "$OFF" "${OFF%/*}"
+    rm -f "$NEW/on"
     unload
     stop_timer
+    stop_retry
     systemctl disable lab-ports.service 2>/dev/null || true
-    log "已關閉限制,重開機、重跑 add 都不會加回。要打開請執行 lab-ports on"
+    log "已關閉限制,重開機、重跑 add 都不會加回。要打開請執行 $(on_cmd)"
 }
 
 on() {
@@ -297,8 +313,8 @@ on() {
         log "已取消本機關閉。這台還沒有設定,請用 add 套用"
         return 0
     fi
-    tmp=$(mktemp)
-    cp "$CONF" "$tmp"
+    tmp=$R/run/lab-ports.on
+    install -m 0600 "$CONF" "$tmp"
     add "$tmp" on
     rm -f "$tmp"
 }
@@ -319,7 +335,8 @@ check() {
     if [ -d "$NEW" ]; then echo "NG 有套用還沒確認"; rc=1; fi
     if [ -e "$OFF" ]; then
         off_note
-        if nft list table $TABLE >/dev/null 2>&1; then echo "NG 規則還在"; rc=1; fi
+        got=$(nft list tables) || die "查不到目前的規則"
+        if grep -qx "table $TABLE" <<<"$got"; then echo "NG 規則還在"; rc=1; fi
         exit "$rc"
     fi
     if [ ! -f "$CONF" ] || [ ! -f "$RULES" ]; then echo "NG 還沒安裝"; exit 1; fi
@@ -343,13 +360,14 @@ remove() {
     root
     unload
     stop_timer
+    stop_retry
     systemctl stop lab-ports.service 2>/dev/null || true
     uninstall
     log "已移除"
 }
 
 show() {
-    [[ -r $CONF && ! -e $OFF ]] || { echo "這台沒有限制對外的 port"; return 0; }
+    [[ -r $CONF && ( ! -e $OFF || -e $NEW/on ) ]] || { echo "這台沒有限制對外的 port"; return 0; }
     load_conf "$CONF"
     if [ -z "${1:-}" ]; then
         echo "可以使用:TCP、UDP $USER_PORTS"
