@@ -756,7 +756,7 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 
 ```sh
 bash wifi-setup-linux.sh
-bash wifi-setup-linux.sh --lang zh
+bash wifi-setup-linux.sh --lang en
 bash wifi-setup-linux.sh --ifname wlan0
 bash wifi-setup-linux.sh --ask-every-time
 bash wifi-setup-linux.sh --no-connect
@@ -764,7 +764,7 @@ bash wifi-setup-linux.sh --remove
 ```
 
 - 用自己的帳號執行，不要用 root 或 sudo(用 root 會停止)。
-- 預設顯示英文，指定 `--lang zh` 可切換成繁體中文。
+- 依系統語言顯示，中文(含簡體)用繁體中文，其他用英文。可用 `--lang zh` 或 `--lang en` 指定。Windows 和 macOS 的腳本也一樣。
 - 腳本只列出由 NetworkManager 管理的無線網卡。有多張時會顯示網卡名稱、永久 MAC 和狀態。請輸入已登記網卡的編號，或用 `--ifname` 直接指定。只有一張時會自動選用。連線會綁定選好的網卡。
 - 非互動執行時，腳本從 stdin 逐行讀取網卡編號（有多張可用網卡且未指定 `--ifname` 時）、帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
 - 若 `ethtool -P` 和 `ip link` 的 `permaddr` 都無法提供永久 MAC，只有在核心確認目前位址是永久位址時才會顯示該位址，否則顯示 `unknown`。
@@ -808,15 +808,17 @@ bash wifi-setup-linux.sh --remove
 - 移除時在 `Windows` 資料夾開啟 PowerShell，執行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\wifi-setup-windows.ps1 -Remove`。
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
   - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
+- 設定檔會關掉這個網路的隨機硬體位址([`MacRandomization`](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wlan-profileschema-macrandomization-wlanprofile-element)),實機效果未驗證。
 - 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
 
 **iPhone、iPad、Mac**
 
 - 用 AirDrop、郵件或網頁打開 `macOS與iPhone` 資料夾裡的 `.mobileconfig` → 設定 → 已下載描述檔 → 安裝。安裝時或第一次連線時，依提示輸入 LDAP 帳號密碼。
 - 描述檔沒有簽章，安裝時顯示「未驗證」是正常的。
+- 描述檔會關掉這個網路的專用 Wi-Fi 位址([`DisableAssociationMACRandomization`](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.wifi.managed.yaml),iOS 14、macOS 15 以上),系統會顯示隱私警告。實機效果未驗證。
 - 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。比 macOS 13 舊的 Mac 不保證能用。
 
-**Android**:沒辦法用腳本或描述檔設定，照說明手動填。
+**Android**:照說明手動填。Wi-Fi QR code 只支援開放、WEP、WPA 密碼和 SAE 網路，不支援這種用帳號密碼登入的企業網路(依據:[AOSP 的 `WifiQrCode.java`](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/wifi/dpp/WifiQrCode.java))。
 
 測試只用測試用的 CA 和假的 SSID:
 
