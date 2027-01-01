@@ -91,9 +91,11 @@ up() { for _ in $(seq 60); do get -f -o /dev/null "https://$NAME/index.php" 2>/d
 check "容器重啟後恢復" up
 docker restart -t 30 "$P-nas" >/dev/null
 check "docker 重啟後自動起來" up
+old_up() { for _ in $(seq 30); do c curl -fs -m5 -o /dev/null http://192.0.2.2:8081/index.php && return 0; sleep 2; done; return 1; }
+check "docker 重啟後舊網址也恢復" old_up
 check "重啟後 IP 與網卡號碼不變" test "$(n docker inspect -f '{{with index .NetworkSettings.Networks "zabbix-https_lan"}}{{.IPAddress}} {{.MacAddress}}{{end}}' zabbix-https)" = "192.0.2.5 02:42:c0:00:02:05"
 n sh -c 'cd /s && docker compose down' >/dev/null 2>&1
 check "移除後沒有殘留" test -z "$(n sh -c 'docker ps -aq --filter label=com.docker.compose.project=zabbix-https; docker network ls -q --filter name=zabbix-https')"
-check "移除後舊網址正常" c curl -fs -m5 -o /dev/null http://192.0.2.2:8081/index.php
+check "移除後舊網址正常" old_up
 [ "$FAIL" = 0 ] || { n sh -c 'docker logs --tail 20 zabbix-https; docker logs --tail 20 zabbix-https-cert; docker logs --tail 20 zabbix-https-frontend' 2>&1 | tail -60; }
 exit "$FAIL"
