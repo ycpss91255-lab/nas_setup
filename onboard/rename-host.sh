@@ -924,8 +924,10 @@ def apply():
             print("清除舊的完成紀錄", state_path)
         rename_state.save(state_path, initial, create=state is None and not superseded)
     try:
-        if pin_exporter and zabbix(hostid, exporter_host=address) != (host, hostid):
-            raise ValueError("Zabbix 主機已變動")
+        if pin_exporter:
+            wait_setup()
+            if zabbix(hostid, exporter_host=address) != (host, hostid):
+                raise ValueError("Zabbix 主機已變動")
         subprocess.run(cmd, stdin=3, env=dict(os.environ, ADD_HOST_BACKUP_RECORD=str(marker),
                                              RENAME_HOSTID=hostid), check=True)
         connection = change_machine(address)
