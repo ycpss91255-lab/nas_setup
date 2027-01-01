@@ -78,7 +78,7 @@ try {
             $process.Kill()
             throw "$Action 逾時"
         }
-        $log = $stdout.Result + $stderr.Result
+        $log = $stdout.Result + ($stderr.Result -replace '(?s)<Objs .*?</Objs>','')
         Write-Host $log
         if ($process.ExitCode -ne $Expected) { throw "$Action 結束碼 $($process.ExitCode)，預期 $Expected" }
         return $log
