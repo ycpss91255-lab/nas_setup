@@ -233,3 +233,8 @@ deploy() { PATH="$T/bin:$PATH" SSH=ssh bash "$M/deploy.sh" "$@"; }
     deploy install --config "$T/site.conf"
     [ "$first" != "$(grep '^CA_ID=' "$T/uploaded")" ]
 }
+
+@test "zabbix:網頁的 HTTP 埠只聽 NAS 本機" {
+    run sed -n '/^  web:/,/^  setup:/{/^    ports:/,/^    environment:/p}' "$M/../zabbix/compose.yaml"
+    [ "$output" = $'    ports:\n      - "127.0.0.1:8081:8080"\n    environment:' ]
+}
