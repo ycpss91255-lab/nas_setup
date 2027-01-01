@@ -1312,6 +1312,16 @@ def failed_query():
     ordered("訊號 93 15", "訊號 93 9")
 
 
+def never_synced():
+    attach()
+    cfg["fail"] = "getent -s sss group example-group"
+    call("install", result=None)
+    assert "尚未成功" in call("check", result=1)
+    cfg.pop("fail")
+    call("sync")
+    call("check")
+
+
 def failed_term():
     for error in (PermissionError(), ProcessLookupError()):
         with patch.object(os, "pidfd_open", return_value=123), patch.object(os, "close") as close, \

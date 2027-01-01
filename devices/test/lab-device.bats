@@ -223,6 +223,10 @@ scenario() {
     scenario remove_missing_config
 }
 
+@test "群組從未同步成功時 check 回報失敗，同步成功後通過" {
+    scenario never_synced
+}
+
 @test "完整移除失敗可重跑，容許缺表和額外檔案" {
     scenario retry_remove
 }
