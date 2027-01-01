@@ -31,7 +31,7 @@ teardown() {
     run bash /repo/ldap/remove-nas-folders.sh here
     echo "$output"
     [ "$status" -eq 0 ]
-    ! grep -q 'nas-folders' /etc/fstab
+    ! grep -q 'nas-folders' /etc/fstab || false
     for l in nas-home nas-lab-share nas-public-share nas-compat; do [ ! -L "/home/u1/$l" ]; done
     [ -d /home/u1/keep ]
     [ ! -e /etc/nas-folders.conf ]
@@ -42,4 +42,12 @@ teardown() {
     run bash /repo/ldap/remove-nas-folders.sh here
     [ "$status" -eq 0 ]
     [ ! -L /home/u1/nas-share ]
+}
+
+@test "remove-nas-folders:retired 的連結指向 NAS 以外時保留原目標" {
+    ln -sfn /srv/other /home/u1/nas-share
+    run bash /repo/ldap/remove-nas-folders.sh here
+    [ "$status" -eq 0 ]
+    [ -L /home/u1/nas-share ]
+    [ "$(readlink /home/u1/nas-share)" = /srv/other ]
 }

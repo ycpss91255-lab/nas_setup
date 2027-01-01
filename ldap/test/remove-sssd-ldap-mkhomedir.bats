@@ -49,6 +49,6 @@ teardown() { rm -rf "$T" /usr/share/pam-configs/nas-home-perms /usr/local/sbin/n
     bash /repo/ldap/install-home-perms.sh install --admin-group root --yes
     run bash /repo/ldap/remove-sssd-ldap.sh here
     [ "$status" -eq 0 ]
-    ! grep -q nas-home-perms /etc/pam.d/common-session
+    ! grep -q nas-home-perms /etc/pam.d/common-session || false
     [ ! -e /usr/share/pam-configs/nas-home-perms ]
 }
