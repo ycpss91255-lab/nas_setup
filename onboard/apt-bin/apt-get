@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+IFS=: read -ra dirs <<< "$PATH"
+PATH=
+for dir in "${dirs[@]}"; do
+    [[ "$dir/apt-get" -ef "$0" ]] || PATH="${PATH:+$PATH:}$dir"
+done
+
+update=0
+for arg in "$@"; do
+    if [[ $arg == update ]]; then update=1; break; fi
+done
+(( update )) || exec apt-get "$@"
+
+err=$(mktemp)
+trap 'rm -f "$err"' EXIT
+waited=0
+limit=${APT_WAIT_TIMEOUT:-900}
+interval=${APT_WAIT_INTERVAL:-5}
+while true; do
+    rc=0
+    apt-get "$@" 2>"$err" || rc=$?
+    if (( rc == 0 || waited >= limit || interval <= 0 )) || ! grep -Fq /var/lib/apt/lists/lock "$err"; then
+        cat "$err" >&2
+        exit "$rc"
+    fi
+    (( waited )) || echo '系統正在更新套件清單，等它做完（最多 15 分鐘）' >&2
+    (( interval <= limit - waited )) || interval=$((limit - waited))
+    sleep "$interval"
+    waited=$((waited + interval))
+done

@@ -602,6 +602,7 @@ here_main() {
     log "$(hostname) 上線:類別 ${CLASS},主機名稱 ${NAME},步驟 ${todo[*]}"
     if [ "$DRY" -eq 0 ] && [ "${todo[*]}" != verify ]; then
         export APT_CONFIG="${APT_CONFIG-$ROOT/onboard/apt-wait.conf}"
+        [[ ${PATH%%:*} == "$ROOT/onboard/apt-bin" ]] || export PATH="$ROOT/onboard/apt-bin:$PATH"
         [ "$IN_UNIT" -eq 1 ] || wait_for_apt
     fi
     local i=0 s rc

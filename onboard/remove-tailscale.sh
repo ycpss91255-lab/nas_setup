@@ -46,7 +46,7 @@ here() {
     log "移除 tailscale"
     if command -v tailscale >/dev/null 2>&1; then run tailscale down || true; fi
     run systemctl disable --now tailscaled || true
-    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 purge -y tailscale
+    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=900 purge -y tailscale
     for f in "$LIST" "$LIST.save"; do move_aside "$f"; done
     if [ -e "$STATE" ]; then
         log "刪除 $STATE(節點金鑰)"

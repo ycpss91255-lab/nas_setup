@@ -24,7 +24,7 @@ LIST="$(dirname "${BASH_SOURCE[0]}")/server-mode.csv"
 ROOT="${SERVER_MODE_ROOT:-}"
 NETPLAN_LIB="$ROOT/usr/lib/netplan/00-network-manager-all.yaml"
 NETPLAN_ETC="$ROOT/etc/netplan/00-network-manager-all.yaml"
-APT=(env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120)
+APT=(env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=900)
 KEEP_CONF=/etc/apt/apt.conf.d/90-server-mode-keep
 KEEP=()
 KEEP_OPTS=()
