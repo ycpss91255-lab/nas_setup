@@ -284,6 +284,21 @@ SH
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
+@test "發佈新增的資料夾和檔案，擁有群組沒有寫入權限" {
+    chmod -R g+w "$KIT"
+    umask 000
+    for d in "$T/c" "nas:$T/c"; do
+        rm -rf "$T/c"
+        mkdir "$T/c"
+        run env PATH="$T/bin:$PATH" bash "$P" "$KIT" "$d"
+        [ "$status" -eq 0 ] || { echo "$output"; false; }
+        run find "$T/c" -mindepth 1 -perm /020
+        [ -z "$output" ] || { echo "$output"; false; }
+        run find "$T/c" -mindepth 1 ! -perm -444
+        [ -z "$output" ] || { echo "$output"; false; }
+    done
+}
+
 @test "有說明副本、中文檔名的成品也能發佈到遠端" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
