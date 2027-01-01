@@ -114,7 +114,7 @@ expiry() {
     date -u -d "${end#*=}" +%s
 }
 ca_end="$(expiry "$T/ca.pem")"
-remaining=$(( (ca_end - $(date +%s)) / 86400 ))
+remaining=$(( (ca_end - $(date +%s) - 60) / 86400 ))
 [ "$remaining" -ge 90 ] || { echo "CA 剩不到 90 天，請建立新的 CA" >&2; exit 1; }
 if [ "$remaining" -lt "$SERVER_DAYS" ]; then SERVER_DAYS="$remaining"; fi
 quiet openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
