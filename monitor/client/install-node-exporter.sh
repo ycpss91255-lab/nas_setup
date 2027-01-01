@@ -201,8 +201,9 @@ precheck() {
     elif r_ssh "$i" 'sudo -n docker info' >/dev/null 2>&1; then T_SUDO[i]=nopw
     else
         get_pw "$i" || { REASON="沒有密碼"; return 1; }
-        r_ssh_in "$i" "sudo -S -p '' docker info" < "${WORK}/pw.$i" >/dev/null 2>&1 \
-            || { REASON="${T_SHOW[$i]%@*} 無法使用 docker(不在 docker 群組,sudo 也失敗)"; return 1; }
+        r_ssh_in "$i" "sudo -S -p '' docker info" < "${WORK}/pw.$i" >/dev/null 2>"${WORK}/docker.$i" \
+            || { ! grep -qi 'docker daemon' "${WORK}/docker.$i" || { REASON="docker 服務沒有回應"; return 1; }
+                 REASON="${T_SHOW[$i]%@*} 無法使用 docker(不在 docker 群組,sudo 也失敗)"; return 1; }
         T_SUDO[i]=pw
     fi
 }
