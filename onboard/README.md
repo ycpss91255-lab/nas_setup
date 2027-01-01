@@ -706,6 +706,7 @@ bash onboard/ssh-guide.sh publish --out out --map map --nas host-nas --gid-host 
 
 - `WIFI_CONFIG` 指向 Wi-Fi 的 [kit.conf](../radius/client/kit.conf.example)，須設定 `GUIDE`、`OUT` 和至少一個發佈目的地。
 - `SSH_HOSTS`、`SSH_TEMPLATE`、`SSH_MAP` 分別指向上一節的主機清單、範本和群組對照檔。
+- `SSH_KNOWN_HOSTS` 必填，指向管理端保管、已核對過的主機公鑰檔，由 `ssh-guide.sh hostkeys` 產生。主機重灌後，請先核對指紋再更新這個檔案。`publish-guides.sh` 不會自動更新它。
 - `SSH_NAS` 填 NAS 的 SSH 目的地，`SSH_DEST` 填 NAS 上既有資料夾的絕對路徑，`SSH_GID_HOST` 填查詢群組 GID 的主機。
 - 需要 sudo 時才填 `SSH_PASSWORD_FILE`。管理群組 `SSH_ADMIN_GROUP` 預設為 `administrators`。不用的選填欄位請整行刪除。
 
@@ -716,7 +717,7 @@ bash onboard/publish-guides.sh --config ~/publish-guides.conf --dry-run
 bash onboard/publish-guides.sh --config ~/publish-guides.conf
 ```
 
-範本與主機清單不一致時，會列出只出現在其中一方的主機名稱並停止。有主機略過（結束碼 `3`）、任一份建置失敗或 SSH 發佈前檢查失敗，兩邊都不發佈。檢查通過後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號資料夾與三份檔案的擁有者、權限及資料夾的預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
+範本與主機清單不一致時，會列出只出現在其中一方的主機名稱並停止。有主機略過（結束碼 `3`）、任一份建置失敗或 SSH 發佈前檢查失敗，兩邊都不發佈。檢查通過後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號資料夾與四份檔案的擁有者、權限及資料夾的預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
 
 ### 測試
 

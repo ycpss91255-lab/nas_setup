@@ -34,7 +34,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     [[ ! -v cfg[$key] ]] || die "欄位重複:$key"
     [[ $value =~ [^[:space:]] ]] || die "未填寫:$key"
     case "$key" in
-        WIFI_CONFIG|SSH_HOSTS|SSH_TEMPLATE|SSH_MAP|SSH_PASSWORD_FILE)
+        WIFI_CONFIG|SSH_HOSTS|SSH_TEMPLATE|SSH_MAP|SSH_KNOWN_HOSTS|SSH_PASSWORD_FILE)
             value=$(kit_conf_path "$value" "$base")
             readable "$value" ;;
         SSH_DEST) [[ $value == /* ]] || die "SSH_DEST 必須是絕對路徑" ;;
@@ -43,7 +43,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     esac
     cfg[$key]=$value
 done < "$config"
-for key in WIFI_CONFIG SSH_HOSTS SSH_TEMPLATE SSH_MAP SSH_NAS SSH_DEST SSH_GID_HOST; do
+for key in WIFI_CONFIG SSH_HOSTS SSH_TEMPLATE SSH_MAP SSH_KNOWN_HOSTS SSH_NAS SSH_DEST SSH_GID_HOST; do
     [[ -v cfg[$key] ]] || die "缺少欄位:$key"
 done
 
@@ -79,7 +79,7 @@ step="SSH 建置"
 image=nas-setup-kit-pdf
 docker build -q -t "$image" "$client/pdf" >/dev/null
 bash "$here/ssh-guide.sh" build --strict --template "${cfg[SSH_TEMPLATE]}" --map "${cfg[SSH_MAP]}" \
-    --access "$work/access" --out "$work/ssh" --pdf-cmd "docker run --rm -i --network none $image"
+    --known-hosts "${cfg[SSH_KNOWN_HOSTS]}" --access "$work/access" --out "$work/ssh" --pdf-cmd "docker run --rm -i --network none $image"
 
 step="Wi-Fi 建置"
 build=(--config "$wifi")
