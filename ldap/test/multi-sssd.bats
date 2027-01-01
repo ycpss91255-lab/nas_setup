@@ -38,7 +38,7 @@ precheck() {
     [[ "$h" != conf* ]] || T_CONFLICT[$1]=alice
     T_ROOT[$1]=1; T_PLAN[$1]="計畫 $h"; T_INFO[$1]="uid=1000005"$'\n'"  家目錄 $h"
     if [ "$MODE" = check-overlap ]; then meet check "$1" 2 || return 1; fi
-    if [ "$MODE" = check-term ]; then T_RDIR[$1]=/tmp/left; touch "$T/running"; sleep 30 & kill -TERM $$; wait; fi
+    if [ "$MODE" = check-term ]; then T_RDIR[$1]=/tmp/left; touch "$T/running"; sleep 30 & meet check "$1" 2; kill -TERM $$; wait; fi
 }
 run_on() {
     local h="${T_HOST[$1]}" n
