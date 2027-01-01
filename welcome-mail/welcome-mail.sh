@@ -99,7 +99,6 @@ read_config() {
 
 configure() {
     local key option answer
-    local -a flags
     local -a missing=() additions=()
     if [[ -e $config ]]; then
         [[ -f $config && -r $config ]] || fail "無法讀取設定檔"
@@ -127,12 +126,9 @@ configure() {
     for option in "${missing[@]}"; do
         key=${option^^}
         key=${key//-/_}
-        flags=()
-        if [[ $key == ADMIN_USER ]]; then flags=(-s); fi
         while true; do
             printf '%s：' "$key" >&3
-            IFS= read -r "${flags[@]}" answer <&3 || fail "無法讀取 $key"
-            if [[ $key == ADMIN_USER ]]; then echo >&3; fi
+            IFS= read -r answer <&3 || fail "無法讀取 $key"
             valid "$option" "$answer" && break
             echo "Invalid --$option" >&2
             if [[ $option == ldap-uri ]]; then echo "請使用 ldaps://" >&2; fi
@@ -158,7 +154,6 @@ if [[ $action != install ]]; then
 fi
 [[ $action != send || ${#users[@]} -gt 0 ]] || { echo "Missing --user" >&2; exit 2; }
 dir=/share/Container/welcome-mail
-if [[ $action == install ]]; then export SSH="${SSH:-ssh -T -o BatchMode=yes}"; fi
 read -ra SSH_CMD <<< "${SSH:-ssh}"
 nas_run() {
     "${SSH_CMD[@]}" "$NAS" "$1"
@@ -186,7 +181,7 @@ test -f '$LDAP_CA_FILE' || { echo 'NAS 缺少 LDAP CA 憑證，請先安裝' >&2
 inspect() {
     if [ ! -e \"\$1\" ] && [ ! -L \"\$1\" ]; then
         echo \"\$2\"
-    elif [ ! -f \"\$1\" ] || [ \"\$(stat -L -c %a \"\$1\")\" != 600 ]; then
+    elif [ ! -f \"\$1\" ] || { [ \"\$2\" != LDAP ] && [ \"\$(stat -L -c %a \"\$1\")\" != 600 ]; }; then
         echo \"\$2 必須是權限 600 的檔案\" >&2
         exit 1
     fi
@@ -273,7 +268,7 @@ case "$action" in
         stage="NAS 事前檢查"
         prepare_secrets
         stage=建立及檢查分享帳號
-        printf '%s\n' "$ADMIN_USER" | bash "$base/share-account.sh" install --nas "$NAS" --admin-user-stdin \
+        bash "$base/share-account.sh" install --nas "$NAS" --admin-user "$ADMIN_USER" \
             --share-user "$SHARE_USER" --share-password-file "$SHARE_PASSWORD_FILE" \
             --share-path "$SHARE_PATH" "${account_args[@]}"
         stage=檢查映像檔
@@ -321,5 +316,7 @@ for image in \$images; do
             docker image rm \"\$image\" ;;
     esac
 done
-rm -f welcome.py share_link.py template.txt Dockerfile compose.yaml .env" ;;
+rm -f welcome.py share_link.py template.txt Dockerfile compose.yaml .env
+cd ..
+rmdir $dir/state $dir 2>/dev/null || true" ;;
 esac

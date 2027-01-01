@@ -23,7 +23,7 @@
 
 ## 部署前
 
-- 工作站需有 Bash、Docker、GNU coreutils，並能用 SSH 金鑰免互動登入 NAS。首次建置或映像內容改變時，工作站需能取得 Debian 基底映像與套件。NAS 不需連外下載映像或套件。
+- 工作站需有 Bash、Docker、GNU coreutils，並能用 SSH 登入 NAS。首次建置或映像內容改變時，工作站需能取得 Debian 基底映像與套件。NAS 不需連外下載映像或套件。
 - NAS 需有 Container Station、Docker Compose 和 `/usr/local/Python3/bin/python3`。SSH 帳號須能操作 Docker、寫入保管庫及調整資料夾權限。先建好新人資料夾、分享密碼檔的上層目錄，並放好 LDAP CA 憑證。
 - LDAP 伺服器需支援 RFC 4533 的 `refreshAndPersist`。查詢用的唯讀帳號由參數 `--ldap-bind-user` 指定，確認 `uid=<帳號>,ou=people,<LDAP_BASE>` 能同步 `ou=people` 下的 `posixAccount`，並讀取 `uid`、`gecos`、`mail`、`entryUUID`。LDAPS 網址要符合憑證名稱。
 - 憑證與密碼檔填 NAS 絕對路徑。分享密碼檔的實際路徑須在共用資料夾外。`SHARE_PATH` 填 File Station 的路徑，例如 `/shared/新人資料`。分享帳號須能進入沿途每層目錄。
@@ -67,7 +67,7 @@ bash share-account.sh remove --nas admin@nas --admin-user operator \
 ```
 
 1. 依序詢問缺少的 NAS SSH 目標、Syslog 主機、LDAP 基底、LDAPS 網址、CA 路徑、查詢密碼檔路徑、查詢帳號、分享帳號、分享密碼檔路徑、分享資料夾與 NAS 管理員帳號。不合格式會重問。全部答完才將回答補進工作站的 `welcome-mail.conf`，權限設為 `600`。
-2. 唯讀檢查 NAS。缺 CA 或機密檔權限不符會停止。LDAP 查詢密碼檔、保管庫 `/share/ZFS23_DATA/nas-backup/vault/secrets/` 下的 `mail-app-pw`（應用程式密碼）與 `mail-sender`（寄件地址）缺哪個才問哪個。隱藏輸入後透過 SSH 建立權限為 `600` 的檔案，已有的檔案不覆寫。容器只唯讀掛載所需檔案。
+2. 唯讀檢查 NAS。缺 CA，或 `mail-app-pw`、`mail-sender` 權限不是 `600` 會停止。LDAP 查詢密碼檔、保管庫 `/share/ZFS23_DATA/nas-backup/vault/secrets/` 下的 `mail-app-pw`（應用程式密碼）與 `mail-sender`（寄件地址）缺哪個才問哪個。隱藏輸入後透過 SSH 建立權限為 `600` 的檔案，已有的檔案不覆寫。容器只唯讀掛載所需檔案。
 3. 帳號腳本詢問管理員密碼，建立或沿用分享帳號。檢查通過才繼續，之後無需輸入。
 4. 工作站以 Dockerfile 和映像內三個檔案內容的 SHA-256 前 12 碼作為標籤。NAS 若已有 `welcome-mail:<標籤>` 就直接使用。否則工作站建置 `linux/amd64` 映像，經 SSH 載入 NAS，比對 Image ID 後才上傳 `compose.yaml` 與 `.env` 到 `/share/Container/welcome-mail`，啟動服務。容器使用主機網路與 `CST-8` 時區。
 5. 每 2 秒執行一次服務檢查，最多等待 120 秒。首次同步完成、狀態檔有效、狀態目錄可寫且沒有故障標記才成功。逾時請在 NAS 查看 `docker logs welcome-mail`。
@@ -120,4 +120,4 @@ bash welcome-mail.sh send --nas admin@nas --user alice --user bob
 
 ## 移除
 
-`./welcome-mail.sh remove --nas admin@nas` 會移除容器、NAS 上的 `welcome-mail` 映像與舊版 Compose 本機建置的映像，刪除部署目錄的 `compose.yaml`、`.env` 及舊版留下的 `welcome.py`、`share_link.py`、`template.txt`、`Dockerfile`。保留 `state/`、自訂檔案、機密檔與分享帳號，重新安裝會沿用同步基準。如需刪除帳號，請依[專用帳號](#專用帳號)的步驟操作。
+`./welcome-mail.sh remove --nas admin@nas` 會移除容器、NAS 上的 `welcome-mail` 映像與舊版 Compose 本機建置的映像，刪除部署目錄的 `compose.yaml`、`.env` 及舊版留下的 `welcome.py`、`share_link.py`、`template.txt`、`Dockerfile`。`state/` 內的檔案與自訂檔案會保留，`state` 和部署目錄各自為空時才移除。機密檔與分享帳號也會保留，重新安裝會沿用同步基準。如需刪除帳號，請依[專用帳號](#專用帳號)的步驟操作。
