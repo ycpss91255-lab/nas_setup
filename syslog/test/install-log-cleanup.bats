@@ -6,6 +6,7 @@ setup() {
     deploy="$BATS_TEST_DIRNAME/../install-log-cleanup.sh"
     cron="$S/etc/config/crontab"
     target="$S/share/log-cleanup"
+    marker='#nas_setup-log-cleanup'
     mkdir -p "$S/bin" "$S/etc/config" "$S/share/nas-backup" "$S/share/Container"
     chmod 755 "$S/share"
     printf '%s\n' '0 3 * * * /bin/true' '* * * * * /bin/true #nas_setup-sim-watchdog' > "$cron"
@@ -46,6 +47,7 @@ EOF
 #!/bin/bash
 [[ $1 == -I && $2 == "$S/share/log-cleanup/log-cleanup.py" ]] || exit 1
 [[ " $* " == *" --dry-run "* ]] || exit 1
+echo "$*" >> "$S/runs"
 echo '試跑結果 732'
 EOF
     cat > "$S/bin/chown" <<'EOF'
@@ -77,12 +79,24 @@ install_cleanup() {
     [ "$status" -eq 0 ]
 }
 
-@test "安裝及重裝保留其他排程，只有一行清理排程" {
+expected_jobs() {
+    local command="$S/bin/nas-python -I $target/log-cleanup.py --dir $S/share/syslog --state $target/state/history.json"
+    command+=" --host 192.0.2.2 --days 45 --percent 85 --user $(id -un)"
+    full="7 * * * * $command $marker"
+    space="0-6,8-59 * * * * $command --space-only $marker"
+}
+
+@test "安裝、舊版單行升級及重裝保留其他排程，第七分鐘只完整清理" {
     mkdir -m 755 "$S/share/volume"
     mv "$S/share/Container" "$S/share/volume/"
     ln -s volume/Container "$S/share/Container"
     target="$S/share/volume/log-cleanup"
-    for _ in 1 2; do
+    expected_jobs
+    for mode in fresh upgrade reinstall; do
+        if [ "$mode" = upgrade ]; then
+            cp "$S/original" "$cron"
+            echo "$full" >> "$cron"
+        fi
         install_cleanup
         cmp "$BATS_TEST_DIRNAME/../log-cleanup.py" "$target/log-cleanup.py"
         [ "$(stat -c %a "$target/log-cleanup.py")" = 755 ]
@@ -90,12 +104,9 @@ install_cleanup() {
         [ "$(stat -c %a "$target/state")" = 700 ]
         grep -v '#nas_setup-log-cleanup$' "$cron" > "$S/other"
         cmp "$S/original" "$S/other"
-        [ "$(grep -c '#nas_setup-log-cleanup$' "$cron")" -eq 1 ]
-        job=$(grep '#nas_setup-log-cleanup$' "$cron")
-        [[ $job == "7 * * * * $S/bin/nas-python -I $target/log-cleanup.py "* ]]
-        for arg in '--host 192.0.2.2' '--days 45' '--percent 85' "--user $(id -un)" "--state $target/state/" '--dir '; do
-            [[ $job == *"$arg"* ]]
-        done
+        [ "$(grep -c "$marker$" "$cron")" -eq 2 ]
+        grep -Fx "$full" "$cron"
+        grep -Fx "$space" "$cron"
         cmp "$cron" "$S/loaded"
     done
     grep -Fx -- "-R $(id -un) $target/state" "$S/chown.log"
@@ -107,7 +118,35 @@ install_cleanup() {
     deploy_action check
     [ "$status" -eq 0 ]
     [[ $output == *'試跑結果 732'* ]]
+    [ "$(wc -l < "$S/runs")" -eq 1 ]
+    [[ $(<"$S/runs") != *--space-only* ]]
     [ ! -e "$S/sudo.log" ]
+}
+
+reject_jobs() {
+    cp "$S/original" "$cron"
+    printf '%s\n' "$@" >> "$cron"
+    deploy_action check
+    [ "$status" -ne 0 ]
+}
+
+@test "任一排程缺漏、重複、時間或指令不符時檢查失敗" {
+    install_cleanup
+    expected_jobs
+    for job in "$full" "$space"; do
+        reject_jobs "$job"
+        reject_jobs "$full" "$space" "$job"
+        for changed in "0-59 ${job#* }" "${job/192.0.2.2/192.0.2.3}" "${job/--days 45/--days 46}" \
+                       "${job/--percent 85/--percent 86}" "${job/--user /--user other_}"; do
+            if [ "$job" = "$full" ]; then
+                reject_jobs "$changed" "$space"
+            else
+                reject_jobs "$full" "$changed"
+            fi
+        done
+    done
+    reject_jobs "$full" "${space/ --space-only/}"
+    reject_jobs "${full/ $marker/ --space-only $marker}" "$space"
 }
 
 @test "未安裝、缺少排程、腳本異動或缺少狀態目錄時檢查失敗" {
@@ -131,6 +170,9 @@ install_cleanup() {
 
 @test "移除腳本、狀態與清理排程，保留其他排程" {
     install_cleanup
+    expected_jobs
+    grep -Fx "$full" "$cron"
+    grep -Fx "$space" "$cron"
     echo '{}' > "$target/state/history.json"
     chmod 775 "$S/share"
     deploy_action remove
@@ -191,5 +233,9 @@ refuse_install() {
     [[ $section == *'--host <NAS內網IP>'* && ! $section =~ [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ ]]
     grep -Ei '(警告|warning).*NAS|NAS.*(警告|warning)' <<< "$section" | grep -E '不(會)?(寄|發)'
     [[ $section =~ (儲存池|儲存集區|儲存空間池|[Pp]ool) && $section == *使用率* && $section == *提前刪* ]]
+    [[ $section == *每分鐘* && $section =~ 每(小時|個小時|時).*7 && $section == *鎖* ]]
+    [[ $section =~ (七|7)[[:space:]]*天 && $section == *恢復* ]]
+    grep -F 'Syslog storage: back to normal; space was at or above 90% between 2027-08-01 and 2027-08-20.' <<< "$section"
+    [ "$(grep -Ec 'syslog-cleanup.*不(會)?寄恢復信' "$readme")" -eq 0 ]
     [[ $section != *依日期和數字序號* && $section == *修改時間*序號* ]]
 }

@@ -3,6 +3,8 @@
 setup() {
     S="$(mktemp -d)"
     export S TZ=UTC LC_ALL=C.UTF-8
+    NOW=$(date +%s)
+    export NOW
     script="$BATS_TEST_DIRNAME/../log-cleanup.py"
     logs="$S/logs"
     state="$S/state/history.json"
@@ -45,6 +47,8 @@ def audit(event, args):
         assert measured
         if os.environ.get("FAIL_DELETE"):
             raise PermissionError(args[0])
+    if event == "open" and isinstance(args[0], str) and Path(args[0]).parent == root / "logs":
+        (root / "opened").touch()
     if event == "open" and args[0] == os.environ.get("FAIL_READ"):
         raise PermissionError(args[0])
     if event == "os.rename" and args[1] == str(state):
@@ -54,17 +58,16 @@ def audit(event, args):
 
 sys.addaudithook(audit)
 offset = datetime.timedelta(days=int(os.environ.get("ADVANCE_DAYS", "0")))
-clock = time.time
-time.time = lambda: clock() + offset.total_seconds()
+time.time = lambda: float(os.environ["NOW"]) + offset.total_seconds()
 
 class DateTime(datetime.datetime):
     @classmethod
     def now(cls, tz=None):
-        return super().now(tz) + offset
+        return cls.fromtimestamp(time.time(), tz)
 
     @classmethod
     def utcnow(cls):
-        return super().utcnow() + offset
+        return cls.utcfromtimestamp(time.time())
 
 datetime.datetime = DateTime
 
@@ -130,11 +133,12 @@ rotated() {
 }
 
 invoke_cleanup() {
-    python3 -I "$S/run.py" "$script" "$@" 2>"$S/stderr"
+    python3 -I "$S/run.py" "$script" "$@" >"$S/stdout" 2>"$S/stderr"
 }
 
 cleanup_run() {
     run invoke_cleanup --dir "$logs" --state "$state" --host 192.0.2.2 "$@"
+    output=$(<"$S/stdout")
     stderr=$(<"$S/stderr")
     echo "$output $stderr"
     [ "$status" -eq "${expected_status:-0}" ]
@@ -149,6 +153,44 @@ warning() {
 
 alerts() {
     [ "$(grep -c '^<27>' "$S/wire")" -eq "$1" ]
+}
+
+@test "每分鐘檢查未達門檻時不開啟任何紀錄、不輸出也不改狀態" {
+    rotated "$old" invalid
+    rotated "$old.1"
+    rotated messages
+    cp -a "$logs" "$S/before"
+    echo 89 > "$S/usage"
+    for day in 0 1 7; do
+        ADVANCE_DAYS=$day cleanup_run --space-only
+        [ ! -e "$S/opened" ]
+        [[ ! -s "$S/wire" && ! -s "$S/stdout" && ! -s "$S/stderr" ]]
+        [ ! -e "$S/saved" ]
+        if [ "$day" = 0 ]; then
+            [ ! -e "$state" ]
+            printf '{"started":%s.0,"last_active":%s.0,"pending":null}\n' "$NOW" "$NOW" > "$state"
+            cp "$state" "$S/history"
+            touch -d yesterday "$state" "$S/history"
+        else
+            cmp "$S/history" "$state"
+            [ ! "$state" -nt "$S/history" ]
+        fi
+        diff -r "$S/before" "$logs"
+    done
+    [ "$(wc -l < "$S/calls")" -eq 3 ]
+}
+
+@test "每分鐘檢查剛達門檻時先刪過期檔，空間足夠就不提前刪除也不寄信" {
+    rotated "$old"
+    rotated "$today" "$recent"
+    echo "90 $(stat -c %b "$logs/$old")" > "$S/usage"
+    cleanup_run --space-only
+    [ ! -e "$logs/$old" ]
+    [ -f "$logs/$today" ]
+    [ "$(wc -l < "$S/calls")" -eq 1 ]
+    [ "$(wc -l < "$S/wire")" -eq 1 ]
+    grep '^<30>.*過期紀錄 1 個.*提前刪除 0 個' "$S/wire"
+    alerts 0
 }
 
 @test "只刪除過期檔案，每次只送一行資訊，不發警報" {
@@ -253,7 +295,8 @@ alerts() {
     echo "92 $unit" > "$S/usage"
     cleanup_run --dry-run
     [[ $output == *"$today.11"* && $output == *"$today.2"* && $output != *"$today.10"* ]]
-    cleanup_run
+    cleanup_run --space-only
+    grep '^<30>.*提前刪除 3 個' "$S/wire"
     [ ! -e "$logs/$today" ]
     [ ! -e "$logs/$today.11" ]
     [ ! -e "$logs/$today.2" ]
@@ -277,28 +320,92 @@ alerts() {
     grep -F 'Syslog storage: old logs were deleted early because space reached 89%; the oldest log left is from 2000-01-01 (target 30 days).' "$S/wire"
 }
 
-@test "無檔案可刪時每次事件只警告一次，距最後一次達門檻超過七天才再送" {
+@test "每分鐘反覆達門檻只寄一次，距最後一次達門檻超過七天才重啟事件" {
     echo 90 > "$S/usage"
-    cleanup_run
+    cleanup_run --space-only
     alerts 1
     grep -F 'Syslog storage: space reached 90% and there are no old logs left to delete; new logs may be lost.' "$S/wire"
     check_state
-    ADVANCE_DAYS=6 cleanup_run
+    for day in 0 6 13; do
+        ADVANCE_DAYS=$day cleanup_run --space-only
+        [ ! -s "$S/wire" ]
+        check_state 0 "$day"
+    done
+    ADVANCE_DAYS=14 cleanup_run
     alerts 0
-    ADVANCE_DAYS=8 cleanup_run
-    alerts 0
-    ADVANCE_DAYS=16 cleanup_run
+    check_state 0 14
+    ADVANCE_DAYS=22 cleanup_run --space-only
     alerts 1
+    check_state 22 22
 }
 
 check_state() {
     cmp "$S/saved" "$state"
-    python3 - "$state" "$@" <<'PY'
+    python3 - "$state" "${1:-0}" "${2:-0}" "${3:-}" <<'PY'
+import json, os, sys
+state = json.load(open(sys.argv[1]))
+for key, days in zip(("started", "last_active"), sys.argv[2:4]):
+    assert isinstance(state[key], float)
+    assert state[key] == int(os.environ["NOW"]) + int(days) * 86400
+assert state["pending"] == (sys.argv[4] or None)
+PY
+}
+
+recovered() {
+    alerts 1
+    grep '^<27>.*syslog-cleanup' "$S/wire" | grep -F "$1"
+    if [ -e "$state" ]; then
+        python3 - "$state" <<'PY'
 import json, sys
 state = json.load(open(sys.argv[1]))
-assert isinstance(state["last_active"], float)
-assert state["pending"] == (sys.argv[2] if len(sys.argv) > 2 else None)
+assert state["started"] is None and state["pending"] is None
 PY
+    fi
+}
+
+@test "距最後達門檻超過七天才寄一次恢復信，列出事件起訖日與實際門檻" {
+    echo 85 > "$S/usage"
+    cleanup_run --percent 85
+    alerts 1
+    ADVANCE_DAYS=4 cleanup_run --space-only --percent 85
+    alerts 0
+    echo 84 > "$S/usage"
+    ADVANCE_DAYS=11 cleanup_run --space-only --percent 85
+    [ ! -s "$S/wire" ]
+    check_state 0 4
+    ADVANCE_DAYS=12 FAIL_STATE=1 cleanup_run --space-only
+    [ -n "$stderr" ]
+    [ ! -s "$S/wire" ]
+    check_state 0 4
+    ADVANCE_DAYS=12 cleanup_run --space-only --percent 85
+    recovered "Syslog storage: back to normal; space was at or above 85% between $(date -d "@$NOW" +%F) and $(date -d "@$((NOW + 4*86400))" +%F)."
+    ADVANCE_DAYS=13 cleanup_run --space-only --percent 85
+    [ ! -s "$S/wire" ]
+    ADVANCE_DAYS=14 cleanup_run --percent 85
+    alerts 0
+}
+
+@test "完整清理寄恢復信失敗先保存，試跑略過，下次每分鐘檢查重試一次" {
+    echo 90 > "$S/usage"
+    cleanup_run --space-only
+    alerts 1
+    echo 50 > "$S/usage"
+    touch "$S/offline"
+    ADVANCE_DAYS=8 cleanup_run
+    [ -n "$stderr" ]
+    cmp "$S/before-send" "$state"
+    day=$(date -d "@$NOW" +%F)
+    message="Syslog storage: back to normal; space was at or above 90% between $day and $day."
+    check_state 0 0 "$message"
+    rm "$S/offline" "$S/saved"
+    ADVANCE_DAYS=9 cleanup_run --space-only --dry-run
+    [ ! -s "$S/wire" ]
+    [ ! -e "$S/saved" ]
+    cmp "$S/before-send" "$state"
+    ADVANCE_DAYS=9 cleanup_run --space-only --percent 85
+    recovered "$message"
+    ADVANCE_DAYS=10 cleanup_run
+    alerts 0
 }
 
 @test "警報傳送失敗後即使空間已足夠也重試原訊息" {
@@ -308,7 +415,7 @@ PY
     [ -n "$stderr" ]
     cmp "$S/before-send" "$state"
     message='Syslog storage: space reached 90% and there are no old logs left to delete; new logs may be lost.'
-    check_state "$message"
+    check_state 0 0 "$message"
     rm "$S/offline"
     echo 50 > "$S/usage"
     cleanup_run --dry-run
@@ -321,6 +428,36 @@ PY
     echo 90 > "$S/usage"
     cleanup_run
     alerts 0
+}
+
+@test "待寄的發生信優先於恢復信，每次只寄一封" {
+    echo 90 > "$S/usage"
+    touch "$S/offline"
+    cleanup_run --space-only
+    rm "$S/offline"
+    echo 50 > "$S/usage"
+    ADVANCE_DAYS=8 cleanup_run --space-only
+    alerts 1
+    grep '^<27>.*space reached 90% and there are no old logs' "$S/wire"
+    check_state
+    ADVANCE_DAYS=8 cleanup_run
+    recovered 'Syslog storage: back to normal;'
+}
+
+@test "每分鐘檢查的判讀、讀取、刪除、狀態寫入及整體失敗警告只送標準錯誤" {
+    echo 90 > "$S/usage"
+    FAIL_STATE=1 cleanup_run --space-only
+    [ -n "$stderr" ]
+    [ ! -s "$S/wire" ]
+    expected_status=1 cleanup_run --space-only --dir "$S/missing"
+    [ -n "$stderr" ]
+    [ ! -s "$S/wire" ]
+    rotated "$old" invalid
+    rotated "$old.1"
+    expected_status=1 FAIL_READ="$logs/$old.1" FAIL_DELETE=1 cleanup_run --space-only
+    [[ $stderr == *找不到有效時間戳記* && $stderr == *讀取失敗* && $stderr == *刪除失敗* ]]
+    [ "$(wc -l < "$S/wire")" -eq 1 ]
+    grep '^<27>.*old logs could not be deleted' "$S/wire"
 }
 
 @test "狀態寫入失敗時只警告，不留暫存檔" {
@@ -344,8 +481,17 @@ PY
 }
 
 @test "狀態損壞視為空白，成功傳送後恢復抑制重複警報" {
-    echo '{' > "$state"
     echo 90 > "$S/usage"
+    printf '{"last_active":%s.0,"pending":"Syslog storage: obsolete"}\n' "$NOW" > "$state"
+    cleanup_run --space-only
+    alerts 1
+    grep '^<27>.*space reached 90%' "$S/wire"
+    check_state
+    printf '{"started":null,"last_active":%s.0,"pending":null}\n' "$NOW" > "$state"
+    cleanup_run
+    alerts 1
+    check_state
+    echo '{' > "$state"
     cleanup_run
     alerts 1
     check_state
@@ -402,6 +548,10 @@ PY
     [ -f "$lock" ]
     exec 9<>"$lock"
     flock -n 9
+    echo 90 > "$S/usage"
+    cleanup_run --space-only
+    [ -f "$logs/$old" ]
+    [ ! -s "$S/wire" ]
     cleanup_run
     [ -f "$logs/$old" ]
     [ ! -s "$S/wire" ]
