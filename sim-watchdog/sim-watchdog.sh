@@ -314,7 +314,8 @@ if invalid:
 }
 
 check_sms() {
-    local messages key line seen=$STATE_DIR/sms-sent
+    local messages key line marker seen=$STATE_DIR/sms-sent complete=0
+    local -a keys=()
     (( SMS_INTERVAL > 0 )) || return 0
     [[ -n $login_rejected_hash || -n $login_fail_at || -z $sms_checked_at ]] || (( now - sms_checked_at >= SMS_INTERVAL )) || return 0
     sms_checked_at=$now
@@ -329,11 +330,24 @@ check_sms() {
     try_login || return 0
     if messages=$(api 8 'DAL?oid=cellwan_sms' -f | decode_sms); then
         sms_parse_failed=0
+        complete=1
     elif [[ $? == 1 && $sms_parse_failed != 1 ]]; then
         say notice 'failed to parse SIM router SMS inbox'
         sms_parse_failed=1
     fi
     api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
+    if [[ ! -f $seen ]] || ! IFS= read -r marker < "$seen" || [[ $marker != baseline ]]; then
+        (( complete )) || return 0
+        while IFS=$'\t' read -r key line; do
+            [[ -z $key ]] || keys+=("$key")
+        done <<< "$messages"
+        if printf '%s\n' baseline "${keys[@]}" > "$seen.new" && mv "$seen.new" "$seen"; then
+            say notice "${#keys[@]} existing SIM router SMS marked as seen"
+        else
+            rm -f "$seen.new"
+        fi
+        return 0
+    fi
     [[ -n $messages ]] || return 0
     save_state
     printf '%s\n' "$messages" | while IFS=$'\t' read -r key line; do
