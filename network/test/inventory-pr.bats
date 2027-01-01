@@ -213,11 +213,61 @@ row="| node-05 | 待補 | 02:00:00:00:00:05 | 192.0.2.25 | NAS 保留 |"
     [[ "$output" == *"$row"* ]]
 }
 
+@test "inventory-pr:開著的舊 PR 沒有這次的移除或改名時照樣開新的" {
+    inv add "${new[@]}"
+    git -C "$T/src" pull -q "$T/origin.git" main
+    printf '192.0.2.99     zz-09.lab.example  ip.lab.zz-09\n' >> "$T/src/dns/lab.hosts"
+    git -C "$T/src" commit -qam more
+    git -C "$T/src" push -q "$T/origin.git" HEAD:main
+    run inv remove zz-09
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/prs")" -eq 2 ]
+    run inv remove zz-09
+    [ "$status" -eq 0 ]
+    [[ "$output" == *https://example.test/pull/2* ]]
+    [ "$(wc -l < "$T/prs")" -eq 2 ]
+}
+
+@test "inventory-pr:一次多台時其中一台衝突，仍列出要補的行" {
+    run inv add "${new[@]}" node-01 02:00:00:00:01:01 192.0.2.29
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$dns_line"* && "$output" == *"$row"* && "$output" == *手動* ]]
+}
+
+@test "inventory-pr:正本是符號連結時不跟著寫到別處" {
+    cp "$T/src/access/hosts.csv" "$T/outside.csv"
+    ln -sf "$T/outside.csv" "$T/src/access/hosts.csv"
+    git -C "$T/src" commit -qam link
+    git -C "$T/src" push -q "$T/origin.git" HEAD:main
+    sum="$(sha256sum "$T/outside.csv")"
+    run inv add "${new[@]}"
+    [ "$status" -eq 3 ]
+    [ "$sum" = "$(sha256sum "$T/outside.csv")" ]
+    [ -z "$(branches)" ]
+}
+
+@test "inventory-pr:相對路徑也會清掉暫時的 worktree，改名不動註解" {
+    sed -i 's#^INVENTORY_REPO=.*#INVENTORY_REPO=repo#' "$T/conf"
+    sed -i '/box-01/s/$/ # 原本是 box-01.lab.example 的位址/' "$T/src/dns/lab.hosts"
+    git -C "$T/src" commit -qam note
+    git -C "$T/src" push -q "$T/origin.git" HEAD:main
+    cd "$T"
+    run inv rename box-01 server-07
+    [ "$status" -eq 0 ]
+    show dns/lab.hosts | grep -q 'ip.lab.server-07 # 原本是 box-01.lab.example 的位址$'
+    [ "$(git -C "$T/repo" worktree list | wc -l)" -eq 1 ]
+}
+
 @test "inventory-pr:check 比對 NAS 使用中的 DNS 和正本，忽略順序、空白和註解" {
     { echo '# note'; sort -r "$T/live.hosts" | sed 's/  */ /g'; } > "$T/x"; mv "$T/x" "$T/live.hosts"
     run inv check
     echo "$output"
     [ "$status" -eq 0 ]
+    sed -i 's/^192.0.2.21 .*/192.0.2.21 ip.lab.node-01 node-01.lab.example/' "$T/live.hosts"
+    run inv check
+    [ "$status" -eq 1 ]
     echo '192.0.2.25 node-05.lab.example ip.lab.node-05' >> "$T/live.hosts"
     sed -i '/box-01/d' "$T/live.hosts"
     run inv check
