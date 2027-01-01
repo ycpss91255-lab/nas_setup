@@ -458,3 +458,22 @@ add_ghost() {
     [ "$status" -eq 0 ]
     [[ "$output" != *重開* && "$output" != *reboot* ]]
 }
+
+@test "verify:只有 --port-policy 才檢查 port 限制,失敗時列出 NG 的原因" {
+    mkdir -p "$T/v/onboard" "$T/v/port-policy"
+    cp /repo/onboard/verify.sh "$T/v/onboard/"
+    printf 'echo "$*" >> %s/log/ports\necho "OK 規則已載入"\necho "NG 沒有開機自動套用"\necho "  外面連不到:udp/68"\nexit "$(cat %s/prc)"\n' "$T" "$T" > "$T/v/port-policy/port-policy.sh"
+    local all=hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor,audit
+    echo 1 > "$T/prc"
+    run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 --skip "$all"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/ports" ]
+    run bash "$T/v/onboard/verify.sh" here --port-policy --admin opsadmin --subnet 192.0.2.0/24 --skip "$all"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/log/ports")" = check ]
+    [[ "$output" == *"NG"*"沒有開機自動套用"* ]]
+    echo 0 > "$T/prc"
+    run bash "$T/v/onboard/verify.sh" here --port-policy --admin opsadmin --subnet 192.0.2.0/24 --skip "$all"
+    [ "$status" -eq 0 ]
+}
