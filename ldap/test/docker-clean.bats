@@ -294,7 +294,7 @@ no_zh() { ! LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$
     cp "$T/docker-calls" "$T/zh-calls"; : > "$T/docker-calls"
     clean_as dcu1 y LANG=en_US.UTF-8
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Build cache"*3GB*sha256:old*"Deleted 1 "* ]]
+    [[ "$output" == *"build cache"*3GB*sha256:old*"Deleted 1 "* ]]
     no_zh "$output"
     diff "$T/zh-calls" "$T/docker-calls"
     : > "$T/prunefail"; : > "$T/rmfail"

@@ -167,6 +167,7 @@ docker-clean
 
 - 看裝了哪個版本、會用到哪一份：`docker-clean status`。兩份都有時，通常會用自己目錄那份。兩份版本不同時，會顯示更新自己那份的指令。
 - 移除自己那份：`docker-clean remove`。
+- 系統語言是中文時顯示繁體中文，其他語言顯示英文。要手動指定時加 `--lang en` 或 `--lang zh`。
 
 ## GPU
 

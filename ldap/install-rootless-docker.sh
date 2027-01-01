@@ -600,7 +600,7 @@ here_main() {
     chmod 0711 "$DATA"
     install -m0755 "$SELF" "$SELF_DST" || die "無法安裝 $SELF_DST"
     [ -L "$WRAP" ] || { ln -s "$SELF_DST" "$WRAP" || die "無法建立 $WRAP"; log "建立 $WRAP -> $SELF_DST"; }
-    if [ -f "$CLEAN_SRC" ]; then bash "$CLEAN_SRC" install || die "無法安裝 $CLEAN"; else warn "沒有 $CLEAN_SRC,不安裝也不更新 $CLEAN"; fi
+    if [ -f "$CLEAN_SRC" ]; then bash "$CLEAN_SRC" --lang zh install || die "無法安裝 $CLEAN"; else warn "沒有 $CLEAN_SRC,不安裝也不更新 $CLEAN"; fi
     write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && unit_changed=1
     write_if_changed "$DELEGATE" 644 "$(delegate_text)" || true
     write_if_changed "$PREPARE" 644 "$(prepare_text)" || true
