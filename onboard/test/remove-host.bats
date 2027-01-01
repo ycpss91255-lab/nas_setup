@@ -615,10 +615,17 @@ done_state() {
     check_both 0
 }
 
-@test "預覽與 here 放行 linger 下的 dbus、pipewire 與 job.service" {
+@test "預覽與 here 放行 linger 下的 dbus、pipewire 等桌面背景服務" {
     linger
-    printf '1000000 visitor user@1000000.service %s\n' 'dbus.service dbus-daemon' 'pipewire.service pipewire' 'job.service worker' >> "$T/processes"
+    printf '1000000 visitor user@1000000.service %s\n' 'dbus.service dbus-daemon' 'pipewire.service pipewire' \
+        'wireplumber.service wireplumber' 'xdg-permission-store.service xdg-permission-' >> "$T/processes"
     check_both 0
+}
+
+@test "預覽與 here 攔下 linger 下自訂的使用者服務" {
+    linger
+    echo '1000000 visitor user@1000000.service job.service worker' >> "$T/processes"
+    check_both 3 "loginctl terminate-user visitor"
 }
 
 @test "預覽與 here 攔下 app scope 並提示結束帳號程序" {
@@ -824,4 +831,44 @@ done_state() {
     [ -z "$(grep -E '^(ip\.lab\.node-05|192\.0\.2\.5) ' "$T/home/.ssh/known_hosts")" ]
     grep -q '^ip.lab.node-06 ' "$T/home/.ssh/known_hosts"
     [[ $output == *"known_hosts"* ]]
+}
+
+@test "known_hosts 共用一行時只拿掉這台的名稱，雜湊紀錄逐筆比對，備份保留原檔" {
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\nip.lab.node-06 %s\n' "$key" "$key" > "$T/hashed"
+    ssh-keygen -H -f "$T/hashed" >/dev/null 2>&1
+    known="$T/home/.ssh/known_hosts"
+    { printf 'ip.lab.node-05,ip.lab.node-06 %s\n192.0.2.5,192.0.2.6 %s\n' "$key" "$key"; cat "$T/hashed"; } > "$known"
+    cp "$known" "$T/original"
+    HOME="$T/home" run apply_remove
+    [ "$status" -eq 2 ]
+    grep -qx "ip.lab.node-06 $key" "$known"
+    grep -qx "192.0.2.6 $key" "$known"
+    ssh-keygen -F ip.lab.node-06 -f "$known" >/dev/null
+    ssh-keygen -F 192.0.2.6 -f "$known" >/dev/null
+    ! ssh-keygen -F ip.lab.node-05 -f "$known" >/dev/null || false
+    ! ssh-keygen -F 192.0.2.5 -f "$known" >/dev/null || false
+    cmp "$known.old" "$T/original"
+}
+
+@test "離線移除主機端尚未完成時保留 known_hosts 讓之後續跑" {
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\n192.0.2.5 %s\n' "$key" "$key" > "$T/home/.ssh/known_hosts"
+    cp "$T/home/.ssh/known_hosts" "$T/original"
+    touch "$T/down"
+    HOME="$T/home" run apply_remove --offline
+    [ "$status" -eq 2 ]
+    cmp "$T/home/.ssh/known_hosts" "$T/original"
+    [[ $output == *known_hosts*續跑* ]]
+}
+
+@test "修改 NAS 前重新核對 IP 歸屬，期間被配給別台就不動 NAS" {
+    sed -i '2i if [[ $* == *--dry-run* && -f $T/dns-after ]] \&\& grep -q -- --dry-run "$T/log/steps"; then cp "$T/dns-after" "$T/dns"; fi' "$R/network/add-host.sh"
+    echo '192.0.2.5 node-06.lab.test ip.lab.node-06' > "$T/dns-after"
+    run apply_remove
+    [ "$status" -eq 1 ]
+    [[ $output == *"NAS DNS 屬於別的名稱"* ]]
+    [[ $(steps) != *add-node.sh* && $(steps) != *nas-nfs-access.sh* && $(steps) != *"node-05 --config $ADD_HOST_CONF --yes"* ]]
 }
