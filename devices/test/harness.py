@@ -116,7 +116,7 @@ def record(line):
 def audit(event, args):
     if event == "open" and cfg.get("action") == "apply" and isinstance(args[0], str):
         path = Path(args[0])
-        if path in (lab.STATE, lab.CONFIG, devnum) or (path.is_relative_to(lab.SYS) and path.name == "idVendor"):
+        if path in (lab.STATE, lab.TABLE, lab.CONFIG, devnum) or (path.is_relative_to(lab.SYS) and path.name == "idVendor"):
             if sys.argv[1] == "apply_ok":
                 with lab.STATE_LOCK.open("a") as lock:
                     try:
@@ -131,7 +131,7 @@ def audit(event, args):
             record("直接寫入狀態錯誤")
     if event in ("os.rename", "os.remove"):
         target = args[1] if event == "os.rename" else args[0]
-        if target in map(str, (lab.STATE, lab.TABLE, lab.RULES, lab.TIMER, lab.SERVICE)):
+        if target in map(str, (lab.STATE, lab.TABLE, lab.CONFIG, lab.RULES, lab.TIMER, lab.SERVICE)):
             record(event + " " + str(target))
         if event == "os.rename" and target == str(lab.STATE):
             record("來源 " + args[0])
@@ -544,7 +544,7 @@ def apply_ok():
     ordered("開 ", "擁有 0 0", "模式 600", "setfacl -b", "鎖 lab-device-state",
             "讀 state.json", "setfacl --set")
     ordered("鎖 lab-device-state", "讀 dev", "setfacl --set")
-    for item in ("state.json", "config", "idVendor"):
+    for item in ("state.json", lab.TABLE.name, "config", "idVendor"):
         ordered("鎖內驗證 " + item, "setfacl --set")
     assert len(matching("開 ")) == 1 and len(matching("setfacl --set")) == 1
     assert node.stat().st_uid == node.stat().st_gid == 0
@@ -1037,6 +1037,23 @@ def apply_guard():
     assert not matching("setfacl --set")
 
 
+def apply_table():
+    seed()
+    attach()
+    call("sync")
+    for row in (first.replace("team1", "team2"), first.replace("S-1", "S-2"), second, None):
+        seed(second, first)
+        call("apply", "cam", node)
+        granted(1201)
+        if row is None:
+            lab.TABLE.unlink()
+        else:
+            seed(row)
+        call("apply", "cam", node, result=None)
+        closed()
+        assert not matching("setfacl --set"), row
+
+
 def apply_lock():
     seed()
     attach()
@@ -1330,11 +1347,13 @@ def rollback_signals():
         assert interrupted and before == [signal.getsignal(s) for s in signals]
         assert not any(p.exists() for p in (lab.TABLE, lab.CONFIG, lab.RULES, lab.SERVICE, lab.TIMER))
         assert json.loads(lab.STATE.read_text()) == {}
-        ordered("setfacl --set", "setfacl -b", "systemctl disable", "systemctl daemon-reload",
+        ordered("setfacl --set", "os.rename " + str(lab.STATE), "systemctl disable",
+                "udevadm info --export-db", "setfacl -b", "systemctl daemon-reload",
                 "udevadm control --reload", "udevadm trigger --action=change", "udevadm settle",
                 "udevadm info --export-db")
-        for path in (lab.TABLE, lab.RULES, lab.SERVICE, lab.TIMER):
-            ordered("systemctl disable", "os.remove " + str(path))
+        for path in (lab.TABLE, lab.CONFIG, lab.RULES, lab.SERVICE, lab.TIMER):
+            ordered("systemctl disable", "os.remove " + str(path), "udevadm info --export-db",
+                    "setfacl -b", "systemctl daemon-reload")
         closed()
 
 
@@ -1380,7 +1399,7 @@ def rollback_errors():
     def close(*args, **kwargs):
         if recovering:
             record("回復關閉")
-            if "還原表" not in trace.read_text():
+            if trace.read_text().count("回復關閉") == 1:
                 raise OSError("關閉失敗")
         return reconcile(*args, **kwargs)
 
@@ -1389,10 +1408,12 @@ def rollback_errors():
         out = call("install", result=1)
     assert "最初失敗" in out
     assert not lab.STATE.exists()
-    ordered("安裝中止", "清空狀態", "回復關閉", "systemctl disable", "還原表",
-            "systemctl daemon-reload", "udevadm control")
+    ordered("安裝中止", "清空狀態", "systemctl disable", "還原表", "回復關閉",
+            "systemctl daemon-reload", "udevadm control", "udevadm trigger", "udevadm settle", "回復關閉")
+    for path in (lab.CONFIG, lab.RULES):
+        ordered("systemctl disable", "os.rename " + str(path), "回復關閉", "systemctl daemon-reload")
     for path in (devnum.parents[2], mic):
-        ordered("安裝中止", f"udevadm trigger --action=change --parent-match={path}",
+        ordered("安裝中止", "udevadm control", f"udevadm trigger --action=change --parent-match={path}",
                 "udevadm settle", "回復關閉")
     assert all(p.read_bytes() == old[p] for p in (lab.CONFIG, lab.RULES))
     assert not lab.SERVICE.exists() and not lab.TIMER.exists()

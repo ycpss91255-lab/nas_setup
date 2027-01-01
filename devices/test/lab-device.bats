@@ -135,6 +135,10 @@ scenario() {
     scenario apply_guard
 }
 
+@test "apply 只在目前表中同名設備整列含群組與狀態一致時授權" {
+    scenario apply_table
+}
+
 @test "apply 鎖內讀取狀態失敗時再次關閉節點" {
     scenario apply_lock
 }
