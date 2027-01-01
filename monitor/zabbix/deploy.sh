@@ -51,6 +51,7 @@ if [ -n "$INSTANCE$PORT" ]; then
     [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || nas_error "實例名稱須為 1 到 20 個小寫英文字母、數字或連字號，開頭不可為連字號" 2
     [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] ||
         nas_error "--port 須為 1024 到 65535 的整數" 2
+    [ "$INSTANCE" != https ] && [ "$PORT" != 8081 ] || nas_error "https 與 8081 保留給正式服務" 2
 else
     PORT=8081
 fi
@@ -683,7 +684,8 @@ if [ -n "$NAS" ]; then remote_zabbix; exit 0; fi
 COMPOSE_SOURCE="$MODULE/compose.yaml"
 if [ -n "$INSTANCE" ]; then
     nas_instance_compose "$COMPOSE_SOURCE" "$INSTANCE" /share/Container/monitor/zabbix 1 1g |
-        sed "s|/share/monitor-data/zabbix/|$DATA/|g; s|\"8081:8080\"|\"127.0.0.1:$PORT:8080\"|" > "$WORK/compose.yaml"
+        sed "s|/share/monitor-data/zabbix/|$DATA/|g; s|\"\(127[.]0[.]0[.]1:\)\{0,1\}8081:8080\"|\"127.0.0.1:$PORT:8080\"|" > "$WORK/compose.yaml"
+    grep -F "127.0.0.1:$PORT:8080" "$WORK/compose.yaml" >/dev/null || nas_error "無法設定實例的網頁埠" 2
     COMPOSE_SOURCE="$WORK/compose.yaml"
 fi
 
