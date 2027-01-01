@@ -45,7 +45,7 @@ if [ -e "$T/drop-\$host" ] && [[ "\$cmd" == *"LAP ASK"* ]]; then
     runuser -u "\$host" -- bash -c "\$cmd" < "\$d/i" > "\$d/o" 2>&1 &
     while IFS= read -r l; do
         printf '%s\n' "\$l"
-        if [ "\$l" = "LAP CHANGED" ]; then kill "\$cp"; exit 255; fi
+        if [ "\$l" = "LAP CHANGED" ]; then kill -KILL "\$cp"; exit 255; fi
     done < "\$d/o"
     exit 255
 fi
@@ -318,9 +318,8 @@ nopw() { echo "$1 ALL=(ALL) NOPASSWD: $2" > "/etc/sudoers.d/90-$1"; chmod 440 "/
 
 @test "lab-admin-passwd 多台:換到一半被中斷時還原那一台,其他台不動,不留 ssh" {
     touch "$T/hang-h1"
-    { printf '%s\n' "$(three)"; } > "$T/in"
-    ( { sleep 1; while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; sleep 0.4; done < "$T/in"; await "$T/started"; sleep 20; } \
-        | script -qec 'bash /repo/onboard/lab-admin-passwd.sh h1 h2; echo "rc=$?" > "$T/rc"' /dev/null > "$T/out" 2>&1 ) 3>&- &
+    printf '%s\n' "$(three)" > "$T/in"
+    bash -c 'feed() { sleep 1; while IFS= read -r l; do printf "%s\n" "$l"; sleep 0.4; done < "$T/in"; sleep 30; }; feed | script -qec "bash /repo/onboard/lab-admin-passwd.sh h1 h2; echo rc=\$? > $T/rc" /dev/null' > "$T/out" 2>&1 3>&- &
     await "$T/started"
     sudo_ok h1 "$NEW"
     pkill -TERM -o -f '^bash /repo/onboard/lab-admin-passwd.sh h1 h2$'

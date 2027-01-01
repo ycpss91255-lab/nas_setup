@@ -32,4 +32,4 @@ await() {
     for _ in $(seq 150); do [ -e "$1" ] && return 0; sleep 0.1; done
     return 1
 }
-retry_list() { printf '%s\n' "$1" | tr -d '\r' | sed -n '/只重跑這些主機/{n;s/.* //;p;q}' | sed 's/ *$//'; }
+retry_list() { printf '%s\n' "$1" | tr -d '\r' | sed -n '/只重跑這些主機/{n;s/ *$//;s/.* //;p;q}'; }

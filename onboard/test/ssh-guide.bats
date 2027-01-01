@@ -742,6 +742,7 @@ if [[ -d $T/meet ]]; then
 fi
 if [[ $* == *sudo* ]]; then
     IFS= read -r p
+    cat > /dev/null
     echo "$dest" >> "$T/tried"
     if [[ $p != good ]]; then echo MH-ASKED >&2; exit 1; fi
     if [[ $* == *MH-ASKED* ]]; then echo MH-ASKED >&2; exit 0; fi

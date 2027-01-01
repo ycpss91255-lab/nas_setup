@@ -50,3 +50,20 @@ SH
     grep -Fx '目標=user@node1' log/east.log
     [ ! -e log/west.log ]
 }
+
+@test "README 列出的遠端指令都能預演，verify 附帶了它用到的全部腳本" {
+    cp -a /repo/multi-host /repo/onboard /repo/ldap /repo/gpu "$T/"
+    touch admin.pub ca.pem
+    printf 'host-a\nhost-b alice@host-b\n' > hosts
+    local n=0 line name
+    while IFS= read -r line; do
+        eval "bash multi-host/multi-host.sh run --dry-run ${line#run }"
+        n=$((n+1))
+    done < <(sed -nE 's/^\| `[^`]+` \| `(run [^`]+)`.*/\1/p' multi-host/README.md)
+    [ "$n" -eq 17 ]
+    line=$(grep -F '| `onboard/verify.sh` |' multi-host/README.md)
+    while IFS= read -r name; do
+        name=$(realpath -m --relative-to=. "onboard/$name")
+        [[ $line == *"--with $name "* ]]
+    done < <(grep -oE '\$DIR/[^"]+\.sh' onboard/verify.sh | sed 's/^\$DIR.//' | sort -u)
+}

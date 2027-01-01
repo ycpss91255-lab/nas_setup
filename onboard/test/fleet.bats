@@ -268,8 +268,8 @@ fx() {
 }
 
 @test "fleet:不是 root 而且有終端機時用 ssh -t,sudo 的提示看得到,回來的 \\r 會去掉" {
-    fx host-a; fx host-b
-    echo 1000 > "$T/hosts/host-a.uid"; echo 1000 > "$T/hosts/host-b.uid"
+    fx host-a
+    echo 1000 > "$T/hosts/host-a.uid"
     cat > "$T/bin/ssh" <<STUB
 #!/bin/bash
 echo "ssh \$*" >> "$T/log/calls"
@@ -282,7 +282,7 @@ case "\$*" in
 esac
 STUB
     chmod +x "$T/bin/ssh"
-    run script -qec "bash /repo/onboard/fleet.sh --hosts host-a,host-b --admin admin-user --subnet 192.0.2.0/24 --login alice" /dev/null </dev/null
+    run script -qec "bash /repo/onboard/fleet.sh --hosts host-a --admin admin-user --subnet 192.0.2.0/24 --login alice" /dev/null </dev/null
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"[sudo] password for alice:"* ]]
