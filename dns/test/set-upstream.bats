@@ -236,3 +236,10 @@ restore_corefile() { sh /repo/dns/set-upstream.sh restore --corefile "$C" "$@"; 
     [ "$status" -eq 0 ]
     grep -qx 'docker restart dns' "$T/calls"
 }
+
+@test "set-upstream:容器之前重啟過幾次,不影響判斷這次成功" {
+    printf '#!/bin/sh\ncase "$1" in restart) touch "%s/restarted" ;; inspect) if [ -e "%s/restarted" ]; then echo "running false 0"; else echo "restarting true 3"; fi ;; esac\n' "$T" "$T" > "$T/bin/docker"
+    run u --upstream 198.51.100.53
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
