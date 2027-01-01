@@ -101,7 +101,7 @@ gpu_lab() {
 @test "gpu 安裝:中斷後無法確認遠端時保留暫存並提醒" { unknown_after_interrupt $GPU; }
 @test "gpu 安裝:還沒拿到暫存目錄名稱就中斷時提醒" { interrupted_before_start $GPU; }
 @test "node 安裝:一台的 docker 服務沒回應,密碼相同的其他台照常執行" {
-    printf '#!/bin/bash\n[ -n "${BY_SUDO:-}" ] || exit 1\n[ "$HOST" != a ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }\n' > "$S/remote/docker"
+    printf '#!/bin/bash\n[ -n "${BY_SUDO:-}" ] || exit 1\n[ "$HOST $1" != "a info" ] || { echo "client version is too new" >&2; exit 1; }\n' > "$S/remote/docker"
     lab_passwords right
     lab_run $NODE --host a,b,c
     [ "$status" -ne 0 ]
