@@ -2,12 +2,44 @@
 set -euo pipefail
 umask 077
 
+UI_LANG=en
+t() { if [ "$UI_LANG" = zh ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
+say() { t "$1" "$2"; echo; }
+detect_lang() {
+    local lang=""
+    [ "$(uname -s)" != Darwin ] || lang="$(defaults read -g AppleLanguages 2>/dev/null | awk 'NR==2 {gsub(/[",[:space:]]/, ""); print}')" || lang=""
+    if [ -z "$lang" ]; then
+        lang="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+        case "$lang" in
+            ''|C|C.*|POSIX) ;;
+            *) [ -z "${LANGUAGE:-}" ] || lang="${LANGUAGE%%:*}" ;;
+        esac
+    fi
+    case "$lang" in [zZ][hH]*) UI_LANG=zh ;; esac
+}
+detect_lang
+args=()
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --lang ]; then
+        case "${2-}" in
+            en|zh) UI_LANG="$2" ;;
+            *) say "Error: --lang requires en or zh" "錯誤:--lang 要接 en 或 zh" >&2; exit 2 ;;
+        esac
+        shift 2
+    else
+        args+=("$1")
+        shift
+    fi
+done
+set -- ${args[@]+"${args[@]}"}
+
 usage() {
-    cat <<'TXT'
+    if [ "$UI_LANG" = zh ]; then
+        cat <<'TXT'
 用法
   bash user-ssh-key.sh
-  bash user-ssh-key.sh setup [--user NAME] [--guide FILE] [--key PATH | --new PATH] [--yes]
-  bash user-ssh-key.sh remove [--user NAME] [--guide FILE] [--key PATH] [--yes]
+  bash user-ssh-key.sh setup [--user NAME] [--guide FILE] [--key PATH | --new PATH] [--yes] [--lang en|zh]
+  bash user-ssh-key.sh remove [--user NAME] [--guide FILE] [--key PATH] [--yes] [--lang en|zh]
 
   setup         安裝公鑰並更新本機 SSH 設定，不帶參數時預設執行 setup
   remove        移除說明中各主機的遠端公鑰與本機連線設定，保留本機金鑰
@@ -15,14 +47,34 @@ usage() {
   --guide FILE  連線說明路徑，預設讀取腳本同目錄的 README.md
   --key PATH    既有私鑰路徑，只傳送 PATH.pub
   --new PATH    建立新的 ed25519 金鑰
+  --lang en|zh  英文或繁體中文，預設跟系統語言相同，其他語言用英文
   --yes         略過確認，須指定 --user 和金鑰路徑
 
 setup 自動沿用、選擇或建立金鑰。remove 未指定金鑰時只沿用本說明的唯一設定。有主機失敗時結束碼為 3。
 TXT
+    else
+        cat <<'TXT'
+Usage
+  bash user-ssh-key.sh
+  bash user-ssh-key.sh setup [--user NAME] [--guide FILE] [--key PATH | --new PATH] [--yes] [--lang en|zh]
+  bash user-ssh-key.sh remove [--user NAME] [--guide FILE] [--key PATH] [--yes] [--lang en|zh]
+
+  setup         Install the public key and update the local SSH config. This is the default
+  remove        Remove the remote public key and local connection settings for each host in the guide. Local keys are kept
+  --user NAME   SSH login account. If omitted, use the only configured account or ask
+  --guide FILE  Path to the connection guide. Default: README.md next to this script
+  --key PATH    Path to an existing private key. Only PATH.pub is sent
+  --new PATH    Create a new ed25519 key
+  --lang en|zh  English or Traditional Chinese (default: system language)
+  --yes         Skip confirmation. Requires --user and a key path
+
+setup reuses, selects or creates a key automatically. Without a key option, remove only uses the single key configured for this guide. The exit code is 3 if any host fails.
+TXT
+    fi
     exit "${1:-1}"
 }
 
-die() { echo "錯誤:$*" >&2; exit 1; }
+die() { t "Error: " "錯誤:" >&2; say "$1" "$2" >&2; exit 1; }
 
 if [ "$#" -eq 0 ]; then set -- setup; fi
 ACTION="$1"
@@ -41,18 +93,18 @@ parse() {
             --user) NAME="${2:?}"; shift 2 ;;
             --guide) GUIDE="${2:?}"; shift 2 ;;
             --key|--new)
-                [ -z "$MODE" ] || die "只能指定一把金鑰"
+                [ -z "$MODE" ] || die "Specify only one key" "只能指定一把金鑰"
                 MODE="$1"; KEY="${2:?}"; shift 2 ;;
             --yes) YES=1; shift ;;
             -h|--help) usage 0 ;;
-            *) die "不認得的參數:$1" ;;
+            *) die "Unknown option: $1" "不認得的參數:$1" ;;
         esac
     done
     GUIDE="${GUIDE:-$(dirname "$0")/README.md}"
-    [ -f "$GUIDE" ] || die "找不到連線說明 ${GUIDE}，請從 NAS 下載整個資料夾"
-    [ "$YES" = 0 ] || [ -n "$NAME" ] || die "--yes 需要 --user"
-    [ "$ACTION" != remove ] || [ "$MODE" != --new ] || die "remove 需要 --key"
-    [ "$YES" = 0 ] || [ -n "$MODE" ] || die "--yes 需要 --key 或 --new"
+    [ -f "$GUIDE" ] || die "Connection guide not found: $GUIDE. Download the whole folder from the NAS" "找不到連線說明 ${GUIDE}，請從 NAS 下載整個資料夾"
+    [ "$YES" = 0 ] || [ -n "$NAME" ] || die "--yes requires --user" "--yes 需要 --user"
+    [ "$ACTION" != remove ] || [ "$MODE" != --new ] || die "remove requires --key" "remove 需要 --key"
+    [ "$YES" = 0 ] || [ -n "$MODE" ] || die "--yes requires --key or --new" "--yes 需要 --key 或 --new"
 }
 
 read_hosts() {
@@ -102,15 +154,15 @@ choose_user() {
     if [ -z "$NAME" ]; then NAME="$(lab_value User)"; fi
     if [ -z "$NAME" ]; then
         login="$(id -un)"
-        printf 'SSH 登入帳號 [%s]: ' "$login" >&2
+        t "SSH login account [$login]: " "SSH 登入帳號 [$login]: " >&2
         read -r NAME
         NAME="${NAME:-$login}"
     fi
-    [[ "$NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || die "請指定有效的 --user"
+    [[ "$NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || die "Specify a valid --user" "請指定有效的 --user"
 }
 
 choose_key() {
-    local file choice
+    local file choice create
     local -a options=()
     KEY="$(lab_value IdentityFile)"
     [[ "$KEY" != \~/* ]] || KEY="$HOME/${KEY#\~/}"
@@ -118,7 +170,7 @@ choose_key() {
         MODE=--key
         return
     fi
-    [ "$ACTION" != remove ] || die "remove 需要 --key"
+    [ "$ACTION" != remove ] || die "remove requires --key" "remove 需要 --key"
     for file in "$HOME"/.ssh/*.pub; do
         [ -f "$file" ] && [ -f "${file%.pub}" ] && options+=("${file%.pub}")
     done
@@ -126,13 +178,14 @@ choose_key() {
         0) MODE=--new; KEY="$HOME/.ssh/id_ed25519"; return ;;
         1) MODE=--key; KEY="${options[0]}"; return ;;
     esac
-    options+=("建立新的")
-    PS3="請選擇金鑰編號: "
+    create="$(t "Create a new key" "建立新的")"
+    options+=("$create")
+    PS3="$(t "Choose a key number: " "請選擇金鑰編號: ")"
     select choice in "${options[@]}"; do
         [ -n "$choice" ] || continue
-        if [ "$choice" = "建立新的" ]; then
+        if [ "$choice" = "$create" ]; then
             MODE=--new
-            read -r -p "新私鑰路徑 [$HOME/.ssh/id_ed25519]: " KEY
+            read -r -p "$(t "New private key path" "新私鑰路徑") [$HOME/.ssh/id_ed25519]: " KEY
             KEY="${KEY:-$HOME/.ssh/id_ed25519}"
         else
             MODE=--key
@@ -140,7 +193,7 @@ choose_key() {
         fi
         return 0
     done
-    die "未選擇金鑰"
+    die "No key selected" "未選擇金鑰"
 }
 
 prepare_key() {
@@ -149,16 +202,16 @@ prepare_key() {
     [[ "$KEY" != \~/* ]] || KEY="$HOME/${KEY#\~/}"
     [[ "$KEY" = /* ]] || KEY="$PWD/$KEY"
     case "$KEY" in
-        *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*|*\$*) die "金鑰路徑含不支援的字元" ;;
+        *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*|*\$*) die "The key path contains unsupported characters" "金鑰路徑含不支援的字元" ;;
     esac
     if [ "$MODE" = --new ]; then
-        [ ! -e "$KEY" ] && [ ! -L "$KEY" ] && [ ! -e "$KEY.pub" ] && [ ! -L "$KEY.pub" ] || die "金鑰已存在:$KEY"
+        [ ! -e "$KEY" ] && [ ! -L "$KEY" ] && [ ! -e "$KEY.pub" ] && [ ! -L "$KEY.pub" ] || die "Key already exists: $KEY" "金鑰已存在:$KEY"
     else
-        [ -f "$KEY.pub" ] || die "找不到公鑰:$KEY.pub"
+        [ -f "$KEY.pub" ] || die "Public key not found: $KEY.pub" "找不到公鑰:$KEY.pub"
     fi
     if [ "$YES" = 0 ]; then
         printf '%s\n' "$HOSTS"
-        printf '確定對以上主機執行 %s (%s, %s.pub)？[y/N] ' "$ACTION" "$NAME" "$KEY" >&2
+        t "Run $ACTION on the hosts above ($NAME, $KEY.pub)? [y/N] " "確定對以上主機執行 $ACTION ($NAME, $KEY.pub)？[y/N] " >&2
         read -r answer
         case "$answer" in y|Y|yes) ;; *) exit 1 ;; esac
     fi
@@ -173,7 +226,7 @@ prepare_key() {
             if (NR != 1 || /PRIVATE KEY/ || !/^(ssh-[a-z0-9-]+|ecdsa-sha2-[a-z0-9-]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+\/=]+( .*)?$/) exit 1
             print
         }
-    ' < "$KEY.pub")" || die "公鑰格式錯誤:$KEY.pub"
+    ' < "$KEY.pub")" || die "Invalid public key: $KEY.pub" "公鑰格式錯誤:$KEY.pub"
 }
 
 write_config() {
@@ -266,7 +319,7 @@ verify_host() {
     fi
     : > "$WORK/$1.keys"
     known "$1" && return 0
-    echo "$1 請向管理員核對指紋" >&2
+    say "$1: check the fingerprint with the administrator" "$1 請向管理員核對指紋" >&2
     { ssh -F /dev/null -o ConnectTimeout=10 -o StrictHostKeyChecking=ask -o PreferredAuthentications=none "$NAME@$1" true \
         </dev/null 2>&1 >&3 | tee "$WORK/error" >&2; } 3>&1 || :
     known "$1" && ! grep -qF 'Host key verification failed' "$WORK/error"
@@ -281,7 +334,7 @@ save_keys() {
         if LC_ALL=C grep -a -qxF -e "$line" "$KNOWN"; then
             continue
         else
-            [ "$?" -eq 1 ] || die "讀不到 $KNOWN"
+            [ "$?" -eq 1 ] || die "Cannot read $KNOWN" "讀不到 $KNOWN"
         fi
         if [ -s "$KNOWN" ] && [ -n "$(tail -c 1 "$KNOWN")" ]; then
             printf '\n' >> "$KNOWN"
@@ -301,7 +354,7 @@ read_password() {
     version="$(ssh -V </dev/null 2>&1)" || return 0
     [[ "$version" =~ OpenSSH_([0-9]+)\.([0-9]+) ]] || return 0
     (( BASH_REMATCH[1] > 8 || (BASH_REMATCH[1] == 8 && BASH_REMATCH[2] >= 4) )) || return 0
-    printf '登入密碼（所有主機共用，不會顯示）: ' >&2
+    t "Login password (used for all hosts, not shown): " "登入密碼（所有主機共用，不會顯示）: " >&2
     IFS= read -r -s password || password=""
     printf '\n' >&2
     [ -n "$password" ] || return 0
@@ -327,16 +380,16 @@ password_login() {
 
 failed() {
     if grep -qF 'Host key verification failed' "$WORK/error"; then
-        echo "主機金鑰不符 ${1}，請找管理員" >&2
+        say "Host key mismatch: $1. Contact the administrator" "主機金鑰不符 ${1}，請找管理員" >&2
     else
-        echo "失敗 $1" >&2
+        say "Failed: $1" "失敗 $1" >&2
     fi
     status=3
 }
 
 parse "$@"
 HOSTS="$(read_hosts)"
-[ -n "$HOSTS" ] || die "在完整名稱欄找不到主機"
+[ -n "$HOSTS" ] || die "No hosts found in the 完整名稱 (full name) column" "在完整名稱欄找不到主機"
 [[ "$GUIDE" = /* ]] || GUIDE="$PWD/$GUIDE"
 PUBLISHED="${GUIDE%/*}/known_hosts"
 KNOWN="$HOME/.ssh/known_hosts"
@@ -344,7 +397,7 @@ if [ ! -f "$PUBLISHED" ] || [ -L "$PUBLISHED" ]; then
     PUBLISHED=""
 fi
 case "$PUBLISHED" in
-    *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*|*\$*) die "known_hosts 路徑含不支援的字元" ;;
+    *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*|*\$*) die "The known_hosts path contains unsupported characters" "known_hosts 路徑含不支援的字元" ;;
 esac
 choose_user
 prepare_key
@@ -363,13 +416,13 @@ if [ "$ACTION" = setup ]; then remote="$INSTALL"; fi
 while read -r _ host; do
     : > "$WORK/error"
     if ! verify_host "$host"; then
-        echo "失敗 ${host}，沒有確認主機指紋" >&2
+        say "Failed: $host. The host fingerprint was not confirmed" "失敗 ${host}，沒有確認主機指紋" >&2
         status=3
         continue
     fi
     host_options "$host"
     if [ "$ACTION" = setup ] && probe "$host"; then
-        echo "已設定 $host"
+        say "Configured $host" "已設定 $host"
         echo "$host" >> "$WORK/success"
     elif grep -qF 'Host key verification failed' "$WORK/error"; then
         failed "$host"
@@ -386,7 +439,7 @@ while read -r host; do
         echo "$host" >> "$WORK/success"
     elif [ -n "$password" ] && [ "$authenticated" = 0 ] &&
             grep -qiF -e "$NAME@$host: Permission denied (" -e 'Too many authentication failures' "$WORK/error"; then
-        die "登入密碼錯誤或帳號沒有權限，已停止，沒有再試其他主機"
+        die "Wrong password or the account has no access. Stopped without trying other hosts" "登入密碼錯誤或帳號沒有權限，已停止，沒有再試其他主機"
     else
         failed "$host"
     fi
@@ -399,6 +452,6 @@ if [ "$ACTION" = setup ]; then
 fi
 write_config
 if [ "$ACTION" = setup ] && [ "$status" = 0 ]; then
-    echo '完成，之後用 ssh <短名稱> 連線'
+    say "Done. Connect with ssh <short name>" "完成，之後用 ssh <短名稱> 連線"
 fi
 exit "$status"

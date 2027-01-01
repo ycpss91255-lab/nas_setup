@@ -1,9 +1,19 @@
-﻿param(
+﻿[CmdletBinding(PositionalBinding = $false)]
+param(
     [switch]$Remove,
     [ValidateSet('Auto', 'WPA3ENT', 'WPA2')]
     [string]$Security = 'WPA2',
-    [switch]$NoConnect
+    [switch]$NoConnect,
+    [Parameter(ValueFromRemainingArguments)]
+    [string[]]$Rest
 )
+
+$Lang = if ((Get-UICulture).Name -like 'zh*') { 'zh' } else { 'en' }
+if ($Rest) {
+    if ($Rest.Count -ne 2 -or $Rest[0] -ne '--lang' -or $Rest[1] -notin 'en', 'zh') { throw 'Usage: wifi-setup-windows.ps1 [-Remove] [-Security Auto|WPA3ENT|WPA2] [-NoConnect] [--lang en|zh]' }
+    $Lang = $Rest[1]
+}
+function Get-Text([string]$En, [string]$Zh) { if ($Lang -eq 'zh') { $Zh } else { $En } }
 
 $Ssid = '__WIFI_SSID__'
 $ServerName = '__WIFI_SERVER_NAME__'
@@ -21,14 +31,14 @@ function Get-LabCa {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $h256 = [System.BitConverter]::ToString($sha.ComputeHash($cert.RawData)).Replace('-', '')
     if ($cert.Thumbprint -ne $CaSha1 -or $h256 -ne $CaSha256) {
-        throw 'CA 憑證的指紋不對，腳本可能被改過，請重新下載'
+        throw (Get-Text 'The CA certificate fingerprint is wrong. The script may have been changed. Download it again' 'CA 憑證的指紋不對，腳本可能被改過，請重新下載')
     }
     $cert
 }
 
 function Assert-LabWindows {
     param([int]$Build)
-    if ($Build -lt 22000) { throw '這個腳本只支援 Windows 11' }
+    if ($Build -lt 22000) { throw (Get-Text 'This script supports only Windows 11' '這個腳本只支援 Windows 11') }
 }
 
 function Select-LabAuthentication {
@@ -90,6 +100,9 @@ function New-WlanProfileXml {
       </OneX>
     </security>
   </MSM>
+  <MacRandomization xmlns="http://www.microsoft.com/networking/WLAN/profile/v3">
+    <enableRandomization>false</enableRandomization>
+  </MacRandomization>
 </WLANProfile>
 "@
 }
@@ -115,7 +128,7 @@ function Install-LabProfile {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $ErrorActionPreference = 'Stop'
-if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw '這個腳本只能在 Windows 執行' }
+if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw (Get-Text 'This script runs only on Windows' '這個腳本只能在 Windows 執行') }
 Assert-LabWindows -Build ([Environment]::OSVersion.Version.Build)
 
 $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser')
@@ -125,19 +138,19 @@ if ($Remove) {
     $store.Open('ReadWrite')
     $store.Certificates | Where-Object Thumbprint -eq $CaSha1 | ForEach-Object { $store.Remove($_) }
     $store.Close()
-    Write-Host "已刪除 $Ssid 的設定和 CA"
+    Write-Host (Get-Text "Removed the $Ssid profile and CA" "已刪除 $Ssid 的設定和 CA")
     exit 0
 }
 
 $cert = Get-LabCa
 $store.Open('ReadWrite')
 if (-not ($store.Certificates | Where-Object Thumbprint -eq $CaSha1)) {
-    Write-Host '安裝 CA 憑證：跳出安全性警告時，確認指紋是 __WIFI_CA_SHA1_GROUPED__ 再按「是」'
-    try { $store.Add($cert) } catch { $store.Close(); throw '沒有安裝 CA 憑證(安全性警告按了「否」?),沒有加入 Wi-Fi 設定' }
+    Write-Host (Get-Text 'Installing the CA certificate: when the security warning appears, check that the thumbprint is __WIFI_CA_SHA1_GROUPED__ and then click Yes' '安裝 CA 憑證：跳出安全性警告時，確認指紋是 __WIFI_CA_SHA1_GROUPED__ 再按「是」')
+    try { $store.Add($cert) } catch { $store.Close(); throw (Get-Text 'The CA certificate was not installed (did you click No on the security warning?). The Wi-Fi profile was not added' '沒有安裝 CA 憑證(安全性警告按了「否」?),沒有加入 Wi-Fi 設定') }
 }
 $installed = [bool]($store.Certificates | Where-Object Thumbprint -eq $CaSha1)
 $store.Close()
-if (-not $installed) { throw '沒有安裝 CA 憑證' }
+if (-not $installed) { throw (Get-Text 'The CA certificate was not installed' '沒有安裝 CA 憑證') }
 
 $auth = $Security
 if ($auth -eq 'Auto') {
@@ -153,14 +166,14 @@ try {
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $work
 }
-if (-not $auth) { throw '加入 Wi-Fi 設定失敗，原本同名的設定已放回' }
-Write-Host "已加入 $Ssid 的設定($auth)"
+if (-not $auth) { throw (Get-Text 'Could not add the Wi-Fi profile. The previous profile with the same name was restored' '加入 Wi-Fi 設定失敗，原本同名的設定已放回') }
+Write-Host (Get-Text "Added the $Ssid profile ($auth)" "已加入 $Ssid 的設定($auth)")
 
 if ($NoConnect) { exit 0 }
 netsh wlan connect name="$Ssid" | Out-Host
 if ($LASTEXITCODE -ne 0) {
-    Write-Host "設定已寫入；請在 $Ssid 訊號範圍內，從右下角 Wi-Fi 清單點 $Ssid 連線"
+    Write-Host (Get-Text "The profile was saved. When $Ssid is in range, select $Ssid in the Wi-Fi list at the lower right to connect" "設定已寫入；請在 $Ssid 訊號範圍內，從右下角 Wi-Fi 清單點 $Ssid 連線")
 } else {
-    Write-Host "跳出登入視窗時，輸入自己的 LDAP 帳號密碼。沒有跳出時，從右下角 Wi-Fi 清單點 $Ssid 連線"
+    Write-Host (Get-Text "When the sign-in window appears, enter your LDAP account and password. If it does not appear, select $Ssid in the Wi-Fi list at the lower right" "跳出登入視窗時，輸入自己的 LDAP 帳號密碼。沒有跳出時，從右下角 Wi-Fi 清單點 $Ssid 連線")
 }
 exit 0

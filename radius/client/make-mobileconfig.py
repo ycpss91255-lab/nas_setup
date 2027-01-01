@@ -46,6 +46,7 @@ def main():
         "SSID_STR": SSID,
         "HIDDEN_NETWORK": True,
         "AutoJoin": True,
+        "DisableAssociationMACRandomization": True,
         "EncryptionType": "WPA2",
         "EAPClientConfiguration": {
             "PayloadCertificateAnchorUUID": [ca_uuid],
