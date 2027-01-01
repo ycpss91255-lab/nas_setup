@@ -92,3 +92,21 @@ elif sys.argv[1] == "send":
         sock(host, socket.SOCK_DGRAM).sendto(b"x", (host, port))
     else:
         socket.socket(socket.AF_INET, socket.SOCK_RAW, int(sys.argv[2])).sendto(struct.pack("!HHHH", 40000, port, 8, 0), (host, 0))
+elif sys.argv[1] == "discover":
+    s = sock("0", socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(sys.argv[2]))
+    s.sendto(b"x", ("239.255.0.1", int(sys.argv[3])))
+    try:
+        s.recv(9)
+        print("found")
+    except socket.timeout:
+        print("none")
+elif sys.argv[1] == "device":
+    s = sock("0", socket.SOCK_DGRAM)
+    s.settimeout(None)
+    s.bind(("", int(sys.argv[3])))
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton("239.255.0.1") + socket.inet_aton(sys.argv[2]))
+    print("ready", flush=True)
+    while True:
+        d, a = s.recvfrom(9)
+        s.sendto(d, a)

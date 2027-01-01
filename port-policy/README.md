@@ -8,6 +8,7 @@
 - [設定檔](#設定檔)
   - [k3s 節點](#k3s-節點)
 - [套用](#套用)
+- [替一台主機開例外](#替一台主機開例外)
 - [查詢與檢查](#查詢與檢查)
 - [移除](#移除)
 - [限制](#限制)
@@ -62,6 +63,46 @@ sudo bash /run/lab-ports/lab-ports confirm
 
 確認後開機會自動套用。改設定時重做這兩步。已經建立的連線不會中斷。
 
+## 替一台主機開例外
+
+程式能換 port 時，先請使用者改到開放範圍或用 SSH 轉接，不用開例外。真的不能換才在那一台開。
+
+每台主機一份設定，放在私有的 `../conf/port-policy/<主機>.conf`，**不要放進這個 repo**。
+
+1. 問清楚主機、port、TCP 或 UDP、用途、誰要連、用到什麼時候，記在私有 repo 的 issue。
+2. 改那台的設定檔。`SYSTEM_TCP`、`SYSTEM_UDP` 保留原本的內容，把要開的 port 加在後面。
+3. 把設定檔複製到主機，照[套用](#套用)的兩步套用並確認。
+4. 從另一台電腦連連看，再執行 `sudo lab-ports check`。
+5. 到期後從設定檔拿掉，重做第 3 步。
+
+在主機上套用設定檔：
+
+```bash
+sudo lab-ports add --config ./<主機>.conf
+```
+
+常見的例外，只列要加的 port：
+
+| 用途 | `SYSTEM_TCP` 加 | `SYSTEM_UDP` 加 | 不開例外的做法 |
+|---|---|---|---|
+| ROS 2 一定要用 domain 0 | | `7400-7649` | `ROS_DOMAIN_ID` 用 51–89 |
+| Isaac Sim 桌面串流程式 | `49100` | `47998` | 改用網頁串流並換 port |
+| 用多播或廣播搜尋相機、印表機 | | `32768-60999` | 直接填設備的 IP |
+
+- ROS 2 的其他 domain，從 `7400 + 250 × domain` 起開 250 個。相互通訊的每一台都要開。
+- Isaac Sim 的 port 來自[官方文件](https://docs.isaacsim.omniverse.nvidia.com/latest/installation/manual_livestream_clients.html)，還沒有實際跑過。
+- 設備搜尋的例外會開放整段暫用的 UDP port，這台其他程式的暫用 UDP port 也會連得到。只在需要的主機開，用完就關。主機改過暫用範圍時，以 `sysctl net.ipv4.ip_local_port_range` 的數字為準。
+
+例如要搜尋相機的主機：
+
+```text
+USER_PORTS=20000-29999
+SYSTEM_TCP=22,9100
+SYSTEM_UDP=5353,32768-60999
+INTERNAL_IFS=docker0,br-*,veth*,cni0,flannel.*
+CONFIRM_MIN=5
+```
+
 ## 查詢與檢查
 
 一般帳號可以查某個 port 能不能用：
@@ -84,7 +125,7 @@ sudo lab-ports remove
 
 ## 限制
 
-- 用多播或廣播尋找設備時，對方回覆到暫用 port 會被擋，例如尋找網路相機、印表機。要用的主機先實測，再決定要不要開放。
+- 用多播或廣播尋找設備時，對方回覆到暫用 port 會被擋，例如尋找網路相機、印表機。做法見[替一台主機開例外](#替一台主機開例外)。
 - 能使用系統 Docker 的人等同管理者，可以移除規則，所以一般使用者只能用個人 Docker。
 - 擋不住使用者主動對外建立的通道，例如反向的 SSH 通道。
 - 範圍內的 port 先開先用，不分使用者，服務要自己設密碼。

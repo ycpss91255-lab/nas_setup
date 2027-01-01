@@ -27,7 +27,7 @@ login() { mkdir -p "$T/proc/$1"; printf %s "$2" > "$T/proc/$1/sessionid"; }
 arrives() {
     local out="$T/recv.$RANDOM"
     python3 "$NET" recv "$1" "$3" > "$out" 3>&- & local pid=$!
-    for _ in $(seq 50); do ! grep -q ready "$out" || break; sleep 0.1; done
+    for _ in $(seq 50); do if grep -q ready "$out"; then break; fi; sleep 0.1; done
     ext python3 "$NET" send "$@"
     wait "$pid"
     tail -n 1 "$out"
@@ -134,7 +134,7 @@ N
     pp add --config "$T/conf"
     for n in 132 33 136; do [ "$(arrives $n 192.0.2.1 8000)" = none ]; done
     python3 "$NET" recv 1 8000 > "$T/icmp" 3>&- & local pid=$!
-    for _ in $(seq 50); do ! grep -q ready "$T/icmp" || break; sleep 0.1; done
+    for _ in $(seq 50); do if grep -q ready "$T/icmp"; then break; fi; sleep 0.1; done
     ext python3 "$NET" send 1 192.0.2.1 8000
     wait "$pid"; grep -q got "$T/icmp"
 }
@@ -167,6 +167,18 @@ N
     sleep 3.5
     grep -q none "$T/mc.7400"
     grep -q got "$T/mc.20150"
+}
+
+@test "多播搜尋設備的回覆預設被擋,開放暫用範圍後收得到" {
+    ext python3 "$NET" device 192.0.2.2 3702 > "$T/dev" 3>&- & PIDS+=($!)
+    for _ in $(seq 50); do if grep -q ready "$T/dev"; then break; fi; sleep 0.1; done
+    [ "$(python3 "$NET" discover 192.0.2.1 3702)" = found ]
+    pp add --config "$T/conf"
+    [ "$(python3 "$NET" discover 192.0.2.1 3702)" = none ]
+    [ "$(python3 "$NET" probe udp 192.0.2.2 3702)" = open ]
+    sed -i 's/^SYSTEM_UDP=.*/SYSTEM_UDP=5353,32768-60999/' "$T/conf"
+    pp add --config "$T/conf"
+    [ "$(python3 "$NET" discover 192.0.2.1 3702)" = found ]
 }
 
 @test "套用時已建立的連線不中斷,對外連線的回應也不會被擋" {
