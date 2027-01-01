@@ -177,6 +177,16 @@ REFERENCES = {
 
 
 def check_references(obj, params):
+    roles = {"1", "2", "3", "4"} | {r["roleid"] for r in seed["role"]}
+    usergroups = {g["usrgrpid"] for g in seed["usergroup"]}
+    if obj == "userdirectory":
+        for mapping in params.get("provision_groups", []):
+            if mapping["roleid"] not in roles or {g["usrgrpid"] for g in mapping["user_groups"]} - usergroups:
+                raise mod.ApiError("provision_groups: object does not exist")
+        if params.get("provision_groups") == []:
+            raise mod.ApiError("provision_groups: cannot be empty")
+    if obj == "authentication" and params.get("disabled_usrgrpid", "0") not in usergroups | {"0"}:
+        raise mod.ApiError("disabled_usrgrpid: object does not exist")
     for field, target, key in REFERENCES.get(obj, ()):
         for entry in params.get(field, []):
             if not any(r[key] == entry[key] for r in seed[target]):
@@ -216,7 +226,8 @@ def fake_call(method, params, auth=None):
 
 def api(method, params):
     if method == os.environ.get("FAKE_FAIL"):
-        del os.environ["FAKE_FAIL"]
+        if not (remove_started and os.environ.get("FAKE_RETRY")):
+            del os.environ["FAKE_FAIL"]
         raise mod.ApiError("injected failure")
     obj, _, verb = method.partition(".")
     if method == "apiinfo.version":
@@ -230,11 +241,14 @@ def api(method, params):
         ident = params["hosts"][0]["hostid"] if add else params["hostids"][0]
         links = next(h for h in seed["host"] if h["hostid"] == ident)["parentTemplates"]
         if add:
+            if not any(t["templateid"] == params["templates"][0]["templateid"] for t in seed["template"]):
+                raise mod.ApiError("template does not exist")
             links.extend(params["templates"])
         else:
             links[:] = [t for t in links if t["templateid"] not in params["templateids_clear"]]
         return {"hostids": [ident]}
     if obj in settings and verb == "update":
+        check_references(obj, params)
         settings[obj].update({k: params[k] for k in settings[obj] if k in params})
         return {}
     if obj in settings and verb == "get":
@@ -319,6 +333,8 @@ def api(method, params):
             raise coded("Cannot bind to LDAP server.", -32602)
         raise coded("Incorrect user name or password or account is temporarily blocked.", -32500)
     if method == "user.provision":
+        if os.environ.get("FAKE_LDAP_DROP") and remove_started:
+            os.environ["FAKE_LDAP_DOWN"] = "1"
         for userid in params:
             user = next(u for u in seed["user"] if u["userid"] == userid)
             directory = next(d for d in seed["userdirectory"] if d["userdirectoryid"] == user["userdirectoryid"])
@@ -356,6 +372,7 @@ def api(method, params):
         key = IDS.get(obj, obj + "ids")[:-1]
         rows = seed.setdefault(obj, [])
         if obj == "item":
+            params = params + [r["itemid"] for r in rows if r.get("master_itemid") in params]
             deleted = [(r["hostid"], "/" + r["key_"]) for r in rows if r[key] in params]
             seed["trigger"] = [t for t in seed["trigger"] if not any(
                 t["hostid"] == host and ref in t.get("expression", "") for host, ref in deleted)]
@@ -440,7 +457,7 @@ def main():
                 if interim:
                     result["interim"] = snapshot()
                     with open(mod.CONFIG, "w") as f:
-                        f.write(original)
+                        f.write(interim if os.environ.get("FAKE_KEEP_INTERIM") else original)
                 edit_objects("FAKE_EDIT_BETWEEN")
                 mod.main()
             except mod.ApiError as e:
@@ -466,6 +483,9 @@ def main():
                 seed[obj] = [r for r in seed[obj] if r[IDS[obj][:-1]] not in ids]
                 for host in seed["host"]:
                     host["hostgroups"] = [g for g in host["hostgroups"] if obj != "hostgroup" or g["groupid"] not in ids]
+            for host in seed["host"]:
+                if host["hostid"] == os.environ.get("FAKE_DROP_INTERFACES"):
+                    host["interfaces"] = []
             if os.environ.get("FAKE_JIT"):
                 directory = next(d for d in seed["userdirectory"] if d["name"] == "LDAP")
                 seed["user"].append(dict(userid="88", username="jit", userdirectoryid=directory["userdirectoryid"]))
@@ -477,6 +497,14 @@ def main():
                 os.environ["FAKE_FAIL"] = os.environ["FAKE_REMOVE_FAIL"]
             sys.argv = [script, "remove"]
             remove_started = True
+            if os.environ.get("FAKE_RETRY"):
+                try:
+                    mod.main()
+                except (SystemExit, mod.ApiError) as e:
+                    result["first_exit"] = getattr(e, "code", None) or 1
+                os.environ.pop("FAKE_FAIL", None)
+                result["first"] = snapshot()
+                result["retry_start"] = len(calls)
         mod.main()
     except mod.ApiError as e:
         if str(e) != "injected failure":

@@ -429,6 +429,61 @@ assert d['state']['user'][1]==d['initial']['user'][1]"
     [ -s "$SECRETS_DIR/state/setup.json" ]
 }
 
+@test "setup remove 同步途中 LDAP 斷線時回報失敗並保留狀態檔" {
+    existing_directory
+    export FAKE_LDAP_DROP=1
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1, d['exit']
+assert not [c for c in calls[d['remove_start']:] if c['method']=='usergroup.delete']"
+    [ -s "$SECRETS_DIR/state/setup.json" ]
+}
+
+removed_mapping() {
+    existing_directory
+    export FAKE_OBJECTS="$(python3 -c "import json,os,sys
+d=json.loads(os.environ['FAKE_OBJECTS'])
+d['usergroup']=[{'usrgrpid':'9','name':'Disabled'},{'usrgrpid':'40','name':'Gone'}]
+gone={'name':'gone','roleid':'1','user_groups':[{'usrgrpid':'40'}]}
+d['userdirectory'][0]['provision_groups']=d['userdirectory'][0]['provision_groups']*int(sys.argv[1])+[gone]
+print(json.dumps(d))" "$1")"
+    export FAKE_REMOVE_ROWS='{"usergroup":["40"]}'
+}
+
+@test "setup remove 略過 LDAP 目錄中使用者群組已刪除的對應" {
+    removed_mapping 1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"warning: userdirectory 16"*gone* ]]
+    q "assert d['exit']==0, d['exit']
+assert [g['name'] for g in d['state']['userdirectory'][0]['provision_groups']]==['example']
+assert d['state']['role']==d['initial']['role'] and d['state']['host']==d['initial']['host']"
+}
+
+@test "setup remove 的 LDAP 對應全部失效時不同步帳號，還原其餘並保留狀態檔" {
+    removed_mapping 0
+    run_setup
+    [ "$status" -eq 0 ]
+    q "assert d['exit']==1, d['exit']
+after=[c['method'] for c in calls[d['remove_start']:]]
+assert 'user.provision' not in after
+assert after.index('userdirectory.get') < after.index('template.get')"
+    [ -s "$SECRETS_DIR/state/setup.json" ]
+}
+
+@test "setup remove 的認證設定還原失敗時還原其餘並保留狀態檔" {
+    write_team
+    export FAKE_ROUNDTRIP=1 FAKE_REMOVE_ROWS='{"usergroup":["40"]}'
+    export FAKE_OBJECTS='{"usergroup":[{"usrgrpid":"9","name":"Disabled"},{"usrgrpid":"40","name":"Gone"}],
+      "authentication":{"disabled_usrgrpid":"40"}}'
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"cannot restore authentication"* ]]
+    q "assert d['exit']==1 and d['state']['dashboard'][0]==d['initial']['dashboard'][0]
+assert not [c for c in calls[d['remove_start']:] if c['method'].endswith('.delete')]"
+    [ -s "$SECRETS_DIR/state/setup.json" ]
+}
+
 @test "setup remove 列出同步後被停權的帳號" {
     existing_directory
     export FAKE_MEMBERS='{"external":["elsewhere"]}'

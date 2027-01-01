@@ -303,3 +303,41 @@ assert d['state']==expected, d['state']['host']"
     q "assert not d['calls']" 1
     [ -s "$ALERT_STATE" ]
 }
+
+@test "alert remove 觸發條件還原失敗時不刪除新物件，重跑後完整還原" {
+    export FAKE_ROUNDTRIP=1 FAKE_REMOVE_FAIL=trigger.update FAKE_RETRY=1 FAKE_KEEP_INTERIM=1
+    printf 'CERT_HOST=nas.example.test\nCERT_CA_FILE=/etc/ssl/certs/ca-certificates.crt\nCERT_PORTS=636,443\n' > "$ALERT_CONFIG"
+    export FAKE_INTERIM_CONFIG="$(sed 's/636,443/8443,443/' "$ALERT_CONFIG")"
+    run_script alert cert
+    q "first=d['calls'][d['remove_start']:d['retry_start']]
+assert d['first_exit']!=0
+assert not [c['method'] for c in first if c['method'].endswith('.delete')], first
+ids=lambda stage, obj: {r[obj+'id'] for r in d[stage][obj]}
+assert all(ids('initial',o) <= ids('first',o) for o in ('trigger','item'))
+assert d['state']==d['initial'], d['state']"
+    [ ! -e "$ALERT_STATE" ]
+}
+
+@test "alert remove 略過已刪除的伺服器範本並完成其餘還原" {
+    export FAKE_ROUNDTRIP=1 FAKE_REMOVE_ROWS='{"template":["8"]}'
+    printf 'SYSLOG_HOST=192.0.2.1\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"host":[{"hostid":"6","host":"Zabbix server","hostgroups":[],"parentTemplates":[{"templateid":"7"},{"templateid":"8"}]}],
+      "template":[{"templateid":"7","host":"Zabbix server health"},{"templateid":"8","host":"Linux by Zabbix agent"}]}'
+    run_script alert self syslog
+    [[ "$output" == *"warning: host 6"*"template 8"* ]]
+    q "assert d['state']['host'][0]['parentTemplates']==[{'templateid':'7'}] and d['state']['action']==[] and d['state']['mediatype']==[]"
+    [ ! -e "$ALERT_STATE" ]
+}
+
+@test "alert remove 重跑時不重複建立已刪除的介面" {
+    export FAKE_ROUNDTRIP=1 FAKE_REMOVE_FAIL=hostgroup.delete FAKE_RETRY=1
+    printf 'LAB_DNS_SERVER=192.0.2.1\nLAB_DNS_NAME=nas.example.test\nLAB_DNS_EXPECT=192.0.2.2\n' > "$ALERT_CONFIG"
+    export FAKE_OBJECTS='{"host":[{"hostid":"7","host":"Lab DNS","description":"old","hostgroups":[],"parentTemplates":[],
+       "interfaces":[{"interfaceid":"50","type":"1","main":"1","useip":"1","ip":"192.0.2.8","dns":"","port":"10050"}],
+       "tags":[{"tag":"managed-by","value":"zabbix-alert"}],"macros":[]}]}'
+    export FAKE_DROP_INTERFACES=7
+    run_script alert dns
+    q "rows=d['state']['host'][0]['interfaces']
+assert d['first_exit']!=0 and len(rows)==1 and rows[0]['ip']=='192.0.2.8', rows"
+    [ ! -e "$ALERT_STATE" ]
+}
