@@ -564,3 +564,23 @@ PY
     [ "$status" -eq 0 ]
     same_rows "$S/table" "$cam" "$other"
 }
+
+@test "多台同步不知道主機上的設定，先做一台，失敗就停" {
+    touch "$S/split" "$S/failure.target-one"
+    no_auto_kill
+    deploy_action sync --host box1,box3
+    [ "$status" -eq 1 ]
+    [ "$(ended)" = '結束 target-one' ]
+}
+
+@test "多台新增時對應表唯讀也能換表，權限不變" {
+    touch "$S/split" "$S/editing"
+    chmod 444 "$S/table"
+    cp "$S/table" "$S/before"
+    run setpriv --bounding-set=-dac_override bash "$S/devices/deploy.sh" add --conf "$S/conf" --password-file "$S/pw" \
+        --host box1,box3 --name mic --vendor beef --product 0002 --port 2-3
+    echo "$output"
+    [ "$status" -eq 0 ]
+    same_rows "$S/table" "$cam" "$mic" "$other" "${mic/box1/box3}"
+    [ "$(stat -c %a "$S/table")" = 444 ]
+}

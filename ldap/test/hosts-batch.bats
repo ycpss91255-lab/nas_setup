@@ -122,7 +122,8 @@ retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
         [ "$status" -eq 1 ]
         [ "$(events 登入)" = '登入 a 登入 c ' ]
         [ "$(events 結束)" = '結束 c ' ]
-        [[ $output == *'相同的密碼登入失敗,沒有嘗試'* ]]
+        [[ $output == *'相同的密碼登入或 sudo 失敗,沒有嘗試'* ]]
+        [[ $output == *'u@b 0 秒 未執行'* && $output != *'/u@b'* ]]
         [[ $(retry_line) == *'u@a'*'u@b'*'u@d'* && $(retry_line) != *'u@c'* ]]
         for h in a c; do [ -s "$(find "$T/state" -name "u@$h.log")" ]; done
         ! grep -rqE '\b(p1|p2)\b' "$T/state" || false
@@ -144,7 +145,7 @@ retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
     [ "$(events 結束)" = '結束 a 結束 c ' ]
     [[ $output == *不用移除*u@b* ]]
     HOSTS='a b' batch install-nas-folders
-    [[ $output == *'u@b 看起來還沒設 LDAP 登入'*步驟* ]]
+    [[ $output == *'u@b 看起來還沒設 LDAP 登入'*摘要* ]]
 }
 
 @test "重複的目標機器在檢查前停下" {
@@ -159,7 +160,7 @@ retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
         rm -rf "$T/events" "$T/pid" "$T/remote"
         HOSTS='a b c' HOLD=a script -qec "bash $T/run.sh $s --jobs 1" /dev/null > "$T/out" 2>&1 < /dev/null 3>&- &
         job=$!
-        for _ in {1..200}; do ! grep -qs '^開始 a' "$T/events" || break; sleep .05; done
+        for _ in {1..200}; do if grep -qs '^開始 a' "$T/events"; then break; fi; sleep .05; done
         kill -TERM "$(cat "$T/pid")"
         rc=0
         wait "$job" || rc=$?
@@ -241,4 +242,8 @@ PY
     done
     HOSTS='a b c' ABSENT=b batch remove-nas-folders
     [[ $output == *'總共 3 台'* ]]
+    sed -i 's/"$h" = "$ABSENT"/-n "$ABSENT"/' "$T/run.sh"
+    HOSTS='a b' ABSENT=all batch remove-nas-folders
+    [ "$status" -eq 0 ]
+    [[ $output == *'總共 2 台'* ]]
 }
