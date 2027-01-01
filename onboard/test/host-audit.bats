@@ -605,6 +605,12 @@ sssd_start_event() {
     exercise_filter audispd " $sssd_start_raw" " $raw"
 }
 
+@test "hostaudit:真實 rsyslogd 在 sssd 啟動事件沒有 subj 欄位時也不寄信" {
+    sssd_start_event
+    expected='critical file changed: /etc/sudoers.d by lab-admin (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "${sssd_start/subj=unconfined /}" "$interpreted"
+}
+
 @test "hostaudit:真實 rsyslogd 對 /etc/sssd 的其他異動仍寄信" {
     local event who what path count=0
     while IFS='|' read -r -u 4 event path who what; do
@@ -614,6 +620,7 @@ sssd_start_event() {
             auid) sssd_start="${sssd_start/auid=unset/auid=lab-admin}" ;;
             ppid) sssd_start="${sssd_start/ppid=1 /ppid=12 }" ;;
             exe) sssd_start="${sssd_start/comm=chown exe=*chown /comm=chown exe=/usr/bin/bash }" ;;
+            local) sssd_start="${sssd_start/lib\/cargo\/bin\/coreutils/local/bin}" ;;
             path) sssd_start="${sssd_start/%sssd/pam.d}" ;;
             subpath) sssd_start="${sssd_start}-other" ;;
         esac
@@ -624,10 +631,11 @@ sssd_start_event() {
 auid|/etc/sssd|lab-admin|chown
 ppid|/etc/sssd|root|chown
 exe|/etc/sssd|root|chown
+local|/etc/sssd|root|chown
 path|/etc/pam.d|root|chown
 subpath|/etc/sssd-other|root|chown
 EOF
-    [ "$count" -eq 5 ]
+    [ "$count" -eq 6 ]
 }
 
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
