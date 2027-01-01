@@ -91,7 +91,7 @@ invoke() {
 
 @test "直接追蹤，短暫斷線不重做" {
     cat active.row done.row > queue
-    stub timeout 'shift; if [[ ! -e dropped ]]; then touch dropped; exit 255; fi; exec "$@"'
+    stub timeout 'shift; if [[ " $* " != *" -S "* && ! -e dropped ]]; then touch dropped; exit 255; fi; exec "$@"'
     invoke
     [ "$status" -eq 0 ]
     [[ $output == *暫時連不上* ]]
@@ -152,7 +152,7 @@ invoke() {
 
 @test "連續斷線十五分鐘才停止追蹤" {
     cp active.row queue
-    stub timeout 'exit 255'
+    stub timeout 'shift; if [[ " $* " == *" -S "* ]]; then exec "$@"; fi; exit 255'
     invoke
     [ "$status" -eq 5 ]
     [[ $output == *螢幕* && $output == *繼續* ]]
@@ -294,4 +294,21 @@ invoke() {
     calls | grep -- '-MNf admin@box'
     [[ $output == *管理帳號*admin* ]]
     grep -- '--user' /repo/onboard/README.md
+}
+
+@test "prepare 只寫了 phase 就中斷時，重跑會重做 prepare" {
+    echo 'result=|has_phase=1|phase=prepare|unit=inactive' > queue
+    cat done.row >> queue
+    invoke
+    [ "$status" -eq 0 ]
+    calls | grep 'auto.sh prepare'
+    [ -e launched ]
+}
+
+@test "第一次讀狀態卡住也有時限" {
+    stub timeout 'shift; if [[ " $* " == *" -S "* ]]; then exit 124; fi; exec "$@"'
+    invoke
+    [ "$status" -eq 5 ]
+    [[ $output == *暫時連不上* ]]
+    if calls | grep 'sudo -S'; then false; fi
 }

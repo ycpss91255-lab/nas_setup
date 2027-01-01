@@ -495,3 +495,25 @@ at_phase() { [ "$(cat "$A/phase")" = "$1" ]; }
     run grep -F '$(<' /repo/onboard/{release-upgrade-auto,release-upgrade,upgrade-host}.sh
     [ "$status" -eq 1 ]
 }
+
+@test "下載中斷沒有結果檔，檢查全過就重新啟動，需重開則停下" {
+    prepare_auto
+    echo upgrade > "$A/phase"
+    touch "$A/started" "$D/upgrade.boot-id" "$T/need"
+    drive
+    [ "$status" -eq 1 ]
+    at_phase upgrade
+    grep 升級中斷 "$A/reason"
+    if calls | grep '^ru start'; then false; fi
+    rm "$T/need"
+    drive
+    at_phase rebooted2
+    [ "$(calls | grep -c '^ru start')" -eq 1 ]
+}
+
+@test "備份滿 23 小時就重做，避免啟動時剛好過期" {
+    prepare_auto
+    touch -d "23 hours ago" "$D/backup-test.tar.gz"
+    drive
+    [ "$(calls | grep -c '^ru backup --force')" -eq 2 ]
+}
