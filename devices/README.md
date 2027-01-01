@@ -78,7 +78,7 @@ services:
       - /dev/bus/usb:/dev/bus/usb
 ```
 
-拔插後固定名稱不變，實際節點可能改變。設備重新出現在清單後，要在 Compose 專案目錄重啟容器。
+拔插後實際節點可能改變，IIO 固定名稱末尾的節點編號也可能改變。設備重新出現在清單後，請確認掛載路徑並在 Compose 專案目錄重啟容器。
 
 ```bash
 docker compose restart
@@ -132,7 +132,8 @@ docker compose restart
 - 完整範例見 [devices.csv.example](devices.csv.example) 和 [devices.conf.example](devices.conf.example)。同主機不能有可能指向同一設備的兩列。任何一列有誤都會拒絕整份表。
 - 有些便宜設備共用相同序號，單靠序號無法分辨。可留空序號，改用不同孔位，之後必須插回指定孔位。
 - 只採用 LDAP 群組清單中明列的成員。只把該群組設為主要群組的人可能不在清單內。UID 或 GID 小於一千不授權。
-- 支援 USB、TTY、Video4Linux、hidraw 和 media。固定名稱以 `/dev/lab-設備名-` 開頭，後接 `usb` 或類型與介面號，影像節點另加索引。除 USB 本身外，缺少介面號就不建立固定名稱。同一介面有多個 tty 的轉接器會共用一個固定名稱，因此不支援。區塊設備、輸入設備和音效設備（`block`、`input`、`sound`）維持系統預設。
+- 支援 USB、TTY、Video4Linux、hidraw、media 和 IIO。固定名稱以 `/dev/lab-設備名-` 開頭，後接 `usb` 或類型與介面號，影像節點另加索引。除 USB 本身外，缺少介面號就不建立固定名稱。同一介面有多個 tty 的轉接器會共用一個固定名稱，因此不支援。區塊設備、輸入設備和音效設備（`block`、`input`、`sound`）維持系統預設。
+- 深度相機的 IMU 使用 `/dev/iio:device*` 節點。固定名稱為 `/dev/lab-<名稱>-iio<介面>-<編號>`，介面為 USB 介面號，編號取自 `device` 後的數字。同步時只授權已登記設備的群組成員讀寫，`check` 會檢查節點權限，`remove` 移除登記後會恢復系統預設權限。未登記的設備與 `/sys` 下的檔案維持原樣。
 
 ## 同步與故障處理
 
