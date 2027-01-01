@@ -47,7 +47,7 @@ while read -r ref digest id; do
     images+=("$ref")
     case "$ref" in
         python:*) python_image="$ref" ;;
-        postgres:*) postgres_image="$ref" ;;
+        postgres:*) postgres_image="$ref"; postgres_id="$id" ;;
         */zabbix-server-pgsql:*) server_image="$ref"; server_id="$id" ;;
     esac
 done < "$module/images.lock"
@@ -255,6 +255,7 @@ case " $* " in
     *" wait zabbix-alert "*)
         if [ -f /home/nas/fail-alert ]; then
             rm /home/nas/fail-alert
+            if [ -f /home/nas/fail-again ]; then mv /home/nas/fail-again /home/nas/fail-alert; fi
             echo 1
             exit 0
         fi ;;
@@ -485,6 +486,34 @@ check "新版 setup 新增的主機已回復" test "$(sql "SELECT count(*) FROM 
 check "原始歷史資料仍在" test "$sample" = "$(first_sample)"
 check "還原原版 compose" nas cmp -s "$module/compose.yaml" "$dir/compose.yaml"
 check "還原主機清單" nas cmp -s input/nodes.yml "$dir/nodes.yml"
+healthy
+
+broken_image="${postgres_image%:*}:test-broken"
+base="$(nas_docker create "$postgres_image")"
+broken_id="$(nas_docker commit --change 'ENTRYPOINT ["false"]' "$base" "$broken_image")"
+nas_docker rm -v "$base" >/dev/null
+nas cp "$module/images.lock" saved.lock
+nas cp "$module/compose.yaml" saved.compose
+nas sed -i "s|$postgres_image|$broken_image|g" "$module/compose.yaml" "$module/images.lock"
+nas sed -i "s/$postgres_id/$broken_id/" "$module/images.lock"
+run_case "新版資料庫起不來時自動退回" 1 deploy here --conf full -y
+omits 還原失敗
+original_server
+check "資料庫已回到原映像檔" test "$(nas_docker inspect -f '{{.Image}}' zabbix-db)" = "$postgres_id"
+check "退回後資料仍在" test "$(sql 'SELECT id FROM deploy_test')" = 703
+healthy
+
+next_server
+nas touch fail-alert fail-again
+run_case "退回後舊版的 alert 也失敗" 1 deploy here --conf full -y
+mentions 還原失敗
+original_server
+check "資料庫已退回，清除新版啟動記錄" nas test ! -e "$dir/.deploy-old/started"
+check "保留未完成標記" nas test -f "$dir/.deploy-pending"
+sql "INSERT INTO deploy_test VALUES (704)"
+run_case "修復後用原版重跑" 0 deploy here --conf full -y
+check "重跑後保留最新資料" test "$(sql 'SELECT max(id) FROM deploy_test')" = 704
+sql "DELETE FROM deploy_test WHERE id=704"
 healthy
 run_case "zabbix-https 專案還有容器時拒絕移除" 1 deploy remove -y
 mentions zabbix-https
