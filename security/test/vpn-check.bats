@@ -7,9 +7,9 @@ setup() {
     chmod 755 "$T"
     mkdir "$T/bin" "$T/conf"
     cd "$T"
-    tool nsenter 'ns=$(timeout 5 cat "${1#--net=}") || ns=$(readlink "${1#--net=}") || exit 1; shift; [ ! -e "$VPN_SCAN_ROOT/deny/$ns" ] || exit 1; NS=$ns exec "$@"'
+    tool nsenter 'ns=$(timeout 5 cat "${1#--net=}") || exit 1; shift; [ ! -e "$VPN_SCAN_ROOT/deny/$ns" ] || exit 1; NS=$ns exec "$@"'
     tool ip 'case "$*" in *state*) cat "$VPN_SCAN_ROOT/net/$NS.xfrm" 2>/dev/null || echo "SAD count 0" ;; *) cat "$VPN_SCAN_ROOT/net/$NS.link" 2>/dev/null || echo "1: lo: <UP> mtu 1" ;; esac'
-    tool stat 'case "$1 $2" in "-Lfc %T") cat "$T/fstype" 2>/dev/null || echo nsfs ;; "-Lc %i") n=$(readlink "$3") || { [ -f "$3" ] && n=$(cat "$3"); }; echo "${n//[^0-9]/}" ;; *) exec /usr/bin/stat "$@" ;; esac'
+    tool stat 'case "$1 $2" in "-Lfc %T") cat "$T/fstype" 2>/dev/null || echo nsfs ;; "-Lc %i") [ -f "$3" ] && n=$(cat "$3"); echo "${n//[^0-9]/}" ;; *) exec /usr/bin/stat "$@" ;; esac'
     tool ss 'cat "$VPN_SCAN_ROOT/net/$NS.ss" 2>/dev/null || true'
     tool systemctl 'cat "$VPN_SCAN_ROOT/$1" 2>/dev/null || true'
     tool dpkg-query 'cat "$VPN_SCAN_ROOT/pkgs" 2>/dev/null || true'
@@ -50,6 +50,7 @@ process() {
     echo "$3" > "$d/comm"
     printf '%s\0' "$4" > "$d/cmdline"
     ln -s "$4" "$d/exe"
+    echo "net:$5" > "$d/ns/net:$5"
     ln -s "net:$5" "$d/ns/net"
     ln -s "mnt:$2" "$d/ns/mnt"
     : > "$d/mountinfo"
@@ -263,6 +264,56 @@ has() { [[ $output == *"$1"* ]]; }
     has 'net:[3] 讀不到'
 }
 
+@test "檢查後才換掉的命名空間不會算成原本的" {
+    mkdir -p a/proc/1/root/x
+    echo '40 30 0:4 net:[3] /x/ns rw - nsfs nsfs rw' > a/proc/1/mountinfo
+    echo 'net:[3]' > a/proc/1/root/x/ns
+    echo nsfs > fstype
+    mv bin/stat bin/stat-real
+    tool stat '"$T/bin/stat-real" "$@"; rc=$?; [[ $1 != -Lc || $2 != %i || $3 != */x/ns ]] || echo "net:[4]" > "$3"; exit $rc'
+    scan a
+    has 'net:[3] 讀不到'
+}
+
+@test "重新收集時才出現的命名空間也要檢查" {
+    process a 80 late /opt/late [6]
+    mv a/proc/80/ns/net a/hidden
+    process a 81 flaky /opt/flaky [7]
+    printf '2: wg9: <UP> mtu 1 \\    link/none \\    wireguard \n' > 'a/net/net:[6].link'
+    tool nsenter 'ns=$(cat "${1#--net=}"); if [[ $ns == "net:[7]" && ! -e $T/once ]]; then touch "$T/once"; mv "$T/a/hidden" "$T/a/proc/80/ns/net"; exit 1; fi; shift; NS=$ns exec "$@"'
+    scan a
+    has $'RUN\t網卡\t-\twg9'
+}
+
+@test "一張虛擬網卡開多個檔案只算一次" {
+    slirp a 30
+    ln -s /dev/net/tun a/proc/30/fd/6
+    cp a/proc/30/fdinfo/5 a/proc/30/fdinfo/6
+    process a 31 exe /usr/bin/exe [2]
+    printf '2: tap0: <UP> mtu 1 \\    link/ether 1 \\    tun type tap\n' | tee 'a/net/net:[1].link' > 'a/net/net:[2].link'
+    scan a
+    has $'RUN\t虛擬網卡\t-\ttap0\t找不到使用它的程序'
+}
+
+@test "容器清單太長、Docker 路徑是連結時列為沒讀到，不進入網路家目錄" {
+    socket a/run/user/4321/docker.sock 4321
+    head -c 1000300 /dev/zero | tr '\0' x > a/run/user/4321/docker.sock.list
+    mkdir -p a/home/user-a/.local/share elsewhere/containers/c1
+    ln -s "$T/elsewhere" a/home/user-a/.local/share/docker
+    scan a
+    has '清單太長'
+    has '/home/user-a/.local/share/docker 是連結，沒檢查'
+    printf '/ ext4\n/home/user-a nfs4\n' > a/mounts
+    scan a
+    [[ $output != *是連結* ]]
+}
+
+@test "錯誤訊息裡的檔名不能蓋掉真正的錯誤" {
+    tool find 'case "$1" in */home) echo "find: x No such file or directory: Input/output error" >&2; exit 1 ;; *) exec /usr/bin/find "$@" ;; esac'
+    scan a
+    has '/home 有 1 個位置讀不到'
+}
+
 @test "整台逾時就停止，不算讀完" {
     tool systemctl 'sleep 20'
     VPN_SCAN_LIMIT=1 VPN_SCAN_ROOT=$T/a run timeout 10 bash /repo/security/vpn-scan.sh
@@ -272,7 +323,7 @@ has() { [[ $output == *"$1"* ]]; }
 
 @test "檢查途中結束的容器網路不算沒讀到，殭屍程序不拖慢" {
     process a 70 short /opt/short [5]
-    tool nsenter '[[ $1 != */70/* ]] || { n=$(cat "$T/tries" 2>/dev/null); echo "$((n+1))" > "$T/tries"; [ "${n:-0}" = 0 ] || rm -rf "$T/a/proc/70"; exit 1; }; ns=$(readlink "${1#--net=}"); shift; NS=$ns exec "$@"'
+    tool nsenter 'ns=$(cat "${1#--net=}"); [[ $ns != "net:[5]" ]] || { n=$(cat "$T/tries" 2>/dev/null); echo "$((n+1))" > "$T/tries"; [ "${n:-0}" = 0 ] || rm -rf "$T/a/proc/70"; exit 1; }; shift; NS=$ns exec "$@"'
     scan a
     [ "${#lines[@]}" = 1 ]
     for n in $(seq 100 160); do
