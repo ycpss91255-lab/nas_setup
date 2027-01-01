@@ -502,7 +502,9 @@ bash onboard/remove-host.sh node-05 --user <自己的管理帳號> --apply
 
 `--user` 必填，用自己的管理帳號登入主機並執行 sudo。腳本不讀設定檔的 `ADMIN_USER`，不會自動使用共用帳號。
 
-第一行只預覽，不寫狀態檔、不問密碼、不用 sudo，也不登入 NAS 網頁。腳本先讓 [add-host.sh](../network/add-host.sh) 檢查名稱是否受保護，再讀 NAS 的 `/etc/exports`，只列出明確允許這個 IP 的分享資料夾。在線時透過 SSH 核對主機名稱、登入者與非 root 的 `containerd-shim`，並列出家目錄。系統 Docker 容器要等到執行時才能以 root 檢查。
+第一行只預覽，不寫狀態檔、不問密碼、不用 sudo，也不登入 NAS 網頁。腳本先用 [add-host.sh](../network/add-host.sh) 的 `--dry-run` 檢查名稱與 IP，再讀 NAS 的 `/etc/exports`。只移除明確列出該 IP 的規則。若網段仍允許這個 IP，預檢會停止，請先決定如何處理該網段。
+
+在線時透過 SSH 核對主機名稱，列出家目錄，並檢查 `who`、可用時的 `loginctl list-sessions` 和非 root 的 `containerd-shim`。除了 `--user`，有其他登入者或工作階段就停止。即使沒有終端機，其他帳號只要還有程序且 UID 達到 `/etc/login.defs` 的 `UID_MIN`（讀不到時用 1000，排除 UID 65534），也會列出帳號並停止。
 
 第二行會再做一次預檢。開始移除前，腳本會在終端機依序詢問下列資訊。
 
@@ -515,31 +517,31 @@ bash onboard/remove-host.sh node-05 --user <自己的管理帳號> --apply
 | 選項 | 用途 |
 |---|---|
 | `--user NAME` | 必填。登入主機與 sudo 用的自己的管理帳號，登入者檢查會排除這個帳號。 |
-| `--config FILE` | 預設讀 repo 上一層的 `conf/onboard.conf`，只使用選填的 `SSH_IDENTITY`。 |
-| `--add-host-config FILE` | 預設讀 `ADD_HOST_CONF`，未指定則用 repo 上一層的 `conf/add-host.conf`。沿用上線時的 NAS、DNS 與 SSH 設定，只支援 `DHCP_MODE=helper`。 |
-| `--ip IP` | 先查 `<HOSTS_PREFIX>.<名稱>`，再查狀態檔，最後才用指定值。與查到的 IP 不同或 NAS DNS 把指定 IP 配給別台時停止。 |
-| `--offline` | 確認主機已關機或拆走才加。只探測目標的 22 埠，不登入主機，仍清 NAS 與管理電腦的紀錄。22 埠可連線時拒絕離線模式，SSH 登入失敗請先檢查帳號與金鑰。 |
-| `--guide-dir DIR` | 指向 [SSH 連線說明](ssh-guide.sh) 的 `hosts.list` 與 `access.tsv` 所在目錄。 |
+| `--config FILE` | 設定檔必須存在且可讀，預設為 repo 上一層的 `conf/onboard.conf`。只讀取選填的 `SSH_IDENTITY`。 |
+| `--add-host-config FILE` | 預設讀 `ADD_HOST_CONF`，未指定則用 repo 上一層的 `conf/add-host.conf`。沿用上線時的 NAS、DNS 與 SSH 設定，只支援 `DHCP_MODE=helper`。`nas-nfs-access.sh` 的 `--nas` 不接受 `@`，請將 `NAS_SSH` 設為主機名稱或 SSH 別名。 |
+| `--ip IP` | 依序使用 `getent hosts <HOSTS_PREFIX>.<名稱>`、`add-host.sh remove --dry-run` 的 `IP:`、狀態檔和指定值。以 NAS 的 `IP:` 為準，其他來源與它不符就停止。指定值與查詢結果不同或 NAS DNS 把該 IP 配給別台時也會停止。 |
+| `--offline` | 請自行確認主機已關機或拆走。腳本只探測目標的 22 埠，連不上無法證明主機已關機。`nc` 和 `timeout` 都缺少時會停止。離線模式不登入主機，仍清 NAS 與管理電腦的紀錄。22 埠可連線時拒絕離線模式，SSH 登入失敗請先檢查帳號與金鑰。 |
+| `--guide-dir DIR` | 指向 [SSH 連線說明](ssh-guide.sh) 的 `hosts.list` 與 `access.tsv` 所在目錄。`hosts.list` 不可與 `add-host.conf` 的 `HOSTS_LIST` 指向同一檔案。 |
 
 **移除順序**
 
-1. 主機端先以 root 再查一次名稱、登入者和容器。管理帳號可保持登入，系統容器只允許 `nas-node-exporter` 與 `nas-gpu-exporter`。檢查通過後依序移除 GPU 與節點監控、主機稽核、syslog 轉送、Docker socket 額外 ACL、rootless Docker 設定、NAS 掛載與相關連結、家目錄權限登入程式、桌面修正、SSSD、LDAP CA，最後還原 APT 自動更新設定。任一模組失敗就停，NAS 尚未修改。
-2. 有 `monitor/zabbix/add-node.sh` 時移除 Zabbix 主機與 `nodes.yml` 紀錄，缺少時列為未涵蓋。接著從符合的 NFS 允許名單刪除該 IP。
+1. 主機端以 root 複查名稱、登入者、程序和容器，並用 `getent -s files passwd` 確認管理帳號在本機。管理帳號可保持登入，系統容器只允許 `nas-node-exporter` 與 `nas-gpu-exporter`。沒有 `/var/run/docker.sock` 時視為沒有系統容器，socket 存在卻無法查詢時停止。檢查通過後依序移除 GPU 與節點監控、主機稽核、syslog 轉送、Docker socket 額外 ACL、rootless Docker 設定、NAS 掛載與相關連結、家目錄權限登入程式、桌面修正、LDAP CA、SSSD，最後還原 APT 自動更新設定。先移除 CA 可避免改到 SSSD 還原的原始 `sssd.conf`。任一模組失敗就停，NAS 尚未修改。
+2. 有 `monitor/zabbix/add-node.sh` 時移除 Zabbix 主機（**歷史資料也會一併刪除**）與 `nodes.yml` 紀錄，缺少時列為未涵蓋。接著從符合的 NFS 允許名單刪除該 IP。
 3. 由 `network/add-host.sh remove` 清 DHCP 保留、DNS、管理電腦的 SSH 設定與已設定的主機清單。
-4. 指定 `--guide-dir` 時，只刪除兩個檔案中第一欄完全符合名稱的行。修改前先備份為 `<檔名>.bak-remove-host-<時間>`（600），沒有符合的行就不改。沒給目錄時清單列為未涵蓋。轉檔指令與 NAS 目的地依站點而異，請依結尾的 `ssh-guide.sh build` 和 `publish` 範本手動重建與發佈。
+4. 指定 `--guide-dir` 時，只刪除兩個檔案中第一欄完全符合名稱的行。修改前先備份為 `<檔名>.bak-remove-host-<時間>`（600），沒有符合的行就不改。沒給目錄時清單列為未涵蓋。只有清單有改動時，重建與發佈才會列為未涵蓋，請依結尾的 `ssh-guide.sh build` 和 `publish` 範本手動重建與發佈。
 
 **保留與重跑**
 
-保留所有本機帳號（含管理帳號與 LDAP 故障時用的備援帳號）、`/home` 下的家目錄、既有家目錄權限、`/var/lib/rootless-docker` 資料、NAS 使用者資料與已裝的套件。mdns、noise、time-sync 等沒有還原功能的設定也會保留。離線時主機端列為「沒有清到」。
+保留人用的本機帳號（含管理帳號與 LDAP 故障時用的備援帳號）、`/home` 下的家目錄、既有家目錄權限、`/var/lib/rootless-docker` 資料、NAS 使用者資料與已裝的套件。mdns、noise、time-sync 等沒有還原功能的設定也會保留。GPU exporter 移除時會刪除自己建立的 `nas-gpu-exporter` 系統帳號，桌面修正移除時會刪除它補建的 malcontent 系統帳號。
 
-失敗時修好後再跑一次同一個指令，每次執行仍須確認名稱。狀態檔 `${XDG_STATE_HOME:-$HOME/.local/state}/remove-host/<名稱>`（600）保存 IP 和主機端完成狀態。即使 DNS 已移除也可續跑，主機端已完成時不再登入或詢問 sudo 密碼。離線處理後若要補清主機，請在原機可連線時拿掉 `--offline` 重跑。**重新上線並沿用同名同 IP 前，請先將舊狀態檔移走**，以免下次移除沿用舊的完成紀錄。
+失敗時修好後再跑一次同一個指令，每次執行仍須確認名稱。狀態檔 `${XDG_STATE_HOME:-$HOME/.local/state}/remove-host/<名稱>`（600）保存 IP 和主機端完成狀態。即使 DNS 已移除也可續跑，主機端已完成時不再登入或詢問 sudo 密碼。離線時若主機端已完成，報表顯示「完成（上次已處理）」。否則會列為「沒有清到」並保留狀態檔，待原機可連線時拿掉 `--offline` 重跑。**全部完成會刪除狀態檔**。只剩未涵蓋的項目時也會刪除，同名同 IP 的主機重新上線後再移除會重新登入。
 
 | 結束碼 | 意義 |
 |---|---|
 | 0 | 預覽通過，或執行時全部完成。 |
 | 1 | 設定、連線、名稱確認或執行失敗，依訊息排除原因後重跑。 |
-| 2 | 能做的已做完，仍有未涵蓋或離線沒清到的項目。目前 SSH 說明重建與發佈都須手動做，所以正常跑完 `--apply` 也會回傳 2。 |
-| 3 | 其他登入者或容器擋下移除，或主機端以 root 複查時名稱不符，尚未執行移除模組。 |
+| 2 | 能做的已做完，仍有未涵蓋或離線沒清到的項目。缺少 `add-node.sh`、未給 `--guide-dir` 或清單改動後需手動重建與發佈都會回傳 2。清單原本就沒有這台時，SSH 連線說明不影響結束碼。 |
+| 3 | 其他登入者、工作階段、程序或容器擋下移除，或主機端以 root 複查時名稱不符、管理帳號不在本機，尚未執行移除模組。 |
 
 ### 主機稽核 (`hostaudit`)
 

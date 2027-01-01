@@ -240,14 +240,20 @@ bash cleanup-ldap-user.sh --user <帳號> --nas <NAS_IP> --domain <LDAP_DOMAIN> 
 
 ## 4. remove:移除節點(或重裝)
 
-在管理用電腦的 `ldap/` 目錄執行 [remove-host.sh](../onboard/remove-host.sh)。先預覽並核對名稱、IP、登入者和要移除的項目，確認後再加 `--apply`。主機端用 `--user` 指定的本機管理帳號登入，所有本機帳號都保留。
+在管理用電腦的 `ldap/` 目錄執行 [remove-host.sh](../onboard/remove-host.sh)。先預覽並核對名稱、IP、登入者和要移除的項目，確認後再加 `--apply`。`onboard.conf` 必須存在且可讀，腳本會讀取選填的 `SSH_IDENTITY`。請用 `--user` 指定本機管理帳號，移除 SSSD 後 LDAP 帳號將無法登入。
 
 ```sh
 bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號>
 bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 ```
 
-腳本先移除節點設定，再處理 Zabbix 和 `nodes.yml`（需要 `monitor/zabbix/add-node.sh`）、NAS 的 NFS 允許名單、DHCP 保留、DNS、SSH 設定和主機清單。主機已關機或拆走時可加 `--offline`，主機端會列為「沒有清到」。請核對結尾的未涵蓋項目，特別是監控與 SSH 連線說明的重建和發佈。密碼、續跑與結束碼見[移除主機](../onboard/README.md#移除主機)。
+預檢以 `add-host.sh remove --dry-run` 的 `IP:` 為準。其他來源與它不符、`NAS_SSH` 含 `@`，或 NFS 網段仍允許該 IP 時會停止。在線預覽與執行都會檢查其他登入者、工作階段、使用者程序與 rootless 容器。執行時另查本機管理帳號及系統容器。
+
+腳本先移除節點設定，其中 LDAP CA 先於 SSSD 移除，避免更動還原的 `sssd.conf`。人用的本機帳號（含管理與備援帳號）都保留。GPU exporter 會刪除自己建立的 `nas-gpu-exporter` 系統帳號，桌面修正會刪除補建的 malcontent 系統帳號。接著移除 **Zabbix 主機及其歷史資料**、`nodes.yml` 紀錄、NAS 的 NFS 單一 IP 規則、DHCP 保留、DNS、SSH 設定和主機清單。
+
+請自行確認主機已關機或拆走才加 `--offline`。只探測 22 埠無法證明主機已關機。上次已完成主機端時顯示「完成（上次已處理）」，否則列為「沒有清到」並保留狀態檔供補清。全部完成會刪除狀態檔。
+
+`--guide-dir` 的 `hosts.list` 不可與 `add-host.conf` 的 `HOSTS_LIST` 指向同一檔案。缺少 `monitor/zabbix/add-node.sh`、未給 `--guide-dir`、清單有改動需手動重建與發佈，或主機端沒有清到時，執行後回傳 2。清單原本沒有這台且其他項目都完成時回傳 0。密碼、續跑與結束碼見[移除主機](../onboard/README.md#移除主機)。
 
 需要個別處理時可直接使用各模組。
 
