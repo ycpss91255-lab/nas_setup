@@ -584,3 +584,27 @@ PY
     same_rows "$S/table" "$cam" "$mic" "$other" "${mic/box1/box3}"
     [ "$(stat -c %a "$S/table")" = 444 ]
 }
+
+@test "不同名稱指向同一台時，多台派送在連線前停下，檢查照做" {
+    touch "$S/split"
+    echo 'box4 someone@target-one' >> "$S/hosts"
+    cp "$S/table" "$S/before"
+    for action in deploy sync; do
+        deploy_action "$action" --host box1,box4
+        [ "$status" -ne 0 ]
+        [[ $output == *'指向同一台：box1、box4'* ]]
+        [ ! -s "$S/events" ]
+    done
+    cmp "$S/before" "$S/table"
+    deploy_action check --host box1,box4
+    [ "$status" -eq 0 ]
+}
+
+@test "多台檢查分開列出沒有執行的主機" {
+    touch "$S/split"
+    export WRONG_PASSWORD='target-one target-two target-three'
+    deploy_action check --host box1,box3
+    [ "$status" -eq 1 ]
+    [[ $output == *'沒有執行：box3'* ]]
+    [[ $output == *'共檢查 2 台，失敗主機：box1 box3'* ]]
+}

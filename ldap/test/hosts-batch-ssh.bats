@@ -130,3 +130,16 @@ no_leftover() {
     [ ! -e "$T/marks/start.hbt2" ]
     no_leftover
 }
+
+@test "真的 ssh：設定成不顯示錯誤訊息時，密碼錯誤仍只登入一台" {
+    printf 'node1\nnode2\nnode3\n' > "$T/hosts"
+    echo wrong-word > "$T/wrong"
+    printf 'Host *\n LogLevel QUIET\n' >> /root/.ssh/config
+    run timeout 90 python3 "$T/drive.py" "$T/wrong"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    cat "$T"/sshd.log.*
+    [ "$(cat "$T"/sshd.log.* | grep -c 'Failed password')" = 1 ]
+    [[ $output == *沒有嘗試* ]]
+    no_leftover
+}
