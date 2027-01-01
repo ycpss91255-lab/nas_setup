@@ -121,7 +121,7 @@ run_diff() {
     local direct
     direct="$(grep -vE '^ *flag ' "$workflow" | grep -oE '(test/in-docker\.sh +)?[A-Za-z0-9_./-]+\.sh\b' | grep -vE '^test/in-docker\.sh ' | sort -u)"
     echo "$direct"
-    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh test/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
+    [ "$(printf '%s\n' "$direct")" = "$(printf '%s\n' gateway/test/run.sh jump/test/run.sh onboard/test/fleet-run.sh onboard/test/run.sh test/run.sh test/vm/run.sh tools/test/run.sh welcome-mail/test/run.sh | sort)" ]
 }
 
 @test "in-docker.sh:沒給腳本或腳本不存在時失敗" {

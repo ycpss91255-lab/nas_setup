@@ -817,9 +817,9 @@ sudo bash install-rootless-docker.sh remove
 ## 套件來源
 
 - 先用 `dpkg -S "$(command -v dockerd)"` 判斷 docker 是哪個套件。節點統一用 Docker 官方的 docker-ce(#266,由 `onboard/docker-engine.sh` 安裝);Ubuntu `docker.io` 仍然支援。
-- **Ubuntu `docker.io`**:從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session acl`(已有的不再裝;`acl` 是 `check`/`verify` 讀 socket ACL 用的 `getfacl`)。`dockerd-rootless.sh` 在 `/usr/share/docker.io/contrib/`。實驗室機器經公司網路連得到 Ubuntu archive,不用準備。
+- **Ubuntu `docker.io`**:從 Ubuntu archive 裝 `uidmap rootlesskit slirp4netns dbus-user-session acl`(已有的不再裝;`acl` 是 `check`/`verify` 讀 socket ACL 用的 `getfacl`)。`dockerd-rootless.sh` 在 `/usr/share/docker.io/contrib/`,只有 26.04 的套件有附；22.04、24.04 的 `docker.io` 29.1.3 沒有這個檔案，`here` 會停止，請先用 `onboard/docker-engine.sh` 換成 docker-ce。實驗室機器經公司網路連得到 Ubuntu archive,不用準備。
 - **docker-ce**:`docker-ce-rootless-extras` 只在 download.docker.com,`onboard/docker-engine.sh` 會一起裝。連不到 docker.com 的機器,在管理用電腦下載**和 docker-ce 同版本**的 `docker-ce-rootless-extras_*.deb`,用 `--stage DIR` 帶過去(onboard 是 `--stage` 的 `rootless/` 子資料夾)。`here` 用 `dpkg-deb -f` 讀每個 deb 的 `Package`、`Version`、`Architecture`,只用 `Version` 等於已裝 `docker-ce`(含 epoch)、架構等於 `dpkg --print-architecture`(或 `all`)的那個,不看檔名排序;沒有就停止,不改任何檔案。相對路徑會換成絕對路徑給 `apt-get`。`uidmap slirp4netns dbus-user-session acl` 一樣從 Ubuntu archive 裝;這些都已經裝好時不跑 `apt-get update`(機器上若還留著連不到的 docker.com 來源,`update` 會失敗)。
-- 22.04 的 Ubuntu `rootlesskit` 是 0.14.6(26.04 是 2.0.2),搭配 docker 29 的 `dockerd-rootless.sh` 能不能動**未實測**,pilot 時要確認。
+- docker-ce 在 22.04、24.04、26.04 的虛擬機都測過：LDAP 帳號能起容器，重開機後沒有登入也會自動起來(`test/vm/`)。還沒在 22.04 實機測過。
 
 ## subuid/subgid 怎麼配
 
@@ -884,7 +884,7 @@ sudo bash install-rootless-docker.sh remove
 | 掛載檔案的擁有者 | 容器內 root 對應到使用者本人，在掛載目錄建立的檔案由本人擁有。其他 UID（例如 `--user 1000:1000`）對應到 subuid，寫入只有本人可寫的目錄會遇到 `permission denied`。需要時用容器內 root 或調整目錄權限。 |
 | `--privileged` | 容器取得 user namespace 內的全部 capability，看得到主機的 `/dev` 裝置節點，也能修改容器自己的網路。存取主機檔案仍只有使用者本人的權限，讀不到 `/etc/shadow`、寫不進 `/etc`，不會變成主機 root。 |
 | 已實測 | 上述兩項於 2026-12-30 在 NUC 上以 LDAP 帳號實測。Jetson 的 arm64 與 GPU 也已[實測](../gpu/README.md#jetson)。 |
-| 未實測 | k3s 同機的互動、22.04、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
+| 未實測 | k3s 同機的互動、22.04 實機、sssd 沒起來時 linger 的 user manager、`user@.service` 的 `ExecStartPre` 裡背景執行 `loginctl` 在實機的行為 |
 
 ## 切換步驟
 

@@ -29,6 +29,7 @@ jobs:
       log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
       monitor: ${{ steps.diff.outputs.monitor }}
       welcome-mail: ${{ steps.diff.outputs.welcome-mail }}
+      vm: ${{ steps.diff.outputs.vm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -79,6 +80,7 @@ jobs:
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools test/in-docker.sh test/in-docker
           flag monitor monitor/test/zabbix-alert.sh monitor tools test/in-docker.sh test/in-docker
           flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py
+          flag vm test/vm/run.sh test/vm onboard/apt-hold.sh onboard/docker-engine.sh ldap/install-sssd-ldap.sh ldap/install-rootless-docker.sh
 
   harness:
     needs: changes
@@ -313,9 +315,33 @@ jobs:
           persist-credentials: false
       - run: bash welcome-mail/test/run.sh
 
+  vm:
+    needs: changes
+    if: github.event_name == 'merge_group' || needs.changes.outputs.vm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+              echo "::warning::這台 runner 沒有 KVM,虛擬機測試沒有跑"
+              echo "虛擬機測試(Ubuntu $UBUNTU)沒有跑：這台 runner 沒有 KVM" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+          fi
+          bash test/vm/run.sh
+
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, radius-windows-kit, radius-windows, log-forwarder, monitor, dns, welcome-mail]
+    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, radius-windows-kit, radius-windows, log-forwarder, monitor, dns, welcome-mail, vm]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

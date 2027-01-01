@@ -32,6 +32,25 @@ bash test/in-docker.sh monitor/test/zabbix-alert.sh
 
 這個容器連得到電腦的 docker(才能起服務容器),repo 以相同路徑可寫掛載，時區沿用電腦的設定。要把產物寫到 repo 外時，用 `IN_DOCKER_MOUNT=<資料夾>` 多掛一個資料夾。
 
+## 虛擬機測試
+
+容器測不到重開機、真的 systemd 與使用者服務，這些用虛擬機測。qemu 放在容器裡跑，這台電腦只需要 docker 和 `/dev/kvm`：
+
+```bash
+test/vm/run.sh                      # 全部(Ubuntu 26.04)
+test/vm/run.sh apt-hold             # 單一案例
+UBUNTU=24.04 test/vm/run.sh         # 換 Ubuntu 版本
+```
+
+- 每次用 Ubuntu 官方映像檔開一台新的虛擬機，依序跑每個案例的 `before`，重開機，再跑 `after`，最後確認系統狀態是 `running`。用完就刪。
+- 案例放在 `test/vm/cases/`,所有案例共用同一台虛擬機，不要互相影響。
+  - `apt-hold`:用真的 apt 檢查自動更新排除清單，重開機後仍有效，移除後還原。
+  - `ldap-rootless`:起一台測試用 LDAP,檢查登入、拒絕、sudo,以及 rootless docker 的容器重開機後自動起來。
+- 映像檔存在 `~/.cache/nas-setup-vm`(可用 `VM_CACHE` 換位置)。需要網路、約 4 GB 記憶體。
+- CI 合併前跑 26.04、24.04、22.04;PR 只在相關檔案改動時跑 26.04。
+- GitHub 的 runner 目前可以用 KVM,但[官方不保證](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)。runner 沒有 KVM 時只顯示警告、不擋合併，這時虛擬機測試等於沒跑。
+- 虛擬機通過不等於實機測過。動到主機的改動，合併前仍要在實機測。
+
 ## 不在 docker 裡跑的部分
 
 - macOS、Windows 的 Wi-Fi 工具測試：要真的 macOS、Windows，直接在 GitHub 的 macOS、Windows runner 上跑。
