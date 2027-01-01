@@ -106,7 +106,9 @@ batch_check() {
     for name in "${now[@]}"; do
         i="${B_INDEX[$name]}"
         [ "${B_RC[$i]}" -eq 3 ] || continue
-        if get_pw "$i"; then pending+=("$name"); else B_RC[i]=1; B_REASON[i]="沒有密碼"; fi
+        if get_pw "$i"; then pending+=("$name"); continue; fi
+        B_RC[i]=1; B_REASON[i]="沒有密碼"
+        echo "${B_REASON[$i]}" >> "$MH_LOG_DIR/$name.log"
     done
     while [ ${#pending[@]} -gt 0 ]; do
         now=(); later=(); lead=()
