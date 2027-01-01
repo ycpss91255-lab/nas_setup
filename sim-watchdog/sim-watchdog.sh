@@ -341,7 +341,7 @@ check_sms() {
         while IFS=$'\t' read -r key line; do
             [[ -z $key ]] || keys+=("$key")
         done <<< "$messages"
-        if printf '%s\n' baseline "${keys[@]}" > "$seen.new" && mv "$seen.new" "$seen"; then
+        if printf '%s\n' baseline ${keys[@]+"${keys[@]}"} > "$seen.new" && mv "$seen.new" "$seen"; then
             say notice "${#keys[@]} existing SIM router SMS marked as seen"
         else
             rm -f "$seen.new"
