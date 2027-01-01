@@ -185,7 +185,7 @@ module() {
 }
 
 here() {
-    local check_only=0
+    local check_only=0 left
     ((EUID == 0)) || die "here 需要 root"
     while (($#)); do
         case "$1" in
@@ -222,9 +222,11 @@ here() {
         echo "執行 lab-device remove-all"
         /usr/local/bin/lab-device remove-all </dev/null || die "移除外接設備授權失敗"
         rm -f /usr/local/bin/lab-device
-    elif [[ -e /etc/lab-device/config || -e /etc/lab-device/devices.csv || -e /etc/udev/rules.d/71-lab-device.rules ]]; then
-        die "有外接設備授權的設定，但缺少 /usr/local/bin/lab-device，請先裝回程式再重跑"
     else
+        for left in /etc/lab-device/config /etc/lab-device/devices.csv /var/lib/lab-device/state.json /etc/udev/rules.d/71-lab-device.rules \
+                    /etc/systemd/system/lab-device-sync.service /etc/systemd/system/lab-device-sync.timer; do
+            [[ ! -e $left ]] || die "還有 $left，但缺少外接設備授權程式。請先執行 sudo bash onboard/device-access.sh here --group <群組> 裝回，再重跑"
+        done
         echo "已經沒有外接設備授權"
     fi
     module ldap/install-docker-access.sh remove --yes
@@ -712,7 +714,7 @@ keep_list() {
     echo "  mdns　avahi-daemon、libnss-mdns 套件與 allow-interfaces 設定"
     echo "  noise　主機降噪停用或遮罩的服務"
     echo "  time-sync　只向 NAS 校時的 chrony 或 systemd-timesyncd 設定"
-    echo "  設備對應表　管理端若有 $NAME 的設備，用 devices/deploy.sh 或手動移除"
+    echo "  設備對應表　請在管理端手動刪掉 $NAME 的列，不要用 deploy.sh remove，它會把程式裝回主機"
 }
 
 blocked=0
