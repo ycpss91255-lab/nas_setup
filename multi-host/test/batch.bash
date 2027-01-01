@@ -79,18 +79,19 @@ for a; do case "$a" in *.sh) cp "$S/payload" "$dest$(basename "$a")" ;; esac; do
 F
     cat > "$S/remote/sudo" <<'F'
 #!/bin/bash
-pw=0 check=0
+pw=0 check=0 ask=''
 while [ $# -gt 0 ]; do
     case "$1" in
         -S) pw=1; shift ;;
         -v) check=1; shift ;;
-        -p) shift 2 ;;
+        -p) ask="$2"; shift 2 ;;
         -*) shift ;;
         *) break ;;
     esac
 done
 if [ ! -e "$S/$HOST.nopw" ]; then
     [ "$pw" = 1 ] || exit 1
+    printf %s "$ask" >&2
     IFS= read -r line || exit 1
     echo "sudo $HOST" >> "$S/tries"
     [ ! -e "$S/$HOST.drop" ] || exit 255
@@ -220,6 +221,15 @@ key_login_rejected_later() {
     [ "$status" -ne 0 ]
     [ ! -e "$S/started.b" ]
     ! grep -q ' c$' "$S/tries" || false
+}
+
+free_sudo_proves_nothing() {
+    lab_passwords wrong
+    touch "$S/a.nopw" "$S"/{a,b,c}.sudodocker
+    lab_run "$@" --host a,b,c
+    [ "$status" -ne 0 ]
+    [ -e "$S/finished.a" ]; [ ! -e "$S/started.b" ]; [ ! -e "$S/started.c" ]
+    [ "$(grep -c '^sudo' "$S/tries")" -eq 1 ]
 }
 
 empty_password() {

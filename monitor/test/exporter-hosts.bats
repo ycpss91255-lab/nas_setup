@@ -120,3 +120,5 @@ gpu_lab() {
     [[ "$output" == *"docker 服務沒有回應"* ]]
     [ ! -e "$S/started.a" ]; [ -e "$S/finished.b" ]; [ -e "$S/finished.c" ]
 }
+@test "gpu 移除:免密碼 sudo 的主機不能證明密碼正確" { free_sudo_proves_nothing $GPU_RM; }
+@test "node 移除:免密碼 sudo 的主機不能證明密碼正確" { free_sudo_proves_nothing $NODE_RM; }
