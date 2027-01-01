@@ -20,6 +20,7 @@ usage() {
   --no-shared          這台不應該有共用資料夾
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
   --server-mode        檢查伺服器模式
+  --port-policy        檢查對外 port 限制(../port-policy/port-policy.sh check)
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
   --ldap-ca            LDAP 要用 CA 驗證 NAS 憑證(ldap/install-ldap-ca.sh check)
@@ -45,7 +46,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; ADMIN_PUBKEY=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; SERVER_MODE=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; ADMIN_PUBKEY=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; SERVER_MODE=0; GPU_EXPORTER=0; PORT_POLICY=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -65,6 +66,7 @@ parse() {
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
             --server-mode) SERVER_MODE=1; shift ;;
+            --port-policy) PORT_POLICY=1; shift ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
             --ldap-ca)     LDAP_CA=1; shift ;;
@@ -498,6 +500,12 @@ check_monitor() {
     if port_open "$port"; then ok "GPU exporter 在 $port 有回應"; else ng "GPU exporter 的 $port 沒有回應"; fi
 }
 
+check_ports() {
+    local out
+    if out="$(bash "$DIR/../port-policy/port-policy.sh" check 2>&1)"; then ok "對外 port 限制:$(head -n1 <<< "$out")"
+    else ng "對外 port 限制:$(grep -E '^(NG|錯誤)' <<< "$out" | paste -sd ' ' || true)"; fi
+}
+
 here() {
     echo "==> 驗證 $(hostname)"
     if ! skipped hostname && [ -n "$NAME" ]; then r="$(result bash "$DIR/hostname.sh" check --name "$NAME")" && ok "$r" || ng "$r"; fi
@@ -516,6 +524,7 @@ here() {
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }
     [ "$SERVER_MODE" -eq 0 ] || skipped servermode || { r="$(result bash "$DIR/server-mode.sh" check)" && ok "$r" || ng "$r"; }
     skipped monitor || check_monitor
+    [ "$PORT_POLICY" -eq 0 ] || check_ports
     skipped audit   || audit
 }
 

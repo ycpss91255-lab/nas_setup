@@ -17,6 +17,7 @@ SHARED=lab-share:nas-lab-share,public-share:nas-public-share
 SKIP=
 LDAP_CHECK_USER=
 NAS_NFS_ADMIN=nasadmin
+PORT_POLICY=
 WIFI_GROUP=lab-wifi
 EVERYONE_GROUP=Domain Users
 AUTO_CLASS_NVIDIA=gpu

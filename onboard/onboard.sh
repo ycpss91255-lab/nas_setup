@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor portpolicy reboot gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -36,6 +36,7 @@ usage() {
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 改在 uid 前面做)
   --pubkey FILE        (here)管理帳號的公鑰檔,預設是設定檔的 ADMIN_PUBKEY
   --ldap-ca FILE       (here)LDAP CA 憑證,預設是設定檔的 LDAP_CA
+  --port-policy DIR    (here)對外 port 限制的設定資料夾,預設是設定檔的 PORT_POLICY;PORT_POLICY 空白時不套用
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/、rootless/
                        (遠端)只用 DIR/rootless:docker-ce-rootless-extras_*.deb,帶到目標機器
   --no-nfs-allow       不在 folders 之前改 NAS 的 NFS 允許名單(new-host.sh 已經一次處理好)
@@ -63,7 +64,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         4 = 請重開機後從 reboot 續跑，5 = here 已排定重開機，其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor portpolicy reboot gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -79,7 +80,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
 REBOOT_MODE=manual; REBOOT_WAIT=600; REBOOTED=0
-BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""; KEYOK=0; HK_OPTS=(); SECRETS_STDIN=0; SIN=""
+BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; PORTS=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""; KEYOK=0; HK_OPTS=(); SECRETS_STDIN=0; SIN=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 SESSION_USER=""; SESSION_PW=""; SESSION_PUBKEY=""
 declare -A C=()
@@ -117,6 +118,7 @@ parse() {
             --merge-to-ldap) MERGE="${2:?}"; shift 2 ;;
             --pubkey)        PUBKEY="${2:?}"; shift 2 ;;
             --ldap-ca)       LDAPCA="${2:?}"; shift 2 ;;
+            --port-policy)   PORTS="${2:?}"; shift 2 ;;
             --stage)         STAGE="${2:?}"; shift 2 ;;
             --no-nfs-allow)  NO_NFS=1; shift ;;
             --one-session)   ONE=1; shift ;;
@@ -212,6 +214,30 @@ cfg() { printf '%s' "${C[$1]:-${2:-}}"; }
 cls() { local k="CLASS_${CLASS}_$1"; if [ -n "${C[$k]+x}" ]; then printf '%s' "${C[$k]}"; else printf '%s' "${2:-}"; fi; }
 home_path() { local p="$1"; [[ "$p" != \~/* ]] || p="$HOME/${p#\~/}"; printf '%s' "$p"; }
 
+port_dir() { if [ -n "$PORTS" ]; then printf '%s' "$PORTS"; else home_path "$(cfg PORT_POLICY)"; fi; }
+
+port_used() {
+    [ -n "$(cfg PORT_POLICY)" ] && [[ "$(skip_set)" != *",portpolicy,"* ]] || return 1
+    [ "$CLASS" != field ] || grep -qsx 'CLASS=field' "$(port_dir)/$NAME.conf"
+}
+
+port_enforced() {
+    local d host class
+    port_used || return 1
+    d="$(port_dir)"; host="$d/$NAME.conf"
+    class="$(sed -n 's/^CLASS=//p' "$host" | tail -n1)"
+    [ "$(sed -n 's/^ENFORCE=//p' "$d/default.conf" ${class:+"$d/class-$class.conf"} "$host" | tail -n1)" != no ]
+}
+
+port_check() {
+    local d
+    port_used || return 0
+    d="$(port_dir)"
+    [ -r "$d/default.conf" ] || die "讀不到 PORT_POLICY 的 $d/default.conf"
+    [ -r "$d/$NAME.conf" ] || die "PORT_POLICY 缺少這台的設定 $d/$NAME.conf,先建立再執行,或加 --skip portpolicy"
+    PP_HOST="$NAME" bash "$ROOT/port-policy/port-policy.sh" render --config "$d" >/dev/null || die "$d 的 port 限制設定不合格"
+}
+
 skip_set() {
     local s all
     all=",$(cfg SKIP),$(cls SKIP),${SKIP_ARG},"
@@ -305,6 +331,9 @@ step_cmd() {
         mdns)      [ "$CLASS" != jump ] || return 0
                    CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
+        portpolicy) port_used || return 0
+                   export PP_HOST="$NAME"
+                   CMD=(port-policy/port-policy.sh add --config "$(port_dir)") ;;
         reboot)    local users
                    users="$(cfg ADMIN_USER)"
                    [ -z "$SESSION_USER" ] || users+=",$SESSION_USER"
@@ -331,6 +360,7 @@ step_cmd() {
                    [ "$(cls SERVER no)" != yes ] || [[ "$(skip_set)" == *",servermode,"* ]] || CMD+=(--server-mode)
                    [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)
+                   ! port_enforced || CMD+=(--port-policy)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
     esac
 }
@@ -587,6 +617,7 @@ here_main() {
     load_config
     check_one
     plan_steps
+    port_check
     if [ "$IN_UNIT" -eq 1 ]; then unit_start
     else
         [ "$SECRETS_STDIN" -eq 0 ] || read_secrets
@@ -623,6 +654,10 @@ here_main() {
             printf '  (dry-run) bash %s\n' "${CMD[*]}"; continue
         fi
         rc=0
+        if [ "$s" = hostaudit ] && port_enforced; then install -d -m 0755 /etc/nftables.d; fi
+        if [ "$s" = reboot ] && port_used && [ -d /run/lab-ports ]; then
+            die "port 限制還沒確認,重開機會消失。開新的 SSH 連線執行 sudo bash /run/lab-ports/lab-ports confirm,再加 --from reboot 接著做"
+        fi
         if [ "$s" = reboot ] && [ "$REBOOTED" -eq 1 ]; then
             bash "$ROOT/onboard/reboot.sh" check || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
             continue
@@ -810,9 +845,10 @@ SH
     [[ "$rd" =~ ^/tmp/onboard\.[A-Za-z0-9]+$ ]] || die "目標機器回傳的暫存目錄不對:$rd"
     PHASE_TARGET="$target"; PHASE_DIR="$rd"
     log "複製腳本到 ${target}:${rd}"
-    local extra=()
+    local extra=() mods=()
+    ! port_used || mods=(port-policy)
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${mods[@]}" "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
@@ -821,6 +857,10 @@ SH
         args+=(--session-pubkey "$rd/session.pub")
     fi
     if [ -n "$(ldap_ca_file)" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/ldap-ca.pem" < "$(ldap_ca_file)"; args+=(--ldap-ca "$rd/ldap-ca.pem"); fi
+    if port_used; then
+        tar -cf - -C "$(port_dir)" . | ssh "${SSH_OPTS[@]}" "$target" "mkdir $rd/ports && tar -xf - -C $rd/ports" || die "複製 port 限制的設定失敗"
+        args+=(--port-policy "$rd/ports")
+    fi
     local sadm=0 nas_hash=0
     if [ -n "${C[ADMIN_PW_NAS]:-}" ] && [ -z "$ADMIN_PW" ] && [ -n "$LOGIN_PW" ] && phase_has admin "$from" "$until"; then
         nas_hash=1
@@ -881,6 +921,29 @@ SH
         || { [ "$from" = reboot ] && [[ "$rc" = 4 || "$rc" = 5 ]]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
     unset SSH_ASKPASS SSH_ASKPASS_REQUIRE ONBOARD_SSH_PW
+}
+
+confirm_ports() {
+    local target="$1" o=("${HK_OPTS[@]}" -o ControlPath=none -o ConnectTimeout=10) state spw rc=0
+    local cmd="bash /run/lab-ports/lab-ports confirm"
+    [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    [ -z "$SESSION_USER" ] || o+=(-o PreferredAuthentications=publickey)
+    state="$(ssh "${o[@]}" -o BatchMode=yes "$target" 'if [ -e /etc/lab-ports.off ]; then echo off; elif [ -e /run/lab-ports/rules.nft ]; then echo pending; else echo none; fi' </dev/null)" \
+        || die "套用 port 限制後連不上 ${HOST},沒有確認,會自動退回。檢查設定後加 --from portpolicy 接著做"
+    case "$state" in
+        off) log "${HOST} 已在本機關閉 port 限制,不用確認"; return 0 ;;
+        pending) ;;
+        *) ! port_enforced || die "${HOST} 沒有等待確認的 port 限制(可能逾時已退回),加 --from portpolicy 接著做"
+           return 0 ;;
+    esac
+    log "【portpolicy】用新的 SSH 連線確認 port 限制"
+    spw="$(sudo_file "${target%@*}")"
+    if [ -n "$spw" ]; then
+        ssh -T "${o[@]}" -o BatchMode=yes "$target" "IFS= read -r p; printf '%s\\n' \"\$p\" | sudo -S -p '' -v; r=\$?; p=; [ \$r -eq 0 ] && sudo $cmd" < <(printf '%s\n' "$(head -n1 "$spw")") || rc=$?
+    else
+        ssh -t "${o[@]}" "$target" "sudo $cmd" || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || die "port 限制沒有確認,會自動退回。修好後加 --from portpolicy 接著做"
 }
 
 hostkey_check() {
@@ -1025,6 +1088,7 @@ remote_main() {
     [ -z "$HOSTKEY_FP" ] || [[ "$HOSTKEY_FP" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--hostkey-fp 要是 SHA256:<43 個字元>(ssh-keygen -lf 的格式):$HOSTKEY_FP"
     load_config
     plan_steps
+    port_check
     check_bind_file
     [ -z "$REMOVE" ] || [ -n "$LOGIN" ] || [ "$(step_index "${FROM:-hostname}")" -gt "$(step_index admin)" ] || die "沒給 --login 時,--remove-account 只能用在過了 admin 的續跑(--from 在 admin 之後):$REMOVE"
     [ -z "$REMOVE" ] || [ -z "$LOGIN" ] || [ "$REMOVE" = "$LOGIN" ] || die "--remove-account 只能是 --login 的帳號(${LOGIN:-沒給 --login}):$REMOVE"
@@ -1051,8 +1115,13 @@ remote_main() {
     fi
     check_one
     [ "$ONE" -eq 0 ] || [ -n "$SESSION_ID" ] || SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
-    local ai fx ui split=0 mu="$UNTIL" second="" main=1
-    if [[ " ${todo[*]} " == *" reboot "* ]]; then
+    local ai fx ui split=0 mu="$UNTIL" second="" main=1 ports=0
+    if [[ " ${todo[*]} " == *" portpolicy "* ]] && port_used; then
+        ports=1; mu=portpolicy
+        for st in "${todo[@]}"; do
+            if [ "$(step_index "$st")" -gt "$(step_index portpolicy)" ]; then second="$st"; break; fi
+        done
+    elif [[ " ${todo[*]} " == *" reboot "* ]]; then
         second=reboot; mu=monitor
     elif [ "$(step_index "${todo[0]}")" -gt "$(step_index reboot)" ]; then
         second="${todo[0]}"
@@ -1096,6 +1165,7 @@ remote_main() {
         echo "錯誤:${HOST} 還沒有 docker,${DOCKER_STEP} 需要它。裝好 docker 後從 ${DOCKER_STEP} 接著做(--from ${DOCKER_STEP})" >&2
         exit 3
     fi
+    [ "$ports" -eq 0 ] || confirm_ports "${admin}@${HOST}"
     local route=()
     if [ -n "$second" ]; then
         ONE=0; STOP_NO_DOCKER=0

@@ -423,6 +423,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
 | `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
+| `portpolicy` | 限制[對外的 port](#對外-port-限制)，預設不啟用 | [`../port-policy/port-policy.sh`](../port-policy/port-policy.sh) |
 | `reboot` | [重開機](#重開機)與 NVIDIA 核心模組檢查 | [`reboot.sh`](reboot.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `cleanup` | 移除指定的安裝帳號 | [`remove-account.sh`](remove-account.sh) |
@@ -473,6 +474,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--merge-to-ldap` | 要併入 LDAP 的同名本機帳號清單 |
 | `--dry-run` | 只列出預定步驟 |
 | `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
+| `--port-policy DIR` | `here` 選填，覆寫 `PORT_POLICY` 的資料夾。遠端模式自動複製並帶入 |
 | `--session-pubkey FILE` | 直接執行 `here` 的 `sessionkey` 時指定個人公鑰。遠端模式自動複製並帶入 |
 | `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
@@ -513,6 +515,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
 | `WIFI_GROUP` | Wi-Fi 用的 LDAP 群組，與 RADIUS 設定一致。只給無線登入，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `EVERYONE_GROUP` | 所有 LDAP 帳號都有的群組(NAS 新帳號自動加入)。只在 Wi-Fi 群組的人也有它，所以類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
+| `PORT_POLICY` | [對外 port 限制](#對外-port-限制)的設定資料夾（管理用電腦上的路徑）。空白就是不啟用 |
 | `CLASS_<類別>_*` | 見下一節 |
 
 ### 機器類別
@@ -599,6 +602,23 @@ bash onboard/server-mode.sh check
 ```sh
 sudo bash onboard/server-mode.sh remove
 ```
+
+### 對外 port 限制
+
+`portpolicy` 預設不啟用。要啟用時，在設定檔把 `PORT_POLICY` 設成設定資料夾，內容見 [port-policy](../port-policy/README.md#設定檔)。
+
+- 這台的 `<主機>.conf` 一定要先建好，檔名和 `--name` 相同。沒有就在連線前停下，避免漏開監控等系統 port。
+- 套用後，從管理用電腦開新的 SSH 連線確認，才繼續往下或重開機。沒有用密碼檔時，這裡會再問一次 sudo 密碼。
+- 沒在時限內確認會自動退回，上線也會停下。修好後加 `--from portpolicy` 接著做。
+- 在主機上用 `here` 時不會自動確認，會停在 `reboot` 前。另開 SSH 連線執行下面的指令，再加 `--from reboot` 接著做：
+
+```bash
+sudo bash /run/lab-ports/lab-ports confirm
+```
+
+- `field` 類別不套用。`<主機>.conf` 有 `CLASS=field` 時照 `ENFORCE` 處理：`no` 會移除已經套用的限制，`yes` 會套用。
+- 不要套用的類別，在 `CLASS_<類別>_SKIP` 加上 `portpolicy`。已經套用的不會移除。
+- 主機上執行過 `lab-ports off` 時維持關閉。
 
 ### 主機稽核 (`hostaudit`)
 
