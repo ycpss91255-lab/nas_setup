@@ -121,7 +121,7 @@ while [ $# -gt 0 ]; do
         --nas)          NAS="${2:?}"; shift 2 ;;
         --scan-user)    SCAN_USER="${2:?}"; shift 2 ;;
         --domain)       DOMAIN="${2:?}"; shift 2 ;;
-        --host)         [[ "${2:?}" != *$'\n'* ]] || die "--host 不能含換行"
+        --host)         [[ "${2:?}" != *[$'\n\r']* ]] || die "--host 不能含換行"
                         IFS=',' read -ra _h <<< "$2"; HOSTS+=("${_h[@]}"); shift 2 ;;
         --ldap-admin)   LDAP_ADMIN="${2:?}"; shift 2 ;;
         --allow-groups) ALLOW_GROUPS="${2:?}"; shift 2 ;;
@@ -148,12 +148,13 @@ done
 [ -n "$DOMAIN" ]       || DOMAIN="$CFG_DOMAIN"
 [ -n "$LDAP_ADMIN" ]   || LDAP_ADMIN="$CFG_LDAP_ADMIN"
 [ -n "$ALLOW_GROUPS" ] || ALLOW_GROUPS="$CFG_ALLOW_GROUPS"
-[[ "$CFG_HOSTS" != *$'\n'* ]] || die "CFG_HOSTS 不能含換行"
-if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
+if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then
+    [[ "$CFG_HOSTS" != *[$'\n\r']* ]] || die "CFG_HOSTS 不能含換行"
+    IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"
+fi
 _hosts=()
 for h in "${HOSTS[@]}"; do
     h="${h#"${h%%[![:space:]]*}"}"; h="${h%"${h##*[![:space:]]}"}"
-    [[ "$h" != *[[:space:]]* ]] || die "--host 的項目中間有空白:$h"
     [ -z "$h" ] || _hosts+=("$h")
 done
 HOSTS=("${_hosts[@]}")
@@ -215,6 +216,9 @@ if [ ${#HOSTS[@]} -eq 0 ]; then
         read -rp "還要加其他機器嗎?[y/N] " a; [[ "$a" =~ ^[Yy]$ ]] || break
     done
 fi
+for h in "${HOSTS[@]}"; do
+    [[ "$h" != *[[:space:]]* ]] || die "--host 的項目中間有空白:$h"
+done
 [ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2 步以後登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
 valid_name "$LDAP_ADMIN" || die "LDAP 帳號不正確:$LDAP_ADMIN"
 if [ -n "$MERGE" ]; then

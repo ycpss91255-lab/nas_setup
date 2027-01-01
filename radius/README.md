@@ -289,9 +289,9 @@ bash tools/check-images.sh --nas <NAS 的 SSH 目標> radius/images.lock
 | `SYSLOG_PORT` | Syslog 伺服器(TCP)的埠，預設 `514` = NAS 內建的 Syslog 伺服器，見[看登入紀錄](#看登入紀錄)。要是 1-65535,填錯容器會停下並說明。`SYSLOG_HOST` 只能填英數字、點、冒號、減號 |
 | `TZ` | 紀錄用的時區。預設 `Asia/Taipei`,和節點、NAS 一致(容器映像檔本身是 UTC)。填不存在的時區容器會停下並說明 |
 | `WIFI_FAIL_LIMIT`、`WIFI_FAIL_WINDOW` | 連續登入失敗超過幾次、在幾分鐘內，就送一筆 Err 通知。預設 `5`、`10`。要是 1-99999 的整數，填錯容器會停下並說明 |
-| `WIFI_ALERT_MAX` | 每段時間(`WIFI_FAIL_WINDOW` 分鐘)最多送幾筆 Err。帳號和裝置各自計算，各有這麼多筆。預設 `3`。規則同上 |
+| `WIFI_ALERT_MAX` | 每段時間(`WIFI_FAIL_WINDOW` 分鐘)最多寄幾封新事件通知。帳號和裝置各自計算，各有這麼多筆。預設 `3`。規則同上 |
 
-   - `tmpfs`:連續失敗的次數放在容器裡的 `/run/wifi-radius`,大小 8 MB、最多 2048 個檔案(每個計數檔至少佔 4 KB,8 MB 剛好放得下 2048 個),只有 FreeRADIUS 能寫(群組 101 = 映像檔裡的 `freerad`)。裝置的計數檔超過 1500 個時先刪最舊的，帳號的計數和 Err 額度一定寫得進去。
+   - `tmpfs`:登入失敗計數和事件放在容器裡的 `/run/wifi-radius`,大小 8 MB、最多 2048 個檔案(每個計數檔至少佔 4 KB,8 MB 剛好放得下 2048 個),只有 FreeRADIUS 能寫(群組 101 = 映像檔裡的 `freerad`)。計數檔和事件檔各有上限，預留空間給鎖和通知額度。
      - Container Station 3.1.4(Docker 27.1.2、Compose 5.1.1)實測：這些 tmpfs 選項都有效(`/proc/mounts` 有 `size=8192k,nr_inodes=2048,mode=770,gid=101`,資料夾擁有者 0:101),`pull_policy: never` 也接受。
      - `gid=101` 對應目前映像檔裡的 `freerad` 群組。換映像檔時重新確認。
 
@@ -524,7 +524,8 @@ bash radius/wifi-allow.sh sync-to-notion
 | `Wi-Fi login failures: account user01 failed 6 times in 10 min (AP 192.0.2.1, device 02-00-00-00-00-01).` | **Err** | 寄 |
 | `Wi-Fi login failures: device 02-00-00-00-00-01 failed 6 times in 10 min, last account user01 (AP 192.0.2.1).` | **Err** | 寄 |
 | `Wi-Fi alerts paused: further account alerts suppressed until 08:10 (limit 3 per 10 min).` | **Err** | 寄 |
-| `Wi-Fi alert summary: 2 account alerts suppressed in the last 10 min: [user04] [user05]` | **Err** | 寄 |
+| `Wi-Fi login failures: account user01 on device 02-00-00-00-00-01 failed 6 times in 10 min (AP 192.0.2.1).` | **Err** | 寄 |
+| `Wi-Fi login recovered at 2026-01-02 03:15: account user01 on device 02-00-00-00-00-01 (failing since 2026-01-02 03:04).` | **Err** | 寄 |
 | `login failure counter skipped: [帳號] (…)` | Notice | 不寄 |
 | `login failure counter storage full: [帳號] (…)` | Notice | 不寄 |
 
@@ -537,15 +538,14 @@ bash radius/wifi-allow.sh sync-to-notion
   - 用 TCP 送出，設施是 authpriv,和節點的 SSH 登入紀錄同一類。
   - 一般的成功、失敗都低於 Err,不會觸發寄信。
   - **連續失敗通知(Err,會寄信)**:
-    - 同一個帳號連續失敗超過 `WIFI_FAIL_LIMIT` 次(預設 5,也就是第 6 次),而且從第一次失敗算起在 `WIFI_FAIL_WINDOW` 分鐘內(預設 10),送一筆 `Wi-Fi login failures: account user01 …`。該帳號成功登入一次就重新計算。
-    - 同一台裝置(MAC)不論試哪些帳號，失敗次數用同樣的規則計算，送一筆 `Wi-Fi login failures: device 02-00-00-00-00-01 …`，列出最後試的帳號和 AP。用來發現一台裝置輪流猜很多人的密碼。這個計數不會因為某個帳號成功而重新計算;MAC 是 `<invalid>` 時不算。
-    - 同一段時間內，同一個帳號或裝置最多只送一筆;過了時間範圍再從頭算。
-    - 時間範圍是固定的：從第一次失敗開始算 `WIFI_FAIL_WINDOW` 分鐘，不是滑動的。
-    - LDAP 裡沒有的帳號(打錯、亂猜)和 `<invalid>` 不算帳號次數，只算裝置次數，避免亂填帳號就能一直觸發寄信。
-    - 帳號和裝置的 Err 各有自己的額度，每段時間各最多 `WIFI_ALERT_MAX` 筆(預設 3)。裝置的雜訊(例如亂填帳號)用不到帳號的額度。
-    - 超過額度時送一筆 「Wi-Fi alerts paused」，註明帳號類或裝置類通知暫停到幾點幾分。時間到後下一次有人登入時，送一筆「Wi-Fi alert summary」，列出沒寄出的筆數和前 5 個帳號或 MAC。
+    - 帳號和裝置（MAC）分開計次。從第一次失敗起算 `WIFI_FAIL_WINDOW` 分鐘（預設 10），任一方超過 `WIFI_FAIL_LIMIT` 次（預設 5，第 6 次觸發）就開事件，寄 1 封。兩者同時超過也只開一個事件，使用帳號額度。
+    - 事件只連結超過門檻的帳號或裝置。任一方已連結，後續失敗就更新最後失敗時間，即使跨過計次時段也不重寄。另一方也超過門檻時加入同一事件。不存在的帳號只算裝置，`<invalid>` 的帳號或裝置不計。
+    - 已連結的裝置登入成功才寄 1 封恢復信。同帳號在其他未連結的裝置成功不算恢復。事件只連結帳號時，該帳號從任何裝置登入成功都算恢復。信中用本地時間，起點是計次的第一次失敗。
+    - 恢復時清除事件、所有連結及相關計數。平時登入成功會清除帳號計數，只有該裝置最近一次失敗用的是同一帳號，才清除裝置計數。
+    - **不再失敗也沒有成功登入，不寄恢復信。** 從最後一次失敗起滿 24 小時就靜默結束。
+    - 每個時段帳號類和裝置類各最多寄 `WIFI_ALERT_MAX` 封新事件信（預設 3）。各類超額時各寄一次 `Wi-Fi alerts paused`，被擋下的事件只以 Notice 記錄失敗通知內容，不寄恢復信或摘要。
     - 只算 TLS 通道裡的帳密失敗。憑證不對、不是 EAP 這類外層的拒絕不算(多半是裝置設定錯誤，會一直自動重試)。
-    - 次數存在記憶體(tmpfs `/run/wifi-radius`),容器停止、重新啟動或重建都會歸零;啟動時也會先清空。超過時間範圍的計數檔會自動刪掉。
+    - 次數和事件存在記憶體(tmpfs `/run/wifi-radius`),容器停止、重新啟動或重建都會歸零;啟動時也會先清空。超過時間範圍的計數檔會自動刪掉。裝置和帳號計數檔分別最多 1500 和 256 個，額滿先刪最舊的計數。最多保留 128 個事件，每個最多連結 60 個帳號與裝置（合計）。額滿時保留既有事件和連結，無法新增時記一筆 Notice。
     - 計數檔名是帳號、MAC 的 SHA-256,很長的帳號也能計算。
     - 收到通知後由管理員處理。
     - 計數記不下來時，登入和一般的成功、失敗紀錄照常，另外送一筆 Notice,這次不計次:
@@ -609,12 +609,12 @@ docker logs wifi-radius
 | 帳號結尾多一個換行 | 記成 `<invalid>`,沒有斷成兩行 |
 | 送出的時間 | 台北時間 |
 | Syslog 伺服器一直沒回應 | 每行最多等 5 秒 |
-| 同一帳號連續失敗第 6 次 | 送一筆 Err,之後同一段時間內不再送 |
+| 同一帳號連續失敗第 6 次 | 送一筆 Err，同一事件跨時段也不重寄 |
 | 失敗 5 次後成功，再失敗 1 次 | 不送 Err |
 | 同一台裝置試 6 個不同帳號都失敗 | 送一筆 Err(裝置) |
 | 同時 12 個失敗 | 次數正確，只送一筆 Err |
 | 不存在的帳號失敗 7 次 | 不送帳號的 Err;同一台裝置試 6 個不存在的帳號，送一筆裝置的 Err |
-| 5 個帳號都觸發 | 只送 3 筆 Err 加一筆暫停通知;時間結束後送一筆摘要(列出被壓下的帳號),再恢復 |
+| 5 個帳號都觸發 | 只送 3 筆 Err 加一筆暫停通知，其餘 2 個事件各記一筆 Notice，不寄摘要或恢復信 |
 | 3 台裝置各試 6 個不存在的帳號，再有存在的帳號失敗 7 次 | 帳號的 Err 照常送出(裝置的額度另外算) |
 | 計數資料夾被塞滿 2000 多個檔案 | 刪掉最舊的裝置計數檔，存在的帳號仍送 Err |
 | 300 個字元的帳號 | 照常計次 |
@@ -709,6 +709,7 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
    - 每個目的地都會更新 `管理員用/SHA256SUMS` 列的檔案和 `管理員用/SHA256SUMS` 本身。
      - 內容相同的檔案不動。
      - 內容不同的檔案直接換新，不另做備份。
+     - 若目的地的 `.ps1` 已簽章而新成品未簽章，去掉簽章後內容相同就保留目的地原檔，並用已簽章檔案的雜湊更新核對清單。若內容有更新，會在更動該目的地前列出所有需要重新簽章的檔案並停止發佈。
      - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
      - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。`PUBLISH_NO_SUMS` 目的地核對通過後會刪除 `管理員用/SHA256SUMS`。每個目的地都看到「核對完成」才拔隨身碟。
@@ -840,7 +841,7 @@ bash wifi-setup-linux.sh --remove
 | `conf/mods/eap` | 只開 EAP-TTLS(裡面用 PAP 傳密碼)。PEAP-MSCHAPv2 需要 NT 密碼雜湊,NAS 的 LDAP 不提供，所以不開 |
 | `conf/policy/wifi` | 檢查:MAC 在白名單、有密碼、帳號存在、在 `WIFI_GROUP` 設定的群組;組出送到 Syslog 的登入紀錄 |
 | `conf/mods/wifi_syslog` | 每次登入結果呼叫 `wifi-log.sh`,不等結果，送不出去也不影響登入 |
-| `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，計算連續失敗次數，超過就多送一筆 Err |
+| `conf/wifi-log.sh` | 用 `logger` 把登入紀錄用 TCP 送到 Syslog 伺服器，追蹤登入失敗事件，通知管理員事件發生及恢復 |
 | `conf/sites/default`、`inner-tunnel` | 接路由器的請求、TTLS 通道內的驗證 |
 | `conf/mods/wifi_macs` | MAC 白名單：外層用 MAC 查名單 |
 | `wifi-allow.sh` | 管理 MAC 白名單(主檔在 NAS):新增、移除、切換模式，寫回 NAS 並重新啟動容器，再同步到 Notion |

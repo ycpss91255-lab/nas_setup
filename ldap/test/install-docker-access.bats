@@ -100,6 +100,9 @@ acl_has() { getfacl -cpn /run/docker.sock 2>/dev/null | grep -q "^group:$1:"; }
     stub getfacl 'exit 1'
     run bash "$S" remove --yes
     [ "$status" -ne 0 ]
+    [[ "$output" == *無法確認* ]]
+    [[ "$output" == *ACL* ]]
+    [[ "$output" != *不用移除* ]]
     [ -f "$DROPIN" ]
 }
 

@@ -14,7 +14,7 @@ usage() {
                沒給 --dns 就沿用原本的名稱,沒給 --ip 就沿用原本的 IP
 
 產生:
-  ca.key      CA 私鑰:只留在你的電腦與加密備份,不要上傳到 NAS 或 GitHub
+  ca.key      CA 私鑰:只放管理者自己讀得到的位置與加密備份,不要上傳到主機或 GitHub
   ca.pem      CA 憑證:裝到每台主機(install-ldap-ca.sh)與 RADIUS(certs/ldap-ca.pem)
   server.key  伺服器私鑰(PKCS#8):匯入 NAS
   server.pem  伺服器憑證:匯入 NAS
@@ -114,7 +114,7 @@ expiry() {
     date -u -d "${end#*=}" +%s
 }
 ca_end="$(expiry "$T/ca.pem")"
-remaining=$(( (ca_end - $(date +%s)) / 86400 ))
+remaining=$(( (ca_end - $(date +%s) - 60) / 86400 ))
 [ "$remaining" -ge 90 ] || { echo "CA 剩不到 90 天，請建立新的 CA" >&2; exit 1; }
 if [ "$remaining" -lt "$SERVER_DAYS" ]; then SERVER_DAYS="$remaining"; fi
 quiet openssl x509 -req -in "$T/server.csr" -CA "$T/ca.pem" -CAkey "$T/ca.key" -CAcreateserial \
@@ -150,4 +150,4 @@ echo "CA 到期:        $(openssl x509 -in ca.pem -noout -enddate | cut -d= -f2)
 echo "CA SHA-256:     $(openssl x509 -in ca.pem -noout -fingerprint -sha256 | cut -d= -f2)"
 '
 echo "完成:$OUT"
-echo "匯入 NAS:server.pem、server.key;主機與 RADIUS:ca.pem;ca.key 不要上傳"
+echo "匯入 NAS:server.pem、server.key;主機與 RADIUS:ca.pem;ca.key 不要匯入 NAS,也不要放到主機"
