@@ -193,7 +193,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $(calls) == *"ops@node-05 bash -s"*"rm -rf -- /tmp/remove-host.ABC123"*"setsid -w bash $R/monitor/zabbix/add-node.sh"*"setsid -w bash $R/ldap/nas-nfs-access.sh"* ]]
     cmp "$T/sudo" "$T/stdin"
     grep -qx onboard/remove-host.sh "$T/tar"
-    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+    [ "$(cat "$XDG_STATE_HOME/remove-host/node-05")" = "192.0.2.5 done" ]
 }
 
 @test "終端機可改 NAS 帳號，兩個密碼不回顯且暫存檔會刪除" {
@@ -328,11 +328,12 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 }
 
 @test "連線說明只移除主機清單與範本中這台的行，備份權限為 600，接著自動重建發佈，重跑不再備份" {
+    export HOME="$T/home"
     guide_conf
     sed -i 's|^SSH_TEMPLATE=.*|SSH_TEMPLATE=~/template.md|' "$T/guide.conf"
     mkdir -p "$HOME"
     printf 'node-050 ip.lab.node-05\nnode-05 ip.lab.node-05\n# 保留' > "$T/hosts"
-    printf '| 主機 | 完整名稱 |\n|---|---|\n| node-050 | `node-050.lab.test` |\n| `node-05` | `node-05.lab.test` |\n\nnode-05 說明保留' > "$HOME/template.md"
+    printf '| 主機 | 完整名稱 |\n|---|---|\n| node-050 | `node-050.lab.test` |\n| `node-05` | `node-05.lab.test` |\n\n```text\n| node-05 | 範例 |\n```' > "$HOME/template.md"
     cp "$T/hosts" "$T/hosts.orig"
     cp "$HOME/template.md" "$T/template.orig"
     for round in 1 2; do
@@ -343,8 +344,9 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
         cmp "$T/hosts.orig" "$T/hosts".bak-remove-host-*
         cmp "$T/template.orig" "$HOME/template.md".bak-remove-host-*
         [ "$(stat -c %a "$T/hosts".bak-remove-host-*)" = 600 ]
+        [ "$(stat -c %a "$HOME/template.md".bak-remove-host-*)" = 600 ]
         [ "$(cat "$T/hosts")" = $'node-050 ip.lab.node-05\n# 保留' ]
-        [ "$(cat "$HOME/template.md")" = $'| 主機 | 完整名稱 |\n|---|---|\n| node-050 | `node-050.lab.test` |\n\nnode-05 說明保留' ]
+        [ "$(cat "$HOME/template.md")" = $'| 主機 | 完整名稱 |\n|---|---|\n| node-050 | `node-050.lab.test` |\n\n```text\n| node-05 | 範例 |\n```' ]
         if ((round == 1)); then
             [[ $(steps) == *"add-host.sh remove node-05 --config $ADD_HOST_CONF --yes"*"publish-guides.sh --config $T/guide.conf"* ]]
         else
@@ -392,11 +394,22 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
 }
 
 @test "連線說明設定檔缺少 SSH_HOSTS 或 SSH_TEMPLATE 時停止" {
+    for key in SSH_HOSTS SSH_TEMPLATE; do
+        guide_conf
+        sed -i "/^$key=/d" "$T/guide.conf"
+        run "${cmd[@]}" --guide-config "$T/guide.conf"
+        [ "$status" -eq 1 ]
+        [[ $output == *"$key"* ]]
+    done
+}
+
+@test "預覽後才加進範本的這台紀錄，修改前重新核對也會拿掉並發佈" {
     guide_conf
-    sed -i '/^SSH_TEMPLATE=/d' "$T/guide.conf"
-    run "${cmd[@]}" --guide-config "$T/guide.conf"
-    [ "$status" -eq 1 ]
-    [[ $output == *SSH_TEMPLATE* ]]
+    sed -i '2i if [[ $* == *--dry-run* ]] \&\& grep -q -- --dry-run "$T/log/steps"; then printf "|---|\\n| node-05 | x |\\n" > "$T/template.md"; fi' "$R/network/add-host.sh"
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/template.md")" = '|---|' ]
+    [[ $(steps) == *"publish-guides.sh --config $T/guide.conf"* ]]
 }
 
 @test "全部完成後重跑同一指令回 0 並顯示已移除，不要求 --ip、不問密碼" {
@@ -436,6 +449,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [ "$status" -eq 0 ]
     [[ ${output##*保留不還原} == *mdns*noise*time-sync* && ${output##*保留不還原} != *主機端* ]]
     run apply_remove
+    [ "$status" -eq 2 ]
     [[ ${output##*移除結果} == *保留不還原*mdns*avahi*noise*time-sync*chrony* ]]
 }
 
@@ -534,14 +548,51 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     done
 }
 
-@test "完成後移除狀態檔，同名同 IP 再移除會重新登入" {
-    run apply_remove
-    [ "$status" -eq 2 ]
+@test "全部完成後移除狀態檔，同名同 IP 再移除會重新登入" {
+    guide_conf
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
     [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
     : > "$T/log/steps"
-    run apply_remove
-    [ "$status" -eq 2 ]
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
     [[ $(steps) == *"here sudo"* ]]
+}
+
+@test "還有未涵蓋項目時保留狀態檔，重跑不當成已移除，補上發佈腳本後會發佈" {
+    guide_conf
+    echo 'node-05 ip.lab.node-05' > "$T/hosts"
+    mv "$R/onboard/publish-guides.sh" "$T/publish-guides.sh"
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 2 ]
+    [ "$(cat "$XDG_STATE_HOME/remove-host/node-05")" = "192.0.2.5 done" ]
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
+    run "${cmd[@]}" --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    [[ $output != *已移除* && $output == *未涵蓋*重建與發佈* ]]
+    mv "$T/publish-guides.sh" "$R/onboard/publish-guides.sh"
+    : > "$T/log/steps"
+    run apply_remove --guide-config "$T/guide.conf"
+    [ "$status" -eq 0 ]
+    [[ $(steps) == *"publish-guides.sh --config $T/guide.conf"* ]]
+    [ ! -e "$XDG_STATE_HOME/remove-host/node-05" ]
+}
+
+@test "已移除時一併拿掉管理電腦 known_hosts 裡這台名稱的殘留金鑰" {
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\nip.lab.node-06 %s\n' "$key" "$key" > "$T/home/.ssh/known_hosts"
+    ssh-keygen -H -f "$T/home/.ssh/known_hosts" >/dev/null 2>&1
+    touch "$T/no-network"
+    : > "$T/getent"
+    echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
+    HOME="$T/home" run "${cmd[@]}" --apply
+    [ "$status" -eq 0 ]
+    [[ $output == *已移除*known_hosts* ]]
+    ! ssh-keygen -F ip.lab.node-05 -f "$T/home/.ssh/known_hosts" >/dev/null || false
+    ssh-keygen -F ip.lab.node-06 -f "$T/home/.ssh/known_hosts" >/dev/null
 }
 
 @test "getent 查不到時使用 add-host 的 IP" {
@@ -724,10 +775,12 @@ done_state() {
     check_both 0
 }
 
-@test "預覽與 here 攔下 linger 下自訂的使用者服務" {
-    linger
-    echo '1000000 visitor user@1000000.service job.service worker' >> "$T/processes"
-    check_both 3 "loginctl terminate-user visitor"
+@test "預覽與 here 攔下 linger 下自訂的使用者服務，包括借用桌面服務字首的名稱" {
+    for unit in job.service xdg-training.service gvfs-job.service; do
+        linger
+        echo "1000000 visitor user@1000000.service $unit worker" >> "$T/processes"
+        check_both 3 "loginctl terminate-user visitor"
+    done
 }
 
 @test "預覽與 here 攔下 app scope 並提示結束帳號程序" {
@@ -941,12 +994,12 @@ done_state() {
     printf 'ip.lab.node-05 %s\nip.lab.node-06 %s\n' "$key" "$key" > "$T/hashed"
     ssh-keygen -H -f "$T/hashed" >/dev/null 2>&1
     known="$T/home/.ssh/known_hosts"
-    { printf 'ip.lab.node-05,ip.lab.node-06 %s\n192.0.2.5,192.0.2.6 %s\n' "$key" "$key"; cat "$T/hashed"; } > "$known"
+    { printf '  ip.lab.node-05,ip.lab.node-06 %s\n\t192.0.2.5,192.0.2.6 %s\n' "$key" "$key"; cat "$T/hashed"; } > "$known"
     cp "$known" "$T/original"
     HOME="$T/home" run apply_remove
     [ "$status" -eq 2 ]
-    grep -qx "ip.lab.node-06 $key" "$known"
-    grep -qx "192.0.2.6 $key" "$known"
+    grep -qx "  ip.lab.node-06 $key" "$known"
+    grep -qx $'\t'"192.0.2.6 $key" "$known"
     [ "$(grep -c '^|1|' "$known")" -eq 1 ]
     ssh-keygen -F ip.lab.node-06 -f "$known" | grep -q '^|1|'
     ssh-keygen -F 192.0.2.6 -f "$known" >/dev/null
