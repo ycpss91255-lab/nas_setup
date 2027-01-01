@@ -1233,3 +1233,128 @@ INPUT
     [[ "$output" == *安裝帳號請另外取名* ]]
     [ -z "$(steps)" ]
 }
+
+@test "new-host:NAS 密碼檔讀不到時在修改前停，本機檔優先" {
+    printf 'NAS_SSH=vault\nADMIN_PW_NAS=/private/admin\n' >> "$T/onboard.conf"
+    sed -i '/^case "\$a" in/a\    *"vault test -r /private/admin") exit 1 ;;' "$T/bin/ssh"
+    run setsid -w "${base[@]}" "${one[@]}" --login installer --login-pw-file "$T/default.pw" --yes --skip ldap,nfs,zabbix --reboot manual
+    [ "$status" -ne 0 ]
+    [[ "$(calls)" == *"vault test -r /private/admin"* ]]
+    [ -z "$(steps)" ]
+    : > "$T/log/calls"
+    run nh "${one[@]}" --login installer --yes
+    [ "$status" -eq 0 ]
+    [[ "$(calls)" != *vault* ]]
+}
+
+auto_setup() {
+    printf 'AUTO_CLASS_NVIDIA=gpu\nAUTO_CLASS_OTHER=bare\n' >> "$T/onboard.conf"
+    mkdir -p "$T/pci/0"
+    echo 0x10de > "$T/pci/0/vendor"
+    echo 0x030200 > "$T/pci/0/class"
+    mv "$T/bin/ssh" "$T/bin/original"
+    stub ssh '
+case "${!#}" in
+    *"/sys/bus/pci/devices"*)
+        echo probe >> "$T/log/probes"
+        [[ "$*" == *StrictHostKeyChecking=yes* && "$*" == *NumberOfPasswordPrompts=1* ]] || exit 1
+        [ "$SSH_ASKPASS_REQUIRE" = force ] && [ "$("$SSH_ASKPASS" Password:)" = sample ] || exit 1
+        [ ! -f "$T/fail" ] || exit 255
+        if [ -f "$T/noise" ]; then echo noise; exit 0; fi
+        cmd="${!#}"
+        sh -c "${cmd//\/sys\/bus\/pci\/devices/$T/pci}" ;;
+    *) exec "$T/bin/original" "$@" ;;
+esac'
+    auto=(--class auto --login installer --yes box-01 02:00:00:00:00:01)
+}
+
+@test "new-host:auto 偵測 NVIDIA 顯示卡，接續指令使用實際類別" {
+    auto_setup
+    echo 'box-01 1' > "$T/onboard-rc"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"偵測到 NVIDIA 顯示卡"*"類別用 gpu"*"bash onboard/new-host.sh "*"--class gpu"* ]]
+    [[ "$output" != *"--class auto"* && "$(steps)" == *"--class gpu"* ]]
+    [ "$(cat "$T/log/probes")" = probe ]
+}
+
+@test "new-host:auto 沒有 NVIDIA 或只有 NVIDIA 音效時選其他類別" {
+    auto_setup
+    echo 0x1234 > "$T/pci/0/vendor"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 bare"* ]]
+    echo 0x10de > "$T/pci/0/vendor"
+    echo 0x040300 > "$T/pci/0/class"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 bare"* ]]
+}
+
+@test "new-host:auto 登入失敗或輸出異常時停止" {
+    auto_setup
+    touch "$T/fail"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/log/probes")" = probe ]
+    rm "$T/fail"
+    touch "$T/noise"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:auto 指紋或 MAC 不符時不登入" {
+    auto_setup
+    run nh "${auto[@]}" --hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    [ "$status" -ne 0 ]
+    echo 02:00:00:00:00:02 > "$T/mac.192.0.2.45"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/probes" ]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:auto 拒絕多台、dry-run、缺少登入帳號或無效類別" {
+    auto_setup
+    run nh "${auto[@]}" box-02 02:00:00:00:00:02
+    [ "$status" -ne 0 ]
+    run nh "${auto[@]}" --dry-run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"不登入主機"* ]]
+    run nh --class auto --yes box-01 02:00:00:00:00:01
+    [ "$status" -ne 0 ]
+    sed -i 's/AUTO_CLASS_OTHER=bare/AUTO_CLASS_OTHER=missing/' "$T/onboard.conf"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/log/probes" ]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:NAS 密碼路徑和 SSH 名稱須有效" {
+    echo ADMIN_PW_NAS=/private/admin >> "$T/onboard.conf"
+    run nh "${one[@]}" --yes
+    [ "$status" -ne 0 ]
+    echo NAS_SSH=-bad >> "$T/onboard.conf"
+    run nh "${one[@]}" --yes
+    [ "$status" -ne 0 ]
+    printf 'NAS_SSH=vault\nADMIN_PW_NAS=relative\n' >> "$T/onboard.conf"
+    run nh "${one[@]}" --yes
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:auto 只問一次密碼和指紋，偵測後仍確認開始" {
+    auto_setup
+    : > "$T/kh"
+    printf 'NAS_SSH=vault\nADMIN_PW_NAS=/private/admin\n' >> "$T/onboard.conf"
+    run python3 /repo/onboard/test/new-host-tty.py "${base[@]}" --class auto --login installer --skip ldap,nfs,zabbix --reboot manual box-01 02:00:00:00:00:01 <<'INPUT'
+密碼=sample
+和主控台上的一樣嗎?[y/N]=y
+開始嗎=y
+INPUT
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 gpu"*"開始嗎"* ]]
+    [[ "$(steps)" == *"--class gpu"*"--hostkey-fp SHA256:"*"--login-pw-file"* ]]
+    [ ! -s "$T/kh" ]
+}

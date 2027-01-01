@@ -247,3 +247,21 @@ ok_with() {
     sed 's/$/ changed/' "$T/second.pub" >> /home/opsadmin/.ssh/authorized_keys
     s check "${args[@]}" --pubkey "$T/all"
 }
+
+@test "admin-account:標準輸入雜湊只設定一次，拒絕格式錯誤和混用密碼檔" {
+    args=(here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --password-hash-stdin)
+    hash="$(printf 'example\n' | openssl passwd -6 -stdin)"
+    run s "${args[@]}" <<< invalid-secret
+    [ "$status" -ne 0 ]
+    [[ "$output" != *invalid-secret* ]]
+    touch "$T/pw"; chmod 600 "$T/pw"
+    run s "${args[@]}" --password-file "$T/pw" <<< "$hash"
+    [ "$status" -ne 0 ]
+    ! id opsadmin
+    run s "${args[@]}" <<< "$hash"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"$hash"* ]]
+    run s "${args[@]}" <<< "$(printf 'different\n' | openssl passwd -6 -stdin)"
+    [ "$status" -eq 0 ]
+    [ "$(getent shadow opsadmin | cut -d: -f2)" = "$hash" ]
+}

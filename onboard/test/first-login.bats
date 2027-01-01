@@ -112,3 +112,51 @@ first() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-0
     [ "$status" -eq 0 ]
     grep -qx 'admin-account.sh pw=Adm-pw-3z' "$T/log/steps"
 }
+
+nas_setup() {
+    printf 'NAS_SSH=vault\nADMIN_PW_NAS=/private/admin\n' >> "$T/onboard.conf"
+    stub ssh '
+if [[ "$*" == *"vault openssl passwd -6 -stdin < /private/admin" ]]; then
+    if [ -f "$T/bad" ]; then echo invalid-secret; exit 0; fi
+    printf "example-%s\n" secret | openssl passwd -6 -salt test -stdin
+    exit
+fi
+exec /usr/bin/ssh "$@"'
+}
+
+@test "first-login:NAS 雜湊錯誤時不執行步驟也不印內容" {
+    nas_setup
+    touch "$T/bad"
+    run first --login-pw-file "$T/lpw" --hostkey-fp "$FP" --until admin
+    [ "$status" -ne 0 ]
+    [[ "$(calls)" == *"vault openssl passwd"* && "$(calls)" != *"--secrets-stdin"* ]]
+    [ ! -e "$T/log/steps" ]
+    [[ "$output" != *invalid-secret* ]]
+}
+
+@test "first-login:NAS 密碼與雜湊不進命令列、環境、輸出或目標暫存檔" {
+    nas_setup
+    cat > "$R/onboard/admin-account.sh" <<'SH'
+[[ "$*" == *--password-hash-stdin* ]] || exit 1
+IFS= read -r received || exit 1
+plain=example-""secret
+[ "$received" = "$(printf '%s\n' "$plain" | openssl passwd -6 -salt test -stdin)" ] || exit 1
+for secret in "$plain" "$received"; do
+    if grep -aFqf <(printf '%s\n' "$secret") /proc/[0-9]*/{cmdline,environ} 2>/dev/null; then exit 1; fi
+    if grep -rFqf <(printf '%s\n' "$secret") /run/onboard-secrets.* /tmp/onboard.*; then exit 1; fi
+done
+exit 0
+SH
+    run first --login-pw-file "$T/lpw" --hostkey-fp "$FP" --until admin
+    [ "$status" -eq 0 ]
+    hash="$(printf 'example-secret\n' | openssl passwd -6 -salt test -stdin)"
+    [[ "$output$(calls)" != *"$hash"* && "$output$(calls)" != *example-secret* ]]
+}
+
+@test "first-login:本機管理密碼檔優先，不向 NAS 取雜湊" {
+    nas_setup
+    echo '[[ "$*" == *--password-file* ]]' > "$R/onboard/admin-account.sh"
+    run first --login-pw-file "$T/lpw" --admin-pw-file "$T/lpw" --hostkey-fp "$FP" --until admin
+    [ "$status" -eq 0 ]
+    [[ "$(calls)" != *"vault openssl"* ]]
+}
