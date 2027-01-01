@@ -871,9 +871,9 @@ END
 https://192.0.2.1/cgi-bin/DAL?oid=cellwan_sms
 https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
     grep '^argv .* -X POST .*UserLogout' "$S/curl.log"
-    ! grep 'cellwan_sms' "$S/curl.log" | grep -E ' -X (POST|PUT|DELETE)| --data| -d '
+    ! grep 'cellwan_sms' "$S/curl.log" | grep -E ' -X (POST|PUT|DELETE)| --data| -d ' || false
     grep -Ex '[0-9a-f]{64}' "$S/install/state/sms-sent"
-    ! grep -rF '1234 end' "$S/install/state" "$S/syslog.log" "$S/curl.log"
+    ! grep -rF '1234 end' "$S/install/state" "$S/syslog.log" "$S/curl.log" || false
     [ ! -e "$events" ]
 }
 
@@ -993,7 +993,7 @@ EOF
     run_at 0
     errors 1
     grep -Ex 'login_rejected_hash=[0-9a-f]{64}' "$S/state-at-mail"
-    ! grep -E 'dummy password|admin' "$state"
+    ! grep -E 'dummy password|admin' "$state" || false
     echo wrong > "$S/password"
     run_at 15
     run_at 30
@@ -1122,7 +1122,7 @@ EOF
     echo SMS_INTERVAL=1 >> "$S/conf"
     rm "$S/inbox"
     run_at 0
-    ! grep 'SMS' "$S/syslog.log"
+    ! grep 'SMS' "$S/syslog.log" || false
     echo '<html>' > "$S/inbox"
     run_at 15
     echo '{"result":"ZCFG_SUCCESS","Object":[{}]}' > "$S/inbox"
