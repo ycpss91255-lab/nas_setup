@@ -553,7 +553,7 @@ rollback() {
     snapshot
     invoke plan --strict
     [ "$status" = 0 ]
-    [[ "$output" == *"ok 探測沒有收到任何 DHCP 回應"* ]]
+    [[ "$output" == *"ok 探測沒有收到其他 DHCP 回應"* ]]
     image=$(awk '/^python:/ {print $1; exit}' "$BATS_TEST_DIRNAME/../../monitor/zabbix/images.lock")
     grep -Fx "image inspect $image" docker.calls
     grep -Fx "run --rm -i --pull never --network host --cap-drop ALL --cap-add NET_RAW --security-opt no-new-privileges --memory 64m --cpus 0.5 --read-only $image python - eth0" docker.calls
@@ -565,7 +565,7 @@ rollback() {
     snapshot
     invoke check
     [ "$status" = 0 ]
-    [[ "$output" == *"ok 探測只收到本機 DHCP 回應"* ]]
+    [[ "$output" == *"ok 探測沒有收到其他 DHCP 回應"* ]]
     unchanged
 }
 
@@ -609,24 +609,12 @@ PY
     grep -q 'dhcp_status = enable' "$nm"
 }
 
-@test "已啟用卻無回應時，check 和沒有變更的 here 仍通過，要寫入才停止" {
-    create
+@test "已啟用卻沒有回應時視為沒有其他 DHCP，NAS 收不到自己的回應" {
+    existing
     sed -i '/^ALLOW_OTHER_DHCP=/d' conf
-    snapshot
-    invoke plan --strict
+    invoke plan --strict --replace
     [ "$status" = 0 ]
-    [[ "$output" == *未收到可辨識* ]]
-    unchanged
-    for mode in check plan here; do
-        invoke "$mode"
-        [ "$status" = 0 ]
-        unchanged
-    done
-    sed -i 's/^LEASE_SEC=.*/LEASE_SEC=7200/' conf
-    invoke here --replace
-    [ "$status" = 1 ]
-    [[ "$output" == *ALLOW_OTHER_DHCP* ]]
-    unchanged
+    [[ "$output" == *"ok 探測沒有收到其他 DHCP 回應"* ]]
 }
 
 @test "組成 DISCOVER 並只接受同一筆交易的完整 OFFER" {
