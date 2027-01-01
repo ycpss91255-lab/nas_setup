@@ -70,9 +70,20 @@ fi
 
 if [ "$mode" = auto ]; then
     sessions="$(loginctl list-sessions --no-legend --no-pager)" || die "查不到登入帳號，停止重開機"
-    others="$(awk -v allow=",$allow," '$2 >= 1000 && $3 != "root" && $3 != "gdm" && !index(allow, "," $3 ",") {print $3}' <<< "$sessions" | sort -u | paste -sd, -)"
+    others="$(
+        while read -r id _; do
+            [ -n "$id" ] || continue
+            info="$(loginctl show-session "$id" -p Name -p Class 2>/dev/null)" || continue
+            name=""; class=""
+            while IFS='=' read -r prop value; do
+                case "$prop" in Name) name="$value" ;; Class) class="$value" ;; esac
+            done <<< "$info"
+            [[ "$class" == user* && -n "$name" && "$name" != root && ",$allow," != *",$name,"* ]] || continue
+            printf '%s\n' "$name"
+        done <<< "$sessions" | sort -u | paste -sd, -
+    )"
     if [ -z "$others" ]; then
-        systemd-run --on-active=5 systemctl reboot || die "無法排定重開機"
+        systemd-run --on-active=5 --timer-property=AccuracySec=100ms systemctl reboot || die "無法排定重開機"
         echo "已排定 5 秒後重開機"
         exit 5
     fi

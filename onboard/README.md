@@ -152,12 +152,14 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 重開機
 
-`monitor` 後，管理端先確認管理帳號能用金鑰登入，再用這個帳號從 `reboot` 做到指定的 `--until` 或 `verify`，包含需要的 `cleanup`。直接執行 `onboard.sh` 預設採用 `manual`，沒提供管理密碼檔時，這一段會再問 sudo 密碼。
+`monitor` 後，管理端先確認管理帳號能用金鑰登入，再用這個帳號從 `reboot` 做到指定的 `--until` 或 `verify`，包含需要的 `cleanup`。從頭跑完第一段後，第二段用主機名稱連線。直接從 `reboot`、`gpu-exporter`、`cleanup` 或 `verify` 續跑時，若主機還沒拿到保留 IP，會沿用目前 IP 和主機金鑰別名，重開後也一樣，不會續租。直接執行 `onboard.sh` 預設採用 `manual`，沒提供管理密碼檔時，這一段會再問 sudo 密碼。
 
 在目標機器執行 `bash onboard/reboot.sh check` 可以查看原因及套件。沒有 `/run/reboot-required` 時回傳 `0`，需要重開時回傳 `1`。`verify` 不檢查這個標記。已安裝 NVIDIA 驅動但下次開機的核心缺少 NVIDIA 模組時，兩種模式都會停止，請先修復驅動程式。
 
 - `manual` 會提醒手動重開。GPU 類別的非 Jetson 主機有 NVIDIA 顯示卡但尚未載入驅動時，該台停下等重開，其他主機繼續。手動重開後照提示加 `--from reboot` 續跑。
-- `auto` 會在 5 秒後重開一次。管理帳號、安裝或待移除帳號、root 和系統帳號以外還有人登入時，會列出帳號並改用手動處理。管理端每 5 秒讀取 `boot_id`，確認變更才重新執行第二段。預設最多等 600 秒。逾時或重開後仍需重開時，請查看主控台，修好後加 `--from reboot` 續跑。
+- `auto` 會排定 5 秒後重開一次，計時器精度為 100 毫秒。只檢查登入類別以 `user` 開頭的工作階段，略過 root、管理帳號、安裝帳號與待移除帳號。即使加了 `--skip cleanup`，從 `reboot` 續跑時仍會略過 `--login` 指定的安裝帳號。若還有其他人登入，會列出帳號並改用手動處理。
+
+管理端每 5 秒讀取 `boot_id`，預設最多等 600 秒。確認變更後，會用剩餘時間等 systemd 回報 `running` 或 `degraded`，最多等 120 秒。這段等待逾時只提醒一次，仍會重新執行第二段。若 `boot_id` 直到逾時仍未變更，或重開後仍需重開，請查看主控台，修好後加 `--from reboot` 續跑。
 
 ### APT 自動更新
 
@@ -432,7 +434,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--nas-user <帳號>` | `nfs` 和 `zabbix` 用這個 NAS 帳號，不再問「NAS 帳號」（交給 `nas-nfs-access.sh`、`add-node.sh` 的 `--no-user-prompt`） |
 | `--login-pw-file <檔案>` | `--login` 帳號的密碼檔（600，不能放在 repo 裡）。ssh 用 `SSH_ASKPASS` 從檔案帶密碼、只試一次；那一段的 sudo 也用它 |
 | `--admin-pw-file <檔案>` | 管理帳號的密碼檔（600，不能放在 repo 裡）。`admin` 那一步帳號還沒有密碼時用它設定；用管理帳號登入那一段的 sudo 也用它 |
-| `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但沒有這把金鑰時也停下，不會自動刪除。之後這次上線的每個 ssh 連線（包括重新連線與刪帳號前的檢查）都只信任這把金鑰。未提供且 known_hosts 沒有這台時，開始前依序從 `--current-ip`、租約、保留 IP 找位址，掃描 Ed25519 指紋並請你核對。只做 `zabbix` 時不用提供 |
+| `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但沒有這把金鑰時也停下，不會自動刪除。之後這次上線的每個 ssh 連線（包括重新連線與刪帳號前的檢查）都只信任這把金鑰。未提供指紋且 known_hosts 有這台的多把金鑰時，掃描主機並固定使用其中一把相符的金鑰，都不符就停止。未提供且 known_hosts 沒有這台時，開始前依序從 `--current-ip`、租約、保留 IP 找位址，掃描 Ed25519 指紋並請你核對。只做 `zabbix` 時不用提供 |
 | `--skip <步驟,步驟>` | 跳過這些步驟，其他照做，可用的步驟同 `--from`。`add-host`、`nfs`、`zabbix` 由 `new-host.sh` 自己跳過，其餘交給 `onboard.sh --skip`。例如不想刪安裝帳號時用 `--skip cleanup`，不用另外寫設定檔。停下時印出的續跑指令會帶著它 |
 | `--reboot auto\|manual`、`--reboot-wait <秒數>` | [重開機](#重開機)方式及等待上限，預設等 600 秒 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |

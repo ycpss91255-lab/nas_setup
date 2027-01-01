@@ -801,16 +801,23 @@ hostkey_check() {
     local pin="$WORK/hostkey" hka="${alias:-$hn}"
     HK_OPTS=(-o "HostKeyAlias=$hka" -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o KnownHostsCommand=none -o VerifyHostKeyDNS=no -o UpdateHostKeys=no)
     if [ -f "$kh" ] && known="$(ssh-keygen -F "$name" -f "$kh" 2>/dev/null | grep -v '^#')" && [ -n "$known" ]; then
+        if [ -z "$HOSTKEY_FP" ] && [[ "$known" == *$'\n'* ]]; then
+            scan="$(ssh-keyscan -T 10 -p "${port:-22}" "$hn" 2>/dev/null | awk '!/^#/ && NF >= 3 {print $2, $3}')" || true
+        fi
         while read -r h t k; do
             [ -n "${k:-}" ] || continue
-            f="$(ssh-keygen -lf - <<< "$h $t $k" 2>/dev/null | awk '{print $2}')"
             if [ -z "$HOSTKEY_FP" ]; then
                 [[ "$h" != @* ]] || die "請先核對 $kh 裡 $name 的主機金鑰標記"
-                HOSTKEY_FP="$f"
+                if [[ "$known" == *$'\n'* ]]; then
+                    grep -Fxq "$t ${k%%[[:space:]]*}" <<< "$scan" || continue
+                fi
             fi
+            f="$(ssh-keygen -lf - <<< "$h $t $k" 2>/dev/null | awk '{print $2}')"
+            [ -n "$HOSTKEY_FP" ] || HOSTKEY_FP="$f"
             fps="${fps:+$fps }$f"
             [ "$f" != "$HOSTKEY_FP" ] || ok="$t $k"
         done <<< "$known"
+        [ -n "$HOSTKEY_FP" ] || die "${hn} 掃描到的主機金鑰和 ${kh} 裡 ${name} 的金鑰都不符，沒有登入"
         [ -n "$ok" ] || die "${kh} 裡 ${name} 的主機金鑰指紋是 ${fps},不是 ${HOSTKEY_FP},沒有登入;比對主控台上的指紋後手動處理 known_hosts"
         printf '%s %s\n' "$hka" "$ok" > "$pin"
         log "主機金鑰和 known_hosts 一致:${name} ${HOSTKEY_FP}(這次只信任這把)"
@@ -941,7 +948,7 @@ remote_main() {
     elif [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
         second=cleanup; mu="gpu-exporter"
     fi
-    if [ "${todo[0]}" = "$second" ]; then main=0; login="$admin"; fi
+    if [ "${todo[0]}" = "$second" ]; then main=0; login="$admin"; RENEW_TO=""; RENEW_MAC=""; fi
     ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${mu:-verify}")"
     [ "$login" = "$admin" ] || [ "$fx" -gt "$ai" ] || [ "$ui" -le "$ai" ] || split=1
     [ "$ONE" -eq 0 ] || split=0
@@ -978,12 +985,16 @@ remote_main() {
         echo "錯誤:${HOST} 還沒有 docker,${DOCKER_STEP} 需要它。裝好 docker 後從 ${DOCKER_STEP} 接著做(--from ${DOCKER_STEP})" >&2
         exit 3
     fi
+    local route=()
     if [ -n "$second" ]; then
-        ONE=0; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; STOP_NO_DOCKER=0
+        ONE=0; STOP_NO_DOCKER=0
+        if [ "$main" -eq 1 ]; then CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; fi
+        [ -z "$CONNECT_IP" ] || route+=(-o "HostName=$CONNECT_IP")
+        [ -z "$KEY_ALIAS" ] || route+=(-o "HostKeyAlias=$KEY_ALIAS")
         if [ "$second" = reboot ] && [ "$REBOOT_MODE" = auto ] && [ -z "$HOSTKEY_FP" ]; then
             hostkey_check "${admin}@${HOST}"
         fi
-        local ko=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PreferredAuthentications=publickey)
+        local ko=("${HK_OPTS[@]}" "${route[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PreferredAuthentications=publickey)
         [ -z "$IDENT" ] || ko+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
         log "【${second}】確認 ${admin} 能用 key 登入 ${HOST}"
         ssh "${ko[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1 || die "${admin} 用 key 登入 ${HOST} 失敗${REMOVE:+，沒有刪 $REMOVE}，修好後加 --from ${second} 接著做"
@@ -1007,6 +1018,13 @@ remote_main() {
                 [ "$left" -le 10 ] || left=10
                 after="$(boot_id "$left" "${ko[@]}" "${admin}@${HOST}")" && [ "$after" != "$before" ] && break
             done
+            left=$((deadline - SECONDS))
+            [ "$left" -le 120 ] || left=120
+            local state=""
+            if [ "$left" -gt 0 ]; then
+                state="$(timeout "$left" ssh "${ko[@]}" "${admin}@${HOST}" timeout "$left" systemctl is-system-running --wait </dev/null 2>/dev/null)" || true
+            fi
+            [[ "$state" = running || "$state" = degraded ]] || log "提醒：等待 ${HOST} 開機就緒逾時，繼續執行"
             REBOOTED=1
             run_phase "${admin}@${HOST}" reboot "$UNTIL" "$key" 0
             [ "$PHASE_RC" -ne 5 ] || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
@@ -1016,13 +1034,13 @@ remote_main() {
             exit 4
         fi
     fi
-    [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT"
+    [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT" "${route[@]}"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
     log "${HOST} 上線完成"
 }
 
 client_checks() {
-    local admin="$1" ident="$2" o=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
+    local admin="$1" ident="$2" o=("${HK_OPTS[@]}" "${@:3}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
     [[ "$(skip_set)" != *",admin,"* ]] || return 0
     [ -z "$ident" ] || o+=(-i "$(home_path "$ident")" -o IdentitiesOnly=yes)
     log "從這台電腦檢查管理帳號 ${admin}"

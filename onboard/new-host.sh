@@ -515,7 +515,7 @@ if [ -n "$s1" ]; then
         n="${NAMES[i]}"; m="${MACS[i]}"; ip="${RIP[$n]}"
         a=(--one-session)
         [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
-        if use_login; then a+=(--login "$LOGIN"); fi
+        if use_login || { [ "$s1" = reboot ] && [ -n "$LOGIN" ]; }; then a+=(--login "$LOGIN"); fi
         if [ -n "$DOCKER_STEP" ]; then a+=(--stop-without-docker); fi
         [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
         if at_ip "$ip" "$m"; then
@@ -524,7 +524,7 @@ if [ -n "$s1" ]; then
             cur="${CUR[$n]:-$(lease_ip "$m")}"
             [ -n "$cur" ] || stop_onboard "$i" "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
             at_ip "$cur" "$m" || stop_onboard "$i" "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"
-            log "【onboard】$n 現在是 $cur,先從這個 IP 連進去,folders 之前換到保留的 IP $ip"
+            log "【onboard】$n 現在是 $cur,從這個 IP 連進去"
             a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "$m" --renew-wait "$WAIT")
         fi
         if [ -n "${HFP[$n]:-}" ]; then kmsg="主機金鑰用 --hostkey-fp 比對"; else kmsg="主機金鑰已在 known_hosts"; fi
