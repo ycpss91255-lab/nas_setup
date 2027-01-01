@@ -190,7 +190,7 @@ deploy_action() {
         -e "s|^ROUTER_PASSWORD_FILE=.*|ROUTER_PASSWORD_FILE=$S/vault/password|" \
         -e "s|^OUTAGE_DIR=.*|OUTAGE_DIR=$outage|" \
         "$BATS_TEST_DIRNAME/../sim-watchdog.conf.example" > "$S/sim-watchdog.conf.example"
-    printf '%s\n' '/bad/../dir' '' 'https://bad/' 'https://router:443' 'a;id' '' \
+    printf '%s\n' '/bad/../dir' '' 'https://bad/' https://192.0.02.1 'https://router:443' 'a;id' '' \
         '$(id)' '' localhost 127.2.3.4 ::1 0.0.0.0 192.0.2.2 "$(<"$S/pw")" 'router secret' > "$S/answers"
     run script -E never -qec 'bash "$S/deploy.sh" install --nas nas --conf "$S/conf"' /dev/null < "$S/answers"
     [ "$status" -eq 0 ]
