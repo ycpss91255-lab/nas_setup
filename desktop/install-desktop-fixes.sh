@@ -8,6 +8,7 @@ NAME="nas-desktop-fixes"
 STATE="/var/lib/$NAME"
 MIN_SYSTEMD=246
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BATCH="$(dirname "$SELF")/../multi-host/batch.sh"
 SELF_DIR="$(dirname "$SELF")"
 
 ITEMS=(portal snapdi insights spice fusermount notifier malcontent greeter)
@@ -17,7 +18,8 @@ PAM_LINE="pam_succeed_if.so quiet uid >= 60578 uid <= 60705"
 SPICE="spice-vdagent.service"
 
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=(); T_RDIR=(); T_TODO=()
+unset pw _v
+T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=(); T_RDIR=(); T_TODO=(); T_OUT=()
 SO=(); REASON=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
@@ -42,7 +44,8 @@ warning / DENIED / Failed 雜訊,不停用桌面。說明見 desktop/README.md�
   bash install-desktop-fixes.sh --host [SSH_USER@]IP[,[SSH_USER@]IP...]
   bash install-desktop-fixes.sh --host ... --check    只看狀態,不需要 sudo
   能用 SSH key 登入就直接用;不行才問密碼(sudo 也用同一個密碼)。
-  逐台檢查(SSH、是否為桌面機、sudo、各項狀態),顯示摘要,
+  多台時同時檢查、同時執行,每台的輸出各自寫在紀錄檔。
+  檢查每台(SSH、是否為桌面機、sudo、各項狀態),顯示摘要,
   輸入 y 後全部自動完成;確認之前不會改任何機器。
   移除用同目錄的 remove-desktop-fixes.sh。
 
@@ -53,6 +56,8 @@ warning / DENIED / Failed 雜訊,不停用桌面。說明見 desktop/README.md�
 
 參數
   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
+  --hosts-file FILE      機器清單,每行「名稱 [SSH 目標]」,可重複
+  --jobs N               多台時同時執行的上限,1 到 50,預設 10
   --check                遠端只看狀態
   --remove               遠端移除(remove-desktop-fixes.sh 會帶這個)
   --src DIR              設定檔目錄,預設是腳本旁邊的 files/
@@ -336,6 +341,7 @@ apply_greeter() {
     rm -rf "$bk"; install -d -m 700 "$bk/pam.d" "$bk/var-lib-pam"
     cp -a /etc/pam.d/common-* "$bk/pam.d/"
     cp -a /var/lib/pam/. "$bk/var-lib-pam/"
+    trap '' TERM
     DEBIAN_FRONTEND=noninteractive pam-auth-update --enable "$PAM_NAME" || true
     local bad=""
     grep -qF "$PAM_LINE" /etc/pam.d/common-account || bad="common-account 沒有加上這一行"
@@ -354,6 +360,7 @@ apply_greeter() {
         rm -f "/usr/share/pam-configs/$PAM_NAME"
         die "pam-auth-update 結果不如預期($bad),已還原 PAM 設定(/etc/pam.d 有手動修改時 pam-auth-update 不會改)"
     fi
+    trap - TERM
     log "pam-auth-update 啟用 $PAM_NAME(common-account 只多一行)"
 }
 
@@ -486,7 +493,9 @@ cleanup() {
     local s i
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for i in "${!T_RDIR[@]}"; do
-        [ -n "${T_RDIR[$i]}" ] && r_ssh "$i" "rm -rf '${T_RDIR[$i]}'" >/dev/null 2>&1 || true
+        [ -n "${T_RDIR[$i]}" ] || continue
+        r_ssh "$i" "rm -rf '${T_RDIR[$i]}'" >/dev/null 2>&1 || [ -z "${B_NAMES:-}" ] \
+            || warn "${T_SHOW[$i]} 的 ${T_RDIR[$i]} 沒有刪除,請登入確認"
     done
     for s in "$WORK"/cm-*; do
         [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
@@ -503,10 +512,13 @@ r_ssh_in() { local i="$1"; shift; set_so "$i"; ssh    "${SO[@]}" -o ControlMaste
 
 r_open() {
     local i="$1"
+    [ ! -S "${WORK}/cm-$i" ] || return 0
     set_so "$i"
-    if ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>/dev/null; then
+    if [ ! -e "${WORK}/nokey.$i" ] \
+       && ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>"${WORK}/key.$i"; then
         T_KEY[i]=1; return 0
     fi
+    [ -z "${MH_OUT:-}" ] || batch_no_key "$i" || return 1
     check_ssh_version
     get_pw "$i" || return 1
     set_so "$i"
@@ -524,6 +536,7 @@ check_ssh_version() {
 get_pw() {
     local i="$1" pw
     [ -s "${WORK}/pw.$i" ] && return 0
+    [ -z "${MH_OUT:-}" ] || exit 3
     preset_secret "host-${T_HOST[$i]}" pw || read_secret pw "${T_SHOW[$i]} 的密碼:"
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     ( umask 077; printf '%s\n' "$pw" > "${WORK}/pw.$i" )
@@ -542,8 +555,10 @@ add_host() {
 
 upload() {
     local i="$1" rdir
+    : > "$WORK/left.$i"
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-desktop-fixes.XXXXXX')" || return 1
     T_RDIR[i]="$rdir"
+    rm -f "$WORK/left.$i"
     tar -C "$SELF_DIR" -cf - "$(basename "$SELF")" | r_ssh_in "$i" "tar -xf - -C '$rdir'" || return 1
     tar -C "$SRC" -cf - . | r_ssh_in "$i" "mkdir '$rdir/files' && tar -xf - -C '$rdir/files'" || return 1
 }
@@ -554,10 +569,10 @@ precheck() {
     local i="$1" out rc=0
     REASON=""
     r_open "$i" || { REASON="SSH 登入失敗"; return 1; }
-    upload "$i" || { REASON="無法上傳腳本"; return 1; }
+    [ -n "${T_RDIR[$i]}" ] || upload "$i" || { REASON="無法上傳腳本"; return 1; }
     out="$(r_ssh "$i" "$(remote_cmd "$i" check)" 2>&1)" || rc=$?
     if [ "$MODE" = check ]; then
-        echo "$out"
+        if [ -n "${MH_OUT:-}" ]; then T_OUT[i]="$out"; else echo "$out"; fi
         [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { REASON="check 失敗(結束碼 $rc)"; return 1; }
         return 0
     fi
@@ -590,7 +605,7 @@ run_on() {
 }
 
 remote_main() {
-    local h i a ok=() bad=() results=() names=() verb
+    local h i a check=precheck ok=() bad=() results=() names=() args=() verb
     { command -v ssh && command -v tar; } >/dev/null || die "找不到 ssh 或 tar"
     check_src
     WORK="$(mktemp -d /tmp/nas-desktop-fixes-deploy.XXXXXX)"; chmod 700 "$WORK"
@@ -599,17 +614,28 @@ remote_main() {
 
     for h in "${HOSTS[@]}"; do add_host "$h"; done
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        source "$BATCH"
+        log "同時檢查 ${#T_HOST[@]} 台"
+        batch_check; check=batch_result
+    fi
+    args=(bash "$0" --src "$SRC" --jobs "$JOBS")
+    [ "$MODE" = remote ] || args+=("--$MODE")
+    [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        [ "$check" = batch_result ] || log "檢查 ${T_SHOW[$i]}"
+        if "$check" "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     if [ "$MODE" = check ]; then
+        for i in "${!T_OUT[@]}"; do echo "${T_OUT[$i]}"; done
         for i in "${bad[@]}"; do echo "  失敗    $i"; done
+        if [ "$check" = batch_result ]; then batch_finish "${args[@]}"; return; fi
         [ ${#bad[@]} -eq 0 ]; return
     fi
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}(要處理:${T_TODO[$i]:-無})"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    if [ ${#ok[@]} -eq 0 ] && [ "$check" = batch_result ]; then B_STATUS=0; batch_finish "${args[@]}" || true; fi
     [ ${#ok[@]} -gt 0 ] || die "沒有可以處理的機器,沒有修改任何東西"
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
@@ -629,6 +655,7 @@ EOF
         read -rp "確定${verb}?[y/N] " a
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
+    if [ "$check" = batch_result ]; then batch_run "${ok[@]}"; ok=(); fi
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
@@ -636,16 +663,19 @@ EOF
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    if [ "$check" = batch_result ]; then batch_finish "${args[@]}"; return; fi
     for i in "${results[@]}" "${bad[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
-MODE=remote; HOSTS=(); ASSUME_YES=0; SRC=""; LOCAL=""
+MODE=remote; HOSTS=(); HOST_FILES=(); JOBS=10; ASSUME_YES=0; SRC=""; LOCAL=""
 while [ $# -gt 0 ]; do
     case "$1" in
         here|check|remove) LOCAL="$1" ;;
         --check)  MODE=check ;;
         --remove) MODE=remove ;;
         --host) [ $# -ge 2 ] || die "--host 要給值"; IFS=, read -ra h <<<"$2"; HOSTS+=("${h[@]}"); shift ;;
+        --hosts-file) [ $# -ge 2 ] || die "--hosts-file 要給值"; HOST_FILES+=("$2"); shift ;;
+        --jobs) [[ "${2:-}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50"; JOBS="$2"; shift ;;
         --src)  [ $# -ge 2 ] || die "--src 要給值"; SRC="$2"; shift ;;
         --yes|-y) ASSUME_YES=1 ;;
         -h|--help) usage 0 ;;
@@ -661,6 +691,7 @@ case "$LOCAL" in
     check)  check_here ;;
     remove) remove_here ;;
     "")
+        if [ ${#HOST_FILES[@]} -gt 0 ]; then source "$BATCH"; batch_hosts_files HOSTS "${HOST_FILES[@]}"; fi
         if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=, read -ra HOSTS <<<"$CFG_HOSTS"; fi
         [ ${#HOSTS[@]} -gt 0 ] || usage 1
         remote_main

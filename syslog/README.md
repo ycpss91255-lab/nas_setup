@@ -108,7 +108,7 @@ bash install-syslog.sh --nas <NAS_NAME> --host <SSH_USER>@<HOST_IP>
   - 也可以填 IP,但 NAS 換 IP 後每台節點都要重跑。
   - 填的是你電腦 `~/.ssh/config` 裡的 Host 名稱時，會換成它的 `HostName`;那裡寫的是 IP,節點設定就會是 IP。
 - 登入的帳號要能 sudo。
-- 多台機器:`--host a@IP1,a@IP2`。
+- 多台機器:`--host a@IP1,a@IP2`。同時檢查、同時設定。`--hosts-file <檔案>` 讀取機器清單，`--jobs <數量>` 設定同時執行的上限(預設 10)。每台的輸出各自寫在紀錄檔，結尾列出只重跑沒完成的機器的指令。移除時用法相同。詳見[多台執行](../multi-host/README.md#安裝腳本的多台執行)。
 - 跑完會送出一則測試紀錄，可以到 NAS 的 Syslog 檢視器確認。
 
 在節點上檢查狀態:

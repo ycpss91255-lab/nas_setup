@@ -45,6 +45,7 @@ bash client/install-node-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 ```
 
 - 能用 SSH key 登入就直接用,不行才問密碼;sudo 用同一個密碼。
+- 多台時同時檢查、同時安裝。`--hosts-file <檔案>` 讀取機器清單，`--jobs <數量>` 設定同時執行的上限(預設 10)。每台的輸出各自寫在紀錄檔，結尾列出只重跑沒完成的機器的指令。詳見[多台執行](../multi-host/README.md#安裝腳本的多台執行)。
 - 目標機器要有 docker;登入帳號要能用 rootful docker(本機 docker 群組或能 sudo)。腳本固定用 `DOCKER_HOST=unix:///var/run/docker.sock`,所以 LDAP 帳號登入時不會裝進自己的 rootless daemon。
 - 確認之前不會改任何機器(加 `-y` 跳過確認)。
 - 重跑不會重複安裝;換版本後重跑會換掉舊容器。
@@ -89,7 +90,7 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 - 自動判斷種類:有 `/etc/nv_tegra_release` 是 `jetson`,否則有 NVIDIA 驅動是 `nvidia`;沒有 GPU 的機器會跳過。
 - 在你的電腦下載檔案、比對腳本裡固定的 sha256,再傳到目標機器(目標機器不用連外網、不用 curl),目標機器上會再比對一次。
-- 需要 sudo(建立系統服務);登入方式、確認、`-y` 同 node-exporter。
+- 需要 sudo(建立系統服務);登入方式、確認、`-y`、多台用法同 node-exporter。
 - 會建立:
   - 系統帳號 `nas-gpu-exporter`(uid/gid 在系統範圍 100–999,不能登入、沒有密碼,服務用這個帳號跑,不是 root。裝過 LDAP 的機器 `UID_MIN` 是 5000,不指定範圍時 `useradd --system` 會配到 4999,落在 `ldap/fix-local-uid.sh` 的撞號範圍，所以腳本固定範圍;舊版裝出 ≥ 1000 的帳號，重跑安裝會重建;Jetson 另外以 `SupplementaryGroups=jtop` 讀 jtop 的 socket,不改帳號的群組)。
   - `/usr/local/lib/nas-gpu-exporter/`(執行檔或 Python 檔)。
@@ -130,7 +131,7 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 ### 移除
 
-`bash client/remove-gpu-exporter.sh --host <SSH_USER>@<IP>`(會用 `ssh -t` 問 sudo 密碼):停止並刪除服務、`/usr/local/lib/nas-gpu-exporter/`、系統帳號。之後拿掉 `nodes.yml` 的 `gpu` 標籤並重跑 `zabbix-setup`。
+`bash client/remove-gpu-exporter.sh --host <SSH_USER>@<IP>`(會用 `ssh -t` 問 sudo 密碼，多台時改成在開頭每台各問一次，`--hosts-file`、`--jobs` 同安裝):停止並刪除服務、`/usr/local/lib/nas-gpu-exporter/`、系統帳號。之後拿掉 `nodes.yml` 的 `gpu` 標籤並重跑 `zabbix-setup`。
 
 ## 加減機器
 
@@ -148,7 +149,7 @@ bash client/install-gpu-exporter.sh --host <SSH_USER>@<IP>[,<SSH_USER>@<IP>...]
 
 ## 移除
 
-- client:`bash client/remove-node-exporter.sh --host <SSH_USER>@<IP>`(刪容器和映像檔),再照[加減機器](#加減機器)從 Zabbix 拿掉。
+- client:`bash client/remove-node-exporter.sh --host <SSH_USER>@<IP>`(刪容器和映像檔，`--hosts-file`、`--jobs` 同安裝),再照[加減機器](#加減機器)從 Zabbix 拿掉。
 - GPU exporter:見 [GPU](#gpu) 的「移除」。
 - server:見 [`zabbix/README.md`](zabbix/README.md) 的「移除」。
 

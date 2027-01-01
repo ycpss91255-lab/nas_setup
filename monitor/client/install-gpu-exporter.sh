@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1090,SC2034
 set -euo pipefail
 
 CFG_HOSTS=""
@@ -23,9 +24,11 @@ PROMCLIENT_URL="https://files.pythonhosted.org/packages/eb/a3/b69efbf4143b5b9859
 PROMCLIENT_SHA="fa93d06737aa02bacd05794768508bb97d2fbee28cb3bca04eaae92f0ca953d6"
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BATCH="$(dirname "$SELF")/../../multi-host/batch.sh"
 
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=(); T_KIND=(); T_ARCH=()
+unset pw _v
+T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=(); T_KIND=(); T_ARCH=(); T_RDIR=()
 SO=(); REASON=""
 
 die()  { echo "錯誤:$*" >&2; exit 1; }
@@ -44,7 +47,8 @@ usage() {
 主要用法:在你自己的電腦上執行,可以一次多台。
   bash install-gpu-exporter.sh --host [SSH_USER@]IP[,[SSH_USER@]IP...]
   能用 SSH key 登入就直接用;不行才問密碼(sudo 也用同一個密碼)。
-  在你的電腦下載並驗證檔案,逐台檢查(SSH、sudo、GPU 種類),顯示摘要,
+  多台時同時檢查、同時安裝,每台的輸出各自寫在紀錄檔。
+  在你的電腦下載並驗證檔案,檢查每台(SSH、sudo、GPU 種類),顯示摘要,
   輸入 y 後全部自動完成;確認之前不會改任何機器。
 
 在目標機器上直接執行(用 sudo,檔案從網路下載):
@@ -53,6 +57,8 @@ usage() {
 
 參數
   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
+  --hosts-file FILE      機器清單,每行「名稱 [SSH 目標]」,可重複
+  --jobs N               多台時同時執行的上限,1 到 50,預設 10
   --yes, -y              跳過最後的確認
   -h, --help             顯示這份說明
 EOF
@@ -289,10 +295,13 @@ r_scp()    { local i="$1" dest="$2"; shift 2; set_so "$i"; scp -q "${SO[@]}" -o 
 
 r_open() {
     local i="$1"
+    [ ! -S "${WORK}/cm-$i" ] || return 0
     set_so "$i"
-    if ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>/dev/null; then
+    if [ ! -e "${WORK}/nokey.$i" ] \
+       && ssh "${SO[@]}" -o BatchMode=yes -o ControlMaster=yes -o ControlPersist=30m -fN "${T_HOST[$i]}" </dev/null 2>"${WORK}/key.$i"; then
         T_KEY[i]=1; return 0
     fi
+    [ -z "${MH_OUT:-}" ] || batch_no_key "$i" || return 1
     check_ssh_version
     get_pw "$i" || return 1
     set_so "$i"
@@ -310,6 +319,7 @@ check_ssh_version() {
 get_pw() {
     local i="$1"
     [ -s "${WORK}/pw.$i" ] && return 0
+    [ -z "${MH_OUT:-}" ] || exit 3
     preset_secret "host-${T_HOST[$i]}" pw || read_secret pw "${T_SHOW[$i]} 的密碼:"
     [ -n "$pw" ] || { warn "密碼是空的"; return 1; }
     ( umask 077; printf '%s\n' "$pw" > "${WORK}/pw.$i" )
@@ -357,6 +367,7 @@ run_on() {
         jetson) files+=("$WORK/files/jetson_exporter.py" "$WORK/files/$PROMCLIENT_FILE") ;;
     esac
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-gpu-exporter.XXXXXX')" || return 1
+    T_RDIR[i]="$rdir"
     r_ssh "$i" "mkdir '$rdir/files'" || return 1
     r_scp "$i" "$rdir" "$SELF" && r_scp "$i" "$rdir/files" "${files[@]:1}" \
         || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
@@ -370,7 +381,7 @@ run_on() {
 }
 
 remote_main() {
-    local h i a ok=() bad=() results=() names=()
+    local h i a check=precheck ok=() bad=() results=() names=() args=()
     command -v ssh >/dev/null && command -v scp >/dev/null || die "找不到 ssh 或 scp"
     command -v sha256sum >/dev/null || die "找不到 sha256sum"
     WORK="$(mktemp -d /tmp/nas-gpu-exporter-deploy.XXXXXX)"; chmod 700 "$WORK"
@@ -380,13 +391,21 @@ remote_main() {
 
     for h in "${HOSTS[@]}"; do add_host "$h"; done
     echo
+    args=(bash "$0" --jobs "$JOBS")
+    [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        source "$BATCH"
+        log "同時檢查 ${#T_HOST[@]} 台"
+        batch_check; check=batch_result
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        [ "$check" = batch_result ] || log "檢查 ${T_SHOW[$i]}"
+        if "$check" "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}(${T_KIND[$i]},${T_ARCH[$i]})"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    if [ ${#ok[@]} -eq 0 ] && [ "$check" = batch_result ]; then B_STATUS=0; batch_finish "${args[@]}" || true; fi
     [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
 
     log "下載並驗證檔案"
@@ -407,6 +426,7 @@ EOF
         read -rp "確定套用?[y/N] " a
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
+    if [ "$check" = batch_result ]; then batch_run "${ok[@]}"; ok=(); fi
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
@@ -415,14 +435,17 @@ EOF
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "記得在 NAS 的 Container/monitor/zabbix/nodes.yml 幫這些機器加上 gpu 標籤,再重跑 zabbix-setup 容器"
+    if [ "$check" = batch_result ]; then batch_finish "${args[@]}"; return; fi
     for i in "${results[@]}" "${bad[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 
-MODE=remote; HOSTS=(); ASSUME_YES=0; SRC=""
+MODE=remote; HOSTS=(); HOST_FILES=(); JOBS=10; ASSUME_YES=0; SRC=""
 while [ $# -gt 0 ]; do
     case "$1" in
         here|check) MODE="$1" ;;
         --host) [ $# -ge 2 ] || die "--host 要給值"; IFS=, read -ra h <<<"$2"; HOSTS+=("${h[@]}"); shift ;;
+        --hosts-file) [ $# -ge 2 ] || die "--hosts-file 要給值"; HOST_FILES+=("$2"); shift ;;
+        --jobs) [[ "${2:-}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50"; JOBS="$2"; shift ;;
         --src) [ $# -ge 2 ] || die "--src 要給值"; SRC="$2"; shift ;;
         --yes|-y) ASSUME_YES=1 ;;
         -h|--help) usage 0 ;;
@@ -436,6 +459,7 @@ case "$MODE" in
     here)  install_here "$SRC" ;;
     check) check_here ;;
     remote)
+        if [ ${#HOST_FILES[@]} -gt 0 ]; then source "$BATCH"; batch_hosts_files HOSTS "${HOST_FILES[@]}"; fi
         if [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=, read -ra HOSTS <<<"$CFG_HOSTS"; fi
         [ ${#HOSTS[@]} -gt 0 ] || usage 1
         remote_main
