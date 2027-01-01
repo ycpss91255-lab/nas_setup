@@ -22,7 +22,7 @@ serve() {
     return 1
 }
 
-login() { mkdir -p "$T/proc/$1"; echo "$2" > "$T/proc/$1/sessionid"; }
+login() { mkdir -p "$T/proc/$1"; printf %s "$2" > "$T/proc/$1/sessionid"; }
 
 arrives() {
     local out="$T/recv.$RANDOM"
