@@ -9,6 +9,13 @@ setup() {
     S="$T/state"; mkdir -p "$S"
     export S MH_LOG_DIR="$T/mh"
     mkstub ssh <<'EOF'
+if [ "$1" = -G ]; then
+    h="${*: -1}"; u=""
+    [[ "$h" != *@* ]] || { u="${h%@*}"; h="${h#*@}"; }
+    [ ! -e "$S/resolve" ] || h="$(awk -v a="$h" -v u="$u" -v d="$h" '$1==a && $2==u {d=$3} END {print d}' "$S/resolve")"
+    printf 'hostname %s\nport 22\n' "$h"
+    exit 0
+fi
 printf 'ssh-full %s\n' "$*" >> "$T/log/argv"
 opts=()
 while [ $# -gt 0 ]; do
@@ -535,7 +542,7 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
 
 @test "sssd-reconnect:兩個名稱用登入帳號解析後指到同一台時，連線前停止" {
     for h in h1 h2 h3 h4; do host "$h" Online; done
-    sed -i '1a if [ "$1" = -G ]; then h="${*: -1}"; u=""; [[ "$h" != *@* ]] || { u="${h%@*}"; h="${h#*@}"; }; case "$h" in h2|h3) [ "$u" != op ] || h=same ;; esac; printf "hostname %s\\nport 22\\n" "$h"; exit 0; fi' "$T/bin/ssh"
+    printf 'h2 op same\nh3 op same\n' > "$S/resolve"
     run reconnect --login op --all --jobs 2 h1 h2 h3 h4
     echo "$output"
     [ "$status" -eq 1 ]
