@@ -127,8 +127,8 @@ def read_fault(path):
     except OSError:
         return None, None
     try:
-        kind = path.read_text().strip()
-    except OSError:
+        kind = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
         kind = None
     return kind, started
 
@@ -186,7 +186,7 @@ class LoginRound:
 
 
 class Consumer:
-    def __init__(self, directory, send, report_err, login=None, report_recovery=None):
+    def __init__(self, directory, send, report_err, login=None, *, report_recovery):
         self.login = login
         self.state = directory / "notified.json"
         self.fault = directory / "fault"
@@ -194,7 +194,9 @@ class Consumer:
         self.refreshed = False
         self.send = send
         self.report_err = report_err
-        self.report_recovery = report_recovery if report_recovery is not None else report_err
+        self.report_recovery = report_recovery
+        self.failed_accounts = set()
+        self.mail_sent = False
         self.lock = partial(state_lock, directory)
         self.initial = not self.state.exists()
         self.notified = {} if self.initial else load_state(self.state)
@@ -216,6 +218,10 @@ class Consumer:
         path.unlink(missing_ok=True)
         _unwritten_faults.pop(path, None)
 
+    def check_mail_recovery(self):
+        if self.refreshed and self.mail_sent and not self.failed_accounts:
+            self.clear_fault(self.mail_fault)
+
     def syncrepl_refreshdone(self):
         with self.lock():
             if not self.initial:
@@ -226,6 +232,7 @@ class Consumer:
         self.initial = False
         self.clear_fault(self.fault)
         self.refreshed = True
+        self.check_mail_recovery()
 
     def syncrepl_entry(self, dn, attrs, uuid):
         if self.initial:
@@ -234,6 +241,7 @@ class Consumer:
         with self.lock():
             delivered = self.deliver(attrs, uuid)
         if delivered is False:
+            self.failed_accounts.add(uuid)
             self.report_err("mail", "Welcome mail delivery failed.")
 
     def deliver(self, attrs, uuid):
@@ -255,7 +263,9 @@ class Consumer:
             return False
         self.notified[uuid] = True
         self.save()
-        self.clear_fault(self.mail_fault)
+        self.mail_sent = True
+        self.failed_accounts.discard(uuid)
+        self.check_mail_recovery()
         return True
 
 
@@ -350,7 +360,7 @@ def run(*, state_dir, listen, send, report_err, sleep=time.sleep, max_attempts=3
     try:
         login = LoginRound(state_dir, report_err)
         while failures < max_attempts:
-            consumer = Consumer(state_dir, send, report_once, login, report_err)
+            consumer = Consumer(state_dir, send, report_once, login, report_recovery=report_err)
             try:
                 listen(consumer)
                 return 0
