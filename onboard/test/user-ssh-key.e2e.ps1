@@ -45,7 +45,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 if (![Console]::InputEncoding.GetPreamble().Length) { throw '測試沒有進入 65001 輸入碼頁' }
-. $env:LAB_SOURCE
+. $env:LAB_SOURCE --lang zh
 $credential = ConvertTo-SecureString $env:LAB_TEST_SECRET -AsPlainText -Force
 $env:LAB_TEST_SECRET = $null
 function Read-LabPassword {

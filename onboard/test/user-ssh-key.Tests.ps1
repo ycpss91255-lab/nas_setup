@@ -1,7 +1,7 @@
 ﻿Describe 'user-ssh-key' {
     BeforeAll {
         $source = (Resolve-Path "$PSScriptRoot/../user-ssh-key.ps1").Path
-        . $source
+        . $source --lang zh
         $originalPath = $env:PATH
         $originalProfile = $env:USERPROFILE
         $bin = "$TestDrive/bin"
@@ -298,6 +298,75 @@ fi
         ConvertTo-LabArgument '' | Should -BeExactly '""'
     }
 
+    It '沒給 --lang 時系統語言 <Culture> 用 <Expected>' -ForEach @(
+        @{ Culture = 'zh-TW'; Expected = '用法' }
+        @{ Culture = 'zh-Hans-CN'; Expected = '用法' }
+        @{ Culture = 'en-US'; Expected = 'Usage' }
+        @{ Culture = 'ja-JP'; Expected = 'Usage' }
+    ) {
+        Mock Get-UICulture { [pscustomobject]@{ Name = $Culture } }
+        & $source -Help *>&1 | Out-String | Should -Match "^$Expected"
+    }
+
+    It '不認得的參數 <Bad> 停止' -ForEach @(
+        @{ Bad = @('--lang') }, @{ Bad = @('--lang', 'fr') }, @{ Bad = @('setup', '--lang') }, @{ Bad = @('setup', 'extra') }
+    ) {
+        { & $source @Bad -Help *>&1 | Out-Null } | Should -Throw '*--lang en|zh*'
+    }
+
+    It '用 -File 執行時 <Arguments> 接受 --lang，並保留動作' -ForEach @(
+        @{ Arguments = @('--lang', 'en'); Expected = 'Connection guide not found' }
+        @{ Arguments = @('--lang', 'zh'); Expected = '找不到連線說明' }
+        @{ Arguments = @('setup', '--lang', 'en'); Expected = 'Connection guide not found' }
+        @{ Arguments = @('remove', '-New', 'x', '--lang', 'en'); HasGuide = $true; Expected = 'Error: remove requires -Key' }
+        @{ Arguments = @('remove', '-New', 'x', '--lang', 'zh'); HasGuide = $true; Expected = '錯誤:remove 需要 -Key' }
+    ) {
+        $shell = (Get-Process -Id $PID).Path
+        $path = "$root/none.md"
+        if ($HasGuide) { $path = "$root/README.md" }
+        $previous = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [Text.Encoding]::Default
+            $ErrorActionPreference = 'Continue'
+            $text = & $shell -NoProfile -ExecutionPolicy Bypass -File $source -Guide $path @Arguments 2>&1 | Out-String
+        } finally {
+            [Console]::OutputEncoding = $previous
+        }
+        $LASTEXITCODE | Should -Be 1
+        if ($Expected -match '^[\x00-\x7f]+$' -or $env:OS -ne 'Windows_NT') {
+            $text | Should -Match ([regex]::Escape($Expected))
+        }
+    }
+
+    It '英文模式的錯誤與提示沒有中文' {
+        $LabLang = 'en'
+        { Invoke-LabSetup -Guide $guide -User demo -Action remove } | Should -Throw 'remove requires -Key'
+        { Invoke-LabSetup -Guide $guide -User demo -Yes -New $key } | Should -Throw 'Key already exists*'
+        $env:LAB_MODE = 'denied'
+        { Invoke-LabSetup @params } | Should -Throw 'Wrong password or the account has no access*'
+        $env:LAB_MODE = 'ready'
+        $text = Invoke-LabSetup -Guide $guide -User demo -Key $key *>&1 | Out-String
+        $text | Should -Match 'Configured a.example.org'
+        $text | Should -Not -Match '[\u4e00-\u9fff]'
+        Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter { $Prompt -like 'Run setup on the hosts above*' }
+    }
+
+    It '每句中文訊息都有英文' {
+        $tokens = $errors = $null
+        $tree = [Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
+        $texts = @($tree.FindAll({ param($node)
+            ($node -is [Management.Automation.Language.StringConstantExpressionAst] -or
+             $node -is [Management.Automation.Language.ExpandableStringExpressionAst]) -and
+            $node.Value.Replace('完整名稱','') -match '[\u4e00-\u9fff]' }, $true))
+        $texts.Count | Should -BeGreaterThan 20
+        foreach ($text in $texts) {
+            $parent = $text.Parent
+            $parent -is [Management.Automation.Language.CommandAst] -and $parent.GetCommandName() -eq 'Get-LabText' -and
+                $parent.CommandElements.Count -eq 3 -and $parent.CommandElements[2] -eq $text | Should -BeTrue -Because $text.Value
+            $parent.CommandElements[1].Value.Replace('完整名稱','') | Should -Not -Match '[\u4e00-\u9fff]'
+        }
+    }
+
     It '腳本有 BOM 且沒有註解' {
         [BitConverter]::ToString([IO.File]::ReadAllBytes($source),0,3) | Should -Be 'EF-BB-BF'
         $tokens = $errors = $null
@@ -320,7 +389,7 @@ fi
 
 Describe 'Windows 管理狀態' -Skip:($env:OS -ne 'Windows_NT') {
     BeforeAll {
-        . "$PSScriptRoot/../user-ssh-key.ps1"
+        . "$PSScriptRoot/../user-ssh-key.ps1" --lang zh
     }
 
     It '加入網域時停用共用密碼' {
