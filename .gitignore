@@ -12,6 +12,11 @@ __pycache__/
 *.mobileconfig
 secrets/
 /radius/certs/
+/radius/deploy.conf
+/radius/compose.site.yaml
+/radius/.deploy-old/
+/radius/wifi-macs.csv
+/radius/wifi-mode.conf
 /dns/Corefile
 /dns/deploy.conf
 /dns/lab.hosts

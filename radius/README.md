@@ -22,6 +22,7 @@
 - [新人分享連結](#新人分享連結)
 - [為什麼不用 NAS 內建的 RADIUS](#為什麼不用-nas-內建的-radius)
 - [限制](#限制)
+- [一鍵部署](#一鍵部署)
 - [1. 準備(在你的電腦)](#1-準備在你的電腦)
   - [憑證](#憑證)
   - [LDAP 群組](#ldap-群組)
@@ -184,6 +185,44 @@ NAS 內建的 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳�
 - **沒有限制密碼錯誤次數**。每次失敗只會延遲約 1 秒回覆。依帳號鎖定的話，別人可以故意輸錯把你鎖住;依裝置的 MAC 鎖定，換一個 MAC 就繞過，所以都沒有做。密碼要夠長。
 - 只接受 EAP 的請求。用 `radtest` 直接送帳號密碼會被拒絕，測試要用 `eapol_test`。
 - NAS 關機或容器停掉時，新裝置連不上 Wi-Fi。目前沒有啟用中的一般密碼(Personal)備用網路;第二組訪客網路留著一組停用的 Personal 網路。
+
+## 一鍵部署
+
+先在 NAS 網頁建立 `Container` 共用資料夾、安裝 Container Station、關閉內建 RADIUS，並準備好 [LDAP 群組](#ldap-群組)、查詢帳號和 LDAP CA。管理電腦要有 Docker、OpenSSL 和可免互動登入 NAS 的 SSH 金鑰。SSH 帳號要能操作 Docker、寫入共用資料夾。
+
+**已有網頁版服務時先備份。** 腳本可以預覽和檢查，但會拒絕接管或移除 Container Station 網頁建立的容器。要轉移時先保存整個 `wifi-radius` 資料夾和應用程式的環境值，安排停機，在網頁移除原應用程式，再用下方的還原方式部署。部署帳號須擁有目標資料夾及受管理的子資料夾。
+
+從 repo 根目錄複製 [設定範例](deploy.conf.example)，編輯 `radius/deploy.conf`。每行寫 `KEY=VALUE`，不加引號，路徑相對於執行指令的目錄。
+
+```sh
+cp radius/deploy.conf.example radius/deploy.conf
+```
+
+- `CLIENT_IP` 填 NAS 看到的路由器來源 IPv4 位址。經過 NAT 時填轉換後的位址。`SYSLOG_HOST` 填區網位址，不能填回送位址。`SYSLOG_PORT`、`TZ` 和 LDAP 各欄見[第 2 節](#2-nas-端網頁)。
+- `LDAP_HOST` 留空時連 NAS 自己。LDAP 伺服器憑證必須包含該名稱或 IP。`LDAP_CA_FILE` 指向 LDAP 的 CA 憑證，`LDAP_BIND_PW_FILE` 指向查詢帳號的單行密碼檔。密碼檔請設為 `600`，設定檔只填路徑。
+- `CERT_DIR` 放 Wi-Fi 憑證。首次用 `here --nas` 部署且尚無憑證時，管理電腦會執行 [make-certs.sh](make-certs.sh)。已有 CA 就沿用，缺檔請找回原檔。只傳送 `ca.pem`、`server.pem`、`server.key`。**另行加密備份管理電腦上的 `ca.key`，不要上傳 NAS。** 要自訂伺服器名稱或換發，見[憑證](#憑證)。
+- 首次可省略 `RADIUS_SECRET_FILE`，腳本會產生密碼，只提示檔案位置。省略 `MAC_CSV` 會建立只有表頭的名單。`MAC_MODE` 可填 `report` 或 `enforce`，預設 `enforce`。**空名單會拒絕所有裝置**，請先[加入測試裝置](#管理白名單)。
+
+```sh
+bash radius/deploy.sh plan --nas nas@192.0.2.2 --conf radius/deploy.conf
+bash radius/deploy.sh here --nas nas@192.0.2.2 --conf radius/deploy.conf -y
+bash radius/deploy.sh check --nas nas@192.0.2.2 --conf radius/deploy.conf
+```
+
+在 NAS 直接執行時省略 `--nas`，先備好上述三個 Wi-Fi 憑證檔案和其餘輸入檔。若 NAS 沒有外網，先按[第 2 節](#2-nas-端網頁)搬映像檔。
+
+`plan` 只預覽。`here` 把環境值寫入 `compose.site.yaml`，更新程式前會隔離驗證。沒有變更時不重啟。部署中斷可重跑同一指令。新版啟動或驗證失敗會還原執行中的舊版。首次失敗保留檔案供重跑。`check` 會核對容器、環境、權限和 LDAPS 連線，憑證剩 30 天以內也會報 NG。結束碼 0 表示成功，1 表示部署或檢查失敗，2 表示參數或設定錯誤。
+
+**路由器仍要在[第 3 節的網頁](#3-路由器asus)設定**，填授權方式、NAS 位址、UDP 埠 `1812`、連線密碼（與 `/share/Container/wifi-radius/secrets/radius_secret` 相同）。[網路手冊](../network/README.md#wi-fi-路由器的設定備份與還原)採手動設定，這個 repo 沒有控制路由器的工具。路由器是否提供受支援的設定 API 未查證。
+
+部署後請用[真實裝置連一次](#4-手機電腦連線)，確認登入紀錄。`clients.conf` 只接受 `CLIENT_IP`，從 NAS 本機送出的請求會被拒絕。因此部署不接受測試帳密，完整 EAP-TTLS 登入由測試環境的假路由器執行。
+
+**還原與移除**。預設保留 NAS 的名單、模式、憑證和密碼。`--from` 從備份讀取這些站點檔，仍需用 `--conf` 提供環境值。只有加 `--replace` 才會替換內容不同的站點檔，原檔會備份到同目錄的 `檔名.bak-時間-隨機碼`。部署資料夾權限為 `700`，受管理的檔案為 `600`。移除前先安排其他連線方式，`remove` 會保留 `/share/Container/wifi-radius`。
+
+```sh
+bash radius/deploy.sh here --nas nas@192.0.2.2 --conf radius/deploy.conf --from backup/wifi-radius --replace -y
+bash radius/deploy.sh remove --nas nas@192.0.2.2 -y
+```
 
 ## 1. 準備(在你的電腦)
 

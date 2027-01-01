@@ -1,0 +1,14 @@
+LDAP_HOST=ldap.example.com
+LDAP_BASE_DN=dc=example,dc=com
+LDAP_BIND_USER=ldap-reader
+WIFI_GROUP=lab-wifi
+CLIENT_IP=192.0.2.1
+SYSLOG_HOST=192.0.2.2
+SYSLOG_PORT=514
+TZ=Asia/Taipei
+CERT_DIR=radius/certs
+LDAP_CA_FILE=ldap/certs/ca.pem
+LDAP_BIND_PW_FILE=radius/secrets/ldap_bind_pw
+RADIUS_SECRET_FILE=
+MAC_CSV=
+MAC_MODE=

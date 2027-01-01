@@ -50,17 +50,22 @@ nas_share() {
 nas_inspect() { "$DOCKER" container inspect -f "$2" "$1" 2>/dev/null; }
 
 nas_owner() {
-    local name files id ids
+    local name files id ids strict=0
+    if [ "${1:-}" = --strict ]; then strict=1; shift; fi
     ids="$("$DOCKER" ps -aq --filter "label=com.docker.compose.project=$PROJECT")" || return 1
     for name in "$@"; do
         ids="$ids $("$DOCKER" ps -aq --filter "name=^/${name}$")" || return 1
     done
     for id in $ids; do
         files="$(nas_inspect "$id" '{{index .Config.Labels "com.docker.compose.project.config_files"}}')" || return 1
-        if [ "${files%%,*}" != "$DIR/compose.yaml" ]; then
-            echo "$PROJECT 的容器 $id 由 Container Station 網頁或其他專案管理，請先在原處處理" >&2
-            case "$ACTION" in plan|check) ;; *) return 1 ;; esac
+        if [ "$strict" = 1 ]; then
+            if [ "$files" = "$DIR/compose.yaml,$OVERRIDE" ] &&
+                [ "$(nas_inspect "$id" '{{index .Config.Labels "com.docker.compose.project"}}')" = "$PROJECT" ]; then continue; fi
+        elif [ "${files%%,*}" = "$DIR/compose.yaml" ]; then
+            continue
         fi
+        echo "$PROJECT 的容器 $id 由 Container Station 網頁或其他專案管理，請先在原處處理" >&2
+        case "$ACTION:$strict" in plan:*|check:0) ;; *) return 1 ;; esac
     done
 }
 
@@ -157,7 +162,7 @@ nas_plan_dir() {
             echo "上次部署未完成，需要重建"
             CHANGED=1
         fi
-        if ! nas_mode "$DIR" "$DIR_MODE"; then echo "修正 $DIR 權限"; CHANGED=1; fi
+        if ! "${3:-nas_mode}" "$DIR" "$DIR_MODE"; then echo "修正 $DIR 權限"; CHANGED=1; fi
     else
         [ -w "${2:-${DIR%/*}}" ] || nas_error "無法建立 $DIR"
         echo "建立 $DIR"
@@ -255,7 +260,7 @@ nas_finish() {
 nas_install() {
     local name mode backup
     [ -d "$DIR" ] || mkdir "$DIR" || return 1
-    nas_chmod "$DIR" "$DIR_MODE" || return 1
+    if [ "${1:-}" != prepared ]; then nas_chmod "$DIR" "$DIR_MODE" || return 1; fi
     nas_snapshot || return 1
     TRANSACTION=1
     while read -r name mode backup; do
@@ -274,6 +279,7 @@ nas_restore() {
             [ "$kind" = program ] || rm -f "$DIR/$name" || return 1
         else
             [[ "$mode" =~ ^[0-7]{1,4}$ ]] || { [ -f "$WORK/recovery" ] && [[ "$mode" =~ ^[0-7]{1,4}:0$ ]]; } || return 1
+            mode="${1:-$mode}"
             if nas_mode "$DIR/$name" "$mode" && cmp -s "$OLD/$name" "$DIR/$name"; then continue; fi
             nas_atomic "$OLD/$name" "$DIR/$name" "$mode" || return 1
         fi
@@ -336,8 +342,9 @@ nas_send() {
 }
 
 nas_remote() {
-    local bundle="$1" script="$2" lock="$3" arg remote_docker
+    local bundle="$1" script="$2" lock="$3" arg remote_docker prepare=""
     shift 3
+    if [ "${1:-}" = --prepare ]; then prepare="$2"; shift 2; fi
     check_nas_arg && [[ "$NAS" != *[!A-Za-z0-9_@.:-]* ]] || nas_error "SSH 目標格式錯誤" 2
     for arg in "$script" "$@"; do
         [[ "$arg" =~ ^[A-Za-z0-9_./-]+$ ]] || nas_error "遠端參數格式錯誤" 2
@@ -352,6 +359,7 @@ nas_remote() {
     cp "$NAS_TOOLS"/{nas-deploy,images-common}.sh "$bundle/tools/"
     if [ "$ACTION" = here ]; then
         remote_docker="$(nas_send "$bundle" "$script" 1 "$@")" || return $?
+        if [ -n "$prepare" ]; then "$prepare" "$bundle"; fi
         SSH="${SSH_CMD[*]}" DOCKER="$remote_docker" bash "$NAS_TOOLS/stage-image.sh" --nas "$NAS" -y "$lock" || return 1
     fi
     nas_send "$bundle" "$script" 0 "$@"
