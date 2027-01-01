@@ -82,6 +82,12 @@
    - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
 2. **上傳**。先準備實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA),見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
    - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
+   - **既有部署更新權限同步**。若網頁尚未驗證 LDAP 憑證，先完成下方的驗證步驟。
+
+     1. 停止 `zabbix-provision`，更新 NAS 上的 `zabbix-provision.py` 和 `zabbix-setup.py`，確認 `ldap-ca.pem` 可讀。
+     2. 在 Container Station 依 [compose.yaml](compose.yaml) 更新 `provision`，唯讀掛入 CA，填入與 `setup` 相同的 `LDAP_HOST`、`LDAP_PORT`，並依第 5 步設定 DNS。
+     3. 重建並執行 `setup`，確認 log 出現 `setup done`，讓網頁的更新週期改為每天。重建並啟動 `provision`，確認 log 有 `provisioned ...`，且沒有 `LDAP_HOST` 警告或 LDAP 連線錯誤。
+
    - **已經在跑的 Zabbix 改成驗證**請照以下順序操作。
 
      1. 確認內建 Admin 能用本機密碼登入。
@@ -116,21 +122,21 @@
    - `labels` 的 `access`(要個別指定給 `access` 某一行時才加):那一行的名稱，見[誰能看](#誰能看)。
    - `labels` 的 `gpu`(有 GPU 才加):`nvidia` 或 `jetson`;exporter 不在預設埠時再加 `gpu_port`。見 [`../README.md`](../README.md) 的「GPU」。
    - 格式沿用 Prometheus 的 file_sd;`zabbix-setup.py` 只讀每筆的 `targets` 第一個值和 `labels` 的 `host`、`access`、`gpu`、`gpu_port`,`#` 之後當註解略過。沒有 `host` 的那筆會略過並在 log 顯示 `warning`;沒有 `targets` 或 `host` 重複時會停止，不改 Zabbix。
-5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),改 `setup` 的:
-   - `LDAP_HOST` 填 NAS 憑證 SAN 裡的名稱或 IP,用名稱時要能在 `zabbix-web` 容器裡解析到 NAS。
+5. **建立應用程式**:Container Station → 應用程式 → 建立，名稱 `zabbix`,貼上 [`compose.yaml`](compose.yaml),設定 `setup` 的下列參數，並在 `provision` 填入相同的 `LDAP_HOST`、`LDAP_PORT`。
+   - `LDAP_HOST` 填 NAS 憑證 SAN 裡的名稱或 IP,用名稱時要能在 `web` 和 `provision` 容器裡解析到 NAS。
    - `LDAP_PORT` 填 NAS 的 LDAPS 埠(預設 636)。改用其他埠仍走 `ldaps://`,不開 StartTLS。
    - `LDAP_BASE_DN`:LDAP 的 base DN。
    - `LDAP_BIND_USER`:查詢帳號(DN 是 `uid=<這個值>,ou=people,<base DN>`)。
    - 先按「驗證」,看到綠勾再按「建立」。第一次會下載映像檔。
-   - **`LDAP_HOST` 或 `nodes.yml` 用實驗室名稱(不是 IP)時**:NAS 自己的 DNS 是閘道，不認得實驗室名稱，容器預設也跟著查不到。在需要查名稱的 `server`(抓每台的 exporter)和 `web`(連 LDAP 登入、更新權限)各加兩行，指向 NAS 上的 DNS 服務:
+   - **`LDAP_HOST` 或 `nodes.yml` 用實驗室名稱(不是 IP)時**:NAS 自己的 DNS 是閘道，不認得實驗室名稱，容器預設也跟著查不到。在需要查名稱的 `server`(抓每台的 exporter)、`web`(連 LDAP 登入、更新權限)和 `provision`(檢查 LDAP 連線)各加兩行，指向 NAS 上的 DNS 服務:
 
      ```yaml
          dns:
            - <NAS_IP>
      ```
 
-     `setup` 只把名稱寫進 Zabbix,`provision` 只呼叫 `web` 的 API,都不用加。容器之間的名稱(`db`、`server`、`web`)不受影響。全部用 IP 就不用加。
-6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts (<有 GPU 的台數> with gpu), ...`。`zabbix-provision` 的 log 每小時一行 `provisioned ...`。
+     `setup` 只把名稱寫進 Zabbix，不用加。容器之間的名稱(`db`、`server`、`web`)不受影響。全部用 IP 就不用加。
+6. **確認**:`zabbix-setup` 容器跑完會停止(正常),log 最後一行是 `setup done: <台數> hosts (<有 GPU 的台數> with gpu), ...`。`zabbix-provision` 正常同步時每小時記錄一行 `provisioned ...`。
    - 因為 `zabbix-setup` 是停止狀態，應用程式清單的狀態會顯示「其他」,不是錯誤。
 
 `zabbix-setup` 第一次執行時:
@@ -164,10 +170,12 @@
 Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user group(官方文件 LDAP 頁的 User provisioning):
 
 - 登入時。
-- 開著網頁時，前端每隔 provisioning period(這裡設 1h)更新一次。
-- 有人呼叫 `user.provision`。
+- `zabbix-provision` 預設每小時（`PROVISION_INTERVAL=3600`）逐一呼叫 `user.provision`，即使使用者沒有登入也會更新權限。
+- 使用者開著網頁時，網頁每天自行更新一次（`jit_provision_interval=1d`），作為同步服務停掉時的備援。
 
-前端的定期更新要有人開著網頁才會做。所以加了 `zabbix-provision`:每小時(`PROVISION_INTERVAL`)對所有 LDAP 使用者呼叫一次 `user.provision`,讓退出 LDAP 群組、但一直沒登入或一直開著網頁的人也會失去權限。
+設定 `LDAP_HOST` 後，`zabbix-provision` 在每位使用者同步前都會連線到 LDAPS，驗證 CA 與主機名（逾時 10 秒）。`LDAP_CA_FILE` 預設為 `/run/zabbix/ldap-ca.pem`。連線或 TLS 交握失敗時，會記錄 `LDAP not reachable, provisioning skipped: <原因>`，跳過本輪剩下的使用者，已完成的同步不回復。預設每分鐘從頭重試（`PROVISION_RETRY=60`），成功後恢復每小時同步。
+
+**若 `LDAP_HOST` 未設定或留空**，服務啟動時只警告一次，之後仍照常同步以維持撤權功能，LDAP 斷線時也不會跳過。
 
 - 已經在 `Disabled` 群組的人也會被重新整理，重新加入群組後會自動恢復。
 - LDAP 帳號被刪除的人，下一次 provision 會被移到 `Disabled`(實測)。Zabbix 裡的帳號不會自動刪，要刪就在網頁「使用者 → 使用者」刪除。
@@ -322,10 +330,10 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 
 **已經在跑的 Zabbix 加上憑證告警**
 
-1. 把實驗室 LDAP CA 的 `ca.pem` 放到 `/share/Container/monitor/zabbix/ldap-ca.pem`(權限 0644)，確認 web、agent、alert 都讀得到同一張公開憑證。不要上傳私鑰。
-2. 更新 `zabbix-alert.py`、`alertscripts/zabbix-syslog.sh`(權限 755)，在 `alert.env` 加上 `CERT_HOST` 等設定。在 Container Station 編輯應用程式，只更新 [compose.yaml](compose.yaml) 的 `agent`、`alert` 兩段，保留現場的 `setup` 設定。若整份替換，務必在套用前填回 `LDAP_HOST`、`LDAP_BASE_DN`、`LDAP_BIND_USER`。
+1. 把實驗室 LDAP CA 的 `ca.pem` 放到 `/share/Container/monitor/zabbix/ldap-ca.pem`(權限 0644)，確認 web、provision、agent、alert 都讀得到同一張公開憑證。不要上傳私鑰。
+2. 更新 `zabbix-alert.py`、`alertscripts/zabbix-syslog.sh`(權限 755)，在 `alert.env` 加上 `CERT_HOST` 等設定。在 Container Station 編輯應用程式，只更新 [compose.yaml](compose.yaml) 的 `agent`、`alert` 兩段，保留現場的 `setup` 設定。若整份替換，務必在套用前填回 `setup` 的 LDAP 設定和 `provision` 的 `LDAP_HOST`、`LDAP_PORT`。
 3. 在 Container Station 啟動 `zabbix-alert` 容器，預設跑 `all`(含 `cert` 和 `syslog`)。原本的 `Lab syslog: DNS, agent, uplink` 會改名、加入憑證主機。只跑 `cert` 不會更新 action。到「監測 → 最新資料」看 `Lab certificates`，確認到期時間和 NAS 上的一樣、驗證結果是 `valid`。
-4. 以後換 CA 時，更新 `ldap-ca.pem` 後強制重建 web、agent，再用新容器跑 `cert`，確認 `zabbix-alert` 跑完並更新 `{$CA_NOT_AFTER}`。QNAP 的 docker 不在 PATH，SSH 到 NAS 後切到 Container Station 的應用程式資料夾，把 `<docker 路徑>` 換成 Container Station 的 docker 執行檔完整路徑，專案名稱以現場為準。執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml up -d --no-deps --force-recreate web agent`，等網頁可登入後執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps alert python -u /opt/zabbix/zabbix-alert.py cert`。若要從介面重跑，先重建掛入新檔案的容器，再啟動 `zabbix-alert`。
+4. 以後換 CA 時，更新 `ldap-ca.pem` 後強制重建 web、provision、agent，再用新容器跑 `cert`，確認 `zabbix-alert` 跑完並更新 `{$CA_NOT_AFTER}`。QNAP 的 docker 不在 PATH，SSH 到 NAS 後切到 Container Station 的應用程式資料夾，把 `<docker 路徑>` 換成 Container Station 的 docker 執行檔完整路徑，專案名稱以現場為準。執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml up -d --no-deps --force-recreate web provision agent`，等網頁可登入後執行 `<docker 路徑> compose -p zabbix -f docker-compose.yml -f docker-compose.resource.yml run --rm --no-deps alert python -u /opt/zabbix/zabbix-alert.py cert`。若要從介面重跑，先重建掛入新檔案的容器，再啟動 `zabbix-alert`。
 
 **第一次部署告警**
 
@@ -370,10 +378,10 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 ## 限制
 
 - Zabbix 的網頁和 API 依 host group 隔離。各節點的 node-exporter 只給內網使用，見 monitor/README.md 的[安全](../README.md#安全9100-只給內網使用)。
-- 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效。
-- LDAP 連不上時，只有內建 Admin 能登入。
+- 退出 LDAP 群組後，權限在下次成功同步或重新登入時更新。LDAP 和同步服務正常時，通常一小時內生效。
+- LDAP 連不上時，只有內建 Admin 能登入。網頁的每日更新不會先做連線檢查。若斷線超過 1 天，持續使用網頁的人仍會被移到 `Disabled` 並中斷工作階段。若斷線時剛好到更新時間，也可能提早發生。
 - LDAP 憑證:`ldap.conf` 用 `ldap-ca.pem` 驗證(`TLS_REQCERT demand`)。NAS 憑證到期、換了不是這張 CA 簽的憑證，或 `LDAP_HOST` 不在憑證名稱裡，LDAP 帳號都登不進去，只剩內建 Admin。
-  - 沿用同一張 CA 只換發 NAS 伺服器憑證時,Zabbix 不用改。換新 CA 時要更新 `Container/monitor/zabbix/ldap-ca.pem` 並強制重建 `zabbix-web`。已啟用憑證告警時也要重建 `zabbix-agent` 並用新容器重跑 `zabbix-alert` 的 `cert` 更新 CA 到期時間，見[換發與到期](../../ldap/README.md#換發與到期)。
+  - 沿用同一張 CA 只換發 NAS 伺服器憑證時,Zabbix 不用改。換新 CA 時要更新 `Container/monitor/zabbix/ldap-ca.pem` 並強制重建 `zabbix-web` 和 `zabbix-provision`。已啟用憑證告警時也要重建 `zabbix-agent` 並用新容器重跑 `zabbix-alert` 的 `cert` 更新 CA 到期時間，見[換發與到期](../../ldap/README.md#換發與到期)。
 - `zabbix-agent` 沒有設 `read_only`:映像檔的 entrypoint 啟動時要改寫 `/etc/zabbix` 底下的設定檔，唯讀時會 `read-only file system` 退出;用 tmpfs 蓋掉 `/etc/zabbix` 又會蓋掉設定檔。其他加固(`cap_drop: [ALL]`、`no-new-privileges`、`/tmp` 用 tmpfs、只允許 `net.dns[*]` / `net.dns.record[*]` / `web.certificate.get[*]`)都有。`web.certificate.get` 沒有限制到特定埠:agent 2 8.0 的 AllowKey 用 `web.certificate.get[*,636,*]` 這種寫法時，實際的 key 會被當成不允許(端對端測試回 `Unsupported item key.`);只有 server 能對 agent 做被動檢查，風險低。
 - `zabbix-alert` 在 `zabbix-setup` 改掉 Admin 預設密碼前登入會失敗。Zabbix 連續失敗 5 次會鎖帳號 30 秒，所以 `zabbix-alert` 每 40 秒才重試一次,`zabbix-setup` 輪流試 `admin_password` 和預設密碼，每次之間等 35 秒(各最多 10 次):Admin 已經失敗 5 次以上時，每次失敗都會再鎖 30 秒，連著試第二個密碼一定被拒。第一次部署會因此多等 35 秒。`LOGIN_RETRY_DELAY` 要大於 Zabbix 的鎖定時間(「使用者 → 驗證」的 login_block,預設 30 秒),改大鎖定時間時要一起改。沒有改用 `depends_on` 的 `service_completed_successfully`:Container Station 的 compose 版本是否支援沒有查證。
 - `zabbix-alert` 的 `nas` 檢查：Zabbix 本身跑在 NAS 上，NAS 整台停機時 Zabbix 也停了，不會有告警;抓得到的是 NAS 上個別服務的埠沒有回應。
