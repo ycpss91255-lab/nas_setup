@@ -14,7 +14,7 @@ leaked() { grep -rl SECRETPW "$T/tmp" "$T/remote" "$T/work" 2>/dev/null; }
     stub apt-get "exit 100"
     run bash -c 'source /repo/ldap/install-sssd-ldap.sh; APT_LOG="$T/apt.log"; nas_reachable() { :; }
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
-            --sudo-groups "" --bind-dn uid=ldap-reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
+            --sudo-groups "" --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
     [ "$status" -ne 0 ]
     [ ! -e "$T/remote/bindpw" ]
 }
@@ -23,7 +23,7 @@ leaked() { grep -rl SECRETPW "$T/tmp" "$T/remote" "$T/work" 2>/dev/null; }
     mkdir "$T/remote"; echo SECRETPW > "$T/remote/bindpw"
     run bash -c 'source /repo/ldap/install-sssd-ldap.sh; nas_reachable() { return 1; }
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
-            --sudo-groups "" --bind-dn uid=ldap-reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
+            --sudo-groups "" --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
     [ "$status" -ne 0 ]
     [ ! -e "$T/remote/bindpw" ]
 }
@@ -63,7 +63,7 @@ query_interrupted() {
     stub apt-get ""; stub ldapsearch 'ls -R "$TMPDIR" > "$T/seen"; sleep 30'
     run timeout 3 bash -c 'source /repo/ldap/install-sssd-ldap.sh; APT_LOG="$T/apt.log"; nas_reachable() { :; }
         install_tool --from-deploy --yes --nas 192.0.2.10 --domain example.com --allow-groups lab-admins \
-            --sudo-groups "" --bind-dn uid=ldap-reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
+            --sudo-groups "" --bind-dn uid=reader,ou=people,dc=example,dc=com --bind-pw-file "$T/remote/bindpw"'
     [ -s "$T/seen" ]
     [ -z "$(leaked)" ]
 }
