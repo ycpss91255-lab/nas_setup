@@ -23,7 +23,8 @@ ask_hosts() {
 event() { echo "$*" >> "$T/events"; }
 r_open() {
     event "登入 ${T_HOST[$1]}"
-    case " $WRONG " in *" ${T_HOST[$1]} "*) echo 'u@host: Permission denied (password).' >&2; return 255 ;; esac
+    case " $KEYONLY " in *" ${T_HOST[$1]} "*) echo 'u@host: Permission denied (publickey).' >&2; return 255 ;; esac
+    case " $WRONG " in *" ${T_HOST[$1]} "*) : > "$WORK/pw.$1.asked"; echo 'u@host: Permission denied (password).' >&2; return 255 ;; esac
     case " $OFFLINE " in *" ${T_HOST[$1]} "*) echo 'ssh: connect to host: Connection refused' >&2; return 255 ;; esac
 }
 r_scp() { :; }
@@ -59,7 +60,7 @@ r_ssh_in() {
 }
 main --yes "$@"
 R
-    export HOSTS='' PWS='' WRONG='' OFFLINE='' ABSENT='' BARRIER='' FIRST='' HOLD='' FAIL='' NOSUDO=''
+    export HOSTS='' PWS='' WRONG='' OFFLINE='' ABSENT='' BARRIER='' FIRST='' HOLD='' FAIL='' NOSUDO='' KEYONLY=''
 }
 
 teardown() {
@@ -123,7 +124,7 @@ retry_line() { grep -A1 '^只重跑這些主機:$' <<< "$output" | tail -1; }
         [ "$(events 登入)" = '登入 a 登入 c ' ]
         [ "$(events 結束)" = '結束 c ' ]
         [[ $output == *'用同一組密碼,那台沒有通過,這台沒有試'* ]]
-        [[ $output != *'/b.log'* ]]
+        [[ $output == *'跳過    u@b:和 u@a 用同一組密碼'* && $output != *'/b.log'* ]]
         [[ $(retry_line) == *'u@a'*'u@b'*'u@d'* && $(retry_line) != *'u@c'* ]]
         for h in a c; do [ -s "$(find "$T/state" -name "$h.log")" ]; done
         ! grep -rqE '\b(p1|p2)\b' "$T/state" || false
@@ -137,6 +138,15 @@ retry_line() { grep -A1 '^只重跑這些主機:$' <<< "$output" | tail -1; }
     HOSTS='a b c' OFFLINE=a batch install-docker-access
     [ "$status" -eq 1 ]
     [ "$(events 結束)" = '結束 b 結束 c ' ]
+}
+
+@test "沒有送出密碼就被拒絕的主機只算自己失敗" {
+    for s in "${ALL[@]}"; do
+        HOSTS='a b c' KEYONLY=a batch "$s"
+        [ "$status" -eq 1 ]
+        [ "$(events 結束)" = '結束 b 結束 c ' ]
+        [[ $output != *'用同一組密碼'* ]]
+    done
 }
 
 @test "沒裝過的機器不用移除，不算失敗，檢查的提醒會顯示" {
