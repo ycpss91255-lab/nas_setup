@@ -247,3 +247,10 @@ mh_run --jobs 2 -- task busy auth later || rc=$?
 [[ ${MH_STATE[later]} == skipped && ! -e unexpected && -s done ]]
 SH
 }
+
+@test "環境沒有 HOME 時仍可使用指定的記錄目錄" {
+    printf '%s\n' 'set -euo pipefail' 'source "$MH"' 'task() { echo 完成; }' 'mh_run -- task a' > case.sh
+    run env -i PATH="$PATH" MH="$MH" MH_LOG_DIR="$T/log" bash case.sh
+    [ "$status" = 0 ]
+    grep -Fx 完成 log/a.log
+}

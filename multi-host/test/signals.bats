@@ -70,7 +70,7 @@ second=$!
 until [[ -s waiting ]]; do sleep .02; done
 touch release
 wait "$first" "$second"
-[[ $(cat order) == $'start\nend\nnext' && $(wc -l < waiting) == 1 ]]
+[[ $(cat order) == $'start\nend\nnext' && $(grep -c 正在等待共用設定鎖 waiting) == 1 ]]
 kill "$(cat child)"
 SH
 }
@@ -99,6 +99,7 @@ SH
 write() {
     read -r value
     echo ready > ready
+    grep -F '正在寫共用設定，寫完才會停' err > early
     sleep .5
     echo "$value" > done
     return 9
@@ -108,15 +109,14 @@ parent=$BASHPID
 rc=0
 mh_shared write <<<內容 2>err || rc=$?
 [[ $rc == 130 && $MH_SHARED_RC == 9 && $(cat done) == 內容 ]]
-grep -F '正在寫共用設定，寫完才會停' err
+[[ -s early ]]
 SH
 }
 
 @test "拒絕其他使用者預先建立的共用鎖和符號連結" {
     library <<'SH'
-unset XDG_RUNTIME_DIR
 lock=/tmp/nas_setup-shared-$UID.lock
-[[ ! -e $lock && ! -L $lock ]]
+rm -f "$lock"
 trap 'rm -f "$lock"' EXIT
 touch target
 ln -s "$T/target" "$lock"
@@ -127,4 +127,29 @@ chown 65534 "$lock"
 if mh_shared touch unexpected; then exit 1; fi
 [[ ! -e unexpected ]]
 SH
+}
+
+@test "整個前景群組收到 Ctrl-C 時不拖延，也不留下工作" {
+    cat > job.sh <<'SH'
+source "$MH"
+task() { echo "$BASHPID" >> pids; exec sleep 9; }
+mh_run -- task a b
+SH
+    mkdir slow
+    printf '#!/bin/sh\nsleep .3\nexec %s "$@"\n' "$(command -v ps)" > slow/ps
+    chmod 755 slow/ps
+    local i start leader PATH="$T/slow:$PATH"
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        : > pids
+        MH="$MH" MH_LOG_DIR="$T/log$i" python3 -c 'import os, signal; os.setsid(); signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash", "job.sh"])' >/dev/null 2>&1 &
+        leader=$!
+        until [ "$(wc -l < pids)" = 2 ]; do sleep .02; done
+        sleep ".$((i * 7 % 10))$i"
+        start=$SECONDS
+        kill -INT -- "-$leader"
+        [ $((i % 2)) = 0 ] || { sleep .05; kill -INT -- "-$leader" 2>/dev/null || :; }
+        wait "$leader" || :
+        [ $((SECONDS - start)) -le 3 ]
+        while read -r p; do [ ! -d "/proc/$p" ]; done < pids
+    done
 }

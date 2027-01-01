@@ -49,11 +49,11 @@ echo 不該執行
 SH
     echo wrong > wrong
     chmod 600 wrong
-    local args=("${remote[@]}" --hosts offline,node1,node2,node3 --sudo --password-file "$T/wrong" "$script")
-    cli "${args[@]}" --dry-run
+    local args=("${remote[@]}" --hosts offline,node3,node1,node2 --sudo --password-file "$T/wrong")
+    cli "${args[@]}" --dry-run "$script"
     [ "$status" = 0 ]
     [ ! -s "$LAB/auth" ]
-    cli "${args[@]}"
+    cli "${args[@]}" "$script"
     [ "$status" = 1 ]
     [ "$(cat "$LAB/auth")" = mht1 ]
     run grep -rF 不該執行 log
@@ -127,7 +127,7 @@ SH
     cli "${remote[@]}" "${sudo_args[@]}" --hosts node3 --with "$T/src/config" "$script"
     [ "$status" = 0 ]
     grep -Fx '0 設定' log/node3.log
-    run grep -rF "$(<"$LAB/password")" log
+    run grep -rFf "$LAB/password" log
     [ "$status" = 1 ]
 }
 
@@ -142,6 +142,78 @@ SH
     [[ $output != *密碼錯誤* ]]
     run grep -F 不該執行 log/node2.log
     [ "$status" = 1 ]
+}
+
+@test "傳送範圍裡有密碼檔或檔案讀不到時不連線，--dry-run 在腳本後面時交給腳本" {
+    remote_case <<'SH'
+echo "收到 $1"
+SH
+    printf 'x\n' > own-password
+    chmod 600 own-password
+    ln own-password 'src/data files/link'
+    cli "${remote[@]}" --hosts node1 --sudo --password-file "$T/own-password" --with "$T/src/data files" "$script" a
+    [ "$status" = 2 ]
+    cli "${remote[@]}" --hosts node1 "$script" --dry-run
+    [ "$status" = 0 ]
+    grep -Fx '收到 --dry-run' log/node1.log
+}
+
+@test "遠端沒有執行腳本時不會因為自訂成功碼而算成功" {
+    remote_case <<'SH'
+echo 不該執行
+SH
+    printf '#!/bin/sh\nexit 1\n' > "$LAB/mktemp"
+    chmod 755 "$LAB/mktemp"
+    usermod -s "$LAB/shell" mht2
+    printf '#!/bin/sh\nPATH=%s:$PATH exec /bin/dash "$@"\n' "$LAB" > "$LAB/shell"
+    chmod 755 "$LAB/shell"
+    cli "${remote[@]}" --hosts node2 --ok-codes 0,1 "$script"
+    usermod -s /bin/dash mht2
+    rm "$LAB/mktemp"
+    [ "$status" = 1 ]
+    [[ $output == *'失敗 1 台'* ]]
+}
+
+@test "執行到一半斷線時停止派工，腳本維持主機原本的 umask" {
+    remote_case <<'SH'
+umask
+p=$PPID
+while [ "$p" -gt 1 ]; do
+    if [ "$(cat "/proc/$p/comm")" = sshd-session ] || [ "$(cat "/proc/$p/comm")" = sshd ]; then kill -9 "$p" 2>/dev/null && break; fi
+    p=$(awk '/^PPid/{print $2}' "/proc/$p/status")
+done
+sleep 20
+SH
+    cli "${remote[@]}" --hosts node1,node2,node3 --disruptive "$script"
+    [ "$status" = 1 ]
+    [[ $output == *'失敗 1 台，未執行 2 台'* ]]
+    grep -Fx "$(ssh node1 umask)" log/node1.log
+    grep -F 結果不明 log/node1.log
+}
+
+@test "傳檔中斷或剛送完就斷線時不留下執行中的腳本" {
+    mkdir -p src
+    echo 'trap "echo 收到 >> $1; exit 0" TERM; echo 開始 >> $1; for i in $(seq 100); do sleep .1; done; echo 跑完 >> $1' > src/a.sh
+    echo 附檔 > src/b
+    tar -C src -b 1 -cf all.tar a.sh b
+    size=$(stat -c %s src/a.sh)
+    run bash -c 'source "$MH"; { echo MH-BEGIN; head -c "$1" all.tar; } | mh_receive a.sh "$T/mark"' _ "$((512 + (size + 511) / 512 * 512))"
+    [[ $output != *RC* && ! -e mark ]]
+    for i in 1 2 3 4 5; do
+        run timeout 15 bash -c 'source "$MH"; { echo MH-BEGIN; cat all.tar; echo MH-END; } | mh_receive a.sh "$T/mark"'
+        [ "$status" = 0 ]
+    done
+    run grep -F 跑完 mark
+    [ "$status" = 1 ]
+}
+
+@test "篩選名稱打錯時不執行" {
+    remote_case <<'SH'
+echo 不該執行
+SH
+    cli "${remote[@]}" --hosts node1 --only node1,nod2 "$script"
+    [ "$status" = 2 ]
+    [ ! -e log/node1.log ]
 }
 
 monitor_run() {
