@@ -366,27 +366,40 @@ has() { [[ $output == *"$1"* ]]; }
 }
 
 @test "反向 SSH 要列出，一般 SSH 不列，也不寫出連到哪裡" {
-    n=100
-    while IFS= read -r line; do
+    local n=100 want line
+    while IFS='|' read -r want line; do
         process a "$n" ssh /usr/bin/ssh [1]
-        tr ' ' '\0' <<< "$line" | tr -d '\n' > "a/proc/$n/cmdline"
+        printf '%b' "${line//,/\\0}" > "a/proc/$n/cmdline"
+        scan a
+        if [ "$want" = 1 ]; then
+            [[ $output == *$'RUN\t反向 SSH\troot\tssh\t'* ]] || { echo "漏報 $line"; return 1; }
+        else
+            [[ $output != *'反向 SSH'* ]] || { echo "誤報 $line"; return 1; }
+        fi
+        [[ $output != *secret-host* ]]
+        rm -r "a/proc/$n"
         n=$((n+1))
     done <<'LINES'
-ssh -R 8080:localhost:80 secret-host
-ssh -fNR 8080:localhost:80 secret-host
-ssh -p 22 secret-host -R 1:localhost:2
-ssh -o RemoteForward=1:localhost:2 secret-host
-ssh -oremoteforward=1:localhost:2 secret-host
-ssh -w 0:0 secret-host
-ssh secret-host ls -R /tmp
-ssh -L 80:localhost:80 secret-host
-ssh -i -R secret-host
-ssh -J jump -l -w secret-host
-ssh -- secret-host -R
+1|ssh,-R,8080:localhost:80,secret-host
+1|ssh,-fNR,8080:localhost:80,secret-host
+1|ssh,-p,22,secret-host,-R,1:localhost:2
+1|ssh,-o,RemoteForward 8080 localhost:80,secret-host
+1|ssh,-o, RemoteForward=8080 localhost:80,secret-host
+1|ssh,-oremoteforward=8080 localhost:80,secret-host
+1|ssh,-w,0:0,secret-host
+0|ssh,secret-host,ls,-R,/tmp
+0|ssh,-L,80:localhost:80,secret-host
+0|ssh,-i,-R,secret-host
+0|ssh,-J,jump,-l,-w,secret-host
+0|ssh,--,secret-host,-R
 LINES
+}
+
+@test "同名的開發工具不算打洞程式" {
+    process a 30 node /usr/bin/node [1]
+    printf 'node\0/home/user-a/app/node_modules/.bin/nps\0build\0' > a/proc/30/cmdline
     scan a
-    [ "$(grep -c $'RUN\t反向 SSH\troot\tssh\t' <<< "$output")" = 6 ]
-    [[ $output != *secret-host* ]]
+    [[ $output != *$'RUN\t'* ]]
 }
 
 @test "遠端桌面分開列，不算例外" {
@@ -395,12 +408,15 @@ LINES
     echo 'installed teamviewer' > a/pkgs
     mkdir -p a/home/user-a
     printf x > a/home/user-a/AnyDesk
-    chmod 755 a/home/user-a/AnyDesk
+    printf x > a/home/user-a/RustDesk.AppImage
+    printf x > a/home/user-a/ToDesk.exe
+    chmod 755 a/home/user-a/*
     check --hosts host-a
     [ "$status" = 0 ]
     report=${output#*## 遠端桌面}
     report=${report%%'## 已允許'*}
-    [[ $report == *anydesk*rustdesk*teamviewer*AnyDesk* ]]
+    [[ $report == *anydesk*rustdesk*teamviewer* ]]
+    [[ $report == *AnyDesk* && $report == *RustDesk.AppImage* && $report == *ToDesk.exe* ]]
     report=${output#*## 執行中}
     [[ ${report%%'## 遠端桌面'*} != *desk* ]]
 }
