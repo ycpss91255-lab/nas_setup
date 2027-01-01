@@ -234,6 +234,8 @@ def check_config(auth):
             errors.append(f"action still matches trigger names (uplink down is mailed by lab-uplink): {conds}")
         if ("26", "0", "host-down", "lab-mail") not in tagged:
             errors.append("action does not cover the host down event tag")
+        if ("26", "0", "disk-full", "lab-mail") not in tagged:
+            errors.append("action does not cover the disk full event tag")
         if ("16", "11", "") not in conds:
             errors.append("action does not skip suppressed problems")
         if not act[0]["recovery_operations"]:

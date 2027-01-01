@@ -42,6 +42,9 @@ def fake_call(method, params, auth=None):
             return [{"triggerid": "83", "description": desc}]
     if method in ("template.get", "templategroup.get"):
         return [{"templateid": "10", "groupid": "1"}]
+    if method == "triggerprototype.get" and not os.environ.get("FAKE_NO_DISK"):
+        return [{"triggerid": "90", "tags": [{"tag": "scope", "value": "capacity"},
+                                             {"tag": "lab-mail", "value": "old"}]}]
     if method == "role.get":
         if "roleids" in params:
             return [{"roleid": params["roleids"][0], "rules": {"ui": [{"name": "monitoring.dashboard"}]}}]
