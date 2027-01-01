@@ -16,7 +16,8 @@ setup() {
     echo keep > "$T/remote/notes"
     printf 'host source\n' > "$T/hosts"
     printf 'a=team\n' > "$T/map"
-    printf '| 主機 |\n|---|\n| host |\n' > "$T/template"
+    printf '| 主機 | 完整名稱 |\n|---|---|\n| host | `host.example.org` |\n' > "$T/template"
+    echo 'host.example.org ssh-ed25519 AAAA' > "$T/known_hosts"
     cat > "$T/kit.conf" <<EOF
 SSID=Test
 CA=$CA
@@ -30,6 +31,7 @@ WIFI_CONFIG=kit.conf
 SSH_HOSTS=~/hosts
 SSH_TEMPLATE=template
 SSH_MAP=map
+SSH_KNOWN_HOSTS=known_hosts
 SSH_NAS=nas
 SSH_DEST=$T/nas
 SSH_GID_HOST=gid
@@ -42,7 +44,8 @@ echo "$*" >> "$T/calls"
 while [[ $1 != -- ]]; do shift; done
 case "$2" in
     source) echo simple_allow_groups=team ;;
-    gid) echo team:x:5201: ;;
+    source-b) echo simple_allow_groups=team-b ;;
+    gid) printf 'team:x:5201:\nteam-b:x:5202:\n' ;;
     nas) exec sh -c "$3" ;;
     *) exit 255 ;;
 esac
@@ -105,6 +108,32 @@ snapshot() {
     [[ $output == *未變更:a* && $output != *將更新* && $output != *"$T/remote/管理員用/SHA256SUMS"* ]]
     [ "$(snapshot)" = "$before" ]
     [ "$(stat -c '%i %y' "$T/out/管理員用/SHA256SUMS")" = "$out" ]
+}
+
+@test "各代號只發佈自己的主機公鑰，公鑰變更時預演只列出該代號更新" {
+    echo 'second source-b' >> "$T/hosts"
+    echo 'b=team-b' >> "$T/map"
+    echo '| second | `second.example.org` |' >> "$T/template"
+    echo 'second.example.org ssh-ed25519 BBBB' >> "$T/known_hosts"
+    guides
+    cmp <(head -n 1 "$T/known_hosts") "$T/nas/a/known_hosts"
+    cmp <(tail -n 1 "$T/known_hosts") "$T/nas/b/known_hosts"
+    before=$(snapshot)
+    sed -i 's/AAAA/CCCC/' "$T/known_hosts"
+    run guides --dry-run
+    [ "$status" -eq 0 ]
+    [[ $output == *將更新:a/known_hosts* && $output == *未變更:b/known_hosts* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "缺少 SSH_KNOWN_HOSTS 時在檢查設定停止，兩邊都不發佈" {
+    before=$(snapshot)
+    sed -i '/^SSH_KNOWN_HOSTS=/d' "$T/config"
+    run guides
+    [ "$status" -ne 0 ]
+    [[ $output == *檢查設定失敗*缺少欄位:SSH_KNOWN_HOSTS* ]]
+    ! [ -e "$T/calls" ] || false
+    [ "$(snapshot)" = "$before" ]
 }
 
 @test "Wi-Fi 建置失敗不發佈" {
@@ -206,9 +235,9 @@ snapshot() {
     ! getfacl -cn "$T/nas/a/README.md" | grep -q 5300 || false
 }
 
-@test "只有擁有者不同時預演列出更新，正式發佈修復資料夾和三份檔案" {
+@test "只有擁有者不同時預演列出更新，正式發佈修復資料夾和四份檔案" {
     guides
-    for path in "$T/nas/a" "$T/nas/a/"{README.md,README.pdf,user-ssh-key.sh}; do
+    for path in "$T/nas/a" "$T/nas/a/"{README.md,README.pdf,known_hosts,user-ssh-key.sh}; do
         chown nobody "$path"
         run guides --dry-run
         [ "$status" -eq 0 ]
