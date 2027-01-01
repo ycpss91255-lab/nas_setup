@@ -51,6 +51,14 @@ run_diff() {
     done < flags
 }
 
+@test "只改判斷腳本時啟用所有測試" {
+    run_diff test/ci-changed.sh
+    [ "$status" -eq 0 ]
+    while read -r name entry; do
+        grep -Fx "$name=true" results
+    done < flags
+}
+
 @test "缺少任一入口測試檔時失敗並指出檔名" {
     while read -r name entry; do
         rm "$entry"
