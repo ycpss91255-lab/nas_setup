@@ -75,10 +75,10 @@ run_diff() {
     done < flags
 }
 
-@test "ci-rollup 依賴所有其他 job" {
+@test "ci-rollup 依賴 probe 以外的所有 job" {
     awk '/^jobs:$/ { jobs = 1; next }
          jobs && /^[^ ]/ { exit }
-         jobs && /^  [[:alnum:]_-]+:$/ && $1 != "ci-rollup:" { sub(/:$/, ""); print $1 }
+         jobs && /^  [[:alnum:]_-]+:$/ && $1 != "ci-rollup:" && $1 != "probe:" { sub(/:$/, ""); print $1 }
     ' "$workflow" > jobs
     grep -Fx changes jobs
     awk '/^  ci-rollup:$/ { rollup = 1; next }
@@ -88,6 +88,8 @@ run_diff() {
     while read -r job; do
         grep -Fx "$job" needs
     done < jobs
+    run grep -Fx probe needs
+    [ "$status" -eq 1 ]
 }
 
 @test "修改 tools 時啟用 dns" {
@@ -112,10 +114,11 @@ job() {
     diff defined used
 }
 
-@test "只有 macOS、Windows 的測試要等 changes,其他工作直接開始" {
+@test "只有 macOS、Windows 的測試要等 changes、harness 要等 plan,其他工作直接開始" {
     for name in $(awk '/^jobs:/ { jobs = 1; next } jobs && /^  [a-z-]+:$/ { gsub(/[ :]/, ""); print }' "$workflow"); do
         case "$name" in
             radius-macos|radius-windows) job "$name" | grep -qx '    needs: changes' ;;
+            harness) job "$name" | grep -qx '    needs: plan' ;;
             ci-rollup) ;;
             *) [ "$(job "$name" | grep -c '^    needs:')" -eq 0 ] ;;
         esac
@@ -176,6 +179,33 @@ rollup() {
     done
 }
 
+@test "ci-rollup 在 harness 任何一份失敗、取消或略過，或 plan 沒成功時都失敗" {
+    extract_run '  ci-rollup:' > rollup.sh
+    for name in harness plan; do
+        for result in failure cancelled skipped; do
+            rollup "{\"monitor\":{\"result\":\"success\"},\"$name\":{\"result\":\"$result\"}}"
+            [ "$status" -ne 0 ]
+            [[ "$output" == *"::error::$name: $result"* ]]
+        done
+    done
+}
+
+@test "harness 的每一份只跑 plan 分給它的測試檔，主機和映像也由 plan 決定" {
+    job harness > job
+    grep -Fx '      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}' job
+    grep -Fx '    runs-on: ${{ matrix.runner }}' job
+    grep -Fx '    container: ${{ matrix.image }}' job
+    grep -Fx '        run: bash test/run.sh ${{ matrix.files }}' job
+    grep -Fx '      fail-fast: false' job
+}
+
+@test "外部 PR 和切換成 github 時不用自己的主機" {
+    job probe | grep -Fx "    if: vars.HARNESS_RUNNER != 'github' && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository)"
+    grep -c 'x86-cpu' "$workflow" > count
+    [ "$(cat count)" -eq 1 ]
+    job probe | grep -Fx '    runs-on: x86-cpu-1'
+}
+
 @test "syslog-watch、login-watch 由 services 執行，不進 harness" {
     for name in syslog-watch login-watch; do
         grep -F -- "-path ./$name " /repo/test/run.sh
@@ -183,11 +213,11 @@ rollup() {
 }
 
 @test "PR 只跑 Ubuntu 26.04，合併隊伍跑 26.04、24.04、22.04，不必等 changes" {
-    for name in harness onboard; do
-        job "$name" > job
-        grep -Fx "        ubuntu: \${{ fromJSON(github.event_name == 'merge_group' && '[\"26.04\",\"24.04\",\"22.04\"]' || '[\"26.04\"]') }}" job
-        grep -F '          UBUNTU: ${{ matrix.ubuntu }}' job
-    done
+    job plan | grep -Fx "      VERSIONS: \${{ github.event_name == 'merge_group' && '[\"26.04\",\"24.04\",\"22.04\"]' || '[\"26.04\"]' }}"
+    job harness | grep -Fx '          UBUNTU: ${{ matrix.ubuntu }}'
+    job onboard > job
+    grep -Fx "        ubuntu: \${{ fromJSON(github.event_name == 'merge_group' && '[\"26.04\",\"24.04\",\"22.04\"]' || '[\"26.04\"]') }}" job
+    grep -F '          UBUNTU: ${{ matrix.ubuntu }}' job
 }
 
 @test "jump、gateway 在合併隊伍多跑一次 24.04" {

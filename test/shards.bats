@@ -1,0 +1,97 @@
+#!/usr/bin/env bats
+
+setup() {
+    TMP="$(mktemp -d)"
+    bash /repo/test/run.sh --list > "$TMP/files"
+}
+
+teardown() { rm -rf "$TMP"; }
+
+plan() {
+    python3 -I /repo/test/shards.py plan "$@" > "$TMP/matrix"
+}
+
+check() {
+    run python3 -I /repo/test/shards.py check "$1" "$2"
+    echo "$output"
+}
+
+edit() {
+    python3 -I - "$TMP/matrix" "$1" <<'PY'
+import json, sys
+path, code = sys.argv[1:]
+m = json.load(open(path))
+exec(code)
+json.dump(m, open(path, "w"))
+PY
+}
+
+@test "run.sh --list 列出所有測試檔，和實際執行的相同" {
+    mkdir "$TMP/bin"
+    printf '#!/bin/bash\nprintf "%%s\\n" "$@" >> "%s/args"\n' "$TMP" > "$TMP/bin/docker"
+    chmod +x "$TMP/bin/docker"
+    PATH="$TMP/bin:$PATH" bash /repo/test/run.sh
+    grep '\.bats$' "$TMP/args" > "$TMP/ran"
+    [ -s "$TMP/files" ]
+    diff "$TMP/files" "$TMP/ran"
+}
+
+@test "拆份:每個版本的每個測試檔剛好各跑一次，兩種主機都一樣" {
+    local host
+    for host in cluster github; do
+        plan "$host" '["26.04","24.04","22.04"]'
+        check "$TMP/matrix" '["26.04","24.04","22.04"]'
+        [ "$status" -eq 0 ]
+        for v in 26.04 24.04 22.04; do
+            python3 -I -c 'import json,sys
+for e in json.load(open(sys.argv[1]))["include"]:
+    if e["ubuntu"] == sys.argv[2]: print("\n".join(e["files"].split()))' "$TMP/matrix" "$v" | sort > "$TMP/got"
+            sort "$TMP/files" | diff - "$TMP/got"
+        done
+    done
+}
+
+@test "拆份檢查:漏掉一個測試檔時失敗並指出檔名" {
+    plan cluster '["26.04"]'
+    edit 'f = m["include"][0]["files"].split(); m["include"][0]["files"] = " ".join(f[1:]); open(path + ".name", "w").write(f[0])'
+    check "$TMP/matrix" '["26.04"]'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"::error::"*"$(cat "$TMP/matrix.name")"* ]]
+}
+
+@test "拆份檢查:同一個測試檔跑兩次時失敗並指出檔名" {
+    plan cluster '["26.04"]'
+    edit 'f = m["include"][0]["files"].split()[0]; m["include"][1]["files"] += " " + f; open(path + ".name", "w").write(f)'
+    check "$TMP/matrix" '["26.04"]'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"::error::"*"$(cat "$TMP/matrix.name")"* ]]
+}
+
+@test "拆份檢查:少一份、少一個版本、完全沒有內容時都失敗" {
+    plan cluster '["26.04"]'
+    edit 'del m["include"][0]'
+    check "$TMP/matrix" '["26.04"]'
+    [ "$status" -ne 0 ]
+    plan cluster '["26.04","24.04"]'
+    edit 'm["include"] = m["include"][:-1]'
+    check "$TMP/matrix" '["26.04","24.04"]'
+    [ "$status" -ne 0 ]
+    plan cluster '["26.04"]'
+    check "$TMP/matrix" '["26.04","24.04"]'
+    [ "$status" -ne 0 ]
+    echo '{"include":[]}' > "$TMP/matrix"
+    check "$TMP/matrix" '["26.04"]'
+    [ "$status" -ne 0 ]
+}
+
+@test "拆份:GitHub 主機的每一份都不用容器" {
+    plan github '["26.04"]'
+    run grep -c x86-cpu "$TMP/matrix"
+    [ "$output" = 0 ]
+    edit 'assert all(e["runner"] == "ubuntu-latest" and e["image"] == "" for e in m["include"])'
+}
+
+@test "拆份:主機種類不認得時失敗" {
+    run python3 -I /repo/test/shards.py plan other '["26.04"]'
+    [ "$status" -ne 0 ]
+}
