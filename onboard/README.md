@@ -23,6 +23,7 @@
   - [機器類別](#機器類別)
 - [維護](#維護)
   - [升級 Docker](#升級-docker-engine)
+  - [升級 Ubuntu 版本](#升級-ubuntu-版本)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
@@ -577,6 +578,76 @@ Pin-Priority: 700
 ```
 
 Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源會移除 `nvidia-jetpack`。
+
+### 升級 Ubuntu 版本
+
+[release-upgrade.sh](release-upgrade.sh) 把主機升到下一個 Ubuntu LTS。腳本不會自己重開機，要重開時由管理者執行。整個流程在目標主機的 repo 根目錄用管理帳號操作。
+
+- 升級會中斷服務，先確認沒有人登入，也沒有使用者的容器在跑。
+- 主機下線超過 3 分鐘，監控會寄一封 `Host down`，恢復時再寄一封 `Host up`。
+- 更新到新核心後，Ubuntu 的升級工具要求先重開一次。升級完再重開一次。
+
+1. 備份並更新目前的版本。備份在 `/var/lib/onboard/release-upgrade/`，含密碼與主機金鑰，要複製到 NAS 的私密備份區。備份超過 24 小時要重新備份。下次再升級前先執行 `sudo bash onboard/release-upgrade.sh backup --force` 更新基準。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh backup
+   sudo bash onboard/release-upgrade.sh update
+   ```
+
+2. 顯示需要重開機時，先檢查再重開。有任何 `NG` 就不要重開。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh precheck --stage update && sudo reboot
+   ```
+
+3. 檢查並開始升級。升級在 systemd 服務裡執行，SSH 斷線不受影響。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh check
+   sudo bash onboard/release-upgrade.sh start
+   ```
+
+4. 升級中途 `sudo` 會暫時不能用，SSH 也可能有幾分鐘連不上，都會自己恢復。用管理帳號查進度，等服務不再是 `active` 後再執行 `status`。
+
+   ```bash
+   systemctl is-active onboard-release-upgrade
+   ```
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh status
+   ```
+
+   `status` 回傳 `3` 表示仍在執行。回傳 `1` 時不要重開機，也不要執行 `finish`，先查看 `/var/lib/onboard/release-upgrade/upgrade.log` 和 `/var/log/dist-upgrade/`。
+
+5. 只有 `status` 回傳 `0` 才執行 `finish`。升級工具會停用第三方來源，`finish` 只恢復 Docker 來源，其他來源要自行恢復。先在等號後填入 LDAP 帳號，檢查通過才重開機。
+
+   ```bash
+   LDAP_ACCOUNT=
+   sudo bash onboard/release-upgrade.sh finish &&
+   sudo bash onboard/release-upgrade.sh precheck --ldap-user "$LDAP_ACCOUNT" && sudo reboot
+   ```
+
+6. 重開後驗證，通過才清掉舊套件。最後再跑一次[驗證](#驗證)。
+
+   ```bash
+   sudo bash onboard/release-upgrade.sh postcheck
+   sudo bash onboard/release-upgrade.sh cleanup
+   ```
+
+改過的設定檔一律保留，新版的預設檔存成 `*.dpkg-dist` 或 `*.ucf-dist`，`finish` 會列出來。升級工具不會移除過時套件，避免 Docker 這類第三方套件被刪，清理由 `cleanup` 負責。
+
+重開後連不回來時，到現場接螢幕和鍵盤。依情況處理
+
+- 系統開不起來：GRUB 選單預設隱藏，開機失敗後再開一次，選單會停 30 秒。從 `Advanced options` 選舊核心，再查 `journalctl -b -1`。
+- 系統開得起來但沒有網路：用管理帳號在主控台登入，先查 `ip -br link` 和 `nmcli device`。這時 GRUB 不會顯示選單，要換舊核心得先在 `/etc/default/grub` 調高 `GRUB_TIMEOUT`、把 `GRUB_TIMEOUT_STYLE` 改成 `menu`，執行 `sudo update-grub` 再重開。
+
+升級失敗又決定不再升級時，`finish` 不會執行，要手動還原暫時設定。
+
+```bash
+sudo rm -f /etc/update-manager/release-upgrades.d/99-onboard.cfg /etc/apt/apt.conf.d/99zzz-onboard-release-upgrade
+sudo systemctl unmask --runtime apt-daily.timer apt-daily-upgrade.timer
+sudo systemctl start apt-daily.timer apt-daily-upgrade.timer
+```
 
 ### 管理帳號的維護
 
