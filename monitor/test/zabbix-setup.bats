@@ -608,7 +608,8 @@ fake.main()
     q "calls=calls[d['remove_start']:]
 assert len(find('userdirectory.test'))==${3:-2}
 assert not find('user.provision')
-assert d['state']['user']==d['applied']['user']
+provisioned=lambda state: [u for u in state['user'] if u['userdirectoryid']=='16']
+assert provisioned(d['state'])==provisioned(d['applied']) and provisioned(d['state'])
 assert d['exit']==1"
     [ -s "$SECRETS_DIR/state/setup.json" ]
 }

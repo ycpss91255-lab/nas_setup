@@ -765,7 +765,8 @@ def run():
             and found[0].get("bind_dn") != BIND_DN):
         die("LDAP bind_dn differs. The API cannot read the old bind password and remove cannot restore it. "
             "Set the existing bind_dn to the configured value or rename the directory first.")
-    if found and found[0]["userdirectoryid"] not in state.data["before"].get("userdirectory", {}):
+    if (found and found[0]["userdirectoryid"] not in state.data["created"].get("userdirectory", [])
+            and found[0]["userdirectoryid"] not in state.data["before"].get("userdirectory", {})):
         if found[0].get("provision_status") == "0":
             if any(u["userdirectoryid"] == found[0]["userdirectoryid"] for u in
                    call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)):
