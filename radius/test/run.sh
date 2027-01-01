@@ -37,7 +37,10 @@ if ! docker image inspect "$LOCK_IMAGE" >/dev/null 2>&1; then
     docker tag "${LOCK_IMAGE%:*}@$LOCK_DIGEST" "$LOCK_IMAGE"
     PULLED=1
 fi
-check "本機的 FreeRADIUS 映像檔和 images.lock 一致" "$LOCK_ID" "$(docker image inspect -f '{{.Id}}' "$LOCK_IMAGE")"
+source ../../tools/images-common.sh
+docker save "$LOCK_IMAGE" > "$WORK/image.tar"
+check "本機的 FreeRADIUS 映像檔和 images.lock 一致" "$LOCK_ID" "$(tar_image_id "$WORK/image.tar")"
+rm -f "$WORK/image.tar"
 mkdir -p "$WORK/client" "$WORK/other"
 cp -r ../conf "$WORK/conf"
 bash ../make-certs.sh --out "$WORK/certs" >/dev/null
@@ -48,6 +51,7 @@ check "換發沿用原本的伺服器名稱" yes "$([[ "$RENEWED" == *radius.wif
 mkdir "$WORK/conf/certs"
 cp "$WORK/certs/ca.pem" "$WORK/certs/server.pem" "$WORK/certs/server.key" "$WORK/conf/certs/"
 bash ../../ldap/make-ldap-ca.sh --out "$WORK/ldap-ca" --dns ldap >/dev/null
+check "憑證私鑰屬於執行者、權限 600" "$(id -u):$(id -g) 600 $(id -u):$(id -g) 600" "$(stat -c '%u:%g %a' "$WORK/certs/server.key" "$WORK/ldap-ca/server.key" 2>&1 | tr '\n' ' ' | sed 's/ $//')"
 bash ../../ldap/make-ldap-ca.sh --out "$WORK/ldap-other" --dns ldap >/dev/null
 mkdir "$WORK/ldap-certs"
 cp "$WORK/ldap-ca/server.pem" "$WORK/ldap-ca/server.key" "$WORK/ldap-certs/"
@@ -55,6 +59,8 @@ cp "$WORK/ldap-ca/ca.pem" "$WORK/conf/certs/ldap-ca.pem"
 mkdir "$WORK/conf/secrets"
 printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
 printf '%s\r\n' "$RADIUS_SECRET" > "$WORK/conf/secrets/radius_secret"
+printf '\357\273\277MAC,名稱,使用者,類別\r\n02-00-00-00-00-01,eapol_test,,\r\n02-00-00-00-00-77,unknown-test,,\r\n02-00-00-00-00-B1,"測試, ""筆電""\r\n第二行",quoted,個人裝置\r\n02-00-00-00-00-B2,listed-no-user,,\r\n' > "$WORK/conf/wifi-macs.csv"
+printf 'WIFI_MAC_MODE=enforce\n' > "$WORK/conf/wifi-mode.conf"
 chmod 700 "$WORK/conf/secrets"
 chmod 600 "$WORK/conf/secrets/"*
 cp "$WORK/other/ca.pem" "$WORK/client/other.pem"
@@ -163,30 +169,41 @@ local_time() {
 check "syslog:時間是台北時間" yes "$(local_time)"
 pri() { syslog_count "$1" >/dev/null; syslog_log | grep -F -- "$1" | cut -c1-4 | sort -u | tr '\n' ' '; }
 check "syslog:成功是 info、失敗是 notice" "<86> <85> " "$(pri 'Login OK: [member]')$(pri 'Login incorrect: [outsider]')"
-check "syslog:同一台裝置連續失敗超過 5 次，送一筆 err" "<83> " "$(pri 'repeated login failures from device: cli ')"
+check "syslog:同一台裝置連續失敗超過 5 次，送一筆 err" "<83> " "$(pri 'Wi-Fi login failures: device ')"
 for _ in 1 2 3 4 5; do wifi outsider >/dev/null || true; done
-check "syslog:同一帳號連續失敗第 6 次，送一筆 err" "<83> " "$(pri 'wifi-radius: repeated login failures: [outsider] count=6 within 10m (client ')"
+check "syslog:同一帳號連續失敗第 6 次，送一筆 err" "<83> " "$(pri 'wifi-radius: Wi-Fi login failures: account outsider failed 6 times in 10 min (AP ')"
 wifi outsider >/dev/null || true
 sleep 2
-check "syslog:之後的失敗不再送 err" 1 "$(syslog_log | grep -cF 'repeated login failures: [outsider]')"
+check "syslog:之後的失敗不再送 err" 1 "$(syslog_log | grep -cF 'Wi-Fi login failures: account outsider')"
 wifi member >/dev/null || true
 for _ in 1 2 3 4 5; do wifi wrong-password >/dev/null || true; done
 wifi member >/dev/null || true
 wifi wrong-password >/dev/null || true
 sleep 2
-check "syslog:成功登入後重新計算，不送 err" 0 "$(syslog_log | grep -cF 'repeated login failures: [member]' || true)"
+check "syslog:成功登入後重新計算，不送 err" 0 "$(syslog_log | grep -cF 'Wi-Fi login failures: account member' || true)"
 check "EAP-TTLS:不存在的帳號連續 7 次都是 FAILURE" "FAILURE FAILURE FAILURE FAILURE FAILURE FAILURE FAILURE " "$(for _ in 1 2 3 4 5 6 7; do wifi_from unknown 02:00:00:00:00:77; done | tr '\n' ' ')"
-syslog_count 'cli 02-00-00-00-00-77 count=6 within 10m (client ' >/dev/null
+syslog_count 'Wi-Fi login failures: device 02-00-00-00-00-77 failed 6 times in 10 min, last account nobody (AP ' >/dev/null
 sleep 2
 unknown_log="$(syslog_log)"
 check "syslog:不存在的帳號用 EAP-TTLS 連續失敗 7 次，每次都記一筆(含裝置 MAC)" 7 "$(grep -F 'wifi-radius: Login incorrect: [nobody] (client ' <<<"$unknown_log" | grep -cF 'cli 02-00-00-00-00-77)'; true)"
-check "syslog:不存在的帳號連續失敗 7 次，送一筆裝置的 err" "<83> " "$(grep -F 'wifi-radius: repeated login failures from device: cli 02-00-00-00-00-77 count=6 within 10m (client ' <<<"$unknown_log" | grep -F 'last [nobody])' | cut -c1-4 | sort -u | tr '\n' ' ')"
-check "syslog:同一份紀錄裡裝置的 err 只有一筆、沒有帳號的 err" "1 0" "$(grep -cF 'repeated login failures from device: cli 02-00-00-00-00-77' <<<"$unknown_log"; true) $(grep -cF 'repeated login failures: [nobody]' <<<"$unknown_log"; true)"
+check "syslog:不存在的帳號連續失敗 7 次，送一筆裝置的 err" "<83> " "$(grep -F 'wifi-radius: Wi-Fi login failures: device 02-00-00-00-00-77 failed 6 times in 10 min, last account nobody (AP ' <<<"$unknown_log" | cut -c1-4 | sort -u | tr '\n' ' ')"
+check "syslog:同一份紀錄裡裝置的 err 只有一筆、沒有帳號的 err" "1 0" "$(grep -cF 'Wi-Fi login failures: device 02-00-00-00-00-77' <<<"$unknown_log"; true) $(grep -cF 'Wi-Fi login failures: account nobody' <<<"$unknown_log"; true)"
+check "MAC 白名單:不在名單的裝置，帳密正確也拒絕" FAILURE "$(wifi_from member 02:00:00:00:00:e1)"
+check "MAC 白名單:MAC 用小寫冒號送來也認得" SUCCESS "$(wifi_from member 02:00:00:00:00:01)"
+check "syslog:不在名單的拒絕記一筆 notice" "<85> " "$(pri 'Login rejected, device not in Wi-Fi allowlist: [anonymous] (client wifi_ap cli 02-00-00-00-00-E1)')"
+check "syslog:不在名單的拒絕只有一筆、沒有帳密失敗" "1 0" "$(syslog_log | grep -cF 'cli 02-00-00-00-00-E1'; true) $(syslog_log | grep -F 'cli 02-00-00-00-00-E1' | grep -cF 'Login incorrect'; true)"
+check "MAC 白名單:名單上記錄的使用者是別人，其他有效帳號也能連(只看 MAC)" SUCCESS "$(wifi_from member 02:00:00:00:00:b1)"
+check "MAC 白名單:沒記錄使用者的 MAC,有效帳號能連" SUCCESS "$(wifi_from member 02:00:00:00:00:b2)"
+check "MAC 白名單:名單上的 MAC,密碼錯誤仍拒絕" FAILURE "$(wifi_from wrong-password 02:00:00:00:00:b1)"
+check "MAC 白名單:名單上的 MAC,不在 Wi-Fi 群組仍拒絕" FAILURE "$(wifi_from outsider 02:00:00:00:00:b2)"
+check "MAC 白名單:不在名單的 MAC,帳密正確也拒絕(CSV 含跨行名稱)" FAILURE "$(wifi_from member 02:00:00:00:00:e3)"
+check "syslog:沒有「綁別的帳號」的紀錄" 0 "$(syslog_log | grep -cF 'bound to another user'; true)"
+check "容器紀錄:不在名單的拒絕寫明原因" yes "$(grep -q 'device not in Wi-Fi allowlist.*cli 02-00-00-00-00-E1' <<<"$(docker logs "$RADIUS" 2>&1)" && echo yes || echo no)"
 check "沒有開測試用的 18120 埠" "" "$(udp_ports | grep -i 46C8 || true)"
 check "計數放在有大小限制的 tmpfs" "tmpfs root:freerad 770 yes" "$(docker exec "$RADIUS" sh -c 'printf "%s %s " "$(stat -f -c %T /run/wifi-radius)" "$(stat -c "%U:%G %a" /run/wifi-radius)"; grep " /run/wifi-radius " /proc/mounts | grep -q "size=8192k.*nr_inodes=2048" && echo yes || echo no')"
 docker exec "$RADIUS" sh -c 'cd /run/wifi-radius && i=0; while [ $i -lt 2100 ]; do true 2>/dev/null > "d-fill-$i" || break; i=$((i + 1)); done' 2>/dev/null || true
 for _ in 1 2 3 4 5 6; do wifi quoted-wrong >/dev/null || true; done
-check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: repeated login failures: [quoted] count=6 within 10m (client ')"
+check "計數檔塞滿時，存在的帳號仍會送 err" 1 "$(syslog_count 'wifi-radius: Wi-Fi login failures: account quoted failed 6 times in 10 min (AP ')"
 proc() { docker exec "$RADIUS" awk -v key="$1:" '$1 == key {print $2}' /proc/1/status; }
 check "服務用一般使用者執行" 101 "$(proc Uid)"
 check "服務不能再取得其他權限" 1 "$(proc NoNewPrivs)"
@@ -229,4 +246,14 @@ printf '%s\n' "$READER_PW" > "$WORK/conf/secrets/ldap_bind_pw"
 dc stop syslog >/dev/null 2>&1
 start_radius
 check "EAP-TTLS:恢復後可以登入(NAS syslog 停止時也可以)" SUCCESS "$(wifi member)"
+dc start syslog >/dev/null 2>&1
+printf 'WIFI_MAC_MODE=report\n' > "$WORK/conf/wifi-mode.conf"
+start_radius
+check "MAC 白名單 report 模式:不在名單也放行" SUCCESS "$(wifi_from member 02:00:00:00:00:e2)"
+check "syslog:report 模式記一筆 notice" "<85> " "$(pri 'Device not in Wi-Fi allowlist (report only, allowed): [anonymous] (client wifi_ap cli 02-00-00-00-00-E2)')"
+check "MAC 白名單 report 模式:帳密錯誤仍拒絕" FAILURE "$(wifi_from wrong-password 02:00:00:00:00:e2)"
+printf 'MAC,名稱,使用者,類別\nDEFAULT,x,,\n' > "$WORK/conf/wifi-macs.csv"
+up --force-recreate radius
+sleep 3
+check "白名單格式錯誤時容器停下並說明" yes "$(grep -q '第 2 行' <<<"$(docker logs "$(dc ps -aq radius)" 2>&1)" && echo yes || echo no)"
 exit "$FAILED"

@@ -7,11 +7,14 @@
 - [設計](#設計)
 - [設定檔](#設定檔)
 - [使用](#使用)
+- [公司端 SSH 切換](#公司端-ssh-切換)
+  - [從公司連進實驗室](#從公司連進實驗室)
 - [從手動安裝接手](#從手動安裝接手)
 - [還原](#還原)
 - [檢查](#檢查)
 - [安裝的檔案](#安裝的檔案)
 - [NAS 與節點](#nas-與節點)
+- [mDNS](#mdns)
 - [已知限制](#已知限制)
 - [測試](#測試)
 
@@ -23,7 +26,7 @@
 |---|---|---|
 | `inet lab_egress` | 開機,NetworkManager 之前 | 從 `UPLINK_IF`、`CORP_IF` 進來的轉送只放行已建立的連線;其他只看「要從 `CORP_IF` 出去」的封包:回應方向放行;舊網段拒絕;`corp_static`(`CORP_NETS`)與 `corp_dyn` 放行;其他 TCP 回 reset,其他回 admin-prohibited。`output` 另外放行 DHCP、廣播/多播、ICMPv6。只用 `CORP_IF` 這個名稱,不依賴其他網卡 |
 | `inet lab_split` | `lab-split.service`、網卡換名時 | 只看從實驗室網卡進來的轉送:已建立的連線、實驗室內互轉放行;IPv6、舊網段拒絕;往 `CORP_IF` 只放行 `corp_static` 或有 `MARK` 的封包;往 `UPLINK_IF` 放行;其他拒絕 |
-| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 與 `UPLINK_IF` 都只收已建立的連線與 DHCP 回覆，其他新連線(含 SSH)一律丟掉;兩邊都只支援 IPv4,ICMPv6 鄰居探索與 DHCPv6 也會被丟掉;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
+| `inet lab_guard` | 開機 | 入站防護:`CORP_IF` 與 `UPLINK_IF` 都只收已建立的連線與 DHCP 回覆，其他新連線(含 SSH)一律丟掉。例外見[公司端 SSH 切換](#公司端-ssh-切換);兩邊都只支援 IPv4,ICMPv6 鄰居探索與 DHCPv6 也會被丟掉;所有非 lo 介面的 udp 67 入站丟掉(跳板機不能在實驗室發 DHCP) |
 
 - `lab-egress.service` 失敗時(例如規則檔壞掉)由 `OnFailure=` 啟動 `lab-egress-failsafe.service`:載入最小的 `inet lab_failsafe`,所有往 `CORP_IF` 的轉送與本機封包都丟掉(只放行 DHCP);連這個都載入失敗就把 `CORP_IF` 關掉。這時公司網段也連不到，修好後重跑 `here`:會停掉備援 unit、刪掉 `lab_failsafe`,之後 `lab_egress` 再失敗時備援仍會觸發。
 - `lab_egress` 是底層保護:上行斷線時預設路由退回公司側,封包到 `CORP_IF` 就被拒絕。`lab_split` 是第二層:只有它、沒有 `lab_egress` 時,沒有 mark 的非公司封包照樣被拒絕。
@@ -32,7 +35,8 @@
 - `corp_dyn` 的目的地在 prerouting(從 `CORP_IF`、`UPLINK_IF` 進來的不打)與 output 打上 `MARK`,policy routing(`fwmark MARK → table TABLE`,table 裡 `default via CORP_GW dev CORP_IF`)讓它走公司側;跳板機自己的這類封包在公司側做 masquerade。
 - 路由:上行連線改成預設路由(`UPLINK_METRIC`,比公司側 DHCP 的小)、DNS 用 `UPLINK_DNS`、`dns-search ~.`;Wi-Fi 上行會關閉省電。公司側的靜態路由、table 與規則寫在 netplan(`CORP_IF` 由 netplan 產生 NM 設定),搜尋網域 `~CORP_DOMAIN` 讓 resolved 只把公司網域交給公司 DNS。
 - DNS 優先順序:NM 會替有預設路由的連線自動加上 `~.`,公司側也有 DHCP 預設路由(metric 較大),所以兩邊都會變成預設 DNS。公司側用 netplan passthrough 設 `ipv4.dns-priority`(`CORP_DNS_PRIORITY`),上行設 `UPLINK_DNS_PRIORITY`,數字小的上行拿到 `~.`。不要用負數:負數會讓公司側的 `~CORP_DOMAIN` 被蓋掉。
-- 依來源選路由:設了 `CORP_ADDR` 時，netplan 多一條 `table SRC_TABLE` 的 `default via CORP_GW`,以及 `from CORP_ADDR → SRC_TABLE`(priority `SRC_PRIORITY`)。來源位址是 `CORP_ADDR` 的封包固定經 `CORP_IF` 送出;沒有綁定來源的流量與實驗室轉送仍走上行，fail-closed 不變。netplan 改完用 `netplan generate`、`nmcli connection reload`、`nmcli device reapply <CORP_IF>` 套用，網卡不會斷線(`reapply` 失敗才改用 `connection up`)。
+- 公司側使用 DHCP 時，設 `CORP_ADDR=auto`。即使對方不在 `CORP_NETS`，本機以公司側位址回覆 ping 或 SSH 時也會經 `CORP_IF` 送出。一般未綁定來源的流量與實驗室轉送沿用原本的分流規則，無須擴大 `CORP_NETS`。
+- 固定 IPv4 和 `auto` 都由 netplan 在 `SRC_TABLE` 加入 `default via CORP_GW`。固定 IPv4 的來源規則也由 netplan 管理。`auto` 則由 `here` 立即執行一次 dispatcher，之後每逢 `CORP_IF` 的 `up` 或 `dhcp4-change`，讀取第一個 scope global IPv4，以 `SRC_PRIORITY` 更新 `from <目前位址> lookup SRC_TABLE`。`down` 時刪除規則。`check` 會核對目前位址、優先順序和路由表，沒有位址也會報錯。
 - `MARK` 在 nft 用十六進位,netplan 用十進位,都由同一個鍵算出。
 - 不要 enable `nftables.service`:它的 `/etc/nftables.conf` 通常第一行是 `flush ruleset`。
 
@@ -64,13 +68,13 @@ cp jump/split-routing.conf.example jump/split-routing.conf
 | `UPLINK_DNS_PRIORITY`、`CORP_DNS_PRIORITY` | 上行、公司側連線的 `ipv4.dns-priority`(數字小的拿到 `~.`,要正數) | `50`、`200` |
 | `DNS_WAIT` | 套用後最多等幾秒讓 DNS 預設路由移到上行 | `15` |
 | `MARK`、`TABLE` | policy routing 的 fwmark(小寫十六進位)與路由表編號(1–252) | `0x10000000`、`216` |
-| `CORP_ADDR` | 跳板機公司側網卡的**固定 IP**(要先在公司那一側固定下來);來源是這個位址的封包固定經公司側送出,`none` = 不加 | `none` |
-| `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，不能和 `TABLE` 相同 | `217`、`215` |
+| `CORP_ADDR` | `none` 停用來源路由，`auto` 追蹤公司側 DHCP 位址，也可填固定 IPv4 | `none` |
+| `SRC_TABLE`、`SRC_PRIORITY` | 上面那條來源規則用的路由表與優先順序，請保留給這條規則專用，兩者都不能和 `TABLE` 相同 | `217`、`215` |
 | `ADMIN_USER` | 管理帳號;有值時安裝 sshd drop-in `50-<帳號>.conf`(見[使用](#使用)),`none` = 不安裝 | `none` |
 | `ROLLBACK_MIN` | 自動還原的分鐘數 | `10` |
 | `SETTLE_SEC` | 重新連線後等幾秒再檢查 | `3` |
 
-公司那一側連入跳板機的選項已經移除：設定檔裡還有 `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS`、`GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` 時會直接停止，刪掉這幾行再執行。以前開過公司端登入的跳板機，另外確認 `/etc/ssh/sshd_config.d/` 沒有其他檔案還留著公司來源的 `Match` 區塊(例如換過 `ADMIN_USER`,舊的 `50-<帳號>.conf` 不會被覆寫)。
+分流設定檔中控制公司端登入的舊選項已經移除：設定檔裡還有 `CORP_SSH_SRC`、`CORP_LOGIN_GROUPS`、`CORP_LOGIN_HOSTS`、`GUARD_TCP_PORTS`、`GUARD_UDP_PORTS` 時會直接停止，刪掉這幾行再執行。以前開過公司端登入的跳板機，另外確認 `/etc/ssh/sshd_config.d/` 沒有其他檔案還留著公司來源的 `Match` 區塊(例如換過 `ADMIN_USER`,舊的 `50-<帳號>.conf` 不會被覆寫)。
 
 ## 使用
 
@@ -93,8 +97,8 @@ sudo bash jump/split-routing.sh here --config jump/split-routing.conf
 
 8. `ADMIN_USER` 有值時，安裝 `/etc/ssh/sshd_config.d/50-<帳號>.conf`,內容如下:
    - 管理帳號只能用 key,不接受密碼或鍵盤互動登入。
-   - 所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司那一側不能登入跳板機，也不能經跳板機進實驗室。
-   - 所有帳號(含管理帳號)都不能用 sshd 內建的轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`AllowAgentForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以經跳板機的 `ssh -J`、`-W`、`-L`、`-D`、`-R`、`-A`、`-X` 都不能用。實驗室主機在實驗室網路裡直接連。這只關掉 SSH 協定層的轉送；能登入跳板機 shell 的帳號，仍可以在 shell 裡自己再連線。
+   - 預設所有帳號(含管理帳號)只接受 `LAB_NET` 來的連線，其他來源拒絕。公司端例外見[公司端 SSH 切換](#公司端-ssh-切換)。
+   - 預設所有帳號(含管理帳號)都不能用 sshd 內建的轉送:`AllowTcpForwarding`、`AllowStreamLocalForwarding`、`AllowAgentForwarding`、`PermitTunnel`、`X11Forwarding` 都是 `no`,所以經跳板機的 `ssh -J`、`-W`、`-L`、`-D`、`-R`、`-A`、`-X` 都不能用。實驗室主機在實驗室網路裡直接連。
    - 這些設定寫在檔案最後的 `Match all`。sshd 對每個設定採用第一個符合的值，所以檔名排在前面的其他 drop-in 如果在 `Match` 區塊裡設了同一項，會蓋過這裡;用 `sudo sshd -T -C user=<帳號>,addr=<來源>,host=x,laddr=<跳板機位址>,lport=22` 確認實際結果(不加 `-C` 不會套用 `Match`)。
    - 真的要暫時開轉送時，有 sudo 的管理員在 `/etc/ssh/sshd_config.d/50-<帳號>.conf` 的 `Match all` 區塊把需要的那一項改成 `yes`,`sudo sshd -t` 通過後 `sudo systemctl reload ssh`。用完改回 `no` 再 reload;reload 不會切斷已經建立的連線(含 ControlMaster),要馬上收回就把那些連線也關掉。再跑一次 `here` 也會改回來。
 
@@ -114,7 +118,64 @@ sudo bash jump/split-routing.sh confirm
 - 節點連公開網站、`docker pull` 正常,對外位址是上行業者的,不是公司的。
 - 節點查公司網域有結果,連得上;跳板機上 `nft list set inet lab_egress corp_dyn` 有這個位址。
 - 上行斷線(`nmcli connection down <上行>`)時,節點的一般上網立刻失敗,公司網段仍然可以連;測完重新連上。
-- 公司側仍然連不進實驗室與跳板機。
+- 預設公司側無法連進實驗室與跳板機。
+
+## 公司端 SSH 切換
+
+- 先確認 `lab-guard.service` 已載入，安裝時預設讀取 `/etc/ssh/sshd_config.d/50-<ADMIN_USER>.conf`，可用 `--sshd-dropin` 指定同目錄下其他設定檔的完整路徑。檔案必須存在，且 `Match User <ADMIN_USER> Address *,!<LAB_NET>`、`Match User *,!<ADMIN_USER> Address *,!<LAB_NET>` 和 `Match all` 各須恰好一行。請換成現場的網卡、IPv4 網段和帳號。`--corp-nets` 以前可省略，現在必填，沿用省略此選項的舊指令重裝會直接報錯。可填 `any` 或逗號分隔的 IPv4 CIDR 清單。所有網段的前綴長度須至少為 8。
+- 請把 `corp-ssh.sh` 和 `lab-corp-ssh.bash-completion` 放在同一目錄。先預覽，確認後移除 `--dry-run` 再執行。腳本會自行呼叫 `sudo`，安裝時寫入 `/etc/lab-corp-ssh.conf`。
+
+```bash
+jump/corp-ssh.sh install --dry-run --corp-if corp0 --corp-nets 198.51.100.0/25,203.0.113.0/28 --admin-user operator --lab-net 192.0.2.0/24
+```
+
+- **開放狀態會跨重開機保留。** `allow` 或 `deny` 成功後會將狀態寫入 `/var/lib/lab-corp-ssh/mode`。開機時 `lab-corp-ssh-restore.service` 在 `lab-guard.service` 之後、SSH 啟動前執行 `lab-corp-ssh restore`。只有讀到 `allow` 才開放，檔案不存在或內容無效時一律關閉。還原結果會以 `lab-corp-ssh` 標籤記入 syslog。
+- 安裝不變更當下的登入或防火牆規則。升級時會移除舊的 `lab-corp-ssh-reset.service`。若尚無狀態檔，有原始設定備份時初始化為 `allow`，否則為 `deny`。從只允許管理者登入的舊版升級或變更設定前，請先從實驗室端執行 `deny`，安裝完成後再視需要執行 `allow`。舊版已開放 SSH 時，升級後可再執行一次 `allow` 補上 ping 規則，或等下次開機自動還原。
+- 指令安裝於 `/usr/local/sbin/lab-corp-ssh`，並在管理者的 `~/bin` 建立連結。`/usr/local/sbin` 也在 `PATH` 中。`~/.profile` 只會在登入時將已存在的 `~/bin` 加入 `PATH`，舊的 shell 請重新登入，或先用完整路徑執行。
+- 安裝程式將 Bash 補全檔寫入 `/usr/share/bash-completion/completions/lab-corp-ssh`。啟用 bash-completion 後，按 Tab 可補全子指令、安裝選項及語言。預設顯示英文，`--lang en` 或 `--lang zh` 可放在子指令前後，例如 `lab-corp-ssh status --lang zh` 顯示繁體中文。
+- `allow` 期間，nft 放行從公司側網卡（`CORP_IF`）進入的 TCP 22 新連線和 IPv4 ICMP echo-request（ping）。指定公司網段時，`CORP_SSH_NETS` 只限制 SSH 來源，請避開 `LAB_NET`。設為 `any` 時，nft 的放行規則只看公司側網卡，不限來源位址，但 `corp-antispoof` 會先丟掉從該網卡進入且來源屬於 `LAB_NET` 的封包（含 ping）。此時 sshd 將來源不在 `LAB_NET` 的連線視為公司端連線。
+- 管理帳號（`ADMIN_USER`）即使在 `allow` 期間也不能從公司端登入，只能從 `LAB_NET` 登入。一般帳號（含 LDAP 使用者）沿用跳板機的認證設定，可用密碼或 SSH 公鑰登入。
+- 公司端只開放 SSH 的 `direct-tcpip` 到 `*:22`（`AllowTcpForwarding local` 和 `PermitOpen *:22`）。可用 `ssh -J` 連到跳板機可達的任一主機 TCP 22。實驗室來源仍禁止 TCP 轉送。遠端轉送、隧道、Agent、StreamLocal 與 X11 轉送都維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
+
+```bash
+~/bin/lab-corp-ssh allow
+```
+
+- `allow` 期間不要重跑 `split-routing.sh here`、`split-routing.sh confirm`、`admin-account.sh` 或 `admin-rename.sh`。請先執行 `deny`。
+- `deny` 移除 SSH 與 ping 的放行規則及防偽造規則，從備份還原 sshd 設定，拒絕所有帳號從公司端新登入。既有 SSH 連線（含 ControlMaster）會保留。
+
+```bash
+~/bin/lab-corp-ssh deny
+```
+
+- `status` 分別顯示 SSH 防火牆規則（`nft`）、ping 規則（`icmp`）和登入設定（`sshd`）。三者不一致時會回傳非零結束碼，請執行 `deny`。連線清單依公司網卡的本機位址篩選，非對稱路由下可能無法準確判斷入站介面。
+
+```bash
+~/bin/lab-corp-ssh status
+```
+
+### 從公司連進實驗室
+
+管理者執行 `lab-corp-ssh allow` 後，在公司端電腦執行下列指令。請替換帳號和尖括號內的值，並移除尖括號。跳板機和目標主機會分別驗證登入身分，兩邊可以使用不同帳號。
+
+```bash
+ssh -J 帳號@<跳板機公司 IP> 帳號@<實驗室主機>
+```
+
+常用的連線可以寫進公司端電腦的 `~/.ssh/config`。`lab-jump` 和 `lab-target` 是本機自訂的別名。
+
+```sshconfig
+Host lab-jump
+    HostName <跳板機公司 IP>
+    User <跳板機帳號>
+
+Host lab-target
+    HostName <實驗室主機>
+    User <實驗室帳號>
+    ProxyJump lab-jump
+```
+
+存檔後執行 `ssh lab-target`。使用公鑰時，私鑰留在公司端電腦即可。
 
 ## 從手動安裝接手
 
@@ -147,7 +208,7 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf         
 sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full   # 連 lab_egress 一起移除
 ```
 
-- 移除 `lab_split`、netplan 檔、公司網域的 dnsmasq 設定、dispatcher,刪掉 fwmark 規則與 table。
+- 移除 `lab_split`、netplan 檔、公司網域的 dnsmasq 設定、dispatcher,刪掉 fwmark 規則與 table。啟用來源路由時也刪除 `SRC_PRIORITY` 規則並清空 `SRC_TABLE`。
 - 上行連線改回備份裡的 never-default、metric、DNS 設定;`/etc/netplan` 裡和備份不同的檔案換回備份。
 - 預設保留 `lab_egress`(沒載入就重新載入),公司側仍然只出公司;`--full` 才移除它和它的服務。
 - `lab_guard` 不會被移除。
@@ -172,6 +233,7 @@ sudo bash jump/split-routing.sh remove --config jump/split-routing.conf --full  
 | `/etc/systemd/system/lab-egress.service`、`lab-guard.service`、`lab-split.service` | 開機載入 |
 | `/run/lab-split.nft` | 目前載入的 `lab_split`(依當下的實驗室網卡名稱產生) |
 | `/etc/NetworkManager/dispatcher.d/90-lab-split` | 實驗室網卡換名時重載 |
+| `/etc/NetworkManager/dispatcher.d/91-lab-corp-src` | 僅 `CORP_ADDR=auto` 安裝，追蹤公司側 IPv4 |
 | `/etc/netplan/60-lab-split.yaml` | 公司側路由、table、fwmark 規則、搜尋網域 |
 | `/etc/NetworkManager/dnsmasq-shared.d/corp-dns.conf` | 公司網域轉給 `CORP_DNS`,寫入 `corp_dyn` |
 
@@ -192,8 +254,26 @@ bash jump/split-routing.sh render --config jump/split-routing.conf --out /tmp/la
 - NAS 系統 DNS 的次要伺服器可以填公開 DNS:開機時 DNS 容器還沒起來也查得到外部名稱;代價是 DNS 容器停掉時,實驗室與公司名稱查不到。
 - NAS 寄信如果經公司的 mail server,套用後會走公司側;建議改成公開服務。
 
+## mDNS
+
+`mdns-lab.sh` 是獨立的模組，在跳板機安裝 avahi,只在實驗室這側廣播 `<hostname>.local`,公司側不廣播。它讀分流設定檔的 `LAB_MAC`、`LAB_IF_WAIT`、`CORP_IF`,其他鍵不看;實驗室網卡的找法和 `split-routing.sh` 相同(依 `LAB_MAC`,最多等 `LAB_IF_WAIT` 秒,要剛好找到一張),另外不能是 `CORP_IF`。
+
+```bash
+sudo bash jump/mdns-lab.sh here --config jump/split-routing.conf
+bash jump/mdns-lab.sh check --config jump/split-routing.conf
+```
+
+- `here`:先從實驗室網卡的 IPv4 位址送 mDNS 查詢(每個 IPv4 位址 3 秒內送 3 次，用網卡編號指定送出的網卡，不從公司網卡送，讀不到位址就停止；別台用單播回到查詢的臨時 port,主機防火牆擋掉這種回應時會查不到別台而照常繼續),確認 `<hostname>.local` 沒有別台回應(本機自己的位址不算),有就停止並列出回應的位址，不遮蔽、不安裝、不改設定。接著安裝 `avahi-daemon`、`libnss-mdns`(已裝就跳過),在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實驗室網卡>`。要安裝套件時先停止並遮蔽 `avahi-daemon` 的 service 與 socket(`mask --now`),設定寫好才解除遮蔽並啟用，避免裝好的那一刻在公司側廣播。安裝或寫設定失敗時 avahi 保持停止與遮蔽(不會廣播),修正後重跑 `here` 即可。套件已經裝齊時不會遮蔽，寫設定失敗時 avahi 維持原本的狀態(原本就在執行的依原本的設定繼續廣播，原本沒限制就是所有網卡),錯誤訊息會說明。`here` 會解除這兩個 unit 的遮蔽(含 runtime 遮蔽),管理者原本自己設的遮蔽也一樣。設定有變才重啟 `avahi-daemon`;換設定檔之前先寫 `/var/lib/mdns-lab/restart-pending`,啟動或重啟成功才刪，中途失敗或中斷時重跑照樣重啟。重跑不改任何東西。設定檔用同目錄的暫存檔替換，保留原本的權限。找不到實驗室網卡或找到不只一張時停止，不安裝。
+- `check`:唯讀，不送出名稱衝突查詢，逐項印出 `OK`/`NG`:找得到實驗室網卡(不等待)、`avahi-daemon` 執行中且開機啟動、`allow-interfaces` 是實驗室網卡、實驗室網卡有 mDNS 的 multicast MAC、`CORP_IF` 沒有(IPv4、IPv6;讀不到也算 NG)。avahi 的 socket 綁在所有位址的 UDP 5353,用 `ss` 看不出廣播在哪張網卡，所以改看 multicast MAC。實驗室網卡要能 multicast(實體網卡預設可以)。這是間接指標，跳板機有沒有從公司側送出 mDNS 封包，要用 `tcpdump -ni <CORP_IF> -Q out udp port 5353` 確認。
+- `remove`:移除 `allow-interfaces`,有變才重啟 `avahi-daemon`;套件不移除，也不解除 `here` 失敗時留下的遮蔽(要放棄就 `sudo systemctl unmask avahi-daemon.service avahi-daemon.socket`)。之後 avahi 會在所有網卡(含公司側)廣播，不要公司側廣播就執行 `sudo systemctl disable --now avahi-daemon.service avahi-daemon.socket`。
+
+```bash
+sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
+```
+
 ## 已知限制
 
+- 實驗室網卡換名(例如 USB 網卡)後,`allow-interfaces` 不會自動更新,mDNS 在實驗室側停止廣播，但公司側仍不廣播。要再執行一次 `mdns-lab.sh here`。之後重構跳板機一鍵安裝時一併處理。
 - 需要 Ubuntu 24.04 以上:22.04 的 dnsmasq 套件編譯時沒有開 `nftset`,公司網域的位址寫不進 `corp_dyn`。CI 只跑 24.04。
 - 全實驗室的一般上網都經過跳板機與上行,任一個壞掉一般上網就斷;公司網段與實驗室內部不受影響。
 - `corp_dyn` 沒有逾時,跳板機重開機或重載 `lab_egress` 時清空;在 DNS 快取到期前,不在 `CORP_NETS` 內的公司位址會暫時連不到。
@@ -215,7 +295,35 @@ UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
 - 容器要 `NET_ADMIN`、`SYS_ADMIN`(建 netns)與 `apparmor=unconfined`,只接在自建的 internal 網路上;repo 以唯讀掛載。
 - `split-routing.bats`:設定檢查、`render` 內容與 `nft -c`、依 MAC 找網卡與 `lab.conf`、重疊檢查、dnsmasq 公司網域寫入 `corp_dyn` 與其他名稱 REFUSED、`here`/`check`/`remove`/`confirm`(nmcli、netplan、systemctl、systemd-run、resolvectl 用替身)。
 - `forward.bats`:容器內用 netns 模擬實驗室、上行、公司三側,公司側與上行都回應同一個「外部」位址,用公司側的計數器判斷有沒有漏出去。
-- `hygiene.bats`:用 `test/hygiene.sh` 檢查 `jump/` 沒有註解行、只用 RFC5737 位址，再跑 shellcheck。`.gitignore` 裡的 `jump/` 路徑(站點設定檔)不掃，找到問題時只印檔名，不印位址。
+- `mdns-lab.bats`:`mdns-lab.sh` 的安裝順序(先停止並遮蔽、設定好才啟用)、冪等、換掉舊的 `allow-interfaces`、安裝或重啟失敗後重跑、`restart-pending`、runtime 遮蔽、名稱已被別台使用時不做任何變更、`check` 的 NG 情況(含讀不到 multicast 群組)、`remove`(apt、dpkg-query、systemctl 用替身，網卡用 dummy)。
+- `hygiene.bats`:用 `test/hygiene.sh` 檢查 `jump/` 沒有註解行、只用 RFC5737 位址(mDNS 群組位址 `224.0.0.251` 例外),再跑 shellcheck。`.gitignore` 裡的 `jump/` 路徑(站點設定檔)不掃，找到問題時只印檔名，不印位址。
 - 測試設定故意用和預設不同的網卡名稱、mark、table,任何寫死的值都會被抓到。
 - 測試把 `SR_ROOT` 設成暫存目錄,腳本安裝的檔案都放在 `$SR_ROOT` 底下(正式執行時不要設)。setup 完成才設旗標,teardown 沒有旗標就不做事,而且只刪 setup 建立的暫存目錄;nft table、網卡、netns 也只在旗標存在時清理。`guard.bats` 驗證 setup 走 skip 時 teardown 不會動到真實檔案。
 - dnsmasq 的設定檔放在 `/etc/NetworkManager/dnsmasq-shared.d/`:容器不受 docker 的 AppArmor 限制時,主機的 dnsmasq AppArmor 設定檔會套用,只能讀這類路徑。
+
+## jump-gateway.sh
+
+SIM 切換由管理端統籌，先讀[部署與 owner 操作手冊](../gateway/README.md)。在跳板機以 root 執行，預設讀 `/etc/lab-split/jump-gateway.conf`，可用 `--config` 覆寫。範例見 [jump-gateway.conf.example](jump-gateway.conf.example)。需 Python 3、PyYAML、NetworkManager 與 systemd。
+
+| 子命令 | 行為 |
+| --- | --- |
+| apply --dry-run | 只驗證設定並列出預定連線與公司檔案 |
+| apply | 先排自動還原，首次保存快照，套用實驗室預設路由、DNS、公司來源規則調整、熱點停用、監控與 send_redirects。驗證失敗立即還原 |
+| check | 唯讀驗證 GW、外網、公司路由、DNS，有快照且 `confirm` 尚未成功時，比對 nft、其他 netplan、sshd 及 `/etc/default/lab-split` 的雜湊 |
+| strict、strict-off | 啟用或拆除獨立 lab_nohairpin 表和開機服務。開機依 MAC 找實驗室介面，找不到時記錄警告並正常結束。92-lab-nohairpin dispatcher 在相同 MAC 的介面 up 時重載服務，支援 USB 網卡改名。strict-off 和 rollback 都會移除 dispatcher |
+| confirm | 取消自動還原計時器，管理端在 strict 成功後執行。舊版已確認且計時器已停止時，重跑會先執行 `check` 的路由與 DNS 驗證（不比對雜湊），通過才補寫 `confirmed` 標記。確認前若受保護設定改變，`check` 會失敗。重跑 `apply` 會重新比對原快照，直到再次確認成功 |
+| rollback | 清除確認標記並離線還原本機設定。熱點無法上線時確認 SIM 已插回手機 |
+
+`confirm` 成功後，`check` 不再比對三張 nft 表（`lab_egress`、`lab_split`、`lab_guard`）、其他 netplan 檔案、`sshd -T` 輸出及 `/etc/default/lab-split`的雜湊。可修改 sshd、更新分流規則或編輯 `/etc/default/lab-split`。切換後仍須保持手機熱點連線停用，不得恢復舊公司來源規則，也不要直接重跑會切回熱點上行的 `split-routing.sh here`。請勿改動 `CORP_NETPLAN` 的其他內容，否則還原時會拒絕覆寫公司 YAML。
+
+跳板機的 `rollback` 還原實驗室連線欄位、熱點自動連線與啟用狀態、指定的公司 YAML、`/etc/default/lab-split`、監控與 sysctl，並移除切換時新增的全域 DNS 設定。它不會從快照還原 sshd、上述三張 nft 表或其他 netplan 檔案。
+
+首次快照位於 `/var/lib/lab-split/jump-gw-時間/`，重跑沿用同一份，成功還原後保留歷史目錄。公司 YAML 須以 CORP_IF 作為 ethernets 鍵。只移除指定 table 的 default 及符合 CORP_ADDR、table、priority 的來源規則，重新產生 netplan、重新載入 NM 並 reapply，失敗才 connection up。套用與還原都檢查規則和路由表。切換期間不要同時重跑 split-routing 安裝或修改連線設定。
+
+LAB_CON 保持 shared，透過 never-default=no、gateway 和 route-metric 設定預設路由，保留原 DNS。全域解析使用 `/etc/systemd/resolved.conf.d/90-jump-gateway.conf` 的 JUMP_DNS 和 `Domains=~.`。請勿填 NAS，以免公司查詢迴圈。公司網域須已有更精確的分流設定，CORP_NAME 查詢結果必須顯示 CORP_IF。兩條 NM 連線對應的 90-NM YAML 不計入雜湊，另讀回 LAB_CON 三個欄位和 UPLINK_CON 自動連線狀態。
+
+apply 和 rollback 暫停 lab-uplink-probe.timer，穩定後恢復。apply 只在監控服務的 drop-in 設定 `Environment=UPLINK_IF=<實驗室介面>`，保留 `/etc/default/lab-split` 原樣，避免 lab-split.service 重啟時因上行與實驗室介面相同而失敗。管理端用 applied 確認切換完成且自動還原計時器仍在等候。
+
+rollback 移除 drop-in、停用 corp-routes.timer 並停止同步服務。尚未安裝的計時器與同步服務會略過。下次 apply 重新啟用計時器。若 `/etc/default/lab-split` 的內容或存在狀態與快照不同，rollback 會還原該檔案的原始狀態，接著重啟 lab-split.service 並以 `nft list table inet lab_split` 確認表存在。
+
+還原先處理本機，再連回原本啟用的熱點。重新連線後預設路由只比對 via、dev、metric，允許 DHCP 重新分配來源位址。若 SIM 留在路由器，監控可能寄出 DOWN 告警。熱點無法連線時回傳非零並保留快照，插回 SIM 並開啟熱點後重跑 rollback。測試映像內以 nmcli --offline 驗證 shared 拒絕設定 ipv4.dns，並確認 manual 接受同一指令。

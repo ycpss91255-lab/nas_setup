@@ -1,0 +1,13 @@
+GW=192.0.2.4
+JUMP=192.0.2.1
+LAB_NET=192.0.2.0/24
+CORP_NETS_FILE=/etc/lab-split/corp-nets.csv
+ROUTER_USER=owner
+ROUTER_PW_FILE=/etc/lab-split/router.pw
+ROUTER_CACERT=/etc/lab-split/router-ca.pem
+ROUTER_FPR=
+ROUTE_PREFIX=corp-
+GRACE_SEC=3600
+MAX_ROUTES=60
+FULL_SEC=3600
+FAIL_ALERT=5
