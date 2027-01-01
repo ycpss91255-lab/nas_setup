@@ -182,7 +182,7 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
 
 @test "docker-clean:同名的別的檔案不覆蓋也不移除" {
     homes
-    printf '#!/bin/sh\n# 用法:docker-clean\n' > "$CLEAN"
+    printf '#!/bin/sh\n# 用法:docker-clean [install|remove|status]\n' > "$CLEAN"
     for a in install remove; do
         run bash "$C" "$a"
         [ "$status" -ne 0 ]
@@ -196,7 +196,11 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
 }
 
 @test "docker-clean:here 一起裝系統那份；名稱是別的檔案時停止；check 缺少時列 NG，remove 會拿掉" {
-    printf '#!/bin/sh\n' > "$CLEAN"
+    printf '#!/bin/sh\n# 用法:docker-clean [install|remove|status]\n' > "$CLEAN"; chmod 755 "$CLEAN"
+    run s check
+    grep -q "NG .*$CLEAN" <<< "$output"
+    run s remove
+    [ -e "$CLEAN" ]
     run s here
     [ "$status" -ne 0 ]
     [[ "$output" == *"$CLEAN"* ]]
@@ -224,11 +228,16 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
 
 @test "docker-clean:系統那份的擁有者或權限不對時，重新安裝會改回來，check 會列 NG" {
     s here
-    chown dcu1 "$CLEAN"; chmod 777 "$CLEAN"
-    run s check
-    grep -q "NG .*$CLEAN" <<< "$output"
-    bash "$C" install
-    [ "$(stat -c '%U %a' "$CLEAN")" = 'root 755' ]
+    for m in "dcu1 755" "root 777"; do
+        chown "${m% *}" "$CLEAN"; chmod "${m#* }" "$CLEAN"
+        run s check
+        grep -q "NG .*$CLEAN" <<< "$output"
+        run "$CLEAN" install
+        [ "$status" -ne 0 ]
+        [[ "$output" == *docker-clean.sh\ install* ]]
+        bash "$C" install
+        [ "$(stat -c '%U %a' "$CLEAN")" = 'root 755' ]
+    done
 }
 
 @test "docker-clean:讀不到容器清單時停止不刪；映像刪不掉時說明" {
