@@ -1,0 +1,321 @@
+#!/usr/bin/env bats
+
+load helper
+
+setup() {
+    common_setup
+    export RU_ROOT="$T/root" RU_TEST_FAST=1 SUDO_USER=admin
+    R=$RU_ROOT
+    export D=$R/var/lib/onboard/release-upgrade
+    A=$D-auto
+    U=$R/etc/systemd/system/onboard-release-upgrade-auto.service
+    export B=$R/proc/sys/kernel/random/boot_id
+    S=$T/src/onboard/release-upgrade-auto.sh
+    mkdir -p "$D" "${B%/*}" "${S%/*}" "$R/etc/apt/sources.list.d" "$R/etc/rsyslog.d"
+    cp /repo/onboard/release-upgrade-auto.sh "$S"
+    echo old > "$B"
+    echo '5.00 4.00' > "$R/proc/uptime"
+    echo VERSION_ID=24.04 > "$R/etc/os-release"
+    stub id 'echo 0'
+    stub sync
+    stub uname 'if [[ $1 == -m ]]; then echo x86_64; else echo 6.8; fi'
+    stub dpkg
+    stub getent "echo test:x"
+    stub do-release-upgrade 'echo "New release 26.04.1 LTS available."'
+    stub systemctl 'case "$*" in
+      is-active*auto*) echo inactive; exit 3 ;;
+      is-active*) if [[ -e $T/glitch ]]; then rm "$T/glitch"; exit 1; fi
+        echo inactive; exit 3 ;;
+      reboot) if [[ ! -e $T/hung ]]; then echo x >> "$B"; rm -f "$T/need"; fi ;;
+    esac'
+    cat > "${S%/*}/release-upgrade.sh" <<'EOF'
+echo "ru $*" >> "$T/log/calls"
+[[ -z ${SUDO_USER:-} ]] || exit 2
+case $1 in
+    check)
+        echo "  OK   沒有其他使用者互動登入"
+        echo "  OK   沒有額外的 rootful 容器"
+        if [[ -s $T/ng ]]; then echo "  NG   $(cat "$T/ng")"; exit 1; fi
+        if [[ -e $T/need ]]; then echo "  NG   請先重開機"; exit 1; fi ;;
+    backup) echo archive > "$D/backup-test.tar.gz"; sha256sum "$D/backup-test.tar.gz" ;;
+    start) [[ ! -e $T/early ]] || exit 1
+        cp "$B" "$D/upgrade.boot-id"
+        echo VERSION_ID=26.04 > "$RU_ROOT/etc/os-release"
+        echo 0 > "$D/upgrade.rc" ;;
+    precheck) if [[ -e $T/bad ]]; then echo '  NG   LDAP 帳號 private'; exit 1; fi ;;
+esac
+if [[ -f $T/fail && $(<"$T/fail") == "$1" ]]; then exit 1; fi
+EOF
+    for tool in host-audit host-noise; do
+        printf '%s\n' 'echo "$0 $*" >> "$T/log/calls"' '[[ $1 != check || -e $T/noise ]]' > "${S%/*}/$tool.sh"
+    done
+    setup_done
+}
+
+teardown() { common_teardown; }
+invoke() { run bash "$S" "$@"; }
+prepare_auto() {
+    invoke prepare --to 26.04 --ldap-user private
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+drive() { invoke run; }
+at_phase() { [ "$(<"$A/phase")" = "$1" ]; }
+
+@test "plan 比對架構、新版與已安裝版本，不建立狀態" {
+    invoke plan --to 28.04
+    [ "$status" -eq 1 ]
+    [[ $output == *26.04* ]]
+    invoke plan --to 24.04
+    [ "$status" -eq 4 ]
+    stub uname 'echo aarch64'
+    invoke plan --to 26.04
+    [ "$status" -eq 1 ]
+    [ ! -e "$A" ]
+}
+
+@test "兩次重開、跨開機接續、移除 unit、報告和權限" {
+    touch "$T/need" "$T/noise" "$R/etc/rsyslog.d/40-nas-audit-filter.conf" "$R/etc/test.dpkg-dist"
+    echo 'Enabled: no' > "$R/etc/apt/sources.list.d/extra.sources"
+    prepare_auto
+    invoke launch
+    [ "$status" -eq 0 ]
+    grep 'ExecStart=.*release-upgrade-auto.sh run' "$U"
+    [ "$(stat -c %a "$A/repo")" = 700 ]
+    drive
+    at_phase rebooted1
+    drive
+    at_phase rebooted2
+    drive
+    [ "$status" -eq 0 ]
+    [ "$(<"$A/result")" = done ]
+    [ ! -e "$A/repo" ]
+    [ ! -e "$U" ]
+    [ "$(calls | grep -c '^systemctl reboot')" -eq 2 ]
+    calls | grep 'ru precheck --stage update'
+    calls | grep 'ru precheck --ldap-user private'
+    calls | grep 'host-noise.sh here'
+    calls | grep 'host-audit.sh here'
+    [ "$(stat -c %a "$A/run.log")" = 600 ]
+    for word in 24.04 26.04 6.8 停機 test.dpkg-dist extra.sources verify.sh; do
+        grep "$word" "$A/report.txt"
+    done
+    ! grep private "$A/report.txt"
+}
+
+@test "不需第一次重開，查詢失敗後重試，未套用 noise 就跳過" {
+    prepare_auto
+    touch "$T/glitch"
+    drive
+    at_phase rebooted2
+    drive
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^systemctl reboot')" -eq 1 ]
+    ! calls | grep 'host-noise.sh here'
+    [ "$(calls | grep -c 'is-active .*onboard-release-upgrade$')" -ge 2 ]
+}
+
+@test "兩次重開都拒絕登入、容器、使用者 session 內的 sudo 長工作與 precheck NG" {
+    prepare_auto
+    for p in reboot1 reboot2; do
+        echo "$p" > "$A/phase"
+        if [[ $p == reboot2 ]]; then
+            echo VERSION_ID=26.04 > "$R/etc/os-release"
+            echo 0 > "$D/upgrade.rc"
+        fi
+        for label in '沒有其他使用者互動登入' '沒有額外的 rootful 容器'; do
+            echo "$label" > "$T/ng"
+            drive
+            [ "$status" -eq 1 ]
+            grep "$label" "$A/reason"
+        done
+        rm "$T/ng"
+        mkdir -p "$R/proc/555"
+        echo '0::/user.slice/user-1001.slice/session-7.scope' > "$R/proc/555/cgroup"
+        echo 'Uid: 0' > "$R/proc/555/status"
+        echo python > "$R/proc/555/comm"
+        drive
+        [ "$status" -eq 1 ]
+        rm -r "$R/proc/555"
+        touch "$T/bad"
+        drive
+        [ "$status" -eq 1 ]
+        at_phase "$p"
+        grep LDAP "$A/report.txt"
+        ! grep private "$A/report.txt"
+        rm "$T/bad"
+    done
+    ! calls | grep 'systemctl reboot'
+}
+
+@test "boot ID 未變重做 gate，重開未發生就停下" {
+    prepare_auto
+    echo rebooted1 > "$A/phase"
+    cp "$B" "$A/boot-id"
+    touch "$T/hung"
+    drive
+    at_phase reboot1
+    [ "$(<"$A/result")" = stopped ]
+    calls | grep 'systemctl reboot'
+    ! calls | grep 'ru start'
+}
+
+@test "finish、reboot2、postcheck、cleanup 失敗從原階段接續" {
+    prepare_auto
+    for pair in finish:finish reboot2:precheck postcheck:postcheck cleanup:cleanup; do
+        echo "${pair#*:}" > "$T/fail"
+        drive
+        if [[ ${pair%:*} == postcheck ]]; then at_phase rebooted2; drive; fi
+        [ "$status" -eq 1 ]
+        at_phase "${pair%:*}"
+        [ "$(<"$A/result")" = stopped ]
+        invoke prepare --to 26.04
+        [[ $output == *接續* ]]
+        at_phase "${pair%:*}"
+    done
+    rm "$T/fail"
+    drive
+    at_phase done
+    [ "$(calls | grep -c 'ru start')" -eq 1 ]
+    [ "$(calls | grep -c 'ru update')" -eq 1 ]
+    [ "$(calls | grep -c 'ru backup')" -eq 1 ]
+}
+
+@test "已換版本但缺 rc 或 audit 不乾淨，不能重開、完成或放棄" {
+    prepare_auto
+    echo upgrade > "$A/phase"
+    echo VERSION_ID=26.04 > "$R/etc/os-release"
+    drive
+    grep '套件只裝了一半' "$A/reason"
+    invoke abort
+    [ "$status" -eq 1 ]
+    echo 0 > "$D/upgrade.rc"
+    stub dpkg 'echo broken'
+    drive
+    [ "$status" -eq 1 ]
+    ! calls | grep 'systemctl reboot'
+}
+
+@test "中斷且舊版要先 check 全過，started 後不再強制備份" {
+    prepare_auto
+    echo upgrade > "$A/phase"
+    touch "$A/started" "$D/upgrade.boot-id"
+    touch -d yesterday "$D/backup-test.tar.gz"
+    echo '沒有鎖定套件' > "$T/ng"
+    drive
+    grep 升級中斷 "$A/reason"
+    rm "$T/ng"
+    echo 1 > "$D/upgrade.rc"
+    drive
+    at_phase rebooted2
+    [ "$(calls | grep -c 'ru backup')" -eq 1 ]
+}
+
+@test "第一次啟動前重做過期備份，啟動前失敗可重試" {
+    prepare_auto
+    touch -d yesterday "$D/backup-test.tar.gz"
+    touch "$T/early"
+    drive
+    at_phase upgrade
+    [ ! -e "$A/started" ]
+    [ "$(calls | grep -c 'ru backup')" -eq 2 ]
+    rm "$T/early"
+    drive
+    at_phase rebooted2
+}
+
+@test "待更新套件最多退回兩次" {
+    prepare_auto
+    for i in 1 2 3; do
+        echo upgrade > "$A/phase"
+        echo '沒有待更新套件' > "$T/ng"
+        drive
+        [ "$status" -eq 1 ]
+    done
+    [ "$(calls | grep -c 'ru update')" -eq 2 ]
+}
+
+@test "放棄前檢查舊版套件狀態" {
+    prepare_auto
+    stub dpkg 'echo broken'
+    invoke abort
+    [ "$status" -eq 1 ]
+    stub dpkg
+    stub getent "echo test:x"
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ "$(<"$A/result")" = aborted ]
+    calls | grep 'ru abort'
+}
+
+@test "排除自身 session、sshd 與 rootless docker，保留 user service 工作和 cron" {
+    stub getent 'echo local:x'
+    mkdir -p "$R/proc"/{self,111,112,113}
+    echo '0::/user.slice/user-1000.slice/session-2.scope' > "$R/proc/self/cgroup"
+    cp "$R/proc/self/cgroup" "$R/proc/111/cgroup"
+    echo bash > "$R/proc/111/comm"
+    echo '0::/user.slice/user-1000.slice/session-3.scope' > "$R/proc/112/cgroup"
+    echo sshd-session > "$R/proc/112/comm"
+    echo '0::/user.slice/user-1000.slice/user@1000.service/app.slice/docker.service' > "$R/proc/113/cgroup"
+    echo dockerd > "$R/proc/113/comm"
+    invoke plan --to 26.04
+    [ "$status" -eq 0 ]
+    for unit in run-abc.service tmux-spawn-123.scope vte-spawn-123.scope; do
+        echo "0::/user.slice/user-1000.slice/user@1000.service/app.slice/$unit" > "$R/proc/113/cgroup"
+        invoke plan --to 26.04
+        [ "$status" -eq 1 ]
+        [[ $output == *local*dockerd* ]]
+    done
+    echo '0::/system.slice/cron.service' > "$R/proc/113/cgroup"
+    echo 'Uid: 70000' > "$R/proc/113/status"
+    invoke plan --to 26.04
+    [ "$status" -eq 1 ]
+}
+
+@test "停在 update 後接續，第二次重開失敗重做 gate，不會重跑升級" {
+    prepare_auto
+    echo update > "$T/fail"
+    drive
+    at_phase update
+    [ "$(<"$A/result")" = stopped ]
+    rm "$T/fail"
+    touch "$T/hung"
+    drive
+    at_phase reboot2
+    [ "$(<"$A/result")" = stopped ]
+    rm "$T/hung"
+    drive
+    at_phase rebooted2
+    drive
+    at_phase done
+    [ "$(calls | grep -c 'ru start')" -eq 1 ]
+    [ "$(calls | grep -c 'ru precheck')" -eq 2 ]
+    invoke status
+    [[ $output == result=done*phase=done*reason=*seconds=* ]]
+}
+
+@test "服務已在執行，launch 不換副本，abort 被拒絕" {
+    prepare_auto
+    stub systemctl 'echo active'
+    echo old > "$A/repo/onboard/version"
+    invoke launch
+    [ "$status" -eq 0 ]
+    [ -e "$A/repo/onboard/version" ]
+    invoke abort
+    [ "$status" -eq 1 ]
+    ! calls | grep 'systemctl start'
+}
+
+@test "服務查詢短暫失敗且版本仍在變更，等服務結束才處理" {
+    prepare_auto
+    echo upgrade > "$A/phase"
+    touch "$A/started"
+    stub systemctl 'if [[ $* == "is-active onboard-release-upgrade" ]]; then
+        if [[ ! -f $T/once ]]; then touch "$T/once"; echo active
+        elif [[ ! -f $T/twice ]]; then touch "$T/twice"; exit 1
+        else echo 0 > "$D/upgrade.rc"; echo VERSION_ID=26.04 > "$RU_ROOT/etc/os-release"; echo inactive; exit 3; fi
+    elif [[ $1 == reboot ]]; then echo new > "$B"; fi'
+    drive
+    at_phase rebooted2
+    ! calls | grep 'ru start'
+}

@@ -92,7 +92,7 @@ baseline() {
 }
 
 @test "check 接受兩個 exporter、無互動登入與豁免帳號" {
-    stub loginctl $'if [[ $1 == list-sessions ]]; then printf "1 1000 admin\\n2 65534 nobody\\n3 999 sys\\n4 1001 test\\n"; elif [[ $2 != 4 ]]; then echo TTY=tty1; fi'
+    stub loginctl $'if [[ $1 == list-sessions ]]; then printf "1 1000 admin\\n2 65534 nobody\\n3 999 sys\\n4 1001 test\\n5 60578 gdm-greeter\\n"; elif [[ $2 != 4 ]]; then echo TTY=tty1; fi'
     invoke check
     [ "$status" -eq 0 ]
     rm "$T/bin/dkms" "$R/run/user/1001/docker.sock"
@@ -602,4 +602,20 @@ CONF
     invoke precheck
     [ "$status" -eq 1 ]
     [[ $output == *"NG   預設核心檔案"* ]]
+}
+
+@test "abort 拒絕執行中的服務，停止後才還原設定" {
+    mkdir -p "${cfg%/*}"
+    touch "$cfg"
+    stub systemctl
+    invoke abort
+    [ "$status" -eq 1 ]
+    [ -f "$cfg" ]
+    stub systemctl 'if [[ $1 == is-active ]]; then exit 3; fi'
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ ! -e "$cfg" ]
+    invoke wait-apt
+    [ "$status" -eq 0 ]
+    calls | grep '^lslocks '
 }
