@@ -732,7 +732,7 @@ def main():
         "ldap_auth_enabled": "1",
         "ldap_userdirectoryid": dirid,
         "ldap_jit_status": "1",
-        "jit_provision_interval": "1h",
+        "jit_provision_interval": "1d",
         "disabled_usrgrpid": disabled[0]["usrgrpid"],
         "authentication_type": "1",
     }, auth)
