@@ -84,6 +84,14 @@ for e in json.load(open(sys.argv[1]))["include"]:
     [ "$status" -ne 0 ]
 }
 
+@test "拆份檢查:有一份沒有測試檔時失敗，不能變成跑全部" {
+    plan cluster '["26.04"]'
+    edit 'm["include"].append(dict(m["include"][0], shard="empty", files=""))'
+    check "$TMP/matrix" '["26.04"]'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"::error::"*"empty"* ]]
+}
+
 @test "拆份:GitHub 主機的每一份都不用容器" {
     plan github '["26.04"]'
     run grep -c x86-cpu "$TMP/matrix"
