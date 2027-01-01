@@ -209,7 +209,7 @@ check_one() {
         say "  Trusted          $name  $fp" "  已信任  $name  $fp"
         return 0
     fi
-    say "  Not found        $name (a CA imported on a web page or under another name does not count)" "  沒有    $name(用網頁或別的名稱匯入的不算)"
+    say "  Not found        $name (a CA you imported yourself in the browser or under another name does not count)" "  沒有    $name(用網頁或別的名稱匯入的不算)"
     return 1
 }
 
@@ -221,6 +221,9 @@ main() {
                 en|zh) UI_LANG="$2" ;;
                 *) say "Error: --lang requires en or zh" "錯誤:--lang 要接 en 或 zh" >&2; exit 2 ;;
             esac
+            shift 2
+        elif [ "$1" = --ca ] && [ $# -ge 2 ]; then
+            args+=("$1" "$2")
             shift 2
         else
             args+=("$1")
@@ -250,7 +253,7 @@ main() {
         want="$(fp_of < "$WORK/ca.pem")"
     fi
     find_dbs
-    [ ${#DBS[@]} -gt 0 ] || die "No Chrome, Chromium, Edge, or opened Firefox found" "找不到 Chrome、Chromium、Edge 或開過的 Firefox"
+    [ ${#DBS[@]} -gt 0 ] || die "No Chrome, Chromium, Edge, or Firefox profile found" "找不到 Chrome、Chromium、Edge 或開過的 Firefox"
     if [ "$MODE" = import ]; then
         openssl x509 -in "$WORK/ca.pem" -noout -subject -enddate
         say "SHA-256 fingerprint: $want" "SHA-256 指紋:$want"
