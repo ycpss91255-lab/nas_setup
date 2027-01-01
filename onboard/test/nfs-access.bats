@@ -9,7 +9,7 @@ setup() {
     printf '[ "$1" = check ] && exit 2\nexit 1\n' > "$R/desktop/install-desktop-fixes.sh"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \
              onboard/verify.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh \
-             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh ldap/nas-nfs-access.sh; do
+             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/reboot.sh ldap/nas-nfs-access.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $*" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
@@ -41,7 +41,7 @@ CONF
 teardown() { common_teardown; }
 
 no() { if "$@"; then return 1; fi; }
-ob() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.lab --class "${CLS:-cluster}" --name node-01 --skip verify "$@"; }
+ob() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01.lab --class "${CLS:-cluster}" --name node-01 --skip verify,reboot "$@"; }
 order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
 
 @test "onboard nfs:遠端模式在執行目標機器的步驟前,用這台電腦把目標 IP 加進 NAS 的 NFS 允許名單" {

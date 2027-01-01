@@ -10,8 +10,8 @@ usage() {
   2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單，需要更新時才登入 NAS
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
-  3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap desktop homes
-                folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify。
+  3. onboard    每台主機從 reboot 起改用管理帳號連線:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes
+                folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
@@ -27,23 +27,25 @@ usage() {
                            上線最後(cleanup)確認管理帳號能用 key 登入、LDAP 帳號查得到,才刪掉這個帳號和家目錄;
                            不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
-                           add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
-                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify zabbix
+                           add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes
+                           folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify zabbix
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
-                           可重複,只有一台時可以省略「名稱=」。沒給時由 ssh 顯示指紋並詢問
+                           可重複,只有一台時可以省略「名稱=」。沒給且 known_hosts 沒有這台時，開始前掃描並請你核對
   --skip LIST              跳過這些步驟,逗號分隔(可用的步驟同 --from),其他照做;例如不想刪安裝帳號時
                            用 --skip cleanup。onboard 的步驟交給 onboard.sh --skip
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
-  --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
-  --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 和 zabbix 需要登入時當場輸入
+  --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就開始前輸入
+  --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就開始前輸入一次
   --nas-user USER          nfs 和 zabbix 用這個 NAS 帳號,不再問「NAS 帳號」
-  --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就當場輸入
+  --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就開始前輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
-                           沒給就當場輸入。
-                           整個流程不用人在旁邊輸入時,要給四個密碼檔、--nas-user、每台的 --hostkey-fp 和 --yes
+                           沒給就開始前輸入。
+                           整個流程不用人在旁邊輸入時,要給四個密碼檔、--nas-user、每台的 --hostkey-fp、--reboot 和 --yes
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
+  --reboot auto|manual     需要重開機時自動重開一次或手動處理，沒給時開始前詢問，沒有終端機時用 manual
+  --reboot-wait SEC        等待重開機的秒數，預設 600
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
                            不登入 NAS 網頁,也不登入主機;--from verify 會在驗證後接著做 zabbix，可能修改 nodes.yml
@@ -53,7 +55,8 @@ usage() {
 每一步都可以重複執行。中途停下時,照最後印出的指令加 --from 接著做。
 結束碼:0 = 全部完成且驗證 0 個 NG;2 = 步驟都做完但驗證有 NG;
         3 = 主機還沒有 docker,停在第一個需要 docker 的步驟前。
-            裝好 docker 後照提示加 --from rootless 或 --from monitor 接著做。其他 = 失敗。
+            裝好 docker 後照提示加 --from rootless 或 --from monitor 接著做。
+        4 = 等重開機，重開後加 --from reboot 接著做。同時有 3 和 4 時回 3。其他 = 失敗。
 --dry-run 的結束碼:0 = 看得到的步驟都已完成;1 = 還有要做的步驟或檢查失敗。
 TXT
     exit "${1:-1}"
@@ -68,7 +71,7 @@ REPO="$(dirname "$(dirname "$SELF")")"
 ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
 CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; NAS_USER=""; LOGIN_PW=""; ADMIN_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
-DRY=0; YES=0; WAIT=180
+DRY=0; YES=0; WAIT=180; REBOOT_MODE=""; REBOOT_WAIT=600
 NAMES=(); MACS=(); KEEP=()
 declare -A CUR=() RIP=() A=() HFP=()
 HFP_ONE=""
@@ -94,6 +97,8 @@ while [ $# -gt 0 ]; do
         --login-pw-file)   LOGIN_PW="${2:?--login-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --admin-pw-file)   ADMIN_PW="${2:?--admin-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --merge-to-ldap)   MERGE="${2:?--merge-to-ldap 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --reboot)          REBOOT_MODE="${2:?--reboot 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --reboot-wait)     REBOOT_WAIT="${2:?--reboot-wait 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --renew-wait)      WAIT="${2:?--renew-wait 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --dry-run)         DRY=1; shift ;;
         --yes)             YES=1; shift ;;
@@ -105,6 +110,8 @@ done
 [ -n "$CLASS" ] || die "要給 --class(請看 --help)"
 [ ${#pos[@]} -gt 0 ] || die "要給 <名稱> <MAC>(請看 --help)"
 [ $(( ${#pos[@]} % 2 )) -eq 0 ] || die "要給成對的 <名稱> <MAC>"
+[[ -z "$REBOOT_MODE" || "$REBOOT_MODE" = auto || "$REBOOT_MODE" = manual ]] || die "--reboot 要給 auto 或 manual"
+[[ "$REBOOT_WAIT" =~ ^[0-9]{1,6}$ ]] || die "--reboot-wait 要是秒數"
 [[ "$WAIT" =~ ^[0-9]{1,4}$ ]] || die "--renew-wait 要是秒數"
 for ((i=0; i<${#pos[@]}; i+=2)); do
     n="${pos[i]}"; m="$(tr 'A-F-' 'a-f:' <<< "${pos[i+1]}")"
@@ -245,7 +252,7 @@ nfs_missing() {
 
 ob() {
     local n="$1"; shift
-    local a=(--config "$CONFIG" --host "$n" --class "$CLASS" --name "$n" --no-nfs-allow "$@")
+    local a=(--config "$CONFIG" --host "$n" --class "$CLASS" --name "$n" --no-nfs-allow "$@" --reboot "$REBOOT_MODE" --reboot-wait "$REBOOT_WAIT")
     [ -z "$MERGE" ] || a+=(--merge-to-ldap "$MERGE")
     [ -z "$BIND" ] || a+=(--bind-pw-file "$BIND")
     [ -z "$LOGIN_PW" ] || a+=(--login-pw-file "$LOGIN_PW")
@@ -299,12 +306,127 @@ dry_run() {
 
 [ "$DRY" = 0 ] || dry_run
 
+s1=""
+for s in "${OB[@]}"; do
+    if in_range "$s" && ! skipped "$s"; then s1="$s"; break; fi
+done
+use_login() { [ -n "$LOGIN" ] && [ -n "$s1" ] && [ "$(idx "$s1")" -le "$(idx admin)" ]; }
+
+PW_DIR=""
+trap '[ -z "$PW_DIR" ] || rm -rf -- "$PW_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+ask_password() {
+    local file="$1" prompt="$2" confirm="${3:-0}" pw again dir d
+    if [ -z "$PW_DIR" ]; then
+        dir="${XDG_RUNTIME_DIR:-/tmp}"
+        [ -d "$dir" ] && [ -w "$dir" ] || dir=/tmp
+        PW_DIR="$(mktemp -d "$dir/new-host.XXXXXX")" || die "無法建立密碼暫存目錄"
+        chmod 700 "$PW_DIR"
+        for d in "$REPO" "$ROOT"; do
+            case "$(readlink -f "$PW_DIR")/" in "$(readlink -f "$d")"/*) die "密碼暫存目錄不能放在 repo 裡，請調整 XDG_RUNTIME_DIR" ;; esac
+        done
+    fi
+    while true; do
+        printf '%s的密碼: ' "$prompt" >&4
+        IFS= read -rs pw <&4 || die "沒有讀到密碼"
+        echo >&4
+        [ -n "$pw" ] || continue
+        [ "$confirm" = 1 ] || break
+        printf '再輸入一次密碼: ' >&4
+        IFS= read -rs again <&4 || die "沒有讀到密碼"
+        echo >&4
+        [ "$pw" != "$again" ] || break
+        echo "兩次密碼不同，請重新輸入" >&4
+    done
+    ( umask 077; printf '%s\n' "$pw" > "$PW_DIR/$file.pw" )
+}
+
+ask_key() {
+    local i="$1" n="${NAMES[$1]}" ip fp ans
+    ip="${CUR[$n]:-$(lease_ip "${MACS[i]}")}"
+    [ -n "$ip" ] || ip="$(reserved_ip "$n")"
+    [ -n "$ip" ] || die "找不到 $n 的 IP，請先讓主機開機並接上網路，還沒有修改任何東西"
+    fp="$(ssh-keyscan -T 10 -t ed25519 "$ip" 2>/dev/null | ssh-keygen -lf - 2>/dev/null | awk 'NR==1{print $2}')" \
+        || die "掃不到 $n ($ip) 的主機金鑰，請先讓主機開機並接上網路，還沒有修改任何東西"
+    [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "讀不到 $n 的指紋，請先讓主機開機並接上網路，還沒有修改任何東西"
+    printf '%s (%s) 主機金鑰指紋 %s\n和主控台上的一樣嗎?[y/N] ' "$n" "$ip" "$fp" >&4
+    read -r ans <&4 && [[ "$ans" =~ ^[Yy]$ ]] || die "已取消，沒有修改"
+    HFP[$n]="$fp"
+}
+
+prepare_inputs() {
+    local missing=() opt n i kh ans confirm=0
+    local -A unknown=()
+    if use_login; then
+        confirm=1
+        [ -n "$LOGIN_PW" ] || missing+=(--login-pw-file)
+    fi
+    [ -z "$s1" ] || [ -n "$ADMIN_PW" ] || missing+=(--admin-pw-file)
+    if in_range ldap && ! skipped ldap && [ -z "$BIND" ]; then missing+=(--bind-pw-file); fi
+    if { in_range nfs && [ -n "$SHARES" ]; } || { in_range zabbix && ! skipped monitor; }; then
+        [ -n "$NAS_USER" ] || missing+=(--nas-user)
+        [ -n "$NAS_PW" ] || missing+=(--nas-pw-file)
+    fi
+    if [ -n "$s1" ]; then
+        for i in "${!NAMES[@]}"; do
+            n="${NAMES[i]}"
+            [ -z "${HFP[$n]:-}" ] || continue
+            kh="$(ssh -G "$n" 2>/dev/null | awk '$1=="userknownhostsfile"{print $2; exit}' || true)"
+            [[ "$kh" != \~/* ]] || kh="$HOME/${kh#\~/}"
+            if [ ! -f "$kh" ] || ! ssh-keygen -F "$(key_alias "$n")" -f "$kh" >/dev/null 2>&1; then
+                missing+=("--hostkey-fp $n")
+                unknown[$n]="$i"
+            fi
+        done
+    fi
+    if in_range reboot && ! skipped reboot && [ -z "$REBOOT_MODE" ]; then missing+=(--reboot); fi
+    [ "$YES" = 1 ] || missing+=(--yes)
+    [ "${#missing[@]}" -gt 0 ] || return 0
+    if ! { exec 4<>/dev/tty; } 2>/dev/null; then
+        [ "${missing[*]}" = --reboot ] || die "沒有終端機，請一次補齊參數:${missing[*]}"
+        REBOOT_MODE=manual
+        KEEP+=(--reboot "$REBOOT_MODE")
+        return 0
+    fi
+    for opt in "${missing[@]}"; do
+        case "$opt" in
+            --login-pw-file) ask_password login "登入帳號 $LOGIN"; LOGIN_PW="$PW_DIR/login.pw" ;;
+            --admin-pw-file) ask_password admin "管理帳號 $ADMIN" "$confirm"; ADMIN_PW="$PW_DIR/admin.pw" ;;
+            --bind-pw-file) ask_password bind "LDAP 查詢帳號"; BIND="$PW_DIR/bind.pw" ;;
+            --nas-user)
+                while true; do
+                    printf 'NAS 帳號%s: ' "${A[NAS_USER]:+ [${A[NAS_USER]}]}" >&4
+                    read -r NAS_USER <&4 || die "沒有讀到 NAS 帳號"
+                    NAS_USER="${NAS_USER:-${A[NAS_USER]:-}}"
+                    [[ "$NAS_USER" =~ ^[A-Za-z0-9._-]+$ ]] && break
+                    echo "請輸入有效的 NAS 帳號" >&4
+                done
+                KEEP+=(--nas-user "$NAS_USER") ;;
+            --nas-pw-file) ask_password nas "NAS 帳號 $NAS_USER"; NAS_PW="$PW_DIR/nas.pw" ;;
+            --hostkey-fp*) ask_key "${unknown[${opt#* }]}" ;;
+            --reboot)
+                printf '需要重開機時自動重開嗎?[y/N] ' >&4
+                if read -r ans <&4 && [[ "$ans" =~ ^[Yy]$ ]]; then REBOOT_MODE=auto; else REBOOT_MODE=manual; fi
+                KEEP+=(--reboot "$REBOOT_MODE") ;;
+        esac
+    done
+    [ "$YES" = 0 ] || exec 4>&-
+}
+
 echo "新主機上線:類別 $CLASS,步驟從 ${ALL[$FI]} 開始"
 for i in "${!NAMES[@]}"; do echo "  - ${NAMES[i]} ${MACS[i]}"; done
 echo "會依序做:${ALL[*]:$FI}"
 [ -z "$SKIP_ARG" ] || echo "跳過:$SKIP_ARG"
+prepare_inputs
+REBOOT_MODE="${REBOOT_MODE:-manual}"
+if in_range reboot && ! skipped reboot; then
+    if [ "$REBOOT_MODE" = auto ]; then echo "需要重開機時會自動重開一次，過程中連線會中斷再接回"
+    else echo "需要重開機時不會自動重開，會說明怎麼接著做"; fi
+fi
 if [ "$YES" = 0 ]; then
-    { exec 4<>/dev/tty; } 2>/dev/null || die "沒有終端機可以確認;確定要做就加 --yes"
     printf '開始嗎?[y/N] ' >&4
     read -r ans <&4 || true
     exec 4>&-
@@ -347,16 +469,20 @@ if in_range nfs; then
     fi
 fi
 
-s1=""
-for s in "${OB[@]}"; do if in_range "$s"; then s1="$s"; break; fi; done
-NG=(); NODOCKER=(); DONE=()
+NG=(); NODOCKER=(); REBOOT=(); DONE=()
 DOCKER_STEP=""
 if in_range rootless && ! skipped rootless && [ "${ROOTLESS:-yes}" = yes ]; then
     DOCKER_STEP=rootless
 elif in_range monitor && ! skipped monitor; then
     DOCKER_STEP=monitor
 fi
+resume_reboot() {
+    [ ${#REBOOT[@]} -gt 0 ] || return 0
+    echo "${REBOOT[*]} 等重開機，重開後接著做:" >&2
+    resume reboot "${REBOOT[@]}"
+}
 stop_onboard() {
+    resume_reboot
     if [ ${#NODOCKER[@]} -gt 0 ]; then
         echo "${NODOCKER[*]} 還在等 docker,裝好後再接著做:" >&2
         resume "$DOCKER_STEP" "${NODOCKER[@]}"
@@ -385,7 +511,7 @@ if [ -n "$s1" ]; then
         n="${NAMES[i]}"; m="${MACS[i]}"; ip="${RIP[$n]}"
         a=(--one-session)
         [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
-        if [ -n "$LOGIN" ] && [ "$(idx "$s1")" -le "$(idx admin)" ]; then a+=(--login "$LOGIN"); fi
+        if use_login; then a+=(--login "$LOGIN"); fi
         if [ -n "$DOCKER_STEP" ]; then a+=(--stop-without-docker); fi
         [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
         if at_ip "$ip" "$m"; then
@@ -397,13 +523,14 @@ if [ -n "$s1" ]; then
             log "【onboard】$n 現在是 $cur,先從這個 IP 連進去,folders 之前換到保留的 IP $ip"
             a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "$m" --renew-wait "$WAIT")
         fi
-        if [ -n "${HFP[$n]:-}" ]; then kmsg="主機金鑰用 --hostkey-fp 比對"; else kmsg="第一次連線會問主機金鑰,請比對主控台上的指紋"; fi
-        log "【onboard】$n:從 $s1 開始,一個 SSH 連線、sudo 只問一次($kmsg)"
+        if [ -n "${HFP[$n]:-}" ]; then kmsg="主機金鑰用 --hostkey-fp 比對"; else kmsg="主機金鑰已在 known_hosts"; fi
+        log "【onboard】$n:從 $s1 開始($kmsg)"
         rc=0; ob "$n" "${a[@]}" || rc=$?
         case "$rc" in
             0) DONE+=("$n") ;;
             2) NG+=("$n") ;;
             3) NODOCKER+=("$n") ;;
+            4) REBOOT+=("$n") ;;
             *) stop_onboard "$i" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息${hint}" ;;
         esac
     done
@@ -416,7 +543,7 @@ elif in_range zabbix && ! skipped monitor; then
     hosts=(); ready=()
     for i in "${!NAMES[@]}"; do
         n="${NAMES[i]}"
-        [[ " ${NODOCKER[*]} " != *" $n "* ]] || continue
+        [[ " ${NODOCKER[*]} ${REBOOT[*]} " != *" $n "* ]] || continue
         hosts+=(--host "$n"); ready+=("$n")
     done
     if [ ${#hosts[@]} -gt 0 ]; then
@@ -439,6 +566,7 @@ for n in "${NAMES[@]}"; do
     if [ "$zabbix_failed" -eq 1 ]; then st="Zabbix 步驟失敗"; fi
     [[ " ${NG[*]} " != *" $n "* ]] || st="驗證有 NG"
     [[ " ${NODOCKER[*]} " != *" $n "* ]] || st="等 docker"
+    [[ " ${REBOOT[*]} " != *" $n "* ]] || st="等重開機"
     printf '  %-20s %-15s %s\n' "$n" "${RIP[$n]}" "$st"
 done
 if [ ${#NODOCKER[@]} -gt 0 ]; then
@@ -449,7 +577,9 @@ if [ ${#NG[@]} -gt 0 ]; then
     echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/README.md#移除舊的本機帳號 處理後,再驗證:" >&2
     resume verify "${NG[@]}"
 fi
+resume_reboot
 if [ ${#NODOCKER[@]} -gt 0 ]; then exit 3; fi
+if [ ${#REBOOT[@]} -gt 0 ]; then exit 4; fi
 if [ "$zabbix_failed" -eq 1 ]; then exit 1; fi
 if [ ${#NG[@]} -gt 0 ]; then exit 2; fi
 if [ "$FROM" = zabbix ]; then log "zabbix 步驟結束，未執行 verify"

@@ -8,6 +8,7 @@
 - [逐步處理](#逐步處理)
   - [網路與 NFS](#網路與-nfs)
   - [主機設定與續跑](#主機設定與續跑)
+  - [重開機](#重開機)
   - [APT 自動更新](#apt-自動更新)
   - [mDNS](#mdns)
   - [Docker](#docker)
@@ -37,7 +38,7 @@
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC>
 ```
 
-確認清單後輸入 `y`。要讓整個流程不用人在旁邊輸入，加 `--yes`、`--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒給的項目照原本的方式當場詢問。
+執行前會依步驟範圍與跳過清單問完缺少的資料，核對清單後在「開始嗎」輸入 `y`。要全程無人操作，加 `--yes`、`--reboot manual` 或 `--reboot auto`，並依需要提供 `--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒有終端機時會一次列出所有缺少的參數並停止。只缺 `--reboot` 時採用 `manual`。
 
 腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
 
@@ -46,6 +47,7 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 | `0` | 確認沒有跳過驗證，再核對 [Syslog 與 Zabbix](#syslog-與-zabbix)、測試 LDAP 登入並留下[紀錄](#上線紀錄) |
 | `2` | 步驟已完成，逐項處理[驗證](#驗證)的 NG。安裝帳號仍可用密碼登入時，見[移除舊的本機帳號](#移除舊的本機帳號) |
 | `3` | [補裝 Docker](#docker)，照提示從 `rootless` 或 `monitor` 續跑 |
+| `4` | 等[重開機](#重開機)的主機重開後，照提示從 `reboot` 續跑。若另有主機等 Docker，結束碼為 `3`，兩組指令分開列出 |
 | 其他 | 修正錯誤後照最後印出的指令[續跑](#主機設定與續跑) |
 
 若要讓 rootless Docker 使用 GPU，上線後另做 [Docker 的 GPU 設定](#docker)。
@@ -80,7 +82,7 @@ bash network/nas-dhcp-helper.sh status
 
 不要沿用其他主機的特例設定。核對 `PERSONAL=none`、`SHARED=none` 和額外跳過的步驟，否則 `folders` 可能移除既有掛載設定，`verify` 也可能少檢查。
 
-在新主機主控台確認實驗室網卡由 NetworkManager 或 systemd-networkd 管理，使用 DHCP 和 NAS 的 DNS，SSH 已開啟。記下網卡 MAC，首次 SSH 提示時比對主機金鑰指紋。固定網路設定或多餘的共用連線先備份再調整。
+在新主機主控台確認實驗室網卡由 NetworkManager 或 systemd-networkd 管理，使用 DHCP 和 NAS 的 DNS，SSH 已開啟。記下網卡 MAC，用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 查指紋，開始前比對。固定網路設定或多餘的共用連線先備份再調整。
 
 使用 NetworkManager 時先列出連線。
 
@@ -111,15 +113,16 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 密碼
 
-| 時機 | 準備內容 |
-|---|---|
-| NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）及密碼 |
-| 加入 Zabbix | 再次使用 NAS 管理員帳號及密碼，可與 NFS 共用 `--nas-pw-file` |
-| 每台首次連線 | 安裝帳號的 SSH 與 sudo 密碼。已有管理帳號時用金鑰登入並提供其 sudo 密碼 |
-| sudo 後 | 需要執行 `ldap` 時輸入 `SCAN_USER` 的查詢密碼 |
-| 建立管理帳號 | 依提示設定新密碼，供 sudo 和主控台使用，SSH 只接受金鑰 |
+同一批主機共用以下資料。密碼經 `/dev/tty` 輸入，不會顯示。`--yes` 只略過最後確認，`--dry-run` 不問密碼也不掃描主機金鑰。
 
-密碼不放在命令列。選用的密碼檔放在 repo 外，權限設為 600。
+| 執行範圍 | 開始前準備 |
+|---|---|
+| 有 `--login` 且從 `admin` 或更早開始 | 安裝帳號的 SSH 與 sudo 密碼 |
+| 有主機設定步驟 | 管理帳號密碼。與安裝帳號密碼一起使用時輸入兩次核對，僅供 sudo 時輸入一次 |
+| 執行 `ldap` | `SCAN_USER` 的查詢密碼 |
+| 執行有共用資料夾的 `nfs` 或加入 Zabbix | NAS 管理員帳號和密碼，兩步共用。按 Enter 採用 add-host 設定檔的 `NAS_USER`，沒有預設值時必須填寫 |
+
+自行提供的密碼檔放在 repo 外，權限設為 600。當場輸入的密碼只寫入私人暫存目錄（優先使用 `$XDG_RUNTIME_DIR`，目錄 700、檔案 600）。完成、失敗或中斷時都會刪除。續跑指令只保留自行提供的密碼檔路徑，其他密碼續跑時再問。
 
 ## 逐步處理
 
@@ -137,7 +140,7 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 
 ### 主機設定與續跑
 
-[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式，每台只問一次 sudo。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `folders` 前重新取得位址。換位址或改 UID 造成斷線時，管理端用管理帳號金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。查不到暫時服務的狀態時會保留目標機器的 `/tmp/onboard.*` 並印出路徑，確認服務結束後請手動刪除。
+[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式執行 `reboot` 前的步驟。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `folders` 前重新取得位址。換位址或改 UID 造成斷線時，管理端用管理帳號金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。查不到暫時服務的狀態時會保留目標機器的 `/tmp/onboard.*` 並印出路徑，確認服務結束後請手動刪除。
 
 - 查不到租約時從主控台核對位址與網卡，再用 `--current-ip` 指定。換址失敗可能讓主機失去 IPv4，從主控台檢查 DHCP 和服務紀錄。
 - 單台可從失敗的步驟接續。多台用 `new-host.sh` 最後印出的整批指令，避免未處理的主機漏掉前置步驟。從 `admin` 之後開始一律用管理帳號。
@@ -146,6 +149,15 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 ```bash
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from <步驟> --until <步驟>
 ```
+
+### 重開機
+
+`monitor` 後，管理端先確認管理帳號能用金鑰登入，再用這個帳號從 `reboot` 做到指定的 `--until` 或 `verify`，包含需要的 `cleanup`。直接執行 `onboard.sh` 預設採用 `manual`，沒提供管理密碼檔時，這一段會再問 sudo 密碼。
+
+在目標機器執行 `bash onboard/reboot.sh check` 可以查看原因及套件。沒有 `/run/reboot-required` 時回傳 `0`，需要重開時回傳 `1`。`verify` 不檢查這個標記。已安裝 NVIDIA 驅動但下次開機的核心缺少 NVIDIA 模組時，兩種模式都會停止，請先修復驅動程式。
+
+- `manual` 會提醒手動重開。GPU 類別的非 Jetson 主機有 NVIDIA 顯示卡但尚未載入驅動時，該台停下等重開，其他主機繼續。手動重開後照提示加 `--from reboot` 續跑。
+- `auto` 會在 5 秒後重開一次。管理帳號、安裝或待移除帳號、root 和系統帳號以外還有人登入時，會列出帳號並改用手動處理。管理端每 5 秒讀取 `boot_id`，確認變更才重新執行第二段。預設最多等 600 秒。逾時或重開後仍需重開時，請查看主控台，修好後加 `--from reboot` 續跑。
 
 ### APT 自動更新
 
@@ -244,7 +256,7 @@ id <管理帳號>
 
 `hostaudit` 會啟用 auditd，把檔案異動事件以 `authpriv.info` 轉送到 NAS。在節點執行 `sudo bash onboard/host-audit.sh check` 可確認本機設定。
 
-`new-host.sh` 最後的 `zabbix` 步驟會把已裝好 `monitor` 的主機整批加入 Zabbix，確認主機已啟用、最近十分鐘有資料，並檢查下線告警是否啟用。下線告警檢查依賴 Zabbix 告警部署在範本中建立、帶有 `lab-mail=host-down` 標籤的觸發器，缺少時 `check` 會回報 NG。GPU 主機也會檢查 GPU 資料。跳過 `monitor` 的類別和還在等 Docker 的主機不會加入。新增後預設最多等五分鐘，逾時會保留設定，可用 `--from zabbix` 續跑。
+`new-host.sh` 最後的 `zabbix` 步驟會把已裝好 `monitor` 的主機整批加入 Zabbix，確認主機已啟用、最近十分鐘有資料，並檢查下線告警是否啟用。下線告警檢查依賴 Zabbix 告警部署在範本中建立、帶有 `lab-mail=host-down` 標籤的觸發器，缺少時 `check` 會回報 NG。GPU 主機也會檢查 GPU 資料。跳過 `monitor` 的類別和還在等 Docker 或重開機的主機不會加入。新增後預設最多等五分鐘，逾時會保留設定，可用 `--from zabbix` 續跑。
 
 也可以在管理用電腦的 repo 根目錄單獨執行。新增或檢查時把 `<群組清單>` 換成類別的 `ALLOW` 值，多個群組用逗號分隔。已裝 GPU exporter 的主機加上 `--gpu auto`。
 
@@ -302,7 +314,7 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 ### 移除舊的本機帳號
 
-`new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認管理帳號能用 key 登入；再用管理帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。這一段會再問一次管理帳號的 sudo 密碼（有 `--admin-pw-file` 時不問）。
+`new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認管理帳號能用 key 登入；再用管理帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。
 
 `dgx` 類別也一樣：用 `--login dgx` 上線時，廠商本機帳號 `dgx` 會在 `cleanup` 連同家目錄刪掉。下面是手動處理的做法（`--skip cleanup` 或要保留資料時）。
 
@@ -393,8 +405,10 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
 | `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
+| `reboot` | [重開機](#重開機)與 NVIDIA 核心模組檢查 | [`reboot.sh`](reboot.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
-| `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
+| `cleanup` | 移除指定的安裝帳號 | [`remove-account.sh`](remove-account.sh) |
+| `verify` | 驗證主機設定與安全性，不檢查待重開標記 | [`verify.sh`](verify.sh) |
 | `zabbix` | 加入 Zabbix，確認最新資料與下線告警（由 `new-host.sh` 執行） | [`../monitor/zabbix/add-node.sh`](../monitor/zabbix/add-node.sh) |
 
 實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
@@ -418,8 +432,9 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--nas-user <帳號>` | `nfs` 和 `zabbix` 用這個 NAS 帳號，不再問「NAS 帳號」（交給 `nas-nfs-access.sh`、`add-node.sh` 的 `--no-user-prompt`） |
 | `--login-pw-file <檔案>` | `--login` 帳號的密碼檔（600，不能放在 repo 裡）。ssh 用 `SSH_ASKPASS` 從檔案帶密碼、只試一次；那一段的 sudo 也用它 |
 | `--admin-pw-file <檔案>` | 管理帳號的密碼檔（600，不能放在 repo 裡）。`admin` 那一步帳號還沒有密碼時用它設定；用管理帳號登入那一段的 sudo 也用它 |
-| `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但沒有這把金鑰時也停下，不會自動刪除。之後這次上線的每個 ssh 連線（包括重新連線與刪帳號前的檢查）都只信任這把金鑰。沒給時照舊由 ssh 顯示指紋並詢問 |
+| `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但沒有這把金鑰時也停下，不會自動刪除。之後這次上線的每個 ssh 連線（包括重新連線與刪帳號前的檢查）都只信任這把金鑰。未提供且 known_hosts 沒有這台時，開始前依序從 `--current-ip`、租約、保留 IP 找位址，掃描 Ed25519 指紋並請你核對。只做 `zabbix` 時不用提供 |
 | `--skip <步驟,步驟>` | 跳過這些步驟，其他照做，可用的步驟同 `--from`。`add-host`、`nfs`、`zabbix` 由 `new-host.sh` 自己跳過，其餘交給 `onboard.sh --skip`。例如不想刪安裝帳號時用 `--skip cleanup`，不用另外寫設定檔。停下時印出的續跑指令會帶著它 |
+| `--reboot auto\|manual`、`--reboot-wait <秒數>` | [重開機](#重開機)方式及等待上限，預設等 600 秒 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
 | `--dry-run`、`--yes` | 預覽，或正式執行時略過開始確認 |
 
@@ -446,7 +461,8 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--hostkey-fp SHA256:…` | 遠端模式第一次連線前比對主機金鑰指紋，規則同 `new-host.sh` |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |
-| `--one-session` | 使用[單一 SSH 連線模式](#主機設定與續跑) |
+| `--reboot auto\|manual`、`--reboot-wait <秒數>` | 預設手動重開。自動重開時預設等 600 秒 |
+| `--one-session` | `reboot` 之前使用[單一 SSH 連線模式](#主機設定與續跑) |
 | `--connect-ip`、`--host-key-alias` | `--one-session` 時從主機現在的 IP 連線，主機金鑰用保留 IP 那個名稱的別名 |
 | `--renew-to`、`--renew-mac`、`--renew-wait` | `--one-session` 時，在 `folders` 之前讓這個 MAC 的網卡重新取得 IP、等它換到保留的 IP(NetworkManager 用 `nmcli connection up`,systemd-networkd 用 `networkctl reconfigure`:`renew` 只續原本的租約,NAS 的 DHCP 不會回應，換不到保留的 IP),換好後重新啟動執行中的 sssd;網卡不是 DHCP、連線的 IP 不在那張網卡上或 systemd 沒有 `networkctl reconfigure`(例如 Ubuntu 18.04)時，一開始就停下 |
 | `--stop-without-docker` | `--one-session` 時,在第一個需要 docker 的步驟前檢查。預設在 `rootless` 前檢查,若跳過 `rootless` 或設為 `CLASS_<類別>_ROOTLESS=no`,則在執行 `monitor` 前檢查。主機沒有 docker 就停下,結束碼 3,並提示從該步驟續跑。 |

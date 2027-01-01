@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -36,7 +36,7 @@ usage() {
   --stage DIR          (here)預先下載的檔案:node-exporter.tar、gpu/、rootless/
                        (遠端)只用 DIR/rootless:docker-ce-rootless-extras_*.deb,帶到目標機器
   --no-nfs-allow       不在 folders 之前改 NAS 的 NFS 允許名單(new-host.sh 已經一次處理好)
-  --one-session        整台只用一個 SSH 連線、sudo 只問一次:hostname、admin 在連線裡做,之後在目標機器的 systemd 暫時服務裡跑,
+  --one-session        reboot 之前用一個 SSH 連線、sudo 只問一次:hostname、admin 在連線裡做,之後在目標機器的 systemd 暫時服務裡跑,
                        記錄在目標機器的 /var/log/onboard/;連線中斷(換 IP、安裝帳號被登出)時,
                        改用管理帳號的 key 重新連線接著看進度。沒給 --bind-pw-file 時 sudo 之後先問 LDAP 查詢帳號密碼
   --hostkey-fp FP      (遠端)第一次連線前掃描主機金鑰,和這個指紋(SHA256:...)比對;不符就停下,不登入。
@@ -46,6 +46,8 @@ usage() {
   --renew-to IP        (--one-session)在 folders 之前讓 --renew-mac 那張網卡重新取得 IP,等它換到這個 IP
   --renew-mac MAC      (--one-session)要換 IP 的網卡 MAC
   --renew-wait SEC     (--one-session)最多等幾秒換到 --renew-to,預設 180
+  --reboot auto|manual 需要重開機時自動重開一次或手動處理，預設 manual
+  --reboot-wait SEC    等待重開機的秒數，預設 600
   --remove-account USER 上線最後(cleanup,在 verify 前)刪掉安裝系統時建立的這個本機帳號,連同家目錄。
                        遠端模式先做完其他步驟,從這台電腦確認管理帳號能用 key 登入,再用管理帳號登入,
                        在主機上確認 LDAP_CHECK_USER 用 getent 查得到、結束這個帳號的程序後 userdel -r;
@@ -56,9 +58,9 @@ usage() {
   -h, --help           顯示這份說明
 
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
-        其他 = 某一步失敗
+        4 = 請重開機後從 reboot 續跑，5 = here 已排定重開機，其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -73,6 +75,7 @@ log()  { echo "==> $*"; }
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="${ONBOARD_ROOT:-$(dirname "$(dirname "$SELF")")}"
 MODE=remote; CONFIG=""; HOST=""; LOGIN=""; CLASS=""; NAME=""; SKIP_ARG=""; FROM=""; UNTIL=""
+REBOOT_MODE=manual; REBOOT_WAIT=600; REBOOTED=0
 BIND_FILE=""; NAS_PW_FILE=""; TARGET_IP=""; MERGE=""; PUBKEY=""; LDAPCA=""; STAGE=""; NO_NFS=0; ONE=0; IN_UNIT=0; SESSION_ID=""; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; RENEW_WAIT=180; STOP_NO_DOCKER=0; HOSTKEY_FP=""; LOGIN_PW=""; ADMIN_PW=""; REMOVE=""; KEYOK=0; HK_OPTS=(); SECRETS_STDIN=0; SIN=""
 RDEV=""; RENEW_CMD=(); FOLLOW_RC=0; FG=0; SECRETS=""; LOGF=""; RCF=""; UNIT_ARGS=(); DRY=0; WORK=""; IDENT=""; PHASE_DIR=""; PHASE_TARGET=""; SSH_OPTS=()
 declare -A C=()
@@ -86,7 +89,7 @@ parse() {
     case "${1:-}" in here|info) MODE="$1"; shift ;; esac
     while [ $# -gt 0 ]; do
         case "$1" in
-            --bind-pw-file|--one-session|--in-unit|--hostkey-fp|--login-pw-file|--admin-pw-file|--admin-key-checked|--secrets-stdin) ;;
+            --rebooted|--bind-pw-file|--one-session|--in-unit|--hostkey-fp|--login-pw-file|--admin-pw-file|--admin-key-checked|--secrets-stdin) ;;
             --*) UNIT_ARGS+=("$1"); case "$1" in --no-nfs-allow|--dry-run|--stop-without-docker|-h|--help) ;; *) UNIT_ARGS+=("${2:-}") ;; esac ;;
         esac
         case "$1" in
@@ -118,6 +121,9 @@ parse() {
             --hostkey-fp)    HOSTKEY_FP="${2:?}"; shift 2 ;;
             --renew-to)      RENEW_TO="${2:?}"; shift 2 ;;
             --renew-mac)     RENEW_MAC="${2:?}"; shift 2 ;;
+            --reboot)        REBOOT_MODE="${2:?--reboot 要給值}"; shift 2 ;;
+            --reboot-wait)   REBOOT_WAIT="${2:?--reboot-wait 要給值}"; shift 2 ;;
+            --rebooted)      REBOOTED=1; shift ;;
             --renew-wait)    RENEW_WAIT="${2:?}"; shift 2 ;;
             --stop-without-docker) STOP_NO_DOCKER=1; shift ;;
             --dry-run)       DRY=1; shift ;;
@@ -128,6 +134,8 @@ parse() {
 }
 
 load_config() {
+    [[ "$REBOOT_MODE" = auto || "$REBOOT_MODE" = manual ]] || die "--reboot 要給 auto 或 manual"
+    [[ "$REBOOT_WAIT" =~ ^[0-9]{1,6}$ ]] || die "--reboot-wait 要是秒數"
     [ -r "$CONFIG" ] || die "讀不到設定檔:${CONFIG:-<沒給 --config>}"
     local line n=0 re='^([A-Z][A-Z0-9_]*|CLASS_[a-z0-9]+_[A-Z][A-Z_]*)=([A-Za-z0-9._@:/,~ +%-]*)$'
     while IFS= read -r line || [ -n "$line" ]; do
@@ -271,6 +279,12 @@ step_cmd() {
         mdns)      [ "$CLASS" != jump ] || return 0
                    CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
+        reboot)    local users
+                   users="$(cfg ADMIN_USER)"
+                   [ -z "$LOGIN" ] || users+=",$LOGIN"
+                   [ -z "$REMOVE" ] || [ "$REMOVE" = "$LOGIN" ] || users+=",$REMOVE"
+                   CMD=(onboard/reboot.sh here --mode "$REBOOT_MODE" --allow-users "$users")
+                   [ "$(cls GPU no)" != yes ] || CMD+=(--gpu) ;;
         gpu-exporter)
                    [ "$(cls GPU no)" = yes ] || return 0
                    CMD=(monitor/client/install-gpu-exporter.sh here)
@@ -542,6 +556,10 @@ here_main() {
             printf '  (dry-run) bash %s\n' "${CMD[*]}"; continue
         fi
         rc=0
+        if [ "$s" = reboot ] && [ "$REBOOTED" -eq 1 ]; then
+            bash "$ROOT/onboard/reboot.sh" check || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
+            continue
+        fi
         if [ "$s" = monitor ] && [ -n "$STAGE" ] && [ -f "$STAGE/node-exporter.tar" ]; then
             log "  載入預先下載的映像檔 $STAGE/node-exporter.tar"
             docker load -i "$STAGE/node-exporter.tar" || die "第 ${i} 步 ${s} 失敗:docker load 失敗。修好後加 --from ${s} 重跑"
@@ -571,6 +589,7 @@ here_main() {
         else
             bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         fi
+        if [ "$s" = reboot ] && [[ "$rc" = 4 || "$rc" = 5 ]]; then exit "$rc"; fi
         if [ "$rc" -ne 0 ] && [ "$s" = verify ]; then
             echo "錯誤:步驟都完成了,但驗證有問題(看上面的 NG)。修好後加 --from verify 重新驗證" >&2
             exit 2
@@ -614,7 +633,16 @@ refuse_tailscale() {
 
 stage_files() (
     local target="$1" mon="$2" gpu="$3" dir="$WORK/stage" arch kind image platform
-    read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" 'k=none; if [ -e /etc/nv_tegra_release ]; then k=jetson; elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia; fi; printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
+    read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" '
+        k=none
+        if [ -e /etc/nv_tegra_release ]; then k=jetson
+        elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia
+        else
+            for dev in /sys/bus/pci/devices/*; do
+                if grep -qsx 0x10de "$dev/vendor" && grep -qs "^0x03" "$dev/class"; then k=nvidia; break; fi
+            done
+        fi
+        printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
     case "$arch" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; *) die "不支援的架構:${arch:-<空白>}" ;; esac
     local prev now lock pinned got saved=0
     rm -rf "$dir"; mkdir -p "$dir"
@@ -647,8 +675,6 @@ stage_files() (
         [ "$kind" != none ] || die "${HOST} 沒有 NVIDIA GPU,這個類別不該裝 GPU exporter(設定 CLASS_${CLASS}_GPU)"
         log "在這台電腦下載並比對 GPU exporter 的檔案(${kind}、${arch})"
         mkdir -p "$dir/gpu"
-        grep -q '^MODE=remote' "$ROOT/monitor/client/install-gpu-exporter.sh" \
-            || die "install-gpu-exporter.sh 找不到 MODE=remote,無法只載入它的下載函式"
         bash -c 'set -euo pipefail; source <(sed "/^MODE=remote/,\$d" "$1"); fetch_for "$2" "$3" "$4"' _ \
             "$ROOT/monitor/client/install-gpu-exporter.sh" "$dir/gpu" "$kind" "$arch" || die "GPU exporter 的檔案準備失敗"
     fi
@@ -670,7 +696,8 @@ run_phase() {
     [ -z "$KEY_ALIAS" ] || SSH_OPTS+=(-o "HostKeyAlias=$KEY_ALIAS")
     [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
     [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
-    [ "${target%@*}" = "$(cfg ADMIN_USER)" ] || SSH_OPTS+=(-o PasswordAuthentication=yes)
+    if [ "${target%@*}" != "$(cfg ADMIN_USER)" ]; then SSH_OPTS+=(-o PasswordAuthentication=yes)
+    elif [ -n "$ADMIN_PW" ] || [ "$from" = reboot ]; then SSH_OPTS+=(-o BatchMode=yes -o PreferredAuthentications=publickey); fi
     SSH_OPTS=("${HK_OPTS[@]}" "${SSH_OPTS[@]}")
     local user="${target%@*}" spw=""
     if [ "$user" = "$(cfg ADMIN_USER)" ]; then spw="$ADMIN_PW"; elif [ "$user" = "$LOGIN" ]; then spw="$LOGIN_PW"; fi
@@ -678,6 +705,7 @@ run_phase() {
         cat > "$WORK/askpass" <<'SH'
 #!/bin/sh
 case "$1" in *assword*) exec head -n1 "$ONBOARD_SSH_PW" ;; esac
+[ ! -f "${0%/*}/hostkey" ] || exit 1
 { exec 3<>/dev/tty; } 2>/dev/null || exit 1
 printf '%s ' "$1" >&3
 IFS= read -r a <&3
@@ -721,6 +749,11 @@ SH
     [ -z "$from" ] || args+=(--from "$from")
     [ -z "$until" ] || args+=(--until "$until")
     [ -z "$MERGE" ] || args+=(--merge-to-ldap "$MERGE")
+    if phase_has reboot "$from" "$until"; then
+        args+=(--reboot "$REBOOT_MODE")
+        [ "$REBOOTED" -eq 0 ] || args+=(--rebooted)
+        [ -z "${LOGIN:-$REMOVE}" ] || args+=(--login "${LOGIN:-$REMOVE}")
+    fi
     if [ -n "$REMOVE" ] && phase_has cleanup "$from" "$until"; then args+=(--remove-account "$REMOVE" --admin-key-checked); fi
     [ "$staged" -eq 0 ] || args+=(--stage "$rd/stage")
     if [ "$ONE" -eq 1 ]; then
@@ -729,7 +762,7 @@ SH
         [ -z "$RENEW_TO" ] || [ -z "$TARGET_IP" ] || args+=(--connect-ip "$TARGET_IP")
         [ "$STOP_NO_DOCKER" -eq 0 ] || args+=(--stop-without-docker)
     fi
-    log "在 ${HOST} 上用 ${target%@*} 執行(sudo 會問 ${target%@*} 的密碼)"
+    log "在 ${HOST} 上用 ${target%@*} 執行"
     local rc=0
     if [ -n "$spw" ]; then
         ssh -T "${SSH_OPTS[@]}" "$target" "IFS= read -r p; printf '%s\\n' \"\$p\" | sudo -S -p '' -v; r=\$?; p=; [ \$r -eq 0 ] && sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" < <(
@@ -750,7 +783,8 @@ SH
         phase_end "$target" "$rd"
         rc="$FOLLOW_RC"
     fi
-    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } \
+        || { [ "$from" = reboot ] && [[ "$rc" = 4 || "$rc" = 5 ]]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
     unset SSH_ASKPASS SSH_ASKPASS_REQUIRE ONBOARD_SSH_PW
 }
@@ -770,6 +804,10 @@ hostkey_check() {
         while read -r h t k; do
             [ -n "${k:-}" ] || continue
             f="$(ssh-keygen -lf - <<< "$h $t $k" 2>/dev/null | awk '{print $2}')"
+            if [ -z "$HOSTKEY_FP" ]; then
+                [[ "$h" != @* ]] || die "請先核對 $kh 裡 $name 的主機金鑰標記"
+                HOSTKEY_FP="$f"
+            fi
             fps="${fps:+$fps }$f"
             [ "$f" != "$HOSTKEY_FP" ] || ok="$t $k"
         done <<< "$known"
@@ -778,6 +816,7 @@ hostkey_check() {
         log "主機金鑰和 known_hosts 一致:${name} ${HOSTKEY_FP}(這次只信任這把)"
         return 0
     fi
+    [ -n "$HOSTKEY_FP" ] || die "找不到 $name 的主機金鑰，請比對主控台並提供 --hostkey-fp"
     scan="$(ssh-keyscan -T 10 -p "${port:-22}" "$hn" 2>/dev/null)" || true
     while read -r h t k; do
         [ -n "${k:-}" ] && [[ "$h" != \#* ]] || continue
@@ -867,6 +906,13 @@ phase_end() {
     follow_session
 }
 
+boot_id() {
+    local id limit="$1"; shift
+    id="$(timeout "$limit" ssh "$@" cat /proc/sys/kernel/random/boot_id </dev/null 2>/dev/null)" || return 1
+    [[ "$id" =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]] || return 1
+    echo "$id"
+}
+
 remote_main() {
     [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
     [ -z "$HOSTKEY_FP" ] || [[ "$HOSTKEY_FP" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--hostkey-fp 要是 SHA256:<43 個字元>(ssh-keygen -lf 的格式):$HOSTKEY_FP"
@@ -887,13 +933,15 @@ remote_main() {
     login="${LOGIN:-$admin}"
     check_one
     [ "$ONE" -eq 0 ] || [ -n "$SESSION_ID" ] || SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
-    local ai fx ui split=0 mu="$UNTIL" rm=0 main=1 ci
-    ci="$(step_index cleanup)"
-    if [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
-        rm=1; mu="${STEPS[$((ci-1))]}"
-        main=0
-        for st in "${todo[@]}"; do [ "$(step_index "$st")" -ge "$ci" ] || main=1; done
+    local ai fx ui split=0 mu="$UNTIL" second="" main=1
+    if [[ " ${todo[*]} " == *" reboot "* ]]; then
+        second=reboot; mu=monitor
+    elif [ "$(step_index "${todo[0]}")" -gt "$(step_index reboot)" ]; then
+        second="${todo[0]}"
+    elif [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
+        second=cleanup; mu="gpu-exporter"
     fi
+    if [ "${todo[0]}" = "$second" ]; then main=0; login="$admin"; fi
     ai="$(step_index admin)"; fx="$(step_index "${FROM:-hostname}")"; ui="$(step_index "${mu:-verify}")"
     [ "$login" = "$admin" ] || [ "$fx" -gt "$ai" ] || [ "$ui" -le "$ai" ] || split=1
     [ "$ONE" -eq 0 ] || split=0
@@ -904,15 +952,21 @@ remote_main() {
     [ -z "$LOGIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "$ADMIN_PW" ] || die "給了 --login-pw-file 又要做 admin 時,也要給 --admin-pw-file(沒有終端機可以設定管理帳號的密碼)"
     [ -z "$ADMIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "$LOGIN_PW" ] || die "有 --login 時,--admin-pw-file 要和 --login-pw-file 一起給(密碼經 ssh 的標準輸入傳過去,不放到目標機器上)"
     if [ "$DRY" -eq 1 ]; then
-        if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},一個連線、sudo 一次,依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
+        if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
         elif [ "$split" -eq 1 ]; then log "會用 ${login} 登入 ${HOST} 做到 admin,再用 ${admin} 做其餘步驟:${todo[*]}"
         else log "會用 ${login} 登入 ${HOST},依序執行:${todo[*]}"; fi
-        [ "$rm" -eq 0 ] || log "最後確認 ${admin} 能用 key 登入,再用 ${admin} 刪掉 ${REMOVE}(cleanup)並驗證"
+        [ -z "$second" ] || log "從 ${second} 起確認 ${admin} 能用 key 登入，再用 ${admin} 執行"
         return 0
+    fi
+    if [[ " ${todo[*]} " == *" gpu-exporter "* ]] && [ "$(cls GPU no)" = yes ]; then
+        grep -q '^MODE=remote' "$ROOT/monitor/client/install-gpu-exporter.sh" \
+            || die "install-gpu-exporter.sh 找不到 MODE=remote,無法只載入它的下載函式"
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
     trap 'phase_abort; cleanup' EXIT
-    [ -z "$HOSTKEY_FP" ] || hostkey_check "${login}@${HOST}"
+    if [ -n "$HOSTKEY_FP" ] || { [ "$ONE" -eq 1 ] && [ -n "$ADMIN_PW" ]; }; then
+        hostkey_check "${login}@${HOST}"
+    fi
     if [ "$main" -eq 0 ]; then :
     elif [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
@@ -924,14 +978,43 @@ remote_main() {
         echo "錯誤:${HOST} 還沒有 docker,${DOCKER_STEP} 需要它。裝好 docker 後從 ${DOCKER_STEP} 接著做(--from ${DOCKER_STEP})" >&2
         exit 3
     fi
-    if [ "$rm" -eq 1 ]; then
-        local ko=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PasswordAuthentication=no)
-        [ -z "$IDENT" ] || ko+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
-        log "【cleanup】確認 ${admin} 能用 key 登入 ${HOST}"
-        ssh "${ko[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1 || die "${admin} 用 key 登入 ${HOST} 失敗,沒有刪 ${REMOVE};修好後加 --from cleanup 接著做"
+    if [ -n "$second" ]; then
         ONE=0; CONNECT_IP=""; KEY_ALIAS=""; RENEW_TO=""; RENEW_MAC=""; STOP_NO_DOCKER=0
-        log "【cleanup】用 ${admin} 登入,刪掉 ${REMOVE}"
-        run_phase "${admin}@${HOST}" cleanup "$UNTIL" "$key" 0
+        if [ "$second" = reboot ] && [ "$REBOOT_MODE" = auto ] && [ -z "$HOSTKEY_FP" ]; then
+            hostkey_check "${admin}@${HOST}"
+        fi
+        local ko=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PreferredAuthentications=publickey)
+        [ -z "$IDENT" ] || ko+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+        log "【${second}】確認 ${admin} 能用 key 登入 ${HOST}"
+        ssh "${ko[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1 || die "${admin} 用 key 登入 ${HOST} 失敗${REMOVE:+，沒有刪 $REMOVE}，修好後加 --from ${second} 接著做"
+        local before after deadline left
+        if [ "$second" = reboot ]; then
+            before="$(boot_id 15 "${ko[@]}" "${admin}@${HOST}")" || die "讀不到 ${HOST} 的 boot_id，請檢查主控台後加 --from reboot 接著做"
+        fi
+        run_phase "${admin}@${HOST}" "$second" "$UNTIL" "$key" 0
+        if [ "$PHASE_RC" -eq 5 ]; then
+            log "等 ${HOST} 重開機，最多 ${REBOOT_WAIT} 秒"
+            deadline=$((SECONDS + 10#$REBOOT_WAIT))
+            while true; do
+                left=$((deadline - SECONDS))
+                if [ "$left" -le 5 ]; then
+                    [ "$left" -le 0 ] || sleep "$left"
+                    die "等待重開機逾時，請查看主控台，修好後加 --from reboot 接著做"
+                fi
+                sleep 5
+                left=$((deadline - SECONDS))
+                [ "$left" -gt 0 ] || continue
+                [ "$left" -le 10 ] || left=10
+                after="$(boot_id "$left" "${ko[@]}" "${admin}@${HOST}")" && [ "$after" != "$before" ] && break
+            done
+            REBOOTED=1
+            run_phase "${admin}@${HOST}" reboot "$UNTIL" "$key" 0
+            [ "$PHASE_RC" -ne 5 ] || die "重開後仍需重開機，請查看主控台，修好後加 --from reboot 接著做"
+        fi
+        if [ "$PHASE_RC" -eq 4 ]; then
+            echo "${HOST} 請重開機後加 --from reboot 接著做" >&2
+            exit 4
+        fi
     fi
     [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
