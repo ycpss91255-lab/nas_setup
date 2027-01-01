@@ -298,7 +298,7 @@ bash ldap/make-ldap-ca.sh --out <資料夾> --dns <NAS 完整名稱>,<NAS 短名
 - `--dns`、`--ip` 要包含**所有用戶端連 NAS 時用的名稱與 IP**(主機 `sssd.conf` 的 `ldap_uri`、管理腳本用的名稱)。沒寫進去的名稱,驗證會失敗。
 - IPv4 回送位址:RADIUS 容器用 `ldaps://<IPv4回送位址>` 連 NAS 自己。
 - 產生 `ca.key`(CA 私鑰)、`ca.pem`(CA 憑證)、`server.key`、`server.pem`(NAS 用)。資料夾權限 700,私鑰 600。
-- **`ca.key` 不能上傳到 NAS、主機或 GitHub**。只留在你的電腦與加密備份,換發 NAS 憑證要用它。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
+- **`ca.key` 不能上傳到主機或 GitHub**。只留在管理者自己才讀得到的位置(資料夾 700、檔案 600)與加密備份,換發憑證要用它。用 [`monitor/zabbix-https`](../monitor/zabbix-https/README.md) 自動換發監控網頁憑證時,要放在 NAS 上只有管理者讀得到的資料夾。外流的話別人可以做出主機會相信的假 NAS,要整個重做並重新安裝到每台主機。
 - 產生的資料夾要放在 repo 外面(onboard 複製腳本時會排除 `*.key`,但不要依賴這點)。
 
 ## NAS 匯入
