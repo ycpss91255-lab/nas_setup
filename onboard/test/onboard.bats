@@ -435,6 +435,13 @@ EOF
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--no-folders'
 }
 
+@test "onboard here:傳給 verify 的 WIFI_GROUP 會去掉結尾空白" {
+    printf 'WIFI_GROUP=guest-wifi \n' >> "$T/onboard.conf"
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--wifi-group guest-wifi --'
+}
+
 @test "onboard:SSH 連線本身走 tailscale(IPv6)時停止,不執行任何步驟" {
     stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo fd7a:115c:a1e0::5 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class cluster --name node-01
@@ -2437,4 +2444,29 @@ prepare_monitor() {
     run prepare_monitor node-01
     [ "$status" -ne 0 ]
     [[ "$(calls)" != *"docker pull"* ]]
+}
+
+@test "onboard here:類別 ALLOW 含設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_ALLOW=/s/$/,example-group/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_ALLOW"*"設備群組"*"example-group"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:類別 SUDO 含大小寫不同的設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_SUDO=/s/$/,EXAMPLE-GROUP/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_SUDO"*"設備群組"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:把設定檔的設備群組交給 verify" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    grep -Eq '^onboard/verify\.sh .*--device-group example-group( |$)' "$T/log/steps"
 }

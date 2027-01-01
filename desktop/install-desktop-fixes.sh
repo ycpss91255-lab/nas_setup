@@ -381,21 +381,30 @@ apply_item() {
 require_root() { [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo bash $SELF $1)"; }
 
 install_here() {
-    local r it n=0
+    local r it n=0 reload_user=0
     require_root here
     check_src
     r="$(platform_reason)"
     [ -z "$r" ] || die "$(hostname) 不是適用的桌面機:$r。這支腳本只給有桌面(gdm3)的 Ubuntu 機器用,沒有修改任何東西"
     install -d -m 700 "$STATE"
     for it in "${ITEMS[@]}"; do
+        if [ "$it" = malcontent ] && [ "$reload_user" -eq 1 ]; then
+            log "透過 system manager 重新載入執行中的 user manager"
+            systemctl reload 'user@*.service' || warn "重新載入 user manager 失敗，請手動執行 sudo systemctl reload 'user@*.service'"
+        fi
         if item_na "$it" >/dev/null; then continue; fi
         if item_done "$it"; then continue; fi
         log "套用 $it:$(item_title "$it")"
         apply_item "$it"; n=$((n + 1))
+        case "$it" in
+            portal|snapdi|insights|spice|notifier) reload_user=1 ;;
+        esac
     done
     rmdir "$STATE" 2>/dev/null || true
     if [ "$n" -eq 0 ]; then log "$(hostname):全部適用的項目都已套用,不用改"
-    else log "$(hostname):套用 $n 項;使用者服務的設定在下次登入(新的 user manager)時生效"; fi
+    else
+        log "$(hostname):套用 $n 項"
+    fi
     check_here
 }
 
@@ -613,7 +622,7 @@ remote_main() {
  會修改   :/etc/systemd/user 的 drop-in、spice-vdagent 的 --global mask、
             /etc/apparmor.d/local/fusermount3、/etc/sysusers.d/malcontent-*.conf 與系統帳號、
             /usr/share/pam-configs/${PAM_NAME} 與 /etc/pam.d/common-account
- 不會修改 :套件、snap、已登入使用者正在跑的服務(下次登入生效)
+ 不會修改 :套件、snap、已登入使用者正在跑的服務
 ======================================
 EOF
     if [ "$ASSUME_YES" -eq 0 ]; then
