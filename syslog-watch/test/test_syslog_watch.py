@@ -200,6 +200,36 @@ class WatchTest(unittest.TestCase):
             self.assertEqual(w.STATE.with_name("watch.json.bad").read_text(), data)
             self.assertEqual(self.state()["offset"], w.LOG.stat().st_size)
 
+    def test_targets_allow_trailing_comment(self):
+        w.NODES.write_text("- targets: ['a.lan:9100'] # rack 1\n  labels: {host: a}\n")
+        self.assertEqual(w.nodes(), {"a": ("a", "a.lan", 9100)})
+
+    def test_host_after_other_labels(self):
+        w.NODES.write_text("- targets: ['a.lan:9100']\n  labels: {gpu: jetson, host: A, rack: 1}\n")
+        self.assertEqual(w.nodes(), {"a": ("A", "a.lan", 9100)})
+
+    def test_check_lists_hosts_and_ignores_commented_targets(self):
+        self.nodes("A", "b")
+        with w.NODES.open("a") as out:
+            out.write("  # - targets: ['old.lan:9100']\n")
+        w.STATE.touch()
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            w.check()
+        self.assertEqual(stdout.getvalue(), "Parsed 2 hosts: A, b\n")
+
+    def test_check_reports_missing_hosts(self):
+        w.STATE.touch()
+        for names in (("a",), ()):
+            count = len(names)
+            with self.subTest(count=count):
+                self.nodes(*names)
+                with w.NODES.open("a") as out:
+                    out.write("- targets: ['bad.lan:9100']\n  labels: {gpu: jetson}\n")
+                with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    with self.assertRaisesRegex(ValueError, f"{count} hosts for {count + 1} targets"):
+                        w.check()
+                self.assertEqual(stdout.getvalue(), f"Parsed {count} hosts: {', '.join(names)}\n")
+
     def test_check_and_heartbeat(self):
         self.poll(0)
         os.utime(w.STATE, (0, 0))
