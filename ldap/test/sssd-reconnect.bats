@@ -478,6 +478,16 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [[ "$output" == *"--user alice --wait 3 --jobs 2 --hosts h1,h2,h3,h4"* ]]
 }
 
+@test "sssd-reconnect:等待時間到了才恢復的主機算成功，其他台繼續" {
+    for h in h1 h2; do host "$h" Offline; touch "$S/$h.fixable"; done
+    echo 2 > "$S/h1.delay_after"
+    run bash -c 'printf "%s\n" "$1" | bash /repo/ldap/sssd-reconnect.sh --password-stdin --user alice --wait 1 h1 h2' _ "$PW"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$(row h1)" == *"已重啟"*"OK"* ]]
+    [[ "$(row h2)" == *"OK"* ]]
+}
+
 @test "sssd-reconnect:免密碼的主機不能證明密碼正確，錯誤時全部都不動" {
     host h1 Offline; touch "$S/h1.nopasswd" "$S/h1.fixable"
     host h2 Offline; host h3 Offline

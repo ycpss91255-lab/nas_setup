@@ -17,7 +17,7 @@ batch_begin() {
     declare -gA BATCH_INDEX=()
     BATCH_CODE=(); BATCH_REASON=(); BATCH_DONE=(); BATCH_SIGNAL=""
     : "${MH_NAME:=$(basename "$SELF" .sh)}"
-    printf '#!/bin/sh\nf="${PW_FILE:-$DEPLOY_PW_FILE}"\n: > "$f.asked"\nexec cat "$f"\n' > "$WORK/askpass"
+    printf '#!/bin/sh\nf="${PW_FILE:-$DEPLOY_PW_FILE}"\n[ ! -e "$f.asked" ] || { kill "$PPID"; exit 1; }\n: > "$f.asked"\nexec cat "$f"\n' > "$WORK/askpass"
     chmod 700 "$WORK/askpass"
     for i in "${!T_HOST[@]}"; do
         key="${T_SHOW[i]##*@}:$(ssh_resolve "${T_HOST[i]}" port || true)"
@@ -114,6 +114,7 @@ batch_check() {
         done
         if [ ${#waiting[@]} -ge ${#pending[@]} ]; then
             echo "無法開始檢查,沒有修改任何東西" >&2
+            batch_report
             return 1
         fi
         pending=("${waiting[@]}")
@@ -127,6 +128,7 @@ batch_result() {
 
 batch_run_one() {
     trap batch_drop EXIT
+    rm -f "$WORK/pw.${BATCH_INDEX[$1]}.asked"
     "$BATCH_FUNC" "${BATCH_INDEX[$1]}" || return 1
 }
 

@@ -244,8 +244,8 @@ reconnect_one() {
         return 1
     fi
     [[ "$rc" -ne 255 && "$raw" == *SR:end=1* ]] || return 1
-    [[ "$raw" != *SR:action=restart* ]] || return 1
-    [[ "$raw" != *SR:action=reconnected* ]] || [[ "$raw" == *SR:after=Online*SR:user=ok* ]]
+    [[ "$raw" != *SR:action=restart-failed* ]] || return 1
+    [[ "$raw" != *SR:action=re* ]] || [[ "$raw" == *SR:after=Online*SR:user=ok* ]]
 }
 
 run_batch() {

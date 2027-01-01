@@ -277,14 +277,14 @@ run_child() {
 
 prove_login() {
     local h rc
-    printf '#!/bin/sh\n: > "$PW_ASKED"\nexec cat "$PW_FILE"\n' > "$WORK/askpass"; chmod 700 "$WORK/askpass"
+    printf '#!/bin/sh\n[ ! -e "$PW_ASKED" ] || { kill "$PPID"; exit 1; }\n: > "$PW_ASKED"\nexec cat "$PW_FILE"\n' > "$WORK/askpass"; chmod 700 "$WORK/askpass"
     for h in "${ACTIVE[@]}"; do
         rc=0; rm -f "$WORK/asked"
         SSH_ASKPASS="$WORK/askpass" SSH_ASKPASS_REQUIRE=force PW_ASKED="$WORK/asked" PW_FILE="$S23/host-$h" \
             ssh -o "User=$LDAP_ADMIN" -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new \
             -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 \
             "$h" true </dev/null 2> "$WORK/login" || rc=$?
-        [ "$rc" -eq 255 ] || [ ! -e "$WORK/asked" ] || { PROVEN=1; return 0; }
+        [ "$rc" -eq 255 ] || [ "$rc" -eq 143 ] || [ ! -e "$WORK/asked" ] || { PROVEN=1; return 0; }
         cat "$WORK/login" >&2
         [ ! -e "$WORK/asked" ] || { echo "LDAP 帳號 $LDAP_ADMIN 在 $h 登入失敗(密碼錯誤),沒有試其他機器" >&2; return 1; }
     done
@@ -343,7 +343,7 @@ step_one() {
     local start
     start="$(stat -c %s -- "$MH_LOG_DIR/$1.log")"
     INSTALL_ALL_SECRETS="$S23" bash "${STEP[@]}" --host "${LDAP_ADMIN}@$1" --yes && return 0
-    ! tail -c "+$((start+1))" -- "$MH_LOG_DIR/$1.log" | grep -E 'Permission denied \(|無法使用 sudo\(密碼錯誤' >/dev/null || return 77
+    ! tail -c "+$((start+1))" -- "$MH_LOG_DIR/$1.log" | grep -E 'Permission denied \(|無法使用 (sudo|docker)\(' >/dev/null || return 77
     return 1
 }
 
@@ -383,7 +383,7 @@ multi_step() {
             ok) ok+=("$h"); continue ;;
             skipped) label=未執行 ;;
             stopped) label=已中斷 ;;
-            auth) label="失敗(密碼錯誤)" ;;
+            auth) label="失敗(密碼被拒或無法使用 sudo)" ;;
             "") label=失敗或未執行 ;;
             *) label=失敗 ;;
         esac

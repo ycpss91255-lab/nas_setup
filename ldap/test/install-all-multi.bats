@@ -15,6 +15,7 @@ case "$h" in
     down*) echo "No route to host" >&2; exit 255 ;;
     *) [ "$h" != keyonly ] || exit 0
        "$SSH_ASKPASS" > "$T/seen-pw"
+       [ "$MODE" != twice ] || { "$SSH_ASKPASS" >> "$T/seen-pw"; exit 255; }
        [ "$MODE" != badpw ] || { echo 拒絕登入 >&2; exit 255; } ;;
 esac
 SH
@@ -33,6 +34,7 @@ for h in "${list[@]}"; do
     a="${h##*@}"
     [ -r "$INSTALL_ALL_SECRETS/host-$a" ] || rc=9
     if [[ " $FAIL " == *" auth$n:$a "* ]]; then echo "alice@$a: Permission denied (publickey,password)." >&2; rc=1
+    elif [[ " $FAIL " == *" sudo$n:$a "* ]]; then echo "  跳過    alice@$a:alice 無法使用 docker(不在 docker 群組,sudo 也失敗)"; rc=1
     elif [[ " $FAIL " == *" $n:$a "* ]]; then echo "步驟 $n 壞在 $a"; rc=1
     elif [ -n "${INSTALL_ALL_RESULTS:-}" ]; then echo "$a" >> "$INSTALL_ALL_RESULTS"; fi
 done
@@ -105,7 +107,25 @@ later() {
     [ "$status" -eq 1 ]
     ! grep -q '^3 alice@n3' "$T/steps" || false
     grep -q '^6 alice@n1' "$T/steps"
-    [[ "$output" == *"失敗(密碼錯誤)  n2"*"未執行  n3"*"--from 3 --host op@n2,op@n3"* ]]
+    [[ "$output" == *"失敗(密碼被拒或無法使用 sudo)  n2"*"未執行  n3"*"--from 3 --host op@n2,op@n3"* ]]
+}
+
+@test "第 5 步用密碼執行 sudo 失敗也不再試還沒做的" {
+    grep -qF '無法使用 docker(不在 docker 群組' /repo/monitor/client/install-node-exporter.sh
+    FAIL="sudo5:n2" run later --from 5 --jobs 1 --host op@n1,op@n2,op@n3
+    echo "$output"
+    [ "$status" -eq 1 ]
+    ! grep -q '^5 alice@n3' "$T/steps" || false
+    [[ "$output" == *"未執行  n3"* ]]
+}
+
+@test "確認密碼時同一次登入只送一次密碼" {
+    MODE=twice run later --from 3 --host op@n1,op@n2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$T/seen-pw")" = c ]
+    [ "$(tr '\n' ' ' < "$T/logins")" = "n1 " ]
+    [[ "$output" == *"密碼錯誤"* ]]
 }
 
 @test "沒有真的問密碼就登入成功，不算確認過密碼" {

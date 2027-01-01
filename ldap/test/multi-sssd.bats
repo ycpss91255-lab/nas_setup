@@ -173,6 +173,7 @@ tmp_left() { find /tmp -maxdepth 1 \( -name 'sssd-deploy.*' -o -name 'sssd-remov
         [ "$status" -ne 0 ]
         [ "$status" -ne 124 ]
         [ ! -e "$T/ran" ]
+        [[ "$output" == *"例外 2 台"*"--host ok1-1,ok2-2"* ]]
     done
 }
 
@@ -275,6 +276,7 @@ tmp_left() { find /tmp -maxdepth 1 \( -name 'sssd-deploy.*' -o -name 'sssd-remov
 }
 
 lab() {
+    local more="${1:-UsePAM no}"
     rm "$T/bin/ssh" "$T/bin/scp"
     mkdir -p /run/sshd /root/.ssh
     echo 'root:right pw' | chpasswd
@@ -283,8 +285,8 @@ lab() {
     rm -f /root/.ssh/known_hosts
     : > /root/.ssh/config
     for n in 1 2 3 4; do
-        printf 'ListenAddress 127.0.0.1\nPort 2310%s\nHostKey %s\nPidFile %s\nPasswordAuthentication yes\nPermitRootLogin yes\nUsePAM no\n' \
-            "$n" "$T/key" "$T/pid/$n" > "$T/sshd-$n"
+        printf 'ListenAddress 127.0.0.1\nPort 2310%s\nHostKey %s\nPidFile %s\nPasswordAuthentication yes\nPermitRootLogin yes\n%b\n' \
+            "$n" "$T/key" "$T/pid/$n" "$more" > "$T/sshd-$n"
         /usr/sbin/sshd -E "$T/auth-$n" -f "$T/sshd-$n" 3>&-
         printf 'Host node%s\n    HostName 127.0.0.1\n    Port 2310%s\n    User root\n' "$n" "$n" >> /root/.ssh/config
         for ((i=0; i<100; i++)); do [ ! -s "$T/pid/$n" ] || break; sleep .05; done
@@ -345,6 +347,18 @@ PY
     echo "$output"
     cat "$T/log/node1.log" "$T/auth-1"
     failed="$(cat "$T"/auth-* | grep -c 'Failed password' || true)"
+    unlab
+    [ "$status" -eq 1 ]
+    [ "$failed" -eq 1 ]
+    [[ "$output" == *"密碼錯誤"* ]]
+}
+
+@test "真的 sshd：主機同時開兩種密碼登入時，錯的密碼也只送一次" {
+    lab 'UsePAM yes\nKbdInteractiveAuthentication yes\nLogLevel VERBOSE'
+    run timeout 100 bash -c "$(declare -f real_remove); real_remove 'wrong pw'"
+    echo "$output"
+    cat "$T/log/node1.log" "$T/auth-1"
+    failed="$(cat "$T"/auth-* | grep -Ec '^Failed (password|keyboard-interactive)' || true)"
     unlab
     [ "$status" -eq 1 ]
     [ "$failed" -eq 1 ]
