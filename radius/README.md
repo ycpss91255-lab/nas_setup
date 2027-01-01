@@ -765,7 +765,7 @@ bash wifi-setup-linux.sh --remove
 
 - 用自己的帳號執行，不要用 root 或 sudo(用 root 會停止)。
 - 依系統語言顯示，中文(含簡體)用繁體中文，其他用英文。可用 `--lang zh` 或 `--lang en` 指定。Windows 和 macOS 的腳本也一樣。
-- 腳本只用系統內建的無線網卡，不詢問，規則見[只用內建無線網卡](#只用內建無線網卡)。連線會綁定這張網卡。`--ifname` 只能指定內建的網卡，有多張內建網卡時才需要。
+- 腳本只用系統內建的無線網卡，不詢問，規則見[只用內建無線網卡](#只用內建無線網卡)。連線會綁定這張網卡。`--ifname` 只能指定這張網卡。
 - 非互動執行時，腳本從 stdin 逐行讀取帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
 - 若 `ethtool -P` 和 `ip link` 的 `permaddr` 都無法提供永久 MAC，只有在核心確認目前位址是永久位址時才會顯示該位址，否則顯示 `unknown`。
 - 腳本把 `802-11-wireless.cloned-mac-address` 設成 `permanent`，讓網卡用永久 MAC 連線。

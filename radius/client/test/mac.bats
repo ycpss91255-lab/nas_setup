@@ -205,6 +205,8 @@ Register this address: 00:00:5e:00:53:02' ]
     rm -rf "$LAB_WIFI_SYSFS" "$T/links" "$T/devices"
     linux_adapter wlan0 pci 00:00:5e:00:53:01 '' 0 removable
     contact_only "$T/s.sh"
+    echo unknown > "$T/devices/wlan0/if/removable"
+    contact_only "$T/s.sh"
     rm -rf "$LAB_WIFI_SYSFS" "$T/links" "$T/devices"
     linux_adapter wlan0 pci 00:00:5e:00:53:01
     linux_adapter wlan1 pci 00:00:5e:00:53:02

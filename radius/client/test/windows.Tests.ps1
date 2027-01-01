@@ -133,7 +133,7 @@ Describe 'Install-LabProfile' {
             $line = $args -join ' '
             $Calls.Add($line)
             $global:LASTEXITCODE = 0
-            if ($line -match '^wlan export profile name=\S+ folder=(.+)$' -and $HadOld) {
+            if ($line -match '^wlan export profile name=\S+ folder=(\S+) interface=LabRadio$' -and $HadOld) {
                 Set-Content -Path (Join-Path $Matches[1] 'Wi-Fi-old.xml') -Value '<old/>'
             }
             if ($line -match '^wlan add profile filename=(\S+) interface=LabRadio user=current$') {
@@ -161,7 +161,8 @@ Describe 'Install-LabProfile' {
         $script:HadOld = $true
         $script:FailAuth = @('WPA3ENT', 'WPA2')
         Install-LabProfile -Order 'WPA3ENT', 'WPA2' -Dir $Work -Interface LabRadio | Should -BeNullOrEmpty
-        $Calls[-1] | Should -Match 'wlan add profile filename=\S*Wi-Fi-old\.xml'
+        $Calls[-1] | Should -Match 'wlan add profile filename=\S*Wi-Fi-old\.xml interface=LabRadio user=current$'
+        @($Calls | Where-Object { $_ -notmatch ' interface=LabRadio( |$)' }) | Should -BeNullOrEmpty
         $e = [array]::IndexOf($Calls.ToArray(), ($Calls | Where-Object { $_ -match '^wlan export profile' } | Select-Object -First 1))
         $d = [array]::IndexOf($Calls.ToArray(), ($Calls | Where-Object { $_ -match '^wlan delete profile' } | Select-Object -First 1))
         $e | Should -BeLessThan $d
@@ -184,6 +185,7 @@ Describe '一鍵設定的結束碼' {
         Set-Content -LiteralPath $Full -Value $src -Encoding utf8BOM
         function global:netsh {
             $line = $args -join ' '
+            $global:Ran = $true
             $global:LASTEXITCODE = 0
             if ($line -match '^wlan add profile' -and $global:AddFails) { $global:LASTEXITCODE = 1 }
             if ($line -match '^wlan connect') { $global:Connect = $line; $global:LASTEXITCODE = 1; 'The network specified by profile "LabWiFi" is not available to connect.' }
@@ -191,15 +193,19 @@ Describe '一鍵設定的結束碼' {
     }
     AfterAll {
         Remove-Item function:global:netsh, function:global:Get-NetAdapter, function:global:Get-PnpDeviceProperty -ErrorAction SilentlyContinue
-        Remove-Variable -Scope Global AddFails, Connect, NoInner -ErrorAction SilentlyContinue
+        Remove-Variable -Scope Global AddFails, Connect, NoInner, Ran -ErrorAction SilentlyContinue
     }
 
     It '沒有內建無線網卡時只請使用者聯絡管理員，不安裝憑證也不寫設定' {
         $global:NoInner = $true
         $global:AddFails = $false
         try {
-            { & $Full --lang zh *>&1 | Out-Null } | Should -Throw -ExpectedMessage '請聯絡管理員。'
-            { & $Full --lang en *>&1 | Out-Null } | Should -Throw -ExpectedMessage 'Contact the lab administrator.'
+            $global:Ran = $false
+            foreach ($case in @(@('zh', '請聯絡管理員。'), @('en', 'Contact the lab administrator.'))) {
+                (& $Full --lang $case[0] *>&1 | Out-String).Trim() | Should -BeExactly $case[1]
+                $LASTEXITCODE | Should -Be 1
+            }
+            $global:Ran | Should -BeFalse
         } finally { $global:NoInner = $false }
     }
 

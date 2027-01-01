@@ -306,10 +306,18 @@ record() { mkdir -p "$XDG_DATA_HOME/lab-wifi"; echo "$2" > "$XDG_DATA_HOME/lab-w
 }
 
 @test "--ifname 綁定網卡" {
+    on_usb wlan0 removable
     FAKE_DEVS=$'wlan0:wifi:connected\nwlan9:wifi:disconnected' run bash "$S" --user alice --ifname wlan9 <<< 'pw'
     [ "$status" -eq 0 ]
     [[ "$(add_call)" == *"connection.interface-name wlan9"* ]]
     grep -qx -- '--wait 60 connection up uuid uuid-new' "$T/calls"
+}
+
+@test "有兩張內建網卡時，加 --ifname 也要聯絡管理員" {
+    FAKE_DEVS=$'wlan0:wifi:connected\nwlan9:wifi:disconnected' run bash "$S" --user alice --ifname wlan9 <<< 'pw'
+    [ "$status" -ne 0 ]
+    [ "$output" = "Contact the lab administrator." ]
+    ! grep -q '^connection ' "$T/calls"
 }
 
 @test "--name 改連線名稱" {

@@ -190,7 +190,7 @@ built_in() {
     case "$(readlink -f "$dev/subsystem")" in
         '') return 1 ;;
         */usb) [ "$(cat "${dev%/*}/removable" 2>/dev/null)" = fixed ] ;;
-        *) [ "$(cat "$dev/removable" 2>/dev/null)" != removable ] ;;
+        *) case "$(cat "$dev/removable" 2>/dev/null)" in ''|fixed) ;; *) return 1 ;; esac ;;
     esac
 }
 
@@ -205,10 +205,9 @@ select_device() {
             [ "$dev" != "$IFNAME" ] || die "$dev is not managed by NetworkManager" "網卡 $dev 未由 NetworkManager 管理"
             continue
         fi
-        if [ -n "$IFNAME" ] && [ "$dev" != "$IFNAME" ]; then continue; fi
         if built_in "$dev"; then devices+=("$dev"); fi
     done <<< "$rows"
-    if [ "${#devices[@]}" != 1 ]; then
+    if [ "${#devices[@]}" != 1 ] || { [ -n "$IFNAME" ] && [ "${devices[0]}" != "$IFNAME" ]; }; then
         say "Contact the lab administrator." "請聯絡管理員。" >&2
         exit 1
     fi

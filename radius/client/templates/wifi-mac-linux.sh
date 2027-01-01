@@ -45,7 +45,7 @@ built_in() {
     case "$(readlink -f "$dev/subsystem")" in
         '') return 1 ;;
         */usb) [ "$(cat "${dev%/*}/removable" 2>/dev/null)" = fixed ] ;;
-        *) [ "$(cat "$dev/removable" 2>/dev/null)" != removable ] ;;
+        *) case "$(cat "$dev/removable" 2>/dev/null)" in ''|fixed) ;; *) return 1 ;; esac ;;
     esac
 }
 

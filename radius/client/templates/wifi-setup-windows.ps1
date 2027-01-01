@@ -111,25 +111,24 @@ function Get-LabAdapter {
     $found = @(Get-NetAdapter -Physical | Where-Object PhysicalMediaType -match '802\.11' | Where-Object {
         try { (Get-PnpDeviceProperty -InstanceId $_.PnPDeviceID -KeyName 'DEVPKEY_Device_InLocalMachineContainer' -ErrorAction Stop).Data -eq $true } catch { $false }
     })
-    if ($found.Count -ne 1) { throw (Get-Text 'Contact the lab administrator.' '請聯絡管理員。') }
-    $found[0].Name
+    if ($found.Count -eq 1) { $found[0].Name }
 }
 
 function Install-LabProfile {
     param([string[]]$Order, [string]$Dir, [string]$Interface)
     $backup = Join-Path $Dir 'backup'
     New-Item -ItemType Directory -Force -Path $backup | Out-Null
-    netsh wlan export profile name="$Ssid" folder="$backup" | Out-Null
+    netsh wlan export profile name="$Ssid" folder="$backup" interface="$Interface" | Out-Null
     $saved = @(Get-ChildItem -Path $backup -Filter '*.xml')
     $xml = Join-Path $Dir 'lab-wifi.xml'
     foreach ($a in $Order) {
         [IO.File]::WriteAllText($xml, (New-WlanProfileXml -Authentication $a), [Text.UTF8Encoding]::new($false))
-        netsh wlan delete profile name="$Ssid" | Out-Null
+        netsh wlan delete profile name="$Ssid" interface="$Interface" | Out-Null
         netsh wlan add profile filename="$xml" interface="$Interface" user=current | Out-Host
         if ($LASTEXITCODE -eq 0) { return $a }
     }
-    netsh wlan delete profile name="$Ssid" | Out-Null
-    foreach ($f in $saved) { netsh wlan add profile filename="$($f.FullName)" user=current | Out-Null }
+    netsh wlan delete profile name="$Ssid" interface="$Interface" | Out-Null
+    foreach ($f in $saved) { netsh wlan add profile filename="$($f.FullName)" interface="$Interface" user=current | Out-Null }
     $null
 }
 
@@ -151,6 +150,10 @@ if ($Remove) {
 }
 
 $interface = Get-LabAdapter
+if (!$interface) {
+    Write-Host (Get-Text 'Contact the lab administrator.' '請聯絡管理員。')
+    exit 1
+}
 $cert = Get-LabCa
 $store.Open('ReadWrite')
 if (-not ($store.Certificates | Where-Object Thumbprint -eq $CaSha1)) {

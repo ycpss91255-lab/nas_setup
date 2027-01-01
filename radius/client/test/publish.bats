@@ -340,7 +340,7 @@ ps1_kit() {
     mkdir "$T/a/Android/wifi-ca.crt"
     run bash "$P" "$KIT" "$T/a"
     [ "$status" -ne 0 ]
-    [[ "$output" == *wifi-ca.pem*不是一般檔案* ]]
+    [[ "$output" == *wifi-ca.crt*不是一般檔案* ]]
     [ -d "$T/a/Android/wifi-ca.crt" ]
     [ ! -e "$T/a/管理員用/SHA256SUMS" ]
 }
@@ -616,10 +616,10 @@ old_system_guides=(
 @test "說明的 PDF 一起發佈到設定檔的每個目的地" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
-    mkdir -p "$T/共用資源/wifi" "$T/新人資料/wifi"
-    printf 'OUT=%s\nPUBLISH=%s\nPUBLISH=%s\n' "$T/kit" "$T/共用資源/wifi" "$T/新人資料/wifi" > "$T/kit.conf"
+    mkdir -p "$T/共用資源/wifi" "$T/新人資料/Wi-Fi"
+    printf 'OUT=%s\nPUBLISH=%s\nPUBLISH=%s\n' "$T/kit" "$T/共用資源/wifi" "$T/新人資料/Wi-Fi" > "$T/kit.conf"
     bash "$P" --config "$T/kit.conf"
-    for d in 共用資源/wifi 新人資料/wifi; do
+    for d in 共用資源/wifi 新人資料/Wi-Fi; do
         for f in README.md README.pdf; do
             cmp "$T/kit/$f" "$T/$d/$f" || { echo "$d/$f"; false; }
         done
