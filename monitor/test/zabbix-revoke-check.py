@@ -199,9 +199,12 @@ def recipient(session):
 
 
 def ordinary(names):
+    role = api("role.get", {"output": ["roleid"], "filter": {"name": "ApiUser"}}, admin)
+    roleid = role[0]["roleid"] if role else api("role.create", {
+        "name": "ApiUser", "type": "2", "rules": {"api.access": "1"}}, admin)["roleids"][0]
     group, = api("usergroup.get", {"output": ["usrgrpid"], "filter": {"name": "LDAP admins"}}, admin)
     api("userdirectory.update", {"userdirectoryid": directory()["userdirectoryid"],
-                                 "provision_groups": [{"name": "example-admins", "roleid": "2",
+                                 "provision_groups": [{"name": "example-admins", "roleid": roleid,
                                                        "user_groups": [{"usrgrpid": group["usrgrpid"]}]}]}, admin)
     api("user.provision", [users(name)[0]["userid"] for name in names], admin)
 

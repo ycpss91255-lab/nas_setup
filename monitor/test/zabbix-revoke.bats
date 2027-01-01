@@ -1164,6 +1164,7 @@ d["usergroup"][1]["userdirectoryid"]="9"'
     q 'assert f==block("prior","cat") and refs.items() <= directory.items()
 assert users["8"]["groups"]==["4"] and users["8"]["roleid"]=="1"
 assert users["2"]["groups"]==["6","4"] and users["2"]["roleid"]=="21"
+users["2"]["groups"]=["6","4","0"]
 assert not cats and "9" not in users and all(r["userid"]=="1" for r in d["dashboard"]+d["map"])
 assert params("user.provision")==[list("456"),["7"]]
 assert ids("userdirectory.delete")==["9","10"] and d["usergroup"][1]["userdirectoryid"]=="0"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 
 setup() {
-    export ZABBIX_DIR="$BATS_TEST_TMPDIR" DOCKER="$BATS_TEST_TMPDIR/docker"
+    export ZABBIX_DIR="$(mktemp -d)"
+    export DOCKER="$ZABBIX_DIR/docker"
     export ENTRY="outer inner" SETUP=setup NETWORK=internal ENTRY_TIMEOUT=0
     unset SYSLOG_HOST
     cd "$ZABBIX_DIR"
@@ -46,6 +47,11 @@ case "$1" in
 esac
 SH
     chmod +x docker
+}
+
+teardown() {
+    cd /
+    rm -rf "${ZABBIX_DIR:?}"
 }
 
 closed() {
