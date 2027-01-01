@@ -4,7 +4,7 @@ setup() {
     export ZABBIX_DIR="$(mktemp -d)"
     export DOCKER="$ZABBIX_DIR/docker"
     export ENTRY="outer inner" SETUP=setup NETWORK=internal ENTRY_TIMEOUT=0
-    unset SYSLOG_HOST
+    unset SYSLOG_HOST DB SESSION_COUNT EXPECTED_DB
     cd "$ZABBIX_DIR"
     script="$BATS_TEST_DIRNAME/../zabbix/zabbix-lockdown.sh"
     mkdir secrets
@@ -27,6 +27,37 @@ case "$1" in
     stop)
         echo stop >> order
         if [ -z "${STUCK:-}" ]; then rm -f outer inner; fi ;;
+    exec)
+        [ "$2" = "${EXPECTED_DB:-zabbix-db}" ] && [ "$3" = psql ] || exit 1
+        shift 3
+        for option in '-U zabbix' '-d zabbix' '-X' '-v ON_ERROR_STOP=1'; do
+            case " $* " in
+                *" $option "*) ;;
+                *) exit 1 ;;
+            esac
+        done
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -*c) shift; break ;;
+            esac
+            shift
+        done
+        sql=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr '[:space:]' ' ' | sed 's/  */ /g;s/^ //;s/ *;* *$//')
+        case "$sql" in
+            'delete from sessions')
+                echo delete >> order
+                [ "${FAIL:-}" != delete ] ;;
+            *'count('*'from sessions'*'users'*'userid'*)
+                case "$1" in *"'Admin'"*) ;; *) exit 1 ;; esac
+                case "$sql" in
+                    *'not exists'*|*'not in'*|*'left '*'is distinct from'*|*'left '*'is null'*|*'left '*'coalesce('*) ;;
+                    *) exit 1 ;;
+                esac
+                echo count >> order
+                printf '%s\n' "${SESSION_COUNT-0}"
+                [ "${FAIL:-}" != count ] ;;
+            *) exit 1 ;;
+        esac ;;
     start)
         if [ "$2" = -a ]; then echo setup >> order; exit 0; fi
         echo "$2" >> order
@@ -63,10 +94,56 @@ closed() {
 @test "入口反序啟動，依序執行三階段與兩次 setup" {
     run sh "$script" cat <<<cat
     [ "$status" -eq 0 ]
-    [ "$(paste -sd ' ' order)" = "stop prepare setup clean setup verify inner outer" ]
+    [ "$(paste -sd ' ' order)" = "stop prepare setup clean delete setup verify count inner outer" ]
     [[ "$output" == *關閉*秒* ]]
     run grep Example-secret calls
     [ "$status" -eq 1 ]
+}
+
+@test "關閉入口前告知所有人都會被登出，要重新登入" {
+    run sh "$script" cat <<<other
+    [ "$status" -ne 0 ]
+    [[ "$output" == *所有人都會被登出，要重新登入*請輸入帳號* ]]
+    [ ! -e order ]
+}
+
+@test "指定的資料庫容器不存在時不關入口也不做改動" {
+    run env DB=test-db MISSING=test-db sh "$script" --yes cat
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"停在 預查"* ]]
+    [ ! -e order ]
+    [ -f inner ] && [ -f outer ]
+}
+
+session_failure() {
+    local step="$1" expected="$2"
+    shift 2
+    export DB=test-db EXPECTED_DB=test-db
+    run env "$@" sh "$script" --yes cat
+    closed
+    [[ "$output" == *"停在 $step"* ]]
+    [ "$(paste -sd ' ' order)" = "$expected stop" ]
+    : > order
+    run sh "$script" --yes cat
+    [ "$status" -eq 0 ]
+    [ "$(paste -sd ' ' order)" = "stop prepare setup clean delete setup verify count inner outer" ]
+    [ -f inner ] && [ -f outer ]
+}
+
+@test "清除工作階段失敗時保持入口關閉，排除後可重跑" {
+    session_failure 清除工作階段 "stop prepare setup clean delete" FAIL=delete
+}
+
+@test "確認工作階段查詢失敗時即使輸出零也保持入口關閉，排除後可重跑" {
+    session_failure 確認工作階段 "stop prepare setup clean delete setup verify count" FAIL=count
+}
+
+@test "確認工作階段結果非零時保持入口關閉，排除後可重跑" {
+    session_failure 確認工作階段 "stop prepare setup clean delete setup verify count" SESSION_COUNT=1
+}
+
+@test "確認工作階段結果空白時保持入口關閉，排除後可重跑" {
+    session_failure 確認工作階段 "stop prepare setup clean delete setup verify count" SESSION_COUNT=
 }
 
 @test "帳號、輸入、容器、檔案預查不符時不關入口" {
