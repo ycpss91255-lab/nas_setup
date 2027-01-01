@@ -51,6 +51,7 @@ case "\$1 \$2" in
     "inspect "*) echo sha256:used ;;
 esac
 SH
+    chmod 755 /usr/bin/docker
     echo '["name=seccomp","name=rootless"]' > "$T/security"
     printf 'Images\t1GB (50%%)\nBuild Cache\t3GB\n' > "$T/df"
     printf '<none>\tsha256:old\t1GB\t2 weeks ago\n<none>\tsha256:used\t2GB\t3 weeks ago\nalpine\tsha256:digest\t8MB\t3 weeks ago\n' > "$T/images"
@@ -108,6 +109,7 @@ clean_as() { local who="$1" answer="$2"; shift 2; run runuser -u "$who" -- env P
     echo '["name=seccomp"]' > "$T/security"
     clean_as dcu1 y
     [ "$status" -ne 0 ]
+    [[ "$output" == *不是\ rootless* ]]
     ! grep -q prune "$T/docker-calls" || false
 }
 
