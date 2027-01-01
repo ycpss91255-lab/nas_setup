@@ -329,6 +329,41 @@ check '結果不明時要求人工處理' grep -q '回復失敗' "$work/output"
 drop_unit lost
 check '移除不明項目後與原本相同' same_as "$work/empty"
 docker exec "$target" rm /usr/local/bin/ldapadd
+
+other_unit() {
+    docker exec "$target" ldapsearch "${auth[@]}" -LLL -s base -b "ou=$1,$base" description | grep -qx 'description: other'
+}
+docker exec -i "$target" bash -c 'cat > /usr/local/bin/ldap-swap; chmod 755 /usr/local/bin/ldap-swap' <<'WRAP'
+#!/usr/bin/env bash
+admin=(-x -H ldapi:/// -D cn=admin,dc=example,dc=com -y /work/root.pw)
+/usr/bin/ldapdelete "${admin[@]}" "ou=$1,dc=example,dc=com"
+printf 'dn: ou=%s,dc=example,dc=com\nobjectClass: organizationalUnit\nou: %s\ndescription: other\n' "$1" "$1" |
+    /usr/bin/ldapadd "${admin[@]}"
+WRAP
+docker exec -i "$target" bash -c 'cat > /usr/local/bin/ldapadd; chmod 755 /usr/local/bin/ldapadd' <<'WRAP'
+#!/usr/bin/env bash
+file=${!#}
+if grep -qx 'dn: ou=boom,dc=example,dc=com' "$file"; then exit 1; fi
+/usr/bin/ldapadd "$@" || exit
+if grep -qx 'dn: ou=swap,dc=example,dc=com' "$file"; then ldap-swap swap >/dev/null; fi
+WRAP
+docker exec -i "$target" bash -c 'cat > /usr/local/bin/ldapmodify; chmod 755 /usr/local/bin/ldapmodify' <<'WRAP'
+#!/usr/bin/env bash
+file=${!#}
+if [[ -f $file ]] && grep -qx 'dn: ou=late,dc=example,dc=com' "$file"; then ldap-swap late >/dev/null; fi
+exec /usr/bin/ldapmodify "$@"
+WRAP
+for name in swap late; do
+    stage="項目在$name 時被其他程序換掉"
+    { cat "$ldif"; units "$name" boom; } > "$work/$name.ldif"
+    TMPDIR="$work/race-tmp" run_restore here --ldif "$work/$name.ldif" "${target_args[@]}"
+    check "$name:換掉項目使 here 失敗" test "$status" = 1
+    check "$name:保留其他程序重建的同名項目" other_unit "$name"
+    check "$name:要求人工處理" grep -q '回復失敗' "$work/output"
+    drop_unit "$name"
+    check "$name:移除後與原本相同" same_as "$work/empty"
+done
+docker exec "$target" rm /usr/local/bin/ldapadd /usr/local/bin/ldapmodify /usr/local/bin/ldap-swap
 rm -rf "$work/race-tmp"
 
 stage='匯入途中送出 INT'
