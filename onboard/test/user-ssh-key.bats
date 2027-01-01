@@ -149,6 +149,14 @@ fail_first() {
     [ ! -s "$T/calls" ]
 }
 
+@test "user-ssh-key:選單不列沒有私鑰的公鑰" {
+    printf '%s\n' 'ssh-ed25519 AAAAorphan user-a' > "$HOME/.ssh/a-orphan.pub"
+    run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< $'1\ny'
+    [ "$status" -eq 0 ]
+    [[ "$output" != *a-orphan* ]]
+    cmp "$KEY.pub" "$AUTH"
+}
+
 @test "user-ssh-key:互動輸入的帳號也要通過格式檢查" {
     run bash "$SCRIPT" setup --guide "$GUIDE" --key "$KEY" <<< $'-user-a\ny'
     [ "$status" -ne 0 ]
@@ -253,10 +261,12 @@ fail_first() {
     local char
     for char in "'" '"' '\' '%' $'\n'; do
         mv "$KEY.pub" "$KEY$char-b.pub"
+        mv "$KEY" "$KEY$char-b"
         run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< $'1\ny'
         [ "$status" -ne 0 ]
         [ ! -s "$T/calls" ]
         mv "$KEY$char-b.pub" "$KEY.pub"
+        mv "$KEY$char-b" "$KEY"
     done
 }
 
