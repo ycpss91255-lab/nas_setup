@@ -127,3 +127,19 @@ PY
     [ "$status" -ne 0 ]
     [[ "$output" == *"./no/such.bats"* ]]
 }
+
+@test "拆份檢查:檔名會被 shell 展開或切開時失敗並指出檔名" {
+    local name
+    for name in 'a[1].bats' 'a b.bats' 'a$x.bats'; do
+        rm -rf "$TMP/repo"
+        mkdir -p "$TMP/repo/x"
+        cp -r /repo/test "$TMP/repo/test"
+        : > "$TMP/repo/test/github-only.txt"
+        : > "$TMP/repo/x/$name"
+        python3 -I "$TMP/repo/test/shards.py" plan cluster '["26.04"]' > "$TMP/matrix"
+        run python3 -I "$TMP/repo/test/shards.py" check "$TMP/matrix" '["26.04"]'
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"::error::檔名"*"./x/${name%% *}"* ]]
+    done
+}
