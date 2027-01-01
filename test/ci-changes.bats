@@ -155,6 +155,12 @@ EOF
     job onboard-windows | grep -qx "    if: needs.changes.outputs.onboard-windows != 'false'"
 }
 
+@test "onboard-windows 的步驟只用 ASCII，Windows PowerShell 5.1 才讀得懂" {
+    job onboard-windows > job
+    grep -q 'shell: powershell' job
+    ! LC_ALL=C grep -n '[^ -~]' job
+}
+
 @test "合併隊伍用整組的起點比較，PR 用目標分支比較" {
     event=merge_group run_diff radius/client/x
     [ "$(cat base-used)" = base-of-group ]
