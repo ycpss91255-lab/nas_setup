@@ -239,8 +239,9 @@ CONF
             echo END-OF-INPUT >> "$input"
         done
     done
-    /usr/sbin/rsyslogd -N1 -f "$T/rsyslog.conf"
-    /usr/sbin/rsyslogd -n -i "$T/pid" -f "$T/rsyslog.conf" 3>&- &
+    cp /usr/sbin/rsyslogd "$T/rsyslogd"
+    "$T/rsyslogd" -N1 -f "$T/rsyslog.conf"
+    "$T/rsyslogd" -n -i "$T/pid" -f "$T/rsyslog.conf" 3>&- &
     daemon=$!
     for i in {1..100}; do
         if [ -f "$T/messages" ] && [ "$(grep -c END-OF-INPUT "$T/messages")" -eq 9 ]; then break; fi
