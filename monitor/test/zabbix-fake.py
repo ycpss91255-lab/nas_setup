@@ -78,6 +78,13 @@ def update(row, obj, params):
                 raise mod.ApiError('unexpected parameter "value2"')
             if "value" in condition and condition["conditiontype"] == "16":
                 raise mod.ApiError('unexpected parameter "value"')
+        for operation in params.get("operations", []) + params.get("recovery_operations", []):
+            message = operation.get("opmessage", {})
+            extra = {"subject", "message"} if message.get("default_msg") == "1" else set()
+            if operation["operationtype"] == "11":
+                extra.add("mediatypeid")
+            if extra & message.keys():
+                raise mod.ApiError(f"unexpected parameter {sorted(extra & message.keys())}")
     if obj == "trigger" and "triggerid" in row and row in seed["trigger"]:
         for _, name, key, _ in FUNCTION.findall(params.get("expression", "")):
             if not find_item(name, key):
@@ -225,6 +232,10 @@ def api(method, params):
                 for condition in row.get("filter", {}).get("conditions", []):
                     condition.setdefault("value2", "")
                     condition.setdefault("value", "")
+                for operation in row.get("operations", []) + row.get("recovery_operations", []):
+                    if "opmessage" in operation:
+                        for field, value in (("subject", ""), ("message", ""), ("mediatypeid", "0")):
+                            operation["opmessage"].setdefault(field, value)
             if obj == "trigger" and "selectTags" not in params:
                 row.pop("tags", None)
             if obj == "userdirectory":
