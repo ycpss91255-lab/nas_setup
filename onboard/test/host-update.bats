@@ -672,3 +672,55 @@ failed_result() {
     [[ "$output" != *更新前不可重開機* ]]
     [[ "$output" == *kernel-pin.sh\ remove* ]]
 }
+
+pin() {
+    mkdir -p "$HU_ROOT/etc/default/grub.d"
+    echo "GRUB_DEFAULT=\"gnulinux-advanced-uuid>gnulinux-$old-advanced-uuid\"" > "$HU_ROOT/etc/default/grub.d/zz-lab-kernel-pin.cfg"
+}
+
+new_module() {
+    touch "$HU_ROOT/boot/vmlinuz-$next"
+    mkdir -p "$HU_ROOT/lib/modules/$next"
+    echo "$1" > "$HU_ROOT/lib/modules/$next/version"
+}
+
+@test "目標核心已開機可用，但計畫移除模組或只換驅動分支時 NG" {
+    gpu
+    pkg nvidia-driver-580 580.1
+    pkg "linux-modules-nvidia-580-$old" 1
+    echo "Remv linux-modules-nvidia-580-$old [1]" > "$plan"
+    blocked "$old 沒有對應的 NVIDIA 模組"
+    echo 'Inst nvidia-driver-590 (590.1-0ubuntu1 Test [amd64])' > "$plan"
+    blocked "$old 沒有對應的 NVIDIA 模組"
+}
+
+@test "更新後模組與已安裝驅動版本不同時 NG，相同時通過" {
+    gpu
+    pkg nvidia-driver-580 580.2-0ubuntu1
+    echo 'Inst example-app (1 Test [amd64])' > "$plan"
+    run s apply --yes
+    [ "$status" -eq 1 ]
+    failed_result NVIDIA
+    echo 580.2 > "$HU_ROOT/lib/modules/$old/version"
+    rm -rf "$state"/2*
+    run s apply --yes
+    [ "$status" -eq 0 ]
+}
+
+@test "核心已固定時 result 提示先取消固定，固定的核心缺模組也寫明" {
+    gpu
+    pin
+    new_module 580.1
+    touch "$HU_ROOT/run/reboot-required"
+    echo 'Inst example-app (1 Test [amd64])' > "$plan"
+    run s apply --yes
+    [ "$status" -eq 0 ]
+    result=$(cat "$state"/2*/result)
+    [[ "$result" == *"kernel-pin.sh remove"* ]]
+    [[ "$result" != *請手動重開* ]]
+    [[ "$result" != *"$old 缺 NVIDIA 模組"* ]]
+    rm -rf "$state"/2* "$HU_ROOT/lib/modules/$old"
+    run s apply --yes
+    [ "$status" -eq 0 ]
+    grep -F "$old 缺 NVIDIA 模組" "$state"/2*/result
+}
