@@ -106,7 +106,7 @@
 
 格式錯誤的那一行會被忽略，不影響其他行，紀錄裡也不會有警告，所以改完要用 `dig` 查一次。
 
-**升級**:照 [tools/ 的升級映像檔](../tools/README.md#升級映像檔)產生新的 `images.lock`，`compose.yaml` 改成同一個版本，`test/compose.test.yaml` 的 `gateway`、`gateway2` 也要一起改。先跑 `dns/test/run.sh`，通過後照部署第 3 步用 `tools/stage-image.sh` 搬映像檔、用 `tools/check-images.sh` 確認，再用新版 `compose.yaml` 在 Container Station 重建應用程式。
+**升級**:照 [tools/ 的升級映像檔](../tools/README.md#升級映像檔)產生新的 `images.lock`，`compose.yaml` 改成同一個版本，`test/compose.test.yaml` 的 `gateway`、`gateway2` 也要一起改。先跑 `bash test/in-docker.sh dns/test/run.sh`，通過後照部署第 3 步用 `tools/stage-image.sh` 搬映像檔、用 `tools/check-images.sh` 確認，再用新版 `compose.yaml` 在 Container Station 重建應用程式。
 
 ## 換上游 DNS
 
