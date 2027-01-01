@@ -252,7 +252,7 @@ done
 mkdir -p "$WORK/nas/log-forwarder/state" && chmod 755 "$WORK/nas/log-forwarder/state"
 echo junk > "$WORK/nas/log-forwarder/extra.sh"
 out="$(deploy -y 2>&1)"
-check "目錄裡有不認得的檔案時警告" yes "$(grep -q '不認得的檔案:extra.sh(' <<<"$out" && echo yes || echo no)"
+check "目錄裡有不認得的檔案時警告" yes "$(grep -q '不認得的檔案:.*extra\.sh(' <<<"$out" && echo yes || echo no)"
 rm -f "$WORK/nas/log-forwarder/extra.sh"
 rmdir "$WORK/nas/log-forwarder/state"
 mkdir -p "$WORK/elsewhere"
@@ -368,6 +368,7 @@ check "正式設定檔是符號連結：換成一般檔案並重建" "yes $((bef
 check "正式設定檔是符號連結：不改連結目標的權限" 600 "$(stat -c '%a' "$WORK/outside/meta-copy")"
 
 echo changed >> "$WORK/nas/log-forwarder/fluent-bit.yaml"
+chmod 666 "$WORK/nas/log-forwarder/fluent-bit.yaml"
 before_files="$(nas_files)"
 before_env="$(sha256sum "$WORK/nas/log-forwarder/.env")"
 before_modes="$(modes)"
@@ -555,17 +556,25 @@ esac
 STUB
 cat > "$WORK/bin/netstat" <<'STUB'
 #!/bin/sh
+if [ "$1" = -lnu ]; then cat "$WORK/udp"; exit $?; fi
 echo 'tcp  0  0 0.0.0.0:1514  0.0.0.0:*  LISTEN'
 echo 'udp  0  0 0.0.0.0:514   0.0.0.0:*'
 [ -e "$WORK/no-listener" ] || echo 'tcp  0  0 0.0.0.0:514   0.0.0.0:*  LISTEN'
 STUB
 cat > "$WORK/bin/docker" <<'STUB'
 #!/bin/sh
+echo "$*" >> "$WORK/commands"
 case "$*" in
     inspect*config_files*) [ -f "$WORK/running" ] && cat "$WORK/label"; exit $? ;;
+    inspect*'{{.State.StartedAt}}'*) cat "$WORK/started"; exit 0 ;;
     inspect*'{{.Image}}'*) [ -f "$WORK/running" ] && cat "$WORK/container-image"; exit $? ;;
     compose*" down"*|rm\ *) echo down >> "$WORK/events"; rm -f "$WORK/running"; exit 0 ;;
-    compose*" up "*) echo up >> "$WORK/events"; cp "$WORK/image-id" "$WORK/container-image" ;;
+    compose*" up "*)
+        echo up >> "$WORK/events"
+        if [ -f "$WORK/during" ]; then
+            mv "$WORK/during" "$WORK/interrupted" && kill -TERM "$DEPLOY_PID"
+        fi
+        cp "$WORK/image-id" "$WORK/container-image" ;;
 esac
 exec "$WORK/qpkg/bin/docker" "$@"
 STUB
@@ -739,4 +748,136 @@ for attempt in 1 2; do
     run_command remove -y
     check "第 $attempt 次 remove 移除容器和程式檔，保留 state 和 .env" "0 yes" "$rc $([ ! -e "$WORK/running" ] && [ ! -e "$CASE_DIR/compose.yaml" ] && [ ! -e "$CASE_DIR/fluent-bit.yaml" ] && [ ! -e "$CASE_DIR/docker-meta.lua" ] && grep -qx keep "$CASE_DIR/state/offset" && grep -qx "SYSLOG_HOST=$NAS_IP" "$CASE_DIR/.env" && echo yes || echo no)"
 done
+
+cat > "$WORK/bin/instance-ssh" <<'STUB'
+#!/usr/bin/env bash
+while [ "$1" = -o ]; do shift 2; done
+shift
+case "$*" in
+    *"stat -c %d /share"*) exit 0 ;;
+esac
+export REMOTE_DIR="$WORK/nas/log-forwarder-test-1"
+export DEPLOY_PID="$PPID"
+c="$(printf '%s' "$*" | sed "s#/share/Container/#$WORK/nas/#g")"
+if [ -f "$WORK/interrupted" ]; then
+    case "$(cat "$WORK/interrupted"):$c" in
+        owner:*config_files*) echo other; exit 0 ;;
+        ssh:*" up -d "*) exit 255 ;;
+    esac
+fi
+"$WORK/bin/command-ssh" nas "$c" || exit $?
+if [ -f "$WORK/signal" ]; then
+    read -r sig pattern < "$WORK/signal"
+    if [[ "$c" == *"$pattern"* ]]; then
+        rm "$WORK/signal"
+        kill -s "$sig" "$PPID"
+    fi
+fi
+STUB
+chmod +x "$WORK/bin/instance-ssh"
+instance() {
+    local action="$1"
+    shift
+    : > "$WORK/events"
+    rc=0
+    out="$(SSH="$WORK/bin/instance-ssh" bash "$WORK/log-forwarder/deploy.sh" "$action" --nas nas --syslog-host "$NAS_IP" -y "$@" 2>&1)" || rc=$?
+    events="$(grep -v '^check$' "$WORK/events" | paste -sd ' ' - || true)"
+}
+unset REMOTE_DIR ROUTER_IP
+args=(--instance test-1 --port 15514)
+dir="$WORK/nas/log-forwarder-test-1"
+echo /share/Container/log-forwarder-test-1/compose.yaml > "$WORK/label"
+for name in Bad -bad bad_name 123456789012345678901; do
+    instance plan --instance "$name" --port 15514
+    check "拒絕實例名稱 $name" 2 "$rc"
+done
+for port in 514 1023 5514 6514 65536 1234x; do
+    instance plan --instance test --port "$port"
+    check "拒絕實例埠 $port" 2 "$rc"
+done
+instance plan --instance test
+check "缺少 --port" 2 "$rc"
+instance plan --port 15514
+check "缺少 --instance" 2 "$rc"
+instance plan "${args[@]}" --router-ip 192.0.2.30
+check "實例拒絕路由器" 2 "$rc"
+REMOTE_DIR="$CASE_DIR" instance plan "${args[@]}"
+check "實例拒絕自訂目錄" 2 "$rc"
+
+socket='udp 0 0 127.0.0.1:15514 0.0.0.0:*'
+echo "$socket" > "$WORK/udp"
+instance here "${args[@]}"
+check "其他程式占用 UDP 時不部署" "1 " "$rc $events"
+: > "$WORK/udp"
+mkdir "$dir"
+cp ../compose.yaml "$dir/"
+before="$(CASE_DIR="$dir" snapshot)"
+for action in plan check here remove; do
+    instance "$action" "${args[@]}"
+    check "$action 遇到其他專案的 compose.yaml 就停止" "1 yes  $before" "$rc $(reported compose.yaml) $events $(CASE_DIR="$dir" snapshot)"
+done
+rm "$dir/compose.yaml"
+rmdir "$dir"
+for extra in '- name: "syslog"' "- name: 'syslog'" $'- tag: extra\n      name: syslog'; do
+    while IFS= read -r line; do
+        echo "$line"
+        if [ "$line" = '  inputs:' ]; then echo "    $extra"; fi
+    done < ../fluent-bit.yaml > "$WORK/log-forwarder/fluent-bit.yaml"
+    instance plan "${args[@]}"
+    check "拒絕額外的 syslog input $extra" "1 yes" "$rc $(reported fluent-bit.yaml)"
+done
+cp ../fluent-bit.yaml "$WORK/log-forwarder/"
+for f in compose.yaml fluent-bit.yaml; do
+    sed -e '/INCLUDE_PROJECTS:/d' -e '/port: 5514/p' "../$f" > "$WORK/log-forwarder/$f"
+    instance here "${args[@]}"
+    check "$f 取代次數不符就中止" "yes " "$([ "$rc" != 0 ] && echo yes) $events"
+    cp "../$f" "$WORK/log-forwarder/"
+done
+sed '/INCLUDE_PROJECTS:/s/"$/ extra"/' ../compose.yaml > "$WORK/log-forwarder/compose.yaml"
+: > "$WORK/commands"
+instance plan "${args[@]}"
+check "預覽實例不建立目錄" "0 yes" "$rc $([ ! -e "$dir" ] && echo yes)"
+instance here "${args[@]}"
+check "部署實例" "0 up send" "$rc $events"
+check "實例專案、容器、資源和來源" 6 "$(grep -Ec '^(name: log-forwarder-test-1|    container_name: log-forwarder-test-1|    cpus: 0\.5|    mem_limit: 128m|      INCLUDE_PROJECTS: "log-forwarder-test-1-source"|      BUFFER_LIMIT: 50M)$' "$dir/compose.yaml")"
+check "實例掛載目錄" "LOG_FORWARDER_DIR=$dir" "$(tail -n1 "$WORK/compose-env.log")"
+check "預檢使用實例設定" 1 "$(grep '^run ' "$WORK/commands" | grep 'BUFFER_LIMIT=50M' | grep -c 'INCLUDE_PROJECTS=log-forwarder-test-1-source ')"
+check "實例只聽本機指定埠" "127.0.0.1 15514" "$(awk '/listen:|port: [0-9]/{print $2}' "$dir/fluent-bit.yaml" | paste -sd ' ' -)"
+echo "$socket" > "$WORK/udp"
+for started in 2000-01-01T00:00:00.123456789Z ""; do
+    echo "$started" > "$WORK/started"
+    instance here "${args[@]}"
+    check "容器啟動時間 ${started:-讀不到}，無法確認埠是自己的就停止" "1 yes " "$rc $(reported UDP) $events"
+done
+echo 2999-01-01T00:00:00.123456789Z > "$WORK/started"
+instance here "${args[@]}"
+check "同一實例重跑免重建" "0 " "$rc $events"
+instance check "${args[@]}"
+check "檢查實例" "0 yes" "$rc $(reported log-forwarder-test-1)"
+echo 'udp 0 0 127.0.0.1:15515 0.0.0.0:*' >> "$WORK/udp"
+instance here --instance test-1 --port 15515
+check "執行中的實例也不能換到被占用的埠" "1 " "$rc $events"
+cp "$dir/fluent-bit.yaml" "$WORK/original"
+chmod 666 "$dir/fluent-bit.yaml"
+for sig in INT TERM; do
+    if [ "$sig" = INT ]; then echo "INT fluent-bit.yaml' 'fluent-bit.yaml'" > "$WORK/signal"; expected=""
+    else echo "TERM up -d" > "$WORK/signal"; expected="up up"; fi
+    instance here --instance test-1 --port 15516
+    check "$sig 中斷更新後還原原檔，原服務執行中" "yes true $expected" "$([ "$rc" != 0 ] && [ ! -e "$WORK/signal" ] && cmp -s "$WORK/original" "$dir/fluent-bit.yaml" && echo yes) $(cat "$WORK/running") $events"
+done
+for failure in owner ssh; do
+    echo "$failure" > "$WORK/during"
+    instance here --instance test-1 --port 15516
+    old=("$dir"/.deploy.*/old)
+    check "遠端啟動途中收到 TERM 且 $failure 失敗時保留原檔並印出路徑" "1 up yes" "$rc $events $([ -f "$WORK/interrupted" ] && cmp -s "$WORK/original" "${old[0]}/fluent-bit.yaml" && grep -Fq "/${old[0]#"$dir"/}" <<<"$out" && echo yes)"
+    rm -f "$WORK/interrupted"
+    rm -rf "$dir"/.deploy.*
+    cp "$WORK/original" "$dir/fluent-bit.yaml"
+done
+mkdir -p "$dir/state"
+echo keep > "$dir/state/offset"
+before_files="$(nas_files)"
+instance remove "${args[@]}"
+check "只移除實例，保留 state 和 .env" "0 down keep $before_files yes" "$rc $events $(cat "$dir/state/offset") $(nas_files) $([ -f "$dir/.env" ] && [ ! -e "$dir/compose.yaml" ] && [ ! -e "$dir/fluent-bit.yaml" ] && [ ! -e "$dir/docker-meta.lua" ] && echo yes)"
+check "容器操作都指定實例" 0 "$(grep -Ec '^(inspect|rm|stop|logs) .* log-forwarder$' "$WORK/commands" || true)"
 exit "$FAILED"
