@@ -7,8 +7,8 @@ usage() {
 用法:
   sudo install-rootless-gpu.sh here      讓這台的 rootless docker 能用 GPU(CDI)
   sudo install-rootless-gpu.sh remove    還原 here 做過的事
-  sudo install-rootless-gpu.sh check --user <帳號>
-                                         用該帳號的 rootless docker 跑一次 GPU 容器
+  sudo install-rootless-gpu.sh check [--user <帳號>]
+                                         檢查主機設定，指定帳號時用該帳號的 rootless docker 跑一次 GPU 容器
 
 不改 /etc/nvidia-container-runtime/config.toml 與 /etc/docker/daemon.json,
 不重啟 docker、containerd、k3s。
@@ -41,7 +41,7 @@ gpu_kind() {
 has_refresh_unit() {
     local d
     for d in "${UNIT_DIRS[@]}"; do
-        [ -e "$d/nvidia-cdi-refresh.path" ] && return 0
+        [ -e "$d/nvidia-cdi-refresh.${1:-path}" ] && return 0
     done
     return 1
 }
@@ -198,6 +198,26 @@ remove_main() {
     log "已還原"
 }
 
+check_host() {
+    local rc=0 unit
+    has_gpu_spec || { echo "  NG   找不到 nvidia.com/gpu=all 的 CDI spec"; rc=1; }
+    [ -f "$TMPFILES" ] || { echo "  NG   找不到 $TMPFILES"; rc=1; }
+    if [ "$(gpu_kind)" = jetson ] && [ ! -f "$UDEV_RULE" ]; then
+        echo "  NG   找不到 Jetson 的 udev 規則 $UDEV_RULE"
+        rc=1
+    fi
+    if { has_refresh_unit || has_refresh_unit service; } && ! grep -Fqs 'nvidia.com/gpu' "$CDI_ETC"/*.{yaml,yml,json}; then
+        for unit in nvidia-cdi-refresh.path nvidia-cdi-refresh.service; do
+            if [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" != enabled ]; then
+                echo "  NG   $unit 未永久啟用"
+                rc=1
+            fi
+        done
+    fi
+    [ "$rc" -ne 0 ] || echo "  OK   rootless GPU 主機設定完整"
+    return "$rc"
+}
+
 check_main() (
     local user="$1" uid out check_home
     [ -n "$user" ] || usage 2
@@ -247,6 +267,7 @@ main() {
         here) here_main ;;
         remove) remove_main ;;
         check)
+            if [ $# -eq 0 ]; then check_host; return; fi
             local user=""
             while [ $# -gt 0 ]; do
                 case "$1" in
