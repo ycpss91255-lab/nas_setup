@@ -25,4 +25,5 @@ gateway/*.conf
 jump/jump-gateway.conf
 /radius/test/.work.*/
 sim-watchdog/sim-watchdog.conf
+/welcome-mail/welcome-mail.conf
 /monitor/zabbix-https/site.conf

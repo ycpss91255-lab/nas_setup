@@ -90,6 +90,12 @@ run_diff() {
     done < jobs
 }
 
+@test "修改映像檔共用函式時啟用 welcome-mail" {
+    run_diff tools/images-common.sh
+    [ "$status" -eq 0 ]
+    grep -Fx welcome-mail=true results
+}
+
 job() {
     awk -v name="  $1:" '$0 == name { found = 1; print; next } found && /^  [a-z]/ { exit } found' "$workflow"
 }
