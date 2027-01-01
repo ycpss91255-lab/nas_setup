@@ -219,6 +219,10 @@ scenario() {
     scenario unmarked
 }
 
+@test "remove-all 設定損壞時停止，表仍在但設定缺失時以 block 移除" {
+    scenario remove_missing_config
+}
+
 @test "完整移除失敗可重跑，容許缺表和額外檔案" {
     scenario retry_remove
 }

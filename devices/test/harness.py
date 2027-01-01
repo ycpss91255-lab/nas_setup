@@ -1429,6 +1429,21 @@ def unmarked():
     assert "mic" in out and re.search("LAB_DEVICE|標記", out)
 
 
+def remove_missing_config():
+    attach()
+    call("install")
+    hold(74, 1201)
+    lab.CONFIG.write_text(group_config + "ON_REVOKE=invalid\n")
+    call("remove-all", result=1)
+    untouched()
+    assert lab.CONFIG.exists() and lab.TABLE.exists()
+    lab.CONFIG.unlink()
+    call("remove-all")
+    assert not matching("訊號 ")
+    restored()
+    assert not any(p.exists() for p in (lab.TABLE, lab.STATE, lab.RULES, lab.TIMER, lab.SERVICE))
+
+
 def retry_remove():
     attach()
     call("install")
