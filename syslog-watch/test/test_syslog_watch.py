@@ -133,6 +133,22 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(set(self.state()["hosts"]), set("abd"))
         self.assertEqual(self.send.call_count, 2)
 
+    def test_rename_by_replacing_the_file_sends_nothing(self):
+        self.nodes("old", "b")
+        self.poll(0)
+        self.log("b")
+        self.poll(7140)
+        replacement = w.NODES.with_name("new.yml")
+        replacement.write_text("- targets: ['new.lan:9100']\n  labels: {host: new}\n"
+                               "- targets: ['b.lan:9100']\n  labels: {host: b}\n")
+        os.replace(replacement, w.NODES)
+        self.poll(7200)
+        self.assertEqual(set(self.state()["hosts"]), {"new", "b"})
+        self.log("new")
+        self.log("b")
+        self.poll(14000)
+        self.send.assert_not_called()
+
     def test_limit(self):
         self.watch.minutes = 1
         self.nodes(*"abcdefg")
