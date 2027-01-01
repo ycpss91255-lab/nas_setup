@@ -106,5 +106,6 @@ def probe(interface):
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
     signal.alarm(15)
     probe(sys.argv[1])
