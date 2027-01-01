@@ -1,0 +1,14 @@
+services:
+  syslog-watch:
+    build: .
+    container_name: syslog-watch
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: CST-8
+      SILENCE_MINUTES: ${SILENCE_MINUTES:-120}
+      SYSLOG_HOST: ${SYSLOG_HOST}
+    volumes:
+      - ./state:/state
+      - ${SYSLOG_DIR}:/logs:ro
+      - ${NODES_FILE}:/nodes.yml:ro

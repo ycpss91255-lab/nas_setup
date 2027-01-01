@@ -141,6 +141,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 只有[寄信白名單](#寄信白名單)裡的程式的 Err 以上紀錄;其他程式(含 kernel 的硬碟錯誤、服務啟動失敗)降成 Warning,只保存不寄信 | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
 | 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動))。 | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
 | 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
+| 節點紀錄中斷 | [`syslog-watch/`](../syslog-watch/) | TCP 可連線但 NAS 預設滿 120 分鐘未收到紀錄，恢復收件時也通知 | 中斷與恢復各寄一次，同輪同類通知合併 |
 | 容器與路由器紀錄 | [`log-forwarder/`](../log-forwarder/) | 不寄信：Err 以上一律降成 Warning,只保存 | 不適用 |
 | Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次。例如 `Wi-Fi login failures: account user01 failed 6 times in 10 min (AP 192.0.2.1, device 02-00-00-00-00-01).` | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
 | 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average)，恢復也寄。例如 `Lab DNS down: no answer since 08:00.`、`Lab DNS up: answering again since 08:30 (problem since 2024-01-01 08:00).`。啟用憑證監控後的範例為 `Certificate expiring: node-01:443 expires in less than 30 days (seen 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
@@ -179,6 +180,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | `zabbix-alert` | 服務監控([`monitor/zabbix/`](../monitor/zabbix/)) | 直接送 NAS |
 | `wifi-radius` | Wi-Fi 登入失敗([`radius/`](../radius/)) | 直接送 NAS |
 | `welcome-mail` | LDAP 新帳號歡迎信的故障([`welcome-mail/`](../welcome-mail/)) | 直接送 NAS |
+| `syslog-watch` | 節點紀錄中斷與恢復([`syslog-watch/`](../syslog-watch/)) | 直接送 NAS |
 | `sim-watchdog` | SIM 路由器自動恢復 | 直接送 NAS |
 
 直接送 NAS 的來源不經過節點 rsyslog,本來就不受名單影響;列在名單裡是為了集中記錄，以及它們改走節點 rsyslog 時仍會寄信。
