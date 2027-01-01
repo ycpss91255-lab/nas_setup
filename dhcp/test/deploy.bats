@@ -61,6 +61,7 @@ invoke() {
     printf '%s' "$output" > output
     python3 - <<'PY'
 import base64
+import json
 from pathlib import Path
 from urllib.parse import unquote_to_bytes
 secret = Path("pw").read_bytes().strip()
@@ -68,6 +69,10 @@ for file in ("argv", "output", "writes"):
     data = Path(file).read_bytes()
     for stream in (data, unquote_to_bytes(data)):
         assert secret not in stream and base64.b64encode(secret) not in stream
+for line in Path("writes").read_text().splitlines():
+    for entry in json.loads(line)["reserved_ip"]:
+        assert entry["action"] in ("POST", "DELETE")
+        assert entry["dhcp_interface"] == "eth0"
 PY
     [ ! -e leak ]
     [ ! -e bad-request ]
@@ -109,9 +114,12 @@ for row, action in zip(rows, sys.argv[1:]):
         dhcp_ipRange_s="192.0.2.200", dhcp_ipRange_e="192.0.2.249", dhcp_mask="255.255.255.0",
         dhcp_gateway="192.0.2.1", dhcp_DNS="192.0.2.3,192.0.2.4", dhcp_DNSsuffix="example.com",
         dhcp_leaseTime=3600 if old else 86400, dhcp_WINSserver="", dhcp_bootFile="", dhcp_TFTPserver="")
-    expected = [dict(device_name="node-01", reserved_mac="02:00:00:00:00:01", reserved_ip="192.0.2.10")]
-    if not old:
-        expected.append(dict(device_name="node-02", reserved_mac="02:00:00:00:00:02", reserved_ip="192.0.2.11"))
+    expected = []
+    if action == "POST":
+        expected.append(dict(action="POST", dhcp_interface="eth0", device_name="node-01",
+                             reserved_mac="02:00:00:00:00:01", reserved_ip="192.0.2.10"))
+    expected.append(dict(action="DELETE" if old else "POST", dhcp_interface="eth0", device_name="node-02",
+                         reserved_mac="02:00:00:00:00:02", reserved_ip="192.0.2.11"))
     assert sorted(row["reserved_ip"], key=lambda r: r["device_name"]) == expected
 PY
 }
@@ -145,6 +153,102 @@ existing() {
     invoke here
     [ "$status" = 0 ]
     unchanged
+}
+
+expect_changes() {
+    python3 - "$@" <<'PY'
+import json
+import sys
+from pathlib import Path
+actual = []
+for line in Path("writes").read_text().splitlines():
+    row = json.loads(line)
+    op = row["dhcpd"].get("action", "-")
+    if row["enable_dhcpd"]:
+        assert row["enable_dhcpd"] == dict(action="DELETE", dhcp_interface="eth0")
+        op = "disable"
+    actual.append(" ".join([op] + [r["action"] + " " + r["reserved_ip"] for r in row["reserved_ip"]]))
+assert actual == sys.argv[1:], actual
+PY
+}
+
+@test "只移除一筆保留，不重送未變動的資料" {
+    create
+    sed -i '2d' reserved
+    invoke here --replace
+    [ "$status" = 0 ]
+    expect_changes "PUT DELETE 192.0.2.11"
+    grep -q node-01 "$nm"
+    if grep -q node-02 "$nm"; then return 1; fi
+}
+
+@test "同一 MAC 改 IP 或同一 IP 改 MAC 先刪除再分包新增" {
+    create
+    sed -i '2s/192.0.2.11/192.0.2.12/' reserved
+    invoke here --replace
+    [ "$status" = 0 ]
+    expect_changes "- DELETE 192.0.2.11" "PUT POST 192.0.2.12"
+    sed -i '2s/:02 /:03 /' reserved
+    invoke here --replace
+    [ "$status" = 0 ]
+    expect_changes "- DELETE 192.0.2.12" "PUT POST 192.0.2.12"
+    grep -q '02:00:00:00:00:03' "$runtime"
+}
+
+@test "RESERVED_FILE 空檔搭配 --replace 逐筆移除既有保留" {
+    create
+    : > reserved
+    invoke here --replace
+    [ "$status" = 0 ]
+    expect_changes "PUT DELETE 192.0.2.10 DELETE 192.0.2.11"
+    [ "$(grep -Fxc 'reserved_ip = []' "$nm")" = 2 ]
+}
+
+@test "只完成刪除就回錯時，還原只補回原保留" {
+    create
+    snapshot
+    sed -i '2s/192.0.2.11/192.0.2.12/' reserved
+    echo error > mode
+    invoke here --replace
+    [ "$status" = 1 ]
+    expect_changes "- DELETE 192.0.2.11" "PUT POST 192.0.2.11"
+    sha256sum -c before
+}
+
+@test "改綁後回錯時，還原也先刪除新 IP 再補回原 IP" {
+    create
+    snapshot
+    sed -i '2s/192.0.2.11/192.0.2.12/' reserved
+    echo ok,error > mode
+    invoke here --replace
+    [ "$status" = 1 ]
+    expect_changes "- DELETE 192.0.2.11" "PUT POST 192.0.2.12" "- DELETE 192.0.2.12" "PUT POST 192.0.2.11"
+    sha256sum -c before
+}
+
+@test "首次建立失敗會刪除該介面設定" {
+    snapshot
+    echo error > mode
+    invoke here
+    [ "$status" = 1 ]
+    expect_changes "POST POST 192.0.2.10 POST 192.0.2.11" DELETE
+    manifest > after
+    diff -u before after
+}
+
+@test "還原 PUT 被拒絕仍補回保留並停用原本停用的介面" {
+    create
+    invoke remove
+    [ "$status" = 0 ]
+    snapshot
+    sed -i '2d' reserved
+    echo error,reject > mode
+    invoke here --replace
+    [ "$status" = 1 ]
+    expect_changes "PUT DELETE 192.0.2.11" "PUT POST 192.0.2.11" "- POST 192.0.2.11" disable
+    [[ "$output" == *已還原* ]]
+    [ ! -e "$pid" ]
+    sha256sum -c before
 }
 
 @test "未指定 DNS2 時只送主要 DNS，不附帶空位址" {
