@@ -235,7 +235,8 @@ class State:
                 self.data["users"] = {u["userid"]: u["userdirectoryid"] for u in users}
             if legacy():
                 log(f"warning: previous installation without {path}, remove will restore to the state before this run")
-        self.save()
+        if setup_auth is None:
+            self.save()
 
     def save(self):
         try:
@@ -353,11 +354,11 @@ def merge_collection(field, saved, applied, current):
                 macro["hostmacroid"] = ids[macro["macro"]]
 
 
-def ldap_groups_found(call, auth, directory, password, username):
+def ldap_role_and_groups(call, auth, directory, password, username):
     result = call("userdirectory.test", {
         "userdirectoryid": directory["userdirectoryid"], "base_dn": directory["bind_dn"],
         "search_filter": "(objectClass=*)", "test_username": username, "test_password": password}, auth)
-    return bool(result.get("usrgrps"))
+    return result.get("roleid"), {g["usrgrpid"] for g in result.get("usrgrps", [])}
 
 
 def restore_users(call, auth, baseline, directories, restored, saved, log):
@@ -375,8 +376,13 @@ def restore_users(call, auth, baseline, directories, restored, saved, log):
         password = saved[directory["userdirectoryid"]].get("bind_password")
         if members and not password:
             raise StateError("ldap_bind_password is missing, cannot check LDAP before provisioning users")
-        known = {u["userid"] for u in members for _ in range(2)
-                 if ldap_groups_found(call, auth, directory, password, u["username"])}
+        known = set()
+        for user in members:
+            role, groups = ldap_role_and_groups(call, auth, directory, password, user["username"])
+            if (role, groups) != ldap_role_and_groups(call, auth, directory, password, user["username"]):
+                raise StateError(f"LDAP lookups disagree for user {user['userid']}, users were not provisioned")
+            if groups:
+                known.add(user["userid"])
         if members and not known:
             raise StateError(f"LDAP lookup returned no user of directory {directory['name']} in a mapped group, "
                              "users were not provisioned")

@@ -165,9 +165,14 @@ def read_trigger(row, params):
 
 def ldap_groups(directory, name):
     broken = remove_started and (os.environ.get("FAKE_LDAP_DOWN") or os.environ.get("FAKE_LDAP_EMPTY"))
-    groups = [g for g in directory.get("provision_groups", []) if g["name"] in members.get(name, []) and not broken]
+    names = [] if broken else members.get(name, [])
+    groups = [g for g in directory.get("provision_groups", [])
+              if any(re.fullmatch(re.escape(g["name"]).replace(r"\*", ".*"), n) for n in names)]
+    levels = {"1": 1, "2": 2, "3": 3, "4": 1}
+    levels.update({r["roleid"]: int(r["type"]) for r in seed["role"] if "type" in r})
+    roleid = max((g["roleid"] for g in groups), key=lambda rid: levels.get(rid, 0), default=0)
     ids = dict.fromkeys(g["usrgrpid"] for mapping in groups for g in mapping["user_groups"])
-    return {"roleid": groups[0]["roleid"] if groups else 0, "usrgrps": [{"usrgrpid": i} for i in ids]}
+    return {"roleid": roleid, "usrgrps": [{"usrgrpid": i} for i in ids]}
 
 
 REFERENCES = {

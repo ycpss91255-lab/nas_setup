@@ -771,9 +771,11 @@ def run():
         if found[0].get("provision_status") == "0":
             die("The existing LDAP directory has users but provisioning is off. remove cannot restore their roles and "
                 "groups. Enable provisioning or rename the directory first.")
-        if found[0].get("group_membership") or "%{ref}" in found[0].get("group_filter", ""):
+        group_filter = found[0].get("group_filter") or ""
+        if found[0].get("group_membership") or "%{ref}" in group_filter or "%{user}" not in group_filter:
             die("The existing LDAP directory has users but does not use a group filter with %{user} only. remove cannot "
                 "check LDAP before restoring their roles and groups. Change the group filter or rename the directory first.")
+    state.save()
     if password:
         auth = change_admin_password(auth, password)
     names = [GROUP_PREFIX + e["name"] for e in entries if not e["super"]] + [UNASSIGNED]
