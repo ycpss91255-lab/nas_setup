@@ -6,13 +6,13 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d /etc/apt/sources.list.d/tailscale.list
        /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
        /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources
-       /var/lib/tailscale /etc/systemd/system/docker.socket.d /run/docker.sock /etc/nas-folders.conf /home/opsadmin /home/olduser
+       /var/lib/tailscale /etc/apt/apt.conf.d/90-server-mode-keep /etc/systemd/system/docker.socket.d /run/docker.sock /etc/nas-folders.conf /home/opsadmin /home/olduser
        /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /etc/rsyslog.d/40-nas-audit-filter.conf
        /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine first-login fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard reboot remove-account remove-tailscale session-key ssh-guide sshd-glob time-sync user-ssh-key verify wifi-group)
+TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine first-login fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard reboot remove-account remove-tailscale server-mode session-key ssh-guide sshd-glob time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -114,6 +114,7 @@ guard() {
 @test "teardown 防護:remove-account.bats 在非容器環境不動真實檔案" { guard remove-account; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:session-key.bats 在非容器環境不動真實檔案" { guard session-key; }
+@test "teardown 防護:server-mode.bats 在非容器環境不動真實檔案" { guard server-mode; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
 @test "teardown 防護:user-ssh-key.bats 在非容器環境不動真實檔案" { guard user-ssh-key; }
 @test "teardown 防護:host-audit.bats 在非容器環境不動真實檔案" { guard host-audit; }

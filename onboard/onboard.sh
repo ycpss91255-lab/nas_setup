@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify)
+STEPS=(hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit servermode noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -63,7 +63,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         4 = 請重開機後從 reboot 續跑，5 = here 已排定重開機，其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify
+步驟:hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit servermode noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 的固定版本檔案由管理端下載後傳到目標機器。Jetson 若需建置 jtop 容器，目標機器要能連外。
@@ -270,7 +270,11 @@ step_cmd() {
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
                    [ -z "$(cls OFFLINE_DAYS)" ] || CMD+=(--offline-days "$(cls OFFLINE_DAYS)")
                    CMD+=(--yes) ;;
-        desktop)   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
+        desktop)   if [ "$(cls SERVER no)" = yes ]; then
+                       log "server 類別,桌面修正不適用"
+                       return 0
+                   fi
+                   bash "$ROOT/desktop/install-desktop-fixes.sh" check || rc=$?
                    case "$rc" in
                        0) CMD=(desktop/install-desktop-fixes.sh here --yes) ;;
                        2) return 0 ;;
@@ -303,6 +307,8 @@ step_cmd() {
                    fi ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
+        servermode) [ "$(cls SERVER no)" = yes ] || return 0
+                   CMD=(onboard/server-mode.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
         mdns)      [ "$CLASS" != jump ] || return 0
                    CMD=(onboard/mdns.sh here) ;;
@@ -337,6 +343,7 @@ step_cmd() {
                        CMD+=(--gpu)
                        [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
                    fi
+                   [ "$(cls SERVER no)" != yes ] || [[ "$(skip_set)" == *",servermode,"* ]] || CMD+=(--server-mode)
                    [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;

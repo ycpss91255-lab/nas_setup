@@ -9,7 +9,7 @@ setup() {
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
              gpu/install-nvidia-driver.sh gpu/install-container-toolkit.sh gpu/install-rootless-gpu.sh gpu/jetson-stats.sh gpu/next-kernel.sh \
              onboard/session-key.sh onboard/reboot.sh onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
-             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh; do
+             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/server-mode.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
@@ -77,6 +77,36 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class dgx --from apthold
     [ "$status" -eq 0 ]
     grep -q '^onboard/apt-hold.sh here secrets=' "$T/log/steps"
+}
+
+@test "onboard here:未設 SERVER 時跳過 servermode,驗證也不檢查" {
+    run h --class jump --from servermode --until verify
+    [ "$status" -eq 0 ]
+    ! grep -q '^onboard/server-mode.sh ' "$T/log/steps" || false
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -vq -- '--server-mode'
+}
+
+@test "onboard here:SERVER=yes 時執行 servermode 並驗證" {
+    echo CLASS_jump_SERVER=yes >> "$T/onboard.conf"
+    run h --class jump --from servermode --until verify
+    [ "$status" -eq 0 ]
+    grep -q '^onboard/server-mode.sh here secrets=' "$T/log/steps"
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -qw -- '--server-mode'
+    : > "$T/log/steps"
+    echo CLASS_jump_SKIP=servermode >> "$T/onboard.conf"
+    run h --class jump --from servermode --until verify
+    [ "$status" -eq 0 ]
+    ! grep -q '^onboard/server-mode.sh ' "$T/log/steps" || false
+}
+
+@test "onboard here:SERVER=yes 時跳過桌面修正" {
+    echo CLASS_cluster_SERVER=yes >> "$T/onboard.conf"
+    export DESKTOP_RC=0
+    run h --class cluster --from desktop --until desktop
+    [ "$status" -eq 0 ]
+    [[ "$output" == *server*桌面修正不適用* ]]
+    [[ "$output" != *"desktop check"* ]]
+    [ ! -e "$T/log/steps" ]
 }
 
 @test "onboard here:參數照設定檔與類別帶入" {
@@ -252,6 +282,20 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [[ "$first" == *"--until admin"* ]]
     [[ "$second" == *"opsadmin@192.0.2.21"* ]]
     [[ "$second" == *"--from tailscale"* ]]
+}
+
+@test "server-mode:範例設定的叢集類別保留桌面,其他有 ALLOW 的類別都設 SERVER=yes" {
+    local conf=/repo/onboard/onboard.conf.example c
+    local -a classes
+    mapfile -t classes < <(sed -n 's/^CLASS_\(.*\)_ALLOW=.*/\1/p' "$conf")
+    [ "${#classes[@]}" -gt 0 ]
+    for c in "${classes[@]}"; do
+        if [ "$c" = cluster ]; then
+            grep -Fxq CLASS_cluster_SERVER=no "$conf"
+            continue
+        fi
+        grep -Fxq "CLASS_${c}_SERVER=yes" "$conf"
+    done
 }
 
 @test "onboard:onboard.conf.example 每個類別都讀得進來" {

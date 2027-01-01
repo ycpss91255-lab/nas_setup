@@ -23,6 +23,7 @@
   - [設定檔](#設定檔)
   - [機器類別](#機器類別)
 - [維護](#維護)
+  - [伺服器改成純 server 模式](#伺服器改成純-server-模式)
   - [升級 Docker](#升級-docker-engine)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
@@ -400,7 +401,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
-| `desktop` | 在目標機器執行 `check`，回傳 0 才套用桌面修正，回傳 2 會列出原因並跳過 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
+| `desktop` | server 類別跳過，其他類別在目標機器執行 `check`，回傳 0 才套用桌面修正，回傳 2 會列出原因並跳過 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
 | `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
 | `sessionkey` | 安裝個人管理帳號的公鑰，未設 `SESSION_USER` 時不用做 | [`session-key.sh`](session-key.sh) |
 | `folders` | 掛載類別指定的 NAS 資料夾 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
@@ -410,6 +411,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
+| `servermode` | 只有 `CLASS_<類別>_SERVER=yes` 的類別移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
 | `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
@@ -521,6 +523,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_GPU` | `yes` 執行 `nvdriver`、`nvtoolkit`、`rootlessgpu`、`jetsonstats` 和 `gpu-exporter`，驗證時略過已跳過的步驟 |
 | `NVIDIA_BRANCH`、`CLASS_<類別>_NVIDIA_BRANCH` | 新裝驅動的三位數分支，預設 `595`，類別值優先 |
+| `CLASS_<類別>_SERVER` | `yes` = 改成純 server 模式，不套用桌面修正，預設 `no` |
 | `CLASS_<類別>_OFFLINE_DAYS` | 連不到 NAS 時 LDAP 帳號離線登入的期限天數(交給 `install-sssd-ldap.sh --offline-days`)。沒設 = 30 天,`0` = 不過期(場域主機) |
 | `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
 
@@ -555,6 +558,42 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 已分流的跳板機重跑 `onboard.sh` 要加 `--skip admin`。重做 `admin` 可能重新開放轉送後才停止。此時立即重套上方分流設定並確認，關閉空窗期間建立的 SSH 連線（含 ControlMaster）。管理帳號改名也要更新分流設定並重套。改為只掛個人資料夾時，先用 [remove-nas-folders.sh](../ldap/remove-nas-folders.sh) 移除舊掛載設定再做 `folders`。
 
 ## 維護
+
+### 伺服器改成純 server 模式
+
+只有 `CLASS_<類別>_SERVER=yes` 的類別會執行並驗證 `servermode`，這些類別會跳過 [desktop/](../desktop/) 的桌面修正。將 `servermode` 加入 `CLASS_<類別>_SKIP` 時，驗證也會跳過這項檢查。
+
+要保留桌面的主機，所屬類別設 `CLASS_<類別>_SERVER=no`（範例的 `cluster`）。直接在主機執行 `here` 不會讀類別設定，執行前先確認該主機不需要桌面。
+
+`here` 移除桌面套件並改用 `multi-user.target` 開機，`check` 依相同規則檢查所有伺服器。
+
+- [`server-mode.csv`](server-mode.csv) 的 `remove-apt`、`remove-snap` 可用 `*` 比對已安裝套件。萬用字元與自動偵測都略過 `keep`，完整名稱的 `remove-apt` 優先於 `keep`。
+- 自動偵測擁有 X 或 Wayland 工作階段、可見應用程式 `.desktop` 的套件，以及有桌面捷徑的 snap。應用程式的 `[Desktop Entry]` 有 `NoDisplay=true`、`Terminal=true` 或 `Hidden=true` 就略過。
+- 也偵測 Section 為 `games` 或 `*/games`，或 Provides 含 `x-display-manager`、`x-window-manager`、`x-session-manager`、`x-terminal-emulator`、`notification-daemon`、`polkit-1-auth-agent` 的套件。
+- 保留網路設定（含 Wi-Fi）、CA 憑證、NFS、ACL、OpenSSH、SSSD/LDAP、Docker（含 rootless）、NVIDIA 驅動與 CUDA（含 Jetson 的 `nvidia-l4t-*`、TensorRT、DeepStream、VPI）、rsyslog、auditd、校時與自動更新。
+- 保留 kdump 和記憶體測試，避免改寫 GRUB。保留 `dgxstation-grub`，因為移除會重寫 GRUB，重裝會改 EFI 開機項目。
+- 若要移除的套件被 hold，`here` 會中止，請先執行 `apt-mark unhold <套件>`。
+- 移除前先模擬一次。若會新裝 `block-apt` 列出的桌面套件、移除其他保留套件、升降級已安裝套件，或有指定移除的套件未列入移除清單，就中止，不做任何修改。
+- 模擬通過後、移除套件前，若 `/usr/lib/netplan/00-network-manager-all.yaml` 存在且 `/etc/netplan/` 沒有同名檔，`here` 會以權限 `600` 複製到該目錄，讓 NetworkManager 在移除 `ubuntu-settings` 並重開機後仍管理有線網卡，`remove` 裝回 `restore-default` 後只在兩檔內容相同時刪除 `/etc` 的副本。
+- 模擬與正式 `purge` 都以 `-o` 傳入全部 `keep` 樣式，不改手動安裝標記，也不升級套件，但寫入 `/etc/apt/apt.conf.d/90-server-mode-keep` 的 `APT::NeverAutoRemove` 設定會排除以 `linux-` 開頭的樣式，避免舊核心累積。
+- 若 `snap list` 失敗，`here` 會中止，`check` 會回報問題。
+- `remove` 會刪除上述設定檔、更新 apt 套件索引，一律裝回 `restore-default`，另裝回 `restore-available` 中有候選版本的套件，並設回 `graphical.target`，不還原遊戲、LibreOffice 與 snap。
+
+在目標機器上執行(整個 `onboard/` 目錄要在機器上):
+
+```sh
+sudo bash onboard/server-mode.sh here
+```
+
+```sh
+bash onboard/server-mode.sh check
+```
+
+恢復桌面:
+
+```sh
+sudo bash onboard/server-mode.sh remove
+```
 
 ### 主機稽核 (`hostaudit`)
 

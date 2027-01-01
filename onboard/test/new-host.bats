@@ -142,7 +142,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"新主機上線"* ]]
     [[ "$output" == *"--from"* ]]
-    [[ "$output" == *"3. onboard"*"folders engine nvtoolkit rootless"*"--from STEP"*"folders engine nvtoolkit rootless"* ]]
+    [[ "$output" == *"3. onboard"*"folders engine nvtoolkit rootless docker syslog hostaudit servermode noise mdns monitor"*"--from STEP"*"folders engine nvtoolkit rootless docker syslog hostaudit servermode noise mdns monitor"* ]]
 }
 
 @test "new-host:兩台依序 add-host、一次 NFS、每台一個 onboard session" {
@@ -514,11 +514,11 @@ L
     run bash /repo/onboard/new-host.sh --help
     [ "$status" = 0 ]
     [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
-    [ "$(grep -c "syslog hostaudit noise mdns monitor" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog hostaudit servermode noise mdns monitor" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit servermode noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
