@@ -40,7 +40,7 @@ NAS 上 DNS、Zabbix 的容器紀錄，由一個 Fluent Bit 容器讀出來，�
 | 項目 | 做法 |
 |---|---|
 | 讀哪裡 | `/var/lib/docker/containers/*/*-json.log`(唯讀)。Container Station 的 docker 資料目錄就是 `/var/lib/docker`(實際放在系統磁碟區的 `.qpkg/container-station/docker`) |
-| 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
+| 送哪些容器 | 只送 compose 專案在 `INCLUDE_PROJECTS` 名單裡的容器，預設 `dns zabbix zabbix-https`。Wi-Fi 驗證容器(`wifi-radius`)自己會送 Syslog,不在名單;轉送容器自己的紀錄也不送 |
 | 容器名稱 | 從同一個目錄的 `config.v2.json` 讀容器名稱和 compose 專案，不用 docker socket |
 | 資源限制 | 記憶體 128 MB、程序數 64、不保留任何 capability、禁止提權、根目錄唯讀;最多 16 個暫存區塊同時放在記憶體 |
 | 送到哪 | `SYSLOG_HOST`(NAS 自己的區網 IP,部署時用 `--syslog-host` 給)的 514 埠,TCP,RFC 3164 格式，facility 是 daemon。格式選擇見[時間與格式](#時間與格式)。不能用 `127.0.0.1`,原因見[送到 NAS 的區網 IP](#送到-nas-的區網-ip) |
@@ -203,7 +203,7 @@ bash test/in-docker.sh log-forwarder/test/deploy-test.sh
 - Zabbix server 自己的紀錄沒有等級標記(格式是 `PID:日期:時間 訊息`),一律是 Info,**不會寄信**,例如連不上資料庫。Zabbix 掛掉要靠別的方式發現，這裡只負責集中紀錄;postgres 的 `ERROR:`、`FATAL:`、網頁的 `[error]` 也只保存不寄信。
 - 送出的格式是 RFC 3164,時間只到秒、沒有年份(見[時間與格式](#時間與格式))。
 - 尚未在 NAS 上確認：紀錄檔是 `<容器 ID>/<容器 ID>-json.log`(docker 的標準位置，管理員帳號沒有權限列出該目錄);部署後檢視器看得到容器紀錄即確認。
-- 一行超過 8 KB 會被截斷;docker 把超過 16 KB 的一行拆開時會先合回來。
+- 一則紀錄連同標頭和換行最多 2048 bytes，超過的部分會被截掉，要看全文就到容器本身的紀錄。NAS 的 Syslog 伺服器一則只收 2048 bytes：送更長的會被切成沒有主機名稱的碎片，剩下只有換行時還會寄出內容空白的告警信。docker 把超過 16 KB 的一行拆開時會先合回來。
 - 暫存滿 500 MB 後，最舊的暫存會被丟掉，**不會另外通知**。轉送容器本身是否在執行，應由 Zabbix 監控(容器停止的觸發條件)。
 - 容器改名後，要等轉送容器重啟才會用新名稱(容器 ID 不變時名稱有快取)。
 - 映像檔檢查假設 NAS 的 docker 不是用 containerd 映像檔儲存(那種模式下 Image ID 是 manifest 的 digest,和 `images.lock` 不同，檢查會失敗)。現在的 Container Station 已確認不是;詳見 [tools/README.md](../tools/README.md)。

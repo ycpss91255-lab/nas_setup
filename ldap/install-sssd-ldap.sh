@@ -355,19 +355,21 @@ nas_login() {
 
 # The bind account's password sits on every host: it must not be able to log in.
 refuse_privileged() {
-    local u="$1" users groups line cn="" gid="" hit=0 x bad=()
+    local u="$1" users groups line cn="" gid="" hit=0 x="" bad=()
     local -A ids=(["${u,,}"]=1)
     users="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$BIND_DN" -s base "(objectClass=*)" uid gidNumber 2>/dev/null)" \
         || die "查不到 ${u} 自己的資料,無法確認它沒有加入群組"
     while IFS= read -r line; do
         case "$line" in
-            "uid: "*)       x="${line#uid: }"; ids["${x,,}"]=1 ;;
+            "uid: "*)       x="${line#uid: }"; [ -z "$x" ] || ids["${x,,}"]=1 ;;
             "gidNumber: "*) gid="${line#gidNumber: }" ;;
         esac
     done <<< "$users"
+    [ -n "$x" ] || die "查不到 ${u} 的 uid,無法確認它沒有加入群組"
     [ -n "$gid" ] || die "查不到 ${u} 的主要群組,無法確認它沒有加入群組"
     groups="$(ldap_query_as "$BIND_DN" "$BIND_PW" -b "$GROUP_BASE" "(objectClass=posixGroup)" cn gidNumber memberUid 2>/dev/null)" \
         || die "查不到群組成員,無法確認 ${u} 沒有加入群組"
+    grep -q '^dn:' <<< "$groups" || die "查不到任何群組,無法確認 ${u} 沒有加入群組"
     while IFS= read -r line; do
         case "$line" in
             "dn:"*)         cn=""; hit=0 ;;
@@ -450,6 +452,13 @@ require_group() {
     ! is_excluded "$g" || die "群組 $g 不能使用(Domain Users 或名稱含空白)"
 }
 
+require_login_group() {
+    local g x
+    g="$(echo "$1" | xargs)"; shift
+    for x in "$@"; do [ "$(echo "$x" | xargs)" != "$g" ] || return 0; done
+    die "sudo 群組 $g 不在可登入的群組($ALLOW_GROUPS)裡,沒有寫入任何設定。請把它加進 --allow-groups,或從 --sudo-groups 拿掉"
+}
+
 # Menus (unless given by options) + every chosen group must exist on the NAS.
 choose_groups() {
     local target="$1" all=() offer=() g
@@ -475,7 +484,10 @@ choose_groups() {
         SUDO_GROUPS_SET=1
     fi
     IFS=',' read -ra sreq <<< "$SUDO_GROUPS"
-    for g in "${sreq[@]}"; do require_group "$g" "${all[@]}"; done
+    for g in "${sreq[@]}"; do
+        require_group "$g" "${all[@]}"
+        require_login_group "$g" "${req[@]}"
+    done
 }
 
 # --- install on THIS machine -------------------------------------------------
@@ -1011,7 +1023,7 @@ check_ssh_version() {
 set_so() {
     SO=(-o "ControlPath=${WORK}/cm-$1")
     [ -z "${T_USER[$1]}" ] || SO+=(-o "User=${T_USER[$1]}")
-    SO+=(-o ConnectTimeout=8
+    SO+=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
         -o StrictHostKeyChecking=accept-new
         -o "PreferredAuthentications=password,keyboard-interactive"
         -o NumberOfPasswordPrompts=1)
@@ -1155,7 +1167,7 @@ check_conflicts() {
 
 drop_rdir() {
     r_ssh "$1" "rm -rf '${T_RDIR[$1]}'" \
-        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)"
+        || warn "${T_HOST[$1]}:無法刪除 ${T_RDIR[$1]}(裡面可能有 sssd 帳號密碼,請手動刪除!)" || true
     unset "T_RDIR[$1]"
 }
 
@@ -1164,6 +1176,7 @@ run_on() {
     local i="$1" rdir cmd rc=0 base
     base="$(basename "$SELF")"
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/sssd-ldap.XXXXXX')" || return 1
+    [[ "$rdir" =~ ^/tmp/sssd-ldap\.[A-Za-z0-9]{6}$ ]] || { warn "遠端 mktemp 路徑不正確"; return 1; }
     T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" "${WORK}/bindpw" || { drop_rdir "$i"; return 1; }
 

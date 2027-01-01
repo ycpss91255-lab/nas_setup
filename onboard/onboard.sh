@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -49,7 +49,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -206,8 +206,7 @@ step_cmd() {
                    [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
         tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
-        apthold)   [ "$CLASS" = dgx ] || return 0
-                   CMD=(onboard/apt-hold.sh here) ;;
+        apthold)   CMD=(onboard/apt-hold.sh here) ;;
         uid)       CMD=(ldap/fix-local-uid.sh here --yes)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE") ;;
         ldapca)    [ -n "$(ldap_ca_file)" ] || return 0
@@ -248,6 +247,7 @@ step_cmd() {
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
+        sshdlog)   CMD=(onboard/sshd-log.sh here) ;;
         mdns)      [ "$CLASS" != jump ] || return 0
                    CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
@@ -704,9 +704,11 @@ follow_session() {
         [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
         ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do [ \"\$(systemctl show -p ActiveState --value onboard-${SESSION_ID})\" = active ] || { sleep 2; break; }; sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
         n="$(wc -l < "$WORK/follow")"
-        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null | head -n1)" || r=""
+        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null)" || r=""
+        r="${r%%$'\n'*}"
         if [[ "$r" =~ ^[0-9]+$ ]]; then FOLLOW_RC="$r"; return 0; fi
-        st="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        st="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        st="${st%%$'\n'*}"
         case "$st" in inactive|failed) die "${HOST} 上的 onboard-${SESSION_ID} 已經結束(${st}),但沒有留下結束碼;在主機主控台看 ${f}.log,修好後照上面的訊息用 --from 接著做" ;; esac
         t=0
     done
@@ -722,7 +724,8 @@ phase_cleanup() {
 phase_abort() {
     local st
     if [ "$ONE" -eq 1 ] && [ -n "${PHASE_DIR:-}" ]; then
-        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        st="${st%%$'\n'*}"
         case "$st" in
             inactive|failed) ;;
             *)

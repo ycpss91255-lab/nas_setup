@@ -44,7 +44,7 @@ UBUNTU=24.04 test/vm/run.sh         # 換 Ubuntu 版本
 
 - 每次用 Ubuntu 官方映像檔開一台新的虛擬機，依序跑每個案例的 `before`，重開機，再跑 `after`，最後確認系統狀態是 `running`。用完就刪。
 - 案例放在 `test/vm/cases/`,所有案例共用同一台虛擬機，不要互相影響。
-  - `apt-hold`:用真的 apt 檢查自動更新排除清單，重開機後仍有效，移除後還原。
+  - `apt-hold`:用真的 apt、systemd 與 snap 檢查自動更新已停用，重開機後仍有效，移除後還原。
   - `ldap-rootless`:起一台測試用 LDAP,檢查登入、拒絕、sudo,以及 rootless docker 的容器重開機後自動起來。
 - 映像檔存在 `~/.cache/nas-setup-vm`(可用 `VM_CACHE` 換位置)。需要網路、約 4 GB 記憶體。
 - CI 合併前跑 26.04、24.04、22.04;PR 只在相關檔案改動時跑 26.04。
@@ -56,6 +56,14 @@ UBUNTU=24.04 test/vm/run.sh         # 換 Ubuntu 版本
 - macOS、Windows 的 Wi-Fi 工具測試：要真的 macOS、Windows，直接在 GitHub 的 macOS、Windows runner 上跑。
 - CI 的 `classic-store`:設定 runner 的 docker 本身。
 - CI 的 `changes`、`ci-rollup`:只決定要跑哪些測試、彙整結果。
+
+## CI 怎麼決定跑哪些測試
+
+- `test/ci-changed.sh` 依改到的檔案決定要跑哪些測試。改到 `.github/` 或這支腳本時全部都跑。新增測試時在這裡加一行 `flag`，再到 `.github/workflows/ci.yml` 使用。
+- `harness` 一定會跑。`onboard`、`monitor`、`services` 直接開始，第一步自己判斷，不需要時馬上結束。
+- `services` 依序跑執行時間短的測試，前一項失敗時後面的仍會跑。失敗時點進工作看是哪一步。
+- 只有 macOS、Windows 的測試要等 `changes`。
+- 合併只看 `ci-rollup`：除了 macOS、Windows 可以略過，其他工作沒有成功就失敗。
 
 ## 更新基底映像檔
 

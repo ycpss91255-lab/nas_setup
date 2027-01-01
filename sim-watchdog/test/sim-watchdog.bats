@@ -32,6 +32,8 @@ VERIFY_SECONDS=300
 MAX_ATTEMPTS_PER_HOUR=3
 RECOVER_CHECKS=2
 LOGIN_RETRY_MINUTES=10
+SMS_INTERVAL=0
+PYTHON3=$(command -v python3)
 EOF
     cat > "$S/bin/ping" <<'EOF'
 #!/bin/bash
@@ -75,11 +77,22 @@ for arg in "$@"; do
 done
 case $url in
     */UserLogin)
+        code=401
         case $(<"$S/login") in
-            ok) echo '{"result":"ZCFG_SUCCESS","sessionkey":"42"}' ;;
+            ok) code=200; echo '{"result":"ZCFG_SUCCESS","sessionkey":"42"}' ;;
             timeout) exit 28 ;;
-            *) echo '{"result":"ZCFG_FAILURE"}' ;;
-        esac ;;
+            offline) exit 7 ;;
+            empty) code=502 ;;
+            html) code=503; echo '<html>error</html>' ;;
+            unauthorized) echo '{}' ;;
+            forbidden) code=403 ;;
+            locked) echo '{"result":"Locked User","replyMsg":"retry=20"}' ;;
+            fail) echo '{"result":"Invalid Username or Password"}' ;;
+            unknown) code=400; echo '{"result":"ZCFG_FAILURE"}' ;;
+            *) printf '{"result":"%s"}' "$(<"$S/login")" ;;
+        esac
+        if [[ " $* " == *" -w "* ]]; then printf '\n%s' "$code"; fi ;;
+    */cgi-bin/DAL\?oid=cellwan_sms) cat "$S/inbox" ;;
     */cgi-bin/DAL\?oid=*)
         if [[ -e $S/slow ]]; then command -p sleep 3; fi
         if [[ -e $S/http-error && ${url##*=} == $(<"$S/http-error") ]]; then
@@ -323,9 +336,9 @@ EOF
     errors 0
 }
 
-@test "一次事件只寄 1 封：登入被拒、多次重開、達上限與中途短暫恢復都不寄信" {
+@test "一次事件只寄 1 封：帳號暫時鎖定、多次重開、達上限與中途短暫恢復都不寄信" {
     mail_listener
-    echo fail > "$S/login"
+    echo locked > "$S/login"
     through 600
     calls UserLogin 1
     echo ok > "$S/login"
@@ -370,10 +383,12 @@ EOF
     errors 0
 }
 
-@test "登入被拒滿 10 分鐘才重試" {
-    echo fail > "$S/login"
+@test "帳號暫時鎖定滿 10 分鐘才重試" {
+    echo locked > "$S/login"
     through 660
     calls UserLogin 1
+    grep -Fx "login_fail_at=$((start + 75))" "$state"
+    grep -Fx "login_rejected_hash=" "$state"
     through 675
     calls UserLogin 2
     calls Reboot 0
@@ -443,7 +458,9 @@ EOF
 
 @test "上次執行超過 180 秒，未成立的斷線重新計時" {
     printf 'last_tick=%s\ndown_since=%s\n' "$((start - 181))" "$((start - 7200))" > "$state"
+    echo "login_fail_at=$start" >> "$state"
     run_at 0
+    grep -Fx "login_fail_at=$start" "$state"
     grep -Fx "down_since=$start" "$state"
     calls UserLogin 0
     calls Reboot 0
@@ -720,4 +737,678 @@ EOF
         run run_at "$t"
     done
     cmp "$S/pending.orig" "$S/install/state/pending-mail"
+}
+
+sms_setup() {
+    seen="$S/install/state/sms-sent"
+    if [[ $1 == baseline ]]; then echo baseline > "$seen"; fi
+    sed -i '/^SMS_INTERVAL=/d' "$S/conf"
+    echo up > "$S/net"
+    cat > "$S/inbox" <<'EOF'
+{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
+{"State":0,"From":"+886","FromType":145,"TimeStamp":"26/12/31,12:34:56+32","CharacterSet":0,"Content":"code\n1234\u0001end"},
+{"State":2,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:35:56+32","CharacterSet":1,"Content":"outgoing"}
+]}]}
+EOF
+}
+
+@test "首次只記錄既有簡訊，之後只寄一封新簡訊" {
+    sms_setup
+    sed -i '2i{"From":"Bank","TimeStamp":"26/12/31,12:35","Content":"old"},' "$S/inbox"
+    mail_listener
+    run_at 0
+    errors 0
+    [ "$(head -n 1 "$seen")" = baseline ]
+    [ "$(grep -Ec '^[0-9a-f]{64}$' "$seen")" -eq 2 ]
+    sed -i '2i{"From":"Bank","TimeStamp":"26/12/31,12:36","Content":"new"},' "$S/inbox"
+    run_at 601
+    run_at 1202
+    errors 1 'SIM router SMS from Bank at 2026-12-31 12:36: new'
+    [ "$(grep -c '^<133>.*2 existing SIM router SMS marked as seen$' "$S/received")" -eq 1 ]
+}
+
+@test "狀態檔遺失、空白或首行錯誤都重新記錄，不重寄" {
+    sms_setup baseline
+    mail_listener
+    run_at 0
+    errors 1
+    for mode in missing empty broken; do
+        case $mode in
+            missing) rm "$seen" ;;
+            empty) : > "$seen" ;;
+            broken) printf 'broken\nbaseline\n' > "$seen" ;;
+        esac
+        t=$((t + 601))
+        run_at "$t"
+        [ "$(head -n 1 "$seen")" = baseline ]
+        [ "$(wc -l < "$seen")" -eq 2 ]
+        grep -Ex '[0-9a-f]{64}' "$seen"
+    done
+    errors 1
+}
+
+@test "首次收件匣為空也寫入標記，之後第一則簡訊照寄" {
+    sms_setup
+    mv "$S/inbox" "$S/original"
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    mail_listener
+    run_at 0
+    [ "$(<"$seen")" = baseline ]
+    mv "$S/original" "$S/inbox"
+    run_at 601
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+    grep '^<133>.*0 existing SIM router SMS marked as seen$' "$S/received"
+}
+
+@test "建立簡訊標記不用 here-string 或 here-document，雜湊筆數不足時不建立標記" {
+    sms_setup
+    cat >> "$S/conf" <<'END'
+printf() {
+    if [[ ${2-} == baseline ]]; then
+        builtin printf 'baseline\n'
+        return 0
+    fi
+    builtin printf "$@"
+}
+END
+    mail_listener
+    run_at 0
+    [ ! -e "$seen" ]
+    [ ! -e "$seen.new" ]
+    errors 0
+    body=$(sed -n '/^check_sms() {$/,/^}$/p' "$script")
+    [[ -n $body && $body != *'<<'* ]]
+}
+
+@test "首次寫入中途失敗時保留原檔，不寄信，下次重做" {
+    sms_setup
+    echo old > "$seen"
+    cat >> "$S/conf" <<'END'
+printf() {
+    if [[ -e $S/full && $2 == baseline ]]; then
+        builtin printf 'baseline\n'
+        return 1
+    fi
+    builtin printf "$@"
+}
+END
+    touch "$S/full"
+    mail_listener
+    run_at 0
+    [ "$(<"$seen")" = old ]
+    [ ! -e "$seen.new" ]
+    rm "$S/full"
+    run_at 601
+    [ "$(head -n 1 "$seen")" = baseline ]
+    grep -Ex '[0-9a-f]{64}' "$seen"
+    errors 0
+}
+
+@test "首次查詢無回應或解析不完整不建立標記，成功後先記錄既有簡訊" {
+    sms_setup
+    mail_listener
+    cp "$S/inbox" "$S/original"
+    : > "$S/inbox"
+    run_at 0
+    [ ! -e "$seen" ]
+    sed '2i{},' "$S/original" > "$S/inbox"
+    run_at 601
+    [ ! -e "$seen" ]
+    mv "$S/original" "$S/inbox"
+    run_at 1202
+    [ "$(head -n 1 "$seen")" = baseline ]
+    grep -Ex '[0-9a-f]{64}' "$seen"
+    errors 0
+}
+
+@test "轉寄收件匣簡訊為一行，略過寄件匣，只登入、讀取與登出" {
+    sms_setup baseline
+    mail_listener
+    run_at 0
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+    [ "$(wc -l < "$S/received")" -eq 1 ]
+    [ "$(grep '^argv ' "$S/curl.log" | awk '{print $NF}')" = 'https://192.0.2.1/UserLogin
+https://192.0.2.1/cgi-bin/DAL?oid=cellwan_sms
+https://192.0.2.1/cgi-bin/UserLogout?sessionkey=42' ]
+    grep '^argv .* -X POST .*UserLogout' "$S/curl.log"
+    ! grep 'cellwan_sms' "$S/curl.log" | grep -E ' -X (POST|PUT|DELETE)| --data| -d ' || false
+    grep -Ex '[0-9a-f]{64}' "$S/install/state/sms-sent"
+    ! grep -rF '1234 end' "$S/install/state" "$S/syslog.log" "$S/curl.log" || false
+    [ ! -e "$events" ]
+}
+
+@test "簡訊檢查間隔跨次執行，查詢失敗或資料不完整後也不重寄" {
+    sms_setup baseline
+    mail_listener
+    run_at 0
+    run_at 599
+    calls UserLogin 1
+    cp "$S/inbox" "$S/original"
+    echo '{"result":"ZCFG_FAILURE","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    run_at 601
+    echo '{"result":"ZCFG_SUCCESS","Object":[{}]}' > "$S/inbox"
+    run_at 1202
+    cp "$S/original" "$S/inbox"
+    run_at 1803
+    calls UserLogout 4
+    errors 1
+}
+
+@test "簡訊送出失敗後下次查詢重試，成功後不重寄" {
+    sms_setup baseline
+    run_at 0
+    [ "$(<"$seen")" = baseline ]
+    errors 0
+    mail_listener
+    run_at 601
+    run_at 1202
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+}
+
+@test "記錄檔讀不到時不寄簡訊，避免重複寄" {
+    sms_setup baseline
+    mail_listener
+    printf '#!/bin/sh\nexit 2\n' > "$S/bin/grep"
+    chmod +x "$S/bin/grep"
+    run_at 0
+    rm "$S/bin/grep"
+    errors 0
+    run_at 601
+    run_at 1202
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+}
+
+@test "每則簡訊各寄一封，解碼 GSM 寄件者、中文與表情符號" {
+    sms_setup baseline
+    cat > "$S/inbox" <<'EOF'
+{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
+{"State":1,"From":"414200","FromType":208,"TimeStamp":"26/12/31,12:34:56+32","CharacterSet":2,"Content":"4E2D6587D83DDE00"},
+{"State":1,"From":"414200","FromType":208,"TimeStamp":"26/12/31,12:34:56+32","CharacterSet":1,"Content":"hello"}
+]}]}
+EOF
+    mail_listener
+    run_at 0
+    errors 2 'SIM router SMS from AB@ at 2026-12-31 12:34: 中文😀'
+    grep -F '12:34: hello' "$S/received"
+}
+
+@test "關閉簡訊時不登入，啟用後斷線及等待確認恢復期間不查詢" {
+    sms_setup
+    echo SMS_INTERVAL=0 >> "$S/conf"
+    run_at 0
+    calls UserLogin 0
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo down > "$S/net"
+    run_at 15
+    run_at 90
+    echo up > "$S/net"
+    run_at 105
+    calls 'DAL?oid=cellwan_sms' 0
+    run_at 120
+    calls 'DAL?oid=cellwan_sms' 1
+}
+
+@test "簡訊遭拒後即使跨過監控間隔再斷線也只登入一次，照常記錄及寄斷線恢復信" {
+    sms_setup
+    mail_listener
+    echo fail > "$S/login"
+    run_at 0
+    errors 1 "SIM router login rejected at $(fmt 0), SMS forwarding and automatic reboot stopped until the password file is updated."
+    touch "$S/conf" "$S/password"
+    run_at 601
+    echo down > "$S/net"
+    run_at 616
+    run_at 691
+    grep -F 'starting recovery' "$events"
+    echo up > "$S/net"
+    run_at 706
+    run_at 721
+    calls UserLogin 1
+    calls Reboot 0
+    errors 2 "$(mail 616 706 0)"
+}
+
+@test "斷線登入遭拒時保留待寄信，恢復後簡訊仍不登入" {
+    sms_setup
+    mail_listener
+    echo down > "$S/net"
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    run_at 675
+    errors 0
+    grep -F "SIM router login rejected at $(fmt 75)" "$S/install/state/pending-mail"
+    echo up > "$S/net"
+    run_at 690
+    run_at 705
+    calls UserLogin 1
+    errors 2 "$(mail 0 690 0)"
+}
+
+@test "換錯密碼只再試一次，改設定立即登入成功，停止與恢復各寄一次" {
+    sms_setup
+    mail_listener
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    echo fail > "$S/login"
+    run_at 0
+    errors 1
+    grep -Ex 'login_rejected_hash=[0-9a-f]{64}' "$S/state-at-mail"
+    ! grep -E 'dummy password|admin' "$state" || false
+    echo wrong > "$S/password"
+    run_at 15
+    run_at 30
+    calls UserLogin 2
+    errors 1
+    echo ROUTER_USER=other >> "$S/conf"
+    echo ok > "$S/login"
+    run_at 45
+    run_at 60
+    calls 'DAL?oid=cellwan_sms' 1
+    errors 2 "SIM router login working again at $(fmt 45) (failing since $(fmt 0))."
+    grep -Fx 'login_rejected_hash=' "$state"
+    grep -Fx 'login_rejected_at=' "$state"
+}
+
+@test "關閉簡訊時登入恢復信等斷線登入成功才入列" {
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    echo up > "$S/net"
+    echo changed > "$S/password"
+    echo ok > "$S/login"
+    run_at 90
+    run_at 105
+    calls UserLogin 1
+    echo down > "$S/net"
+    run_at 120
+    run_at 195
+    calls Reboot 1
+    grep -Fx "SIM router login working again at $(fmt 195) (failing since $(fmt 75))." "$S/install/state/pending-mail"
+}
+
+@test "忙碌、空回應、HTML 或連線失敗不停止簡訊登入" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    for reply in 'Duplicated login' 'Maxium number of login account has reached' empty html offline timeout ok; do
+        echo "$reply" > "$S/login"
+        run_at "$t"
+        t=$((t + 15))
+    done
+    calls UserLogin 7
+    calls 'DAL?oid=cellwan_sms' 1
+    errors 0
+}
+
+@test "401、403 和未知失敗等滿間隔再試，第二次停止" {
+    for reply in unauthorized forbidden unknown; do
+        rm -f "$state"
+        : > "$S/curl.log"
+        echo "$reply" > "$S/login"
+        run_at 0
+        run_at 75
+        grep -Fx "login_fail_at=$((start + 75))" "$state"
+        run_at 674
+        calls UserLogin 1
+        run_at 675
+        run_at 1275
+        calls UserLogin 2
+        grep -Ex 'login_rejected_hash=[0-9a-f]{64}' "$state"
+    done
+}
+
+@test "簡訊遇到暫時鎖定時與斷線流程共用重試間隔" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo locked > "$S/login"
+    run_at 0
+    run_at 15
+    echo down > "$S/net"
+    run_at 30
+    run_at 105
+    run_at 599
+    calls UserLogin 1
+    run_at 600
+    calls UserLogin 2
+    echo up > "$S/net"
+    echo ok > "$S/login"
+    run_at 615
+    run_at 630
+    run_at 1199
+    calls UserLogin 2
+    run_at 1200
+    calls 'DAL?oid=cellwan_sms' 1
+    grep -Fx 'login_fail_at=' "$state"
+}
+
+@test "簡訊容許無效 UTF-8 和未跳脫的控制字元" {
+    sms_setup baseline
+    printf '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[{"State":0,"From":"+886","FromType":145,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"a\xff\nb"}]}]}' > "$S/inbox"
+    mail_listener
+    run_at 0
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: a� b'
+}
+
+@test "簡訊寄件者或內容無法解碼時保留原值，只略過狀態 2 和 3" {
+    sms_setup baseline
+    cat > "$S/inbox" <<'EOF'
+{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[
+{"State":0,"From":"Bank","FromType":208,"TimeStamp":"26/12/31,12:34","CharacterSet":2,"Content":"4E2D"},
+{"State":1,"From":"FF","FromType":208,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"hello"},
+{"State":4,"From":"4142","FromType":208,"TimeStamp":"26/12/31,12:34","CharacterSet":2,"Content":"4E"},
+{"State":5,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:34","CharacterSet":99,"Content":"raw"},
+{"State":2,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"unsent"},
+{"State":3,"From":"123","FromType":129,"TimeStamp":"26/12/31,12:34","CharacterSet":0,"Content":"sent"}
+]}]}
+EOF
+    mail_listener
+    run_at 0
+    errors 4 'SIM router SMS from Bank at 2026-12-31 12:34: 中'
+    grep -F 'from FF at 2026-12-31 12:34: hello' "$S/received"
+    grep -F 'from AB at 2026-12-31 12:34: 4E' "$S/received"
+    grep -F 'from 123 at 2026-12-31 12:34: raw' "$S/received"
+}
+
+@test "收件匣中有缺欄位的資料時通知一次，其他簡訊照寄" {
+    sms_setup baseline
+    sed -i '2i{},' "$S/inbox"
+    mail_listener
+    run_at 0
+    errors 1 'SIM router SMS from +886 at 2026-12-31 12:34: code 1234 end'
+    grep '^<133>.*failed to parse SIM router SMS' "$S/received"
+}
+
+@test "簡訊查詢無回應不報解析錯誤，格式異常只通知一次，恢復後再報" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    rm "$S/inbox"
+    run_at 0
+    ! grep 'SMS' "$S/syslog.log" || false
+    echo '<html>' > "$S/inbox"
+    run_at 15
+    echo '{"result":"ZCFG_SUCCESS","Object":[{}]}' > "$S/inbox"
+    run_at 30
+    [ "$(grep -c '^local0.notice failed to parse SIM router SMS' "$S/syslog.log")" -eq 1 ]
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    run_at 45
+    echo '{}' > "$S/inbox"
+    run_at 60
+    [ "$(grep -c '^local0.notice failed to parse SIM router SMS' "$S/syslog.log")" -eq 2 ]
+    calls UserLogout 5
+}
+
+@test "找不到 Python 時只記一次通知，仍持續監控" {
+    sms_setup
+    echo "PYTHON3=$S/missing" >> "$S/conf"
+    run_at 0
+    run_at 601
+    calls UserLogin 0
+    [ "$(grep -c '^local0.notice python3 unavailable' "$S/syslog.log")" -eq 1 ]
+    echo down > "$S/net"
+    run_at 616
+    grep -Fx "down_since=$((start + 616))" "$state"
+}
+
+@test "每次登入遭拒後存檔失敗或中斷，跨過重試間隔仍最多登入兩次" {
+    sms_setup
+    echo fail > "$S/login"
+    cat >> "$S/conf" <<'END'
+curl() {
+    command curl "$@" || return 1
+    touch "$S/replied"
+}
+mv() {
+    if [[ ${!#} == "$state" && -e $S/replied ]]; then
+        if [[ $mode == interrupt ]]; then exit 9; fi
+        return 1
+    fi
+    command mv "$@"
+}
+END
+    for mode in fail interrupt; do
+        export mode
+        expected=1
+        if [[ $mode == interrupt ]]; then expected=9; fi
+        rm -f "$state" "$S/install/state/pending-mail"
+        : > "$S/curl.log"
+        for tick in 0 615 1230 1845; do
+            rm -f "$S/replied"
+            run run_at "$tick"
+            if (( tick < 1230 )); then
+                [ "$status" -eq "$expected" ]
+            else
+                [ "$status" -eq 0 ]
+            fi
+        done
+        calls UserLogin 2
+        grep -Fx 'login_fail_count=2' "$state"
+        grep -Fx "login_rejected_at=$((start + 1230))" "$state"
+        grep -F "login rejected at $(fmt 1230)" "$S/install/state/pending-mail"
+    done
+}
+
+@test "兩次未知失敗停止後換密碼只再計一次失敗" {
+    sms_setup
+    echo unknown > "$S/login"
+    run_at 0
+    run_at 600
+    echo changed > "$S/password"
+    run_at 615
+    run_at 1230
+    calls UserLogin 3
+    grep -Fx 'login_fail_count=2' "$state"
+    grep -Fx "login_rejected_at=$((start + 600))" "$state"
+}
+
+@test "狀態中途寫入失敗五次都不登入也不覆蓋原檔" {
+    cat >> "$S/conf" <<'END'
+printf() {
+    [[ $2 != handled ]] || return 1
+    builtin printf "$@"
+}
+END
+    echo "down_since=$start" > "$state"
+    cp "$state" "$S/original"
+    for tick in 75 90 105 120 135; do
+        run run_at "$tick"
+        cmp "$state" "$S/original"
+    done
+    calls UserLogin 0
+    [ "$(grep -c '^local0.notice .*state' "$S/syslog.log")" -eq 5 ]
+}
+
+@test "停止與恢復信追加失敗保留原信，之後各補一次" {
+    sms_setup
+    echo '{"result":"ZCFG_SUCCESS","Object":[{"SMS_Inbox":[]}]}' > "$S/inbox"
+    cat >> "$S/conf" <<'END'
+printf() {
+    if [[ -f $S/full && $2 == 'SIM router login '* ]]; then return 1; fi
+    builtin printf "$@"
+}
+END
+    pending="$S/install/state/pending-mail"
+    echo previous > "$pending"
+    touch "$S/full"
+    echo fail > "$S/login"
+    run_at 0
+    run_at 15
+    grep -Fx "login_rejected_at=$start" "$state"
+    calls UserLogin 1
+    echo changed > "$S/password"
+    echo ok > "$S/login"
+    run_at 30
+    [ "$(<"$pending")" = previous ]
+    rm "$S/full"
+    run_at 45
+    run_at 60
+    [ "$(wc -l < "$pending")" -eq 3 ]
+    grep -F "login rejected at $(fmt 0)" "$pending"
+    grep -F "working again at $(fmt 30)" "$pending"
+}
+
+@test "停止信入列後狀態尚未更新就中斷，重跑沿用原時間去重" {
+    cat >> "$S/conf" <<'END'
+mv() {
+    command mv "$@" || return 1
+    if [[ ${!#} == "$pending" && ! -e $S/interrupted ]]; then
+        touch "$S/interrupted"
+        exit 9
+    fi
+}
+END
+    echo fail > "$S/login"
+    run_at 0
+    run run_at 75
+    [ "$status" -eq 9 ]
+    run_at 90
+    calls UserLogin 1
+    [ "$(wc -l < "$S/install/state/pending-mail")" -eq 1 ]
+    grep -F "login rejected at $(fmt 75)" "$S/install/state/pending-mail"
+}
+
+@test "鎖定不計次，內容變更解除等待，成功清除之前的失敗次數" {
+    sms_setup
+    echo SMS_INTERVAL=1 >> "$S/conf"
+    echo locked > "$S/login"
+    run_at 0
+    echo changed > "$S/password"
+    echo unknown > "$S/login"
+    run_at 15
+    grep -Fx "login_fail_at=$((start + 15))" "$state"
+    echo ROUTER_USER=other >> "$S/conf"
+    echo ok > "$S/login"
+    run_at 30
+    echo forbidden > "$S/login"
+    run_at 45
+    calls UserLogin 4
+    grep -Fx 'login_rejected_hash=' "$state"
+    grep -Fx "login_fail_at=$((start + 45))" "$state"
+}
+
+@test "停止後改密碼遇忙碌或逾時只立即重試一次" {
+    sms_setup
+    for reply in timeout 'Duplicated login'; do
+        rm -f "$state"
+        : > "$S/curl.log"
+        echo fail > "$S/login"
+        echo old > "$S/password"
+        run_at 0
+        echo new > "$S/password"
+        echo "$reply" > "$S/login"
+        run_at 15
+        run_at 614
+        calls UserLogin 2
+        run_at 615
+        calls UserLogin 3
+    done
+}
+
+@test "設定載入後改檔，使用原設定與同一次讀取的密碼，下一輪辨識新設定" {
+    sms_setup
+    cat >> "$S/conf" <<'END'
+if [[ ! -e $S/changed ]]; then
+    touch "$S/changed"
+    echo ROUTER_USER=new >> "$S/conf"
+fi
+cat() {
+    if [[ $1 == "$S/password" ]]; then
+        echo read >> "$S/reads"
+    fi
+    command cat "$@"
+}
+END
+    echo fail > "$S/login"
+    run_at 0
+    run_at 15
+    calls UserLogin 2
+    [ "$(wc -l < "$S/reads")" -eq 2 ]
+    grep -F '"Input_Account":"new"' "$S/curl.log"
+}
+
+@test "斷線時密碼讀不到會記錄 notice" {
+    rm "$S/password"
+    run_at 0
+    run_at 75
+    calls UserLogin 0
+    grep '^local0.notice .*password' "$S/syslog.log"
+}
+
+@test "外網正常即使沒有斷線時間也清除 unreachable" {
+    echo unreachable=1 > "$state"
+    echo up > "$S/net"
+    run_at 0
+    grep -Fx 'unreachable=0' "$state"
+}
+
+@test "複製舊信途中失敗時保留完整佇列，下一次補入停止信" {
+    cat >> "$S/conf" <<'END'
+cat() {
+    if [[ $1 == "$pending" && -e $S/full ]]; then
+        head -n 1 "$pending"
+        return 1
+    fi
+    command cat "$@"
+}
+END
+    pending="$S/install/state/pending-mail"
+    printf 'first\nsecond\n' > "$S/original"
+    cp "$S/original" "$pending"
+    touch "$S/full"
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    cmp "$S/original" "$pending"
+    rm "$S/full"
+    run_at 90
+    calls UserLogin 1
+    [ "$(wc -l < "$pending")" -eq 3 ]
+    grep -F "login rejected at $(fmt 75)" "$pending"
+}
+
+@test "讀完密碼立刻換檔，停止摘要只對應實際送出的密碼" {
+    cat >> "$S/conf" <<'END'
+sha256sum() {
+    command sha256sum "$@" || return 1
+    if [[ /dev/stdin -ef $S/password ]]; then echo replaced > "$S/password"; fi
+}
+cat() {
+    command cat "$@" || return 1
+    if [[ $1 == "$S/password" ]]; then echo replaced > "$S/password"; fi
+}
+END
+    original=$(printf %s 'dummy password!' | base64)
+    expected=$({ sha256sum < "$S/conf"; sha256sum < "$S/password"; } | sha256sum)
+    echo fail > "$S/login"
+    run_at 0
+    run_at 75
+    grep -F "\"Input_Passwd\":\"$original\"" "$S/curl.log"
+    grep -Fx "login_rejected_hash=${expected%% *}" "$state"
+    run_at 90
+    run_at 105
+    calls UserLogin 2
+    grep -F "\"Input_Passwd\":\"$(printf %s replaced | base64)\"" "$S/curl.log"
+}
+
+@test "login-test 回傳登入結果，只在成功時登出，不碰監控狀態" {
+    mkdir "$S/install/state/lock"
+    echo original > "$state"
+    echo keep > "$S/install/state/cookies"
+    cp -a "$S/install/state" "$S/before"
+    expected=0
+    for result in ok timeout fail locked unknown; do
+        echo "$result" > "$S/login"
+        : > "$S/curl.log"
+        run bash "$script" login-test "$S/conf"
+        [ "$status" -eq "$expected" ]
+        [ "$(grep -c UserLogin "$S/curl.log")" -eq 1 ]
+        if [ "$expected" -eq 0 ]; then
+            grep -F UserLogout "$S/curl.log"
+        else
+            ! grep -F UserLogout "$S/curl.log" || false
+        fi
+        diff -r "$S/before" "$S/install/state"
+        [ ! -e "$S/ping.log" ]
+        [ ! -s "$S/syslog.log" ]
+        [ ! -e "$events" ]
+        expected=$((expected + 1))
+    done
 }
