@@ -1116,6 +1116,45 @@ check_bind_unchanged() {
     done
 }
 
+restore_with_failed_bind_check() {
+    export INSTALL_ALL_SECRETS="$S"
+    in_script '
+        ssh() { return 1; }; scp() { return 1; }; check_ssh_version() { :; }
+        ask_hosts() { T_HOST=(0 1 2); T_SHOW=("${T_HOST[@]}"); }
+        r_open() { :; }
+        r_ssh() {
+            case "$2" in
+                "id -un"|"id -u") echo 0 ;;
+                *"echo present"*) echo present ;;
+                *) return 1 ;;
+            esac
+        }
+        remote_script() {
+            case "$2" in
+                "bind-mounts --restore")
+                    echo "$1" >> "$S/checked"
+                    [ "$1" != 1 ] ;;
+                restore|restore\ *) echo "$1" >> "$S/modified" ;;
+                *) return 1 ;;
+            esac
+        }
+        main restore --host 0,1,2 --yes '"$*" </dev/null
+    [ "$status" -ne 0 ]
+    [ "$(cat "$S/checked")" = $'0\n1\n2' ]
+    [[ "$output" == *"1:無法檢查還原的容器掛載"* ]]
+}
+
+@test "restore 多台還原時任一台 bind-mounts --restore 失敗就全部不還原" {
+    restore_with_failed_bind_check
+    [ ! -e "$S/modified" ]
+    [[ "$output" == *"沒有修改任何東西"* && "$output" == *--allow-bind-mounts* ]]
+}
+
+@test "restore 加 --allow-bind-mounts 時跳過 bind-mounts --restore 失敗的機器並還原其餘機器" {
+    restore_with_failed_bind_check --allow-bind-mounts
+    [ "$(cat "$S/modified")" = $'0\n2' ]
+}
+
 @test "沒有要改號或併入的帳號時不查 docker" {
     userdel -r olduser
     fake_docker /
