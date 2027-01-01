@@ -250,6 +250,8 @@ def api(method, params):
                     for field, value in (("evaltype", "0"), ("esc_period", "0"), ("esc_step_from", "1"),
                                          ("esc_step_to", "1"), ("opconditions", [])):
                         operation.setdefault(field, value)
+                    for condition in operation["opconditions"]:
+                        condition.update(opconditionid="1", operationid="1")
             if obj == "trigger" and "selectTags" not in params:
                 row.pop("tags", None)
             if obj == "userdirectory":

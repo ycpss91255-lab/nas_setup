@@ -49,8 +49,8 @@ run_script() {
       "action":[{"actionid":"9","name":"Lab syslog: DNS, agent, uplink","eventsource":"0","status":"1","esc_period":"2h",
         "pause_symptoms":"0","pause_suppressed":"0","filter":{"evaltype":"0","conditions":[{"conditiontype":"4","operator":"5","value":"3"},
         {"conditiontype":"16","operator":"11"},
-        {"conditiontype":"26","operator":"0","value":"host-down","value2":"lab-mail"}]},"operations":[{"operationtype":"0","opconditions":[{"opconditionid":"1","operationid":"1","conditiontype":"14","operator":"0","value":"0"}],"opmessage":{"default_msg":"1","mediatypeid":"10"}},
-        {"operationtype":"0","opmessage":{"default_msg":"0","subject":"s","message":"m","mediatypeid":"10"}}],
+        {"conditiontype":"26","operator":"0","value":"host-down","value2":"lab-mail"}]},"operations":[{"operationtype":"0","evaltype":"0","esc_period":"0","esc_step_from":"1","esc_step_to":"1","opmessage_grp":[],"opmessage_usr":[],"opconditions":[{"conditiontype":"14","operator":"0","value":"0"}],"opmessage":{"default_msg":"1","mediatypeid":"10"}},
+        {"operationtype":"0","evaltype":"0","esc_period":"0","esc_step_from":"1","esc_step_to":"1","opmessage_grp":[],"opmessage_usr":[],"opconditions":[],"opmessage":{"default_msg":"0","subject":"s","message":"m","mediatypeid":"10"}}],
         "recovery_operations":[{"operationtype":"11","opmessage":{"default_msg":"1"}}]}],
       "mediatype":[{"mediatypeid":"10","name":"Lab syslog","type":"1","status":"1","exec_path":"old.sh","maxattempts":"1","attempt_interval":"5s",
         "parameters":[{"sortorder":"0","value":"old"}],"message_templates":[{"eventsource":"0","recovery":"0","message":"old"}]}]}'
