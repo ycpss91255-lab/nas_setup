@@ -656,8 +656,25 @@ check_list() {
     fi
 }
 
+alias_absent() {
+    local out
+    out="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" "$WNAME" A 2>/dev/null || true)"
+    ALIAS_ST="$(grep -o 'status: [A-Z]*' <<< "$out" | head -n1 || true)"
+    [[ "$ALIAS_ST" == "status: NXDOMAIN" || "$ALIAS_ST" == "status: NOERROR" ]] && ! grep -q 'ANSWER: [1-9]' <<< "$out"
+}
+
 wait_dns() {
-    local want="$1" ip="$2" i a a2 r st
+    local want="$1" ip="$2" i a a2 r st expect="$2" settle=0
+    [ "$want" = present ] || expect=""
+    if has dns; then
+        for ((i=0; i<=WAITS; i++)); do
+            a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | sort -u | paste -sd, - || true)"
+            [ "$a" != "$expect" ] || break
+            [ "$i" -lt "$WAITS" ] && sleep 1
+        done
+        settle=$((WAITS < 11 ? WAITS : 11))
+        sleep "$settle"
+    fi
     for ((i=0; i<=WAITS; i++)); do
         a="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | sort -u | paste -sd, - || true)"
         a2="$(dig +short +time=2 +tries=1 "@${C[DNS_SERVER]}" "$WNAME" A 2>/dev/null | sort -u | paste -sd, - || true)"
@@ -666,31 +683,37 @@ wait_dns() {
             [ "$a" = "$ip" ] && [ "$a2" = "$ip" ] && grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認:$FQDN、$WNAME -> $ip,$ip -> $FQDN"; return 0; }
         else
             st="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" "$FQDN" A 2>/dev/null | grep -o 'status: [A-Z]*' | head -n1 || true)"
-            [ "$st" = "status: NXDOMAIN" ] && [ -z "$a2" ] && ! grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認查不到 $FQDN、$WNAME"; return 0; }
+            [ "$st" = "status: NXDOMAIN" ] && [ -z "$a2" ] && alias_absent && ! grep -qxF "$FQDN." <<< "$r" && { log "DNS 已確認查不到 $FQDN、$WNAME"; return 0; }
         fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
     if [ "$want" = present ] && [ "$a" = "$ip" ] && [ -z "$a2" ] && grep -qxF "$FQDN." <<< "$r" \
-        && st="$(dig +time=2 +tries=1 "@${C[DNS_SERVER]}" "$WNAME" A 2>/dev/null)" \
-        && grep -qE 'status: (NXDOMAIN|NOERROR)' <<< "$st" && ! grep -q 'ANSWER: [1-9]' <<< "$st" \
-        && fetch_to "${C[DNS_HOSTS]}" "$WORK/lab.hosts.dns" \
-        && awk -v ip="$ip" -v n="$WNAME" '$1==ip{for(i=2;i<=NF;i++) if($i==n) f=1} END{exit !f}' "$WORK/lab.hosts.dns"; then
-        warn "NAS DNS 查得到 $FQDN,但 $WNAME 還查不到;${C[DNS_HOSTS]} 已經有這一筆,是 DNS 快取(最多 5 分鐘)還沒更新"
+        && alias_absent \
+        && fetch_to "${C[DNS_HOSTS]}" "$WORK/lab.hosts.dns" && pairs "$WORK/lab.hosts.dns" > "$WORK/dns.now" \
+        && ips_of "$WNAME" "$WORK/dns.now" | grep -qxF "$ip"; then
+        warn "NAS DNS 查得到 $FQDN,但 $WNAME 還查不到;${C[DNS_HOSTS]} 已經有這一筆,可能是 DNS 快取(最多 5 分鐘)。超過 5 分鐘還查不到,檢查 Corefile 的 . 區塊有沒有讀 ${C[DNS_HOSTS]##*/}"
         return 0
     fi
+    if [ "$want" = absent ] && [ "$st" = "status: NXDOMAIN" ] && [ -n "$a2" ] && ! grep -qxF "$FQDN." <<< "$r" \
+        && fetch_to "${C[DNS_HOSTS]}" "$WORK/lab.hosts.dns" && pairs "$WORK/lab.hosts.dns" > "$WORK/dns.now" \
+        && [ -z "$(ips_of "$WNAME" "$WORK/dns.now")" ]; then
+        warn "NAS DNS 已拿掉 $FQDN,但 $WNAME 還回「$a2」;${C[DNS_HOSTS]} 已經沒有這一筆,是 DNS 快取還沒過期"
+        return 0
+    fi
+    [ -n "$a2" ] || alias_absent || a2="$ALIAS_ST"
     FAILS+=("DNS:${C[DNS_SERVER]} 查 $FQDN 得到「${a:-空}${st:+,$st}」,查 $WNAME 得到「${a2:-空}」,反查 ${ip:-無} 得到「${r:-空}」")
 }
 
 wait_hosts() {
     local want="$1" ip="$2" i got
     for ((i=0; i<=WAITS; i++)); do
-        got="$(getent hosts "$WNAME" 2>/dev/null | awk '{print $1; exit}' || true)"
+        got="$(getent hosts "$WNAME" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, - || true)"
         if [ "$want" = present ]; then [ "$got" = "$ip" ] && { log "這台電腦查得到 $WNAME -> $ip"; return 0; }
         else [ -z "$got" ] && { log "這台電腦已確認查不到 $WNAME"; return 0; }; fi
         [ "$i" -lt "$WAITS" ] && sleep 1
     done
     if [ "$want" = present ] && [ -n "$got" ]; then FAILS+=("這台電腦查 $WNAME 得到「$got」,不是 $ip"); return 0; fi
-    warn "這台電腦查 $WNAME 得到「${got:-空}」;NAS DNS 已寫入,可能是 DNS 快取(最多 5 分鐘)還沒更新"
+    warn "這台電腦查 $WNAME 得到「${got:-空}」;NAS DNS 已更新,可能是 DNS 快取(最多 5 分鐘)還沒更新"
 }
 
 ssh_ids() { awk '$1=="identityfile"{$1=""; sub(/^ /,""); printf "%s%s", (n++ ? "," : ""), $0}' <<< "$1"; }
