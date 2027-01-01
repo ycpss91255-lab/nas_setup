@@ -11,7 +11,7 @@ usage() {
   sudo bash verify.sh audit --admin NAME --subnet CIDR [--sudo-groups LIST]
 
   --name NAME          主機名稱
-  --nas NAS            NAS 名稱或 IP(校時)
+  --nas NAS            NAS 名稱或 IP(校時、NAS 資料夾的來源)
   --admin NAME         本機管理帳號
   --admin-pubkey FILE  逐把檢查本機管理帳號的公鑰
   --subnet CIDR        實驗室網段
@@ -31,7 +31,7 @@ usage() {
   --device-group NAME  設備用的 LDAP 群組，預設留空不檢查。設定後出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,servermode,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,servermode,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -407,13 +407,25 @@ check_ldap() {
     if [ "$LDAP_CA" -eq 1 ]; then r="$(result bash "$DIR/../ldap/install-ldap-ca.sh" check)" && ok "$r" || ng "$r"; fi
 }
 
+addrs() { { getent ahosts "$1" 2>/dev/null || true; } | awk '{print $1}' | sort -u; }
+
 check_folders() {
-    local m src f want any=0 have=","
+    local m src f want host host_ips nas_ips live live_src live_addr nas="" any=0 have=","
+    if [ -n "$NAS" ]; then nas="$(ssh -G "$NAS" 2>/dev/null | awk '$1=="hostname"{print $2; exit}')" || true; nas="${nas:-$NAS}"; fi
     while read -r m src; do
         any=1
         [ "$m" != "/mnt/nas/${src##*:/}" ] || have+="${src##*:/},"
         ls "$m" >/dev/null 2>&1 || true
-        if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
+        host="${src%%:/*}"; host_ips="$(addrs "$host")"; nas_ips="$host_ips"
+        [ -z "$nas" ] || [ "$host" = "$nas" ] || nas_ips="$(addrs "$nas")"
+        live="$(findmnt -rn -M "$m" -t nfs4,nfs -o SOURCE,OPTIONS 2>/dev/null | tail -1)" || true
+        live_src="${live%% *}"
+        live_addr="$(tr ', ' '\n\n' <<< "$live" | sed -n 's/^addr=//p')"
+        if [ -z "$live" ]; then ng "沒有掛載 $m"
+        elif [ -z "$host_ips" ] || [ -z "$nas_ips" ]; then ng "查不到 $([ -z "$host_ips" ] && echo "$host" || echo "$nas") 的位址,無法核對 $m 的來源"
+        elif ! grep -qxFf <(echo "$nas_ips") <<< "$host_ips"; then ng "/etc/fstab 的 $m 來源是 $host,不是設定的 NAS $nas"
+        elif [ "${live_src#*:}" = "${src#*:}" ] && grep -qxF -- "$live_addr" <<< "$host_ips" && grep -qxF -- "$live_addr" <<< "$nas_ips"; then ok "已掛載 $m"
+        else ng "$m 實際掛載的是 $live_src($live_addr),和 /etc/fstab 的 $src 或設定的 NAS 不同"; fi
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2, $1}' /etc/fstab)
     IFS=, read -ra want <<< "$FOLDERS"
     for f in "${want[@]}"; do [[ "$have" == *",$f,"* ]] || ng "/etc/fstab 沒有 NAS 資料夾 $f"; done
@@ -517,6 +529,7 @@ here() {
     if ! skipped tailscale; then r="$(result bash "$DIR/remove-tailscale.sh" check)" && ok "$r" || ng "$r"; fi
     if ! skipped timesync && [ -n "$NAS" ]; then r="$(result bash "$DIR/time-sync.sh" check --server "$NAS")" && ok "$r" || ng "$r"; fi
     if ! skipped apthold; then r="$(result bash "$DIR/apt-hold.sh" check)" && ok "$r" || ng "$r"; fi
+    if ! skipped language; then r="$(result bash "$DIR/language.sh" check)" && ok "$r" || ng "$r"; fi
     skipped ldap    || check_ldap
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
