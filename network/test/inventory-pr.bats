@@ -260,6 +260,35 @@ row="| node-05 | 待補 | 02:00:00:00:00:05 | 192.0.2.25 | NAS 保留 |"
     [ "$(git -C "$T/repo" worktree list | wc -l)" -eq 1 ]
 }
 
+@test "inventory-pr:開著的 PR 和這次相反時停下並指出那個 PR" {
+    inv remove node-01
+    run inv add node-01 02:00:00:00:01:01 192.0.2.21
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *https://example.test/pull/1* ]]
+    : > "$T/prs"
+    inv add "${new[@]}"
+    run inv remove node-05
+    echo "$output"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *https://example.test/pull/1* ]]
+    [ "$(wc -l < "$T/prs")" -eq 1 ]
+}
+
+@test "inventory-pr:改名找不到舊名稱時停下" {
+    run inv rename node-77 node-78
+    [ "$status" -eq 3 ]
+    [[ "$output" == *找不到*node-77* ]]
+}
+
+@test "inventory-pr:遠端指令有時限，不等人輸入" {
+    printf '#!/bin/bash\necho "timeout $*" >> "$T/log/calls"\nshift\nexec "$@"\n' > "$T/bin/timeout"; chmod +x "$T/bin/timeout"
+    run inv add "${new[@]}"
+    [ "$status" -eq 0 ]
+    for c in 'git .*fetch' 'git .*push' 'gh pr list' 'gh pr create'; do grep -Eq "^timeout [0-9]+ $c" "$T/log/calls"; done
+    grep -q 'GIT_TERMINAL_PROMPT=0' /repo/network/inventory-pr.sh
+}
+
 @test "inventory-pr:check 比對 NAS 使用中的 DNS 和正本，忽略順序、空白和註解" {
     { echo '# note'; sort -r "$T/live.hosts" | sed 's/  */ /g'; } > "$T/x"; mv "$T/x" "$T/live.hosts"
     run inv check
