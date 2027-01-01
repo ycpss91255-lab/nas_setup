@@ -507,7 +507,7 @@ bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 在線時，SSH 沿用主機名稱對應的金鑰設定，以核對過的 IP 連線，用 `<HOSTS_PREFIX>.<名稱>` 驗證主機金鑰。腳本核對 hostname、列出家目錄，並用 `who`、`ps` 和可用的 `loginctl` 檢查登入狀態。
 
 - 除了 `--user`，其他使用者的工作階段、留在 `session-*.scope` 的 `tmux`、`nohup` 等程序都會擋下移除。確認工作已儲存後，可用 `loginctl terminate-user <帳號>` 結束該帳號的程序。程序和工作階段檢查從 `UID_MIN`（預設 1000）起算，排除 60578–60705、61184–65519 和 65534，仍會檢查 UID 從 1000000 起的 LDAP 帳號。
-- 登入畫面與 `greeter`、`manager`、`manager-early` 工作階段不會擋。登出後因 linger 留在同一 UID 的 `user@<UID>.service` 下的 `init.scope` 與所有使用者服務（如 `dbus.service`、`pipewire.service`、`docker.service`）都會放行。其他 scope（如 `app-*.scope`、`run-*.scope`）仍會擋下移除。
+- 登入畫面與 `greeter`、`manager`、`manager-early` 工作階段不會擋。登出後因 linger 留在同一 UID 的 `user@<UID>.service` 下的 `init.scope` 與下列背景服務會放行：`dbus`、`dbus-broker`、`pipewire`、`pipewire-pulse`、`wireplumber`、`filter-chain`、`docker`、`at-spi-dbus-bus`、`gpg-agent`、`ssh-agent`、`gnome-keyring-daemon`、`xdg-*`、`gvfs-*`。其他使用者服務（如自訂的 `job.service`）與 scope（如 `app-*.scope`、`run-*.scope`）仍會擋下移除，避免在工作執行中拿掉掛載與登入環境。
 - 有 rootless 容器、root 的 `containerd-shim` 未指定 `-namespace moby`，或仍有 moby shim 卻沒有 `/var/run/docker.sock` 時都會停止。socket 存在時，主機端移除前由 root 用 `docker ps` 檢查系統容器。
 
 第二行會再做一次預檢。開始移除前，腳本會在終端機依序詢問下列資訊。
@@ -530,8 +530,8 @@ bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 **移除順序**
 
 1. 主機端以 root 複查名稱、登入者、程序和容器，並用 `getent -s files passwd` 確認管理帳號在本機。管理帳號可保持登入，系統容器只允許 `nas-node-exporter` 與 `nas-gpu-exporter`。socket 存在卻無法查詢時停止。檢查通過後依序移除 GPU 與節點監控、主機稽核、syslog 轉送、Docker socket 額外 ACL、rootless Docker 設定、NAS 掛載與相關連結、家目錄權限登入程式、桌面修正、LDAP CA、SSSD，最後還原 APT 自動更新設定。若處理 ACL 後 Docker socket 的擁有者、群組與權限不符 `root:docker 660`，`install-docker-access.sh` 會停止，請管理員確認後修正。先移除 CA 可避免改到 SSSD 還原的原始 `sssd.conf`。任一模組失敗就停，NAS 尚未修改。
-2. 修改 NAS 前再跑一次 `add-host.sh remove --dry-run`。IP 或 MAC 若有變更、新增或消失，就停止並要求重新預覽。有 `monitor/zabbix/add-node.sh` 時移除 Zabbix 主機（**歷史資料也會一併刪除**）與 `nodes.yml` 紀錄，缺少時列為未涵蓋。接著從符合的 NFS 允許名單刪除該 IP。
-3. 由 `network/add-host.sh remove` 清 DHCP 保留、DNS、管理電腦的 SSH 設定與已設定的主機清單。 接著從管理電腦的 `~/.ssh/known_hosts` 拿掉 `<HOSTS_PREFIX>.<名稱>` 與 IP 的舊主機金鑰（`ssh-keygen -R`，舊檔留在 `known_hosts.old`），同名重新上線時不會被舊金鑰擋下。
+2. 修改 NAS 前再跑一次 `add-host.sh remove --dry-run`。IP 或 MAC 若有變更、新增或消失，就停止並要求重新預覽。接著重新核對 NAS DNS 與 DHCP 裡這個 IP 的歸屬，期間被配給別台就停止，不動 NAS。有 `monitor/zabbix/add-node.sh` 時移除 Zabbix 主機（**歷史資料也會一併刪除**）與 `nodes.yml` 紀錄，缺少時列為未涵蓋。接著從符合的 NFS 允許名單刪除該 IP。
+3. 由 `network/add-host.sh remove` 清 DHCP 保留、DNS、管理電腦的 SSH 設定與已設定的主機清單。 主機端完成後，接著從管理電腦的 `~/.ssh/known_hosts` 拿掉 `<HOSTS_PREFIX>.<名稱>` 與 IP 的舊主機金鑰，同名重新上線時不會被舊金鑰擋下。多台共用一行的紀錄只拿掉這台的名稱，雜湊紀錄逐筆比對，修改前的原檔留在 `known_hosts.old`。`--offline` 且主機端尚未完成時保留金鑰，原機恢復上線後才能續跑。
 4. 指定 `--guide-dir` 時，只刪除兩個檔案中第一欄完全符合名稱的行。修改前先備份為 `<檔名>.bak-remove-host-<時間>`（600），沒有符合的行就不改。沒給目錄時清單列為未涵蓋。只有清單有改動時，重建與發佈才會列為未涵蓋，請依結尾的 `ssh-guide.sh build` 和 `publish` 範本手動重建與發佈。
 
 **保留與重跑**

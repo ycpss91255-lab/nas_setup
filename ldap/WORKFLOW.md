@@ -249,7 +249,7 @@ bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 
 預檢以 `add-host.sh remove --dry-run` 的 `IP:` 為準。`getent`、狀態檔和 `--ip` 有值時必須一致。若沒有 `IP:`，還會查 NAS 的 `DNS_HOSTS` 與 `DHCPD_CONF`，確認 IP 沒有配給其他名稱或仍被 DHCP 保留。若狀態檔的 IP 不符，先確認舊紀錄已不適用，再刪除提示中的檔案。`NAS_SSH` 含 `@`、NFS 網段仍允許該 IP，或任一資料夾的允許名單只剩這台時，預檢都會停止。
 
-SSH 沿用名稱對應的金鑰設定，固定連到核對過的 IP。在線預檢放行登入畫面和 linger 留下的使用者管理程序與 Docker 服務。其他使用者的工作階段、背景工作與執行中的工作容器會擋下移除。root 的非 moby shim，以及 Docker socket 消失後仍在執行的 moby shim 也會擋。移除前另查本機管理帳號與系統 Docker 容器，只允許兩個監控 exporter。若處理 ACL 後 Docker socket 權限不符 `root:docker 660`，`install-docker-access.sh` 會停止。
+SSH 沿用名稱對應的金鑰設定，固定連到核對過的 IP。在線預檢放行登入畫面和 linger 留下的使用者管理程序、桌面背景服務與 Docker 服務，自訂的使用者服務會擋。其他使用者的工作階段、背景工作與執行中的工作容器會擋下移除。root 的非 moby shim，以及 Docker socket 消失後仍在執行的 moby shim 也會擋。移除前另查本機管理帳號與系統 Docker 容器，只允許兩個監控 exporter。若處理 ACL 後 Docker socket 權限不符 `root:docker 660`，`install-docker-access.sh` 會停止。
 
 腳本先移除節點設定，其中 LDAP CA 先於 SSSD 移除，避免更動還原的 `sssd.conf`。人用的本機帳號（含管理與備援帳號）都保留。GPU exporter 會刪除自己建立的 `nas-gpu-exporter` 系統帳號，桌面修正會刪除補建的 malcontent 系統帳號。接著移除 **Zabbix 主機及其歷史資料**、`nodes.yml` 紀錄、NAS 的 NFS 單一 IP 規則、DHCP 保留、DNS、SSH 設定和主機清單。
 

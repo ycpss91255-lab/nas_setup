@@ -6,7 +6,7 @@ usage() {
 用法
   bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> [選項]
 
-linger 留下的管理程序、使用者服務與登入畫面可放行。
+linger 留下的管理程序、桌面背景服務、Docker 服務與登入畫面可放行，自訂的使用者服務會擋。
 其他使用者的工作階段、工作程序或執行中的工作容器會擋下移除。
 NFS 允許名單只剩這台時，預檢會停止。
 Docker socket 權限不符 root:docker 660 時，install-docker-access.sh 會停止。
@@ -85,7 +85,7 @@ check_host() {
             (uid < 60578 || uid > 60705) && (uid < 61184 || uid > 65519)
     }'
     processes="$(ps -eo uid=,user:256=,unit=,uunit=,comm= | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
-        $3 == ("user@" $1 ".service") && ($4 == "init.scope" || $4 ~ /\.service$/) {next}
+        $3 == ("user@" $1 ".service") && ($4 == "init.scope" || $4 ~ /^(dbus|dbus-broker|pipewire|pipewire-pulse|wireplumber|filter-chain|docker|at-spi-dbus-bus|gpg-agent|ssh-agent|gnome-keyring-daemon|xdg-[a-z-]+|gvfs-[a-z-]+)\.service$/) {next}
         eligible($1, $2) && !seen[$2]++ {print $2}')"
     if command -v loginctl >/dev/null; then
         candidates="$(loginctl list-sessions --no-legend | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
@@ -533,6 +533,7 @@ latest="$("${network[@]}" --dry-run </dev/null)" || die "add-host 複查失敗�
 latest_ip="$(plan_field IP "$latest")"
 latest_mac="$(plan_field MAC "$latest")"
 [[ $latest_ip == "$plan_ip" && $latest_mac == "$plan_mac" ]] || die "IP 或 MAC 已變更，請重新預覽"
+check_ip_owner
 
 auth=(--user "$NAS_USER" --password-file "$NAS_PW" --yes)
 if [[ $z_status == 要做 ]]; then
@@ -547,12 +548,65 @@ fi
 "${network[@]}" --yes </dev/null || die "add-host.sh 失敗"
 if [[ $network_status == 要做 ]]; then network_status=完成; fi
 known="$HOME/.ssh/known_hosts"
-if [[ -f $known ]]; then
-    for key in "$ALIAS" "$IP"; do
-        ssh-keygen -F "$key" -f "$known" >/dev/null 2>&1 || continue
-        ssh-keygen -R "$key" -f "$known" >/dev/null 2>&1 || die "無法從 $known 拿掉 $key 的主機金鑰"
-        echo "已從 $known 拿掉 $key 的舊主機金鑰（備份在 $known.old）"
-    done
+if [[ -f $known && $host_status != 完成* ]]; then
+    echo "主機端尚未完成，保留 $known 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
+elif [[ -f $known ]]; then
+    TEMP="$(mktemp "$known.XXXXXX")"
+    rc=0
+    python3 - "$known" "$TEMP" "$ALIAS" "$IP" <<'PY' || rc=$?
+import base64
+import hashlib
+import hmac
+import sys
+
+source, dest, *names = sys.argv[1:]
+names = {n.lower() for n in names}
+changed = False
+with open(source, encoding='utf-8', errors='surrogateescape') as src:
+    lines = src.read().splitlines(keepends=True)
+out = []
+for line in lines:
+    fields = line.split(None, 1)
+    if len(fields) < 2 or fields[0].startswith(('#', '@')):
+        out.append(line)
+        continue
+    hosts = fields[0]
+    if hosts.startswith('|1|'):
+        parts = hosts.split('|')
+        try:
+            salt, digest = base64.b64decode(parts[2]), base64.b64decode(parts[3])
+        except Exception:
+            out.append(line)
+            continue
+        if any(hmac.compare_digest(hmac.new(salt, n.encode(), hashlib.sha1).digest(), digest) for n in names):
+            changed = True
+        else:
+            out.append(line)
+        continue
+    entries = hosts.split(',')
+    kept = [h for h in entries if h.lower() not in names]
+    if len(kept) == len(entries):
+        out.append(line)
+        continue
+    changed = True
+    if kept:
+        out.append(','.join(kept) + line[len(hosts):])
+if not changed:
+    sys.exit(3)
+with open(dest, 'w', encoding='utf-8', errors='surrogateescape') as dst:
+    dst.write(''.join(out))
+PY
+    if ((rc == 3)); then
+        rm -f -- "$TEMP"
+    elif ((rc == 0)); then
+        cp -p -- "$known" "$known.old" || die "備份 $known 失敗"
+        chmod --reference="$known" "$TEMP"
+        mv -fT -- "$TEMP" "$known" || die "寫入 $known 失敗"
+        echo "已從 $known 拿掉 $ALIAS、$IP 的舊主機金鑰（備份在 $known.old）"
+    else
+        die "無法從 $known 拿掉這台的主機金鑰"
+    fi
+    TEMP=""
 fi
 
 for f in "${guide_files[@]}"; do
