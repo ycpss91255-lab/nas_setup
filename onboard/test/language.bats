@@ -468,9 +468,26 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
 @test "language:有程式的使用狀態讀不到時不改" {
     linked 'LANG=en_US.UTF-8'; zh_dirs
     mkdir "$T/deny"; printf '#!/bin/bash\nif [ "$1" = /proc ]; then echo "find: \x27/proc/9/$LANG_DENY\x27: Permission denied" >&2; echo /x; exit 1; fi\nexec /usr/bin/find "$@"\n' > "$T/deny/find"; chmod +x "$T/deny/find"
-    LANG_DENY=fd PATH="$T/deny:$PATH" run l here
-    [[ "$output" == *"使用中"* ]]
-    untouched
+    for deny in fd fd/7; do
+        LANG_DENY=$deny PATH="$T/deny:$PATH" run l here
+        [[ "$output" == *"使用中"* ]]
+        untouched
+    done
     LANG_DENY=map_files PATH="$T/deny:$PATH" l here
+    [ -d "$H/Desktop" ]
+}
+
+@test "language:另一個 here 或 remove 還在執行時停下，不改設定" {
+    linked 'LANG=zh_TW.UTF-8'; zh_dirs
+    exec 8>/run/onboard-language.lock; flock 8
+    for c in here remove; do
+        run l "$c" 8>&-
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"正在修改"* ]]
+    done
+    untouched
+    [ "$(cat /etc/locale.conf)" = LANG=zh_TW.UTF-8 ]
+    exec 8>&-
+    l here
     [ -d "$H/Desktop" ]
 }
