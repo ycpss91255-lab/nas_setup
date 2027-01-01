@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/multi-host.sh"
+unset key
 
 batch_hosts_files() {
     local -n batch_list=$1
@@ -41,12 +42,19 @@ batch_save() {
     } > "$B_OUT"
 }
 
+batch_rejected() {
+    [ -s "$WORK/pw.$1" ] || return 1
+    case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*) return 0 ;; esac
+    [ ! -S "$WORK/cm-$1" ] && grep -q 'Permission denied' "$WORK/err.$1"
+}
+
 batch_check_one() {
     local rc=0
     B_I="${B_INDEX[$1]}"; B_OUT="$MH_OUT"; REASON=""
     exec 2> "$WORK/err.$B_I"
     trap batch_save EXIT
     precheck "$B_I" || rc=$?
+    if [ "$rc" -eq 1 ] && batch_rejected "$B_I"; then rc=77; fi
     exit "$rc"
 }
 
@@ -61,7 +69,7 @@ batch_round() {
     mh_run --jobs "$JOBS" --ok-codes 0,2,3 -- batch_check_one "$@" || rc=$?
     for name; do
         i="${B_INDEX[$name]}"
-        B_REASON[i]=""; B_RC[i]=1
+        B_REASON[i]="沒有檢查"; B_RC[i]=4
         [ "${MH_STATE[$name]:-skipped}" != skipped ] || continue
         B_RC[i]="${MH_RC[$name]}"
         source "$(mh_out "$name")"
@@ -74,7 +82,7 @@ batch_round() {
 }
 
 batch_check() {
-    local name i key now=() pending=() later=()
+    local name i key rejected now=() pending=() later=()
     local -A good=() wrong=() lead=()
     batch_prepare
     for name in "${B_NAMES[@]}"; do
@@ -91,20 +99,24 @@ batch_check() {
         now=(); later=(); lead=()
         for name in "${pending[@]}"; do
             i="${B_INDEX[$name]}"; key="$(< "$WORK/pw.$i")"
-            if [ -n "${good[x$key]:-}" ]; then now+=("$name")
-            elif [ -n "${wrong[x$key]:-}" ]; then
+            if [ -n "${wrong[x$key]:-}" ]; then
                 B_RC[i]=1; B_REASON[i]="密碼和 ${wrong[x$key]} 一樣,那台沒通過,這台沒有再試"
+            elif [ -n "${good[x$key]:-}" ]; then now+=("$name")
             elif [ -n "${lead[x$key]:-}" ]; then later+=("$name")
             else lead[x$key]=1; now+=("$name"); fi
         done
         [ ${#now[@]} -eq 0 ] || batch_round "${now[@]}"
+        rejected=0
         for name in "${now[@]}"; do
             i="${B_INDEX[$name]}"; key="$(< "$WORK/pw.$i")"
-            if [ "${B_RC[$i]}" -eq 0 ] || [ "${B_RC[$i]}" -eq 2 ] || { [ -e "$WORK/nokey.$i" ] && [ -S "$WORK/cm-$i" ]; }; then
-                good[x$key]=1
-            elif [ -S "$WORK/cm-$i" ] || grep -q 'Permission denied' "$WORK/err.$i" 2>/dev/null; then
-                wrong[x$key]="${T_SHOW[$i]}"
-            fi
+            case "${B_RC[$i]}" in
+                77) wrong[x$key]="${T_SHOW[$i]}"; rejected=1 ;;
+                4)  ;;
+                *)  if [ "${B_RC[$i]}" -ne 1 ] || { [ -e "$WORK/nokey.$i" ] && [ -S "$WORK/cm-$i" ]; }; then good[x$key]=1; fi ;;
+            esac
+        done
+        for name in "${now[@]}"; do
+            [ "$rejected" -eq 0 ] || [ "${B_RC[${B_INDEX[$name]}]}" -ne 4 ] || later+=("$name")
         done
         pending=("${later[@]}")
     done
@@ -130,12 +142,17 @@ batch_script() {
 }
 
 batch_stop() {
-    local rdir="${T_RDIR[$B_I]:-}" match
+    local rdir="${T_RDIR[$B_I]:-}" match groups
     [ "$B_DONE" -eq 0 ] && [[ "$rdir" =~ ^/tmp/[A-Za-z0-9.-]+$ ]] || return 0
     match="[/]${rdir#/}"
+    groups="$(r_ssh "$B_I" "pgrep -f '$match' | xargs -r ps -o pgid= -p | sort -u | paste -sd, - | tr -d ' '")" || groups=lost
     batch_root "$B_I" "pkill -TERM -f '$match'" || true
-    r_ssh "$B_I" "bash -c 'for n in {1..20}; do pgrep -f \"$match\" >/dev/null || break; sleep 1; done'" || true
-    r_ssh "$B_I" "rm -rf '$rdir'" || true
+    if [ "$groups" != lost ] && { [ -z "$groups" ] || r_ssh "$B_I" "bash -c 'for n in {1..20}; do pgrep -g $groups >/dev/null || exit 0; sleep 1; done; exit 1'"; }; then
+        r_ssh "$B_I" "rm -rf '$rdir'" || true
+    else
+        echo "遠端可能還在執行,保留 $rdir" >&2
+        echo "$rdir" > "$WORK/left.$B_I"
+    fi
 }
 
 batch_run_one() {
@@ -156,7 +173,11 @@ batch_run() {
     for i; do
         case "${MH_STATE[${B_NAMES[$i]}]}" in
             ok)      results+=("完成    ${T_SHOW[$i]}") ;;
-            stopped) results+=("中斷    ${T_SHOW[$i]}") ;;
+            stopped)
+                if [ -e "$WORK/left.$i" ]; then
+                    results+=("中斷    ${T_SHOW[$i]}(遠端可能還在執行,保留 $(< "$WORK/left.$i"),請登入確認)")
+                    T_RDIR[i]=""
+                else results+=("中斷    ${T_SHOW[$i]}"); fi ;;
             skipped) results+=("未執行  ${T_SHOW[$i]}") ;;
             *)       results+=("失敗    ${T_SHOW[$i]}") ;;
         esac
@@ -167,9 +188,10 @@ batch_finish() {
     local i name list rc="${B_STATUS:-0}" order=()
     for i in "${!B_NAMES[@]}"; do
         name="${B_NAMES[$i]}"
-        [ "${B_RC[$i]}" -ne 2 ] || continue
         order+=("$name")
-        if [ "${B_RC[$i]}" -ne 0 ]; then
+        if [ "${B_RC[$i]}" -eq 2 ]; then
+            MH_STATE[$name]=ok; MH_RC[$name]=0; MH_SEC[$name]=0
+        elif [ "${B_RC[$i]}" -ne 0 ]; then
             MH_STATE[$name]=skipped; MH_RC[$name]=1; MH_SEC[$name]=0
             [ -n "$B_STATUS" ] || MH_STATE[$name]=fail
             [ "$rc" -ne 0 ] || rc=1
