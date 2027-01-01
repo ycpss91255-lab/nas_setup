@@ -10,11 +10,12 @@ usage() {
   2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單，需要更新時才登入 NAS
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
-  3. onboard    每台主機從 reboot 起改用管理帳號連線:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes
+  3. onboard    從 reboot 起用 SESSION_USER（未設定時用 ADMIN_USER）連線，步驟如下
+                hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey
                 folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
-                SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
+                SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用同一個管理帳號的 key 重新連線接著看進度
   4. zabbix     把 monitor 裝好的主機加進 Zabbix，呼叫 monitor/zabbix/add-node.sh add，
                 NAS 管理員帳密和 nfs 那一步一樣
 
@@ -23,11 +24,12 @@ usage() {
 
 選項:
   --class CLASS            機器類別(onboard.conf 的 CLASS_<類別>_*),一次執行的主機都用同一個類別
-  --login USER             第一次登入用的帳號(安裝系統時建立的);管理帳號已經建好時不用給。
+  --login USER             第一次登入用的帳號(安裝系統時建立的);已能用金鑰登入時不用給。
+                           設定 SESSION_USER 時，從 sessionkey 或更早開始才用安裝帳號登入。
                            上線最後(cleanup)確認管理帳號能用 key 登入、LDAP 帳號查得到,才刪掉這個帳號和家目錄;
                            不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
-                           add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes
+                           add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey
                            folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify zabbix
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
@@ -41,8 +43,9 @@ usage() {
   --nas-user USER          nfs 和 zabbix 用這個 NAS 帳號,不再問「NAS 帳號」
   --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就開始前輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
-                           沒給就開始前輸入。
-                           整個流程不用人在旁邊輸入時,要給四個密碼檔、--nas-user、每台的 --hostkey-fp、--reboot 和 --yes
+                           設定 SESSION_USER 時只有執行 admin 才需要。
+  --session-pw-file FILE   個人管理帳號的 sudo 密碼檔(600,不能放在 repo 裡)，沒給就開始前輸入一次。
+                           整個流程不用人在旁邊輸入時,依步驟給需要的密碼檔（含 --session-pw-file）、--nas-user、每台的 --hostkey-fp、--reboot 和 --yes
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --reboot auto|manual     需要重開機時自動重開一次或手動處理，沒給時開始前詢問，沒有終端機時用 manual
   --reboot-wait SEC        等待重開機的秒數，預設 600
@@ -70,7 +73,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(dirname "$(dirname "$SELF")")"
 ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
-CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; NAS_USER=""; LOGIN_PW=""; ADMIN_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
+CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; NAS_USER=""; LOGIN_PW=""; ADMIN_PW=""; SESSION_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
 DRY=0; YES=0; WAIT=180; REBOOT_MODE=""; REBOOT_WAIT=600
 NAMES=(); MACS=(); KEEP=()
 declare -A CUR=() RIP=() A=() HFP=()
@@ -95,6 +98,7 @@ while [ $# -gt 0 ]; do
         --nas-pw-file)     NAS_PW="${2:?--nas-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --nas-user)        NAS_USER="${2:?--nas-user 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --login-pw-file)   LOGIN_PW="${2:?--login-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --session-pw-file) SESSION_PW="${2:?--session-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --admin-pw-file)   ADMIN_PW="${2:?--admin-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --merge-to-ldap)   MERGE="${2:?--merge-to-ldap 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --reboot)          REBOOT_MODE="${2:?--reboot 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
@@ -133,7 +137,7 @@ for n in "${!CUR[@]}"; do
     [[ "${CUR[$n]}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--current-ip 的 IP 不正確:${CUR[$n]}"
 done
 [ -z "$NAS_USER" ] || [[ "$NAS_USER" =~ ^[A-Za-z0-9._-]+$ ]] || die "--nas-user 不正確:$NAS_USER"
-for f in "$BIND" "$NAS_PW" "$LOGIN_PW" "$ADMIN_PW"; do
+for f in "$BIND" "$NAS_PW" "$LOGIN_PW" "$ADMIN_PW" "$SESSION_PW"; do
     [ -n "$f" ] || continue
     [ -r "$f" ] || die "讀不到密碼檔:$f"
     for d in "$REPO" "$ROOT"; do
@@ -167,7 +171,7 @@ info_args=(info --config "$CONFIG" --class "$CLASS")
 INFO="$(bash "$ROOT/onboard/onboard.sh" "${info_args[@]}")" || die "onboard.sh 讀不了設定檔或類別(看上面的訊息)"
 field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
 read -ra OB <<< "$(field steps)"
-SHARES="$(field shares)"; ADMIN="$(field admin)"; SKIPS=",$(field skip),"
+SHARES="$(field shares)"; ADMIN="$(field admin)"; SESSION_USER="$(field session)"; SKIPS=",$(field skip),"
 ROOTLESS="$(field rootless)"
 [ ${#OB[@]} -gt 0 ] && [ -n "$ADMIN" ] || die "onboard.sh info 的輸出不對"
 
@@ -261,6 +265,7 @@ ob() {
     [ -z "$BIND" ] || a+=(--bind-pw-file "$BIND")
     [ -z "$LOGIN_PW" ] || a+=(--login-pw-file "$LOGIN_PW")
     [ -z "$ADMIN_PW" ] || a+=(--admin-pw-file "$ADMIN_PW")
+    [ -z "$SESSION_PW" ] || a+=(--session-pw-file "$SESSION_PW")
     [ -z "$OB_SKIP" ] || a+=(--skip "$OB_SKIP")
     if [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then a+=(--remove-account "$LOGIN"); fi
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
@@ -314,7 +319,11 @@ s1=""
 for s in "${OB[@]}"; do
     if in_range "$s" && ! skipped "$s"; then s1="$s"; break; fi
 done
-use_login() { [ -n "$LOGIN" ] && [ -n "$s1" ] && [ "$(idx "$s1")" -le "$(idx admin)" ]; }
+use_login() {
+    local last=admin
+    [ -z "$SESSION_USER" ] || last=sessionkey
+    [ -n "$LOGIN" ] && [ -n "$s1" ] && [ "$(idx "$s1")" -le "$(idx "$last")" ]
+}
 
 PW_DIR=""
 trap '[ -z "$PW_DIR" ] || rm -rf -- "$PW_DIR"' EXIT
@@ -368,7 +377,12 @@ prepare_inputs() {
         confirm=1
         [ -n "$LOGIN_PW" ] || missing+=(--login-pw-file)
     fi
-    [ -z "$s1" ] || [ -n "$ADMIN_PW" ] || missing+=(--admin-pw-file)
+    if [ -n "$s1" ]; then
+        if [ -z "$SESSION_USER" ] || { in_range admin && ! skipped admin; }; then
+            [ -n "$ADMIN_PW" ] || missing+=(--admin-pw-file)
+        fi
+        [ -z "$SESSION_USER" ] || [ -n "$SESSION_PW" ] || missing+=(--session-pw-file)
+    fi
     if in_range ldap && ! skipped ldap && [ -z "$BIND" ]; then missing+=(--bind-pw-file); fi
     if { in_range nfs && [ -n "$SHARES" ]; } || { in_range zabbix && ! skipped monitor; }; then
         [ -n "$NAS_USER" ] || missing+=(--nas-user)
@@ -399,6 +413,7 @@ prepare_inputs() {
         case "$opt" in
             --login-pw-file) ask_password login "登入帳號 $LOGIN"; LOGIN_PW="$PW_DIR/login.pw" ;;
             --admin-pw-file) ask_password admin "管理帳號 $ADMIN" "$confirm"; ADMIN_PW="$PW_DIR/admin.pw" ;;
+            --session-pw-file) ask_password session "個人管理帳號 $SESSION_USER "; SESSION_PW="$PW_DIR/session.pw" ;;
             --bind-pw-file) ask_password bind "LDAP 查詢帳號"; BIND="$PW_DIR/bind.pw" ;;
             --nas-user)
                 while true; do

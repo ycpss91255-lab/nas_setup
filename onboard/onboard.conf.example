@@ -6,6 +6,7 @@ TLS_REQCERT=allow
 LDAP_CA=
 SUBNET=192.0.2.0/24
 ADMIN_USER=opsadmin
+SESSION_USER=
 ADMIN_UID=5000
 ADMIN_PUBKEY=~/.ssh/key/admin.pub
 SSH_IDENTITY=~/.ssh/key/admin

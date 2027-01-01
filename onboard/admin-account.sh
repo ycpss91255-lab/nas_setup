@@ -8,7 +8,7 @@ usage() {
 
 用法(在目標機器上,用 root 執行):
   sudo bash admin-account.sh here  --user NAME --pubkey FILE --subnet CIDR [--uid N] [--dry-run]
-  sudo bash admin-account.sh check --user NAME --subnet CIDR
+  sudo bash admin-account.sh check --user NAME --subnet CIDR [--pubkey FILE]
 
   --user NAME     帳號名稱
   --pubkey FILE   要放進 authorized_keys 的公鑰檔(可以有多行)
@@ -257,6 +257,15 @@ check() {
     f="$(getent passwd "$USER_NAME" | cut -d: -f6)/.ssh/authorized_keys"
     [ -s "$f" ] || { echo "${USER_NAME} 沒有 authorized_keys"; bad=1; }
     sshd_effective_ok || bad=1
+    if [ -n "$PUBKEY" ]; then
+        local expected actual fp missing=()
+        expected="$(ssh-keygen -lf "$PUBKEY" 2>/dev/null | awk '{print $2}')" || die "讀不到 SSH 公鑰：$PUBKEY"
+        actual="$(ssh-keygen -lf "$f" 2>/dev/null | awk '{print $2}')" || actual=""
+        while IFS= read -r fp; do
+            grep -Fxq -- "$fp" <<< "$actual" || missing+=("$fp")
+        done <<< "$expected"
+        if [ "${#missing[@]}" -gt 0 ]; then echo "$USER_NAME 的 authorized_keys 缺少公鑰：${missing[*]}"; bad=1; fi
+    fi
     [ "$bad" -eq 0 ] && echo "${USER_NAME}:只能用 key、只接受 ${SUBNET}"
     return "$bad"
 }

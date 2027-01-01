@@ -13,6 +13,7 @@ usage() {
   --name NAME          主機名稱
   --nas NAS            NAS 名稱或 IP(校時)
   --admin NAME         本機管理帳號
+  --admin-pubkey FILE  逐把檢查本機管理帳號的公鑰
   --subnet CIDR        實驗室網段
   --sudo-groups LIST   可以 sudo 的 LDAP 群組,逗號分隔
   --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
@@ -43,7 +44,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; ADMIN_PUBKEY=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -55,6 +56,7 @@ parse() {
         case "$1" in
             --name)        NAME="${2:?}"; shift 2 ;;
             --nas)         NAS="${2:?}"; shift 2 ;;
+            --admin-pubkey) ADMIN_PUBKEY="${2:?}"; shift 2 ;;
             --admin)       ADMIN="${2:?}"; shift 2 ;;
             --subnet)      SUBNET="${2:?}"; shift 2 ;;
             --sudo-groups) SUDO_GROUPS="${2:-}"; shift 2 ;;
@@ -497,7 +499,11 @@ check_monitor() {
 here() {
     echo "==> 驗證 $(hostname)"
     if ! skipped hostname && [ -n "$NAME" ]; then r="$(result bash "$DIR/hostname.sh" check --name "$NAME")" && ok "$r" || ng "$r"; fi
-    if ! skipped admin; then r="$(result bash "$DIR/admin-account.sh" check --user "$ADMIN" --subnet "$SUBNET")" && ok "$r" || ng "$r"; fi
+    if ! skipped admin; then
+        local args=(check --user "$ADMIN" --subnet "$SUBNET")
+        [ -z "$ADMIN_PUBKEY" ] || args+=(--pubkey "$ADMIN_PUBKEY")
+        r="$(result bash "$DIR/admin-account.sh" "${args[@]}")" && ok "$r" || ng "$r"
+    fi
     if ! skipped tailscale; then r="$(result bash "$DIR/remove-tailscale.sh" check)" && ok "$r" || ng "$r"; fi
     if ! skipped timesync && [ -n "$NAS" ]; then r="$(result bash "$DIR/time-sync.sh" check --server "$NAS")" && ok "$r" || ng "$r"; fi
     skipped ldap    || check_ldap

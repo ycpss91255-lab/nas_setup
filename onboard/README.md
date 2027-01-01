@@ -32,13 +32,13 @@
 
 ## 一個指令上線
 
-完成[事前準備](#事前準備)後，在管理用電腦的 repo 根目錄執行 [new-host.sh](new-host.sh)。把角括號換成實際值。同一[類別](#機器類別)可在末尾追加多組名稱與 MAC。已有管理帳號時省略 `--login` 及其值。
+完成[事前準備](#事前準備)後，在管理用電腦的 repo 根目錄執行 [new-host.sh](new-host.sh)。把角括號換成實際值。同一[類別](#機器類別)可在末尾追加多組名稱與 MAC。已能用設定的金鑰登入時可省略 `--login` 及其值。
 
 ```bash
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC>
 ```
 
-執行前會依步驟範圍與跳過清單問完缺少的資料，核對清單後在「開始嗎」輸入 `y`。要全程無人操作，加 `--yes`、`--reboot manual` 或 `--reboot auto`，並依需要提供 `--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒有終端機時會一次列出所有缺少的參數並停止。只缺 `--reboot` 時採用 `manual`。
+執行前會依步驟範圍與跳過清單問完缺少的資料，核對清單後在「開始嗎」輸入 `y`。要全程無人操作，加 `--yes`、`--reboot manual` 或 `--reboot auto`，並依需要提供 `--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--session-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒有終端機時會一次列出所有缺少的參數並停止。只缺 `--reboot` 時採用 `manual`。
 
 腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
 
@@ -54,9 +54,11 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 ## 事前準備
 
-管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS，管理帳號的私鑰要可用。需要監控時，管理端還要有 Docker。目標機要能連到 Ubuntu 的 apt 來源，供 `ldap`、`folders`、`syslog`、`hostaudit`、`rootless` 安裝 sssd、nfs-common、rsyslog、auditd、uidmap 等套件。`engine` 安裝 `docker-ce` 還需要連得到 Docker 官方的 apt 來源。
+管理用電腦和新主機接同一個實驗室網段，直接連線，避免經過 Tailscale。管理端要能用金鑰 SSH 到 NAS。需要監控時，管理端還要有 Docker。目標機要能連到 Ubuntu 的 apt 來源，供 `ldap`、`folders`、`syslog`、`hostaudit`、`rootless` 安裝 sssd、nfs-common、rsyslog、auditd、uidmap 等套件。`engine` 安裝 `docker-ce` 還需要連得到 Docker 官方的 apt 來源。
 
-管理端先更新 repo 的 main 分支，把管理帳號私鑰載入 ssh-agent 並確認。設定 `SSH_IDENTITY` 時，腳本用 `IdentitiesOnly=yes` 限定 SSH 使用設定的金鑰。
+若要用個人帳號上線，將 `SESSION_USER` 設為有權登入該類別且屬於其 sudo 群組的 LDAP 帳號。`SSH_IDENTITY` 指向個人私鑰，旁邊要有同名加上 `.pub` 的公鑰檔。遠端模式開始時會檢查公鑰檔。`ADMIN_USER` 是本機備援帳號，管理端只需備妥它的 `ADMIN_PUBKEY`，全程不需要備援私鑰。未設定 `SESSION_USER` 時沿用本機管理帳號與原本的金鑰設定。
+
+管理端先更新 repo 的 main 分支，把登入用的私鑰載入 ssh-agent 並確認。設定 `SSH_IDENTITY` 時，腳本用 `IdentitiesOnly=yes` 限定 SSH 使用設定的金鑰。
 
 ```bash
 git switch main
@@ -117,8 +119,9 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 | 執行範圍 | 開始前準備 |
 |---|---|
-| 有 `--login` 且從 `admin` 或更早開始 | 安裝帳號的 SSH 與 sudo 密碼 |
-| 有主機設定步驟 | 管理帳號密碼。與安裝帳號密碼一起使用時輸入兩次核對，僅供 sudo 時輸入一次 |
+| 有 `--login` 且從 `sessionkey` 或更早開始（未設 `SESSION_USER` 時以 `admin` 為界） | 安裝帳號的 SSH 與 sudo 密碼 |
+| 執行 `admin`，或未設 `SESSION_USER` 且有主機設定步驟 | 本機管理帳號密碼。與安裝帳號密碼一起使用時輸入兩次核對，僅供 sudo 時輸入一次 |
+| 已設 `SESSION_USER` 且有主機設定步驟 | 個人管理帳號的 sudo 密碼，只問一次 |
 | 執行 `ldap` | `SCAN_USER` 的查詢密碼 |
 | 執行有共用資料夾的 `nfs` 或加入 Zabbix | NAS 管理員帳號和密碼，兩步共用。按 Enter 採用 add-host 設定檔的 `NAS_USER`，沒有預設值時必須填寫 |
 
@@ -140,10 +143,12 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 
 ### 主機設定與續跑
 
-[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式執行 `reboot` 前的步驟。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `folders` 前重新取得位址。換位址或改 UID 造成斷線時，管理端用管理帳號金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。查不到暫時服務的狀態時會保留目標機器的 `/tmp/onboard.*` 並印出路徑，確認服務結束後請手動刪除。
+[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式執行 `reboot` 前的步驟。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `sessionkey` 之後、`folders` 之前重新取得位址。換位址或改 UID 造成斷線時，管理端用 `SESSION_USER`（未設定時用 `ADMIN_USER`）的金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。查不到暫時服務的狀態時會保留目標機器的 `/tmp/onboard.*` 並印出路徑，確認服務結束後請手動刪除。
 
 - 查不到租約時從主控台核對位址與網卡，再用 `--current-ip` 指定。換址失敗可能讓主機失去 IPv4，從主控台檢查 DHCP 和服務紀錄。
-- 單台可從失敗的步驟接續。多台用 `new-host.sh` 最後印出的整批指令，避免未處理的主機漏掉前置步驟。從 `admin` 之後開始一律用管理帳號。
+- 單台可從失敗的步驟接續。多台用 `new-host.sh` 最後印出的整批指令，避免未處理的主機漏掉前置步驟。未設 `SESSION_USER` 時，從 `admin` 之後開始一律用本機管理帳號。
+- 設定 `SESSION_USER` 且保留 `--login` 時，從 `timesync`、`sessionkey` 等較早步驟續跑，第一段全程用安裝帳號。從 `folders` 起續跑或省略 `--login` 時，用個人帳號。直接執行 `onboard.sh` 且使用 `--login` 做 `admin` 時，請加 `--one-session` 或使用 `new-host.sh`。
+- `sessionkey` 會建立缺少的家目錄，以本人身分安裝公鑰。查無帳號、UID 小於 1000、本機帳號或 SSH 目錄與公鑰清單是符號連結時會停止。要在主機上檢查，可執行 `sudo bash onboard/session-key.sh check --user <個人帳號> --pubkey <個人公鑰檔>`。將 `check` 換成 `remove` 可只撤下該把公鑰，撤下前先確認有其他登入方式。
 - 網路與 NFS 已完成，要單獨套用某一步時，在管理端指定起訖。單獨跑 `onboard.sh` 不會自動處理 DHCP 保留。
 
 ```bash
@@ -152,12 +157,12 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 ### 重開機
 
-`monitor` 後，管理端先確認管理帳號能用金鑰登入，再用這個帳號從 `reboot` 做到指定的 `--until` 或 `verify`，包含需要的 `cleanup`。從頭跑完第一段後，第二段用主機名稱連線。直接從 `reboot`、`gpu-exporter`、`cleanup` 或 `verify` 續跑時，若主機還沒拿到保留 IP，會沿用目前 IP 和主機金鑰別名，重開後也一樣，不會續租。直接執行 `onboard.sh` 預設採用 `manual`，沒提供管理密碼檔時，這一段會再問 sudo 密碼。
+`monitor` 後，管理端先確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用這個帳號從 `reboot` 做到指定的 `--until` 或 `verify`，包含需要的 `cleanup`。從頭跑完第一段後，第二段用主機名稱連線。直接從 `reboot`、`gpu-exporter`、`cleanup` 或 `verify` 續跑時，若主機還沒拿到保留 IP，會沿用目前 IP 和主機金鑰別名，重開後也一樣，不會續租。直接執行 `onboard.sh` 預設採用 `manual`，沒提供該帳號的 sudo 密碼檔時，這一段會再問 sudo 密碼。
 
 在目標機器執行 `bash onboard/reboot.sh check` 可以查看原因及套件。沒有 `/run/reboot-required` 時回傳 `0`，需要重開時回傳 `1`。`verify` 不檢查這個標記。已安裝 NVIDIA 驅動但下次開機的核心缺少 NVIDIA 模組時，兩種模式都會停止，請先修復驅動程式。
 
 - `manual` 會提醒手動重開。GPU 類別的非 Jetson 主機有 NVIDIA 顯示卡但尚未載入驅動時，該台停下等重開，其他主機繼續。手動重開後照提示加 `--from reboot` 續跑。
-- `auto` 會排定 5 秒後重開一次，計時器精度為 100 毫秒。只檢查登入類別以 `user` 開頭的工作階段，略過 root、管理帳號、安裝帳號與待移除帳號。即使加了 `--skip cleanup`，從 `reboot` 續跑時仍會略過 `--login` 指定的安裝帳號。若還有其他人登入，會列出帳號並改用手動處理。
+- `auto` 會排定 5 秒後重開一次，計時器精度為 100 毫秒。只檢查登入類別以 `user` 開頭的工作階段，略過 root、本機與個人管理帳號、安裝帳號與待移除帳號。即使加了 `--skip cleanup`，從 `reboot` 續跑時仍會略過 `--login` 指定的安裝帳號。若還有其他人登入，會列出帳號並改用手動處理。
 
 管理端每 5 秒讀取 `boot_id`，預設最多等 600 秒。確認變更後，會用剩餘時間等 systemd 回報 `running` 或 `degraded`，最多等 120 秒。這段等待逾時只提醒一次，仍會重新執行第二段。若 `boot_id` 直到逾時仍未變更，或重開後仍需重開，請查看主控台，修好後加 `--from reboot` 續跑。
 
@@ -306,7 +311,7 @@ bash monitor/zabbix/add-node.sh remove --host box-01
   - 所有 LDAP 帳號都有的群組出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers。docker socket 的 ACL 不算：沒有登入權限就用不到 docker
   - 不用 `DenyGroups` 擋 Wi-Fi 群組：同時在可登入群組的人照常能登入，規則是「Wi-Fi 群組不給任何主機權限」
 
-遠端執行時，最後再從管理用電腦確認管理帳號能用 key 登入、不接受密碼。
+遠端執行時，最後確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，並確認 `ADMIN_USER` 拒絕密碼登入。設定 `SESSION_USER` 時，`verify.sh here --admin-pubkey` 會把 `ADMIN_PUBKEY` 交給 `admin-account.sh check --pubkey`，逐把比對備援帳號的公鑰指紋，缺少的指紋會列為 NG。
 
 實際用 LDAP 帳號登入，確認 NAS 連結與個人資料夾讀寫。啟用 rootless Docker 時，首次登入分配 subuid/subgid 後，由管理帳號在目標主機檢查。
 
@@ -316,7 +321,7 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 ### 移除舊的本機帳號
 
-`new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認管理帳號能用 key 登入；再用管理帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。
+`new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用同一帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。
 
 `dgx` 類別也一樣：用 `--login dgx` 上線時，廠商本機帳號 `dgx` 會在 `cleanup` 連同家目錄刪掉。下面是手動處理的做法（`--skip cleanup` 或要保留資料時）。
 
@@ -398,6 +403,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
 | `desktop` | 在目標機器執行 `check`，回傳 0 才套用桌面修正，回傳 2 會列出原因並跳過 | [`../desktop/install-desktop-fixes.sh`](../desktop/install-desktop-fixes.sh) |
 | `homes` | 節點本機的 LDAP 家目錄改成群組是類別第一個 `SUDO` 群組、`0750`(管理員進得去，其他人進不去);`SUDO=none` 時不做 | [`../ldap/install-home-perms.sh`](../ldap/install-home-perms.sh) |
+| `sessionkey` | 安裝個人管理帳號的公鑰，未設 `SESSION_USER` 時不用做 | [`session-key.sh`](session-key.sh) |
 | `folders` | 掛載類別指定的 NAS 資料夾 | [`../ldap/nas-nfs-access.sh`](../ldap/nas-nfs-access.sh)、[`../ldap/install-nas-folders.sh`](../ldap/install-nas-folders.sh) |
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
@@ -433,7 +439,8 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
 | `--nas-user <帳號>` | `nfs` 和 `zabbix` 用這個 NAS 帳號，不再問「NAS 帳號」（交給 `nas-nfs-access.sh`、`add-node.sh` 的 `--no-user-prompt`） |
 | `--login-pw-file <檔案>` | `--login` 帳號的密碼檔（600，不能放在 repo 裡）。ssh 用 `SSH_ASKPASS` 從檔案帶密碼、只試一次；那一段的 sudo 也用它 |
-| `--admin-pw-file <檔案>` | 管理帳號的密碼檔（600，不能放在 repo 裡）。`admin` 那一步帳號還沒有密碼時用它設定；用管理帳號登入那一段的 sudo 也用它 |
+| `--admin-pw-file <檔案>` | 管理帳號的密碼檔（600，不能放在 repo 裡）。`admin` 那一步帳號還沒有密碼時用它設定；未設 `SESSION_USER` 時也供本機管理帳號執行 sudo |
+| `--session-pw-file <檔案>` | 個人管理帳號的 sudo 密碼檔（600，放在 repo 外）。個人帳號的 SSH 一律只用金鑰 |
 | `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但沒有這把金鑰時也停下，不會自動刪除。之後這次上線的每個 ssh 連線（包括重新連線與刪帳號前的檢查）都只信任這把金鑰。未提供指紋且 known_hosts 有這台的多把金鑰時，掃描主機並固定使用其中一把相符的金鑰，都不符就停止。未提供且 known_hosts 沒有這台時，開始前依序從 `--current-ip`、租約、保留 IP 找位址，掃描 Ed25519 指紋並請你核對。只做 `zabbix` 時不用提供 |
 | `--skip <步驟,步驟>` | 跳過這些步驟，其他照做，可用的步驟同 `--from`。`add-host`、`nfs`、`zabbix` 由 `new-host.sh` 自己跳過，其餘交給 `onboard.sh --skip`。例如不想刪安裝帳號時用 `--skip cleanup`，不用另外寫設定檔。停下時印出的續跑指令會帶著它 |
 | `--reboot auto\|manual`、`--reboot-wait <秒數>` | [重開機](#重開機)方式及等待上限，預設等 600 秒 |
@@ -446,19 +453,20 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 用 `--login` 的帳號連線時，腳本對那一段的 ssh 加 `-o PasswordAuthentication=yes`，蓋過管理端 ssh 設定裡對一般帳號關掉密碼登入的 `Match` 規則，第一次可以用密碼登入；管理帳號那一段和之後的驗證仍只用 key。
 
-首次用非管理帳號遠端執行全程且未加 `--one-session` 時，先做到 `admin`，再換管理帳號從 `tailscale` 開始。若第二段停在更新名單，`tailscale` 到 `homes` 都還沒做。修好後移除 `--login`，用 `--from tailscale` 續跑，勿照錯誤訊息用 `--from folders`。
+未設定 `SESSION_USER`，首次用非管理帳號遠端執行全程且未加 `--one-session` 時，先做到 `admin`，再換管理帳號從 `tailscale` 開始。若第二段停在更新名單，`tailscale` 到 `homes` 都還沒做。修好後移除 `--login`，用 `--from tailscale` 續跑，勿照錯誤訊息用 `--from folders`。
 
 | onboard.sh 參數 | 用途 |
 |---|---|
 | `--config`、`--class`、`--name` | 遠端與 `here` 必填設定檔、類別、主機名稱 |
-| `--host`、`--login` | 遠端必填目標位址或 SSH 別名，登入帳號預設為 `ADMIN_USER` |
+| `--host`、`--login` | 遠端必填目標位址或 SSH 別名，登入帳號預設為 `SESSION_USER`，未設定時用 `ADMIN_USER` |
 | `--bind-pw-file`、`--nas-pw-file` | LDAP 查詢、NAS 管理員密碼檔 |
 | `--merge-to-ldap` | 要併入 LDAP 的同名本機帳號清單 |
 | `--dry-run` | 只列出預定步驟 |
 | `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
+| `--session-pubkey FILE` | 直接執行 `here` 的 `sessionkey` 時指定個人公鑰。遠端模式自動複製並帶入 |
 | `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
-| `--login-pw-file`、`--admin-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。密碼不放到目標機器上：sudo 密碼、管理帳號密碼和 LDAP 查詢帳號密碼都經 ssh 的標準輸入交給 `sudo -S` 和目標機器上的 `onboard.sh`，只在執行期間放在 root 才能讀的 `/run`（tmpfs），LDAP 安裝步驟的暫存檔（`TMPDIR`）也在那裡，結束就刪。目標機器收不到分隔行時停下，不做任何步驟。這時沒有終端機可以輸入，所以那一段要做 `ldap` 時也要給 `--bind-pw-file`；有 `--login` 又要做 `admin` 時，`--login-pw-file` 和 `--admin-pw-file` 要一起給。sudo 密碼只交給 `sudo -S -v` 一次（錯了只算一次失敗，後面的密碼不會被當成 sudo 密碼），通過後才執行 `sudo bash …`。沒給 sudo 的密碼檔時照原本的方式在終端機輸入；這時 `--bind-pw-file` 仍先上傳到 `/tmp/onboard.*`，目標機器讀進 `/run` 後馬上刪掉。每一段開始前，會先刪掉同一個帳號在目標機器 `/tmp/onboard.*` 留下、超過 10 分鐘的密碼檔；`cleanup` 刪安裝帳號時，也一併刪掉它的 `/tmp/onboard.*`，正在執行的上線（systemd 的 `onboard-*`）用到的目錄除外，查不到 systemd 的狀態時全部不刪 |
+| `--login-pw-file`、`--admin-pw-file`、`--session-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。密碼不放到目標機器上：sudo 密碼、管理帳號密碼和 LDAP 查詢帳號密碼都經 ssh 的標準輸入交給 `sudo -S` 和目標機器上的 `onboard.sh`，只在執行期間放在 root 才能讀的 `/run`（tmpfs），LDAP 安裝步驟的暫存檔（`TMPDIR`）也在那裡，結束就刪。目標機器收不到分隔行時停下，不做任何步驟。這時沒有終端機可以輸入，所以那一段要做 `ldap` 時也要給 `--bind-pw-file`；有 `--login` 又要做 `admin` 時，`--login-pw-file` 和 `--admin-pw-file` 要一起給。sudo 密碼只交給 `sudo -S -v` 一次（錯了只算一次失敗，後面的密碼不會被當成 sudo 密碼），通過後才執行 `sudo bash …`。沒給 sudo 的密碼檔時照原本的方式在終端機輸入；這時 `--bind-pw-file` 仍先上傳到 `/tmp/onboard.*`，目標機器讀進 `/run` 後馬上刪掉。每一段開始前，會先刪掉同一個帳號在目標機器 `/tmp/onboard.*` 留下、超過 10 分鐘的密碼檔；`cleanup` 刪安裝帳號時，也一併刪掉它的 `/tmp/onboard.*`，正在執行的上線（systemd 的 `onboard-*`）用到的目錄除外，查不到 systemd 的狀態時全部不刪 |
 | `--remove-account <帳號>` | 在 `cleanup` 刪掉這個安裝帳號，流程見[移除舊的本機帳號](#移除舊的本機帳號)；`new-host.sh` 有 `--login` 時會自動帶 |
 | `--hostkey-fp SHA256:…` | 遠端模式第一次連線前比對主機金鑰指紋，規則同 `new-host.sh` |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |
@@ -483,8 +491,9 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `LDAP_CA` | LDAP CA 憑證(管理用電腦上的路徑)。有設時 `ldapca` 步驟把 CA 裝到目標機器並改成驗證 NAS 憑證,`ldap`、`verify` 也會帶入。見 [LDAP 憑證驗證](../ldap/README.md#ldap-憑證驗證自建-ca) |
 | `SUBNET` | 實驗室網段，管理帳號只接受這個網段的 SSH |
 | `ADMIN_USER`、`ADMIN_UID` | 本機管理帳號與 UID(5000 以上，沒給就用第一個沒被用的) |
-| `ADMIN_PUBKEY` | 管理員的公鑰檔(管理用電腦上的路徑) |
-| `SSH_IDENTITY` | 登入用的私鑰(可省略，用 ssh 設定) |
+| `ADMIN_PUBKEY` | 本機管理帳號的公鑰檔，可放多把，每行一把（管理用電腦上的路徑） |
+| `SESSION_USER` | 選填，個人 LDAP 管理帳號。格式同 `ADMIN_USER`，兩者不能相同 |
+| `SSH_IDENTITY` | 設定 `SESSION_USER` 時必填個人私鑰路徑，公鑰為 `<SSH_IDENTITY>.pub`。未設定時可省略，沿用 SSH 設定 |
 | `TIMEZONE` | 時區，預設 `Asia/Taipei` |
 | `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛;兩個都是 `none` 時不安裝，原本有設定就移除 |
 | `SKIP` | 所有機器都跳過的步驟 |
