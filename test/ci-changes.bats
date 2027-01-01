@@ -122,7 +122,6 @@ job() {
 changes|radius/client/build-kit.sh|steps.diff.outputs.radius-windows != 'false'
 onboard|onboard/test/run.sh|steps.diff.outputs.onboard != 'false'
 onboard|onboard/test/fleet-run.sh|steps.diff.outputs.onboard != 'false'
-onboard|onboard/test/run.sh|steps.diff.outputs.onboard != 'false' && matrix.ubuntu == '24.04'
 monitor|monitor/test/zabbix-alert.sh|steps.diff.outputs.monitor != 'false'
 services|radius/test/run.sh|${{ !cancelled() && steps.diff.outputs.radius != 'false' }}
 services|log-forwarder/test/run.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
@@ -130,7 +129,9 @@ services|log-forwarder/test/parallel-test.sh|${{ !cancelled() && steps.diff.outp
 services|log-forwarder/test/deploy-test.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
 services|dns/test/run.sh|${{ !cancelled() && steps.diff.outputs.dns != 'false' }}
 services|jump/test/run.sh|${{ !cancelled() && steps.diff.outputs.jump != 'false' }}
+services|jump/test/run.sh|${{ !cancelled() && github.event_name == 'merge_group' && steps.diff.outputs.jump != 'false' }}
 services|gateway/test/run.sh|${{ !cancelled() && steps.diff.outputs.gateway != 'false' }}
+services|gateway/test/run.sh|${{ !cancelled() && github.event_name == 'merge_group' && steps.diff.outputs.gateway != 'false' }}
 services|tools/test/run.sh|${{ !cancelled() && steps.diff.outputs.tools != 'false' }}
 services|welcome-mail/test/run.sh|${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
 services|syslog-watch/test/run.sh|${{ !cancelled() && steps.diff.outputs.syslog-watch != 'false' }}
@@ -167,4 +168,30 @@ rollup() {
     for name in syslog-watch login-watch; do
         grep -F -- "-path ./$name " /repo/test/run.sh
     done
+}
+
+@test "PR 只跑 Ubuntu 26.04，合併隊伍跑 26.04、24.04、22.04，不必等 changes" {
+    for name in harness onboard; do
+        job "$name" > job
+        grep -Fx "        ubuntu: \${{ fromJSON(github.event_name == 'merge_group' && '[\"26.04\",\"24.04\",\"22.04\"]' || '[\"26.04\"]') }}" job
+        grep -F '          UBUNTU: ${{ matrix.ubuntu }}' job
+    done
+}
+
+@test "jump、gateway 在合併隊伍多跑一次 24.04" {
+    job services > job
+    for name in jump gateway; do
+        grep -B3 -Fx "        run: bash $name/test/run.sh" job | grep -A3 "merge_group" | grep -Fx '          UBUNTU: "24.04"'
+    done
+}
+
+@test "測試映像檔與執行腳本預設都是 Ubuntu 26.04" {
+    local f
+    for f in test onboard/test jump/test gateway/test; do
+        grep -Fx 'ARG UBUNTU=26.04' "/repo/$f/Dockerfile"
+        grep -Fx 'UBUNTU="${UBUNTU:-26.04}"' "/repo/$f/run.sh"
+    done
+    grep -Fx 'UBUNTU="${UBUNTU:-26.04}"' /repo/onboard/test/fleet-run.sh
+    grep -Fx 'IMAGE="${TEST_IMAGE:-ubuntu:26.04}"' /repo/tools/test/run.sh
+    grep -Fx 'IMAGE="nas-setup-test:26.04"' /repo/radius/client/test/run-windows.sh
 }

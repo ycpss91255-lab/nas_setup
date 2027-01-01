@@ -733,7 +733,6 @@ bash onboard/publish-guides.sh --config ~/publish-guides.conf
 onboard/test/run.sh
 onboard/test/run.sh onboard/test/time-sync.bats
 UBUNTU=22.04 onboard/test/run.sh
-UBUNTU=26.04 SUDO_PKG=sudo-rs onboard/test/run.sh onboard/test/lab-admin-passwd.bats
 onboard/test/fleet-run.sh
 ```
 
