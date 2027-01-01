@@ -212,11 +212,14 @@ case "$*" in
 esac
 GETCFG
 chmod 755 "$work/getcfg"
+nas_root mkdir -p /etc/config
+nas_root touch /etc/config/radius_global.conf
 nas_root mv /usr/bin/getcfg /usr/bin/getcfg.original
 copy_in "$work/getcfg" "$FAKE_NAS" /usr/bin/getcfg
 unchanged "QTS 內建 RADIUS 開啟時停止" 1 deploy here --conf full -y
 mentions '內建|QTS'
 nas_root mv -f /usr/bin/getcfg.original /usr/bin/getcfg
+nas_root rm /etc/config/radius_global.conf
 managed="$(nas_docker run -d --name wifi-radius --label com.docker.compose.project.config_files=/data/application/wifi-radius/docker-compose.yml "$tools" sleep infinity)"
 unchanged "網頁管理時可以預覽" 0 deploy plan --conf full
 unchanged "網頁管理時仍執行檢查" 1 deploy check --conf full
@@ -245,6 +248,11 @@ set -eu
 d=/share/Container/wifi-radius
 h=/home/nas
 case " $* " in
+    " logs "*)
+        if [ -f "$h/rotated" ]; then
+            /opt/docker "$@" 2>&1 | sed '/Ready to process requests/d'
+            exit 0
+        fi ;;
     *" compose -p wifi-radius "*" up "*)
         if [ -f "$h/fault" ] && [ -f "$d/.deploy-pending" ]; then
             fault="$(cat "$h/fault")"
@@ -301,6 +309,17 @@ old="$(state)"
 run_case "原設定重跑" 0 deploy here --conf full -y
 check "容器 ID 與啟動時間不變" test "$old" = "$(state)"
 check "沿用 CA" nas cmp -s input/certs/ca.pem "$dir/certs/ca.pem"
+nas touch rotated
+unchanged "紀錄輪替後仍能檢查服務" 0 deploy check --conf full
+run_case "紀錄輪替後原設定重跑" 0 deploy here --conf full -y
+check "紀錄輪替後容器 ID 與啟動時間不變" test "$old" = "$(state)"
+nas rm rotated
+nas_root touch /etc/config/radius_global.conf
+unchanged "getcfg 讀取 QTS 設定失敗時檢查不通過" 1 deploy check --conf full
+mentions 'NG  QTS'
+unchanged "getcfg 讀取 QTS 設定失敗時停止" 1 deploy here --conf full -y
+mentions '無法確認 QTS'
+nas_root rm /etc/config/radius_global.conf
 nas mkdir "$lock"
 nas bash -c 'echo 1 > "$1/pid"' _ "$lock"
 for action in here remove; do
@@ -474,6 +493,7 @@ ssh_clean() {
     no_ca_key
 }
 before="$(temporaries)"
+nas mkdir -p "$dir/certs" "$dir/secrets"
 run_case "經 sshd 首次部署並自動產生憑證" 0 remote_deploy here --conf "$work/remote"
 check "管理端有 CA 私鑰" test -s "$work/input/certs/ca.key"
 ssh_clean
@@ -546,15 +566,27 @@ cat "$work/generated" >> "$work/patterns"
 check "首次產生的密碼未印出" clean_output "$work/output"
 check "自動產生 24 位元組的 RADIUS 密碼" test "$(base64 -d < "$work/generated" | wc -c)" -eq 24
 check "預設名單只有表頭" test "$(nas cat "$dir/wifi-macs.csv")" = 'MAC,名稱,使用者,類別'
+nas cp -a "$dir/.deploy-old" saved.snapshot
 run_case "首次失敗後重跑" 0 deploy here --conf defaults -y
 nas cat "$dir/secrets/radius_secret" > "$work/retry"
 check "重跑保留已產生的密碼" cmp -s "$work/generated" "$work/retry"
 run_case "移除自動產生密碼的服務" 0 deploy remove -y
 nas_root mv "$dir" /data/generated
-run_case "未提供 RADIUS 密碼時首次部署" 0 deploy here --conf defaults -y
+nas mkdir -p "$dir/certs" "$dir/secrets"
+run_case "首次建好資料夾尚無 pending 時省略密碼重跑" 0 deploy here --conf defaults -y
 nas cat "$dir/secrets/radius_secret" >> "$work/patterns"
 check "新密碼未印出" clean_output "$work/output"
 mentions 'secrets/radius_secret'
 mentions '路由器'
+run_case "移除服務以重現首次部署中斷" 0 deploy remove -y
+nas rm "$dir/secrets/radius_secret"
+unchanged "曾部署且沒有 pending 時拒絕產生新密碼" 2 deploy here --conf defaults -y
+nas cp -a saved.snapshot "$dir/.deploy-old"
+nas touch "$dir/.deploy-pending"
+check "快照記錄尚未寫入密碼" nas grep -Fxq 'secrets/radius_secret site missing' "$dir/.deploy-old/files"
+run_case "已有 pending 但尚未寫入密碼時省略密碼重跑" 0 deploy here --conf defaults -y
+check "重跑已產生密碼" nas test -s "$dir/secrets/radius_secret"
+nas cat "$dir/secrets/radius_secret" >> "$work/patterns"
+check "重跑產生的密碼未印出" clean_output "$work/output"
 no_ca_key
 exit "$FAILED"
