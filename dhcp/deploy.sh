@@ -197,14 +197,9 @@ preflight() {
             other=found
             echo "需要確認其他 DHCP 伺服器的回應"
             printf '%s\n' "$servers"
-        elif [ "$probe" = "$addr" ]; then
-            echo "ok 探測只收到本機 DHCP 回應"
-            other=none
-        elif [[ -z "$probe" && "$status" != enable ]]; then
-            echo "ok 探測沒有收到任何 DHCP 回應"
-            other=none
         else
-            echo "未收到可辨識的 DHCP 回應，需要人工確認"
+            echo "ok 探測沒有收到其他 DHCP 回應"
+            other=none
         fi
     else
         echo "無法探測其他 DHCP 伺服器，需要人工確認"
@@ -599,15 +594,15 @@ finish() {
 sid="" pending=no other=none
 trap finish EXIT
 trap 'exit 1' INT HUP TERM
-raw=$(read_nm) || fail "讀不到 nm_dhcpd.conf"
-old=$(printf '%s' "${raw%.}" | section | normalize) || fail "介面設定重複或格式不明"
-status=$(field dhcp_status "$old")
 precheck=0
 if [ "$mode" != remove ] && ! preflight; then
     echo "NG 請確認介面、固定 IP、網段及其他 DHCP 伺服器" >&2
     [ "$mode" = check ] || exit 1
     precheck=1
 fi
+raw=$(read_nm) || fail "讀不到 nm_dhcpd.conf"
+old=$(printf '%s' "${raw%.}" | section | normalize) || fail "介面設定重複或格式不明"
+status=$(field dhcp_status "$old")
 want=$(desired)
 if [ "$mode" = check ]; then
     verify "$want"
