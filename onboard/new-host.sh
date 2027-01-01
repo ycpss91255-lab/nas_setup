@@ -627,7 +627,8 @@ check_login() {
     ))" || rc=$?
     case "$rc" in
         0) return 0 ;;
-        255) if [[ $msg != *"Permission denied"* ]]; then warn "$n 連不上"; return 69; fi ;;
+        255) if [[ $msg != *"Permission denied"* ]]; then warn "$n 連不上"; return 69; fi
+             if ! use_login || [ "$LOGIN" = "$ADMIN" ]; then warn "$n 不接受 $user 的金鑰"; return 1; fi ;;
         1|77) ;;
         *) warn "$n 登入檢查失敗（結束碼 $rc）"; return 1 ;;
     esac
@@ -715,14 +716,17 @@ if (( ${#active[@]} )) && in_range add-host; then
     [ "$rc" -eq 0 ] || stop_batch add-host nfs "add-host 失敗(結束碼 $rc),看上面的訊息"
 fi
 
+named=()
 for n in "${active[@]}"; do
-    if [ "$FROM" = zabbix ]; then RIP[$n]="-"; continue; fi
+    if [ "$FROM" = zabbix ]; then RIP[$n]="-"; named+=("$n"); continue; fi
     RIP[$n]="$(reserved_ip "$n")"
-    if [ -z "${RIP[$n]}" ]; then
-        stop_batch add-host nfs "查不到 $n 的保留 IP(NAS DNS 要剛好有一個 IP);add-host 做完了嗎?"
-        break
-    fi
+    if [ -n "${RIP[$n]}" ]; then named+=("$n"); continue; fi
+    msg="查不到 $n 的保留 IP(NAS DNS 要剛好有一個 IP);add-host 做完了嗎?"
+    (( MULTI )) || stop_at add-host "$msg"
+    echo "錯誤:$msg" >&2
+    STATUS[$n]="查不到保留 IP"; RETRY[$n]="${ALL[FI]}"
 done
+active=("${named[@]}")
 
 if (( ${#active[@]} )) && in_range nfs; then
     if [ -z "$SHARES" ]; then
@@ -828,6 +832,10 @@ run_hosts() {
             fi
             continue
         fi
+        if [[ $REBOOT_MODE == auto && $worker == host_second && ${MH_STATE[$n]} == fail && ${MH_RC[$n]} == 4 ]]; then
+            classify "$n" 4
+            continue
+        fi
         step="$start"
         if [[ ${MH_STATE[$n]} != skipped ]]; then
             last="$(tail -c "+$((offset[$n]+1))" -- "$MH_LOG_DIR/$n.log" | sed -nE 's/.*【[0-9]+\/[0-9]+】[[:space:]]*([^:]+):.*/\1/p' | tail -1)" || last=""
@@ -854,9 +862,9 @@ elif (( ${#active[@]} )); then
         if (( interrupted )); then
             for n in "${active[@]}"; do STATUS[$n]=未執行; RETRY[$n]=reboot; done
         else
-            mode=--first-alone
-            [ "$REBOOT_MODE" != auto ] || mode=--disruptive
-            run_hosts reboot host_second "$mode" --ok-codes 0,2,4
+            mode=(--first-alone --ok-codes "0,2,4")
+            [ "$REBOOT_MODE" != auto ] || mode=(--disruptive --ok-codes "0,2")
+            run_hosts reboot host_second "${mode[@]}"
         fi
     fi
 fi
