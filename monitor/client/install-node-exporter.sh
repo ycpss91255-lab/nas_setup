@@ -202,9 +202,9 @@ precheck() {
     else
         get_pw "$i" || { REASON="沒有密碼"; return 1; }
         if [ -n "${MH_OUT:-}" ]; then
-            r_ssh_in "$i" "sudo -S -p '' docker --version" < "${WORK}/pw.$i" >/dev/null 2>&1 \
+            r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1 \
                 || { REASON="$bad"; return 1; }
-            bad="docker 服務沒有回應"
+            bad="docker 服務沒有回應,或 sudo 不允許執行 docker"
         fi
         r_ssh_in "$i" "sudo -S -p '' docker info" < "${WORK}/pw.$i" >/dev/null 2>&1 \
             || { REASON="$bad"; return 1; }

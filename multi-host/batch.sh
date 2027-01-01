@@ -77,6 +77,7 @@ batch_round() {
         B_RC[i]="${MH_RC[$name]}"
         source "$(mh_out "$name")"
         case "${B_RC[$i]}" in 0|2|3) continue ;; esac
+        [ -z "${B_REASON[$i]}" ] || echo "${B_REASON[$i]}" >> "$MH_LOG_DIR/$name.log"
         [ -s "$WORK/err.$i" ] || continue
         cat "$WORK/err.$i" >> "$MH_LOG_DIR/$name.log"
         [ -n "${B_REASON[$i]}" ] || B_REASON[i]="$(tail -n1 "$WORK/err.$i")"

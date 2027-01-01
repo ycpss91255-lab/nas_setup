@@ -70,8 +70,10 @@ remove_many() {
             T_SUDO[i]=none; return 0
         fi
         get_pw "$i" || { REASON="沒有密碼"; return 1; }
-        r_ssh_in "$i" "sudo -S -p '' true" < "${WORK}/pw.$i" >/dev/null 2>&1 \
+        r_ssh_in "$i" "sudo -S -p '' -v" < "${WORK}/pw.$i" >/dev/null 2>&1 \
             || { REASON="${T_SHOW[$i]%@*} 不能 sudo"; return 1; }
+        r_ssh_in "$i" "sudo -S -p '' docker info" < "${WORK}/pw.$i" >/dev/null 2>&1 \
+            || { REASON="docker 服務沒有回應,或 sudo 不允許執行 docker"; return 1; }
         T_SUDO[i]=pw
     }
     run_on() { batch_script "$1" nas-node-exporter-rm; }
