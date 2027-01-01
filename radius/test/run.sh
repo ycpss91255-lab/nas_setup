@@ -256,4 +256,5 @@ printf 'MAC,名稱,使用者,類別\nDEFAULT,x,,\n' > "$WORK/conf/wifi-macs.csv"
 up --force-recreate radius
 sleep 3
 check "白名單格式錯誤時容器停下並說明" yes "$(grep -q '第 2 行' <<<"$(docker logs "$(dc ps -aq radius)" 2>&1)" && echo yes || echo no)"
+bash deploy.sh "$COMPOSE_PROJECT_NAME-tools" || FAILED=1
 exit "$FAILED"

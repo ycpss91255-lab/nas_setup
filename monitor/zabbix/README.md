@@ -8,6 +8,7 @@
 
 - [架構](#架構)
 - [誰能看](#誰能看)
+- [一鍵部署](#一鍵部署)
 - [部署](#部署)
 - [登入](#登入)
 - [加減機器、改權限](#加減機器改權限)
@@ -71,6 +72,69 @@
   - 不能建立 / 管理 API token、不能執行 script、不能「立即執行」、不能改地圖、不能確認 / 關閉 / 抑制問題或改嚴重性。
   - 可以建立、編輯自己的儀表板(例如複製「Nodes overview」後自訂排序或欄位)。共用的「Nodes overview」是公開唯讀(擁有者是 Admin、不分享編輯權給任何人),一般使用者不能改。自己的儀表板裡看到的資料一樣只限自己 host group 的機器。
 
+## 一鍵部署
+
+先在 NAS 網頁建立 `Container` 和 `monitor-data` 共用資料夾，安裝 Container Station。部署帳號要屬於 administrators（群組 0），能寫入兩個共用資料夾並執行 Docker 和 Compose v2。從管理電腦部署還需要 Docker、可免互動登入的 SSH 金鑰，並先確認主機金鑰。腳本會檢查同名容器及 `zabbix` 專案的所有容器，包含已停止的容器。網頁管理的專案只能預覽與檢查。
+
+在 repo 根目錄複製設定範例，依[誰能看](#誰能看)、[部署](#部署)第 4 步及[告警設定](#告警與服務檢查zabbix-alert)編輯私有檔。
+
+```bash
+cp monitor/zabbix/deploy.conf.example monitor/zabbix/deploy.conf
+cp monitor/zabbix/access.example monitor/zabbix/access
+cp monitor/zabbix/nodes.yml.example monitor/zabbix/nodes.yml
+cp monitor/zabbix/alert.env.example monitor/zabbix/alert.env
+```
+
+`deploy.conf` 每行寫 `KEY=VALUE`，不用引號。填入憑證涵蓋的 `LDAP_HOST`、`LDAP_BASE_DN`、查詢帳號 `LDAP_BIND_USER` 和 LDAPS 埠 `LDAP_PORT`（預設 636）。需要指定 DNS 時填 `DNS_SERVER`，只套用到 server 和 web。檔案路徑從執行指令那台電腦的目前目錄算起。
+
+- `LDAP_CA_FILE` 指向 LDAP CA 憑證。`ACCESS_FILE`、`NODES_FILE`、`ALERT_ENV_FILE` 分別指向上述三個私有檔。請填好 `SYSLOG_HOST` 才會建立檢查需要的告警媒體和動作。
+- `LDAP_BIND_PW_FILE` 和選填的 `ADMIN_PW_FILE` 各放一行密碼，權限必須是 600 或 400。有終端機時可留空 `LDAP_BIND_PW_FILE`，執行時會隱藏輸入。Admin 密碼至少 16 字元，不能含 `admin` 或 `zabbix`（不分大小寫）。首次安裝自動產生資料庫密碼，未指定 Admin 密碼也會產生一組。
+
+```bash
+bash monitor/zabbix/deploy.sh plan --nas nas@192.0.2.2 --conf monitor/zabbix/deploy.conf
+bash monitor/zabbix/deploy.sh here --nas nas@192.0.2.2 --conf monitor/zabbix/deploy.conf
+bash monitor/zabbix/deploy.sh check --nas nas@192.0.2.2 --conf monitor/zabbix/deploy.conf
+```
+
+- `plan` 只列出差異。`here` 預檢後用 `tools/stage-image.sh` 搬運固定版本的映像檔，經 SSH 傳送檔案並在 NAS 執行。直接在 NAS 的 repo 執行時省略 `--nas`，缺映像檔會依 digest 拉取。
+- 腳本在 `/share/Container/monitor/zabbix` 維護程式及 `compose.site.yaml`，使用專案 `zabbix` 和網路 `zabbix_default`。先啟動 db、server、web、agent，等 API 就緒，再執行 setup，最後啟動 provision 和執行 alert。首次更換 Admin 密碼要多等約 35 秒。
+- 已有的 `access`、`nodes.yml`、`alert.env`、`ldap-ca.pem` 預設保留。要套用新內容，在預覽和部署都加 `--replace`。替換前會在同目錄留下權限 600 的 `檔名.bak-時間-亂碼`。只改前三個檔案時只重跑 setup 和 alert。已有的密碼一律保留。
+- `check` 可單獨執行。加上 `--conf` 會比對站點設定與指定的 CA。檢查包含容器、映像檔、權限、Admin 登入、主機清單、最近 5 分鐘的資料、告警和 LDAP 設定。首次部署請等至少一台主機有資料再檢查。LDAP 帳號登入另行確認。檢查有 `NG` 回傳 1，參數或設定錯誤回傳 2。
+
+**還原與移除**
+
+更新 db 或 server 映像檔前，腳本會在 `/share/monitor-data/zabbix/dump` 留下 PostgreSQL 自訂格式備份（目錄 700、檔案 600）。請預留至少兩倍資料庫大小的空間。更新失敗時會停掉新版、放回舊檔，將備份還原到另一個資料庫，成功後才切換並啟動舊版。首次部署失敗會停止本次服務並保留檔案。
+
+移除後重新部署，或已有資料但缺少 db 或 server 容器時，腳本會先單獨啟動 db，備份完成才啟動其他服務。若部署失敗且資料庫已還原，腳本會移除容器並保留備份，用原本版本的 repo 重跑即可。
+
+中斷後先等 NAS 端結束，再用原指令重跑 `here`。有 `.deploy-pending` 時會沿用 `.deploy-old` 快照並重建容器。若尚未寫入 `.deploy-old/started`，會重新備份，保留中斷期間的寫入。寫入後則沿用新版啟動前的備份。切換回舊資料庫前會把目前資料庫另存為檔名含 `before-restore` 的備份並印出路徑。這份備份失敗時會保留目前資料庫和中斷標記。還原失敗時請保留快照、標記和資料庫備份。
+
+從備份取回站點檔與密碼時，用 `--from` 指向含 `secrets/` 的資料夾，仍用 `--conf` 提供 LDAP 和 DNS 設定。腳本會重設目的地權限。PostgreSQL 資料需另行還原到 `/share/monitor-data/zabbix/postgres`。該目錄非空或無法讀取時，NAS 或備份必須有原本的 `secrets/db_password` 和 `secrets/admin_password`。缺少後者也可用 `ADMIN_PW_FILE` 提供原密碼，否則部署會停止。
+
+```bash
+bash monitor/zabbix/deploy.sh here --nas nas@192.0.2.2 --conf monitor/zabbix/deploy.conf --from ./backup/monitor/zabbix --replace
+```
+
+移除前請先移除 `zabbix-https`。以下指令移除專案容器和網路，保留資料庫、備份、密碼、憑證與設定。非互動執行要加 `-y`。
+
+```bash
+bash monitor/zabbix/deploy.sh remove --nas nas@192.0.2.2 -y
+```
+
+### 在現行服務旁邊測試
+
+先複製一份測試用的 `deploy.conf`，把 `ALERT_ENV_FILE` 指向獨立的 `alert.env`。**測試實例的 `SYSLOG_HOST` 要填確認收不到訊息的位址**（例如未使用的 `192.0.2.254`），避免觸發正式告警寄信。若沿用舊測試實例，請先確認 NAS 上保留的 `alert.env` 也已修改。
+
+每次都要一起指定 `--instance NAME --port N`。名稱限 1 到 20 個小寫英文字母、數字或連字號，開頭不可為連字號。埠號選 1024 到 65535 之間的空閒埠。以下範例在 NAS 上執行，網頁只綁定 `127.0.0.1:18081`。等主機有資料後再執行 `check`。
+
+```bash
+bash monitor/zabbix/deploy.sh here --conf ./test/deploy.conf --instance test-1 --port 18081
+bash monitor/zabbix/deploy.sh check --conf ./test/deploy.conf --instance test-1 --port 18081
+bash monitor/zabbix/deploy.sh remove --instance test-1 --port 18081 -y
+```
+
+每個服務最多使用 1 顆 CPU 和 1 GiB 記憶體。`remove` 只移除 `zabbix-test-1` 的容器和網路，保留 `/share/Container/monitor/zabbix-test-1` 的設定與密碼，以及 `/share/monitor-data/zabbix-test-1` 的資料與備份。
+
 ## 部署
 
 1. **資料夾**:在 NAS 建立(File Station 或 SSH):
@@ -81,7 +145,7 @@
    - `monitor-data/zabbix`(資料庫)。
    - `Container/monitor/zabbix`(設定)、裡面的 `secrets/`、`secrets/provision/`。
 2. **上傳**。先準備實驗室 LDAP CA(`ldap/make-ldap-ca.sh` 產生的 `ca.pem`,不是 Wi-Fi 的 CA),見 [LDAP 憑證驗證](../../ldap/README.md#ldap-憑證驗證自建-ca)。
-   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py` 放進 `Container/monitor/zabbix/`,再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`(權限 0644)。
+   - **第一次安裝**把這個資料夾的 `ldap.conf`、`zabbix-setup.py`、`zabbix-provision.py`、`zabbix-alert.py` 和 `alertscripts/`（裡面的 `zabbix-syslog.sh` 權限 755）放進 `Container/monitor/zabbix/`，依 `alert.env.example` 建立 `alert.env`（權限 640、群組 0），再把 CA 上傳成同一個資料夾裡的 `ldap-ca.pem`（權限 644）。
    - **已經在跑的 Zabbix 改成驗證**請照以下順序操作。
 
      1. 確認內建 Admin 能用本機密碼登入。

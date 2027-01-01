@@ -100,6 +100,8 @@ jobs:
         uses: ./.github/actions/classic-store
       - if: steps.diff.outputs.monitor != 'false'
         run: bash monitor/test/zabbix-alert.sh
+      - if: steps.diff.outputs.monitor != 'false'
+        run: bash monitor/test/zabbix-deploy.sh
 
   services:
     runs-on: ubuntu-latest

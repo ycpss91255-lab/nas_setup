@@ -124,6 +124,7 @@ onboard|onboard/test/run.sh|steps.diff.outputs.onboard != 'false'
 onboard|onboard/test/fleet-run.sh|steps.diff.outputs.onboard != 'false'
 onboard|onboard/test/run.sh|steps.diff.outputs.onboard != 'false' && matrix.ubuntu == '24.04'
 monitor|monitor/test/zabbix-alert.sh|steps.diff.outputs.monitor != 'false'
+monitor|monitor/test/zabbix-deploy.sh|steps.diff.outputs.monitor != 'false'
 services|radius/test/run.sh|${{ !cancelled() && steps.diff.outputs.radius != 'false' }}
 services|log-forwarder/test/run.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
 services|log-forwarder/test/parallel-test.sh|${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
