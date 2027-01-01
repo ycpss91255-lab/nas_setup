@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      ubuntu: ${{ steps.diff.outputs.ubuntu }}
       onboard: ${{ steps.diff.outputs.onboard }}
       jump: ${{ steps.diff.outputs.jump }}
       gateway: ${{ steps.diff.outputs.gateway }}
@@ -39,6 +40,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = merge_group ]; then base="$GROUP_BASE"; else base="$(git rev-parse HEAD^1)"; fi
+          if [ "$EVENT" = merge_group ]; then ubuntu='["26.04","24.04","22.04"]'; else ubuntu='["26.04"]'; fi
+          echo "ubuntu=$ubuntu" >> "$GITHUB_OUTPUT"
+          echo "ubuntu=$ubuntu"
           changed="$(git diff --name-only "$base" HEAD)"
           mapfile -t files <<<"$changed"
           printf '  %s\n' "${files[@]}"
@@ -74,12 +78,13 @@ jobs:
           flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py
 
   harness:
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ["24.04", "22.04"]
+        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -87,7 +92,7 @@ jobs:
       - env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash test/run.sh
-      - if: matrix.ubuntu == '24.04'
+      - if: matrix.ubuntu == '26.04'
         env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" "nas-setup-test:$UBUNTU" bats radius/client/test/publish.bats
@@ -100,7 +105,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ["24.04", "22.04"]
+        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -111,11 +116,6 @@ jobs:
       - env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/fleet-run.sh
-      - if: matrix.ubuntu == '24.04'
-        env:
-          UBUNTU: "26.04"
-          SUDO_PKG: sudo-rs
-        run: bash onboard/test/run.sh onboard/test/lab-admin-passwd.bats
 
   jump:
     needs: changes
@@ -125,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ubuntu: ["24.04"]
+        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -139,11 +139,17 @@ jobs:
     if: needs.changes.outputs.gateway == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ${{ fromJSON(needs.changes.outputs.ubuntu) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: bash gateway/test/run.sh
+      - env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: bash gateway/test/run.sh
 
   tools:
     needs: changes

@@ -288,7 +288,7 @@ sudo bash jump/mdns-lab.sh remove --config jump/split-routing.conf
 ```bash
 jump/test/run.sh                               # 全部
 jump/test/run.sh jump/test/forward.bats        # 單一檔案
-UBUNTU=26.04 jump/test/run.sh                  # 換 Ubuntu 版本
+UBUNTU=24.04 jump/test/run.sh                  # 換 Ubuntu 版本
 ```
 
 - 每次用唯一名稱的映像檔、`--internal` 自建網路與容器,結束時刪除,可以平行執行。
