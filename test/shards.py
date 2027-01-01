@@ -1,6 +1,7 @@
 import collections
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -14,7 +15,7 @@ DEFAULT_SECONDS = 2
 
 def listed():
     out = subprocess.run(["bash", TEST / "run.sh", "--list"], check=True, capture_output=True, text=True)
-    return out.stdout.split()
+    return out.stdout.splitlines()
 
 
 def plan(host, versions):
@@ -44,11 +45,13 @@ def plan(host, versions):
 
 
 def check(matrix, versions):
-    expected = collections.Counter((v, f) for v in versions for f in listed())
+    files = listed()
+    expected = collections.Counter((v, f) for v in versions for f in files)
     actual = collections.Counter((e["ubuntu"], f) for e in matrix["include"] for f in e["files"].split())
     problems = [f"沒有分到:{v} {f}" for v, f in expected - actual]
     problems += [f"重複或多出來:{v} {f}" for v, f in actual - expected]
     problems += [f"沒有測試檔的一份:{e['ubuntu']} {e['shard']}" for e in matrix["include"] if not e["files"].split()]
+    problems += [f"檔名有 shell 特殊字元或空白:{f}" for f in files if not re.fullmatch(r"[A-Za-z0-9_./-]+", f)]
     if not expected:
         problems.append("沒有找到任何測試檔")
     for problem in problems:
