@@ -646,6 +646,18 @@ stage_monitor() {
     grep 'install-sssd-ldap.sh' <<< "$output" | grep -Eq -- '--sudo-groups group-admins( |$)'
 }
 
+@test "onboard:範例設定的 rpi 類別和叢集節點做一樣的步驟，改成純 server" {
+    run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class rpi --name node-01 --dry-run
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--allow-groups group-admins,group-users '
+    grep 'install-sssd-ldap.sh' <<< "$output" | grep -Eq -- '--sudo-groups group-admins( |$)'
+    [[ "$output" == *"install-rootless-docker.sh here"*"server-mode.sh here"*"install-node-exporter.sh"* ]]
+    [[ "$output" != *"install-gpu-exporter.sh"* ]]
+    grep -q '^AUTO_CLASS_RPI=rpi$' /repo/onboard/onboard.conf.example
+    grep -q '^| `rpi` |' /repo/onboard/README.md
+}
+
 @test "onboard:範例設定的 jump 類別不裝監控,驗證不查 9100" {
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jump --name node-01 --dry-run
     echo "$output"

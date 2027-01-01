@@ -1271,7 +1271,8 @@ case "${!#}" in
         [ ! -f "$T/fail" ] || exit 255
         if [ -f "$T/noise" ]; then echo noise; exit 0; fi
         cmd="${!#}"
-        sh -c "${cmd//\/sys\/bus\/pci\/devices/$T/pci}" ;;
+        cmd="${cmd//\/sys\/bus\/pci\/devices/$T/pci}"
+        sh -c "${cmd//\/proc\/device-tree\/model/$T/model}" ;;
     *) exec "$T/bin/original" "$@" ;;
 esac'
     auto=(--class auto --login installer --yes box-01 02:00:00:00:00:01)
@@ -1309,6 +1310,39 @@ esac'
     run nh "${auto[@]}"
     [ "$status" -eq 0 ]
     [[ "$output" == *"類別用 bare"* ]]
+}
+
+@test "new-host:auto 偵測到 Raspberry Pi 時用 AUTO_CLASS_RPI，沒有 PCI 裝置也可以" {
+    auto_setup
+    printf 'AUTO_CLASS_RPI=gpu\nAUTO_CLASS_NVIDIA=bare\n' >> "$T/onboard.conf"
+    printf 'Raspberry Pi 5 Model B Rev 1.0\0' > "$T/model"
+    rm -r "$T/pci"
+    run nh "${auto[@]}"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"偵測到 Raspberry Pi"*"類別用 gpu"* && "$(steps)" == *"--class gpu"* ]]
+}
+
+@test "new-host:auto 沒設 AUTO_CLASS_RPI 時 Raspberry Pi 用其他類別，別的機型不受影響" {
+    auto_setup
+    printf 'Raspberry Pi 5 Model B Rev 1.0\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 bare"* ]]
+    echo AUTO_CLASS_RPI=bare >> "$T/onboard.conf"
+    printf 'NVIDIA Jetson AGX Orin Developer Kit\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 gpu"* ]]
+}
+
+@test "new-host:auto 的 AUTO_CLASS_RPI 無效時不登入" {
+    auto_setup
+    echo AUTO_CLASS_RPI=missing >> "$T/onboard.conf"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *AUTO_CLASS_RPI* ]]
+    [ ! -e "$T/log/probes" ]
 }
 
 @test "new-host:auto 登入失敗或輸出異常時停止" {
