@@ -27,6 +27,7 @@
   - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
   - [測試](#測試)
 - [主機降噪](#主機降噪)
+- [記錄被拒絕的 SSH 公鑰](#記錄被拒絕的-ssh-公鑰)
 
 ## 一個指令上線
 
@@ -312,7 +313,7 @@ sudo visudo -c
 bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 ```
 
-`new-host.sh` 先做 `add-host` 和 `nfs`，再按下表執行。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
+`new-host.sh` 先做 `add-host` 和 `nfs`，再按下表執行。所有類別都在 `noise` 後執行 `sshdlog`，接著才是適用的 `mdns` 步驟。指定 `--merge-to-ldap` 時順序改為 `ldapca`、`ldap`、`uid`，重跑也要帶相同名單。
 
 | 步驟 | 做什麼 | 腳本 |
 |---|---|---|
@@ -333,6 +334,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
+| `sshdlog` | [記錄被拒絕的 SSH 公鑰](#記錄被拒絕的-ssh-公鑰) | [`sshd-log.sh`](sshd-log.sh) |
 | `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
@@ -701,3 +703,17 @@ systemctl enable --now systemd-networkd.socket systemd-networkd.service systemd-
 若 `check` 列出 `systemd-networkd-varlink.socket` 或 `systemd-networkd-resolve-hook.socket`，`noise` 也會停止、停用並遮罩它們。還原時將本次新增遮罩的 socket 名稱加到 `systemctl unmask`，只將原本已啟用的加到 `systemctl enable`。原本未執行的單元請分開啟用並省略 `--now`。
 
 要還原輪替設定，將腳本列出的備份檔用 `mv` 放回 `/etc/logrotate.d/cloud-init`。若新版設定仍在，可能再次出現重複規則，請重跑上述 logrotate 檢查。
+
+## 記錄被拒絕的 SSH 公鑰
+
+`sshdlog` 在 `/etc/ssh/sshd_config.d/10-sshd-log.conf` 設定 `LogLevel VERBOSE`，讓管理者能從 `Failed publickey` 的指紋查出哪把公鑰被拒絕。sshd 先讀到的設定優先，若有其他檔案先設定記錄等級，腳本會指出位置並還原本次修改。設定通過檢查後只重新載入 sshd，現有 SSH 連線不會中斷。已啟用 `host-audit` 時，`sshd_config.d` 的異動會觸發一封重要設定變更信。
+
+在目標主機上用 `here` 套用、`check` 唯讀檢查、`remove` 移除兩個設定檔。若 `sshd -T` 需要 root 權限，請在檢查指令前加上 `sudo`。
+
+```bash
+sudo bash onboard/sshd-log.sh here
+bash onboard/sshd-log.sh check
+sudo bash onboard/sshd-log.sh remove
+```
+
+每次 SSH 連線會在 journal 多出數行連線、驗證與工作階段紀錄，增加量取決於連線次數、嘗試的金鑰數和開啟的工作階段數。若有 rsyslog，腳本會先安裝過濾規則並在規則變更時重啟 rsyslog。例行的 info 和 debug 訊息經過濾後不寫入本機日誌檔，也不送往 NAS。登入成功、失敗與斷線紀錄仍保留，每次被拒絕的公鑰嘗試也會增加紀錄。沒有 rsyslog 時只調整 sshd。
