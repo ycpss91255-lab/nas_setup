@@ -657,3 +657,18 @@ failed_result() {
     grep -qx 'snap refresh' "$T/log/calls"
     [ "$(cat "$HU_ROOT/holds")" = docker-ce ]
 }
+
+@test "核心已固定時以固定的版本判斷下次開機，預覽提醒更新後要取消固定" {
+    gpu
+    touch "$HU_ROOT/boot/vmlinuz-$next"
+    mkdir -p "$HU_ROOT/etc/default/grub.d"
+    echo "GRUB_DEFAULT=\"gnulinux-advanced-uuid>gnulinux-$old-advanced-uuid\"" > "$HU_ROOT/etc/default/grub.d/zz-lab-kernel-pin.cfg"
+    run s check
+    [ "$status" -eq 0 ]
+    run s collect
+    grep -Fx "HU:kernel_next=$old" <<< "$output"
+    grep -Fx "HU:gpu_next=580.1" <<< "$output"
+    run s preview
+    [[ "$output" != *更新前不可重開機* ]]
+    [[ "$output" == *kernel-pin.sh\ remove* ]]
+}
