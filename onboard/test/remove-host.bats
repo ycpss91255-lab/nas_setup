@@ -156,7 +156,7 @@ teardown() {
         rmdir -- "$home_dir"
     fi
     if [[ -e $T/socket-created ]]; then rm -f /var/run/docker.sock; fi
-    if [[ -e $T/device-created ]]; then rm -rf /usr/local/bin/lab-device /etc/lab-device; fi
+    if [[ -e $T/device-created ]]; then rm -rf /usr/local/bin/lab-device /etc/lab-device /var/lib/lab-device "${device_files[@]}"; fi
     common_teardown
 }
 
@@ -282,6 +282,8 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     cmp "$T/expected" "$T/log/modules"
 }
 
+device_files=(/etc/lab-device/config /etc/lab-device/devices.csv /var/lib/lab-device/state.json /etc/udev/rules.d/71-lab-device.rules
+    /etc/systemd/system/lab-device-sync.service /etc/systemd/system/lab-device-sync.timer)
 device_module() {
     touch "$T/device-created"
     printf '#!/bin/bash\necho "lab-device $*" >> %q\nexit "$(cat %q 2>/dev/null || echo 0)"\n' "$T/log/modules" "$T/device-rc" > /usr/local/bin/lab-device
@@ -311,13 +313,16 @@ device_module() {
 
 @test "here 外接設備授權只剩設定沒有程式時停止" {
     touch "$T/device-created"
-    mkdir -p /etc/lab-device
-    touch /etc/lab-device/config
-    run "${here[@]}"
-    echo "$output"
-    [ "$status" -eq 1 ]
-    [[ $output == *"/usr/local/bin/lab-device"* ]]
-    [[ $(cat "$T/log/modules") != *install-docker-access* ]]
+    for f in "${device_files[@]}"; do
+        mkdir -p "$(dirname "$f")"
+        touch "$f"
+        run "${here[@]}"
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ $output == *"$f"*device-access.sh* ]]
+        [[ $(cat "$T/log/modules") != *install-docker-access* ]]
+        rm "$f"
+    done
 }
 
 @test "here 沒有外接設備授權就略過，移除結果提示管理端的設備對應表" {
@@ -325,7 +330,7 @@ device_module() {
     [ "$status" -eq 0 ]
     [[ $output == *已經沒有外接設備授權* ]]
     run "${cmd[@]}"
-    [[ ${output##*保留不還原} == *設備對應表*node-05*devices/deploy.sh* ]]
+    [[ ${output##*保留不還原} == *設備對應表*手動*node-05*"不要用 deploy.sh remove"* ]]
 }
 
 @test "here 模組失敗就印出名稱，不執行後續模組" {
