@@ -991,7 +991,7 @@ old_name_config() {
 
 @test "user-ssh-key:完整名稱改過後 remove 沿用舊區塊的金鑰並清掉舊區塊" {
     old_name_config
-    run invoke remove
+    run interactive remove --user "$NAME" <<< y
     [ "$status" -eq 0 ]
     run grep -F .old.example.org "$LAB"
     [ "$status" -eq 1 ]
