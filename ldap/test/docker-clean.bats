@@ -14,7 +14,7 @@ setup() {
     export LANG=zh_TW.UTF-8
     getent group docker >/dev/null || groupadd docker
     for u in dcu1:4101 dcu2:4102; do
-        id "${u%:*}" >/dev/null 2>&1 || useradd -M -u "${u#*:}" -s /bin/bash "${u%:*}"
+        useradd -M -u "${u#*:}" -s /bin/bash "${u%:*}"
     done
     mkdir -p "$T/contrib"
     printf '#!/bin/sh\n' > "$T/contrib/dockerd-rootless.sh"; chmod 755 "$T/contrib/dockerd-rootless.sh"
@@ -31,6 +31,7 @@ teardown() {
     setup_ok || return 0
     rm -rf /run/user/4101 /run/rootless-docker /etc/rootless-docker /var/lib/rootless-docker
     rm -rf /home/dcu1 /home/dcu2
+    userdel dcu1; userdel dcu2
     rm -f "$UNIT" /etc/systemd/system/lab-rootless-linger.service "$SELFDST" "$CLEAN" /usr/local/bin/docker /usr/bin/docker /run/docker.sock
     rm -f /etc/profile.d/rootless-docker.sh /etc/systemd/system/user@.service.d/rootless-docker-*.conf
     rmdir /etc/systemd/system/user@.service.d 2>/dev/null || true
