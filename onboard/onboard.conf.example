@@ -18,6 +18,7 @@ LDAP_CHECK_USER=
 NAS_NFS_ADMIN=nasadmin
 WIFI_GROUP=lab-wifi
 EVERYONE_GROUP=Domain Users
+NVIDIA_BRANCH=595
 CLASS_cluster_ALLOW=group-admins,group-users
 CLASS_cluster_SUDO=group-admins
 CLASS_gpu_ALLOW=group-admins,group-gpu

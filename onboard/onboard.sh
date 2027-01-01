@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify)
+STEPS=(hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -62,10 +62,10 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         4 = 請重開機後從 reboot 續跑，5 = here 已排定重開機，其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify
+步驟:hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
-monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
+monitor 與 gpu-exporter 的固定版本檔案由管理端下載後傳到目標機器。Jetson 若需建置 jtop 容器，目標機器要能連外。
 密碼不放在命令列:sudo 由 sudo 自己問,查詢帳號密碼用檔案或當場輸入。
 TXT
     exit "${1:-1}"
@@ -150,6 +150,10 @@ load_config() {
         C["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
     done < "$CONFIG"
     local k
+    for k in "${!C[@]}"; do
+        [[ "$k" =~ ^(CLASS_[a-z0-9]+_)?NVIDIA_BRANCH$ ]] || continue
+        [[ "${C[$k]}" =~ ^[0-9]{3}$ ]] || die "$k 必須是三位數字"
+    done
     for k in NAS LDAP_DOMAIN SUBNET ADMIN_USER ADMIN_PUBKEY; do [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"; done
     SESSION_USER="$(cfg SESSION_USER)"
     if [ -n "$SESSION_USER" ]; then
@@ -247,6 +251,8 @@ step_cmd() {
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
         apthold)   [ "$CLASS" = dgx ] || return 0
                    CMD=(onboard/apt-hold.sh here) ;;
+        nvdriver)  [ "$(cls GPU no)" = yes ] || return 0
+                   CMD=(gpu/install-nvidia-driver.sh here --branch "$(cls NVIDIA_BRANCH "$(cfg NVIDIA_BRANCH 595)")" --require-gpu) ;;
         uid)       CMD=(ldap/fix-local-uid.sh here --yes)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE") ;;
         ldapca)    [ -n "$(ldap_ca_file)" ] || return 0
@@ -281,6 +287,8 @@ step_cmd() {
                    CMD+=(--yes) ;;
         engine)    CMD=(onboard/docker-engine.sh here) ;;
         docker)    [ "$(cls DOCKER remove)" != remove ] || CMD=(ldap/install-docker-access.sh remove --yes) ;;
+        nvtoolkit) [ "$(cls GPU no)" = yes ] || return 0
+                   CMD=(gpu/install-container-toolkit.sh here) ;;
         rootless)  if [ "$(cls ROOTLESS yes)" = yes ]; then
                        CMD=(ldap/install-rootless-docker.sh here)
                        [ -z "$STAGE" ] || [ ! -d "$STAGE/rootless" ] || CMD+=(--stage "$STAGE/rootless")
@@ -300,9 +308,13 @@ step_cmd() {
                    [ -z "$REMOVE" ] || [ "$REMOVE" = "$LOGIN" ] || users+=",$REMOVE"
                    CMD=(onboard/reboot.sh here --mode "$REBOOT_MODE" --allow-users "$users")
                    [ "$(cls GPU no)" != yes ] || CMD+=(--gpu) ;;
-        gpu-exporter)
+        rootlessgpu)
+                   [ "$(cls GPU no)" = yes ] && [ "$(cls ROOTLESS yes)" = yes ] || return 0
+                   CMD=(gpu/install-rootless-gpu.sh here) ;;
+        jetsonstats|gpu-exporter)
                    [ "$(cls GPU no)" = yes ] || return 0
-                   CMD=(monitor/client/install-gpu-exporter.sh here)
+                   if [ "$1" = jetsonstats ]; then CMD=(gpu/jetson-stats.sh here)
+                   else CMD=(monitor/client/install-gpu-exporter.sh here); fi
                    [ -z "$STAGE" ] || [ ! -d "$STAGE/gpu" ] || CMD+=(--src "$STAGE/gpu") ;;
         cleanup)   [ -n "$REMOVE" ] || return 0
                    [ "$KEYOK" -eq 1 ] || die "cleanup 要從管理端用遠端模式執行(先確認 ${SESSION_USER:-$(cfg ADMIN_USER)} 能用 key 登入),沒有刪 $REMOVE"
@@ -315,7 +327,10 @@ step_cmd() {
                    [ -z "$SESSION_USER" ] || CMD+=(--admin-pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
-                   [ "$(cls GPU no)" != yes ] || [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
+                   if [ "$(cls GPU no)" = yes ]; then
+                       CMD+=(--gpu)
+                       [[ "$(skip_set)" == *",gpu-exporter,"* ]] || CMD+=(--gpu-exporter)
+                   fi
                    [ -z "$(cls PASSWORD_LOGIN_OK)" ] || CMD+=(--password-login-ok "$(cls PASSWORD_LOGIN_OK)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--ldap-ca)
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
@@ -579,6 +594,7 @@ here_main() {
         fi
         step_cmd "$s"
         if [ ${#CMD[@]} -eq 0 ]; then log "【${i}/${#todo[@]}】${s}:不用做"; continue; fi
+        [ "$s" != nvdriver ] || log "安裝 NVIDIA 驅動可能需要較長時間，請稍候"
         log "【${i}/${#todo[@]}】${s}:${CMD[0]}"
         if [ "$DRY" -eq 1 ]; then
             [ ${#PRE[@]} -eq 0 ] || printf '  (dry-run) bash %s\n' "${PRE[*]}"
@@ -771,7 +787,7 @@ SH
     log "複製腳本到 ${target}:${rd}"
     local extra=()
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard gpu ldap desktop syslog monitor/client tools/images-common.sh "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
