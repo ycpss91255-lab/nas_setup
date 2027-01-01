@@ -1,0 +1,311 @@
+#!/usr/bin/env bats
+
+setup() {
+    export T="$BATS_TEST_TMPDIR" HOME="$BATS_TEST_TMPDIR/home" TMPDIR="$BATS_TEST_TMPDIR/tmp"
+    cd "$T"
+    mkdir -p bin "$HOME" "$TMPDIR" nas/{etc/config,etc/dhcp,var/lib/dhcpd,proc/4321}
+    export PATH="$T/bin:$PATH"
+    for tool in ssh curl ip getcfg; do
+        install -m 755 "$BATS_TEST_DIRNAME/transport" "bin/$tool"
+    done
+    nm=nas/etc/config/nm_dhcpd.conf
+    runtime=nas/etc/dhcp/dhcpd_eth0.conf
+    pid=nas/var/lib/dhcpd/eth0.pid
+    printf '/usr/sbin/dhcpd\0-cf\0/etc/dhcp/dhcpd_eth0.conf\0' > nas/proc/4321/cmdline
+    cat > nas/etc/config/nm.conf <<'CFG'
+[interface2]
+ifname=eth0
+ip=192.0.2.2
+subnet_mask=255.255.255.0
+ip4_type=STATIC
+CFG
+    cat > conf <<CFG
+DHCP_IF=eth0
+RANGE_START=192.0.2.200
+RANGE_END=192.0.2.249
+MASK=255.255.255.0
+GATEWAY=192.0.2.1
+DNS1=192.0.2.3
+DNS2=192.0.2.4
+DOMAIN=example.com
+LEASE_SEC=86400
+RESERVED_FILE=$T/reserved
+ALLOW_OTHER_DHCP=yes
+CFG
+    printf 'node-01 02:00:00:00:00:01 192.0.2.10\nnode-02 02:00:00:00:00:02 192.0.2.11\n' > reserved
+    printf 'nas+pw&?=7\n' > pw
+    chmod 600 pw
+    touch mode
+    python3 "$BATS_TEST_DIRNAME/fake-nas.py" 3>&- &
+    server=$!
+    for i in {1..100}; do [ ! -s port ] || break; sleep .03; done
+    [ -s port ]
+}
+
+teardown() {
+    if [ -n "${server:-}" ]; then
+        kill "$server" || true
+        wait "$server" || true
+    fi
+}
+
+invoke() {
+    : > calls
+    : > writes
+    : > argv
+    : > backups
+    local start=$SECONDS
+    run timeout 60 bash "$BATS_TEST_DIRNAME/../deploy.sh" "$@" --nas nas.example.com \
+        --conf "$T/conf" --user owner --password-file "$T/pw" -y </dev/null
+    if [ "$1" = here ]; then printf '# here 耗時 %s 秒\n' "$((SECONDS-start))" >&3; fi
+    printf '%s' "$output" > output
+    python3 - <<'PY'
+import base64
+from pathlib import Path
+from urllib.parse import unquote_to_bytes
+secret = Path("pw").read_bytes().strip()
+for file in ("argv", "output", "writes"):
+    data = Path(file).read_bytes()
+    for stream in (data, unquote_to_bytes(data)):
+        assert secret not in stream and base64.b64encode(secret) not in stream
+PY
+    [ ! -e leak ]
+    [ ! -e bad-request ]
+    [ "$(grep -cx /cgi-bin/authLogin.cgi calls || true)" -le 1 ]
+}
+
+unchanged() {
+    [ ! -s writes ]
+    if grep -q /dhcpd/combo calls; then return 1; fi
+    manifest > after
+    diff -u before after
+}
+
+manifest() {
+    find nas -type f -print0 | sort -z | xargs -0 sha256sum
+}
+
+snapshot() {
+    manifest > before
+}
+
+expect_combo() {
+    python3 - "$@" <<'PY'
+import json
+import sys
+from pathlib import Path
+rows = [json.loads(line) for line in Path("writes").read_text().splitlines()]
+assert len(rows) == len(sys.argv) - 1
+for row, action in zip(rows, sys.argv[1:]):
+    assert set(row) == {"interface_setting", "vswitch_dhcpd", "dhcpd", "enable_dhcpd", "reserved_ip", "clear_client"}
+    assert row["interface_setting"] == row["vswitch_dhcpd"] == row["clear_client"] == {}
+    if action == "disable":
+        assert row["dhcpd"] == {} and row["reserved_ip"] == []
+        assert row["enable_dhcpd"] == dict(action="DELETE", dhcp_interface="eth0")
+        continue
+    old = action == "restore"
+    assert row["enable_dhcpd"] == {}
+    assert row["dhcpd"] == dict(action="PUT" if old else action, dhcp_interface="eth0",
+        dhcp_ipRange_s="192.0.2.200", dhcp_ipRange_e="192.0.2.249", dhcp_mask="255.255.255.0",
+        dhcp_gateway="192.0.2.1", dhcp_DNS="192.0.2.3,192.0.2.4", dhcp_DNSsuffix="example.com",
+        dhcp_leaseTime=3600 if old else 86400, dhcp_WINSserver="", dhcp_bootFile="", dhcp_TFTPserver="")
+    expected = [dict(device_name="node-01", reserved_mac="02:00:00:00:00:01", reserved_ip="192.0.2.10")]
+    if not old:
+        expected.append(dict(device_name="node-02", reserved_mac="02:00:00:00:00:02", reserved_ip="192.0.2.11"))
+    assert sorted(row["reserved_ip"], key=lambda r: r["device_name"]) == expected
+PY
+}
+
+create() {
+    invoke here
+    [ "$status" = 0 ]
+    expect_combo POST
+    [ "$(grep -cx /cgi-bin/authLogin.cgi calls)" = 1 ]
+    grep -qx /netmgr/api.fcgi/api/asd calls
+    grep -q 'dhcp_status = enable' "$nm"
+    grep -q 'fixed-address 192.0.2.11;' "$runtime"
+    [ -s "$pid" ]
+}
+
+existing() {
+    cp reserved full
+    sed -i '2d' reserved
+    sed -i 's/86400/3600/' conf
+    invoke here
+    [ "$status" = 0 ]
+    grep -q 'max_lease_time = 3600' "$nm"
+    mv full reserved
+    sed -i 's/3600/86400/' conf
+    snapshot
+}
+
+@test "首次建立送出完整 POST，重跑不寫入" {
+    create
+    snapshot
+    invoke here
+    [ "$status" = 0 ]
+    unchanged
+}
+
+@test "未指定 DNS2 時只送主要 DNS，不附帶空位址" {
+    sed -i '/^DNS2=/d' conf
+    invoke here
+    [ "$status" = 0 ]
+    python3 - <<'PY'
+import json
+from pathlib import Path
+assert json.loads(Path("writes").read_text())["dhcpd"]["dhcp_DNS"] == "192.0.2.3"
+PY
+    grep -Fxq 'option domain-name-servers 192.0.2.3;' "$runtime"
+}
+
+@test "實際用 ISC dhcpd 檢查產生的設定" {
+    command -v dhcpd >/dev/null || skip "測試映像未安裝 isc-dhcp-server"
+    create
+    dhcpd -t -cf "$T/$runtime"
+}
+
+@test "plan 列出差異，here 未給 --replace 時保留現況，確認後備份再 PUT" {
+    existing
+    invoke plan
+    [ "$status" = 0 ]
+    [[ "$output" == *3600* && "$output" == *86400* ]]
+    unchanged
+    invoke here
+    [[ "$output" == *--replace* && "$output" == *86400* ]]
+    unchanged
+    invoke here --replace
+    [ "$status" = 0 ]
+    expect_combo PUT
+    grep -q '^0o600 ' backups
+    grep -q 'max_lease_time = 86400' "$nm"
+    grep -q 'fixed-address 192.0.2.11;' "$runtime"
+}
+
+@test "登入失敗、非管理員及兩種兩步驟回應都停止，不重試或詢問驗證碼" {
+    snapshot
+    for reason in deny nonadmin need_2sv need_2_step_verification; do
+        echo "$reason" > mode
+        invoke here
+        [ "$status" = 1 ]
+        [ "$(grep -cx /cgi-bin/authLogin.cgi calls)" = 1 ]
+        if [[ "$reason" == need_* ]]; then
+            [[ "$output" == *兩步驟* && "$output" != *輸入*驗證碼* ]]
+        fi
+        unchanged
+    done
+}
+
+rollback() {
+    existing
+    echo "$1" > mode
+    invoke here --replace
+    [ "$status" = 1 ]
+    expect_combo PUT restore
+    sha256sum -c before
+    [ -s "$pid" ]
+}
+
+@test "寫入後非首筆 err_code 失敗，還原租期與保留清單" {
+    rollback error
+}
+
+@test "nm_dhcpd.conf 次要 DNS 讀回錯誤時還原" {
+    rollback nm
+}
+
+@test "執行設定 host 數量相同但保留 IP 不符時還原" {
+    rollback host
+}
+
+@test "寫入後 dhcpd 沒有啟動時還原" {
+    rollback down
+}
+
+@test "check 唯讀，分別檢查持久設定、執行設定與介面程序" {
+    create
+    snapshot
+    invoke check
+    [ "$status" = 0 ]
+    [[ "$output" == *ok* ]]
+    unchanged
+    for file in "$nm" "$runtime" nas/proc/4321/cmdline; do
+        cp "$file" original
+        case "$file" in
+            "$nm") sed -i 's/node-02/node-03/' "$file" ;;
+            "$runtime") sed -i 's/default-lease-time 86400/default-lease-time 300/' "$file" ;;
+            *) printf 'dhcpd\0-cf\0/etc/dhcp/dhcpd_eth1.conf\0' > "$file" ;;
+        esac
+        snapshot
+        invoke check
+        [ "$status" = 1 ]
+        [[ "$output" == *NG* ]]
+        unchanged
+        mv original "$file"
+    done
+}
+
+@test "remove 只送 enable_dhcpd DELETE，保留現有設定與清單，重跑不寫入" {
+    create
+    sha256sum reserved > list
+    sed 's/dhcp_status = enable/dhcp_status = disable/' "$nm" > disabled
+    invoke remove
+    [ "$status" = 0 ]
+    expect_combo disable
+    cmp disabled "$nm"
+    [ ! -e "$pid" ]
+    snapshot
+    invoke remove
+    [ "$status" = 0 ]
+    unchanged
+    sha256sum -c list
+}
+
+@test "拒絕未知鍵、非法字元、重複保留資料及動態範圍內的 IP" {
+    snapshot
+    cp conf valid
+    for bad in 'UNKNOWN=x' 'LEASE_SEC=$(id)' 'DHCP_IF=../eth0'; do
+        sed "/^${bad%%=*}=/d" valid > conf
+        echo "$bad" >> conf
+        invoke here
+        [ "$status" = 2 ]
+        unchanged
+        cp valid conf
+    done
+    for bad in 'node-01 02:00:00:00:00:03 192.0.2.12' 'node-03 02:00:00:00:00:01 192.0.2.12' \
+        'node-03 02:00:00:00:00:03 192.0.2.11' 'node-03 02:00:00:00:00:03 192.0.2.200'; do
+        echo "$bad" >> reserved
+        invoke here
+        [ "$status" = 2 ]
+        unchanged
+        sed -i '$d' reserved
+    done
+}
+
+@test "沒有終端機時一次列出缺少的必填鍵，連線前結束" {
+    sed -i '/^MASK=/d; /^RANGE_END=/d; /^DNS1=/d' conf
+    invoke here
+    [ "$status" = 2 ]
+    [[ "$output" == *MASK* && "$output" == *RANGE_END* && "$output" == *DNS1* ]]
+    [ ! -s argv ]
+}
+
+@test "介面不存在、使用動態 IP 或不同網段時不寫入" {
+    cp nas/etc/config/nm.conf card
+    for change in 's/eth0/eth9/' 's/STATIC/DHCP/' 's/192.0.2.2/192.0.3.2/'; do
+        sed "$change" card > nas/etc/config/nm.conf
+        snapshot
+        invoke here
+        [ "$status" = 1 ]
+        unchanged
+    done
+}
+
+@test "沒有探測工具且未指定 ALLOW_OTHER_DHCP 時預覽明示需要確認" {
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    snapshot
+    invoke plan
+    [ "$status" = 0 ]
+    [[ "$output" == *DHCP* && "$output" == *確認* ]]
+    unchanged
+}
