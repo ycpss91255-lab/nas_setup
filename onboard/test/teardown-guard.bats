@@ -11,8 +11,8 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /etc/subuid /etc/subgid /home/old-admin /home/admin-user /home/bob
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /etc/rsyslog.d/40-nas-audit-filter.conf
-       /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca new-host nfs-access onboard remove-tailscale server-mode sshd-glob time-sync verify wifi-group)
+       /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
+TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard remove-tailscale server-mode ssh-guide sshd-glob time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -48,7 +48,7 @@ setup() {
              /etc/chrony/chrony.conf /etc/systemd/timesyncd.conf /etc/systemd/timesyncd.conf.d/guard.conf \
              /etc/apt/sources.list.d/tailscale.list /var/lib/tailscale/tailscaled.state \
              /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc \
-             /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources \
+             /etc/apt/preferences.d/docker-official /etc/apt/preferences.d/nvidia-test /etc/apt/sources.list.d/zz-test-guard.sources /etc/apt/apt.conf.d/99zz-lab-auto-upgrades \
              /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /run/docker.sock /etc/nas-folders.conf \
              /etc/sudoers.d/90-fleet /etc/ssh/sshd_config.d/50-admin-user.conf /etc/rsyslog.d/90-nas-syslog.conf \
              /etc/subuid /etc/subgid /home/old-admin/guard \
@@ -99,6 +99,7 @@ guard() {
 }
 
 @test "teardown 防護:admin-account.bats 在非容器環境不動真實檔案" { guard admin-account; }
+@test "teardown 防護:apt-hold.bats 在非容器環境不動真實檔案" { guard apt-hold; }
 @test "teardown 防護:admin-key.bats 在非容器環境不動真實檔案" { guard admin-key; }
 @test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
 @test "teardown 防護:admin-rename.bats 在非容器環境不動真實檔案" { guard admin-rename; }
@@ -111,11 +112,14 @@ guard() {
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:server-mode.bats 在非容器環境不動真實檔案" { guard server-mode; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
+@test "teardown 防護:user-ssh-key.bats 在非容器環境不動真實檔案" { guard user-ssh-key; }
 @test "teardown 防護:host-audit.bats 在非容器環境不動真實檔案" { guard host-audit; }
 @test "teardown 防護:verify.bats 在非容器環境不動真實檔案" { guard verify; }
 @test "teardown 防護:wifi-group.bats 在非容器環境不動真實檔案" { guard wifi-group; }
+@test "teardown 防護:ssh-guide.bats 在非容器環境不動真實檔案" { guard ssh-guide; }
 @test "teardown 防護:sshd-glob.bats 在非容器環境不動真實檔案" { guard sshd-glob; }
 @test "teardown 防護:fleet.bats 在非容器環境不動真實檔案" { guard fleet; }
 @test "teardown 防護:fleet/hosts.bats 在非容器環境不動真實檔案" { guard fleet/hosts; }
 @test "teardown 防護:ldap-ca.bats 在非容器環境不動真實檔案" { guard ldap-ca; }
 @test "teardown 防護:lab-admin-passwd.bats 在非容器環境不動真實檔案" { guard lab-admin-passwd; }
+@test "teardown 防護:mdns.bats 在非容器環境不動真實檔案" { guard mdns; }

@@ -40,17 +40,37 @@ ssh admin-user@host-a
 bash onboard/onboard.sh --config onboard/onboard.conf --host host-a --class <類別> --name <主機名稱> --from admin --until admin
 ```
 
-**跳板機:** 不要重跑 `admin` 步驟(會覆寫跳板機的 sshd 設定)。用管理帳號登入跳板機，備份後把新公鑰加到 `~/.ssh/authorized_keys` 最後一行，再用下面[撤銷](#撤銷)一節的 `admin-key.sh check` 確認。
+**跳板機:** 不要重跑 `admin` 步驟(會覆寫跳板機的 sshd 設定)。先用管理帳號登入跳板機，備份公鑰清單。
 
 ```bash
 cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date +%Y%m%d-%H%M%S)
 ```
 
+在管理用電腦上，把公鑰檔送到跳板機的家目錄。執行前將 `<跳板機別名>` 換成實際別名。
+
+```bash
+scp ~/.ssh/key/admin-new.pub admin-user@<跳板機別名>:~/admin-new.pub
+```
+
+回到跳板機，若 `~/.ssh/authorized_keys` 最後一行沒有換行，先補上，否則新舊 key 會黏成一行，新 key 無法登入，舊 key 也可能失效。
+
+```bash
+[ -z "$(tail -c1 ~/.ssh/authorized_keys)" ] || echo >> ~/.ssh/authorized_keys
+```
+
+在跳板機上追加新公鑰，成功後刪除暫存的公鑰檔。
+
 ```bash
 cat ~/admin-new.pub >> ~/.ssh/authorized_keys
 ```
 
-跳板機的管理帳號不要用 `admin-rename.sh` 改名(會覆寫跳板機的 sshd 設定，切換 SIM 閘道後也無法重跑 `split-routing.sh here` 復原);需要改名時另開 issue 規劃。
+```bash
+rm ~/admin-new.pub
+```
+
+回到管理用電腦，用下面[撤銷](#撤銷)一節保留多把 key 的 `admin-key.sh check` 範例確認，`--host` 換成跳板機別名，每把現有的 key 各給一個 `--expect`。`check` 只用 `--key` 那把登入，其他 key 只比對指紋；要確認新 key 真的能登入，請持有新私鑰的人把 `--key` 換成新 key 再執行一次。
+
+跳板機的管理帳號不要用 `admin-rename.sh` 改名(會覆寫跳板機的 sshd 設定，切換 SIM 閘道後也無法重跑 `split-routing.sh here` 復原)。正式流程在 [issue #440](https://github.com/ycpss91255-lab/nas_setup/issues/440) 處理。
 
 ### 輪換
 
@@ -68,10 +88,16 @@ cp -p ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-$(date +%Y%m%d-%H%M%S)
 vi ~/.ssh/authorized_keys
 ```
 
-回到管理用電腦，用保留的私鑰驗證。下例只保留一把，私鑰旁須有同名的 `.pub`。若保留多把，每把各用一個 `--expect` 指定單把公鑰檔，腳本會比對完整的指紋清單。
+回到管理用電腦，用保留的私鑰驗證。下例只保留一把，私鑰旁須有同名的 `.pub`。
 
 ```bash
 bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key/admin --expect ~/.ssh/key/admin.pub
+```
+
+若保留多把，每把各用一個 `--expect` 指定單把公鑰檔，腳本會比對完整的指紋清單。下例保留兩把。
+
+```bash
+bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key/admin --expect ~/.ssh/key/admin.pub --expect ~/.ssh/key/admin-new.pub
 ```
 
 ## 場域主機
@@ -82,7 +108,9 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 
 `jump/corp-ssh.sh` 安裝在 `/usr/local/sbin/lab-corp-ssh`,管理帳號的 `~/bin/lab-corp-ssh` 是指向它的連結。用管理帳號登入跳板機後執行下列指令，執行時會詢問管理帳號的 sudo 密碼。
 
-允許公司端 SSH 連到跳板機本機，同時允許從公司網卡 ping 跳板機。不開放 SSH 轉送。
+執行 `allow` 後，公司網卡接受 ping，符合 `--corp-nets` 的公司端來源可登入跳板機。管理帳號不能從公司端登入，只能從實驗室端登入。一般帳號（含 LDAP 使用者）可依跳板機設定使用密碼或 SSH 公鑰。
+
+公司端可用 [`ssh -J` 連進實驗室](../jump/README.md#從公司連進實驗室)。只開放 `direct-tcpip` 到 `*:22`，實驗室來源仍禁止 TCP 轉送。隧道、Agent、StreamLocal 和 X11 轉送維持關閉。公司端不開放 IP 轉送，nft 的 `forward` 規則不變。
 
 ```bash
 ~/bin/lab-corp-ssh allow
@@ -94,7 +122,7 @@ bash onboard/admin-key.sh check --host host-a --user admin-user --key ~/.ssh/key
 ~/bin/lab-corp-ssh status
 ```
 
-用完立即關閉公司端 SSH。
+用完立即執行 `deny`，還原備份並禁止所有帳號從公司端新登入。既有連線會保留。
 
 ```bash
 ~/bin/lab-corp-ssh deny

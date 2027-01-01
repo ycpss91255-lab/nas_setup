@@ -40,13 +40,14 @@ LDAP:各服務都向 NAS 的 LDAP 驗證帳號密碼,再依群組決定權限。
 | [`USAGE.md`](USAGE.md) | 一般使用者的使用說明：登入、資料夾、docker、監控網頁、改密碼 |
 | [`ldap/`](ldap/) | NAS 內建 LDAP 給節點登入、節點家目錄裡的 NAS 資料夾(NFS) |
 | [`syslog/`](syslog/) | 節點重要的系統紀錄(登入、sudo、警告以上)集中送到 NAS,並設定時區 |
+| [`sim-watchdog/`](sim-watchdog/) | 每分鐘最多檢查對外連線 4 次，持續斷線滿 75 秒後存證並重開 SIM 路由器，確認恢復後寄一封通知 |
 | [`dhcp/`](dhcp/) | 實驗室 DHCP 改用 NAS 內建 DHCP 伺服器的步驟(使用中) |
 | [`desktop/`](desktop/) | 只給有桌面(gdm3)的 Ubuntu 節點：從來源根治桌面服務每次登入、登出產生的 warning / DENIED / Failed 紀錄 |
 | [`security/`](security/) | NAS 安全設定：外部連線(Link)、登入保護、密碼原則、病毒防護 |
 | [`radius/`](radius/) | Wi-Fi 用自己的 LDAP 帳號登入(NAS 上的 FreeRADIUS 容器) |
 | [`network/`](network/) | 新增或移除一台主機的固定 IP 與名稱(只給 MAC 和名稱的腳本);Wi-Fi 路由器(AP 模式)要設定什麼、備份與還原(手冊) |
 | [`backup/`](backup/) | NAS 備份資料夾每天用 HBS3 加密備份到 USB、在一般電腦上還原的步驟 |
-| [`doc/`](doc/) | 架構圖(draw.io) |
+| [`doc/`](doc/) | 架構圖(draw.io)、[一般使用者自建 GitLab Runner](doc/gitlab-runner.md) |
 | [`monitor/`](monitor/) | 所有機器的資源監控網頁(NAS 上的 Zabbix,LDAP 登入、依群組限制可見機器;節點只跑一個 node-exporter 容器) |
 | [`network/`](network/) | 網路設備：Netgear Plus 交換器改管理密碼、忘記密碼時的 RESET |
 | [`tailscale/`](tailscale/) | 從外面連回 NAS 與實驗室網段(NAS 上的 Tailscale 容器，當子網路由器) |
@@ -67,6 +68,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 備份(LDAP、系統設定) | NAS 內建 | LDAP 伺服器 → 備份/還原;控制台 → 系統 → 備份/還原 | | [`ldap/WORKFLOW.md`](ldap/WORKFLOW.md#備份) |
 | 備份加密複製到 USB | NAS 內建(QNAP 的 App) | HBS 3 混合型備份與同步中心 → 備份工作 `nas-backup-to-usb`(QuDedup + 用戶端加密，每天 02:30) | | [`backup/`](backup/) |
 | 節點紀錄集中(Syslog) | NAS 內建 | 控制台 → 應用服務 → Syslog 伺服器 | | [`syslog/`](syslog/) |
+| SIM 路由器斷線監控 | NAS 內建排程 crontab | `/etc/config/crontab` | | [`sim-watchdog/`](sim-watchdog/) |
 | 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
 | 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |
 | 病毒防護、安全中心 | NAS 內建(QNAP 的 App) | App Center → ClamAV、Security Center;控制台 → 病毒防護 | | [`security/`](security/) |

@@ -8,11 +8,14 @@
 - [逐步處理](#逐步處理)
   - [網路與 NFS](#網路與-nfs)
   - [主機設定與續跑](#主機設定與續跑)
+  - [APT 自動更新](#apt-自動更新)
+  - [mDNS](#mdns)
   - [Docker](#docker)
   - [Syslog 與 Zabbix](#syslog-與-zabbix)
   - [驗證](#驗證)
   - [移除舊的本機帳號](#移除舊的本機帳號)
   - [上線紀錄](#上線紀錄)
+- [使用者設定 SSH key](#使用者設定-ssh-key)
 - [參考](#參考)
   - [步驟與腳本](#步驟與腳本)
   - [參數](#參數)
@@ -23,6 +26,7 @@
   - [升級 Docker](#升級-docker-engine)
   - [管理帳號的維護](#管理帳號的維護)
   - [多台主機一致性稽核](#多台主機一致性稽核)
+  - [分組製作 SSH 連線說明](#分組製作-ssh-連線說明)
   - [測試](#測試)
 - [主機降噪](#主機降噪)
 
@@ -108,7 +112,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 
 | 時機 | 準備內容 |
 |---|---|
-| NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）、密碼及啟用兩步驟驗證時的驗證碼 |
+| NFS 需新增項目 | NAS 管理員帳號（Enter 採用 `NAS_USER`）及密碼 |
 | 每台首次連線 | 安裝帳號的 SSH 與 sudo 密碼。已有管理帳號時用金鑰登入並提供其 sudo 密碼 |
 | sudo 後 | 需要執行 `ldap` 時輸入 `SCAN_USER` 的查詢密碼 |
 | 建立管理帳號 | 依提示設定新密碼，供 sudo 和主控台使用，SSH 只接受金鑰 |
@@ -131,7 +135,7 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 
 ### 主機設定與續跑
 
-[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式，每台只問一次 sudo。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `folders` 前重新取得位址。換位址或改 UID 造成斷線時，管理端用管理帳號金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。
+[new-host.sh](new-host.sh) 呼叫 [onboard.sh](onboard.sh) 的 `--one-session` 模式，每台只問一次 sudo。主機尚未換位址時，先查 NAS 租約並核對 MAC，再用目前位址連入。`hostname`、`admin` 直接在連線內執行，後續交給 systemd 暫時服務，在 `folders` 前重新取得位址。換位址或改 UID 造成斷線時，管理端用管理帳號金鑰重連，接著顯示 `/var/log/onboard/` 的紀錄。查不到暫時服務的狀態時會保留目標機器的 `/tmp/onboard.*` 並印出路徑，確認服務結束後請手動刪除。
 
 - 查不到租約時從主控台核對位址與網卡，再用 `--current-ip` 指定。換址失敗可能讓主機失去 IPv4，從主控台檢查 DHCP 和服務紀錄。
 - 單台可從失敗的步驟接續。多台用 `new-host.sh` 最後印出的整批指令，避免未處理的主機漏掉前置步驟。從 `admin` 之後開始一律用管理帳號。
@@ -139,6 +143,38 @@ bash ldap/nas-nfs-access.sh list --config ../conf/add-host.conf
 
 ```bash
 bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from <步驟> --until <步驟>
+```
+
+### APT 自動更新
+
+只有 `dgx` 類別會執行 `apthold`，其他類別略過。APT 每天更新套件清單並執行自動升級，排除 NVIDIA、CUDA、Linux 核心、Docker 和 containerd 相關套件。
+
+在目標機器上用 `bash onboard/apt-hold.sh check` 檢查設定檔內容，用 `sudo bash onboard/apt-hold.sh remove` 還原套用前的狀態。
+
+### mDNS
+
+`mdns` 安裝 `avahi-daemon` 和 `libnss-mdns`，並啟用 `avahi-daemon` 服務。主機用 `<hostname>.local` 互相找到對方，只在同一個網段（L2）有效。mDNS 名稱就是主機的短 hostname，不設別名。Avahi 只在實體網卡廣播：在 `/etc/avahi/avahi-daemon.conf` 的 `[server]` 設 `allow-interfaces=<實體網卡>`（有 `/sys/class/net/<網卡>/device` 的網卡，依名稱排序、用逗號分隔），`docker0`、`br-*`、`veth*`、VPN 這類虛擬網卡不加入。原本已設的 `allow-interfaces` 全是實體網卡、且包含所有預設路由的網卡時保留不動。找不到實體網卡，或任何一條 IPv4、IPv6 預設路由在虛擬網卡上（例如 IP 設在 bridge 或 bond），就停止，不做任何變更。原本的限制若在 `[server]` 有多筆 `allow-interfaces`（含重複的 `[server]` 區段），視為不合規，改成只在第一個 `[server]` 寫一筆。設定有變才重啟 `avahi-daemon`；換設定檔前先寫 `/var/lib/onboard-mdns/restart-pending`，中途失敗時重跑照樣重啟。要安裝套件時先停止並遮蔽 `avahi-daemon` 的 service 與 socket，設定寫好才解除遮蔽並啟用，避免裝好的那一刻在虛擬網卡廣播；安裝失敗時 avahi 保持遮蔽，修正後重跑 `here` 即可。`here` 會解除這兩個 unit 的遮蔽（含 runtime 遮蔽），管理者原本自己設的遮蔽也一樣。
+
+`here` 在安裝、改設定或重啟之前，先從上述每張有 IPv4 的網卡送 mDNS 查詢（每個 IPv4 位址 3 秒內送 3 次；沒有 IPv4 的網卡不查，讀不到網卡位址就停止），確認 `<hostname>.local` 沒有別台回應（本機自己的位址不算），有就停止並列出回應的位址，不做任何變更。查詢從臨時 port 送出，別台用單播回到這個 port，只等 3 秒；主機的防火牆若擋掉這種回應（只放行 UDP 5353 也會擋），會查不到別台而照常繼續。
+
+這一步可重複執行，已就緒時會跳過。Avahi 廣播的名稱和短 hostname 不同時會重啟一次 `avahi-daemon`，重啟後仍不同（例如 `avahi-daemon.conf` 指定了別的 `host-name`，或名稱衝突變成 `<hostname>-2`）就回報錯誤，要手動排除。比對前會等 Avahi 完成名稱註冊（最多 30 秒）。`check` 只回報，不重啟，也檢查 `allow-interfaces` 是否限制在實體網卡、有沒有留下還沒重啟的 `restart-pending`，但不送出名稱衝突查詢。`jump` 類別跳過這一步，跳板機的 mDNS 由 [`jump/mdns-lab.sh`](../jump/README.md#mdns) 設定，只在實驗室網卡廣播。
+
+既有主機只補這一步，可在目標機器執行
+
+```bash
+sudo bash onboard/mdns.sh here
+```
+
+在目標機器檢查
+
+```bash
+bash onboard/mdns.sh check
+```
+
+也可以從管理端只套用這一步
+
+```bash
+bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class <類別> --name <名稱> --from mdns --until mdns
 ```
 
 ### Docker
@@ -149,7 +185,7 @@ bash onboard/onboard.sh --config ../conf/onboard.conf --host <SSH別名> --class
 2. `rootless` 預設讓 LDAP 帳號各自使用 rootless Docker（`CLASS_<類別>_ROOTLESS=yes`）。設為 `no` 時，只有在 `/usr/local/sbin/lab-rootless-docker` 存在時才移除系統設定，保留使用者資料。移除時會停止受管的 rootless daemon 和容器。
 3. `docker` 預設為 `CLASS_<類別>_DOCKER=remove`。無論是否啟用 rootless Docker、是否有 drop-in，都會執行 `ldap/install-docker-access.sh remove --yes`。設為 `skip` 時略過清理。
 
-若 `rootless` 失敗，流程會在 `docker` 前停下，保留原有的 socket 權限。`remove --yes` 會刪除既有的 `ldap-docker-access.conf`，清除 rootful socket 上所有額外的具名使用者與群組 ACL，並檢查 socket 權限是否為 `root:docker 660`。本機 `docker` 群組成員仍可連線，既有連線和 rootful 容器也不會中斷。
+若 `rootless` 失敗，流程會在 `docker` 前停下，保留原有的 socket 權限。`remove --yes` 會刪除既有的 `ldap-docker-access.conf`，清除 rootful socket 上所有額外的具名使用者與群組 ACL，並檢查 socket 權限是否為 `root:docker 660`。本機 `docker` 群組成員仍可連線。要完全撤權見 [install-docker-access 的移除](../ldap/README.md#install-docker-access)。
 
 沿用舊設定檔時，從 `CLASS_<類別>_SKIP` 移除 `docker`。若 `CLASS_<類別>_DOCKER` 設為 `install` 或 `skip`，刪掉這行或改成預設值 `remove`。`install` 會讓腳本停止，`skip` 會略過移除權限的操作。
 
@@ -231,6 +267,7 @@ id <管理帳號>
     - 例外:`CLASS_<類別>_PASSWORD_LOGIN_OK` 列出的帳號(owner 同意保留密碼登入)只列出、不算問題
   - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
+  - sssd 每個網域都要用 `access_provider = simple`，且 `simple_allow_groups` 或 `simple_allow_users` 至少一份非空
   - Wi-Fi 群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers。docker socket 的 ACL 不算：沒有登入權限就用不到 docker
   - 不用 `DenyGroups` 擋 Wi-Fi 群組：同時在可登入群組的人照常能登入，規則是「Wi-Fi 群組不給任何主機權限」
@@ -267,6 +304,40 @@ sudo visudo -c
 
 公開 issue 只記類別、完成項目、驗證摘要與待辦。私有清單核對 DHCP、DNS，記下設定例外、備份位置、帳號搬移與刪除同意、驗證和稽核結果。敏感細節留在管理端。
 
+## 使用者設定 SSH key
+
+從 NAS 下載整個 `lab-info/ssh/<代號>/` 資料夾，在自己的 Linux 或 macOS 電腦上進入該資料夾執行一行指令。
+
+```bash
+bash user-ssh-key.sh
+```
+
+不帶參數時會執行 `setup`。指定其他參數時須寫明 `setup` 或 `remove`。兩者省略 `--guide` 時都會讀取腳本旁的 `README.md`，省略 `--user` 時會詢問登入帳號。腳本會依表格的「完整名稱」欄逐台安裝公鑰，並讓你用第一欄的短名稱連線。
+
+以下範例從專案根目錄執行，請把 `user-a` 換成你的登入帳號，`--guide` 指向下載的 `README.md`。已有金鑰時，`--key` 填私鑰路徑，腳本只會傳送對應的 `.pub` 公鑰。
+
+```bash
+bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
+```
+
+要建立新的金鑰，改用 `--new`，依照 `ssh-keygen` 提示設定通關密語。
+
+```bash
+bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --new ~/.ssh/key-a
+```
+
+省略 `--key` 和 `--new` 可用編號選擇金鑰或建立新的。加上 `--yes` 可略過操作確認，這時必須指定 `--user` 和金鑰路徑，SSH 仍可能詢問登入密碼。
+
+重跑 `setup` 會跳過已能用金鑰登入的主機，不會重複加入相同的公鑰。腳本會依完整名稱（不分大小寫）更新 `~/.ssh/config.d/lab-hosts.conf` 中這份說明列出的主機，保留其他主機的設定，並確保 `~/.ssh/config` 第一行載入 `config.d/*.conf`。若有主機失敗，腳本會繼續處理其他主機，最後以結束碼 3 結束。排除問題後可重跑原指令。
+
+要移除公鑰，請使用相同的主機清單和金鑰路徑。
+
+```bash
+bash onboard/user-ssh-key.sh remove --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
+```
+
+`remove` 只刪除遠端 `authorized_keys` 中與公鑰完全相同的行。即使部分主機失敗，也會從本機的 `lab-hosts.conf` 移除這份說明列出的主機，沒有主機區塊剩下時才刪除檔案。`Include` 行和本機金鑰會保留。
+
 ## 參考
 
 ### 步驟與腳本
@@ -283,8 +354,9 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 |---|---|---|
 | `hostname` | 主機名稱、`/etc/hosts` 的本機對應;有 cloud-init 時避免重開機被改回 | [`hostname.sh`](hostname.sh) |
 | `admin` | 本機管理帳號：只能用 key、只接受實驗室網段，有 sudo | [`admin-account.sh`](admin-account.sh) |
-| `tailscale` | 移除 tailscale(沒裝就跳過) | [`remove-tailscale.sh`](remove-tailscale.sh) |
+| `tailscale` | 移除 tailscale(沒裝時只處理套件來源) | [`remove-tailscale.sh`](remove-tailscale.sh) |
 | `timesync` | 只向 NAS 校時(chrony 或 systemd-timesyncd) | [`time-sync.sh`](time-sync.sh) |
+| `apthold` | 設定 APT 自動更新與排除清單 | [`apt-hold.sh`](apt-hold.sh) |
 | `uid` | 本機帳號改號、`UID_MIN`/`GID_MIN` 5000 | [`../ldap/fix-local-uid.sh`](../ldap/fix-local-uid.sh) |
 | `ldapca` | 設有 `LDAP_CA` 時安裝 CA 並啟用憑證驗證 | [install-ldap-ca.sh](../ldap/install-ldap-ca.sh) |
 | `ldap` | LDAP 登入(sssd)、可登入與可 sudo 的群組 | [`../ldap/install-sssd-ldap.sh`](../ldap/install-sssd-ldap.sh) |
@@ -298,13 +370,14 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `servermode` | 只有 `CLASS_<類別>_SERVER=yes` 的類別移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
+| `mdns` | 啟用 [mDNS](#mdns)，廣播 `<hostname>.local` | [`mdns.sh`](mdns.sh) |
 | `monitor` | node-exporter(docker 容器，埠 9100) | [`../monitor/client/install-node-exporter.sh`](../monitor/client/install-node-exporter.sh) |
 | `gpu-exporter` | GPU exporter(NVIDIA 9835、Jetson 9101),只有 `CLASS_<類別>_GPU=yes` 的類別 | [`../monitor/client/install-gpu-exporter.sh`](../monitor/client/install-gpu-exporter.sh) |
 | `verify` | 檢查上面每一項，加上安全檢查 | [`verify.sh`](verify.sh) |
 
 實驗室沒有對外網路時，目標機器下載不到東西，所以 `monitor`、`gpu-exporter` 要的檔案在管理用電腦上準備，再跟腳本一起複製過去:
 
-- `monitor`:電腦端依目標機器的架構 `docker pull --platform` 固定版本的 node-exporter 映像檔，存成 `node-exporter.tar`;目標機器先 `docker load`,確認載入的映像檔架構和這台相同，再執行 `install-node-exporter.sh here`(它用 tag 比對，載入的映像檔可以直接用)。電腦端要有 docker;pull 改到電腦上原本就有的同一個 tag 時,save 之後會把 tag 改回原本的映像檔。
+- `monitor` 依目標架構讀取 `monitor/client/images-<amd64|arm64>.lock`。管理電腦用 Docker 按 digest 拉取 node-exporter，掛上安裝腳本指定的 tag，存成 `node-exporter.tar` 後還原原有的 tag。管理電腦先比對 lock 的 Image ID，目標機器在 `docker load` 後確認架構並再次比對 Image ID，通過才安裝。兩端都從 `docker save` 的 `manifest.json` 讀取設定檔的 SHA-256，因為使用 containerd 儲存映像檔時，`docker inspect` 的 `.Id` 可能是 manifest digest。lock 只保證載入的映像檔；主機上已有同 tag、同參數的容器在執行時，安裝腳本不會重建容器。
 - `rootless`:`engine` 步驟裝好官方的 `docker-ce-rootless-extras` 後不用準備。`engine` 跳過、又連不到 docker.com 的 docker-ce 機器,要把和 docker-ce 同版本的 `docker-ce-rootless-extras_*.deb` 放在 `--stage DIR` 的 `rootless/` 底下(here 模式;遠端模式也可以給 `--stage DIR`,只會把 `DIR/rootless` 帶到目標機器),見 [`../ldap/README.md`](../ldap/README.md#install-rootless-docker)。
 - `gpu-exporter`:電腦端用 `install-gpu-exporter.sh` 裡固定的版本與 sha256 下載並比對檔案，目標機器用 `here --src` 安裝。目標機器沒有 NVIDIA GPU 時停止。
 
@@ -343,7 +416,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |
 | `--one-session` | 使用[單一 SSH 連線模式](#主機設定與續跑) |
 | `--connect-ip`、`--host-key-alias` | `--one-session` 時從主機現在的 IP 連線，主機金鑰用保留 IP 那個名稱的別名 |
-| `--renew-to`、`--renew-mac`、`--renew-wait` | `--one-session` 時，在 `folders` 之前讓這個 MAC 的網卡重新取得 IP、等它換到保留的 IP(NetworkManager 用 `nmcli connection up`,systemd-networkd 用 `networkctl reconfigure`:`renew` 只續原本的租約,NAS 的 DHCP 不會回應，換不到保留的 IP),換好後重新啟動執行中的 sssd;網卡不是 DHCP 或連線的 IP 不在那張網卡上時，一開始就停下 |
+| `--renew-to`、`--renew-mac`、`--renew-wait` | `--one-session` 時，在 `folders` 之前讓這個 MAC 的網卡重新取得 IP、等它換到保留的 IP(NetworkManager 用 `nmcli connection up`,systemd-networkd 用 `networkctl reconfigure`:`renew` 只續原本的租約,NAS 的 DHCP 不會回應，換不到保留的 IP),換好後重新啟動執行中的 sssd;網卡不是 DHCP、連線的 IP 不在那張網卡上或 systemd 沒有 `networkctl reconfigure`(例如 Ubuntu 18.04)時，一開始就停下 |
 | `--stop-without-docker` | `--one-session` 時,在第一個需要 docker 的步驟前檢查。預設在 `rootless` 前檢查,若跳過 `rootless` 或設為 `CLASS_<類別>_ROOTLESS=no`,則在執行 `monitor` 前檢查。主機沒有 docker 就停下,結束碼 3,並提示從該步驟續跑。 |
 
 ### 設定檔
@@ -385,17 +458,21 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_SKIP` | 這個類別跳過的步驟 |
 | `CLASS_<類別>_SERVER` | `yes` = 改成純 server 模式，不套用桌面修正，預設 `no` |
 | `CLASS_<類別>_GPU` | `yes` = 裝 GPU exporter |
+| `CLASS_<類別>_OFFLINE_DAYS` | 連不到 NAS 時 LDAP 帳號離線登入的期限天數(交給 `install-sssd-ldap.sh --offline-days`)。沒設 = 30 天,`0` = 不過期(場域主機) |
 | `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
 
-範例設定檔有五個類別:
+範例設定檔有六個類別:
 
 | 類別 | 用途 | 可登入 | docker | NAS 資料夾 | 監控 |
 |---|---|---|---|---|---|
 | `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
+| `field` | 帶到場域、長時間離線的 Jetson | 同 `jetson` | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
 | `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)），廠商本機帳號 `dgx` 留在 docker 群組 | 個人、共用 | node-exporter、GPU exporter |
+
+`field` 類別 = `jetson` 加 `OFFLINE_DAYS=0`(離線不過期)。風險與帶出去前的檢查清單見 [場域主機:離線不過期](../ldap/README.md#場域主機離線不過期)。
 
 跳板機的 SSH 轉送由[分流腳本](../jump/README.md)關閉。先限制 `CLASS_jump_ALLOW` 只准管理者，兩份設定檔的 `ADMIN_USER` 要一致。直接在跳板機操作，於還原計時器到期前確認。
 
@@ -447,11 +524,15 @@ sudo bash onboard/server-mode.sh remove
 
 ### 主機稽核 (`hostaudit`)
 
-`syslog` 設定完成後，`hostaudit` 用 auditd 監看 sudoers、SSH 設定、帳號檔案、systemd、cron 和其他 `/etc` 內容的寫入與屬性變更。一般路徑只監看安裝時已存在的項目。重要路徑只要父目錄存在就會加入規則，之後新建也會被監看。稽核事件透過 `audisp-syslog` 以 `authpriv.info` 送到本機 rsyslog。rsyslog 只將檔案異動相關紀錄（有鍵名的 `SYSCALL`、`PATH`、`CWD`、`PROCTITLE`）及稽核設定與服務事件（`CONFIG_CHANGE`、`DAEMON_*`）轉送到 NAS。核心會排除 `BPF` 紀錄，本機與 NAS 都不保留。其餘完整稽核紀錄保存在本機 `/var/log/audit/audit.log`。核心停用稽核時，這一步會停止，不會自行重新開機。
+`syslog` 設定完成後，`hostaudit` 用 auditd 監看 sudoers、SSH 設定、帳號檔案、systemd、cron 和其他 `/etc` 內容的寫入與屬性變更。一般路徑只監看安裝時已存在的項目。重要路徑只要父目錄存在就會加入規則，之後新建也會被監看。稽核事件透過 `audisp-syslog` 以 `authpriv.info` 送到本機 rsyslog。rsyslog 只將檔案異動相關紀錄（有鍵名的 `SYSCALL`、`PATH`、`CWD`、`PROCTITLE`）及稽核設定與服務事件（`CONFIG_CHANGE`、`DAEMON_*`）轉送到 NAS。核心會排除 `BPF` 紀錄，本機與 NAS 都不保留。其餘完整稽核紀錄保存在本機 `/var/log/audit/audit.log`。
+
+`here` 遇到核心參數 `audit=0` 或 `audit=off` 會顯示該參數並停止。若 `auditctl -s` 的 `enabled` 不是 1 或 2，會嘗試啟動 auditd 再查一次。讀不到狀態或重查仍未啟用時會停止，不寫入設定（auditd 會留在開機啟動），也不會自行重新開機。
+
+未安裝 rsyslogd 時仍會寫入過濾檔，讀不到 NAS 目的地時只寫入過濾規則，略過驗證與重啟。裝好後請重跑 `host-audit.sh here`。
 
 `hostaudit` 會在 `/etc/systemd/system/auditd.service.d/nas-killmode.conf` 設定 `KillMode=mixed`，讓 auditd 在重啟時自行關閉 `audisp-syslog`，避免誤報外掛意外終止。
 
-新開的互動式 Bash 會顯示歷史紀錄時間，每次顯示提示符號前把新指令追加到使用者的歷史檔。這項設定只適用於 Bash，zsh 和 fish 不受影響。使用者的 `~/.bashrc` 若稍後重新指定 `PROMPT_COMMAND`，會覆蓋自動追加的設定。Bash 歷史紀錄留在本機。
+新開的互動式 Bash 會顯示歷史紀錄時間，每次顯示提示符號前把新指令追加到使用者的歷史檔，並保留追加前的結束碼。Bash 5.1 以上若使用 `PROMPT_COMMAND` 陣列，會在末尾新增一個元素，其餘情況則追加到字串。已有 `history -a` 時不重複追加。這項設定只適用於 Bash，zsh 和 fish 不受影響。使用者的 `~/.bashrc` 若稍後重新指定 `PROMPT_COMMAND`，會覆蓋自動追加的設定。Bash 歷史紀錄留在本機。
 
 在目標機器上執行 `sudo bash onboard/host-audit.sh here --no-forward` 可先量測本機紀錄量。此時 `check` 會回報轉送未啟用。執行 `sudo bash onboard/host-audit.sh here` 開啟轉送，再用 `sudo bash onboard/host-audit.sh check` 檢查。`sudo bash onboard/host-audit.sh remove` 會移除本步驟的規則、上述 systemd 設定檔與 Bash 設定、停用稽核轉送，保留套件與原始外掛設定備份 `/etc/audit/syslog.conf.bak-nas`。
 
@@ -471,7 +552,17 @@ NAS 只為嚴重度 ≤ 3 的訊息寄信。開啟轉送後，rsyslog 收到符�
 
 SSH 登入金鑰涵蓋 root，以及 `/etc/passwd` 中 UID ≥ 1000 且登入 shell 不是 `nologin` 或 `false` 的帳號。設定時若尚無 `.ssh` 目錄，建立後需重跑 `hostaudit`。
 
-監看目錄時，信中只會顯示目錄路徑。要找出實際檔名，請查 NAS 的 `PATH` 紀錄。第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
+信中以一行英文列出主機、路徑、帳號和指令，例如：
+
+`host-01: critical file changed: /etc/passwd by lab-admin (useradd); further changes on this host within 5 min are logged only`
+
+`by` 後的帳號是登入帳號（`auid`）。`auid` 缺少或為 `unset` 時，改用程序的 `uid`。帳號只有數字，或已刪除而顯示為 `unknown(N)` 時，都寫成 `uid N`。沒有任何帳號欄位時寫成 `unknown user`。
+
+若信中顯示受監看的目錄路徑，表示該目錄內有異動。實際檔名請查 NAS 上同一時間、同一主機的 `PATH` 紀錄。auditd 將 `SYSCALL` 和 `PATH` 分成兩筆 syslog 訊息傳送，rsyslog 範本一次只能讀取一筆訊息，而 interpreted 格式沒有事件序號可供配對，因此信中無法列出實際檔名。
+
+第一筆通知後 5 分鐘內，同一主機的其他重要異動只記錄不寄信。rsyslog 重啟後計時歸零。apt 升級或 onboard 修改上述檔案時也會觸發通知。
+
+`check` 會比對完整的過濾設定。腳本更新告警訊息後，請在每台已開啟轉送的主機重跑 `sudo bash onboard/host-audit.sh here`。
 
 ### 升級 Docker (`engine`)
 
@@ -506,7 +597,7 @@ Jetson 的 toolkit 要沿用 JetPack 來源，改用 NVIDIA 的 toolkit 來源�
 
 ### 管理帳號的維護
 
-管理帳號建立之後的維護動作，各有一支腳本。
+管理帳號建立之後的維護動作，各有一支腳本。登入、保管密碼、新增與撤銷 key 等日常操作見 [LAB-ADMIN.md](LAB-ADMIN.md)。
 
 改名(在目標機器上用 root 執行，不要用要改名的帳號本人 sudo,會停掉自己的連線):
 
@@ -617,6 +708,34 @@ sudo bash onboard/fleet.sh here --admin <管理帳號> --subnet <實驗室網段
 - 目前的限制:
   - 不讀類別的 `CLASS_<類別>_SKIP`、`SHARED=none`、`GPU`:跳過 monitor 的類別也會列出 9100 沒有在聽;GPU exporter 的埠只列在總表，不判斷
   - systemd-timesyncd 用 `timedatectl show-timesync` 的 `ServerName`,還沒連上伺服器時是空的(列為沒有校時來源),也看不到備用來源;要細查用 `verify.sh` 或 `time-sync.sh check`
+
+### 分組製作 SSH 連線說明
+
+用 [`ssh-guide.sh`](ssh-guide.sh) 依各台主機的 `simple_allow_groups` 製作指南。
+
+- `hosts` 每行填主機名稱和 SSH 目的地，例如 `host-a admin-host-a`。空行和以 `#` 開頭的行會略過。
+- `map` 每行填一組對照，例如 `team-1=grp-a`。代號只能用小寫英文字母、數字和連字號，不能重複。
+- `template.md` 只放一個 Markdown 表格，第一欄填主機名稱。資料行須以 `|` 開頭，表格與後續文字之間須留空行。指南沿用範本順序，表格外的文字會保留給所有群組。
+
+收集時以標準輸入傳送 sudo 密碼。能直接讀取設定時省略 `--password-file`。主機必須能讀取 `sssd.conf` 和 `conf.d` 下所有 `*.conf`，後者可以沒有檔案。結束碼為 `3` 時，先檢查略過的主機，輸出只包含成功的資料。
+
+```bash
+bash onboard/ssh-guide.sh collect --hosts hosts --password-file password > access.tsv
+```
+
+每個代號會重建 `out/<代號>/README.md`，並將 `ssh-guide.sh` 旁的 `user-ssh-key.sh` 複製到同一個輸出資料夾。將 `convert-guide` 換成自己的轉檔指令。標準輸入的 tar 只包含對照檔中各代號的 `<代號>/README.md`，標準輸出須回傳含對應 `<代號>/README.pdf` 的 tar。省略 `--pdf-cmd` 時只產生 Markdown 和腳本，並移除該代號舊的 `README.pdf`。其他檔案會保留。
+
+```bash
+bash onboard/ssh-guide.sh build --template template.md --map map --access access.tsv --out out --pdf-cmd convert-guide
+```
+
+發布需要 PDF，請先用 `--pdf-cmd` 產生。NAS 目的地須已存在。發布只傳送對照檔中各代號的 `README.md`、`README.pdf` 和 `user-ssh-key.sh`。更新時先關閉該代號子資料夾的群組存取權，三份檔案的 ACL 都設定成功後才重新開放。
+
+發布和預覽都須用 `--gid-host` 指定與 NAS 使用相同 GID 的 SSSD 主機。工作站會透過 SSH 一次查詢所有群組，缺少群組或 GID 非純數字時會在連線 NAS 前停止。先用 `--dry-run` 預覽查詢指令與使用 `<gid:代號>` 佔位的 NAS 指令，確認後移除 `--dry-run` 才會連線。
+
+```bash
+bash onboard/ssh-guide.sh publish --out out --map map --nas host-nas --gid-host host-gid --dest /guides --admin-group grp-admin --dry-run
+```
 
 ### 測試
 

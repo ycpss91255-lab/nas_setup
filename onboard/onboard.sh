@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit servermode noise monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit servermode noise mdns monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -49,7 +49,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit servermode noise monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit servermode noise mdns monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -136,6 +136,8 @@ load_config() {
         *) die "CLASS_${CLASS}_DOCKER 只能是 remove、skip" ;;
     esac
     case "$(cls ROOTLESS yes)" in yes|no) ;; *) die "CLASS_${CLASS}_ROOTLESS 只能是 yes、no" ;; esac
+    [ -z "$(cls OFFLINE_DAYS)" ] || { [[ "$(cls OFFLINE_DAYS)" =~ ^(0|[1-9][0-9]{0,4})$ ]] && [ "$(cls OFFLINE_DAYS)" -le 24855 ]; } \
+        || die "CLASS_${CLASS}_OFFLINE_DAYS 要是 0 到 24855 的整數，不能有前導零(0 = 不過期)"
     check_wifi_group
     check_ldap_ca
 }
@@ -204,6 +206,8 @@ step_cmd() {
                    [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
         tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
+        apthold)   [ "$CLASS" = dgx ] || return 0
+                   CMD=(onboard/apt-hold.sh here) ;;
         uid)       CMD=(ldap/fix-local-uid.sh here --yes)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE") ;;
         ldapca)    [ -n "$(ldap_ca_file)" ] || return 0
@@ -213,6 +217,7 @@ step_cmd() {
                    [ -z "$(cfg TLS_REQCERT)" ] || CMD+=(--tls-reqcert "$(cfg TLS_REQCERT)")
                    [ -z "$(ldap_ca_file)" ] || CMD+=(--tls-cacert /etc/ssl/nas-ldap-ca.pem)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE")
+                   [ -z "$(cls OFFLINE_DAYS)" ] || CMD+=(--offline-days "$(cls OFFLINE_DAYS)")
                    CMD+=(--yes) ;;
         desktop)   if [ "$(cls SERVER no)" = yes ]; then
                        log "server 類別,桌面修正不適用"
@@ -249,6 +254,8 @@ step_cmd() {
         servermode) [ "$(cls SERVER no)" = yes ] || return 0
                    CMD=(onboard/server-mode.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
+        mdns)      [ "$CLASS" != jump ] || return 0
+                   CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
         gpu-exporter)
                    [ "$(cls GPU no)" = yes ] || return 0
@@ -360,7 +367,7 @@ check_one() {
 has_ip() { ip -4 -o addr show dev "$1" 2>/dev/null | grep -qF " $2/"; }
 
 renew_check() {
-    local uuid method idx
+    local uuid method idx networkctl_help
     RDEV="$(ip -o link show 2>/dev/null | awk -v m="$RENEW_MAC" '{for(i=1;i<NF;i++) if($i=="link/ether" && tolower($(i+1))==m){n=$2; sub(/:$/,"",n); sub(/@.*/,"",n); print n; exit}}')"
     [ -n "$RDEV" ] || die "找不到 MAC 是 ${RENEW_MAC} 的網卡"
     if has_ip "$RDEV" "$RENEW_TO"; then log "${RDEV} 已經是保留的 ${RENEW_TO},不用重新取得 IP"; RENEW_TO=""; return 0; fi
@@ -370,6 +377,8 @@ renew_check() {
         [ "$method" = auto ] || die "${RDEV} 的 IPv4 設定是 ${method:-<讀不到>},不是 DHCP(auto);先改成 DHCP 再執行"
         RENEW_CMD=(nmcli connection up uuid "$uuid" ifname "$RDEV")
     elif systemctl is-active --quiet systemd-networkd && idx="$(cat "/sys/class/net/${RDEV}/ifindex" 2>/dev/null)" && [ -e "/run/systemd/netif/leases/${idx}" ]; then
+        networkctl_help="$(networkctl --help 2>/dev/null)" || networkctl_help=""
+        [[ $networkctl_help =~ (^|[[:space:]])reconfigure([[:space:]]|$) ]] || die "這台的 systemd 太舊，沒有 networkctl reconfigure，無法自動換到保留的 IP ${RENEW_TO}，請先在主控台換到保留的 IP 再執行"
         RENEW_CMD=(networkctl reconfigure "$RDEV")
     else
         die "${RDEV} 不是由 NetworkManager 或 systemd-networkd 用 DHCP 管理,無法自動換到保留的 IP ${RENEW_TO}"
@@ -435,6 +444,7 @@ one_session_launch() {
         -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
     if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"
     else
+        [ "$rc" -ne 0 ] || rc=1
         case "$(unit_state)" in
             inactive|failed) rm -rf "$w" ;;
             *) echo "警告:onboard-${SESSION_ID} 還在跑或查不到狀態,密碼暫存目錄 ${w} 留給它;結束後請確認已刪除" >&2 ;;
@@ -500,10 +510,19 @@ here_main() {
             log "  載入預先下載的映像檔 $STAGE/node-exporter.tar"
             docker load -i "$STAGE/node-exporter.tar" || die "第 ${i} 步 ${s} 失敗:docker load 失敗。修好後加 --from ${s} 重跑"
             if [ -f "$STAGE/node-exporter.meta" ]; then
-                local img want got
-                read -r img want < "$STAGE/node-exporter.meta"
+                local img want got expected extra meta
+                mapfile -t meta < "$STAGE/node-exporter.meta"
+                [ "${#meta[@]}" -eq 1 ] && read -r img want expected extra <<< "${meta[0]}" && [ -n "$expected" ] && [ -z "$extra" ] \
+                    || die "第 ${i} 步 ${s} 失敗:node-exporter.meta 應有映像檔、架構、Image ID 三欄。修好後加 --from ${s} 重跑"
                 got="$(docker image inspect --format '{{.Architecture}}' "$img" 2>/dev/null || true)"
                 [ "$got" = "$want" ] || die "第 ${i} 步 ${s} 失敗:載入的 ${img} 是 ${got:-<找不到>},這台需要 ${want}"
+                got="$(
+                    source "$ROOT/tools/images-common.sh" || exit 1
+                    tmp="$(mktemp)" || exit 1
+                    trap 'rm -f "$tmp"' EXIT
+                    docker save "$img" > "$tmp" && tar_image_id "$tmp"
+                )" || die "第 ${i} 步 ${s} 失敗:無法讀取 ${img} 的 Image ID。修好後加 --from ${s} 重跑"
+                [ "$got" = "$expected" ] || die "第 ${i} 步 ${s} 失敗:${img} 的 Image ID 不符，期望 ${expected}，實際 ${got}。修好後加 --from ${s} 重跑"
             fi
         fi
         if [ ${#PRE[@]} -gt 0 ]; then
@@ -556,26 +575,36 @@ refuse_tailscale() {
     echo "警告:這次 SSH 連線是走 tailscale(${ip}),這一段不會移除 tailscale,繼續執行" >&2
 }
 
-stage_files() {
+stage_files() (
     local target="$1" mon="$2" gpu="$3" dir="$WORK/stage" arch kind image platform
     read -r arch kind < <(ssh "${SSH_OPTS[@]}" "$target" 'k=none; if [ -e /etc/nv_tegra_release ]; then k=jetson; elif [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; then k=nvidia; fi; printf "%s %s\n" "$(uname -m)" "$k"' </dev/null) || die "無法讀取 ${target} 的架構"
     case "$arch" in x86_64) platform=linux/amd64 ;; aarch64) platform=linux/arm64 ;; *) die "不支援的架構:${arch:-<空白>}" ;; esac
-    local prev now
+    local prev now lock pinned got saved=0
     rm -rf "$dir"; mkdir -p "$dir"
     if [ "$mon" -eq 1 ]; then
         image="$(sed -n 's/^IMAGE="\(.*\)"$/\1/p' "$ROOT/monitor/client/install-node-exporter.sh" | head -1)"
         [ -n "$image" ] || die "讀不到 install-node-exporter.sh 的 IMAGE"
+        source "$ROOT/tools/images-common.sh"
+        lock="$ROOT/monitor/client/images-${platform#linux/}.lock"
+        read_lock "$lock" || die "無法讀取 $lock"
+        [ "${#LOCK_REFS[@]}" -eq 1 ] || die "$lock 應只有一個映像檔"
+        [ "${LOCK_REFS[0]}" = "$image" ] || die "$lock 的 ${LOCK_REFS[0]} 與 install-node-exporter.sh 的 ${image} 不符"
+        pinned="$image@${LOCK_DIGESTS[0]}"
         command -v docker >/dev/null 2>&1 || die "這台電腦沒有 docker,無法準備 ${image}(或加 --skip monitor)"
         log "在這台電腦準備 ${image}(${platform})"
         prev="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
-        docker pull --platform "$platform" "$image" >/dev/null || die "docker pull ${image} 失敗"
-        docker save -o "$dir/node-exporter.tar" "$image" || die "docker save ${image} 失敗"
-        printf '%s %s\n' "$image" "${platform#linux/}" > "$dir/node-exporter.meta"
+        docker pull --platform "$platform" "$pinned" >/dev/null || die "docker pull ${pinned} 失敗"
+        docker tag "$pinned" "$image" || die "docker tag ${pinned} 失敗"
+        docker save -o "$dir/node-exporter.tar" "$image" && saved=1
         now="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
         if [ -n "$prev" ] && [ "$prev" != "$now" ]; then
             log "把這台電腦的 ${image} 改回原本的映像檔"
             docker tag "$prev" "$image" || echo "警告:${image} 沒有改回原本的映像檔(${prev})" >&2
         fi
+        [ "$saved" -eq 1 ] || die "docker save ${image} 失敗"
+        got="$(tar_image_id "$dir/node-exporter.tar")" || die "無法讀取 ${image} 的 Image ID"
+        [ "$got" = "${LOCK_IDS[0]}" ] || die "${image} 的 Image ID 不符，期望 ${LOCK_IDS[0]}，實際 ${got}"
+        printf '%s %s %s\n' "$image" "${platform#linux/}" "$got" > "$dir/node-exporter.meta"
     fi
     if [ "$gpu" -eq 1 ]; then
         [ "$kind" != none ] || die "${HOST} 沒有 NVIDIA GPU,這個類別不該裝 GPU exporter(設定 CLASS_${CLASS}_GPU)"
@@ -586,7 +615,7 @@ stage_files() {
         bash -c 'set -euo pipefail; source <(sed "/^MODE=remote/,\$d" "$1"); fetch_for "$2" "$3" "$4"' _ \
             "$ROOT/monitor/client/install-gpu-exporter.sh" "$dir/gpu" "$kind" "$arch" || die "GPU exporter 的檔案準備失敗"
     fi
-}
+)
 
 phase_has() {
     local step="$1" from="$2" until="$3" st si
@@ -623,7 +652,7 @@ run_phase() {
     log "複製腳本到 ${target}:${rd}"
     local extra=()
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")
@@ -649,7 +678,9 @@ run_phase() {
         follow_session
         rc="$FOLLOW_RC"
     else
-        phase_cleanup
+        FOLLOW_RC="$rc"
+        phase_end "$target" "$rd"
+        rc="$FOLLOW_RC"
     fi
     [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
@@ -695,6 +726,40 @@ phase_cleanup() {
     PHASE_DIR=""
 }
 
+phase_abort() {
+    local st
+    if [ "$ONE" -eq 1 ] && [ -n "${PHASE_DIR:-}" ]; then
+        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        case "$st" in
+            inactive|failed) ;;
+            *)
+                ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -f $PHASE_DIR/bind" </dev/null >/dev/null 2>&1 || true
+                ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
+                PHASE_DIR="" ;;
+        esac
+    fi
+    phase_cleanup
+}
+
+phase_end() {
+    local target="$1" rd="$2" info st exec_start=""
+    if [ "$ONE" -eq 0 ] || [ "$FOLLOW_RC" -eq 0 ]; then phase_cleanup; return 0; fi
+    info="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}; systemctl show -p ExecStart --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || info=""
+    st="${info%%$'\n'*}"
+    [[ "$info" != *$'\n'* ]] || exec_start="${info#*$'\n'}"
+    case "$st" in
+        inactive|failed) phase_cleanup; return 0 ;;
+        active|activating|reloading|deactivating)
+            if [ -n "$exec_start" ] && [[ "$exec_start" != *"$rd/"* ]]; then phase_cleanup; return 0; fi ;;
+        *) exec_start="" ;;
+    esac
+    ssh "${SSH_OPTS[@]}" "$target" "rm -f $rd/bind" </dev/null || log "$rd/bind 可能還在，請在服務結束後一起刪除。"
+    PHASE_DIR=""
+    ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
+    [ -n "$exec_start" ] || die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+    follow_session
+}
+
 remote_main() {
     [ -n "$HOST" ] || die "要給 --host(在目標機器上執行請用 here)"
     load_config
@@ -723,7 +788,7 @@ remote_main() {
         return 0
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
-    trap 'phase_cleanup; cleanup' EXIT
+    trap 'phase_abort; cleanup' EXIT
     if [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
         run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"

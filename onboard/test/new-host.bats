@@ -6,6 +6,7 @@ setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
     mkdir -p "$R/network" "$R/ldap" "$R/onboard" "$R/syslog" "$R/desktop" "$R/monitor/client"
+    mkdir -p "$R/tools"; cp /repo/tools/images-common.sh "$R/tools/"
     printf '#!/bin/bash\necho "add-host $*" >> %s/log/steps\n' "$T" > "$R/network/add-host.sh"
     printf '#!/bin/bash\necho "nfs $*" >> %s/log/steps\n' "$T" > "$R/ldap/nas-nfs-access.sh"
     cat > "$R/onboard/onboard.sh" <<STUB
@@ -466,11 +467,11 @@ L
     run bash /repo/onboard/new-host.sh --help
     [ "$status" = 0 ]
     [ "$(grep -c "ldap desktop homes" <<< "$output")" = 2 ]
-    [ "$(grep -c "syslog hostaudit servermode noise monitor" <<< "$output")" = 2 ]
+    [ "$(grep -c "syslog hostaudit servermode noise mdns monitor" <<< "$output")" = 2 ]
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit servermode noise monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit servermode noise mdns monitor gpu-exporter verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"

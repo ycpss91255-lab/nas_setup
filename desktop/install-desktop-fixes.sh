@@ -480,7 +480,7 @@ cleanup() {
         [ -n "${T_RDIR[$i]}" ] && r_ssh "$i" "rm -rf '${T_RDIR[$i]}'" >/dev/null 2>&1 || true
     done
     for s in "$WORK"/cm-*; do
-        [ -S "$s" ] && ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1
+        [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
     done
     rm -rf "$WORK"
 }
