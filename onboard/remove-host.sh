@@ -616,6 +616,8 @@ for line in sys.stdin:
             if ip in network:
                 sys.exit(f"{fields[0]} {host} 網段仍允許這個 IP，要先決定怎麼處理")
         elif host == str(ip):
+            if names and share not in names.values():
+                sys.exit(f"{fields[0]} 對不到 NAS 的共用資料夾名稱")
             if not re.fullmatch(r"[A-Za-z0-9._-]+", share):
                 sys.exit("NFS 資料夾名稱無法交給 nas-nfs-access.sh")
             shares[share] = None
