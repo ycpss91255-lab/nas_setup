@@ -219,7 +219,7 @@ class Consumer:
         _unwritten_faults.pop(path, None)
 
     def check_mail_recovery(self):
-        if self.refreshed and self.mail_sent and not self.failed_accounts:
+        if self.refreshed and self.mail_sent and self.failed_accounts <= self.notified.keys():
             self.clear_fault(self.mail_fault)
 
     def syncrepl_refreshdone(self):
