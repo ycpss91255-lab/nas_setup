@@ -1,0 +1,293 @@
+#!/usr/bin/env bats
+
+PP=/repo/port-policy/port-policy.sh
+NET=/repo/port-policy/test/net.py
+
+stub() { printf '#!/bin/bash\necho "$(basename "$0") $*" >> "%s/calls"\n%s\n' "$T" "${2:-exit 0}" > "$T/bin/$1"; chmod +x "$T/bin/$1"; }
+calls() { cat "$T/calls"; }
+ext() { nsenter --net=/run/netns/ext "$@"; }
+ctr() { nsenter --net=/run/netns/ctr "$@"; }
+probe() { ext python3 "$NET" probe "$@"; }
+pp() { bash "$PP" "$@"; }
+table() { nft list table inet lab_ports >/dev/null 2>&1; }
+
+serve() {
+    local out="$T/serve.$RANDOM" n=$#
+    "${IN[@]}" python3 "$NET" serve "$@" > "$out" 3>&- &
+    PIDS+=($!)
+    for _ in $(seq 50); do [ "$(grep -c ready "$out")" -lt "$n" ] || return 0; sleep 0.1; done
+    return 1
+}
+
+setup() {
+    [ -f /.dockerenv ] || skip "只在測試容器裡執行"
+    T=$(mktemp -d); mkdir -p "$T/bin" "$T/root/etc/systemd/system" "$T/root/run" "$T/root/var/lib"
+    : > "$T/calls"; PIDS=(); IN=()
+    export PP_SESSION=4294967295 T PP_ROOT="$T/root" PATH="$T/bin:$PATH"
+    stub systemctl 'case "$1" in is-enabled) [ -e "$T/enabled" ];; enable) touch "$T/enabled";; disable) rm -f "$T/enabled";; esac'
+    stub systemd-run
+    stub sshd 'echo "port ${SSHD_PORT:-22}"'
+    cat > "$T/conf" <<'C'
+USER_PORTS=20000-29999
+SYSTEM_TCP=22,9100
+SYSTEM_UDP=5353
+INTERNAL_IFS=docker0,br-*,veth*
+CONFIRM_MIN=5
+C
+    ip link set lo up
+    ip netns add ext; ip netns add ctr
+    ip link add lan0 type veth peer name p0 netns ext
+    ip link add docker0 type veth peer name p0 netns ctr
+    ip addr add 192.0.2.1/24 dev lan0; ip -6 addr add fd01::1/64 dev lan0 nodad; ip link set lan0 up
+    ip addr add 198.51.100.1/24 dev docker0; ip link set docker0 up
+    for n in ext ctr; do nsenter --net=/run/netns/$n ip link set lo up; nsenter --net=/run/netns/$n ip link set p0 up; done
+    ext ip addr add 192.0.2.2/24 dev p0; ext ip -6 addr add fd01::2/64 dev p0 nodad; ext ip route add default via 192.0.2.1
+    ctr ip addr add 198.51.100.2/24 dev p0; ctr ip route add default via 198.51.100.1
+    READY=1
+}
+
+teardown() {
+    [ "${READY:-}" = 1 ] || return 0
+    for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+    nft flush ruleset
+    for l in lan0 docker0 wlan9; do ip link del $l 2>/dev/null || true; done
+    ip netns del ext; ip netns del ctr
+    rm -rf "$T"
+}
+
+publish() {
+    nft -f - <<'N'
+table ip t_nat {
+    chain pre { type nat hook prerouting priority -100; tcp dport { 8080, 20080 } fib daddr type local dnat to 198.51.100.2:80; udp dport { 8080, 20080 } fib daddr type local dnat to 198.51.100.2:80; }
+}
+N
+    IN=(nsenter --net=/run/netns/ctr); serve tcp:80 udp:80; IN=()
+}
+
+@test "對照組:沒有規則時高位 port 連得到" {
+    serve tcp:8000 udp:8000
+    publish
+    [ "$(probe tcp 192.0.2.1 8000)" = open ]
+    [ "$(probe udp fd01::1 8000)" = open ]
+    [ "$(probe tcp 192.0.2.1 8080)" = open ]
+}
+
+@test "套用後只有系統 port 與使用者範圍連得到,其他立刻拒絕,IPv4、IPv6 都一樣" {
+    serve tcp:22 tcp:8000 tcp:19999 tcp:20000 tcp:29999 tcp:30000 udp:5353 udp:8000 udp:20000
+    pp add --config "$T/conf"
+    for h in 192.0.2.1 fd01::1; do
+        for p in 22 20000 29999; do [ "$(probe tcp $h $p)" = open ]; done
+        for p in 8000 19999 30000; do [ "$(probe tcp $h $p)" = refused ]; done
+        for p in 5353 20000; do [ "$(probe udp $h $p)" = open ]; done
+        [ "$(probe udp $h 8000)" = refused ]
+    done
+}
+
+@test "Docker 轉址的 port 也受限,依對外的 port 判斷" {
+    publish
+    pp add --config "$T/conf"
+    [ "$(probe tcp 192.0.2.1 8080)" = refused ]
+    [ "$(probe udp 192.0.2.1 8080)" = refused ]
+    [ "$(probe tcp 192.0.2.1 20080)" = open ]
+    [ "$(probe udp 192.0.2.1 20080)" = open ]
+}
+
+@test "本機、容器連本機、主動對外與轉發不受影響" {
+    serve tcp:8000
+    IN=(nsenter --net=/run/netns/ext); serve tcp:7000 udp:7000
+    IN=(nsenter --net=/run/netns/ctr); serve tcp:6000; IN=()
+    pp add --config "$T/conf"
+    [ "$(python3 "$NET" probe tcp 127.0.0.1 8000)" = open ]
+    [ "$(python3 "$NET" probe tcp 192.0.2.1 8000)" = open ]
+    [ "$(ctr python3 "$NET" probe tcp 198.51.100.1 8000)" = open ]
+    [ "$(python3 "$NET" probe tcp 192.0.2.2 7000)" = open ]
+    [ "$(python3 "$NET" probe udp 192.0.2.2 7000)" = open ]
+    [ "$(probe tcp 198.51.100.2 6000)" = open ]
+}
+
+@test "新接上的網卡自動納入限制" {
+    pp add --config "$T/conf"
+    ip link add wlan9 type veth peer name p9 netns ext
+    ip addr add 203.0.113.1/24 dev wlan9; ip link set wlan9 up
+    ext ip addr add 203.0.113.2/24 dev p9; ext ip link set p9 up
+    serve tcp:8000
+    [ "$(probe tcp 203.0.113.1 8000)" = refused ]
+}
+
+@test "多播只收清單內的 port" {
+    pp add --config "$T/conf"
+    for p in 7400 20150; do
+        python3 "$NET" listen-multicast 192.0.2.1 $p > "$T/mc.$p" 3>&- & PIDS+=($!)
+        for _ in $(seq 30); do grep -q ready "$T/mc.$p" && break; sleep 0.1; done
+        ext python3 "$NET" multicast 192.0.2.2 $p
+    done
+    sleep 3.5
+    grep -q none "$T/mc.7400"
+    grep -q got "$T/mc.20150"
+}
+
+@test "套用時已建立的連線不中斷,對外連線的回應也不會被擋" {
+    serve tcp:8000
+    IN=(nsenter --net=/run/netns/ext); serve tcp:7000; IN=()
+    mkfifo "$T/f1" "$T/f2"; exec 7<>"$T/f1" 8<>"$T/f2"
+    ext python3 "$NET" keep 192.0.2.1 8000 < "$T/f1" > "$T/k1" 3>&- & PIDS+=($!)
+    python3 "$NET" keep 192.0.2.2 7000 < "$T/f2" > "$T/k2" 3>&- & PIDS+=($!)
+    for _ in $(seq 30); do grep -q ready "$T/k1" && grep -q ready "$T/k2" && break; sleep 0.1; done
+    pp add --config "$T/conf"
+    echo >&7; echo >&8; sleep 0.5
+    grep -q alive "$T/k1"; grep -q alive "$T/k2"
+    exec 7>&- 8>&-
+}
+
+@test "相容模式:核心缺功能時 TCP 仍完整限制,UDP 只放行系統暫用範圍" {
+    real=$(command -v nft)
+    stub nft "case \" \$* \" in *' -c '*) f=\${!#}; ! grep -qE 'fib|ct state|reject' \"\$f\" || exit 1;; esac; exec $real \"\$@\""
+    serve tcp:8000 tcp:20000 tcp:40000 udp:8000 udp:20000 udp:40000
+    IN=(nsenter --net=/run/netns/ext); serve udp:7000; IN=()
+    run pp add --config "$T/conf"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *相容模式* ]]
+    [ "$(probe tcp 192.0.2.1 8000)" = timeout ]
+    [ "$(probe tcp 192.0.2.1 40000)" = timeout ]
+    [ "$(probe tcp fd01::1 20000)" = open ]
+    [ "$(probe udp 192.0.2.1 8000)" = timeout ]
+    [ "$(probe udp 192.0.2.1 20000)" = open ]
+    [ "$(probe udp 192.0.2.1 40000)" = open ]
+    [ "$(python3 "$NET" probe udp 192.0.2.2 7000)" = open ]
+    pp confirm
+    run pp check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *相容模式* ]]
+}
+
+@test "add 先排自動退回再載入,確認前不寫入 /etc 也不設開機啟用" {
+    stub systemd-run 'nft list table inet lab_ports >/dev/null 2>&1 && echo TOO-LATE >> "$T/calls"; exit 0'
+    pp add --config "$T/conf"
+    calls | grep -q '^systemd-run .*--on-active=5min'
+    ! calls | grep -q TOO-LATE || false
+    [ ! -e "$PP_ROOT/etc/lab-ports.conf" ]
+    [ ! -e "$T/enabled" ]
+    run pp check
+    [ "$status" -ne 0 ]
+    [[ "$output" == *還沒確認* ]]
+}
+
+@test "排不到自動退回時不載入規則" {
+    stub systemd-run 'exit 1'
+    run pp add --config "$T/conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *錯誤* ]]
+    ! table || false
+}
+
+@test "沒確認就退回:第一次套用回到沒有規則,更新設定回到上一版" {
+    pp add --config "$T/conf"
+    pp rollback
+    ! table || false
+    pp add --config "$T/conf"; pp confirm
+    sed -i 's/^SYSTEM_TCP=.*/SYSTEM_TCP=22/' "$T/conf"
+    pp add --config "$T/conf"
+    serve tcp:9100
+    [ "$(probe tcp 192.0.2.1 9100)" = refused ]
+    pp rollback
+    [ "$(probe tcp 192.0.2.1 9100)" = open ]
+    pp check
+}
+
+@test "confirm 寫入設定並設開機啟用,取消自動退回,check 通過,可重跑" {
+    pp add --config "$T/conf"; pp confirm
+    calls | grep -q 'systemctl stop lab-ports-rollback.timer'
+    [ -e "$T/enabled" ]
+    cmp "$T/conf" "$PP_ROOT/etc/lab-ports.conf"
+    nft delete table inet lab_ports
+    nft -f "$PP_ROOT/etc/nftables.d/lab-ports.nft"
+    pp check
+    pp add --config "$T/conf"; pp confirm; pp check
+    run pp confirm
+    [ "$status" -ne 0 ]
+}
+
+@test "同一個登入連線不能確認自己的套用" {
+    export PP_SESSION=7
+    pp add --config "$T/conf"
+    run pp confirm
+    [ "$status" -ne 0 ]
+    [[ "$output" == *新的* ]]
+    PP_SESSION=8 pp confirm
+}
+
+@test "設定沒包含 SSH 的 port 時拒絕套用" {
+    export SSHD_PORT=2222
+    run pp add --config "$T/conf"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *2222* ]]
+    ! table || false
+}
+
+@test "設定格式錯誤時拒絕套用" {
+    for l in 'USER_PORTS=20000' 'USER_PORTS=30000-20000' 'SYSTEM_TCP=22;x' 'SYSTEM_TCP=22,70000' 'SYSTEM_UDP=1-99999' 'INTERNAL_IFS=a"b' 'OTHER=1'; do
+        cp "$T/conf" "$T/bad"; sed -i "/^${l%%=*}=/d" "$T/bad"; echo "$l" >> "$T/bad"
+        run pp add --config "$T/bad"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *錯誤* ]]
+    done
+    ! table || false
+}
+
+@test "check 發現規則被改、被刪或沒有開機啟用" {
+    pp add --config "$T/conf"; pp confirm
+    nft insert rule inet lab_ports pre accept
+    run pp check; [ "$status" -ne 0 ]
+    nft delete table inet lab_ports
+    run pp check; [ "$status" -ne 0 ]
+    nft -f "$PP_ROOT/etc/nftables.d/lab-ports.nft"; pp check
+    rm "$T/enabled"
+    run pp check; [ "$status" -ne 0 ]
+}
+
+@test "check 列出正在監聽但外面連不到的 port" {
+    serve tcp:8000 tcp:20000
+    pp add --config "$T/conf"; pp confirm
+    run pp check
+    [ "$status" -eq 0 ]
+    [[ "$output" == *tcp/8000* ]]
+    [[ "$output" != *tcp/20000* ]]
+}
+
+@test "remove 清掉規則與檔案,保留其他規則表,可重跑" {
+    nft add table inet other
+    pp add --config "$T/conf"; pp confirm; pp remove
+    ! table || false
+    nft list table inet other
+    [ ! -e "$T/enabled" ]
+    [ -z "$(find "$PP_ROOT" -type f)" ]
+    pp remove
+    run pp check; [ "$status" -ne 0 ]
+}
+
+@test "show 給一般帳號用:列出範圍,說明單一 port 能不能用" {
+    pp add --config "$T/conf"; pp confirm
+    chmod -R a+rX "$T"
+    as() { setpriv --reuid=65534 --regid=65534 --clear-groups env PP_ROOT="$PP_ROOT" PATH="$PATH" bash "$PP_ROOT/usr/local/bin/lab-ports" "$@"; }
+    run as show
+    [[ "$output" == *20000-29999* ]]
+    run as show 8888
+    [ "$status" -eq 1 ]
+    [[ "$output" == *連不到* ]]
+    [[ "$output" == *"ssh -L"* ]]
+    run as show 20080
+    [ "$status" -eq 0 ]
+    run as show 22
+    [[ "$output" == *系統* ]]
+    run as add --config "$T/conf"
+    [ "$status" -ne 0 ]
+    run env PP_ROOT="$T/none" bash "$PP" show 8888
+    [[ "$output" == *沒有限制* ]]
+}
+
+@test "登入提示寫出可用範圍與查詢指令" {
+    pp add --config "$T/conf"; pp confirm
+    run "$PP_ROOT/etc/update-motd.d/60-lab-ports"
+    [[ "$output" == *20000-29999* ]]
+    [[ "$output" == *"lab-ports show"* ]]
+}
