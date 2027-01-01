@@ -11,67 +11,33 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  EVENT: ${{ github.event_name }}
+  GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+
 jobs:
   changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
-      onboard: ${{ steps.diff.outputs.onboard }}
-      jump: ${{ steps.diff.outputs.jump }}
-      gateway: ${{ steps.diff.outputs.gateway }}
-      tools: ${{ steps.diff.outputs.tools }}
-      dns: ${{ steps.diff.outputs.dns }}
-      radius: ${{ steps.diff.outputs.radius }}
       radius-macos: ${{ steps.diff.outputs.radius-macos }}
       radius-windows: ${{ steps.diff.outputs.radius-windows }}
-      log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
-      monitor: ${{ steps.diff.outputs.monitor }}
-      welcome-mail: ${{ steps.diff.outputs.welcome-mail }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: diff
-        env:
-          EVENT: ${{ github.event_name }}
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" = merge_group ]; then base="$GROUP_BASE"; else base="$(git rev-parse HEAD^1)"; fi
-          changed="$(git diff --name-only "$base" HEAD)"
-          mapfile -t files <<<"$changed"
-          printf '  %s\n' "${files[@]}"
-          all=no
-          grep -q '^\.github/' <<<"$changed" && all=yes
-          flag() {
-              local name="$1" entry="$2" dir v=false
-              shift 2
-              if [ ! -e "$entry" ]; then
-                  echo "::error::入口測試檔不存在:$name $entry"
-                  exit 1
-              fi
-              if [ "$all" = yes ]; then
-                  v=true
-              else
-                  for dir in "$@"; do
-                      if grep -Fxq "$dir" <<<"$changed" || grep -q "^$dir/" <<<"$changed"; then v=true; fi
-                  done
-              fi
-              echo "$name=$v" >> "$GITHUB_OUTPUT"
-              echo "$name=$v"
-          }
-          flag onboard onboard/test/run.sh onboard ldap syslog monitor/client tools/images-common.sh
-          flag jump jump/test/run.sh jump gateway
-          flag gateway gateway/test/run.sh gateway
-          flag tools tools/test/run.sh tools
-          flag dns dns/test/run.sh dns
-          flag radius radius/test/run.sh radius
-          flag radius-macos radius/client/test/macos.bats radius/client
-          flag radius-windows radius/client/test/windows.Tests.ps1 radius/client
-          flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
-          flag monitor monitor/test/zabbix-alert.sh monitor tools
-          flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py tools/images-common.sh
+        run: bash test/ci-changed.sh
+      - if: steps.diff.outputs.radius-windows != 'false'
+        run: bash radius/client/build-kit.sh --ssid LabWiFi --ca radius/client/test/fixtures/test-ca.pem --out "$RUNNER_TEMP/kit"
+      - if: steps.diff.outputs.radius-windows != 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: radius-windows-kit
+          path: ${{ runner.temp }}/kit/Windows
+          if-no-files-found: error
+          retention-days: 1
 
   harness:
     runs-on: ubuntu-latest
@@ -93,8 +59,6 @@ jobs:
         run: docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" "nas-setup-test:$UBUNTU" bats radius/client/test/publish.bats
 
   onboard:
-    needs: changes
-    if: needs.changes.outputs.onboard == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -104,73 +68,73 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - env:
+      - id: diff
+        run: bash test/ci-changed.sh
+      - if: steps.diff.outputs.onboard != 'false'
+        env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/run.sh
-      - env:
+      - if: steps.diff.outputs.onboard != 'false'
+        env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: bash onboard/test/fleet-run.sh
-      - if: matrix.ubuntu == '24.04'
+      - if: steps.diff.outputs.onboard != 'false' && matrix.ubuntu == '24.04'
         env:
           UBUNTU: "26.04"
           SUDO_PKG: sudo-rs
         run: bash onboard/test/run.sh onboard/test/lab-admin-passwd.bats
 
-  jump:
-    needs: changes
-    if: needs.changes.outputs.jump == 'true'
+  monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        ubuntu: ["24.04"]
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - env:
-          UBUNTU: ${{ matrix.ubuntu }}
+      - id: diff
+        run: bash test/ci-changed.sh
+      - if: steps.diff.outputs.monitor != 'false'
+        uses: ./.github/actions/classic-store
+      - if: steps.diff.outputs.monitor != 'false'
+        run: bash monitor/test/zabbix-alert.sh
+
+  services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        run: bash test/ci-changed.sh
+      - if: steps.diff.outputs.radius != 'false' || steps.diff.outputs.log-forwarder != 'false'
+        uses: ./.github/actions/classic-store
+      - if: ${{ !cancelled() && steps.diff.outputs.radius != 'false' }}
+        run: bash radius/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
+        run: bash log-forwarder/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
+        run: bash log-forwarder/test/parallel-test.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.log-forwarder != 'false' }}
+        run: bash log-forwarder/test/deploy-test.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.dns != 'false' }}
+        run: bash dns/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.jump != 'false' }}
         run: bash jump/test/run.sh
-
-  gateway:
-    needs: changes
-    if: needs.changes.outputs.gateway == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: bash gateway/test/run.sh
-
-  tools:
-    needs: changes
-    if: needs.changes.outputs.tools == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: bash tools/test/run.sh
-
-  radius:
-    needs: changes
-    if: needs.changes.outputs.radius == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/classic-store
-      - run: bash radius/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.gateway != 'false' }}
+        run: bash gateway/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.tools != 'false' }}
+        run: bash tools/test/run.sh
+      - if: ${{ !cancelled() && steps.diff.outputs.welcome-mail != 'false' }}
+        run: bash welcome-mail/test/run.sh
 
   radius-macos:
     needs: changes
-    if: needs.changes.outputs.radius-macos == 'true'
+    if: needs.changes.outputs.radius-macos != 'false'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -194,26 +158,9 @@ jobs:
           bats --filter macOS mac.bats
           PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix openssl@3)/bin:$PATH" bats mobileconfig.bats
 
-  radius-windows-kit:
-    needs: changes
-    if: needs.changes.outputs.radius-windows == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: bash radius/client/build-kit.sh --ssid LabWiFi --ca radius/client/test/fixtures/test-ca.pem --out "$RUNNER_TEMP/kit"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: radius-windows-kit
-          path: ${{ runner.temp }}/kit/Windows
-          if-no-files-found: error
-          retention-days: 1
-
   radius-windows:
-    needs: [changes, radius-windows-kit]
-    if: needs.changes.outputs.radius-windows == 'true'
+    needs: changes
+    if: needs.changes.outputs.radius-windows != 'false'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -254,67 +201,23 @@ jobs:
           }
           exit 0
 
-  log-forwarder:
-    needs: changes
-    if: needs.changes.outputs.log-forwarder == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/classic-store
-      - run: bash log-forwarder/test/run.sh
-      - run: bash log-forwarder/test/parallel-test.sh
-      - run: bash log-forwarder/test/deploy-test.sh
-
-  monitor:
-    needs: changes
-    if: needs.changes.outputs.monitor == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/classic-store
-      - run: bash monitor/test/zabbix-alert.sh
-
-  dns:
-    needs: changes
-    if: needs.changes.outputs.dns == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: bash dns/test/run.sh
-
-  welcome-mail:
-    needs: changes
-    if: needs.changes.outputs.welcome-mail == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - run: bash welcome-mail/test/run.sh
-
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, radius-windows-kit, radius-windows, log-forwarder, monitor, dns, welcome-mail]
+    needs: [changes, harness, onboard, monitor, services, radius-macos, radius-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          bad="$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$RESULTS")"
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          if [ -n "$bad" ]; then
-              while IFS= read -r line; do echo "::error::$line"; done <<<"$bad"
-              exit 1
-          fi
+          python3 -I - <<'PY'
+          import json, os, sys
+          may_skip = {"radius-macos", "radius-windows"}
+          bad = False
+          for name, job in json.loads(os.environ["RESULTS"]).items():
+              result = job["result"]
+              ok = result == "success" or (result == "skipped" and name in may_skip)
+              print(f"{name}: {result}" if ok else f"::error::{name}: {result}")
+              bad = bad or not ok
+          sys.exit(bad)
+          PY

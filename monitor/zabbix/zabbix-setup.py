@@ -81,13 +81,13 @@ GPU_KINDS = {
     },
 }
 
-READONLY_ACTIONS = ["edit_dashboards"]
+READONLY_ACTIONS = []
 READONLY_UI = [
     "monitoring.dashboard",
-    "monitoring.problems",
     "monitoring.hosts",
     "monitoring.latest_data",
 ]
+READONLY_DENIED_WIDGETS = ["problems", "toptriggers"]
 ACTIONS = [
     "edit_dashboards",
     "edit_maps",
@@ -659,12 +659,9 @@ def widget_fields(groupids, cols=OVERVIEW_COLUMNS):
 
 
 def dashboard_pages(groupids, cols=OVERVIEW_COLUMNS):
-    problems = [{"type": "2", "name": f"groupids.{i}", "value": g} for i, g in enumerate(groupids)]
     return [{"widgets": [
         {"type": "tophosts", "name": "Nodes", "x": "0", "y": "0", "width": "72", "height": "8",
          "fields": widget_fields(groupids, cols)},
-        {"type": "problems", "name": "Problems", "x": "0", "y": "8", "width": "72", "height": "5",
-         "fields": problems},
     ]}]
 
 
@@ -706,8 +703,11 @@ def main():
     groupids = ensure_hostgroups(auth, names)
     sync_hosts(auth, entries, nodes, groupids, ensure_gpu_templates(auth), ensure_extra_template(auth))
     all_ui = ui_names(auth, USER_ROLE_ID)
-    roleid = ensure_role(auth, READONLY_ROLE, "1",
-                         role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS))
+    rules = role_rules(all_ui, READONLY_UI, "0", [], "0", READONLY_ACTIONS)
+    modules = call("module.get", {"output": ["moduleid", "id"]}, auth)
+    rules["modules"] = [{"moduleid": m["moduleid"], "status": "0"} for m in modules
+                        if m["id"] in READONLY_DENIED_WIDGETS]
+    roleid = ensure_role(auth, READONLY_ROLE, "1", rules)
     mappings = []
     usrgrpids = {}
     for e in entries:
