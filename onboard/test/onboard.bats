@@ -1226,3 +1226,28 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     run bash /repo/onboard/onboard.sh here --config /repo/onboard/onboard.conf.example --class jetson --name node-01 --dry-run
     ! grep 'install-sssd-ldap.sh' <<< "$output" | grep -q -- '--offline-days'
 }
+
+@test "onboard here:類別 ALLOW 含設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_ALLOW=/s/$/,example-group/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_ALLOW"*"設備群組"*"example-group"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:類別 SUDO 含大小寫不同的設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_SUDO=/s/$/,EXAMPLE-GROUP/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_SUDO"*"設備群組"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:把設定檔的設備群組交給 verify" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    grep -Eq '^onboard/verify\.sh .*--device-group example-group( |$)' "$T/log/steps"
+}
