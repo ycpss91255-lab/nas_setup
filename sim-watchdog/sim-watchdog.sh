@@ -314,7 +314,7 @@ if invalid:
 }
 
 check_sms() {
-    local messages key line marker seen=$STATE_DIR/sms-sent complete=0
+    local messages key line marker found seen=$STATE_DIR/sms-sent complete=0
     local -a keys=()
     (( SMS_INTERVAL > 0 )) || return 0
     [[ -n $login_rejected_hash || -n $login_fail_at || -z $sms_checked_at ]] || (( now - sms_checked_at >= SMS_INTERVAL )) || return 0
@@ -351,9 +351,15 @@ check_sms() {
     [[ -n $messages ]] || return 0
     save_state
     printf '%s\n' "$messages" | while IFS=$'\t' read -r key line; do
-        if [[ -f $seen ]] && grep -Fxq "$key" "$seen"; then continue; fi
-        send err "$line" || break
+        found=0
+        grep -Fxq "$key" "$seen" || found=$?
+        (( found )) || continue
+        (( found == 1 )) || break
         printf '%s\n' "$key" >> "$seen" || break
+        if ! send err "$line"; then
+            sed '$d' "$seen" > "$seen.new" && mv "$seen.new" "$seen"
+            break
+        fi
     done || :
 }
 
