@@ -43,9 +43,12 @@ batch_save() {
     } > "$B_OUT"
 }
 
+batch_proven() { [ -e "$WORK/nokey.$1" ] && [ -S "$WORK/cm-$1" ]; }
+
 batch_rejected() {
     [ -s "$WORK/pw.$1" ] || return 1
-    case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*) [ "$B_SSH" -ne 255 ]; return ;; esac
+    case "$REASON" in *"不能 sudo"*|*"無法使用 sudo"*|*"無法使用 docker"*)
+        [ "$B_SSH" -ne 255 ] && ! batch_proven "$1"; return ;; esac
     [ ! -S "$WORK/cm-$1" ] && grep -Eq "$B_DENIED" "$WORK/err.$1"
 }
 
@@ -111,6 +114,7 @@ batch_check() {
             i="${B_INDEX[$name]}"; key="$(< "$WORK/pw.$i")"
             if [ -n "${wrong[x$key]:-}" ]; then
                 B_RC[i]=1; B_REASON[i]="密碼和 ${wrong[x$key]} 一樣,那台沒通過,這台沒有再試"
+                echo "${B_REASON[$i]}" >> "$MH_LOG_DIR/$name.log"
             elif [ -n "${good[x$key]:-}" ]; then now+=("$name")
             elif [ -n "${lead[x$key]:-}" ]; then later+=("$name")
             else lead[x$key]=1; now+=("$name"); fi
@@ -122,7 +126,7 @@ batch_check() {
             case "${B_RC[$i]}" in
                 77) wrong[x$key]="${T_SHOW[$i]}"; rejected=1 ;;
                 4)  ;;
-                *)  if [ "${B_RC[$i]}" -ne 1 ] || { [ -e "$WORK/nokey.$i" ] && [ -S "$WORK/cm-$i" ]; }; then good[x$key]=1; fi ;;
+                *)  if [ "${B_RC[$i]}" -ne 1 ] || batch_proven "$i"; then good[x$key]=1; fi ;;
             esac
         done
         for name in "${now[@]}"; do
