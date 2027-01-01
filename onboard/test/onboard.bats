@@ -4,6 +4,8 @@ load helper
 
 setup() {
     common_setup
+    unset APT_CONFIG
+    stub pgrep 'exit 1'
     echo 00000000-0000-4000-8000-000000000001 > "$T/boot_id"
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
@@ -50,6 +52,43 @@ CONF
 teardown() { setup_ok || return 0; rm -f /etc/systemd/system/docker.socket.d/ldap-docker-access.conf /usr/local/sbin/lab-rootless-docker; common_teardown; }
 h() { bash /repo/onboard/onboard.sh here --config "$T/onboard.conf" --name node-01 "$@"; }
 steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
+
+@test "onboard here:自動更新結束才開始，只提示一次" {
+    stub pgrep '[ "$(grep -c "^pgrep " "$T/log/calls")" -le 2 ]'
+    stub sleep 'echo "sleep $1" >> "$T/log/steps"'
+    run h --class cluster --until hostname
+    [ "$status" -eq 0 ]
+    [ "$(grep -Fc '系統正在自動更新，等它做完（最多 15 分鐘）' <<< "$output")" -eq 1 ]
+    [ "$(steps)" = $'sleep\nsleep\nonboard/hostname.sh' ]
+    [ "$(calls | grep -c '^sleep 5$')" -eq 2 ]
+    [ "$(calls | grep -Fxc 'pgrep -x apt|apt-get|dpkg|apt[.]systemd[.]dai')" -eq 3 ]
+}
+
+@test "onboard here:自動更新逾時不執行步驟" {
+    stub pgrep
+    stub sleep
+    APT_WAIT_TIMEOUT=5 run h --class cluster --until hostname
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"5 秒"* ]]
+    [ "$(calls | grep -c '^sleep 5$')" -eq 1 ]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:保留已有的 APT_CONFIG，沒有更新就不提示" {
+    echo 'echo "$APT_CONFIG"' >> "$R/onboard/hostname.sh"
+    APT_CONFIG="$T/custom.conf" run h --class cluster --until hostname
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"$T/custom.conf"* && "$output" != *系統正在自動更新* ]]
+}
+
+@test "onboard here:dry-run 和只做 verify 都不檢查更新" {
+    echo 'test -z "${APT_CONFIG+x}"' >> "$R/onboard/verify.sh"
+    run h --class cluster --dry-run
+    [ "$status" -eq 0 ]
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    [[ "$(calls)" != *pgrep* ]]
+}
 
 @test "onboard here:依序執行每一步" {
     run h --class cluster
@@ -931,10 +970,15 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
 
 @test "onboard here:--one-session 在 systemd 的暫時服務裡跑,續租排在 folders 前面,記錄與結束碼寫在 /var/log/onboard" {
     one_host_stubs
+    [ "$(cat /repo/onboard/apt-wait.conf)" = 'DPkg::Lock::Timeout "900";' ]
+    for f in hostname time-sync; do
+        echo 'test "$APT_CONFIG" = "$ONBOARD_ROOT/onboard/apt-wait.conf"' >> "$R/onboard/$f.sh"
+    done
     run one_here --session-id t3 --bind-pw-file "$T/bind"
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^systemd-run')" -eq 1 ]
+    [ "$(calls | grep -c '^pgrep ')" -eq 1 ]
     [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/reboot.sh onboard/verify.sh " ]
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
     [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
@@ -2190,4 +2234,7 @@ personal() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"sessionkey 完成前連不上是預期的"*"905 秒"*"installer@node-01"*"sudo tail /var/log/onboard/waiting.log"* ]]
     [ "$(calls | grep -c 'ldapuser@node-01 test -r /var/log/onboard/waiting.log')" -eq 181 ]
+    run one_remote --from timesync --until timesync --login installer --session-id waiting --renew-wait 5 --connect-ip 192.0.2.160
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ssh -t installer@192.0.2.160 sudo tail /var/log/onboard/waiting.log"* ]]
 }
