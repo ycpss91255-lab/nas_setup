@@ -400,13 +400,24 @@ check_ldap() {
     if [ "$LDAP_CA" -eq 1 ]; then r="$(result bash "$DIR/../ldap/install-ldap-ca.sh" check)" && ok "$r" || ng "$r"; fi
 }
 
+addrs() { { getent ahosts "$1" 2>/dev/null || true; } | awk '{print $1}' | sort -u; }
+
 check_folders() {
-    local m src f want any=0 have=","
+    local m src f want host live live_src live_addr nas="" any=0 have=","
+    if [ -n "$NAS" ]; then nas="$(ssh -G "$NAS" 2>/dev/null | awk '$1=="hostname"{print $2; exit}')" || true; nas="${nas:-$NAS}"; fi
     while read -r m src; do
         any=1
         [ "$m" != "/mnt/nas/${src##*:/}" ] || have+="${src##*:/},"
         ls "$m" >/dev/null 2>&1 || true
-        if findmnt -n -T "$m" -t nfs4,nfs >/dev/null 2>&1; then ok "已掛載 $m"; else ng "沒有掛載 $m"; fi
+        host="${src%%:/*}"
+        [ -z "$nas" ] || [ "$host" = "$nas" ] || grep -qxFf <(addrs "$nas") <<< "$(addrs "$host")" \
+            || ng "/etc/fstab 的 $m 來源是 $host,不是設定的 NAS $nas"
+        live="$(findmnt -rn -M "$m" -t nfs4,nfs -o SOURCE,OPTIONS 2>/dev/null | tail -1)" || true
+        live_src="${live%% *}"
+        live_addr="$(tr ', ' '\n\n' <<< "$live" | sed -n 's/^addr=//p')"
+        if [ -z "$live" ]; then ng "沒有掛載 $m"
+        elif [ "${live_src#*:}" = "${src#*:}" ] && [ -n "$live_addr" ] && grep -qxF -- "$live_addr" <<< "$(addrs "$host")"; then ok "已掛載 $m"
+        else ng "$m 實際掛載的是 $live_src($live_addr),和 /etc/fstab 的 $src 不同"; fi
     done < <(awk -v b="$FSTAB_BEGIN" -v e="$FSTAB_END" 'index($0,b)==1{p=1;next} index($0,e)==1{p=0} p && !/^#/ {print $2, $1}' /etc/fstab)
     IFS=, read -ra want <<< "$FOLDERS"
     for f in "${want[@]}"; do [[ "$have" == *",$f,"* ]] || ng "/etc/fstab 沒有 NAS 資料夾 $f"; done
