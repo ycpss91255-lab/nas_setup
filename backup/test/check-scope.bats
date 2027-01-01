@@ -44,6 +44,14 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
     [[ "$output" == *"沒有備份 dns：/share/Container/dns"* ]]
 }
 
+@test "check-scope:兩個工作都含 nas-backup 時只有一個備份 dns 不通過" {
+    sed 's/"job"/"other"/; s|,"Container/dns"||' "$TMP/jobs" > "$TMP/other"
+    cat "$TMP/other" >> "$TMP/jobs"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [ "$output" = "沒有備份 dns：/share/Container/dns" ]
+}
+
 @test "check-scope:其他工作的設定和篩選條件不影響檢查" {
     sed -i 's/}$/,"filter.name.exclude":null}/' "$TMP/jobs"
     echo '{"name":"other","job_type":"backup","enable":true,"schedule":[{"type":"cron"}],"backup.source":["Container/dns"],"encrypt.enable":false,"filter.hidden":true,"filter.name.exclude":["dns"]}' >> "$TMP/jobs"
@@ -59,16 +67,32 @@ scope() { PATH="$TMP/bin:$PATH" run bash /repo/backup/check-scope.sh "$@"; echo 
     [[ "$output" == *"備份工作 job 會略過隱藏檔"* ]]
 }
 
-@test "check-scope:掛載路徑任一層符合排除名稱時只提醒一次" {
-    sed -i 's/}$/,"filter.name.exclude":["state","backup-2026*"]}/' "$TMP/jobs"
+@test "check-scope:可重建的 state 和子路徑被略過時每個路徑只提醒一次" {
+    sed -i 's|Container/dns|Container|; s/}$/,"filter.name.exclude":["state"]}/' "$TMP/jobs"
     echo '/welcome-mail bind /share/Container/welcome-mail/state' >> "$TMP/mounts"
-    echo '/dns bind /share/Container/dns/backup-2026-12/data' >> "$TMP/mounts"
+    for service in log-forwarder syslog-watch login-watch; do
+        echo "/$service bind /share/Container/$service/state/data" >> "$TMP/mounts"
+        echo "/$service compose /share/Container/$service" >> "$TMP/mounts"
+    done
     scope --nas nas
     [ "$status" -eq 0 ]
-    [ "${#lines[@]}" -eq 3 ]
+    [ "${#lines[@]}" -eq 5 ]
     [[ "$output" == *"提醒 welcome-mail 的 /share/Container/welcome-mail/state 會被篩選條件略過"* ]]
-    [[ "$output" == *"提醒 dns 的 /share/Container/dns/backup-2026-12/data 會被篩選條件略過"* ]]
-    [ "${lines[2]}" = "備份範圍完整，共 3 個容器，另有 2 個提醒" ]
+    for service in log-forwarder syslog-watch login-watch; do
+        [[ "$output" == *"提醒 $service 的 /share/Container/$service/state/data 會被篩選條件略過"* ]]
+    done
+    [ "${lines[4]}" = "備份範圍完整，共 6 個容器，另有 4 個提醒" ]
+}
+
+@test "check-scope:其他 state 或掛載路徑任一層符合排除名稱時不通過" {
+    sed -i 's/}$/,"filter.name.exclude":["state","backup-2026*"]}/' "$TMP/jobs"
+    echo '/dns bind /share/Container/dns/state' >> "$TMP/mounts"
+    echo '/dns bind /share/Container/dns/backup-2026-12/data' >> "$TMP/mounts"
+    scope --nas nas
+    [ "$status" -eq 1 ]
+    [ "${lines[0]}" = "提醒 welcome-mail 的 /share/Container/welcome-mail/state 會被篩選條件略過" ]
+    [ "${lines[1]}" = "dns 的 /share/Container/dns/state 會被篩選條件略過" ]
+    [ "${lines[2]}" = "dns 的 /share/Container/dns/backup-2026-12/data 會被篩選條件略過" ]
 }
 
 @test "check-scope:同一容器使用多個 volume 只算一個提醒" {
