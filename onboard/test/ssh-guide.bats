@@ -157,6 +157,15 @@ build() {
     [ "$(cat "$T/out/old/file")" = keep ]
 }
 
+@test "build --strict 列出雙向缺漏的主機且不輸出檔案" {
+    template
+    run build --strict
+    [ "$status" -ne 0 ]
+    grep -Fq '範本沒有 host-e' "$T/err"
+    grep -Fq '主機清單沒有 host-d' "$T/err"
+    [ ! -e "$T/out" ]
+}
+
 @test "build 從腳本旁複製 user-ssh-key.sh，和 README.md 一樣從工作目錄移入每個代號" {
     template
     cp "$script" "$T/ssh-guide.sh"

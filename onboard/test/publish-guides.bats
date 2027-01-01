@@ -1,8 +1,10 @@
 #!/usr/bin/env bats
 
 setup() {
+    unset T
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
-    export T="$BATS_TEST_TMPDIR"
+    T=$(mktemp -d)
+    export T
     export HOME="$T"
     CA=/repo/radius/client/test/fixtures/test-ca.pem
     . /repo/radius/client/test/guide-helper.bash
@@ -60,6 +62,8 @@ SH
     chmod +x "$T/bin/"*
 }
 
+teardown() { [ -z "${T:-}" ] || rm -rf -- "$T"; }
+
 guides() { bash /repo/onboard/publish-guides.sh --config "$T/config" "$@"; }
 
 snapshot() {
@@ -90,6 +94,7 @@ snapshot() {
     run guides --dry-run
     [ "$status" -eq 0 ]
     [[ $output == *"$T/local/"* && $output == *"nas:$T/remote/"* && $output == *"a/README.pdf"* ]]
+    [[ $output == *"預演不列出 Wi-Fi 發佈時會清掉的舊版檔案"* ]]
     [ ! -e "$T/out" ]
     [ "$(snapshot)" = "$before" ]
     guides
@@ -131,6 +136,46 @@ snapshot() {
     [ "$(snapshot)" = "$before" ]
 }
 
+@test "主機只在清單或只在範本時兩邊都不發佈" {
+    before=$(snapshot)
+    echo 'extra source' >> "$T/hosts"
+    run guides
+    [ "$status" -ne 0 ]
+    [[ $output == *"範本沒有 extra"* ]]
+    [ "$(snapshot)" = "$before" ]
+    sed -i '$d' "$T/hosts"
+    echo '| unknown |' >> "$T/template"
+    run guides
+    [ "$status" -ne 0 ]
+    [[ $output == *"主機清單沒有 unknown"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "NAS 目的地不存在或查不到群組 GID 時兩邊都不發佈" {
+    before=$(snapshot)
+    sed -i '/^SSH_DEST=/s|$|/missing|' "$T/config"
+    run guides
+    [ "$status" -ne 0 ]
+    [[ $output == *目的地不存在*"SSH 檢查失敗"* ]]
+    [ "$(snapshot)" = "$before" ]
+    sed -i 's|/missing$||' "$T/config"
+    sed -i 's/team:x/other:x/' "$T/bin/ssh"
+    run guides
+    [ "$status" -ne 0 ]
+    [[ $output == *查不到*"SSH 檢查失敗"* ]]
+    [ "$(snapshot)" = "$before" ]
+}
+
+@test "SSH_DEST 必須以斜線開頭" {
+    for dest in nas '~/nas'; do
+        sed -i "s|^SSH_DEST=.*|SSH_DEST=$dest|" "$T/config"
+        run guides
+        [ "$status" -ne 0 ]
+        [[ $output == *檢查設定失敗*SSH_DEST* ]]
+        [ ! -e "$T/calls" ]
+    done
+}
+
 @test "設定有誤或缺少輸入檔時不連線" {
     cp "$T/config" "$T/base"
     for line in 'UNKNOWN=1' 'SSH_MAP=map' 'SSH_PASSWORD_FILE=$(touch "$T/bad")' 'bad'; do
@@ -161,17 +206,36 @@ snapshot() {
     ! getfacl -cn "$T/nas/a/README.md" | grep -q 5300 || false
 }
 
-@test "發佈後核對能抓出內容或 ACL 異常並列出代號" {
+@test "只有擁有者不同時預演列出更新，正式發佈修復資料夾和三份檔案" {
+    guides
+    for path in "$T/nas/a" "$T/nas/a/"{README.md,README.pdf,user-ssh-key.sh}; do
+        chown nobody "$path"
+        run guides --dry-run
+        [ "$status" -eq 0 ]
+        [[ $output == *將更新:a* ]]
+        ! [ -O "$path" ] || false
+        run guides
+        [ "$status" -eq 0 ]
+        [[ $output != *將更新:a* ]]
+        [ -O "$path" ]
+    done
+}
+
+@test "發佈後核對能抓出內容、擁有者或 ACL 異常並列出代號" {
     cat > "$T/bin/setfacl" <<'SH'
 #!/bin/bash
 set -e
 /usr/bin/setfacl "$@"
 if [[ $1 == -m && $2 == *g:5201:r-x* ]]; then
-    if [[ $fault == acl ]]; then chmod 600 ./a/README.md; else echo bad > ./a/README.pdf; fi
+    case "$fault" in
+        acl) chmod 600 ./a/README.md ;;
+        content) echo bad > ./a/README.pdf ;;
+        owner) chown nobody ./a/user-ssh-key.sh ;;
+    esac
 fi
 SH
     chmod +x "$T/bin/setfacl"
-    for fault in acl content; do
+    for fault in acl content owner; do
         export fault
         run guides
         [ "$status" -ne 0 ]

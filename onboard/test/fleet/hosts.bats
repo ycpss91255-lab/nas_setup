@@ -1,10 +1,13 @@
 #!/usr/bin/env bats
 
 setup() {
+    unset K
     [ -n "${FLEET_KEY:-}" ] || skip "要用 onboard/test/fleet-run.sh 執行"
-    K="$BATS_TEST_TMPDIR/key"; install -m 600 "$FLEET_KEY" "$K"
+    K=$(mktemp)
+    install -m 600 "$FLEET_KEY" "$K"
     O=(--identity "$K" --ssh-opt StrictHostKeyChecking=no --ssh-opt UserKnownHostsFile=/dev/null --ssh-opt LogLevel=ERROR --ssh-opt ConnectTimeout=5 --login root)
 }
+teardown() { [ -z "${K:-}" ] || rm -f -- "$K"; }
 f() { bash /repo/onboard/fleet.sh --admin admin-user --subnet 192.0.2.0/24 "${O[@]}" --hosts "$@"; }
 r() { ssh -i "$K" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@$1" "${@:2}"; }
 

@@ -323,7 +323,7 @@ TXT
 }
 
 @test "非容器環境跳過時不刪除外部已設定的 ROOT" {
-    keep="$BATS_TEST_TMPDIR/keep"
+    keep="$ROOT/keep"
     mkdir "$keep"
     touch "$keep/keep"
     [ ! -e /.dockerenv.noise ]
