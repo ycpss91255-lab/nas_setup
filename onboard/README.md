@@ -366,7 +366,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
-| `dockergc` | 限制[建置快取與清理舊映像](#docker-空間清理)，不重啟 Docker | [`docker-gc.sh`](docker-gc.sh) |
+| `dockergc` | 限制系統 Docker 的[建置快取與清理舊映像](#docker-空間清理)，不重啟 Docker | [`docker-gc.sh`](docker-gc.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `noise` | [主機降噪](#主機降噪)，逐項判斷是否適用 | [`host-noise.sh`](host-noise.sh) |
@@ -741,13 +741,13 @@ systemctl enable --now systemd-networkd.socket systemd-networkd.service systemd-
 
 ## Docker 空間清理
 
-`docker-gc.sh` 每 6 小時清理一次系統 Docker，以及執行中的 rootless Docker。
+`docker-gc.sh` 每 6 小時清理一次系統 Docker。使用者的 rootless Docker 不清，由使用者自己管理。
 
 - **會刪**
   - 超過上限的建置快取，先刪最久沒用的。
   - 沒有名稱、沒有容器使用、建立超過 7 天的映像。
 - **不刪**：有名稱的映像、volume、容器（含停止的）。
-- **上限依磁碟大小計算**，每個 Docker 各算各的。
+- **上限依磁碟大小計算**
 
 | 項目 | 算法 |
 | --- | --- |
@@ -768,7 +768,6 @@ sudo bash onboard/docker-gc.sh remove
 
 - 「建立超過 7 天」看映像裡記錄的建立時間。重建時全部用到快取，或建置時固定了時間，今天做出來的也可能算舊的。要留的映像請加名稱。
 - 刪除前會再確認一次沒有名稱。若剛好在刪除的同一瞬間才加上名稱，仍可能被刪。
-- 沒在執行的 rootless Docker 不會清，等使用者下次啟動後才清。
 - 用 `docker-container` 這類 builder 建置時，快取放在 volume 裡，不會清。
 
 清理紀錄用 `journalctl -u lab-docker-gc` 看。

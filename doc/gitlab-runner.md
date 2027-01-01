@@ -139,7 +139,7 @@ build-socket:
     - docker build -t myimage:ci .
 ```
 
-這樣 build 出來的 image 會留在你自己的 docker 裡，有名稱的 image 不用時要自己清，沒有名稱、沒有容器使用的超過 7 天會[自動清](../onboard/README.md#docker-空間清理)。`docker image prune` 會清掉你自己的 docker 裡沒有 tag 且沒有容器使用的 image，包括其他專案的。
+這樣 build 出來的 image 會留在你自己的 docker 裡，不用的 image 要自己清。`docker image prune` 會清掉你自己的 docker 裡沒有 tag 且沒有容器使用的 image，包括其他專案的。
 
 用 docker:dind(需要 `privileged = true`):
 
