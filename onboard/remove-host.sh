@@ -217,6 +217,7 @@ here() {
     else
         echo "已經沒有主機稽核設定"
     fi
+    module onboard/sshd-log.sh remove
     module syslog/remove-syslog.sh here
     if [[ -x /usr/local/bin/lab-device ]]; then
         echo "執行 lab-device remove-all"
@@ -229,6 +230,7 @@ here() {
         done
         echo "已經沒有外接設備授權"
     fi
+    module onboard/docker-gc.sh remove
     module ldap/install-docker-access.sh remove --yes
     module ldap/install-rootless-docker.sh remove
     module ldap/remove-nas-folders.sh here
