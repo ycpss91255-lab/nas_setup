@@ -760,6 +760,40 @@ ev() {
     diff "$T/want" "$T/kept"
 }
 
+@test "hostaudit:連續漏行時不同時間的附屬紀錄照送" {
+    replay_filter
+    {
+        ev d1 etc-change /usr/bin/dpkg | sed '$d'
+        ev k1 etc-change /usr/bin/vim | sed '1d;s/10:00:00/10:00:07/'
+    } > "$T/in"
+    feed < "$T/in"
+    grep k1 "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:缺少 uid 欄位時不當成一般使用者" {
+    replay_filter
+    ev r1 '(null)' /usr/sbin/nft rootlesskit alice | sed 's/ uid=alice//' > "$T/in"
+    feed < "$T/in"
+    grep -vF 'key=(null)' "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:路徑夾帶 key=(null) 的紀錄照送" {
+    replay_filter
+    ev n1 crit-/etc/passwd '/tmp/a key=(null) b' > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:--no-forward 不送套件摘要" {
+    s here
+    grep -q 'dpkg.log' "$filter"
+    run s here --no-forward
+    [ "$status" -eq 0 ]
+    ! grep -q 'dpkg.log' "$filter" || false
+}
+
 @test "hostaudit:其他程式的同樣文字不會被略過" {
     replay_filter
     ev x1 etc-change /usr/bin/dpkg > "$T/want"

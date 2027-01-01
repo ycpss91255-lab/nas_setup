@@ -441,6 +441,8 @@ send_line() { logger -t "$1" -p "$2" -- "$3"; }
         "sshd-session|auth.info|Failed password for alice from 192.0.2.9 port 50001 ssh2"
         "sshd-session|auth.info|Failed password for invalid user Disconnected from user x from 192.0.2.9 port 50002 ssh2"
         "sshd-session|auth.info|Invalid user Disconnected from user bob 192.0.2.9 port 50003 from 192.0.2.9 port 50003"
+        "sshd-session|auth.info|Failed password for invalid user connect_to unknown host from 192.0.2.9 port 50014 ssh2"
+        "sshd-session|auth.info|Invalid user connect_to unknown host from 192.0.2.9 port 50015"
         "sshd-session|auth.info|Failed publickey for alice from 192.0.2.9 port 50004 ssh2: ED25519 SHA256:x"
         "sshd-session|auth.info|Disconnected from authenticating user alice 192.0.2.9 port 50005 [preauth]"
         "sshd-session|auth.info|Disconnected from invalid user bob 192.0.2.9 port 50006 [preauth]"
@@ -470,6 +472,16 @@ send_line() { logger -t "$1" -p "$2" -- "$3"; }
         for _ in $(seq 50); do grep -aFq -- "${l%%|*}: $msg" "$S/received" && break; sleep 0.1; done
         grep -aFq -- "${l%%|*}: $msg" "$S/received" || { echo "遺失:$l"; false; }
     done
+}
+
+@test "sshd 轉接時解析不到名稱的錯誤只留本機" {
+    receiver_start
+    install_syslog
+    send_line sshd auth.err "error: connect_to : unknown host (No address associated with hostname)"
+    send_line sshd-session auth.err "error: connect_to nohost: unknown host (Name or service not known)"
+    send_line sshd auth.err "error: connect_to 192.0.2.1 port 22: failed."
+    wait_mark "connect_to 192.0.2.1"
+    ! grep -a 'unknown host' "$S/received" || false
 }
 
 @test "overlayfs 的 xino 例行警告只留本機，其他 kernel 警告照送" {
