@@ -115,7 +115,7 @@ SUPER_ADMIN_ACTIONS = ["edit_user_media"]
 
 
 class ApiError(Exception):
-    code = None
+    pass
 
 
 def die(msg):
@@ -137,9 +137,7 @@ def call(method, params, auth=None):
         data = json.load(resp)
     if "error" in data:
         err = data["error"]
-        error = ApiError(f"{method}: {err.get('message')} {err.get('data')}")
-        error.code = err.get("code")
-        raise error
+        raise ApiError(f"{method}: {err.get('message')} {err.get('data')}")
     return data["result"]
 
 
@@ -760,18 +758,22 @@ def run():
             die(str(e))
     state = State(path, call, log, lambda: call("user.get", {
         "output": ["userid"], "filter": {"username": SERVICE_USER}}, auth), setup_auth=auth)
-    found = [d for d in call("userdirectory.get", {"output": ["userdirectoryid", "name", "bind_dn", "provision_status"]}, auth)
+    found = [d for d in call("userdirectory.get", {"output": [
+                 "userdirectoryid", "name", "bind_dn", "provision_status", "group_filter", "group_membership"]}, auth)
              if d["name"] == DIRECTORY_NAME]
     if (found and found[0]["userdirectoryid"] not in state.data["created"].get("userdirectory", [])
             and found[0].get("bind_dn") != BIND_DN):
         die("LDAP bind_dn differs. The API cannot read the old bind password and remove cannot restore it. "
             "Set the existing bind_dn to the configured value or rename the directory first.")
-    if (found and found[0].get("provision_status") == "0"
-            and found[0]["userdirectoryid"] not in state.data["before"].get("userdirectory", {})
+    if (found and found[0]["userdirectoryid"] not in state.data["before"].get("userdirectory", {})
             and any(u["userdirectoryid"] == found[0]["userdirectoryid"] for u in
                     call("user.get", {"output": ["userid", "userdirectoryid"]}, auth))):
-        die("The existing LDAP directory has users but provisioning is off. remove cannot restore their roles and "
-            "groups. Enable provisioning or rename the directory first.")
+        if found[0].get("provision_status") == "0":
+            die("The existing LDAP directory has users but provisioning is off. remove cannot restore their roles and "
+                "groups. Enable provisioning or rename the directory first.")
+        if found[0].get("group_membership") or "%{ref}" in found[0].get("group_filter", ""):
+            die("The existing LDAP directory has users but does not use a group filter with %{user} only. remove cannot "
+                "check LDAP before restoring their roles and groups. Change the group filter or rename the directory first.")
     if password:
         auth = change_admin_password(auth, password)
     names = [GROUP_PREFIX + e["name"] for e in entries if not e["super"]] + [UNASSIGNED]

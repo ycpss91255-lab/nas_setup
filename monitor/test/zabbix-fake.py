@@ -336,11 +336,7 @@ def api(method, params):
         if (params.get("base_dn"), params.get("search_filter")) != (directory["bind_dn"], "(objectClass=*)") or \
                 params["test_password"] != directory["bind_password"]:
             raise mod.ApiError("Incorrect user name or password or account is temporarily blocked.")
-        for name in members:
-            escaped = name.replace("\\", "\\5c").replace("*", "\\2a").replace("(", "\\28").replace(")", "\\29")
-            if params["group_filter"] == directory["group_filter"].replace("%{user}", escaped):
-                return {"username": params["test_username"], **ldap_groups(directory, name)}
-        return {"username": params["test_username"], "usrgrps": [], "roleid": 0}
+        return {"username": params["test_username"], **ldap_groups(directory, params["test_username"])}
     if method == "user.provision":
         if os.environ.get("FAKE_LDAP_DROP") and remove_started:
             os.environ["FAKE_LDAP_DOWN"] = "1"

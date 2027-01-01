@@ -353,36 +353,47 @@ def merge_collection(field, saved, applied, current):
                 macro["hostmacroid"] = ids[macro["macro"]]
 
 
-def check_ldap(call, auth, directory):
-    try:
-        call("userdirectory.test", {"userdirectoryid": directory, "test_username": "zabbix-remove-check",
-                                    "test_password": "zabbix-remove-check"}, auth)
-    except Exception as e:
-        if getattr(e, "code", None) != -32500:
-            raise StateError(f"LDAP lookup failed, existing users may not be provisioned: {e}") from e
+def ldap_groups_found(call, auth, directory, password, username):
+    result = call("userdirectory.test", {
+        "userdirectoryid": directory["userdirectoryid"], "base_dn": directory["bind_dn"],
+        "search_filter": "(objectClass=*)", "test_username": username, "test_password": password}, auth)
+    return bool(result.get("usrgrps"))
 
 
-def restore_users(call, auth, baseline, directories, restored, log):
-    users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+def restore_users(call, auth, baseline, directories, restored, saved, log):
+    users = call("user.get", {"output": ["userid", "username", "userdirectoryid"]}, auth)
     jit = [u["userid"] for u in users if u["userdirectoryid"] in directories and u["userid"] not in baseline]
     if jit:
         call("user.delete", jit, auth)
     provision = [u for u in users if u["userdirectoryid"] in restored]
-    for directory in sorted({u["userdirectoryid"] for u in provision}):
-        check_ldap(call, auth, directory)
+    if not provision:
+        return
+    found = set()
+    for directory in call("userdirectory.get", {"userdirectoryids": sorted(restored), "output": [
+            "userdirectoryid", "name", "bind_dn"]}, auth):
+        members = [u for u in provision if u["userdirectoryid"] == directory["userdirectoryid"]]
+        password = saved[directory["userdirectoryid"]].get("bind_password")
+        if members and not password:
+            raise StateError("ldap_bind_password is missing, cannot check LDAP before provisioning users")
+        known = {u["userid"] for u in members for _ in range(2)
+                 if ldap_groups_found(call, auth, directory, password, u["username"])}
+        if members and not known:
+            raise StateError(f"LDAP lookup returned no user of directory {directory['name']} in a mapped group, "
+                             "users were not provisioned")
+        found |= known
     for user in provision:
         ident = user["userid"]
         try:
             call("user.provision", [ident], auth)
         except Exception as e:
             raise StateError(f"cannot provision user {ident}: {e}") from e
-    for directory in sorted({u["userdirectoryid"] for u in provision}):
-        check_ldap(call, auth, directory)
-    if provision:
-        rows = call("user.get", {"userids": [u["userid"] for u in provision], "output": ["userid", "roleid"]}, auth)
-        disabled = sorted(u["userid"] for u in rows if u.get("roleid") == "0")
-        if disabled:
-            log(f"warning: users without an LDAP group are disabled after provisioning: {', '.join(disabled)}")
+    rows = call("user.get", {"userids": [u["userid"] for u in provision], "output": ["userid", "roleid"]}, auth)
+    disabled = sorted(u["userid"] for u in rows if u.get("roleid") == "0")
+    lost = [u for u in disabled if u in found]
+    if lost:
+        raise StateError(f"LDAP lookup failed while provisioning, users disabled until the next run: {', '.join(lost)}")
+    if disabled:
+        log(f"warning: users without an LDAP group are disabled after provisioning: {', '.join(disabled)}")
 
 
 def restore(call, auth, data, order, log=print):
@@ -479,7 +490,7 @@ def restore(call, auth, data, order, log=print):
             restored = saved.keys() & rows.keys()
             off = {i for i in restored if "users" in data and saved[i].get("provision_status", "1") != "1"}
             attempt("restore LDAP users", restore_users, call, auth, data.get("users", {}),
-                    {*existing, *off}, restored - off, log)
+                    {*existing, *off}, restored - off, saved, log)
         if existing and not failed:
             attempt(f"delete {obj}", call, obj + ".delete", existing, auth)
     if failed:

@@ -508,15 +508,6 @@ assert d['exit']==0 and d['state']==d['initial'], d['state']"
     [ ! -e "$SECRETS_DIR/state/setup.json" ]
 }
 
-@test "setup remove 預查群組時跳脫使用者名稱的特殊字元" {
-    existing_directory
-    export FAKE_OBJECTS="${FAKE_OBJECTS/\"username\":\"other\"/\"username\":\"o(t)h*r\"}"
-    export FAKE_MEMBERS='{"o(t)h*r":["example"],"external":["elsewhere"]}'
-    run_setup
-    [ "$status" -eq 0 ]
-    q "assert d['exit']==0 and d['state']==d['initial'], d['state']['user']"
-}
-
 @test "setup 既有目錄不是用群組過濾條件且已有帳號時拒絕套用且零寫入" {
     existing_directory
     unset FAKE_ROUNDTRIP
