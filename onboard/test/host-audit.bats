@@ -142,7 +142,7 @@ EOF
     rmdir "$T/home/.ssh" "$T/home"
     run s check
     [ "$status" -eq 1 ]
-    [[ "$output" == *"$rules 和目前的帳號或路徑不同，請重跑 host-audit.sh here"* ]]
+    [[ "$output" == *"$rules 和目前應有的內容不同，請重跑 host-audit.sh here"* ]]
     : > "$T/log/calls"
     s here
     ! grep -Fq "$path" "$rules" || false
@@ -157,7 +157,7 @@ EOF
     stub auditctl 'cat "$T/kernel"'
     run s check
     [ "$status" -eq 1 ]
-    [[ "$output" == *"$rules 和目前的帳號或路徑不同，請重跑 host-audit.sh here"* ]]
+    [[ "$output" == *"$rules 和目前應有的內容不同，請重跑 host-audit.sh here"* ]]
 }
 
 @test "hostaudit:核心仍有 cron-change 但少一條路徑時 check 和 here 都失敗" {

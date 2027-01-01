@@ -302,7 +302,7 @@ check() {
     local content rules
     systemctl is-active --quiet auditd 2>/dev/null || die "auditd 沒有在執行"
     rules="$(render_rules)"
-    cmp -s "$RULES" <<< "$rules" || die "$RULES 和目前的帳號或路徑不同，請重跑 host-audit.sh here"
+    cmp -s "$RULES" <<< "$rules" || die "$RULES 和目前應有的內容不同，請重跑 host-audit.sh here"
     check_watches "$rules"
     find_plugin
     grep -Eqs '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes[[:space:]]*$' "$PLUGIN" || die "稽核轉送未啟用"
