@@ -38,7 +38,7 @@ precheck() {
     [[ "$h" != conf* ]] || T_CONFLICT[$1]=alice
     T_ROOT[$1]=1; T_PLAN[$1]="計畫 $h"; T_INFO[$1]="uid=1000005"$'\n'"  家目錄 $h"
     if [ "$MODE" = check-overlap ]; then meet check "$1" 2 || return 1; fi
-    if [ "$MODE" = check-term ]; then T_RDIR[$1]=/tmp/left; touch "$T/running"; kill -TERM $$; sleep 30; fi
+    if [ "$MODE" = check-term ]; then T_RDIR[$1]=/tmp/left; touch "$T/running"; sleep 30 & kill -TERM $$; wait; fi
 }
 run_on() {
     local h="${T_HOST[$1]}" n
@@ -49,7 +49,7 @@ run_on() {
             n="$(wc -l < "$T/ran")"
             if [ "$h" = a1 ]; then sleep .5; [ "$(wc -l < "$T/ran")" -eq 1 ] || return 1; touch "$T/go.a1"; return 0; fi
             meet go "$1" 3 || return 1 ;;
-        term) T_RDIR[$1]=/tmp/left; kill -TERM $$; sleep 30 ;;
+        term) T_RDIR[$1]=/tmp/left; sleep 30 & kill -TERM $$; wait ;;
         drop) return 77 ;;
     esac
     case "$h" in fail*) echo "壞在這裡" >&2; return 1 ;; esac

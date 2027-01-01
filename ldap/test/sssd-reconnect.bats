@@ -382,9 +382,10 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
     [[ "$(row h2)" == *"連不上"* ]]
     run reconnect h1 h2
     echo "$output"
-    [ "$status" -eq 2 ]
+    [ "$status" -eq 3 ]
     [[ "$(row h1)" == *"中途失敗"* ]]
-    [[ "$(row h2)" == *"未執行"* ]]
+    [[ "$(row h2)" == *"連不上"* ]]
+    nocall 'systemctl restart'
 }
 
 @test "sssd-reconnect:sudo 密碼錯誤就停,不再連後面的主機" {
@@ -505,8 +506,8 @@ hcalls() { grep -E "^$1 " "$T/log/calls" 2>/dev/null || true; }
 
 @test "sssd-reconnect:等待時間到了才恢復的主機算成功，其他台繼續" {
     for h in h1 h2; do host "$h" Offline; touch "$S/$h.fixable"; done
-    echo 2 > "$S/h1.delay_after"
-    run bash -c 'printf "%s\n" "$1" | bash /repo/ldap/sssd-reconnect.sh --password-stdin --user alice --wait 1 h1 h2' _ "$PW"
+    echo 1 > "$S/h1.delay_after"
+    run bash -c 'printf "%s\n" "$1" | bash /repo/ldap/sssd-reconnect.sh --password-stdin --user alice --wait 0 h1 h2' _ "$PW"
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$(row h1)" == *"已重啟"*"OK"* ]]
