@@ -1780,20 +1780,6 @@ keeps_done_state() {
     [ "$status" -eq 0 ]
 }
 
-@test "C8 副檔名等於舊名時保留副檔名，引用指向新檔名，check 通過" {
-    echo node-1 > "$G/node-1.node-1"
-    echo 'see node-1.node-1' > "$G/node-1"
-    run apply_name
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [ -f "$G/node-2.node-1" ]
-    [ ! -e "$G/node-2.node-2" ]
-    grep -Fxq 'see node-2.node-1' "$G/node-2"
-    run rename_host check
-    echo "$output"
-    [ "$status" -eq 0 ]
-}
-
 @test "C8 副檔名等於新名時檔名與引用一致" {
     echo x > "$G/node-1.node-2"
     echo 'see node-1.node-2' > "$G/node-1"
@@ -1849,19 +1835,6 @@ PY2
     export FAKE_ID=852
     run apply_name
     keeps_done_state
-}
-
-@test "C8 多段副檔名時檔名、引用與 check 一致" {
-    echo x > "$G/node-1.conf.node-1"
-    echo 'see node-1.conf.node-1' > "$G/node-1"
-    run apply_name
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [ -f "$G/node-2.conf.node-1" ]
-    grep -Fxq 'see node-2.conf.node-1' "$G/node-2"
-    run rename_host check
-    echo "$output"
-    [ "$status" -eq 0 ]
 }
 
 @test "C8 保留副檔名只用在 repo 追蹤檔的檔名，其他文字照常替換與檢查" {
@@ -1969,4 +1942,25 @@ PY2
     run apply_name --user 'a b'
     [ "$status" -ne 0 ]
     if grep -q '^ssh ' "$T/log/calls"; then false; fi
+}
+
+stop_old_in_extension() {
+    echo x > "$G/$1"
+    echo "see $1" > "$G/node-1"
+    cp -a "$G" "$T/repo-before"
+    before="$(snapshot)"
+    run apply_name
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$1"* ]]
+    diff -r "$T/repo-before" "$G"
+    no_changes
+}
+
+@test "C11 副檔名含舊名時在任何修改前停止" {
+    stop_old_in_extension node-1.node-1
+}
+
+@test "C11 多段副檔名含舊名時在任何修改前停止" {
+    stop_old_in_extension node-1.conf.node-1
 }
