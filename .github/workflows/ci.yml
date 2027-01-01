@@ -103,7 +103,7 @@ jobs:
           $c.Output.Verbosity = 'Detailed'
           $r = Invoke-Pester -Configuration $c
           if (!$r.TotalCount -or $r.PassedCount -ne $r.TotalCount -or $r.SkippedCount -or $r.Result -ne 'Passed') {
-              throw 'Windows 測試沒有全部通過，或有測試被略過'
+              throw 'Windows tests did not all pass, or some were skipped'
           }
       - shell: powershell
         env:
