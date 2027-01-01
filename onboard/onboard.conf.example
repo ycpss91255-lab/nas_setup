@@ -33,7 +33,6 @@ CLASS_jump_ALLOW=group-admins,group-users
 CLASS_jump_SUDO=group-admins
 CLASS_jump_DOCKER=remove
 CLASS_jump_ROOTLESS=yes
-CLASS_jump_SHARED=none
 CLASS_jump_SKIP=monitor,gpu-exporter
 CLASS_dgx_ALLOW=group-admins,group-gpu
 CLASS_dgx_SUDO=group-admins
