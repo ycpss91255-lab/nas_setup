@@ -493,7 +493,9 @@ cleanup() {
     local s i
     [ -n "$WORK" ] && [ -d "$WORK" ] || return 0
     for i in "${!T_RDIR[@]}"; do
-        [ -n "${T_RDIR[$i]}" ] && r_ssh "$i" "rm -rf '${T_RDIR[$i]}'" >/dev/null 2>&1 || true
+        [ -n "${T_RDIR[$i]}" ] || continue
+        r_ssh "$i" "rm -rf '${T_RDIR[$i]}'" >/dev/null 2>&1 || [ -z "${B_NAMES:-}" ] \
+            || warn "${T_SHOW[$i]} 的 ${T_RDIR[$i]} 沒有刪除,請登入確認"
     done
     for s in "$WORK"/cm-*; do
         [ ! -S "$s" ] || ssh -o ControlPath="$s" -O exit _ >/dev/null 2>&1 || true
