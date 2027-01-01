@@ -551,7 +551,7 @@ def repo_files(root, preflight=False):
         excluded = any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
         dest = Path(*(new if part == old else part for part in Path(name).parts))
         if path.name.startswith(old + "."):
-            if token.search(path.name[len(old) + 1:]) and not excluded:
+            if token.search(path.name[len(old) + 1:]) and not excluded and not (path.is_symlink() or path.is_dir()):
                 raise ValueError(f"{name} 的副檔名含舊名，無法判斷怎麼改，請先手動改名")
             dest = dest.with_name(new + path.name[len(old):])
         moved = str(dest) != name
