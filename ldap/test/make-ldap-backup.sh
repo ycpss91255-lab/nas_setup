@@ -75,7 +75,7 @@ EOF
 echo 'set_cachesize 0 8388608 1' > source/DB_CONFIG
 slapadd -f slapd.conf -l original.ldif
 export PATH=/opt/bdb48/bin:$PATH
-db_load -V | grep -q 'Berkeley DB 4\.8\.'
+[[ $(db_load -V) == *'Berkeley DB 4.8.'* ]]
 cp source/DB_CONFIG db/
 cp source/alock db/
 db_recover -c -e -h db

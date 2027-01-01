@@ -62,7 +62,7 @@ for i in 1 2 3; do
     printf 'u%s\n' "$(openssl rand -hex 6)" > "$work/$i.name"
 done
 backup=$work/LDAP_Backup.exp
-tar cf - -C "$work" root.pw {1,2,3}.{name,pw} -C "$dir" make-ldap-backup.sh |
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" root.pw {1,2,3}.{name,pw} -C "$dir" make-ldap-backup.sh |
     docker run --rm --name "$generator" --network none --tmpfs /work:mode=700 -i "$drill" \
         bash -c 'cd /work && tar xf - && bash make-ldap-backup.sh' |
     tar xf - --no-same-owner -C "$work"
@@ -77,7 +77,7 @@ FROM ubuntu:26.04
 RUN apt-get update && echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends slapd ldap-utils && rm -rf /var/lib/apt/lists/*
 EOF
 docker run -d --name "$target" --network none --tmpfs /work:mode=700 "$image" sleep infinity >/dev/null
-tar cf - -C "$work" root.pw 1.pw 1.name wrong.pw |
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$work" root.pw 1.pw 1.name wrong.pw |
     docker exec -i "$target" tar xf - -C /work
 docker exec -i "$target" bash -es <<'SETUP'
 umask 077
@@ -211,6 +211,7 @@ check '壞資料前確實已新增帳號，之後 LDAP 拒絕壞資料' awk '
     / RESULT tag=105 err=[1-9]/ && bad[key] && added {rejected=1}
     END {exit !rejected}
 ' "$work/stats"
+check '壞資料時說明失敗步驟與已回復' bash -c 'grep -q "NG 匯入" "$1" && grep -q 已回復 "$1"' _ "$work/output"
 check '回滾後只剩原有的搜尋基底' same_as "$work/empty"
 
 stage='從備份還原'
