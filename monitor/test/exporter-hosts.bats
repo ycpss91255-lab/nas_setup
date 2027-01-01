@@ -1,0 +1,87 @@
+#!/usr/bin/env bats
+
+load ../../multi-host/test/batch
+
+NODE="monitor/client/install-node-exporter.sh --yes"
+GPU="monitor/client/install-gpu-exporter.sh --yes"
+NODE_RM=monitor/client/remove-node-exporter.sh
+GPU_RM=monitor/client/remove-gpu-exporter.sh
+
+setup() {
+    lab_setup
+    [[ "$BATS_TEST_DESCRIPTION" != gpu* ]] || gpu_lab
+}
+teardown() { lab_teardown; }
+
+gpu_lab() {
+    printf '#!/bin/bash\necho x86_64\n' > "$S/remote/uname"
+    printf '#!/bin/bash\nexit 0\n' > "$S/remote/nvidia-smi"
+    printf '#!/bin/bash\necho inactive\n' > "$S/remote/systemctl"
+    printf '#!/bin/bash\n[ "$1" = -c ] && exec cat > /dev/null\nexit 0\n' > "$S/bin/sha256sum"
+    printf '#!/bin/bash\necho curl >> "$S/downloads"\ntouch "$3"\n' > "$S/bin/curl"
+    chmod +x "$S/remote/"* "$S/bin/"*
+}
+
+@test "node 安裝:三台同時執行" { runs_together $NODE; }
+@test "node 安裝:主機清單和同時數量" { limits_jobs $NODE; }
+@test "node 安裝:一台失敗,其他繼續,列出重跑指令" { one_fails $NODE --port 9200; grep -q 'u@b' <<< "$retry"; grep -q -- '--port 9200' <<< "$retry"; grep -q '^b here --port 9200' "$S/runs"; }
+@test "node 安裝:一台連不上,其他繼續" { one_offline $NODE; }
+@test "node 安裝:密碼錯誤只試一台,相同密碼不再試" { wrong_password $NODE; }
+@test "node 安裝:密碼不同的機器照常執行,密碼不進紀錄" { other_password_continues $NODE; }
+@test "node 安裝:中斷時停下遠端工作並清掉暫存" { interrupted $NODE; }
+@test "node 安裝:同一台寫兩次就停下" { same_host_twice $NODE; }
+
+@test "node 安裝:用金鑰登入、docker 要 sudo 密碼時也只試一台" {
+    touch "$S"/{a,b,c}.sudodocker
+    lab_passwords wrong
+    lab_run $NODE --host a,b,c
+    [ "$status" -ne 0 ]
+    [ ! -s "$S/runs" ]
+    [ "$(wc -l < "$S/tries")" -eq 1 ]
+}
+
+@test "node 安裝:單台不載入共用模組,輸出和原本一樣" {
+    lab_run $NODE --host a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"==> 檢查 "*"==> ========== "*"==========
+"*"==> 結果"*完成* ]]
+    [[ "$output" != *同時檢查* ]]
+    [ ! -e "$S/state" ]
+}
+
+@test "node 安裝:多台只確認一次,不同意就不修改" {
+    run timeout 60 script -qec "bash /repo/monitor/client/install-node-exporter.sh --host a,b" /dev/null <<< n
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(grep -c '確定套用' <<< "$output")" -eq 1 ]
+    [ ! -s "$S/runs" ]
+}
+
+@test "gpu 安裝:三台同時執行,檔案只下載一次" {
+    runs_together $GPU
+    [ "$(wc -l < "$S/downloads")" -eq 1 ]
+}
+@test "gpu 安裝:主機清單和同時數量" { limits_jobs $GPU; }
+@test "gpu 安裝:一台失敗,其他繼續,列出重跑指令" { one_fails $GPU; }
+@test "gpu 安裝:密碼錯誤只試一台,相同密碼不再試" { wrong_password $GPU; }
+@test "gpu 安裝:中斷時停下遠端工作並清掉暫存" { interrupted $GPU; }
+@test "gpu 安裝:單台照原本的流程" {
+    touch "$S/a.nopw"
+    lab_run $GPU --host a
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"==> 檢查 "* ]]
+    [ ! -e "$S/state" ]
+}
+
+@test "node 移除:三台同時執行" { runs_together $NODE_RM; }
+@test "node 移除:主機清單和同時數量" { limits_jobs $NODE_RM; }
+@test "node 移除:一台失敗,其他繼續,列出重跑指令" { one_fails $NODE_RM; }
+@test "node 移除:一台連不上,其他繼續" { one_offline $NODE_RM; }
+@test "node 移除:密碼錯誤只試一台,相同密碼不再試" { wrong_password $NODE_RM; }
+@test "node 移除:中斷時停下遠端工作並清掉暫存" { interrupted $NODE_RM; }
+
+@test "gpu 移除:三台同時執行" { runs_together $GPU_RM; }
+@test "gpu 移除:主機清單和同時數量" { limits_jobs $GPU_RM; }
+@test "gpu 移除:一台失敗,其他繼續,列出重跑指令" { one_fails $GPU_RM; }
+@test "gpu 移除:密碼錯誤只試一台,相同密碼不再試" { wrong_password $GPU_RM; }
+@test "gpu 移除:中斷時停下遠端工作並清掉暫存" { interrupted $GPU_RM; }

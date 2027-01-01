@@ -20,8 +20,10 @@ rejects_bad_hosts() {
 }
 
 accepts_good_hosts() {
-    remove "$1" "admin@192.0.2.21,node-2"
-    [ "$status" -eq 0 ]
+    for h in admin@192.0.2.21 node-2; do
+        remove "$1" "$h"
+        [ "$status" -eq 0 ]
+    done
     [ "$(wc -l < "$S/calls")" -eq 2 ]
     grep -q "admin@192.0.2.21" "$S/calls"
 }
