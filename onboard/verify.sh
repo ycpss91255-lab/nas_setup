@@ -19,6 +19,7 @@ usage() {
   --allow-groups LIST  可以登入的 LDAP 群組,逗號分隔;sssd.conf 要完全相同
   --no-shared          這台不應該有共用資料夾
   --no-folders         這台不掛 NAS 資料夾(沒有 NAS 資料夾也算通過)
+  --gpu                檢查 NVIDIA 驅動、toolkit、rootless GPU 和 Jetson 服務
   --server-mode        檢查伺服器模式
   --gpu-exporter       檢查 GPU exporter(NVIDIA 9835、Jetson 9101)
   --ldap-user NAME     用來檢查 LDAP 查詢的帳號(可省略)
@@ -29,7 +30,7 @@ usage() {
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor,audit,nvdriver,nvtoolkit,rootlessgpu,jetsonstats
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -45,7 +46,7 @@ TXT
 die() { echo "錯誤:$*" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-NAME=""; NAS=""; ADMIN=""; ADMIN_PUBKEY=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; SERVER_MODE=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
+NAME=""; NAS=""; ADMIN=""; ADMIN_PUBKEY=""; SUBNET=""; SUDO_GROUPS=""; ALLOW_GROUPS=""; LDAP_USER=""; DOCKER=remove; ROOTLESS=yes; WIFI_GROUP="lab-wifi"; EVERYONE_GROUP="Domain Users"; SKIP=","; NO_SHARED=0; NO_FOLDERS=0; SERVER_MODE=0; GPU=0; GPU_EXPORTER=0; PASSWORD_LOGIN_OK=","; LDAP_CA=0
 SSHD="$(command -v sshd 2>/dev/null || echo /usr/sbin/sshd)"
 DOCKER_CONF="/etc/systemd/system/docker.socket.d/ldap-docker-access.conf"
 FSTAB_BEGIN="# BEGIN nas-folders"
@@ -64,6 +65,7 @@ parse() {
             --allow-groups) ALLOW_GROUPS="${2:-}"; shift 2 ;;
             --no-shared)   NO_SHARED=1; shift ;;
             --no-folders)  NO_FOLDERS=1; shift ;;
+            --gpu)         GPU=1; shift ;;
             --server-mode) SERVER_MODE=1; shift ;;
             --gpu-exporter) GPU_EXPORTER=1; shift ;;
             --ldap-user)   LDAP_USER="${2:?}"; shift 2 ;;
@@ -463,22 +465,28 @@ check_docker() {
 }
 
 check_rootless() {
-    local line args=(check) rc=0 out
+    local args=(check)
     if [ "$ROOTLESS" = no ]; then
         if [ -e /usr/local/sbin/lab-rootless-docker ]; then ng "這台不應該有 rootless docker 的設定(/usr/local/sbin/lab-rootless-docker)"
         else ok "這台沒有 rootless docker 的設定"; fi
         return
     fi
     [ -z "$LDAP_USER" ] || args+=(--user "$LDAP_USER")
-    out="$(bash "$DIR/../ldap/install-rootless-docker.sh" "${args[@]}" 2>&1)" || rc=$?
+    check_module rootless ldap/install-rootless-docker "${args[@]}"
+}
+
+check_module() {
+    local step="$1" script="$2" rc=0 out line
+    shift 2
+    out="$(bash "$DIR/../$script.sh" "$@" 2>&1)" || rc=$?
     while IFS= read -r line; do
         case "$line" in
-            "  OK   "*) ok "rootless:${line#  OK   }" ;;
-            "  NG   "*) ng "rootless:${line#  NG   }" ;;
-            "  --   "*) echo "  --   rootless:${line#  --   }" ;;
+            "  OK   "*) ok "${step}:${line#  OK   }" ;;
+            "  NG   "*) ng "${step}:${line#  NG   }" ;;
+            "  --   "*) echo "  --   ${step}:${line#  --   }" ;;
         esac
     done <<< "$out"
-    [ "$rc" -eq 0 ] || grep -q '^  NG   ' <<< "$out" || ng "rootless:check 失敗:$(tail -n1 <<< "$out")"
+    [ "$rc" -eq 0 ] || grep -q '^  NG   ' <<< "$out" || ng "${step}:check 失敗:$(tail -n1 <<< "$out")"
 }
 
 check_syslog() {
@@ -494,7 +502,7 @@ check_monitor() {
     if port_open 9100; then ok "node-exporter 在 9100 有回應"; else ng "node-exporter 的 9100 沒有回應"; fi
     [ "$GPU_EXPORTER" -eq 1 ] || return 0
     local port=9835
-    [ ! -e /etc/nv_tegra_release ] || port=9101
+    [ ! -e "${GPU_ROOT:-}/etc/nv_tegra_release" ] || port=9101
     if port_open "$port"; then ok "GPU exporter 在 $port 有回應"; else ng "GPU exporter 的 $port 沒有回應"; fi
 }
 
@@ -514,6 +522,12 @@ here() {
     skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }
+    if [ "$GPU" -eq 1 ]; then
+        skipped nvdriver || check_module nvdriver gpu/install-nvidia-driver check
+        skipped nvtoolkit || check_module nvtoolkit gpu/install-container-toolkit check
+        skipped rootlessgpu || [ "$ROOTLESS" = no ] || check_module rootlessgpu gpu/install-rootless-gpu check
+        skipped jetsonstats || [ ! -e "${GPU_ROOT:-}/etc/nv_tegra_release" ] || check_module jetsonstats gpu/jetson-stats check
+    fi
     [ "$SERVER_MODE" -eq 0 ] || skipped servermode || { r="$(result bash "$DIR/server-mode.sh" check)" && ok "$r" || ng "$r"; }
     skipped monitor || check_monitor
     skipped audit   || audit

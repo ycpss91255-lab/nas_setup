@@ -163,3 +163,11 @@ gpu() {
     grep -qx 'modinfo -k 6.8.0-42-generic -F version nvidia' "$T/log/calls"
     no_reboot
 }
+
+@test "共用 next_kernel 預設取最新版，GRUB 指定時優先" {
+    ROOT="$D"
+    source /repo/gpu/next-kernel.sh
+    [ "$(next_kernel)" = 6.10.0-10-generic ]
+    echo 'GRUB_DEFAULT="vmlinuz-6.9.0-9-generic"' > "$D/etc/default/grub.d/99-local.cfg"
+    [ "$(next_kernel)" = 6.9.0-9-generic ]
+}
