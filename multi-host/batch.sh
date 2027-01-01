@@ -81,7 +81,13 @@ batch_round() {
         cat "$WORK/err.$i" >> "$MH_LOG_DIR/$name.log"
         [ -n "${B_REASON[$i]}" ] || B_REASON[i]="$(tail -n1 "$WORK/err.$i")"
     done
-    if [ "$rc" -ge 128 ]; then echo "已中斷,沒有修改任何東西" >&2; exit "$rc"; fi
+    [ "$rc" -ge 128 ] || return 0
+    echo "已中斷,沒有修改任何東西" >&2
+    for name; do
+        i="${B_INDEX[$name]}"
+        [ ! -e "$WORK/left.$i" ] || echo "  ${T_SHOW[$i]} 可能留下 /tmp/nas-* 暫存目錄,請登入確認" >&2
+    done
+    exit "$rc"
 }
 
 batch_check() {

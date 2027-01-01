@@ -553,8 +553,10 @@ add_host() {
 
 upload() {
     local i="$1" rdir
+    : > "$WORK/left.$i"
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-desktop-fixes.XXXXXX')" || return 1
     T_RDIR[i]="$rdir"
+    rm -f "$WORK/left.$i"
     tar -C "$SELF_DIR" -cf - "$(basename "$SELF")" | r_ssh_in "$i" "tar -xf - -C '$rdir'" || return 1
     tar -C "$SRC" -cf - . | r_ssh_in "$i" "mkdir '$rdir/files' && tar -xf - -C '$rdir/files'" || return 1
 }
