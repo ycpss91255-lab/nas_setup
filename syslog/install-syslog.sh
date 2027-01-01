@@ -277,7 +277,14 @@ install_here() {
         rm -f "$tmp"
         log "$(hostname):設定已是最新,不需要修改"
         # rsyslog keeps the old timezone until restarted
-        [ "$tz_changed" -eq 0 ] || restart_rsyslog
+        if [ "$tz_changed" -eq 1 ]; then
+            local check_output hint="時區已經改好，修正設定後要自己執行 sudo systemctl restart rsyslog。"
+            if ! check_output="$(rsyslogd -N1 2>&1)"; then
+                printf '%s\n' "$check_output" >&2
+                die "rsyslog 設定檢查失敗，未重新啟動。$hint"
+            fi
+            restart_rsyslog || die "重新啟動 rsyslog 失敗。$hint"
+        fi
     else
         CONF_TMP="$tmp"
         RESTART_ATTEMPTED=0
