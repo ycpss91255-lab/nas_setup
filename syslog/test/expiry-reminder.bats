@@ -337,6 +337,30 @@ CRON
     [ "$status" -eq 0 ]
 }
 
+@test "install-expiry-reminder:第三參數在安裝目錄內就拒絕" {
+    install_setup
+    items 'example-item|2030-01-31'
+    cp "$L" "$S/original"
+    for name in expiry-items.conf expiry-reminder.conf expiry-reminder.empty; do
+        run bash "$I" "$D" 192.0.2.10 "$D/$name"
+        [ "$status" -ne 0 ]
+        cmp "$S/original" "$L"
+        [ ! -L "$L" ]
+    done
+}
+
+@test "install-expiry-reminder:搬移後建立符號連結失敗仍保有完整舊清單" {
+    install_setup
+    items 'example-item|2030-01-31'
+    cp "$L" "$S/original"
+    printf '#!/bin/bash\n[ "$1" != -s ] || exit 1\nexec /bin/ln "$@"\n' > "$S/bin/ln"
+    chmod +x "$S/bin/ln"
+    run bash "$I" "$D" 192.0.2.10 "$F"
+    [ "$status" -ne 0 ]
+    cmp "$S/original" "$L"
+    cmp "$S/original" "$F"
+}
+
 @test "install-expiry-reminder:建立連結失敗仍保有完整舊清單" {
     install_setup
     items 'example-item|2030-01-31' 'other-item|2030-02-01'
