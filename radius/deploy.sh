@@ -6,11 +6,7 @@ export LC_ALL=C
 MODULE="$(cd "$(dirname "$0")" && pwd)"
 . "$MODULE/../tools/nas-deploy.sh"
 
-PROJECT=wifi-radius
-DIR=/share/Container/wifi-radius
-OVERRIDE="$DIR/compose.site.yaml"
-OLD="$DIR/.deploy-old"
-PENDING="$DIR/.deploy-pending"
+INSTANCE="" PORT=""
 DIRS="mods policy sites certs secrets"
 PROGRAMS="clients.conf start.sh wifi-log.sh mods/eap mods/ldap mods/wifi_macs mods/wifi_syslog policy/wifi sites/default sites/inner-tunnel"
 CERTS="certs/ca.pem certs/server.pem certs/server.key"
@@ -24,7 +20,7 @@ SETTINGS="LDAP_HOST LDAP_BASE_DN LDAP_BIND_USER WIFI_GROUP CLIENT_IP SYSLOG_HOST
 FILES="CERT_DIR LDAP_CA_FILE LDAP_BIND_PW_FILE RADIUS_SECRET_FILE MAC_CSV MAC_MODE"
 
 usage() {
-    echo "用法：bash radius/deploy.sh plan|here|check|remove [--nas <SSH 目標>] [--conf <設定檔>] [--from <備份資料夾>] [--replace] [-y]"
+    echo "用法：bash radius/deploy.sh plan|here|check|remove [--nas <SSH 目標>] [--conf <設定檔>] [--from <備份資料夾>] [--instance NAME --port N] [--replace] [-y]"
 }
 
 case "$ACTION" in
@@ -34,12 +30,14 @@ case "$ACTION" in
 esac
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --nas|--conf|--from)
+        --nas|--conf|--from|--instance|--port)
             [ -n "${2:-}" ] && [[ "$2" != -* ]] || nas_error "$1 缺少值" 2
             case "$1" in
                 --nas) NAS="$2" ;;
                 --conf) CONF="$2" ;;
                 --from) FROM="$2" ;;
+                --instance) INSTANCE="$2" ;;
+                --port) PORT="$2" ;;
             esac
             shift 2 ;;
         --replace) REPLACE=1; shift ;;
@@ -47,6 +45,19 @@ while [ "$#" -gt 0 ]; do
         *) usage >&2; exit 2 ;;
     esac
 done
+if [ -n "$INSTANCE$PORT" ]; then
+    [ -n "$INSTANCE" ] && [ -n "$PORT" ] || nas_error "--instance 與 --port 要一起給" 2
+    [[ "$INSTANCE" =~ ^[a-z0-9][a-z0-9-]{0,19}$ ]] || nas_error "實例名稱須為 1 到 20 個小寫英文字母、數字或連字號，開頭不可為連字號" 2
+    [[ "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] ||
+        nas_error "--port 須為 1024 到 65535 的整數" 2
+else
+    PORT=1812
+fi
+PROJECT="wifi-radius${INSTANCE:+-$INSTANCE}"
+DIR="/share/Container/$PROJECT"
+PENDING="$DIR/.deploy-pending"
+OLD="$DIR/.deploy-old"
+OVERRIDE="$DIR/compose.site.yaml"
 
 read_conf() {
     local line key value n=0 seen=""
@@ -165,12 +176,18 @@ make_certs() {
     : > "$1/radius/.new-ca"
 }
 
+copy_programs() {
+    local name
+    mkdir -p "$1"/{mods,sites,policy}
+    for name in $PROGRAMS; do cp "$MODULE/conf/$name" "$1/$name"; done
+}
+
 remote_radius() {
-    local bundle="$WORK/send" dest="$WORK/send/radius" key name
-    mkdir -p "$dest/conf"/{mods,sites,policy}
+    local bundle="$WORK/send" dest="$WORK/send/radius" key
+    copy_programs "$dest/conf"
     cp "$MODULE"/{deploy.sh,compose.yaml,images.lock} "$dest/"
-    for name in $PROGRAMS; do cp "$MODULE/conf/$name" "$dest/conf/$name"; done
     set -- "$ACTION" -y
+    if [ -n "$INSTANCE" ]; then set -- "$@" --instance "$INSTANCE" --port "$PORT"; fi
     if [ -f "$WORK/compose.site.yaml" ]; then
         for key in $SETTINGS; do printf '%s=%s\n' "$key" "${!key}"; done > "$bundle/site"
         set -- "$@" --conf site
@@ -204,12 +221,26 @@ qts_off() {
     [ "$enabled" = FALSE ]
 }
 
+instance_port() {
+    local file="${1:-$DIR}/sites/default"
+    [ -f "$file" ] && [ ! -L "$file" ] &&
+        awk '$1=="listen" {listen=1} $1=="}" {listen=0}
+            listen && $1=="port" && $3~/^[0-9]+$/ {print $3; found++}
+            END {exit found!=1}' "$file"
+}
+
 ports_free() {
-    netstat -lnu | awk -v running="$WAS_RUNNING" '
-        /^udp/ && $4 ~ /:1812$/ {if(running && $4=="0.0.0.0:1812") running=0; else used=1}
-        /^udp/ && $4 ~ /:1813$/ {used=1}
+    local running="$WAS_RUNNING"
+    if [ -n "$INSTANCE" ] && [ "$running" = 1 ] && [ "$(instance_port)" != "$PORT" ]; then running=0; fi
+    netstat -lnu | awk -v running="$running" -v port="$PORT" -v instance="$INSTANCE" '
+        /^udp/ && $4 ~ (":" port "$") {if(running && $4=="0.0.0.0:" port) running=0; else used=1}
+        /^udp/ && instance=="" && $4 ~ /:1813$/ {used=1}
         END {exit used}
     '
+}
+
+listening() {
+    netstat -lnu | awk -v port="$PORT" '$1=="udp" && $4=="0.0.0.0:" port {found=1} END {exit !found}'
 }
 
 ldap_tls() {
@@ -243,12 +274,13 @@ ready() {
     local since i
     nas_stable "$1" || return 1
     if [ "$STARTED" = 0 ]; then
-        netstat -lnu | awk '$1=="udp" && $4=="0.0.0.0:1812" {found=1} END {exit !found}'
+        listening
         return
     fi
     since="$(nas_inspect "$1" '{{.State.StartedAt}}')" || return 1
     for ((i=0; i<15; i++)); do
         if "$DOCKER" logs --since "$since" "$1" 2>&1 | grep -F 'Ready to process requests' >/dev/null; then
+            if [ -n "$INSTANCE" ]; then listening || return 1; fi
             [ "$(nas_inspect "$1" '{{.State.Status}} {{.State.StartedAt}}')" = "running $since" ]
             return
         fi
@@ -277,7 +309,7 @@ read_site() {
 radius_check() {
     local name safe=1
     nas_check "容器歸屬" owner
-    nas_check "QTS 內建 RADIUS 已關閉" qts_off
+    if [ -z "$INSTANCE" ]; then nas_check "QTS 內建 RADIUS 已關閉" qts_off; fi
     nas_check "部署完成" test ! -e "$PENDING"
     nas_check "容器 Image ID" test "$(nas_inspect "$PROJECT" '{{.Image}}' || true)" = "${LOCK_IDS[0]}"
     nas_check "容器穩定且已就緒" ready "$PROJECT"
@@ -294,8 +326,8 @@ radius_check() {
         if [ -L "$DIR/$name" ] || [ ! -f "$DIR/$name" ]; then safe=0; fi
     done
     [ "$safe" = 1 ] || exit 1
-    nas_check "compose.yaml 內容" cmp -s "$DIR/compose.yaml" "$MODULE/compose.yaml"
-    for name in $PROGRAMS; do nas_check "$name 內容" cmp -s "$DIR/$name" "$MODULE/conf/$name"; done
+    nas_check "compose.yaml 內容" cmp -s "$DIR/compose.yaml" "$COMPOSE_SOURCE"
+    for name in $PROGRAMS; do nas_check "$name 內容" cmp -s "$DIR/$name" "$CONF_SOURCE/$name"; done
     if [ -n "$CONF" ]; then
         nas_check "compose.site.yaml 內容" cmp -s "$OVERRIDE" "$WORK/compose.site.yaml"
     else
@@ -347,7 +379,8 @@ plan_site() {
 }
 
 preflight() {
-    local name
+    local name ports="$PORT"
+    if [ -z "$INSTANCE" ]; then ports="$ports、1813"; fi
     nas_plan_dir 700 "${DIR%/*}" dir_ok
     safe_dir "$OLD"
     for name in $DIRS; do
@@ -364,17 +397,17 @@ preflight() {
     if [ ! -f "$INPUT/certs/ca.pem" ] || [ -f "$MODULE/.new-ca" ]; then
         first_deploy || nas_error "曾部署過，請提供原本的 Wi-Fi 憑證" 2
     fi
-    if ! qts_off; then
+    if [ -z "$INSTANCE" ] && ! qts_off; then
         echo "無法確認 QTS 內建 RADIUS 已關閉，請檢查設定與讀取權限" >&2
         [ "$ACTION" = plan ] || exit 1
     fi
     if ! ports_free; then
-        echo "請確認 UDP 1812、1813 沒有被其他程式占用" >&2
+        echo "請確認 UDP $ports 沒有被其他程式占用" >&2
         [ "$ACTION" = plan ] || exit 1
     fi
-    nas_plan_file program "$MODULE/compose.yaml" compose.yaml 600
+    nas_plan_file program "$COMPOSE_SOURCE" compose.yaml 600
     nas_plan_file program "$WORK/compose.site.yaml" compose.site.yaml 600
-    for name in $PROGRAMS; do nas_plan_file program "$MODULE/conf/$name" "$name" 600; done
+    for name in $PROGRAMS; do nas_plan_file program "$CONF_SOURCE/$name" "$name" 600; done
     for name in $SITES; do plan_site "$name"; done
     for name in ldap_bind_pw radius_secret; do
         if [ -f "$WORK/new/secrets/$name" ]; then
@@ -434,6 +467,7 @@ rollback() {
     fi
     echo "部署失敗，還原原本的檔案與服務" >&2 || true
     nas_restore 600 && read_site || return 1
+    if [ -n "$INSTANCE" ]; then PORT="$(instance_port)" || return 1; fi
     if [ "$("$DOCKER" image inspect -f '{{.Id}}' "$OLD_REF" 2>/dev/null)" != "$OLD_ID" ]; then
         "$DOCKER" tag "$OLD_ID" "$OLD_REF" || return 1
     fi
@@ -460,7 +494,7 @@ cleanup() {
 
 if [ "$ACTION" = remove ] && [ "$YES" = 0 ]; then
     [ -t 0 ] || nas_error "非互動移除需要 -y"
-    read -r -p "移除後無法驗證新的 Wi-Fi 連線，確定移除 wifi-radius？[y/N] " answer || exit 1
+    read -r -p "移除後無法驗證新的 Wi-Fi 連線，確定移除 $PROJECT？[y/N] " answer || exit 1
     case "$answer" in y|Y|yes) ;; *) exit 1 ;; esac
 fi
 [ -z "$CONF" ] || read_conf
@@ -472,16 +506,28 @@ INPUT="$WORK/input"
 if [ "$ACTION" = here ] || [ "$ACTION" = plan ] || { [ "$ACTION" = check ] && [ -n "$CONF" ]; }; then
     require_settings
 fi
+COMPOSE_SOURCE="$MODULE/compose.yaml"
 nas_lock "$MODULE/images.lock"
-[ "${#LOCK_REFS[@]}" = 1 ] && [ "$(awk '$1=="image:" {print $2}' "$MODULE/compose.yaml")" = "${LOCK_REFS[0]}" ] ||
+[ "${#LOCK_REFS[@]}" = 1 ] && [ "$(awk '$1=="image:" {print $2}' "$COMPOSE_SOURCE")" = "${LOCK_REFS[0]}" ] ||
     nas_error "compose.yaml 與 images.lock 不一致" 2
 if [ "$ACTION" = here ] || [ "$ACTION" = plan ]; then prepare_input; fi
 if [ -n "$NAS" ]; then remote_radius; exit 0; fi
 
+CONF_SOURCE="$MODULE/conf"
+if [ -n "$INSTANCE" ]; then
+    nas_instance_compose "$COMPOSE_SOURCE" "$INSTANCE" /share/Container/wifi-radius 0.5 256m > "$WORK/compose.yaml"
+    COMPOSE_SOURCE="$WORK/compose.yaml"
+    CONF_SOURCE="$WORK/conf"
+    copy_programs "$CONF_SOURCE"
+    sed "/^[[:space:]]*listen[[:space:]]*{/,/^[[:space:]]*}/s/port = 1812$/port = $PORT/" \
+        "$MODULE/conf/sites/default" > "$CONF_SOURCE/sites/default"
+    [ "$(instance_port "$CONF_SOURCE")" = "$PORT" ] || nas_error "無法設定實例監聽埠" 2
+fi
+
 nas_share Container || nas_error "NG  Container 共用資料夾"
 nas_docker
 if [ "$ACTION" = check ]; then radius_check; fi
-owner || nas_error "無法確認 wifi-radius 容器歸屬"
+owner || nas_error "無法確認 $PROJECT 容器歸屬"
 if [ "$ACTION" = remove ]; then
     safe_dir "$DIR"
     nas_safe_file "$DIR/compose.yaml"
@@ -503,7 +549,7 @@ preflight >/dev/null
 nas_images
 if [ "$CHANGED" = 0 ] && [ "$WAS_RUNNING" = 1 ] && [ "$OLD_ID" = "${LOCK_IDS[0]}" ]; then
     verify_service "$OLD_ID" || { failure_logs; nas_error "服務驗證失敗"; }
-    echo "wifi-radius 已在執行，無需更新"
+    echo "$PROJECT 已在執行，無需更新"
     exit 0
 fi
 trial
@@ -515,7 +561,7 @@ for name in compose.yaml compose.site.yaml $PROGRAMS $SITES; do
     file_ok "$DIR/$name" || nas_error "$name 安裝權限錯誤"
 done
 STARTED=1
-nas_up && verify_service "${LOCK_IDS[0]}" || nas_error "wifi-radius 啟動或驗證失敗"
+nas_up && verify_service "${LOCK_IDS[0]}" || nas_error "$PROJECT 啟動或驗證失敗"
 TRANSACTION=0
 nas_finish
-echo "wifi-radius 部署完成，請用實際裝置連線確認"
+echo "$PROJECT 部署完成，請用實際裝置連線確認"

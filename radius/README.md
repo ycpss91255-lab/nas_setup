@@ -224,6 +224,18 @@ bash radius/deploy.sh here --nas nas@192.0.2.2 --conf radius/deploy.conf --from 
 bash radius/deploy.sh remove --nas nas@192.0.2.2 -y
 ```
 
+### 在現行服務旁邊測試
+
+另備一份 `radius/test.conf`，把 `CLIENT_IP` 設為測試路由器的來源位址。**測試實例的 `SYSLOG_HOST` 要指向確認收不到紀錄的位址**（例如未使用的 `192.0.2.254`），避免測試登入觸發告警信。
+
+每次都要一起指定 `--instance` 和 `--port`。選用未占用的 UDP 埠（1024 到 65535），只把測試路由器指向該埠。以下範例會建立 `wifi-radius-test-1`，使用 0.5 CPU 和 256 MiB 記憶體，移除後仍保留 `/share/Container/wifi-radius-test-1` 內的資料。
+
+```sh
+bash radius/deploy.sh here --nas nas@192.0.2.2 --conf radius/test.conf --instance test-1 --port 11812 -y
+bash radius/deploy.sh check --nas nas@192.0.2.2 --conf radius/test.conf --instance test-1 --port 11812
+bash radius/deploy.sh remove --nas nas@192.0.2.2 --instance test-1 --port 11812 -y
+```
+
 ## 1. 準備(在你的電腦)
 
 ### 憑證
