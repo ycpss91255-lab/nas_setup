@@ -458,3 +458,24 @@ add_ghost() {
     [ "$status" -eq 0 ]
     [[ "$output" != *重開* && "$output" != *reboot* ]]
 }
+
+@test "verify here:有設備群組時檢查外接設備授權，留空或跳過時不檢查" {
+    mkdir -p "$T/onb"
+    cp /repo/onboard/verify.sh "$T/onb/"
+    printf '#!/bin/bash\necho "$*" >> "$T/log/device"\necho "外接設備授權測試"\n[ ! -e "$T/device-fail" ]\n' > "$T/onb/device-access.sh"
+    v() { bash "$T/onb/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 "$@"; }
+    others=hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor,audit
+    run v --skip "$others" --device-group example-group
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK   外接設備授權測試"* ]]
+    [ "$(cat "$T/log/device")" = "check --group example-group" ]
+    touch "$T/device-fail"
+    run v --skip "$others" --device-group example-group
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"NG   外接設備授權測試"* ]]
+    run v --skip "$others,devices" --device-group example-group
+    [ "$status" -eq 0 ]
+    run v --skip "$others" --device-group ''
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$T/log/device")" -eq 2 ]
+}

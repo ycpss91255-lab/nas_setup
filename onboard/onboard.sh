@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker devices syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify)
 
 usage() {
     cat <<'TXT'
@@ -65,7 +65,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         4 = 請重開機後從 reboot 續跑，5 = here 已排定重開機，其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker devices syslog hostaudit servermode noise mdns monitor reboot gpu-exporter cleanup verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -197,14 +197,15 @@ check_ldap_ca() {
 }
 
 check_wifi_group() {
-    local w e k g
-    w="$(cfg WIFI_GROUP lab-wifi)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
+    local w d e k g
+    w="$(cfg WIFI_GROUP lab-wifi)"; d="$(cfg DEVICE_GROUP)"; e="$(cfg EVERYONE_GROUP "Domain Users")"
     for k in "${!C[@]}"; do
         [[ "$k" =~ ^CLASS_[a-z0-9]+_(ALLOW|SUDO)$ ]] || continue
         IFS=',' read -ra _wg <<< "${C[$k]}"
         for g in "${_wg[@]}"; do
             g="${g#"${g%%[![:space:]]*}"}"; g="${g%"${g##*[![:space:]]}"}"
             [ "${g,,}" != "${w,,}" ] || die "${k} 含 Wi-Fi 群組 ${w}。Wi-Fi 群組只給無線登入，不能放進主機登入或 sudo 的群組"
+            [ -z "$d" ] || [ "${g,,}" != "${d,,}" ] || die "${k} 含設備群組 ${d}。設備群組不能放進主機登入或 sudo 的群組"
             [ -z "$e" ] || [ "${g,,}" != "${e,,}" ] || die "${k} 含所有 LDAP 帳號都有的群組 ${e}(只在 Wi-Fi 群組的人也會有)。主機登入和 sudo 要用指定的群組"
         done
     done
@@ -299,6 +300,8 @@ step_cmd() {
                    elif [ -e "$ROOTLESS_MARK" ]; then
                        CMD=(ldap/install-rootless-docker.sh remove)
                    fi ;;
+        devices)   [ -n "$(cfg DEVICE_GROUP)" ] || return 0
+                   CMD=(onboard/device-access.sh here --group "$(cfg DEVICE_GROUP)") ;;
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
         servermode) [ "$(cls SERVER no)" = yes ] || return 0
@@ -325,7 +328,7 @@ step_cmd() {
                    CMD=(onboard/remove-account.sh here --user "$REMOVE" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)")
                    [ -z "$(cfg LDAP_CHECK_USER)" ] || CMD+=(--ldap-user "$(cfg LDAP_CHECK_USER)") ;;
         verify)    CMD=(onboard/verify.sh here --name "$NAME" --nas "$(cfg NAS)" --admin "$(cfg ADMIN_USER)" --subnet "$(cfg SUBNET)"
-                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
+                        --sudo-groups "$sudo_g" --allow-groups "$(cls ALLOW)" --docker "$(cls DOCKER remove)" --rootless "$(cls ROOTLESS yes)" --wifi-group "$(cfg WIFI_GROUP lab-wifi)" --device-group "$(cfg DEVICE_GROUP)" --everyone-group "$(cfg EVERYONE_GROUP "Domain Users")" --skip "$(skip_set | sed 's/^,*//; s/,*$//')")
                    [ -z "$SESSION_USER" ] || CMD+=(--admin-pubkey "${PUBKEY:-$(home_path "$(cfg ADMIN_PUBKEY)")}")
                    [ "$shared" != none ] || CMD+=(--no-shared)
                    [ "$personal" != none ] || [ "$shared" != none ] || CMD+=(--no-folders)
@@ -824,7 +827,7 @@ SH
     log "複製腳本到 ${target}:${rd}"
     local extra=()
     [ "$staged" -eq 0 ] || extra=(-C "$WORK" stage)
-    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
+    tar --exclude='*.pw' --exclude='*.key' --exclude=onboard.conf --exclude='*.bak-*' -cf - -C "$ROOT" onboard ldap desktop syslog monitor/client tools/images-common.sh devices/lab-device "${extra[@]}" | ssh "${SSH_OPTS[@]}" "$target" "tar -xf - -C $rd" || die "複製腳本失敗"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/onboard.conf" < "$CONFIG"
     ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/admin.pub" < "$key"
     local args=(here --config "$rd/onboard.conf" --class "$CLASS" --name "$NAME" --pubkey "$rd/admin.pub")

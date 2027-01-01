@@ -318,9 +318,9 @@ bash monitor/zabbix/add-node.sh remove --host box-01
   - sudoers(`/etc/sudoers` 與它 include 的檔案，含有引號的路徑)裡不存在或不是管理用的帳號、群組;`User_Alias` 會展開，別名裡的 `!名稱` 是排除，不算授權
   - `NOPASSWD`、`Defaults !authenticate`
   - sssd 每個網域都要用 `access_provider = simple`，且 `simple_allow_groups` 或 `simple_allow_users` 至少一份非空
-  - Wi-Fi 群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
+  - Wi-Fi 群組或已設定的設備群組(名稱或 gid)出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers、docker socket 的 ACL
   - 所有 LDAP 帳號都有的群組出現在 sssd `simple_allow_groups`、sshd `AllowGroups`、sudoers。docker socket 的 ACL 不算：沒有登入權限就用不到 docker
-  - 不用 `DenyGroups` 擋 Wi-Fi 群組：同時在可登入群組的人照常能登入，規則是「Wi-Fi 群組不給任何主機權限」
+  - 不用 `DenyGroups` 擋 Wi-Fi 群組或設備群組。同時在可登入群組的人照常能登入
 
 遠端執行時，最後確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，並確認 `ADMIN_USER` 拒絕密碼登入。設定 `SESSION_USER` 時，`verify.sh here --admin-pubkey` 會把 `ADMIN_PUBKEY` 交給 `admin-account.sh check --pubkey`，逐把比對備援帳號的公鑰指紋，缺少的指紋會列為 NG。
 
@@ -425,6 +425,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `engine` | 用 Docker 官方 apt 來源(download.docker.com)安裝 docker-ce、docker-ce-cli、containerd.io、buildx、compose、docker-ce-rootless-extras;原本是 Ubuntu `docker.io` 時同一次 apt 交易換掉(不 purge,`/var/lib/docker` 保留,docker 重啟一次)。金鑰指紋不符就停 | [`docker-engine.sh`](docker-engine.sh) |
 | `rootless` | LDAP 帳號用自己的 rootless docker(`CLASS_<類別>_ROOTLESS=no` 時，已安裝過才移除設定) | [`../ldap/install-rootless-docker.sh`](../ldap/install-rootless-docker.sh) |
 | `docker` | 拿掉 rootful docker socket 上 LDAP 群組的 ACL(只留本機 docker 群組);排在 `rootless` 後面,rootless 裝失敗時不會先把 docker 拿走 | [`../ldap/install-docker-access.sh`](../ldap/install-docker-access.sh) `remove` |
+| `devices` | 安裝[外接設備授權](../devices/README.md)，未設 `DEVICE_GROUP` 時不用做。新主機的對應表是空的，不改變任何設備的權限。重跑時保留既有的對應表。上線後先確認主機在 `deploy.sh` 的主機清單。重灌的主機用 `deploy.sh deploy` 派送原本登錄的設備，新主機用 `deploy.sh add` 登錄 | [`device-access.sh`](device-access.sh) |
 | `syslog` | 紀錄送到 NAS、時區 | [`../syslog/install-syslog.sh`](../syslog/install-syslog.sh) |
 | `hostaudit` | Bash 歷史紀錄時間、auditd 檔案異動稽核與轉送 | [`host-audit.sh`](host-audit.sh) |
 | `servermode` | 只有 `CLASS_<類別>_SERVER=yes` 的類別移除桌面套件，改用文字模式開機 | [`server-mode.sh`](server-mode.sh) |
@@ -520,6 +521,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號。`new-host.sh` 有給 `--login`、最後要刪安裝帳號時必填；安裝帳號和它同名時要加 `--merge-to-ldap` |
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
 | `WIFI_GROUP` | Wi-Fi 用的 LDAP 群組，與 RADIUS 設定一致。只給無線登入，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
+| `DEVICE_GROUP` | 設備用的 LDAP 群組，可省略或留空，留空時不安裝也不檢查外接設備授權。使用時須與 `devices.conf` 的 `GROUP` 一致。設備群組不授予登入、sudo 或系統 Docker 權限，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `EVERYONE_GROUP` | 所有 LDAP 帳號都有的群組(NAS 新帳號自動加入)。只在 Wi-Fi 群組的人也有它，所以類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `CLASS_<類別>_*` | 見下一節 |
 

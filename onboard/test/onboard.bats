@@ -10,12 +10,13 @@ setup() {
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
              onboard/session-key.sh onboard/reboot.sh onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
-             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/server-mode.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh; do
+             onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/server-mode.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh onboard/device-access.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
     done
     mkdir -p "$R/tools"
     cp /repo/tools/images-common.sh "$R/tools/"
+    mkdir -p "$R/devices"; cp /repo/devices/lab-device "$R/devices/"
     image=prom/node-exporter:v0.0.1
     amd_digest=$(printf 'sha256:%064d' 1)
     arm_digest=$(printf 'sha256:%064d' 2)
@@ -184,7 +185,7 @@ EOF
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
     grep -q '^步驟:.* noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
-    grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless ' <<< "$output"
+    grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes sessionkey folders engine rootless docker devices syslog ' <<< "$output"
 }
 
 @test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
@@ -600,6 +601,8 @@ stage_monitor() {
     [ "$(tar -xOf "$T/sent.tar" stage/node-exporter.meta)" = "$image amd64 $amd_id" ]
     calls | grep 'docker save -o ' | grep -Fq "node-exporter.tar $image"
     grep -Fxq 'tools/images-common.sh' "$T/tarlist"
+    grep -Fxq 'devices/lab-device' "$T/tarlist"
+    ! grep -q '^devices/.*\(conf\|csv\)' "$T/tarlist" || false
     grep -q 'stage/node-exporter.tar' "$T/tarlist"
     grep -q 'stage/gpu/nvidia-x86_64' "$T/tarlist"
     calls | grep 'onboard/onboard.sh here' | grep -q -- '--stage /tmp/onboard.rd/stage'
@@ -2215,4 +2218,52 @@ check_cleanup_session() {
     run one_remote --from timesync --until timesync --login installer --session-id waiting --renew-wait 5 --connect-ip 192.0.2.160
     [ "$status" -ne 0 ]
     [[ "$output" == *"ssh -t installer@192.0.2.160 sudo tail /var/log/onboard/waiting.log"* ]]
+}
+
+@test "onboard here:類別 ALLOW 含設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_ALLOW=/s/$/,example-group/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_ALLOW"*"設備群組"*"example-group"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:類別 SUDO 含大小寫不同的設備群組時停下" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    sed -i '/^CLASS_cluster_SUDO=/s/$/,EXAMPLE-GROUP/' "$T/onboard.conf"
+    run h --class cluster
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"CLASS_cluster_SUDO"*"設備群組"* ]]
+    [ -z "$(steps)" ]
+}
+
+@test "onboard here:把設定檔的設備群組交給 verify" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    run h --class cluster --from verify
+    [ "$status" -eq 0 ]
+    grep -Eq '^onboard/verify\.sh .*--device-group example-group( |$)' "$T/log/steps"
+}
+
+@test "onboard here:設定 DEVICE_GROUP 時在 docker 之後、syslog 之前安裝外接設備授權" {
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    for class in cluster jump; do
+        : > "$T/log/steps"
+        run h --class "$class" --from docker --until syslog
+        [ "$status" -eq 0 ]
+        [ "$(steps | tr '\n' ' ')" = "ldap/install-docker-access.sh onboard/device-access.sh syslog/install-syslog.sh " ]
+        grep -Eq '^onboard/device-access\.sh here --group example-group( |$)' "$T/log/steps"
+    done
+}
+
+@test "onboard here:沒設定 DEVICE_GROUP 或跳過 devices 時不安裝外接設備授權" {
+    run h --class cluster --from docker --until syslog
+    [ "$status" -eq 0 ]
+    [[ "$output" == *devices:不用做* ]]
+    ! steps | grep -q device-access || false
+    printf 'DEVICE_GROUP=example-group\n' >> "$T/onboard.conf"
+    run h --class cluster --skip monitor,devices
+    [ "$status" -eq 0 ]
+    ! steps | grep -q device-access || false
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--skip [^ ]*devices'
 }

@@ -10,6 +10,7 @@ setup() {
     mkdir -p "$R/onboard" "$R/ldap" "$R/desktop" "$R/syslog" "$R/monitor/client" "$R/tools"
     cp /repo/onboard/onboard.sh "$R/onboard/"
     cp /repo/tools/images-common.sh "$R/tools/"
+    mkdir -p "$R/devices"; cp /repo/devices/lab-device "$R/devices/"
     printf '#!/bin/bash\necho "hostname.sh $* uid=$(id -u)" >> %s/log/steps\n' "$T" > "$R/onboard/hostname.sh"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
     cat > "$T/onboard.conf" <<CONF
