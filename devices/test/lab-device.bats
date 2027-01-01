@@ -95,12 +95,44 @@ scenario() {
     scenario auto_kill
 }
 
-@test "udev 先獨立關權限再匯入介面號，五種子系統依條件命名" {
+@test "udev 先關權限再匯入介面號，IIO 固定名稱含介面號與節點編號" {
     scenario rules
+}
+
+@test "IIO 同步只授權設備群組，check 偵測權限異常，移除時還原且不動未登記設備" {
+    scenario iio
+}
+
+@test "設備說明列出 IIO 節點與固定名稱格式" {
+    local doc="$BATS_TEST_DIRNAME/../README.md"
+    grep -Fq '/dev/iio:device' "$doc"
+    grep -Eq 'lab-[^[:space:]]+-iio[^[:space:]]+-[^[:space:]]+' "$doc"
 }
 
 @test "安裝啟用服務與計時器，依序重載同步觸發，成員變動不重寫表和規則" {
     scenario installation
+}
+
+@test "只有標題列的空表可安裝並通過 check，重跑不改寫安裝檔案" {
+    cd "$BATS_TEST_DIRNAME"
+    python3 -B - rows <<'PY'
+import os
+from harness import call, epoch, lab, table
+
+call("install")
+assert lab.TABLE.read_bytes() == table.read_bytes()
+call("check")
+files = (lab.TABLE, lab.CONFIG, lab.RULES, lab.SERVICE, lab.TIMER)
+for path in files:
+    os.utime(path, (epoch, epoch))
+call("install")
+assert all(path.stat().st_mtime == epoch for path in files)
+call("check")
+PY
+}
+
+@test "移除最後一台設備後裝空表，撤權、中斷、還原節點並保留計時器" {
+    scenario empty_last
 }
 
 @test "安裝時只換群組，依新成員調整 ACL 且不移除設備" {

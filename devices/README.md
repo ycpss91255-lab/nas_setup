@@ -78,16 +78,17 @@ services:
       - /dev/bus/usb:/dev/bus/usb
 ```
 
-拔插後固定名稱不變，實際節點可能改變。設備重新出現在清單後，要在 Compose 專案目錄重啟容器。
+拔插後實際節點可能改變，IIO 固定名稱末尾的節點編號也可能改變。設備重新出現在清單後，請確認掛載路徑並在 Compose 專案目錄重建容器。只用 `restart` 不會套用修改過的路徑。
 
 ```bash
-docker compose restart
+docker compose up -d --force-recreate <服務名稱>
 ```
 
 ## 日常管理
 
-- 檢查表內所有主機時省略 `--host`。檢查會列出接線、節點、上次同步、應有 UID、權限差異和無權卻仍在使用的程序，也會核對規則，警告重複設備、實體不符或缺少 `LAB_DEVICE` 標記。
-- `check` 核對主機上的對應表、群組設定與實際狀態。設備群組從未同步成功時也會失敗，常見原因是群組名稱打錯。它不會比對管理電腦上的表或設定。手動改表後要對受影響的主機執行 `deploy`。
+- `check` 省略 `--host` 時會檢查 `HOSTS_LIST` 內的所有主機，包括未登錄設備的主機。即使有主機檢查失敗或無法連線，也會查完其餘主機，最後列出檢查總數與失敗主機。只要有一台失敗就回傳非零。
+- 檢查會列出接線、節點、上次同步、應有 UID、權限差異和無權卻仍在使用的程序，也會核對規則，警告重複設備、實體不符或缺少 `LAB_DEVICE` 標記。
+- `check` 核對主機上的對應表、群組設定與實際狀態。設備群組從未同步成功時也會失敗，常見原因是群組名稱打錯。對應表沒有設備的主機不查群組。它不會比對管理電腦上的程式版本、表或設定。手動改表後要對受影響的主機執行 `deploy`。
 
 ```bash
 ./deploy.sh check --conf ../private/devices.conf
@@ -111,11 +112,14 @@ docker compose restart
 ./deploy.sh deploy --conf ../private/devices.conf --host host-a
 ```
 
-- 移除設備可加上 `--kill`。派送時只對符合新表的設備觸發 udev `change`，最後對移除的設備觸發 `add`。若新表已生效但最後的 `add` 失敗，`install` 會印出警告並回傳 0，保留新表。移除該主機最後一列時會執行 `remove-all`，撤回 ACL、停用計時器、移除規則和狀態，等 udev 處理完成才刪除設定和對應表，並清理已空的設定和狀態目錄。失敗時可重跑。設備回到系統預設權限，可能仍可由其他帳號使用。主機端程式保留。
+- 移除設備可加上 `--kill`。派送時只對符合新表的設備觸發 udev `change`，最後對移除的設備觸發 `add`。若新表已生效但最後的 `add` 失敗，`install` 會印出警告並回傳 0，保留新表。移除最後一列時，`--kill` 仍會傳給 `install`。
 
 ```bash
 ./deploy.sh remove --conf ../private/devices.conf --host host-a --name cam
 ```
+
+- `add`、`remove` 和 `deploy` 都會派送程式、對應表和相同的設定，再執行 `install`。主機未登錄設備或剛移除最後一台設備時，對應表只有標題列，模組和同步計時器仍保持啟用。
+- 要移除整個模組，請在該主機以 root 執行 `lab-device remove-all`。此指令會撤回 ACL、停用計時器、移除規則和狀態，等 udev 處理完成才刪除設定和對應表，並清理已空的設定和狀態目錄。失敗時可重跑。設備回到系統預設權限，可能仍可由其他帳號使用。主機端程式保留。
 
 ## 對應表
 
@@ -132,7 +136,8 @@ docker compose restart
 - 完整範例見 [devices.csv.example](devices.csv.example) 和 [devices.conf.example](devices.conf.example)。同主機不能有可能指向同一設備的兩列。任何一列有誤都會拒絕整份表。
 - 有些便宜設備共用相同序號，單靠序號無法分辨。可留空序號，改用不同孔位，之後必須插回指定孔位。
 - 只採用 LDAP 群組清單中明列的成員。只把該群組設為主要群組的人可能不在清單內。UID 或 GID 小於一千不授權。
-- 支援 USB、TTY、Video4Linux、hidraw 和 media。固定名稱以 `/dev/lab-設備名-` 開頭，後接 `usb` 或類型與介面號，影像節點另加索引。除 USB 本身外，缺少介面號就不建立固定名稱。同一介面有多個 tty 的轉接器會共用一個固定名稱，因此不支援。區塊設備、輸入設備和音效設備（`block`、`input`、`sound`）維持系統預設。
+- 支援 USB、TTY、Video4Linux、hidraw、media 和 IIO。固定名稱以 `/dev/lab-設備名-` 開頭，後接 `usb` 或類型與介面號，影像節點另加索引。除 USB 本身外，缺少介面號就不建立固定名稱。同一介面有多個 tty 的轉接器會共用一個固定名稱，因此不支援。區塊設備、輸入設備和音效設備（`block`、`input`、`sound`）維持系統預設。
+- 深度相機的 IMU 使用 `/dev/iio:device*` 節點。固定名稱為 `/dev/lab-<名稱>-iio<介面>-<編號>`，介面為 USB 介面號，編號取自 `device` 後的數字。同步時只授權已登記設備的群組成員讀寫，`check` 會檢查節點權限，`remove` 移除登記後會恢復系統預設權限。未登記的設備與 `/sys` 下的檔案維持原樣。
 
 ## 同步與故障處理
 
