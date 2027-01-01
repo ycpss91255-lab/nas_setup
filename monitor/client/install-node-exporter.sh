@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1090,SC2034
 # 在目標機器用 docker 跑 node_exporter,讓 NAS 上的 Zabbix 來抓 CPU、記憶體、磁碟、網路、溫度。
 #
 # 只用 docker:不裝套件、不改系統設定、不留任何檔案。主機上只有一個容器
