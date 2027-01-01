@@ -705,9 +705,11 @@ follow_session() {
         [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
         ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do [ \"\$(systemctl show -p ActiveState --value onboard-${SESSION_ID})\" = active ] || { sleep 2; break; }; sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
         n="$(wc -l < "$WORK/follow")"
-        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null | head -n1)" || r=""
+        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null)" || r=""
+        r="${r%%$'\n'*}"
         if [[ "$r" =~ ^[0-9]+$ ]]; then FOLLOW_RC="$r"; return 0; fi
-        st="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        st="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        st="${st%%$'\n'*}"
         case "$st" in inactive|failed) die "${HOST} 上的 onboard-${SESSION_ID} 已經結束(${st}),但沒有留下結束碼;在主機主控台看 ${f}.log,修好後照上面的訊息用 --from 接著做" ;; esac
         t=0
     done
@@ -723,7 +725,8 @@ phase_cleanup() {
 phase_abort() {
     local st
     if [ "$ONE" -eq 1 ] && [ -n "${PHASE_DIR:-}" ]; then
-        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        st="${st%%$'\n'*}"
         case "$st" in
             inactive|failed) ;;
             *)
