@@ -668,6 +668,17 @@ echo "$WORK/logs/messages" > "$WORK/destination"
 run_command here -y
 check "恢復正常收件後可部署" 0 "$rc"
 
+rm -f "$WORK/running"
+echo old > "$WORK/delivery"
+run_command here -y
+check "停止的容器啟動後沒確認收件就失敗" "1 up send" "$rc $events"
+echo true > "$WORK/running"
+echo normal > "$WORK/delivery"
+run_command here -y
+check "啟動後中斷、還沒確認收件時，重跑仍會確認" "0 up send" "$rc $events"
+run_command here -y
+check "確認收件後重跑不再變更" "0 " "$rc $events"
+
 mkdir -p "$CASE_DIR/state"
 echo keep > "$CASE_DIR/state/offset"
 cp ../{compose.yaml,fluent-bit.yaml,docker-meta.lua} "$CASE_DIR/"
