@@ -121,6 +121,20 @@ bash monitor/zabbix/deploy.sh here --nas nas@192.0.2.2 --conf monitor/zabbix/dep
 bash monitor/zabbix/deploy.sh remove --nas nas@192.0.2.2 -y
 ```
 
+### 在現行服務旁邊測試
+
+先複製一份測試用的 `deploy.conf`，把 `ALERT_ENV_FILE` 指向獨立的 `alert.env`。**測試實例的 `SYSLOG_HOST` 要填確認收不到訊息的位址**（例如未使用的 `192.0.2.254`），避免觸發正式告警寄信。若沿用舊測試實例，請先確認 NAS 上保留的 `alert.env` 也已修改。
+
+每次都要一起指定 `--instance NAME --port N`。名稱限 1 到 20 個小寫英文字母、數字或連字號，開頭不可為連字號。埠號選 1024 到 65535 之間的空閒埠。以下範例在 NAS 上執行，網頁只綁定 `127.0.0.1:18081`。等主機有資料後再執行 `check`。
+
+```bash
+bash monitor/zabbix/deploy.sh here --conf ./test/deploy.conf --instance test-1 --port 18081
+bash monitor/zabbix/deploy.sh check --conf ./test/deploy.conf --instance test-1 --port 18081
+bash monitor/zabbix/deploy.sh remove --instance test-1 --port 18081 -y
+```
+
+每個服務最多使用 1 顆 CPU 和 1 GiB 記憶體。`remove` 只移除 `zabbix-test-1` 的容器和網路，保留 `/share/Container/monitor/zabbix-test-1` 的設定與密碼，以及 `/share/monitor-data/zabbix-test-1` 的資料與備份。
+
 ## 部署
 
 1. **資料夾**:在 NAS 建立(File Station 或 SSH):

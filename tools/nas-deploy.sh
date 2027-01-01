@@ -281,12 +281,12 @@ nas_restore() {
 }
 
 nas_instance_compose() {
-    awk -v suffix="-$2" -v base="$3" '
+    awk -v suffix="-$2" -v base="$3" -v cpus="${4:-0.5}" -v memory="${5:-128m}" '
         /^[^ ]/ {services=($1=="services:")}
         services && /^  [^ ]/ {
             print
-            print "    cpus: 0.5"
-            print "    mem_limit: 128m"
+            print "    cpus: " cpus
+            print "    mem_limit: " memory
             next
         }
         services && /^    (cpus|mem_limit):/ {next}
