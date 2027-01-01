@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 
 KEYS = {"hostgroup": "groupid", "usergroup": "usrgrpid", "usermacro": "hostmacroid"}
@@ -19,7 +20,8 @@ SELECT = {
     "action": {"selectFilter": "extend", "selectOperations": "extend", "selectRecoveryOperations": "extend"},
     "mediatype": {"selectMessageTemplates": "extend"},
     "item": {"selectPreprocessing": "extend"},
-    "trigger": {"expandExpression": True, "selectTags": ["tag", "value"], "selectDependencies": ["triggerid"]},
+    "trigger": {"selectFunctions": "extend", "selectItems": ["itemid", "hostid", "key_"],
+                "selectHosts": ["hostid", "host"], "selectTags": ["tag", "value"], "selectDependencies": ["triggerid"]},
 }
 
 
@@ -46,6 +48,14 @@ def fields(row, keys):
     return {k: row[k] for k in keys if k in row}
 
 
+def trigger_expression(row, expression):
+    hosts = {h["hostid"]: h["host"] for h in row["hosts"]}
+    items = {i["itemid"]: f"/{hosts[i['hostid']]}/{i['key_']}" for i in row["items"]}
+    functions = {f["functionid"]: f"{f['function']}({f['parameter'].replace('$', items[f['itemid']], 1)})"
+                 for f in row["functions"]}
+    return re.sub(r"\{(\d+)\}", lambda m: functions.get(m[1], m[0]), expression)
+
+
 def original(obj, row, params):
     if obj == "host":
         row["groups"] = row["hostgroups"]
@@ -58,10 +68,18 @@ def original(obj, row, params):
             row[field] = [fields(v, allowed) for v in row[field]]
     if obj == "dashboard":
         params = dict(params, name=None)
-    if obj == "action" and row["filter"]["evaltype"] != "3":
-        row["filter"].pop("formula", None)
+    if obj == "trigger":
+        for field in ("expression", "recovery_expression"):
+            if field in row:
+                row[field] = trigger_expression(row, row[field])
+    if obj == "action":
         for condition in row["filter"]["conditions"]:
-            condition.pop("formulaid", None)
+            if condition["conditiontype"] != "26":
+                condition.pop("value2", None)
+        if row["filter"]["evaltype"] != "3":
+            row["filter"].pop("formula", None)
+            for condition in row["filter"]["conditions"]:
+                condition.pop("formulaid", None)
     return clean(fields(row, params.keys() - {"bind_password", "templates_clear", "passwd"}))
 
 
