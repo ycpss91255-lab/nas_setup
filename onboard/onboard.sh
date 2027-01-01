@@ -488,9 +488,11 @@ share_log() {
 }
 
 one_session_prepare() {
-    local w v
+    local w v units
     command -v systemd-run >/dev/null 2>&1 || die "目標機器沒有 systemd-run,不能用 --one-session"
     case "$(unit_state)" in inactive|failed) ;; *) die "systemd 的 onboard-${SESSION_ID} 還在跑或查不到狀態,換一個 --session-id 或等它結束" ;; esac
+    units="$(systemctl list-units --no-legend --state=active,activating 'onboard-*.service' 2>/dev/null)" || units=""
+    [ -z "$units" ] || die "上一次上線還沒結束，請等它做完再執行"
     [ -z "$RENEW_TO" ] || renew_check
     w="$(mktemp -d /run/onboard-work.XXXXXX)"; chmod 700 "$w"; WORK="$w"
     if [ -n "$BIND_FILE" ]; then
@@ -610,6 +612,12 @@ here_main() {
         i=$((i+1))
         if [ "$FG" -eq 1 ] && [ "$(step_index "$s")" -gt "$(step_index admin)" ]; then one_session_launch; fi
         if [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -le "$(step_index admin)" ]; then continue; fi
+        if [[ $IN_UNIT == 1 && $ROOT =~ ^/tmp/onboard\.[A-Za-z0-9]+$ && -f $ROOT/stop ]]; then
+            if [[ ! $SESSION_USER ]] || (( $(step_index "$s") <= $(step_index uid) || $(step_index "$s") > $(step_index sessionkey) )); then
+                echo "收到停止要求，從 $s 接著做（--from $s）"
+                exit 6
+            fi
+        fi
         if [ -n "$RENEW_TO" ] && [ "$IN_UNIT" -eq 1 ] && [ "$(step_index "$s")" -ge "$(step_index folders)" ]; then renew_now; fi
         if [ "$STOP_NO_DOCKER" -eq 1 ] && [ "$s" = "$DOCKER_STEP" ] && ! command -v docker >/dev/null 2>&1; then
             echo "錯誤:這台還沒有 docker,${s} 需要它。裝好 docker 後從 ${s} 接著做(--from ${s})" >&2
@@ -727,6 +735,14 @@ stage_files() (
         pinned="$image@${LOCK_DIGESTS[0]}"
         command -v docker >/dev/null 2>&1 || die "這台電腦沒有 docker,無法準備 ${image}(或加 --skip monitor)"
         log "在這台電腦準備 ${image}(${platform})"
+        local path="${XDG_RUNTIME_DIR:-/tmp}/nas_setup-images-$UID.lock" fd
+        if [[ ! -e $path && ! -L $path ]]; then
+            (umask 077; set -C; : > "$path") 2>/dev/null || true
+        fi
+        [[ -f $path && -O $path && ! -L $path ]] || die "映像檔鎖不是自己的一般檔案"
+        exec {fd}< "$path" || die "無法開啟映像檔鎖"
+        [[ -O /proc/$BASHPID/fd/$fd && -f $path && ! -L $path && $path -ef /proc/$BASHPID/fd/$fd ]] || die "映像檔鎖已被替換"
+        flock "$fd" || die "無法取得映像檔鎖"
         prev="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
         docker pull --platform "$platform" "$pinned" >/dev/null || die "docker pull ${pinned} 失敗"
         docker tag "$pinned" "$image" || die "docker tag ${pinned} 失敗"
@@ -736,6 +752,7 @@ stage_files() (
             log "把這台電腦的 ${image} 改回原本的映像檔"
             docker tag "$prev" "$image" || echo "警告:${image} 沒有改回原本的映像檔(${prev})" >&2
         fi
+        exec {fd}<&-
         [ "$saved" -eq 1 ] || die "docker save ${image} 失敗"
         got="$(tar_image_id "$dir/node-exporter.tar")" || die "無法讀取 ${image} 的 Image ID"
         [ "$got" = "${LOCK_IDS[0]}" ] || die "${image} 的 Image ID 不符，期望 ${LOCK_IDS[0]}，實際 ${got}"
@@ -868,9 +885,9 @@ SH
         ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
     fi
     if [ "$ONE" -eq 1 ] && [ "$rc" -ge 128 ]; then
-        PHASE_DIR=""
         ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
         follow_session
+        PHASE_DIR=""
         rc="$FOLLOW_RC"
     else
         FOLLOW_RC="$rc"
@@ -986,6 +1003,13 @@ phase_abort() {
         case "$st" in
             inactive|failed) ;;
             *)
+                if [[ $st == active || $st == activating ]]; then
+                    if ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "touch $PHASE_DIR/stop" </dev/null >/dev/null 2>&1; then
+                        log "已請 $HOST 做完目前步驟就停"
+                    else
+                        echo "警告：無法通知 $HOST 停止，請先確認服務狀態" >&2
+                    fi
+                fi
                 ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -f $PHASE_DIR/bind" </dev/null >/dev/null 2>&1 || true
                 ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
                 PHASE_DIR="" ;;
@@ -1010,7 +1034,9 @@ phase_end() {
     PHASE_DIR=""
     ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
     [ -n "$exec_start" ] || die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+    PHASE_DIR="$rd"
     follow_session
+    PHASE_DIR=""
 }
 
 boot_id() {
@@ -1171,6 +1197,7 @@ info_main() {
     echo "steps ${STEPS[*]}"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
+    [ -z "${C[SSH_IDENTITY]:-}" ] || echo "identity ${C[SSH_IDENTITY]}"
     if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
         echo "admin-pw-nas ${C[ADMIN_PW_NAS]}"
         echo "nas-ssh ${C[NAS_SSH]}"
