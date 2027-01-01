@@ -312,7 +312,7 @@ abort_main() {
     ru abort
     remove_unit
     put result aborted
-    systemctl reset-failed "$UNIT" onboard-release-upgrade.service || :
+    systemctl reset-failed "$UNIT" onboard-release-upgrade.service 2>/dev/null || :
 }
 
 record_time() {
