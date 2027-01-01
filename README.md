@@ -71,6 +71,7 @@ NAS 上的功能一律優先用 NAS 官方內建的功能(含 QNAP 自己的 App
 | 外部連線(myQNAPcloud Link) | NAS 內建(QNAP 的 App) | App Center → myQNAPcloud Link | | [`security/`](security/) |
 | 登入保護、密碼原則 | NAS 內建 | 控制台 → 系統 → 安全設定 | | [`security/`](security/) |
 | 病毒防護、安全中心 | NAS 內建(QNAP 的 App) | App Center → ClamAV、Security Center;控制台 → 病毒防護 | | [`security/`](security/) |
+| 照片、影片縮圖與播放 | NAS 內建(QNAP 的 App)、CAYIN 的 App | App Center → Multimedia Console、CAYIN Media Viewer | File Station 用 Multimedia Console 的工具產生縮圖;CAYIN Media Viewer 相依 Multimedia Console，提供額外格式的解碼。兩個都保留 | |
 | DHCP | NAS 內建(使用中) | 網路與虛擬交換器 → DHCP 伺服器 | | [`dhcp/`](dhcp/README.md) |
 | 機器名稱解析(DNS) | 自建容器(使用中) | Container Station 應用程式 `dns` | 內建唯一能新增紀錄的 DNS 附在網域控制站裡，和 LDAP 伺服器不能同時開(見 #77) | [`dns/`](dns/) |
 | Wi-Fi 帳號登入(RADIUS) | 自建容器 | Container Station 應用程式 `wifi-radius` | 內建 RADIUS 伺服器只認 NAS 本機帳號和它自己的 RADIUS 帳號，不認 LDAP 帳號(實測拒絕，網頁上也沒有 LDAP 選項) | [`radius/`](radius/) |
