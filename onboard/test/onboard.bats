@@ -80,6 +80,24 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [[ "$output" == *"$T/custom.conf"* && "$output" != *系統正在自動更新* ]]
 }
 
+@test "onboard here:步驟和 env 都用 PATH 開頭的 apt-get 包裝腳本，不重複加入" {
+    local bin="$R/onboard/apt-bin"
+    mkdir -p "$bin"
+    stub apt-get 'echo "$DEBIAN_FRONTEND $*"'
+    mv "$T/bin/apt-get" "$bin/"
+    stub apt-get 'exit 1'
+    cat >> "$R/onboard/hostname.sh" <<'EOF'
+bin="$ONBOARD_ROOT/onboard/apt-bin"
+[[ "$(command -v apt-get)" == "$bin/apt-get" ]] || exit 1
+[[ "$PATH" == "$bin:"* && "$PATH" != "$bin:$bin:"* ]] || exit 1
+[[ "$(env DEBIAN_FRONTEND=noninteractive apt-get update)" == "noninteractive update" ]]
+EOF
+    run h --class cluster --until hostname
+    [ "$status" -eq 0 ]
+    PATH="$bin:$PATH" run h --class cluster --until hostname
+    [ "$status" -eq 0 ]
+}
+
 @test "onboard here:dry-run 和只做 verify 都不檢查更新" {
     echo 'test -z "${APT_CONFIG+x}"' >> "$R/onboard/verify.sh"
     run h --class cluster --dry-run

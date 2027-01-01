@@ -203,7 +203,7 @@ setup_netplan() {
     run s here
     [ "$status" -eq 0 ]
     [ "$(calls | grep '^apt-get ')" = "apt-get$options -s -y purge --autoremove $packages
-apt-get -o DPkg::Lock::Timeout=120$options purge -y --autoremove $packages" ]
+apt-get -o DPkg::Lock::Timeout=900$options purge -y --autoremove $packages" ]
     for regex in '^nvidia-l4t-.*$' '^openssh-server$' '^netplan[.]io$' '^linux-modules-nvidia-.*$'; do
         [ "$(calls | grep '^apt-get ' | grep -Fc -- " -o APT::NeverAutoRemove::=$regex ")" -eq 2 ]
     done
@@ -376,7 +376,7 @@ reject_plan() {
     run s remove
     [ "$status" -eq 0 ]
     [ ! -e "$KEEP_FILE" ]
-    [ "$(calls | grep -v '^apt-cache policy ' | sed 's/ -o DPkg::Lock::Timeout=120//')" = 'apt-get update
+    [ "$(calls | grep -v '^apt-cache policy ' | sed 's/ -o DPkg::Lock::Timeout=900//')" = 'apt-get update
 apt-get install -y ubuntu-desktop-minimal gdm3
 systemctl set-default graphical.target' ]
 }

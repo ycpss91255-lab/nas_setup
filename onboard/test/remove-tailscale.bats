@@ -39,7 +39,7 @@ installed() {
     ls /etc/apt/sources.list.d/tailscale.list.bak-* >/dev/null
     [ ! -e /var/lib/tailscale ]
     ! ls -d /var/lib/tailscale.bak-* 2>/dev/null || false
-    calls | grep -q 'DPkg::Lock::Timeout=120'
+    calls | grep -q 'DPkg::Lock::Timeout=900'
     calls | grep -q 'apt-get .*purge -y tailscale' 
 }
 
