@@ -53,7 +53,7 @@ bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-rea
    - NAS 管理員自己的家目錄：拿掉群組 `everyone` 那一條。
 8. **`lab-share`、`public-share`**:建立這兩個共用資料夾，放在 HDD 鏡像的儲存池，開快照;`lab-share` 只給伺服器層、隱藏,`public-share` 給所有 LDAP 使用者(見 [README 三層資料夾](README.md#三層資料夾))。
    - 通訊協定權限:administrators 讀寫、所有帳號的主要群組讀寫、guest 禁止。
-   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone。它在畫面上方清單看不到，但權限是完整讀寫。
+   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(畫面上方清單看不到它)。
 9. **隱藏快照資料夾**:儲存與快照總管 → 快照 → 全域設定，關閉「各共用資料夾中的快照資料夾」。
 10. **備份**(排程見[附錄](#備份)):
     - LDAP 伺服器 → 備份/還原
@@ -195,7 +195,7 @@ bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --home-ssh <NAS 的 ssh 
    - 帳號已經存在時不重建，只補群組;可以重跑。
 2. **告訴使用者**:
    - 用 LDAP 帳號和密碼 SSH 登入任何節點。
-   - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 時，離線快取仍認舊密碼。節點上的 `passwd` 不能改。
+   - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 的節點，連回後才會更新。節點上的 `passwd` 不能改。
    - 第一次登入 NAS 網頁會先出現 QNAP 使用條款，同意後才能進入。
    - SSH 公鑰每人自己放到各節點的 `~/.ssh/authorized_keys`。
 
@@ -221,10 +221,8 @@ bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> del --user <帳號>
 ```
 
    - 先把帳號和它所在的群組匯出成 ldif(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊),再移出所有群組、刪除帳號。帳號不存在就跳過。
-   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。還會留下:
-     - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰也是 30 天，但從他上次在那台連得到 NAS 時用密碼或公鑰登入起算。見 [離線登入期限](README.md#離線登入期限)。
-     - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
-     - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
+   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。
+   - 第 4 步一定要對**每一台**節點做，才算撤銷完成;當時關機或連不上的先記下來，恢復後馬上補做。
 2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
 3. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
@@ -237,7 +235,6 @@ bash cleanup-ldap-user.sh --user <帳號> --nas <NAS_IP> --domain <LDAP_DOMAIN> 
 
    - 帳號在 NAS 上還沒刪的話，腳本會停止。
    - 「沒有找到 <帳號> 留下的東西」= 他沒登入過那台，或已經清過。
-   - 用過 rootless docker 的節點，`/etc/subuid`、`/etc/subgid` 裡那個 uid 的一行與 `/var/lib/rootless-docker/<uid>` 目前要手動刪(`del` 結束時會印出 uid)。
 
 ---
 
@@ -257,7 +254,7 @@ bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
 
 不再使用這台的話，再到其他地方拿掉它:
 
-- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 拿掉這台的 IP。IP 之後給別的機器用時，不拿掉就等於放行那台。
+- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 一定要拿掉這台的 IP。
 - **監控**:從 `nodes.yml` 刪掉這台，再到 Zabbix 網頁刪除主機(見 [monitor/README.md「加減機器」](../monitor/README.md#加減機器))。
 - **DHCP 保留**:刪掉這台的保留 IP(見 [dhcp/README.md](../dhcp/README.md))。
 - **DNS 紀錄**:有替這台建名稱的話一併刪掉。
@@ -280,7 +277,7 @@ bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
 
 `onboard.sh` 的 `uid` 步驟已經做過，之後新增的本機帳號也會自動從 5000 起。新增帳號時自己指定了 1000–4999 的編號，才需要單獨跑。
 
-原因:NFS 只看編號。NAS 本機帳號從 uid 1000 起、群組 100 是 everyone,和 Ubuntu 本機帳號重疊，不改就會被 NAS 當成別人。
+原因:NFS 只看編號。NAS 本機帳號從 uid 1000 起、群組 100 是 everyone,和 Ubuntu 本機帳號重疊，所以兩邊不能用同一個編號。
 
 在你的電腦執行:
 
@@ -302,7 +299,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 | 東西 | 在哪裡 | 說明 |
 |---|---|---|
 | 帳號、群組 | NAS「LDAP 伺服器」 | 所有節點共用同一套帳號 |
-| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，但擋不住節點的 root 和能用 docker 的人(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
+| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，不要放敏感資料(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
 | `~/nas-lab-share` | NAS `lab-share` | 伺服器使用者共用 |
 | `~/nas-public-share` | NAS `public-share` | 所有 LDAP 帳號共用 |
 | 節點上的設定 | sssd、`/etc/fstab`、PAM | 由腳本安裝，NFS 4.1 自動掛載到 `/mnt/nas/` |
@@ -414,9 +411,14 @@ bash ldap/sssd-reconnect.sh --user <LDAP 帳號> --inventory <主機清單>
 ldapwhoami -x -H ldaps://<NAS> -D '<Root DN>' -W
 ```
 
-**從每週備份還原 LDAP 資料庫(未演練)**
+**從每週備份還原 LDAP 資料庫**
 
 只在帳號資料真的壞掉或被清掉時才做。備份檔是 `LDAP_Backup.exp`(位置見[備份](#備份))。
+
+- 備份內容已在電腦的容器裡匯入驗證過，每季演練見 [backup/README](../backup/README.md#每季還原演練)。下面在 NAS 網頁上還原的步驟還沒有實際做過。
+- 備份只能還原到同樣是 64 位元的系統。CPU 平台或 OpenLDAP 版本不同時可能無法匯入([QNAP 說明](https://www.qnap.com/en-in/how-to/faq/article/what-are-the-compatibility-requirements-for-ldap-backuprestore))。
+- 備份檔是舊格式的資料庫檔，最近的異動可能只在交易紀錄裡。不用 NAS 還原、自己匯入時，一定要先重放紀錄，不然會少資料;`backup/drill/import-ldap.sh` 已經處理。
+
 1. **先把要用的備份檔複製到別的資料夾**(File Station 或 SSH),確認複製成功。QTS 的 LDAP 備份檔名固定,備份到原本的資料夾會覆寫掉它。
 2. 在「LDAP 伺服器 → 備份/還原」把**現在的資料庫**備份到**另一個資料夾**,萬一還原後更糟可以回來。
 3. 同一頁的「還原」選第 1 步複製出來的 `LDAP_Backup.exp`,執行還原。
