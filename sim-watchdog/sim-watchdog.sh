@@ -315,7 +315,7 @@ if invalid:
 
 check_sms() {
     local messages key line marker found seen=$STATE_DIR/sms-sent complete=0
-    local -a keys=()
+    local expected count
     (( SMS_INTERVAL > 0 )) || return 0
     [[ -n $login_rejected_hash || -n $login_fail_at || -z $sms_checked_at ]] || (( now - sms_checked_at >= SMS_INTERVAL )) || return 0
     sms_checked_at=$now
@@ -338,11 +338,15 @@ check_sms() {
     api 20 "UserLogout?sessionkey=$session" -X POST >/dev/null || :
     if [[ ! -f $seen ]] || ! IFS= read -r marker < "$seen" || [[ $marker != baseline ]]; then
         (( complete )) || return 0
-        while IFS=$'\t' read -r key line; do
-            [[ -z $key ]] || keys+=("$key")
-        done <<< "$messages"
-        if printf '%s\n' baseline ${keys[@]+"${keys[@]}"} > "$seen.new" && mv "$seen.new" "$seen"; then
-            say notice "${#keys[@]} existing SIM router SMS marked as seen"
+        if printf '%s\n' baseline "$messages" | awk -F '\t' 'NF {print $1}' > "$seen.new" &&
+            expected=$(printf '%s\n' "$messages" | awk 'length($0) {n++} END {print n+0}') &&
+            count=$(awk '
+                NR == 1 {if ($0 != "baseline") exit 1; next}
+                length($0) != 64 || /[^0-9a-f]/ {exit 1}
+                END {print NR-1}
+            ' "$seen.new") &&
+            [[ $count == "$expected" ]] && mv "$seen.new" "$seen"; then
+            say notice "$count existing SIM router SMS marked as seen"
         else
             rm -f "$seen.new"
         fi
