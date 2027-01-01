@@ -369,9 +369,8 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ## 限制
 
-- **只在 Zabbix 的網頁和 API 隔離**。各節點的 node-exporter `:9100` 沒有登入保護，在區網直接抓還是看得到(見 monitor/README.md 的[安全](../README.md#安全9100-沒有登入保護))。
-- 一般使用者用 `user.get` 看得到「跟自己在同一個 user group」的其他帳號名稱(網頁沒有這個畫面;API 對 `Read-only user` 關閉)。
-- 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
+- Zabbix 的網頁和 API 依 host group 隔離。各節點的 node-exporter 只給內網使用，見 monitor/README.md 的[安全](../README.md#安全9100-只給內網使用)。
+- 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效。
 - LDAP 連不上時，只有內建 Admin 能登入。
 - LDAP 憑證:`ldap.conf` 用 `ldap-ca.pem` 驗證(`TLS_REQCERT demand`)。NAS 憑證到期、換了不是這張 CA 簽的憑證，或 `LDAP_HOST` 不在憑證名稱裡，LDAP 帳號都登不進去，只剩內建 Admin。
   - 沿用同一張 CA 只換發 NAS 伺服器憑證時,Zabbix 不用改。換新 CA 時要更新 `Container/monitor/zabbix/ldap-ca.pem` 並強制重建 `zabbix-web`。已啟用憑證告警時也要重建 `zabbix-agent` 並用新容器重跑 `zabbix-alert` 的 `cert` 更新 CA 到期時間，見[換發與到期](../../ldap/README.md#換發與到期)。
