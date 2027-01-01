@@ -104,7 +104,7 @@ parse() {
 
 load_multi() {
     ! declare -F mh_run >/dev/null || return 0
-    MH_NAME=access-sync
+    export MH_NAME=access-sync
     . "$DIR/multi.sh"
 }
 

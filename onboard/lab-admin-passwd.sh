@@ -330,7 +330,7 @@ worker() {
 
 many_hosts() {
     local h rc=0 reason opts=(--jobs "$JOBS" --first-alone) rest=() again=(--user "$USER_NAME" --jobs "$JOBS")
-    MH_NAME=lab-admin-passwd
+    export MH_NAME=lab-admin-passwd
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
     if [ "$DRY" -eq 1 ]; then again+=(--dry-run); else opts+=(--disruptive); fi
     mh_run "${opts[@]}" -- worker "${HOSTS[@]}" || rc=$?

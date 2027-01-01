@@ -298,7 +298,7 @@ pass_prompt() {
 
 load_multi() {
     ! declare -F mh_run >/dev/null || return 0
-    MH_NAME=fleet
+    export MH_NAME=fleet
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
 }
 

@@ -110,7 +110,7 @@ collect_host() {
 
 collect_many() {
     local host password rc=0
-    MH_NAME=ssh-guide
+    export MH_NAME=ssh-guide
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
     for host in "${names[@]}"; do mh_add "$host" "${targets[$host]}" || exit 1; done
     if [[ -n $PASSWORD_FILE ]]; then

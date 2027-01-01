@@ -52,7 +52,7 @@ pick_hosts() {
         HOST="${HOST_ARGS[0]}"
         return 0
     fi
-    MH_NAME=admin-password
+    export MH_NAME=admin-password
     . "$(dirname -- "${BASH_SOURCE[0]}")/multi.sh"
     add_hosts "${HOST_ARGS[@]}" || exit 1
     HOST="${MH_TARGET[${MH_HOSTS[0]}]}"

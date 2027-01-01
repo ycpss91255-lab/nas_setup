@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 source "$(dirname -- "${BASH_SOURCE[0]}")/../multi-host/multi-host.sh"
-declare -gA SPEC
+declare -gA SPEC MH_TARGET
 
 add_hosts() {
     local item
