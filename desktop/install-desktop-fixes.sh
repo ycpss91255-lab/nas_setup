@@ -388,6 +388,10 @@ install_here() {
     [ -z "$r" ] || die "$(hostname) 不是適用的桌面機:$r。這支腳本只給有桌面(gdm3)的 Ubuntu 機器用,沒有修改任何東西"
     install -d -m 700 "$STATE"
     for it in "${ITEMS[@]}"; do
+        if [ "$it" = malcontent ] && [ "$reload_user" -eq 1 ]; then
+            log "透過 system manager 重新載入執行中的 user manager"
+            systemctl reload 'user@*.service' || warn "重新載入 user manager 失敗，請手動執行 sudo systemctl reload 'user@*.service'"
+        fi
         if item_na "$it" >/dev/null; then continue; fi
         if item_done "$it"; then continue; fi
         log "套用 $it:$(item_title "$it")"
@@ -398,9 +402,6 @@ install_here() {
     done
     rmdir "$STATE" 2>/dev/null || true
     if [ "$n" -eq 0 ]; then log "$(hostname):全部適用的項目都已套用,不用改"
-    elif [ "$reload_user" -eq 1 ]; then
-        log "$(hostname):套用 $n 項，透過 system manager 重新載入執行中的 user manager"
-        systemctl reload 'user@*.service' || warn "重新載入 user manager 失敗，使用者服務的設定可能要等下次登入才生效"
     else
         log "$(hostname):套用 $n 項"
     fi

@@ -183,6 +183,6 @@ sudo bash desktop/remove-desktop-fixes.sh here                     # 在目標�
   - rev 391 的主程序直接是 user-session-helper,結束碼是 2,drop-in 有效。
   - snap 會自動更新到新版，所以 drop-in 維持只有 `2`,不加 143。
   - `check` 會列出 snapd-desktop-integration 的 revision。舊版機器可以等自動更新，或手動 `sudo snap refresh snapd-desktop-integration`。
-- 安裝時若重新載入失敗，腳本只會顯示警告，設定可能要等下次登入才生效。移除時不重新載入 user manager，使用者服務的設定要等下次登入、啟動新的 user manager 時才恢復原狀。
+- 安裝時若重新載入失敗，腳本只會顯示警告。移除時不重新載入。兩種情況下，設定要等新的 user manager 啟動才生效。啟用 linger 的使用者登出再登入也不會啟動新的 user manager，請手動執行 `sudo systemctl reload 'user@*.service'`。
 - `greeter` 只在 gdm3 50 實測。gdm3 50 以前的 greeter 是否也是動態帳號未驗證，判為不適用。
 - `fusermount`:機器沒有啟用 AppArmor 時只放檔案，不重新載入(會顯示警告)。
