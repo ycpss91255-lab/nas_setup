@@ -248,8 +248,8 @@ remote_main() {
     for i in "${fine[@]}"; do echo "  不用移除  $i(沒有安裝過)"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
     if [ ${#ok[@]} -eq 0 ]; then
-        [ ${#bad[@]} -eq 0 ] && { log "都不需要移除"; exit 0; }
         if [ "$check" = batch_result ]; then B_STATUS=0; batch_finish "${args[@]}" || true; fi
+        [ ${#bad[@]} -eq 0 ] && { log "都不需要移除"; exit 0; }
         die "沒有可以移除的機器,沒有修改任何東西"
     fi
 
