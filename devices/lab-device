@@ -9,6 +9,7 @@ import json
 import os
 import pwd
 import re
+import select
 import shutil
 import signal
 import stat
@@ -37,6 +38,7 @@ Device = namedtuple("Device", "host name vendor product serial port group")
 Node = namedtuple("Node", "name path number devpath")
 ERRORS = (OSError, ValueError, subprocess.SubprocessError, csv.Error, struct.error)
 XATTR = "system.posix_acl_access"
+logger_failed = False
 
 
 def run(*args, timeout=20, pass_fds=()):
@@ -46,10 +48,14 @@ def run(*args, timeout=20, pass_fds=()):
 
 
 def log(message):
-    try:
-        run("logger", "-t", "lab-device", "-p", "authpriv.notice", "--", message)
-    except ERRORS:
-        print(message, file=sys.stderr)
+    global logger_failed
+    if not logger_failed:
+        try:
+            run("logger", "-t", "lab-device", "-p", "authpriv.notice", "--", message, timeout=5)
+            return
+        except ERRORS:
+            logger_failed = True
+    print(message, file=sys.stderr)
 
 
 def valid_device(fields):
@@ -510,17 +516,35 @@ def interrupt(targets, active, state, ranges):
         for pid, names in targets.items():
             with suppress(OSError):
                 fd = os.pidfd_open(pid)
-                pending[pid] = fd
-                if names.intersection(violations(PROC / str(pid), active, state, ranges)):
+                try:
+                    if not names.intersection(violations(PROC / str(pid), active, state, ranges)):
+                        continue
                     signal.pidfd_send_signal(fd, signal.SIGTERM)
-                else:
-                    os.close(pending.pop(pid))
+                    pending[pid] = fd
+                finally:
+                    if pid not in pending:
+                        os.close(fd)
         if pending:
             time.sleep(5)
+            poller = select.poll()
+            waiting = 0
             for pid, fd in pending.items():
                 with suppress(OSError):
                     if targets[pid].intersection(violations(PROC / str(pid), active, state, ranges)):
                         signal.pidfd_send_signal(fd, signal.SIGKILL)
+                        poller.register(fd, select.POLLIN)
+                        waiting += 1
+            deadline = time.monotonic() + 5
+            while waiting:
+                timeout = int((deadline - time.monotonic()) * 1000)
+                if timeout <= 0:
+                    break
+                events = poller.poll(timeout)
+                if not events:
+                    break
+                for fd, _ in events:
+                    poller.unregister(fd)
+                    waiting -= 1
     finally:
         for fd in pending.values():
             os.close(fd)
@@ -694,25 +718,26 @@ def install(rows, config, table_data, config_data, kill):
         run("udevadm", "control", "--reload")
         sync(rows, config, False, previous, {d.name for d in removed})
         managed = trigger(rows)
-        if removed:
-            trigger(removed, "add", exclude=managed)
     except Exception:
         for sig in handlers:
             signal.signal(sig, signal.SIG_IGN)
         with suppress(ERRORS):
             with lock(STATE_LOCK):
-                save({})
+                try:
+                    save({})
+                except ERRORS:
+                    STATE.unlink(missing_ok=True)
         with suppress(ERRORS):
             reconcile(nodes(), {})
+        if backup[TIMER] is None:
+            with suppress(ERRORS):
+                run("systemctl", "disable", "--now", TIMER.name)
         for path, data in backup.items():
             with suppress(ERRORS):
                 if data is None:
                     path.unlink(missing_ok=True)
                 elif data != files[path]:
                     write(path, data)
-        if backup[TIMER] is None:
-            with suppress(ERRORS):
-                run("systemctl", "disable", "--now", TIMER.name)
         with suppress(ERRORS):
             run("systemctl", "daemon-reload")
         with suppress(ERRORS):
@@ -725,6 +750,11 @@ def install(rows, config, table_data, config_data, kill):
     finally:
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
+    if removed:
+        try:
+            trigger(removed, "add", exclude=managed)
+        except ERRORS as exc:
+            print(f"警告：已移除設備的 udev add 失敗：{exc}", file=sys.stderr)
 
 
 def remove_all(rows, config, kill):
@@ -740,11 +770,12 @@ def remove_all(rows, config, kill):
     trigger(rows, "add")
     CONFIG.unlink(missing_ok=True)
     TABLE.unlink(missing_ok=True)
-    try:
-        TABLE.parent.rmdir()
-    except OSError as exc:
-        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY):
-            raise
+    for directory in (TABLE.parent, STATE.parent):
+        try:
+            directory.rmdir()
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+                raise
 
 
 def check(rows):

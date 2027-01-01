@@ -57,7 +57,7 @@ while IFS= read -r line || [[ $line ]]; do
     esac
 done < "$conf"
 [[ -f $table && -f $hosts_list ]] || fail '找不到對應表或主機清單'
-if [[ $action == add || $action == remove ]]; then
+if [[ $action == add || $action == remove || $action == deploy ]]; then
     exec {table_lock}>> "$table.lock"
     limited flock -x "$table_lock"
 fi
@@ -137,7 +137,7 @@ else
 fi
 
 privileged() {
-    printf '%s\n' "$secret" | timeout -k 5s 610s ssh "$target" "sudo -S -p '' timeout -k 5s 600s $1"
+    printf '%s\n' "$secret" | timeout -k 5s 740s ssh "$target" "sudo -S -p '' timeout -k 120s 600s $1"
 }
 
 binary=/usr/local/bin/lab-device
