@@ -220,6 +220,7 @@ here() {
     fi
     for name in "${SNAPS[@]}"; do snap remove "$name"; done
     systemctl set-default multi-user.target
+    [ "$TARGET" != multi-user.target ] || return 0
     mkdir -p "$ROOT/run"
     touch "$ROOT/run/reboot-required"
     grep -qxF server-mode "$ROOT/run/reboot-required.pkgs" 2>/dev/null || echo server-mode >> "$ROOT/run/reboot-required.pkgs"
