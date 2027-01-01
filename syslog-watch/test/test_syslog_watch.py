@@ -134,7 +134,7 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.send.call_count, 2)
 
     def test_limit(self):
-        os.environ["SILENCE_MINUTES"] = "1"
+        self.watch.minutes = 1
         self.nodes(*"abcdefg")
         self.poll(0)
         self.poll(60)
@@ -197,6 +197,12 @@ class WatchTest(unittest.TestCase):
         self.nodes("a")
         w.LOG.unlink()
         with self.assertRaises(OSError):
+            w.check()
+
+    def test_check_requires_a_reachable_node(self):
+        self.poll(0)
+        self.connect.side_effect = OSError
+        with self.assertRaises(ValueError):
             w.check()
 
     def test_interval(self):
