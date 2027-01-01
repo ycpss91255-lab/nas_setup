@@ -247,11 +247,13 @@ bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號>
 bash ../onboard/remove-host.sh <名稱> --user <自己的管理帳號> --apply
 ```
 
-預檢以 `add-host.sh remove --dry-run` 的 `IP:` 為準。其他來源與它不符、`NAS_SSH` 含 `@`，或 NFS 網段仍允許該 IP 時會停止。在線預覽與執行都會檢查其他登入者、工作階段、使用者程序與 rootless 容器。執行時另查本機管理帳號及系統容器。
+預檢以 `add-host.sh remove --dry-run` 的 `IP:` 為準。`getent`、狀態檔和 `--ip` 有值時必須一致。若沒有 `IP:`，還會查 NAS 的 `DNS_HOSTS` 與 `DHCPD_CONF`，確認 IP 沒有配給其他名稱或仍被 DHCP 保留。若狀態檔的 IP 不符，先確認舊紀錄已不適用，再刪除提示中的檔案。`NAS_SSH` 含 `@`、NFS 網段仍允許該 IP，或任一資料夾的允許名單只剩這台時，預檢都會停止。
+
+SSH 沿用名稱對應的金鑰設定，固定連到核對過的 IP。在線預檢放行登入畫面和 linger 留下的使用者管理程序與 Docker 服務。其他使用者的工作階段、背景工作與執行中的工作容器會擋下移除。root 的非 moby shim，以及 Docker socket 消失後仍在執行的 moby shim 也會擋。移除前另查本機管理帳號與系統 Docker 容器，只允許兩個監控 exporter。若處理 ACL 後 Docker socket 權限不符 `root:docker 660`，`install-docker-access.sh` 會停止。
 
 腳本先移除節點設定，其中 LDAP CA 先於 SSSD 移除，避免更動還原的 `sssd.conf`。人用的本機帳號（含管理與備援帳號）都保留。GPU exporter 會刪除自己建立的 `nas-gpu-exporter` 系統帳號，桌面修正會刪除補建的 malcontent 系統帳號。接著移除 **Zabbix 主機及其歷史資料**、`nodes.yml` 紀錄、NAS 的 NFS 單一 IP 規則、DHCP 保留、DNS、SSH 設定和主機清單。
 
-請自行確認主機已關機或拆走才加 `--offline`。只探測 22 埠無法證明主機已關機。上次已完成主機端時顯示「完成（上次已處理）」，否則列為「沒有清到」並保留狀態檔供補清。全部完成會刪除狀態檔。
+上次已完成主機端時，續跑仍會登入做唯讀預檢，略過主機端移除模組與 sudo 密碼。請自行確認主機已關機或拆走才加 `--offline`。只探測 22 埠無法證明主機已關機。離線時若上次已完成主機端，會顯示「完成（上次已處理）」，否則列為「沒有清到」並保留狀態檔供補清。全部完成會刪除狀態檔。
 
 `--guide-dir` 的 `hosts.list` 不可與 `add-host.conf` 的 `HOSTS_LIST` 指向同一檔案。缺少 `monitor/zabbix/add-node.sh`、未給 `--guide-dir`、清單有改動需手動重建與發佈，或主機端沒有清到時，執行後回傳 2。清單原本沒有這台且其他項目都完成時回傳 0。密碼、續跑與結束碼見[移除主機](../onboard/README.md#移除主機)。
 

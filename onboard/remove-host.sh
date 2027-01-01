@@ -4,7 +4,12 @@ set -euo pipefail
 usage() {
     cat <<'TXT'
 用法
-  bash onboard/remove-host.sh <名稱> [選項]
+  bash onboard/remove-host.sh <名稱> --user <自己的管理帳號> [選項]
+
+linger 留下的管理程序、Docker 服務與登入畫面可放行。
+其他使用者的工作階段、工作程序或執行中的工作容器會擋下移除。
+NFS 允許名單只剩這台時，預檢會停止。
+Docker socket 權限不符 root:docker 660 時，install-docker-access.sh 會停止。
 
 預設唯讀預覽。執行時必須在終端機重新輸入名稱。
   --apply                  確認後依序移除主機設定、監控、NFS、網路與連線說明清單
@@ -63,6 +68,7 @@ homes() {
 
 check_host() {
     local actual users uid_min processes sessions="" shims containers blocked=0
+    local candidates id account class rootless other moby
     actual="$(hostname)"
     if [[ $actual != "$NAME" ]]; then
         echo "hostname 不符，預期 $NAME，實際 $actual" >&2
@@ -74,17 +80,37 @@ check_host() {
         exit 3
     fi
     uid_min="$(awk '$1=="UID_MIN" && $2 ~ /^[0-9]+$/ {print $2; exit}' /etc/login.defs 2>/dev/null)" || uid_min=""
-    processes="$(ps -eo uid=,user:256= | awk -v min="${uid_min:-1000}" -v a="$ADMIN" '
-        $1>=min && $1!=65534 && $2!=a && !seen[$2]++ {print $2}')"
+    local uid_filter='function eligible(uid, name) {
+        return uid >= min && uid != 65534 && name != a &&
+            (uid < 60578 || uid > 60705) && (uid < 61184 || uid > 65519)
+    }'
+    processes="$(ps -eo uid=,user:256=,unit=,uunit=,comm= | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
+        $3 == ("user@" $1 ".service") && ($4 == "init.scope" || $4 == "docker.service") {next}
+        eligible($1, $2) && !seen[$2]++ {print $2}')"
     if command -v loginctl >/dev/null; then
-        sessions="$(loginctl list-sessions --no-legend | awk -v a="$ADMIN" 'NF>=3 && $3!=a && !seen[$3]++ {print $3}')"
+        candidates="$(loginctl list-sessions --no-legend | awk -v min="${uid_min:-1000}" -v a="$ADMIN" "$uid_filter"'
+            NF>=3 && eligible($2, $3) {print $1, $3}')"
+        while read -r id account; do
+            [[ -n $id ]] || continue
+            class="$(loginctl show-session "$id" -p Class --value)" || class=""
+            case $class in greeter|manager|manager-early) continue ;; esac
+            sessions+="${sessions:+ }$account"
+        done <<< "$candidates"
     fi
     users="$(who | awk -v a="$ADMIN" 'NF && $1!=a {print}')"
-    shims="$(ps -eo user=,args= | awk '$1!="root" && $2 ~ /(^|\/)containerd-shim(-[^ ]*)?$/ {print}')"
+    shims="$(ps -eo user=,args= | awk '$2 ~ /(^|\/)containerd-shim(-[^ ]*)?$/ {print}')"
+    rootless="$(awk 'NF && $1!="root"' <<< "$shims")"
+    other="$(awk '$1=="root" && !/[[:space:]]-namespace[[:space:]]+moby([[:space:]]|$)/' <<< "$shims")"
+    moby="$(awk '$1=="root" && /[[:space:]]-namespace[[:space:]]+moby([[:space:]]|$)/' <<< "$shims")"
     if [[ -n $users ]]; then echo "其他登入者：$users"; blocked=1; fi
     if [[ -n $processes ]]; then echo "仍有程序的帳號：$processes"; blocked=1; fi
     if [[ -n $sessions ]]; then echo "其他工作階段：$sessions"; blocked=1; fi
-    if [[ -n $shims ]]; then echo "rootless 容器：$shims"; blocked=1; fi
+    if [[ -n $rootless ]]; then echo "rootless 容器：$rootless"; blocked=1; fi
+    if [[ -n $other ]]; then echo "其他系統容器：$other"; blocked=1; fi
+    if [[ -n $moby && ! -S /var/run/docker.sock ]]; then
+        echo "沒有 Docker socket，仍有 moby 容器：$moby"
+        blocked=1
+    fi
     if [[ $1 == here ]]; then
         export DOCKER_HOST=unix:///var/run/docker.sock
         unset DOCKER_CONTEXT
@@ -234,24 +260,53 @@ if [[ $plan == *"沒有 $NAME 的設定，沒有變更"* ]]; then network_status
 plan_ip="$(awk '/^IP:/{sub(/^IP:/,"",$1); print $1}' <<< "$plan")"
 if [[ $plan_ip == 無 ]]; then plan_ip=""; fi
 resolved="$(getent hosts "$ALIAS" 2>/dev/null | awk 'NR==1{print $1}' || true)"
-if [[ -n $plan_ip ]]; then
-    [[ -z $resolved || $resolved == "$plan_ip" ]] || die "getent 的 IP $resolved 與 add-host 的 $plan_ip 不同"
-    [[ -z $saved || $saved == "$plan_ip" ]] || die "狀態檔的 IP $saved 與 add-host 的 $plan_ip 不同"
-    [[ -z $IP_ARG || $IP_ARG == "$plan_ip" ]] || die "--ip 與 add-host 的 $plan_ip 不同"
-fi
-IP=${resolved:-${plan_ip:-${saved:-$IP_ARG}}}
+IP=${plan_ip:-${resolved:-${IP_ARG:-$saved}}}
 [[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
+[[ -z $saved || $saved == "$IP" ]] || die "狀態檔 $STATE 的 IP $saved 與目前的 $IP 不同，請確認舊紀錄已不適用後刪除該檔再重跑"
+[[ -z $resolved || $resolved == "$IP" ]] || die "getent 的 IP $resolved 與 add-host 的 $IP 不同"
 [[ $IP =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || die "IPv4 格式不正確 $IP"
 for octet in ${IP//./ }; do ((10#$octet <= 255)) || die "IPv4 格式不正確 $IP"; done
 [[ -z $IP_ARG || $IP_ARG == "$IP" ]] || die "--ip 與查到的 $IP 不同"
 if [[ $saved == "$IP" && $completed == "done" ]]; then DONE_HOST=1; fi
-if [[ -n $IP_ARG || -n $saved && -n ${A[DNS_HOSTS]:-} ]]; then
+if [[ -z $plan_ip || -n $IP_ARG || -n $saved && -n ${A[DNS_HOSTS]:-} ]]; then
     [[ ${A[DNS_HOSTS]:-} =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DNS_HOSTS 不正確"
     dns="$(rssh "cat ${A[DNS_HOSTS]}")" || die "讀不到 NAS DNS"
     awk -v ip="$IP" -v alias="$ALIAS" -v fqdn="$NAME.${A[DOMAIN]:-}" '
         {sub(/#.*/, "")}
         $1==ip {for(i=2;i<=NF;i++) if($i!=alias && $i!=fqdn) exit 1}
     ' <<< "$dns" || die "$IP 在 NAS DNS 屬於別的名稱"
+fi
+if [[ -z $plan_ip ]]; then
+    dhcpd_conf=${A[DHCPD_CONF]:-}
+    if [[ -z $dhcpd_conf ]]; then
+        [[ ${A[DHCP_IF]:-} =~ ^[A-Za-z0-9._-]+$ ]] || die "DHCP_IF 不正確"
+        dhcpd_conf="/etc/dhcp/dhcpd_${A[DHCP_IF]}.conf"
+    fi
+    [[ $dhcpd_conf =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DHCPD_CONF 不正確"
+    dhcpd="$(rssh "cat $dhcpd_conf")" || die "讀不到 NAS DHCP 設定 $dhcpd_conf"
+    python3 -c '
+import shlex
+import sys
+
+tokens = shlex.shlex(sys.stdin, posix=True, punctuation_chars="{};")
+tokens.whitespace_split = True
+statement = []
+blocks = []
+for token in tokens:
+    if token[0:1] not in ("{", "}", ";"):
+        statement.append(token)
+        continue
+    for mark in token:
+        if mark == "{":
+            blocks.append(statement[:1] == ["host"])
+        elif mark == "}":
+            blocks.pop()
+        elif any(blocks) and statement == ["fixed-address", sys.argv[1]]:
+            sys.exit(f"NAS DHCP 仍有保留 IP {sys.argv[1]} 的 host 區塊")
+        statement.clear()
+if blocks:
+    sys.exit("DHCP 設定的區塊未結束")
+' "$IP" <<< "$dhcpd" || die "NAS DHCP 預檢失敗"
 fi
 
 echo "移除預覽 $NAME（$IP）"
@@ -266,12 +321,16 @@ import sys
 
 ip = ipaddress.IPv4Address(sys.argv[1])
 shares = {}
+remaining = set()
 for line in sys.stdin:
     fields = shlex.split(line, comments=True)
     if not fields:
         continue
+    share = fields[0].split("/")[-1]
     for client in fields[1:]:
         host = client.partition("(")[0]
+        if host and not host.startswith("-") and host != str(ip):
+            remaining.add(share)
         if "/" in host:
             try:
                 network = ipaddress.ip_network(host, strict=False)
@@ -280,10 +339,12 @@ for line in sys.stdin:
             if ip in network:
                 sys.exit(f"{fields[0]} {host} 網段仍允許這個 IP，要先決定怎麼處理")
         elif host == str(ip):
-            share = fields[0].split("/")[-1]
             if not re.fullmatch(r"[A-Za-z0-9._-]+", share):
                 sys.exit("NFS 資料夾名稱無法交給 nas-nfs-access.sh")
             shares[share] = None
+for share in shares:
+    if share not in remaining:
+        sys.exit(f"{share} 拿掉 {ip} 後 NFS 允許名單會變空，請先調整名單")
 print(",".join(shares))
 ' "$IP" <<< "$exports")" || die "NFS 預檢失敗"
 zabbix="$ROOT/monitor/zabbix/add-node.sh"
@@ -305,14 +366,13 @@ port_open() {
 probe_host() {
     local target=$IP g identity=${C[SSH_IDENTITY]:-} rc=0
     HOST_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o UpdateHostKeys=no)
+    HOST_SSH+=(-o "HostName=$IP" -o "HostKeyAlias=$ALIAS")
     g="$(ssh -G "$NAME" 2>/dev/null)" || die "無法讀取 SSH 設定"
     if awk -v alias="$ALIAS" -v name="$NAME" '
         $1=="hostkeyalias" && $2==alias {found=1}
         $1=="hostname" && $2!=name {found=1}
         END{exit !found}' <<< "$g"; then
         target=$NAME
-    else
-        HOST_SSH+=(-o "HostKeyAlias=$ALIAS")
     fi
     if [[ -n $identity ]]; then
         if [[ $identity == \~/* ]]; then identity="$HOME/${identity:2}"; fi
@@ -361,14 +421,14 @@ blocked=0
 host_status=要做
 if ((OFFLINE)); then
     if port_open; then die "22 埠可連線，不能使用 --offline"; fi
+else
+    echo "保留不刪的家目錄"
+    probe_host
 fi
 if ((DONE_HOST)); then
     host_status="完成（上次已處理）"
 elif ((OFFLINE)); then
     host_status="沒有清到（離線）"
-else
-    echo "保留不刪的家目錄"
-    probe_host
 fi
 report
 echo "保留不刪：/home 下的家目錄、/var/lib/rootless-docker、NAS 上的使用者資料、人用的本機帳號（含管理帳號與備援帳號）"
