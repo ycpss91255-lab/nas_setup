@@ -402,6 +402,9 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
     [ "$status" -eq 0 ]
     [[ "$output" == *"讀不到 $H/.config/user-dirs.dirs"* ]]
     untouched
+    run l check
+    [ "$status" -eq 0 ]
+    [[ "${lines[-1]}" == *"有使用者的目錄沒有檢查" ]]
 }
 
 @test "language:同一個 inode 但建立時間不同，不當成原本的目錄" {
