@@ -344,7 +344,7 @@ Describe 'wifi-mac-windows' {
         ([regex]::Matches($report, '00-00-5E-00-53-03')).Count | Should -Be 1
         Remove-Item $file
         $screen = & $scriptPath --lang zh | Out-String
-        $screen | Should -Match '把這個檔案交給管理者'
+        $screen | Should -Match '把這個檔案交給管理員'
         $screen | Should -Match '(?s)主機名稱.*Radio （無線網卡）MAC 位址：.*永久 MAC 位址：.*Wired Permanent Hostname LAN （有線）MAC 位址：'
         $screen | Should -Match '請登記這個位址：00-00-5E-00-53-02\r?\n$'
         $screen | Should -Not -Match '(?m)^Hostname: | \(Wi-Fi\) MAC: | \(Wired\) MAC: |  Permanent MAC: |<=='
@@ -401,7 +401,7 @@ Describe 'wifi-mac-windows' {
 
         It '查不到系統標示時請使用者聯絡管理員' {
             Mock Get-NetAdapter { New-Radio 1 'PCI\INNER' }
-            Mock Get-PnpDeviceProperty { throw 'no property' }
+            Mock Get-PnpDeviceProperty { throw 'no property' } -ParameterFilter { $KeyName -eq 'DEVPKEY_Device_InLocalMachineContainer' }
             (& $MarkScript --lang en | Out-String).TrimEnd() | Should -BeExactly 'Contact the lab administrator.'
             $LASTEXITCODE | Should -Be 1
         }
@@ -501,7 +501,7 @@ Describe 'Windows 實機' {
 
         $screen = Invoke-WinPs "$FakeRadio; function Read-Host { '1' }; & '$scriptPath' --lang zh"
         $LASTEXITCODE | Should -Be 0
-        $screen | Should -Match '把這個檔案交給管理者'
+        $screen | Should -Match '把這個檔案交給管理員'
         Join-Path $TestDrive "menu/mac-$(hostname).txt" | Should -Exist
     }
 

@@ -15,7 +15,7 @@ teardown() { rm -rf "$T"; }
     run grep -n 'YOUR_' "$T/out/README.md"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     grep -Fxq '| 名稱 | nas.example.org |' "$T/out/README.md"
-    [ "$(grep -cF '[https://nas.example.org](https://nas.example.org)' "$T/out/README.md")" -eq 2 ]
+    [ "$(grep -cF '<https://nas.example.org>' "$T/out/README.md")" -eq 2 ]
     [ "$(grep -nF '`nas.example.org`' "$T/out/README.md" | grep -vc '確認網址列是')" -eq 0 ]
     grep -Fq "\`$(openssl x509 -in "$CA" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')\`" "$T/out/README.md"
     grep -Fq "\`$(openssl x509 -in "$CA" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= //p')\`" "$T/out/README.md"
@@ -82,4 +82,5 @@ teardown() { rm -rf "$T"; }
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" != *"No anchor"* ]] || { echo "$output"; false; }
     [[ "$(pdf_text "$T/out/README.pdf")" == *Wi-Fi/README.pdf* ]]
+    [ "$(pdftohtml -xml -i -stdout "$T/out/README.pdf" | grep -oE 'href="https?://[^"]*"' | sort | uniq -c | tr -s ' ')" = ' 2 href="https://nas.example.org"' ]
 }

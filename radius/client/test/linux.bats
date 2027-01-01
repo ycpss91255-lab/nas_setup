@@ -657,10 +657,10 @@ connection modify uuid uuid-new connection.autoconnect yes" ]
     [[ "$output" != *p2p0* ]]
 }
 
-@test "--ifname 不在清單內時列出可用網卡並停止" {
+@test "--ifname 不是內建網卡時停止" {
     run bash "$S" --user alice --ifname wlan9 <<< 'pw'
     [ "$status" -ne 0 ]
-    [[ "$output" == *wlan0* ]]
+    [ "$output" = "Contact the lab administrator." ]
     ! grep -q 'connection add' "$T/calls"
 }
 

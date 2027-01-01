@@ -33,7 +33,7 @@ check_report() {
     mv "$file" "$T/english"
     run bash "$script" --lang zh
     [ "$status" = 0 ]
-    [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理者* ]]
+    [[ "$output" == *主機名稱*"$2"*"（無線網卡）MAC 位址："*"永久 MAC 位址："*"$3"*"（有線）MAC 位址："*"$file"*把這個檔案交給管理員* ]]
     [ "${lines[${#lines[@]}-1]}" = "請登記這個位址：00:00:5e:00:53:02" ]
     local line
     for line in "${lines[@]}"; do
@@ -173,7 +173,7 @@ Register this address: 00:00:5e:00:53:01' ]
     [ "$output" = "主機名稱：sample
 wlan0 （無線網卡）MAC 位址：00:00:5e:00:53:01
 $file
-把這個檔案交給管理者
+把這個檔案交給管理員
 請登記這個位址：00:00:5e:00:53:01" ]
 }
 

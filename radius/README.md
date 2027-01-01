@@ -716,7 +716,7 @@ bash radius/client/publish-kit.sh --config "<工作資料夾>/kit.conf"
      - 最上層的舊版 `SHA256SUMS`、`.SHA256SUMS`、`CONNECT.md`、`*.mobileconfig`、`wifi-ca.pem`、`wifi-ca.crt`、`wifi-setup-linux.sh`、`wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`，以及 `Windows/` 裡的舊腳本 `wifi-setup-windows.cmd`、`wifi-setup-windows.ps1`、`wifi-mac-windows.cmd`、`wifi-mac-windows.ps1` 和各系統資料夾裡的舊說明 `README*.md`、`README*.pdf`，若未列入新清單，會直接刪除。其他未列入清單的檔案保留。
      - 目的地沒有的系統資料夾會自動建立。系統資料夾是符號連結或一般檔案時，什麼都不改就停止。
    - 換完在目的地再核對一次，本機資料夾會 `sync`。`PUBLISH_NO_SUMS` 目的地核對通過後會刪除 `管理員用/SHA256SUMS`。每個目的地都看到「核對完成」才拔隨身碟。
-   - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。
+   - 換了 SSID 的話，舊的 `macOS與iPhone/<舊 SSID>.mobileconfig` 會留在目的地，要自己刪掉或改名，免得有人裝錯。舊版的 `Android/wifi-ca.pem` 也一樣，現在改用 `Android/wifi-ca.crt`。
 
 - 換 CA、換 SSID、改了範本或 `guide/`,都要重新產生再發佈。
 - 說明是從目前這份 repo 的 `guide/` 產生的。有人用還沒 merge 的新版說明發佈過時，用 main 發佈會把它蓋回舊版。發佈前先確認說明的修改都已經 merge。
@@ -742,12 +742,12 @@ bash radius/client/publish-kit.sh <成品資料夾> <目的地>...
 | `Windows/scripts/wifi-windows.ps1` | Windows 11 | 依選項執行查詢或設定腳本 |
 | `Windows/scripts/wifi-mac-windows.ps1` | Windows 11 | 查 MAC，報告優先存到 `Windows/`，失敗再試桌面、家目錄 |
 | `Windows/scripts/wifi-setup-windows.ps1` | Windows 11 | 匯入 CA 到目前使用者、加入 Wi-Fi 設定、嘗試連線 |
-| `Windows/wifi-ca.crt` | Windows 11 | CA(DER),圖形介面設定時點兩下匯入 |
+| `Windows/wifi-ca.crt` | Windows 11 | CA(DER),手動設定時點兩下匯入 |
 | `macOS與iPhone/<SSID>.mobileconfig` | iPhone、iPad、Mac | 描述檔(CA + Wi-Fi 設定),安裝時或第一次連線時輸入帳號密碼 |
-| `Android/wifi-ca.pem` | Android | 手動安裝用 |
+| `Android/wifi-ca.crt` | Android | CA(DER),手動設定時安裝。Android 的選檔畫面依檔案類型過濾，`.pem` 可能選不到 |
 | `Linux/wifi-setup-linux.sh` | Linux(NetworkManager) | 把 CA 裝到 `~/.cert/`,建立連線、存密碼、連線 |
 | `Linux/wifi-ca.pem` | Linux | 手動設定用 |
-| `README.md`、`README.pdf` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。先是登記裝置和連線，再來各系統一章(順序：一鍵設定、圖形介面設定、用指令設定) |
+| `README.md`、`README.pdf` | 所有人 | `guide/` 填好 Wi-Fi 名稱的副本。先是登記裝置和連線，再來各系統一章(順序：一鍵設定、手動設定、疑難雜症)。Apple 只有描述檔，Android 只有手動設定 |
 | `管理員用/SHA256SUMS` | 管理員 | 列出全部檔案(相對於成品最上層)。發佈時用來核對。自己複製的話在最上層執行 `sha256sum -c 管理員用/SHA256SUMS` 確認 |
 
 每個檔案的設定都一樣:EAP-TTLS、內部用 PAP、匿名身分 `anonymous`、只信任這張 CA、伺服器名稱完全符合 `radius.wifi.lan`。檔案裡沒有帳號密碼。
@@ -765,8 +765,8 @@ bash wifi-setup-linux.sh --remove
 
 - 用自己的帳號執行，不要用 root 或 sudo(用 root 會停止)。
 - 依系統語言顯示，中文(含簡體)用繁體中文，其他用英文。可用 `--lang zh` 或 `--lang en` 指定。Windows 和 macOS 的腳本也一樣。
-- 腳本只列出由 NetworkManager 管理的無線網卡。有多張時會顯示網卡名稱、永久 MAC 和狀態。請輸入已登記網卡的編號，或用 `--ifname` 直接指定。只有一張時會自動選用。連線會綁定選好的網卡。
-- 非互動執行時，腳本從 stdin 逐行讀取網卡編號（有多張可用網卡且未指定 `--ifname` 時）、帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
+- 腳本只用系統內建的無線網卡，不詢問，規則見[只用內建無線網卡](#只用內建無線網卡)。連線會綁定這張網卡。`--ifname` 只能指定內建的網卡，有多張內建網卡時才需要。
+- 非互動執行時，腳本從 stdin 逐行讀取帳號（未指定 `--user` 時）、密碼（未指定 `--ask-every-time` 時）。
 - 若 `ethtool -P` 和 `ip link` 的 `permaddr` 都無法提供永久 MAC，只有在核心確認目前位址是永久位址時才會顯示該位址，否則顯示 `unknown`。
 - 腳本把 `802-11-wireless.cloned-mac-address` 設成 `permanent`，讓網卡用永久 MAC 連線。
 - 第一次連線成功後才開啟自動連線，避免 NetworkManager 在密碼存好前就嘗試連線。
@@ -776,10 +776,10 @@ bash wifi-setup-linux.sh --remove
   - 6G 只有 WPA3,一定要 PMF,網卡支援才連得上。
 - 伺服器名稱用 `802-1x.domain-match`(完全符合，伺服器憑證的 SAN 就是 `radius.wifi.lan`)。
   - NetworkManager 1.24 以前沒有這個欄位，腳本看 `nmcli --version`,舊版改用 `domain-suffix-match`。舊版也會接受 `radius.wifi.lan` 底下的子網域(例如 `x.radius.wifi.lan`),但這張 CA 只簽 `radius.wifi.lan`,實際上沒有差別。
-- CA 放在 `~/.cert/lab-wifi-ca.pem`,和說明裡圖形介面設定放家目錄的位置(`~/.cert/`)一樣。
+- CA 放在 `~/.cert/lab-wifi-ca.pem`,和說明裡手動設定放家目錄的位置(`~/.cert/`)一樣。
   - Fedora、RHEL 這類開著 SELinux 的系統,NetworkManager 只讀得到 `~/.cert` 裡的憑證。有 `restorecon` 時，腳本會重新標記這個資料夾。
   - 檔名和手動設定的 `wifi-ca.pem` 不同,`--remove` 只刪自己放的那個。
-  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來。請照說明的「用指令設定」,把 CA 放 `/etc/ssl/`。
+  - 家目錄在 NAS 或其他網路磁碟(NFS、SMB)時,NetworkManager 可能讀不到，腳本會停下來，請使用者聯絡管理員。管理員可以把 CA 放到本機的 `/etc/ssl/wifi-radius-ca.pem`，再用 `nmcli` 建立連線。
 - 密碼從鍵盤讀，不會出現在指令參數裡，存在登入金鑰圈。連線設成只有自己能用。
   - 密碼經 stdin 交給 `nmcli connection edit`。它會把輸入過的指令記在 `~/.cache/nmcli-history`,所以腳本讓它記到暫存資料夾，用完就刪掉。
   - 存完會從金鑰圈讀回來比對，不一樣就刪掉剛建的連線並停止。
@@ -809,7 +809,7 @@ bash wifi-setup-linux.sh --remove
   - 會刪掉所有同名的 Wi-Fi 設定，包括不是這個腳本加的。
   - 也會從目前使用者刪掉這張 CA,包括照說明手動匯入的。
 - 設定檔會關掉這個網路的隨機硬體位址([`MacRandomization`](https://learn.microsoft.com/en-us/windows/win32/nativewifi/wlan-profileschema-macrandomization-wlanprofile-element)),實機效果未驗證。
-- 有兩張以上無線網卡時，連線可能失敗，請從 Wi-Fi 清單自己點選連線。
+- 設定只加到系統內建的無線網卡，規則見[只用內建無線網卡](#只用內建無線網卡)。
 
 **iPhone、iPad、Mac**
 
@@ -819,6 +819,22 @@ bash wifi-setup-linux.sh --remove
 - 加密方式設 `WPA2`。照 Apple 的說明,iOS 16、macOS 13 以上這個值可以連 WPA2 或 WPA3 的網路。比 macOS 13 舊的 Mac 不保證能用。
 
 **Android**:照說明手動填。Wi-Fi QR code 只支援開放、WEP、WPA 密碼和 SAE 網路，不支援這種用帳號密碼登入的企業網路(依據:[AOSP 的 `WifiQrCode.java`](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/heads/main/src/com/android/settings/wifi/dpp/WifiQrCode.java))。
+
+#### 只用內建無線網卡
+
+查網卡位址和一鍵設定的腳本用同一個規則。不看網卡名稱，只看系統提供的資訊：
+
+| 系統 | 算內建的條件 |
+|---|---|
+| Windows | 裝置屬性 `DEVPKEY_Device_InLocalMachineContainer` 是 True |
+| Linux | 不在 USB 上，而且 `removable` 不是 `removable`。在 USB 上時，USB 裝置的 `removable` 要是 `fixed` |
+| macOS | `ioreg` 的 `IOBuiltin` 是 Yes |
+
+- 走內部 USB 匯流排的內建網卡，靠上面的欄位和外接的分開。分不出來就當作沒有內建網卡。
+- 沒有內建網卡，或有兩張以上時，只顯示請聯絡管理員，結束碼 1，不產生檔案也不改設定。
+- macOS 還沒在有無線網卡的 Mac 上測過。
+
+#### 測試
 
 測試只用測試用的 CA 和假的 SSID:
 
@@ -847,7 +863,7 @@ bash radius/client/pdf/to-pdf.sh <資料夾>
 bash radius/client/build-newcomer.sh --nas-host <NAS 完整名稱> --nas-ca nas-ca.crt --out <資料夾>
 ```
 
-Wi-Fi 說明用 `build-kit.sh` 產生後，發佈到同一個資料夾的 `wifi/`。
+Wi-Fi 說明用 `build-kit.sh` 產生後，發佈到同一個資料夾的 `Wi-Fi/`。
 
 ## 檔案說明
 

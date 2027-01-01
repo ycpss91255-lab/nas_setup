@@ -107,8 +107,16 @@ function New-WlanProfileXml {
 "@
 }
 
+function Get-LabAdapter {
+    $found = @(Get-NetAdapter -Physical | Where-Object PhysicalMediaType -match '802\.11' | Where-Object {
+        try { (Get-PnpDeviceProperty -InstanceId $_.PnPDeviceID -KeyName 'DEVPKEY_Device_InLocalMachineContainer' -ErrorAction Stop).Data -eq $true } catch { $false }
+    })
+    if ($found.Count -ne 1) { throw (Get-Text 'Contact the lab administrator.' '請聯絡管理員。') }
+    $found[0].Name
+}
+
 function Install-LabProfile {
-    param([string[]]$Order, [string]$Dir)
+    param([string[]]$Order, [string]$Dir, [string]$Interface)
     $backup = Join-Path $Dir 'backup'
     New-Item -ItemType Directory -Force -Path $backup | Out-Null
     netsh wlan export profile name="$Ssid" folder="$backup" | Out-Null
@@ -117,7 +125,7 @@ function Install-LabProfile {
     foreach ($a in $Order) {
         [IO.File]::WriteAllText($xml, (New-WlanProfileXml -Authentication $a), [Text.UTF8Encoding]::new($false))
         netsh wlan delete profile name="$Ssid" | Out-Null
-        netsh wlan add profile filename="$xml" user=current | Out-Host
+        netsh wlan add profile filename="$xml" interface="$Interface" user=current | Out-Host
         if ($LASTEXITCODE -eq 0) { return $a }
     }
     netsh wlan delete profile name="$Ssid" | Out-Null
@@ -142,6 +150,7 @@ if ($Remove) {
     exit 0
 }
 
+$interface = Get-LabAdapter
 $cert = Get-LabCa
 $store.Open('ReadWrite')
 if (-not ($store.Certificates | Where-Object Thumbprint -eq $CaSha1)) {
@@ -162,15 +171,15 @@ if ($auth -eq 'WPA3ENT' -and $Security -eq 'Auto') { $order += 'WPA2' }
 $work = Join-Path ([IO.Path]::GetTempPath()) ("$Ssid-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    $auth = Install-LabProfile -Order $order -Dir $work
+    $auth = Install-LabProfile -Order $order -Dir $work -Interface $interface
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $work
 }
 if (-not $auth) { throw (Get-Text 'Could not add the Wi-Fi profile. The previous profile with the same name was restored' '加入 Wi-Fi 設定失敗，原本同名的設定已放回') }
-Write-Host (Get-Text "Added the $Ssid profile ($auth)" "已加入 $Ssid 的設定($auth)")
+Write-Host (Get-Text "Added the $Ssid profile ($auth)" "已加入 $Ssid 的設定 ($auth)")
 
 if ($NoConnect) { exit 0 }
-netsh wlan connect name="$Ssid" | Out-Host
+netsh wlan connect name="$Ssid" interface="$interface" | Out-Host
 if ($LASTEXITCODE -ne 0) {
     Write-Host (Get-Text "The profile was saved. When $Ssid is in range, select $Ssid in the Wi-Fi list at the lower right to connect" "設定已寫入；請在 $Ssid 訊號範圍內，從右下角 Wi-Fi 清單點 $Ssid 連線")
 } else {

@@ -39,8 +39,18 @@ permanent_mac() {
     fi
 } </dev/null
 
+built_in() {
+    local sys="${LAB_WIFI_SYSFS:-/sys/class/net}" dev
+    dev="$(readlink -f "$sys/$1/device")" || return 1
+    case "$(readlink -f "$dev/subsystem")" in
+        '') return 1 ;;
+        */usb) [ "$(cat "${dev%/*}/removable" 2>/dev/null)" = fixed ] ;;
+        *) [ "$(cat "$dev/removable" 2>/dev/null)" != removable ] ;;
+    esac
+}
+
 adapters() {
-    local sys="${LAB_WIFI_SYSFS:-/sys/class/net}" dev current permanent type bus state model
+    local sys="${LAB_WIFI_SYSFS:-/sys/class/net}" dev current permanent type
     ip -o link | awk '{
         dev=$2; sub(/[@:].*/, "", dev)
         mac=perm=""
@@ -51,46 +61,25 @@ adapters() {
         if (mac) print dev, mac, perm
     }' | while read -r dev current permanent; do
         [ "$dev" != lo ] && [ -e "$sys/$dev/device" ] || continue
-        type=Wired; bus=""; model=""; state=""
+        type=Wired
         if [ -d "$sys/$dev/wireless" ]; then
+            built_in "$dev" || continue
             type=Wi-Fi
-            bus="$(readlink -f "$sys/$dev/device/subsystem" 2>/dev/null)" || bus=""
-            case "${bus##*/}" in
-                '') ;;
-                usb) bus=USB ;;
-                *) bus=Built-in ;;
-            esac
-            if [ "$(cat "$sys/$dev/operstate" 2>/dev/null)" = up ]; then state=connected; fi
-            model="$(udevadm info -q property "$sys/$dev" 2>/dev/null </dev/null |
-                awk '{k=$0; sub(/=.*/, "", k); sub(/^[^=]*=/, ""); v[k]=$0}
-                    END {print (v["ID_MODEL_FROM_DATABASE"] != "" ? v["ID_MODEL_FROM_DATABASE"] : v["ID_MODEL"])}' | tr -d '[:cntrl:]')" || model=""
         fi
         [ -n "$permanent" ] || permanent="$(permanent_mac "$dev" "$current")"
-        printf '%s\n' "$dev$SEP$type$SEP$current$SEP$permanent$SEP$bus$SEP$state$SEP$model"
+        printf '%s\n' "$dev$SEP$type$SEP$current$SEP$permanent"
     done
 }
 
 pick() {
-    awk -F"$SEP" -v OFS="$SEP" '
-        $2 == "Wi-Fi" {
-            n++; mac[n] = $4; name[n] = $1
-            if ($6 == "connected") { up++; on = n }
-            if ($5 == "Built-in") { inner++; own = n }
-        }
-        END {
-            if (n == 1) i = 1
-            else if (up == 1) i = on
-            else if (inner == 1) i = own
-            print n + 0, name[i], mac[i]
-        }
-    ' <<< "$data"
+    awk -F"$SEP" -v OFS="$SEP" '$2 == "Wi-Fi" {n++; name = $1; mac = $4} END {if (n == 1) print name, mac}' <<< "$data"
 }
 
 render() {
-    local marker="$1" name type current permanent bus state model
+    local marker="$1" name type current permanent
     t "Hostname: " "主機名稱："
     printf '%s\n' "$host"
-    while IFS="$SEP" read -r name type current permanent bus state model; do
+    while IFS="$SEP" read -r name type current permanent; do
         [ -n "$name" ] || continue
         if [ "$type" = Wi-Fi ]; then
             t "$name (Wi-Fi) MAC: $current" "$name （無線網卡）MAC 位址：$current"
@@ -102,26 +91,13 @@ render() {
         elif [ "$current" != "$permanent" ]; then
             t "  Permanent MAC: $permanent" "  永久 MAC 位址：$permanent"
         fi
-        if [ "$type" = Wi-Fi ] && [ "$name" = "$picked" ]; then printf '  <== %s' "$marker"; fi
+        if [ "$type" = Wi-Fi ]; then printf '%s' "$marker"; fi
         printf '\n'
-        [ "$type" = Wi-Fi ] || continue
-        printf '    '
-        case "$bus" in
-            Built-in) t "Built-in, " "內建，" ;;
-            External) t "External, " "外接，" ;;
-            USB) t "USB, " "USB，" ;;
-        esac
-        if [ -n "$model" ]; then t "$model, " "${model}，"; fi
-        if [ "$state" = connected ]; then say "connected" "已連線"; else say "not connected" "未連線"; fi
     done <<< "$data"
 }
 
 advice() {
-    if [ "$count" = 0 ]; then
-        return 0
-    elif [ -z "$picked" ]; then
-        say "More than one Wi-Fi adapter. Choose the one you will use for Wi-Fi and tell the administrator its name." "有多張無線網卡，請選要用來連 Wi-Fi 的那一張，把它的名稱告訴管理者"
-    elif [ "$address" = unknown ]; then
+    if [ "$address" = unknown ]; then
         say "Permanent address not found. Do not register the address above. Turn off random hardware addresses for this adapter or install ethtool, then run this script again." "查不到永久位址，不要登記上面的位址。請先關掉這張網卡的隨機硬體位址或安裝 ethtool，再重跑這個腳本"
     else
         say "Register this address: $address" "請登記這個位址：$address"
@@ -130,17 +106,21 @@ advice() {
 
 host="$(hostname)"
 data="$(adapters)"
-IFS="$SEP" read -r count picked address <<< "$(pick)"
-report="$(UI_LANG=en; render Wi-Fi; advice)"
+IFS="$SEP" read -r picked address <<< "$(pick)"
+if [ -z "$picked" ]; then
+    say "Contact the lab administrator." "請聯絡管理員。"
+    exit 1
+fi
+report="$(UI_LANG=en; render '  <== Wi-Fi'; advice)"
 here="$(cd "$(dirname "$0")" && pwd)"
 umask 077
 for dir in "$here" "$HOME/Desktop" "$HOME"; do
     path="$dir/mac-$host.txt"
     [ -d "$dir" ] && [ ! -L "$path" ] || continue
     if printf '%s\n' "$report" 2>/dev/null > "$path"; then
-        render "$(t "Use this one" "用這張")"
+        render ''
         printf '%s\n' "$path"
-        say "Give this file to the lab administrator" "把這個檔案交給管理者"
+        say "Give this file to the lab administrator" "把這個檔案交給管理員"
         advice
         exit 0
     fi

@@ -6,7 +6,7 @@ usage() {
 
   bash build-newcomer.sh --nas-host <NAS 完整名稱> --nas-ca <NAS 憑證> --out <資料夾>
 
-產生 README.md、README.pdf、nas/nas-ca.crt。Wi-Fi 說明用 build-kit.sh 另外產生，放在旁邊的 wifi/。
+產生 README.md、README.pdf、nas/nas-ca.crt。Wi-Fi 說明用 build-kit.sh 另外產生，放在旁邊的 Wi-Fi/。
 USAGE
 }
 die() { echo "錯誤:$*" >&2; exit 1; }

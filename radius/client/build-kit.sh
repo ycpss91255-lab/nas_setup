@@ -21,7 +21,7 @@ usage() {
   Windows/wifi-ca.crt                  CA 憑證(DER,點兩下匯入)
   macOS與iPhone/wifi-mac-macos.command Mac 點兩下查 MAC
   macOS與iPhone/<SSID>.mobileconfig    Mac、iPhone、iPad 描述檔(內含 CA)
-  Android/wifi-ca.pem                  CA 憑證(手動安裝用)
+  Android/wifi-ca.crt                  CA 憑證(DER,手動安裝用)
   Linux/wifi-mac-linux.sh             Linux 查 MAC
   Linux/wifi-setup-linux.sh            Linux(NetworkManager)
   Linux/wifi-ca.pem                    CA 憑證(手動設定用)
@@ -109,7 +109,7 @@ open(dst, "wb").write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
 PY
 }
 WIN=Windows; APPLE=macOS與iPhone; ANDROID=Android; LINUX=Linux
-files=("$WIN/wifi-windows.cmd" "$WIN/scripts/wifi-setup-windows.ps1" "$WIN/wifi-ca.crt" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.pem" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
+files=("$WIN/wifi-windows.cmd" "$WIN/scripts/wifi-setup-windows.ps1" "$WIN/wifi-ca.crt" "$APPLE/$SSID.mobileconfig" "$ANDROID/wifi-ca.crt" "$LINUX/wifi-setup-linux.sh" "$LINUX/wifi-ca.pem")
 files+=("$WIN/scripts/wifi-windows.ps1" "$WIN/scripts/wifi-mac-windows.ps1" "$APPLE/wifi-mac-macos.command" "$LINUX/wifi-mac-linux.sh")
 if [ -n "$GUIDE" ]; then
     while IFS= read -r g; do
@@ -146,9 +146,9 @@ fill "$HERE/templates/wifi-setup-linux.sh" "$OUT/$LINUX/wifi-setup-linux.sh"
 chmod 755 "$OUT/$LINUX/wifi-setup-linux.sh"
 fill "$HERE/templates/wifi-setup-windows.ps1" "$OUT/$WIN/scripts/wifi-setup-windows.ps1"
 python3 -I "$HERE/make-mobileconfig.py" --ssid "$SSID" --server-name "$SERVER_NAME" --ca "$WORK/ca.pem" --out "$OUT/$APPLE/$SSID.mobileconfig"
-for d in "$ANDROID" "$LINUX"; do install -m 644 "$WORK/ca.pem" "$OUT/$d/wifi-ca.pem"; done
+install -m 644 "$WORK/ca.pem" "$OUT/$LINUX/wifi-ca.pem"
 openssl x509 -in "$WORK/ca.pem" -outform DER -out "$WORK/ca.crt"
-install -m 644 "$WORK/ca.crt" "$OUT/$WIN/wifi-ca.crt"
+for d in "$WIN" "$ANDROID"; do install -m 644 "$WORK/ca.crt" "$OUT/$d/wifi-ca.crt"; done
 chmod 644 "$OUT/$WIN/scripts/wifi-setup-windows.ps1" "$OUT/$APPLE/$SSID.mobileconfig"
 for g in "${files[@]}"; do
     case "$g" in */*/*) install -d -m 755 "$OUT/$(dirname "$g")" ;; esac

@@ -19,13 +19,14 @@ if TOP not in docs:
     sys.exit("錯誤:說明資料夾裡沒有 " + TOP + HINT)
 everything = "\n".join(docs.values())
 want256 = ":".join(sha256[i:i + 2] for i in range(0, 64, 2))
-found256 = set(re.findall(r"\b(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}\b", everything))
-if not found256:
-    sys.exit("錯誤:說明裡找不到 CA 的 SHA-256 指紋，是不是給錯資料夾了?" + HINT)
-for f in sorted(found256):
+found = set(re.findall(r"\b(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}\b", everything))
+found1 = set(re.findall(r"`([0-9A-Fa-f]{40})`", everything))
+if not found and not found1:
+    sys.exit("錯誤:說明裡找不到 CA 指紋，是不是給錯資料夾了?" + HINT)
+for f in sorted(found):
     if f.upper() != want256:
         sys.exit("錯誤:說明裡的 CA 指紋 " + f + " 和 --ca 的不同(" + want256 + ")")
-for f in sorted(set(re.findall(r"`([0-9A-Fa-f]{40})`", everything))):
+for f in sorted(found1):
     if f.upper() != sha1:
         sys.exit("錯誤:說明裡的 CA 指紋(sha1)" + f + " 和 --ca 的不同(" + sha1 + ")")
 if "YOUR_SSID" not in everything:
@@ -53,7 +54,7 @@ for rel, text in out.items():
             continue
         path, separator, anchor = link.partition("#")
         target = os.path.normpath(os.path.join(base, path))
-        if target.startswith("..") or (target not in out and target not in images):
+        if target.startswith("..") or (target not in out and target not in images and target != "Android/wifi-ca.crt"):
             sys.exit("錯誤:" + rel + " 的連結 " + link + " 不是說明裡的檔案" + HINT)
         if separator and anchor not in headings.get(target, ()):
             sys.exit("錯誤:" + rel + " 的連結 " + link + " 找不到對應標題" + HINT)

@@ -4,8 +4,8 @@ if ($args.Count) {
     $lang = $args[1]
 }
 if ($lang -eq 'zh') {
-    Write-Host '1 = 查網卡位址(MAC)'
-    Write-Host '2 = 設定 Wi-Fi(登記完成後再選)'
+    Write-Host '1 = 查網卡位址 (MAC)'
+    Write-Host '2 = 設定 Wi-Fi（登記完成後再選）'
     $prompt = '請輸入 1 或 2'
 } else {
     Write-Host '1 = Show the network adapter address (MAC)'

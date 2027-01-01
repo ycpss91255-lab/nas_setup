@@ -271,11 +271,14 @@ check_refs() {
         d="$(chapter_dir "$c")"
         cat "$(chapter 登記裝置 "$T/kit/README.md")" | awk -v h="## 查 $c 的網卡位址" '$0 == h { on = 1; next } /^## / { on = 0 } on' > "$T/lookup.md"
         [ -s "$T/lookup.md" ] || { echo "$c 沒寫怎麼查網卡位址"; false; }
-        case "$c" in Android|iPhone) ;; *) check_refs "$T/lookup.md" "$T/kit/$d" || return 1 ;; esac
+        case "$c" in
+            Windows|macOS) check_refs "$T/lookup.md" "$T/kit/$d" || return 1 ;;
+            Linux) grep -Fxq 'bash wifi-mac-linux.sh' "$T/lookup.md" && [ -f "$T/kit/$d/wifi-mac-linux.sh" ] ;;
+        esac
         sed -n 1,4p "$doc" | grep -Fq "\`$d\` 資料夾" || { echo "$c 沒寫檔案在哪個資料夾"; false; }
         check_refs "$doc" "$T/kit/$d" || return 1
     done
-    [ -z "$(links "$T/kit/README.md")" ]
+    [ "$(links "$T/kit/README.md")" = Android/wifi-ca.crt ]
 }
 
 @test "只有一份說明，依序是 大綱、登記裝置、連線、各系統一章，大綱列出全部章節" {
@@ -328,7 +331,7 @@ for n, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
 }
 
 @test "提示遇到憑證警告要選否並找管理員，不推測原因" {
-    grep -Fxq '設定好之後，連線時又跳出憑證警告或有其他問題，選「否 (No)」，找管理員。' "$GUIDE/README.md"
+    grep -Fxq '設定好之後，連線時又跳出憑證警告，選「否 (No)」，找管理員。' "$GUIDE/README.md"
     run grep -nF -e '假的 Wi-Fi' -e '可能不是實驗室' "$GUIDE/README.md"
     [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
@@ -528,7 +531,7 @@ check_settings() {
 
 @test "Linux 說明交出網卡位址檔一行一個動作" {
     step="$(sed -n '/^### 查 Linux 的網卡位址$/,/^### 查 macOS/p' "$GUIDE/README.md")"
-    [ "$(grep -E '^[0-9]+\. ' <<< "$step" | tail -n1)" = '3. 把畫面顯示的 `mac-<hostname>.txt` 交給管理者。' ]
+    [ "$(grep -E '^[0-9]+\. ' <<< "$step" | tail -n1)" = '3. 把畫面顯示的 `mac-<hostname>.txt` 交給管理員。' ]
 }
 
 LINUX_VERBS='打開|搜尋|長按|點|選|填|輸入|抄下|交給|展開|連線|存到|安裝|重做|儲存|刪除|刪掉|清除|關掉|關閉|開啟|改成|按|返回|回到|複製|下載|勾選|貼上|重新啟動'
@@ -714,9 +717,10 @@ PY
         [[ "$trust" != *$'\n'* && "$trust" == *"安裝描述檔之後"*"選「取消 (Cancel)」"*"找管理員"* ]] || { echo "$doc"; false; }
         quick="$(sed -n '/^## 一鍵設定$/,/^## 疑難雜症$/p' "$doc")"
         grep -Fxq '憑證和連線設定都在描述檔裡，所以沒有手動設定。' <<< "$quick"
-        [ "$(grep -cE '^[0-9]+\. ' <<< "$quick")" -eq 6 ]
-        grep -Fxq '5. 點「安裝 (Install)」。' <<< "$quick"
-        grep -Fxq '6. 輸入實驗室帳號和密碼。' <<< "$quick"
+        case "$c" in macOS) n=8 ;; *) n=6 ;; esac
+        [ "$(grep -cE '^[0-9]+\. ' <<< "$quick")" -eq "$n" ]
+        grep -Fxq "$((n - 1)). 點「安裝 (Install)」。" <<< "$quick"
+        grep -Fxq "$n. 輸入實驗室帳號和密碼。" <<< "$quick"
         [[ "$quick" != *"專用 Wi-Fi 位址"* ]]
         grep -Fxq '出現隱私警告是正常的。' <<< "$quick"
         sed -n '/^## 疑難雜症$/,$p' "$doc" | grep -q '專用 Wi-Fi 位址 (Private Wi-Fi Address).*關閉 (Off)'

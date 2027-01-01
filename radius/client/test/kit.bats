@@ -42,10 +42,8 @@ fp() { openssl x509 -in "$CA" -noout -fingerprint -sha256 | sed 's/.*=//'; }
 
 @test "需要 CA 的資料夾各有一份一樣的 CA,Apple 的資料夾有描述檔和 MAC 腳本" {
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" >/dev/null
-    for d in Android Linux; do
-        [ "$(openssl x509 -in "$T/kit/$d/wifi-ca.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ] || { echo "$d"; false; }
-        [ ! -e "$T/kit/$d/wifi-ca.crt" ]
-    done
+    [ "$(openssl x509 -in "$T/kit/Linux/wifi-ca.pem" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ]
+    [ ! -e "$T/kit/Android/wifi-ca.pem" ]
     cmp "$T/kit/Android/wifi-ca.crt" "$T/kit/Windows/wifi-ca.crt"
     [ "$(openssl x509 -inform DER -in "$T/kit/Windows/wifi-ca.crt" -noout -fingerprint -sha256)" = "$(openssl x509 -in "$CA" -noout -fingerprint -sha256)" ]
     [ ! -e "$T/kit/Windows/wifi-ca.pem" ]
@@ -199,7 +197,7 @@ FILES
     [[ "$text" == *連實驗室Wi-Fi* ]]
     [[ "$text" == *Wi-Fi名稱固定LabWiFi* ]]
     [[ "$text" != *YOUR_SSID* ]]
-    [[ "$text" == *"3.把畫面顯示的mac-<hostname>.txt交給管理者"* ]] || { echo "編號沒有接續成 3."; false; }
+    [[ "$text" == *"3.把畫面顯示的mac-<hostname>.txt交給管理員"* ]] || { echo "編號沒有接續成 3."; false; }
     [ "$(pdftohtml -xml -i -stdout "$T/kit/README.pdf" | grep -oE 'href="README.html#[0-9]+"|href="[^"]*#[0-9]+"' | wc -l)" -ge 12 ] || { echo "大綱連結不能點"; false; }
 }
 
