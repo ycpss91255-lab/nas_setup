@@ -334,7 +334,7 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 管理端先確認 `SESSION_USER`（未設定時用 `ADMIN_USER`）能用金鑰登入，再用同一帳號登入執行 [remove-account.sh](remove-account.sh)。腳本會檢查管理帳號的 SSH 設定，確認 `getent` 查得到 `LDAP_CHECK_USER`，且沒有同名本機帳號，再檢查下列依賴。
 
-- 檢查 `/etc/systemd/system`、`/usr/lib/systemd/system`、`/lib/systemd/system`、`/run/systemd/system` 的服務單元與 drop-in，略過上線流程的 `onboard-*` 單元。`User=`、`Group=` 依完整名稱或數字 ID 比對，也檢查各設定值是否使用該帳號的家目錄或其下的路徑。
+- 檢查 `/etc/systemd/system`、`/usr/lib/systemd/system`、`/lib/systemd/system`、`/run/systemd/system` 的服務單元與 drop-in，略過上線流程的 `onboard-*` 單元。`User=`、`Group=` 依完整名稱或數字 ID 比對，也檢查各設定值是否使用該帳號的家目錄或其下的路徑。以該帳號名稱或 UID 當實例的範本單元（服務、計時器、socket、path），範本用到 `%i` 或 `%I` 時也算依賴。
 - 檢查 `/etc/crontab` 和 `/etc/cron.d/*` 的使用者欄位是否為該帳號，以及個人 crontab 是否有排程。註解和環境設定不算排程。
 
 檢查沒過就停下，不結束程序也不刪除任何東西。有依賴時會列出檔案，處理後加 `--from cleanup` 接著做。全部通過後才結束該帳號的程序並執行 `userdel -r`。指令失敗或家目錄還在都算失敗。

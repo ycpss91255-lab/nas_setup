@@ -172,7 +172,7 @@ blocked() {
 }
 
 @test "remove-account:服務只用到名稱相近的路徑時可以刪" {
-    printf '[Service]\nExecStart=/data/home/installer/job /home/installer2/job /home/installer-old/job /home/installer+old/job /srv/cache-/home/installer/job\n' > "$unit"
+    printf '[Service]\nExecStart=/data/home/installer/job /home/installer2/job /home/installer-old/job /home/installer+old/job /srv/cache-/home/installer/job /srv/cache+/home/installer/job /home/installer@old/job\n' > "$unit"
     run r --user installer --ldap-user ldapuser
     [ "$status" -eq 0 ]
     ! id installer 2>/dev/null || false
@@ -189,7 +189,7 @@ blocked() {
         'ExecStartPre=/bin/sh /home/installer/start' WorkingDirectory=/home/installer EnvironmentFile=-/home/installer/env \
         ExecStart=+/home/installer/job 'ExecStart=/bin/sh -c "cat </home/installer/in"' 'ExecStart=/bin/sh -c "cat x>/home/installer/out;"' \
         'ExecStart=/usr/bin/tar -C/home/installer -cf /tmp/a.tar data' WorkingDirectory=/home/./installer WorkingDirectory=/home//installer/job \
-        'ExecStart=/usr/bin/tar -xC/home/installer -f /tmp/a.tar'; do
+        'ExecStart=/usr/bin/tar -xC/home/installer -f /tmp/a.tar' ExecStart=+-/home/installer/job 'ExecStart=/bin/sh -c "cd ${D:-/home/installer}"'; do
         printf '[Service]\n%s\n' "$setting" > "$unit"
         blocked installer test-dgx.service
     done
@@ -204,6 +204,25 @@ blocked() {
     mv "$wants/test-dgx@installer.service" "$wants/test-dgx@installer2.service"
     run r --user installer --ldap-user ldapuser
     rm -rf "$wants" /etc/systemd/system/test-dgx@.service
+    [ "$status" -eq 0 ]
+}
+
+@test "remove-account:範本的計時器、UID 實例也算，範本沒用到實例名稱時不算" {
+    sys=/etc/systemd/system
+    wants=$sys/test-dgx.target.wants
+    mkdir -p "$wants"
+    printf '[Service]\nUser=%%i\n' > $sys/test-dgx@.service
+    printf '[Timer]\nOnCalendar=daily\n' > $sys/test-dgx@.timer
+    for name in test-dgx@installer.timer "test-dgx@$(id -u installer).service"; do
+        ln -s "$sys/test-dgx@.${name##*.}" "$wants/$name"
+        blocked installer "$wants/$name"
+        rm "$wants/$name"
+    done
+    printf '[Service]\nUser=nobody\nExecStart=/bin/true\n' > $sys/test-dgx@.service
+    ln -s $sys/test-dgx@.service "$wants/test-dgx@installer.service"
+    run r --user installer --ldap-user ldapuser
+    rm -rf "$wants" $sys/test-dgx@.service $sys/test-dgx@.timer
+    echo "$output"
     [ "$status" -eq 0 ]
 }
 

@@ -60,17 +60,23 @@ refresh_audit() {
 }
 
 dependencies() {
-    local dir file group personal="/var/spool/cron/crontabs/$USER_NAME"
-    local files=()
+    local dir file unit template group personal="/var/spool/cron/crontabs/$USER_NAME"
+    local files=() templates=()
     group="$(id -gn "$USER_NAME")" || return 1
     for dir in /{etc,usr/lib,lib,run}/systemd/system; do
         for file in "$dir"/*.service "$dir"/*.service.d/*.conf "$dir"/service.d/*.conf; do
             [[ "$file" == "$dir"/onboard-* ]] && continue
             [ -f "$file" ] && files+=("$file")
         done
-        for file in "$dir"/*@"$USER_NAME".service "$dir"/*.{wants,requires}/*@"$USER_NAME".service; do
-            [[ "${file##*/}" == onboard-* ]] && continue
-            if [ -L "$file" ] || [ -f "$file" ]; then echo "$file"; fi
+        for file in "$dir"/{,*.wants/,*.requires/}*@{"$USER_NAME","$uid"}.{service,timer,socket,path}; do
+            unit="${file##*/}"
+            [[ "$unit" == onboard-* ]] && continue
+            [ -L "$file" ] || [ -f "$file" ] || continue
+            templates=()
+            for template in /{etc,usr/lib,lib,run}/systemd/system/"${unit%%@*}"@{.*,.*.d/*.conf}; do
+                [ -f "$template" ] && templates+=("$template")
+            done
+            if [ ${#templates[@]} -eq 0 ] || grep -q '%[iI]' "${templates[@]}"; then echo "$file"; fi
         done
     done
     for file in /etc/crontab /etc/cron.d/* "$personal"; do
@@ -82,9 +88,10 @@ dependencies() {
             gsub(/\/(\.?\/)+/, "/", value)
             while ((pos = index(value, home))) {
                 before = substr(value, 1, pos - 1)
+                sub(/^.*[[:space:]"\047`=:,;(){}<>|&]/, "", before)
                 value = substr(value, pos + length(home))
                 after = substr(value, 1, 1)
-                if ((before !~ /[[:alnum:]_.-]$/ || before ~ /(^|[[:space:]"\047])-[[:alnum:]]*$/) && after !~ /[[:alnum:]_.+-]/) return 1
+                if (before ~ /^([-+@!]*|-[[:alnum:]]*)$/ && after !~ /[[:alnum:]_.+@-]/) return 1
             }
             return 0
         }
