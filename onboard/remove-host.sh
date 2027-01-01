@@ -280,10 +280,16 @@ rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@" </dev/nu
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/remove-host"
 STATE="$STATE_DIR/$NAME"
-saved="" completed=""
+saved="" completed="" st_exists=0 st_net="" st_pub=""
 if [[ -e $STATE || -L $STATE ]]; then
+    st_exists=1
     [[ -f $STATE && ! -L $STATE && -O $STATE && $(stat -c %a "$STATE") == 600 ]] || die "狀態檔必須屬於目前帳號且權限為 600"
-    read -r saved completed < "$STATE" || die "無法讀取狀態檔"
+    st_line="$(head -n1 -- "$STATE")" || die "無法讀取狀態檔"
+    [[ $st_line =~ ^([0-9.]+)\ (done|pending)(\ net)?(\ publish)?$ ]] ||
+        die "狀態檔 $STATE 內容不對，請確認舊紀錄已不適用後刪除該檔再重跑"
+    saved=${BASH_REMATCH[1]} completed=${BASH_REMATCH[2]}
+    [[ -z ${BASH_REMATCH[3]} ]] || st_net=1
+    [[ -z ${BASH_REMATCH[4]} ]] || st_pub=1
 fi
 GUIDE_PY='
 import re
@@ -305,7 +311,7 @@ with open(source, "rb") as src:
         elif not line.strip():
             table = False
         elif table and line.startswith(b"|"):
-            drop = line.split(b"|")[1].strip(b" \t`") == name
+            drop = line.split(b"|")[1].strip(b" \t\r\n\v\f`") == name
         found = found or drop
         if not drop:
             out.append(line)
@@ -331,7 +337,8 @@ find_guides() {
             guide_status=要做
         fi
     done
-    if [[ $guide_status == 要做 || -n $saved ]]; then
+    pub_status=""
+    if [[ $guide_status == 要做 || -n $st_pub ]]; then
         pub_status=未涵蓋
         if [[ -f $PUBLISHER ]]; then pub_status=要做; fi
     fi
@@ -343,6 +350,9 @@ network=(bash "$ROOT/network/add-host.sh" remove "$NAME" --config "$AH_CONF")
 plan="$("${network[@]}" --dry-run </dev/null)" || { echo "$plan"; die "add-host 預檢失敗"; }
 network_status=要做
 if [[ $plan == *"沒有 $NAME 的設定，沒有變更"* ]]; then network_status=已經沒有; fi
+if [[ -n $st_net && $network_status == 要做 ]]; then
+    die "狀態檔 $STATE 記錄上次已拿掉網路設定，但現在又有 $NAME 的紀錄，可能已重新上線；請確認舊紀錄已不適用後刪除該檔再重跑"
+fi
 plan_field() {
     awk -v key="$1:" '/^(IP|MAC):/ {
         for (i=1; i<=NF; i++) if (index($i, key)==1) {
@@ -416,7 +426,7 @@ PY
     TEMP=""
 }
 
-if [[ -z $IP && $network_status == 已經沒有 ]]; then
+if [[ -z $IP && $network_status == 已經沒有 && $st_exists == 0 ]]; then
     [[ ${A[DNS_HOSTS]:-} =~ ^/[A-Za-z0-9._/-]+$ ]] || die "DNS_HOSTS 不正確"
     gone_dns="$(rssh "cat ${A[DNS_HOSTS]}")" || die "讀不到 NAS DNS"
     awk -v name="$NAME" -v alias="$ALIAS" -v fqdn="$NAME.${A[DOMAIN]:-}" '
@@ -434,9 +444,12 @@ if [[ -z $IP && $network_status == 已經沒有 ]]; then
          for(i=1;i<n;i++) if((w[i]=="host" || w[i]=="#dev_name" || w[i]=="dev_name") && w[i+1]==name) exit 1}
     ' <<< "$gone_dhcp" || die "查不到 IP，但 NAS DHCP 還有 $NAME 的保留，請加 --ip IP"
     [[ $guide_status != 要做 ]] || die "查不到 IP，但 SSH 連線說明清單還有 $NAME，請加 --ip IP"
-    echo "已移除 $NAME：DHCP、DNS、SSH 設定、主機清單都沒有這台，也沒有未完成的狀態檔"
     if ((APPLY)); then clean_known "$ALIAS"; fi
-    cleanup 0
+    echo "已移除 $NAME：DHCP、DNS、SSH 設定、主機清單都沒有這台，也沒有未完成的狀態檔"
+    gone_rc=0
+    if [[ $guide_status == 未涵蓋 ]]; then echo "未涵蓋　SSH 連線說明清單（沒有設定檔，無法核對）"; gone_rc=2; fi
+    if [[ ! -f $ROOT/monitor/zabbix/add-node.sh ]]; then echo "未涵蓋　Zabbix 與 nodes.yml（缺少 add-node.sh，無法核對）"; gone_rc=2; fi
+    cleanup "$gone_rc"
 fi
 [[ -n $IP ]] || die "查不到 $ALIAS，請加 --ip IP"
 [[ -z $saved || $saved == "$IP" ]] || die "狀態檔 $STATE 的 IP $saved 與目前的 $IP 不同，請確認舊紀錄已不適用後刪除該檔再重跑"
@@ -655,7 +668,8 @@ exec 4>&-
 save_state() {
     (umask 077; mkdir -p -- "$STATE_DIR")
     TEMP="$(mktemp "$STATE_DIR/.$NAME.XXXXXX")"
-    printf '%s %s\n' "$IP" "$1" > "$TEMP"
+    if [[ -n ${1:-} ]]; then completed=$1; fi
+    printf '%s %s%s%s\n' "$IP" "$completed" "${st_net:+ net}" "${st_pub:+ publish}" > "$TEMP"
     mv -fT -- "$TEMP" "$STATE"
     TEMP=""
 }
@@ -702,7 +716,13 @@ if [[ -n $shares ]]; then
 fi
 "${network[@]}" --yes </dev/null || die "add-host.sh 失敗"
 if [[ $network_status == 要做 ]]; then network_status=完成; fi
+st_net=1
+save_state
 find_guides
+if ((${#guide_files[@]})); then
+    st_pub=1
+    save_state
+fi
 for f in "${guide_files[@]}"; do
     backup="$f.bak-remove-host-$(date +%Y%m%d-%H%M%S-%N)"
     (umask 077; set -C; cat -- "$f" > "$backup") || die "備份 $f 失敗"
@@ -720,10 +740,16 @@ if [[ $pub_status == 要做 ]]; then
     bash "$PUBLISHER" --config "$GUIDE_CONF" </dev/null ||
         die "SSH 連線說明重建或發佈失敗，清單已更新；已簽章的腳本需要重新簽章時也會停在這裡，請依上面的訊息處理"
     pub_status=完成
+    st_pub=""
+    save_state
 fi
 
-if [[ $host_status != 完成* ]]; then
-    [[ ! -f $HOME/.ssh/known_hosts ]] || echo "主機端尚未完成，保留 $HOME/.ssh/known_hosts 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
+final_rc=0
+if [[ $host_status == 沒有清到* || $z_status == 未涵蓋 || $guide_status == 未涵蓋 || $pub_status == 未涵蓋 ]]; then
+    final_rc=2
+fi
+if ((final_rc)); then
+    [[ ! -f $HOME/.ssh/known_hosts ]] || echo "還有沒完成的項目，保留 $HOME/.ssh/known_hosts 裡 $ALIAS、$IP 的主機金鑰供之後續跑"
 else
     clean_known "$ALIAS" "$IP"
 fi
@@ -735,7 +761,7 @@ if [[ $pub_status == 未涵蓋 ]]; then
     printf '  bash onboard/publish-guides.sh --config %q\n' "$GUIDE_CONF"
 fi
 keep_list
-if [[ $host_status == 沒有清到* || $z_status == 未涵蓋 || $guide_status == 未涵蓋 || $pub_status == 未涵蓋 ]]; then
+if ((final_rc)); then
     cleanup 2
 fi
 rm -f -- "$STATE" || die "無法刪除狀態檔 $STATE"
