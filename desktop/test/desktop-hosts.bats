@@ -61,3 +61,4 @@ teardown() { lab_teardown; }
 @test "安裝:驗證次數過多也當成密碼被拒" { too_many_failures $ADD; }
 @test "安裝:檢查時斷線不當成密碼錯誤" { dropped_during_check $ADD; }
 @test "安裝:中斷後無法確認遠端時保留暫存並提醒" { unknown_after_interrupt $ADD; }
+@test "安裝:檢查時還沒拿到暫存目錄名稱就中斷時提醒" { interrupted_before_start $ADD; }
