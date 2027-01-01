@@ -192,7 +192,7 @@ Describe '一鍵設定的結束碼' {
         }
     }
     AfterAll {
-        Remove-Item function:global:netsh, function:global:Get-NetAdapter, function:global:Get-PnpDeviceProperty -ErrorAction SilentlyContinue
+        Remove-Item function:netsh, function:Get-NetAdapter, function:Get-PnpDeviceProperty -ErrorAction SilentlyContinue
         Remove-Variable -Scope Global AddFails, Connect, NoInner, Ran -ErrorAction SilentlyContinue
     }
 
@@ -437,7 +437,7 @@ Describe 'Windows 實機' {
         $script:FakeInner = 'function Get-PnpDeviceProperty { param($InstanceId, $KeyName) [pscustomobject]@{ Data = $InstanceId -like "PCI*" } }'
         $script:FakeRadio = "$FakeInner; function Get-NetAdapter { param([switch]`$Physical) [pscustomobject]@{ Name='Wi-Fi'; PhysicalMediaType='Native 802.11'; MacAddress='00-00-5E-00-53-01'; PermanentAddress='00005E005302'; PnPDeviceID='PCI\A' } }"
         if ($IsWindows) {
-            Remove-Item function:global:netsh -ErrorAction SilentlyContinue
+            Remove-Item function:netsh -ErrorAction SilentlyContinue
             $script:WinPs = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
             $script:OriginalOutputEncoding = [Console]::OutputEncoding
             [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)

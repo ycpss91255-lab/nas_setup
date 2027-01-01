@@ -319,7 +319,9 @@ Register this address: 00:00:5e:00:53:02' ]
 
 @test "macOS 用有介面名稱的全部系統項目查內建，不限一種驅動類別" {
     mac_ports 00:00:5e:00:53:02
-    sed -i 's|^cat <<|[ "$*" = "-r -k BSD Name -d 1 -l" ] \|\| exit 0\ncat <<|' "$T/ioreg"
+    { echo '#!/bin/bash'; echo '[ "$*" = "-r -k BSD Name -d 1 -l" ] || exit 0'; tail -n +2 "$T/ioreg"; } > "$T/ioreg.new"
+    chmod +x "$T/ioreg.new"
+    mv "$T/ioreg.new" "$T/ioreg"
     run bash "$T/m.command" --lang en
     [ "$status" = 0 ]
     [[ "$output" == *"Register this address: 00:00:5e:00:53:02" ]]

@@ -82,7 +82,7 @@ x() { plutil -extract "$1" raw -o - "$T/p.mobileconfig"; }
     run env HOME="$T/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$T/wifi-mac-macos.command" --lang zh
     [ "$status" -eq 0 ]
     [[ "$output" == *主機名稱* ]] || false
-    [[ "$output" == *把這個檔案交給管理者* ]] || false
+    [[ "$output" == *把這個檔案交給管理員* ]] || false
     cmp "$T/english" "$report"
 }
 
