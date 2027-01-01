@@ -17,7 +17,6 @@ setup() {
     echo "127.0.1.1 node-1" > "$R/etc/hosts"
     echo node-1.lab.example > "$N/exporter"
     export BACKUP="$T/backups/20260101-010101-rename-node-1-731"
-    cp "$N/dns" "$HOME/hosts"
     printf 'Host lab.node-1\n' > "$HOME/config"
     printf 'node-1 lab.node-1\n' > "$HOME/list"
     printf 'node-1 node-10\n' | tee "$G/node-1" "$G/history/audit" "$G/untracked" > "$HOME/readme"
@@ -41,7 +40,6 @@ DNS_HOSTS=$N/dns
 DNS_SERVER=192.0.2.53
 DHCP_CONF=$N/nm.conf
 DHCP_IF=eth0
-HOSTS_FILE=$HOME/hosts
 SSH_CONF=$HOME/config
 HOSTS_LIST=$HOME/list
 CONF
@@ -197,7 +195,8 @@ echo "備份:$BACKUP"
 if [ -f "$T/dual" ]; then
     sed -i -E "s/\[\{[^}]+\},/[/" "$N/nm.conf"
 fi
-sed -i s/node-1/node-2/g "$N/dhcp" "$N/nm.conf" "$N/dns" "$HOME/hosts" "$HOME/config" "$HOME/list" || exit 1
+sed -i s/node-1/node-2/g "$N/dhcp" "$N/nm.conf" "$N/dns" "$HOME/config" "$HOME/list" || exit 1
+sed -i "s/ node-2[.]lab[.]example$/& ip.lab.node-2/" "$N/dns" || exit 1
 for step in dhcp dns ssh; do
     python3 "$ROOT/network/rename_state.py" "$step" "$STATE" node-1 node-2 "$RENAME_HOSTID" "$HOME/config" lab lab.example || exit 1
 done'
@@ -919,12 +918,19 @@ dns_fixture() {
     check_failure "NAS DNS"
 }
 
-@test "改名:check 拒絕 HOSTS_FILE 缺少新名或 IP 不符" {
+@test "改名:舊狀態檔 dns_alias 為 false 時 check 仍要求 NAS DNS 別名" {
     apply_name
-    echo '192.0.2.22 ip.lab.node-10' > "$HOME/hosts"
-    check_failure "$HOME/hosts"
-    echo '192.0.2.99 ip.lab.node-2' > "$HOME/hosts"
-    check_failure "$HOME/hosts"
+    python3 - "$STATE" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    state = json.load(f)
+state["dns_alias"] = False
+with open(sys.argv[1], "w") as f:
+    json.dump(state, f)
+PY
+    rename_host check
+    sed -i 's/ ip.lab.node-2$//' "$N/dns"
+    check_failure "NAS DNS"
 }
 
 @test "改名:check 拒絕 nodes.yml 有新標籤但 target 指向其他主機" {
@@ -1076,12 +1082,10 @@ dns_unavailable() {
     check_failure known_hosts
 }
 
-@test "改名:NAS DNS 原本只有 FQDN 時保留本機 hosts 別名，重跑和 check 都成功" {
+@test "改名:NAS DNS 原本只有 FQDN 時同一行補別名，重跑和 check 都成功" {
     echo '192.0.2.21 node-1.lab.example' > "$N/dns"
-    echo '192.0.2.21 ip.lab.node-1' > "$HOME/hosts"
     apply_name
-    [ "$(cat "$N/dns")" = '192.0.2.21 node-2.lab.example' ]
-    [ "$(cat "$HOME/hosts")" = '192.0.2.21 ip.lab.node-2' ]
+    [ "$(cat "$N/dns")" = '192.0.2.21 node-2.lab.example ip.lab.node-2' ]
     before="$(snapshot)"
     : > "$T/events"
     : > "$T/log/calls"
@@ -1815,7 +1819,7 @@ s["ip"] = "192.0.2.22"
 open(sys.argv[1], "w").write(json.dumps(s))
 PY2
     touch -d '+1 minute' "$T/backups/rename-host/node-2-node-1.state"
-    sed -i s/192.0.2.21/192.0.2.22/g "$N/nm.conf" "$N/dns" "$HOME/hosts"
+    sed -i s/192.0.2.21/192.0.2.22/g "$N/nm.conf" "$N/dns"
     export FQDN_IP=192.0.2.22 ALIAS_IP=192.0.2.22
     run apply_name
     echo "$output"

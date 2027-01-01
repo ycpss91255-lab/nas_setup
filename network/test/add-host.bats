@@ -1390,7 +1390,8 @@ EOF
 rename_fixture() {
     if [ "${1:-helper}" = helper ]; then helper_mode; fi
     withlist
-    sed -i '/node-01\.lab\.example$/s/$/ ip.lab.node-01/' "$T/nas/lab.hosts"
+    sed -i '/^HOSTS_FILE=/d' "$T/add-host.conf"
+    rm "$HOME/hosts.d/02-lab.hosts"
     ssh_file="$HOME/.ssh/config.d/02-lab.conf"
     cat >> "$ssh_file" <<'MATCH'
 
@@ -1407,7 +1408,7 @@ MATCH
 }
 
 rename_snapshot() {
-    snapshot
+    sha256sum "$T/nas/nm_dhcpd.conf" "$T/nas/dhcpd_eth0.conf" "$T/nas/lab.hosts" "$ssh_file"
     sha256sum "$T/hosts.list" "$T/log/requests"
 }
 
@@ -1425,7 +1426,7 @@ assert sorted((r["Device_name"], r["MAC_address"], r["IP_address"]) for r in row
 PY
 }
 
-@test "add-host:rename 只改一筆 DHCP 名稱，DNS 全名、別名、hosts 和清單一起換" {
+@test "add-host:rename 只改一筆 DHCP 名稱，DNS 全名、別名和清單一起換" {
     rename_fixture
     run ahh rename node-01 node-03
     echo "$output"
@@ -1433,9 +1434,19 @@ PY
     reservations_for node-03
     grep -Fqx '#dev_name "node-03";' "$T/nas/dhcpd_eth0.conf"
     diff -w "$T/expected.dns" "$T/nas/lab.hosts"
-    grep -Eq '^192\.0\.2\.21[[:space:]]+ip\.lab\.node-03$' "$HOME/hosts.d/02-lab.hosts"
     grep -Fxq 'node-03 lab.node-03' "$T/hosts.list"
-    if grep -q node-01 "$T/hosts.list" "$HOME/hosts.d/02-lab.hosts"; then false; fi
+    if grep -q node-01 "$T/hosts.list"; then false; fi
+}
+
+@test "add-host:rename NAS DNS 原本只有 FQDN 時在同一行補上新別名" {
+    rename_fixture
+    sed -i 's/[[:space:]]*ip[.]lab[.]node-01$//' "$T/nas/lab.hosts"
+    run ahh rename node-01 node-03
+    echo "$output"
+    [ "$status" -eq 0 ]
+    diff -w "$T/expected.dns" "$T/nas/lab.hosts"
+    [[ "$output" == *"DNS 已確認查不到 node-01.lab.example、ip.lab.node-01"* ]]
+    [[ "$output" == *"DNS 已確認:node-03.lab.example、ip.lab.node-03"* ]]
 }
 
 @test "add-host:rename 同時更新 Host、HostKeyAlias 與三條 Match originalhost，保留萬用字元" {
@@ -1905,6 +1916,7 @@ await_unconfirmed_delete() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"ssh -G lab.box-03"* ]]
     rename_no_changes
+}
 
 @test "add-host:設定檔沒有 HOSTS_FILE、這台電腦也沒有 hosts 檔時照常新增，不建立 hosts 檔" {
     sed -i '/^HOSTS_FILE=/d' "$T/add-host.conf"
