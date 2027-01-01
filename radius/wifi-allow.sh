@@ -385,6 +385,7 @@ case "$cmd" in
     mode) mv -f "$lk/new" "$m" ;;
     migrate)
         printf 'WIFI_MAC_MODE=%s\n' "$mode" > "$lk/mode"
+        chmod 600 "$lk/mode"
         mv -f "$lk/mode" "$m"
         mv -f "$lk/new" "$f"
         ;;

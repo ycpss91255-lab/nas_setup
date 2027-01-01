@@ -342,9 +342,9 @@ nas mv saved.lock "$module/images.lock"
 nas bash -c "sed 's/node-1/node-2/' input/nodes.yml >> $dir/nodes.yml"
 negative_check "檢查發現主機數不符"
 nas cp input/nodes.yml "$dir/nodes.yml"
-sql "UPDATE actions SET name='test-disabled' WHERE name='Lab syslog: DNS, agent, uplink'"
+sql "UPDATE actions SET name='test-disabled' WHERE name='Lab syslog: DNS, agent, uplink, certificates'"
 negative_check "檢查發現告警 action 缺失"
-sql "UPDATE actions SET name='Lab syslog: DNS, agent, uplink' WHERE name='test-disabled'"
+sql "UPDATE actions SET name='Lab syslog: DNS, agent, uplink, certificates' WHERE name='test-disabled'"
 sql "UPDATE media_type SET name='test-disabled' WHERE name='Lab syslog'"
 negative_check "檢查發現告警 media type 缺失"
 sql "UPDATE media_type SET name='Lab syslog' WHERE name='test-disabled'"
@@ -381,7 +381,7 @@ check "人工修改版備份為 600" nas bash -c 'for f in "$1"/access.bak-*; do
     if cmp -s edited "$f" && [ "$(stat -c %a "$f")" = 600 ]; then exit 0; fi
 done; exit 1' _ "$dir"
 check "setup 讀到新版 nodes.yml" test "$(sql "SELECT count(*) FROM hosts_groups JOIN hosts USING(hostid) JOIN hstgrp USING(groupid) WHERE host='node-1' AND hstgrp.name='Nodes/team'")" = 1
-check "alert 讀到新版 alert.env" test "$(sql "SELECT c.value FROM conditions c JOIN actions a USING(actionid) WHERE a.name='Lab syslog: DNS, agent, uplink' AND c.conditiontype=4")" = 4
+check "alert 讀到新版 alert.env" test "$(sql "SELECT c.value FROM conditions c JOIN actions a USING(actionid) WHERE a.name='Lab syslog: DNS, agent, uplink, certificates' AND c.conditiontype=4")" = 4
 secret_hashes > "$work/after"
 check "密碼與 token 不變" cmp -s "$work/secrets" "$work/after"
 

@@ -7,6 +7,8 @@ SID="S-1-5-21-1-2-3"
 
 setup() {
     common_setup
+    mkdir -p "$T/repo/onboard" "$T/repo/ldap"
+    cp /repo/ldap/ldap-user.sh /repo/ldap/ldap-hash.py "$T/repo/ldap/"
     export FAKE_LDAP="$T/ldap.json" FAKE_LDAP_LOG="$T/log/ldap" FAKE_ADMIN_PW="admin-pw"
     for c in search add modify delete passwd; do
         case "$c" in search) n=ldapsearch ;; add) n=ldapadd ;; modify) n=ldapmodify ;; delete) n=ldapdelete ;; passwd) n=ldappasswd ;; esac
@@ -34,7 +36,7 @@ EOF
 }
 teardown() { common_teardown; }
 
-lu() { bash /repo/ldap/ldap-user.sh --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --no-home "$@"; }
+lu() { bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --no-home "$@"; }
 attr() { python3 -c "import json,sys; e=json.load(open('$FAKE_LDAP')).get(sys.argv[1],{}); print('\n'.join(e.get(sys.argv[2],[])))" "$1" "$2"; }
 not() { ! "$@"; }
 member() { attr "$1" memberUid | grep -qx "$2"; }
@@ -135,9 +137,20 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
     [ "$(attr "uid=bob,ou=people,$B" sambaNTPassword)" = 8846F7EAEE8FB117AD06BDD830B7586C ]
 }
 
-@test "ldap-user:add 後呼叫 NAS 家目錄建立步驟" {
-    mkdir -p "$T/repo"; cp -r /repo/ldap "$T/repo/"
+stub_bind_home() {
     printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--bind-user NAME --bind-pw-file FILE"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
+}
+
+@test "ldap-user:沒有查詢帳號時用 --user 建家目錄且省略 --bind-user" {
+    stub_bind_home
+    run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --home-ssh nas-ssh add --user bob --password-file "$T/upw" --yes
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/log/home")" = "init-nas-home --nas nas-ssh --user bob" ]
+}
+
+@test "ldap-user:--bind-user 優先於站點設定檔，add 後傳給家目錄腳本" {
+    stub_bind_home
+    echo SCAN_USER=bob > "$T/repo/onboard/onboard.conf"
     run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --home-ssh nas-ssh --bind-user reader add --user bob --password-file "$T/upw" --yes
     echo "$output"
     [ "$status" -eq 0 ]
@@ -147,7 +160,6 @@ has_dn() { python3 -c "import json,sys; sys.exit(0 if sys.argv[1] in json.load(o
 }
 
 @test "ldap-user:--no-home 不呼叫家目錄步驟" {
-    mkdir -p "$T/repo"; cp -r /repo/ldap "$T/repo/"
     printf '#!/bin/bash\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
     run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --no-home add --user bob --password-file "$T/upw" --yes
     [ "$status" -eq 0 ]
@@ -306,16 +318,15 @@ EOF
     [ "$(printf '中文密碼' | python3 -I /repo/ldap/ldap-hash.py | paste -sd' ')" = "00E4F2166F5846F3970F64E2D22CD4EA -" ]
 }
 
-@test "ldap-user:del 提醒節點上 rootless docker 的殘留要另外清" {
+@test "ldap-user:del 提醒用 cleanup-ldap-user.sh 清除 rootless docker 殘留" {
     run lu del --user alice --backup-dir "$T/bak" --yes
     [ "$status" -eq 0 ]
     [[ "$output" == *"cleanup-ldap-user.sh"* ]]
-    [[ "$output" == *"/etc/subuid"* ]]
-    [[ "$output" == *"/var/lib/rootless-docker/1000004"* ]]
+    [[ "${output,,}" == *"rootless docker"* ]]
+    [[ "$output" != *"手動刪除"* ]]
 }
 
 @test "ldap-user:舊版家目錄腳本不支援 --bind-user 時只帶 --nas、--user" {
-    mkdir -p "$T/repo"; cp -r /repo/ldap "$T/repo/"
     printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--nas IP --user NAME"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
     run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --home-ssh nas-ssh --bind-user reader add --user bob --password-file "$T/upw" --yes
     echo "$output"
@@ -437,7 +448,6 @@ EOF2
 }
 
 @test "ldap-user:家目錄腳本支援 --entry 時直接給 uid/gid,不用查詢帳號密碼" {
-    mkdir -p "$T/repo"; cp -r /repo/ldap "$T/repo/"
     printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--entry NAME:UID:GID --bind-user NAME"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
     run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" --home-ssh nas-ssh add --user bob --password-file "$T/upw" --yes
     echo "$output"
@@ -445,27 +455,43 @@ EOF2
     [ "$(cat "$T/log/home")" = "init-nas-home --nas nas-ssh --entry bob:1000005:1000000" ]
 }
 
-@test "ldap-user:第一次設定可以用 add 建查詢帳號，只在主要群組、不建家目錄" {
-    mkdir -p "$T/repo/ldap"; cp /repo/ldap/ldap-user.sh /repo/ldap/ldap-hash.py "$T/repo/ldap/"
+@test "ldap-user:add 建立站點設定檔的查詢帳號，只在主要群組、不建家目錄" {
+    echo SCAN_USER=reader > "$T/repo/onboard/onboard.conf"
     printf '#!/bin/bash\n[ "$1" = --help ] && { echo "--entry NAME:UID:GID"; exit 0; }\necho "init-nas-home $*" >> %s/log/home\n' "$T" > "$T/repo/ldap/init-nas-home.sh"
-    run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" add --user ldap-reader --password-file "$T/upw" --yes
+    run bash "$T/repo/ldap/ldap-user.sh" --nas 192.0.2.10 --domain example.com --admin-pw-file "$T/apw" add --user reader --password-file "$T/upw" --yes
     echo "$output"
     [ "$status" -eq 0 ]
-    has_dn "uid=ldap-reader,ou=people,$B"
-    member "cn=Domain Users,ou=group,$B" ldap-reader
-    not member "cn=lab-users,ou=group,$B" ldap-reader
+    has_dn "uid=reader,ou=people,$B"
+    member "cn=Domain Users,ou=group,$B" reader
+    not member "cn=lab-users,ou=group,$B" reader
+    not member "cn=lab-gpu,ou=group,$B" reader
     [ ! -e "$T/log/home" ]
 }
 
 @test "ldap-user:查詢帳號不能加群組，已經存在也不動" {
-    run lu add --user ldap-reader --group lab-users --password-file "$T/upw" --yes
+    run lu --bind-user reader add --user reader --group lab-users --password-file "$T/upw" --yes
     [ "$status" -ne 0 ]
-    not has_dn "uid=ldap-reader,ou=people,$B"
+    not has_dn "uid=reader,ou=people,$B"
     run lu --bind-user alice add --user alice --password-file "$T/upw" --yes
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"已經存在"* ]]
     [ "$(attr "uid=alice,ou=people,$B" uidNumber)" = "1000004" ]
-    run lu del --user ldap-reader --backup-dir "$T/bak" --yes
+    run lu --bind-user reader del --user reader --backup-dir "$T/bak" --yes
     [ "$status" -ne 0 ]
+}
+
+@test "ldap-user:拒絕刪除站點設定檔的查詢帳號" {
+    echo SCAN_USER=alice > "$T/repo/onboard/onboard.conf"
+    run lu del --user alice --backup-dir "$T/bak" --yes
+    [ "$status" -ne 0 ]
+    [[ "$output" == *查詢帳號* ]]
+    has_dn "uid=alice,ou=people,$B"
+}
+
+@test "ldap-user:明確指定不合法的 --bind-user 仍拒絕" {
+    run lu --bind-user 'bad/name' list
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--bind-user* ]]
+    [ ! -s "$FAKE_LDAP_LOG" ]
 }

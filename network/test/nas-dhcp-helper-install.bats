@@ -100,7 +100,7 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     grep -qx '0 3 \* \* \* /sbin/qfstrim' "$T/crontab"
     grep -qx admin "$T/cron/cron.update"
     ls "$T/bk"/dhcp-helper-*/crontab "$T/bk"/dhcp-helper-*/spool-admin "$T/bk"/dhcp-helper-*/nm_dhcpd.conf "$T/bk"/dhcp-helper-*/dhcpd_eth0.conf
-    ! grep -q secret-pw "$T/log/sudo" "$T/log/calls"
+    ! grep -q secret-pw "$T/log/sudo" "$T/log/calls" || false
     [ -z "$(ls /tmp | grep nas-dhcp-helper)" ]
 }
 
@@ -181,7 +181,7 @@ H() { echo "$T/pool/nas-dhcp-helper"; }
     run nd --sudo-password-file "$T/pw" uninstall
     [ "$status" -eq 0 ]
     [ ! -e "$(H)" ]
-    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin"
+    ! grep -q nas-dhcp-helper "$T/crontab" "$T/cron/admin" || false
     grep -qx '0 3 \* \* \* /sbin/qfstrim' "$T/crontab"
     run nd --sudo-password-file "$T/pw" uninstall
     [ "$status" -eq 0 ]
