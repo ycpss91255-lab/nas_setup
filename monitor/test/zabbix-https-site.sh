@@ -31,7 +31,12 @@ cat > "$W/ssh.sh" <<E2
 exec docker exec -i -u 1000:100 $P-nas sh -c "\${*: -1}"
 E2
 printf '%s\n' NAS_SSH=nas "SITE_NAME=$NAME" SITE_IP=192.0.2.5 LAN_SUBNET=192.0.2.0/24 LAN_PARENT=eth0 CA_DIR=/vault "CA_FILE=$W/ca.pem" ZABBIX_DIR=/z REMOTE_DIR=/s/zabbix-https > "$W/site.conf"
-deploy() { SSH="bash $W/ssh.sh" bash "$W/monitor/zabbix-https/deploy.sh" "$1" --config "$W/site.conf"; }
+mkdir "$W/bin"
+for t in curl ping; do printf '#!/bin/sh\nexec docker exec %s %s "$@"\n' "$P-client" "$t" > "$W/bin/$t"; done
+chmod 755 "$W/bin/"*
+c mkdir -p "$W"
+c sh -c "cat > '$W/ca.pem'" < "$W/ca.pem"
+deploy() { PATH="$W/bin:$PATH" SSH="bash $W/ssh.sh" bash "$W/monitor/zabbix-https/deploy.sh" "$1" --config "$W/site.conf"; }
 n sh -c 'cat > /zabbix/compose.yaml' <<E2
 name: zabbix
 services:
