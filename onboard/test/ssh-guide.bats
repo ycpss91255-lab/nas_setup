@@ -8,6 +8,7 @@ setup() {
     script="$BATS_TEST_DIRNAME/../ssh-guide.sh"
     mkdir -p "$T/bin" "$T/remote"
     printf 'team-1=grp-a\nb=grp-b\n' > "$T/map"
+    : > "$T/known_hosts"
     cat > "$T/bin/ssh" <<'SH'
 #!/bin/bash
 set -euo pipefail
@@ -49,10 +50,10 @@ guide() { bash "$script" "$@"; }
     [ "$status" -eq 1 ]
 }
 
-@test "ssh-guide --help 列出三個子命令" {
+@test "ssh-guide --help 列出四個子命令" {
     run guide --help
     [ "$status" -eq 0 ]
-    [[ "$output" == *collect* && "$output" == *build* && "$output" == *publish* ]]
+    [[ "$output" == *hostkeys* && "$output" == *--domain* && "$output" == *--known-hosts* && "$output" == *collect* && "$output" == *build* && "$output" == *publish* ]]
 }
 
 @test "ssh-guide --help 說明新檔名與必要選項" {
@@ -141,7 +142,7 @@ MD
 }
 
 build() {
-    guide build --template "$T/template" --map "$T/map" --access "$T/access" --out "$T/out" "$@" 2>"$T/err"
+    guide build --template "$T/template" --map "$T/map" --access "$T/access" --known-hosts "$T/known_hosts" --out "$T/out" "$@" 2>"$T/err"
 }
 
 @test "build 精確比對群組，依範本順序保留原文，警告缺列並保留其他資料夾" {
@@ -171,6 +172,7 @@ exec /bin/mv "$@"
 SH
     chmod +x "$T/bin/mv"
     mkdir -p "$T/out/b"
+    ln -s "$T/map" "$T/out/b/known_hosts"
     ln -s "$T/map" "$T/out/b/user-ssh-key.sh"
     run build
     [ "$status" -eq 0 ]
@@ -181,6 +183,10 @@ SH
         grep -q -- '^-fT ' "$T/expected"
         grep -F -- " $T/out/$code/user-ssh-key.sh" "$T/moves" > "$T/actual"
         cmp "$T/expected" "$T/actual"
+        [ ! -L "$T/out/$code/known_hosts" ]
+        sed 's/user-ssh-key.sh/known_hosts/g' "$T/expected" > "$T/expected-keys"
+        grep -F -- " $T/out/$code/known_hosts" "$T/moves" > "$T/actual"
+        cmp "$T/expected-keys" "$T/actual"
     done
 }
 
@@ -190,7 +196,7 @@ SH
     for file in map access template; do
         mv "$file" "$file=test"
     done
-    run guide build --map map=test --access access=test --template template=test --out out
+    run guide build --map map=test --access access=test --known-hosts known_hosts --template template=test --out out
     [ "$status" -eq 0 ]
     diff -u <(sed '/^| host-[bd] /d' template=test) out/team-1/README.md
 }
@@ -312,6 +318,7 @@ nas() {
     echo keep > "$T/dest/old/README.md"
     for code in team-1 b old; do
         mkdir -p "$T/out/$code"
+        echo "$code keys" > "$T/out/$code/known_hosts"
         echo "$code script" > "$T/out/$code/user-ssh-key.sh"
         for ext in md pdf; do
             echo "$code $ext" > "$T/out/$code/README.$ext"
@@ -345,7 +352,7 @@ publish() {
         [ "$(grep -o "$cmd" <<< "$output" | wc -l)" -ge 2 ]
     done
     [[ "$output" == *"chmod 700"* && "$output" == *"chmod 600"* ]]
-    [[ "$output" == *user-ssh-key.sh* ]]
+    [[ "$output" == *user-ssh-key.sh* && "$output" == *known_hosts* ]]
     echo "team-1=grp-a" > "$T/map"
     run publish --dry-run --gid-host host-gid
     [ "$status" -eq 0 ]
@@ -361,7 +368,7 @@ check_access() {
     local acl="u::rwx,g::---,o::---,g:grp-admin:r-x,g:$gid:r-x"
     grep -Fxq -- "$T/dest -m $acl ./$code" "$T/$code.acl"
     grep -Fq -- " -d -m $acl ./$code" "$T/$code.acl"
-    for file in README.md README.pdf user-ssh-key.sh; do
+    for file in README.md README.pdf user-ssh-key.sh known_hosts; do
         cmp "$T/out/$code/$file" "$dir/$file"
         [ "$(stat -c %a "$dir/$file")" = 600 ]
         grep -F "./$code/$file" "$T/$code.acl" | grep -Fq -- " -b "
@@ -392,7 +399,7 @@ check_access() {
     grep -Eq '^tar .*--no-same-owner( |$)' "$T/nas-command"
 }
 
-@test "publish 關閉目錄後才放入新檔，三份檔案 ACL 都設好才開放目錄與預設 ACL" {
+@test "publish 關閉目錄後才放入新檔，四份檔案 ACL 都設好才開放目錄與預設 ACL" {
     nas
     echo 'b=grp-b' > "$T/map"
     cat > "$T/remote/mv" <<'SH'
@@ -411,7 +418,7 @@ SH
     run publish --gid-host host-gid --admin-group grp-admin
     [ "$status" -eq 0 ]
     check_access b 5202
-    for file in README.md README.pdf user-ssh-key.sh; do
+    for file in README.md README.pdf user-ssh-key.sh known_hosts; do
         awk -v file="$file" '
             / -b \.\/b$/ { cleared = NR }
             / -k \.\/b$/ { defaults = NR }
@@ -604,4 +611,95 @@ check_skipped_host() {
     touch "$T/sssd/conf.d/unreadable.conf"
     echo 'simple_allow_groups = grp-a' > "$T/sssd/conf.d/z.conf"
     check_skipped_host
+}
+
+hostkeys() {
+    guide hostkeys --hosts "$T/hosts" --domain example.org 2>"$T/err"
+}
+
+@test "hostkeys 沿用主機清單，嚴格驗證，主機轉小寫並只保留有效類型與 base64" {
+    hosts
+    sed -i 's/host-a/Host-A/' "$T/hosts"
+    cat > "$T/dest-x.conf" <<'KEYS'
+ssh-ed25519 AAAA user-a
+ssh-dss AAAA
+ssh-rsa A==A
+ssh-rsa AAA
+ssh-rsa AAA!
+ssh-rsa A===
+ecdsa-sha2-nistp256 YQ== comment
+KEYS
+    echo 'ssh-rsa YWI= comment' > "$T/dest-y.conf"
+    run hostkeys
+    [ "$status" -eq 0 ]
+    [ "$output" = $'host-a.example.org ssh-ed25519 AAAA\nhost-a.example.org ecdsa-sha2-nistp256 YQ==\nhost-b.example.org ssh-rsa YWI=' ]
+    for dest in dest-x dest-y; do
+        grep -qxF -- "-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -- $dest cat /etc/ssh/ssh_host_*_key.pub" "$T/ssh"
+        [ ! -s "$T/$dest.stdin" ]
+    done
+}
+
+@test "hostkeys 需要 domain 與 hosts，連線失敗或無有效行警告後繼續" {
+    hosts
+    run guide hostkeys --hosts "$T/hosts"
+    [ "$status" -eq 1 ]
+    run guide hostkeys --domain example.org
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/ssh" ]
+    printf 'host-c host-z\nhost-a dest-x\nhost-b dest-y' > "$T/hosts"
+    echo 'ssh-rsa AAAA' > "$T/dest-y.conf"
+    run hostkeys
+    [ "$status" -eq 3 ]
+    [ "$output" = 'host-b.example.org ssh-rsa AAAA' ]
+    grep -F '略過 host-c' "$T/err"
+    grep -F '略過 host-a' "$T/err"
+}
+
+@test "build 必須給 --known-hosts，拒絕雜湊、標記與逗號清單" {
+    template
+    run guide build --template "$T/template" --map "$T/map" --access "$T/access" --out "$T/out"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *--known-hosts* ]]
+    for host in '|1|AAAA|BBBB' '@revoked host-a' 'host-a,host-b'; do
+        echo "$host ssh-rsa AAAA" > "$T/known_hosts"
+        run build
+        [ "$status" -eq 1 ]
+        [ ! -e "$T/out/b/known_hosts" ]
+    done
+}
+
+@test "build 只依各組完整名稱欄的反引號主機保留多把金鑰，缺少時警告" {
+    template
+    cat > "$T/template" <<'MD'
+其他 `host-d.example.org`
+
+| 主機 | 備註 | 完整名稱 |
+|---|---|---|
+| host-a | `host-b.example.org` | `Host-A.Example.Org` |
+| host-b | | `host-b.example.org` |
+| host-c | | `host-c.example.org` |
+| host-a | | host-d.example.org |
+MD
+    cat > "$T/known_hosts" <<'KEYS'
+host-a.example.org ssh-rsa AAAA
+host-b.example.org ssh-ed25519 BBBB
+host-a.example.org ssh-ed25519 CCCC
+host-d.example.org ssh-rsa DDDD
+KEYS
+    run build
+    [ "$status" -eq 0 ]
+    grep -F 'host-c.example.org' "$T/err"
+    diff <(grep '^host-a' "$T/known_hosts") "$T/out/team-1/known_hosts"
+    diff <(grep '^host-b' "$T/known_hosts") "$T/out/b/known_hosts"
+}
+
+@test "publish 缺 known_hosts 或為符號連結時拒絕連線" {
+    nas
+    rm "$T/out/b/known_hosts"
+    run publish --gid-host host-gid
+    [ "$status" -eq 1 ]
+    ln -s ../team-1/known_hosts "$T/out/b/known_hosts"
+    run publish --gid-host host-gid
+    [ "$status" -eq 1 ]
+    [ ! -e "$T/ssh" ]
 }
