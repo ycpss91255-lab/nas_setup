@@ -591,7 +591,6 @@ here_main() {
     install -d -m0711 -o root -g root "$DATA"
     chmod 0711 "$DATA"
     install -m0755 "$SELF" "$SELF_DST" || die "無法安裝 $SELF_DST"
-    rm -f "$REMOVED"
     [ -L "$WRAP" ] || { ln -s "$SELF_DST" "$WRAP" || die "無法建立 $WRAP"; log "建立 $WRAP -> $SELF_DST"; }
     write_if_changed "$UNIT" 644 "$(unit_text "$sh")" && unit_changed=1
     write_if_changed "$DELEGATE" 644 "$(delegate_text)" || true
@@ -601,6 +600,7 @@ here_main() {
     for f in "$UNIT" "$DELEGATE" "$PREPARE" "$PROFILE" "$BOOT"; do record_hash "$f" || die "無法記錄 $f 的雜湊($MANAGED)"; done
     systemctl daemon-reload || die "systemctl daemon-reload 失敗"
     systemctl enable "$BOOT_UNIT" >/dev/null 2>&1 || die "$BOOT_UNIT 沒有啟用"
+    rm -f "$REMOVED"
     refresh_running "$unit_changed"
     case "$(gpu_kind)" in
         nvidia|jetson) log "$(gpu_hint);沒有改 ${NV_CONF}" ;;
