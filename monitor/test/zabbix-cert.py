@@ -12,7 +12,7 @@ alert = runpy.run_path(str(Path(__file__).resolve().parents[1] / "zabbix/zabbix-
 class CertificateConfig(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(alert["cert_config"]({"CERT_HOST": "nas.example.test"}),
-                         ("nas.example.test", "", [636], 60, 14, 180, "1h"))
+                         ("nas.example.test", "", [636], [], 60, 14, 180, "1h"))
 
     def test_ipv4(self):
         self.assertEqual(alert["cert_config"]({"CERT_HOST": "192.0.2.2", "CERT_ADDRESS": "192.0.2.3"})[:2],
@@ -52,11 +52,32 @@ class CertificateConfig(unittest.TestCase):
             self.assertEqual(deps[prefix + " expires in less than {$CERT_WARN_DAYS} days"],
                              prefix + " expires in less than {$CERT_CRIT_DAYS} days")
 
+    def test_sites(self):
+        section = alert["section_cert"]
+        mocks = {name: Mock() for name in ("ca_expiry", "ensure_host", "ensure_agent_interface",
+                                           "sync_items", "sync_triggers", "set_dependencies", "log")}
+        mocks["ca_expiry"].return_value = 1900000000
+        with patch.dict(section.__globals__, mocks):
+            section(None, {"CERT_HOST": "nas.example.test", "CERT_ADDRESS": "192.0.2.2",
+                           "CERT_SITES": "web.example.test"})
+        items = {i["key_"]: i for i in mocks["sync_items"].call_args.args[2]}
+        self.assertEqual(set(items), {
+            "web.certificate.get[nas.example.test,636,192.0.2.2]", "cert.not_after[636]", "cert.result[636]",
+            "web.certificate.get[web.example.test,443]", "cert.not_after[web.example.test,443]",
+            "cert.result[web.example.test,443]"})
+        self.assertEqual(items["cert.result[web.example.test,443]"]["master_key"],
+                         "web.certificate.get[web.example.test,443]")
+        self.assertEqual(len({i["name"] for i in items.values()}), 6)
+        expr = {t["description"]: t["expression"] for t in mocks["sync_triggers"].call_args.args[2]}
+        self.assertEqual(expr["Lab certificates: web.example.test:443 has no data"],
+                         "nodata(/Lab certificates/cert.not_after[web.example.test,443],10800s)=1")
+
     def test_invalid(self):
         for key, values in {
             "CERT_HOST": ["bad,name", "::1", "bad..name", "-bad", "bad-", "a"*64, "192.0.2.999"],
             "CERT_ADDRESS": ["bad]", "nas.example.test", "::1", "192.0.2.999"],
             "CERT_PORTS": ["", "0", "65536", "636,", "636,636", "ldap"],
+            "CERT_SITES": ["bad name", "192.0.2.2", "a.test,a.test", "a.test:443"],
             "CERT_WARN_DAYS": ["0", "-1", "1.5", "14"],
             "CERT_CRIT_DAYS": ["0", "60", "61", "1.5"],
             "CA_WARN_DAYS": ["0", "-1", "1.5"],
@@ -67,6 +88,10 @@ class CertificateConfig(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         alert["cert_config"]({"CERT_HOST": "nas.example.test", key: value})
                     self.assertIn(key, errors.getvalue())
+        with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            alert["cert_config"]({"CERT_HOST": "nas.example.test", "CERT_PORTS": "636,443",
+                                  "CERT_SITES": "nas.example.test"})
+        self.assertIn("CERT_SITES", errors.getvalue())
 
 
 class SyslogConfig(unittest.TestCase):

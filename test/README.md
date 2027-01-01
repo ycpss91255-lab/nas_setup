@@ -38,6 +38,14 @@ bash test/in-docker.sh monitor/test/zabbix-alert.sh
 - CI 的 `classic-store`:設定 runner 的 docker 本身。
 - CI 的 `changes`、`ci-rollup`:只決定要跑哪些測試、彙整結果。
 
+## CI 怎麼決定跑哪些測試
+
+- `test/ci-changed.sh` 依改到的檔案決定要跑哪些測試。改到 `.github/` 或這支腳本時全部都跑。新增測試時在這裡加一行 `flag`，再到 `.github/workflows/ci.yml` 使用。
+- `harness` 一定會跑。`onboard`、`monitor`、`services` 直接開始，第一步自己判斷，不需要時馬上結束。
+- `services` 依序跑執行時間短的測試，前一項失敗時後面的仍會跑。失敗時點進工作看是哪一步。
+- 只有 macOS、Windows 的測試要等 `changes`。
+- 合併只看 `ci-rollup`：除了 macOS、Windows 可以略過，其他工作沒有成功就失敗。
+
 ## 更新基底映像檔
 
 `test/run.sh` 會沿用本機已有的 Ubuntu 映像檔和套件，不會自動更新。要更新時，在 repo 根目錄對每個版本各執行一次:

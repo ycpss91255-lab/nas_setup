@@ -96,8 +96,11 @@ remove_home_perms() {
         log "拿掉 nas-home-perms(install-home-perms.sh)的 PAM 設定"
         DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove nas-home-perms || true
     fi
-    ! grep -q nas-home-perms /etc/pam.d/common-session \
-        || die "nas-home-perms 的 PAM 設定拿不掉,停止;修好後再執行一次"
+    if [ -e /etc/pam.d/common-session ]; then
+        local rc=0
+        grep -q nas-home-perms /etc/pam.d/common-session || rc=$?
+        [ "$rc" -eq 1 ] || die "nas-home-perms 的 PAM 設定拿不掉或讀取失敗,停止;修好後再執行一次"
+    fi
     rm -f /usr/share/pam-configs/nas-home-perms /usr/local/sbin/nas-home-perms /etc/nas-home-perms.conf
 }
 
@@ -111,16 +114,30 @@ remove_here() {
     fi
     local orig recorded=0
     orig="$(sed -n "s|^\(${SSSD_CONF}\.bak-sssd-ldap-.*\)|\1|p" "$STATE_FILE" 2>/dev/null | head -n1 || true)"
+    local lost=0 pending=0
+    if [ -f "$SSSD_CONF" ] \
+        && grep -qxF "restored=$(sha256sum < "$SSSD_CONF" | cut -d' ' -f1)" "$STATE_FILE" 2>/dev/null; then pending=1; fi
+    if [ -n "$orig" ] && [ ! -f "$orig" ] && [ "$pending" -eq 0 ]; then lost=1; fi
     if [ ! -f "$orig" ] || is_managed "$orig"; then orig=""; fi
     if grep -qx "recorded=1" "$STATE_FILE" 2>/dev/null; then recorded=1; fi
     local keep=0
-    if [ -e "$SSSD_CONF" ] && ! is_managed "$SSSD_CONF"; then keep=1; fi
+    if [ -L "$SSSD_CONF" ] || { [ -e "$SSSD_CONF" ] && ! is_managed "$SSSD_CONF"; }; then keep=1; fi
+
+    if [ "$lost" -eq 1 ] && [ "$keep" -eq 0 ]; then warn "安裝前的設定備份不見了,沒有還原 $SSSD_CONF"; fi
+    if [ "$lost" -eq 1 ] && [ "$keep" -eq 1 ] && { [ "$recorded" -eq 0 ] || grep -qx "sssd_was_enabled=1" "$STATE_FILE"; }; then
+        warn "安裝前 sssd 有啟用(或沒有記錄),這次不更動;需要的話執行 systemctl enable --now sssd"
+    fi
 
     if [ "$keep" -eq 1 ]; then
-        warn "$SSSD_CONF 不是 install-sssd-ldap.sh 寫的,連同 sssd 服務、快取與 nsswitch 的 sss 都保留"
+        warn "$SSSD_CONF 是符號連結或不是 install-sssd-ldap.sh 寫的,連同 sssd 服務、快取與 nsswitch 的 sss 都保留"
     else
         log "停用 sssd"
         systemctl disable --now sssd >/dev/null 2>&1 || true
+        case "$(systemctl is-active sssd 2>/dev/null)" in
+            inactive|failed|unknown) ;;
+            *) die "sssd 還在執行或查不到狀態,停止移除" ;;
+        esac
+        ! systemctl is-enabled sssd >/dev/null 2>&1 || die "sssd 還是啟用的,停止移除"
     fi
     local u
     if [ -f "$STATE_FILE" ]; then
@@ -136,8 +153,9 @@ remove_here() {
     if [ -f "$STATE_FILE" ] && grep -q "mkhomedir_enabled_by_us=1" "$STATE_FILE"; then
         log "停用 PAM mkhomedir(當初是安裝腳本啟用的)"
         DEBIAN_FRONTEND=noninteractive pam-auth-update --package --remove mkhomedir || true
-        ! grep -q pam_mkhomedir /etc/pam.d/common-session \
-            || die "PAM mkhomedir 停用失敗,停止;修好後再執行一次"
+        local rc=0
+        grep -q pam_mkhomedir /etc/pam.d/common-session || rc=$?
+        [ "$rc" -eq 1 ] || die "PAM mkhomedir 停用失敗或讀取失敗,停止;修好後再執行一次"
     fi
 
     local db dbs=(passwd group shadow)
@@ -145,7 +163,7 @@ remove_here() {
         dbs=()
     elif [ "$recorded" -eq 1 ]; then
         mapfile -t dbs < <(sed -n 's/^sss_added=//p' "$STATE_FILE")
-    elif [ -n "$orig" ]; then
+    elif [ -n "$orig" ] || [ "$lost" -eq 1 ]; then
         dbs=()
     fi
     log "從 /etc/nsswitch.conf 拿掉安裝時加的 sss:${dbs[*]:-(沒有)}"
@@ -154,10 +172,10 @@ remove_here() {
     done
 
     local d f
-    for f in "$SSSD_CONF".bak-sssd-ldap-*; do
+    for f in "$SSSD_CONF".bak-sssd-ldap-* "${SSSD_CONF}.new"; do
+        [ ! "$SSSD_CONF" -ef "$f" ] || continue
         if is_managed "$f"; then rm -f "$f"; fi
     done
-    if is_managed "${SSSD_CONF}.new"; then rm -f "${SSSD_CONF}.new"; fi
     while IFS= read -r f; do rm -f "$f"; done < <(grep '^/etc/nsswitch\.conf\.bak-sssd-ldap-' "$STATE_FILE" 2>/dev/null)
     if [ "$keep" -eq 0 ]; then
         log "刪除 $SSSD_CONF 與 sssd 快取"
@@ -167,21 +185,29 @@ remove_here() {
         done
     fi
 
-    if [ -n "$orig" ] && [ ! -e "$SSSD_CONF" ]; then
+    if [ "$keep" -eq 0 ] && [ -n "$orig" ] && [ ! -e "$SSSD_CONF" ]; then
         log "還原安裝前的 $SSSD_CONF"
+        local sum
+        sum="$(sha256sum < "$orig")" || die "讀不到 $orig,沒有還原"
+        echo "restored=${sum%% *}" >> "$STATE_FILE"
         mv "$orig" "$SSSD_CONF"
+        pending=1
     fi
-    if [ -e "$SSSD_CONF" ]; then
+    if [ "$pending" -eq 1 ] && [ -e "$SSSD_CONF" ]; then
         if grep -qx "sssd_was_enabled=1" "$STATE_FILE"; then
             log "重新啟用 sssd(安裝前就有啟用)"
             systemctl enable --now sssd >/dev/null 2>&1 || die "還原後 sssd 啟動失敗,請看 systemctl status sssd"
-        elif [ "$recorded" -eq 0 ] && [ "$keep" -eq 0 ]; then
+        elif [ "$recorded" -eq 0 ]; then
             warn "舊版的安裝紀錄沒有記 sssd 原本是否啟用;需要的話執行 systemctl enable --now sssd"
         fi
     fi
 
     rm -rf "$STATE_DIR"
-    log "$(hostname) 移除完成。這個 LDAP 的使用者已無法登入;本機帳號不受影響。"
+    if [ "$keep" -eq 1 ]; then
+        log "$(hostname) 移除完成。sssd 與它的設定保留,LDAP 使用者能不能登入由現在的設定決定。"
+    else
+        log "$(hostname) 移除完成。這個 LDAP 的使用者已無法登入;本機帳號不受影響。"
+    fi
     log "套件保留,要移除可執行:apt purge sssd sssd-ldap sssd-tools libnss-sss libpam-sss ldb-tools"
     log "/home 底下 LDAP 使用者的家目錄沒有刪除。"
 }
@@ -209,7 +235,7 @@ ssh_resolve() { ssh -G "$1" 2>/dev/null | awk -v f="$2" '$1==f {print $2; exit}'
 set_so() {
     SO=(-o "ControlPath=${WORK}/cm-$1")
     [ -z "${T_USER[$1]}" ] || SO+=(-o "User=${T_USER[$1]}")
-    SO+=(-o ConnectTimeout=8
+    SO+=(-o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
         -o StrictHostKeyChecking=accept-new
         -o "PreferredAuthentications=password,keyboard-interactive"
         -o NumberOfPasswordPrompts=1)
@@ -287,6 +313,7 @@ precheck() {
 run_on() {
     local i="$1" rdir rc=0
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/sssd-ldap-rm.XXXXXX')" || return 1
+    [[ "$rdir" =~ ^/tmp/sssd-ldap-rm\.[A-Za-z0-9]{6}$ ]] || { warn "遠端 mktemp 路徑不正確"; return 1; }
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     local cmd; cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then

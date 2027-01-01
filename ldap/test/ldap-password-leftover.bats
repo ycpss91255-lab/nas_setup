@@ -32,7 +32,12 @@ leaked() { grep -rl SECRETPW "$T/tmp" "$T/remote" "$T/work" 2>/dev/null; }
     run timeout 3 bash -c 'source /repo/ldap/install-sssd-ldap.sh
         WORK="$T/work"; echo SECRETPW > "$WORK/bindpw"; echo x > "$WORK/pw.0"
         T_HOST=(node); T_USER=(""); T_SHOW=(admin@node); T_ROOT=(0)
-        r_ssh() { shift; case "$*" in *mktemp*) mkdir "$T/remote"; echo "$T/remote" ;; *) bash -c "$*" ;; esac; }
+        r_ssh() {
+            case "$2" in
+                *mktemp*) mkdir "$T/remote"; echo /tmp/sssd-ldap.A1b2C3 ;;
+                *"rm -rf"*"/tmp/sssd-ldap.A1b2C3"*) rm -rf "$T/remote" ;;
+            esac
+        }
         r_scp() { cp "$3" "$4" "$T/remote/"; }
         r_ssh_in() { ls "$T/remote" > "$T/seen"; sleep 30; }
         cleanup_on_exit deploy_cleanup
@@ -123,10 +128,118 @@ close_master_fails() {
 @test "清理時先刪本機的密碼檔，再連線刪遠端暫存目錄" {
     run bash -c 'source /repo/ldap/install-sssd-ldap.sh
         WORK="$T/work"; echo SECRETPW > "$WORK/bindpw"; echo SECRETPW > "$WORK/pw.0"
-        T_HOST=(node); T_RDIR[0]=/tmp/remote-x
+        T_HOST=(node); T_RDIR[0]=/tmp/sssd-ldap.A1b2C3
         r_ssh() { ls "$WORK" > "$T/during-remote"; }
         deploy_cleanup'
     [ -e "$T/during-remote" ]
     [ -z "$(grep -E "bindpw|pw\.0" "$T/during-remote")" ]
     [ ! -e "$T/work" ]
+}
+
+interrupt_clean() {
+    stub ssh 'case "$*" in
+        *"-O exit"*) [ ! -e "$T/work/pw.0" ] || touch "$T/leaked"; touch "$T/closed" ;;
+    esac'
+    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/work/cm-0"
+    SIGNAL="$1" run bash -c '
+        source /repo/ldap/cleanup-ldap-user.sh
+        WORK="$T/work"; echo SECRETPW > "$WORK/pw.0"
+        T_HOST=(node); T_USER=(admin); T_SHOW=(admin@node); T_ROOT=(0)
+        r_ssh() {
+            case "$2" in
+                *mktemp*) echo /tmp/ldap-user-rm.A1b2C3 ;;
+                *"rm -rf"*"/tmp/ldap-user-rm.A1b2C3"*) touch "$T/removed" ;;
+            esac
+        }
+        r_scp() { :; }
+        r_ssh_in() { touch "$T/running"; kill -s "$SIGNAL" "$$"; }
+        cleanup_on_exit cleanup
+        run_self 0 clean alice 1000005'
+    [ "$status" -eq "$2" ]
+    [ -e "$T/running" ]
+    [ -e "$T/removed" ]
+    [ -e "$T/closed" ]
+    [ ! -e "$T/leaked" ]
+    [ ! -e "$T/work" ]
+}
+
+@test "cleanup-ldap-user:INT 時刪遠端目錄、關閉 SSH 前刪密碼並清掉 WORK" {
+    interrupt_clean INT 130
+}
+
+@test "cleanup-ldap-user:TERM 時刪遠端目錄、關閉 SSH 前刪密碼並清掉 WORK" {
+    interrupt_clean TERM 143
+}
+
+@test "install-sssd-ldap:遠端刪除失敗且 stderr 寫不進去時仍刪除 WORK" {
+    run bash -c 'source /repo/ldap/install-sssd-ldap.sh
+        WORK="$T/work"; echo SECRETPW > "$WORK/bindpw"
+        T_HOST=(node); T_RDIR[0]=/tmp/sssd-ldap.A1b2C3
+        r_ssh() { echo "$2" > "$T/attempt"; return 255; }
+        exec 2>/dev/full
+        set -e
+        deploy_cleanup'
+    grep -q "rm -rf.*/tmp/sssd-ldap.A1b2C3" "$T/attempt"
+    [ ! -e "$T/work" ]
+}
+
+ssh_keepalive() {
+    stub ssh 'echo "$*"'
+    run bash -c 'source "/repo/ldap/$1.sh"
+        WORK="$T/work"; T_HOST=(node); T_USER=(admin)
+        r_open 0' _ "$1"
+    [ "$status" -eq 0 ]
+    [[ " $output " == *" -o ServerAliveInterval=15 "* ]]
+    [[ " $output " == *" -o ServerAliveCountMax=4 "* ]]
+}
+
+@test "install-sssd-ldap:SSH 每 15 秒確認連線且最多 4 次" {
+    ssh_keepalive install-sssd-ldap
+}
+
+@test "remove-sssd-ldap:SSH 每 15 秒確認連線且最多 4 次" {
+    ssh_keepalive remove-sssd-ldap
+}
+
+@test "cleanup-ldap-user:SSH 每 15 秒確認連線且最多 4 次" {
+    ssh_keepalive cleanup-ldap-user
+}
+
+reject_remote_dir() {
+    local path
+    for path in "/tmp/x; rm -rf /" / "" /tmp/other.A1b2C3 "/tmp/$2.abc12" "/tmp/$2.abc1234" "/tmp/$2.abc_12"; do
+        mkdir -p "$T/work"
+        rm -f "$T/mktemp" "$T/used"
+        BAD_DIR="$path" run bash -c '
+            source "/repo/ldap/$1.sh"
+            WORK="$T/work"; T_HOST=(node); T_USER=(admin); T_SHOW=(admin@node); T_ROOT=(1)
+            r_ssh() {
+                case "$2" in
+                    *mktemp*) touch "$T/mktemp"; echo "$BAD_DIR" ;;
+                    *) echo "$2" >> "$T/used" ;;
+                esac
+            }
+            r_scp() { echo "$2" >> "$T/used"; return 1; }
+            case "$1" in
+                cleanup-ldap-user) cleanup_on_exit cleanup; run_self 0 survey alice ;;
+                install-sssd-ldap) cleanup_on_exit deploy_cleanup; run_on 0 ;;
+                remove-sssd-ldap) trap cleanup EXIT; run_on 0 ;;
+            esac' _ "$1"
+        echo "$1 [$path] $output"
+        [ -e "$T/mktemp" ]
+        [ "$status" -ne 0 ]
+        [ ! -e "$T/used" ]
+    done
+}
+
+@test "install-sssd-ldap:遠端 mktemp 路徑不合法時失敗且不 scp 或刪除" {
+    reject_remote_dir install-sssd-ldap sssd-ldap
+}
+
+@test "remove-sssd-ldap:遠端 mktemp 路徑不合法時失敗且不 scp 或刪除" {
+    reject_remote_dir remove-sssd-ldap sssd-ldap-rm
+}
+
+@test "cleanup-ldap-user:遠端 mktemp 路徑不合法時失敗且不 scp 或刪除" {
+    reject_remote_dir cleanup-ldap-user ldap-user-rm
 }
