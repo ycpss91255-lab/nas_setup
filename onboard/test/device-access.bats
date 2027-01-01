@@ -68,6 +68,16 @@ d() { bash "$T/repo/onboard/device-access.sh" "$@" --group example-group; }
     [ "$(cat /etc/lab-device/devices.csv)" = old ]
 }
 
+@test "device-access:安裝失敗時換回原本的程式" {
+    mkdir -p /etc/lab-device
+    echo "$header" > /etc/lab-device/devices.csv
+    echo old > /usr/local/bin/lab-device
+    touch "$T/install-fail"
+    run d here
+    [ "$status" -ne 0 ]
+    [ "$(cat /usr/local/bin/lab-device)" = old ]
+}
+
 @test "device-access:缺少的套件才安裝" {
     echo sssd-tools > "$T/pkgs"
     run d here
