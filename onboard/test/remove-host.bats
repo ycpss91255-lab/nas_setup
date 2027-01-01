@@ -123,7 +123,9 @@ STUB
 monitor/client/remove-gpu-exporter.sh here
 monitor/client/remove-node-exporter.sh here
 onboard/host-audit.sh remove
+onboard/sshd-log.sh remove
 syslog/remove-syslog.sh here
+onboard/docker-gc.sh remove
 ldap/install-docker-access.sh remove --yes
 ldap/install-rootless-docker.sh remove
 ldap/remove-nas-folders.sh here
