@@ -3,6 +3,7 @@ import importlib.util
 import itertools
 import json
 import os
+import re
 import sys
 
 IDS = {
@@ -33,7 +34,8 @@ if "FAKE_HOST_DOWN" in os.environ:
         seed["item"].append({"itemid": "82", "hostid": "11", "name": "Old TCP", "delay": "3m", "type": "3",
                              "value_type": "3", "key_": "net.tcp.service[tcp,{$NODE_EXPORTER_HOST},{$NODE_EXPORTER_PORT}]"})
         seed["trigger"].append({"triggerid": "83", "hostid": "11", "description": "Host down: no response for 3m",
-                                "expression": "old", "priority": "3", "tags": [{"tag": "old", "value": "yes"}]})
+                                "expression": "max(/Node extras by Prom/net.tcp.service[tcp,{$NODE_EXPORTER_HOST},"
+                                              "{$NODE_EXPORTER_PORT}],#3)=0", "priority": "3", "tags": [{"tag": "old", "value": "yes"}]})
 for obj in ("token", "item", "trigger"):
     for row in seed[obj]:
         row.setdefault("status", "0")
@@ -70,6 +72,14 @@ def update(row, obj, params):
         for field in ("roleid", "usrgrps", "medias", "username"):
             if field in params and params[field] != row.get(field):
                 raise mod.ApiError(f"{field} is read-only")
+    if obj == "action":
+        for condition in params.get("filter", {}).get("conditions", []):
+            if "value2" in condition and condition["conditiontype"] != "26":
+                raise mod.ApiError('unexpected parameter "value2"')
+    if obj == "trigger" and "triggerid" in row and row in seed["trigger"]:
+        for _, name, key, _ in FUNCTION.findall(params.get("expression", "")):
+            if not find_item(name, key):
+                raise mod.ApiError(f'Incorrect item key "{key}" provided for trigger expression on "{name}"')
     if obj == "token":
         token = {**row, **params}
         if any(t is not row and t["userid"] == token["userid"] and t["name"] == token["name"]
@@ -92,6 +102,46 @@ def update(row, obj, params):
             if "interfaceid" not in i:
                 i["interfaceid"] = str(next(counter))
     row.update(params)
+
+
+FUNCTION = re.compile(r"(\w+)\(/([^/]+)/([^,\[\)]+(?:\[[^\]]*\])?)((?:,[^\)]*)?)\)")
+
+
+def find_item(name, key):
+    owner = next((h for h in seed["host"] + seed["template"] if h["host"] == name), {})
+    hostid = owner.get("hostid", owner.get("templateid"))
+    return next((i for i in seed["item"] if hostid and i["hostid"] == hostid and i["key_"] == key), None)
+
+
+def read_trigger(row, params):
+    expression = row.get("expression", "")
+    if params.get("expandExpression"):
+        for macro in seed["usermacro"]:
+            if macro["hostid"] == row["hostid"]:
+                expression = expression.replace(macro["macro"], macro["value"])
+        row["expression"] = expression
+        return
+    functions = []
+
+    def collapse(match):
+        name, host, key, rest = match.groups()
+        item = find_item(host, key)
+        if not item:
+            return match.group(0)
+        functions.append({"functionid": str(len(functions) + 1), "itemid": item["itemid"],
+                          "function": name, "parameter": "$" + rest})
+        return "{" + functions[-1]["functionid"] + "}"
+
+    row["expression"] = FUNCTION.sub(collapse, expression)
+    if "selectFunctions" in params:
+        row["functions"] = functions
+    if "selectItems" in params:
+        ids = {f["itemid"] for f in functions}
+        row["items"] = [{k: i[k] for k in ("itemid", "hostid", "key_")} for i in seed["item"] if i["itemid"] in ids]
+    if "selectHosts" in params:
+        row["hosts"] = [{"hostid": h.get("hostid", h.get("templateid")), "host": h["host"]}
+                        for h in seed["host"] + seed["template"]
+                        if h.get("hostid", h.get("templateid")) == row["hostid"]]
 
 
 def values(value):
@@ -167,6 +217,11 @@ def api(method, params):
             if obj in ("template", "host") and "selectMacros" in params:
                 ident = row[IDS[obj][:-1]]
                 row.setdefault("macros", []).extend(m for m in seed["usermacro"] if m["hostid"] == ident)
+            if obj == "trigger":
+                read_trigger(row, params)
+            if obj == "action":
+                for condition in row.get("filter", {}).get("conditions", []):
+                    condition.setdefault("value2", "")
             if obj == "trigger" and "selectTags" not in params:
                 row.pop("tags", None)
             if obj == "userdirectory":
