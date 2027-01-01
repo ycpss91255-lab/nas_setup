@@ -81,8 +81,8 @@ judge() {
 all_trusted() {
     local rest=$1 found=
     while [[ $rest =~ pid=([0-9]+) ]]; do
-        trusted "$R/proc/${BASH_REMATCH[1]}" || return 1
-        found=1 rest=${rest#*"${BASH_REMATCH[0]}"}
+        found=${BASH_REMATCH[1]} rest=${rest#*"${BASH_REMATCH[0]}"}
+        trusted "$R/proc/$found" || return 1
     done
     [[ $found ]]
 }
@@ -123,13 +123,15 @@ read_namespace() {
         links=$(enter "$inode" "$handle" ip -d -o link 2>/dev/null) && [[ $links ]] || continue
         ports=$(enter "$inode" "$handle" ss -Hlntup 2>/dev/null) || continue
         count=$(enter "$inode" "$handle" ip xfrm state count 2>&1) || count+=' failed'
+        if [[ $count == *failed ]]; then
+            [[ $count == *'Protocol not supported'* ]] || continue
+            count='count 0'
+        fi
+        [[ $count =~ count\ ([0-9]+) ]] || continue
+        count=${BASH_REMATCH[1]}
         scan_links "$links"
         scan_ports "$ports"
-        if [[ $count =~ count\ ([0-9]+) && $count != *failed ]]; then
-            if (( BASH_REMATCH[1] > 0 )); then emit RUN IPsec - xfrm "${BASH_REMATCH[1]} 條連線"; fi
-        elif [[ $count != *'Protocol not supported'* ]]; then
-            gap 網路 "$1 的 IPsec 狀態讀不到"
-        fi
+        (( count == 0 )) || emit RUN IPsec - xfrm "$count 條連線"
         return 0
     done
     return 1
@@ -336,10 +338,12 @@ scan_containers() {
     local sock dir user uid count out rc home
     local -a stores=("$R"/var/lib/docker "$R"/var/lib/rootless-docker/*)
     local -A live=()
-    if [[ $(brief systemctl is-active docker.socket 2>/dev/null) == active && $(brief systemctl is-active docker.service 2>/dev/null) != active ]]; then
-        gap 容器 'root 的 Docker 已停止，沒有啟動它來檢查'
-    elif [[ -e $R/run/docker.sock ]]; then
-        list_containers "$R/run/docker.sock" root 0
+    if [[ -e $R/run/docker.sock ]]; then
+        if [[ $(brief systemctl is-active docker.service 2>/dev/null) == active || $(brief systemctl is-active docker.socket 2>/dev/null) =~ ^(inactive|failed|unknown)$ ]]; then
+            list_containers "$R/run/docker.sock" root 0
+        else
+            gap 容器 'root 的 Docker 已停止，沒有啟動它來檢查'
+        fi
     fi
     for sock in "$R"/run/user/*/docker.sock; do
         [[ -e $sock || -L $sock ]] || continue

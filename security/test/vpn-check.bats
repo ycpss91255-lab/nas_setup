@@ -11,7 +11,7 @@ setup() {
     tool ip 'case "$*" in *state*) cat "$VPN_SCAN_ROOT/net/$NS.xfrm" 2>/dev/null || echo "SAD count 0" ;; *) cat "$VPN_SCAN_ROOT/net/$NS.link" 2>/dev/null || echo "1: lo: <UP> mtu 1" ;; esac'
     tool stat 'case "$1 $2" in "-Lfc %T") cat "$T/fstype" 2>/dev/null || echo nsfs ;; "-Lc %i") [ -f "$3" ] && n=$(cat "$3"); echo "${n//[^0-9]/}" ;; *) exec /usr/bin/stat "$@" ;; esac'
     tool ss 'cat "$VPN_SCAN_ROOT/net/$NS.ss" 2>/dev/null || true'
-    tool systemctl 'cat "$VPN_SCAN_ROOT/$1" 2>/dev/null || true'
+    tool systemctl 'case $1 in is-active) echo inactive; exit 3 ;; esac; cat "$VPN_SCAN_ROOT/$1" 2>/dev/null || true'
     tool dpkg-query 'cat "$VPN_SCAN_ROOT/pkgs" 2>/dev/null || true'
     tool snap 'true'
     tool findmnt 'cat "$VPN_SCAN_ROOT/mounts" 2>/dev/null || echo "/ ext4"'
@@ -231,7 +231,7 @@ has() { [[ $output == *"$1"* ]]; }
     tool ip 'case "$*" in *state*) cat "$T/xfrm.err" >&2; exit 1 ;; *) echo "1: lo: <UP> mtu 1" ;; esac'
     echo 'Cannot send dump request' > xfrm.err
     scan a
-    has 'IPsec 狀態讀不到'
+    has 'net:[1] 讀不到'
     echo 'RTNETLINK answers: Protocol not supported' > xfrm.err
     scan a
     [ "${#lines[@]}" = 1 ]
