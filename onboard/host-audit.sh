@@ -161,7 +161,7 @@ if ($programname == "audispd" or $programname == "audisp-syslog")
     and re_match($msg, "^ ?type=SYSCALL ")
     and re_match($msg, " success=yes ")
     and re_match($msg, " key=\"?crit-")
-    and not re_match($msg, " ppid=1 .* auid=(unset|4294967295|-1) .* exe=\"?/usr/[^ ]*/ch(own|mod)\"? .* key=\"?crit-/etc/sssd([\"[:space:]]|\$)") then {
+    and not re_match($msg, " ppid=1 .* auid=(unset|4294967295|-1) .* exe=\"?/usr/(bin|lib/cargo/bin/coreutils)/ch(own|mod)\"? (.* )?key=\"?crit-/etc/sssd([\"[:space:]]|\$)") then {
     set $!path = re_extract($msg, " key=\"?crit-([^\" ]+)", 0, 1, "");
     set $!user = re_extract($msg, " auid=([^ ]+)", 0, 1, "");
     if ($!user == "" or $!user == "unset" or $!user == "4294967295" or $!user == "-1") then {
