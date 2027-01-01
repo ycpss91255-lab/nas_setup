@@ -171,6 +171,13 @@ blocked() {
     ! id dgx 2>/dev/null || false
 }
 
+@test "remove-account:服務只用到名稱相近的路徑時可以刪" {
+    printf '[Service]\nExecStart=/data/home/installer/job /home/installer2/job /home/installer-old/job\n' > "$unit"
+    run r --user installer --ldap-user ldapuser
+    [ "$status" -eq 0 ]
+    ! id installer 2>/dev/null || false
+}
+
 @test "remove-account:服務 drop-in 指定帳號時不刪" {
     mkdir -p "$unit.d"
     printf '[Service]\nUser = installer\n' > "$unit.d/test.conf"
@@ -179,7 +186,8 @@ blocked() {
 
 @test "remove-account:服務使用 UID、群組或家目錄時不刪" {
     for setting in "User=$(id -u installer)" Group=installer "Group=$(id -g installer)" \
-        'ExecStartPre=/bin/sh /home/installer/start' WorkingDirectory=/home/installer EnvironmentFile=-/home/installer/env; do
+        'ExecStartPre=/bin/sh /home/installer/start' WorkingDirectory=/home/installer EnvironmentFile=-/home/installer/env \
+        ExecStart=+/home/installer/job 'ExecStart=/bin/sh -c "cat </home/installer/in"' 'ExecStart=/bin/sh -c "cat x>/home/installer/out;"'; do
         printf '[Service]\n%s\n' "$setting" > "$unit"
         blocked installer test-dgx.service
     done
@@ -230,6 +238,7 @@ enable_audit() {
     run r --user installer --ldap-user ldapuser
     [ "$status" -ne 0 ]
     [[ "$output" == *"已刪"* && "$output" == *"host-audit.sh here"* ]]
+    [[ "$output" == *"--from cleanup"* && "$output" != *"$T/onb/host-audit.sh"* ]]
     ! id installer 2>/dev/null || false
     rm "$T/audit-rc"
     run r --user installer --ldap-user ldapuser
