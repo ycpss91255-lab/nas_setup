@@ -67,3 +67,16 @@ teardown() { lab_teardown; rm -f "$CONF"; }
     [ "$status" -eq 0 ]
     [[ "$output" == *"成功 2 台，失敗 0 台，未執行 0 台"*都不需要移除* ]]
 }
+@test "安裝:給了主機清單就不加上預設主機" {
+    mkdir -p "$S/repo/syslog"
+    cp /repo/syslog/alert-tags.conf "$S/repo/syslog/"
+    ln -s /repo/multi-host "$S/repo/multi-host"
+    sed 's/^CFG_HOSTS=""/CFG_HOSTS="c"/' /repo/syslog/install-syslog.sh > "$S/repo/syslog/install-syslog.sh"
+    grep -q '^CFG_HOSTS="c"' "$S/repo/syslog/install-syslog.sh"
+    lab_passwords right
+    printf 'a\nb\n' > "$S/hosts"
+    run timeout 60 bash "$S/repo/syslog/install-syslog.sh" --yes --nas nas.example --hosts-file "$S/hosts" < /dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -e "$S/finished.b" ]; [ ! -e "$S/started.c" ]
+}
