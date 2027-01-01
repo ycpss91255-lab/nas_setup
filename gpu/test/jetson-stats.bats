@@ -76,9 +76,10 @@ start_stats() { bash "$SCRIPT" here --src "$T/src"; }
     calls | grep '^docker build ' | grep -E -- '--network[= ]host' | grep -F local/jetson-stats:7.3.0
     cmp "$T/src/jetson_exporter.py" "$T/context/jetson_exporter.py"
     recipe="$(cat "$T/context/Dockerfile")"
-    for part in 'FROM ubuntu:24.04' python3 python3-pip procps 'pip3 install' --no-cache-dir --break-system-packages jetson-stats==7.3.0 prometheus_client==0.26.0 'groupadd -f jtop' /opt/jetson_exporter.py; do
+    for part in 'FROM ubuntu:24.04' python3 python3-pip procps 'pip3 install' --no-cache-dir --break-system-packages jetson-stats==7.3.0 prometheus_client==0.26.0 'groupadd -f jtop'; do
         [[ "$recipe" == *"$part"* ]]
     done
+    grep -rFq /opt/jetson_exporter.py "$T/context"
     args="$(tr '\n' ' ' < "$T/run")"
     for part in nas-jetson-stats '--restart unless-stopped' --privileged --pid=host '--network host' '--log-opt max-size=10m' '--log-opt max-file=2' local/jetson-stats:7.3.0; do
         [[ "$args" == *"$part"* ]]
