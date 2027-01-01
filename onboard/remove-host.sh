@@ -594,7 +594,7 @@ import sys
 
 ip = ipaddress.IPv4Address(sys.argv[1])
 names = {}
-for link in sys.argv[2].splitlines():
+for link in filter(None, sys.argv[2].splitlines()):
     name, target = link.split(" ", 1)
     names[posixpath.join("/share", target)] = name
 shares = {}
@@ -603,6 +603,7 @@ for line in sys.stdin:
     fields = shlex.split(line, comments=True)
     if not fields:
         continue
+    known = fields[0] in names or posixpath.dirname(fields[0]) == "/share/NFSv=4"
     share = names.get(fields[0], fields[0].split("/")[-1])
     for client in fields[1:]:
         host = client.partition("(")[0]
@@ -616,7 +617,7 @@ for line in sys.stdin:
             if ip in network:
                 sys.exit(f"{fields[0]} {host} 網段仍允許這個 IP，要先決定怎麼處理")
         elif host == str(ip):
-            if names and share not in names.values():
+            if not known:
                 sys.exit(f"{fields[0]} 對不到 NAS 的共用資料夾名稱")
             if not re.fullmatch(r"[A-Za-z0-9._-]+", share):
                 sys.exit("NFS 資料夾名稱無法交給 nas-nfs-access.sh")

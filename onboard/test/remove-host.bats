@@ -31,7 +31,7 @@ CONF
 "/share/data/other" 192.0.2.50(rw)
 /share/data/work 192.0.2.5(rw) 192.0.2.6(ro)
 EXPORTS
-    printf '%s data/%s\n' homes homes other other work work > "$T/share-links"
+    printf '%s data/%s\n' homes homes other other work work only only > "$T/share-links"
     echo nas-test > "$T/nas"
     echo sudo-test > "$T/sudo"
     chmod 600 "$T/nas"
