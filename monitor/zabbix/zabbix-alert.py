@@ -35,6 +35,7 @@ LOGIN_RETRY_DELAY = int(os.environ.get("LOGIN_RETRY_DELAY", "40"))
 AVAILABILITY_DELAY = 10
 AGENT_UNAVAILABLE_AFTER = 60
 NODATA_MARGIN = 50
+HOST_DOWN_HOLD = 180
 AGENT_ITEM_TIMEOUT = "6s"
 MANAGED = {"tag": "managed-by", "value": "zabbix-alert"}
 
@@ -228,6 +229,17 @@ def set_dependencies(auth, hostid, mapping):
                                 "dependencies": [{"triggerid": ids[parent]}]}, auth)
 
 
+def depend_host_down(auth, triggerid):
+    found = own(call("trigger.get", {"output": ["triggerid", "templateid", "flags"], "tags": [HOST_DOWN_TAG],
+                                     "inherited": False, "selectDependencies": ["triggerid"]}, auth))
+    if not found:
+        print("warning: dns: no host down trigger, run zabbix-setup first", file=sys.stderr)
+    for t in found:
+        keep = {d["triggerid"] for d in t["dependencies"]} | {triggerid}
+        call("trigger.update", {"triggerid": t["triggerid"],
+                                "dependencies": [{"triggerid": i} for i in sorted(keep)]}, auth)
+
+
 def simple(name, key, value_type, delay, units=""):
     return {"name": name, "key_": key, "type": "3", "value_type": value_type, "delay": delay,
             "units": units, "history": "7d", "trends": "0" if value_type == "4" else "365d"}
@@ -306,8 +318,17 @@ def section_dns(auth, conf):
         "expression": f"find({h}{record},,\"regexp\",\"{{$LAB_DNS_EXPECT_RE}}\")=0",
         "priority": "4",
     })
+    unstable = "Lab DNS: recent query failure"
+    window = f"{seconds(delay, 'LAB_DNS_INTERVAL') + HOST_DOWN_HOLD}s"
+    triggers.append({
+        "description": unstable,
+        "expression": f"min({h}{keys['udp']},{window})=0 and nodata({h}{keys['udp']},{window})=0",
+        "priority": "0",
+    })
     sync_triggers(auth, hostid, triggers)
     set_dependencies(auth, hostid, {no_answer: agent_down})
+    depend_host_down(auth, call("trigger.get", {"output": ["triggerid"], "hostids": [hostid],
+                                                "filter": {"description": unstable}}, auth)[0]["triggerid"])
     log(f"dns: {DNS_HOST} with {len(triggers)} triggers")
 
 

@@ -267,7 +267,7 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
   - 已送出的 event id 記在 server 容器的 `/tmp`,RECOVERY 送出才刪除;沒送出 PROBLEM 的 event 也不送 RECOVERY。容器重建後紀錄會消失。
   - DNS 的 UDP、TCP 沒回答合併成一個 no answer trigger。
   - `zabbix-syslog.sh` 也接受舊版 media type 的六個參數(多一個 rate limit,會忽略)。換腳本後、重跑 `syslog` 更新 media type 前，告警不會失敗。
-  - trigger 相依:NAS 的 TCP 埠依賴 ICMP、DNS 的 no answer 依賴 checker agent unavailable。
+  - trigger 相依:NAS 的 TCP 埠依賴 ICMP、DNS 的 no answer 依賴 checker agent unavailable、主機下線依賴 DNS 近期查詢失敗。
   - symptom、維護期間被抑制的問題不送(`pause_symptoms`、`pause_suppressed`)。
 - `SYSLOG_HOST` 要填 NAS 的區網 IP:NAS 的 Syslog 伺服器會丟掉來源是 127.0.0.1 的紀錄，填本機位址時 `zabbix-alert` 會停下。
 - 送不出去時 Zabbix 重試 3 次(間隔 10 秒),結果在網頁「報表 → 動作紀錄」。
@@ -288,6 +288,13 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 `Node extras by Prom` 範本的 `Host down: no response for 3 checks` trigger(High)使用 `Node exporter TCP` item，並帶有事件標籤 `lab-mail=host-down`。action 依這個標籤篩選事件，請先執行 `zabbix-setup` 加上標籤再執行 `zabbix-alert`。`Lab syslog` 呼叫 `alertscripts/zabbix-syslog.sh` 將名稱完全符合 `Host down: no response for 3 checks` 的事件轉成上述格式。換監控工具時，替換這些檢查和轉送邏輯，送相同格式的 `daemon.err` syslog 到 NAS 即可，寄信設定不用改。
 
 限制是只看 TCP 埠是否回應，node-exporter 停掉也算下線。
+
+主機用名稱檢查，所以 DNS 停掉時不判斷主機有沒有下線，只寄 DNS 那一封：
+
+- `zabbix-alert` 在 `Lab DNS` 建立不寄信的 `Lab DNS: recent query failure`，`Host down` 依賴它。DNS 有一次查詢失敗就成立，最後一次失敗後約 `LAB_DNS_INTERVAL` + 3 分鐘解除，讓每台主機先用正常的 DNS 重新檢查。
+- 這段期間真的下線的主機，解除後才寄下線信；已恢復的主機也可能晚幾分鐘才寄恢復信。DNS 正常時，偵測時間不變。
+- `LAB_DNS_INTERVAL` 不要超過 1 分鐘，否則主機可能比 DNS 先被判定下線。
+- 沒有設定 DNS 檢查，或 `zabbix-agent` 停掉時，沒有這層保護。
 
 ### 設定檔 `alert.env`(私有檔，不進 repo)
 
