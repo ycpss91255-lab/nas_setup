@@ -17,6 +17,8 @@ LDAP_BASE_DN = os.environ.get("LDAP_BASE_DN", "")
 LDAP_BIND_USER = os.environ.get("LDAP_BIND_USER", "")
 TEMPLATE = os.environ.get("ZBX_TEMPLATE", "Linux by Prom")
 HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
+DISK_FULL_TAG = {"tag": "lab-mail", "value": "disk-full"}
+DISK_TRIGGER = "Linux: FS [{#FSNAME}]: Space is critically low"
 HISTORY = os.environ.get("ZBX_HISTORY", "7d")
 TRENDS = os.environ.get("ZBX_TRENDS", "365d")
 GROUP_PREFIX = "Nodes/"
@@ -358,6 +360,22 @@ def ensure_extra_template(auth):
     return tplid
 
 
+def mail_disk_full(auth, tplid):
+    found = call("triggerprototype.get", {"output": ["triggerid"], "selectTags": ["tag", "value"],
+                                          "templateids": [tplid], "inherited": False,
+                                          "filter": {"description": DISK_TRIGGER}}, auth)
+    if not found:
+        print(f"warning: template {TEMPLATE} has no trigger {DISK_TRIGGER}; disk full is not mailed",
+              file=sys.stderr, flush=True)
+        return
+    tags = [t for t in found[0]["tags"] if t["tag"] != DISK_FULL_TAG["tag"]]
+    call("triggerprototype.update", {
+        "triggerid": found[0]["triggerid"], "tags": tags + [DISK_FULL_TAG], "recovery_mode": "1",
+        "recovery_expression": (f'max(/{TEMPLATE}/vfs.fs.pused[node_exporter,"{{#FSNAME}}"],15m)'
+                                '<{$VFS.FS.PUSED.MAX.CRIT:"{#FSNAME}"}-5'),
+    }, auth)
+
+
 def wait_api():
     for _ in range(120):
         try:
@@ -409,6 +427,7 @@ def sync_hosts(auth, entries, nodes, groupids, gpu_tplids, extra_tplid):
     tpl = call("template.get", {"output": ["templateid"], "filter": {"host": TEMPLATE}}, auth)
     if not tpl:
         die(f"template {TEMPLATE} not found")
+    mail_disk_full(auth, tpl[0]["templateid"])
     base = {tpl[0]["templateid"], extra_tplid}
     gpu_managed = set(gpu_tplids.values())
     managed = set(groupids.values())

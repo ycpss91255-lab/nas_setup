@@ -25,6 +25,7 @@ OLD_MEDIA_NAME = "Lab mail"
 OLD_ACTION_NAME = "Lab mail: Average and above"
 SYSLOG_SCRIPT = "zabbix-syslog.sh"
 HOST_DOWN_TAG = {"tag": "lab-mail", "value": "host-down"}
+DISK_FULL_TAG = {"tag": "lab-mail", "value": "disk-full"}
 SYSLOG_MESSAGE = ("host={HOST.NAME}\ntrigger={EVENT.NAME}\nseverity={EVENT.SEVERITY}\n"
                   "event={EVENT.ID}\ntrigger_id={TRIGGER.ID}\n"
                   "since={EVENT.TIMESTAMP}\nrecovered={EVENT.RECOVERY.TIMESTAMP}")
@@ -522,9 +523,10 @@ def section_syslog(auth, conf):
         "mediatypeid": mtid, "sendto": "syslog", "active": "0", "severity": "63",
         "period": "1-7,00:00-24:00",
     }]}, auth)
-    scope = [{"conditiontype": "26", "operator": "0", "value": HOST_DOWN_TAG["value"],
-              "value2": HOST_DOWN_TAG["tag"], "formulaid": "F"}]
-    names = ["host down"]
+    scope = [{"conditiontype": "26", "operator": "0", "value": tag["value"],
+              "value2": tag["tag"], "formulaid": letter}
+             for letter, tag in (("F", HOST_DOWN_TAG), ("G", DISK_FULL_TAG))]
+    names = ["host down", "disk full"]
     for letter, name in (("A", DNS_HOST), ("E", CERT_HOST)):
         found = call("host.get", {"output": ["hostid"], "selectTags": ["tag", "value"],
                                   "filter": {"host": name}}, auth)
