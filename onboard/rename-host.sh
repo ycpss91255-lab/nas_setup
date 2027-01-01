@@ -452,7 +452,7 @@ def key_names(text, saved=()):
     return names
 
 
-def matches_extra(connection, address, baseline, extra):
+def matches_extra(connection, address, baseline, extra, port):
     if not baseline or not connection or not address or any(marker for marker, _, _ in extra):
         return False
     alias = "rename-host-baseline"
@@ -464,6 +464,8 @@ def matches_extra(connection, address, baseline, extra):
         opts = ["-o", "UserKnownHostsFile=" + keys.name, "-o", "GlobalKnownHostsFile=/dev/null",
                 "-o", "HostKeyAlias=" + alias, "-o", "HostName=" + address,
                 "-o", "ControlPath=none", "-o", "KnownHostsCommand=none", "-o", "VerifyHostKeyDNS=no"]
+        if port:
+            opts.extend(["-p", port])
         if args.user:
             opts.extend(["-l", args.user])
         try:
@@ -509,9 +511,11 @@ def verify_keys(connection, address, saved=None, final=False):
             else:
                 baseline = {tuple(k) for k in prior.get(source, ())} if saved is not None else before
             extra = after - baseline
+            match = re.fullmatch(r"\[[^]]+\]:([0-9]+)", dest)
+            port = match[1] if match else None
             if (before - baseline or baseline - (before | after)
                     or ((checking or final) and baseline - after)
-                    or (extra and not matches_extra(connection, address, baseline, extra))):
+                    or (extra and not matches_extra(connection, address, baseline, extra, port))):
                 raise ValueError(f"{filename} 的 {dest} 或別名金鑰不同")
             trusted[filename][source] = sorted(after if checking and saved is None else baseline)
     if checking and saved is None and not any(trusted["known_hosts"].values()):
