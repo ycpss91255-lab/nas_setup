@@ -226,19 +226,23 @@ Describe '一鍵設定的結束碼' {
         @{ Lang = 'zh'; Expected = '這個腳本只能在 Windows 執行' }
         @{ Lang = 'en'; Expected = 'This script runs only on Windows' }
     ) {
-        $guard = "[Environment]::OSVersion.Platform -ne 'Win32NT'"
-        $src = Get-Content -Raw $Ps1
-        $src.Contains("if ($guard) { throw") | Should -BeTrue -ErrorAction Stop
-        $copy = Join-Path $TestDrive 'guarded.ps1'
-        Set-Content -LiteralPath $copy -Value $src.Replace($guard, '$true') -Encoding utf8BOM
-        $shell = if ($IsWindows) { 'powershell' } else { 'pwsh' }
+        $target = $Ps1
+        $shell = 'pwsh'
+        if ($IsWindows) {
+            $guard = "[Environment]::OSVersion.Platform -ne 'Win32NT'"
+            $src = Get-Content -Raw $Ps1
+            $src.Contains("if ($guard) { throw") | Should -BeTrue -ErrorAction Stop
+            $target = Join-Path $TestDrive 'guarded.ps1'
+            Set-Content -LiteralPath $target -Value $src.Replace($guard, '$true') -Encoding utf8BOM
+            $shell = 'powershell'
+        }
         $previous = [Console]::OutputEncoding
         try {
             [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
             foreach ($extra in @(), @('-Remove'), @('-NoConnect', '-Security', 'Auto')) {
-                $text = & $shell -NoProfile -ExecutionPolicy Bypass -File $copy @extra --lang $Lang 2>&1 | Out-String
+                $text = & $shell -NoProfile -ExecutionPolicy Bypass -File $target @extra --lang $Lang 2>&1 | Out-String
                 $LASTEXITCODE | Should -Be 1
-                $text | Should -Match $Expected
+                $text | Should -Match "(?m)^[^'`"]*$Expected"
             }
         } finally {
             [Console]::OutputEncoding = $previous
