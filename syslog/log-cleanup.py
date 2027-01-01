@@ -123,7 +123,7 @@ def read_state(path, now):
                                     not re.fullmatch(r"Syslog storage: [^\r\n]+", pending)):
             return None, None, None
         if (type(started) in (float, int) and type(last) in (float, int)
-                and 0 < started <= last <= now):
+                and 0 < started <= last <= now + 86400):
             return float(started), float(last), pending
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -154,10 +154,10 @@ def update_alert(args, now, active, oldest, early, failures):
     stale = started is not None and now - last > 7 * 86400
     recovery = "Syslog storage: back to normal;"
     if active:
-        if not pending and (started is None or stale):
+        if started is None or stale:
             started = now
             pending = alert_message(args, oldest, early, failures)
-        last = now
+        last = max(last or now, now)
     elif not pending:
         if not stale:
             return
@@ -241,6 +241,7 @@ def cleanup(args):
             send(args, 28, message)
     if not args.dry_run and (expired or early):
         send(args, 30, f"刪除過期紀錄 {expired} 個，因空間不足提前刪除 {early} 個")
+        time.sleep(15)
     return int(bool(failures))
 
 
