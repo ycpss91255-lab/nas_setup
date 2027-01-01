@@ -716,10 +716,10 @@ production="$(project_state '')"
 files="$(production_files)"
 run_case "只給實例名稱" 2 deploy plan --conf full --instance test-1
 run_case "只給埠號" 2 deploy remove --port 18081 -y
-for name in Test a_b a.b -test 123456789012345678901; do
+for name in Test a_b a.b -test https 123456789012345678901; do
     run_case "拒絕實例名稱 $name" 2 deploy check --instance "$name" --port 18081
 done
-for port in 1023 65536 18081x; do
+for port in 1023 65536 8081 18081x; do
     run_case "拒絕實例埠 $port" 2 deploy here --conf full --instance test-1 --port "$port"
 done
 instance=(--instance test-1 --port 18081)
