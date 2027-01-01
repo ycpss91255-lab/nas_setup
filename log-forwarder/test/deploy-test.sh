@@ -479,4 +479,214 @@ deploy -y >/dev/null 2>&1 || true
 check "--nas 沒給值時結束碼 2" 2 "$(bash ../deploy.sh --nas >/dev/null 2>&1; echo $?)"
 check "缺參數時結束碼 2" 2 "$(bash ../deploy.sh >/dev/null 2>&1; echo $?)"
 
+CASE_DIR="$WORK/nas/commands"
+mkdir -p "$WORK/log-forwarder" "$WORK/tools" "$WORK/tcp/$NAS_IP" "$WORK/logs"
+cp ../{deploy.sh,images.lock,compose.yaml,fluent-bit.yaml,docker-meta.lua} "$WORK/log-forwarder/"
+cp ../../tools/images-common.sh "$WORK/tools/"
+cp ../../tools/check-images.sh "$WORK/tools/verify.sh"
+export WORK LOCK_ID NAS_IP
+cat > "$WORK/tools/check-images.sh" <<'STUB'
+#!/usr/bin/env bash
+echo check >> "$WORK/events"
+exec bash "$WORK/tools/verify.sh" "$@"
+STUB
+cat > "$WORK/tools/stage-image.sh" <<'STUB'
+#!/usr/bin/env bash
+echo stage >> "$WORK/events"
+[[ " $* " = *" --nas nas "* && " $* " = *" -y "* && " $* " = *"images.lock "* ]] || exit 2
+[ ! -e "$WORK/stage-fail" ] || exit 1
+[ -e "$WORK/stage-wrong" ] || echo "$LOCK_ID" > "$WORK/image-id"
+STUB
+cat > "$WORK/bin/getcfg" <<'STUB'
+#!/bin/sh
+case "$1 $2 $3 $4" in
+    "container-station Install_Path -f /etc/config/qpkg.conf") echo "$WORK" ;;
+    "Global "*" -f /etc/config/syslog_server.conf")
+        echo "$2" >> "$WORK/keys"
+        case "$2" in
+            Enable|"TCP Enable"|"alert mail") if [ -f "$WORK/off-$2" ]; then echo FALSE; else echo TRUE; fi ;;
+            "TCP Port") cat "$WORK/port" ;;
+            "alert mail severity") echo 3 ;;
+            "log file share") echo "" ;;
+            "log file path") echo "$WORK/logs/messages" ;;
+            *) exit 1 ;;
+        esac ;;
+    *) exit 1 ;;
+esac
+STUB
+cat > "$WORK/bin/netstat" <<'STUB'
+#!/bin/sh
+echo 'tcp  0  0 0.0.0.0:1514  0.0.0.0:*  LISTEN'
+echo 'udp  0  0 0.0.0.0:514   0.0.0.0:*'
+[ -e "$WORK/no-listener" ] || echo 'tcp  0  0 0.0.0.0:514   0.0.0.0:*  LISTEN'
+STUB
+cat > "$WORK/bin/docker" <<'STUB'
+#!/bin/sh
+case "$*" in
+    inspect*config_files*) [ -f "$WORK/running" ] && cat "$WORK/label"; exit $? ;;
+    inspect*'{{.Image}}'*) [ -f "$WORK/running" ] && cat "$WORK/container-image"; exit $? ;;
+    compose*" down"*|rm\ *) echo down >> "$WORK/events"; rm -f "$WORK/running"; exit 0 ;;
+    compose*" up "*) echo up >> "$WORK/events"; cp "$WORK/image-id" "$WORK/container-image" ;;
+esac
+exec "$WORK/qpkg/bin/docker" "$@"
+STUB
+cat > "$WORK/bin/command-ssh" <<'STUB'
+#!/usr/bin/env bash
+while [ "$1" = -o ]; do shift 2; done
+[ "$1" = nas ] || exit 255
+shift
+c="${*//\/dev\/tcp\//$WORK/tcp/}"
+c="${c//\/var\/rsyslog\//$WORK/logs/}"
+"$WORK/bin/fake-ssh" nas "$c" || exit $?
+packet="$WORK/tcp/$NAS_IP/514"
+[ -s "$packet" ] || exit 0
+echo send >> "$WORK/events"
+date +%s > "$WORK/sent-at"
+line="$(cat "$packet")"
+rm -f "$packet"
+printf '%s\n' "$line" >> "$WORK/sent"
+log="$(cat "$WORK/destination")"
+case "$(cat "$WORK/delivery")" in
+    rotate|old)
+        echo "不可印出 $line" >> "$log"
+        mv "$log" "${log}_20270101"
+        : > "$log"
+        if [ "$(cat "$WORK/delivery")" = old ]; then
+            touch -t 202701010000 "${log}_20270101"
+            touch -t 202701020000 "${log}_20270102"
+        fi ;;
+    *) echo "不可印出 $line" >> "$log" ;;
+esac
+STUB
+chmod +x "$WORK/bin/"{getcfg,netstat,docker,command-ssh} "$WORK/tools/"*.sh
+echo 514 > "$WORK/port"
+echo "$CASE_DIR/compose.yaml" > "$WORK/label"
+echo "$WORK/logs/messages" > "$WORK/destination"
+echo normal > "$WORK/delivery"
+: > "$WORK/logs/messages"
+: > "$WORK/sent"
+: > "$WORK/keys"
+rm -f "$WORK/running" "$WORK/image-id"
+
+run_command() {
+    local action="$1"
+    shift
+    : > "$WORK/events"
+    rc=0
+    out="$(SSH="$WORK/bin/command-ssh" REMOTE_DIR="$CASE_DIR" timeout 40 bash "$WORK/log-forwarder/deploy.sh" ${action:+"$action"} --nas nas --syslog-host "$NAS_IP" "$@" 2>&1)" || rc=$?
+    events="$(grep -v '^check$' "$WORK/events" | paste -sd ' ' - || true)"
+}
+reported() { grep -Eiq "$1" <<<"$out" && echo yes || echo no; }
+snapshot() {
+    {
+        if [ -d "$CASE_DIR" ]; then
+            find "$CASE_DIR" -printf '%P %m %i %T@\n' | sort
+            find "$CASE_DIR" -type f -exec sha256sum {} + | sort
+        fi
+        for f in running image-id container-image sent logs/messages; do
+            [ ! -f "$WORK/$f" ] || sha256sum "$WORK/$f"
+        done
+    } | sha256sum
+}
+
+before="$(snapshot)"
+run_command '' --dry-run
+check "舊用法預覽缺少映像檔時說明會準備，沒有變更" "0 yes  $before" "$rc $(reported '準備|搬運|stage-image') $events $(snapshot)"
+run_command '' -y
+check "舊用法會準備缺少的映像檔，啟動後只送一次" "0 stage up send" "$rc $events"
+check "搬完映像檔再用 check-images.sh 確認才啟動" yes "$(grep -q 'stage check up' <<<"$(paste -sd ' ' "$WORK/events")" && echo yes || echo no)"
+check "從 NAS 送往指定主機 TCP 514 的單筆 RFC 3164 訊息只有 Info 和編號" yes "$(awk 'NR==1 && /^<[0-9]+>[A-Z][a-z][a-z] [ 0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] [^ ]+ log-forwarder-check: [[:alnum:]_-]+$/ && substr($0,2,index($0,">")-2)%8==6 {ok=1} END {print (NR==1 && ok ? "yes":"no")}' "$WORK/sent")"
+check "預設紀錄檔從 NAS 設定取得，查詢不印內容" "0 yes no" "$rc $(grep -qx 'log file path' "$WORK/keys" && echo yes || echo no) $(reported 不可印出)"
+run_command here -y
+check "here 重跑不再搬映像檔、重建或送紀錄" "0  1" "$rc $events $(wc -l < "$WORK/sent")"
+
+wrong=sha256:0000000000000000000000000000000000000000000000000000000000000000
+echo "$wrong" > "$WORK/image-id"
+for failure in stage-fail stage-wrong; do
+    touch "$WORK/$failure"
+    before="$(snapshot)"
+    run_command here -y --router-ip 192.0.2.30
+    check "搬運失敗或搬完 ID 仍不符時停止且不變更服務 ($failure)" "1 stage $before" "$rc $events $(snapshot)"
+    rm -f "$WORK/$failure"
+done
+custom="$WORK/logs/custom"
+: > "$custom"
+echo "$custom" > "$WORK/destination"
+echo rotate > "$WORK/delivery"
+run_command here -y --syslog-log "$custom" --router-ip 192.0.2.30
+check "ID 不符時重新準備，指定紀錄檔剛輪替仍能確認" "0 stage up send no" "$rc $events $(reported 不可印出)"
+check "每次測試使用不同編號" "0 2" "$rc $(awk '{print $NF}' "$WORK/sent" | sort -u | wc -l)"
+
+run_command here -y --syslog-log "$WORK/logs/missing"
+check "紀錄檔讀不到時說明無法確認" "1 yes" "$rc $(reported 無法確認)"
+echo old > "$WORK/delivery"
+echo 0 > "$WORK/sent-at"
+run_command here -y --syslog-log "$custom" --router-ip 192.0.2.31
+elapsed=$(( $(date +%s) - $(cat "$WORK/sent-at") ))
+check "只有更舊的輪替檔有編號時不能算收到，最多等 30 秒" "1 up send no yes" "$rc $events $(reported 不可印出) $([ "$elapsed" -le 31 ] && echo yes || echo no)"
+echo normal > "$WORK/delivery"
+echo "$WORK/logs/messages" > "$WORK/destination"
+run_command here -y
+check "恢復正常收件後可部署" 0 "$rc"
+
+mkdir -p "$CASE_DIR/state"
+echo keep > "$CASE_DIR/state/offset"
+cp ../{compose.yaml,fluent-bit.yaml,docker-meta.lua} "$CASE_DIR/"
+echo "SYSLOG_HOST=$NAS_IP" > "$CASE_DIR/.env"
+chmod 755 "$CASE_DIR" "$CASE_DIR/state"
+chmod 644 "$CASE_DIR/"{compose.yaml,fluent-bit.yaml,docker-meta.lua}
+chmod 600 "$CASE_DIR/.env"
+echo true > "$WORK/running"
+echo "$LOCK_ID" > "$WORK/image-id"
+echo "$LOCK_ID" > "$WORK/container-image"
+before="$(snapshot)"
+run_command check
+check "check 全部正常，唯讀且不送紀錄" "0 yes  $before" "$rc $(reported 'ok') $events $(snapshot)"
+check_ng() {
+    before="$(snapshot)"
+    run_command check
+    check "check $1，列出 NG 且不修正" "1 yes yes  $before" "$rc $(reported '(^|[^a-z])NG([^a-z]|$)') $(reported "$2") $events $(snapshot)"
+}
+for key in Enable "TCP Enable" "alert mail"; do
+    touch "$WORK/off-$key"
+    check_ng "網頁未啟用 $key" '網頁|開啟|啟用'
+    rm -f "$WORK/off-$key"
+done
+echo 1514 > "$WORK/port"
+check_ng "TCP 連接埠設錯" 514
+echo 514 > "$WORK/port"
+touch "$WORK/no-listener"
+check_ng "只有 UDP 514 與 TCP 1514" 'TCP|514'
+rm -f "$WORK/no-listener"
+echo "$wrong" > "$WORK/image-id"
+check_ng "映像檔 ID 不符" '映像|image'
+echo "$LOCK_ID" > "$WORK/image-id"
+rm -f "$WORK/running"
+check_ng "容器未執行" '容器|log-forwarder'
+echo true > "$WORK/running"
+echo changed >> "$CASE_DIR/docker-meta.lua"
+check_ng "程式內容不同" 'docker-meta.lua'
+cp ../docker-meta.lua "$CASE_DIR/docker-meta.lua"
+chmod 666 "$CASE_DIR/.env"
+check_ng "權限過寬" '權限|\.env'
+chmod 600 "$CASE_DIR/.env"
+
+echo /data/application/log-forwarder/docker-compose.yml > "$WORK/label"
+for action in here remove; do
+    before="$(snapshot)"
+    if [ "$action" = here ]; then
+        run_command here -y --router-ip 192.0.2.32
+    else
+        run_command remove -y
+    fi
+    check "$action 拒絕網頁管理的容器，保留檔案和服務" "1 yes  $before" "$rc $(reported 'Container Station') $events $(snapshot)"
+done
+echo "$CASE_DIR/compose.yaml" > "$WORK/label"
+before="$(snapshot)"
+run_command remove <<<n
+check "remove 回答 n 時取消" "1  $before" "$rc $events $(snapshot)"
+for attempt in 1 2; do
+    run_command remove -y
+    check "第 $attempt 次 remove 移除容器和程式檔，保留 state 和 .env" "0 yes" "$rc $([ ! -e "$WORK/running" ] && [ ! -e "$CASE_DIR/compose.yaml" ] && [ ! -e "$CASE_DIR/fluent-bit.yaml" ] && [ ! -e "$CASE_DIR/docker-meta.lua" ] && grep -qx keep "$CASE_DIR/state/offset" && grep -qx "SYSLOG_HOST=$NAS_IP" "$CASE_DIR/.env" && echo yes || echo no)"
+done
 exit "$FAILED"
