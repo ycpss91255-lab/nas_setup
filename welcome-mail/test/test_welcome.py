@@ -81,19 +81,160 @@ class WelcomeTest(unittest.TestCase):
         )])
         self.assertFalse(fault.exists())
 
-    def test_mail_fault_survives_resync_until_delivery(self):
+    def test_mail_fault_survives_repeated_failures_during_resync(self):
         self.state.write_text("{}")
+        self.send.side_effect = smtplib.SMTPException()
+
+        def listen(sync):
+            entry(sync, self.key, self.address)
+            sync.syncrepl_refreshdone()
+
+        for _ in range(3):
+            self.assertEqual(self.consume(listen), 0)
+        self.error.assert_called_once()
+        self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
+        self.assertFalse((self.directory / "fault").exists())
+
+    def test_mail_recovery_after_disconnect_before_refresh_done(self):
+        from ldap import SERVER_DOWN
+
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        self.send.side_effect = [smtplib.SMTPException(), None]
+
+        def listen(sync):
+            entry(sync, self.key, self.address)
+            self.assertEqual(fault.read_text(), "mail")
+            self.error.assert_called_once_with("Welcome mail delivery failed.")
+            if attempts.call_count < 3:
+                raise SERVER_DOWN()
+            sync.syncrepl_refreshdone()
+
+        attempts = Mock(side_effect=listen)
+        self.assertEqual(self.consume(attempts), 0)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.keys(), {self.key})
+        self.assertEqual(self.error.call_count, 2)
+        self.assertRegex(self.error.call_args.args[0], "^Welcome mail delivery recovered at ")
+        self.assertFalse(fault.exists())
+
+    def test_mail_recovery_after_restart_with_retry_already_recorded(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        fault.write_text("mail")
+
+        def replay(sync):
+            entry(sync, self.key, self.address)
+            self.error.assert_not_called()
+            self.assertTrue(fault.exists())
+
+        self.assertEqual(self.consume(replay), 0)
+        self.assertEqual(self.keys(), {self.key})
+
+        def restart(sync):
+            replay(sync)
+            sync.syncrepl_refreshdone()
+
+        self.assertEqual(self.consume(restart), 0)
+        self.send.assert_called_once()
+        self.error.assert_called_once()
+        self.assertRegex(self.error.call_args.args[0], "^Welcome mail delivery recovered at ")
+        self.assertFalse(fault.exists())
+
+    def test_mail_recovery_when_last_failed_address_is_removed(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        other = str(uuid4())
+        self.send.side_effect = smtplib.SMTPException()
+
+        def listen(sync):
+            entry(sync, self.key, self.address)
+            entry(sync, other, self.address)
+            entry(sync, self.key)
+            sync.syncrepl_refreshdone()
+            self.assertEqual(fault.read_text(), "mail")
+            self.error.assert_called_once_with("Welcome mail delivery failed.")
+            entry(sync, other, "")
+
+        self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.keys(), set())
+        self.assertEqual(self.error.call_count, 2)
+        self.assertRegex(self.error.call_args.args[0], "^Welcome mail delivery recovered at ")
+        self.assertFalse(fault.exists())
+
+    def test_mail_recovery_when_failed_accounts_are_deleted(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        other = str(uuid4())
         self.send.side_effect = smtplib.SMTPException()
 
         def listen(sync):
             sync.syncrepl_refreshdone()
             entry(sync, self.key, self.address)
+            entry(sync, other, self.address)
+            sync.syncrepl_delete([str(uuid4())])
+            self.assertEqual(fault.read_text(), "mail")
+            self.error.assert_called_once_with("Welcome mail delivery failed.")
+            sync.syncrepl_delete([self.key, other])
 
-        for _ in range(3):
-            self.consume(listen)
+        self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(self.error.call_count, 2)
+        self.assertRegex(self.error.call_args.args[0], "^Welcome mail delivery recovered at ")
+        self.assertFalse(fault.exists())
+
+    def test_mail_recovery_after_empty_resync(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        fault.write_text("mail")
+        for _ in range(2):
+            self.assertEqual(self.consume(lambda sync: sync.syncrepl_refreshdone()), 0)
+        self.send.assert_not_called()
         self.error.assert_called_once()
-        self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
-        self.assertFalse((self.directory / "fault").exists())
+        self.assertRegex(self.error.call_args.args[0], "^Welcome mail delivery recovered at ")
+        self.assertFalse(fault.exists())
+
+    def test_login_refusal_keeps_mail_pending_after_another_delivery(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        fault.write_text("mail")
+        self.send.side_effect = [None, self.app.ShareLoginError()]
+        other = str(uuid4())
+
+        def listen(sync):
+            entry(sync, other, self.address)
+            entry(sync, self.key, self.address)
+            entry(sync, str(uuid4()), self.address)
+            sync.syncrepl_refreshdone()
+            self.assertEqual(fault.read_text(), "mail")
+            entry(sync, self.key)
+
+        self.assertEqual(self.consume(listen), 0)
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.keys(), {other})
+        self.assertEqual(fault.read_text(), "mail")
+        self.error.assert_called_once_with("Welcome mail service cannot log in to the NAS, new accounts are waiting.")
+
+    def test_pending_login_probe_prevents_mail_recovery(self):
+        self.state.write_text("{}")
+        fault = self.directory / "fault-mail"
+        fault.write_text("mail")
+        (self.directory / "fault-login").write_text("1")
+
+        def listen(sync):
+            entry(sync, self.key, self.address)
+            sync.syncrepl_refreshdone()
+            self.error.assert_not_called()
+            self.assertEqual(fault.read_text(), "mail")
+            entry(sync, self.key)
+
+        with patch.dict(os.environ, {"SHARE_USER": uuid4().hex}), \
+                patch.object(self.app, "share_login", side_effect=OSError()):
+            self.assertEqual(self.consume(listen), 0)
+        self.send.assert_not_called()
+        self.error.assert_called_once()
+        self.assertRegex(self.error.call_args.args[0], "^Welcome mail delivery recovered at ")
+        self.assertFalse(fault.exists())
 
     def test_mail_recovery_uses_mtime_and_retries_before_removing_fault(self):
         self.state.write_text("{}")
@@ -108,7 +249,7 @@ class WelcomeTest(unittest.TestCase):
                 raise OSError()
 
         def listen(sync):
-            entry(sync, str(uuid4()), self.address)
+            entry(sync, self.key, self.address)
             self.assertEqual(fault.exists(), pending_before)
             sync.syncrepl_refreshdone()
 
@@ -230,23 +371,36 @@ class WelcomeTest(unittest.TestCase):
         )])
         self.assertFalse(fault.exists())
 
-    def test_next_delivery_reports_recovery_after_manual_resend_on_same_connection(self):
+    def test_manual_resend_reports_recovery_only_at_next_clean_refresh(self):
         self.state.write_text("{}")
         fault = self.directory / "fault-mail"
-        self.send.side_effect = [smtplib.SMTPException(), None]
+        self.send.side_effect = [smtplib.SMTPException(), None, None]
         other = str(uuid4())
+        uid = uuid4().hex
 
         def listen(sync):
             sync.syncrepl_refreshdone()
             entry(sync, self.key, self.address)
             self.assertEqual(fault.read_text(), "mail")
-            self.state.write_text(json.dumps({self.key: True}))
-            now.return_value += 300
-            entry(sync, other, "other@example.org", uid="other")
+            lookup = Mock(return_value=(self.key, self.address, uid, uid))
+            self.assertEqual(self.app.manual_send([uid], state_dir=self.directory, lookup=lookup,
+                                                  send=self.send, out=io.StringIO()), 0)
+            self.assertEqual(fault.read_text(), "mail")
+            entry(sync, other, self.address)
             self.assertEqual(self.keys(), {self.key, other})
+            self.assertEqual(fault.read_text(), "mail")
+
+        def replay(sync):
+            entry(sync, self.key, self.address)
+            entry(sync, other, self.address)
+            self.error.assert_called_once_with("Welcome mail delivery failed.")
+            sync.syncrepl_refreshdone()
 
         with patch.object(self.app.time, "time", return_value=datetime(2026, 1, 2, 3, 4).timestamp()) as now:
             self.assertEqual(self.consume(listen), 0)
+            now.return_value += 300
+            self.assertEqual(self.consume(replay), 0)
+        self.assertEqual(self.send.call_count, 3)
         self.assertEqual(self.error.call_args_list, [
             call("Welcome mail delivery failed."),
             call("Welcome mail delivery recovered at 2026-01-02 03:09 (failing since 2026-01-02 03:04)."),
@@ -280,16 +434,16 @@ class WelcomeTest(unittest.TestCase):
         self.send.side_effect = smtplib.SMTPException()
 
         def failing_mail(sync):
+            entry(sync, self.key, self.address)
             sync.syncrepl_refreshdone()
-            entry(sync, str(uuid4()), self.address)
 
-        self.consume(failing_mail)
+        self.assertEqual(self.consume(failing_mail), 0)
         self.assertEqual(self.consume(Mock(side_effect=SERVER_DOWN())), 1)
         self.assertEqual(self.error.call_count, 2)
-        self.consume(lambda sync: sync.syncrepl_refreshdone())
+        self.assertEqual(self.consume(failing_mail), 0)
         self.assertFalse((self.directory / "fault").exists())
         self.assertEqual((self.directory / "fault-mail").read_text(), "mail")
-        self.consume(failing_mail)
+        self.assertEqual(self.consume(failing_mail), 0)
         self.assertEqual(self.error.call_count, 3)
 
     def test_delivery_success_keeps_other_fault(self):
@@ -589,6 +743,13 @@ class WelcomeTest(unittest.TestCase):
         from ldap.ldapobject import SimpleLDAPObject
         from ldap.syncrepl import SyncreplConsumer
 
+        consumer = Mock()
+        deleted = [self.key, str(uuid4())]
+
+        def poll(conn, msgid):
+            conn.syncrepl_delete(deleted)
+            return False
+
         base = f"dc={uuid4().hex}"
         user = f"u{uuid4().hex[:8]}"
         opts = {}
@@ -599,10 +760,11 @@ class WelcomeTest(unittest.TestCase):
                 patch.object(SimpleLDAPObject, "simple_bind_s") as bind, \
                 patch.object(SimpleLDAPObject, "unbind_s"), \
                 patch.object(SyncreplConsumer, "syncrepl_search", return_value=1) as search, \
-                patch.object(SyncreplConsumer, "syncrepl_poll", return_value=False), \
+                patch.object(SyncreplConsumer, "syncrepl_poll", autospec=True, side_effect=poll), \
                 patch("pathlib.Path.read_text", return_value="pw\n"):
             with self.assertRaises(ldap.SERVER_DOWN):
-                self.app.listen(Mock())
+                self.app.listen(consumer)
+        consumer.syncrepl_delete.assert_called_once_with(deleted)
         bind.assert_called_once_with(f"uid={user},ou=people,{base}", "pw")
         self.assertEqual(opts[ldap.OPT_X_TLS_CACERTFILE], "/run/ldap-ca.pem")
         self.assertEqual(opts[ldap.OPT_X_TLS_REQUIRE_CERT], ldap.OPT_X_TLS_DEMAND)
