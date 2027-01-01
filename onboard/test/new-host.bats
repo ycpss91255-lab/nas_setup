@@ -1099,7 +1099,7 @@ INPUT
     stub ssh-keyscan 'exit 1'
     nh_args "${one[@]}" --yes
     for reason in scan ip; do
-        if [ "$reason" = ip ]; then : > "$T/hosts"; fi
+        if [ "$reason" = ip ]; then : > "$T/nas-dns"; fi
         : > "$T/log/calls"
         run python3 /repo/onboard/test/new-host-tty.py "${cmd[@]}" < /dev/null
         [ "$status" -eq 1 ]
