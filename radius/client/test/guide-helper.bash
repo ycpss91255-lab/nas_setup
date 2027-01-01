@@ -9,3 +9,10 @@ test_guide() {
 }
 PATH="/repo/radius/client/test/fake-docker:$PATH"
 pdf_text() { pdftotext "$1" - | tr -d '[:space:]'; }
+chapter() {
+    mkdir -p "$T/chapter"
+    awk -v h="## $1" '$0 == h { on = 1; print "# " substr(h, 4); next } on && /^## / { exit } on { sub(/^###/, "##"); print }' "${2:-$GUIDE/README.md}" > "$T/chapter/$1.md"
+    [ -s "$T/chapter/$1.md" ] || { echo "說明沒有 $1 這一章" >&2; return 1; }
+    echo "$T/chapter/$1.md"
+}
+chapter_dir() { case "$1" in macOS|iPhone) echo macOS與iPhone ;; *) echo "$1" ;; esac; }

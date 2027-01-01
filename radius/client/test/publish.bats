@@ -590,6 +590,8 @@ check_unmodified() {
 }
 
 old_system_guides=(
+    Windows/README.{md,pdf} Android/README.{md,pdf} Linux/README.{md,pdf}
+    macOS與iPhone/README-macOS.{md,pdf} macOS與iPhone/README-iPhone.{md,pdf}
     Windows/連線說明-Windows.{md,pdf}
     Android/連線說明-Android.{md,pdf}
     Linux/連線說明-Linux.{md,pdf}
@@ -597,10 +599,9 @@ old_system_guides=(
     macOS與iPhone/連線說明-iPhone.{md,pdf}
 )
 
-@test "發佈時清掉頂層和各系統的舊連線說明，保留清單外的 README 說明" {
+@test "發佈時清掉頂層和各系統的舊說明，保留其他清單外的檔案" {
     old=(連線說明.{md,pdf} "${old_system_guides[@]}")
-    keep=(README.{md,pdf} Windows/README.{md,pdf} Android/README.{md,pdf} Linux/README.{md,pdf}
-          macOS與iPhone/README-macOS.{md,pdf} macOS與iPhone/README-iPhone.{md,pdf})
+    keep=(README.{md,pdf} Windows/自己的筆記.md)
     mkdir -p "$T/a/Windows" "$T/a/macOS與iPhone"
     for f in "${old[@]}" "${keep[@]}"; do echo original > "$T/a/$f"; done
     bash "$P" "$KIT" "$T/a"
@@ -619,7 +620,7 @@ old_system_guides=(
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH=%s\n' "$T/kit" "$T/共用資源/wifi" "$T/新人資料/wifi" > "$T/kit.conf"
     bash "$P" --config "$T/kit.conf"
     for d in 共用資源/wifi 新人資料/wifi; do
-        for f in README.pdf Windows/README.pdf macOS與iPhone/README-macOS.pdf macOS與iPhone/README-iPhone.pdf Android/README.pdf Linux/README.pdf; do
+        for f in README.md README.pdf; do
             cmp "$T/kit/$f" "$T/$d/$f" || { echo "$d/$f"; false; }
         done
     done
