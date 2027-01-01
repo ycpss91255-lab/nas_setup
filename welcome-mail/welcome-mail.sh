@@ -182,7 +182,7 @@ inspect() {
     if [ ! -e \"\$1\" ] && [ ! -L \"\$1\" ]; then
         echo \"\$2\"
     elif [ ! -f \"\$1\" ] || { [ \"\$2\" != LDAP ] && [ \"\$(stat -L -c %a \"\$1\")\" != 600 ]; }; then
-        echo \"\$2 必須是權限 600 的檔案\" >&2
+        echo \"\$2 不是一般檔案，或權限不是 600\" >&2
         exit 1
     fi
 }
@@ -225,6 +225,7 @@ for path in ${paths[*]}; do
     trap - EXIT
 done"
     unset secret
+    recreate=" --force-recreate"
 }
 
 deploy_image() {
@@ -249,7 +250,10 @@ deploy_image() {
     stage=載入映像檔
     remote_load < "$tmp/image.tar"
     stage="比對 Image ID"
-    [[ $(remote_id "$image") == "$id" ]] || fail "NAS Image ID 不符"
+    if [[ $(remote_id "$image") != "$id" ]]; then
+        remote "$DOCKER image rm '$image'" >/dev/null || true
+        fail "NAS Image ID 不符"
+    fi
 }
 
 cleanup() {
@@ -262,7 +266,7 @@ cleanup() {
 case "$action" in
     install)
         umask 077
-        tmp="" pending="" stage=讀取安裝設定
+        tmp="" pending="" recreate="" stage=讀取安裝設定
         trap cleanup EXIT
         configure
         stage="NAS 事前檢查"
@@ -286,7 +290,7 @@ trap 'rm -rf \"\$DOCKER_CONFIG\"' EXIT
 mkdir -p $dir/state
 cd $dir
 tar -xf -
-docker compose up -d"
+docker compose up -d$recreate"
         stage="等待首次同步及檢查服務，請查看 docker logs welcome-mail"
         timeout --foreground 120 "${SSH_CMD[@]}" "$NAS" "
 tries=0

@@ -67,7 +67,7 @@ bash share-account.sh remove --nas admin@nas --admin-user operator \
 ```
 
 1. 依序詢問缺少的 NAS SSH 目標、Syslog 主機、LDAP 基底、LDAPS 網址、CA 路徑、查詢密碼檔路徑、查詢帳號、分享帳號、分享密碼檔路徑、分享資料夾與 NAS 管理員帳號。不合格式會重問。全部答完才將回答補進工作站的 `welcome-mail.conf`，權限設為 `600`。
-2. 唯讀檢查 NAS。缺 CA，或 `mail-app-pw`、`mail-sender` 權限不是 `600` 會停止。LDAP 查詢密碼檔、保管庫 `/share/ZFS23_DATA/nas-backup/vault/secrets/` 下的 `mail-app-pw`（應用程式密碼）與 `mail-sender`（寄件地址）缺哪個才問哪個。隱藏輸入後透過 SSH 建立權限為 `600` 的檔案，已有的檔案不覆寫。容器只唯讀掛載所需檔案。
+2. 唯讀檢查 NAS。缺 CA，或 `mail-app-pw`、`mail-sender` 權限不是 `600` 會停止。LDAP 查詢密碼檔、保管庫 `/share/ZFS23_DATA/nas-backup/vault/secrets/` 下的 `mail-app-pw`（應用程式密碼）與 `mail-sender`（寄件地址）缺哪個才問哪個。隱藏輸入後透過 SSH 建立權限為 `600` 的檔案，已有的檔案不覆寫。密碼輸錯時，刪除 NAS 上對應的檔案再重跑，會重新詢問並重建容器。容器只唯讀掛載所需檔案。
 3. 帳號腳本詢問管理員密碼，建立或沿用分享帳號。檢查通過才繼續，之後無需輸入。
 4. 工作站以 Dockerfile 和映像內三個檔案內容的 SHA-256 前 12 碼作為標籤。NAS 若已有 `welcome-mail:<標籤>` 就直接使用。否則工作站建置 `linux/amd64` 映像，經 SSH 載入 NAS，比對 Image ID 後才上傳 `compose.yaml` 與 `.env` 到 `/share/Container/welcome-mail`，啟動服務。容器使用主機網路與 `CST-8` 時區。
 5. 每 2 秒執行一次服務檢查，最多等待 120 秒。這次啟動後同步完成、狀態檔有效、狀態目錄可寫且沒有故障標記才成功。逾時請在 NAS 查看 `docker logs welcome-mail`。
