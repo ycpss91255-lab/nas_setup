@@ -258,7 +258,7 @@ STUB
 }
 
 @test "虛擬機測試:合併前一定跑，PR 只在相關檔案改動時跑" {
-    grep -qx "    if: github.event_name == 'merge_group' || needs.changes.outputs.vm != 'false'" "$workflow"
+    grep -qx "      - if: github.event_name == 'merge_group' || steps.diff.outputs.vm != 'false'" "$workflow"
     run_diff onboard/apt-hold.sh
     grep -qx 'vm=true' results
     rm results

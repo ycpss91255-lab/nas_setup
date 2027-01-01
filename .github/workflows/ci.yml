@@ -22,7 +22,6 @@ jobs:
     outputs:
       radius-macos: ${{ steps.diff.outputs.radius-macos }}
       radius-windows: ${{ steps.diff.outputs.radius-windows }}
-      vm: ${{ steps.diff.outputs.vm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -212,8 +211,6 @@ jobs:
           exit 0
 
   vm:
-    needs: changes
-    if: github.event_name == 'merge_group' || needs.changes.outputs.vm != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -223,8 +220,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - env:
+      - id: diff
+        run: bash test/ci-changed.sh
+      - if: github.event_name == 'merge_group' || steps.diff.outputs.vm != 'false'
+        env:
           UBUNTU: ${{ matrix.ubuntu }}
         run: |
           set -euo pipefail
@@ -246,7 +247,7 @@ jobs:
         run: |
           python3 -I - <<'PY'
           import json, os, sys
-          may_skip = {"radius-macos", "radius-windows", "vm"}
+          may_skip = {"radius-macos", "radius-windows"}
           bad = False
           for name, job in json.loads(os.environ["RESULTS"]).items():
               result = job["result"]
