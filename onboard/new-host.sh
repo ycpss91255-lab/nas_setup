@@ -11,7 +11,7 @@ usage() {
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
   3. onboard    從 reboot 起用 SESSION_USER（未設定時用 ADMIN_USER）連線，步驟如下
-                hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey
+                hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey language
                 folders engine rootless docker dockergc syslog hostaudit servermode noise sshdlog mdns monitor reboot gpu-exporter cleanup verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
@@ -33,7 +33,7 @@ usage() {
                            一般安裝帳號在上線最後(cleanup)確認管理帳號能用 key 登入、LDAP 帳號查得到,才刪掉這個帳號和家目錄;
                            不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
-                           add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey
+                           add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey language
                            folders engine rootless docker dockergc syslog hostaudit servermode noise sshdlog mdns monitor reboot gpu-exporter cleanup verify zabbix
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
   --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
