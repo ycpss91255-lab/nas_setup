@@ -11,7 +11,6 @@ setup() {
     chmod 600 pw
     cat > conf <<CFG
 NAS_SSH=nas.example.net
-NAS_WEB=http://127.0.0.1:$(cat port)
 NAS_USER=owner
 NAS_PW_FILE=$T/pw
 DHCP_IF=eth0
@@ -95,12 +94,12 @@ invoke() {
     [ ! -e calls ] && [ ! -e backups ]
 }
 
-@test "備份、完整 PUT 只改租期、輪詢與登出" {
+@test "備份、完整 PUT 只改租期、輪詢且不登出" {
     echo LEASE_SEC=7200 >> conf
     invoke prepare
     [ "$status" = 0 ]
-    [ "$(xargs < calls)" = 'authLogin.cgi combo asd asd authLogout.cgi' ]
-    [ -f logout ]
+    [ "$(xargs < calls)" = 'authLogin.cgi combo asd asd' ]
+    [ ! -e logout ]
     jq -e '. == {interface_setting:{},vswitch_dhcpd:{},enable_dhcpd:{},reserved_ip:[],clear_client:{},dhcpd:{
         action:"PUT",dhcp_interface:"eth0",dhcp_ipRange_s:"192.0.2.20",dhcp_ipRange_e:"192.0.2.90",
         dhcp_WINSserver:"192.0.2.9",dhcp_TFTPserver:"192.0.2.8",dhcp_gateway:"192.0.2.1",
@@ -118,6 +117,27 @@ invoke() {
     [ ! -e calls ]
 }
 
+@test "忽略舊網頁位址與憑證設定，請求只經 SSH 標準輸入傳遞" {
+    printf 'NAS_WEB=https://old.example.net\nNAS_CACERT=/missing/ca.pem\n' >> conf
+    invoke prepare
+    [ "$status" = 0 ]
+    [ "$(grep -c ' nas.example.net curl -q -sk ' ssh.log)" = 4 ]
+    ! grep -Eq 'pw\+xyz|cHcreHl6|sidSecret|dhcp_leaseTime|pwd=' ssh.log || false
+    [ ! -e logout ]
+}
+
+@test "遇到兩步驟驗證只登入一次，停止且不寫入" {
+    for tag in need_2sv need_2_step_verification; do
+        echo "$tag" > mode
+        : > calls
+        invoke prepare
+        [ "$status" != 0 ]
+        [[ "$output" == *兩步驟驗證* && "$output" != *驗證碼* ]]
+        [ "$(cat calls)" = authLogin.cgi ]
+        [ ! -e writes ]
+    done
+}
+
 @test "登入失敗不重試" {
     echo deny > mode
     invoke prepare
@@ -125,24 +145,22 @@ invoke() {
     [ "$(cat calls)" = authLogin.cgi ]
 }
 
-@test "從終端機問帳密及兩步驟驗證碼" {
+@test "從終端機只問帳密" {
     sed -i '/^NAS_USER=/d;/^NAS_PW_FILE=/d' conf
-    echo otp > mode
     run python3 "$BATS_TEST_DIRNAME/terminal.py" "$tool"
     [ "$status" = 0 ]
-    [ -f logout ]
+    [ ! -e logout ]
     [ ! -e leak ]
-    [ "$(grep -c authLogin calls)" = 2 ]
+    [ "$(grep -c authLogin calls)" = 1 ]
 }
 
-@test "帳號提示預設值可直接 Enter，驗證碼顯示、密碼不顯示" {
+@test "帳號提示預設值可直接 Enter，不顯示密碼" {
     sed -i '/^NAS_PW_FILE=/d' conf
-    echo otp > mode
     run python3 "$BATS_TEST_DIRNAME/terminal_default.py" "$tool"
     [ "$status" = 0 ]
-    [ -f logout ]
+    [ ! -e logout ]
     [ ! -e leak ]
-    [ "$(grep -c authLogin calls)" = 2 ]
+    [ "$(grep -c authLogin calls)" = 1 ]
 }
 
 @test "非目標鍵、其他介面保留、host、閘道、租期、程序或 API 異常都停止並提示還原" {
@@ -153,7 +171,7 @@ invoke() {
         invoke prepare
         [ "$status" != 0 ]
         [[ "$output" == *還原* ]]
-        [ -f logout ]
+        [ ! -e logout ]
     done
 }
 
@@ -170,7 +188,6 @@ invoke() {
 
 @test "還原租期重新讀回並檢查程序" {
     rm pw
-    sed -i "/^NAS_WEB=/d" conf
     echo "HELPER_DIR=$T/helper" >> conf
     invoke restore-lease --seconds 7200
     [ "$status" = 0 ]
@@ -189,12 +206,38 @@ full_config() {
     printf '192.0.2.1 jump gw\n192.0.2.4 sim\n' > hosts
 }
 
+@test "切換遇到兩步驟驗證時只登入一次，不切換也不寫入" {
+    full_config
+    echo need_2sv > mode
+    invoke cutover --yes
+    [ "$status" != 0 ]
+    [[ "$output" == *兩步驟驗證* ]]
+    [ "$(cat calls)" = authLogin.cgi ]
+    [ ! -e writes ]
+    ! grep -Eq 'jump-gateway.sh (strict-off|apply|rollback)|hosts.bak-' ssh.log || false
+}
+
+@test "還原時登入失敗或要求兩步驟驗證，只登入一次，仍回復跳板機" {
+    full_config
+    for m in deny need_2sv; do
+        echo "$m" > mode
+        : > calls
+        : > ssh.log
+        invoke rollback
+        [ "$status" != 0 ]
+        [[ "$output" == *還原失敗項目*nas*dhcp* ]]
+        [ "$(cat calls)" = authLogin.cgi ]
+        grep -q 'jump-gateway.sh rollback' ssh.log
+        [ ! -e writes ]
+    done
+}
+
 @test "切換和離線還原各登入一次，完整帶入 NAS 介面並保留租期" {
     full_config
     invoke cutover --yes
     [ "$status" = 0 ]
     [ "$(grep -c authLogin calls)" = 1 ]
-    [ "$(grep -c authLogout calls)" = 1 ]
+    [ ! -e logout ]
     jq -es 'length==2 and .[0].interface_setting=={} and .[0].dhcpd==.[1].dhcpd and
         .[0].dhcpd.dhcp_leaseTime==86400 and .[0].dhcpd.dhcp_gateway=="192.0.2.4" and
         .[1].interface_setting=={dhcp_interface:"eth0",interface:"eth0",ip:"192.0.2.2",mask:"255.255.255.0",
@@ -213,11 +256,12 @@ full_config() {
     invoke rollback
     [ "$status" = 0 ]
     [ "$(grep -c authLogin calls)" = 2 ]
-    [ "$(grep -c authLogout calls)" = 2 ]
+    [ ! -e logout ]
     [ "$(cat gateway)" = 192.0.2.1 ]
     grep -q 'jump gw' hosts
     grep -q 'option_routers = 192.0.2.1' nm_dhcpd.conf
-    ! grep -Eq 'curl|corp_routes|pw\+xyz' ssh.log
+    ! grep -v ' nas.example.net curl -q -sk ' ssh.log | grep -q curl || false
+    ! grep -Eq 'corp_routes|pw\+xyz|sidSecret|dhcp_leaseTime' ssh.log || false
 }
 
 @test "sudo 密碼空白時連線前停止" {

@@ -1,6 +1,5 @@
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
 import cutover as c
 
 
@@ -10,9 +9,17 @@ class Review(unittest.TestCase):
             with self.assertRaises(c.Failure):
                 c.pid({"DHCP_IF": "eth0"})
 
-    def test_tls(self):
-        with self.assertRaises(c.Failure):
-            c.NAS(dict(NAS_WEB=urlsplit("https://nas.example.net"), NAS_CACERT=""))
+    def test_api(self):
+        nas = c.NAS(dict(NAS_SSH="nas", _deadline=12))
+        with patch("time.monotonic", return_value=10), patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"ok200"
+            self.assertEqual(nas.request("/test?sid=private", '{"name":"test"}'), "ok")
+            args, kwargs = run.call_args
+            self.assertNotIn("private", str(args))
+            self.assertNotIn("name", str(args))
+            self.assertIn(b"https://127.0.0.1:443/test?sid=private", kwargs["input"])
+            self.assertEqual(kwargs["timeout"], 2)
 
     def test_restore(self):
         with patch("sys.argv", ["tool", "restore-lease", "--seconds", "7200"]):
@@ -20,7 +27,7 @@ class Review(unittest.TestCase):
 
     def test_timeout(self):
         for reply in ("timeout", '"timeout"'):
-            nas = c.NAS(dict(NAS_WEB=urlsplit("http://127.0.0.1")))
+            nas = c.NAS({})
             with patch.object(nas, "request", side_effect=["17", reply]):
                 nas.apply({})
 
@@ -31,11 +38,10 @@ class Review(unittest.TestCase):
             self.assertEqual(verify.call_count, 2)
             sleep.assert_called_once_with(1)
 
-    def test_logout(self):
-        nas = c.NAS(dict(NAS_WEB=urlsplit("http://127.0.0.1")))
-        nas.sid = nas.user = "test"
-        with patch.object(nas, "request", side_effect=OSError):
-            nas.logout()
+    def test_http_error(self):
+        with patch.object(c, "remote", return_value=b"private403"), self.assertRaises(c.Failure) as error:
+            c.NAS({}).request("/test")
+        self.assertNotIn("private", str(error.exception))
 
 
 if __name__ == "__main__":

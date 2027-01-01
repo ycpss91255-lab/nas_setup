@@ -18,14 +18,14 @@ def request(method, url, body):
             args = proc.read_bytes() + proc.with_name("environ").read_bytes()
         except OSError:
             continue
-        if any(secret in args for secret in (b"pw+xyz", b"sidSecret", base64.b64encode(b"pw+xyz"))):
+        if any(secret in args for secret in (b"pw+xyz", b"sidSecret", base64.b64encode(b"pw+xyz"), b"dhcp_leaseTime", b"pwd=")):
             Path("leak").touch()
     if action == "authLogin.cgi":
         form = parse_qs(body)
-        if mode == "otp" and "security_code" not in form:
-            return "<r><authPassed>0</authPassed><need_2sv>1</need_2sv></r>"
-        if (mode == "deny" or form["user"] != ["owner"] or base64.b64decode(form["pwd"][0]) != b"pw+xyz"
-                or (mode == "otp" and form["security_code"] != ["123456"])):
+        assert "security_code" not in form
+        if mode in ("need_2sv", "need_2_step_verification"):
+            return f"<r><authPassed>0</authPassed><{mode}>1</{mode}></r>"
+        if mode == "deny" or form["user"] != ["owner"] or base64.b64decode(form["pwd"][0]) != b"pw+xyz":
             return "<r><authPassed>0</authPassed></r>"
         return "<r><authPassed>1</authPassed><authSid><![CDATA[sidSecret]]></authSid><isAdmin>1</isAdmin></r>"
     if action == "authLogout.cgi":
@@ -88,6 +88,8 @@ def request(method, url, body):
 
 class NAS(BaseHTTPRequestHandler):
     def do_GET(self):
+        if "combo" in self.path:
+            assert self.headers["Content-Type"] == "application/json"
         data = request(self.command, self.path, self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
         self.send_response(200)
         self.end_headers()
