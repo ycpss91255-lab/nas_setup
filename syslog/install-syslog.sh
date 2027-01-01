@@ -254,6 +254,9 @@ rollback_install() {
     fi
     [ -z "$CONF_OLD" ] || rm -f "$CONF_OLD"
     if [ "$RESTART_ATTEMPTED" -eq 1 ]; then restart_rsyslog; fi
+    if compgen -G "$SPOOL/$QUEUE_NAME.out.*" >/dev/null && ! grep -qs "$QUEUE_NAME\.out" "$CONF"; then
+        warn "還有紀錄暫存在 $SPOOL/$QUEUE_NAME.out.*，還原後的設定不會送出，請重跑安裝補送"
+    fi
 }
 
 install_here() {
@@ -480,7 +483,7 @@ remote_main() {
  目標機器 :${names[*]}
  送到     :${NAS_HOST}:${PORT}(TCP)
  送出內容 :auth、authpriv 全部;其他程式(含 kern)warning 以上
- 斷線時   :暫存在 ${SPOOL}(兩段各最多 ${QUEUE_MAX}),連回來後補送
+ 斷線時   :暫存在 ${SPOOL}(兩段各約 ${QUEUE_MAX}),連回來後補送
  時區     :${TZONE}
  會修改   :${CONF}、${DROPIN}(沒有 rsyslog 會先安裝)、時區
 ======================================
