@@ -29,7 +29,7 @@ usage() {
   --wifi-group NAME    Wi-Fi 用的 LDAP 群組,預設 lab-wifi;出現在任何主機權限都列為問題
   --everyone-group NAME 所有 LDAP 帳號都有的群組,預設 Domain Users;出現在登入、sudo 權限列為問題
   --password-login-ok LIST owner 同意保留密碼 SSH 登入的本機帳號,逗號分隔;不列為問題,但會列出
-  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,rootless,syslog,hostaudit,servermode,monitor,audit
+  --skip LIST          不檢查的項目:hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,servermode,monitor,audit
 
 audit 只做安全檢查:
   - 有密碼、而且 SSH 接受密碼登入的本機帳號
@@ -512,6 +512,7 @@ here() {
     skipped ldap    || check_ldap
     skipped folders || check_folders
     skipped docker  || [ "$DOCKER" = skip ] || check_docker
+    skipped dockergc || { r="$(result bash "$DIR/docker-gc.sh" check)" && ok "$r" || ng "$r"; }
     skipped rootless || check_rootless
     skipped syslog  || check_syslog
     skipped hostaudit || { r="$(result bash "$DIR/host-audit.sh" check)" && ok "$r" || ng "$r"; }

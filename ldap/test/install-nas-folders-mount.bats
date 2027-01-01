@@ -5,7 +5,7 @@ setup() {
     export PATH="$S/bin:$PATH"
     mkdir -p "$S/bin" "$S/etc" "$S/nas"
     : > "$S/mounts"; : > "$S/busy"; : > "$S/calls"; : > "$S/lazy"
-    printf '# base\n' > "$S/etc/fstab"
+    printf '# base\n' > "$S/etc/fstab"; : > "$S/fstab-bad"
 
     fake findmnt <<'F'
 cols=TARGET,SOURCE; path=""; verify=0
@@ -13,12 +13,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --verify) verify=1 ;;
         -o) cols="$2"; shift ;;
-        -t|--tab-file) shift ;;
+        --tab-file) tab="$2"; shift ;;
+        -t) shift ;;
         /*) path="$1" ;;
     esac
     shift
 done
-[ "$verify" = 0 ] || exit 0
+[ "$verify" = 0 ] || { ! grep -qf "$S/fstab-bad" "$tab"; exit; }
 awk -v p="$path" -v c="$cols" '
     p=="" || $1==p { v["TARGET"]=$1; v["SOURCE"]=$2; v["FSTYPE"]="nfs4"; v["OPTIONS"]=$3
         n=split(c,a,","); l=""; for(i=1;i<=n;i++) l=l (i>1?" ":"") v[a[i]]; print l; f=1 }
@@ -77,6 +78,21 @@ old_fstab() {
     } >> "$S/etc/fstab"
 }
 mounted() { mkdir -p "$S/nas/$1"; echo "$S/nas/$1 $2 rw,addr=${3:-192.0.2.10}" >> "$S/mounts"; }
+
+apply_remove() {
+    run bash -c '
+        source /repo/ldap/install-nas-folders.sh
+        FSTAB="$S/etc/fstab"; CONF="$S/etc/nas-folders.conf"; MNT_BASE="$S/nas"; CONFLICT_SH=true
+        apt_q() { :; }; write_hook() { :; }; write_pam() { :; }
+        install_tool --from-deploy --yes --nas 192.0.2.10 --shared homes:nas-homes --remove-shared "$1"' _ "$1"
+}
+
+symlink_fstab() {
+    mkdir "$S/real"
+    mv "$S/etc/fstab" "$S/real/fstab"
+    ln -s "$S/real/fstab" "$S/etc/fstab"
+    cp "$S/real/fstab" "$S/before"
+}
 
 apply() {
     run bash -c '
@@ -162,4 +178,105 @@ F
         [ ! -s "$S/lazy" ]
         grep -q "/data " "$S/mounts"
     done
+}
+
+@test "新的 fstab 檢查不過時不寫入,並停止" {
+    old_fstab homes; mounted homes 192.0.2.10:/homes
+    cp "$S/etc/fstab" "$S/before"
+    printf 'nas 192.0.2.10\nshared homes nas-homes\n' > "$S/etc/nas-folders.conf"
+    cp "$S/etc/nas-folders.conf" "$S/conf-before"
+    echo "192.0.2.20:/homes" > "$S/fstab-bad"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    cmp "$S/etc/fstab" "$S/before"
+    cmp "$S/etc/nas-folders.conf" "$S/conf-before"
+    [ "$(ls "$S/etc" | grep -c fstab)" -eq 2 ]
+    grep -q "192.0.2.10:/homes" "$S/mounts"
+}
+
+@test "fstab 已更新、systemctl 失敗時,nas-folders 設定也是新的" {
+    old_fstab homes data; mounted homes 192.0.2.10:/homes; mounted data 192.0.2.10:/data
+    printf 'nas 192.0.2.10\nshared homes nas-homes\nshared data nas-data\n' > "$S/etc/nas-folders.conf"
+    mv "$S/bin/systemctl" "$S/bin/systemctl-ok"
+    fake systemctl <<'F'
+[ "$1" != daemon-reload ] || exit 1
+exec "$S/bin/systemctl-ok" "$@"
+F
+    apply_remove data
+    echo "$output"
+    [ "$status" -ne 0 ]
+    run grep -c '/data ' "$S/etc/fstab"
+    [ "$output" = 0 ]
+    grep -qx 'retired nas-data' "$S/etc/nas-folders.conf"
+    grep -qx 'shared homes nas-homes' "$S/etc/nas-folders.conf"
+}
+
+@test "原本的 fstab 就有別的問題時只警告" {
+    echo "UUID=missing /data ext4 defaults 0 2" >> "$S/etc/fstab"
+    echo "UUID=missing" > "$S/fstab-bad"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *警告*fstab* ]]
+    grep -q "^192.0.2.20:/homes " "$S/etc/fstab"
+}
+
+@test "fstab 是符號連結時,保留連結和真檔權限,以一般檔案備份原內容" {
+    symlink_fstab
+    chmod 640 "$S/real/fstab"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -L "$S/etc/fstab" ]
+    [ "$S/etc/fstab" -ef "$S/real/fstab" ]
+    grep -Fxq '# base' "$S/real/fstab"
+    grep -Fq "192.0.2.20:/homes $S/nas/homes nfs4 " "$S/real/fstab"
+    [ "$(/usr/bin/stat -c %a "$S/real/fstab")" = 640 ]
+    [ -f "$S/etc/fstab.bak-nas-folders" ]
+    [ ! -L "$S/etc/fstab.bak-nas-folders" ]
+    cmp "$S/etc/fstab.bak-nas-folders" "$S/before"
+}
+
+@test "fstab 是符號連結且新內容檢查不過時,停止並保留連結和真檔,清除暫存檔" {
+    symlink_fstab
+    echo "192.0.2.20:/homes" > "$S/fstab-bad"
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ -L "$S/etc/fstab" ]
+    [ "$S/etc/fstab" -ef "$S/real/fstab" ]
+    cmp "$S/real/fstab" "$S/before"
+    [ -z "$(find "$S/real" "$S/etc" -name '*.new.*' -print -quit)" ]
+    [ ! -s "$S/mounts" ]
+}
+
+@test "寫入 fstab 途中失敗時,原檔保持完整" {
+    old_fstab homes
+    cp "$S/etc/fstab" "$S/before"
+    fake mv <<'F'
+if [ "${!#}" = "$S/etc/fstab" ]; then
+    printf '%s\n' "${@: -2:1}" > "$S/mv-source"
+    exit 1
+fi
+exec /bin/mv "$@"
+F
+    fake cat <<'F'
+[ /proc/self/fd/1 -ef "$S/etc/fstab" ] && exit 1
+exec /bin/cat "$@"
+F
+    apply 192.0.2.20 homes
+    echo "$output"
+    [ "$status" -ne 0 ]
+    cmp "$S/etc/fstab" "$S/before"
+    read -r src < "$S/mv-source"
+    [ "$(dirname -- "$src")" -ef "$S/etc" ]
+}
+
+@test "更新 fstab 後權限不變" {
+    chown 65534:65534 "$S/etc/fstab"
+    chmod 640 "$S/etc/fstab"
+    apply 192.0.2.20 homes
+    [ "$status" -eq 0 ]
+    [ "$(/usr/bin/stat -c %u:%g:%a "$S/etc/fstab")" = 65534:65534:640 ]
 }
