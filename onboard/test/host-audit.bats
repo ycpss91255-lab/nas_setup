@@ -679,21 +679,21 @@ feed() {
 }
 
 ev() {
-    local id="$1" key="$2" exe="$3" subj="${4:-unconfined}" user="${5:-root}"
-    echo "type=SYSCALL msg=audit(01/01/27 10:00:00) : arch=x86_64 syscall=openat success=yes exit=3 items=1 ppid=10 pid=$id auid=alice uid=$user gid=Domain Users euid=$user suid=$user fsuid=$user egid=root tty=(none) ses=2 comm=tool exe=$exe subj=$subj key=$key "
-    echo "type=CWD msg=audit(01/01/27 10:00:00) : cwd=/$id "
-    echo "type=PATH msg=audit(01/01/27 10:00:00) : item=0 name=/etc/$id nametype=NORMAL "
-    echo "type=PROCTITLE msg=audit(01/01/27 10:00:00) : proctitle=tool $id "
+    local id="$1" key="$2" exe="$3" subj="${4:-unconfined}" user="${5:-root}" at="10:00:${1//[!0-9]/}"
+    echo "type=SYSCALL msg=audit(01/01/27 $at) : arch=x86_64 syscall=openat success=yes exit=3 items=1 ppid=10 pid=$id auid=alice uid=$user gid=Domain Users euid=$user suid=$user fsuid=$user egid=root tty=(none) ses=2 comm=tool exe=$exe subj=$subj key=$key "
+    echo "type=CWD msg=audit(01/01/27 $at) : cwd=/$id "
+    echo "type=PATH msg=audit(01/01/27 $at) : item=0 name=/etc/$id nametype=NORMAL "
+    echo "type=PROCTITLE msg=audit(01/01/27 $at) : proctitle=tool $id "
 }
 
 @test "hostaudit:dpkg 逐檔異動與附屬紀錄不送,前後夾雜的其他異動整組照送" {
     replay_filter
     {
         ev k1 etc-change /usr/bin/vim
-        ev d1 etc-change /usr/bin/dpkg
+        ev d11 etc-change /usr/bin/dpkg
         ev k2 systemd-change /usr/bin/vim
-        ev d2 systemd-change /usr/bin/dpkg
-        ev d3 etc-change /usr/bin/dpkg
+        ev d12 etc-change /usr/bin/dpkg
+        ev d13 etc-change /usr/bin/dpkg
         ev k3 etc-change /usr/bin/perl
     } > "$T/in"
     feed < "$T/in"
@@ -701,9 +701,9 @@ ev() {
     diff "$T/want" "$T/kept"
 }
 
-@test "hostaudit:dpkg 改重要路徑、cron 或 sshd 照送" {
+@test "hostaudit:dpkg 改重要路徑、systemd、cron 或 sshd 照送" {
     replay_filter
-    { ev c1 crit-/etc/passwd /usr/bin/dpkg; ev c2 cron-change /usr/bin/dpkg; ev c3 sshd-change /usr/bin/dpkg; } > "$T/want"
+    { ev c1 crit-/etc/passwd /usr/bin/dpkg; ev c2 cron-change /usr/bin/dpkg; ev c3 sshd-change /usr/bin/dpkg; ev c4 systemd-change /usr/bin/dpkg; } > "$T/want"
     feed < "$T/want"
     diff "$T/want" "$T/kept"
 }
@@ -719,6 +719,9 @@ ev() {
         ev f6 etc-change /tmp/evil | sed 's/comm=tool/comm=dpkg/'
         ev f7 etc-change /usr/bin/dpkg | sed 's/comm=tool/comm=a exe=b/'
         ev f8 etc-change-x /usr/bin/dpkg
+        ev f9 etc-change /usr/bin/dpkg docker-default
+        ev f10 etc-change /usr/bin/dpkg runc
+        ev f11 etc-change /usr/bin/dpkg | sed 's/subj=unconfined //'
     } > "$T/want"
     feed < "$T/want"
     diff "$T/want" "$T/kept"
@@ -727,10 +730,10 @@ ev() {
 @test "hostaudit:rootless Docker 改自己的網路規則不送,root 或一般程式改防火牆照送" {
     replay_filter
     {
-        ev r1 '(null)' /usr/sbin/xtables-nft-multi rootlesskit alice
-        ev r2 '(null)' /usr/sbin/nft runc alice
-        ev r3 '(null)' /usr/bin/dockerd rootlesskit alice
-        ev r4 '(null)' /usr/lib/openssh/sshd-session
+        ev r11 '(null)' /usr/sbin/xtables-nft-multi rootlesskit alice
+        ev r12 '(null)' /usr/sbin/nft runc alice
+        ev r13 '(null)' /usr/bin/dockerd rootlesskit alice
+        ev r14 '(null)' /usr/lib/openssh/sshd-session
         ev k1 '(null)' /usr/sbin/nft
         ev k2 '(null)' /usr/sbin/xtables-nft-multi rootlesskit root
         ev k3 '(null)' /usr/sbin/xtables-nft-multi runc root
@@ -748,11 +751,11 @@ ev() {
 @test "hostaudit:漏掉 SYSCALL 或 PROCTITLE 時附屬紀錄照送" {
     replay_filter
     {
-        ev d1 etc-change /usr/bin/dpkg
+        ev d11 etc-change /usr/bin/dpkg
         ev k1 etc-change /usr/bin/vim | sed 1d
-        ev d2 etc-change /usr/bin/dpkg | sed '$d'
+        ev d12 etc-change /usr/bin/dpkg | sed '$d'
         ev k2 etc-change /usr/bin/vim
-        ev d3 etc-change /usr/bin/dpkg
+        ev d13 etc-change /usr/bin/dpkg
         ev k3 etc-change /usr/bin/vim
     } > "$T/in"
     feed < "$T/in"
@@ -763,11 +766,23 @@ ev() {
 @test "hostaudit:連續漏行時不同時間的附屬紀錄照送" {
     replay_filter
     {
-        ev d1 etc-change /usr/bin/dpkg | sed '$d'
-        ev k1 etc-change /usr/bin/vim | sed '1d;s/10:00:00/10:00:07/'
+        ev d11 etc-change /usr/bin/dpkg | sed '$d'
+        ev k1 etc-change /usr/bin/vim | sed 1d
     } > "$T/in"
     feed < "$T/in"
     grep k1 "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:假冒的 dpkg 紀錄藏不掉同一秒的真實異動" {
+    replay_filter
+    {
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    ev k5 crit-/etc/passwd /usr/bin/vim > "$T/want"
     diff "$T/want" "$T/kept"
 }
 

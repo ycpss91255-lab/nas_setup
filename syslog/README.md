@@ -44,6 +44,17 @@
   - 依據：統計一天內 NAS 收到的 Warning,上面這些佔絕大多數(1959 筆中的 1946 筆),都是重複出現、不需要處理的訊息。
   - sshd、sudo、kernel 的其他訊息不擋;Err 以上一律照常送。
   - 有桌面(gdm3)的 Ubuntu 節點可以再用 [desktop/](../desktop/) 從來源修掉其中大部分，節點本機也不再產生。
+- 同一次登入的重複紀錄只記在節點本機，不送 NAS。NAS 保留 `Accepted`（登入）和 `session closed`（結束）各一行，用相同的程序編號對照。
+
+  | 程式名稱 | 不送的訊息 |
+  |---|---|
+  | `sshd`、`sshd-session` | `session opened`、`Disconnected from user …`、`Received disconnect … disconnected by user` |
+  | `systemd-logind` | `New session …`、`Session … logged out. Waiting for processes to exit.`、`Removed session …` |
+
+  - 只比對訊息開頭，而且只對 Notice 以下生效。登入失敗、含 `[preauth]` 的紀錄、sudo 和其他程式的登入紀錄照常送。
+  - 限制:`sshd-session` 被強制中止時不會寫 `session closed`，結束時間只能在本機查看。
+- kernel 的 `overlayfs: fs on … falling back to xino=off`(Warning)只記在節點本機，不送 NAS。容器每次啟動都會產生，不影響運作。overlayfs 的其他訊息照常送。
+- 套件安裝與 rootless Docker 的稽核紀錄另有過濾，見 [onboard/](../onboard/README.md#不送-nas-的重複紀錄)。
 - 同時把節點時區設成 `Asia/Taipei`(`--timezone` 可改,`none` = 不改),紀錄時間才會一致。
 
 ## 目錄
