@@ -56,9 +56,11 @@ if [ "$open" = 1 ]; then
     python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$ctl"
     exit 0
 fi
+if [ -e "$S/slow" ] && [[ "$*" == *mktemp* ]]; then
+    mktemp -d /tmp/nas-slow.XXXXXX > /dev/null; touch "$S/started.$HOST"; exec sleep 30
+fi
 if [ -z "$ctl" ]; then echo "$HOST 單台" >> "$S/runs"; exit 0; fi
 [ -S "$ctl" ] || exit 255
-export CTL="$ctl"
 export PATH="$S/remote:$PATH"
 setsid bash -c "$*" <&0 &
 pid=$!
@@ -87,7 +89,7 @@ if [ ! -e "$S/$HOST.nopw" ]; then
     [ "$pw" = 1 ] || exit 1
     IFS= read -r line || exit 1
     echo "sudo $HOST" >> "$S/tries"
-    [ ! -e "$S/$HOST.drop" ] || { rm -f "$CTL"; exit 255; }
+    [ ! -e "$S/$HOST.drop" ] || exit 255
     [ "$line" = right ] && [ ! -e "$S/$HOST.nosudo" ] || { echo 'Sorry, try again.' >&2; exit 1; }
 fi
 [ "$check" = 1 ] && exit 0
@@ -230,6 +232,12 @@ unknown_after_interrupt() {
     [ "$(grep -c '請登入確認' "$S/out")" -eq 2 ]
     [ "$(compgen -G '/tmp/nas-*' | wc -l)" -eq 2 ]
     pkill -f '^bash /tmp/nas-' || true
+}
+
+interrupted_before_start() {
+    touch "$S/slow"
+    interrupted_run "$@"
+    [ "$(grep -c '請登入確認' "$S/out")" -eq 2 ]
 }
 
 no_exported_password() {
