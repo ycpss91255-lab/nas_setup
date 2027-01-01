@@ -223,12 +223,17 @@ PY
     [ ! -e "$CONF" ]
 }
 
-@test "docker-gc:remove 不刪不是自己寫的 builder.gc" {
-    echo '{"builder":{"gc":{"enabled":true,"defaultKeepStorage":"20GB"}}}' > "$CONF"
-    run bash "$S" remove
-    echo "$output"
-    [ "$status" -eq 0 ]
-    [ "$(gc defaultKeepStorage)" = 20GB ]
+@test "docker-gc:remove 不刪別人寫的或改過的 builder.gc，原檔不變" {
+    bash "$S" here
+    for c in '{"builder":{"gc":{"enabled":true,"defaultKeepStorage":"20GB"}}}' "$(sed 's/22GB/99GB/' "$CONF")"; do
+        printf '%s\n' "$c" > "$CONF"
+        cp "$CONF" "$T/orig"
+        run bash "$S" remove
+        echo "$output"
+        [ "$status" -eq 0 ]
+        cmp "$T/orig" "$CONF"
+        grep -q '保留' <<< "$output"
+    done
 }
 
 @test "docker-gc:沒有 docker 的主機 here 與 check 都直接通過" {
