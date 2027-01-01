@@ -18,18 +18,18 @@ STAMP = re.compile(
     rb"(?:\.(\d+))?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d) \S+"
 )
 Log = namedtuple("Log", "day mtime number path info")
-Options = namedtuple("Options", "dir state host port days percent user dry_run")
+Options = namedtuple("Options", "dir state host port days percent user dry_run space_only")
 
 
 def arguments():
-    values = dict(port="514", days="180", percent="90", user=None, dry_run=False)
+    values = dict(port="514", days="180", percent="90", user=None, dry_run=False, space_only=False)
     tokens = iter(sys.argv[1:])
     for option in tokens:
-        if option == "--dry-run":
-            values["dry_run"] = True
+        if option in ("--dry-run", "--space-only"):
+            values[option[2:].replace("-", "_")] = True
             continue
         key = option[2:]
-        if not option.startswith("--") or key not in Options._fields[:-1]:
+        if not option.startswith("--") or key not in Options._fields[:-2]:
             sys.exit(f"未知參數：{option}")
         value = next(tokens, "")
         if not value or value.startswith("--"):
@@ -112,27 +112,29 @@ def send(args, priority, message):
         return False
 
 
-def read_state(path):
+def read_state(path, now):
     try:
         with open(path) as src:
             state = json.load(src)
+        started = state["started"]
         last = state["last_active"]
-        pending = state.get("pending")
+        pending = state["pending"]
         if pending is not None and (not isinstance(pending, str) or
                                     not re.fullmatch(r"Syslog storage: [^\r\n]+", pending)):
-            return 0, None
-        if type(last) in (float, int) and 0 < last < float("inf"):
-            return float(last), pending
+            return None, None, None
+        if (type(started) in (float, int) and type(last) in (float, int)
+                and 0 < started <= last <= now):
+            return float(started), float(last), pending
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return 0, None
+    return None, None, None
 
 
-def save_state(path, last, pending):
+def save_state(path, started, last, pending):
     tmp = tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path) or ".", delete=False)
     try:
         with tmp:
-            json.dump({"last_active": last, "pending": pending}, tmp)
+            json.dump({"started": started, "last_active": last, "pending": pending}, tmp)
         os.replace(tmp.name, path)
     finally:
         if os.path.exists(tmp.name):
@@ -147,28 +149,34 @@ def alert_message(args, oldest, deleted, failures):
     return f"Syslog storage: space reached {args.percent}% {reason}; new logs may be lost."
 
 
+def update_alert(args, now, active, oldest, early, failures):
+    started, last, pending = read_state(args.state, now)
+    stale = started is not None and now - last > 7 * 86400
+    recovery = "Syslog storage: back to normal;"
+    if active:
+        if not pending and (started is None or stale):
+            started = now
+            pending = alert_message(args, oldest, early, failures)
+        last = now
+    elif not pending:
+        if not stale:
+            return
+        pending = (f"{recovery} space was at or above {args.percent}% "
+                   f"between {date.fromtimestamp(started)} and {date.fromtimestamp(last)}.")
+
+    save_state(args.state, started, last, pending)
+    if pending and send(args, 27, pending):
+        if pending.startswith(recovery):
+            started = last = None
+        save_state(args.state, started, last, None)
+
+
 def cleanup(args):
     now = time.time()
     cutoff = now - args.days * 86400
     cutoff_day = date.fromtimestamp(cutoff)
     failures = []
     warnings = []
-
-    def update_alert(last, message, deliver=True):
-        try:
-            save_state(args.state, last, message)
-            if deliver and message and send(args, 27, message):
-                save_state(args.state, last, None)
-                return None
-        except OSError as error:
-            warnings.append(f"狀態寫入失敗：{error}")
-        return message
-
-    if not args.dry_run:
-        last, pending = read_state(args.state)
-        retry = bool(pending)
-        if retry:
-            pending = update_alert(last, pending)
 
     fs = os.statvfs(args.dir)
     used = (fs.f_blocks - fs.f_bfree) * fs.f_frsize
@@ -192,7 +200,8 @@ def cleanup(args):
 
     remaining = []
     expired = 0
-    for log in sorted(candidates(args.dir, now)):
+    logs = candidates(args.dir, now) if not args.space_only or used * 100 >= threshold else ()
+    for log in sorted(logs):
         if log.day < cutoff_day and log.info.st_mtime < cutoff:
             try:
                 newest = newest_timestamp(log.path)
@@ -208,8 +217,9 @@ def cleanup(args):
         remaining.append(log)
 
     early = 0
-    if fs.f_blocks and used * 100 >= threshold:
-        left = failures.copy()
+    active = fs.f_blocks > 0 and used * 100 >= threshold
+    left = failures.copy()
+    if active:
         for log in remaining:
             if used * 100 < threshold:
                 left.append(log.day)
@@ -218,15 +228,16 @@ def cleanup(args):
                 early += 1
             else:
                 left.append(log.day)
-        if not args.dry_run:
-            if not retry and not now - 7 * 86400 <= last <= now:
-                oldest = min(left, default=date.fromtimestamp(now))
-                pending = alert_message(args, oldest, early, failures)
-            update_alert(now, pending, deliver=not retry)
+    if not args.dry_run:
+        oldest = min(left, default=date.fromtimestamp(now))
+        try:
+            update_alert(args, now, active, oldest, early, failures)
+        except OSError as error:
+            warnings.append(f"狀態寫入失敗：{error}")
     if warnings:
         message = "警告：" + "、".join(warnings)
         print(message, file=sys.stderr)
-        if not args.dry_run:
+        if not args.dry_run and not args.space_only:
             send(args, 28, message)
     if not args.dry_run and (expired or early):
         send(args, 30, f"刪除過期紀錄 {expired} 個，因空間不足提前刪除 {early} 個")
@@ -246,7 +257,7 @@ def main():
             return cleanup(args)
     except OSError as error:
         message = f"清理失敗：{error}"
-        if not args.dry_run:
+        if not args.dry_run and not args.space_only:
             send(args, 28, message)
         sys.exit(message)
 

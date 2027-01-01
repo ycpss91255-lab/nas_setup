@@ -73,7 +73,7 @@
    - NAS 不是收到就馬上寄，會定期批次寄出。
    - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),但只留在節點本機，不送 NAS,所以改 Syslog 設定不會因此收到信。用舊版腳本裝的節點還會送，重跑腳本就會更新。
 
-`messages` 到 50 MB 會改名成 `messages_YYYY_MM_DD`，同一天再輪替就加上 `.1`、`.2` 等序號。裝好下方排程後，NAS 每小時第 7 分鐘清理一次。
+`messages` 到 50 MB 會改名成 `messages_YYYY_MM_DD`，同一天再輪替就加上 `.1`、`.2` 等序號。
 
 ## NAS 舊紀錄清理
 
@@ -87,16 +87,20 @@ bash install-log-cleanup.sh remove --nas nas
 
 安裝及移除需管理員密碼，可用 `--password-file` 指定密碼檔。`check` 免密碼，會檢查排程、腳本和狀態目錄，並試跑列出預計刪除的檔案。
 
+NAS 每分鐘檢查空間，每小時第 7 分鐘完整清理，其餘時間（`--space-only`）達門檻才讀取並清理紀錄。兩種排程共用同一把鎖，若前一次尚未結束就跳過。
+
 只清理最後修改距今至少 10 分鐘的輪替檔，保留使用中的 `messages`。預設依序套用兩條規則。
 
 1. 檔名日期、修改時間和全檔最新的有效時間戳記都超過 180 天才刪除。找不到有效時間戳記就保留並警告。
 2. 扣除過期檔案後，使用率仍達 90% 就不限檔齡，依檔名日期、修改時間、數字序號由舊到新刪除，直到低於 90% 或無檔可刪。整個儲存池空間不足也會使使用率上升，導致提前刪除。
 
-例行刪除只記 Info。時間戳記無法判讀、讀檔、刪檔或寫入狀態失敗時，每次合併一則警告送到 NAS，不寄信。
+實際刪檔才記 Info。時間戳記無法判讀或清理失敗等警告，完整清理時合併成一則送到 NAS，不寄信；其餘時間只寫到標準錯誤。
 
-提前刪除、無檔可刪或刪除失敗而空間仍不足時，`syslog-cleanup` 送出 Err 警報。距上次觸發空間清理超過 7 天才再寄信。傳送失敗會在下次執行時重試。
+扣除過期檔後使用率仍達門檻時，`syslog-cleanup` 寄一封警報信。距最後一次達門檻超過 7 天後，若使用率已低於門檻就寄一封恢復信，若再次達門檻則視為新事件。寄送失敗會在下次執行時重試，每次最多寄一封。
 
 > Syslog storage: old logs were deleted early because space reached 90%; the oldest log left is from 2026-08-01 (target 180 days).
+>
+> Syslog storage: back to normal; space was at or above 90% between 2027-08-01 and 2027-08-20.
 
 **不要對 `syslog` 資料夾啟用快照**，否則已刪除的檔案仍會占用空間。
 
@@ -164,7 +168,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 
 | 類別 | 路徑 | 寄信條件 | 合併規則 |
 |---|---|---|---|
-| NAS 舊紀錄清理 | [清理排程](#nas-舊紀錄清理) | 清除過期檔後使用率仍達門檻 | 同一事件只寄一次 |
+| NAS 舊紀錄清理 | [清理排程](#nas-舊紀錄清理) | 清除過期檔後使用率仍達門檻 | 發生、恢復各寄一次 |
 | 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 只有[寄信白名單](#寄信白名單)裡的程式的 Err 以上紀錄;其他程式(含 kernel 的硬碟錯誤、服務啟動失敗)降成 Warning,只保存不寄信 | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
 | 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動))。 | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
 | 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
@@ -178,7 +182,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 
 ## 寄信白名單
 
-原則：只有刻意設計的告警來源會寄信，其他 Err 以上的紀錄只保存。告警來源自己控制寄信次數(發生時 1 封、之後不重複，恢復時 1 封)。`syslog-cleanup` 例外，刪完就低於門檻，所以不寄恢復信。
+原則：只有刻意設計的告警來源會寄信，其他 Err 以上的紀錄只保存。告警來源自己控制寄信次數(發生時 1 封、之後不重複，恢復時 1 封)。
 
 - 名單在 [`alert-tags.conf`](alert-tags.conf),一行一個程式名稱(syslog tag,例如 `logger -t lab-uplink` 的 `lab-uplink`)。
 - 節點的 rsyslog 轉送到 NAS 時:

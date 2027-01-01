@@ -100,18 +100,21 @@ if [[ $action == install && $(id -u) == 0 ]]; then
 fi
 [[ $account =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
 marker='#nas_setup-log-cleanup'
-prefix="7 * * * * $python -I $script --dir /share/syslog --state $state/history.json"
+prefix="$python -I $script --dir /share/syslog --state $state/history.json"
 
 if [[ $action == check ]]; then
-    line=$(grep '#nas_setup-log-cleanup$' "$cron") || { echo '找不到清理排程' >&2; exit 1; }
-    read -r host_arg host days_arg days percent_arg percent rest <<< "${line#"$prefix "}"
+    lines=$(grep '#nas_setup-log-cleanup$' "$cron") || { echo '找不到清理排程' >&2; exit 1; }
+    read -r host days_arg days percent_arg percent rest <<< "${lines#* --host }"
     [[ $host =~ ^[0-9.]+$ && $days =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]?$ ]] || exit 1
 fi
 if [[ $action != remove ]]; then
-    job="$prefix --host $host --days $days --percent $percent --user $account $marker"
+    command="$prefix --host $host --days $days --percent $percent --user $account"
+    full="7 * * * * $command $marker"
+    space="0-6,8-59 * * * * $command --space-only $marker"
+    job="$full"$'\n'"$space"
 fi
 if [[ $action == check ]]; then
-    [[ $line == "$job" ]] || { echo '清理排程不符' >&2; exit 1; }
+    [[ $lines == "$job" || $lines == "$space"$'\n'"$full" ]] || { echo '清理排程不符' >&2; exit 1; }
     hash=$(sha256sum < "$script")
     [[ ${hash%% *} == "$expected" ]] || { echo '清理腳本校驗失敗' >&2; exit 1; }
     [[ -d $state && ! -L $state && -O $state && -w $state ]] || { echo '狀態目錄異常' >&2; exit 1; }
