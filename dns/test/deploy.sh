@@ -259,6 +259,7 @@ nas cmp edited "$dir/lab.hosts"
 run_case "明確要求替換" 0 deploy here --conf full --replace -y
 nas cmp hosts "$dir/lab.hosts"
 check "同目錄有人工修改版的 600 備份" 600 "$(nas bash -c 'for f in /share/Container/dns/lab.hosts.bak-*; do if cmp -s edited "$f"; then stat -c %a "$f"; fi; done')"
+check "部署備份的檔名不會被 set-upstream.sh restore 選到" 0 "$(nas bash -c 'ls /share/Container/dns | grep -c "\.bak-[0-9]" || true')"
 
 nas cp dns/images.lock original.lock
 nas sed -i "s/$image_id/sha256:$(printf '%064d' 0)/" dns/images.lock
