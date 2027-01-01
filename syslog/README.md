@@ -27,7 +27,7 @@
   - 已確認的情況:某台 GPU 主機的 BIOS 在 ACPI 表中重複定義 `_DSM` 裡的物件，每次開機都記多筆 `ACPI BIOS Error (bug): Failure creating named object ... AE_ALREADY_EXISTS`、`ACPI Error: Aborting method ... (AE_ALREADY_EXISTS)`，轉送到 NAS 就是每筆一封信。這是 BIOS 的已知問題，不影響運作，要根治得更新 BIOS。
   - 限制:同樣含 `AE_ALREADY_EXISTS` 的 ACPI 錯誤若來自其他原因，也不會送到 NAS，只能在本機用 `journalctl -k` 查看。
   - NAS 的寄信條件維持 Err,不因此放寬。
-- sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息同時含 `connect_to ` 和 `unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
+- sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息以 `error: connect_to` 開頭並含 `: unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
   - 已確認的情況:SSH 跳板節點替使用者轉接(`ssh -J`、`-W`)時，使用者打錯名稱、目標空白，或目標名稱在跳板上解析不到，每次都記一筆 Err,轉送到 NAS 就是每筆一封信，看起來像跳板壞了。問題在用戶端設定，但不是每個使用者都會更新，所以在節點端擋。
   - 只擋 unknown host;轉接時連不上目標(`connect_to … failed`、`Connection refused`)照常送。
   - NAS 的寄信條件維持 Err,不因此放寬。
@@ -44,6 +44,17 @@
   - 依據：統計一天內 NAS 收到的 Warning,上面這些佔絕大多數(1959 筆中的 1946 筆),都是重複出現、不需要處理的訊息。
   - sshd、sudo、kernel 的其他訊息不擋;Err 以上一律照常送。
   - 有桌面(gdm3)的 Ubuntu 節點可以再用 [desktop/](../desktop/) 從來源修掉其中大部分，節點本機也不再產生。
+- 同一次登入的重複紀錄只記在節點本機，不送 NAS。NAS 保留 `Accepted`（登入）和 `session closed`（結束）各一行，用相同的程序編號對照。
+
+  | 程式名稱 | 不送的訊息 |
+  |---|---|
+  | `sshd`、`sshd-session` | `session opened`、`Disconnected from user …`、`Received disconnect … disconnected by user` |
+  | `systemd-logind` | `New session …`、`Session … logged out. Waiting for processes to exit.`、`Removed session …` |
+
+  - 只比對訊息開頭，而且只對 Notice 以下生效。登入失敗、含 `[preauth]` 的紀錄、sudo 和其他程式的登入紀錄照常送。
+  - 限制:`sshd-session` 被強制中止時不會寫 `session closed`，結束時間只能在本機查看。
+- kernel 的 `overlayfs: fs on … falling back to xino=off`(Warning)只記在節點本機，不送 NAS。容器每次啟動都會產生，不影響運作。overlayfs 的其他訊息照常送。
+- 套件安裝與 rootless Docker 的稽核紀錄另有過濾，見 [onboard/](../onboard/README.md#不送-nas-的重複紀錄)。
 - 同時把節點時區設成 `Asia/Taipei`(`--timezone` 可改,`none` = 不改),紀錄時間才會一致。
 
 ## 目錄
@@ -54,14 +65,15 @@
 - [看紀錄](#看紀錄)
 - [會寄信的事件](#會寄信的事件)
 - [寄信白名單](#寄信白名單)
+- [到期日提醒](#到期日提醒)
 
 ## NAS 端(網頁，只做一次)
 
 1. **共用資料夾**:建立 `syslog`。
-   - 放在 HDD 鏡像的儲存池，精簡配置，設配額上限(例如 20 GB)。
+   - 放在 HDD 鏡像的儲存池，精簡配置，設配額上限(例如 100 GB)。
    - 權限只給管理員。
    - 屬性：不開資源回收筒、隱藏網路磁碟。
-   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(它在畫面上方清單看不到，但權限是完整讀寫)。
+   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(畫面上方清單看不到它)。
 2. **Syslog 伺服器**:控制台 → 應用服務 → Syslog 伺服器。
    - 啟用。
    - TCP 和 UDP 都開，埠都是 514。節點用 TCP;UDP 給只能送 UDP 的設備。2026-12-29 起開 UDP;Wi-Fi 路由器改送轉送容器的 UDP 5514(改紀錄等級，見 [network/](../network/README.md#syslog))。
@@ -130,6 +142,8 @@ bash remove-syslog.sh --host <SSH_USER>@<HOST_IP>
 
 只有啟用 wait-online 服務（例如 NetworkManager-wait-online）的主機才會真的等網路就緒。否則開機或 apt 升級時仍可能解析失敗。rsyslogd 的重試錯誤（含 `cannot resolve hostname` 和 8.2312 的 `seems to have closed connection`）只留本機，NAS 仍會收到 suspended 和 resumed。
 
+NAS 端關閉 TCP 連線（例如重新啟動 Syslog 服務）後，節點送出的第一筆紀錄可能遺失，不會進入暫存佇列，也不會補送。之後的紀錄會正常傳送。目前不處理。若要避免遺失，須改用有確認機制的傳輸協定（RELP）。目前尚未查證 NAS 內建的 Syslog 伺服器是否支援 RELP。
+
 rasdaemon 的 extlog 是 x86 功能，ARM 不支援。rasdaemon 沒有逐事件開關，因此只排除 `Can't get traces from ras:extlog_mem_event` 和 `Can't get ras:extlog_mem_event traces`，mc_event、aer_event 照常轉送。
 
 ## 會寄信的事件
@@ -141,13 +155,16 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 節點系統紀錄 | 各節點 rsyslog([`install-syslog.sh`](install-syslog.sh)) | 只有[寄信白名單](#寄信白名單)裡的程式的 Err 以上紀錄;其他程式(含 kernel 的硬碟錯誤、服務啟動失敗)降成 Warning,只保存不寄信 | 斷線重試錯誤、已知雜訊只留在節點本機(見上方「節點端」) |
 | 重要設定異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | sudo、帳號、SSH、authorized_keys、登入驗證、防火牆、稽核設定被寫入或改屬性(明細見 [onboard/README.md](../onboard/README.md#會寄信的重要異動))。 | 同主機 5 分鐘只寄第一筆，其餘只記錄 |
 | 一般檔案異動 | [`onboard/host-audit.sh`](../onboard/host-audit.sh) | 不寄信(`authpriv.info`,只保存) | 不適用 |
+| SSH、sudo 登入 | [`login-watch/`](../login-watch/) | 10 分鐘內連續失敗 3 次，或告警後登入成功 | 依來源 IP、目標主機、帳號與類型分組，發生與恢復各一封，最後一次失敗後 30 分鐘無活動就靜默重設 |
+| 節點紀錄中斷 | [`syslog-watch/`](../syslog-watch/) | TCP 可連線但 NAS 預設滿 120 分鐘未收到紀錄，恢復收件時也通知 | 中斷與恢復各寄一次，同輪同類通知合併 |
 | 容器與路由器紀錄 | [`log-forwarder/`](../log-forwarder/) | 不寄信：Err 以上一律降成 Warning,只保存 | 不適用 |
-| Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次。例如 `Wi-Fi login failures: account user01 failed 6 times in 10 min (AP 192.0.2.1, device 02-00-00-00-00-01).` | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
+| Wi-Fi 登入失敗與恢復 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`（預設 10 分鐘）內失敗超過 `WIFI_FAIL_LIMIT`（預設 5）次只寄 1 封，跨時段不重寄。連結的裝置登入成功（只連結帳號時為該帳號成功）寄 1 封恢復信。不再失敗也沒有成功登入，滿 24 小時靜默結束，不寄恢復信。 | 每段時間帳號與裝置各最多寄 `WIFI_ALERT_MAX`（預設 3）封新事件信。超額各寄一次暫停通知，被擋下的事件只記 Notice，不寄恢復信或摘要。 |
 | 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average)，恢復也寄。例如 `Lab DNS down: no answer since 08:00.`、`Lab DNS up: answering again since 08:30 (problem since 2024-01-01 08:00).`。啟用憑證監控後的範例為 `Certificate expiring: node-01:443 expires in less than 30 days (seen 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
 | 機器下線/恢復 | [機器下線告警](../monitor/zabbix/README.md#機器下線告警可替換監控工具) → NAS Syslog (`daemon.err`) | 每 1 分鐘檢查一次 node-exporter TCP 埠，連續 3 次無回應就寄信，恢復也寄。例如 `Host down: node-01 has not responded since about 08:00 (3 checks, 3 min).`、`Host up: node-01 responding again since 09:30 (problem since 2024-01-01 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
-| 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
+| 跳板公司路由同步 | [`gateway/`](../gateway/) | 同步連續失敗達 `FAIL_ALERT`（預設 5 次）及告警後首次恢復時各記一筆 `daemon.err` | 每段連續失敗只寄一封發生信與一封恢復信，未達門檻就恢復則不寄信 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入。例如 `Jump restore failed: <uplink> could not be reverted to its original settings.`、`Jump restore done, but the egress firewall rules are not loaded.` | 每次發生一筆 |
 | LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、NAS 拒絕分享帳號登入（含要求兩步驟驗證）、狀態或設定檔讀寫失敗、服務異常停止，以及上述故障恢復 | 登入遭拒時先寫入 `fault-login`，恢復時先刪除，各通知一次。試登入遇到其他錯誤時，寄信前算寄信失敗，同步完成時只印出原因。寄信失敗與其他故障分開記錄，同一故障種類只告警一次。自動寄信成功或其他故障後完成同步，且狀態寫入成功時，若有對應故障紀錄就再送一筆含故障開始與恢復時間的 Err，送出後才清除，失敗則下次重試。狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
+| 到期日提醒 | [`expiry-reminder.sh`](expiry-reminder.sh) | 到期項目剩 30 天(16 到 30 天)、剩 15 天(0 到 15 天)時各一筆 | 每個項目的每個時間點只寄一次;漏跑時下次執行補寄一筆 |
 
 ## 寄信白名單
 
@@ -179,7 +196,10 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | `zabbix-alert` | 服務監控([`monitor/zabbix/`](../monitor/zabbix/)) | 直接送 NAS |
 | `wifi-radius` | Wi-Fi 登入失敗([`radius/`](../radius/)) | 直接送 NAS |
 | `welcome-mail` | LDAP 新帳號歡迎信的故障([`welcome-mail/`](../welcome-mail/)) | 直接送 NAS |
+| `login-watch` | SSH、sudo 登入失敗與恢復（[`login-watch/`](../login-watch/)） | 直接送 NAS |
+| `syslog-watch` | 節點紀錄中斷與恢復([`syslog-watch/`](../syslog-watch/)) | 直接送 NAS |
 | `sim-watchdog` | SIM 路由器自動恢復 | 直接送 NAS |
+| `expiry-reminder` | 到期日提醒([`expiry-reminder.sh`](expiry-reminder.sh)) | 直接送 NAS |
 
 直接送 NAS 的來源不經過節點 rsyslog,本來就不受名單影響;列在名單裡是為了集中記錄，以及它們改走節點 rsyslog 時仍會寄信。
 
@@ -219,3 +239,37 @@ bash syslog/mail-pause.sh status --nas <NAS ssh 名稱>
 暫停時，腳本會將恢復時間進位到下一個整分，以 Unix 時間戳記（秒）寫入單一狀態檔 `/etc/config/nas_setup-mail-pause.until`。重複暫停會覆寫到期時間。
 
 暫停時會在 `/etc/config/crontab` 加入每分鐘檢查到期的排程，NAS 上若有舊版排程會換成目前版本；排程載入失敗時不會暫停寄信。到期且恢復寄信成功後才刪除狀態檔，失敗則下一分鐘重試；手動或自動恢復後都會保留這條排程。暫停、恢復與到期檢查不會同時執行(NAS 沒有 `flock` 指令，改用內建 Python3 的 `fcntl.flock` 鎖住 `/var/run/nas_setup-mail-pause.lock`)。不要手動編輯帶 `#nas_setup-mail-pause` 標記的排程。
+
+## 到期日提醒
+
+NAS 每天 09:00 檢查一次本機設定的到期項目，到期前 30 天、15 天各送一筆 Err 到 NAS syslog,觸發告警信。訊息是英文一句，例如 `example-item expires on 2030-01-31 (30 days left).`
+
+- 每個項目的每個時間點只送一次，送過的紀錄在 `expiry-reminder.state`。
+- NAS 關機漏跑時，下次執行若已在區間內(例如剩 29 天、30 天那筆還沒送)就補送一筆;第一次設定時已剩 15 天以內，只送 15 天那筆。
+- 到期日改了會重新計算。
+- 已過期或剩超過 30 天不送。格式錯誤的行會略過，不影響其他項目。
+- 送不出去(NAS syslog 沒回應)時不記錄，隔天再送。
+- 執行時間落在 [`mail-pause.sh`](mail-pause.sh) 暫停期間時，紀錄照常保存但不會寄信，也不會補寄。
+
+### 安裝(只做一次，重跑不會產生重複排程)
+
+1. 把 `syslog/expiry-reminder.sh`、`syslog/install-expiry-reminder.sh` 複製到 NAS。
+2. 在 NAS 上執行，第一個參數是安裝目錄(要在 `/share/` 底下的磁碟區，重開機才不會消失),第二個是 NAS 的 Syslog 伺服器位址(NAS 的區網 IP,不能用 `127.0.0.1`,NAS 會丟掉本機送進來的紀錄):
+
+```bash
+sudo bash install-expiry-reminder.sh /share/<磁碟區>/expiry-reminder <NAS 區網 IP>
+```
+
+安裝會複製腳本、寫入 `expiry-reminder.conf`、在 `/etc/config/crontab` 加入帶 `#nas_setup-expiry-reminder` 標記的排程。已存在的到期項目與送出紀錄不會被覆蓋。
+
+### 新增到期項目
+
+到期項目只放在 NAS 本機，不進 repo。編輯安裝目錄裡的 `expiry-items.conf`,每行一筆 `名稱|到期日`,日期格式 `YYYY-MM-DD`,空行與 `#` 開頭的行會略過。格式參考 [`expiry-items.conf.example`](expiry-items.conf.example):
+
+```text
+example-item|2030-01-01
+```
+
+- 名稱用英文，會直接出現在告警信裡。
+- 更新到期日時直接改日期，舊的送出紀錄會自動作廢。
+- 不需要重新安裝，隔天 09:00 生效。

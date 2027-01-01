@@ -180,6 +180,17 @@ expiry() {
     openssl x509 -in "$OUT/server.pem" -noout -checkend $((118*86400))
 }
 
+@test "make-ldap-ca:換發時剛好滿整數天，下一秒才簽發也不超過 CA 期限" {
+    short_ca 120
+    local now
+    now=$(($(expiry ca) - 120*86400))
+    printf '#!/bin/bash\n[ "$*" != +%%s ] || { echo %s; exit; }\nexec /usr/bin/date "$@"\n' "$now" > "$T/bin/date"
+    chmod +x "$T/bin/date"
+    sleep 1
+    mk --renew --dns nas.example.test
+    [ "$(expiry server)" -le "$(expiry ca)" ]
+}
+
 @test "make-ldap-ca:CA 剩不到 90 天時要求重建，保留原本的憑證" {
     short_ca 89
     cp "$OUT/ca.pem" "$OUT/server.pem"

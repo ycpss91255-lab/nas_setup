@@ -44,7 +44,7 @@ check_paths() {
 }
 
 @test "publish-kit.sh 沒有註解,--help 顯示用法" {
-    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$P"
+    ! grep -nE '^[[:space:]]*#([^!]|$)|[[:space:]]#[[:space:]]' "$P" || false
     run bash "$P" --help
     [ "$status" -eq 0 ]
     [[ "$output" == *管理員用/SHA256SUMS* ]]
@@ -251,6 +251,91 @@ SH
     check_paths "$KIT" "$T/a"
 }
 
+add_signature() {
+    printf '\r\n# SIG # Begin signature block\r\n# test\r\n# SIG # End signature block\r\n' >> "$1"
+}
+
+ps1_kit() {
+    export PATH="$T/bin:$PATH"
+    mkdir -p "$T/kit/管理員用"
+    echo new > "$T/kit/說明.txt"
+    echo setup > "$T/kit/設定.ps1"
+    echo mac > "$T/kit/mac.ps1"
+    (cd "$T/kit" && sha256sum 說明.txt) > "$T/kit/管理員用/SHA256SUMS"
+    (cd "$T/kit" && sha256sum -b 設定.ps1) >> "$T/kit/管理員用/SHA256SUMS"
+    (cd "$T/kit" && sha256sum mac.ps1) >> "$T/kit/管理員用/SHA256SUMS"
+}
+
+@test "本機和遠端兩種發佈模式都保留內容相同的已簽章腳本，更新其他檔案，重跑不變" {
+    ps1_kit
+    cp "$T/kit/設定.ps1" "$T/signed"
+    add_signature "$T/signed"
+    for d in a b; do
+        cp "$T/signed" "$T/$d/設定.ps1"
+        touch -d 2000-01-01 "$T/$d/設定.ps1"
+        stat -c '%i %y' "$T/$d/設定.ps1" > "$T/$d.stat"
+    done
+    for mode in PUBLISH PUBLISH_NO_SUMS; do
+        printf 'OUT=kit\n%s=a\n%s=nas:%s/b\n' "$mode" "$mode" "$T" > "$T/kit.conf"
+        for d in a b; do echo old > "$T/$d/說明.txt"; done
+        for i in 1 2; do
+            run bash "$P" --config "$T/kit.conf"
+            [ "$status" -eq 0 ] || { echo "$output"; false; }
+            for d in a b; do
+                cmp "$T/signed" "$T/$d/設定.ps1"
+                diff "$T/$d.stat" <(stat -c '%i %y' "$T/$d/設定.ps1")
+                cmp "$T/kit/說明.txt" "$T/$d/說明.txt"
+                if [ "$i" = 1 ]; then
+                    cp -a "$T/$d" "$T/$mode-$d"
+                else
+                    diff -r "$T/$mode-$d" "$T/$d"
+                fi
+                if [ "$mode" = PUBLISH ]; then
+                    (cd "$T/$d" && sha256sum -c 管理員用/SHA256SUMS)
+                    grep -Fq ' *設定.ps1' "$T/$d/管理員用/SHA256SUMS"
+                else
+                    [ ! -e "$T/$d/管理員用/SHA256SUMS" ]
+                fi
+            done
+        done
+    done
+}
+
+@test "本機和遠端列出所有需要重新簽章的腳本，目的地保持原樣" {
+    ps1_kit
+    for dest in "$T/a" "nas:$T/b"; do
+        d="${dest#*:}"
+        echo old > "$d/說明.txt"
+        for f in 設定.ps1 mac.ps1; do
+            echo old > "$d/$f"
+            add_signature "$d/$f"
+        done
+        cp -a "$d" "$d.before"
+        run bash -c 'bash "$@" 2>&1 >/dev/null' _ "$P" "$T/kit" "$dest"
+        [ "$status" -ne 0 ]
+        for f in 設定.ps1 mac.ps1; do
+            grep -Fx "錯誤:$f 已簽章，內容有更新，請先重新簽章再發佈" <<< "$output"
+        done
+        diff -r "$d.before" "$d"
+    done
+}
+
+@test "本機和遠端照常換上已簽章的新成品，也更新未簽章的舊腳本" {
+    ps1_kit
+    add_signature "$T/kit/設定.ps1"
+    (cd "$T/kit" && sha256sum 說明.txt 設定.ps1 mac.ps1 > 管理員用/SHA256SUMS)
+    for d in a b; do
+        echo old > "$T/$d/設定.ps1"
+        add_signature "$T/$d/設定.ps1"
+        echo old > "$T/$d/mac.ps1"
+    done
+    bash "$P" "$T/kit" "$T/a" "nas:$T/b"
+    for d in a b; do
+        cmp "$T/kit/設定.ps1" "$T/$d/設定.ps1"
+        cmp "$T/kit/mac.ps1" "$T/$d/mac.ps1"
+    done
+}
+
 @test "目的地的檔案是非一般檔案時停止，不改動目的地" {
     mkdir "$T/a/Android/wifi-ca.pem"
     run bash "$P" "$KIT" "$T/a"
@@ -284,13 +369,28 @@ SH
     [ -z "$output" ] || { echo "$output"; false; }
 }
 
+@test "發佈新增的資料夾和檔案，擁有群組沒有寫入權限" {
+    chmod -R g+w "$KIT"
+    umask 000
+    for d in "$T/c" "nas:$T/c"; do
+        rm -rf "$T/c"
+        mkdir "$T/c"
+        run env PATH="$T/bin:$PATH" bash "$P" "$KIT" "$d"
+        [ "$status" -eq 0 ] || { echo "$output"; false; }
+        run find "$T/c" -mindepth 1 -perm /020
+        [ -z "$output" ] || { echo "$output"; false; }
+        run find "$T/c" -mindepth 1 ! -perm -444
+        [ -z "$output" ] || { echo "$output"; false; }
+    done
+}
+
 @test "有說明副本、中文檔名的成品也能發佈到遠端" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
     mkdir -p "$T/共用 資源"
     PATH="$T/bin:$PATH" run bash "$P" "$T/kit" "nas:$T/共用 資源"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ -s "$T/共用 資源/連線說明.md" ]
+    [ -s "$T/共用 資源/README.md" ]
 }
 
 @test "沒給參數也沒給 --config 時停止，不讀家目錄的設定檔" {
@@ -489,6 +589,29 @@ check_unmodified() {
     cmp "$T/kit/guide.md" "$T/a/guide.md"
 }
 
+old_system_guides=(
+    Windows/連線說明-Windows.{md,pdf}
+    Android/連線說明-Android.{md,pdf}
+    Linux/連線說明-Linux.{md,pdf}
+    macOS與iPhone/連線說明-macOS.{md,pdf}
+    macOS與iPhone/連線說明-iPhone.{md,pdf}
+)
+
+@test "發佈時清掉頂層和各系統的舊連線說明，保留清單外的 README 說明" {
+    old=(連線說明.{md,pdf} "${old_system_guides[@]}")
+    keep=(README.{md,pdf} Windows/README.{md,pdf} Android/README.{md,pdf} Linux/README.{md,pdf}
+          macOS與iPhone/README-macOS.{md,pdf} macOS與iPhone/README-iPhone.{md,pdf})
+    mkdir -p "$T/a/Windows" "$T/a/macOS與iPhone"
+    for f in "${old[@]}" "${keep[@]}"; do echo original > "$T/a/$f"; done
+    bash "$P" "$KIT" "$T/a"
+    for f in "${old[@]}"; do
+        [ ! -e "$T/a/$f" ] || { echo "$f"; false; }
+    done
+    for f in "${keep[@]}"; do
+        grep -Fxq original "$T/a/$f"
+    done
+}
+
 @test "說明的 PDF 一起發佈到設定檔的每個目的地" {
     test_guide
     bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide" >/dev/null
@@ -496,7 +619,7 @@ check_unmodified() {
     printf 'OUT=%s\nPUBLISH=%s\nPUBLISH=%s\n' "$T/kit" "$T/共用資源/wifi" "$T/新人資料/wifi" > "$T/kit.conf"
     bash "$P" --config "$T/kit.conf"
     for d in 共用資源/wifi 新人資料/wifi; do
-        for f in 連線說明.pdf Windows/連線說明-Windows.pdf macOS與iPhone/連線說明-macOS.pdf macOS與iPhone/連線說明-iPhone.pdf Android/連線說明-Android.pdf Linux/連線說明-Linux.pdf; do
+        for f in README.pdf Windows/README.pdf macOS與iPhone/README-macOS.pdf macOS與iPhone/README-iPhone.pdf Android/README.pdf Linux/README.pdf; do
             cmp "$T/kit/$f" "$T/$d/$f" || { echo "$d/$f"; false; }
         done
     done

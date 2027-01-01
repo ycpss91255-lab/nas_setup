@@ -1,5 +1,13 @@
 function Link(link)
-    if link.target:sub(1, 1) ~= "#" and not link.target:find("://", 1, true) then
-        return link.content
+    local target = link.target
+    if target:sub(1, 1) == "#" or target:find("://", 1, true) then return nil end
+    local rel = target:gsub("#.*$", ""):gsub("%.md$", ".pdf")
+    local path = rel:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end):gsub("^%.%./", "")
+    local text = pandoc.utils.stringify(link.content)
+    link.target = rel
+    if text:gsub("%.md$", ".pdf") == path then
+        link.content = {pandoc.Code(path)}
+        return link
     end
+    return {link, pandoc.Str(rel:sub(1, 3) == "../" and "（開啟上一層資料夾的 " or "（開啟 "), pandoc.Code(path), pandoc.Str("）")}
 end

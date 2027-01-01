@@ -55,6 +55,6 @@ r() { ssh -i "$K" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o
     run bash -c "{ sleep 4; printf 'fleet-test-pw\\n'; sleep 10; } | script -qefc '$cmd' /dev/null"
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"[sudo]"* ]]
+    [[ "$output" == *"[sudo"* ]]
     grep -q '^| host-a | Ubuntu' <<< "$(tr -d '\r' <<< "$output")"
 }

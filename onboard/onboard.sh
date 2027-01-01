@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify)
+STEPS=(hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify)
 
 usage() {
     cat <<'TXT'
@@ -49,7 +49,7 @@ usage() {
 結束碼:0 = 完成且驗證通過,2 = 步驟都完成但驗證有問題,3 = 主機沒有 docker,停在 rootless 或 monitor 前(--stop-without-docker),
         其他 = 某一步失敗
 
-步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify
+步驟:hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise sshdlog mdns monitor gpu-exporter verify
 遠端模式做到 folders 時,先在這台電腦用 ldap/nas-nfs-access.sh 把目標 IP 加進 NAS 的 NFS 允許名單
 (設定檔要有 NAS_NFS_ADMIN)。
 monitor 與 gpu-exporter 需要的映像檔、檔案在這台電腦下載(固定版本),再複製到目標機器,目標機器不用連外。
@@ -206,8 +206,7 @@ step_cmd() {
                    [ -z "$(cfg ADMIN_UID)" ] || CMD+=(--uid "$(cfg ADMIN_UID)") ;;
         tailscale) CMD=(onboard/remove-tailscale.sh here) ;;
         timesync)  CMD=(onboard/time-sync.sh here --server "$(cfg NAS)") ;;
-        apthold)   [ "$CLASS" = dgx ] || return 0
-                   CMD=(onboard/apt-hold.sh here) ;;
+        apthold)   CMD=(onboard/apt-hold.sh here) ;;
         uid)       CMD=(ldap/fix-local-uid.sh here --yes)
                    [ -z "$MERGE" ] || CMD+=(--merge-to-ldap "$MERGE") ;;
         ldapca)    [ -n "$(ldap_ca_file)" ] || return 0
@@ -248,6 +247,7 @@ step_cmd() {
         syslog)    CMD=(syslog/install-syslog.sh here --nas "$(cfg NAS)" --timezone "$(cfg TIMEZONE Asia/Taipei)" --yes) ;;
         hostaudit) CMD=(onboard/host-audit.sh here) ;;
         noise)     CMD=(onboard/host-noise.sh here) ;;
+        sshdlog)   CMD=(onboard/sshd-log.sh here) ;;
         mdns)      [ "$CLASS" != jump ] || return 0
                    CMD=(onboard/mdns.sh here) ;;
         monitor)   CMD=(monitor/client/install-node-exporter.sh here) ;;
@@ -360,7 +360,7 @@ check_one() {
 has_ip() { ip -4 -o addr show dev "$1" 2>/dev/null | grep -qF " $2/"; }
 
 renew_check() {
-    local uuid method idx
+    local uuid method idx networkctl_help
     RDEV="$(ip -o link show 2>/dev/null | awk -v m="$RENEW_MAC" '{for(i=1;i<NF;i++) if($i=="link/ether" && tolower($(i+1))==m){n=$2; sub(/:$/,"",n); sub(/@.*/,"",n); print n; exit}}')"
     [ -n "$RDEV" ] || die "找不到 MAC 是 ${RENEW_MAC} 的網卡"
     if has_ip "$RDEV" "$RENEW_TO"; then log "${RDEV} 已經是保留的 ${RENEW_TO},不用重新取得 IP"; RENEW_TO=""; return 0; fi
@@ -370,6 +370,8 @@ renew_check() {
         [ "$method" = auto ] || die "${RDEV} 的 IPv4 設定是 ${method:-<讀不到>},不是 DHCP(auto);先改成 DHCP 再執行"
         RENEW_CMD=(nmcli connection up uuid "$uuid" ifname "$RDEV")
     elif systemctl is-active --quiet systemd-networkd && idx="$(cat "/sys/class/net/${RDEV}/ifindex" 2>/dev/null)" && [ -e "/run/systemd/netif/leases/${idx}" ]; then
+        networkctl_help="$(networkctl --help 2>/dev/null)" || networkctl_help=""
+        [[ $networkctl_help =~ (^|[[:space:]])reconfigure([[:space:]]|$) ]] || die "這台的 systemd 太舊，沒有 networkctl reconfigure，無法自動換到保留的 IP ${RENEW_TO}，請先在主控台換到保留的 IP 再執行"
         RENEW_CMD=(networkctl reconfigure "$RDEV")
     else
         die "${RDEV} 不是由 NetworkManager 或 systemd-networkd 用 DHCP 管理,無法自動換到保留的 IP ${RENEW_TO}"
@@ -435,6 +437,7 @@ one_session_launch() {
         -- /bin/bash "$SELF" here "${UNIT_ARGS[@]}" --in-unit || rc=$?
     if [ -s "$RCF" ]; then rc="$(head -n1 "$RCF")"
     else
+        [ "$rc" -ne 0 ] || rc=1
         case "$(unit_state)" in
             inactive|failed) rm -rf "$w" ;;
             *) echo "警告:onboard-${SESSION_ID} 還在跑或查不到狀態,密碼暫存目錄 ${w} 留給它;結束後請確認已刪除" >&2 ;;
@@ -668,7 +671,9 @@ run_phase() {
         follow_session
         rc="$FOLLOW_RC"
     else
-        phase_cleanup
+        FOLLOW_RC="$rc"
+        phase_end "$target" "$rd"
+        rc="$FOLLOW_RC"
     fi
     [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { [ "$ONE" -eq 1 ] && [ "$rc" -eq 3 ]; } || die "${HOST} 上線沒有完成,看上面的訊息"
     PHASE_RC="$rc"
@@ -699,9 +704,11 @@ follow_session() {
         [ "$n" -gt 0 ] || log "${HOST} 上的記錄(${f}.log,前面可能和上面重複):"
         ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "tail -n +$((n + 1)) -f ${f}.log & t=\$!; while [ ! -s ${f}.rc ]; do [ \"\$(systemctl show -p ActiveState --value onboard-${SESSION_ID})\" = active ] || { sleep 2; break; }; sleep 2; done; sleep 1; kill \$t" </dev/null | tee -a "$WORK/follow" || true
         n="$(wc -l < "$WORK/follow")"
-        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null | head -n1)" || r=""
+        r="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "cat ${f}.rc" </dev/null 2>/dev/null)" || r=""
+        r="${r%%$'\n'*}"
         if [[ "$r" =~ ^[0-9]+$ ]]; then FOLLOW_RC="$r"; return 0; fi
-        st="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null | head -n1)" || st=""
+        st="$(ssh "${o[@]}" "${vo[@]}" "${admin}@${HOST}" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        st="${st%%$'\n'*}"
         case "$st" in inactive|failed) die "${HOST} 上的 onboard-${SESSION_ID} 已經結束(${st}),但沒有留下結束碼;在主機主控台看 ${f}.log,修好後照上面的訊息用 --from 接著做" ;; esac
         t=0
     done
@@ -712,6 +719,41 @@ phase_cleanup() {
     ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -rf $PHASE_DIR" </dev/null >/dev/null 2>&1 || true
     ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
     PHASE_DIR=""
+}
+
+phase_abort() {
+    local st
+    if [ "$ONE" -eq 1 ] && [ -n "${PHASE_DIR:-}" ]; then
+        st="$(ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "systemctl show -p ActiveState --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || st=""
+        st="${st%%$'\n'*}"
+        case "$st" in
+            inactive|failed) ;;
+            *)
+                ssh "${SSH_OPTS[@]}" "$PHASE_TARGET" "rm -f $PHASE_DIR/bind" </dev/null >/dev/null 2>&1 || true
+                ssh "${SSH_OPTS[@]}" -O exit "$PHASE_TARGET" >/dev/null 2>&1 || true
+                PHASE_DIR="" ;;
+        esac
+    fi
+    phase_cleanup
+}
+
+phase_end() {
+    local target="$1" rd="$2" info st exec_start=""
+    if [ "$ONE" -eq 0 ] || [ "$FOLLOW_RC" -eq 0 ]; then phase_cleanup; return 0; fi
+    info="$(ssh "${SSH_OPTS[@]}" "$target" "systemctl show -p ActiveState --value onboard-${SESSION_ID}; systemctl show -p ExecStart --value onboard-${SESSION_ID}" </dev/null 2>/dev/null)" || info=""
+    st="${info%%$'\n'*}"
+    [[ "$info" != *$'\n'* ]] || exec_start="${info#*$'\n'}"
+    case "$st" in
+        inactive|failed) phase_cleanup; return 0 ;;
+        active|activating|reloading|deactivating)
+            if [ -n "$exec_start" ] && [[ "$exec_start" != *"$rd/"* ]]; then phase_cleanup; return 0; fi ;;
+        *) exec_start="" ;;
+    esac
+    ssh "${SSH_OPTS[@]}" "$target" "rm -f $rd/bind" </dev/null || log "$rd/bind 可能還在，請在服務結束後一起刪除。"
+    PHASE_DIR=""
+    ssh "${SSH_OPTS[@]}" -O exit "$target" >/dev/null 2>&1 || true
+    [ -n "$exec_start" ] || die "查不到 onboard-${SESSION_ID} 的狀態，服務可能還在執行。暫存目錄 $rd 已保留在 ${target}，請確認服務結束後手動刪除。記錄在 /var/log/onboard/${SESSION_ID}.log"
+    follow_session
 }
 
 remote_main() {
@@ -742,7 +784,7 @@ remote_main() {
         return 0
     fi
     WORK="$(mktemp -d)"; chmod 700 "$WORK"
-    trap 'phase_cleanup; cleanup' EXIT
+    trap 'phase_abort; cleanup' EXIT
     if [ "$split" -eq 1 ]; then
         run_phase "${login}@${HOST}" "$FROM" admin "$key" 0
         run_phase "${admin}@${HOST}" "${STEPS[$((ai+1))]}" "$UNTIL" "$key" "$has_ldap"

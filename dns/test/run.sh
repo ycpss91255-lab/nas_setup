@@ -4,7 +4,13 @@ cd "$(dirname "$0")"
 WORK="$(mktemp -d "$PWD/.work.XXXXXX")"
 export WORK
 dc() { docker compose --project-directory . -f ../compose.yaml -f compose.test.yaml "$@"; }
-cleanup() { dc down -v --rmi local >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+read -r LOCK_IMAGE LOCK_DIGEST LOCK_ID < ../images.lock
+PULLED=0
+cleanup() {
+    dc down -v --rmi local >/dev/null 2>&1 || true
+    [ "$PULLED" = 0 ] || docker image rm "$LOCK_IMAGE" "${LOCK_IMAGE%:*}@$LOCK_DIGEST" >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 FAILED=0
@@ -18,6 +24,21 @@ check() {
         FAILED=1
     fi
 }
+
+check "compose.yaml 的映像檔和 images.lock 一致" "$LOCK_IMAGE" "$(awk '$1 == "image:" {print $2}' ../compose.yaml)"
+check "compose.yaml 不自動拉映像檔" never "$(awk '$1 == "pull_policy:" {print $2}' ../compose.yaml)"
+[ "$FAILED" = 0 ] || exit 1
+if ! docker image inspect "$LOCK_IMAGE" >/dev/null 2>&1; then
+    docker pull -q "${LOCK_IMAGE%:*}@$LOCK_DIGEST" >/dev/null
+    docker tag "${LOCK_IMAGE%:*}@$LOCK_DIGEST" "$LOCK_IMAGE"
+    PULLED=1
+fi
+source ../../tools/images-common.sh
+docker save "$LOCK_IMAGE" > "$WORK/image.tar"
+check "本機的 CoreDNS 映像檔和 images.lock 一致" "$LOCK_ID" "$(tar_image_id "$WORK/image.tar")"
+rm -f "$WORK/image.tar"
+[ "$FAILED" = 0 ] || exit 1
+
 dig_status() { dc exec -T client dig +tries=1 +time=5 @192.0.2.2 "$@" | sed -n 's/.*status: \([A-Z]*\),.*/\1/p'; }
 dig_short() { dc exec -T client dig +short +tries=1 +time=5 @192.0.2.2 "$@"; }
 gateway_requests() { local g; for g in 192.0.2.1 192.0.2.3; do dc exec -T client curl -s "$g:9153/metrics"; done | awk '/^coredns_dns_requests_total/ {s += $2} END {print s + 0}'; }

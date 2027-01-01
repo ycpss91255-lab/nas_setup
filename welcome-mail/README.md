@@ -4,6 +4,7 @@
 
 - [運作方式](#運作方式)
 - [部署前](#部署前)
+- [專用帳號](#專用帳號)
 - [安裝與檢查](#安裝與檢查)
 - [手動寄信](#手動寄信)
 - [移除](#移除)
@@ -22,30 +23,67 @@
 
 ## 部署前
 
-- NAS 需有 Container Station、Docker Compose，以及可執行 Docker 的 SSH 帳號。
+- 工作站需有 Bash、Docker、GNU coreutils，並能用 SSH 登入 NAS。首次建置或映像內容改變時，工作站需能取得 Debian 基底映像與套件。NAS 不需連外下載映像或套件。
+- NAS 需有 Container Station、Docker Compose 和 `/usr/local/Python3/bin/python3`。SSH 帳號須能操作 Docker、寫入保管庫及調整資料夾權限。先建好新人資料夾、分享密碼檔的上層目錄，並放好 LDAP CA 憑證。
 - LDAP 伺服器需支援 RFC 4533 的 `refreshAndPersist`。查詢用的唯讀帳號由參數 `--ldap-bind-user` 指定，確認 `uid=<帳號>,ou=people,<LDAP_BASE>` 能同步 `ou=people` 下的 `posixAccount`，並讀取 `uid`、`gecos`、`mail`、`entryUUID`。LDAPS 網址要符合憑證名稱。
-- 在 NAS 準備 LDAP CA 憑證和查詢帳號密碼檔。下方兩個檔案參數都填 NAS 上的絕對路徑。
-- 為歡迎信建立專用的低權限 NAS 帳號（`--share-user`）。不要授予管理員權限，只給新人資料夾的唯讀權限，應用程式只允許 File Station。此帳號只能看見和撤銷自己建立的連結。請勿共用帳號，以免復原時撤銷其他用途的連結。登入不支援兩步驟驗證。
-- `--share-path` 填 File Station 中以 `/` 開頭的資料夾路徑。`--share-password-file` 填 NAS 上的絕對路徑，第一行存放分享帳號密碼，檔案權限必須為 `600`。容器只將該檔唯讀掛載到 `/run/share-password`，不掛載整個機密目錄。
-- 寄件地址從 NAS 保管庫的 `/share/ZFS23_DATA/nas-backup/vault/secrets/mail-sender` 讀取。檔案權限設為 `600`，內容只有一行，例如 `sender@example.com`。同一目錄下的 `mail-app-pw` 只存放該帳號的應用程式密碼。安裝時會確認這兩個檔案都存在且權限為 `600`，容器會以唯讀方式掛載這兩個檔案。服務透過 SMTPS 連線至 `smtp.gmail.com` 的 465 連接埠。
+- 憑證與密碼檔填 NAS 絕對路徑。分享密碼檔的實際路徑須在共用資料夾外。`SHARE_PATH` 填 File Station 的路徑，例如 `/shared/新人資料`。分享帳號須能進入沿途每層目錄。
+- 準備 LDAP 查詢密碼、Gmail 應用程式密碼與寄件地址。服務透過 SMTPS 連線至 `smtp.gmail.com:465`。
 - 啟用 [NAS Syslog 的 UDP、TCP 514 和 Err 通知](../syslog/README.md)。`--syslog-host` 填 NAS 區網 IP。分享操作以 TCP 傳送紀錄，紀錄傳送失敗仍會寄信。
+
+## 專用帳號
+
+**`install` 和 `remove` 會變更 NAS。**
+
+歡迎信安裝程序會呼叫 `share-account.sh install` 建立並檢查低權限分享帳號。請勿與其他用途共用。NAS 管理員與分享帳號都不支援兩步驟驗證，登入失敗不重試。只有帳號腳本會詢問管理員密碼，也可用 `--admin-password-file /home/ops/nas-password` 讀取工作站上權限為 `600` 的檔案第一行。管理員帳密不會寫進服務設定或容器。
+
+若要單獨檢查帳號，在本目錄執行以下指令。帳號腳本可用 `--nas-python` 指定 NAS 上的 Python 3 路徑。
+
+```sh
+bash share-account.sh check --nas admin@nas --admin-user operator \
+  --share-user share-user --share-password-file /vault/share \
+  --share-path "/shared/新人資料"
+```
+
+`install` 建立本機帳號，在 NAS 產生 32 碼隨機英數密碼並存入權限為 `600` 的密碼檔。若上次中斷時已留下密碼檔，會沿用原檔。若留下的是空檔，請先手動刪除再重跑 `install`。建立時可重複指定 `--deny-share`，禁止存取列出的共用資料夾。既有帳號必須能用密碼檔登入，絕不重建或更換密碼。安裝會依需要設定應用程式權限與新人資料夾的 ACL，最後執行檢查。
+
+`check` 只讀取設定，逐項顯示「正常」或「異常」。檢查本機帳號、管理員群組、密碼檔權限、兩個帳號的登入與管理員身分，確認分享帳號只允許使用 File Station、能列出新人資料夾、只列在指定共用資料夾的讀取清單，且不在任何寫入清單。清單只檢查直接列出該帳號的項目，不檢查群組。共用根目錄須可讀取和進入，且沒有此帳號的預設 ACL。新人資料夾及每層子目錄的存取和預設 ACL 都須為 `r-x`，檔案須為 `r--` 或 `r-x`。以上以有效權限為準，原始項目也不得含寫入權限。若檔案的 ACL 遮罩擋住必要權限，`install` 會回報「異常」，不調整遮罩。任一項異常時結束碼為 1。
+
+歡迎信服務仍使用此帳號或帳號仍有分享連結時，`remove` 會拒絕移除。停用時先移除歡迎信服務或更換分享帳號，再撤銷舊帳號的所有分享連結，最後執行下列命令。
+
+```sh
+bash share-account.sh remove --nas admin@nas --admin-user operator \
+  --share-user share-user --share-password-file /vault/share \
+  --share-path "/shared/新人資料"
+```
+
+`remove` 會驗證帳號，清除新人資料夾樹中屬於此帳號的 ACL，刪除帳號與家目錄，共用根目錄的 ACL 由 NAS 刪除帳號時清掉，確認帳號消失後才刪除密碼檔。帳號已不存在時不刪除任何項目，結束碼為 0。若密碼檔仍在，會顯示路徑，確認不再需要後請手動刪除。
+
+`install` 和 `remove` 只能調整登入 NAS 的 SSH 帳號所擁有的檔案。新人資料夾內若有其他人放的檔案需要調整，會停止並回報錯誤，請先在 NAS 網頁調整擁有者再重跑。
 
 ## 安裝與檢查
 
-在本目錄執行。
+在工作站的本目錄執行一個指令，即可從建立分享帳號到啟動並檢查服務。
 
 ```sh
-bash welcome-mail.sh install --nas admin@nas --syslog-host 192.0.2.1 \
-  --ldap-base dc=example,dc=com --ldap-uri ldaps://ldap.example.com \
-  --ldap-ca-file /vault/ca.pem \
-  --ldap-password-file /vault/reader --ldap-bind-user reader \
-  --share-user share-user --share-password-file /vault/share \
-  --share-path "/shared/新人資料"
-
-bash welcome-mail.sh check --nas admin@nas
+./welcome-mail.sh install
 ```
 
-安裝會上傳到 `/share/Container/welcome-mail`，一併上傳 [共用模組](../radius/share_link.py)，建置映像並啟動容器。容器使用主機網路，透過本機 HTTPS 登入 NAS，時區為 `CST-8`（UTC+8）。升級時保留 `state/notified.json`，已通知的帳號不會自動重寄。首次同步完成後再執行 `check`，確認容器可執行命令、狀態目錄可寫入、狀態檔是以小寫標準 UUID 為鍵、值皆為 `true` 的 JSON 物件，且沒有 `state/fault`、`state/fault-mail` 和 `state/fault-login`。修改範本後重跑安裝，原有狀態會保留。
+1. 依序詢問缺少的 NAS SSH 目標、Syslog 主機、LDAP 基底、LDAPS 網址、CA 路徑、查詢密碼檔路徑、查詢帳號、分享帳號、分享密碼檔路徑、分享資料夾與 NAS 管理員帳號。不合格式會重問。全部答完才將回答補進工作站的 `welcome-mail.conf`，權限設為 `600`。
+2. 唯讀檢查 NAS。缺 CA，或 `mail-app-pw`、`mail-sender` 權限不是 `600` 會停止。LDAP 查詢密碼檔、保管庫 `/share/ZFS23_DATA/nas-backup/vault/secrets/` 下的 `mail-app-pw`（應用程式密碼）與 `mail-sender`（寄件地址）缺哪個才問哪個。隱藏輸入後透過 SSH 建立權限為 `600` 的檔案，已有的檔案不覆寫。密碼輸錯時，刪除 NAS 上對應的檔案再重跑，會重新詢問並重建容器。容器只唯讀掛載所需檔案。
+3. 帳號腳本詢問管理員密碼，建立或沿用分享帳號。檢查通過才繼續，之後無需輸入。
+4. 工作站以 Dockerfile 和映像內三個檔案內容的 SHA-256 前 12 碼作為標籤。NAS 若已有 `welcome-mail:<標籤>` 就直接使用。否則工作站建置 `linux/amd64` 映像，經 SSH 載入 NAS，比對 Image ID 後才上傳 `compose.yaml` 與 `.env` 到 `/share/Container/welcome-mail`，啟動服務。容器使用主機網路與 `CST-8` 時區。
+5. 每 2 秒執行一次服務檢查，最多等待 120 秒。這次啟動後同步完成、狀態檔有效、狀態目錄可寫且沒有故障標記才成功。逾時請在 NAS 查看 `docker logs welcome-mail`。
+
+可用 `--config FILE` 指定其他設定檔，格式見 [welcome-mail.conf.example](welcome-mail.conf.example)。每行 `KEY=值`，空格直接寫，不加引號。只有選填的 `DENY_SHARE` 可重複。指令參數優先，例如 `--admin-user operator` 覆蓋 `ADMIN_USER`，一或多個 `--deny-share` 取代整份禁止清單。參數給齊時不寫設定檔。請勿在設定檔填入密碼或寄件地址。
+
+重跑會沿用設定、帳號、密碼檔與 `state/`，已通知的帳號不重寄。設定與映像相同時 Compose 不重建容器。沒有終端機時，缺設定會列出缺項並以 2 結束，不連 NAS。無人安裝須先備妥三個機密檔，並指定管理員密碼檔。
+
+```sh
+./welcome-mail.sh install --config welcome-mail.conf --admin-password-file /home/ops/nas-password
+./welcome-mail.sh check --nas admin@nas
+```
+
+`check`、`send` 和 `remove` 仍須指定 `--nas`。
 
 LDAP 連線失敗會等 1 秒、2 秒再試，連續三次未完成同步才回報錯誤並由容器自動重啟。每次完成同步都會重設重試計數。
 
@@ -90,4 +128,4 @@ bash welcome-mail.sh send --nas admin@nas --user alice --user bob
 
 ## 移除
 
-`bash welcome-mail.sh remove --nas admin@nas` 會移除容器和本機建置的映像，接著只刪除 `welcome.py`、`share_link.py`、`template.txt`、`Dockerfile`、`compose.yaml` 和 `.env`。`state/` 內的所有檔案及其他自訂檔案都會保留，`state` 和部署目錄 `/share/Container/welcome-mail` 各自為空時才會移除。重新安裝後會沿用原有的同步基準。
+`./welcome-mail.sh remove --nas admin@nas` 會移除容器、NAS 上的 `welcome-mail` 映像與舊版 Compose 本機建置的映像，刪除部署目錄的 `compose.yaml`、`.env` 及舊版留下的 `welcome.py`、`share_link.py`、`template.txt`、`Dockerfile`。`state/` 內的檔案與自訂檔案會保留，`state` 和部署目錄各自為空時才移除。機密檔與分享帳號也會保留，重新安裝會沿用同步基準。如需刪除帳號，請依[專用帳號](#專用帳號)的步驟操作。
