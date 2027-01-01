@@ -13,7 +13,7 @@ setup() {
     BASE_DN=dc=example,dc=com
     USER_BASE="ou=people,$BASE_DN"
     GROUP_BASE="ou=group,$BASE_DN"
-    BIND_DN="uid=ldap-reader,$USER_BASE"
+    BIND_DN="uid=reader,$USER_BASE"
     BIND_PW=test-only
     ALLOW_GROUPS=lab-users
 }

@@ -48,7 +48,7 @@ done
 host="${1#*@}"
 shift
 case "$host" in
-    host-a.example.org) ;;
+    host-a.example.org|host-d.example.org|Host-B.Example.Org) ;;
     host-b.example.org) if [ "$*" = true ]; then exit 255; fi ;;
     *) exit 255 ;;
 esac
@@ -108,12 +108,76 @@ fail_first() {
     [ "$status" -eq 1 ]
 }
 
+@test "user-ssh-key:變數後面緊接中文時要加大括號,避免 macOS 的 bash 3.2 當成變數名稱" {
+    run env LC_ALL=C grep -naE '\$[A-Za-z_][A-Za-z0-9_]*[^ -~]' "$SCRIPT"
+    [ "$status" -eq 1 ]
+}
+
 @test "user-ssh-key:--help 顯示中文用法" {
     run bash "$SCRIPT" --help
     [ "$status" -eq 0 ]
-    for word in 用法 setup remove --guide --user --key --new --yes; do
+    for word in 用法 setup remove '[--guide' '[--user' README.md --key --new --yes; do
         [[ "$output" == *"$word"* ]]
     done
+    grep -E 'bash user-ssh-key\.sh( *$| +\[setup\])|不帶參數|無參數|未指定.*setup|預設.*setup' <<< "$output"
+}
+
+@test "user-ssh-key:不帶參數時從腳本旁讀取 README.md，詢問帳號並設定金鑰" {
+    cp "$SCRIPT" "$T/user-ssh-key.sh"
+    cd "$HOME"
+    run bash "$T/user-ssh-key.sh" <<< "$NAME"$'\n1\ny'
+    [ "$status" -eq 0 ]
+    grep -qxF "$NAME@$A" "$T/log/1.args"
+    grep -qxF "$NAME@$B" "$T/log/2.args"
+    cmp "$KEY.pub" "$AUTH"
+    grep -qxF "Host short-a $A" "$LAB"
+    grep -qxF "Host short-b $B" "$LAB"
+}
+
+@test "user-ssh-key:remove 也可省略帳號與說明，本機沒有設定檔時仍可移除" {
+    cp "$SCRIPT" "$T/user-ssh-key.sh"
+    cd "$HOME"
+    run bash "$T/user-ssh-key.sh" remove --key "$KEY" <<< "$NAME"$'\ny'
+    [ "$status" -eq 0 ]
+    grep -qxF "$NAME@$A" "$T/log/1.args"
+    grep -qxF "$NAME@$B" "$T/log/2.args"
+    [ ! -e "$LAB" ]
+}
+
+@test "user-ssh-key:腳本旁缺 README.md 時顯示路徑並提示下載整個資料夾，不連線" {
+    cp "$SCRIPT" "$T/bin/user-ssh-key.sh"
+    cd "$T"
+    run bash "$T/bin/user-ssh-key.sh" <<< "$NAME"$'\n1\ny'
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$T/bin/README.md"* ]]
+    [[ "$output" == *下載* && "$output" == *整* && "$output" == *資料夾* ]]
+    [ ! -s "$T/calls" ]
+}
+
+@test "user-ssh-key:選單不列沒有私鑰的公鑰" {
+    printf '%s\n' 'ssh-ed25519 AAAAorphan user-a' > "$HOME/.ssh/a-orphan.pub"
+    run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< $'1\ny'
+    [ "$status" -eq 0 ]
+    [[ "$output" != *a-orphan* ]]
+    cmp "$KEY.pub" "$AUTH"
+}
+
+@test "user-ssh-key:互動輸入的帳號也要通過格式檢查" {
+    run bash "$SCRIPT" setup --guide "$GUIDE" --key "$KEY" <<< $'-user-a\ny'
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/calls" ]
+}
+
+@test "user-ssh-key:--yes 缺 --user 時即使 stdin 有帳號也拒絕且不讀取" {
+    echo "$NAME" > "$T/input"
+    {
+        run bash "$SCRIPT" setup --guide "$GUIDE" --key "$KEY" --yes
+        [ "$status" -ne 0 ]
+        [[ "$output" == *--user* ]]
+        read -r remaining
+        [ "$remaining" = "$NAME" ]
+    } < "$T/input"
+    [ ! -s "$T/calls" ]
 }
 
 @test "user-ssh-key:只取完整名稱欄,已設定的主機只試一次" {
@@ -202,10 +266,12 @@ fail_first() {
     local char
     for char in "'" '"' '\' '%' $'\n'; do
         mv "$KEY.pub" "$KEY$char-b.pub"
+        mv "$KEY" "$KEY$char-b"
         run bash "$SCRIPT" setup --user "$NAME" --guide "$GUIDE" <<< $'1\ny'
         [ "$status" -ne 0 ]
         [ ! -s "$T/calls" ]
         mv "$KEY$char-b.pub" "$KEY.pub"
+        mv "$KEY$char-b" "$KEY"
     done
 }
 
@@ -380,12 +446,90 @@ IdentityFile "$KEY"
 IdentitiesOnly yes
 EOF
     cp "$LAB" "$T/expected"
-    echo 'Host obsolete' >> "$LAB"
     chmod 644 "$LAB"
     run install_key
     [ "$status" -eq 0 ]
     diff "$T/expected" "$LAB"
     [ "$(stat -c %a "$LAB")" = 600 ]
+}
+
+setup_two_guides() {
+    cat > "$T/bin/mktemp" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+tmp="$(/usr/bin/mktemp "$@")"
+if [ "$(dirname "$tmp")" = "$T/home/.ssh/config.d" ]; then
+    stat -c '%d:%i' "$tmp" >> "$T/temp-files"
+fi
+printf '%s\n' "$tmp"
+SH
+    chmod +x "$T/bin/mktemp"
+    mkdir "$T/grp-b"
+    sed -e '/short-a/d' -e 's/short-b/short-alt/' -e 's/host-b.example.org/Host-B.Example.Org/' "$GUIDE" > "$T/grp-b/README.md"
+    echo '| `short-d` | - | `host-d.example.org` |' >> "$T/grp-b/README.md"
+    run install_key
+    [ "$status" -eq 0 ]
+    : > "$T/temp-files"
+    GUIDE="$T/grp-b/README.md"
+    NAME=user-b
+    run install_key
+    [ "$status" -eq 0 ]
+}
+
+assert_lab() {
+    grep -Fxq "$(stat -c '%d:%i' "$LAB")" "$T/temp-files"
+    [ "$(stat -c %a "$LAB")" = 600 ]
+    [ "$(find "$(dirname "$LAB")" -mindepth 1)" = "$LAB" ]
+    awk '
+        /^Host / { if (block) print block; block = $2 " " tolower($3); next }
+        $1 == "HostName" { $2 = tolower($2) }
+        NF { $1=$1; block = block " " $0 }
+        END { if (block) print block }
+    ' "$LAB" | LC_ALL=C sort > "$T/blocks"
+    diff -u - "$T/blocks"
+}
+
+@test "user-ssh-key:第二份說明依完整名稱忽略大小寫替換重疊區塊，重跑與切回第一份都不重複" {
+    setup_two_guides
+    assert_lab <<EOF
+short-a $A HostName $A User user-a IdentityFile "$KEY" IdentitiesOnly yes
+short-alt $B HostName $B User user-b IdentityFile "$KEY" IdentitiesOnly yes
+short-d host-d.example.org HostName host-d.example.org User user-b IdentityFile "$KEY" IdentitiesOnly yes
+EOF
+    cp "$LAB" "$T/expected"
+    run install_key
+    [ "$status" -eq 0 ]
+    cmp "$T/expected" "$LAB"
+    GUIDE="$T/README.md"
+    NAME=user-a
+    : > "$T/temp-files"
+    run install_key
+    [ "$status" -eq 0 ]
+    assert_lab <<EOF
+short-a $A HostName $A User user-a IdentityFile "$KEY" IdentitiesOnly yes
+short-b $B HostName $B User user-a IdentityFile "$KEY" IdentitiesOnly yes
+short-d host-d.example.org HostName host-d.example.org User user-b IdentityFile "$KEY" IdentitiesOnly yes
+EOF
+}
+
+@test "user-ssh-key:remove 只移除第二份的主機，最後一份移除後才刪檔" {
+    setup_two_guides
+    grep -ixF "Host short-alt $B" "$LAB"
+    sed -i 's/host-b.example.org/Host-B.Example.Org/g' "$LAB"
+    sed -i 's/Host-B.Example.Org/host-b.example.org/g' "$GUIDE"
+    chmod 644 "$LAB"
+    : > "$T/temp-files"
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 0 ]
+    assert_lab <<EOF
+short-a $A HostName $A User user-a IdentityFile "$KEY" IdentitiesOnly yes
+EOF
+    GUIDE="$T/README.md"
+    NAME=user-a
+    run invoke remove --key "$KEY"
+    [ "$status" -eq 0 ]
+    [ ! -e "$LAB" ]
+    [ -z "$(find "$(dirname "$LAB")" -mindepth 1)" ]
 }
 
 @test "user-ssh-key:Include 只加一次且在既有設定之前" {
