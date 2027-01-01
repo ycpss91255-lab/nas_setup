@@ -1064,6 +1064,17 @@ check_bind_unchanged() {
     [ ! -e "$R" ]
 }
 
+@test "restore 只還原主要群組時，掛載來源不在家目錄路徑下也要列出" {
+    mkdir -p "$R"
+    echo "1000 100 1000 0" > "$R/gid:$(id -nu 1000)"
+    owned /srv/data/a
+    fake_docker /srv/data
+    in_script 'main restore </dev/null'
+    [ "$status" -ne 0 ]
+    [[ "$output" == */srv/data*--allow-bind-mounts* ]]
+    [ "$(id -g 1000)" = 1000 ]
+}
+
 @test "restore 只還原主要群組時先列出受影響的容器掛載，明確同意才還原" {
     local user home
     user="$(id -nu 1000)"
