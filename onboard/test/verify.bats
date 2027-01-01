@@ -583,7 +583,7 @@ add_ghost() {
     mkdir -p "$T/v/onboard"
     cp /repo/onboard/verify.sh "$T/v/onboard/"
     printf 'echo "language $*" >> "$T/log/steps"\necho fake-language-error\nexit 1\n' > "$T/v/onboard/language.sh"
-    skip_list=hostname,admin,tailscale,timesync,apthold,language,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
+    skip_list=hostname,admin,tailscale,timesync,apthold,ldap,folders,docker,dockergc,rootless,syslog,hostaudit,monitor,audit
     run bash "$T/v/onboard/verify.sh" here --admin opsadmin --subnet 192.0.2.0/24 --skip "$skip_list"
     [ "$status" -ne 0 ]
     [[ "$output" == *"NG"*"fake-language-error"* ]]
