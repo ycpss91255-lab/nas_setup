@@ -65,6 +65,7 @@
 - [看紀錄](#看紀錄)
 - [會寄信的事件](#會寄信的事件)
 - [寄信白名單](#寄信白名單)
+- [到期日提醒](#到期日提醒)
 
 ## NAS 端(網頁，只做一次)
 
@@ -161,6 +162,7 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | 跳板公司路由同步 | [`gateway/`](../gateway/) | 同步連續失敗達 `FAIL_ALERT`（預設 5 次）及告警後首次恢復時各記一筆 `daemon.err` | 每段連續失敗只寄一封發生信與一封恢復信，未達門檻就恢復則不寄信 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入。例如 `Jump restore failed: <uplink> could not be reverted to its original settings.`、`Jump restore done, but the egress firewall rules are not loaded.` | 每次發生一筆 |
 | LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、NAS 拒絕分享帳號登入（含要求兩步驟驗證）及恢復、狀態或設定檔讀寫失敗、服務異常停止 | 登入遭拒時先寫入 `fault-login`，恢復時先刪除，各通知一次。試登入遇到其他錯誤時，寄信前算寄信失敗，同步完成時只印出原因。寄信失敗與其他故障分開記錄，同一故障種類只通知一次。寄信成功後清除寄信故障，其餘故障在同步完成後清除。狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
+| 到期日提醒 | [`expiry-reminder.sh`](expiry-reminder.sh) | 到期項目剩 30 天(16 到 30 天)、剩 15 天(0 到 15 天)時各一筆 | 每個項目的每個時間點只寄一次;漏跑時下次執行補寄一筆 |
 
 ## 寄信白名單
 
@@ -234,3 +236,37 @@ bash syslog/mail-pause.sh status --nas <NAS ssh 名稱>
 暫停時，腳本會將恢復時間進位到下一個整分，以 Unix 時間戳記（秒）寫入單一狀態檔 `/etc/config/nas_setup-mail-pause.until`。重複暫停會覆寫到期時間。
 
 暫停時會在 `/etc/config/crontab` 加入每分鐘檢查到期的排程，NAS 上若有舊版排程會換成目前版本；排程載入失敗時不會暫停寄信。到期且恢復寄信成功後才刪除狀態檔，失敗則下一分鐘重試；手動或自動恢復後都會保留這條排程。暫停、恢復與到期檢查不會同時執行(NAS 沒有 `flock` 指令，改用內建 Python3 的 `fcntl.flock` 鎖住 `/var/run/nas_setup-mail-pause.lock`)。不要手動編輯帶 `#nas_setup-mail-pause` 標記的排程。
+
+## 到期日提醒
+
+NAS 每天 09:00 檢查一次本機設定的到期項目，到期前 30 天、15 天各送一筆 Err 到 NAS syslog,觸發告警信。訊息是英文一句，例如 `example-item expires on 2030-01-31 (30 days left).`
+
+- 每個項目的每個時間點只送一次，送過的紀錄在 `expiry-reminder.state`。
+- NAS 關機漏跑時，下次執行若已在區間內(例如剩 29 天、30 天那筆還沒送)就補送一筆;第一次設定時已剩 15 天以內，只送 15 天那筆。
+- 到期日改了會重新計算。
+- 已過期或剩超過 30 天不送。格式錯誤的行會略過，不影響其他項目。
+- 送不出去(NAS syslog 沒回應)時不記錄，隔天再送。
+- 執行時間落在 [`mail-pause.sh`](mail-pause.sh) 暫停期間時，紀錄照常保存但不會寄信，也不會補寄。
+
+### 安裝(只做一次，重跑不會產生重複排程)
+
+1. 把 `syslog/expiry-reminder.sh`、`syslog/install-expiry-reminder.sh` 複製到 NAS。
+2. 在 NAS 上執行，第一個參數是安裝目錄(要在 `/share/` 底下的磁碟區，重開機才不會消失),第二個是 NAS 的 Syslog 伺服器位址(NAS 的區網 IP,不能用 `127.0.0.1`,NAS 會丟掉本機送進來的紀錄):
+
+```bash
+sudo bash install-expiry-reminder.sh /share/<磁碟區>/expiry-reminder <NAS 區網 IP>
+```
+
+安裝會複製腳本、寫入 `expiry-reminder.conf`、在 `/etc/config/crontab` 加入帶 `#nas_setup-expiry-reminder` 標記的排程。已存在的到期項目與送出紀錄不會被覆蓋。
+
+### 新增到期項目
+
+到期項目只放在 NAS 本機，不進 repo。編輯安裝目錄裡的 `expiry-items.conf`,每行一筆 `名稱|到期日`,日期格式 `YYYY-MM-DD`,空行與 `#` 開頭的行會略過。格式參考 [`expiry-items.conf.example`](expiry-items.conf.example):
+
+```text
+example-item|2030-01-01
+```
+
+- 名稱用英文，會直接出現在告警信裡。
+- 更新到期日時直接改日期，舊的送出紀錄會自動作廢。
+- 不需要重新安裝，隔天 09:00 生效。
