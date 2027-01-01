@@ -245,6 +245,7 @@ many() {
     { printf '#!/bin/bash\nfor a in "$@"; do case "$a" in alice@h*) meet="${a#alice@}" ;; esac; done\n'
       echo 'change=read; [[ "$*" != *"bash -s -- "* ]] || change=change'
       echo 'if [ -e "$T/hang-$meet" ] && [ ! -e "$T/started" ] && grep -q " $meet change$" "$T/log/order"; then : > "$T/started"; exec sleep 60; fi'
+      echo 'if [ -e "$T/back-$meet" ] && [[ "$*" == *"-i $T/old "* ]]; then if [ -e "$T/back-seen" ]; then cat "$T/old.pub" >> "/home/alice/$meet/.ssh/authorized_keys"; rm "$T/back-$meet"; fi; : > "$T/back-seen"; fi'
       printf 'echo "$(date +%%s%%N) $meet $change" >> "$T/log/order"\n'
       echo 'if [ -e "$T/lost-$meet" ] && [[ "$*" == *"-i $T/old "* ]] && [ "$(grep -c " $meet change$" "$T/log/order")" -ge 2 ]; then cat "$T/lost-$meet" >&2; exit 255; fi'
       echo 'if [ -e "$T/refuse-$meet" ] && [[ "$*" == *"-i $T/new "* ]]; then echo "Permission denied (publickey)." >&2; exit 255; fi'
@@ -324,6 +325,20 @@ m() { s rotate --user alice --old-key "$T/old" --new-key "$T/new" "$@"; }
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"無法確認舊 key 已失效"* ]]
+}
+
+@test "admin-key 多台:檢查時已換好,之後舊 key 又能登入的主機不動" {
+    many 1 2
+    bash /repo/onboard/admin-key.sh rotate --user alice --old-key "$T/old" --new-key "$T/new" --host h1
+    bash /repo/onboard/admin-key.sh rotate --user alice --old-key "$T/old" --new-key "$T/new" --host h2
+    : > "$T/log/order"
+    touch "$T/back-h2"
+    run m --host h1,h2
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"可能有人同時在換,沒有修改"* ]]
+    grep -qF "$(body "$T/old.pub")" /home/alice/h2/.ssh/authorized_keys
+    [ "$(grep -c ' h2 change$' "$T/log/order" || true)" -eq 0 ]
 }
 
 @test "admin-key 多台:清單的 SSH 目標可以帳號@主機" {
