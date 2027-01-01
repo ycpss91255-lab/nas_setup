@@ -7,19 +7,20 @@ usage() {
 
 用法:
   bash ssh-guide.sh collect --hosts FILE [--password-file FILE]
-  bash ssh-guide.sh build --template FILE --map FILE --access FILE --out DIR [--pdf-cmd CMD]
+  bash ssh-guide.sh build --template FILE --map FILE --access FILE --out DIR [--pdf-cmd CMD] [--strict]
   bash ssh-guide.sh publish --out DIR --map FILE --nas ADDR --dest DIR --gid-host ADDR [--admin-group NAME] [--dry-run|--diff]
 
   collect  主機清單每行「主機名稱 ssh目的地」。輸出以 Tab 分隔的主機名稱與群組清單，有略過時回傳 3。
   build    對照檔每行「代號=群組」。每個代號產生 README.md 並複製 user-ssh-key.sh。轉檔指令從 stdin 讀 README.md 的 tar，從 stdout 回傳 README.pdf 的 tar。
-  publish  發布 README.md、README.pdf 和 user-ssh-key.sh 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。--diff 連線唯讀比對內容及 ACL。
+           --strict 要求範本與主機清單的主機名稱完全一致。
+  publish  發布 README.md、README.pdf 和 user-ssh-key.sh 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。--diff 連線唯讀比對內容、擁有者及 ACL。
 TXT
     exit "${1:-1}"
 }
 
 die() { echo "錯誤:$*" >&2; exit 1; }
 
-HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD=""
+HOSTS="" PASSWORD_FILE="" TEMPLATE="" MAP="" ACCESS="" OUT="" PDF_CMD="" STRICT=0
 NAS="" DEST="" GID_HOST="" ADMIN=administrators DRY=0 DIFF=0
 CODES=()
 declare -A GROUP_MAP=() GIDS=()
@@ -28,6 +29,7 @@ parse() {
     while (($#)); do
         case "$1" in
             -h|--help) usage 0 ;;
+            --strict) [[ $ACTION == build ]] || usage; STRICT=1; shift; continue ;;
             --diff) [[ $ACTION == publish ]] || usage; DIFF=1; shift; continue ;;
             --dry-run) [[ $ACTION == publish ]] || usage; DRY=1; shift; continue ;;
         esac
@@ -111,7 +113,7 @@ render() {
         mkdir -- "$WORK/$code"
         : > "$WORK/$code/filter"
     done
-    awk -F '\t' -v dir="$WORK" '
+    awk -F '\t' -v dir="$WORK" -v strict="$STRICT" '
         FILENAME == ARGV[1] {
             split($0, pair, "=")
             group[pair[1]] = pair[2]
@@ -149,7 +151,18 @@ render() {
         }
         END {
             for (host in hosts)
-                if (!(host in seen)) print "範本沒有 " host > "/dev/stderr"
+                if (!(host in seen)) {
+                    print "範本沒有 " host > "/dev/stderr"
+                    missing = 1
+                }
+            if (strict) {
+                for (host in seen)
+                    if (!(host in hosts)) {
+                        print "主機清單沒有 " host > "/dev/stderr"
+                        missing = 1
+                    }
+                if (missing) exit 1
+            }
             for (code in group)
                 if (!count[code]) {
                     print "錯誤:代號 " code " 沒有可列出的主機" > "/dev/stderr"
@@ -247,12 +260,12 @@ acl_matches() {
 matches() {
     dir="./$1"
     shift
-    [ -d "$dir" ] || return 1
+    [ -d "$dir" ] && [ -O "$dir" ] || return 1
     acl_matches -a "$dir" rwx r-x || return $?
     acl_matches -d "$dir" rwx r-x || return $?
     while [ "$#" -gt 0 ]; do
         file="$dir/$1"
-        [ -f "$file" ] && [ ! -L "$file" ] || return 1
+        [ -f "$file" ] && [ ! -L "$file" ] && [ -O "$file" ] || return 1
         hash=$(sha256sum < "$file") || return 2
         [ "${hash%% *}" = "$2" ] || return 1
         acl_matches -a "$file" rw- r-- || return $?
@@ -322,6 +335,7 @@ SH
         cat <<SH
 gid=\$gid$i
 mkdir -p './$code'
+[ -O './$code' ] || chown "\$(id -u)" './$code'
 setfacl -b './$code'
 chmod 700 './$code'
 setfacl -k './$code'

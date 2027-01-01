@@ -37,7 +37,7 @@ while IFS= read -r line || [[ -n $line ]]; do
         WIFI_CONFIG|SSH_HOSTS|SSH_TEMPLATE|SSH_MAP|SSH_PASSWORD_FILE)
             value=$(kit_conf_path "$value" "$base")
             readable "$value" ;;
-        SSH_DEST) value=$(kit_conf_path "$value" "$base") ;;
+        SSH_DEST) [[ $value == /* ]] || die "SSH_DEST 必須是絕對路徑" ;;
         SSH_NAS|SSH_GID_HOST|SSH_ADMIN_GROUP) ;;
         *) die "不認得欄位:$key" ;;
     esac
@@ -78,7 +78,7 @@ bash "$here/ssh-guide.sh" collect "${collect[@]}" > "$work/access"
 step="SSH 建置"
 image=nas-setup-kit-pdf
 docker build -q -t "$image" "$client/pdf" >/dev/null
-bash "$here/ssh-guide.sh" build --template "${cfg[SSH_TEMPLATE]}" --map "${cfg[SSH_MAP]}" \
+bash "$here/ssh-guide.sh" build --strict --template "${cfg[SSH_TEMPLATE]}" --map "${cfg[SSH_MAP]}" \
     --access "$work/access" --out "$work/ssh" --pdf-cmd "docker run --rm -i --network none $image"
 
 step="Wi-Fi 建置"
@@ -123,7 +123,10 @@ if ((dry)); then
     step="SSH 比對"
     bash "$here/ssh-guide.sh" publish "${publish[@]}" --diff
     echo "預演完成，未寫入目的地"
+    echo "預演不列出 Wi-Fi 發佈時會清掉的舊版檔案。"
 else
+    step="SSH 檢查"
+    bash "$here/ssh-guide.sh" publish "${publish[@]}" --diff >/dev/null
     step="Wi-Fi 發佈"
     bash "$client/publish-kit.sh" --config "$wifi"
     step="SSH 發佈"

@@ -715,14 +715,14 @@ bash onboard/ssh-guide.sh publish --out out --map map --nas host-nas --gid-host 
 - `SSH_NAS` 填 NAS 的 SSH 目的地，`SSH_DEST` 填 NAS 上既有資料夾的絕對路徑，`SSH_GID_HOST` 填查詢群組 GID 的主機。
 - 需要 sudo 時才填 `SSH_PASSWORD_FILE`。管理群組 `SSH_ADMIN_GROUP` 預設為 `administrators`。不用的選填欄位請整行刪除。
 
-先預演，再正式執行。兩次都會連線收集資料並用 Docker 建置 PDF。預演只在暫存資料夾建置，唯讀比對各目的地，列出差異，不改正式 `OUT`。
+先預演，再正式執行。兩次都會連線收集資料並用 Docker 建置 PDF。預演只在暫存資料夾建置，唯讀比對各目的地，列出差異，不改正式 `OUT`。預演不列出 Wi-Fi 發佈時會清掉的舊版檔案。
 
 ```bash
 bash onboard/publish-guides.sh --config ~/publish-guides.conf --dry-run
 bash onboard/publish-guides.sh --config ~/publish-guides.conf
 ```
 
-有主機略過（結束碼 `3`）或任一份建置失敗，兩邊都不發佈。建置成功後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號的檔案與資料夾權限及預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
+範本與主機清單不一致時，會列出只出現在其中一方的主機名稱並停止。有主機略過（結束碼 `3`）、任一份建置失敗或 SSH 發佈前檢查失敗，兩邊都不發佈。檢查通過後依序發佈 Wi-Fi、SSH 並核對內容。SSH 另核對各代號資料夾與三份檔案的擁有者、權限及資料夾的預設 ACL，全部相符就略過。發佈或核對失敗會立即停止，已更新的檔案不會回復。
 
 ### 測試
 
