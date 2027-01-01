@@ -70,7 +70,8 @@ case "${NAS_SIDE:-local} $*" in
     "1 load")
         tar -tf - | grep -qx manifest.json
         printf 'sha256:%064d\n' "${ID:-1}" > "$T/id" ;;
-    "1 compose up -d")
+    "1 compose up -d"|"1 compose up -d --force-recreate")
+        if [[ $* == *--force-recreate ]]; then echo recreate >> "$T/recreates"; rm -f "$T/up"; fi
         test -d "$DOCKER_CONFIG"
         echo "$DOCKER_CONFIG" > "$T/config"
         if [[ ! -e "$T/up" ]]; then
@@ -150,6 +151,12 @@ install_cli() {
     [ "$(cat "$T/builds")" = build ]
     [ "$(cat "$T/accounts")" = created ]
     [ "$(grep -c '^1 load$' "$T/log")" = 1 ]
+    [ "$(wc -l < "$T/recreates")" -eq 1 ]
+    rm "$vault/mail-app-pw"
+    run timeout 15 script -qec "bash '$script' install --admin-password-file '$T/password'" -E never /dev/null <<< 'AppPass new'
+    [ "$status" -eq 0 ]
+    [ "$(cat "$vault/mail-app-pw")" = 'AppPass new' ]
+    [ "$(wc -l < "$T/recreates")" -eq 2 ]
     touch "$T/legacy" "$dir/"{welcome.py,template.txt,share_link.py,Dockerfile}
     run bash "$script" remove --nas ops@nas
     [ "$status" -eq 0 ]
@@ -219,6 +226,10 @@ install_cli() {
     install_cli
     [ "$status" -ne 0 ]
     [[ "$output" == *"Image ID"* ]]
+    [ ! -e "$T/up" ]
+    [ ! -e "$T/id" ]
+    install_cli
+    [ "$status" -ne 0 ]
     [ ! -e "$T/up" ]
 }
 
