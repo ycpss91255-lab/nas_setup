@@ -13,8 +13,8 @@ usage() {
 
   collect  主機清單每行「主機名稱 ssh目的地」。輸出以 Tab 分隔的主機名稱與群組清單，有略過時回傳 3。
   hostkeys 使用相同主機清單，透過已驗證的 SSH 連線輸出 known_hosts，略過主機時回傳 3。
-  build    對照檔每行「代號=群組」。每個代號產生 README.md、known_hosts 並複製 user-ssh-key.sh。轉檔指令從 stdin 讀 README.md 的 tar，從 stdout 回傳 README.pdf 的 tar。
-  publish  發布 README.md、README.pdf、known_hosts 和 user-ssh-key.sh 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。
+  build    對照檔每行「代號=群組」。每個代號產生 README.md、known_hosts 並複製 user-ssh-key.sh、user-ssh-key.ps1。轉檔指令從 stdin 讀 README.md 的 tar，從 stdout 回傳 README.pdf 的 tar。
+  publish  發布 README.md、README.pdf、known_hosts 和 user-ssh-key.sh、user-ssh-key.ps1 到既有目錄。--gid-host 指定透過 SSH 查詢群組 GID 的主機。--dry-run 只列出遠端指令。
 TXT
     exit "${1:-1}"
 }
@@ -211,6 +211,7 @@ render() {
         sed -f "$WORK/$code/filter" -- "$TEMPLATE" > "$WORK/$code/README.md"
         filter_keys "$code"
         cp -- "$(dirname "$0")/user-ssh-key.sh" "$WORK/$code/user-ssh-key.sh"
+        cp -- "$(dirname "$0")/user-ssh-key.ps1" "$WORK/$code/user-ssh-key.ps1"
         rm -- "$WORK/$code/filter"
     done
 }
@@ -245,6 +246,7 @@ build() {
         mv -fT -- "$WORK/$code/README.md" "$OUT/$code/README.md"
         mv -fT -- "$WORK/$code/known_hosts" "$OUT/$code/known_hosts"
         mv -fT -- "$WORK/$code/user-ssh-key.sh" "$OUT/$code/user-ssh-key.sh"
+        mv -fT -- "$WORK/$code/user-ssh-key.ps1" "$OUT/$code/user-ssh-key.ps1"
         if [[ -n $PDF_CMD ]]; then
             mv -fT -- "$WORK/.pdf/$code/README.pdf" "$OUT/$code/README.pdf"
         else
@@ -309,10 +311,10 @@ setfacl -b './$code'
 chmod 700 './$code'
 setfacl -k './$code'
 setfacl -m 'u::rwx,g::---,o::---' './$code'
-mv "\$tmp/$code/README.md" "\$tmp/$code/README.pdf" "\$tmp/$code/user-ssh-key.sh" "\$tmp/$code/known_hosts" './$code/'
-setfacl -b './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/known_hosts'
-chmod 600 './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/known_hosts'
-setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--" './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/known_hosts'
+mv "\$tmp/$code/README.md" "\$tmp/$code/README.pdf" "\$tmp/$code/user-ssh-key.sh" "\$tmp/$code/user-ssh-key.ps1" "\$tmp/$code/known_hosts" './$code/'
+setfacl -b './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/user-ssh-key.ps1' './$code/known_hosts'
+chmod 600 './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/user-ssh-key.ps1' './$code/known_hosts'
+setfacl -m "u::rw-,g::---,o::---,g:\$admin:r--,g:\$gid:r--" './$code/README.md' './$code/README.pdf' './$code/user-ssh-key.sh' './$code/user-ssh-key.ps1' './$code/known_hosts'
 setfacl -d -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
 setfacl -m "u::rwx,g::---,o::---,g:\$admin:r-x,g:\$gid:r-x" './$code'
 SH
@@ -334,9 +336,11 @@ publish() {
         [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
         file=$OUT/$code/user-ssh-key.sh
         [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
+        file=$OUT/$code/user-ssh-key.ps1
+        [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
         file=$OUT/$code/known_hosts
         [[ -f $file && ! -L $file ]] || die "缺少一般檔案:$file"
-        files+=("$code"/README.{md,pdf} "$code/user-ssh-key.sh" "$code/known_hosts")
+        files+=("$code"/README.{md,pdf} "$code/user-ssh-key.sh" "$code/user-ssh-key.ps1" "$code/known_hosts")
     done
     lookup_gids
     cmd=$(remote_commands)
