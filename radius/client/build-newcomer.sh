@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$HOST" ] && [ -n "$CA" ] && [ -n "$OUT" ] || { usage >&2; exit 2; }
 [[ "$HOST" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || die "NAS 名稱格式不對"
-[[ "$(openssl x509 -in "$CA" -noout -ext basicConstraints 2>/dev/null)" == *CA:TRUE* ]] || die "$CA 不是 CA 憑證"
+openssl x509 -in "$CA" -noout -purpose 2>/dev/null | grep -qx 'SSL server CA : Yes' || die "$CA 不是 CA 憑證"
 p="$(realpath -m "$OUT")"
 while [ "$p" != / ]; do
     [ ! -e "$p/.git" ] || die "成品不要放在 git repo 裡:$OUT"
