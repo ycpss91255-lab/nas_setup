@@ -1271,7 +1271,8 @@ case "${!#}" in
         [ ! -f "$T/fail" ] || exit 255
         if [ -f "$T/noise" ]; then echo noise; exit 0; fi
         cmd="${!#}"
-        sh -c "${cmd//\/sys\/bus\/pci\/devices/$T/pci}" ;;
+        cmd="${cmd//\/sys\/bus\/pci\/devices/$T/pci}"
+        cmd="${cmd//\/proc\/device-tree\/model/$T/model}"; sh -c "${cmd//\/proc\/device-tree/$T/dt}" ;;
     *) exec "$T/bin/original" "$@" ;;
 esac'
     auto=(--class auto --login installer --yes box-01 02:00:00:00:00:01)
@@ -1309,6 +1310,78 @@ esac'
     run nh "${auto[@]}"
     [ "$status" -eq 0 ]
     [[ "$output" == *"類別用 bare"* ]]
+}
+
+@test "new-host:auto 偵測到 Raspberry Pi 時用 AUTO_CLASS_RPI，沒有 PCI 裝置也可以" {
+    auto_setup
+    printf 'AUTO_CLASS_RPI=gpu\nAUTO_CLASS_NVIDIA=bare\n' >> "$T/onboard.conf"
+    printf 'Raspberry Pi 5 Model B Rev 1.0\0' > "$T/model"
+    rm -r "$T/pci"
+    run nh "${auto[@]}"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"偵測到 Raspberry Pi"*"類別用 gpu"* && "$(steps)" == *"--class gpu"* ]]
+}
+
+@test "new-host:auto 沒設 AUTO_CLASS_RPI 時 Raspberry Pi 用其他類別，別的機型不受影響" {
+    auto_setup
+    printf 'Raspberry Pi 5 Model B Rev 1.0\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 bare"* ]]
+    echo AUTO_CLASS_RPI=bare >> "$T/onboard.conf"
+    printf 'NVIDIA Jetson AGX Orin Developer Kit\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 gpu"* ]]
+}
+
+@test "new-host:auto 機型名稱存在但讀不到時停止，不當成其他主機" {
+    auto_setup
+    mkdir "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/log/probes")" = probe ]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:auto 機型名稱是空的或上層目錄進不去時停止" {
+    auto_setup
+    printf '\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+    printf ' \t\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+    rm "$T/model"
+    ln -s "$T/missing/base" "$T/dt"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+    rm "$T/dt"
+    touch "$T/dt"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:auto 裝置樹目錄是空的時照常看 PCI" {
+    auto_setup
+    mkdir "$T/dt"
+    run nh "${auto[@]}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"類別用 gpu"* ]]
+}
+
+@test "new-host:auto 的 AUTO_CLASS_RPI 無效時不登入" {
+    auto_setup
+    echo AUTO_CLASS_RPI=missing >> "$T/onboard.conf"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *AUTO_CLASS_RPI* ]]
+    [ ! -e "$T/log/probes" ]
 }
 
 @test "new-host:auto 登入失敗或輸出異常時停止" {

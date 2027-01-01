@@ -24,7 +24,8 @@ usage() {
 
 選項:
   --class CLASS            機器類別(onboard.conf 的 CLASS_<類別>_*),一次執行的主機都用同一個類別
-                           auto 依 NVIDIA 顯示卡選 AUTO_CLASS_NVIDIA 或 AUTO_CLASS_OTHER，限一台，
+                           auto 偵測 Raspberry Pi 和 NVIDIA 顯示卡，選 AUTO_CLASS_RPI、AUTO_CLASS_NVIDIA
+                           或 AUTO_CLASS_OTHER，限一台，
                            要給 --login，確認開始前會登入偵測，不能搭配 --dry-run
   --login USER             第一次登入用的帳號(安裝系統時建立的);已能用金鑰登入時不用給。
                            設定 SESSION_USER 時，從 sessionkey 或更早開始才用安裝帳號登入。
@@ -248,8 +249,9 @@ field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
 detect_class() {
     local n="${NAMES[0]}" mac="${MACS[0]}" ip kh known="" scan h t key fp result k matched=""
     local -A classes=()
-    for k in AUTO_CLASS_NVIDIA AUTO_CLASS_OTHER; do
+    for k in AUTO_CLASS_NVIDIA AUTO_CLASS_OTHER AUTO_CLASS_RPI; do
         classes[$k]="$(awk -F= -v k="$k" '$1==k{v=$2} END{print v}' "$CONFIG")"
+        [ "$k" != AUTO_CLASS_RPI ] || [ -n "${classes[$k]}" ] || classes[$k]="${classes[AUTO_CLASS_OTHER]}"
         [[ "${classes[$k]}" =~ ^[a-z0-9]+$ && "${classes[$k]}" != auto ]] || die "請設定 $k 為有效的類別"
         INFO="$(bash "$ROOT/onboard/onboard.sh" info --config "$CONFIG" --class "${classes[$k]}")" || die "$k 的類別無效"
     done
@@ -288,11 +290,12 @@ detect_class() {
         break
     done <<< "$scan"
     [ -n "$matched" ] || die "$n 的主機金鑰指紋不符，沒有登入"
-    result="$(probe_display "$ip" "$t" "$matched")" || die "無法登入 $n 或讀取 PCI 裝置"
+    result="$(probe_display "$ip" "$t" "$matched")" || die "無法登入 $n，或讀不到機型名稱或 PCI 裝置"
     case "$result" in
         nvidia) CLASS="${classes[AUTO_CLASS_NVIDIA]}"; log "偵測到 NVIDIA 顯示卡，類別用 $CLASS" ;;
+        rpi) CLASS="${classes[AUTO_CLASS_RPI]}"; log "偵測到 Raspberry Pi，類別用 $CLASS" ;;
         other) CLASS="${classes[AUTO_CLASS_OTHER]}"; log "沒有偵測到 NVIDIA 顯示卡，類別用 $CLASS" ;;
-        *) die "$n 的 PCI 偵測輸出格式不對" ;;
+        *) die "$n 的偵測輸出格式不對" ;;
     esac
 }
 
@@ -316,6 +319,15 @@ probe_display() (
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o ConnectTimeout=10 "$LOGIN@$1" '
             set -e
+            if [ -e /proc/device-tree ] || [ -L /proc/device-tree ]; then [ -x /proc/device-tree/ ] || exit 1; fi
+            if [ -e /proc/device-tree/model ]; then
+                model="$(tr -d "\\0" < /proc/device-tree/model)" || exit 1
+                case "$model" in
+                    "Raspberry Pi"*) echo rpi; exit 0 ;;
+                    *[![:space:]]*) ;;
+                    *) exit 1 ;;
+                esac
+            fi
             [ -r /sys/bus/pci/devices ] && [ -x /sys/bus/pci/devices ] || exit 1
             for d in /sys/bus/pci/devices/*; do
                 [ -d "$d" ] || continue

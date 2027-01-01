@@ -41,9 +41,9 @@ bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> 
 
 重新上線時，將 `--login` 設為 onboard 設定檔中 `ADMIN_USER` 的值。先用 `ssh-add <備援私鑰路徑>` 把它的金鑰載入 ssh-agent。沒設定 `SESSION_USER` 時，也可以用 `SSH_IDENTITY` 指定的金鑰；有設定時那是個人金鑰，不能登入這個帳號。這個帳號只用金鑰登入，`--login-pw-file` 或開始前輸入的登入密碼只給 sudo。已有帳號仍會執行 `admin`，`cleanup` 會保留帳號和家目錄，不要求 `LDAP_CHECK_USER`。設定了 `SESSION_USER` 時，從 `reboot` 起照常改用個人帳號。
 
-單台主機可把類別填成 `auto`，必須提供 `--login`。請先把 `AUTO_CLASS_NVIDIA` 和 `AUTO_CLASS_OTHER` 設成已有的類別。`--dry-run` 不登入主機，請直接指定類別。
+單台主機可把類別填成 `auto`，必須提供 `--login`。請先把 `AUTO_CLASS_NVIDIA` 和 `AUTO_CLASS_OTHER` 設成已有的類別。有 Raspberry Pi 時再設 `AUTO_CLASS_RPI`。`--dry-run` 不登入主機，請直接指定類別。
 
-`--class auto` 在「開始嗎」之前依序從 `--current-ip`、NAS 租約、保留 IP 找位址，核對 MAC，掃描金鑰並比對指定、已知或現場確認的指紋。通過後用暫存的 known_hosts 登入一次，一般安裝帳號只試一次密碼，`ADMIN_USER` 用金鑰。偵測只讀 PCI 裝置的 `vendor` 和 `class`，不用 sudo。只有同一裝置的廠商為 `0x10de` 且類別以 `0x03` 開頭才選 NVIDIA 類別。登入、讀取或輸出格式有誤就停止。後續沿用密碼和指紋，續跑指令會填入偵測出的類別。
+`--class auto` 在「開始嗎」之前依序從 `--current-ip`、NAS 租約、保留 IP 找位址，核對 MAC，掃描金鑰並比對指定、已知或現場確認的指紋。通過後用暫存的 known_hosts 登入一次，一般安裝帳號只試一次密碼，`ADMIN_USER` 用金鑰。偵測只讀裝置樹的機型名稱和 PCI 裝置的 `vendor`、`class`，不用 sudo。機型名稱以 `Raspberry Pi` 開頭就選 Raspberry Pi 類別，不再看 PCI。只有同一裝置的廠商為 `0x10de` 且類別以 `0x03` 開頭才選 NVIDIA 類別。登入、讀取或輸出格式有誤就停止。後續沿用密碼和指紋，續跑指令會填入偵測出的類別。
 
 執行前會依步驟範圍與跳過清單問完缺少的資料，核對清單後在「開始嗎」輸入 `y`。要全程無人操作，加 `--yes`、`--reboot manual` 或 `--reboot auto`，並依需要提供 `--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--session-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒有終端機時會一次列出所有缺少的參數並停止。只缺 `--reboot` 時採用 `manual`。
 
@@ -505,6 +505,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `NAS_SSH` | 登入 NAS 的 SSH 名稱，供 `ldap/init-nas-home.sh` 使用（需能執行 docker）。設定 `ADMIN_PW_NAS` 時必填，須能讀密碼檔並執行 openssl |
 | `ADMIN_PW_NAS` | 選填，NAS 上密碼檔的絕對路徑，限英數字、點、底線、斜線和連字號。留空停用 |
 | `AUTO_CLASS_NVIDIA`、`AUTO_CLASS_OTHER` | `--class auto` 偵測到 NVIDIA 顯示卡和未偵測到時分別使用的類別 |
+| `AUTO_CLASS_RPI` | `--class auto` 偵測到 Raspberry Pi 時使用的類別。可省略，省略時用 `AUTO_CLASS_OTHER` |
 | `LDAP_DOMAIN` | LDAP 網域 |
 | `SCAN_USER` | LDAP 查詢帳號,預設 `ldap-reader` |
 | `TLS_REQCERT` | 交給 `install-sssd-ldap.sh --tls-reqcert`;有 `LDAP_CA` 時要是 `hard` 或 `demand` |
@@ -540,16 +541,19 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `CLASS_<類別>_OFFLINE_DAYS` | 連不到 NAS 時 LDAP 帳號離線登入的期限天數(交給 `install-sssd-ldap.sh --offline-days`)。沒設 = 30 天,`0` = 不過期(場域主機) |
 | `CLASS_<類別>_PASSWORD_LOGIN_OK` | owner 同意保留密碼 SSH 登入的本機帳號，逗號分隔。驗證時列出，不算問題 |
 
-範例設定檔有六個類別:
+範例設定檔有七個類別:
 
 | 類別 | 用途 | 可登入 | docker | NAS 資料夾 | 監控 |
 |---|---|---|---|---|---|
-| `cluster` | 小主機、樹莓派等叢集節點 | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
+| `cluster` | 小主機等叢集節點 | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
+| `rpi` | Raspberry Pi(arm64) | 管理者與一般使用者 | LDAP 帳號用 rootless | 個人、共用 | node-exporter |
 | `gpu` | GPU 伺服器 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `field` | 帶到場域、長時間離線的 Jetson | 同 `jetson` | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
 | `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
+
+`rpi` 類別的步驟和其他主機相同，改成純 server 模式。沒有 GPU，所以 `gpu-exporter` 不用做。arm64 的套件來源由系統映像檔和各安裝腳本處理，不用另外設定。系統日誌照樣寫在 microSD，因為連不到 NAS 時本機日誌是唯一紀錄。2027-01-01 量測兩台運作中的 Raspberry Pi 5，平均每天寫入約 3.5 GB 和 6.5 GB，最多的是系統日誌。
 
 `field` 類別 = `jetson` 加 `OFFLINE_DAYS=0`(離線不過期)。風險與帶出去前的檢查清單見 [場域主機:離線不過期](../ldap/README.md#場域主機離線不過期)。
 
