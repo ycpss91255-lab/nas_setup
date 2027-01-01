@@ -281,12 +281,16 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     [[ "$second" == *"--from tailscale"* ]]
 }
 
-@test "server-mode:範例設定每個有 ALLOW 的類別都設 SERVER=yes" {
+@test "server-mode:範例設定的叢集類別保留桌面,其他有 ALLOW 的類別都設 SERVER=yes" {
     local conf=/repo/onboard/onboard.conf.example c
     local -a classes
     mapfile -t classes < <(sed -n 's/^CLASS_\(.*\)_ALLOW=.*/\1/p' "$conf")
     [ "${#classes[@]}" -gt 0 ]
     for c in "${classes[@]}"; do
+        if [ "$c" = cluster ]; then
+            grep -Fxq CLASS_cluster_SERVER=no "$conf"
+            continue
+        fi
         grep -Fxq "CLASS_${c}_SERVER=yes" "$conf"
     done
 }
