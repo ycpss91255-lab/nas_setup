@@ -46,7 +46,7 @@ bash backup/check-scope.sh --nas <NAS 的 SSH 目標>
 - 顯示 `備份工作 <工作名稱> 會略過隱藏檔` 時，取消排除隱藏檔，才能備份 `.env`。
 - 管理電腦透過管線讀取工作設定，不寫入暫存檔。工作設定的 JSON 損壞，或備份工作缺少 `backup.source`、`filter.hidden`、`filter.name.exclude` 任一欄位或型別錯誤時，檢查失敗。兩個篩選欄位的值為 `null` 表示未設定篩選。
 - NAS 會列出掛載與 compose 資料夾下最多四層的子目錄，跳過 `monitor-data/zabbix/postgres` 和 `syslog`。管理電腦再比對各工作的排除樣式。讀不到子目錄時會提醒並列出路徑，檢查失敗。
-- 每個被略過的路徑只列一次。可重建的 `Container/welcome-mail/state`、`Container/log-forwarder/state`、`Container/syslog-watch/state`、`Container/login-watch/state` 及其子路徑只提醒。其他路徑會顯示 `<容器> 的 <路徑> 會被篩選條件略過`，檢查失敗。
+- 每個被略過的路徑只列一次。可重建的 `Container/welcome-mail/state`、`Container/log-forwarder/state`、`Container/syslog-watch/state`、`Container/login-watch/state` 及其子路徑只提醒。掛載或 compose 資料夾底下名稱是 `backup-八位日期` 開頭的舊備份也只提醒，它本身被容器掛載時仍算失敗。其他路徑會顯示 `<容器> 的 <路徑> 會被篩選條件略過`，檢查失敗。
 - Docker volume 只提醒一次，不算失敗。
 - 通過時顯示 `備份範圍完整，共 N 個容器`，有提醒時加上 `，另有 M 個提醒`。
 

@@ -54,7 +54,7 @@ if [ $# -ne 2 ] || [ -z "$NAS" ] || [[ "$NAS" == -* ]]; then usage >&2; exit 2; 
         } | sed "s/^/scan /" || exit 1
     done || exit 1
     echo "== jobs"
-    "$hbs/bin/sqlite3" "file:$hbs/cc3_config.db?mode=ro" "select value from jobs" 2>/dev/null
+    "$hbs/bin/sqlite3" "file:$hbs/cc3_config.db?mode=ro" "select ifnull(nullif(trim(value),\"\"),\"null\") from jobs" 2>/dev/null
     ' </dev/null && printf "\n== done\n"
 } | python3 - 3<&0 <<'PY'
 from fnmatch import fnmatch
@@ -170,18 +170,23 @@ def relative(path):
 
 
 skipped = set()
+dated = set()
 
 
 def check_filter(label, path, parts, filters, nested=False):
     if not any(filters):
         return
     folder = relative(path)
-    if folder in skipped or inside(folder, excluded):
+    if folder in skipped or inside(folder, excluded) or (nested and inside(folder, dated)):
         return
     if any(fnmatch(part, pattern) for patterns in filters for pattern in patterns for part in parts):
-        skipped.add(folder)
         message = f"{label} 的 {path} 會被篩選條件略過"
-        if inside(folder, rebuildable) or (nested and re.match(r"backup-\d{8}", parts[-1])):
+        if nested and re.match(r"backup-\d{8}(?!\d)", parts[-1]):
+            dated.add(folder)
+            warn(f"提醒 {message}")
+            return
+        skipped.add(folder)
+        if inside(folder, rebuildable):
             warn(f"提醒 {message}")
         else:
             report(message)
@@ -235,6 +240,8 @@ for line in mounts.splitlines():
         report(f"沒有備份 {label}：{path}")
     check_filter(label, path, folder.split("/"), filters)
 for name, root, error in unreadable.values():
+    if inside(relative(error), skipped | dated):
+        continue
     if error != root or name not in missing:
         report(f"提醒 讀不到資料夾：{error}")
 for name in sorted(containers - composed):
