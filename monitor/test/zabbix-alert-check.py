@@ -458,7 +458,16 @@ def main():
     if cmd == "lock":
         lock_admin()
         return
+    if cmd == "ldap-login":
+        for account in sys.argv[2:]:
+            username, password = account.split(":")
+            call("user.login", {"username": username, "password": password})
+        return
     auth = login()
+    if cmd == "provision-all":
+        users = call("user.get", {"output": ["userid", "userdirectoryid"]}, auth)
+        call("user.provision", [u["userid"] for u in users if u["userdirectoryid"] != "0"], auth)
+        return
     if cmd in ("untag", "retag", "foreign-add"):
         {"untag": untag, "retag": retag, "foreign-add": foreign_add}[cmd](auth, sys.argv[2])
         return

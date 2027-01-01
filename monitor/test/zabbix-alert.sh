@@ -85,6 +85,14 @@ ENV
 mkdir -p "$Z/state" "$Z/secrets/provision" "$WORK/share/monitor-data/zabbix" "$WORK/dns"
 cp "$REPO"/monitor/zabbix/{ldap.conf,zabbix_state.py,zabbix-setup.py,zabbix-provision.py,zabbix-alert.py} "$Z/"
 mkdir -p "$Z/alertscripts" "$WORK/syslog"
+cat > "$WORK/users.py" <<'USERS'
+import json
+import sys
+
+with open(sys.argv[1]) if sys.argv[1] != "-" else sys.stdin as f:
+    for user in json.load(f)["user"]:
+        print(user["username"], user["roleid"], user["usrgrps"])
+USERS
 cp "$REPO"/monitor/zabbix/alertscripts/* "$Z/alertscripts/" 2>/dev/null || true
 cat > "$WORK/syslog/recv.py" <<'RECV'
 import socketserver
@@ -159,7 +167,11 @@ printf '192.0.2.10 nas.lab.test\n192.0.2.11 other.lab.test\n' > "$WORK/dns/lab.h
 sed -e "s#/share/#$WORK/share/#g" -e "s#container_name: zabbix-#container_name: $P-#" \
     -e '/8081:8080/d' -e '/^    ports:$/d' -e 's#LDAP_HOST: ""#LDAP_HOST: "192.0.2.10"#' \
     "$REPO/monitor/zabbix/compose.yaml" > "$WORK/compose.yaml"
+cp "$REPO/radius/test/ldap.sh" "$WORK/ldap.sh"
 cat > "$WORK/compose.test.yaml" <<YAML
+networks:
+  default:
+    internal: true
 services:
   tls:
     image: $PY
@@ -175,7 +187,7 @@ services:
       QUOTED_PW: quoted-pw
       SPACED_PW: spaced-pw
     volumes:
-      - $REPO/radius/test/ldap.sh:/ldap.sh:ro
+      - $WORK/ldap.sh:/ldap.sh:ro
       - $WORK/certs:/certs:ro
     networks:
       default:
@@ -427,6 +439,37 @@ check "provision remove 執行成功" compose run --rm --no-deps provision pytho
 check "setup remove 執行成功" compose run --rm --no-deps setup python -u /opt/zabbix/zabbix-setup.py remove
 zcheck snapshot > "$WORK/after.json"
 check "移除後完整設定與首次套用前相同" diff -u "$WORK/before.json" "$WORK/after.json"
+
+zsetup() { compose run --rm --no-deps -e LDAP_HOST=ldap.example.test setup python -u /opt/zabbix/zabbix-setup.py "$@" 2>&1; }
+compose stop provision >/dev/null 2>&1
+printf 'admins test-admins super\nlab lab-wifi node-.*\n' > "$Z/access"
+check "LDAP 還原：用實際的 LDAP 套用舊設定" zsetup
+docker run --rm -v "$Z:/z" "$PY" rm /z/secrets/state/setup.json
+check "LDAP 還原：兩個假帳號登入後由 LDAP 群組得到權限" zcheck ldap-login member:member-pw quoted:quoted-pw
+zcheck snapshot > "$WORK/ldap-before.json"
+printf 'admins lab-wifi super\nlab test-users node-.*\n' > "$Z/access"
+check "LDAP 還原：套用新的群組對應" zsetup
+check "LDAP 還原：同步後帳號改成新的角色" zcheck provision-all
+zcheck snapshot > "$WORK/ldap-applied.json"
+check "LDAP 還原：帳號的角色和群組確實改變" bash -c '! diff -q <(python3 "$1" "$2") <(python3 "$1" "$3") >/dev/null' _ "$WORK/users.py" "$WORK/ldap-before.json" "$WORK/ldap-applied.json"
+same_users() { diff <(python3 "$WORK/users.py" "$WORK/ldap-applied.json") <(zcheck snapshot | python3 "$WORK/users.py" -); }
+remove_fails() {
+    local out
+    if out="$(zsetup remove)"; then echo "remove 應該失敗" >&2; return 1; fi
+    grep -qF "$1" <<<"$out" && docker run --rm -v "$Z:/z:ro" "$PY" test -s /z/secrets/state/setup.json || { echo "$out" >&2; return 1; }
+}
+sed 's/^access to \* by users/access to dn.subtree="ou=group,dc=example,dc=com" by * none\n&/' "$REPO/radius/test/ldap.sh" > "$WORK/ldap.sh"
+compose restart ldap >/dev/null 2>&1
+check "LDAP 還原：能登入但查不到群組時停止並保留狀態檔" remove_fails "LDAP lookup returned no user"
+check "LDAP 還原：查不到群組時帳號沒有改變" same_users
+compose stop ldap >/dev/null 2>&1
+check "LDAP 還原：LDAP 停止時停止並保留狀態檔" remove_fails "cannot restore LDAP users"
+check "LDAP 還原：LDAP 停止時帳號沒有改變" same_users
+cat "$REPO/radius/test/ldap.sh" > "$WORK/ldap.sh"
+compose start ldap >/dev/null 2>&1
+check "LDAP 還原：LDAP 恢復後重跑成功" zsetup remove
+zcheck snapshot > "$WORK/ldap-after.json"
+check "LDAP 還原：帳號重新同步，完整設定與套用前相同" diff -u "$WORK/ldap-before.json" "$WORK/ldap-after.json"
 check "不需要任何帳密(程式、範例、README 都沒有 SMTP 帳密)" bash -c "! grep -rqE 'SMTP_(USER|PASSWORD)' '$REPO/monitor/zabbix'"
 check "server 掛載 alertscripts(唯讀)" bash -c "sed -n '/^  server:/,/^  [a-z]/p' '$REPO/monitor/zabbix/compose.yaml' | grep -q 'alertscripts:/usr/lib/zabbix/alertscripts:ro'"
 check "zabbix 沒有掛 docker socket" sh -c "! grep -q docker.sock '$REPO/monitor/zabbix/compose.yaml'"
