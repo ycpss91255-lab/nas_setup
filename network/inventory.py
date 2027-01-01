@@ -101,7 +101,7 @@ def rename(root, old, new, pairs):
             stop("正本同時有 %s 和 %s" % (old, new))
         return
     for a, b in pairs.items():
-        text = re.sub(r"(?<!\S)%s(?!\S)" % re.escape(a), b, text)
+        text = re.sub(r"(?m)^([^#\n]*\s)%s(?!\S)" % re.escape(a), lambda m, b=b: m.group(1) + b, text)
     save(root, DNS, text)
     for i in range(start, end):
         head, sep, rest = lines[i][1:].partition("|")
@@ -129,7 +129,7 @@ def remove(root, name, fqdn, alias):
 
 def check(live, root):
     def norm(text):
-        return {"%s %s" % (ip, " ".join(sorted(hosts))) for ip, hosts in dns_pairs(text)}
+        return {"%s %s" % (ip, " ".join(hosts)) for ip, hosts in dns_pairs(text)}
     with open(live, encoding="utf-8") as f:
         a = norm(f.read())
     b = norm(load(root, DNS))

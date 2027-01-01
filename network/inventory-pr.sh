@@ -100,12 +100,14 @@ extract() {
     local f
     for f in "${FILES[@]}"; do
         mkdir -p "$2/$(dirname "$f")"
+        [[ "$(git -C "$REPO" ls-tree "$1" -- "$f")" == 100* ]] || return 1
         git -C "$REPO" show "$1:$f" > "$2/$f" 2>/dev/null || return 1
     done
 }
 
 [ -n "$REPO" ] || missing "設定檔沒有 INVENTORY_REPO"
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || missing "INVENTORY_REPO 不是 git repo"
+REPO="$(cd "$REPO" && pwd)"
 git -C "$REPO" fetch -q origin 2>/dev/null || missing "私有 repo 連不到遠端"
 MAIN="$(git -C "$REPO" symbolic-ref -q --short refs/remotes/origin/HEAD || echo origin/main)"
 extract "$MAIN" "$WORK/old" || missing "私有 repo 的主分支缺少 ${FILES[*]} 其中的檔案"
@@ -119,7 +121,7 @@ if [ "$ACTION" = check ]; then
 fi
 
 cp -r "$WORK/old" "$WORK/edit"
-apply "$WORK/edit" || exit 3
+apply "$WORK/edit" || missing "和正本現有的內容衝突"
 mv "$WORK/edit" "$WORK/new"
 if diff -rq "$WORK/old" "$WORK/new" >/dev/null; then log "正本不用改"; exit 0; fi
 [ -z "$(git -C "$REPO" status --porcelain)" ] || missing "私有 repo 有未提交的改動，沒有動它"
@@ -127,12 +129,16 @@ if diff -rq "$WORK/old" "$WORK/new" >/dev/null; then log "正本不用改"; exit
 cd "$REPO"
 gh pr list --state open --limit 200 --json headRefName,url \
     --jq '.[]|select(.headRefName|startswith("inventory/"))|[.headRefName,.url]|@tsv' > "$WORK/prs" || missing "查不到私有 repo 的 PR 清單"
-while IFS=$'\t' read -r b url; do
+unchanged() {
     rm -rf "$WORK/pr" "$WORK/pr.new"
-    extract "origin/$b" "$WORK/pr" || continue
+    extract "$1" "$WORK/pr" || return 2
     cp -r "$WORK/pr" "$WORK/pr.new"
-    apply "$WORK/pr.new" 2>/dev/null || continue
-    if diff -rq "$WORK/pr" "$WORK/pr.new" >/dev/null; then log "更新正本的 PR 已經開著:$url"; exit 0; fi
+    apply "$WORK/pr.new" 2>/dev/null || return 2
+    diff -rq "$WORK/pr" "$WORK/pr.new" >/dev/null
+}
+while IFS=$'\t' read -r b url; do
+    base="$(git merge-base "$MAIN" "origin/$b")" || continue
+    if unchanged "origin/$b" && ! unchanged "$base"; then log "更新正本的 PR 已經開著:$url"; exit 0; fi
 done < "$WORK/prs"
 
 what=(); step=1; note=""
