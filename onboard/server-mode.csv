@@ -167,6 +167,8 @@ keep,zip
 keep,lsof
 keep,restic
 keep,cowsay
+keep,libgomp1
+keep,bubblewrap
 restore-default,ubuntu-desktop-minimal
 restore-default,gdm3
 restore-available,nvidia-system-station

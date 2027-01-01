@@ -22,6 +22,8 @@ log() { echo "==> $*"; }
 
 LIST="$(dirname "${BASH_SOURCE[0]}")/server-mode.csv"
 ROOT="${SERVER_MODE_ROOT:-}"
+NETPLAN_LIB="$ROOT/usr/lib/netplan/00-network-manager-all.yaml"
+NETPLAN_ETC="$ROOT/etc/netplan/00-network-manager-all.yaml"
 APT=(env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120)
 KEEP_CONF=/etc/apt/apt.conf.d/90-server-mode-keep
 KEEP=()
@@ -192,7 +194,7 @@ simulate() {
 }
 
 here() {
-    local name
+    local name pattern
     inspect
     if [ "${#APTS[@]}" -eq 0 ] && [ "${#SNAPS[@]}" -eq 0 ] && [ "$TARGET" = multi-user.target ]; then
         log "已是伺服器模式,不用修改"
@@ -201,7 +203,13 @@ here() {
     if [ "${#APTS[@]}" -gt 0 ]; then
         [ "${#HELD[@]}" -eq 0 ] || die "套件被 hold,請先執行 apt-mark unhold ${HELD[*]}"
         simulate
-        printf 'APT::NeverAutoRemove:: "%s";\n' "${KEEP[@]}" > "$KEEP_CONF"
+        if [[ -f "$NETPLAN_LIB" && ! -e "$NETPLAN_ETC" && ! -L "$NETPLAN_ETC" ]]; then
+            install -D -m 600 "$NETPLAN_LIB" "$NETPLAN_ETC"
+        fi
+        for pattern in "${KEEP[@]}"; do
+            [[ "$pattern" == '^linux-'* ]] && continue
+            printf 'APT::NeverAutoRemove:: "%s";\n' "$pattern"
+        done > "$KEEP_CONF"
         "${APT[@]}" "${KEEP_OPTS[@]}" purge -y --autoremove "${APTS[@]}" "${BLOCK_ARGS[@]}"
     fi
     for name in "${SNAPS[@]}"; do snap remove "$name"; done
@@ -228,6 +236,9 @@ remove() {
         fi
     done
     "${APT[@]}" install -y "${DEFAULTS[@]}"
+    if cmp -s "$NETPLAN_LIB" "$NETPLAN_ETC"; then
+        rm "$NETPLAN_ETC"
+    fi
     systemctl set-default graphical.target
 }
 
