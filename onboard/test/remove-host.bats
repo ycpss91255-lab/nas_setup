@@ -618,6 +618,13 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     run "${cmd[@]}" --guide-config "$T/guide.conf"
     [ "$status" -eq 2 ]
     [[ $output == *已移除*未涵蓋*Zabbix* ]]
+    mkdir -p "$T/home/.ssh"
+    key="$(ssh-keygen -q -t ed25519 -N '' -f "$T/hk" <<< y >/dev/null; cut -d' ' -f1,2 "$T/hk.pub")"
+    printf 'ip.lab.node-05 %s\n' "$key" > "$T/home/.ssh/known_hosts"
+    cp "$T/home/.ssh/known_hosts" "$T/original"
+    HOME="$T/home" run "${cmd[@]}" --apply --guide-config "$T/guide.conf"
+    [ "$status" -eq 2 ]
+    cmp "$T/home/.ssh/known_hosts" "$T/original"
 }
 
 @test "狀態檔存在但內容不對時停止，不當成已移除" {
@@ -626,7 +633,7 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     echo '192.0.2.9 node-09.lab.test ip.lab.node-09' > "$T/dns"
     guide_conf
     mkdir -p "$XDG_STATE_HOME/remove-host"
-    for content in '' '192.0.2.5 maybe' '192.0.2.5 done extra'; do
+    for content in '' '192.0.2.5 maybe' '192.0.2.5 done extra' $'192.0.2.5 done\n192.0.2.5 pending net publish'; do
         printf '%s\n' "$content" > "$XDG_STATE_HOME/remove-host/node-05"
         chmod 600 "$XDG_STATE_HOME/remove-host/node-05"
         run "${cmd[@]}" --guide-config "$T/guide.conf"
