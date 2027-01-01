@@ -44,6 +44,7 @@ case $1 in
         echo VERSION_ID=26.04 > "$RU_ROOT/etc/os-release"
         echo 0 > "$D/upgrade.rc" ;;
     update) if [[ -f $T/pending ]]; then rm "$T/ng" "$T/pending"; touch "$T/need"; fi ;;
+    sources-ok) [[ ! -e $T/changed ]] || exit 1 ;;
     wait-apt|precheck)
         if [[ -f $T/login-$1 ]]; then echo "沒有其他使用者互動登入" > "$T/ng"; fi
         if [[ $1 == precheck && -e $T/error ]]; then
@@ -530,28 +531,21 @@ at_phase() { [ "$(cat "$A/phase")" = "$1" ]; }
     if calls | grep -E '^ru (update|start)'; then false; fi
 }
 
-@test "中斷後來源已被改過就停下要求放棄，內容相同才重新啟動" {
+@test "中斷後來源已被改過就停下要求放棄，沒改過才重新啟動" {
     prepare_auto
-    L=$R/etc/apt/sources.list.d/ubuntu.sources
+    touch "$T/changed"
     for rc in '' 1; do
         echo upgrade > "$A/phase"
         rm -f "$D/upgrade.rc"
         touch "$A/started" "$D/upgrade.boot-id"
         if [[ $rc ]]; then echo "$rc" > "$D/upgrade.rc"; fi
-        sleep 0.05
-        echo noble > "$L.distUpgrade"
-        echo resolute > "$L"
         drive
         [ "$status" -eq 1 ]
         at_phase upgrade
         grep '套件來源.*放棄' "$A/reason"
     done
     if calls | grep '^ru start'; then false; fi
-    rm "$L"
-    drive
-    at_phase upgrade
-    grep '套件來源.*放棄' "$A/reason"
-    echo noble > "$L"
+    rm "$T/changed"
     drive
     at_phase rebooted2
 }

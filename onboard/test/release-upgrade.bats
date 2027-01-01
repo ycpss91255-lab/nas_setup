@@ -653,84 +653,90 @@ CONF
     if grep -E '沒有待更新套件|請先重開機' "$auto/reason"; then false; fi
 }
 
-@test "abort 還原這次升級改掉的套件來源，不碰舊檔與已升級的系統" {
+sources_setup() {
     L=$R/etc/apt/sources.list.d
-    mkdir -p "$D"
+    Q=$D/apt-sources
     stub systemctl 'if [[ $1 == is-active ]]; then echo inactive; exit 3; fi'
-    echo 24.04 > "$D/version.before"
-    echo 'Suites: jammy' > "$L/old.sources.distUpgrade"
-    echo 'Suites: noble' > "$L/old.sources"
-    sleep 0.05
-    echo current > "$D/upgrade.boot-id"
-    sleep 0.05
-    chmod 600 "$L/old.sources.distUpgrade"
-    echo other > "$R/etc/apt/other.conf.distUpgrade"
-    for f in "$R/etc/apt/sources.list" "$L/ubuntu.sources"; do
-        echo 'Suites: noble' > "$f.distUpgrade"
-        echo 'Suites: resolute' > "$f"
+    mkdir -p "$Q"
+    echo noble > "$R/etc/apt/sources.list"
+    echo noble > "$L/ubuntu.sources"
+    cp -a "$R/etc/apt/sources.list" "$L" "$Q/"
+    echo 24.04 > "$Q/version"
+}
+
+@test "start 前存下套件來源，來源已改就拒絕再啟動" {
+    sources_setup
+    rm -rf "$Q"
+    stub systemctl 'case "$*" in "is-active --quiet"*) exit 3 ;; esac'
+    invoke backup
+    [ "$status" -eq 0 ]
+    invoke start
+    [ "$status" -eq 0 ]
+    [ "$(cat "$Q/version")" = 24.04 ]
+    diff -r "$L" "$Q/sources.list.d"
+    diff "$R/etc/apt/sources.list" "$Q/sources.list"
+    invoke sources-ok
+    [ "$status" -eq 0 ]
+    touch "$L/ubuntu.sources.distUpgrade"
+    invoke sources-ok
+    [ "$status" -eq 0 ]
+    echo resolute > "$L/ubuntu.sources"
+    invoke sources-ok
+    [ "$status" -eq 1 ]
+    invoke start
+    [ "$status" -eq 1 ]
+    [[ $output == *放棄* ]]
+    grep noble "$Q/sources.list.d/ubuntu.sources"
+}
+
+@test "abort 整組還原套件來源，換下的檔另存" {
+    sources_setup
+    : > "$L/ubuntu.sources.distUpgrade"
+    echo resolute > "$L/ubuntu.sources"
+    echo resolute > "$L/new.sources"
+    rm "$R/etc/apt/sources.list"
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ "$(cat "$R/etc/apt/sources.list" "$L/ubuntu.sources")" = $'noble\nnoble' ]
+    [ ! -e "$L/new.sources" ]
+    grep resolute "$D"/apt-sources.aborted.*/sources.list.d/new.sources
+    [ ! -e "$Q" ]
+    calls | grep '^lslocks '
+    [ "$(calls | grep -c '^apt-get update')" -eq 1 ]
+}
+
+@test "abort 更新清單失敗保留快照，可以重跑" {
+    sources_setup
+    mkdir -p "${cfg%/*}"
+    touch "$cfg"
+    echo resolute > "$L/ubuntu.sources"
+    stub apt-get 'exit 100'
+    for _ in 1 2; do
+        invoke abort
+        [ "$status" -eq 1 ]
+        [[ $output == *"apt-get update"* ]]
+        grep noble "$L/ubuntu.sources"
+        [ -e "$Q/version" ]
+        [ -e "$cfg" ]
     done
+    stub apt-get
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ ! -e "$Q" ]
+    [ ! -e "$cfg" ]
+}
+
+@test "已升級或快照不完整時不動套件來源" {
+    sources_setup
+    echo resolute > "$L/ubuntu.sources"
     echo 'VERSION_ID=26.04' > "$R/etc/os-release"
     invoke abort
     [ "$status" -eq 0 ]
     grep resolute "$L/ubuntu.sources"
     echo 'VERSION_ID=24.04' > "$R/etc/os-release"
+    rm "$Q/version"
     invoke abort
     [ "$status" -eq 0 ]
-    for f in "$R/etc/apt/sources.list" "$L/ubuntu.sources" "$L/old.sources"; do
-        [ "$(cat "$f")" = 'Suites: noble' ]
-    done
-    [ ! -e "$L/ubuntu.sources.distUpgrade" ]
-    [ -e "$L/old.sources.distUpgrade" ]
-    [ ! -e "$R/etc/apt/other.conf" ]
-    [ "$(calls | grep -c '^apt-get update')" -eq 1 ]
-    invoke abort
-    [ "$status" -eq 0 ]
-    [ "$(calls | grep -c '^apt-get update')" -eq 1 ]
-}
-
-@test "abort 還原來源後更新清單失敗要回報" {
-    mkdir -p "$D"
-    stub systemctl 'if [[ $1 == is-active ]]; then echo inactive; exit 3; fi'
-    stub apt-get 'exit 100'
-    echo 24.04 > "$D/version.before"
-    echo current > "$D/upgrade.boot-id"
-    mkdir -p "${cfg%/*}"
-    touch "$cfg"
-    sleep 0.05
-    echo 'Suites: noble' > "$R/etc/apt/sources.list.distUpgrade"
-    invoke abort
-    [ "$status" -eq 1 ]
-    [[ $output == *"apt-get update"* ]]
-    grep noble "$R/etc/apt/sources.list"
-    [ -e "$cfg" ]
-    invoke abort
-    [ "$status" -eq 1 ]
-    stub apt-get
-    invoke abort
-    [ "$status" -eq 0 ]
-    [ ! -e "$R/etc/apt/sources.list.distUpgrade" ]
-    [ ! -e "$cfg" ]
-    [ "$(calls | grep -c '^lslocks ')" -eq 3 ]
-}
-
-@test "abort 還原被轉成新格式的來源，停用升級中新增的檔" {
-    L=$R/etc/apt/sources.list.d
-    mkdir -p "$D"
-    stub systemctl 'if [[ $1 == is-active ]]; then echo inactive; exit 3; fi'
-    echo 24.04 > "$D/version.before"
-    touch -d '1 minute ago' "$L/docker.sources" "$L/keep.list"
-    echo current > "$D/upgrade.boot-id"
-    sleep 0.05
-    echo noble > "$R/etc/apt/sources.list.distUpgrade"
-    echo noble > "$L/third.list.distUpgrade"
-    echo resolute > "$L/ubuntu.sources"
-    invoke abort
-    [ "$status" -eq 0 ]
-    grep noble "$R/etc/apt/sources.list"
-    grep noble "$L/third.list"
-    [ ! -e "$L/ubuntu.sources" ]
-    [ -e "$L/ubuntu.sources.onboard-disabled" ]
-    [ -e "$L/docker.sources" ]
-    [ -e "$L/keep.list" ]
-    [[ $output == *ubuntu.sources* ]]
+    grep resolute "$L/ubuntu.sources"
+    if calls | grep '^apt-get update'; then false; fi
 }
