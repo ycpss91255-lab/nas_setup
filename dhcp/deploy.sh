@@ -346,11 +346,33 @@ wait_verify() {
     return 1
 }
 
-combo() {
-    printf '%s\n' "$2" | awk -F= -v op="$1" -v iface="$DHCP_IF" '
+reservation_delta() {
+    printf '%s\n---\n%s\n' "$1" "$2" | awk '
+    /^---$/ {new=1; next}
     /^host=/ {
+        sub(/^host=/,"")
+        if(new) {target[$0]=1; after[++m]=$0}
+        else {source[$0]=1; before[++n]=$0}
+    }
+    END {
+        for(i=1;i<=n;i++) if(!(before[i] in target)) {
+            print "DELETE=" before[i]
+            split(before[i],h," "); mac[h[2]]=ip[h[3]]=1
+        }
+        for(i=1;i<=m;i++) if(!(after[i] in source)) {
+            split(after[i],h," ")
+            if(h[2] in mac || h[3] in ip) conflict=1
+            print "POST=" after[i]
+        }
+        if(conflict) print "split"
+    }'
+}
+
+combo() {
+    printf '%s\n%s\n' "$2" "${3:-}" | awk -F= -v op="$1" -v iface="$DHCP_IF" '
+    /^(POST|DELETE)=/ {
         split($2,h," ")
-        rows=rows (rows?",":"") "{\"device_name\":\"" h[1] "\",\"reserved_mac\":\"" h[2] "\",\"reserved_ip\":\"" h[3] "\"}"
+        rows=rows (rows?",":"") "{\"action\":\"" $1 "\",\"dhcp_interface\":\"" iface "\",\"device_name\":\"" h[1] "\",\"reserved_mac\":\"" h[2] "\",\"reserved_ip\":\"" h[3] "\"}"
         next
     }
     NF {a[$1]=$2}
@@ -362,7 +384,7 @@ combo() {
             op=(op=="enable"?"POST":"DELETE")
         }
         d=sprintf("{\"action\":\"%s\",\"dhcp_interface\":\"%s\"",op,iface)
-        if(op!="DELETE") {
+        if(op!="DELETE" && op!="reservations") {
             dns=a["DNS_primary"] (a["DNS_secondary"]!=""?"," a["DNS_secondary"]:"")
             d=d ",\"dhcp_leaseTime\":" a["max_lease_time"] ",\"dhcp_DNS\":\"" dns "\""
             split("ipRange_s ipRange_e mask gateway DNSsuffix WINSserver TFTPserver bootFile",api," ")
@@ -371,6 +393,7 @@ combo() {
         }
         d=d "}"
         if(switching) {e=d; d="{}"}
+        if(op=="reservations") d="{}"
         printf "{\"interface_setting\":{},\"vswitch_dhcpd\":{},\"dhcpd\":%s,\"enable_dhcpd\":%s,\"reserved_ip\":[%s],\"clear_client\":{}}",d,e,rows
     }'
 }
@@ -438,14 +461,55 @@ apply_combo() {
         }'
 }
 
+read_current() {
+    local data
+    data=$(read_nm) || return 1
+    printf '%s' "${data%.}" | section | normalize
+}
+
+delete_before_post() {
+    local deletes current remaining
+    deletes=$(awk '/^DELETE=/' <<< "$1") || return 1
+    apply_combo "$(combo reservations "" "$deletes")" || return 1
+    current=$(read_current) && [ -n "$current" ] || return 1
+    remaining=$(reservation_delta "$current" "$2") || return 1
+    [ "$remaining" = "$3" ]
+}
+
+update_settings() {
+    local from=$1 to=$2 op=$3 delta posts
+    delta=$(reservation_delta "$from" "$to") || return 1
+    if [ "$op" = reservations ] && [ -z "$delta" ]; then return 0; fi
+    if [[ "$delta" = *$'\nsplit' ]]; then
+        posts=$(awk '/^POST=/' <<< "$delta") || return 1
+        if delete_before_post "$delta" "$to" "$posts"; then
+            delta=$posts
+        elif [ "$op" = restore ]; then
+            delta=""
+        else
+            return 1
+        fi
+    fi
+    if [ "$op" = restore ]; then op=PUT; fi
+    apply_combo "$(combo "$op" "$to" "$delta")"
+}
+
 restore() {
+    local current
     case "$operation" in
-        disable) apply_combo "$(combo enable "$old")" || return 1 ;;
-        enable) apply_combo "$(combo disable "")" || return 1 ;;
-        POST) apply_combo "$(combo DELETE "")" || return 1 ;;
+        disable) apply_combo "$(combo enable "$old")" || true ;;
+        enable) apply_combo "$(combo disable "")" || true ;;
+        POST) apply_combo "$(combo DELETE "")" || true ;;
         PUT)
-            apply_combo "$(combo PUT "$old")" || return 1
-            if [ "$status" = disable ]; then apply_combo "$(combo disable "")" || return 1; fi ;;
+            if current=$(read_current) && [ -n "$current" ]; then
+                update_settings "$current" "$old" restore || true
+            else
+                apply_combo "$(combo PUT "$old")" || true
+            fi
+            if current=$(read_current) && [ -n "$current" ]; then
+                update_settings "$current" "$old" reservations || true
+            fi
+            if [ "$status" = disable ]; then apply_combo "$(combo disable "")" || true; fi ;;
     esac
     wait_verify "$old"
 }
@@ -497,7 +561,7 @@ else
     diff=$(differences "$old" "$want")
     if [ -n "$diff" ]; then
         echo "$diff"
-        echo "更新 $DHCP_IF 的設定與整批保留清單需要 --replace"
+        echo "更新 $DHCP_IF 的設定與逐筆增刪保留資料需要 --replace"
         if [ "$replace" != yes ]; then
             [ "$mode" = plan ] && exit 0
             fail "已保留 NAS 原設定"
@@ -519,10 +583,6 @@ if [ "$yes" != yes ]; then
     read -r -p "確認套用至 $DHCP_IF？[y/N] " answer
     [[ "$answer" = [yY] ]] || fail "取消"
 fi
-case "$operation" in
-    disable) payload=$(combo disable "") ;;
-    *) payload=$(combo "$operation" "$want") ;;
-esac
 login
 latest=$(read_nm) || fail "無法重新確認 NAS 設定"
 [ "$latest" = "$raw" ] || fail "預檢後 NAS 設定已變更，請重新執行"
@@ -532,13 +592,10 @@ backup=$(mktemp "$dir/$DHCP_IF.XXXXXXXX") || fail "無法建立備份"
 printf '%s' "${raw%.}" > "$backup" || fail "無法備份"
 echo "原設定已備份至 $backup"
 pending=yes
-apply_combo "$payload" || fail "NAS 回報失敗或回應不明"
-if [ "$operation" = PUT ] && [ "$status" = disable ]; then
-    updated=$(read_nm) || fail "無法讀回停用狀態"
-    updated=$(printf '%s' "${updated%.}" | section | normalize) || fail "無法辨識更新後設定"
-    if [ "$(field dhcp_status "$updated")" = disable ]; then
-        apply_combo "$(combo enable "$want")" || fail "啟用失敗"
-    fi
-fi
+case "$operation" in
+    PUT|POST) update_settings "$old" "$want" "$operation" ;;
+    disable) apply_combo "$(combo disable "")" ;;
+    enable) apply_combo "$(combo enable "$want")" ;;
+esac || fail "NAS 回報失敗或回應不明"
 wait_verify "$want" || exit 1
 pending=no

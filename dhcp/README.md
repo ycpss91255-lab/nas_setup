@@ -80,7 +80,9 @@ node-02 02:00:00:00:00:02 192.0.2.11
    bash dhcp/deploy.sh check --nas nas.example.com --conf deploy.conf
    ```
 
-   已啟用且設定相同時只驗證。設定不同時會列出差異，核對後在 `here` 加 `--replace` 才更新。**保留清單會整批取代**，請先確認私有清單完整。停用中的相同設定會重新啟用。
+   已啟用且設定相同時只驗證。設定不同時會列出差異，核對後在 `here` 加 `--replace` 才更新。停用中的相同設定會重新啟用。
+
+   **保留清單會逐筆比對增刪**。相同的資料不重送，NAS 上有但清單中沒有的資料會刪除。若 `RESERVED_FILE` 是空檔，加 `--replace` 會逐筆刪除該介面的所有保留。沿用同一 MAC 或 IP 改綁時，腳本先送出全部刪除項目，成功並讀回確認後，才送出 DHCP 設定與新增項目。
 4. 需要退回路由器時，先停用 NAS 的 DHCP，確認成功後再啟用原服務。重跑 `remove` 會保留停用狀態、介面設定和清單檔。
 
    ```bash
@@ -89,11 +91,11 @@ node-02 02:00:00:00:00:02 192.0.2.11
 
 在 NAS 直接跑時省略 `--nas`。寫入時提示輸入 NAS 網頁管理員帳密，要求兩步驟驗證就停止。非互動使用 `--user owner --password-file ./nas.pw -y`，密碼檔須為單行、權限 `600`。`-y` 只略過確認。結束碼 `0` 表示成功，`1` 表示失敗或檢查未過，`2` 表示參數或設定錯誤。
 
-寫入前會在執行腳本的主機將原始 `nm_dhcpd.conf` 備份至 `~/.local/state/nas-dhcp/`，權限 `600`。寫入失敗或讀回不符時，腳本透過 API 還原原設定與啟用狀態，首次建立失敗則撤銷該次建立。若還原無法確認，請依印出的備份路徑在網頁核對，避免兩台同時發放位址。
+寫入前會在執行腳本的主機將原始 `nm_dhcpd.conf` 備份至 `~/.local/state/nas-dhcp/`，權限 `600`。寫入失敗或讀回不符時，腳本依當下讀回的保留清單與原清單計算反向差異，透過 API 還原原設定與啟用狀態，首次建立失敗則撤銷該次建立。`PUT` 會啟用介面，若原本停用，即使還原的 `PUT` 回報失敗，仍會送出停用請求。最後以讀回結果判定。若還原無法確認，請依印出的備份路徑在網頁核對，避免兩台同時發放位址。
 
 | 操作 | 支援範圍與依據 |
 |---|---|
-| 腳本建立、修改與停用 | 2027-01-01 唯讀查閱 netmgr 的 `api.conf` 確認欄位和動作。經 NAS 本機的 `authLogin.cgi` 登入，使用 `POST /netmgr/api.fcgi/api/dhcpd/combo`，依 `issue_no` 查詢 `asd`。`dhcpd.action=PUT` 沿用 [閘道切換工具](../gateway/cutover.py) 的寫法。從零建立 `dhcpd.action=POST` 與整批 `reserved_ip` 、以 `enable_dhcpd.action=POST/DELETE` 啟用和停用，都**未在實機驗證**。 |
+| 腳本建立、修改與停用 | 2027-01-01 唯讀查閱 netmgr 的 `api.conf` 確認欄位和動作。經 NAS 本機的 `authLogin.cgi` 登入，使用 `POST /netmgr/api.fcgi/api/dhcpd/combo`，依 `issue_no` 查詢 `asd`。`dhcpd.action=PUT` 沿用 [閘道切換工具](../gateway/cutover.py) 的寫法。逐筆 DELETE/POST 沿用 add-host 的格式；同一 MAC 改 IP 未在實機驗證。從零建立 `dhcpd.action=POST`、以 `enable_dhcpd.action=POST/DELETE` 啟用和停用，都**未在實機驗證**。 |
 | 腳本唯讀檢查 | 比對 `/etc/config/nm.conf` 與介面位址、`/etc/config/nm_dhcpd.conf` 和 `/etc/dhcp/dhcpd_<介面>.conf` 的範圍、遮罩、閘道、DNS、網域、租期及保留資料。保留格式見 [NAS DHCP helper](../network/nas-dhcp-helper-root.sh)。由 `/var/lib/dhcpd/<介面>.pid` 核實程序使用的設定檔。2027-01-01 對運作中的 NAS 唯讀執行 `check` 和 `plan`，全部通過。 |
 | 需在網頁操作 | 手動設定 NAS 固定 IP、虛擬交換器、WINS、TFTP 和開機檔，或使用需要兩步驟驗證的帳號。腳本僅管理範例檔列出的 DHCP 欄位，更新時沿用原有 WINS、TFTP 和開機檔。原路由器的 DHCP 需在路由器端切換。 |
 
