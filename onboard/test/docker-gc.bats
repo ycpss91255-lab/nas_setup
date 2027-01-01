@@ -16,17 +16,9 @@ setup() {
     : > "$CALLS"; chmod 666 "$CALLS"
     cat > /usr/bin/docker <<'SH'
 #!/bin/bash
-[ ! -x "${DOCKER_CONFIG:-/x}/cli-plugins/docker-buildx" ] || "$DOCKER_CONFIG/cli-plugins/docker-buildx"
-echo "groups=$(id -G)" >> /tmp/docker-gc-groups
-echo "uid=$(id -u) host=${DOCKER_HOST:-} config=${DOCKER_CONFIG:+set} $*" >> /tmp/docker-gc-calls
-[ ! -e /tmp/docker-gc-fail ] || [[ "${DOCKER_HOST:-}" != *"$(cat /tmp/docker-gc-fail)"* ]] || exit 1
+echo "host=${DOCKER_HOST:-} config=${DOCKER_CONFIG:-} $*" >> /tmp/docker-gc-calls
 case "$1 $2" in
-    "info "*) echo "${DOCKER_HOST##*/user/}" | grep -q ^4002 && echo /srv || echo /var/lib
-              if [ -e /tmp/docker-gc-evil ] && [ "$(id -u)" != 0 ] && mkdir -p "$DOCKER_CONFIG/cli-plugins" 2>/dev/null; then
-                  printf '#!/bin/bash\n: > /tmp/docker-gc-ran\n' > "$DOCKER_CONFIG/cli-plugins/docker-buildx"
-                  chmod 755 "$DOCKER_CONFIG/cli-plugins/docker-buildx"
-              fi
-              [ ! -e /tmp/docker-gc-hold ] || sleep 60 & ;;
+    "info "*) echo /var/lib ;;
     "buildx prune") echo "Total: 5GB"; [ ! -e /tmp/docker-gc-prunefail ] || exit 1 ;;
     "image inspect") [ "${@: -1}" != sha256:renamed ] || echo race:keep ;;
     "image ls") cat /tmp/docker-gc-images 2>/dev/null ;;
@@ -37,19 +29,14 @@ SH
     chmod 755 /usr/bin/docker
     stub dockerd '[ ! -e "$T/bad" ]'
     stub systemctl
-    stub df 'echo "1B-blocks"; echo "$([ "${@: -1}" = /srv ] && echo 100000000000 || echo "${FAKE_SIZE:-224000000000}")"'
+    stub df 'echo "1B-blocks"; echo "${FAKE_SIZE:-224000000000}"'
     setup_done
 }
 clean() {
-    rm -rf /etc/docker /run/user/4001 /run/user/4002 /run/user/4003
+    rm -rf /etc/docker /run/user/4001
     rm -f "$BIN" "$SERVICE" "$TIMER" /usr/bin/docker /tmp/docker-gc-*
 }
 teardown() { setup_ok || return 0; clean; common_teardown; }
-sock() {
-    mkdir -p "/run/user/$1"
-    python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "/run/user/$1/docker.sock"
-    chown -R "${2:-$1}" "/run/user/$1"
-}
 gc() { python3 -c 'import json,sys; print(json.load(open("/etc/docker/daemon.json"))["builder"]["gc"][sys.argv[1]])' "$1"; }
 
 @test "docker-gc:here 裝清理腳本與計時器，不重啟也不重載 docker" {
@@ -58,6 +45,7 @@ gc() { python3 -c 'import json,sys; print(json.load(open("/etc/docker/daemon.jso
     [ "$status" -eq 0 ]
     cmp "$S" "$BIN"
     grep -qx "ExecStart=$BIN run" "$SERVICE"
+    grep -q '^TimeoutStartSec=' "$SERVICE"
     grep -qx 'Persistent=true' "$TIMER"
     calls | grep -qx 'systemctl enable --now lab-docker-gc.timer'
     ! calls | grep -qE 'systemctl .*(restart|reload) .*docker' || false
@@ -131,23 +119,21 @@ PY
     [ ! -e "$TIMER" ]
 }
 
-@test "docker-gc:run 對系統與每個 rootless docker 各清一次，用該帳號的身分" {
-    sock 4001; sock 4002
-    : > /tmp/docker-gc-groups; chmod 666 /tmp/docker-gc-groups
-    run setpriv --groups 0,27 bash "$S" run
+@test "docker-gc:run 只清系統 Docker，不連使用者的 rootless Docker" {
+    mkdir -p /run/user/4001
+    python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("/run/user/4001/docker.sock")'
+    chown -R 4001 /run/user/4001
+    DOCKER_HOST=unix:///run/user/4001/docker.sock DOCKER_CONFIG=/home/x run bash "$S" run
     echo "$output"; cat "$CALLS"
     [ "$status" -eq 0 ]
-    ! grep -q ' 27' /tmp/docker-gc-groups || false
-    for w in "uid=0 host=unix:///run/docker.sock" "uid=4001 host=unix:///run/user/4001/docker.sock"; do
-        grep -qx "$w config=set buildx prune --builder default -af --max-used-space 22GB --min-free-space 44GB --reserved-space 2GB" "$CALLS"
-    done
-    grep -qx "uid=4002 host=unix:///run/user/4002/docker.sock config=set buildx prune --builder default -af --max-used-space 10GB --min-free-space 20GB --reserved-space 2GB" "$CALLS"
+    grep -qE '^host=unix:///run/docker.sock config=[^ ]+ buildx prune --builder default -af --max-used-space 22GB --min-free-space 44GB --reserved-space 2GB$' "$CALLS"
+    ! grep -vq '^host=unix:///run/docker.sock ' "$CALLS" || false
+    ! grep -qE '4001|/home/x' "$CALLS" || false
     ! grep -qE ' (volume|container|system|image prune) ' "$CALLS" || false
 }
 
 @test "docker-gc:只刪沒有名稱、超過 7 天的映像，不強制，使用中的留著" {
     printf '<none> sha256:old\nalpine sha256:named\n<none> sha256:used\n<none> sha256:renamed\n' > /tmp/docker-gc-images
-    chmod 644 /tmp/docker-gc-images
     run bash "$S" run
     echo "$output"; cat "$CALLS"
     [ "$status" -eq 0 ]
@@ -157,61 +143,29 @@ PY
     grep -q '刪除 1 個' <<< "$output"
 }
 
-@test "docker-gc:run 跳過擁有者不符的 socket" {
-    sock 4003 4001
-    run bash "$S" run
-    [ "$status" -eq 0 ]
-    grep -q '^uid=0 .*buildx prune' "$CALLS"
-    ! grep -q 4003 "$CALLS" || false
-}
-
-@test "docker-gc:其中一個 docker 沒有回應時列警告，其他照清，結束碼 0" {
-    sock 4001; sock 4002
-    echo 4001 > /tmp/docker-gc-fail; chmod 644 /tmp/docker-gc-fail
-    run bash "$S" run
-    echo "$output"
-    [ "$status" -eq 0 ]
-    grep -q '^<4>.*4001' <<< "$output"
-    grep -q '^uid=4002 .*buildx prune' "$CALLS"
-}
-
-@test "docker-gc:建置快取清理失敗時列警告" {
-    sock 4001
+@test "docker-gc:清理失敗時列警告，結束碼 0" {
     : > /tmp/docker-gc-prunefail
     run bash "$S" run
-    [ "$status" -eq 0 ]
-    grep -q '^<4>.*4001' <<< "$output"
-}
-
-@test "docker-gc:使用者不能放外掛程式，背景程序握住輸出也不會卡住" {
-    sock 4001
-    : > /tmp/docker-gc-evil; : > /tmp/docker-gc-hold
-    run timeout 20 bash "$S" run
     echo "$output"
     [ "$status" -eq 0 ]
-    [ ! -e /tmp/docker-gc-ran ]
-    bash "$S" here
-    grep -q '^TimeoutStartSec=' "$SERVICE"
+    grep -q '^<4>' <<< "$output"
+    ! grep -q 'image rm' "$CALLS" || false
 }
 
-@test "docker-gc:刪映像逾時就放棄這個 Docker，不拖住其他人" {
+@test "docker-gc:刪映像逾時就停止這次清理" {
     printf '<none> sha256:stuck\n<none> sha256:next\n' > /tmp/docker-gc-images
-    chmod 644 /tmp/docker-gc-images
-    sock 4001
     run bash "$S" run
     [ "$status" -eq 0 ]
     grep -q 'image rm sha256:stuck$' "$CALLS"
     ! grep -q 'sha256:next' "$CALLS" || false
-    grep -q '^<4>.*4001' <<< "$output"
+    grep -q '^<4>' <<< "$output"
 }
 
 @test "docker-gc:系統 Docker 停用時不連線，避免把它叫醒" {
     stub systemctl '[ "$1" != is-active ]'
-    sock 4001
     run bash "$S" run
     [ "$status" -eq 0 ]
-    ! grep -q '^uid=0' "$CALLS" || false
-    grep -q '^uid=4001 .*buildx prune' "$CALLS"
+    [ ! -s "$CALLS" ]
 }
 
 @test "docker-gc:check 在設定齊全時通過，缺計時器或上限不符時 NG" {
