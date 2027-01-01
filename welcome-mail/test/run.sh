@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 IMAGE=nas-setup-welcome-mail-test
 docker build -t "$IMAGE" - <<'DOCKERFILE'
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends bats python3 python3-ldap python3-pyasn1 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends acl bats python3 python3-ldap python3-pyasn1 && rm -rf /var/lib/apt/lists/*
 RUN python3 -c 'import ldap.syncrepl'
 WORKDIR /module
 DOCKERFILE
