@@ -24,6 +24,8 @@ usage() {
 
 選項:
   --class CLASS            機器類別(onboard.conf 的 CLASS_<類別>_*),一次執行的主機都用同一個類別
+                           auto 依 NVIDIA 顯示卡選 AUTO_CLASS_NVIDIA 或 AUTO_CLASS_OTHER，限一台，
+                           要給 --login，確認開始前會登入偵測，不能搭配 --dry-run
   --login USER             第一次登入用的帳號(安裝系統時建立的);已能用金鑰登入時不用給。
                            設定 SESSION_USER 時，從 sessionkey 或更早開始才用安裝帳號登入。
                            上線最後(cleanup)確認管理帳號能用 key 登入、LDAP 帳號查得到,才刪掉這個帳號和家目錄;
@@ -43,7 +45,8 @@ usage() {
   --nas-user USER          nfs 和 zabbix 用這個 NAS 帳號,不再問「NAS 帳號」
   --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就開始前輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
-                           設定 SESSION_USER 時只有執行 admin 才需要。
+                           設定 SESSION_USER 時只有執行 admin 才需要。此檔優先於 ADMIN_PW_NAS。
+                           使用安裝帳號密碼檔做 admin 時，可由 NAS_SSH 在 NAS 上計算 ADMIN_PW_NAS 的雜湊。
   --session-pw-file FILE   個人管理帳號的 sudo 密碼檔(600,不能放在 repo 裡)，沒給就開始前輸入一次。
                            整個流程不用人在旁邊輸入時,依步驟給需要的密碼檔（含 --session-pw-file）、--nas-user、每台的 --hostkey-fp、--reboot 和 --yes
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
@@ -124,6 +127,11 @@ for ((i=0; i<${#pos[@]}; i+=2)); do
     for x in "${NAMES[@]}"; do [ "$x" != "$n" ] || die "名稱重複:$n"; done
     NAMES+=("$n"); MACS+=("$m")
 done
+if [ "$CLASS" = auto ]; then
+    [ "$DRY" = 0 ] || die "--dry-run 不登入主機，請直接指定類別"
+    [ "${#NAMES[@]}" = 1 ] || die "--class auto 一次只能偵測一台主機"
+    [ -n "$LOGIN" ] || die "--class auto 要給 --login"
+fi
 if [ -n "$HFP_ONE" ]; then
     [ ${#NAMES[@]} -eq 1 ] || die "一次多台時 --hostkey-fp 要寫成 名稱=SHA256:..."
     HFP["${NAMES[0]}"]="$HFP_ONE"
@@ -160,6 +168,159 @@ for k in NAS_SSH DHCP_IF HOSTS_PREFIX DNS_SERVER DOMAIN; do [ -n "${A[$k]:-}" ] 
 [[ "${A[DHCP_IF]}" =~ ^[A-Za-z0-9._-]+$ ]] || die "add-host 設定檔的 DHCP_IF 不正確"
 LEASES="${A[LEASES]:-/var/state/dhcp/dhcpd_${A[DHCP_IF]}.leases}"
 [[ "$LEASES" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "add-host 設定檔的 LEASES 不正確"
+
+rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
+reserved_ip() {
+    local ip
+    ip="$(dig +short +time=2 +tries=2 "@${A[DNS_SERVER]}" "$1.${A[DOMAIN]}" A 2>/dev/null | sort -u || true)"
+    [[ ! "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || echo "$ip"
+}
+at_ip() {
+    local ip="$1" mac="$2" ok=0 seen st
+    [ -n "$ip" ] && [ -n "$mac" ] || return 1
+    ping -c1 -W1 "$ip" >/dev/null 2>&1 && ok=1
+    read -r seen st < <(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print tolower($(i+1)), $NF; exit}}') || true
+    [ "${seen:-}" = "$mac" ] || return 1
+    [ "$ok" = 1 ] || [ "${st:-}" = REACHABLE ]
+}
+lease_ip() {
+    rssh "cat $LEASES" 2>/dev/null | awk -v m="$1" '
+        $1=="lease"{ip=$2; st=""; hw=""}
+        $1=="binding" && $2=="state"{st=$3; sub(/;$/,"",st)}
+        $1=="hardware" && $2=="ethernet"{hw=tolower($3); sub(/;$/,"",hw)}
+        $1=="}" && ip!=""{n++; S[ip]=st; H[ip]=hw; O[ip]=n; ip=""}
+        END{best=""; bo=0; for(k in S) if(H[k]==m && S[k]=="active" && O[k]>bo){best=k; bo=O[k]} if(best!="") print best}' || true
+}
+key_alias() {
+    local a
+    a="$(ssh -G "$1" 2>/dev/null | awk '$1=="hostkeyalias"{print $2; exit}' || true)"
+    printf '%s' "${a:-${A[HOSTS_PREFIX]}.$1}"
+}
+
+PW_DIR=""
+trap '[ -z "$PW_DIR" ] || rm -rf -- "$PW_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+ask_password() {
+    local file="$1" prompt="$2" confirm="${3:-0}" pw again dir d
+    if [ -z "$PW_DIR" ]; then
+        dir="${XDG_RUNTIME_DIR:-/tmp}"
+        [ -d "$dir" ] && [ -w "$dir" ] || dir=/tmp
+        PW_DIR="$(mktemp -d "$dir/new-host.XXXXXX")" || die "無法建立密碼暫存目錄"
+        chmod 700 "$PW_DIR"
+        for d in "$REPO" "$ROOT"; do
+            case "$(readlink -f "$PW_DIR")/" in "$(readlink -f "$d")"/*) die "密碼暫存目錄不能放在 repo 裡，請調整 XDG_RUNTIME_DIR" ;; esac
+        done
+    fi
+    while true; do
+        printf '%s的密碼: ' "$prompt" >&4
+        IFS= read -rs pw <&4 || die "沒有讀到密碼"
+        echo >&4
+        [ -n "$pw" ] || continue
+        [ "$confirm" = 1 ] || break
+        printf '再輸入一次密碼: ' >&4
+        IFS= read -rs again <&4 || die "沒有讀到密碼"
+        echo >&4
+        [ "$pw" != "$again" ] || break
+        echo "兩次密碼不同，請重新輸入" >&4
+    done
+    ( umask 077; printf '%s\n' "$pw" > "$PW_DIR/$file.pw" )
+}
+
+ask_key() {
+    local i="$1" n="${NAMES[$1]}" ip fp ans
+    ip="${CUR[$n]:-$(lease_ip "${MACS[i]}")}"
+    [ -n "$ip" ] || ip="$(reserved_ip "$n")"
+    [ -n "$ip" ] || die "找不到 $n 的 IP，請先讓主機開機並接上網路，還沒有修改任何東西"
+    fp="$(ssh-keyscan -T 10 -t ed25519 "$ip" 2>/dev/null | ssh-keygen -lf - 2>/dev/null | awk 'NR==1{print $2}')" \
+        || die "掃不到 $n ($ip) 的主機金鑰，請先讓主機開機並接上網路，還沒有修改任何東西"
+    [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "讀不到 $n 的指紋，請先讓主機開機並接上網路，還沒有修改任何東西"
+    printf '%s (%s) 主機金鑰指紋 %s\n和主控台上的一樣嗎?[y/N] ' "$n" "$ip" "$fp" >&4
+    read -r ans <&4 && [[ "$ans" =~ ^[Yy]$ ]] || die "已取消，沒有修改"
+    HFP[$n]="$fp"
+}
+
+detect_class() {
+    local n="${NAMES[0]}" mac="${MACS[0]}" ip kh known="" scan h t key fp result k matched=""
+    local -A classes=()
+    for k in AUTO_CLASS_NVIDIA AUTO_CLASS_OTHER; do
+        classes[$k]="$(awk -F= -v k="$k" '$1==k{v=$2} END{print v}' "$CONFIG")"
+        [[ "${classes[$k]}" =~ ^[a-z0-9]+$ && "${classes[$k]}" != auto ]] || die "請設定 $k 為有效的類別"
+        bash "$ROOT/onboard/onboard.sh" info --config "$CONFIG" --class "${classes[$k]}" >/dev/null || die "$k 的類別無效"
+    done
+    [[ "$LOGIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--login 帳號格式不對"
+    if [ -z "$LOGIN_PW" ]; then
+        { exec 4<>/dev/tty; } 2>/dev/null || die "--class auto 需要 --login-pw-file"
+        ask_password login "登入帳號 $LOGIN"
+        LOGIN_PW="$PW_DIR/login.pw"
+        exec 4>&-
+    fi
+    ip="${CUR[$n]:-$(lease_ip "$mac")}"
+    [ -n "$ip" ] || ip="$(reserved_ip "$n")"
+    [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "找不到 $n 的 IP，請用 --current-ip 指定"
+    at_ip "$ip" "$mac" || die "$ip 上看不到 $n 的 MAC $mac，沒有登入"
+    kh="$(ssh -G "$n" 2>/dev/null | awk '$1=="userknownhostsfile"{print $2; exit}' || true)"
+    [[ "$kh" != \~/* ]] || kh="$HOME/${kh#\~/}"
+    if [ -f "$kh" ]; then
+        known="$(ssh-keygen -F "$(key_alias "$n")" -f "$kh" 2>/dev/null | grep -v '^#' || true)"
+    fi
+    if [ -z "${HFP[$n]:-}" ] && [ -z "$known" ]; then
+        { exec 4<>/dev/tty; } 2>/dev/null || die "--class auto 需要 --hostkey-fp $n"
+        ask_key 0
+        exec 4>&-
+    fi
+    scan="$(ssh-keyscan -T 10 "$ip" 2>/dev/null)" || die "掃不到 $n 的主機金鑰"
+    while read -r h t key; do
+        [ -n "$key" ] && [[ "$h" != \#* ]] || continue
+        fp="$(ssh-keygen -lf - <<< "$t $key" 2>/dev/null | awk '{print $2}')" || continue
+        [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || continue
+        [ -z "${HFP[$n]:-}" ] || [ "${HFP[$n]}" = "$fp" ] || continue
+        if [ -n "$known" ]; then
+            awk -v t="$t" -v k="$key" '$2==t && $3==k{ok=1} END{exit !ok}' <<< "$known" || continue
+        fi
+        matched="$key"
+        HFP[$n]="$fp"
+        break
+    done <<< "$scan"
+    [ -n "$matched" ] || die "$n 的主機金鑰指紋不符，沒有登入"
+    result="$(probe_display "$ip" "$t" "$matched")" || die "無法登入 $n 或讀取 PCI 裝置"
+    case "$result" in
+        nvidia) CLASS="${classes[AUTO_CLASS_NVIDIA]}"; log "偵測到 NVIDIA 顯示卡，類別用 $CLASS" ;;
+        other) CLASS="${classes[AUTO_CLASS_OTHER]}"; log "沒有偵測到 NVIDIA 顯示卡，類別用 $CLASS" ;;
+        *) die "$n 的 PCI 偵測輸出格式不對" ;;
+    esac
+}
+
+probe_display() (
+    local dir
+    dir="$(mktemp -d)" || exit 1
+    trap 'rm -rf -- "$dir"' EXIT
+    printf '%s %s %s\n' "$@" > "$dir/known_hosts" || exit 1
+    printf '%s\n' '#!/bin/sh' 'exec head -n1 "$ONBOARD_SSH_PW"' > "$dir/askpass" || exit 1
+    chmod 700 "$dir/askpass" || exit 1
+    SSH_ASKPASS="$dir/askpass" SSH_ASKPASS_REQUIRE=force ONBOARD_SSH_PW="$LOGIN_PW" \
+        ssh -F /dev/null -o NumberOfPasswordPrompts=1 -o PreferredAuthentications=password -o PasswordAuthentication=yes \
+        -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+        -o ConnectTimeout=10 "$LOGIN@$1" '
+            set -e
+            [ -r /sys/bus/pci/devices ] && [ -x /sys/bus/pci/devices ] || exit 1
+            for d in /sys/bus/pci/devices/*; do
+                [ -d "$d" ] || continue
+                read -r vendor < "$d/vendor"
+                read -r class < "$d/class"
+                case "${vendor#0x}${class#0x}" in *[!0-9a-fA-F]*) exit 1 ;; esac
+                case "$vendor:$class" in
+                    0x10de:0x03????) echo nvidia; exit 0 ;;
+                    0x????:0x??????) ;;
+                    *) exit 1 ;;
+                esac
+            done
+            echo other' </dev/null
+)
+
+[ "$CLASS" != auto ] || detect_class
 
 IFS=',' read -ra _sk <<< "$SKIP_ARG"
 for s in "${_sk[@]}"; do
@@ -204,6 +365,7 @@ resume() {
     for ((i=0; i<${#KEEP[@]}; i+=2)); do
         v="${KEEP[i+1]}"
         case "${KEEP[i]}" in
+            --class) [ "$v" != auto ] || v="$CLASS" ;;
             --current-ip|--hostkey-fp) [ "$step" != zabbix ] || continue
                                        [[ "$v" != *=* || "$only" == *" ${v%%=*} "* ]] || continue ;;
         esac
@@ -215,34 +377,6 @@ resume() {
     echo "  bash onboard/new-host.sh $(printf '%q ' "${a[@]}")--from ${step}$([ "$YES" = 0 ] || echo ' --yes')" >&2
 }
 stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1" "${@:4}"; exit "${3:-1}"; }
-
-rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
-reserved_ip() {
-    local ip
-    ip="$(dig +short +time=2 +tries=2 "@${A[DNS_SERVER]}" "$1.${A[DOMAIN]}" A 2>/dev/null | sort -u || true)"
-    [[ ! "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || echo "$ip"
-}
-at_ip() {
-    local ip="$1" mac="$2" ok=0 seen st
-    [ -n "$ip" ] && [ -n "$mac" ] || return 1
-    ping -c1 -W1 "$ip" >/dev/null 2>&1 && ok=1
-    read -r seen st < <(ip neigh show "$ip" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="lladdr"){print tolower($(i+1)), $NF; exit}}') || true
-    [ "${seen:-}" = "$mac" ] || return 1
-    [ "$ok" = 1 ] || [ "${st:-}" = REACHABLE ]
-}
-lease_ip() {
-    rssh "cat $LEASES" 2>/dev/null | awk -v m="$1" '
-        $1=="lease"{ip=$2; st=""; hw=""}
-        $1=="binding" && $2=="state"{st=$3; sub(/;$/,"",st)}
-        $1=="hardware" && $2=="ethernet"{hw=tolower($3); sub(/;$/,"",hw)}
-        $1=="}" && ip!=""{n++; S[ip]=st; H[ip]=hw; O[ip]=n; ip=""}
-        END{best=""; bo=0; for(k in S) if(H[k]==m && S[k]=="active" && O[k]>bo){best=k; bo=O[k]} if(best!="") print best}' || true
-}
-key_alias() {
-    local a
-    a="$(ssh -G "$1" 2>/dev/null | awk '$1=="hostkeyalias"{print $2; exit}' || true)"
-    printf '%s' "${a:-${A[HOSTS_PREFIX]}.$1}"
-}
 
 EXPORTS=""
 exported() {
@@ -326,50 +460,10 @@ use_login() {
     [ -n "$LOGIN" ] && [ -n "$s1" ] && [ "$(idx "$s1")" -le "$(idx "$last")" ]
 }
 
-PW_DIR=""
-trap '[ -z "$PW_DIR" ] || rm -rf -- "$PW_DIR"' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-
-ask_password() {
-    local file="$1" prompt="$2" confirm="${3:-0}" pw again dir d
-    if [ -z "$PW_DIR" ]; then
-        dir="${XDG_RUNTIME_DIR:-/tmp}"
-        [ -d "$dir" ] && [ -w "$dir" ] || dir=/tmp
-        PW_DIR="$(mktemp -d "$dir/new-host.XXXXXX")" || die "無法建立密碼暫存目錄"
-        chmod 700 "$PW_DIR"
-        for d in "$REPO" "$ROOT"; do
-            case "$(readlink -f "$PW_DIR")/" in "$(readlink -f "$d")"/*) die "密碼暫存目錄不能放在 repo 裡，請調整 XDG_RUNTIME_DIR" ;; esac
-        done
-    fi
-    while true; do
-        printf '%s的密碼: ' "$prompt" >&4
-        IFS= read -rs pw <&4 || die "沒有讀到密碼"
-        echo >&4
-        [ -n "$pw" ] || continue
-        [ "$confirm" = 1 ] || break
-        printf '再輸入一次密碼: ' >&4
-        IFS= read -rs again <&4 || die "沒有讀到密碼"
-        echo >&4
-        [ "$pw" != "$again" ] || break
-        echo "兩次密碼不同，請重新輸入" >&4
-    done
-    ( umask 077; printf '%s\n' "$pw" > "$PW_DIR/$file.pw" )
-}
-
-ask_key() {
-    local i="$1" n="${NAMES[$1]}" ip fp ans
-    ip="${CUR[$n]:-$(lease_ip "${MACS[i]}")}"
-    [ -n "$ip" ] || ip="$(reserved_ip "$n")"
-    [ -n "$ip" ] || die "找不到 $n 的 IP，請先讓主機開機並接上網路，還沒有修改任何東西"
-    fp="$(ssh-keyscan -T 10 -t ed25519 "$ip" 2>/dev/null | ssh-keygen -lf - 2>/dev/null | awk 'NR==1{print $2}')" \
-        || die "掃不到 $n ($ip) 的主機金鑰，請先讓主機開機並接上網路，還沒有修改任何東西"
-    [[ "$fp" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "讀不到 $n 的指紋，請先讓主機開機並接上網路，還沒有修改任何東西"
-    printf '%s (%s) 主機金鑰指紋 %s\n和主控台上的一樣嗎?[y/N] ' "$n" "$ip" "$fp" >&4
-    read -r ans <&4 && [[ "$ans" =~ ^[Yy]$ ]] || die "已取消，沒有修改"
-    HFP[$n]="$fp"
-}
+ADMIN_PW_NAS=""
+if [ -z "$ADMIN_PW" ] && in_range admin && ! skipped admin && { [ -n "$LOGIN_PW" ] || use_login; }; then
+    ADMIN_PW_NAS="$(field admin-pw-nas)"
+fi
 
 prepare_inputs() {
     local missing=() opt n i kh ans confirm=0
@@ -380,7 +474,7 @@ prepare_inputs() {
     fi
     if [ -n "$s1" ]; then
         if [ -z "$SESSION_USER" ] || { in_range admin && ! skipped admin; }; then
-            [ -n "$ADMIN_PW" ] || missing+=(--admin-pw-file)
+            [ -n "${ADMIN_PW:-$ADMIN_PW_NAS}" ] || missing+=(--admin-pw-file)
         fi
         [ -z "$SESSION_USER" ] || [ -n "$SESSION_PW" ] || missing+=(--session-pw-file)
     fi
@@ -441,6 +535,9 @@ for i in "${!NAMES[@]}"; do echo "  - ${NAMES[i]} ${MACS[i]}"; done
 echo "會依序做:${ALL[*]:$FI}"
 [ -z "$SKIP_ARG" ] || echo "跳過:$SKIP_ARG"
 prepare_inputs
+if [ -n "$ADMIN_PW_NAS" ]; then
+    ssh -o BatchMode=yes "$(field nas-ssh)" "test -r $ADMIN_PW_NAS" </dev/null >/dev/null || die "NAS 讀不到 ADMIN_PW_NAS，沒有修改"
+fi
 REBOOT_MODE="${REBOOT_MODE:-manual}"
 if in_range reboot && ! skipped reboot; then
     if [ "$REBOOT_MODE" = auto ]; then echo "需要重開機時會自動重開一次，過程中連線會中斷再接回"

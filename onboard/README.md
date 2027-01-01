@@ -38,6 +38,10 @@
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC>
 ```
 
+單台主機可把類別填成 `auto`，必須提供 `--login`。請先把 `AUTO_CLASS_NVIDIA` 和 `AUTO_CLASS_OTHER` 設成已有的類別。`--dry-run` 不登入主機，請直接指定類別。
+
+`--class auto` 在「開始嗎」之前依序從 `--current-ip`、NAS 租約、保留 IP 找位址，核對 MAC，掃描金鑰並比對指定、已知或現場確認的指紋。通過後用暫存的 known_hosts 和安裝帳號登入一次，密碼只試一次。偵測只讀 PCI 裝置的 `vendor` 和 `class`，不用 sudo。只有同一裝置的廠商為 `0x10de` 且類別以 `0x03` 開頭才選 NVIDIA 類別。登入、讀取或輸出格式有誤就停止。後續沿用密碼和指紋，續跑指令會填入偵測出的類別。
+
 執行前會依步驟範圍與跳過清單問完缺少的資料，核對清單後在「開始嗎」輸入 `y`。要全程無人操作，加 `--yes`、`--reboot manual` 或 `--reboot auto`，並依需要提供 `--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--session-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒有終端機時會一次列出所有缺少的參數並停止。只缺 `--reboot` 時採用 `manual`。
 
 腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
@@ -116,6 +120,10 @@ Jetson 會沿用執行中的主機 jtop。若服務未執行，流程會在目�
 | 已設 `SESSION_USER` 且有主機設定步驟 | 個人管理帳號的 sudo 密碼，只問一次 |
 | 執行 `ldap` | `SCAN_USER` 的查詢密碼 |
 | 執行有共用資料夾的 `nfs` 或加入 Zabbix | NAS 管理員帳號和密碼，兩步共用。按 Enter 採用 add-host 設定檔的 `NAS_USER`，沒有預設值時必須填寫 |
+
+要從 NAS 設定本機管理帳號的初始密碼，可在 onboard 設定檔填入 `ADMIN_PW_NAS=/private/admin.pw`，並設定能免互動登入 NAS 的 `NAS_SSH`。密碼檔只放一行，限制讀取權限。提供 `--admin-pw-file` 時優先用本機檔。
+
+執行 `admin` 且有安裝帳號密碼檔（含現場輸入產生的暫存檔）時，若使用 NAS 密碼，`new-host.sh` 會在修改前確認檔案可讀，不再詢問管理密碼。`onboard.sh` 在送出前才請 NAS 用 `openssl passwd -6 -stdin` 計算雜湊。明文留在 NAS，雜湊經 SSH 標準輸入交給 `admin-account.sh here --password-hash-stdin`，只在帳號還沒有密碼時用 `chpasswd -e` 設定。雜湊不能供後續 sudo 使用。未設定 `SESSION_USER` 時，後續用管理帳號執行 sudo 仍可能需要輸入密碼。
 
 自行提供的密碼檔放在 repo 外，權限設為 600。當場輸入的密碼只寫入私人暫存目錄（優先使用 `$XDG_RUNTIME_DIR`，目錄 700、檔案 600）。完成、失敗或中斷時都會刪除。續跑指令只保留自行提供的密碼檔路徑，其他密碼續跑時再問。
 
@@ -425,7 +433,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 
 | new-host.sh 參數 | 用途 |
 |---|---|
-| `--class`、`--login` | 必填類別，選填首次登入帳號 |
+| `--class`、`--login` | 必填類別，選填首次登入帳號。選 `auto` 時限一台且必須給 `--login` |
 | `--config`、`--add-host-config` | 分別指定兩份設定檔。後者未給時先查 `ADD_HOST_CONF`，再用預設位置 |
 | `--bind-pw-file`、`--nas-pw-file` | LDAP 查詢、NAS 管理員密碼檔 |
 | `--from <步驟>` | 從指定步驟開始，也可指定 `add-host`、`nfs` 或 `zabbix` |
@@ -460,7 +468,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--session-pubkey FILE` | 直接執行 `here` 的 `sessionkey` 時指定個人公鑰。遠端模式自動複製並帶入 |
 | `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
-| `--login-pw-file`、`--admin-pw-file`、`--session-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。密碼不放到目標機器上：sudo 密碼、管理帳號密碼和 LDAP 查詢帳號密碼都經 ssh 的標準輸入交給 `sudo -S` 和目標機器上的 `onboard.sh`，只在執行期間放在 root 才能讀的 `/run`（tmpfs），LDAP 安裝步驟的暫存檔（`TMPDIR`）也在那裡，結束就刪。目標機器收不到分隔行時停下，不做任何步驟。這時沒有終端機可以輸入，所以那一段要做 `ldap` 時也要給 `--bind-pw-file`；有 `--login` 又要做 `admin` 時，`--login-pw-file` 和 `--admin-pw-file` 要一起給。sudo 密碼只交給 `sudo -S -v` 一次（錯了只算一次失敗，後面的密碼不會被當成 sudo 密碼），通過後才執行 `sudo bash …`。沒給 sudo 的密碼檔時照原本的方式在終端機輸入；這時 `--bind-pw-file` 仍先上傳到 `/tmp/onboard.*`，目標機器讀進 `/run` 後馬上刪掉。每一段開始前，會先刪掉同一個帳號在目標機器 `/tmp/onboard.*` 留下、超過 10 分鐘的密碼檔；`cleanup` 刪安裝帳號時，也一併刪掉它的 `/tmp/onboard.*`，正在執行的上線（systemd 的 `onboard-*`）用到的目錄除外，查不到 systemd 的狀態時全部不刪 |
+| `--login-pw-file`、`--admin-pw-file`、`--session-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。密碼不放到目標機器上：sudo 密碼、管理帳號密碼和 LDAP 查詢帳號密碼都經 ssh 的標準輸入交給 `sudo -S` 和目標機器上的 `onboard.sh`，只在執行期間放在 root 才能讀的 `/run`（tmpfs），LDAP 安裝步驟的暫存檔（`TMPDIR`）也在那裡，結束就刪。目標機器收不到分隔行時停下，不做任何步驟。這時沒有終端機可以輸入，所以那一段要做 `ldap` 時也要給 `--bind-pw-file`；未使用 `ADMIN_PW_NAS` 且有 `--login` 又要做 `admin` 時，`--login-pw-file` 和 `--admin-pw-file` 要一起給。sudo 密碼只交給 `sudo -S -v` 一次（錯了只算一次失敗，後面的密碼不會被當成 sudo 密碼），通過後才執行 `sudo bash …`。沒給 sudo 的密碼檔時照原本的方式在終端機輸入；這時 `--bind-pw-file` 仍先上傳到 `/tmp/onboard.*`，目標機器讀進 `/run` 後馬上刪掉。每一段開始前，會先刪掉同一個帳號在目標機器 `/tmp/onboard.*` 留下、超過 10 分鐘的密碼檔；`cleanup` 刪安裝帳號時，也一併刪掉它的 `/tmp/onboard.*`，正在執行的上線（systemd 的 `onboard-*`）用到的目錄除外，查不到 systemd 的狀態時全部不刪 |
 | `--remove-account <帳號>` | 在 `cleanup` 刪掉這個安裝帳號，流程見[移除舊的本機帳號](#移除舊的本機帳號)；`new-host.sh` 有 `--login` 時會自動帶 |
 | `--hostkey-fp SHA256:…` | 遠端模式第一次連線前比對主機金鑰指紋，規則同 `new-host.sh` |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |
@@ -478,7 +486,9 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | 鍵 | 用途 |
 |---|---|
 | `NAS` | NAS 的名稱或 IP(LDAP、NFS、校時、syslog) |
-| `NAS_SSH` | 登入 NAS 的 ssh 名稱(要能執行 docker 的管理員帳號);`onboard.sh` 不用,`ldap/init-nas-home.sh` 用 |
+| `NAS_SSH` | 登入 NAS 的 SSH 名稱，供 `ldap/init-nas-home.sh` 使用（需能執行 docker）。設定 `ADMIN_PW_NAS` 時必填，須能讀密碼檔並執行 openssl |
+| `ADMIN_PW_NAS` | 選填，NAS 上密碼檔的絕對路徑，限英數字、點、底線、斜線和連字號。留空停用 |
+| `AUTO_CLASS_NVIDIA`、`AUTO_CLASS_OTHER` | `--class auto` 偵測到 NVIDIA 顯示卡和未偵測到時分別使用的類別 |
 | `LDAP_DOMAIN` | LDAP 網域 |
 | `SCAN_USER` | LDAP 查詢帳號,預設 `ldap-reader` |
 | `TLS_REQCERT` | 交給 `install-sssd-ldap.sh --tls-reqcert`;有 `LDAP_CA` 時要是 `hard` 或 `demand` |

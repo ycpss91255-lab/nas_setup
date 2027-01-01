@@ -15,6 +15,7 @@ usage() {
   --subnet CIDR   允許 SSH 連入的網段,例如 192.0.2.0/24
   --uid N         UID 與 GID(5000 以上);預設用 5000 以上第一個沒被用的編號
   --password-file FILE  帳號還沒有密碼時,用這個檔案(600,第一行)設定密碼,不用終端機
+  --password-hash-stdin  從標準輸入讀一行 SHA-512 crypt 雜湊，只設定尚未有密碼的帳號，不能搭配 --password-file
   --dry-run       只顯示會做什麼,不修改
 
 會做的事:
@@ -32,7 +33,7 @@ die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 warn() { echo "警告:$*" >&2; }
 
-USER_NAME=""; PUBKEY=""; SUBNET=""; WANT_UID=""; DRY=0; PW_FILE=""
+USER_NAME=""; PUBKEY=""; SUBNET=""; WANT_UID=""; DRY=0; PW_FILE=""; HASH_STDIN=0
 UID_START=5000
 STAMP="$(date +%Y%m%d)"
 SSHD_CONFIG="/etc/ssh/sshd_config"
@@ -46,6 +47,7 @@ parse() {
             --pubkey)  PUBKEY="${2:?}"; shift 2 ;;
             --subnet)  SUBNET="${2:?}"; shift 2 ;;
             --uid)     WANT_UID="${2:?}"; shift 2 ;;
+            --password-hash-stdin) HASH_STDIN=1; shift ;;
             --password-file) PW_FILE="${2:?}"; shift 2 ;;
             --dry-run) DRY=1; shift ;;
             -h|--help) usage 0 ;;
@@ -64,6 +66,7 @@ parse() {
     fi
     DROPIN="$DROPIN_DIR/50-${USER_NAME}.conf"
     if [ -n "$PW_FILE" ]; then
+        [ "$HASH_STDIN" = 0 ] || die "--password-hash-stdin 和 --password-file 不能一起用"
         [ -r "$PW_FILE" ] || die "讀不到 --password-file:$PW_FILE"
         case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "--password-file 的權限要是 600(chmod 600 $PW_FILE)" ;; esac
     fi
@@ -207,6 +210,13 @@ write_dropin() {
 }
 
 here() {
+    local password_hash
+    if [ "$HASH_STDIN" = 1 ]; then
+        set +x
+        export -n password_hash
+        IFS= read -r password_hash || die "讀不到密碼雜湊"
+        [[ "$password_hash" =~ ^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$ ]] || die "密碼雜湊格式不對"
+    fi
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     [ -r "$PUBKEY" ] || die "讀不到公鑰檔:${PUBKEY:-<空白>}"
     key_lines >/dev/null && ssh-keygen -l -f "$PUBKEY" >/dev/null 2>&1 || die "$PUBKEY 不是 SSH 公鑰"
@@ -243,6 +253,8 @@ here() {
         P) ;;
         *)  if [ -n "$PW_FILE" ]; then log "用密碼檔設定 ${USER_NAME} 的密碼(sudo 與主控台登入用,SSH 不接受密碼)"
                 printf '%s:%s\n' "$USER_NAME" "$(head -n1 "$PW_FILE")" | chpasswd || die "${USER_NAME} 的密碼沒有設定成功"
+            elif [ "$HASH_STDIN" = 1 ]; then
+                printf '%s:%s\n' "$USER_NAME" "$password_hash" | chpasswd -e || die "${USER_NAME} 的密碼沒有設定成功"
             elif [ -t 0 ]; then log "設定 ${USER_NAME} 的密碼(sudo 與主控台登入用,SSH 不接受密碼)"; passwd "$USER_NAME"
             else warn "${USER_NAME} 還沒有密碼:在機器前面執行 sudo passwd ${USER_NAME}(sudo 要用)"; fi ;;
     esac

@@ -29,7 +29,8 @@ usage() {
   --nas-pw-file FILE   NAS 管理員(NAS_NFS_ADMIN)的密碼檔(600);沒給就當場輸入
   --login-pw-file FILE (遠端)--login 帳號的密碼檔(600):ssh 用它登入(只試一次),那一段的 sudo 也用它;沒給就當場輸入
   --admin-pw-file FILE 管理帳號的密碼檔(600):admin 那一步帳號還沒有密碼時用它設定,
-                       用管理帳號登入那一段的 sudo 也用它;沒給就當場輸入
+                       用管理帳號登入那一段的 sudo 也用它。此檔優先於 ADMIN_PW_NAS。
+                       有 --login-pw-file 且要做 admin 時，可用 NAS_SSH 在 NAS 計算 ADMIN_PW_NAS 的雜湊
   --session-pw-file FILE 個人管理帳號的 sudo 密碼檔(600，不能放在 repo 裡)，沒給就當場輸入
   --session-pubkey FILE (here)個人管理帳號的公鑰檔
   --merge-to-ldap LIST 和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 改在 uid 前面做)
@@ -155,6 +156,10 @@ load_config() {
         [[ "${C[$k]}" =~ ^[0-9]{3}$ ]] || die "$k 必須是三位數字"
     done
     for k in NAS LDAP_DOMAIN SUBNET ADMIN_USER ADMIN_PUBKEY; do [ -n "${C[$k]:-}" ] || die "設定檔缺少 $k"; done
+    if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
+        [[ "${C[ADMIN_PW_NAS]}" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "ADMIN_PW_NAS 要是 NAS 上的絕對路徑"
+        [[ "${C[NAS_SSH]:-}" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || die "設定 ADMIN_PW_NAS 時要有有效的 NAS_SSH"
+    fi
     SESSION_USER="$(cfg SESSION_USER)"
     if [ -n "$SESSION_USER" ]; then
         [ "$LOGIN" != "$SESSION_USER" ] || die "--login 和 SESSION_USER 同名，安裝帳號請另外取名"
@@ -552,12 +557,19 @@ unit_start() {
     [ -z "$RENEW_TO" ] || renew_check
 }
 
+valid_hash() (
+    [[ "$1" =~ ^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$ ]]
+)
+
 read_secrets() {
     local line seen=0
+    export -n line
+    [ -z "${C[ADMIN_PW_NAS]:-}" ] || set +x
     SIN="$(mktemp -d /run/onboard-secrets.XXXXXX)"; chmod 700 "$SIN"
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$seen" -eq 0 ]; then [ "$line" != --onboard-secrets-- ] || seen=1; continue; fi
         case "$line" in
+            "adminhash "*) ADMIN_HASH="${line#adminhash }"; valid_hash "$ADMIN_HASH" || die "管理帳號密碼雜湊格式不對" ;;
             "admin "*) ( umask 077; printf '%s\n' "${line#admin }" > "$SIN/admin" ); ADMIN_PW="$SIN/admin" ;;
             "bind "*)  ( umask 077; printf '%s\n' "${line#bind }" > "$SIN/bind" ); BIND_FILE="$SIN/bind" ;;
         esac
@@ -567,6 +579,8 @@ read_secrets() {
 }
 
 here_main() {
+    local ADMIN_HASH=""
+    export -n ADMIN_HASH
     [ "$DRY" -eq 1 ] || [ "$(id -u)" -eq 0 ] || die "要用 root 執行(sudo)"
     load_config
     check_one
@@ -631,7 +645,10 @@ here_main() {
             bash "$ROOT/${PRE[0]}" "${PRE[@]:1}" || rc=$?
             [ "$rc" -eq 0 ] || die "第 ${i} 步 ${s} 失敗(${PRE[0]},結束碼 ${rc})。修好後加 --from ${s} 重跑"
         fi
-        if [ "$s" = ldap ] && [ -n "$WORK" ]; then
+        if [ "$s" = admin ] && [ -n "$ADMIN_HASH" ]; then
+            printf '%s\n' "$ADMIN_HASH" | bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" --password-hash-stdin || rc=$?
+            unset ADMIN_HASH
+        elif [ "$s" = ldap ] && [ -n "$WORK" ]; then
             INSTALL_ALL_SECRETS="$WORK" TMPDIR="$WORK" bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
         else
             bash "$ROOT/${CMD[0]}" "${CMD[@]:1}" || rc=$?
@@ -798,7 +815,11 @@ SH
         args+=(--session-pubkey "$rd/session.pub")
     fi
     if [ -n "$(ldap_ca_file)" ]; then ssh "${SSH_OPTS[@]}" "$target" "cat > $rd/ldap-ca.pem" < "$(ldap_ca_file)"; args+=(--ldap-ca "$rd/ldap-ca.pem"); fi
-    local sadm=0
+    local sadm=0 nas_hash=0
+    if [ -n "${C[ADMIN_PW_NAS]:-}" ] && [ -z "$ADMIN_PW" ] && [ -n "$LOGIN_PW" ] && phase_has admin "$from" "$until"; then
+        nas_hash=1
+        [ -n "$spw" ] || spw="$LOGIN_PW"
+    fi
     if [ -n "$spw" ]; then
         args+=(--secrets-stdin)
         [ -z "$ADMIN_PW" ] || ! phase_has admin "$from" "$until" || sadm=1
@@ -823,11 +844,20 @@ SH
     log "在 ${HOST} 上用 ${target%@*} 執行"
     local rc=0
     if [ -n "$spw" ]; then
+        local admin_hash=""
+        if [ "$nas_hash" = 1 ]; then
+            set +x
+            export -n admin_hash
+            admin_hash="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "${C[NAS_SSH]}" "openssl passwd -6 -stdin < ${C[ADMIN_PW_NAS]}" </dev/null 2>/dev/null)" || die "無法從 NAS 取得管理帳號密碼雜湊"
+            valid_hash "$admin_hash" || die "NAS 回傳的管理帳號密碼雜湊格式不對"
+        fi
         ssh -T "${SSH_OPTS[@]}" "$target" "IFS= read -r p; printf '%s\\n' \"\$p\" | sudo -S -p '' -v; r=\$?; p=; [ \$r -eq 0 ] && sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" < <(
             printf '%s\n' "$(head -n1 "$spw")" --onboard-secrets--
+            [ -z "$admin_hash" ] || printf 'adminhash %s\n' "$admin_hash"
             [ "$sadm" -eq 0 ] || printf 'admin %s\n' "$(head -n1 "$ADMIN_PW")"
             [ "$bind" -eq 0 ] || printf 'bind %s\n' "$(head -n1 "$BIND_FILE")"
         ) || rc=$?
+        unset admin_hash
     else
         ssh -t "${SSH_OPTS[@]}" "$target" "sudo bash $rd/onboard/onboard.sh $(printf '%q ' "${args[@]}")" || rc=$?
     fi
@@ -1031,7 +1061,7 @@ remote_main() {
     [ "$split" -eq 0 ] || lu="$admin"
     lpw="$(sudo_file "$lu")"
     [ -z "$lpw" ] || [ -n "$BIND_FILE" ] || [[ " ${todo[*]} " != *" ldap "* ]] || die "用密碼檔時沒有終端機可以輸入,要做 ldap 也要給 --bind-pw-file"
-    [ -z "$LOGIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "$ADMIN_PW" ] || die "給了 --login-pw-file 又要做 admin 時,也要給 --admin-pw-file(沒有終端機可以設定管理帳號的密碼)"
+    [ -z "$LOGIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "${ADMIN_PW:-${C[ADMIN_PW_NAS]:-}}" ] || die "給了 --login-pw-file 又要做 admin 時,也要給 --admin-pw-file(沒有終端機可以設定管理帳號的密碼)"
     [ -z "$ADMIN_PW" ] || [ "$login" = "$admin" ] || [[ " ${todo[*]} " != *" admin "* ]] || [ -n "$LOGIN_PW" ] || die "有 --login 時,--admin-pw-file 要和 --login-pw-file 一起給(密碼經 ssh 的標準輸入傳過去,不放到目標機器上)"
     if [ "$DRY" -eq 1 ]; then
         if [ "$ONE" -eq 1 ]; then log "會用 ${login} 登入 ${HOST}${CONNECT_IP:+(${CONNECT_IP})},依序執行:${todo[*]}${RENEW_TO:+;folders 之前換到 ${RENEW_TO}}"
@@ -1135,6 +1165,10 @@ info_main() {
     echo "steps ${STEPS[*]}"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
+    if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
+        echo "admin-pw-nas ${C[ADMIN_PW_NAS]}"
+        echo "nas-ssh ${C[NAS_SSH]}"
+    fi
     [ -z "$SESSION_USER" ] || echo "session $SESSION_USER"
     echo "skip $(skip_set | tr -s ',' | sed 's/^,//; s/,$//')"
     echo "rootless $(cls ROOTLESS yes)"
