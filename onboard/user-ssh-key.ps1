@@ -10,6 +10,13 @@ param(
 )
 
 $LabUtf8 = [Text.UTF8Encoding]::new($false)
+$LabBytes = [Text.Encoding]::GetEncoding(28591)
+
+function Get-LabProgram([string]$Name) {
+    $path = "$env:SystemRoot\System32\OpenSSH\$Name.exe"
+    if ($env:SystemRoot -and [IO.File]::Exists($path)) { return $path }
+    (Get-Command $Name -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+}
 
 function ConvertTo-LabArgument([string]$Value) {
     $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
@@ -30,15 +37,14 @@ function Invoke-LabSsh {
     $info = $process.StartInfo
     $program = 'ssh'
     if ($Keygen) { $program = 'ssh-keygen' }
-    if ($env:OS -eq 'Windows_NT') { $program += '.exe' }
-    $info.FileName = (Get-Command $program -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $info.FileName = Get-LabProgram $program
     $info.UseShellExecute = $false
     $info.Arguments = ($Arguments | ForEach-Object { ConvertTo-LabArgument $_ }) -join ' '
     $info.RedirectStandardInput = $true
     $captureOutput = $Keygen -or $Arguments[0] -ceq '-V'
     $info.RedirectStandardOutput = $captureOutput
     $info.RedirectStandardError = !$Interactive
-    if ($captureOutput) { $info.StandardOutputEncoding = $LabUtf8 }
+    if ($captureOutput) { $info.StandardOutputEncoding = $LabBytes }
     if (!$Interactive) { $info.StandardErrorEncoding = $LabUtf8 }
     $environment = $info.EnvironmentVariables
     foreach ($name in 'SSH_ASKPASS','SSH_ASKPASS_REQUIRE','LAB_SSH_PASSWORD') {
@@ -57,8 +63,11 @@ function Invoke-LabSsh {
                     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
                 }
             }
+            $inputEncoding = [Console]::InputEncoding
+            if ($inputEncoding.GetPreamble().Length) { [Console]::InputEncoding = $LabUtf8 }
             [void]$process.Start()
         } finally {
+            if ($inputEncoding -and $inputEncoding.GetPreamble().Length) { [Console]::InputEncoding = $inputEncoding }
             $environment.Remove('LAB_SSH_PASSWORD')
         }
         $output = ''
@@ -74,11 +83,8 @@ function Invoke-LabSsh {
                 $bytes = $LabUtf8.GetBytes($InputText.Replace("`r`n", "`n"))
                 $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
             }
-        } catch [IO.IOException] {
-            if (!$process.HasExited) { throw }
-        } finally {
             $process.StandardInput.BaseStream.Close()
-        }
+        } catch [IO.IOException] { }
         if (!$Interactive) {
             $messages = [Text.StringBuilder]::new()
             while (($count = $stderr.GetAwaiter().GetResult()) -gt 0) {
@@ -134,10 +140,15 @@ function Resolve-LabPath([string]$Path) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path).Replace('\','/')
 }
 
-function Write-LabFile([string]$Path, [string]$Content) {
+function Read-LabLines([string]$Path) {
+    $text = $LabBytes.GetString([IO.File]::ReadAllBytes($Path)) -replace '^\xEF\xBB\xBF',''
+    if ($text) { $text -replace '\r?\n\z','' -split '\r?\n' }
+}
+
+function Write-LabFile([string]$Path, [string]$Content, [Text.Encoding]$Encoding = $LabUtf8) {
     $temp = "$Path.$([IO.Path]::GetRandomFileName())"
     try {
-        [IO.File]::WriteAllText($temp, $Content.Replace("`r`n","`n"), $LabUtf8)
+        [IO.File]::WriteAllText($temp, $Content.Replace("`r`n","`n"), $Encoding)
         if ([IO.File]::Exists($Path)) {
             [IO.File]::Replace($temp, $Path, [NullString]::Value)
         } else {
@@ -245,11 +256,11 @@ function Write-LabConfig($Directory, $Lines, $Hosts, $Action, $User, $Key) {
     $include = 'Include config.d/*.conf'
     $content = [Text.StringBuilder]::new("$include`n")
     if ([IO.File]::Exists($config)) {
-        foreach ($line in [IO.File]::ReadAllLines($config, $LabUtf8)) {
+        foreach ($line in Read-LabLines $config) {
             if ($line -cne $include) { [void]$content.Append("$line`n") }
         }
     }
-    Write-LabFile $config $content.ToString()
+    Write-LabFile $config $content.ToString() $LabBytes
 }
 
 $INSTALL = @'
@@ -299,14 +310,14 @@ function Test-LabKnown($Fqdn, $Known) {
 
 function Save-LabKeys($Known, $Success) {
     $lines = [Collections.Generic.List[string]]::new()
-    if ([IO.File]::Exists($Known)) { $lines.AddRange([IO.File]::ReadAllLines($Known, $LabUtf8)) }
+    if ([IO.File]::Exists($Known)) { foreach ($line in Read-LabLines $Known) { $lines.Add($line) } }
     $changed = $false
     foreach ($entry in $Success) {
         foreach ($line in $entry.Keys) {
             if (!$lines.Contains($line)) { $lines.Add($line); $changed = $true }
         }
     }
-    if ($changed) { Write-LabFile $Known (($lines -join "`n") + "`n") }
+    if ($changed) { Write-LabFile $Known (($lines -join "`n") + "`n") $LabBytes }
 }
 
 function Invoke-LabHosts($Hosts, $Directory, $Published, $Action, $User, $Key, $PublicKey) {
@@ -359,7 +370,7 @@ function Invoke-LabHosts($Hosts, $Directory, $Published, $Action, $User, $Key, $
             $work = "$Directory/lab.$([guid]::NewGuid().ToString('N'))"
             [void][IO.Directory]::CreateDirectory($work)
             $askpass = "$work/askpass.cmd"
-            $command = '@powershell.exe -NoProfile -Command "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::WriteLine($env:LAB_SSH_PASSWORD)"'
+            $command = '@"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::WriteLine($env:LAB_SSH_PASSWORD)"'
             [IO.File]::WriteAllText($askpass, "$command`r`n", [Text.Encoding]::ASCII)
         }
         foreach ($entry in $pending) {
@@ -461,9 +472,7 @@ setup 自動沿用、選擇或建立金鑰。remove 未指定金鑰時只沿用�
     }
     [void][IO.Directory]::CreateDirectory($directory)
     if ($create) {
-        $keygen = 'ssh-keygen'
-        if ($env:OS -eq 'Windows_NT') { $keygen = 'ssh-keygen.exe' }
-        & $keygen -t ed25519 -f $Key | Out-Host
+        & (Get-LabProgram ssh-keygen) -t ed25519 -f $Key | Out-Host
         if ($LASTEXITCODE) { throw '建立金鑰失敗' }
     }
     $public = [IO.File]::ReadAllLines("$Key.pub", $LabUtf8)
