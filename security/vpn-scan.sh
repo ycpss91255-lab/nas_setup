@@ -44,15 +44,21 @@ field() { sed -n "s/^$2:[[:space:]]*\([^[:space:]]*\).*/\1/p" "$1/status" 2>/dev
 runner() { account "$(field "$1" Uid)"; }
 arguments() { tr '\n\0' ' \n' < "$1/cmdline"; }
 
+ended() {
+    local threads
+    [[ $(field "$1" State) == [ZX] ]] || return 1
+    threads=$(field "$1" Threads)
+    [[ ${threads:-1} == [01] ]]
+}
+
 grab() {
-    local label=$1 path=$2 state
+    local label=$1 path=$2
     shift 2
     REPLY=$("$@" 2>/dev/null) && return 0
-    [[ $(field "${path%%/fd/*}" State) == [ZX] ]] && return 1
+    ended "${path%%/fd/*}" && return 1
     sleep 0.1
     REPLY=$("$@" 2>/dev/null) && return 0
-    state=$(field "${path%%/fd/*}" State)
-    [[ ( -e $path || -L $path ) && $state != [ZX] ]] && lost[$label]=$(( ${lost[$label]:-0} + 1 ))
+    [[ -e $path || -L $path ]] && ! ended "${path%%/fd/*}" && lost[$label]=$(( ${lost[$label]:-0} + 1 ))
     return 1
 }
 
@@ -70,6 +76,15 @@ judge() {
     count=$(grep -cvE ': (No such file or directory|No such process)$' "$errors")
     if (( $? > 1 )); then gap "$kind" "$what 的錯誤訊息讀不到"; return; fi
     (( count == 0 )) || gap "$kind" "$what 有 $count 個位置讀不到"
+}
+
+all_trusted() {
+    local rest=$1 found=
+    while [[ $rest =~ pid=([0-9]+) ]]; do
+        trusted "$R/proc/${BASH_REMATCH[1]}" || return 1
+        found=1 rest=${rest#*"${BASH_REMATCH[0]}"}
+    done
+    [[ $found ]]
 }
 
 trusted() {
@@ -145,7 +160,7 @@ scan_ports() {
             *) continue ;;
         esac
         [[ $address == 127.* || $address == '[::1]'* ]] && continue
-        [[ $who =~ pid=([0-9]+) ]] && trusted "$R/proc/${BASH_REMATCH[1]}" && continue
+        all_trusted "$who" && continue
         [[ ${seen[$proto$port]+x} ]] && continue
         seen[$proto$port]=1
         who=${who#*\"} who=${who%%\"*}
@@ -167,7 +182,8 @@ scan_network() {
         done
         (( ${#left[@]} || ${#lost[@]} )) || break
     done
-    for ns in "${left[@]}"; do gap 網路 "$ns 讀不到"; done
+    (( ${#left[@]} == 0 )) || collect_namespaces
+    for ns in "${left[@]}"; do [[ ${handles[$ns]:-} ]] && gap 網路 "$ns 讀不到"; done
     report_lost 網路
 }
 
@@ -302,7 +318,7 @@ list_containers() {
         gap 容器 "$user 的 Docker 沒有回應"
         return
     fi
-    if (( ${#list} > 1000000 )); then gap 容器 "$user 的 Docker 清單太長，沒有讀完"; return; fi
+    if (( ${#list} >= 1000000 )); then gap 容器 "$user 的 Docker 清單太長，沒有讀完"; return; fi
     while IFS=$'\t' read -r state name image; do
         [[ $state ]] || continue
         count=$((count+1))
@@ -320,7 +336,11 @@ scan_containers() {
     local sock dir user uid count out rc home
     local -a stores=("$R"/var/lib/docker "$R"/var/lib/rootless-docker/*)
     local -A live=()
-    if [[ -e $R/run/docker.sock ]]; then list_containers "$R/run/docker.sock" root 0; fi
+    if [[ $(brief systemctl is-active docker.socket 2>/dev/null) == active && $(brief systemctl is-active docker.service 2>/dev/null) != active ]]; then
+        gap 容器 'root 的 Docker 已停止，沒有啟動它來檢查'
+    elif [[ -e $R/run/docker.sock ]]; then
+        list_containers "$R/run/docker.sock" root 0
+    fi
     for sock in "$R"/run/user/*/docker.sock; do
         [[ -e $sock || -L $sock ]] || continue
         uid=${sock%/docker.sock} uid=${uid##*/}
@@ -405,7 +425,7 @@ scan_files() {
             [[ $line ]] && emit INST 檔名 "$user" "${line##*/}" "${line#"$R"}"
         done <<< "$out"
         judge 檔名 "${path#"$R"}" "$rc" 1
-        [[ -d $path ]] || gap 檔名 "${path#"$R"} 檢查途中消失"
+        [[ -e $path ]] || gap 檔名 "${path#"$R"} 檢查途中消失"
     done
 }
 
