@@ -772,9 +772,9 @@ def auto_kill():
 def rules():
     rows(first, second, "box1,sensor,dcba,1234,S2,")
     call("install")
-    lines = [set(re.split(r",\s*", line.strip())) for line in
+    lines = [set(re.split(r",\s*", line.strip().replace("%n", "$number"))) for line in
              lab.RULES.read_text().replace("\\\n", "").splitlines() if line.strip()]
-    assert len(lines) == 21
+    assert len(lines) == 24
     for entry in table.read_text().splitlines()[1:]:
         _, name, vendor, product, serial, port = entry.split(",")
         common = {'ACTION!="remove"', 'SUBSYSTEMS=="usb"', 'ATTRS{bDeviceClass}!="09"',
@@ -784,8 +784,8 @@ def rules():
         if port:
             common.add(f'KERNELS=="{port}"')
         group = [line for line in lines if common <= line]
-        assert len(group) == 7, group
-        subsystem = 'SUBSYSTEM=="usb|tty|video4linux|hidraw|media"'
+        assert len(group) == 8, group
+        subsystem = 'SUBSYSTEM=="usb|tty|video4linux|hidraw|media|iio"'
         guard = {'ENV{DEVNAME}!=""', 'ENV{DEVNAME}=="?*"', 'DEVNAME!=""', 'DEVNAME=="?*"'}
         assert group[0] & guard
         assert group[0] - guard == common | {subsystem, 'OWNER:="root"', 'GROUP:="root"',
@@ -795,11 +795,48 @@ def rules():
         for sub, suffix in dict(usb="usb", tty="tty$env{ID_USB_INTERFACE_NUM}",
                                 video4linux="video$env{ID_USB_INTERFACE_NUM}-$attr{index}",
                                 hidraw="hidraw$env{ID_USB_INTERFACE_NUM}",
-                                media="media$env{ID_USB_INTERFACE_NUM}").items():
+                                media="media$env{ID_USB_INTERFACE_NUM}",
+                                iio="iio$env{ID_USB_INTERFACE_NUM}-$number").items():
             expected = common | {f'SUBSYSTEM=="{sub}"', f'SYMLINK+="lab-{name}-{suffix}"'}
             if sub != "usb":
                 expected.add('ENV{ID_USB_INTERFACE_NUM}=="?*"')
             assert any(line - guard == expected for line in group[2:]), (expected, group)
+
+
+def iio():
+    call("install")
+    imu = lab.DEV / "iio:device12"
+    other = lab.DEV / "iio:device13"
+    attach(imu, minor=12)
+    attach(other, name="mic", minor=13)
+    attribute = lab.SYS / cfg["db"][0]["DEVPATH"].lstrip("/") / "in_accel_x_raw"
+    attribute.write_text("42\n")
+    attribute.chmod(0o444)
+    for entry in cfg["db"]:
+        entry["SUBSYSTEM"] = "iio"
+        name = entry.pop("LAB_DEVICE")
+        for line in lab.RULES.read_text().splitlines():
+            if f'ENV{{LAB_DEVICE}}="{name}"' in line and re.search(r'SUBSYSTEM=="[^"]*\biio\b', line):
+                entry["LAB_DEVICE"] = name
+    before = (other.stat().st_mode, acl(other))
+    call("sync")
+    granted(1201, path=imu)
+    assert imu.name in call("check")
+    imu.chmod(0o666)
+    assert imu.name in call("check", result=1)
+    untouched()
+    group, = cfg["groups"]
+    members = cfg["groups"][group]
+    cfg["groups"][group] = "2000:"
+    call("sync")
+    closed(imu)
+    cfg["groups"][group] = members
+    call("sync")
+    granted(1201, path=imu)
+    call("remove-all")
+    assert (imu.stat().st_gid, stat.S_IMODE(imu.stat().st_mode), acl(imu)) == (2000, 0o660, "")
+    assert (other.stat().st_mode, acl(other)) == before
+    assert (stat.S_IMODE(attribute.stat().st_mode), attribute.read_text()) == (0o444, "42\n")
 
 
 def installation():

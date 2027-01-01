@@ -95,8 +95,18 @@ scenario() {
     scenario auto_kill
 }
 
-@test "udev 先獨立關權限再匯入介面號，五種子系統依條件命名" {
+@test "udev 先關權限再匯入介面號，IIO 固定名稱含介面號與節點編號" {
     scenario rules
+}
+
+@test "IIO 同步只授權設備群組，check 偵測權限異常，移除時還原且不動未登記設備" {
+    scenario iio
+}
+
+@test "設備說明列出 IIO 節點與固定名稱格式" {
+    local doc="$BATS_TEST_DIRNAME/../README.md"
+    grep -Fq '/dev/iio:device' "$doc"
+    grep -Eq 'lab-[^[:space:]]+-iio[^[:space:]]+-[^[:space:]]+' "$doc"
 }
 
 @test "安裝啟用服務與計時器，依序重載同步觸發，成員變動不重寫表和規則" {
