@@ -121,10 +121,13 @@ validated_first() {
 }
 
 @test "手動派送只含目標列和主機設定，支援指定登入者與唯讀密碼檔" {
+    ln -s "$BATS_TEST_DIRNAME/fake/transport" "$S/bin/timeout"
     chmod 400 "$S/pw"
     deploy_action deploy --host box1 --login fixtureuser
     [ "$status" -eq 0 ]
     grep -Fx '遠端 fixtureuser@target-one install' "$S/events"
+    grep -Fx '外層 -k 5s 740s' "$S/events"
+    grep -Fx '遠端逾時 -k 120s 600s' "$S/events"
     same_rows "$S/received" "$cam"
     diff -u <(sort "$S/expected.conf") <(sort "$S/received.conf")
     cmp "$S/before" "$S/table"
@@ -185,7 +188,7 @@ validated_first() {
     ! grep -q '^拒絕 ' "$S/events" || false
 }
 
-@test "新增和移除從讀表到換表全程持有表旁的排他鎖" {
+@test "派送、新增和移除從讀表到完成全程持有表旁的排他鎖" {
     touch "$S/verify-lock"
     ln -s "$BATS_TEST_DIRNAME/fake/transport" "$S/bin/mv"
     export BASH_ENV="$S/verify-read"
@@ -200,16 +203,20 @@ verify_table_read() {
 }
 trap verify_table_read DEBUG
 EOF
-    for action in add remove; do
+    for action in deploy add remove; do
         : > "$S/events"
-        if [ "$action" = add ]; then
+        if [ "$action" = deploy ]; then
+            deploy_action deploy --host box1
+        elif [ "$action" = add ]; then
             add_mic
         else
             deploy_action remove --host box1 --name mic
         fi
         [ "$status" -eq 0 ]
         grep -Fx 讀表 "$S/events"
-        grep -Fx 換表 "$S/events"
+        if [ "$action" != deploy ]; then
+            grep -Fx 換表 "$S/events"
+        fi
         flock -n "$S/table.lock" true
     done
 }
@@ -228,12 +235,14 @@ EOF
 @test "遠端安裝成功但清理暫存失敗仍換表並提示" {
     touch "$S/cleanup-failure"
     add_mic
+    [ "$status" -eq 0 ]
     grep -Fx '遠端 target-one install' "$S/events"
     grep -Fx '清理失敗' "$S/events"
     same_rows "$S/table" "$cam" "$mic" "$other"
     [[ $output == *暫存* && $output =~ 未清|清理失敗|清除失敗|無法清 ]]
     : > "$S/events"
     deploy_action remove --host box1 --name mic
+    [ "$status" -eq 0 ]
     grep -Fx '遠端 target-one install' "$S/events"
     grep -Fx '清理失敗' "$S/events"
     same_rows "$S/table" "$cam" "$other"

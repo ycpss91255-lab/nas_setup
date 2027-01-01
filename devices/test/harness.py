@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import select
 import signal
 import stat
 import sys
@@ -585,6 +586,7 @@ def apply_fail():
             assert not matching("setfacl --set")
         if case in ("major", "minor"):
             ordered("鎖 lab-device-state", "讀 dev", "鎖內關閉")
+            assert not matching("讀 state.json")
 
 
 def invalid_node():
@@ -776,6 +778,32 @@ def deletion():
     assert "cam" not in json.loads(lab.STATE.read_text())
 
 
+def add_failure():
+    attach()
+    call("install")
+    rows(second)
+    other = lab.DEV / "mic"
+    attach(other, "mic", 8)
+    cfg["fail"] = f"udevadm trigger --action=add --parent-match={devnum.parents[2]}"
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    run = lab.run
+
+    def command(*args, **kwargs):
+        if "--action=add" in args:
+            assert all(signal.getsignal(sig) == handler for sig, handler in handlers.items())
+        return run(*args, **kwargs)
+
+    stderr = io.StringIO()
+    with patch.object(lab, "run", command):
+        call("install", stderr=stderr)
+    ordered("udevadm trigger --action=change", "udevadm settle", cfg["fail"])
+    assert re.search("警告|失敗|無法|warning", stderr.getvalue(), re.I)
+    assert len(matching("systemctl daemon-reload")) == 1
+    assert lab.TABLE.read_bytes() == table.read_bytes()
+    assert set(json.loads(lab.STATE.read_text())) == {"mic"}
+    granted(1202, path=other)
+
+
 def restored():
     info = node.stat()
     assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), acl()) == (0, 2000, 0o660, "")
@@ -792,7 +820,7 @@ def removal():
             "移除後僅保留設定與表", f"udevadm trigger --action=add --parent-match={devnum.parents[2]}",
             "udevadm settle")
     assert any("disable" in e and "--now" in e and "lab-device-sync.timer" in e for e in matching("systemctl "))
-    assert not any(p.exists() for p in (lab.TABLE.parent, lab.STATE, lab.RULES, lab.TIMER, lab.SERVICE))
+    assert not any(p.exists() for p in (lab.TABLE.parent, lab.STATE.parent, lab.RULES, lab.TIMER, lab.SERVICE))
 
 
 def diagnostics():
@@ -1065,10 +1093,19 @@ def damaged_state():
 
 def logger_failure():
     seed()
+    attach()
+    cfg["groups"]["team1"] = "2000:member1,member2"
+    call("sync")
+    granted(1201, 1202)
+    cfg["groups"]["team1"] = "2000:"
     cfg["logger_failure"] = True
     stderr = io.StringIO()
-    call("sync", stderr=stderr)
-    assert "cam" in stderr.getvalue() and "1201" in stderr.getvalue()
+    with patch.object(lab, "run", wraps=lab.run) as run:
+        call("sync", stderr=stderr)
+    closed()
+    assert all(token in stderr.getvalue() for token in ("cam", "1201", "1202"))
+    assert len(matching("logger ")) == 1
+    assert [c.kwargs.get("timeout") for c in run.call_args_list if c.args[0] == "logger"] == [5]
 
 
 def close_errors():
@@ -1132,6 +1169,65 @@ def failed_query():
     ordered("訊號 93 15", "訊號 93 9")
 
 
+def failed_term():
+    for error in (PermissionError(), ProcessLookupError()):
+        with patch.object(os, "pidfd_open", return_value=123), patch.object(os, "close") as close, \
+                patch.object(lab, "violations", return_value={"cam": 1300}), \
+                patch.object(signal, "pidfd_send_signal", side_effect=error) as send_signal, \
+                patch.object(time, "sleep") as sleep:
+            lab.interrupt({91: {"cam"}}, {}, {}, [])
+        close.assert_called_once_with(123)
+        sleep.assert_not_called()
+        assert [c.args[:2] for c in send_signal.call_args_list] == [(123, signal.SIGTERM)]
+
+
+def kill_wait():
+    elapsed = 0
+    killed = set()
+    watching = set()
+    polled = set()
+
+    def deliver(fd, sig, *args):
+        if sig == signal.SIGKILL:
+            killed.add(fd)
+        else:
+            send(fd, sig, *args)
+
+    def register(fd, mask=select.POLLIN):
+        assert mask & select.POLLIN
+        watching.add(fd)
+
+    def poll(timeout):
+        nonlocal elapsed
+        assert watching and watching <= killed
+        polled.update(watching)
+        for fd in watching:
+            real_fstat(fd)
+        assert 0 < timeout <= 5000 - elapsed
+        if elapsed < 2000 <= elapsed + timeout:
+            elapsed = 2000
+            return [(min(watching), select.POLLIN)]
+        elapsed += timeout
+        return []
+
+    def scan(*args):
+        if killed:
+            record(f"重掃 {elapsed}")
+            return {}
+        return {"cam": {91: (1300, "one"), 92: (1300, "two")}}
+
+    with patch.object(lab, "scan", scan), patch.object(lab, "violations", return_value={"cam": 1300}), \
+            patch.object(os, "pidfd_open", pidfd), patch.object(signal, "pidfd_send_signal", deliver), \
+            patch.object(time, "sleep"), patch.object(time, "monotonic", lambda: elapsed / 1000), \
+            patch.object(select, "poll") as factory:
+        factory.return_value.register.side_effect = register
+        factory.return_value.unregister.side_effect = watching.remove
+        factory.return_value.poll.side_effect = poll
+        lab.enforce({}, {"cam": {"pids": [91, 92]}}, True)
+    assert polled == killed and {pidfds[fd] for fd in killed} == {91, 92}
+    assert 4999 <= elapsed <= 5000 and f"重掃 {elapsed}" in trace.read_text().splitlines()
+
+
 def rescan():
     seed()
     attach()
@@ -1191,6 +1287,8 @@ def unmarked():
 def retry_remove():
     attach()
     call("install")
+    saved = lab.STATE.parent / "extra"
+    saved.write_text("keep")
     extra = lab.TABLE.parent / "extra"
     extra.write_text("keep")
     cfg["fail"] = "udevadm settle"
@@ -1200,7 +1298,8 @@ def retry_remove():
     call("remove-all")
     assert not any("disable" in e for e in matching("systemctl "))
     assert not lab.TABLE.exists() and not lab.CONFIG.exists()
-    assert extra.read_text() == "keep"
+    assert extra.read_text() == saved.read_text() == "keep"
+    assert not lab.STATE.exists()
     lab.RULES.touch()
     lab.SERVICE.touch()
     call("remove-all")
@@ -1234,6 +1333,8 @@ def rollback_signals():
         ordered("setfacl --set", "setfacl -b", "systemctl disable", "systemctl daemon-reload",
                 "udevadm control --reload", "udevadm trigger --action=change", "udevadm settle",
                 "udevadm info --export-db")
+        for path in (lab.TABLE, lab.RULES, lab.SERVICE, lab.TIMER):
+            ordered("systemctl disable", "os.remove " + str(path))
         closed()
 
 
@@ -1287,7 +1388,8 @@ def rollback_errors():
             patch.object(lab, "write", restore), patch.object(lab, "reconcile", close):
         out = call("install", result=1)
     assert "最初失敗" in out
-    ordered("安裝中止", "清空狀態", "回復關閉", "還原表", "systemctl disable",
+    assert not lab.STATE.exists()
+    ordered("安裝中止", "清空狀態", "回復關閉", "systemctl disable", "還原表",
             "systemctl daemon-reload", "udevadm control")
     for path in (devnum.parents[2], mic):
         ordered("安裝中止", f"udevadm trigger --action=change --parent-match={path}",

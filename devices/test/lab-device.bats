@@ -88,6 +88,10 @@ scenario() {
     scenario deletion
 }
 
+@test "換表後觸發已移除設備時已還原訊號處理，觸發失敗只警告仍成功" {
+    scenario add_failure
+}
+
 @test "完整移除先撤權並中斷，再清檔、停計時器、重載與觸發" {
     scenario removal
 }
@@ -140,7 +144,7 @@ scenario() {
     scenario damaged_state
 }
 
-@test "logger 失敗改寫標準錯誤並完成同步" {
+@test "logger 限時五秒，失敗後只寫標準錯誤且仍收回 ACL" {
     scenario logger_failure
 }
 
@@ -154,6 +158,14 @@ scenario() {
 
 @test "群組查詢失敗只停用該設備的自動中斷" {
     scenario failed_query
+}
+
+@test "SIGTERM 送出失敗立即關閉 pidfd，不等待也不送 SIGKILL" {
+    scenario failed_term
+}
+
+@test "SIGKILL 後用 poll 等待多個 pidfd，合計最多五秒再重掃" {
+    scenario kill_wait
 }
 
 @test "中斷後只對新程序再執行一輪並回報殘留" {
