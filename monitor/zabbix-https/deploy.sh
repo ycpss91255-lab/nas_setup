@@ -54,6 +54,7 @@ printf -v SITE_MAC '02:42:%02x:%02x:%02x:%02x' "$((10#${BASH_REMATCH[1]}))" "$((
 [[ "$REMOTE_DIR" == /*/zabbix-https ]] || die "REMOTE_DIR 要是絕對路徑，最後一段是 zabbix-https"
 CA_FILE="${CA_FILE/#\~/$HOME}"
 [ -s "$CA_FILE" ] || die "找不到 CA_FILE:$CA_FILE"
+CA_FILE="$(realpath "$CA_FILE")"
 
 read -r -a SSH_CMD <<<"${SSH:-ssh -o BatchMode=yes -o ConnectTimeout=10}"
 remote() { "${SSH_CMD[@]}" "$NAS_SSH" "$@"; }
@@ -73,8 +74,13 @@ fi
 DOCKER="$(remote 'p="$(getcfg container-station Install_Path -f /etc/config/qpkg.conf)"; [ -x "$p/bin/docker" ] && echo "$p/bin/docker"' </dev/null)" || true
 [ -n "$DOCKER" ] || die "NAS 上找不到 Container Station 的 docker"
 
+OURS=label=com.docker.compose.project=zabbix-https
 remove_all() {
-    remote "cd '$REMOTE_DIR' 2>/dev/null || { echo '沒有安裝'; exit 0; }; '$DOCKER' compose down --timeout 20 && cd / && rm -rf '$REMOTE_DIR'" </dev/null
+    remote "ids=\"\$('$DOCKER' ps -aq --filter '$OURS')\" || exit 1
+        [ -z \"\$ids\" ] || '$DOCKER' rm -f \$ids >/dev/null || exit 1
+        nets=\"\$('$DOCKER' network ls -q --filter '$OURS')\" || exit 1
+        [ -z \"\$nets\" ] || '$DOCKER' network rm \$nets >/dev/null || exit 1
+        rm -rf '$REMOTE_DIR'" </dev/null
 }
 if [ "$ACTION" = remove ]; then
     remove_all || die "移除沒有完成"
@@ -125,16 +131,14 @@ trap finish EXIT
 trap 'exit 130' INT TERM HUP
 ENV_FILE="$(printf '%s\n' "SITE_NAME=$SITE_NAME" "SITE_IP=$SITE_IP" "SITE_MAC=$SITE_MAC" "LAN_SUBNET=$LAN_SUBNET" "LAN_PARENT=$LAN_PARENT" "CA_DIR=$CA_DIR" "ZABBIX_DIR=$ZABBIX_DIR" "ZABBIX_NETWORK=$ZABBIX_NETWORK" "RUN_AS=$RUN_AS" "CA_ID=$CA_ID")"
 remote "umask 077; mkdir -p '$REMOTE_DIR/certs' && chmod 755 '$REMOTE_DIR' && chmod 700 '$REMOTE_DIR/certs' && ! [ -L '$REMOTE_DIR' ]" </dev/null
-CHANGED=0
-put() {
-    local r
-    r="$(remote "cd '$REMOTE_DIR' && cat > '.$1.new' && chmod 644 '.$1.new' && if cmp -s '.$1.new' '$1'; then rm -f '.$1.new'; echo same; else mv -f '.$1.new' '$1'; echo changed; fi")"
-    [ "$r" = same ] || CHANGED=1
-}
+put() { remote "cd '$REMOTE_DIR' && cat > '.$1.new' && chmod 644 '.$1.new' && mv -f '.$1.new' '$1'"; }
 for f in "${FILES[@]}"; do put "$f" < "$f"; done
 put .env <<<"$ENV_FILE"
-FORCE=""; [ "$CHANGED" = 0 ] || FORCE=--force-recreate
-remote "cd '$REMOTE_DIR' && '$DOCKER' compose up -d --wait --wait-timeout 180 $FORCE" </dev/null || die "容器沒有正常啟動"
+WANT="$({ cat "${FILES[@]}"; echo "$ENV_FILE"; } | sha256sum | cut -d' ' -f1)"
+remote "cd '$REMOTE_DIR' || exit 1
+    force=; [ \"\$(cat .applied 2>/dev/null)\" = '$WANT' ] || force=--force-recreate
+    rm -f .applied
+    '$DOCKER' compose up -d --wait --wait-timeout 180 \$force && echo '$WANT' > .applied" </dev/null || die "容器沒有正常啟動"
 ok=0
 for _ in $(seq 20); do if check_site 2>/dev/null; then ok=1; break; fi; sleep 3; done
 [ "$ok" = 1 ] || die "容器已啟動，但從這台電腦打不開 https://$SITE_NAME"

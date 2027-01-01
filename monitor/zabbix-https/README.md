@@ -70,7 +70,7 @@ NAS 的管理網頁占用所有 IP 的 443。替 NAS 加第二個 IP、把容器
 
 - IP 有人用、映像檔不對、讀不到 CA、NAS 上已有同名資料夾但沒有容器時會停下，不改 NAS。
 - 第一次安裝失敗會自動移除這次新增的東西。
-- 重跑是安全的：設定沒變就不重建容器。
+- 重跑是安全的：設定沒變就不重建容器;上次更新到一半失敗時，重跑會重新套用。
 
 檢查新網址:
 
@@ -98,7 +98,7 @@ bash network/add-host.sh remove <短名稱> --config <設定檔>
 
 ## 紀錄與監控
 
-- **紀錄**：容器的輸出由 [log-forwarder](../../log-forwarder/README.md) 送到 NAS Syslog,最高只到 Warning,不會寄信。
+- **紀錄**：容器的輸出由 [log-forwarder](../../log-forwarder/README.md) 送到 NAS Syslog,最高只到 Warning,不會寄信。轉送名單要有 `zabbix-https`,舊版的 log-forwarder 要重新部署一次。
 - **監控**：在 `alert.env` 加 `CERT_SITES=<Zabbix 名稱>`(見 [zabbix/README.md](../zabbix/README.md#告警與服務檢查zabbix-alert)),檢查憑證到期、驗證結果，以及連續 3 小時連不上。
 
 ## 關掉舊網址
@@ -114,6 +114,8 @@ Zabbix 升級時，這裡的映像檔要和原本的網頁同一版：先更新 
 - NAS 本身連不到這個 IP,這是 macvlan 的限制。NAS 上接 Zabbix 內部網路的容器用名稱連得到。
 - 因此 Zabbix 的檢查走內部網路，不會發現「只有實驗室 IP 不通」的情況。用 `deploy.sh check` 從電腦確認。
 - `zabbix-https-frontend` 信任 Zabbix 內部網路送來的來源 IP。能從那個網路直接連它的只有 Zabbix 自己的容器，不要把其他服務接進去，否則登入紀錄的 IP 可以造假。
+- 只確認過同一個網段的電腦連得到。沒有設定這個網路的閘道，其他網段不保證能連。
+- NAS 重開機時，如果 `CA_DIR` 比容器晚出現，`zabbix-https-cert` 不會自己重試，網站照常但不會換發。重開機後用 `docker ps` 看三個容器都在，少了就重跑 `install`。憑證剩不到 60 天時 Zabbix 也會提醒。
 - 依賴原本 Zabbix 的資料庫與網路。原本的應用程式停掉時，這裡也不能用。
 - 移除原本的 Zabbix 應用程式之前，要先移除這裡，否則內部網路刪不掉。
 
