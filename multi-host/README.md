@@ -129,7 +129,7 @@ remote_mode() {
 
 | 腳本 | 指令 | 注意 |
 |---|---|---|
-| `onboard/verify.sh` | `run --hosts-file hosts --sudo --with onboard/hostname.sh --with onboard/admin-account.sh --with onboard/remove-tailscale.sh --with onboard/time-sync.sh --with onboard/apt-hold.sh --with onboard/docker-gc.sh --with onboard/host-audit.sh --with onboard/language.sh --with onboard/server-mode.sh --with ldap/install-ldap-ca.sh --with ldap/install-rootless-docker.sh onboard/verify.sh here --name '{host}' --nas NAS --admin admin-user --subnet 192.0.2.0/24` | 唯讀，會送一筆 syslog 測試訊息。有問題的主機列為失敗，內容看紀錄檔。各類機器的選項不同時分批執行 |
+| `onboard/verify.sh` | `run --hosts-file hosts --sudo --with onboard/hostname.sh --with onboard/admin-account.sh --with onboard/remove-tailscale.sh --with onboard/time-sync.sh --with onboard/apt-hold.sh --with onboard/docker-gc.sh --with onboard/host-audit.sh --with onboard/language.sh --with ldap/install-ldap-ca.sh --with ldap/install-rootless-docker.sh onboard/verify.sh here --name '{host}' --nas NAS --admin admin-user --subnet 192.0.2.0/24` | 唯讀，會送一筆 syslog 測試訊息。有問題的主機列為失敗，內容看紀錄檔。各類機器的選項不同時分批執行 |
 | `onboard/host-audit.sh` | `run --hosts-file hosts --sudo --disruptive onboard/host-audit.sh here` | 會重啟 auditd 和 rsyslog |
 | `onboard/docker-engine.sh` | `run --hosts-file hosts --sudo --disruptive onboard/docker-engine.sh here` | 換套件時會重啟 Docker，容器會中斷。升級時把 `here` 換成 `upgrade` |
 | `onboard/hostname.sh` | `run --hosts-file hosts --sudo onboard/hostname.sh here --name '{host}'` | 清單第一欄寫新名稱，第二欄寫目前能連的 SSH 目標 |
