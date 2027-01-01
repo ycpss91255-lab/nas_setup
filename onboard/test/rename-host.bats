@@ -281,7 +281,7 @@ case "$1" in
             *) exit 2 ;;
         esac ;;
     ls-files)
-        for f in node-1 node-2 node-1.md node-2.md node-10.md node-1.conf node-2.conf node-1.node-1 node-2.node-2 history/audit docs/hosts.md node-1/node-2/x node-1/node-2/x/y node-2/node-1/x node-2/node-1/x/y; do
+        for f in node-1 node-2 node-1.md node-2.md node-10.md node-1.conf node-2.conf node-1.node-1 node-2.node-1 node-1.node-2 node-2.node-2 history/audit docs/hosts.md node-1/node-2/x node-1/node-2/x/y node-2/node-1/x node-2/node-1/x/y; do
             [ -f "$f" ] || continue
             if [[ " $* " == *" -z "* ]]; then printf "%s\0" "$f"; else echo "$f"; fi
         done ;;
@@ -1780,14 +1780,70 @@ keeps_done_state() {
     [ "$status" -eq 0 ]
 }
 
-@test "C8 檔名與副檔名都等於舊名時，檔名與引用一致" {
+@test "C8 副檔名等於舊名時保留副檔名，引用指向新檔名，check 通過" {
     echo node-1 > "$G/node-1.node-1"
     echo 'see node-1.node-1' > "$G/node-1"
     run apply_name
     echo "$output"
     [ "$status" -eq 0 ]
+    [ -f "$G/node-2.node-1" ]
+    [ ! -e "$G/node-2.node-2" ]
+    grep -Fxq 'see node-2.node-1' "$G/node-2"
+    run rename_host check
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "C8 副檔名等於新名時檔名與引用一致" {
+    echo x > "$G/node-1.node-2"
+    echo 'see node-1.node-2' > "$G/node-1"
+    run apply_name
+    [ "$status" -eq 0 ]
     [ -f "$G/node-2.node-2" ]
     grep -Fxq 'see node-2.node-2' "$G/node-2"
+}
+
+@test "C7 反向紀錄缺少 hostid 時不影響重跑" {
+    apply_name
+    python3 - "$STATE" "$T/backups/rename-host/node-2-node-1.state" <<'PY2'
+import json, os, sys
+s = json.load(open(sys.argv[1]))
+s["old"], s["new"] = s["new"], s["old"]
+del s["hostid"]
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+os.write(fd, json.dumps(s).encode())
+os.close(fd)
+PY2
+    touch -d '-1 minute' "$STATE"
+    run apply_name
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "C7 同一台改回時換過 IP，仍清除舊的完成紀錄並重新改名" {
+    superseded_fixture
+    python3 - "$T/backups/rename-host/node-2-node-1.state" <<'PY2'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["ip"] = "192.0.2.22"
+open(sys.argv[1], "w").write(json.dumps(s))
+PY2
+    touch -d '+1 minute' "$T/backups/rename-host/node-2-node-1.state"
+    sed -i s/192.0.2.21/192.0.2.22/g "$N/nm.conf" "$N/dns" "$HOME/hosts"
+    export FQDN_IP=192.0.2.22
+    run apply_name
+    echo "$output"
+    [[ "$output" == *"清除舊的完成紀錄"* ]]
+    grep -qx network "$T/events"
+}
+
+@test "C10 DNS_WAIT 為負數或無限大時說明設定錯誤" {
+    for v in -1 inf nan; do
+        sed -i "s/^DNS_WAIT=.*/DNS_WAIT=$v/" "$CONF"
+        run rename_host check
+        [ "$status" -ne 0 ]
+        [[ "$output" == *DNS_WAIT* ]]
+    done
 }
 
 @test "C9 --user 可用大寫與數字帳號，check 也用同一帳號連目標主機" {
