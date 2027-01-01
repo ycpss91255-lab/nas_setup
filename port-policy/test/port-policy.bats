@@ -227,7 +227,7 @@ N
     table
     [ -f "$PP_ROOT/run/lab-ports/rules.nft" ]
     ! calls | grep -q 'stop lab-ports-rollback' || false
-    rm "$T/bin/nft"
+    rm "$T/bin/nft"; hash -r
     for fail in 'exit 1' 'kill -TERM $PPID; exit 0'; do
         stub systemd-run
         pp add --config "$T/conf"
@@ -306,6 +306,8 @@ N
     PP_SESSION=3 run pp confirm
     [ "$status" -ne 0 ]
     PP_SESSION=8 pp confirm
+    PP_SESSION=4294967295 pp add --config "$T/conf"
+    PP_SESSION=9 pp confirm
 }
 
 @test "設定沒包含 SSH 的 port 時拒絕套用" {
