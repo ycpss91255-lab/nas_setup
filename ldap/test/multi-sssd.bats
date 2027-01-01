@@ -38,7 +38,7 @@ precheck() {
     [[ "$h" != conf* ]] || T_CONFLICT[$1]=alice
     T_ROOT[$1]=1; T_PLAN[$1]="計畫 $h"; T_INFO[$1]="uid=1000005"$'\n'"  家目錄 $h"
     if [ "$MODE" = check-overlap ]; then meet check "$1" 2 || return 1; fi
-    if [ "$MODE" = check-term ]; then T_RDIR[$1]=/tmp/left; touch "$T/running"; sleep 30 & meet check "$1" 2 || return 1; kill -TERM $$; wait; fi
+    if [ "$MODE" = check-term ]; then T_RDIR[$1]=/tmp/left; touch "$T/running"; sleep 30 & meet check "$1" 2 || { touch "$T/nomeet"; return 1; }; kill -TERM $$; wait; fi
 }
 run_on() {
     local h="${T_HOST[$1]}" n
@@ -226,6 +226,7 @@ tmp_left() { find /tmp -maxdepth 1 \( -name 'sssd-deploy.*' -o -name 'sssd-remov
         MODE=check-term run go "$s" --host a-1,b-2
         echo "$s: $output"
         [ "$status" -eq 143 ]
+        [ ! -e "$T/nomeet" ]
         [ ! -e "$T/ran" ]
         [[ "$output" == *"--host a-1,b-2"* ]]
         grep -q "a-1 rm -rf '/tmp/left'" "$T/rssh"
