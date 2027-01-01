@@ -29,7 +29,7 @@
 |---|---|---|
 | node_exporter | 回答「這台現在的狀態」,不存資料 | 每台機器,一個容器 |
 | GPU exporter | 回答「這台 GPU 現在的狀態」,不存資料 | 有 NVIDIA GPU 的機器,一個 systemd 服務(見 [GPU](#gpu)) |
-| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,開 8081 |
+| Zabbix | 定時去每台抓資料、保存、網頁與權限 | NAS,應用程式 `zabbix`,網頁 8081 只聽 NAS 本機 |
 | HTTPS 入口 | 用自己的 IP 提供不帶 port 的 HTTPS 網址 | NAS,容器 `zabbix-https*`,見 [`zabbix-https/README.md`](zabbix-https/README.md) |
 
 - **node-exporter 用 docker**:client 只有一個容器和它的映像檔,不裝套件、不改系統設定。

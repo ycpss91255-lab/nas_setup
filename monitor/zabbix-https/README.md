@@ -1,6 +1,6 @@
 # zabbix-https:Zabbix 不帶 port 的 HTTPS 入口
 
-在 NAS 上多開一組容器，用自己的實驗室 IP 提供 `https://<Zabbix 名稱>`。原本的 Zabbix 應用程式不用改，舊網址照常可用。
+在 NAS 上多開一組容器，用自己的實驗室 IP 提供 `https://<Zabbix 名稱>`。原本的 Zabbix 應用程式不用改。
 
 ## 目錄
 
@@ -85,7 +85,7 @@ bash monitor/zabbix-https/deploy.sh remove --config monitor/zabbix-https/site.co
 bash network/add-host.sh remove <短名稱> --config <設定檔>
 ```
 
-原本的 Zabbix 和舊網址不受影響。
+原本的 Zabbix 不受影響，但是沒有這個入口就打不開網頁。要暫時開回 HTTP,見[關掉舊網址](#關掉舊網址)。
 
 ## 憑證
 
@@ -103,7 +103,10 @@ bash network/add-host.sh remove <短名稱> --config <設定檔>
 
 ## 關掉舊網址
 
-新網址穩定後，把原本應用程式 `web` 的 `ports` 從 `"8081:8080"` 改成 `"127.0.0.1:8081:8080"`,就只剩 HTTPS。要退回就改回原本的值。
+`monitor/zabbix/compose.yaml` 的網頁埠已經只聽 NAS 本機(`"127.0.0.1:8081:8080"`)。以前部署、還是 `"8081:8080"` 的應用程式，確認新網址能登入後，在 Container Station 編輯 `zabbix`,改成這個值再按更新。
+
+- 更新會重建整個應用程式的容器，監控會中斷，實測 15 秒，歷史資料會保留。
+- 要退回就改回 `"8081:8080"`,再按更新。
 
 ## 升級
 
