@@ -1577,6 +1577,49 @@ HOOK
     [[ "$retry" == *box-01* && "$retry" != *box-02* ]]
 }
 
+@test "new-host:一台的金鑰登入被拒，其他主機照做，不當成密碼錯誤" {
+    login_stub
+    cat > "$T/check" <<'HOOK'
+if [[ "$*" == *192.0.2.45* ]]; then
+    echo 'Permission denied (publickey).' >&2
+    exit 255
+fi
+HOOK
+    run two
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *密碼錯誤* ]]
+    grep -q 'box-01 .*失敗（登入檢查）' <<< "$output"
+    [ "$(wc -l < "$T/log/login")" -eq 2 ]
+    [[ "$(steps)" == *"--host box-02 "* && "$(steps)" != *box-01* ]]
+    [[ "$(cat "$T/log/zabbix")" == *"--host box-02"* ]]
+}
+
+@test "new-host:一台查不到保留 IP 時只略過它，從原本的步驟接續" {
+    sed -i '/box-01/d' "$T/nas-dns"
+    run two --from verify --current-ip box-01=192.0.2.45
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$(steps)" == *"--host box-02 "* && "$(steps)" != *box-01* ]]
+    [[ "$(cat "$T/log/zabbix")" == *"--host box-02"* ]]
+    retry="$(grep 'bash onboard/new-host.sh ' <<< "$output")"
+    [[ "$retry" == *box-01*"--from verify"* && "$retry" != *box-02* ]]
+    grep -q 'box-01 .*查不到保留 IP' <<< "$output"
+}
+
+@test "new-host:自動重開時首台還沒重開，就不做下一台" {
+    echo 'box-01 4' > "$T/onboard-rc"
+    run two --reboot auto
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c -- '--from reboot' "$T/log/steps")" -eq 1 ]
+    grep -q -- '--host box-01 .*--from reboot' "$T/log/steps"
+    grep -q 'box-01 .*等重開機' <<< "$output"
+    grep -q 'box-02 .*未執行' <<< "$output"
+    [ "$(grep 'new-host.sh .*--from reboot' <<< "$output" | grep -o 'box-0[12]' | sort -u | tr '\n' ' ')" = "box-01 box-02 " ]
+    [ ! -s "$T/log/zabbix" ]
+}
+
 @test "new-host:有第二段時 NAS 上的管理密碼不能取代本機密碼檔" {
     printf 'NAS_SSH=vault\nADMIN_PW_NAS=/private/admin\n' >> "$T/onboard.conf"
     run setsid -w "${base[@]}" --class gpu --yes --login installer --login-pw-file "$T/default.pw" --skip ldap,nfs,zabbix --reboot manual "${pair[@]}"

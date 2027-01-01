@@ -1209,7 +1209,7 @@ info_main() {
     echo "steps ${STEPS[*]}"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
-    echo "identity $(home_path "$(cfg SSH_IDENTITY)")"
+    [ -z "${C[SSH_IDENTITY]:-}" ] || echo "identity $(home_path "${C[SSH_IDENTITY]}")"
     if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
         echo "admin-pw-nas ${C[ADMIN_PW_NAS]}"
         echo "nas-ssh ${C[NAS_SSH]}"

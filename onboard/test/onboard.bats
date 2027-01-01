@@ -2246,6 +2246,97 @@ check_cleanup_session() {
     [[ "$(calls)" != *systemd-run* ]]
 }
 
+@test "onboard here:從 reboot、cleanup 或 verify 續跑時，上一次的服務還在執行就停下" {
+    stub systemctl '[ "$1" != list-units ] || echo "onboard-previous.service loaded active running"'
+    for s in reboot cleanup verify; do
+        ONBOARD_PREVIOUS_WAIT=0 run h --class cluster --from "$s"
+        echo "$output"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *上一次*等* ]]
+        [ -z "$(steps)" ]
+    done
+}
+
+@test "onboard here:上一次的服務正要結束時等它結束再做" {
+    stub sleep
+    stub systemctl 'if [ "$1" = list-units ] && [ "$(grep -c "^systemctl list-units" "$T/log/calls")" -le 2 ]; then echo "onboard-previous.service loaded active running"; fi'
+    run h --class cluster --from verify
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(steps)" = onboard/verify.sh ]
+    [ "$(calls | grep -c '^sleep 1$')" -eq 2 ]
+}
+
+abort_follow() {
+    hk_stubs
+    printf 'adm-s3cret\n' > "$T/apw"; chmod 600 "$T/apw"
+    mv "$T/bin/ssh" "$T/bin/plain"
+    stub ssh 'case "$*" in
+        *"sudo bash"*) exit 255 ;;
+        *"HostName=192.0.2.160"*"test -r"*|*"installer@node-01 "*systemctl*|*"installer@node-01 touch"*) exit 255 ;;
+        *"/tmp/onboard.rd/stop"*) cat > "$T/stop-input"; exit "${STOP_RC:-0}" ;;
+        *"test -r /var/log/onboard/"*) exit 0 ;;
+        *"tail -n"*) kill -TERM "$PPID"; exit 0 ;;
+        *"systemctl show"*) echo active; exit 0 ;;
+    esac
+    exec "$T/bin/plain" "$@"'
+    run timeout 60 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify,reboot \
+        --no-nfs-allow --one-session --session-id abort --from timesync --until folders --login installer --hostkey-fp "$FP" \
+        --connect-ip 192.0.2.160 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01 --renew-wait 1 "$@"
+    echo "$output"
+    calls
+    [ "$status" -eq 143 ]
+}
+
+@test "onboard:換 IP 後重新連線看進度時被中斷，用管理帳號從新的連線請主機停下" {
+    abort_follow --admin-pw-file "$T/apw"
+    line="$(calls | grep '/tmp/onboard.rd/stop')"
+    [[ "$line" == *"opsadmin@node-01"*"sudo -S"* && "$line" != *HostName=192.0.2.160* ]]
+    [ "$(cat "$T/stop-input")" = adm-s3cret ]
+    [[ "$output" == *"已請 node-01 做完目前步驟就停"* ]]
+    [[ "$output$(calls)" != *adm-s3cret* ]]
+    ! calls | grep -qF 'rm -rf /tmp/onboard.rd' || false
+}
+
+@test "onboard:中斷時通知不到主機就警告，沒有 sudo 密碼時不試 sudo" {
+    export STOP_RC=1
+    abort_follow
+    [[ "$output" == *"警告"*"無法通知 node-01 停止"* ]]
+    [[ "$(calls | grep '/tmp/onboard.rd/stop')" != *sudo* ]]
+}
+
+@test "onboard:準備映像檔途中被中斷，先改回原本的 tag 才放掉鎖" {
+    stage_monitor
+    stub_monitor_ssh "x86_64 none"
+    export XDG_RUNTIME_DIR="$T"
+    stub docker 'case "$1" in
+        image) [ -e "$T/tagged" ] && echo sha256:new || echo sha256:old ;;
+        tag) if [ "$2" = sha256:old ]; then
+                sleep 0.3
+                flock -n "$T/nas_setup-images-$UID.lock" true && touch "$T/unlocked"
+                rm "$T/tagged"
+            else touch "$T/tagged"; fi ;;
+        save) touch "$T/saving"; exec sleep 20 ;;
+    esac'
+    export T; export -f prepare_monitor
+    for sig in TERM INT HUP; do
+        rm -f "$T/saving"
+        python3 -c 'import os,signal,sys
+for s in (signal.SIGINT,signal.SIGHUP,signal.SIGTERM): signal.signal(s,signal.SIG_DFL)
+os.setsid(); os.execvp("bash",["bash","-c","prepare_monitor node-01"])' > "$T/out" 2>&1 &
+        p=$!
+        for i in {1..100}; do [ ! -e "$T/saving" ] || break; sleep 0.1; done
+        [ -e "$T/saving" ]
+        kill -"$sig" -- "-$p"
+        rc=0; wait "$p" || rc=$?
+        [ "$rc" -ne 0 ]
+        for i in {1..50}; do flock -n "$T/nas_setup-images-$UID.lock" true && break; sleep 0.1; done
+        flock -n "$T/nas_setup-images-$UID.lock" true
+        [ ! -e "$T/tagged" ]
+        [ ! -e "$T/unlocked" ]
+    done
+}
+
 stop_after_uid() {
     one_host_stubs
     local rd
