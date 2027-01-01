@@ -83,6 +83,10 @@ elif [ -z "$rev" ] && [ -f "$T/nodig-alias" ] && [[ "$name" == ip.lab.* ]]; then
     out=""
 elif [ -z "$rev" ] && [ -f "$T/dig-stale" ] && [[ "$name" == ip.lab.* ]]; then
     out=192.0.2.45
+elif [ -z "$rev" ] && [ -f "$T/dig-other" ] && [[ "$name" == ip.lab.* ]]; then
+    out="$(cat "$T/dig-other")"
+elif [ -n "$rev" ] && [ -f "$T/ptr-servfail" ]; then
+    out=""
 elif [ -z "$rev" ] && [ -f "$T/dig-stale-fqdn" ]; then
     out=192.0.2.45
 elif [ -z "$rev" ] && [ -f "$T/dig-extra" ] && [[ "$name" == ip.lab.* ]]; then
@@ -94,6 +98,8 @@ else
 fi
 if [[ "$all" == *" +short "* ]]; then
     [ -z "$out" ] || echo "$out"
+elif [ -n "$rev" ] && [ -f "$T/ptr-servfail" ]; then
+    echo ";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1"
 elif [ -f "$T/dig-late" ] && [[ "$name" == ip.lab.* ]]; then
     printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1\n%s. 60 IN A 192.0.2.251\n' "$name"
 elif [ -f "$T/dig-servfail" ] && [[ "$name" == ip.lab.* ]]; then
@@ -1461,4 +1467,24 @@ EOF
     [ "$status" -eq 0 ]
     [ ! -e "$T/alias-early" ]
     [[ "$output" == *"DNS 已確認:box-02.lab.example、ip.lab.box-02"* ]]
+}
+
+@test "add-host:remove 後別名回別的 IP、多個 IP 或查詢逾時都算失敗,不當成快取" {
+    for a in 192.0.2.251 $'192.0.2.45\n192.0.2.251' ';; communications error to 192.0.2.2#53: timed out'; do
+        cp "$T/nas/lab.hosts" "$T/keep.hosts"
+        printf '%s\n' "$a" > "$T/dig-other"
+        run ah remove box-01
+        echo "$output"
+        [ "$status" -ne 0 ]
+        rm "$T/dig-other"
+        cp "$T/keep.hosts" "$T/nas/lab.hosts"
+    done
+}
+
+@test "add-host:remove 後反查回 SERVFAIL 時算失敗" {
+    touch "$T/ptr-servfail"
+    run ah remove box-01
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"SERVFAIL"* ]]
 }
