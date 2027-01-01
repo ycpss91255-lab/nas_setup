@@ -8,7 +8,7 @@ setup() {
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
              gpu/install-nvidia-driver.sh gpu/install-container-toolkit.sh gpu/install-rootless-gpu.sh gpu/jetson-stats.sh gpu/next-kernel.sh \
-             onboard/reboot.sh onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
+             onboard/session-key.sh onboard/reboot.sh onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
@@ -98,7 +98,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
     grep -q '^步驟:.* noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify' <<< "$output"
-    grep -q '^步驟:.* timesync apthold nvdriver uid ldapca ldap desktop homes folders engine nvtoolkit rootless ' <<< "$output"
+    grep -q '^步驟:.* timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless ' <<< "$output"
 }
 
 @test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
@@ -1950,4 +1950,152 @@ reboot_remote() {
     verify="$(grep '^onboard/verify.sh ' "$T/log/steps")"
     [[ "$verify" == *" --gpu "* && "$verify" != *"--gpu-exporter"* ]]
     [[ "$verify" == *"--skip "*nvdriver,nvtoolkit,rootlessgpu,jetsonstats,gpu-exporter* ]]
+}
+
+personal() {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/personal"
+    printf 'SESSION_USER=ldapuser\nSSH_IDENTITY=%s/personal\n' "$T" >> "$T/onboard.conf"
+    printf 'personal-s3cret\n' > "$T/spw"; chmod 600 "$T/spw"
+}
+
+@test "未設 SESSION_USER 維持原本 SSH 參數並略過 sessionkey" {
+    run h --class cluster --from sessionkey --until sessionkey
+    [ "$status" -eq 0 ]
+    [[ "$output" == *sessionkey:不用做* ]]
+    pw_stubs
+    run pw_remote --until timesync
+    [ "$status" -eq 0 ]
+    calls | grep -q 'PasswordAuthentication=yes installer@'
+    calls | grep -q 'ControlPersist=600 opsadmin@'
+    [[ "$(calls)" != *session.pub* && "$(calls)" != *BatchMode* ]]
+}
+
+@test "個人帳號格式、同名、缺私鑰設定或公鑰都在連線前拒絕" {
+    stub ssh
+    for name in opsadmin Bad.name ldapuser; do
+        echo "SESSION_USER=$name" >> "$T/onboard.conf"
+        run one_remote --until admin
+        [ "$status" -ne 0 ]
+        [[ "$output" == *SESSION_USER* ]]
+    done
+    echo "SSH_IDENTITY=$T/missing" >> "$T/onboard.conf"
+    run one_remote
+    [ "$status" -ne 0 ]
+    [[ "$output" == *missing.pub* ]]
+    [ -z "$(calls)" ]
+}
+
+@test "個人帳號拒絕拆段及不安全的密碼檔" {
+    personal
+    run pw_remote --until admin
+    [ "$status" -ne 0 ]
+    [[ "$output" == *new-host.sh* && "$output" == *--one-session* ]]
+    cp "$T/spw" "$R/pw"; chmod 644 "$T/spw"
+    for f in "$T/spw" "$R/pw"; do
+        run one_remote --session-pw-file "$f"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *--session-pw-file* ]]
+    done
+    [ -z "$(calls)" ]
+}
+
+@test "個人公鑰在 homes 後續租前安裝，記錄只授權本人，重開與驗證帶入帳號和備援公鑰" {
+    personal
+    one_host_stubs
+    stub getent 'echo ldapuser:x:1001:1001::/home/ldapuser:/bin/bash'
+    stub runuser 'exit 1'
+    stub setfacl
+    stub chgrp
+    run one_here --session-id personal --from homes --login installer --session-pubkey "$T/personal.pub"
+    [ "$status" -eq 0 ]
+    [[ "$(steps | tr '\n' ' ')" == *"install-home-perms.sh onboard/session-key.sh renew ldap/install-nas-folders.sh"* ]]
+    grep -Fq "session-key.sh here --user ldapuser --pubkey $T/personal.pub" "$T/log/steps"
+    grep -q -- '--allow-users .*ldapuser' "$T/log/steps"
+    grep -Fq -- "--admin-pubkey $T/key.pub" "$T/log/steps"
+    calls | grep -q "setfacl -m u:ldapuser:x /var/log/onboard"
+    for ext in log rc; do calls | grep -q "setfacl -m u:ldapuser:r /var/log/onboard/personal.$ext"; done
+    [[ "$(calls)" != *chgrp* ]]
+    rm -f /var/log/onboard/personal.*
+}
+
+@test "沒有可用 ACL 時只有個人帳號可讀記錄與結束碼" {
+    one_host_stubs
+    printf 'SESSION_USER=nobody\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/onboard.conf"
+    stub setfacl 'exit 1'
+    run one_here --session-id fallback --from timesync --until timesync
+    [ "$status" -eq 0 ]
+    for ext in log rc; do
+        [ "$(stat -c %U:%a /var/log/onboard/fallback."$ext")" = nobody:400 ]
+    done
+    rm -f /var/log/onboard/fallback.*
+}
+
+@test "從 timesync 到 sessionkey 用安裝帳號，從 folders 起只用個人金鑰與 sudo 標準輸入" {
+    personal
+    pw_stubs
+    for start in timesync sessionkey folders engine; do
+        : > "$T/log/calls"
+        run pw_remote --from "$start" --until engine --session-pw-file "$T/spw" --bind-pw-file "$T/bpw"
+        [ "$status" -eq 0 ]
+        [[ "$(calls)" != *opsadmin@* && "$output$(calls)" != *s3cret* ]]
+        if [[ "$start" = timesync || "$start" = sessionkey ]]; then
+            calls | grep -q 'installer@.*sudo bash.*--session-pubkey /tmp/onboard.rd/session.pub'
+            [[ "$(calls)" != *ldapuser@* ]]
+        else
+            calls | grep -q 'BatchMode=yes.*PreferredAuthentications=publickey.*ldapuser@.*sudo -S'
+            [[ "$(calls)" != *installer@* && "$(calls)" != *PasswordAuthentication=yes* ]]
+            [ "$(cat "$T/stdin-0")" = $'personal-s3cret\n--onboard-secrets--' ]
+        fi
+    done
+}
+
+@test "個人帳號斷線後用金鑰讀進度，未給密碼檔由 sudo 詢問" {
+    personal
+    stub ssh 'case "$*" in *mktemp*) echo /tmp/onboard.rd ;; *"sudo bash"*) exit 255 ;; *"cat /var/log/onboard/"*) echo 0 ;; *) cat >/dev/null ;; esac'
+    run one_remote --from folders
+    [ "$status" -eq 0 ]
+    calls | grep -q 'ssh -t .*ldapuser@.*sudo bash'
+    calls | grep -q 'BatchMode=yes.*PreferredAuthentications=publickey.*ldapuser@.*cat /var/log/onboard/'
+    [[ "$(calls)" != *opsadmin@* ]]
+}
+
+@test "上線、重開、清理與驗證全程只對備援帳號檢查拒絕密碼" {
+    personal
+    reboot_ssh
+    sed -i '3i if [[ "$*" == *opsadmin@* ]]; then echo "Permission denied (publickey)" >&2; exit 255; fi' "$T/bin/ssh"
+    printf '0\n5\n0\n' > "$T/results"
+    run reboot_remote --from hostname --until verify --one-session --login installer --remove-account installer
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ldapuser 用 key 登入成功"*"opsadmin 不接受密碼登入"* ]]
+    [ "$(calls | grep -c opsadmin@)" -eq 1 ]
+    calls | grep -q 'PubkeyAuthentication=no opsadmin@'
+    calls | grep -q 'installer@.*cat > /tmp/onboard.rd/session.pub'
+    calls | grep -q 'ldapuser@.*--remove-account installer'
+    calls | grep -q 'ldapuser@.*boot_id'
+    calls | grep -q 'ldapuser@.*is-system-running'
+    [ "$(calls | grep ldapuser@ | grep -vc 'BatchMode=yes.*PreferredAuthentications=publickey')" -eq 0 ]
+    [ "$(calls | grep ldapuser@ | grep -Fvc -- "-i $T/personal -o IdentitiesOnly=yes")" -eq 0 ]
+}
+
+@test "個人金鑰驗證失敗就停止清理" {
+    personal
+    stub ssh 'case "$*" in *"ldapuser@node-01 true") exit 255 ;; esac'
+    run one_remote --from cleanup --remove-account installer
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"ldapuser 用 key 登入"*"沒有刪 installer"* ]]
+    [[ "$(calls)" != *"sudo bash"* && "$(calls)" != *opsadmin@* ]]
+}
+
+@test "安裝與個人 sudo 密碼分段傳遞，備援密碼只送到 admin" {
+    personal
+    hk_stubs
+    pw_stubs
+    sed -i '3i if [ "$1" = -G ]; then printf "hostname 192.0.2.21\\nport 22\\nuserknownhostsfile %s\\n" "$T/kh"; exit 0; fi' "$T/bin/ssh"
+    run pw_remote --hostkey-fp "$FP" --skip reboot --remove-account installer --login-pw-file "$T/lpw" --admin-pw-file "$T/apw" \
+        --bind-pw-file "$T/bpw" --session-pw-file "$T/spw" --one-session
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/stdin-0")" = $'login-s3cret\n--onboard-secrets--\nadmin admin-s3cret\nbind bind-s3cret' ]
+    [ "$(cat "$T/stdin-1")" = $'personal-s3cret\n--onboard-secrets--' ]
+    [[ "$output$(calls)$(cat "$T/log/env")" != *s3cret* ]]
+    [[ "$(calls)" != *opsadmin@* ]]
 }

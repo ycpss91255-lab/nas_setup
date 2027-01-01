@@ -518,14 +518,14 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes folders engine nvtoolkit rootless docker syslog hostaudit noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold nvdriver uid ldapca ldap desktop homes sessionkey folders engine nvtoolkit rootless docker syslog hostaudit noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
     grep -qx 'rootless yes' <<< "$output"
     grep -qx 'docker skip' <<< "$output"
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu --merge-to-ldap alice
-    grep -q '^steps .* ldap uid desktop homes folders engine' <<< "$output"
+    grep -q '^steps .* ldap uid desktop homes sessionkey folders engine' <<< "$output"
 }
 
 @test "onboard info:CLASS_<類別>_ROOTLESS=no 時顯示 rootless no" {
@@ -1160,4 +1160,68 @@ INPUT
         [ "$status" -eq 0 ]
         grep '^onboard ' "$T/log/steps" | grep -F -- "--from $step" | grep -Fq gpu-exporter
     done
+}
+
+personal() { printf 'SESSION_USER=ldapuser\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/onboard.conf"; }
+
+@test "個人管理密碼排在管理密碼後，只問一次且不洩漏到接續指令" {
+    personal
+    echo "box-01 1" > "$T/onboard-rc"
+    run interactive --login installer --from admin --skip ldap,monitor --reboot manual <<'INPUT'
+密碼=login-s3cret
+密碼=admin-s3cret
+密碼=admin-s3cret
+密碼=session-s3cret
+開始嗎=y
+INPUT
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"管理帳號 opsadmin"*"個人管理帳號 ldapuser 的密碼"* ]]
+    [[ "$output$(steps)$(calls)" != *s3cret* && ! -e "$T/log/leak" ]]
+    grep -q -- '--session-pw-file .*session.pw' "$T/log/steps"
+    retry="$(grep 'new-host.sh .*--from admin' <<< "$output")"
+    [[ "$retry" != *"$XDG_RUNTIME_DIR"* && "$retry" != *--session-pw-file* ]]
+    [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ]
+}
+
+@test "無終端機依範圍列出個人、安裝與管理密碼" {
+    personal
+    run no_tty --login installer
+    [ "$status" -ne 0 ]
+    [[ "$output" == *--login-pw-file*--admin-pw-file*--session-pw-file* ]]
+    for start in timesync sessionkey folders; do
+        run no_tty --login installer --from "$start"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *--session-pw-file* && "$output" != *--admin-pw-file* ]]
+        if [ "$start" = folders ]; then [[ "$output" != *--login-pw-file* ]]; else [[ "$output" == *--login-pw-file* ]]; fi
+    done
+    run no_tty --from zabbix --nas-user nasowner --nas-pw-file "$T/default.pw"
+    [ "$status" -eq 0 ]
+}
+
+@test "續跑保留安裝帳號與個人密碼檔，folders 起不再用安裝帳號登入" {
+    personal
+    echo "box-01 1" > "$T/onboard-rc"
+    for start in timesync folders; do
+        : > "$T/log/steps"
+        run no_tty --login installer --from "$start" --skip ldap,monitor --reboot manual --login-pw-file "$T/default.pw" --session-pw-file "$T/default.pw"
+        [ "$status" -eq 1 ]
+        [[ "$(steps)" == *"--session-pw-file $T/default.pw"* ]]
+        if [ "$start" = folders ]; then [[ "$(steps)" != *"--login installer"* ]]; else [[ "$(steps)" == *"--login installer"* ]]; fi
+        retry="$(grep 'new-host.sh .*--from' <<< "$output")"
+        [[ "$retry" == *"--login installer"*"--session-pw-file $T/default.pw"* ]]
+    done
+}
+
+@test "個人密碼檔拒絕寬鬆權限與 repo 路徑，說明列出無人操作參數" {
+    personal
+    cp "$T/default.pw" "$R/session.pw"
+    chmod 644 "$T/default.pw"
+    for f in "$T/default.pw" "$R/session.pw"; do
+        run no_tty --session-pw-file "$f"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$f"* ]]
+    done
+    [ ! -s "$T/log/steps" ]
+    run bash /repo/onboard/new-host.sh --help
+    [[ "$output" == *"homes sessionkey"*"不用人在旁邊"*"--session-pw-file"* ]]
 }
