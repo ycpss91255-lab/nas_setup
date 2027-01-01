@@ -698,6 +698,7 @@ ev() {
         ev k2 systemd-change /usr/bin/vim
         ev d12 etc-change /usr/bin/dpkg
         ev d13 etc-change /usr/bin/dpkg
+        ev d14 etc-change /usr/bin/dpkg | sed 's/success=yes exit=3/success=no exit=ENOENT(No such file or directory)/'
         ev k3 etc-change /usr/bin/perl
     } > "$T/in"
     feed < "$T/in"
