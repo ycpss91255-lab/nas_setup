@@ -4,9 +4,10 @@ load helper
 
 setup() {
     common_setup
+    echo 00000000-0000-4000-8000-000000000001 > "$T/boot_id"
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
-             onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
+             onboard/reboot.sh onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh; do
         mkdir -p "$R/$(dirname "$f")"
         printf '#!/bin/bash\necho "%s $* secrets=${INSTALL_ALL_SECRETS:+$(cat "$INSTALL_ALL_SECRETS/bind")}" >> %s/log/steps\n' "$f" "$T" > "$R/$f"
@@ -53,7 +54,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
     run h --class cluster
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/reboot.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:非 dgx 類別略過 apthold" {
@@ -95,6 +96,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
+    grep -q '^步驟:.* noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
     grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes folders engine ' <<< "$output"
 }
 
@@ -121,7 +123,7 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 @test "onboard here:--skip 與 --from" {
     run h --class cluster --from ldap --skip syslog,engine,docker,rootless
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/reboot.sh onboard/verify.sh " ]
 }
 
 @test "onboard here:不認得的步驟或類別時停止,不執行任何步驟" {
@@ -406,7 +408,7 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class gpu --from monitor --stage "$T/stage"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "monitor/client/install-node-exporter.sh monitor/client/install-gpu-exporter.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "monitor/client/install-node-exporter.sh onboard/reboot.sh monitor/client/install-gpu-exporter.sh onboard/verify.sh " ]
     grep -q "^monitor/client/install-gpu-exporter.sh here --src $T/stage/gpu" "$T/log/steps"
 }
 
@@ -452,7 +454,9 @@ stub_monitor_ssh() {
         *mktemp*) echo /tmp/onboard.rd ;;
         *uname*) echo "$TARGET_INFO" ;;
         *PubkeyAuthentication=no*) echo "Permission denied (publickey)"; exit 1 ;;
-        "tar -xf"*) cat > "$T/sent.tar"; tar -tf "$T/sent.tar" > "$T/tarlist"; exit $? ;;
+        "tar -xf"*) cat > "$T/phase.tar"; tar -tf "$T/phase.tar" >> "$T/tarlist"
+            if tar -tf "$T/phase.tar" | grep -q stage/node-exporter.meta; then mv "$T/phase.tar" "$T/sent.tar"; fi
+            exit 0 ;;
     esac; done; [ -t 0 ] || cat >/dev/null'
 }
 
@@ -586,7 +590,7 @@ stage_monitor() {
 @test "onboard here:--skip 給多次時合併" {
     run h --class cluster --skip syslog --skip engine --skip docker --skip rootless --from folders
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "ldap/install-nas-folders.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/reboot.sh onboard/verify.sh " ]
 }
 
 @test "onboard:install-gpu-exporter.sh 沒有 MODE=remote 時停止,不 source" {
@@ -688,7 +692,7 @@ docker save $image" ]
     run h --class cluster --merge-to-ldap alice
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh ldap/install-sssd-ldap.sh ldap/fix-local-uid.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/reboot.sh onboard/verify.sh " ]
     grep -q '^ldap/install-sssd-ldap.sh .*--merge-to-ldap alice' "$T/log/steps"
     grep -q '^ldap/fix-local-uid.sh here --yes --merge-to-ldap alice' "$T/log/steps"
 }
@@ -716,7 +720,7 @@ docker save $image" ]
     [ ! -s "$T/log/steps" ]
 }
 
-one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify --no-nfs-allow --one-session "$@"; }
+one_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 --skip verify,reboot --no-nfs-allow --one-session "$@"; }
 
 @test "onboard:--one-session 時整台只問一次 sudo,用安裝帳號從現在的 IP 連線,續租交給主機" {
     printf 's3cret-pw\n' > "$T/bind"; chmod 600 "$T/bind"
@@ -884,7 +888,7 @@ one_here() { h --class cluster --one-session --connect-ip 192.0.2.160 --renew-to
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c '^systemd-run')" -eq 1 ]
-    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "onboard/hostname.sh onboard/admin-account.sh unit-start onboard/remove-tailscale.sh onboard/time-sync.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh renew ldap/install-nas-folders.sh onboard/docker-engine.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh onboard/reboot.sh onboard/verify.sh " ]
     grep -q 'install-sssd-ldap.sh .* secrets=s3cret-pw' "$T/log/steps"
     [ "$(cat /var/log/onboard/t3.rc)" = 0 ]
     grep -q 'renew' /var/log/onboard/t3.log
@@ -1345,12 +1349,12 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     mapfile -t L < <(calls | grep 'onboard/onboard.sh here')
     [ "${#L[@]}" -eq 3 ]
     [[ "${L[0]}" == *"installer@192.0.2.21"*"--until admin"* ]]
-    [[ "${L[1]}" == *"opsadmin@192.0.2.21"*"--from tailscale --until gpu-exporter"* ]]
-    [[ "${L[2]}" == *"opsadmin@192.0.2.21"*"--from cleanup"* ]]
+    [[ "${L[1]}" == *"opsadmin@192.0.2.21"*"--from tailscale --until monitor"* ]]
+    [[ "${L[2]}" == *"opsadmin@192.0.2.21"*"--from reboot"* ]]
     [[ "${L[2]}" == *"--remove-account installer"*"--admin-key-checked"* ]]
     [[ "${L[1]}" != *"--remove-account"* ]]
     kc="$(calls | grep -n 'BatchMode=yes.*opsadmin@192.0.2.21 true' | head -n1 | cut -d: -f1)"
-    c3="$(calls | grep -n -- '--from cleanup' | head -n1 | cut -d: -f1)"
+    c3="$(calls | grep -n -- '--from reboot' | head -n1 | cut -d: -f1)"
     [ -n "$kc" ] && [ "$kc" -lt "$c3" ]
 }
 
@@ -1361,6 +1365,7 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     echo "$output"
     [ "$status" -ne 0 ]
     ! calls | grep -q -- '--from cleanup' || false
+    ! calls | grep -q -- '--from reboot' || false
     [[ "$output" == *"沒有刪"* ]]
 }
 
@@ -1370,7 +1375,9 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     echo "$output"
     [ "$status" -eq 0 ]
     ! calls | grep -q -- '--from cleanup' || false
-    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 3 ]
+    calls | grep 'onboard/onboard.sh here' | grep -q -- '--from reboot'
+    ! calls | grep 'onboard/onboard.sh here' | grep -q -- '--remove-account' || false
 }
 
 @test "onboard:--one-session 加 --remove-account 時,刪帳號那一段用名稱連線,不再續租、不用暫時服務" {
@@ -1381,8 +1388,10 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [ "$status" -eq 0 ]
     first="$(calls | grep 'onboard/onboard.sh here' | head -n1)"
     last="$(calls | grep 'onboard/onboard.sh here' | tail -n1)"
-    [[ "$first" == *"installer@node-01"*"--until gpu-exporter"*"--one-session"* ]]
-    [[ "$last" == *"opsadmin@node-01"*"--from cleanup"* ]]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
+    [[ "$first" == *"installer@node-01"*"--until monitor"*"--one-session"* ]]
+    [[ "$last" == *"--remove-account installer"* ]]
+    [[ "$last" == *"opsadmin@node-01"*"--from reboot"* ]]
     [[ "$last" != *"HostName=192.0.2.160"* ]]
     [[ "$last" != *"--renew-to"* ]]
     [[ "$last" != *"--one-session"* ]]
@@ -1630,4 +1639,121 @@ pw_remote() { bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 19
     [ "$status" -eq 0 ]
     [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 1 ]
     calls | grep 'onboard/onboard.sh here' | grep -q -- '--from cleanup'
+}
+
+@test "onboard here:reboot 預設 manual，依類別傳入 GPU 和允許的帳號" {
+    run h --class cluster --from reboot --until reboot
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$T/log/steps")" == *"reboot.sh here "*"--mode manual"* ]]
+    [[ "$(cat "$T/log/steps")" != *--gpu* ]]
+    gpu_conf
+    run h --class gpu --from reboot --until reboot --login installer --reboot auto
+    [ "$status" -eq 0 ]
+    line="$(tail -1 "$T/log/steps")"
+    [[ "$line" == *"--mode auto"* && "$line" == *--gpu* ]]
+    grep -Eq -- '--allow-users (opsadmin,installer|installer,opsadmin)( |$)' <<< "$line"
+    run h --class cluster --from reboot --until reboot --remove-account olduser
+    [ "$status" -eq 0 ]
+    tail -1 "$T/log/steps" | grep -Eq -- '--allow-users (opsadmin,olduser|olduser,opsadmin)( |$)'
+}
+
+@test "onboard here:reboot 原樣傳回 4 和 5，其他錯誤照常停止" {
+    for rc in 4 5 1; do
+        echo "exit $rc" > "$R/onboard/reboot.sh"
+        run h --class cluster --from reboot
+        [ "$status" -eq "$rc" ]
+        [ ! -s "$T/log/steps" ]
+        if [ "$rc" = 1 ]; then
+            [[ "$output" == *失敗*"--from reboot"* ]]
+        else
+            [[ "$output" != *失敗* ]]
+        fi
+    done
+}
+
+reboot_ssh() {
+    hk_stubs
+    mv "$T/boot_id" "$T/old-id"
+    stub sleep
+    stub ssh 'case "$*" in
+        "-G "*) printf "hostname 192.0.2.21\nport 22\nhostkeyalias ip.lab.node-01\nuserknownhostsfile %s\n" "$T/kh"; exit 0 ;;
+        *mktemp*) echo /tmp/onboard.rd; exit 0 ;;
+        *"/proc/sys/kernel/random/boot_id"*|*"onboard/onboard.sh here"*)
+            for a; do
+                case "$a" in UserKnownHostsFile=*) cat "${a#*=}" >> "$T/pins" ;; esac
+            done ;;
+    esac
+    case "$*" in
+        *"/proc/sys/kernel/random/boot_id"*)
+            n=$(grep -c /proc/sys/kernel/random/boot_id "$T/log/calls")
+            case "$n" in
+                1|3) cat "$T/old-id" ;;
+                2) exit 255 ;;
+                *) if [ -f "$T/stuck" ]; then cat "$T/old-id"; else echo 00000000-0000-4000-8000-000000000002; fi ;;
+            esac ;;
+        *"onboard/onboard.sh here"*)
+            n=$(grep -c "onboard/onboard.sh here" "$T/log/calls")
+            rc="$(sed -n "${n}p" "$T/results")"
+            exit "${rc:-1}" ;;
+        *) [ -t 0 ] || cat >/dev/null ;;
+    esac'
+}
+reboot_remote() {
+    timeout 12 bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 \
+        --hostkey-fp "$FP" --from reboot --until reboot --reboot auto "$@"
+}
+
+@test "onboard:斷線或 boot_id 沒變時繼續等，變更後用同一把主機金鑰重跑第二段" {
+    reboot_ssh
+    printf '5\n0\n' > "$T/results"
+    run reboot_remote --reboot-wait 60
+    echo "$output"
+    [ "$status" -eq 0 ]
+    events="$(calls | awk '/\/boot_id/{print "id"} /onboard\/onboard.sh here/{print "here"} /^sleep /{print $2}')"
+    [ "$events" = $'id\nhere\n5\nid\n5\nid\n5\nid\nhere' ]
+    [ "$(calls | grep -c 'BatchMode=yes.*opsadmin@node-01.*\/boot_id')" -eq 4 ]
+    [ "$(calls | grep -E '/boot_id|onboard/onboard.sh here' | grep -c 'StrictHostKeyChecking=yes')" -eq 6 ]
+    [ "$(grep -Fxc "ip.lab.node-01 $(cut -d' ' -f1,2 "$T/hk.pub")" "$T/pins")" -eq 6 ]
+    [ "$(calls | grep 'onboard/onboard.sh here' | grep -- '--from reboot' | grep -- '--until reboot' | grep -c -- '--reboot auto')" -eq 2 ]
+}
+
+@test "onboard:等重開逾時就停止，提示查看主控台及從 reboot 接續" {
+    reboot_ssh
+    touch "$T/stuck"
+    echo 5 > "$T/results"
+    run reboot_remote --reboot-wait 1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *主控台* && "$output" == *"--from reboot"* ]]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 1 ]
+}
+
+@test "onboard:第二段再回 5 時停止，不再等下一次重開" {
+    reboot_ssh
+    printf '5\n5\n0\n' > "$T/results"
+    run reboot_remote
+    [ "$status" -eq 1 ]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 2 ]
+    [ "$(calls | grep -c /boot_id)" -eq 4 ]
+}
+
+@test "onboard:第二段回 4 時提示重開後從 reboot 接續" {
+    reboot_ssh
+    echo 4 > "$T/results"
+    run reboot_remote
+    [ "$status" -eq 4 ]
+    [[ "$output" == *重開*"--from reboot"* ]]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 1 ]
+}
+
+@test "onboard:第一段缺 docker 回 3 時不進入 reboot" {
+    stub ssh 'case "$*" in
+        *mktemp*) echo /tmp/onboard.rd ;;
+        *"onboard/onboard.sh here"*) exit 3 ;;
+        *) [ -t 0 ] || cat >/dev/null ;;
+    esac'
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host node-01 --class cluster --name node-01 \
+        --from rootless --one-session --stop-without-docker
+    [ "$status" -eq 3 ]
+    [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 1 ]
+    [[ "$(calls)" != *boot_id* && "$(calls)" != *"--from reboot"* ]]
 }

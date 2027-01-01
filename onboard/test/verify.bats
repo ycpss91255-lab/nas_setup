@@ -12,6 +12,7 @@ setup() {
 }
 teardown() {
     setup_ok || return 0
+    if [ "$(readlink /run/reboot-required)" = "$T/required" ]; then rm -f /run/reboot-required; fi
     rm -f /run/docker.sock /run/verify-acl.*
     restore "$T/sudoers.orig" /etc/sudoers
     rm -f /etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/sshd_config.d/05-test.conf
@@ -430,4 +431,15 @@ add_ghost() {
     echo "$output"
     [ "$status" -eq 0 ]
     [[ "$output" == *"驗證結果"* ]]
+}
+
+@test "verify:有待重開標記時不檢查重開機" {
+    if [ ! -e /run/reboot-required ]; then
+        touch "$T/required"
+        ln -s "$T/required" /run/reboot-required
+    fi
+    run bash /repo/onboard/verify.sh here --admin opsadmin --subnet 192.0.2.0/24 \
+        --skip hostname,admin,tailscale,timesync,ldap,folders,docker,rootless,syslog,hostaudit,audit,monitor
+    [ "$status" -eq 0 ]
+    [[ "$output" != *重開* && "$output" != *reboot* ]]
 }

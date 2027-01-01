@@ -8,11 +8,18 @@ setup() {
     mkdir -p "$R/network" "$R/ldap" "$R/onboard" "$R/syslog" "$R/desktop" "$R/monitor/client"
     mkdir -p "$R/tools"; cp /repo/tools/images-common.sh "$R/tools/"
     printf '#!/bin/bash\necho "add-host $*" >> %s/log/steps\n' "$T" > "$R/network/add-host.sh"
-    printf '#!/bin/bash\necho "nfs $*" >> %s/log/steps\n' "$T" > "$R/ldap/nas-nfs-access.sh"
+    cat > "$R/ldap/nas-nfs-access.sh" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$T/log/nfs"
+args="$*"
+args="${args// --password-file $T\/default.pw/}"
+echo "nfs ${args// --user nasowner --no-user-prompt/}" >> "$T/log/steps"
+STUB
     cat > "$R/onboard/onboard.sh" <<STUB
 #!/bin/bash
 if [ "\$1" = info ]; then exec bash /repo/onboard/onboard.sh "\$@"; fi
 echo "onboard \$*" >> $T/log/steps
+if env | grep -q s3cret; then touch "$T/log/leak"; fi
 while read -r m rc; do [[ " \$* " == *" \$m "* ]] && exit "\$rc"; done < <(cat $T/onboard-rc 2>/dev/null)
 exit 0
 STUB
@@ -27,6 +34,14 @@ exit "${ZABBIX_RC:-0}"
 STUB
     : > "$T/onboard-rc"
     ssh-keygen -q -t ed25519 -N '' -f "$T/key"
+    export XDG_RUNTIME_DIR="$T/runtime"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    echo sample > "$T/default.pw"
+    chmod 600 "$T/default.pw"
+    for n in box-01 box-02; do echo "ip.lab.$n $(cut -d' ' -f1,2 "$T/key.pub")"; done > "$T/kh"
+    stub ssh-keyscan 'echo "${!#} $(cut -d" " -f1,2 "$T/key.pub")"'
+    base=(bash /repo/onboard/new-host.sh --config "$T/onboard.conf" --add-host-config "$T/add-host.conf" --renew-wait 2)
+    one=(--class gpu box-01 02:00:00:00:00:01)
     cat > "$T/onboard.conf" <<CONF
 NAS=192.0.2.10
 LDAP_DOMAIN=example.org
@@ -67,7 +82,7 @@ CONF
 echo "ssh \$*" >> $T/log/calls
 a="\$*"
 case "\$a" in
-    "-G "*) n="\${!#}"; echo "hostname \$n"; echo "hostkeyalias ip.lab.\$n"; exit 0 ;;
+    "-G "*) n="\${!#}"; echo "hostname \$n"; echo "hostkeyalias ip.lab.\$n"; echo "userknownhostsfile $T/kh"; exit 0 ;;
     *"/etc/exports"*) cat $T/exports; exit 0 ;;
     *".leases"*) cat $T/leases; exit 0 ;;
     *"command -v docker"*) [ -f $T/nodocker ] && exit 1; echo /usr/bin/docker; exit 0 ;;
@@ -95,7 +110,21 @@ STUB
 }
 teardown() { common_teardown; }
 
-nh() { bash /repo/onboard/new-host.sh --config "$T/onboard.conf" --add-host-config "$T/add-host.conf" --renew-wait 2 "$@"; }
+nh_args() {
+    cmd=("${base[@]}")
+    local opt
+    for opt in admin bind nas login; do
+        if [ "$opt" = login ]; then
+            [[ " $* " == *" --login "* ]] || continue
+            [[ " $* " != *" --from "* || " $* " == *" --from admin "* ]] || continue
+        fi
+        [[ " $* " == *" --$opt-pw-file "* ]] || cmd+=("--$opt-pw-file" "$T/default.pw")
+    done
+    [[ " $* " == *" --nas-user "* ]] || cmd+=(--nas-user nasowner)
+    [[ " $* " == *" --reboot "* ]] || cmd+=(--reboot manual)
+    cmd+=("$@")
+}
+nh() { nh_args "$@"; setsid -w "${cmd[@]}"; }
 two() { nh --class gpu --yes "$@" box-01 02:00:00:00:00:01 box-02 02:00:00:00:00:02; }
 steps() { cat "$T/log/steps" 2>/dev/null || true; }
 kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
@@ -217,7 +246,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
 }
 
 @test "new-host:某台失敗就停下,後面的主機不做,印出接著做的指令" {
-    echo "box-01 4" > "$T/onboard-rc"
+    echo "box-01 1" > "$T/onboard-rc"
     run two
     echo "$output"
     [ "$status" -eq 1 ]
@@ -226,7 +255,7 @@ kinds() { awk '{print $1}' "$T/log/steps" | tr '\n' ' '; }
 }
 
 @test "new-host:多台時不建議直接用 onboard 停下的那一步接著做" {
-    echo "box-02 4" > "$T/onboard-rc"
+    echo "box-02 1" > "$T/onboard-rc"
     run two
     echo "$output"
     [ "$status" -eq 1 ]
@@ -466,7 +495,7 @@ L
 @test "onboard:--no-nfs-allow 時不呼叫 nas-nfs-access" {
     mkdir -p "$R/ldap"
     printf '#!/bin/bash\necho "nfs-real $*" >> %s/log/steps\n' "$T" > "$R/ldap/nas-nfs-access.sh"
-    stub ssh 'for a; do case "$a" in *SSH_CONNECTION*) echo 192.0.2.45 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
+    stub ssh 'for a; do case "$a" in *boot_id*) echo 00000000-0000-4000-8000-000000000001 ;; *SSH_CONNECTION*) echo 192.0.2.45 ;; *mktemp*) echo /tmp/onboard.rd ;; esac; done; [ -t 0 ] || cat >/dev/null'
     run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host box-01 --class gpu --name box-01 --skip verify,monitor --no-nfs-allow
     echo "$output"
     [ "$status" -eq 0 ]
@@ -481,7 +510,7 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
@@ -801,7 +830,8 @@ L
 
 @test "new-host:沒給 --yes 時接續指令不帶 --yes" {
     echo "box-01 1" > "$T/onboard-rc"
-    run script -qec "bash /repo/onboard/new-host.sh --config $T/onboard.conf --add-host-config $T/add-host.conf --class gpu box-01 02:00:00:00:00:01" /dev/null <<< y
+    nh_args "${one[@]}"
+    run script -qec "$(printf '%q ' "${cmd[@]}")" /dev/null <<< y
     echo "$output"
     grep -q -- '--from hostname' <<< "$output"
     [[ "$output" != *"--yes"* ]]
@@ -866,4 +896,214 @@ L
     [ "$(grep -c 'new-host.sh .*--from hostname' <<< "$output")" -eq 2 ]
     grep 'new-host.sh .*box-01 .*--from hostname' <<< "$output" | grep -vq box-02
     grep 'new-host.sh .*box-02 .*--from hostname' <<< "$output" | grep -vq box-01
+}
+
+no_tty() { setsid -w "${base[@]}" "${one[@]}" --yes "$@" < /dev/null; }
+interactive() { python3 /repo/onboard/test/new-host-tty.py "${base[@]}" "${one[@]}" "$@"; }
+
+@test "new-host:參數齊全時不讀終端機，已知別名不掃描金鑰" {
+    sed -i 's/ip.lab.box-01/known.box-01/' "$T/kh"
+    sed -i 's/hostkeyalias ip.lab./hostkeyalias known./' "$T/bin/ssh"
+    nh_args "${one[@]}" --yes --login installer --reboot auto --reboot-wait 42
+    run python3 /repo/onboard/test/new-host-tty.py "${cmd[@]}" < /dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *需要重開機時會自動重開一次，過程中連線會中斷再接回* ]]
+    [[ "$(calls)" != *ssh-keyscan* ]]
+    grep -Fq -- "--password-file $T/default.pw --user nasowner --no-user-prompt" "$T/log/nfs"
+    grep '^onboard ' "$T/log/steps" | grep -q -- '--reboot auto'
+    grep '^onboard ' "$T/log/steps" | grep -q -- '--reboot-wait 42'
+}
+
+@test "new-host:沒有終端機時一次列出所有缺少的參數，不執行任何步驟" {
+    : > "$T/kh"
+    run no_tty --login installer
+    [ "$status" -ne 0 ]
+    for opt in login-pw-file admin-pw-file bind-pw-file nas-user nas-pw-file hostkey-fp reboot; do
+        [[ "$output" == *"--$opt"* ]]
+    done
+    [ ! -s "$T/log/steps" ]
+    [ ! -s "$T/log/zabbix" ]
+}
+
+@test "new-host:只缺重開選項且沒有終端機時用 manual，略過範圍外的密碼" {
+    run no_tty --from reboot --login installer --skip monitor --admin-pw-file "$T/default.pw"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *需要重開機時不會自動重開，會說明怎麼接著做* ]]
+    grep -q -- '--reboot manual' "$T/log/steps"
+    [ ! -s "$T/log/zabbix" ]
+}
+
+@test "new-host:沒有共用資料夾且跳過 monitor、ldap 和 reboot 時只需管理密碼" {
+    run setsid -w "${base[@]}" --class bare --yes --skip monitor,ldap,reboot --admin-pw-file "$T/default.pw" box-01 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "add-host onboard " ]
+}
+
+@test "new-host:只做 zabbix 時只要 NAS 帳號與密碼" {
+    : > "$T/kh"
+    run no_tty --from zabbix --nas-user nasowner --nas-pw-file "$T/default.pw"
+    [ "$status" -eq 0 ]
+    [ ! -s "$T/log/steps" ]
+    [ -s "$T/log/zabbix" ]
+    [[ "$(calls)" != *ssh-keyscan* ]]
+}
+
+@test "new-host:dry-run 缺密碼和金鑰也不詢問或掃描" {
+    : > "$T/kh"
+    run no_tty --dry-run --login installer
+    [[ "$output" == *已完成*保留* ]]
+    [[ "$(calls)" != *ssh-keyscan* ]]
+    [ "$(kinds)" = "add-host " ]
+    grep -q -- '--dry-run' "$T/log/steps"
+}
+
+@test "new-host:開始前核對管理密碼並重問，NAS 用預設帳號，成功後刪掉密碼檔" {
+    run interactive --login installer <<'INPUT'
+密碼=login-s3cret
+密碼=wrong-s3cret
+密碼=different-s3cret
+密碼=admin-s3cret
+密碼=admin-s3cret
+密碼=bind-s3cret
+nasowner=
+密碼=nas-s3cret
+需要重開機時自動重開嗎?[y/N]=y
+開始嗎=y
+INPUT
+    [ "$status" -eq 0 ]
+    [[ "$output" == *新主機上線*nasowner*需要重開機時自動重開嗎*需要重開機時會自動重開一次*開始嗎* ]]
+    [[ "$output$(steps)$(calls)" != *s3cret* ]]
+    [ "$(wc -l < "$T/log/files")" -eq 4 ]
+    [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ]
+    for opt in login admin bind; do
+        f="$(awk -v opt="--$opt-pw-file" '{for(i=1;i<NF;i++) if($i==opt)print $(i+1)}' "$T/log/steps")"
+        [ "$f" = "$(cat "$T/log/$opt.path")" ]
+    done
+    grep -q -- '--reboot auto' "$T/log/steps"
+    [ ! -e "$T/log/leak" ]
+    f="$(awk '{for(i=1;i<NF;i++) if($i=="--password-file")print $(i+1)}' "$T/log/nfs")"
+    [ "$f" = "$(cat "$T/log/nas.path")" ]
+    for log in nfs zabbix; do
+        grep -Fq -- "--password-file $f" "$T/log/$log"
+        grep -q -- '--user nasowner --no-user-prompt' "$T/log/$log"
+    done
+}
+
+@test "new-host:只用 sudo 時問一次，失敗後清除密碼檔且接續指令不含暫存路徑" {
+    echo "box-01 1" > "$T/onboard-rc"
+    run interactive --from reboot --skip monitor <<'INPUT'
+密碼=admin-s3cret
+需要重開機時自動重開嗎?[y/N]=
+開始嗎=y
+INPUT
+    [ "$status" -eq 1 ]
+    [ "$(wc -l < "$T/log/files")" -eq 1 ]
+    grep -Fq -- "--admin-pw-file $(cat "$T/log/files")" "$T/log/steps"
+    grep -q -- '--reboot manual' "$T/log/steps"
+    [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ]
+    retry="$(grep 'new-host.sh .*--from reboot' <<< "$output")"
+    [[ "$retry" != *"$XDG_RUNTIME_DIR"* && "$retry" != *--admin-pw-file* ]]
+}
+
+@test "new-host:確認時中斷也會刪掉密碼檔" {
+    run interactive --from verify --skip monitor <<'INPUT'
+密碼=admin-s3cret
+開始嗎=中斷
+INPUT
+    [[ "$status" = 130 || "$status" = 1 ]]
+    [ "$(wc -l < "$T/log/files")" -eq 1 ]
+    [ -z "$(ls -A "$XDG_RUNTIME_DIR")" ]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "new-host:NAS 沒有預設帳號時空白要重問" {
+    sed -i '/^NAS_USER=/d' "$T/add-host.conf"
+    run interactive --from zabbix --nas-pw-file "$T/default.pw" <<'INPUT'
+NAS=
+NAS=otheruser
+開始嗎=y
+INPUT
+    [ "$status" -eq 0 ]
+    grep -q -- '--user otheruser --no-user-prompt' "$T/log/zabbix"
+}
+
+scan_host() {
+    interactive --from verify --skip monitor --admin-pw-file "$T/default.pw" "$@"
+}
+
+@test "new-host:用保留 IP 掃描 ed25519，確認指紋後才交給 onboard" {
+    : > "$T/kh"
+    fp="$(ssh-keygen -lf "$T/key.pub" | awk '{print $2}')"
+    run scan_host <<'INPUT'
+和主控台上的一樣嗎?[y/N]=y
+開始嗎=y
+INPUT
+    [ "$status" -eq 0 ]
+    [[ "$output" == *新主機上線*"$fp"*和主控台上的一樣嗎*開始嗎* ]]
+    calls | grep -q '^ssh-keyscan .*\-t ed25519 .*192.0.2.45'
+    grep -Fq -- "--hostkey-fp $fp" "$T/log/steps"
+}
+
+@test "new-host:掃描優先用 current-ip 再用租約，拒絕金鑰就停止" {
+    : > "$T/kh"
+    printf 'lease 192.0.2.160 {\n  binding state active;\n  hardware ethernet 02:00:00:00:00:01;\n}\n' > "$T/leases"
+    run scan_host --current-ip box-01=192.0.2.161 <<< '和主控台上的一樣嗎?[y/N]=n'
+    [ "$status" -eq 1 ]
+    calls | grep -q '^ssh-keyscan .*192.0.2.161'
+    : > "$T/log/calls"
+    run scan_host <<< '和主控台上的一樣嗎?[y/N]='
+    [ "$status" -eq 1 ]
+    calls | grep -q '^ssh-keyscan .*192.0.2.160'
+    [ ! -s "$T/log/steps" ]
+    [ ! -s "$T/kh" ]
+}
+
+@test "new-host:找不到 IP 或掃不到金鑰時在 add-host 前停止" {
+    : > "$T/kh"
+    stub ssh-keyscan 'exit 1'
+    nh_args "${one[@]}" --yes
+    for reason in scan ip; do
+        if [ "$reason" = ip ]; then : > "$T/hosts"; fi
+        : > "$T/log/calls"
+        run python3 /repo/onboard/test/new-host-tty.py "${cmd[@]}" < /dev/null
+        [ "$status" -eq 1 ]
+        [[ "$output" == *開機* && "$output" == *網路* && "$output" == *沒有* ]]
+        [ ! -s "$T/log/steps" ]
+        if [ "$reason" = scan ]; then
+            [[ "$(calls)" == *ssh-keyscan* ]]
+        else
+            [[ "$(calls)" != *ssh-keyscan* ]]
+        fi
+    done
+}
+
+@test "new-host:一台等重開機時另一台照常進 Zabbix，只有待重開的主機要接續" {
+    echo 'box-01 4' > "$T/onboard-rc"
+    run two --reboot auto --reboot-wait 77
+    [ "$status" -eq 4 ]
+    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    [[ "$output" == *box-01*等重開機* ]]
+    [[ "$(cat "$T/log/zabbix")" == *"--host box-02"* && "$(cat "$T/log/zabbix")" != *box-01* ]]
+    retry="$(grep 'new-host.sh .*--from reboot' <<< "$output")"
+    [[ "$retry" == *"box-01 02:00:00:00:00:01"* && "$retry" != *box-02* ]]
+    [[ "$retry" == *"--reboot auto"* && "$retry" == *"--reboot-wait 77"* ]]
+}
+
+@test "new-host:同時等 docker 和重開機時回 3，分開列出接續指令" {
+    printf 'box-01 4\nbox-02 3\n' > "$T/onboard-rc"
+    run two
+    [ "$status" -eq 3 ]
+    [ ! -s "$T/log/zabbix" ]
+    reboot_cmd="$(grep 'new-host.sh .*--from reboot' <<< "$output")"
+    docker_cmd="$(grep 'new-host.sh .*--from rootless' <<< "$output")"
+    [[ "$reboot_cmd" == *box-01* && "$reboot_cmd" != *box-02* ]]
+    [[ "$docker_cmd" == *box-02* && "$docker_cmd" != *box-01* ]]
+}
+
+@test "new-host:說明列出重開選項和結束碼 4" {
+    run bash /repo/onboard/new-host.sh --help
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"--reboot auto|manual"* && "$output" == *"--reboot-wait"* ]]
+    grep -E '4.*重開|重開.*4' <<< "$output"
+    grep -Fq 'noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
 }
