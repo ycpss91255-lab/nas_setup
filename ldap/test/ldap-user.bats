@@ -633,6 +633,8 @@ group_at_limit() {
         not has_dn "$D"
         if [ "$old" = 1010 ]; then
             [ "$(attr "$DOMAIN_DN" sambaNextUserRid)" = 1019 ]
+            [ "$(attr "$POOL" gidNumber)" = 1000004 ]
+            [[ "$output" == *"GID 1000003 已取用"*"沒有建立群組"* ]]
         else
             [ "$(attr "$POOL" gidNumber)" = 1000012 ]
         fi
@@ -687,8 +689,11 @@ group_mismatch() {
 }
 
 @test "group-create 拒絕格式不合法的群組名稱" {
-    run lu group-create --group 'bad/name' --yes
-    [ "$status" -ne 0 ]
-    [[ "$output" == *群組名稱不合法* ]]
+    local name
+    for name in bad/name é ａ; do
+        run lu group-create --group "$name" --yes
+        [ "$status" -ne 0 ]
+        [[ "$output" == *群組名稱不合法* ]]
+    done
     [ ! -s "$FAKE_LDAP_LOG" ]
 }
