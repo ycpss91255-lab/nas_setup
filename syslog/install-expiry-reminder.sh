@@ -22,13 +22,13 @@ if [[ $# == 3 ]]; then
         if [[ -f $items && ! -L $items ]]; then
             cat "$items" > "$tmp"
         fi
-        mv -f "$tmp" "$target"
-        trap - EXIT
+        ln "$tmp" "$target"
     fi
 fi
 mkdir -p "$dir"
 if [[ $# == 3 ]]; then
     if [[ ! -L $items || $(readlink "$items") != "$target" ]]; then
+        if [[ -f $items && ! -L $items ]]; then cmp -s "$items" "$target"; fi
         ln -s "$target" "$items.new.$$"
         mv -f "$items.new.$$" "$items"
     fi
