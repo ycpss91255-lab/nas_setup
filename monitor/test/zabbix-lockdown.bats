@@ -10,7 +10,7 @@ setup() {
     mkdir secrets
     echo Example-secret > secrets/admin_password
     echo SYSLOG_HOST=logs > alert.env
-    touch zabbix-revoke.py calls outer inner
+    touch zabbix-revoke.py calls outer inner zabbix-db test-db
     cat > docker <<'SH'
 #!/bin/sh
 set -eu
@@ -21,7 +21,9 @@ case "$1" in
             *Image*) echo sha256:setup ;;
             *ExitCode*) echo "${CODE:-0}" ;;
             *Health*) if [ -f "$4" ]; then echo "${HEALTH:-healthy}"; else echo stopped; fi ;;
-            *Running*) if [ -f "$4" ]; then echo true; else echo false; fi ;;
+            *Running*)
+                [ "$4" != "${MISSING:-}" ] || exit 1
+                if [ -f "$4" ]; then echo true; else echo false; fi ;;
             *) [ "$2" != "${MISSING:-}" ] ;;
         esac ;;
     stop)
@@ -109,6 +111,15 @@ closed() {
 
 @test "指定的資料庫容器不存在時不關入口也不做改動" {
     run env DB=test-db MISSING=test-db sh "$script" --yes cat
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"停在 預查"* ]]
+    [ ! -e order ]
+    [ -f inner ] && [ -f outer ]
+}
+
+@test "資料庫容器沒有執行時不關入口也不做改動" {
+    rm zabbix-db
+    run sh "$script" --yes cat
     [ "$status" -ne 0 ]
     [[ "$output" == *"停在 預查"* ]]
     [ ! -e order ]
