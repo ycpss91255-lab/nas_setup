@@ -81,3 +81,12 @@ run_diff() {
         grep -Fx "$job" needs
     done < jobs
 }
+
+@test "syslog-watch 由獨立工作執行" {
+    run_diff syslog-watch/syslog_watch.py
+    [ "$status" -eq 0 ]
+    grep -Fx syslog-watch=true results
+    grep -F 'syslog-watch: ${{ steps.diff.outputs.syslog-watch }}' "$workflow"
+    grep -F 'run: bash syslog-watch/test/run.sh' "$workflow"
+    grep -F -- '-path ./syslog-watch ' /repo/test/run.sh
+}
