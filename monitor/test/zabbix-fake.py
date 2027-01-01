@@ -502,7 +502,8 @@ def main():
                     mod.main()
                 except (SystemExit, mod.ApiError) as e:
                     result["first_exit"] = getattr(e, "code", None) or 1
-                os.environ.pop("FAKE_FAIL", None)
+                for variable in ("FAKE_FAIL", "FAKE_LDAP_DOWN", "FAKE_LDAP_DROP"):
+                    os.environ.pop(variable, None)
                 result["first"] = snapshot()
                 result["retry_start"] = len(calls)
         mod.main()

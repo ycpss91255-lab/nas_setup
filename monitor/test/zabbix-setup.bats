@@ -439,6 +439,17 @@ assert not [c for c in calls[d['remove_start']:] if c['method']=='usergroup.dele
     [ -s "$SECRETS_DIR/state/setup.json" ]
 }
 
+@test "setup remove 同步途中 LDAP 斷線，恢復後重跑會還原帳號" {
+    existing_directory
+    export FAKE_LDAP_DROP=1 FAKE_RETRY=1
+    run_setup
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"created objects were kept"*usergroup* ]]
+    q "assert d['first_exit']!=0 and d['first']['user'][1]['roleid']=='0' and d['first']['token_exists']
+assert d['exit']==0 and d['state']==d['initial'], d['state']"
+    [ ! -e "$SECRETS_DIR/state/setup.json" ]
+}
+
 removed_mapping() {
     existing_directory
     export FAKE_OBJECTS="$(python3 -c "import json,os,sys
