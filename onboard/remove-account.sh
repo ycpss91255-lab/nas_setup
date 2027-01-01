@@ -52,6 +52,7 @@ refresh_audit() {
     [ -f /etc/audit/rules.d/50-nas-audit.rules ] || return 0
     local args=(here)
     local plugin=/etc/audit/plugins.d/syslog.conf
+    [ -f "$plugin" ] || plugin=/etc/audisp/plugins.d/syslog.conf
     if [ -f "$plugin" ] && grep -Eiq '^[[:space:]]*active[[:space:]]*=[[:space:]]*no[[:space:]]*(#.*)?$' "$plugin"; then
         args+=(--no-forward)
     fi
@@ -64,16 +65,16 @@ dependencies() {
     local files=() templates=()
     group="$(id -gn "$USER_NAME")" || return 1
     for dir in /{etc,usr/lib,lib,run}/systemd/system; do
-        for file in "$dir"/*.service "$dir"/*.service.d/*.conf "$dir"/service.d/*.conf; do
+        for file in "$dir"/*.{service,timer,socket,path,target}{,.d/*.conf} "$dir"/service.d/*.conf; do
             [[ "$file" == "$dir"/onboard-* ]] && continue
             [ -f "$file" ] && files+=("$file")
         done
-        for file in "$dir"/{,*.wants/,*.requires/}*@{"$USER_NAME","$uid"}.{service,timer,socket,path}; do
+        for file in "$dir"/{,*.wants/,*.requires/}*@{"$USER_NAME","$uid"}.{service,timer,socket,path}{,.d}; do
             unit="${file##*/}"
             [[ "$unit" == onboard-* ]] && continue
-            [ -L "$file" ] || [ -f "$file" ] || continue
+            [ -L "$file" ] || [ -e "$file" ] || continue
             templates=()
-            for template in /{etc,usr/lib,lib,run}/systemd/system/"${unit%%@*}"@{.*,.*.d/*.conf}; do
+            for template in /{etc,usr/lib,lib,run}/systemd/system/"${unit%%@*}"@{,"$USER_NAME","$uid"}{.*,.*.d/*.conf}; do
                 [ -f "$template" ] && templates+=("$template")
             done
             if [ ${#templates[@]} -eq 0 ] || grep -q '%[iI]' "${templates[@]}"; then echo "$file"; fi
@@ -86,12 +87,23 @@ dependencies() {
         function uses_home(value, pos, before, after) {
             if (home == "" || home == "/") return 0
             gsub(/\/(\.?\/)+/, "/", value)
+            while (sub(/\/[^\/[:space:]]+\/\.\.\//, "/", value)) {}
             while ((pos = index(value, home))) {
                 before = substr(value, 1, pos - 1)
                 sub(/^.*[[:space:]"\047`=:,;(){}<>|&]/, "", before)
                 value = substr(value, pos + length(home))
                 after = substr(value, 1, 1)
                 if (before ~ /^([-+@!]*|-[[:alnum:]]*)$/ && after !~ /[[:alnum:]_.+@-]/) return 1
+            }
+            return 0
+        }
+        function uses_instance(value, n, i, words) {
+            n = split(value, words, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) {
+                if (words[i] !~ /@.*\.(service|timer|socket|path)$/) continue
+                sub(/^[^@]*@/, "", words[i])
+                sub(/\.[a-z]+$/, "", words[i])
+                if (words[i] == user || words[i] == uid) return 1
             }
             return 0
         }
@@ -122,7 +134,8 @@ dependencies() {
             sub(/^[^=]*=[[:space:]]*/, "")
             sub(/[[:space:]]+$/, "")
             if ((key == "User" && ($0 == user || $0 == uid)) ||
-                (key == "Group" && ($0 == user || $0 == group || $0 == gid)) || uses_home($0)) {
+                (key == "Group" && ($0 == user || $0 == group || $0 == gid)) ||
+                (key ~ /^(Wants|Requires|Requisite|BindsTo|Upholds|Unit|Service|Sockets)$/ && uses_instance($0)) || uses_home($0)) {
                 print FILENAME
                 seen[FILENAME] = 1
             }
