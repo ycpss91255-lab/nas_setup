@@ -230,8 +230,9 @@ def set_dependencies(auth, hostid, mapping):
 
 
 def depend_host_down(auth, triggerid):
-    found = own(call("trigger.get", {"output": ["triggerid", "templateid", "flags"], "tags": [HOST_DOWN_TAG],
-                                     "inherited": False, "selectDependencies": ["triggerid"]}, auth))
+    found = own(call("trigger.get", {"output": ["triggerid", "templateid", "flags"],
+                                     "tags": [dict(HOST_DOWN_TAG, operator="1")], "inherited": False,
+                                     "selectDependencies": ["triggerid"]}, auth))
     if not found:
         print("warning: dns: no host down trigger, run zabbix-setup first", file=sys.stderr)
     for t in found:
