@@ -17,7 +17,7 @@ def user(uid, name, directory, role, groups):
 
 def initial():
     groups = [
-        dict(usrgrpid=str(i), name=name, users_status=str(int(i == 4)), gui_access="3" if i == 5 else "0")
+        dict(usrgrpid=str(i), name=name, users_status=str(int(i == 4)), gui_access={0: "1", 5: "3"}.get(i, "0"))
         for i, name in enumerate(["Local", "LDAP lab", "LDAP team", "LDAP admins", "Disabled", "Service"])
     ]
     users = [
@@ -36,7 +36,7 @@ def initial():
             ("delegated", "7", "5"), ("protected", "3", "4"), ("unrelated", "7", "1")
         ], 11)
     ]
-    return dict(user=users, token=tokens, usergroup=groups,
+    return dict(user=users, token=tokens, usergroup=groups, authentication={"authentication_type": "1"},
                 role=[dict(roleid=i, type=i, name="Role " + i) for i in "123"] +
                      [dict(roleid="19", type="3", name="Example admin")],
                 userdirectory=[dict(userdirectoryid="8", name="LDAP", idp_type="1", search_filter=""),
@@ -72,6 +72,15 @@ def get_rows(d, table, p):
             if "selectRole" in p:
                 role = next((r for r in d["role"] if r["roleid"] == row["roleid"]), {})
                 item["role"] = project(role, p["selectRole"])
+        if table == "usergroup":
+            members = [u for u in d["user"] if row["usrgrpid"] in u["groups"]]
+            for option, key in (("selectUsers", "users"), ("selectHostGroupRights", "hostgroup_rights"),
+                                ("selectTemplateGroupRights", "templategroup_rights"), ("selectTagFilters", "tag_filters")):
+                item.pop(key, None)
+                if option in p:
+                    rows = members if key == "users" else row.get(key, [])
+                    fields = p[option]
+                    item[key] = str(len(rows)) if fields == "count" else [project(r, fields) for r in rows]
         result.append(item)
     return result
 
@@ -107,6 +116,8 @@ def dispatch(d, method, p, auth):
         d["sessions"].remove(auth)
         return True
     table, action = method.split(".")
+    if method == "authentication.get":
+        return project(d["authentication"], p.get("output", "extend"))
     if method == "usergroup.create":
         group, = many(p)
         if any(g["name"] == group["name"] for g in d["usergroup"]):
@@ -145,7 +156,7 @@ def dispatch(d, method, p, auth):
                 directory = d["userdirectory"][0]
                 blocked = (u["userdirectoryid"] == directory["userdirectoryid"]
                            and directory.get("user_ref_attr") == "uid"
-                           and directory.get("group_filter") == "(memberUid=%{ref})"
+                           and directory.get("group_filter") == "(&(memberUid=%{user})(memberUid=%{ref}))"
                            and "(uid=" + u["username"].strip().casefold() + ")" in directory["search_filter"])
                 u["groups"] = d["after"].get(u["userid"], ["4"] if blocked else u["groups"])
                 if u["groups"] == ["4"]:

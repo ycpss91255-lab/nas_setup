@@ -113,11 +113,13 @@ for i in {1..100}; do
 done
 docker logs "$P-setup" 2>&1 | grep 'setup done'
 echo "ok   - $phase"
-phase="Zabbix 緊急撤權"
 run_check() {
     compose run --rm --no-deps -T -v "$Z:/z" -v "$REPO/monitor/test/zabbix-revoke-check.py:/check.py:ro" \
         ldap python3 -u /check.py "$@"
 }
+phase="LDAP 登入名精確比對"
+run_check login
+phase="Zabbix 緊急撤權"
 run_check
 phase="LDAP 停機時部分移除"
 compose stop ldap

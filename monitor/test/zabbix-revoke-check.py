@@ -40,8 +40,9 @@ def api(method, params, auth=None):
     return data["result"]
 
 
-def login(name):
-    password = PASSWORD.read_text().strip() if name == "Admin" else "pw-" + name.strip().lower()
+def login(name, password=None):
+    if password is None:
+        password = PASSWORD.read_text().strip() if name == "Admin" else "pw-" + name.strip().lower()
     return api("user.login", {"username": name, "password": password})
 
 
@@ -158,6 +159,7 @@ def disabled(uid):
 
 def recipient(session):
     uid = users("cat")[0]["userid"]
+    before, = users("example")
     web, untouched = Browser(), Browser()
     reserve = login("cat")
     key = token(session, "example-recipient")
@@ -168,8 +170,9 @@ def recipient(session):
                                     "filter": {"evaltype": "0", "conditions": []}, "operations": [operation]},
                   admin)["actionids"]
     revoke("suspend", "cat", rc=1)
+    check("停權後 user.provision 使收件人只剩 Disabled", disabled(uid))
     check("action 收件人未刪除但已切斷網頁、API 與 token",
-          disabled(uid) and not web.active() and denied(access, session) and denied(access, key))
+          not web.active() and denied(access, session) and denied(access, key))
     check("收件人仍在排除清單", "(uid=cat)" in directory()["search_filter"])
     revoke("restore", "cat", rc=1)
     check("刪除失敗不得恢復授權", disabled(uid) and "(uid=cat)" in directory()["search_filter"])
@@ -177,13 +180,14 @@ def recipient(session):
                                  "user_ref_attr": "", "group_filter": "(memberUid=%{user})"}, admin)
     setup()
     config = directory()
-    check("setup 更新目錄仍保留排除及 uid 比對", "(uid=cat)" in config["search_filter"]
-          and config["user_ref_attr"] == "uid" and config["group_filter"] == "(memberUid=%{ref})")
+    check("setup 更新目錄仍保留排除及登入名與 uid 雙重比對", "(uid=cat)" in config["search_filter"]
+          and config["user_ref_attr"] == "uid" and config["group_filter"] == "(&(memberUid=%{user})(memberUid=%{ref}))")
     api("user.provision", [uid], admin)
     other, = users("example")
     api("user.provision", [other["userid"]], admin)
     other, = users("example")
-    check("其他管理者仍在原群組", other["roleid"] == "3" and [g["name"] for g in other["usrgrps"]] == ["LDAP admins"])
+    check("其他管理者仍在原群組", other == before and other["roleid"] == "3"
+          and [g["name"] for g in other["usrgrps"]] == ["LDAP admins"])
     check("重跑 setup 與 provision 後收件人仍無權限", disabled(uid) and denied(login, "cat"))
     api("action.delete", [action], admin)
     revoke("suspend", "cat")
@@ -239,6 +243,15 @@ def offline():
     check("停機測試前帳號仍有權限", groups() == {"LDAP admins"})
     revoke("remove", "cat", "--groups", "lab", rc=1)
     check("LDAP 停機時同步為 Disabled 仍保留帳號", disabled(row["userid"]))
+
+
+def exact_login():
+    global admin
+    admin = login("Admin")
+    check("登入前尚無帳號", not users("cat") and not users("ｃａｔ"))
+    check("全形登入名搭配正確密碼仍遭拒", denied(login, "ｃａｔ", "pw-cat"))
+    check("全形登入未建立帳號", not users("cat") and not users("ｃａｔ"))
+    check("一般登入名可登入並取得原群組", access(login("cat")) and groups() == {"LDAP admins", "LDAP lab"})
 
 
 def exercise():
@@ -311,7 +324,9 @@ with socketserver.ThreadingTCPServer(("127.0.0.1", 514), Receiver) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     os.environ.update(SYSLOG_HOST="127.0.0.1", ZBX_PASSWORD_FILE=str(PASSWORD))
     try:
-        if sys.argv[1:] == ["offline"]:
+        if sys.argv[1:] == ["login"]:
+            exact_login()
+        elif sys.argv[1:] == ["offline"]:
             offline()
         else:
             exercise()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 setup() {
-    D="$BATS_TEST_TMPDIR"
+    D=$(mktemp -d)
     CLI="$BATS_TEST_DIRNAME/../zabbix/zabbix-revoke.py"
     export ZBX_PASSWORD_FILE="$D/password" SYSLOG_HOST=127.0.0.1
     unset ZBX_ADMIN
@@ -20,7 +20,10 @@ setup() {
 teardown() {
     kill "$PID" 2>/dev/null || true
     wait "$PID" 2>/dev/null || true
-    ! grep -Fq 'Example-secret-927!' "$D/messages"
+    local rc=0
+    grep -Fq 'Example-secret-927!' "$D/messages" && rc=1
+    rm -rf -- "$D"
+    return "$rc"
 }
 
 q() {
@@ -47,7 +50,7 @@ def block(*names):
 def logged_out():
     assert methods.count('user.login') == methods.count('user.logout') > 0 and not d['sessions'], methods
 lock = "zabbix-revoke lock"
-refs = dict(user_ref_attr="uid", group_filter="(memberUid=%{ref})")
+refs = dict(user_ref_attr="uid", group_filter="(&(memberUid=%{user})(memberUid=%{ref}))")
 def locked():
     assert writes[0]=="usergroup.create" and writes[-1]=="usergroup.delete", writes
     assert not any(g["name"]==lock for g in d["usergroup"])
@@ -358,12 +361,12 @@ logged_out()'
     q 'clean()'
 }
 
-@test "網路中斷後仍登出，可重跑完成" {
+@test "已切斷存取但 token.delete 回應遺失，保留帳號可重跑" {
     q 'd["disconnect"]="token.delete"'
     change 1 suspend cat
     failed_step
-    q 'assert f==block("cat") and not cats and "user.delete" in locked()
-assert all(r["userid"]=="1" for t in ("dashboard","map") for r in d[t])
+    q 'assert f==block("cat") and len(cats)==3 and "user.delete" not in locked()
+assert all(u["groups"]==["4"] for u in cats)
 logged_out()
 del d["disconnect"]'
     change 0 suspend cat
@@ -426,11 +429,12 @@ assert len(cats)==3 and len(tokens)==6
 logged_out()'
 }
 
-@test "remove 全部變體都重讀後才清除，不排除、不刪代建 token" {
+@test "remove 全部變體都重讀後才清除，不排除、只撤銷本人及代建給超級管理者的 token" {
+    admin_token
     q 'd["after"]={i:["3"] for i in "456"}'
     change 0 remove cat --groups lab,team
     q 'clean()
-assert "userdirectory.update" not in writes and "delegated" in tokens
+assert "userdirectory.update" not in writes and "delegated" in tokens and "power" not in tokens
 assert set(ids("user.provision"))=={"4","5","6"}
 start=len(methods)-methods[::-1].index("user.provision")
 assert "user.get" in methods[start:methods.index("token.delete")]
@@ -727,8 +731,9 @@ d["reason"]="recipient of ExampleReport"'
 assert locked()[-1]=="user.delete" and users["5"]["groups"]==["1","4"]'
 }
 
-@test "刪 token 和轉移儀表板失敗仍嘗試地圖及刪除，列出所有原因" {
-    q 'd["fail"]={"token.delete":1,"dashboard.update":1}'
+@test "未切斷存取時刪 token 和轉移儀表板失敗仍嘗試地圖及刪除，列出所有原因" {
+    q 'd["after"]={"5":["1"]}
+d["fail"]={"token.delete":1,"dashboard.update":1}'
     change 1 suspend cat
     for reason in "injected token.delete" "injected dashboard.update" "object owner"; do
         [[ "$output" == *"$reason"* ]]
@@ -947,7 +952,7 @@ PY
 assert f==block("cat") and "user.get" in methods[methods.index("user.delete")+1:]'
 }
 
-@test "所有變體都只剩 Disabled 時也不得清除" {
+@test "remove 所有變體都只剩 Disabled 時也不得清除" {
     q 'd["after"]={i:["4"] for i in "456"}'
     remove_blocked
 }
@@ -968,4 +973,135 @@ d["reason"]="字"*299+"末尾"'
     q 'data=(root/"output").read_text()
 assert "字"*299+"末" in data and "末尾" not in data'
     readonly_calls
+}
+
+@test "所有變體只剩 Disabled 時刪 token 失敗，保留帳號與代建關聯供重跑" {
+    admin_token
+    q 'd["fail"]["token.delete"]=1'
+    change 1 suspend cat
+    failed_step
+    q 'assert f==block("cat") and len(cats)==3 and all(u["groups"]==["4"] for u in cats)
+assert "user.delete" not in locked() and "17" in ids("token.delete")
+assert any(t["tokenid"]=="17" and t["creator_userid"]=="6" for t in d["token"])
+logged_out()'
+    change 0 suspend cat
+    q 'clean()
+assert "power" not in tokens and ids("token.delete").count("17")==2'
+}
+
+@test "仍有變體未切斷時刪 token 失敗，照刪帳號並列出須人工刪除的代建 token" {
+    admin_token
+    q 'd["after"]={"5":["1","4"]}
+d["fail"]["token.delete"]=1'
+    change 1 suspend cat --revoke-created-tokens
+    [[ "$output" =~ (人工|手動).*刪 && "$output" != *重跑同一個指令即可* ]]
+    grep -w power <<<"$output" | grep -qw 17
+    grep -w delegated <<<"$output" | grep -qw 14
+    q 'clean()
+assert {"14","17"} <= set(ids("token.delete"))
+assert {t["name"] for t in d["token"] if t["creator_userid"]=="0"}=={"power","delegated","protected"}'
+}
+
+unlocked_suspend() {
+    invoke 0 --break-lock --yes suspend cat
+    [[ "$output" == *警告* && "$output" =~ 不持鎖|無鎖|未持鎖|不加鎖|未取得鎖 ]]
+    q "assert not cats and f==block('cat')
+assert [m for m in writes if m.startswith('usergroup.')]==$1
+assert any(g['usrgrpid']=='75' and g['name']==lock for g in d['usergroup'])
+logged_out()"
+}
+
+@test "break-lock 遇到有成員的同名群組，保留群組且不持鎖執行" {
+    q 'stale_lock()
+users["7"]["groups"].append("75")'
+    unlocked_suspend '[]'
+}
+
+@test "break-lock 遇到主機群組權限時不刪群組且不持鎖執行" {
+    q 'stale_lock()
+d["usergroup"][-1]["hostgroup_rights"]=[dict(id="9",permission="2")]'
+    unlocked_suspend '[]'
+}
+
+@test "break-lock 遇到範本群組權限時不刪群組且不持鎖執行" {
+    q 'stale_lock()
+d["usergroup"][-1]["templategroup_rights"]=[dict(id="9",permission="2")]'
+    unlocked_suspend '[]'
+}
+
+@test "break-lock 遇到標籤過濾時不刪群組且不持鎖執行" {
+    q 'stale_lock()
+d["usergroup"][-1]["tag_filters"]=[dict(groupid="9",tag="team",value="lab")]'
+    unlocked_suspend '[]'
+}
+
+@test "break-lock 刪除遭拒時不持鎖執行，結束不再嘗試刪除" {
+    q 'stale_lock()
+d["fail"]["usergroup.delete"]=1'
+    unlocked_suspend '["usergroup.delete"]'
+    q 'assert ids("usergroup.delete")==["75"] and writes[0]=="usergroup.delete"'
+}
+
+@test "建立鎖回應遺失時停止，提示先 check 再用 break-lock" {
+    q 'd["disconnect"]="usergroup.create"'
+    change 1 suspend cat
+    [[ "$output" == *check*--break-lock* ]]
+    q 'assert writes==["usergroup.create"] and any(g["name"]==lock for g in d["usergroup"])
+logged_out()'
+}
+
+admin_access() {
+    q "d['authentication']['authentication_type']='$1'
+d['usergroup'][0]['gui_access']='$2'
+d['usergroup'][1]['gui_access']='$3'
+users['1']['groups']=['0','1']
+users['7'].update(roleid='3',groups=['0','1'])"
+    if [ "$4" = none ]; then
+        invoke 1 preview suspend cat
+        [[ "$output" == *管理者* ]]
+    else
+        invoke 0 preview suspend cat
+        grep '剩餘可用管理者' <<<"$output" | grep -Eq "管理者[^0-9]*1[^0-9]+$4"
+    fi
+    readonly_calls
+}
+
+@test "gui_access 為 0 時依系統預設驗證只計入可登入的管理者" {
+    admin_access 0 0 0 Admin
+    admin_access 1 0 0 example
+}
+
+@test "多群組取最大 gui_access，內部只計本機、LDAP 只計目錄、禁止網頁都不計" {
+    admin_access 1 1 0 Admin
+    admin_access 0 1 2 example
+    admin_access 0 2 1 example
+    admin_access 1 2 3 none
+}
+
+@test "確認時按 Ctrl-C 顯示已取消，不提示檢查密碼檔且不寫入" {
+    run python3 - "$CLI" <<'PY'
+import os, pty, signal, sys
+signal.alarm(15)
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.executable, [sys.executable, sys.argv[1], "suspend", "cat"])
+data = b""
+while "請輸入帳號 cat 確認".encode() not in data:
+    data += os.read(fd, 4096)
+os.write(fd, b"\x03")
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    data += chunk
+sys.stdout.buffer.write(data)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+    [ "$status" -ne 0 ]
+    [[ "$output" == *已取消* && "$output" != *密碼檔* && "$output" != *Traceback* ]]
+    readonly_calls
+    q 'logged_out()'
 }
