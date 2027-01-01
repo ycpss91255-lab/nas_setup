@@ -149,7 +149,7 @@ prepare_key() {
     [[ "$KEY" != \~/* ]] || KEY="$HOME/${KEY#\~/}"
     [[ "$KEY" = /* ]] || KEY="$PWD/$KEY"
     case "$KEY" in
-        *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*) die "金鑰路徑含不支援的字元" ;;
+        *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*|*\$*) die "金鑰路徑含不支援的字元" ;;
     esac
     if [ "$MODE" = --new ]; then
         [ ! -e "$KEY" ] && [ ! -L "$KEY" ] && [ ! -e "$KEY.pub" ] && [ ! -L "$KEY.pub" ] || die "金鑰已存在:$KEY"
@@ -297,6 +297,7 @@ probe() {
 
 read_password() {
     local version
+    set +x
     version="$(ssh -V </dev/null 2>&1)" || return 0
     [[ "$version" =~ OpenSSH_([0-9]+)\.([0-9]+) ]] || return 0
     (( BASH_REMATCH[1] > 8 || (BASH_REMATCH[1] == 8 && BASH_REMATCH[2] >= 4) )) || return 0
@@ -343,7 +344,7 @@ if [ ! -f "$PUBLISHED" ] || [ -L "$PUBLISHED" ]; then
     PUBLISHED=""
 fi
 case "$PUBLISHED" in
-    *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*) die "known_hosts 路徑含不支援的字元" ;;
+    *[[:cntrl:]]*|*\'*|*\"*|*\\*|*%*|*\$*) die "known_hosts 路徑含不支援的字元" ;;
 esac
 choose_user
 prepare_key
@@ -383,7 +384,8 @@ while read -r host; do
     if { password_login "$host" <<< "$PUBLIC_KEY" 2>&1 >&3 | tee "$WORK/error" >&2; } 3>&1; then
         authenticated=1
         echo "$host" >> "$WORK/success"
-    elif [ -n "$password" ] && [ "$authenticated" = 0 ] && grep -qF "$NAME@$host: Permission denied (" "$WORK/error"; then
+    elif [ -n "$password" ] && [ "$authenticated" = 0 ] &&
+            grep -qiF -e "$NAME@$host: Permission denied (" -e 'Too many authentication failures' "$WORK/error"; then
         die "登入密碼錯誤或帳號沒有權限，已停止，沒有再試其他主機"
     else
         failed "$host"

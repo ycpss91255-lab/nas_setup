@@ -324,7 +324,7 @@ bash user-ssh-key.sh
 bash onboard/user-ssh-key.sh setup --user user-a --guide lab-info/ssh/site-a/README.md --key ~/.ssh/key-a
 ```
 
-在下載的資料夾執行以下指令可移除遠端完全相同的公鑰行和這份說明的本機主機設定。若無法從對應主機確定唯一金鑰，須加上 `--key ~/.ssh/key-a`。`remove` 直接使用密碼登入，保留本機金鑰、`Include` 和既有主機金鑰。
+在下載的資料夾執行以下指令可移除遠端完全相同的公鑰行和這份說明的本機主機設定。若無法從對應主機確定唯一金鑰，須加上 `--key ~/.ssh/key-a`。`remove` 直接使用密碼登入，保留本機金鑰、`Include` 和既有主機金鑰。即使部分主機失敗，也會移除本機主機設定，重跑時須加上 `--key`。
 
 ```bash
 bash user-ssh-key.sh remove
