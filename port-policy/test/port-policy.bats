@@ -8,7 +8,10 @@ calls() { cat "$T/calls"; }
 ext() { nsenter --net=/run/netns/ext "$@"; }
 ctr() { nsenter --net=/run/netns/ctr "$@"; }
 probe() { ext python3 "$NET" probe "$@"; }
-pp() { bash "$PP" "$@"; }
+pp() {
+    if [ "$1" = confirm ] && [ -z "${SAME:-}" ]; then login self $((++LOGIN)); fi
+    bash "$PP" "$@"
+}
 table() { nft list table inet lab_ports >/dev/null 2>&1; }
 
 serve() {
@@ -18,6 +21,8 @@ serve() {
     for _ in $(seq 50); do [ "$(grep -c ready "$out")" -lt "$n" ] || return 0; sleep 0.1; done
     return 1
 }
+
+login() { mkdir -p "$T/proc/$1"; echo "$2" > "$T/proc/$1/sessionid"; }
 
 arrives() {
     local out="$T/recv.$RANDOM"
@@ -31,8 +36,9 @@ arrives() {
 setup() {
     [ -f /.dockerenv ] || skip "只在測試容器裡執行"
     T=$(mktemp -d); mkdir -p "$T/bin" "$T/root/etc/systemd/system" "$T/root/run" "$T/root/var/lib"
-    : > "$T/calls"; PIDS=(); IN=()
-    export PP_SESSION=4294967295 T PP_ROOT="$T/root" PATH="$T/bin:$PATH"
+    : > "$T/calls"; PIDS=(); IN=(); LOGIN=100
+    export PP_PROC="$T/proc" T PP_ROOT="$T/root" PATH="$T/bin:$PATH"
+    login self 2; login 100 1
     stub systemctl 'case "$1" in is-enabled) [ -e "$T/enabled" ];; enable) touch "$T/enabled";; disable) rm -f "$T/enabled";; esac'
     stub systemd-run
     stub sshd 'echo "port ${SSHD_PORT:-22}"'
@@ -195,6 +201,8 @@ N
     run pp check
     [ "$status" -eq 0 ]
     [[ "$output" == *相容模式* ]]
+    [[ "$output" == *udp/8000* ]]
+    [[ "$output" != *udp/40000* ]]
 }
 
 @test "add 先排自動退回再載入,確認前不寫入 /etc 也不設開機啟用" {
@@ -297,17 +305,62 @@ N
     [ "$status" -ne 0 ]
 }
 
-@test "同一個登入連線不能確認自己的套用" {
-    export PP_SESSION=7
+@test "只有套用之後才登入的連線能確認" {
+    SAME=1
+    login self 7; login 200 8; login 300 4294967295
     pp add --config "$T/conf"
-    run pp confirm
+    for n in 7 3 8 4294967295; do
+        login self $n
+        run pp confirm
+        [ "$status" -ne 0 ]
+        [[ "$output" == *新的* ]]
+    done
+    login self 9
+    pp confirm
+}
+
+@test "刪不掉規則時退回要回報失敗,保留資料讓排程重試" {
+    real=$(command -v nft)
+    pp add --config "$T/conf"
+    calls | grep -q '^systemd-run .*Restart=on-failure'
+    stub nft "[ \"\$1\" != delete ] || exit 1; exec $real \"\$@\""
+    run pp rollback
     [ "$status" -ne 0 ]
-    [[ "$output" == *新的* ]]
-    PP_SESSION=3 run pp confirm
+    [[ "$output" != *已退回* ]]
+    [ -d "$PP_ROOT/run/lab-ports" ]
+    rm "$T/bin/nft"; hash -r
+    pp rollback
+    ! table || false
+}
+
+@test "confirm 進行中計時到期,退回要等它完成" {
+    pp add --config "$T/conf"
+    stub systemctl '[ "$1" != enable ] || { touch "$T/mid"; sleep 2; }'
+    pp confirm 3>&- &
+    for _ in $(seq 50); do [ ! -e "$T/mid" ] || break; sleep 0.1; done
+    pp rollback
+    wait $!
+    table
+    [ -e "$PP_ROOT/etc/lab-ports.conf" ]
+    [ -e "$PP_ROOT/etc/nftables.d/lab-ports.nft" ]
+}
+
+@test "DHCP 例外只給真正的 DHCP 回應" {
+    serve udp:68 udp:546
+    pp add --config "$T/conf"
+    for h in 192.0.2.1 fd01::1; do for p in 68 546; do [ "$(probe udp $h $p)" = refused ]; done; done
+    [ "$(probe udp 192.0.2.1 546 547)" = refused ]
+    [ "$(probe udp fd01::1 68 67)" = refused ]
+    [ "$(probe udp 192.0.2.1 68 67)" = open ]
+}
+
+@test "核心功能齊全但規則檢查失敗時直接停止,不改用相容模式" {
+    real=$(command -v nft)
+    stub nft "case \" \$* \" in *' -c '*) ! grep -q udplite \"\${!#}\" || ! grep -q 'ct state' \"\${!#}\" || exit 1;; esac; exec $real \"\$@\""
+    run pp add --config "$T/conf"
     [ "$status" -ne 0 ]
-    PP_SESSION=8 pp confirm
-    PP_SESSION=4294967295 pp add --config "$T/conf"
-    PP_SESSION=9 pp confirm
+    [[ "$output" != *相容模式* ]]
+    ! table || false
 }
 
 @test "設定沒包含 SSH 的 port 時拒絕套用" {
