@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -euf -o pipefail
 
 usage() {
     cat <<'TXT'
@@ -34,10 +34,10 @@ TABLE="inet lab_ports"
 
 ports_ok() {
     local p a b
-    [[ $1 =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || return 1
+    [[ $1 =~ ^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?(,[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?)*$ ]] || return 1
     for p in ${1//,/ }; do
         a=${p%-*}; b=${p#*-}
-        (( 10#$a >= 1 && 10#$b <= 65535 && 10#$a <= 10#$b )) || return 1
+        (( b <= 65535 && a <= b )) || return 1
     done
 }
 
@@ -59,7 +59,7 @@ load_conf() {
         case $k in
             USER_PORTS) [[ $v =~ ^[0-9]+-[0-9]+$ ]] && ports_ok "$v" || die "設定格式不對:$line" ;;
             SYSTEM_TCP|SYSTEM_UDP) ports_ok "$v" || die "設定格式不對:$line" ;;
-            INTERNAL_IFS) [[ $v =~ ^[A-Za-z0-9._*,-]*$ ]] || die "設定格式不對:$line" ;;
+            INTERNAL_IFS) [[ $v =~ ^([A-Za-z0-9._-]+\*?(,[A-Za-z0-9._-]+\*?)*)?$ ]] || die "設定格式不對:$line" ;;
             CONFIRM_MIN) [[ $v =~ ^[1-9][0-9]?$ ]] || die "設定格式不對:$line" ;;
             *) die "不認得的設定:$line" ;;
         esac
@@ -80,7 +80,7 @@ table $TABLE {
 		type filter hook prerouting priority -140; policy accept;
 N
     for i in lo ${INTERNAL_IFS//,/ }; do printf '\t\tiifname "%s" accept\n' "$i"; done
-    printf '\t\tmeta l4proto != { tcp, udp } accept\n\t\ttcp flags & (fin | syn | rst | ack) != syn accept\n'
+    printf '\t\tmeta l4proto != { tcp, udp, udplite, sctp, dccp } accept\n\t\ttcp flags & (fin | syn | rst | ack) != syn accept\n'
     printf '\t\tudp sport 67 udp dport 68 accept\n\t\tudp dport 546 accept\n'
     printf '\t\ttcp dport @tcp_ok accept\n\t\tudp dport @udp_ok accept\n'
     if [ "$1" = compat ]; then
@@ -91,7 +91,7 @@ N
     cat <<'N'
 		ct state established,related accept
 		fib daddr type { broadcast, multicast } counter drop
-		fib daddr type != local accept
+		fib daddr type != { local, anycast } accept
 		meta l4proto tcp counter reject with tcp reset
 		counter reject with icmpx type port-unreachable
 	}
@@ -146,48 +146,78 @@ add() {
     ports=$(sshd_ports)
     [ -n "$ports" ] || die "查不到 sshd 的 port"
     for p in $ports; do in_list "$p" "$SYSTEM_TCP" || die "SYSTEM_TCP 沒有包含 SSH 的 port $p"; done
+    rm -rf "$NEW.next"
+    install -d -m 0755 "$NEW.next"
+    pick "$NEW.next/rules.nft"
+    install -m 0644 "$1" "$NEW.next/conf"
+    install -m 0755 "$(readlink -f "${BASH_SOURCE[0]}")" "$NEW.next/lab-ports"
+    session > "$NEW.next/session"
+    trap rollback EXIT
     stop_timer
     rm -rf "$NEW"
-    install -d -m 0755 "$NEW"
-    pick "$NEW/rules.nft"
-    install -m 0644 "$1" "$NEW/conf"
-    install -m 0755 "$(readlink -f "${BASH_SOURCE[0]}")" "$NEW/lab-ports"
-    session > "$NEW/session"
-    systemd-run --quiet --collect --unit=lab-ports-rollback --on-active="${CONFIRM_MIN}min" bash "$NEW/lab-ports" rollback ||
-        { rm -rf "$NEW"; die "排不到自動退回,沒有套用"; }
-    nft -f "$NEW/rules.nft" || { rollback; die "載入規則失敗"; }
+    mv "$NEW.next" "$NEW"
+    systemd-run --quiet --collect --unit=lab-ports-rollback --on-active="${CONFIRM_MIN}min" bash "$NEW/lab-ports" rollback || die "排不到自動退回,沒有套用"
+    nft -f "$NEW/rules.nft" || die "載入規則失敗"
+    trap - EXIT
     if compat "$NEW/rules.nft"; then compat_note; fi
     log "已套用,$CONFIRM_MIN 分鐘內沒有確認會自動退回"
     log "請開新的 SSH 連線,執行 sudo bash $NEW/lab-ports confirm"
 }
 
 confirm() {
-    local s
+    local s from
     root
     [ -f "$NEW/rules.nft" ] || die "沒有等待確認的套用"
     s=$(session)
-    if [[ $s != 4294967295 && $s = "$(cat "$NEW/session")" ]]; then die "請從新的 SSH 連線確認"; fi
+    from=$(cat "$NEW/session")
+    if (( from != 4294967295 && s <= from )); then die "請從新的 SSH 連線確認"; fi
     nft list table $TABLE >/dev/null 2>&1 || die "規則已經不在,請重新套用"
     install -d -m 0755 "${RULES%/*}" "${BIN%/*}" "${MOTD%/*}"
-    install -m 0644 "$NEW/conf" "$CONF"
-    install -m 0644 "$NEW/rules.nft" "$RULES"
-    install -m 0755 "$NEW/lab-ports" "$BIN"
+    load_conf "$NEW/conf"
     unit > "$UNIT"
-    load_conf "$CONF"
-    printf '#!/bin/sh\necho "對外 port 只開放 %s,查詢:lab-ports show PORT"\n' "$USER_PORTS" > "$MOTD"
-    chmod 0755 "$MOTD"
     systemctl daemon-reload
     systemctl enable lab-ports.service
+    install -m 0644 "$NEW/conf" "$CONF.new"
+    install -m 0755 "$NEW/lab-ports" "$BIN.new"
+    printf '#!/bin/sh\necho "對外 port 只開放 %s,查詢:lab-ports show PORT"\n' "$USER_PORTS" > "$MOTD"
+    chmod 0755 "$MOTD"
+    install -m 0644 "$NEW/rules.nft" "$RULES.new"
+    mv "$BIN.new" "$BIN"
+    mv "$CONF.new" "$CONF"
+    mv "$RULES.new" "$RULES"
     stop_timer
     rm -rf "$NEW"
     log "已確認,開機會自動套用"
 }
 
+unload() {
+    nft delete table $TABLE 2>/dev/null || true
+    rm -rf "$NEW" "$NEW.next"
+}
+
 rollback() {
+    local pending=no
     root
-    if [ -f "$RULES" ]; then nft -f "$RULES"; else nft delete table $TABLE 2>/dev/null || true; fi
-    rm -rf "$NEW"
-    log "已退回"
+    if [ -d "$NEW" ]; then pending=yes; fi
+    stop_timer
+    if [ ! -f "$RULES" ]; then
+        unload
+        uninstall
+        log "已退回,目前沒有限制"
+        return 0
+    elif nft -f "$RULES"; then
+        rm -rf "$NEW" "$NEW.next" "$RULES.new" "$CONF.new" "$BIN.new"
+    else
+        unload
+        die "上一版規則載入失敗,目前沒有限制"
+    fi
+    if [ "$pending" = yes ]; then log "已退回"; else log "沒有等待確認的套用,已重新載入確認過的規則"; fi
+}
+
+uninstall() {
+    systemctl disable lab-ports.service 2>/dev/null || true
+    rm -f "$CONF" "$RULES" "$UNIT" "$BIN" "$MOTD" "$CONF.new" "$RULES.new" "$BIN.new"
+    systemctl daemon-reload || true
 }
 
 listening() {
@@ -209,6 +239,7 @@ check() {
     done
     if compat "$RULES"; then compat_note; fi
     while read -r proto port; do
+        case $proto/$port in udp/68|udp/546) continue ;; esac
         if [ "$proto" = tcp ]; then list=$SYSTEM_TCP; else list=$SYSTEM_UDP; fi
         if ! in_list "$port" "$list,$USER_PORTS"; then echo "  外面連不到:$proto/$port"; fi
     done < <(listening)
@@ -218,11 +249,9 @@ check() {
 remove() {
     root
     stop_timer
-    systemctl disable --now lab-ports.service 2>/dev/null || true
-    nft delete table $TABLE 2>/dev/null || true
-    rm -rf "$NEW"
-    rm -f "$CONF" "$RULES" "$UNIT" "$BIN" "$MOTD"
-    systemctl daemon-reload
+    systemctl stop lab-ports.service 2>/dev/null || true
+    unload
+    uninstall
     log "已移除"
 }
 

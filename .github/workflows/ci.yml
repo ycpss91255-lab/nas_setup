@@ -27,6 +27,7 @@ jobs:
       log-forwarder: ${{ steps.diff.outputs.log-forwarder }}
       monitor: ${{ steps.diff.outputs.monitor }}
       welcome-mail: ${{ steps.diff.outputs.welcome-mail }}
+      port-policy: ${{ steps.diff.outputs.port-policy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -72,6 +73,7 @@ jobs:
           flag log-forwarder log-forwarder/test/run.sh log-forwarder tools
           flag monitor monitor/test/zabbix-alert.sh monitor tools
           flag welcome-mail welcome-mail/test/run.sh welcome-mail radius/share_link.py
+          flag port-policy port-policy/test/run.sh port-policy
 
   harness:
     runs-on: ubuntu-latest
@@ -302,9 +304,26 @@ jobs:
           persist-credentials: false
       - run: bash welcome-mail/test/run.sh
 
+  port-policy:
+    needs: changes
+    if: needs.changes.outputs.port-policy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["26.04", "24.04", "22.04"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - env:
+          UBUNTU: ${{ matrix.ubuntu }}
+        run: bash port-policy/test/run.sh
+
   ci-rollup:
     if: always()
-    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, radius-windows-kit, radius-windows, log-forwarder, monitor, dns, welcome-mail]
+    needs: [changes, harness, onboard, jump, gateway, tools, radius, radius-macos, radius-windows-kit, radius-windows, log-forwarder, monitor, dns, welcome-mail, port-policy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
