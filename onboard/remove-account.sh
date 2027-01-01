@@ -68,6 +68,9 @@ dependencies() {
             [[ "$file" == "$dir"/onboard-* ]] && continue
             [ -f "$file" ] && files+=("$file")
         done
+        for file in "$dir"/*@"$USER_NAME".service "$dir"/*.{wants,requires}/*@"$USER_NAME".service; do
+            if [ -L "$file" ] || [ -f "$file" ]; then echo "$file"; fi
+        done
     done
     for file in /etc/crontab /etc/cron.d/* "$personal"; do
         [ -f "$file" ] && files+=("$file")
@@ -75,11 +78,12 @@ dependencies() {
     awk -v user="$USER_NAME" -v uid="$uid" -v group="$group" -v gid="$gid" -v home="$home" -v personal="$personal" '
         function uses_home(value, pos, before, after) {
             if (home == "" || home == "/") return 0
+            gsub(/\/(\.?\/)+/, "/", value)
             while ((pos = index(value, home))) {
                 before = substr(value, 1, pos - 1)
                 value = substr(value, pos + length(home))
                 after = substr(value, 1, 1)
-                if (before !~ /[[:alnum:]_.]$/ && after !~ /[[:alnum:]_.-]/) return 1
+                if ((before !~ /[[:alnum:]_.]$/ || before ~ /(^|[[:space:]"\047])-[[:alnum:]]$/) && after !~ /[[:alnum:]_.-]/) return 1
             }
             return 0
         }
