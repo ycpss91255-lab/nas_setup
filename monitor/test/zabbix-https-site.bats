@@ -123,7 +123,7 @@ fake() {
 echo "\${*: -1}" >> "$T/calls"
 case "\${*: -1}" in
     *getcfg*) echo /cs/bin/docker ;;
-    *'inspect zabbix-https'*) echo "${STATE:-new}"; echo id=1000:100; echo "ca=\$(sha256sum < "$T/ca/ca.pem" | cut -d' ' -f1)" ;;
+    *'inspect zabbix-https'*) echo "${STATE:-new}"; echo id=1000:100; echo "ip=${OLD_IP:-}"; echo "ca=\$(sha256sum < "$T/ca/ca.pem" | cut -d' ' -f1)" ;;
     *'ping -c'*) printf '%s' "${SEEN:-}" ;;
     *'image inspect'*) echo "$lock" ;;
     *'cat > '*) cat >> "$T/uploaded"; echo changed ;;
@@ -191,4 +191,35 @@ deploy() { PATH="$T/bin:$PATH" SSH=ssh bash "$M/deploy.sh" "$@"; }
     run deploy install --config "$T/site.conf"
     [ "$status" -eq 1 ]
     [ ! -s "$T/calls" ]
+}
+
+@test "zabbix-https deploy:已有資料夾但沒有容器時停止，不刪既有檔案" {
+    make_ca; conf
+    STATE=leftover fake
+    run deploy install --config "$T/site.conf"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"已經有"* ]]
+    [[ "$(cat "$T/calls")" != *"rm -rf"* ]]
+    [ ! -e "$T/uploaded" ]
+}
+
+@test "zabbix-https deploy:已安裝後換 IP 也先確認沒人用，沒換就不檢查" {
+    make_ca; conf
+    STATE=installed OLD_IP=192.0.2.9 PING_RC=0 fake
+    run deploy install --config "$T/site.conf"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"已經有人用"* ]]
+    STATE=installed OLD_IP=192.0.2.5 PING_RC=0 fake
+    run deploy install --config "$T/site.conf"
+    [ "$status" -eq 0 ]
+}
+
+@test "zabbix-https deploy:換 CA 後重跑會改變設定，讓容器重建" {
+    make_ca; conf; fake
+    deploy install --config "$T/site.conf"
+    first="$(grep '^CA_ID=' "$T/uploaded")"
+    rm "$T/uploaded"
+    make_ca
+    deploy install --config "$T/site.conf"
+    [ "$first" != "$(grep '^CA_ID=' "$T/uploaded")" ]
 }
