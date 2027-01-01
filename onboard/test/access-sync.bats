@@ -7,7 +7,7 @@ FX=/repo/onboard/test/access
 
 setup() {
     common_setup
-    for c in systemctl sss_cache logger getent; do stub "$c"; done
+    for c in systemctl systemd-run sss_cache logger getent; do stub "$c"; done
     cat > "$T/bin/sssctl" <<EOF
 #!/bin/bash
 echo "sssctl \$*" >> "$T/log/calls"
@@ -572,6 +572,7 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -eq 0 ]
     r="$T/hosts/host-a"
     sed -i 's/^simple_allow_groups = .*/simple_allow_groups = group-admins,group-later/' "$r/etc/sssd/sssd.conf"
+    rm "$r"/var/lib/onboard-access/*/committed
     run env ACCESS_ROOT="$r" bash "$r"/var/lib/onboard-access/*/restore.sh
     [ "$status" -ne 0 ]
     grep -qx 'simple_allow_groups = group-admins,group-later' "$r/etc/sssd/sssd.conf"
@@ -642,6 +643,7 @@ run_sync() { run bash "$S" "$@" --roles "$FX/roles.conf" --sudo-pw-file "$T/pw";
     [ "$status" -eq 0 ]
     r="$T/hosts/host-a"
     echo '%group-new ALL=(ALL:ALL) ALL' > "$r/etc/sudoers.d/90-ldap-groups"
+    rm "$r"/var/lib/onboard-access/*/committed
     run env ACCESS_ROOT="$r" bash "$r"/var/lib/onboard-access/*/restore.sh
     [ "$status" -ne 0 ]
     grep -qx '%group-new ALL=(ALL:ALL) ALL' "$r/etc/sudoers.d/90-ldap-groups"
