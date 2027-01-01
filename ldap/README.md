@@ -647,6 +647,17 @@ bash init-nas-home.sh --nas <NAS 的 ssh 名稱> --bind-user <查詢帳號> --us
 - `--bind-pw-file` 的檔案不能讓其他人讀(`chmod 600`)
 - 其他腳本已經知道 uid/gid 時(例如建帳號的腳本)用 `--entry <帳號>:<uid>:<gid>`,不查 LDAP、不問密碼
 
+要恢復原狀，在腳本名稱後加 `remove`，其餘選項和建立時相同。
+
+```sh
+bash init-nas-home.sh remove --config <站點設定檔> --user <帳號>
+bash init-nas-home.sh remove --nas <NAS 的 ssh 名稱> --entry <帳號>:<uid>:<gid>
+```
+
+只刪除空的家目錄，且擁有者、群組、權限、ACL 和 default ACL 都必須和建立時相同。目錄不存在也算成功。符號連結、設定不符或有資料（含隱藏檔）都會保留並列出原因，其他帳號照常處理，最後回傳非零結束碼。要刪除有資料的家目錄，請用 NAS 網頁處理。誤刪請用 NAS 快照還原。
+
+只看目錄現在的樣子，不分是不是這支腳本建立的，所以只給要移除的帳號。帳號已經從 LDAP 刪除時查不到編號，改用 `--entry`。
+
 帳號第一次登入 NAS 時,NAS 保留這個目錄與原有內容,補上 `.Qsync`、`Qsync` 連結與資源回收筒。這時 `getfacl` 會顯示 `group::rwx`,但這只是 POSIX 介面的顯示,實際生效的 RichACL 只有本人、`owner@`、`administrators`。同群組的網域使用者經 NFS 列不出目錄內容,也不能讀寫(2026-12-29 實測)。`homes` 最上層照 QTS 的設定。
 
 「控制台 → 使用者 → 進階設定 → 使用者家目錄」仍要啟用,NAS 網頁上的 home 才會指到這個目錄。
