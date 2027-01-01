@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-MH_NAME="$(basename "$SELF" .sh)"
+export MH_NAME; MH_NAME="$(basename "$SELF" .sh)"
 source "$(dirname "$SELF")/../multi-host/multi-host.sh"
 
 batch_hosts() {
@@ -9,7 +9,6 @@ batch_hosts() {
     [ ${#MH_HOSTS[@]} -gt 0 ] || die "主機清單是空的:$1"
     for h in "${MH_HOSTS[@]}"; do ARG_HOSTS+=("${MH_TARGET[$h]}"); done
     MH_HOSTS=(); MH_TARGET=()
-    ONE_PASSWORD=1
     log "目標機器共用一次輸入的密碼"
 }
 
@@ -102,7 +101,8 @@ SH
             *) bad+=("${T_SHOW[$i]}:${reason[$i]}"); BATCH_BAD+=("$name") ;;
         esac
     done
-    [ ${#ok[@]} -eq 0 ] && [ ${#bad[@]} -gt 0 ] || return 0
+    [ ${#ok[@]} -eq 0 ] || return 0
+    if [ ${#bad[@]} -eq 0 ]; then batch_total; return 0; fi
     warn "沒有可以處理的機器,沒有修改任何東西"
     MH_ORDER=()
     batch_report || exit 1
@@ -128,17 +128,24 @@ batch_run() {
     return "$i"
 }
 
+batch_total() {
+    echo "總共 ${#T_HOST[@]} 台,跳過 ${#bad[@]} 台$([ ${#fine[@]} -eq 0 ] || echo ",不用移除 ${#fine[@]} 台")"
+}
+
 batch_report() {
     local i name list=""
     local -a retry=()
     for name in "${BATCH_BAD[@]}"; do
-        MH_ORDER+=("$name"); MH_STATE[$name]=fail; MH_RC[$name]=1; MH_SEC[$name]=0
+        MH_ORDER+=("$name")
+        # shellcheck disable=SC2034
+        MH_STATE[$name]=fail MH_RC[$name]=1 MH_SEC[$name]=0
+        [ -f "${MH_LOG_DIR:-}/$name.log" ] || MH_STATE[$name]=skipped
     done
     echo; log "結果"
     mh_summary
     for i in "${fine[@]}"; do echo "  不用移除  $i"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
-    echo "總共 ${#T_HOST[@]} 台,跳過 ${#bad[@]} 台$([ ${#fine[@]} -eq 0 ] || echo ",不用移除 ${#fine[@]} 台")"
+    batch_total
     while read -r name; do
         i="${BATCH_ID[$name]}"
         list+="${list:+,}${T_USER[$i]:+${T_USER[$i]}@}${T_HOST[$i]}"

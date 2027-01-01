@@ -133,6 +133,7 @@ while IFS= read -r line || [[ $line ]]; do
 done < "$table" > "$work/source"
 build_table() {
     local key line header=''
+    rm -f -- "$work/table" || return 1
     local -A removed=()
     while IFS= read -r line; do
         if [[ ! $header ]]; then
@@ -270,7 +271,7 @@ run_all() {
         done
     done
     if (( !stop && ${#ready[@]} )); then
-        if [[ $kill || ( $revoke == kill && $action != check ) ]]; then options+=(--disruptive); fi
+        if [[ $kill || $action == sync || ( $revoke == kill && $action != check ) ]]; then options+=(--disruptive); fi
         status=0
         mh_run "${options[@]}" -- run_host "${ready[@]}" || status=$?
         record "${ready[@]}"

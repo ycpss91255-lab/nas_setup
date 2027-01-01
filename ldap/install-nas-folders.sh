@@ -183,7 +183,7 @@ parse_opts() {
             --remove-shared) ARG_REMOVE+=("${2:?}"); shift 2 ;;
             --extra-link)  ARG_LINK+=("${2:?}"); shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
-            --hosts-file)  source "$(dirname "$SELF")/hosts-batch.sh"; batch_hosts "${2:?}"; shift 2 ;;
+            --hosts-file)  source "$(dirname "$SELF")/hosts-batch.sh"; batch_hosts "${2:?}"; ONE_PASSWORD=1; shift 2 ;;
             --jobs)        JOBS="${2:?}"; [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"; shift 2 ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
             --from-deploy) FROM_DEPLOY=1; shift ;;   # internal

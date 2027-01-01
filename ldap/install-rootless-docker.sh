@@ -901,7 +901,7 @@ linger_main() {
 
 remote_many() {
     local h rc=0 args=(here) options=(--sudo --disruptive --jobs "$JOBS")
-    MH_NAME=install-rootless-docker
+    export MH_NAME=install-rootless-docker
     source "$(dirname "$SELF")/../multi-host/multi-host.sh"
     mh_retry() {
         local list
