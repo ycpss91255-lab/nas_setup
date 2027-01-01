@@ -79,6 +79,9 @@ case "${!#}" in
         if [[ ${!#} == "sudo -S -p '' bash /tmp/remove-host.ABC123/onboard/remove-host.sh here --check-only --name node-05 --admin ops --protect shared" ]]; then
             exec bash "$ONBOARD_ROOT/onboard/remove-host.sh" here --check-only --name node-05 --admin ops --protect shared
         fi
+        if [[ -e $T/run-here && ${!#} == *" here --name node-05 --admin ops --protect shared" ]]; then
+            exec bash "$ONBOARD_ROOT/onboard/remove-host.sh" here --name node-05 --admin ops --protect shared
+        fi
         if [[ -e $T/run-here && ${!#} == *" here --name node-05 --admin ops" ]]; then
             exec bash "$ONBOARD_ROOT/onboard/remove-host.sh" here --name node-05 --admin ops
         fi
@@ -292,14 +295,14 @@ add-host.sh remove node-05 --config $ADD_HOST_CONF --yes" ]
     [[ $output == *不能使用*--offline* && $(steps) != *--yes* ]]
 }
 
-@test "預覽 SSH 失敗只提示，區分關機與登入失敗" {
+@test "預覽 SSH 失敗回傳 1，區分關機與登入失敗" {
     touch "$T/down"
     run "${cmd[@]}"
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
     [[ $output == *22*--offline*未檢查* ]]
     mv "$T/down" "$T/denied"
     run "${cmd[@]}"
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
     [[ $output == *登入失敗*未檢查* && $output != *--offline* ]]
     [[ $(calls) != *sudo* && $(calls) != *mktemp* ]]
 }
@@ -598,6 +601,26 @@ assert_no_changes() {
     run bash "$R/onboard/remove-host.sh" here --name node-05 --admin ops
     [ "$status" -eq 3 ]
     [[ $output == *sudo* && ! -s $T/log/modules ]]
+}
+
+@test "LDAP sudo 規則與管理帳號的群組大小寫不同時仍停止" {
+    sed -i "s|/etc/sudoers.d/90-ldap-groups|$T/rules|g" "$R/onboard/remove-host.sh"
+    stub id 'echo "ops staff"'
+    echo '%Staff ALL=(ALL:ALL) ALL' > "$T/rules"
+    run bash "$R/onboard/remove-host.sh" here --name node-05 --admin ops
+    [ "$status" -eq 3 ]
+    [[ $output == *sudo* && ! -s $T/log/modules ]]
+}
+
+@test "指定 --user 與 ADMIN_USER 不同時仍保護 ADMIN_USER 的 sudo 群組" {
+    touch "$T/run-here"
+    sed -i "s|/etc/sudoers.d/90-ldap-groups|$T/rules|g" "$R/onboard/remove-host.sh"
+    stub getent 'if [[ $1 == -s ]]; then [[ $4 == ops || $4 == shared ]]; else cat "$T/getent"; fi'
+    stub id 'if [[ $2 == shared ]]; then echo "shared staff"; else echo ops; fi'
+    echo '%staff ALL=(ALL:ALL) ALL' > "$T/rules"
+    run apply_remove
+    [ "$status" -eq 3 ]
+    [[ $output == *sudo*權限* && ! -s $T/log/modules && $(steps) != *--yes* ]]
 }
 
 @test "缺少 --user 和 ADMIN_USER 時在查詢前停止" {
@@ -1108,7 +1131,7 @@ done_state() {
     [ "$status" -eq 3 ]
     touch "$T/down"
     run "${cmd[@]}"
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
     [[ $output == *--offline* ]]
 }
 
