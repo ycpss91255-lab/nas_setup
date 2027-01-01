@@ -1,0 +1,2 @@
+host,name,vendor,product,serial,port,group
+host-a,cam,abcd,0123,S-1,,example-group

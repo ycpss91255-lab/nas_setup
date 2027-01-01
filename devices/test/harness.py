@@ -118,7 +118,7 @@ def open_file(path, flags, *args, **kwargs):
         node.rename(original)
         (root / "acl-ttyX7").rename(root / "acl-original")
         cfg["db"][0]["DEVNAME"] = str(original)
-        node.touch()
+        os.close(real_open(node, os.O_CREAT | os.O_WRONLY))
         real_chmod(node, 0o644)
         (root / "acl-ttyX7").write_text("不相干的節點")
     return fd

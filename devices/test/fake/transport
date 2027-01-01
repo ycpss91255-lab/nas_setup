@@ -27,7 +27,7 @@ def reject(reason):
 def inspect(data):
     if secret in data:
         reject("密碼外洩")
-    if b"other-private" in data:
+    if b"other-" b"private" in data:
         reject("夾帶其他主機")
 
 
@@ -108,7 +108,7 @@ log("ssh " + target)
 os.environ.update(TARGET=target, TMPDIR=str(remote / "tmp"))
 command = rewrite(" ".join(args))
 data = sys.stdin.buffer.read()
-if b"other-private" in data:
+if b"other-" b"private" in data:
     reject("傳入其他主機資料")
 if secret in data and data.split(b"\n", 1)[0] != secret:
     reject("密碼不在輸入首行")

@@ -1,0 +1,5 @@
+TABLE=../private/devices.csv
+HOSTS_LIST=../private/hosts
+MAX_STALE_HOURS=72
+ON_STALE=revoke
+ON_REVOKE=block
