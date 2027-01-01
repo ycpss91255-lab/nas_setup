@@ -207,6 +207,7 @@ validated_first() {
     : > "$S/hosts"
     deploy_action check
     [ "$status" -ne 0 ]
+    [[ $output == *空的* ]]
     printf 'box1 target-one\nbox2 target-two\nbox1 target-three\n' > "$S/hosts"
     deploy_action check
     [ "$status" -ne 0 ]

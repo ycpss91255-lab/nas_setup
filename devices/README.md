@@ -81,7 +81,7 @@ services:
 拔插後實際節點可能改變，IIO 固定名稱末尾的節點編號也可能改變。設備重新出現在清單後，請確認掛載路徑並在 Compose 專案目錄重建容器。只用 `restart` 不會套用修改過的路徑。
 
 ```bash
-docker compose up -d --force-recreate
+docker compose up -d --force-recreate <服務名稱>
 ```
 
 ## 日常管理
