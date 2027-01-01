@@ -118,7 +118,7 @@ r && start == 1 && /^[[:space:]]*forward[[:space:]]+\.[[:space:]]/ { fwd() ; nex
 r && d == 0 { r = 0 }
 { out() }
 '
-n="$(awk "function fwd() { c++ } function out() { } $ROOT END { print c + 0 }" "$COREFILE")"
+n="$(awk "function fwd() { c++ } function out() { return } $ROOT END { print c + 0 }" "$COREFILE")"
 [ "$n" -eq 1 ] || die "$COREFILE 的 . { } 區塊要剛好有一行 forward(現在 $n 行),請手動確認"
 
 tmp="$(mktemp "$COREFILE.new.XXXXXX")"
