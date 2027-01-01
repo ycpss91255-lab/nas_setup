@@ -585,6 +585,16 @@ read_secrets() {
     [ "$seen" -eq 1 ] || die "沒有從標準輸入收到密碼(少了分隔行),沒有做任何步驟"
 }
 
+wait_for_apt() {
+    local waited=0 limit="${APT_WAIT_TIMEOUT:-900}"
+    while pgrep -x 'apt|apt-get|dpkg|apt[.]systemd[.]dai' >/dev/null; do
+        [ "$waited" -ne 0 ] || log "系統正在自動更新，等它做完（最多 15 分鐘）"
+        [ "$waited" -lt "$limit" ] || die "已等待 ${limit} 秒，系統仍在更新，尚未執行任何步驟。請等更新完成後重試"
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
 here_main() {
     local ADMIN_HASH=""
     export -n ADMIN_HASH
@@ -605,6 +615,10 @@ here_main() {
         [ -z "$SIN" ] || rm -f "$SIN/bind"
     fi
     log "$(hostname) 上線:類別 ${CLASS},主機名稱 ${NAME},步驟 ${todo[*]}"
+    if [ "$DRY" -eq 0 ] && [ "${todo[*]}" != verify ]; then
+        export APT_CONFIG="${APT_CONFIG-$ROOT/onboard/apt-wait.conf}"
+        [ "$IN_UNIT" -eq 1 ] || wait_for_apt
+    fi
     local i=0 s rc
     for s in "${todo[@]}"; do
         i=$((i+1))
@@ -947,7 +961,7 @@ follow_session() {
     if [ -n "$SESSION_USER" ]; then
         lim=$((RENEW_WAIT + 900))
         log "sessionkey 完成前連不上是預期的"
-        [ -z "$LOGIN" ] || hint="。可用安裝帳號登入查看：ssh -t ${LOGIN}@${HOST} sudo tail ${f}.log"
+        [ -z "$LOGIN" ] || hint="。可用安裝帳號登入查看：ssh -t ${LOGIN}@${CONNECT_IP:-$HOST} sudo tail ${f}.log"
     fi
     : > "$WORK/follow"
     while :; do
