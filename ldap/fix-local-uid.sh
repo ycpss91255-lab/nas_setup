@@ -358,7 +358,7 @@ bind_sources() {
 }
 
 affected_binds() {
-    local sources src real hit x m u uid gid owner tests=() pr=() all=() locals=() roots=() SKIP_DIRS=("${SKIP_DIRS[@]}")
+    local sources src real hit x m u uid gid owner tests=("$@") pr=() all=() locals=() roots=() SKIP_DIRS=("${SKIP_DIRS[@]}")
     while IFS= read -r x; do
         IFS=: read -r m u uid gid hit < "$STATE_DIR/$x" || true
         [[ "$uid" =~ ^[0-9]+$ ]] || continue
@@ -636,7 +636,7 @@ restore_uid_free() {
 
 restore_tool() {
     local dry=0 restoring=1 binds plan=() mplan=() rec u cur uid old new saved_linger created gid group members pending
-    local file bak hash orig previous actual found=0 nas_group
+    local file bak hash orig previous actual found=0 nas_group home group_tests=()
     local -A targets=()
     [ "$(id -u)" -eq 0 ] || die "需要 root:sudo bash $SELF restore"
     while [ $# -gt 0 ]; do
@@ -664,7 +664,11 @@ restore_tool() {
                 ;;
             gid:*)
                 read -r uid old new created pending < "$rec"
-                gid="$(awk -F: -v u="$u" '$1==u {print $4}' /etc/passwd)"
+                IFS=: read -r gid home < <(awk -F: -v u="$u" '$1==u {print $4 ":" $6}' /etc/passwd) || stale_restore "$u:找不到本機帳號"
+                if [ "$gid" = "$new" ] && [ -d "$home" ]; then
+                    home="$(readlink -f -- "$home" | sed 's/[][?*\\]/\\&/g')"
+                    group_tests+=(${group_tests[0]+-o} \( -gid "$new" \( -path "$home" -o -path "${home%/}/*" \) \))
+                fi
                 [ "$gid" = "$new" ] || { [ "$gid" = "$old" ] && [ "$pending" = restore ]; } ||
                     stale_restore "$u:主要群組與記錄不符,若主要群組尚未改完請先重跑 here"
                 [ "$old" != "$NAS_GID" ] || [ -n "$nas_group" ] || stale_restore "找不到本機群組 $NAS_GID"
@@ -695,7 +699,11 @@ restore_tool() {
         [ "$cur" = "$uid" ] || stale_restore "$u:目前 uid $cur 與記錄 $uid 不符"
     done
     [ "$found" = 1 ] || die "沒有可還原的記錄"
-    if ! binds="$(affected_binds)"; then
+    if [ "${cmd:-}" = bind-mounts ]; then
+        affected_binds "${group_tests[@]}" || echo "查不到受影響的 bind mount 來源"
+        return
+    fi
+    if ! binds="$(affected_binds "${group_tests[@]}")"; then
         warn "查不到受影響的 bind mount 來源"
         [ "$dry" = 1 ] || confirm_binds here
     elif [ -n "$binds" ]; then
@@ -961,7 +969,12 @@ precheck() {
             out="$(r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i")" || out=""
         fi
         case "$out" in
-            present) T_PLAN[i]="有還原記錄"; return 0 ;;
+            present)
+                T_PLAN[i]="有還原記錄"
+                if [ "$DRY_RUN" = 0 ]; then
+                    T_BINDS[i]="$(remote_script "$i" "bind-mounts --restore")" || { REASON="無法檢查還原的容器掛載"; return 1; }
+                fi
+                return 0 ;;
             absent) return 2 ;;
             *) REASON="無法檢查還原記錄"; return 1 ;;
         esac
@@ -1003,13 +1016,8 @@ remote_script() {
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/fix-uid.XXXXXX')" || return 1
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")")"
-    if [ "$restoring" = 1 ]; then
-        cmd+=" restore"
-        [ "$DRY_RUN" = 0 ] || cmd+=" --dry-run"
-        [ "$ALLOW_BIND_MOUNTS" = 0 ] || cmd+=" --allow-bind-mounts"
-    else
-        cmd+=" $2 --uid ${NEW_UID_START}"
-    fi
+    cmd+=" $2"
+    [ "$restoring" = 1 ] || cmd+=" --uid ${NEW_UID_START}"
     [ ${#MERGE[@]} -eq 0 ] || cmd+=" --merge-to-ldap $(IFS=','; printf '%q' "${MERGE[*]}")"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
         r_ssh "$i" "$cmd" || rc=$?
@@ -1022,6 +1030,10 @@ remote_script() {
 
 run_on() {
     local cmd=here
+    if [ "$restoring" = 1 ]; then
+        cmd=restore
+        [ "$DRY_RUN" = 0 ] || cmd+=" --dry-run"
+    fi
     if [ "$ALLOW_BIND_MOUNTS" -eq 1 ] || [ -n "${T_BINDS[$1]:-}" ]; then cmd+=" --allow-bind-mounts"; fi
     remote_script "$1" "$cmd"
 }
@@ -1067,6 +1079,7 @@ remote_main() {
     done
     if [ "$restoring" = 1 ]; then
         echo "還原摘要  ${names[*]}"
+        printf '%s' "$binds"
         echo "依記錄還原本機帳號編號、群組與新增帳號設定。併入 LDAP 的帳號無法還原。"
         if [ "$DRY_RUN" = 1 ]; then echo "只列出要還原的項目。"; else echo "會強制登出要改號的帳號,舊編號可能與 NAS 撞號。"; fi
     else
@@ -1083,8 +1096,8 @@ remote_main() {
 $([ ${#MERGE[@]} -eq 0 ] || echo " 併入 LDAP:${MERGE[*]}(強制登出、userdel 保留家目錄、檔案改成 LDAP 的 uid/gid)")
 ${binds}======================================
 EOF
-        [ -z "$binds" ] || confirm_binds remote
     fi
+    [ -z "$binds" ] || confirm_binds remote
     if [ "$ASSUME_YES" -eq 0 ] && [ "$DRY_RUN" = 0 ]; then
         local a; read -rp "確定修改?[y/N] " a
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
@@ -1113,7 +1126,10 @@ main() {
             done
             if [ "$restoring" = 0 ]; then restore_tool "$@"; return; fi ;;
         check)          check_tool; return ;;
-        here|bind-mounts) shift ;;
+        bind-mounts)
+            shift
+            if [ "${1:-}" = --restore ]; then shift; restore_tool "$@"; return; fi ;;
+        here) shift ;;
     esac
     while [ $# -gt 0 ]; do
         case "$1" in
