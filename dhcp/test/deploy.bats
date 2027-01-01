@@ -759,3 +759,30 @@ DONE" ]
     [ "$status" = 1 ]
     [[ "$output" == *無法探測* && "$output" != *"ok 探測"* ]]
 }
+
+@test "探測自行處理鬧鐘，在容器的一號程序也會結束" {
+    run python3 -B - "$BATS_TEST_DIRNAME/../probe.py" <<'PY'
+import builtins, io, runpy, signal, socket, sys
+handlers = []
+signal.alarm = lambda seconds: handlers.append(signal.getsignal(signal.SIGALRM))
+def stop(*args):
+    raise SystemExit(0)
+socket.socket = stop
+real = builtins.open
+builtins.open = lambda path, *a, **k: io.StringIO("1") if str(path).endswith("/carrier") else real(path, *a, **k)
+path = sys.argv[1]
+sys.argv = [path, "eth0"]
+try:
+    runpy.run_path(path, run_name="__main__")
+except SystemExit:
+    pass
+assert callable(handlers[0]), handlers
+try:
+    handlers[0](signal.SIGALRM, None)
+except SystemExit as error:
+    assert error.code not in (0, None)
+else:
+    raise AssertionError
+PY
+    [ "$status" -eq 0 ]
+}
