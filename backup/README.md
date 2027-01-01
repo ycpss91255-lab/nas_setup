@@ -47,7 +47,7 @@ NAS 的備份資料夾 `/share/nas-backup` 每天用 NAS 內建的 Hybrid Backup
 
 - 建立時勾「立即備份」跑第一次，確認狀態是「成功」。
 - 容器的密碼放在 `.env` 這類隱藏檔(名稱以 `.` 開頭),篩選條件不能排除隱藏檔。2026-12-31 還原當天的備份,確認 `.env` 有備份到。
-- `tailscale` 和 `welcome-mail` 兩個容器資料夾還沒有加進來源。加入以前,NAS 壞掉時這兩個服務要重新設定。
+- `welcome-mail` 容器資料夾還沒有加進來源。加入以前,NAS 壞掉時這個服務要重新設定。
 
 ### 失敗通知
 
@@ -174,7 +174,7 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 2. 還原 LDAP 資料庫，步驟見 [ldap/WORKFLOW](../ldap/WORKFLOW.md)。帳號恢復後，其他服務才能登入。
 3. 重新安裝 App。清單在還原出來的 `nas-backup/qpkg-list-*.txt`。
 4. 把 `Container/` 底下各服務的設定放回 `/share/Container/`,私鑰和密碼檔的權限重設成 600。
-5. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `log-forwarder` → `tailscale` → `welcome-mail`。最後兩個目前沒有備份設定，要重新設定。
+5. 依各服務的 README 重建容器：`dns` → `wifi-radius` → `monitor` → `log-forwarder` → `welcome-mail`。最後一個目前沒有備份設定，要重新設定。
 6. 重新建立 HBS3 備份工作。
 7. 確認 DNS 查得到名稱、Wi-Fi 能登入、節點能用 LDAP 帳號登入、監控收得到資料。
 
@@ -216,7 +216,7 @@ NAS 每週六 01:00 把系統設定匯出成 `.bin` 檔，放在 `nas-backup/nas
 - `備份後新增 N`:備份之後才建立的，屬於正常。
 - `超過 8 天`:LDAP 或系統設定的每週備份停了，或還原時選到舊的版本。
 - 系統設定檔只檢查檔案在不在和日期，不會檢查內容。
-- 目前 `tailscale` 和 `welcome-mail` 還沒加進備份來源，所以會列出這兩項並顯示`演練不通過`。加進來源以後才會通過。
+- 目前 `welcome-mail` 還沒加進備份來源，所以會列出這一項並顯示`演練不通過`。加進來源以後才會通過。
 
 ### 演練紀錄
 

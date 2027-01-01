@@ -8,7 +8,7 @@ setup() {
     local f
     for f in dns/Corefile dns/lab.hosts log-forwarder/.env monitor/zabbix/ldap.conf \
         monitor/zabbix/nodes.yml monitor/zabbix/secrets/a wifi-radius/clients.conf \
-        wifi-radius/secrets/a wifi-radius/certs/server.key tailscale/tailscaled.state welcome-mail/.env; do
+        wifi-radius/secrets/a wifi-radius/certs/server.key welcome-mail/.env; do
         mkdir -p "$TMP/r/Container/$(dirname "$f")"
         printf 'x' > "$TMP/r/Container/$f"
     done
@@ -111,12 +111,12 @@ drill() { PATH="$TMP/bin:$PATH" run bash /repo/backup/restore-drill.sh "$@"; ech
 
 @test "restore-drill:缺隱藏檔或空資料夾時列出每一個缺的項目" {
     rm "$TMP/r/Container/log-forwarder/.env" "$TMP/r/Container/wifi-radius/secrets/a"
-    : > "$TMP/r/Container/tailscale/tailscaled.state"
+    : > "$TMP/r/Container/welcome-mail/.env"
     drill --restored "$TMP/r"
     [ "$status" -eq 1 ]
     [[ "$output" == *"缺少 log-forwarder/.env"* ]]
     [[ "$output" == *"缺少 wifi-radius/secrets"* ]]
-    [[ "$output" == *"缺少 tailscale/tailscaled.state"* ]]
+    [[ "$output" == *"缺少 welcome-mail/.env"* ]]
 }
 
 @test "restore-drill:密碼資料夾只有空檔時不通過" {

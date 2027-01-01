@@ -1,6 +1,7 @@
 services:
   welcome-mail:
-    build: .
+    image: welcome-mail:${IMAGE_TAG}
+    pull_policy: never
     container_name: welcome-mail
     network_mode: host
     restart: unless-stopped

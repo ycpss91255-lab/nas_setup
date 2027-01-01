@@ -14,20 +14,22 @@ usage() {
 用法:
   $(basename "$0") lock [--platform <平台>] <name:tag@sha256:digest>...
   [SSH="ssh <選項>"] [DOCKER=<NAS 上 docker 的路徑>] $(basename "$0") --nas <SSH 目標> [--platform <平台>] [-y] [--dry-run] <images.lock>...
+  $(basename "$0") remove --nas <SSH 目標> [-y] [--dry-run] <images.lock>...
 
+remove   移除 NAS 上 Image ID 和 lock 相同的 tag
 lock     依 digest 拉下映像檔，印出 lock 檔的一行:<name:tag> <digest> <image id>
 --nas    把 lock 檔列的映像檔搬到 NAS:依 digest 拉下、確認 Image ID、docker save | ssh docker load、
          再確認 NAS 上的 Image ID。NAS 上 ID 已正確的跳過，重複執行是安全的。
 
   --platform <平台>  預設 linux/amd64
   -y                 不詢問，直接執行
-  --dry-run          只列出要搬的映像檔，不拉也不改 NAS
+  --dry-run          只列出要做的事，不拉也不改 NAS
 
 結束碼:0 成功,1 失敗,2 參數或 lock 檔錯誤,3 SSH 連不到 NAS
 EOF
 }
 
-[ "${1:-}" != lock ] || { MODE=lock; shift; }
+case "${1:-}" in lock|remove) MODE="$1"; shift ;; esac
 while [ $# -gt 0 ]; do
     case "$1" in
         --nas) NAS="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
@@ -78,9 +80,39 @@ for f in "${ARGS[@]}"; do read_lock "$f" || exit 2; done
 check_ssh || exit 3
 find_remote_docker || exit 1
 
+remove_id() {
+    local out rc
+    out="$(remote "$(printf '%q image inspect -f %q %q' "$DOCKER" '{{.Id}}' "$1") 2>&1")" && rc=0 || rc=$?
+    if [ "$rc" -eq 0 ] && is_sha256 "$out"; then
+        echo "$out"
+    elif [ "$rc" -eq 1 ] && [[ "$out" == *"No such image: $1" || "$out" == *"No such object: $1" ]]; then
+        return 0
+    else
+        echo "查詢 NAS 上 $1 的 Image ID 失敗($rc):$out" >&2
+        return 1
+    fi
+}
+
+matches_lock() {
+    local ref="${LOCK_REFS[$1]}" id
+    id="$(remove_id "$ref")" || exit 1
+    if [ -z "$id" ]; then
+        echo "NAS 上沒有 $ref，跳過"
+    elif [ "$id" != "${LOCK_IDS[$1]}" ]; then
+        echo "$ref 的 Image ID 和 lock 不同，跳過"
+    else
+        return 0
+    fi
+    return 1
+}
+
 TODO=()
 for i in "${!LOCK_REFS[@]}"; do
-    if [ "$(remote_id "${LOCK_REFS[$i]}")" = "${LOCK_IDS[$i]}" ]; then
+    if [ "$MODE" = remove ]; then
+        matches_lock "$i" || continue
+        TODO+=("$i")
+        echo "要從 NAS 移除:${LOCK_REFS[$i]}"
+    elif [ "$(remote_id "${LOCK_REFS[$i]}")" = "${LOCK_IDS[$i]}" ]; then
         echo "已在 NAS:${LOCK_REFS[$i]}"
     else
         TODO+=("$i")
@@ -98,6 +130,28 @@ fi
 if [ "$YES" -ne 1 ]; then
     read -r -p "確定執行?[y/N] " ans
     case "$ans" in y|Y|yes) ;; *) echo "取消"; exit 1 ;; esac
+fi
+
+if [ "$MODE" = remove ]; then
+    failed=0
+    for i in "${TODO[@]}"; do
+        matches_lock "$i" || continue
+        ref="${LOCK_REFS[$i]}"
+        if ! containers="$(remote "'$DOCKER' ps -a -q --filter 'ancestor=${LOCK_IDS[$i]}'")"; then
+            echo "查詢 NAS 上使用 $ref 的容器失敗" >&2
+            exit 1
+        fi
+        if [ -n "$containers" ]; then
+            echo "保留 $ref，仍有容器使用該映像檔：$containers" >&2
+            failed=1
+            continue
+        fi
+        if ! remote "'$DOCKER' rmi '$ref'"; then
+            echo "NAS 上的 $ref 移除失敗" >&2
+            failed=1
+        fi
+    done
+    exit "$failed"
 fi
 
 for i in "${TODO[@]}"; do
