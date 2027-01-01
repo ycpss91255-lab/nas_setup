@@ -46,6 +46,7 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 BATCH="$(dirname "$SELF")/../../multi-host/batch.sh"
 
 WORK=""
+unset pw _v
 T_HOST=(); T_USER=(); T_SHOW=(); T_KEY=(); T_SUDO=(); T_RDIR=()
 SO=(); REASON=""
 
@@ -231,6 +232,9 @@ remote_main() {
 
     for h in "${HOSTS[@]}"; do add_host "$h"; done
     echo
+    args=(bash "$0" --port "$PORT" --jobs "$JOBS")
+    [ -z "$TEXTFILE_DIR" ] || args+=(--textfile-dir "$TEXTFILE_DIR")
+    [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
     if [ ${#T_HOST[@]} -gt 1 ]; then
         source "$BATCH"
         log "同時檢查 ${#T_HOST[@]} 台"
@@ -243,6 +247,7 @@ remote_main() {
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
+    if [ ${#ok[@]} -eq 0 ] && [ "$check" = batch_result ]; then B_STATUS=0; batch_finish "${args[@]}" || true; fi
     [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
@@ -267,12 +272,7 @@ EOF
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "記得把這些機器加進 NAS 的 Container/monitor/zabbix/nodes.yml,再重跑 zabbix-setup 容器"
-    if [ "$check" = batch_result ]; then
-        args=(bash "$0" --port "$PORT" --jobs "$JOBS")
-        [ -z "$TEXTFILE_DIR" ] || args+=(--textfile-dir "$TEXTFILE_DIR")
-        [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
-        batch_finish "${args[@]}"; return
-    fi
+    if [ "$check" = batch_result ]; then batch_finish "${args[@]}"; return; fi
     for i in "${results[@]}" "${bad[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }
 

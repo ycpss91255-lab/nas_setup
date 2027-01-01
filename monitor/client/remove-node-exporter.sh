@@ -84,6 +84,7 @@ remove_many() {
     for i in "${!T_HOST[@]}"; do
         if batch_result "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
+    B_STATUS=0
     [ ${#ok[@]} -eq 0 ] || batch_run "${ok[@]}"
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
