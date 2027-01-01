@@ -762,6 +762,13 @@ sudo bash onboard/docker-gc.sh run
 sudo bash onboard/docker-gc.sh remove
 ```
 
+多台一起執行，用管理用電腦上的多台執行模組。`here` 不重啟 Docker，不用加 `--disruptive`。
+
+```bash
+bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/docker-gc.sh here
+bash multi-host/multi-host.sh run --hosts <主機1>,<主機2> --sudo onboard/docker-gc.sh check
+```
+
 `here` 也把上限寫進系統 Docker 的 `/etc/docker/daemon.json`，只改 `builder.gc`，保留其他內容。寫入前先驗證，最後再檢查一次，不通過就還原這個檔，修好後重跑 `here`，或執行 `remove` 清掉已裝的計時器；成功後不留備份檔。腳本不重啟 Docker，因為重啟會停掉執行中的容器，所以這份設定要等下次 Docker 啟動才生效。定期清理不用等重啟。
 
 **限制**
