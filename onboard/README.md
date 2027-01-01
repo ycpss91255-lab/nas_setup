@@ -762,7 +762,7 @@ sudo bash onboard/docker-gc.sh run
 sudo bash onboard/docker-gc.sh remove
 ```
 
-`here` 也把上限寫進系統 Docker 的 `/etc/docker/daemon.json`，只改 `builder.gc`，保留其他內容，並在旁邊留 `daemon.json.bak-<時間>`。腳本不重啟 Docker，因為重啟會停掉執行中的容器，所以這份設定要等下次 Docker 啟動才生效。定期清理不用等重啟。
+`here` 也把上限寫進系統 Docker 的 `/etc/docker/daemon.json`，只改 `builder.gc`，保留其他內容。寫入前先驗證，最後再檢查一次，不通過就還原這個檔，修好後重跑 `here`，或執行 `remove` 清掉已裝的計時器；成功後不留備份檔。腳本不重啟 Docker，因為重啟會停掉執行中的容器，所以這份設定要等下次 Docker 啟動才生效。定期清理不用等重啟。
 
 **限制**
 

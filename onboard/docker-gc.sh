@@ -29,7 +29,20 @@ TIMER=/etc/systemd/system/$NAME.timer
 CONF=/etc/docker/daemon.json
 RESERVED=2GB
 WORK=""
-trap '[ -z "$WORK" ] || rm -rf "$WORK"' EXIT
+RESTORE=""
+trap finish EXIT
+
+finish() {
+    if [ -n "$RESTORE" ]; then
+        if [ ! -e "$WORK/orig.json" ]; then rm -f "$CONF" "$CONF.new"
+        elif ! { cp -p "$WORK/orig.json" "$CONF.new" && mv "$CONF.new" "$CONF"; }; then
+            echo "錯誤：$CONF 還原失敗，原檔在 $WORK/orig.json" >&2
+            return
+        fi
+        echo "沒有完成，$CONF 已還原" >&2
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
 
 service_text() {
     cat <<CONF
@@ -110,15 +123,16 @@ PYTHON
 write_conf() {
     local new="$WORK/daemon.json"
     conf_py "$@" > "$new" || die "$CONF 沒有修改"
+    [ ! -e "$CONF" ] || cp -p "$CONF" "$WORK/orig.json"
     if [ ! -s "$new" ]; then rm -f "$CONF"; return; fi
     dockerd --validate --config-file "$new" >/dev/null || die "dockerd 驗證設定失敗，$CONF 沒有修改"
     mkdir -p "$(dirname "$CONF")"
     if [ -e "$CONF" ]; then
-        cp -p "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
         chmod --reference="$CONF" "$new"; chown --reference="$CONF" "$new"
     else
         chmod 644 "$new"
     fi
+    RESTORE=1
     cp -p "$new" "$CONF.new"
     mv "$CONF.new" "$CONF"
 }
@@ -135,6 +149,8 @@ here() {
     timer_text > "$TIMER"
     systemctl daemon-reload
     systemctl enable --now "$NAME.timer"
+    check >/dev/null
+    RESTORE=""
     log "每 6 小時清理一次，建置快取上限 $MAX，磁碟最低可用 $FREE"
 }
 
@@ -175,6 +191,7 @@ remove() {
     systemctl daemon-reload
     if [ -e "$CONF" ]; then
         write_conf remove
+        RESTORE=""
     fi
     log "已移除定期清理與建置快取上限"
 }
