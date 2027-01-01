@@ -37,7 +37,7 @@
 - 資料來源是官方範本「Linux by Prom」,用 HTTP agent 抓每台既有的 node-exporter。節點不用裝 Zabbix agent。
 - 有 GPU 的機器另外用自訂範本抓 GPU exporter(見[GPU 範本](#gpu-範本))。
 - 機器清單是 NAS 上的私有檔 `Container/monitor/zabbix/nodes.yml`(見[部署](#部署)第 4 步)。
-- 只開一個埠：網頁 8081(NAS 上 QTS 已用 8080 / 443)。zabbix-server 的 10051 不對外開(沒有 agent 要連進來)。
+- 只開一個埠：網頁 8081(NAS 上 QTS 已用 8080 / 443)。不帶 port 的 HTTPS 網址由另一組容器提供，見 [`../zabbix-https/README.md`](../zabbix-https/README.md)。zabbix-server 的 10051 不對外開(沒有 agent 要連進來)。
 
 ## 誰能看
 
