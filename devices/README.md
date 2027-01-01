@@ -13,14 +13,14 @@
 
 ## 第一次使用
 
-1. 確認主機已透過 SSSD 連到 LDAP，並有 Python 3、systemd、udev、`setfacl`、`sssctl`、`sss_cache`、`getent` 和 `logger`。管理電腦需有 Bash、Python 3、GNU coreutils 和 SSH，登入後要能使用 sudo。
+1. 確認主機已透過 SSSD 連到 LDAP，並有 Python 3、支援 `statx` 的 libc、systemd、udev、`setfacl`、`sssctl`、`sss_cache`、`getent` 和 `logger`。`sssctl` 透過 InfoPipe 查詢，缺少 `sssd-dbus` 時一律視為查詢失敗，不會開放新權限。管理電腦需有 Bash、Python 3、`flock`、GNU coreutils 和 SSH，登入後要能使用 sudo。
 2. 在管理電腦從專案根目錄進入本目錄。以下假設私有資料放在專案內的 `private/`，請換成自己的私有儲存庫路徑，勿提交到公開專案。第一次建立空表時只複製標題列。
 
 ```bash
 cd devices
 mkdir -p ../private
 head -n 1 devices.csv.example > ../private/devices.csv
-printf '%s\n' 'host-a 192.0.2.10' > ../private/hosts
+printf '%s\n' 'host-a ssh-alias-a' > ../private/hosts
 cp devices.conf.example ../private/devices.conf
 ```
 
@@ -59,6 +59,13 @@ services:
       - /dev/lab-cam-usb:/dev/lab-cam-usb
 ```
 
+使用 libusb 的程式需要掛載整個 `/dev/bus/usb`，能開啟哪些設備仍由節點權限決定。可在服務中加入以下設定。
+
+```yaml
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+```
+
 拔插後固定名稱不變，實際節點可能改變。設備重新出現在清單後，要在 Compose 專案目錄重啟容器。
 
 ```bash
@@ -67,7 +74,8 @@ docker compose restart
 
 ## 日常管理
 
-- 檢查表內所有主機時省略 `--host`。檢查會列出接線、節點、上次同步、應有 UID、權限差異和無權卻仍在使用的程序，也會核對規則並警告重複設備。
+- 檢查表內所有主機時省略 `--host`。檢查會列出接線、節點、上次同步、應有 UID、權限差異和無權卻仍在使用的程序，也會核對規則，警告重複設備、實體不符或缺少 `LAB_DEVICE` 標記。
+- `check` 只核對主機上的對應表與實際狀態，不會比對管理電腦上的表。手動改表後要對受影響的主機執行 `deploy`。
 
 ```bash
 ./deploy.sh check --conf ../private/devices.conf
@@ -79,19 +87,19 @@ docker compose restart
 ./deploy.sh sync --conf ../private/devices.conf --host host-a
 ```
 
-- 需要中斷仍在使用的無權程序時加上 `--kill`。程式可能立刻結束並遺失資料。主機先撤權再送出 SIGTERM，五秒後仍開著才送出 SIGKILL。
+- 需要中斷仍在使用的無權程序時加上 `--kill`。程式可能立刻結束並遺失資料。主機先撤權再送出 SIGTERM，五秒後仍開著才送出 SIGKILL。接著重新掃描，只對新出現的無權程序再中斷一次。最後仍有殘留時列出 PID 並回傳 1。
 
 ```bash
 ./deploy.sh sync --conf ../private/devices.conf --host host-a --kill
 ```
 
-- 手動修改對應表或設定後，重新派送受影響的主機。新增和移除會先驗證完整暫存表，只傳送指定主機的列，成功才取代原表。失敗時請核對原表及主機狀態，再重新派送。
+- 手動修改對應表或設定後，重新派送受影響的主機。新增和移除從讀表到換表都持有 `<表>.lock` 排他鎖。腳本先驗證完整暫存表，只傳送指定主機的列，成功後保留原檔模式並換表。若只有遠端暫存目錄清理失敗，仍會換表並提示路徑。失敗時請核對原表及主機狀態，再重新派送。
 
 ```bash
 ./deploy.sh deploy --conf ../private/devices.conf --host host-a
 ```
 
-- 移除設備可加上 `--kill`。移除最後一列時會執行 `remove-all`，撤回 ACL、停用計時器、移除規則、設定和狀態，重新觸發 udev。設備回到系統預設權限，可能仍可由其他帳號使用。主機端程式保留。
+- 移除設備可加上 `--kill`。派送時只對符合新表的設備觸發 udev `change`，最後對移除的設備觸發 `add`。移除該主機最後一列時會執行 `remove-all`，撤回 ACL、停用計時器、移除規則和狀態，等 udev 處理完成才刪除設定和對應表。失敗時可重跑。設備回到系統預設權限，可能仍可由其他帳號使用。主機端程式保留。
 
 ```bash
 ./deploy.sh remove --conf ../private/devices.conf --host host-a --name cam
@@ -111,16 +119,16 @@ docker compose restart
 - 完整範例見 [devices.csv.example](devices.csv.example) 和 [devices.conf.example](devices.conf.example)。同主機不能有可能指向同一設備的兩列。任何一列有誤都會拒絕整份表。
 - 有些便宜設備共用相同序號，單靠序號無法分辨。可留空序號，改用不同孔位，之後必須插回指定孔位。
 - 只採用 LDAP 群組清單中明列的成員。只把該群組設為主要群組的人可能不在清單內。UID 或 GID 小於一千不授權。
-- 支援 USB、TTY、Video4Linux、hidraw 和 media。固定名稱以 `/dev/lab-設備名-` 開頭，後接 `usb` 或類型與介面號，影像節點另加索引。區塊設備、輸入設備和音效設備（`block`、`input`、`sound`）維持系統預設。
+- 支援 USB、TTY、Video4Linux、hidraw 和 media。固定名稱以 `/dev/lab-設備名-` 開頭，後接 `usb` 或類型與介面號，影像節點另加索引。除 USB 本身外，缺少介面號就不建立固定名稱。同一介面有多個 tty 的轉接器會共用一個固定名稱，因此不支援。區塊設備、輸入設備和音效設備（`block`、`input`、`sound`）維持系統預設。
 
 ## 同步與故障處理
 
-- 開機三十秒後開始同步，之後每五分鐘同步。登入時不觸發，因為修改 PAM 會動到受監控的登入設定，且 rootless Docker 的使用者服務常駐，無法保證每次登入都觸發。
-- LDAP 離線或查不到群組時保留上次成功結果，從未成功就不授權。群組存在但成員為空時立即撤權。
+- 開機三十秒後開始同步，之後每五分鐘同步，單次服務逾時上限為四分鐘。登入時不觸發，因為修改 PAM 會動到受監控的登入設定，且 rootless Docker 的使用者服務常駐，無法保證每次登入都觸發。
+- LDAP 離線或查不到群組時保留上次成功結果，從未成功就不授權。群組存在但成員為空時立即撤權。插入設備時也會核對實體設備與上次成功同步時間，設定讀取失敗或實體不符時維持關閉。
 - `MAX_STALE_HOURS=72` 涵蓋週末與假日前後的短暫故障，也避免無限期保留權限。距上次成功超過上限時，預設 `ON_STALE=revoke` 收回權限。`keep` 會一直保留舊權限，已被移出群組的人也可能繼續開啟設備。
-- `ON_REVOKE=block` 只擋新開並記錄仍在使用的程序。`kill` 會自動中斷無權程序。因 LDAP 逾期撤權時一律只擋新開，只有管理員明確指定 `--kill` 才會中斷。
-- 檢查與中斷只看程序目前開著的檔案。程序若已用 `mmap` 對應設備並關閉檔案，不會被列出。
-- 授權、撤權、查詢失敗、逾期和恢復會透過 `authpriv.notice` 記錄。安裝後段失敗時可能暫停所有設備的授權，請修正後重新派送。
+- `ON_REVOKE=block` 只擋新開並記錄仍在使用的程序。`kill` 會在本輪群組查詢成功或設備從表中移除時自動中斷無權程序。任何群組查詢失敗都會停用該設備本輪的自動中斷，包括逾期撤權。手動 `--kill` 仍然有效。
+- 檢查與中斷只辨識仍開著主機上同一節點的程序。使用獨立 `/dev` 自建節點的程式（例如一般 root Docker 容器），以及用 `mmap` 對應設備後已關閉檔案的程序，都不會出現在「仍在使用」清單中。只用 `O_PATH` 開啟的描述符及無法解析 subuid 擁有者的程序也會略過。
+- 授權、撤權、查詢失敗、逾期和恢復會透過 `authpriv.notice` 記錄。若 `logger` 失敗，訊息改送標準錯誤。狀態損壞時，同步、安裝和移除會先記錄並關閉受管節點。安裝失敗或收到 SIGTERM、SIGHUP 時會嘗試還原檔案並關閉受管節點，請修正後重新派送。
 
 ## 檔案與測試
 

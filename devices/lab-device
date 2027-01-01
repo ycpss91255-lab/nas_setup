@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import argparse
 import csv
+import ctypes
 import errno
 import fcntl
 import io
@@ -45,20 +46,27 @@ def run(*args, timeout=20, pass_fds=()):
 
 
 def log(message):
-    run("logger", "-t", "lab-device", "-p", "authpriv.notice", "--", message)
+    try:
+        run("logger", "-t", "lab-device", "-p", "authpriv.notice", "--", message)
+    except ERRORS:
+        print(message, file=sys.stderr)
+
+
+def valid_device(fields):
+    patterns = (r"[A-Za-z0-9_][A-Za-z0-9_.-]*", r"[a-z0-9][a-z0-9-]{0,30}",
+                r"[0-9a-f]{4}", r"[0-9a-f]{4}", r"[A-Za-z0-9._:-]{0,64}",
+                r"(?:[0-9]+-[0-9]+(?:\.[0-9]+)*)?", r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
+    return (isinstance(fields, list) and len(fields) == 7 and any(fields[4:6])
+            and all(isinstance(v, str) and re.fullmatch(p, v) for p, v in zip(patterns, fields)))
 
 
 def parse_table(text):
     reader = csv.reader(io.StringIO(text), strict=True)
     if next(reader, None) != list(Device._fields):
         raise ValueError("對應表標題錯誤")
-    patterns = (r"[A-Za-z0-9_][A-Za-z0-9_.-]*", r"[a-z0-9][a-z0-9-]{0,30}",
-                r"[0-9a-f]{4}", r"[0-9a-f]{4}", r"[A-Za-z0-9._:-]{0,64}",
-                r"(?:[0-9]+-[0-9]+(?:\.[0-9]+)*)?", r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
     rows = []
     for fields in reader:
-        if (len(fields) != 7 or not any(fields[4:6]) or
-                not all(re.fullmatch(p, v) for p, v in zip(patterns, fields))):
+        if not valid_device(fields):
             raise ValueError(f"對應表第 {reader.line_num} 行格式錯誤")
         d = Device(*fields)
         for other in rows:
@@ -94,7 +102,8 @@ def parse_config(text):
 
 @contextmanager
 def lock(path, timed=False):
-    with path.open("a") as stream:
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600), "w") as stream:
+        os.fchmod(stream.fileno(), 0o600)
         if timed:
             deadline = time.monotonic() + 10
             while True:
@@ -133,8 +142,10 @@ def load():
     state = json.loads(STATE.read_text())
     if not isinstance(state, dict):
         raise ValueError("狀態錯誤")
-    for record in state.values():
+    for name, record in state.items():
         if (not isinstance(record, dict) or not isinstance(record.get("uids"), list)
+                or not valid_device(record.get("device"))
+                or record["device"][1] != name or (not record.get("last_success") and record["uids"])
                 or any(type(uid) is not int or not 1000 <= uid < 2**32-1 for uid in record["uids"])
                 or any(type(record.get(k)) is not int for k in ("last_success", "failures", "failed_since"))):
             raise ValueError("設備狀態錯誤")
@@ -181,42 +192,87 @@ def opened(path):
 
 
 def close_node(fd, ref):
-    try:
-        os.chown(ref, 0, 0)
-    finally:
-        os.chmod(ref, 0o600)
+    errors = []
+    for operation, args in ((os.chown, (ref, 0, 0)), (os.chmod, (ref, 0o600))):
+        try:
+            operation(*args)
+        except ERRORS as exc:
+            errors.append(exc)
     try:
         run("setfacl", "-b", ref, pass_fds=(fd,))
-    except ERRORS:
-        with suppress(OSError):
+    except ERRORS as exc:
+        try:
             os.removexattr(ref, XATTR)
-        raise
-    finally:
+        except OSError:
+            errors.append(exc)
+    try:
         os.chmod(ref, 0o600)
+    except OSError as exc:
+        errors.append(exc)
+    if errors:
+        raise errors[0]
 
 
 def grant(fd, ref, uids):
     if uids:
-        try:
-            run("setfacl", "--set=" + acl(uids), ref, pass_fds=(fd,))
-        except ERRORS:
-            close_node(fd, ref)
-            raise
+        run("setfacl", "--set=" + acl(uids), ref, pass_fds=(fd,))
+
+
+def sys_path(devpath):
+    if not devpath.startswith("/") or ".." in Path(devpath).parts:
+        raise ValueError("設備路徑錯誤")
+    return SYS / devpath.lstrip("/")
+
+
+def usb_vendor(parent):
+    try:
+        vendor = (parent / "idVendor").read_text().strip()
+    except FileNotFoundError:
+        return None
+    if (parent / "bDeviceClass").read_text().strip() != "09":
+        return vendor
+
+
+def matches(parent, vendor, device):
+    try:
+        return (vendor == device.vendor and (not device.port or parent.name == device.port)
+                and (parent / "idProduct").read_text().strip() == device.product
+                and (not device.serial or (parent / "serial").read_text().strip() == device.serial))
+    except FileNotFoundError:
+        return False
+
+
+def physical(devpath, device):
+    parent = sys_path(devpath)
+    while parent != SYS:
+        vendor = usb_vendor(parent)
+        if vendor is not None:
+            return parent if matches(parent, vendor, device) else None
+        parent = parent.parent
+    return None
 
 
 def apply(name, path):
     with opened(path) as (fd, ref, info):
         close_node(fd, ref)
-        devpath = os.environ.get("DEVPATH", "")
-        number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
-        if (not devpath.startswith("/") or ".." in Path(devpath).parts or
-                (SYS / devpath.lstrip("/") / "dev").read_text().strip() != number):
-            raise ValueError("設備號不符")
         with lock(STATE_LOCK, timed=True):
-            state = load()
-            if name not in state:
-                raise ValueError("找不到設備紀錄")
-            grant(fd, ref, state[name]["uids"])
+            try:
+                devpath = os.environ.get("DEVPATH", "")
+                number = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+                if (sys_path(devpath) / "dev").read_text().strip() != number:
+                    raise ValueError("設備號不符")
+                record = load().get(name)
+                if not record or not physical(devpath, Device(*record["device"])):
+                    raise ValueError("設備與狀態不符")
+                config = parse_config(CONFIG.read_text())
+                last = record["last_success"]
+                if not last or (config["ON_STALE"] == "revoke" and
+                                int(time.time()) - last > config["MAX_STALE_HOURS"] * 3600):
+                    raise ValueError("沒有有效的同步紀錄")
+                grant(fd, ref, record["uids"])
+            except ERRORS:
+                close_node(fd, ref)
+                raise
 
 
 def properties(lines):
@@ -246,7 +302,7 @@ def differences(info, ref, uids):
     return errors
 
 
-def update(node, uids):
+def update(node, uids, device):
     with opened(node.path) as (fd, ref, info):
         live = properties(run("udevadm", "info", "--name", node.path, "--query=property").splitlines())
         if (live.get("LAB_DEVICE") != node.name or node.number != info.st_rdev
@@ -255,31 +311,37 @@ def update(node, uids):
             return False
         with lock(STATE_LOCK):
             try:
-                changed = differences(os.fstat(fd), ref, uids)
+                if device and not physical(live.get("DEVPATH", ""), Device(*device)):
+                    close_node(fd, ref)
+                    return False
+                if differences(os.fstat(fd), ref, uids):
+                    close_node(fd, ref)
+                    grant(fd, ref, uids)
             except ERRORS:
                 close_node(fd, ref)
                 raise
-            if changed:
-                close_node(fd, ref)
-                grant(fd, ref, uids)
-        return True
+        return info.st_dev, info.st_ino, info.st_rdev
 
 
-def reconcile(devices, state):
+def reconcile(devices, state, kill=None, auto=False, previous=None):
     active = {}
     failures = []
     for node in devices:
         try:
-            if update(node, state.get(node.name, {}).get("uids", [])):
-                active[node.number] = node.name
+            record = state.get(node.name, {})
+            device = record.get("device") or (previous or {}).get(node.name, {}).get("device")
+            key = update(node, record.get("uids", []), device)
+            if key and device:
+                active[key] = node.name
         except FileNotFoundError as exc:
             if exc.filename != str(node.path):
                 failures.append(str(exc))
         except ERRORS as exc:
             failures.append(str(exc))
+    if kill is not None:
+        enforce(active, state, kill, auto)
     if failures:
         raise ValueError("設定節點失敗：" + "，".join(failures))
-    return active
 
 
 def members(group, domains):
@@ -287,15 +349,20 @@ def members(group, domains):
         return domains and all(run("sssctl", "domain-status", domain, "--online")
                                == "Online status: Online" for domain in domains)
 
-    run("sss_cache", "-g", group)
+    try:
+        run("sss_cache", "-g", group)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 2:
+            raise
     if not online():
         raise ValueError("LDAP 離線")
     name, _, gid, users = run("getent", "-s", "sss", "group", group).split(":")
-    if name != group or not online():
+    if name != group:
         raise ValueError("無法確認群組")
     if int(gid) < 1000:
-        return []
+        users = ""
     uids = set()
+    skipped = set()
     for user in filter(None, users.split(",")):
         try:
             fields = run("getent", "-s", "sss", "passwd", user).split(":")
@@ -305,10 +372,12 @@ def members(group, domains):
         except subprocess.CalledProcessError as exc:
             if exc.returncode != 2:
                 raise
-            log(f"{group} 略過查不到的成員 {user}")
+            skipped.add(user)
         except ValueError:
-            log(f"{group} 略過無效的成員 {user}")
-    return sorted(uids)
+            skipped.add(user)
+    if not online():
+        raise ValueError("LDAP 離線")
+    return sorted(uids), sorted(skipped)
 
 
 def refresh(rows, config, previous):
@@ -328,9 +397,11 @@ def refresh(rows, config, previous):
         old = previous.get(d.name, {})
         if old.get("device") != list(d):
             old = {}
-        uids = groups[d.group]
-        if uids is not None:
-            record = dict(uids=uids, last_success=now, failed_since=0, failures=0)
+        if groups[d.group] is not None:
+            uids, skipped = groups[d.group]
+            if skipped != old.get("skipped", []):
+                log(f"{d.name} {d.group} 略過成員 {skipped}")
+            record = dict(uids=uids, skipped=skipped, last_success=now, failed_since=0, failures=0)
             if old.get("failures"):
                 log(f"{d.name} 群組查詢恢復")
         else:
@@ -346,7 +417,6 @@ def refresh(rows, config, previous):
                 record["expired"] = True
                 if config["ON_STALE"] == "revoke":
                     record["uids"] = []
-                    record["stale_revoke"] = True
         record["device"] = list(d)
         record["pids"] = old.get("pids", [])
         state[d.name] = record
@@ -386,21 +456,40 @@ def owner_uid(uid, ranges):
     return uid
 
 
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def statx(path):
+    buf = ctypes.create_string_buffer(256)
+    if libc.statx(-100, os.fsencode(path), 0x4000, 0xfff, buf):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), path)
+    mode, ino = struct.unpack_from("=H2xQ", buf, 28)
+    rmajor, rminor, major, minor = struct.unpack_from("=IIII", buf, 128)
+    return mode, os.makedev(major, minor), ino, os.makedev(rmajor, rminor)
+
+
 def violations(base, active, state, ranges):
-    numbers = set()
+    names = set()
     for path in (base / "fd").iterdir():
-        with suppress(FileNotFoundError):
-            info = path.stat()
-            if stat.S_ISCHR(info.st_mode) and info.st_rdev in active:
-                numbers.add(info.st_rdev)
-    if not numbers:
+        with suppress(OSError, ValueError):
+            mode, dev, ino, rdev = statx(path)
+            name = active.get((dev, ino, rdev))
+            if name and stat.S_ISCHR(mode):
+                lines = (base / "fdinfo" / path.name).read_text(errors="replace").splitlines()
+                flags = next((line[6:] for line in lines if line.startswith("flags:")), "")
+                if not int(flags, 8) & os.O_PATH:
+                    names.add(name)
+    if not names:
         return {}
-    uid = next(int(line.split()[2]) for line in (base / "status").read_text().splitlines()
-               if line.startswith("Uid:"))
-    if not uid:
+    status = (base / "status").read_text(errors="replace")
+    match = re.search(r"^Uid:\s+\d+\s+(\d+)\b", status, re.MULTILINE)
+    if not match or not (uid := int(match[1])):
         return {}
     owner = owner_uid(uid, ranges)
-    return {active[n]: uid for n in numbers if owner not in state.get(active[n], {}).get("uids", [])}
+    if owner is None:
+        return {}
+    return {name: uid for name in names if owner not in state.get(name, {}).get("uids", [])}
 
 
 def scan(active, state, ranges):
@@ -408,9 +497,10 @@ def scan(active, state, ranges):
     if active:
         for base in PROC.iterdir():
             if base.name.isdecimal():
-                with suppress(FileNotFoundError, ProcessLookupError):
+                with suppress(OSError):
                     for name, uid in violations(base, active, state, ranges).items():
-                        found.setdefault(name, {})[int(base.name)] = (uid, (base / "comm").read_text().strip())
+                        command = (base / "comm").read_text(errors="replace").strip()
+                        found.setdefault(name, {})[int(base.name)] = (uid, command)
     return found
 
 
@@ -418,7 +508,7 @@ def interrupt(targets, active, state, ranges):
     pending = {}
     try:
         for pid, names in targets.items():
-            with suppress(ProcessLookupError, FileNotFoundError):
+            with suppress(OSError):
                 fd = os.pidfd_open(pid)
                 pending[pid] = fd
                 if names.intersection(violations(PROC / str(pid), active, state, ranges)):
@@ -428,7 +518,7 @@ def interrupt(targets, active, state, ranges):
         if pending:
             time.sleep(5)
             for pid, fd in pending.items():
-                with suppress(ProcessLookupError, FileNotFoundError):
+                with suppress(OSError):
                     if targets[pid].intersection(violations(PROC / str(pid), active, state, ranges)):
                         signal.pidfd_send_signal(fd, signal.SIGKILL)
     finally:
@@ -439,7 +529,6 @@ def interrupt(targets, active, state, ranges):
 def enforce(active, state, kill, auto=False):
     ranges = subuids()
     found = scan(active, state, ranges)
-    targets = {}
     changed = False
     for name in state.keys() | found.keys():
         record = state.get(name, {})
@@ -449,21 +538,53 @@ def enforce(active, state, kill, auto=False):
                 log(f"{name} 仍在使用，PID {pids}")
             record["pids"] = pids
             changed |= name in state
-        if kill or (auto and not record.get("stale_revoke")):
-            for pid in pids:
-                targets.setdefault(pid, set()).add(name)
     if changed:
         with lock(STATE_LOCK):
             save(state)
-    interrupt(targets, active, state, ranges)
+
+    def targets(processes_by_name):
+        result = {}
+        for name, processes in processes_by_name.items():
+            if kill or (auto and not state.get(name, {}).get("failures")):
+                for pid in processes:
+                    result.setdefault(pid, set()).add(name)
+        return result
+
+    remaining = targets(found)
+    attempted = set()
+    for _ in range(2):
+        pending = {pid: names for pid, names in remaining.items() if pid not in attempted}
+        if not pending:
+            break
+        interrupt(pending, active, state, ranges)
+        attempted.update(pending)
+        remaining = targets(scan(active, state, ranges))
+    if remaining:
+        for pid, names in remaining.items():
+            print(f"{sorted(names)} 無權仍在使用，PID {pid}", file=sys.stderr)
+        raise ValueError("中斷後仍有程序使用設備")
 
 
-def sync(rows, config, kill, replaced=()):
-    previous = load() if STATE.exists() else {}
+def previous_state():
+    try:
+        return load()
+    except FileNotFoundError:
+        return {}
+    except ValueError as exc:
+        log(f"狀態損壞，關閉受管節點：{exc}")
+        try:
+            with lock(STATE_LOCK):
+                save({})
+        finally:
+            reconcile(nodes(), {})
+        return {}
+
+
+def sync(rows, config, kill, previous, replaced=()):
     state = refresh(rows, config, previous)
     save_changes(previous, state)
-    active = reconcile([node for node in nodes() if node.name not in replaced], state)
-    enforce(active, state, kill, config["ON_REVOKE"] == "kill")
+    reconcile([node for node in nodes() if node.name not in replaced], state,
+              kill, config["ON_REVOKE"] == "kill", previous)
 
 
 def rules(rows):
@@ -480,17 +601,19 @@ def rules(rows):
         if d.port:
             common.append(f'KERNELS=="{d.port}"')
         match = common + ['SUBSYSTEM=="usb|tty|video4linux|hidraw|media"']
-        lines.append(", ".join(match + ['OWNER="root"', 'GROUP="root"', 'MODE="0600"',
+        lines.append(", ".join(match + ['OWNER:="root"', 'GROUP:="root"', 'MODE:="0600"',
                                         f'ENV{{LAB_DEVICE}}="{d.name}"', 'ENV{ID_MM_DEVICE_IGNORE}="1"',
                                         'TAG-="uaccess"', f'RUN+="/usr/local/bin/lab-device apply {d.name} $devnode"']))
         lines.append(", ".join(match + ['IMPORT{builtin}="usb_id"']))
         for sub, suffix in suffixes.items():
-            lines.append(", ".join(common + [f'SUBSYSTEM=="{sub}"', f'SYMLINK+="lab-{d.name}-{suffix}"']))
+            guard = [] if sub == "usb" else ['ENV{ID_USB_INTERFACE_NUM}=="?*"']
+            lines.append(", ".join(common + guard + [f'SUBSYSTEM=="{sub}"', f'SYMLINK+="lab-{d.name}-{suffix}"']))
     return "".join(line + "\n" for line in lines)
 
 
 SERVICE_TEXT = """[Service]
 Type=oneshot
+TimeoutStartSec=4min
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/local/bin/lab-device sync
 """
@@ -504,76 +627,124 @@ WantedBy=timers.target
 """
 
 
-def trigger(rows):
-    for vendor, product in sorted({d[2:4] for d in rows}):
-        run("udevadm", "trigger", "--action=change", f"--attr-match=idVendor={vendor}",
-            f"--attr-match=idProduct={product}")
-        for device in (SYS / "bus/usb/devices").glob("*-*"):
-            try:
-                if ((device / "idVendor").read_text().strip() == vendor and
-                        (device / "idProduct").read_text().strip() == product):
-                    run("udevadm", "trigger", "--action=change", f"--parent-match={device.resolve()}")
-            except FileNotFoundError:
-                continue
+def connected(rows, recovering=False):
+    if not rows:
+        return
+    for path in (SYS / "bus/usb/devices").glob("*-*"):
+        try:
+            vendor = usb_vendor(path)
+            for device in rows:
+                if matches(path, vendor, device):
+                    yield device, path.resolve()
+        except FileNotFoundError:
+            continue
+        except ERRORS:
+            if not recovering:
+                raise
+
+
+def trigger(rows, action="change", recovering=False, exclude=()):
+    paths = {path for _, path in connected(rows, recovering)}
+    for path in sorted(paths.difference(exclude)):
+        try:
+            run("udevadm", "trigger", f"--action={action}", f"--parent-match={path}")
+        except ERRORS:
+            if not recovering:
+                raise
     run("udevadm", "settle", timeout=30)
+    return paths
 
 
-def withdraw(names, kill, auto):
-    previous = load() if STATE.exists() else {}
-    state = {k: v for k, v in previous.items() if k not in names}
+def withdraw(rows, kill, auto, previous, remove_all=False):
+    names = {d.name for d in rows}
+    devices = [node for node in nodes() if remove_all or node.name in names]
+    state = {} if remove_all else {k: v for k, v in previous.items() if k not in names}
     if previous != state:
         save_changes(previous, state)
-    active = reconcile([node for node in nodes() if node.name in names], {})
-    enforce(active, {}, kill, auto)
+    known = {d.name: {"device": d} for d in rows}
+    reconcile(devices, {}, kill, auto, known | previous)
+    return state
+
+
+class InstallInterrupted(Exception):
+    pass
 
 
 def install(rows, config, table_data, config_data, kill):
+    def interrupted(signum, frame):
+        raise InstallInterrupted(f"安裝收到訊號 {signum}")
+
     old = parse_table(TABLE.read_text()) if TABLE.exists() else []
     files = {TABLE: table_data, CONFIG: config_data, RULES: rules(rows).encode(),
              SERVICE: SERVICE_TEXT.encode(), TIMER: TIMER_TEXT.encode()}
     backup = {p: p.read_bytes() if p.exists() else None for p in files}
-    removed = {d.name for d in old if not any(d[:-1] == new[:-1] for new in rows)}
-    if removed:
-        withdraw(removed, kill, config["ON_REVOKE"] == "kill")
+    removed = [d for d in old if not any(d[:-1] == new[:-1] for new in rows)]
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
+        for sig in handlers:
+            signal.signal(sig, interrupted)
+        previous = previous_state()
+        if removed:
+            previous = withdraw(removed, kill, config["ON_REVOKE"] == "kill", previous)
         for path, data in files.items():
             if backup[path] != data:
                 write(path, data)
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "--now", TIMER.name)
         run("udevadm", "control", "--reload")
-        sync(rows, config, False, removed)
-        trigger(old + rows)
-    except ERRORS:
-        with lock(STATE_LOCK):
-            save({})
-        try:
+        sync(rows, config, False, previous, {d.name for d in removed})
+        managed = trigger(rows)
+        if removed:
+            trigger(removed, "add", exclude=managed)
+    except Exception:
+        for sig in handlers:
+            signal.signal(sig, signal.SIG_IGN)
+        with suppress(ERRORS):
+            with lock(STATE_LOCK):
+                save({})
+        with suppress(ERRORS):
             reconcile(nodes(), {})
-        finally:
-            if backup[TIMER] is None:
-                with suppress(ERRORS):
-                    run("systemctl", "disable", "--now", TIMER.name)
-            for path, data in backup.items():
+        for path, data in backup.items():
+            with suppress(ERRORS):
                 if data is None:
                     path.unlink(missing_ok=True)
                 elif data != files[path]:
                     write(path, data)
-            run("udevadm", "control", "--reload")
+        if backup[TIMER] is None:
+            with suppress(ERRORS):
+                run("systemctl", "disable", "--now", TIMER.name)
+        with suppress(ERRORS):
             run("systemctl", "daemon-reload")
+        with suppress(ERRORS):
+            run("udevadm", "control", "--reload")
+        with suppress(ERRORS):
+            trigger(old + rows, recovering=True)
+        with suppress(ERRORS):
+            reconcile(nodes(), {})
         raise
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
 
 
 def remove_all(rows, config, kill):
-    withdraw({d.name for d in rows} | {n.name for n in nodes()}, kill, config["ON_REVOKE"] == "kill")
-    run("systemctl", "disable", "--now", TIMER.name)
-    for path in (RULES, TIMER, SERVICE, CONFIG, TABLE):
+    withdraw(rows, kill, config["ON_REVOKE"] == "kill", previous_state(), remove_all=True)
+    if TIMER.exists():
+        run("systemctl", "disable", "--now", TIMER.name)
+    for path in (RULES, TIMER, SERVICE):
         path.unlink(missing_ok=True)
-    TABLE.parent.rmdir()
     with lock(STATE_LOCK):
         STATE.unlink(missing_ok=True)
     run("systemctl", "daemon-reload")
     run("udevadm", "control", "--reload")
-    trigger(rows)
+    trigger(rows, "add")
+    CONFIG.unlink(missing_ok=True)
+    TABLE.unlink(missing_ok=True)
+    try:
+        TABLE.parent.rmdir()
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY):
+            raise
 
 
 def check(rows):
@@ -586,27 +757,38 @@ def check(rows):
         print("設備清單與狀態不一致")
         bad = True
     active = {}
+    present = {}
+    for device, path in connected(rows):
+        present.setdefault(device.name, set()).add(path)
     for d in rows:
         record = state.get(d.name, {})
         uids = record.get("uids", [])
         print(f"{d.name} 應有 UID {uids}，上次成功同步 {record.get('last_success') or '尚未成功'}")
         attached = [n for n in devices if n.name == d.name]
-        if not attached:
+        if not attached and d.name not in present:
             print("未接上")
         parents = set()
+        if record.get("device") != list(d):
+            print(f"{d.name} 設備與狀態不符")
+            bad = True
         for node in attached:
-            parent = next((part for part in reversed(Path(node.devpath).parts)
-                           if re.fullmatch(r"[0-9]+-[0-9.]+", part)), node.devpath or node.path)
-            parents.add(parent)
+            parent = physical(node.devpath, d)
             with opened(node.path) as (_, ref, info):
                 errors = differences(info, ref, uids)
                 if info.st_rdev != node.number:
                     errors.append("設備號不符")
+                if not parent:
+                    errors.append("實體設備不符")
                 else:
-                    active[node.number] = node.name
+                    parents.add(parent)
+                    if info.st_rdev == node.number:
+                        active[info.st_dev, info.st_ino, info.st_rdev] = node.name
                 print(node.path, "、".join(errors) or "ACL、擁有者與模式一致")
                 bad |= bool(errors)
-        if len(parents) > 1:
+        for path in present.get(d.name, set()) - parents:
+            print(f"{d.name} 已接上但缺少 LAB_DEVICE 標記：{path}")
+            bad = True
+        if len(present.get(d.name, set()) | parents) > 1:
             print(f"警告：多台設備符合 {d.name}")
             bad = True
     for name, processes in scan(active, state, subuids()).items():
@@ -661,15 +843,14 @@ def main(argv):
         with lock(SYNC_LOCK):
             if action == "install":
                 install(rows, config, table_data, config_data, args.kill)
+            elif action == "sync":
+                sync(parse_table(TABLE.read_text()), parse_config(CONFIG.read_text()), args.kill, previous_state())
             else:
-                rows = parse_table(TABLE.read_text())
-                config = parse_config(CONFIG.read_text())
-                if action == "sync":
-                    sync(rows, config, args.kill)
-                else:
-                    remove_all(rows, config, args.kill)
+                rows = parse_table(TABLE.read_text()) if TABLE.exists() else []
+                config = parse_config(CONFIG.read_text()) if CONFIG.exists() else parse_config("")
+                remove_all(rows, config, args.kill)
         return 0
-    except ERRORS as exc:
+    except (*ERRORS, InstallInterrupted) as exc:
         print(f"執行失敗：{exc}", file=sys.stderr)
         return 1
 

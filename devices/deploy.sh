@@ -57,6 +57,10 @@ while IFS= read -r line || [[ $line ]]; do
     esac
 done < "$conf"
 [[ -f $table && -f $hosts_list ]] || fail '找不到對應表或主機清單'
+if [[ $action == add || $action == remove ]]; then
+    exec {table_lock}>> "$table.lock"
+    limited flock -x "$table_lock"
+fi
 declare -A targets=() selected=()
 while read -r key target extra || [[ $key ]]; do
     [[ $key ]] || continue
@@ -73,7 +77,8 @@ work=$(limited mktemp -d -- "$table.tmp.XXXXXXXX")
 remote=''
 cleanup_remote() {
     if [[ $remote ]]; then
-        limited ssh "$target" "timeout 20 rm -rf -- '$remote'" </dev/null
+        limited ssh "$target" "timeout 20 rm -rf -- '$remote'" </dev/null ||
+            printf '遠端暫存目錄未清除：%s\n' "$remote" >&2
         remote=''
     fi
 }
@@ -101,6 +106,9 @@ if [[ $action == remove ]]; then
     limited "$dir/lab-device" validate --table "$work/original" --config "$work/config"
 fi
 limited "$dir/lab-device" validate --table "$work/table" --config "$work/config"
+if [[ $action == add || $action == remove ]]; then
+    limited chmod --reference="$table" -- "$work/table"
+fi
 count=0
 {
     IFS= read -r header
