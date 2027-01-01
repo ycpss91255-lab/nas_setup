@@ -20,7 +20,7 @@ while [ "$#" -gt 0 ]; do
     if [ "$1" = --lang ]; then
         case "${2-}" in
             en|zh) UI_LANG="$2" ;;
-            *) die "--lang requires en or zh" "--lang 要接 en 或 zh" ;;
+            *) say "Error: --lang requires en or zh" "錯誤:--lang 要接 en 或 zh" >&2; exit 2 ;;
         esac
         shift 2
     else
@@ -46,7 +46,7 @@ TXT
         cat <<'TXT'
 Usage: docker-clean [install|remove|status]
 
-  (no command)  Clean your rootless docker on this host: build cache, and images with no name that no container uses.
+  (no command)  Clean your rootless docker on this host: build cache, and unnamed images not used by any container.
                 It lists them and asks first. Do not use sudo
   install       Install this command. With sudo: for all users. Without sudo: in your own directory, for you only
   remove        Remove this command. With sudo: the system copy. Without sudo: your own copy
@@ -99,7 +99,7 @@ status_main() {
         if cmp -s "$SYS" "$OWN"; then say "The two copies are the same" "兩份相同"
         else say "The two copies are different. To replace your own copy with the system copy, run $SYS install" "兩份的版本不同。要把個人那份換成系統那份,執行 $SYS install"; fi
     fi
-    used="$(type -P docker-clean)" || used="$(t "not found in this shell" "目前的 shell 找不到 docker-clean")"
+    used="$(type -P docker-clean)" || used="$(t "nothing, this shell cannot find it" "目前的 shell 找不到 docker-clean")"
     say "docker-clean runs: $used" "輸入 docker-clean 會用到:$used"
 }
 
@@ -125,7 +125,7 @@ clean_main() {
     if [[ "${cache:-0B}" == 0B* ]] && [ -z "$images" ]; then say "There is nothing to clean." "沒有可以清的項目。"; exit 0; fi
     say "Will be deleted:" "會刪除:"
     say "- All build cache, ${cache:-0B} (parts shared with images do not free space; the next build will be slower)" "- 全部的建置快取,共 ${cache:-0B}(和映像共用的部分不會空出空間;下次建置會比較慢)"
-    say "- Images with no name that no container uses:" "- 沒有名稱、沒有容器使用的映像:"
+    say "- Unnamed images not used by any container:" "- 沒有名稱、沒有容器使用的映像:"
     echo "${images:-  $(t none 沒有)}"
     say "Will be kept: containers, volumes, and images with a name." "不會動到:容器、volume、有名稱的映像。"
     read -r -p "$(t "Delete them? Type y to confirm: " "要刪除嗎?輸入 y 確認:")" answer || true
@@ -137,8 +137,8 @@ clean_main() {
         [ -z "${names//[[:space:]]/}" ] || continue
         if "$REAL_DOCKER" image rm "$id" >/dev/null 2>&1; then n=$(( n + 1 )); else left=$(( left + 1 )); fi
     done <<< "$images"
-    say "Deleted $n images with no name." "刪除了 $n 個沒有名稱的映像。"
-    [ "$left" -eq 0 ] || warn "$left images were not deleted. They may be in use now. Run this again" "有 $left 個沒有刪掉,可能剛被使用,請再執行一次"
+    say "Unnamed images deleted: $n." "刪除了 $n 個沒有名稱的映像。"
+    [ "$left" -eq 0 ] || warn "images not deleted: $left. They may be in use now. Run this again" "有 $left 個沒有刪掉,可能剛被使用,請再執行一次"
     say "Usage after cleaning:" "清理後的用量:"
     "$REAL_DOCKER" system df
     exit 0

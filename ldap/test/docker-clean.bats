@@ -268,7 +268,7 @@ as() { local who="$1"; shift; run runuser -u "$who" -- env HOME="/home/$who" PAT
     ! grep -q 'sudo bash' "$T/calls" || false
 }
 
-no_zh() { ! LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$1" || false; }
+no_zh() { local rc=0; LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$1" || rc=$?; [ "$rc" -eq 1 ]; }
 
 @test "docker-clean:系統語言是 zh 開頭用中文，其他用英文，--lang 優先" {
     chk() { local want="$1"; shift; run env -u LANG "$@" --help; [ "$status" -eq 0 ]; [[ "$output" == *"$want"*docker-clean* ]] || { echo "$* -> $output"; return 1; }; }
@@ -283,7 +283,7 @@ no_zh() { ! LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$
     chk 用法 LANG=C bash "$C" --lang zh
     for a in '' fr; do
         run bash "$C" --lang $a
-        [ "$status" -ne 0 ]
+        [ "$status" -eq 2 ]
         [[ "$output" == *--lang* ]]
     done
 }
@@ -294,7 +294,7 @@ no_zh() { ! LC_ALL=C.UTF-8 grep -P '[\x{3000}-\x{9fff}\x{ff00}-\x{ffef}]' <<< "$
     cp "$T/docker-calls" "$T/zh-calls"; : > "$T/docker-calls"
     clean_as dcu1 y LANG=en_US.UTF-8
     [ "$status" -eq 0 ]
-    [[ "$output" == *"build cache"*3GB*sha256:old*"Deleted 1 "* ]]
+    [[ "$output" == *"build cache"*3GB*sha256:old*"deleted: 1."* ]]
     no_zh "$output"
     diff "$T/zh-calls" "$T/docker-calls"
     : > "$T/prunefail"; : > "$T/rmfail"
