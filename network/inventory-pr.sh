@@ -152,6 +152,7 @@ included() {
     extract "$1" "$WORK/pr" && extract "$2" "$WORK/pr.new" &&
         apply "$WORK/pr.new" 2>/dev/null && diff -rq "$WORK/pr" "$WORK/pr.new" >/dev/null
 }
+opened=""
 while IFS=$'\t' read -r b url; do
     base="$(git merge-base "$MAIN" "origin/$b")" || continue
     opposite=0
@@ -161,8 +162,9 @@ while IFS=$'\t' read -r b url; do
     done
     ARGS=("${ALL[@]}")
     [ "$opposite" = 0 ] || missing "開著的 PR 和這次相反，合併後正本會錯，請先處理它:$url"
-    if [ "$same" = 0 ] && included "origin/$b" "$base"; then log "更新正本的 PR 已經開著:$url"; exit 0; fi
+    if [ "$same" = 0 ] && included "origin/$b" "$base"; then opened="$url"; fi
 done < "$WORK/prs"
+if [ -n "$opened" ]; then log "更新正本的 PR 已經開著:$opened"; exit 0; fi
 if [ "$same" = 1 ]; then log "正本不用改"; exit 0; fi
 [ -z "$(git status --porcelain)" ] || missing "私有 repo 有未提交的改動，沒有動它"
 
