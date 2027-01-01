@@ -13,6 +13,7 @@ case "${0##*/}" in
         cmd="${cmd//\/var\/lib\/dhcpd\//$T/nas/var/lib/dhcpd/}"
         cmd="${cmd//\/var\/state\/dhcp\//$T/nas/var/state/dhcp/}"
         cmd="${cmd//\/proc\//$T/nas/proc/}"
+        cmd="${cmd//\/sys\/class\/net\//$T/nas/sys/class/net/}"
         cd "$T/nas"
         exec sh -c "${cmd:-sh}" ;;
     curl)
@@ -52,7 +53,14 @@ case "${0##*/}" in
             run)
                 cat > "$T/probe.py"
                 [ ! -e "$T/probe-failed" ] || exit 1
-                if [ -f "$T/servers" ]; then cat "$T/servers"; fi ;;
+                if [ -e "$T/run-probe" ]; then
+                    rc=0
+                    python3 -B "$T/fake-socket.py" "${!#}" || rc=$?
+                    echo "$rc" > "$T/probe-status"
+                    exit "$rc"
+                fi
+                if [ -f "$T/servers" ]; then cat "$T/servers"; fi
+                if [ ! -e "$T/incomplete" ]; then echo DONE; fi ;;
             *) exit 1 ;;
         esac ;;
     ip)

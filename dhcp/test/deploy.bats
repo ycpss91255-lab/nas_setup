@@ -7,6 +7,9 @@ setup() {
     mkdir -p bin "$HOME" "$TMPDIR" nas/{etc/config,etc/dhcp,var/lib/dhcpd,var/state/dhcp,proc/4321}
     export PATH="$T/bin:$PATH"
     install -D -m 755 "$BATS_TEST_DIRNAME/transport" station/bin/docker
+    cp "$BATS_TEST_DIRNAME/fake-socket.py" .
+    mkdir -p nas/sys/class/net/eth0
+    echo 1 > nas/sys/class/net/eth0/carrier
     for tool in ssh curl ip getcfg; do
         install -m 755 "$BATS_TEST_DIRNAME/transport" "bin/$tool"
     done
@@ -561,7 +564,7 @@ rollback() {
     unchanged
     invoke here
     [ "$status" = 0 ]
-    echo 192.0.2.2 > servers
+    echo '192.0.2.2 192.0.2.2' > servers
     snapshot
     invoke check
     [ "$status" = 0 ]
@@ -571,12 +574,12 @@ rollback() {
 
 @test "混合回應只列其他伺服器，預設禁止寫入" {
     sed -i '/^ALLOW_OTHER_DHCP=/d' conf
-    printf '%s\n' 192.0.2.2 192.0.2.9 > servers
+    printf '%s\n' '192.0.2.2 192.0.2.2' '192.0.2.9 192.0.2.9' > servers
     snapshot
     invoke plan
     [ "$status" = 0 ]
-    grep -Fx 192.0.2.9 output
-    [ "$(grep -Fxc 192.0.2.2 output || true)" = 0 ]
+    grep -Fx '192.0.2.9 192.0.2.9' output
+    [[ "$output" != *"192.0.2.2 192.0.2.2"* ]]
     unchanged
     invoke plan --strict
     [ "$status" = 1 ]
@@ -588,6 +591,74 @@ rollback() {
     echo ALLOW_OTHER_DHCP=yes >> conf
     invoke here
     [ "$status" = 0 ]
+}
+
+@test "來源或 Option 54 任一不同都列出兩個位址並阻止寫入" {
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    printf '%s\n' '192.0.2.9 192.0.2.2' '192.0.2.2 192.0.2.8' > servers
+    snapshot
+    invoke here
+    [ "$status" = 1 ]
+    [[ "$output" == *需要確認其他* && "$output" != *DONE* ]]
+    grep -Fx '192.0.2.9 192.0.2.2' output
+    grep -Fx '192.0.2.2 192.0.2.8' output
+    unchanged
+}
+
+@test "空輸出或只有回應而沒有完成標記都需要人工確認" {
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    touch incomplete
+    snapshot
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *無法探測* && "$output" != *"ok 探測"* ]]
+    unchanged
+    echo '192.0.2.9 192.0.2.2' > servers
+    invoke here
+    [ "$status" = 1 ]
+    [[ "$output" == *無法探測* && "$output" != *需要確認其他* ]]
+    unchanged
+    echo ALLOW_OTHER_DHCP=yes >> conf
+    invoke here
+    [ "$status" = 0 ]
+}
+
+@test "設定完全相符時嚴格模式仍要檢查其他回應與探測失敗" {
+    create
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    snapshot
+    echo '192.0.2.9 192.0.2.2' > servers
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *需要確認其他* && "$output" == *不寫入* ]]
+    unchanged
+    rm servers
+    touch probe-failed
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *無法探測* && "$output" == *不寫入* ]]
+    unchanged
+    rm probe-failed
+    invoke plan --strict
+    [ "$status" = 0 ]
+    [[ "$output" == *"ok 探測"* ]]
+    unchanged
+}
+
+@test "介面沒有連線或無法讀取連線狀態時不能判定探測通過" {
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    touch run-probe
+    invoke plan --strict
+    [ "$status" = 0 ]
+    [[ "$output" == *"ok 探測"* ]]
+    echo 0 > nas/sys/class/net/eth0/carrier
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *無法探測* && "$output" != *"ok 探測"* ]]
+    rm nas/sys/class/net/eth0/carrier
+    invoke plan --strict
+    [ "$status" = 1 ]
+    [[ "$output" == *無法探測* && "$output" != *"ok 探測"* ]]
 }
 
 @test "停用後再執行 here 會帶完整欄位重新啟用" {
@@ -637,7 +708,7 @@ assert struct.unpack_from("!HHH", frame, 34) == (68, 67, len(frame) - 34)
 assert frame[42:54] == struct.pack("!BBBBIHH", 1, 1, 6, 0, xid, 0, 0x8000)
 assert frame[70:76] == mac
 assert frame[278:286] == bytes.fromhex("63825363350101ff")
-assert offer(frame, xid) is None
+assert offer(frame, xid, mac) is None
 
 reply = bytearray(frame)
 reply[26:30] = socket.inet_aton("192.0.2.1")
@@ -647,16 +718,44 @@ struct.pack_into("!H", reply, 24, 65535 - total % 65535)
 struct.pack_into("!HH", reply, 34, 67, 68)
 reply[42] = 2
 reply[284] = 2
-assert offer(reply, xid) == "192.0.2.1"
+assert offer(reply, xid, mac) == ("192.0.2.1", "192.0.2.1")
 reply[285:292] = bytes.fromhex("3604c0000209ff")
-assert offer(reply, xid) == "192.0.2.9"
-assert offer(reply, xid + 1) is None
+assert offer(reply, xid, mac) == ("192.0.2.1", "192.0.2.9")
+assert offer(reply, xid + 1, mac) is None
+reply[70] ^= 1
+assert offer(reply, xid, mac) is None
+reply[70] ^= 1
 for end in range(len(reply)):
-    assert offer(reply[:end], xid) is None
+    assert offer(reply[:end], xid, mac) is None
 reply[284] = 5
-assert offer(reply, xid) is None
+assert offer(reply, xid, mac) is None
 reply[284] = 2
 reply[286] = 255
-assert offer(reply, xid) is None
+assert offer(reply, xid, mac) is None
 PY
+}
+
+@test "第一次送出前有逾時，兩輪收完才輸出完成標記" {
+    cp "$BATS_TEST_DIRNAME/../probe.py" .
+    touch trace
+    run python3 -B fake-socket.py eth0
+    [ "$status" = 0 ]
+    [ "$output" = "send 0 True
+wait 2
+send 2 True
+wait 6
+192.0.2.9 192.0.2.2
+192.0.2.9 192.0.2.9
+DONE" ]
+}
+
+@test "探測在第一次送出時觸發十五秒鬧鐘會以非零結束並需要人工確認" {
+    sed -i '/^ALLOW_OTHER_DHCP=/d' conf
+    touch run-probe expire
+    invoke plan --strict
+    [ "$(cat alarm)" = 15 ]
+    [ -e armed ]
+    [ "$(cat probe-status)" -ne 0 ]
+    [ "$status" = 1 ]
+    [[ "$output" == *無法探測* && "$output" != *"ok 探測"* ]]
 }
