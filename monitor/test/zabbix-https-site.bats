@@ -2,10 +2,12 @@
 
 setup() {
     M="$BATS_TEST_DIRNAME/../zabbix-https"
-    T="$BATS_TEST_TMPDIR"
+    T="$(mktemp -d)"
     mkdir -p "$T/ca" "$T/certs"
     export CA_PATH="$T/ca" CERT_PATH="$T/certs" SITE_NAME=zabbix.example.test
 }
+
+teardown() { rm -rf "$T"; }
 
 make_ca() {
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days "${1:-3650}" -subj "/CN=Test CA" \
