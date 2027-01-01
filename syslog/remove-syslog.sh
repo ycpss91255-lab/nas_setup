@@ -6,7 +6,7 @@
 #
 #   1. 目標機器 [SSH_USER@]IP(SSH_USER 可省略,省略就用 ssh 設定;
 #      IP 也可以寫 ~/.ssh/config 的名稱),再輸入密碼,可以連續加多台
-#   2. 逐台檢查(SSH、sudo、是否裝過),顯示摘要,輸入 y 後全部自動完成
+#   2. 檢查每台(SSH、sudo、是否裝過),多台時同時進行,顯示摘要,輸入 y 後全部自動完成
 # 第 2 步確認之前,任何機器都不會被修改。
 #
 # 在目標機器上直接執行:
@@ -17,6 +17,8 @@
 #
 # 參數
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c。預設執行時詢問
+#   --hosts-file FILE      機器清單,每行「名稱 [SSH 目標]」,可重複
+#   --jobs N               多台時同時執行的上限,1 到 50,預設 10
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
 set -euo pipefail
@@ -27,6 +29,7 @@ CFG_HOSTS=""          # --host,例如 admin@192.168.1.21,admin@192.168.1.22
 # =========================================================================
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BATCH="$(dirname "$SELF")/../multi-host/batch.sh"
 
 CONF="/etc/rsyslog.d/90-nas-syslog.conf"
 DROPIN="/etc/systemd/system/rsyslog.service.d/10-nas-network-online.conf"
@@ -37,7 +40,8 @@ MARK="# managed by install-syslog.sh"
 ASSUME_YES=0
 ARG_HOSTS=()
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_RDIR=()
+HOST_FILES=(); JOBS=10
 SO=()
 REASON=""
 
@@ -197,6 +201,7 @@ precheck() {
 run_on() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-syslog-rm.XXXXXX')" || return 1
+    T_RDIR[i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
@@ -219,11 +224,16 @@ remote_main() {
 
     ask_hosts
 
-    local i rc ok=() bad=() fine=() results=() names=() failed=0
+    local i rc check=precheck ok=() bad=() fine=() results=() names=() args=() failed=0
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        source "$BATCH"
+        log "同時檢查 ${#T_HOST[@]} 台"
+        batch_check; check=batch_result
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        rc=0; precheck "$i" || rc=$?
+        [ "$check" = batch_result ] || log "檢查 ${T_SHOW[$i]}"
+        rc=0; "$check" "$i" || rc=$?
         case "$rc" in
             0) ok+=("$i") ;;
             2) fine+=("${T_SHOW[$i]}") ;;
@@ -253,6 +263,7 @@ EOF
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
 
+    if [ "$check" = batch_result ]; then batch_run "${ok[@]}"; ok=(); fi
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
@@ -260,6 +271,11 @@ EOF
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
+    if [ "$check" = batch_result ]; then
+        args=(bash "$0" --jobs "$JOBS")
+        [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
+        batch_finish "${args[@]}"; exit
+    fi
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
@@ -271,10 +287,13 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --host) IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file) HOST_FILES+=("${2:?}"); shift 2 ;;
+            --jobs)   [[ "${2:-}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50"; JOBS="$2"; shift 2 ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
     done
+    if [ ${#HOST_FILES[@]} -gt 0 ]; then source "$BATCH"; batch_hosts_files ARG_HOSTS "${HOST_FILES[@]}"; fi
     if [ ${#ARG_HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra ARG_HOSTS <<< "$CFG_HOSTS"; fi
     remote_main
 }

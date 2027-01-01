@@ -13,7 +13,7 @@
 #
 #   1. NAS 位址：建議寫 DNS 名稱(例如 nas.example),也可以寫 IP 或 ~/.ssh/config 的名稱
 #   2. 目標機器 [SSH_USER@]IP,再輸入密碼,可以連續加多台
-#   3. 逐台檢查(SSH、sudo、該機連得到 NAS 的 Syslog 埠),顯示摘要,
+#   3. 檢查每台(SSH、sudo、該機連得到 NAS 的 Syslog 埠),多台時同時進行,顯示摘要,
 #      輸入 y 後全部自動完成
 # 第 3 步確認之前,任何機器都不會被修改。
 #
@@ -30,6 +30,8 @@
 #   --port N               NAS 的 Syslog TCP 埠,預設 514
 #   --timezone ZONE        機器時區,預設 Asia/Taipei;none = 不改
 #   --host [SSH_USER@]IP   目標機器,可重複或用逗號 a,b,c
+#   --hosts-file FILE      機器清單,每行「名稱 [SSH 目標]」,可重複
+#   --jobs N               多台時同時執行的上限,1 到 50,預設 10
 #   --yes                  跳過最後的確認
 #   -h, --help             顯示這份說明
 set -euo pipefail
@@ -44,6 +46,7 @@ CFG_YES=0             # 1 = 所有確認自動回答 y
 # =========================================================================
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+BATCH="$(dirname "$SELF")/../multi-host/batch.sh"
 ALERT_TAGS_FILE="$(dirname "$SELF")/alert-tags.conf"
 ALERT_TAGS=()
 
@@ -58,7 +61,8 @@ NAS_ARG=""; NAS_HOST=""; PORT=""; TZONE=""
 ASSUME_YES=0
 ARG_HOSTS=()
 WORK=""
-T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=()
+T_HOST=(); T_USER=(); T_SHOW=(); T_ROOT=(); T_RDIR=()
+HOST_FILES=(); JOBS=10
 SO=()
 REASON=""
 
@@ -423,6 +427,7 @@ precheck() {
 run_on() {
     local i="$1" rdir rc=0 cmd
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-syslog.XXXXXX')" || return 1
+    T_RDIR[i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" "$ALERT_TAGS_FILE" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") here --nas $(printf '%q' "$NAS_HOST") --port $(printf '%q' "$PORT") --timezone $(printf '%q' "$TZONE")"
     if [ "${T_ROOT[$i]}" -eq 1 ]; then
@@ -459,11 +464,16 @@ remote_main() {
     ask_nas
     ask_hosts
 
-    local i ok=() bad=() results=() names=() failed=0
+    local i check=precheck ok=() bad=() results=() names=() args=() failed=0
     echo
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        source "$BATCH"
+        log "同時檢查 ${#T_HOST[@]} 台"
+        batch_check; check=batch_result
+    fi
     for i in "${!T_HOST[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+        [ "$check" = batch_result ] || log "檢查 ${T_SHOW[$i]}"
+        if "$check" "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
@@ -487,6 +497,7 @@ EOF
         [[ "$a" =~ ^[Yy]$ ]] || die "已中止,沒有修改任何東西"
     fi
 
+    if [ "$check" = batch_result ]; then batch_run "${ok[@]}"; ok=(); fi
     for i in "${ok[@]}"; do
         echo; log "========== ${T_SHOW[$i]} =========="
         if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
@@ -495,6 +506,11 @@ EOF
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "NAS 上的紀錄:Syslog 伺服器 → Syslog 檢視器,或共用資料夾裡的 messages 檔"
+    if [ "$check" = batch_result ]; then
+        args=(bash "$0" --nas "$NAS_HOST" --port "$PORT" --timezone "$TZONE" --jobs "$JOBS")
+        [ "$ASSUME_YES" -eq 0 ] || args+=(--yes)
+        batch_finish "${args[@]}"; exit
+    fi
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 
@@ -505,6 +521,8 @@ parse_opts() {
             --port)   PORT="${2:?}"; shift 2 ;;
             --timezone) TZONE="${2:?}"; shift 2 ;;
             --host)   IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
+            --hosts-file) HOST_FILES+=("${2:?}"); shift 2 ;;
+            --jobs)   [[ "${2:-}" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50"; JOBS="$2"; shift 2 ;;
             --yes|-y) ASSUME_YES=1; shift ;;
             *) die "不認得的參數:$1(請看 --help)" ;;
         esac
@@ -527,6 +545,7 @@ main() {
                         install_here; return ;;
     esac
     parse_opts "$@"
+    if [ ${#HOST_FILES[@]} -gt 0 ]; then source "$BATCH"; batch_hosts_files ARG_HOSTS "${HOST_FILES[@]}"; fi
     remote_main
 }
 
