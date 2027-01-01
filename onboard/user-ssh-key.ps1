@@ -202,7 +202,7 @@ function Get-LabValue($Lines, $Hosts, $Field, $Action) {
         if ($fields[0] -ceq 'Host') {
             $selected = $false
             foreach ($item in ($fields | Select-Object -Skip 1)) {
-                if ($Hosts.Fqdn -contains $item) { $found = $selected = $true }
+                if ($Hosts.Short -contains $item -or $Hosts.Fqdn -contains $item) { $found = $selected = $true }
             }
         }
         if ($fields[0] -ceq $Field) {
@@ -253,7 +253,7 @@ function Write-LabConfig($Directory, $Lines, $Hosts, $Action, $User, $Key) {
     $content = [Text.StringBuilder]::new()
     foreach ($line in $Lines) {
         $fields = $line.Trim() -split '\s+'
-        if ($fields[0] -ceq 'Host') { $keep = $Hosts.Fqdn -notcontains $fields[2] }
+        if ($fields[0] -ceq 'Host') { $keep = $Hosts.Short -notcontains $fields[1] -and $Hosts.Fqdn -notcontains $fields[2] }
         if ($keep) { [void]$content.Append("$line`n") }
     }
     if ($Action -eq 'remove') {
