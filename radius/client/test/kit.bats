@@ -277,7 +277,7 @@ PY2
     run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     pdftotext -f 1 -l 1 "$T/kit/Linux/README.pdf" - | grep -q '第2節第1行' || { echo "第 2 節被推到下一頁"; false; }
-    ! grep -nE 'break-(before|after|inside)|page-break' /repo/radius/client/pdf/style.css | grep -v 'h1, h2' || false
+    ! grep -nE 'break-(before|after|inside)|page-break' /repo/radius/client/pdf/style.css | grep -vx '[0-9]*:h1, h2, h3, h4 { break-after: avoid; }' || false
 }
 
 @test "--guide 的 PDF 連結是藍色，行內程式碼有底色" {
@@ -329,6 +329,28 @@ PY2
     code="$(x bash)"
     [ -n "$title" ] && [ -n "$code" ]
     awk -v t="$title" -v c="$code" 'BEGIN { exit !(c - t < 20) }' || { echo "程式碼第一行比標題右移 $title -> $code"; false; }
+}
+
+@test "--guide 的 PDF 長指令折行後不縮排" {
+    export KIT_REAL_PDF=1
+    mkdir -p "$T/guide/Linux"
+    printf '# 總覽\n\nYOUR_SSID %s\n' "$(fp)" > "$T/guide/README.md"
+    { printf '# 程式碼\n\n```sh\n'; printf 'word%s ' $(seq 60); printf '\n```\n'; } > "$T/guide/Linux/README.md"
+    run bash "$B" --ssid LabWiFi --ca "$CA" --out "$T/kit" --guide "$T/guide"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    starts="$(pdftotext -bbox "$T/kit/Linux/README.pdf" - | sed -n 's/.*xMin="\([0-9.]*\)" yMin="\([0-9]*\).*>[word0-9]*<.*/\2 \1/p' | awk '!($1 in s) {s[$1]=$2; print int($2)}')"
+    [ "$(wc -l <<< "$starts")" -ge 3 ]
+    [ "$(sort -u <<< "$starts" | wc -l)" = 1 ] || { echo "$starts"; false; }
+}
+
+@test "to-pdf.sh 沒有 md 或資料夾是符號連結時不回報成功" {
+    mkdir -p "$T/empty" "$T/real"
+    printf '# 甲\n' > "$T/real/a.md"
+    ln -s real "$T/link"
+    run bash /repo/radius/client/pdf/to-pdf.sh "$T/empty"
+    [ "$status" -ne 0 ]
+    KIT_REAL_PDF=1 run bash /repo/radius/client/pdf/to-pdf.sh "$T/link"
+    [ "$status" -ne 0 ] || [ -s "$T/real/a.pdf" ]
 }
 
 @test "--guide 的說明有圖片時,PDF 也產生" {

@@ -276,9 +276,9 @@ Describe 'wifi-mac-windows' {
     }
     It '列出實體卡，中文模式仍交回英文檔案' {
         Mock Get-NetAdapter {
-            [pscustomobject]@{ Name='Radio'; PhysicalMediaType='Native 802.11'; MacAddress='02-00-00-00-00-01'; PermanentAddress='020000000002'; InterfaceDescription='Sample Radio A'; PnPDeviceID='PCI\VEN_0000'; Status='Up' }
-            [pscustomobject]@{ Name='Wired Permanent Hostname LAN'; PhysicalMediaType='802.3'; MacAddress='02-00-00-00-00-03'; PermanentAddress='020000000003' }
-            [pscustomobject]@{ Name='USB  <== Wi-Fi Radio'; PhysicalMediaType='Native 802.11'; MacAddress='02-00-00-00-00-04'; PermanentAddress='020000000004'; InterfaceDescription='Sample Radio B'; PnPDeviceID='USB\VID_0000'; Status='Disconnected' }
+            [pscustomobject]@{ Name='Radio'; PhysicalMediaType='Native 802.11'; MacAddress='00-00-5E-00-53-01'; PermanentAddress='00005E005302'; InterfaceDescription='Sample Radio A'; PnPDeviceID='PCI\VEN_0000'; Status='Up' }
+            [pscustomobject]@{ Name='Wired Permanent Hostname LAN'; PhysicalMediaType='802.3'; MacAddress='00-00-5E-00-53-03'; PermanentAddress='00005E005303' }
+            [pscustomobject]@{ Name='USB  <== Wi-Fi Radio'; PhysicalMediaType='Native 802.11'; MacAddress='00-00-5E-00-53-04'; PermanentAddress='00005E005304'; InterfaceDescription='Sample Radio B'; PnPDeviceID='USB\VID_0000'; Status='Disconnected' }
         }
         $scripts = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'scripts')
         $scriptPath = Join-Path $scripts.FullName 'wifi-mac-windows.ps1'
@@ -294,7 +294,7 @@ Describe 'wifi-mac-windows' {
 
         $screen = & $scriptPath --lang en | Out-String
         $screen | Should -Match '  <== Use this one\r?\n    Built-in, Sample Radio A, connected\r?\n'
-        $screen | Should -Match 'Register this address: 02-00-00-00-00-02\r?\n$'
+        $screen | Should -Match 'Register this address: 00-00-5E-00-53-02\r?\n$'
         $screen | Should -Match 'Give this file to the lab administrator'
         $screen | Should -Match ([regex]::Escape($file))
         Should -Invoke Get-NetAdapter -ParameterFilter { $Physical } -Times 1
@@ -302,21 +302,21 @@ Describe 'wifi-mac-windows' {
         $report = Get-Content -Raw $file
         @($report -split '\r?\n' | Where-Object { $_ }) | Should -Be @(
             'Hostname: sample'
-            'Radio (Wi-Fi) MAC: 02-00-00-00-00-01  Permanent MAC: 02-00-00-00-00-02  <== Wi-Fi'
+            'Radio (Wi-Fi) MAC: 00-00-5E-00-53-01  Permanent MAC: 00-00-5E-00-53-02  <== Wi-Fi'
             '    Built-in, Sample Radio A, connected'
-            'Wired Permanent Hostname LAN (Wired) MAC: 02-00-00-00-00-03'
-            'USB  <== Wi-Fi Radio (Wi-Fi) MAC: 02-00-00-00-00-04'
+            'Wired Permanent Hostname LAN (Wired) MAC: 00-00-5E-00-53-03'
+            'USB  <== Wi-Fi Radio (Wi-Fi) MAC: 00-00-5E-00-53-04'
             '    USB, Sample Radio B, not connected'
-            'Register this address: 02-00-00-00-00-02'
+            'Register this address: 00-00-5E-00-53-02'
         )
-        $report | Should -Match '(?s)sample.*Radio.*Wi-Fi.*02-00-00-00-00-01.*Permanent.*02-00-00-00-00-02.*<== Wi-Fi.*LAN.*Wired'
-        ([regex]::Matches($report, '02-00-00-00-00-03')).Count | Should -Be 1
+        $report | Should -Match '(?s)sample.*Radio.*Wi-Fi.*00-00-5E-00-53-01.*Permanent.*00-00-5E-00-53-02.*<== Wi-Fi.*LAN.*Wired'
+        ([regex]::Matches($report, '00-00-5E-00-53-03')).Count | Should -Be 1
         Remove-Item $file
         $screen = & $scriptPath --lang zh | Out-String
         $screen | Should -Match '把這個檔案交給管理者'
         $screen | Should -Match '(?s)主機名稱.*Radio （無線網卡）MAC 位址：.*永久 MAC 位址：.*<== 用這張.*Wired Permanent Hostname LAN （有線）MAC 位址：'
-        $screen | Should -Match 'USB  <== Wi-Fi Radio （無線網卡）MAC 位址：02-00-00-00-00-04\r?\n    USB，Sample Radio B，未連線'
-        $screen | Should -Match '請登記這個位址：02-00-00-00-00-02\r?\n$'
+        $screen | Should -Match 'USB  <== Wi-Fi Radio （無線網卡）MAC 位址：00-00-5E-00-53-04\r?\n    USB，Sample Radio B，未連線'
+        $screen | Should -Match '請登記這個位址：00-00-5E-00-53-02\r?\n$'
         $screen | Should -Not -Match '(?m)^Hostname: | \(Wi-Fi\) MAC: | \(Wired\) MAC: |  Permanent MAC: |  <== Wi-Fi\r?$'
         $screen | Should -Match ([regex]::Escape($file))
         Get-Content -Raw $file | Should -Be $report
@@ -340,8 +340,8 @@ Describe 'wifi-mac-windows' {
             $script:MarkScript = Join-Path $dir.FullName 'wifi-mac-windows.ps1'
             Copy-Item (Join-Path $Kit 'scripts/wifi-mac-windows.ps1') $MarkScript
             $script:MarkFile = Join-Path $TestDrive 'mark/mac-sample.txt'
-            function New-Radio($n, $bus, $status, $permanent = "02000000000$n") {
-                [pscustomobject]@{ Name="Radio$n"; PhysicalMediaType='Native 802.11'; MacAddress="02-00-00-00-00-0$n"; PermanentAddress=$permanent; InterfaceDescription="Sample $n"; PnPDeviceID=$bus; Status=$status }
+            function New-Radio($n, $bus, $status, $permanent = "00005E00530$n") {
+                [pscustomobject]@{ Name="Radio$n"; PhysicalMediaType='Native 802.11'; MacAddress="00-00-5E-00-53-0$n"; PermanentAddress=$permanent; InterfaceDescription="Sample $n"; PnPDeviceID=$bus; Status=$status }
             }
         }
 
@@ -357,7 +357,7 @@ Describe 'wifi-mac-windows' {
             if ($Marked) {
                 $rows.Count | Should -Be 1
                 $rows[0] | Should -Match "^$Marked "
-                $screen | Should -Match 'Register this address: 02-00-00-00-00-0\d$'
+                $screen | Should -Match 'Register this address: 00-00-5E-00-53-0\d$'
             } else {
                 $rows.Count | Should -Be 0
                 $want = 'More than one Wi-Fi adapter. Choose the one you will use for Wi-Fi and tell the administrator its name.'
@@ -370,7 +370,7 @@ Describe 'wifi-mac-windows' {
         It '查不到永久位址時標示未知，不要求登記目前的位址' {
             Mock Get-NetAdapter { New-Radio 1 'PCI\A' 'Up' $null }
             $screen = & $MarkScript --lang en | Out-String
-            @(Get-Content $MarkFile)[1] | Should -BeExactly 'Radio1 (Wi-Fi) MAC: 02-00-00-00-00-01  Permanent MAC: unknown  <== Wi-Fi'
+            @(Get-Content $MarkFile)[1] | Should -BeExactly 'Radio1 (Wi-Fi) MAC: 00-00-5E-00-53-01  Permanent MAC: unknown  <== Wi-Fi'
             $screen | Should -Not -Match 'Register this address'
             $screen | Should -Match 'Permanent address not found\. Do not register the address above\.'
             (& $MarkScript --lang zh | Out-String) | Should -Match '永久 MAC 位址：未知'
@@ -464,7 +464,7 @@ Describe 'Windows 實機' {
         $scripts = New-Item -ItemType Directory -Path (Join-Path $TestDrive 'zh/scripts') -Force
         $scriptPath = Join-Path $scripts.FullName 'wifi-mac-windows.ps1'
         Copy-Item (Join-Path $Kit 'scripts/wifi-mac-windows.ps1') $scriptPath
-        $fake = "function Get-NetAdapter { param([switch]`$Physical) [pscustomobject]@{ Name='USB  <== Wi-Fi Radio'; PhysicalMediaType='Native 802.11'; MacAddress='02-00-00-00-00-01'; PermanentAddress='020000000002'; InterfaceDescription='Sample Radio'; PnPDeviceID='USB\VID_0000'; Status='Up' }; [pscustomobject]@{ Name='Wired Permanent Hostname LAN'; PhysicalMediaType='802.3'; MacAddress='02-00-00-00-00-03'; PermanentAddress='020000000003' } }"
+        $fake = "function Get-NetAdapter { param([switch]`$Physical) [pscustomobject]@{ Name='USB  <== Wi-Fi Radio'; PhysicalMediaType='Native 802.11'; MacAddress='00-00-5E-00-53-01'; PermanentAddress='00005E005302'; InterfaceDescription='Sample Radio'; PnPDeviceID='USB\VID_0000'; Status='Up' }; [pscustomobject]@{ Name='Wired Permanent Hostname LAN'; PhysicalMediaType='802.3'; MacAddress='00-00-5E-00-53-03'; PermanentAddress='00005E005303' } }"
 
         $screen = Invoke-WinPs "$fake; 'PSVersion ' + `$PSVersionTable.PSVersion; & '$scriptPath' --lang zh"
         $LASTEXITCODE | Should -Be 0
@@ -472,18 +472,18 @@ Describe 'Windows 實機' {
         $screen | Should -Match '(?m)^PSVersion 5\.1\.'
         $lines = $screen -split '\r?\n'
         $lines | Should -Contain "主機名稱：$(hostname)"
-        $lines | Should -Contain 'USB  <== Wi-Fi Radio （無線網卡）MAC 位址：02-00-00-00-00-01  永久 MAC 位址：02-00-00-00-00-02  <== 用這張'
+        $lines | Should -Contain 'USB  <== Wi-Fi Radio （無線網卡）MAC 位址：00-00-5E-00-53-01  永久 MAC 位址：00-00-5E-00-53-02  <== 用這張'
         $lines | Should -Contain '    USB，Sample Radio，已連線'
-        $lines | Should -Contain '請登記這個位址：02-00-00-00-00-02'
-        $lines | Should -Contain 'Wired Permanent Hostname LAN （有線）MAC 位址：02-00-00-00-00-03'
+        $lines | Should -Contain '請登記這個位址：00-00-5E-00-53-02'
+        $lines | Should -Contain 'Wired Permanent Hostname LAN （有線）MAC 位址：00-00-5E-00-53-03'
 
         $report = @(Get-Content (Join-Path $TestDrive "zh/mac-$(hostname).txt"))
         $report | Should -Be @(
             "Hostname: $(hostname)"
-            'USB  <== Wi-Fi Radio (Wi-Fi) MAC: 02-00-00-00-00-01  Permanent MAC: 02-00-00-00-00-02  <== Wi-Fi'
+            'USB  <== Wi-Fi Radio (Wi-Fi) MAC: 00-00-5E-00-53-01  Permanent MAC: 00-00-5E-00-53-02  <== Wi-Fi'
             '    USB, Sample Radio, connected'
-            'Wired Permanent Hostname LAN (Wired) MAC: 02-00-00-00-00-03'
-            'Register this address: 02-00-00-00-00-02'
+            'Wired Permanent Hostname LAN (Wired) MAC: 00-00-5E-00-53-03'
+            'Register this address: 00-00-5E-00-53-02'
         )
     }
 

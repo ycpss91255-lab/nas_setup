@@ -318,12 +318,21 @@ check_refs() {
     done <<< "$output"
 }
 
+@test "Windows 選單的選項附英文，和腳本畫面相同" {
+    doc="$(chapter Windows)"
+    grep -Fxq '2. 輸入 `1`，也就是「查網卡位址(Show the network adapter address)」。' "$doc"
+    grep -Fxq '2. 輸入 `2`，也就是「設定 Wi-Fi(Set up Wi-Fi)」。' "$doc"
+    for s in '1 = 查網卡位址(MAC)' '2 = 設定 Wi-Fi(' '1 = Show the network adapter address' '2 = Set up Wi-Fi'; do
+        grep -Fq "$s" /repo/radius/client/templates/wifi-windows.ps1
+    done
+}
+
 @test "表格欄位和引號裡的中文畫面文字都附英文" {
     run python3 -I -c '
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 text = re.sub(r"^```.*?^```$", "", text, flags=re.M | re.S)
-own = {"先把網卡位址交給管理者", "連線", "新增網路", "安裝憑證", "圖形介面設定", "設定 Wi-Fi", "信任這個憑證", "是否信任這個憑證", "繼續連線", "實驗室 Wi-Fi"}
+own = {"先把網卡位址交給管理者", "連線", "新增網路", "安裝憑證", "圖形介面設定", "設定 Wi-Fi", "實驗室 Wi-Fi"}
 han = re.compile(r"[一-鿿]")
 for q in re.findall(r"「([^」]*)」", text):
     if han.search(q) and q not in own and not re.search(r"\([A-Z][^()]*(\([^()]*\))?[^()]*\)$|\(certificate\)$", q) and not q.startswith("已用 "):
@@ -710,7 +719,7 @@ list_item_glued_to_paragraph() {
 
 @test "Linux 圖形介面與指令設定都說明之後跳出信任憑證要選否並告訴管理員" {
     doc="$(chapter Linux)"
-    warn='連線時如果跳出「是否信任這個憑證」或「繼續連線」：
+    warn='連線時如果跳出視窗，問要不要信任憑證或繼續連線：
 
 1. 選「否(No)」。
 2. 告訴實驗室管理員。'
@@ -750,7 +759,7 @@ PY
         [ "$status" -eq 1 ] || { echo "$output"; false; }
         run multi_action_steps "$doc"
         [ "$status" -eq 1 ] || { echo "$output"; false; }
-        trust="$(grep -F '信任這個憑證' "$doc")"
+        trust="$(grep -F '要你信任或驗證憑證' "$doc")"
         [[ "$trust" != *$'\n'* && "$trust" == *"安裝描述檔之後"*"選「取消(Cancel)」"*"找管理員"* ]] || { echo "$doc"; false; }
         first="$(sed -n '/^## 先把網卡位址交給管理者$/,/^## 一鍵設定$/p' "$doc")"
         quick="$(sed -n '/^## 一鍵設定$/,/^## 連不上$/p' "$doc")"

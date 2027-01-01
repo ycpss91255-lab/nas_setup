@@ -35,6 +35,19 @@ teardown() { rm -rf "$T"; }
     [ ! -e "$T/repo/out" ]
 }
 
+@test "新人須知只放憑證，來源檔帶私鑰時不帶出去；不是 CA 憑證就停止" {
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Sample CA' -addext basicConstraints=critical,CA:TRUE -keyout "$T/k" -out "$T/c" 2>/dev/null
+    cat "$T/k" "$T/c" > "$T/both.pem"
+    run bash "$N" --nas-host nas.example.org --nas-ca "$T/both.pem" --out "$T/out"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    run grep -c 'PRIVATE KEY' "$T/out/nas/nas-ca.crt"
+    [ "$output" = 0 ]
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Sample Leaf' -addext basicConstraints=critical,CA:FALSE -keyout "$T/k" -out "$T/leaf" 2>/dev/null
+    run bash "$N" --nas-host nas.example.org --nas-ca "$T/leaf" --out "$T/out2"
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/out2" ]
+}
+
 @test "新人須知：使用規範最前面、不提供 VPN、不寫輪值、不暗示管理員會看資料" {
     [ "$(grep '^## ' "$DOC" | sed -n 2p)" = '## 使用規範' ]
     run grep -nE 'VPN 遠端連線|輪值|管理員讀得到' "$DOC"
