@@ -488,6 +488,8 @@ untouched() { [ -d "$H/桌面" ] && [ -d "$H/文件" ] && [ ! -e "$H/Desktop" ] 
     untouched
     [ "$(cat /etc/locale.conf)" = LANG=zh_TW.UTF-8 ]
     exec 8>&-
+    rm /run/onboard-language.lock
     l here
     [ -d "$H/Desktop" ]
+    [ "$(stat -c '%a %U' /run/onboard-language.lock)" = "600 root" ]
 }
