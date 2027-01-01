@@ -56,7 +56,7 @@ restart_failed() {
     if [ "$RESTORE" -eq 1 ]; then
         die "$1，檔案已還原，備份保留於 $bak，請排除問題後重跑 restore"
     fi
-    die "$1，請查看容器紀錄，要還原就把 $bak 複製回 $COREFILE 再重新啟動"
+    die "$1，請查看容器紀錄，要還原請執行 restore"
 }
 
 restart() {
@@ -68,11 +68,10 @@ restart() {
     fi
     [ -n "$DOCKER" ] || restart_failed "找不到 docker;檔案已經改好，請在 Container Station 重新啟動 $CONTAINER"
     state() { "$DOCKER" inspect -f '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}}' "$CONTAINER"; }
-    before="$(state)" || restart_failed "查詢 $CONTAINER 狀態失敗"
     "$DOCKER" restart "$CONTAINER" >/dev/null || restart_failed "重新啟動 $CONTAINER 失敗"
     sleep 5
     now="$(state)" || restart_failed "查詢 $CONTAINER 狀態失敗"
-    [ "$now" = "running false ${before##* }" ] || restart_failed "$CONTAINER 沒有在跑"
+    [ "$now" = "running false 0" ] || restart_failed "$CONTAINER 沒有在跑"
     echo "$CONTAINER 已重新啟動"
 }
 
@@ -96,7 +95,7 @@ if [ "$RESTORE" -eq 1 ]; then
     replace_corefile "$bak" "$tmp"
     echo "已從 $bak 還原 $COREFILE"
     restart
-    rm "$bak"
+    rm -f "$bak"
     exit 0
 fi
 
