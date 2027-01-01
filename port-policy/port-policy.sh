@@ -113,8 +113,8 @@ kernel_ok() {
 
 pick() {
     render full > "$1"
-    nft -c -f "$1" && return 0
-    if kernel_ok "$1.probe"; then die "規則沒有通過 nft 檢查"; fi
+    nft -c -f "$1" 2> "$1.err" && return 0
+    if kernel_ok "$1.probe"; then cat "$1.err" >&2; die "規則沒有通過 nft 檢查"; fi
     render compat > "$1"
     nft -c -f "$1" || die "規則沒有通過 nft 檢查"
 }
