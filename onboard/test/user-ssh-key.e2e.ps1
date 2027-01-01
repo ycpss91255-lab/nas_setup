@@ -110,6 +110,9 @@ try {
         Write-Host "::add-mask::$secret"
         New-LocalUser -Name $login -Password (ConvertTo-SecureString $secret -AsPlainText -Force) | Out-Null
         $users += $login
+        if (Get-LocalGroup 'OpenSSH Users' -ErrorAction SilentlyContinue) {
+            Add-LocalGroupMember -Group 'OpenSSH Users' -Member $login
+        }
         if ($login -eq 'labsshuser') { $password = $secret }
     }
     $server = "$env:ProgramData\ssh\ssh_host_ed25519_key.pub"
@@ -132,6 +135,9 @@ try {
     $log = Invoke-Client remove labsshuser $password 0
     if ($log -notmatch 'READ_PASSWORD') { throw '移除未使用密碼' }
     Assert-KeyLogin $false
+} catch {
+    Get-WinEvent -LogName 'OpenSSH/Operational' -MaxEvents 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Message }
+    throw
 } finally {
     foreach ($login in $users) { Remove-LocalUser -Name $login }
     Remove-Item -LiteralPath $folder -Recurse -Force
