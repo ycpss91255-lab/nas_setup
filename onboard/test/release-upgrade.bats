@@ -652,3 +652,49 @@ CONF
     grep 'dpkg --audit 無輸出' "$auto/reason"
     if grep -E '沒有待更新套件|請先重開機' "$auto/reason"; then false; fi
 }
+
+@test "abort 還原這次升級改掉的套件來源，不碰舊檔與已升級的系統" {
+    L=$R/etc/apt/sources.list.d
+    mkdir -p "$D"
+    stub systemctl 'if [[ $1 == is-active ]]; then echo inactive; exit 3; fi'
+    echo 24.04 > "$D/version.before"
+    echo 'Suites: jammy' > "$L/old.sources.distUpgrade"
+    echo 'Suites: noble' > "$L/old.sources"
+    sleep 0.05
+    echo current > "$D/upgrade.boot-id"
+    sleep 0.05
+    for f in "$R/etc/apt/sources.list" "$L/ubuntu.sources"; do
+        echo 'Suites: noble' > "$f.distUpgrade"
+        echo 'Suites: resolute' > "$f"
+    done
+    echo 'VERSION_ID=26.04' > "$R/etc/os-release"
+    invoke abort
+    [ "$status" -eq 0 ]
+    grep resolute "$L/ubuntu.sources"
+    echo 'VERSION_ID=24.04' > "$R/etc/os-release"
+    invoke abort
+    [ "$status" -eq 0 ]
+    for f in "$R/etc/apt/sources.list" "$L/ubuntu.sources" "$L/old.sources"; do
+        [ "$(cat "$f")" = 'Suites: noble' ]
+    done
+    [ ! -e "$L/ubuntu.sources.distUpgrade" ]
+    [ -e "$L/old.sources.distUpgrade" ]
+    [ "$(calls | grep -c '^apt-get update')" -eq 1 ]
+    invoke abort
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -c '^apt-get update')" -eq 1 ]
+}
+
+@test "abort 還原來源後更新清單失敗要回報" {
+    mkdir -p "$D"
+    stub systemctl 'if [[ $1 == is-active ]]; then echo inactive; exit 3; fi'
+    stub apt-get 'exit 100'
+    echo 24.04 > "$D/version.before"
+    echo current > "$D/upgrade.boot-id"
+    sleep 0.05
+    echo 'Suites: noble' > "$R/etc/apt/sources.list.distUpgrade"
+    invoke abort
+    [ "$status" -eq 1 ]
+    [[ $output == *"apt-get update"* ]]
+    grep noble "$R/etc/apt/sources.list"
+}
