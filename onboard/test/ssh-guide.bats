@@ -61,7 +61,9 @@ guide() { bash "$script" "$@"; }
     [ "$status" -eq 0 ]
     [[ "$output" == *README.md* && "$output" == *README.pdf* ]]
     grep -E 'build .*user-ssh-key\.sh' <<< "$output"
+    grep -E 'build .*user-ssh-key\.ps1' <<< "$output"
     grep -E 'publish .*user-ssh-key\.sh' <<< "$output"
+    grep -E 'publish .*user-ssh-key\.ps1' <<< "$output"
     [[ "$output" == *--gid-host* && "$output" != *"[--gid-host"* && "$output" != *--ssh-opt* ]]
 }
 
@@ -158,12 +160,14 @@ build() {
     [ "$(cat "$T/out/old/file")" = keep ]
 }
 
-@test "build 從腳本旁複製 user-ssh-key.sh，和 README.md 一樣從工作目錄移入每個代號" {
+@test "build 從腳本旁複製兩份金鑰腳本，和 README.md 一樣從工作目錄移入每個代號" {
     template
     cp "$script" "$T/ssh-guide.sh"
     script="$T/ssh-guide.sh"
     cp "$BATS_TEST_DIRNAME/../user-ssh-key.sh" "$T/user-ssh-key.sh"
+    cp "$BATS_TEST_DIRNAME/../user-ssh-key.ps1" "$T/user-ssh-key.ps1"
     printf '\n' >> "$T/user-ssh-key.sh"
+    printf '\n' >> "$T/user-ssh-key.ps1"
     cat > "$T/bin/mv" <<'SH'
 #!/bin/bash
 set -euo pipefail
@@ -174,19 +178,19 @@ SH
     mkdir -p "$T/out/b"
     ln -s "$T/map" "$T/out/b/known_hosts"
     ln -s "$T/map" "$T/out/b/user-ssh-key.sh"
+    ln -s "$T/map" "$T/out/b/user-ssh-key.ps1"
     run build
     [ "$status" -eq 0 ]
     for code in team-1 b; do
-        [ ! -L "$T/out/$code/user-ssh-key.sh" ]
+        for file in user-ssh-key.sh user-ssh-key.ps1 known_hosts; do
+            [ ! -L "$T/out/$code/$file" ]
+            grep -F -- " $T/out/$code/README.md" "$T/moves" | sed "s/README\.md/$file/g" > "$T/expected"
+            grep -q -- '^-fT ' "$T/expected"
+            grep -F -- " $T/out/$code/$file" "$T/moves" > "$T/actual"
+            cmp "$T/expected" "$T/actual"
+        done
         cmp "$T/user-ssh-key.sh" "$T/out/$code/user-ssh-key.sh"
-        grep -F -- " $T/out/$code/README.md" "$T/moves" | sed 's/README\.md/user-ssh-key.sh/g' > "$T/expected"
-        grep -q -- '^-fT ' "$T/expected"
-        grep -F -- " $T/out/$code/user-ssh-key.sh" "$T/moves" > "$T/actual"
-        cmp "$T/expected" "$T/actual"
-        [ ! -L "$T/out/$code/known_hosts" ]
-        sed 's/user-ssh-key.sh/known_hosts/g' "$T/expected" > "$T/expected-keys"
-        grep -F -- " $T/out/$code/known_hosts" "$T/moves" > "$T/actual"
-        cmp "$T/expected-keys" "$T/actual"
+        cmp "$T/user-ssh-key.ps1" "$T/out/$code/user-ssh-key.ps1"
     done
 }
 
@@ -279,6 +283,7 @@ SH
     [ ! -e "$T/out/b/other.pdf" ]
     for name in team-1/README b/README; do
         cmp "$BATS_TEST_DIRNAME/../user-ssh-key.sh" "$T/out/${name%/*}/user-ssh-key.sh"
+        cmp "$BATS_TEST_DIRNAME/../user-ssh-key.ps1" "$T/out/${name%/*}/user-ssh-key.ps1"
         cmp "$T/out/$name.md" "$T/out/$name.pdf"
     done
 }
@@ -320,6 +325,7 @@ nas() {
         mkdir -p "$T/out/$code"
         echo "$code keys" > "$T/out/$code/known_hosts"
         echo "$code script" > "$T/out/$code/user-ssh-key.sh"
+        echo "$code script" > "$T/out/$code/user-ssh-key.ps1"
         for ext in md pdf; do
             echo "$code $ext" > "$T/out/$code/README.$ext"
         done
@@ -352,7 +358,7 @@ publish() {
         [ "$(grep -o "$cmd" <<< "$output" | wc -l)" -ge 2 ]
     done
     [[ "$output" == *"chmod 700"* && "$output" == *"chmod 600"* ]]
-    [[ "$output" == *user-ssh-key.sh* && "$output" == *known_hosts* ]]
+    [[ "$output" == *user-ssh-key.sh* && "$output" == *user-ssh-key.ps1* && "$output" == *known_hosts* ]]
     echo "team-1=grp-a" > "$T/map"
     run publish --dry-run --gid-host host-gid
     [ "$status" -eq 0 ]
@@ -368,7 +374,7 @@ check_access() {
     local acl="u::rwx,g::---,o::---,g:grp-admin:r-x,g:$gid:r-x"
     grep -Fxq -- "$T/dest -m $acl ./$code" "$T/$code.acl"
     grep -Fq -- " -d -m $acl ./$code" "$T/$code.acl"
-    for file in README.md README.pdf user-ssh-key.sh known_hosts; do
+    for file in README.md README.pdf user-ssh-key.sh user-ssh-key.ps1 known_hosts; do
         cmp "$T/out/$code/$file" "$dir/$file"
         [ "$(stat -c %a "$dir/$file")" = 600 ]
         grep -F "./$code/$file" "$T/$code.acl" | grep -Fq -- " -b "
@@ -390,6 +396,7 @@ check_access() {
     [ "$(cat "$T/dest/old/README.md")" = keep ]
     [ ! -e "$T/dest/old/README.pdf" ]
     [ ! -e "$T/dest/old/user-ssh-key.sh" ]
+    [ ! -e "$T/dest/old/user-ssh-key.ps1" ]
 }
 
 @test "publish 在 NAS 解 tar 時不沿用封存檔的擁有者" {
@@ -399,7 +406,7 @@ check_access() {
     grep -Eq '^tar .*--no-same-owner( |$)' "$T/nas-command"
 }
 
-@test "publish 關閉目錄後才放入新檔，四份檔案 ACL 都設好才開放目錄與預設 ACL" {
+@test "publish 關閉目錄後才放入新檔，五份檔案 ACL 都設好才開放目錄與預設 ACL" {
     nas
     echo 'b=grp-b' > "$T/map"
     cat > "$T/remote/mv" <<'SH'
@@ -418,7 +425,7 @@ SH
     run publish --gid-host host-gid --admin-group grp-admin
     [ "$status" -eq 0 ]
     check_access b 5202
-    for file in README.md README.pdf user-ssh-key.sh known_hosts; do
+    for file in README.md README.pdf user-ssh-key.sh user-ssh-key.ps1 known_hosts; do
         awk -v file="$file" '
             / -b \.\/b$/ { cleared = NR }
             / -k \.\/b$/ { defaults = NR }
@@ -509,6 +516,22 @@ SH
 @test "publish 的 user-ssh-key.sh 是指向一般檔案的符號連結時不連 NAS" {
     nas
     ln -sf ../team-1/user-ssh-key.sh "$T/out/b/user-ssh-key.sh"
+    run publish --gid-host host-gid
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/connections" ]
+}
+
+@test "publish 缺 user-ssh-key.ps1 時不連 NAS" {
+    nas
+    rm "$T/out/b/user-ssh-key.ps1"
+    run publish --gid-host host-gid
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/connections" ]
+}
+
+@test "publish 的 user-ssh-key.ps1 是指向一般檔案的符號連結時不連 NAS" {
+    nas
+    ln -sf ../team-1/user-ssh-key.ps1 "$T/out/b/user-ssh-key.ps1"
     run publish --gid-host host-gid
     [ "$status" -ne 0 ]
     [ ! -e "$T/connections" ]
