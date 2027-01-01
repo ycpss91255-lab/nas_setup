@@ -409,3 +409,90 @@ R
     grep -qx /repo/syslog/install-syslog.sh "$S/scp-args"
     grep -qx /repo/syslog/alert-tags.conf "$S/scp-args"
 }
+
+send_line() { logger -t "$1" -p "$2" -- "$3"; }
+
+@test "同一次 SSH 登入只送 Accepted 與 session closed" {
+    receiver_start
+    install_syslog
+    local tag
+    for tag in sshd sshd-session; do
+        send_line $tag auth.info "Accepted publickey for alice from 192.0.2.9 port 50000 ssh2: ED25519 SHA256:KEEP-$tag"
+        send_line $tag authpriv.info "pam_unix(sshd:session): session opened for user alice(uid=5001) by alice(uid=0)"
+        send_line $tag auth.info "Received disconnect from 192.0.2.9 port 50000:11: disconnected by user"
+        send_line $tag auth.info "Disconnected from user alice 192.0.2.9 port 50000"
+        send_line $tag authpriv.info "pam_unix(sshd:session): session closed for user alice"
+    done
+    send_line systemd-logind auth.info "New session '42' of user 'alice' with class 'user' and type 'tty'."
+    send_line systemd-logind auth.info "New session 42 of user alice."
+    send_line systemd-logind auth.info "Session 42 logged out. Waiting for processes to exit."
+    send_line systemd-logind auth.info "Removed session 42."
+    send_line systemd-logind auth.info "The system will reboot now!"
+    wait_mark "The system will reboot now!"
+    [ "$(grep -ac 'Accepted publickey' "$S/received")" -eq 2 ]
+    [ "$(grep -ac 'session closed for user alice' "$S/received")" -eq 2 ]
+    ! grep -aE 'session opened|disconnected by user|Disconnected from user|New session|logged out|Removed session' "$S/received" || false
+}
+
+@test "SSH 失敗、preauth、sudo 與其他登入紀錄一行都不少" {
+    receiver_start
+    install_syslog
+    local lines=(
+        "sshd-session|auth.info|Failed password for alice from 192.0.2.9 port 50001 ssh2"
+        "sshd-session|auth.info|Failed password for invalid user Disconnected from user x from 192.0.2.9 port 50002 ssh2"
+        "sshd-session|auth.info|Invalid user Disconnected from user bob 192.0.2.9 port 50003 from 192.0.2.9 port 50003"
+        "sshd-session|auth.info|Failed password for invalid user connect_to unknown host from 192.0.2.9 port 50014 ssh2"
+        "sshd-session|auth.info|Invalid user connect_to unknown host from 192.0.2.9 port 50015"
+        "sshd-session|auth.info|Failed publickey for alice from 192.0.2.9 port 50004 ssh2: ED25519 SHA256:x"
+        "sshd-session|auth.info|Disconnected from authenticating user alice 192.0.2.9 port 50005 [preauth]"
+        "sshd-session|auth.info|Disconnected from invalid user bob 192.0.2.9 port 50006 [preauth]"
+        "sshd-session|auth.info|Disconnected from user alice 192.0.2.9 port 50007 [preauth]"
+        "sshd-session|auth.info|Received disconnect from 192.0.2.9 port 50008:11: disconnected by user [preauth]"
+        "sshd-session|auth.info|Received disconnect from 192.0.2.9 port 50009:11: Bye Bye"
+        "sshd-session|auth.info|Connection closed by authenticating user alice 192.0.2.9 port 50010 [preauth]"
+        "sshd-session|auth.info|Connection closed by 192.0.2.9 port 50011"
+        "sshd-session|authpriv.notice|pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=192.0.2.9 user=alice"
+        "sshd-session|auth.warning|Disconnected from user alice 192.0.2.9 port 50012"
+        "sudo|authpriv.notice|alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/id"
+        "sudo|authpriv.info|pam_unix(sudo:session): session opened for user root(uid=0) by alice(uid=5001)"
+        "login|authpriv.info|pam_unix(login:session): session opened for user alice(uid=5001) by alice(uid=0)"
+        "other|auth.info|Disconnected from user alice 192.0.2.9 port 50013"
+        "other|auth.info|Removed session 43."
+        "systemd-logind|auth.warning|Removed session 44."
+        "systemd-logind|auth.info|Failed to start session: New session 45 of user alice."
+        "CRON|authpriv.info|pam_unix(cron:session): session opened for user root(uid=0) by root(uid=0)"
+    )
+    local l tag pri msg
+    for l in "${lines[@]}"; do
+        IFS='|' read -r tag pri msg <<< "$l"
+        send_line "$tag" "$pri" "$msg"
+    done
+    for l in "${lines[@]}"; do
+        msg="${l#*|*|}"
+        for _ in $(seq 50); do grep -aFq -- "${l%%|*}: $msg" "$S/received" && break; sleep 0.1; done
+        grep -aFq -- "${l%%|*}: $msg" "$S/received" || { echo "遺失:$l"; false; }
+    done
+}
+
+@test "sshd 轉接時解析不到名稱的錯誤只留本機" {
+    receiver_start
+    install_syslog
+    send_line sshd auth.err "error: connect_to : unknown host (No address associated with hostname)"
+    send_line sshd-session auth.err "error: connect_to nohost: unknown host (Name or service not known)"
+    send_line sshd auth.err "error: connect_to 192.0.2.1 port 22: failed."
+    wait_mark "connect_to 192.0.2.1"
+    ! grep -a 'unknown host' "$S/received" || false
+}
+
+@test "overlayfs 的 xino 例行警告只留本機，其他 kernel 警告照送" {
+    receiver_start
+    install_syslog
+    send_line kernel user.warning "overlayfs: fs on '/var/lib/x/7763/fs' does not support file handles, falling back to xino=off."
+    send_line kernel user.warning "message repeated 3 times: [ overlayfs: fs on '/var/lib/x/7763/fs' does not support file handles, falling back to xino=off.]"
+    send_line kernel user.warning "overlayfs: upper fs does not support tmpfile. KEEP-1"
+    send_line kernel user.err "overlayfs: fs on '/KEEP-2' does not support file handles, falling back to xino=off."
+    send_line other user.warning "overlayfs: fs on '/KEEP-3' does not support file handles, falling back to xino=off."
+    send_line kernel user.warning "KEEP-4 overlayfs: fs on '/x' does not support file handles, falling back to xino=off."
+    for m in 1 2 3 4; do wait_mark "KEEP-$m"; done
+    ! grep -aF '/var/lib/x/' "$S/received" || false
+}

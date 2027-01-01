@@ -145,7 +145,7 @@ EOF
 
 @test "hostaudit:轉送前驗證並載入稽核過濾設定,缺檔時檢查失敗" {
     s here
-    grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .*key=\"?\\(null\\)")) then stop' "$filter"
+    grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "^ ?type=SYSCALL .* key=\"?[(]null[)]\"? ?\$")) then stop' "$filter"
     if [ -n "$real_rsyslogd" ]; then
         printf 'global(workDirectory="%s")\ninclude(file="%s")\n*.* %s/messages\n' "$T" "$filter" "$T" > "$T/rsyslog.conf"
         "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
@@ -450,7 +450,8 @@ EOF
     calls | grep -Fxq 'systemctl restart rsyslog'
     [[ "$(calls)" != *'restart auditd'* && "$(calls)" != *'service auditd restart'* ]]
     : > "$T/log/calls"
-    s here --no-forward
+    sed -i 's/^active = yes/active = no/' "$plugin"
+    s here
     calls | grep -Fxq 'service auditd restart'
     [[ "$(calls)" != *'restart rsyslog'* ]]
 }
@@ -479,7 +480,6 @@ $second
 EOF
     cat > "$T/rsyslog.conf" <<EOF
 global(workDirectory="$T")
-module(load="imfile")
 module(load="imtcp")
 template(name="wire" type="string" string="%rawmsg%\\n")
 template(name="original" type="string" string="%msg%\\n")
@@ -487,8 +487,8 @@ ruleset(name="nas") {
     action(type="omfile" file="$T/alerts" template="wire")
 }
 input(type="imtcp" address="127.0.0.1" port="16514" ruleset="nas")
-input(type="imfile" File="$T/input" Tag="$tag:" Facility="authpriv" Severity="info")
 include(file="$filter")
+input(type="imfile" File="$T/input" Tag="$tag:" Facility="authpriv" Severity="info")
 if (\$programname == "$tag" and \$syslogseverity == 6) then {
     action(type="omfile" file="$T/info" template="original")
 }
@@ -641,4 +641,261 @@ EOF
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
     audit_events
     exercise_filter unrelated "$raw" "$interpreted"
+}
+
+replay_filter() {
+    [ -n "$real_rsyslogd" ] || skip "容器未安裝 rsyslogd"
+    s here
+    mkdir -p "$T/log/apt"
+    sed -E "s#/var/log/(dpkg.log|apt/history.log)#$T/log/\\1#" "$filter" > "$T/filter.conf"
+    echo '2026-01-01 10:00:00 install old:amd64 <none> 1' > "$T/log/dpkg.log"
+    echo 'Commandline: old' > "$T/log/apt/history.log"
+    cat > "$T/rsyslog.conf" <<EOF
+global(workDirectory="$T")
+module(load="imtcp")
+template(name="wire" type="string" string="%rawmsg%\\n")
+template(name="original" type="string" string="%msg%\\n")
+ruleset(name="nas") { action(type="omfile" file="$T/remote" template="wire") }
+input(type="imtcp" address="127.0.0.1" port="16514" ruleset="nas")
+module(load="imuxsock" SysSock.Use="off")
+input(type="imuxsock" Socket="$T/log.sock" CreatePath="on")
+include(file="$T/filter.conf")
+action(type="omfile" file="$T/kept" template="original")
+EOF
+    "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"
+    "$real_rsyslogd" -n -i "$T/rsyslog.pid" -f "$T/rsyslog.conf" 3>&- &
+    syslog_pid=$!
+    for _ in {1..100}; do [ -S "$T/log.sock" ] && break; sleep 0.05; done
+    sleep 0.5
+}
+
+feed() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            user:*) logger -u "$T/log.sock" -p user.info -t audispd -- "${line#user:}" ;;
+            *) logger -u "$T/log.sock" -p authpriv.info -t "${1:-audispd}" -- "$line" ;;
+        esac
+    done
+    logger -u "$T/log.sock" -p authpriv.info -t done -- "FEED-END"
+    for _ in {1..100}; do grep -q FEED-END "$T/kept" 2>/dev/null && break; sleep 0.05; done
+    sed -i '/FEED-END/d;s/^ //' "$T/kept"
+}
+
+ev() {
+    local id="$1" key="$2" exe="$3" subj="${4:-unconfined}" user="${5:-root}" at="10:00:${1//[!0-9]/}"
+    echo "type=SYSCALL msg=audit(01/01/27 $at) : arch=x86_64 syscall=openat success=yes exit=3 items=1 ppid=10 pid=$id auid=alice uid=$user gid=Domain Users euid=$user suid=$user fsuid=$user egid=root tty=(none) ses=2 comm=tool exe=$exe subj=$subj key=$key "
+    echo "type=CWD msg=audit(01/01/27 $at) : cwd=/$id "
+    echo "type=PATH msg=audit(01/01/27 $at) : item=0 name=/etc/$id nametype=NORMAL "
+    echo "type=PROCTITLE msg=audit(01/01/27 $at) : proctitle=tool $id "
+}
+
+@test "hostaudit:dpkg 逐檔異動與附屬紀錄不送,前後夾雜的其他異動整組照送" {
+    replay_filter
+    {
+        ev k1 etc-change /usr/bin/vim
+        ev d11 etc-change /usr/bin/dpkg
+        ev k2 systemd-change /usr/bin/vim
+        ev d12 etc-change /usr/bin/dpkg
+        ev d13 etc-change /usr/bin/dpkg
+        ev d14 etc-change /usr/bin/dpkg | sed 's/success=yes exit=3/success=no exit=ENOENT(No such file or directory)/'
+        ev k3 etc-change /usr/bin/perl
+    } > "$T/in"
+    feed < "$T/in"
+    { ev k1 etc-change /usr/bin/vim; ev k2 systemd-change /usr/bin/vim; ev k3 etc-change /usr/bin/perl; } > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:dpkg 改重要路徑、systemd、cron 或 sshd 照送" {
+    replay_filter
+    { ev c1 crit-/etc/passwd /usr/bin/dpkg; ev c2 cron-change /usr/bin/dpkg; ev c3 sshd-change /usr/bin/dpkg; ev c4 systemd-change /usr/bin/dpkg; } > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:假冒 dpkg 的程式名稱、路徑或標記都照送" {
+    replay_filter
+    {
+        ev f1 etc-change /usr/local/bin/dpkg
+        ev f2 etc-change /usr/bin/dpkg-evil
+        ev f3 etc-change '/tmp/a exe=/usr/bin/dpkg'
+        ev f4 etc-change '/tmp/a exe=/usr/bin/dpkg subj=unconfined key=etc-change'
+        ev f5 etc-change '/tmp/a subj=rootlesskit key=etc-change exe=/usr/bin/dpkg'
+        ev f6 etc-change /tmp/evil | sed 's/comm=tool/comm=dpkg/'
+        ev f7 etc-change /usr/bin/dpkg | sed 's/comm=tool/comm=a exe=b/'
+        ev f8 etc-change-x /usr/bin/dpkg
+        ev f9 etc-change /usr/bin/dpkg docker-default
+        ev f12 etc-change /usr/bin/dpkg | sed 's/success=yes exit=3/success=no exit=EACCES(Permission denied)/'
+        ev f10 etc-change /usr/bin/dpkg runc
+        ev f11 etc-change /usr/bin/dpkg | sed 's/subj=unconfined //'
+    } > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:rootless Docker 改自己的網路規則不送,root 或一般程式改防火牆照送" {
+    replay_filter
+    {
+        ev r11 '(null)' /usr/sbin/xtables-nft-multi rootlesskit alice
+        ev r12 '(null)' /usr/sbin/nft runc alice
+        ev r13 '(null)' /usr/bin/dockerd rootlesskit alice
+        ev r14 '(null)' /usr/lib/openssh/sshd-session
+        ev k1 '(null)' /usr/sbin/nft
+        ev k2 '(null)' /usr/sbin/xtables-nft-multi rootlesskit root
+        ev k3 '(null)' /usr/sbin/xtables-nft-multi runc root
+        ev k4 '(null)' /usr/sbin/nft unconfined alice
+        ev k5 '(null)' /usr/bin/other rootlesskit alice
+        ev k6 '(null)' '/tmp/a exe=/usr/sbin/nft subj=rootlesskit' unconfined alice
+        ev k7 '(null)' /usr/sbin/nft rootlesskit alice | sed 's/euid=alice/euid=root/'
+        ev k8 etc-change /usr/sbin/nft rootlesskit alice
+    } > "$T/in"
+    feed < "$T/in"
+    grep -vE 'key=\(null\)|(/|tool )r[0-9]' "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:漏掉 SYSCALL 或 PROCTITLE 時附屬紀錄照送" {
+    replay_filter
+    {
+        ev d11 etc-change /usr/bin/dpkg
+        ev k1 etc-change /usr/bin/vim | sed 1d
+        ev d12 etc-change /usr/bin/dpkg | sed '$d'
+        ev k2 etc-change /usr/bin/vim
+        ev d13 etc-change /usr/bin/dpkg
+        ev k3 etc-change /usr/bin/vim
+    } > "$T/in"
+    feed < "$T/in"
+    { ev k1 etc-change /usr/bin/vim | sed 1d; ev k2 etc-change /usr/bin/vim; ev k3 etc-change /usr/bin/vim; } > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:連續漏行時不同時間的附屬紀錄照送" {
+    replay_filter
+    {
+        ev d11 etc-change /usr/bin/dpkg | sed '$d'
+        ev k1 etc-change /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    grep k1 "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:假冒的 dpkg 紀錄藏不掉同一秒的真實異動" {
+    replay_filter
+    {
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    ev k5 crit-/etc/passwd /usr/bin/vim > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:先用不會送出的假紀錄蓋掉保留狀態,仍藏不掉真實異動" {
+    replay_filter
+    {
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev x9 '(null)' /usr/bin/vim | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 crit-/etc/passwd /usr/bin/vim | sed 1d
+        ev k6 crit-/etc/passwd /usr/bin/vim | sed -n 1p
+        ev x9 etc-change /usr/bin/vim | sed -n '1s/^/user:/p'
+        ev d6 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k6 crit-/etc/passwd /usr/bin/vim | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    { ev k5 crit-/etc/passwd /usr/bin/vim; ev k6 crit-/etc/passwd /usr/bin/vim; } > "$T/want"
+    grep -v ' pid=x9 ' "$T/kept" | diff "$T/want" -
+}
+
+@test "hostaudit:假冒的 dpkg 紀錄藏不掉同一秒 root 改防火牆的指令" {
+    replay_filter
+    {
+        ev k5 '(null)' /usr/sbin/nft | sed -n 1p
+        ev d5 etc-change /usr/bin/dpkg | sed -n 1p
+        ev k5 '(null)' /usr/sbin/nft | sed 1d
+    } > "$T/in"
+    feed < "$T/in"
+    ev k5 '(null)' /usr/sbin/nft | sed 1d > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:指令參數或目錄名稱夾帶 key=(null) 時照送" {
+    replay_filter
+    ev k5 crit-/etc/passwd /usr/bin/vim | sed -E '/CWD|PROCTITLE/s/$/type=SYSCALL x key=(null)/' > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:缺少 uid 欄位時不當成一般使用者" {
+    replay_filter
+    ev r1 '(null)' /usr/sbin/nft rootlesskit alice | sed 's/ uid=alice//' > "$T/in"
+    feed < "$T/in"
+    grep -vF 'key=(null)' "$T/in" > "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:路徑夾帶 key=(null) 的紀錄照送" {
+    replay_filter
+    ev n1 crit-/etc/passwd '/tmp/a key=(null) b' > "$T/want"
+    feed < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:--no-forward 不送套件摘要" {
+    s here
+    grep -q 'dpkg.log' "$filter"
+    run s here --no-forward
+    [ "$status" -eq 0 ]
+    ! grep -q 'dpkg.log' "$filter" || false
+}
+
+@test "hostaudit:其他程式的同樣文字不會被略過" {
+    replay_filter
+    ev x1 etc-change /usr/bin/dpkg > "$T/want"
+    feed other < "$T/want"
+    diff "$T/want" "$T/kept"
+}
+
+@test "hostaudit:套件摘要只送新的動作、指令與執行者,等級不觸發寄信" {
+    replay_filter
+    sleep 1
+    cat >> "$T/log/dpkg.log" <<'EOF'
+2027-01-01 10:00:00 startup archives unpack
+2027-01-01 10:00:01 install foo:amd64 <none> 1.0
+2027-01-01 10:00:01 status half-installed foo:amd64 1.0
+2027-01-01 10:00:02 upgrade bar:amd64 1.0 1.1
+2027-01-01 10:00:03 remove baz:amd64 1.0 <none>
+2027-01-01 10:00:04 purge baz:amd64 1.0 <none>
+EOF
+    cat >> "$T/log/apt/history.log" <<'EOF'
+
+Start-Date: 2027-01-01  10:00:00
+Commandline: apt-get install foo
+Requested-By: alice (5001)
+Install: foo:amd64 (1.0)
+End-Date: 2027-01-01  10:00:05
+EOF
+    for _ in {1..100}; do [ "$(cat "$T/remote" 2>/dev/null | wc -l)" -ge 6 ] && break; sleep 0.1; done
+    sleep 0.5
+    cat "$T/remote"
+    [ "$(wc -l < "$T/remote")" -eq 6 ]
+    ! grep -q old "$T/remote" || false
+    ! grep -v '^<86>' "$T/remote" || false
+    grep -Eq ' dpkg: 2027-01-01 10:00:01 install foo:amd64 <none> 1.0$' "$T/remote"
+    grep -Eq ' apt: Commandline: apt-get install foo$' "$T/remote"
+    grep -Eq ' apt: Requested-By: alice \(5001\)$' "$T/remote"
+    [ ! -s "$T/kept" ]
+}
+
+@test "hostaudit:套件紀錄輪替後仍繼續送" {
+    replay_filter
+    sleep 1
+    mv "$T/log/dpkg.log" "$T/log/dpkg.log.1"
+    : > "$T/log/dpkg.log"
+    sleep 1
+    echo '2027-02-01 10:00:01 install after:amd64 <none> 1.0' >> "$T/log/dpkg.log"
+    for _ in {1..100}; do grep -q after "$T/remote" 2>/dev/null && break; sleep 0.1; done
+    grep -q 'install after:amd64' "$T/remote"
 }

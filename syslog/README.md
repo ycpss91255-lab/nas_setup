@@ -27,7 +27,7 @@
   - 已確認的情況:某台 GPU 主機的 BIOS 在 ACPI 表中重複定義 `_DSM` 裡的物件，每次開機都記多筆 `ACPI BIOS Error (bug): Failure creating named object ... AE_ALREADY_EXISTS`、`ACPI Error: Aborting method ... (AE_ALREADY_EXISTS)`，轉送到 NAS 就是每筆一封信。這是 BIOS 的已知問題，不影響運作，要根治得更新 BIOS。
   - 限制:同樣含 `AE_ALREADY_EXISTS` 的 ACPI 錯誤若來自其他原因，也不會送到 NAS，只能在本機用 `journalctl -k` 查看。
   - NAS 的寄信條件維持 Err,不因此放寬。
-- sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息同時含 `connect_to ` 和 `unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
+- sshd 轉接時解析不到目標名稱的錯誤(Err)只記在節點本機，不送 NAS:程式名稱是 `sshd` 或 `sshd-session`,且訊息以 `error: connect_to` 開頭並含 `: unknown host`,例如 `error: connect_to : unknown host (No address associated with hostname)`。sshd 的其他錯誤照常送。
   - 已確認的情況:SSH 跳板節點替使用者轉接(`ssh -J`、`-W`)時，使用者打錯名稱、目標空白，或目標名稱在跳板上解析不到，每次都記一筆 Err,轉送到 NAS 就是每筆一封信，看起來像跳板壞了。問題在用戶端設定，但不是每個使用者都會更新，所以在節點端擋。
   - 只擋 unknown host;轉接時連不上目標(`connect_to … failed`、`Connection refused`)照常送。
   - NAS 的寄信條件維持 Err,不因此放寬。
@@ -44,6 +44,17 @@
   - 依據：統計一天內 NAS 收到的 Warning,上面這些佔絕大多數(1959 筆中的 1946 筆),都是重複出現、不需要處理的訊息。
   - sshd、sudo、kernel 的其他訊息不擋;Err 以上一律照常送。
   - 有桌面(gdm3)的 Ubuntu 節點可以再用 [desktop/](../desktop/) 從來源修掉其中大部分，節點本機也不再產生。
+- 同一次登入的重複紀錄只記在節點本機，不送 NAS。NAS 保留 `Accepted`（登入）和 `session closed`（結束）各一行，用相同的程序編號對照。
+
+  | 程式名稱 | 不送的訊息 |
+  |---|---|
+  | `sshd`、`sshd-session` | `session opened`、`Disconnected from user …`、`Received disconnect … disconnected by user` |
+  | `systemd-logind` | `New session …`、`Session … logged out. Waiting for processes to exit.`、`Removed session …` |
+
+  - 只比對訊息開頭，而且只對 Notice 以下生效。登入失敗、含 `[preauth]` 的紀錄、sudo 和其他程式的登入紀錄照常送。
+  - 限制:`sshd-session` 被強制中止時不會寫 `session closed`，結束時間只能在本機查看。
+- kernel 的 `overlayfs: fs on … falling back to xino=off`(Warning)只記在節點本機，不送 NAS。容器每次啟動都會產生，不影響運作。overlayfs 的其他訊息照常送。
+- 套件安裝與 rootless Docker 的稽核紀錄另有過濾，見 [onboard/](../onboard/README.md#不送-nas-的重複紀錄)。
 - 同時把節點時區設成 `Asia/Taipei`(`--timezone` 可改,`none` = 不改),紀錄時間才會一致。
 
 ## 目錄

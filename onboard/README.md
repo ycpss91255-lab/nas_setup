@@ -518,6 +518,30 @@ sudo sshd -T -C user=<一般使用者>,addr=<來源位址>,host=<來源名稱>,l
 
 在目標機器上執行 `sudo bash onboard/host-audit.sh here --no-forward` 可先量測本機紀錄量。此時 `check` 會回報轉送未啟用。執行 `sudo bash onboard/host-audit.sh here` 開啟轉送，再用 `sudo bash onboard/host-audit.sh check` 檢查。`sudo bash onboard/host-audit.sh remove` 會移除本步驟的規則、上述 systemd 設定檔與 Bash 設定、停用稽核轉送，保留套件與原始外掛設定備份 `/etc/audit/syslog.conf.bak-nas`。
 
+#### 不送 NAS 的重複紀錄
+
+下列事件只留在主機的 journal 和 `/var/log/audit`，不送 NAS。`crit-` 類不受影響，紀錄和寄信都照舊。
+
+| 不送的事件 | 判斷條件 |
+| --- | --- |
+| 套件安裝或移除時的逐檔異動 | 執行檔是 `/usr/bin/dpkg`，AppArmor 標記是 `unconfined`，規則是 `etc-change`，而且修改成功，或失敗原因是目標不存在、不是目錄、目錄不空 |
+| rootless Docker 修改自己的網路規則 | 執行檔是 `iptables`、`nft` 或 `dockerd`，AppArmor 標記是 `rootlesskit` 或 `runc`，且執行者不是 root |
+| `sshd` 沒有規則名稱的事件 | 執行檔是 `sshd` 或 `sshd-session`，內容與登入紀錄重複 |
+
+systemd、cron、SSH 設定的異動由 `dpkg` 造成時仍照送。同一秒內若有其他應保留的事件，上列事件的附屬行（`CWD`、`PATH`、`PROCTITLE`）也會照送，寧可多送也不漏。
+
+套件異動改送摘要，等級是 `authpriv.info`，不會寄信：
+
+- `dpkg`：`/var/log/dpkg.log` 的安裝、升級、移除與清除，一個套件一行。
+- `apt`：`/var/log/apt/history.log` 的執行指令（`Commandline`）與執行者（`Requested-By`）。
+
+限制：
+
+- 套件安裝腳本呼叫的 `deb-systemd-helper`、`tar`、`rm` 等程式，紀錄照送。稽核紀錄只有父程序編號，無法證明它們由 `dpkg` 啟動。
+- 直接執行 `dpkg` 時沒有 apt 的執行者紀錄，請對照同一時間的 `sudo` 紀錄。摘要只讀系統預設的紀錄檔，其餘請查主機本機的稽核紀錄。
+- 附屬行依事件時間判斷。主機短時間積壓數萬筆紀錄時，少數附屬行可能漏送，`SYSCALL` 不受影響。
+- `/var/log/audit` 約保留 40 MB，異動多時不到一天就輪替。需要較早的逐檔紀錄時，用 `journalctl -t audispd` 查看（程式名稱依版本可能是 `audisp-syslog`）。
+
 #### 會寄信的重要異動
 
 NAS 只為嚴重度 ≤ 3 的訊息寄信。開啟轉送後，rsyslog 收到符合下表的 `SYSCALL`（`success=yes` 且鍵名以 `crit-` 開頭）時，會另送一筆 `nas-crit-change`（`authpriv.err`）。原本的 `authpriv.info` 紀錄照常轉送。
