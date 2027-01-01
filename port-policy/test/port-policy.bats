@@ -268,7 +268,7 @@ N
     [ "$status" -ne 0 ]
     pp rollback
     ! table || false
-    [ -z "$(find "$PP_ROOT" -type f)" ]
+    [ -z "$(find "$PP_ROOT" -type f ! -name lab-ports.lock)" ]
 }
 
 @test "沒有等待確認的套用時,rollback 說明只是重新載入" {
@@ -333,6 +333,41 @@ N
     ! table || false
 }
 
+@test "載入規則前一刻才登入的連線也不能確認" {
+    real=$(command -v nft)
+    stub nft "case \" \$* \" in *' -c '*) ;; *' -f '*) mkdir -p $T/proc/50; printf 50 > $T/proc/50/sessionid;; esac; exec $real \"\$@\""
+    pp add --config "$T/conf"
+    SAME=1; login self 50
+    run pp confirm
+    [ "$status" -ne 0 ]
+    login self 51; pp confirm
+}
+
+@test "查不到規則或 remove 刪不掉時,保留資料與自動退回" {
+    real=$(command -v nft)
+    pp add --config "$T/conf"
+    for bad in list delete; do
+        : > "$T/calls"
+        stub nft "[ \"\$1\" != $bad ] || exit 1; exec $real \"\$@\""
+        for c in rollback remove; do
+            run pp $c
+            [ "$status" -ne 0 ]
+            [ -f "$PP_ROOT/run/lab-ports/rules.nft" ]
+            ! calls | grep -q 'stop lab-ports' || false
+        done
+    done
+}
+
+@test "一般帳號不能佔住鎖,擋掉自動退回" {
+    pp add --config "$T/conf"
+    chmod a+rx "$T" "$PP_ROOT" "$PP_ROOT/run"
+    [ "$(stat -c %a "$PP_ROOT/run/lab-ports.lock")" = 600 ]
+    setpriv --reuid=65534 --regid=65534 --clear-groups flock "$PP_ROOT/run" sleep 20 3>&- & PIDS+=($!)
+    sleep 0.5
+    timeout 5 bash "$PP" rollback
+    ! table || false
+}
+
 @test "confirm 進行中計時到期,退回要等它完成" {
     pp add --config "$T/conf"
     stub systemctl '[ "$1" != enable ] || { touch "$T/mid"; sleep 2; }'
@@ -393,13 +428,14 @@ N
 }
 
 @test "check 列出正在監聽但外面連不到的 port" {
-    serve tcp:8000 tcp:20000 udp:68
+    serve tcp:8000 tcp:20000 udp:68 udp:546
     pp add --config "$T/conf"; pp confirm
     run pp check
     [ "$status" -eq 0 ]
     [[ "$output" == *tcp/8000* ]]
     [[ "$output" != *tcp/20000* ]]
-    [[ "$output" != *udp/68* ]]
+    [[ "$output" == *udp/68* ]]
+    [[ "$output" == *udp/546* ]]
 }
 
 @test "remove 清掉規則與檔案,保留其他規則表,可重跑" {
@@ -408,7 +444,7 @@ N
     ! table || false
     nft list table inet other
     [ ! -e "$T/enabled" ]
-    [ -z "$(find "$PP_ROOT" -type f)" ]
+    [ -z "$(find "$PP_ROOT" -type f ! -name lab-ports.lock)" ]
     pp remove
     run pp check; [ "$status" -ne 0 ]
 }
