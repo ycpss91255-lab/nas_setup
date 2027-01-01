@@ -49,6 +49,7 @@
 ## 目錄
 
 - [NAS 端(網頁，只做一次)](#nas-端網頁只做一次)
+- [NAS 舊紀錄清理](#nas-舊紀錄清理)
 - [節點端](#節點端)
 - [腳本做了什麼](#腳本做了什麼)
 - [看紀錄](#看紀錄)
@@ -72,7 +73,30 @@
    - NAS 不是收到就馬上寄，會定期批次寄出。
    - NAS 的 Syslog 伺服器重新啟動時，節點會記一筆「remote server closed connection」(Err),但只留在節點本機，不送 NAS,所以改 Syslog 設定不會因此收到信。用舊版腳本裝的節點還會送，重跑腳本就會更新。
 
-紀錄檔到 50 MB 會改名成 `messages_日期` 另存，**舊檔不會自動刪除**。資料夾的配額滿了就要手動清掉舊檔。
+`messages` 到 50 MB 會改名成 `messages_YYYY_MM_DD`，同一天再輪替就加上 `.1`、`.2` 等序號。裝好下方排程後，NAS 每小時第 7 分鐘清理一次。
+
+## NAS 舊紀錄清理
+
+在你的電腦執行，將 `nas` 換成 SSH 名稱，`--host` 填 NAS 自己的內網 IP。清理時用 SSH 登入帳號，須能讀取及刪除 `/share/syslog` 的舊檔。
+
+```sh
+bash install-log-cleanup.sh install --nas nas --host <NAS內網IP> --days 180 --percent 90
+bash install-log-cleanup.sh check --nas nas
+bash install-log-cleanup.sh remove --nas nas
+```
+
+安裝及移除需管理員密碼，可用 `--password-file` 指定密碼檔。`check` 免密碼，會檢查排程、腳本和狀態目錄，並試跑列出預計刪除的檔案。
+
+只清理輪替後至少 10 分鐘的檔案，保留使用中的 `messages`。預設依序套用兩條規則。
+
+1. 檔名日期、修改時間和全檔最新的有效時間戳記都超過 180 天才刪除。找不到有效時間戳記就保留並警告。
+2. 空間使用率達 90% 時，不限檔齡，依日期和數字序號從最舊的開始刪，直到低於 90% 或無檔可刪。
+
+例行刪除只記 Info。提前刪除或空間達門檻卻無檔可刪時，`syslog-cleanup` 送出 Err 警報，距上次達門檻超過 7 天才會再報。提前刪除的警報範例如下。
+
+> Syslog storage: old logs were deleted early because space reached 90%; the oldest log left is from 2026-08-01 (target 180 days).
+
+**不要對 `syslog` 資料夾啟用快照**，否則已刪除的檔案仍會占用空間。
 
 ## 節點端
 
