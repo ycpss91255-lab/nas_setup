@@ -167,7 +167,7 @@ bash install-sssd-ldap.sh --nas <查詢帳號>@<NAS_IP> --domain <LDAP_DOMAIN> \
 | `--domain DOMAIN` | LDAP 網域(NAS「LDAP 伺服器」頁的「完整網域名稱」),base DN 由此推出 |
 | `--host [SSH_USER@]IP` | 目標機器,可重複或用逗號分隔。IP 可用 `~/.ssh/config` 的名稱;沒寫 SSH_USER 時用 ssh 設定的 `User`,再沒有就是你的使用者名稱 |
 | `--allow-groups LIST` | 可登入群組,跳過選單 |
-| `--sudo-groups LIST` | sudo 群組(`""` = 不給),跳過選單 |
+| `--sudo-groups LIST` | sudo 群組(`""` = 不給),跳過選單。每個群組都要同時列在 `--allow-groups`，否則在寫入設定前就停止 |
 | `--merge-to-ldap LIST` | 這些同名本機帳號不中止(逗號分隔),之後要用 `fix-local-uid.sh --merge-to-ldap` 併入 LDAP;名稱不是 LDAP 使用者就中止 |
 
 NAS 位址與網域**沒有寫死在腳本裡**,沒給參數就會詢問。
