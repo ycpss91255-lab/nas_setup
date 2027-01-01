@@ -2068,6 +2068,70 @@ personal() {
     [[ "$(calls)" != *opsadmin@* ]]
 }
 
+@test "備援帳號重新上線允許 agent 金鑰，登入密碼只交給 sudo" {
+    personal
+    hk_stubs
+    pw_stubs
+    sed -i '3i if [ "$1" = -G ]; then printf "hostname 192.0.2.21\\nport 22\\nuserknownhostsfile %s\\n" "$T/kh"; exit 0; fi' "$T/bin/ssh"
+    run pw_remote --hostkey-fp "$FP" --login opsadmin --one-session --until admin --login-pw-file "$T/lpw" --admin-pw-file "$T/apw"
+    [ "$status" -eq 0 ]
+    calls | grep -q 'PreferredAuthentications=publickey.*opsadmin@.*sudo -S.*--until admin'
+    [[ "$(calls)" != *IdentitiesOnly=yes* && "$(calls)" != *PubkeyAuthentication=no* ]]
+    [ "$(calls | grep -v '^ssh -G ' | grep opsadmin@ | grep -Fvc -- '-o IdentitiesOnly=no')" -eq 0 ]
+    [ ! -f "$T/askpass-out" ]
+    [ "$(cat "$T/stdin-0")" = $'login-s3cret\n--onboard-secrets--\nadmin admin-s3cret' ]
+}
+
+@test "備援帳號重新上線從 reboot 改用個人帳號且不刪帳號" {
+    personal
+    reboot_ssh
+    sed -i '3i if [[ "$*" == *PubkeyAuthentication=no* ]]; then echo "Permission denied (publickey)" >&2; exit 255; fi' "$T/bin/ssh"
+    printf '0\n5\n0\n' > "$T/results"
+    run reboot_remote --from hostname --until verify --one-session --login opsadmin
+    [ "$status" -eq 0 ]
+    calls | grep -q 'opsadmin@.*sudo bash.*--until monitor'
+    calls | grep -q 'ldapuser@.*sudo bash.*--from reboot'
+    [[ "$(calls)" != *--remove-account* ]]
+    run h --class cluster --login opsadmin --session-pubkey "$T/personal.pub"
+    [ "$status" -eq 0 ]
+    [[ "$(steps)" == *admin-account.sh* && "$(steps)" != *remove-account.sh* ]]
+}
+
+resume_as_admin() {
+    personal
+    reboot_ssh
+    sed -i '3i if [[ "$*" == *PubkeyAuthentication=no* ]]; then echo "Permission denied (publickey)" >&2; exit 255; fi' "$T/bin/ssh"
+    admin="$(sed -n 's/^ADMIN_USER=//p' "$T/onboard.conf")"
+    session="$(sed -n 's/^SESSION_USER=//p' "$T/onboard.conf")"
+    printf '0\n0\n' > "$T/results"
+    run reboot_remote --from tailscale --until verify --one-session --login "$admin" "$@"
+    [ "$status" -eq 0 ]
+    [[ "$(calls)" != *--remove-account* ]]
+}
+
+@test "備援帳號從 tailscale 續跑，從 reboot 起改用個人帳號" {
+    resume_as_admin
+    calls | grep -q "$admin@.*sudo bash.*--from tailscale --until monitor"
+    calls | grep -q "$session@.*sudo bash.*--from reboot --until verify"
+}
+
+check_cleanup_session() {
+    resume_as_admin "$@"
+    calls | grep -q "$admin@.*sudo bash.*--from tailscale --until gpu-exporter"
+    mapfile -t checks < <(calls | grep -E "$session@[^ ]+ (true$|.*sudo bash.*onboard/onboard.sh here)")
+    [[ "${checks[0]}" == *"PreferredAuthentications=publickey"*"$session@"*" true" ]]
+    [[ "${checks[1]}" == *"sudo bash"*"--from cleanup --until verify"* ]]
+}
+
+@test "備援帳號指定 --skip reboot，從 cleanup 起確認個人金鑰並改用個人帳號" {
+    check_cleanup_session --skip reboot
+}
+
+@test "備援帳號依類別跳過 reboot，從 cleanup 起確認個人金鑰並改用個人帳號" {
+    echo CLASS_cluster_SKIP=reboot >> "$T/onboard.conf"
+    check_cleanup_session
+}
+
 @test "上線、重開、清理與驗證全程只對備援帳號檢查拒絕密碼" {
     personal
     reboot_ssh

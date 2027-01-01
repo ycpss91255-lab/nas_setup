@@ -19,6 +19,8 @@ usage() {
   --config FILE        站點設定檔(不進 repo,格式見 onboard.conf.example)
   --host ADDR          目標機器的 IP 或 ssh 設定名稱
   --login USER         第一次登入用的帳號,預設用 SESSION_USER，沒設定時用 ADMIN_USER
+                       重新上線可給 ADMIN_USER 的值，先用 ssh-add 載入金鑰。此帳號會保留，密碼只給 sudo。
+                       若已設定 SESSION_USER，從 reboot 起確認其金鑰可登入並改用該帳號。跳過 reboot 時從 cleanup 起切換。
                        (全新機器還沒有管理帳號時,用安裝系統時建立的帳號)
   --class CLASS        機器類別,對應設定檔的 CLASS_<類別>_* 值
   --name HOSTNAME      主機名稱
@@ -27,7 +29,7 @@ usage() {
   --until STEP         做到這一步為止
   --bind-pw-file FILE  LDAP 查詢帳號的密碼檔(600);沒給就在 ldap 那一步當場輸入
   --nas-pw-file FILE   NAS 管理員(NAS_NFS_ADMIN)的密碼檔(600);沒給就當場輸入
-  --login-pw-file FILE (遠端)--login 帳號的密碼檔(600):ssh 用它登入(只試一次),那一段的 sudo 也用它;沒給就當場輸入
+  --login-pw-file FILE (遠端)--login 帳號的密碼檔(600):一般安裝帳號的 ssh 用它登入(只試一次),那一段的 sudo 也用它;沒給就當場輸入
   --admin-pw-file FILE 管理帳號的密碼檔(600):admin 那一步帳號還沒有密碼時用它設定,
                        用管理帳號登入那一段的 sudo 也用它。此檔優先於 ADMIN_PW_NAS。
                        有 --login-pw-file 且要做 admin 時，可用 NAS_SSH 在 NAS 計算 ADMIN_PW_NAS 的雜湊
@@ -778,8 +780,18 @@ phase_has() {
 
 sudo_file() {
     if [ -n "$SESSION_USER" ] && [ "$1" = "$SESSION_USER" ]; then printf '%s' "$SESSION_PW"
-    elif [ "$1" = "$(cfg ADMIN_USER)" ]; then printf '%s' "$ADMIN_PW"
-    elif [ "$1" = "$LOGIN" ]; then printf '%s' "$LOGIN_PW"; fi
+    elif [ "$1" = "$LOGIN" ] && [ -n "$LOGIN_PW" ]; then printf '%s' "$LOGIN_PW"
+    elif [ "$1" = "$(cfg ADMIN_USER)" ]; then printf '%s' "$ADMIN_PW"; fi
+}
+
+identity_opts() {
+    local -n opts="$1"
+    if [ "$2" = "$LOGIN" ] && [ "$LOGIN" = "$(cfg ADMIN_USER)" ]; then
+        opts+=(-o IdentitiesOnly=no)
+        [ -z "$IDENT" ] || opts+=(-i "$(home_path "$IDENT")")
+    elif [ -n "$IDENT" ]; then
+        opts+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    fi
 }
 
 run_phase() {
@@ -788,10 +800,10 @@ run_phase() {
     [ -z "$CONNECT_IP" ] || SSH_OPTS+=(-o "HostName=$CONNECT_IP")
     [ -z "$KEY_ALIAS" ] || SSH_OPTS+=(-o "HostKeyAlias=$KEY_ALIAS")
     [ "$ONE" -eq 0 ] || SSH_OPTS+=(-o ServerAliveInterval=10 -o ServerAliveCountMax=3)
-    [ -z "$IDENT" ] || SSH_OPTS+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    identity_opts SSH_OPTS "${target%@*}"
     if [ -n "$SESSION_USER" ] && [ "${target%@*}" = "$SESSION_USER" ]; then SSH_OPTS+=(-o BatchMode=yes -o PreferredAuthentications=publickey)
     elif [ "${target%@*}" != "$(cfg ADMIN_USER)" ]; then SSH_OPTS+=(-o PasswordAuthentication=yes)
-    elif [ -n "$ADMIN_PW" ] || [ "$from" = reboot ]; then SSH_OPTS+=(-o BatchMode=yes -o PreferredAuthentications=publickey); fi
+    elif [ "${target%@*}" = "$LOGIN" ] || [ -n "$ADMIN_PW" ] || [ "$from" = reboot ]; then SSH_OPTS+=(-o BatchMode=yes -o PreferredAuthentications=publickey); fi
     SSH_OPTS=("${HK_OPTS[@]}" "${SSH_OPTS[@]}")
     local user="${target%@*}" spw=""
     spw="$(sudo_file "$user")"
@@ -954,7 +966,7 @@ follow_session() {
     local admin o f t=0 lim n=0 r via st hint=""
     admin="${SESSION_USER:-$(cfg ADMIN_USER)}"; f="/var/log/onboard/${SESSION_ID}"
     o=("${HK_OPTS[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
-    [ -z "$IDENT" ] || o+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+    identity_opts o "$admin"
     [ -z "$SESSION_USER" ] || o+=(-o PreferredAuthentications=publickey)
     local -a vias=("")
     [ -z "$CONNECT_IP" ] || vias+=("$CONNECT_IP")
@@ -1073,7 +1085,6 @@ remote_main() {
             die "設定 SESSION_USER 且用 --login 做 admin 時，請用 new-host.sh 或加 --one-session"
         fi
         [ "$(step_index "${todo[0]}")" -le "$(step_index sessionkey)" ] || login="$SESSION_USER"
-        [ "$login" != "$(cfg ADMIN_USER)" ] || die "設定 SESSION_USER 時，--login 請給安裝帳號，不能用 ADMIN_USER"
     fi
     check_one
     [ "$ONE" -eq 0 ] || [ -n "$SESSION_ID" ] || SESSION_ID="$(date +%Y%m%d%H%M%S)-$$"
@@ -1082,7 +1093,8 @@ remote_main() {
         second=reboot; mu=monitor
     elif [ "$(step_index "${todo[0]}")" -gt "$(step_index reboot)" ]; then
         second="${todo[0]}"
-    elif [ -n "$REMOVE" ] && [[ " ${todo[*]} " == *" cleanup "* ]]; then
+    elif [[ " ${todo[*]} " == *" cleanup "* &&
+            ( -n "$REMOVE" || ( -n "$SESSION_USER" && "$LOGIN" = "$(cfg ADMIN_USER)" ) ) ]]; then
         second=cleanup; mu="gpu-exporter"
     fi
     if [ "${todo[0]}" = "$second" ]; then main=0; login="$admin"; RENEW_TO=""; RENEW_MAC=""; fi
@@ -1132,7 +1144,7 @@ remote_main() {
             hostkey_check "${admin}@${HOST}"
         fi
         local ko=("${HK_OPTS[@]}" "${route[@]}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 -o PreferredAuthentications=publickey)
-        [ -z "$IDENT" ] || ko+=(-i "$(home_path "$IDENT")" -o IdentitiesOnly=yes)
+        identity_opts ko "$admin"
         log "【${second}】確認 ${admin} 能用 key 登入 ${HOST}"
         ssh "${ko[@]}" "${admin}@${HOST}" true </dev/null >/dev/null 2>&1 || die "${admin} 用 key 登入 ${HOST} 失敗${REMOVE:+，沒有刪 $REMOVE}，修好後加 --from ${second} 接著做"
         local before after deadline left
@@ -1171,15 +1183,15 @@ remote_main() {
             exit 4
         fi
     fi
-    [ "$has_verify" -eq 0 ] || client_checks "$admin" "$IDENT" "${route[@]}"
+    [ "$has_verify" -eq 0 ] || client_checks "$admin" "${route[@]}"
     [ "${PHASE_RC:-0}" -eq 0 ] || { echo "錯誤:${HOST} 的步驟都完成了,但驗證有問題(看上面的 NG)" >&2; exit 2; }
     log "${HOST} 上線完成"
 }
 
 client_checks() {
-    local admin="$1" ident="$2" o=("${HK_OPTS[@]}" "${@:3}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
+    local admin="$1" o=("${HK_OPTS[@]}" "${@:2}" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10) out bad=0
     [[ "$(skip_set)" != *",admin,"* ]] || return 0
-    [ -z "$ident" ] || o+=(-i "$(home_path "$ident")" -o IdentitiesOnly=yes)
+    identity_opts o "$admin"
     local key_opts=()
     [ -z "$SESSION_USER" ] || key_opts=(-o PreferredAuthentications=publickey)
     log "從這台電腦檢查管理帳號 ${admin}"
@@ -1197,7 +1209,7 @@ info_main() {
     echo "steps ${STEPS[*]}"
     echo "shares $(if wants_folders; then folder_shares; fi)"
     echo "admin $(cfg ADMIN_USER)"
-    [ -z "${C[SSH_IDENTITY]:-}" ] || echo "identity ${C[SSH_IDENTITY]}"
+    echo "identity $(home_path "$(cfg SSH_IDENTITY)")"
     if [ -n "${C[ADMIN_PW_NAS]:-}" ]; then
         echo "admin-pw-nas ${C[ADMIN_PW_NAS]}"
         echo "nas-ssh ${C[NAS_SSH]}"

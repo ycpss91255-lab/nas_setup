@@ -1207,7 +1207,8 @@ personal() { printf 'SESSION_USER=ldapuser\nSSH_IDENTITY=%s/key\n' "$T" >> "$T/o
 INPUT
     [ "$status" -eq 1 ]
     [[ "$output" == *"管理帳號 opsadmin"*"個人管理帳號 ldapuser 的密碼"* ]]
-    [[ "$output$(steps)$(calls)" != *s3cret* && ! -e "$T/log/leak" ]]
+    [[ "$output$(steps)$(calls)" != *s3cret* ]]
+    [ ! -e "$T/log/leak" ]
     grep -q -- '--session-pw-file .*session.pw' "$T/log/steps"
     retry="$(grep 'new-host.sh .*--from admin' <<< "$output")"
     [[ "$retry" != *"$XDG_RUNTIME_DIR"* && "$retry" != *--session-pw-file* ]]
@@ -1241,6 +1242,19 @@ INPUT
         retry="$(grep 'new-host.sh .*--from' <<< "$output")"
         [[ "$retry" == *"--login installer"*"--session-pw-file $T/default.pw"* ]]
     done
+}
+
+@test "備援帳號在 tailscale 失敗，續跑指令保留 --login 且不帶 --remove-account" {
+    personal
+    admin="$(sed -n 's/^ADMIN_USER=//p' "$T/onboard.conf")"
+    echo 'tailscale 1' > "$T/onboard-rc"
+    run no_tty --login "$admin" --from tailscale --skip ldap,monitor --reboot manual --login-pw-file "$T/default.pw" --session-pw-file "$T/default.pw"
+    [ "$status" -eq 1 ]
+    [[ "$(steps)" == *"--from tailscale"*"--login $admin"* ]]
+    [[ "$(steps)" != *--remove-account* ]]
+    retry="$(grep 'new-host.sh .*--from tailscale' <<< "$output")"
+    [[ "$retry" == *"--login $admin"* ]]
+    [[ "$retry" != *--remove-account* ]]
 }
 
 @test "個人密碼檔拒絕寬鬆權限與 repo 路徑，說明列出無人操作參數" {
@@ -1288,8 +1302,14 @@ auto_setup() {
 case "${!#}" in
     *"/sys/bus/pci/devices"*)
         echo probe >> "$T/log/probes"
-        [[ "$*" == *StrictHostKeyChecking=yes* && "$*" == *NumberOfPasswordPrompts=1* ]] || exit 1
-        [ "$SSH_ASKPASS_REQUIRE" = force ] && [ "$("$SSH_ASKPASS" Password:)" = sample ] || exit 1
+        [[ "$*" == *StrictHostKeyChecking=yes* ]] || exit 1
+        if [[ "$*" == *opsadmin@* ]]; then
+            [[ "$*" == *PreferredAuthentications=publickey* && "$*" == *IdentitiesOnly=no* && "$*" == *"-i $T/key"* ]] || exit 1
+            [[ "$*" != *IdentitiesOnly=yes* && "$*" != *PubkeyAuthentication=no* && -z "${ONBOARD_SSH_PW:-}" ]] || exit 1
+        else
+            [[ "$*" == *NumberOfPasswordPrompts=1* ]] || exit 1
+            [ "$SSH_ASKPASS_REQUIRE" = force ] && [ "$("$SSH_ASKPASS" Password:)" = sample ] || exit 1
+        fi
         [ ! -f "$T/fail" ] || exit 255
         if [ -f "$T/noise" ]; then echo noise; exit 0; fi
         cmd="${!#}"
@@ -1297,6 +1317,17 @@ case "${!#}" in
     *) exec "$T/bin/original" "$@" ;;
 esac'
     auto=(--class auto --login installer --yes box-01 02:00:00:00:00:01)
+}
+
+@test "new-host:auto 用備援帳號的金鑰重新上線，未設 LDAP_CHECK_USER 也保留帳號" {
+    personal
+    auto_setup
+    sed -i '/^LDAP_CHECK_USER=/d' "$T/onboard.conf"
+    run nh --class auto --login opsadmin --session-pw-file "$T/default.pw" --yes box-01 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    [ "$(cat "$T/log/probes")" = probe ]
+    [[ "$output" == *保留*opsadmin* ]]
+    [[ "$(steps)" == *"--login opsadmin"* && "$(steps)" != *--remove-account* ]]
 }
 
 @test "new-host:auto 偵測 NVIDIA 顯示卡，接續指令使用實際類別" {

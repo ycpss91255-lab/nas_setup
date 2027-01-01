@@ -37,6 +37,9 @@ teardown() {
     fi
     if [ -f "$T/passwd" ]; then restore "$T/passwd" /etc/passwd; fi
     if [ -f "$T/root-ssh-created" ]; then rmdir /root/.ssh; fi
+    if [ -f "$T/cron-dirs" ]; then
+        while read -r dir; do rmdir "$dir"; done < "$T/cron-dirs"
+    fi
     rm -f "$nas"
     restore "$T/bashrc" /etc/bash.bashrc
     rm -f "$dropin" "$filter" "$rules" "$plugin" /etc/audit/syslog.conf.bak-nas "$history_file"
@@ -67,6 +70,7 @@ s() { bash /repo/onboard/host-audit.sh "$@"; }
 @test "hostaudit:重要路徑各有獨立 key,排在一般規則之前,一般規則只監看存在的路徑" {
     s here
     [ "$(head -n 2 "$rules")" = $'-b 8192\n-a always,exclude -F msgtype=BPF' ]
+    [ "$(sed -n '3p' "$rules")" = -i ]
     for path in /etc/{sudoers,passwd,shadow,group,gshadow,ssh/sshd_config,nsswitch.conf,nftables.conf}; do
         path="$(readlink -f "$path")"
         [ "$(grep -Fxc -- "-w $path -p wa -k crit-$path" "$rules")" -eq 1 ]
@@ -122,6 +126,61 @@ EOF
     done
     awk '/authorized_keys$/ {keys=1} keys && /-k crit-/ && !/authorized_keys$/ {exit 1}' "$rules"
     sed '/-k etc-change/,$d' "$rules" | grep -Fq "crit-$T/real/.ssh/authorized_keys"
+}
+
+@test "hostaudit:刪除帳號與家目錄後 check 提示重跑,here 移除舊規則並重新載入" {
+    cp /etc/passwd "$T/passwd"
+    mkdir -p "$T/home/.ssh"
+    echo "former:x:5003:5003::$T/home:/bin/bash" >> /etc/passwd
+    s here
+    path="$T/home/.ssh/authorized_keys"
+    grep -Fq -- "-w $path " "$rules"
+    cp "$rules" "$T/kernel"
+    stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 4.1.2";; -l) cat "$T/kernel";; esac'
+    stub augenrules 'cp /etc/audit/rules.d/50-nas-audit.rules "$T/kernel"'
+    restore "$T/passwd" /etc/passwd
+    rmdir "$T/home/.ssh" "$T/home"
+    run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$rules 和目前應有的內容不同，請重跑 host-audit.sh here"* ]]
+    : > "$T/log/calls"
+    s here
+    ! grep -Fq "$path" "$rules" || false
+    calls | grep -Fxq 'augenrules --load'
+    cmp "$rules" "$T/kernel"
+    s check
+}
+
+@test "hostaudit:規則檔不存在也提示重跑" {
+    s here
+    mv "$rules" "$T/kernel"
+    stub auditctl 'cat "$T/kernel"'
+    run s check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$rules 和目前應有的內容不同，請重跑 host-audit.sh here"* ]]
+}
+
+@test "hostaudit:核心仍有 cron-change 但少一條路徑時 check 和 here 都失敗" {
+    for dir in /etc/cron.d /etc/cron.daily; do
+        if [ ! -d "$dir" ]; then
+            mkdir "$dir"
+            echo "$dir" >> "$T/cron-dirs"
+        fi
+    done
+    s here
+    stub auditctl 'case "$1" in -s) echo "enabled 1";; -v) echo "auditctl version 4.1.2";; -l) grep -Fv -- "-w /etc/cron.d " /etc/audit/rules.d/50-nas-audit.rules;; esac'
+    for cmd in check here; do
+        run s "$cmd"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"核心稽核規則缺少 cron-change"*"/etc/cron.d"* ]]
+    done
+}
+
+@test "hostaudit:核心以 path 和 dir 顯示監看路徑且目錄有尾斜線時 check 通過" {
+    s here
+    sed -E 's|^-w /etc -p wa -k |-a always,exit -F dir=/etc/ -F perm=wa -F key=|; s|^-w ([^ ]+) -p wa -k |-a always,exit -F path=\1 -F perm=wa -F key=|' "$rules" > "$T/kernel"
+    stub auditctl 'cat "$T/kernel"'
+    s check
 }
 
 @test "hostaudit:兩個帳號共用家目錄時規則檔的監看路徑不重複" {

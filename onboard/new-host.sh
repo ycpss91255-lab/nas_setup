@@ -29,7 +29,8 @@ usage() {
                            要給 --login，確認開始前會登入偵測，不能搭配 --dry-run
   --login USER             第一次登入用的帳號(安裝系統時建立的);已能用金鑰登入時不用給。
                            設定 SESSION_USER 時，從 sessionkey 或更早開始才用安裝帳號登入。
-                           上線最後(cleanup)確認管理帳號能用 key 登入、LDAP 帳號查得到,才刪掉這個帳號和家目錄;
+                           重新上線可給 ADMIN_USER 的值，先用 ssh-add 載入金鑰。此帳號會保留，密碼只給 sudo。
+                           一般安裝帳號在上線最後(cleanup)確認管理帳號能用 key 登入、LDAP 帳號查得到,才刪掉這個帳號和家目錄;
                            不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
                            add-host nfs hostname admin tailscale timesync apthold uid ldapca ldap desktop homes sessionkey
@@ -44,7 +45,7 @@ usage() {
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就開始前輸入
   --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就開始前輸入一次
   --nas-user USER          nfs 和 zabbix 用這個 NAS 帳號,不再問「NAS 帳號」
-  --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就開始前輸入
+  --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):一般安裝帳號供 ssh 和 sudo 用，ADMIN_USER 只供 sudo 用,沒給就開始前輸入
   --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
                            設定 SESSION_USER 時只有執行 admin 才需要。此檔優先於 ADMIN_PW_NAS。
                            使用安裝帳號密碼檔做 admin 時，可由 NAS_SSH 在 NAS 上計算 ADMIN_PW_NAS 的雜湊。
@@ -246,6 +247,8 @@ ask_key() {
     HFP[$n]="$fp"
 }
 
+field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
+
 match_key() {
     local n="$1" ip="$2" kh known="" scan h key fp
     matched=""
@@ -287,10 +290,10 @@ detect_class() {
     for k in AUTO_CLASS_NVIDIA AUTO_CLASS_OTHER; do
         classes[$k]="$(awk -F= -v k="$k" '$1==k{v=$2} END{print v}' "$CONFIG")"
         [[ "${classes[$k]}" =~ ^[a-z0-9]+$ && "${classes[$k]}" != auto ]] || die "請設定 $k 為有效的類別"
-        bash "$ROOT/onboard/onboard.sh" info --config "$CONFIG" --class "${classes[$k]}" >/dev/null || die "$k 的類別無效"
+        INFO="$(bash "$ROOT/onboard/onboard.sh" info --config "$CONFIG" --class "${classes[$k]}")" || die "$k 的類別無效"
     done
     [[ "$LOGIN" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--login 帳號格式不對"
-    if [ -z "$LOGIN_PW" ]; then
+    if [ "$LOGIN" != "$(field admin)" ] && [ -z "$LOGIN_PW" ]; then
         { exec 4<>/dev/tty; } 2>/dev/null || die "--class auto 需要 --login-pw-file"
         ask_password login "登入帳號 $LOGIN"
         LOGIN_PW="$PW_DIR/login.pw"
@@ -314,7 +317,7 @@ probe_ssh() (
     dir="$(mktemp -d)" || exit 1
     trap 'rm -rf -- "$dir"' EXIT
     printf '%s %s %s\n' "$1" "$2" "$3" > "$dir/known_hosts" || exit 1
-    if [ "$CLASS" = auto ] || use_login; then
+    if [ "$user" = "$LOGIN" ] && [ "$LOGIN" != "$(field admin)" ]; then
         printf '%s\n' '#!/bin/sh' 'exec head -n1 "$ONBOARD_SSH_PW"' > "$dir/askpass" || exit 1
         chmod 700 "$dir/askpass" || exit 1
         export SSH_ASKPASS="$dir/askpass" SSH_ASKPASS_REQUIRE=force ONBOARD_SSH_PW="$LOGIN_PW"
@@ -322,8 +325,9 @@ probe_ssh() (
     else
         opts=(-o BatchMode=yes -o PreferredAuthentications=publickey)
         identity="$(field identity)"
-        [[ $identity != \~/* ]] || identity="$HOME/${identity#\~/}"
-        [ -z "$identity" ] || opts+=(-i "$identity" -o IdentitiesOnly=yes)
+        if [ "$user" = "$LOGIN" ]; then opts+=(-o IdentitiesOnly=no)
+        elif [ -n "$identity" ]; then opts+=(-o IdentitiesOnly=yes); fi
+        [ -z "$identity" ] || opts+=(-i "$identity")
     fi
     LC_ALL=C ssh -F /dev/null -o NumberOfPasswordPrompts=1 "${opts[@]}" \
         -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
@@ -358,7 +362,6 @@ info_args=(info --config "$CONFIG" --class "$CLASS")
 [ -z "$OB_SKIP" ] || info_args+=(--skip "$OB_SKIP")
 [ -z "$MERGE" ] || info_args+=(--merge-to-ldap "$MERGE")
 INFO="$(bash "$ROOT/onboard/onboard.sh" "${info_args[@]}")" || die "onboard.sh 讀不了設定檔或類別(看上面的訊息)"
-field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
 read -ra OB <<< "$(field steps)"
 SHARES="$(field shares)"; ADMIN="$(field admin)"; SESSION_USER="$(field session)"; SKIPS=",$(field skip),"
 [ -z "$SESSION_USER" ] || [ "$LOGIN" != "$SESSION_USER" ] || die "--login 和 SESSION_USER 同名，安裝帳號請另外取名"
@@ -376,7 +379,11 @@ for s in "${_sk[@]}"; do [ -z "$s" ] || [ "$(idx "$s")" -ge 0 ] || die "--skip �
 in_range() { [ "$FI" -le "$(idx "$1")" ] && [[ ",$SKIP_ARG," != *",$1,"* ]]; }
 skipped() { [[ "$SKIPS" == *",$1,"* ]]; }
 
-if [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then
+REMOVE=""
+if [ "$LOGIN" = "$ADMIN" ]; then
+    log "保留本機備援管理帳號 $LOGIN，cleanup 不會刪除它"
+elif [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then
+    REMOVE="$LOGIN"
     CHECK_USER="$(field ldap-check)"
     [ -n "$CHECK_USER" ] || die "上線最後要刪安裝帳號 $LOGIN,onboard 設定檔要有 LDAP_CHECK_USER(用來確認 LDAP 查得到帳號);不刪就加 --skip cleanup"
     [ "${LOGIN,,}" != "${CHECK_USER,,}" ] || [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]] \
@@ -435,7 +442,7 @@ ob() {
     [ -z "$ADMIN_PW" ] || a+=(--admin-pw-file "$ADMIN_PW")
     [ -z "$SESSION_PW" ] || a+=(--session-pw-file "$SESSION_PW")
     [ -z "$OB_SKIP" ] || a+=(--skip "$OB_SKIP")
-    if [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then a+=(--remove-account "$LOGIN"); fi
+    [ -z "$REMOVE" ] || a+=(--remove-account "$REMOVE")
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
 }
 
@@ -612,6 +619,7 @@ check_login() {
         user="$SESSION_USER"; pw="$SESSION_PW"
     else
         user="$ADMIN"; pw="$ADMIN_PW"
+        if [ "$LOGIN" = "$ADMIN" ] && [ -n "$LOGIN_PW" ]; then pw="$LOGIN_PW"; fi
     fi
     [ -z "$pw" ] || cmd="sudo -S -p '' -v"
     msg="$(probe_ssh "$ip" "$t" "$matched" "$user" "$cmd" 2>&1 < <(
@@ -765,7 +773,7 @@ stop_onboard() {
 host_first() {
     local n="$1" ip="${RIP[$1]}" cur kmsg a=(--one-session)
     [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
-    if use_login || { [ "$s1" = reboot ] && [ -n "$LOGIN" ]; }; then a+=(--login "$LOGIN"); fi
+    if use_login || { [ -z "$SESSION_USER" ] && [ "$LOGIN" = "$ADMIN" ]; } || { [ "$s1" = reboot ] && [ -n "$LOGIN" ]; }; then a+=(--login "$LOGIN"); fi
     [ -z "$DOCKER_STEP" ] || a+=(--stop-without-docker)
     [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
     if ! cur="$(current_ip "$n" "$ip")"; then

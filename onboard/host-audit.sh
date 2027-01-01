@@ -103,6 +103,7 @@ render_rules() {
 render_all_rules() {
     echo '-b 8192'
     echo '-a always,exclude -F msgtype=BPF'
+    echo '-i'
     local name uid home shell
     watch_paths crit /etc/{sudoers,passwd,shadow,group,gshadow,ssh/sshd_config,nsswitch.conf,nftables.conf}
     watch_paths critdir /etc/{sudoers.d,ssh/sshd_config.d,pam.d,sssd,nftables.d,audit}
@@ -116,21 +117,28 @@ render_all_rules() {
     watch_paths etc-change /etc
 }
 
-check_keys() {
-    local loaded key
+check_watches() {
+    local loaded watches flag path key
     loaded="$(auditctl -l 2>/dev/null)" || die "auditctl -l 讀不到核心稽核規則"
-    local keys
-    keys="$(awk '{for (i=1; i<=NF; i++) {
-        if ($i=="-k") print $(i+1)
-        if ($i ~ /^key=/) print substr($i,5)
-    }}' <<< "$loaded")"
-    while read -r key; do
-        grep -Fxq -- "$key" <<< "$keys" || die "核心稽核規則缺少 $key"
-    done < <(render_rules | awk '$1=="-w" && !seen[$NF]++ {print $NF}')
+    watches="$(awk '{
+        path=key=""
+        for (i=1; i<=NF; i++) {
+            if ($i=="-w") path=$(i+1)
+            if ($i ~ /^(path|dir)=/) path=substr($i,index($i,"=")+1)
+            if ($i=="-k") key=$(i+1)
+            if ($i ~ /^key=/) key=substr($i,5)
+        }
+        sub(/\/$/, "", path)
+        if (path && key) print key, path
+    }' <<< "$loaded")"
+    while read -r flag path _ _ _ key; do
+        [ "$flag" = -w ] || continue
+        grep -Fxq -- "$key ${path%/}" <<< "$watches" || die "核心稽核規則缺少 $key $path"
+    done <<< "$1"
     grep -Eq -- 'msgtype=BPF' <<< "$loaded" || die "核心稽核規則缺少 BPF 排除規則"
 }
 
-rules_loaded() { ( check_keys ) >/dev/null 2>&1; }
+rules_loaded() { ( check_watches "$1" ) >/dev/null 2>&1; }
 
 settle_rules() {
     local _
@@ -247,7 +255,7 @@ restart_auditd() {
 }
 
 here() {
-    local cmdline status rules plugin_changed
+    local cmdline status rules plugin_changed reload=no
     cmdline="$(cat /proc/cmdline)"
     if [[ "$cmdline" =~ (^|[[:space:]])(audit=(0|off))([[:space:]]|$) ]]; then
         die "核心不支援稽核(${BASH_REMATCH[2]})"
@@ -272,23 +280,30 @@ here() {
     configure_plugin "$1"
     mkdir -p /etc/audit/rules.d
     rules="$(render_rules)"
-    cmp -s "$RULES" <<< "$rules" || printf '%s\n' "$rules" > "$RULES"
+    if ! cmp -s "$RULES" <<< "$rules"; then
+        if [ -f "$RULES" ]; then reload=yes; fi
+        printf '%s\n' "$rules" > "$RULES"
+    fi
     mkdir -p "$(dirname "$DROPIN")"
     [ "$(cat "$DROPIN" 2>/dev/null)" = $'[Service]\nKillMode=mixed' ] || printf '[Service]\nKillMode=mixed\n' > "$DROPIN"
     systemctl daemon-reload
     systemctl enable --now auditd
-    if [ "$plugin_changed" = yes ] || ! rules_loaded; then restart_auditd; fi
+    if [ "$plugin_changed" = yes ] || ! rules_loaded "$rules"; then restart_auditd; fi
     settle_rules
-    rules_loaded || augenrules --load || die "載入稽核規則失敗"
-    check_keys
+    if [ "$reload" = yes ] || ! rules_loaded "$rules"; then
+        augenrules --load || die "載入稽核規則失敗"
+    fi
+    check_watches "$rules"
     install_history
     log "已設定主機稽核與 Bash 歷史紀錄(syslog 轉送 $1)"
 }
 
 check() {
-    local content
+    local content rules
     systemctl is-active --quiet auditd 2>/dev/null || die "auditd 沒有在執行"
-    check_keys
+    rules="$(render_rules)"
+    cmp -s "$RULES" <<< "$rules" || die "$RULES 和目前應有的內容不同，請重跑 host-audit.sh here"
+    check_watches "$rules"
     find_plugin
     grep -Eqs '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes[[:space:]]*$' "$PLUGIN" || die "稽核轉送未啟用"
     pgrep -x audisp-syslog >/dev/null 2>&1 || die "audisp-syslog 沒有在執行"
