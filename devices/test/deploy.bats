@@ -203,6 +203,17 @@ validated_first() {
     [[ $summary != *box3* ]]
 }
 
+@test "主機清單是空的或名稱重複時停下，不回報檢查完成" {
+    : > "$S/hosts"
+    deploy_action check
+    [ "$status" -ne 0 ]
+    printf 'box1 target-one\nbox2 target-two\nbox1 target-three\n' > "$S/hosts"
+    deploy_action check
+    [ "$status" -ne 0 ]
+    [[ $output == *box1* ]]
+    ! grep -q '^遠端 ' "$S/events" || false
+}
+
 @test "拒絕不安全的密碼檔、未知主機及含未知主機的對應表" {
     for mode in 644 640 700; do
         chmod "$mode" "$S/pw"
