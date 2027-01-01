@@ -2156,6 +2156,7 @@ personal() {
 ports_conf() {
     mkdir -p "$T/ports" "$R/port-policy"
     printf 'USER_PORTS=20000-29999\nSYSTEM_TCP=22\nSYSTEM_UDP=5353\n' > "$T/ports/default.conf"
+    echo 'SYSTEM_TCP=22' > "$T/ports/other.conf"
     printf 'SYSTEM_TCP=22,9100\n' > "$T/ports/node-01.conf"
     echo 'ENFORCE=no' > "$T/ports/class-field.conf"
     echo "PORT_POLICY=$T/ports" >> "$T/onboard.conf"
@@ -2168,7 +2169,10 @@ echo "port-policy/port-policy.sh $* host=$PP_HOST" >> "$T/log/steps"
 S
 }
 ports_ssh() {
+    ssh-keygen -q -t ed25519 -N '' -f "$T/phk"
+    echo "node-01 $(cut -d' ' -f1,2 "$T/phk.pub")" > "$T/kh"
     stub ssh 'case "$*" in
+        *"-G "*) printf "hostname node-01\nport 22\nuserknownhostsfile %s\n" "$T/kh" ;;
         *PubkeyAuthentication=no*) echo "Permission denied (publickey)." >&2; exit 255 ;;
         *mktemp*) echo /tmp/onboard.rd ;;
         *"tar -xf - -C /tmp/onboard.rd") tar -tf - > "$T/tarlist" ;;
@@ -2186,7 +2190,7 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
 @test "onboard here:沒設定 PORT_POLICY 時 portpolicy 不用做,驗證不查" {
     run h --class cluster
     [ "$status" -eq 0 ]
-    [[ "$output" == *"portpolicy:不用做"* ]]
+    [[ "$output" != *"portpolicy"* ]]
     ! grep -q 'port-policy' "$T/log/steps" || false
 }
 
@@ -2197,7 +2201,8 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     [ "$status" -eq 0 ]
     ! grep -q port-policy "$T/tarlist" || false
     ! calls | grep -q 'lab-ports' || false
-    [ "$(ports_events)" = "monitor reboot " ]
+    [ "$(calls | grep -c 'onboard.sh here')" -eq 1 ]
+    [ "$(ports_events)" = "reboot " ]
 }
 
 @test "onboard here:有 PORT_POLICY 時在 monitor 之後、reboot 之前套用,主機檔用 --name" {
@@ -2228,6 +2233,9 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     run h --class field
     [ "$status" -eq 0 ]
     ! grep -q 'port-policy' "$T/log/steps" || false
+    printf 'CLASS=field\nCLASS=cluster\n' > "$T/ports/node-01.conf"
+    run h --class field
+    ! grep -q 'port-policy' "$T/log/steps" || false
     echo 'CLASS=field' > "$T/ports/node-01.conf"
     run h --class field
     [ "$status" -eq 0 ]
@@ -2257,13 +2265,28 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     ! calls | grep -q '^ssh ' || false
 }
 
-@test "onboard here:還有沒確認的 port 限制時不重開機,說明怎麼接著做" {
+@test "onboard here:套用後還沒確認就停下,--until portpolicy、--skip reboot 也一樣,說明怎麼接著做" {
     ports_conf; touch "$T/pend"
-    run h --class cluster
+    for a in "--until portpolicy" "--skip reboot" ""; do
+        : > "$T/log/steps"
+        run h --class cluster $a
+        rm -rf /run/lab-ports
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"lab-ports confirm"*"--from reboot"* ]]
+        [ "$(steps | tail -1)" = port-policy/port-policy.sh ]
+    done
+    run h --class cluster --until portpolicy --confirm-later
     rm -rf /run/lab-ports
-    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "onboard here:從 reboot 續跑時還沒確認就不重開機" {
+    ports_conf; mkdir -p /run/lab-ports
+    run h --class cluster --from reboot
+    rm -rf /run/lab-ports
     [ "$status" -eq 1 ]
-    [[ "$output" == *"lab-ports confirm"*"--from reboot"* ]]
+    [[ "$output" == *"lab-ports confirm"* ]]
     ! grep -q '^onboard/reboot.sh' "$T/log/steps" || false
 }
 
@@ -2275,8 +2298,9 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     [ "$(ports_events)" = "monitor confirm reboot " ]
     calls | grep 'onboard.sh here' | head -1 | grep -q -- '--until portpolicy'
     calls | grep 'onboard.sh here' | grep -q -- '--port-policy /tmp/onboard.rd/ports'
+    calls | grep 'onboard.sh here' | head -1 | grep -q -- '--confirm-later'
     grep -q '^port-policy/port-policy.sh$' "$T/tarlist"
-    grep -q 'node-01.conf$' "$T/portlist"
+    [ "$(sort "$T/portlist" | tr '\n' ' ')" = "default.conf node-01.conf " ]
     calls | grep 'lab-ports confirm' | grep -q 'ControlPath=none.*opsadmin@node-01'
     [ "$(cat "$T/confirm-in")" = admin-s3cret ]
     ! calls | grep -q s3cret || false
@@ -2288,6 +2312,19 @@ ports_events() { calls | grep '^ssh ' | sed -n 's/.*onboard.sh here.*--from \([a
     echo "$output"
     [ "$status" -eq 0 ]
     [ "$(ports_events)" = "monitor confirm reboot " ]
+}
+
+@test "onboard:沒有續租時從現在的 IP 確認,續租後用名稱確認" {
+    ports_conf; ports_ssh
+    run ports_remote --class cluster --one-session --connect-ip 192.0.2.160 --host-key-alias node-01
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(calls | grep -E 'lab-ports confirm|/etc/lab-ports.off' | grep -c 'HostName=192.0.2.160.*HostKeyAlias=node-01')" -eq 2 ]
+    : > "$T/log/calls"
+    run ports_remote --class cluster --one-session --connect-ip 192.0.2.160 --host-key-alias node-01 --renew-to 192.0.2.45 --renew-mac 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    calls | grep -q 'lab-ports confirm'
+    ! calls | grep -E 'lab-ports confirm|/etc/lab-ports.off' | grep -q 'HostName=' || false
 }
 
 @test "onboard:跳過 reboot 或只做到 portpolicy 時一樣先確認" {
