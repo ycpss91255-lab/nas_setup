@@ -92,6 +92,8 @@ P_REL=()
 BUSY=()
 RETIRED=()               # old paths inside home that a new mapping replaced
 ARG_HOSTS=()
+T_RDIR=()
+BATCH_VARS=(T_ROOT)
 ASSUME_YES=0
 JOBS=5
 ONE_PASSWORD=0
@@ -183,7 +185,7 @@ parse_opts() {
             --remove-shared) ARG_REMOVE+=("${2:?}"); shift 2 ;;
             --extra-link)  ARG_LINK+=("${2:?}"); shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
-            --hosts-file)  source "$(dirname "$SELF")/hosts-batch.sh"; batch_hosts "${2:?}"; ONE_PASSWORD=1; shift 2 ;;
+            --hosts-file)  source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; ONE_PASSWORD=1; shift 2 ;;
             --jobs)        JOBS="${2:?}"; [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"; shift 2 ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
             --from-deploy) FROM_DEPLOY=1; shift ;;   # internal
@@ -698,8 +700,9 @@ batch_settings() {
 }
 
 run_on() {
-    local i="$1" cmd rc=0
+    local i="$1" rdir cmd rc=0
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/nas-folders.XXXXXX')" || return 1
+    T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") install --from-deploy --yes"
     cmd+=" $(batch_settings)"
@@ -709,7 +712,7 @@ run_on() {
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
     r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
-    rdir=""
+    unset "T_RDIR[$i]"
     return "$rc"
 }
 
@@ -728,36 +731,42 @@ deploy_tool() {
     ask_settings
     ask_hosts
 
-    local i ok=() bad=() results=() names=() failed=0 checked=("${!T_HOST[@]}")
+    local i ok=() bad=() results=() names=() failed=0
     echo
-    if [ ${#T_HOST[@]} -gt 1 ]; then source "$(dirname "$SELF")/hosts-batch.sh"; batch_check; checked=(); fi
-    for i in "${checked[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        # shellcheck source-path=SCRIPTDIR source=batch.sh
+        source "$(dirname "$SELF")/batch.sh"
+        batch_check || exit $?
+    fi
+    for i in "${!T_HOST[@]}"; do
+        [ ${#T_HOST[@]} -gt 1 ] || log "檢查 ${T_SHOW[$i]}"
+        if { if [ ${#T_HOST[@]} -gt 1 ]; then batch_result "$i"; else precheck "$i"; fi; }; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]}"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
-    [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
+    if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#T_HOST[@]} -eq 1 ] || batch_report
+        die "沒有可以設定的機器,沒有修改任何東西"
+    fi
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
     echo "(機器上已經設定過的資料夾會保留)"
     confirm "${names[*]}"
 
-    if [ ${#T_HOST[@]} -gt 1 ]; then
-        batch_run --disruptive || failed=1
-        echo "用 LDAP 使用者重新登入目標機器後,檢查:ls -l ~/<家目錄內路徑>"
-        exit "$failed"
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_run run_on "${ok[@]}"
+    else
+        for i in "${ok[@]}"; do
+            echo; log "========== ${T_SHOW[$i]} =========="
+            if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
+        done
     fi
-
-    for i in "${ok[@]}"; do
-        echo; log "========== ${T_SHOW[$i]} =========="
-        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); failed=1; fi
-    done
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     echo "用 LDAP 使用者重新登入目標機器後,檢查:ls -l ~/<家目錄內路徑>"
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_report; [ -z "$BATCH_SIGNAL" ] || exit "$BATCH_SIGNAL"; fi
+    for i in "${results[@]}"; do [[ "$i" == 完成* ]] || failed=1; done
     [ "$failed" -eq 0 ] && [ ${#bad[@]} -eq 0 ] || exit 1
 }
 

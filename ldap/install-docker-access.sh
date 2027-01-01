@@ -64,6 +64,8 @@ GROUP=""
 ARG_GROUP=""
 GROUP_SET=0
 ARG_HOSTS=()
+T_RDIR=()
+BATCH_VARS=(T_ROOT T_INFO)
 ASSUME_YES=0
 JOBS=5
 ONE_PASSWORD=0
@@ -124,7 +126,7 @@ parse_opts() {
         case "$1" in
             --group)       ARG_GROUP="${2:?}"; GROUP_SET=1; shift 2 ;;
             --host)        IFS=',' read -ra _h <<< "${2:?}"; ARG_HOSTS+=("${_h[@]}"); shift 2 ;;
-            --hosts-file)  source "$(dirname "$SELF")/hosts-batch.sh"; batch_hosts "${2:?}"; ONE_PASSWORD=1; shift 2 ;;
+            --hosts-file)  source "$(dirname "$SELF")/batch.sh"; batch_hosts_file "${2:?}"; ONE_PASSWORD=1; shift 2 ;;
             --jobs)        JOBS="${2:?}"; [[ "$JOBS" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "--jobs 要給 1 到 50 的整數"; shift 2 ;;
             --remove)      REMOVE=1; shift ;;
             --yes|-y)      ASSUME_YES=1; shift ;;
@@ -429,8 +431,9 @@ batch_settings() {
 }
 
 run_on() {
-    local i="$1" cmd rc=0
+    local i="$1" rdir cmd rc=0
     rdir="$(r_ssh "$i" 'umask 077; mktemp -d /tmp/docker-access.XXXXXX')" || return 1
+    T_RDIR[$i]="$rdir"
     r_scp "$i" "$rdir" "$SELF" || { r_ssh "$i" "rm -rf '$rdir'" || true; return 1; }
     if [ "$REMOVE" -eq 1 ]; then
         cmd="bash $(printf '%q' "$rdir/$(basename "$SELF")") remove --from-deploy --yes"
@@ -443,7 +446,7 @@ run_on() {
         r_ssh_in "$i" "sudo -S -p '' $cmd" < "${WORK}/pw.$i" || rc=$?
     fi
     r_ssh "$i" "rm -rf '$rdir'" || warn "${T_SHOW[$i]}:無法刪除 $rdir"
-    rdir=""
+    unset "T_RDIR[$i]"
     return "$rc"
 }
 
@@ -461,35 +464,40 @@ deploy_tool() {
 
     ask_hosts
 
-    local i ok=() bad=() results=() names=() failed=0 checked=("${!T_HOST[@]}")
+    local i ok=() bad=() results=() names=() failed=0
     echo
-    if [ ${#T_HOST[@]} -gt 1 ]; then source "$(dirname "$SELF")/hosts-batch.sh"; batch_check; checked=(); fi
-    for i in "${checked[@]}"; do
-        log "檢查 ${T_SHOW[$i]}"
-        if precheck "$i"; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
+    if [ ${#T_HOST[@]} -gt 1 ]; then
+        # shellcheck source-path=SCRIPTDIR source=batch.sh
+        source "$(dirname "$SELF")/batch.sh"
+        batch_check || exit $?
+    fi
+    for i in "${!T_HOST[@]}"; do
+        [ ${#T_HOST[@]} -gt 1 ] || log "檢查 ${T_SHOW[$i]}"
+        if { if [ ${#T_HOST[@]} -gt 1 ]; then batch_result "$i"; else precheck "$i"; fi; }; then ok+=("$i"); else bad+=("${T_SHOW[$i]}:$REASON"); fi
     done
     echo
     for i in "${ok[@]}";  do echo "  通過    ${T_SHOW[$i]} ${T_INFO[$i]}"; done
     for i in "${bad[@]}"; do echo "  跳過    $i"; done
-    [ ${#ok[@]} -gt 0 ] || die "沒有可以設定的機器,沒有修改任何東西"
+    if [ ${#ok[@]} -eq 0 ]; then
+        [ ${#T_HOST[@]} -eq 1 ] || batch_report
+        die "沒有可以設定的機器,沒有修改任何東西"
+    fi
 
     for i in "${ok[@]}"; do names+=("${T_SHOW[$i]}"); done
     confirm "${names[*]}"
 
-    if [ ${#T_HOST[@]} -gt 1 ]; then
-        batch_run || failed=1
-        [ "$REMOVE" -eq 1 ] || echo "用 LDAP 帳號登入目標機器後,檢查:docker ps"
-        return "$failed"
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_run --parallel run_on "${ok[@]}"
+    else
+        for i in "${ok[@]}"; do
+            echo; log "========== ${T_SHOW[$i]} =========="
+            if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
+        done
     fi
-
-    for i in "${ok[@]}"; do
-        echo; log "========== ${T_SHOW[$i]} =========="
-        if run_on "$i"; then results+=("完成    ${T_SHOW[$i]}"); else results+=("失敗    ${T_SHOW[$i]}"); fi
-    done
     echo; log "結果"
     for i in "${results[@]}"; do echo "  $i"; done
     for i in "${bad[@]}";     do echo "  跳過    $i"; done
     [ "$REMOVE" -eq 1 ] || echo "用 LDAP 帳號登入目標機器後,檢查:docker ps"
+    if [ ${#T_HOST[@]} -gt 1 ]; then batch_report; [ -z "$BATCH_SIGNAL" ] || exit "$BATCH_SIGNAL"; fi
     [ ${#bad[@]} -eq 0 ] || return 1
     for i in "${results[@]}"; do [[ "$i" == 完成* ]] || return 1; done
 }

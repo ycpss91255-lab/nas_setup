@@ -77,7 +77,7 @@ batch() {
 }
 
 events() { grep "^$1 " "$T/events" | sort | tr '\n' ' '; }
-retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
+retry_line() { grep -A1 '^只重跑這些主機:$' <<< "$output" | tail -1; }
 
 @test "資料夾安裝與移除先做一台，成功後其他台同時做" {
     for s in "${DISRUPTIVE[@]}"; do
@@ -85,7 +85,7 @@ retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
         [ "$status" -eq 0 ]
         [ "$(events 結束)" = '結束 a 結束 b 結束 c 結束 d ' ]
         [ "$(grep -E '^(開始|結束) ' "$T/events" | head -2 | tr '\n' ' ')" = '開始 a 結束 a ' ]
-        [[ $output == *'成功 4 台，失敗 0 台，未執行 0 台'* ]]
+        [[ $output == *'總共 4 台,完成或不用處理 4 台,例外 0 台'* ]]
         [[ $output != *只重跑這些主機* ]]
     done
 }
@@ -100,7 +100,7 @@ retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
     HOSTS='a b c' FAIL=a batch install-docker-access --group "'my group'" --jobs 1
     [ "$status" -eq 1 ]
     [ "$(events 結束)" = '結束 a 結束 b 結束 c ' ]
-    [[ $output == *'成功 2 台，失敗 1 台，未執行 0 台'* ]]
+    [[ $output == *'總共 3 台,完成或不用處理 2 台,例外 1 台'* && $output != *未執行* ]]
     [ "$(retry_line)" = 'bash /repo/ldap/install-docker-access.sh --yes --jobs 1 --group my\ group --host u@a' ]
     HOSTS='a b' FAIL=b batch install-docker-access --remove
     [ "$status" -eq 1 ]
@@ -111,7 +111,7 @@ retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
     HOSTS='a b c' FAIL=a batch install-nas-folders
     [ "$status" -eq 1 ]
     [ "$(events 開始)" = '開始 a ' ]
-    [[ $output == *'失敗 1 台，未執行 2 台'* ]]
+    [[ $output == *'失敗    u@a'*'未執行  u@b'*'未執行  u@c'* ]]
     [[ $(retry_line) == *' --nas 192.0.2.10 --shared box:my\ box --host u@a,u@b,u@c' ]]
 }
 
@@ -122,10 +122,10 @@ retry_line() { grep -A1 '^只重跑這些主機$' <<< "$output" | tail -1; }
         [ "$status" -eq 1 ]
         [ "$(events 登入)" = '登入 a 登入 c ' ]
         [ "$(events 結束)" = '結束 c ' ]
-        [[ $output == *'相同的密碼登入或 sudo 失敗,沒有嘗試'* ]]
-        [[ $output == *'u@b 0 秒 未執行'* && $output != *'/u@b'* ]]
+        [[ $output == *'用同一組密碼,那台沒有通過,這台沒有試'* ]]
+        [[ $output != *'/b.log'* ]]
         [[ $(retry_line) == *'u@a'*'u@b'*'u@d'* && $(retry_line) != *'u@c'* ]]
-        for h in a c; do [ -s "$(find "$T/state" -name "u@$h.log")" ]; done
+        for h in a c; do [ -s "$(find "$T/state" -name "$h.log")" ]; done
         ! grep -rqE '\b(p1|p2)\b' "$T/state" || false
     done
 }
@@ -238,7 +238,7 @@ PY
     for s in "${ALL[@]}"; do
         HOSTS='a b' OFFLINE='a b' batch "$s"
         [ "$status" -eq 1 ]
-        [[ $output == *'失敗 2 台'* && $(retry_line) == *' --host u@a,u@b' ]]
+        [[ $output == *'例外 2 台'* && $(retry_line) == *' --host u@a,u@b' ]]
     done
     HOSTS='a b c' ABSENT=b batch remove-nas-folders
     [[ $output == *'總共 3 台'* ]]

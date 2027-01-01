@@ -54,7 +54,9 @@ batch_check_one() {
     done
     [ "$rc" -eq 1 ] || return 0
     case "$REASON" in
-        "SSH 密碼登入失敗") [ -e "$WORK/pw.$i.asked" ] && return 77 || return 69 ;;
+        "SSH 密碼登入失敗")
+            if [ -e "$WORK/pw.$i.asked" ] || grep -qE 'Permission denied|Too many authentication failures' "$WORK/check.$i"; then return 77; fi
+            return 69 ;;
         *"無法使用 sudo("*) return 77 ;;
     esac
 }
@@ -109,7 +111,7 @@ batch_check() {
                     BATCH_CODE[i]="${data[0]}"; BATCH_REASON[i]="${data[1]}"
                     for j in "${!BATCH_VARS[@]}"; do printf -v "${BATCH_VARS[j]}[$i]" '%s' "${data[j+2]}"; done
                     [ "${data[0]}" != 2 ] || batch_done "$i"
-                    grep '^    host key: ' "$WORK/check.$i" | sed "s/^/  $h/" >&2 || true ;;
+                    sed "s/^/  $h/" "$WORK/check.$i" >&2 || true ;;
                 *) BATCH_REASON[i]="檢查失敗,看 $MH_LOG_DIR/$h.log" ;;
             esac
         done
@@ -134,11 +136,12 @@ batch_run_one() {
 }
 
 batch_run() {
-    local i h rc=0 names=()
+    local i h rc=0 names=() mode=(--disruptive) note="先做一台,成功後其他台同時做"
+    if [ "$1" = --parallel ]; then mode=(); note="同時做"; shift; fi
     BATCH_FUNC="$1"; shift
     for i in "$@"; do names+=("${T_HOST[i]}"); done
-    echo; log "先做一台,成功後其他台同時做,每台的輸出在 $MH_LOG_DIR"
-    mh_run --disruptive --jobs "$JOBS" --progress '^==> ' -- batch_run_one "${names[@]}" || rc=$?
+    echo; log "$note,每台的輸出在 $MH_LOG_DIR"
+    mh_run "${mode[@]}" --jobs "$JOBS" --progress '^==> ' -- batch_run_one "${names[@]}" || rc=$?
     # shellcheck disable=SC2034
     [ "$rc" -le 1 ] || BATCH_SIGNAL="$rc"
     for i in "$@"; do
@@ -160,6 +163,13 @@ batch_report() {
     done
     echo "總共 ${#T_HOST[@]} 台,完成或不用處理 ${#BATCH_DONE[@]} 台,例外 $(( ${#T_HOST[@]} - ${#BATCH_DONE[@]} )) 台"
     [ -n "$list" ] && [ -z "${INSTALL_ALL_SECRETS:-}" ] || return 0
+    if declare -F batch_settings >/dev/null; then
+        [ "$ASSUME_YES" -eq 0 ] || keep+=(--yes)
+        echo "只重跑這些主機:"
+        printf '%q ' bash "$SELF" "${keep[@]}" --jobs "$JOBS"
+        printf '%s--host %s\n' "$(batch_settings)" "$list"
+        return 0
+    fi
     set -- "${ORIG_ARGS[@]}"
     while [ $# -gt 0 ]; do
         case "$1" in

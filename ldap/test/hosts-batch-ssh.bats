@@ -7,7 +7,7 @@ setup() {
     chmod 711 "$T"
     mkdir -p "$T/ldap" /run/sshd /root/.ssh
     ln -s /repo/multi-host "$T/multi-host"
-    ln -s /repo/ldap/hosts-batch.sh "$T/ldap/"
+    ln -s /repo/ldap/batch.sh "$T/ldap/"
     mkdir -m 1777 "$T/marks"
     cat > "$T/ldap/remove-nas-folders.sh" <<SH
 echo "==> 帳號 \$(id -un) 第 \$SUDO_USER"
@@ -82,8 +82,8 @@ no_leftover() {
     echo "$output"; cat "$T"/state/nas_setup/*/*.log
     [ "$status" -eq 0 ]
     [ "$(ls "$T/marks" | grep -c '^end')" = 3 ]
-    [[ $output == *'成功 3 台，失敗 0 台'* ]]
-    grep -q '帳號 root 第 hbt2' "$T"/state/nas_setup/*/*:23202.log
+    [[ $output == *'總共 3 台,完成或不用處理 3 台,例外 0 台'* ]]
+    grep -q '帳號 root 第 hbt2' "$T"/state/nas_setup/*/node2.log
     ! grep -rqFf "$T/password" "$T/state" || false
     no_leftover
 }
@@ -111,7 +111,7 @@ no_leftover() {
     cat "$T"/sshd.log.*
     grep -q 'Failed password' "$T/sshd.log.1"
     [ "$(cat "$T"/sshd.log.* | grep -cE 'Failed password|PAM: Authentication failure')" = 1 ]
-    [[ $output == *沒有嘗試* ]]
+    [[ $output == *這台沒有試* ]]
     no_leftover
 }
 
@@ -140,6 +140,6 @@ no_leftover() {
     [ "$status" -ne 0 ]
     cat "$T"/sshd.log.*
     [ "$(cat "$T"/sshd.log.* | grep -c 'Failed password')" = 1 ]
-    [[ $output == *沒有嘗試* ]]
+    [[ $output == *這台沒有試* ]]
     no_leftover
 }
