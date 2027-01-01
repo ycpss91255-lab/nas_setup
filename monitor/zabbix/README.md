@@ -67,10 +67,14 @@
 - 沒有標籤指定且不符合任何正規式的機器放進 `Nodes/unassigned`,只有 Super admin 看得到。
 - 不在任何對應群組的 LDAP 帳號：第一次登入被拒;已經建立過的帳號會被移到 `Disabled` 群組，不能登入。
 - `Read-only user` 角色:
-  - 只能看「監測」底下的儀表板、問題、主機、最新資料。
+  - 只能看「監測」底下的儀表板、主機、最新資料。
+  - 一般使用者沒有「監測 → 問題」(Monitoring → Problems)頁面。
+  - 一般使用者不能建立或編輯儀表板(角色的 `edit_dashboards` 關閉),只能看 `zabbix-setup` 建立的共用儀表板，沒辦法自己加 widget。共用儀表板不含任何會顯示問題的 widget,管理員要看問題到「監測 → 問題」。
+  - 角色停用 Problems、Top triggers 兩種區塊(widget 模組)，所以單台的「Linux Dashboard」裡這兩個區塊一般使用者看不到內容；Disk performance 等其他區塊照舊。管理員的角色不受影響。
+  - 仍看得到問題數的地方:「監測 → 主機」的「問題」欄，和單台「Linux Dashboard」的 Disk performance 區塊(都只有自己看得到的機器)。
   - API 關閉(所有 API 呼叫都回 `No permissions to call`)。
   - 不能建立 / 管理 API token、不能執行 script、不能「立即執行」、不能改地圖、不能確認 / 關閉 / 抑制問題或改嚴重性。
-  - 可以建立、編輯自己的儀表板(例如複製「Nodes overview」後自訂排序或欄位)。共用的「Nodes overview」是公開唯讀(擁有者是 Admin、不分享編輯權給任何人),一般使用者不能改。自己的儀表板裡看到的資料一樣只限自己 host group 的機器。
+  - 共用的「Nodes overview」是公開唯讀(擁有者是 Admin、不分享編輯權給任何人),一般使用者不能改。
 
 ## 部署
 
@@ -185,18 +189,18 @@ Zabbix 的 LDAP 使用者在這些時候依 LDAP 群組更新角色與 user grou
 ## 畫面
 
 - **Nodes overview**(首頁的 Global view):
-  - 上方「Nodes」:Top hosts widget,一台一列,依主機名稱 A→Z 排序：主機、CPU %、Memory %、Swap %、Root FS %、GPU %、Load 1m、Uptime。百分比用長條,70 / 90 變黃 / 紅。沒有 GPU 的主機 GPU % 是空的;沒有 swap 的主機 Swap % 是 0。
-  - 下方「Problems」:目前的問題(包含 node-exporter 抓不到)。
-  - 兩個 widget 的 host group 選的是 `access` 裡每一個 `Nodes/<名稱>`,**不能選 `Nodes/unassigned` 或 All 之類一般使用者沒有權限的群組**,否則一般使用者看到的是空表(試做時實測)。
+  - 「Nodes」:Top hosts widget,一台一列,依主機名稱 A→Z 排序：主機、CPU %、Memory %、Swap %、Root FS %、GPU %、Load 1m、Uptime。百分比用長條,70 / 90 變黃 / 紅。沒有 GPU 的主機 GPU % 是空的;沒有 swap 的主機 Swap % 是 0。
+  - Top hosts widget 的 host group 選的是 `access` 裡每一個 `Nodes/<名稱>`,**不能選 `Nodes/unassigned` 或 All 之類一般使用者沒有權限的群組**,否則一般使用者看到的是空表(試做時實測)。
   - 所以 `Nodes/unassigned` 的機器不會出現在這裡(Super admin 也一樣)。機器不在表上時，代表 `access` 的正規式沒涵蓋它的主機名稱:`zabbix-setup` 跑完會印出 `warning: N host(s) in Nodes/unassigned ...` 並列出主機名稱，補上正規式後重跑。
+  - 內建儀表板(`Nodes overview`、`Nodes: <名稱>`)不含 Problems widget,管理員要看問題用「監測 → 問題」。
   - 一般使用者只會看到自己 host group 的機器。
 - **Nodes: <名稱>**(`access` 那行加了 `dashboard` 才有):
-  - 只放該行的 host group `Nodes/<名稱>`:上方 Top hosts 一台一列：主機、CPU %、Memory %、Root FS %、GPU %、GPU temp、GPU power、GPU memory、Load 1m、Uptime;下方是這些機器的 Problems。
+  - 只放該行的 host group `Nodes/<名稱>`:Top hosts 一台一列：主機、CPU %、Memory %、Root FS %、GPU %、GPU temp、GPU power、GPU memory、Load 1m、Uptime。
   - 私人儀表板(擁有者 Admin),只分享唯讀給 user group `LDAP <名稱>`。其他一般使用者看不到;Super admin 看得到全部儀表板。
   - 由 `zabbix-setup` 依名稱維護，網頁上改了下次重跑會蓋回去。
 - **單台**:點主機名稱 → 「儀表板」→「Linux Dashboard」(範本內建:CPU、記憶體、磁碟、網路圖)。
 - 「監測 → 主機」也是一台一列。
-- HTTP agent 的主機沒有 interface,「可用性」欄是空的;抓不到 node-exporter 時看 Problems。
+- HTTP agent 的主機沒有 interface,「可用性」欄是空的;抓不到 node-exporter 時,管理員看「監測 → 問題」。
 
 ## Node extras 範本
 
@@ -370,9 +374,8 @@ PROJECT=<不重複的名稱> WORK=<空資料夾> bash monitor/test/zabbix-alert.
 
 ## 限制
 
-- **只在 Zabbix 的網頁和 API 隔離**。各節點的 node-exporter `:9100` 沒有登入保護，在區網直接抓還是看得到(見 monitor/README.md 的[安全](../README.md#安全9100-沒有登入保護))。
-- 一般使用者用 `user.get` 看得到「跟自己在同一個 user group」的其他帳號名稱(網頁沒有這個畫面;API 對 `Read-only user` 關閉)。
-- 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效;已經開著的網頁在那之前還看得到。
+- Zabbix 的網頁和 API 依 host group 隔離。各節點的 node-exporter 只給內網使用，見 monitor/README.md 的[安全](../README.md#安全9100-只給內網使用)。
+- 退出 LDAP 群組後，最慢要等下一次 `zabbix-provision`(1 小時)或他自己重新登入才生效。
 - LDAP 連不上時，只有內建 Admin 能登入。
 - LDAP 憑證:`ldap.conf` 用 `ldap-ca.pem` 驗證(`TLS_REQCERT demand`)。NAS 憑證到期、換了不是這張 CA 簽的憑證，或 `LDAP_HOST` 不在憑證名稱裡，LDAP 帳號都登不進去，只剩內建 Admin。
   - 沿用同一張 CA 只換發 NAS 伺服器憑證時,Zabbix 不用改。換新 CA 時要更新 `Container/monitor/zabbix/ldap-ca.pem` 並強制重建 `zabbix-web`。已啟用憑證告警時也要重建 `zabbix-agent` 並用新容器重跑 `zabbix-alert` 的 `cert` 更新 CA 到期時間，見[換發與到期](../../ldap/README.md#換發與到期)。

@@ -61,7 +61,7 @@
    - 放在 HDD 鏡像的儲存池，精簡配置，設配額上限(例如 20 GB)。
    - 權限只給管理員。
    - 屬性：不開資源回收筒、隱藏網路磁碟。
-   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(它在畫面上方清單看不到，但權限是完整讀寫)。
+   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(畫面上方清單看不到它)。
 2. **Syslog 伺服器**:控制台 → 應用服務 → Syslog 伺服器。
    - 啟用。
    - TCP 和 UDP 都開，埠都是 514。節點用 TCP;UDP 給只能送 UDP 的設備。2026-12-29 起開 UDP;Wi-Fi 路由器改送轉送容器的 UDP 5514(改紀錄等級，見 [network/](../network/README.md#syslog))。
@@ -145,9 +145,9 @@ NAS 的 Syslog 伺服器只對嚴重性 Err 以上(≤3)寄信，NAS 端沒有�
 | Wi-Fi 登入失敗 | [`radius/`](../radius/) | 同帳號或同裝置在 `WIFI_FAIL_WINDOW`(預設 10 分鐘)內失敗超過 `WIFI_FAIL_LIMIT`(預設 5)次。例如 `Wi-Fi login failures: account user01 failed 6 times in 10 min (AP 192.0.2.1, device 02-00-00-00-00-01).` | 每段時間最多 `WIFI_ALERT_MAX`(預設 3)筆，超過送一筆暫停通知，時間到送摘要 |
 | 服務監控 | [`monitor/zabbix/`](../monitor/zabbix/) | DNS 沒回答或回答錯誤、監控代理離線等，嚴重性 ≥ `ALERT_MIN_SEVERITY`(預設 average)，恢復也寄。例如 `Lab DNS down: no answer since 08:00.`、`Lab DNS up: answering again since 08:30 (problem since 2024-01-01 08:00).`。啟用憑證監控後的範例為 `Certificate expiring: node-01:443 expires in less than 30 days (seen 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
 | 機器下線/恢復 | [機器下線告警](../monitor/zabbix/README.md#機器下線告警可替換監控工具) → NAS Syslog (`daemon.err`) | 每 1 分鐘檢查一次 node-exporter TCP 埠，連續 3 次無回應就寄信，恢復也寄。例如 `Host down: node-01 has not responded since about 08:00 (3 checks, 3 min).`、`Host up: node-01 responding again since 09:30 (problem since 2024-01-01 08:00).` | 發生 1 則、未恢復前不重送、恢復 1 則帶發生時間 |
-| 跳板公司路由同步 | [`gateway/`](../gateway/) | 目前不寄信：同步連續失敗達 `FAIL_ALERT`(預設 5)次時記 `daemon.warning` | 每段連續失敗只記一筆警告，恢復時歸零 |
+| 跳板公司路由同步 | [`gateway/`](../gateway/) | 同步連續失敗達 `FAIL_ALERT`（預設 5 次）及告警後首次恢復時各記一筆 `daemon.err` | 每段連續失敗只寄一封發生信與一封恢復信，未達門檻就恢復則不寄信 |
 | 跳板分流還原 | [`jump/split-routing.sh`](../jump/split-routing.sh) | 還原時改回原設定失敗，或還原後出口規則沒有載入。例如 `Jump restore failed: <uplink> could not be reverted to its original settings.`、`Jump restore done, but the egress firewall rules are not loaded.` | 每次發生一筆 |
-| LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、狀態或設定檔讀寫失敗、服務異常停止 | 寄信失敗與其他故障分開記錄，同一故障種類只通知一次;寄信失敗只在寄送成功後清除，其他種類只在完成同步後清除;狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
+| LDAP 新帳號歡迎信 | [`welcome-mail/`](../welcome-mail/) | LDAP 連線連續失敗三次、寄信失敗、NAS 拒絕分享帳號登入（含要求兩步驟驗證）及恢復、狀態或設定檔讀寫失敗、服務異常停止 | 登入遭拒時先寫入 `fault-login`，恢復時先刪除，各通知一次。試登入遇到其他錯誤時，寄信前算寄信失敗，同步完成時只印出原因。寄信失敗與其他故障分開記錄，同一故障種類只通知一次。寄信成功後清除寄信故障，其餘故障在同步完成後清除。狀態目錄無法寫入時每次重啟前等待 3600 秒，最多約每小時一筆 |
 
 ## 寄信白名單
 

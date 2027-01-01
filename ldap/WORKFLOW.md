@@ -37,13 +37,13 @@
 2. **群組**:LDAP 伺服器 → 群組，建立:
    - `<管理群組>`:可登入節點，可 sudo
    - `<使用者群組>`:可登入節點，不能 sudo
-3. **查詢帳號**:在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 建立 `ldap-reader`(會問 LDAP 管理員密碼和它的新密碼):
+3. **查詢帳號**([在哪裡指定](README.md#查詢帳號)):在自己的電腦上用 [`ldap-user.sh`](README.md#ldap-user) 建立 `<查詢帳號>`(會問 LDAP 管理員密碼和它的新密碼):
 
 ```sh
-bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-reader
+bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --bind-user <查詢帳號> add --user <查詢帳號>
 ```
 
-   - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄(它的密碼會存在每台節點上)。
+   - 腳本只把它放進所有帳號的主要群組，不加其他群組、不建家目錄。節點 sssd 的查詢帳號密碼會存在每台節點上。
 4. **讓 LDAP 帳號能用 NAS 網頁**:控制台 → 權限 → 網域安全認證 → LDAP 驗證 → 本機 NAS 上的 LDAP 伺服器。
    - LDAP 驗證選項選「僅限本機使用者」(SMB 只給本機帳號)。
 5. **使用者家目錄**:控制台 → 權限 → 使用者 → 進階設定 → 使用者家目錄，啟用。
@@ -53,7 +53,7 @@ bash ldap/ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> add --user ldap-rea
    - NAS 管理員自己的家目錄：拿掉群組 `everyone` 那一條。
 8. **`lab-share`、`public-share`**:建立這兩個共用資料夾，放在 HDD 鏡像的儲存池，開快照;`lab-share` 只給伺服器層、隱藏,`public-share` 給所有 LDAP 使用者(見 [README 三層資料夾](README.md#三層資料夾))。
    - 通訊協定權限:administrators 讀寫、所有帳號的主要群組讀寫、guest 禁止。
-   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone。它在畫面上方清單看不到，但權限是完整讀寫。
+   - 獨立權限 → Windows 特殊權限：刪掉預設的 Everyone(畫面上方清單看不到它)。
 9. **隱藏快照資料夾**:儲存與快照總管 → 快照 → 全域設定，關閉「各共用資料夾中的快照資料夾」。
 10. **備份**(排程見[附錄](#備份)):
     - LDAP 伺服器 → 備份/還原
@@ -195,7 +195,7 @@ bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> --home-ssh <NAS 的 ssh 
    - 帳號已經存在時不重建，只補群組;可以重跑。
 2. **告訴使用者**:
    - 用 LDAP 帳號和密碼 SSH 登入任何節點。
-   - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 時，離線快取仍認舊密碼。節點上的 `passwd` 不能改。
+   - 改密碼：登入 NAS 網頁 → 右上角帳號 → 登入與安全性 → 密碼。改完連得到 NAS 的節點馬上生效;連不到 NAS 的節點，連回後才會更新。節點上的 `passwd` 不能改。
    - 第一次登入 NAS 網頁會先出現 QNAP 使用條款，同意後才能進入。
    - SSH 公鑰每人自己放到各節點的 `~/.ssh/authorized_keys`。
 
@@ -221,10 +221,8 @@ bash ldap-user.sh --nas <NAS_IP> --domain <LDAP_DOMAIN> del --user <帳號>
 ```
 
    - 先把帳號和它所在的群組匯出成 ldif(預設 `~/.local/share/nas_setup/ldap-backup/`,權限 600,含密碼雜湊),再移出所有群組、刪除帳號。帳號不存在就跳過。
-   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。還會留下:
-     - **連不到 NAS 的節點**(NAS 或網路斷線):他之前登入過的話，仍可用離線快取裡的舊密碼登入，到他上次在那台、連得到 NAS 時用密碼登入後 30 天為止;SSH 公鑰也是 30 天，但從他上次在那台連得到 NAS 時用密碼或公鑰登入起算。見 [離線登入期限](README.md#離線登入期限)。
-     - **已經登入的連線、正在跑的程式**:不會因為刪帳號而中斷。
-     - 所以第 4 步要對**每一台**節點做;當時關機或連不上的先記下來，恢復後補做。
+   - 連得到 NAS 的節點與 Wi-Fi,從這一刻起不讓他重新登入。
+   - 第 4 步一定要對**每一台**節點做，才算撤銷完成;當時關機或連不上的先記下來，恢復後馬上補做。
 2. **各節點**:先找出他用 docker 建的容器(腳本不會清,`restart: always` 與沒被手動停掉的 `unless-stopped` 會一直跑)。照 [README.md「清除已刪除的 LDAP 使用者」](README.md#清除已刪除的-ldap-使用者)找出來，自己決定要不要刪，再做下一步。
 3. **NAS 網頁 File Station**(用 NAS 管理員):刪掉 `homes/<帳號>` 和 `homes/@Recycle/<帳號>`。
    - 刪帳號不會自動刪這兩個。要保留資料就先搬走。
@@ -256,7 +254,7 @@ bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
 
 不再使用這台的話，再到其他地方拿掉它:
 
-- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 拿掉這台的 IP。IP 之後給別的機器用時，不拿掉就等於放行那台。
+- **NAS 的 NFS 主機存取**:`homes`、`lab-share`、`public-share` 一定要拿掉這台的 IP。
 - **監控**:從 `nodes.yml` 刪掉這台，再到 Zabbix 網頁刪除主機(見 [monitor/README.md「加減機器」](../monitor/README.md#加減機器))。
 - **DHCP 保留**:刪掉這台的保留 IP(見 [dhcp/README.md](../dhcp/README.md))。
 - **DNS 紀錄**:有替這台建名稱的話一併刪掉。
@@ -279,7 +277,7 @@ bash remove-sssd-ldap.sh --host <LOCAL_ADMIN>@<HOST_IP>
 
 `onboard.sh` 的 `uid` 步驟已經做過，之後新增的本機帳號也會自動從 5000 起。新增帳號時自己指定了 1000–4999 的編號，才需要單獨跑。
 
-原因:NFS 只看編號。NAS 本機帳號從 uid 1000 起、群組 100 是 everyone,和 Ubuntu 本機帳號重疊，不改就會被 NAS 當成別人。
+原因:NFS 只看編號。NAS 本機帳號從 uid 1000 起、群組 100 是 everyone,和 Ubuntu 本機帳號重疊，所以兩邊不能用同一個編號。
 
 在你的電腦執行:
 
@@ -301,7 +299,7 @@ bash fix-local-uid.sh --host <LDAP_USER>@<HOST_IP>
 | 東西 | 在哪裡 | 說明 |
 |---|---|---|
 | 帳號、群組 | NAS「LDAP 伺服器」 | 所有節點共用同一套帳號 |
-| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，但擋不住節點的 root 和能用 docker 的人(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
+| `~/nas-home` | NAS `homes/<帳號>` | 每人一個，權限只給本人，不要放敏感資料(見 [README.md](README.md#install-nas-folders));等於 NAS 網頁上的 `home` |
 | `~/nas-lab-share` | NAS `lab-share` | 伺服器使用者共用 |
 | `~/nas-public-share` | NAS `public-share` | 所有 LDAP 帳號共用 |
 | 節點上的設定 | sssd、`/etc/fstab`、PAM | 由腳本安裝，NFS 4.1 自動掛載到 `/mnt/nas/` |

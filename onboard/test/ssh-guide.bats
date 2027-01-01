@@ -59,6 +59,8 @@ guide() { bash "$script" "$@"; }
     run guide --help
     [ "$status" -eq 0 ]
     [[ "$output" == *README.md* && "$output" == *README.pdf* ]]
+    grep -E 'build .*user-ssh-key\.sh' <<< "$output"
+    grep -E 'publish .*user-ssh-key\.sh' <<< "$output"
     [[ "$output" == *--gid-host* && "$output" != *"[--gid-host"* && "$output" != *--ssh-opt* ]]
 }
 
@@ -155,6 +157,33 @@ build() {
     [ "$(cat "$T/out/old/file")" = keep ]
 }
 
+@test "build 從腳本旁複製 user-ssh-key.sh，和 README.md 一樣從工作目錄移入每個代號" {
+    template
+    cp "$script" "$T/ssh-guide.sh"
+    script="$T/ssh-guide.sh"
+    cp "$BATS_TEST_DIRNAME/../user-ssh-key.sh" "$T/user-ssh-key.sh"
+    printf '\n' >> "$T/user-ssh-key.sh"
+    cat > "$T/bin/mv" <<'SH'
+#!/bin/bash
+set -euo pipefail
+echo "$*" >> "$T/moves"
+exec /bin/mv "$@"
+SH
+    chmod +x "$T/bin/mv"
+    mkdir -p "$T/out/b"
+    ln -s "$T/map" "$T/out/b/user-ssh-key.sh"
+    run build
+    [ "$status" -eq 0 ]
+    for code in team-1 b; do
+        [ ! -L "$T/out/$code/user-ssh-key.sh" ]
+        cmp "$T/user-ssh-key.sh" "$T/out/$code/user-ssh-key.sh"
+        grep -F -- " $T/out/$code/README.md" "$T/moves" | sed 's/README\.md/user-ssh-key.sh/g' > "$T/expected"
+        grep -q -- '^-fT ' "$T/expected"
+        grep -F -- " $T/out/$code/user-ssh-key.sh" "$T/moves" > "$T/actual"
+        cmp "$T/expected" "$T/actual"
+    done
+}
+
 @test "build 將含等號的相對路徑當成檔案讀取" {
     template
     cd "$T"
@@ -243,6 +272,7 @@ SH
     [ ! -e "$T/out/old/README.pdf" ]
     [ ! -e "$T/out/b/other.pdf" ]
     for name in team-1/README b/README; do
+        cmp "$BATS_TEST_DIRNAME/../user-ssh-key.sh" "$T/out/${name%/*}/user-ssh-key.sh"
         cmp "$T/out/$name.md" "$T/out/$name.pdf"
     done
 }
@@ -282,6 +312,7 @@ nas() {
     echo keep > "$T/dest/old/README.md"
     for code in team-1 b old; do
         mkdir -p "$T/out/$code"
+        echo "$code script" > "$T/out/$code/user-ssh-key.sh"
         for ext in md pdf; do
             echo "$code $ext" > "$T/out/$code/README.$ext"
         done
@@ -314,6 +345,7 @@ publish() {
         [ "$(grep -o "$cmd" <<< "$output" | wc -l)" -ge 2 ]
     done
     [[ "$output" == *"chmod 700"* && "$output" == *"chmod 600"* ]]
+    [[ "$output" == *user-ssh-key.sh* ]]
     echo "team-1=grp-a" > "$T/map"
     run publish --dry-run --gid-host host-gid
     [ "$status" -eq 0 ]
@@ -322,17 +354,18 @@ publish() {
 }
 
 check_access() {
-    local code="$1" gid="$2" dir="$T/dest/$1" ext
+    local code="$1" gid="$2" dir="$T/dest/$1" file
     [ "$(stat -c %a "$dir")" = 700 ]
     grep -E "(^|[ /])$code(/| |$)" "$T/acl" > "$T/$code.acl"
     grep -Eq -- ' -[^ ]*b( |$)' "$T/$code.acl"
     local acl="u::rwx,g::---,o::---,g:grp-admin:r-x,g:$gid:r-x"
     grep -Fxq -- "$T/dest -m $acl ./$code" "$T/$code.acl"
     grep -Fq -- " -d -m $acl ./$code" "$T/$code.acl"
-    for ext in md pdf; do
-        cmp "$T/out/$code/README.$ext" "$dir/README.$ext"
-        [ "$(stat -c %a "$dir/README.$ext")" = 600 ]
-        grep -F "README.$ext" "$T/$code.acl" | grep -Fq -- " -m u::rw-,g::---,o::---,g:grp-admin:r--,g:$gid:r--"
+    for file in README.md README.pdf user-ssh-key.sh; do
+        cmp "$T/out/$code/$file" "$dir/$file"
+        [ "$(stat -c %a "$dir/$file")" = 600 ]
+        grep -F "./$code/$file" "$T/$code.acl" | grep -Fq -- " -b "
+        grep -F "./$code/$file" "$T/$code.acl" | grep -Fq -- " -m u::rw-,g::---,o::---,g:grp-admin:r--,g:$gid:r-- "
     done
 }
 
@@ -349,6 +382,7 @@ check_access() {
     done
     [ "$(cat "$T/dest/old/README.md")" = keep ]
     [ ! -e "$T/dest/old/README.pdf" ]
+    [ ! -e "$T/dest/old/user-ssh-key.sh" ]
 }
 
 @test "publish 在 NAS 解 tar 時不沿用封存檔的擁有者" {
@@ -358,34 +392,41 @@ check_access() {
     grep -Eq '^tar .*--no-same-owner( |$)' "$T/nas-command"
 }
 
-@test "publish 關閉目錄後才放入新檔，兩份檔案 ACL 都設好才開放目錄與預設 ACL" {
+@test "publish 關閉目錄後才放入新檔，三份檔案 ACL 都設好才開放目錄與預設 ACL" {
     nas
     echo 'b=grp-b' > "$T/map"
     cat > "$T/remote/mv" <<'SH'
 #!/bin/bash
+set -euo pipefail
 echo "mv $*" >> "$T/acl"
 exec /bin/mv "$@"
 SH
-    chmod +x "$T/remote/mv"
+    cat > "$T/remote/chmod" <<'SH'
+#!/bin/bash
+set -euo pipefail
+echo "chmod $*" >> "$T/acl"
+exec /bin/chmod "$@"
+SH
+    chmod +x "$T/remote/mv" "$T/remote/chmod"
     run publish --gid-host host-gid --admin-group grp-admin
     [ "$status" -eq 0 ]
     check_access b 5202
-    awk '
-        / -b \.\/b$/ { cleared = NR }
-        / -k \.\/b$/ { defaults = NR }
-        / -m u::rwx,g::---,o::--- \.\/b$/ { closed = NR }
-        /^mv / {
-            if (!cleared || !defaults || closed <= cleared || closed <= defaults) exit 1
-            if (/README\.md/) md = NR
-            if (/README\.pdf/) pdf = NR
-        }
-        / -m u::rw-,/ {
-            if (/README\.md/ && md) md_acl = NR
-            if (/README\.pdf/ && pdf) pdf_acl = NR
-        }
-        / -m u::rwx,.*g:grp-admin:/ { if (!md_acl || !pdf_acl) exit 1 }
-        END { if (!md_acl || !pdf_acl) exit 1 }
-    ' "$T/acl"
+    for file in README.md README.pdf user-ssh-key.sh; do
+        awk -v file="$file" '
+            / -b \.\/b$/ { cleared = NR }
+            / -k \.\/b$/ { defaults = NR }
+            / -m u::rwx,g::---,o::--- \.\/b$/ { closed = NR }
+            /^mv / {
+                if (!cleared || !defaults || closed <= cleared || closed <= defaults) exit 1
+                if (index($0, file)) moved = NR
+            }
+            index($0, file) && / -b / && moved { reset = NR }
+            index($0, file) && /^chmod 600 / && reset { mode = NR }
+            index($0, file) && / -m u::rw-,/ && mode { ready = NR }
+            / -m u::rwx,.*g:grp-admin:/ { if (!ready) exit 1 }
+            END { if (!ready) exit 1 }
+        ' "$T/acl"
+    done
 }
 
 @test "publish 設定檔案 ACL 失敗時目錄維持關閉" {
@@ -447,6 +488,22 @@ SH
     run publish --gid-host host-gid
     [ "$status" -ne 0 ]
     [[ "$output" == *"先用 --pdf-cmd 產生 PDF"* ]]
+    [ ! -e "$T/connections" ]
+}
+
+@test "publish 缺 user-ssh-key.sh 時不連 NAS" {
+    nas
+    rm "$T/out/b/user-ssh-key.sh"
+    run publish --gid-host host-gid
+    [ "$status" -ne 0 ]
+    [ ! -e "$T/connections" ]
+}
+
+@test "publish 的 user-ssh-key.sh 是指向一般檔案的符號連結時不連 NAS" {
+    nas
+    ln -sf ../team-1/user-ssh-key.sh "$T/out/b/user-ssh-key.sh"
+    run publish --gid-host host-gid
+    [ "$status" -ne 0 ]
     [ ! -e "$T/connections" ]
 }
 

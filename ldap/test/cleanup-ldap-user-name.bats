@@ -47,3 +47,19 @@ clean()  { bash /repo/ldap/cleanup-ldap-user.sh clean a.b 1000005; }
     [ "$status" -ne 0 ]
     [[ "$output" == *"目前屬於其他使用者 axb"* ]]
 }
+
+@test "survey 數字名稱沒有家目錄時不採用 getent 查到的其他帳號 uid" {
+    [ ! -e /home/1000005 ]
+    export T
+    cat > "$T/bin/getent" <<'SH'
+#!/bin/sh
+[ "$*" = "passwd 1000005" ] || exit 2
+echo "$*" >> "$T/lookups"
+echo "bob:x:1000005:1000005::/home/bob:/bin/bash"
+SH
+    chmod +x "$T/bin/getent"
+    run bash /repo/ldap/cleanup-ldap-user.sh survey 1000005
+    [ "$status" -ne 0 ]
+    [ "$(cat "$T/lookups")" = "passwd 1000005" ]
+    [[ "$output" != *"uid=1000005"* ]]
+}
