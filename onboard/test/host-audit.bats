@@ -145,7 +145,7 @@ EOF
 
 @test "hostaudit:轉送前驗證並載入稽核過濾設定,缺檔時檢查失敗" {
     s here
-    grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .* key=\"?[(]null[)]\"? ?\$")) then stop' "$filter"
+    grep -Fxq 'if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "^ ?type=SYSCALL .* key=\"?[(]null[)]\"? ?\$")) then stop' "$filter"
     if [ -n "$real_rsyslogd" ]; then
         printf 'global(workDirectory="%s")\ninclude(file="%s")\n*.* %s/messages\n' "$T" "$filter" "$T" > "$T/rsyslog.conf"
         "$real_rsyslogd" -N1 -f "$T/rsyslog.conf"

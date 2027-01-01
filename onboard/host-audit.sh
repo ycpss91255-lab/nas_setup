@@ -28,7 +28,7 @@ PLUGIN=/etc/audit/plugins.d/syslog.conf
 DROPIN=/etc/systemd/system/auditd.service.d/nas-killmode.conf
 FILTER=/etc/rsyslog.d/40-nas-audit-filter.conf
 STOP_LINE="$(cat <<'CONF'
-if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "type=SYSCALL .* key=\"?[(]null[)]\"? ?\$")) then stop
+if ($programname == "audispd" or $programname == "audisp-syslog") and not (re_match($msg, "type=(SYSCALL|PATH|CWD|PROCTITLE|CONFIG_CHANGE|DAEMON_[A-Z_]+) ") and not re_match($msg, "^ ?type=SYSCALL .* key=\"?[(]null[)]\"? ?\$")) then stop
 CONF
 )"
 
@@ -181,7 +181,8 @@ CONF
            queue.type="LinkedList" queue.filename="nas-crit-change"
            queue.saveOnShutdown="on" action.resumeRetryCount="-1")
 }
-if ($programname == "audispd" or $programname == "audisp-syslog") and re_match($msg, "^ ?type=(SYSCALL|CWD|PATH|PROCTITLE) ") then {
+if ($programname == "audispd" or $programname == "audisp-syslog") and $syslogfacility-text == "authpriv"
+    and re_match($msg, "^ ?type=(SYSCALL|CWD|PATH|PROCTITLE) ") then {
     set $.nas_event = re_extract($msg, "msg=audit[(]([^)]+)[)]", 0, 1, "");
     if (re_match($msg, "^ ?type=SYSCALL ")) then {
         set $/nas_audit_skip = "";
@@ -193,11 +194,14 @@ if ($programname == "audispd" or $programname == "audisp-syslog") and re_match($
                     and not re_match($msg, " (uid|euid|suid|fsuid)=(root|0|unset) ")))) then {
             set $/nas_audit_skip = $.nas_event;
             stop
+        } else if (re_match($msg, " key=\"?[(]null[)]\"? ?\$")) then {
+            set $/nas_audit_keep_null = $.nas_event;
         } else {
             set $/nas_audit_keep = $.nas_event;
         }
     }
-    if ($.nas_event != "" and $/nas_audit_skip == $.nas_event and $/nas_audit_keep != $.nas_event) then {
+    if ($.nas_event != "" and $/nas_audit_skip == $.nas_event and $/nas_audit_keep != $.nas_event
+        and $/nas_audit_keep_null != $.nas_event) then {
         if (re_match($msg, "^ ?type=PROCTITLE ")) then {
             set $/nas_audit_skip = "";
         }
