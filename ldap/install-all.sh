@@ -35,7 +35,7 @@
 #
 # 安裝參數(沒給的先用腳本最上面「預設值」區塊的值,那裡也空白才會問)
 #   --nas IP               NAS 位址(IP 或 ssh 設定名稱)
-#   --scan-user NAME       查詢用的 LDAP 帳號,預設 ldap-reader(不用再問)
+#   --scan-user NAME       查詢用的 LDAP 帳號,沒有預設值;第 1 步要用,沒給就問
 #   --domain DOMAIN        LDAP 網域
 #   --host [USER@]IP       目標機器與本機管理員,可重複或用逗號 a,b,c
 #   --ldap-admin NAME      第 2 步以後每一步用來登入的 LDAP 帳號,不一定要是 NAS 管理員,
@@ -43,7 +43,8 @@
 #   --allow-groups LIST    可登入的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --sudo-groups LIST     可 sudo 的群組(交給 install-sssd-ldap.sh),預設用選單勾選
 #   --tls-reqcert MODE     NAS 的 LDAP 憑證檢查(交給 install-sssd-ldap.sh):never|allow|try|demand,
-#                          沒給就用那支的預設(allow,有加密但不驗證憑證)
+#                          沒給就用那支的預設;目標機器已用 install-ldap-ca.sh
+#                          裝好 CA 時不用給,會自動沿用
 #   --merge-to-ldap LIST   同名本機帳號併入 LDAP,逗號分隔(交給第 1、2 步);
 #                          不能包含 --ldap-admin(第 2 步要用它登入)
 #   --personal F:P         預設 homes:nas-home(交給 install-nas-folders.sh),可重複
@@ -54,7 +55,7 @@
 #   --no-docker-access     不做第 6 步(LDAP 帳號直接用 docker)
 #   --from N               從第 N 步開始(1-6),例如第 1 步做過了就 --from 2
 #   -y, --yes              所有確認都自動回答 y(這支開頭的確認也一樣)
-#   --password-stdin       密碼從標準輸入逐行讀，不用終端機(要搭配 -y),順序同互動:
+#   --password-stdin       密碼從標準輸入逐行讀，不用終端機(要搭配 -y，第 1 步須指定 --scan-user),順序同互動:
 #                          查詢帳號、每台機器(第二台起空行 = 沿用前一個輸入)、LDAP 帳號;
 #                          --from 2 以後只讀 LDAP 帳號
 #   -h, --help             顯示這份說明
@@ -68,7 +69,7 @@ set -euo pipefail
 # ===== 預設值(可以直接改)=================================================
 # 命令列有給的參數優先;沒給就用這裡的值;這裡也空白才會互動詢問。
 CFG_NAS=""                    # --nas,例如 192.168.1.10
-CFG_SCAN_USER="ldap-reader"    # --scan-user,查詢帳號
+CFG_SCAN_USER=""              # --scan-user,查詢帳號
 CFG_DOMAIN=""                 # --domain,例如 example.com
 CFG_HOSTS=""                  # --host,本機管理員@IP,例如 admin@192.168.1.21,admin@192.168.1.22
 CFG_LDAP_ADMIN=""             # --ldap-admin,第 2 步以後登入用、有 sudo 的 LDAP 帳號
@@ -230,7 +231,7 @@ while [ $# -gt 0 ]; do
         --nas)          NAS="${2:?}"; shift 2 ;;
         --scan-user)    SCAN_USER="${2:?}"; shift 2 ;;
         --domain)       DOMAIN="${2:?}"; shift 2 ;;
-        --host)         [[ "${2:?}" != *$'\n'* ]] || die "--host 不能含換行"
+        --host)         [[ "${2:?}" != *[$'\n\r']* ]] || die "--host 不能含換行"
                         IFS=',' read -ra _h <<< "$2"; HOSTS+=("${_h[@]}"); shift 2 ;;
         --ldap-admin)   LDAP_ADMIN="${2:?}"; shift 2 ;;
         --allow-groups) ALLOW_GROUPS="${2:?}"; shift 2 ;;
@@ -257,12 +258,13 @@ done
 [ -n "$DOMAIN" ]       || DOMAIN="$CFG_DOMAIN"
 [ -n "$LDAP_ADMIN" ]   || LDAP_ADMIN="$CFG_LDAP_ADMIN"
 [ -n "$ALLOW_GROUPS" ] || ALLOW_GROUPS="$CFG_ALLOW_GROUPS"
-[[ "$CFG_HOSTS" != *$'\n'* ]] || die "CFG_HOSTS 不能含換行"
-if [ "$REMOVE" = 0 ] && [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"; fi
+if [ "$REMOVE" = 0 ] && [ ${#HOSTS[@]} -eq 0 ] && [ -n "$CFG_HOSTS" ]; then
+    [[ "$CFG_HOSTS" != *[$'\n\r']* ]] || die "CFG_HOSTS 不能含換行"
+    IFS=',' read -ra HOSTS <<< "$CFG_HOSTS"
+fi
 _hosts=()
 for h in "${HOSTS[@]}"; do
     h="${h#"${h%%[![:space:]]*}"}"; h="${h%"${h##*[![:space:]]}"}"
-    [[ "$h" != *[[:space:]]* ]] || die "--host 的項目中間有空白:$h"
     [ -z "$h" ] || _hosts+=("$h")
 done
 HOSTS=("${_hosts[@]}")
@@ -285,6 +287,9 @@ MONITOR_SH="$(readlink -f "$DIR/../monitor/client/install-node-exporter.sh" 2>/d
 [ -n "$DOCKER_ACCESS" ] || DOCKER_ACCESS="$CFG_DOCKER_ACCESS"
 
 [[ "$FROM" =~ ^[1-6]$ ]] || die "--from 只能是 1、2、3、4、5、6"
+if [ "$FROM" -eq 1 ] && [ -z "$SCAN_USER" ]; then
+    [ -t 0 ] && [ "$PW_STDIN" != 1 ] || die "要給 --scan-user 指定查詢帳號"
+fi
 if [ "$PW_STDIN" = "1" ]; then
     [ ${#YES[@]} -gt 0 ] || die "--password-stdin 要搭配 -y"
     [ "$FROM" -gt 1 ] || { [ -n "$ALLOW_GROUPS" ] && [ "$SUDO_SET" -eq 1 ]; } || die "--password-stdin 時 --allow-groups、--sudo-groups 要用參數給"
@@ -312,6 +317,8 @@ stop_at() { die "第 $1 步有機器失敗或被跳過${2:-},停止,後面的步
 ask() { local v; [ "$PW_STDIN" != "1" ] || die "--password-stdin 時 $2 要用參數給"; read -rp "$1" v; [ -n "$v" ] || die "$2 不能空白"; printf '%s' "$v"; }
 [ -n "$NAS" ]        || NAS="$(ask "NAS IP:" "NAS")"
 if [ "$FROM" -le 1 ]; then
+    [ -n "$SCAN_USER" ] || SCAN_USER="$(ask "查詢帳號:" "--scan-user")"
+    valid_name "$SCAN_USER" || die "查詢帳號名稱不正確:$SCAN_USER"
     [ -n "$DOMAIN" ] || DOMAIN="$(ask "LDAP 網域(例如 example.com):" "LDAP 網域")"
 fi
 if [ ${#HOSTS[@]} -eq 0 ]; then
@@ -320,6 +327,9 @@ if [ ${#HOSTS[@]} -eq 0 ]; then
         read -rp "還要加其他機器嗎?[y/N] " a; [[ "$a" =~ ^[Yy]$ ]] || break
     done
 fi
+for h in "${HOSTS[@]}"; do
+    [[ "$h" != *[[:space:]]* ]] || die "--host 的項目中間有空白:$h"
+done
 [ -n "$LDAP_ADMIN" ] || LDAP_ADMIN="$(ask "第 2 步以後登入用的 LDAP 帳號(要有 sudo):" "LDAP 帳號")"
 valid_name "$LDAP_ADMIN" || die "LDAP 帳號不正確:$LDAP_ADMIN"
 if [ -n "$MERGE" ]; then
@@ -372,7 +382,7 @@ SUB_IN=/dev/stdin; [ "$PW_STDIN" = "1" ] && SUB_IN=/dev/null
 
 if [ "$FROM" -le 1 ]; then
     echo; log "【第 1 步】LDAP 登入(install-sssd-ldap.sh)"
-    args=(--nas "${SCAN_USER:+${SCAN_USER}@}${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
+    args=(--nas "${SCAN_USER}@${NAS}" --domain "$DOMAIN" --host "$(join "${HOSTS[@]}")")
     [ -z "$TLS_REQCERT" ] || args+=(--tls-reqcert "$TLS_REQCERT")
     [ -z "$ALLOW_GROUPS" ] || args+=(--allow-groups "$ALLOW_GROUPS")
     [ "$SUDO_SET" -eq 0 ] || args+=(--sudo-groups "$SUDO_GROUPS")

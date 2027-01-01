@@ -203,8 +203,51 @@ EOF
         . /etc/profile.d/nas-history.sh
         [[ $HISTTIMEFORMAT == "%F %T " ]] &&
         shopt -q histappend &&
-        [[ $PROMPT_COMMAND == "$(printf "seen=yes;\nhistory -a")" ]] &&
-        eval "$PROMPT_COMMAND" && [[ $seen == yes ]]'
+        history -s nas-history-marker || exit 1
+        count=0
+        history() { if [[ $1 == -a ]]; then ((++count)); fi; builtin history "$@"; }
+        eval "$PROMPT_COMMAND" &&
+        [[ $seen == yes && $count == 1 ]] &&
+        grep -Fxq nas-history-marker "$HISTFILE"'
+}
+
+@test "hostaudit:PROMPT_COMMAND 陣列保留原有順序且只追加一次" {
+    (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) || skip "需要 Bash 5.1 以上"
+    s here
+    HISTFILE="$T/history" bash --norc -ic '
+        PROMPT_COMMAND=("first=yes" "second=yes")
+        . /etc/profile.d/nas-history.sh
+        . /etc/profile.d/nas-history.sh
+        [[ ${#PROMPT_COMMAND[@]} == 3 && ${PROMPT_COMMAND[0]} == first=yes &&
+           ${PROMPT_COMMAND[1]} == second=yes && ${PROMPT_COMMAND[2]} == *"history -a"* ]] || exit 1
+        PROMPT_COMMAND=("first=yes" "history -a; second=yes" "third=yes")
+        . /etc/profile.d/nas-history.sh
+        [[ ${#PROMPT_COMMAND[@]} == 3 && ${PROMPT_COMMAND[0]} == first=yes &&
+           ${PROMPT_COMMAND[1]} == "history -a; second=yes" && ${PROMPT_COMMAND[2]} == third=yes ]]'
+}
+
+@test "hostaudit:追加歷史紀錄後仍可取得前一個指令的結束碼" {
+    s here
+    HISTFILE="$T/history" bash --norc -ic '
+        unset PROMPT_COMMAND
+        . /etc/profile.d/nas-history.sh
+        PROMPT_COMMAND+="; seen=\$?"
+        (exit 3)
+        eval "$PROMPT_COMMAND"
+        [[ $seen == 3 ]]'
+}
+
+@test "hostaudit:互動 shell 開啟 set -e 時,追加歷史紀錄不會結束 shell" {
+    s here
+    run env HISTFILE="$T/history" bash --norc -ic '
+        unset PROMPT_COMMAND
+        . /etc/profile.d/nas-history.sh
+        set -e
+        false && :
+        eval "$PROMPT_COMMAND"
+        echo alive'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *alive* ]]
 }
 
 @test "hostaudit:重跑不重複加入 bashrc,移除時清理規則與轉送" {
@@ -243,15 +286,37 @@ EOF
     stub auditctl 'echo "enabled 0"'
     run s here
     [ "$status" -ne 0 ]
-    [[ "$output" == *不支援* ]]
+    [[ "$output" == *核心不支援稽核或尚未啟用* ]]
+    [[ "$(calls)" == *"auditctl -s"*"systemctl enable --now auditd"*"auditctl -s"* ]]
+    ! test -e "$rules" || false
+    ! test -e "$filter" || false
+    cmp "$plugin" "$T/original"
     stub auditctl 'exit 1'
     run s here
     [ "$status" -ne 0 ]
     [[ "$output" == *不支援* ]]
-    stub cat 'if [ "$1" = /proc/cmdline ]; then echo "quiet audit=0 splash"; else exec /bin/cat "$@"; fi'
-    run s here
-    [ "$status" -ne 0 ]
-    [[ "$output" == *audit=0* ]]
+    for param in audit=0 audit=off; do
+        : > "$T/log/calls"
+        stub cat 'if [ "$1" = /proc/cmdline ]; then echo "quiet '"$param"' splash"; else exec /bin/cat "$@"; fi'
+        run s here
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$param"* ]]
+        ! calls | grep -E 'auditctl -s|systemctl enable --now auditd' || false
+    done
+}
+
+@test "hostaudit:稽核狀態從 enabled 0 在啟動 auditd 後變成 1 時完成設定" {
+    stub auditctl 'case "$1" in
+        -s) if grep -Fxq "systemctl enable --now auditd" "$T/log/calls"; then echo "enabled 1"; else echo "enabled 0"; fi;;
+        -v) echo "auditctl version 4.1.2";;
+        -l) cat /etc/audit/rules.d/50-nas-audit.rules;;
+    esac'
+    s here
+    [[ "$(calls)" == *"auditctl -s"*"systemctl enable --now auditd"*"auditctl -s"* ]]
+    [ -s "$rules" ]
+    [ -s "$filter" ]
+    grep -qx 'active = yes' "$plugin"
+    [ -s "$history_file" ]
 }
 
 @test "hostaudit:dry-run 在 syslog 之後執行,verify 可單獨跳過" {
@@ -309,14 +374,24 @@ EOF
     s here --no-forward
 }
 
-@test "hostaudit:未安裝 rsyslogd 時略過過濾設定" {
-    rm "$nas" "$T/bin/rsyslogd"
+@test "hostaudit:未安裝 rsyslogd 時仍依 NAS 目的地寫入過濾設定並提示重跑" {
+    s here
+    mv "$filter" "$T/full"
+    tail -n 1 "$T/full" > "$T/stop"
+    : > "$T/log/calls"
+    rm "$T/bin/rsyslogd"
     PATH="$T/bin:/usr/bin:/bin"
     ! command -v rsyslogd || false
-    run s here
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"未安裝 rsyslogd"* ]]
-    [ ! -e "$filter" ]
+    command_not_found_handle() { echo "$*" >> "$T/log/calls"; return 127; }
+    export -f command_not_found_handle
+    for expected in full stop; do
+        if [ "$expected" = stop ]; then rm "$nas" "$filter"; fi
+        run s here
+        [ "$status" -eq 0 ]
+        [[ "$output" == *rsyslog*重*here* ]]
+        cmp "$T/$expected" "$filter"
+        ! calls | grep -E '^rsyslogd( |$)|systemctl restart rsyslog|service rsyslog restart' || false
+    done
 }
 
 @test "hostaudit:缺 NAS 目的地或埠即失敗,不可沿用過濾設定自身的 omfwd" {

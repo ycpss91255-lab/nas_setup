@@ -35,7 +35,7 @@ NAS 加入你的 Tailscale 網路(tailnet),當**子網路由器**:在外面的�
 
 `/share/Container/tailscale` 會自動建立，存登入狀態。刪掉它就要重新登入。
 
-- 裡面有這個節點的金鑰，拿到的人可以冒充 NAS 連進 tailnet。控制台 → 共用資料夾 → `Container` 的權限只給管理員，不要複製這個資料夾到別處。
+- 裡面有這個節點的金鑰。控制台 → 共用資料夾 → `Container` 的權限只給管理員，不要複製這個資料夾到別處。
 
 ## 2. Tailscale 後台
 
