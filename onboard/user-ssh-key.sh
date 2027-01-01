@@ -49,7 +49,7 @@ parse() {
         esac
     done
     GUIDE="${GUIDE:-$(dirname "$0")/README.md}"
-    [ -f "$GUIDE" ] || die "找不到連線說明 $GUIDE，請從 NAS 下載整個資料夾"
+    [ -f "$GUIDE" ] || die "找不到連線說明 ${GUIDE}，請從 NAS 下載整個資料夾"
     if [ -z "$NAME" ]; then
         [ "$YES" = 0 ] || die "--yes 需要 --user"
         read -r -p "SSH 登入帳號: " NAME
