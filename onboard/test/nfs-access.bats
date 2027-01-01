@@ -5,6 +5,7 @@ load helper
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
+    mkdir -p "$R/gpu"
     mkdir -p "$R/desktop"
     printf '[ "$1" = check ] && exit 2\nexit 1\n' > "$R/desktop/install-desktop-fixes.sh"
     for f in onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh \

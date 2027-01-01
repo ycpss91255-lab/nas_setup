@@ -7,6 +7,7 @@ setup() {
     echo 00000000-0000-4000-8000-000000000001 > "$T/boot_id"
     R="$T/repo"; export ONBOARD_ROOT="$R"
     for f in desktop/install-desktop-fixes.sh onboard/hostname.sh onboard/admin-account.sh onboard/remove-tailscale.sh onboard/time-sync.sh onboard/apt-hold.sh \
+             gpu/install-nvidia-driver.sh gpu/install-container-toolkit.sh gpu/install-rootless-gpu.sh gpu/jetson-stats.sh gpu/next-kernel.sh \
              onboard/reboot.sh onboard/verify.sh ldap/fix-local-uid.sh ldap/install-ldap-ca.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh monitor/client/install-gpu-exporter.sh \
              onboard/docker-engine.sh ldap/install-docker-access.sh ldap/install-rootless-docker.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/remove-account.sh; do
         mkdir -p "$R/$(dirname "$f")"
@@ -96,8 +97,8 @@ steps() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null || true; }
 
 @test "onboard:--help 的步驟清單和實際步驟一致" {
     run bash /repo/onboard/onboard.sh --help
-    grep -q '^步驟:.* noise mdns monitor reboot gpu-exporter cleanup verify' <<< "$output"
-    grep -q '^步驟:.* timesync apthold uid ldapca ldap desktop homes folders engine ' <<< "$output"
+    grep -q '^步驟:.* noise mdns monitor reboot rootlessgpu jetsonstats gpu-exporter cleanup verify' <<< "$output"
+    grep -q '^步驟:.* timesync apthold nvdriver uid ldapca ldap desktop homes folders engine nvtoolkit rootless ' <<< "$output"
 }
 
 @test "onboard here:家目錄群組用類別的第一個 sudo 群組，沒有 sudo 群組就不做" {
@@ -408,7 +409,8 @@ gpu_conf() { printf 'CLASS_gpu_ALLOW=grp-a\nCLASS_gpu_SUDO=grp-a\nCLASS_gpu_GPU=
     run h --class gpu --from monitor --stage "$T/stage"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(steps | tr '\n' ' ')" = "monitor/client/install-node-exporter.sh onboard/reboot.sh monitor/client/install-gpu-exporter.sh onboard/verify.sh " ]
+    [ "$(steps | tr '\n' ' ')" = "monitor/client/install-node-exporter.sh onboard/reboot.sh gpu/install-rootless-gpu.sh gpu/jetson-stats.sh monitor/client/install-gpu-exporter.sh onboard/verify.sh " ]
+    grep -q "^gpu/jetson-stats.sh here --src $T/stage/gpu" "$T/log/steps"
     grep -q "^monitor/client/install-gpu-exporter.sh here --src $T/stage/gpu" "$T/log/steps"
 }
 
@@ -452,7 +454,7 @@ stub_monitor_ssh() {
     export TARGET_INFO="$1"
     stub ssh 'for a; do case "$a" in
         *mktemp*) echo /tmp/onboard.rd ;;
-        *uname*) echo "$TARGET_INFO" ;;
+        *uname*) if [ -f "$T/sent.tar" ]; then echo "${SECOND_INFO:-$TARGET_INFO}"; else echo "$TARGET_INFO"; fi ;;
         *PubkeyAuthentication=no*) echo "Permission denied (publickey)"; exit 1 ;;
         "tar -xf"*) cat > "$T/phase.tar"; tar -tf "$T/phase.tar" >> "$T/tarlist"
             if tar -tf "$T/phase.tar" | grep -q stage/node-exporter.meta; then mv "$T/phase.tar" "$T/sent.tar"; fi
@@ -482,6 +484,7 @@ stage_monitor() {
     gpu_conf
     run h --class gpu --from verify
     [ "$status" -eq 0 ]
+    grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- ' --gpu '
     grep '^onboard/verify.sh' "$T/log/steps" | grep -q -- '--gpu-exporter'
     grep '^onboard/verify.sh' "$T/log/steps" | grep -vq -- 'monitor,'
 }
@@ -1756,4 +1759,105 @@ reboot_remote() {
     [ "$status" -eq 3 ]
     [ "$(calls | grep -c 'onboard/onboard.sh here')" -eq 1 ]
     [[ "$(calls)" != *boot_id* && "$(calls)" != *"--from reboot"* ]]
+}
+
+@test "GPU 類別依序安裝驅動、toolkit 和重開後的 GPU 模組" {
+    gpu_conf
+    run h --class gpu --from apthold
+    [ "$status" -eq 0 ]
+    [ "$(steps | tr '\n' ' ')" = "gpu/install-nvidia-driver.sh ldap/fix-local-uid.sh ldap/install-sssd-ldap.sh ldap/install-home-perms.sh ldap/install-nas-folders.sh onboard/docker-engine.sh gpu/install-container-toolkit.sh ldap/install-rootless-docker.sh ldap/install-docker-access.sh syslog/install-syslog.sh onboard/host-audit.sh onboard/host-noise.sh onboard/mdns.sh monitor/client/install-node-exporter.sh onboard/reboot.sh gpu/install-rootless-gpu.sh gpu/jetson-stats.sh monitor/client/install-gpu-exporter.sh onboard/verify.sh " ]
+    grep '^gpu/install-nvidia-driver.sh here ' "$T/log/steps" | grep ' --branch 595 ' | grep -q ' --require-gpu '
+    grep -q '^gpu/install-container-toolkit.sh here ' "$T/log/steps"
+    grep -q '^gpu/install-rootless-gpu.sh here ' "$T/log/steps"
+}
+
+@test "非 GPU 類別四步都印不用做，驗證不帶 --gpu" {
+    run h --class cluster
+    [ "$status" -eq 0 ]
+    for s in nvdriver nvtoolkit rootlessgpu jetsonstats; do
+        [[ "$output" == *"】$s:不用做"* ]]
+    done
+    ! grep -E '^gpu/|^onboard/verify.sh .* --gpu ' "$T/log/steps" || false
+}
+
+@test "ROOTLESS=no 只略過 rootlessgpu，仍執行 jetsonstats" {
+    gpu_conf
+    echo CLASS_gpu_ROOTLESS=no >> "$T/onboard.conf"
+    run h --class gpu --from rootlessgpu --until jetsonstats
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rootlessgpu:不用做"* ]]
+    [ "$(steps)" = gpu/jetson-stats.sh ]
+}
+
+@test "驅動分支可全域設定，類別設定優先" {
+    gpu_conf
+    echo NVIDIA_BRANCH=580 >> "$T/onboard.conf"
+    run h --class gpu --from nvdriver --until nvdriver
+    [ "$status" -eq 0 ]
+    grep -q ' --branch 580 ' "$T/log/steps"
+    echo CLASS_gpu_NVIDIA_BRANCH=590 >> "$T/onboard.conf"
+    run h --class gpu --from nvdriver --until nvdriver
+    [ "$status" -eq 0 ]
+    tail -n1 "$T/log/steps" | grep -q ' --branch 590 '
+    grep -Eq '^NVIDIA_BRANCH=595$' /repo/onboard/onboard.conf.example
+}
+
+@test "全域與類別驅動分支都只接受三位數字" {
+    gpu_conf
+    for key in NVIDIA_BRANCH CLASS_gpu_NVIDIA_BRANCH; do
+        for bad in 59 5950 59a; do
+            echo "$key=$bad" >> "$T/onboard.conf"
+            run h --class gpu
+            [ "$status" -ne 0 ]
+            [[ "$output" == *NVIDIA_BRANCH* ]]
+            [ ! -e "$T/log/steps" ]
+            sed -i '$d' "$T/onboard.conf"
+        done
+    done
+}
+
+@test "nvdriver 回報類別錯誤就停止，不進入 uid" {
+    gpu_conf
+    echo 'echo 類別選錯 >&2; exit 1' >> "$R/gpu/install-nvidia-driver.sh"
+    run h --class gpu --from nvdriver
+    [ "$status" -eq 1 ]
+    [[ "$output" == *類別選錯* && "$output" == *"--from nvdriver"* ]]
+    [ "$(steps)" = gpu/install-nvidia-driver.sh ]
+}
+
+@test "缺 Docker 時先做 nvtoolkit 再停在 rootless" {
+    command -v docker >/dev/null 2>&1 && skip "測試容器有 docker"
+    gpu_conf
+    run h --class gpu --from nvtoolkit --until rootless --stop-without-docker
+    [ "$status" -eq 3 ]
+    [ "$(steps)" = gpu/install-container-toolkit.sh ]
+    [[ "$output" == *"--from rootless"* ]]
+}
+
+@test "兩段打包都含 gpu，第一段尚無驅動也能完成" {
+    gpu_conf
+    printf 'fetch_for() { touch "$1/$2-$3"; }\nMODE=remote\n' > "$R/monitor/client/install-gpu-exporter.sh"
+    stub_monitor_docker "$amd_id"
+    stub_monitor_ssh "x86_64 none"
+    export SECOND_INFO="x86_64 nvidia"
+    run bash /repo/onboard/onboard.sh --config "$T/onboard.conf" --host 192.0.2.21 --class gpu --name node-01
+    [ "$status" -eq 0 ]
+    for archive in sent phase; do
+        tar -tf "$T/$archive.tar" > "$T/$archive.list"
+        for file in install-nvidia-driver install-container-toolkit next-kernel install-rootless-gpu jetson-stats; do
+            grep -Fxq "gpu/$file.sh" "$T/$archive.list"
+        done
+    done
+    ! grep -q '^stage/gpu/' "$T/sent.list" || false
+    grep -Fxq stage/gpu/nvidia-x86_64 "$T/phase.list"
+}
+
+@test "跳過 GPU 步驟會傳給 verify，略過 exporter 仍帶 --gpu" {
+    gpu_conf
+    run h --class gpu --from nvdriver --skip nvdriver,nvtoolkit,rootlessgpu,jetsonstats,gpu-exporter
+    [ "$status" -eq 0 ]
+    ! grep -E '^gpu/|install-gpu-exporter' "$T/log/steps" || false
+    verify="$(grep '^onboard/verify.sh ' "$T/log/steps")"
+    [[ "$verify" == *" --gpu "* && "$verify" != *"--gpu-exporter"* ]]
+    [[ "$verify" == *"--skip "*nvdriver,nvtoolkit,rootlessgpu,jetsonstats,gpu-exporter* ]]
 }

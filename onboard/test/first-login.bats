@@ -7,6 +7,7 @@ PORT=22722
 setup() {
     common_setup
     R="$T/repo"; export ONBOARD_ROOT="$R"
+    mkdir -p "$R/gpu"
     mkdir -p "$R/onboard" "$R/ldap" "$R/desktop" "$R/syslog" "$R/monitor/client" "$R/tools"
     cp /repo/onboard/onboard.sh "$R/onboard/"
     cp /repo/tools/images-common.sh "$R/tools/"
