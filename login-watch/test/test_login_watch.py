@@ -37,7 +37,7 @@ class Watch(unittest.TestCase):
         self.log.touch()
         self.enterContext(patch.multiple(watch, LOG=self.log, STATE=self.root / "state.json",
                                          CONF=self.root, LEASES=self.root, DEVICES=self.root / "devices"))
-        self.enterContext(patch.dict(os.environ, SYSLOG_HOST="nas", ALERT_MAX="3", COUNT_CLOSED="yes"))
+        self.enterContext(patch.dict(os.environ, SYSLOG_HOST="nas", ALERT_MAX="3"))
         self.clock = self.enterContext(patch("time.time", return_value=timestamp("12:04")))
         self.socket = self.enterContext(patch("socket.socket"))
         self.send = self.socket.return_value.__enter__.return_value.sendto
@@ -58,45 +58,42 @@ class Watch(unittest.TestCase):
     def messages(self):
         return [call.args[0].decode().split(" login-watch: ")[1] for call in self.send.call_args_list]
 
-    def test_count_closed_required_at_startup(self):
-        for value in (None, "", "YES", "true"):
-            with self.subTest(value=value), patch.dict(os.environ, clear=True):
-                if value is not None:
-                    os.environ["COUNT_CLOSED"] = value
-                with self.assertRaisesRegex(SystemExit, "COUNT_CLOSED"):
-                    watch.main()
-
-    def test_count_closed_yes(self):
-        with patch.object(watch, "poll", side_effect=StopIteration):
+    def test_startup_without_settings(self):
+        with patch.dict(os.environ, clear=True), patch.object(watch, "poll", side_effect=StopIteration):
             with self.assertRaises(StopIteration):
                 watch.main()
-        for pid in range(1, 4):
-            self.event("12:00", CLOSE, pid=pid)
-        self.send.assert_called_once()
 
-    def test_count_closed_no(self):
-        os.environ["COUNT_CLOSED"] = "no"
-        self.event("12:00", REPEAT)
-        state = watch.load()
-        before = watch.load()
-        self.assertIsNone(watch.parse("sshd", CLOSE, state["connections"], "node 1", timestamp("12:00")))
-        self.assertEqual(state, before)
-        self.clock.return_value = timestamp("12:01")
-        for pid, message in ((1, CLOSE), (2, CLOSE), (3, f"message repeated 2 times: [ {CLOSE} ]")):
-            self.assertIsNone(watch.process(state, line("12:01", message, pid=pid)))
-            self.assertEqual(state, before)
+    def test_closed_without_password(self):
+        self.assertNotIn("connections", watch.load())
+        for pid, message in ((1, CLOSE), (1, CLOSE), (2, CLOSE), (3, f"message repeated 3 times: [ {CLOSE} ]")):
+            self.event("12:00", message, pid=pid)
+            self.send.assert_not_called()
+            self.assertEqual(watch.load()["groups"], {})
+
+    def test_closed_between_failures(self):
+        self.event("12:00", FAIL)
+        self.event("12:01", CLOSE)
         self.event("12:02", FAIL)
+        self.event("12:03", CLOSE, pid=2)
+        self.send.assert_not_called()
+        self.event("12:04", FAIL)
         self.send.assert_called_once()
+        self.assertIn("since 12:00.", self.messages()[0])
 
-    def test_connections_and_recovery(self):
+    def test_closed_allows_cleanup(self):
+        self.event("12:00", FAIL)
+        self.event("12:30", CLOSE)
+        self.assertEqual(watch.load()["groups"], {})
+        self.send.assert_not_called()
+
+    def test_grouping_and_recovery(self):
         self.event("11:00", FAIL)
-        self.event("11:01", CLOSE)
-        self.event("11:02", CLOSE, pid=2)
-        self.event("11:03", CLOSE, host="other")
+        self.event("11:02", FAIL, pid=2)
+        self.event("11:03", FAIL, host="other")
         self.event("11:04", FAIL.replace(IP, "192.0.2.2"))
         self.event("11:05", FAIL.replace("test", "another"))
         self.send.assert_not_called()
-        self.event("11:10", CLOSE, pid=3)
+        self.event("11:10", FAIL, pid=3)
         self.event("11:25", REPEAT)
         self.event("11:40", OK)
         self.event("11:41", OK)
@@ -125,8 +122,8 @@ class Watch(unittest.TestCase):
         for message in (OK + ": RSA arbitrary", OK + ": RSA SHA256:", OK + ": RSA MD5:",
                         OK.replace("test", "test ssh2: fake") + ": RSA SHA256:abc"):
             with self.subTest(message=message):
-                self.assertIsNone(watch.parse("sshd", message, {}, "1", 1))
-        self.assertEqual(watch.parse("sshd", OK + ": RSA MD5:ab:cd", {}, "1", 1), (IP, "test", 0))
+                self.assertIsNone(watch.parse(message))
+        self.assertEqual(watch.parse(OK + ": RSA MD5:ab:cd"), (IP, "test", 0))
 
     def test_certificate_id_cannot_override_source(self):
         cert = ": ED25519-CERT SHA256:abc ID "
@@ -134,7 +131,7 @@ class Watch(unittest.TestCase):
         for identity in ("test key", "test from 10.9.9.9 port 1 ssh2" + cert + "fake"):
             with self.subTest(identity=identity):
                 message = OK + cert + identity + tail
-                self.assertEqual(watch.parse("sshd", message, {}, "1", 1), (IP, "test", 0))
+                self.assertEqual(watch.parse(message), (IP, "test", 0))
 
     def test_window_success_and_timeout(self):
         self.event("12:00", REPEAT)
@@ -233,25 +230,24 @@ host reserved {{
 
     def test_session_and_forged_source(self):
         user = "root from 10.9.9.9 port 1 ssh2"
-        for message in (FAIL, CLOSE, FAIL, OK):
-            self.event("12:00", message.replace("test", user), app="sshd-session",
-                       pid=2 if message == CLOSE else 1)
+        for message in (FAIL, FAIL, FAIL, OK):
+            self.event("12:00", message.replace("test", user), app="sshd-session")
         self.assertEqual(len(self.messages()), 2)
         for message in self.messages():
             self.assertIn(f"({IP}) -> node as {user} (ssh)", message)
 
     def test_last_ssh_endpoint(self):
         user = "root from 10.9.9.9 port 1 ssh2"
-        for message, count in ((FAIL, 1), (OK, 0), (CLOSE, 1)):
+        for message, count in ((FAIL, 1), (OK, 0)):
             forged = message.replace("test", user).replace(IP, "2001:db8::1")
             with self.subTest(message=forged):
-                self.assertEqual(watch.parse("sshd", forged, {}, "1", 1), ("2001:db8::1", user, count))
+                self.assertEqual(watch.parse(forged), ("2001:db8::1", user, count))
 
     def test_invalid_sources_and_trailing_data(self):
-        for message in (FAIL, CLOSE, OK):
+        for message in (FAIL, OK):
             for bad in (message.replace(IP, "999.0.0.1"), message + " garbage"):
                 with self.subTest(message=bad):
-                    self.assertIsNone(watch.parse("sshd", bad, {}, "1", 1))
+                    self.assertIsNone(watch.parse(bad))
 
     def test_sudo_missing_password_and_ldap(self):
         for _ in range(3):
