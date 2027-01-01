@@ -313,11 +313,19 @@ restore_settings() {
 
 snapshot_valid() { [[ -s $SNAPSHOT/version && $(cat "$SNAPSHOT/version") == "$(version)" ]]; }
 
-save_sources() {
+drop_snapshot() {
+    [[ -e $SNAPSHOT ]] || return 0
+    rm -f "$SNAPSHOT/version"
+    sync -f "$SNAPSHOT"
     rm -rf "$SNAPSHOT"
+}
+
+save_sources() {
+    if snapshot_valid; then return; fi
+    drop_snapshot
     mkdir -p "$SNAPSHOT/sources.list.d"
-    cp -a "$R/etc/apt/sources.list.d" "$SNAPSHOT/"
-    if [[ -e $R/etc/apt/sources.list ]]; then cp -a "$R/etc/apt/sources.list" "$SNAPSHOT/"; fi
+    cp -aL "$R/etc/apt/sources.list.d" "$SNAPSHOT/"
+    if [[ -e $R/etc/apt/sources.list ]]; then cp -aL "$R/etc/apt/sources.list" "$SNAPSHOT/"; fi
     sync -f "$SNAPSHOT"
     version > "$SNAPSHOT/version"
     sync -f "$SNAPSHOT"
@@ -344,7 +352,8 @@ restore_sources() {
     fi
     wait_apt
     apt-get update </dev/null || die "套件來源已還原，但 apt-get update 失敗，請排除後再放棄一次"
-    rm -rf "$SNAPSHOT"
+    sync -f "$R/etc/apt"
+    drop_snapshot
 }
 
 abort_main() {
@@ -646,7 +655,7 @@ cleanup_main() {
     apt-get clean
     rm -rf -- "$R"/tmp/ubuntu-release-upgrader-* "$R"/var/tmp/ubuntu-release-upgrader-*
     rm -f "$R/etc/apt/sources.list.distUpgrade" "$R"/etc/apt/sources.list.d/*.{list,sources}.distUpgrade
-    rm -rf "$SNAPSHOT"
+    drop_snapshot
 }
 
 cmd=${1:-}
