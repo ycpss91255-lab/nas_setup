@@ -628,7 +628,7 @@ def sync(rows, config, kill, previous, replaced=()):
 def rules(rows):
     interface = "$env{ID_USB_INTERFACE_NUM}"
     suffixes = dict(usb="usb", tty="tty" + interface, video4linux="video" + interface + "-$attr{index}",
-                    hidraw="hidraw" + interface, media="media" + interface)
+                    hidraw="hidraw" + interface, media="media" + interface, iio="iio" + interface + "-$number")
     lines = []
     for d in rows:
         common = ['ACTION!="remove"', 'ENV{DEVNAME}!=""', 'SUBSYSTEMS=="usb"',
@@ -638,7 +638,7 @@ def rules(rows):
             common.append(f'ATTRS{{serial}}=="{d.serial}"')
         if d.port:
             common.append(f'KERNELS=="{d.port}"')
-        match = common + ['SUBSYSTEM=="usb|tty|video4linux|hidraw|media"']
+        match = common + ['SUBSYSTEM=="usb|tty|video4linux|hidraw|media|iio"']
         lines.append(", ".join(match + ['OWNER:="root"', 'GROUP:="root"', 'MODE:="0600"',
                                         f'ENV{{LAB_DEVICE}}="{d.name}"', 'ENV{ID_MM_DEVICE_IGNORE}="1"',
                                         'TAG-="uaccess"', f'RUN+="/usr/local/bin/lab-device apply {d.name} $devnode"']))

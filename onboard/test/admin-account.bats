@@ -257,7 +257,7 @@ ok_with() {
     touch "$T/pw"; chmod 600 "$T/pw"
     run s "${args[@]}" --password-file "$T/pw" <<< "$hash"
     [ "$status" -ne 0 ]
-    ! id opsadmin
+    ! id opsadmin || false
     run s "${args[@]}" <<< "$hash"
     [ "$status" -eq 0 ]
     [[ "$output" != *"$hash"* ]]
