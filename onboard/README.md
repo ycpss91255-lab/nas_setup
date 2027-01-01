@@ -37,7 +37,9 @@
 bash onboard/new-host.sh --class <類別> --login <安裝時的帳號> <名稱> <MAC>
 ```
 
-確認清單後輸入 `y`。腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
+確認清單後輸入 `y`。要讓整個流程不用人在旁邊輸入，加 `--yes`、`--nas-user`、`--login-pw-file`、`--admin-pw-file`、`--bind-pw-file`、`--nas-pw-file` 與每台的 `--hostkey-fp`（見[參數](#參數)）。沒給的項目照原本的方式當場詢問。
+
+腳本先替整批主機處理 DHCP 保留、DNS 和 NFS 允許名單，再逐台用 SSH 設定主機、換到保留位址並驗證。要預覽就加 `--dry-run`，只查網路與名單，不登入 NAS 網頁或目標主機。預覽回傳 `0` 表示可見項目已完成，`1` 表示仍有待辦或檢查失敗。
 
 | 正式執行結束碼 | 下一步 |
 |---|---|
@@ -300,7 +302,9 @@ sudo /usr/local/sbin/lab-rootless-docker check --user <LDAP帳號>
 
 ### 移除舊的本機帳號
 
-`dgx` 類別須保留廠商本機帳號 `dgx`，並讓它留在本機 `docker` 群組（見[機器類別](#機器類別)），其餘照下面處理。
+`new-host.sh` 有給 `--login` 時，上線最後的 `cleanup`（在 `verify` 前）會自動刪掉這個安裝帳號，連同家目錄（2026-12-31 owner 決定：所有帳號都對齊 LDAP 與管理帳號）。順序是：其他步驟做完後，先從管理端確認管理帳號能用 key 登入；再用管理帳號登入，在主機上用 [remove-account.sh](remove-account.sh) 確認管理帳號的 SSH 設定、`LDAP_CHECK_USER` 用 `getent` 查得到，結束這個帳號的程序，再 `userdel -r`；最後驗證。`LDAP_CHECK_USER` 必須是 LDAP 帳號，在 `/etc/passwd` 裡有同名本機帳號時不算通過。`userdel -r` 失敗或家目錄還在時算失敗。有給 `--login` 時，`--remove-account` 只能是同一個帳號；`cleanup` 只能從管理端用遠端模式執行，直接在主機上用 `here` 跑會停下。任何一項沒過就停下，不刪，修好後加 `--from cleanup` 接著做。不想刪時加 `--skip cleanup`。這一段會再問一次管理帳號的 sudo 密碼（有 `--admin-pw-file` 時不問）。
+
+`dgx` 類別也一樣：用 `--login dgx` 上線時，廠商本機帳號 `dgx` 會在 `cleanup` 連同家目錄刪掉。下面是手動處理的做法（`--skip cleanup` 或要保留資料時）。
 
 先確認管理帳號能用金鑰登入和 sudo、LDAP 帳號能登入，再取得本人同意。備份帳號檔及家目錄。同名同一人走[併入 LDAP](../ldap/README.md#併入-ldap--merge-to-ldap)，不同名依 [LDAP 搬移流程](../ldap/WORKFLOW.md#1-c-已經在用的節點本機帳號換成-ldap-帳號)搬移並比對檔案數與雜湊。尚不能刪除的帳號先停用。
 
@@ -411,12 +415,19 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--from <步驟>` | 從指定步驟開始，也可指定 `add-host`、`nfs` 或 `zabbix` |
 | `--merge-to-ldap <清單>` | 逗號分隔同名帳號，不能包含管理帳號 |
 | `--current-ip <名稱>=<位址>` | 指定目前位址，可重複 |
+| `--nas-user <帳號>` | `nfs` 和 `zabbix` 用這個 NAS 帳號，不再問「NAS 帳號」（交給 `nas-nfs-access.sh`、`add-node.sh` 的 `--no-user-prompt`） |
+| `--login-pw-file <檔案>` | `--login` 帳號的密碼檔（600，不能放在 repo 裡）。ssh 用 `SSH_ASKPASS` 從檔案帶密碼、只試一次；那一段的 sudo 也用它 |
+| `--admin-pw-file <檔案>` | 管理帳號的密碼檔（600，不能放在 repo 裡）。`admin` 那一步帳號還沒有密碼時用它設定；用管理帳號登入那一段的 sudo 也用它 |
+| `--hostkey-fp <名稱>=<指紋>` | 主機金鑰指紋（在主機主控台用 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 看到的 `SHA256:…`），可重複，只有一台時可省略 `<名稱>=`。第一次連線前掃描比對，不符就停下，不登入也不寫 known_hosts；相符時用 ssh 設定的別名寫進 known_hosts。known_hosts 已有這台但沒有這把金鑰時也停下，不會自動刪除。之後這次上線的每個 ssh 連線（包括重新連線與刪帳號前的檢查）都只信任這把金鑰。沒給時照舊由 ssh 顯示指紋並詢問 |
+| `--skip <步驟,步驟>` | 跳過這些步驟，其他照做，可用的步驟同 `--from`。`add-host`、`nfs`、`zabbix` 由 `new-host.sh` 自己跳過，其餘交給 `onboard.sh --skip`。例如不想刪安裝帳號時用 `--skip cleanup`，不用另外寫設定檔。停下時印出的續跑指令會帶著它 |
 | `--renew-wait <秒數>` | 等待換址，預設 180 秒 |
 | `--dry-run`、`--yes` | 預覽，或正式執行時略過開始確認 |
 
-下表供直接執行 `onboard.sh`（例如[單步補跑](#主機設定與續跑)）使用。`new-host.sh` 只接受上表參數，不轉傳其他選項。單台要跳步，請用專用設定檔的 `SKIP` 或 `CLASS_<類別>_SKIP`。
+下表供直接執行 `onboard.sh`（例如[單步補跑](#主機設定與續跑)）使用。`new-host.sh` 只接受上表參數，不轉傳其他選項。
 
 遠端階段含 `folders` 時，管理端會先用 `NAS_NFS_ADMIN` 更新 NFS 名單，未設定時只提示手動處理。更新失敗要從該階段開頭續跑。
+
+用 `--login` 的帳號連線時，腳本對那一段的 ssh 加 `-o PasswordAuthentication=yes`，蓋過管理端 ssh 設定裡對一般帳號關掉密碼登入的 `Match` 規則，第一次可以用密碼登入；管理帳號那一段和之後的驗證仍只用 key。
 
 首次用非管理帳號遠端執行全程且未加 `--one-session` 時，先做到 `admin`，再換管理帳號從 `tailscale` 開始。若第二段停在更新名單，`tailscale` 到 `homes` 都還沒做。修好後移除 `--login`，用 `--from tailscale` 續跑，勿照錯誤訊息用 `--from folders`。
 
@@ -430,6 +441,9 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `--pubkey`、`--ldap-ca` | `here` 選填，覆寫 `ADMIN_PUBKEY`、`LDAP_CA` 的檔案路徑 |
 | `--stage DIR` | 遠端可帶入 `rootless/` 離線套件，`here` 也可用監控套件 |
 | `--skip a,b` | 跳過步驟，多次指定會合併 |
+| `--login-pw-file`、`--admin-pw-file` | 遠端模式的密碼檔，規則同 `new-host.sh`。密碼不放到目標機器上：sudo 密碼、管理帳號密碼和 LDAP 查詢帳號密碼都經 ssh 的標準輸入交給 `sudo -S` 和目標機器上的 `onboard.sh`，只在執行期間放在 root 才能讀的 `/run`（tmpfs），LDAP 安裝步驟的暫存檔（`TMPDIR`）也在那裡，結束就刪。目標機器收不到分隔行時停下，不做任何步驟。這時沒有終端機可以輸入，所以那一段要做 `ldap` 時也要給 `--bind-pw-file`；有 `--login` 又要做 `admin` 時，`--login-pw-file` 和 `--admin-pw-file` 要一起給。sudo 密碼只交給 `sudo -S -v` 一次（錯了只算一次失敗，後面的密碼不會被當成 sudo 密碼），通過後才執行 `sudo bash …`。沒給 sudo 的密碼檔時照原本的方式在終端機輸入；這時 `--bind-pw-file` 仍先上傳到 `/tmp/onboard.*`，目標機器讀進 `/run` 後馬上刪掉。每一段開始前，會先刪掉同一個帳號在目標機器 `/tmp/onboard.*` 留下、超過 10 分鐘的密碼檔；`cleanup` 刪安裝帳號時，也一併刪掉它的 `/tmp/onboard.*`，正在執行的上線（systemd 的 `onboard-*`）用到的目錄除外，查不到 systemd 的狀態時全部不刪 |
+| `--remove-account <帳號>` | 在 `cleanup` 刪掉這個安裝帳號，流程見[移除舊的本機帳號](#移除舊的本機帳號)；`new-host.sh` 有 `--login` 時會自動帶 |
+| `--hostkey-fp SHA256:…` | 遠端模式第一次連線前比對主機金鑰指紋，規則同 `new-host.sh` |
 | `--from <步驟>`、`--until <步驟>` | 指定起訖步驟 |
 | `--no-nfs-allow` | `folders` 之前不改 NAS 的 NFS 允許名單(`new-host.sh` 已經一次處理好時用) |
 | `--one-session` | 使用[單一 SSH 連線模式](#主機設定與續跑) |
@@ -456,7 +470,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `TIMEZONE` | 時區，預設 `Asia/Taipei` |
 | `PERSONAL`、`SHARED` | NAS 資料夾,`none` = 不掛;兩個都是 `none` 時不安裝，原本有設定就移除 |
 | `SKIP` | 所有機器都跳過的步驟 |
-| `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號(可省略) |
+| `LDAP_CHECK_USER` | 驗證時用來查詢的 LDAP 帳號。`new-host.sh` 有給 `--login`、最後要刪安裝帳號時必填；安裝帳號和它同名時要加 `--merge-to-ldap` |
 | `NAS_NFS_ADMIN` | NAS 管理員帳號,`folders` 用來把目標 IP 加進 NFS 允許名單(可省略,省略時只印出手動指令) |
 | `WIFI_GROUP` | Wi-Fi 用的 LDAP 群組，與 RADIUS 設定一致。只給無線登入，類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
 | `EVERYONE_GROUP` | 所有 LDAP 帳號都有的群組(NAS 新帳號自動加入)。只在 Wi-Fi 群組的人也有它，所以類別的 `ALLOW`、`SUDO` 含它時 `onboard.sh` 會停下 |
@@ -487,7 +501,7 @@ bash onboard/onboard.sh info --config ../conf/onboard.conf --class <類別>
 | `jetson` | Jetson | 管理者、GPU 使用者與 Jetson 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `field` | 帶到場域、長時間離線的 Jetson | 同 `jetson` | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 | `jump` | 跳板機 | 管理者與一般使用者(SSH 轉送要另外關，見下方) | LDAP 帳號用自己的 rootless docker(不能用 rootful) | 只有個人 | 不裝 |
-| `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)），廠商本機帳號 `dgx` 留在 docker 群組 | 個人、共用 | node-exporter、GPU exporter |
+| `dgx` | NVIDIA DGX 等廠商預裝系統的 GPU 主機 | 管理者與 GPU 使用者 | LDAP 帳號用 rootless（見 [GPU 設定](../gpu/README.md)） | 個人、共用 | node-exporter、GPU exporter |
 
 `field` 類別 = `jetson` 加 `OFFLINE_DAYS=0`(離線不過期)。風險與帶出去前的檢查清單見 [場域主機:離線不過期](../ldap/README.md#場域主機離線不過期)。
 

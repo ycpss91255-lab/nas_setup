@@ -12,7 +12,7 @@ EXTRA=(/etc/sudoers.d/90-test /etc/ssh/sshd_config.d/50-opsadmin.conf /etc/ssh/s
        /root/.ssh /etc/sudoers.d/90-alice /etc/ssh/sshd_config.d/50-old-admin.conf /var/spool/cron/crontabs
        /etc/rsyslog.d/40-nas-audit-filter.conf
        /etc/apt/apt.conf.d/99zz-lab-auto-upgrades /home/alice /etc/audit /etc/profile.d/nas-history.sh "/etc/guard.bak-$(date +%Y%m%d)")
-TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard remove-tailscale ssh-guide sshd-glob time-sync user-ssh-key verify wifi-group)
+TARGETS=(admin-account apt-hold admin-key admin-password admin-rename docker-engine first-login fleet fleet/hosts host-audit host-noise hostname lab-admin-passwd ldap-ca mdns new-host nfs-access onboard remove-account remove-tailscale ssh-guide sshd-glob time-sync user-ssh-key verify wifi-group)
 
 wifi_group() { sed -n 's/^[[:space:]]*WIFI_GROUP:[[:space:]]*"\([^"]*\)".*/\1/p' /repo/radius/compose.yaml; }
 
@@ -27,7 +27,7 @@ snap() {
             echo "missing $p"
         fi
     done
-    getent passwd opsadmin olduser admin-user bob alice old-admin | cut -d: -f1
+    getent passwd opsadmin olduser admin-user bob alice old-admin installer ldapuser | cut -d: -f1
     getent group docker "$W" admin-user bob alice old-admin | cut -d: -f1
 }
 
@@ -104,11 +104,13 @@ guard() {
 @test "teardown 防護:admin-password.bats 在非容器環境不動真實檔案" { guard admin-password; }
 @test "teardown 防護:admin-rename.bats 在非容器環境不動真實檔案" { guard admin-rename; }
 @test "teardown 防護:docker-engine.bats 在非容器環境不動真實檔案" { guard docker-engine; }
+@test "teardown 防護:first-login.bats 在非容器環境不動真實檔案" { guard first-login; }
 @test "teardown 防護:host-noise.bats 在非容器環境不動真實檔案" { guard host-noise; }
 @test "teardown 防護:hostname.bats 在非容器環境不動真實檔案" { guard hostname; }
 @test "teardown 防護:new-host.bats 在非容器環境不動真實檔案" { guard new-host; }
 @test "teardown 防護:nfs-access.bats 在非容器環境不動真實檔案" { guard nfs-access; }
 @test "teardown 防護:onboard.bats 在非容器環境不動真實檔案" { guard onboard; }
+@test "teardown 防護:remove-account.bats 在非容器環境不動真實檔案" { guard remove-account; }
 @test "teardown 防護:remove-tailscale.bats 在非容器環境不動真實檔案" { guard remove-tailscale; }
 @test "teardown 防護:time-sync.bats 在非容器環境不動真實檔案" { guard time-sync; }
 @test "teardown 防護:user-ssh-key.bats 在非容器環境不動真實檔案" { guard user-ssh-key; }

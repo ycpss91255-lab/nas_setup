@@ -37,6 +37,7 @@ ADMIN_PUBKEY=$T/key.pub
 PERSONAL=homes:nas-home
 SHARED=lab-share:nas-lab-share
 NAS_NFS_ADMIN=nasadmin
+LDAP_CHECK_USER=alice
 CLASS_gpu_ALLOW=grp-a
 CLASS_gpu_SUDO=grp-a
 CLASS_gpu_DOCKER=skip
@@ -480,7 +481,7 @@ L
     run bash /repo/onboard/onboard.sh info --config "$T/onboard.conf" --class gpu
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify' <<< "$output"
+    grep -qx 'steps hostname admin tailscale timesync apthold uid ldapca ldap desktop homes folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify' <<< "$output"
     grep -qx 'shares homes,lab-share' <<< "$output"
     grep -qx 'admin opsadmin' <<< "$output"
     grep -qx 'skip docker' <<< "$output"
@@ -503,6 +504,129 @@ L
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'docker remove' <<< "$output"
+}
+
+@test "new-host:還查不到 <前綴>.<名稱>(DNS 快取)時,改用 <名稱>.<網域> 找保留 IP" {
+    printf '192.0.2.45 box-01.lab.example\n192.0.2.46 box-02.lab.example\n' > "$T/hosts"
+    run two
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "add-host nfs onboard onboard " ]
+    grep -q -- '--ip 192.0.2.45 --ip 192.0.2.46' "$T/log/steps"
+}
+
+@test "new-host:--skip nfs,folders 不登入 NAS,folders 交給 onboard 跳過,其他步驟照做" {
+    run two --skip nfs,folders
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "add-host onboard onboard " ]
+    [ "$(grep -c -- '^onboard .* --skip folders' "$T/log/steps")" -eq 2 ]
+    [[ "$output" == *"跳過"*"nfs,folders"* ]]
+}
+
+@test "new-host:--skip add-host 不做 add-host,其他照做" {
+    run two --skip add-host
+    [ "$status" -eq 0 ]
+    [ "$(kinds)" = "nfs onboard onboard " ]
+    ! grep -q -- '--skip' "$T/log/steps" || false
+}
+
+@test "new-host:--skip 的 onboard 步驟也算進 docker 檢查" {
+    run two --skip rootless,monitor
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--stop-without-docker' "$T/log/steps" || false
+    grep -q -- '--skip rootless,monitor' "$T/log/steps"
+}
+
+@test "new-host:--skip 不認得的步驟時停止,什麼都不做" {
+    run two --skip nosuch
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"nosuch"* ]]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "new-host:停下時印出的接著做指令保留 --skip" {
+    echo "box-01 1" > "$T/onboard-rc"
+    run two --skip nfs,folders
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--skip nfs"*"folders box-01"*"--from hostname"* ]]
+}
+
+@test "new-host:--dry-run 加 --skip nfs 時不檢查 NFS 名單" {
+    run nh --class gpu --dry-run --skip nfs box-01 02:00:00:00:00:01
+    echo "$output"
+    [[ "$output" == *"已完成 保留 IP"* ]]
+    [[ "$output" != *"nfs:"* ]]
+    ! grep -q 'exports' "$T/log/calls" || false
+}
+
+@test "new-host:--hostkey-fp 名稱=指紋 只交給那一台的 onboard" {
+    run two --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    echo "$output"
+    [ "$status" -eq 0 ]
+    sed -n 3p "$T/log/steps" | grep -q -- '--host box-01 .*--hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    ! sed -n 4p "$T/log/steps" | grep -q -- '--hostkey-fp' || false
+}
+
+@test "new-host:只有一台時 --hostkey-fp 可以省略名稱;多台時要寫名稱" {
+    run nh --class gpu --yes --hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA box-01 02:00:00:00:00:01
+    [ "$status" -eq 0 ]
+    grep -q -- '--hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' "$T/log/steps"
+    : > "$T/log/steps"
+    run two --hostkey-fp SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "new-host:--hostkey-fp 的名稱不在這次的主機裡時停止" {
+    run two --hostkey-fp nosuch=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "new-host:--nas-user 交給 NFS 那一步,不再問 NAS 帳號" {
+    run two --nas-user opsnas
+    [ "$status" -eq 0 ]
+    grep -q -- '^nfs add .*--user opsnas --no-user-prompt --yes$' "$T/log/steps"
+}
+
+@test "new-host:--login-pw-file、--admin-pw-file 交給每一台的 onboard,續跑指令也帶著" {
+    printf 'x\n' > "$T/lpw"; printf 'y\n' > "$T/apw"; chmod 600 "$T/lpw" "$T/apw"
+    echo "box-02 1" > "$T/onboard-rc"
+    run two --login installer --login-pw-file "$T/lpw" --admin-pw-file "$T/apw"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    sed -n 3p "$T/log/steps" | grep -q -- "--login-pw-file $T/lpw"
+    sed -n 3p "$T/log/steps" | grep -q -- "--admin-pw-file $T/apw"
+    [[ "$output" == *"--login-pw-file $T/lpw"*"--from hostname"* ]]
+}
+
+@test "new-host:--login-pw-file 權限不是 600 時停止,什麼都不做" {
+    printf 'x\n' > "$T/lpw"; chmod 644 "$T/lpw"
+    run two --login installer --login-pw-file "$T/lpw"
+    [ "$status" -ne 0 ]
+    [ ! -s "$T/log/steps" ]
+}
+
+@test "new-host:有 --login 時最後刪掉安裝帳號(--remove-account)" {
+    run two --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c -- '^onboard .*--remove-account installer' "$T/log/steps")" -eq 2 ]
+}
+
+@test "new-host:--skip cleanup 時不刪安裝帳號" {
+    run two --login installer --skip cleanup
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--remove-account' "$T/log/steps" || false
+}
+
+@test "new-host:沒給 --login 時不刪任何帳號" {
+    run two
+    [ "$status" -eq 0 ]
+    ! grep -q -- '--remove-account' "$T/log/steps" || false
 }
 
 @test "new-host:兩台 onboard 完才呼叫一次 add，傳入設定、群組、GPU 與密碼檔" {
@@ -625,4 +749,121 @@ L
     grep -F "nodes.yml" <<< "$output"
     grep -Ei "只讀.*zabbix|zabbix.*只讀" <<< "$output"
     grep -F "bash monitor/zabbix/add-node.sh check --host box-01" <<< "$output" | grep -F -- " --groups $(printf %q grp-a,grp-b)"
+}
+
+@test "new-host:--skip zabbix 不加進 Zabbix,也不交給 onboard" {
+    run two --skip zabbix
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/log/zabbix" ]
+    ! grep -q -- '--skip' "$T/log/steps" || false
+}
+
+@test "new-host:--nas-user 也交給 zabbix 那一步,不再問 NAS 帳號" {
+    run two --nas-user opsnas
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$T/log/zabbix") " == *" --user opsnas --no-user-prompt "* ]]
+}
+
+@test "new-host:Zabbix 失敗的接續指令不帶 --hostkey-fp" {
+    echo 'box-01 3' > "$T/onboard-rc"
+    export ZABBIX_RC=5
+    run two --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    echo "$output"
+    [ "$status" -eq 3 ]
+    retry="$(grep 'new-host.sh .*--from zabbix' <<< "$output")"
+    [[ "$retry" == *"box-02 02:00:00:00:00:02"* && "$retry" != *--hostkey-fp* ]]
+}
+
+@test "new-host:第二台失敗時,接續指令只剩沒做完的主機和它的參數,並保留 --yes" {
+    echo "box-02 1" > "$T/onboard-rc"
+    run two --login installer --hostkey-fp box-01=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA --hostkey-fp box-02=SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    echo "$output"
+    [ "$status" -eq 1 ]
+    retry="$(grep 'new-host.sh .*--from hostname' <<< "$output")"
+    [[ "$retry" == *"box-02 02:00:00:00:00:02 --from hostname --yes" ]]
+    [[ "$retry" == *"--hostkey-fp box-02="* ]]
+    [[ "$retry" != *box-01* ]]
+    done="$(grep 'new-host.sh .*--from zabbix' <<< "$output")"
+    [[ "$done" == *box-01* && "$done" != *box-02* && "$done" != *--hostkey-fp* ]]
+}
+
+@test "new-host:第一台等 docker、第二台失敗時,兩台的接續指令都印" {
+    printf 'box-01 3\nbox-02 1\n' > "$T/onboard-rc"
+    run two --login installer
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep 'new-host.sh .*--from hostname' <<< "$output" | grep -q box-02
+    w="$(grep 'new-host.sh .*--from rootless' <<< "$output")"
+    [[ "$w" == *box-01* && "$w" != *box-02* ]]
+}
+
+@test "new-host:沒給 --yes 時接續指令不帶 --yes" {
+    echo "box-01 1" > "$T/onboard-rc"
+    run script -qec "bash /repo/onboard/new-host.sh --config $T/onboard.conf --add-host-config $T/add-host.conf --class gpu box-01 02:00:00:00:00:01" /dev/null <<< y
+    echo "$output"
+    grep -q -- '--from hostname' <<< "$output"
+    [[ "$output" != *"--yes"* ]]
+}
+
+@test "new-host:安裝帳號和 LDAP_CHECK_USER 同名又沒給 --merge-to-ldap 時,開始前就停下說明" {
+    run two --login alice
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--merge-to-ldap alice"* ]]
+    [ ! -s "$T/log/steps" ]
+    run two --login alice --merge-to-ldap alice
+    [ "$status" -eq 0 ]
+}
+
+@test "new-host:要刪安裝帳號但設定檔沒有 LDAP_CHECK_USER 時,開始前就停下說明" {
+    sed -i '/^LDAP_CHECK_USER=/d' "$T/onboard.conf"
+    run two --login installer
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"LDAP_CHECK_USER"* ]]
+    [ ! -s "$T/log/steps" ]
+    run two --login installer --skip cleanup
+    [ "$status" -eq 0 ]
+}
+
+@test "new-host:--help 說明不用人守著時也要給 --nas-user 和 --hostkey-fp" {
+    run bash /repo/onboard/new-host.sh --help
+    grep -q '不用人.*--nas-user.*--hostkey-fp' <<< "$output"
+}
+
+@test "new-host:安裝帳號要併入 LDAP 又中途失敗時,說明併入後要從 onboard 說的那一步接著做" {
+    echo "box-02 1" > "$T/onboard-rc"
+    run two --login alice --merge-to-ldap alice
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"alice"*"併入 LDAP"*"--from hostname"*"onboard 說的那一步"* ]]
+}
+
+@test "new-host:類別設定跳過 cleanup 時,不要求 LDAP_CHECK_USER" {
+    sed -i '/^LDAP_CHECK_USER=/d; s/^CLASS_gpu_SKIP=docker$/&,cleanup/' "$T/onboard.conf"
+    run two --login installer
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "new-host:一台驗證有 NG、一台等 docker 時,兩台的接續指令都印" {
+    printf 'box-01 2\nbox-02 3\n' > "$T/onboard-rc"
+    run two
+    echo "$output"
+    [ "$status" -eq 3 ]
+    grep 'new-host.sh .*--from rootless' <<< "$output" | grep -q box-02
+    v="$(grep 'new-host.sh .*--from verify' <<< "$output")"
+    [[ "$v" == *box-01* && "$v" != *box-02* ]]
+}
+
+@test "new-host:併入帳號的那一台失敗時,還沒開始的主機另外印接續指令" {
+    echo "box-01 1" > "$T/onboard-rc"
+    run two --login alice --merge-to-ldap alice
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c 'new-host.sh .*--from hostname' <<< "$output")" -eq 2 ]
+    grep 'new-host.sh .*box-01 .*--from hostname' <<< "$output" | grep -vq box-02
+    grep 'new-host.sh .*box-02 .*--from hostname' <<< "$output" | grep -vq box-01
 }

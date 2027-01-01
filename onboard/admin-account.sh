@@ -14,6 +14,7 @@ usage() {
   --pubkey FILE   要放進 authorized_keys 的公鑰檔(可以有多行)
   --subnet CIDR   允許 SSH 連入的網段,例如 192.0.2.0/24
   --uid N         UID 與 GID(5000 以上);預設用 5000 以上第一個沒被用的編號
+  --password-file FILE  帳號還沒有密碼時,用這個檔案(600,第一行)設定密碼,不用終端機
   --dry-run       只顯示會做什麼,不修改
 
 會做的事:
@@ -31,7 +32,7 @@ die()  { echo "錯誤:$*" >&2; exit 1; }
 log()  { echo "==> $*"; }
 warn() { echo "警告:$*" >&2; }
 
-USER_NAME=""; PUBKEY=""; SUBNET=""; WANT_UID=""; DRY=0
+USER_NAME=""; PUBKEY=""; SUBNET=""; WANT_UID=""; DRY=0; PW_FILE=""
 UID_START=5000
 STAMP="$(date +%Y%m%d)"
 SSHD_CONFIG="/etc/ssh/sshd_config"
@@ -45,6 +46,7 @@ parse() {
             --pubkey)  PUBKEY="${2:?}"; shift 2 ;;
             --subnet)  SUBNET="${2:?}"; shift 2 ;;
             --uid)     WANT_UID="${2:?}"; shift 2 ;;
+            --password-file) PW_FILE="${2:?}"; shift 2 ;;
             --dry-run) DRY=1; shift ;;
             -h|--help) usage 0 ;;
             *)         die "不認得的參數:$1(請看 --help)" ;;
@@ -61,6 +63,10 @@ parse() {
             || die "--uid 要介於 ${UID_START} 和 59999 之間"
     fi
     DROPIN="$DROPIN_DIR/50-${USER_NAME}.conf"
+    if [ -n "$PW_FILE" ]; then
+        [ -r "$PW_FILE" ] || die "讀不到 --password-file:$PW_FILE"
+        case "$(stat -c %a "$PW_FILE")" in 600|400) ;; *) die "--password-file 的權限要是 600(chmod 600 $PW_FILE)" ;; esac
+    fi
 }
 
 net_addr() {
@@ -235,7 +241,9 @@ here() {
     [ "$(eff onboard-probe "$(inside_ip)")" = "$before" ] || die "其他帳號的 sshd 設定改變了,請檢查 $DROPIN"
     case "$(passwd -S "$USER_NAME" 2>/dev/null | awk '{print $2}')" in
         P) ;;
-        *)  if [ -t 0 ]; then log "設定 ${USER_NAME} 的密碼(sudo 與主控台登入用,SSH 不接受密碼)"; passwd "$USER_NAME"
+        *)  if [ -n "$PW_FILE" ]; then log "用密碼檔設定 ${USER_NAME} 的密碼(sudo 與主控台登入用,SSH 不接受密碼)"
+                printf '%s:%s\n' "$USER_NAME" "$(head -n1 "$PW_FILE")" | chpasswd || die "${USER_NAME} 的密碼沒有設定成功"
+            elif [ -t 0 ]; then log "設定 ${USER_NAME} 的密碼(sudo 與主控台登入用,SSH 不接受密碼)"; passwd "$USER_NAME"
             else warn "${USER_NAME} 還沒有密碼:在機器前面執行 sudo passwd ${USER_NAME}(sudo 要用)"; fi ;;
     esac
     log "${USER_NAME} 完成:只能用 key、只接受 ${SUBNET} 的 SSH 連線"

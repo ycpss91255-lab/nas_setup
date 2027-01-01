@@ -6,12 +6,12 @@ usage() {
 新主機上線:一個指令從「接上實驗室網路、用 DHCP 拿到 IP」做到「上線完成、驗證 0 個 NG」。
 在管理用電腦(接在實驗室網段)上執行,依序:
 
-  1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 hosts 與 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
+  1. add-host   NAS 的 DHCP 保留、DNS、這台電腦的 ssh 設定(交給 NAS 的 DHCP 小幫手,不用登入 NAS)
   2. nfs        把所有主機的保留 IP 一次加進 NAS 的 NFS 允許名單，需要更新時才登入 NAS
                 (「NAS 帳號 [預設]: 」直接 Enter 用預設帳號,密碼不顯示);
                 名單裡已經有就不登入
   3. onboard    每台主機一個 SSH 連線、sudo 只問一次:hostname admin tailscale timesync uid ldapca ldap desktop homes
-                folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify。
+                folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify。
                 主機還不在保留的 IP 時,從 NAS 租約找到它現在的 IP(核對 MAC)連進去,
                 在 folders 之前讓它重新取得 IP、換到保留的 IP。步驟在主機的 systemd 暫時服務裡跑,
                 SSH 連線因為換 IP 或安裝帳號被登出而中斷時,會用管理帳號的 key 重新連線接著看進度
@@ -23,15 +23,26 @@ usage() {
 
 選項:
   --class CLASS            機器類別(onboard.conf 的 CLASS_<類別>_*),一次執行的主機都用同一個類別
-  --login USER             第一次登入用的帳號(安裝系統時建立的);管理帳號已經建好時不用給
+  --login USER             第一次登入用的帳號(安裝系統時建立的);管理帳號已經建好時不用給。
+                           上線最後(cleanup)確認管理帳號能用 key 登入、LDAP 帳號查得到,才刪掉這個帳號和家目錄;
+                           不想刪就加 --skip cleanup
   --from STEP              從這一步接著做,前面的不再做。步驟:
                            add-host nfs hostname admin tailscale timesync uid ldapca ldap desktop homes
-                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter verify zabbix
+                           folders engine rootless docker syslog hostaudit noise mdns monitor gpu-exporter cleanup verify zabbix
   --current-ip 名稱=IP     主機現在的 IP(NAS 的租約找不到時才需要),可重複
+  --hostkey-fp 名稱=指紋   主機金鑰指紋(主控台上 ssh-keygen -lf 看到的 SHA256:...),第一次連線前比對,不符就停;
+                           可重複,只有一台時可以省略「名稱=」。沒給時由 ssh 顯示指紋並詢問
+  --skip LIST              跳過這些步驟,逗號分隔(可用的步驟同 --from),其他照做;例如不想刪安裝帳號時
+                           用 --skip cleanup。onboard 的步驟交給 onboard.sh --skip
   --config FILE            onboard 設定檔,預設是 repo 上一層的 conf/onboard.conf
   --add-host-config FILE   add-host 設定檔,預設是環境變數 ADD_HOST_CONF,沒有的話是 repo 上一層的 conf/add-host.conf
   --bind-pw-file FILE      LDAP 查詢帳號的密碼檔(600,不能放在 repo 裡),沒給就在每台 sudo 之後當場輸入
   --nas-pw-file FILE       NAS 管理員的密碼檔(600,不能放在 repo 裡),沒給就在 nfs 和 zabbix 需要登入時當場輸入
+  --nas-user USER          nfs 和 zabbix 用這個 NAS 帳號,不再問「NAS 帳號」
+  --login-pw-file FILE     --login 帳號的密碼檔(600,不能放在 repo 裡):ssh 登入與那一段的 sudo 用,沒給就當場輸入
+  --admin-pw-file FILE     管理帳號的密碼檔(600,不能放在 repo 裡):admin 那一步設定密碼、之後用管理帳號登入時的 sudo 用,
+                           沒給就當場輸入。
+                           整個流程不用人在旁邊輸入時,要給四個密碼檔、--nas-user、每台的 --hostkey-fp 和 --yes
   --merge-to-ldap LIST     和 LDAP 帳號同名、要併入 LDAP 的本機帳號(這時 ldap 在 uid 前面)
   --renew-wait SEC         主機重新取得 IP 後最多等幾秒換到保留的 IP,預設 180
   --dry-run                只檢查看得到的步驟(保留 IP、主機在不在保留 IP、NFS 名單),不改任何東西,
@@ -56,10 +67,11 @@ SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 REPO="$(dirname "$(dirname "$SELF")")"
 ROOT="${ONBOARD_ROOT:-$REPO}"
 CONFDIR="$(dirname "$REPO")/conf"
-CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; MERGE=""
+CONFIG=""; AH_CONF="${ADD_HOST_CONF:-}"; CLASS=""; LOGIN=""; FROM=""; BIND=""; NAS_PW=""; NAS_USER=""; LOGIN_PW=""; ADMIN_PW=""; MERGE=""; SKIP_ARG=""; OB_SKIP=""
 DRY=0; YES=0; WAIT=180
 NAMES=(); MACS=(); KEEP=()
-declare -A CUR=() RIP=() A=()
+declare -A CUR=() RIP=() A=() HFP=()
+HFP_ONE=""
 
 pos=()
 while [ $# -gt 0 ]; do
@@ -68,12 +80,19 @@ while [ $# -gt 0 ]; do
         --class)           CLASS="${2:?--class 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --login)           LOGIN="${2:?--login 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --from)            FROM="${2:?--from 要給值}"; shift 2 ;;
+        --hostkey-fp)      v="${2:?--hostkey-fp 要給值}"
+                           if [[ "$v" == *=* ]]; then HFP["${v%%=*}"]="${v#*=}"; else HFP_ONE="$v"; fi
+                           KEEP+=("$1" "$2"); shift 2 ;;
+        --skip)            SKIP_ARG="${SKIP_ARG:+${SKIP_ARG},}${2:?--skip 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --current-ip)      v="${2:?--current-ip 要給值}"; [[ "$v" =~ ^[^=]+=.+$ ]] || die "--current-ip 要寫成 名稱=IP:$v"
                            CUR["${v%%=*}"]="${v#*=}"; KEEP+=("$1" "$2"); shift 2 ;;
         --config)          CONFIG="${2:?--config 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --add-host-config) AH_CONF="${2:?--add-host-config 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --bind-pw-file)    BIND="${2:?--bind-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --nas-pw-file)     NAS_PW="${2:?--nas-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --nas-user)        NAS_USER="${2:?--nas-user 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --login-pw-file)   LOGIN_PW="${2:?--login-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
+        --admin-pw-file)   ADMIN_PW="${2:?--admin-pw-file 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --merge-to-ldap)   MERGE="${2:?--merge-to-ldap 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --renew-wait)      WAIT="${2:?--renew-wait 要給值}"; KEEP+=("$1" "$2"); shift 2 ;;
         --dry-run)         DRY=1; shift ;;
@@ -94,11 +113,20 @@ for ((i=0; i<${#pos[@]}; i+=2)); do
     for x in "${NAMES[@]}"; do [ "$x" != "$n" ] || die "名稱重複:$n"; done
     NAMES+=("$n"); MACS+=("$m")
 done
+if [ -n "$HFP_ONE" ]; then
+    [ ${#NAMES[@]} -eq 1 ] || die "一次多台時 --hostkey-fp 要寫成 名稱=SHA256:..."
+    HFP["${NAMES[0]}"]="$HFP_ONE"
+fi
+for n in "${!HFP[@]}"; do
+    [[ " ${NAMES[*]} " == *" $n "* ]] || die "--hostkey-fp 的 $n 不在這次的主機裡"
+    [[ "${HFP[$n]}" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || die "--hostkey-fp 的指紋要是 SHA256:<43 個字元>:${HFP[$n]}"
+done
 for n in "${!CUR[@]}"; do
     [[ " ${NAMES[*]} " == *" $n "* ]] || die "--current-ip 的 $n 不在這次的主機裡"
     [[ "${CUR[$n]}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "--current-ip 的 IP 不正確:${CUR[$n]}"
 done
-for f in "$BIND" "$NAS_PW"; do
+[ -z "$NAS_USER" ] || [[ "$NAS_USER" =~ ^[A-Za-z0-9._-]+$ ]] || die "--nas-user 不正確:$NAS_USER"
+for f in "$BIND" "$NAS_PW" "$LOGIN_PW" "$ADMIN_PW"; do
     [ -n "$f" ] || continue
     [ -r "$f" ] || die "讀不到密碼檔:$f"
     for d in "$REPO" "$ROOT"; do
@@ -122,7 +150,12 @@ for k in NAS_SSH DHCP_IF HOSTS_PREFIX; do [ -n "${A[$k]:-}" ] || die "add-host �
 LEASES="${A[LEASES]:-/var/state/dhcp/dhcpd_${A[DHCP_IF]}.leases}"
 [[ "$LEASES" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "add-host 設定檔的 LEASES 不正確"
 
+IFS=',' read -ra _sk <<< "$SKIP_ARG"
+for s in "${_sk[@]}"; do
+    case "$s" in ""|add-host|nfs|zabbix) ;; *) OB_SKIP="${OB_SKIP:+${OB_SKIP},}$s" ;; esac
+done
 info_args=(info --config "$CONFIG" --class "$CLASS")
+[ -z "$OB_SKIP" ] || info_args+=(--skip "$OB_SKIP")
 [ -z "$MERGE" ] || info_args+=(--merge-to-ldap "$MERGE")
 INFO="$(bash "$ROOT/onboard/onboard.sh" "${info_args[@]}")" || die "onboard.sh 讀不了設定檔或類別(看上面的訊息)"
 field() { awk -v k="$1" '$1==k{$1=""; sub(/^ /,""); print; exit}' <<< "$INFO"; }
@@ -138,31 +171,41 @@ if [ -n "$FROM" ]; then
     FI="$(idx "$FROM")"
     [ "$FI" -ge 0 ] || die "不認得的步驟:$FROM(可用:${ALL[*]})"
 fi
-in_range() { [ "$FI" -le "$(idx "$1")" ]; }
+for s in "${_sk[@]}"; do [ -z "$s" ] || [ "$(idx "$s")" -ge 0 ] || die "--skip 不認得的步驟:$s(可用:${ALL[*]})"; done
+in_range() { [ "$FI" -le "$(idx "$1")" ] && [[ ",$SKIP_ARG," != *",$1,"* ]]; }
 skipped() { [[ "$SKIPS" == *",$1,"* ]]; }
+
+if [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then
+    CHECK_USER="$(field ldap-check)"
+    [ -n "$CHECK_USER" ] || die "上線最後要刪安裝帳號 $LOGIN,onboard 設定檔要有 LDAP_CHECK_USER(用來確認 LDAP 查得到帳號);不刪就加 --skip cleanup"
+    [ "${LOGIN,,}" != "${CHECK_USER,,}" ] || [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]] \
+        || die "安裝帳號 $LOGIN 和 LDAP 帳號同名,要加 --merge-to-ldap $LOGIN(併入 LDAP,家目錄保留)"
+fi
 
 if in_range add-host && [ "${A[DHCP_MODE]:-helper}" != helper ]; then
     die "add-host 設定檔的 DHCP_MODE 是 ${A[DHCP_MODE]},會多一次 NAS 登入;改成 DHCP_MODE=helper(NAS 的 DHCP 小幫手,見 network/nas-dhcp-helper.md)"
 fi
 
 resume() {
-    local q i
-    local -a args=()
-    if [ "$1" = zabbix ]; then
-        for ((i=0; i<${#KEEP[@]}; i+=2)); do
-            [ "${KEEP[i]}" = --current-ip ] || args+=("${KEEP[i]}" "${KEEP[i+1]}")
-        done
-        args+=("${@:2}")
-    else
-        args=("${KEEP[@]}" "${pos[@]}")
-    fi
-    q="$(printf '%q ' "${args[@]}")"
-    echo "  bash onboard/new-host.sh ${q}--from $1" >&2
+    local step="$1" i v a=() only=" ${*:2} "
+    [ $# -gt 1 ] || only=" ${NAMES[*]} "
+    for ((i=0; i<${#KEEP[@]}; i+=2)); do
+        v="${KEEP[i+1]}"
+        case "${KEEP[i]}" in
+            --current-ip|--hostkey-fp) [ "$step" != zabbix ] || continue
+                                       [[ "$v" != *=* || "$only" == *" ${v%%=*} "* ]] || continue ;;
+        esac
+        a+=("${KEEP[i]}" "$v")
+    done
+    for i in "${!NAMES[@]}"; do
+        [[ "$only" != *" ${NAMES[i]} "* ]] || a+=("${NAMES[i]}" "${MACS[i]}")
+    done
+    echo "  bash onboard/new-host.sh $(printf '%q ' "${a[@]}")--from ${step}$([ "$YES" = 0 ] || echo ' --yes')" >&2
 }
-stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1"; exit "${3:-1}"; }
+stop_at() { echo "錯誤:$2" >&2; echo "修好後從 $1 接著做(前面的步驟不會再做):" >&2; resume "$1" "${@:4}"; exit "${3:-1}"; }
 
 rssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "${A[NAS_SSH]}" "$@"; }
-reserved_ip() { getent hosts "${A[HOSTS_PREFIX]}.$1" 2>/dev/null | awk '{print $1; exit}' || true; }
+reserved_ip() { { getent hosts "${A[HOSTS_PREFIX]}.$1" || { [ -z "${A[DOMAIN]:-}" ] || getent hosts "$1.${A[DOMAIN]}"; }; } 2>/dev/null | awk '{print $1; exit}' || true; }
 at_ip() {
     local ip="$1" mac="$2" ok=0 seen st
     [ -n "$ip" ] && [ -n "$mac" ] || return 1
@@ -205,6 +248,10 @@ ob() {
     local a=(--config "$CONFIG" --host "$n" --class "$CLASS" --name "$n" --no-nfs-allow "$@")
     [ -z "$MERGE" ] || a+=(--merge-to-ldap "$MERGE")
     [ -z "$BIND" ] || a+=(--bind-pw-file "$BIND")
+    [ -z "$LOGIN_PW" ] || a+=(--login-pw-file "$LOGIN_PW")
+    [ -z "$ADMIN_PW" ] || a+=(--admin-pw-file "$ADMIN_PW")
+    [ -z "$OB_SKIP" ] || a+=(--skip "$OB_SKIP")
+    if [ -n "$LOGIN" ] && in_range cleanup && ! skipped cleanup; then a+=(--remove-account "$LOGIN"); fi
     bash "$ROOT/onboard/onboard.sh" "${a[@]}"
 }
 
@@ -255,6 +302,7 @@ dry_run() {
 echo "新主機上線:類別 $CLASS,步驟從 ${ALL[$FI]} 開始"
 for i in "${!NAMES[@]}"; do echo "  - ${NAMES[i]} ${MACS[i]}"; done
 echo "會依序做:${ALL[*]:$FI}"
+[ -z "$SKIP_ARG" ] || echo "跳過:$SKIP_ARG"
 if [ "$YES" = 0 ]; then
     { exec 4<>/dev/tty; } 2>/dev/null || die "沒有終端機可以確認;確定要做就加 --yes"
     printf '開始嗎?[y/N] ' >&4
@@ -264,7 +312,7 @@ if [ "$YES" = 0 ]; then
 fi
 
 if in_range add-host; then
-    log "【add-host】DHCP 保留、DNS、hosts、ssh 設定"
+    log "【add-host】DHCP 保留、DNS、ssh 設定"
     rc=0; bash "$ROOT/network/add-host.sh" add "${pos[@]}" --config "$AH_CONF" --yes || rc=$?
     [ "$rc" -eq 0 ] || stop_at add-host "add-host 失敗(結束碼 $rc),看上面的訊息"
 fi
@@ -272,7 +320,7 @@ fi
 for n in "${NAMES[@]}"; do
     if [ "$FROM" = zabbix ]; then RIP[$n]="-"; continue; fi
     RIP[$n]="$(reserved_ip "$n")"
-    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n);add-host 做完了嗎?"
+    [ -n "${RIP[$n]}" ] || stop_at add-host "查不到 $n 的保留 IP(getent hosts ${A[HOSTS_PREFIX]}.$n${A[DOMAIN]:+ 或 $n.${A[DOMAIN]}});add-host 做完了嗎?"
 done
 
 if in_range nfs; then
@@ -289,6 +337,7 @@ if in_range nfs; then
             a=(add --config "$AH_CONF" --share "$SHARES")
             for ip in "${miss[@]}"; do a+=(--ip "$ip"); done
             [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
+            [ -z "$NAS_USER" ] || a+=(--user "$NAS_USER" --no-user-prompt)
             a+=(--yes)
             rc=0; bash "$ROOT/ldap/nas-nfs-access.sh" "${a[@]}" || rc=$?
             [ "$rc" -eq 0 ] || stop_at nfs "NAS 的 NFS 允許名單沒有改成功(結束碼 $rc),看上面的訊息"
@@ -300,13 +349,36 @@ fi
 
 s1=""
 for s in "${OB[@]}"; do if in_range "$s"; then s1="$s"; break; fi; done
-NG=(); NODOCKER=()
+NG=(); NODOCKER=(); DONE=()
 DOCKER_STEP=""
 if in_range rootless && ! skipped rootless && [ "${ROOTLESS:-yes}" = yes ]; then
     DOCKER_STEP=rootless
 elif in_range monitor && ! skipped monitor; then
     DOCKER_STEP=monitor
 fi
+stop_onboard() {
+    if [ ${#NODOCKER[@]} -gt 0 ]; then
+        echo "${NODOCKER[*]} 還在等 docker,裝好後再接著做:" >&2
+        resume "$DOCKER_STEP" "${NODOCKER[@]}"
+    fi
+    if [ ${#NG[@]} -gt 0 ]; then
+        echo "${NG[*]} 的驗證有 NG,處理後再驗證:" >&2
+        resume verify "${NG[@]}"
+    fi
+    if [ ${#DONE[@]} -gt 0 ] && in_range zabbix && ! skipped monitor; then
+        echo "${DONE[*]} 上線完成,還沒加進 Zabbix,接著做:" >&2
+        resume zabbix "${DONE[@]}"
+    fi
+    if [ -n "$LOGIN" ] && [[ ",${MERGE,,}," == *",${LOGIN,,},"* ]]; then
+        if [ $(($1+1)) -lt ${#NAMES[@]} ]; then
+            echo "還沒開始的主機(${NAMES[*]:$(($1+1))}):" >&2
+            resume "$s1" "${NAMES[@]:$(($1+1))}"
+        fi
+        echo "${NAMES[$1]} 的 $LOGIN 如果已經併入 LDAP(uid 那一步做完了),下面指令的 --from $s1 要改成 onboard 說的那一步;沒改會用安裝時的密碼登入,登不進去" >&2
+        stop_at "$s1" "$2" 1 "${NAMES[$1]}"
+    fi
+    stop_at "$s1" "$2" 1 "${NAMES[@]:$1}"
+}
 if [ -n "$s1" ]; then
     hint=""; [ ${#NAMES[@]} -gt 1 ] || hint=";onboard 說的那一步也可以直接給 --from"
     for i in "${!NAMES[@]}"; do
@@ -315,22 +387,24 @@ if [ -n "$s1" ]; then
         [ "$s1" = "${OB[0]}" ] || a+=(--from "$s1")
         if [ -n "$LOGIN" ] && [ "$(idx "$s1")" -le "$(idx admin)" ]; then a+=(--login "$LOGIN"); fi
         if [ -n "$DOCKER_STEP" ]; then a+=(--stop-without-docker); fi
+        [ -z "${HFP[$n]:-}" ] || a+=(--hostkey-fp "${HFP[$n]}")
         if at_ip "$ip" "$m"; then
             log "【onboard】$n 已經在保留的 IP $ip"
         else
             cur="${CUR[$n]:-$(lease_ip "$m")}"
-            [ -n "$cur" ] || stop_at "$s1" "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
-            at_ip "$cur" "$m" || stop_at "$s1" "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"
+            [ -n "$cur" ] || stop_onboard "$i" "NAS 的租約找不到 $n($m)現在的 IP;主機開機、接上網路了嗎?知道 IP 的話加 --current-ip $n=<IP>"
+            at_ip "$cur" "$m" || stop_onboard "$i" "$cur 上看不到 $n 的 MAC $m(主機不在這個 IP,或租約是舊的);在主機主控台看 ip -4 addr,用 --current-ip $n=<IP> 指定"
             log "【onboard】$n 現在是 $cur,先從這個 IP 連進去,folders 之前換到保留的 IP $ip"
             a+=(--connect-ip "$cur" --host-key-alias "$(key_alias "$n")" --renew-to "$ip" --renew-mac "$m" --renew-wait "$WAIT")
         fi
-        log "【onboard】$n:從 $s1 開始,一個 SSH 連線、sudo 只問一次(第一次連線會問主機金鑰,請比對主控台上的指紋)"
+        if [ -n "${HFP[$n]:-}" ]; then kmsg="主機金鑰用 --hostkey-fp 比對"; else kmsg="第一次連線會問主機金鑰,請比對主控台上的指紋"; fi
+        log "【onboard】$n:從 $s1 開始,一個 SSH 連線、sudo 只問一次($kmsg)"
         rc=0; ob "$n" "${a[@]}" || rc=$?
         case "$rc" in
-            0) ;;
+            0) DONE+=("$n") ;;
             2) NG+=("$n") ;;
             3) NODOCKER+=("$n") ;;
-            *) stop_at "$s1" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息${hint}" ;;
+            *) stop_onboard "$i" "$n 的 onboard 沒有完成(結束碼 $rc),看上面 onboard 的訊息${hint}" ;;
         esac
     done
 fi
@@ -339,23 +413,22 @@ zabbix_failed=0
 if [ "$FROM" = zabbix ] && skipped monitor; then
     log "這個類別不裝 monitor，略過 zabbix"
 elif in_range zabbix && ! skipped monitor; then
-    hosts=()
-    pairs=()
+    hosts=(); ready=()
     for i in "${!NAMES[@]}"; do
         n="${NAMES[i]}"
         [[ " ${NODOCKER[*]} " != *" $n "* ]] || continue
-        hosts+=(--host "$n")
-        pairs+=("$n" "${MACS[i]}")
+        hosts+=(--host "$n"); ready+=("$n")
     done
     if [ ${#hosts[@]} -gt 0 ]; then
         log "【zabbix】加入主機並確認最新資料與下線告警"
         a=(add --config "$AH_CONF" "${hosts[@]}" --groups "$(field allow)")
         if [ "$(field gpu)" = yes ] && ! skipped gpu-exporter; then a+=(--gpu auto); fi
         [ -z "$NAS_PW" ] || a+=(--password-file "$NAS_PW")
+        [ -z "$NAS_USER" ] || a+=(--user "$NAS_USER" --no-user-prompt)
         if ! bash "$ROOT/monitor/zabbix/add-node.sh" "${a[@]}"; then
             zabbix_failed=1
             echo "錯誤：加入 Zabbix 或檢查失敗，修好後從 zabbix 接著做" >&2
-            resume zabbix "${pairs[@]}"
+            resume zabbix "${ready[@]}"
         fi
     fi
 fi
@@ -370,15 +443,15 @@ for n in "${NAMES[@]}"; do
 done
 if [ ${#NODOCKER[@]} -gt 0 ]; then
     echo "還要做:在 ${NODOCKER[*]} 裝好 docker(見 onboard/README.md#docker),再接著做:" >&2
-    resume "$DOCKER_STEP"
-    exit 3
+    resume "$DOCKER_STEP" "${NODOCKER[@]}"
 fi
-if [ "$zabbix_failed" -eq 1 ]; then exit 1; fi
 if [ ${#NG[@]} -gt 0 ]; then
     echo "錯誤:${NG[*]} 的步驟都做完了,但驗證有 NG(看上面)。安裝系統時建立的帳號還沒刪時這是預期的:照 onboard/README.md#移除舊的本機帳號 處理後,再驗證:" >&2
-    resume verify
-    exit 2
+    resume verify "${NG[@]}"
 fi
+if [ ${#NODOCKER[@]} -gt 0 ]; then exit 3; fi
+if [ "$zabbix_failed" -eq 1 ]; then exit 1; fi
+if [ ${#NG[@]} -gt 0 ]; then exit 2; fi
 if [ "$FROM" = zabbix ]; then log "zabbix 步驟結束，未執行 verify"
 elif skipped verify; then log "全部完成:${NAMES[*]} 上線(這個類別跳過 verify,沒有驗證)"
 else log "全部完成:${NAMES[*]} 上線並驗證 0 個 NG"; fi

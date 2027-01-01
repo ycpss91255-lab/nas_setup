@@ -37,6 +37,7 @@ def options():
                         Path(sys.argv[1]).resolve().parents[3] / "conf/add-host.conf")
     parser.add_argument("--nas")
     parser.add_argument("--user")
+    parser.add_argument("--no-user-prompt", action="store_true")
     parser.add_argument("--password-file", type=Path)
     parser.add_argument("--target")
     parser.add_argument("--gpu", choices=["auto", "nvidia", "jetson"])
@@ -53,6 +54,7 @@ def options():
   --config 檔案          讀取 NAS_SSH、NAS_USER、DOMAIN，預設用 ADD_HOST_CONF 或上層 conf/add-host.conf
   --nas SSH              覆蓋 NAS 的 SSH 名稱
   --user 帳號            NAS 管理員預設帳號
+  --no-user-prompt       不問 NAS 帳號，直接用 --user 或設定檔的 NAS_USER
   --password-file 檔案   NAS 管理員密碼檔，權限 600 或 400，省略時在終端機輸入
   --target 位址:埠       限單台，預設 主機.DOMAIN:9100
   --gpu nvidia|jetson|auto  指定或自動探測 GPU 類型
@@ -106,7 +108,7 @@ def credentials(a):
             if stat.S_IMODE(os.fstat(f.fileno()).st_mode) not in (0o600, 0o400):
                 raise Error("密碼檔權限要是 600 或 400")
             password = f.readline().rstrip(b"\r\n")
-    user = tty_read(f"NAS 帳號 [{a.user}]: ", a.user)
+    user = a.user if a.no_user_prompt else tty_read(f"NAS 帳號 [{a.user}]: ", a.user)
     if not user:
         raise Error("請提供 NAS_USER 或 --user")
     if not a.password_file:

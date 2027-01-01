@@ -784,3 +784,19 @@ parsed_files_removed() {
     parsed_files_removed
     read_only
 }
+
+@test "add-node:--no-user-prompt 有終端機也不問 NAS 帳號" {
+    run script -qec "timeout 60 bash $script check --password-file $FAKE/password --host node-1 --no-user-prompt" /dev/null < /dev/null
+    echo "$output"
+    grep -Fxq login "$events"
+    [[ "$output" != *"NAS 帳號"* ]]
+}
+
+@test "add-node:--no-user-prompt 但沒有帳號時停止,不登入" {
+    sed -i '/^NAS_USER=/d' "$ADD_HOST_CONF"
+    run node check --host node-1 --no-user-prompt
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--user"* ]]
+    ! grep -Fxq login "$events" || false
+}

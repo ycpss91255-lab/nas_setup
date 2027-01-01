@@ -709,6 +709,7 @@ NAS <帳號> 的密碼:
 | `--config <檔案>` | 站點設定檔(例如 `network/add-host.sh` 用的那份),讀 `NAS_SSH`(沒給 `--nas` 時,取 ssh 設定的 HostName)與 `NAS_USER`(預設帳號) |
 | `--nas <位址>` | NAS 位址或 ssh 設定名稱,優先於設定檔;用在備份檔名與 DNS 反查 |
 | `--user <帳號>` | 預設帳號,優先於設定檔的 `NAS_USER`;有終端機時仍會問,直接 Enter 就用預設值;沒有終端機時直接用它 |
+| `--no-user-prompt` | 不問「NAS 帳號」,直接用 `--user` 或設定檔的 `NAS_USER`(無人值守時用,`new-host.sh --nas-user` 會帶) |
 | `--share a,b` | 資料夾,預設 `homes,lab-share,public-share` |
 | `--password-file <檔案>` | 管理員密碼檔(權限 600);沒給就在終端機輸入(不顯示) |
 | `--ssh <名稱>` | 連進 NAS 的 ssh 名稱(要能執行 docker 的管理員帳號),呼叫網頁 API 和改回根目錄 ACL 都用它,預設是設定檔的 `NAS_SSH`,再來是 `--nas` |

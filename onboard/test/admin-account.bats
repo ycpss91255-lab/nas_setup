@@ -214,3 +214,19 @@ ok_with() {
     [[ "$output" == *"本機管理帳號"* ]]
     [[ "$output" != *"共用"* ]]
 }
+
+@test "admin-account:--password-file 時帳號還沒有密碼就用檔案設定,不需要終端機" {
+    printf 'Adm1n-pw-x9\n' > "$T/apw"; chmod 600 "$T/apw"
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --password-file "$T/apw" < /dev/null
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(passwd -S opsadmin | awk '{print $2}')" = P ]
+    [[ "$output" != *"Adm1n-pw-x9"* ]]
+}
+
+@test "admin-account:--password-file 權限不是 600 時停止,不建立帳號" {
+    printf 'Adm1n-pw-x9\n' > "$T/apw"; chmod 644 "$T/apw"
+    run s here --user opsadmin --pubkey "$T/key.pub" --subnet 192.0.2.0/24 --password-file "$T/apw"
+    [ "$status" -ne 0 ]
+    ! id opsadmin 2>/dev/null || false
+}

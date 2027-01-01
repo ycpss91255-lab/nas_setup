@@ -187,3 +187,12 @@ order() { cut -d' ' -f1 "$T/log/steps" 2>/dev/null | tr '\n' ' '; }
     [ "$status" -eq 0 ]
     grep '^ldap/nas-nfs-access.sh' "$T/log/steps" | grep -q -- '--ssh nas-admin'
 }
+
+@test "onboard nfs:安裝帳號的密碼檔只給目標機器的 ssh,不交給 NAS 那一步" {
+    printf '#!/bin/bash\necho "ldap/nas-nfs-access.sh $* askpass=${SSH_ASKPASS:-none} pw=${ONBOARD_SSH_PW:-none}" >> %s/log/steps\n' "$T" > "$R/ldap/nas-nfs-access.sh"
+    printf 'pw-x\n' > "$T/lpw"; cp "$T/lpw" "$T/bpw"; chmod 600 "$T/lpw" "$T/bpw"
+    run ob --login installer --login-pw-file "$T/lpw" --bind-pw-file "$T/bpw" --from uid
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -q '^ldap/nas-nfs-access.sh add .*askpass=none pw=none$' "$T/log/steps"
+}
