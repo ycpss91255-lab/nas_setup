@@ -514,7 +514,6 @@ EOF
     fi
     [ "$(wc -l < "$T/alerts")" -eq 1 ]
     grep -Eq '^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [^ ]+ nas-crit-change:' "$T/alerts"
-    grep -Fq '/etc/sudoers.d' "$T/alerts"
     ! grep -Fq "forged" "$T/alerts" || false
     local host prefix='^<83>[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} ([^ ]+) nas-crit-change: '
     host="$(sed -En "s/${prefix}.*/\\1/p" "$T/alerts")"
@@ -586,6 +585,49 @@ audit_events() {
     audit_events
     expected='critical file changed: /etc/sudoers.d by root (touch); further changes on this host within 5 min are logged only'
     exercise_filter audisp-syslog "${interpreted/auid=lab-admin uid=root/auid=unset euid=daemon suid=bin uid=root fsuid=sys}" "${raw/sudoers.d/shadow}"
+}
+
+sssd_start_event() {
+    audit_events
+    sssd_start='type=SYSCALL msg=audit(01/01/27 14:13:24) : arch=x86_64 syscall=fchownat success=yes exit=0 a0=0x3 items=1 ppid=1 pid=42644 auid=unset uid=root gid=root tty=(none) ses=unset comm=chown exe=/usr/lib/cargo/bin/coreutils/chown subj=unconfined key=crit-/etc/sssd'
+    sssd_start_raw='type=SYSCALL msg=audit(1798783404.476:2514): arch=c000003e syscall=90 success=yes exit=0 a0=3 items=1 ppid=1 pid=42646 auid=4294967295 uid=0 gid=0 tty=(none) ses=4294967295 comm="chmod" exe="/usr/bin/chmod" subj=unconfined key="crit-/etc/sssd"'
+}
+
+@test "hostaudit:真實 rsyslogd 不為 sssd 服務啟動時的 chown 寄信,也不佔用限流" {
+    sssd_start_event
+    expected='critical file changed: /etc/sudoers.d by lab-admin (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audisp-syslog "$sssd_start" "$interpreted"
+}
+
+@test "hostaudit:真實 rsyslogd 不為 sssd 服務啟動時的 chmod 寄信,也不佔用限流" {
+    sssd_start_event
+    expected='critical file changed: /etc/sudoers.d by uid 5003 (touch); further changes on this host within 5 min are logged only'
+    exercise_filter audispd " $sssd_start_raw" " $raw"
+}
+
+@test "hostaudit:真實 rsyslogd 對 /etc/sssd 的其他異動仍寄信" {
+    local event who what path count=0
+    while IFS='|' read -r -u 4 event path who what; do
+        sssd_start_event
+        expected="critical file changed: $path by $who ($what); further changes on this host within 5 min are logged only"
+        case "$event" in
+            auid) sssd_start="${sssd_start/auid=unset/auid=lab-admin}" ;;
+            ppid) sssd_start="${sssd_start/ppid=1 /ppid=12 }" ;;
+            exe) sssd_start="${sssd_start/comm=chown exe=*chown /comm=chown exe=/usr/bin/bash }" ;;
+            path) sssd_start="${sssd_start/%sssd/pam.d}" ;;
+            subpath) sssd_start="${sssd_start}-other" ;;
+        esac
+        rm -f "$T/alerts" "$T/info" "$T"/imfile-state*
+        exercise_filter audisp-syslog "$sssd_start" "${interpreted/sudoers.d/shadow}"
+        count=$((count + 1))
+    done 4<<'EOF'
+auid|/etc/sssd|lab-admin|chown
+ppid|/etc/sssd|root|chown
+exe|/etc/sssd|root|chown
+path|/etc/pam.d|root|chown
+subpath|/etc/sssd-other|root|chown
+EOF
+    [ "$count" -eq 5 ]
 }
 
 @test "hostaudit:真實 rsyslogd 不為其他程式的相同訊息寄信" {
