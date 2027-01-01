@@ -1272,7 +1272,7 @@ case "${!#}" in
         if [ -f "$T/noise" ]; then echo noise; exit 0; fi
         cmd="${!#}"
         cmd="${cmd//\/sys\/bus\/pci\/devices/$T/pci}"
-        sh -c "${cmd//\/proc\/device-tree\/model/$T/model}" ;;
+        cmd="${cmd//\/proc\/device-tree\/model/$T/model}"; sh -c "${cmd//\/proc\/device-tree/$T/dt}" ;;
     *) exec "$T/bin/original" "$@" ;;
 esac'
     auto=(--class auto --login installer --yes box-01 02:00:00:00:00:01)
@@ -1342,6 +1342,19 @@ esac'
     run nh "${auto[@]}"
     [ "$status" -ne 0 ]
     [ "$(cat "$T/log/probes")" = probe ]
+    [ -z "$(steps)" ]
+}
+
+@test "new-host:auto 機型名稱是空的或上層目錄進不去時停止" {
+    auto_setup
+    printf '\0' > "$T/model"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
+    [ -z "$(steps)" ]
+    rm "$T/model"
+    touch "$T/dt"
+    run nh "${auto[@]}"
+    [ "$status" -ne 0 ]
     [ -z "$(steps)" ]
 }
 
