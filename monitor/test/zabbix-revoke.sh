@@ -133,7 +133,7 @@ while IFS= read -r line <&5; do
     echo "$line"
     if [ "$line" = lockdown ]; then
         phase="超級管理者鎖定"
-        DOCKER=docker ENTRY="$P-outer $P-inner" SETUP="$P-setup" NETWORK="${P}_default" SYSLOG_HOST="$P-check" \
+        DOCKER=docker ENTRY="$P-outer $P-inner" SETUP="$P-setup" DB="$P-db" NETWORK="${P}_default" SYSLOG_HOST="$P-check" \
             sh "$Z/zabbix-lockdown.sh" --yes cat
         for entry in "$P-outer" "$P-inner"; do
             [ "$(docker inspect -f '{{.State.Running}}' "$entry")" = true ]

@@ -17,6 +17,7 @@ DOCKER=${DOCKER:-$(getcfg container-station Install_Path -f /etc/config/qpkg.con
 ZABBIX_DIR=${ZABBIX_DIR:-$(cd "$(dirname "$0")" && pwd)}
 ENTRY=${ENTRY:-zabbix-https zabbix-https-frontend}
 SETUP=${SETUP:-zabbix-setup}
+DB=${DB:-zabbix-db}
 NETWORK=${NETWORK:-zabbix_default}
 ENTRY_TIMEOUT=${ENTRY_TIMEOUT:-120}
 lock=$ZABBIX_DIR/.zabbix-lockdown.lock
@@ -57,8 +58,9 @@ fi
 export SYSLOG_HOST
 image=$("$DOCKER" inspect -f '{{.Image}}' "$SETUP")
 [ -n "$image" ] || exit 1
+"$DOCKER" inspect "$DB" >/dev/null
 for entry in $ENTRY; do "$DOCKER" inspect "$entry" >/dev/null; done
-echo "將暫時關閉 Zabbix 網頁，撤銷全部 token 並停用其他本機帳號。"
+echo "將暫時關閉 Zabbix 網頁，撤銷全部 token 並停用其他本機帳號。所有人都會被登出，要重新登入。"
 if [ "$yes" != yes ]; then
     printf '請輸入帳號 %s 確認：' "$target"
     IFS= read -r answer
@@ -97,6 +99,10 @@ setup() {
     [ "$code" = 0 ] || exit 1
 }
 
+psql() {
+    "$DOCKER" exec "$DB" psql -U zabbix -d zabbix -X -v ON_ERROR_STOP=1 "$@"
+}
+
 step=關閉入口
 start=$(date +%s)
 closing=yes
@@ -108,8 +114,15 @@ done
 phase prepare
 setup 1
 phase clean
+step=清除工作階段
+psql -c 'DELETE FROM sessions'
 setup 2
 phase verify
+step=確認工作階段
+count=$(psql -Atc "SELECT count(*) FROM sessions s
+    LEFT JOIN users u ON u.userid = s.userid
+    WHERE u.username IS DISTINCT FROM 'Admin'")
+[ "$count" = 0 ] || exit 1
 for entry in $reverse; do
     step="啟動 $entry"
     "$DOCKER" start "$entry"

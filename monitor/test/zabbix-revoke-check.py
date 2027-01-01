@@ -310,7 +310,8 @@ def exercise():
     linked, = api("usergroup.create", {"name": "SecondGroup", "gui_access": "2",
                                        "userdirectoryid": second}, admin)["usrgrpids"]
     old_admin = admin
-    check("一般 LDAP 帳號可登入", Browser("regular").active())
+    other_web = Browser("regular")
+    check("鎖定前其他 LDAP 帳號的 API 與網頁工作階段有效", access(other) and other_web.active())
     print("lockdown", flush=True)
     check("鎖定流程完成", input() == "done")
     admin = login("Admin")
@@ -322,7 +323,8 @@ def exercise():
     check("只留佈建 token", remaining["name"] == "provision" and remaining["userid"] == users("zbx-provision")[0]["userid"])
     check("工作階段、網頁 cookie、token 失效", denied(access, current) and not web.active()
           and denied(access, key) and denied(access, delegated))
-    check("其他 LDAP 帳號仍可登入", access(other) and access(login("example")) and Browser("regular").active())
+    check("其他 LDAP 帳號的舊 API 與網頁工作階段失效", denied(access, other) and not other_web.active())
+    check("其他 LDAP 帳號可重新登入", access(login("example")) and Browser("regular").active())
     check("收到鎖定紀錄", any(b"action=lockdown target=cat " in line for line in MESSAGES))
     for name in ("cat", "CAT", " cat", "cat "):
         check(f"{name!r} 無法重新登入", denied(login, name))
