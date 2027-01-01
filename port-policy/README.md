@@ -41,7 +41,7 @@
 | `USER_PORTS` | 給使用者的範圍，TCP、UDP 都開放 |
 | `SYSTEM_TCP`、`SYSTEM_UDP` | 系統服務的 port，用逗號分開，可以寫範圍。`SYSTEM_TCP` 一定要包含 SSH |
 | `INTERNAL_IFS` | 不受限的內部介面，例如 Docker 的橋接介面，結尾可以用 `*` |
-| `CONFIRM_MIN` | 幾分鐘內沒確認就自動退回 |
+| `CONFIRM_MIN` | 幾分鐘內沒確認就自動退回，實際最多晚 1 分鐘 |
 | `ENFORCE` | `no` 表示不套用，預設 `yes` |
 
 ### k3s 節點
@@ -156,7 +156,7 @@ sudo lab-ports on
 sysctl net.ipv4.ip_local_port_range
 ```
 
-例如要搜尋相機的主機，`<主機>.conf` 寫：
+例如原本只有 `SYSTEM_UDP=5353` 的主機要搜尋相機，`<主機>.conf` 寫：
 
 ```text
 SYSTEM_UDP=5353,32768-60999
